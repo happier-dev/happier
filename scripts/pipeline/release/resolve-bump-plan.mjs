@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 
 import { releaseTargets } from './component-registry.mjs';
+import { shouldPublishUiWeb } from './lib/ui-release-selection.mjs';
 
 function fail(message) {
   console.error(message);
@@ -108,6 +109,9 @@ function main() {
       'bump-plugin-sdk-override': { type: 'string', default: 'preset' },
       'bump-sdk-override': { type: 'string', default: 'preset' },
       'deploy-targets': { type: 'string', default: '' },
+      'ui-expo-action': { type: 'string', default: 'none' },
+      'desktop-mode': { type: 'string', default: 'none' },
+      'publish-ui-web': { type: 'string', default: 'true' },
       'changed-ui': { type: 'string' },
       'changed-cli': { type: 'string' },
       'changed-stack': { type: 'string' },
@@ -123,6 +127,9 @@ function main() {
       'versioned-server-changed': { type: 'string' },
       'versioned-plugin-sdk-changed': { type: 'string' },
       'versioned-sdk-changed': { type: 'string' },
+      'resume-cli-version': { type: 'string', default: '' },
+      'resume-stack-version': { type: 'string', default: '' },
+      'resume-server-version': { type: 'string', default: '' },
       'github-output': { type: 'string', default: '' },
     },
     allowPositionals: false,
@@ -180,7 +187,18 @@ function main() {
   const versionedServerChanged = parseOptionalBoolString(values['versioned-server-changed'], '--versioned-server-changed');
   const versionedPluginSdkChanged = parseOptionalBoolString(values['versioned-plugin-sdk-changed'], '--versioned-plugin-sdk-changed');
   const versionedSdkChanged = parseOptionalBoolString(values['versioned-sdk-changed'], '--versioned-sdk-changed');
+  // A resumed release reruns planning after main may already equal the candidate; the exact resumed
+  // version of a verified immutable candidate is the only exemption from the version-change refusal.
+  const resumeCliVersion = String(values['resume-cli-version'] ?? '').trim();
+  const resumeStackVersion = String(values['resume-stack-version'] ?? '').trim();
+  const resumeServerVersion = String(values['resume-server-version'] ?? '').trim();
 
+  const publishUiWeb = shouldPublishUiWeb({
+    deployTargets,
+    uiExpoAction: String(values['ui-expo-action']),
+    desktopMode: String(values['desktop-mode']),
+    publishUiWeb: parseBoolString(values['publish-ui-web'], '--publish-ui-web'),
+  });
   const publishCli = deployTargets.includes('cli');
   const publishStack = deployTargets.includes('stack');
   const publishServer = deployTargets.includes('server_runner');
@@ -211,7 +229,7 @@ function main() {
       if (!devVersion || !mainVersion) {
         fail('Unable to resolve cli versions for production validation.');
       }
-      if (devVersion === mainVersion) {
+      if (devVersion === mainVersion && resumeCliVersion !== devVersion) {
         fail(
           `Refusing production deploy_targets includes cli without a version change (dev and main both at ${devVersion}). Materialize and commit CHANGELOG and version changes in the approved candidate, then rerun final exact-SHA promotion with bump=none.`,
         );
@@ -224,7 +242,7 @@ function main() {
       if (!devVersion || !mainVersion) {
         fail('Unable to resolve stack versions for production validation.');
       }
-      if (devVersion === mainVersion) {
+      if (devVersion === mainVersion && resumeStackVersion !== devVersion) {
         fail(
           `Refusing production deploy_targets includes stack without a version change (dev and main both at ${devVersion}). Materialize and commit CHANGELOG and version changes in the approved candidate, then rerun final exact-SHA promotion with bump=none.`,
         );
@@ -245,7 +263,7 @@ function main() {
         mainVersion = '';
       }
 
-      if (mainVersion && devVersion && devVersion === mainVersion) {
+      if (mainVersion && devVersion && devVersion === mainVersion && resumeServerVersion !== devVersion) {
         fail(
           `Refusing production deploy_targets includes server without a version change (dev and main both at ${devVersion}). Materialize and commit CHANGELOG and version changes in the approved candidate, then rerun final exact-SHA promotion with bump=none.`,
         );
@@ -286,6 +304,7 @@ function main() {
   const shouldBump = [bumpApp, bumpCli, bumpStack, bumpServer, bumpWebsite, bumpPluginSdk, bumpSdk].some((v) => v !== 'none');
 
   const result = {
+    publish_ui_web: publishUiWeb,
     publish_cli: publishCli,
     publish_stack: publishStack,
     publish_server: publishServer,
@@ -302,6 +321,7 @@ function main() {
   };
 
   writeGithubOutput(String(values['github-output'] ?? '').trim(), {
+    publish_ui_web: publishUiWeb ? 'true' : 'false',
     publish_cli: publishCli ? 'true' : 'false',
     publish_stack: publishStack ? 'true' : 'false',
     publish_server: publishServer ? 'true' : 'false',

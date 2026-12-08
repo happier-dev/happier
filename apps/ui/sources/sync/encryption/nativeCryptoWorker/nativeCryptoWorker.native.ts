@@ -1,5 +1,7 @@
 import { requireNativeModule } from 'expo-modules-core';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { decodeEncryptedDataKeyEnvelopeV1Base64 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { parseSerializedJsonValue } from '@happier-dev/protocol/crypto/serializedJsonValue';
 
 import {
@@ -11,7 +13,8 @@ import {
     type NativeCryptoWorkerAesGcmJsonItem,
     type NativeCryptoWorkerBatchResult,
     type NativeCryptoWorkerCapability,
-    type NativeCryptoWorkerDataKeyEnvelopeItem,
+    type NativeCryptoWorkerDataKeyEnvelopeMaterial,
+    type NativeCryptoWorkerDataKeyEnvelopeRequest,
     type NativeCryptoWorkerOperation,
     type NativeCryptoWorkerProbeFailureReason,
     type NativeCryptoWorkerSecretboxJsonItem,
@@ -23,12 +26,24 @@ type NativeCapabilitiesResult = Readonly<{
     supportedOperations?: unknown;
 }>;
 
+type NativeContentOpenResult = Readonly<{ status: 'authenticated'; serializedJson: string }>
+    | Readonly<{ status: 'unsupported' | 'authentication_failed' | 'invalid_payload' }>;
+
 type HappierCryptoWorkerNativeModule = Readonly<{
+    openAesGcmContentBatch?: (items: readonly NativeCryptoWorkerAesGcmJsonItem[]) => Promise<readonly NativeContentOpenResult[]>;
+    encodeContentValueBase64?: (jsonBase64: string) => Promise<string | null>;
+    decodeContentValueBase64?: (frameBase64: string) => Promise<string | null>;
+    encryptAesGcmContentBatch?: (items: readonly Readonly<{ jsonBase64: string; keyBase64: string; nonceBase64: string }>[]) => Promise<readonly (string | null)[]>;
     derivePasswordEnvelopeKey?: (request: NativePasswordEnvelopeKeyRequest) => Promise<string>;
     getCapabilities?: () => Promise<NativeCapabilitiesResult>;
     echoBatchForDiagnostics?: (values: readonly string[]) => Promise<readonly string[]>;
-    decryptDataKeyEnvelopeV1Batch?: (
-        items: readonly NativeCryptoWorkerDataKeyEnvelopeItem[],
+    decryptDataKeyEnvelopeV1SharedMaterialBatch?: (
+        envelopes: readonly string[],
+        material: NativeCryptoWorkerDataKeyEnvelopeMaterial,
+    ) => Promise<readonly (string | null)[]>;
+    decryptOtherDataKeyEnvelopeV1Batch?: (
+        bodies: readonly string[],
+        material: Readonly<{ otherRecipientSeedBase64: string; otherPurpose: string }>,
     ) => Promise<readonly (string | null)[]>;
     decryptSecretboxJsonBatch?: (
         items: readonly NativeCryptoWorkerSecretboxJsonItem[],
@@ -37,6 +52,37 @@ type HappierCryptoWorkerNativeModule = Readonly<{
         items: readonly NativeCryptoWorkerAesGcmJsonItem[],
     ) => Promise<readonly (string | null)[]>;
 }>;
+
+/** Codec and byte AES remain on the native worker queue; no string cipher fallback. */
+export async function encodeNativeContentValue(json: Uint8Array): Promise<Uint8Array> {
+    const module = getNativeModule();
+    if (!module?.encodeContentValueBase64) throw new NativeCryptoWorkerUnavailableError(NATIVE_CRYPTO_WORKER_PROBE_FAILURE_REASON.missing);
+    const encoded = await module.encodeContentValueBase64(encodeBase64(json));
+    if (encoded === null) throw new Error('Native content encoding failed');
+    return decodeBase64(encoded);
+}
+
+export async function decodeNativeContentValue(frame: Uint8Array): Promise<string | null> {
+    const module = getNativeModule();
+    if (!module?.decodeContentValueBase64) throw new NativeCryptoWorkerUnavailableError(NATIVE_CRYPTO_WORKER_PROBE_FAILURE_REASON.missing);
+    return await module.decodeContentValueBase64(encodeBase64(frame));
+}
+
+export async function sealNativeSessionMessageContent(json: Uint8Array, key: Uint8Array, nonce: Uint8Array): Promise<Uint8Array> {
+    const module = getNativeModule();
+    if (!module?.encryptAesGcmContentBatch) throw new NativeCryptoWorkerUnavailableError(NATIVE_CRYPTO_WORKER_PROBE_FAILURE_REASON.missing);
+    const [sealed] = await module.encryptAesGcmContentBatch([{ jsonBase64: encodeBase64(json), keyBase64: encodeBase64(key), nonceBase64: encodeBase64(nonce) }]);
+    if (sealed == null) throw new Error('Native content encryption failed');
+    return decodeBase64(sealed);
+}
+
+export async function openNativeSessionMessageContent(bundle: Uint8Array, key: Uint8Array): Promise<NativeContentOpenResult> {
+    const module = getNativeModule();
+    if (!module?.openAesGcmContentBatch) throw new NativeCryptoWorkerUnavailableError(NATIVE_CRYPTO_WORKER_PROBE_FAILURE_REASON.missing);
+    const [opened] = await module.openAesGcmContentBatch([{ encryptedPayloadBase64: encodeBase64(bundle), keyBase64: encodeBase64(key) }]);
+    if (!opened) throw new Error('Native content decryption returned no result');
+    return opened;
+}
 
 const probeEchoPayload = 'happier-crypto-worker-probe';
 
@@ -115,7 +161,9 @@ async function probeNativeModule(module: HappierCryptoWorkerNativeModule): Promi
         failureReason: NATIVE_CRYPTO_WORKER_PROBE_FAILURE_REASON.ok,
         nativeVersion,
         warmupMs: normalizeWarmupMs(startedAtMs),
-        supportedOperations: normalizeSupportedOperations(capabilities.supportedOperations),
+        supportedOperations: normalizeSupportedOperations(capabilities.supportedOperations).filter(operation =>
+            operation !== NATIVE_CRYPTO_WORKER_OPERATION.decryptDataKeyEnvelopeV1
+            || typeof module.decryptDataKeyEnvelopeV1SharedMaterialBatch === 'function'),
     };
 }
 
@@ -140,19 +188,34 @@ export function createNativeCryptoWorker(): NativeCryptoWorker {
             }
         },
         async decryptDataKeyEnvelopeV1(
-            request: CryptoWorkerBatchRequest<NativeCryptoWorkerDataKeyEnvelopeItem>,
+            request: NativeCryptoWorkerDataKeyEnvelopeRequest,
         ): Promise<NativeCryptoWorkerBatchResult<string | null>> {
             if (request.signal?.aborted === true) {
                 return { status: 'cancelled', source: 'cancelled', items: [] };
             }
             const module = getNativeModule();
-            if (!module?.decryptDataKeyEnvelopeV1Batch) {
+            if (request.other) {
+                if (!module?.decryptOtherDataKeyEnvelopeV1Batch) return unavailableResult(request);
+                const bodies = request.items.map(({ envelopeBase64 }) => {
+                    const bytes = decodeEncryptedDataKeyEnvelopeV1Base64(envelopeBase64);
+                    return bytes?.[0] === ENCRYPTED_DATA_KEY_OTHER_TAG ? encodeBase64(bytes.subarray(1)) : '';
+                });
+                return {
+                    status: 'ok',
+                    source: 'native',
+                    items: await module.decryptOtherDataKeyEnvelopeV1Batch(bodies, {
+                        otherRecipientSeedBase64: request.other.recipientSeedBase64,
+                        otherPurpose: request.other.purpose,
+                    }),
+                };
+            }
+            if (!module?.decryptDataKeyEnvelopeV1SharedMaterialBatch) {
                 return unavailableResult(request);
             }
             return {
                 status: 'ok',
                 source: 'native',
-                items: await module.decryptDataKeyEnvelopeV1Batch(request.items),
+                items: await module.decryptDataKeyEnvelopeV1SharedMaterialBatch(request.items.map(item => item.envelopeBase64), request.material),
             };
         },
         async decryptSecretboxJson(

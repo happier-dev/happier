@@ -2,6 +2,7 @@ import { PET_DAEMON_RPC_METHODS } from '@happier-dev/protocol/pets/daemonRpc';
 import type { AccountPetCreateRequestV1, AccountPetCreateResponseV1 } from '@happier-dev/protocol';
 
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 
 import { createPetPackageDiscoveryCache } from '../discovery/petPackageDiscoveryCache';
 import { createAccountPetViaActiveServer } from '../storage/createAccountPetClient';
@@ -10,20 +11,18 @@ import { handleForgetLocalPetPackage } from './handleForgetLocalPetPackage';
 import { handleImportAccountPetPackage, handleImportLocalPetPackage } from './handleImportPetPackage';
 import { handleReadPetPreviewAsset } from './handleReadPetAsset';
 import { handleValidatePetPackage } from './handleValidatePetPackage';
-import { createPetCompanionFeatureGateResolver } from './petCompanionFeatureGate';
+import { isPetCompanionFeatureEnabled } from './petCompanionFeatureGate';
 import { createPetRpcRateLimiter } from './petRpcRateLimiter';
 
 export function registerPetRpcHandlers(params: Readonly<{
   rpcHandlerManager: RpcHandlerManager;
   createAccountPet?: (request: AccountPetCreateRequestV1) => Promise<AccountPetCreateResponseV1>;
-  resolveCompanionFeatureEnabled?: () => boolean | Promise<boolean>;
+  readServerFeaturesSnapshot?: () => CliServerFeaturesSnapshot | undefined | Promise<CliServerFeaturesSnapshot | undefined>;
 }>): void {
   const discoveryCache = createPetPackageDiscoveryCache();
   const rateLimiter = createPetRpcRateLimiter();
-  const resolveCompanionFeatureEnabled =
-    params.resolveCompanionFeatureEnabled ?? createPetCompanionFeatureGateResolver();
   const companionGate = async () => ({
-    companionFeatureEnabled: await resolveCompanionFeatureEnabled(),
+    companionFeatureEnabled: isPetCompanionFeatureEnabled(await params.readServerFeaturesSnapshot?.()),
     rateLimiter,
   });
   params.rpcHandlerManager.registerHandler(PET_DAEMON_RPC_METHODS.DISCOVER_PACKAGES, async (raw) => handleDiscoverPets(raw, {
@@ -31,6 +30,7 @@ export function registerPetRpcHandlers(params: Readonly<{
     ...(await companionGate()),
   }));
   params.rpcHandlerManager.registerHandler(PET_DAEMON_RPC_METHODS.VALIDATE_PACKAGE, async (raw) => handleValidatePetPackage(raw, {
+    discoveryCache,
     ...(await companionGate()),
   }));
   params.rpcHandlerManager.registerHandler(PET_DAEMON_RPC_METHODS.IMPORT_LOCAL_PACKAGE, async (raw) => handleImportLocalPetPackage(raw, {

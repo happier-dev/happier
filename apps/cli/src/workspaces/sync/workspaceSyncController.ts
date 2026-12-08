@@ -1,8 +1,11 @@
 import { areWorkspaceSyncEntryExpectationsEqual, areWorkspaceSyncRelationshipDefinitionsEqual, ReadWorkspaceSyncFileV1Schema, WORKSPACE_SYNC_FILE_PREVIEW_MAX_BYTES, WorkspaceSyncConflictInspectRpcRequestV1Schema, WorkspaceSyncConflictInspectRpcResultV1Schema, WorkspaceSyncConflictResolutionResultV1Schema, WorkspaceSyncConflictResolutionV1Schema, WorkspaceSyncCopyOnceV1Schema, WorkspaceSyncRelationshipsListRpcRequestV1Schema, WorkspaceSyncRelationshipsListRpcResultV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
-import { deriveWorkspaceSyncTopology } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
-import { WorkspaceRefV1Schema, type WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { deriveWorkspaceSyncTopology, resolveWorkspaceSyncExecutionMachineIdV1 as executionMachineId } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
+import { readRpcErrorCode } from '@happier-dev/protocol/rpc/errors';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { WorkspaceRefV1Schema, isManagedWorkspaceRefV2, type ManagedWorkspaceRefV2, type WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { WorkspaceSyncConflictInspectEndpointV1, WorkspaceSyncConflictInspectRpcRequestV1, WorkspaceSyncConflictInspectRpcResultV1, WorkspaceSyncConflictResolutionResultV1, WorkspaceSyncConflictResolutionV1, WorkspaceSyncConflictResolveActionInputV1, WorkspaceSyncEntryExpectationV1, WorkspaceSyncPathSelectionV1, WorkspaceSyncSelectionDiagnoseV1, WorkspaceSyncRelationshipsListRpcRequestV1, WorkspaceSyncRelationshipsListRpcResultV1 } from '@happier-dev/protocol';
 import { machineCarrierUnavailableError } from '@/daemon/peer/iroh/machineCarrier';
+import type { RpcHandlerContext } from '@/api/rpc/types';
 import { deriveWorkspaceSyncConflictAsidePaths, deriveWorkspaceSyncConflictOperationId } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { validateWorkspaceSyncRelationship, validateWorkspaceSyncRelationships } from './workspaceSyncSettings';
 import { deriveWorkspaceSyncEndpointId } from './transport/workspaceSyncBrokerProtocol';
@@ -13,6 +16,7 @@ import {
 } from './workspaceSyncMachineCarrierStream';
 import type { Duplex } from 'node:stream';
 import { realpath } from 'node:fs/promises';
+import { isDeepStrictEqual } from 'node:util';
 import type { WorkspaceRootOwnershipHandle, WorkspaceRootOwnershipManager } from './workspaceSyncRootOwnership';
 import { getPathRemainderWithinBase } from '@/session/handoff/paths/sessionHandoffPathNormalization';
 import { resolveWorkspaceSyncRelationshipEndpointRoles } from './workspaceSyncRelationshipEndpoints';
@@ -23,13 +27,21 @@ import { assertWorkspaceSyncStatusClean, isWorkspaceSyncStatusClean } from './wo
 import type { LiveWorkProducerV1, LiveWorkInventoryV1, LiveWorkItemV1 } from '@/daemon/lifecycle/managedActivity';
 import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 import { createParkWatch } from '@/daemon/lifecycle/parkWatch';
-import { MACHINE_WATCH_WINDOW_MS } from '@happier-dev/protocol/rpc/machineWatchWindow';
 import type { WorkspaceSyncStatusWatchRequestV1, WorkspaceSyncStatusWatchResultV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import { computeManagedConnectionBackoffMs, DEFAULT_MANAGED_CONNECTION_POLICY } from '@happier-dev/connection-supervisor';
+import { logger } from '@/ui/logger';
 
 export type WorkspaceSyncResolvedRef = Readonly<{
   serverId?: string;
   machineId: string;
   rootPath: string;
+}> | ManagedWorkspaceRefV2;
+type ManagedSourceSeedReader = Pick<import('@/workspaces/activation/privateProjectSyncEffect').PrivateProjectNativeSync,
+  'prepareSourceSeedExport' | 'readSourceSeedBlob'>
+  & Partial<Pick<import('@/workspaces/activation/privateProjectSyncEffect').PrivateProjectNativeSync, 'releaseSourceSeedExport'>>;
+type WorkspaceSyncSourceSeedEndpoints = Readonly<{
+  acceptedTarget?: WorkspaceRefV1;
+  managedSource?: Readonly<{ workspace: ManagedWorkspaceRefV2; ownership: WorkspaceRootOwnershipHandle; reader?: ManagedSourceSeedReader }>;
 }>;
 export type WorkspaceSyncConflictResolutionAuthorizationAssert = (
   actionReceiptId: string,
@@ -43,6 +55,8 @@ export type WorkspaceSyncTargetFileRead = (input: Readonly<{
   expectedDigest?: string;
   maxBytes: number;
   signal?: AbortSignal;
+  /** The reading ingress, carried to the TARGET authority's installed-writer route. */
+  context?: RpcHandlerContext;
 }>) => Promise<ReadWorkspaceSyncFileResultV1>;
 /**
  * Authenticated observation of one confined entry on a linked endpoint. The
@@ -57,6 +71,8 @@ export type WorkspaceSyncTargetEntryObserve = (input: Readonly<{
   targetWorkspaceRefId: string;
   path: string;
   signal?: AbortSignal;
+  /** The inspecting ingress, carried to the TARGET authority's installed-writer route. */
+  context?: RpcHandlerContext;
 }>) => Promise<WorkspaceSyncEntryExpectationV1>;
 export type WorkspaceSyncCopyOnceTargetRecovery = (operation: WorkspaceSyncCopyOnceV1) => Promise<Readonly<{
   release(reason: 'abort' | 'commit'): Promise<void>;
@@ -72,15 +88,13 @@ export type WorkspaceSyncOwnedLocalAgent = Readonly<{
   stop(): Promise<void>;
 }>;
 type ActiveWorkspaceSyncIngress = {
+  role: 'alpha' | 'beta';
   stream: Duplex;
   stop: () => Promise<void>;
   cleanupAttempt: Promise<void> | null;
-  cleanupFailure?: unknown;
 };
 type SharedWorkspaceSyncHubParticipation = Readonly<{
-  key: string;
   hubWorkspaceRefId: string;
-  controllerMachineId: string;
   canonicalRoot: string;
   acquisition: Promise<WorkspaceRootOwnershipHandle>;
   members: Set<string>;
@@ -98,9 +112,11 @@ export interface WorkspaceSyncMutagenAdapter {
     definitions: readonly WorkspaceSyncRelationshipV1[],
     signal?: AbortSignal,
     holdPausedRelationshipIds?: ReadonlySet<string>,
+    activeCopyOnceIds?: ReadonlySet<string>,
   ): Promise<readonly WorkspaceSyncStatusV1[]>;
   ensure(definition: WorkspaceSyncRelationshipV1, signal?: AbortSignal): Promise<WorkspaceSyncStatusV1>;
   copyOnce(input: WorkspaceSyncCopyOnceV1, signal?: AbortSignal): Promise<WorkspaceSyncStatusV1>;
+  waitForChange(previousStateIndex: string, signal: AbortSignal): Promise<string>;
   get(relationshipId: string, signal?: AbortSignal): Promise<WorkspaceSyncStatusV1 | null>;
   list(signal?: AbortSignal): Promise<readonly WorkspaceSyncStatusV1[]>;
   flush(relationshipId: string, signal?: AbortSignal): Promise<WorkspaceSyncStatusV1>;
@@ -119,16 +135,24 @@ export type WorkspaceSyncControllerOptions = Readonly<{
   resolveWorkspaceRef(id: string, copyOperationId?: string): WorkspaceSyncResolvedRef | null | Promise<WorkspaceSyncResolvedRef | null>;
   rootOwnershipManager: WorkspaceRootOwnershipManager;
   resolveRelationshipDefinition?(relationshipId: string): WorkspaceSyncRelationshipV1 | null | Promise<WorkspaceSyncRelationshipV1 | null>;
-  prepareRelationshipTarget?(definition: WorkspaceSyncRelationshipV1, signal?: AbortSignal, preparation?: WorkspaceSyncRelationshipPreparation): Promise<Readonly<{
+  prepareRelationshipTarget?(definition: WorkspaceSyncRelationshipV1, signal?: AbortSignal, preparation?: WorkspaceSyncRelationshipPreparation,
+    admitted?: WorkspaceSyncFlushExpectation): Promise<Readonly<{
     /** Borrowed custody; its bootstrap/target authority remains the release owner. */
     ownershipHandles?: readonly WorkspaceRootOwnershipHandle[];
   }> | void>;
   recoverCopyOnceTarget?: WorkspaceSyncCopyOnceTargetRecovery;
   borrowLinkedSourceRoot?: (operationId: string, workspaceRefId: string) => Promise<WorkspaceSyncSourceRootLoan | null>;
+  admitRelationshipTransfer?(relationshipId: string, signal?: AbortSignal): Promise<void>;
   openMachineCarrierTunnel?: (
     input: Extract<WorkspaceSyncMachineTunnelOpenInput, { flow: 'workspace_sync' }>,
+    transferAdmission?: Promise<void>,
   ) => Promise<WorkspaceSyncMachineTunnel>;
   openLocalWorkspaceAgentStream?: WorkspaceSyncLocalAgentStreamOpen;
+  /** Native guest agent launched by the target authority through its admitted broker. */
+  openManagedWorkspaceAgentStream?: (input: Parameters<WorkspaceSyncLocalAgentStreamOpen>[0], endpoint: ManagedWorkspaceRefV2, transferAdmission?: Promise<void>) => Promise<WorkspaceSyncOwnedLocalAgent>;
+  /** An admitted member verifies its own roots and launches its own agent. */
+  openPrivateLocalWorkspaceAgentStream?: (input: Parameters<WorkspaceSyncLocalAgentStreamOpen>[0], transferAdmission?: Promise<void>) => Promise<WorkspaceSyncOwnedLocalAgent | null>;
+  resolvePrivateWorkspaceRoot?: (rootPath: string) => Promise<string | null>;
   readFileAtTarget?: WorkspaceSyncTargetFileRead;
   observeEntryAtTarget?: WorkspaceSyncTargetEntryObserve;
   stageConflictResolutionAtTarget?: (request: Readonly<{
@@ -197,13 +221,6 @@ export type WorkspaceSyncControllerOptions = Readonly<{
    * Defaults to the canonical SCM command resolution owner.
    */
   probeGitRuntimeDependency?: (signal?: AbortSignal) => Promise<boolean>;
-  /**
-   * Derived once from the retired-state inspection at the daemon composition
-   * boundary. Throws the exact typed legacy-state code when workspace sync
-   * must stay disabled; called before any state mutation or engine process
-   * action. Subscription registration stays passive and is not gated.
-   */
-  assertLegacyStateAvailable?: () => void;
   /** Publishes the controller's derived status through the daemon Machine runtime channel. */
   onStatusPublished?: (status: WorkspaceSyncStatusV1) => void;
 }>;
@@ -212,9 +229,24 @@ function abortIfRequested(signal?: AbortSignal): void { if (signal?.aborted) thr
 
 /** Endpoint states that lose their current authority mid-read disclose no bytes. */
 function readErrorCode(error: unknown): string | undefined {
-  return typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string'
+  return readRpcErrorCode(error) ?? (typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string'
     ? error.code
-    : undefined;
+    : undefined);
+}
+
+function reportRootCleanup(error: unknown, operationId: string): void {
+  try {
+    logger.warnLocalFile('[Workspace Sync] Root custody cleanup failed', {
+      operationId, failureCause: projectActionFailureCauseV1(error),
+    });
+  } catch { /* Diagnostics cannot replace the settled outcome. */ }
+}
+
+function isRecoveryHoldCode(code: string | undefined): code is string {
+  return code === 'workspace_sync_recovery_needed' || code === 'peer_unavailable'
+    || code === 'agent_unavailable' || code === 'agent_isolation_unavailable' || code === 'relationship_not_ready'
+    || code === 'workspace_root_unsafe' || code === 'workspace_root_ownership_lost'
+    || code === 'workspace_root_in_use' || code === 'approval_stale' || code === 'conflict_changed';
 }
 
 const INSPECT_UNREACHABLE_CODES = new Set([
@@ -281,10 +313,6 @@ function areContentPoliciesEqual(left: WorkspaceContentPolicyV1, right: Workspac
     && left.extraIncludePatterns.every((pattern, index) => pattern === right.extraIncludePatterns[index]);
 }
 
-// The manager exposes status through bounded GET/LIST requests rather than a
-// push stream. Keep active relationship subscriptions responsive without
-// turning status projection into a continuous manager hot loop.
-const WORKSPACE_SYNC_STATUS_OBSERVATION_INTERVAL_MS = 1_000;
 
 function areWorkspaceSyncStatusesEqual(left: WorkspaceSyncStatusV1, right: WorkspaceSyncStatusV1): boolean {
   return left.relationshipId === right.relationshipId
@@ -307,7 +335,8 @@ function areWorkspaceSyncStatusesEqual(left: WorkspaceSyncStatusV1, right: Works
     && left.errorCode === right.errorCode;
 }
 
-async function waitForStatusObservation(signal: AbortSignal): Promise<void> {
+/** Recovery only (successful observations park on the native manager index): the shared connection backoff. */
+async function waitForStatusRecovery(signal: AbortSignal, attempt: number): Promise<void> {
   if (signal.aborted) return;
   await new Promise<void>((resolve) => {
     let timer: ReturnType<typeof setTimeout>;
@@ -316,18 +345,15 @@ async function waitForStatusObservation(signal: AbortSignal): Promise<void> {
       signal.removeEventListener('abort', finish);
       resolve();
     };
-    timer = setTimeout(finish, WORKSPACE_SYNC_STATUS_OBSERVATION_INTERVAL_MS);
+    timer = setTimeout(finish, computeManagedConnectionBackoffMs({
+      attempt,
+      minMs: DEFAULT_MANAGED_CONNECTION_POLICY.backoffMinMs,
+      maxMs: DEFAULT_MANAGED_CONNECTION_POLICY.backoffMaxMs,
+      jitterRatio: DEFAULT_MANAGED_CONNECTION_POLICY.jitterRatio,
+    }));
     timer.unref?.();
     signal.addEventListener('abort', finish, { once: true });
   });
-}
-
-const requiredAdapterMethods = ['discoverCopyOnceRecoveries', 'rehydrate', 'ensure', 'copyOnce', 'get', 'list', 'flush', 'pause', 'resume', 'terminate', 'listConflicts', 'diagnoseSelection'] as const;
-
-function assertCompleteAdapter(adapter: WorkspaceSyncMutagenAdapter): void {
-  const record = adapter as unknown as Readonly<Record<string, unknown>>;
-  const missing = requiredAdapterMethods.find((method) => typeof record[method] !== 'function');
-  if (missing) throw Object.assign(new Error(`Workspace sync adapter does not implement ${missing}`), { code: 'workspace_sync_unavailable' });
 }
 
 export class WorkspaceSyncController implements ManagedWorkspaceSync {
@@ -343,6 +369,10 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
   private readonly borrowLinkedSourceRoot?: WorkspaceSyncControllerOptions['borrowLinkedSourceRoot'];
   private readonly openMachineCarrier?: WorkspaceSyncControllerOptions['openMachineCarrierTunnel'];
   private readonly openLocalAgent?: WorkspaceSyncLocalAgentStreamOpen;
+  private readonly openManagedAgent?: WorkspaceSyncControllerOptions['openManagedWorkspaceAgentStream'];
+  private readonly openPrivateLocalAgent?: WorkspaceSyncControllerOptions['openPrivateLocalWorkspaceAgentStream'];
+  private readonly admitRelationshipTransfer?: WorkspaceSyncControllerOptions['admitRelationshipTransfer'];
+  private readonly resolvePrivateRoot?: WorkspaceSyncControllerOptions['resolvePrivateWorkspaceRoot'];
   private readonly readAtTarget?: WorkspaceSyncTargetFileRead;
   private readonly observeEntryAtTarget?: WorkspaceSyncTargetEntryObserve;
   private readonly stageConflictResolutionAtTarget?: WorkspaceSyncControllerOptions['stageConflictResolutionAtTarget'];
@@ -353,12 +383,12 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
   private readonly resolveAllDefinitions: WorkspaceSyncControllerOptions['resolveAllRelationshipDefinitions'];
   private readonly assertConflictResolutionAuthorized?: WorkspaceSyncConflictResolutionAuthorizationAssert;
   private readonly probeGit: NonNullable<WorkspaceSyncControllerOptions['probeGitRuntimeDependency']>;
-  private readonly assertStateAvailable: () => void;
   private readonly onStatusPublished: (status: WorkspaceSyncStatusV1) => void;
   private readonly definitions = new Map<string, WorkspaceSyncRelationshipV1>();
   /** Prepared Action relationships retained until their matching Settings record is published. */
   private readonly transientDefinitions = new Set<string>();
   private readonly copyOperations = new Map<string, WorkspaceSyncCopyOnceV1>();
+  private readonly activeCopyOnceIds = new Set<string>();
   private readonly copyFences = new Map<string, readonly WorkspaceRootOwnershipHandle[]>();
   private readonly copyOwnedFences = new Map<string, readonly WorkspaceRootOwnershipHandle[]>();
   private readonly copyTargetReleases = new Map<string, (reason: 'abort' | 'commit') => Promise<void>>();
@@ -370,36 +400,42 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     handles: WorkspaceRootOwnershipHandle[];
     ownedHandles: WorkspaceRootOwnershipHandle[];
   }>>();
+  private readonly preparedEndpoints = new Map<string, Readonly<{
+    alpha: Readonly<{ rootPath: string; machineId: string; managedId?: string }>;
+    beta: Readonly<{ rootPath: string; machineId: string; managedId?: string }>;
+  }>>();
   private readonly sharedHubParticipations = new Map<string, SharedWorkspaceSyncHubParticipation>();
   private readonly participantHubKeys = new Map<string, Set<string>>();
   private readonly ownershipLost = new Set<string>();
+  /** Relationships with an initiated conflict resolution that have not yet completed a clean recovery pass. */
+  private readonly conflictRecoveryPending = new Set<string>();
   private readonly activeIngress = new Map<string, Set<ActiveWorkspaceSyncIngress>>();
   private readonly sourceSeedAuthorizations = new Map<string, Readonly<{
     operation: WorkspaceSyncRelationshipV1 | WorkspaceSyncCopyOnceV1;
     ownershipHandles: readonly WorkspaceRootOwnershipHandle[];
-    acceptedTargetWorkspace?: WorkspaceRefV1;
+    endpoints: WorkspaceSyncSourceSeedEndpoints;
   }>>();
-  private readonly queues = new Map<string, { task: Promise<unknown>; material: boolean }>();
+  private readonly queues = new Map<string, { task: Promise<unknown>; material: boolean; transfer: {
+    admission?: Promise<void>;
+    preparation?: WorkspaceSyncFlushExpectation;
+  } }>();
   private readonly activityListeners = new Set<() => void>();
   private readonly listeners = new Map<string, Set<(status: WorkspaceSyncStatusV1) => void>>();
   private statusRevision = 0;
   private readonly statusWatchListeners = new Set<() => void>();
   private readonly statusWatches = createParkWatch({
-    onWatcherCountChanged: () => {
-      for (const id of new Set([...this.statuses.keys(), ...this.definitions.keys(), ...this.statusObservations.keys()])) {
-        this.reconcileStatusObservation(id);
-      }
-    },
+    onWatcherCountChanged: () => this.reconcileStatusObservation(),
   });
-  private readonly statusObservations = new Map<string, Readonly<{
+  private statusObservation: Readonly<{
     abort: AbortController;
     task: Promise<void>;
-  }>>();
+  }> | undefined;
+  private statusObservationStateIndex = '0';
+  private readonly statusReadMutations = new Set<Set<string>>();
   private shuttingDown = false;
 
   readonly activity: LiveWorkProducerV1 = Object.freeze({
     read: async (): Promise<Omit<LiveWorkInventoryV1, 'idleSince'>> => {
-      this.assertStateAvailable();
       const saved = await this.resolveAllDefinitions?.() ?? null;
       const ids = new Set([
         ...this.definitions.keys(), ...this.copyOperations.keys(), ...this.activeIngress.keys(),
@@ -437,11 +473,11 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     }
   }
 
-  constructor(options: WorkspaceSyncControllerOptions) { assertCompleteAdapter(options.adapter); this.adapter = options.adapter; this.lifecycle = options.lifecycle; this.localServerId = options.localServerId?.trim() || null; this.localMachineId = options.localMachineId; this.resolveRef = options.resolveWorkspaceRef; this.rootOwnershipManager = options.rootOwnershipManager; this.resolveDefinition = options.resolveRelationshipDefinition ?? (() => null); this.prepareTarget = options.prepareRelationshipTarget ?? (async () => undefined); this.recoverCopyTarget = options.recoverCopyOnceTarget; this.borrowLinkedSourceRoot = options.borrowLinkedSourceRoot; this.openMachineCarrier = options.openMachineCarrierTunnel; this.openLocalAgent = options.openLocalWorkspaceAgentStream; this.readAtTarget = options.readFileAtTarget; this.observeEntryAtTarget = options.observeEntryAtTarget; this.stageConflictResolutionAtTarget = options.stageConflictResolutionAtTarget; this.applyStagedConflictResolutionAtTarget = options.applyStagedConflictResolutionAtTarget; this.discardStagedConflictResolutionAtTarget = options.discardStagedConflictResolutionAtTarget; this.releaseConflictResolutionCaptureAtSource = options.releaseConflictResolutionCaptureAtSource; this.recoverConflictResolutionAtTarget = options.recoverConflictResolutionAtTarget; this.resolveAllDefinitions = options.resolveAllRelationshipDefinitions; this.assertConflictResolutionAuthorized = options.assertConflictResolutionAuthorized; this.probeGit = options.probeGitRuntimeDependency ?? (async (signal) => await probeScmExecutableAvailable({ bin: 'git', ...(signal ? { signal } : {}) })); this.assertStateAvailable = options.assertLegacyStateAvailable ?? (() => undefined); this.onStatusPublished = options.onStatusPublished ?? (() => undefined); }
+  constructor(options: WorkspaceSyncControllerOptions) { this.adapter = options.adapter; this.lifecycle = options.lifecycle; this.localServerId = options.localServerId?.trim() || null; this.localMachineId = options.localMachineId; this.resolveRef = options.resolveWorkspaceRef; this.rootOwnershipManager = options.rootOwnershipManager; this.resolveDefinition = options.resolveRelationshipDefinition ?? (() => null); this.prepareTarget = options.prepareRelationshipTarget ?? (async () => undefined); this.recoverCopyTarget = options.recoverCopyOnceTarget; this.borrowLinkedSourceRoot = options.borrowLinkedSourceRoot; this.openMachineCarrier = options.openMachineCarrierTunnel; this.openLocalAgent = options.openLocalWorkspaceAgentStream; this.openManagedAgent = options.openManagedWorkspaceAgentStream; this.openPrivateLocalAgent = options.openPrivateLocalWorkspaceAgentStream; this.admitRelationshipTransfer = options.admitRelationshipTransfer; this.resolvePrivateRoot = options.resolvePrivateWorkspaceRoot; this.readAtTarget = options.readFileAtTarget; this.observeEntryAtTarget = options.observeEntryAtTarget; this.stageConflictResolutionAtTarget = options.stageConflictResolutionAtTarget; this.applyStagedConflictResolutionAtTarget = options.applyStagedConflictResolutionAtTarget; this.discardStagedConflictResolutionAtTarget = options.discardStagedConflictResolutionAtTarget; this.releaseConflictResolutionCaptureAtSource = options.releaseConflictResolutionCaptureAtSource; this.recoverConflictResolutionAtTarget = options.recoverConflictResolutionAtTarget; this.resolveAllDefinitions = options.resolveAllRelationshipDefinitions; this.assertConflictResolutionAuthorized = options.assertConflictResolutionAuthorized; this.probeGit = options.probeGitRuntimeDependency ?? (async (signal) => await probeScmExecutableAvailable({ bin: 'git', ...(signal ? { signal } : {}) })); this.onStatusPublished = options.onStatusPublished ?? (() => undefined); }
 
-  private assertLocalSourcePlacement(ref: WorkspaceSyncResolvedRef | null): asserts ref is WorkspaceSyncResolvedRef {
+  private assertLocalSourcePlacement(ref: WorkspaceSyncResolvedRef | null): asserts ref is Readonly<{ serverId?: string; machineId: string; rootPath: string }> {
     const serverMatches = this.localServerId === null || ref?.serverId?.trim() === this.localServerId;
-    if (!ref || ref.machineId.trim() !== this.localMachineId.trim() || !serverMatches) {
+    if (!ref || isManagedWorkspaceRefV2(ref) || executionMachineId(ref).trim() !== this.localMachineId.trim() || !serverMatches) {
       throw Object.assign(
         new Error('Workspace sync source machine is not enrolled in this Home'),
         { code: 'workspace_machine_not_enrolled' },
@@ -449,26 +485,32 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     }
   }
 
+  /** Native ingress and status projection consume the finite queue's admitted endpoints. */
+  resolveWorkspaceRef(id: string, operationId?: string): ReturnType<WorkspaceSyncControllerOptions['resolveWorkspaceRef']> {
+    const admitted = operationId ? this.queues.get(operationId)?.transfer.preparation : undefined;
+    return admitted ? admitted.workspaceRefs.find(ref => ref.id === id) ?? null : this.resolveRef(id, operationId);
+  }
+
   private async resolveLocalSourceAccess(
     definition: WorkspaceSyncRelationshipV1,
     endpointRole: 'alpha' | 'beta',
   ): Promise<Readonly<{ canonicalRoot: string; assertCurrentAuthority(): Promise<void> }> | null> {
     const [alpha, beta] = await Promise.all([
-      this.resolveRef(definition.alphaWorkspaceRefId),
-      this.resolveRef(definition.betaWorkspaceRefId),
+      this.resolveWorkspaceRef(definition.alphaWorkspaceRefId, definition.relationshipId),
+      this.resolveWorkspaceRef(definition.betaWorkspaceRefId, definition.relationshipId),
     ]);
     if (!alpha || !beta) return null;
     const roles = resolveWorkspaceSyncRelationshipEndpointRoles({
       mode: definition.mode,
       controllerMachineId: definition.controllerMachineId,
-      alphaMachineId: alpha.machineId,
-      betaMachineId: beta.machineId,
+      alphaMachineId: executionMachineId(alpha),
+      betaMachineId: executionMachineId(beta),
     });
     if (roles?.sourceEndpointRole !== endpointRole) return null;
     const source = endpointRole === 'alpha' ? alpha : beta;
-    if (source.machineId.trim() !== this.localMachineId.trim()) return null;
+    if (isManagedWorkspaceRefV2(source) || executionMachineId(source).trim() !== this.localMachineId.trim()) return null;
     this.assertLocalSourcePlacement(source);
-    const canonicalRoot = await realpath(source.rootPath).catch(() => source.rootPath);
+    const canonicalRoot = await this.resolvePrivateRoot?.(source.rootPath) ?? await realpath(source.rootPath).catch(() => source.rootPath);
     const custody = this.fences.get(definition.relationshipId);
     const sourceHandle = custody?.handles.find((handle) => (
       getPathRemainderWithinBase(handle.owner.canonicalRoot, canonicalRoot) === ''
@@ -500,9 +542,9 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
       return null;
     }
     const ref = await this.resolveRef(workspaceRefId);
-    if (!ref || ref.machineId.trim() !== this.localMachineId.trim()) return null;
+    if (!ref || isManagedWorkspaceRefV2(ref) || executionMachineId(ref).trim() !== this.localMachineId.trim()) return null;
     this.assertLocalSourcePlacement(ref);
-    const canonicalRoot = await realpath(ref.rootPath).catch(() => ref.rootPath);
+    const canonicalRoot = await this.resolvePrivateRoot?.(ref.rootPath) ?? await realpath(ref.rootPath).catch(() => ref.rootPath);
     const custody = this.fences.get(relationshipId);
     const handle = custody?.handles.find((candidate) => (
       getPathRemainderWithinBase(candidate.owner.canonicalRoot, canonicalRoot) === ''
@@ -540,14 +582,22 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
   private enqueue<T>(id: string, signal: AbortSignal | undefined, action: () => Promise<T>, material = true): Promise<T> {
     return timeWebLatencyPhase('workspaceSync.controller.enqueue', () => {
       abortIfRequested(signal);
+      // A list that overlaps this admission must retain the command's fact,
+      // even if equality suppresses its publication after completion.
+      if (material) for (const mutations of this.statusReadMutations) mutations.add(id);
       const prior = this.queues.get(id);
-      const run = (): Promise<T> => { abortIfRequested(signal); return action(); };
+      const transfer: { admission?: Promise<void> } = prior?.transfer ?? {};
+      const run = (): Promise<T> => Promise.resolve().then(() => {
+        abortIfRequested(signal);
+        transfer.admission = undefined;
+        return action();
+      });
       const next = prior ? prior.task.catch(() => {}).then(() => {
         queued.material = material;
         this.notifyActivity();
         return run();
       }) : run();
-      const queued = { task: next, material: material || prior?.material === true };
+      const queued = { task: next, material: material || prior?.material === true, transfer };
       this.queues.set(id, queued);
       this.notifyActivity();
       const settled = (): void => {
@@ -557,6 +607,13 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
       void next.then(settled, settled);
       return next;
     });
+  }
+  private async admitTransfer(id: string, signal?: AbortSignal): Promise<void> {
+    if (!this.admitRelationshipTransfer) return;
+    const transfer = this.queues.get(id)?.transfer;
+    if (!transfer) throw new Error('Workspace Sync transfer has no owning queue');
+    transfer.admission ??= this.admitRelationshipTransfer(id, signal);
+    await transfer.admission;
   }
   private enqueueAll<T>(ids: readonly string[], action: () => Promise<T>): Promise<T> {
     const ordered = [...new Set(ids)].sort();
@@ -571,14 +628,10 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
       candidate.betaWorkspaceRefId,
     ]))];
     const resolved = await Promise.all(refIds.map(async (id) => [id, await this.resolveRef(id)] as const));
-    const workspaceRefs = resolved.flatMap(([id, ref]) => ref ? [{
-      id,
-      serverId: ref.serverId ?? this.localServerId ?? 'current-home',
-      machineId: ref.machineId,
-      rootPath: ref.rootPath,
-      createdAtMs: 0,
+    const workspaceRefs: WorkspaceRefV1[] = resolved.flatMap(([id, ref]) => ref ? [{
+      ...ref, id, serverId: ref.serverId ?? this.localServerId ?? 'current-home', createdAtMs: 0,
     }] : []);
-    return deriveWorkspaceSyncTopology({ workspaceRefs, relationships, serverId: this.localServerId ?? undefined });
+    return { ...deriveWorkspaceSyncTopology({ workspaceRefs, relationships, serverId: this.localServerId ?? undefined }), workspaceRefs };
   }
   private async readDefinitionsForOperation(): Promise<readonly WorkspaceSyncRelationshipV1[] | undefined> {
     const saved = await this.resolveAllDefinitions?.();
@@ -609,13 +662,24 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     this.notifyActivity();
     for (const listener of this.listeners.get(status.relationshipId) ?? []) listener(status);
     this.onStatusPublished(status);
-    this.reconcileStatusObservation(status.relationshipId);
+    this.reconcileStatusObservation();
     return status;
   }
 
-  private shouldObserveStatus(id: string): boolean {
+  private projectObservedStatus(id: string, observed: WorkspaceSyncStatusV1 | null): WorkspaceSyncStatusV1 | null {
+    const held = this.statuses.get(id);
+    // A preparation failure has no native session to supply its status.
+    if (!observed && held?.state === 'error' && this.definitions.has(id)) return held;
+    // Recovery pauses belong to the controller, not the native status reader.
+    // A fresh engine observation cannot clear one; a command or changed desired
+    // definition must settle recovery before publishing its replacement.
+    if (held?.state !== 'paused' || !isRecoveryHoldCode(held.errorCode)) return observed;
+    return observed ? { ...observed, state: 'paused', errorCode: held.errorCode } : held;
+  }
+
+  private shouldObserveStatus(): boolean {
     // Publication forwards our own commands; it is not a status consumer.
-    return !this.shuttingDown && ((this.listeners.get(id)?.size ?? 0) > 0 || this.statusWatches.watcherCount() > 0);
+    return !this.shuttingDown && (this.listeners.size > 0 || this.statusWatches.watcherCount() > 0);
   }
 
   private notifyStatusWatch(): void {
@@ -624,9 +688,9 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     for (const listener of this.statusWatchListeners) listener();
   }
 
-  private reconcileStatusObservation(id: string): void {
-    const current = this.statusObservations.get(id);
-    if (!this.shouldObserveStatus(id)) {
+  private reconcileStatusObservation(): void {
+    const current = this.statusObservation;
+    if (!this.shouldObserveStatus()) {
       current?.abort.abort();
       return;
     }
@@ -634,54 +698,59 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     const abort = new AbortController();
     const observation = {
       abort,
-      task: this.observeStatus(id, abort.signal),
+      task: this.observeStatus(abort.signal),
     };
-    this.statusObservations.set(id, observation);
+    this.statusObservation = observation;
     void observation.task.finally(() => {
-      if (this.statusObservations.get(id) !== observation) return;
-      this.statusObservations.delete(id);
-      this.reconcileStatusObservation(id);
+      if (this.statusObservation !== observation) return;
+      this.statusObservation = undefined;
+      this.reconcileStatusObservation();
     }).catch(() => undefined);
   }
 
-  private async observeStatus(id: string, signal: AbortSignal): Promise<void> {
-    while (!signal.aborted && this.shouldObserveStatus(id)) {
+  private async observeStatus(signal: AbortSignal): Promise<void> {
+    let failedAttempts = 0;
+    while (!signal.aborted && this.shouldObserveStatus()) {
       try {
-        const observed = await this.enqueue(id, signal, async () => {
-          if (!this.shouldObserveStatus(id)) return null;
-          await this.lifecycle.start();
-          return await this.adapter.get(id, signal);
-        }, false);
-        if (!signal.aborted && this.shouldObserveStatus(id)) {
-          if (observed) this.publish(observed);
-          else if (this.statuses.delete(id)) this.notifyStatusWatch();
-        }
+        await this.lifecycle.start();
+        // The native cursor covers the whole engine. Read once without
+        // making unrelated rows wait for another relationship's mutation.
+        const nextStateIndex = await this.adapter.waitForChange(this.statusObservationStateIndex, signal);
+        abortIfRequested(signal);
+        await this.refreshStatusProjection(signal);
+        // Keep the applied cursor across watch renewals. A cancelled/failed
+        // list never checkpoints data that has not reached the projection.
+        this.statusObservationStateIndex = nextStateIndex;
+        failedAttempts = 0;
       } catch (error) {
         if (signal.aborted || this.shuttingDown || (error instanceof Error && error.name === 'AbortError')) return;
         // Runtime readiness owns engine availability errors. Preserve the
         // last known relationship projection and retry while demand remains.
+        this.statusObservationStateIndex = '0';
+        failedAttempts += 1;
+        await waitForStatusRecovery(signal, failedAttempts);
       }
-      if (!signal.aborted && this.shouldObserveStatus(id)) await waitForStatusObservation(signal);
     }
   }
 
   private async stopAllStatusObservations(): Promise<void> {
-    const observations = [...this.statusObservations.values()];
-    for (const observation of observations) observation.abort.abort();
-    await Promise.all(observations.map(async ({ task }) => await task));
+    const observation = this.statusObservation;
+    observation?.abort.abort();
+    await observation?.task;
   }
   private async acquireRoots(
     definition: WorkspaceSyncRelationshipV1,
     carriedHandles: readonly WorkspaceRootOwnershipHandle[] = [],
     roles: readonly ('alpha' | 'beta')[] = ['alpha', 'beta'],
     copyOperationId?: string,
+    signal?: AbortSignal,
   ): Promise<WorkspaceRootOwnershipHandle[]> {
     const candidates: { role: 'alpha' | 'beta'; canonicalRoot: string }[] = [];
     for (const role of roles) {
       const id = role === 'alpha' ? definition.alphaWorkspaceRefId : definition.betaWorkspaceRefId;
-      const ref = await this.resolveRef(id, copyOperationId);
-      if (!ref || ref.machineId !== this.localMachineId) continue;
-      const canonicalRoot = await realpath(ref.rootPath).catch(() => ref.rootPath);
+      const ref = await this.resolveWorkspaceRef(id, copyOperationId ?? definition.relationshipId);
+      if (!ref || isManagedWorkspaceRefV2(ref) || executionMachineId(ref) !== this.localMachineId) continue;
+      const canonicalRoot = await this.resolvePrivateRoot?.(ref.rootPath) ?? await realpath(ref.rootPath).catch(() => ref.rootPath);
       if (carriedHandles.some((handle) => (
         getPathRemainderWithinBase(handle.owner.canonicalRoot, canonicalRoot) === ''
         && getPathRemainderWithinBase(canonicalRoot, handle.owner.canonicalRoot) === ''
@@ -703,13 +772,14 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
           // sessions. A staged target may not exist until the owning transaction
           // bootstraps it; this reservation neither opens it nor admits I/O.
           ...(!definition.enabled ? { deferRootIdentityBinding: true as const } : {}),
+          ...(signal ? { signal } : {}),
         });
         if ('kind' in result) throw Object.assign(new Error('Workspace root is already in use'), { code: 'workspace_root_in_use', existing: result.existing, role });
         handles.push(result);
       }
       return handles;
     } catch (error) {
-      await this.releaseRootHandles(handles);
+      await this.releaseRootHandles(handles).catch(cleanup => reportRootCleanup(cleanup, definition.relationshipId));
       throw error;
     }
   }
@@ -719,17 +789,17 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
    * The handle is carried into the remaining acquisition instead of being taken
    * twice, because the root owner rejects an exact re-acquisition.
    */
-  private async acquireSourceRoots(definition: WorkspaceSyncRelationshipV1): Promise<WorkspaceRootOwnershipHandle[]> {
+  private async acquireSourceRoots(definition: WorkspaceSyncRelationshipV1, signal?: AbortSignal): Promise<WorkspaceRootOwnershipHandle[]> {
     const [alpha, beta] = await Promise.all([
-      this.resolveRef(definition.alphaWorkspaceRefId),
-      this.resolveRef(definition.betaWorkspaceRefId),
+      this.resolveWorkspaceRef(definition.alphaWorkspaceRefId, definition.relationshipId),
+      this.resolveWorkspaceRef(definition.betaWorkspaceRefId, definition.relationshipId),
     ]);
     if (!alpha || !beta) return [];
     const roles = resolveWorkspaceSyncRelationshipEndpointRoles({
       mode: definition.mode,
       controllerMachineId: definition.controllerMachineId,
-      alphaMachineId: alpha.machineId,
-      betaMachineId: beta.machineId,
+      alphaMachineId: executionMachineId(alpha),
+      betaMachineId: executionMachineId(beta),
     });
     // An unresolvable direction is target preparation's typed error to raise.
     if (!roles) return [];
@@ -738,7 +808,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     const hubWorkspaceRefId = roles.sourceEndpointRole === 'alpha'
       ? definition.alphaWorkspaceRefId
       : definition.betaWorkspaceRefId;
-    const canonicalRoot = await realpath(source.rootPath).catch(() => source.rootPath);
+    const canonicalRoot = await this.resolvePrivateRoot?.(source.rootPath) ?? await realpath(source.rootPath).catch(() => source.rootPath);
     const key = JSON.stringify([definition.controllerMachineId.trim(), hubWorkspaceRefId]);
     let participation = this.sharedHubParticipations.get(key);
     if (participation && participation.canonicalRoot !== canonicalRoot) {
@@ -751,6 +821,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
         ownerId: hubWorkspaceRefId,
         canonicalRoot,
         operation: 'sync',
+        ...(signal ? { signal } : {}),
       }).then((result) => {
         if ('kind' in result) {
           throw Object.assign(new Error('Workspace root is already in use'), {
@@ -762,9 +833,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
         return result;
       });
       participation = {
-        key,
         hubWorkspaceRefId,
-        controllerMachineId: definition.controllerMachineId.trim(),
         canonicalRoot,
         acquisition,
         members: new Set(),
@@ -788,11 +857,8 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
       return [handle];
     } catch (error) {
       if (acquired) {
-        try {
-          await this.releaseSharedHubParticipation(definition.relationshipId);
-        } catch (cleanupError) {
-          throw new AggregateError([error, cleanupError], 'Workspace sync hub admission and custody cleanup failed');
-        }
+        await this.releaseSharedHubParticipation(definition.relationshipId)
+          .catch(cleanup => reportRootCleanup(cleanup, definition.relationshipId));
       } else {
         participation.members.delete(definition.relationshipId);
         participantKeys.delete(key);
@@ -814,7 +880,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     if (!participation) return [];
     const ref = await this.resolveRef(hubWorkspaceRefId);
     this.assertLocalSourcePlacement(ref);
-    const canonicalRoot = await realpath(ref.rootPath).catch(() => ref.rootPath);
+    const canonicalRoot = await this.resolvePrivateRoot?.(ref.rootPath) ?? await realpath(ref.rootPath).catch(() => ref.rootPath);
     if (participation.canonicalRoot !== canonicalRoot) {
       throw Object.assign(new Error('Workspace sync hub root changed after admission'), {
         code: 'workspace_root_ownership_lost',
@@ -837,7 +903,6 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
   }
 
   async borrowSourceRootForCopy(operationId: string, workspaceRefId: string): Promise<WorkspaceSyncSourceRootLoan | null> {
-    this.assertStateAvailable();
     const shared = await this.borrowSharedHubSource(operationId, workspaceRefId);
     if (shared.length > 0) {
       return { handle: shared[0]!, release: async () => await this.releaseSharedHubParticipation(operationId) };
@@ -957,10 +1022,12 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
   }
   private trackOwnedIngress(
     id: string,
+    role: 'alpha' | 'beta',
     owned: WorkspaceSyncOwnedLocalAgent,
   ): Duplex {
     const entries = this.activeIngress.get(id) ?? new Set();
     const entry: ActiveWorkspaceSyncIngress = {
+      role,
       stream: owned.stream,
       stop: owned.stop,
       cleanupAttempt: null,
@@ -970,11 +1037,10 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     this.notifyActivity();
     owned.stream.once('close', () => {
       const cleanup = this.settleOwnedIngress(id, entry);
-      void cleanup.then(undefined, (error: unknown) => {
+      void cleanup.then(undefined, () => {
         // The controller remains the owner after event-driven cleanup fails.
         // A concurrent terminate observes this same rejection, while a later
         // terminate/shutdown retries the retained entry.
-        entry.cleanupFailure = error;
       });
     });
     return owned.stream;
@@ -999,6 +1065,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     }
   }
   private async releaseCopyOperation(id: string): Promise<void> {
+    await this.closeActiveIngress(id);
     const handles = this.copyOwnedFences.get(id) ?? [];
     await this.releaseRootHandles(handles);
     const releaseSource = this.copySourceReleases.get(id);
@@ -1038,7 +1105,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
       this.resolveRef(valid.betaWorkspaceRefId, valid.operationId),
     ]);
     if (valid.controllerMachineId !== this.localMachineId || !alpha || !beta
-      || alpha.machineId !== this.localMachineId) {
+      || isManagedWorkspaceRefV2(alpha) || executionMachineId(alpha) !== this.localMachineId) {
       await this.adapter.terminate(valid.operationId);
       return null;
     }
@@ -1069,7 +1136,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
       this.copyFences.set(valid.operationId, [...borrowed, ...acquired]);
       this.copyOwnedFences.set(valid.operationId, acquired);
       try {
-        if (beta.machineId !== this.localMachineId) {
+        if (isManagedWorkspaceRefV2(beta) || executionMachineId(beta) !== this.localMachineId) {
           if (!this.recoverCopyTarget) throw Object.assign(new Error('Workspace copy target recovery is unavailable'), { code: 'peer_unavailable' });
           const target = await this.recoverCopyTarget(valid);
           this.copyTargetReleases.set(valid.operationId, target.release);
@@ -1114,12 +1181,12 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     valid: WorkspaceSyncRelationshipV1,
     signal?: AbortSignal,
     preparation?: WorkspaceSyncRelationshipPreparation,
-    assertExpectedCurrent?: () => Promise<void>,
   ): Promise<WorkspaceSyncStatusV1> {
     if (valid.controllerMachineId !== this.localMachineId) {
       throw Object.assign(new Error('Workspace sync controller machine is unavailable'), { code: 'controller_unavailable' });
     }
-    await this.assertRuntimeTopologyAdmission(valid);
+    if (!this.queues.get(valid.relationshipId)?.transfer.preparation) await this.assertRuntimeTopologyAdmission(valid);
+    await this.admitTransfer(valid.relationshipId, signal);
     const previous = this.definitions.get(valid.relationshipId);
     const recoveringOwnership = previous !== undefined && this.ownershipLost.has(valid.relationshipId);
     const needsOwnership = !previous || recoveringOwnership || !this.fences.has(valid.relationshipId);
@@ -1130,62 +1197,99 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     let acquiredHandles: WorkspaceRootOwnershipHandle[] | undefined;
     let sourceHandles: WorkspaceRootOwnershipHandle[] = [];
     try {
-      if (assertExpectedCurrent) await assertExpectedCurrent();
       if (needsOwnership) {
-        sourceHandles = await this.acquireSourceRoots(valid);
+        sourceHandles = await this.acquireSourceRoots(valid, signal);
       }
-      if (assertExpectedCurrent) await assertExpectedCurrent();
       const targetPreparation = await this.withSourceSeedAuthorization(valid, sourceHandles, async () => (
-        await this.prepareTarget(valid, signal, preparation)
+        await this.prepareTarget(valid, signal, preparation, this.queues.get(valid.relationshipId)?.transfer.preparation)
       ));
       const carriedHandles = [...sourceHandles, ...(targetPreparation?.ownershipHandles ?? [])];
       if (needsOwnership) {
-        if (assertExpectedCurrent) await assertExpectedCurrent();
-        acquiredHandles = await this.acquireRoots(valid, carriedHandles);
+        acquiredHandles = await this.acquireRoots(valid, carriedHandles, undefined, undefined, signal);
         this.fences.set(valid.relationshipId, {
           handles: [...carriedHandles, ...acquiredHandles],
           ownedHandles: [...acquiredHandles],
         });
       }
-      if (!previous) this.definitions.set(valid.relationshipId, valid);
+      const runtimeDefinition = !valid.enabled && preparation?.transient ? { ...valid, enabled: true } : valid;
+      if (needsOwnership) this.definitions.set(valid.relationshipId, runtimeDefinition);
       await this.assertRelationshipOwnershipCurrent(valid.relationshipId);
       await this.recoverConflictResolutionForRelationship(valid, signal);
-      if (assertExpectedCurrent) await assertExpectedCurrent();
       await this.lifecycle.start();
-      const runtimeDefinition = !valid.enabled && preparation?.transient ? { ...valid, enabled: true } : valid;
-      if (assertExpectedCurrent) await assertExpectedCurrent();
       const status = await this.adapter.ensure(runtimeDefinition, signal);
       // A cold staged row may already occupy definitions. After successful
       // transient engine admission, retain its live definition, not that
       // disabled restart intent, for the existing reconciliation owner.
-      this.definitions.set(valid.relationshipId, runtimeDefinition);
+      // Reacquired roots own a new physical custody lifetime, even when the
+      // saved definition is unchanged. Pending ingress from lost roots retires.
+      if (needsOwnership) this.definitions.set(valid.relationshipId, runtimeDefinition);
+      else this.retainLiveDefinition(runtimeDefinition);
       if (preparation?.transient) this.transientDefinitions.add(valid.relationshipId);
       else this.transientDefinitions.delete(valid.relationshipId);
+      const [ensuredAlpha, ensuredBeta] = await Promise.all([
+        this.resolveWorkspaceRef(valid.alphaWorkspaceRefId, valid.relationshipId),
+        this.resolveWorkspaceRef(valid.betaWorkspaceRefId, valid.relationshipId),
+      ]);
+      if (ensuredAlpha && ensuredBeta) {
+        this.preparedEndpoints.set(valid.relationshipId, {
+          alpha: {
+            rootPath: ensuredAlpha.rootPath,
+            machineId: executionMachineId(ensuredAlpha).trim(),
+            ...(isManagedWorkspaceRefV2(ensuredAlpha) ? { managedId: ensuredAlpha.managedId } : {}),
+          },
+          beta: {
+            rootPath: ensuredBeta.rootPath,
+            machineId: executionMachineId(ensuredBeta).trim(),
+            ...(isManagedWorkspaceRefV2(ensuredBeta) ? { managedId: ensuredBeta.managedId } : {}),
+          },
+        });
+      } else {
+        this.preparedEndpoints.delete(valid.relationshipId);
+      }
       this.ownershipLost.delete(valid.relationshipId);
       return this.publish(status);
     } catch (error) {
       if (needsOwnership) {
-        if (!previous) this.definitions.delete(valid.relationshipId);
+        if (previous) this.definitions.set(valid.relationshipId, previous);
+        else this.definitions.delete(valid.relationshipId);
         if (!previous) this.transientDefinitions.delete(valid.relationshipId);
-        await this.releaseRootHandles(acquiredHandles ?? []);
-        await this.releaseSharedHubParticipation(valid.relationshipId);
+        if (!previous) this.preparedEndpoints.delete(valid.relationshipId);
+        await this.releaseRootHandles(acquiredHandles ?? []).catch(cleanup => reportRootCleanup(cleanup, valid.relationshipId));
+        await this.releaseSharedHubParticipation(valid.relationshipId).catch(cleanup => reportRootCleanup(cleanup, valid.relationshipId));
         this.fences.delete(valid.relationshipId);
       }
       throw error;
     }
   }
+  private retainLiveDefinition(definition: WorkspaceSyncRelationshipV1): void {
+    // Native ingress captures this identity while opening. Refreshing the same
+    // schema-owned value with unchanged root custody preserves it; changed intent replaces it.
+    const current = this.definitions.get(definition.relationshipId);
+    if (!current || !isDeepStrictEqual(current, definition)) {
+      this.definitions.set(definition.relationshipId, definition);
+    }
+  }
   private async recoverConflictResolutionForRelationship(
     definition: WorkspaceSyncRelationshipV1,
     signal?: AbortSignal,
+    options?: Readonly<{ skipRemoteBeta?: boolean }>,
   ): Promise<void> {
     return await timeWebLatencyPhase('workspaceSync.controller.recovery', async () => {
       if (!this.recoverConflictResolutionAtTarget) return;
-      for (const workspaceRefId of [definition.alphaWorkspaceRefId, definition.betaWorkspaceRefId]) {
-        const ref = await this.resolveRef(workspaceRefId);
+      let skippedRemoteBeta = false;
+      for (const [role, workspaceRefId] of [
+        ['alpha', definition.alphaWorkspaceRefId],
+        ['beta', definition.betaWorkspaceRefId],
+      ] as const) {
+        const ref = await this.resolveWorkspaceRef(workspaceRefId, definition.relationshipId);
         if (!ref) throw Object.assign(new Error('Workspace conflict recovery endpoint is unavailable'), { code: 'peer_unavailable' });
+        if (role === 'beta' && options?.skipRemoteBeta && executionMachineId(ref) !== this.localMachineId) {
+          skippedRemoteBeta = true;
+          continue;
+        }
         const result = await this.recoverConflictResolutionAtTarget({
           relationshipId: definition.relationshipId,
-          targetMachineId: ref.machineId,
+          targetMachineId: executionMachineId(ref),
           targetWorkspaceRefId: workspaceRefId,
           ...(signal ? { signal } : {}),
         });
@@ -1195,29 +1299,62 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
           });
         }
       }
+      if (!skippedRemoteBeta) {
+        this.conflictRecoveryPending.delete(definition.relationshipId);
+      }
     });
   }
-  async get(id: string, signal?: AbortSignal): Promise<WorkspaceSyncStatusV1 | null> { this.assertStateAvailable(); abortIfRequested(signal); await this.lifecycle.start(); return await this.adapter.get(id, signal); }
-  async list(signal?: AbortSignal): Promise<readonly WorkspaceSyncStatusV1[]> { this.assertStateAvailable(); abortIfRequested(signal); await this.lifecycle.start(); return await this.adapter.list(signal); }
-  async watchStatuses(request: WorkspaceSyncStatusWatchRequestV1, signal?: AbortSignal): Promise<WorkspaceSyncStatusWatchResultV1> {
-    this.assertStateAvailable();
-    if (signal?.aborted) return { changed: false };
-    if (this.shuttingDown) throw Object.assign(new Error('Workspace sync runtime is unavailable'), { code: 'workspace_sync_unavailable' });
-    // A new viewer reads fresh, including changes made while nobody was watching.
-    // Renewals use the retained projection; only parked demand observes the engine.
-    if (request.sinceRevision === undefined) {
-      const previous = new Map(this.statuses);
-      const statuses = await this.list(signal);
+  async get(id: string, signal?: AbortSignal): Promise<WorkspaceSyncStatusV1 | null> { abortIfRequested(signal); await this.lifecycle.start(); return this.projectObservedStatus(id, await this.adapter.get(id, signal)); }
+  async list(signal?: AbortSignal, relationshipIds?: ReadonlySet<string>): Promise<readonly WorkspaceSyncStatusV1[]> {
+    abortIfRequested(signal);
+    await this.lifecycle.start();
+    if (relationshipIds !== undefined) {
+      return (await Promise.all([...relationshipIds].map(id => this.get(id, signal))))
+        .filter((status): status is WorkspaceSyncStatusV1 => status !== null);
+    }
+    const observed = new Map((await this.adapter.list(signal)).map(status => [status.relationshipId, status]));
+    for (const id of this.statuses.keys()) {
+      const projected = this.projectObservedStatus(id, observed.get(id) ?? null);
+      if (projected) observed.set(id, projected);
+    }
+    return [...observed.values()];
+  }
+  private async refreshStatusProjection(signal?: AbortSignal, relationshipIds?: ReadonlySet<string>): Promise<readonly WorkspaceSyncStatusV1[]> {
+    const previous = relationshipIds === undefined ? new Map(this.statuses)
+      : new Map([...relationshipIds].flatMap(id => {
+        const status = this.statuses.get(id);
+        return status ? [[id, status] as const] : [];
+      }));
+    // Track only mutations overlapping this read. Queued/in-flight commands
+    // already own their row; admissions during the read mark it above.
+    const mutations = new Set([...this.queues].filter(([, queued]) => queued.material).map(([id]) => id));
+    this.statusReadMutations.add(mutations);
+    try {
+      const statuses = await this.list(signal, relationshipIds);
       abortIfRequested(signal);
       const ids = new Set(statuses.map(status => status.relationshipId));
       for (const [id, status] of previous) {
-        if (!ids.has(id) && this.statuses.get(id) === status && this.statuses.delete(id)) this.notifyStatusWatch();
+        if (!mutations.has(id) && !ids.has(id) && this.statuses.get(id) === status && this.statuses.delete(id)) this.notifyStatusWatch();
       }
-      // A lifecycle command can publish while the native read is in flight.
-      // Preserve its newer fact rather than overwriting it with that read.
       for (const status of statuses) {
-        if (this.statuses.get(status.relationshipId) === previous.get(status.relationshipId)) this.publish(status);
+        const id = status.relationshipId;
+        if (!mutations.has(id) && this.statuses.get(id) === previous.get(id)) this.publish(status);
       }
+      return statuses;
+    } finally {
+      this.statusReadMutations.delete(mutations);
+    }
+  }
+
+  async watchStatuses(request: WorkspaceSyncStatusWatchRequestV1, signal?: AbortSignal, admittedRelationshipIds?: ReadonlySet<string>): Promise<WorkspaceSyncStatusWatchResultV1> {
+    if (signal?.aborted) return { changed: false };
+    if (this.shuttingDown) throw Object.assign(new Error('Workspace sync runtime is unavailable'), { code: 'workspace_sync_unavailable' });
+    const relationshipIds = request.relationshipIds === undefined ? admittedRelationshipIds
+      : new Set(request.relationshipIds.filter(id => admittedRelationshipIds === undefined || admittedRelationshipIds.has(id)));
+    // A new viewer reads fresh, including changes made while nobody was watching.
+    // Renewals use the retained projection; only parked demand observes the engine.
+    if (request.sinceRevision === undefined) {
+      await this.refreshStatusProjection(signal, relationshipIds);
     }
     const result = await this.statusWatches.parkWatch({
       isNewer: () => request.sinceRevision !== this.statusRevision,
@@ -1225,15 +1362,18 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
         this.statusWatchListeners.add(listener);
         return () => { this.statusWatchListeners.delete(listener); };
       },
-      read: () => ({ revision: this.statusRevision, statuses: [...this.statuses.values()] }),
+      read: () => ({ revision: this.statusRevision, statuses: relationshipIds === undefined
+        ? [...this.statuses.values()]
+        : [...relationshipIds].flatMap(id => {
+          const status = this.statuses.get(id);
+          return status ? [status] : [];
+        }) }),
       signal,
-      windowMs: MACHINE_WATCH_WINDOW_MS,
     });
     if (this.shuttingDown) throw Object.assign(new Error('Workspace sync runtime is unavailable'), { code: 'workspace_sync_unavailable' });
     return result;
   }
   async ensure(definition: WorkspaceSyncRelationshipV1, signal?: AbortSignal, preparation?: WorkspaceSyncRelationshipPreparation): Promise<WorkspaceSyncStatusV1> {
-    this.assertStateAvailable();
     const valid = validateWorkspaceSyncRelationship(definition);
     return this.enqueueAll([
       valid.relationshipId,
@@ -1244,10 +1384,33 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
       return await this.ensureWithinQueue(valid, signal, preparation);
     });
   }
+  private async borrowManagedCopySource(
+    operation: WorkspaceSyncCopyOnceV1,
+    source: ManagedWorkspaceRefV2,
+    retained: boolean,
+  ): Promise<WorkspaceSyncSourceRootLoan | null> {
+    if (source.serverId === this.localServerId && source.controller.machineId === this.localMachineId) {
+      if (retained) return null;
+      const loan = await this.borrowLinkedSourceRoot?.(operation.operationId, source.id);
+      if (loan) return loan;
+    }
+    throw Object.assign(new Error('Workspace copy source was not admitted on this controller'), {
+      code: 'workspace_machine_not_enrolled',
+    });
+  }
+  private async borrowEnrolledCopySource(
+    operation: WorkspaceSyncCopyOnceV1,
+    source: WorkspaceSyncResolvedRef | null,
+    custodyRetained: boolean,
+  ): Promise<WorkspaceSyncSourceRootLoan | null> {
+    this.assertLocalSourcePlacement(source);
+    return custodyRetained ? null : await this.borrowSourceRootForCopy(operation.operationId, operation.alphaWorkspaceRefId);
+  }
   async copyOnce(input: WorkspaceSyncCopyOnceV1, signal?: AbortSignal, ownershipHandles?: readonly WorkspaceRootOwnershipHandle[]): Promise<WorkspaceSyncStatusV1> {
-    this.assertStateAvailable();
     const valid = WorkspaceSyncCopyOnceV1Schema.parse(input);
     return this.enqueue(valid.operationId, signal, async () => {
+      this.activeCopyOnceIds.add(valid.operationId);
+      try {
       if (valid.controllerMachineId !== this.localMachineId) {
         throw Object.assign(new Error('Workspace sync controller machine is unavailable'), { code: 'controller_unavailable' });
       }
@@ -1257,34 +1420,28 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
       }
       await this.assertContentSelectionRuntimeDependencies(valid.contentPolicy, signal);
       const source = await this.resolveRef(valid.alphaWorkspaceRefId, valid.operationId);
-      this.assertLocalSourcePlacement(source);
-      const sourceLoan = retained || ownershipHandles?.length
-        ? null
-        : await this.borrowSourceRootForCopy(valid.operationId, valid.alphaWorkspaceRefId);
-      const borrowedHubHandles = sourceLoan ? [sourceLoan.handle] : [];
+      const managedSource = source && isManagedWorkspaceRefV2(source) ? source : null;
+      const sourceLoan = managedSource
+        ? await this.borrowManagedCopySource(valid, managedSource, retained !== undefined)
+        : await this.borrowEnrolledCopySource(valid, source, retained !== undefined || Boolean(ownershipHandles?.length));
       if (sourceLoan) this.copySourceReleases.set(valid.operationId, sourceLoan.release);
-      const carriedOwnershipHandles = [...(ownershipHandles ?? []), ...borrowedHubHandles];
+      // Path equality is meaningful only within one filesystem. A guest loan
+      // must never satisfy the controller target's local root acquisition.
+      const carriedOwnershipHandles = [...(ownershipHandles ?? []), ...(sourceLoan && !managedSource ? [sourceLoan.handle] : [])];
       let acquiredHandles: WorkspaceRootOwnershipHandle[];
       try {
         acquiredHandles = retained ? [] : await this.acquireRoots({
             v: 1, relationshipId: valid.operationId, controllerMachineId: valid.controllerMachineId,
             alphaWorkspaceRefId: valid.alphaWorkspaceRefId, betaWorkspaceRefId: valid.betaWorkspaceRefId,
             mode: 'keep_synced', contentPolicy: valid.contentPolicy, enabled: true, createdAtMs: 0, updatedAtMs: 0,
-          }, carriedOwnershipHandles, ['alpha', 'beta'], valid.operationId);
+          }, carriedOwnershipHandles, ['alpha', 'beta'], valid.operationId, signal);
       } catch (error) {
-        try {
-          if (sourceLoan) {
-            await sourceLoan.release();
-            this.copySourceReleases.delete(valid.operationId);
-          }
-        } catch (cleanupError) {
-          throw new AggregateError([error, cleanupError], 'Workspace copy admission and hub custody cleanup failed');
-        }
+        await this.releaseCopyOperation(valid.operationId).catch(cleanup => reportRootCleanup(cleanup, valid.operationId));
         throw error;
       }
       const handles = retained
         ? this.copyFences.get(valid.operationId) ?? []
-        : [...carriedOwnershipHandles, ...acquiredHandles];
+        : [...carriedOwnershipHandles, ...acquiredHandles, ...(managedSource && sourceLoan ? [sourceLoan.handle] : [])];
       if (!retained) {
         this.copyOperations.set(valid.operationId, valid);
         this.copyFences.set(valid.operationId, handles);
@@ -1305,71 +1462,124 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
               });
             }
           }
-          await this.releaseCopyOperation(valid.operationId);
           throw Object.assign(new Error('Workspace root ownership was lost'), { code: 'workspace_root_ownership_lost' });
         }
         const result = assertWorkspaceSyncStatusClean(this.publish(await this.adapter.copyOnce(valid, signal)));
-        await this.releaseCopyOperation(valid.operationId);
+        this.copyOperations.delete(valid.operationId);
+        await this.releaseCopyOperation(valid.operationId).catch(cleanup => reportRootCleanup(cleanup, valid.operationId));
         return result;
       } catch (error) {
-        if (!isIndeterminate(error)) await this.releaseCopyOperation(valid.operationId);
+        if (!isIndeterminate(error)) {
+          // A settled refusal cannot become copy work again during reconciliation.
+          this.copyOperations.delete(valid.operationId);
+          await this.releaseCopyOperation(valid.operationId).catch(cleanup => reportRootCleanup(cleanup, valid.operationId));
+        }
         throw error;
+      }
+      } finally {
+        this.activeCopyOnceIds.delete(valid.operationId);
       }
     });
   }
-  private async assertFlushExpectationCurrent(id: string, expected: WorkspaceSyncFlushExpectation): Promise<void> {
-    const definition = this.definitions.get(id) ?? await this.resolveDefinition(id);
-    if (!definition || !definition.enabled || expected.relationship.relationshipId !== id
-      || !areWorkspaceSyncRelationshipDefinitionsEqual(definition, expected.relationship)) {
-      throw Object.assign(new Error('Workspace sync relationship changed before preparation'), { code: 'relationship_changed' });
-    }
-    for (const refId of [definition.alphaWorkspaceRefId, definition.betaWorkspaceRefId]) {
-      const matches = expected.workspaceRefs.filter(ref => ref.id === refId);
-      const actual = await this.resolveRef(refId);
-      const selected = matches.length === 1 ? matches[0] : undefined;
-      if (!selected || !actual || (actual.serverId ?? this.localServerId) !== selected.serverId
-        || actual.machineId !== selected.machineId || actual.rootPath !== selected.rootPath) {
-        throw Object.assign(new Error('Workspace sync endpoint changed before preparation'), { code: 'relationship_changed' });
-      }
-    }
-    await expected.assertCurrent();
-  }
   async flush(id: string, signal?: AbortSignal, expected?: WorkspaceSyncFlushExpectation): Promise<WorkspaceSyncStatusV1> { return this.enqueue(id, signal, () => timeWebLatencyPhase('workspaceSync.controller.flush', async () => {
-    this.assertStateAvailable();
-    const assertExpectedCurrent = expected ? async () => {
-      abortIfRequested(signal);
-      await this.assertFlushExpectationCurrent(id, expected);
-    } : undefined;
-    if (assertExpectedCurrent) await assertExpectedCurrent();
-    if (this.ownershipLost.has(id)) throw Object.assign(new Error('Workspace root ownership was lost'), { code: 'workspace_root_ownership_lost' });
-    if (!this.definitions.has(id)) {
-      const definition = await this.resolveDefinition(id);
-      if (!definition) throw Object.assign(new Error('Workspace sync relationship is not ready'), { code: 'relationship_not_ready' });
-      await this.ensureWithinQueue(validateWorkspaceSyncRelationship(definition), signal, undefined, assertExpectedCurrent);
+    const transfer = this.queues.get(id)!.transfer;
+    if (expected) {
+      transfer.preparation = expected;
+      transfer.admission = Promise.resolve();
     }
-    const definition = this.definitions.get(id);
-    if (definition) await this.recoverConflictResolutionForRelationship(definition, signal);
-    await this.lifecycle.start();
-    await this.assertRelationshipOwnershipCurrent(id);
-    if (assertExpectedCurrent) await assertExpectedCurrent();
-    return this.publish(await this.adapter.flush(id, signal));
+    try {
+      await this.admitTransfer(id, signal);
+      if (this.ownershipLost.has(id)) throw Object.assign(new Error('Workspace root ownership was lost'), { code: 'workspace_root_ownership_lost' });
+      const existing = this.definitions.get(id);
+      const currentStatus = this.statuses.get(id);
+      const healthyWarmRelationship = existing !== undefined
+        && existing.enabled === true
+        && !this.transientDefinitions.has(id)
+        && this.fences.has(id)
+        && currentStatus !== undefined
+        && !currentStatus.errorCode
+        && (currentStatus.state === 'watching' || currentStatus.state === 'flushing')
+        && currentStatus.conflictCount === 0
+        && currentStatus.endpointStates.alpha !== null
+        && currentStatus.endpointStates.beta !== null
+        && currentStatus.endpointStates.alpha.connected
+        && currentStatus.endpointStates.beta.connected
+        && currentStatus.endpointStates.alpha.scanProblemCount === 0
+        && currentStatus.endpointStates.alpha.transitionProblemCount === 0
+        && currentStatus.endpointStates.beta.scanProblemCount === 0
+        && currentStatus.endpointStates.beta.transitionProblemCount === 0;
+      const prepared = this.preparedEndpoints.get(id);
+      const expectedAlpha = expected?.workspaceRefs.find(ref => ref.id === expected.relationship.alphaWorkspaceRefId);
+      const expectedBeta = expected?.workspaceRefs.find(ref => ref.id === expected.relationship.betaWorkspaceRefId);
+      const expectedEndpointsMatch = prepared !== undefined
+        && expectedAlpha !== undefined
+        && expectedBeta !== undefined
+        && expectedAlpha.rootPath === prepared.alpha.rootPath
+        && executionMachineId(expectedAlpha).trim() === prepared.alpha.machineId
+        && (isManagedWorkspaceRefV2(expectedAlpha) ? expectedAlpha.managedId : undefined) === prepared.alpha.managedId
+        && expectedBeta.rootPath === prepared.beta.rootPath
+        && executionMachineId(expectedBeta).trim() === prepared.beta.machineId
+        && (isManagedWorkspaceRefV2(expectedBeta) ? expectedBeta.managedId : undefined) === prepared.beta.managedId;
+      const warmExpectedMatches = expected !== undefined
+        && healthyWarmRelationship
+        && expected.relationship.enabled === true
+        && areWorkspaceSyncRelationshipDefinitionsEqual(existing, expected.relationship)
+        && expectedEndpointsMatch;
+      let ensured = false;
+      if ((expected && !warmExpectedMatches) || !existing) {
+        const definition = expected?.relationship ?? await this.resolveDefinition(id);
+        if (!definition) throw Object.assign(new Error('Workspace sync relationship is not ready'), { code: 'relationship_not_ready' });
+        await this.ensureWithinQueue(validateWorkspaceSyncRelationship(definition), signal);
+        ensured = true;
+      }
+      const definition = this.definitions.get(id);
+      // This is the engine effect's identity, not a fresh settings/permission decision.
+      if (expected && definition && !areWorkspaceSyncRelationshipDefinitionsEqual(definition, expected.relationship)) {
+        throw Object.assign(new Error('Workspace sync native definition conflicts with the admitted effect'), { code: 'relationship_definition_conflict' });
+      }
+      if (definition && !definition.enabled) {
+        throw Object.assign(new Error('Workspace sync relationship is not ready'), { code: 'relationship_not_ready' });
+      }
+      const skipHealthyOneWayRemoteBetaRecovery = healthyWarmRelationship
+        && definition !== undefined
+        && definition.provenance?.kind === 'worker_clean_copy'
+        && (definition.mode === 'keep_synced' || definition.mode === 'mirror_exactly')
+        && !this.conflictRecoveryPending.has(id);
+      if (definition && !ensured) {
+        await this.recoverConflictResolutionForRelationship(
+          definition,
+          signal,
+          skipHealthyOneWayRemoteBetaRecovery ? { skipRemoteBeta: true } : undefined,
+        );
+      }
+      await this.lifecycle.start();
+      await this.assertRelationshipOwnershipCurrent(id);
+      return this.publish(await this.adapter.flush(id, signal));
+    } finally {
+      delete transfer.preparation;
+      if (expected) delete transfer.admission;
+    }
   })); }
-  async pause(id: string, signal?: AbortSignal): Promise<WorkspaceSyncStatusV1> { return this.enqueue(id, signal, async () => { this.assertStateAvailable(); await this.lifecycle.start(); return this.publish(await this.adapter.pause(id, signal)); }); }
+  async pause(id: string, signal?: AbortSignal): Promise<WorkspaceSyncStatusV1> { return this.enqueue(id, signal, async () => {
+    await this.lifecycle.start();
+    const paused = await this.adapter.pause(id, signal);
+    return this.publish(this.projectObservedStatus(id, paused) ?? paused);
+  }); }
   async resume(id: string, signal?: AbortSignal): Promise<WorkspaceSyncStatusV1> { return this.enqueue(id, signal, async () => {
-    this.assertStateAvailable();
+    await this.admitTransfer(id, signal);
     if (this.ownershipLost.has(id)) {
       const definition = this.definitions.get(id) ?? await this.resolveDefinition(id);
-      if (!definition) throw Object.assign(new Error('Workspace sync relationship is not ready'), { code: 'relationship_not_ready' });
+      if (!definition || !definition.enabled) throw Object.assign(new Error('Workspace sync relationship is not ready'), { code: 'relationship_not_ready' });
       return await this.ensureWithinQueue(validateWorkspaceSyncRelationship(definition), signal);
     }
     const definition = this.definitions.get(id);
+    if (definition && !definition.enabled) throw Object.assign(new Error('Workspace sync relationship is not ready'), { code: 'relationship_not_ready' });
     if (definition) await this.recoverConflictResolutionForRelationship(definition, signal);
     await this.lifecycle.start();
     await this.assertRelationshipOwnershipCurrent(id);
     return this.publish(await this.adapter.resume(id, signal));
   }); }
   async terminate(id: string, signal?: AbortSignal): Promise<void> { return this.enqueue(id, signal, async () => {
-    this.assertStateAvailable();
     await this.lifecycle.start();
     const previousStatus = this.statuses.get(id) ?? await this.adapter.get(id, signal);
     await this.adapter.terminate(id, signal);
@@ -1383,21 +1593,23 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
       this.ownershipLost.delete(id);
       this.definitions.delete(id);
       this.transientDefinitions.delete(id);
+      this.preparedEndpoints.delete(id);
       this.statuses.delete(id);
     }
+    this.conflictRecoveryPending.delete(id);
     if (previousStatus) this.publish({ ...previousStatus, state: 'stopped' });
   }); }
-  async listConflicts(request: WorkspaceSyncConflictPageRequestV1, signal?: AbortSignal): Promise<WorkspaceSyncConflictPageV1> { this.assertStateAvailable(); abortIfRequested(signal); await this.lifecycle.start(); return await this.adapter.listConflicts(request, signal); }
-  async listRelationships(request: WorkspaceSyncRelationshipsListRpcRequestV1, signal?: AbortSignal): Promise<WorkspaceSyncRelationshipsListRpcResultV1> {
-    this.assertStateAvailable();
+  async listConflicts(request: WorkspaceSyncConflictPageRequestV1, signal?: AbortSignal): Promise<WorkspaceSyncConflictPageV1> { abortIfRequested(signal); await this.lifecycle.start(); return await this.adapter.listConflicts(request, signal); }
+  async listRelationships(request: WorkspaceSyncRelationshipsListRpcRequestV1, signal?: AbortSignal, admittedRelationshipIds?: ReadonlySet<string>, admittedDefinitions?: readonly WorkspaceSyncRelationshipV1[] | null): Promise<WorkspaceSyncRelationshipsListRpcResultV1> {
     abortIfRequested(signal);
     const valid = WorkspaceSyncRelationshipsListRpcRequestV1Schema.parse(request);
     await this.lifecycle.start();
     // Membership and authority rederive from the current definitions on every
     // call; a stale caller filter yields found:false, never another scope.
-    const local = [...this.definitions.values()];
-    const statuses = await this.adapter.list(signal);
-    const statusById = new Map(statuses.map((status) => [status.relationshipId, status] as const));
+    const requestedIds = valid.relationshipIds === undefined ? undefined : new Set(valid.relationshipIds);
+    const local = [...this.definitions.values()].filter(definition => (admittedRelationshipIds === undefined
+      || admittedRelationshipIds.has(definition.relationshipId))
+      && (requestedIds === undefined || requestedIds.has(definition.relationshipId)));
     const topology = await this.deriveRuntimeTopology(local);
     const matchingSets = valid.workspaceRefId === undefined
       ? [...topology.sets]
@@ -1405,17 +1617,24 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     const matchingIds = new Set(matchingSets.flatMap((set) => set.relationships.map((relationship) => relationship.relationshipId)));
     const inScope = (definition: WorkspaceSyncRelationshipV1): boolean => valid.workspaceRefId === undefined
       || matchingIds.has(definition.relationshipId);
-    const relationships = local
-      .filter(inScope)
+    const selected = local.filter(inScope);
+    const statuses = await this.refreshStatusProjection(signal,
+      valid.workspaceRefId === undefined && requestedIds === undefined && admittedRelationshipIds === undefined
+        ? undefined : new Set(selected.map(definition => definition.relationshipId)));
+    const statusRevision = this.statusRevision;
+    const statusById = new Map(statuses.map(status => [status.relationshipId, status] as const));
+    const relationships = selected
       .map((definition) => ({
         definition,
         status: statusById.get(definition.relationshipId) ?? null,
       }));
-    const all = await this.resolveAllDefinitions?.() ?? null;
+    const all = admittedDefinitions === undefined ? await this.resolveAllDefinitions?.() ?? null : admittedDefinitions;
     const remoteRelationships = valid.workspaceRefId === undefined || all === null
       ? []
       : all
-        .filter((definition) => definition.controllerMachineId !== this.localMachineId
+        .filter((definition) => (admittedRelationshipIds === undefined || admittedRelationshipIds.has(definition.relationshipId))
+          && (requestedIds === undefined || requestedIds.has(definition.relationshipId))
+          && definition.controllerMachineId !== this.localMachineId
           && relationshipContainsRef(definition, valid.workspaceRefId!)
           && !matchingIds.has(definition.relationshipId))
         .map((definition) => ({ definition, controllerMachineId: definition.controllerMachineId }));
@@ -1432,14 +1651,16 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
         ? { workspaceRefId: null, found: null }
         : { workspaceRefId: valid.workspaceRefId, found: relationships.length + remoteRelationships.length > 0 },
       discoveryAvailable: all !== null,
+      statusRevision,
     });
   }
-  async inspectConflict(request: WorkspaceSyncConflictInspectRpcRequestV1, signal?: AbortSignal): Promise<WorkspaceSyncConflictInspectRpcResultV1> {
-    this.assertStateAvailable();
+  async inspectConflict(request: WorkspaceSyncConflictInspectRpcRequestV1, signal?: AbortSignal, admittedRelationshipIds?: ReadonlySet<string>,
+    context?: RpcHandlerContext): Promise<WorkspaceSyncConflictInspectRpcResultV1> {
     abortIfRequested(signal);
     const valid = WorkspaceSyncConflictInspectRpcRequestV1Schema.parse(request);
     await this.lifecycle.start();
-    const local = [...this.definitions.values()];
+    const local = [...this.definitions.values()].filter(definition => admittedRelationshipIds === undefined
+      || admittedRelationshipIds.has(definition.relationshipId));
     const containing = local.filter((definition) => relationshipContainsRef(definition, valid.workspaceRefId));
     if (containing.length === 0) {
       throw Object.assign(new Error('Workspace sync relationship is not ready'), { code: 'relationship_not_ready' });
@@ -1469,6 +1690,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
       set.relationships,
       valid.path,
       signal,
+      context,
     )));
     const grouped = new Map<WorkspaceSyncEntryExpectationV1, string[]>();
     for (const endpoint of endpoints) {
@@ -1516,7 +1738,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
       }
       for (const asidePath of paths) {
         const observed = await this.observeInspectEndpoint(
-          set.hubWorkspaceRefId, hubMembership, set.relationships, asidePath, signal,
+          set.hubWorkspaceRefId, hubMembership, set.relationships, asidePath, signal, context,
         );
         if (observed.outcome !== 'observed' || !observed.observation) {
           preservationOptions.push({ status: 'unavailable', source, reason: 'destination_unavailable' });
@@ -1583,6 +1805,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     expectedDefinitions: readonly WorkspaceSyncRelationshipV1[],
     path: string,
     signal?: AbortSignal,
+    context?: RpcHandlerContext,
   ): Promise<WorkspaceSyncConflictInspectEndpointV1> {
     const selections = (reason: 'selection_unavailable' | 'endpoint_unavailable') => membership.map((entry) => ({
       ...entry,
@@ -1630,10 +1853,11 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
         }
         observation = await this.observeEntryAtTarget({
           relationshipId: definition.relationshipId,
-          targetMachineId: target.machineId,
+          targetMachineId: executionMachineId(target),
           targetWorkspaceRefId: workspaceRefId,
           path,
           ...(signal ? { signal } : {}),
+          ...(context ? { context } : {}),
         });
       }
       const diagnosedSelections = await Promise.all(membership.map(async (entry) => {
@@ -1699,7 +1923,6 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     signal?: AbortSignal,
     actionReceiptId?: string,
   ): Promise<WorkspaceSyncConflictResolutionResultV1> {
-    this.assertStateAvailable();
     const valid = WorkspaceSyncConflictResolutionV1Schema.parse(request);
     if (!actionReceiptId?.trim()) {
       throw Object.assign(new Error('Confirmed workspace conflict Action receipt is required'), { code: 'approval_required' });
@@ -1718,8 +1941,9 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
       const definitions = new Map((saved ?? []).map((candidate) => [candidate.relationshipId, candidate] as const));
       for (const [id, definition] of this.definitions) definitions.set(id, definition);
       const topology = await this.deriveRuntimeTopology([...definitions.values()].filter((candidate) => candidate.enabled));
-      return topology.sets.find((candidate) => candidate.hubWorkspaceRefId === valid.hubWorkspaceRefId
-        && candidate.controllerMachineId === valid.controllerMachineId) ?? null;
+      const set = topology.sets.find((candidate) => candidate.hubWorkspaceRefId === valid.hubWorkspaceRefId
+        && candidate.controllerMachineId === valid.controllerMachineId);
+      return set ? { ...set, workspaceRefs: topology.workspaceRefs } : null;
     };
     const set = await currentSet();
     const requestedIds = [...new Set(valid.relationshipIds)].sort();
@@ -1811,17 +2035,20 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
         outcome: { status: 'not_started' as const },
       }) } : {}),
     });
-    const sourceRef = await this.resolveRef(valid.source.workspaceRefId);
+    const sourceRef = set.workspaceRefs.find((ref) => ref.id === valid.source.workspaceRefId);
     if (!sourceRef) {
       for (const target of valid.targets) outcomes.set(target.workspaceRefId, { workspaceRefId: target.workspaceRefId, status: 'offline' });
       return finish();
     }
     const recover = this.recoverConflictResolutionAtTarget;
+    for (const relationship of set.relationships) {
+      this.conflictRecoveryPending.add(relationship.relationshipId);
+    }
     if (recover) {
       try {
         const result = await recover({
           relationshipId: sourceRelationship.relationshipId,
-          targetMachineId: sourceRef.machineId,
+          targetMachineId: executionMachineId(sourceRef),
           targetWorkspaceRefId: valid.source.workspaceRefId,
           ...(signal ? { signal } : {}),
         });
@@ -1865,10 +2092,8 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
           const sourceLink = set.relationships.find((member) => relationshipContainsRef(member, alternative.source.workspaceRefId));
           const destinationLink = set.relationships.find((member) => relationshipContainsRef(member, alternative.destination.workspaceRefId));
           if (!sourceLink || !destinationLink) throw Object.assign(new Error('Reviewed file alternative link changed'), { code: 'approval_stale' });
-          const [alternativeSourceRef, destinationRef] = await Promise.all([
-            this.resolveRef(alternative.source.workspaceRefId),
-            this.resolveRef(alternative.destination.workspaceRefId),
-          ]);
+          const alternativeSourceRef = set.workspaceRefs.find((ref) => ref.id === alternative.source.workspaceRefId);
+          const destinationRef = set.workspaceRefs.find((ref) => ref.id === alternative.destination.workspaceRefId);
           if (!alternativeSourceRef || !destinationRef) {
             recordAlternative(index, { status: 'offline' });
             continue;
@@ -1880,7 +2105,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
               path: alternative.destination.path, alternativeIndex: index,
             }),
             relationshipId: destinationLink.relationshipId,
-            targetMachineId: destinationRef.machineId,
+            targetMachineId: executionMachineId(destinationRef),
             targetWorkspaceRefId: alternative.destination.workspaceRefId,
             path: alternative.destination.path,
             ...(signal ? { signal } : {}),
@@ -1889,7 +2114,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
             try {
               const recovered = await recover({
                 relationshipId: destinationLink.relationshipId,
-                targetMachineId: destinationRef.machineId,
+                targetMachineId: executionMachineId(destinationRef),
                 targetWorkspaceRefId: alternative.destination.workspaceRefId,
                 ...(signal ? { signal } : {}),
               });
@@ -1905,11 +2130,11 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
             }
           }
           try {
-            captureSources.set(alternativeSourceRef.machineId, alternative.source.workspaceRefId);
+            captureSources.set(alternative.source.workspaceRefId, executionMachineId(alternativeSourceRef));
             await stage({
               ...common,
               sourceRelationshipId: sourceLink.relationshipId,
-              sourceMachineId: alternativeSourceRef.machineId,
+              sourceMachineId: executionMachineId(alternativeSourceRef),
               sourceWorkspaceRefId: alternative.source.workspaceRefId,
               sourceExpected: alternative.source.expected,
               targetExpected: alternative.destination.expected,
@@ -1944,7 +2169,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
         const relationship = set.relationships.find((member) => member.alphaWorkspaceRefId === target.workspaceRefId
           || member.betaWorkspaceRefId === target.workspaceRefId);
         if (!relationship) throw Object.assign(new Error('Reviewed workspace conflict destination link changed'), { code: 'approval_stale' });
-        const ref = await this.resolveRef(target.workspaceRefId);
+        const ref = set.workspaceRefs.find((candidate) => candidate.id === target.workspaceRefId);
         if (!ref) {
           outcomes.set(target.workspaceRefId, { workspaceRefId: target.workspaceRefId, status: 'offline' });
           continue;
@@ -1958,14 +2183,14 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
             path: valid.path,
           }),
           relationshipId: relationship.relationshipId,
-          targetMachineId: ref.machineId, targetWorkspaceRefId: target.workspaceRefId,
+          targetMachineId: executionMachineId(ref), targetWorkspaceRefId: target.workspaceRefId,
           path: valid.path, ...(signal ? { signal } : {}),
         } as const;
         if (recover) {
           try {
             const result = await recover({
               relationshipId: relationship.relationshipId,
-              targetMachineId: ref.machineId, targetWorkspaceRefId: target.workspaceRefId,
+              targetMachineId: executionMachineId(ref), targetWorkspaceRefId: target.workspaceRefId,
               ...(signal ? { signal } : {}),
             });
             if (result.status === 'recovery_needed') {
@@ -1982,11 +2207,11 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
           }
         }
         try {
-          captureSources.set(sourceRef.machineId, valid.source.workspaceRefId);
+          captureSources.set(valid.source.workspaceRefId, executionMachineId(sourceRef));
           await stage({
             ...common,
             sourceRelationshipId: sourceRelationship.relationshipId,
-            sourceMachineId: sourceRef.machineId,
+            sourceMachineId: executionMachineId(sourceRef),
             sourceWorkspaceRefId: valid.source.workspaceRefId,
             sourceExpected: valid.source.expected,
             targetExpected: target.expected,
@@ -2027,51 +2252,9 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
         for (const relationship of set.relationships) {
           await this.assertRelationshipOwnershipCurrent(relationship.relationshipId);
         }
-        const sourceSide = sourceRelationship.alphaWorkspaceRefId === valid.source.workspaceRefId ? 'alpha' : 'beta';
-        const localSource = await this.resolveLocalSourceAccess(sourceRelationship, sourceSide);
-        const currentSource = localSource
-          ? await observeWorkspaceSyncEntryAtRoot({
-            rootPath: localSource.canonicalRoot,
-            relativePath: valid.path,
-            assertCurrentAuthority: localSource.assertCurrentAuthority,
-          })
-          : this.observeEntryAtTarget
-            ? await this.observeEntryAtTarget({
-              relationshipId: sourceRelationship.relationshipId,
-              targetMachineId: sourceRef.machineId,
-              targetWorkspaceRefId: valid.source.workspaceRefId,
-              path: valid.path,
-              ...(signal ? { signal } : {}),
-            })
-            : null;
-        if (!currentSource) throw Object.assign(new Error('Reviewed workspace source cannot be rechecked'), { code: 'agent_unavailable' });
-        if (!areWorkspaceSyncEntryExpectationsEqual(currentSource, valid.source.expected)) {
-          for (const plan of staged) outcomes.set(plan.target.workspaceRefId, {
-            workspaceRefId: plan.target.workspaceRefId, status: 'changed',
-          });
-          return;
-        }
         if (valid.strategy === 'keep_both') {
           for (const [index, alternative] of valid.alternatives.entries()) {
-            const sourceLink = set.relationships.find((member) => relationshipContainsRef(member, alternative.source.workspaceRefId))!;
             const destinationLink = set.relationships.find((member) => relationshipContainsRef(member, alternative.destination.workspaceRefId))!;
-            const sourceSide = sourceLink.alphaWorkspaceRefId === alternative.source.workspaceRefId ? 'alpha' : 'beta';
-            const sourceAccess = await this.resolveLocalSourceAccess(sourceLink, sourceSide);
-            const alternativeSourceRef = await this.resolveRef(alternative.source.workspaceRefId);
-            const currentAlternative = sourceAccess
-              ? await observeWorkspaceSyncEntryAtRoot({
-                rootPath: sourceAccess.canonicalRoot,
-                relativePath: valid.path,
-                assertCurrentAuthority: sourceAccess.assertCurrentAuthority,
-              })
-              : alternativeSourceRef && this.observeEntryAtTarget
-                ? await this.observeEntryAtTarget({
-                  relationshipId: sourceLink.relationshipId,
-                  targetMachineId: alternativeSourceRef.machineId,
-                  targetWorkspaceRefId: alternative.source.workspaceRefId,
-                  path: valid.path,
-                  ...(signal ? { signal } : {}),
-                }) : null;
             const destinationSide = destinationLink.alphaWorkspaceRefId === alternative.destination.workspaceRefId ? 'alpha' : 'beta';
             const destinationAccess = await this.resolveLocalSourceAccess(destinationLink, destinationSide);
             const destinationRef = await this.resolveRef(alternative.destination.workspaceRefId);
@@ -2084,13 +2267,12 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
               : destinationRef && this.observeEntryAtTarget
                 ? await this.observeEntryAtTarget({
                   relationshipId: destinationLink.relationshipId,
-                  targetMachineId: destinationRef.machineId,
+                  targetMachineId: executionMachineId(destinationRef),
                   targetWorkspaceRefId: alternative.destination.workspaceRefId,
                   path: alternative.destination.path,
                   ...(signal ? { signal } : {}),
                 }) : null;
-            if (!currentAlternative || !currentAside
-              || !areWorkspaceSyncEntryExpectationsEqual(currentAlternative, alternative.source.expected)
+            if (!currentAside
               || !areWorkspaceSyncEntryExpectationsEqual(currentAside, alternative.destination.expected)) {
               recordAlternative(index, { status: 'changed' });
               for (const target of valid.targets) outcomes.set(target.workspaceRefId, {
@@ -2142,27 +2324,35 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
             }
           }
         }
+        const priorReads = await Promise.all(set.relationships.map(async ({ relationshipId }) => {
+          try {
+            return { relationshipId, status: this.statuses.get(relationshipId) ?? await this.adapter.get(relationshipId, signal) };
+          } catch (error) {
+            return { relationshipId, error };
+          }
+        }));
         const priorById = new Map<string, WorkspaceSyncStatusV1>();
-        for (const relationship of set.relationships) {
-          const prior = this.statuses.get(relationship.relationshipId) ?? await this.adapter.get(relationship.relationshipId, signal);
-          if (!prior) {
+        // Keep the first missing status or read error in relationship order.
+        for (const read of priorReads) {
+          if ('error' in read) throw read.error;
+          if (!read.status) {
             for (const plan of staged) outcomes.set(plan.target.workspaceRefId, {
               workspaceRefId: plan.target.workspaceRefId, status: 'failed', errorCode: 'relationship_not_ready',
             });
             return;
           }
-          priorById.set(relationship.relationshipId, prior);
+          priorById.set(read.relationshipId, read.status);
         }
         const pausedByResolution = new Set<string>();
         try {
           for (const relationship of set.relationships) {
             const prior = priorById.get(relationship.relationshipId)!;
             if (prior.state === 'paused' || prior.state === 'stopped') continue;
-            await this.adapter.pause(relationship.relationshipId, signal);
+            this.publish(await this.adapter.pause(relationship.relationshipId, signal));
             pausedByResolution.add(relationship.relationshipId);
           }
         } catch (error) {
-          for (const id of pausedByResolution) await this.adapter.resume(id, signal).catch(() => undefined);
+          for (const id of pausedByResolution) await this.adapter.resume(id, signal).then(status => this.publish(status)).catch(() => undefined);
           const code = readErrorCode(error) ?? 'engine_unavailable';
           for (const plan of staged) outcomes.set(plan.target.workspaceRefId, {
             workspaceRefId: plan.target.workspaceRefId, status: 'failed', errorCode: code,
@@ -2170,10 +2360,9 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
           return;
         }
         try {
-          await authorize(actionReceiptId, actionInput);
           for (const relationship of set.relationships) await this.assertRelationshipOwnershipCurrent(relationship.relationshipId);
         } catch (error) {
-          for (const id of pausedByResolution) await this.adapter.resume(id, signal).catch(() => undefined);
+          for (const id of pausedByResolution) await this.adapter.resume(id, signal).then(status => this.publish(status)).catch(() => undefined);
           throw error;
         }
         const blocked = new Set<string>();
@@ -2281,8 +2470,8 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
           try {
             await this.recoverConflictResolutionForRelationship(relationship, signal);
             await this.assertRelationshipOwnershipCurrent(id);
-            await this.adapter.resume(id, signal);
-            if (installed.has(id) && prior.state !== 'stopped') await this.adapter.flush(id, signal);
+            this.publish(await this.adapter.resume(id, signal));
+            if (installed.has(id) && prior.state !== 'stopped') this.publish(await this.adapter.flush(id, signal));
           } catch {
             for (const plan of staged.filter((candidate) => candidate.relationship.relationshipId === id)) {
               const current = outcomes.get(plan.target.workspaceRefId);
@@ -2300,7 +2489,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
           if (!plan.applyStarted) await this.discardStagedConflictResolutionAtTarget?.({ ...plan.common, signal: undefined });
         }
       } finally {
-        for (const [sourceMachineId, sourceWorkspaceRefId] of captureSources) {
+        for (const [sourceWorkspaceRefId, sourceMachineId] of captureSources) {
           await this.releaseConflictResolutionCaptureAtSource?.({
             actionReceiptId, actionInput, operationId: actionReceiptId,
             sourceMachineId, sourceWorkspaceRefId,
@@ -2309,8 +2498,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
       }
     }
   }
-  async readFile(request: ReadWorkspaceSyncFileV1, signal?: AbortSignal): Promise<ReadWorkspaceSyncFileResultV1> {
-    this.assertStateAvailable();
+  async readFile(request: ReadWorkspaceSyncFileV1, signal?: AbortSignal, context?: RpcHandlerContext): Promise<ReadWorkspaceSyncFileResultV1> {
     abortIfRequested(signal);
     const valid = ReadWorkspaceSyncFileV1Schema.parse(request);
     const definition = this.definitions.get(valid.relationshipId);
@@ -2341,12 +2529,13 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     if (!target) throw Object.assign(new Error('Workspace sync preview target is unavailable'), { code: 'peer_unavailable' });
     return await this.readAtTarget({
       relationshipId: valid.relationshipId,
-      targetMachineId: target.machineId,
+      targetMachineId: executionMachineId(target),
       targetWorkspaceRefId,
       path: valid.path,
       ...(valid.expectedDigest === undefined ? {} : { expectedDigest: valid.expectedDigest }),
       maxBytes: valid.maxBytes,
       signal,
+      ...(context ? { context } : {}),
     });
   }
   async withAuthorizedSourceSeedExport<T>(
@@ -2356,7 +2545,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
       targetMachineId: string;
       contentPolicy: WorkspaceContentPolicyV1;
     }>,
-    exportSource: (canonicalSourcePath: string) => Promise<T>,
+    exportSource: (canonicalSourcePath: string, managedSource?: WorkspaceSyncSourceSeedEndpoints['managedSource']) => Promise<T>,
   ): Promise<T> {
     const authorization = this.sourceSeedAuthorizations.get(request.operationId);
     if (!authorization) {
@@ -2366,10 +2555,10 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     if (!areContentPoliciesEqual(operation.contentPolicy, request.contentPolicy)) {
       throw Object.assign(new Error('Workspace sync source seed policy does not match the active operation'), { code: 'relationship_definition_conflict' });
     }
+    const { managedSource, acceptedTarget } = authorization.endpoints;
     const [alpha, beta] = await Promise.all([
-      this.resolveRef(operation.alphaWorkspaceRefId, 'operationId' in operation ? operation.operationId : undefined),
-      authorization.acceptedTargetWorkspace
-        ?? this.resolveRef(operation.betaWorkspaceRefId, 'operationId' in operation ? operation.operationId : undefined),
+      managedSource?.workspace ?? this.resolveRef(operation.alphaWorkspaceRefId, 'operationId' in operation ? operation.operationId : undefined),
+      acceptedTarget ?? this.resolveRef(operation.betaWorkspaceRefId, 'operationId' in operation ? operation.operationId : undefined),
     ]);
     if (!alpha || !beta) {
       throw Object.assign(new Error('Workspace sync source seed endpoint is unavailable'), { code: 'peer_unavailable' });
@@ -2377,8 +2566,8 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     const roles = resolveWorkspaceSyncRelationshipEndpointRoles({
       mode: 'relationshipId' in operation ? operation.mode : 'keep_synced',
       controllerMachineId: operation.controllerMachineId,
-      alphaMachineId: alpha.machineId,
-      betaMachineId: beta.machineId,
+      alphaMachineId: executionMachineId(alpha),
+      betaMachineId: executionMachineId(beta),
     });
     if (!roles) {
       throw Object.assign(new Error('Workspace sync source seed operation placement is invalid'), { code: 'controller_unavailable' });
@@ -2388,15 +2577,17 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
       : operation.betaWorkspaceRefId;
     const source = roles.sourceEndpointRole === 'alpha' ? alpha : beta;
     const target = roles.targetEndpointRole === 'alpha' ? alpha : beta;
-    this.assertLocalSourcePlacement(source);
+    const admittedManagedSource = source === managedSource?.workspace ? managedSource : undefined;
+    if (!admittedManagedSource) this.assertLocalSourcePlacement(source);
     if (sourceWorkspaceRefId !== request.sourceWorkspaceRefId
-      || target.machineId !== request.targetMachineId) {
+      || executionMachineId(target) !== request.targetMachineId) {
       throw Object.assign(new Error('Workspace sync source seed request does not match the active operation'), { code: 'target_unavailable' });
     }
-    const canonicalSourcePath = await realpath(source.rootPath).catch(() => {
-      throw Object.assign(new Error('Workspace sync source seed root is unavailable'), { code: 'root_changed' });
-    });
-    const sourceFence = authorization.ownershipHandles.find((handle) => (
+    const canonicalSourcePath = admittedManagedSource?.ownership.owner.canonicalRoot
+      ?? await this.resolvePrivateRoot?.(source.rootPath) ?? await realpath(source.rootPath).catch(() => {
+        throw Object.assign(new Error('Workspace sync source seed root is unavailable'), { code: 'root_changed' });
+      });
+    const sourceFence = admittedManagedSource?.ownership ?? authorization.ownershipHandles.find((handle) => (
       getPathRemainderWithinBase(handle.owner.canonicalRoot, canonicalSourcePath) === ''
       && getPathRemainderWithinBase(canonicalSourcePath, handle.owner.canonicalRoot) === ''
     ));
@@ -2408,25 +2599,34 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     } catch {
       throw Object.assign(new Error('Workspace sync source seed root changed after admission'), { code: 'root_changed' });
     }
-    return await exportSource(canonicalSourcePath);
+    return await exportSource(canonicalSourcePath, admittedManagedSource);
   }
   async withSourceSeedAuthorization<T>(
     operation: WorkspaceSyncRelationshipV1 | WorkspaceSyncCopyOnceV1,
     ownershipHandles: readonly WorkspaceRootOwnershipHandle[],
     action: () => Promise<T>,
-    acceptedTargetWorkspace?: WorkspaceRefV1,
+    endpoints: WorkspaceSyncSourceSeedEndpoints = {},
   ): Promise<T> {
     const operationId = 'relationshipId' in operation ? operation.relationshipId : operation.operationId;
     if (this.sourceSeedAuthorizations.has(operationId)) {
       throw Object.assign(new Error('Workspace sync source seed operation is already active'), { code: 'relationship_definition_conflict' });
     }
-    const target = acceptedTargetWorkspace ? WorkspaceRefV1Schema.parse(acceptedTargetWorkspace) : undefined;
+    const { managedSource } = endpoints;
+    const target = endpoints.acceptedTarget ? WorkspaceRefV1Schema.parse(endpoints.acceptedTarget) : undefined;
     if (target && (!('operationId' in operation) || target.id !== operation.betaWorkspaceRefId
       || !this.localServerId || target.serverId !== this.localServerId)) {
       throw Object.assign(new Error('Workspace sync source seed target does not match the active copy'), { code: 'target_unavailable' });
     }
-    this.sourceSeedAuthorizations.set(operationId, { operation, ownershipHandles,
-      ...(target ? { acceptedTargetWorkspace: target } : {}) });
+    if (managedSource && (!('operationId' in operation) || managedSource.workspace.id !== operation.alphaWorkspaceRefId
+      || !this.localServerId || managedSource.workspace.serverId !== this.localServerId
+      || managedSource.workspace.controller.machineId !== this.localMachineId
+      || !ownershipHandles.includes(managedSource.ownership))) {
+      throw Object.assign(new Error('Workspace sync managed source does not match the active copy'), { code: 'workspace_machine_not_enrolled' });
+    }
+    this.sourceSeedAuthorizations.set(operationId, { operation, ownershipHandles, endpoints: {
+      ...(target ? { acceptedTarget: target } : {}),
+      ...(managedSource ? { managedSource } : {}),
+    } });
     this.notifyActivity();
     try {
       return await action();
@@ -2462,9 +2662,8 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
         failedIngressIds.add(activeIngressIds[index]!);
       }
     }
-    for (const [id, custody] of [...this.fences]) {
-      if (failedIngressIds.has(id)) continue;
-      const results = await Promise.allSettled(custody.ownedHandles.map(async (handle) => {
+    const releaseTrackedHandles = async (handles: readonly WorkspaceRootOwnershipHandle[]) => {
+      const results = await Promise.allSettled(handles.map(async (handle) => {
         this.pendingRootReleases.add(handle);
         this.notifyActivity();
         await handle.release();
@@ -2472,14 +2671,19 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
         this.notifyActivity();
         return handle;
       }));
-      const failedHandles: WorkspaceRootOwnershipHandle[] = [];
+      const failed: WorkspaceRootOwnershipHandle[] = [];
       for (let index = 0; index < results.length; index += 1) {
         const result = results[index]!;
         if (result.status === 'rejected') {
           cleanupFailures.push(result.reason);
-          failedHandles.push(custody.ownedHandles[index]!);
+          failed.push(handles[index]!);
         }
       }
+      return failed;
+    };
+    for (const [id, custody] of [...this.fences]) {
+      if (failedIngressIds.has(id)) continue;
+      const failedHandles = await releaseTrackedHandles(custody.ownedHandles);
       if (failedHandles.length === 0) {
         try {
           await this.releaseSharedHubParticipation(id);
@@ -2493,34 +2697,20 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     }
     for (const [id, handles] of [...this.copyOwnedFences]) {
       if (failedIngressIds.has(id)) continue;
-      const results = await Promise.allSettled(handles.map(async (handle) => {
-        this.pendingRootReleases.add(handle);
-        this.notifyActivity();
-        await handle.release();
-        this.pendingRootReleases.delete(handle);
-        this.notifyActivity();
-        return handle;
-      }));
-      const failedHandles: WorkspaceRootOwnershipHandle[] = [];
-      for (let index = 0; index < results.length; index += 1) {
-        const result = results[index]!;
-        if (result.status === 'rejected') {
-          cleanupFailures.push(result.reason);
-          failedHandles.push(handles[index]!);
-        }
-      }
-      if (failedHandles.length === 0) this.copyOwnedFences.delete(id);
-      else this.copyOwnedFences.set(id, failedHandles);
+      const failedHandles = await releaseTrackedHandles(handles);
       if (failedHandles.length === 0) {
-        const releaseSource = this.copySourceReleases.get(id);
-        if (releaseSource) {
-          try {
-            await releaseSource();
-            this.copySourceReleases.delete(id);
-          } catch (error) {
-            cleanupFailures.push(error);
-          }
-        }
+        this.copyOwnedFences.delete(id);
+      } else {
+        this.copyOwnedFences.set(id, failedHandles);
+      }
+    }
+    for (const [id, release] of this.copySourceReleases) {
+      if (failedIngressIds.has(id) || this.copyOwnedFences.has(id)) continue;
+      try {
+        await release();
+        this.copySourceReleases.delete(id);
+      } catch (error) {
+        cleanupFailures.push(error);
       }
     }
     for (const id of [...this.participantHubKeys.keys()]) {
@@ -2551,12 +2741,12 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     this.copyOperations.clear();
     this.copyTerminalPending.clear();
     this.transientDefinitions.clear();
+    this.preparedEndpoints.clear();
     if (cleanupFailures.length > 0) {
       throw new AggregateError(cleanupFailures, 'Workspace sync controller cleanup failed');
     }
   }
   async rehydrateFromSettings(value: unknown): Promise<readonly WorkspaceSyncStatusV1[]> {
-    this.assertStateAvailable();
     const savedRelationships = validateWorkspaceSyncRelationships(value);
     return await this.enqueueAll([
       ...savedRelationships.map(({ relationshipId }) => relationshipId),
@@ -2579,6 +2769,12 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
           throw Object.assign(new Error('Prepared workspace relationship conflicts with saved settings'), {
             code: 'relationship_definition_conflict',
           });
+        }
+        // The enabled graph owns a committed link. Keeping its preparation
+        // marker would resurrect it after retirement and outlive its Refs.
+        if (saved?.enabled) {
+          this.transientDefinitions.delete(id);
+          continue;
         }
         // The staged disabled row is restart intent. While the owning transaction
         // is live, its already-admitted runtime definition remains authoritative;
@@ -2617,44 +2813,60 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
         handles: WorkspaceRootOwnershipHandle[];
         ownedHandles: WorkspaceRootOwnershipHandle[];
       }>>();
+      const failedPreparations = new Map<string, string>();
       try {
         for (const relationship of activeRelationships) {
-          const current = this.definitions.get(relationship.relationshipId);
-          if (current && areWorkspaceSyncRelationshipDefinitionsEqual(current, relationship)
-            && this.fences.has(relationship.relationshipId)
-            && !this.ownershipLost.has(relationship.relationshipId)) {
-            try {
-              await this.assertRelationshipOwnershipCurrent(relationship.relationshipId);
-            } catch (error) {
-              if (!(typeof error === 'object' && error !== null && 'code' in error
-                && error.code === 'workspace_root_ownership_lost')) throw error;
+          try {
+            const current = this.definitions.get(relationship.relationshipId);
+            if (current && areWorkspaceSyncRelationshipDefinitionsEqual(current, relationship)
+              && this.fences.has(relationship.relationshipId)
+              && !this.ownershipLost.has(relationship.relationshipId)) {
+              try {
+                await this.assertRelationshipOwnershipCurrent(relationship.relationshipId);
+              } catch (error) {
+                if (!(typeof error === 'object' && error !== null && 'code' in error
+                  && error.code === 'workspace_root_ownership_lost')) throw error;
+              }
             }
-          }
-          if (!current || !areWorkspaceSyncRelationshipDefinitionsEqual(current, relationship)
-            || !this.fences.has(relationship.relationshipId)
-            || this.ownershipLost.has(relationship.relationshipId)) {
-            const sourceHandles = await this.acquireSourceRoots(relationship);
-            // Recorded before target preparation so a failure there still
-            // releases the source fence through the loop's cleanup.
-            pendingFences.set(relationship.relationshipId, {
-              handles: [...sourceHandles],
-              ownedHandles: [],
-            });
-            const targetPreparation = await this.prepareTarget(relationship, undefined);
-            const carriedHandles = [...sourceHandles, ...(targetPreparation?.ownershipHandles ?? [])];
-            const acquiredHandles = await this.acquireRoots(relationship, carriedHandles);
-            pendingFences.set(relationship.relationshipId, {
-              handles: [...carriedHandles, ...acquiredHandles],
-              ownedHandles: [...acquiredHandles],
-            });
+            if (!current || !areWorkspaceSyncRelationshipDefinitionsEqual(current, relationship)
+              || !this.fences.has(relationship.relationshipId)
+              || this.ownershipLost.has(relationship.relationshipId)) {
+              const sourceHandles = await this.acquireSourceRoots(relationship);
+              // Recorded before target preparation so a failure there still
+              // releases the source fence through the loop's cleanup.
+              pendingFences.set(relationship.relationshipId, {
+                handles: [...sourceHandles],
+                ownedHandles: [],
+              });
+              const targetPreparation = await this.prepareTarget(relationship, undefined);
+              const carriedHandles = [...sourceHandles, ...(targetPreparation?.ownershipHandles ?? [])];
+              const acquiredHandles = await this.acquireRoots(relationship, carriedHandles);
+              pendingFences.set(relationship.relationshipId, {
+                handles: [...carriedHandles, ...acquiredHandles],
+                ownedHandles: [...acquiredHandles],
+              });
+            }
+          } catch (error) {
+            // Recovery belongs to this link. A different link's creation can
+            // reconcile the same Account without inheriting this refusal.
+            const id = relationship.relationshipId;
+            await this.releaseRootHandles(pendingFences.get(id)?.ownedHandles ?? []);
+            await this.closeActiveIngress(id);
+            await this.releaseRelationshipOwnership(id);
+            pendingFences.delete(id);
+            failedPreparations.set(id, readErrorCode(error) ?? 'action_failed');
           }
         }
         for (const relationship of disabledRelationships) {
           const current = this.definitions.get(relationship.relationshipId);
           if (current && areWorkspaceSyncRelationshipDefinitionsEqual(current, relationship)
             && this.fences.has(relationship.relationshipId)) {
-            await this.assertRelationshipOwnershipCurrent(relationship.relationshipId);
-            continue;
+            try {
+              await this.assertRelationshipOwnershipCurrent(relationship.relationshipId);
+              continue;
+            } catch (error) {
+              if (readErrorCode(error) !== 'workspace_root_ownership_lost') throw error;
+            }
           }
           const sourceHandles = await this.acquireSourceRoots(relationship);
           const acquiredHandles = await this.acquireRoots(relationship, sourceHandles);
@@ -2713,24 +2925,40 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
       const recoveryHoldCodes = new Map<string, string>();
       try {
         await this.lifecycle.start();
-        const recoveries = new Map([...this.copyOperations.values()].map((operation) => [operation.operationId, operation]));
-        for (const recovery of await this.adapter.discoverCopyOnceRecoveries()) recoveries.set(recovery.operationId, recovery);
-        for (const recovery of recoveries.values()) await this.recoverCopyOnce(recovery);
+        const recoveries = new Map([...this.copyOperations.values()]
+          .filter((operation) => !this.activeCopyOnceIds.has(operation.operationId))
+          .map((operation) => [operation.operationId, operation]));
+        for (const recovery of await this.adapter.discoverCopyOnceRecoveries()) {
+          if (!this.activeCopyOnceIds.has(recovery.operationId)) recoveries.set(recovery.operationId, recovery);
+        }
+        for (const recovery of recoveries.values()) {
+          if (!this.activeCopyOnceIds.has(recovery.operationId)) await this.recoverCopyOnce(recovery);
+        }
         for (const relationship of activeRelationships) {
+          if (failedPreparations.has(relationship.relationshipId)) continue;
+          const previousDefinition = stagedPrevious.has(relationship.relationshipId)
+            ? stagedPrevious.get(relationship.relationshipId)?.definition
+            : this.definitions.get(relationship.relationshipId);
+          const previousStatus = this.statuses.get(relationship.relationshipId);
+          if (previousDefinition?.enabled === relationship.enabled
+            && areWorkspaceSyncRelationshipDefinitionsEqual(previousDefinition, relationship)
+            && previousStatus?.state === 'paused' && isRecoveryHoldCode(previousStatus.errorCode)) {
+            holdPausedRelationshipIds.add(relationship.relationshipId);
+            recoveryHoldCodes.set(relationship.relationshipId, previousStatus.errorCode);
+            continue;
+          }
           try {
             await this.recoverConflictResolutionForRelationship(relationship);
           } catch (error) {
             const code = readErrorCode(error);
-            if (code !== 'workspace_sync_recovery_needed' && code !== 'peer_unavailable'
-              && code !== 'agent_unavailable' && code !== 'relationship_not_ready'
-              && code !== 'workspace_root_unsafe' && code !== 'workspace_root_ownership_lost'
-              && code !== 'workspace_root_in_use' && code !== 'approval_stale'
-              && code !== 'conflict_changed') throw error;
+            if (!isRecoveryHoldCode(code)) throw error;
             holdPausedRelationshipIds.add(relationship.relationshipId);
             recoveryHoldCodes.set(relationship.relationshipId, code ?? 'workspace_sync_recovery_needed');
           }
         }
-        existing = new Map((await this.adapter.rehydrate([...desired.values()], undefined, holdPausedRelationshipIds))
+        existing = new Map((await this.adapter.rehydrate([...desired.values()].filter(
+          relationship => !failedPreparations.has(relationship.relationshipId),
+        ), undefined, holdPausedRelationshipIds, this.activeCopyOnceIds))
           .map((item) => [item.relationshipId, item]));
       } catch (error) {
         await rollbackStaged();
@@ -2753,11 +2981,43 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
         await this.releaseRelationshipOwnership(id);
         this.definitions.delete(id);
         this.transientDefinitions.delete(id);
+        this.preparedEndpoints.delete(id);
         if (this.statuses.delete(id)) this.notifyStatusWatch();
-        this.reconcileStatusObservation(id);
+        this.reconcileStatusObservation();
       }
+      const publishFallback = async (
+        relationship: WorkspaceSyncRelationshipV1,
+        state: 'paused' | 'error',
+        opts?: Readonly<{ errorCode?: string; adopted?: WorkspaceSyncStatusV1; operationId?: string }>,
+      ): Promise<WorkspaceSyncStatusV1> => {
+        if (opts?.adopted) {
+          return this.publish({ ...opts.adopted, ...(opts.errorCode ? { errorCode: opts.errorCode } : { state }) });
+        }
+        const [alpha, beta] = await Promise.all([
+          this.resolveRef(relationship.alphaWorkspaceRefId, opts?.operationId),
+          this.resolveRef(relationship.betaWorkspaceRefId, opts?.operationId),
+        ]);
+        return this.publish({
+          relationshipId: relationship.relationshipId,
+          controllerMachineId: relationship.controllerMachineId,
+          state,
+          alphaPath: alpha?.rootPath ?? relationship.alphaWorkspaceRefId,
+          betaPath: beta?.rootPath ?? relationship.betaWorkspaceRefId,
+          mode: relationship.mode,
+          endpointStates: { alpha: null, beta: null },
+          conflictCount: 0,
+          lastCycleObservedAtMs: null,
+          ...(opts?.errorCode ? { errorCode: opts.errorCode } : {}),
+        });
+      };
       const statuses: WorkspaceSyncStatusV1[] = [];
       for (const relationship of activeRelationships) {
+        const preparationError = failedPreparations.get(relationship.relationshipId);
+        if (preparationError) {
+          this.definitions.set(relationship.relationshipId, relationship);
+          statuses.push(await publishFallback(relationship, 'error', { errorCode: preparationError, operationId: relationship.relationshipId }));
+          continue;
+        }
         const adopted = existing.get(relationship.relationshipId);
         const recoveringOwnership = this.ownershipLost.has(relationship.relationshipId);
         if (!this.definitions.has(relationship.relationshipId) || recoveringOwnership) {
@@ -2769,27 +3029,15 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
         try {
           await this.assertRelationshipOwnershipCurrent(relationship.relationshipId);
           if (holdPausedRelationshipIds.has(relationship.relationshipId)) {
-            const [alpha, beta] = await Promise.all([
-              this.resolveRef(relationship.alphaWorkspaceRefId),
-              this.resolveRef(relationship.betaWorkspaceRefId),
-            ]);
-            statuses.push(this.publish({ ...(adopted ?? {
-              relationshipId: relationship.relationshipId,
-              controllerMachineId: relationship.controllerMachineId,
-              state: 'paused',
-              alphaPath: alpha?.rootPath ?? relationship.alphaWorkspaceRefId,
-              betaPath: beta?.rootPath ?? relationship.betaWorkspaceRefId,
-              mode: relationship.mode,
-              endpointStates: { alpha: null, beta: null },
-              conflictCount: 0,
-              lastCycleObservedAtMs: null,
-            }), errorCode: recoveryHoldCodes.get(relationship.relationshipId) ?? 'workspace_sync_recovery_needed' }));
+            statuses.push(await publishFallback(relationship, 'paused', {
+              adopted, errorCode: recoveryHoldCodes.get(relationship.relationshipId) ?? 'workspace_sync_recovery_needed',
+            }));
             continue;
           }
           const status = recoveringOwnership
             ? await this.adapter.ensure(relationship, undefined)
             : adopted ?? await this.adapter.ensure(relationship, undefined);
-          this.definitions.set(relationship.relationshipId, relationship);
+          this.retainLiveDefinition(relationship);
           if (recoveringOwnership) this.ownershipLost.delete(relationship.relationshipId);
           statuses.push(this.publish(status));
         } catch (error) {
@@ -2801,45 +3049,11 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
         }
       }
       for (const relationship of disabledRelationships) {
-        const adopted = existing.get(relationship.relationshipId);
-        if (adopted) {
-          statuses.push(this.publish({ ...adopted, state: 'paused' }));
-          continue;
-        }
-        const [alpha, beta] = await Promise.all([
-          this.resolveRef(relationship.alphaWorkspaceRefId),
-          this.resolveRef(relationship.betaWorkspaceRefId),
-        ]);
-        statuses.push(this.publish({
-          relationshipId: relationship.relationshipId,
-          controllerMachineId: relationship.controllerMachineId,
-          state: 'paused',
-          alphaPath: alpha?.rootPath ?? relationship.alphaWorkspaceRefId,
-          betaPath: beta?.rootPath ?? relationship.betaWorkspaceRefId,
-          mode: relationship.mode,
-          endpointStates: { alpha: null, beta: null },
-          conflictCount: 0,
-          lastCycleObservedAtMs: null,
-        }));
+        statuses.push(await publishFallback(relationship, 'paused', { adopted: existing.get(relationship.relationshipId) }));
       }
       if (gitUnavailable) {
         for (const relationship of gitRelationships) {
-          const [alpha, beta] = await Promise.all([
-            this.resolveRef(relationship.alphaWorkspaceRefId),
-            this.resolveRef(relationship.betaWorkspaceRefId),
-          ]);
-          statuses.push(this.publish({
-            relationshipId: relationship.relationshipId,
-            controllerMachineId: relationship.controllerMachineId,
-            state: 'error',
-            alphaPath: alpha?.rootPath ?? relationship.alphaWorkspaceRefId,
-            betaPath: beta?.rootPath ?? relationship.betaWorkspaceRefId,
-            mode: relationship.mode,
-            endpointStates: { alpha: null, beta: null },
-            conflictCount: 0,
-            lastCycleObservedAtMs: null,
-            errorCode: 'git_selection_unavailable',
-          }));
+          statuses.push(await publishFallback(relationship, 'error', { errorCode: 'git_selection_unavailable' }));
         }
       }
       if (rejectUnavailableGit) {
@@ -2849,7 +3063,6 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     });
   }
   async openExternalStream(input: Readonly<{ endpointId: string; signal?: AbortSignal }>): Promise<Duplex> {
-    this.assertStateAvailable();
     if (this.shuttingDown) {
       throw Object.assign(new Error('Workspace sync endpoint is not owned'), { code: 'relationship_not_owned' });
     }
@@ -2860,6 +3073,9 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     }).find(({ operationId, role }) => deriveWorkspaceSyncEndpointId(operationId, role) === input.endpointId);
     if (!match) throw Object.assign(new Error('Workspace sync endpoint is not owned'), { code: 'relationship_not_owned' });
     const { operation, operationId, role } = match;
+    if ('relationshipId' in operation && !operation.enabled) {
+      throw Object.assign(new Error('Workspace sync endpoint is not owned'), { code: 'relationship_not_owned' });
+    }
     if (this.ownershipLost.has(operationId)) {
       throw Object.assign(new Error('Workspace root ownership was lost'), { code: 'workspace_root_ownership_lost' });
     }
@@ -2867,8 +3083,8 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
       throw Object.assign(new Error('Workspace sync controller machine is unavailable'), { code: 'controller_unavailable' });
     }
     const [alpha, beta] = await Promise.all([
-      this.resolveRef(operation.alphaWorkspaceRefId, 'operationId' in operation ? operationId : undefined),
-      this.resolveRef(operation.betaWorkspaceRefId, 'operationId' in operation ? operationId : undefined),
+      this.resolveWorkspaceRef(operation.alphaWorkspaceRefId, operationId),
+      this.resolveWorkspaceRef(operation.betaWorkspaceRefId, operationId),
     ]);
     if (!alpha || !beta) throw Object.assign(new Error('Workspace sync endpoint is unavailable'), { code: 'peer_unavailable' });
     const endpoint = role === 'alpha' ? alpha : beta;
@@ -2879,7 +3095,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
         ? this.definitions.get(operationId)
         : this.copyOperations.get(operationId);
       if (!this.shuttingDown && current === operation && !this.ownershipLost.has(operationId)) {
-        return this.trackOwnedIngress(operationId, owned);
+        return this.trackOwnedIngress(operationId, role, owned);
       }
       owned.stream.destroy();
       await owned.stop();
@@ -2889,9 +3105,24 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
         { code: ownershipLost ? 'workspace_root_ownership_lost' : 'relationship_not_owned' },
       );
     };
-    if (endpoint.machineId === this.localMachineId) {
+    // A data stream can close before its worker releases ingress custody.
+    const closing = [...this.activeIngress.get(operationId) ?? []].filter(entry =>
+      entry.role === role && entry.stream.destroyed);
+    if (closing.length > 0) {
+      await Promise.all(closing.map(entry => this.settleOwnedIngress(operationId, entry)));
+      input.signal?.throwIfAborted();
+    }
+    if (isManagedWorkspaceRefV2(endpoint) && executionMachineId(endpoint) === this.localMachineId) {
+      if (!this.openManagedAgent) throw Object.assign(new Error('Native workspace agent is unavailable'), { code: 'agent_unavailable' });
+      return await retainIfStillOwned(await this.openManagedAgent({ operationId, role, workspaceRefId: endpointRefId,
+        canonicalRoot: endpoint.rootPath, ...(input.signal ? { signal: input.signal } : {}) }, endpoint, this.queues.get(operationId)?.transfer.admission));
+    }
+    if (executionMachineId(endpoint) === this.localMachineId) {
+      const privateAgent = await this.openPrivateLocalAgent?.({ operationId, role, workspaceRefId: endpointRefId,
+        canonicalRoot: endpoint.rootPath, ...(input.signal ? { signal: input.signal } : {}) }, this.queues.get(operationId)?.transfer.admission);
+      if (privateAgent) return await retainIfStillOwned(privateAgent);
       if (!this.openLocalAgent) throw Object.assign(new Error('Verified local workspace agent is unavailable'), { code: 'agent_unavailable' });
-      const canonicalRoot = await realpath(endpoint.rootPath).catch(() => {
+      const canonicalRoot = await this.resolvePrivateRoot?.(endpoint.rootPath) ?? await realpath(endpoint.rootPath).catch(() => {
         throw Object.assign(new Error('Workspace sync endpoint root is unavailable'), { code: 'root_mismatch' });
       });
       const handles = 'relationshipId' in operation
@@ -2918,11 +3149,11 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     if (!this.openMachineCarrier) throw machineCarrierUnavailableError();
     const tunnel = await this.openMachineCarrier({
       operationId,
-      sourceMachineId: counterpart.machineId,
-      targetMachineId: endpoint.machineId,
+      sourceMachineId: executionMachineId(counterpart),
+      targetMachineId: executionMachineId(endpoint),
       flow: 'workspace_sync',
       ...(input.signal ? { signal: input.signal } : {}),
-    });
+    }, this.queues.get(operationId)?.transfer.admission);
     const ownedTunnel = await connectWorkspaceSyncMachineTunnel(tunnel, input.signal);
     return await retainIfStillOwned({ stream: ownedTunnel.stream, stop: ownedTunnel.stop });
   }
@@ -2936,7 +3167,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
       const listeners = self.listeners.get(id) ?? new Set();
       listeners.add(listener);
       self.listeners.set(id, listeners);
-      self.reconcileStatusObservation(id);
+      self.reconcileStatusObservation();
       let cleaned = false;
       const cleanup = () => {
         if (cleaned) return;
@@ -2944,7 +3175,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
         signal.removeEventListener('abort', abortAndWake);
         listeners.delete(listener);
         if (listeners.size === 0) self.listeners.delete(id);
-        self.reconcileStatusObservation(id);
+        self.reconcileStatusObservation();
       };
       const abortAndWake = () => {
         cleanup();

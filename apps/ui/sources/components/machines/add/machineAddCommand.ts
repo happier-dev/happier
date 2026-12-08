@@ -1,9 +1,14 @@
-import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol';
-import type { ServerProfileSource } from '@/sync/domains/server/serverProfiles';
+import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
+import type { ManagedMachineEnrollmentIdentityV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { resolveRemoteHomeApplicationCarrier } from '@happier-dev/cli-common/homeEnrollment';
+import { readMachineProvisionerHostAvailability } from '@happier-dev/cli-common/machines/managed/provisioners';
+import type { GuestCliIdentityV1 } from '@happier-dev/protocol/features';
+import { MANAGED_GUEST_CLI_REMOTE_PAYLOAD_CAPABILITIES, prepareManagedGuestCliPayloadInstallAndRunCommand } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
 import type { SshCredentialsDraft } from '@/components/ssh/SshCredentialsFields';
 import { config } from '@/config';
 import { resolveAppVariant } from '@/sync/runtime/appVariant';
 import { resolvePreferredPublicReleaseRingIdForCurrentApp } from '@/sync/runtime/resolvePublicReleaseRing';
+import { t, type TranslationKeyNoParams } from '@/text';
 import {
     buildHappierCliInstallAndRunCommand,
     buildHappierCliInstallAndRunPowershellCommand,
@@ -11,24 +16,78 @@ import {
 
 export const MACHINE_ADD_COMMAND_OS = ['macos', 'linux', 'windows'] as const;
 export type MachineAddCommandOs = typeof MACHINE_ADD_COMMAND_OS[number];
-export type WebDesktopSetupHandoffTarget =
-    | Readonly<{ kind: 'https'; homeUrl: string }>
+type AvailableSetupHandoffTarget =
+    | Readonly<{ kind: 'https'; homeUrl: string; renderPayloadCommand?: (runCommand: string) => string }>
     | Readonly<{ kind: 'account_service' }>
     | Readonly<{ kind: 'descriptor_file_required' }>;
+/**
+ * Why there is no command, typed so the presenter says it in the person's language
+ * (`describeMachineAddCommandUnavailable`). `payload_needs_https`: an HTTPS address other machines can reach
+ * is the remedy (the Home's reach setting).
+ */
+export type MachineAddCommandUnavailableReason =
+    | 'home_reading' | 'home_unreadable' | 'cli_undeclared'
+    | 'payload_not_shared' | 'payload_needs_https' | 'payload_not_for_target';
+export type WebDesktopSetupHandoffTarget = AvailableSetupHandoffTarget
+    | Readonly<{ kind: 'unavailable'; code: 'guest_payload_missing'; reason: 'payload_not_shared' | 'payload_needs_https' | 'payload_not_for_target' }>
+    | Readonly<{ kind: 'unavailable'; code: 'guest_cli_identity_unavailable'; reason: 'home_reading' | 'home_unreadable' | 'cli_undeclared' }>
+    | Readonly<{ kind: 'unavailable'; code: 'home_not_guest_reachable' }>;
+type UnavailableSetupHandoffTarget = Extract<WebDesktopSetupHandoffTarget, { kind: 'unavailable' }>;
+
+const UNAVAILABLE_REASON_TEXT_KEY = {
+    home_reading: 'addFlows.commandHomeReading',
+    home_unreadable: 'addFlows.commandHomeUnreadable',
+    cli_undeclared: 'addFlows.commandCliUndeclared',
+    payload_not_shared: 'addFlows.commandPayloadNotShared',
+    payload_needs_https: 'addFlows.homeNeedsHttpsTitle',
+    payload_not_for_target: 'addFlows.commandPayloadNotForSystem',
+} as const satisfies Readonly<Record<MachineAddCommandUnavailableReason, TranslationKeyNoParams>>;
+
+/** The one sentence a person reads for a missing command: the outcome and what still works. */
+export function describeMachineAddCommandUnavailable(target: UnavailableSetupHandoffTarget): string {
+    return 'reason' in target ? t(UNAVAILABLE_REASON_TEXT_KEY[target.reason]) : t('managedMachines.creation.homeNotGuestReachable');
+}
 export type MachineAddHomeTarget = Readonly<{
     descriptor: HomeConnectionDescriptorV1 | null;
-    profileSource: ServerProfileSource | null;
+    guestCli?: GuestCliIdentityV1;
+    /** Whether the Home's feature answer that carries `guestCli` has arrived; absent means it has. */
+    homeFeatures?: 'loading' | 'ready' | 'unreadable';
     fallbackHomeUrl: string | null;
+    /** Another computer and SSH targets cannot use this computer's loopback route. */
+    remote?: boolean;
 }>;
 
-/** A descriptor without HTTPS needs a file; the installer's stdin cannot carry it. */
-export function resolveWebDesktopSetupHandoffTarget(params: MachineAddHomeTarget): WebDesktopSetupHandoffTarget {
-    if (params.descriptor) {
+/** Resolve the carrier and the installer for the selected operating system. */
+export function resolveWebDesktopSetupHandoffTarget(params: MachineAddHomeTarget & Readonly<{ os: MachineAddCommandOs }>): WebDesktopSetupHandoffTarget {
+    const delivery = readMachineProvisionerHostAvailability({ host: 'browser', guestCli: params.guestCli,
+        ...MANAGED_GUEST_CLI_REMOTE_PAYLOAD_CAPABILITIES });
+    if (!delivery.available && delivery.code === 'guest_cli_identity_unavailable') return {
+        kind: 'unavailable', code: delivery.code, reason: params.homeFeatures === 'loading' ? 'home_reading'
+            : params.homeFeatures === 'unreadable' ? 'home_unreadable' : 'cli_undeclared',
+    };
+    if (!delivery.available) return { kind: 'unavailable', code: 'guest_payload_missing', reason: 'payload_not_shared' };
+    let target: AvailableSetupHandoffTarget;
+    if (params.remote) {
+        const remote = resolveRemoteHomeApplicationCarrier(params.descriptor ?? {
+            endpoints: params.fallbackHomeUrl ? [{ kind: 'https', url: params.fallbackHomeUrl }] : [],
+        });
+        if (remote.kind === 'unavailable') return remote;
+        target = remote.kind === 'https' ? { kind: 'https', homeUrl: remote.url } : { kind: 'descriptor_file_required' };
+    } else if (params.descriptor) {
         const https = params.descriptor.endpoints.find((endpoint) => endpoint.kind === 'https');
-        return https ? { kind: 'https', homeUrl: https.url } : { kind: 'descriptor_file_required' };
+        target = https ? { kind: 'https', homeUrl: https.url } : { kind: 'descriptor_file_required' };
+    } else {
+        const url = String(params.fallbackHomeUrl ?? '').trim();
+        target = url ? { kind: 'https', homeUrl: url } : { kind: 'account_service' };
     }
-    const url = String(params.fallbackHomeUrl ?? '').trim();
-    return url ? { kind: 'https', homeUrl: url } : { kind: 'account_service' };
+    if (params.guestCli?.source !== 'home-payload') return target;
+    if (target.kind !== 'https') return { kind: 'unavailable', code: 'guest_payload_missing', reason: 'payload_needs_https' };
+    // The managed archive contract supports Linux/macOS.
+    const renderPayloadCommand = params.os === 'windows' ? null : prepareManagedGuestCliPayloadInstallAndRunCommand({
+        homeUrl: target.homeUrl, guestCli: params.guestCli, os: params.os === 'macos' ? 'darwin' : 'linux',
+    });
+    return renderPayloadCommand ? { ...target, renderPayloadCommand }
+        : { kind: 'unavailable', code: 'guest_payload_missing', reason: 'payload_not_for_target' };
 }
 
 export function detectClientCommandOs(userAgent: string | null = typeof navigator === 'undefined' ? null : navigator.userAgent): MachineAddCommandOs | null {
@@ -42,15 +101,17 @@ export function detectClientCommandOs(userAgent: string | null = typeof navigato
 export type MachineAddCommandInput = MachineAddHomeTarget & Readonly<{
     os: MachineAddCommandOs;
 }> & (Readonly<{ kind: 'joinHome'; skipProviders?: boolean }>
-    | Readonly<{ kind: 'sshMachine'; sshDraft: SshCredentialsDraft }>);
+    | Readonly<{ kind: 'sshMachine'; sshDraft: SshCredentialsDraft; enrollmentIdentity?: ManagedMachineEnrollmentIdentityV1 }>);
 
 function quoteShellValue(value: string, os: MachineAddCommandOs): string {
     if (/^[A-Za-z0-9_./:@=+-]+$/.test(value)) return value;
     return os === 'windows' ? `'${value.replace(/'/g, "''")}'` : `'${value.replace(/'/g, "'\"'\"'")}'`;
 }
 
-export function buildMachineAddCommand(input: MachineAddCommandInput): string {
-    const target = resolveWebDesktopSetupHandoffTarget(input);
+export function buildMachineAddCommand(input: MachineAddCommandInput, target: AvailableSetupHandoffTarget): string;
+export function buildMachineAddCommand(input: MachineAddCommandInput): string | null;
+export function buildMachineAddCommand(input: MachineAddCommandInput, target = resolveWebDesktopSetupHandoffTarget(input)): string | null {
+    if (target.kind === 'unavailable') return null;
     const args = target.kind === 'https' ? ['--home-url', target.homeUrl]
         : target.kind === 'descriptor_file_required' ? ['--home-descriptor-file', './happier-home.json'] : [];
     if (input.kind === 'joinHome') {
@@ -62,15 +123,36 @@ export function buildMachineAddCommand(input: MachineAddCommandInput): string {
         if (draft.port.trim()) args.push('--ssh-port', draft.port.trim());
         args.push('--ssh-auth', draft.authMode);
         if (draft.authMode === 'keyfile') args.push('--identity-file', draft.identityFilePath.trim());
+        const identity = input.enrollmentIdentity;
+        // Keep the public installer's personal command usable by older released CLIs.
+        if (identity) args.push('--role', identity.role);
+        if (identity?.kind === 'dedicatedDaemonUser') {
+            args.push('--admin-access', identity.adminAccessAtCreation);
+            if (identity.adminAccessAtCreation === 'ask' && identity.administrator) {
+                args.push('--administrator', identity.administrator.username);
+            }
+        }
         args.push('--yes');
     }
-    const options = {
+    const descriptorJson = target.kind === 'descriptor_file_required' && input.descriptor ? JSON.stringify(input.descriptor) : null;
+    const descriptorPath = input.os === 'windows' ? '$happierHomeDescriptor' : '"$happier_home_descriptor"';
+    const action = input.kind === 'joinHome' ? 'setup' : 'machine-enroll';
+    const quotedArgs = args.map((arg, index) => descriptorJson && index === 1 ? descriptorPath : quoteShellValue(arg, input.os));
+    if (target.kind === 'https' && target.renderPayloadCommand) {
+        // A Home payload invokes the binary directly, without the installer's action mapping.
+        const cliCommand = input.kind === 'joinHome' ? 'setup' : 'machine enroll';
+        return target.renderPayloadCommand([cliCommand, ...quotedArgs].join(' '));
+    }
+    const command = (input.os === 'windows' ? buildHappierCliInstallAndRunPowershellCommand : buildHappierCliInstallAndRunCommand)({
         appVariant: resolveAppVariant({ appVariant: config.variant, envAppEnv: process.env.APP_ENV, envExpoPublicAppEnv: process.env.EXPO_PUBLIC_APP_ENV }) ?? 'production',
         distTagOverride: config.cliNpmDistTag,
         publicReleaseRingOverride: resolvePreferredPublicReleaseRingIdForCurrentApp(),
-    };
-    return (input.os === 'windows' ? buildHappierCliInstallAndRunPowershellCommand : buildHappierCliInstallAndRunCommand)(options, {
-        action: input.kind === 'joinHome' ? 'setup' : 'machine-setup',
-        args: args.map((arg) => quoteShellValue(arg, input.os)),
-    });
+    }, { action, args: quotedArgs });
+    if (!descriptorJson) return command;
+    // The installer consumes stdin; provision the public descriptor before invoking
+    // the existing --home-descriptor-file grammar on either supported shell.
+    const contents = quoteShellValue(descriptorJson, input.os);
+    return input.os === 'windows'
+        ? `$happierHomeDescriptor = [System.IO.Path]::GetTempFileName(); [System.IO.File]::WriteAllText($happierHomeDescriptor, ${contents}); if ($?) { ${command} }`
+        : `happier_home_descriptor=$(mktemp) && printf '%s' ${contents} > "$happier_home_descriptor" && ${command}`;
 }

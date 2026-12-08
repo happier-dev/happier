@@ -1,6 +1,11 @@
-import { execFile, spawn, type ChildProcess, type ExecFileOptions } from 'node:child_process';
+import { execFile, spawn, type ChildProcess, type ExecFileOptions, type SpawnOptions } from 'node:child_process';
+import type { EventEmitter } from 'node:events';
 
 import { closeStdioWhenCommandExits } from './closeStdioWhenCommandExits.js';
+
+/** The process and pipe operations shared by native children and placement adapters. */
+export type ExecFileChild = Pick<ChildProcess,
+  'pid' | 'exitCode' | 'signalCode' | 'killed' | 'kill' | 'stdin' | 'stdout' | 'stderr'> & Pick<EventEmitter, 'once'>;
 
 export type ExecFileWithDeadlineOptions =
   & Readonly<Omit<ExecFileOptions, 'timeout' | 'killSignal'>>
@@ -9,11 +14,16 @@ export type ExecFileWithDeadlineOptions =
     /** Optional wall-clock budget. Omit when caller cancellation owns the lifetime. This boundary owns it; `child_process` is never told about it. */
     timeout?: number;
     /** A containing host may own stronger process containment for cancellation and this boundary's deadline. */
-    terminateOnAbort?: (child: ChildProcess) => Promise<void>;
+    terminateOnAbort?: (child: ExecFileChild) => Promise<void>;
     /** Caller-owned resource ceiling for each UTF-8 output suffix; omitted preserves execFile capture. */
     outputTailMaxBytes?: number;
+    /** Incremental stream consumers; omitting a capture limit retains no output. */
+    onStdoutChunk?: (chunk: string) => void;
+    onStderrChunk?: (chunk: string) => void;
     /** Transient bytes delivered only through the child's stdin, followed by EOF. Caller owns clearing. */
     inputBytes?: Uint8Array;
+    /** A host-owned placement adapter; null preserves the ordinary local execution path. */
+    spawnChild?: (command: string, args: readonly string[], options: SpawnOptions) => ExecFileChild | null;
   }>;
 
 export class ExecFileTerminationError extends Error {
@@ -68,7 +78,8 @@ export function execFileWithDeadline(
   args: readonly string[],
   options: ExecFileWithDeadlineOptions,
 ): Promise<ExecFileWithDeadlineResult> {
-  const { timeout, terminateOnAbort, outputTailMaxBytes, inputBytes, ...commandOptions } = options;
+  const { timeout, terminateOnAbort, outputTailMaxBytes: requestedTailMaxBytes, onStdoutChunk, onStderrChunk, inputBytes, spawnChild, ...commandOptions } = options;
+  const outputTailMaxBytes = requestedTailMaxBytes ?? (onStdoutChunk || onStderrChunk ? 0 : undefined);
   if (outputTailMaxBytes !== undefined && (!Number.isSafeInteger(outputTailMaxBytes) || outputTailMaxBytes < 0)) {
     throw new TypeError('outputTailMaxBytes must be a nonnegative safe integer');
   }
@@ -95,7 +106,11 @@ export function execFileWithDeadline(
       if (deadline) clearTimeout(deadline);
       complete = () => {
         if (terminationError) { reject(terminationError); return; }
-        if (terminateOnAbort && signal?.aborted) { reject(signal.reason); return; }
+        if (terminateOnAbort && signal?.aborted) {
+          const reason = signal.reason instanceof Error ? signal.reason : new Error('Command cancelled', { cause: signal.reason });
+          reject(Object.assign(reason, { stdout, stderr }, captureEvidence));
+          return;
+        }
         if (error || stdinError) {
           reject(Object.assign(error ?? stdinError!, { stdout, stderr }, captureEvidence, deadlineTermination ? { killed: true } : {}));
           return;
@@ -111,15 +126,17 @@ export function execFileWithDeadline(
       finish();
     };
     const effectiveOptions = terminateOnAbort ? { ...spawnOptions, signal: undefined } : spawnOptions;
-    const child = outputTailMaxBytes === undefined
+    const placedChild = spawnChild?.(command, args, effectiveOptions);
+    const child = placedChild ?? (outputTailMaxBytes === undefined
       ? execFile(command, [...args], effectiveOptions, onCommandResult)
-      : spawn(command, [...args], effectiveOptions);
-    if (outputTailMaxBytes !== undefined) {
+      : spawn(command, [...args], effectiveOptions));
+    if (placedChild || outputTailMaxBytes !== undefined) {
       let stdout = '';
       let stderr = '';
       let processError: Error | null = null;
       const append = (previous: string, chunk: string, key: 'stdoutTruncated' | 'stderrTruncated') => {
         const combined = previous + chunk;
+        if (outputTailMaxBytes === undefined) return combined;
         if (Buffer.byteLength(combined, 'utf8') <= outputTailMaxBytes) return combined;
         captureEvidence[key] = true;
         // Search by UTF-16 index, then skip a split surrogate pair. Stream decoding
@@ -137,10 +154,10 @@ export function execFileWithDeadline(
       };
       child.stdout?.setEncoding('utf8');
       child.stderr?.setEncoding('utf8');
-      child.stdout?.on('data', (chunk: string) => { stdout = append(stdout, chunk, 'stdoutTruncated'); });
-      child.stderr?.on('data', (chunk: string) => { stderr = append(stderr, chunk, 'stderrTruncated'); });
-      child.once('error', (error) => { processError = error; });
-      child.once('close', (code, signalCode) => {
+      child.stdout?.on('data', (chunk: string) => { onStdoutChunk?.(chunk); stdout = append(stdout, chunk, 'stdoutTruncated'); });
+      child.stderr?.on('data', (chunk: string) => { onStderrChunk?.(chunk); stderr = append(stderr, chunk, 'stderrTruncated'); });
+      child.once('error', (error: Error) => { processError = error; });
+      child.once('close', (code: number | null, signalCode: NodeJS.Signals | null) => {
         const error = processError ?? (code !== 0 || signalCode !== null
           ? Object.assign(new Error(`Command failed: ${command}`), { code, signal: signalCode, killed: child.killed }) : null);
         onCommandResult(error, stdout, stderr);

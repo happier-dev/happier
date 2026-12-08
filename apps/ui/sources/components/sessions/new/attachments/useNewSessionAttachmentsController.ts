@@ -7,6 +7,7 @@ import { resolveReviewCommentDraftAnchorsForPrompt } from '@/components/sessions
 import { createAttachmentActionChip } from '@/components/sessions/agentInput/sessionActions/createAttachmentActionChip';
 import { RawIngressStructuredInputV1Schema } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { ReviewCommentDraftMessageV1Schema } from '@happier-dev/protocol/messages/structured/reviewCommentsV1';
+import { composerRefsV1Equal } from '@happier-dev/protocol/plugins/ui/composerRef';
 
 import type {
     AgentInputAttachmentsRowItem,
@@ -25,14 +26,15 @@ import {
     type ComposerSubmissionSnapshot,
 } from '@/components/sessions/composer/composerSubmissionCoordinator';
 import type { AttachmentDraft } from '@/components/sessions/attachments/attachmentDraftModel';
-import { openAttachmentFilePickerFiles, openAttachmentFilePickerImages } from '@/components/sessions/attachments/attachmentFilePickerActions';
+import { openAttachmentFilePickerFiles, openAttachmentFilePickerImages, takeAttachmentPhoto } from '@/components/sessions/attachments/attachmentFilePickerActions';
 import { attachRecoverableAttachmentDrafts } from '@/components/sessions/attachments/recoverableAttachmentDrafts';
 import { useWorkspaceReviewCommentDraftHandlers } from '@/components/workspaces/files/details/workspaceFileDetails/useWorkspaceReviewCommentDraftHandlers';
 import { useAttachmentDraftManager } from '@/components/sessions/attachments/useAttachmentDraftManager';
-import { insertMountedComposerAttachmentReferences, removeMountedComposerAttachmentReferences } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
+import { insertComposerAttachmentReferences, removeMountedComposerAttachmentReferences } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { useAttachmentsUploadConfig } from '@/components/sessions/attachments/useAttachmentsUploadConfig';
-import { buildAttachmentMessageMeta, uploadAttachmentDraftsToSession } from '@/components/sessions/attachments/uploadAttachmentDraftsToSession';
+import { buildSessionAttachmentIngressMeta, uploadAttachmentDraftsToSession } from '@/components/sessions/attachments/uploadAttachmentDraftsToSession';
+import { appendPictureStepNotes } from '@/components/sessions/attachments/pictureStepNotes';
 import { blurActiveElementOnWeb, deferOnWeb } from '@/utils/platform/deferOnWeb';
 import { Modal } from '@/modal';
 import { t } from '@/text';
@@ -49,6 +51,7 @@ import { normalizeReviewCommentDrafts } from '@/sync/domains/input/reviewComment
 import { useWorkspaceReviewCommentsDrafts } from '@/sync/domains/state/storage';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { admitRunnerAttachmentSource } from '@/sync/domains/ephemeralRunner/runnerAttachmentSourceAdmission';
 
 import {
@@ -62,7 +65,11 @@ import { useNewSessionHostSpawnExecutor } from '@/components/sessions/new/naviga
 
 type NewSessionAgentInputSendOptions = AgentInputSendOptions;
 
-type HandleCreateSession = (opts?: HandleCreateSessionOptions) => void;
+type HandleCreateSession = (opts?: HandleCreateSessionOptions) => void | Promise<void>;
+
+function showComposerSubmissionUnavailable(): void {
+    alertActionFailure({ code: 'composer_submission_unavailable', reason: t('newSession.failedToStart') });
+}
 
 function buildDetachedComposerSnapshotMetaOverrides(input: Readonly<{
     snapshot: ComposerSubmissionSnapshot;
@@ -127,21 +134,29 @@ export function useNewSessionAttachmentsController(params: Readonly<{
         const trimmed = params.flowId.trim();
         return trimmed.length > 0 ? trimmed : null;
     }, [params.flowId]);
+    const draftScope = params.composerDocument
+        ? params.composerDocument.readScope()
+        : getActiveServerAccountScope();
     const removedFlowRef = React.useRef<string | null>(null);
     const attachmentDraftManager = useAttachmentDraftManager({
+        pictureEditAddress: () => {
+            const document = params.composerDocument;
+            const scope = draftScope;
+            return document?.isCurrent() && scope ? { scope, ref: document.ref } : null;
+        },
         enabled: attachmentsUploadsEnabled,
         maxFileBytes: attachmentsUploadConfig.maxFileBytes,
-        memoryKey: normalizedFlowId ? newSessionAttachmentDraftKey(normalizedFlowId) : null,
+        memoryKey: normalizedFlowId ? newSessionAttachmentDraftKey(normalizedFlowId, draftScope) : null,
         isCurrent: () => !normalizedFlowId || removedFlowRef.current !== normalizedFlowId,
         onPickedDrafts: (drafts) => {
             const document = params.composerDocument;
-            const scope = getActiveServerAccountScope();
+            const scope = draftScope;
             if (!document?.isCurrent() || !scope) return;
-            insertMountedComposerAttachmentReferences({ ref: document.ref, scope, drafts });
+            insertComposerAttachmentReferences({ ref: document.ref, scope, items: drafts.map(draft => ({ draft })) });
         },
         onRemoveDraft: (attachmentId) => {
             const document = params.composerDocument;
-            const scope = getActiveServerAccountScope();
+            const scope = draftScope;
             if (!document?.isCurrent() || !scope) return;
             removeMountedComposerAttachmentReferences({ ref: document.ref, scope, attachmentId });
         },
@@ -166,9 +181,12 @@ export function useNewSessionAttachmentsController(params: Readonly<{
         if (admissions.some(admission => !admission.ok)) {
             Modal.alert(t('common.error'), attachmentDropHint);
         }
-        return addWebFilesToDrafts([], { sources: admissions.flatMap(admission => admission.ok ? [admission.source] : []) });
+        return addWebFilesToDrafts([], { ...options, sources: admissions.flatMap(admission => admission.ok ? [admission.source] : []) });
     }, [addWebFilesToDrafts, params.isTemporaryComputer, attachmentDropHint]);
     const bindAttachmentPicker = params.composerDocument?.bindAttachmentPicker;
+    const bindPickedAttachments = params.composerDocument?.bindPickedAttachments;
+    const { replaceDrafts } = attachmentDraftManager;
+    React.useEffect(() => bindPickedAttachments?.({ getDraftsSnapshot, replaceDrafts }), [bindPickedAttachments, getDraftsSnapshot, replaceDrafts]);
     React.useEffect(() => bindAttachmentPicker?.(() => {
         if (!attachmentsUploadsEnabled || params.isCreating || !filePickerRef.current) return false;
         openAttachmentFilePickerFiles(filePickerRef.current);
@@ -196,8 +214,8 @@ export function useNewSessionAttachmentsController(params: Readonly<{
         if (!normalizedFlowId) return;
         return subscribeNewSessionAttachmentDraftRemoval(normalizedFlowId, () => {
             removedFlowRef.current = normalizedFlowId;
-        });
-    }, [normalizedFlowId]);
+        }, draftScope);
+    }, [normalizedFlowId, draftScope]);
 
     const clearDraftsForFlow = React.useCallback((accepted: readonly AttachmentDraft[]) => {
         removeSubmittedDrafts(accepted);
@@ -240,6 +258,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
             chips.push(createAttachmentActionChip({
                 onPickFile: () => openAttachmentFilePickerFiles(filePickerRef.current),
                 onPickImage: () => openAttachmentFilePickerImages(filePickerRef.current),
+                onTakePhoto: () => takeAttachmentPhoto(filePickerRef.current),
                 onPasteImage: pasteAttachmentImage,
                 disabled: params.isCreating,
             }));
@@ -253,6 +272,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
                 onUpdateDraft: updateReviewCommentDraft,
                 onDeleteDraft: deleteReviewCommentDraft,
                 onClearDrafts: discardReviewCommentDrafts,
+                disabled: params.isCreating,
             });
             if (reviewCommentsPresentation) {
                 chips.push(reviewCommentsPresentation.actionChip);
@@ -289,16 +309,40 @@ export function useNewSessionAttachmentsController(params: Readonly<{
         discardReviewCommentDrafts,
     ]);
 
+    const latestParamsRef = React.useRef(params);
+    latestParamsRef.current = params;
     const handleSend = React.useCallback((options?: NewSessionAgentInputSendOptions) => {
+        const releaseAttachmentDrafts = attachmentDraftManager.retainDraftsForSubmit();
+        let launchOwnsAttachmentDrafts = false;
+        fireAndForget((async () => {
         const promptText = options?.inputTextOverride ?? params.promptStore.getPrompt();
         const submit = (opts?: HandleCreateSessionOptions) => {
             blurActiveElementOnWeb();
+            // A detached launch can transfer settlement to the canonical operation.
+            // Its local draft reader ends when the create call returns.
+            launchOwnsAttachmentDrafts = true;
             deferOnWeb(() => {
-                params.handleCreateSession(opts);
+                fireAndForget((async () => {
+                    try {
+                        await params.handleCreateSession(options?.afterSend ? { ...opts, afterSend: options.afterSend } : opts);
+                    } finally { releaseAttachmentDrafts(); }
+                })(), { tag: 'NewSessionAttachmentsController.createSession' });
             });
         };
 
-        const draftSnapshot = getSendableDraftsSnapshot();
+        const draftSnapshot = await attachmentDraftManager.prepareDraftsForSubmit();
+        const documentAtPress = params.composerDocument;
+        const latest = latestParamsRef.current;
+        const composerDocument = documentAtPress ? latest.composerDocument : undefined;
+        // Preparation can yield while the plugin projection refreshes. Borrow
+        // the current presentation only for the same draft and launch target.
+        if (documentAtPress && (!documentAtPress.isCurrent() || !composerDocument
+            || !composerRefsV1Equal(documentAtPress.ref, composerDocument.ref)
+            || latest.selectedMachineId !== params.selectedMachineId
+            || latest.targetServerId !== params.targetServerId)) {
+            if (documentAtPress.isCurrent()) showComposerSubmissionUnavailable();
+            return;
+        }
         const hasAttachments = attachmentsUploadsEnabled && draftSnapshot.length > 0;
         // One freeze at Send for both launch targets. The ordinary Machine path
         // still settles while this owner is mounted and rebuilds from the live
@@ -315,7 +359,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
             structuredInputMetaOverrides?: Record<string, unknown>;
             onAfterCreatedSettled?: HandleCreateSessionOptions['onAfterCreatedSettled'];
             deferAcceptedDraftClearToDocument?: boolean;
-            composerSnapshot?: import('@happier-dev/protocol').ComposerSnapshotV1;
+            composerSnapshot?: import('@happier-dev/protocol/plugins/ui/composer').ComposerSnapshotV1;
         }>) => {
             const temporaryComputerSubmission = input.composerSnapshot ? {
                 composer: input.composerSnapshot,
@@ -338,7 +382,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
                     ? await resolveReviewCommentDraftAnchorsForPrompt({
                         drafts: frozenReviewComments.comments,
                         reviewScope: frozenReviewComments.workspace,
-                        signal: params.composerDocument?.scopeSignal,
+                        signal: composerDocument?.scopeSignal,
                     })
                     : [];
                 const reviewComments = resolvedReviewCommentDrafts.length > 0
@@ -378,7 +422,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
                 ...(temporaryComputerSubmission ? { temporaryComputerSubmission } : {}),
                 // Generic file upload and Temporary Computer need an existing
                 // Session ID; their prepared first turn still enters Message admission.
-                afterCreated: async ({ sessionId, effectiveSpawnServerId, launchAttempt, preuploadedAttachments, signal }) => {
+                afterCreated: async ({ sessionId, sessionTarget, effectiveSpawnServerId, launchAttempt, preuploadedAttachments, signal }) => {
                     const attachmentMessageLocalId = launchAttempt.attachmentMessageLocalId;
                     // Temporary Computer persists this first-turn id before
                     // materialization; its mounted send and recovery must agree
@@ -390,18 +434,21 @@ export function useNewSessionAttachmentsController(params: Readonly<{
                             ? launchAttempt.firstTurnLocalId
                             : (hasAttachments || hasReviewCommentDrafts ? attachmentMessageLocalId : undefined);
                     const trimmed = input.initialPrompt.trim();
+                    // Marked pictures send their numbered comments after the person's words (one projection owner).
+                    const prompt = hasAttachments ? appendPictureStepNotes(trimmed, draftSnapshot) : trimmed;
                     let attachmentsMetaOverrides: Record<string, unknown> | undefined;
 
                     if (hasAttachments) {
                         const uploaded = preuploadedAttachments ?? (await uploadAttachmentDraftsToSession({
                             sessionId,
+                            sessionTarget,
                             signal,
                             drafts: draftSnapshot,
                             config: attachmentsUploadConfig,
                             applyDraftPatch,
                             messageLocalId: attachmentMessageLocalId,
                         })).uploaded;
-                        attachmentsMetaOverrides = buildAttachmentMessageMeta(uploaded);
+                        attachmentsMetaOverrides = buildSessionAttachmentIngressMeta(uploaded);
                     }
 
                     const resolvedReviewCommentDrafts = hasReviewCommentDrafts
@@ -416,14 +463,14 @@ export function useNewSessionAttachmentsController(params: Readonly<{
                         ? buildReviewCommentsOutboundMessage({
                             sessionId,
                             drafts: resolvedReviewCommentDrafts,
-                            additionalMessage: trimmed,
+                            additionalMessage: prompt,
                             metaOverrides: mergeMessageMetaOverrides(
                                 attachmentsMetaOverrides,
                                 input.structuredInputMetaOverrides,
                             ),
                         })
                         : {
-                            text: trimmed,
+                            text: prompt,
                             displayText: undefined,
                             metaOverrides: mergeMessageMetaOverrides(
                                 attachmentsMetaOverrides,
@@ -465,16 +512,16 @@ export function useNewSessionAttachmentsController(params: Readonly<{
             });
         };
 
-        const composerDocument = params.composerDocument;
         if (composerDocument) {
             const composerSnapshot = composerDocument.captureSubmissionSnapshot(options?.inputTextOverride);
             if (!composerSnapshot || composerSnapshot.ref.kind !== 'newSession') {
                 // A mounted Composer document is the submission snapshot owner.
                 // Do not fall back to the legacy create path when its exact
                 // document has already become unavailable.
+                showComposerSubmissionUnavailable();
                 return;
             }
-            fireAndForget(submitComposerSnapshot({
+            await submitComposerSnapshot({
                 snapshot: composerSnapshot,
                 attachmentDraftIds: draftSnapshot.map(draft => draft.id),
                 signal: composerDocument.scopeSignal,
@@ -507,8 +554,11 @@ export function useNewSessionAttachmentsController(params: Readonly<{
                     && (result.reason === 'attachmentUnavailable' || result.reason === 'mediaContentUnavailable')
                 ) {
                     Modal.alert(t('common.error'), t('common.unavailable'));
+                } else if (composerDocument.isCurrent() && (result.status === 'unavailable'
+                    || result.status === 'notSendable' || result.status === 'blocked')) {
+                    showComposerSubmissionUnavailable();
                 }
-            }), { tag: 'NewSessionAttachmentsController.submitComposerSnapshot' });
+            });
             return;
         }
 
@@ -521,10 +571,13 @@ export function useNewSessionAttachmentsController(params: Readonly<{
             return;
         }
 
-        fireAndForget(submitAfterCreated({
+        await submitAfterCreated({
             initialPrompt: promptText,
             structuredInputMetaOverrides,
-        }), { tag: 'NewSessionAttachmentsController.submitInitialInput' });
+        });
+        })().finally(() => {
+            if (!launchOwnsAttachmentDrafts) releaseAttachmentDrafts();
+        }), { onError: error => Modal.alert(t('common.error'), error instanceof Error ? error.message : t('attachments.alerts.recoveryFailedBody')) });
     }, [
         hostCreatesSession,
         applyDraftPatch,
@@ -535,6 +588,8 @@ export function useNewSessionAttachmentsController(params: Readonly<{
         discoverableReviewCommentsScope,
         getDraftsSnapshot,
         getSendableDraftsSnapshot,
+        attachmentDraftManager.retainDraftsForSubmit,
+        attachmentDraftManager.prepareDraftsForSubmit,
         hasReviewCommentDrafts,
         includedReviewCommentDrafts,
         params.composerDocument,

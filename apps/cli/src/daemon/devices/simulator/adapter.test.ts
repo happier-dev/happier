@@ -6,6 +6,8 @@ import type {
 } from '@happier-dev/protocol';
 import { DEFAULT_SIMULATOR_STREAM_CONTROLS_V1 } from '@happier-dev/protocol';
 
+import { createDeferred } from '@/testkit/async/deferred';
+
 import {
     createComposedSimulatorPreviewAdapter,
     type SimulatorPlatformPreviewAdapter,
@@ -46,7 +48,7 @@ function createPlatform(
 ): SimulatorPlatformPreviewAdapter {
     return {
         platform: overrides.platform,
-        listResources: overrides.listResources ?? (() => []),
+        listResources: overrides.listResources ?? (() => ({ refreshState: 'idle', resources: [] })),
         listDiagnostics: overrides.listDiagnostics ?? (() => []),
         dispatchAction: overrides.dispatchAction ?? (() => undefined),
         stop: overrides.stop ?? (async () => {}),
@@ -54,12 +56,34 @@ function createPlatform(
 }
 
 describe('simulator preview composed adapter', () => {
+    it('starts local discovery while pool activation is pending and lists each adapter once', async () => {
+        const activation = createDeferred<readonly SimulatorPlatformPreviewAdapter[]>();
+        const listLocal = vi.fn(() => ({ refreshState: 'idle' as const, resources: [iosResource] }));
+        const listPool = vi.fn(() => ({ refreshState: 'idle' as const, resources: [androidResource] }));
+        const loadPools = vi.fn(() => activation.promise);
+        const adapter = createComposedSimulatorPreviewAdapter({
+            platforms: [createPlatform({ platform: 'ios', listResources: listLocal })],
+            loadPools,
+        });
+
+        const snapshot = adapter.listResources();
+        await Promise.resolve();
+        const readsWhileActivating = listLocal.mock.calls.length;
+        activation.resolve([createPlatform({ platform: 'android', listResources: listPool })]);
+
+        await expect(snapshot).resolves.toEqual({ refreshState: 'idle', resources: [iosResource, androidResource] });
+        expect(readsWhileActivating).toBe(1);
+        expect(listLocal).toHaveBeenCalledTimes(1);
+        expect(loadPools).toHaveBeenCalledTimes(1);
+        expect(listPool).toHaveBeenCalledTimes(1);
+    });
+
     it('composes platform resources and isolates resource/diagnostic failures', async () => {
         const adapter = createComposedSimulatorPreviewAdapter({
             platforms: [
                 createPlatform({
                     platform: 'ios',
-                    listResources: () => [iosResource],
+                    listResources: () => ({ refreshState: 'idle', resources: [iosResource] }),
                     listDiagnostics: () => [{
                         platform: 'ios',
                         reasonCode: 'ios_private_helper_unavailable',
@@ -77,7 +101,7 @@ describe('simulator preview composed adapter', () => {
             ],
         });
 
-        await expect(adapter.listResources()).resolves.toEqual([iosResource]);
+        await expect(adapter.listResources()).resolves.toEqual({ refreshState: 'error', resources: [iosResource] });
         await expect(adapter.listDiagnostics()).resolves.toEqual([
             {
                 platform: 'android',
@@ -108,17 +132,17 @@ describe('simulator preview composed adapter', () => {
             platforms: [
                 createPlatform({
                     platform: 'ios',
-                    listResources: () => [iosResource],
+                    listResources: () => ({ refreshState: 'idle', resources: [iosResource] }),
                     dispatchAction: iosDispatch,
                 }),
                 createPlatform({
                     platform: 'android',
-                    listResources: () => [androidResource],
+                    listResources: () => ({ refreshState: 'idle', resources: [androidResource] }),
                     dispatchAction: androidDispatch,
                 }),
             ],
         });
-        const resources = await adapter.listResources();
+        const { resources } = await adapter.listResources();
 
         await expect(adapter.dispatchAction({
             event: {
@@ -142,6 +166,67 @@ describe('simulator preview composed adapter', () => {
         expect(androidDispatch).not.toHaveBeenCalled();
     });
 
+    it('routes same-OS device and capture-source actions to the adapter that listed the device', async () => {
+        const pooledResource = { ...androidResource,
+            simulatorId: 'pooled_android', deviceId: 'pooled_device',
+            capture: { ...androidResource.capture, sourceId: 'pooled_source' },
+        } satisfies SimulatorDeviceResourceV1;
+        const localDispatch = vi.fn();
+        const pooledDispatch = vi.fn(({ event }: Parameters<SimulatorPlatformPreviewAdapter['dispatchAction']>[0]) => ({
+            v: 1 as const, eventType: event.type, status: 'accepted' as const, diagnostics: [],
+        }));
+        const adapter = createComposedSimulatorPreviewAdapter({ platforms: [
+            createPlatform({ platform: 'android', listResources: () => ({ refreshState: 'idle', resources: [androidResource] }),
+                dispatchAction: localDispatch }),
+            createPlatform({ platform: 'android', listResources: () => ({ refreshState: 'idle', resources: [pooledResource] }),
+                dispatchAction: pooledDispatch }),
+        ] });
+        const { resources } = await adapter.listResources();
+
+        await expect(adapter.dispatchAction({ resources, event: {
+            type: 'simulator.sideband.request', simulatorId: pooledResource.simulatorId, kind: 'logs',
+        } })).resolves.toMatchObject({ status: 'accepted' });
+        await expect(adapter.dispatchAction({ resources, event: { type: 'simulator.control.send', control: {
+            v: 1, kind: 'tap', streamId: 'stream_pool', sourceId: pooledResource.capture.sourceId,
+            eventId: 'tap_pool', x: 0.25, y: 0.75,
+        } } })).resolves.toMatchObject({ status: 'accepted' });
+        expect(localDispatch).not.toHaveBeenCalled();
+        expect(pooledDispatch).toHaveBeenCalledTimes(2);
+        expect(pooledDispatch).toHaveBeenLastCalledWith(expect.objectContaining({
+            resource: pooledResource, platformResources: [pooledResource],
+        }));
+    });
+
+    it('selects the same-OS capture and screenshot producer from the listed device identity', async () => {
+        const pooledResource: SimulatorDeviceResourceV1 = { ...iosResource, simulatorId: 'pooled_ios',
+            deviceId: 'device-pool:pooled_device', capture: { ...iosResource.capture, sourceId: 'pooled_source' } };
+        const localCapture = { start: async () => ({ ok: false as const, reasonCode: 'local_capture' }) };
+        const poolCapture = { start: async () => ({ ok: false as const, reasonCode: 'pooled_capture' }) };
+        const pooledPng = Buffer.from('pool-screenshot');
+        const requestContext = { surface: 'ui', authority: 'present_user' } as const;
+        const localOperation = { operation: 'screenshot', platform: 'ios', deviceId: iosResource.deviceId, sessionId: 'session' } as const;
+        const adapter = createComposedSimulatorPreviewAdapter({
+            executeUnlistedLocalDeviceOperation: async () => ({ ok: true, png: Buffer.from('native-screenshot') }),
+            platforms: [
+                { ...createPlatform({ platform: 'ios', listResources: () => ({ refreshState: 'idle', resources: [iosResource] }) }),
+                    createCaptureAdapter: () => localCapture, executeDeviceOperation: async () => ({ ok: true, png: Buffer.from('listed-screenshot') }) },
+                { ...createPlatform({ platform: 'ios', listResources: () => ({ refreshState: 'idle', resources: [pooledResource] }) }),
+                    createCaptureAdapter: () => poolCapture, executeDeviceOperation: async () => ({ ok: true, png: pooledPng }) },
+            ],
+        });
+        await expect(adapter.executeDeviceOperation(localOperation, requestContext))
+            .resolves.toEqual({ ok: true, png: Buffer.from('native-screenshot') });
+        await expect(adapter.executeDeviceOperation({ ...localOperation, deviceId: pooledResource.deviceId }, requestContext))
+            .resolves.toMatchObject({ ok: false, errorCode: 'simulator_device_operations_unavailable' });
+        await adapter.listResources();
+        expect(adapter.resolveCaptureAdapter?.(pooledResource)?.adapter).toBe(poolCapture);
+        expect(adapter.resolveCaptureAdapter?.(iosResource)?.adapter).toBe(localCapture);
+        await expect(adapter.executeDeviceOperation(localOperation, requestContext))
+            .resolves.toEqual({ ok: true, png: Buffer.from('listed-screenshot') });
+        await expect(adapter.executeDeviceOperation({ ...localOperation, deviceId: pooledResource.deviceId }, requestContext))
+            .resolves.toEqual({ ok: true, png: pooledPng });
+    });
+
     it('routes control actions to the owning platform by source id', async () => {
         const androidDispatch = vi.fn(async (): Promise<SimulatorPreviewActionResultV1> => ({
             v: 1,
@@ -153,16 +238,16 @@ describe('simulator preview composed adapter', () => {
             platforms: [
                 createPlatform({
                     platform: 'ios',
-                    listResources: () => [iosResource],
+                    listResources: () => ({ refreshState: 'idle', resources: [iosResource] }),
                 }),
                 createPlatform({
                     platform: 'android',
-                    listResources: () => [androidResource],
+                    listResources: () => ({ refreshState: 'idle', resources: [androidResource] }),
                     dispatchAction: androidDispatch,
                 }),
             ],
         });
-        const resources = await adapter.listResources();
+        const { resources } = await adapter.listResources();
 
         await expect(adapter.dispatchAction({
             event: {
@@ -206,12 +291,12 @@ describe('simulator preview composed adapter', () => {
             platforms: [
                 createPlatform({
                     platform: 'ios',
-                    listResources: () => [unavailableIosResource],
+                    listResources: () => ({ refreshState: 'idle', resources: [unavailableIosResource] }),
                     dispatchAction: iosDispatch,
                 }),
             ],
         });
-        const resources = await adapter.listResources();
+        const { resources } = await adapter.listResources();
 
         await expect(adapter.dispatchAction({
             event: {
@@ -243,17 +328,17 @@ describe('simulator preview composed adapter', () => {
             platforms: [
                 createPlatform({
                     platform: 'ios',
-                    listResources: () => [iosResource],
+                    listResources: () => ({ refreshState: 'idle', resources: [iosResource] }),
                     dispatchAction,
                 }),
                 createPlatform({
                     platform: 'android',
-                    listResources: () => [duplicate],
+                    listResources: () => ({ refreshState: 'idle', resources: [duplicate] }),
                     dispatchAction,
                 }),
             ],
         });
-        const resources = await adapter.listResources();
+        const { resources } = await adapter.listResources();
 
         await expect(adapter.dispatchAction({
             event: {

@@ -1,10 +1,12 @@
-import type { WorkspaceSyncStatusV1 } from '@happier-dev/protocol';
+import type { WorkspaceSyncStatusV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
-import { getWorkspaceSyncStatus, listWorkspaceSyncStatuses, watchWorkspaceSyncStatuses } from '@/sync/ops/workspaceSync';
+import { getWorkspaceSyncStatus, listWorkspaceSyncStatusSnapshot, watchWorkspaceSyncStatuses } from '@/sync/ops/workspaceSync';
 import type { WorkspaceSyncStatusWatchSnapshotV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { isMachineRpcTimeoutError } from '@happier-dev/protocol/rpcErrors';
 import { createSharedSubscriptionStore } from '@/sync/runtime/subscriptions/sharedSubscriptionStore';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { invalidateWorkspaceSyncConflicts } from './workspaceSyncConflictStore';
 
 export type WorkspaceSyncStatusScope = Readonly<{
@@ -42,6 +44,7 @@ type StatusObservation = {
     stop: (() => void) | null;
 };
 const statusObservations = new Map<string, StatusObservation>();
+const seededControllerRevisions = new Map<string, number>();
 const IDLE_SNAPSHOT: WorkspaceSyncStatusSnapshot = { phase: 'idle', status: null, error: null };
 
 type ControllerScope = Pick<WorkspaceSyncStatusScope, 'serverId' | 'controllerMachineId'>;
@@ -78,9 +81,15 @@ const controllerWatches = createSharedSubscriptionStore<ControllerScope, number 
     // A fresh snapshot on arrival/reconnect also clears an observation error
     // when the daemon's material status has not changed since the last reply.
     refresh: async ({ input, snapshotClient, signal }) => {
+        const key = controllerKeyFor(input);
+        const seededRevision = seededControllerRevisions.get(key);
+        if (seededRevision !== undefined) {
+            seededControllerRevisions.delete(key);
+            return seededRevision;
+        }
         const admissions = statusWatchAdmissions(input);
         try {
-            const reply = await snapshotClient({ ...input, signal });
+            const reply = await snapshotClient({ ...input, relationshipIds: admissions.map(({ entry }) => entry.scope.relationshipId), signal });
             if (signal?.aborted || !reply.changed) return undefined;
             applyStatusWatchSnapshot({ snapshot: reply.snapshot, admissions });
             return reply.snapshot.revision;
@@ -96,7 +105,7 @@ const controllerWatches = createSharedSubscriptionStore<ControllerScope, number 
     watch: async ({ input, state, watchClient, signal }) => {
         const admissions = statusWatchAdmissions(input);
         try {
-            const reply = await watchClient({ ...input, sinceRevision: state, signal });
+            const reply = await watchClient({ ...input, relationshipIds: admissions.map(({ entry }) => entry.scope.relationshipId), sinceRevision: state, signal });
             return reply.changed
                 ? { status: 'changed', snapshot: { snapshot: reply.snapshot, admissions } }
                 : { status: 'idle' };
@@ -136,8 +145,10 @@ function pauseStatusObservation(observation: StatusObservation | undefined): voi
 }
 
 function startStatusObservation(key: string, observation: StatusObservation): void {
-    if (observation.stop || controllerReads.has(key) || [...observation.entries].some(entry => entry.inFlight)) return;
-    const scope = observation.entries.values().next().value?.scope;
+    if (observation.stop || controllerReads.has(key)) return;
+    const observed = [...observation.entries];
+    if (observed.length === 0 || observed.some(entry => entry.inFlight || entry.snapshot.phase === 'idle')) return;
+    const scope = observed[0]?.scope;
     if (scope) observation.stop = controllerWatches.subscribe(scope, () => {});
 }
 
@@ -155,7 +166,50 @@ function controllerKeyFor(scope: Pick<WorkspaceSyncStatusScope, 'serverId' | 'co
     return JSON.stringify([scope.serverId ?? null, scope.controllerMachineId]);
 }
 
+let homeCredentialChangeSubscribed = false;
+
+function clearEntriesForDepartedHome(serverId: string): void {
+    for (const [entryKey, entry] of [...entries.entries()]) {
+        const matchesServer = !entry.scope.serverId
+            || areServerProfileIdentifiersEquivalent(serverId, entry.scope.serverId);
+        if (!matchesServer) continue;
+        const controllerKey = controllerKeyFor(entry.scope);
+        const currentRead = controllerReads.get(controllerKey);
+        if (currentRead) {
+            currentRead.invalidated = true;
+            controllerReads.delete(controllerKey);
+            currentRead.controller.abort();
+        }
+        const observation = statusObservations.get(controllerKey);
+        if (observation) {
+            pauseStatusObservation(observation);
+            statusObservations.delete(controllerKey);
+        }
+        seededControllerRevisions.delete(controllerKey);
+        controllerWatches.invalidate({
+            serverId: entry.scope.serverId ?? null,
+            controllerMachineId: entry.scope.controllerMachineId,
+        });
+        entry.admissionGeneration += 1;
+        entry.requestController?.abort();
+        entry.requestController = null;
+        entry.inFlight = null;
+        publish(entry, IDLE_SNAPSHOT);
+        entries.delete(entryKey);
+    }
+}
+
+function ensureHomeCredentialChangeSubscription(): void {
+    if (homeCredentialChangeSubscribed) return;
+    homeCredentialChangeSubscribed = true;
+    subscribeHomeCredentialChange((event, { accountLeft }) => {
+        if (!accountLeft) return;
+        clearEntriesForDepartedHome(event.serverId);
+    });
+}
+
 function entryFor(scope: WorkspaceSyncStatusScope): Entry {
+    ensureHomeCredentialChangeSubscription();
     const key = keyFor(scope);
     const existing = entries.get(key);
     if (existing) return existing;
@@ -187,25 +241,36 @@ export function getWorkspaceSyncStatusSnapshot(scope: WorkspaceSyncStatusScope):
     return entryFor(scope).snapshot;
 }
 
-export function subscribeWorkspaceSyncStatus(scope: WorkspaceSyncStatusScope, listener: () => void): () => void {
+/** Whether a mounted subscriber is actively keeping this scope's ready status current. */
+export function hasLiveWorkspaceSyncStatusSubscriber(scope: WorkspaceSyncStatusScope): boolean {
+    const existing = entries.get(keyFor(scope));
+    return Boolean(existing && existing.listeners.size > 0 && existing.snapshot.phase === 'ready');
+}
+
+function attachStatusSubscriber(scope: WorkspaceSyncStatusScope, listener: () => void, startImmediately: boolean): () => void {
     const entry = entryFor(scope);
     entry.listeners.add(listener);
     const key = controllerKeyFor(scope);
-    const observation = statusObservations.get(key);
-    if (observation) observation.entries.add(entry);
-    else {
-        const created: StatusObservation = { entries: new Set([entry]), stop: null };
-        statusObservations.set(key, created);
-        startStatusObservation(key, created);
+    let observation = statusObservations.get(key);
+    if (observation) {
+        if (!observation.entries.has(entry)) pauseStatusObservation(observation);
+        observation.entries.add(entry);
     }
+    else {
+        observation = { entries: new Set([entry]), stop: null };
+        statusObservations.set(key, observation);
+    }
+    if (startImmediately) startStatusObservation(key, observation);
     return () => {
         entry.listeners.delete(listener);
         if (entry.listeners.size > 0) return;
-        const observation = statusObservations.get(key);
-        observation?.entries.delete(entry);
-        if (observation?.entries.size === 0) {
-            pauseStatusObservation(observation);
+        const current = statusObservations.get(key);
+        pauseStatusObservation(current);
+        current?.entries.delete(entry);
+        if (current?.entries.size === 0) {
+            pauseStatusObservation(current);
             statusObservations.delete(key);
+            seededControllerRevisions.delete(key);
         }
         entry.admissionGeneration += 1;
         entry.requestController?.abort();
@@ -214,6 +279,7 @@ export function subscribeWorkspaceSyncStatus(scope: WorkspaceSyncStatusScope, li
         // Reopening a view must read the engine again even if no daemon command
         // published an invalidation while the relationship was unobserved.
         publish(entry, { ...entry.snapshot, phase: 'idle', error: null });
+        if (current && current.entries.size > 0) startStatusObservation(key, current);
         const read = controllerReads.get(key);
         read?.scopes.delete(keyFor(scope));
         // Mounted summary consumers subscribe before admitting a shared list read.
@@ -225,10 +291,51 @@ export function subscribeWorkspaceSyncStatus(scope: WorkspaceSyncStatusScope, li
     };
 }
 
+export function subscribeWorkspaceSyncStatus(scope: WorkspaceSyncStatusScope, listener: () => void): () => void {
+    return attachStatusSubscriber(scope, listener, true);
+}
+
+/** Subscribe a set of scopes atomically: list any idle controller first, then arm its watch once. */
+export function subscribeWorkspaceSyncStatuses(
+    scopes: readonly WorkspaceSyncStatusScope[],
+    listener: () => void,
+): () => void {
+    const idleScopes: WorkspaceSyncStatusScope[] = [];
+    const controllerKeys = new Set<string>();
+    const unsubscribers = scopes.map((scope) => {
+        const unsubscribe = attachStatusSubscriber(scope, listener, false);
+        const key = controllerKeyFor(scope);
+        controllerKeys.add(key);
+        if (getWorkspaceSyncStatusSnapshot(scope).phase === 'idle') {
+            idleScopes.push(scope);
+        }
+        return unsubscribe;
+    });
+    if (idleScopes.length > 0) {
+        void refreshWorkspaceSyncStatuses(idleScopes).catch(() => undefined);
+    }
+    for (const key of controllerKeys) {
+        const observation = statusObservations.get(key);
+        if (observation) startStatusObservation(key, observation);
+    }
+    return () => unsubscribers.forEach((unsubscribe) => unsubscribe());
+}
+
 export function setWorkspaceSyncStatus(scope: WorkspaceSyncStatusScope, status: WorkspaceSyncStatusV1): void {
     const entry = entryFor(scope);
     entry.admissionGeneration += 1;
     publish(entry, { phase: 'ready', status, error: null });
+    const key = controllerKeyFor(scope);
+    const observation = statusObservations.get(key);
+    if (observation) startStatusObservation(key, observation);
+}
+
+/** Settle unknown status after a refused command without replacing known engine state. */
+export function setWorkspaceSyncStatusError(scope: WorkspaceSyncStatusScope, error: unknown): void {
+    const entry = entryFor(scope);
+    if (entry.snapshot.status) return;
+    entry.admissionGeneration += 1;
+    publish(entry, { phase: 'error', status: entry.snapshot.status, error });
 }
 
 export function applyWorkspaceSyncStatusEvent(scope: WorkspaceSyncStatusScope, status: WorkspaceSyncStatusV1): void {
@@ -241,6 +348,7 @@ export function invalidateWorkspaceSyncStatuses(controller: Readonly<{
     serverId: string | null;
     controllerMachineId: string;
 }>): void {
+    seededControllerRevisions.delete(controllerKeyFor(controller));
     controllerWatches.invalidate(controller);
     const scopes: WorkspaceSyncStatusScope[] = [];
     const currentRead = controllerReads.get(controllerKeyFor(controller));
@@ -303,6 +411,15 @@ export async function refreshWorkspaceSyncStatuses(
     for (const scope of scopes) controllers.set(controllerKeyFor(scope), scope);
     await Promise.all([...controllers].map(async ([key, controller]) => {
         const current = controllerReads.get(key);
+        // A dispatched selector cannot acquire later demand. Let the existing
+        // read finish, then read the newly requested rows together.
+        if (current) {
+            const added = scopes.filter(scope => controllerKeyFor(scope) === key && !current.scopes.has(keyFor(scope)));
+            if (added.length > 0) {
+                await current.inFlight;
+                return await refreshWorkspaceSyncStatuses(added);
+            }
+        }
         const read: ControllerRead = current ?? { scopes: new Map(), inFlight: Promise.resolve(), invalidated: false,
             controller: new AbortController() };
         for (const scope of scopes.filter((candidate) => controllerKeyFor(candidate) === key)) {
@@ -320,10 +437,14 @@ export async function refreshWorkspaceSyncStatuses(
         if (current) return await current.inFlight;
         // A fresh explicit read supersedes the old parked reply. Re-arm only
         // after this read settles, so an older watch cannot overwrite it.
+        seededControllerRevisions.delete(key);
         pauseStatusObservation(statusObservations.get(key));
-        read.inFlight = listWorkspaceSyncStatuses({ ...controller, signal: read.controller.signal }).then((statuses) => {
+        read.inFlight = listWorkspaceSyncStatusSnapshot({ ...controller, relationshipIds: [...read.scopes.values()].map(({ scope }) => scope.relationshipId), signal: read.controller.signal }).then((snapshot) => {
             if (read.invalidated || read.controller.signal.aborted) return;
-            const byId = new Map(statuses
+            if (snapshot.statusRevision !== undefined) {
+                seededControllerRevisions.set(key, snapshot.statusRevision);
+            }
+            const byId = new Map(snapshot.statuses
                 .filter((status) => status.controllerMachineId === controller.controllerMachineId)
                 .map((status) => [status.relationshipId, status] as const));
             for (const { scope, generation } of read.scopes.values()) {
@@ -362,6 +483,7 @@ export function resetWorkspaceSyncStatusStoreForTests(): void {
         pauseStatusObservation(observation);
     }
     statusObservations.clear();
+    seededControllerRevisions.clear();
     controllerWatches.reset();
     for (const entry of entries.values()) entry.requestController?.abort();
     for (const read of controllerReads.values()) read.controller.abort();

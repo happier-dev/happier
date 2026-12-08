@@ -218,6 +218,31 @@ function withCleanEnv<T>(fn: () => T): T {
 }
 
 describe('app.config.js', () => {
+    it('isolates alpha builds and updates from the 0.2 Expo runtimes', () => {
+        const configs = ['alpha', 'dev', 'preview', 'production'].map((environment) => withCleanEnv(() => {
+            process.env.APP_ENV = environment;
+            return getPublicConfig();
+        }));
+        const [alpha, ...predecessorLanes] = configs;
+        expect(alpha.ios?.bundleIdentifier).toBe('dev.happier.app.alpha');
+        expect(alpha.android?.package).toBe('dev.happier.app.alpha');
+        expect(alpha.scheme).toBe('happier-alpha');
+        expect(alpha.updates?.requestHeaders?.['expo-channel-name']).toBe('alpha');
+        expect(alpha.runtimeVersion).toMatch(/-alpha$/);
+        expect(alpha.runtimeVersion).not.toBe('0.2.14-native');
+        for (const lane of predecessorLanes) expect(alpha.runtimeVersion).not.toEqual(lane.runtimeVersion);
+
+        const alphaWithLegacyOverrides = withCleanEnv(() => {
+            process.env.APP_ENV = 'alpha';
+            process.env.EXPO_UPDATES_CHANNEL = 'dev';
+            process.env.HAPPIER_EXPO_RUNTIME_VERSION = '0.2.14-native';
+            process.env.HAPPIER_EXPO_RUNTIME_VERSION_POLICY = 'fingerprint';
+            return getPublicConfig();
+        });
+        expect(alphaWithLegacyOverrides.runtimeVersion).toBe(alpha.runtimeVersion);
+        expect(alphaWithLegacyOverrides.updates?.requestHeaders?.['expo-channel-name']).toBe('alpha');
+    });
+
     it('includes a default EAS project id so EAS can link dynamic configs', () => {
         const exp = withCleanEnv(() => getPublicConfig());
 
@@ -728,28 +753,33 @@ describe('app.config.js', () => {
         expect(pluginNames).not.toContain('expo-calendar');
     });
 
-    it('configures expo-widgets with the canonical public widget and live-activity kinds', () => {
+    it('draws the widget gallery and the Live Activity natively from one shared set of Swift sources', () => {
         const exp = withCleanEnv(() => getPublicConfig());
         const widgetPlugin = (exp.plugins ?? []).find((entry: any) => Array.isArray(entry) && entry[0] === 'expo-widgets');
 
+        // The seven configurable kinds are native AppIntentConfiguration widgets (HappierWidgetGallery.swift), so
+        // expo-widgets generates no StaticConfiguration widget; its bundle holds the one native entry.
         expect(widgetPlugin).toEqual([
             'expo-widgets',
             expect.objectContaining({
-                widgets: [
-                    expect.objectContaining({
-                        name: 'HappierFocusWidget',
-                        displayName: 'Happier Focus',
+                widgets: [],
+                liveActivity: expect.objectContaining({
+                    widgetName: 'HappierWidgetExtension',
+                    sourceFiles: [
+                        './widgets/native/HappierActivityDesign.swift',
+                        './widgets/native/HappierFocusLiveActivityView.swift',
+                        './widgets/native/HappierActivityWidgets.swift',
+                        './widgets/native/HappierWidgetTemplates.swift',
+                        './widgets/native/HappierWidgetGallery.swift',
+                    ],
+                    svgAssets: expect.objectContaining({
+                        'agent-mark-claude': '../../packages/plugins/claude/assets/agent-mark.svg',
+                        'item-glyph-workflow': 'widgets/native/assets/item-glyph-workflow.svg',
+                        'item-glyph-review': 'widgets/native/assets/item-glyph-review.svg',
+                        'item-glyph-triage': 'widgets/native/assets/item-glyph-triage.svg',
+                        'happier-mark': 'widgets/native/assets/happier-mark.svg',
                     }),
-                    expect.objectContaining({
-                        name: 'HappierSessionsWidget',
-                        displayName: 'Happier Sessions',
-                    }),
-                    expect.objectContaining({
-                        name: 'HappierFocusLiveActivity',
-                        displayName: 'Happier Focus Live',
-                        supportedFamilies: ['accessoryRectangular'],
-                    }),
-                ],
+                }),
             }),
         ]);
     });

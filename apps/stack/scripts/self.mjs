@@ -75,6 +75,7 @@ function parseSelfChannel({ flags, kv }) {
 }
 
 function resolveStackSelfNpmDistTag(channel) {
+  if (channel === 'alpha') return 'alpha';
   return channel === 'stable' ? 'latest' : 'next';
 }
 
@@ -484,6 +485,7 @@ async function main() {
           kv('stable:', dim('npm dist-tag latest')),
           kv('preview:', dim('npm dist-tag next')),
           kv('dev:', dim('npm dist-tag next')),
+          kv('alpha:', dim('npm dist-tag alpha')),
         ]),
       ].join('\n'),
     });

@@ -13,12 +13,12 @@ import { expandHome } from '../paths/canonical_home.mjs';
 import { applyStackInfraProcessKind } from './stack_process_kind.mjs';
 export { applyStackInfraProcessKind };
 import { resolveCliDistBuildLockPath, withCliDistBuildLock } from './cliDistBuildLock.mjs';
-import { inspectDependencyRefresh, isDependencyRefreshDisabled, resolveDependencyInstallRoot, resolveLockedInstallEnv, withDependencyConsumption, withDependencyRefresh, withDependencyRefreshLock } from './dependency_refresh.mjs';
+import { inspectDependencyRefresh, isDependencyRefreshDisabled, markDependencyMutation, resolveDependencyInstallRoot, resolveLockedInstallEnv, waitForDependencyRefresh, waitForDependencyRefreshWriter, withDependencyRefresh, withDependencyRefreshLock } from './dependency_refresh.mjs';
 export { resolveDependencyInstallRoot } from './dependency_refresh.mjs';
 import { ensureUiPostinstallOutputs as prepareUiPostinstallOutputs, inspectUiPostinstallOutputs } from './ui_postinstall.mjs';
 import { createWorkspaceBuildWaitNotifier } from './workspaceBuildWaitNotifier.mjs';
 import { resolveWorkspaceToolBinDirs } from './workspace_tool_bins.mjs';
-import { resolvePackageManagerCachePaths } from './package_manager_cache.mjs';
+import { applyPackageManagerCachePaths, ensurePackageManagerStore, resolvePnpmStoreInvocation } from './package_manager_cache.mjs';
 import { probeCliDistRuntimeImport, readCliDistIntegrity } from '../cli/cliDistIntegrity.mjs';
 export { isCliDistBuildLockActive } from './cliDistBuildLock.mjs';
 
@@ -206,7 +206,9 @@ function resolvePmArgs(pm, args) {
 }
 
 function runPm(pm, args, options) {
-  return run(pm.cmd, resolvePmArgs(pm, args), options);
+  const invocation = { command: pm.cmd, args: resolvePmArgs(pm, args) };
+  const prepared = pm.name === 'pnpm' ? resolvePnpmStoreInvocation(invocation, { pnpmArgs: args }) : invocation;
+  return run(prepared.command, prepared.args, options);
 }
 
 function spawnPm(label, pm, args, env, options) {
@@ -256,14 +258,14 @@ async function readScriptEntrypointKind(path) {
   return classifyScriptEntrypointSource(source);
 }
 
-function buildDependencyInstallArgs(packageManagerName, { force = false, preserveLockfile = false } = {}) {
+function buildDependencyInstallArgs(packageManagerName, { force = false } = {}) {
   const args = ['install'];
   if (force) {
     args.push('--force');
   }
   if (packageManagerName === 'pnpm') {
     args.push('--prod=false');
-    if (preserveLockfile) args.push('--frozen-lockfile');
+    args.push('--frozen-lockfile');
   }
   return args;
 }
@@ -290,10 +292,11 @@ async function repairCorruptedCliPkgrollInstallIfNeeded(cliDir, { quiet = false,
     // eslint-disable-next-line no-console
     console.log(`[local] repairing corrupted pkgroll install at ${pkgrollCliPath}...`);
   }
-  await withDependencyRefresh({ installDir, componentDir: cliDir, env, force: true }, async ({ env: installEnv }) => {
+  await withDependencyRefresh({ installDir, componentDir: cliDir, env, force: true, generationInstall: true }, async ({ env: installEnv, installCwd = installDir, publishInstallation }) => {
     // A concurrent repair may have finished while this caller waited.
     if ((await readScriptEntrypointKind(pkgrollCliPath)) !== 'shell-wrapper') return;
-    await runPm(pm, repairArgs, { cwd: installDir, stdio, env: installEnv });
+    await runPm(pm, repairArgs, { cwd: installCwd, stdio, env: installEnv, captureFailureDiagnostic: true });
+    await publishInstallation?.();
     const monorepoRoot = coerceHappyMonorepoRootFromPath(cliDir);
     await ensureUiPostinstallOutputs(monorepoRoot ? join(monorepoRoot, 'apps', 'ui') : cliDir,
       installDir, { quiet, env, pm, force: true });
@@ -446,7 +449,9 @@ async function readPackageJsonIfExists(pkgJsonPath) {
   return await readJson(pkgJsonPath);
 }
 
-export async function ensureServerGeneratedProviderOutputs(componentDir, installDir, { quiet = false, env: envIn, pm: pmIn, checkOnly = false, signal } = {}) {
+export async function ensureServerGeneratedProviderOutputs(componentDir, installDir, {
+  quiet = false, env: envIn, pm: pmIn, checkOnly = false, runLocalOnly = false, signal,
+} = {}) {
   const componentPkgJsonPath = join(componentDir, 'package.json');
   const componentPkg = await readPackageJsonIfExists(componentPkgJsonPath);
   if (componentPkg?.name !== '@happier-dev/server') {
@@ -454,6 +459,13 @@ export async function ensureServerGeneratedProviderOutputs(componentDir, install
   }
   if (typeof componentPkg?.scripts?.['generate:providers'] !== 'string') {
     return;
+  }
+  if (runLocalOnly) {
+    const { resolveServerPrismaInstallLayout } = await import(pathToFileURL(join(componentDir, 'scripts/prismaInstallLayout.mjs')).href);
+    if (resolveServerPrismaInstallLayout({ serverRoot: componentDir }).ownsInstalledClient) {
+      throw Object.assign(new Error('Borrowed validation requires a run-local Prisma client'),
+        { code: 'HAPPIER_PRISMA_BORROWED_OUTPUT_NOT_LOCAL' });
+    }
   }
 
   const preparedEnv = pmIn
@@ -472,21 +484,26 @@ export async function ensureServerGeneratedProviderOutputs(componentDir, install
       stdio: check || quiet ? 'ignore' : 'inherit', env: childEnv, signal,
     });
   };
-  // The server generator owns every freshness decision, including its source
-  // stamps and patched private runtime copies. Healthy checks remain readers.
+  // The server generator owns its output freshness. A starter waits for a
+  // currently active installer, then checks without retaining dependency custody.
   try {
-    await withDependencyConsumption({ installDir, env, signal }, readEnv => invoke(true, readEnv));
+    await waitForDependencyRefresh({ installDir, env, signal });
+    await invoke(true, env);
     return;
   } catch (error) {
     signal?.throwIfAborted();
     if (checkOnly) throw error;
   }
-  await withDependencyRefreshLock({ installDir, env, signal }, async ({ lockPath, owner }) => {
+  await withDependencyRefreshLock({ installDir, env, signal, isRequired: async () => {
+    try { await invoke(true, env); return false; } catch { signal?.throwIfAborted(); return true; }
+  } }, async ({ lockPath, owner }) => {
     const writerEnv = resolveLockedInstallEnv(env, { lockPath, owner });
     try { await invoke(true, writerEnv); return; } catch { signal?.throwIfAborted(); }
     if (!quiet) console.log('[local] regenerating stale happier-server Prisma provider outputs...');
     // Generation replaces client files, not dependency packages. Loaded servers
-    // keep their client; no long-lived Stack retirement is needed for this write.
+    // keep their client. The publication owner keeps this named server output
+    // separate from the dependency generation consumed by Expo.
+    if (!runLocalOnly) await markDependencyMutation({ installDir, env, output: 'server-generated-client:prisma' });
     await invoke(false, writerEnv);
   });
 }
@@ -511,16 +528,28 @@ export async function ensureUiPostinstallOutputs(componentDir, installDir, { qui
         await runPm(pm, ['run', '-s', 'postinstall:real'], { cwd: componentDir, stdio, env: postinstallEnv });
       }
     },
-    restoreDependencies: async () => {
+    restoreDependencies: async ({ cwd = installDir } = {}) => {
       await prepare();
       const repairArgs = buildDependencyInstallArgs(pm.name, {
         force: true,
-        preserveLockfile: String(env?.HAPPIER_DEV_TARGET_EXECUTION ?? '').trim() === '1',
       });
       repairArgs.push('--ignore-scripts');
-      await runPm(pm, repairArgs, { cwd: installDir, stdio, env });
+      await runPm(pm, repairArgs, { cwd, stdio, env, captureFailureDiagnostic: true });
     },
   });
+}
+
+/** A frozen installation of a tree outside the shared checkout's refresh owner
+ * (a revision base's dependency generation): the same install command, lifecycle
+ * scope and package-manager readiness as a refresh, from that tree's own manifests
+ * and lockfile. Installed-tree outputs are prepared by their owners afterwards. */
+export async function installFrozenDependencies(installDir, { quiet = false, env: envIn = process.env, signal } = {}) {
+  // The refresh's lifecycle scope: workspace output owners run after pnpm, never as install builds.
+  const env = resolveLockedInstallEnv(await preparePmEnv(installDir, envIn));
+  const pm = await getComponentPm(installDir, env);
+  if (pm.name === 'pnpm') await ensurePnpmReady({ dir: installDir, env, quiet, pm });
+  await runPm(pm, buildDependencyInstallArgs(pm.name), { cwd: installDir, stdio: quiet ? 'ignore' : 'inherit', env, signal,
+    captureFailureDiagnostic: true });
 }
 
 async function ensureComponentPrerequisites(componentDir, _label, { quiet = false, env = process.env, pm } = {}) {
@@ -604,6 +633,8 @@ export async function applyStackCacheEnv(baseEnv) {
 
   const envFile = (env.HAPPIER_STACK_ENV_FILE ?? '').toString().trim();
   const stackCacheBase = resolveStackCacheBaseDirFromEnv(env);
+  applyPackageManagerCachePaths(env, stackCacheBase);
+  await ensurePackageManagerStore(env);
   if (!stackCacheBase) return env;
 
   // Prisma engines currently default to ~/.cache/prisma (via os.homedir()).
@@ -624,13 +655,9 @@ export async function applyStackCacheEnv(baseEnv) {
     }
   }
 
-  // Keep the pnpm store/cache and npm's provisioning cache stack-owned.
-  for (const [key, path] of Object.entries(resolvePackageManagerCachePaths(stackCacheBase))) {
-    if (!(env[key] ?? '').toString().trim()) env[key] = path;
-  }
+  // Auxiliary caches stay stack-owned; pnpm content is shared by this host user.
   try {
     await mkdir(env.XDG_CACHE_HOME, { recursive: true });
-    await mkdir(env.pnpm_config_store_dir, { recursive: true });
     await mkdir(env.pnpm_config_cache_dir, { recursive: true });
     await mkdir(env.npm_config_cache, { recursive: true });
   } catch {
@@ -641,23 +668,7 @@ export async function applyStackCacheEnv(baseEnv) {
 }
 
 export async function ensureDepsInstalled(dir, label, options = {}) {
-  try {
-    return await ensureComponentDependenciesInstalled(dir, label, options);
-  } catch (error) {
-    const env = options.env ?? process.env;
-    if (String(env.HAPPIER_STACK_DEV_AUTO_REFRESH_DEPS ?? '').trim() !== '1') throw error;
-    const callerEnvFile = resolveExplicitStackEnvFilePath(env);
-    const foreignPreparation = error?.code === 'HAPPIER_DEPENDENCY_STACK_START_IN_PROGRESS'
-      && typeof error.pendingStackBaseDir === 'string'
-      && callerEnvFile
-      && resolve(dirname(callerEnvFile)) !== resolve(error.pendingStackBaseDir)
-      && await pathExists(join(resolveDependencyInstallRoot(dir), 'node_modules'));
-    if (error?.code !== 'HAPPIER_DEPENDENCY_METRO_RESTART_REQUIRED' && !foreignPreparation) throw error;
-    // Only defer mutation: component preflight still verifies installed bytes.
-    // Cold trees and the caller's own source preparation must remain fail-closed.
-    console.warn(`[local] ${label} dependency refresh is temporarily blocked; continuing with installed bytes. Will retry on the next dependency input change or startup.\n${error.message}`);
-    return { admitted: false, required: true, reason: error.code };
-  }
+  return await ensureComponentDependenciesInstalled(dir, label, options);
 }
 
 async function ensureComponentDependenciesInstalled(
@@ -667,9 +678,9 @@ async function ensureComponentDependenciesInstalled(
     quiet = false,
     env: envIn = process.env,
     refreshExisting = true,
-    waitForPendingStart = false,
     prepareComponentOutputs = true,
     onDependenciesReady = null,
+    signal,
   } = {},
 ) {
   if (onDependenciesReady != null && typeof onDependenciesReady !== 'function') {
@@ -683,6 +694,8 @@ async function ensureComponentDependenciesInstalled(
 
   const installDir = resolveDependencyInstallRoot(componentDir);
   const nodeModules = join(installDir, 'node_modules');
+  await waitForDependencyRefreshWriter({ installDir, env: envIn, signal });
+  const dependencyReadiness = await inspectDependencyRefresh({ installDir, componentDir, env: envIn });
   const stdio = quiet ? 'ignore' : 'inherit';
   // Stack explicitly prepares component-owned lifecycle outputs. UI postinstall
   // is run explicitly below: pnpm may skip lifecycle scripts after a scriptless
@@ -704,7 +717,7 @@ async function ensureComponentDependenciesInstalled(
   const sharedUiDir = monorepoRoot && resolve(monorepoRoot) === resolve(installDir)
     ? join(monorepoRoot, 'apps', 'ui') : null;
   const needsSharedUiRepair = sharedUiDir && (
-    (await inspectDependencyRefresh({ installDir, componentDir, env })).required
+    dependencyReadiness.required
     || (await inspectUiPostinstallOutputs(sharedUiDir, installDir, { env })).length > 0
   );
   const guardedDependencyReadyAction = onDependenciesReady || prepareComponentOutputs || needsSharedUiRepair
@@ -728,7 +741,7 @@ async function ensureComponentDependenciesInstalled(
     if (pm.name !== 'pnpm' || onDependenciesReady || needsSharedUiRepair) return false;
     const readiness = await inspectDependencyRefresh({ installDir, componentDir, env });
     if (readiness.required || (await inspectUiPostinstallOutputs(componentDir, installDir, { env })).length > 0) return false;
-    await withDependencyRefresh({ installDir, componentDir, env, refreshExisting, waitForPendingStart }, refreshDependencies);
+    await withDependencyRefresh({ installDir, componentDir, env, refreshExisting, signal, generationInstall: true }, refreshDependencies);
     if (prepareComponentOutputs) await ensureComponentPrerequisites(componentDir, label, { quiet, env, pm });
     return true;
   };
@@ -736,19 +749,18 @@ async function ensureComponentDependenciesInstalled(
     if (!guardedDependencyReadyAction) return;
     if (await admitCurrentTree({ refreshExisting: false })) return;
     if (pm.name === 'pnpm') {
-      await withDependencyRefresh({ installDir, componentDir, env,
-        refreshExisting: false, waitForPendingStart, onDependenciesReady: guardedDependencyReadyAction }, async () => {});
+      await withDependencyRefresh({ installDir, componentDir, env, signal,
+        refreshExisting: false, onDependenciesReady: guardedDependencyReadyAction }, async () => {});
     } else {
       await ensureComponentPrerequisites(componentDir, label, { quiet, env, pm });
     }
   };
-  const installArgs = buildDependencyInstallArgs(pm.name, {
-    // A dev target is a one-way synchronized replica. Its dependency tree is
-    // mutable, but dependency inputs remain owned by the source checkout.
-    preserveLockfile: String(env?.HAPPIER_DEV_TARGET_EXECUTION ?? '').trim() === '1',
-  });
-  const installAndPrepare = async (installEnv = env) => {
-    await runPm(pm, installArgs, { cwd: installDir, stdio, env: installEnv });
+  const installArgs = buildDependencyInstallArgs(pm.name);
+  // A generation-managed tree installs into `installCwd` (a new dependency
+  // generation) and switches to it before preparing outputs in place.
+  const installAndPrepare = async (installEnv = env, { installCwd = installDir, publishInstallation } = {}) => {
+    await runPm(pm, installArgs, { cwd: installCwd, stdio, env: installEnv, signal, captureFailureDiagnostic: true });
+    await publishInstallation?.();
     if (pm.name === 'pnpm' && String(installEnv.HAPPIER_DEV_TARGET_EXECUTION ?? '').trim() === '1') {
       await ensureServerGeneratedProviderOutputs(join(installDir, 'apps', 'server'), installDir, { quiet, env: installEnv, pm });
     }
@@ -757,13 +769,13 @@ async function ensureComponentDependenciesInstalled(
     // cannot prove changed patches or generated worker/webview assets are current.
     await ensureUiPostinstallOutputs(uiDir, installDir, { quiet, env: installEnv, pm, force: true });
   };
-  const refreshDependencies = async ({ env: installEnv = env } = {}) => {
+  const refreshDependencies = async ({ env: installEnv = env, ...generation } = {}) => {
     await ensureCanonicalPnpmReady();
     if (!quiet) {
       // eslint-disable-next-line no-console
       console.log(`[local] refreshing ${label} dependencies (pnpm-lock.yaml/pnpm-workspace.yaml/package.json/patches changed)...`);
     }
-    await installAndPrepare(installEnv);
+    await installAndPrepare(installEnv, generation);
   };
 
   if (await pathExists(nodeModules)) {
@@ -778,20 +790,6 @@ async function ensureComponentDependenciesInstalled(
       return;
     }
 
-    // In service contexts (launchd/systemd), avoid doing surprise dependency refreshes just because
-    // files changed on disk. This keeps long-running stacks resilient even if the checkout becomes
-    // temporarily un-buildable (e.g. mid-rebase / failing typecheck).
-    const allowRefresh =
-      String(env?.HAPPIER_STACK_SERVICE_ALLOW_REFRESH_DEPS ?? '').trim() === '1' ||
-      String(env?.HAPPIER_STACK_ALLOW_REFRESH_DEPS ?? '').trim() === '1';
-    if (isServiceMode(env) && !allowRefresh) {
-      if (onDependenciesReady) {
-        throw new Error(`[local] cannot run ${label} dependency-ready actions in a service without dependency refresh permission`);
-      }
-      await prepareWithoutInstall();
-      return;
-    }
-
     if (await admitCurrentTree({ refreshExisting: true })) return;
 
     if (pm.name === 'pnpm') {
@@ -799,8 +797,9 @@ async function ensureComponentDependenciesInstalled(
         installDir,
         componentDir,
         env,
-        waitForPendingStart,
         onDependenciesReady: guardedDependencyReadyAction,
+        signal,
+        generationInstall: true,
       }, refreshDependencies);
     }
 
@@ -824,8 +823,8 @@ async function ensureComponentDependenciesInstalled(
         installDir,
         componentDir,
         env,
-        waitForPendingStart,
         onDependenciesReady: guardedDependencyReadyAction,
+        signal,
       },
       installFirstRun,
     );
@@ -839,14 +838,15 @@ async function runStackWorkspacePackageScript(packageDir, script, { env, quiet, 
   const pm = await getComponentPm(packageDir, env);
   const stdio = quiet ? 'ignore' : 'inherit';
   if (pm.name === 'pnpm') await ensurePnpmReady({ dir: packageDir, env, quiet, pm });
-  await runPm(pm, ['run', '--silent', script, ...args], {
+  const { withWorkspaceOutputScriptArgs } = await loadSourceWorkspaceModule('workspaceOutputScriptArgs.mjs');
+  await withWorkspaceOutputScriptArgs({ packageDir, scriptName: script, env }, (scriptArgs, childEnv) => runPm(pm, [...scriptArgs, ...args], {
     ownedProcessGroup: true,
     cwd: packageDir,
     stdio,
-    env,
+    env: childEnv,
     timeoutMs,
     captureFailureDiagnostic,
-  });
+  }));
 }
 
 export const stackWorkspaceBuildBoundary = {
@@ -914,7 +914,7 @@ export async function syncSharedDepsForSourceDev(repoRoot, {
     ? fileURLToPath(new URL('../../../bin/hstack-exec', import.meta.url))
     : process.execPath;
   const args = platform === 'linux'
-    ? ['--local', '--', process.execPath, ...sourceDevSyncArgs]
+    ? ['--local', '--local-reason=publishes dependencies for the local stack', '--', process.execPath, ...sourceDevSyncArgs]
     : sourceDevSyncArgs;
   const childEnv = {
     ...(env ?? process.env),
@@ -1030,7 +1030,7 @@ export async function ensureCliBuilt(cliDir, {
       const reused = await ensureCliBuiltUnderLock(request, envIn, false);
       if (reused !== null) return reused;
     }
-    const { runWorkspaceBuildAdmission } = await import('./workspace_build_admission.mjs');
+    const { incompleteWorkerError, runWorkspaceBuildAdmission } = await import('./workspace_build_admission.mjs');
     const { requiresTypeScriptAdmission } = await loadSourceWorkspaceModule('resolveTypeScriptCliInvocation.mjs');
     const resultDir = await mkdtemp(join(tmpdir(), 'happier-cli-readiness-result-'));
     const resultPath = join(resultDir, 'result.json');
@@ -1044,13 +1044,11 @@ export async function ensureCliBuilt(cliDir, {
           } })],
         locks: [{ path: lockPath }], cwd: cliDir, env: envIn,
         admissionClass: 'compilation', admissionRequired: requiresTypeScriptAdmission({ env: envIn }),
-        stdio: quiet ? ['ignore', 'ignore', 'inherit'] : 'inherit',
+        stdio: quiet ? ['ignore', 'ignore', 'inherit'] : 'inherit', stderrTail: true,
       });
       if (!existsSync(resultPath)) {
         if (terminal.error) throw terminal.error;
-        const error = new Error('[local] CLI readiness worker did not complete');
-        Object.assign(error, { code: 'EEXIT', exitCode: terminal.status, signal: terminal.signal });
-        throw error;
+        throw incompleteWorkerError('[local] CLI readiness worker did not complete', terminal, envIn);
       }
       const response = JSON.parse(await readFile(resultPath, 'utf8'));
       if (response.error) {

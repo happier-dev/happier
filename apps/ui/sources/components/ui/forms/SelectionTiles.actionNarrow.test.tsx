@@ -33,12 +33,13 @@ async function renderActions(onPress: (id: string) => void, presentation: 'page'
     const { getStorage } = await import('@/sync/domains/state/storageStore');
     getStorage().getState().applyLocalSettings(settings, { persist: false });
     const { SelectionTiles } = await import('./SelectionTiles');
+    const { AppPresentationPlatformProvider } = await import('@/components/ui/presentation/AppPresentationPlatformProvider');
     const { ListPresentationProvider } = await import('@/components/ui/lists/listPresentation');
     return renderScreen(
-        <ListPresentationProvider value={presentation}>
+        <AppPresentationPlatformProvider><ListPresentationProvider value={presentation}>
             <SelectionTiles variant="action" accessibilityLabel="Devices" options={OPTIONS} onPress={onPress}
                 renderOptionFooter={footer ? ({ option }) => <Text>{option.id} status</Text> : undefined} />
-        </ListPresentationProvider>,
+        </ListPresentationProvider></AppPresentationPlatformProvider>,
     );
 }
 
@@ -48,17 +49,6 @@ async function layoutWidth(screen: Awaited<ReturnType<typeof renderScreen>>, wid
     await act(async () => {
         measured[0]?.props.onLayout({ nativeEvent: { layout: { width, height: 120, x: 0, y: 0 } } });
     });
-}
-
-/**
- * The page's own rows: composite elements handed an option's title and an `onPress` directly (an `Item`),
- * one per option. The tile owner passes each option as an `option` object instead.
- */
-function pageRows(screen: Awaited<ReturnType<typeof renderScreen>>) {
-    const titles = new Set(OPTIONS.map((option) => option.title));
-    const props = new Set(screen.root.findAll((node) => typeof node.type !== 'string' && titles.has(node.props?.title)
-        && typeof node.props?.onPress === 'function' && node.props?.option === undefined).map((node) => node.props));
-    return [...props];
 }
 
 describe('SelectionTiles action variant on a page', () => {
@@ -110,26 +100,31 @@ describe('SelectionTiles action variant on a page', () => {
         expect(title.props.allowFontScaling).toBe(true);
     });
 
-    it('draws the actions as rows of one group on a narrow page, each still starting its operation', async () => {
+    it('keeps every action usable on a narrow page', async () => {
         const onPress = vi.fn();
         const screen = await renderActions(onPress);
         await layoutWidth(screen, 358);
-        expect(pageRows(screen)).toHaveLength(3);
-        await screen.pressByTestIdAsync('tile-home');
-        expect(onPress).toHaveBeenCalledWith('home');
+        for (const option of OPTIONS) {
+            await screen.pressByTestIdAsync(option.testID);
+        }
+        expect(onPress.mock.calls).toEqual([['phone'], ['home'], ['scan']]);
     });
 
-    it('keeps the tiles on a wide page', async () => {
-        const screen = await renderActions(() => {});
+    it('keeps all action tiles mounted and usable on a wide page', async () => {
+        const onPress = vi.fn();
+        const screen = await renderActions(onPress);
         await layoutWidth(screen, 704);
-        expect(pageRows(screen)).toHaveLength(0);
+        for (const option of OPTIONS) {
+            expect(screen.findAllHostsByTestId(option.testID).length).toBeGreaterThan(0);
+            await screen.pressByTestIdAsync(option.testID);
+        }
+        expect(onPress.mock.calls).toEqual([['phone'], ['home'], ['scan']]);
     });
 
     it.each(['grouped', 'footer'] as const)('keeps narrow action cards in the %s case', async (context) => {
         const onPress = vi.fn();
         const screen = await renderActions(onPress, context === 'grouped' ? 'grouped' : 'page', context === 'footer');
         await layoutWidth(screen, 358);
-        expect(pageRows(screen)).toHaveLength(0);
         if (context === 'grouped') {
             await screen.pressByTestIdAsync('tile-phone');
             expect(onPress).toHaveBeenCalledWith('phone');

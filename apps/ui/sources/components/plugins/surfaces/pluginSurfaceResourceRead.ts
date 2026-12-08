@@ -1,15 +1,20 @@
 import type {
     PluginResourceContextV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/plugins/contributions/v2';
 import type {
     PluginUiJsonValueV1,
 } from '@happier-dev/protocol/plugins/ui';
 import { PluginUiHostReadReferenceV1Schema } from '@happier-dev/protocol/plugins/ui/client';
+import type { PluginUiHostReadReferenceV1 } from '@happier-dev/protocol/plugins/ui/client';
 import type { PluginUiResourceClient, PluginUiResourceEntry, PluginUiResourceStore } from '@happier-dev/plugin-ui/advanced';
+import { pluginUiResourceReferenceKey } from '@happier-dev/plugin-ui/advanced';
 import type { PluginUiResourceSnapshot } from '@happier-dev/plugin-ui/hostApi';
+import type { PluginDeclaredResourceStore } from './PluginContextualResourceStoreProvider';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 
 import {
     machinePluginUiResourceRead,
+    classifyMachinePluginUiResourceRefusal,
     mapMachinePluginUiResourceTransportFailure,
 } from '@/sync/ops/machineContributionRegistryProjection';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
@@ -17,6 +22,8 @@ import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 
 import {
     createPluginSurfaceHostApiError,
+    createPluginSurfaceHostApiPluginErrorData,
+    readPluginSurfaceHostApiFailureMetadata,
     type PluginSurfaceHostApiRequestOptions,
 } from './createPluginSurfaceHostApi';
 
@@ -34,7 +41,10 @@ import {
  * rejection of an already-invalid request, not the authority.
  */
 
-export type PluginSurfaceResourceReadTransport = typeof machinePluginUiResourceRead;
+export type PluginSurfaceResourceReadTransport = (
+    machineId: string,
+    options: Extract<Parameters<typeof machinePluginUiResourceRead>[1], { callerPluginId: string }>,
+) => ReturnType<typeof machinePluginUiResourceRead>;
 
 /** Minimal request shape consumed by the Resource adapter, independent of surface provenance. */
 export type PluginResourceHostRequest = Readonly<{
@@ -44,18 +54,25 @@ export type PluginResourceHostRequest = Readonly<{
 }>;
 
 export type PluginSurfaceResourceBinding = Readonly<{
-    machineId: string;
+    machineId: string | null;
     serverId?: string | null;
+    /** Captured host Account target, never a field in the Resource reference. */
+    accountId?: string;
     expectedCallerOccurrenceId: string;
     /**
      * Host-stamped contextual Resource authority for this exact mounted
-     * consumer. Plugin code cannot supply or rewrite it through a request.
+     * consumer. A request may select launchInput only; scope and identity
+     * remain bound by this host context.
      */
     context?: PluginResourceContextV1;
+    /** Resolve the bound mount context for an ordinary plugin Resource. */
+    resolveContext?: (localId: string, input: PluginUiJsonValueV1 | undefined) => PluginResourceContextV1 | undefined;
+    /** A host-stamped binding carries its Resource through signed Home admission. */
+    usesHomeAdmission?: boolean;
     timeoutMs?: number;
     read?: PluginSurfaceResourceReadTransport;
     /** Host-private shared owner; never accepted from a plugin request. */
-    store?: PluginUiResourceStore;
+    store?: PluginDeclaredResourceStore;
     /** The same contextual fallback owner, borrowed for read cancellation but not legacy watch admission. */
     contextualFallbackStore?: PluginUiResourceStore;
     /** Preserve fresh legacy protocol reads when their contextual store owns cancellation. */
@@ -64,26 +81,38 @@ export type PluginSurfaceResourceBinding = Readonly<{
     onDeclaredNamespaceAdmission?: (listener: () => void) => () => void;
 }>;
 
+/** Select only the authored operand; scope, mount and target remain host-owned. */
+export function bindPluginSurfaceResourceInput(context: PluginResourceContextV1 | undefined,
+    input: PluginUiJsonValueV1 | undefined): PluginResourceContextV1 | undefined {
+    if (input === undefined) return context;
+    if (context?.kind !== 'surface') throw new PluginError({ code: 'plugin_resource_request_invalid' });
+    return { ...context, launchInput: input };
+}
+
 /** Hold static demand until admitted bytes are available or the read settles. */
-export function readPluginResourceStoreSnapshot(entry: PluginUiResourceEntry, signal?: AbortSignal, refresh = false): Promise<PluginUiResourceSnapshot> {
+export function readPluginResourceStoreSnapshot(entry: PluginUiResourceEntry, signal?: AbortSignal, refresh = false,
+    awaitIdle = false): Promise<PluginUiResourceSnapshot> {
+    const retained = entry.getSnapshot();
+    const reacquire = refresh || (retained.pending === 'idle' && retained.error?.code === 'expired_resource');
     return new Promise((resolve, reject) => {
         let release = () => {};
         let settled = false;
-        let refreshSettled = !refresh;
+        let refreshSettled = !reacquire;
         const finish = (error?: unknown): void => {
             if (settled) return;
             if (!error && !refreshSettled) return;
             const snapshot = entry.getSnapshot();
-            if (!error && snapshot.value === undefined && snapshot.pending !== 'idle') return;
+            if (!error && snapshot.pending !== 'idle' && (awaitIdle || snapshot.value === undefined)) return;
             settled = true;
             release();
             signal?.removeEventListener('abort', abort);
             if (error) reject(error); else resolve(snapshot);
         };
         const abort = (): void => finish(Object.assign(new Error('Resource operation was aborted'), { code: 'plugin_resource_aborted' }));
-        // Refresh starts the existing entry's read before static demand joins
-        // it. Subscribing first would start one read and queue a second one.
-        const refreshed = refresh ? entry.refresh() : null;
+        // A natural read after settled expiry is a fresh acquisition through
+        // the same loader. Join a pending replacement without queuing a reread.
+        // Start before static demand, which otherwise starts a duplicate read.
+        const refreshed = reacquire ? entry.refresh() : null;
         release = entry.subscribe(() => finish(), false);
         if (refreshed) void refreshed.then(() => {
             refreshSettled = true;
@@ -96,7 +125,13 @@ export function readPluginResourceStoreSnapshot(entry: PluginUiResourceEntry, si
 }
 
 /** A direct host-stamped Resource binding without a public Surface envelope. */
-export type PluginContextualResourceBinding = PluginSurfaceResourceBinding;
+export type PluginContextualResourceBinding = PluginSurfaceResourceBinding | Readonly<
+    Omit<PluginSurfaceResourceBinding, 'expectedCallerOccurrenceId' | 'read'> & {
+        expectedCallerOccurrenceId?: never;
+        hostResource: Extract<PluginUiHostReadReferenceV1, { hostRead: 'machines.services.logs' | 'machines.services.list' | 'deployments.logs' | 'deployments.health.edge' | 'telemetry.capture' }>;
+        read?: typeof machinePluginUiResourceRead;
+    }
+>;
 
 /**
  * Resource work belongs to the mounted controller as well as its individual
@@ -141,7 +176,10 @@ export function readPluginSurfaceResourceReference(
     return pluginId && localId ? { pluginId, localId } : null;
 }
 
-function resourceClientFailure(code: string, message: string): never {
+function resourceClientFailure(code: string, message: string,
+    transportFailure?: ReturnType<typeof mapMachinePluginUiResourceTransportFailure>): never {
+    if (transportFailure) throw new PluginError(createPluginSurfaceHostApiPluginErrorData(code, [], message,
+        { layer: 'transport', phase: 'invocation', retryable: transportFailure.retryable }));
     throw Object.assign(new Error(message), { code });
 }
 
@@ -165,13 +203,43 @@ function assertCurrentContextualResourceClient(
  * binding; plugin code never writes it.
  */
 export function createPluginContextualResourceReadClient(input: Readonly<{
-    pluginId: string;
+    pluginId?: string;
     resource: PluginContextualResourceBinding;
     isCurrent?: () => boolean;
-}>): Pick<PluginUiResourceClient, 'readResource'> {
-    const read = input.resource.read ?? machinePluginUiResourceRead;
+}>): Pick<PluginUiResourceClient, 'readResource' | 'delivery'> {
+    const runtimePages = 'hostResource' in input.resource && input.resource.hostResource.hostRead === 'deployments.logs'
+        && input.resource.hostResource.input.kind === 'runtime';
     return Object.freeze({
+        ...(runtimePages ? { delivery: 'pages' as const } : {}),
         async readResource(resource, options) {
+            if ('hostResource' in input.resource) {
+                const read = input.resource.read ?? machinePluginUiResourceRead;
+                const held = input.resource.hostResource;
+                const selected = PluginUiHostReadReferenceV1Schema.safeParse(resource);
+                if (!selected.success || pluginUiResourceReferenceKey(selected.data, null) !== pluginUiResourceReferenceKey(held, null))
+                    return resourceClientFailure('plugin_resource_request_invalid', 'Host Resource reference is not current');
+                if (options?.input !== undefined) return resourceClientFailure('plugin_resource_request_invalid', 'Host Resource input is part of its reference');
+                const signal = options?.signal;
+                assertCurrentContextualResourceClient(input.isCurrent, signal);
+                if (input.resource.machineId === null) return resourceClientFailure('plugin_resource_transport_unavailable', 'Resource requires a Machine');
+                const outcome = await read(input.resource.machineId, { serverId: input.resource.serverId ?? null,
+                    ...(input.resource.accountId ? { accountId: input.resource.accountId } : {}),
+                    resource: held, ...(signal ? { signal } : {}) });
+                assertCurrentContextualResourceClient(input.isCurrent, signal);
+                if (!outcome.supported) {
+                    const failure = mapMachinePluginUiResourceTransportFailure(outcome.reason);
+                    return resourceClientFailure(failure.code, 'Resource transport is unavailable', failure);
+                }
+                if (!outcome.result.ok) {
+                    const { code } = outcome.result;
+                    return resourceClientFailure(code, 'Resource is unavailable',
+                        classifyMachinePluginUiResourceRefusal(code) ? { code, retryable: false } : undefined);
+                }
+                return { contentType: outcome.result.contentType, digest: outcome.result.digest,
+                    bytes: decodeBase64(outcome.result.bytesBase64, 'base64') };
+            }
+            const read = input.resource.read ?? machinePluginUiResourceRead;
+            if (!input.pluginId) return resourceClientFailure('plugin_resource_not_found', 'Resource caller is unavailable');
             const reference = readPluginSurfaceResourceReference(input.pluginId, resource);
             if (!reference) {
                 return resourceClientFailure(
@@ -184,12 +252,15 @@ export function createPluginContextualResourceReadClient(input: Readonly<{
             }
             const signal = options?.signal;
             assertCurrentContextualResourceClient(input.isCurrent, signal);
+            if (input.resource.machineId === null) return resourceClientFailure('plugin_resource_transport_unavailable', 'Resource requires a Machine');
+            const context = bindPluginSurfaceResourceInput(input.resource.resolveContext?.(reference.localId, options?.input) ?? input.resource.context, options?.input);
             const outcome = await read(input.resource.machineId, {
                 serverId: input.resource.serverId ?? null,
+                ...(input.resource.accountId ? { accountId: input.resource.accountId } : {}),
                 expectedCallerOccurrenceId: input.resource.expectedCallerOccurrenceId,
                 callerPluginId: input.pluginId,
                 resource: reference,
-                ...(input.resource.context === undefined ? {} : { context: input.resource.context }),
+                ...(context === undefined ? {} : { context }),
                 ...(input.resource.timeoutMs === undefined ? {} : { timeoutMs: input.resource.timeoutMs }),
                 ...(signal === undefined ? {} : { signal }),
             });
@@ -199,6 +270,7 @@ export function createPluginContextualResourceReadClient(input: Readonly<{
                 return resourceClientFailure(
                     transportFailure.code,
                     'Resource transport is unavailable',
+                    transportFailure,
                 );
             }
             if (!outcome.result.ok) {
@@ -224,6 +296,14 @@ function errorPayload(
     return createPluginSurfaceHostApiError(code, [reason]);
 }
 
+/** Read/watch request adapters preserve the same Resource owner's failure. */
+export function createPluginSurfaceResourceSnapshotError(error: PluginUiResourceSnapshot['error']): PluginUiJsonValueV1 {
+    return error ? createPluginSurfaceHostApiError(error.code ?? 'plugin_resource_unavailable', error.diagnostics,
+        error.message, { ...readPluginSurfaceHostApiFailureMetadata(error.details), retryable: error.retryable,
+            failureCause: error.failureCause, requestId: error.requestId, effectAttempted: error.effectAttempted })
+        : errorPayload('unavailable', 'plugin_resource_unavailable');
+}
+
 function resourceAbortPayload(isCurrent: (() => boolean) | undefined): PluginUiJsonValueV1 {
     return errorPayload(
         'unavailable',
@@ -247,15 +327,16 @@ export function createPluginSurfaceResourceReadHandler(input: Readonly<{
     ): Promise<PluginUiJsonValueV1> => {
         const payload = readJsonRecord(request.payload);
         const hostReference = PluginUiHostReadReferenceV1Schema.safeParse(payload?.resource);
+        if (hostReference.success && payload?.input !== undefined) return errorPayload('invalid_payload', 'plugin_resource_request_invalid');
         if (hostReference.success && input.hostResourceStore) {
             const merged = mergeAbortSignals([input.lifetimeSignal, options?.signal]);
             try {
                 if (merged.signal?.aborted || input.isCurrent?.() === false) return resourceAbortPayload(input.isCurrent);
                 const entry = input.hostResourceStore.getEntry(hostReference.data);
                 await readPluginResourceStoreSnapshot(entry, merged.signal);
-                if (merged.signal?.aborted || input.isCurrent?.() === false) return resourceAbortPayload(input.isCurrent);
+                if (merged.signal?.aborted) return resourceAbortPayload(input.isCurrent);
                 const snapshot = entry.getSnapshot();
-                if (!snapshot.value) return errorPayload('unavailable', snapshot.error?.code ?? 'plugin_resource_unavailable');
+                if (!snapshot.value) return createPluginSurfaceResourceSnapshotError(snapshot.error);
                 return { contentType: snapshot.value.contentType, digest: snapshot.value.digest,
                     bytesBase64: encodeBase64(snapshot.value.bytes, 'base64') };
             } catch (error) {
@@ -272,7 +353,8 @@ export function createPluginSurfaceResourceReadHandler(input: Readonly<{
         if (reference.pluginId !== input.pluginId) {
             return errorPayload('unavailable', 'plugin_resource_not_found');
         }
-        if (!input.resource || input.isDaemonAvailable?.() === false) {
+        if (!input.resource || (input.isDaemonAvailable?.() === false && !input.resource.usesHomeAdmission
+            && input.resource.store?.requiresMachine?.(reference) !== false)) {
             return errorPayload('unavailable', 'plugin_resource_transport_unavailable');
         }
         if (input.isCurrent?.() === false) {
@@ -284,54 +366,54 @@ export function createPluginSurfaceResourceReadHandler(input: Readonly<{
         if (signal?.aborted) return resourceAbortPayload(input.isCurrent);
 
         const store = input.resource.store ?? input.resource.contextualFallbackStore;
-        if (store) {
+        if (store && (payload?.input === undefined || input.resource.store?.requiresMachine?.(reference) === false)) {
             try {
-                const entry = store.getEntry(reference);
-                await readPluginResourceStoreSnapshot(entry, signal, input.resource.refreshOnRead === true);
-                if (signal?.aborted || input.isCurrent?.() === false) return resourceAbortPayload(input.isCurrent);
-                // The physical caller survives declaration updates. Authority
-                // may have withdrawn while the cached read yielded.
+                const entry = input.resource.store
+                    ? input.resource.store.getEntry(reference, payload?.input)
+                    : store.getEntry(reference);
+                await readPluginResourceStoreSnapshot(entry, signal, input.resource.refreshOnRead === true || payload?.input !== undefined);
+                if (signal?.aborted) return resourceAbortPayload(input.isCurrent);
                 const snapshot = entry.getSnapshot();
-                if (snapshot.error || !snapshot.value) return errorPayload('unavailable', snapshot.error?.code ?? 'plugin_resource_unavailable');
+                if (snapshot.error || !snapshot.value) return createPluginSurfaceResourceSnapshotError(snapshot.error);
                 return { contentType: snapshot.value.contentType, digest: snapshot.value.digest,
                     bytesBase64: encodeBase64(snapshot.value.bytes, 'base64') };
             } catch (error) {
-                if (signal?.aborted || input.isCurrent?.() === false) return resourceAbortPayload(input.isCurrent);
+                if (signal?.aborted) return resourceAbortPayload(input.isCurrent);
                 return errorPayload('unavailable', error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
                     ? error.code : 'plugin_resource_unavailable');
             }
         }
 
+        if (input.resource.machineId === null) return errorPayload('unavailable', 'plugin_resource_transport_unavailable');
         let outcome: Awaited<ReturnType<PluginSurfaceResourceReadTransport>>;
         try {
+            const context = bindPluginSurfaceResourceInput(input.resource.resolveContext?.(reference.localId, payload?.input) ?? input.resource.context, payload?.input);
             outcome = await read(input.resource.machineId, {
                 serverId: input.resource.serverId ?? null,
+                ...(input.resource.accountId ? { accountId: input.resource.accountId } : {}),
                 expectedCallerOccurrenceId: input.resource.expectedCallerOccurrenceId,
                 callerPluginId: input.pluginId,
                 resource: reference,
-                ...(input.resource.context === undefined ? {} : { context: input.resource.context }),
+                ...(context === undefined ? {} : { context }),
                 ...(input.resource.timeoutMs === undefined ? {} : { timeoutMs: input.resource.timeoutMs }),
                 ...(signal === undefined ? {} : { signal }),
             });
         } catch (error) {
             if (signal?.aborted) return resourceAbortPayload(input.isCurrent);
+            if (isPluginError(error)) return errorPayload('unavailable', error.code);
             throw error;
         }
-        if (signal?.aborted || input.resource.store) return resourceAbortPayload(input.isCurrent);
+        if (signal?.aborted || input.resource.store && payload?.input === undefined) return resourceAbortPayload(input.isCurrent);
         if (!outcome.supported) {
-            return errorPayload(
-                'unavailable',
-                mapMachinePluginUiResourceTransportFailure(outcome.reason).code,
-            );
+            const failure = mapMachinePluginUiResourceTransportFailure(outcome.reason);
+            return createPluginSurfaceHostApiError(failure.code, [failure.code], undefined,
+                { layer: 'transport', phase: 'invocation', retryable: failure.retryable });
         }
         if (!outcome.result.ok) {
             return errorPayload('unavailable', outcome.result.code);
         }
-        // Revalidate after the awaited round trip: a surface retired while the
-        // daemon was reading must not disclose the bytes it returned.
-        if (input.isCurrent?.() === false) {
-            return errorPayload('unavailable', 'plugin_surface_retired');
-        }
+        // Admission belongs to the request boundary. The mount/caller signal
+        // still drops a late reply when its physical consumer has gone away.
         return {
             contentType: outcome.result.contentType,
             digest: outcome.result.digest,

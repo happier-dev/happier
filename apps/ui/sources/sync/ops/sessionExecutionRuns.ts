@@ -1,33 +1,48 @@
 import type {
     ExecutionRunActionRequest,
     ExecutionRunActionResponse,
-    ExecutionRunCancelTurnRequest,
-    ExecutionRunCancelTurnResponse,
+    ExecutionRunSendRequest,
     ExecutionRunEnsureRequest,
     ExecutionRunEnsureResponse,
     ExecutionRunEnsureOrStartRequest,
+    ExecutionRunStopRequest} from '@happier-dev/protocol/execution/runs/index';
+import type {
+    ExecutionRunCancelTurnRequest,
+    ExecutionRunCancelTurnResponse} from '@happier-dev/protocol/execution/runs/cancelTurn';
+import type {
     ExecutionRunGetRequest,
     ExecutionRunGetResponse,
     ExecutionRunListRequest,
     ExecutionRunListResponse,
-    ExecutionRunStartRequest,
     ExecutionRunStartResponse,
-    ExecutionRunStopRequest,
     ExecutionRunStopResponse,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/execution/runs/responseSchemas';
+import type {
+    ExecutionRunStartRequest} from '@happier-dev/protocol/execution/runs/startRequest';
 import {
     ExecutionRunGetResponseSchema,
     ExecutionRunListResponseSchema,
     ExecutionRunStartResponseSchema,
+    ExecutionRunSendResponseSchema,
     ExecutionRunStartFailureDetailsV1Schema,
     withExecutionRunStartFailureDetails,
 } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { requiresProviderSafeExecutionRunStartRpc } from '@happier-dev/protocol/execution/runs/startRequest';
 import { RPC_ERROR_CODES, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 
 import { sessionRpcWithServerAccountScope, sessionRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { createUiAccountAction } from '@/sync/ops/actions/accountActionDeps';
+import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
+import { readSessionSnapshotForAuthority, SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
+import { resolveMachineControlTargetForSessionFromState } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { isActionAccountScopeChangedError } from '@/sync/domains/scope/actionAccountScopeError';
 import { notifyExecutionRunActivity } from '@/sync/runtime/executionRuns/executionRunActivityBus';
 import {
     INACTIVE_SESSION_RPC_UNAVAILABLE_ERROR,
@@ -87,12 +102,101 @@ function executionRunSessionRpc<R, A>(params: Readonly<{
 function readErrorResponseShape(response: unknown): { ok: false; error: string; errorCode?: string; details?: unknown } | null {
     if (!response || typeof response !== 'object') return null;
     if (typeof (response as any).error !== 'string') return null;
-    return {
+    return parseActionExecuteFailure(response) ?? {
         ok: false,
         error: String((response as any).error),
         ...(typeof (response as any).errorCode === 'string' ? { errorCode: String((response as any).errorCode) } : {}),
         ...('details' in response ? { details: (response as { details?: unknown }).details } : {}),
     };
+}
+
+type SessionExecutionRunReadOptions = Readonly<{
+    serverId?: string | null;
+    scope?: ServerAccountScope;
+    signal?: AbortSignal;
+    account?: LazyActionAccountContext;
+    context?: ActionExecutorContext;
+}>;
+
+/** Live Session RPC and retained reads share the CLI source owner after a typed route loss. */
+async function readSessionExecutionRun(
+    actionId: 'execution.run.get' | 'execution.run.list' | 'execution.run.wait',
+    sessionId: string,
+    request: unknown,
+    serverId: string,
+    opts?: SessionExecutionRunReadOptions,
+): Promise<unknown> {
+    let account: LazyActionAccountContext | undefined;
+    try {
+        // Capture before the first suspension: a late route failure must not
+        // borrow a replacement Account's credentials for its retained read.
+        try { account = opts?.account ?? await captureLazyActionAccountContext(serverId, opts?.signal); }
+        catch { /* Session-scoped viewers retain their existing live RPC path. */ }
+        account?.assertCurrent();
+        if (account && (opts?.scope && opts.scope.accountId !== account.accountId
+            || opts?.context?.runtimeAccountId && opts.context.runtimeAccountId !== account.accountId
+            || !areServerProfileIdentifiersEquivalent(account.serverId, serverId))) {
+            return { ok: false, error: 'action_account_scope_changed', errorCode: 'action_account_scope_changed' };
+        }
+        let response: unknown;
+        try {
+            response = await executionRunSessionRpc({ sessionId, serverId, scope: opts?.scope,
+                method: actionId, payload: request, signal: opts?.signal,
+                ...(actionId === 'execution.run.get' && request && typeof request === 'object'
+                    && ('waitForInputId' in request && request.waitForInputId || 'waitForOutput' in request && request.waitForOutput)
+                    ? { timeoutMs: null } : {}) });
+        } catch (error) {
+            response = { ok: false, ...normalizeActionExecutorThrownError(error, 'execution.run.rpc') };
+        }
+        account?.assertCurrent();
+        const failure = readErrorResponseShape(response);
+        if (!failure || ![RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, RPC_ERROR_CODES.METHOD_NOT_FOUND,
+            RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE, RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE,
+            'target_unavailable', 'execution_run_target_unavailable', 'execution_run_not_found'].includes(failure.errorCode ?? '')) return response;
+        // A restricted invocation cannot borrow the app's private Account authority.
+        if (opts?.signal?.aborted || opts?.context?.externalActionCredential || opts?.context?.externalActionExecutionAuthorization
+            || opts?.context?.rpcSessionAuthorization) return response;
+        if (!account) return response;
+        account.assertCurrent();
+        const captured = account;
+        const { sync } = await import('@/sync/sync');
+        const hydrated = await runWithServerRequestAuthorityForServerAccountScope({ scope: account.accountLifetime.scope,
+            activeRequest: account.request }, authority => sync.ensureSessionVisibleForMessageRoute(sessionId, {
+                serverId: authority.scope.serverId, authority, hydrateMessages: false,
+                scopeCurrentness: captured.accountLifetime.isCurrent, signal: opts?.signal,
+            }));
+        account.assertCurrent();
+        opts?.signal?.throwIfAborted();
+        if (hydrated.kind !== 'available') {
+            throw new SessionSnapshotReadError(hydrated.errorCode
+                ?? (hydrated.kind === 'missing' ? hydrated.cause : 'content_unavailable'));
+        }
+        const session = storage.getState().sessions[sessionId];
+        if (!session || !areServerProfileIdentifiersEquivalent(session.serverId, account.serverId)) return response;
+        const machineId = readSessionOwnerMetadataView(session)?.machineId?.trim();
+        if (!machineId) return response;
+        const target = opts?.context?.externalActionTarget;
+        if (target && (target.kind === 'machine' ? target.machineId !== machineId : target.sessionId !== sessionId)) {
+            return { ok: false, error: 'target_not_local', errorCode: 'target_not_local' };
+        }
+        if (!request || typeof request !== 'object' || Array.isArray(request)) {
+            return { ok: false, error: 'invalid_parameters', errorCode: 'invalid_parameters' };
+        }
+        return await createUiAccountAction({ account })({ actionId, input: { ...request, sessionId },
+            context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, ...opts?.context,
+                serverId: account.serverId, runtimeAccountId: account.accountId,
+                externalActionTarget: { kind: 'machine', machineId }, signal: opts?.signal } });
+    } catch (error) {
+        if (isActionAccountScopeChangedError(error)) {
+            return { ok: false, error: 'action_account_scope_changed', errorCode: 'action_account_scope_changed' };
+        }
+        const failure = normalizeActionExecutorThrownError(error, 'execution.run.rpc',
+            error instanceof SessionSnapshotReadError ? error.errorCode : 'content_unavailable');
+        // Retained-read infrastructure failures have a content-free public message.
+        return { ok: false, ...failure, error: failure.errorCode };
+    } finally {
+        if (account && account !== opts?.account) account.dispose();
+    }
 }
 
 export function isExecutionRunNotRunningMutationError(result: unknown): boolean {
@@ -173,10 +277,11 @@ function ensureExecutionRunUserMessageAllowed(sessionId: string): { ok: false; e
 function notifyExecutionRunMutationSuccess(
     sessionId: string,
     serverId: string,
+    runId: string,
     response: ExecutionRunStopResponse | ExecutionRunActionResponse,
 ): void {
     if (response && typeof response === 'object' && (response as any).ok === true) {
-        notifyExecutionRunActivity({ serverId, sessionId });
+        notifyExecutionRunActivity({ serverId, sessionId }, { runId });
     }
 }
 
@@ -187,12 +292,31 @@ export async function sessionExecutionRunStart(
         signal?: AbortSignal; onIssued?: () => void }>,
 ): Promise<SessionExecutionRunStartResult> {
     const protectedSelection = requiresProviderSafeExecutionRunStartRpc(request, true);
+    let account: LazyActionAccountContext | undefined;
     try {
         const serverId = resolveExecutionRunSessionServerId(sessionId, opts?.serverId);
         if (!serverId) return createExecutionRunHomeUnavailableResult();
         const expectedMachineId = opts?.expectedMachineId?.trim() || null;
         if (expectedMachineId) {
-            const currentTarget = readMachineControlTargetForSession({ serverId, sessionId });
+            let currentTarget = readMachineControlTargetForSession({ serverId, sessionId });
+            // A cold Action need not have opened the Session in the UI. Read its
+            // accepted metadata through the exact-Home reader, without a new cache.
+            if (!currentTarget && !storage.getState().sessions[sessionId]) {
+                account = await captureLazyActionAccountContext(serverId, opts?.signal);
+                account.assertCurrent();
+                const captured = account;
+                const { session } = await runWithServerRequestAuthorityForServerAccountScope({
+                    scope: opts?.scope ?? account.accountLifetime.scope, activeRequest: account.request, signal: opts?.signal,
+                }, authority => readSessionSnapshotForAuthority({ authority, sessionId, includeTurns: false,
+                    isCurrent: captured.accountLifetime.isCurrent, signal: opts?.signal }));
+                account.assertCurrent();
+                opts?.signal?.throwIfAborted();
+                if (session.active === false) return createInactiveSessionRpcUnavailableResult();
+                const state = storage.getState();
+                currentTarget = resolveMachineControlTargetForSessionFromState({ ...state,
+                    sessions: { [sessionId]: { ...session, serverId } },
+                }, { serverId, sessionId });
+            }
             if (currentTarget?.machineId !== expectedMachineId) {
                 return {
                     ok: false,
@@ -207,6 +331,7 @@ export async function sessionExecutionRunStart(
         const response = await executionRunSessionRpc<unknown, ExecutionRunStartRequest | ExecutionRunEnsureOrStartRequest>({
             sessionId,
             serverId,
+            ...(account ? { scope: account.accountLifetime.scope } : {}),
             ...(opts?.scope ? { scope: opts.scope } : {}),
             method: protectedSelection ? SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1 : SESSION_RPC_METHODS.EXECUTION_RUN_START,
             payload: protectedSelection ? { runId: null, resume: false, start: request } : request,
@@ -221,17 +346,17 @@ export async function sessionExecutionRunStart(
         if (!parsed.success) {
             return { ok: false, error: 'Unsupported response from session RPC' };
         }
-        notifyExecutionRunActivity({ serverId, sessionId });
+        notifyExecutionRunActivity({ serverId, sessionId }, { runId: parsed.data.runId });
         return parsed.data;
     } catch (error) {
-        const details = ExecutionRunStartFailureDetailsV1Schema.safeParse(error && typeof error === 'object'
-            && 'details' in error ? error.details : undefined);
-        return {
-            ok: false,
-            error: error instanceof Error ? error.message : 'Unknown error',
-            errorCode: readRpcErrorCode(error),
-            ...(details.success ? { details: details.data } : {}),
-        };
+        const { details: normalizedDetails, ...failure } = normalizeActionExecutorThrownError(error, 'execution.run.rpc',
+            error instanceof SessionSnapshotReadError ? error.errorCode : undefined);
+        const details = ExecutionRunStartFailureDetailsV1Schema.safeParse(normalizedDetails ?? (
+            error && typeof error === 'object' && 'details' in error ? error.details : undefined
+        ));
+        return { ok: false, ...failure, ...(details.success ? { details: details.data } : {}) };
+    } finally {
+        account?.dispose();
     }
 }
 
@@ -257,14 +382,10 @@ export async function sessionExecutionRunStop(
         if (!response || typeof response !== 'object' || (response as any).ok !== true) {
             return { ok: false, error: 'Unsupported response from session RPC' };
         }
-        notifyExecutionRunMutationSuccess(sessionId, serverId, response);
+        notifyExecutionRunMutationSuccess(sessionId, serverId, request.runId, response);
         return response;
     } catch (error) {
-        return {
-            ok: false,
-            error: error instanceof Error ? error.message : 'Unknown error',
-            errorCode: readRpcErrorCode(error),
-        };
+        return { ok: false, ...normalizeActionExecutorThrownError(error, 'execution.run.rpc') };
     }
 }
 
@@ -289,14 +410,10 @@ export async function sessionExecutionRunCancelTurn(
         if (!response || typeof response !== 'object' || (response as { ok?: unknown }).ok !== true) {
             return { ok: false, error: 'Unsupported response from session RPC' };
         }
-        notifyExecutionRunActivity({ serverId, sessionId });
+        notifyExecutionRunActivity({ serverId, sessionId }, { runId: request.runId });
         return response;
     } catch (error) {
-        return {
-            ok: false,
-            error: error instanceof Error ? error.message : 'Unknown error',
-            errorCode: readRpcErrorCode(error),
-        };
+        return { ok: false, ...normalizeActionExecutorThrownError(error, 'execution.run.rpc') };
     }
 }
 
@@ -322,33 +439,22 @@ export async function sessionExecutionRunEnsure(
         if (!response || typeof response !== 'object' || (response as { ok?: unknown }).ok !== true) {
             return { ok: false, error: 'Unsupported response from session RPC' };
         }
-        notifyExecutionRunActivity({ serverId, sessionId });
+        notifyExecutionRunActivity({ serverId, sessionId }, { runId: request.runId });
         return response;
     } catch (error) {
-        return {
-            ok: false,
-            error: error instanceof Error ? error.message : 'Unknown error',
-            errorCode: readRpcErrorCode(error),
-        };
+        return { ok: false, ...normalizeActionExecutorThrownError(error, 'execution.run.rpc') };
     }
 }
 
 export async function sessionExecutionRunList(
     sessionId: string,
     request: ExecutionRunListRequest,
-    opts?: Readonly<{ serverId?: string | null; scope?: ServerAccountScope; signal?: AbortSignal }>,
+    opts?: SessionExecutionRunReadOptions,
 ): Promise<SessionExecutionRunListResult> {
     try {
         const serverId = opts?.scope?.serverId ?? resolveExecutionRunSessionServerId(sessionId, opts?.serverId, 'read');
         if (!serverId) return createExecutionRunHomeUnavailableResult();
-        const response = await executionRunSessionRpc<unknown, ExecutionRunListRequest>({
-            sessionId,
-            serverId,
-            scope: opts?.scope,
-            method: SESSION_RPC_METHODS.EXECUTION_RUN_LIST,
-            payload: request,
-            signal: opts?.signal,
-        });
+        const response = await readSessionExecutionRun('execution.run.list', sessionId, request, serverId, opts);
         const errorResponse = readErrorResponseShape(response);
         if (errorResponse) return errorResponse;
         const parsed = ExecutionRunListResponseSchema.safeParse(response);
@@ -357,31 +463,19 @@ export async function sessionExecutionRunList(
         }
         return parsed.data;
     } catch (error) {
-        return {
-            ok: false,
-            error: error instanceof Error ? error.message : 'Unknown error',
-            errorCode: readRpcErrorCode(error),
-        };
+        return { ok: false, ...normalizeActionExecutorThrownError(error, 'execution.run.rpc') };
     }
 }
 
 export async function sessionExecutionRunGet(
     sessionId: string,
     request: ExecutionRunGetRequest,
-    opts?: Readonly<{ serverId?: string | null; scope?: ServerAccountScope; signal?: AbortSignal }>,
+    opts?: SessionExecutionRunReadOptions,
 ): Promise<SessionExecutionRunGetResult> {
     try {
         const serverId = opts?.scope?.serverId ?? resolveExecutionRunSessionServerId(sessionId, opts?.serverId, 'read');
         if (!serverId) return createExecutionRunHomeUnavailableResult();
-        const response = await executionRunSessionRpc<unknown, ExecutionRunGetRequest>({
-            sessionId,
-            serverId,
-            scope: opts?.scope,
-            method: SESSION_RPC_METHODS.EXECUTION_RUN_GET,
-            payload: request,
-            ...(request.waitForInputId || request.waitForOutput ? { timeoutMs: null } : {}),
-            ...(opts?.signal ? { signal: opts.signal } : {}),
-        });
+        const response = await readSessionExecutionRun('execution.run.get', sessionId, request, serverId, opts);
         const errorResponse = readErrorResponseShape(response);
         if (errorResponse) return errorResponse;
         const parsed = ExecutionRunGetResponseSchema.safeParse(response);
@@ -390,35 +484,21 @@ export async function sessionExecutionRunGet(
         }
         return parsed.data;
     } catch (error) {
-        return {
-            ok: false,
-            error: error instanceof Error ? error.message : 'Unknown error',
-            errorCode: readRpcErrorCode(error),
-        };
+        return { ok: false, ...normalizeActionExecutorThrownError(error, 'execution.run.rpc') };
     }
 }
 
 export async function sessionExecutionRunWait(
     sessionId: string,
     request: unknown,
-    opts?: Readonly<{ serverId?: string | null; signal?: AbortSignal }>,
+    opts?: SessionExecutionRunReadOptions,
 ): Promise<unknown> {
     try {
-        const serverId = resolveExecutionRunSessionServerId(sessionId, opts?.serverId, 'read');
+        const serverId = opts?.scope?.serverId ?? resolveExecutionRunSessionServerId(sessionId, opts?.serverId, 'read');
         if (!serverId) return createExecutionRunHomeUnavailableResult();
-        return await sessionRpcWithServerScope<unknown, unknown>({
-            sessionId,
-            serverId,
-            method: SESSION_RPC_METHODS.EXECUTION_RUN_WAIT,
-            payload: request,
-            ...(opts?.signal ? { signal: opts.signal } : {}),
-        });
+        return await readSessionExecutionRun('execution.run.wait', sessionId, request, serverId, opts);
     } catch (error) {
-        return {
-            ok: false,
-            error: error instanceof Error ? error.message : 'Unknown error',
-            errorCode: readRpcErrorCode(error),
-        };
+        return { ok: false, ...normalizeActionExecutorThrownError(error, 'execution.run.rpc') };
     }
 }
 
@@ -445,13 +525,37 @@ export async function sessionExecutionRunAction(
         if (!response || typeof response !== 'object' || typeof (response as any).ok !== 'boolean') {
             return { ok: false, error: 'Unsupported response from session RPC' };
         }
-        notifyExecutionRunMutationSuccess(sessionId, serverId, response);
+        notifyExecutionRunMutationSuccess(sessionId, serverId, request.runId, response);
         return response;
     } catch (error) {
         return {
             ok: false,
-            error: error instanceof Error ? error.message : 'Unknown error',
-            errorCode: readRpcErrorCode(error) ?? 'execution_run_target_unavailable',
+            ...normalizeActionExecutorThrownError(error, 'execution.run.rpc', 'execution_run_target_unavailable'),
         };
+    }
+}
+
+export async function sessionExecutionRunSend(
+    sessionId: string,
+    request: ExecutionRunSendRequest,
+    opts?: Readonly<{ serverId?: string | null; scope?: ServerAccountScope; signal?: AbortSignal }>,
+) {
+    try {
+        const serverId = opts?.scope?.serverId ?? resolveExecutionRunSessionServerId(sessionId, opts?.serverId);
+        if (!serverId) return createExecutionRunHomeUnavailableResult();
+        const refusal = ensureExecutionRunUserMessageAllowed(sessionId);
+        if (refusal) return refusal;
+        const response = await executionRunSessionRpc<unknown, ExecutionRunSendRequest & { sessionId: string }>({
+            sessionId, serverId, scope: opts?.scope, signal: opts?.signal,
+            method: SESSION_RPC_METHODS.EXECUTION_RUN_SEND, payload: { ...request, sessionId },
+        });
+        const error = readErrorResponseShape(response);
+        if (error) return error;
+        const parsed = ExecutionRunSendResponseSchema.safeParse(response);
+        if (!parsed.success) return { ok: false as const, error: 'Unsupported response from session RPC' };
+        notifyExecutionRunMutationSuccess(sessionId, serverId, request.runId, { ...request, ...parsed.data });
+        return parsed.data;
+    } catch (error) {
+        return { ok: false as const, ...normalizeActionExecutorThrownError(error, 'execution.run.rpc', 'execution_run_target_unavailable') };
     }
 }

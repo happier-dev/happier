@@ -7,6 +7,7 @@ import { attachManagedSessionConsumptionSocket } from './attachManagedSessionCon
 import './sessionLiveConsumption';
 import { registerSessionRealtimeTranscriptConsumer, registerSessionTranscriptRetentionConsumer } from './sessionRealtimeTranscriptConsumers';
 import { storage } from '@/sync/domains/state/storage';
+import { markSessionSurfaceHidden, markSessionSurfaceVisible } from '@/sync/domains/session/sessionSurfaceVisibility';
 
 const cleanup: Array<() => void> = [];
 afterEach(() => { for (const dispose of cleanup.splice(0).reverse()) dispose(); });
@@ -57,6 +58,24 @@ describe('managed Session consumption declaration', () => {
         await vi.waitFor(() => expect(repairs).toEqual([['same-id'], ['same-id']]));
         release();
         await vi.waitFor(() => expect(boundary.requests.at(-1)).toEqual({ v: 1, liveSessionIds: [], durableSessionIds: [] }));
+    });
+
+    it('replaces foreground demand with the destination in one declaration during a Session switch', async () => {
+        const boundary = socketBoundary();
+        const repairs: string[][] = [];
+        markSessionSurfaceVisible('source', 'home-a');
+        cleanup.push(() => markSessionSurfaceHidden('source', 'home-a'));
+        cleanup.push(attachManagedSessionConsumptionSocket({ serverId: 'home-a', ...boundary,
+            onLiveConsumptionAdmitted: ids => { repairs.push([...ids]); } }));
+        await vi.waitFor(() => expect(repairs).toEqual([['source']]));
+        boundary.requests.length = 0;
+        repairs.length = 0;
+
+        markSessionSurfaceHidden('source', 'home-a');
+        markSessionSurfaceVisible('target', 'home-a');
+        cleanup.push(() => markSessionSurfaceHidden('target', 'home-a'));
+        await vi.waitFor(() => expect(repairs).toEqual([['target']]));
+        expect(boundary.requests).toEqual([{ v: 1, liveSessionIds: ['target'], durableSessionIds: ['target'] }]);
     });
 
     it('reports typed refusal without repair or retry and ignores an ACK from a disposed transport', async () => {

@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import tweetnacl from "tweetnacl";
 
@@ -9,7 +10,18 @@ import {
     normalizePluginReleaseFactsV1,
 } from "@happier-dev/protocol";
 
+import { AutomationConversationActionHttpPathsV1 } from "@happier-dev/protocol/automations/event";
+import {
+    createPluginInstallationManifestPublisherSigningInputV1,
+    PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1,
+    stringifyPluginInstallationManifestCanonicalJsonV1,
+} from "@happier-dev/protocol/plugins/installations/manifests";
+
+import type { Fastify } from "@/app/api/types";
+import { registerAutomationConversationRoutes } from "@/app/api/routes/automations/registerAutomationConversationRoutes";
+import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { db } from "@/storage/db";
+import { captureSqliteTransactionModes } from "@/testkit/observeSqliteRequests";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 import {
@@ -478,29 +490,75 @@ describe("Automation conversation target verification database boundary", () => 
             },
         });
 
-        await expect(listAutomationConversationTargetsV1({
-            accountId: ACCOUNT_ID,
-            caller,
+        const keys = tweetnacl.sign.keyPair();
+        await db.machine.update({
+            where: { accountId_id: { accountId: ACCOUNT_ID, id: MACHINE_ID } },
+            data: { installationPublicKey: new Uint8Array(keys.publicKey) },
+        });
+        const path = AutomationConversationActionHttpPathsV1["automation.conversation.targets.list"];
+        const body = {
+            v: 1,
+            caller: {
+                pluginId: caller.pluginId,
+                contributionLocalId: "binding/create-v1",
+                occurrenceId: "conversation-target-list",
+                sourceCustody: caller.sourceCustody,
+                materialization: {
+                    machineId: caller.machineId,
+                    materializationId: caller.materializationId,
+                    pluginId: caller.pluginId,
+                },
+            },
             input: { limit: 100 },
-        })).resolves.toEqual({
-            items: [
-                {
-                    automationId: "automation-direct-disabled",
-                    label: "Disabled direct target",
-                    execution: { targetType: "execution_run", enabled: false },
-                },
-                {
-                    automationId: "automation-direct-owned",
-                    label: "Owned direct target",
-                    execution: { targetType: "execution_run", enabled: true },
-                },
-                {
-                    automationId: "automation-schedule-owned",
-                    label: "Owned schedule",
-                    execution: { targetType: "execution_run", enabled: true },
-                },
-            ],
-            nextCursor: null,
+        };
+        const proof = {
+            v: 1 as const,
+            alg: "ed25519-machine-installation-v1" as const,
+            machineId: MACHINE_ID,
+            installationId: MACHINE_INSTALLATION_ID,
+            issuedAt: Date.now(),
+            nonce: randomUUID(),
+            method: "POST" as const,
+            path,
+            bodySha256Base64Url: createHash("sha256")
+                .update(stringifyPluginInstallationManifestCanonicalJsonV1(body))
+                .digest("base64url"),
+        };
+        const signature = tweetnacl.sign.detached(
+            createPluginInstallationManifestPublisherSigningInputV1({ proof }),
+            keys.secretKey,
+        );
+        const publisher = Buffer.from(JSON.stringify({
+            proof: { ...proof, signatureBase64Url: Buffer.from(signature).toString("base64url") },
+        })).toString("base64url");
+        await withAuthenticatedTestApp(registerAutomationConversationRoutes, async (app: Fastify) => {
+            const { result: response, readSnapshots, writeTransactions } = await captureSqliteTransactionModes("Automation", () =>
+                app.inject({
+                    method: "POST", url: path, payload: body,
+                    headers: { "x-test-user-id": ACCOUNT_ID, [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: publisher },
+                }));
+            expect(response.statusCode, response.body).toBe(200);
+            expect({ readSnapshots, writeTransactions }).toEqual({ readSnapshots: 1, writeTransactions: 0 });
+            expect(response.json()).toEqual({
+                items: [
+                    {
+                        automationId: "automation-direct-disabled",
+                        label: "Disabled direct target",
+                        execution: { targetType: "execution_run", enabled: false },
+                    },
+                    {
+                        automationId: "automation-direct-owned",
+                        label: "Owned direct target",
+                        execution: { targetType: "execution_run", enabled: true },
+                    },
+                    {
+                        automationId: "automation-schedule-owned",
+                        label: "Owned schedule",
+                        execution: { targetType: "execution_run", enabled: true },
+                    },
+                ],
+                nextCursor: null,
+            });
         });
     });
 

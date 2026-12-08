@@ -1,0 +1,126 @@
+/**
+ * The one route grammar for the Design Studio page (`design-studio`, hosted): the native Home and Project tab produce
+ * these locations through `openSurface`, and the hosted page reads them back. Every Studio location is a page-local
+ * sub-path, so Back, Forward and a restored page land on the same view.
+ */
+import { z } from 'zod/v4';
+import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
+
+import { DesignRepoRefSchema, type DesignRepoRef } from '../actions/designRepoContracts.js';
+
+export type DesignProjectSystemFlow =
+  | 'create'
+  | 'create-repo'
+  | 'registry'
+  | 'registry-add';
+
+export type DesignStudioRoute =
+  | Readonly<{ kind: 'work'; artifactId: string }>
+  | Readonly<{ kind: 'repo-work'; ref: DesignRepoRef }>
+  | Readonly<{ kind: 'system'; artifactId: string }>
+  | Readonly<{ kind: 'import' }>
+  | Readonly<{ kind: 'project'; flow: DesignProjectSystemFlow }>;
+
+const PROJECT_FLOWS: readonly DesignProjectSystemFlow[] = [
+  'create',
+  'create-repo',
+  'registry',
+  'registry-add',
+];
+
+export const designStudioWorkPath = (artifactId: string) =>
+  `work/${encodeURIComponent(artifactId)}`;
+export const designStudioRepoWorkPath = ({ workspaceId, machineId, path }: DesignRepoRef) =>
+  `repo-work/${[workspaceId, machineId, path].map(encodeURIComponent).join('/')}`;
+export const designStudioSystemPath = (artifactId: string) =>
+  `system/${encodeURIComponent(artifactId)}`;
+export function resolveDesignStudioArtifactPath(kind: unknown, artifactId: string): string | null {
+  if (kind === DESIGN_WORK_ARTIFACT_KIND_V1) return designStudioWorkPath(artifactId);
+  if (kind === DESIGN_SYSTEM_ARTIFACT_KIND_V1) return designStudioSystemPath(artifactId);
+  return null;
+}
+export const DESIGN_STUDIO_IMPORT_PATH = 'import';
+export const designStudioProjectPath = (flow: DesignProjectSystemFlow) =>
+  `project/${flow}`;
+
+export function readDesignStudioRoute(
+  subPath: string | undefined,
+): DesignStudioRoute | null {
+  const [head, value, ...rest] = (subPath ?? '').split('/');
+  if (head === 'repo-work' && value && rest.length === 2) {
+    try {
+      return readDesignStudioWorkspaceFile({
+        workspaceId: decodeURIComponent(value),
+        machineId: decodeURIComponent(rest[0]!),
+        path: decodeURIComponent(rest[1]!),
+      });
+    } catch {
+      return null;
+    }
+  }
+  if (rest.length) return null;
+  if (head === 'work' && value)
+    return { kind: 'work', artifactId: decodeURIComponent(value) };
+  if (head === 'system' && value)
+    return { kind: 'system', artifactId: decodeURIComponent(value) };
+  if (head === DESIGN_STUDIO_IMPORT_PATH && value === undefined)
+    return { kind: 'import' };
+  const flow = PROJECT_FLOWS.find((candidate) => candidate === value);
+  return head === 'project' && flow ? { kind: 'project', flow } : null;
+}
+
+export function readDesignStudioWorkspaceFile(workspaceFile: unknown): Extract<DesignStudioRoute, { kind: 'repo-work' }> | null {
+  if (!workspaceFile || typeof workspaceFile !== 'object') return null;
+  const parsed = DesignRepoRefSchema.safeParse({ ...workspaceFile, kind: 'repo' });
+  return parsed.success ? { kind: 'repo-work', ref: parsed.data } : null;
+}
+
+/**
+ * The Project a Studio location was opened for. The Project tab passes what its own surface target says, so the
+ * Studio reads a Project-linked Work through its Project Source and saves a design system to that Project. The
+ * server still authorizes each read and write; these are the tab's facts, not grants.
+ */
+export const DesignStudioProjectSchema = z.object({
+  projectKey: z.string().min(1),
+  name: z.string().min(1),
+  sourceId: z.string().min(1).optional(),
+  checkout: z
+    .object({
+      serverId: z.string().min(1),
+      workspaceId: z.string().min(1),
+      machineId: z.string().min(1),
+      rootPath: z.string().min(1),
+    })
+    .optional(),
+});
+export type DesignStudioProject = z.infer<typeof DesignStudioProjectSchema>;
+
+/** The post text Social's Design visual carried in; Send to Social hands it back with the images. */
+const DesignSocialDraftSchema = z.object({ text: z.string().min(1) });
+export type DesignSocialDraft = z.infer<typeof DesignSocialDraftSchema>;
+
+/** What Home, the Project tab and Social open the Studio with; each fact is read on its own, so one bad one drops only itself. */
+export type DesignStudioLaunch = Readonly<{
+  project?: DesignStudioProject;
+  socialDraft?: DesignSocialDraft;
+}>;
+
+function launchField(launchInput: unknown, key: keyof DesignStudioLaunch): unknown {
+  return typeof launchInput === 'object' && launchInput !== null
+    ? (launchInput as Record<string, unknown>)[key]
+    : undefined;
+}
+
+export function readDesignStudioProject(
+  launchInput: unknown,
+): DesignStudioProject | undefined {
+  const parsed = DesignStudioProjectSchema.safeParse(launchField(launchInput, 'project'));
+  return parsed.success ? parsed.data : undefined;
+}
+
+export function readDesignSocialDraft(
+  launchInput: unknown,
+): DesignSocialDraft | undefined {
+  const parsed = DesignSocialDraftSchema.safeParse(launchField(launchInput, 'socialDraft'));
+  return parsed.success && parsed.data.text.trim() ? parsed.data : undefined;
+}

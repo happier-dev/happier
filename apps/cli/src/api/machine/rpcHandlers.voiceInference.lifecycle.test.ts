@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { ModelPackManifestSchema } from '@happier-dev/protocol';
-import { DaemonVoiceInferenceSttStreamStartRequestSchema, DaemonVoiceInferenceSttStreamStartResponseSchema, DaemonVoiceInferenceSttStreamCancelResponseSchema, DaemonVoiceInferenceSttStreamStatusResponseSchema } from '@happier-dev/protocol/daemon/voiceInference';
+import { DaemonVoiceInferenceSttStreamStartRequestSchema, DaemonVoiceInferenceSttStreamStartResponseSchema, DaemonVoiceInferenceSttStreamCancelResponseSchema, } from '@happier-dev/protocol/daemon/voiceInference';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 import { configuration, reloadConfiguration } from '@/configuration';
@@ -115,6 +115,44 @@ afterEach(async () => {
 });
 
 describe('registerMachineVoiceInferenceRpcHandlers transfer lifecycle', () => {
+  it('holds Voice model install status until progress changes and aborts a withdrawn wait', async () => {
+    const packId = 'kokoro-82m-v1.0-onnx-q8-wasm';
+    const worker = await createWorker();
+    const manager = createRpcHandlerManager();
+    registrations.push(registerMachineVoiceInferenceRpcHandlers({ rpcHandlerManager: manager, voiceInferenceWorker: worker }));
+    const method = RPC_METHODS.DAEMON_INFERENCE_MODELS_STATUS;
+    const [initial] = await worker.getModelsStatus([packId]);
+    if (!initial) throw new Error('Missing installed test fixture');
+    const input = {
+      waitForInstallChange: [{
+        packId, installState: initial.installState, progress: initial.progress,
+      }],
+    };
+    let completed = 0;
+    const controller = new AbortController();
+    const waiting = manager.invokeLocal(method, input, { signal: controller.signal }).then(result => {
+      completed += 1;
+      return result;
+    });
+    try {
+      // The observed worker state has not changed. The handler must remain
+      // suspended instead of replying immediately with the same model or an error.
+      await new Promise(resolve => setTimeout(resolve, 25));
+      expect(completed).toBe(0);
+      await worker.removeModel(packId);
+      await expect(waiting).resolves.toMatchObject({ ok: true, models: [{ packId, installState: 'not_installed' }] });
+      const withdrawn = new AbortController();
+      const pending = manager.invokeLocal(method, {
+        waitForInstallChange: [{ packId, installState: 'not_installed', progress: null }],
+      }, { signal: withdrawn.signal });
+      await new Promise(resolve => setTimeout(resolve, 25));
+      withdrawn.abort();
+      await expect(pending).resolves.toMatchObject({ ok: false, errorCode: 'cancelled' });
+    } finally {
+      controller.abort();
+      await waiting.catch(() => {});
+    }
+  });
   it('cancels a pending JSON start and retires native preparation that completes after request abort', async () => {
     let finishPreparation!: () => void;
     const preparation = new Promise<void>(resolve => { finishPreparation = resolve; });
@@ -156,9 +194,6 @@ describe('registerMachineVoiceInferenceRpcHandlers transfer lifecycle', () => {
     expect(retry.ok).toBe(true);
     if (!retry.ok) throw new Error('Cancelled start retained request custody');
     retryAbort.abort();
-    expect(DaemonVoiceInferenceSttStreamStatusResponseSchema.parse(await manager.invokeLocal(
-      RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_STREAM_STATUS, { streamId: retry.streamId, generation: retry.generation },
-    ))).toMatchObject({ ok: true, state: 'open' });
     expect(DaemonVoiceInferenceSttStreamCancelResponseSchema.parse(await manager.invokeLocal(
       RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_STREAM_CANCEL, { streamId: retry.streamId, generation: retry.generation },
     ))).toMatchObject({ ok: true });
@@ -202,7 +237,7 @@ describe('registerMachineVoiceInferenceRpcHandlers transfer lifecycle', () => {
     }
   });
 
-  it('disposes abandoned TTS downloads and finalized STT uploads', async () => {
+  it('disposes finalized STT uploads', async () => {
     vi.useFakeTimers();
     const workspace = mkdtempSync(join(tmpdir(), 'happier-voice-inference-lifecycle-'));
     const outputBytes = Buffer.from('tts-audio');
@@ -218,31 +253,15 @@ describe('registerMachineVoiceInferenceRpcHandlers transfer lifecycle', () => {
       registrations.push(registration);
       expect(registration).toBeTruthy();
 
-      const ttsSynthesize = getHandler(mgr, RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_SYNTHESIZE);
-      const ttsChunk = getHandler(mgr, RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_CHUNK);
       const sttUploadInit = getHandler(mgr, RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_INIT);
       const sttUploadChunk = getHandler(mgr, RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_CHUNK);
       const sttUploadFinalize = getHandler(mgr, RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_FINALIZE);
       const sttTranscribe = getHandler(mgr, RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_TRANSCRIBE);
       const sttStreamStart = getHandler(mgr, RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_STREAM_START);
-      const sttStreamStatus = getHandler(mgr, RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_STREAM_STATUS);
-      if (!ttsSynthesize || !ttsChunk || !sttUploadInit || !sttUploadChunk || !sttUploadFinalize || !sttTranscribe || !sttStreamStart || !sttStreamStatus) {
+      const sttStreamCancel = getHandler(mgr, RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_STREAM_CANCEL);
+      if (!sttUploadInit || !sttUploadChunk || !sttUploadFinalize || !sttTranscribe || !sttStreamStart || !sttStreamCancel) {
         throw new Error('expected voice inference transfer handlers');
       }
-
-      const synth = await ttsSynthesize({
-        requestId: 'tts-lifecycle',
-        text: 'Hello',
-        packId: 'kokoro-82m-v1.0-onnx-q8-wasm',
-        voiceId: 'af_heart',
-        speed: 1,
-        output: { codec: 'wav', mimeType: 'audio/wav' },
-      });
-      expect(synth).toMatchObject({ ok: true, downloadId: expect.any(String) });
-      const outputPath = join(resolveVoiceInferencePaths().tempDir,
-        readdirSync(resolveVoiceInferencePaths().tempDir).find((name) => name.endsWith('-tts.wav'))!);
-      expect(registration.voiceInferenceTransfers.downloadStore.getDownloadSession(synth.downloadId)).toBeTruthy();
-      await expect(access(outputPath)).resolves.toBeUndefined();
 
       const stream = await sttStreamStart({
         requestId: 'stt-stream-lifecycle',
@@ -251,10 +270,6 @@ describe('registerMachineVoiceInferenceRpcHandlers transfer lifecycle', () => {
         streamingMode: 'upload_bridge',
       });
       expect(stream).toMatchObject({ ok: true, streamId: expect.any(String), generation: 0 });
-      await expect(sttStreamStatus({
-        streamId: stream.streamId,
-        generation: stream.generation,
-      })).resolves.toMatchObject({ ok: true, state: 'open' });
 
       const uploadPayload = Buffer.from('hello');
       const upload = await sttUploadInit({
@@ -283,15 +298,9 @@ describe('registerMachineVoiceInferenceRpcHandlers transfer lifecycle', () => {
       await registration.dispose();
       await worker.stop();
 
-      expect(registration.voiceInferenceTransfers.downloadStore.getDownloadSession(synth.downloadId)).toBeNull();
       expect(registration.voiceInferenceTransfers.uploadStore.getUploadSession(upload.uploadId)).toBeNull();
-      await expectPathMissing(outputPath);
       await expectPathMissing(finalizedPath);
       expect(vi.getTimerCount()).toBe(0);
-      await expect(ttsChunk({ downloadId: synth.downloadId, index: 0 })).resolves.toEqual({
-        success: false,
-        error: 'Download session not found',
-      });
       await expect(sttTranscribe({
         requestId: 'stt-after-dispose',
         uploadId: upload.uploadId,
@@ -311,7 +320,7 @@ describe('registerMachineVoiceInferenceRpcHandlers transfer lifecycle', () => {
         sizeBytes: 1,
         inputMimeType: 'audio/wav',
       })).rejects.toThrow('Transfer session store is disposed');
-      await expect(sttStreamStatus({
+      await expect(sttStreamCancel({
         streamId: stream.streamId,
         generation: stream.generation,
       })).resolves.toMatchObject({

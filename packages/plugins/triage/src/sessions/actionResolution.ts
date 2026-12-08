@@ -1,13 +1,45 @@
-import type { JsonValue, PluginCancellationOptions } from '@happier-dev/plugin-sdk';
-import type { TriageSourceWorkflowSubjectV1 } from '@happier-dev/triage-protocol/v1';
-import { TriageReadActionsResultV1Schema, TRIAGE_READ_ACTIONS_ACTION_LOCAL_ID_V1 } from '../actions/actionsCatalogProtocol.js';
+import { isPluginError, type JsonValue, type PluginCancellationOptions, type PluginContributionRef } from '@happier-dev/plugin-sdk';
+import { ProtocolLaunchProfilePlacementPreferenceV1Schema, ProtocolLaunchProfileCheckoutPreferenceV1Schema } from '@happier-dev/plugin-sdk/protocol';
+import type { TriageSourceWorkflowSubjectV1, TriageSessionHandoffInputV1 } from '@happier-dev/triage-protocol/v1';
+import { TriageReadActionsResultV1Schema } from '../actions/actionsCatalogProtocol.js';
+import { TRIAGE_READ_SESSION_HANDOFF_CHOICES_ACTION_REF_V1 } from '@happier-dev/triage-protocol/v1';
 import { planTriageOfferableActionsV1, planTriageOfferedActionsV1, type TriageActionV1 } from '../settings/actions.js';
 
-import type {
-    TriageActionProfilePreferencesV1,
-    TriageProfileCheckoutPreferenceV1,
-    TriageProfilePlacementPreferenceV1,
-} from './actionLaunch.js';
+import type { TriageActionProfilePreferencesV1 } from './actionLaunch.js';
+import { resolveTriageActionPlacementV1 } from './actionLaunch.js';
+import { readTriageProjectRegistryV1 } from './projectCandidates.js';
+import type { TriageForgeIdentityV1 } from './launchPlacement.js';
+import { projectTriageNewSessionFailureV1, type TriageNewSessionFailureV1 } from '../ui/header/newSessionSeedCommand.js';
+
+/** All configured starts consult the same current project/placement owner. */
+export function resolveTriageActionPlacementFromRegistryV1(
+    action: Pick<TriageActionV1, 'workspaceMode'>,
+    profile: TriageActionProfilePreferencesV1 | undefined,
+    repository: TriageForgeIdentityV1 | undefined,
+    registry: Awaited<ReturnType<typeof readTriageProjectRegistryV1>> | undefined,
+) {
+    const projects = registry?.status === 'read' ? registry.projects : [];
+    return { ...resolveTriageActionPlacementV1({
+        workspaceMode: action.workspaceMode, profile, forge: repository,
+        projects,
+        registryComplete: registry?.status === 'read' && registry.complete,
+    }), ...(registry?.status === 'unavailable' && registry.failure !== undefined ? { failure: registry.failure } : {}) };
+}
+
+/** All configured starts consult the same current project/placement owner. */
+export async function readTriageActionPlacementV1(
+    host: TriageActionResolutionHostV1,
+    action: Pick<TriageActionV1, 'workspaceMode'>,
+    profile: TriageActionProfilePreferencesV1 | undefined,
+    repository: TriageForgeIdentityV1 | undefined,
+    options?: PluginCancellationOptions,
+) {
+    // Manual choices are loaded by the host picker. Automatic placement needs a repository.
+    const registry = repository === undefined
+        ? undefined
+        : await readTriageProjectRegistryV1(host, options);
+    return resolveTriageActionPlacementFromRegistryV1(action, profile, repository, registry);
+}
 
 /**
  * The two references a configured Triage action carries, resolved through the
@@ -34,7 +66,7 @@ export const TRIAGE_PROMPT_INVOCATIONS_LIST_ACTION_ID_V1 = 'prompts.invocations.
 
 export type TriageActionResolutionHostV1 = Readonly<{
     executeAction(
-        action: string,
+        action: string | PluginContributionRef,
         input: JsonValue,
         options?: PluginCancellationOptions,
     ): Promise<unknown>;
@@ -52,7 +84,7 @@ export async function resolveTriageConfiguredActionForExecutionV1(
 > {
     try {
         const read = TriageReadActionsResultV1Schema.parse(await host.executeAction(
-            TRIAGE_READ_ACTIONS_ACTION_LOCAL_ID_V1, { v: 1 }, options,
+            TRIAGE_READ_SESSION_HANDOFF_CHOICES_ACTION_REF_V1, { v: 1 }, options,
         ));
         if (options?.signal?.aborted || read.availability === 'unavailable') {
             return { status: 'unavailable', reason: 'catalogUnavailable' };
@@ -64,7 +96,11 @@ export async function resolveTriageConfiguredActionForExecutionV1(
             : planTriageOfferedActionsV1([action], workflowSubject);
         return offered.length === 0 ? { status: 'unavailable', reason: 'actionInapplicable' }
             : { status: 'resolved', action };
-    } catch { return { status: 'unavailable', reason: 'catalogUnavailable' }; }
+    } catch (error) {
+        // The handoff owner maps typed transport failures once, retaining their cause.
+        if (isPluginError(error)) throw error;
+        return { status: 'unavailable', reason: 'catalogUnavailable' };
+    }
 }
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
@@ -75,30 +111,6 @@ function readNonEmptyString(value: unknown): string | null {
     if (typeof value !== 'string') return null;
     const trimmed = value.trim();
     return trimmed.length === 0 ? null : trimmed;
-}
-
-function readPlacementPreference(value: unknown): TriageProfilePlacementPreferenceV1 | undefined {
-    if (value === 'automatic' || value === 'ask') return value;
-    if (!isRecord(value)) return undefined;
-    const fixed = value.fixed;
-    if (!isRecord(fixed)) return undefined;
-    const serverId = readNonEmptyString(fixed.serverId);
-    const machineId = readNonEmptyString(fixed.machineId);
-    // A pinned placement names a machine. Half of one is not a weaker pin, it
-    // is a target nothing can run on, and admitting it would send a press to a
-    // server with no machine.
-    if (serverId === null || machineId === null) return undefined;
-    const directory = readNonEmptyString(value.directory);
-    return {
-        fixed: { serverId, machineId },
-        ...(directory === null ? {} : { directory }),
-    };
-}
-
-function readCheckoutPreference(value: unknown): TriageProfileCheckoutPreferenceV1 | undefined {
-    return value === 'reuse_workspace' || value === 'create_worktree' || value === 'ask'
-        ? value
-        : undefined;
 }
 
 export type TriageActionProfileReadV1 =
@@ -118,7 +130,7 @@ export type TriageActionProfileReadV1 =
         reason: 'truncated' | 'unreadable';
     }>
     /** Nothing answered. Deliberately distinct from "the profile is gone". */
-    | Readonly<{ status: 'unavailable'; profileId: string }>;
+    | Readonly<{ status: 'unavailable'; profileId: string; failure?: TriageNewSessionFailureV1 }>;
 
 /**
  * One Launch Profile as the editor offers it.
@@ -143,7 +155,7 @@ export type TriageLaunchProfilesReadV1 =
          */
         coverage: 'complete' | 'truncated' | 'unreadable';
     }>
-    | Readonly<{ status: 'unavailable' }>;
+    | Readonly<{ status: 'unavailable'; failure?: TriageNewSessionFailureV1 }>;
 
 /**
  * The one call to the profiles catalog.
@@ -160,25 +172,25 @@ export type TriageLaunchProfilesReadV1 =
 async function readTriageLaunchProfileItemsV1(
     host: TriageActionResolutionHostV1,
     options?: PluginCancellationOptions,
-): Promise<Readonly<{
-    items: readonly unknown[];
-    coverage: 'complete' | 'truncated' | 'unreadable';
-}> | null> {
+): Promise<
+    | Readonly<{ status: 'read'; items: readonly unknown[]; coverage: 'complete' | 'truncated' | 'unreadable' }>
+    | Extract<TriageLaunchProfilesReadV1, { status: 'unavailable' }>
+> {
     let result: unknown;
     try {
         result = await host.executeAction(TRIAGE_SPAWN_PROFILES_LIST_ACTION_ID_V1, {}, options);
-    } catch {
-        return null;
+    } catch (error) {
+        return { status: 'unavailable', failure: projectTriageNewSessionFailureV1(error) };
     }
     if (!isRecord(result) || !Array.isArray(result.items) || result.coverage === 'unavailable') {
-        return null;
+        return { status: 'unavailable' };
     }
     const coverage = result.coverage === 'truncated' || result.coverage === 'unreadable'
         ? result.coverage
         : result.truncated === true
             ? 'truncated'
             : 'complete';
-    return { items: result.items, coverage };
+    return { status: 'read', items: result.items, coverage };
 }
 
 export async function readTriageLaunchProfilesV1(
@@ -186,7 +198,7 @@ export async function readTriageLaunchProfilesV1(
     options?: PluginCancellationOptions,
 ): Promise<TriageLaunchProfilesReadV1> {
     const answer = await readTriageLaunchProfileItemsV1(host, options);
-    if (answer === null) return { status: 'unavailable' };
+    if (answer.status === 'unavailable') return answer;
     const profiles: TriageLaunchProfileOptionV1[] = [];
     for (const item of answer.items) {
         if (!isRecord(item)) continue;
@@ -205,7 +217,7 @@ export async function readTriageActionProfileV1(
     options?: PluginCancellationOptions,
 ): Promise<TriageActionProfileReadV1> {
     const answer = await readTriageLaunchProfileItemsV1(host, options);
-    if (answer === null) return { status: 'unavailable', profileId };
+    if (answer.status === 'unavailable') return { ...answer, profileId };
 
     const match = answer.items.find(
         (item) => isRecord(item) && readNonEmptyString(item.id) === profileId,
@@ -219,15 +231,15 @@ export async function readTriageActionProfileV1(
             : { status: 'notVisible', profileId, reason: answer.coverage };
     }
 
-    const placement = readPlacementPreference(match.placement);
-    const checkout = readCheckoutPreference(match.checkout);
+    const placement = ProtocolLaunchProfilePlacementPreferenceV1Schema.safeParse(match.placement);
+    const checkout = ProtocolLaunchProfileCheckoutPreferenceV1Schema.safeParse(match.checkout);
     const preferredAgentTargetKey = readNonEmptyString(match.preferredAgentTargetKey);
     return {
         status: 'read',
         profileId,
         preferences: {
-            ...(placement === undefined ? {} : { placement }),
-            ...(checkout === undefined ? {} : { checkout }),
+            ...(placement.success ? { placement: placement.data } : {}),
+            ...(checkout.success ? { checkout: checkout.data } : {}),
         },
         ...(preferredAgentTargetKey === null ? {} : { preferredAgentTargetKey }),
     };
@@ -243,7 +255,7 @@ export type TriageActionPromptReadV1 =
     | Readonly<{ status: 'unknownInvocation'; invocationId: string }>
     /** The invocation resolved, but not to a prompt that can be delivered. */
     | Readonly<{ status: 'invalidInvocation'; invocationId: string }>
-    | Readonly<{ status: 'unavailable'; invocationId: string }>;
+    | Readonly<{ status: 'unavailable'; invocationId: string; failure?: TriageNewSessionFailureV1 }>;
 
 export async function readTriageActionPromptV1(
     host: TriageActionResolutionHostV1,
@@ -258,8 +270,8 @@ export async function readTriageActionPromptV1(
             { invocationId, ...(argsText === undefined ? {} : { argsText }) },
             options,
         );
-    } catch {
-        return { status: 'unavailable', invocationId };
+    } catch (error) {
+        return { status: 'unavailable', invocationId, failure: projectTriageNewSessionFailureV1(error) };
     }
     if (!isRecord(result)) return { status: 'unavailable', invocationId };
     if (result.status === 'unknownInvocation') return { status: 'unknownInvocation', invocationId };
@@ -302,8 +314,11 @@ export function resolveTriageActionInstructionV1(
             }>;
     }>,
     resolvedPromptText: string | null,
+    requestedWork?: Readonly<{ task: TriageSessionHandoffInputV1['task']; context: TriageSessionHandoffInputV1['context']['kind'] }>,
 ): string | null {
     if (resolvedPromptText !== null) return resolvedPromptText;
+    if (requestedWork?.task === 'draftReleaseNotes') return 'Draft release notes using the supplied evidence.';
+    if (requestedWork?.context === 'repository') return 'Fix the problem described in the supplied evidence.';
     const fallback = action.target.seededFallbackInstruction;
     return fallback !== undefined && fallback.trim().length > 0 ? fallback : null;
 }
@@ -329,7 +344,7 @@ export type TriagePromptInvocationsReadV1 =
         invocations: readonly TriagePromptInvocationOptionV1[];
         coverage: 'complete' | 'truncated';
     }>
-    | Readonly<{ status: 'unavailable' }>;
+    | Readonly<{ status: 'unavailable'; failure?: TriageNewSessionFailureV1 }>;
 
 export async function readTriagePromptInvocationsV1(
     host: TriageActionResolutionHostV1,
@@ -338,8 +353,8 @@ export async function readTriagePromptInvocationsV1(
     let result: unknown;
     try {
         result = await host.executeAction(TRIAGE_PROMPT_INVOCATIONS_LIST_ACTION_ID_V1, {}, options);
-    } catch {
-        return { status: 'unavailable' };
+    } catch (error) {
+        return { status: 'unavailable', failure: projectTriageNewSessionFailureV1(error) };
     }
     if (!isRecord(result) || !Array.isArray(result.items) || result.coverage === 'unavailable') {
         return { status: 'unavailable' };
@@ -420,6 +435,7 @@ export type TriageActionReferencesV1 =
         status: 'referenceUnavailable';
         reference: TriageActionReferenceKindV1;
         id: string;
+        failure?: TriageNewSessionFailureV1;
     }>;
 
 export async function resolveTriageActionReferencesV1(
@@ -433,9 +449,20 @@ export async function resolveTriageActionReferencesV1(
     }>,
     options?: PluginCancellationOptions,
 ): Promise<TriageActionReferencesV1> {
-    const profile = action.profileId === null
-        ? null
-        : await readTriageActionProfileV1(host, action.profileId, options);
+    const invocationId = action.target.promptInvocationId;
+    const [profile, prompt] = await Promise.all([
+        action.profileId === null
+            ? Promise.resolve(null)
+            : readTriageActionProfileV1(host, action.profileId, options),
+        invocationId === null
+            ? Promise.resolve(null)
+            : readTriageActionPromptV1(
+                host,
+                invocationId,
+                action.target.promptArgsText,
+                options,
+            ),
+    ]);
     if (profile !== null && profile.status !== 'read') {
         if (profile.status === 'notVisible') {
             return {
@@ -449,18 +476,10 @@ export async function resolveTriageActionReferencesV1(
             status: profile.status === 'unknownProfile' ? 'referenceMissing' : 'referenceUnavailable',
             reference: 'profile',
             id: profile.profileId,
+            ...(profile.status === 'unavailable' && profile.failure !== undefined ? { failure: profile.failure } : {}),
         };
     }
 
-    const invocationId = action.target.promptInvocationId;
-    const prompt = invocationId === null
-        ? null
-        : await readTriageActionPromptV1(
-            host,
-            invocationId,
-            action.target.promptArgsText,
-            options,
-        );
     if (prompt !== null && prompt.status !== 'resolved') {
         if (prompt.status === 'invalidInvocation') {
             return { status: 'referenceInvalid', reference: 'prompt', id: prompt.invocationId };
@@ -471,6 +490,7 @@ export async function resolveTriageActionReferencesV1(
                 : 'referenceUnavailable',
             reference: 'prompt',
             id: prompt.invocationId,
+            ...(prompt.status === 'unavailable' && prompt.failure !== undefined ? { failure: prompt.failure } : {}),
         };
     }
 

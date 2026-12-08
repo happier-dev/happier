@@ -1,78 +1,59 @@
-import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import type { ConnectedAccountRuntime, ConnectedAccountAuthenticationContext, ConnectedAccountReadContext } from '@happier-dev/plugin-sdk/connected-accounts';
-import type { HttpMethod } from '@happier-dev/plugin-sdk/http';
-import { createFlyNativeClient } from './machine/nativeClient.js';
+import { createMachineProvisionerApiKeyAccount } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { FlyAppsResponseSchema, formatFlyAuthorization } from './machine/nativeClient.js';
+import { PluginError } from '@happier-dev/plugin-sdk';
+import type { ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
+import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 
-export const ACCOUNT_PURPOSE = 'cloud-api';
 export const ACCOUNT_ID = 'fly-account';
-const origins: readonly string[] = ["https://api.machines.dev","https://api.fly.io"];
-const diagnostic = { code: 'credential_unavailable', severity: 'error' as const, message: 'Fly API access could not be confirmed.' };
-function validToken(value: string | null | undefined) { return typeof value === 'string' && value.trim() !== '' && !/[\r\n]/.test(value); }
+export const ACCOUNT_PURPOSE = 'cloud-api';
 
-/** Vendor IO always goes through host HTTP and the captured Action credential. */
-export function nativeFetch(context: Pick<PluginInvocationContext, 'services' | 'signal'>, token?: string): typeof fetch {
-  return async (input, init) => {
-    const url = String(input);
-    const origin = new URL(url).origin;
-    if (!origins.includes(origin)) throw new Error('provider_unavailable');
-    const method = init?.method ?? 'GET';
-    if (!['GET', 'POST', 'DELETE'].includes(method)) throw new Error('invalid_request');
-    const signal = init?.signal ?? context.signal;
-    const material = token === undefined
-      ? await context.services.connectedAccounts.materialize(ACCOUNT_PURPOSE,
-          { kind: 'httpHeaders', origin, headerNames: ['authorization'] }, { signal })
-      : { kind: 'httpHeaders' as const, headers: { Authorization: `Bearer ${token}` } };
-    if (material.kind !== 'httpHeaders') throw new Error('credential_unavailable');
-    const authorization = new Headers(material.headers).get('authorization');
-    if (!authorization) throw new Error('credential_unavailable');
-    const headers = new Headers(init?.headers);
-    headers.set('Authorization', authorization);
-    const response = await context.services.http.request({ url, method: method as HttpMethod,
-      headers: Object.fromEntries(headers.entries()), redirect: 'error',
-      ...(init?.body === undefined ? {} : { body: new TextEncoder().encode(String(init.body)) }),
-    }, { signal });
-    if (response.finalUrl !== url) throw new Error('provider_unavailable');
-    return new Response(response.status === 204 ? null : new Uint8Array(response.body), { status: response.status, headers: response.headers });
-  };
-}
-async function confirm(token: string, context: ConnectedAccountAuthenticationContext | ConnectedAccountReadContext, options?: { signal?: AbortSignal }) {
-  try {
-    const organizationSlug = context.configuration.values.organizationSlug;
-    if (typeof organizationSlug !== 'string' || !organizationSlug.trim()) return 'reconnectRequired' as const;
-    const result = await createFlyNativeClient('host-bound', nativeFetch(context, token), { signal: options?.signal ?? context.signal }).check({ organizationSlug });
-    return result.available ? 'connected' as const : result.code === 'authorization' ? 'reconnectRequired' as const : 'unavailable' as const;
-  } catch (error) {
-    if ((options?.signal ?? context.signal).aborted) throw error;
-    return 'unavailable' as const;
-  }
-}
-async function health(context: ConnectedAccountReadContext, options?: { signal?: AbortSignal }) {
-  const token = await context.credentials.get('token', options);
-  const status = validToken(token) ? await confirm(token!, context, options) : 'reconnectRequired' as const;
-  return status === 'connected' ? { status, displayName: 'Fly' } : { status, diagnostic };
-}
-export const connectedAccountRuntime: ConnectedAccountRuntime = {
-  authentication: { modes: { token: { kind: 'manual', async complete(input, context, options) {
-    const token = input.fields.token?.trim();
-    if (!validToken(token)) return { status: 'rejected', diagnostic };
-    const status = await confirm(token!, context, options);
-    if (status === 'unavailable') return { status: 'unavailable', diagnostic };
-    if (status !== 'connected') return { status: 'rejected', diagnostic };
-    await context.attemptCredentials.set('token', token!, options);
-    return { status: 'connected', displayName: 'Fly', scopes: [] };
-  } } } },
-  status: health, refresh: health,
-  async revoke() { return { status: 'remoteUnsupported' }; },
-  async materialize(request, context, options) {
-    if (request.kind === 'environment' && request.keys.every(key => key === 'FLY_ORGANIZATION')) {
+const account = createMachineProvisionerApiKeyAccount({
+  name: 'Fly', keyDescription: 'a Fly organization token with access to the selected organization, not an app-only deploy token', codePrefix: 'fly',
+  purpose: ACCOUNT_PURPOSE,
+  methods: ['GET', 'POST', 'DELETE'],
+  headers: [
+    { origin: 'https://api.machines.dev', headerName: 'Authorization', scheme: formatFlyAuthorization },
+    { origin: 'https://api.fly.io', headerName: 'Authorization', scheme: formatFlyAuthorization },
+    // Native /v2 challenge observed 2026-11-16: Basic realm=flyio-registry.fly.dev.
+    // fly-go Tokens.Docker omits Bearer/FlyV1 in the Docker password.
+    { origin: 'https://registry.fly.io', headerName: 'Authorization',
+      scheme: token => 'Basic ' + encodeBase64(new TextEncoder().encode('x:' + token.replace(/^(?:Bearer|FlyV1)\s+/i, ''))) },
+  ],
+  probe: {
+    request(context) {
       const organizationSlug = context.configuration.values.organizationSlug;
-      if (typeof organizationSlug !== 'string' || !organizationSlug.trim()) throw new Error('credential_unavailable');
+      if (typeof organizationSlug !== 'string' || !organizationSlug.trim()) return { status: 'rejected', diagnostic: {
+        code: 'fly_invalid_configuration', severity: 'error', message: 'Choose the Fly organization to connect.' } };
+      return { url: 'https://api.machines.dev/v1/apps?' + new URLSearchParams({ org_slug: organizationSlug }), method: 'GET' };
+    },
+    read(value) {
+      const parsed = FlyAppsResponseSchema.safeParse(value);
+      if (!parsed.success) return undefined;
+      return { status: 'connected', displayName: 'Fly', scopes: [] };
+    },
+  },
+});
+export const connectedAccountRuntime: ConnectedAccountRuntime = {
+  ...account.runtime,
+  async materialize(request, context, options) {
+    if (request.kind === 'environment' && request.keys.length === 1 && request.keys[0] === 'FLY_REGISTRY_TOKEN') {
+      // Reuse the credential owner and token validation; this transient value
+      // reaches only the native cold builder through private stdin.
+      const material = await account.runtime.materialize({ kind: 'httpHeaders', origin: 'https://api.machines.dev',
+        headerNames: ['authorization'] }, context, options);
+      if (material.kind !== 'httpHeaders') throw new PluginError({ code: 'credential_unavailable' });
+      const token = new Headers(material.headers).get('authorization');
+      if (!token) throw new PluginError({ code: 'credential_unavailable' });
+      return { kind: 'environment', env: { FLY_REGISTRY_TOKEN: token } };
+    }
+    if (request.kind === 'environment' && request.keys.every(key => key === 'FLY_ORGANIZATION')) {
+      const signal = options?.signal ? AbortSignal.any([context.signal, options.signal]) : context.signal;
+      signal.throwIfAborted();
+      const organizationSlug = context.configuration.values.organizationSlug;
+      if (typeof organizationSlug !== 'string' || !organizationSlug.trim()) throw new PluginError({ code: 'credential_unavailable' });
       return { kind: 'environment', env: { FLY_ORGANIZATION: organizationSlug } };
     }
-    if (request.kind !== 'httpHeaders' || !origins.includes(request.origin)
-      || request.headerNames.some(name => name.toLowerCase() !== 'authorization')) throw new Error('credential_unavailable');
-    const token = await context.credentials.get('token', options);
-    if (!validToken(token)) throw new Error('credential_unavailable');
-    return { kind: 'httpHeaders', headers: { Authorization: `Bearer ${token}` } };
+    return account.runtime.materialize(request, context, options);
   },
 };
+export const nativeFetch = account.nativeFetch;

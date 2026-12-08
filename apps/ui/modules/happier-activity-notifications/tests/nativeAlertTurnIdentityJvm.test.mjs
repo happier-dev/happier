@@ -1,13 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { dirname, join as joinPath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createCipheriv } from 'node:crypto';
-import { parseSessionChangedWakeV1, resolveActivityRemoteAlertEventIdentity, resolveActivityRemoteAlertEventForPersonalEventV2 } from '@happier-dev/protocol';
+import { parseSessionChangedWakeV1} from '@happier-dev/protocol/push/sessionChangedWake';
+import { resolveActivityRemoteAlertEventIdentity, resolveActivityRemoteAlertEventForPersonalEventV2 } from '@happier-dev/protocol/push/activityRemoteAlert';
 
 const testsDir = dirname(fileURLToPath(import.meta.url));
 const moduleRoot = dirname(testsDir);
@@ -434,7 +435,7 @@ private fun sortedWakeScenarioKeys(input: JSONObject): List<String> =
   }.sorted()
 `;
 
-test('Android Machine entrypoint preserves foreground presentation, closed-app fallback and quiet recovery', (t) => {
+test('Android native alert previews preserve Session access and Machine presentation', (t) => {
   const toolchain = discoverKotlinToolchain();
   if (!toolchain) { t.skip('Kotlin toolchain unavailable; Machine enrichment requires the JVM gate'); return; }
   const work = mkdtempSync(join(tmpdir(), 'happier-machine-enrichment-'));
@@ -444,6 +445,9 @@ test('Android Machine entrypoint preserves foreground presentation, closed-app f
   const nonce = Buffer.alloc(12, 3);
   const cipher = createCipheriv('aes-256-gcm', key, nonce);
   const encrypted = Buffer.concat([Buffer.from([0]), nonce, cipher.update(JSON.stringify({ displayName: 'edge-1', host: 'host-1' })), cipher.final(), cipher.getAuthTag()]).toString('base64');
+  const sessionTitle = JSON.stringify({ v: 1, summary: { text: 'Session title' } });
+  const titleCipher = createCipheriv('aes-256-gcm', key, Buffer.alloc(12, 4));
+  const encryptedTitle = Buffer.concat([Buffer.from([0]), Buffer.alloc(12, 4), titleCipher.update(sessionTitle), titleCipher.final(), titleCipher.getAuthTag()]).toString('base64');
   const probe = `
 package dev.happier.activitynotifications
 import android.content.Context
@@ -465,11 +469,21 @@ fun main(args: Array<String>) {
     check(exchange.requestHeaders.getFirst("Authorization") == "Bearer test-token")
     requests += 1
     val currentness = exchange.requestURI.path.endsWith("currentness")
-    if (!currentness) check(exchange.requestHeaders.getFirst("x-happier-account-stored-content-protocol") == "2")
+    val sessionPreview = exchange.requestURI.path.startsWith("/v2/sessions/")
+    if (!currentness && !sessionPreview) check(exchange.requestHeaders.getFirst("x-happier-account-stored-content-protocol") == "2")
     val response = if (currentness) {
       val version = if (scenario == "stale_account") 2 else 1
       val readiness = if (mode == "plain") """{"status":"unavailable","reason":"plain_account"}""" else """{"status":"available"}"""
       """{"mode":"$mode","version":$version,"settingsVersion":1,"signingKeyFingerprint":null,"contentKeyFingerprint":null,"updatedAt":1,"recipientEnvelopeReadiness":$readiness}"""
+    } else if (sessionPreview) {
+      val metadata = if (mode == "plain") input.getString("plainTitle") else input.getString("encryptedTitle")
+      val envelope = when (scenario) {
+        "plain_collaborator" -> "null"
+        "other_collaborator" -> input.getString("otherEnvelope")
+        else -> input.getString("decryptableEnvelope")
+      }
+      val level = if (scenario.endsWith("_owner")) "owner" else "view"
+      """{"session":{"id":"sess-1","encryptionMode":"$mode","dataEncryptionKey":$envelope,"metadata":$metadata,"metadataLayoutVersion":1,"effectiveAccess":{"v":1,"level":"$level","capabilities":{"readTranscript":true}}}}"""
     } else {
       val metadata = if (mode == "plain") input.getString("plainMetadata") else input.getString("encryptedMetadata")
       val envelope = if (mode == "plain") input.getString("plainMarker") else if (scenario == "bad_key") "Ag==" else "AQ=="
@@ -514,6 +528,24 @@ fun main(args: Array<String>) {
         check(ExpoPresentationDelegate.notifications.isEmpty())
       }
     }
+    for (case in listOf("plain_collaborator", "legacy_collaborator", "other_collaborator", "self_collaborator", "legacy_owner", "rotated_owner")) {
+      scenario = case
+      mode = if (case == "plain_collaborator") "plain" else "e2ee"
+      requests = 0
+      val selfKey = input.getString("selfKey")
+      val keyMaterial = when (case) {
+        "plain_collaborator" -> ""
+        "rotated_owner", "other_collaborator", "self_collaborator" -> """, "sessionSelfWrappingKey":"$selfKey""""
+        else -> """, "machineKey":"CQ==""""
+      }
+      preparedFile.writeText("""{"v":1,"homes":[{"v":1,"serverId":"srv-1","apiEndpoint":"http://127.0.0.1:\${server.address.port}","accountId":"acc-1","credential":{"token":"test-token","encryptionMode":"$mode"$keyMaterial},"settingsVersion":1,"accountEncryptionVersion":1,"registrationId":"registration","pushToken":"push","previewCeiling":"include_preview"}]}""")
+      val body = """{"type":"activity_alert","v":2,"serverId":"srv-1","sessionId":"sess-1","accountId":"acc-1","event":{"type":"ready","sequenceDomain":"session_transcript","messageSeq":42},"previewBehavior":"title_only"}"""
+      val message = RemoteMessage(mapOf("body" to body, "title" to "Happier", "message" to "Generic Session status"))
+      val alert = ActivityRemoteAlert.parse(message) ?: error("Session alert rejected")
+      val enriched = ActivityNotificationPresenter.enrichedMessage(context, message, alert)
+      println("$case|\${enriched.data["title"]}|\${enriched.data["message"]}|$requests")
+    }
+    scenario = "recovered"
     // Exercise the real Firebase entrypoint, ordered handoff and presenter.
     // Expo is the external SDK boundary: its loaded handler supplies Off or
     // Silent; the isolated presenter has no foreground behavior to supply.
@@ -607,7 +639,7 @@ class ComponentName(context: Context, type: Class<*>)
       ['Base64.kt', 'package android.util\nobject Base64 { const val DEFAULT = 0; const val NO_WRAP = 2; fun decode(value: String, flags: Int) = java.util.Base64.getDecoder().decode(value); fun encodeToString(value: ByteArray, flags: Int) = java.util.Base64.getEncoder().encodeToString(value) }'],
       // The JNI envelope-opening boundary is unavailable on a host JVM. Keep
       // the canonical envelope adapter and real AES-GCM worker beneath it.
-      ['NativeCrypto.kt', 'package dev.happier.cryptoworker\nobject HappierCryptoWorkerNative { fun openDataKeyEnvelopeV1(envelope: ByteArray, recipient: ByteArray): ByteArray? = if (envelope.contentEquals(byteArrayOf(1)) && recipient.contentEquals(byteArrayOf(9))) ByteArray(32) { 7 } else null; fun openSecretboxJson(ciphertext: ByteArray, key: ByteArray): ByteArray? = null }'],
+      ['NativeCrypto.kt', 'package dev.happier.cryptoworker\nobject HappierCryptoWorkerNative { fun openDataKeyEnvelopeV1Batch(envelopes: Array<ByteArray?>, recipient: ByteArray?, self: ByteArray?): Array<ByteArray?> = envelopes.map { if ((it?.contentEquals(byteArrayOf(1)) == true && recipient?.contentEquals(byteArrayOf(9)) == true) || (it?.contentEquals(byteArrayOf(1)) == true && self?.contentEquals(ByteArray(32) { 8 }) == true)) ByteArray(32) { 7 } else null }.toTypedArray(); fun openOtherDataKeyEnvelopeV1Batch(bodies: Array<ByteArray?>, seed: ByteArray, label: ByteArray): Array<ByteArray?> = arrayOfNulls(bodies.size); fun openSecretboxJson(ciphertext: ByteArray, key: ByteArray): ByteArray? = null }'],
       ['Firebase.kt', `package com.google.firebase.messaging
 class RemoteMessage(val data: Map<String, String>) {
   constructor(extras: android.os.Bundle): this(extras.values.filterKeys { !it.startsWith("gcm.n.") }.mapValues { it.value as String }) { if (extras.values["gcm.n.e"] == "1") notification = Notification(extras) }
@@ -641,7 +673,7 @@ class FirebaseMessagingDelegate(val context: android.content.Context) {
     } catch (error) { throw new Error(error.stderr?.toString() ?? error.message); }
     const plainEnvelope = (v) => Buffer.from(JSON.stringify({ t: 'plain', v })).toString('base64');
     const output = execFileSync('java', ['-cp', [classes, ...toolchain.runtimeJars].join(delimiter), 'dev.happier.activitynotifications.ProbeKt', work], {
-      encoding: 'utf8', input: JSON.stringify({ plainMarker: plainEnvelope(null), plainMetadata: plainEnvelope({ displayName: 'edge-1', host: 'host-1' }), encryptedMetadata: encrypted }),
+      encoding: 'utf8', input: JSON.stringify({ plainMarker: plainEnvelope(null), plainMetadata: plainEnvelope({ displayName: 'edge-1', host: 'host-1' }), encryptedMetadata: encrypted, plainTitle: JSON.stringify(sessionTitle), encryptedTitle: JSON.stringify(encryptedTitle), otherEnvelope: JSON.stringify("Ag=="), decryptableEnvelope: JSON.stringify("AQ=="), selfKey: Buffer.alloc(32, 8).toString('base64') }),
     });
     assert.deepEqual(output.trim().split('\n'), [
       'plain|edge-1|Generic machine status|2', 'e2ee|edge-1|Generic machine status|2',
@@ -650,6 +682,12 @@ class FirebaseMessagingDelegate(val context: android.content.Context) {
       'bad_key|Happier|Generic machine status|2', 'network_failure|Happier|Generic machine status|1',
       'revoked_preparation|Happier|Generic machine status|2', 'status_only|Happier|Generic machine status|0',
       'recovered|Happier|Generic machine status|0',
+      'plain_collaborator|Session title|Generic Session status|2',
+      'legacy_collaborator|Session title|Generic Session status|2',
+      'other_collaborator|Happier|Generic Session status|2',
+      'self_collaborator|Happier|Generic Session status|2',
+      'legacy_owner|Session title|Generic Session status|2',
+      'rotated_owner|Session title|Generic Session status|2',
     ]);
   } finally { rmSync(work, { recursive: true, force: true }); }
 });
@@ -730,4 +768,116 @@ test('Android admits exactly the Protocol content-free wake and never an alert a
       `${scenario.id} must not be admitted by both native owners`);
     if (scenario.id === ALERT_SCENARIO) assert.equal(row.status, 'rejected');
   }
+});
+
+
+// The existing host-JVM harness loads the actual JNI implementation here; only
+// Android's Base64 OS class is substituted. This checks the same shared fixture
+// bytes as Swift, including the historical secretbox writer's output.
+test('Android worker opens shared content vectors and seals byte AES through real JNI', (t) => {
+  const toolchain = discoverKotlinToolchain();
+  assert.ok(toolchain, 'required Android native content gate needs existing Java/Kotlin toolchain on an equipped executor');
+  const repo = dirname(dirname(dirname(dirname(moduleRoot))));
+  const fixture = JSON.parse(readFileSync(join(repo, 'packages/protocol/src/crypto/fixtures/sessionMessageContentV1.json'), 'utf8'));
+  const xWing = JSON.parse(readFileSync(join(repo, 'packages/protocol/src/crypto/fixtures/xWingDraft11Vectors.json'), 'utf8'));
+  const otherRows = xWing.fixedEnvelopes.map(vector => {
+    const kem = xWing.kem[vector.kemVector];
+    return [kem.ct + vector.secretbox, kem.seed, xWing.kem[1].seed, vector.dataKey]
+      .map(hex => Buffer.from(hex, 'hex').toString('base64')).concat(vector.purpose);
+  }).map(vector => `listOf(${vector.map(value => JSON.stringify(value)).join(', ')})`).join(',\n');
+  const crypto = join(dirname(moduleRoot), 'happier-crypto-worker/android/src/main');
+  const vendor = join(repo, 'node_modules/@more-tech/react-native-libsodium/libsodium/build/libsodium-apple/macos');
+  const sodium = [process.env.HAPPIER_NATIVE_TEST_LIBSODIUM_ROOT, vendor, '/opt/homebrew/opt/libsodium', '/usr/local/opt/libsodium']
+    .find(path => path && existsSync(join(path, 'include/sodium/crypto_kem_xwing.h'))
+      && existsSync(join(path, 'lib/libsodium.a')));
+  assert.ok(sodium, 'host libsodium with X-Wing headers and static library is required for the real JNI fixture gate');
+  const settings = spawnSync('java', ['-XshowSettings:properties', '-version'], { encoding: 'utf8' });
+  const javaHome = settings.stderr.match(/java\.home\s*=\s*(.+)/)?.[1]?.trim();
+  assert.ok(javaHome, 'existing JDK headers are required for the real JNI fixture gate');
+  const work = mkdtempSync(join(tmpdir(), 'happier-content-jni-'));
+  try {
+    const library = join(work, process.platform === 'darwin' ? 'libhappiercryptoworker.dylib' : 'libhappiercryptoworker.so');
+    execFileSync(process.platform === 'darwin' ? 'clang++' : 'g++', [
+      process.platform === 'darwin' ? '-dynamiclib' : '-shared', '-fPIC', '-std=c++17',
+      '-I', join(javaHome, 'include'), '-I', join(javaHome, 'include', process.platform === 'darwin' ? 'darwin' : 'linux'),
+      '-I', join(sodium, 'include'), join(crypto, 'cpp/happier_crypto_worker.cpp'), join(sodium, 'lib/libsodium.a'), '-o', library,
+    ], { stdio: 'pipe' });
+    const rows = fixture.vectors.map(row => `Triple(${JSON.stringify(row.variant)}, ${JSON.stringify(row.ciphertextBase64)}, ${JSON.stringify(Buffer.from(row.serializedJson).toString('base64'))})`).join(',\n');
+    const probe = join(work, 'ContentProbe.kt');
+    writeFileSync(probe, `package dev.happier.cryptoworker
+import java.util.Base64
+fun main(args: Array<String>) {
+  val key = ${JSON.stringify(fixture.keyBase64)}
+  // Independent HMAC-SHA-512 and libsodium vector also exercised in Swift and Protocol.
+  val selfEnvelope = Base64.getDecoder().decode("AQABAgMEBQYHCAkKCwwNDg8QERITFBUWF9GzDUD9MiyQXWFTBJk8UtRxKqIEmEahlSGk8mN9j3fwH6E8Qbv5OY1oYSErzY80vA==")
+  val envelopes = listOf(selfEnvelope, selfEnvelope.dropLast(1).toByteArray(), byteArrayOf(2) + selfEnvelope.drop(1).toByteArray())
+  val encodedEnvelopes = envelopes.map { Base64.getEncoder().encodeToString(it) }
+  val selfMaterial = mapOf("selfWrappingKeyBase64" to "fasQCClpeVhSw8rXibFqpZCcmzclNCXlBqdJcsC3eeY=")
+  check(HappierCryptoWorker.decryptDataKeyEnvelopeV1Batch(encodedEnvelopes, selfMaterial) ==
+    listOf("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=", null, null)) { "native SELF batch disagreed with the fixed envelope vector" }
+  check(HappierCryptoWorkerSessionCrypto.openSessionDataKey(encodedEnvelopes.first(), key) == null)
+  check(HappierCryptoWorkerSessionCrypto.openSessionDataKey(encodedEnvelopes.first(), key, selfMaterial.getValue("selfWrappingKeyBase64")) ==
+    "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=") { "notification facade failed to open the fixed SELF vector" }
+  for (row in listOf(${otherRows})) {
+    val (encoded, seed, wrongSeed, expected, purpose) = row
+    val body = Base64.getDecoder().decode(encoded)
+    val invalid = listOf(body.dropLast(1).toByteArray(), body + byteArrayOf(0), byteArrayOf(1) + body)
+      .map { Base64.getEncoder().encodeToString(it) }
+    val material = mapOf("otherRecipientSeedBase64" to seed, "otherPurpose" to purpose)
+    check(HappierCryptoWorker.decryptOtherDataKeyEnvelopeV1Batch(listOf(encoded) + invalid, material) ==
+      listOf(expected, null, null, null)) { "native OTHER fixed envelope vector failed" }
+    for (wrong in listOf(mapOf("otherRecipientSeedBase64" to wrongSeed), mapOf("otherPurpose" to "artifact"))) {
+      check(HappierCryptoWorker.decryptOtherDataKeyEnvelopeV1Batch(listOf(encoded), material + wrong) ==
+        listOf(null)) { "OTHER opened with the wrong recipient or purpose" }
+    }
+  }
+  for ((variant, ciphertext, expected64) in listOf(${rows})) {
+    val opened = if (variant == "dataKey") HappierCryptoWorker.decryptAesGcmJsonBatch(listOf(mapOf("encryptedPayloadBase64" to ciphertext, "keyBase64" to key))).single()
+      else HappierCryptoWorker.decryptSecretboxJsonBatch(listOf(mapOf("ciphertextBase64" to ciphertext, "keyBase64" to key))).single()
+    val expected = String(Base64.getDecoder().decode(expected64), Charsets.UTF_8)
+    check(opened == expected) { "shared native vector failed: $variant" }
+    if (variant == "dataKey") {
+      val notification = HappierCryptoWorkerSessionCrypto.decryptSessionPayload(ciphertext, key)
+      val root = org.json.JSONObject(expected)
+      val expectedNotification = if (root.opt("__happierSerializedJsonValueV1") == true) (root.opt("value") as org.json.JSONObject).toString() else expected
+      check(notification == expectedNotification) { "notification dataKey facade failed" }
+      check(HappierCryptoWorkerSessionCrypto.decryptMachinePayload(ciphertext, key) == expectedNotification)
+    }
+    val sealed = HappierCryptoWorker.encryptAesGcmContentBatch(listOf(mapOf("jsonBase64" to expected64, "keyBase64" to key, "nonceBase64" to Base64.getEncoder().encodeToString(ByteArray(12) { 9 })))).single()!!
+    check(HappierCryptoWorker.decryptAesGcmJsonBatch(listOf(mapOf("encryptedPayloadBase64" to sealed, "keyBase64" to key))).single() == expected)
+    val tampered = Base64.getDecoder().decode(sealed)
+    tampered[tampered.lastIndex] = (tampered.last().toInt() xor 1).toByte()
+    check(HappierCryptoWorker.decryptAesGcmJsonBatch(listOf(mapOf("encryptedPayloadBase64" to Base64.getEncoder().encodeToString(tampered), "keyBase64" to key))).single() == null)
+  }
+  for (frame in listOf(byteArrayOf(2), byteArrayOf(1, 1, 2, 3), byteArrayOf(0, -1))) {
+    val nonce = ByteArray(12) { 7 }
+    val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+    cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, javax.crypto.spec.SecretKeySpec(Base64.getDecoder().decode(key), "AES"), javax.crypto.spec.GCMParameterSpec(128, nonce))
+    val bundle = byteArrayOf(1) + nonce + cipher.doFinal(frame)
+    check(HappierCryptoWorker.openAesGcmContentBatch(listOf(mapOf("encryptedPayloadBase64" to Base64.getEncoder().encodeToString(bundle), "keyBase64" to key))).single()["status"] == "invalid_payload")
+  }
+  check(HappierCryptoWorkerContentCodec.encode("1".toByteArray())[0] == 0.toByte())
+  check(HappierCryptoWorkerContentCodec.encode("repeated content ".repeat(200).toByteArray())[0] == 1.toByte())
+  check(HappierCryptoWorkerContentCodec.decode(byteArrayOf(2)) == null)
+  check(HappierCryptoWorkerContentCodec.decode(byteArrayOf(1, 1, 2, 3)) == null)
+  val bounds = org.json.JSONObject(java.io.File(args[0]).readText())
+  check((bounds.opt("maxDecodedBytes") as Number).toInt() == HappierCryptoWorkerContentCodec.maxDecodedBytes) { "native ceiling diverged from Protocol" }
+  val boundVectors = bounds.optJSONArray("vectors")!!
+  for (index in 0 until boundVectors.length()) {
+    val vector = boundVectors.opt(index) as org.json.JSONObject
+    val decoded = HappierCryptoWorkerContentCodec.decode(Base64.getDecoder().decode(vector.getString("frameBase64")))
+    if (vector.getString("expectedStatus") == "authenticated") check(decoded?.size == (vector.opt("decodedBytes") as Number).toInt()) { "valid near-bound content rejected" }
+    else check(decoded == null) { "gzip expanded beyond Protocol ingress ceiling" }
+  }
+  println("native content fixtures and byte AES round trips passed")
+}`);
+    const base64 = join(work, 'Base64.kt');
+    writeFileSync(base64, 'package android.util\nobject Base64 { const val NO_WRAP = 2; fun decode(value: String, flags: Int) = java.util.Base64.getDecoder().decode(value); fun encodeToString(value: ByteArray, flags: Int) = java.util.Base64.getEncoder().encodeToString(value) }');
+    const sources = ['HappierCryptoWorker.kt', 'HappierCryptoWorkerBase64.kt', 'HappierCryptoWorkerTypes.kt', 'HappierCryptoWorkerNative.kt', 'HappierCryptoWorkerSessionCrypto.kt'].map(name => join(crypto, 'java/dev/happier/cryptoworker', name));
+    const orgJson = join(work, 'OrgJson.kt');
+    writeFileSync(orgJson, jsonRuntimeStub);
+    const classes = join(work, 'classes');
+    execFileSync('java', ['-cp', toolchain.compilerJars.join(delimiter), 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', '-classpath', toolchain.runtimeJars.join(delimiter), '-no-stdlib', '-d', classes, '-nowarn', ...sources, base64, orgJson, probe], { stdio: 'pipe' });
+    assert.match(execFileSync('java', [`-Djava.library.path=${work}`, '-cp', [classes, ...toolchain.runtimeJars].join(delimiter), 'dev.happier.cryptoworker.ContentProbeKt', join(repo, 'packages/protocol/src/crypto/fixtures/contentInflateBoundsV1.json')], { encoding: 'utf8' }), /round trips passed/);
+  } finally { rmSync(work, { recursive: true, force: true }); }
 });

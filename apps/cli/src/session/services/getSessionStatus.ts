@@ -1,10 +1,13 @@
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import type { SessionAwarenessProjectionV1, SessionStatusResult } from '@happier-dev/protocol';
 import { AgentStateSchema } from '@happier-dev/session-core/state';
-import { listPendingRequests, readSharedMetadataActionConfirmationState } from '@happier-dev/session-core/pending';
-import { projectCliSessionAwarenessV1 } from '@/cli/output/session/sessionAwareness';
+import { listPendingRequests, projectSessionStatusPendingRequestsV1, readSharedMetadataActionConfirmationState, type PendingRequestFacts } from '@happier-dev/session-core/pending';
+import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
+import { fetchSessionTurnsProjection } from '@/session/transport/http/sessionsHttp';
+import { projectCliSessionAwarenessFromPresentationV1 } from '@/cli/output/session/sessionAwareness';
 import type { StoredCredentials } from '@/persistence';
-import { summarizeSessionRecord, type SessionSummary } from '@/cli/output/session/sessionSummary';
-import { decryptSessionPayload, readSessionPresentationContent, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { summarizeSessionRowWithMetadata, type SessionSummary } from '@/cli/output/session/sessionSummary';
+import { decryptSessionPayload, readSessionMetadataViews } from '@/session/transport/encryption/sessionEncryptionContext';
 import { ConnectedServiceBindingsV2IngressSchema, projectConnectedServiceBindingsForChild } from '@happier-dev/protocol/connect/connected-service-bindings';
 import {
   readLatestAgentStateSummaryViaSocket,
@@ -14,16 +17,25 @@ import {
 
 import { resolveSessionTransportContext } from './resolveSessionTransportContext';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
-import { readSessionReadiness, type SessionReadinessInventoryReader, type SessionReadinessCredentialReader } from './readSessionReadiness';
+import { readSessionReadiness, type SessionReadinessInventoryReader, type SessionReadinessCredentialReader,
+  type SessionReadinessTeamProviderResourcesReader } from './readSessionReadiness';
 import type { SessionReadinessV1 } from '@happier-dev/protocol/sessions/control/sessionReadinessV1';
 import type { QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeIdentity';
 import type { QualifiedConnectedAccountPurposeTeamResourceSelectionV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { SessionEffectiveAccessV1Schema, readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { ensureSessionDisplayProjectionAfterOwnerRead } from '@/session/metadata/updateSessionMetadataWithRetry';
+import type { SessionAcceptedWorkspaceV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
+import { evaluateAgentSessionCompactionAvailability, resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 
 export type GetSessionStatusResult =
   | Readonly<{ ok: true; session: SessionSummary; agentState: AgentStateSummary | null; awareness: SessionAwarenessProjectionV1; readiness?: SessionReadinessV1;
       connectedServices?: SessionStatusResult['connectedServices'];
+      acceptedWorkspace?: SessionAcceptedWorkspaceV1;
+      projectContextSource?: SessionStatusResult['projectContextSource'];
+      agentTarget?: SessionStatusResult['agentTarget'];
+      compaction: NonNullable<SessionStatusResult['compaction']>;
       pendingRequests: SessionStatusResult['pendingRequests'] }>
   | Readonly<{ ok: false; code: 'session_not_found' | 'session_id_ambiguous' | 'session_lookup_timeout' | 'unsupported' | 'encryption_material_unavailable'; candidates?: string[] }>;
 
@@ -53,7 +65,7 @@ function readSessionAgentState(params: Readonly<{
 }
 
 function resolveLiveStatusWaitMs(): number {
-  const liveWaitRaw = String(process.env.HAPPIER_SESSION_STATUS_LIVE_WAIT_MS ?? '').trim();
+  const liveWaitRaw = String(sessionProcessEnvironment().HAPPIER_SESSION_STATUS_LIVE_WAIT_MS ?? '').trim();
   const liveWaitParsed = liveWaitRaw ? Number.parseInt(liveWaitRaw, 10) : NaN;
   return Number.isFinite(liveWaitParsed) && liveWaitParsed > 0 ? Math.min(30_000, liveWaitParsed) : 3_000;
 }
@@ -61,13 +73,20 @@ function resolveLiveStatusWaitMs(): number {
 export async function getSessionStatus(params: Readonly<{
   credentials: StoredCredentials;
   idOrPrefix: string;
+  /** Host-admitted routing tuple; fresh status reads cannot select a different Session. */
+  expectedSessionAddress?: Parameters<typeof resolveSessionTransportContext>[0]['expectedSessionAddress'];
   live: boolean;
   readiness?: boolean;
+  includeAcceptedWorkspace?: boolean;
+  readAcceptedWorkspaceContext?: (metadata: unknown, sessionId: string) => Promise<Readonly<{
+    acceptedWorkspace?: SessionAcceptedWorkspaceV1; projectContextSource: NonNullable<SessionStatusResult['projectContextSource']>;
+  }>>;
   operation?: 'conversation' | 'credential';
   credentialPurpose?: QualifiedConnectedAccountPurposeV1;
   credentialTeamSelection?: QualifiedConnectedAccountPurposeTeamResourceSelectionV1;
   readReadinessInventory?: SessionReadinessInventoryReader;
   readReadinessCredential?: SessionReadinessCredentialReader;
+  readReadinessTeamProviderResources?: SessionReadinessTeamProviderResourcesReader;
   serverHttpBaseUrl?: string;
   signal?: AbortSignal;
   authorization?: ExternalActionExecutionAuthorizationV1;
@@ -75,8 +94,10 @@ export async function getSessionStatus(params: Readonly<{
   serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
 }>): Promise<GetSessionStatusResult> {
   const sessionTarget = await resolveSessionTransportContext({
+    reason: 'session-query',
     credentials: params.credentials,
     idOrPrefix: params.idOrPrefix,
+    ...(params.expectedSessionAddress ? { expectedSessionAddress: params.expectedSessionAddress } : {}),
     ...(params.signal ? { signal: params.signal } : {}),
     ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
     ...(params.serverFeaturesSnapshot ? { serverFeaturesSnapshot: params.serverFeaturesSnapshot } : {}),
@@ -134,56 +155,87 @@ export async function getSessionStatus(params: Readonly<{
   }
 
   const openedAgentState = AgentStateSchema.safeParse(agentStateEvidence?.value);
-  const presentation = readSessionPresentationContent({
+  const { presentation, ownerMetadata } = readSessionMetadataViews({
     credentials: params.credentials,
     accountEncryptionMode: sessionTarget.accountEncryptionCurrentness.mode,
     recipientEnvelopeReadiness: sessionTarget.accountEncryptionCurrentness.recipientEnvelopeReadiness,
     rawSession: sessionTarget.rawSession,
   });
-  const pendingRequests = openedAgentState.success ? listPendingRequests({
+  const effectiveAccess = SessionEffectiveAccessV1Schema.safeParse(sessionTarget.rawSession.effectiveAccess);
+  const permissionRelationship = effectiveAccess.success
+    ? effectiveAccess.data.level === 'owner' ? 'owner' as const : 'sharedApprover' as const
+    : null;
+  const pendingFacts: PendingRequestFacts = {
     sessionId: sessionTarget.sessionId,
     active: sessionTarget.rawSession.active,
-    agentState: openedAgentState.data,
+    archivedAt: sessionTarget.rawSession.archivedAt,
+    latestTurnId: sessionTarget.rawSession.latestTurnId,
+    latestTurnStatus: sessionTarget.rawSession.latestTurnStatus,
+    agentState: openedAgentState.success ? openedAgentState.data : null,
+    permissionRelationship,
     actionConfirmations: readSharedMetadataActionConfirmationState(presentation.metadata, sessionTarget.rawSession.metadataLayoutVersion),
     presentationCompletedRequests: null,
     projected: null,
-  }).map(request => ({
-    requestId: request.id,
-    ...(request.turnId ? { turnId: request.turnId } : {}),
-    kind: request.kind,
-    tool: request.tool,
-  })) : null;
+  };
+  let openRequests = openedAgentState.success ? listPendingRequests(pendingFacts) : null;
+  if (openRequests?.some(request => request.turnId && resolvePendingRequestAttentionReasonV1(request) === 'user_action_required')) {
+    const sessionTurns = await fetchSessionTurnsProjection({
+      token: params.credentials.token,
+      sessionId: sessionTarget.sessionId,
+      ...(params.signal ? { signal: params.signal } : {}),
+      ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
+    });
+    openRequests = listPendingRequests({ ...pendingFacts, sessionTurns });
+  }
+  const pendingRequests = openRequests === null ? null : projectSessionStatusPendingRequestsV1(openRequests);
 
-  const ownerMetadata = tryDecryptSessionOwnerMetadataView({ credentials: params.credentials,
-    accountEncryptionMode: sessionTarget.accountEncryptionCurrentness.mode, rawSession: sessionTarget.rawSession });
   const connectedServices = ConnectedServiceBindingsV2IngressSchema.safeParse(ownerMetadata?.connectedServices);
+  const agentTarget = resolveAgentExecutionTargetFromSessionMetadata(ownerMetadata);
+  // A readable shared Session does not admit the viewing Account's private checkout census.
+  const explicitAccess = sessionTarget.rawSession.effectiveAccess !== undefined || sessionTarget.rawSession.share !== undefined;
+  params.signal?.throwIfAborted();
+  const awareness = projectCliSessionAwarenessFromPresentationV1({
+    row: sessionTarget.rawSession,
+    nowMs: Date.now(),
+    ...(agentStateEvidence ? { agentState: agentStateEvidence } : {}),
+  }, presentation);
+  const workspaceContextPromise = params.includeAcceptedWorkspace === true && ownerMetadata && explicitAccess
+    && readSessionAccessProjectionRoleV1(sessionTarget.rawSession) === 'owner'
+    && params.readAcceptedWorkspaceContext
+    ? params.readAcceptedWorkspaceContext(ownerMetadata, sessionTarget.sessionId)
+    : Promise.resolve(undefined);
+  const readinessPromise = params.readiness === true
+    ? readSessionReadiness({
+        credentials: params.credentials, session: sessionTarget.rawSession, metadata: ownerMetadata, awareness,
+        ...(params.operation ? { operation: params.operation } : {}), ...(params.credentialPurpose ? { credentialPurpose: params.credentialPurpose } : {}),
+        ...(params.credentialTeamSelection ? { credentialTeamSelection: params.credentialTeamSelection } : {}),
+        ...(params.readReadinessInventory ? { readInventory: params.readReadinessInventory } : {}),
+        ...(params.readReadinessCredential ? { readCredential: params.readReadinessCredential } : {}),
+        ...(params.readReadinessTeamProviderResources ? { readTeamProviderResources: params.readReadinessTeamProviderResources } : {}),
+        ...(params.serverHttpBaseUrl ? { serverHttpBaseUrl: params.serverHttpBaseUrl } : {}),
+        ...(params.signal ? { signal: params.signal } : {}),
+        ...(params.authorization ? { authorization: params.authorization } : {}),
+      })
+    : Promise.resolve(undefined);
+  const [workspaceContext, readiness] = await Promise.all([workspaceContextPromise, readinessPromise]);
+  params.signal?.throwIfAborted();
 
   return {
     ok: true,
+    compaction: evaluateAgentSessionCompactionAvailability({
+      agentId: resolveAgentIdFromSessionMetadata(ownerMetadata) ?? '', metadata: ownerMetadata,
+    }),
+    ...(agentTarget ? { agentTarget } : {}),
+    ...(workspaceContext ?? (params.includeAcceptedWorkspace === true ? { projectContextSource: { kind: 'unavailable' as const } } : {})),
     ...(connectedServices.success ? { connectedServices: projectConnectedServiceBindingsForChild(connectedServices.data) } : {}),
-    session: summarizeSessionRecord({
+    session: summarizeSessionRowWithMetadata({
       credentials: params.credentials,
-      accountEncryptionMode: sessionTarget.accountEncryptionCurrentness.mode,
-      session: sessionTarget.rawSession,
+      row: sessionTarget.rawSession,
+      metadata: presentation.metadata,
     }),
     agentState: agentStateSummary,
     pendingRequests,
-    awareness: projectCliSessionAwarenessV1({
-      credentials: params.credentials,
-      accountEncryption: sessionTarget.accountEncryptionCurrentness,
-      row: sessionTarget.rawSession,
-      nowMs: Date.now(),
-      ...(agentStateEvidence ? { agentState: agentStateEvidence } : {}),
-    }),
-    ...(params.readiness === true ? { readiness: await readSessionReadiness({
-      credentials: params.credentials, target: sessionTarget,
-      ...(params.operation ? { operation: params.operation } : {}), ...(params.credentialPurpose ? { credentialPurpose: params.credentialPurpose } : {}),
-      ...(params.credentialTeamSelection ? { credentialTeamSelection: params.credentialTeamSelection } : {}),
-      ...(params.readReadinessInventory ? { readInventory: params.readReadinessInventory } : {}),
-      ...(params.readReadinessCredential ? { readCredential: params.readReadinessCredential } : {}),
-      ...(params.serverHttpBaseUrl ? { serverHttpBaseUrl: params.serverHttpBaseUrl } : {}),
-      ...(params.signal ? { signal: params.signal } : {}),
-      ...(params.authorization ? { authorization: params.authorization } : {}),
-    }) } : {}),
+    awareness,
+    ...(readiness !== undefined ? { readiness } : {}),
   };
 }

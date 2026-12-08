@@ -1,4 +1,5 @@
 import type { HomeSettingEntryV1, HomeSettingsProjectionV1 } from '@happier-dev/protocol/home/governance';
+import { INACTIVE_SESSION_RETENTION_MODES } from '@happier-dev/protocol/retention/serverRetentionPolicyV2';
 
 import {
     SERVER_RETENTION_DOMAIN_METADATA,
@@ -21,14 +22,14 @@ export const HOME_RETENTION_DRY_RUN_KEY = 'HAPPIER_SERVER_RETENTION__DRY_RUN';
 
 export const HOME_RETENTION_KEEP = 'keep_forever';
 
-export type HomeRetentionDeleteMode = 'delete_older_than' | 'delete_inactive';
+type HomeRetentionDeleteMode = 'delete_older_than' | (typeof INACTIVE_SESSION_RETENTION_MODES)[number];
 
 export type HomeRetentionDomain = Readonly<{
     id: string;
     group: 'user' | 'system';
     mode: HomeSettingEntryV1;
     days: HomeSettingEntryV1 | null;
-    /** The deleting value the mode key accepts, from its declared values. */
+    /** The Home's current effective deleting value. */
     deleteMode: HomeRetentionDeleteMode | null;
     metadata: ServerRetentionDomainMetadata | null;
 }>;
@@ -45,11 +46,12 @@ function domainOrder(id: string): number {
     return index === -1 ? Number.MAX_SAFE_INTEGER : index;
 }
 
-function readDeleteMode(mode: HomeSettingEntryV1): HomeRetentionDeleteMode | null {
-    const values = mode.declaration?.bounds?.values ?? [];
-    if (values.includes('delete_inactive')) return 'delete_inactive';
-    if (values.includes('delete_older_than')) return 'delete_older_than';
-    return null;
+function isHomeRetentionDeleteMode(value: unknown): value is HomeRetentionDeleteMode {
+    return value === 'delete_older_than' || INACTIVE_SESSION_RETENTION_MODES.some(mode => mode === value);
+}
+
+export function readHomeRetentionDeleteModes(domain: HomeRetentionDomain): HomeRetentionDeleteMode[] {
+    return (domain.mode.declaration?.bounds?.values ?? []).filter(isHomeRetentionDeleteMode);
 }
 
 export function selectHomeRetentionSettings(settings: HomeSettingsProjectionV1): HomeRetentionSettings {
@@ -71,12 +73,13 @@ export function selectHomeRetentionSettings(settings: HomeSettingsProjectionV1):
     const domains: HomeRetentionDomain[] = [];
     for (const [id, domain] of byDomain) {
         if (!domain.mode) continue;
+        const mode = domain.mode;
         domains.push(Object.freeze({
             id,
             group: domain.group,
-            mode: domain.mode,
+            mode,
             days: domain.days ?? null,
-            deleteMode: readDeleteMode(domain.mode),
+            deleteMode: isHomeRetentionDeleteMode(mode.value) ? mode.value : null,
             metadata: getServerRetentionDomainMetadata(id),
         }));
     }
@@ -87,11 +90,6 @@ export function selectHomeRetentionSettings(settings: HomeSettingsProjectionV1):
         user: domains.filter((domain) => domain.group === 'user'),
         system: domains.filter((domain) => domain.group === 'system'),
     });
-}
-
-/** Whether the domain currently deletes (its effective mode is its deleting value). */
-export function homeRetentionDomainDeletes(domain: HomeRetentionDomain): boolean {
-    return domain.mode.value !== HOME_RETENTION_KEEP && domain.mode.value !== null;
 }
 
 export function homeRetentionDomainDays(domain: HomeRetentionDomain): number | null {
@@ -106,7 +104,7 @@ export function isHomeRetentionDomainWritable(domain: HomeRetentionDomain): bool
 
 export type HomeRetentionChoice =
     | Readonly<{ mode: 'keep' }>
-    | Readonly<{ mode: 'delete'; daysText: string }>;
+    | Readonly<{ mode: HomeRetentionDeleteMode; daysText: string }>;
 
 export type HomeRetentionWrite =
     | Readonly<{ ok: true; values: Readonly<Record<string, unknown>>; changed: boolean }>
@@ -118,16 +116,18 @@ export type HomeRetentionWrite =
  */
 export function buildHomeRetentionWrite(domain: HomeRetentionDomain, choice: HomeRetentionChoice): HomeRetentionWrite {
     if (choice.mode === 'keep') {
-        const changed = homeRetentionDomainDeletes(domain);
+        const changed = domain.deleteMode !== null;
         return Object.freeze({ ok: true, values: changed ? { [domain.mode.key]: HOME_RETENTION_KEEP } : {}, changed });
     }
-    if (!domain.deleteMode || !domain.days) return Object.freeze({ ok: false, error: 'daysInvalid' });
+    if (!domain.mode.declaration?.bounds?.values?.includes(choice.mode) || !domain.days) {
+        return Object.freeze({ ok: false, error: 'daysInvalid' });
+    }
     const parsed = parseHomeSettingText(domain.days, choice.daysText);
     if (!parsed.ok) return Object.freeze({ ok: false, error: parsed.reason === 'required' ? 'daysRequired' : 'daysInvalid' });
-    const changed = !homeRetentionDomainDeletes(domain) || parsed.value !== domain.days.value;
+    const changed = choice.mode !== domain.deleteMode || parsed.value !== domain.days.value;
     return Object.freeze({
         ok: true,
-        values: changed ? { [domain.mode.key]: domain.deleteMode, [domain.days.key]: parsed.value } : {},
+        values: changed ? { [domain.mode.key]: choice.mode, [domain.days.key]: parsed.value } : {},
         changed,
     });
 }

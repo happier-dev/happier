@@ -5,6 +5,7 @@ import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { HOME_GOVERNANCE_POLICY_ID } from "@/app/home/governance/governancePolicy";
 import type { HomeRole, TeamCreationPolicy } from "@/storage/enums.generated";
+import { TEAM_DESCRIPTION_MAX_LENGTH_V1 } from "@happier-dev/protocol/teams";
 
 import {
     archiveTeamInTx,
@@ -75,6 +76,9 @@ describe("Team lifecycle (SQLite integration)", () => {
                 // is inheritance, not an empty explicit selection.
                 authenticationPolicy: null,
                 authenticationPolicyStatus: "available",
+                managedDefaults: null,
+                managedDefaultsStatus: "available",
+                homeDefaults: null,
             });
             expect(result.team.admission.historyChoice).toEqual({
                 admin: "choice", member: "choice", guest: "hidden",
@@ -97,8 +101,18 @@ describe("Team lifecycle (SQLite integration)", () => {
 
             const result = await create(admin.id, { name: "Orphan", initialOwnerAccountId: retired.id });
 
-            expect(result).toEqual({ ok: false, error: "invalid_team_input" });
+            expect(result).toEqual({ ok: false, error: "invalid_team_input",
+                details: { field: "initialOwnerAccountId", reason: "account_ineligible" } });
             expect(await db.team.findFirst({ where: { name: "Orphan" } })).toBeNull();
+        });
+
+        it("identifies a missing initial owner without creating a Team", async () => {
+            await setTeamCreationPolicy("self_service");
+            const admin = await account("admin");
+            const result = await create(admin.id, { name: "Missing initial owner", initialOwnerAccountId: crypto.randomUUID() });
+            expect(result).toEqual({ ok: false, error: "invalid_team_input",
+                details: { field: "initialOwnerAccountId", reason: "account_not_found" } });
+            expect(await db.team.findFirst({ where: { name: "Missing initial owner" } })).toBeNull();
         });
 
         it("never makes a managing Home administrator an implicit member", async () => {
@@ -127,7 +141,8 @@ describe("Team lifecycle (SQLite integration)", () => {
             const admin = await account("admin");
 
             expect(await create(admin.id, { name: "Managed omission" }))
-                .toEqual({ ok: false, error: "invalid_team_input" });
+                .toEqual({ ok: false, error: "invalid_team_input",
+                    details: { field: "initialOwnerAccountId", reason: "required" } });
             expect(await db.team.findFirst({ where: { name: "Managed omission" } })).toBeNull();
 
             // Naming themselves stays legal, and self-service creation keeps the
@@ -145,8 +160,13 @@ describe("Team lifecycle (SQLite integration)", () => {
 
         it("refuses creation the Home policy does not permit and self-service creation for somebody else", async () => {
             await setTeamCreationPolicy("managed_only");
+            const admin = await account("admin");
             const ordinary = await account();
-            expect(await create(ordinary.id, { name: "Nope" })).toEqual({ ok: false, error: "team_forbidden" });
+            expect(await create(admin.id, { name: "Managed control", initialOwnerAccountId: ordinary.id }))
+                .toMatchObject({ ok: true });
+            expect.soft(await create(ordinary.id, { name: "Nope" })).toEqual({
+                ok: false, error: "team_forbidden", details: { reason: "managed_only" },
+            });
 
             await setTeamCreationPolicy("self_service");
             const other = await account();
@@ -154,7 +174,9 @@ describe("Team lifecycle (SQLite integration)", () => {
                 .toEqual({ ok: false, error: "team_forbidden" });
 
             await setTeamCreationPolicy("disabled");
-            expect(await create(ordinary.id, { name: "Nope" })).toEqual({ ok: false, error: "team_forbidden" });
+            expect.soft(await create(admin.id, { name: "Nope", initialOwnerAccountId: ordinary.id })).toEqual({
+                ok: false, error: "team_forbidden", details: { reason: "disabled" },
+            });
             await setTeamCreationPolicy("self_service");
         });
 
@@ -217,11 +239,25 @@ describe("Team lifecycle (SQLite integration)", () => {
             expect(first.team.name).toBe(second.team.name);
         });
 
-        it("rejects an empty, oversized, or control-character name", async () => {
+        it.each([
+            { name: "   ", reason: "empty" },
+            { name: "a".repeat(81), reason: "too_long" },
+            { name: "Acme\u0000", reason: "control_characters" },
+        ])("identifies the invalid Team name: $reason", async ({ name, reason }) => {
+            await setTeamCreationPolicy("self_service");
             const founder = await account();
-            expect(await create(founder.id, { name: "   " })).toEqual({ ok: false, error: "invalid_team_input" });
-            expect(await create(founder.id, { name: "a".repeat(81) })).toEqual({ ok: false, error: "invalid_team_input" });
-            expect(await create(founder.id, { name: "Acme\u0000" })).toEqual({ ok: false, error: "invalid_team_input" });
+            expect(await create(founder.id, { name })).toEqual({ ok: false, error: "invalid_team_input",
+                details: { field: "name", reason } });
+        });
+
+        it.each([
+            { description: "a".repeat(TEAM_DESCRIPTION_MAX_LENGTH_V1 + 1), reason: "too_long" },
+            { description: "Ships\u0000rockets", reason: "control_characters" },
+        ])("identifies the invalid Team description: $reason", async ({ description, reason }) => {
+            await setTeamCreationPolicy("self_service");
+            const founder = await account();
+            expect(await create(founder.id, { description })).toEqual({ ok: false, error: "invalid_team_input",
+                details: { field: "description", reason } });
         });
     });
 
@@ -234,18 +270,25 @@ describe("Team lifecycle (SQLite integration)", () => {
             return { owner, teamId: created.team.id };
         }
 
-        it("renames without changing identity and keeps the description optional", async () => {
+        it("publishes one metadata change and leaves equivalent repeated saves quiet", async () => {
             const { owner, teamId } = await ownedTeam();
+            const readOwnerSeq = async () => (await db.account.findUniqueOrThrow({
+                where: { id: owner.id }, select: { seq: true },
+            })).seq;
+            const before = await readOwnerSeq();
 
             const renamed = await inTx(tx => updateTeamInTx(tx, {
                 actorAccountId: owner.id, teamId, name: "Renamed", description: "  ",
             }));
+            expect(renamed).toMatchObject({ ok: true, team: { id: teamId, name: "Renamed", description: null } });
+            expect(await readOwnerSeq() - before).toBe(1);
 
-            expect(renamed.ok).toBe(true);
-            if (!renamed.ok) return;
-            expect(renamed.team.id).toBe(teamId);
-            expect(renamed.team.name).toBe("Renamed");
-            expect(renamed.team.description).toBeNull();
+            for (let i = 0; i < 3; i++) {
+                await expect(inTx(tx => updateTeamInTx(tx, {
+                    actorAccountId: owner.id, teamId, name: "  Renamed  ", description: null,
+                }))).resolves.toMatchObject({ ok: true, team: { id: teamId, name: "Renamed", description: null } });
+            }
+            expect(await readOwnerSeq() - before).toBe(1);
         });
 
         it("requires the current credential to qualify before mutating a restricted Team", async () => {
@@ -466,6 +509,9 @@ describe("Team lifecycle (SQLite integration)", () => {
                 // A Session-policy patch leaves authentication narrowing alone.
                 authenticationPolicy: null,
                 authenticationPolicyStatus: "available",
+                managedDefaults: null,
+                managedDefaultsStatus: "available",
+                homeDefaults: null,
             });
             // A history default is the intent for the next admission; an existing
             // horizon was minted once at activation and is never rewritten.

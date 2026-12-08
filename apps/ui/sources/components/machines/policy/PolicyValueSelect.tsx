@@ -34,6 +34,11 @@ export const PolicyValueSelect = React.memo(function PolicyValueSelect(
     disabled?: boolean;
     /** The last save did not land: the field reads as invalid until the control returns to truth. */
     invalid?: boolean;
+    /**
+     * `intrinsic` (default): the field hugs its value, for a select inside a rule sentence. `content`: a select that
+     * stands on its own (a settings card's value, a toolbar filter) keeps the field box's width floor.
+     */
+    fieldSpan?: 'intrinsic' | 'content';
   }>,
 ) {
   const language = usePreferredLanguage();
@@ -77,7 +82,6 @@ export const PolicyValueSelect = React.memo(function PolicyValueSelect(
       maxWidthCap={280}
       showCategoryTitles={false}
       popoverPortalWebTarget="body"
-      popoverPhonePresentation="sheet"
       popoverAccessibilityLabel={props.label}
       trigger={({ toggle }) => (
         <HappierPressable
@@ -99,7 +103,7 @@ export const PolicyValueSelect = React.memo(function PolicyValueSelect(
               theme,
               props.invalid ? 'invalid' : 'idle',
             ),
-            fieldSpan: 'intrinsic',
+            fieldSpan: props.fieldSpan ?? 'intrinsic',
           })}
         </HappierPressable>
       )}

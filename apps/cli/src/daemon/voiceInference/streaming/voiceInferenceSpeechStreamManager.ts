@@ -3,26 +3,28 @@ import { appendFile, mkdir, open, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { DAEMON_VOICE_INFERENCE_STT_STREAM_PCM_FORMAT, DaemonVoiceInferenceSttAppendDiagnosticSchema } from '@happier-dev/protocol/daemon/voiceInference';
-import { PEER_APPLICATION_ENCRYPTION_DATA_KEY_BYTES_V1, PEER_APPLICATION_ENCRYPTION_INSTALL_CONFIRMATION_V1, PEER_APPLICATION_ENCRYPTION_INSTALL_PROOF_V1, PEER_APPLICATION_ENCRYPTION_SUITE_V1, createPeerApplicationEncryptionAadV1, createPeerApplicationEncryptionNonceV1, createSpeechTranscriptionApplicationAuthorityDigestV1, decodePeerApplicationEncryptedFrameV1, encodePeerApplicationEncryptedFrameV1 } from '@happier-dev/protocol/machines/peer/mediation/peerApplicationEncryptionV1';
-import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
-import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import type { DaemonVoiceInferenceError, DaemonVoiceInferenceSttStreamCancelRequest, DaemonVoiceInferenceSttStreamCancelResponse, DaemonVoiceInferenceSttStreamChunkRequest, DaemonVoiceInferenceSttStreamChunkResponse, DaemonVoiceInferenceSttStreamEvent, DaemonVoiceInferenceSttStreamFinishRequest, DaemonVoiceInferenceSttStreamFinishResponse, DaemonVoiceInferenceSttStreamStartRequest, DaemonVoiceInferenceSttStreamStartResponse, DaemonVoiceInferenceSttStreamStatusRequest, DaemonVoiceInferenceSttStreamStatusResponse, VoiceSpeechDiagnosticsCaptureContextV1, PeerApplicationEncryptionAuthorityBindingV1, PeerApplicationEncryptionPhaseV1, VoiceMediaApplicationAuthorityV1 } from '@happier-dev/protocol';
+import { MACHINE_STREAM_KEY_BYTES_V1, createMachineStreamKeyAadV1, createMachineStreamKeyNonceV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/payloadV1';
+import { createSpeechTranscriptionApplicationAuthorityDigestV1 } from '@happier-dev/protocol/machines/peer/mediation/voiceMediaV1';
+import { encodeBase64, readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
+import type { DaemonVoiceInferenceError, DaemonVoiceInferenceSttStreamCancelRequest, DaemonVoiceInferenceSttStreamCancelResponse, DaemonVoiceInferenceSttStreamChunkRequest, DaemonVoiceInferenceSttStreamChunkResponse, DaemonVoiceInferenceSttStreamEvent, DaemonVoiceInferenceSttStreamFinishRequest, DaemonVoiceInferenceSttStreamFinishResponse, DaemonVoiceInferenceSttStreamStartRequest, DaemonVoiceInferenceSttStreamStartResponse, VoiceSpeechDiagnosticsCaptureContextV1, VoiceMediaApplicationAuthorityV1 } from '@happier-dev/protocol';
 
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
 import { toVoiceInferenceError } from '@/api/machine/voiceInferenceRpcResponses';
 import { resolveVoiceInferencePaths } from '@/daemon/voiceInference/voiceInferencePaths';
-import { resolveVoiceInferenceSttMaxUploadBytes } from '@/daemon/voiceInference/voiceInferenceWorkerConfig';
 import type { VoiceInferenceWorkerStreamingTranscriptionSession } from '@/daemon/voiceInference/voiceInferenceWorker.execution';
 import type { VoiceDiagnosticsController } from '@/daemon/voiceDiagnostics/controller';
+import { recordVoiceEndpointDecision } from '@/daemon/voiceDiagnostics/voiceLatencyTrace';
 import { openAes256GcmBytes, sealAes256GcmBytes } from '@happier-dev/transfers/node';
 
-type PeerApplicationEncryptionSession = {
-  binding: PeerApplicationEncryptionAuthorityBindingV1;
-  recipientSecretKeySeed: Uint8Array;
-  contentKey: Uint8Array | null;
-  lastCarrierSequence: number;
+const textEncoder = new TextEncoder();
+
+/** Issued only inside an E2EE Machine RPC start response; plain Accounts have none. */
+type StreamKeySession = {
+  key: Uint8Array;
+  aad: Uint8Array;
+  /** Strictly contiguous per stream, so no key/nonce pair seals twice. */
+  lastSequence: number;
 };
 
 type CompatibilityChunk = Readonly<{
@@ -32,7 +34,8 @@ type CompatibilityChunk = Readonly<{
 }>;
 
 type BaseStreamSession = {
-  requestId: string;
+  readonly requestId: string;
+  readonly applicationAuthorityDigest: string;
   streamId: string;
   generation: number;
   packId: string | null;
@@ -44,15 +47,15 @@ type BaseStreamSession = {
   pendingFrames: number;
   pendingBytes: number;
   compatibilityChunks: Map<number, CompatibilityChunk>;
-  compatibilityBytes: number;
   state: 'open' | 'finishing' | 'closed';
+  recognizerEndpointObserved: boolean;
   tail: Promise<void>;
   abortController: AbortController;
   expiryTimer: ReturnType<typeof setTimeout> | null;
   diagnostics: VoiceSpeechDiagnosticsCaptureContextV1 | null;
   diagnosticWavFilePath: string | null;
   diagnosticCapturePromise: Promise<void> | null;
-  peerApplicationEncryption: PeerApplicationEncryptionSession | null;
+  streamKey: StreamKeySession | null;
 };
 
 type UploadBridgeStreamSession = BaseStreamSession & Readonly<{
@@ -88,7 +91,6 @@ export type VoiceInferenceSpeechStreamWorker = Readonly<{
     language: string | null;
     modelPackId: string | null;
   }>>;
-  cancelStt: (requestId: string) => Promise<void>;
   createStreamingTranscriptionSession?: (input: Readonly<{
     requestId: string;
     packId: string | null;
@@ -99,36 +101,39 @@ export type VoiceInferenceSpeechStreamWorker = Readonly<{
 }>;
 
 export type VoiceInferenceSpeechStreamManager = Readonly<{
-  start: (input: DaemonVoiceInferenceSttStreamStartRequest, signal?: AbortSignal) => Promise<DaemonVoiceInferenceSttStreamStartResponse>;
-  appendCompatibilityChunk: (input: DaemonVoiceInferenceSttStreamChunkRequest) => Promise<DaemonVoiceInferenceSttStreamChunkResponse>;
+  start: (
+    input: DaemonVoiceInferenceSttStreamStartRequest,
+    signal?: AbortSignal,
+    options?: Readonly<{ issueStreamKey?: boolean }>,
+  ) => Promise<DaemonVoiceInferenceSttStreamStartResponse>;
+  appendCompatibilityChunk: (
+    input: DaemonVoiceInferenceSttStreamChunkRequest,
+    e2eeContentOpened?: boolean,
+  ) => Promise<DaemonVoiceInferenceSttStreamChunkResponse>;
   appendPcm16Bytes: (input: Readonly<{
     streamId: string;
     generation: number;
     seq: number;
     pcm16Bytes: Uint8Array;
-    peerApplicationDecrypted?: true;
+    e2eeContentOpened?: boolean;
     voiceMediaApplicationAuthority?: VoiceMediaApplicationAuthorityV1;
   }>) => Promise<DaemonVoiceInferenceSttStreamChunkResponse>;
-  appendPeerApplicationFrame: (input: Readonly<{
-    binding: PeerApplicationEncryptionAuthorityBindingV1;
+  /** One tunnel data payload: sealed bytes for a keyed stream, raw PCM otherwise. */
+  appendTunnelFrame: (input: Readonly<{
     streamId: string;
     generation: number;
-    substreamId: string;
-    carrierSequence: number;
+    seq: number;
     payloadBytes: Uint8Array;
-  }>) => Promise<Uint8Array>;
-  finish: (input: DaemonVoiceInferenceSttStreamFinishRequest & Readonly<{
-    peerApplicationDecrypted?: true;
-  }>) => Promise<DaemonVoiceInferenceSttStreamFinishResponse>;
+    voiceMediaApplicationAuthority: VoiceMediaApplicationAuthorityV1;
+  }>) => Promise<DaemonVoiceInferenceSttStreamChunkResponse | Uint8Array>;
+  finish: (input: DaemonVoiceInferenceSttStreamFinishRequest) => Promise<DaemonVoiceInferenceSttStreamFinishResponse>;
   cancel: (input: DaemonVoiceInferenceSttStreamCancelRequest) => Promise<DaemonVoiceInferenceSttStreamCancelResponse>;
   cancelForTransportLoss: (input: Readonly<{
-    peerApplicationEncryption?: PeerApplicationEncryptionAuthorityBindingV1;
     voiceMediaApplicationAuthority: VoiceMediaApplicationAuthorityV1;
   }> & (
     | DaemonVoiceInferenceSttStreamCancelRequest
     | Readonly<{ streamId?: never; generation?: never }>
   )) => Promise<DaemonVoiceInferenceSttStreamCancelResponse>;
-  status: (input: DaemonVoiceInferenceSttStreamStatusRequest) => Promise<DaemonVoiceInferenceSttStreamStatusResponse>;
   dispose: () => Promise<void>;
 }>;
 
@@ -137,7 +142,6 @@ export type CreateVoiceInferenceSpeechStreamManagerOptions = Readonly<{
   voiceDiagnostics?: Pick<VoiceDiagnosticsController, 'captureFile'>;
   streamRoot?: string;
   sessionTtlMs?: number;
-  resolveMaxUploadBytes?: () => number;
   maxAdmittedFrames?: number;
   maxAdmittedBytes?: number;
 }>;
@@ -150,7 +154,7 @@ function errorResponse(error: unknown, retryable?: boolean): DaemonVoiceInferenc
 }
 
 function streamError(
-  errorCode: 'stream_not_found' | 'invalid_stream_state',
+  errorCode: 'stream_not_found' | 'invalid_stream_state' | 'stream_capacity_exceeded',
   error: string,
 ): DaemonVoiceInferenceError {
   return {
@@ -185,43 +189,22 @@ function encodeWavHeader(dataBytes: number): Buffer {
 }
 
 function decodePcm16Base64(value: string): Buffer | null {
-  const normalized = value.trim();
-  if (normalized.length === 0) {
+  // Compatibility ingress accepts omitted or extra trailing padding. Restore
+  // standard padding for the canonical validator without re-encoding the PCM.
+  const unpadded = value.trim().replace(/=+$/u, '');
+  const padded = unpadded.padEnd(Math.ceil(unpadded.length / 4) * 4, '=');
+  const decodedLength = readCanonicalPaddedBase64DecodedLength(padded);
+  if (decodedLength === null || decodedLength === 0 || decodedLength % 2 !== 0) {
     return null;
   }
-  const decoded = Buffer.from(normalized, 'base64');
-  if (decoded.byteLength === 0 || decoded.byteLength % 2 !== 0) {
-    return null;
-  }
-  const canonical = decoded.toString('base64').replace(/=+$/u, '');
-  if (canonical !== normalized.replace(/=+$/u, '')) {
-    return null;
-  }
-  return decoded;
+  return Buffer.from(padded, 'base64');
 }
 
 function normalizePcm16Bytes(bytes: Uint8Array): Buffer | null {
   if (bytes.byteLength === 0 || bytes.byteLength % 2 !== 0) {
     return null;
   }
-  return Buffer.from(bytes);
-}
-
-function samePeerApplicationBinding(
-  left: PeerApplicationEncryptionAuthorityBindingV1,
-  right: PeerApplicationEncryptionAuthorityBindingV1,
-): boolean {
-  return left.v === right.v
-    && left.suite === right.suite
-    && left.flowKind === right.flowKind
-    && left.routeKind === right.routeKind
-    && left.authorityDigest === right.authorityDigest
-    && left.accountId === right.accountId
-    && left.machineId === right.machineId
-    && left.tunnelId === right.tunnelId
-    && left.applicationKind === right.applicationKind
-    && left.applicationAttemptId === right.applicationAttemptId
-    && left.applicationAuthorityDigest === right.applicationAuthorityDigest;
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 }
 
 function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
@@ -229,20 +212,6 @@ function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
   let mismatch = 0;
   for (let index = 0; index < left.byteLength; index += 1) mismatch |= left[index]! ^ right[index]!;
   return mismatch === 0;
-}
-
-function parseEncryptedFinishRequest(bytes: Uint8Array): DaemonVoiceInferenceSttStreamFinishRequest | null {
-  try {
-    const raw = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) as unknown;
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-    const record = raw as Record<string, unknown>;
-    if (Object.keys(record).length !== 1 || !Number.isSafeInteger(record.finalSeq) || (record.finalSeq as number) < 0) {
-      return null;
-    }
-    return { streamId: '', generation: 0, finalSeq: record.finalSeq as number };
-  } catch {
-    return null;
-  }
 }
 
 async function finalizePcm16WavFile(filePath: string, dataBytes: number): Promise<void> {
@@ -278,14 +247,15 @@ export function createVoiceInferenceSpeechStreamManager(
     : Number.isFinite(configuration.filesTransferSessionTtlMs)
       ? Math.max(1_000, Math.trunc(configuration.filesTransferSessionTtlMs))
       : 60_000;
-  const resolveMaxUploadBytes = options.resolveMaxUploadBytes ?? resolveVoiceInferenceSttMaxUploadBytes;
   const maxAdmittedFrames = Math.max(1, Math.trunc(options.maxAdmittedFrames ?? 64));
   const maxAdmittedBytes = Math.max(2, Math.trunc(options.maxAdmittedBytes ?? 2 * 1024 * 1024));
   const activeApplicationAttemptIds = new Set<string>();
+  const hasPendingCredit = (session: StreamSession, pcmBytes: number) =>
+    session.pendingFrames < maxAdmittedFrames && session.pendingBytes + pcmBytes <= maxAdmittedBytes;
   let disposePromise: Promise<void> | null = null;
   let disposed = false;
   const pendingStarts = new Map<string, Pick<BaseStreamSession,
-    'requestId' | 'streamId' | 'generation' | 'abortController' | 'peerApplicationEncryption'
+    'requestId' | 'streamId' | 'generation' | 'abortController' | 'streamKey'
   >>();
 
   function getSession(streamId: string, generation?: number): StreamSession | null {
@@ -315,6 +285,9 @@ export function createVoiceInferenceSpeechStreamManager(
     clearExpiry(session);
     session.state = 'closed';
     sessions.delete(session.streamId);
+    // Admission ends with the stream, not with asynchronous native/file cleanup.
+    // A successor may already be listening when that cleanup finally settles.
+    activeApplicationAttemptIds.delete(session.requestId);
     session.abortController.abort();
     for (const chunk of session.compatibilityChunks.values()) {
       chunk.resolve(streamError('invalid_stream_state', 'daemon_voice_inference_stream_not_open'));
@@ -322,22 +295,18 @@ export function createVoiceInferenceSpeechStreamManager(
       session.pendingBytes -= chunk.pcm.byteLength;
     }
     session.compatibilityChunks.clear();
-    session.compatibilityBytes = 0;
     await session.tail.catch(() => undefined);
-    session.peerApplicationEncryption?.recipientSecretKeySeed.fill(0);
-    session.peerApplicationEncryption?.contentKey?.fill(0);
-    if (session.peerApplicationEncryption) session.peerApplicationEncryption.contentKey = null;
+    session.streamKey?.key.fill(0);
     if (session.mode === 'runtime') {
       if (closeOptions?.cancelWorker === true) {
         await session.runtimeSession.cancel().catch(() => undefined);
       }
       await session.runtimeSession.close().catch(() => undefined);
     }
-    if (closeOptions?.cancelWorker === true) {
-      await options.voiceInferenceWorker.cancelStt(session.requestId).catch(() => undefined);
-    }
+    // Both modes already cancel through the stream's linked abort signal.
+    // Request-id cancellation here can pre-cancel the next utterance on the
+    // same admitted call, either after runtime close or before batch recognition.
     await cleanupSessionFiles(session);
-    activeApplicationAttemptIds.delete(session.requestId);
   }
 
   function captureCompletedStream(session: StreamSession, filePath: string): void {
@@ -399,7 +368,7 @@ export function createVoiceInferenceSpeechStreamManager(
   }
 
   const manager: VoiceInferenceSpeechStreamManager = {
-    start: async (input, signal) => {
+    start: async (input, signal, startOptions) => {
       let startAbortController: AbortController | null = null;
       let unlinkRequestAbort = () => {};
       let reservedApplicationAttempt = false;
@@ -413,20 +382,6 @@ export function createVoiceInferenceSpeechStreamManager(
         const mode = input.streamingMode;
         if (!mode) {
           throw Object.assign(new Error('voice_inference_streaming_mode_required'), { code: 'invalid_stream_state' });
-        }
-        if (
-          input.peerApplicationEncryption
-          && (
-            input.peerApplicationEncryption.applicationKind !== 'speech_transcription'
-            || input.peerApplicationEncryption.applicationAttemptId !== input.requestId
-            || input.peerApplicationEncryption.applicationAuthorityDigest
-              !== createSpeechTranscriptionApplicationAuthorityDigestV1(input.requestId)
-          )
-        ) {
-          throw Object.assign(
-            new Error('voice_inference_stream_application_authority_mismatch'),
-            { code: 'invalid_stream_state' },
-          );
         }
         if (activeApplicationAttemptIds.has(input.requestId)) {
           throw Object.assign(
@@ -444,18 +399,18 @@ export function createVoiceInferenceSpeechStreamManager(
           unlinkRequestAbort = () => signal.removeEventListener('abort', abortStart);
           if (signal.aborted) abortStart();
         }
-        const peerApplicationEncryption: PeerApplicationEncryptionSession | null = input.peerApplicationEncryption
+        const streamKey: StreamKeySession | null = startOptions?.issueStreamKey === true
           ? {
-              binding: input.peerApplicationEncryption,
-              recipientSecretKeySeed: new Uint8Array(randomBytes(PEER_APPLICATION_ENCRYPTION_DATA_KEY_BYTES_V1)),
-              contentKey: null,
-              lastCarrierSequence: -1,
+              key: new Uint8Array(randomBytes(MACHINE_STREAM_KEY_BYTES_V1)),
+              aad: createMachineStreamKeyAadV1({ streamId, generation: 0 }),
+              lastSequence: -1,
             }
           : null;
         startAbortController = abortController;
         pendingStarts.set(input.requestId, {
-          requestId: input.requestId, streamId, generation: 0, abortController, peerApplicationEncryption,
+          requestId: input.requestId, streamId, generation: 0, abortController, streamKey,
         });
+        const applicationAuthorityDigest = createSpeechTranscriptionApplicationAuthorityDigestV1(input.requestId);
         if (mode === 'runtime') {
           if (typeof options.voiceInferenceWorker.createStreamingTranscriptionSession !== 'function') {
             throw Object.assign(new Error('voice_inference_streaming_stt_unavailable'), { code: 'runtime_unavailable' });
@@ -473,6 +428,7 @@ export function createVoiceInferenceSpeechStreamManager(
           session = {
             mode: 'runtime',
             requestId: input.requestId,
+            applicationAuthorityDigest,
             streamId,
             generation: 0,
             packId: input.packId,
@@ -485,15 +441,15 @@ export function createVoiceInferenceSpeechStreamManager(
             pendingFrames: 0,
             pendingBytes: 0,
             compatibilityChunks: new Map(),
-            compatibilityBytes: 0,
             state: 'open',
+            recognizerEndpointObserved: false,
             tail: Promise.resolve(),
             abortController,
             expiryTimer: null,
             diagnostics,
             diagnosticWavFilePath,
             diagnosticCapturePromise: null,
-            peerApplicationEncryption,
+            streamKey,
           };
           if (diagnosticWavFilePath) {
             await mkdir(streamRoot, { recursive: true });
@@ -504,6 +460,7 @@ export function createVoiceInferenceSpeechStreamManager(
           session = {
             mode: 'upload_bridge',
             requestId: input.requestId,
+            applicationAuthorityDigest,
             streamId,
             generation: 0,
             packId: input.packId,
@@ -516,15 +473,15 @@ export function createVoiceInferenceSpeechStreamManager(
             pendingFrames: 0,
             pendingBytes: 0,
             compatibilityChunks: new Map(),
-            compatibilityBytes: 0,
             state: 'open',
+            recognizerEndpointObserved: false,
             tail: Promise.resolve(),
             abortController,
             expiryTimer: null,
             diagnostics,
             diagnosticWavFilePath: null,
             diagnosticCapturePromise: null,
-            peerApplicationEncryption,
+            streamKey,
           };
           await writeFile(session.wavFilePath, encodeWavHeader(0), { flag: 'wx', mode: 0o600 });
         }
@@ -546,16 +503,7 @@ export function createVoiceInferenceSpeechStreamManager(
           generation: createdSession.generation,
           ackSeq: createdSession.ackSeq,
           format: DAEMON_VOICE_INFERENCE_STT_STREAM_PCM_FORMAT,
-          ...(peerApplicationEncryption ? {
-            peerApplicationEncryption: {
-              v: 1 as const,
-              suite: PEER_APPLICATION_ENCRYPTION_SUITE_V1,
-              recipientPublicKeyBase64Url: encodeBase64(
-                deriveBoxPublicKeyFromSeed(peerApplicationEncryption.recipientSecretKeySeed),
-                'base64url',
-              ),
-            },
-          } : {}),
+          ...(streamKey ? { streamKeyBase64Url: encodeBase64(streamKey.key, 'base64url') } : {}),
         };
       } catch (error) {
         if (session && session.state !== 'closed') {
@@ -574,152 +522,74 @@ export function createVoiceInferenceSpeechStreamManager(
         }
       }
     },
-    appendPeerApplicationFrame: async (input) => {
+    appendTunnelFrame: async (input) => {
       const session = getSession(input.streamId, input.generation);
-      const encryption = session?.peerApplicationEncryption ?? null;
-      if (!session || !encryption || session.state !== 'open') {
-        throw Object.assign(new Error('daemon_voice_inference_encrypted_stream_not_found'), { code: 'stream_not_found' });
-      }
-      if (!samePeerApplicationBinding(encryption.binding, input.binding)) {
-        throw Object.assign(new Error('daemon_voice_inference_encryption_authority_mismatch'), { code: 'invalid_stream_state' });
-      }
-      const expectedSubstreamId = `daemon.voiceInference.stt.${session.streamId}.${session.generation}`;
-      if (input.substreamId !== expectedSubstreamId || input.carrierSequence !== encryption.lastCarrierSequence + 1) {
-        throw Object.assign(new Error('daemon_voice_inference_encryption_sequence_mismatch'), { code: 'invalid_stream_state' });
-      }
-      const frame = decodePeerApplicationEncryptedFrameV1(input.payloadBytes);
-      if (!frame) {
-        throw Object.assign(new Error('daemon_voice_inference_encryption_frame_invalid'), { code: 'invalid_stream_state' });
-      }
-      const phase: PeerApplicationEncryptionPhaseV1 = frame.kind;
-      const requestNonce = createPeerApplicationEncryptionNonceV1({
-        direction: 'client_to_daemon',
-        phase,
-        sequence: input.carrierSequence,
-      });
-      if (!sameBytes(decodeBase64(frame.nonceBase64Url, 'base64url'), requestNonce)) {
-        throw Object.assign(new Error('daemon_voice_inference_encryption_nonce_mismatch'), { code: 'invalid_stream_state' });
-      }
-      const aadBase = {
-        authorityDigest: input.binding.authorityDigest,
-        accountId: input.binding.accountId,
-        machineId: input.binding.machineId,
-        tunnelId: input.binding.tunnelId,
-        applicationKind: input.binding.applicationKind,
-        applicationAttemptId: input.binding.applicationAttemptId,
-        applicationAuthorityDigest: input.binding.applicationAuthorityDigest,
-        streamId: session.streamId,
-        generation: session.generation,
-        substreamId: input.substreamId,
-        sequence: input.carrierSequence,
-        phase,
-      } as const;
-      let contentKey = encryption.contentKey;
-      if (frame.kind === 'install') {
-        if (contentKey || input.carrierSequence !== 0 || !frame.encryptedDataKeyEnvelopeBase64Url) {
-          throw Object.assign(new Error('daemon_voice_inference_encryption_install_invalid'), { code: 'invalid_stream_state' });
-        }
-        contentKey = openEncryptedDataKeyEnvelopeV1({
-          envelope: decodeBase64(frame.encryptedDataKeyEnvelopeBase64Url, 'base64url'),
-          recipientSecretKeyOrSeed: encryption.recipientSecretKeySeed,
+      const streamKey = session?.streamKey ?? null;
+      if (!session || !streamKey) {
+        // Plain Account: the tunnel payload is the PCM itself, as on every route.
+        return await manager.appendPcm16Bytes({
+          streamId: input.streamId, generation: input.generation, seq: input.seq,
+          pcm16Bytes: input.payloadBytes, voiceMediaApplicationAuthority: input.voiceMediaApplicationAuthority,
         });
-        if (!contentKey || contentKey.byteLength !== PEER_APPLICATION_ENCRYPTION_DATA_KEY_BYTES_V1) {
-          contentKey?.fill(0);
-          throw Object.assign(new Error('daemon_voice_inference_encryption_key_invalid'), { code: 'invalid_stream_state' });
-        }
-      } else if (!contentKey) {
-        throw Object.assign(new Error('daemon_voice_inference_encryption_not_installed'), { code: 'invalid_stream_state' });
       }
-
+      if (session.state !== 'open') {
+        throw Object.assign(new Error('daemon_voice_inference_stream_not_open'), { code: 'invalid_stream_state' });
+      }
+      // Each sequence opens and seals once; a replay or gap never reaches the cipher.
+      if (input.seq !== streamKey.lastSequence + 1) {
+        throw Object.assign(new Error('daemon_voice_inference_stream_key_sequence_mismatch'), { code: 'invalid_stream_state' });
+      }
       let plaintext: Uint8Array;
       try {
         plaintext = openAes256GcmBytes({
-          key: contentKey,
-          nonce: requestNonce,
-          aad: createPeerApplicationEncryptionAadV1({ ...aadBase, direction: 'client_to_daemon' }),
-          ciphertext: decodeBase64(frame.ciphertextBase64Url, 'base64url'),
+          key: streamKey.key,
+          nonce: createMachineStreamKeyNonceV1('client_to_daemon', input.seq),
+          aad: streamKey.aad,
+          ciphertext: input.payloadBytes,
         });
       } catch {
-        if (frame.kind === 'install') contentKey.fill(0);
-        throw Object.assign(new Error('daemon_voice_inference_encryption_authentication_failed'), { code: 'invalid_stream_state' });
+        throw Object.assign(new Error('daemon_voice_inference_stream_key_authentication_failed'), { code: 'invalid_stream_state' });
       }
-
-      let response: unknown;
-      const processingStartedAt = process.env.HAPPIER_WEB_LATENCY_TRACE === '1' ? performance.now() : null;
+      streamKey.lastSequence = input.seq;
       // Native append/finalization can retire the stream and wipe its key before
       // returning a typed failure. Retain only this admitted response's key until
       // it is sealed, so cleanup cannot turn that failure into corrupt ciphertext.
-      const responseKey = frame.kind === 'install' ? contentKey : new Uint8Array(contentKey);
+      const responseKey = new Uint8Array(streamKey.key);
+      const processingStartedAt = process.env.HAPPIER_WEB_LATENCY_TRACE === '1' ? performance.now() : null;
+      let response: DaemonVoiceInferenceSttStreamChunkResponse | undefined;
       try {
-        if (frame.kind === 'install') {
-          if (new TextDecoder().decode(plaintext) !== PEER_APPLICATION_ENCRYPTION_INSTALL_PROOF_V1) {
-            contentKey.fill(0);
-            throw Object.assign(new Error('daemon_voice_inference_encryption_confirmation_failed'), { code: 'invalid_stream_state' });
-          }
-          encryption.contentKey = contentKey;
-          response = PEER_APPLICATION_ENCRYPTION_INSTALL_CONFIRMATION_V1;
-        } else if (phase === 'data') {
-          response = await manager.appendPcm16Bytes({
-            streamId: session.streamId,
-            generation: session.generation,
-            seq: input.carrierSequence - 1,
-            pcm16Bytes: plaintext,
-            peerApplicationDecrypted: true,
-          });
-        } else {
-          const finish = parseEncryptedFinishRequest(plaintext);
-          if (!finish) {
-            throw Object.assign(new Error('daemon_voice_inference_encrypted_finish_invalid'), { code: 'invalid_stream_state' });
-          }
-          response = await manager.finish({
-            streamId: session.streamId,
-            generation: session.generation,
-            finalSeq: finish.finalSeq,
-            peerApplicationDecrypted: true,
-          });
-        }
-        encryption.lastCarrierSequence = input.carrierSequence;
-        const responsePlaintext = typeof response === 'string'
-          ? new TextEncoder().encode(response)
-          : new TextEncoder().encode(JSON.stringify(response));
-        const responseNonce = createPeerApplicationEncryptionNonceV1({
-          direction: 'daemon_to_client',
-          phase,
-          sequence: input.carrierSequence,
+        response = await manager.appendPcm16Bytes({
+          streamId: session.streamId,
+          generation: session.generation,
+          seq: input.seq,
+          pcm16Bytes: plaintext,
+          e2eeContentOpened: true,
+          voiceMediaApplicationAuthority: input.voiceMediaApplicationAuthority,
         });
-        const responseCiphertext = sealAes256GcmBytes({
+        return sealAes256GcmBytes({
           key: responseKey,
-          nonce: responseNonce,
-          aad: createPeerApplicationEncryptionAadV1({ ...aadBase, direction: 'daemon_to_client' }),
-          plaintext: responsePlaintext,
-        });
-        return encodePeerApplicationEncryptedFrameV1({
-          v: 1,
-          kind: phase,
-          nonceBase64Url: encodeBase64(responseNonce, 'base64url'),
-          ciphertextBase64Url: encodeBase64(responseCiphertext, 'base64url'),
+          nonce: createMachineStreamKeyNonceV1('daemon_to_client', input.seq),
+          aad: streamKey.aad,
+          plaintext: textEncoder.encode(JSON.stringify(response)),
         });
       } finally {
-        if (responseKey !== contentKey) responseKey.fill(0);
+        responseKey.fill(0);
         if (processingStartedAt !== null) {
-          try { logger.debug('[VoiceInference] Relay application frame settled', {
-            tunnelId: input.binding.tunnelId, substreamId: input.substreamId,
-            sequence: input.carrierSequence, phase,
-            elapsedMs: performance.now() - processingStartedAt,
-            ok: typeof response === 'string'
-              || (response !== null && typeof response === 'object' && 'ok' in response && response.ok === true),
+          try { logger.debug('[VoiceInference] Keyed stream frame settled', {
+            streamId: session.streamId, sequence: input.seq,
+            elapsedMs: performance.now() - processingStartedAt, ok: response?.ok === true,
           }); } catch { /* Diagnostic only. */ }
         }
       }
     },
-    appendCompatibilityChunk: async (input) => {
+    appendCompatibilityChunk: async (input, e2eeContentOpened) => {
       const pcm = decodePcm16Base64(input.pcm16Base64);
       if (!pcm) {
         return streamError('invalid_stream_state', 'daemon_voice_inference_stream_invalid_pcm');
       }
       const session = getSession(input.streamId, input.generation);
-      if (!session || session.state !== 'open' || session.peerApplicationEncryption || input.seq <= session.admittedSeq) {
-        return await manager.appendPcm16Bytes({ ...input, pcm16Bytes: pcm });
+      if (!session || session.state !== 'open' || (session.streamKey && !e2eeContentOpened) || input.seq <= session.admittedSeq) {
+        return await manager.appendPcm16Bytes({ ...input, pcm16Bytes: pcm, e2eeContentOpened });
       }
       const pending = session.compatibilityChunks.get(input.seq);
       if (pending) {
@@ -727,32 +597,29 @@ export function createVoiceInferenceSpeechStreamManager(
           ? await pending.result
           : streamError('invalid_stream_state', 'daemon_voice_inference_stream_invalid_pcm');
       }
-      // The upload limit belongs to file transcription. Native streaming
-      // admission uses pending credit, not cumulative microphone duration.
-      if ((session.mode === 'upload_bridge'
-          && session.admittedTotalBytes + session.compatibilityBytes + pcm.byteLength > resolveMaxUploadBytes())
-        || session.pendingFrames >= maxAdmittedFrames
-        || session.pendingBytes + pcm.byteLength > maxAdmittedBytes) {
-        return streamError('invalid_stream_state', 'daemon_voice_inference_stream_invalid_pcm');
+      // Live capture uses pending credit, not the file-transfer upload limit.
+      if (!hasPendingCredit(session, pcm.byteLength)) {
+        return streamError('stream_capacity_exceeded', 'daemon_voice_inference_stream_capacity_exceeded');
       }
       let resolve!: CompatibilityChunk['resolve'];
       const result = new Promise<DaemonVoiceInferenceSttStreamChunkResponse>(done => { resolve = done; });
       session.compatibilityChunks.set(input.seq, { pcm, result, resolve });
-      session.compatibilityBytes += pcm.byteLength;
       session.pendingFrames += 1;
       session.pendingBytes += pcm.byteLength;
       // Independent RPC admission can finish in a different order at either
       // Home or daemon. Reorder only this compatibility ingress, under the
       // stream's existing credit/expiry/cleanup owner, before contiguous admission.
+      // Every RPC queued for a keyed stream has already opened its E2EE content.
       let next: CompatibilityChunk | undefined;
       while (session.state === 'open' && (next = session.compatibilityChunks.get(session.admittedSeq + 1))) {
         const chunk = next;
         const seq = session.admittedSeq + 1;
         session.compatibilityChunks.delete(seq);
-        session.compatibilityBytes -= next.pcm.byteLength;
         session.pendingFrames -= 1;
         session.pendingBytes -= next.pcm.byteLength;
-        void manager.appendPcm16Bytes({ streamId: input.streamId, generation: input.generation, seq, pcm16Bytes: next.pcm })
+        void manager.appendPcm16Bytes({
+          streamId: input.streamId, generation: input.generation, seq, pcm16Bytes: chunk.pcm, e2eeContentOpened,
+        })
           .then(chunk.resolve, error => chunk.resolve(errorResponse(error)));
       }
       return await result;
@@ -771,12 +638,12 @@ export function createVoiceInferenceSpeechStreamManager(
           input.voiceMediaApplicationAuthority.applicationKind !== 'speech_transcription'
           || input.voiceMediaApplicationAuthority.applicationAttemptId !== session.requestId
           || input.voiceMediaApplicationAuthority.applicationAuthorityDigest
-            !== createSpeechTranscriptionApplicationAuthorityDigestV1(session.requestId)
+            !== session.applicationAuthorityDigest
         )
       ) {
         return streamError('invalid_stream_state', 'daemon_voice_inference_stream_application_authority_mismatch');
       }
-      if (session.peerApplicationEncryption && input.peerApplicationDecrypted !== true) {
+      if (session.streamKey && input.e2eeContentOpened !== true) {
         return streamError('invalid_stream_state', 'daemon_voice_inference_stream_encryption_required');
       }
       if (input.seq <= session.ackSeq) {
@@ -792,14 +659,11 @@ export function createVoiceInferenceSpeechStreamManager(
         return streamError('invalid_stream_state', 'daemon_voice_inference_stream_noncontiguous_seq');
       }
       const pcm = normalizePcm16Bytes(input.pcm16Bytes);
-      if (
-        !pcm
-        || (session.mode === 'upload_bridge'
-          && session.admittedTotalBytes + session.compatibilityBytes + pcm.byteLength > resolveMaxUploadBytes())
-        || session.pendingFrames >= maxAdmittedFrames
-        || session.pendingBytes + pcm.byteLength > maxAdmittedBytes
-      ) {
+      if (!pcm) {
         return streamError('invalid_stream_state', 'daemon_voice_inference_stream_invalid_pcm');
+      }
+      if (!hasPendingCredit(session, pcm.byteLength)) {
+        return streamError('stream_capacity_exceeded', 'daemon_voice_inference_stream_capacity_exceeded');
       }
       session.admittedSeq = input.seq;
       session.admittedTotalBytes += pcm.byteLength;
@@ -815,6 +679,7 @@ export function createVoiceInferenceSpeechStreamManager(
             signal: session.abortController.signal,
           });
           events = [...appended.events];
+          if (events.some(event => event.type === 'endpoint' && event.transcript)) session.recognizerEndpointObserved = true;
           await appendRuntimeDiagnosticPcm(session, pcm);
         } else {
           await appendFile(session.wavFilePath, pcm);
@@ -841,23 +706,24 @@ export function createVoiceInferenceSpeechStreamManager(
       } catch (error) {
         const response = errorResponse(error);
         if (session.mode === 'runtime') {
+          const failureCause = response.failureCause;
           const code = DaemonVoiceInferenceSttAppendDiagnosticSchema.shape.code.safeParse(
-            error && typeof error === 'object' ? Reflect.get(error, 'code') : undefined,
+            failureCause && 'nativeErrorCode' in failureCause
+              ? failureCause.nativeErrorCode ?? failureCause.errorCode : failureCause?.errorCode,
+          );
+          const exceptionClass = DaemonVoiceInferenceSttAppendDiagnosticSchema.shape.exceptionClass.safeParse(
+            failureCause?.errorClass === 'Error' && error instanceof Error
+              ? error.name : failureCause?.errorClass,
           );
           response.diagnostic = {
             operation: 'appendPcm16',
             streamId: session.streamId,
-            exceptionClass: error instanceof TypeError ? 'TypeError'
-              : error instanceof RangeError ? 'RangeError'
-                : error instanceof SyntaxError ? 'SyntaxError'
-                  : error instanceof ReferenceError ? 'ReferenceError'
-                    : error instanceof URIError ? 'URIError'
-                      : error instanceof EvalError ? 'EvalError'
-                        : error instanceof AggregateError ? 'AggregateError'
-                          : error instanceof Error ? 'Error' : 'Unknown',
+            exceptionClass: exceptionClass.success ? exceptionClass.data : error instanceof Error ? 'Error' : 'Unknown',
             code: code.success ? code.data : null,
           };
-          logger.warnLocalFile('[VoiceInference] Native streaming STT append failed', response.diagnostic);
+          logger.warnLocalFile('[VoiceInference] Native streaming STT append failed', {
+            diagnostic: response.diagnostic, failureCause: response.failureCause,
+          });
         }
         if (!hasState(session, 'closed')) {
           await closeSession(session, { cancelWorker: true });
@@ -873,9 +739,6 @@ export function createVoiceInferenceSpeechStreamManager(
       if (session.state !== 'open') {
         return streamError('invalid_stream_state', 'daemon_voice_inference_stream_not_open');
       }
-      if (session.peerApplicationEncryption && input.peerApplicationDecrypted !== true) {
-        return streamError('invalid_stream_state', 'daemon_voice_inference_stream_encryption_required');
-      }
       if (!(input.finalSeq === session.admittedSeq || (session.admittedSeq === -1 && input.finalSeq === 0))) {
         return streamError('invalid_stream_state', 'daemon_voice_inference_stream_final_seq_unacked');
       }
@@ -889,6 +752,14 @@ export function createVoiceInferenceSpeechStreamManager(
         if (!(input.finalSeq === session.ackSeq || (session.ackSeq === -1 && input.finalSeq === 0))) {
           return streamError('invalid_stream_state', 'daemon_voice_inference_stream_final_seq_unacked');
         }
+        // This is the daemon's accepted input-finish boundary, before final decoding.
+        const inputFinishedAt = { monotonicMs: performance.now(), timeOriginMs: performance.timeOrigin };
+        const includeFinishEndpoint = (events: DaemonVoiceInferenceSttStreamEvent[]) => {
+          if (session.recognizerEndpointObserved || events.some(event => event.type === 'endpoint' && event.transcript)) return events;
+          const endpointDecision = recordVoiceEndpointDecision({ requestId: session.requestId, streamId: session.streamId,
+            sequence: input.finalSeq, endpointRule: 'input_finished_by_client' }, inputFinishedAt);
+          return events.map(event => event.type === 'final' ? { ...event, endpointDecision } : event);
+        };
         if (session.mode === 'runtime') {
           const finished = await session.runtimeSession.finish({
             finalSeq: input.finalSeq,
@@ -917,7 +788,7 @@ export function createVoiceInferenceSpeechStreamManager(
             finalText: finished.text,
             language: finished.language,
             modelPackId,
-            events,
+            events: includeFinishEndpoint(events),
           };
         }
         await finalizePcm16WavFile(session.wavFilePath, session.totalBytes);
@@ -952,13 +823,13 @@ export function createVoiceInferenceSpeechStreamManager(
           finalText: transcribed.text,
           language: transcribed.language,
           modelPackId: transcribed.modelPackId,
-          events: [{
+          events: includeFinishEndpoint([{
             type: 'final',
             seq: Math.max(0, session.ackSeq),
             text: transcribed.text,
             language: transcribed.language,
             modelPackId: transcribed.modelPackId,
-          }],
+          }]),
         };
       } catch (error) {
         if (!hasState(session, 'closed')) {
@@ -999,16 +870,6 @@ export function createVoiceInferenceSpeechStreamManager(
         || input.voiceMediaApplicationAuthority.applicationAttemptId !== session.requestId
         || input.voiceMediaApplicationAuthority.applicationAuthorityDigest
           !== createSpeechTranscriptionApplicationAuthorityDigestV1(session.requestId)
-        || (
-          session.peerApplicationEncryption
-          && (
-            !input.peerApplicationEncryption
-            || !samePeerApplicationBinding(
-              session.peerApplicationEncryption.binding,
-              input.peerApplicationEncryption,
-            )
-          )
-        )
       ) {
         return streamError(
           'invalid_stream_state',
@@ -1027,19 +888,6 @@ export function createVoiceInferenceSpeechStreamManager(
         ok: true,
         streamId: session.streamId,
         generation: session.generation,
-      };
-    },
-    status: async (input) => {
-      const session = getSession(input.streamId, input.generation);
-      if (!session) {
-        return streamError('stream_not_found', 'daemon_voice_inference_stream_not_found');
-      }
-      return {
-        ok: true,
-        streamId: session.streamId,
-        generation: session.generation,
-        ackSeq: session.ackSeq,
-        state: session.state,
       };
     },
     dispose: async () => {

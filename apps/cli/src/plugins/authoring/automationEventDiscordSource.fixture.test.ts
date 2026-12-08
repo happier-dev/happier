@@ -10,8 +10,9 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { LoadedPlugin } from '@/plugins/discovery/load/installed';
 import { readCanonicalPluginManifest } from '@/plugins/manifest/normalize';
-import { createResolvedContributionRegistry, getResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
-import { projectLoadedPluginContributes } from '@/plugins/projection/registry/resolvePluginContributions';
+import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
+import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
 import { createPluginActionCallerMaterializationFixture } from '@/plugins/runtime/invocation/services/actionCaller.testkit';
 import { createPluginInvocationActionsService } from '@/plugins/runtime/invocation/services/actions';
 import { createBackgroundServiceRunnerHost } from '@/plugins/runtime/lifecycle/contributions/backgroundServices';
@@ -104,7 +105,7 @@ function createUnrelatedActionExecutorDeps(): ActionExecutorDeps {
     daemonMemoryGetWindow: async () => ({ v: 1, snippets: [], citations: [] }),
     daemonMemoryEnsureUpToDate: empty,
     resetGlobalVoiceAgent: async () => {},
-    isActionApprovalRequired: () => false,
+
   } as unknown as ActionExecutorDeps;
 }
 
@@ -544,7 +545,6 @@ describe('Discord Channels as a first-class Automation Event source', () => {
         endpoint: { kind: 'shared', audience: 'shared', id: `discord:channel:${CHANNEL_ID}` },
         content: { text: DELIVERED_RESULT_TEXT },
         deliveryKey: 'automation-result-delivery-1',
-        mentionPolicy: 'suppress',
         linkPreviewPolicy: 'providerDefault',
       }, {
         plugin: { id: PLUGIN_ID, version: '0.0.0' },

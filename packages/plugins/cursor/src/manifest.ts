@@ -1,5 +1,6 @@
 import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/plugin-sdk/agents';
 import { definePlugin } from '@happier-dev/plugin-sdk';
+import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
 
 import { AGENT_DEFINITION } from './agent/definition.js';
 import { interpretCursorCliAuthCommand } from './agent/auth/status.js';
@@ -7,6 +8,8 @@ import { CURSOR_PREFLIGHT_SESSION_CONTROLS } from './agent/preflight/models.js';
 import { createCursorAgentRuntime } from './agent/runtime/engine.js';
 import { CURSOR_AGENT_SETTINGS_CONTRIBUTION } from './agent/settings.js';
 import { cursorExternalSessionsContribution } from './agent/externalSessions/contribution.js';
+import { CURSOR_CONNECTED_ACCOUNT_LAUNCH, CURSOR_NATIVE_PURPOSE_ID } from './agent/connectedAccount.js';
+import { cursorConnectedAccountRuntime, cursorPortableAccountRuntime } from './connectedAccounts/runtime.js';
 
 const {
   id: CURSOR_AGENT_SETTINGS_CONTRIBUTION_ID,
@@ -17,7 +20,7 @@ export const CURSOR_PLUGIN = definePlugin({
   id: 'happier.agent.cursor',
   version: '0.0.0',
   displayName: 'Cursor',
-  entrypoints: { daemon: './.happier-plugin/daemon.js' },
+  entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   hostAccess: {
     required: [{
       id: 'cursor-api-key',
@@ -33,10 +36,48 @@ export const CURSOR_PLUGIN = definePlugin({
           { kind: 'systemTool', id: 'cursor-agent' },
           { kind: 'systemTool', id: 'cursor-agent-no-fallback' },
         ],
-        envKeys: ['CURSOR_API_KEY'],
+        envKeys: ['CURSOR_API_KEY', 'CURSOR_AUTH_TOKEN', 'AGENT_CLI_CREDENTIAL_STORE'],
       },
+    }, {
+      id: 'cursor-account-network', capability: 'network',
+      reason: 'Sign in to the selected Cursor subscription and refresh its credentials.',
+      scope: { targets: [{ kind: 'fixedOrigin', origin: 'https://api2.cursor.sh' }], methods: ['GET', 'POST'] },
     }],
     optional: [],
+  },
+  connectedAccountDescriptors: {
+    'cursor-account': {
+      declaration: {
+        title: 'Cursor',
+        ui: { iconResourceId: 'agent-mark' },
+        capabilities: ['usage'],
+        authentication: {
+          account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
+          defaultModeId: 'subscription',
+          modes: [{
+            // api2.cursor.sh/auth/poll omits browser CORS permission; native apps keep Account execution.
+            id: 'subscription', kind: 'oauthDeviceCode', title: 'Sign in with Cursor', scopes: [], outcomeReconciliation: 'none', browserReachability: 'unreachable',
+          }, {
+            id: 'api-key', kind: 'manual', apiKey: true, title: 'API key',
+            setup: {
+              url: 'https://cursor.com/dashboard',
+              checklist: ['Create a user or service API key in [Cursor Dashboard → API Keys]. Admin keys are not supported.', 'Copy the key and paste it here.'],
+              createKeyTitle: 'Open Cursor API keys',
+            },
+            accountDirectSave: { fieldKeys: { token: 'apiKey' } },
+            directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
+            outcomeReconciliation: 'none',
+            fields: [{ id: 'token', title: 'Cursor API key', schema: { type: 'string', minLength: 1 }, secret: true }],
+          }, {
+            id: 'native-import', kind: 'manual', title: 'Import Cursor login', credentialOrigin: 'native_import', outcomeReconciliation: 'none',
+            setup: { url: 'https://cursor.com/docs/cli', checklist: ['Requires a connected Machine. Run cursor-agent login on that Machine, then select it here to import the login.'], createKeyTitle: 'Cursor CLI sign-in instructions' },
+            fields: [{ id: 'source', title: 'Source', description: 'Requires the Machine where you signed in to Cursor Agent.', secret: false, default: 'native', schema: { type: 'string', enum: ['native'] } }],
+          }],
+        },
+      },
+      runtime: cursorConnectedAccountRuntime,
+      accountRuntime: cursorPortableAccountRuntime,
+    },
   },
   agents: {
     cursor: {
@@ -81,7 +122,12 @@ export const CURSOR_PLUGIN = definePlugin({
             loginLaunches: [],
           },
         },
+        sessionModeDescriptor: AGENT_DEFINITION.sessionModeDescriptor,
         primary: 'sessions',
+        connectedAccounts: [{
+          purpose: CURSOR_NATIVE_PURPOSE_ID, service: 'cursor-account', required: false,
+          credentialKinds: ['token', 'oauth'], materializationKinds: ['environment'],
+        }],
         catalog: {
           acpRegistryIds: [...AGENT_DEFINITION.acpRegistryIds],
           vendorResume: { support: AGENT_DEFINITION.core.resume.vendorResume },
@@ -114,10 +160,20 @@ export const CURSOR_PLUGIN = definePlugin({
             ] },
             key: { segments: [{ kind: 'literal', value: 'cursorHome' }, { kind: 'field', field: 'homeDir' }] },
             instances: [{ kind: 'default', constants: {} }],
+          }, {
+            // The Cursor app (editor) store: undocumented, version-sensitive, read-only.
+            sourceKind: 'cursorApp',
+            schema: { fields: [
+              { kind: 'literal', name: 'kind', value: 'cursorApp' },
+              { kind: 'string', name: 'dataDir', min: 1, max: 10_000, nullish: true },
+            ] },
+            key: { segments: [{ kind: 'literal', value: 'cursorApp' }, { kind: 'field', field: 'dataDir' }] },
+            instances: [{ kind: 'default', constants: {} }],
           }],
         } },
       },
       factory: createCursorAgentRuntime,
+      connectedAccountLaunch: CURSOR_CONNECTED_ACCOUNT_LAUNCH,
       externalSessions: cursorExternalSessionsContribution,
       preflightSessionControls: CURSOR_PREFLIGHT_SESSION_CONTROLS,
       cliAuth: {
@@ -148,6 +204,9 @@ export const CURSOR_PLUGIN = definePlugin({
   },
   settings: {
     [CURSOR_AGENT_SETTINGS_CONTRIBUTION_ID]: CURSOR_AGENT_SETTINGS_DECLARATION,
+  },
+  resources: {
+    'agent-mark': { kind: 'asset', path: 'assets/agent-mark.svg', contentType: 'image/svg+xml' },
   },
 });
 

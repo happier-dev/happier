@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { reloadConfiguration } from '@/configuration';
 import { listExecutionRunMarkers } from '@/daemon/executionRunRegistry';
 import type {
@@ -16,6 +16,7 @@ import { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudge
 
 import { finishExecutionRun } from './finishExecutionRun';
 import { startExecutionRun } from './startExecutionRun';
+import { writeExecutionRunActivityMarker } from './activityMarkers';
 import { stopExecutionRun } from './executionRunStop';
 import { sendBackendLongLivedRun } from './send/backendLongLivedPrompt';
 import type { ExecutionRunState } from './executionRunTypes';
@@ -24,14 +25,31 @@ import { ExecutionRunConnectedServicesError } from './runtime/connectedServicesE
 import { observeWorkflowDetachedExecutionRunInput } from '@/daemon/workflows/stepExecution';
 import { projectExecutionRunPublicState } from './publicState';
 import { ExecutionRunGetResponseSchema, isExecutionRunActive } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { readActionCompletionRunObservationV1 } from '@happier-dev/protocol/actions/actionCompletion';
 import { createExecutionRunOccurrenceWitnessRegistry, projectExecutionRunInputTurns } from './runOccurrenceWitness';
 import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { createDeferred } from '@/testkit/async/deferred';
+import { createDaemonControlApp } from '@/daemon/controlServer';
+import { admitDaemonExecutionRunStart } from '@/daemon/controlClient';
+import { deriveConnectedServiceRunMaterializeToken } from '@/daemon/connectedServices/runs/capabilityToken';
+import { createDaemonAdmissionDrain, EXECUTION_RUN_ADMISSION_PATH } from '@/daemon/lifecycle/admissionDrain';
+import { createManagedActivityInventory, readMachineMaintenanceAdmission } from '@/daemon/lifecycle/managedActivity';
 
 // Retained lifecycle and marker publication exercise real isolated filesystem custody.
+const markerWrites = vi.hoisted(() => vi.fn());
+vi.mock('node:fs/promises', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...fs, async rename(...args: Parameters<typeof fs.rename>) {
+    if (/^run-.*\.json$/u.test(basename(String(args[1])))) markerWrites();
+    return await fs.rename(...args);
+  } };
+});
+
 let directory: string;
 beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), 'happier-start-custody-'));
   vi.stubEnv('HAPPIER_HOME_DIR', directory);
+  markerWrites.mockClear();
   reloadConfiguration();
 });
 afterEach(() => {
@@ -41,6 +59,115 @@ afterEach(() => {
 });
 
 describe('execution run start transcript custody', () => {
+  it('retires the exact retained input when Stop finds no live controller', async () => {
+    const runId = 'stopped-retained-run';
+    const localInputId = 'workflow-input';
+    const runs = new Map<string, ExecutionRunState>([[runId, {
+      runId, callId: 'call', sidechainId: 'sidechain', sessionId: null, depth: 0,
+      intent: 'agent', backendId: 'claude', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+      instructions: 'Work', permissionMode: 'read_only', retentionPolicy: 'resumable',
+      runClass: 'long_lived', ioMode: 'request_response', status: 'running', startedAtMs: 1,
+      inputTurns: { occurrenceId: 'retained-occurrence', current: {
+        turnId: 'turn', inputIds: [localInputId], state: 'active',
+      } },
+    }]]);
+    const controllers = new Map<string, ExecutionRunController>();
+    const voiceAgentManager = new VoiceAgentManager({ createRuntime: () => {
+      throw new Error('No Voice runtime is involved');
+    } });
+    try {
+      await expect(stopExecutionRun({ runId, runs, controllers, voiceAgentManager, getNowMs: () => 2,
+        finishRun: async (id, next, toolResult) => { await finishExecutionRun({ runId: id, next, toolResult,
+          runs, controllers, budgetRegistry: null, parentProvider: 'daemon.executionRuns', sendAcp: async () => {},
+          enqueueMarkerWrite: async (_id, write) => { await write(); }, terminalMarkerWritePromises: new Map(),
+        }); },
+      })).resolves.toEqual({ ok: true, status: 'cancelled' });
+      const stopped = runs.get(runId);
+      expect(stopped?.status).toBe('cancelled');
+      await expect(observeWorkflowDetachedExecutionRunInput({ runId, localInputId,
+        get: async () => ({ run: projectExecutionRunPublicState(stopped!) }),
+      })).resolves.toEqual({ kind: 'cancelled', code: 'execution_run_input_cancelled' });
+    } finally {
+      await voiceAgentManager.dispose();
+    }
+  });
+  it.each(['during admission', 'after initial admission'] as const)('refuses a Start when the daemon begins draining %s', async drainTiming => {
+    const drain = createDaemonAdmissionDrain();
+    const requestReceived = createDeferred();
+    const admissionReply = createDeferred();
+    const controlToken = 'pending-admission-test';
+    const app = createDaemonControlApp({
+      getChildren: () => [], stopSession: async () => ({ status: 'not_found' as const }),
+      spawnSession: async () => { throw new Error('Run admission cannot spawn a Session'); },
+      requestShutdown: () => {}, onHappySessionWebhook: () => {},
+      controlToken, machineId: 'machine', admissionDrain: drain,
+      verifyRunMaterializeToken: token => token === deriveConnectedServiceRunMaterializeToken(controlToken),
+    });
+    // Hold only the HTTP boundary; the actual client, route and drain decide admission.
+    let admissionRequests = 0;
+    app.addHook('onRequest', async request => {
+      if (request.url === EXECUTION_RUN_ADMISSION_PATH) {
+        admissionRequests += 1;
+        requestReceived.resolve();
+        await admissionReply.promise;
+      }
+    });
+    const budgetRegistry = new ExecutionBudgetRegistry();
+    const inventory = createManagedActivityInventory({ producers: [budgetRegistry.getLiveWorkProducer()] });
+    const runs = new Map<string, ExecutionRunState>();
+    const controllers = new Map<string, ExecutionRunController>();
+    const voiceAgentManager = new VoiceAgentManager({ createRuntime: () => {
+      throw new Error('Refused admission cannot create a native runtime');
+    } });
+    let releaseDrain: (() => void) | undefined;
+    let rejected: Promise<void> | undefined;
+    app.addHook('onSend', async (request, _reply, payload) => {
+      if (request.url === EXECUTION_RUN_ADMISSION_PATH && admissionRequests === 1
+        && drainTiming === 'after initial admission') releaseDrain = drain.beginTemporaryDrain();
+      return payload;
+    });
+    try {
+      await app.listen({ host: '127.0.0.1', port: 0 });
+      const address = app.server.address();
+      if (!address || typeof address === 'string') throw new Error('Expected daemon control listener');
+      expect(await readMachineMaintenanceAdmission(inventory)).toEqual({ kind: 'eligible' });
+      rejected = expect(startExecutionRun({
+        params: { sessionId: 'session-1', intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+          instructions: 'Pending work', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
+          runClass: 'bounded', ioMode: 'request_response' },
+        parentProvider: 'claude', sendAcp: async () => {}, streamedTranscriptSession: null,
+        createRuntime: () => { throw new Error('Refused admission cannot launch'); }, getNowMs: Date.now,
+        admitStart: () => admitDaemonExecutionRunStart({ target: { pid: process.pid, httpPort: address.port, controlToken } }),
+        budgetRegistry, runs, controllers, enqueueMarkerWrite: async (_id, write) => { await write(); },
+        writeActivityMarker: async () => {}, finishRun: async () => {}, executeBoundedRun: async () => {},
+        send: async () => ({ ok: true }), voiceAgentManager,
+      })).rejects.toMatchObject({ code: 'daemon_draining', details: { executionRunStart: { runCreation: 'noRunCreated' } } });
+      await requestReceived.promise;
+      if (drainTiming === 'during admission') releaseDrain = drain.beginTemporaryDrain();
+      expect(await readMachineMaintenanceAdmission(inventory)).toEqual({ kind: 'blocked', reasons: ['execution_run'] });
+      expect(budgetRegistry.getInFlightSnapshot()).toEqual({ executionRuns: 0, oneShotTasks: 0 });
+      expect(runs.size).toBe(0);
+      expect(await listExecutionRunMarkers()).toEqual([]);
+      admissionReply.resolve();
+      await rejected;
+      expect(admissionRequests).toBe(drainTiming === 'during admission' ? 1 : 2);
+      expect(await readMachineMaintenanceAdmission(inventory)).toEqual({ kind: 'eligible' });
+      expect(runs.size).toBe(0);
+      expect(controllers.size).toBe(0);
+      expect(await listExecutionRunMarkers()).toEqual([]);
+      expect(drain.isQuiescing()).toBe(true);
+    } finally {
+      releaseDrain ??= drain.beginTemporaryDrain();
+      admissionReply.resolve();
+      try { await rejected; }
+      finally {
+        releaseDrain();
+        inventory.dispose();
+        await app.close();
+        await voiceAgentManager.dispose();
+      }
+    }
+  });
   it.each(['bob', 'carol', null])('retains requester %s and the exact detached initial input before native admission', async accountId => {
     const attribution = materializeActionRequestAttributionV1({ requestRef: 'workflow-initial',
       requester: accountId ? { serverId: 'home', accountId } : null,
@@ -96,6 +223,48 @@ describe('execution run start transcript custody', () => {
       expect(await observeWorkflowDetachedExecutionRunInput({ runId: started.runId, localInputId: 'workflow-initial',
         get: async () => response })).toEqual({ kind: 'failed', code: 'connected_service_run_materialization_blocked',
           message: 'Execution-run connected services runner identity is not current' });
+    } finally { await voiceAgentManager.dispose(); }
+  });
+  it('retains a typed pre-dispatch refusal on an acknowledged bounded Run', async () => {
+    const runs = new Map<string, ExecutionRunState>();
+    const controllers = new Map<string, ExecutionRunController>();
+    const runtime = createTestExecutionRunHostRuntime({ onProvisionRuntime: async () => {
+      throw new ExecutionRunConnectedServicesError('Reviewer profile is unavailable', 'connected_service_run_materialization_blocked');
+    } });
+    const voiceAgentManager = new VoiceAgentManager({ createRuntime: () => runtime });
+    const executeBoundedRun = vi.fn(async () => {});
+    let markersBeforeRuntime = 0;
+    try {
+      const { runId } = await startExecutionRun({
+        params: { sessionId: 'session-1', intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+          instructions: 'Review the changes', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
+          runClass: 'bounded', ioMode: 'request_response' },
+        parentProvider: 'claude', sendAcp: async () => {}, streamedTranscriptSession: null,
+        createRuntime: () => {
+          markersBeforeRuntime = markerWrites.mock.calls.length;
+          return runtime;
+        },
+        getNowMs: () => 100, budgetRegistry: null, runs, controllers,
+        enqueueMarkerWrite: async (_id, write) => { await write(); },
+        writeActivityMarker: (runId, nowMs, opts) => writeExecutionRunActivityMarker({
+          runId, nowMs, opts, runs, controllers, enqueueMarkerWrite: async (_id, write) => { await write(); },
+        }),
+        finishRun: async (runId, next, toolResult) => { await finishExecutionRun({ runId, next, toolResult,
+          runs, controllers, budgetRegistry: null, parentProvider: 'claude', sendAcp: async () => {},
+          enqueueMarkerWrite: async (_id, write) => { await write(); }, terminalMarkerWritePromises: new Map() });
+        },
+        finalizeStartParamsForRuntime: async params => ({ ...params, instructions: 'Review the prepared evidence' }),
+        executeBoundedRun, send: async () => { throw new Error('Refused launch must not send'); }, voiceAgentManager,
+      });
+      const controller = controllers.get(runId);
+      if (controller?.kind === 'backend') await controller.provisioningPromise;
+      expect(markersBeforeRuntime).toBe(1);
+      expect(runs.get(runId)?.instructions).toBe('Review the prepared evidence');
+      expect(executeBoundedRun).not.toHaveBeenCalled();
+      const response = ExecutionRunGetResponseSchema.parse({ run: projectExecutionRunPublicState(runs.get(runId)!) });
+      expect(readActionCompletionRunObservationV1(response)).toMatchObject({
+        kind: 'failed', code: 'connected_service_run_materialization_blocked', inputDispatch: 'not_attempted',
+      });
     } finally { await voiceAgentManager.dispose(); }
   });
   it.each(['terminal', 'terminal_or_needs_attention'] as const)(
@@ -523,10 +692,7 @@ describe('execution run start transcript custody', () => {
   it('settles a materialized run and releases capacity when its initial durable publication rejects', async () => {
     const runs = new Map<string, ExecutionRunState>();
     const controllers = new Map<string, ExecutionRunController>();
-    const budgetRegistry = new ExecutionBudgetRegistry({
-      maxConcurrentExecutionRuns: 1,
-      maxConcurrentOneShotTasks: 1,
-    });
+    const budgetRegistry = new ExecutionBudgetRegistry();
     // Agent execution and durable transcript I/O are the external boundaries.
     const createRuntime = vi.fn(() => createTestExecutionRunHostRuntime());
     const sendAcp = vi.fn(async (): Promise<void> => { throw new Error('execution_run_transcript_custody_unavailable'); });

@@ -1,14 +1,16 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierPressable, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
+import { HappierPageSectionContext, HappierPressable, happierPageTextMetrics, type HappierPageSection } from '@happier-dev/plugin-ui/presentation';
 
 import { Icon } from '@/components/ui/icons/Icon';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { Text } from '@/components/ui/text/Text';
+import { LeadSentence, type LeadSentenceContent } from '@/components/ui/text/LeadSentence';
 import { Typography } from '@/constants/Typography';
 import { useClaimSettingsBack } from '@/components/settings/shell/SettingsModalFloatingControls';
+import { useNavigationChromeShowsBack } from '@/components/ui/layout/navigationTitleChrome';
 
 /**
  * The head of every page a machine pushes, one anatomy (FA1 #9): the way back named for where it returns, the
@@ -18,6 +20,9 @@ import { useClaimSettingsBack } from '@/components/settings/shell/SettingsModalF
  * stands alone in the same column and returns to the machine. It is never a `PageHeader`: the crumb, the name and
  * the column edge are the same on every one.
  */
+/** A page's leading statement in ink, and the quiet clause that finishes it. */
+export type MachinePageLead = LeadSentenceContent;
+
 export function MachineTabSubHead(props: Readonly<{
     /** Null for a page that could not be read (no name to give): the way back stands alone. */
     title: string | null;
@@ -28,6 +33,13 @@ export function MachineTabSubHead(props: Readonly<{
     aside?: string | null;
     /** The page's one sentence under its name, when it has one. */
     description?: string | null;
+    /**
+     * What the page states first, from its own facts (lab `mc-acsay`: "shop-prod is open to the internet on 22, 80
+     * and 443." then a quiet clause), in place of a purpose sentence once the facts can say it.
+     */
+    lead?: MachinePageLead | null;
+    /** A freshness line under the name ("devbox is offline · Retry"), before the lead it qualifies. */
+    notice?: React.ReactNode;
     testID?: string;
     /**
      * `tab` (default): under the machine's header and tabs. `page`: the page's own head (a This machine page), so it
@@ -38,7 +50,10 @@ export function MachineTabSubHead(props: Readonly<{
     children?: React.ReactNode;
 }>) {
     const { theme } = useUnistyles();
-    const back = props.back;
+    // One Back per page: under a phone bar that already draws one (in-app history), the crumb steps aside, as a
+    // PageHeader's does; a deep link without history keeps it.
+    const chromeShowsBack = useNavigationChromeShowsBack();
+    const back = props.underNativeChrome && chromeShowsBack ? null : props.back;
     // Its crumb is the page's one Back: inside Settings the shell's floating back steps aside.
     useClaimSettingsBack(back !== null);
     return (
@@ -55,24 +70,36 @@ export function MachineTabSubHead(props: Readonly<{
                     )}
                 </HappierPressable>
             ) : null}
+            {/* A page's own head names the page (level 1); under the machine's header and tabs it heads a section. */}
             {props.title === null ? null : (
                 <View style={[styles.titleLine, back ? null : styles.titleLineAlone]}>
                     {props.mark ? <View style={styles.mark}>{props.mark}</View> : null}
-                    <Text accessibilityRole="header" style={styles.title}>{props.title}</Text>
+                    <Text accessibilityRole="header" aria-level={props.placement === 'page' ? 1 : 2} style={styles.title}>{props.title}</Text>
                     {props.aside ? <Text style={styles.aside}>{props.aside}</Text> : null}
                 </View>
             )}
+            {/* The notice spans the column the sections' sheets stand in (lab scene 1 `offline`): it is the page's own
+                line, not a row inside a list, so it takes the sheets' edge rather than a list's tool inset. */}
+            {props.notice ? <HappierPageSectionContext.Provider value={NOTICE_ON_SHEET_EDGE}>{props.notice}</HappierPageSectionContext.Provider> : null}
             {props.description ? <Text style={styles.description}>{props.description}</Text> : null}
+            {props.lead ? (
+                <LeadSentence testID={props.testID ? `${props.testID}-lead` : undefined} style={styles.lead}
+                    statement={props.lead.statement} detail={props.lead.detail} />
+            ) : null}
             {props.children}
         </ItemGroup>
     );
 }
+
+/** A head's notice stands on the sheets' edge: no row inset of its own. */
+const NOTICE_ON_SHEET_EDGE: HappierPageSection = { rowDividerColor: 'transparent', rowInsetPx: 0 };
 
 const styles = StyleSheet.create((theme) => ({
     back: {
         flexDirection: 'row',
         alignItems: 'center',
         alignSelf: 'flex-start',
+        maxWidth: '100%',
         gap: theme.space.s2,
         minHeight: 28,
         marginLeft: -2,
@@ -81,6 +108,8 @@ const styles = StyleSheet.create((theme) => ({
         opacity: 0.6,
     },
     backText: {
+        // One line that ends in an ellipsis: a long Machine name shrinks inside the crumb instead of running off a phone.
+        flexShrink: 1,
         ...Typography.default('medium'),
         ...happierPageTextMetrics('meta'),
         color: theme.colors.text.secondary,
@@ -110,6 +139,9 @@ const styles = StyleSheet.create((theme) => ({
         ...Typography.default(),
         ...happierPageTextMetrics('pageDescription'),
         color: theme.colors.text.secondary,
+        marginTop: theme.space.s4,
+    },
+    lead: {
         marginTop: theme.space.s4,
     },
     title: {

@@ -1,18 +1,128 @@
-import { describe, expect, it, vi } from 'vitest';
+import { freemem } from 'node:os';
+import { createDeferred } from '@/testkit/async/deferred';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createWindowsMachineVitalsReader } from './windows';
 import { createDarwinMachineVitalsReader } from './darwin';
+import { createNativeMachineVitalsReader } from './native';
 import { type ProcessCustodyExecFile } from '@/subprocess/supervision/processCustody';
+import { nativeVitalsOutputFixture as output } from './native.testkit';
 
-const output = (offset: number) => JSON.stringify({ v: 1, t: 'vitals-sample', sample: {
-    cpu: [{ idle: 9000 + offset * 5, user: 3000 + offset * 3, system: 2000 + offset * 2 }],
-    memory: { totalBytes: 32_000, availableBytes: 10_000, pressureLevel: 'not_reported', pressureSource: 'none', lowMemorySignal: true,
-        swap: { kind: 'page_file', totalBytes: 64_000, usedBytes: 30_000 } },
-    volumes: [{ id: 'volume-guid', label: 'System', mount: 'C:\\', totalBytes: 100_000, availableBytes: 50_000 }],
-    interfaces: [{ id: '1', name: 'Ethernet', rxBytes: 8_000 + offset * 2, txBytes: 4_000 + offset, included: true },
-        { id: '2', name: 'VPN', rxBytes: 900_000 + offset * 10, txBytes: 100_000 + offset * 10, included: false }],
-} });
+// OS memory counters are the system boundary; keep native decoding/accounting real.
+vi.mock('node:os', async importOriginal => ({ ...await importOriginal<typeof import('node:os')>(), freemem: vi.fn(() => 10_000) }));
+beforeEach(() => { vi.mocked(freemem).mockReturnValue(10_000); });
 
 describe('native vitals reader contract', () => {
+    it('reads Windows volume and AC facts without invoking a vitals sample', async () => {
+        const volume = { id: 'volume-guid', label: 'Data', mount: 'D:\\', totalBytes: 100_000, availableBytes: 50_000 };
+        let onAC: boolean | undefined = true;
+        const execFile: ProcessCustodyExecFile = async (_command, args) => {
+            expect(args[0]).toBe('platform-facts');
+            const facts = args[1] === 'volumes' ? { volumes: [volume] } : { power: onAC === undefined ? null : { onAC } };
+            return { stdout: JSON.stringify({ v: 1, t: 'platform-facts', ...facts }), stderr: '' };
+        };
+        const reader = createWindowsMachineVitalsReader({ executablePath: '/fixture', execFile });
+        await expect(reader.readDisk()).resolves.toEqual({ reported: true, volumes: [volume] });
+        await expect(reader.readOnAC()).resolves.toBe(true);
+        onAC = false;
+        await expect(reader.readOnAC()).resolves.toBe(false);
+        onAC = undefined;
+        await expect(reader.readOnAC()).resolves.toBeNull();
+    });
+
+    it.each(['darwin', 'win32'] as const)('uses allocation headroom rather than pressure percentage on %s', async platform => {
+        const totalBytes = 137_438_953_472;
+        const pressureBytes = 129_192_616_263; // R113: 94% pressure accounting, not free RAM.
+        const raw = JSON.parse(output(0));
+        raw.sample.memory.totalBytes = totalBytes;
+        raw.sample.memory.availableBytes = pressureBytes;
+        const execFile = vi.fn<ProcessCustodyExecFile>().mockResolvedValue({ stdout: JSON.stringify(raw), stderr: '' });
+        const reader = createNativeMachineVitalsReader(platform, { executablePath: '/helper', execFile });
+        const availableBytes = platform === 'darwin' ? 10_000 : pressureBytes;
+        expect(await reader.read({ sampledAt: 0, monotonicMs: 0, intervalMs: 2_000, overviewExtras: false }))
+            .toMatchObject({ state: 'reporting', sample: { memory: { availableBytes, usedBytes: totalBytes - availableBytes } } });
+    });
+    it.each(['darwin', 'win32'] as const)('requires native available bytes only on Windows (%s)', async platform => {
+        const raw = JSON.parse(output(0));
+        delete raw.sample.memory.availableBytes;
+        const execFile = vi.fn<ProcessCustodyExecFile>().mockResolvedValue({ stdout: JSON.stringify(raw), stderr: '' });
+        const reader = createNativeMachineVitalsReader(platform, { executablePath: '/helper', execFile });
+        expect((await reader.read({ sampledAt: 0, monotonicMs: 0, intervalMs: 2_000, overviewExtras: false })).state)
+            .toBe(platform === 'darwin' ? 'reporting' : 'unavailable');
+    });
+    it.each(['darwin', 'win32'] as const)('keeps %s multicore busy time independent of normalized load and omits Windows load', async (platform) => {
+        let step = 0;
+        const readCpuTimes = () => Array.from({ length: 4 }, () => ({
+            user: 100 + step * 60, system: 100 + step * 28, idle: 100 + step * 12,
+        }));
+        const execFile = vi.fn<ProcessCustodyExecFile>().mockImplementation(async (command) => {
+            if (command !== '/helper') return { stdout: '', stderr: '' };
+            // The native executable is the OS boundary; retain the real reader accounting beneath it.
+            const raw = JSON.parse(output(0));
+            raw.sample.cpu = readCpuTimes();
+            return { stdout: JSON.stringify(raw), stderr: '' };
+        });
+        const options = { executablePath: '/helper', execFile, readCpuTimes, readLoadAverage: () => [8, 4, 2] };
+        const reader = platform === 'darwin' ? createDarwinMachineVitalsReader(options) : createWindowsMachineVitalsReader(options);
+        const read = (t: number) => reader.read({ sampledAt: t, monotonicMs: t, intervalMs: 2_000, overviewExtras: false });
+        await read(0);
+        step = 1;
+
+        const result = await read(2_000);
+        expect(result.state).toBe('reporting');
+        if (result.state !== 'reporting') throw new Error('Machine vitals unavailable');
+        expect(result.host.logicalCores).toBe(4);
+        expect(result.sample.cpu).toMatchObject({ busyPct: 88, userPct: 60, systemPct: 28, perCore: [88, 88, 88, 88] });
+        if (platform === 'darwin') expect(result.sample.cpu).toMatchObject({ load1: 2, load5: 1, load15: 0.5 });
+        else {
+            expect(result.sample.cpu).not.toHaveProperty('load1');
+            expect(result.sample.cpu).not.toHaveProperty('load5');
+            expect(result.sample.cpu).not.toHaveProperty('load15');
+        }
+    });
+
+    it('starts all six optional Darwin probes after the core sample without waiting for any optional result', async () => {
+        const core = createDeferred();
+        const firstOptional = createDeferred();
+        const optional = createDeferred();
+        const controller = new AbortController();
+        const probes: string[] = [];
+        const raw = JSON.parse(output(0));
+        raw.sample.volumes[0].apfsContainerId = 'container';
+        const execFile = vi.fn<ProcessCustodyExecFile>().mockImplementation(async (command, args, options) => {
+            if (command === '/helper') {
+                await core.promise;
+                return { stdout: JSON.stringify(raw), stderr: '' };
+            }
+            expect(options?.signal).toBe(controller.signal);
+            const probe = command === '/usr/bin/pmset' ? args[1] : command.split('/').at(-1)!;
+            probes.push(probe);
+            firstOptional.resolve();
+            await optional.promise;
+            const outputs: Record<string, string> = {
+                networksetup: 'Hardware Port: Wired\nDevice: Ethernet\n',
+                vm_stat: 'Mach Virtual Memory Statistics: (page size of 4096 bytes)\nPages wired down: 2.\nPages occupied by compressor: 1.\nFile-backed pages: 1.\n',
+                batt: "Now drawing from 'AC Power'\n -InternalBattery-0 80%; charging; 1:00 remaining\n",
+                therm: 'CPU_Speed_Limit = 100', ioreg: '+-o GPU "model" = "Test GPU" "Device Utilization %" = 20',
+                osascript: '75000',
+            };
+            return { stdout: outputs[probe] ?? '', stderr: '' };
+        });
+        const reader = createDarwinMachineVitalsReader({ executablePath: '/helper', execFile, signal: controller.signal });
+        const pending = reader.read({ sampledAt: 0, monotonicMs: 0, intervalMs: 2_000, overview: true, overviewExtras: true, power: true });
+        try {
+            expect(probes).toEqual([]);
+            core.resolve();
+            await firstOptional.promise;
+            expect.soft(probes).toEqual(['networksetup', 'vm_stat', 'batt', 'therm', 'ioreg', 'osascript']);
+        } finally { core.resolve(); optional.resolve(); }
+        expect(await pending).toMatchObject({ state: 'reporting', sample: {
+            memory: { composition: expect.arrayContaining([{ kind: 'wired', bytes: 8192 }]) },
+            network: { interfaces: expect.arrayContaining([expect.objectContaining({ label: 'Wired' })]) },
+            power: { onAC: true }, battery: { pct: 80 }, thermal: { throttled: false }, gpu: [{ busyPct: 20 }],
+            disk: { volumes: [expect.objectContaining({ availableIncludingPurgeableBytes: 75000 })] },
+        } });
+    });
+
     it('measures Darwin composition with each Overview memory read and never reuses failed VM output', async () => {
         let usedBytes = 22_000;
         let wiredPages = 2;
@@ -21,6 +131,7 @@ describe('native vitals reader contract', () => {
             if (command === '/helper') {
                 const raw = JSON.parse(output(0));
                 raw.sample.memory.availableBytes = raw.sample.memory.totalBytes - usedBytes;
+                vi.mocked(freemem).mockReturnValue(raw.sample.memory.totalBytes - usedBytes);
                 return { stdout: JSON.stringify(raw), stderr: '' };
             }
             if (command === '/usr/bin/vm_stat') {
@@ -100,18 +211,43 @@ describe('native vitals reader contract', () => {
         expect(await read(120_000)).toMatchObject({ state: 'reporting', sample: { power: { onAC: false } } });
         expect(execFile.mock.calls.filter(([command, args]) => command === '/usr/bin/pmset' && args[1] === 'batt')).toHaveLength(3);
     });
-    it('shares Overview battery reads with the existing extras cadence and reports the next power edge', async () => {
+    it('reads Overview battery, thermal and GPU facts on every selected tick', async () => {
         let power = "Now drawing from 'AC Power'\n -InternalBattery-0 80%; charging; 1:00 remaining\n";
+        let throttled = false;
+        let busyPct = 20;
         const execFile = vi.fn<ProcessCustodyExecFile>().mockImplementation(async (command, args) => ({
-            stdout: command === '/helper' ? output(0) : command === '/usr/bin/pmset' && args[1] === 'batt' ? power : '', stderr: '',
+            stdout: command === '/helper' ? output(0)
+                : command === '/usr/bin/pmset' && args[1] === 'batt' ? power
+                : command === '/usr/bin/pmset' && args[1] === 'therm' ? `CPU_Speed_Limit = ${throttled ? 50 : 100}`
+                : command === '/usr/sbin/ioreg' ? `+-o GPU "model" = "Test GPU" "Device Utilization %" = ${busyPct}` : '', stderr: '',
         }));
         const reader = createDarwinMachineVitalsReader({ executablePath: '/helper', execFile });
         const read = (t: number) => reader.read({ sampledAt: t, monotonicMs: t, intervalMs: 2_000, overviewExtras: true });
-        for (let t = 0; t < 16_000; t += 2_000) await read(t);
-        expect(execFile.mock.calls.filter(([command, args]) => command === '/usr/bin/pmset' && args[1] === 'batt')).toHaveLength(1);
+        expect(await read(0)).toMatchObject({ sample: { power: { onAC: true }, battery: { state: 'charging' },
+            thermal: { throttled: false }, gpu: [{ busyPct: 20 }] } });
         power = "Now drawing from 'Battery Power'\n -InternalBattery-0 80%; discharging; 2:00 remaining\n";
-        expect(await read(16_000)).toMatchObject({ state: 'reporting', sample: { power: { onAC: false }, battery: { state: 'discharging' } } });
+        throttled = true;
+        busyPct = 75;
+        expect(await read(2_000)).toMatchObject({ state: 'reporting', sample: { power: { onAC: false }, battery: { state: 'discharging' },
+            thermal: { throttled: true }, gpu: [{ busyPct: 75 }] } });
         expect(execFile.mock.calls.filter(([command, args]) => command === '/usr/bin/pmset' && args[1] === 'batt')).toHaveLength(2);
+    });
+    it.each(['darwin', 'win32'] as const)('reads native %s battery extras at the selected cadence without retaining disappeared facts', async platform => {
+        let pct: number | undefined = 80;
+        const execFile = vi.fn<ProcessCustodyExecFile>().mockImplementation(async (_command, args) => {
+            const raw = JSON.parse(output(0));
+            if (args.includes('--extras') && pct !== undefined) raw.sample.battery = { pct, state: 'discharging', onAC: false };
+            return { stdout: JSON.stringify(raw), stderr: '' };
+        });
+        const reader = createNativeMachineVitalsReader(platform, { executablePath: '/helper', execFile });
+        const read = (t: number) => reader.read({ sampledAt: t, monotonicMs: t, intervalMs: 2_000, overviewExtras: true });
+        expect(await read(0)).toMatchObject({ sample: { battery: { pct: 80 } } });
+        pct = 79;
+        expect(await read(2_000)).toMatchObject({ sample: { battery: { pct: 79 } } });
+        pct = undefined;
+        const result = await read(4_000);
+        expect(result.state).toBe('reporting');
+        if (result.state === 'reporting') expect(result.sample.battery).toBeUndefined();
     });
     it('projects fresh power edges without an Overview viewer', async () => {
         let onAC = true;
@@ -191,5 +327,34 @@ describe('native vitals reader contract', () => {
         const next = await reader.read({ sampledAt: 2000, monotonicMs: 2000, intervalMs: 2000, overviewExtras: true });
         expect(next.state).toBe('reporting');
         if (next.state === 'reporting') expect(next.sample.memory).not.toHaveProperty('composition');
+    });
+
+    it('populates host.diskTotalBytes from already-collected native volumes without extra helper calls and fails open when empty', async () => {
+        const darwinRaw = JSON.parse(output(0));
+        darwinRaw.sample.volumes = [
+            { id: 'ext', label: 'External', mount: '/Volumes/External', totalBytes: 2_000_000, availableBytes: 1_000_000 },
+            { id: 'root', label: 'Macintosh HD', mount: '/', totalBytes: 500_000, availableBytes: 250_000 },
+        ];
+        const darwinExec = vi.fn<ProcessCustodyExecFile>().mockResolvedValue({ stdout: JSON.stringify(darwinRaw), stderr: '' });
+        const darwinReader = createNativeMachineVitalsReader('darwin', { executablePath: '/helper', execFile: darwinExec });
+        const darwinResult = await darwinReader.read({ sampledAt: 0, monotonicMs: 0, intervalMs: 2000, overviewExtras: false });
+        expect(darwinResult.state).toBe('reporting');
+        if (darwinResult.state === 'reporting') expect(darwinResult.host.diskTotalBytes).toBe(500_000);
+        expect(darwinExec).toHaveBeenCalledTimes(1);
+
+        const winExec = vi.fn<ProcessCustodyExecFile>().mockResolvedValue({ stdout: output(0), stderr: '' });
+        const winReader = createNativeMachineVitalsReader('win32', { executablePath: '/helper', execFile: winExec });
+        const winResult = await winReader.read({ sampledAt: 0, monotonicMs: 0, intervalMs: 2000, overviewExtras: false });
+        expect(winResult.state).toBe('reporting');
+        if (winResult.state === 'reporting') expect(winResult.host.diskTotalBytes).toBe(100_000);
+        expect(winExec).toHaveBeenCalledTimes(1);
+
+        const emptyRaw = JSON.parse(output(0));
+        emptyRaw.sample.volumes = [];
+        const emptyExec = vi.fn<ProcessCustodyExecFile>().mockResolvedValue({ stdout: JSON.stringify(emptyRaw), stderr: '' });
+        const emptyReader = createNativeMachineVitalsReader('win32', { executablePath: '/helper', execFile: emptyExec });
+        const emptyResult = await emptyReader.read({ sampledAt: 0, monotonicMs: 0, intervalMs: 2000, overviewExtras: false });
+        expect(emptyResult.state).toBe('reporting');
+        if (emptyResult.state === 'reporting') expect(emptyResult.host.diskTotalBytes).toBeUndefined();
     });
 });

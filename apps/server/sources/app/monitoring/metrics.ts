@@ -1,5 +1,4 @@
 import fastify from 'fastify';
-import { db } from '@/storage/db';
 import { register } from '@/app/monitoring/metrics/index';
 import { log } from '@/utils/logging/log';
 import { readMetricsServerConfigFromEnv } from '@/config/monitoring';
@@ -12,29 +11,27 @@ export async function createMetricsServer() {
 
     app.get('/metrics', async (_request, reply) => {
         try {
-            // Get Prisma metrics in Prometheus format
-            const prismaMetrics = await db.$metrics.prometheus();
-            
-            // Get custom application metrics
-            const appMetrics = await register.metrics();
-            
-            // Combine both metrics
-            const combinedMetrics = prismaMetrics + '\n' + appMetrics;
-            
+            // Database driver metrics (statement durations, pool state) are registered in the
+            // same registry by the storage owner (metrics/databaseDriverMetrics.ts).
+            const metrics = await register.metrics();
             reply.type('text/plain; version=0.0.4; charset=utf-8');
-            reply.send(combinedMetrics);
+            reply.send(metrics);
+            return reply;
         } catch (error) {
             log({ module: 'metrics', level: 'error' }, `Error generating metrics: ${error}`);
             reply.code(500).send('Internal Server Error');
+            return reply;
         }
     });
 
     app.get('/health', async (_request, reply) => {
         reply.send(createHealthyMonitoringResponse());
+        return reply;
     });
 
     app.get('/ready', async (_request, reply) => {
         await sendDatabaseReadinessResponse(reply);
+        return reply;
     });
 
     return app;

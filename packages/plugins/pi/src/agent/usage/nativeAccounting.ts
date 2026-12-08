@@ -35,7 +35,7 @@ export async function readPiNativeAccounting(request: AgentExternalSessionsReadA
         && (record.message.role === 'assistant' || record.message.role === 'toolResult') ? record.message : null;
       const paidSummary = record.type === 'compaction' || record.type === 'branch_summary';
       if (!message && !paidSummary) return { state, observations: [] };
-      const usage = normalizePiPaidUsage(message?.usage ?? record.usage);
+      const usage = normalizePiPaidUsage(message?.usage ?? record.usage, message?.stopReason);
       const observedAt = parseTimestampMs(message?.timestamp ?? record.timestamp);
       const inferenceId = readString(record.id);
       if (!usage) return { state, observations: [], ...(paidSummary ? { incomplete: true } : {}) };
@@ -47,7 +47,7 @@ export async function readPiNativeAccounting(request: AgentExternalSessionsReadA
       const modelId = readString(message?.model) ?? (message?.role === 'assistant' ? state.model : undefined) ?? null;
       return { state, observations: [{ nativeSessionId, inferenceId, observedAt,
         ...(state[`project:${nativeSessionId}`] ? { project: { rootPath: state[`project:${nativeSessionId}`]! } } : {}),
-        accounting: { inputIncludesCache: false, outputIncludesReasoning: false },
+        accounting: { inputIncludesCache: false, outputIncludesReasoning: true },
         ...(state.parentSessionId && nativeSessionId === state.sessionId ? { parentNativeSessionId: state.parentSessionId } : {}),
         observation: { provider: 'pi', source: PI_NATIVE_ACCOUNTING_SOURCE, scope: 'turn_delta', key: inferenceId, modelId,
           tokens: usage.tokens, cost: usage.cost, contextUsedTokens: null, contextWindowTokens: null } }],

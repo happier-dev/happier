@@ -6,20 +6,25 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import {
+  projectExternalSessionOperationActionResultV1,
   resolveExternalSessionOperationTimelineV1,
   type ExternalSessionOperationRecordV1,
 } from '@happier-dev/protocol';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import type { ExternalSessionPersistedTakeoverImportRecord } from './materializeAction';
 import {
   mutateExternalSessionOperationRecordAtRevision,
   readExternalSessionOperationRecord,
+  resolveExternalSessionOperationAccountScope,
   writeExternalSessionOperationRecord,
 } from './operationRecordStore';
 import {
   createExternalSessionTakeoverAdmissionActionExecutor,
   isExternalSessionPersistedTakeoverAdmissionReady,
 } from './takeoverAdmissionAction';
+import { ExternalSessionPersistedTakeoverPreflightError } from './persistedTakeoverPreflightError';
+import { assertExternalSessionPersistedTakeoverSourceContinuity } from './takeoverSourceContinuity';
 import {
   buildPersistedTakeoverRetiredMetadata,
   createExternalSessionPersistedTakeoverAdmissionOwner,
@@ -31,7 +36,9 @@ import { createPersistedTakeoverAdmissionWaiter } from '@/daemon/spawn/persisted
 import type {
   ExternalSessionOperationExclusion,
 } from '@/session/external/operationExclusion';
+import { createExternalSessionOperationExclusion } from '@/session/external/operationExclusion';
 import type {
+  ExternalTakeoverSpawnResolution,
   ResolvedExternalTakeoverSpawn,
 } from '@/api/session/external/takeover/resolveExternalTakeoverSpawnOptions';
 import type {
@@ -40,6 +47,16 @@ import type {
 } from '@/session/shared/spawnSessionContract';
 import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 import { logger } from '@/ui/logger';
+import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+
+const ambientCredentials = vi.hoisted(() => ({
+  current: null as Readonly<{ token: string; encryption: null }> | null,
+}));
+vi.mock('@/persistence', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/persistence')>(),
+  readStoredCredentials: async () => ambientCredentials.current,
+}));
+afterEach(() => { ambientCredentials.current = null; });
 
 /**
  * The durable record store owns its own on-disk layout, so locate the Account
@@ -133,32 +150,32 @@ function persistedAdmissionCorrelation<T extends Readonly<{
   return { ...input, mode: 'persisted', publisherPrecondition };
 }
 
-function admissionReadyRecord(): ExternalSessionOperationRecordV1 {
+function admissionReadyRecord(): ExternalSessionPersistedTakeoverImportRecord {
   const publication = {
     materializationPublicationId: 'publication-1',
     materializedThroughSourceAt: 10,
     publishedThroughServerSeq: 3,
   };
-  const request: ExternalSessionOperationRecordV1['request'] = {
-    v: 1 as const,
+  const request: ExternalSessionPersistedTakeoverImportRecord['request'] = {
+    v: 1,
     idempotencyKey: 'takeover-request-1',
     sessionId: 'session-1',
     source: {
       machineId: 'machine-1',
       remoteSessionId: 'remote-1',
       qualifiedIdentity: {
-        v: 1 as const,
+        v: 1,
         agent: { pluginId: 'com.example.agent', localId: 'example' },
-        source: { kind: 'jsonl', contractVersion: 1 as const },
+        source: { kind: 'jsonl', contractVersion: 1 },
       },
       linkGeneration: 'link-1',
       sourceGeneration: 'source-1',
       sourceCustody: { kind: 'development', registeredRootId: 'contribution-1' },
     },
-    plan: 'takeover' as const,
-    targetStorageMode: 'persisted' as const,
+    plan: 'takeover',
+    targetStorageMode: 'persisted',
     targetDirectory: '/local/selected/workspace',
-    targetRuntimeMode: 'terminal' as const,
+    targetRuntimeMode: 'terminal',
   };
   return {
     v: 1,
@@ -283,6 +300,43 @@ function externalLinkedAdmissionReadyRecord(): ExternalSessionOperationRecordV1 
 }
 
 describe('external-session persisted takeover admission action', () => {
+  it('settles the admitted A attempt in A after ambient Account selection changes', async () => {
+    const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-persisted-admission-account-'));
+    const credentialsFor = (sub: string) => ({
+      token: `e30.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.signature`,
+      encryption: null,
+    });
+    ambientCredentials.current = credentialsFor('account-a');
+    const accountScope = resolveExternalSessionOperationAccountScope(activeServerDir, ambientCredentials.current.token);
+    if (!accountScope) throw new Error('expected Account A scope');
+    const record = admissionReadyRecord();
+    try {
+      await writeExternalSessionOperationRecord(activeServerDir, record, { accountScope });
+      const executor = createExternalSessionTakeoverAdmissionActionExecutor({
+        activeServerDir,
+        operationExclusion: createExternalSessionOperationExclusion({ activeServerDir, ownerId: 'account-admission-owner' }),
+        prepareSpawn: async () => {
+          ambientCredentials.current = credentialsFor('account-b');
+          return resolvedSpawn({ directory: '/workspace' });
+        },
+        spawnSession: async () => ({ type: 'error', errorCode: 'SPAWN_FAILED', errorMessage: 'native launch refused' }),
+        spawnResolvedTakeoverSession,
+        admissionWaiter: createPersistedTakeoverAdmissionWaiter(),
+        isHostedAdmissionAvailable: () => true,
+        publishProgress: async () => undefined,
+      });
+      await expect(executor.resume({
+        sessionId: record.request.sessionId, operationId: record.operationId, revision: record.revision,
+      })).resolves.toMatchObject({
+        ok: true, progress: { status: 'failed', error: { code: 'admission_failed' } },
+      });
+      await expect(readExternalSessionOperationRecord(activeServerDir, record.operationId)).resolves.toBeNull();
+      await expect(readExternalSessionOperationRecord(activeServerDir, record.operationId, accountScope))
+        .resolves.toMatchObject({ status: 'failed', phase: 'admitting' });
+    } finally {
+      await rm(activeServerDir, { recursive: true, force: true });
+    }
+  });
   it('writes the canonical agentId-only conversion tombstone', () => {
     expect(buildPersistedTakeoverRetiredMetadata({
       metadata: {
@@ -352,9 +406,23 @@ describe('external-session persisted takeover admission action', () => {
       source: { kind: 'jsonl', path: '/tmp/session.jsonl' },
     } as never;
     try {
+      const admissionWaiter = createPersistedTakeoverAdmissionWaiter();
+      const resolveSpawnOptions = vi.fn(async (): Promise<ExternalTakeoverSpawnResolution> => {
+        order.push('resolve');
+        return {
+          ok: true,
+          value: {
+            ...resolvedSpawn({
+              directory: '/workspace',
+              existingSessionId: initial.request.sessionId,
+            }),
+            remoteSessionId: initial.request.source.remoteSessionId,
+          },
+        };
+      });
       const owner = createExternalSessionPersistedTakeoverAdmissionOwner({
         activeServerDir,
-        admissionWaiter: createPersistedTakeoverAdmissionWaiter(),
+        admissionWaiter,
         isFollowSuspended: () => followSuspended,
         suspendFollow,
         sendHistoricalCommand: vi.fn(),
@@ -369,19 +437,7 @@ describe('external-session persisted takeover admission action', () => {
             quiescence: createStoppedTakeoverQuiescenceFixture(initial),
           };
         }),
-        resolveSpawnOptions: vi.fn(async () => {
-          order.push('resolve');
-          return {
-            ok: true as const,
-            value: {
-              ...resolvedSpawn({
-                directory: '/workspace',
-                existingSessionId: initial.request.sessionId,
-              }),
-              remoteSessionId: initial.request.source.remoteSessionId,
-            },
-          };
-        }),
+        resolveSpawnOptions,
       });
 
       await expect(owner.prepareSpawn(running)).resolves.toEqual({
@@ -396,6 +452,37 @@ describe('external-session persisted takeover admission action', () => {
         reason: 'takeover',
       });
       expect(order).toEqual(['suspend', 'load', 'resolve']);
+
+      await writeExternalSessionOperationRecord(activeServerDir, initial);
+      resolveSpawnOptions.mockResolvedValueOnce({ ok: false, code: 'timeout' });
+      const spawnSession = vi.fn();
+      const executor = createExternalSessionTakeoverAdmissionActionExecutor({
+        activeServerDir,
+        operationExclusion: createExternalSessionOperationExclusion({
+          activeServerDir, ownerId: 'native-takeover-refusal',
+        }),
+        prepareSpawn: owner.prepareSpawn,
+        reconcileRuntimeBindingFailure: owner.reconcileRuntimeBindingFailure,
+        spawnResolvedTakeoverSession,
+        spawnSession,
+        admissionWaiter,
+        isHostedAdmissionAvailable: () => true,
+      });
+      const response = await executor.resume({
+        sessionId: initial.request.sessionId, operationId: initial.operationId, revision: initial.revision,
+      });
+      const failureCause = { phase: 'external_session.takeover_launch', nativeErrorCode: 'timeout' };
+      expect(response).toMatchObject({
+        ok: true,
+        progress: {
+          status: 'failed', phase: 'admitting', currentStorageState: 'snapshot_complete',
+          retryTargetPhase: 'admitting', error: { code: 'admission_failed', retryable: true, failureCause },
+        },
+      });
+      expect(projectExternalSessionOperationActionResultV1(response, initial.request.sessionId)).toMatchObject({
+        ok: true, presentation: { status: 'failed' }, failureCause,
+      });
+      expect(spawnSession).not.toHaveBeenCalled();
     } finally {
       await rm(activeServerDir, { recursive: true, force: true });
     }
@@ -652,10 +739,7 @@ describe('external-session persisted takeover admission action', () => {
                 ownerId: 'takeover-admission-test',
                 request: operationRequest,
                 acquiredAtMs: 1,
-                renewedAtMs: 1,
-                expiresAtMs: 20_001,
               },
-              renew: async () => true,
               release,
             },
           })),
@@ -787,10 +871,7 @@ describe('external-session persisted takeover admission action', () => {
                 ownerId: 'takeover-admission-test',
                 request: operationRequest,
                 acquiredAtMs: 1,
-                renewedAtMs: 1,
-                expiresAtMs: 20_001,
               },
-              renew: async () => true,
               release,
             },
           })),
@@ -915,10 +996,7 @@ describe('external-session persisted takeover admission action', () => {
                 ownerId: 'takeover-admission-test',
                 request: operationRequest,
                 acquiredAtMs: 1,
-                renewedAtMs: 1,
-                expiresAtMs: 20_001,
               },
-              renew: async () => true,
               release,
             },
           })),
@@ -1039,17 +1117,18 @@ describe('external-session persisted takeover admission action', () => {
           attemptId: 'attempt-1',
         }));
         if (!admission) throw new Error('Expected pending exact admission');
-        const pidToAwaiter = new Map<number, (session: import('@/daemon/types').TrackedSession) => void>();
+        const spawnAwaiterByKey = new Map<SessionTrackingKey, (session: import('@/daemon/types').TrackedSession) => void>();
         const startup = waitForSessionWebhook({
+          trackingKey: legacyPidSessionTrackingKey(4202),
           pid: 4202,
-          pidToAwaiter,
-          pidToSpawnResultResolver: new Map(),
-          pidToSpawnWebhookTimeout: new Map(),
+          spawnAwaiterByKey,
+          spawnResultResolverByKey: new Map(),
+          spawnWebhookTimeoutByKey: new Map(),
           takeoverAdmission: admission,
           timeoutMs: 20,
           timeoutErrorMessage: 'startup timed out',
         });
-        pidToAwaiter.get(4202)?.({ pid: 4202, startedBy: 'daemon', happySessionId: initial.request.sessionId });
+        spawnAwaiterByKey.get(legacyPidSessionTrackingKey(4202))?.({ trackingKey: legacyPidSessionTrackingKey(4202), pid: 4202, startedBy: 'daemon', happySessionId: initial.request.sessionId });
         return await startup;
       });
       const executor = createExternalSessionTakeoverAdmissionActionExecutor({
@@ -1064,10 +1143,7 @@ describe('external-session persisted takeover admission action', () => {
                 ownerId: 'takeover-admission-test',
                 request: operationRequest,
                 acquiredAtMs: 1,
-                renewedAtMs: 1,
-                expiresAtMs: 20_001,
               },
-              renew: async () => true,
               release,
             },
           })),
@@ -1310,10 +1386,7 @@ describe('external-session persisted takeover admission action', () => {
                 ownerId: 'takeover-admission-test',
                 request: operationRequest,
                 acquiredAtMs: 1,
-                renewedAtMs: 1,
-                expiresAtMs: 20_001,
               },
-              renew: async () => true,
               release,
             },
           })),
@@ -1359,6 +1432,65 @@ describe('external-session persisted takeover admission action', () => {
         error: { code: 'admission_failed' },
       });
       expect(release).toHaveBeenCalledOnce();
+    } finally {
+      await rm(activeServerDir, { recursive: true, force: true });
+    }
+  });
+
+  it('retains the native launch refusal when retrying an already hosted takeover', async () => {
+    const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-hosted-takeover-launch-refusal-'));
+    const admissionWaiter = createPersistedTakeoverAdmissionWaiter();
+    const initial: ExternalSessionOperationRecordV1 = {
+      ...runtimeBoundReadyRecord(),
+      status: 'failed',
+      retryTargetPhase: 'spawning',
+      error: { code: 'spawn_failed', message: 'Previous start failed.', retryable: true, occurredAtMs: 3 },
+    };
+    try {
+      await writeExternalSessionOperationRecord(activeServerDir, initial);
+      const owner = createExternalSessionPersistedTakeoverAdmissionOwner({
+        activeServerDir,
+        admissionWaiter,
+        isFollowSuspended: () => true,
+        suspendFollow: async () => undefined,
+        sendHistoricalCommand: vi.fn(),
+        loadCanonicalTarget: async () => ({
+          rawSession: {
+            metadataVersion: initial.canonicalOwnerEvidence.linkedSessionRevision + 1,
+            currentStorageState: 'hosted', acceptedThroughServerSeq: null, active: true, thinking: false,
+          },
+          machineId: initial.request.source.machineId,
+          remoteSessionId: initial.request.source.remoteSessionId,
+          linkGeneration: initial.request.source.linkGeneration,
+        }) as never,
+        resolveSpawnOptions: async () => ({ ok: false, code: 'agent_error' }),
+      });
+      const spawnSession = vi.fn();
+      const executor = createExternalSessionTakeoverAdmissionActionExecutor({
+        activeServerDir,
+        operationExclusion: createExternalSessionOperationExclusion({
+          activeServerDir, ownerId: 'native-takeover-refusal',
+        }),
+        prepareSpawn: owner.prepareSpawn,
+        reconcileRuntimeBindingFailure: owner.reconcileRuntimeBindingFailure,
+        spawnResolvedTakeoverSession,
+        spawnSession,
+        admissionWaiter,
+        isHostedAdmissionAvailable: () => true,
+      });
+      await expect(executor.retry({
+        sessionId: initial.request.sessionId, operationId: initial.operationId, revision: initial.revision,
+      })).resolves.toMatchObject({
+        ok: true,
+        progress: {
+          status: 'failed', phase: 'spawning', currentStorageState: 'hosted', retryTargetPhase: 'spawning',
+          error: {
+            code: 'spawn_failed', retryable: true,
+            failureCause: { phase: 'external_session.takeover_launch', nativeErrorCode: 'agent_error' },
+          },
+        },
+      });
+      expect(spawnSession).not.toHaveBeenCalled();
     } finally {
       await rm(activeServerDir, { recursive: true, force: true });
     }
@@ -1457,10 +1589,7 @@ describe('external-session persisted takeover admission action', () => {
                 ownerId: 'takeover-admission-test',
                 request: operationRequest,
                 acquiredAtMs: 1,
-                renewedAtMs: 1,
-                expiresAtMs: 20_001,
               },
-              renew: async () => true,
               release,
             },
           })),
@@ -1555,10 +1684,7 @@ describe('external-session persisted takeover admission action', () => {
                 ownerId: 'takeover-admission-test',
                 request: operationRequest,
                 acquiredAtMs: 1,
-                renewedAtMs: 1,
-                expiresAtMs: 20_001,
               },
-              renew: async () => true,
               release,
             },
           })),
@@ -1659,10 +1785,7 @@ describe('external-session persisted takeover admission action', () => {
                 ownerId: 'takeover-admission-test',
                 request: operationRequest,
                 acquiredAtMs: 1,
-                renewedAtMs: 1,
-                expiresAtMs: 20_001,
               },
-              renew: async () => true,
               release,
             },
           })),
@@ -1754,10 +1877,7 @@ describe('external-session persisted takeover admission action', () => {
                 ownerId: 'takeover-admission-test',
                 request: operationRequest,
                 acquiredAtMs: 1,
-                renewedAtMs: 1,
-                expiresAtMs: 20_001,
               },
-              renew: async () => true,
               release,
             },
           })),
@@ -1839,10 +1959,7 @@ describe('external-session persisted takeover admission action', () => {
                 ownerId: 'takeover-admission-test',
                 request: operationRequest,
                 acquiredAtMs: 1,
-                renewedAtMs: 1,
-                expiresAtMs: 20_001,
               },
-              renew: async () => true,
               release,
             },
           })),
@@ -1906,93 +2023,15 @@ describe('external-session persisted takeover admission action', () => {
     }
   });
 
-  it('revokes exact admission and recovers precommit state when the local claim is lost', async () => {
-    const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-takeover-admission-'));
-    const waiter = createPersistedTakeoverAdmissionWaiter();
-    const release = vi.fn(async () => undefined);
-    let spawnStarted = false;
-    const renew = vi.fn(async () => !spawnStarted);
-    const spawnSession = vi.fn(async () => {
-      spawnStarted = true;
-      return {
-        type: 'success' as const,
-        sessionId: 'session-1',
-      };
-    });
-    try {
-      const initial = admissionReadyRecord();
-      await writeExternalSessionOperationRecord(activeServerDir, initial);
-      const executor = createExternalSessionTakeoverAdmissionActionExecutor({
-        activeServerDir,
-        operationExclusion: {
-          acquire: vi.fn(async (operationRequest) => ({
-            status: 'acquired' as const,
-            claim: {
-              record: {
-                schemaVersion: 2 as const,
-                claimId: 'resume-claim-1',
-                ownerId: 'takeover-admission-test',
-                request: operationRequest,
-                acquiredAtMs: 1,
-                renewedAtMs: 1,
-                expiresAtMs: 20_001,
-              },
-              renew,
-              release,
-            },
-          })),
-        },
-        prepareSpawn: async () => resolvedSpawn({
-          directory: '/workspace',
-          existingSessionId: 'session-1',
-        }),
-        spawnResolvedTakeoverSession,
-        spawnSession,
-        admissionWaiter: waiter,
-        isHostedAdmissionAvailable: () => true,
-        createAttemptId: () => 'attempt-1',
-        nowMs: () => 100,
-        claimRenewalIntervalMs: 1,
-      });
-      const resultPromise = executor.resume({
-        sessionId: 'session-1',
-        operationId: initial.operationId,
-        revision: initial.revision,
-      });
 
-      await vi.waitFor(() => expect(spawnSession).toHaveBeenCalledOnce());
-      await vi.waitFor(() => expect(renew).toHaveBeenCalled());
-      await expect(resultPromise).resolves.toMatchObject({
-        ok: true,
-        progress: {
-          status: 'failed',
-          phase: 'admitting',
-          currentStorageState: 'snapshot_complete',
-          retryTargetPhase: 'admitting',
-          error: { code: 'admission_failed', retryable: true },
-        },
-      });
-      const correlation = persistedAdmissionWaiterCorrelation({
-        operationId: initial.operationId,
-        attemptId: 'attempt-1',
-      });
-      expect(waiter.isPending(correlation)).toBe(false);
-      expect(waiter.settle(correlation, { status: 'committed' })).toBe(false);
-      expect(waiter.reserveRuntimeBound(correlation).status).toBe('unavailable');
-      await expect(readExternalSessionOperationRecord(activeServerDir, initial.operationId)).resolves.toMatchObject({
-        status: 'failed',
-        phase: 'admitting',
-        bindings: { targetRuntimeAttemptId: 'attempt-1' },
-      });
-      expect(release).toHaveBeenCalledOnce();
-    } finally {
-      await rm(activeServerDir, { recursive: true, force: true });
-    }
-  });
 
   it.each([
     'publish',
     'prepare_spawn',
+    'prepare_source_advanced',
+    'prepare_source_changed',
+    'prepare_not_allowed',
+    'prepare_reconciliation_required',
     'register_wait',
     'spawn',
   ] as const)(
@@ -2026,10 +2065,34 @@ describe('external-session persisted takeover admission action', () => {
         type: 'success' as const,
         sessionId: 'session-1',
       }));
+      const initial = admissionReadyRecord();
+      const sourceCursor = 'source-cursor-b';
       if (failureStage === 'publish') {
         publishProgress.mockRejectedValueOnce(new Error('publish failed'));
       } else if (failureStage === 'prepare_spawn') {
         prepareSpawn.mockRejectedValueOnce(new Error('prepare failed'));
+      } else if (failureStage === 'prepare_source_advanced') {
+        prepareSpawn.mockImplementationOnce(async () => {
+          await assertExternalSessionPersistedTakeoverSourceContinuity({
+            record: { ...initial, canonicalOwnerEvidence: {
+              ...initial.canonicalOwnerEvidence,
+              sourceSnapshotEvidenceRef: sourceCursor,
+            } },
+            providerOps: { readAfterTranscript: async () => ({
+              outcome: 'advanced', items: [], nextCursor: 'source-cursor-c',
+              boundary: 'source-boundary-c', hasMore: false,
+            }) },
+            source: { kind: 'jsonl' },
+            requirement: 'already_current_for_admission',
+          });
+          throw new Error('Expected admission continuity to require catch-up');
+        });
+      } else if (failureStage === 'prepare_source_changed') {
+        prepareSpawn.mockRejectedValueOnce(new ExternalSessionPersistedTakeoverPreflightError('source_changed', 'Captured source changed.'));
+      } else if (failureStage === 'prepare_not_allowed') {
+        prepareSpawn.mockRejectedValueOnce(new ExternalSessionPersistedTakeoverPreflightError('not_allowed', 'The external process is still running.'));
+      } else if (failureStage === 'prepare_reconciliation_required') {
+        prepareSpawn.mockRejectedValueOnce(new ExternalSessionPersistedTakeoverPreflightError('reconciliation_required', 'The linked metadata needs reconciliation.'));
       } else if (failureStage === 'register_wait') {
         registerAdmissionWait.mockImplementationOnce(() => {
           throw new Error('wait registration failed');
@@ -2038,8 +2101,10 @@ describe('external-session persisted takeover admission action', () => {
         spawnSession.mockRejectedValueOnce(new Error('spawn outcome ambiguous'));
       }
       try {
-        const initial = admissionReadyRecord();
-        await writeExternalSessionOperationRecord(activeServerDir, initial);
+        await writeExternalSessionOperationRecord(activeServerDir, failureStage === 'prepare_source_advanced' ? {
+          ...initial, bindings: { ...initial.bindings, historicalImportJobId: 'original-import' },
+          canonicalOwnerEvidence: { ...initial.canonicalOwnerEvidence, sourceSnapshotEvidenceRef: sourceCursor },
+        } : initial);
         const executor = createExternalSessionTakeoverAdmissionActionExecutor({
           activeServerDir,
           operationExclusion: {
@@ -2052,10 +2117,7 @@ describe('external-session persisted takeover admission action', () => {
                   ownerId: 'takeover-admission-test',
                   request: operationRequest,
                   acquiredAtMs: 1,
-                  renewedAtMs: 1,
-                  expiresAtMs: 20_001,
               },
-              renew: async () => true,
               release,
             },
           })),
@@ -2080,6 +2142,40 @@ describe('external-session persisted takeover admission action', () => {
           revision: initial.revision,
         });
 
+        if (failureStage === 'prepare_source_advanced') {
+          expect(result).toMatchObject({ ok: true, progress: {
+            revision: initial.revision + 2,
+            status: 'awaiting_user_resume',
+            phase: 'final_catch_up',
+            currentStorageState: 'snapshot_complete',
+          } });
+          const settled = await readExternalSessionOperationRecord(activeServerDir, initial.operationId);
+          expect(settled).toMatchObject({
+            priorStableStorage: { state: 'snapshot_complete', publication: initial.publication },
+            fence: { kind: 'incomplete_update', publication: initial.publication },
+            checkpoint: { acceptedThroughServerSeq: 3 },
+            bindings: { historicalImportJobId: 'original-import' },
+            canonicalOwnerEvidence: { sourceSnapshotEvidenceRef: sourceCursor },
+          });
+          expect(spawnSession).not.toHaveBeenCalled();
+          expect(release).toHaveBeenCalledOnce();
+          return;
+        }
+        if (failureStage === 'prepare_not_allowed' || failureStage === 'prepare_reconciliation_required') {
+          expect(result).toMatchObject({
+            ok: false,
+            error: { code: failureStage === 'prepare_not_allowed' ? 'not_allowed' : 'reconciliation_required' },
+          });
+          const settled = await readExternalSessionOperationRecord(activeServerDir, initial.operationId);
+          expect(settled).toMatchObject({ status: 'awaiting_user_resume', phase: 'admitting' });
+          expect(settled?.error).toBeUndefined();
+          if (!settled) throw new Error('Expected the settled local operation');
+          expect(isExternalSessionPersistedTakeoverAdmissionReady(settled)).toBe(true);
+          expect(spawnSession).not.toHaveBeenCalled();
+          expect(release).toHaveBeenCalledOnce();
+          return;
+        }
+        const code = failureStage === 'prepare_source_changed' ? 'source_changed' : 'admission_failed';
         expect(result).toMatchObject({
           ok: true,
           progress: {
@@ -2087,7 +2183,7 @@ describe('external-session persisted takeover admission action', () => {
             status: 'failed',
             phase: 'admitting',
             retryTargetPhase: 'admitting',
-            error: { code: 'admission_failed', retryable: true },
+            error: { code, retryable: true },
           },
         });
         const failed = await readExternalSessionOperationRecord(
@@ -2103,7 +2199,7 @@ describe('external-session persisted takeover admission action', () => {
             operationClaimId: 'resume-claim-1',
             targetRuntimeAttemptId: 'attempt-1',
           },
-          error: { code: 'admission_failed', retryable: true },
+          error: { code, retryable: true },
         });
         expect(publishProgress).toHaveBeenLastCalledWith({
           sessionId: 'session-1',
@@ -2113,11 +2209,16 @@ describe('external-session persisted takeover admission action', () => {
           }),
         });
         expect(release).toHaveBeenCalledOnce();
-        expect(debugLog).toHaveBeenCalledWith('[externalSessions][internal_error]', expect.objectContaining({
-          context: `external_session.takeover_admission.${failureStage}`,
-          errorCode: 'internal_error',
-          errorKind: 'error',
-        }));
+        if (failureStage === 'prepare_source_changed') {
+          if (!failed) throw new Error('Expected the settled local operation');
+          expect(isExternalSessionPersistedTakeoverAdmissionReady(failed)).toBe(true);
+        } else {
+          expect(debugLog).toHaveBeenCalledWith('[externalSessions][internal_error]', expect.objectContaining({
+            context: `external_session.takeover_admission.${failureStage}`,
+            errorCode: 'internal_error',
+            errorKind: 'error',
+          }));
+        }
       } finally {
         debugLog.mockRestore();
         await rm(activeServerDir, { recursive: true, force: true });

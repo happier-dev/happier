@@ -1,0 +1,176 @@
+
+  /* Databases hero: balanced display lines and lede. */
+  .ed--databases .ed-hero__words--center h1 { max-width: min(980px, 100%); }
+  .ed--databases .ed-hero__words--center .ed-hero__lede { max-width: min(740px, 100%); }
+
+  /* Ecosystem wall: 12 marks in two balanced rows of 6 on desktop, 4 on tablet, 3 on phone. */
+  .ed--databases .ed-eco__wall { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: clamp(22px, 2.6vw, 34px) clamp(12px, 2vw, 28px); width: 100%; max-width: 1020px; }
+  .ed--databases .ed-eco__fig { min-width: 0; }
+  .ed--databases .ed-eco__fig span { white-space: normal; text-wrap: balance; }
+  @media (max-width: 960px) { .ed--databases .ed-eco__wall { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+  @media (max-width: 639px) {
+    .ed--databases .ed-eco__wall { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px 10px; }
+    .ed--databases .ed-eco__fig span { font-size: 12px; }
+  }
+
+  /* ── #engines: where databases come from, and what each engine supports. A stage (.ed-sheet) with a rail of sources
+     and a glass table; "Yes" is quiet ink, "No" is faint, specific limits are spelled out. ─────────────────────────── */
+  .dbm { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: clamp(16px, 2vw, 26px); padding: clamp(16px, 2.2vw, 28px); align-items: start; }
+  .dbm__k { margin: 4px 0 8px 12px; font-size: 13px; color: var(--fg-3); }
+  .dbm__src .ed-rail { padding: 0; }
+  .dbm__src .ed-rail > li { align-items: flex-start; min-height: 56px; }
+  .dbm__src canvas { flex: none; width: 24px; height: 24px; margin-top: 2px; }
+  .dbm__src li > span { display: grid; gap: 2px; min-width: 0; }
+  .dbm__src b { font: 500 14.5px/1.3 var(--sans); color: var(--fg); }
+  .dbm__tbl { padding: 8px 18px 10px; display: grid; }
+  .dbm__tr { display: grid; grid-template-columns: minmax(0, 1.5fr) repeat(3, minmax(0, 1fr)); align-items: center; column-gap: 12px; min-height: 42px; padding: 6px 0; position: relative; font-size: 13.5px; line-height: 1.35; color: var(--fg-2); }
+  .dbm__tr + .dbm__tr::before { content: ""; position: absolute; top: 0; left: 0; right: 0; height: 1px; background: var(--line); }
+  .dbm__tr > [role="rowheader"] { color: var(--fg); }
+  .dbm__tr--head { min-height: 46px; font-size: 13px; font-weight: 500; color: var(--fg); }
+  .dbm__tr--head > span { display: inline-flex; align-items: center; gap: 6px; }
+  .dbm__tr--head canvas { width: 18px; height: 18px; flex: none; }
+  .dbm__tr--head > span:first-child { color: var(--fg-3); font-weight: 400; }
+  .dbm__y { color: var(--fg); }
+  .dbm__y::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 7px; border-radius: 50%; background: var(--live); vertical-align: 1px; }
+  .dbm__n { color: var(--fg-4, var(--fg-3)); opacity: .7; }
+  @media (max-width: 960px) { .dbm { grid-template-columns: minmax(0, 1fr); } }
+  @media (max-width: 639px) {
+    .dbm { padding: 12px; }
+    .dbm__tbl { padding: 6px 12px 8px; overflow-x: auto; }
+    .dbm__tr { grid-template-columns: minmax(0, 1.2fr) repeat(3, minmax(0, 1fr)); column-gap: 6px; font-size: 12px; min-width: 0; }
+    .dbm__tr--head { font-size: 11.5px; overflow-wrap: anywhere; }
+    .dbm__tr--head canvas { display: none; }
+    .dbm__y::before { margin-right: 5px; }
+  }
+
+  /* ── #agent-access-sim: a recreation of the real "Access to …" sheet (lab dbAccess-sheet, DeploymentDatabaseAccessSettings)
+     on the left, the per-request verdicts from the one access decision on the right. ───────────────────────────────── */
+  .dba { display: grid; gap: 16px; }
+  .dba__bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 20px; }
+  .dba__hint { margin: 0; font-size: 13.5px; line-height: 1.45; color: var(--fg-3); text-wrap: pretty; }
+  .dba__grid { display: grid; grid-template-columns: minmax(0, 6fr) minmax(0, 6fr); gap: clamp(16px, 2vw, 26px); padding: clamp(16px, 2.2vw, 28px); align-items: start; }
+  .dba__sheet { padding: 20px 22px 22px; display: grid; }
+  /* The three databases' sheets share one grid cell; the sheet keeps the tallest and only the chosen one shows. */
+  .dba__state { grid-area: 1 / 1; display: grid; align-content: start; gap: 18px; min-width: 0; }
+  .dba__state:not([data-on]) { visibility: hidden; }
+  .dba__h { display: flex; align-items: flex-start; gap: 12px; }
+  .dba__h canvas { flex: none; width: 28px; height: 28px; margin-top: 2px; }
+  .dba__h > span { display: grid; gap: 3px; }
+  .dba__h b { font: 500 17px/1.25 var(--sans); letter-spacing: -0.01em; color: var(--fg); }
+  .dba__h small { font-size: 13px; color: var(--fg-3); }
+  .dba__sec { display: grid; gap: 10px; }
+  .dba__sec h4 { margin: 0; font: 500 14.5px/1.3 var(--sans); color: var(--fg); }
+  .dba__sub, .dba__note { margin: -4px 0 0; font-size: 13px; line-height: 1.45; color: var(--fg-3); text-wrap: pretty; }
+  .dba__note { margin: 0; color: var(--fg-2); }
+  .dba__modes { width: 100%; }
+  .dba__modes > button { flex: 1 1 auto; justify-content: center; cursor: default; }
+  .dba__sheet .ed-seg > button { cursor: default; }
+  .dba__people { padding: 0; }
+  .dba__people > li { align-items: flex-start; min-height: 52px; }
+  .dba__people li > span { display: block; min-width: 0; }
+  .dba__people small { display: block; margin-top: 2px; }
+  .dba__people b { font: 500 14px/1.3 var(--sans); color: var(--fg); }
+  .dba__people em { font-style: normal; font-size: 12.5px; color: var(--fg-3); }
+  .dba__people em { margin-left: 4px; }
+  .dba__add { color: var(--fg-2); font-size: 13.5px; }
+  .dba__av { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; font: 600 11px/1 var(--sans); font-style: normal; color: var(--fg); background: var(--fill-2); box-shadow: inset 0 0 0 1px var(--line); }
+  .dba__av--sq { width: 28px; height: 28px; border-radius: 8px; margin-top: 1px; }
+  .dba__row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; padding-top: 4px; font-size: 13.5px; color: var(--fg-2); }
+
+  .dba__out { display: grid; gap: 12px; min-width: 0; padding-top: 4px; }
+  .dba__k { margin: 0; font-size: 13px; color: var(--fg-3); }
+  .dba__askers { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .dba__asker { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 10px 12px; border-radius: var(--r-3); text-align: left; background: transparent; box-shadow: inset 0 0 0 1px var(--line); transition: background-color .2s, box-shadow .2s; }
+  .dba__asker:hover { background: var(--fill); }
+  .dba__asker[aria-checked="true"] { background: var(--fill-2); box-shadow: inset 0 0 0 1px var(--line-2); }
+  .dba__asker:focus-visible { outline: 2px solid var(--azure); outline-offset: 2px; }
+  .dba__asker canvas { flex: none; width: 22px; height: 22px; }
+  .dba__asker span { display: grid; gap: 1px; min-width: 0; }
+  .dba__asker b { font: 500 13.5px/1.25 var(--sans); color: var(--fg); }
+  .dba__asker small { font-size: 12px; line-height: 1.3; color: var(--fg-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dba__sum { margin: 4px 0 0; font-size: 14.5px; line-height: 1.45; color: var(--fg); }
+  .dba__list { list-style: none; margin: 0; padding: 0; }
+  .dba__op { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; align-items: start; column-gap: 12px; padding: 12px 0 13px; position: relative; }
+  .dba__op + .dba__op::before { content: ""; position: absolute; top: 0; left: 36px; right: 0; height: 1px; background: var(--line); }
+  .dba__op > canvas { width: 24px; height: 24px; margin-top: 1px; }
+  .dba__txt b { display: block; font: 500 14px/1.35 var(--sans); color: var(--fg); }
+  .dba__txt p { margin: 3px 0 0; font-size: 13px; line-height: 1.45; color: var(--fg-2); text-wrap: pretty; }
+  .dba__op.is-flip .ed-chip { animation: dba-flip .34s var(--ease-out); }
+  .dba__op.is-flip [data-why] { animation: dba-why .26s var(--ease-out); }
+  @keyframes dba-flip { from { opacity: .35; transform: scale(.95); } to { opacity: 1; transform: none; } }
+  @keyframes dba-why { from { opacity: .4; } to { opacity: 1; } }
+  @media (prefers-reduced-motion: reduce) { .dba__op .ed-chip, .dba__op [data-why] { animation: none !important; } }
+
+  @media (max-width: 960px) { .dba__grid { grid-template-columns: minmax(0, 1fr); } }
+  @media (max-width: 639px) {
+    .dba__grid { padding: 12px; }
+    .dba__sheet { padding: 16px; }
+    .dba__modes > button { flex: 1 1 45%; padding: 0 8px; font-size: 12.5px; }
+    .dba__op { grid-template-columns: 22px minmax(0, 1fr); row-gap: 8px; }
+    .dba__op > .ed-chip { grid-column: 2; justify-self: start; }
+    .dba__op + .dba__op::before { left: 34px; }
+  }
+
+/* R19 · Phones show each demo's one idea; the full demo stays on wider screens.
+   #engines: your databases come from everywhere you work, with what each engine supports. The seven sources keep their
+   names (their detail lines return on wider screens); the matrix keeps the four rows where the engines differ most
+   (browse, query plans, slow statements, index advice) and the rest return on wider screens.
+   #agent-access-sim: every request to the database is checked for the person or agent asking. The agents choice, who is
+   asking and the five operations with their result stay; the people editor, the explanations, "Agent changes" and the
+   environment hint return on wider screens. Each operation shows its result to the right of its name, since the result is
+   a short value. The matrix's engine names wrap between words, never inside one. */
+@media (max-width: 720px) {
+  .dbm__src small { display: none; }
+  .dbm__src .ed-rail > li { min-height: 0; align-items: center; }
+  .dbm__tbl > .dbm__tr:not(.dbm__tr--head):not(:nth-child(2), :nth-child(4), :nth-child(7), :nth-child(10)) { display: none; }
+  .dba__state > .dba__sec:first-of-type, .dba__sub, .dba__sheet .dba__row, .dba__txt p, .dba__hint { display: none; }
+  .dba__op { grid-template-columns: 22px minmax(0, 1fr) auto; align-items: center; padding: 11px 0 12px; }
+  .dba__op > .ed-chip { grid-column: 3; justify-self: end; }
+  .dbm__tr { grid-template-columns: minmax(0, 1.1fr) repeat(3, minmax(0, 1fr)); }
+  .dbm__tr--head { overflow-wrap: normal; font-size: 11px; }
+}
+@media (max-width: 380px) {
+  .dbm__tr--head { font-size: 10.5px; }
+}
+
+/* ── #data-views: one saved query, its Verified revision and the Draft an edit creates. Words on the left, one .aui
+   window on the right. The draft slot is always there (No draft / Rev 4 · Draft), so the window never changes height. */
+.ed--databases .dbv { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); column-gap: var(--gap); row-gap: 28px; align-items: center; }
+.ed--databases .dbv__text { min-width: 0; }
+.ed--databases .dbv__text .ed-spot__pts { margin-top: 0; }
+.ed--databases .dbv__text strong { font-weight: 500; color: var(--fg); }
+.ed--databases .dbv__links { display: flex; flex-wrap: wrap; gap: 10px 24px; margin: 26px 0 0; }
+.ed--databases .dbv__card { padding: 18px 20px 18px; gap: 0; font-size: 13px; }
+.ed--databases .dbv__head { display: flex; align-items: center; gap: 12px; }
+.ed--databases .dbv__t { display: grid; flex: 1; gap: 2px; min-width: 0; }
+.ed--databases .dbv__t b { font-size: 14.5px; font-weight: 600; line-height: 1.3; }
+.ed--databases .dbv__t small { font-size: 12px; line-height: 1.3; color: var(--fg-3); }
+.ed--databases .dbv__btn { flex: none; justify-items: center; height: 30px; padding: 0 12px; border-radius: 9px; font: 500 13px/30px var(--sans); color: var(--fg); background: var(--aui-fill); cursor: pointer; transition: background-color .2s; }
+.ed--databases .dbv__btn:hover { background: var(--aui-fill-2); }
+.ed--databases .dbv__btn:focus-visible { outline: 2px solid var(--azure); outline-offset: 2px; }
+.ed--databases .dbv__sql { margin: 14px 0 0; padding: 12px 14px; overflow: hidden; border-radius: 10px; font: 400 12px/1.6 var(--mono); color: var(--fg-2); white-space: pre; background: var(--aui-fill); }
+.ed--databases .dbv__sql .c-sun { color: var(--sun-ink); }
+.ed--databases .dbv__sql mark { padding: 0 2px; border-radius: 3px; color: var(--fg); background: color-mix(in srgb, var(--sun) 22%, transparent); }
+.ed--databases .dbv__revs { margin: 12px 0 0; }
+.ed--databases .dbv__revs li { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; border-bottom: 1px solid var(--aui-hair); }
+.ed--databases .dbv__revs small { font-size: 12.5px; line-height: 1.35; color: var(--fg-3); text-align: right; }
+.ed--databases .dbv__rev { display: inline-flex; flex: none; align-items: center; gap: 8px; min-height: 24px; }
+.ed--databases .dbv__rev b { font-size: 13.5px; font-weight: 600; }
+.ed--databases .dbv__rev--none b { font-weight: 500; color: var(--fg-3); }
+.ed--databases .dbv__k { margin-top: 14px !important; font-size: 12px; font-weight: 500; color: var(--fg-3); }
+.ed--databases .dbv__uses { display: grid; gap: 8px; margin-top: 8px !important; }
+.ed--databases .dbv__uses li { display: grid; grid-template-columns: 28px auto minmax(0, 1fr); align-items: center; gap: 10px; }
+.ed--databases .dbv__ico { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; color: var(--fg-2); }
+.ed--databases .dbv__uses b { font-size: 13.5px; font-weight: 500; }
+.ed--databases .dbv__uses small { font-size: 12.5px; color: var(--fg-3); text-align: right; }
+@media (max-width: 1023px) {
+  .ed--databases .dbv { grid-template-columns: minmax(0, 1fr); }
+  .ed--databases .dbv__text .ed-spot__pts { max-width: 62ch; }
+}
+/* Phone: the SQL steps down a size and each revision’s note sits under its name. */
+@media (max-width: 639px) {
+  .ed--databases .dbv__card { padding: 14px; }
+  .ed--databases .dbv__sql { font-size: 11px; padding: 10px 12px; }
+  .ed--databases .dbv__revs li { flex-direction: column; align-items: flex-start; justify-content: center; gap: 3px; padding: 8px 0; }
+  .ed--databases .dbv__revs small { text-align: left; }
+}

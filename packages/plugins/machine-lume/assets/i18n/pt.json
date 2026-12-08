@@ -1,4 +1,7 @@
 {
+  "machineLume.configure.macosVmCount": "{count} de {limit} máquinas virtuais macOS em execução neste Mac",
+  "machineLume.configure.macosVmCountUnavailable": "Número de máquinas virtuais macOS em execução neste Mac indisponível",
+  "machineLume.configure.macosVmLimitReached": "Limite de VMs macOS do host atingido: {count}/{limit} estão em execução. Pare uma VM macOS neste host e tente novamente.",
   "machineLume.presentation.lume_cache_enabled": "Pronto · cache de imagens ativada",
   "machineLume.presentation.lume_cache_disabled": "Pronto · cache de imagens desativada",
   "machineLume.presentation.lume_cache_unknown": "Pronto · estado do cache de imagens indisponível",
@@ -19,12 +22,14 @@
   "machineLume.configure.user": "Usuário SSH preparado",
   "machineLume.configure.userDescription": "A conta preparada explicitamente nesta imagem; ela nunca é deduzida do sistema hóspede.",
   "machineLume.configure.customSize": "Tamanho personalizado",
-  "machineLume.presentation.kind": "VM",
-  "machineLume.presentation.description": "Uma VM macOS ou Linux local com a imagem escolhida.",
+  "machineLume.presentation.kind": "máquina",
+  "machineLume.presentation.description": "Uma máquina macOS ou Linux local com a imagem escolhida.",
   "machineLume.presentation.ready": "Pronto",
   "machineLume.presentation.unavailable": "Indisponível",
   "machineLume.presentation.lume_not_installed": "Não instalado · baixe em cua.ai/docs/lume",
   "machineLume.presentation.lume_transport": "Lume não está em execução · inicie com lume serve",
   "machineLume.presentation.lume_http": "Conexão indisponível",
-  "machineLume.presentation.lume_response": "Resposta do ambiente indisponível"
+  "machineLume.presentation.lume_response": "Resposta do ambiente indisponível",
+"machineLume.configure.keepPasswordLogin": "Manter início de sessão com palavra-passe",
+"machineLume.configure.keepPasswordLoginDescription": "Permitir o início de sessão SSH com a palavra-passe da imagem. Deixe desativado para usar apenas chaves SSH. Aplica-se a convidados macOS."
 }

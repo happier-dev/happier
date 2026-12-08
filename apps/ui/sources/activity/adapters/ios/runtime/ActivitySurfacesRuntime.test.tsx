@@ -4,14 +4,20 @@ import { act } from 'react-test-renderer';
 import {
     buildLiveActivityRemoteUpdateCapabilityDiagnostics,
     PUSH_NOTIFICATION_ACTION_IDS,
+    RPC_METHODS,
     type LiveActivityRemoteUpdateCapabilityDiagnostics,
 } from '@happier-dev/protocol';
 
+import { createActivityLiveSessionTarget, createLiveActivityAskTarget } from '@happier-dev/protocol/activity/live/remoteUpdates';
+import { createHomeWidgetDecisionOffer } from '@/activity/actions/homeWidgetActionOffer';
+import { resolveActivityAttentionDeliveryPlan } from '@/activity/delivery/resolveActivityAttentionDeliveryPlan';
+import { projectHomeWidgetSnapshot } from '../widgets/homeWidgetData';
 import { settingsParse } from '@/sync/domains/settings/settings';
+import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
 import type { LiveActivitySnapshot } from '../liveActivities/buildLiveActivitySnapshots';
 
 import { createSessionFixture as createBaseSessionFixture, createSessionOwnerViewerFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
-import { renderScreen as renderActivityScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, renderScreen as renderActivityScreen, standardCleanup } from '@/dev/testkit';
 import { ActivityPersonalSessionMembershipProvider } from '@/activity/source/activityPersonalSessionMembership';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
@@ -302,6 +308,7 @@ vi.mock('socket.io-client', async (importOriginal) =>
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeWebMock({
+        DynamicColorIOS: ({ light }: { light: string }) => light,
         Platform: {
             get OS() {
                 return platformState.os;
@@ -353,6 +360,8 @@ vi.mock('expo-widgets', async (importOriginal) => {
 vi.mock('expo-modules-core', () => ({
     requireNativeModule: () => ({}),
     requireOptionalNativeModule: () => liveActivityAuthorizationState.module,
+    // Native view managers (the composer input) are resolved at import; none render in this runtime.
+    requireNativeViewManager: () => () => null,
 }));
 
 function publishActivityFixture(): void {
@@ -573,6 +582,8 @@ await import('./iosActivityWidgetModules');
 await loadSyncSingletonForTests();
 
 describe('ActivitySurfacesRuntime', () => {
+    let pendingPermissionResponse: Promise<{ ok: true }> | undefined;
+
     beforeEach(async () => {
         resetServerFeaturesClientForTests();
         for (const serverId of ACTIVITY_TEST_HOME_SERVER_IDS) {
@@ -580,7 +591,9 @@ describe('ActivitySurfacesRuntime', () => {
                 accountId: `account-${serverId}`, currentAccount: true, active: serverId === 'server-a' });
             activityHomes.answer(serverId, '/v2/account/session-delivery-mutes', { body: { scopes: [] } });
         }
-        installSessionActionRpcBoundary(() => ({ ok: true }));
+        pendingPermissionResponse = undefined;
+        installSessionActionRpcBoundary(request => request.method.endsWith(`:${RPC_METHODS.SESSION_PERMISSION_RESPOND}`)
+            ? pendingPermissionResponse ?? { ok: true } : { ok: true });
         // Observation only: dispatch, policy, admission and transport all remain real.
         const createExecutor = actionExecutor.createDefaultActionExecutor;
         vi.spyOn(actionExecutor, 'createDefaultActionExecutor').mockImplementation((options) => {
@@ -644,6 +657,7 @@ describe('ActivitySurfacesRuntime', () => {
     });
 
     afterEach(async () => {
+        setScreenSharingPrivacyActive(false);
         standardCleanup();
         const { stopConcurrentSessionCacheSync } = await import('@/sync/runtime/orchestration/concurrentSessionCache');
         stopConcurrentSessionCacheSync();
@@ -697,11 +711,50 @@ describe('ActivitySurfacesRuntime', () => {
     // asleep. The collaborator `session_changed` wake is not registered here:
     // it belongs to `ActivityLocalNotificationRuntime`, which mounts on every
     // platform, and is asserted there.
+    it('omits recording-private Sessions from widget and Live Activity bridges and restores them after sharing ends', async () => {
+        sessionsState.value = [createSessionFixture({ id: 'private-ios', encryptionMode: 'plain', active: true,
+            presence: 'online', pendingPermissionRequestCount: 1,
+            metadata: { path: '/private', host: 'host', name: 'Private iOS work' } })];
+        storage.getState().applySettingsLocal({ sessionListHiddenTagIdsWhileRecording: { 'server-a': ['private'] } });
+        storage.getState().setSessionTagAssignmentsOptimistic('server-a', 'private-ios', ['private']);
+        setScreenSharingPrivacyActive(true);
+        const { ActivitySurfacesRuntime } = await import('./ActivitySurfacesRuntime');
+        const screen = await renderScreen(<ActivitySurfacesRuntime />);
+        await act(async () => {});
+        expect(focusWidgetUpdateSnapshot).toHaveBeenCalled();
+        expect(JSON.stringify(focusWidgetUpdateSnapshot.mock.calls.at(-1))).not.toContain('private-ios');
+        expect(JSON.stringify(sessionsWidgetUpdateSnapshot.mock.calls.at(-1))).not.toContain('private-ios');
+        expect(liveActivityStart).not.toHaveBeenCalled();
+        await act(async () => { setScreenSharingPrivacyActive(false); });
+        await waitForHomeGovernance(() => expect(liveActivityStart).toHaveBeenCalledWith(
+            expect.objectContaining({ sessionId: 'private-ios' }), expect.any(String), expect.any(Date)));
+        expect(JSON.stringify(sessionsWidgetUpdateSnapshot.mock.calls.at(-1))).toContain('private-ios');
+        await screen.unmount();
+    });
+
     it('registers the Live Activity closed-app background wake task on iOS', async () => {
         const { ActivitySurfacesRuntime } = await import('./ActivitySurfacesRuntime');
         await renderScreen(React.createElement(ActivitySurfacesRuntime));
 
         expect(syncLiveActivityBackgroundWakeTaskRegistration).toHaveBeenCalled();
+    });
+
+    it('immediately dismisses retained private Live Activity content when sharing starts', async () => {
+        sessionsState.value = [createSessionFixture({ id: 'private-running', encryptionMode: 'plain', active: true,
+            presence: 'online', thinking: true,
+            metadata: { path: '/private', host: 'host', name: 'Private running work' } })];
+        const { ActivitySurfacesRuntime } = await import('./ActivitySurfacesRuntime');
+        const screen = await renderScreen(<ActivitySurfacesRuntime />);
+        await waitForHomeGovernance(() => expect(liveActivityStart).toHaveBeenCalled());
+        await act(async () => {
+            storage.getState().applySettingsLocal({ sessionListHiddenTagIdsWhileRecording: { 'server-a': ['private'] } });
+            storage.getState().setSessionTagAssignmentsOptimistic('server-a', 'private-running', ['private']);
+            setScreenSharingPrivacyActive(true);
+        });
+        await waitForHomeGovernance(() => expect(liveActivityEnd).toHaveBeenCalled());
+        expect(liveActivityEnd).toHaveBeenCalledWith('immediate', undefined, expect.any(Date));
+        expect(JSON.stringify(sessionsWidgetUpdateSnapshot.mock.calls.at(-1))).not.toContain('private-running');
+        await screen.unmount();
     });
 
     it('registers no Live Activity background wake task on another platform', async () => {
@@ -870,12 +923,52 @@ describe('ActivitySurfacesRuntime', () => {
                 sessionId: 'permission',
                 title: 'Permission work',
                 previewText: 'Permission work',
-                statusText: 'Permission required',
+                attentionState: 'permission_required',
                 defaultTarget: 'open-session:permission?serverId=server-a',
             }),
             '/session/permission?serverId=server-a',
             expect.any(Date),
         );
+
+        await act(async () => {
+            screen.tree.unmount();
+        });
+    });
+
+    it('delivers only property-list values to the native widget timelines, with and without a focused Session', async () => {
+        // expo-widgets stores timeline props in UserDefaults. A null becomes NSNull, which is not a
+        // property-list value, so iOS rejects the whole timeline write and the widget keeps stale content.
+        const countNulls = (value: unknown): number => {
+            if (value === null) return 1;
+            if (Array.isArray(value)) return value.reduce<number>((total, entry) => total + countNulls(entry), 0);
+            if (typeof value === 'object' && value !== undefined) {
+                return Object.values(value as Record<string, unknown>).reduce<number>((total, entry) => total + countNulls(entry), 0);
+            }
+            return 0;
+        };
+        const deliveredNulls = () => [...focusWidgetUpdateSnapshot.mock.calls, ...sessionsWidgetUpdateSnapshot.mock.calls]
+            .reduce((total, [snapshot]) => total + countNulls(snapshot), 0);
+
+        sessionsState.value = [];
+        const { ActivitySurfacesRuntime } = await import('./ActivitySurfacesRuntime');
+        const screen = await renderScreen(React.createElement(ActivitySurfacesRuntime));
+        await act(async () => {});
+        expect(focusWidgetUpdateSnapshot).toHaveBeenCalled();
+        expect(deliveredNulls()).toBe(0);
+
+        await act(async () => {
+            sessionsState.value = [createSessionFixture({
+                id: 'permission', serverId: 'server-a', seq: 10, lastViewedSessionSeq: 10, active: true, presence: 'online',
+                pendingPermissionRequestCount: 1,
+                metadata: { path: '/Users/tester/project/permission', host: 'tester.local', homeDir: '/Users/tester',
+                    summary: { text: 'Permission work', updatedAt: 1 } },
+            })];
+        });
+        await act(async () => {});
+        expect(focusWidgetUpdateSnapshot).toHaveBeenLastCalledWith(expect.objectContaining({
+            primary: expect.objectContaining({ sessionId: 'permission' }),
+        }));
+        expect(deliveredNulls()).toBe(0);
 
         await act(async () => {
             screen.tree.unmount();
@@ -1687,6 +1780,56 @@ describe('ActivitySurfacesRuntime', () => {
         });
     });
 
+    it('retries the lowered preview ceiling on the next reconcile after registration fails', async () => {
+        liveActivityHandleTokenApiState.enabled = true;
+        liveActivityHandleTokenApiState.currentPushToken = 'raw-activitykit-token-current';
+        registerLiveActivityTarget
+            .mockResolvedValueOnce({ targetId: 'target-direct-1' })
+            .mockRejectedValueOnce(new Error('temporary registration failure'))
+            .mockResolvedValueOnce({ targetId: 'target-direct-1' });
+        await configureDirectApnsRemoteUpdatesForServer('server-a');
+        localSettingsState.value = createLocalSettingsState({
+            attentionDeviceOverridesV1: { v: 1, liveActivities: { privacyMode: 'include_preview' } },
+        });
+        const session = createSessionFixture({
+            id: 'permission',
+            serverId: 'server-a',
+            encryptionMode: 'plain',
+            active: true,
+            presence: 'online',
+            pendingPermissionRequestCount: 1,
+        });
+        sessionsState.value = [session];
+
+        const { ActivitySurfacesRuntime } = await import('./ActivitySurfacesRuntime');
+        const screen = await renderScreen(<ActivitySurfacesRuntime />);
+        await act(async () => {});
+        expect(registerLiveActivityTarget).toHaveBeenNthCalledWith(1, expect.objectContaining({
+            previewCeiling: 'include_preview',
+        }));
+
+        localSettingsState.value = createLocalSettingsState({
+            attentionDeviceOverridesV1: { v: 1, liveActivities: { privacyMode: 'status_only' } },
+        });
+        const reconcile = async (revision: number) => {
+            sessionsState.value = [{ ...session, updatedAt: session.updatedAt + revision }];
+            await act(async () => {
+                await screen.update(<ActivitySurfacesRuntime />);
+            });
+        };
+        await reconcile(1);
+        expect(registerLiveActivityTarget).toHaveBeenNthCalledWith(2, expect.objectContaining({
+            previewCeiling: 'status_only',
+        }));
+        await reconcile(2);
+        expect(registerLiveActivityTarget).toHaveBeenNthCalledWith(3, expect.objectContaining({
+            previewCeiling: 'status_only',
+            rawToken: 'raw-activitykit-token-current',
+        }));
+        await reconcile(3);
+        expect(registerLiveActivityTarget).toHaveBeenCalledTimes(3);
+    });
+
     it('marks the current-token target ended when a later native token event replaces it', async () => {
         liveActivityHandleTokenApiState.enabled = true;
         liveActivityHandleTokenApiState.currentPushToken = 'raw-activitykit-token-current';
@@ -2134,6 +2277,55 @@ describe('ActivitySurfacesRuntime', () => {
         });
     });
 
+    it('replays a saved Workflow Approve published under ready delivery after unlock', async () => {
+        const scope = { serverId: 'server-a', accountId: 'account-server-a' };
+        const policy = settingsParse({}).attentionDeliveryPolicyV1;
+        const channel = policy.channels.home_widget;
+        const accountSettings = settingsParse({
+            attentionDeliveryPolicyV1: {
+                ...policy,
+                privacy: { ...policy.privacy, surfaces: { ...policy.privacy.surfaces, home_widget: 'include_preview' } },
+                channels: { ...policy.channels, home_widget: {
+                    ...channel, enabled: true, events: {
+                        ...channel.events,
+                        ready: { enabled: true, previewBehavior: 'include_preview' },
+                        user_action_request: { enabled: false },
+                    },
+                } },
+            },
+        });
+        saveAccountSettings(scope, accountSettings, 2);
+        const localSettings = localSettingsState.value;
+        const deliveryInput = { accountSettings, localSettings, channel: 'home_widget', surface: 'home_widget', now: new Date() } as const;
+        const ready = resolveActivityAttentionDeliveryPlan({ ...deliveryInput, event: 'ready' });
+        expect(ready.delivery).not.toBe('suppress');
+        expect(ready.previewBehavior).toBe('include_preview');
+        expect(resolveActivityAttentionDeliveryPlan({ ...deliveryInput, event: 'user_action_request' }).delivery).toBe('suppress');
+
+        const id = 'a'.repeat(64);
+        const decision = createHomeWidgetDecisionOffer(id, scope, {
+            kind: 'approve',
+            input: { runId: 'run', invocation: { recordId: 'invocation' }, mode: 'use_result', expectedContentRevision: '7' },
+        });
+        const target = projectHomeWidgetSnapshot({
+            kind: 'workflow', id, title: 'Workflow', subtitle: '', source: '', glyph: 'chart.bar',
+            state: 'ok', recency: 42, privacy: ready.previewBehavior, unit: { kind: 'count' },
+            window: { start: 0, end: 42, label: '' }, data: { template: 'figure', value: 1 }, actionOffers: [decision],
+        }, false).actions?.find(action => action.kind === 'approve')?.target;
+        expect(target).toBe(decision.target);
+
+        const { ActivitySurfacesRuntime } = await import('./ActivitySurfacesRuntime');
+        await renderScreen(React.createElement(ActivitySurfacesRuntime));
+        const listener = widgetInteractionsState.listener;
+        expect(listener).not.toBeNull();
+        await act(async () => {
+            listener?.({ source: 'HappierWidget.workflow', target: target!, timestamp: Date.now(), type: 'ExpoWidgetsUserInteraction' });
+        });
+
+        expect(actionExecutorExecute).toHaveBeenCalledWith(decision.actionId, decision.payload,
+            expect.objectContaining({ serverId: scope.serverId, expectedAccountId: scope.accountId }));
+    });
+
     it('routes live activity taps through the server-scoped command resolver', async () => {
         sessionsState.value = [
             createSessionFixture({
@@ -2243,6 +2435,125 @@ describe('ActivitySurfacesRuntime', () => {
         await act(async () => {
             screen.tree.unmount();
         });
+    });
+
+    it('executes the displayed native choice and clears its pending state when the Session resolves the ask', async () => {
+        await configureVerifiedLocalServerContext('server-a');
+        const acknowledgement = createDeferred<{ ok: true }>();
+        pendingPermissionResponse = acknowledgement.promise;
+        localSettingsState.value = createLocalSettingsState({
+            attentionDeviceOverridesV1: { v: 1, liveActivities: { privacyMode: 'include_preview' } },
+        });
+        const session = createSessionFixture({
+            id: 'permission', serverId: 'server-a', encryptionMode: 'plain', active: true, presence: 'online',
+            seq: 10, lastViewedSessionSeq: 10, latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: Date.now(),
+            pendingPermissionRequestCount: 1, pendingUserActionRequestCount: 0,
+            agentState: { controlledByUser: null, requests: {
+                'request-1': { kind: 'permission', tool: 'Bash', arguments: { command: 'pwd' }, createdAt: Date.now() },
+            } },
+            metadata: { flavor: 'claude', path: '/repo', host: 'tester', machineId: 'machine_1' },
+        });
+        sessionsState.value = [session];
+        const { ActivitySurfacesRuntime } = await import('./ActivitySurfacesRuntime');
+        const screen = await renderScreen(React.createElement(ActivitySurfacesRuntime));
+        const choice = liveActivityStart.mock.lastCall?.[0].ask?.choices.find(item => item.primary);
+        expect(choice?.kind).toBe('approve');
+        if (!choice) throw new Error('Expected a permission choice in the Live Activity');
+
+        await act(async () => {
+            widgetInteractionsState.listener?.({
+                source: 'HappierFocusLiveActivity', target: choice.target,
+                timestamp: Date.now(), type: 'ExpoWidgetsUserInteraction',
+            });
+        });
+        expect(actionExecutorExecute).toHaveBeenCalledWith('session.permission.respond',
+            expect.objectContaining({ requestId: 'request-1', sessionId: 'permission' }),
+            { surface: 'ui', defaultSessionId: 'permission', serverId: 'server-a' });
+        expect(liveActivityUpdate.mock.lastCall?.[0]).toMatchObject({
+            pendingAction: { phase: 'sending', choiceId: choice.id },
+        });
+        await act(async () => { acknowledgement.resolve({ ok: true }); });
+        expect(liveActivityUpdate.mock.lastCall?.[0]).toMatchObject({
+            pendingAction: { phase: 'done', choiceId: choice.id },
+        });
+
+        await act(async () => {
+            sessionsState.value = [createSessionFixture({ ...session, viewer: undefined,
+                pendingPermissionRequestCount: 0, pendingRequestObservedAt: null,
+                thinking: true, thinkingAt: Date.now(),
+                agentState: { controlledByUser: null, requests: {} } })];
+        });
+        expect(liveActivityUpdate.mock.lastCall?.[0]).toMatchObject({
+            ask: null, pendingAction: null, work: { bucket: 'working' },
+        });
+        await act(async () => { screen.tree.unmount(); });
+    });
+
+    it('handles a buffered native permission tap after cold-start data is ready and shows transport failure', async () => {
+        await configureVerifiedLocalServerContext('server-a');
+        const acknowledgement = createDeferred<{ ok: true }>();
+        pendingPermissionResponse = acknowledgement.promise;
+        dataReadyState.value = false;
+        localSettingsState.value = createLocalSettingsState({
+            attentionDeviceOverridesV1: { v: 1, liveActivities: { privacyMode: 'include_preview' } },
+        });
+        const choiceId = 'deny-once';
+        const session = createSessionFixture({
+            id: 'permission', serverId: 'server-a', encryptionMode: 'plain', active: true, presence: 'online',
+            seq: 10, lastViewedSessionSeq: 10, latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: Date.now(),
+            pendingPermissionRequestCount: 1, pendingUserActionRequestCount: 0,
+            agentState: { controlledByUser: null, requests: {
+                'request-1': { kind: 'permission', tool: 'Bash', arguments: { command: 'pwd' }, createdAt: Date.now(),
+                    nativeChoices: { requirementId: 'requirement', source: 'native-agent', choices: [
+                        { id: choiceId, label: 'Deny', decision: 'denied', scope: 'once', response: { approved: false, decision: 'denied' } },
+                    ] },
+                },
+            } },
+            metadata: { flavor: 'claude', path: '/repo', host: 'tester', machineId: 'machine_1' },
+        });
+        const sessionTarget = createActivityLiveSessionTarget(session.id, 'server-a');
+        const target = createLiveActivityAskTarget(sessionTarget, 'request-1', choiceId);
+        const delivery = createDeferred<void>();
+        let delivered = false;
+        addUserInteractionListener.mockImplementationOnce(listener => {
+            widgetInteractionsState.listener = listener;
+            // Expo posts the buffered native event back to the JS event emitter.
+            void delivery.promise.then(() => {
+                widgetInteractionsState.listener?.({
+                    source: 'HappierFocusLiveActivity', target,
+                    timestamp: Date.now(), type: 'ExpoWidgetsUserInteraction',
+                });
+                delivered = true;
+            });
+            return { remove: vi.fn(() => {
+                if (widgetInteractionsState.listener === listener) widgetInteractionsState.listener = null;
+            }) };
+        });
+        const { ActivitySurfacesRuntime } = await import('./ActivitySurfacesRuntime');
+        const screen = await renderScreen(<ActivitySurfacesRuntime />);
+        await act(async () => {});
+        expect(addUserInteractionListener).not.toHaveBeenCalled();
+        expect(actionExecutorExecute).not.toHaveBeenCalled();
+
+        await act(async () => {
+            sessionsState.value = [session];
+            dataReadyState.value = true;
+        });
+        expect(liveActivityStart.mock.lastCall?.[0].ask?.choices).toContainEqual(expect.objectContaining({ id: choiceId, kind: 'deny', target }));
+        expect(addUserInteractionListener).toHaveBeenCalled();
+        expect(delivered).toBe(false);
+        await act(async () => { delivery.resolve(); });
+        expect(delivered).toBe(true);
+        expect(actionExecutorExecute).toHaveBeenCalledTimes(1);
+        expect(actionExecutorExecute).toHaveBeenCalledWith('session.permission.respond',
+            expect.objectContaining({ requestId: 'request-1', sessionId: 'permission' }),
+            { surface: 'ui', defaultSessionId: 'permission', serverId: 'server-a' });
+        await act(async () => { acknowledgement.reject(new Error('Home unavailable')); });
+        expect(liveActivityUpdate.mock.lastCall?.[0]).toMatchObject({
+            pendingAction: { phase: 'failed', choiceId },
+        });
+        expect(actionExecutorExecute).toHaveBeenCalledTimes(1);
+        await act(async () => { screen.tree.unmount(); });
     });
 
     it('opens the session instead of executing a Live Activity action when lock-screen privacy is restricted', async () => {

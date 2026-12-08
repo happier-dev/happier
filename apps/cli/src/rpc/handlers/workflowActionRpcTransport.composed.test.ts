@@ -1,3 +1,4 @@
+import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,10 +11,12 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { RoleArtifactV1Schema } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { callSocketRpc } from '@happier-dev/sync-client';
 import { Server } from 'socket.io';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
-import { loadWorkflowActionTransportForTests } from '../../../../ui/sources/dev/testkit/harness/homeGovernanceHarness';
+import { loadAccountActionTransportForTests } from '../../../../ui/sources/dev/testkit/harness/homeGovernanceHarness';
 import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions';
 
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -23,7 +26,6 @@ import { createCliActionExecutor } from '@/session/actions/createCliActionExecut
 import * as daemonControlClient from '@/daemon/controlClient';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { updateSettings } from '@/persistence';
 import { configuration } from '@/configuration';
 import { bootstrapAccountSettingsContext, resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { clearActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -34,14 +36,19 @@ import { createResolvedContributionRegistry } from '@/plugins/projection/registr
 import { resolveBuiltInContributions } from '@/plugins/projection/registry/resolveBuiltInContributions';
 import { registerActionSpecRpcHandlers } from './registerActionSpecRpcHandlers';
 import { createDeferred } from '@/testkit/async/deferred';
+import { buildMachineSetupWorkflow } from '@/machines/setup/composeMachineSetup';
+import { MachineSetupApplyInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { refreshActivePromptLibraryCatalog } from '@/settings/prompts/hydratePromptLibraryCatalog';
 import { WorkflowDefinitionV1Schema, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 const http = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 const machineRpc = vi.hoisted(() => vi.fn());
 // Only HTTP and authenticated Machine RPC are substituted system boundaries.
-vi.mock('axios', () => ({ default: { get: http.get, post: http.post,
-    isAxiosError: (value: unknown) => Boolean(value && typeof value === 'object' && 'response' in value) } }));
+vi.mock('axios', async importOriginal => {
+    const actual = await importOriginal<typeof import('axios')>();
+    return { ...actual, default: { ...actual.default, get: http.get, post: http.post,
+        isAxiosError: (value: unknown) => Boolean(value && typeof value === 'object' && 'response' in value) } };
+});
 vi.mock('@/session/transport/rpc/machineRpc', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/session/transport/rpc/machineRpc')>(), callMachineRpc: machineRpc,
 }));
@@ -85,6 +92,7 @@ const semanticInput = {
     },
 };
 const run = { sourceArtifactId: null, ownerAccountId: 'account-1', visibleTeamId: null,
+    attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false, attentionSeenFailureAt: null, finishedAt: null,
     id: runId,
     origin: { kind: 'direct' as const },
     state: 'queued' as const,
@@ -114,13 +122,14 @@ const encryptedTransport = { mode: 'e2ee' as const, cipher: {
 } };
 
 async function createBoundaryHarness(holdRetainedSource?: () => Promise<void>, savedDefinition: WorkflowDefinitionV1 = waitDefinition,
-    encryptedMachineTransport = false) {
+    encryptedMachineTransport = false, receivingMachine: boolean | string = false) {
     resetInMemoryAccountSettingsContextForTests();
     const directory = await mkdtemp(join(tmpdir(), 'workflow-rpc-project-'));
     temporaryDirectories.push(directory);
     const project = { machineId: 'machine-1', directory };
     const serverUrl = 'https://workflow-rpc-home.test';
-    const token = `header.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`;
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'account-1', tokenEpoch: 1,
+        provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
     const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
     const keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({
         runId, ownerAccountId: 'account-1', access: 'owner', encryptionMode: 'plain',
@@ -129,13 +138,9 @@ async function createBoundaryHarness(holdRetainedSource?: () => Promise<void>, s
     });
     // CLI's canonical test setup gives persistence its own per-process home.
     // Generate the real installation publisher key there instead of faking crypto.
-    await updateSettings((settings) => ({
-        ...settings,
-        machineId: project.machineId,
-        machineIdByServerId: {
-            ...settings.machineIdByServerId,
-            [configuration.activeServerId]: project.machineId,
-        },
+    await updateMachineRegistration(registration => ({
+      ...registration,
+      machineId: project.machineId,
     }));
     const handlers = new Map<string, (input: unknown) => Promise<unknown>>();
     const rpcHandlerManager = new RpcHandlerManager({
@@ -168,13 +173,12 @@ async function createBoundaryHarness(holdRetainedSource?: () => Promise<void>, s
                 content: { t: 'plain', v: emptyPromptLibraryRecordV1(key) } })),
         } }; }
         if (path === '/v1/account/entity-rows/provider-connections') return { status: 200, data: { status: 'absent' } };
+        if (path === '/v1/account/entity-rows/profiles/transfer') return { status: 200, data: { status: 'absent' } };
         const historyCapture = emptyAccountSettingsHistoryCaptureResponse(path);
         if (historyCapture) return historyCapture;
         if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [] } };
         if (path === '/v1/artifacts') {
-            // The real role-source owner inventories saved roles even when the
-            // Workflow selects an Agent directly. This Account has no saved
-            // Artifact documents; the actual HTTP list shape is an array.
+            // Explicit inventory consumers receive this Account's empty list.
             const authorization = Object.entries(config?.headers ?? {}).find(([name]) => name.toLowerCase() === 'authorization')?.[1];
             boundaryObservations.push(`Artifact list originMatches=${target.origin === serverUrl} limit=${target.searchParams.get('limit')} authorizationMatches=${authorization === `Bearer ${token}`}`);
             expect(target.origin).toBe(serverUrl);
@@ -258,6 +262,9 @@ async function createBoundaryHarness(holdRetainedSource?: () => Promise<void>, s
     const canonicalExecutor = createCliActionExecutor({ token, credentials, sessionId: 'cli-global',
         mode: 'plain', ctx: null,
         serverId: 'server-1', serverHttpBaseUrl: serverUrl, resolveServerFeaturesSnapshot: features,
+        ...(receivingMachine ? { machineActionDirectTargetTransport: { machineId: typeof receivingMachine === 'string' ? receivingMachine : project.machineId,
+            invoke: async (method, request) => await machineRpc({ machineId: project.machineId, method, request }),
+        } } : {}),
     });
     const received: Array<Readonly<{ input: unknown; context: unknown }>> = [];
     const executor: typeof canonicalExecutor = {
@@ -313,7 +320,7 @@ describe('UI Workflow targeted Action RPC boundary', () => {
             input: [], result: { kind: 'text' } }] } satisfies WorkflowDefinitionV1 },
     ])('admits a saved $name workflow through UI, server forwarding and encrypted daemon RPC', async ({ definition }) => {
         const boundary = await createBoundaryHarness(undefined, definition, true);
-        const { createUiWorkflowActionTransport } = await import('../../../../ui/sources/sync/ops/actions/workflowActionTransport');
+        const { createUiAccountActionTransport } = await import('../../../../ui/sources/sync/ops/actions/accountActionTransport');
         const sockets = new Server(createServer());
         try {
             // Substitute adapter discovery/delivery only. Forwarding, the
@@ -324,8 +331,8 @@ describe('UI Workflow targeted Action RPC boundary', () => {
             const fetchSockets = async () => [target];
             vi.spyOn(sockets, 'in').mockReturnValue({ fetchSockets,
                 timeout: () => ({ fetchSockets }) } as unknown as ReturnType<Server['in']>);
-            const execute = createUiWorkflowActionTransport({
-                account: { serverId: 'server-1', accountId: 'account-1', assertCurrent: () => {} },
+            const execute = createUiAccountActionTransport({
+                account: { serverId: 'server-1', accountId: 'account-1', assertCurrent: () => {}, assertResultCurrent: () => {} },
                 resolveFallbackMachineId: () => null,
                 transport: async request => callSocketRpc({
                     socket: { connected: true, emit: () => {}, emitWithAck: async (_event, payload) => {
@@ -358,6 +365,122 @@ describe('UI Workflow targeted Action RPC boundary', () => {
         }
     });
 
+    it.each(['available', 'disabled', 'agent_user_missing'] as const)('freezes receiving Setup contracts without Agent detection or a second local terminal credential (%s)', async state => {
+        const available = state !== 'disabled';
+        const setup = MachineSetupApplyInputV1Schema.parse({ homeId: 'server-1', machineId: 'machine-1', targets: [{
+            homeId: 'server-1', machineId: 'machine-1', desiredRevision: 0,
+            sources: [{ kind: 'direct', setup: { items: [], scripts: [{ body: 'printf setup-fixture' }] } }], recipePlans: [],
+        }] });
+        const definition = buildMachineSetupWorkflow(setup);
+        const boundary = await createBoundaryHarness(undefined, definition, false, true);
+        if (state === 'agent_user_missing') {
+            const invoke = machineRpc.getMockImplementation()!;
+            machineRpc.mockImplementation(async (...args: Parameters<typeof invoke>) => {
+                if (args[0].method === RPC_METHODS.CAPABILITIES_DETECT) throw new PluginError({
+                    code: 'agent_isolation_unavailable', message: 'The private requester identity is unavailable', retryable: false,
+                    details: { reason: 'agent_user_missing', phase: 'native_execution_preparation' },
+                });
+                return invoke(...args);
+            });
+        }
+        if (!available) {
+            const readHttp = http.get.getMockImplementation()!;
+            http.get.mockImplementation(async (...args: Parameters<typeof readHttp>) => {
+                if (new URL(String(args[0])).pathname === '/v2/account/settings') return { status: 200, data: {
+                    content: { t: 'plain', v: { actionsSettingsV1: { v: 1, actions: { 'machines.setup.apply': { enabled: false } } } } }, version: 2,
+                } };
+                return await readHttp(...args);
+            });
+            await runWithServerHttpBaseUrl(boundary.serverUrl, () => bootstrapAccountSettingsContext({
+                credentials: boundary.credentials, mode: 'blocking', refresh: 'force',
+            }));
+        }
+        // Only the extra local daemon HTTP boundary is unavailable. The
+        // receiving factory already holds its requester credentials and exact
+        // installed host; its catalog and Workflow admission remain real.
+        const terminal = vi.spyOn(daemonControlClient, 'requestDaemonSignedRootActionExecution')
+            .mockResolvedValue({ ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' });
+        const response = await boundary.handlers.get('workflow.run.start')!({ v: 1, kind: 'targeted_action_rpc',
+            input: { runId, source: { kind: 'saved', definitionId, revision: { headerVersion: 1, bodyVersion: 1 } }, inputs: {} },
+            target: { kind: 'machine', machineId: boundary.project.machineId, project: boundary.project },
+        });
+        if (!available) {
+            expect(WorkflowActionFailureV1Schema.parse(response), JSON.stringify({ response, observations: boundary.boundaryObservations })).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+            expect(boundary.readCommittedEnvelope()).toBeUndefined();
+            expect(http.post.mock.calls.some(([url]) => new URL(String(url)).pathname === '/v1/actions/action.spec.get')).toBe(false);
+            expect(terminal).not.toHaveBeenCalled();
+            return;
+        }
+        expect(response, JSON.stringify({ observations: boundary.boundaryObservations, terminalCalls: terminal.mock.calls })).toEqual({ run, admission: 'created' });
+        const accepted = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+            envelope: parseWorkflowStoredContentEnvelopeV1(boundary.readCommittedEnvelope()!)!,
+            binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId },
+        });
+        expect(accepted).toMatchObject({ kind: 'available', content: { authoredDefinition: definition,
+            materializedLeaves: [{ kind: 'action', blockId: 'setup-0', actionId: 'machines.setup.apply',
+                actionInput: { targets: setup.targets }, actionContract: {
+                    inputSchema: actionSpecToActionDefinitionV1(getActionSpec('machines.setup.apply'),
+                        { surface: 'cli', includeOutputSchema: true }).inputSchema,
+                } }],
+        } });
+        expect(terminal).not.toHaveBeenCalled();
+        expect(machineRpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.CAPABILITIES_DETECT)).toHaveLength(0);
+    });
+
+    it.each([true, false, 'not_authenticated'] as const)('reads an exact remote Setup catalog through Home and preserves availability (%s)', async available => {
+        const definition = buildMachineSetupWorkflow(MachineSetupApplyInputV1Schema.parse({
+            homeId: 'server-1', machineId: 'machine-1', targets: [{ homeId: 'server-1', machineId: 'machine-1', desiredRevision: 0,
+                sources: [{ kind: 'direct', setup: { items: [], scripts: [{ body: 'printf remote-setup-fixture' }] } }], recipePlans: [] }],
+        }));
+        const boundary = await createBoundaryHarness(undefined, definition, false, 'machine-relay');
+        const readHttp = http.get.getMockImplementation()!;
+        http.get.mockImplementation(async (...args: Parameters<typeof readHttp>) => {
+            if (new URL(String(args[0])).pathname === `/v1/machines/${boundary.project.machineId}`) return { status: 200, data: { machine: {
+                id: boundary.project.machineId, active: true, activeAt: Date.now(), kind: 'persistent', revokedAt: null, replacedByMachineId: null,
+                access: { custodian: { accountId: 'account-1', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
+            } } };
+            return await readHttp(...args);
+        });
+        const nativeCatalog = createActionExecutor({  });
+        const writeHttp = http.post.getMockImplementation()!;
+        const catalogTargets: unknown[] = [];
+        http.post.mockImplementation(async (...args: Parameters<typeof writeHttp>) => {
+            if (new URL(String(args[0])).pathname !== '/v1/actions/action.spec.get') return await writeHttp(...args);
+            const request = args[1] as Readonly<{ requestId: string; input: unknown; target: unknown }>;
+            expect(new URL(String(args[0])).origin).toBe(boundary.serverUrl);
+            expect(args[2].headers.Authorization).toBe(`Bearer ${boundary.credentials.token}`);
+            catalogTargets.push(request.target);
+            return { status: 200, data: { v: 1, actionId: 'action.spec.get', requestId: request.requestId,
+                execution: available === true ? await nativeCatalog.execute('action.spec.get', request.input, {
+                    surface: 'cli', authority: 'account_automation',
+                }) : { ok: false, errorCode: available === false ? 'action_disabled' : available,
+                    error: available === false ? 'action_disabled' : available },
+            } };
+        });
+        const terminal = vi.spyOn(daemonControlClient, 'requestDaemonSignedRootActionExecution')
+            .mockResolvedValue({ ok: false, errorCode: 'target_not_local', error: 'target_not_local' });
+        const response = await boundary.handlers.get('workflow.run.start')!({ v: 1, kind: 'targeted_action_rpc',
+            input: { runId, source: { kind: 'saved', definitionId, revision: { headerVersion: 1, bodyVersion: 1 } }, inputs: {} },
+            target: { kind: 'machine', machineId: boundary.project.machineId, project: boundary.project },
+        });
+        expect(terminal, JSON.stringify({ response, observations: boundary.boundaryObservations })).not.toHaveBeenCalled();
+        expect(catalogTargets.length, JSON.stringify({ response, observations: boundary.boundaryObservations })).toBeGreaterThan(0);
+        expect(catalogTargets).toEqual(catalogTargets.map(() => ({ kind: 'machine', machineId: boundary.project.machineId, project: boundary.project })));
+        if (available === true) {
+            expect(response).toEqual({ run, admission: 'created' });
+            const accepted = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+                envelope: parseWorkflowStoredContentEnvelopeV1(boundary.readCommittedEnvelope()!)!,
+                binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId } });
+            expect(accepted).toMatchObject({ kind: 'available', content: { materializedLeaves: [{ kind: 'action',
+                actionId: 'machines.setup.apply', actionContract: { inputSchema: expect.any(Object) } }] } });
+        } else {
+            expect(WorkflowActionFailureV1Schema.parse(response), JSON.stringify({ response, observations: boundary.boundaryObservations }))
+                .toMatchObject({ ok: false, errorCode: available === false ? 'target_unavailable' : available });
+            if (available === 'not_authenticated') expect(response).toMatchObject({ failureCause: { errorCode: 'not_authenticated' } });
+            expect(boundary.readCommittedEnvelope()).toBeUndefined();
+        }
+    });
+
     it('admits the saved Action-only For-each using the actual credentialed CLI materializer and native catalog', async () => {
         const actionId = 'action.spec.get';
         const actionInput = { id: 'workflow.starters.list', includeOutputSchema: true };
@@ -368,20 +491,10 @@ describe('UI Workflow targeted Action RPC boundary', () => {
                 id: { kind: 'literal', value: actionInput.id }, includeOutputSchema: { kind: 'literal', value: true },
             } }],
         }] });
-        const boundary = await createBoundaryHarness(undefined, definition);
-        const nativeCatalog = createActionExecutor({ isActionApprovalRequired: () => false });
+        const boundary = await createBoundaryHarness(undefined, definition, false, true);
         const completeContract = actionSpecToActionDefinitionV1(getActionSpec(actionId), { surface: 'cli', includeOutputSchema: true });
-        const projectedContract = await nativeCatalog.execute('action.spec.get', { id: actionId, includeOutputSchema: true },
-            { surface: 'cli', authority: 'account_automation' });
-        expect(projectedContract).toMatchObject({ ok: true, result: { schemaSections: expect.arrayContaining([
-            expect.objectContaining({ path: expect.stringMatching(/^\/outputSchema\/definitions\//) }),
-        ]) } });
-        // Only the authenticated local daemon HTTP hop is substituted. Its
-        // answering Action executor and the caller's materializer stay real.
-        vi.spyOn(daemonControlClient, 'requestDaemonSignedRootActionExecution').mockImplementation(async (request) => {
-            if (request.actionId !== 'action.spec.get') throw new Error('unexpected_daemon_action');
-            return await nativeCatalog.execute(request.actionId, request.input, { surface: 'cli', authority: 'account_automation' });
-        });
+        const terminal = vi.spyOn(daemonControlClient, 'requestDaemonSignedRootActionExecution')
+            .mockResolvedValue({ ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' });
         const response = await boundary.handlers.get('workflow.run.start')!({
             v: 1, kind: 'targeted_action_rpc',
             input: { runId, source: { kind: 'saved', definitionId, revision: { headerVersion: 1, bodyVersion: 1 } }, inputs: {} },
@@ -400,6 +513,7 @@ describe('UI Workflow targeted Action RPC boundary', () => {
                 outputSchema: completeContract.outputSchema,
             },
         }] });
+        expect(terminal).not.toHaveBeenCalled();
     });
 
     it('delivers a late saved-Workflow refusal through UI, server and daemon instead of abandoning a missing Run', async () => {
@@ -419,7 +533,7 @@ describe('UI Workflow targeted Action RPC boundary', () => {
             }
             return await readHttp(...args);
         });
-        const { createUiWorkflowActionTransport } = await loadWorkflowActionTransportForTests();
+        const { createUiAccountActionTransport } = await loadAccountActionTransportForTests();
         const { DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS } = await import(
             '../../../../ui/sources/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcTypes'
         );
@@ -453,8 +567,8 @@ describe('UI Workflow targeted Action RPC boundary', () => {
             vi.spyOn(sockets, 'in').mockReturnValue({
                 timeout: () => ({ fetchSockets }), fetchSockets,
             } as unknown as ReturnType<Server['in']>);
-            const action = createUiWorkflowActionTransport({
-                account: { serverId: 'server-1', accountId: 'account-1', assertCurrent: () => {} },
+            const action = createUiAccountActionTransport({
+                account: { serverId: 'server-1', accountId: 'account-1', assertCurrent: () => {}, assertResultCurrent: () => {} },
                 resolveFallbackMachineId: () => null,
                 transport: async (request) => await callSocketRpc({
                     socket: { connected: true, emit: () => {}, emitWithAck: async (_event, payload) => {
@@ -528,16 +642,16 @@ describe('UI Workflow targeted Action RPC boundary', () => {
             'happier.agent.claude/claude-subscription': { source: 'connected' as const, selection: 'profile' as const,
                 profileId: '00ae5eea-6286-48bc-b82a-30a5f8492864' },
             'happier.agent.claude/anthropic': { source: 'native' as const },
-        } }, engine: { agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+        } }, agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
             modelSelection: { v: 1 as const, ref: { agentTargetKey: 'agent:happier.agent.claude/claude',
-                providerConnectionId: null, modelId: 'claude-haiku-4-5' }, updatedAt: 1791577000000 }, effort: 'low' } };
-        const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: { agentTarget: selection.engine.agentTarget },
+                providerConnectionId: null, modelId: 'claude-haiku-4-5' }, updatedAt: 1791577000000 }, sessionConfigOptionOverrides: { v: 1 as const, updatedAt: 0, overrides: { reasoning_effort: { value: 'low', updatedAt: 0 } } } };
+        const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: { agentTarget: selection.agentTarget },
             blocks: [{ kind: 'step', id: 'reply', name: 'QA-FIN20 Reply', document: {
                 text: 'Reply exactly QA_FIN20_AGENT_READY. Do not use tools, edit files, or run commands.', references: [], attachments: [] },
                 execution: selection, input: [], result: { kind: 'text' } }] };
         const boundary = await createBoundaryHarness(undefined, definition);
-        const { createUiWorkflowActionTransport } = await loadWorkflowActionTransportForTests();
-        const action = createUiWorkflowActionTransport({ account: { serverId: 'server-1', accountId: 'account-1', assertCurrent: () => {} },
+        const { createUiAccountActionTransport } = await loadAccountActionTransportForTests();
+        const action = createUiAccountActionTransport({ account: { serverId: 'server-1', accountId: 'account-1', assertCurrent: () => {}, assertResultCurrent: () => {} },
             resolveFallbackMachineId: () => null,
             transport: async ({ payload, target }) => boundary.handlers.get('workflow.run.start')!(createTargetedActionRpcRequestV1(payload, target)),
         });
@@ -553,7 +667,7 @@ describe('UI Workflow targeted Action RPC boundary', () => {
             envelope: parseWorkflowStoredContentEnvelopeV1(boundary.readCommittedEnvelope()!)!,
             binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId } });
         expect(accepted).toMatchObject({ kind: 'available', content: { materializedLeaves: [{ kind: 'step', selection: {
-            agentTarget: selection.engine.agentTarget, modelSelection: selection.engine.modelSelection,
+            agentTarget: selection.agentTarget, modelSelection: selection.modelSelection,
             connectedServices: selection.connectedServices,
             sessionConfigOptionOverrides: { overrides: { reasoning_effort: { value: 'low' } } },
         } }] } });
@@ -563,7 +677,23 @@ describe('UI Workflow targeted Action RPC boundary', () => {
         const sourceIssued = createDeferred<void>();
         const source = createDeferred<void>();
         let sourceReleased = false;
-        const boundary = await createBoundaryHarness(async () => { sourceIssued.resolve(); await source.promise; });
+        let sourceHeld = false;
+        const boundary = await createBoundaryHarness(async () => {
+            // Hold this maintenance request, while independent admission reads
+            // retain the same immediately available HTTP boundary.
+            if (sourceHeld) return;
+            sourceHeld = true;
+            sourceIssued.resolve();
+            await source.promise;
+        });
+        // Wait-only admission no longer demands unrelated Prompt data. Start the
+        // real refresh independently so this case exercises maintenance already
+        // in flight, rather than relying on that obsolete eager dependency.
+        const maintenance = runWithServerHttpBaseUrl(boundary.serverUrl,
+            () => refreshActivePromptLibraryCatalog({ credentials: boundary.credentials }));
+        await Promise.race([sourceIssued.promise, maintenance.then(result => {
+            throw new Error(JSON.stringify({ result, observations: boundary.boundaryObservations }));
+        })]);
         const startedAt = performance.now();
         const attempt = boundary.handlers.get('workflow.run.start')!({
             v: 1, kind: 'targeted_action_rpc',
@@ -571,7 +701,6 @@ describe('UI Workflow targeted Action RPC boundary', () => {
             target: { kind: 'machine', machineId: boundary.project.machineId, project: boundary.project },
         });
         try {
-            await sourceIssued.promise;
             expect(await attempt, JSON.stringify(boundary.boundaryObservations)).toEqual({ run, admission: 'created' });
             expect(sourceReleased).toBe(false);
             if (process.env.FF_ADMIT_MEASURE_ADMISSION === '1') console.info('FF-LATENCY admission timing', JSON.stringify({
@@ -581,25 +710,41 @@ describe('UI Workflow targeted Action RPC boundary', () => {
             sourceReleased = true;
             source.resolve();
             await attempt;
-            await runWithServerHttpBaseUrl(boundary.serverUrl, () => refreshActivePromptLibraryCatalog({ credentials: boundary.credentials }));
+            await maintenance;
         }
     });
 
-    it('refuses admission if its Account lifetime retires while reading the role Artifact inventory', async () => {
-        const boundary = await createBoundaryHarness();
+    it.each([false, true])('uses the selected Role Artifact in its captured Account lifetime (retired=%s)', async retired => {
+        const roleId = 'selected-workflow-role';
+        const role = RoleArtifactV1Schema.parse({ name: 'Selected', instructions: 'Reply READY', runsAs: { kind: 'session' },
+            engine: { agentTargetKey: 'agent:happier.agent.test/test' }, workspaceWrites: 'deny', enabled: true, secondOpinion: 'off' });
+        const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'step', id: 'work',
+            execution: { roleId }, document: { text: 'Reply READY', references: [], attachments: [] }, input: [], result: { kind: 'text' } }] };
+        const boundary = await createBoundaryHarness(undefined, definition);
         const readHttp = http.get.getMockImplementation()!;
         http.get.mockImplementation(async (...args: Parameters<typeof readHttp>) => {
-            const response = await readHttp(...args);
-            if (new URL(String(args[0])).pathname === '/v1/artifacts') clearActiveAccountSettingsSnapshot();
-            return response;
+            if (new URL(String(args[0])).pathname !== `/v1/artifacts/${roleId}`) return await readHttp(...args);
+            if (retired) clearActiveAccountSettingsSnapshot();
+            return { status: 200, data: { id: roleId, ownerAccountId: 'account-1', access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
+                header: encodePlainArtifactStoredContent({ kind: 'role.v1', name: role.name }),
+                body: encodePlainArtifactStoredContent({ body: JSON.stringify(role) }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } };
         });
         const response = await boundary.handlers.get('workflow.run.start')!({
             v: 1, kind: 'targeted_action_rpc',
             input: { runId, source: { kind: 'saved', definitionId, revision: { headerVersion: 1, bodyVersion: 1 } } },
             target: { kind: 'machine', machineId: boundary.project.machineId, project: boundary.project },
         });
-        expect(response).toMatchObject({ ok: false });
-        expect(boundary.readCommittedEnvelope()).toBeUndefined();
+        if (retired) {
+            expect(response).toMatchObject({ ok: false, failureCause: { errorCode: 'source_unavailable' } });
+            expect(boundary.readCommittedEnvelope()).toBeUndefined();
+        } else {
+            expect(response, JSON.stringify(boundary.boundaryObservations)).toEqual({ run, admission: 'created' });
+            const accepted = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+                envelope: parseWorkflowStoredContentEnvelopeV1(boundary.readCommittedEnvelope()!)!,
+                binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId } });
+            expect(accepted).toMatchObject({ kind: 'available', content: { materializedLeaves: [{ role: { roleId, instructions: role.instructions } }] } });
+        }
     });
 
     it('admits and response-loss rejoins with the selected project kept out of semantic input', async () => {
@@ -608,12 +753,13 @@ describe('UI Workflow targeted Action RPC boundary', () => {
         const handler = boundary.handlers.get('workflow.run.start')!;
         let loseFirstResponse = true;
         let firstResponse: unknown;
-        const { createUiWorkflowActionTransport } = await loadWorkflowActionTransportForTests();
-        const action = createUiWorkflowActionTransport({
+        const { createUiAccountActionTransport } = await loadAccountActionTransportForTests();
+        const action = createUiAccountActionTransport({
             account: {
                 serverId: 'server-1',
                 accountId: 'account-1',
                 assertCurrent: () => undefined,
+                assertResultCurrent: () => undefined,
             },
             resolveFallbackMachineId: () => null,
             transport: async ({ payload, target }) => {

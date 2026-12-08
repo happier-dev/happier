@@ -1,19 +1,21 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { useLocalSearchParams, useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { StyleSheet } from 'react-native-unistyles';
 
+import { useAddProjectFromRemoteWorkspace } from '@/components/projects/useAddProjectFromRemoteWorkspace';
+import { useAttachableRemoteWorkspaces } from '@/components/settings/machines/managed/useAttachableRemoteWorkspaces';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { Icon } from '@/components/ui/icons/Icon';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
-import { PageHeaderMarkSlot } from '@/components/ui/layout/PageHeaderMarkSlot';
+import { PageHeaderMarkIcon } from '@/components/ui/layout/PageHeaderMarkSlot';
 import { PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
-import { RelayAccessControlSection } from '@/components/settings/server/relayAccess/RelayAccessControlSection';
+import { Modal } from '@/modal';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
 import type { RemoteHost } from '@/sync/domains/remoteHosts/remoteHostModel';
@@ -25,7 +27,7 @@ import { RemoteHostInterruptedSetups, RemoteHostTunnelRows } from './RemoteHosts
 import { REMOTE_HOSTS_ROOT, remoteHostHref } from './remoteHostsRoutes';
 
 /** What a host can be used for from this device; the rest of its operations maintain Happier there. */
-const USE_ACTION_IDS = new Set(['setupAsMachine', 'connectFromThisDevice', 'useAsRelayHost', 'configureAccess']);
+const USE_ACTION_IDS = new Set(['setupAsMachine', 'useFoldersHere', 'connectFromThisDevice', 'configureAccess']);
 const DESTRUCTIVE_ACTION_IDS = new Set(['personalHome.erase']);
 
 /**
@@ -55,12 +57,10 @@ export const RemoteHostPage = React.memo(function RemoteHostPage(props: Readonly
 });
 
 const RemoteHostEditorPage = React.memo(function RemoteHostEditorPage(props: Readonly<{ host: RemoteHost | null }>) {
-    const { theme } = useUnistyles();
     const router = useRouter();
     const navigation = useNavigation();
     const collection = useRemoteHostsCollection();
     const host = props.host;
-    const params = useLocalSearchParams<{ remoteHostIntent?: string; expectedRevision?: string }>();
     const isNew = host === null;
     const localOverrides = React.useMemo(() => (host ? getRemoteHostLocalOverrides(host.id) : null), [host]);
     const editor = useRemoteHostEditor({
@@ -123,17 +123,22 @@ const RemoteHostEditorPage = React.memo(function RemoteHostEditorPage(props: Rea
         ? [{ id: 'discard', title: t('settingsRemoteHostsPage.discard'), onSelect: discardDraft }]
         : [{ id: 'remove', title: t('common.remove'), destructive: true, onSelect: remove }]), [discardDraft, isNew, remove]);
 
-    const actions = React.useMemo(() => (host ? collection.buildHostActions(host) : []), [collection, host]);
+    // Folders here without installing Happier (F6): the host's own Set up as machine is the unsupported-platform way on.
+    const [foldersPending, setFoldersPending] = React.useState(false);
+    const actions = React.useMemo((): ItemAction[] => {
+        if (!host) return [];
+        const built = collection.buildHostActions(host);
+        if (built.length === 0) return built;
+        const folders: ItemAction = { id: 'useFoldersHere', title: t('settingsRemoteHostsPage.useFoldersHere'), icon: 'folder',
+            disabled: foldersPending, onPress: () => setFoldersPending(true) };
+        const setup = built.findIndex((action) => action.id === 'setupAsMachine');
+        return [...built.slice(0, setup + 1), folders, ...built.slice(setup + 1)];
+    }, [collection, foldersPending, host]);
+    const setupAsMachine = actions.find((action) => action.id === 'setupAsMachine');
+    const settleFolders = React.useCallback(() => setFoldersPending(false), []);
     const useActions = actions.filter((action) => USE_ACTION_IDS.has(action.id));
     const maintenanceActions = actions.filter((action) => !USE_ACTION_IDS.has(action.id) && !DESTRUCTIVE_ACTION_IDS.has(action.id));
     const eraseAction = actions.find((action) => action.id === 'personalHome.erase');
-    const relayAccessSelection = collection.remoteHostOutcomeActions.relayAccessSelection;
-    React.useEffect(() => {
-        if (host && params.remoteHostIntent === 'relay' && collection.catalogComplete
-            && String(collection.catalogRevision ?? '') === params.expectedRevision) {
-            collection.remoteHostOutcomeActions.selectRelayAccess(host);
-        }
-    }, [host, params.remoteHostIntent, params.expectedRevision, collection.catalogComplete, collection.catalogRevision, collection.remoteHostOutcomeActions.selectRelayAccess]);
     const hostTunnels = host ? collection.activeRemoteHostSshTunnels.filter((tunnel) => tunnel.remoteHostId === host.id) : [];
 
     return (
@@ -145,9 +150,7 @@ const RemoteHostEditorPage = React.memo(function RemoteHostEditorPage(props: Rea
                 description={t(isNew ? 'settingsRemoteHostsPage.newHostDescription' : 'settingsRemoteHostsPage.hostPageDescription')}
                 meta={host ? [{ key: 'target', text: host.ssh.target }] : undefined}
                 leading={(
-                    <PageHeaderMarkSlot>
-                        <Icon name="desktop" size={22} color={theme.colors.text.secondary} />
-                    </PageHeaderMarkSlot>
+                    <PageHeaderMarkIcon name="desktop" />
                 )}
                 primaryAction={{
                     testID: 'settings.remoteHosts.host.save',
@@ -155,11 +158,7 @@ const RemoteHostEditorPage = React.memo(function RemoteHostEditorPage(props: Rea
                     disabled: saving || !collection.canMutate || !editor.valid || (!editor.dirty && !isNew),
                     onPress: () => { void save(); },
                 }}
-                actions={(
-                    <View style={styles.headerActions}>
-                        <PageHeaderMenu testID="settings.remoteHosts.host.menu" actions={menuActions} />
-                    </View>
-                )}
+                menu={<PageHeaderMenu testID="settings.remoteHosts.host.menu" actions={menuActions} />}
             />
 
             {useActions.length > 0 ? (
@@ -171,29 +170,13 @@ const RemoteHostEditorPage = React.memo(function RemoteHostEditorPage(props: Rea
                 </ItemGroup>
             ) : null}
 
-            {host && relayAccessSelection?.host.id === host.id ? (
-                <>
-                    <ItemGroup title={t('settings.remoteHostsRelayAccessGroupTitle')}>
-                        <Item
-                            testID={`settings.remoteHosts.relayAccess.${host.id}`}
-                            title={t('settings.remoteHostsRelayAccessActiveTitle', { host: host.name })}
-                            subtitle={t('settings.remoteHostsRelayAccessActiveSubtitle')}
-                            subtitleLines={0}
-                            mode="info"
-                            showChevron={false}
-                        />
-                    </ItemGroup>
-                    <RelayAccessControlSection
-                        remoteHost={{ scope: relayAccessSelection.scope, hostId: relayAccessSelection.host.id,
-                            expectedRevision: relayAccessSelection.revision }}
-                        target={relayAccessSelection.target}
-                        upstreamUrl={relayAccessSelection.upstreamUrl}
-                        runner={collection.runner}
-                        accessChannels={collection.accessChannels}
-                        accessEndpointRemediationActions={collection.accessEndpointProjection.remediationActions}
-                        onAccessEndpointRemediationActionPress={collection.handleAccessEndpointRemediationActionPress}
-                    />
-                </>
+            {host && foldersPending && collection.scope ? (
+                <RemoteHostFoldersLauncher
+                    serverId={collection.scope.serverId}
+                    host={host}
+                    onSetUpAsMachine={setupAsMachine?.onPress ? () => setupAsMachine.onPress?.() : undefined}
+                    onSettled={settleFolders}
+                />
             ) : null}
 
             {host && hostTunnels.length > 0 ? (
@@ -255,6 +238,54 @@ const RemoteHostEditorPage = React.memo(function RemoteHostEditorPage(props: Rea
     );
 });
 
+/**
+ * "Use folders here without installing Happier": mounted only while pressed. It resolves the controller and the
+ * provisioner that attaches this saved host, then hands the attach to the shared folder chooser and Project open.
+ */
+function RemoteHostFoldersLauncher(props: Readonly<{
+    serverId: string;
+    host: RemoteHost;
+    onSetUpAsMachine?: () => void;
+    onSettled(): void;
+}>) {
+    const { host, onSetUpAsMachine, onSettled } = props;
+    const addProject = useAddProjectFromRemoteWorkspace();
+    const [bindingId, setBindingId] = React.useState<string>();
+    const state = useAttachableRemoteWorkspaces({ serverId: props.serverId, open: true, bindingId, remoteHostId: host.id });
+    const onlyChoice = state.kind === 'choose_account' ? state.accounts[0]?.bindingId : undefined;
+    // The host is the workspace; its provisioner is the one choice, never a step for the person.
+    if (onlyChoice && onlyChoice !== bindingId) setBindingId(onlyChoice);
+    const latest = React.useRef(state);
+    latest.current = state;
+    const started = React.useRef(false);
+    React.useEffect(() => {
+        if (started.current) return;
+        const refuse = (code: string, message: string | null) => {
+            started.current = true;
+            Modal.alert(t('common.error'), message || resolveActionExecutionErrorMessage({ code }, t('errors.tryAgain')));
+            onSettled();
+        };
+        if (state.kind === 'failed') return refuse(state.code, state.message);
+        if (state.kind === 'choose_account' && state.accounts.length === 0) return refuse('provider_unavailable', null);
+        if (state.kind !== 'ready') return;
+        started.current = true;
+        const account = state.accounts[0]!;
+        void addProject({
+            name: host.name,
+            controllerMachineId: account.controller.machineId,
+            onSetUpAsMachine,
+            // The chooser's Retry attaches through the listing that is current then.
+            attach: (request) => {
+                const current = latest.current;
+                return current.kind === 'ready'
+                    ? current.attach({ ...request, bindingId: account.bindingId, workspaceId: host.id })
+                    : Promise.resolve({ kind: 'failed', code: 'target_unavailable', message: null });
+            },
+        }).finally(onSettled);
+    }, [addProject, host.id, host.name, onSetUpAsMachine, onSettled, state]);
+    return null;
+}
+
 /** A host's operations as one wrapping row of buttons; each says what it does. */
 const HostActionButtons = React.memo(function HostActionButtons(props: Readonly<{
     actions: readonly ItemAction[];
@@ -280,11 +311,6 @@ const HostActionButtons = React.memo(function HostActionButtons(props: Readonly<
 });
 
 const styles = StyleSheet.create(() => ({
-    headerActions: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 8,
-    },
     buttonRow: {
         flexDirection: 'row',
         flexWrap: 'wrap',

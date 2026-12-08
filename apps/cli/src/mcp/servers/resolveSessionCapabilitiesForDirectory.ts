@@ -6,25 +6,39 @@ import type { SessionCapabilitySelectionV1 } from '@happier-dev/protocol/reach/s
 import type { ReachContextV1 } from '@happier-dev/protocol/reach/resolveReachV1';
 import { SessionMcpSelectionV1Schema } from '@happier-dev/protocol/mcp/servers/sessionSelectionV1';
 import { SessionSkillSelectionV1Schema } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
-import { resolveSessionProjectKey, type SessionProjectPromptStackInput } from '@/workspaces/resolveSessionProjectKey';
+import { resolveSessionProjectKey, type SessionProjectKeyResolution, type SessionProjectPromptStackInput } from '@/workspaces/resolveSessionProjectKey';
 import { createRealpathNormalizer, realpathReachRules } from './createRealpathNormalizer';
+import { readSessionCapabilitySelectionFromMetadataV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
+import { areSessionMcpSelectionsEquivalent } from '@happier-dev/protocol/mcp/servers/sessionSelectionV1';
 
 type DirectoryCapabilityParams = Readonly<{
   settings: McpServersSettingsV1; machineId: string; directory: string | null;
   agentId?: string | null; projectKey?: string | null; machinePlatform?: ReachContextV1['machinePlatform'];
   selection?: SessionCapabilitySelectionV1 | null; agentAcceptsUserMcp?: boolean;
   skills?: Parameters<typeof resolveSessionCapabilitiesV1>[0]['skills'];
+  isFeatureEnabled?: Parameters<typeof resolveSessionCapabilitiesV1>[0]['isFeatureEnabled'];
   mcpPluginItems?: readonly McpPluginItemV1[];
   nativeServerNames?: readonly string[];
 }>;
-type SessionProjectInput = Omit<SessionProjectPromptStackInput, 'machineId' | 'directory'>;
+export type DirectoryCapabilitySessionProject = Omit<SessionProjectPromptStackInput, 'machineId' | 'directory'> & Readonly<{
+  readAssociation?: () => Promise<SessionProjectKeyResolution>;
+}>;
 export type DirectoryCapabilityResult = ResolveSessionCapabilitiesV1Result & ManagedMcpSelectionProjectionV1
   & Readonly<{ context: ReachContextV1; projectKey?: string | null; mcpServerIdentities: Readonly<Record<string, McpServerIdentity>> }>;
 
+/** Explicitly disabled defaults and no effective includes need no catalog,
+ * plugin projection, or native name discovery. Canonical policy equality owns
+ * exclude precedence for both catalog and plugin identities. */
+export function hasExplicitlyEmptyManagedMcpSelection(metadata: unknown): boolean {
+  const selection = readSessionCapabilitySelectionFromMetadataV1(metadata).mcp;
+  return areSessionMcpSelectionsEquivalent(selection, { ...selection, managedServersEnabled: false,
+    forceIncludeServerIds: [] });
+}
+
 /** Real filesystem comparison and Account Project association at the machine boundary. */
-export function resolveSessionCapabilitiesForDirectory(params: DirectoryCapabilityParams & Readonly<{ sessionProject: SessionProjectInput }>): Promise<DirectoryCapabilityResult>;
+export function resolveSessionCapabilitiesForDirectory(params: DirectoryCapabilityParams & Readonly<{ sessionProject: DirectoryCapabilitySessionProject }>): Promise<DirectoryCapabilityResult>;
 export function resolveSessionCapabilitiesForDirectory(params: DirectoryCapabilityParams & Readonly<{ sessionProject?: never }>): DirectoryCapabilityResult;
-export function resolveSessionCapabilitiesForDirectory(params: DirectoryCapabilityParams & Readonly<{ sessionProject?: SessionProjectInput }>): DirectoryCapabilityResult | Promise<DirectoryCapabilityResult> {
+export function resolveSessionCapabilitiesForDirectory(params: DirectoryCapabilityParams & Readonly<{ sessionProject?: DirectoryCapabilitySessionProject }>): DirectoryCapabilityResult | Promise<DirectoryCapabilityResult> {
   if (!params.sessionProject) return resolveForContext(params);
   return resolveForSession(params, params.sessionProject);
 }
@@ -42,15 +56,48 @@ function needsProjectAssociation(params: DirectoryCapabilityParams): boolean {
   return params.skills?.rules.some(rule => rule.target.t === 'project' && matchesAgent(rule.agentId) && receivableIds.has(rule.skillId)) ?? false;
 }
 
-async function resolveForSession(params: DirectoryCapabilityParams, sessionProject: SessionProjectInput): Promise<DirectoryCapabilityResult> {
+async function resolveForSession(params: DirectoryCapabilityParams, sessionProject: DirectoryCapabilitySessionProject): Promise<DirectoryCapabilityResult> {
   sessionProject.signal?.throwIfAborted();
   if (params.projectKey !== undefined || !needsProjectAssociation(params)) return resolveForContext(params);
-  const project = await resolveSessionProjectKey({ ...sessionProject, machineId: params.machineId,
-    ...(params.directory === null ? {} : { directory: params.directory }) });
+  const project = await (sessionProject.readAssociation?.() ?? resolveSessionProjectKey({ ...sessionProject, machineId: params.machineId,
+    ...(params.directory === null ? {} : { directory: params.directory }) }));
   if (project.kind === 'pending') throw Object.assign(new Error(project.reason), {
     code: 'preparation_pending', status: 'preparation_pending', reason: project.reason,
   });
   return resolveForContext({ ...params, projectKey: project.kind === 'resolved' ? project.projectKey : null });
+}
+
+function projectCapabilitiesWithWireNames(params: Readonly<{
+  result: ResolveSessionCapabilitiesV1Result;
+  settings: McpServersSettingsV1;
+  context: ReachContextV1;
+  projectKey?: string | null;
+  selection?: SessionCapabilitySelectionV1['mcp'] | null;
+  nativeServerNames?: readonly string[];
+}>): DirectoryCapabilityResult {
+  const identities = assignMcpWireNames({ nativeServerNames: params.nativeServerNames, items: params.result.mcp.items.map(item => {
+    const plugin = item.source === 'plugin' ? parseMcpPluginItemIdV1(item.id) : null;
+    return { serverId: item.id, name: item.name, serverTitle: item.title ?? item.name, ...(plugin ? { plugin } : {}) };
+  }) });
+  return { ...params.result, context: params.context, projectKey: params.projectKey, mcpServerIdentities: identities.mcpServerIdentities,
+    ...projectManagedMcpSelectionV1(params.result, { settings: params.settings, context: params.context,
+      selection: params.selection, wireNamesByServerId: identities.wireNamesByServerId }) };
+}
+
+/** Re-assigns wire names and re-projects managed MCP selection on an already-resolved capability result without re-running realpath sweeps or reach resolution. */
+export function reprojectSessionCapabilitiesWithNativeServerNames(params: Readonly<{
+  resolved: DirectoryCapabilityResult;
+  settings: McpServersSettingsV1;
+  nativeServerNames: readonly string[];
+}>): DirectoryCapabilityResult {
+  return projectCapabilitiesWithWireNames({
+    result: params.resolved,
+    settings: params.settings,
+    context: params.resolved.context,
+    projectKey: params.resolved.projectKey,
+    selection: params.resolved.selection,
+    nativeServerNames: params.nativeServerNames,
+  });
 }
 
 function resolveForContext(params: DirectoryCapabilityParams): DirectoryCapabilityResult {
@@ -66,13 +113,16 @@ function resolveForContext(params: DirectoryCapabilityParams): DirectoryCapabili
   const mcpPluginItems = params.mcpPluginItems?.map(item => ({ ...item, rules: realpathReachRules(item.rules, normalizePath) }));
   const skills = params.skills ? { ...params.skills, rules: realpathReachRules(params.skills.rules, normalizePath) } : null;
   const result = resolveSessionCapabilitiesV1({ context, mcp: settings, mcpPluginItems, skills, selection: params.selection ?? {},
+    isFeatureEnabled: params.isFeatureEnabled,
     // A neutral machine projection has no Agent; named Agents supply their declared fact.
     agentAcceptsUserMcp: params.agentAcceptsUserMcp ?? params.agentId == null });
   // Undefined means no association read was required; null is an observed unassociated Session.
-  const identities = assignMcpWireNames({ nativeServerNames: params.nativeServerNames, items: result.mcp.items.map(item => {
-    const plugin = item.source === 'plugin' ? parseMcpPluginItemIdV1(item.id) : null;
-    return { serverId: item.id, name: item.name, serverTitle: item.title ?? item.name, ...(plugin ? { plugin } : {}) };
-  }) });
-  return { ...result, context, projectKey: params.projectKey, mcpServerIdentities: identities.mcpServerIdentities,
-    ...projectManagedMcpSelectionV1(result, { settings, context, selection: params.selection?.mcp, wireNamesByServerId: identities.wireNamesByServerId }) };
+  return projectCapabilitiesWithWireNames({
+    result,
+    settings,
+    context,
+    projectKey: params.projectKey,
+    selection: params.selection?.mcp,
+    nativeServerNames: params.nativeServerNames,
+  });
 }

@@ -1,5 +1,6 @@
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import { ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { upsertServerProfile, setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
@@ -15,9 +16,14 @@ import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/proto
 import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { socketRpcCodec } from '@happier-dev/sync-client';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { serverScopedRpcSocketPool } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcSocketPool';
 import { Modal } from '@/modal';
-import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture,
+    createPlainSharedMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createDataKeyAccountEncryptionCurrentnessFixture,
+    createPlainAccountEncryptionCurrentnessHttpResponse } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 
 const disclosure = vi.hoisted(() => vi.fn(async () => true));
@@ -29,7 +35,7 @@ installApprovalCommonModuleMocks();
 installDisconnectedServerSocketBoundary();
 
 describe('original Account finite Project admission', () => {
-    it('forwards the existing typed Session write scope through the real socket boundary without Account HTTP admission', async () => {
+    it.each(['success', 'forbidden', 'database failure'] as const)('forwards the existing typed Session write scope and its disposition without Account HTTP admission (%s)', async outcome => {
         const homeId = 'srv_session_finite';
         const serverUrl = 'https://session-finite.example.test';
         const token = `header.${Buffer.from(JSON.stringify({ sub: 'ui-owner', tokenEpoch: 1,
@@ -39,6 +45,8 @@ describe('original Account finite Project admission', () => {
         expect(await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: homeId }, { token })).toBe(true);
         const authorization = { kind: 'session.write' as const, sessionId: 'source-session' };
         const result = { kind: 'pendingApproval', code: 'project_setup_consent_required', reviewedEffectDigest: 'reviewed' };
+        const failureCause = { phase: 'home.database.transaction', errorClass: 'HttpStatusError',
+            errorCode: 'database_transaction_timeout', httpStatus: 503 };
         const calls: unknown[] = [];
         let socketCreations = 0;
         const networkPaths: string[] = [];
@@ -48,6 +56,9 @@ describe('original Account finite Project admission', () => {
             const payload = value as Readonly<{ method: string; params: unknown; authorization?: unknown; requestId?: string }>;
             calls.push(payload);
             expect(payload.requestId).toBe('session-finite-request');
+            if (outcome === 'forbidden') return { ok: false, error: 'Forbidden', errorCode: RPC_ERROR_CODES.FORBIDDEN };
+            if (outcome === 'database failure') return { ok: false, error: 'Database transaction timed out',
+                errorCode: failureCause.errorCode, failureCause, effectAttempted: false };
             const opened = await socketRpcCodec.decodeRequestParams({ mode: 'plain' }, payload.params, payload.method);
             return { ok: true, result: await socketRpcCodec.encodeResponse({ mode: 'plain' }, result, opened.callId) };
         };
@@ -79,7 +90,10 @@ describe('original Account finite Project admission', () => {
             input: { workspace: { serverId: homeId, workspaceId: 'checkout', machineId: 'guest', rootPath: '/repo' }, phase: 'setup' },
             context: { surface: 'agent', authority: 'account_automation', actionRequestId: 'session-finite-request',
                 actionCaller: { kind: 'session', sessionId: authorization.sessionId, starterDepth: 0, turnDepth: 0 }, rpcSessionAuthorization: authorization } });
-        expect(received, JSON.stringify({ networkPaths, socketCreations, calls })).toEqual(result);
+        const expected = outcome === 'success' ? result
+            : outcome === 'forbidden' ? { ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN, error: RPC_ERROR_CODES.FORBIDDEN }
+              : { ok: false, errorCode: failureCause.errorCode, error: failureCause.errorCode, failureCause, effectAttempted: false };
+        expect(received, JSON.stringify({ networkPaths, socketCreations, calls })).toEqual(expected);
         expect(calls).toHaveLength(1);
         expect(calls[0]).toMatchObject({ authorization, requestId: 'session-finite-request' });
         expect(actionPosts).toBe(0);
@@ -103,12 +117,15 @@ describe('original Account finite Project admission', () => {
             const path = new URL(String(url)).pathname;
             expect(new URL(String(url)).origin).toBe(serverUrl);
             expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${token}`);
+            const currentness = createPlainAccountEncryptionCurrentnessHttpResponse(path);
+            if (currentness) return currentness;
+            if (path === '/v1/auth/ping') return Response.json({ ok: true });
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
             if (path === '/v1/machines/read-batch' && init?.method === 'POST') return createMachineReadBatchResponseFixture(init.body,
-                id => [{ metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0, id: 'alice-guest', kind: 'persistent', active: false,
-                installationId: 'alice-installation', installationPublicKey: encodeBase64(installation.publicKey), revokedAt: null,
-                replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
-                access: { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'use', resourceMode: 'plain', accessState: 'ready' } }].find(row => row.id === id) ?? null);
+                id => id === 'alice-guest' ? {
+                    ...createPlainSharedMachineRowFixture({ id, custodianAccountId: 'alice' }),
+                    active: false, installationId: 'alice-installation', installationPublicKey: encodeBase64(installation.publicKey),
+                } : null);
             // D24 disclosure belongs to the ordinary share/approval surface;
             // requester transport must not impose another mandatory confirmation.
             expect(disclosure).not.toHaveBeenCalled();
@@ -157,11 +174,16 @@ describe('original Account finite Project admission', () => {
         setRuntimeFetch(async (url, init) => {
             expect(new URL(String(url)).origin).toBe(serverUrl);
             const path = new URL(String(url)).pathname;
+            if (path === '/v1/account/encryption/currentness') return Response.json(
+                createDataKeyAccountEncryptionCurrentnessFixture({ machineKey: keys.secretKey, publicKey: keys.publicKey }));
+            if (path === '/v1/auth/ping') return Response.json({ ok: true });
             if (path === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 1 });
-            if (path === '/v1/machines/read-batch' && init?.method === 'POST') return createMachineReadBatchResponseFixture(init.body,
-                id => [{ metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0, id: 'guest', kind: 'persistent', active: false, installationId: 'installation',
-                revokedAt: null, replacedByMachineId: null, dataEncryptionKey: 'sealed-key', runnerContentKeyBinding: null,
-                access: { custodian: { accountId: 'encrypted-owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'e2ee', accessState: 'ready' } }].find(row => row.id === id) ?? null);
+            if (path === '/v1/machines/read-batch' && init?.method === 'POST') return createMachineReadBatchResponseFixture(init.body, id => {
+                if (id !== 'guest') return null;
+                const row = createPlainMachineRowFixture({ id, accountId: 'encrypted-owner' });
+                return { ...row, active: false, installationId: 'installation',
+                    metadata: null, dataEncryptionKey: 'sealed-key', access: { ...row.access, resourceMode: 'e2ee' } };
+            });
             const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
             const envelope = ExternalActionRequestEnvelopeV2Schema.parse(request.envelope);
             expect(request.machineId).toBe('guest');
@@ -177,7 +199,7 @@ describe('original Account finite Project admission', () => {
                 ...binding, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
             } });
             expect(request.executionAuthorization?.requesterAccountContext).toBeUndefined();
-            expect(openExternalActionRequestV2({ envelope, binding, material })).toEqual({ input });
+            expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope, binding, material })).toEqual({ input });
             const response = prepareExternalActionResponseV2({ binding, material, request: envelope, executedMachineId: 'guest',
                 execution: { ok: true, result: { kind: 'notRequired', reviewedEffectDigest: 'reviewed' } }, randomBytes: length => new Uint8Array(length).fill(8) }).response;
             return Response.json(wrongResponse ? { ...response, requestId: 'unrelated-request' } : response);
@@ -205,39 +227,42 @@ describe('original Account finite Project admission', () => {
                 : actionId === 'projects.script.run' ? { workspace, selection: { kind: 'named', name: 'check' }, choice: { kind: 'primary' } }
                 : { workspace, executable: 'make', argv: ['check'], cwd: '/repo', choice: { kind: 'primary' } };
             const result = { kind: 'pendingApproval', code: 'project_setup_consent_required', reviewedEffectDigest: 'reviewed' };
-            const requests: unknown[] = [];
+            const boundary = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId: homeId,
+                accountId: 'finite-owner', machineId: workspace.machineId, installationId: 'guest-installation',
+                actionId, tokenEpoch: 2, requesterInvocation: 'none', execute: () => result });
+            const actionPath = `/v1/actions/${actionId}`;
+            const requests: string[] = [];
+            let minted: ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse> | undefined;
             setRuntimeFetch(async (url, init) => {
                 const parsedUrl = new URL(String(url));
                 expect(parsedUrl.origin).toBe(serverUrl);
                 expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${token}`);
+                const currentness = createPlainAccountEncryptionCurrentnessHttpResponse(parsedUrl.pathname);
+                if (currentness) return currentness;
+                if (parsedUrl.pathname === '/v1/auth/ping') return Response.json({ ok: true });
                 if (parsedUrl.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
                 if (parsedUrl.pathname === '/v1/machines/read-batch' && init?.method === 'POST') return createMachineReadBatchResponseFixture(init.body,
-                id => [{ metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0, id: workspace.machineId, kind: 'persistent', active: false,
-                    installationId: 'guest-installation', revokedAt: null, replacedByMachineId: null,
-                    dataEncryptionKey: null, runnerContentKeyBinding: null,
-                    access: { custodian: { accountId: 'finite-owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } }].find(row => row.id === id) ?? null);
+                    id => id === workspace.machineId ? { ...boundary.machine, active: false } : null);
                 const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
                 const envelope = ExternalActionRequestEnvelopeV1Schema.parse(request.envelope);
                 expect(request.machineId).toBe(workspace.machineId);
                 expect(envelope).toEqual({ v: 1, requestId: 'original-finite-request', target: { kind: 'machine', machineId: workspace.machineId }, input });
-                if (parsedUrl.pathname === `/v1/actions/${actionId}/execution-authorization`) {
-                    return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'own-home-authorization', binding: {
-                        accountId: 'finite-owner', authentication: { kind: 'account', tokenEpoch: 2 }, serverIdentityId: homeId,
-                        machineId: workspace.machineId, installationId: 'guest-installation', custodianAccountId: 'finite-owner', accountEncryptionMode: 'plain',
-                        actionId, requestId: envelope.requestId, target: envelope.target,
-                        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
-                    } }));
+                requests.push(parsedUrl.pathname);
+                if (parsedUrl.pathname === `${actionPath}/execution-authorization`) {
+                    expect(request.executionAuthorization).toBeUndefined();
+                    const response = await boundary.handle(parsedUrl, init);
+                    if (!response) throw new Error('Expected finite authorization response');
+                    minted = ExternalActionExecutionAuthorizationV1Schema.parse(await response.clone().json());
+                    return response;
                 }
-                expect(parsedUrl.pathname).toBe(`/v1/actions/${actionId}`);
-                expect(request.executionAuthorization).toMatchObject({ token: 'own-home-authorization', binding: {
-                    actionId, requestId: envelope.requestId, machineId: workspace.machineId,
-                    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
-                } });
+                expect(parsedUrl.pathname).toBe(actionPath);
+                expect(minted).toBeDefined();
+                expect(request.executionAuthorization).toEqual(minted);
                 expect(request.executionAuthorization?.requesterAccountContext).toBeUndefined();
                 expect(init?.signal).toBeDefined();
-                requests.push(envelope);
-                return Response.json(ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId, requestId: envelope.requestId,
-                    execution: { ok: true, result } }));
+                const response = await boundary.handle(parsedUrl, init);
+                if (!response) throw new Error('Expected finite execution response');
+                return response;
             });
             onTestFinished(resetRuntimeFetch);
             const signal = new AbortController().signal;
@@ -245,12 +270,12 @@ describe('original Account finite Project admission', () => {
             onTestFinished(() => account.dispose());
             expect(await createUiProjectAction(account)({ actionId, input,
                 context: { surface: 'ui', authority: 'present_user', actionRequestId: 'original-finite-request', signal } })).toEqual(result);
-            expect(requests).toHaveLength(1);
+            expect(requests).toEqual([`${actionPath}/execution-authorization`, actionPath]);
             if (actionId === 'projects.prepare') {
                 expect(await createUiProjectAction(account)({ actionId, input,
                     context: { surface: 'agent', authority: 'account_automation', actionRequestId: 'unbound-hosted-request', signal } }))
                     .toEqual({ ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' });
-                expect(requests).toHaveLength(1);
+                expect(requests).toEqual([`${actionPath}/execution-authorization`, actionPath]);
             }
         });
 });

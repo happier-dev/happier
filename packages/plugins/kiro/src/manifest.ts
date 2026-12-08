@@ -17,7 +17,8 @@ export const KIRO_PLUGIN = definePlugin({
   id: 'happier.agent.kiro',
   version: '0.0.0',
   displayName: 'Kiro',
-  entrypoints: { daemon: './.happier-plugin/daemon.js' },
+  description: 'Kiro coding agent.',
+  entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   hostAccess: {
     required: [{
       id: 'kiro-process',
@@ -36,6 +37,7 @@ export const KIRO_PLUGIN = definePlugin({
     kiro: {
       declaration: {
         title: 'Kiro',
+        connectedAccounts: [],
         runtime: {
           kind: 'acp',
           transport: {
@@ -63,8 +65,10 @@ export const KIRO_PLUGIN = definePlugin({
             loginLaunches: [{ kind: 'primary', args: ['login'] }],
           },
         },
+        sessionModeDescriptor: AGENT_DEFINITION.sessionModeDescriptor,
         primary: 'sessions',
         catalog: {
+          agentCliSystemTool: { toolId: KIRO_ACP_COMMAND.toolId },
           vendorResume: { support: AGENT_DEFINITION.core.resume.vendorResume },
         },
         capabilities: projectAgentCapabilitiesV2FromDefinition(AGENT_DEFINITION.core, {

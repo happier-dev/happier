@@ -1,10 +1,13 @@
-import { deriveAccountRemoteAlertPolicyV1 } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
-import { fetchPushTokensRemoteAlertProjection } from '@/sync/api/session/apiPush';
+import { isHomeCredentialCurrent } from '@/sync/runtime/orchestration/homeAccountChange';
+import type { AccountRemoteAlertPolicyV1 } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
 import { tracking } from '@/track';
+import { hasReleasedThemeProfileMigrationInput, migrateReleasedThemeProfiles, type WithThemeProfileLibrary } from './themeProfileMigration';
+import { runAccountSettingsMutation } from './accountSettingsMutationOrder';
 import { applySettings, settingsParse, type Settings } from '@/sync/domains/settings/settings';
 import {
     normalizeVoiceSettingsLocalDelta,
     normalizeVoiceSettingsServerDelta,
+    projectVoiceSettingsServerDelta,
 } from '@/sync/domains/settings/voiceSettingsPersistence';
 import { summarizeSettings, summarizeSettingsDelta, dbgSettings, isSettingsSyncDebugEnabled } from '@/sync/domains/settings/debugSettings';
 import {
@@ -30,7 +33,7 @@ import {
     getServerProfileLegacyServerIds,
     resolveServerProfileScopeId,
 } from '@/sync/domains/server/serverProfiles';
-import { storage } from '@/sync/domains/state/storage';
+import { storage } from '@/sync/domains/state/storageStore';
 import { loadPendingSettings } from '@/sync/domains/state/persistence';
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { getStorage as getSessionOrganizationStorage } from '@/sync/domains/state/storageStore';
@@ -48,17 +51,21 @@ import {
     normalizeAccountSettingsForLocalStorage,
     normalizeAccountSettingsForServerStorage,
     openAccountSettingsStoredContent,
+    AccountSettingsStoredContentUnavailableError,
 } from '@/sync/domains/settings/accountSettingsNormalization';
 import { createServerFetchAtEndpoint, type ServerFetch } from '@/sync/http/client';
-import { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
+import { hasAccountEncryptionObservationSource, lendAccountEncryptionObservation } from '@/sync/http/accountEncryptionObservationBinding';
+import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
+import { readAccountSettingsOpeningMaterial, readAccountSettingsWriteMaterial } from './accountSettingsWriteMaterial';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { applyAccountSettingMutationV1, type AccountSettingMutationV1 } from '@happier-dev/protocol/account/settings/accountSettingMutationV1';
-import { AccountSettingsV2UpdateResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
-import { LEGACY_AUTHORING_MEMORY_SETTINGS_KEYS } from '@happier-dev/protocol/account/settings/legacyAuthoringMemorySettingsV1';
-import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { AccountScopedWritePolicyChangedResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import { sealAccountScopedBlobCiphertext, resolveAccountScopedWriteRule, usesAccountScopedV2Writes } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { resealAccountSettingsSecrets } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import type { AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope';
 import {
     readAccountSettingsBaseline,
+    readRemoteAlertPolicyStatusHeader,
     type AccountSettingsBaselineContent,
 } from './accountSettingsBaseline';
 import { applyCrashReportsOptOut } from '@/utils/system/sentry';
@@ -79,6 +86,9 @@ import {
     removeCommittedPendingSettings,
 } from './writeback/accountSettingsRawDeltaMerge';
 import { areAccountSettingsRawObjectsEqual } from './writeback/accountSettingsRawEquality';
+import { confirmAccountSettingsHead, readRetainedAccountSettingsRawSnapshot, retainAccountSettingsRawSnapshot } from './accountSettingsRawSnapshot';
+import { createRemoteAlertPolicyWriteback } from './writeback/remoteAlertPolicyWriteback';
+import { ACCOUNT_SETTINGS_WRITE_ATTEMPTS, postAccountSettingsV2 } from './writeback/postAccountSettingsV2';
 import { assertUiAccountEncryptionModeAllowed } from '@/sync/domains/settings/clientEncryptionRequirement';
 import { getProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
 import { composeProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
@@ -157,16 +167,16 @@ export function requireOneShotAccountSettingsMutationApplied<T>(
     result: OneShotAccountSettingsMutationResult<T>,
 ): Extract<OneShotAccountSettingsMutationResult<T>, Readonly<{ status: 'applied' }>> {
     if (result.status === 'applied') return result;
+    const code = result.status === 'conflict'
+        ? 'account_settings_mutation_conflict'
+        : result.status === 'invalid'
+            ? 'account_settings_mutation_invalid'
+            : 'account_settings_mutation_outcome_unknown';
     throw Object.assign(
-        new Error(`Account Settings mutation did not settle: ${result.status}`),
-        {
-            code: result.status === 'conflict'
-                ? 'account_settings_mutation_conflict'
-                : result.status === 'invalid'
-                    ? 'account_settings_mutation_invalid'
-                    : 'account_settings_mutation_outcome_unknown',
-            result,
-        },
+        new Error(`Account Settings mutation did not settle: ${result.status}`, {
+            cause: { ok: false, errorCode: code, error: code },
+        }),
+        { code, result },
     );
 }
 
@@ -181,11 +191,10 @@ export type SyncSettingsParams<TOneShotMutationValue = never> = {
     credentials: AuthCredentials;
     encryption: Encryption | null;
     settingsScope?: AccountSettingsScope | null;
+    withThemeProfileLibrary?: WithThemeProfileLibrary;
     pendingSettings: Partial<Settings>;
     /** Latest intents for this captured scope, including those awaiting the quiet disk flush. */
     getPendingSettings?: () => Partial<Settings>;
-    /** Republish only from the fetched exact-Home settings CAS baseline. */
-    republishRemoteAlertPolicy?: boolean;
     clearPendingSettings: (nextPendingSettings: Partial<Settings>) => void;
     settingsSecretsKey?: Uint8Array | null;
     settingsSecretsReadKeys?: ReadonlyArray<Uint8Array | null | undefined>;
@@ -198,6 +207,12 @@ export type SyncSettingsParams<TOneShotMutationValue = never> = {
         scope: AccountSettingsScope;
         endpointUrl: string;
         request: ServerFetch;
+        readTransport?: CapturedServerReadTransport;
+        /** Already opened on this captured transport; fresh identity is verified before sealing. */
+        admittedBaseline?: Readonly<{
+            accountMode: 'plain' | 'e2ee';
+            value: AccountSettingsBaselineContent;
+        }>;
     }>;
     /** Immutable set/reset operations reapplied to each fetched CAS winner. */
     accountSettingsMutation?: AccountSettingMutationV1;
@@ -232,89 +247,10 @@ export type SyncSettingsParams<TOneShotMutationValue = never> = {
             content: AccountSettingsStoredContentEnvelope;
             expectedSettingsVersion: number;
             accountMode: 'plain' | 'e2ee';
-            remoteAlertPolicy?: ReturnType<typeof deriveAccountRemoteAlertPolicyV1>;
+            remoteAlertPolicy?: AccountRemoteAlertPolicyV1 | null;
         }>) => Promise<OneShotAccountSettingsPreparedCommitResult>;
     }>;
 };
-
-/** Destination-first authoring-memory import may retire only its exact source key. */
-export async function retireLegacyAuthoringMemoryKey(params: Readonly<{
-    credentials: AuthCredentials;
-    encryption: Encryption | null;
-    accountMode: 'plain' | 'e2ee';
-    settingsScope: AccountSettingsScope;
-    requestContext: NonNullable<SyncSettingsParams['requestContext']>;
-    key: typeof LEGACY_AUTHORING_MEMORY_SETTINGS_KEYS[number];
-    expectedSettingsVersion: number;
-}>): Promise<Exclude<OneShotAccountSettingsMutationResult<void>, Readonly<{ status: 'invalid' }>>> {
-    if (!LEGACY_AUTHORING_MEMORY_SETTINGS_KEYS.includes(params.key)) {
-        throw new Error('Invalid authoring-memory retirement key');
-    }
-    if (!areAccountSettingsScopesEqual(params.settingsScope, params.requestContext.scope)) {
-        throw new Error('Account settings request scope does not match the settings scope');
-    }
-    if (!Number.isInteger(params.expectedSettingsVersion) || params.expectedSettingsVersion < 0) {
-        throw new Error('Authoring-memory retirement requires a valid expected version');
-    }
-    const request = (path: string, init?: RequestInit) => params.requestContext.request(path, init, { includeAuth: false });
-    const readBaseline = () => readAccountSettingsBaseline({
-        request, credentials: params.credentials, encryption: params.encryption, accountMode: params.accountMode,
-    });
-    const baseline = await readBaseline();
-    if (baseline.version !== params.expectedSettingsVersion) {
-        return { status: 'conflict', currentSettingsVersion: baseline.version };
-    }
-    if (!Object.prototype.hasOwnProperty.call(baseline.raw ?? {}, params.key)) {
-        return { status: 'applied', settingsVersion: baseline.version, value: undefined };
-    }
-    // No generic Settings normalization is allowed here: opaque siblings,
-    // including SecretString carriers, are outside this retirement's authority.
-    const raw = { ...baseline.raw };
-    delete raw[params.key];
-    if (baseline.api !== 'v2') throw new Error('Authoring-memory retirement requires Account Settings v2');
-    let content: AccountSettingsStoredContentEnvelope;
-    if (params.accountMode === 'plain') {
-        content = { t: 'plain', v: raw };
-    } else {
-        if (!params.encryption) throw new Error('Account settings encryption material is unavailable');
-        content = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
-            kind: 'account_settings',
-            material: { type: 'dataKey', machineKey: params.encryption.getContentPrivateKey() },
-            payload: raw,
-            randomBytes: getRandomBytes,
-        }) };
-    }
-    const recoverUnknownOutcome = async (): Promise<Exclude<OneShotAccountSettingsMutationResult<void>, Readonly<{ status: 'invalid' }>>> => {
-        try {
-            const readback = await readBaseline();
-            return { status: 'outcomeUnknown', lastKnownSettingsVersion: readback.version, safeSnapshotVersion: readback.version };
-        } catch {
-            return { status: 'outcomeUnknown', lastKnownSettingsVersion: baseline.version };
-        }
-    };
-    let response: Response;
-    let acknowledgement: unknown;
-    try {
-        response = await request('/v2/account/settings', {
-            method: 'POST',
-            headers: { Authorization: `Bearer ${params.credentials.token}`, 'Content-Type': 'application/json' },
-            body: JSON.stringify({ content, expectedVersion: baseline.version }),
-        });
-        acknowledgement = await response.json();
-    } catch {
-        return recoverUnknownOutcome();
-    }
-    const parsed = AccountSettingsV2UpdateResponseSchema.safeParse(acknowledgement);
-    if (!parsed.success) return recoverUnknownOutcome();
-    if (parsed.data.success) {
-        if (!response.ok) return recoverUnknownOutcome();
-        return { status: 'applied', settingsVersion: parsed.data.version, value: undefined };
-    }
-    if (parsed.data.error === 'version-mismatch') {
-        return { status: 'conflict', currentSettingsVersion: parsed.data.currentVersion };
-    }
-    throw new Error(`Authoring-memory retirement rejected: ${parsed.data.error}`);
-}
 
 export function syncSettings<TOneShotMutationValue>(
     params: SyncSettingsParams<TOneShotMutationValue> & Required<Pick<SyncSettingsParams<TOneShotMutationValue>, 'oneShotServerSettingsMutation'>>,
@@ -325,6 +261,17 @@ export function syncSettings<TOneShotMutationValue = never>(
 export async function syncSettings<TOneShotMutationValue = never>(
     params: SyncSettingsParams<TOneShotMutationValue>,
 ): Promise<OneShotAccountSettingsMutationResult<TOneShotMutationValue> | void> {
+    // Admitted Actions already hold this order. Ordinary writeback joins it so
+    // migration cleanup cannot overtake a newer edit's durable pending handoff.
+    if (params.settingsScope && !params.accountSettingsMutation && !params.oneShotServerSettingsMutation) {
+        return runAccountSettingsMutation(params.settingsScope,
+            () => syncSettingsUnlocked(params),
+            params.signal ?? new AbortController().signal);
+    }
+    return syncSettingsUnlocked(params);
+}
+
+async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsParams<TOneShotMutationValue>): Promise<OneShotAccountSettingsMutationResult<TOneShotMutationValue> | void> {
     const { credentials, encryption, pendingSettings, clearPendingSettings } = params;
     const settingsScope = params.settingsScope ?? null;
     const settingsSecretsKey = params.settingsSecretsKey ?? null;
@@ -374,21 +321,15 @@ export async function syncSettings<TOneShotMutationValue = never>(
         signal: params.signal,
     });
     let oneShotWriteIssued = false;
-    const request = (path: string, init?: RequestInit): Promise<Response> => {
+    const request = lendAccountEncryptionObservation<ServerFetch>((path, init) => {
         if (params.signal?.aborted) throw new Error('Account Settings request was cancelled before issuance');
         if (init?.method === 'POST' && (path === '/v1/account/settings' || path === '/v2/account/settings')) {
             oneShotWriteIssued = true;
         }
         return capturedRequest(path, init, { includeAuth: false });
-    };
-    let remoteProjectionPromise: ReturnType<typeof fetchPushTokensRemoteAlertProjection> | null = null;
-    const fetchRemoteProjection = () => remoteProjectionPromise ??= fetchPushTokensRemoteAlertProjection(credentials, request)
-        .catch(() => null);
-    const supportsRemoteProjection = () => fetchRemoteProjection().then((projection) => projection !== null);
-    // This read does not supply Account mode or the Settings CAS baseline.
-    // Its result is required only before choosing/issuing policy writeback.
-    const remoteProjectionRead = params.republishRemoteAlertPolicy === true ? fetchRemoteProjection() : null;
-    const maxRetries = 3;
+    }, capturedRequest);
+    const remoteAlertPolicyWriteback = createRemoteAlertPolicyWriteback({ credentials, request });
+    const maxRetries = ACCOUNT_SETTINGS_WRITE_ATTEMPTS;
     let retryCount = 0;
     let lastVersionMismatch: { expectedVersion: number; currentVersion: number; pendingKeys: string[] } | null = null;
     const pendingAccountSettings = stripReadOnlyAccountSettingsDelta(stripLocalOnlyAccountSettings(pendingSettings)) as Record<string, unknown>;
@@ -415,13 +356,35 @@ export async function syncSettings<TOneShotMutationValue = never>(
         }
     }
 
-    const encryptionMode = await fetchAccountEncryptionMode(credentials, { request });
-    const accountMode = encryptionMode.mode === 'plain' ? 'plain' : 'e2ee';
-    const requireEncryption = (): Encryption => {
-        if (!encryption) {
-            throw new Error('Account settings encryption material is unavailable');
-        }
-        return encryption;
+    const themeProfileTransfer = settingsScope && params.withThemeProfileLibrary
+        && !params.accountSettingsMutation && !params.oneShotServerSettingsMutation
+        ? { scope: settingsScope, withThemeProfileLibrary: params.withThemeProfileLibrary } : null;
+
+    const admittedBaseline = requestContext?.admittedBaseline;
+    // The admitted path initializes material at the fresh pre-seal boundary below.
+    let writeMaterial!: Awaited<ReturnType<typeof readAccountSettingsWriteMaterial>>;
+    const materialRequest = { credentials, encryption, request, readTransport: requestContext?.readTransport, signal: params.signal };
+    const openingScope = Object.keys(pendingServerSettings).length === 0
+        && !params.accountSettingsMutation && !params.oneShotServerSettingsMutation ? settingsScope : null;
+    const resolveAccountMode = async () => {
+        if (admittedBaseline) return admittedBaseline.accountMode;
+        writeMaterial ??= await (openingScope
+            ? readAccountSettingsOpeningMaterial(materialRequest, openingScope)
+            : readAccountSettingsWriteMaterial(materialRequest));
+        return writeMaterial.identity.mode;
+    };
+    // A cold read has to fetch the document. Read it on the captured carrier
+    // and admit mode at opening, when a socket that connected in the meantime
+    // can supply the witness without an extra HTTP currentness read.
+    const coldBaseline = openingScope && !admittedBaseline && hasAccountEncryptionObservationSource(capturedRequest)
+        && !readRetainedAccountSettingsRawSnapshot(openingScope)
+        ? await readAccountSettingsBaseline({ request, credentials, encryption, accountMode: resolveAccountMode })
+        : undefined;
+    const accountMode = await resolveAccountMode();
+    const accountIdentity = admittedBaseline ? undefined : writeMaterial.identity;
+    const refreshWriteMaterial = async () => {
+        writeMaterial = await readAccountSettingsWriteMaterial({ ...materialRequest,
+            ...(admittedBaseline ? { expectedMode: accountMode } : { expectedIdentity: accountIdentity }) });
     };
 
     function isSettingsScopeActive(): boolean {
@@ -451,12 +414,13 @@ export async function syncSettings<TOneShotMutationValue = never>(
         return settingsScope ? loadPendingAccountSettings(settingsScope) : loadPendingSettings();
     }
 
-    function applySettingsForCapturedScope(nextSettings: Settings, nextVersion: number): void {
+    function applySettingsForCapturedScope(nextSettings: Settings, nextVersion: number,
+        remoteAlertPolicyStatus?: AccountSettingsBaselineContent['remoteAlertPolicyStatus']): void {
         if (settingsScope) {
-            storage.getState().applySettingsForScope(settingsScope, nextSettings, nextVersion);
+            storage.getState().applySettingsForScope(settingsScope, nextSettings, nextVersion, remoteAlertPolicyStatus);
             return;
         }
-        storage.getState().applySettings(nextSettings, nextVersion);
+        storage.getState().applySettings(nextSettings, nextVersion, remoteAlertPolicyStatus);
     }
 
     function applyActiveSettingsSideEffects(): void {
@@ -471,37 +435,24 @@ export async function syncSettings<TOneShotMutationValue = never>(
         applyCrashReportsOptOut(nextSettings.crashReportsOptOut);
     }
 
-    type AccountSettingsServerBaseline = AccountSettingsBaselineContent & {
+    /** The envelope and its cipher format are opened at the read seam; the write loop reads only the document. */
+    type AccountSettingsWriteBaseline = Omit<AccountSettingsBaselineContent, 'content' | 'format'>;
+    type AccountSettingsServerBaseline = AccountSettingsWriteBaseline & {
         serverIdentityKeysChanged: boolean;
     };
 
     const expectedProfileTransferRevision = params.oneShotServerSettingsMutation?.expectedProfileTransferRevision;
-    async function updateSettingsV2(params: { content: unknown; expectedVersion: number; raw: Readonly<Record<string, unknown>> }): Promise<unknown> {
-        const remotePolicy = await supportsRemoteProjection()
-            ? { remoteAlertPolicy: deriveAccountRemoteAlertPolicyV1(params.raw) }
-            : {};
-        const response = await request('/v2/account/settings', {
-            method: 'POST',
-            body: JSON.stringify({
+    async function updateSettingsV2(params: { content: unknown; expectedVersion: number; before: Readonly<Record<string, unknown>> | null; raw: Readonly<Record<string, unknown>> }): Promise<unknown> {
+        const remotePolicy = await remoteAlertPolicyWriteback.prepare(params.before, params.raw, initialBaseline.remoteAlertPolicyWriteSupported);
+        return postAccountSettingsV2({
+            request, credentials,
+            update: {
                 content: params.content,
                 expectedVersion: params.expectedVersion,
                 ...(expectedProfileTransferRevision === undefined ? {} : { expectedProfileTransferRevision }),
                 ...remotePolicy,
-            }),
-            headers: {
-                'Authorization': `Bearer ${credentials.token}`,
-                'Content-Type': 'application/json',
             },
         });
-
-        const data: unknown = await response.json().catch(() => null);
-        const parsed = AccountSettingsV2UpdateResponseSchema.safeParse(data);
-        if (response.ok && parsed.success) return parsed.data;
-        if (response.status === 404) {
-            throw Object.assign(new Error('settings_v2_not_supported'), { code: 'settings_v2_not_supported' });
-        }
-        if (parsed.success) return parsed.data;
-        throw new Error(`Failed to update settings (v2): ${response.status}`);
     }
 
     async function updateSettingsV1(params: { settings: string | null; expectedVersion: number }): Promise<any> {
@@ -518,12 +469,16 @@ export async function syncSettings<TOneShotMutationValue = never>(
         });
 
         const data: any = await response.json().catch(() => null);
+        if (response.status === 409) {
+            const policyChanged = AccountScopedWritePolicyChangedResponseSchema.safeParse(data);
+            if (policyChanged.success) return policyChanged.data;
+        }
         if (!data || typeof data !== 'object') {
             throw new Error(`Failed to update settings (v1): ${response.status}`);
         }
 
         if (response.ok && data.success === true && typeof data.version === 'number') {
-            return data;
+            return { ...data, remoteAlertPolicyStatus: readRemoteAlertPolicyStatusHeader(response.headers) };
         }
         if (response.ok && data.success === false && data.error === 'version-mismatch' && typeof data.currentVersion === 'number') {
             return data;
@@ -556,11 +511,11 @@ export async function syncSettings<TOneShotMutationValue = never>(
         return migrateRawServerIdentityKeys(merged).raw;
     }
 
-    async function fetchAccountSettingsBaseline(): Promise<AccountSettingsServerBaseline> {
+    async function fetchAccountSettingsBaseline(admitted?: Readonly<{ value: AccountSettingsWriteBaseline }>): Promise<AccountSettingsServerBaseline> {
         // The wire read and envelope opening live in the shared baseline seam;
         // this wrapper adds only the captured-scope identity-key migration and
         // its local normalization side effect.
-        const fetched = await readAccountSettingsBaseline({
+        const fetched = admitted?.value ?? await readAccountSettingsBaseline({
             request,
             credentials,
             encryption,
@@ -574,10 +529,6 @@ export async function syncSettings<TOneShotMutationValue = never>(
                 localSettings: loadSettingsForCapturedScope().settings,
             });
         }
-        normalizeSettingsForLocalStorage({
-            raw: migrated.raw,
-            mode: accountMode,
-        });
         return { ...fetched, raw: migrated.raw, serverIdentityKeysChanged: migrated.changed };
     }
 
@@ -599,40 +550,20 @@ export async function syncSettings<TOneShotMutationValue = never>(
                 localSettings: loadSettingsForCapturedScope().settings,
             });
         }
-        normalizeSettingsForLocalStorage({
-            raw: migrated.raw,
-            mode: opened.mode,
-        });
         return {
             api: data.currentContent !== undefined ? 'v2' : 'v1',
-            content: currentContent,
             version: data.currentVersion,
             raw: migrated.raw,
-            format: opened.format,
             serverIdentityKeysChanged: migrated.changed,
         };
     }
-
-    let localNormalization: Readonly<{
-        raw: Record<string, unknown> | null;
-        mode: 'plain' | 'e2ee';
-        localSettings: Settings;
-        organizationImported: boolean;
-        settings: Settings;
-    }> | null = null;
 
     function normalizeSettingsForLocalStorage(params: {
         raw: Record<string, unknown> | null;
         mode: 'plain' | 'e2ee';
     }): Settings {
         const localSettings = loadSettingsForCapturedScope().settings;
-        const organizationImported = shouldStripMigratedSessionOrganizationSettings();
-        const previous = localNormalization;
-        if (previous?.raw === params.raw && previous.mode === params.mode
-            && previous.localSettings === localSettings && previous.organizationImported === organizationImported) {
-            return previous.settings;
-        }
-        const settings = normalizeAccountSettingsForLocalStorage({
+        return normalizeAccountSettingsForLocalStorage({
             raw: params.raw,
             mode: params.mode,
             settingsSecretsKey,
@@ -640,10 +571,6 @@ export async function syncSettings<TOneShotMutationValue = never>(
             localSettings,
             normalizeServerRaw: stripMigratedSessionOrganizationSettingsForImportedScope,
         });
-        // Baseline validation and publication use the same immutable raw winner.
-        // A local edit or completed legacy import invalidates this attempt-local reuse.
-        localNormalization = { raw: params.raw, mode: params.mode, localSettings, organizationImported, settings };
-        return settings;
     }
 
     function normalizeSettingsForServerStorageResult(params: {
@@ -651,6 +578,7 @@ export async function syncSettings<TOneShotMutationValue = never>(
         mode: 'plain' | 'e2ee';
         current?: Readonly<Record<string, unknown>>;
     }): { value: Record<string, unknown>; changed: boolean } {
+        writeMaterial.assertCurrent();
         const strippedLocalOnly = stripLocalOnlyAccountSettings(params.raw) as Record<string, unknown>;
         const stripped = stripMigratedSessionOrganizationSettingsForImportedScope(strippedLocalOnly);
         const migratedOrganizationStripped = !areAccountSettingsRawObjectsEqual(
@@ -687,29 +615,40 @@ export async function syncSettings<TOneShotMutationValue = never>(
     function createSettingsContentForWrite(raw: Record<string, unknown>): {
         content: AccountSettingsStoredContentEnvelope;
         v1Settings: string | null;
+        sealedRaw: Record<string, unknown>;
     } {
+        writeMaterial.assertCurrent();
         if (accountMode === 'plain') {
             assertUiAccountEncryptionModeAllowed({
                 mode: 'plain',
                 syncedSettings: raw,
                 localSettings: loadSettingsForCapturedScope().settings,
             });
-            return { content: { t: 'plain', v: raw }, v1Settings: null };
+            return { content: { t: 'plain', v: raw }, v1Settings: null, sealedRaw: raw };
+        }
+        if (!writeMaterial.material) throw new AccountSettingsStoredContentUnavailableError(
+            'account_settings_encryption_material_unavailable', 'Account settings encryption material is unavailable');
+        const sealMaterial = { ...writeMaterial.writePolicy, material: writeMaterial.material, randomBytes: getRandomBytes };
+        let sealedRaw = raw;
+        if (usesAccountScopedV2Writes(sealMaterial)) {
+            const sealed = resealAccountSettingsSecrets(raw, { ...sealMaterial, localReadKeys: settingsSecretsReadKeys });
+            if (!sealed.complete) throw new AccountSettingsStoredContentUnavailableError(
+                'account_settings_content_unreadable', 'Account settings contain an unreadable sealed secret');
+            sealedRaw = sealed.value;
         }
         const ciphertext = sealAccountScopedBlobCiphertext({
-            kind: 'account_settings',
-            material: { type: 'dataKey', machineKey: requireEncryption().getContentPrivateKey() },
-            payload: raw,
-            randomBytes: getRandomBytes,
+            ...sealMaterial, writeRule: resolveAccountScopedWriteRule(sealMaterial), kind: 'account_settings', payload: sealedRaw,
         });
-        return { content: { t: 'encrypted', c: ciphertext }, v1Settings: ciphertext };
+        return { content: { t: 'encrypted', c: ciphertext }, v1Settings: ciphertext, sealedRaw };
     }
 
     function applyRawSettingsProjection(params: {
         raw: Record<string, unknown> | null;
         version: number;
         remainingPendingSettings?: Partial<Settings>;
+        remoteAlertPolicyStatus?: AccountSettingsBaselineContent['remoteAlertPolicyStatus'];
     }): Settings {
+        if (settingsScope) retainAccountSettingsRawSnapshot(settingsScope, params.version, params.raw);
         const parsedSettings = params.raw
             ? normalizeSettingsForLocalStorage({ raw: params.raw, mode: accountMode })
             : normalizeAccountSettingsForLocalStorage({
@@ -726,7 +665,7 @@ export async function syncSettings<TOneShotMutationValue = never>(
             ? applySettings(parsedSettings, remainingServerPending)
             : parsedSettings;
         const nextSettings = mergedWithPending;
-        applySettingsForCapturedScope(nextSettings, params.version);
+        applySettingsForCapturedScope(nextSettings, params.version, params.remoteAlertPolicyStatus);
         applyActiveSettingsSideEffects();
         return nextSettings;
     }
@@ -742,6 +681,7 @@ export async function syncSettings<TOneShotMutationValue = never>(
             applyRawSettingsProjection({
                 raw: readback.raw,
                 version: readback.version,
+                remoteAlertPolicyStatus: readback.remoteAlertPolicyStatus,
                 remainingPendingSettings: {},
             });
             return Object.freeze({
@@ -788,6 +728,7 @@ export async function syncSettings<TOneShotMutationValue = never>(
         });
     }
 
+    let legacyImportRequested = false;
     async function maybeImportLegacySessionOrganization(rawSettings: Record<string, unknown> | null): Promise<boolean> {
         if (!settingsScope || !rawSettings) return false;
         if (hasCompletedLegacySessionOrganizationImport(settingsScope)) {
@@ -814,6 +755,7 @@ export async function syncSettings<TOneShotMutationValue = never>(
                 includeAllFolderAssignments: true,
                 includeAllTagAssignments: true,
             } as const;
+            legacyImportRequested = true;
             const existing = await fetchSessionOrganizationSnapshot({
                 credentials,
                 requestAtEndpoint: request,
@@ -825,6 +767,7 @@ export async function syncSettings<TOneShotMutationValue = never>(
                 existingSnapshot: existing.snapshot,
             });
             if (plan.hasImportableLegacyOrganization) {
+                if (openingScope) await refreshWriteMaterial();
                 await importLegacySessionOrganizationOp({
                     credentials,
                     serverId: settingsScope.serverId,
@@ -832,7 +775,7 @@ export async function syncSettings<TOneShotMutationValue = never>(
                     accountMode,
                     request: plan.request,
                 });
-            } else {
+            } else if (isHomeCredentialCurrent(settingsScope.serverId, credentials)) {
                 getSessionOrganizationStorage().getState().applySessionOrganizationSnapshot(
                     settingsScope.serverId,
                     existing.snapshot,
@@ -851,17 +794,44 @@ export async function syncSettings<TOneShotMutationValue = never>(
         }
     }
 
-    const initialBaseline = await fetchAccountSettingsBaseline();
-    const remoteAlertPolicyReconciliationStatus = (await remoteProjectionRead)?.accountRemoteAlerts.status ?? null;
-    const shouldInspectRemoteAlertPolicy = remoteAlertPolicyReconciliationStatus === 'stale'
-        || remoteAlertPolicyReconciliationStatus === 'disabled';
+    // A refresh with nothing to write only exists to catch up. When the Home's head is the version
+    // Sync already admitted and applied, the document is known: no whole-blob read, no republication.
+    // The remote-alert status is a pure function of the policy binding and Settings version, every
+    // change of which moves the head, so a known status cannot be stale here. An unknown one (an older
+    // Home omits it) keeps the consumer's exact-version re-read below.
+    if (settingsScope && isSettingsScopeActive() && !admittedBaseline && Object.keys(pendingServerSettings).length === 0
+        && !(themeProfileTransfer && hasReleasedThemeProfileMigrationInput(themeProfileTransfer.scope, readRetainedAccountSettingsRawSnapshot(settingsScope)?.raw ?? null))
+        && !params.accountSettingsMutation && !params.oneShotServerSettingsMutation
+        && storage.getState().settingsRemoteAlertPolicyStatus != null) {
+        const admitted = readRetainedAccountSettingsRawSnapshot(settingsScope);
+        if (admitted && admitted.version === loadSettingsForCapturedScope().version
+            && writeMaterial.settingsVersion === admitted.version) {
+            confirmAccountSettingsHead(settingsScope, admitted.version);
+            await maybeImportLegacySessionOrganization({ ...admitted.raw });
+            return;
+        }
+    }
+
+    // A write at the head this attempt's fresh witness reports starts from the document Sync already
+    // admitted at that version instead of reading the whole blob again. The CAS write still binds that
+    // version, and a mover's version-mismatch answer carries the document to rebase on.
+    const writes = (Object.keys(pendingServerSettings).length > 0 || params.accountSettingsMutation) && !params.oneShotServerSettingsMutation;
+    const retainedAtWitnessHead = writes && !admittedBaseline && settingsScope ? readRetainedAccountSettingsRawSnapshot(settingsScope) : undefined;
+    const headBaseline: AccountSettingsWriteBaseline | undefined = retainedAtWitnessHead
+        && retainedAtWitnessHead.version === writeMaterial.settingsVersion
+        ? { api: 'v2', version: retainedAtWitnessHead.version, raw: { ...retainedAtWitnessHead.raw },
+            remoteAlertPolicyStatus: storage.getState().settingsRemoteAlertPolicyStatus ?? undefined }
+        : undefined;
+    const prefetchedBaseline = coldBaseline ?? headBaseline;
+    const initialBaseline = await fetchAccountSettingsBaseline(admittedBaseline
+        ?? (prefetchedBaseline ? { value: prefetchedBaseline } : undefined));
     let prefetchedFinalBaseline: AccountSettingsServerBaseline | null = initialBaseline;
 
     // Apply pending settings
     if (Object.keys(pendingServerSettings).length > 0
+        || (themeProfileTransfer && hasReleasedThemeProfileMigrationInput(themeProfileTransfer.scope, initialBaseline.raw))
         || params.accountSettingsMutation
-        || params.oneShotServerSettingsMutation
-        || shouldInspectRemoteAlertPolicy) {
+        || params.oneShotServerSettingsMutation) {
         dbgSettings('syncSettings: pending detected; will POST', {
             endpoint: settingsEndpointUrl,
             pendingKeys: Object.keys(pendingServerSettings).sort(),
@@ -881,6 +851,7 @@ export async function syncSettings<TOneShotMutationValue = never>(
                 applyRawSettingsProjection({
                     raw: baseline.raw,
                     version,
+                    remoteAlertPolicyStatus: baseline.remoteAlertPolicyStatus,
                     remainingPendingSettings: {},
                 });
                 return Object.freeze({
@@ -897,6 +868,12 @@ export async function syncSettings<TOneShotMutationValue = never>(
                     || !isPlainSettingsRecord(oneShotMutation.settings))) {
                 return Object.freeze({ status: 'invalid', reason: 'invalidPreparedMutation' });
             }
+            // Preparation may await a key change. Re-admit before importing legacy
+            // organization data, normalizing secrets or sealing this attempt. A first
+            // attempt that awaited nothing since its witness (baseline at the witnessed
+            // head, no mutation or import) seals under that same witness.
+            if (!(retryCount === 0 && headBaseline && !params.oneShotServerSettingsMutation
+                && !legacyImportRequested)) await refreshWriteMaterial();
             if (params.oneShotServerSettingsMutation) {
                 pendingLegacySessionOrganizationImported = await maybeImportLegacySessionOrganization(
                     mergePendingLegacySessionOrganizationSettings(baseline.raw),
@@ -917,12 +894,20 @@ export async function syncSettings<TOneShotMutationValue = never>(
                     },
                 );
             }
-            const mutationBaseline = oneShotMutation
+            const preparedBaseline = oneShotMutation
                 ? oneShotMutation.settings
                 : immutableMutation?.raw ?? baseline.raw;
+            const migratedThemes = themeProfileTransfer && hasReleasedThemeProfileMigrationInput(themeProfileTransfer.scope, baseline.raw)
+                ? await migrateReleasedThemeProfiles({ ...themeProfileTransfer, profiles: baseline.raw?.themeProfiles, signal: params.signal }) : null;
+            const mutationBaseline = migratedThemes ? { ...preparedBaseline } : preparedBaseline;
+            if (migratedThemes && mutationBaseline) delete mutationBaseline.themeProfiles;
+            const pendingProjection = projectVoiceSettingsServerDelta(
+                pendingServerSettings, mutationBaseline ?? {}, readAdmittedVoiceProviderSettings(settingsScope),
+            );
             const merged = mergePendingSettingsIntoRawBaseline({
                 rawBaseline: mutationBaseline,
-                pendingSettings: pendingServerSettings,
+                pendingSettings: pendingProjection.delta as Partial<Settings>,
+                removedPersistedKeys: pendingProjection.removedPersistedKeys,
                 normalizeForPersistedStorage: (raw) => normalizeSettingsForServerStorageResult({ raw, mode: accountMode, current: baseline.raw ?? {} }),
             });
             const normalizedUnmutatedBaseline = normalizeSettingsForServerStorageResult({
@@ -937,12 +922,7 @@ export async function syncSettings<TOneShotMutationValue = never>(
                 normalizedUnmutatedBaseline,
                 merged.comparisonRaw,
             );
-            const shouldRepublishRemoteAlertPolicy = remoteAlertPolicyReconciliationStatus === 'stale'
-                || (remoteAlertPolicyReconciliationStatus === 'disabled'
-                    && deriveAccountRemoteAlertPolicyV1(merged.outgoingRaw) !== null);
-
             if (!params.oneShotServerSettingsMutation?.commitPrepared
-                && !shouldRepublishRemoteAlertPolicy
                 && !baseline.serverIdentityKeysChanged
                 && !serverMutationChanged
                 && !merged.comparisonChanged
@@ -959,8 +939,10 @@ export async function syncSettings<TOneShotMutationValue = never>(
                 applyRawSettingsProjection({
                     raw: baseline.raw,
                     version,
+                    remoteAlertPolicyStatus: baseline.remoteAlertPolicyStatus,
                     remainingPendingSettings,
                 });
+                migratedThemes?.complete();
                 return oneShotMutation
                     ? Object.freeze({
                         status: 'applied',
@@ -971,11 +953,7 @@ export async function syncSettings<TOneShotMutationValue = never>(
                     : undefined;
             }
 
-            normalizeSettingsForLocalStorage({
-                raw: merged.outgoingRaw,
-                mode: accountMode,
-            });
-            const { content, v1Settings } = createSettingsContentForWrite(merged.outgoingRaw);
+            const { content, v1Settings, sealedRaw } = createSettingsContentForWrite(merged.outgoingRaw);
             dbgSettings('syncSettings: POST attempt', {
                 endpoint: settingsEndpointUrl,
                 attempt: retryCount + 1,
@@ -994,16 +972,14 @@ export async function syncSettings<TOneShotMutationValue = never>(
                         content,
                         expectedSettingsVersion: version,
                         accountMode,
-                        ...(await supportsRemoteProjection()
-                            ? { remoteAlertPolicy: deriveAccountRemoteAlertPolicyV1(merged.outgoingRaw) }
-                            : {}),
+                        ...await remoteAlertPolicyWriteback.prepare(baseline.raw, merged.outgoingRaw, initialBaseline.remoteAlertPolicyWriteSupported),
                     });
                     data = preparedCommitResult.status === 'applied'
                         ? { success: true, version: preparedCommitResult.settingsVersion }
                         : null;
                 } else {
                     data = baseline.api === 'v2'
-                        ? await updateSettingsV2({ content, expectedVersion: version, raw: merged.outgoingRaw })
+                        ? await updateSettingsV2({ content, expectedVersion: version, before: baseline.raw, raw: merged.outgoingRaw })
                         : await updateSettingsV1({ settings: v1Settings, expectedVersion: version });
                 }
             } catch (error) {
@@ -1022,7 +998,8 @@ export async function syncSettings<TOneShotMutationValue = never>(
             }
             if (preparedCommitResult?.status === 'conflict') {
                 const current = await fetchAccountSettingsBaseline();
-                applyRawSettingsProjection({ raw: current.raw, version: current.version, remainingPendingSettings: {} });
+                applyRawSettingsProjection({ raw: current.raw, version: current.version,
+                    remoteAlertPolicyStatus: current.remoteAlertPolicyStatus, remainingPendingSettings: {} });
                 return Object.freeze({
                     status: 'conflict' as const,
                     currentSettingsVersion: current.version,
@@ -1040,10 +1017,12 @@ export async function syncSettings<TOneShotMutationValue = never>(
                     responseVersion: data.version,
                 });
                 applyRawSettingsProjection({
-                    raw: merged.outgoingRaw,
+                    raw: sealedRaw,
                     version: data.version,
+                    remoteAlertPolicyStatus: data.remoteAlertPolicyStatus,
                     remainingPendingSettings,
                 });
+                migratedThemes?.complete();
                 return oneShotMutation
                     ? Object.freeze({
                         status: 'applied',
@@ -1058,8 +1037,24 @@ export async function syncSettings<TOneShotMutationValue = never>(
                 // A transfer changed authority without changing the source Settings
                 // version. Never replay the old opened control or its root claims.
                 const current = await fetchAccountSettingsBaseline();
-                applyRawSettingsProjection({ raw: current.raw, version: current.version, remainingPendingSettings: {} });
+                applyRawSettingsProjection({ raw: current.raw, version: current.version,
+                    remoteAlertPolicyStatus: current.remoteAlertPolicyStatus, remainingPendingSettings: {} });
                 return Object.freeze({ status: 'conflict', currentSettingsVersion: current.version });
+            }
+
+            if (data.error === 'account_scoped_write_policy_changed') {
+                baseline = await fetchAccountSettingsBaseline();
+                if (params.oneShotServerSettingsMutation && params.oneShotServerSettingsMutation.rebaseOnConflict !== true) {
+                    applyRawSettingsProjection({
+                        raw: baseline.raw,
+                        version: baseline.version,
+                        remoteAlertPolicyStatus: baseline.remoteAlertPolicyStatus,
+                        remainingPendingSettings: {},
+                    });
+                    return Object.freeze({ status: 'conflict', currentSettingsVersion: baseline.version });
+                }
+                retryCount++;
+                continue;
             }
 
             if (data.error === 'version-mismatch') {
@@ -1088,6 +1083,7 @@ export async function syncSettings<TOneShotMutationValue = never>(
                     applyRawSettingsProjection({
                         raw: baseline.raw,
                         version: baseline.version,
+                        remoteAlertPolicyStatus: baseline.remoteAlertPolicyStatus,
                         remainingPendingSettings: {},
                     });
                     return Object.freeze({
@@ -1165,6 +1161,7 @@ export async function syncSettings<TOneShotMutationValue = never>(
     const nextSettings = applyRawSettingsProjection({
         raw: decryptedSettings,
         version: fetched.version,
+        remoteAlertPolicyStatus: fetched.remoteAlertPolicyStatus,
         remainingPendingSettings: pendingLatest,
     });
 
@@ -1174,36 +1171,8 @@ export async function syncSettings<TOneShotMutationValue = never>(
         parsed: summarizeSettings(nextSettings, { version: fetched.version }),
     });
 
-    // Best-effort migration: if settings were readable but not in canonical `account_scoped_v1` format,
-    // rewrite them so other clients can decrypt them reliably.
-    if (decryptedSettings && fetched.api === 'v2') {
-        try {
-            const migratedServerSettings = normalizeSettingsForServerStorageResult({
-                raw: decryptedSettings as Record<string, unknown>,
-                mode: accountMode,
-                current: decryptedSettings as Record<string, unknown>,
-            });
-            const nonCanonicalFormat = accountMode === 'e2ee'
-                && fetched.content?.t === 'encrypted'
-                && fetched.format !== 'account_scoped_v1';
-            const needsMigration = nonCanonicalFormat
-                || fetched.serverIdentityKeysChanged
-                || migratedServerSettings.changed;
-            if (needsMigration) {
-                const { content: migrateContent } = createSettingsContentForWrite(migratedServerSettings.value);
-                const migrateRes = await updateSettingsV2({
-                    content: migrateContent,
-                    expectedVersion: fetched.version,
-                    raw: migratedServerSettings.value,
-                });
-                if ((migrateRes as any)?.success) {
-                    applySettingsForCapturedScope(nextSettings, (migrateRes as any).version);
-                }
-            }
-        } catch {
-            // ignore migration failures (non-fatal)
-        }
-    }
+    // Reading may project retained formats locally. Persist normalization only with
+    // the next deliberate mutation above; a GET must not rewrite another writer's document.
 }
 
 export function applySettingsLocalDelta(params: {
@@ -1312,6 +1281,11 @@ export function applySettingsLocalDelta(params: {
     const deltaForServer = stripLocalOnlyAccountSettings(
         normalizeVoiceSettingsServerDelta(delta, currentSettings, readAdmittedVoiceProviderSettings(currentScope)) as Partial<Settings>,
     );
+    // Apply analytics opt-out before emitting any setting-changed events so turning
+    // analytics off sends zero outbound events (matching privacy policy).
+    if (tracking && 'analyticsOptOut' in delta && nextSettings.analyticsOptOut) {
+        tracking.optOut();
+    }
     emitAccountSettingChangedEvents({
         previousSettings: currentSettings,
         nextSettings,
@@ -1333,9 +1307,9 @@ export function applySettingsLocalDelta(params: {
         pendingKeys: Object.keys(nextPending).sort(),
     });
 
-    // Sync PostHog opt-out state if it was changed
-    if (tracking && 'analyticsOptOut' in delta) {
-        nextSettings.analyticsOptOut ? tracking.optOut() : tracking.optIn();
+    // Sync PostHog opt-in state if analytics was re-enabled
+    if (tracking && 'analyticsOptOut' in delta && !nextSettings.analyticsOptOut) {
+        tracking.optIn();
     }
     if ('crashReportsOptOut' in delta) {
         applyCrashReportsOptOut(nextSettings.crashReportsOptOut);

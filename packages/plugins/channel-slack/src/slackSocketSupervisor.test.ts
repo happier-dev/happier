@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { BackgroundServiceContext } from '@happier-dev/plugin-sdk/background-services';
+import type { ConnectedAccountBindingEvent } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { PluginWebSocketConnection } from '@happier-dev/plugin-sdk/http';
 import { CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1, ConversationProviderConnectionReconciliationSnapshotV1Schema,
   ConversationProviderObservationIngestInputV1Schema, ConversationTransportFactReportInputV1Schema } from '@happier-dev/channels-protocol/v1';
@@ -14,38 +15,61 @@ const snapshot = ConversationProviderConnectionReconciliationSnapshotV1Schema.pa
   providerConfig: { teamId: 'T1', appId: 'A1', botUserId: 'U1', botId: 'B1', label: 'Happier' }, credentialRef,
   authorityEpoch: 7, enabled: true, deletionState: 'none', requiresFullSharedMessageContent: false });
 
-function harness(input: Readonly<{ empty?: boolean; unreadable?: boolean; disconnect?: boolean; failFacts?: boolean; retryAfterSeconds?: number }> = {}) {
+function harness(input: Readonly<{ empty?: boolean; unreadable?: boolean; disconnect?: 'refresh_requested' | 'unexpected'; failFacts?: boolean; retryAfterSeconds?: number }> = {}) {
   const supervisor = createSlackSocketSupervisor();
   const controller = new AbortController();
   const frames: unknown[] = [{ type: 'hello', connection_info: { app_id: 'A1' } }, {
     type: 'events_api', envelope_id: 'envelope-1', payload: { type: 'event_callback', team_id: 'T1', api_app_id: 'A1', event_id: 'Ev1',
       event: { type: 'message', channel: 'C1', user: 'U2', text: 'hello', ts: '1700000000.000001' } },
-  }, ...(input.disconnect ? [{ type: 'disconnect', reason: 'refresh_requested' }] : [])];
-  let close!: () => void;
-  const closed = new Promise<Readonly<{ kind: 'local'; wasClean: true }>>(resolve => { close = () => resolve({ kind: 'local', wasClean: true }); });
-  const socket: PluginWebSocketConnection = { url: 'wss://wss-primary.slack.com/link', protocol: '', closed,
-    async send() {},
-    async receive(options) {
-      options?.signal?.throwIfAborted();
-      const frame = frames.shift();
-      if (frame) return { kind: 'text', text: JSON.stringify(frame) };
-      const value = await closed;
-      return { kind: 'closed', close: value };
-    },
-    close,
-    dispose() { close(); },
+  }, ...(input.disconnect ? [{ type: 'disconnect', reason: input.disconnect }] : [])];
+  const openSocket = (initialFrames: readonly unknown[]): PluginWebSocketConnection => {
+    const queue = [...initialFrames];
+    let close!: () => void;
+    let closedOnce = false;
+    const closed = new Promise<Readonly<{ kind: 'local'; wasClean: true }>>(resolve => { close = () => {
+      if (closedOnce) return;
+      closedOnce = true;
+      socketsClosed += 1;
+      resolve({ kind: 'local', wasClean: true });
+    }; });
+    return { url: 'wss://wss-primary.slack.com/link', protocol: '', closed,
+      async send() {},
+      async receive(options) {
+        options?.signal?.throwIfAborted();
+        const frame = queue.shift();
+        if (frame) return { kind: 'text', text: JSON.stringify(frame) };
+        const value = await closed;
+        return { kind: 'closed', close: value };
+      },
+      close,
+      dispose() { close(); },
+    };
   };
   const admissions: unknown[] = [];
   const facts: ReturnType<typeof ConversationTransportFactReportInputV1Schema.parse>[] = [];
+  const sourceStatuses: unknown[] = [];
   let reads = 0;
   let lists = 0;
+  let sourceLists = 0;
   let socketsOpened = 0;
-  let listed = !input.empty;
+  let socketsClosed = 0;
+  const listed = !input.empty;
+  let current = snapshot;
   const unavailable = { list: false, read: input.unreadable ?? false };
   let rateLimitedOnce = input.retryAfterSeconds !== undefined;
-  let resyncCredentials = () => {};
+  let resyncCredentials = (_event: ConnectedAccountBindingEvent) => {};
   let background!: BackgroundServiceContext;
   const execute = vi.fn(async (action: string | Readonly<{ pluginId: string; localId: string }>, value: unknown, options?: Readonly<{ signal?: AbortSignal }>) => {
+    if (action === 'automation.event.sources.list') { sourceLists += 1; return { kind: 'page', revision: '1', nextCursor: null, definitions: [{
+      automationId: '11111111-1111-4111-8111-111111111111', triggerId: 'slack-trigger', triggerRevision: 1,
+      sourceSelectorId: '3f5b6d0e-1c4a-4d2b-9f77-2a0c4e6b8d91',
+      eventRef: { pluginId: 'happier.channel.slack', localId: 'automation/channel-message-observed-v1' },
+      sourceInstanceId: 'slack:team:T1:app:A1:channel:C1', sourceContractVersion: 1,
+      sourceConfig: { v: 1, teamId: 'T1', appId: 'A1', channelId: 'C1' },
+      observationTransport: { kind: 'socket', watcherMaterializationRef: { pluginId: 'happier.channel.slack', machineId: 'machine-1', materializationId: 'materialization-1' } },
+      filter: null, maximumObservationAgeMs: null,
+    }] }; }
+    if (action === 'automation.event.source.status.report') { sourceStatuses.push(value); return {}; }
     if (typeof action === 'string') throw new Error('Unexpected host Action.');
     if (action.pluginId === 'happier.channel.slack' && action.localId === SLACK_SOCKET_WORKER_ATTEMPT_ACTION_ID) {
       await supervisor.runWorkerAttempt(ConversationProviderConnectionReconciliationSnapshotV1Schema.parse(value), {
@@ -62,18 +86,17 @@ function harness(input: Readonly<{ empty?: boolean; unreadable?: boolean; discon
     if (action.localId === CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionsList) {
       lists += 1;
       if (unavailable.list) throw new Error('Account is unavailable');
-      return listed ? { [snapshot.connectionId]: snapshot } : {};
+      return listed ? { [current.connectionId]: current } : {};
     }
     if (action.localId === CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionRead) {
       reads += 1;
-      return unavailable.read || !listed ? {} : { [snapshot.connectionId]: snapshot };
+      return unavailable.read || !listed ? {} : { [current.connectionId]: current };
     }
     if (action.localId === CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.observationIngest) { admissions.push(ConversationProviderObservationIngestInputV1Schema.parse(value)); return; }
     if (action.localId === CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.transportFactReport) {
       const report = ConversationTransportFactReportInputV1Schema.parse(value);
       if (input.failFacts && report.fact.kind === 'historyGap') throw new Error('Account is unavailable');
       facts.push(report);
-      if (facts.at(-1)?.fact.kind === 'historyGap') listed = false; // The core owns whether history loss remains eligible.
       return { kind: 'recorded' };
     }
     throw new Error(`Unexpected Action ${action.localId}`);
@@ -83,8 +106,8 @@ function harness(input: Readonly<{ empty?: boolean; unreadable?: boolean; discon
   const services = {
     actions: { execute },
     connectedAccounts: { async materialize() { return { kind: 'environment', env: { SLACK_BOT_TOKEN: 'xoxb-test', SLACK_APP_TOKEN: 'xapp-test' } }; },
-      watch(_purpose: string, listener: () => void) { resyncCredentials = listener; return { dispose() {} }; } },
-    http: { async openWebSocket() { socketsOpened += 1; return socket; }, async request({ url }: Readonly<{ url: string }>) {
+      watch(_purpose: string, listener: (event: ConnectedAccountBindingEvent) => void) { resyncCredentials = listener; return { dispose() {} }; } },
+    http: { async openWebSocket() { socketsOpened += 1; return openSocket(socketsOpened === 1 ? frames : [{ type: 'hello', connection_info: { app_id: 'A1' } }]); }, async request({ url }: Readonly<{ url: string }>) {
       if (rateLimitedOnce && url.includes('auth.test')) {
         rateLimitedOnce = false;
         return { status: 429, finalUrl: url, headers: { 'retry-after': String(input.retryAfterSeconds) },
@@ -101,42 +124,86 @@ function harness(input: Readonly<{ empty?: boolean; unreadable?: boolean; discon
   background = { plugin: { id: 'happier.channel.slack', version: '0.0.0' }, contribution: { id: SLACK_SOCKET_BACKGROUND_SERVICE_ID,
     qualifiedId: `happier.channel.slack/backgroundServices/${SLACK_SOCKET_BACKGROUND_SERVICE_ID}` },
     surface: 'background', invokedAtMs: 1700000000000, signal: controller.signal, services };
-  const stopContext: PluginInvocationContext = { ...background, surface: 'plugin', caller: { kind: 'plugin', pluginId: 'happier.channels',
-    occurrenceId: 'channels-generation-1', sourceCustody: { kind: 'managed', immutableGenerationId: 'channels-generation-1', installSource: 'npm' },
-    contribution: { id: 'connection-stop-v1', qualifiedId: 'happier.channels/actions/connection-stop-v1' },
-    materialization: { machineId: 'machine-1', materializationId: 'core-materialization', pluginId: 'happier.channels' } } };
-  return { supervisor, background, stopContext, admissions, facts, controller, unavailable,
-    resyncCredentials: () => resyncCredentials(),
-    get lists() { return lists; }, get reads() { return reads; }, get socketsOpened() { return socketsOpened; } };
+  return { supervisor, background, admissions, facts, sourceStatuses, controller, unavailable,
+    setSnapshot(value: typeof snapshot) { current = value; },
+    resyncCredentials: (authorityChanged = true) => resyncCredentials({ kind: 'resync', authorityChanged }),
+    get lists() { return lists; }, get reads() { return reads; }, get socketsOpened() { return socketsOpened; },
+    get sourceLists() { return sourceLists; },
+    get socketsClosed() { return socketsClosed; } };
 }
 
 describe('Slack socket supervisor through real target worker Action', () => {
-  it.each([CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionsList, CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionRead])(
-    'settles a Collection update refusal from %s for this generation', async refusedAction => {
-      vi.useFakeTimers();
-      const h = harness();
-      const execute = vi.fn(async (action: Readonly<{ localId: string }>) => {
-        if (action.localId === refusedAction) throw new PluginError({ code: 'collection_update_required', retryable: false });
-        return { 'connection-1': snapshot };
-      });
-      const warn = vi.fn();
-      const context = { ...h.background, services: { ...h.background.services,
-        actions: { ...h.background.services.actions, execute }, logger: { ...h.background.services.logger, warn },
-      } } as BackgroundServiceContext;
-      const running = h.supervisor.run(context);
-      try {
-        await vi.advanceTimersByTimeAsync(0);
-        const initialReads = execute.mock.calls.length;
-        for (let pass = 0; pass < 100; pass += 1) {
-          h.supervisor.invalidateConnections(); h.resyncCredentials();
-          await vi.advanceTimersByTimeAsync(30_000);
-        }
-        expect(execute).toHaveBeenCalledTimes(initialReads);
-        expect(warn).toHaveBeenCalledExactlyOnceWith('[Channels] Account Collection requires an update',
-          { code: 'collection_update_required', retryable: false, recovery: 'updateHappierOnThisMachine' });
-      } finally { h.controller.abort(); await running; await h.supervisor.dispose(); vi.useRealTimers(); }
-    },
-  );
+  it('projects ready and a lost Socket Mode history into the existing Workflow source status owner', async () => {
+    vi.useFakeTimers();
+    const h = harness({ disconnect: 'unexpected' });
+    const running = h.supervisor.run(h.background);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.sourceStatuses).toContainEqual(expect.objectContaining({ kind: 'source', triggerId: 'slack-trigger', state: 'observing', code: 'none' }));
+      expect(h.sourceStatuses).toContainEqual(expect.objectContaining({ kind: 'source', triggerId: 'slack-trigger', state: 'attention', code: 'historyGap' }));
+    } finally { h.controller.abort(); await h.supervisor.dispose(); await running; vi.useRealTimers(); }
+  });
+  it('keeps the socket for generation-only changes and replaces it for a credential change', async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    const running = h.supervisor.run(h.background);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.socketsOpened).toBe(1);
+      h.setSnapshot({ ...snapshot, authorityEpoch: 8, requiresFullSharedMessageContent: true,
+        providerConfig: { teamId: 'T1', appId: 'A1', botUserId: 'U1', botId: 'B1', label: 'Updated display label' } });
+      h.supervisor.invalidateConnections();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.socketsOpened).toBe(1);
+      h.setSnapshot({ ...snapshot, authorityEpoch: 9, credentialRef: { ...credentialRef, accountId: 'replacement' } });
+      h.supervisor.invalidateConnections();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.socketsOpened).toBe(2);
+    } finally { h.controller.abort(); await h.supervisor.dispose(); await running; vi.useRealTimers(); }
+  });
+
+  it('keeps an active socket across a transient list failure and recovery', async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    const running = h.supervisor.run(h.background);
+    try {
+      await vi.waitFor(() => expect(h.admissions).toHaveLength(1));
+      h.unavailable.list = true;
+      h.supervisor.invalidateConnections();
+      await vi.advanceTimersByTimeAsync(0);
+      h.unavailable.list = false;
+      h.supervisor.invalidateConnections();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.socketsOpened).toBe(1);
+      expect(h.facts.filter(report => report.fact.kind === 'historyGap')).toEqual([]);
+    } finally { h.controller.abort(); await h.supervisor.dispose(); await running; vi.useRealTimers(); }
+  });
+  it('settles a Collection update refusal from the authoritative census for this generation', async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    const execute = vi.fn(async (action: Readonly<{ localId: string }>) => {
+      if (action.localId === CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionsList) {
+        throw new PluginError({ code: 'collection_update_required', retryable: false });
+      }
+      return { 'connection-1': snapshot };
+    });
+    const warn = vi.fn();
+    const context = { ...h.background, services: { ...h.background.services,
+      actions: { ...h.background.services.actions, execute }, logger: { ...h.background.services.logger, warn },
+    } } as BackgroundServiceContext;
+    const running = h.supervisor.run(context);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      const initialReads = execute.mock.calls.length;
+      for (let pass = 0; pass < 100; pass += 1) {
+        h.supervisor.invalidateConnections(); h.resyncCredentials();
+        await vi.advanceTimersByTimeAsync(30_000);
+      }
+      expect(execute).toHaveBeenCalledTimes(initialReads);
+      expect(warn).toHaveBeenCalledExactlyOnceWith('[Channels] Account Collection requires an update',
+        { code: 'collection_update_required', retryable: false, recovery: 'updateHappierOnThisMachine' });
+    } finally { h.controller.abort(); await running; await h.supervisor.dispose(); vi.useRealTimers(); }
+  });
 
   it.each([true, false])('does no reconciliation reads or timer work in a settled minute (empty: %s)', async empty => {
     vi.useFakeTimers();
@@ -147,28 +214,34 @@ describe('Slack socket supervisor through real target worker Action', () => {
       else await vi.waitFor(() => expect(h.facts).toContainEqual({ connectionId: 'connection-1', authorityEpoch: 7,
         fact: { kind: 'providerReadiness', status: 'ready' } }));
       await vi.advanceTimersByTimeAsync(0);
-      const before = { lists: h.lists, reads: h.reads };
+      const before = { lists: h.lists, reads: h.reads, sourceLists: h.sourceLists, sourceStatuses: h.sourceStatuses.length };
       await vi.advanceTimersByTimeAsync(60_000);
       expect({ lists: h.lists - before.lists, reads: h.reads - before.reads }).toEqual({ lists: 0, reads: 0 });
+      expect(h.sourceLists - before.sourceLists).toBe(0);
+      expect(h.sourceStatuses.length - before.sourceStatuses).toBe(0);
       expect(vi.getTimerCount()).toBe(0);
 
       h.supervisor.invalidateConnections();
       await vi.advanceTimersByTimeAsync(0);
       expect(h.lists).toBe(before.lists + 1);
-      expect(h.reads).toBe(before.reads + (empty ? 0 : 1));
+      expect(h.reads).toBe(0);
       expect(h.socketsOpened).toBe(empty ? 0 : 1);
+      for (let arrival = 0; arrival < 100; arrival += 1) h.resyncCredentials(false);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.lists).toBe(before.lists + 1);
+      expect(h.reads).toBe(0);
       h.resyncCredentials();
       await vi.advanceTimersByTimeAsync(0);
       expect(h.lists).toBe(before.lists + 2);
-      expect(h.reads).toBe(before.reads + (empty ? 0 : 2));
+      expect(h.reads).toBe(0);
       expect(h.socketsOpened).toBe(empty ? 0 : 1);
     } finally { h.controller.abort(); await h.supervisor.dispose(); await running; vi.useRealTimers(); }
   });
 
-  it.each(['list', 'read'] as const)('retains a repair deadline after an unavailable %s, then parks after recovery', async boundary => {
+  it('retains a repair deadline after an unavailable list, then parks after recovery', async () => {
     vi.useFakeTimers();
     const h = harness();
-    h.unavailable[boundary] = true;
+    h.unavailable.list = true;
     const running = h.supervisor.run(h.background);
     try {
       await vi.advanceTimersByTimeAsync(0);
@@ -178,7 +251,7 @@ describe('Slack socket supervisor through real target worker Action', () => {
       expect(h.lists).toBe(1);
       await vi.advanceTimersByTimeAsync(1);
       expect(h.lists).toBe(2);
-      h.unavailable[boundary] = false;
+      h.unavailable.list = false;
       await vi.advanceTimersByTimeAsync(30_000);
       expect(h.facts).toContainEqual({ connectionId: 'connection-1', authorityEpoch: 7,
         fact: { kind: 'providerReadiness', status: 'ready' } });
@@ -197,6 +270,10 @@ describe('Slack socket supervisor through real target worker Action', () => {
       await vi.advanceTimersByTimeAsync(0);
       const before = h.lists;
       expect(h.socketsOpened).toBe(0);
+      h.resyncCredentials(false);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.lists).toBe(before);
+      expect(h.socketsOpened).toBe(0);
       await vi.advanceTimersByTimeAsync(44_999);
       expect(h.lists).toBe(before);
       expect(h.socketsOpened).toBe(0);
@@ -210,57 +287,107 @@ describe('Slack socket supervisor through real target worker Action', () => {
     } finally { h.controller.abort(); await h.supervisor.dispose(); await running; vi.useRealTimers(); }
   });
 
-  it('rereads authority, ingests, projects readiness and stops only the exact frozen old epoch', async () => {
+  it('uses one census at boot and one exact read for a connection invalidation', async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    const five = Object.fromEntries(Array.from({ length: 5 }, (_, index) => {
+      const id = `connection-${index + 1}`;
+      return [id, { ...snapshot, connectionId: id }];
+    }));
+    const baseExecute = h.background.services.actions.execute;
+    let listCalls = 0;
+    const readCalls: unknown[] = [];
+    const execute = vi.fn(async (action: string | Readonly<{ pluginId: string; localId: string }>, value: unknown, options?: Readonly<{ signal?: AbortSignal }>) => {
+      if (typeof action !== 'string' && action.pluginId === 'happier.channels') {
+        if (action.localId === CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionsList) {
+          listCalls += 1;
+          return five;
+        }
+        if (action.localId === CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionRead) {
+          readCalls.push(value);
+          const { connectionId } = value as { connectionId: string };
+          return { [connectionId]: five[connectionId] };
+        }
+      }
+      return await baseExecute(action as never, value as never, options as never);
+    });
+    const context = { ...h.background, services: { ...h.background.services, actions: { execute } } } as BackgroundServiceContext;
+    const running = h.supervisor.run(context);
+    try {
+      await vi.waitFor(() => expect(h.socketsOpened).toBe(5));
+      expect(readCalls).toEqual([]);
+      const beforeInvalidate = listCalls;
+      h.supervisor.invalidateConnections('connection-2');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(listCalls - beforeInvalidate).toBe(0);
+      expect(readCalls).toEqual([{ connectionId: 'connection-2' }]);
+      expect(h.socketsClosed).toBe(0);
+    } finally { h.controller.abort(); await h.supervisor.dispose(); await running; vi.useRealTimers(); }
+  });
+
+  it('uses authoritative census, ingests and stops naturally when the connection is disabled', async () => {
     const h = harness();
     const running = h.supervisor.run(h.background);
     try {
       await vi.waitFor(() => expect(h.admissions).toHaveLength(1));
-      expect(h.reads).toBeGreaterThan(0);
+      expect(h.lists).toBeGreaterThan(0);
+      expect(h.reads).toBe(0);
       await vi.waitFor(() => expect(h.facts).toContainEqual({ connectionId: 'connection-1', authorityEpoch: 7, fact: { kind: 'providerReadiness', status: 'ready' } }));
-      const stopInput = { v: 1, connectionId: snapshot.connectionId, providerConnectionKey: snapshot.providerConnectionKey,
-        providerConfigVersion: 1, providerConfig: snapshot.providerConfig, credentialRef, authorityEpoch: 8, reason: 'disable' };
-      await expect(h.supervisor.stop({ ...stopInput, authorityEpoch: 9 }, h.stopContext)).resolves.toMatchObject({ kind: 'notReady' });
-      await expect(h.supervisor.stop(stopInput, h.stopContext)).resolves.toEqual({ kind: 'stopped' });
-    } finally { h.controller.abort(); await h.supervisor.dispose(); await running; }
-  });
-
-  it('never materializes or opens a worker from a list snapshot with an unreadable current authority', async () => {
-    const h = harness({ unreadable: true });
-    const running = h.supervisor.run(h.background);
-    try {
-      await vi.waitFor(() => expect(h.reads).toBeGreaterThan(0));
-      expect(h.socketsOpened).toBe(0);
-      expect(h.admissions).toEqual([]);
-    } finally { h.controller.abort(); await h.supervisor.dispose(); await running; }
-  });
-
-  it('reports native refresh loss through core and honors its resulting eligibility on reconnect', async () => {
-    const h = harness({ disconnect: true });
-    const running = h.supervisor.run(h.background);
-    try {
-      await vi.waitFor(() => expect(h.facts).toContainEqual({ connectionId: 'connection-1', authorityEpoch: 7,
-        fact: { kind: 'historyGap', reason: 'providerHistoryUnavailable' } }));
+      h.setSnapshot({ ...snapshot, authorityEpoch: 8, enabled: false });
+      h.supervisor.invalidateConnections();
+      await vi.waitFor(() => expect(h.socketsClosed).toBe(1));
       expect(h.socketsOpened).toBe(1);
+      expect(h.facts.some(report => report.fact.kind === 'stopConfirmed')).toBe(false);
     } finally { h.controller.abort(); await h.supervisor.dispose(); await running; }
+  });
+
+  it('reconnects a routine refresh without publishing history loss', async () => {
+    vi.useFakeTimers();
+    const h = harness({ disconnect: 'refresh_requested' });
+    const running = h.supervisor.run(h.background);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.socketsOpened).toBe(2);
+      expect(h.facts.some(report => report.fact.kind === 'historyGap')).toBe(false);
+      expect(h.admissions).toHaveLength(1);
+      const before = h.lists;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(h.lists).toBe(before);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { h.controller.abort(); await h.supervisor.dispose(); await running; vi.useRealTimers(); }
   });
 
   it('retains a failed history-gap report and does not reconnect around unavailable core custody', async () => {
     vi.useFakeTimers();
-    const h = harness({ disconnect: true, failFacts: true });
+    const h = harness({ disconnect: 'unexpected', failFacts: true });
     const running = h.supervisor.run(h.background);
     try {
       await vi.waitFor(() => expect(h.admissions).toHaveLength(1));
-      await vi.waitFor(() => expect(h.reads).toBeGreaterThan(1));
-      const reads = h.reads;
+      await vi.waitFor(() => expect(h.lists).toBeGreaterThan(1));
+      const lists = h.lists;
       // Cross the existing 30-second repair deadline: an initial worker retry
       // delay alone must not masquerade as retained gap-custody protection.
       await vi.advanceTimersByTimeAsync(30_000);
-      expect(h.reads).toBeGreaterThan(reads);
-      const retriedReads = h.reads;
+      expect(h.lists).toBeGreaterThan(lists);
+      const retriedLists = h.lists;
       await vi.advanceTimersByTimeAsync(30_000);
-      expect(h.reads).toBeGreaterThan(retriedReads);
+      expect(h.lists).toBeGreaterThan(retriedLists);
       expect(h.socketsOpened).toBe(1);
       expect(h.facts.some(report => report.fact.kind === 'historyGap')).toBe(false);
+    } finally { h.controller.abort(); await h.supervisor.dispose(); await running; vi.useRealTimers(); }
+  });
+
+  it('reports actual transport loss and reconnects while the notice remains recorded', async () => {
+    vi.useFakeTimers();
+    const h = harness({ disconnect: 'unexpected' });
+    const running = h.supervisor.run(h.background);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.facts).toContainEqual({ connectionId: 'connection-1', authorityEpoch: 7,
+        fact: { kind: 'historyGap', reason: 'providerHistoryUnavailable' } });
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(h.socketsOpened).toBe(2);
+      expect(h.admissions).toHaveLength(1);
     } finally { h.controller.abort(); await h.supervisor.dispose(); await running; vi.useRealTimers(); }
   });
 });

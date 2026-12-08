@@ -10,7 +10,8 @@ import { useSessionTranscriptSource } from '@/components/sessions/transcript/sou
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { Text, TextInput } from '@/components/ui/text/Text';
-import { resolveAgentRequestKind } from '@happier-dev/protocol/activity/agentRequestSummary';
+import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
+import { isStructuredQuestionSelectionCountValid, type StructuredQuestionAnswerDetailsV1 } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import {
     useOpenAttachedSessionTerminal,
@@ -22,8 +23,11 @@ import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 import { Icon } from '@/components/ui/icons/Icon';
 import { getAgentBehavior } from '@/agents/catalog/catalog';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
+import { AGENT_SCOPED_PLUGIN_SETTINGS_SECTIONS } from '@/agents/registry/agentScopedPluginSettingsDeclarations';
 import type { PluginProjectionEditableSettingField } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { matchesQuestionFormRequest, PresentedQuestionRequest, useQuestionForm } from './useQuestionForm';
+import { ReadyQuestionEntry, useGroupedQuestion, type GroupedQuestionResult } from './QuestionSendGroup';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
 import { getMachineContributionRegistryProjectionRevision } from '@/sync/ops/machineContributionRegistryProjection';
@@ -46,7 +50,8 @@ import {
 import { toolTextBlock, type ToolDisplayTextProjector } from '../core/toolDisplayTextTypes';
 import { ToolFindText } from '../core/ToolFindText';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { SaveMemoryDecisionSheet, type SaveMemoryDecisionSeed } from '@/components/memory/SaveMemoryDecisionSheet';
+import { SaveMemoryDecisionSheet } from '@/components/memory/SaveMemoryDecisionSheet';
+import type { SaveMemoryDecisionSeed } from '@/components/memory/memoryDecisionSeed';
 import { readAnsweringClientCategory } from '@/sync/ops/sessions';
 import { resolveAskUserQuestionFooterHint, resolveAskUserQuestionLead, type AskUserQuestionFooterHint, type AskUserQuestionLead } from './askUserQuestionCardState';
 import { useAskUserQuestionAnsweredByLabel, useAskUserQuestionHandler } from './useAskUserQuestionHandler';
@@ -69,6 +74,7 @@ interface QuestionFreeform {
 }
 
 interface Question {
+    canonical: boolean;
     answerKey: string;
     question: string;
     header?: string;
@@ -76,6 +82,9 @@ interface Question {
     multiSelect: boolean;
     required: boolean;
     selection: 'text' | 'single' | 'multiple';
+    minSelections?: number;
+    maxSelections?: number;
+    allowNote?: boolean;
     freeform?: QuestionFreeform;
 }
 
@@ -275,8 +284,10 @@ function normalizeCanonicalQuestion(value: Record<string, unknown>): Question | 
     if (value.selection === 'text') {
         const presentation = isRecord(value.presentation) ? value.presentation : {};
         return {
+            canonical: true,
             answerKey: value.id,
             question: value.question,
+            ...(value.allowNote === true ? { allowNote: true } : {}),
             options: [],
             multiSelect: false,
             required: value.required === true,
@@ -295,13 +306,21 @@ function normalizeCanonicalQuestion(value: Record<string, unknown>): Question | 
         ? value.options.map((option) => normalizeQuestionOption(option, true))
         : [];
     if (options.some((option) => option === null)) return null;
+    const summary = buildAgentRequestSemanticSummary({
+        kind: 'user_action', toolName: 'AskUserQuestion', toolInput: { questions: [value] },
+    }).questions[0];
+    if (!summary || (summary.minSelections !== undefined && summary.minSelections > options.length)) return null;
     return {
+        canonical: true,
         answerKey: value.id,
         question: value.question,
         options: options as QuestionOption[],
         multiSelect: value.selection === 'multiple',
         required: value.required === true,
         selection: value.selection,
+        ...(summary.minSelections === undefined ? {} : { minSelections: summary.minSelections }),
+        ...(summary.maxSelections === undefined ? {} : { maxSelections: summary.maxSelections }),
+        ...(summary.allowNote === undefined ? {} : { allowNote: summary.allowNote }),
         ...(value.allowCustom === true
             ? {
                 freeform: {
@@ -317,7 +336,9 @@ function normalizeCanonicalQuestion(value: Record<string, unknown>): Question | 
 function normalizeLegacyQuestion(value: Record<string, unknown>): Question | null {
     if (typeof value.question !== 'string') return null;
     const header = readOptionalString(value.header);
-    const answerKey = value.question.trim().length > 0 ? value.question : header;
+    const answerKey = buildAgentRequestSemanticSummary({
+        kind: 'user_action', toolName: 'AskUserQuestion', toolInput: { questions: [value] },
+    }).questions[0]?.answerKey;
     if (!answerKey) return null;
     const options = Array.isArray(value.options)
         ? value.options.map((option) => normalizeQuestionOption(option, false))
@@ -325,6 +346,7 @@ function normalizeLegacyQuestion(value: Record<string, unknown>): Question | nul
     if (options.some((option) => option === null)) return null;
     const freeform = isRecord(value.freeform) ? value.freeform : null;
     return {
+        canonical: false,
         answerKey,
         question: value.question,
         ...(header ? { header } : {}),
@@ -377,7 +399,7 @@ function resolveFreeformAnswer(
     };
 }
 
-function parseAskUserQuestionAnswersFromToolResult(result: unknown): Record<string, string> | null {
+function readAskUserQuestionResult(result: unknown): Record<string, unknown> | null {
     let parsedResult = result;
     if (typeof parsedResult === 'string') {
         try {
@@ -386,8 +408,24 @@ function parseAskUserQuestionAnswersFromToolResult(result: unknown): Record<stri
             return null;
         }
     }
-    if (!parsedResult || typeof parsedResult !== 'object') return null;
-    const maybeAnswers = (parsedResult as { answers?: unknown }).answers;
+    return isRecord(parsedResult) ? parsedResult : null;
+}
+
+function isDismissedQuestion(tool: ToolViewProps['tool']): boolean {
+    return tool.permission?.status === 'denied'
+        || (tool.state === 'completed' && readAskUserQuestionResult(tool.result)?.status === 'declined');
+}
+
+function reportQuestionResponseFailure(error: unknown, requestKey: string): void {
+    if (readPermissionActionDisposition(error) === 'outcomeUnknown') {
+        markPermissionAnswerUnconfirmed(requestKey, error);
+    } else {
+        Modal.alert(t('common.error'), error instanceof Error ? error.message : t('errors.failedToSendMessage'));
+    }
+}
+
+function parseAskUserQuestionAnswersFromToolResult(result: unknown): Record<string, string> | null {
+    const maybeAnswers = readAskUserQuestionResult(result)?.answers;
     if (!maybeAnswers || typeof maybeAnswers !== 'object' || Array.isArray(maybeAnswers)) return null;
 
     const answers: Record<string, string> = {};
@@ -409,6 +447,8 @@ export const projectAskUserQuestionDisplayText: ToolDisplayTextProjector = (tool
         resolveDeclaredAskUserQuestionDialog(behavior, normalized?.happierDialog));
     if (!input) return [];
     const answers = parseAskUserQuestionAnswersFromToolResult(tool.result);
+    if (isDismissedQuestion(tool)) return input.questions.flatMap((question, index) =>
+        toolTextBlock(`tool-question-${index}-prompt`, question.question));
     if (tool.state === 'completed') return input.questions.flatMap((question, index) => [
         ...toolTextBlock(`tool-question-${index}-answer-label`, `${question.header ?? question.question}:`),
         ...toolTextBlock(`tool-question-${index}-answer`, answers?.[question.answerKey] ?? '-'),
@@ -474,9 +514,9 @@ const styles = StyleSheet.create((theme) => ({
         ...Typography.variant('meta', 'semiBold'),
         color: theme.colors.text.secondary,
     },
+    // The question is what the person answers: it reads as the card's heading (lab session-orchestration A1).
     questionText: {
-        fontSize: 15,
-        fontWeight: '500',
+        ...Typography.variant('heading'),
         color: theme.colors.text.primary,
         marginBottom: theme.space.s8,
     },
@@ -500,6 +540,15 @@ const styles = StyleSheet.create((theme) => ({
         backgroundColor: theme.colors.surface.inset,
         borderColor: theme.colors.radio.active,
     },
+    // On the tray's warm cap an unpicked choice draws no ring (the border stays, clear, so picking never shifts the
+    // row); the picked one lifts to the page fill inside its ink ring (lab session-orchestration R6, tray options).
+    optionButtonInTray: {
+        borderColor: 'transparent',
+    },
+    optionButtonSelectedInTray: {
+        backgroundColor: theme.colors.surface.base,
+        borderColor: theme.colors.radio.active,
+    },
     optionButtonDisabled: {
         opacity: 0.6,
     },
@@ -515,6 +564,7 @@ const styles = StyleSheet.create((theme) => ({
     },
     radioOuterSelected: {
         borderColor: theme.colors.radio.active,
+        backgroundColor: theme.colors.radio.active,
     },
     radioInner: {
         width: 10,
@@ -566,16 +616,61 @@ const styles = StyleSheet.create((theme) => ({
         marginTop: theme.space.s6,
         marginLeft: theme.space.s2,
     },
+    // One line: what answering does, then the ways forward at its end; a narrow card wraps the actions beneath.
     footer: {
         flexDirection: 'row',
         flexWrap: 'wrap',
         alignItems: 'center',
-        justifyContent: 'space-between',
-        gap: theme.space.s12,
+        columnGap: theme.space.s12,
+        rowGap: theme.space.s8,
         marginTop: theme.space.s4,
         paddingTop: theme.space.s12,
         borderTopWidth: 1,
         borderTopColor: theme.colors.border.default,
+    },
+    // In the tray the footer is set apart by space, not a rule.
+    footerInTray: {
+        borderTopWidth: 0,
+        paddingTop: theme.space.s4,
+    },
+    trayAnchor: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: theme.space.s6,
+        minWidth: 0,
+    },
+    trayAnchorLead: {
+        ...Typography.variant('meta', 'semiBold'),
+        flexShrink: 0,
+        color: theme.colors.text.primary,
+    },
+    trayAnchorQuestion: {
+        ...Typography.variant('meta'),
+        flexShrink: 1,
+        minWidth: 0,
+        color: theme.colors.text.secondary,
+    },
+    trayAnchorTail: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: theme.space.s4,
+        flexShrink: 0,
+        marginLeft: 'auto',
+        paddingLeft: theme.space.s12,
+    },
+    trayAnchorText: {
+        ...Typography.variant('meta', 'medium'),
+        color: theme.colors.text.tertiary,
+    },
+    footerActions: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        alignItems: 'center',
+        gap: theme.space.s12,
+        marginLeft: 'auto',
+    },
+    submitButtonTrailing: {
+        marginLeft: 'auto',
     },
     footerHint: {
         ...Typography.variant('body'),
@@ -631,6 +726,10 @@ const styles = StyleSheet.create((theme) => ({
         borderWidth: 1,
         borderColor: theme.colors.border.default,
     },
+    dismissButton: {
+        backgroundColor: 'transparent',
+        paddingHorizontal: theme.space.s4,
+    },
     submitButtonDisabled: {
         opacity: 0.5,
     },
@@ -671,14 +770,12 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     const sourceInteraction = source.useInteraction();
     const actions = source.actions;
     const agentState = source.useAgentState();
+    const pendingRequests = source.usePendingRequests();
+    const archivedAt = source.useArchivedAt?.();
     const ownerMetadata = source.useMetadata();
-    const currentFacts = React.useRef({ agentState, ownerMetadata });
-    currentFacts.current = { agentState, ownerMetadata };
+    const currentFacts = React.useRef({ pendingRequests, ownerMetadata });
+    currentFacts.current = { pendingRequests, ownerMetadata };
     const { theme } = useUnistyles();
-    const [selections, setSelections] = React.useState<Map<number, Set<number>>>(new Map());
-    const [freeformAnswers, setFreeformAnswers] = React.useState<Map<number, string>>(new Map());
-    const [isSubmitting, setIsSubmitting] = React.useState(false);
-    const [isSubmitted, setIsSubmitted] = React.useState(false);
 
     // Parse input
     const rawInput = tool.input;
@@ -686,10 +783,12 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     const agentId = resolveAgentIdFromSessionMetadata(ownerMetadata);
     const machineId = resolveSessionMachineId(ownerMetadata);
     const serverId = source.serverId ?? '';
-    const accountScopeResolution = useServerCredentialAccountScopeResolution(explicitServerId);
+    const accountScopeResolution = useServerCredentialAccountScopeResolution(explicitServerId ?? source.serverId);
     const accountScope = explicitServerId === undefined ? undefined
         : accountScopeResolution.kind === 'bound' ? accountScopeResolution.scope : null;
     const daemonMergedProjection = useDaemonMergedProjectionInputs({
+        // The declared setting mutation reads the Agent and its editable settings groups.
+        sections: AGENT_SCOPED_PLUGIN_SETTINGS_SECTIONS,
         machineId,
         serverId: serverId || null,
         enabled: Boolean(sessionId && machineId),
@@ -735,11 +834,20 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
             && sourceInteraction.permissionDisabledReason !== 'inactive'
             && interaction?.permissionDisabledReason !== 'inactive';
     const toolCallId = resolvePermissionRequestId(tool);
+    const presentedQuestion = React.useContext(PresentedQuestionRequest);
+    const presentation = presentedQuestion?.presentation ?? 'transcript';
+    const transcriptTurnId = tool.permission?.turnId;
+    const request = executionRun === undefined
+        ? pendingRequests.userActionRequests.find(request => request.id === toolCallId
+            && (presentedQuestion ? matchesQuestionFormRequest(request, presentedQuestion.request)
+                : transcriptTurnId === undefined || request.turnId === transcriptTurnId)) : undefined;
+    const inTray = presentation === 'tray';
     // An answer whose result was lost may already be applied: the form is withheld until a re-read says otherwise.
     const answerRequestKey = permissionAnswerRequestKey({
         originId: executionRun === undefined ? `session:${sessionId ?? ''}` : `executionRun:${executionRun.executionRunId}`,
         serverId: source.serverId,
         permissionId: toolCallId ?? '',
+        turnId: request?.turnId,
     });
     const answerUnconfirmed = usePermissionAnswerUnconfirmed(answerRequestKey) && isRunning;
     React.useEffect(() => {
@@ -750,15 +858,17 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     // responder; an answer it still holds keeps the form withdrawn.
     const hasActiveAskUserQuestionRequest = executionRun !== undefined
         ? executionRun.respond !== undefined && toolCallId !== null && !executionRun.pendingRequestIds.has(toolCallId)
-        : activeMatchingRequest?.tool === 'AskUserQuestion' &&
-            resolveAgentRequestKind({ toolName: activeMatchingRequest.tool, requestKind: activeMatchingRequest.kind }) === 'user_action';
-    const canInteract =
-        isRunning &&
-        !isSubmitted &&
-        !isSubmitting &&
-        !answerUnconfirmed &&
-        canApprovePermissions &&
-        hasActiveAskUserQuestionRequest;
+        : request !== undefined;
+    const withdrawn = executionRun === undefined && isRunning && activeMatchingRequest != null
+        && !hasActiveAskUserQuestionRequest;
+    const eligible = isRunning && canApprovePermissions && hasActiveAskUserQuestionRequest;
+    const { state: form, previousDraft, update: updateForm, canEdit, isEditor, otherPresentation } = useQuestionForm(
+        accountScopeResolution.kind === 'bound' ? accountScopeResolution.scope : null,
+        sessionId, request, eligible, presentation,
+    );
+    const { selections, freeformAnswers, notes, busy: isSubmitting, outcome: submissionOutcome } = form;
+    const grouped = useGroupedQuestion() && executionRun === undefined;
+    const canInteract = eligible && canEdit && !submissionOutcome && !isSubmitting && !answerUnconfirmed;
     const primaryAnswerRef = usePendingPromptPrimaryFocus(toolCallId, executionRun === undefined && canInteract, messageId);
     const completedRequest = toolCallId ? agentState?.completedRequests?.[toolCallId] : null;
     const questionV1 = activeMatchingRequest?.questionV1 ?? completedRequest?.questionV1;
@@ -834,6 +944,8 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     // Check if all questions have at least one selection
     const allQuestionsAnswered = questions.every((_, qIndex) => {
         const q = questions[qIndex];
+        if (q.selection === 'multiple' && !isStructuredQuestionSelectionCountValid(q, selections.get(qIndex)?.size ?? 0)) return false;
+        if (q.selection === 'multiple' && q.minSelections === 0) return true;
         if (!q.required) return true;
         const options = Array.isArray(q?.options) ? q.options : [];
         const freeform = resolveFreeformAnswer(q, qIndex, freeformAnswers);
@@ -847,11 +959,12 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     });
 
     const handleOptionToggle = React.useCallback((questionIndex: number, optionIndex: number, multiSelect: boolean) => {
-        if (!canInteract) return;
+        if (!canInteract || !isEditor()) return;
 
-        setSelections(prev => {
-            const newMap = new Map(prev);
-            const currentSet = newMap.get(questionIndex) || new Set();
+        updateForm(current => {
+            const selections = new Map(current.selections);
+            const freeformAnswers = new Map(current.freeformAnswers);
+            const currentSet = selections.get(questionIndex) ?? new Set<number>();
 
             if (multiSelect) {
                 // Toggle for multi-select
@@ -861,29 +974,21 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                 } else {
                     newSet.add(optionIndex);
                 }
-                newMap.set(questionIndex, newSet);
+                selections.set(questionIndex, newSet);
             } else {
                 // Replace for single-select
-                newMap.set(questionIndex, new Set([optionIndex]));
+                selections.set(questionIndex, new Set([optionIndex]));
+                freeformAnswers.delete(questionIndex);
             }
-
-            return newMap;
+            return { ...current, selections, freeformAnswers };
         });
+    }, [canInteract, isEditor, updateForm]);
 
-        if (!multiSelect) {
-            setFreeformAnswers((prev) => {
-                if (!prev.has(questionIndex)) return prev;
-                const next = new Map(prev);
-                next.delete(questionIndex);
-                return next;
-            });
-        }
-    }, [canInteract]);
-
-    const handleSubmit = React.useCallback(async () => {
-        if ((!sessionId && executionRun === undefined) || !canInteract || !allQuestionsAnswered || isSubmitting) return;
+    const handleSubmit = React.useCallback(async (): Promise<GroupedQuestionResult> => {
+        if ((!sessionId && executionRun === undefined) || !canInteract || !allQuestionsAnswered || !isEditor()) return 'replaced';
 
         const answers: Record<string, readonly string[]> = {};
+        const answerDetails: Record<string, StructuredQuestionAnswerDetailsV1[string]> = {};
         questions.forEach((q, qIndex) => {
             const options = Array.isArray(q.options) ? q.options : [];
             const freeform = resolveFreeformAnswer(q, qIndex, freeformAnswers);
@@ -900,41 +1005,44 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                 .filter((option): option is QuestionOption => Boolean(option))
                 .map(option => option.answerValue);
             if (q.selection === 'multiple') {
-                const exactValues = freeform.value.length > 0
+                const exactValues = freeform.value.length > 0 && !q.canonical
                     ? [...selectedAnswerValues, freeform.value]
                     : selectedAnswerValues;
-                if (exactValues.length > 0) answers[q.answerKey] = exactValues;
+                if (exactValues.length > 0 || freeform.value.length > 0 || q.minSelections === 0) answers[q.answerKey] = exactValues;
+                if (q.canonical && freeform.value.length > 0) answerDetails[q.answerKey] = { freeText: freeform.value };
                 return;
             }
             if (freeform.value.length > 0) {
-                answers[q.answerKey] = [freeform.value];
+                answers[q.answerKey] = q.canonical ? [] : [freeform.value];
+                if (q.canonical) answerDetails[q.answerKey] = { freeText: freeform.value };
             } else if (selectedAnswerValues.length > 0) {
                 answers[q.answerKey] = selectedAnswerValues;
             }
+        });
+        questions.forEach((q, qIndex) => {
+            const note = q.canonical && q.allowNote ? (notes.get(qIndex) ?? '').trim() : '';
+            if (note.length > 0) answerDetails[q.answerKey] = { ...answerDetails[q.answerKey], note };
         });
 
         try {
             if (!toolCallId) {
                 Modal.alert(t('common.error'), t('errors.missingPermissionId'));
-                return;
+                return 'replaced';
             }
 
             if (executionRun !== undefined) {
                 const respond = executionRun.respond;
-                if (respond === undefined || executionRun.pendingRequestIds.has(toolCallId)) return;
-                setIsSubmitting(true);
-                await respond({ requestId: toolCallId, answers });
-                setIsSubmitted(true);
-                return;
+                if (respond === undefined || executionRun.pendingRequestIds.has(toolCallId)) return 'replaced';
+                updateForm(current => ({ ...current, busy: true }));
+                await respond({ requestId: toolCallId, answers,
+                    ...(Object.keys(answerDetails).length > 0 ? { answerDetails } : {}) });
+                updateForm(current => ({ ...current, outcome: 'answered' }));
+                return 'sent';
             }
-            if (!sessionId || !actions) return;
+            if (!sessionId || !actions) return 'replaced';
 
-            const latestRequest = currentFacts.current.agentState?.requests?.[toolCallId];
-            const hasLiveMatchingRequest =
-                latestRequest?.tool === 'AskUserQuestion' &&
-                resolveAgentRequestKind({ toolName: latestRequest.tool, requestKind: latestRequest.kind }) === 'user_action';
-            if (!hasLiveMatchingRequest) {
-                return;
+            if (!request || !currentFacts.current.pendingRequests.userActionRequests.some(current => matchesQuestionFormRequest(current, request))) {
+                return 'replaced';
             }
 
             const selectedSettingMutationCandidates = [...selections].flatMap(([questionIndex, selectedIndexes]) => (
@@ -962,15 +1070,18 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                     candidate: selectedSettingMutationCandidates[0],
                 })
                 : null;
-            setIsSubmitting(true);
+            updateForm(current => ({ ...current, busy: true }));
 
-            await actions.answerUserAction({ id: toolCallId, answers });
+            await actions.answerUserAction({ id: toolCallId, answers,
+                ...(request.turnId ? { turnId: request.turnId } : {}),
+                ...(request.createdAt === null ? {} : { requestCreatedAt: request.createdAt }),
+                ...(Object.keys(answerDetails).length > 0 ? { answerDetails } : {}) });
             markTranscriptPromptAnswered(source, toolCallId);
             // The requester has accepted this answer, so the interaction is
             // terminal here. Remembering the choice is a SEPARATE outcome: a
             // failed preference write must be reported as such and must never
             // re-offer submit for a request that has already been answered.
-            setIsSubmitted(true);
+            updateForm(current => ({ ...current, outcome: 'answered' }));
             const currentOwnerMetadata = currentFacts.current.ownerMetadata;
             const currentServerId = source.serverId ?? '';
             const currentAgentId = resolveAgentIdFromSessionMetadata(currentOwnerMetadata);
@@ -1011,15 +1122,17 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                     );
                 }
             }
+            return 'sent';
         } catch (error) {
-            setIsSubmitted(false);
             if (readPermissionActionDisposition(error) === 'outcomeUnknown') {
-                markPermissionAnswerUnconfirmed(answerRequestKey);
-            } else {
-                Modal.alert(t('common.error'), error instanceof Error ? error.message : t('errors.failedToSendMessage'));
+                markPermissionAnswerUnconfirmed(answerRequestKey, error);
+                return 'unconfirmed';
             }
+            if (!grouped) reportQuestionResponseFailure(error, answerRequestKey);
+            if (isRecord(error) && error.code === 'permission_request_not_found') return 'replaced';
+            return { failure: error instanceof Error ? error.message : t('errors.failedToSendMessage') };
         } finally {
-            setIsSubmitting(false);
+            updateForm(current => ({ ...current, busy: false }));
         }
     }, [
         sessionId,
@@ -1032,21 +1145,54 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         questions,
         selections,
         freeformAnswers,
+        notes,
         allQuestionsAnswered,
         input.happierDialog,
-        isSubmitting,
         toolCallId,
         answerRequestKey,
+        request,
+        isEditor,
+        updateForm,
+        grouped,
     ]);
 
+    const handleDismiss = React.useCallback(async () => {
+        if (!toolCallId || !canInteract || !isEditor()) return;
+        const respond = (() => {
+            if (executionRun !== undefined) {
+                const send = executionRun.respond;
+                if (!send || executionRun.pendingRequestIds.has(toolCallId)) return null;
+                return () => send({ requestId: toolCallId, approved: false });
+            }
+            if (!sessionId || !actions || !request || !currentFacts.current.pendingRequests.userActionRequests.some(current => matchesQuestionFormRequest(current, request))) return null;
+            return () => actions.answerUserAction({ id: toolCallId, decision: 'reject',
+                ...(request.turnId ? { turnId: request.turnId } : {}),
+                ...(request.createdAt === null ? {} : { requestCreatedAt: request.createdAt }) });
+        })();
+        if (!respond) return;
+        updateForm(current => ({ ...current, busy: true }));
+        try {
+            await respond();
+            if (executionRun === undefined) markTranscriptPromptAnswered(source, toolCallId);
+            updateForm(current => ({ ...current, outcome: 'dismissed' }));
+        } catch (error) {
+            reportQuestionResponseFailure(error, answerRequestKey);
+        } finally {
+            updateForm(current => ({ ...current, busy: false }));
+        }
+    }, [sessionId, toolCallId, actions, executionRun, canInteract, source, answerRequestKey, request, isEditor, updateForm]);
+
     // The asker withdrew it: the reason replaces the form; nothing is left to answer.
-    if (!isSubmitted && tool.permission?.status === 'canceled') {
+    if (!submissionOutcome && (tool.permission?.status === 'canceled' || withdrawn)) {
+        const reason = tool.permission?.status === 'canceled'
+            ? tool.permission.reason
+            : archivedAt != null ? t('workflows.events.sessionArchived') : null;
         return (
             <ToolSectionView>
                 <View testID="ask-user-question.withdrawn" style={styles.submittedContainer}>
                     <View style={styles.stateHeader}>
                         <Text style={styles.stateTitle}>{t('tools.askUserQuestion.withdrawn')}</Text>
-                        {tool.permission.reason ? <Text style={styles.stateByline} numberOfLines={1}>{` · ${tool.permission.reason}`}</Text> : null}
+                        {reason ? <Text style={styles.stateByline} numberOfLines={1}>{` · ${reason}`}</Text> : null}
                     </View>
                     {questions.map((q, qIndex) => (
                         <ToolFindText key={`${q.answerKey}:${qIndex}`} messageId={messageId} blockId={`tool-question-${qIndex}-prompt`} text={q.question} style={styles.withdrawnQuestion} />
@@ -1056,8 +1202,21 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         );
     }
 
+    if (submissionOutcome === 'dismissed' || isDismissedQuestion(tool)) {
+        return (
+            <ToolSectionView>
+                <View testID="ask-user-question.dismissed" style={styles.submittedContainer}>
+                    <Text style={styles.stateTitle}>{t('tools.askUserQuestion.dismissed')}</Text>
+                    {questions.map((q, qIndex) => (
+                        <ToolFindText key={`${q.answerKey}:${qIndex}`} messageId={messageId} blockId={`tool-question-${qIndex}-prompt`} text={q.question} style={styles.withdrawnQuestion} />
+                    ))}
+                </View>
+            </ToolSectionView>
+        );
+    }
+
     // Show submitted state
-    if (isSubmitted || tool.state === 'completed') {
+    if (submissionOutcome === 'answered' || tool.state === 'completed') {
         const answersFromResult = parseAskUserQuestionAnswersFromToolResult(tool.result);
         const answerRows = questions.map((q, qIndex) => {
             const selected = selections.get(qIndex);
@@ -1088,7 +1247,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
             return { key: `${q.answerKey}:${qIndex}`, qIndex, label: q.header ?? q.question, value: selectedLabels, reason: firstSelectedDescription };
         });
         const thisClient = readAnsweringClientCategory();
-        const answeredElsewhere = !isSubmitted && completedRequest?.answeringClientCategory !== undefined
+        const answeredElsewhere = submissionOutcome !== 'answered' && completedRequest?.answeringClientCategory !== undefined
             && thisClient !== undefined && completedRequest.answeringClientCategory !== thisClient;
         const canRemember = questionV1?.lasting === true && Boolean(messageId && sessionId && source.serverId);
         const rememberSeed: SaveMemoryDecisionSeed | null = canRemember && messageId && sessionId && source.serverId ? {
@@ -1143,6 +1302,37 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         );
     }
 
+    if (isRunning && otherPresentation && (otherPresentation !== 'tray' || inTray)) {
+        return (
+            <ToolSectionView>
+                <Text testID="ask-user-question.answering-elsewhere" style={styles.trayAnchorText}>
+                    {t('sessionWork.questionOpenElsewhere')}
+                </Text>
+            </ToolSectionView>
+        );
+    }
+
+    if (isRunning && otherPresentation === 'tray') {
+        return (
+            <ToolSectionView>
+                {/* One quiet line keeps what was asked where it was asked (lab R6 A1): ? Asked · <question> ··· Answering below ↓ */}
+                <View testID="ask-user-question.answering-in-tray" style={styles.trayAnchor}>
+                    <Icon name="question" size={14} color={theme.colors.state.attention.textForeground} />
+                    <Text style={styles.trayAnchorLead}>{t('tools.askUserQuestion.askedLead')}</Text>
+                    {questions?.[0]?.question ? (
+                        <Text testID="ask-user-question.answering-in-tray.question" numberOfLines={1} style={styles.trayAnchorQuestion}>
+                            {questions[0].question}
+                        </Text>
+                    ) : null}
+                    <View style={styles.trayAnchorTail}>
+                        <Text style={styles.trayAnchorText}>{t('tools.askUserQuestion.answeringBelow')}</Text>
+                        <Icon name="arrow-down" size={14} color={theme.colors.text.tertiary} />
+                    </View>
+                </View>
+            </ToolSectionView>
+        );
+    }
+
     const lead = resolveAskUserQuestionLead({ questionV1, handler });
     const answeredCount = questions.filter((q, qIndex) => {
         const freeform = resolveFreeformAnswer(q, qIndex, freeformAnswers);
@@ -1187,6 +1377,17 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                     </Text>
                 ) : null}
                 {lead ? <AskUserQuestionLeadLine lead={lead} /> : null}
+                {canInteract && !previousDraft.outcome && (previousDraft.freeformAnswers.size + previousDraft.notes.size > 0) ? (
+                    <View testID="ask-user-question.previous-draft">
+                        <Text style={styles.stateTitle}>{t('sessionWork.questions.previousDraft')}</Text>
+                        {[...previousDraft.freeformAnswers.values(), ...previousDraft.notes.values()].map((text, index) => (
+                            <Text key={index} selectable style={styles.withdrawnQuestion}>{text}</Text>
+                        ))}
+                    </View>
+                ) : null}
+                {grouped && request ? <ReadyQuestionEntry ready={canInteract && allQuestionsAnswered}
+                    question={{ id: JSON.stringify([source.serverId, sessionId, request.id, request.turnId, request.createdAt]),
+                        label: questions[0]?.question ?? '', send: handleSubmit }} /> : null}
                 {questions.map((question, qIndex) => {
                     const selectedOptions = selections.get(qIndex) || new Set();
                     const options = Array.isArray(question.options) ? question.options : [];
@@ -1207,48 +1408,6 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                             ) : null}
                             <ToolFindText messageId={messageId} blockId={`tool-question-${qIndex}-prompt`} text={question.question} style={styles.questionText} />
                             <View style={styles.optionsContainer}>
-                                {options.length === 0 || question.freeform ? (
-                                    <View>
-                                        <TextInput
-                                            testID={`ask-user-question.freeform:${qIndex}`}
-                                            ref={qIndex === 0 && canInteract ? primaryAnswerRef : undefined}
-                                            style={styles.freeformInput}
-                                            value={freeformAnswers.get(qIndex) ?? question.freeform?.initialValue ?? ''}
-                                            onChangeText={(text) => {
-                                                if (!canInteract) return;
-                                                setFreeformAnswers((prev) => {
-                                                    const next = new Map(prev);
-                                                    next.set(qIndex, text);
-                                                    return next;
-                                                });
-                                                const normalizedText = question.freeform?.whitespace === 'preserve'
-                                                    ? text
-                                                    : text.trim();
-                                                if (options.length > 0 && !question.multiSelect && normalizedText.length > 0) {
-                                                    setSelections((prev) => {
-                                                        if (!prev.has(qIndex)) return prev;
-                                                        const next = new Map(prev);
-                                                        next.delete(qIndex);
-                                                        return next;
-                                                    });
-                                                }
-                                            }}
-                                            onTouchStart={(event) => event.stopPropagation()}
-                                            placeholder={question.freeform?.placeholder ?? t('tools.askUserQuestion.otherPlaceholder')}
-                                            placeholderTextColor={theme.colors.text.secondary}
-                                            multiline={question.freeform?.inputMode === 'multiLine'}
-                                            editable={canInteract}
-                                            accessibilityLabel={questionLabel}
-                                            accessibilityHint={question.freeform?.description}
-                                            accessibilityState={{ disabled: !canInteract }}
-                                            autoCapitalize="none"
-                                            autoCorrect={false}
-                                        />
-                                        {question.freeform?.description ? (
-                                            <ToolFindText messageId={messageId} blockId={`tool-question-${qIndex}-freeform-description`} text={question.freeform.description} style={styles.freeformDescription} />
-                                        ) : null}
-                                    </View>
-                                ) : null}
                                 {options.map((option, oIndex) => {
                                     const isSelected = selectedOptions.has(oIndex);
                                     const testID = `ask-user-question.option:${qIndex}:${oIndex}`;
@@ -1266,7 +1425,8 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                                             }}
                                             style={[
                                                 styles.optionButton,
-                                                isSelected && styles.optionButtonSelected,
+                                                inTray && styles.optionButtonInTray,
+                                                isSelected && (inTray ? styles.optionButtonSelectedInTray : styles.optionButtonSelected),
                                                 !canInteract && styles.optionButtonDisabled,
                                             ]}
                                             onPress={() => handleOptionToggle(qIndex, oIndex, question.multiSelect)}
@@ -1279,7 +1439,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                                                     isSelected && styles.checkboxOuterSelected,
                                                 ]}>
                                                     {isSelected && (
-                                                        <Icon name="check" size={14} color={theme.colors.button.primary.tint} />
+                                                        <Icon name="check" size={14} color={theme.colors.surface.base} />
                                                     )}
                                                 </View>
                                             ) : (
@@ -1299,7 +1459,60 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                                         </TouchableOpacity>
                                     );
                                 })}
+                                {/* The typed answer is the last choice, below the ones it stands in for. */}
+                                {options.length === 0 || question.freeform ? (
+                                    <View>
+                                        <TextInput
+                                            testID={`ask-user-question.freeform:${qIndex}`}
+                                            ref={qIndex === 0 && canInteract ? primaryAnswerRef : undefined}
+                                            style={styles.freeformInput}
+                                            value={freeformAnswers.get(qIndex) ?? question.freeform?.initialValue ?? ''}
+                                            onChangeText={(text) => {
+                                                if (!canInteract || !isEditor()) return;
+                                                const normalizedText = question.freeform?.whitespace === 'preserve'
+                                                    ? text
+                                                    : text.trim();
+                                                updateForm(current => {
+                                                    const selections = new Map(current.selections);
+                                                    if (options.length > 0 && !question.multiSelect && normalizedText.length > 0) selections.delete(qIndex);
+                                                    return { ...current, selections, freeformAnswers: new Map(current.freeformAnswers).set(qIndex, text) };
+                                                });
+                                            }}
+                                            onTouchStart={(event) => event.stopPropagation()}
+                                            placeholder={question.freeform?.placeholder ?? t('tools.askUserQuestion.otherPlaceholder')}
+                                            placeholderTextColor={theme.colors.text.secondary}
+                                            multiline={question.freeform?.inputMode === 'multiLine'}
+                                            editable={canInteract}
+                                            accessibilityLabel={questionLabel}
+                                            accessibilityHint={question.freeform?.description}
+                                            accessibilityState={{ disabled: !canInteract }}
+                                            autoCapitalize="none"
+                                            autoCorrect={false}
+                                        />
+                                        {question.freeform?.description ? (
+                                            <ToolFindText messageId={messageId} blockId={`tool-question-${qIndex}-freeform-description`} text={question.freeform.description} style={styles.freeformDescription} />
+                                        ) : null}
+                                    </View>
+                                ) : null}
                             </View>
+                            {question.canonical && question.allowNote ? (
+                                <TextInput
+                                    testID={`ask-user-question.note:${qIndex}`}
+                                    style={styles.freeformInput}
+                                    value={notes.get(qIndex) ?? ''}
+                                    onChangeText={(text) => {
+                                        if (!canInteract || !isEditor()) return;
+                                        updateForm(current => ({ ...current, notes: new Map(current.notes).set(qIndex, text) }));
+                                    }}
+                                    onTouchStart={(event) => event.stopPropagation()}
+                                    placeholder={t('tools.askUserQuestion.notePlaceholder')}
+                                    placeholderTextColor={theme.colors.text.secondary}
+                                    multiline
+                                    editable={canInteract}
+                                    accessibilityLabel={t('tools.askUserQuestion.notePlaceholder')}
+                                    accessibilityState={{ disabled: !canInteract }}
+                                />
+                            ) : null}
                         </View>
                     );
                 })}
@@ -1313,32 +1526,49 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                     />
                 ) : null}
                 {(canInteract || isSubmitting || answerUnconfirmed) && (
-                    <View style={styles.footer}>
+                    <View style={[styles.footer, inTray && styles.footerInTray]}>
                         <Text testID="ask-user-question.hint" style={styles.footerHint}>{formatFooterHint(footerHint)}</Text>
-                        <PermissionDecisionButton
-                            testID="ask-user-question.submit"
-                            hitReach={theme.space.s12 / 2}
-                            accessibilityRole="button"
-                            accessibilityLabel={t('tools.askUserQuestion.submit')}
-                            accessibilityState={{
-                                disabled: !allQuestionsAnswered || isSubmitting || answerUnconfirmed,
-                                busy: isSubmitting,
-                            }}
-                            style={[
-                                styles.submitButton,
-                                questionV1?.mode === 'continue' && styles.submitButtonQuiet,
-                                (!allQuestionsAnswered || isSubmitting || answerUnconfirmed) && styles.submitButtonDisabled,
-                            ]}
-                            onPress={handleSubmit}
-                            disabled={!allQuestionsAnswered || isSubmitting || answerUnconfirmed}
-                            activeOpacity={0.7}
-                        >
-                            {isSubmitting ? (
-                                <ActivitySpinner size="small" color={questionV1?.mode === 'continue' ? theme.colors.text.primary : theme.colors.button.primary.tint} />
-                            ) : (
-                                <Text style={[styles.submitButtonText, questionV1?.mode === 'continue' && styles.submitButtonTextQuiet]}>{t('tools.askUserQuestion.submit')}</Text>
-                            )}
-                        </PermissionDecisionButton>
+                        <View style={styles.footerActions}>
+                            <PermissionDecisionButton
+                                testID="ask-user-question.dismiss"
+                                hitReach={theme.space.s12 / 2}
+                                accessibilityRole="button"
+                                accessibilityLabel={t('tools.askUserQuestion.dismiss')}
+                                accessibilityState={{ disabled: isSubmitting || answerUnconfirmed, busy: isSubmitting }}
+                                // Dismissing is the rare way out: words, beside the one button that answers.
+                                style={[styles.submitButton, styles.dismissButton, (isSubmitting || answerUnconfirmed) && styles.submitButtonDisabled]}
+                                onPress={handleDismiss}
+                                disabled={isSubmitting || answerUnconfirmed}
+                                activeOpacity={0.7}
+                            >
+                                <Text style={[styles.submitButtonText, styles.submitButtonTextQuiet]}>{t('tools.askUserQuestion.dismiss')}</Text>
+                            </PermissionDecisionButton>
+                            {!grouped ? <PermissionDecisionButton
+                                testID="ask-user-question.submit"
+                                hitReach={theme.space.s12 / 2}
+                                accessibilityRole="button"
+                                accessibilityLabel={t('tools.askUserQuestion.submit')}
+                                accessibilityState={{
+                                    disabled: !allQuestionsAnswered || isSubmitting || answerUnconfirmed,
+                                    busy: isSubmitting,
+                                }}
+                                style={[
+                                    styles.submitButton,
+                                    styles.submitButtonTrailing,
+                                    questionV1?.mode === 'continue' && styles.submitButtonQuiet,
+                                    (!allQuestionsAnswered || isSubmitting || answerUnconfirmed) && styles.submitButtonDisabled,
+                                ]}
+                                onPress={() => { void handleSubmit(); }}
+                                disabled={!allQuestionsAnswered || isSubmitting || answerUnconfirmed}
+                                activeOpacity={0.7}
+                            >
+                                {isSubmitting ? (
+                                    <ActivitySpinner size="small" color={questionV1?.mode === 'continue' ? theme.colors.text.primary : theme.colors.button.primary.tint} />
+                                ) : (
+                                    <Text style={[styles.submitButtonText, questionV1?.mode === 'continue' && styles.submitButtonTextQuiet]}>{t('tools.askUserQuestion.submit')}</Text>
+                                )}
+                            </PermissionDecisionButton> : null}
+                        </View>
                     </View>
                 )}
             </View>

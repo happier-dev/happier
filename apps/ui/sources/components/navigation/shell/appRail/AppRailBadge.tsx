@@ -13,10 +13,11 @@ import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreferenc
 import { APP_RAIL_BADGE, APP_RAIL_BADGE_OVERLAP_PX } from './appRailMetrics';
 
 /**
- * `attention`: something needs the person's action (the attention amber). `accent`: news worth a look
- * (strong ink). `neutral`: a quiet fact (muted ink). Blue is reserved for focus and links, rose for failure.
+ * `attention`: something needs the person's action (the attention amber). `neutral`: everything else, a
+ * quiet fact in muted ink (owner 2026-11-10: news is not a need). Blue is reserved for focus and links,
+ * rose for failure.
  */
-export type AppRailBadgeTone = 'attention' | 'accent' | 'neutral';
+export type AppRailBadgeTone = 'attention' | 'neutral';
 
 export type AppRailBadgeSignal =
     | Readonly<{ kind: 'count'; value: number; tone: AppRailBadgeTone }>
@@ -25,7 +26,7 @@ export type AppRailBadgeSignal =
 
 /** A folded rail keeps the strongest signal, never a sum of unrelated domain counts. */
 export function resolveStrongestAppRailBadge(signals: readonly (AppRailBadgeSignal | null)[]): AppRailBadgeSignal | null {
-    for (const tone of ['attention', 'accent', 'neutral'] as const) {
+    for (const tone of ['attention', 'neutral'] as const) {
         const candidates = signals.filter((signal): signal is AppRailBadgeSignal => signal?.tone === tone
             && (signal.kind === 'dot' || signal.value > 0));
         if (candidates.length === 0) continue;
@@ -40,7 +41,6 @@ export type RailBadgeSignalRenderer = (signal: AppRailBadgeSignal | null) => Rea
 /** The one tone mapping for rail badges: amber only for what needs action. */
 export function resolveAppRailBadgeTone(
     source:
-        | Readonly<{ source: 'inbox' }>
         /** Connected accounts that need a new sign-in (never low limits). */
         | Readonly<{ source: 'signIn' }>
         | Readonly<{ source: 'updates'; failed: boolean }>
@@ -49,19 +49,30 @@ export function resolveAppRailBadgeTone(
         | Readonly<{ source: 'machines'; level: 'needs_you' | 'look' | 'guard' }>,
 ): AppRailBadgeTone {
     switch (source.source) {
-        case 'inbox':
         case 'signIn':
             return 'attention';
         case 'updates':
-            return source.failed ? 'attention' : 'accent';
+            return source.failed ? 'attention' : 'neutral';
         case 'plugin':
-            return source.tone === 'danger' || source.tone === 'warning'
-                ? 'attention'
-                : source.tone === 'neutral' ? 'neutral' : 'accent';
+            // A plugin's static label ("Beta") asks for nothing, so it never pulls the eye.
+            return source.tone === 'danger' || source.tone === 'warning' ? 'attention' : 'neutral';
         case 'machines':
             return source.level === 'guard' ? 'neutral' : 'attention';
     }
 }
+
+/**
+ * The Inbox's rail signal (owner 2026-11-10): a dot, never a number (the Inbox itself says how many).
+ * Amber while something in its "Needs you" share asks for the person, else quiet while it has something
+ * to read. Unknown keeps the quiet dot.
+ */
+export function resolveAppRailInboxBadge(summary: Readonly<{ count: number | null; needsYouCount: number | null }>): AppRailBadgeSignal | null {
+    if (summary.needsYouCount !== null && summary.needsYouCount > 0) return NEEDS_YOU_DOT;
+    return summary.count === null || summary.count > 0 ? QUIET_DOT : null;
+}
+
+const NEEDS_YOU_DOT: AppRailBadgeSignal = Object.freeze({ kind: 'dot', tone: 'attention' });
+const QUIET_DOT: AppRailBadgeSignal = Object.freeze({ kind: 'dot', tone: 'neutral' });
 
 /**
  * The rail's one badge: a count or a dot at the glyph box's top-right (`APP_RAIL_BADGE`), one size and
@@ -75,15 +86,24 @@ export const AppRailBadge = React.memo(function AppRailBadge(props: Readonly<{
      * box instead of a rail slot, at the same overlap, so the two read as one family.
      */
     glyphSizePx?: number;
+    /**
+     * With `glyphSizePx`: the glyph corner the badge marks. A Bot face carries its dot bottom-right
+     * (`BotFaceMarker`), clear of the face's eyes; every other glyph keeps the top-right default.
+     */
+    corner?: 'topRight' | 'bottomRight';
+    /** The plane the glyph stands on, when it is not the rail's (the black island). */
+    ringColor?: string;
     testID?: string;
 }>) {
     const styles = stylesheet;
     const appear = useBadgeAppear();
-    const tone = props.signal.tone === 'attention'
-        ? styles.attention
-        : props.signal.tone === 'accent' ? styles.accent : styles.neutral;
+    const tone = props.signal.tone === 'attention' ? styles.attention : styles.neutral;
     const anchor = props.glyphSizePx === undefined ? styles.anchor
-        : [styles.anchor, { left: props.glyphSizePx - APP_RAIL_BADGE_OVERLAP_PX, top: -APP_RAIL_BADGE_OVERLAP_PX }];
+        : [styles.anchor, {
+            left: props.glyphSizePx - APP_RAIL_BADGE_OVERLAP_PX,
+            top: props.corner === 'bottomRight' ? props.glyphSizePx - APP_RAIL_BADGE_OVERLAP_PX : -APP_RAIL_BADGE_OVERLAP_PX,
+            ...(props.ringColor ? { borderColor: props.ringColor } : null),
+        }];
     if (props.signal.kind === 'dot') {
         return <Animated.View pointerEvents="none" testID={props.testID} style={[anchor, styles.dot, tone, appear]} />;
     }
@@ -118,11 +138,11 @@ function useBadgeAppear() {
 
 /**
  * The same signal on a row of the rail's More menu (a rail slot that moved there): a count in the
- * menu row's trailing slot, from the same tone mapping. Menu rows have no strong-ink badge, so news
- * reads as the quiet count there.
+ * menu row's trailing slot, in the same tone.
  */
 export function AppRailMenuCount(props: Readonly<{ value: number; tone: AppRailBadgeTone }>) {
-    return <TabBadge variant="count" tone={props.tone === 'attention' ? 'attention' : 'neutral'} value={props.value} />;
+    // In More, the count stands in the menu row's trailing slot, not over a glyph (SHELL-ACCEPT-1117).
+    return <TabBadge variant="count" inline tone={props.tone} value={props.value} />;
 }
 
 const RINGED_COUNT_PX = APP_RAIL_BADGE.countSizePx + 2 * APP_RAIL_BADGE.ringPx;
@@ -152,9 +172,6 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     attention: {
         backgroundColor: theme.colors.state.attention.foreground,
-    },
-    accent: {
-        backgroundColor: theme.colors.text.primary,
     },
     neutral: {
         backgroundColor: theme.colors.text.tertiary,

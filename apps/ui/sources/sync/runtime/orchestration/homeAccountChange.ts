@@ -1,66 +1,261 @@
-import { ChangeKindSchema, HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1, type ChangeEntry } from '@happier-dev/protocol/changes';
+import { ChangeKindSchema, HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, changeRowsAlreadyHeld, isAccountCurrentnessEntityIdV1, type ChangeEntry, type WorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
+import { isProviderAccountUsageChangeEntityIdV1, readProviderAccountUsageChangeRecordIdV1,
+    type ProviderAccountUsageDayChangeV1 } from '@happier-dev/protocol/changes/providerAccountUsage';
+import { readPluginDomainAccountChangeIdentity } from '@happier-dev/protocol/changes/pluginDomain';
+import type { EphemeralUpdate } from '@happier-dev/protocol/updates';
+import type { SessionSystemRecordInvalidationV1 } from '@happier-dev/protocol/sessions/board/changeHint';
+import type { UpdateBody, UpdateContainer } from '@happier-dev/protocol/updates';
+import { readDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { readDeploymentReceiptCompletionWakeV1, type DeploymentReceiptCompletionV1 } from '@happier-dev/protocol/plugins/events/hostReferencesV1';
+import { WorkflowDefinitionIdV1Schema } from '@happier-dev/protocol/workflows/workflowIdsV1';
+import { readSavedSecretDisclosureActivityEntityIdV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { parseProjectAccountRowPhysicalKeyV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import type { SessionListRowMembershipFacets } from '@/sync/domains/session/listing/sessionListQuerySelection';
 import {
+    areCredentialsEqual,
     subscribeHomeCredentialMutations,
+    type AuthCredentials,
     type HomeCredentialMutationEvent,
 } from '@/auth/storage/tokenStorage';
-import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
-import { accountChangeKindsAffectWorkflowTriggers } from './changesPlanner';
+import { readCredentialAuthorityKind } from '@/auth/context/credentialAuthority';
+import { parseToken } from '@/utils/auth/parseToken';
+import { areServerProfileIdentifiersEquivalent, getServerProfileById, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import {
+    accountChangeKindsAffectMachineResources,
+    homeAccountChangeAffectsArtifactKinds,
+    isConnectedMetadataAccountRow,
+    accountChangeKindsAffectManagedMachineInventory,
+    accountChangeKindsAffectWorkflowTriggers,
+    accountChangeKindsAffectWorkflowDefinitions,
+    accountChangeKindsAffectWorkflowPluginSources,
+    planSyncActionsFromChanges,
+    type WorkflowSectionChanges,
+    planSyncActionsFromHomeWake,
+    plannedChangesAffectProfileCatalog,
+    plannedChangesAffectMachineResources,
+    plannedChangesAffectTeamSharedResources,
+    plannedChangesAffectManagedMachineInventory,
+    plannedChangesAffectSessionListQuery,
+    plannedChangesAffectUsageQuery,
+    plannedChangesAffectUsageAccounting,
+    plannedChangesAffectWorkflowTriggers,
+    plannedChangesAffectWorkflowDefinitions,
+    plannedChangesAffectWorkflowPluginSources,
+    plannedChangesAffectAutomationRuns,
+    plannedWorkflowDefinitionAutomationIds,
+    plannedSessionReadinessChanges,
+    plannedSessionFollowSourceIds,
+    planSessionReadinessWake,
+    type SessionReadinessChanges,
+    type ReviewCommentChange,
+} from './changesPlanner';
+import { log } from '@/log';
+
+type HomeDeploymentReceiptCompletion = Readonly<{
+    projectSourceId: string;
+    environmentId: string;
+    deploymentId: string;
+    completion: DeploymentReceiptCompletionV1;
+}>;
+
+/**
+ * A focused Home's Artifact socket push precedes its classified `/v2/changes`
+ * feed page, which carries exact `artifactKinds`. Consumers that classify by
+ * Artifact kind wait for that feed page instead of firing on the raw socket push.
+ */
+export function isArtifactWakeAwaitingClassifiedFeed(
+    event: Pick<HomeAccountChangeEvent, 'source' | 'changesCatchUp' | 'changeKinds'>,
+): boolean {
+    return event.source === 'socket'
+        && event.changesCatchUp === true
+        && event.changeKinds?.length === 1
+        && event.changeKinds[0] === 'artifact';
+}
 
 /**
  * Observers of the content-free Account-change wake this owner already receives
  * on each Home socket.
  *
  * This is an observation seam over the existing wake, not a second
- * synchronization system: it opens no socket, starts no cursor, replays no
- * domain events and promises no delivery or ordering beyond the wake itself.
+ * synchronization system: visible observers may demand the incumbent Home
+ * connection, but start no cursor and replay no domain events. It promises no
+ * delivery or ordering beyond the wake itself.
  * Account-scoped projections that are fully reconstructible (Home governance,
  * Teams, Follow preferences) use it to invalidate the exact Home and refetch.
  */
 export type HomeAccountChangeEvent = Readonly<{
     serverId: string;
-    /** Transport connection, or an early socket wake before detailed catch-up has answered. */
-    source?: 'connected' | 'catch-up-pending';
-    /** Exact only for a consumed focused-Home change page; absent wakes remain conservative. */
+    /** Transport/early wake, or a real snapshot repair whose changed keys are unknown. */
+    source?: 'connected' | 'catch-up-pending' | 'socket' | 'snapshot';
+    /**
+     * A `connected` wake or Artifact socket receipt whose publisher owns this Home's changes catch-up.
+     * Absent (a secondary transport with no changes cursor): readers re-read.
+     */
+    changesCatchUp?: true;
+    /** Advisory committed ids are routing facts, not proof that a feed page was consumed. */
     entityIds?: readonly string[];
+    /** Exact Teams and saved-check Environments addressed by this publication. */
+    teamIds?: readonly string[];
+    deploymentSavedCheckEnvironmentIds?: readonly string[];
+    /** Omission keeps unknown plugin changes conservative. */
+    webhookPluginChanges?: Readonly<{ webhook: boolean; availabilityPluginIds: ReadonlySet<string> }>;
+    /** Exact receipt completions from the server wake, including mixed-domain commits. */
+    deploymentReceiptCompletions?: readonly HomeDeploymentReceiptCompletion[];
+    /** Follow receiver demand selected by the Account change planner. */
+    sessionFollowSourceIds?: readonly string[];
+    /** The detailed page passed planner dispatch, not a cursor checkpoint or materialization proof. */
+    feedPageConsumed?: true;
     /** Revision hints from the consumed change page; never inferred from a socket wake. */
     entityRevisions?: Readonly<Record<string, number>>;
     /** The focused change applier has already published these exact Run summaries to the shared store. */
     workflowRunsMaterialized?: true;
+    workflowRunChanges?: ReadonlyMap<string, WorkflowRunChangeHintV1>;
     /** The focused applier has already fenced material and owns its awaited refresh. */
     savedSecretResourcesRefreshStarted?: true;
     /** Present when the publisher knows the changed domains; omitted wakes remain conservative. */
     changeKinds?: readonly ChangeEntry['kind'][];
+    /** Complete server-visible encoded Artifact kinds; omission keeps readers conservative. */
+    artifactKinds?: readonly string[];
+    /** Folder structure and exact Workflow assignments admitted by the change planner. */
+    workflowSectionChanges?: WorkflowSectionChanges;
+    /** Exact personal collection spaces changed by the organization owner. */
+    resourceSpaceMembershipSpaceIds?: readonly string[];
+    /** Parsed committed Review comment routing, supplied only by the consumed change page. */
+    reviewCommentChanges?: readonly ReviewCommentChange[];
+    /** Exact content-free record/access routing; an empty list excludes record changes. */
+    sessionSystemRecords?: readonly SessionSystemRecordInvalidationV1[];
     /**
      * Detailed focused-Home catch-up may publish the incumbent change planner's
-     * exact Session-list decision. Socket-only concurrent-Home wakes omit it and
-     * remain conservative. `'structural'` means only row-level Session writes: a
+     * exact Session-list decision. Secondary wakes can use that same planner
+     * when the wake gives it enough information.
+     * `'structural'` means only row-level Session writes: a
      * corpus the ordinary list can answer is unaffected, a structural filter may move.
      */
     sessionListQueryAffects?: boolean | 'structural';
+    /** Exact rows admitted by the secondary wake planner; absent retains snapshot recovery. */
+    sessionRowRefreshIds?: readonly string[];
+    /** With `'structural'`: the membership inputs those row writes can move. Absent stays conservative. */
+    sessionListRowFacets?: SessionListRowMembershipFacets;
+    /** False when the producer establishes a cursor baseline without an access change. */
+    sessionAccessAffects?: false;
+    /** Producer-selected readiness inputs; ordinary Session content is observed through admitted keys. */
+    sessionReadinessChanges?: SessionReadinessChanges;
     /** Exact focused-page Profile/Artifact/source decision; content-free wakes omit it. */
     profileCatalogAffects?: boolean;
+    /** Producer-selected publication/visible Account identity relevance, independent of private catalogs and Usage. */
+    publicProfileAffects?: boolean;
+    /** Whether the Account profile's Connected Account or pool inventory may have changed. */
+    connectedAccountProfileAffects?: boolean;
+    /** Addressed socket wakes can rule out metadata even when other observers need coarse recovery. */
+    connectedMetadataAffects?: false;
     /** The focused planner's settings decision; unknown/coarse wakes remain conservative. */
     accountSettingsAffects?: boolean;
+    /** Producer-admitted resource/source/access relevance; absent events remain conservative. */
+    machineResourcesAffect?: boolean;
+    /** Summary count relevance from the incumbent planner; absence retains recovery. */
+    teamSharedResourcesAffect?: boolean;
+    /** Retained managed list membership/content; ordinary Machine presence does not alter it. */
+    managedMachineInventoryAffect?: boolean;
+    /** Canonical planner row ids; absent remains a full inventory recovery. */
+    managedMachineChangedIds?: readonly string[];
+    /** Every reported change is an addressed managed row, with no preset or authority changes mixed in. */
+    managedMachineRowsOnly?: true;
+    /** Exact settings invalidation from a secondary Home's Account wake. */
+    discussionSettingsChangedIds?: readonly string[];
+    discussionAppend?: Readonly<NonNullable<UpdateContainer['discussionAppend']>>;
+    /** Discussion relevance survives coarsening of mixed Account wakes. */
+    discussionAffects?: boolean;
+    /** Exact resource/source/access producer fact; absence stays conservative. */
+    savedSecretCatalogAffects?: boolean;
+    /** A known Settings document change, optionally alongside other addressed changes. */
+    settingsDocumentChange?: 'only' | 'mixed';
+    /** Exact top-level Account Settings keys changed on an observed consecutive version transition. */
+    changedAccountSettingsKeys?: readonly string[];
     /** Machine-only focused pages are covered by the Usage store's material-input subscription. */
     usageQueryAffects?: boolean;
+    /** Exact material record scope from a consumed page; absence retains full quota recovery. */
+    providerAccountUsageRecordIds?: readonly string[];
+    providerAccountUsageBindingServiceKeys?: readonly string[];
+    /** Known accepted-history and summary changes for the paired quota record. */
+    providerAccountUsageDayChange?: ProviderAccountUsageDayChangeV1;
+    /** False only when the focused planner proves no server accounting change since its page cursor. */
+    usageAccountingAffects?: boolean;
+    /** Producer-selected accounting scope; missing/native facts remain conservative. */
+    usageAccountingChange?: Extract<EphemeralUpdate, { type: 'usage' }>['accountingChange'];
+    /** Exact capture/status invalidation from the Machine source producer. */
+    usageSourcesMachineIds?: readonly string[];
     /** The canonical planner's private trigger-read decision; status is not definition content. */
     workflowTriggersAffect?: boolean;
-    /** An acknowledged local Artifact deletion; no private content or replay guarantee. */
-    deletedArtifactIds?: readonly string[];
+    /** Canonical saved-definition/trigger/access query relevance. */
+    workflowDefinitionsAffect?: boolean;
+    /** Machine-contributed Workflow sources; true whenever saved definitions are affected, and for Machine rows. */
+    workflowPluginSourcesAffect?: boolean;
+    /** False when the canonical planner proves no Automation Run window (attention or latest) can change. */
+    automationRunsAffect?: boolean;
+    /** Exact saved-definition candidates; the definition owner decides Artifact membership. */
+    changedWorkflowDefinitionIds?: readonly string[];
+    /** Present when Automation rows are the only saved-definition change: the rows showing them re-read. */
+    workflowDefinitionAutomationIds?: readonly string[];
+    /** Positive opened-header or explicit Workflow-delete evidence, never inferred from generic ids. */
+    deletedWorkflowDefinitionIds?: readonly string[];
+    /** Already-readable titles for client-local feedback only; never sent to the server. */
+    deletedArtifactTitles?: Readonly<Record<string, string>>;
 }>;
 
 type HomeAccountChangeDetails = Readonly<{
+    teamIds?: readonly string[];
+    deploymentSavedCheckEnvironmentIds?: readonly string[];
+    reviewCommentChanges?: readonly ReviewCommentChange[];
     entityRevisions?: Readonly<Record<string, number>>;
+    sessionFollowSourceIds?: readonly string[];
     workflowRunsMaterialized?: true;
+    workflowRunChanges?: ReadonlyMap<string, WorkflowRunChangeHintV1>;
     savedSecretResourcesRefreshStarted?: true;
-    source?: 'connected' | 'catch-up-pending';
+    source?: 'connected' | 'catch-up-pending' | 'socket' | 'snapshot';
+    changesCatchUp?: true;
+    feedPageConsumed?: true;
     changeKinds?: readonly ChangeEntry['kind'][];
+    artifactKinds?: readonly string[];
+    resourceSpaceMembershipSpaceIds?: readonly string[];
+    sessionSystemRecords?: readonly SessionSystemRecordInvalidationV1[];
+    deploymentReceiptCompletions?: HomeAccountChangeEvent['deploymentReceiptCompletions'];
     sessionListQueryAffects?: boolean | 'structural';
+    sessionListRowFacets?: SessionListRowMembershipFacets | null;
+    sessionAccessAffects?: HomeAccountChangeEvent['sessionAccessAffects'];
+    sessionReadinessChanges?: SessionReadinessChanges;
     profileCatalogAffects?: boolean;
+    publicProfileAffects?: boolean;
+    connectedAccountProfileAffects?: boolean;
     accountSettingsAffects?: boolean;
+    machineResourcesAffect?: boolean;
+    teamSharedResourcesAffect?: boolean;
+    managedMachineInventoryAffect?: boolean;
+    /** Canonical planner row ids; absent remains a full inventory recovery. */
+    managedMachineChangedIds?: readonly string[];
+    discussionSettingsChangedIds?: readonly string[];
+    discussionAppend?: HomeAccountChangeEvent['discussionAppend'];
+    discussionAffects?: boolean;
+    savedSecretCatalogAffects?: boolean;
+    /** A known Settings document change, optionally alongside other addressed changes. */
+    settingsDocumentChange?: 'only' | 'mixed';
+    /** Exact top-level Account Settings keys changed on an observed consecutive version transition. */
+    changedAccountSettingsKeys?: readonly string[];
     usageQueryAffects?: boolean;
+    providerAccountUsageRecordIds?: readonly string[];
+    providerAccountUsageBindingServiceKeys?: readonly string[];
+    providerAccountUsageDayChange?: ProviderAccountUsageDayChangeV1;
+    /** False only when the focused planner proves no server accounting change since its page cursor. */
+    usageAccountingAffects?: boolean;
+    usageAccountingChange?: Extract<EphemeralUpdate, { type: 'usage' }>['accountingChange'];
+    usageSourcesMachineIds?: readonly string[];
+    workflowSectionChanges?: WorkflowSectionChanges;
     workflowTriggersAffect?: boolean;
-    deletedArtifactIds?: readonly string[];
+    workflowDefinitionsAffect?: boolean;
+    workflowPluginSourcesAffect?: boolean;
+    automationRunsAffect?: HomeAccountChangeEvent['automationRunsAffect'];
+    workflowDefinitionAutomationIds?: readonly string[];
+    deletedWorkflowDefinitionIds?: readonly string[];
+    deletedArtifactTitles?: Readonly<Record<string, string>>;
 }>;
 
 /** An Artifact receipt wakes its readers, without invalidating unrelated mutable domain work. */
@@ -73,12 +268,88 @@ export function isArtifactOnlyHomeAccountChange(event: HomeAccountChangeEvent): 
 export function isHomeAdministrationAccountChange(event: HomeAccountChangeEvent): boolean {
     return event.entityIds === undefined
         || event.entityIds.includes(HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1)
-        || event.entityIds.includes('self');
+        || event.entityIds.some(isAccountCurrentnessEntityIdV1);
+}
+
+export function isTeamHomeAccountChange(event: HomeAccountChangeEvent, teamId: string): boolean {
+    return event.entityIds === undefined || (event.entityIds.includes(TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1)
+        && (event.teamIds === undefined || event.teamIds.includes(teamId)));
+}
+
+/** Webhook status covers the Account's endpoints and the availability of their target plugins. */
+export function isWebhookAdministrationHomeAccountChange(
+    event: HomeAccountChangeEvent,
+    observedEndpoints: readonly Readonly<{ contribution: Readonly<{ pluginId: string }> }>[] | undefined,
+): boolean {
+    if (!event.entityIds || !event.changeKinds) return true;
+    if (!event.changeKinds.includes('pluginDomain')) return false;
+    const changes = event.webhookPluginChanges;
+    return !changes || changes.webhook || (observedEndpoints === undefined
+        ? changes.availabilityPluginIds.size > 0
+        : observedEndpoints.some(endpoint => changes.availabilityPluginIds.has(endpoint.contribution.pluginId)));
+}
+
+function readWebhookPluginChanges(
+    ids: readonly string[] | undefined,
+    kinds: readonly ChangeEntry['kind'][] | undefined,
+): HomeAccountChangeEvent['webhookPluginChanges'] {
+    if (!ids || !kinds?.includes('pluginDomain')) return undefined;
+    let known = false;
+    let webhook = false;
+    const availabilityPluginIds = new Set<string>();
+    for (const id of ids) {
+        const identity = readPluginDomainAccountChangeIdentity(id);
+        if (!identity) {
+            if (identity === null || kinds.every(kind => kind === 'pluginDomain')) return undefined;
+            continue;
+        }
+        known = true;
+        if (identity.domain === 'webhook') webhook = true;
+        if (identity.domain === 'availability') availabilityPluginIds.add(identity.pluginId);
+    }
+    return known ? { webhook, availabilityPluginIds } : undefined;
 }
 
 type HomeAccountChangeObserver = (event: HomeAccountChangeEvent) => void;
 
-const homeAccountChangeObservers = new Map<HomeAccountChangeObserver, boolean>();
+/**
+ * How an observer treats a primary-Home reconnect wake (`connected` + `changesCatchUp`). That Home's
+ * changes catch-up delivers what changed while away through its own exact publications, so a reconnect
+ * is not "everything changed":
+ * - omitted: the observer's data is in the changes feed; it does not hear the reconnect wake.
+ * - `'refresh'`: its data can change while away outside the feed (live/runtime state); it re-reads.
+ * - `readNotCurrent`: its data is in the feed, but the reconnect is its only retry after a read that
+ *   failed during the outage; it hears the wake only while its own existing read state is not current.
+ * A `connected` wake without a catch-up (a secondary Home transport) and every other wake reach all.
+ */
+export type HomeAccountReconnectClass = 'refresh' | Readonly<{ readNotCurrent: (event: HomeAccountChangeEvent) => boolean }>;
+
+function hearsHomeAccountChange(event: HomeAccountChangeEvent, reconnect: HomeAccountReconnectClass | undefined): boolean {
+    if (event.source !== 'connected' || event.changesCatchUp !== true) return true;
+    if (reconnect === undefined) return false;
+    return reconnect === 'refresh' || reconnect.readNotCurrent(event);
+}
+
+const homeAccountChangeObservers = new Map<HomeAccountChangeObserver, Readonly<{
+    includeCatchUpPending: boolean | 'recovery';
+    serverIds: readonly string[];
+    usageSourcesMachineIds?: readonly string[];
+    reconnect?: HomeAccountReconnectClass;
+    artifactKinds?: readonly string[];
+    projectAccountRows?: true;
+}>>();
+const homeAccountChangeDemandListeners = new Set<() => void>();
+
+/** Connection demand is derived from the existing live subscriptions, never retained separately. */
+export function getHomeAccountChangeDemandedServerIds(): readonly string[] {
+    return [...new Set([...homeAccountChangeObservers.values()].flatMap(observer => observer.serverIds))];
+}
+
+/** The canonical Home connection owner reconciles when visible observers mount or retire. */
+export function subscribeHomeAccountChangeDemand(listener: () => void): () => void {
+    homeAccountChangeDemandListeners.add(listener);
+    return () => { homeAccountChangeDemandListeners.delete(listener); };
+}
 
 // This fences pending raw reads only; it is not an Account cursor or a currentness fact.
 const homeAccountReadRevisions = new Map<string, number>();
@@ -87,42 +358,129 @@ export function readHomeAccountReadRevision(serverId: string): number {
     return homeAccountReadRevisions.get(resolveServerProfileScopeIdForIdentifier(serverId)) ?? 0;
 }
 
+/**
+ * A consumed feed page names rows by revision. True when every row this reader owns is
+ * already held at that revision or later (its own acknowledged write), so the wake
+ * carries nothing new for it. Unknown, coarse and Settings ('self') wakes never qualify.
+ */
+export function homeAccountChangeRowsAlreadyHeld(event: HomeAccountChangeEvent,
+    owns: (entityId: string) => boolean, heldRevision: (entityId: string) => number | undefined): boolean {
+    if (event.settingsDocumentChange || !event.feedPageConsumed || !event.entityIds || !event.entityRevisions) return false;
+    return changeRowsAlreadyHeld(event.entityIds, event.entityRevisions, owns, heldRevision);
+}
+
 /** Forget raw read joins without asserting that a domain mutation committed. */
 export function invalidateHomeAccountReadJoins(serverId: string): void {
     homeAccountReadRevisions.set(resolveServerProfileScopeIdForIdentifier(serverId), readHomeAccountReadRevision(serverId) + 1);
 }
 
-type HomeCredentialChangeObserver = (event: HomeCredentialMutationEvent) => void;
-const homeCredentialChangeObservers = new Set<HomeCredentialChangeObserver>();
-let unsubscribeHomeCredentialMutations: (() => void) | null = null;
-
-function releaseHomeCredentialMutationObserverIfIdle(): void {
-    if (homeCredentialChangeObservers.size > 0) return;
-    unsubscribeHomeCredentialMutations?.();
-    unsubscribeHomeCredentialMutations = null;
+/** A refreshed Account bearer keeps authority; replacement identity, keys and restricted credentials do not. */
+export function retainsHomeAccountCredential(original: AuthCredentials | null, next: AuthCredentials | null | undefined): boolean {
+    if (!original || !next) return false;
+    if (areCredentialsEqual(original, next)) return true;
+    if (readCredentialAuthorityKind(original.token) !== 'account' || readCredentialAuthorityKind(next.token) !== 'account') return false;
+    try {
+        return parseToken(original.token) === parseToken(next.token)
+            && areCredentialsEqual({ ...original, token: next.token }, next);
+    } catch {
+        return false;
+    }
 }
 
 /**
- * One refcounted credential-mutation fanout for reconstructible Home projections. Domains decide
- * whether to retain signed-out rows or clear replaced-Account rows; none installs its own watcher.
+ * What one credential mutation means for its Home, decided once here for every observer:
+ * `accountLeft` is sign-out, another Account or replaced keys; a same-Account bearer refresh is not.
+ */
+export type HomeCredentialChange = Readonly<{ accountLeft: boolean }>;
+type HomeCredentialChangeObserver = (event: HomeCredentialMutationEvent, change: HomeCredentialChange) => void;
+const homeCredentialChangeObservers = new Set<HomeCredentialChangeObserver>();
+
+/**
+ * The credential each Home holds, as this process last saw it. A Home holds one credential at a time,
+ * so whatever was read through it belongs to that credential until this record stops retaining it.
+ * `departures` counts Account departures: a read that cannot name its Account captures it before
+ * issuing and refuses to land once it moved.
+ */
+const homeCredentialRecords = new Map<string, { credentials: AuthCredentials | null; departures: number }>();
+let homeAccountDepartures = 0;
+let homeCredentialMutationsObserved = false;
+
+function recordHomeCredential(serverId: string, next: AuthCredentials | null, previousIfUnseen: AuthCredentials | null): boolean {
+    const record = homeCredentialRecords.get(serverId);
+    const accountLeft = !retainsHomeAccountCredential(record ? record.credentials : previousIfUnseen, next);
+    if (!record) homeCredentialRecords.set(serverId, { credentials: next, departures: accountLeft ? 1 : 0 });
+    else {
+        record.credentials = next;
+        if (accountLeft) record.departures += 1;
+    }
+    if (accountLeft) homeAccountDepartures += 1;
+    return accountLeft;
+}
+
+function publishHomeCredentialChange(event: HomeCredentialMutationEvent, change: HomeCredentialChange): void {
+    for (const current of [...homeCredentialChangeObservers]) {
+        try {
+            current(event, change);
+        } catch {
+            // One projection cannot suppress credential retirement for its siblings.
+        }
+    }
+}
+
+// The record must see every mutation once anything relies on it, so this one watcher stays installed.
+function observeHomeCredentialMutations(): void {
+    if (homeCredentialMutationsObserved) return;
+    homeCredentialMutationsObserved = true;
+    subscribeHomeCredentialMutations((event) => {
+        const accountLeft = recordHomeCredential(resolveServerProfileScopeIdForIdentifier(event.serverId),
+            event.kind === 'credentials_removed' ? null : event.credentials ?? null, event.previousCredentials ?? null);
+        publishHomeCredentialChange(event, { accountLeft });
+    });
+}
+
+/**
+ * The one credential-mutation fan-out for reconstructible Home projections. Domains decide whether
+ * to retain signed-out rows or clear replaced-Account rows; none installs its own watcher. Rows that
+ * belong to an Account but not to its bearer drop only on `accountLeft`.
  */
 export function subscribeHomeCredentialChange(observer: HomeCredentialChangeObserver): () => void {
+    observeHomeCredentialMutations();
     homeCredentialChangeObservers.add(observer);
-    if (!unsubscribeHomeCredentialMutations) {
-        unsubscribeHomeCredentialMutations = subscribeHomeCredentialMutations((event) => {
-            for (const current of [...homeCredentialChangeObservers]) {
-                try {
-                    current(event);
-                } catch {
-                    // One projection cannot suppress credential retirement for its siblings.
-                }
-            }
-        });
+    return () => { homeCredentialChangeObservers.delete(observer); };
+}
+
+/** Bind a reader to the credential it just read. A record that no longer retains it is a departure. */
+export function admitHomeCredential(serverId: string, credentials: AuthCredentials): void {
+    observeHomeCredentialMutations();
+    const scopeId = resolveServerProfileScopeIdForIdentifier(serverId);
+    const record = homeCredentialRecords.get(scopeId);
+    if (!record) { homeCredentialRecords.set(scopeId, { credentials, departures: 0 }); return; }
+    if (record.credentials && retainsHomeAccountCredential(record.credentials, credentials)) {
+        record.credentials = credentials;
+        return;
     }
-    return () => {
-        homeCredentialChangeObservers.delete(observer);
-        releaseHomeCredentialMutationObserverIfIdle();
-    };
+    if (!recordHomeCredential(scopeId, credentials, null)) return;
+    // Another realm (a second browser tab) changed this Home unseen: observers hear it as the write it was.
+    const event = { kind: 'credentials_set', serverId: scopeId, serverUrl: getServerProfileById(scopeId)?.serverUrl ?? '' } as HomeCredentialMutationEvent;
+    Object.defineProperty(event, 'credentials', { value: credentials, enumerable: false });
+    publishHomeCredentialChange(event, { accountLeft: true });
+}
+
+/** Whether credentials an operation was issued with still hold for this Home. A refreshed bearer does. */
+export function isHomeCredentialCurrent(serverId: string, credentials: AuthCredentials): boolean {
+    observeHomeCredentialMutations();
+    const record = homeCredentialRecords.get(resolveServerProfileScopeIdForIdentifier(serverId));
+    return !record || retainsHomeAccountCredential(credentials, record.credentials);
+}
+
+/**
+ * Account departures on this Home; a read addressed to no Home (the focused one) counts every Home's.
+ * Capture before issuing a read whose cache key names no Account.
+ */
+export function readHomeAccountDepartures(serverId: string | null | undefined): number {
+    observeHomeCredentialMutations();
+    const scopeId = resolveServerProfileScopeIdForIdentifier(serverId);
+    return scopeId ? homeCredentialRecords.get(scopeId)?.departures ?? 0 : homeAccountDepartures;
 }
 
 export type { HomeCredentialMutationEvent };
@@ -131,11 +489,40 @@ export function subscribeHomeAccountChange(
     observer: HomeAccountChangeObserver,
     // Most projections consume exact planned entities. Catalogs may opt into
     // early revalidation without making every observer refetch on every wake.
-    options?: Readonly<{ includeCatchUpPending?: boolean }>,
+    options?: Readonly<{
+        /** 'recovery' hears unscoped blocked-cursor recovery, leaving ordinary changes to the feed. */
+        includeCatchUpPending?: boolean | 'recovery';
+        /** Declares Home demand and scopes delivery; omitted or empty observes every Home. */
+        serverIds?: readonly string[];
+        /** Select exact source facts and recovery within the subscribed Homes. */
+        usageSourcesMachineIds?: readonly string[];
+        /** Exact Artifact kind hints selected by this reader; recovery and absent hints stay coarse. */
+        artifactKinds?: readonly string[];
+        /** This reader consumes personal Project row changes. */
+        projectAccountRows?: true;
+        /** This observer's primary-reconnect class; omitted means its data is covered by the changes catch-up. */
+        reconnect?: HomeAccountReconnectClass;
+    }>,
 ): () => void {
-    homeAccountChangeObservers.set(observer, options?.includeCatchUpPending === true);
+    const subscription = {
+        includeCatchUpPending: options?.includeCatchUpPending ?? false,
+        serverIds: (options?.serverIds ?? []).map(resolveServerProfileScopeIdForIdentifier).filter(Boolean),
+        ...(options?.usageSourcesMachineIds !== undefined
+            ? { usageSourcesMachineIds: [...new Set(options.usageSourcesMachineIds)] } : {}),
+        ...(options?.artifactKinds !== undefined ? { artifactKinds: [...new Set(options.artifactKinds)] } : {}),
+        ...(options?.reconnect !== undefined ? { reconnect: options.reconnect } : {}),
+        ...(options?.projectAccountRows ? { projectAccountRows: true as const } : {}),
+    };
+    homeAccountChangeObservers.set(observer, subscription);
+    if (subscription.serverIds.length > 0) {
+        for (const listener of homeAccountChangeDemandListeners) listener();
+    }
     return () => {
+        if (homeAccountChangeObservers.get(observer) !== subscription) return;
         homeAccountChangeObservers.delete(observer);
+        if (subscription.serverIds.length > 0) {
+            for (const listener of homeAccountChangeDemandListeners) listener();
+        }
     };
 }
 
@@ -144,37 +531,346 @@ export function publishHomeAccountChange(
     entityIds?: readonly string[],
     details?: HomeAccountChangeDetails,
 ): void {
+    publishHomeAccountChangeForRouting(serverId, entityIds, details);
+}
+
+export type HomeAccountChangeWake = Extract<UpdateBody, { t: 'account-change' | 'account-settings-changed' }>;
+
+function readDeploymentReceiptCompletions(entityIds: readonly string[] | undefined): readonly HomeDeploymentReceiptCompletion[] | undefined {
+    const completions = entityIds?.flatMap(entityId => {
+        const receipt = readDeploymentReceiptCompletionWakeV1(entityId);
+        return receipt?.completion ? [{ ...receipt, completion: receipt.completion }] : [];
+    });
+    if (!entityIds || !completions?.length) return undefined;
+
+    // The outcome and exact Source address are companions from the same transaction.
+    const sourcesByReceipt = new Map<string, string>();
+    for (const entityId of entityIds) {
+        const address = readDeploymentAccountChangeV1({ kind: 'account', entityId });
+        if (address?.deploymentId && address.projectSourceId) {
+            sourcesByReceipt.set(JSON.stringify([address.environmentId, address.deploymentId]), address.projectSourceId);
+        }
+    }
+    const receipts = completions.flatMap(receipt => {
+        const projectSourceId = sourcesByReceipt.get(JSON.stringify([receipt.environmentId, receipt.deploymentId]));
+        return projectSourceId === undefined ? [] : [{ ...receipt, projectSourceId }];
+    });
+    return receipts.length === 0 ? undefined : Object.freeze(receipts);
+}
+
+/** Both Home ingress paths retain producer facts without claiming feed materialization. */
+export function publishHomeAccountChangeWake(
+    serverId: string,
+    wake: HomeAccountChangeWake,
+    source: 'socket' | 'catch-up-pending',
+    isSessionListMember?: (sessionId: string) => boolean,
+    routing?: Readonly<Pick<UpdateContainer, 'discussionSettingsChangedIds' | 'discussionAppend' | 'teamSharedResourcesAffect' | 'managedMachineChanges' | 'teamIds' | 'deploymentSavedCheckEnvironmentIds'>>,
+    options?: Readonly<{ changedAccountSettingsKeys?: readonly string[] }>,
+): HomeAccountChangeEvent {
+    if (wake.t === 'account-change') {
+        // The focused Home reads durable changes. A named secondary wake already has the address.
+        const quotaOnly = source === 'socket'
+            && wake.changeKinds?.length === 1 && wake.changeKinds[0] === 'account'
+            && wake.entityIds?.every(isProviderAccountUsageChangeEntityIdV1);
+        const recordIds = quotaOnly ? wake.entityIds?.flatMap(entityId => {
+            const id = readProviderAccountUsageChangeRecordIdV1(entityId);
+            return id === null ? [] : [id];
+        }) : undefined;
+        // Even a content-free focused push has a feed page to consume.
+        // Reserve an unaddressed catch-up publication for cursor recovery.
+        const entityIds = source === 'catch-up-pending' ? wake.entityIds ?? [] : wake.entityIds;
+        const managedMachineChanges = source === 'socket' ? routing?.managedMachineChanges : undefined;
+        return publishHomeAccountChangeForRouting(serverId, entityIds, {
+            ...(managedMachineChanges === true ? { managedMachineInventoryAffect: true }
+                : managedMachineChanges?.length ? { managedMachineChangedIds: managedMachineChanges }
+                    : managedMachineChanges ? { managedMachineInventoryAffect: false } : {}),
+            teamIds: routing?.teamIds,
+            deploymentSavedCheckEnvironmentIds: routing?.deploymentSavedCheckEnvironmentIds,
+            source, changeKinds: wake.changeKinds, artifactKinds: wake.artifactKinds, sessionSystemRecords: wake.sessionSystemRecords,
+            deploymentReceiptCompletions: wake.changeKinds?.includes('account') ? readDeploymentReceiptCompletions(wake.entityIds) : undefined,
+            ...(source === 'socket' && routing?.discussionSettingsChangedIds ? {
+                discussionSettingsChangedIds: routing.discussionSettingsChangedIds,
+            } : {}),
+            ...(source === 'socket' && routing?.discussionAppend ? { discussionAppend: routing.discussionAppend } : {}),
+            ...(routing?.teamSharedResourcesAffect === false && wake.changeKinds?.length === 1
+                && wake.changeKinds[0] === 'session' ? { teamSharedResourcesAffect: false } : {}),
+            ...(recordIds?.length ? { providerAccountUsageRecordIds: recordIds } : {}),
+        }, isSessionListMember);
+    }
+    // This synthetic row routes an admitted socket fact through the incumbent
+    // planner only. It advances no cursor and is never checkpoint evidence.
+    const planned = planSyncActionsFromChanges([{ kind: 'account', entityId: 'self', cursor: 0, changedAt: 0,
+        hint: { settingsVersion: wake.settingsVersion } }]);
+    const changedAccountSettingsKeys = options?.changedAccountSettingsKeys;
+    return publishHomeAccountChangeForRouting(serverId, [], {
+        source, changeKinds: ['account'], sessionSystemRecords: [],
+        sessionReadinessChanges: plannedSessionReadinessChanges(planned),
+        sessionListQueryAffects: plannedChangesAffectSessionListQuery(planned),
+        accountSettingsAffects: planned.invalidate.settings,
+        settingsDocumentChange: 'only',
+        ...(changedAccountSettingsKeys !== undefined ? { changedAccountSettingsKeys } : {}),
+        machineResourcesAffect: plannedChangesAffectMachineResources(planned),
+        teamSharedResourcesAffect: plannedChangesAffectTeamSharedResources(planned),
+        managedMachineInventoryAffect: plannedChangesAffectManagedMachineInventory(planned),
+        profileCatalogAffects: plannedChangesAffectProfileCatalog(planned, undefined, changedAccountSettingsKeys),
+        publicProfileAffects: planned.invalidate.publicProfile,
+        connectedAccountProfileAffects: planned.connectedAccountProfileAffects === true,
+        usageQueryAffects: plannedChangesAffectUsageQuery(planned),
+        usageAccountingAffects: plannedChangesAffectUsageAccounting(planned),
+        workflowTriggersAffect: plannedChangesAffectWorkflowTriggers(planned, undefined, changedAccountSettingsKeys),
+        workflowDefinitionsAffect: plannedChangesAffectWorkflowDefinitions(planned),
+        workflowPluginSourcesAffect: plannedChangesAffectWorkflowPluginSources(planned, undefined, changedAccountSettingsKeys),
+    });
+}
+
+/** Secondary-Home routing consumes the same admitted event sent to observers. */
+export function publishHomeAccountChangeForRouting(
+    serverId: string,
+    entityIds?: readonly string[],
+    details?: HomeAccountChangeDetails,
+    isSessionListMember?: (sessionId: string) => boolean,
+): HomeAccountChangeEvent {
     // Advance before any consumer can synchronously start its refresh. An adapter
     // listener would depend on insertion order and could join a pre-wake read.
     invalidateHomeAccountReadJoins(serverId);
-    if (homeAccountChangeObservers.size === 0) return;
+    // Admit routing once for every observer. Legacy, unknown and unqualified Account wakes
+    // cannot narrow relevance before the detailed feed supplies its decisions.
+    const rawKinds = details?.changeKinds;
+    const unknownKinds = rawKinds !== undefined && (rawKinds.length === 0
+        || rawKinds.some(kind => !ChangeKindSchema.safeParse(kind).success));
+    const advisory = details?.source !== undefined;
+    const disclosureOnly = rawKinds?.length === 1 && rawKinds[0] === 'account'
+        && entityIds !== undefined && entityIds.length > 0
+        && entityIds.every(id => readSavedSecretDisclosureActivityEntityIdV1(id) !== null);
+    const discussionAffects = details?.discussionAffects ?? (rawKinds?.includes('discussion') ? true : undefined);
+    // Only a single-kind Account delivery pairs every id with its kind. A
+    // Project row's address is sufficient for routing. Its durable hint is
+    // still required before the feed can read the row or checkpoint it.
+    const accountEntityIds = rawKinds?.length && rawKinds.every(kind => kind === 'account')
+        && entityIds?.length ? entityIds : undefined;
+    const otherAccountEntityIds = accountEntityIds?.filter(id => parseProjectAccountRowPhysicalKeyV1(id) === null);
+    const projectAccountRowsOnly = otherAccountEntityIds?.length === 0 && !details?.settingsDocumentChange
+        && details?.source !== 'connected' && details?.source !== 'snapshot';
+    const accountWakePlan = (details?.source === 'catch-up-pending' || details?.source === 'socket') && otherAccountEntityIds
+        ? planSyncActionsFromChanges(otherAccountEntityIds.map(entityId => ({ kind: 'account', entityId, cursor: 0, changedAt: 0 })),
+            details.source === 'socket' && details.managedMachineInventoryAffect === undefined && details.managedMachineChangedIds === undefined
+                ? { legacyAccountWake: true } : undefined)
+        : null;
+    // An addressed Account row uses the planner's recovery for the projections
+    // it can affect. Session and Account access changes keep the broad wake.
+    const accountSessionListUnaffected = accountWakePlan !== null
+        && accountWakePlan.unsupportedChanges.length === 0
+        && plannedChangesAffectSessionListQuery(accountWakePlan) === false;
+    const scopedAccountPlan = accountSessionListUnaffected ? accountWakePlan : null;
+    // Known non-Account domains can exclude unrelated catalogs by kind. Reuse
+    // the planner with conservative missing hints rather than widening every
+    // Session publication into a Profile/Settings/Workflow refresh.
+    const kindWakePlan = (details?.source === 'catch-up-pending' || details?.source === 'socket')
+        && !unknownKinds && rawKinds?.length === 1 && rawKinds[0] !== 'account' && entityIds?.length
+        // An Artifact wake's kind hints cover all of its ids; each id carries them as a feed row would.
+        ? planSyncActionsFromHomeWake(entityIds.map(entityId => ({ kind: rawKinds[0]!, entityId, cursor: 0, changedAt: 0,
+            ...(rawKinds[0] === 'artifact' && details?.artifactKinds !== undefined ? { hint: { artifactKinds: [...details.artifactKinds] } } : {}) })), details?.sessionSystemRecords?.length === 0, isSessionListMember) : null;
+    const routingPlan = scopedAccountPlan ?? (kindWakePlan?.unsupportedChanges.length === 0 ? kindWakePlan : null);
+    const readinessWakePlan = accountWakePlan ?? kindWakePlan;
+    const publicProfileAffects = details?.source === 'connected' || details?.source === 'snapshot'
+        || (details?.publicProfileAffects ?? (unknownKinds || rawKinds === undefined
+            || (rawKinds.includes('account') && (!accountWakePlan || accountWakePlan.invalidate.publicProfile))));
+    const sessionListQueryAffects = details?.sessionListQueryAffects
+        ?? (accountSessionListUnaffected ? false : routingPlan ? plannedChangesAffectSessionListQuery(routingPlan) : undefined);
+    const profileCatalogAffects = details?.profileCatalogAffects
+        ?? (routingPlan ? plannedChangesAffectProfileCatalog(routingPlan) : undefined);
+    const accountSettingsAffects = details?.accountSettingsAffects ?? routingPlan?.invalidate.settings;
+    const usageQueryAffects = details?.usageQueryAffects
+        ?? (routingPlan ? plannedChangesAffectUsageQuery(routingPlan) : undefined);
+    // Accounting relevance does not require record materialization: an Account
+    // wake can name private records without carrying their detailed feed hints.
+    const accountingPlan = accountWakePlan ?? routingPlan;
+    const usageAccountingAffects = details?.usageAccountingAffects
+        ?? (accountingPlan ? plannedChangesAffectUsageAccounting(accountingPlan) : undefined);
+    const workflowTriggersAffect = details?.workflowTriggersAffect
+        ?? (routingPlan ? plannedChangesAffectWorkflowTriggers(routingPlan) : undefined);
+    const workflowDefinitionsAffect = details?.workflowDefinitionsAffect
+        ?? (routingPlan ? plannedChangesAffectWorkflowDefinitions(routingPlan) : undefined);
+    const workflowPluginSourcesAffect = details?.workflowPluginSourcesAffect
+        ?? (routingPlan ? plannedChangesAffectWorkflowPluginSources(routingPlan) : undefined);
+    const automationRunsAffect = details?.automationRunsAffect
+        ?? (routingPlan ? plannedChangesAffectAutomationRuns(routingPlan) : undefined);
+    const workflowDefinitionAutomationIds = details?.workflowDefinitionsAffect !== undefined ? details.workflowDefinitionAutomationIds
+        : routingPlan ? plannedWorkflowDefinitionAutomationIds(routingPlan) : undefined;
+    // Explicit record routing is produced only when no unknown Account fact
+    // joined this wake. Retain its Session ids too: legacy workflow readers on
+    // a secondary Home have no detailed feed cursor to recover a mixed wake.
+    const isUnscopedCatchUpRecovery = details?.source === 'catch-up-pending'
+        && entityIds === undefined && rawKinds === undefined;
+    // Bounded mixed ['artifact', 'account'] wakes for targeted deployment
+    // receipt/environment/activity updates retain their exact kinds and
+    // entityIds so each subscriber scopes itself instead of triggering
+    // unrelated coarse refreshes. Any account-wide entityId ('self', 'teams',
+    // 'linked-identities', etc.) or non-artifact kind (e.g. 'session', 'share')
+    // stays coarse so syncEngine and workflowRunListInvalidation recover fully.
+    const isAccountWideEntityId = (id: string): boolean =>
+        isAccountCurrentnessEntityIdV1(id)
+        || id === TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1
+        || id === HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1
+        || id === 'public-profile'
+        || id === 'connected-services'
+        || id === 'connected-services-source'
+        || id.startsWith('connected-service:')
+        || id.startsWith('connected-service-source:');
+    const mixedKnownAccountWake = !unknownKinds
+        && rawKinds !== undefined && rawKinds.length === 2
+        && rawKinds.includes('account') && rawKinds.includes('artifact')
+        && entityIds !== undefined && entityIds.length > 0
+        && entityIds.some(id => readDeploymentAccountChangeV1({ kind: 'account', entityId: id }) !== null)
+        && !entityIds.some(isAccountWideEntityId);
+    const coarse = unknownKinds || (advisory && (rawKinds === undefined
+        || (rawKinds.includes('account') && details?.sessionSystemRecords === undefined && !disclosureOnly && !scopedAccountPlan && !mixedKnownAccountWake)));
+    // Metadata owns two addressed rows and their legacy Settings source. Even
+    // when other readers need coarse recovery, an addressed socket wake can
+    // exclude both sources. Unknown keys and Account admission remain observable.
+    const excludesConnectedMetadata = coarse && details?.source === 'socket'
+        && !unknownKinds && rawKinds !== undefined && !rawKinds.includes('kv')
+        && entityIds !== undefined && entityIds.length > 0 && !details.settingsDocumentChange
+        && !entityIds.some(id => isAccountCurrentnessEntityIdV1(id) || isConnectedMetadataAccountRow(id));
+    const changeKinds = coarse ? undefined : rawKinds;
+    const admittedIds = coarse || (advisory && entityIds?.length === 0 && !details?.settingsDocumentChange)
+        ? undefined : entityIds;
+    // Pair identities once at publication; consumers use these typed routing facts.
+    const sessionReadinessChanges = details?.source === 'connected' || details?.source === 'snapshot'
+        ? 'all' : details?.sessionReadinessChanges ?? (unknownKinds ? 'all' : readinessWakePlan
+            ? plannedSessionReadinessChanges(readinessWakePlan) : planSessionReadinessWake(rawKinds, entityIds));
+    // A focused Home's Artifact notification precedes the classified feed page
+    // that decides which Artifact-kind readers need to refresh.
+    const artifactChangeAwaitingFeed = isArtifactWakeAwaitingClassifiedFeed({
+        source: details?.source,
+        changesCatchUp: details?.changesCatchUp,
+        changeKinds: rawKinds,
+    });
+    const definitionsAffect = details?.source === 'connected' || details?.source === 'snapshot'
+        || (!disclosureOnly && !artifactChangeAwaitingFeed && (coarse
+            || (workflowDefinitionsAffect ?? accountChangeKindsAffectWorkflowDefinitions(changeKinds))));
+    const managedMachineChangedIds = details?.source !== 'connected' && details?.source !== 'snapshot' && !unknownKinds
+        && details?.managedMachineChangedIds !== undefined ? new Set(details.managedMachineChangedIds) : undefined;
+    const managedMachineRowsOnly = managedMachineChangedIds?.size && rawKinds?.length && rawKinds.every(kind => kind === 'account')
+        && entityIds?.length && entityIds.every(id => managedMachineChangedIds.has(id));
+    const connectedAccountProfileAffects = details?.source === 'connected' || details?.source === 'snapshot'
+        || unknownKinds || (details?.connectedAccountProfileAffects ?? (!managedMachineRowsOnly && (accountWakePlan
+            ? accountWakePlan.connectedAccountProfileAffects === true
+            : rawKinds?.includes('account') !== false)));
+    const sessionFollowSourceIds = details?.sessionFollowSourceIds ?? (routingPlan ? plannedSessionFollowSourceIds(routingPlan) : undefined);
     const event = Object.freeze({
         serverId,
+        publicProfileAffects,
+        connectedAccountProfileAffects,
+        ...(excludesConnectedMetadata ? { connectedMetadataAffects: false as const } : {}),
+        sessionReadinessChanges: sessionReadinessChanges === 'all' ? 'all' as const : Object.freeze({
+            sessionIds: Object.freeze([...sessionReadinessChanges.sessionIds]),
+            machineIds: Object.freeze([...sessionReadinessChanges.machineIds]),
+        }),
         ...(details?.source ? { source: details.source } : {}),
-        ...(entityIds ? { entityIds: Object.freeze([...new Set(entityIds)]) } : {}),
+        ...((details?.source === 'connected' || details?.source === 'socket') && details.changesCatchUp
+            ? { changesCatchUp: true as const } : {}),
+        ...(admittedIds ? { entityIds: Object.freeze([...new Set(admittedIds)]) } : {}),
+        teamIds: admittedIds !== undefined ? details?.teamIds : undefined,
+        deploymentSavedCheckEnvironmentIds: admittedIds !== undefined ? details?.deploymentSavedCheckEnvironmentIds : undefined,
+        webhookPluginChanges: readWebhookPluginChanges(admittedIds, changeKinds),
+        ...(details?.deploymentReceiptCompletions ? { deploymentReceiptCompletions: details.deploymentReceiptCompletions } : {}),
+        ...(sessionFollowSourceIds ? { sessionFollowSourceIds: Object.freeze([...sessionFollowSourceIds]) } : {}),
+        ...(admittedIds?.length && changeKinds?.includes('artifact')
+            ? { changedWorkflowDefinitionIds: Object.freeze([...new Set(admittedIds)]
+                .filter(id => readDeploymentAccountChangeV1({ kind: 'account', entityId: id }) === null
+                    && WorkflowDefinitionIdV1Schema.safeParse(id).success)) } : {}),
+        workflowSectionChanges: details?.workflowSectionChanges ?? accountWakePlan?.workflowSectionChanges,
+        ...(details?.feedPageConsumed ? { feedPageConsumed: true as const } : {}),
         ...(details?.entityRevisions ? { entityRevisions: Object.freeze({ ...details.entityRevisions }) } : {}),
+        ...(details?.reviewCommentChanges !== undefined
+            ? { reviewCommentChanges: Object.freeze([...details.reviewCommentChanges]) } : {}),
         ...(details?.workflowRunsMaterialized ? { workflowRunsMaterialized: true as const } : {}),
+        ...(!coarse && details?.workflowRunChanges ? { workflowRunChanges: details.workflowRunChanges } : {}),
         ...(details?.savedSecretResourcesRefreshStarted ? { savedSecretResourcesRefreshStarted: true as const } : {}),
-        ...(details?.changeKinds ? { changeKinds: Object.freeze([...new Set(details.changeKinds)]) } : {}),
-        ...(details?.sessionListQueryAffects !== undefined
-            ? { sessionListQueryAffects: details.sessionListQueryAffects }
+        ...(changeKinds ? { changeKinds: Object.freeze([...new Set(changeKinds)]) } : {}),
+        ...(!coarse && details?.artifactKinds !== undefined
+            ? { artifactKinds: Object.freeze([...details.artifactKinds]) } : {}),
+        ...(details?.resourceSpaceMembershipSpaceIds !== undefined
+            ? { resourceSpaceMembershipSpaceIds: Object.freeze([...details.resourceSpaceMembershipSpaceIds]) } : {}),
+        ...(details?.sessionAccessAffects === false ? { sessionAccessAffects: false as const } : {}),
+        ...(details?.sessionSystemRecords !== undefined
+            ? { sessionSystemRecords: Object.freeze([...details.sessionSystemRecords]) } : {}),
+        ...((!coarse || accountSessionListUnaffected) && sessionListQueryAffects !== undefined
+            ? { sessionListQueryAffects }
             : {}),
-        ...(details?.profileCatalogAffects !== undefined ? { profileCatalogAffects: details.profileCatalogAffects } : {}),
-        accountSettingsAffects: details?.accountSettingsAffects ?? (details?.changeKinds === undefined
-            || details.changeKinds.length === 0
-            || details.changeKinds.some(kind => kind === 'account' || !ChangeKindSchema.safeParse(kind).success)),
-        ...(details?.usageQueryAffects !== undefined ? { usageQueryAffects: details.usageQueryAffects } : {}),
-        workflowTriggersAffect: details?.source === 'connected' || coarse
-            || (details?.workflowTriggersAffect ?? accountChangeKindsAffectWorkflowTriggers(changeKinds)),
-        ...(details?.deletedArtifactIds ? { deletedArtifactIds: Object.freeze([...new Set(details.deletedArtifactIds)]) } : {}),
+        ...(!coarse && routingPlan?.sessionRowRefreshIds.length
+            ? { sessionRowRefreshIds: Object.freeze([...routingPlan.sessionRowRefreshIds]) } : {}),
+        ...(!coarse && sessionListQueryAffects === 'structural' && details?.sessionListRowFacets
+            ? { sessionListRowFacets: Object.freeze({ ...details.sessionListRowFacets }) }
+            : {}),
+        ...(disclosureOnly ? { profileCatalogAffects: false } : !coarse && profileCatalogAffects !== undefined ? { profileCatalogAffects } : {}),
+        accountSettingsAffects: !disclosureOnly && (coarse || (accountSettingsAffects ?? (changeKinds === undefined
+            || changeKinds.includes('account')))),
+        machineResourcesAffect: details?.source === 'connected' || details?.source === 'snapshot'
+            || (details?.machineResourcesAffect ?? accountChangeKindsAffectMachineResources(rawKinds, entityIds)),
+        teamSharedResourcesAffect: details?.source === 'connected' || details?.source === 'snapshot'
+            || (details?.teamSharedResourcesAffect ?? (readinessWakePlan
+                ? plannedChangesAffectTeamSharedResources(readinessWakePlan) : true)),
+        managedMachineInventoryAffect: details?.source === 'connected' || details?.source === 'snapshot'
+            || (managedMachineChangedIds ? managedMachineChangedIds.size > 0
+                : details?.managedMachineInventoryAffect ?? (details?.machineResourcesAffect === false ? false
+                    : readinessWakePlan ? plannedChangesAffectManagedMachineInventory(readinessWakePlan)
+                        : accountChangeKindsAffectManagedMachineInventory(rawKinds, entityIds))),
+        ...(managedMachineChangedIds ? { managedMachineChangedIds: Object.freeze([...managedMachineChangedIds]) } : {}),
+        ...(managedMachineRowsOnly ? { managedMachineRowsOnly: true as const } : {}),
+        ...(details?.discussionSettingsChangedIds
+            ? { discussionSettingsChangedIds: Object.freeze([...details.discussionSettingsChangedIds]) } : {}),
+        ...(details?.discussionAppend ? { discussionAppend: Object.freeze({ ...details.discussionAppend }) } : {}),
+        ...(discussionAffects !== undefined ? { discussionAffects } : {}),
+        ...(details?.savedSecretCatalogAffects !== undefined ? { savedSecretCatalogAffects: details.savedSecretCatalogAffects } : {}),
+        ...(!coarse && details?.settingsDocumentChange ? { settingsDocumentChange: details.settingsDocumentChange } : {}),
+        ...(!coarse && details?.changedAccountSettingsKeys !== undefined
+            ? { changedAccountSettingsKeys: Object.freeze([...details.changedAccountSettingsKeys]) } : {}),
+        ...(!coarse && usageQueryAffects !== undefined ? { usageQueryAffects } : {}),
+        ...(!coarse && details?.providerAccountUsageRecordIds !== undefined
+            ? { providerAccountUsageRecordIds: Object.freeze([...details.providerAccountUsageRecordIds]) } : {}),
+        ...(!coarse && details?.providerAccountUsageBindingServiceKeys?.length
+            ? { providerAccountUsageBindingServiceKeys: Object.freeze([...details.providerAccountUsageBindingServiceKeys]) } : {}),
+        ...(!coarse && details?.providerAccountUsageDayChange !== undefined
+            ? { providerAccountUsageDayChange: details.providerAccountUsageDayChange } : {}),
+        ...(usageAccountingAffects !== undefined ? { usageAccountingAffects } : {}),
+        ...(details?.usageAccountingChange !== undefined
+            ? { usageAccountingChange: Object.freeze({ ...details.usageAccountingChange }) } : {}),
+        ...(details?.usageSourcesMachineIds !== undefined
+            ? { usageSourcesMachineIds: Object.freeze([...new Set(details.usageSourcesMachineIds)]) } : {}),
+        workflowTriggersAffect: !disclosureOnly && !artifactChangeAwaitingFeed && (details?.source === 'connected' || coarse
+            || (workflowTriggersAffect ?? accountChangeKindsAffectWorkflowTriggers(changeKinds))),
+        workflowDefinitionsAffect: definitionsAffect,
+        // Saved definitions carry their plugin sources; a Machine row can change only the sources.
+        workflowPluginSourcesAffect: definitionsAffect || (!disclosureOnly && !artifactChangeAwaitingFeed
+            && (workflowPluginSourcesAffect ?? accountChangeKindsAffectWorkflowPluginSources(changeKinds))),
+        ...(!coarse && automationRunsAffect !== undefined ? { automationRunsAffect } : {}),
+        ...(definitionsAffect && !coarse && details?.source !== 'connected' && details?.source !== 'snapshot'
+            && workflowDefinitionAutomationIds?.length
+            ? { workflowDefinitionAutomationIds: Object.freeze([...new Set(workflowDefinitionAutomationIds)]) } : {}),
+        ...(details?.deletedWorkflowDefinitionIds ? { deletedWorkflowDefinitionIds: Object.freeze([...new Set(details.deletedWorkflowDefinitionIds)]) } : {}),
+        ...(details?.deletedArtifactTitles ? { deletedArtifactTitles: Object.freeze({ ...details.deletedArtifactTitles }) } : {}),
     });
-    for (const [observer, includeCatchUpPending] of [...homeAccountChangeObservers]) {
+    for (const [observer, { includeCatchUpPending, serverIds, usageSourcesMachineIds, reconnect, artifactKinds, projectAccountRows }] of [...homeAccountChangeObservers]) {
+        if (projectAccountRowsOnly && !projectAccountRows) continue;
+        if (serverIds.length > 0 && !serverIds.some(serverId => areServerProfileIdentifiersEquivalent(serverId, event.serverId))) continue;
         if (event.source === 'catch-up-pending' && !includeCatchUpPending) continue;
+        if (includeCatchUpPending === 'recovery' && ((event.source === 'catch-up-pending' && !isUnscopedCatchUpRecovery)
+            || (event.source === 'socket' && event.changesCatchUp === true))) continue;
+        if (artifactKinds !== undefined && !homeAccountChangeAffectsArtifactKinds(event, artifactKinds)) continue;
+        if (usageSourcesMachineIds !== undefined) {
+            if (event.source !== 'connected' && event.source !== 'snapshot'
+                && !event.usageSourcesMachineIds?.some(machineId => usageSourcesMachineIds.includes(machineId))) continue;
+        }
         try {
+            if (!hearsHomeAccountChange(event, reconnect)) continue;
             observer(event);
-        } catch {
+        } catch (error) {
             // One observer cannot suppress the wake for its siblings or for
-            // this owner's own session-cache refresh.
+            // this owner's own session-cache refresh, but its failure is visible.
+            log.log(`[home-account-change] Account change observer failed reason=${error instanceof Error ? error.name : typeof error}`);
         }
     }
+    return event;
 }

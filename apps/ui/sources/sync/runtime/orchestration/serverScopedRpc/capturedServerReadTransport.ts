@@ -2,6 +2,7 @@ import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { createCanonicalJsonSigningInput } from '@happier-dev/plugin-sdk';
 import { createServerFetchAtEndpoint, type ServerFetchOptions, type ServerResponseRequest } from '@/sync/http/client';
+import type { AcquiredHomeCarrier } from '@/sync/runtime/homeCarrierPolicy';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import { canonicalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanonical';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
@@ -13,6 +14,8 @@ import { resolveServerScopedTransport } from './resolveServerScopedTransport';
 
 /** Physical read binding only. Every borrower still admits its own authority and result. */
 export type CapturedServerReadTransport = Readonly<{
+    /** Captured Home for per-server protocol negotiation; absent on legacy adapters. */
+    serverId?: string;
     /** Existing prepared configuration lifetime; not a borrower or an authorization verdict. */
     scope?: object;
     /** Snapshot once per acquisition; a Home wake separates later demand from incumbent reads. */
@@ -24,10 +27,11 @@ export type CapturedServerReadTransport = Readonly<{
 /**
  * Use the captured request owner's exact profile/credential inputs, but not one
  * borrower's cancellation closure. The pending owner supplies the shared signal
- * and owns it until the last borrower leaves. Response consumption retains the
+ * and owns its cancellation lifetime. Response consumption retains the
  * acquired carrier; returning a raw Response here would release it too early.
  */
 type CapturedProfile = Parameters<typeof resolveServerScopedTransport>[0]['profile'];
+export type CapturedServerRequestPreparation = (path: string, init: RequestInit | undefined) => Promise<RequestInit | undefined>;
 type PreparedReadTransport = Readonly<{
     endpointUrl: string;
     runtimeOrigin?: string;
@@ -43,23 +47,31 @@ export function createCapturedServerReadTransport(params: Readonly<{
     credentials: AuthCredentials;
     accountEncryptionObservation?: AccountEncryptionObservationBinding;
     superviseReachability?: boolean;
+    isCurrent?: () => boolean;
+    onCarrier?: (verdict: AcquiredHomeCarrier) => void;
+    onAuthenticationRefusal?: (response: Response) => Promise<void>;
+    /** An admitted finite invocation retains its own HTTP proof and read scope. */
+    prepareRequest?: CapturedServerRequestPreparation;
 } & ({ profile: CapturedProfile; prepared?: never } | { prepared: PreparedReadTransport; profile?: CapturedProfile })>): CapturedServerReadTransport {
+    const serverId = resolveServerProfileScopeIdForIdentifier(params.serverId);
     if (params.prepared) {
         const prepared = params.prepared;
         // The prepared request already owns the incumbent carrier and its
         // configuration retirement fence. Never resolve a staged profile here.
         const bindingKey = createCanonicalJsonSigningInput([
-            'prepared', resolveServerProfileScopeIdForIdentifier(params.serverId),
+            'prepared', serverId,
             canonicalizeServerUrl(prepared.endpointUrl), prepared.runtimeOrigin ?? null,
             prepared.carrier ?? null, prepared.homeCarrier?.endpointId ?? null,
             prepared.generation, resolveAuthCredentialsScopeKey(params.credentials),
         ]);
         return {
-            ...(prepared.scope ? { scope: prepared.scope } : {}),
+            serverId,
+            ...(params.prepareRequest ? { scope: params } : prepared.scope ? { scope: prepared.scope } : {}),
             get key() { return JSON.stringify([bindingKey, readHomeAccountReadRevision(params.serverId)]); },
             async read(path, init, options, consumeResponse) {
                 throwIfAborted(init?.signal ?? undefined);
-                return await prepared.request(path, init, { recoveryRead: 'unbounded', ...options }, consumeResponse);
+                const requestInit = params.prepareRequest ? await params.prepareRequest(path, init) : init;
+                return await prepared.request(path, requestInit, { recoveryRead: 'unbounded', ...options }, consumeResponse);
             },
         };
     }
@@ -69,18 +81,22 @@ export function createCapturedServerReadTransport(params: Readonly<{
         homeConnectionDescriptor: params.profile.homeConnectionDescriptor,
     };
     const bindingKey = createCanonicalJsonSigningInput([
-        resolveServerProfileScopeIdForIdentifier(params.serverId),
+        serverId,
         canonicalizeServerUrl(profile.canonicalServerUrl ?? profile.serverUrl),
         profile.homeConnectionDescriptor ?? null,
         resolveAuthCredentialsScopeKey(params.credentials),
     ]);
     return {
+        serverId,
+        ...(params.prepareRequest ? { scope: params } : {}),
         get key() {
             return JSON.stringify([bindingKey, readHomeAccountReadRevision(params.serverId)]);
         },
         async read(path, init, options, consumeResponse) {
             throwIfAborted(init?.signal ?? undefined);
-            const transport = await resolveServerScopedTransport({ profile, credentials: params.credentials });
+            const requestInit = params.prepareRequest ? await params.prepareRequest(path, init) : init;
+            const transport = await resolveServerScopedTransport({ profile, credentials: params.credentials,
+                isCurrent: params.isCurrent, onCarrier: params.onCarrier });
             try {
                 throwIfAborted(init?.signal ?? undefined);
                 return await createServerFetchAtEndpoint({
@@ -89,9 +105,12 @@ export function createCapturedServerReadTransport(params: Readonly<{
                     serverId: params.serverId,
                     credentials: params.credentials,
                     accountEncryptionObservation: params.accountEncryptionObservation,
+                    recoverStoredCredentials: true,
+                    ...(params.isCurrent ? { isCurrent: params.isCurrent } : {}),
+                    ...(params.onAuthenticationRefusal ? { onAuthenticationRefusal: params.onAuthenticationRefusal } : {}),
                     superviseReachability: params.superviseReachability,
                     ...(transport.homeCarrier ? { homeCarrier: transport.homeCarrier } : {}),
-                })(path, init, { recoveryRead: 'unbounded', ...options }, consumeResponse);
+                })(path, requestInit, { recoveryRead: 'unbounded', ...options }, consumeResponse);
             } finally {
                 await transport.release();
             }

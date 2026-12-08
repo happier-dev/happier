@@ -17,6 +17,8 @@ export const NO_EXECUTION_RUN_INTERACTION: ExecutionRunInteractionAffordances = 
 
 type ExecutionRunInteractionProjectionShape = Readonly<{
     status?: unknown;
+    intent?: unknown;
+    promoted?: unknown;
     interaction?: unknown;
     lifecycle?: unknown;
 }>;
@@ -51,7 +53,12 @@ export function resolveExecutionRunInteractionAffordances(
     run: ExecutionRunInteractionProjectionShape | ExecutionRunPublicState | null | undefined,
 ): ExecutionRunInteractionAffordances {
     if (!run || typeof run !== 'object') return NO_EXECUTION_RUN_INTERACTION;
-    const canResume = readLifecycleState(run) === 'recoverable';
+    const lifecycle = readLifecycleState(run);
+    if (run.intent === 'side_question' && run.promoted === true
+        && (lifecycle === 'recoverable_with_input' || (lifecycle === 'current' && run.status === 'running'))) {
+        return { ...NO_EXECUTION_RUN_INTERACTION, canSend: true };
+    }
+    const canResume = lifecycle === 'recoverable';
     const capabilities = readRetainedCapabilities(run);
     if (!capabilities) {
         return canResume ? Object.freeze({ ...NO_EXECUTION_RUN_INTERACTION, canResume: true }) : NO_EXECUTION_RUN_INTERACTION;

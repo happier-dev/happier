@@ -17,7 +17,6 @@ installSettingsViewCommonModuleMocks({
             Dimensions: {
                 get: () => ({ width: 1600, height: 900, scale: 2, fontScale: 1 }),
             },
-            useWindowDimensions: () => ({ width: 1600, height: 900, scale: 2, fontScale: 1 }),
             Platform: {
                 OS: 'web',
                 select: (options: any) => (options && 'default' in options ? options.default : undefined),
@@ -126,10 +125,6 @@ vi.mock('@/hooks/ui/useHappyAction', () => ({
 
 vi.mock('@/components/sessions/new/components/MachineCliGlyphs', () => ({
     MachineCliGlyphs: 'MachineCliGlyphs',
-}));
-
-vi.mock('@/components/settings/supportUsBehavior', () => ({
-    resolveSupportUsAction: () => 'github',
 }));
 
 vi.mock('@/utils/system/bugReportActionTrail', () => ({

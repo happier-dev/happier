@@ -7,7 +7,9 @@ import {
   TEAM_CREDENTIAL_ACTION_METHODS_V1,
   TEAM_CREDENTIAL_ACTION_OUTPUT_SCHEMAS_V1,
   TEAM_CREDENTIAL_ACTION_PATHS_V1,
+  TEAM_CREDENTIAL_ACTION_WIRE_INPUT_SCHEMAS_V1,
 } from '../teams/credentials/actionsV1.js';
+import { TEAM_CREDENTIAL_HOST_ACTION_IDS_V1 } from '../teams/credentials/actionIdsV1.js';
 import { TEAM_ACTION_IDS_V1 } from '../teams/actionsV1.js';
 import { ActionIdSchema } from './actionIds.js';
 import { getActionSpec, listActionSpecs } from './actionSpecs.js';
@@ -18,6 +20,19 @@ import { isActionDiscoverableOnToolSurface } from './actionToolExposure.js';
 import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
 
 describe('Team credential Action contracts', () => {
+  it('discovers credential metadata reads on MCP without asking', () => {
+    for (const id of ['teams.credentials.list', 'teams.credentials.get', 'teams.credentials.sources.list',
+      'teams.credentials.requestPolicySupport.get', 'teams.credentials.sourceResources.list',
+      'teams.credentials.activity.list', 'teams.credentials.limits.list', 'teams.credentials.usage.query',
+      'teams.credentials.externalKeys.list', 'teams.credentials.usage.export'] as const) {
+      const spec = getActionSpec(id);
+      expect.soft(isActionDiscoverableOnToolSurface(spec, 'mcp'), id).toBe(true);
+      expect.soft(serializeActionSpec(spec).surfaces.mcp, id).toBe(true);
+      expect(spec).toMatchObject({ safety: 'safe', sideEffectClass: 'read', requiredAuthority: 'account_automation' });
+      expect(resolveActionApprovalRouting({ actionId: id, spec,
+        context: { surface: 'mcp', authority: 'account_automation' } }).required, id).toBe(false);
+    }
+  });
   it('makes credential edits discoverable through the real MCP catalog without bypassing approval or authority', () => {
     for (const id of ['teams.credentials.update', 'teams.credentials.audience.set', 'teams.credentials.test',
       'teams.credentials.limits.upsert', 'teams.credentials.externalKeys.create', 'teams.credentials.externalKeys.authorize'] as const) {
@@ -46,10 +61,10 @@ describe('Team credential Action contracts', () => {
       expect(spec.serverTransport).toEqual({
         method: 'POST',
         path: TEAM_CREDENTIAL_ACTION_PATHS_V1[id],
+        inputSchema: TEAM_CREDENTIAL_ACTION_WIRE_INPUT_SCHEMAS_V1[id],
       });
       expect(spec.requiredAuthority).toBe('account_automation');
-      expect(spec.surfaces).toMatchObject({ ui: true, cli: true, agent: true,
-        mcp: id !== 'teams.credentials.externalKeys.list' });
+      expect(spec.surfaces).toMatchObject({ ui: true, cli: true, agent: true, mcp: true });
     }
   });
   it('registers each live resource operation through the canonical Home transport', () => {
@@ -59,6 +74,7 @@ describe('Team credential Action contracts', () => {
       expect(spec.serverTransport).toEqual({
         method: TEAM_CREDENTIAL_ACTION_METHODS_V1[id],
         path: TEAM_CREDENTIAL_ACTION_PATHS_V1[id],
+        inputSchema: TEAM_CREDENTIAL_ACTION_WIRE_INPUT_SCHEMAS_V1[id],
       });
       expect(spec.inputSchema).toBe(TEAM_CREDENTIAL_ACTION_INPUT_SCHEMAS_V1[id]);
       expect(spec.outputSchema).toBe(TEAM_CREDENTIAL_ACTION_OUTPUT_SCHEMAS_V1[id]);
@@ -68,13 +84,6 @@ describe('Team credential Action contracts', () => {
         ui: true,
         cli: true,
         agent: true,
-        mcp: id === 'teams.credentials.test' || String(id) === 'teams.credentials.preparation.get'
-          || id === 'teams.credentials.create' || id === 'teams.credentials.entitled.list'
-          || id === 'teams.credentials.delete' || id === 'teams.credentials.limits.delete'
-          || id === 'teams.credentials.externalKeys.revoke' || id === 'teams.credentials.externalKeys.revokeAll'
-          || id === 'teams.credentials.update' || id === 'teams.credentials.audience.set'
-          || id === 'teams.credentials.limits.upsert' || id === 'teams.credentials.externalKeys.create'
-          || id === 'teams.credentials.externalKeys.authorize',
         api: id !== 'teams.credentials.test',
         plugin: true,
       });
@@ -118,8 +127,23 @@ describe('Team credential Action contracts', () => {
     for (const id of TEAM_CREDENTIAL_ACTION_IDS_V1) {
       expect(TEAM_ACTION_IDS_V1.filter((candidate) => candidate === id)).toHaveLength(1);
       expect(listActionSpecs().filter((spec) => spec.id === id)).toHaveLength(1);
-      expect(getActionSpec(id).executionPlacement).toBe('account');
+      expect(getActionSpec(id).executionPlacement).toBe(
+        TEAM_CREDENTIAL_HOST_ACTION_IDS_V1.includes(id as typeof TEAM_CREDENTIAL_HOST_ACTION_IDS_V1[number])
+          ? 'client' : 'account',
+      );
     }
+  });
+
+  it('keeps sealed credential labels out of the usage-export Action contract', () => {
+    const spec = getActionSpec('teams.credentials.usage.export');
+    expect(spec.executionPlacement).toBe('client');
+    const paths = spec.inputHints?.fields.map(field => field.path) ?? [];
+    expect(paths).toEqual(expect.arrayContaining(['query', 'breakdownRowCount']));
+    expect(paths).not.toContain('resourceName');
+    expect(spec.inputSchema.safeParse({
+      query: { resourceId: 'resource-1', startMs: 0, endMs: 1, granularity: 'day', costMode: 'auto' },
+      resourceName: 'never disclose this',
+    }).success).toBe(false);
   });
 
   it('binds the existing route body without introducing a second transport table', () => {
@@ -128,6 +152,17 @@ describe('Team credential Action contracts', () => {
       path: '/v1/teams/credential-resources/list',
       body: { teamId: 'team/one', filter: 'all', limit: 50 },
     });
+    expect(bindHomeDomainActionHttpRequestV1('teams.credentials.list', { scope: 'custodian', filter: 'direct' })).toEqual({
+      method: 'POST', path: '/v1/teams/credential-resources/list',
+      body: { scope: 'custodian', filter: 'direct', limit: 50 },
+    });
+    expect(bindHomeDomainActionHttpRequestV1('teams.credentials.entitled.list', { teamId: 'team/one', resourceId: 'selected' })).toEqual({
+      method: 'POST', path: '/v1/teams/credential-resources/entitled/list',
+      body: { teamId: 'team/one', resourceId: 'selected', limit: 50 },
+    });
+    expect(TEAM_CREDENTIAL_ACTION_INPUT_SCHEMAS_V1['teams.credentials.list'].safeParse({
+      scope: 'custodian', filter: 'direct', custodianAccountId: 'someone-else',
+    }).success).toBe(false);
     expect(bindHomeDomainActionHttpRequestV1('teams.credentials.delete', {
       resourceId: 'resource-1',
       expectedRevision: 2,
@@ -145,7 +180,6 @@ describe('Team credential Action contracts', () => {
     }));
     const executor = createActionExecutor({
       homeDomainAction,
-      isActionApprovalRequired: () => false,
     } as unknown as ActionExecutorDeps);
 
     await expect(executor.execute('teams.credentials.list', { teamId: 'team-1' }, {
@@ -172,6 +206,7 @@ describe('Team credential Action contracts', () => {
     expect(spec.serverTransport).toEqual({
       method: 'POST',
       path: '/v1/teams/credential-resources/test',
+      inputSchema: TEAM_CREDENTIAL_ACTION_WIRE_INPUT_SCHEMAS_V1['teams.credentials.test'],
     });
     expect(spec.safety).toBe('danger');
     expect(spec.sideEffectClass).toBe('external');
@@ -237,7 +272,7 @@ describe('Team credential Action contracts', () => {
       keyId: '123e4567-e89b-42d3-a456-426614174000',
       resourceId: 'resource-1',
       teamMembershipId: 'membership-1',
-      label: 'CI runner',
+      label: { content: { t: 'plain', v: 'CI runner' }, recipientEnvelope: null },
       displayPrefix: 'hapek_v1_123e4567',
       createdAt: '2026-09-14T10:00:00.000Z',
       lastUsedAt: null,

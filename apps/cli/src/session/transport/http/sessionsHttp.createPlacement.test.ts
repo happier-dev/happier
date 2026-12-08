@@ -2,6 +2,8 @@ import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 
 const plainAccountEncryptionCurrentness = {
   mode: 'plain' as const,
@@ -26,7 +28,41 @@ describe('getOrCreateSessionByTag creation placement transport', () => {
     envScope = createEnvKeyScope(['HAPPIER_SERVER_URL']);
     vi.restoreAllMocks();
     vi.resetModules();
+    vi.unstubAllGlobals();
     vi.doUnmock('@/api/session/resolveSessionCreateEncryptionMode');
+  });
+
+  it.each(['resolved', 'rejected'] as const)('preserves confirmed managed birth contention (%s)', async delivery => {
+    const response = { status: 409, data: { error: 'session-managed-target-busy' } };
+    const post = vi.spyOn(axios, 'post');
+    if (delivery === 'resolved') post.mockResolvedValueOnce(response);
+    else post.mockRejectedValueOnce({ isAxiosError: true, response });
+    const { postSessionCreationRequest } = await import('./sessionCreation');
+    const { readSessionCreationTerminalSpawnErrorDetail } = await import('@/api/session/sessionCreationTerminalSpawnErrorDetail');
+    const error = await postSessionCreationRequest({ serverUrl: 'https://server.example.test', token: 'synthetic', body: {} })
+      .catch((cause: unknown) => cause);
+    expect(error).toMatchObject({ code: 'session-managed-target-busy' });
+    expect(readSessionCreationTerminalSpawnErrorDetail(error)).toEqual({ kind: 'session_creation_managed_target_busy', code: 'session-managed-target-busy' });
+    expect(post).toHaveBeenCalledOnce();
+  });
+
+  it.each([true, false, undefined])('retains affirmative creation provenance independently of legacy created semantics (%s)', async created => {
+    const features = FeaturesResponseSchema.parse({ features: {}, capabilities: { encryption: {
+      storagePolicy: 'optional', defaultAccountMode: 'plain', allowAccountOptOut: true,
+    } } });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(features), {
+      status: 200, headers: { 'content-type': 'application/json' },
+    })));
+    vi.spyOn(axios, 'post').mockResolvedValueOnce({ status: 200, data: {
+      ...(created === undefined ? {} : { created }),
+      session: createSessionRecordFixture({ id: 'creation-provenance', encryptionMode: 'plain' }),
+    } });
+    const { getOrCreateSessionByTag } = await import('./sessionsHttp');
+    const result = await getOrCreateSessionByTag({
+      credentials: { token: 'synthetic-creation-account', encryption: null }, tag: 'creation-provenance',
+      metadata: {}, agentState: null, accountEncryptionCurrentness: createAccountEncryptionCurrentnessFixture(),
+    });
+    expect(result).toMatchObject({ created: created !== false, creationConfirmed: created === true });
   });
 
   it('carries a requested organization placement through the existing create-or-load request', async () => {

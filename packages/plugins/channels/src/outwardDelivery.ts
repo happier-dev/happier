@@ -1,6 +1,8 @@
+import { matchesConversationBindingEndpoint } from './bindingEndpoints.js';
+import { classifySupervisorFailure, type SupervisorFailureClassification } from './supervisorFailure.js';
 import type {
   ConversationDeliveryLinkPreviewPolicyV1,
-  ConversationDeliveryMentionPolicyV1,
+
   ConversationOutboundTextLimitV1,
   ConversationDeliveryReplyContextV1,
   ConversationDeliveryResultV1,
@@ -53,7 +55,6 @@ import {
 
 import {
   CONVERSATION_DELIVERY_CUSTODY_STATES,
-  claimStaleConversationDeliveryAttemptRecovery,
   createReadyConversationDeliveryCustody,
   deriveConversationDeliveryAttention,
   deriveConversationDeliveryLastOutcome,
@@ -63,12 +64,11 @@ import {
   isConversationDeliveryRetentionEligible,
   hasPendingConversationThreadBinding,
   resolveConversationDeliveryCustody,
-  retryConversationDeliveryAfterArchiveRecovery,
   settleConversationDeliveryForBindingDeletion,
   settleConversationDeliveryForConnectionDeletion,
   settleConversationDeliveryAttempt,
   startConversationDeliveryAttempt,
-  suppressConversationDeliveryAttempt,
+  settleConversationDeliveryBeforeProviderEffect,
   type ConversationDeliveryCustody,
 } from './deliveryCustody.js';
 import { hasConversationApprovalPolicyEnabled } from './bindingTransition.js';
@@ -116,22 +116,21 @@ export type ConversationControlResponseKind =
   | 'userAction'
   | 'stop'
   | 'refusal'
+  | 'botPaused'
   | 'recovery';
 
 /**
- * The sole persisted route authority union. Its arm is correlated with the
- * existing binding ID: a connection-owned response has only the connection
- * epoch; a binding-owned response additionally freezes its admission revision
- * and authority epoch. Automation target facts belong exclusively to source.
+ * Read-only predecessor stamps. Current send policy is read at claim;
+ * retained rows may still carry the former route revision and epochs.
  */
 export type ConversationOutwardDeliveryConnectionRouteAuthority = Readonly<{
-  connectionAuthorityEpoch: number;
+  connectionAuthorityEpoch?: number;
 }>;
 
 export type ConversationOutwardDeliveryBindingRouteAuthority = Readonly<{
-  connectionAuthorityEpoch: number;
-  bindingRevision: number;
-  bindingAuthorityEpoch: number;
+  connectionAuthorityEpoch?: number;
+  bindingRevision?: number;
+  bindingAuthorityEpoch?: number;
 }>;
 
 export type ConversationOutwardDeliveryRouteAuthority =
@@ -142,6 +141,7 @@ export type ConversationOutwardDeliveryRouteAuthority =
 export type ConversationOutwardSourceV1 =
   | ConversationStartSourceV1
   | Readonly<{ kind: 'sessionProjection'; sessionId: string; semanticItemId: string }>
+  | Readonly<{ kind: 'discussionProjection'; discussionId: string; semanticItemId: string }>
   | AutomationResultDeliverySourceV1
   | Readonly<{ kind: 'permissionWait'; sessionId: string; turnId: string; requestId: string }>
   | Readonly<{
@@ -162,7 +162,7 @@ type ConversationOutwardDeliveryObligationCommon = Readonly<{
   newThread?: ConversationDeliveryNewThreadV1;
   deliveryKey: string;
   replyContext?: ConversationDeliveryReplyContextV1;
-  mentionPolicy: ConversationDeliveryMentionPolicyV1;
+
   linkPreviewPolicy: ConversationDeliveryLinkPreviewPolicyV1;
 }>;
 
@@ -180,7 +180,7 @@ export type ConversationOutwardDeliveryObligation =
   ConversationOutwardDeliveryObligationCommon & ConversationOutwardDeliveryRoute;
 
 /**
- * A compacted custody row retains only a keyed equality proof, never the
+ * A compacted custody row retains source and effect identity, never the
  * outbound body. It remains distinct from an admission obligation: callers
  * can construct only a body-bearing obligation for a new provider effect.
  */
@@ -190,7 +190,6 @@ type ConversationStoredOutwardDeliveryObligation =
     & ConversationOutwardDeliveryRoute
     & Readonly<{
       content: null;
-      contentFingerprint: string;
     }>);
 
 export type ConversationOutwardDeliveryRecord = Readonly<{
@@ -241,6 +240,7 @@ export interface ConversationOutwardDeliveryStore {
     custodyId: string;
     expectedRevision: number;
     custody: ConversationDeliveryCustody;
+    connectionRevision?: number;
   }>): Promise<
     | Readonly<{ kind: 'updated'; record: ConversationOutwardDeliveryRecord }>
     | Readonly<{ kind: 'conflict' }>
@@ -248,16 +248,13 @@ export interface ConversationOutwardDeliveryStore {
     | Readonly<{ kind: 'unavailable'; reason: 'cancelled' | 'storageUnavailable' }>
   >;
   /**
-   * Logically retires already-selected terminal rows in bounded Collection
-   * batches. Rows whose canonical producer has also proven the occurrence
-   * unreachable are atomically forgotten from their exact live revision;
-   * repeatable sources retain a content-free logical tombstone as dedupe.
+   * Atomically forgets each terminal row selected by the retention owner from
+   * its exact live revision. A crash leaves remaining rows discoverable.
    */
   retireSelected(input: Readonly<{
     records: readonly Readonly<{
       custodyId: string;
       expectedRevision: number;
-      physicallyForget: boolean;
     }>[];
   }>): Promise<
     | Readonly<{ kind: 'retired' }>
@@ -300,18 +297,9 @@ function hasConversationOutwardRouteAuthority(input: Readonly<{
     || typeof input.routeAuthority !== 'object'
     || Array.isArray(input.routeAuthority)) return false;
   const authority = input.routeAuthority as Readonly<Record<string, unknown>>;
-  if (input.bindingId === undefined) {
-    return hasExactKeys(authority, ['connectionAuthorityEpoch'])
-      && isPositiveSafeInteger(authority.connectionAuthorityEpoch);
-  }
-  return hasExactKeys(authority, [
-    'connectionAuthorityEpoch',
-    'bindingRevision',
-    'bindingAuthorityEpoch',
-  ])
-    && isPositiveSafeInteger(authority.connectionAuthorityEpoch)
-    && isPositiveSafeInteger(authority.bindingRevision)
-    && isPositiveSafeInteger(authority.bindingAuthorityEpoch);
+  const keys = input.bindingId === undefined ? ['connectionAuthorityEpoch']
+    : ['connectionAuthorityEpoch', 'bindingRevision', 'bindingAuthorityEpoch'];
+  return Object.entries(authority).every(([key, value]) => keys.includes(key) && isPositiveSafeInteger(value));
 }
 
 export function isConversationOutwardSourceV1(source: unknown): source is ConversationOutwardSourceV1 {
@@ -323,6 +311,10 @@ export function isConversationOutwardSourceV1(source: unknown): source is Conver
     case 'sessionProjection':
       return hasExactKeys(sourceRecord, ['kind', 'sessionId', 'semanticItemId'])
         && hasBoundedSourceId(sourceRecord.sessionId)
+        && hasBoundedSourceId(sourceRecord.semanticItemId);
+    case 'discussionProjection':
+      return hasExactKeys(sourceRecord, ['kind', 'discussionId', 'semanticItemId'])
+        && hasBoundedSourceId(sourceRecord.discussionId)
         && hasBoundedSourceId(sourceRecord.semanticItemId);
     case 'automationResult':
       return AutomationResultDeliverySourceV1Schema.safeParse(source).success;
@@ -388,7 +380,7 @@ export type ChannelStateCollection = Pick<
 >;
 type ChannelDeliveriesCollection = Pick<
   PluginAccountCollectionForDefinition<ConversationCollectionsModule['CHANNEL_DELIVERIES_COLLECTION']>,
-  'batch' | 'forget' | 'get' | 'limits' | 'put' | 'query'
+  'batch' | 'forget' | 'get' | 'put' | 'query'
 >;
 
 /**
@@ -429,6 +421,8 @@ export type ConversationOutwardDeliveryDetailResult =
     connectionId: string;
     bindingId?: string;
     state: ConversationDeliveryCustody['state'];
+    reason?: ConversationDeliveryCustody['reason'];
+    outcome?: ConversationDeliveryCustody['outcome'];
     projection: ReturnType<typeof deriveConversationDeliveryProjection>;
     lastOutcome: ReturnType<typeof deriveConversationDeliveryLastOutcome>;
     createdThreadEndpointRequired?: Readonly<{ parentId: string }>;
@@ -466,18 +460,13 @@ function isDeliveryResolutionCustodyId(value: unknown): value is string {
   return typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/u.test(value);
 }
 
-/**
- * The present-user decisions the custody owner supports. `retryAfterUnarchive`
- * is the owner-led recovery arm for an authoritative archived-endpoint refusal:
- * the provider proved no effect, so the exact obligation may be reopened.
- */
+/** Owner decisions settle ambiguity without invoking a provider. */
 export type ConversationDeliveryResolutionDecision =
   | 'accepted'
-  | 'discarded'
-  | 'retryAfterUnarchive';
+  | 'discarded';
 
 function isDeliveryResolution(value: unknown): value is ConversationDeliveryResolutionDecision {
-  return value === 'accepted' || value === 'discarded' || value === 'retryAfterUnarchive';
+  return value === 'accepted' || value === 'discarded';
 }
 
 function isPluginCollectionConflict(error: unknown): boolean {
@@ -529,13 +518,12 @@ export interface ConversationOutwardDeliveryCollectionScanner {
       records: readonly ConversationOutwardDeliveryRecord[];
       nextCursor?: string;
       /**
-       * The smallest terminal-entry `updatedAt` this page retained only
-       * because it has not reached the cutoff yet. Its owner adds the
-       * recovery window to learn the exact wall clock at which the page can
-       * first reclaim anything, so an exhausted sweep does not have to walk
-       * the whole terminal index again to discover that nothing changed.
-       * Custody that never expires by time — unresolved ambiguity — is not a
-       * candidate and deliberately contributes nothing.
+       * The first terminal-entry `updatedAt` beyond the cutoff, read as one
+       * deadline anchor after the expired pass exhausts. Its owner adds the
+       * retention window to schedule the next sweep without paging healthy
+       * terminal history.
+       * An unresolved terminal row can supply this scheduling anchor, but
+       * remains ineligible for retirement when its deadline arrives.
        */
       earliestRetainedUpdatedAt?: number;
     }>
@@ -592,7 +580,11 @@ export type ConversationOutwardDeliveryTranscriptActivitiesReadResult =
   | Readonly<{ kind: 'unavailable'; reason: 'cancelled' | 'storageUnavailable' }>;
 
 export type ConversationOutwardDeliveryLastDeliveriesReadResult =
-  | Readonly<{ kind: 'ready'; lastDeliveries: readonly ConversationSessionLastDeliveryV1[] }>
+  | Readonly<{
+    kind: 'ready';
+    lastDeliveries: readonly ConversationSessionLastDeliveryV1[];
+    attentionBindingIds: ReadonlySet<string>;
+  }>
   | Readonly<{ kind: 'invalid'; reason: 'invalidRow' }>
   | Readonly<{ kind: 'unavailable'; reason: 'cancelled' | 'storageUnavailable' }>;
 
@@ -610,6 +602,8 @@ function sourceIdentityParts(source: ConversationOutwardSourceV1): readonly stri
       return [source.kind, source.sessionId, source.requestId];
     case 'sessionProjection':
       return [source.kind, source.sessionId, source.semanticItemId];
+    case 'discussionProjection':
+      return [source.kind, source.discussionId, source.semanticItemId];
     case 'automationResult':
       return [
         source.kind,
@@ -661,25 +655,6 @@ export function hasRetainedConversationOutwardDeliveryContent(
   return obligation.content !== null;
 }
 
-async function deriveConversationOutwardDeliveryContentFingerprint(input: Readonly<{
-  routingIdentityKey: string;
-  content: ConversationDeliveryContentV1;
-}>): Promise<string | null> {
-  const keyMaterial = decodeBase64Url(input.routingIdentityKey);
-  const subtle = globalThis.crypto?.subtle;
-  if (keyMaterial === null || subtle === undefined) return null;
-  try {
-    const key = await importHmacSha256Key(subtle, keyMaterial);
-    return await signLengthPrefixedUtf8HmacSha256Base64Url({
-      subtle,
-      key,
-      parts: ['channels:outward-delivery-content:v1', input.content.text, input.content.html === undefined ? 'absent' : 'html', input.content.html ?? ''],
-    });
-  } catch {
-    return null;
-  }
-}
-
 /** Immutable semantic identity already addressed by the deterministic custody ID. */
 function sameConversationOutwardDeliveryCustodyIdentity(
   left: ConversationStoredOutwardDeliveryObligation,
@@ -697,41 +672,22 @@ function sameConversationOutwardDeliveryLiveObligation(
 ): boolean {
   return sameConversationOutwardDeliveryCustodyIdentity(left, right)
     && left.deliveryKey === right.deliveryKey
-    && left.mentionPolicy === right.mentionPolicy
     && left.linkPreviewPolicy === right.linkPreviewPolicy
     && pluginJsonValuesEqual(left.endpoint, right.endpoint)
     && pluginJsonValuesEqual(left.replyContext ?? null, right.replyContext ?? null)
-    && pluginJsonValuesEqual(left.newThread ?? null, right.newThread ?? null)
-    && pluginJsonValuesEqual(left.routeAuthority, right.routeAuthority);
+    && pluginJsonValuesEqual(left.newThread ?? null, right.newThread ?? null);
 }
 
 async function matchesConversationOutwardDeliveryObligation(input: Readonly<{
   stored: ConversationStoredOutwardDeliveryObligation;
   storedCustody: ConversationDeliveryCustody;
   incoming: ConversationOutwardDeliveryObligation;
-  /** `null` once connection deletion destroyed the retained identity key. */
-  routingIdentityKey: string | null;
 }>): Promise<boolean> {
   const terminal = isConversationDeliveryAutomaticTerminal(input.storedCustody);
-  if (terminal
-    ? !sameConversationOutwardDeliveryCustodyIdentity(input.stored, input.incoming)
-    : !sameConversationOutwardDeliveryLiveObligation(input.stored, input.incoming)) return false;
-  if (hasRetainedConversationOutwardDeliveryContent(input.stored)) {
-    return pluginJsonValuesEqual(input.stored.content, input.incoming.content);
-  }
-  if (input.routingIdentityKey === null) {
-    // The connection row was physically deleted, destroying the routing
-    // identity key behind both this fingerprint and the deterministic custody
-    // id. Only terminal evidence can remain — attempting, partial, and
-    // unknown custody block deletion — so the exact connection/binding/source
-    // identity match is the exactness proof that stays verifiable.
-    return terminal;
-  }
-  const fingerprint = await deriveConversationOutwardDeliveryContentFingerprint({
-    routingIdentityKey: input.routingIdentityKey,
-    content: input.incoming.content,
-  });
-  return fingerprint !== null && fingerprint === input.stored.contentFingerprint;
+  if (terminal) return sameConversationOutwardDeliveryCustodyIdentity(input.stored, input.incoming);
+  return sameConversationOutwardDeliveryLiveObligation(input.stored, input.incoming)
+    && hasRetainedConversationOutwardDeliveryContent(input.stored)
+    && pluginJsonValuesEqual(input.stored.content, input.incoming.content);
 }
 
 function readConversationDeliveryCustody(input: Readonly<{
@@ -742,10 +698,11 @@ function readConversationDeliveryCustody(input: Readonly<{
   const state = value.state;
   const attemptCount = value.attemptCount;
   const attemptId = value.attemptId;
-  const startedAt = value.startedAt;
   const providerMessageIds = value.providerMessageIds;
   const failedChunk = value.failedChunk;
   const archiveRecovery = value.archiveRecovery;
+  const reason = value.reason;
+  const outcome = value.outcome;
   const endpoint = value.deliveryEndpoint == null ? undefined : storedDeliveryEndpointSchema.safeParse(value.deliveryEndpoint);
   if (endpoint !== undefined && !endpoint.success) return null;
   if (value.threadBindingPending !== undefined && typeof value.threadBindingPending !== 'boolean') return null;
@@ -757,19 +714,22 @@ function readConversationDeliveryCustody(input: Readonly<{
     || !Array.isArray(providerMessageIds)
     || !providerMessageIds.every((id) => typeof id === 'string')
     || (attemptId !== null && typeof attemptId !== 'string')
-    || (startedAt !== null && !isNonNegativeSafeInteger(startedAt))
     || (failedChunk !== null && !isNonNegativeSafeInteger(failedChunk))
-    || (archiveRecovery !== null && typeof archiveRecovery !== 'string')) {
+    || (archiveRecovery !== null && typeof archiveRecovery !== 'string')
+    || (state === 'notSent' && reason !== 'providerRefused' && reason !== 'policySuppressed'
+      && reason !== 'connectionDeleted' && reason !== 'ownerMustUnarchiveOrRebind')
+    || (state === 'resolved' && outcome !== 'accepted' && outcome !== 'discarded')) {
     return null;
   }
   const retryNotBefore = input.retryNotBefore;
   if (retryNotBefore !== undefined && !isNonNegativeSafeInteger(retryNotBefore)) return null;
   return {
     state,
+    ...(state === 'notSent' ? { reason } : {}),
+    ...(state === 'resolved' ? { outcome } : {}),
     attemptCount,
     providerMessageIds,
     ...(attemptId === null ? {} : { attemptId }),
-    ...(startedAt === null ? {} : { startedAt }),
     ...(failedChunk === null ? {} : { failedChunk }),
     ...(retryNotBefore === undefined ? {} : { retryNotBefore }),
     ...(archiveRecovery === null ? {} : { archiveRecovery }),
@@ -814,7 +774,6 @@ function readConversationOutwardDeliveryRecord(input: Readonly<{
     || (newThread !== undefined && !newThread.success)
     || (content !== null && contentFingerprint !== undefined && contentFingerprint !== null)
     || typeof payload.deliveryKey !== 'string'
-    || typeof payload.mentionPolicy !== 'string'
     || typeof payload.linkPreviewPolicy !== 'string'
     || !hasConversationOutwardRouteAuthority({
       bindingId: typeof bindingId === 'string' ? bindingId : undefined,
@@ -836,14 +795,14 @@ function readConversationOutwardDeliveryRecord(input: Readonly<{
   const projection = deriveConversationDeliveryProjection(custody);
   const storedAttention = row.value[collections.CHANNEL_DELIVERIES_FIELD.attention];
   if (row.value[collections.CHANNEL_DELIVERIES_FIELD.terminal] !== projection.terminal
-    || (storedAttention !== projection.attention && !(custody.state === 'retryDue' && storedAttention === false))
+    || (storedAttention !== projection.attention && custody.state !== 'retryDue')
     || row.value[collections.CHANNEL_DELIVERIES_FIELD.retryNotBefore] !== projection.retryNotBefore) {
     return null;
   }
   if (content === null) {
     if (
-      typeof contentFingerprint !== 'string'
-      || !/^[A-Za-z0-9_-]{43}$/u.test(contentFingerprint)
+      (contentFingerprint !== undefined && contentFingerprint !== null
+        && (typeof contentFingerprint !== 'string' || !/^[A-Za-z0-9_-]{43}$/u.test(contentFingerprint)))
       || !isConversationDeliveryContentFree(custody)
     ) return null;
     const obligation: ConversationStoredOutwardDeliveryObligation = bindingId === undefined
@@ -853,11 +812,10 @@ function readConversationOutwardDeliveryRecord(input: Readonly<{
         source,
         endpoint: endpoint.data,
         content: null,
-        contentFingerprint,
         ...(newThread?.success ? { newThread: newThread.data } : {}),
         deliveryKey: payload.deliveryKey,
         ...(replyContext.data === undefined ? {} : { replyContext: replyContext.data }),
-        mentionPolicy: payload.mentionPolicy as ConversationDeliveryMentionPolicyV1,
+
         linkPreviewPolicy: payload.linkPreviewPolicy as ConversationDeliveryLinkPreviewPolicyV1,
       }
       : {
@@ -867,11 +825,10 @@ function readConversationOutwardDeliveryRecord(input: Readonly<{
         source,
         endpoint: endpoint.data,
         content: null,
-        contentFingerprint,
         ...(newThread?.success ? { newThread: newThread.data } : {}),
         deliveryKey: payload.deliveryKey,
         ...(replyContext.data === undefined ? {} : { replyContext: replyContext.data }),
-        mentionPolicy: payload.mentionPolicy as ConversationDeliveryMentionPolicyV1,
+
         linkPreviewPolicy: payload.linkPreviewPolicy as ConversationDeliveryLinkPreviewPolicyV1,
       };
     return {
@@ -893,7 +850,7 @@ function readConversationOutwardDeliveryRecord(input: Readonly<{
       ...(newThread?.success ? { newThread: newThread.data } : {}),
       deliveryKey: payload.deliveryKey,
       ...(replyContext.data === undefined ? {} : { replyContext: replyContext.data }),
-      mentionPolicy: payload.mentionPolicy as ConversationDeliveryMentionPolicyV1,
+
       linkPreviewPolicy: payload.linkPreviewPolicy as ConversationDeliveryLinkPreviewPolicyV1,
     }
     : {
@@ -906,7 +863,7 @@ function readConversationOutwardDeliveryRecord(input: Readonly<{
       ...(newThread?.success ? { newThread: newThread.data } : {}),
       deliveryKey: payload.deliveryKey,
       ...(replyContext.data === undefined ? {} : { replyContext: replyContext.data }),
-      mentionPolicy: payload.mentionPolicy as ConversationDeliveryMentionPolicyV1,
+
       linkPreviewPolicy: payload.linkPreviewPolicy as ConversationDeliveryLinkPreviewPolicyV1,
     };
   return {
@@ -948,18 +905,16 @@ function serializeConversationOutwardDeliveryRecord(input: Readonly<{
       routeAuthority: input.obligation.routeAuthority,
       endpoint: input.obligation.endpoint,
       content: input.obligation.content,
-      contentFingerprint: input.obligation.content === null
-        ? input.obligation.contentFingerprint
-        : null,
       ...(input.obligation.newThread === undefined ? {} : { newThread: input.obligation.newThread }),
       deliveryKey: input.obligation.deliveryKey,
       replyContext: input.obligation.replyContext ?? null,
-      mentionPolicy: input.obligation.mentionPolicy,
+
       linkPreviewPolicy: input.obligation.linkPreviewPolicy,
       state: input.custody.state,
+      ...(input.custody.reason === undefined ? {} : { reason: input.custody.reason }),
+      ...(input.custody.outcome === undefined ? {} : { outcome: input.custody.outcome }),
       attemptCount: input.custody.attemptCount,
       attemptId: input.custody.attemptId ?? null,
-      startedAt: input.custody.startedAt ?? null,
       providerMessageIds: input.custody.providerMessageIds,
       failedChunk: input.custody.failedChunk ?? null,
       archiveRecovery: input.custody.archiveRecovery ?? null,
@@ -1104,6 +1059,8 @@ export async function readConversationOutwardDeliveryDetail(input: Readonly<{
     connectionId: record.obligation.connectionId,
     ...(record.obligation.bindingId === undefined ? {} : { bindingId: record.obligation.bindingId }),
     state: record.custody.state,
+    ...(record.custody.reason === undefined ? {} : { reason: record.custody.reason }),
+    ...(record.custody.outcome === undefined ? {} : { outcome: record.custody.outcome }),
     projection: deriveConversationDeliveryProjection(record.custody),
     lastOutcome: deriveConversationDeliveryLastOutcome(record.custody),
     ...createdThreadEndpointRequirement(record),
@@ -1145,10 +1102,8 @@ export async function resolveConversationOutwardDeliveryCustodyInAccountCollecti
   }
   assertDeliveryResolutionCurrent(input);
   let collections: ConversationCollectionsModule;
-  let accountLocalBindingPolicy: ConversationAccountLocalBindingPolicyModule;
   try {
     collections = await loadConversationCollectionsModule();
-    accountLocalBindingPolicy = await loadConversationAccountLocalBindingPolicyModule();
   } catch {
     throw resolutionError(
       'channels_delivery_resolve_unavailable',
@@ -1208,34 +1163,22 @@ export async function resolveConversationOutwardDeliveryCustodyInAccountCollecti
   } else if (input.endpoint !== undefined) {
     throw resolutionError('channels_delivery_resolve_endpoint_invalid', 'Only a started conversation acceptance can supply a created endpoint.');
   }
-  const transition = input.resolution === 'retryAfterUnarchive'
-    ? retryConversationDeliveryAfterArchiveRecovery({ custody: record.custody })
-    : resolveConversationDeliveryCustody({
+  const transition = resolveConversationDeliveryCustody({
       custody: record.custody,
       resolution: input.resolution,
       ...(input.endpoint === undefined ? {} : { endpoint: input.endpoint }),
     });
-  if (transition.kind !== 'resolved' && transition.kind !== 'retryReady') {
+  if (transition.kind !== 'resolved') {
     throw resolutionError(
       'channels_delivery_resolve_not_resolvable',
-      'Delivery resolution requires a partial, unknown, or archive-recoverable custody state.',
+      'Delivery resolution requires a partial or unknown custody state.',
     );
   }
 
-  const obligation = await compactConversationOutwardDeliveryObligation({
+  const obligation = compactConversationOutwardDeliveryObligation({
     obligation: record.obligation,
     custody: transition.custody,
-    stateCollection: input.stateCollection,
-    accountLocalBindingPolicy,
-    signal: input.signal ?? new AbortController().signal,
   });
-  if (obligation === undefined) {
-    throw resolutionError(
-      'channels_delivery_resolve_unavailable',
-      'Delivery resolution cannot safely compact its retained custody content.',
-      true,
-    );
-  }
 
   const value = serializeConversationOutwardDeliveryRecord({
     collections,
@@ -1305,15 +1248,16 @@ export function createConversationOutwardDeliveryCollectionStore(
   const readDelivery = async (readInput: Readonly<{
     collections: ConversationCollectionsModule;
     custodyId: string;
+    signal: AbortSignal | undefined;
   }>): Promise<
     | Readonly<{ kind: 'found'; record: ConversationOutwardDeliveryRecord; updatedAt: number }>
     | Readonly<{ kind: 'missing' }>
     | Readonly<{ kind: 'invalid' }>
     | Readonly<{ kind: 'unavailable'; reason: 'cancelled' | 'storageUnavailable' }>
   > => {
-    if (input.signal.aborted) return { kind: 'unavailable', reason: 'cancelled' };
+    if (readInput.signal?.aborted) return { kind: 'unavailable', reason: 'cancelled' };
     try {
-      const row = await input.deliveriesCollection.get(readInput.custodyId, { signal: input.signal });
+      const row = await input.deliveriesCollection.get(readInput.custodyId, { signal: readInput.signal });
       if (row === null) return { kind: 'missing' };
       const record = readConversationOutwardDeliveryRecord({
         collections: readInput.collections,
@@ -1326,10 +1270,11 @@ export function createConversationOutwardDeliveryCollectionStore(
       return record === null || !isNonNegativeSafeInteger(updatedAt)
         ? { kind: 'invalid' }
         : { kind: 'found', record, updatedAt };
-    } catch {
+    } catch (error) {
+      if (isPluginError(error) && !isPluginCollectionConflict(error)) throw error;
       return {
         kind: 'unavailable',
-        reason: input.signal.aborted ? 'cancelled' : 'storageUnavailable',
+        reason: readInput.signal?.aborted ? 'cancelled' : 'storageUnavailable',
       };
     }
   };
@@ -1338,7 +1283,6 @@ export function createConversationOutwardDeliveryCollectionStore(
   type ExistingCustodyCreation = Readonly<{
     collections: ConversationCollectionsModule;
     custodyId: string;
-    routingIdentityKey: string;
   }>;
 
   /**
@@ -1370,7 +1314,8 @@ export function createConversationOutwardDeliveryCollectionStore(
           limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
           ...(cursor === undefined ? {} : { cursor }),
         }, { signal: input.signal });
-      } catch {
+      } catch (error) {
+        if (isPluginError(error) && !isPluginCollectionConflict(error)) throw error;
         return {
           kind: 'unavailable',
           reason: input.signal.aborted ? 'cancelled' : 'storageUnavailable',
@@ -1390,7 +1335,6 @@ export function createConversationOutwardDeliveryCollectionStore(
           stored: record.obligation,
           storedCustody: record.custody,
           incoming: obligation,
-          routingIdentityKey: null,
         })
           ? { kind: 'rejoined', record }
           : { kind: 'conflict' };
@@ -1415,13 +1359,15 @@ export function createConversationOutwardDeliveryCollectionStore(
     let collections: ConversationCollectionsModule;
     try {
       collections = await loadConversationCollectionsModule();
-    } catch {
+    } catch (error) {
+      if (isPluginError(error) && !isPluginCollectionConflict(error)) throw error;
       return { kind: 'unavailable', reason: 'storageUnavailable' };
     }
     let accountLocalBindingPolicy: ConversationAccountLocalBindingPolicyModule;
     try {
       accountLocalBindingPolicy = await loadConversationAccountLocalBindingPolicyModule();
-    } catch {
+    } catch (error) {
+      if (isPluginError(error) && !isPluginCollectionConflict(error)) throw error;
       return { kind: 'unavailable', reason: 'storageUnavailable' };
     }
     if (!isConversationOutwardSourceV1(obligation.source)
@@ -1440,7 +1386,8 @@ export function createConversationOutwardDeliveryCollectionStore(
         obligation.connectionId,
         { signal: input.signal },
       ) as unknown as StoredCollectionRow | null;
-    } catch {
+    } catch (error) {
+      if (isPluginError(error) && !isPluginCollectionConflict(error)) throw error;
       return {
         kind: 'unavailable',
         reason: input.signal.aborted ? 'cancelled' : 'storageUnavailable',
@@ -1460,7 +1407,7 @@ export function createConversationOutwardDeliveryCollectionStore(
       obligation,
     });
     if (custodyId === null) return { kind: 'unavailable', reason: 'connectionCorrupt' };
-    const existing = await readDelivery({ collections, custodyId });
+    const existing = await readDelivery({ collections, custodyId, signal: input.signal });
     if (existing.kind === 'unavailable') return existing;
     if (existing.kind === 'invalid') return { kind: 'invalid', reason: 'invalidRow' };
     if (existing.kind === 'found') {
@@ -1468,7 +1415,6 @@ export function createConversationOutwardDeliveryCollectionStore(
         stored: existing.record.obligation,
         storedCustody: existing.record.custody,
         incoming: obligation,
-        routingIdentityKey: connectionFacts.routingIdentityKey,
       })
         ? { kind: 'rejoined', record: existing.record }
         : { kind: 'conflict' };
@@ -1478,7 +1424,6 @@ export function createConversationOutwardDeliveryCollectionStore(
       creation: {
         collections,
         custodyId,
-        routingIdentityKey: connectionFacts.routingIdentityKey,
       },
     };
   };
@@ -1500,7 +1445,6 @@ export function createConversationOutwardDeliveryCollectionStore(
         return { kind: 'unavailable', reason: 'connectionUnavailable' };
       }
       const { collections, custodyId } = creation;
-      const connectionFacts = { routingIdentityKey: creation.routingIdentityKey };
 
       const createdAt = now();
       const value = serializeConversationOutwardDeliveryRecord({
@@ -1527,11 +1471,12 @@ export function createConversationOutwardDeliveryCollectionStore(
           : { kind: 'created', record };
       } catch (error) {
         const conflicted = isPluginCollectionConflict(error);
-        const rejoined = await readDelivery({ collections, custodyId });
+        const rejoined = await readDelivery({ collections, custodyId, signal: input.signal });
         if (rejoined.kind === 'unavailable') return rejoined;
         if (rejoined.kind === 'invalid') return { kind: 'invalid', reason: 'invalidRow' };
         if (rejoined.kind === 'missing') {
           if (conflicted && !input.signal.aborted) return { kind: 'retired' };
+          if (isPluginError(error)) throw error;
           return {
             kind: 'unavailable',
             reason: input.signal.aborted ? 'cancelled' : 'storageUnavailable',
@@ -1541,7 +1486,6 @@ export function createConversationOutwardDeliveryCollectionStore(
           stored: rejoined.record.obligation,
           storedCustody: rejoined.record.custody,
           incoming: obligation,
-          routingIdentityKey: connectionFacts.routingIdentityKey,
         })
           ? { kind: 'rejoined', record: rejoined.record }
           : { kind: 'conflict' };
@@ -1551,38 +1495,22 @@ export function createConversationOutwardDeliveryCollectionStore(
       let collections: ConversationCollectionsModule;
       try {
         collections = await loadConversationCollectionsModule();
-      } catch {
+      } catch (error) {
+        if (isPluginError(error) && !isPluginCollectionConflict(error)) throw error;
         return { kind: 'unavailable', reason: 'storageUnavailable' };
       }
-      const existing = await readDelivery({ collections, custodyId: cas.custodyId });
+      // Local provider cancellation must not strand claim release/settlement.
+      // The Collection's bound host lifetime still governs these writes.
+      const existing = await readDelivery({ collections, custodyId: cas.custodyId, signal: undefined });
       if (existing.kind === 'unavailable') return existing;
       if (existing.kind === 'invalid') return { kind: 'invalid', reason: 'invalidRow' };
       if (existing.kind === 'missing' || existing.record.revision !== cas.expectedRevision) {
         return { kind: 'conflict' };
       }
-      let obligation = existing.record.obligation;
-      if (isConversationDeliveryContentFree(cas.custody)) {
-        let accountLocalBindingPolicy: ConversationAccountLocalBindingPolicyModule;
-        try {
-          accountLocalBindingPolicy = await loadConversationAccountLocalBindingPolicyModule();
-        } catch {
-          return { kind: 'unavailable', reason: 'storageUnavailable' };
-        }
-        const compacted = await compactConversationOutwardDeliveryObligation({
-          obligation,
-          custody: cas.custody,
-          stateCollection: input.stateCollection,
-          accountLocalBindingPolicy,
-          signal: input.signal,
-        });
-        if (compacted === undefined) {
-          return {
-            kind: 'unavailable',
-            reason: input.signal.aborted ? 'cancelled' : 'storageUnavailable',
-          };
-        }
-        obligation = compacted;
-      }
+      const obligation = compactConversationOutwardDeliveryObligation({
+        obligation: existing.record.obligation,
+        custody: cas.custody,
+      });
       const value = serializeConversationOutwardDeliveryRecord({
         collections,
         custodyId: existing.record.custodyId,
@@ -1595,10 +1523,26 @@ export function createConversationOutwardDeliveryCollectionStore(
           : now(),
       });
       try {
-        const row = await input.deliveriesCollection.put(value as never, {
-          expectedRevision: cas.expectedRevision,
-          signal: input.signal,
-        });
+        let row: StoredCollectionRow;
+        if (cas.connectionRevision === undefined) {
+          row = await input.deliveriesCollection.put(value as never, {
+            expectedRevision: cas.expectedRevision,
+          });
+        } else {
+          const result = await input.deliveriesCollection.batch([
+            {
+              kind: 'assert',
+              collectionId: collections.CHANNEL_STATE_COLLECTION.id,
+              rowId: obligation.connectionId,
+              expectedRevision: cas.connectionRevision,
+            },
+            { kind: 'put', value: value as never, expectedRevision: cas.expectedRevision },
+          ]);
+          if (result.status === 'conflict') return { kind: 'conflict' };
+          const saved = result.results.find(entry => entry.rowId === cas.custodyId && !entry.deleted);
+          if (saved === undefined) return { kind: 'invalid', reason: 'invalidRow' };
+          row = { rowId: saved.rowId, revision: saved.revision, value };
+        }
         const record = readConversationOutwardDeliveryRecord({
           collections,
           row: row as unknown as StoredCollectionRow,
@@ -1606,51 +1550,15 @@ export function createConversationOutwardDeliveryCollectionStore(
         return record === null
           ? { kind: 'invalid', reason: 'invalidRow' }
           : { kind: 'updated', record };
-      } catch {
-        return input.signal.aborted
-          ? { kind: 'unavailable', reason: 'cancelled' }
-          : { kind: 'conflict' };
+      } catch (error) {
+        if (isPluginError(error) && !isPluginCollectionConflict(error)) throw error;
+        return { kind: 'conflict' };
       }
     },
     async retireSelected(retireInput) {
       if (input.signal.aborted) return { kind: 'unavailable', reason: 'cancelled' };
       try {
-        const logicallyDeleted = retireInput.records.filter((record) => !record.physicallyForget);
-        if (logicallyDeleted.length > 0) {
-          const { maxBatchRows } = await input.deliveriesCollection.limits({ signal: input.signal });
-          if (!Number.isSafeInteger(maxBatchRows) || maxBatchRows < 1) {
-            return { kind: 'unavailable', reason: 'storageUnavailable' };
-          }
-          for (let offset = 0; offset < logicallyDeleted.length; offset += maxBatchRows) {
-            const selected = logicallyDeleted.slice(offset, offset + maxBatchRows);
-            const deleted = await input.deliveriesCollection.batch(selected.map((record) => ({
-              kind: 'delete' as const,
-              rowId: record.custodyId,
-              expectedRevision: record.expectedRevision,
-            })), { signal: input.signal });
-            if (deleted.status === 'conflict') return { kind: 'conflict' };
-            if (deleted.results.length !== selected.length) {
-              return { kind: 'unavailable', reason: 'storageUnavailable' };
-            }
-            if (deleted.results.some((entry, index) => {
-              const selectedRecord = selected[index];
-              return selectedRecord === undefined
-                || !entry.deleted
-                || entry.rowId !== selectedRecord.custodyId
-                || entry.revision !== selectedRecord.expectedRevision + 1;
-            })) {
-              return { kind: 'unavailable', reason: 'storageUnavailable' };
-            }
-          }
-        }
-
-        // The Data owner accepts an exact live revision once this feature has
-        // proved it past every replay/recovery horizon. Each forget is atomic
-        // with its absence-epoch advance, so a crash leaves the remaining live
-        // rows in the ordinary due index instead of stranding tombstones that
-        // no retention scan can rediscover.
         for (const selected of retireInput.records) {
-          if (!selected.physicallyForget) continue;
           await input.deliveriesCollection.forget(selected.custodyId, {
             expectedRevision: selected.expectedRevision,
             signal: input.signal,
@@ -1668,10 +1576,9 @@ export function createConversationOutwardDeliveryCollectionStore(
 }
 
 /**
- * Enumerates only durable work from the existing `byRetryDue` projection. It
- * parses rows through the exact custody parser above, skips corrupt/terminal or
- * not-yet-due rows, and hands its opaque keyset cursor to the generation-owned
- * supervisor. It is deliberately not another delivery queue or registry.
+ * Enumerates live work from `byRetryDue` and expired terminal custody from
+ * `byTerminalUpdatedAt`. Both paths use the exact custody parser above and hand
+ * their opaque keyset cursors to the generation-owned supervisor.
  */
 export function createConversationOutwardDeliveryCollectionScanner(
   input: ConversationOutwardDeliveryCollectionScannerInput,
@@ -1747,8 +1654,9 @@ export function createConversationOutwardDeliveryCollectionScanner(
       }
       try {
         const page = await input.deliveriesCollection.query({
-          index: collections.CHANNEL_DELIVERIES_INDEX_ID.byRetryDue,
+          index: collections.CHANNEL_DELIVERIES_INDEX_ID.byTerminalUpdatedAt,
           prefix: [true],
+          range: { upper: scanInput.cutoff },
           order: 'asc',
           limit: scanInput.limit,
           ...(scanInput.cursor === undefined ? {} : { cursor: scanInput.cursor }),
@@ -1757,19 +1665,23 @@ export function createConversationOutwardDeliveryCollectionScanner(
         let earliestRetainedUpdatedAt: number | undefined;
         for (const row of page.rows) {
           const storedRow = row as unknown as StoredCollectionRow;
-          const updatedAt = isJsonRecord(storedRow.value)
-            ? storedRow.value[collections.CHANNEL_DELIVERIES_FIELD.updatedAt]
-            : undefined;
-          if (!isNonNegativeSafeInteger(updatedAt)) continue;
           const record = readConversationOutwardDeliveryRecord({ collections, row: storedRow });
           if (record === null || !isConversationDeliveryRetentionEligible(record.custody)) continue;
-          if (updatedAt > scanInput.cutoff) {
-            earliestRetainedUpdatedAt = earliestRetainedUpdatedAt === undefined
-              ? updatedAt
-              : Math.min(earliestRetainedUpdatedAt, updatedAt);
-            continue;
-          }
           records.push(record);
+        }
+        if (page.nextCursor === undefined) {
+          // One next row supplies the exact deadline; healthy history is never
+          // paged merely to discover that it has not aged out yet.
+          const retained = await input.deliveriesCollection.query({
+            index: collections.CHANNEL_DELIVERIES_INDEX_ID.byTerminalUpdatedAt,
+            prefix: [true],
+            range: { lower: scanInput.cutoff + 1 },
+            order: 'asc',
+            limit: 1,
+          }, { signal: input.signal });
+          const first = retained.rows[0];
+          const updatedAt = first?.value[collections.CHANNEL_DELIVERIES_FIELD.updatedAt];
+          if (isNonNegativeSafeInteger(updatedAt)) earliestRetainedUpdatedAt = updatedAt;
         }
         return {
           kind: 'ready',
@@ -1812,6 +1724,7 @@ async function settleConversationOutwardDeliveriesForDeletion(input: Readonly<{
   stateCollection: ChannelStateCollection;
   deliveriesCollection: ChannelDeliveriesCollection;
   connectionId: string;
+  connectionRevision: number;
   bindingId?: string;
   signal: AbortSignal;
   now: () => number;
@@ -1911,6 +1824,7 @@ async function settleConversationOutwardDeliveriesForDeletion(input: Readonly<{
         custodyId: record.custodyId,
         expectedRevision: record.revision,
         custody: settled.custody,
+        connectionRevision: input.connectionRevision,
       });
       if (persisted.kind !== 'updated') return { kind: 'pending' };
     }
@@ -1930,6 +1844,7 @@ export async function settleConversationOutwardDeliveriesForConnectionDeletion(i
   stateCollection: ChannelStateCollection;
   deliveriesCollection: ChannelDeliveriesCollection;
   connectionId: string;
+  connectionRevision: number;
   signal: AbortSignal;
   now: () => number;
 }>): Promise<ConversationOutwardDeliveryConnectionDeletionSettlement> {
@@ -1956,6 +1871,7 @@ export async function settleConversationOutwardDeliveriesForBindingDeletion(inpu
   deliveriesCollection: ChannelDeliveriesCollection;
   connectionId: string;
   bindingId: string;
+  connectionRevision: number;
   signal: AbortSignal;
   now: () => number;
 }>): Promise<ConversationOutwardDeliveryBindingDeletionSettlement> {
@@ -1974,9 +1890,9 @@ export async function settleConversationOutwardDeliveriesForBindingDeletion(inpu
 
 /**
  * Derives management-safe delivery attention from the canonical custody rows.
- * `byOwnerAttention` is the declared owner index for this connection-scoped
- * read; this projection deliberately retains neither a cache nor a summary
- * row, so a fresh Resource read cannot report stale delivery health.
+ * The existing connection-attention index excludes healthy retained bodies.
+ * This projection retains neither a cache nor a summary row, so a fresh
+ * Resource read cannot report stale delivery health.
  */
 export async function readConversationOutwardDeliveryConnectionAttention(
   input: ConversationOutwardDeliveryConnectionAttentionReaderInput,
@@ -2004,15 +1920,15 @@ export async function readConversationOutwardDeliveryConnectionAttention(
     connectionIds.map((connectionId) => [connectionId, emptyAttention]),
   );
 
-  for (const connectionId of connectionIds) {
+  if (connectionIds.length > 0) {
     let cursor: string | undefined;
     do {
       if (input.signal.aborted) return { kind: 'unavailable', reason: 'cancelled' };
       let page: Awaited<ReturnType<ChannelDeliveriesCollection['query']>>;
       try {
         page = await input.deliveriesCollection.query({
-          index: collections.CHANNEL_DELIVERIES_INDEX_ID.byOwnerAttention,
-          prefix: [connectionId],
+          index: collections.CHANNEL_DELIVERIES_INDEX_ID.byConnectionAttention,
+          prefixes: connectionIds.map((connectionId) => [connectionId, true]),
           order: 'asc',
           limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
           ...(cursor === undefined ? {} : { cursor }),
@@ -2025,6 +1941,8 @@ export async function readConversationOutwardDeliveryConnectionAttention(
       }
 
       for (const row of page.rows) {
+        const connectionId = row.value[collections.CHANNEL_DELIVERIES_FIELD.connectionId];
+        if (typeof connectionId !== 'string' || !attentionByConnection.has(connectionId)) continue;
         const record = readConversationOutwardDeliveryRecord({
           collections,
           row: row as unknown as StoredCollectionRow,
@@ -2056,12 +1974,11 @@ export async function readConversationOutwardDeliveryConnectionAttention(
 }
 
 /**
- * The single reader-side test for the one recovery arm the custody owner will
- * actually reset. Every surface that offers the retry, and the retry itself,
- * agree through `retryConversationDeliveryAfterArchiveRecovery`.
+ * Archived destinations need owner repair; retained delivery never resends.
  */
 function isConversationDeliveryArchiveRecoverable(custody: ConversationDeliveryCustody): boolean {
-  return retryConversationDeliveryAfterArchiveRecovery({ custody }).kind === 'retryReady';
+  return (custody.state === 'notSent' && custody.reason === 'ownerMustUnarchiveOrRebind')
+    || (custody.state === 'notDelivered' && custody.archiveRecovery !== undefined);
 }
 
 function deriveConversationOutwardDeliveryTranscriptActivityId(custodyId: string): string | null {
@@ -2126,6 +2043,8 @@ function projectConversationOutwardDeliveryTranscriptActivity(
         dismissible: false,
       });
     case 'notDelivered':
+    case 'notSent':
+      if (!deriveConversationDeliveryProjection(record.custody).attention) return null;
       return Object.freeze({
         ...base,
         phase: 'failed' as const,
@@ -2152,6 +2071,7 @@ function projectConversationOutwardDeliveryTranscriptActivity(
     case 'suppressed':
     case 'resolvedAccepted':
     case 'resolvedDiscarded':
+    case 'resolved':
     case 'connectionDeleted':
       return null;
   }
@@ -2190,16 +2110,41 @@ export async function readConversationOutwardDeliveryTranscriptActivities(
   ));
   const activities: PluginTranscriptActivitySnapshotV1[] = [];
   const activityIds = new Set<string>();
+  const seenRowIds = new Set<string>();
+  const pushActivity = (
+    storedRow: StoredCollectionRow,
+    target: Readonly<{ connectionId: string; bindingId: string }>,
+  ): 'continue' | 'full' | 'invalid' => {
+    if (seenRowIds.has(storedRow.rowId)) return 'continue';
+    seenRowIds.add(storedRow.rowId);
+    const record = readConversationOutwardDeliveryRecord({
+      collections,
+      row: storedRow,
+    });
+    const activity = record === null
+      || record.obligation.connectionId !== target.connectionId
+      || record.obligation.bindingId !== target.bindingId
+      ? projectUnreadableConversationOutwardDeliveryTranscriptActivity(storedRow.rowId)
+      : projectConversationOutwardDeliveryTranscriptActivity(record);
+    if (activity === null) return 'continue';
+    if (activityIds.has(activity.localActivityId)) return 'invalid';
+    activityIds.add(activity.localActivityId);
+    activities.push(activity);
+    return activities.length === MAX_PLUGIN_TRANSCRIPT_ACTIVITIES_PER_RESOURCE_V1 ? 'full' : 'continue';
+  };
 
-  for (const target of targets) {
+  // 1. Active non-terminal deliveries (`ready`, `retryDue`, `attempting`) live
+  // under `byRetryDue [false]`. Querying it avoids scanning 30 days of
+  // terminal `delivered`/`suppressed`/`resolved` rows.
+  if (targets.length > 0) {
     let cursor: string | undefined;
     do {
       if (input.signal.aborted) return { kind: 'unavailable', reason: 'cancelled' };
       let page: Awaited<ReturnType<ChannelDeliveriesCollection['query']>>;
       try {
         page = await input.deliveriesCollection.query({
-          index: collections.CHANNEL_DELIVERIES_INDEX_ID.byOwnerAttention,
-          prefix: [target.connectionId, target.bindingId],
+          index: collections.CHANNEL_DELIVERIES_INDEX_ID.byRetryDue,
+          prefix: [false],
           order: 'asc',
           limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
           ...(cursor === undefined ? {} : { cursor }),
@@ -2212,24 +2157,44 @@ export async function readConversationOutwardDeliveryTranscriptActivities(
       }
       for (const row of page.rows) {
         const storedRow = row as unknown as StoredCollectionRow;
-        const record = readConversationOutwardDeliveryRecord({
-          collections,
-          row: storedRow,
-        });
-        const activity = record === null
-          || record.obligation.connectionId !== target.connectionId
-          || record.obligation.bindingId !== target.bindingId
-          ? projectUnreadableConversationOutwardDeliveryTranscriptActivity(storedRow.rowId)
-          : projectConversationOutwardDeliveryTranscriptActivity(record);
-        if (activity === null) continue;
-        if (activityIds.has(activity.localActivityId)) {
-          return { kind: 'invalid', reason: 'invalidRow' };
-        }
-        activityIds.add(activity.localActivityId);
-        activities.push(activity);
-        if (activities.length === MAX_PLUGIN_TRANSCRIPT_ACTIVITIES_PER_RESOURCE_V1) {
-          return { kind: 'ready', activities: Object.freeze(activities) };
-        }
+        const connectionId = isJsonRecord(storedRow.value) ? storedRow.value[collections.CHANNEL_DELIVERIES_FIELD.connectionId] : undefined;
+        const bindingId = isJsonRecord(storedRow.value) ? storedRow.value[collections.CHANNEL_DELIVERIES_FIELD.bindingId] : undefined;
+        if (typeof connectionId !== 'string' || typeof bindingId !== 'string') continue;
+        const target = targetsByKey.get(`${connectionId}\0${bindingId}`);
+        if (target === undefined) continue;
+        const status = pushActivity(storedRow, target);
+        if (status === 'invalid') return { kind: 'invalid', reason: 'invalidRow' };
+        if (status === 'full') return { kind: 'ready', activities: Object.freeze(activities) };
+      }
+      cursor = page.nextCursor;
+    } while (cursor !== undefined);
+  }
+
+  // 2. Attention-requiring deliveries (`notDelivered`/`notSent`/`partial`/
+  // `outcomeUnknown`) live under `byOwnerAttention [connectionId, bindingId, true]`.
+  for (const target of targets) {
+    let cursor: string | undefined;
+    do {
+      if (input.signal.aborted) return { kind: 'unavailable', reason: 'cancelled' };
+      let page: Awaited<ReturnType<ChannelDeliveriesCollection['query']>>;
+      try {
+        page = await input.deliveriesCollection.query({
+          index: collections.CHANNEL_DELIVERIES_INDEX_ID.byOwnerAttention,
+          prefix: [target.connectionId, target.bindingId, true],
+          order: 'asc',
+          limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
+          ...(cursor === undefined ? {} : { cursor }),
+        }, { signal: input.signal });
+      } catch {
+        return {
+          kind: 'unavailable',
+          reason: input.signal.aborted ? 'cancelled' : 'storageUnavailable',
+        };
+      }
+      for (const row of page.rows) {
+        const status = pushActivity(row as unknown as StoredCollectionRow, target);
+        if (status === 'invalid') return { kind: 'invalid', reason: 'invalidRow' };
+        if (status === 'full') return { kind: 'ready', activities: Object.freeze(activities) };
       }
       cursor = page.nextCursor;
     } while (cursor !== undefined);
@@ -2239,12 +2204,14 @@ export async function readConversationOutwardDeliveryTranscriptActivities(
 }
 
 /**
- * Reads the newest retained custody update for each exact binding. The existing
- * index is not time-ordered, so every page is visited; retention remains owned
- * by the delivery store. No send time or inbound activity is inferred.
+ * Reads the newest retained custody update (optional) and attention status for
+ * each exact binding using O(1) bounded index probes (`byOwnerUpdatedAt` desc
+ * limit 1 and `byOwnerAttention` `[connectionId, bindingId, true]` limit 1).
  */
 export async function readConversationOutwardDeliveryLastDeliveries(
-  input: ConversationOutwardDeliveryTranscriptActivitiesReaderInput,
+  input: ConversationOutwardDeliveryTranscriptActivitiesReaderInput & Readonly<{
+    includeLastDeliveries?: boolean;
+  }>,
 ): Promise<ConversationOutwardDeliveryLastDeliveriesReadResult> {
   if (input.signal.aborted) return { kind: 'unavailable', reason: 'cancelled' };
   let collections: ConversationCollectionsModule;
@@ -2254,53 +2221,115 @@ export async function readConversationOutwardDeliveryLastDeliveries(
     return { kind: 'unavailable', reason: input.signal.aborted ? 'cancelled' : 'storageUnavailable' };
   }
   const targetsByBindingId = new Map(input.bindingTargets.map((target) => [target.bindingId, target]));
-  const lastDeliveries: ConversationSessionLastDeliveryV1[] = [];
-  for (const target of targetsByBindingId.values()) {
+  const targets = [...targetsByBindingId.values()];
+  for (const target of targets) {
     if (!ConversationConnectionIdV1Schema.safeParse(target.connectionId).success
       || !ConversationBindingIdV1Schema.safeParse(target.bindingId).success) {
       return { kind: 'invalid', reason: 'invalidRow' };
     }
-    let latest: Readonly<{ custodyId: string; delivery: ConversationSessionLastDeliveryV1 }> | undefined;
-    let cursor: string | undefined;
-    do {
-      if (input.signal.aborted) return { kind: 'unavailable', reason: 'cancelled' };
-      let page: Awaited<ReturnType<ChannelDeliveriesCollection['query']>>;
-      try {
-        page = await input.deliveriesCollection.query({
-          index: collections.CHANNEL_DELIVERIES_INDEX_ID.byOwnerAttention,
-          prefix: [target.connectionId, target.bindingId],
-          order: 'asc',
-          limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
-          ...(cursor === undefined ? {} : { cursor }),
-        }, { signal: input.signal });
-      } catch {
-        return { kind: 'unavailable', reason: input.signal.aborted ? 'cancelled' : 'storageUnavailable' };
-      }
-      for (const row of page.rows) {
-        const record = readConversationOutwardDeliveryRecord({ collections, row: row as unknown as StoredCollectionRow });
-        const atMs = isJsonRecord(row.value) ? row.value[collections.CHANNEL_DELIVERIES_FIELD.updatedAt] : undefined;
-        if (record === null || !isNonNegativeSafeInteger(atMs)
-          || record.obligation.connectionId !== target.connectionId
-          || record.obligation.bindingId !== target.bindingId) {
-          return { kind: 'invalid', reason: 'invalidRow' };
+  }
+  const includeLastDeliveries = input.includeLastDeliveries !== false;
+  const parseTargetRow = (
+    row: StoredCollectionRow,
+    target: Readonly<{ connectionId: string; bindingId: string }>,
+  ): Readonly<{ record: ConversationOutwardDeliveryRecord; atMs: number }> | null => {
+    const record = readConversationOutwardDeliveryRecord({ collections, row });
+    const atMs = isJsonRecord(row.value) ? row.value[collections.CHANNEL_DELIVERIES_FIELD.updatedAt] : undefined;
+    if (record === null || !isNonNegativeSafeInteger(atMs)
+      || record.obligation.connectionId !== target.connectionId
+      || record.obligation.bindingId !== target.bindingId) {
+      return null;
+    }
+    return { record, atMs };
+  };
+
+  const attentionBindingIds = new Set<string>();
+  const readAttentionBatch = async (): Promise<
+    | Readonly<{ kind: 'ready' }>
+    | Readonly<{ kind: 'invalid'; reason: 'invalidRow' }>
+    | Readonly<{ kind: 'unavailable'; reason: 'cancelled' | 'storageUnavailable' }>
+  > => {
+    for (let offset = 0; offset < targets.length; offset += 1_000) {
+      const chunk = targets.slice(offset, offset + 1_000);
+      let cursor: string | undefined;
+      do {
+        if (input.signal.aborted) return { kind: 'unavailable', reason: 'cancelled' };
+        let attentionPage: Awaited<ReturnType<ChannelDeliveriesCollection['query']>>;
+        try {
+          attentionPage = await input.deliveriesCollection.query({
+            index: collections.CHANNEL_DELIVERIES_INDEX_ID.byOwnerAttention,
+            prefixes: chunk.map((target) => [target.connectionId, target.bindingId, true] as const),
+            order: 'asc',
+            limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
+            ...(cursor === undefined ? {} : { cursor }),
+          }, { signal: input.signal });
+        } catch {
+          return { kind: 'unavailable', reason: input.signal.aborted ? 'cancelled' : 'storageUnavailable' };
         }
-        if (latest === undefined || atMs > latest.delivery.atMs
-          || (atMs === latest.delivery.atMs && compareCanonicalChannelRelationId(record.custodyId, latest.custodyId) > 0)) {
-          latest = {
-            custodyId: record.custodyId,
+        for (const row of attentionPage.rows) {
+          const bindingId = row.value[collections.CHANNEL_DELIVERIES_FIELD.bindingId];
+          if (typeof bindingId !== 'string') return { kind: 'invalid', reason: 'invalidRow' };
+          const target = targetsByBindingId.get(bindingId);
+          if (target === undefined) continue;
+          const parsed = parseTargetRow(row as unknown as StoredCollectionRow, target);
+          if (parsed === null) return { kind: 'invalid', reason: 'invalidRow' };
+          if (deriveConversationDeliveryProjection(parsed.record.custody).attention) {
+            attentionBindingIds.add(target.bindingId);
+          }
+        }
+        cursor = attentionPage.nextCursor;
+      } while (cursor !== undefined);
+    }
+    return { kind: 'ready' };
+  };
+
+  type LatestReadOutcome =
+    | Readonly<{ kind: 'ready'; attention: boolean; delivery?: ConversationSessionLastDeliveryV1 }>
+    | Readonly<{ kind: 'invalid'; reason: 'invalidRow' }>
+    | Readonly<{ kind: 'unavailable'; reason: 'cancelled' | 'storageUnavailable' }>;
+
+  const [attentionOutcome, latestOutcomes] = await Promise.all([
+    readAttentionBatch(),
+    includeLastDeliveries
+      ? Promise.all(targets.map(async (target): Promise<LatestReadOutcome> => {
+          if (input.signal.aborted) return { kind: 'unavailable', reason: 'cancelled' };
+          let latestPage: Awaited<ReturnType<ChannelDeliveriesCollection['query']>>;
+          try {
+            latestPage = await input.deliveriesCollection.query({
+              index: collections.CHANNEL_DELIVERIES_INDEX_ID.byOwnerUpdatedAt,
+              prefix: [target.connectionId, target.bindingId],
+              order: 'desc',
+              limit: 1,
+            }, { signal: input.signal });
+          } catch {
+            return { kind: 'unavailable', reason: input.signal.aborted ? 'cancelled' : 'storageUnavailable' };
+          }
+          const latestRow = latestPage.rows[0];
+          if (latestRow === undefined) return { kind: 'ready', attention: false };
+          const parsed = parseTargetRow(latestRow as unknown as StoredCollectionRow, target);
+          if (parsed === null) return { kind: 'invalid', reason: 'invalidRow' };
+          return {
+            kind: 'ready',
+            attention: deriveConversationDeliveryProjection(parsed.record.custody).attention,
             delivery: {
               bindingId: target.bindingId,
-              atMs,
-              outcome: deriveConversationDeliveryLastOutcome(record.custody),
+              atMs: parsed.atMs,
+              outcome: deriveConversationDeliveryLastOutcome(parsed.record.custody),
             },
           };
-        }
-      }
-      cursor = page.nextCursor;
-    } while (cursor !== undefined);
-    if (latest !== undefined) lastDeliveries.push(latest.delivery);
+        }))
+      : Promise.resolve<LatestReadOutcome[]>([]),
+  ]);
+
+  if (attentionOutcome.kind !== 'ready') return attentionOutcome;
+  const lastDeliveries: ConversationSessionLastDeliveryV1[] = [];
+  for (let index = 0; index < latestOutcomes.length; index += 1) {
+    const outcome = latestOutcomes[index]!;
+    if (outcome.kind !== 'ready') return outcome;
+    if (outcome.attention) attentionBindingIds.add(targets[index]!.bindingId);
+    if (outcome.delivery !== undefined) lastDeliveries.push(outcome.delivery);
   }
-  return { kind: 'ready', lastDeliveries: Object.freeze(lastDeliveries) };
+  return { kind: 'ready', lastDeliveries: Object.freeze(lastDeliveries), attentionBindingIds };
 }
 
 export type ConversationOutwardDeliveryReadyPreparation =
@@ -2323,7 +2352,7 @@ export type ConversationOutwardDeliveryReadyPreparation =
   }>
   | Readonly<{
     kind: 'unavailable';
-    reason: 'cancelled' | 'stateUnavailable' | 'stateCorrupt';
+    reason: 'cancelled' | 'stateUnavailable' | 'stateCorrupt' | 'bindingUnavailable';
   }>;
 
 export type ConversationOutwardDeliveryReadyAcceptance =
@@ -2331,13 +2360,15 @@ export type ConversationOutwardDeliveryReadyAcceptance =
     kind: 'accepted';
     custodyId: string;
     custody: ConversationDeliveryCustody;
+    /** The admitted record can be driven immediately without another scan. */
+    record: ConversationOutwardDeliveryRecord;
   }>
   | Readonly<{ kind: 'retired' }>
   | Extract<ConversationOutwardDeliveryReadyPreparation, Readonly<{ kind: 'suppressed' }>>
   | Extract<ConversationOutwardDeliveryReadyPreparation, Readonly<{ kind: 'invalid' }>>
   | Readonly<{
     kind: 'unavailable';
-    reason: 'cancelled' | 'stateUnavailable' | 'stateCorrupt' | 'storageUnavailable';
+    reason: 'cancelled' | 'stateUnavailable' | 'stateCorrupt' | 'storageUnavailable' | 'bindingUnavailable';
   }>;
 
 type ConversationOutwardDeliveryConnectionFacts = Readonly<{
@@ -2365,6 +2396,7 @@ type ConversationOutwardDeliveryBindingFacts = Readonly<{
   enabled: boolean;
   deletionState: 'none' | 'finalizingDelete';
   endpoint: ConversationResolvedEndpointV1;
+  allowedPrincipalIds: readonly string[];
   target: JsonValue;
   linkPreviewPolicy: ConversationDeliveryLinkPreviewPolicyV1 | undefined;
 }>;
@@ -2429,37 +2461,13 @@ export function readConnectionFacts(input: Readonly<{
   };
 }
 
-async function compactConversationOutwardDeliveryObligation(input: Readonly<{
+function compactConversationOutwardDeliveryObligation(input: Readonly<{
   obligation: ConversationStoredOutwardDeliveryObligation;
   custody: ConversationDeliveryCustody;
-  stateCollection: ChannelStateCollection;
-  accountLocalBindingPolicy: ConversationAccountLocalBindingPolicyModule;
-  signal: AbortSignal;
-}>): Promise<ConversationStoredOutwardDeliveryObligation | undefined> {
+}>): ConversationStoredOutwardDeliveryObligation {
   if (!isConversationDeliveryContentFree(input.custody)) return input.obligation;
   if (!hasRetainedConversationOutwardDeliveryContent(input.obligation)) return input.obligation;
-  let connection: StoredCollectionRow | null;
-  try {
-    connection = await input.stateCollection.get(
-      input.obligation.connectionId,
-      { signal: input.signal },
-    ) as unknown as StoredCollectionRow | null;
-  } catch {
-    return undefined;
-  }
-  if (connection === null) return undefined;
-  const facts = readConnectionFacts({
-    accountLocalBindingPolicy: input.accountLocalBindingPolicy,
-    row: connection,
-    connectionId: input.obligation.connectionId,
-  });
-  if (facts === null) return undefined;
-  const contentFingerprint = await deriveConversationOutwardDeliveryContentFingerprint({
-    routingIdentityKey: facts.routingIdentityKey,
-    content: input.obligation.content,
-  });
-  if (contentFingerprint === null) return undefined;
-  return { ...input.obligation, content: null, contentFingerprint };
+  return { ...input.obligation, content: null };
 }
 
 export function readBindingFacts(input: Readonly<{
@@ -2479,7 +2487,8 @@ export function readBindingFacts(input: Readonly<{
       },
       bindingId: input.bindingId,
     });
-  } catch {
+  } catch (error) {
+    if (isPluginError(error) && error.code === 'channels_binding_target_unavailable') throw error;
     return null;
   }
   const { binding } = current;
@@ -2491,6 +2500,7 @@ export function readBindingFacts(input: Readonly<{
     enabled: binding.enabled,
     deletionState: binding.deletionState,
     endpoint: binding.endpoint,
+    allowedPrincipalIds: binding.allowedPrincipalIds,
     target: binding.target,
     linkPreviewPolicy: binding.linkPreviewPolicy,
   };
@@ -2508,7 +2518,7 @@ type ConversationOutwardDeliveryRouteCurrentness =
   }>
   | Readonly<{
     kind: 'unavailable';
-    reason: 'cancelled' | 'stateUnavailable' | 'stateCorrupt';
+    reason: 'cancelled' | 'stateUnavailable' | 'stateCorrupt' | 'bindingUnavailable';
   }>;
 
 function matchesAutomationTarget(input: Readonly<{
@@ -2536,35 +2546,59 @@ function matchesSessionTarget(input: Readonly<{
 }
 
 /**
- * The one collection-currentness owner. Initial ready-custody admission also
- * checks the frozen row revision; re-drive deliberately does not, because a
- * display-only edit may change a Collection revision without changing the
- * endpoint, target, or semantic authority epochs.
+ * The one current send-policy owner, shared by ready admission and send claim.
+ * Presentation revisions do not authorize or revoke delivery. A retained
+ * Session projection keeps only its source-eligibility binding stamp.
  */
 export async function checkConversationOutwardDeliveryRouteCurrentness(input: Readonly<{
   stateCollection: ChannelStateCollection;
   signal: AbortSignal;
   obligation: ConversationOutwardDeliveryObligation;
-  requireBindingRevision: boolean;
+  admittedConnectionRow?: StoredCollectionRow | null;
+  admittedBindingRow?: StoredCollectionRow | null;
 }>): Promise<ConversationOutwardDeliveryRouteCurrentness> {
   if (input.signal.aborted) return { kind: 'unavailable', reason: 'cancelled' };
   let accountLocalBindingPolicy: ConversationAccountLocalBindingPolicyModule;
   try {
     accountLocalBindingPolicy = await loadConversationAccountLocalBindingPolicyModule();
-  } catch {
+  } catch (error) {
+    if (isPluginError(error)) throw error;
     return { kind: 'unavailable', reason: 'stateUnavailable' };
   }
+  const needsConnectionRow = input.admittedConnectionRow === undefined;
+  const needsBindingRow = input.obligation.bindingId !== undefined && input.admittedBindingRow === undefined;
+  let connectionRowPromise: Promise<StoredCollectionRow | null> | undefined;
+  let bindingRowPromise: Promise<StoredCollectionRow | null> | undefined;
+  if (needsConnectionRow && needsBindingRow) {
+    const [connectionSettled, bindingSettled] = await Promise.allSettled([
+      input.stateCollection.get(input.obligation.connectionId, { signal: input.signal }) as unknown as Promise<StoredCollectionRow | null>,
+      input.stateCollection.get(input.obligation.bindingId!, { signal: input.signal }) as unknown as Promise<StoredCollectionRow | null>,
+    ]);
+    connectionRowPromise = connectionSettled.status === 'fulfilled'
+      ? Promise.resolve(connectionSettled.value)
+      : Promise.reject(connectionSettled.reason);
+    bindingRowPromise = bindingSettled.status === 'fulfilled'
+      ? Promise.resolve(bindingSettled.value)
+      : Promise.reject(bindingSettled.reason);
+    // Avoid unhandled rejection if connection checks short-circuit before bindingRowPromise is awaited.
+    bindingRowPromise.catch(() => {});
+  }
   let connectionRow: StoredCollectionRow | null;
-  try {
-    connectionRow = await input.stateCollection.get(
-      input.obligation.connectionId,
-      { signal: input.signal },
-    ) as unknown as StoredCollectionRow | null;
-  } catch {
-    return {
-      kind: 'unavailable',
-      reason: input.signal.aborted ? 'cancelled' : 'stateUnavailable',
-    };
+  if (input.admittedConnectionRow !== undefined) {
+    connectionRow = input.admittedConnectionRow;
+  } else {
+    try {
+      connectionRow = await (connectionRowPromise ?? (input.stateCollection.get(
+        input.obligation.connectionId,
+        { signal: input.signal },
+      ) as unknown as Promise<StoredCollectionRow | null>));
+    } catch (error) {
+      if (isPluginError(error)) throw error;
+      return {
+        kind: 'unavailable',
+        reason: input.signal.aborted ? 'cancelled' : 'stateUnavailable',
+      };
+    }
   }
   if (connectionRow === null) return { kind: 'suppressed', reason: 'connectionUnavailable' };
   const connection = readConnectionFacts({
@@ -2576,13 +2610,6 @@ export async function checkConversationOutwardDeliveryRouteCurrentness(input: Re
   if (!connection.enabled || connection.deletionState !== 'none') {
     return { kind: 'suppressed', reason: 'connectionDisabled' };
   }
-  // The current credential and host-stamped transport origin are deliberately
-  // re-read from the canonical connection row here. They are not copied into
-  // a custody obligation; a credential/origin change advances this authority
-  // epoch, while an unavailable or malformed current value fails closed above.
-  if (input.obligation.routeAuthority.connectionAuthorityEpoch !== connection.authorityEpoch) {
-    return { kind: 'suppressed', reason: 'staleAuthority' };
-  }
   if (input.obligation.bindingId === undefined) {
     return input.signal.aborted
       ? { kind: 'unavailable', reason: 'cancelled' }
@@ -2593,47 +2620,61 @@ export async function checkConversationOutwardDeliveryRouteCurrentness(input: Re
       };
   }
 
-  const routeAuthority = input.obligation.routeAuthority;
   let bindingRow: StoredCollectionRow | null;
-  try {
-    bindingRow = await input.stateCollection.get(
-      input.obligation.bindingId,
-      { signal: input.signal },
-    ) as unknown as StoredCollectionRow | null;
-  } catch {
-    return {
-      kind: 'unavailable',
-      reason: input.signal.aborted ? 'cancelled' : 'stateUnavailable',
-    };
+  if (input.admittedBindingRow !== undefined) {
+    bindingRow = input.admittedBindingRow;
+  } else {
+    try {
+      bindingRow = await (bindingRowPromise ?? (input.stateCollection.get(
+        input.obligation.bindingId,
+        { signal: input.signal },
+      ) as unknown as Promise<StoredCollectionRow | null>));
+    } catch (error) {
+      if (isPluginError(error)) throw error;
+      return {
+        kind: 'unavailable',
+        reason: input.signal.aborted ? 'cancelled' : 'stateUnavailable',
+      };
+    }
   }
   if (bindingRow === null) return { kind: 'suppressed', reason: 'bindingUnavailable' };
-  const binding = readBindingFacts({
-    accountLocalBindingPolicy,
-    row: bindingRow,
-    bindingId: input.obligation.bindingId,
-  });
+  let binding: ConversationOutwardDeliveryBindingFacts | null;
+  try {
+    binding = readBindingFacts({ accountLocalBindingPolicy, row: bindingRow, bindingId: input.obligation.bindingId });
+  } catch (error) {
+    if (isPluginError(error) && error.code === 'channels_binding_target_unavailable') {
+      return { kind: 'unavailable', reason: 'bindingUnavailable' };
+    }
+    throw error;
+  }
   if (binding === null) return { kind: 'unavailable', reason: 'stateCorrupt' };
   if (!binding.enabled || binding.deletionState !== 'none') {
     return { kind: 'suppressed', reason: 'bindingDisabled' };
   }
-  if (binding.connectionId !== input.obligation.connectionId
-    || routeAuthority.bindingAuthorityEpoch !== binding.authorityEpoch
-    || (input.requireBindingRevision && routeAuthority.bindingRevision !== binding.revision)) {
-    return { kind: 'suppressed', reason: 'staleAuthority' };
+  if (binding.connectionId !== input.obligation.connectionId) return { kind: 'suppressed', reason: 'targetChanged' };
+  // A retained projection stores its semantic item identity, but no consumed
+  // input origins. Keep its existing binding stamp so a changed delivery mode
+  // cannot turn an old mirrored item into a replies-only send after reload.
+  if ((input.obligation.source.kind === 'sessionProjection' || input.obligation.source.kind === 'discussionProjection')
+    && input.obligation.routeAuthority.bindingAuthorityEpoch !== binding.authorityEpoch) {
+    return { kind: 'suppressed', reason: 'targetChanged' };
   }
   const parent = await accountLocalBindingPolicy.readConversationBindingParentEligibility({
     collection: input.stateCollection, binding, signal: input.signal,
   });
   if (parent.kind === 'unavailable') return parent;
   if (parent.kind === 'notEligible') return { kind: 'suppressed', reason: 'bindingDisabled' };
-  if (!areConversationEndpointIdentitiesEqual(input.obligation.endpoint, binding.endpoint)) {
+  if (!matchesConversationBindingEndpoint(binding.endpoint, input.obligation.endpoint)) {
     return { kind: 'suppressed', reason: 'audienceChanged' };
+  }
+  if (input.obligation.newThread !== undefined) {
+    const allowedPrincipals = new Set(binding.allowedPrincipalIds);
+    if (input.obligation.newThread.recipients.some(principal => !allowedPrincipals.has(principal))) {
+      return { kind: 'suppressed', reason: 'audienceChanged' };
+    }
   }
   if (binding.linkPreviewPolicy === undefined) {
     return { kind: 'unavailable', reason: 'stateCorrupt' };
-  }
-  if (input.obligation.linkPreviewPolicy !== binding.linkPreviewPolicy) {
-    return { kind: 'suppressed', reason: 'staleAuthority' };
   }
   if (input.obligation.source.kind === 'automationResult') {
     if (!matchesAutomationTarget({
@@ -2650,6 +2691,13 @@ export async function checkConversationOutwardDeliveryRouteCurrentness(input: Re
       sessionId: input.obligation.source.sessionId,
     })) {
     return { kind: 'suppressed', reason: 'targetChanged' };
+  }
+  if (input.obligation.source.kind === 'discussionProjection') {
+    const target = ConversationBindingTargetV1Schema.safeParse(binding.target);
+    if (!target.success || target.data.kind !== 'discussion'
+      || target.data.discussionId !== input.obligation.source.discussionId) {
+      return { kind: 'suppressed', reason: 'targetChanged' };
+    }
   }
   return input.signal.aborted
     ? { kind: 'unavailable', reason: 'cancelled' }
@@ -2682,18 +2730,21 @@ export type ConversationPermissionWaitMediationSourceReadResult =
     kind: 'ready';
     source: ConversationPermissionWaitMediationSource;
     permissionApprovalsEnabled: boolean;
+    endpoint: ConversationResolvedEndpointV1;
+    connection: ConversationOutwardDeliveryConnectionFacts;
+    bindingRow?: StoredCollectionRow;
+    connectionRow?: StoredCollectionRow;
   }>
   | Readonly<{ kind: 'notEligible' }>
   | Readonly<{
     kind: 'unavailable';
-    reason: 'cancelled' | 'stateUnavailable' | 'stateCorrupt';
+    reason: 'cancelled' | 'stateUnavailable' | 'stateCorrupt' | 'bindingUnavailable';
   }>;
 
 type CurrentConversationPermissionWaitMediationSource = Extract<
   ConversationPermissionWaitMediationSourceReadResult,
   Readonly<{ kind: 'ready' }>
 > & Readonly<{
-  bindingRevision: number;
   endpoint: ConversationResolvedEndpointV1;
   linkPreviewPolicy: ConversationDeliveryLinkPreviewPolicyV1;
   routingIdentityKey: string;
@@ -2716,31 +2767,53 @@ async function readCurrentConversationPermissionWaitMediationSource(input: Reado
   stateCollection: ChannelStateCollection;
   bindingId: string;
   signal: AbortSignal;
+  admittedBindingRow?: StoredCollectionRow;
+  admittedConnectionRow?: StoredCollectionRow;
 }>): Promise<CurrentConversationPermissionWaitMediationSourceReadResult> {
   if (input.signal.aborted) return { kind: 'unavailable', reason: 'cancelled' };
   let accountLocalBindingPolicy: ConversationAccountLocalBindingPolicyModule;
+  let collections: ConversationCollectionsModule;
   try {
-    accountLocalBindingPolicy = await loadConversationAccountLocalBindingPolicyModule();
+    [accountLocalBindingPolicy, collections] = await Promise.all([
+      loadConversationAccountLocalBindingPolicyModule(),
+      loadConversationCollectionsModule(),
+    ]);
   } catch {
     return { kind: 'unavailable', reason: 'stateUnavailable' };
   }
   let bindingRow: StoredCollectionRow | null;
-  try {
-    bindingRow = await input.stateCollection.get(input.bindingId, {
-      signal: input.signal,
-    }) as unknown as StoredCollectionRow | null;
-  } catch {
-    return {
-      kind: 'unavailable',
-      reason: input.signal.aborted ? 'cancelled' : 'stateUnavailable',
-    };
+  if (input.admittedBindingRow !== undefined) {
+    bindingRow = input.admittedBindingRow;
+  } else {
+    try {
+      bindingRow = await input.stateCollection.get(input.bindingId, {
+        signal: input.signal,
+      }) as unknown as StoredCollectionRow | null;
+    } catch {
+      return {
+        kind: 'unavailable',
+        reason: input.signal.aborted ? 'cancelled' : 'stateUnavailable',
+      };
+    }
   }
   if (bindingRow === null) return { kind: 'notEligible' };
-  const binding = readBindingFacts({
-    accountLocalBindingPolicy,
-    row: bindingRow,
-    bindingId: input.bindingId,
-  });
+  // Collection hints without index keys may name any physical row. A row
+  // owned by a different record kind cannot become eligible on a retry.
+  const recordKind = isJsonRecord(bindingRow.value)
+    ? bindingRow.value[collections.CHANNEL_STATE_FIELD.recordKind]
+    : undefined;
+  if (typeof recordKind === 'string' && recordKind !== collections.CHANNEL_STATE_RECORD_KIND.binding) {
+    return { kind: 'notEligible' };
+  }
+  let binding: ConversationOutwardDeliveryBindingFacts | null;
+  try {
+    binding = readBindingFacts({ accountLocalBindingPolicy, row: bindingRow, bindingId: input.bindingId });
+  } catch (error) {
+    if (isPluginError(error) && error.code === 'channels_binding_target_unavailable') {
+      return { kind: 'unavailable', reason: 'bindingUnavailable' };
+    }
+    throw error;
+  }
   if (binding === null) return { kind: 'unavailable', reason: 'stateCorrupt' };
   if (!binding.enabled || binding.deletionState !== 'none') return { kind: 'notEligible' };
   const parent = await accountLocalBindingPolicy.readConversationBindingParentEligibility({
@@ -2756,15 +2829,19 @@ async function readCurrentConversationPermissionWaitMediationSource(input: Reado
     return { kind: 'notEligible' };
   }
   let connectionRow: StoredCollectionRow | null;
-  try {
-    connectionRow = await input.stateCollection.get(binding.connectionId, {
-      signal: input.signal,
-    }) as unknown as StoredCollectionRow | null;
-  } catch {
-    return {
-      kind: 'unavailable',
-      reason: input.signal.aborted ? 'cancelled' : 'stateUnavailable',
-    };
+  if (input.admittedConnectionRow !== undefined && input.admittedConnectionRow.rowId === binding.connectionId) {
+    connectionRow = input.admittedConnectionRow;
+  } else {
+    try {
+      connectionRow = await input.stateCollection.get(binding.connectionId, {
+        signal: input.signal,
+      }) as unknown as StoredCollectionRow | null;
+    } catch {
+      return {
+        kind: 'unavailable',
+        reason: input.signal.aborted ? 'cancelled' : 'stateUnavailable',
+      };
+    }
   }
   if (connectionRow === null) return { kind: 'notEligible' };
   const connection = readConnectionFacts({
@@ -2777,6 +2854,9 @@ async function readCurrentConversationPermissionWaitMediationSource(input: Reado
   return {
     kind: 'ready',
     permissionApprovalsEnabled: hasConversationApprovalPolicyEnabled(target.data),
+    connection,
+    bindingRow,
+    connectionRow,
     source: {
       connectionId: binding.connectionId,
       bindingId: input.bindingId,
@@ -2786,7 +2866,6 @@ async function readCurrentConversationPermissionWaitMediationSource(input: Reado
       connectionAuthorityEpoch: connection.authorityEpoch,
       bindingAuthorityEpoch: binding.authorityEpoch,
     },
-    bindingRevision: binding.revision,
     endpoint: binding.endpoint,
     linkPreviewPolicy: binding.linkPreviewPolicy,
     routingIdentityKey: connection.routingIdentityKey,
@@ -2855,6 +2934,8 @@ export async function readConversationPermissionWaitMediationSource(input: Reado
   stateCollection: ChannelStateCollection;
   bindingId: string;
   signal: AbortSignal;
+  admittedBindingRow?: StoredCollectionRow;
+  admittedConnectionRow?: StoredCollectionRow;
 }>): Promise<ConversationPermissionWaitMediationSourceReadResult> {
   const current = await readCurrentConversationPermissionWaitMediationSource(input);
   return current.kind === 'ready'
@@ -2862,6 +2943,10 @@ export async function readConversationPermissionWaitMediationSource(input: Reado
       kind: 'ready',
       source: current.source,
       permissionApprovalsEnabled: current.permissionApprovalsEnabled,
+      endpoint: current.endpoint,
+      connection: current.connection,
+      ...(current.bindingRow === undefined ? {} : { bindingRow: current.bindingRow }),
+      ...(current.connectionRow === undefined ? {} : { connectionRow: current.connectionRow }),
     }
     : current;
 }
@@ -2923,11 +3008,7 @@ async function createConversationPermissionWaitOutwardDeliveryObligation(input: 
   const provisional: ConversationOutwardDeliveryObligation = {
     connectionId: input.current.source.connectionId,
     bindingId: input.current.source.bindingId,
-    routeAuthority: {
-      connectionAuthorityEpoch: input.current.source.connectionAuthorityEpoch,
-      bindingRevision: input.current.bindingRevision,
-      bindingAuthorityEpoch: input.current.source.bindingAuthorityEpoch,
-    },
+    routeAuthority: {},
     source: {
       kind: 'permissionWait',
       sessionId: input.current.source.sessionId,
@@ -2940,7 +3021,7 @@ async function createConversationPermissionWaitOutwardDeliveryObligation(input: 
     // tuple. Reusing it makes the provider key bounded, opaque, and immune to
     // delimiter collisions in provider-native request identifiers.
     deliveryKey: 'channels:permission-wait:v1:pending',
-    mentionPolicy: 'suppress',
+
     linkPreviewPolicy: input.current.linkPreviewPolicy,
   };
   const custodyId = await deriveConversationOutwardDeliveryCustodyId({
@@ -3010,7 +3091,6 @@ export async function prepareConversationOutwardDeliveryReady(input: Readonly<{
     stateCollection: input.stateCollection,
     signal: input.signal,
     obligation: input.obligation,
-    requireBindingRevision: true,
   });
   if (currentness.kind !== 'current') return currentness;
   const rejection = validateConversationOutwardDeliveryBeforeCustody({
@@ -3059,6 +3139,7 @@ export async function acceptConversationOutwardDeliveryReady(input: Readonly<{
       kind: 'accepted',
       custodyId: ensured.record.custodyId,
       custody: ensured.record.custody,
+      record: ensured.record,
     };
   } catch {
     return {
@@ -3092,6 +3173,7 @@ export async function admitConversationOutwardDeliveryReady(input: Readonly<{
       kind: 'accepted',
       custodyId: existing.record.custodyId,
       custody: existing.record.custody,
+      record: existing.record,
     };
   }
   if (existing.kind === 'conflict') return { kind: 'invalid', reason: 'routeMismatch' };
@@ -3126,6 +3208,7 @@ const CONVERSATION_CONTROL_RESPONSE_KINDS = new Set<ConversationControlResponseK
   'userAction',
   'stop',
   'refusal',
+  'botPaused',
   'recovery',
 ]);
 
@@ -3136,11 +3219,7 @@ export const CONVERSATION_OUTWARD_DELIVERY_SUPPRESSION_REASONS = [
   'connectionDisabled',
   'bindingUnavailable',
   'bindingDisabled',
-  'staleAuthority',
   'targetChanged',
-  'materializationChanged',
-  'credentialUnavailable',
-  'coreGenerationRetired',
   'providerGenerationRetired',
   'audienceChanged',
   'permissionNoLongerPending',
@@ -3154,7 +3233,7 @@ const CONVERSATION_OUTWARD_DELIVERY_SUPPRESSION_REASON_SET =
 
 export type ConversationOutwardDeliveryCurrentnessResult =
   | Readonly<{ kind: 'current' }>
-  | Readonly<{ kind: 'unavailable'; reason: 'stateUnavailable' }>
+  | Readonly<{ kind: 'unavailable'; reason: 'stateUnavailable'; failureCause?: SupervisorFailureClassification }>
   | Readonly<{
     kind: 'suppressed';
     reason: ConversationOutwardDeliverySuppressionReason;
@@ -3187,7 +3266,6 @@ export function createConversationOutwardDeliveryCollectionAuthority(input: Read
         stateCollection: input.stateCollection,
         signal: check.signal,
         obligation: check.record.obligation,
-        requireBindingRevision: false,
       });
       return normalizeConversationOutwardDeliveryCurrentnessResult(result);
     },
@@ -3228,14 +3306,14 @@ async function readConversationOutwardDeliveryCurrentness(input: Readonly<{
       record: input.record,
       signal: input.signal,
     }));
-  } catch {
-    currentness = { kind: 'unavailable', reason: 'stateUnavailable' };
+  } catch (error) {
+    currentness = { kind: 'unavailable', reason: 'stateUnavailable', failureCause: classifySupervisorFailure(error) };
   }
   return currentness;
 }
 
 /** External-effect evidence cannot bind a returned thread to a different mailbox. */
-function normalizeConversationStartedThreadResult(
+export function normalizeConversationStartedThreadResult(
   obligation: ConversationStoredOutwardDeliveryObligation,
   result: ConversationDeliveryResultV1,
 ): ConversationDeliveryResultV1 {
@@ -3250,6 +3328,7 @@ type ConversationOutwardDeliveryAttemptSettlement = Readonly<{
   custodyId: string;
   operation: 'deliver' | 'reconcile';
   providerResult: ConversationDeliveryResultV1;
+  failureCause?: SupervisorFailureClassification;
 }>;
 
 export type ConversationOutwardDeliveryResult =
@@ -3262,6 +3341,7 @@ export type ConversationOutwardDeliveryResult =
   }>
   | Readonly<{
     kind: 'settlementPending';
+    failureCause?: SupervisorFailureClassification;
     custody: ConversationDeliveryCustody;
     providerResult: ConversationDeliveryResultV1;
     attemptSettlement?: ConversationOutwardDeliveryAttemptSettlement;
@@ -3269,6 +3349,7 @@ export type ConversationOutwardDeliveryResult =
   }>
   | Readonly<{
     kind: 'notAttempted';
+    failureCause?: SupervisorFailureClassification;
     reason:
       | 'obligationConflict'
       | 'attemptInProgress'
@@ -3287,7 +3368,7 @@ export type ConversationOutwardDeliveryRecoveryResult =
   | Extract<ConversationOutwardDeliveryResult, Readonly<{ kind: 'settled' | 'settlementPending' }>>
   | Readonly<{
     kind: 'notAttempted';
-    reason: 'cancelled' | 'attemptStillCurrent' | 'notAttempting' | 'custodyChangedBeforeRecovery' | 'custodyUnavailable' | 'invalidRow' | 'rowTooLarge';
+    reason: 'cancelled' | 'notAttempting' | 'custodyUnavailable' | 'invalidRow' | 'rowTooLarge';
   }>;
 
 /** A host-proven pre-handler miss has no provider effect and can suppress custody. */
@@ -3297,7 +3378,7 @@ type ConversationOutwardDeliveryPreEffectSuppression = Readonly<{
 }>;
 
 export type ConversationOutwardDeliveryProviderInvocationResult =
-  | ConversationDeliveryResultV1
+  | (ConversationDeliveryResultV1 & Readonly<{ failureCause?: SupervisorFailureClassification }>)
   | ConversationOutwardDeliveryPreEffectSuppression;
 
 export function isConversationOutwardDeliveryPreEffectSuppression(
@@ -3306,15 +3387,16 @@ export function isConversationOutwardDeliveryPreEffectSuppression(
   return value.kind === 'suppressedBeforeProviderEffect';
 }
 
-async function persistConversationOutwardDeliverySuppression(input: Readonly<{
+async function persistConversationOutwardDeliveryBeforeProviderEffect(input: Readonly<{
   store: ConversationOutwardDeliveryStore;
   record: ConversationOutwardDeliveryRecord;
   attemptId: string;
   reason: ConversationOutwardDeliverySuppressionReason;
 }>): Promise<ConversationOutwardDeliveryResult> {
-  const suppressed = suppressConversationDeliveryAttempt({
+  const suppressed = settleConversationDeliveryBeforeProviderEffect({
     custody: input.record.custody,
     attemptId: input.attemptId,
+    reason: input.reason === 'cancelled' ? 'cancelled' : 'policySuppressed',
   });
   if (suppressed.kind === 'staleAttempt') {
     return {
@@ -3325,13 +3407,15 @@ async function persistConversationOutwardDeliverySuppression(input: Readonly<{
     };
   }
   let persisted: Awaited<ReturnType<ConversationOutwardDeliveryStore['compareAndSwap']>>;
+  let failureCause: SupervisorFailureClassification | undefined;
   try {
     persisted = await input.store.compareAndSwap({
       custodyId: input.record.custodyId,
       expectedRevision: input.record.revision,
       custody: suppressed.custody,
     });
-  } catch {
+  } catch (error) {
+    failureCause = classifySupervisorFailure(error);
     persisted = { kind: 'unavailable', reason: 'storageUnavailable' };
   }
   if (persisted.kind === 'conflict' || persisted.kind === 'invalid' || persisted.kind === 'unavailable') {
@@ -3340,8 +3424,10 @@ async function persistConversationOutwardDeliverySuppression(input: Readonly<{
       custody: suppressed.custody,
       providerResult: { kind: 'notDelivered', retry: 'never' },
       suppressionReason: input.reason,
+      ...(failureCause === undefined ? {} : { failureCause }),
     };
   }
+  if (input.reason === 'cancelled') return { kind: 'notAttempted', reason: 'cancelled' };
   return {
     kind: 'suppressed',
     reason: input.reason,
@@ -3379,10 +3465,11 @@ export async function deliverConversationOutwardDelivery(input: Readonly<{
     if (preCustodyRejection !== null) return { kind: 'notAttempted', reason: preCustodyRejection };
     try {
       ensured = await input.store.ensure(input.obligation);
-    } catch {
+    } catch (error) {
       return {
         kind: 'notAttempted',
         reason: input.signal.aborted ? 'cancelled' : 'custodyUnavailable',
+        failureCause: classifySupervisorFailure(error),
       };
     }
     if (ensured.kind === 'unavailable') {
@@ -3424,10 +3511,11 @@ export async function deliverConversationOutwardDelivery(input: Readonly<{
       expectedRevision: ensured.record.revision,
       custody: started.custody,
     });
-  } catch {
+  } catch (error) {
     return {
       kind: 'notAttempted',
       reason: input.signal.aborted ? 'cancelled' : 'custodyUnavailable',
+      failureCause: classifySupervisorFailure(error),
     };
   }
   if (claimed.kind === 'unavailable') {
@@ -3453,7 +3541,7 @@ export async function deliverConversationOutwardDelivery(input: Readonly<{
   if (input.signal.aborted) currentness = { kind: 'suppressed', reason: 'cancelled' };
 
   if (currentness.kind === 'suppressed') {
-    return await persistConversationOutwardDeliverySuppression({
+    return await persistConversationOutwardDeliveryBeforeProviderEffect({
       store: input.store,
       record: claimed.record,
       attemptId: input.attemptId,
@@ -3462,6 +3550,7 @@ export async function deliverConversationOutwardDelivery(input: Readonly<{
   }
 
   let providerResult: ConversationDeliveryResultV1;
+  let failureCause = currentness.kind === 'unavailable' ? currentness.failureCause : undefined;
   if (currentness.kind === 'unavailable') {
     // Nothing crossed the provider boundary. The existing custody owner retains
     // content and schedules growing backoff, then rechecks authority next time.
@@ -3473,19 +3562,21 @@ export async function deliverConversationOutwardDelivery(input: Readonly<{
         signal: input.signal,
       });
       if (isConversationOutwardDeliveryPreEffectSuppression(invocation)) {
-        return await persistConversationOutwardDeliverySuppression({
+        return await persistConversationOutwardDeliveryBeforeProviderEffect({
           store: input.store,
           record: claimed.record,
           attemptId: input.attemptId,
           reason: invocation.reason,
         });
       }
-      providerResult = invocation;
-    } catch {
+      ({ failureCause, ...providerResult } = invocation);
+    } catch (error) {
+      failureCause = classifySupervisorFailure(error);
       providerResult = { kind: 'outcomeUnknown' };
     }
   }
-  const attemptSettlement = { custodyId: claimed.record.custodyId, operation: 'deliver', providerResult } as const;
+  const attemptSettlement = { custodyId: claimed.record.custodyId, operation: 'deliver', providerResult,
+    ...(failureCause === undefined ? {} : { failureCause }) } satisfies ConversationOutwardDeliveryAttemptSettlement;
   const settled = settleConversationDeliveryAttempt({
     custody: claimed.record.custody,
     attemptId: input.attemptId,
@@ -3507,7 +3598,8 @@ export async function deliverConversationOutwardDelivery(input: Readonly<{
       expectedRevision: claimed.record.revision,
       custody: settled.custody,
     });
-  } catch {
+  } catch (error) {
+    attemptSettlement.failureCause ??= classifySupervisorFailure(error);
     persisted = { kind: 'unavailable', reason: 'storageUnavailable' };
   }
   if (persisted.kind === 'conflict' || persisted.kind === 'invalid' || persisted.kind === 'unavailable') {
@@ -3557,95 +3649,68 @@ export async function redriveConversationOutwardDelivery(input: Readonly<{
 }
 
 /**
- * Owns the one stale-attempt recovery transition. The initial recovery CAS
- * replaces the old attempt identity before any optional provider lookup, so a
- * restart race cannot issue two reconciliations and a late old sender cannot
- * settle the reclaimed row. Recovery intentionally has no delivery fallback:
- * unavailable currentness or an absent/failed reconciliation becomes honest
- * outcome-unknown rather than a resend.
+ * Reconciles an interrupted attempt without guessing from its age or resending.
+ * An unknown result releases ordering and remains visible for owner resolution;
+ * a retired invocation cannot replace that retained outcome.
  */
 export async function reconcileConversationOutwardDeliveryAttempt(input: Readonly<{
   store: ConversationOutwardDeliveryStore;
   record: ConversationOutwardDeliveryRecord;
-  recoveryAttemptId: string;
-  staleAfterMs: number;
   now: () => number;
   signal: AbortSignal;
   authority: ConversationOutwardDeliveryAuthority;
   reconcile?: (input: Readonly<{
     obligation: ConversationOutwardDeliveryObligation;
     signal: AbortSignal;
-  }>) => Promise<ConversationDeliveryResultV1>;
+  }>) => Promise<ConversationDeliveryResultV1 & Readonly<{ failureCause?: SupervisorFailureClassification }>>;
 }>): Promise<ConversationOutwardDeliveryRecoveryResult> {
   if (input.signal.aborted) return { kind: 'notAttempted', reason: 'cancelled' };
-  const claimedRecovery = claimStaleConversationDeliveryAttemptRecovery({
-    custody: input.record.custody,
-    recoveryAttemptId: input.recoveryAttemptId,
-    recoveredAt: input.now(),
-    staleAfterMs: input.staleAfterMs,
-  });
-  if (claimedRecovery.kind === 'notRecoverable') {
-    return { kind: 'notAttempted', reason: claimedRecovery.reason };
+  if (input.record.custody.state !== 'attempting' || input.record.custody.attemptId === undefined) {
+    return { kind: 'notAttempted', reason: 'notAttempting' };
   }
-  let claimed: Awaited<ReturnType<ConversationOutwardDeliveryStore['compareAndSwap']>>;
-  try {
-    claimed = await input.store.compareAndSwap({
-      custodyId: input.record.custodyId,
-      expectedRevision: input.record.revision,
-      custody: claimedRecovery.custody,
-    });
-  } catch {
-    return {
-      kind: 'notAttempted',
-      reason: input.signal.aborted ? 'cancelled' : 'custodyUnavailable',
-    };
-  }
-  if (claimed.kind === 'conflict') return { kind: 'notAttempted', reason: 'custodyChangedBeforeRecovery' };
-  if (claimed.kind === 'invalid') return { kind: 'notAttempted', reason: claimed.reason };
-  if (claimed.kind === 'unavailable') {
-    return {
-      kind: 'notAttempted',
-      reason: claimed.reason === 'cancelled' ? 'cancelled' : 'custodyUnavailable',
-    };
-  }
-  if (!hasRetainedConversationOutwardDeliveryContent(claimed.record.obligation)) {
+  if (!hasRetainedConversationOutwardDeliveryContent(input.record.obligation)) {
     return { kind: 'notAttempted', reason: 'invalidRow' };
   }
 
   let currentness = await readConversationOutwardDeliveryCurrentness({
-    authority: input.authority, record: claimed.record, signal: input.signal,
+    authority: input.authority, record: input.record, signal: input.signal,
   });
   if (input.signal.aborted) currentness = { kind: 'suppressed', reason: 'cancelled' };
 
   let providerResult: ConversationDeliveryResultV1 = { kind: 'outcomeUnknown' };
+  let failureCause = currentness.kind === 'unavailable' ? currentness.failureCause : undefined;
   if (currentness.kind === 'current' && input.reconcile !== undefined) {
     try {
-      providerResult = await input.reconcile({
-        obligation: claimed.record.obligation,
+      const invocation = await input.reconcile({
+        obligation: input.record.obligation,
         signal: input.signal,
       });
-    } catch {
+      ({ failureCause, ...providerResult } = invocation);
+    } catch (error) {
+      failureCause = classifySupervisorFailure(error);
       providerResult = { kind: 'outcomeUnknown' };
     }
   }
-  const attemptSettlement = { custodyId: claimed.record.custodyId, operation: 'reconcile', providerResult } as const;
+  const attemptSettlement = { custodyId: input.record.custodyId, operation: 'reconcile', providerResult,
+    ...(failureCause === undefined ? {} : { failureCause }) } satisfies ConversationOutwardDeliveryAttemptSettlement;
   const settled = settleConversationDeliveryAttempt({
-    custody: claimed.record.custody,
-    attemptId: input.recoveryAttemptId,
-    result: normalizeConversationStartedThreadResult(claimed.record.obligation, providerResult),
+    custody: input.record.custody,
+    attemptId: input.record.custody.attemptId,
+    result: normalizeConversationStartedThreadResult(input.record.obligation, providerResult),
     now: input.now(),
   });
   if (settled.kind === 'staleAttempt') {
-    return { kind: 'settlementPending', custody: claimed.record.custody, providerResult, attemptSettlement };
+    return { kind: 'settlementPending', custody: input.record.custody, providerResult, attemptSettlement };
   }
   let persisted: Awaited<ReturnType<ConversationOutwardDeliveryStore['compareAndSwap']>>;
   try {
     persisted = await input.store.compareAndSwap({
-      custodyId: claimed.record.custodyId,
-      expectedRevision: claimed.record.revision,
+      custodyId: input.record.custodyId,
+      expectedRevision: input.record.revision,
       custody: settled.custody,
     });
-  } catch {
+  } catch (error) {
+    attemptSettlement.failureCause ??= classifySupervisorFailure(error);
     persisted = { kind: 'unavailable', reason: 'storageUnavailable' };
   }
   if (persisted.kind === 'conflict' || persisted.kind === 'invalid' || persisted.kind === 'unavailable') {

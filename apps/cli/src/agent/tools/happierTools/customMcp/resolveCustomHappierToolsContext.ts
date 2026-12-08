@@ -1,4 +1,6 @@
 import type { StoredCredentials } from '@/persistence';
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import type { AdmittedMcpStdioRuntime, PrepareMcpStdioTransport } from '@/mcp/runtime/supervisedStdioTransport';
 import { McpServerCatalogUnavailableError, readMcpServersSettingsFromAccountSettings } from '@/mcp/servers/readMcpServersSettingsFromAccountSettings';
 import { listMcpServerCatalogSavedSecretRefsV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { resolveSessionCapabilitiesForDirectory } from '@/mcp/servers/resolveSessionCapabilitiesForDirectory';
@@ -7,9 +9,11 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { materializeMcpServerConfigRecord } from '@/mcp/servers/materializeMcpServerConfigRecord';
-import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
-import { readSavedSecretCatalogForOperation } from "@/settings/secrets/savedSecretCatalogRead";
+import { readSavedSecretMaterializerForOperation } from "@/settings/secrets/savedSecretCatalogRead";
 import { type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
+import { assertMcpStdioExecutionSupported, readMcpExecutionSource, type McpExecutionSource } from '@/mcp/runtime/mcpExecutionSource';
+import { isMcpPluginItemIdV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
+import type { CustomMcpDiscoverySettings } from './listResolvedCustomHappierTools';
 
 export async function resolveCustomHappierToolsContext(params: Readonly<{
   credentials: StoredCredentials;
@@ -19,9 +23,23 @@ export async function resolveCustomHappierToolsContext(params: Readonly<{
   machineId: string;
   directory: string;
   processEnv?: NodeJS.ProcessEnv;
-}>): Promise<Awaited<ReturnType<typeof materializeMcpServerConfigRecord>>> {
+  isolationEnabled?: boolean;
+  localWorkflow?: boolean;
+  readExecutionSource?: (signal?: AbortSignal) => Promise<McpExecutionSource>;
+  admittedStdio?: AdmittedMcpStdioRuntime;
+  /** Narrow materialization and secret hydration to one target server name when caller only invokes that server. */
+  onlyServerName?: string;
+}>): Promise<Awaited<ReturnType<typeof materializeMcpServerConfigRecord>> & Readonly<{
+  prepareTransport?: PrepareMcpStdioTransport;
+  settingsByName?: Readonly<Record<string, CustomMcpDiscoverySettings>>;
+}>> {
   const snapshot = params.accountSettingsSnapshot ?? null;
   const context = params.operationContext;
+  const executionSource = params.readExecutionSource ? await params.readExecutionSource(params.signal)
+    : await readMcpExecutionSource({ credentials: params.credentials,
+    localWorkflow: params.localWorkflow,
+    catalogCredentials: context.credentials, machineId: params.machineId,
+    serverHttpBaseUrl: context.serverHttpBaseUrl, signal: params.signal });
   const scopeKey = runWithServerHttpBaseUrl(context.serverHttpBaseUrl, () => resolveAccountSettingsScopeKey(params.credentials));
   if (!await context.isCurrent() || context.credentials.token !== params.credentials.token
     || snapshot?.scopeKey !== scopeKey || context.readSnapshot()?.scopeKey !== scopeKey) {
@@ -34,24 +52,47 @@ export async function resolveCustomHappierToolsContext(params: Readonly<{
     machineId: params.machineId,
     directory: params.directory,
   });
-  const resolved = projectMcpServerMaterializationV1(capabilities, params.directory);
+  const fullResolved = projectMcpServerMaterializationV1(capabilities, params.directory);
+  const resolved = params.onlyServerName === undefined
+    ? fullResolved
+    : {
+        ...fullResolved,
+        serversByName: Object.prototype.hasOwnProperty.call(fullResolved.serversByName, params.onlyServerName)
+          ? { [params.onlyServerName]: fullResolved.serversByName[params.onlyServerName]! }
+          : {},
+      };
+  if (!params.admittedStdio && Object.values(resolved.serversByName).some(server => server.enabled)) {
+    await assertMcpStdioExecutionSupported(executionSource, params.isolationEnabled, params.signal);
+  }
   const references = [...new Set(listMcpServerCatalogSavedSecretRefsV1({ v: 1, bindings: [], servers:
     Object.values(resolved.serversByName).filter(server => server.enabled === true).map(server => server.config),
   }).map(reference => reference.secretId))];
-  const admitted = await runWithServerHttpBaseUrl(context.serverHttpBaseUrl, () => readSavedSecretCatalogForOperation({
+  const admitted = await runWithServerHttpBaseUrl(context.serverHttpBaseUrl, () => readSavedSecretMaterializerForOperation({
     expectedScopeKey: scopeKey, operationContext: context, references: references.map(ref => ({ ref })), signal: params.signal,
   }));
-  const savedSecretMaterializer = createSavedSecretMaterializerFromSnapshotV1(admitted, { isCurrent: () => context.readSnapshot() === admitted });
+  const savedSecretMaterializer = admitted.materializer;
   const materialized = await materializeMcpServerConfigRecord({
     resolved,
     savedSecretMaterializer,
-    processEnv: params.processEnv ?? process.env,
+    processEnv: params.admittedStdio?.environment ?? params.processEnv ?? sessionProcessEnvironment(),
     tmpDir: null,
+    signal: params.signal,
+    agentLaunchTarget: params.admittedStdio?.target,
     strictMode: resolved.strictMode,
+    sessionConnections: { hostOnlyNames: new Set() },
   });
   if (!await context.isCurrent()) {
     materialized.cleanup();
     throw new McpServerCatalogUnavailableError('scope-retired');
   }
-  return materialized;
+  const settingsByName = Object.fromEntries(Object.entries(resolved.serversByName).flatMap(([name, server]) => {
+    if (!server.enabled) return [];
+    const configured = isMcpPluginItemIdV1(server.config.id) ? settings.pluginServers?.[server.config.id] : server.config;
+    return configured ? [[name, configured]] : [];
+  }));
+  return { ...materialized, settingsByName,
+    ...(params.admittedStdio ? { prepareTransport: ((config, signal) => params.admittedStdio!.prepareTransport({
+      config, selectedMaterials: materialized.selectedMaterials ?? [], signal,
+    })) satisfies PrepareMcpStdioTransport } : {}),
+  };
 }

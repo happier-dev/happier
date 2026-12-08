@@ -9,7 +9,9 @@ import {
   type AgentSessionRuntime,
   type AgentSessionRuntimeContext,
   type AgentSessionRuntimeFactory,
+  type AgentSessionModelsSnapshot,
 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { PluginError } from '@happier-dev/plugin-sdk';
 
 import {
   resolveOpenCodeBackendMode,
@@ -18,6 +20,7 @@ import {
   resolveOpenCodeSystemToolId,
 } from '../systemTool.js';
 import { openOpenCodeServerSession } from './server/nativeSession.js';
+import { AGENT_DEFINITION } from '../definition.js';
 import { openCodeTranscriptIdentityCodec } from './server/transcript/committedIdentities.js';
 import { openOpenCodeServerExecutionRun } from './server/nativeExecutionRun.js';
 import {
@@ -40,16 +43,21 @@ const OPEN_CODE_ACP_RUNTIME_DEFINITION = {
   mcp: { policy: 'pass_through' },
   timeouts: {
     initMs: 60_000,
-    toolCallMs: 120_000,
     idleMs: 1_500,
     idleWithoutAssistantMessageMs: 10_000,
   },
 } satisfies AgentAcpRuntimeDefinition;
 
-function openCodeAcpDefinition(request: AgentSessionOpenRequest | AgentExecutionRunOpenRequest): AgentAcpRuntimeDefinition {
+function openCodeAcpDefinition(request: AgentSessionOpenRequest | AgentExecutionRunOpenRequest,
+  catalogConfidence?: AgentSessionModelsSnapshot['catalogConfidence']): AgentAcpRuntimeDefinition {
   const projection = { registrations: Object.keys(request.mcpServers ?? {}).map((key) => ({ originalName: key, projectedName: key })) };
+  const confidence = request.providerBinding ? 'account_unverified' : catalogConfidence;
   return {
     ...OPEN_CODE_ACP_RUNTIME_DEFINITION,
+    ...(confidence === undefined ? {} : { models: {
+      catalogConfidence: confidence,
+      projectModel: (_raw, model) => model,
+    } satisfies NonNullable<AgentAcpRuntimeDefinition['models']> }),
     toolNameResolver({ toolName, input }) {
       const acp = input._acp !== null && typeof input._acp === 'object' ? input._acp as Readonly<Record<string, unknown>> : undefined;
       for (const name of [toolName, acp?.title]) {
@@ -81,19 +89,20 @@ function readOpenCodeSystemToolId(
   );
 }
 
-async function withOpenCodeConfigLaunchEnvironment<
+function withOpenCodeConfigLaunchEnvironment<
   Request extends AgentSessionOpenRequest | AgentExecutionRunOpenRequest,
->(request: Request): Promise<Request> {
-  const providerConfigPart = await readOpenCodeProviderConfigPart(request);
+>(request: Request): Request {
+  if (request.configuration?.workspaceWrites === 'deny') {
+    throw new PluginError({ code: 'role_policy_unenforceable',
+      message: 'OpenCode workspace-write denial requires the server runtime.' });
+  }
+  readOpenCodeProviderConfigPart(request.providerBinding, request.launchEnvironment?.values);
   const mcpRules = buildOpenCodeMcpPermissionRules(request.mcpToolPolicy,
     Object.keys(request.mcpServers ?? {}).map((key) => ({ originalName: key, projectedName: key })));
-  if (providerConfigPart === undefined && mcpRules.length === 0) return request;
+  if (mcpRules.length === 0) return request;
   const values = buildOpenCodeConfigLaunchEnvironment(
     request.launchEnvironment?.values,
-    [
-      ...(providerConfigPart === undefined ? [] : [providerConfigPart]),
-      ...(mcpRules.length === 0 ? [] : [{ permission: Object.fromEntries(mcpRules.map(({ permission, action }) => [permission, action])) }]),
-    ],
+    [{ permission: Object.fromEntries(mcpRules.map(({ permission, action }) => [permission, action])) }],
   );
   return {
     ...request,
@@ -107,17 +116,18 @@ async function withOpenCodeConfigLaunchEnvironment<
 async function openOpenCodeAcpExecutionRun(
   request: AgentExecutionRunOpenRequest,
   context: AgentExecutionRunRuntimeContextV1,
+  catalogConfidence?: AgentSessionModelsSnapshot['catalogConfidence'],
 ): Promise<AgentExecutionRunRuntime> {
-  const launchRequest = await withOpenCodeConfigLaunchEnvironment(request);
+  const launchRequest = withOpenCodeConfigLaunchEnvironment(request);
   return await context.protocols.acp.openExecutionRunV1(launchRequest, {
     transport: {
       kind: 'stdio',
       executable: { kind: 'systemTool', id: readOpenCodeSystemToolId(request) },
       args: ['acp'],
       env: { NODE_ENV: 'production', DEBUG: '' },
-      timeouts: { initializeMs: 60_000, toolCallMs: 120_000, idleMs: 1_500 },
+      timeouts: { initializeMs: 60_000, idleMs: 1_500 },
     },
-    definition: openCodeAcpDefinition(request),
+    definition: openCodeAcpDefinition(request, catalogConfidence),
   });
 }
 
@@ -131,15 +141,11 @@ async function openOpenCodeExecutionRun(
       throw new Error('OpenCode qualified Connected Account launch was invalidated before opening the runtime.');
     }
     const runtime = readOpenCodeNativeMode(prepared.request) === 'acp'
-      ? await openOpenCodeAcpExecutionRun(prepared.request, context)
+      ? await openOpenCodeAcpExecutionRun(prepared.request, context, prepared.catalogConfidence)
       : await openOpenCodeServerExecutionRun(prepared.request, context);
-    if (prepared.isInvalidated()) {
-      await runtime.dispose();
-      throw new Error('OpenCode qualified Connected Account launch was invalidated while opening the runtime.');
-    }
     return prepared.bindExecutionRun(runtime);
   } catch (error) {
-    await prepared.dispose();
+    await prepared.disposeAfterFailure();
     throw error;
   }
 }
@@ -147,8 +153,9 @@ async function openOpenCodeExecutionRun(
 async function openOpenCodeAcpSession(
   request: AgentSessionOpenRequest,
   context: AgentRuntimeContext,
+  catalogConfidence?: AgentSessionModelsSnapshot['catalogConfidence'],
 ) {
-  const launchRequest = await withOpenCodeConfigLaunchEnvironment(request);
+  const launchRequest = withOpenCodeConfigLaunchEnvironment(request);
   return context.protocols.acp.open(launchRequest, {
     transport: {
       kind: 'stdio',
@@ -163,11 +170,10 @@ async function openOpenCodeAcpSession(
       },
       timeouts: {
         initializeMs: 60_000,
-        toolCallMs: 120_000,
         idleMs: 1_500,
       },
     },
-    definition: openCodeAcpDefinition(request),
+    definition: openCodeAcpDefinition(request, catalogConfidence),
   });
 }
 
@@ -183,17 +189,14 @@ async function openOpenCodeSession(
     }
     const mode = readOpenCodeNativeMode(prepared.request);
     const session = mode === 'acp'
-      ? await openOpenCodeAcpSession(prepared.request, context)
+      ? await openOpenCodeAcpSession(prepared.request, context, prepared.catalogConfidence)
       : await openOpenCodeServerSession(
           prepared.request,
           context,
           (context as Partial<AgentSessionRuntimeContext>).workState,
           bindActiveSkillsReader,
+          prepared.catalogConfidence,
         );
-    if (prepared.isInvalidated()) {
-      await session.dispose('runtime_recovery');
-      throw new Error('OpenCode qualified Connected Account launch was invalidated while opening the runtime.');
-    }
     const boundSession = prepared.bindSession(session);
     return {
       ...boundSession,
@@ -212,7 +215,14 @@ async function openOpenCodeSession(
       runtimeCapabilities: {
         ...boundSession.runtimeCapabilities,
         ...(mode === 'acp'
-          ? { tools: { delivery: 'native_mcp' as const, support: 'supported' as const } }
+          ? {
+              tools: { delivery: 'native_mcp' as const, support: 'supported' as const },
+              sessionCapabilities: {
+                ...AGENT_DEFINITION.core.sessionCapabilities,
+                ...boundSession.runtimeCapabilities?.sessionCapabilities,
+                ...AGENT_DEFINITION.core.runtimeKinds.byKind.acp.overrides.sessionCapabilities,
+              },
+            }
           : {}),
         localControl: mode === 'server'
           ? {
@@ -225,7 +235,7 @@ async function openOpenCodeSession(
       },
     };
   } catch (error) {
-    await prepared.dispose();
+    await prepared.disposeAfterFailure();
     throw error;
   }
 }

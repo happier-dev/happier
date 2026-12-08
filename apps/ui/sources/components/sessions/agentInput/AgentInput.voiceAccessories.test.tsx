@@ -1,9 +1,10 @@
 import 'fake-indexeddb/auto';
 import React from 'react';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { act } from 'react-test-renderer';
 import type { ReactTestInstance } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createMachineFixture, createPlainMachineRowFixture, createRootLayoutFeaturesResponse, pressTestInstanceAsync, renderScreen as renderTestScreen, type RenderScreenResult } from '@/dev/testkit';
+import { createMachineFixture, createPlainMachineRowFixture, createRootLayoutFeaturesResponse, pressTestInstanceAsync, waitForTestEvent, type RenderScreenResult } from '@/dev/testkit';
 import type { RenderWithAppProvidersOptions } from '@/dev/testkit/render/renderWithAppProviders';
 import { MachineLiveStreamRelayCapsV1Schema } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
 import { hitAreaOverlap, readHitArea } from '@/dev/testkit/harness/hitFrameReach';
@@ -35,7 +36,7 @@ const platformState = vi.hoisted(() => ({ os: 'web' as 'web' | 'ios', width: 900
 // Keep the Node source resolver, but give the actual web Modal its DOM/OS
 // boundary, as the existing transcript web-scroller testkit does.
 const { JSDOM } = await import('jsdom');
-const browserDom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://composer.test' });
+const browserDom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://composer.test', pretendToBeVisual: true });
 function installBrowserDomBoundary() {
     for (const name of ['window', 'document', 'HTMLElement', 'Node', 'MutationObserver', 'CustomEvent'] as const) {
         vi.stubGlobal(name, name === 'window' ? browserDom.window : browserDom.window[name]);
@@ -47,6 +48,7 @@ afterAll(() => browserDom.window.close());
 // canonical target owner samples browser pointer capability on first use.
 function installBrowserMicrophoneBoundary() {
     vi.stubGlobal('navigator', { maxTouchPoints: 1, userAgent: 'Composer touch browser', language: 'en-US', languages: ['en-US'],
+        permissions: { query: async () => ({ state: 'granted' }) },
         mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }) },
     });
 }
@@ -135,6 +137,7 @@ installHomeGovernanceBoundaries(home);
 installSessionActionRpcBoundary(request => machineRpc({
     method: request.method.slice(request.method.indexOf(':') + 1), params: request.params,
 }));
+const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
 const { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
 const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
 const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
@@ -154,7 +157,7 @@ function createInputHost(element: Parameters<NonNullable<RenderWithAppProvidersO
 async function renderScreen(element: React.ReactElement) {
     const voiceDecision = await resolveRuntimeFeatureDecision({ featureId: 'voice' });
     expect(voiceDecision).toMatchObject({ state: 'enabled' });
-    return renderTestScreen(element, { createNodeMock: createInputHost, wrapper: ComposerAccountBoundary });
+    return renderMountedCurrentUiContext(<ModalProvider>{element}</ModalProvider>, { createNodeMock: createInputHost });
 }
 function flattenStyle(style: unknown): Record<string, unknown> {
     if (typeof style === 'function') {
@@ -298,19 +301,15 @@ const { setVoiceSessionSnapshot } = await import('@/voice/session/voiceSessionSt
 const { MultiTextInput } = await import('@/components/ui/forms/MultiTextInput');
 const { SessionAuthoringComposer } = await import('@/components/sessions/authoring/SessionAuthoringComposer');
 const { voiceDictationController } = await import('@/voice/dictation/useVoiceDictation');
+const { normalizeVoiceSettingsLocalDelta } = await import('@/sync/domains/settings/voiceSettingsPersistence');
 const { voiceConversationRuntimeMachine } = await import('@/voice/runtime/machine/VoiceConversationRuntimeMachine');
 const { setRuntimeFetch, resetRuntimeFetch } = await import('@/utils/system/runtimeFetch');
-const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { ModalProvider } = await import('@/modal');
 const initialStorageState = getStorage().getState();
 let restoredConnection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 let composerServerId = '';
 let stopObservingDictation: (() => void) | undefined;
 let disposeBrowserStorageLocks: (() => void) | undefined;
-function ComposerAccountBoundary({ children }: React.PropsWithChildren) {
-    if (!restoredConnection) throw new Error('Composer Account is not restored');
-    return <InjectedAuthProvider credentials={restoredConnection.credentials}><ModalProvider>{children}</ModalProvider></InjectedAuthProvider>;
-}
 beforeEach(async () => {
     installBrowserDomBoundary();
     installBrowserMicrophoneBoundary();
@@ -382,7 +381,7 @@ afterEach(async () => {
 });
 
 function seedComposerSettings(): void {
-    const machine = createMachineFixture({ id: 'speech-machine', active: true, activeAt: Date.now() });
+    const machine = createMachineFixture({ id: 'speech-machine', storageMode: 'plain', active: true, activeAt: Date.now() });
     const machineRow = createPlainMachineRowFixture({ id: machine.id, accountId: 'composer-account' });
     home.answer(composerServerId, '/v1/machines', { body: [machineRow] });
     home.answer(composerServerId, `/v1/machines/${machine.id}`, { body: { machine: machineRow } });
@@ -393,14 +392,13 @@ function seedComposerSettings(): void {
     getStorage().setState({ machines: { [machine.id]: machine }, machineListByServerId: { [composerServerId]: [machine] } });
     const state = getStorage().getState();
     if (!state.settingsScope) throw new Error('Composer Account settings scope is not active');
-    // Use the retained Account settings writer, so the real bootstrap cannot
-    // replace this fixture with its older/default server settings projection.
+    // The hydrated client and its Home serve the same configured Account.
     state.applySettingsForScope(state.settingsScope, {
         ...state.settings,
-        voice: voiceSettingsParse({ ...(voiceSettingState.current && typeof voiceSettingState.current === 'object' ? voiceSettingState.current : { providerId: 'off' }),
+        ...normalizeVoiceSettingsLocalDelta({ voice: voiceSettingsParse({ ...(voiceSettingState.current && typeof voiceSettingState.current === 'object' ? voiceSettingState.current : { providerId: 'off' }),
             executionMachine: { mode: 'fixed', machineId: 'speech-machine' },
             dictation: { sttBinding: 'explicit', stt: { provider: 'local_neural', localNeural: { execution: 'daemon' } } },
-        }),
+        }) }, state.settings),
         experiments: true,
         featureToggles: { ...state.settings.featureToggles, voice: true, 'voice.daemonInference': true, 'voice.agent': true, 'execution.runs': true },
         agentInputEnterToSend: true,
@@ -408,19 +406,22 @@ function seedComposerSettings(): void {
         agentInputChipDensity: 'labels',
         sessionPermissionModeApplyTiming: 'immediate',
     }, (state.settingsVersion ?? 0) + 1);
+    home.answer(composerServerId, '/v2/account/settings', { body: {
+        content: { t: 'plain', v: getStorage().getState().settings }, version: getStorage().getState().settingsVersion,
+    } });
 }
 
 describe('AgentInput voice accessory slots', () => {
-    it('puts a document composer\'s library and mic at the end of its chip row, not the field corner (voiceAffordance dictation; DESIGN-6 P1)', async () => {
+    it('keeps a Workflow prompt\'s library and mic in the field corner, exactly where a Session composer has them (owner 09.13.20)', async () => {
         platformState.os = 'web';
         const screen = await renderComposer({ voiceAffordance: 'dictation', trailingAccessory: undefined });
         expect(screen.findByTestId('agent-input-prompt-library')).not.toBeNull();
         expect(screen.findByTestId('agent-input-dictation')).not.toBeNull();
         const cluster = screen.findByTestId('agent-input-field-accessories');
-        expect(flattenStyle(cluster?.props.style).position).not.toBe('absolute');
-        // The field no longer reserves a corner for them.
+        expect(flattenStyle(cluster?.props.style).position).toBe('absolute');
+        // The text keeps clear of the corner it shares with them.
         const field = screen.root.findByType(MultiTextInput);
-        expect(field.props.paddingRight ?? 0).toBeLessThan(44);
+        expect(field.props.paddingRight ?? 0).toBeGreaterThanOrEqual(44);
         await screen.unmount();
     });
 
@@ -507,11 +508,7 @@ describe('AgentInput voice accessory slots', () => {
         await screen.unmount();
     });
 
-    it('leaves the microphone alone when an Agent switch is armed but nothing is typed', async () => {
-        // The armed label follows the arm onto the SEND, not onto whatever this
-        // button happens to be. Here the host owns the field corner, so the
-        // microphone owns the submit button — and "Continue with Codex" on it
-        // would name a switch that press starts dictating into instead of taking.
+    it('offers the armed continuation instead of idle dictation on a blank composer', async () => {
         const screen = await renderComposer({
             fieldAccessory: <FieldAccessoryFixture />,
             armedContinuationTarget: { agentId: 'codex', label: 'Codex' },
@@ -519,17 +516,13 @@ describe('AgentInput voice accessory slots', () => {
 
         const send = screen.findByTestId(SEND_TEST_ID);
         if (!send) throw new Error(`${SEND_TEST_ID} not found`);
-        expect(send.props.accessibilityLabel).toBe(t('voiceAssistant.startDictation'));
-        expect(send.findAllByType('Image' as any)).toHaveLength(1);
+        expect(send.props.accessibilityLabel).toBe(t('session.agentContinuation.sendLabel', { agent: 'Codex' }));
+        expect(send.findAllByType('Image' as any)).toHaveLength(0);
 
         await screen.unmount();
     });
 
     it('names the armed switch on the submit button once the host stops taking it', async () => {
-        // The counterpart: with dictation moved off this control there is nothing
-        // else holding it, so the empty composer's inert send says what pressing it
-        // would do. Without this pair the narrowing above could be "never show the
-        // arm on an empty composer" and both tests would still pass.
         const screen = await renderComposer({
             submitDictation: false,
             armedContinuationTarget: { agentId: 'codex', label: 'Codex' },
@@ -539,7 +532,7 @@ describe('AgentInput voice accessory slots', () => {
         if (!send) throw new Error(`${SEND_TEST_ID} not found`);
         expect(send.props.accessibilityLabel).toBe(t('session.agentContinuation.sendLabel', { agent: 'Codex' }));
         expect(send.findAllByType('Image' as any)).toHaveLength(0);
-        expect(send.props.disabled).toBe(true);
+        expect(send.props.disabled).toBe(false);
 
         await screen.unmount();
     });
@@ -552,13 +545,13 @@ describe('AgentInput voice accessory slots', () => {
             showAbortButton: true,
         });
 
-        const send = screen.findByTestId(SEND_TEST_ID);
-        if (!send) throw new Error(`${SEND_TEST_ID} not found`);
-        expect(send.props.accessibilityLabel).toBe(t('agentInput.stopCodingTurn'));
-        expect(send.findAllByType('Image' as any)).toHaveLength(0);
-        expect(send.findAllByType('Icon' as any).some((n) => n.props?.name === 'stop')).toBe(true);
+        const stop = screen.findByTestId('agent-input-abort');
+        if (!stop) throw new Error('agent-input-abort not found');
+        expect(stop.props.accessibilityLabel).toBe(t('agentInput.stopCodingTurn'));
+        expect(stop.findAllByType('Image' as any)).toHaveLength(0);
+        expect(stop.findAllByType('Icon' as any).some((n) => n.props?.name === 'stop')).toBe(true);
 
-        await screen.pressByTestIdAsync(SEND_TEST_ID);
+        await screen.pressByTestIdAsync('agent-input-abort');
         expect(onAbort).toHaveBeenCalledTimes(1);
 
         await screen.unmount();
@@ -624,7 +617,7 @@ describe('AgentInput voice accessory slots', () => {
     it.each([
         ['web', 'web'] as const,
         ['native', 'ios'] as const,
-    ])('keeps that reading order on the %s panel when the row stacks', async (_label, os) => {
+    ])('rides the end of the last chip rail on a %s phone, read accessory first', async (_label, os) => {
         platformState.os = os;
         platformState.width = 390;
         const screen = await renderComposer({
@@ -634,32 +627,17 @@ describe('AgentInput voice accessory slots', () => {
             onMachineClick: () => {},
         });
 
-        const { NATIVE_ACTION_BAR_SECTION_GAP_Y } = await import('./AgentInput');
+        // A phone gives every rail the card's whole width. The accessory and Send sit side by side as
+        // the last item of the last rail's wrap, pushed to its trailing edge: the card's bottom-right
+        // corner whatever the chips do, never a column beside both rails that narrows them into more lines.
         const cluster = findSlotContainer(screen, TRAILING_TEST_ID, NEW_SESSION_SEND_TEST_ID);
-        // column-reverse paints the accessory *under* Send while the tree — and so
-        // the screen-reader order — still reads accessory first.
-        const clusterStyle = flattenStyle(cluster.props.style);
-        expect(clusterStyle).toMatchObject({ flexDirection: 'column-reverse' });
+        expect(flattenStyle(cluster.props.style)).toMatchObject({ flexDirection: 'row', marginLeft: 'auto' });
         expect(readSlotOrder(cluster, TRAILING_TEST_ID, NEW_SESSION_SEND_TEST_ID)).toEqual([TRAILING_TEST_ID, NEW_SESSION_SEND_TEST_ID]);
-
-        // The cluster is the chip column's **sibling**, never a passenger inside
-        // chip row 1. Nested there it was centred against the chips, so every
-        // point it stood taller than a 32pt chip was paid twice — once above the
-        // row and once below — as the dead band under the input.
-        const bar = findSlotContainer(screen, TRAILING_TEST_ID, SECOND_CHIP_ROW_TEST_ID);
-        expect(flattenStyle(bar.props.style)).toMatchObject({
-            flexDirection: 'row',
-            alignItems: 'flex-end',
-            justifyContent: 'space-between',
-        });
-
-        // And it rides the column's own row rhythm, so two stacked 32pt controls
-        // measure exactly the two 32pt chip rows beside them.
-        const column = bar.children.find((child): child is ReactTestInstance => typeof child !== 'string'
-            && child !== cluster && child.findAllByProps({ testID: SECOND_CHIP_ROW_TEST_ID }).length > 0);
-        expect(column).toBeDefined();
-        expect(clusterStyle.gap)
-            .toBe(flattenStyle(column!.props.style).gap ?? NATIVE_ACTION_BAR_SECTION_GAP_Y);
+        const wrap = cluster.parent;
+        expect(wrap?.children.at(-1)).toBe(cluster);
+        const lastRail = screen.root.findAll((node) => typeof node.type === 'string' && node.props?.testID === SECOND_CHIP_ROW_TEST_ID);
+        expect(lastRail).toHaveLength(1);
+        expect(lastRail[0]!.findAllByProps({ testID: NEW_SESSION_SEND_TEST_ID }).length).toBeGreaterThan(0);
 
         await screen.unmount();
     });
@@ -689,7 +667,7 @@ describe('AgentInput two-row trailing cluster', () => {
     it.each([
         ['web', 'web'] as const,
         ['native', 'ios'] as const,
-    ])('stacks Voice under Send on the %s panel once the New Session handlers arrive', async (_label, os) => {
+    ])('keeps Voice beside Send on the %s phone once the New Session handlers arrive', async (_label, os) => {
         platformState.os = os;
         platformState.width = 390;
         const screen = await renderComposerWithPlanet({
@@ -698,13 +676,14 @@ describe('AgentInput two-row trailing cluster', () => {
             ...NEW_SESSION_HANDLERS,
         });
 
+        // The machine · folder rail arriving moves the pair to the end of that rail; it stays one row,
+        // "Voice, then Send" on screen and for the screen reader.
         const cluster = findSlotContainer(screen, PLANET_TEST_ID, NEW_SESSION_SEND_TEST_ID);
-        // `column-reverse` paints the first child last: Send on top, the planet
-        // beneath it, while the tree — and the screen reader — still reads
-        // "Voice, then Send". Reversing the JSX to "fix" the stack breaks the row.
-        expect(flattenStyle(cluster.props.style)).toMatchObject({ flexDirection: 'column-reverse' });
+        expect(flattenStyle(cluster.props.style)).toMatchObject({ flexDirection: 'row' });
         expect(readSlotOrder(cluster, PLANET_TEST_ID, NEW_SESSION_SEND_TEST_ID))
             .toEqual([PLANET_TEST_ID, NEW_SESSION_SEND_TEST_ID]);
+        const lastRail = screen.root.findAll((node) => typeof node.type === 'string' && node.props?.testID === SECOND_CHIP_ROW_TEST_ID);
+        expect(lastRail[0]?.findAllByProps({ testID: PLANET_TEST_ID }).length).toBeGreaterThan(0);
 
         await screen.unmount();
     });
@@ -762,6 +741,10 @@ async function registerLocalConversationAdapter(): Promise<void> {
     const { createLocalConversationVoiceAdapter } = await import('@/voice/adapters/localConversation/localConversationAdapter');
     registerVoiceAdapters([createLocalConversationVoiceAdapter()]);
 }
+
+// The retaining surface's presented fact, as the Session host supplies it.
+const PRESENTED = Object.freeze({ get: () => true, subscribe: () => () => {} });
+const HIDDEN = Object.freeze({ get: () => false, subscribe: () => () => {} });
 
 async function sessionComposerScene(
     overrides: Record<string, unknown> = {},
@@ -862,6 +845,36 @@ describe('AgentInput mounts the Voice composer', () => {
         });
         expect(recording.starts).toBe(1);
 
+        await screen.unmount();
+    });
+
+    it.each(['composer', 'composer submit', 'plugin'] as const)('reflects disabled Dictation Actions on the %s control and restores availability', async (surface) => {
+        voiceSettingState.current = READY_VOICE_SETTING;
+        seedComposerSettings();
+        await registerLocalConversationAdapter();
+        const { PluginDictationButton } = await import('@/components/plugins/surfaces/PluginDictationButton');
+        const screen = await renderScreen(surface === 'plugin'
+            ? <PluginDictationButton testID={DICTATION_TEST_ID} onTranscription={() => {}} />
+            : await sessionComposerScene(surface === 'composer submit' ? { fieldAccessory: <FieldAccessoryFixture /> } : {}));
+        const testID = surface === 'composer submit' ? SEND_TEST_ID : DICTATION_TEST_ID;
+        expect(screen.findByTestId(testID)?.props.disabled).not.toBe(true);
+        const settings = getStorage().getState().settings.actionsSettingsV1;
+        await act(async () => { getStorage().getState().applySettingsLocal({ actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
+            actions: { 'ui.voice_global.dictation.start': { disabledSurfaces: ['ui'] } } }) }); });
+        expect(screen.findByTestId(testID)?.props.disabled).toBe(true);
+        expect(screen.findByTestId(testID)?.props.accessibilityState).toMatchObject({ disabled: true });
+        expect(recording.starts).toBe(0);
+        await act(async () => { getStorage().getState().applySettingsLocal({ actionsSettingsV1: settings }); });
+        expect(screen.findByTestId(testID)?.props.disabled).not.toBe(true);
+        // A native gesture publishes focus before awaiting its Action. Awaiting
+        // the whole handler inside act would hold the commit that activates it.
+        await act(async () => { screen.pressByTestId(testID); });
+        await waitForHomeGovernance(() => expect(voiceDictationController.getSnapshot().status).toBe('listening'));
+        expect(recording.starts).toBe(1);
+        await act(async () => { getStorage().getState().applySettingsLocal({ actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
+            actions: { 'ui.voice_global.dictation.finish': { disabledSurfaces: ['ui'] } } }) }); });
+        expect(screen.findByTestId(testID)?.props.disabled).toBe(true);
+        expect(voiceDictationController.getSnapshot().status).toBe('listening');
         await screen.unmount();
     });
 
@@ -982,7 +995,7 @@ describe('AgentInput mounts the Voice composer', () => {
         const source = voiceRuntimeLevelStore.open({ channel: 'input', sourceId: 'composer-presence-test' });
         setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: 'session-1', status: 'connected', mode: 'listening', canStop: true });
 
-        const screen = await renderSessionComposer({ surfacePresented: true }, true);
+        const screen = await renderSessionComposer({ surfacePresentation: PRESENTED }, true);
         await act(async () => { source.write(0.4); });
         const activations = () => {
             const callbacks = readReanimatedFrameCallbacks();
@@ -992,7 +1005,7 @@ describe('AgentInput mounts the Voice composer', () => {
 
         expect(activations()).toEqual([false, true]);
 
-        await screen.update(await sessionComposerScene({ surfacePresented: false }, true));
+        await screen.update(await sessionComposerScene({ surfacePresentation: HIDDEN }, true));
         // Retention preserves the draft and the Session owner, not a second mounted
         // Voice runtime. Hidden composers must leave no Voice subscription/leaf behind.
         expect(screen.findByTestId(PLANET_TEST_ID)).toBeNull();
@@ -1000,7 +1013,7 @@ describe('AgentInput mounts the Voice composer', () => {
         await screen.pressByTestIdAsync(DICTATION_TEST_ID);
         expect(recording.starts).toBe(0);
 
-        await screen.update(await sessionComposerScene({ surfacePresented: true }, true));
+        await screen.update(await sessionComposerScene({ surfacePresentation: PRESENTED }, true));
         expect(screen.findByTestId(PLANET_TEST_ID)).not.toBeNull();
         expect(activations()).toEqual([false, true, false, true]);
         await screen.pressByTestIdAsync(DICTATION_TEST_ID);

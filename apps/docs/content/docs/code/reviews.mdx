@@ -1,0 +1,173 @@
+---
+title: Reviews
+description: Choose reviewers for a captured change, inspect their findings, and start another round when the code changes.
+---
+
+Use a Review to collect findings about the same change from several reviewers,
+then decide what to fix. A Review keeps its findings and rounds together; an
+individual reviewer's run supplies analysis, rather than deciding what you accept.
+
+## Availability
+
+This guide describes **unreleased 0.3 development behavior**. Use matching app,
+server, daemon and plugin versions. Integrated runtime and platform validation
+is still in progress.
+
+Starting an executable reviewer needs a reachable Machine, permission to start
+analysis there, and working access for the selected Agent or review plugin.
+On a shared Machine, a [Can use grant](/accounts/session-sharing) lets you
+start a Review for your own work.
+The existing [Subagents feature](/extras/feature-flags#features-you-can-turn-on-yourself)
+must be enabled. Reading a shared Review does not grant access to its Machine
+or source Session.
+
+## Start a Review
+
+Open the review start flow from [Work](/sessions/work) or the selected
+[changes](/code/diffs). Check the subject before starting: a captured Session
+or turn comparison is different from the worktree's current changes.
+
+In **Who**, choose the reviewers and their model, role and connection where
+offered. Each selection has its own launch choices. Add a step when you want
+another stage of review or verification. A generic coding Agent can review
+without native JSON output support; Happier asks for structured findings and
+uses its existing repair turn if needed. A final parsing failure is visible.
+
+In 0.3 development, a fresh model Session for a Review requires an Agent that
+can enforce read-only workspace access. The Agent picker lists eligible
+Agents for the selected Machine. An existing Session keeps its current
+workspace permissions when you add it as a reviewer.
+
+Setup and unsupported-scope reasons belong to the selected reviewer. Repair its
+setup or choose another reviewer. Happier does not silently replace a captured
+comparison with the ambient checkout. In particular,
+[CodeRabbit](/agents/coderabbit) accepts captured comparisons that match the live
+checkout's head and base or whole working-tree scope. It refuses exact file
+selections and comparisons requiring a different checkout.
+
+Leave transcript input off for a code-only review. When offered, explicitly
+include the source Session's transcript to let the reviewer check claims made
+there alongside the code. You need access to that Session. Partial transcript
+coverage stays partial. The transcript becomes ordinary reviewer input and may
+be retained like the rest of the prompt or first message.
+
+Choose **Report only** or **Fix in this session**, and enable **Walk me through it**
+if you want an explanation alongside the findings. Engine-specific options stay
+with that reviewer. Every paid DeepSec start asks you to acknowledge its cost;
+Happier does not calculate an estimate or save the consent as a preference. See the
+[DeepSec guide](/agents/deepsec) for model-access restrictions.
+
+To reuse these steps, open **Advanced** and choose **Save as workflow**. Review
+and edit the unsaved workflow, then save it in the editor. Opening this copy
+does not start a Review.
+
+## Set pull request review rules
+
+The **Review pull request** workflow accepts project trigger conditions for
+base branches, author kinds, and draft state. The conditions and review options
+travel with the workflow when it is duplicated.
+
+For rules that travel with the repository, commit `.happier/review-rules.json`
+to the pull request's base branch. Happier reads the file at the verified base
+commit. A missing file leaves the project automation in control.
+
+```json
+{
+  "baseRefs": ["main", "release/*"],
+  "authorKinds": ["human"],
+  "skipDrafts": true,
+  "ignorePaths": ["**/*.lock", "generated/**"],
+  "inlineThreshold": "high"
+}
+```
+
+Each field is optional. The project workflow's `ignorePaths` and
+`inlineThreshold` options take precedence over the corresponding file fields.
+In `baseRefs` and `ignorePaths`, `*` matches within a segment, `**` can cross
+directories, and `?` matches one character within a segment. Ignored paths stay
+in the pull request but leave the review scope. When you publish a verdict,
+findings below `inlineThreshold` go in its summary. The supported thresholds
+are `blocker`, `high`, `medium`, `low`, and `nit`.
+
+When these rules skip a pull request, its GitHub Overview says **Review
+skipped** and names the rule and where it was set. **Review anyway** starts the
+same manual Review you would start from the pull request's action row, and
+**Edit the automation** opens the workflow whose run skipped it. A new push
+clears the note until the workflow judges the new head.
+
+## Read findings and coverage
+
+Open **Reviews** to return to retained Reviews. Read each reviewer's completion
+and coverage as well as the finding count: zero findings means a clean review
+only when analysis completed. Failed or incomplete analysis can still supply
+useful findings. An unsupported or missing result is not a clean result.
+
+On a pull request Review, **Changes** counts the files you marked Viewed on the
+forge, such as "3 of 9 viewed". **Hide viewed** removes those files from the
+list and says how many it hid, with **Show** to bring them back. A file that
+changed after you viewed it loses its mark and says so.
+
+A finding can retain a location, explanation, suggested fix and plugin evidence.
+Its relation to the selected changes comes from captured code evidence.
+Insufficient or conflicting evidence stays unknown. A **Seen before** link or
+an older Review does not prove that the issue predates the change.
+
+When a completed round has reviewer scores, the Review shows one quality score
+under its verdict, such as "Quality 3/5 · Lowest of 3 reviewers". **Show all**
+lists each reviewer's score and reason. In **Settings → Source control → Walkthroughs**,
+choose the lowest score or the median. When the median falls between two whole
+numbers, the displayed score uses the lower one. Partial rounds retain the
+individual reviewer evidence and have no combined score.
+
+Choose **Implement fix**, **Ignore**, **Decide later** or **Ask for clarification**
+for a finding. A reviewer's verdict and its native evidence remain separate
+from your decision. [Manual review comments](/code/review-comments) still let
+you annotate exact lines and send selected notes to an Agent.
+
+## Publish a review summary
+
+In the development GitHub and GitLab Publish controls, preview the verdict and
+expand the Walkthrough before you approve the write with your connected forge
+account. The formatter includes the selected verdict, captured head, finding
+counts, and any summary you wrote. **Open in Happier** opens an admitted Review.
+**Fix in Happier** opens a selected finding in that Review so you can decide
+how to address it.
+
+In the development Publish sheet for GitHub, GitLab, Azure DevOps, and
+Bitbucket, an agent can load the next page of proposed comments while the sheet
+offers more. Read the sheet's commands with `ui.current_context.read` and pass
+the paging command ID to `ui.current_context.command.invoke`.
+
+Plugin authors can import `buildReviewPublicationSummaryV1` from
+`@happier-dev/plugin-sdk/reviews` to build the preview parts. Pass the captured head
+and the approved findings, including their canonical comment IDs as
+`happierCommentId`. When your surface has an admitted Review ID, captured
+Walkthrough stops, or completed round quality, pass them as `reviewId`,
+`walkthrough`, and `quality`. Use `ReviewPublicationSummaryPreview` from
+`@happier-dev/plugin-ui` to show the parts and
+`serializeReviewPublicationSummaryForForgeV1` for the approved forge write.
+The formatter adds the “Reviewed with Happier” footer and uses the same
+whole-number quality display as Review detail.
+
+## Stop, recover and review again
+
+Stop cancels the selected work. Findings already returned remain subject to
+their reported coverage; cancellation does not establish successful completion.
+Fix an authentication or setup failure on the executing Machine, then retry
+explicitly. For CodeRabbit rate limits, wait for the vendor's reported recovery
+time and retry; Happier does not automatically repeat the review.
+
+Start a **New round** when you want another pass on changed code. Resumable
+Agents may offer follow-up; single-run engines start again. Optional
+[clawpatch](/agents/clawpatch) examines repository Hunts and retains its
+native slice state outside the repository. [roborev](/agents/roborev)
+preserves native member attribution and stops its per-run daemon when finished
+or cancelled. Neither plugin owns your finding decisions.
+
+## Related
+
+- [Diffs and review](/code/diffs)
+- [Work](/sessions/work)
+- [CodeRabbit](/agents/coderabbit)
+- [DeepSec](/agents/deepsec)
+- [Review comments](/code/review-comments)

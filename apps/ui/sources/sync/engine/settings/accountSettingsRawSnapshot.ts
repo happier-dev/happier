@@ -1,0 +1,120 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
+import { accountSettingsScopeKeySuffix, type AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
+import { readAccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
+import type { ServerFetch } from '@/sync/http/client';
+
+type RetainedRawSettings = Readonly<{ version: number; raw: Readonly<Record<string, unknown>> }>;
+type RetainedRawTransition = Readonly<{ fromVersion: number; toVersion: number; changedKeys: readonly string[] }>;
+type RetainedEntry = RetainedRawSettings & Readonly<{ headVerified: boolean; lastTransition?: RetainedRawTransition }>;
+
+function diffTopLevelRawKeys(
+    previous: Readonly<Record<string, unknown>>,
+    next: Readonly<Record<string, unknown>>,
+): readonly string[] {
+    const keys = new Set<string>([...Object.keys(previous), ...Object.keys(next)]);
+    const changed: string[] = [];
+    for (const key of keys) {
+        const hadPrev = Object.prototype.hasOwnProperty.call(previous, key);
+        const hasNext = Object.prototype.hasOwnProperty.call(next, key);
+        if (hadPrev !== hasNext || !sameStrictJsonValue(previous[key], next[key])) {
+            changed.push(key);
+        }
+    }
+    return Object.freeze(changed.sort());
+}
+
+/**
+ * The last raw Account Settings document Sync admitted per Account (HTTP or socket). Parsed
+ * Settings drop retired source roots, so legacy-catalog cutover decisions read
+ * this document instead of fetching it again. Memory only: a missing entry
+ * means unknown, and its consumers then read the source.
+ */
+const retained = new Map<string, RetainedEntry>();
+
+export function retainAccountSettingsRawSnapshot(scope: AccountSettingsScope, version: number,
+    raw: Readonly<Record<string, unknown>> | null): void {
+    const key = accountSettingsScopeKeySuffix(scope);
+    const previous = retained.get(key);
+    if (previous && previous.version > version) return;
+    // `null` is an opened empty document (a new Account has none yet), which every consumer reads as `{}`.
+    const nextRaw = raw ?? {};
+    const lastTransition: RetainedRawTransition | undefined = previous
+        ? previous.version === version
+            ? previous.lastTransition
+            : previous.version === version - 1
+                ? Object.freeze({ fromVersion: previous.version, toVersion: version, changedKeys: diffTopLevelRawKeys(previous.raw, nextRaw) })
+                : undefined
+        : undefined;
+    retained.set(key, { version, raw: nextRaw, headVerified: true, ...(lastTransition ? { lastTransition } : {}) });
+}
+
+/** Exact top-level raw keys changed on an observed consecutive N-1 -> N transition; undefined across gaps. */
+export function readAccountSettingsChangedKeysForVersion(scope: AccountSettingsScope, version: number): readonly string[] | undefined {
+    const entry = retained.get(accountSettingsScopeKeySuffix(scope));
+    return entry?.lastTransition?.toVersion === version ? entry.lastTransition.changedKeys : undefined;
+}
+
+export function readRetainedAccountSettingsRawSnapshot(scope: AccountSettingsScope): RetainedRawSettings | undefined {
+    return retained.get(accountSettingsScopeKeySuffix(scope));
+}
+
+export function readRetainedAccountSettingsRaw(scope: AccountSettingsScope): Readonly<Record<string, unknown>> | undefined {
+    return retained.get(accountSettingsScopeKeySuffix(scope))?.raw;
+}
+
+/**
+ * The one decider for "the current raw Account Settings document" outside the Sync loop. Sync
+ * admits every Settings write as a whole document (HTTP baseline or the socket's `settingsV2`
+ * copy), so while this request's Account socket observation is live and has had no gap since the
+ * last confirmation, the admitted version is the head and a catalog wake reuses it instead of
+ * fetching the whole blob again. Otherwise the server head is checked; any other head reads the
+ * baseline and admits it here.
+ * Writes derived from the document stay CAS-bound to its version.
+ */
+export async function readCurrentAccountSettingsRawSnapshot(scope: AccountSettingsScope, ports: Readonly<{
+    credentials: AuthCredentials;
+    request: ServerFetch;
+    signal?: AbortSignal;
+    readBaseline(): Promise<RetainedRawSettings>;
+}>): Promise<RetainedRawSettings> {
+    const admitted = retained.get(accountSettingsScopeKeySuffix(scope));
+    if (admitted && readObservedAccountSettingsHeadVersion(scope, ports) === admitted.version) return admitted;
+    if (admitted && (await fetchAccountEncryptionCurrentness(ports.credentials, { request: ports.request, signal: ports.signal }))
+        .settingsVersion === admitted.version) {
+        confirmAccountSettingsHead(scope, admitted.version);
+        return admitted;
+    }
+    const baseline = await ports.readBaseline();
+    retainAccountSettingsRawSnapshot(scope, baseline.version, baseline.raw);
+    return baseline;
+}
+
+/**
+ * The Account Settings head version this client knows without a request: the admitted document's
+ * version while its Account socket observation is live and has had no gap (own writes and pushed
+ * `settingsV2` copies both land here). Null when it must be checked.
+ */
+export function readObservedAccountSettingsHeadVersion(scope: AccountSettingsScope, ports: Readonly<{
+    credentials: AuthCredentials;
+    request: ServerFetch;
+}>): number | null {
+    const admitted = retained.get(accountSettingsScopeKeySuffix(scope));
+    return admitted && admitted.headVerified && readAccountEncryptionObservationBinding(ports.request, ports.credentials)
+        ? admitted.version : null;
+}
+
+/** A socket gap can have missed a pushed write: the next read of each document checks the head once. */
+export function markAccountSettingsHeadUnverified(): void {
+    for (const [key, entry] of retained) retained.set(key, { ...entry, headVerified: false });
+}
+
+/** A fresh head read matched this version, so the document is current again. */
+export function confirmAccountSettingsHead(scope: AccountSettingsScope, version: number): void {
+    const key = accountSettingsScopeKeySuffix(scope);
+    const entry = retained.get(key);
+    if (entry?.version === version && !entry.headVerified) retained.set(key, { ...entry, headVerified: true });
+}
+
+export function resetAccountSettingsRawSnapshotsForTests(): void { retained.clear(); }

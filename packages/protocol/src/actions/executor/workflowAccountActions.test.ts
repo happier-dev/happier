@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
+import { z } from '../../zodRuntimePolicy.js';
 import { createActionExecutor, type ActionExecutorDeps } from '../actionExecutor.js';
 import { createWorkflowActionExecutor, normalizeWorkflowActionThrownError, type WorkflowActionFailureDiagnosticV1 } from './workflowAccountActions.js';
 import { createWorkflowDefinitionActions, type WorkflowDefinitionArtifactOperations } from './workflowDefinitions.js';
 import { createWorkflowAccountRunActionOwner } from './workflowRunActions.js';
-import { parseWorkflowDocumentJsonIngressV1 } from '../../workflows/workflowDocumentV1.js';
-import { WorkflowActionFailureV1Schema } from '../../workflows/workflowProgressV1.js';
+import { parseWorkflowDocumentJsonIngressV1, parseWorkflowDocumentV1 } from '../../workflows/workflowDocumentV1.js';
+import { resolveBuiltinWorkflowDefinitionV1 } from '../../workflows/builtins/catalog.js';
+import { WorkflowActionFailureV1Schema, WorkflowOperationErrorCodeV1Schema } from '../../workflows/workflowProgressV1.js';
+import { bindAgentExistingExecutionRunAuthority, resolveWorkflowActionContext } from './callerContext.js';
 
 const definitionId = '11111111-1111-4111-8111-111111111111';
 const definition = { version: 1 as const, inputs: [], defaults: {}, blocks: [{ kind: 'wait' as const, id: 'wait',
@@ -12,7 +15,8 @@ const definition = { version: 1 as const, inputs: [], defaults: {}, blocks: [{ k
 
 function executor(invalidStoredHeader = false, readFailure?: unknown,
   isWorkflowFeatureEnabled: () => boolean | Promise<boolean> = () => true,
-  artifactStore: Partial<WorkflowDefinitionArtifactOperations> = {}) {
+  artifactStore: Partial<WorkflowDefinitionArtifactOperations> = {},
+  onFailureDiagnostic?: (diagnostic: WorkflowActionFailureDiagnosticV1) => void) {
   const unexpected = (): never => { throw new Error('unexpected_effect'); };
   // Artifact and Run persistence are the only boundaries; all family, reader,
   // validation and admission logic stays real.
@@ -29,14 +33,75 @@ function executor(invalidStoredHeader = false, readFailure?: unknown,
     list: unexpected, create: unexpected, update: unexpected, delete: unexpected,
     ...artifactStore,
   } });
-  const runs = createWorkflowAccountRunActionOwner({ definitions, storage: { execute: unexpected },
+  const runs = createWorkflowAccountRunActionOwner({ definitions, storage: { execute: async () => {
+    if (readFailure !== undefined) throw readFailure;
+    return unexpected();
+  } },
     resolveAccountId: async () => 'account', resolveEncryption: async () => ({ kind: 'available',
       witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
     normalizeAbsolutePath: unexpected, randomBytes: unexpected });
-  return createWorkflowActionExecutor({ isWorkflowFeatureEnabled, definitions, runs });
+  return createWorkflowActionExecutor({ isWorkflowFeatureEnabled, definitions, runs, onFailureDiagnostic });
 }
 
 describe('workflow Action refusal classification', () => {
+  it.each([
+    [z.string(), 42, ''],
+    [z.object({ inputs: z.array(z.object({ 'a~/b': z.string() })) }), { inputs: [{ 'a~/b': 42 }] }, '/inputs/0/a~0~1b'],
+  ])('returns schema-readable repair issues for Run start admission validation (%#)', (schema, input, path) => {
+    const parsed = schema.safeParse(input);
+    if (parsed.success) throw new Error('expected_invalid_admission_input');
+    const failure = normalizeWorkflowActionThrownError(parsed.error, undefined, true, 'workflow.run.start');
+    expect(WorkflowActionFailureV1Schema.parse(failure)).toMatchObject({
+      ok: false, errorCode: 'invalid_input', details: { issues: [{
+        code: 'invalid_input', path, severity: 'error', message: expect.any(String),
+      }] },
+    });
+    expect(normalizeWorkflowActionThrownError(parsed.error, undefined, true, 'workflow.run.get'))
+      .toMatchObject({ ok: false, errorCode: 'storage_unavailable', failureCause: {
+        phase: 'workflow.run.get', errorClass: expect.any(String), errorCode: null, httpStatus: null,
+      } });
+  });
+  it('retains the original code and class of an unclassified trigger failure', () => {
+    const error = Object.assign(new TypeError('Failed to open trigger material'), { code: 'unclassified_trigger_failure' });
+    const result = normalizeWorkflowActionThrownError(error, undefined, false, 'workflow.trigger.update');
+    expect(WorkflowActionFailureV1Schema.parse(result)).toMatchObject({
+      ok: false, errorCode: 'storage_unavailable',
+      failureCause: { phase: 'workflow.trigger.update', errorClass: 'TypeError', errorCode: error.code },
+    });
+  });
+  it('consumes nullable RPC absence while preserving causal authority refusals and ceilings', () => {
+    const context = { surface: 'agent' as const, callerPermissionMode: 'yolo' };
+    expect(resolveWorkflowActionContext({ ...context, causalPermissionAuthority: null }))
+      .toEqual(resolveWorkflowActionContext(context));
+    for (const causalPermissionAuthority of [undefined, {
+      kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'invalid-mode',
+    }]) {
+      expect(resolveWorkflowActionContext({ ...context, causalPermissionAuthority }))
+        .toMatchObject({ ok: false, error: { errorCode: 'causal_permission_authority_invalid' } });
+    }
+    const authority = { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'read-only' as const };
+    expect(resolveWorkflowActionContext({ ...context, causalPermissionAuthority: authority }))
+      .toMatchObject({ ok: true, context: { callerPermissionMode: 'read-only', causalPermissionAuthority: authority } });
+    expect(bindAgentExistingExecutionRunAuthority({ ...context, causalPermissionAuthority: null }, undefined))
+      .toMatchObject({ ok: false, error: { errorCode: 'causal_permission_authority_invalid' } });
+  });
+
+  it('preserves renewed approval required by the Run owner through the strict Workflow failure consumer', () => {
+    const result = normalizeWorkflowActionThrownError(Object.assign(new Error('approval_required'), { code: 'approval_required' }));
+    expect(WorkflowActionFailureV1Schema.parse(result)).toEqual({ ok: false, errorCode: 'approval_required', error: expect.stringMatching(/needs approval/i),
+      failureCause: { phase: 'dispatch', errorClass: 'Error', errorCode: null, httpStatus: null } });
+    expect(WorkflowOperationErrorCodeV1Schema.parse(result.errorCode)).toBe('approval_required');
+  });
+  it('preserves the typed wait refusal and its transport diagnostic through the strict Workflow consumer', async () => {
+    const diagnostics: WorkflowActionFailureDiagnosticV1[] = [];
+    const actions = executor(false, Object.assign(new Error('connection lost'), { code: 'ECONNRESET' }),
+      () => true, {}, diagnostic => { diagnostics.push(diagnostic); });
+    const failureCause = { phase: 'workflow.run.wait', errorClass: 'Error', errorCode: 'storage_unavailable', httpStatus: null };
+    const result = await actions({ actionId: 'workflow.run.wait', input: { runId: 'run-1' }, context: { surface: 'cli' } });
+    expect(WorkflowActionFailureV1Schema.parse(result)).toMatchObject({ ok: false, errorCode: 'storage_unavailable', failureCause });
+    expect(diagnostics).toContainEqual(expect.objectContaining({ errorCode: 'storage_unavailable',
+      originalCode: 'ECONNRESET', operation: 'workflow.run.wait' }));
+  });
   it('preserves the missing daemon runtime cause through the strict Workflow failure consumer', async () => {
     const actions = executor(false, Object.assign(new Error('Daemon runtime unavailable'), {
       code: 'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE',
@@ -81,7 +146,8 @@ describe('workflow Action refusal classification', () => {
     const actions = createActionExecutor({ workflowAction: executor(false, error) } as unknown as ActionExecutorDeps);
     const result = await actions.execute('workflow.definition.get', { definitionId }, { surface: 'ui' });
     expect(WorkflowActionFailureV1Schema.parse(result)).toEqual({ ok: false, errorCode: 'currentness_conflict',
-      error: error.message, details: { revision: 7 } });
+      error: error.message, details: { revision: 7 },
+      failureCause: { phase: 'workflow.definition.get', errorClass: 'Error', errorCode: null, httpStatus: null } });
   });
 
   it('does not prove cancellation when an Artifact delete commits but its receipt is aborted', async () => {
@@ -119,11 +185,19 @@ describe('workflow Action refusal classification', () => {
   it('retains a closed HTTP refusal through the family and outer Action boundary', async () => {
     const details = { status: 400, code: 'FST_ERR_VALIDATION' };
     const error = Object.assign(new Error('Workflow request failed (HTTP 400; FST_ERR_VALIDATION)'), {
-      code: 'workflow_http_error', details,
+      code: 'workflow_http_error', details, response: { status: 400 },
     });
     const actions = createActionExecutor({ workflowAction: executor(false, error) } as unknown as ActionExecutorDeps);
     await expect(actions.execute('workflow.definition.get', { definitionId }, { surface: 'api' }))
-      .resolves.toEqual({ ok: false, errorCode: 'workflow_http_error', error: error.message, details });
+      .resolves.toEqual({ ok: false, effectAttempted: false, errorCode: 'workflow_http_error', error: error.message, details,
+        failureCause: { phase: 'workflow.definition.get', errorClass: 'Error', errorCode: null, httpStatus: 400 } });
+  });
+  it('does not infer no effect from a server failure or a lost response', () => {
+    for (const response of [{ status: 503 }, undefined]) {
+      const error = Object.assign(new Error('Workflow write receipt unavailable'), { code: 'workflow_http_error',
+        details: { status: 503 }, ...(response ? { response } : {}) });
+      expect(normalizeWorkflowActionThrownError(error)).not.toHaveProperty('effectAttempted');
+    }
   });
   it('keeps typed target diagnostics through the family and outer Action failure boundary', async () => {
     const details = { code: 'target_unavailable' as const, reason: 'agent_probe_failed' as const,
@@ -131,7 +205,8 @@ describe('workflow Action refusal classification', () => {
     const actions = createActionExecutor({ workflowAction: executor(false,
       Object.assign(new Error('target_unavailable'), { code: 'target_unavailable', details })) } as unknown as ActionExecutorDeps);
     await expect(actions.execute('workflow.definition.get', { definitionId }, { surface: 'ui' }))
-      .resolves.toEqual({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', details });
+      .resolves.toEqual({ ok: false, errorCode: 'target_unavailable', error: expect.stringMatching(/machine or agent.*available/i), details,
+        failureCause: { phase: 'workflow.definition.get', errorClass: 'Error', errorCode: null, httpStatus: null } });
     expect(normalizeWorkflowActionThrownError(Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' })))
       .toMatchObject({ errorCode: 'target_unavailable', details: { code: 'target_unavailable', reason: 'selection_unavailable' } });
   });
@@ -157,6 +232,27 @@ describe('workflow Action refusal classification', () => {
       .execute('workflow.definition.export', { definitionId }, { surface: 'mcp' }))
       .resolves.toMatchObject({ ok: false, errorCode: 'content_unavailable' });
   });
+  it('exports a built-in by catalog reference for an agent without opening an Account Artifact', async () => {
+    const actions = createActionExecutor({ workflowAction: executor(false, new Error('unexpected_artifact_read')) } as unknown as ActionExecutorDeps);
+    const builtin = resolveBuiltinWorkflowDefinitionV1('plan-with-a-panel');
+    if (!builtin) throw new Error('missing_builtin_fixture');
+    const document = parseWorkflowDocumentV1({ kind: 'happier.workflow', version: 1, definition: builtin.definition });
+    const result = await actions.execute('workflow.definition.export', { workflow: 'builtin:plan-with-a-panel' }, { surface: 'agent' });
+    expect(result).toMatchObject({ ok: true, result: { document, json: expect.any(String) } });
+    await expect(actions.execute('workflow.definition.export', { workflow: 'builtin:no-such-workflow' }, { surface: 'agent' }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'content_unavailable' });
+  });
+  it('exports an unsaved mounted draft through the same Action codec without reading or saving an Artifact', async () => {
+    const actions = createActionExecutor({ workflowAction: executor(false, new Error('must_not_read_saved_content')) } as unknown as ActionExecutorDeps);
+    const draft = { ...definition, blocks: [{ ...definition.blocks[0]!, document: { text: 'Unsaved changes', references: [], attachments: [] } }] };
+    const result = await actions.execute('workflow.definition.export', { draft }, { surface: 'agent' });
+    expect(result).toMatchObject({ ok: true, result: { document: { kind: 'happier.workflow', version: 1, definition: draft } } });
+    if (!result.ok || !result.result || typeof result.result !== 'object' || !('json' in result.result)) throw new Error('missing_export');
+    expect(parseWorkflowDocumentJsonIngressV1(String(result.result.json))).toEqual({ ok: true,
+      document: { kind: 'happier.workflow', version: 1, definition: draft } });
+    await expect(actions.execute('workflow.definition.export', { draft: { ...draft, blocks: [draft.blocks[0], draft.blocks[0]] } }, { surface: 'agent' }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'invalid_input' });
+  });
   it.each([
     ['missing Session snapshot', Object.assign(new Error('Session snapshot unavailable'), { name: 'SessionSnapshotReadError', errorCode: 'not_found', httpStatus: 404 }), 'target_unavailable'],
     ['forbidden Session snapshot', Object.assign(new Error('Session snapshot unavailable'), { name: 'SessionSnapshotReadError', errorCode: 'forbidden', httpStatus: 403 }), 'target_unavailable'],
@@ -168,6 +264,7 @@ describe('workflow Action refusal classification', () => {
     ['Session currentness conflict', Object.assign(new Error('Session snapshot unavailable'), { name: 'SessionSnapshotReadError', errorCode: 'currentness_conflict' }), 'currentness_conflict'],
     ['Session cancellation', Object.assign(new Error('Session snapshot unavailable'), { name: 'SessionSnapshotReadError', errorCode: 'cancelled' }), 'cancelled'],
     ['typed errorCode refusal', Object.assign(new Error('Source unavailable'), { errorCode: 'source_unavailable' }), 'source_unavailable'],
+    ['typed Action parameter refusal', Object.assign(new Error('invalid_parameters'), { code: 'invalid_parameters' }), 'invalid_input'],
     ['Artifact owner-only delete refusal', Object.assign(new Error('workflow_definition_delete_forbidden'), { code: 'artifact_access_forbidden' }), 'run_access_denied'],
     ['Artifact read missing', Object.assign(new Error('artifact_not_found'), { code: 'artifact_not_found' }), 'content_unavailable'],
     ['Automation stored content refusal', Object.assign(new Error('automation_stored_content_unavailable'), { code: 'automation_stored_content_unavailable' }), 'content_unavailable'],
@@ -196,7 +293,7 @@ describe('workflow Action refusal classification', () => {
     const events: WorkflowActionFailureDiagnosticV1[] = [];
     const result = normalizeWorkflowActionThrownError(Object.assign(new Error('Session snapshot unavailable'), {
       name: 'SessionSnapshotReadError', errorCode: 'not_found', httpStatus: 404,
-    }), { operation: 'session.trigger.add', durationMs: 1, emit: event => events.push(event) });
+    }), { operation: 'workflow.trigger.add', durationMs: 1, emit: event => events.push(event) });
     expect(WorkflowActionFailureV1Schema.parse(result)).toMatchObject({ ok: false, errorCode: 'target_unavailable',
       details: { code: 'target_unavailable', reason: 'session_unavailable' } });
     expect(events).toEqual([]);
@@ -209,10 +306,21 @@ describe('workflow Action refusal classification', () => {
     const events: WorkflowActionFailureDiagnosticV1[] = [];
     const result = normalizeWorkflowActionThrownError(Object.assign(new Error('Session snapshot unavailable'), {
       name: 'SessionSnapshotReadError', errorCode, ...(errorCode === 'http_error' ? { httpStatus: 503 } : {}),
-    }), { operation: 'session.trigger.add', durationMs: 1, emit: event => events.push(event) });
+    }), { operation: 'workflow.trigger.add', durationMs: 1, emit: event => events.push(event) });
     expect(WorkflowActionFailureV1Schema.parse(result)).toMatchObject({ ok: false, errorCode: 'storage_unavailable' });
     expect(events).toEqual([{ event: 'workflow_action_failure', errorCode: 'storage_unavailable',
-      originalCode: null, httpStatus: null, operation: 'session.trigger.add', durationMs: 1 }]);
+      originalCode: null, httpStatus: null, operation: 'workflow.trigger.add', durationMs: 1 }]);
+  });
+
+  it('explains a stale Event declaration in the Workflow Action result', () => {
+    const failure = normalizeWorkflowActionThrownError(Object.assign(new Error('event_contribution_not_current'), {
+      code: 'event_contribution_not_current',
+    }));
+    expect(failure).toMatchObject({
+      errorCode: 'currentness_conflict',
+      error: expect.stringMatching(/declaration.*changed/i),
+      details: { reason: 'event_contribution_not_current' },
+    });
   });
 
   it('preserves the Account role preparation cause in the content-free diagnostic', () => {

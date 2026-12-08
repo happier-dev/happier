@@ -1,3 +1,4 @@
+import { sanitizeStackTestRunnerEnv } from './utils/test/test_env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -62,7 +63,7 @@ async function createStopFixture(t, { stackName = 'test-stack' } = {}) {
   const spawnDaemon = async (label) => {
     const child = spawnOwnedSleep({
       env: {
-        ...process.env,
+        ...sanitizeStackTestRunnerEnv(process.env),
         HAPPIER_STACK_STACK: stackName,
         HAPPIER_STACK_ENV_FILE: envPath,
         HAPPIER_STACK_CLI_HOME_DIR: cliHomeDir,
@@ -78,7 +79,7 @@ async function createStopFixture(t, { stackName = 'test-stack' } = {}) {
   };
 
   const spawnScript = async (script, label, { owned = true } = {}) => {
-    const child = spawn(process.execPath, ['-e', script], { detached: process.platform !== 'win32', stdio: 'ignore', env: owned ? { ...process.env, HAPPIER_STACK_STACK: stackName, HAPPIER_STACK_ENV_FILE: envPath, HAPPIER_STACK_CLI_HOME_DIR: cliHomeDir, HAPPIER_HOME_DIR: cliHomeDir, HAPPIER_STACK_PROCESS_KIND: 'infra', HAPPIER_TEST_LABEL: label } : { PATH: process.env.PATH, HAPPIER_TEST_LABEL: label } });
+    const child = spawn(process.execPath, ['-e', script], { detached: process.platform !== 'win32', stdio: 'ignore', env: owned ? { ...sanitizeStackTestRunnerEnv(process.env), HAPPIER_STACK_STACK: stackName, HAPPIER_STACK_ENV_FILE: envPath, HAPPIER_STACK_CLI_HOME_DIR: cliHomeDir, HAPPIER_HOME_DIR: cliHomeDir, HAPPIER_STACK_PROCESS_KIND: 'infra', HAPPIER_TEST_LABEL: label } : { PATH: process.env.PATH, HAPPIER_TEST_LABEL: label } });
     children.push(child);
     await waitForProcessAlive({ pid: child.pid, timeoutMs: 2_000, intervalMs: 25, label });
     return child;
@@ -99,9 +100,78 @@ async function createStopFixture(t, { stackName = 'test-stack' } = {}) {
 
 async function writeRuntimeState(path, state) {
   await writeFile(path, JSON.stringify({
-    startedAt: '2026-07-17T08:00:00.000Z',
+    startedAt: new Date().toISOString(),
     ...state,
   }, null, 2) + '\n', 'utf8');
+}
+
+for (const cleanup of ['service stop', 'restart continuation']) {
+  test(`${cleanup} retires a starting daemon that never published an HTTP port`, async (t) => {
+    const fixture = await createStopFixture(t, { stackName: 'starting-daemon-no-port' });
+    const daemon = await fixture.spawnDaemon('starting-daemon');
+    const env = { ...sanitizeStackTestRunnerEnv(process.env), HAPPIER_STACK_STACK: fixture.stackName,
+      HAPPIER_STACK_ENV_FILE: fixture.envPath, HAPPIER_STACK_CLI_HOME_DIR: fixture.cliHomeDir,
+      HAPPIER_STACK_REPO_DIR: fixture.repoRoot };
+    const internalServerUrl = 'http://127.0.0.1:4101';
+    env.HAPPIER_SERVER_URL = internalServerUrl;
+    const daemonEnv = await getDaemonEnv({ baseEnv: env, cliHomeDir: fixture.cliHomeDir,
+      internalServerUrl, publicServerUrl: internalServerUrl, stackName: fixture.stackName });
+    const { statePath } = resolvePreferredStackDaemonStatePaths({ cliHomeDir: fixture.cliHomeDir,
+      serverUrl: internalServerUrl, env: daemonEnv });
+    await mkdir(dirname(statePath), { recursive: true });
+    await writeFile(statePath, JSON.stringify({ pid: daemon.pid, httpPort: 0, startedAt: Date.now() }));
+    await writeRuntimeState(fixture.runtimeStatePath, { stackName: fixture.stackName, ownerPid: null,
+      processes: { daemonPid: daemon.pid },
+      ...(cleanup === 'restart continuation' ? { stopRequest: {
+        requestedBy: 'restart', reason: 'complete interrupted stop', preserveDaemon: false,
+      } } : {}),
+    });
+    const input = { rootDir: fixture.repoRoot, stackName: fixture.stackName,
+      baseDir: fixture.baseDir, env, json: true, noDocker: true, autoSweep: false };
+    const result = cleanup === 'service stop'
+      ? await stopStackServiceWithEnv(input, async () => {})
+      : await completeInterruptedStackStopBeforeStart(input);
+    assert.deepEqual(result.daemonSessionsStopped, {
+      ok: true, skipped: true, reason: 'missing_http_port', stoppedSessionIds: [],
+    });
+    assert.equal(result.finalization.finalized, true);
+    await waitForProcessExit({ pid: daemon.pid });
+    await assert.rejects(access(fixture.runtimeStatePath), { code: 'ENOENT' });
+  });
+}
+
+for (const identity of ['absent', 'reused', 'inconclusive']) {
+  test(`interrupted stop handles an unreachable recorded daemon with no server (${identity})`, async (t) => {
+    const fixture = await createStopFixture(t, { stackName: `reboot-${identity}` });
+    const daemonPid = identity === 'absent' ? 2147483647 : process.pid;
+    const env = { ...sanitizeStackTestRunnerEnv(process.env), HAPPIER_STACK_STACK: fixture.stackName,
+      HAPPIER_STACK_ENV_FILE: fixture.envPath, HAPPIER_STACK_CLI_HOME_DIR: fixture.cliHomeDir,
+      HAPPIER_STACK_REPO_DIR: fixture.repoRoot };
+    const daemonEnv = await getDaemonEnv({ baseEnv: env, cliHomeDir: fixture.cliHomeDir,
+      internalServerUrl: 'http://127.0.0.1:3005', publicServerUrl: 'http://127.0.0.1:3005', stackName: fixture.stackName });
+    const { statePath } = resolvePreferredStackDaemonStatePaths({ cliHomeDir: fixture.cliHomeDir,
+      serverUrl: 'http://127.0.0.1:3005', env: daemonEnv });
+    await mkdir(dirname(statePath), { recursive: true });
+    await writeFile(statePath, JSON.stringify({ pid: daemonPid, httpPort: 0, startedAt: Date.now() }));
+    await writeRuntimeState(fixture.runtimeStatePath, { stackName: fixture.stackName, ownerPid: null,
+      processes: { daemonPid }, ...(identity === 'reused' ? { processInstances: { processes: {
+        daemonPid: { pid: daemonPid, fingerprint: 'prior-boot-incarnation' } } } } : {}),
+      stopRequest: { requestedBy: 'restart', reason: 'reboot recovery', preserveDaemon: false } });
+    const kill = process.kill.bind(process);
+    t.mock.method(process, 'kill', (pid, signal) => {
+      if (pid === daemonPid && identity === 'inconclusive') {
+        throw Object.assign(new Error('unreadable process'), { code: 'EACCES' });
+      }
+      assert.equal(signal, 0, 'no stale or inconclusive process may be signalled');
+      return kill(pid, signal);
+    });
+    const result = await stopStackWithEnv({ rootDir: fixture.rootDir, stackName: fixture.stackName,
+      baseDir: fixture.baseDir, env, json: true, noDocker: true, autoSweep: false });
+    assert.equal(result.finalization?.finalized, identity !== 'inconclusive');
+    if (identity === 'inconclusive') await access(fixture.runtimeStatePath);
+    else await assert.rejects(access(fixture.runtimeStatePath), { code: 'ENOENT' });
+    assert.doesNotThrow(() => kill(process.pid, 0));
+  });
 }
 
 async function waitForFile(path) {
@@ -117,10 +187,10 @@ test('source stack stop preserves runtime custody when retained CLI retirement f
   await writeFile(entrypoint, 'process.exit(23);\n');
   await writeRuntimeState(fixture.runtimeStatePath, { stackName: fixture.stackName, ownerPid: null, processes: {},
     sourceRuntimeLaunch: { entrypoint, cliDir: join(fixture.repoRoot, 'apps', 'cli'), env: {} } });
-  const env = { ...process.env, HAPPIER_STACK_STACK: fixture.stackName,
+  const env = { ...sanitizeStackTestRunnerEnv(process.env), HAPPIER_STACK_STACK: fixture.stackName,
     HAPPIER_STACK_REPO_DIR: fixture.repoRoot, HAPPIER_STACK_CLI_HOME_DIR: fixture.cliHomeDir,
     HAPPIER_HOME_DIR: fixture.cliHomeDir, HAPPIER_STACK_ENV_FILE: fixture.envPath };
-  const daemonEnv = getDaemonEnv({ baseEnv: env, cliHomeDir: fixture.cliHomeDir,
+  const daemonEnv = await getDaemonEnv({ baseEnv: env, cliHomeDir: fixture.cliHomeDir,
     internalServerUrl: 'http://127.0.0.1:3005', publicServerUrl: 'http://127.0.0.1:3005', stackName: fixture.stackName });
   const { lockPath } = resolvePreferredStackDaemonStatePaths({ cliHomeDir: fixture.cliHomeDir,
     serverUrl: 'http://127.0.0.1:3005', env: daemonEnv });
@@ -132,6 +202,89 @@ test('source stack stop preserves runtime custody when retained CLI retirement f
   const retained = JSON.parse(await readFile(fixture.runtimeStatePath, 'utf8'));
   assert.equal(retained.sourceRuntimeLaunch.entrypoint, entrypoint);
 });
+
+test('startup retires an unloadable source bundle and admits the replacement after daemon absence', async (t) => {
+  const fixture = await createStopFixture(t, { stackName: 'source-stop-missing-module' });
+  const entrypoint = join(fixture.baseDir, 'source-stop.mjs');
+  await writeFile(entrypoint, "import './dependency-no-longer-installed.mjs';\n");
+  const daemon = await fixture.spawnDaemon('stale-source-daemon');
+  await writeRuntimeState(fixture.runtimeStatePath, { version: 1, stackName: fixture.stackName,
+    ownerPid: null, processes: { daemonPid: daemon.pid },
+    sourceRuntimeLaunch: { entrypoint, cliDir: join(fixture.repoRoot, 'apps', 'cli'), env: {} },
+    stopRequest: { signal: 'SIGTERM', requestedBy: 'stack restart', reason: 'replace stale source bundle',
+      preserveDaemon: false, requestedAt: new Date().toISOString() } });
+  const env = { ...sanitizeStackTestRunnerEnv(process.env), HAPPIER_STACK_STACK: fixture.stackName,
+    HAPPIER_STACK_REPO_DIR: fixture.repoRoot, HAPPIER_STACK_CLI_HOME_DIR: fixture.cliHomeDir,
+    HAPPIER_HOME_DIR: fixture.cliHomeDir, HAPPIER_STACK_ENV_FILE: fixture.envPath };
+  const internalServerUrl = 'http://127.0.0.1:3005';
+  const daemonEnv = await getDaemonEnv({ baseEnv: env, cliHomeDir: fixture.cliHomeDir,
+    internalServerUrl, publicServerUrl: internalServerUrl, stackName: fixture.stackName });
+  const { statePath } = resolvePreferredStackDaemonStatePaths({ cliHomeDir: fixture.cliHomeDir,
+    serverUrl: internalServerUrl, env: daemonEnv });
+  await mkdir(dirname(statePath), { recursive: true });
+  await writeFile(statePath, JSON.stringify({ pid: daemon.pid, httpPort: 3005 }));
+  daemon.kill('SIGTERM');
+  await waitForProcessExit({ pid: daemon.pid, timeoutMs: 2_000, intervalMs: 25, label: 'prior source daemon exit' });
+
+  const result = await completeInterruptedStackStopBeforeStart({ rootDir: fixture.rootDir,
+    stackName: fixture.stackName, baseDir: fixture.baseDir, env, json: true, noDocker: true, autoSweep: false });
+  assert.equal(result.finalization?.finalized, true);
+  assert.equal(isAlive(daemon.pid), false);
+  await withStackRuntimeStartClaim(fixture.runtimeStatePath, { stackName: fixture.stackName }, async ({ recordStart }) => {
+    await recordStart({ stackName: fixture.stackName, script: 'replacement', ownerPid: process.pid, ports: {} });
+  });
+  const replacement = JSON.parse(await readFile(fixture.runtimeStatePath, 'utf8'));
+  assert.equal(replacement.ownerPid, process.pid);
+  assert.equal(replacement.stopRequest, null);
+});
+
+for (const owner of ['absent', 'prior-boot', 'live']) {
+  test(`startup completes stale-dependency cleanup only after owner retirement (${owner})`, async (t) => {
+    const fixture = await createStopFixture(t, { stackName: `stale-dependencies-${owner}` });
+    const bundleDir = join(fixture.baseDir, 'retained-source');
+    const cliDir = join(bundleDir, 'apps', 'cli');
+    const entrypoint = join(cliDir, 'src', 'index.mjs');
+    await mkdir(dirname(entrypoint), { recursive: true });
+    await writeFile(entrypoint, 'throw new Error("retired source must not be launched");\n');
+    // A pre-refresh capture cannot launch against the replacement dependency tree.
+    await writeFile(join(bundleDir, 'source-bundle.json'), JSON.stringify({ dependencyPublication: null }));
+    const ownerPid = owner === 'absent' ? 2147483647 : process.pid;
+    const startedAt = owner === 'prior-boot' ? '1970-01-01T00:00:01.000Z' : new Date().toISOString();
+    await writeRuntimeState(fixture.runtimeStatePath, { version: 1, stackName: fixture.stackName,
+      ownerPid, startedAt, processes: { daemonPid: 2147483646 },
+      sourceRuntimeLaunch: { entrypoint, cliDir, env: {} },
+      stopRequest: { requestedBy: 'stack restart', reason: 'recover retained source after reboot',
+        preserveDaemon: false, requestedAt: new Date().toISOString() } });
+    const signal = process.kill.bind(process);
+    t.mock.method(process, 'kill', (pid, requestedSignal) => {
+      assert.equal(requestedSignal, 0, 'recovery must not signal a stale or unconfirmed process');
+      return signal(pid, requestedSignal);
+    });
+    const resume = () => completeInterruptedStackStopBeforeStart({ rootDir: fixture.rootDir,
+      stackName: fixture.stackName, baseDir: fixture.baseDir,
+      env: { ...sanitizeStackTestRunnerEnv(process.env), HAPPIER_STACK_STACK: fixture.stackName,
+        HAPPIER_STACK_ENV_FILE: fixture.envPath, HAPPIER_STACK_CLI_HOME_DIR: fixture.cliHomeDir,
+        HAPPIER_STACK_REPO_DIR: fixture.repoRoot }, json: true, noDocker: true, autoSweep: false,
+    }, {
+      // OS shutdown refusal: the live owner has not exited; never signal the test runner.
+      requestLifecycleOwnerShutdownImpl: async () => ({ killed: false, reason: 'ownership_inconclusive' }),
+    });
+    if (owner === 'live') {
+      await assert.rejects(resume, { code: 'ESTACKRUNTIMECLEANUPINCOMPLETE' });
+      assert.equal(JSON.parse(await readFile(fixture.runtimeStatePath, 'utf8')).ownerPid, process.pid);
+      return;
+    }
+    const result = await resume();
+    assert.equal(result.finalization?.finalized, true);
+    await assert.rejects(access(fixture.runtimeStatePath), { code: 'ENOENT' });
+    await withStackRuntimeStartClaim(fixture.runtimeStatePath, { stackName: fixture.stackName }, async ({ recordStart }) => {
+      await recordStart({ stackName: fixture.stackName, script: 'replacement', ownerPid: process.pid, ports: {} });
+    });
+    const replacement = JSON.parse(await readFile(fixture.runtimeStatePath, 'utf8'));
+    assert.equal(replacement.ownerPid, process.pid);
+    assert.equal(replacement.stopRequest, null);
+  });
+}
 
 test('explicit-stop fallback applies canonical grace only to persisted server process roles', async (t) => {
   const fixture = await createStopFixture(t, { stackName: 'server-role-grace' });
@@ -169,7 +322,7 @@ test('explicit-stop fallback applies canonical grace only to persisted server pr
     stackName: fixture.stackName,
     baseDir: fixture.baseDir,
     env: {
-      ...process.env,
+      ...sanitizeStackTestRunnerEnv(process.env),
       HAPPIER_STACK_STACK: fixture.stackName,
       HAPPIER_STACK_ENV_FILE: fixture.envPath,
       HAPPIER_STACK_CLI_HOME_DIR: fixture.cliHomeDir,
@@ -203,7 +356,7 @@ test('stop cleanup retires a real legacy Expo without runtime state and preserve
   await writePidState(expoStatePath, { pid: expo.pid, projectDir: join(fixture.repoRoot, 'apps', 'ui') });
   const result = await stopStackWithEnv({
     rootDir: fixture.repoRoot, stackName: fixture.stackName, baseDir: fixture.baseDir,
-    env: { ...process.env, HAPPIER_STACK_STACK: fixture.stackName, HAPPIER_STACK_ENV_FILE: fixture.envPath,
+    env: { ...sanitizeStackTestRunnerEnv(process.env), HAPPIER_STACK_STACK: fixture.stackName, HAPPIER_STACK_ENV_FILE: fixture.envPath,
       HAPPIER_STACK_CLI_HOME_DIR: fixture.cliHomeDir },
     json: true, noDocker: true, autoSweep: false,
   });
@@ -231,7 +384,7 @@ test('stop cleanup attempts a runtime-recorded Expo pid only once when Expo stat
     stackName: fixture.stackName,
     baseDir: fixture.baseDir,
     env: {
-      ...process.env,
+      ...sanitizeStackTestRunnerEnv(process.env),
       HAPPIER_STACK_STACK: fixture.stackName,
       HAPPIER_STACK_ENV_FILE: fixture.envPath,
       HAPPIER_STACK_CLI_HOME_DIR: fixture.cliHomeDir,
@@ -275,7 +428,7 @@ test('stopStackWithEnv reclaims only a fully identified legacy dev-target tunnel
     stackName: fixture.stackName,
     baseDir: fixture.baseDir,
     env: {
-      ...process.env,
+      ...sanitizeStackTestRunnerEnv(process.env),
       HAPPIER_STACK_STACK: fixture.stackName,
       HAPPIER_STACK_ENV_FILE: fixture.envPath,
       HAPPIER_STACK_CLI_HOME_DIR: fixture.cliHomeDir,
@@ -335,7 +488,7 @@ test('stale Expo state pointing at a definitively unowned reused pid does not bl
 
   const result = await stopStackWithEnv({
     rootDir: fixture.repoRoot, stackName: fixture.stackName, baseDir: fixture.baseDir,
-    env: { ...process.env, HAPPIER_STACK_STACK: fixture.stackName, HAPPIER_STACK_ENV_FILE: fixture.envPath, HAPPIER_STACK_SERVER_COMPONENT: 'happier-server' },
+    env: { ...sanitizeStackTestRunnerEnv(process.env), HAPPIER_STACK_STACK: fixture.stackName, HAPPIER_STACK_ENV_FILE: fixture.envPath, HAPPIER_STACK_SERVER_COMPONENT: 'happier-server' },
     json: true, noDocker: true, autoSweep: false,
   });
 
@@ -355,14 +508,14 @@ test('startup waits for active canonical cleanup and does not execute cleanup tw
   let cleanupCalls = 0;
   const stopPromise = stopStackWithEnv({
     rootDir: fixture.repoRoot, stackName: fixture.stackName, baseDir: fixture.baseDir,
-    env: { ...process.env, HAPPIER_STACK_STACK: fixture.stackName, HAPPIER_STACK_ENV_FILE: fixture.envPath, HAPPIER_STACK_SERVER_COMPONENT: 'happier-server' },
+    env: { ...sanitizeStackTestRunnerEnv(process.env), HAPPIER_STACK_STACK: fixture.stackName, HAPPIER_STACK_ENV_FILE: fixture.envPath, HAPPIER_STACK_SERVER_COMPONENT: 'happier-server' },
     json: true, noDocker: false, autoSweep: false, expectedOwnerPid: ownerPid, expectedOwnerStartedAt: ownerStartedAt,
   }, { stopHappyServerManagedInfraImpl: async () => { cleanupCalls += 1; cleanupEntered(); await cleanupRelease; return { ok: true }; } });
   await entered;
   let startupCompleted = false;
   const startupPromise = completeInterruptedStackStopBeforeStart({
     rootDir: fixture.repoRoot, stackName: fixture.stackName, baseDir: fixture.baseDir,
-    env: { ...process.env, HAPPIER_STACK_STACK: fixture.stackName, HAPPIER_STACK_ENV_FILE: fixture.envPath, HAPPIER_STACK_SERVER_COMPONENT: 'happier-server' },
+    env: { ...sanitizeStackTestRunnerEnv(process.env), HAPPIER_STACK_STACK: fixture.stackName, HAPPIER_STACK_ENV_FILE: fixture.envPath, HAPPIER_STACK_SERVER_COMPONENT: 'happier-server' },
     json: true, noDocker: false, autoSweep: false,
   }, { stopHappyServerManagedInfraImpl: async () => { cleanupCalls += 1; return { ok: true }; } })
     .then((result) => { startupCompleted = true; return result; });
@@ -388,7 +541,7 @@ test('startup reclaims an abandoned cleanup executor and finalizes before ordina
   let cleanupCalls = 0;
   const result = await completeInterruptedStackStopBeforeStart({
     rootDir: fixture.repoRoot, stackName: fixture.stackName, baseDir: fixture.baseDir,
-    env: { ...process.env, HAPPIER_STACK_STACK: fixture.stackName, HAPPIER_STACK_ENV_FILE: fixture.envPath, HAPPIER_STACK_SERVER_COMPONENT: 'happier-server' },
+    env: { ...sanitizeStackTestRunnerEnv(process.env), HAPPIER_STACK_STACK: fixture.stackName, HAPPIER_STACK_ENV_FILE: fixture.envPath, HAPPIER_STACK_SERVER_COMPONENT: 'happier-server' },
     json: true, noDocker: false, autoSweep: false,
   }, { stopHappyServerManagedInfraImpl: async () => { cleanupCalls += 1; return { ok: true }; } });
   assert.equal(result.finalization?.reason, 'deleted');
@@ -425,7 +578,7 @@ test('startup completes an interrupted ownerless stop transaction without mistak
     stackName: fixture.stackName,
     baseDir: fixture.baseDir,
     env: {
-      ...process.env,
+      ...sanitizeStackTestRunnerEnv(process.env),
       HAPPIER_STACK_STACK: fixture.stackName,
       HAPPIER_STACK_ENV_FILE: fixture.envPath,
       HAPPIER_STACK_SERVER_COMPONENT: 'happier-server',
@@ -456,7 +609,7 @@ test('startup leaves failed or inconclusive canonical cleanup fenced', async (t)
     await assert.rejects(
       () => completeInterruptedStackStopBeforeStart({
         rootDir: fixture.repoRoot, stackName: fixture.stackName, baseDir: fixture.baseDir,
-        env: { ...process.env, HAPPIER_STACK_STACK: fixture.stackName, HAPPIER_STACK_ENV_FILE: fixture.envPath, HAPPIER_STACK_SERVER_COMPONENT: 'happier-server' },
+        env: { ...sanitizeStackTestRunnerEnv(process.env), HAPPIER_STACK_STACK: fixture.stackName, HAPPIER_STACK_ENV_FILE: fixture.envPath, HAPPIER_STACK_SERVER_COMPONENT: 'happier-server' },
         json: true, noDocker: false, autoSweep: false,
       }, { stopHappyServerManagedInfraImpl: async () => ({ ok: false, reason }) }),
       (error) => error?.code === 'ESTACKRUNTIMECLEANUPINCOMPLETE',
@@ -472,7 +625,7 @@ test('ordinary startup without a stop marker does not acquire the cleanup execut
   await writeFile(join(fixture.baseDir, 'stack.cleanup-executor.lock'), JSON.stringify({ pid: process.pid, createdAtMs: Date.now(), updatedAtMs: Date.now() }), 'utf8');
   const result = await completeInterruptedStackStopBeforeStart({
     rootDir: fixture.repoRoot, stackName: fixture.stackName, baseDir: fixture.baseDir,
-    env: { ...process.env, HAPPIER_STACK_STACK: fixture.stackName, HAPPIER_STACK_ENV_FILE: fixture.envPath },
+    env: { ...sanitizeStackTestRunnerEnv(process.env), HAPPIER_STACK_STACK: fixture.stackName, HAPPIER_STACK_ENV_FILE: fixture.envPath },
     json: true, noDocker: true,
   }, { cleanupExecutorLockOptions: { timeoutMs: 30, pollIntervalMs: 5 } });
   assert.deepEqual(result, { completed: false, reason: 'no_stop_request' });
@@ -486,7 +639,7 @@ test('service termination and canonical cleanup share one cleanup executor', asy
   let serviceStops = 0;
   const result = await stopStackServiceWithEnv({
     rootDir: fixture.repoRoot, stackName: fixture.stackName, baseDir: fixture.baseDir,
-    env: { ...process.env, HAPPIER_STACK_STACK: fixture.stackName, HAPPIER_STACK_ENV_FILE: fixture.envPath },
+    env: { ...sanitizeStackTestRunnerEnv(process.env), HAPPIER_STACK_STACK: fixture.stackName, HAPPIER_STACK_ENV_FILE: fixture.envPath },
     json: true, noDocker: true, autoSweep: false,
     stopAttribution: { requestedBy: 'service stop', reason: 'test service stop' },
   }, async () => {
@@ -518,7 +671,7 @@ test('watchdog stop fails successor admission closed during cleanup and permits 
     stackName: fixture.stackName,
     baseDir: fixture.baseDir,
     env: {
-      ...process.env,
+      ...sanitizeStackTestRunnerEnv(process.env),
       HAPPIER_STACK_STACK: fixture.stackName,
       HAPPIER_STACK_ENV_FILE: fixture.envPath,
       HAPPIER_STACK_CLI_HOME_DIR: fixture.cliHomeDir,
@@ -600,7 +753,7 @@ test('watchdog stale preserveDaemon false cannot downgrade a fresher true stop r
     stackName: fixture.stackName,
     baseDir: fixture.baseDir,
     env: {
-      ...process.env,
+      ...sanitizeStackTestRunnerEnv(process.env),
       HAPPIER_STACK_STACK: fixture.stackName,
       HAPPIER_STACK_ENV_FILE: fixture.envPath,
       HAPPIER_STACK_CLI_HOME_DIR: fixture.cliHomeDir,
@@ -648,7 +801,7 @@ test('watchdog cleanup failure retains exact owner-death attribution', async (t)
     stackName: fixture.stackName,
     baseDir: fixture.baseDir,
     env: {
-      ...process.env,
+      ...sanitizeStackTestRunnerEnv(process.env),
       HAPPIER_STACK_STACK: fixture.stackName,
       HAPPIER_STACK_ENV_FILE: fixture.envPath,
       HAPPIER_STACK_CLI_HOME_DIR: fixture.cliHomeDir,
@@ -691,7 +844,7 @@ test('stopStackWithEnv stops every recorded daemon pid in daemonPids', async (t)
     stackName: fixture.stackName,
     baseDir: fixture.baseDir,
     env: {
-      ...process.env,
+      ...sanitizeStackTestRunnerEnv(process.env),
       HAPPIER_STACK_STACK: fixture.stackName,
       HAPPIER_STACK_ENV_FILE: fixture.envPath,
       HAPPIER_STACK_CLI_HOME_DIR: fixture.cliHomeDir,
@@ -720,7 +873,7 @@ test('stopStackWithEnv requests the lifecycle owner before fallback child termin
   const child = await fixture.spawnScript(`const { existsSync, writeFileSync } = require('node:fs'); process.on('SIGTERM', () => { writeFileSync(${JSON.stringify(childObservation)}, existsSync(${JSON.stringify(ownerMarker)}) ? 'owner-first' : 'child-first'); process.exit(0); }); writeFileSync(${JSON.stringify(childReady)}, 'ready'); setInterval(() => {}, 1000);`, 'server-child');
   await Promise.all([waitForFile(ownerReady), waitForFile(childReady)]);
   await writeRuntimeState(fixture.runtimeStatePath, { version: 1, stackName: fixture.stackName, ownerPid: owner.pid, processes: { serverPid: child.pid } });
-  await stopStackWithEnv({ rootDir: fixture.repoRoot, stackName: fixture.stackName, baseDir: fixture.baseDir, env: { ...process.env, HAPPIER_STACK_STACK: fixture.stackName, HAPPIER_STACK_ENV_FILE: fixture.envPath, HAPPIER_STACK_CLI_HOME_DIR: fixture.cliHomeDir }, json: true, noDocker: true });
+  await stopStackWithEnv({ rootDir: fixture.repoRoot, stackName: fixture.stackName, baseDir: fixture.baseDir, env: { ...sanitizeStackTestRunnerEnv(process.env), HAPPIER_STACK_STACK: fixture.stackName, HAPPIER_STACK_ENV_FILE: fixture.envPath, HAPPIER_STACK_CLI_HOME_DIR: fixture.cliHomeDir }, json: true, noDocker: true });
   await waitForProcessExit({ pid: child.pid, timeoutMs: 5_000, intervalMs: 25, label: 'server child' });
   assert.equal(await readFile(childObservation, 'utf8'), 'owner-first');
 });
@@ -740,7 +893,7 @@ test('stopStackWithEnv retains runtime state and reports cleanup_incomplete when
     stackName: fixture.stackName,
     baseDir: fixture.baseDir,
     env: {
-      ...process.env,
+      ...sanitizeStackTestRunnerEnv(process.env),
       HAPPIER_STACK_STACK: fixture.stackName,
       HAPPIER_STACK_ENV_FILE: fixture.envPath,
       HAPPIER_STACK_CLI_HOME_DIR: fixture.cliHomeDir,
@@ -777,7 +930,7 @@ test('stopStackWithEnv finalizes when a reused lifecycle-owner pid is definitive
     rootDir: fixture.repoRoot,
     stackName: fixture.stackName,
     baseDir: fixture.baseDir,
-    env: { ...process.env, HAPPIER_STACK_STACK: fixture.stackName, HAPPIER_STACK_ENV_FILE: fixture.envPath, HAPPIER_STACK_CLI_HOME_DIR: fixture.cliHomeDir },
+    env: { ...sanitizeStackTestRunnerEnv(process.env), HAPPIER_STACK_STACK: fixture.stackName, HAPPIER_STACK_ENV_FILE: fixture.envPath, HAPPIER_STACK_CLI_HOME_DIR: fixture.cliHomeDir },
     json: true,
     noDocker: true,
     autoSweep: false,
@@ -811,7 +964,7 @@ test('stopStackWithEnv finalizes past definitively unowned reused runtime member
     stackName: fixture.stackName,
     baseDir: fixture.baseDir,
     env: {
-      ...process.env,
+      ...sanitizeStackTestRunnerEnv(process.env),
       HAPPIER_STACK_STACK: fixture.stackName,
       HAPPIER_STACK_ENV_FILE: fixture.envPath,
       HAPPIER_STACK_CLI_HOME_DIR: fixture.cliHomeDir,
@@ -843,7 +996,7 @@ test('stopStackWithEnv keeps inconclusive runtime member ownership fenced', asyn
     stackName: fixture.stackName,
     baseDir: fixture.baseDir,
     env: {
-      ...process.env,
+      ...sanitizeStackTestRunnerEnv(process.env),
       HAPPIER_STACK_STACK: fixture.stackName,
       HAPPIER_STACK_ENV_FILE: fixture.envPath,
       HAPPIER_STACK_CLI_HOME_DIR: fixture.cliHomeDir,
@@ -868,7 +1021,7 @@ test('stopStackWithEnv keeps an inconclusive lifecycle-owner cleanup fenced', as
   });
   const result = await stopStackWithEnv({
     rootDir: fixture.repoRoot, stackName: fixture.stackName, baseDir: fixture.baseDir,
-    env: { ...process.env, HAPPIER_STACK_STACK: fixture.stackName, HAPPIER_STACK_ENV_FILE: fixture.envPath },
+    env: { ...sanitizeStackTestRunnerEnv(process.env), HAPPIER_STACK_STACK: fixture.stackName, HAPPIER_STACK_ENV_FILE: fixture.envPath },
     json: true, noDocker: true, autoSweep: false,
   }, {
     requestLifecycleOwnerShutdownImpl: async () => ({ killed: false, reason: 'ownership_inconclusive' }),
@@ -888,7 +1041,7 @@ test('stopStackWithEnv finalizes only after managed-infra and owned-sweep cleanu
     stackName: fixture.stackName,
     baseDir: fixture.baseDir,
     env: {
-      ...process.env,
+      ...sanitizeStackTestRunnerEnv(process.env),
       HAPPIER_STACK_STACK: fixture.stackName,
       HAPPIER_STACK_ENV_FILE: fixture.envPath,
       HAPPIER_STACK_CLI_HOME_DIR: fixture.cliHomeDir,
@@ -918,7 +1071,7 @@ test('stopStackWithEnv deletes state when owned sweep confirms a previously time
     rootDir: fixture.repoRoot,
     stackName: fixture.stackName,
     baseDir: fixture.baseDir,
-    env: { ...process.env, HAPPIER_STACK_STACK: fixture.stackName, HAPPIER_STACK_ENV_FILE: fixture.envPath, HAPPIER_STACK_CLI_HOME_DIR: fixture.cliHomeDir },
+    env: { ...sanitizeStackTestRunnerEnv(process.env), HAPPIER_STACK_STACK: fixture.stackName, HAPPIER_STACK_ENV_FILE: fixture.envPath, HAPPIER_STACK_CLI_HOME_DIR: fixture.cliHomeDir },
     json: true,
     noDocker: true,
     autoSweep: true,
@@ -958,7 +1111,7 @@ test('stopStackWithEnv preserveDaemon preserves daemonPids and keeps runtime sta
     stackName: fixture.stackName,
     baseDir: fixture.baseDir,
     env: {
-      ...process.env,
+      ...sanitizeStackTestRunnerEnv(process.env),
       HAPPIER_STACK_STACK: fixture.stackName,
       HAPPIER_STACK_ENV_FILE: fixture.envPath,
       HAPPIER_STACK_CLI_HOME_DIR: fixture.cliHomeDir,

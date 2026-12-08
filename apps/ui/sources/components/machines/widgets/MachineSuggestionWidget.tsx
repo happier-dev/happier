@@ -20,7 +20,7 @@ import { useStorageCollect } from '@/components/machines/storage/StorageCollectT
 import { StorageItemRow, StorageVerdictPill } from '@/components/machines/storage/StorageItemRow';
 import { describeStorageVerdict, storageReasonLabel, storageEvidenceLabel } from '@/components/machines/storage/storageReasonPresentation';
 import { StorageVolumeRow } from '@/components/machines/storage/StorageVolumes';
-import { selectStorageHeadlineVolume } from '@/components/machines/storage/storageViewModel';
+import { selectStorageHeadlineVolume, selectStorageTabView } from '@/components/machines/storage/storageViewModel';
 import {
   VitalsSubLine,
   VitalsValue,
@@ -46,6 +46,7 @@ import {
   MachineWidgetSectionLabel,
   MachineWidgetState,
   MachineWidgetTwoColumns,
+  readStorageWidgetFreshness,
   useMachineWidgetFreshness,
   useMachineWidgetMachine,
   useMachineWidgetSize,
@@ -577,10 +578,13 @@ function MachineSuggestionFallback(
   const storage = useMachineStorageSummary(props.target);
   const open = useOpenMachinePage(props.target);
   useMachineWidgetFreshness(
-    storage.offline ? { kind: 'offline' } : { kind: 'live' },
+    readStorageWidgetFreshness(selectStorageTabView({
+      status: storage.status, enabled: storage.enabled, summary: storage.summary,
+      offline: storage.offline, recipient: facts.recipient,
+    })),
     props.testID,
   );
-  const items = storage.summary?.suggestionsTop ?? EMPTY_ITEMS;
+  const items = storage.summary?.suggestionsSafeTop ?? storage.summary?.suggestionsTop ?? EMPTY_ITEMS;
   const safe = React.useMemo(
     () => items.filter((item) => item.verdict === 'safe' && item.collectable),
     [items],
@@ -634,7 +638,8 @@ function MachineSuggestionFallback(
       />
     );
   }
-  const bytes = safe.reduce((sum, item) => sum + item.size.freesBytes, 0);
+  const bytes = storage.summary.suggestionsSafeFreesBytes ?? safe.reduce((sum, item) => sum + item.size.freesBytes, 0);
+  const count = storage.summary.suggestionsSafeTotalCount ?? safe.length;
   const parts = machineBytesParts(bytes, 'storage');
   const hero = (
     <View testID={`${props.testID}.hero`} style={styles.hero}>
@@ -648,7 +653,7 @@ function MachineSuggestionFallback(
       </View>
       <VitalsSubLine>
         {t('machines.widgets.body.suggestion.verified', {
-          count: safe.length,
+          count,
           machine: facts.name,
         })}
       </VitalsSubLine>
@@ -671,7 +676,7 @@ function MachineSuggestionFallback(
       <View testID={`${props.testID}.rows`} style={styles.rows}>
         <MachineWidgetSectionLabel
           label={t('machines.widgets.body.suggestion.largestOf', {
-            count: safe.length,
+            count,
           })}
           meta={t('machines.widgets.body.worktrees.size')}
         />

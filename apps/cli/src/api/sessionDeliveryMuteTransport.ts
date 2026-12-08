@@ -1,3 +1,4 @@
+import { readAccountDeliveryPresence } from '@/notifications/activity/accountDeliveryPresence';
 import axios from '@/api/client/credentialAxios';
 import { resolveSessionFollowActionRequest, parseSessionFollowActionResponse } from '@happier-dev/protocol/sessions/follow/actionTransport';
 import type { FollowDeliveryMuteScopeV1, FollowReceiverRefV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
@@ -18,6 +19,10 @@ export async function readSessionDeliveryMutedScopes(input: SessionDeliveryMuteR
     if (input.receiver.kind === 'account' && (!input.serverHttpBaseUrl?.trim()
         || !('accountId' in input) || !input.accountId.trim()
         || readAccountIdFromToken(input.token) !== input.accountId || input.authorizeRequest)) return null;
+    if (input.receiver.kind === 'account' && input.serverHttpBaseUrl) {
+        const held = readAccountDeliveryPresence({ token: input.token, serverHttpBaseUrl: input.serverHttpBaseUrl });
+        if (held) return held.muteScopes;
+    }
     const actionInput = { receiver: input.receiver };
     const request = resolveSessionFollowActionRequest('session.delivery.mute.list', actionInput);
     try {

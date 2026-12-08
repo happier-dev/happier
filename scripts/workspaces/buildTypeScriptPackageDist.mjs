@@ -20,13 +20,16 @@ import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { StringDecoder } from 'node:string_decoder';
-import ts from 'typescript';
+import { createDistTypeScriptProjectConfig, DIST_TEST_EXCLUDES } from './distTypeScriptProjectConfig.mjs';
+export { createDistTypeScriptProjectConfig } from './distTypeScriptProjectConfig.mjs';
 import { exitWithCommandResult, runCommand } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 import { resolveRemoteCommandPolicy } from '../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs';
 import { runWorkspaceBuildAdmission } from '../../apps/stack/scripts/utils/proc/workspace_build_admission.mjs';
 
 import { assertNoMissingLocalImports } from './distLocalImports.mjs';
 import { copyDirectoryContents } from './copyDirectoryContents.mjs';
+import { pruneRetiredCompilerOutputs, readTypeScriptBuildInputFileNames } from './pruneRetiredCompilerOutputs.mjs';
+export { readTypeScriptBuildInputFileNames } from './pruneRetiredCompilerOutputs.mjs';
 import {
   WORKSPACE_PACKAGE_BUILD_INPUT_RECORD,
   collectPackageBuildOutputTargets,
@@ -52,9 +55,6 @@ const DIST_BUILD_WORKER_FLAG = '--happier-dist-build-worker';
 const DIST_BUILD_RESULT_PREFIX = '\u001ehappier-dist-build-result:';
 const PERSISTENT_COMPILER_WORK_DIR_NAME = '.happier';
 const PERSISTENT_COMPILER_WORK_SUBDIR = 'typescript-package-build';
-const DIST_TEST_EXCLUDES = ['test', 'spec', 'testSupport', 'test-d']
-  .flatMap((kind) => [`**/*.${kind}.ts`, `**/*.${kind}.tsx`]);
-const DIST_TEST_SOURCE_PATTERN = /\.(?:test|spec|testSupport|test-d)\.tsx?$/u;
 
 function rand() {
   return Math.random().toString(16).slice(2);
@@ -177,14 +177,14 @@ async function runStagedOutputScripts({
   resolvePnpmCommandInvocationImpl,
 }) {
   for (const scriptName of stagedOutputScripts) {
-    await withWorkspaceOutputScriptArgs({ packageDir, scriptName, env }, async (args) => {
+    await withWorkspaceOutputScriptArgs({ packageDir, scriptName, env }, async (args, childEnv) => {
       const invocation = resolvePnpmCommandInvocationImpl(args, {
         npmExecPath: env.npm_execpath,
       });
       const result = await runCommandImpl(invocation.command, invocation.args, {
         ownedProcessGroup: true,
         cwd: packageDir,
-        env,
+        env: childEnv,
         stdio,
         ...(invocation.windowsVerbatimArguments
           ? { windowsVerbatimArguments: invocation.windowsVerbatimArguments }
@@ -250,52 +250,6 @@ function withOutputCompilerArgs(args, outputDir, tsBuildInfoFile) {
     '--tsBuildInfoFile',
     tsBuildInfoFile,
   ];
-}
-
-export function createDistTypeScriptProjectConfig({ projectPath, compilerOptions = {} }) {
-  const projectDir = dirname(projectPath);
-  // The retained TypeScript API owns config parsing and effective type roots.
-  // Compilation and option validation use resolveTypeScriptCliInvocation.
-  const config = ts.getParsedCommandLineOfConfigFile(projectPath, {}, {
-    ...ts.sys,
-    onUnRecoverableConfigFileDiagnostic(diagnostic) {
-      throw new Error(ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n'));
-    },
-  });
-  const exclude = config.raw.exclude ?? [
-    'node_modules', 'bower_components', 'jspm_packages',
-    ...(config.options.outDir ? [config.options.outDir] : []),
-  ];
-  const distConfig = {
-    extends: projectPath,
-    // An isolated compiler tree lives outside the package. Default @types
-    // lookup follows the top-level config, so anchor it to the original project.
-    // Explicit roots retain the path base of the config that defines them.
-    compilerOptions: {
-      ...(!config.options.typeRoots ? {
-        typeRoots: ts.getEffectiveTypeRoots(config.options, {
-          getCurrentDirectory: () => projectDir,
-        }),
-      } : {}),
-      ...compilerOptions,
-      ...(compilerOptions.paths ? {
-        paths: {
-          ...Object.fromEntries(Object.entries(config.options.paths ?? {}).map(([key, targets]) => [key,
-            targets.map(target => resolve(config.options.baseUrl ?? config.options.pathsBasePath ?? projectDir, target))])),
-          ...compilerOptions.paths,
-        },
-      } : {}),
-    },
-    exclude: [...exclude, ...DIST_TEST_EXCLUDES].map((path) => resolve(projectDir, path)),
-    // Explicit roots are not affected by exclude; preserve production roots
-    // while removing test roots even when a package uses a files list.
-    ...(Array.isArray(config.raw.files) ? {
-      files: config.raw.files
-        .filter((path) => !DIST_TEST_SOURCE_PATTERN.test(path))
-        .map((path) => resolve(projectDir, path)),
-    } : {}),
-  };
-  return distConfig;
 }
 
 export async function withDistProjectCompilerArgs(args, compilerWorkTree) {
@@ -383,7 +337,6 @@ async function runAdmittedPackageDistBuild({ packageDir, args, env, stdio, lockP
     }
   };
   const result = await runWorkspaceBuildAdmission({
-    dependencyInstallDir: packageDir,
     command: process.execPath,
     args: [fileURLToPath(import.meta.url), DIST_BUILD_WORKER_FLAG, JSON.stringify({ args, stdio })],
     locks: [{ path: lockPath, errorLabel }], cwd: packageDir, repoDir: repoRoot, env,
@@ -430,12 +383,6 @@ function isDescendantPath(parentPath, candidatePath) {
     && !relation.startsWith(`..${sep}`)
     && !isAbsolute(relation)
   );
-}
-
-export function readTypeScriptBuildInputFileNames(tsBuildInfoFile) {
-  const buildInfo = JSON.parse(readFileSync(tsBuildInfoFile, 'utf8'));
-  if (!Array.isArray(buildInfo?.fileNames)) throw new Error('Invalid TypeScript compiler input inventory');
-  return buildInfo.fileNames;
 }
 
 function compilerCacheNeedsReset({
@@ -494,42 +441,6 @@ async function preparePersistentCompilerWorkTree(compilerWorkTree, { packageDir,
     await rm(compilerWorkTree.workDir, { recursive: true, force: true });
   }
   await mkdir(compilerWorkTree.outputDir, { recursive: true });
-}
-
-async function pruneRetiredCompilerOutputs({ packageDir, compilerWorkTree, compilerArgs }) {
-  const { outputDir, tsBuildInfoFile, projectPath } = compilerWorkTree;
-  // Without incremental metadata the next build already resets the output
-  // tree. The compiler's full input inventory includes imported sources that
-  // need not be roots of the project config.
-  if (!existsSync(tsBuildInfoFile)) return;
-  const configPath = join(compilerWorkTree.workDir, 'tsconfig.dist.json');
-  const config = ts.getParsedCommandLineOfConfigFile(configPath, ts.parseCommandLine(compilerArgs).options, {
-    ...ts.sys,
-    onUnRecoverableConfigFileDiagnostic(diagnostic) {
-      throw new Error(ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n'));
-    },
-  });
-  const sourcePathBases = [dirname(tsBuildInfoFile), dirname(projectPath), packageDir];
-  config.fileNames = readTypeScriptBuildInputFileNames(tsBuildInfoFile)
-    .filter(fileName => typeof fileName === 'string')
-    .map(fileName => sourcePathBases.map(base => resolve(base, fileName)).find(path => existsSync(path)))
-    .filter(path => path !== undefined)
-    // getOutputFileNames looks inputs up in their TypeScript-normalized
-    // (forward-slash) form, so native Windows paths must match it.
-    .map(path => ts.normalizePath(path));
-  // Resolve the shared output base once; getOutputFileNames otherwise derives
-  // it from every input for every file when rootDir was implicit.
-  config.options.rootDir ??= ts.getCommonSourceDirectoryOfConfig(config, !ts.sys.useCaseSensitiveFileNames);
-  const expected = new Set(config.fileNames.flatMap(fileName =>
-    ts.getOutputFileNames(config, fileName, !ts.sys.useCaseSensitiveFileNames).map(path => resolve(path))));
-  const prune = async (directory) => {
-    for (const entry of await readdir(directory, { withFileTypes: true })) {
-      const path = join(directory, entry.name);
-      if (entry.isDirectory()) await prune(path);
-      else if (!expected.has(path)) await rm(path, { force: true });
-    }
-  };
-  await prune(outputDir);
 }
 
 async function rewritePromotedTypeScriptSourceMap({
@@ -793,6 +704,7 @@ export async function buildTypeScriptPackageDist({
       const invocation = resolveTypeScriptCliInvocationImpl({
         repoRoot,
         invocationKind: 'build',
+        args: compilerArgs,
         workspaceDir: resolvedPackageDir,
         processExecPath: process.execPath,
         env: stagedBuildEnv,
@@ -801,10 +713,10 @@ export async function buildTypeScriptPackageDist({
       try {
         await runChecked(
           invocation.command,
-          [...(invocation.argsPrefix ?? []), ...compilerArgs],
+          [...(invocation.argsPrefix ?? []), ...compilerArgs, ...(invocation.compilerThreadArgs ?? [])],
           {
             cwd: resolvedPackageDir,
-            env: stagedBuildEnv,
+            env: { ...stagedBuildEnv, ...invocation.compilerThreadEnv },
             stdio,
             ...(invocation.windowsVerbatimArguments
               ? { windowsVerbatimArguments: invocation.windowsVerbatimArguments }

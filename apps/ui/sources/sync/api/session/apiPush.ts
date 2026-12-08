@@ -106,16 +106,27 @@ const PushTokenDeleteResponseSchema = z.object({
 
 export type PushToken = z.infer<typeof PushTokenSchema>;
 
+export async function fetchPushTokenRegistrationProjection(
+    credentials: AuthCredentials,
+    request: (path: string, init?: RequestInit) => Promise<Response>,
+): Promise<Readonly<{ tokens: readonly PushToken[]; remoteAlerts: PushTokensRemoteAlertProjectionV2 | null }>> {
+    const response = await request('/v1/push-tokens?projectionVersion=2', {
+        method: 'GET', headers: { Authorization: `Bearer ${credentials.token}` },
+    });
+    if (!response.ok) throw new Error(`Failed to confirm push registration: ${response.status}`);
+    const body: unknown = await response.json().catch(() => null);
+    const remoteAlerts = PushTokensRemoteAlertProjectionV2Schema.safeParse(body);
+    if (remoteAlerts.success) return { tokens: remoteAlerts.data.tokens, remoteAlerts: remoteAlerts.data };
+    const ordinary = PushTokensResponseSchema.safeParse(body);
+    if (!ordinary.success) throw new Error('Failed to parse push registration projection');
+    return { tokens: ordinary.data.tokens, remoteAlerts: null };
+}
+
 export async function fetchPushTokensRemoteAlertProjection(
     credentials: AuthCredentials,
     request: (path: string, init?: RequestInit) => Promise<Response>,
 ): Promise<PushTokensRemoteAlertProjectionV2 | null> {
-    const response = await request('/v1/push-tokens?projectionVersion=2', {
-        method: 'GET', headers: { Authorization: `Bearer ${credentials.token}` },
-    });
-    if (!response.ok) return null;
-    const parsed = PushTokensRemoteAlertProjectionV2Schema.safeParse(await response.json().catch(() => null));
-    return parsed.success ? parsed.data : null;
+    return fetchPushTokenRegistrationProjection(credentials, request).then(result => result.remoteAlerts).catch(() => null);
 }
 
 export async function fetchPushTokens(

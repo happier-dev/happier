@@ -12,6 +12,8 @@ export {
   type TriageEvidenceDisclosureOutcomeV1,
   type TriageEvidenceDisclosureResolverV1,
   type TriageEvidenceDisclosureV1,
+  type TriageDetailSourceStatusV1,
+  type TriageDetailStatusOfferV1,
   type TriageSourcePanelActionsV1,
   type TriageSourcePanelCommandV1,
   type TriageSourcePanelHandlerV1,
@@ -19,7 +21,10 @@ export {
   type TriageDetailPrimaryWriteHostV1,
 } from './ui/evidenceDisclosure.js';
 export * from './ui/sourcePanelProtocol.js';
-export { useTriageSourcePanelIntentV1 } from './ui/sourcePanelActions.js';
+export { useTriageReviewPublicationDraftV1, useTriageSourcePanelIntentV1, useTriageSourcePanelPagingV1 } from './ui/sourcePanelActions.js';
+export { useTriagePullRequestPrimaryWriteV1, type TriagePullRequestPrimaryWriteInputV1,
+  type TriagePullRequestPrimaryWriteControllerV1 } from './ui/pullRequestPrimaryWrite.js';
+export { useTriageMergeMessageDraftV1, withTriageMergeMessageChoiceV1 } from './ui/mergeMessageDraft.js';
 export {
   completeTriagePostMutationIfNeeded,
   shouldCompleteTriagePostMutation,
@@ -28,19 +33,38 @@ export {
   type TriagePostMutationCompletionV1,
   type TriagePostMutationProviderStateClassifierV1,
 } from './ui/postMutation.js';
-export { TriageDetailInstance, TriageDetailPanel, useTriageDetailRequest } from './ui/detailPanel.js';
+export { TriageActivityAgentProvider, TriageActivityAgentTail, useTriagePageRefresh, type TriageActivityAgentV1 } from './ui/activityAgent.js';
+export { TriageDetailInstance, TriageDetailPageScrollProvider, TriageDetailPanel, triageDetailPanelOwnsScrollerV1, useTriageDetailRequest } from './ui/detailPanel.js';
 export { TriageStatusRow, type TriageStatusRowProps } from './ui/statusRow.js';
+export { TriageSourcePartialReadBanner, TriageSourceReadFailureDetails } from './ui/readFailure.js';
 export {
   TriageDetailStory,
+  TriageStoryFactsProvider,
+  type TriageStoryFactsV1,
   TriageDetailChangeSummary,
   TriageChecksRollupLine,
+  useChecksRollupLine,
   TriageDetailChecks,
   TriageDetailSpread,
+  TriageStoryLoadingLines,
+  type TriageDetailChangesLoadMoreV1,
   type TriageDetailChecksRollupV1,
   type TriageDetailFailingCheckV1,
   type TriageDetailSpreadTileV1,
   type TriageDetailTrendV1,
 } from './ui/detailStory.js';
+export {
+  TriageChangedFileDiff,
+  TriageChangedFilesList,
+  TriageChangedFilesLoading,
+  TriageChangedFilesProgress,
+  indexTriageRawDiffFilesV1,
+  useTriageViewedFileCount,
+  type TriageChangedFileDiffPartV1,
+  type TriageChangedFilesSectionV1,
+  type TriageChangedFilesViewedV1,
+  type TriageRawDiffFilesV1,
+} from './ui/changedFilesList.js';
 export {
   summarizeTriageChangesV1,
   TRIAGE_STORY_SHOWN_FILES_V1,
@@ -51,13 +75,28 @@ export {
 export {
   TriageDetailPanelNavigationProvider,
   useTriageDetailPanelOpener,
+  useTriageDetailFilesCount,
+  useTriageDetailFixPullRequestNavigation,
+  useTriageDetailFixPullRequestsEmpty,
+  useTriageDetailReviewAnyway,
+  type TriageDetailFixPullRequestNavigationV1,
   type TriageDetailPanelNavigationV1,
 } from './ui/detailPanelNavigation.js';
 export {
   TriageActivityTimeline,
   orderTriageActivityEventsV1,
   type TriageActivityContinuationV1,
+  type TriageActivityLeadV1,
+  type TriageActivityRefreshV1,
   type TriageActivityEventV1,
   type TriageActivityKindV1,
   type TriageActivityTimelineProps,
 } from './ui/activityTimeline.js';
+export {
+  TriageSourceCommentComposer,
+  TriageSourceWrites,
+  projectTriageSourceWriteSettlementV1,
+  type TriageSourceWriteSettlementV1,
+  type TriageSourceWriteResultReaderV1,
+  type TriageSourceWriteV1,
+} from './ui/sourceWrites.js';

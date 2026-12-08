@@ -1,6 +1,9 @@
+import { createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
+import { SESSION_LIST_PREVIEW_TEXT_LIMIT } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import type { VendorResumeEligibilityReasonCode } from '@happier-dev/agents';
 import type { AccountSettings } from '@happier-dev/protocol';
 
+import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { StoredCredentials } from '@/persistence';
 import { summarizeSessionRow, type SessionSummary } from '@/cli/output/session/sessionSummary';
 import { buildCliSessionRowModel, type CliSessionRowModel } from '@/cli/output/session/buildCliSessionRowModel';
@@ -15,20 +18,20 @@ import {
 } from '@/session/transport/http/sessionsHttp';
 import { getSessionTranscript } from './getSessionTranscript';
 import type { SemanticTranscriptItem } from './transcript/semanticTranscriptItem';
-import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
+import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { projectCliSessionAwarenessV1 } from '@/cli/output/session/sessionAwareness';
 import { projectCliSessionListFilterFactsV1, readCliSessionListOrganizationAssignmentsV1 } from '@/cli/output/session/sessionListFilterFacts';
 import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 import { buildSessionAwarenessListResultV1, markSessionListQueryResultV1 } from '@happier-dev/protocol/sessions/awareness/action';
 import type { SessionAwarenessListResultV1, SessionListQueryV1, SessionListViewV1 } from '@happier-dev/protocol';
-import { matchSessionBotFilterV1, matchSessionProjectFilterV1, matchSessionListStartedByV1, readSessionListStartedByV1, type SessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
+import { matchSessionBotFilterV1, matchSessionProjectScopeV1, matchSessionListStartedByV1, readSessionListStartedByV1, resolveSessionProjectScopeV1, type SessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import type { FollowRulePreviewCandidateV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRulePreviewV1';
 import type { QualifiedProjectKeyV1, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { createSessionProjectKeyResolverV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { tryDecryptSessionOwnerMetadataView, tryDecryptSessionPresentationMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 
-const LIST_SESSION_PREVIEW_TEXT_LIMIT = 200;
+
 
 /**
  * Explicit previews are one transcript request per returned Session. `Promise.all` fired all of
@@ -113,8 +116,10 @@ export function resolveAdmittedSessionListQueryAdmission(
   if (query.coordinator !== undefined) arms.push('coordinator');
   if (query.scope !== 'all_accessible') arms.push('scope');
   if (query.attention !== 'any') arms.push('attention');
-  if (query.audiences.length > 0) arms.push('audiences');
-  if (query.tagIds.length > 0) arms.push('tagIds');
+  if (query.audiences.include.length > 0 || query.audiences.exclude.length > 0) arms.push('audiences');
+  if (query.tagIds.include.length > 0 || query.tagIds.exclude.length > 0) arms.push('tagIds');
+  if (query.folderIds?.length) arms.push('folderIds');
+  if (query.projectKeys && (query.projectKeys.include.length || query.projectKeys.exclude.length || query.projectKeys.none)) arms.push('projectKeys');
   if (arms.length > 0) return { kind: 'unsupported', arms };
   // An Account-corpus continuation cannot be replayed as the first (and only) page
   // of this corpus. Treat it as already past that row rather than ignoring it.
@@ -140,7 +145,7 @@ function requireSessionListAttentionContinuation(
 
 function toLastMessagePreview(message: SemanticTranscriptItem | undefined): ListSessionsLastMessagePreview | undefined {
   if (!message || !message.text) return undefined;
-  const text = message.text.slice(0, LIST_SESSION_PREVIEW_TEXT_LIMIT);
+  const text = message.text.slice(0, SESSION_LIST_PREVIEW_TEXT_LIMIT);
   return {
     id: message.id,
     createdAt: message.createdAt,
@@ -155,11 +160,13 @@ async function loadLastMessagePreview(params: Readonly<{
   /** Already-bound Home Account snapshot for proof-bound Action execution. */
   accountSettings?: AccountSettings | null;
   sessionId: string;
+  serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
   resolveAuthorizationHeaders?: ListSessionsParams['resolveAuthorizationHeaders'];
 }>): Promise<ListSessionsLastMessagePreview | undefined> {
   try {
     const res = await getSessionTranscript({
       credentials: params.credentials,
+      serverFeaturesSnapshot: params.serverFeaturesSnapshot,
       ...(params.resolveAuthorizationHeaders
         ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders }
         : {}),
@@ -167,7 +174,7 @@ async function loadLastMessagePreview(params: Readonly<{
       limit: 1,
       sessionListPreview: true,
       roles: ['user', 'assistant'],
-      maxCharsPerMessage: LIST_SESSION_PREVIEW_TEXT_LIMIT,
+      maxCharsPerMessage: SESSION_LIST_PREVIEW_TEXT_LIMIT,
     });
     if (!res.ok) return undefined;
     return toLastMessagePreview(res.items[0]);
@@ -185,6 +192,7 @@ async function readAdmittedSessionsPage(params: Readonly<{
   token: string;
   sessionIds: readonly string[];
   query?: SessionListQueryV1;
+  serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
   resolveAuthorizationHeaders?: ListSessionsParams['resolveAuthorizationHeaders'];
   signal?: AbortSignal;
 }>): Promise<Readonly<{
@@ -198,8 +206,10 @@ async function readAdmittedSessionsPage(params: Readonly<{
   metadataUpgradeRequiredCount?: never;
 }>> {
   const rawSessions = await Promise.all(params.sessionIds.map((sessionId) => fetchSessionById({
+    reason: 'session-query',
     token: params.token,
     sessionId,
+    serverFeaturesSnapshot: params.serverFeaturesSnapshot,
     ...(params.resolveAuthorizationHeaders
       ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders }
       : {}),
@@ -228,6 +238,7 @@ type ListSessionsParams = Readonly<{
   credentials: StoredCredentials;
   /** Already-bound Account snapshot; external Actions must not fetch Account-wide settings. */
   accountSettings?: AccountSettings | null;
+  serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
   resolveAuthorizationHeaders?: (request: Readonly<{
     method: 'GET' | 'POST'; path: string; body?: unknown;
   }>) => Readonly<Record<string, string>> | null;
@@ -262,7 +273,7 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
     method: 'GET', path: '/v1/account/encryption/currentness',
   });
   if (params.resolveAuthorizationHeaders && !accountEncryptionAuthorizationHeaders) {
-    throw new Error('External Action authorization unavailable');
+    throw createExternalActionHeaderRefusalError();
   }
   const [initialPage, accountSettingsContext, accountEncryptionCurrentness] = await Promise.all([
     // A Session-bound principal is not an Account-wide list client: its admitted
@@ -272,6 +283,7 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
       ? readAdmittedSessionsPage({
           token: params.credentials.token,
           sessionIds: [...allowedSessionIds],
+          serverFeaturesSnapshot: params.serverFeaturesSnapshot,
           ...(params.query ? { query: params.query } : {}),
           ...(params.resolveAuthorizationHeaders
             ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders }
@@ -296,19 +308,22 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
             ...(params.limit ? { limit: params.limit } : {}),
             activeOnly: params.activeOnly === true,
             archivedOnly: params.archivedOnly === true,
+            ...(!params.activeOnly && !params.archivedOnly && !params.cursor ? { includePinned: false } : {}),
             ...(params.signal ? { signal: params.signal } : {}),
           }),
     Object.hasOwn(params, 'accountSettings')
       ? Promise.resolve({ settings: params.accountSettings ?? null })
       : bootstrapAccountSettingsContext({
           credentials: params.credentials,
-          mode: 'fast',
+          mode: 'blocking',
+          publication: 'invocation',
+          signal: params.signal,
           ...(params.resolveAuthorizationHeaders
             ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders }
             : {}),
         }),
-    fetchAccountEncryptionCurrentness({
-      token: params.credentials.token,
+    readAccountEncryptionCurrentnessForRead({
+      credentials: params.credentials, token: params.credentials.token,
       ...(params.resolveAuthorizationHeaders
         ? { authorizationHeaders: accountEncryptionAuthorizationHeaders! }
         : {}),
@@ -322,6 +337,7 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
   let projectFilterUnavailableCount = 0;
   const sessionProjectKeyResolver = params.project || params.filterCandidates
     ? createSessionProjectKeyResolverV1(params.workspaceRefs) : undefined;
+  const projectScope = params.project ? resolveSessionProjectScopeV1(params.project, params.workspaceRefs) : undefined;
   const appendPageRows = (rawRows: typeof initialPage.sessions) => {
     for (const rawRow of rawRows) {
       if (allowedSessionIds && !allowedSessionIds.has(rawRow.id)) continue;
@@ -331,11 +347,11 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
           viewerAccountId: params.filterCandidates?.viewerAccountId });
         if (candidateFilters.every(filter => matchSessionListStartedByV1(filter.startedBy, startedBy) === 'miss')) continue;
       }
-      if (params.project) {
+      if (projectScope) {
         if (!rawRow.projectKey && readSessionAccessProjectionRoleV1(rawRow) !== 'owner') continue;
-        const match = matchSessionProjectFilterV1(tryDecryptSessionOwnerMetadataView({ credentials: params.credentials,
-          accountEncryptionMode: accountEncryptionCurrentness.mode, rawSession: rawRow }), params.project.serverId,
-          params.project, params.workspaceRefs, { projectKey: rawRow.projectKey, sessionProjectKeyResolver });
+        const match = matchSessionProjectScopeV1(tryDecryptSessionOwnerMetadataView({ credentials: params.credentials,
+          accountEncryptionMode: accountEncryptionCurrentness.mode, rawSession: rawRow }), projectScope.serverId,
+          projectScope, params.workspaceRefs, { projectKey: rawRow.projectKey, sessionProjectKeyResolver });
         if (match === 'unavailable') projectFilterUnavailableCount += 1;
         if (match !== 'match') continue;
       }
@@ -366,9 +382,17 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
     }
   };
   appendPageRows(initialPage.sessions);
-  const presentationRows = () => params.activeOnly
-    ? rowModels.filter((row) => row.active === true)
-    : rowModels;
+  const presentationRows = () => {
+    if (params.activeOnly) return rowModels.filter((row) => row.active === true);
+    // An un-updated server's cursorless initial page prepends older pinned rows ahead of the
+    // newest `limit` page rows while anchoring `nextCursor` to the page rows. Reorder stably by
+    // effective activity before capping so older pins never displace fresh Sessions or skip them.
+    if (!params.cursor && !query?.cursor && !query?.attentionCursor) {
+      return [...rowModels].sort((a, b) =>
+        (activityAtBySessionId.get(b.id) ?? b.updatedAt) - (activityAtBySessionId.get(a.id) ?? a.updatedAt));
+    }
+    return rowModels;
+  };
   const filteredRows = () => params.resumableOnly
     ? presentationRows()
         .filter((row) => row.vendorResume.eligible === true && row.archivedAt === null && row.active !== true)
@@ -514,6 +538,7 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
       await loadLastMessagePreview({
         credentials: params.credentials,
         sessionId: session.id,
+        serverFeaturesSnapshot: params.serverFeaturesSnapshot,
         ...(params.resolveAuthorizationHeaders
           ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders }
           : {}),

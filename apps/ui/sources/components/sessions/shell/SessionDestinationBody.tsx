@@ -1,12 +1,19 @@
 import * as React from 'react';
+import { DestinationBodyLoading } from '@/components/appShell/workspace/DestinationBodyLoading';
 import { useDestinationParams, useDestinationFocus, useDestinationVisibility, useDestinationInstanceKey } from '@/components/appShell/workspace/DestinationInstanceHost';
+import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
+import { useAppPaneContext } from '@/components/appShell/panes/AppPaneContext';
+import { createSessionScmReviewDetailsTab } from '@/components/sessions/panes/details/sessionDetailsTabBuilders';
+import { buildDetailsWorkspaceStateView } from '@/components/appShell/panes/details/workspace/detailsWorkspaceSelectors';
+import type { PaneScopeState } from '@/components/appShell/panes/model/appPaneReducer';
 import { SessionInvalidLinkFallback } from '@/components/sessions/shell/SessionInvalidLinkFallback';
 import { TranscriptSameSessionHandoffProvider } from '@/components/sessions/transcript/viewport/lifecycle/transcriptSameSessionHandoff';
 import type { AttachmentDraft } from '@/components/sessions/attachments/attachmentDraftModel';
-import { parseSessionPaneUrlState } from '@/components/sessions/panes/url/sessionPaneUrlState';
 import { SessionCockpitShell } from '@/components/workspaceCockpit/session/SessionCockpitShell';
+import { preloadSessionView } from '@/components/sessions/shell/SessionViewHost';
 import {
+    isSessionDetailsWorkspacePath,
     resolveSessionMobileSurfaceIntent,
     shouldUseSessionCockpitExperience,
 } from '@/components/workspaceCockpit/session/sessionCockpitState';
@@ -25,15 +32,17 @@ import {
     useSyncError,
 } from '@/sync/domains/state/storage';
 import { markSessionRouteEnteredForSessionUiTelemetry } from '@/sync/runtime/performance/sessionUiTelemetry';
-import { storage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { useSessionTerminalAvailability } from '@/components/sessions/terminal/useSessionTerminalAvailability';
-import { PaneLoadingFallback } from '@/components/ui/panels/PaneLoadingFallback';
+import { AtmosphereSurfaceFrame } from '@/components/atmosphere/AtmosphereSurfaceFrame';
 import {
     serverAccountScopeKeySuffix,
     type ServerAccountScope,
 } from '@/sync/domains/scope/serverAccountScope';
 import { selectSessionViewShellSessionForRouteState } from '@/components/sessions/shell/sessionViewStableSession';
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
+import { readPromptLinkOffer, readPromptLinkTextParam } from '@/components/appShell/workspace/promptLinkParams';
+import { SessionPromptLinkOfferContext } from '@/components/sessions/composerBanners/PromptLinkComposerBanner';
 
 type InitialMobileSurfaceHintCache = Readonly<{
     sessionId: string;
@@ -78,16 +87,31 @@ function useInitialMobileSurfaceHint(
     return cacheRef.current?.persistedSurface ?? null;
 }
 
+
+/** The two pane facts that choose the phone surface; the rest of the pane (a side tab's state, sizes) is not read here. */
+const selectSessionSurfaceFacts = (scope: PaneScopeState | null) => ({
+    activeRightTabId: scope?.right?.activeTabId,
+    detailsTargetPresent: scope ? buildDetailsWorkspaceStateView(scope.details).tabs.length > 0 : false,
+});
+
+/** Focus and visibility are read here, in the leaf that draws them: a tab switch does not render the body. */
+function SessionLoadingAtmosphere(props: Readonly<{ address: SessionAddress }>) {
+    const focused = useDestinationFocus();
+    const visible = useDestinationVisibility();
+    return <AtmosphereSurfaceFrame surface={{ session: props.address }} session focused={focused} visible={visible}>
+        <DestinationBodyLoading routeServerId={props.address.serverId} />
+    </AtmosphereSurfaceFrame>;
+}
+
 export function SessionDestinationBody(props: Readonly<{
     messageTarget?: Readonly<{ routeMessageId: string; seq: number }>;
 }> = {}) {
     const instanceKey = useDestinationInstanceKey();
-    const focused = useDestinationFocus();
-    const visible = useDestinationVisibility();
     const params = useDestinationParams<{
         id?: string | string[];
         serverId?: string | string[];
         mobileSurface?: string | string[];
+        workspacePathname?: string;
         jumpSeq?: string | string[];
         right?: string | string[];
         bottom?: string | string[];
@@ -95,7 +119,10 @@ export function SessionDestinationBody(props: Readonly<{
         path?: string | string[];
         sha?: string | string[];
         recoveryDataId?: string | string[];
+        prompt?: string | string[];
     }>();
+    const prompt = readPromptLinkTextParam(params);
+    const promptLinkOffer = React.useMemo(() => readPromptLinkOffer({ prompt }, 'session'), [prompt]);
     const routeScope = React.useMemo(() => createSessionRouteServerScope(params as Record<string, unknown>), [params]);
     const {
         id: sessionIdParam,
@@ -132,9 +159,6 @@ export function SessionDestinationBody(props: Readonly<{
         const data = getTempData<{ attachmentDrafts?: readonly AttachmentDraft[] | null }>(trimmedRecoveryDataId);
         return Array.isArray(data?.attachmentDrafts) ? data.attachmentDrafts : null;
     }, [recoveryDataId]);
-    const paneUrlState = React.useMemo(() => parseSessionPaneUrlState(params), [params]);
-    const scopeId = createSessionPaneScopeId(sessionId, routeScope.serverId, instanceKey);
-    const pane = useAppPaneScope(scopeId);
     const { cockpitEnabled } = useMobileWorkspaceExperienceState();
     const activeServerAccountScope = useActiveServerAccountScope();
     const activeServerSnapshot = useActiveServerSnapshot();
@@ -158,6 +182,8 @@ export function SessionDestinationBody(props: Readonly<{
 
     React.useLayoutEffect(() => {
         markSessionRouteEnteredForSessionUiTelemetry({ sessionId });
+        // The view's chunk loads beside the route's first read rather than after the destination mounts.
+        if (sessionId) preloadSessionView();
     }, [sessionId]);
 
     const routeHydrationState = useHydrateSessionForRoute(
@@ -166,10 +192,22 @@ export function SessionDestinationBody(props: Readonly<{
         routeScope.hydrationOptions,
     );
     const expectedSessionServerId = routeHydrationState.serverId ?? routeScope.serverId;
-    const routeSessionAddress = normalizeSessionAddress(
-        expectedSessionServerId ?? activeServerSnapshot.serverId,
-        sessionId,
-    );
+    // The exact read can admit a bare Session before the hosted URL publishes its Home.
+    // Reveal Details in the same Home-qualified scope the Session pane driver mounts.
+    const scopeId = createSessionPaneScopeId(sessionId, expectedSessionServerId, instanceKey);
+    const { scopeState: surfaceFacts } = useAppPaneScope(scopeId, selectSessionSurfaceFacts);
+    const dispatchPane = useAppPaneContext(value => value.dispatch);
+    const revealDetails = isSessionDetailsWorkspacePath(params.workspacePathname);
+    React.useLayoutEffect(() => {
+        if (revealDetails && expectedSessionServerId) {
+            dispatchPane({ type: 'revealDetailsWorkspace', scopeId, defaultTab: createSessionScmReviewDetailsTab() });
+        }
+    }, [dispatchPane, expectedSessionServerId, revealDetails, scopeId]);
+    const routeSessionAddress = React.useMemo(() => normalizeSessionAddress(
+        expectedSessionServerId ?? activeServerSnapshot.serverId, sessionId,
+    ), [activeServerSnapshot.serverId, expectedSessionServerId, sessionId]);
+    const promptLinkContext = React.useMemo(() => promptLinkOffer && routeSessionAddress
+        ? { address: routeSessionAddress, offer: promptLinkOffer } : null, [promptLinkOffer, routeSessionAddress]);
     const sessionSurfaceKey = routeSessionAddress ? sessionAddressKey(routeSessionAddress) : null;
     // Companion has no feature of its own, so a Companion route hint claims the
     // Cockpit experience as soon as the route resolves to an exact Session
@@ -179,7 +217,7 @@ export function SessionDestinationBody(props: Readonly<{
         explicitSurface: explicitMobileSurfaceHint,
         companionAddressQualified: routeSessionAddress !== null,
     });
-    const sessionCached = storage((state) => Boolean(selectSessionViewShellSessionForRouteState(
+    const sessionCached = useStorage((state) => Boolean(selectSessionViewShellSessionForRouteState(
         {
             sessions: state.sessions,
             sessionListIndexByServerId: state.sessionListIndexByServerId,
@@ -202,12 +240,13 @@ export function SessionDestinationBody(props: Readonly<{
         return <SessionInvalidLinkFallback />;
     }
 
-    if (sessionSurfaceKey === null) {
+    if (routeSessionAddress === null || sessionSurfaceKey === null) {
         return <SessionInvalidLinkFallback />;
     }
 
     if (routeHydrationState.kind === 'loading' && !sessionCached && !authRecoveryActive) {
-        return <PaneLoadingFallback />;
+        // The route already supplies the atmosphere's address; Session detail is not a paint prerequisite.
+        return <SessionLoadingAtmosphere address={routeSessionAddress} />;
     }
 
     return (
@@ -216,28 +255,27 @@ export function SessionDestinationBody(props: Readonly<{
             sessionAddressKey={sessionSurfaceKey}
         >
             {(experience) => (
+                <SessionPromptLinkOfferContext.Provider value={promptLinkContext}>
                     <SessionCockpitShell
                         experience={experience}
-                        surfaceFocusedOverride={focused}
-                        surfaceVisibleOverride={visible}
                         sessionId={sessionId}
                         scopeId={scopeId}
                         surface={resolveSessionMobileSurfaceIntent({
-                            routeKind: 'index',
-                            activeRightTabId: pane.scopeState?.right?.activeTabId,
-                            detailsTargetPresent: (pane.scopeState?.details?.tabs?.length ?? 0) > 0,
+                            routeKind: revealDetails ? 'details' : 'index',
+                            activeRightTabId: surfaceFacts.activeRightTabId,
+                            detailsTargetPresent: surfaceFacts.detailsTargetPresent,
                             persistedSurface: props.messageTarget ? 'chat' : initialMobileSurfaceHint,
                             terminalTabAvailable,
                         })}
                         jumpToSeq={jumpToSeq}
                         jumpToMessageId={props.messageTarget?.routeMessageId}
-                        paneUrlState={paneUrlState ?? undefined}
                         initialAttachmentDrafts={recoverableAttachmentDrafts}
                         terminalTabAvailable={terminalTabAvailable}
                         routeServerId={routeServerId.trim() || undefined}
                         routeHydrationState={routeHydrationState}
                     />
-                )}
+                </SessionPromptLinkOfferContext.Provider>
+            )}
         </TranscriptSameSessionHandoffProvider>
     );
 }

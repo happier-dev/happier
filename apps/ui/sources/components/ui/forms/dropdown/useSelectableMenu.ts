@@ -1,6 +1,6 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { TextInput } from 'react-native';
-import type { SelectableMenuCategory, SelectableMenuItem } from './selectableMenuTypes';
+import type { SelectableMenuCategory, SelectableMenuItem, SelectableMenuItemSource } from './selectableMenuTypes';
 import { t } from '@/text';
 import {
     matchesHappierMenuQuery,
@@ -11,7 +11,11 @@ import {
  * Items that name no category form one untitled group: a menu never invents a heading ("General",
  * "Results") the caller did not write.
  */
-function groupByCategory(items: ReadonlyArray<SelectableMenuItem>): SelectableMenuCategory[] {
+function groupByCategory(
+    items: ReadonlyArray<SelectableMenuItem>,
+    /** When given, only the groups named here are titled; every other key still keeps its own section. */
+    titles?: Readonly<Record<string, string>>,
+): SelectableMenuCategory[] {
     const grouped = items.reduce((acc, item) => {
         const category = item.category || '';
         if (!acc[category]) acc[category] = [];
@@ -22,7 +26,7 @@ function groupByCategory(items: ReadonlyArray<SelectableMenuItem>): SelectableMe
     return Object.entries(grouped).map(([title, groupedItems]) => ({
         // The title is the grouping key above, so it is also the section's identity: no two sections can share a React key.
         id: title || '__uncategorized__',
-        title,
+        title: titles ? titles[title] ?? '' : title,
         items: groupedItems,
     }));
 }
@@ -31,6 +35,7 @@ export const CREATE_ITEM_ID = '__create__';
 
 export function useSelectableMenu(params: {
     items: ReadonlyArray<SelectableMenuItem>;
+    itemSource?: SelectableMenuItemSource;
     onRequestClose: () => void;
     initialSelectedId?: string | null;
     onCreateItem?: ((query: string) => void) | null;
@@ -46,8 +51,18 @@ export function useSelectableMenu(params: {
     onKeyboardSelectionChange?: (index: number) => void;
     /** Clears transient prefix navigation state while the controlled menu is closed. */
     open?: boolean;
+    /** Titles for the named category keys; other categories stay untitled sections. */
+    categoryTitles?: Readonly<Record<string, string>>;
+    /** The caller owns the query when searching a directory beyond the loaded rows. */
+    searchControl?: Readonly<{ value: string; onValueChange(value: string): void }>;
 }) {
-    const [searchQuery, setSearchQuery] = useState('');
+    const [localSearchQuery, setLocalSearchQuery] = useState('');
+    const searchQuery = params.searchControl?.value ?? localSearchQuery;
+    const onSearchChange = params.searchControl?.onValueChange;
+    // A closed menu forgets its own query, so it reopens on the whole list (a caller-owned query stays the caller's).
+    useEffect(() => {
+        if (params.open === false) setLocalSearchQuery('');
+    }, [params.open]);
     const inputRef = useRef<TextInput>(null);
 
     const allItemsRaw = useMemo(() => params.items, [params.items]);
@@ -56,16 +71,17 @@ export function useSelectableMenu(params: {
         const query = searchQuery.trim().toLowerCase();
 
         if (!query) {
-            return groupByCategory(allItemsRaw);
+            return groupByCategory(allItemsRaw, params.categoryTitles);
         }
 
-        const filtered = allItemsRaw.filter((item) => {
-            return matchesHappierMenuQuery({
-                label: item.title,
-                description: item.subtitle,
-                query,
-            });
-        });
+        // Rows whose title matches lead; rows found only by their description follow, each in source order.
+        const titleMatches: SelectableMenuItem[] = [];
+        const descriptionMatches: SelectableMenuItem[] = [];
+        for (const item of allItemsRaw) {
+            if (matchesHappierMenuQuery({ label: item.title, query })) titleMatches.push(item);
+            else if (matchesHappierMenuQuery({ label: '', description: item.subtitle, query })) descriptionMatches.push(item);
+        }
+        const filtered = descriptionMatches.length === 0 ? titleMatches : [...titleMatches, ...descriptionMatches];
 
         if (filtered.length === 0) {
             if (params.onCreateItem) {
@@ -81,19 +97,27 @@ export function useSelectableMenu(params: {
             }
             return [];
         }
-        return groupByCategory(filtered);
-    }, [allItemsRaw, params.createItemFactory, params.onCreateItem, searchQuery]);
+        return groupByCategory(filtered, params.categoryTitles);
+    }, [allItemsRaw, params.categoryTitles, params.createItemFactory, params.onCreateItem, searchQuery]);
 
-    const allItems = useMemo(() => {
-        return filteredCategories.flatMap((c) => c.items);
-    }, [filteredCategories]);
+    const { allItems, itemIndexById } = useMemo(() => {
+        const allItems = filteredCategories.flatMap((c) => c.items);
+        // A source's unfiltered order is already indexed. A query owns only its matching rows.
+        const itemIndexById = params.itemSource
+            ? new Map(allItems.map((item, index) => [item.id, index]))
+            : undefined;
+        return { allItems, itemIndexById };
+    }, [filteredCategories, params.itemSource?.indexById, searchQuery]);
     const getItemLabel = useCallback((item: SelectableMenuItem) => item.title, []);
+    // A run of swatches is one keyboard row: Left/Right move along it, Up/Down step past it.
+    const getItemRowGroup = useCallback((item: SelectableMenuItem) => (item.swatch ? `swatch:${item.swatch.group ?? ''}` : null), []);
     const {
         selectedIndex,
         setSelectedIndex,
         handleKeyPress,
     } = useHappierMenuInteraction({
         items: allItems,
+        itemIndexById,
         open: params.open,
         initialSelectedId: params.initialSelectedId,
         allowEmptySelection: params.allowEmptySelection,
@@ -105,17 +129,23 @@ export function useSelectableMenu(params: {
         resetKey: searchQuery,
         onRequestClose: params.onRequestClose,
         getItemLabel,
+        getItemRowGroup,
     });
 
-    const handleSearchChange = useCallback((text: string) => setSearchQuery(text), []);
+    const handleSearchChange = useCallback((text: string) => {
+        if (onSearchChange) onSearchChange(text);
+        else setLocalSearchQuery(text);
+    }, [onSearchChange]);
 
     return {
         searchQuery,
         selectedIndex,
         filteredCategories,
+        allItems,
         inputRef,
         handleSearchChange,
         handleKeyPress,
         setSelectedIndex,
+        itemSource: params.itemSource,
     };
 }

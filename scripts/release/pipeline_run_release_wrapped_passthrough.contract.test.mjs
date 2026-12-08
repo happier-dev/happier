@@ -157,7 +157,7 @@ test('release-analyze rejects dirty release-control before inspecting source cha
   executable(join(bin, 'git'), `#!/bin/sh
 set -eu
 if [ "$1" = rev-parse ] && [ "$2" = --is-inside-work-tree ]; then printf 'true\\n'; exit 0; fi
-if [ "$1" = status ] && [ "$2" = --porcelain=v1 ]; then printf ' M scripts/pipeline/release/analyze-release-change.mjs\\n'; exit 0; fi
+if [ "$*" = '--no-optional-locks status --porcelain=v1' ]; then printf ' M scripts/pipeline/release/analyze-release-change.mjs\\n'; exit 0; fi
 echo "unexpected git call: $*" >> ${JSON.stringify(log)}
 exit 2
 `);
@@ -235,7 +235,7 @@ process.exit(86);
         env: {
           ...env,
           HAPPIER_RELEASE_PUBLISHED_VERSIONS_JSON: JSON.stringify({
-            github: { cli: ['cli-v0.2.10-preview.10'] },
+            github: { cli: ['cli-v0.3.0-preview.10'] },
             npm: {},
           }),
         },
@@ -245,8 +245,8 @@ process.exit(86);
       },
     );
 
-    assert.match(out, /"version": "0\.2\.10-preview\.11"/);
-    assert.equal(readFileSync(githubOutput, 'utf8'), 'version=0.2.10-preview.11\n');
+    assert.match(out, /"version": "0\.3\.0-preview\.11"/);
+    assert.equal(readFileSync(githubOutput, 'utf8'), 'version=0.3.0-preview.11\n');
     assert.equal(readFileSync(credentialAccess, 'utf8'), '', 'version-only planning must not access Keychain');
   } finally {
     rmSync(tempDir, { recursive: true, force: true });

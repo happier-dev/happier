@@ -1,4 +1,7 @@
-import { mkdir, mkdtemp, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { renderBundledDeclarationAsset } from '../projection/registry/builtIn/declarationAssets';
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import * as fileSystem from 'node:fs';
+import * as fileSystemPromises from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -12,9 +15,17 @@ import {
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
+import { ingestCanonicalPluginManifest } from '@/plugins/manifest/ingest';
+import { projectActivationTarget } from './lifecycle/activation/targets';
+import { projectAdmittedBackgroundServicePlugin } from './lifecycle/contributions/backgroundServiceProcessSource';
+import { loadAdmittedPluginProcessRegistrations } from './lifecycle/activation/admittedProcessPlugins';
+import { bindPluginRuntimeSourceAuthority, resolvePluginSourceCustody } from './sourceAuthority';
+import { createPluginRuntimeOccurrenceId } from './runtimeSlots';
+import { BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS, BUNDLED_FIRST_PARTY_PLUGIN_METADATA } from '@/plugins/projection/registry/sources/generatedBundledPluginManifests';
 
 import {
   createBundledActivationSourceResolver,
+  createRuntimeBundledActivationSourceResolver,
   resolvePackagedBundledActivationPaths,
   resolveBundledActivationSourceRepoRoot,
   resolveSourceDevelopmentBundledPackageNames,
@@ -28,7 +39,7 @@ const pluginModuleFixture: PluginDaemonModuleNamespace = {
 const syncedPreflight = {
   type: 'ready',
   checked: true,
-  reason: 'synced',
+  reason: 'source-imports',
 } satisfies SourceDevSharedDepsPreflightResult;
 
 const distOnlyPreflight = {
@@ -99,6 +110,210 @@ afterEach(async () => {
 });
 
 describe('createBundledActivationSourceResolver', () => {
+  it('places an admitted bundled child in the guest runtime while retaining an external exact source', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-guest-bundled-source-'));
+    tempDirs.push(root);
+    const pluginId = 'happier.scm.backend.git';
+    const metadata = BUNDLED_FIRST_PARTY_PLUGIN_METADATA.find(entry => entry.pluginId === pluginId);
+    const locator = BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.find(entry => entry.pluginId === pluginId);
+    if (!metadata || !locator) throw new Error('Git bundled source declaration is unavailable');
+    const runtimeRoot = join(root, 'guest-runtime');
+    const manifest = createPluginManifestV2Fixture({ id: pluginId });
+    const manifestPath = join(runtimeRoot, locator.manifestRelativePath);
+    await mkdir(dirname(manifestPath), { recursive: true });
+    await writeFile(manifestPath, renderBundledDeclarationAsset(JSON.stringify(normalizePluginManifestV2(manifest))));
+    const guestRoot = join(runtimeRoot, 'node_modules', metadata.packageName);
+    await mkdir(guestRoot, { recursive: true });
+    const marker = join(root, 'activated');
+    await writeFile(join(guestRoot, 'daemon.mjs'), `
+      import { appendFile } from 'node:fs/promises';
+      export async function activate() { await appendFile(${JSON.stringify(marker)}, 'guest\\n'); }
+    `);
+    const admitted = await Promise.all([pluginId, 'acme.external'].map(async id => {
+      const bundled = id === pluginId;
+      const pluginRoot = join(root, bundled ? 'controller-bundled' : 'controller-external');
+      await mkdir(pluginRoot);
+      const entryPath = join(pluginRoot, 'daemon.mjs');
+      await writeFile(entryPath, `
+        import { appendFile } from 'node:fs/promises';
+        export async function activate() { await appendFile(${JSON.stringify(marker)}, 'external\\n'); }
+      `);
+      const parsed = ingestCanonicalPluginManifest(createPluginManifestV2Fixture({ id }), {
+        sourceProvenance: 'registryCustodied', ...(bundled ? { manifestAuthority: 'bundled_first_party' } : {}),
+      });
+      if (!parsed.ok) throw new Error(parsed.diagnostics.map(entry => entry.message).join('\n'));
+      const sourceAuthority = bindPluginRuntimeSourceAuthority({ custody: { kind: 'development', registeredRootId: pluginRoot },
+        resolvedRoot: pluginRoot, observedRevision: 1 });
+      const plugin = projectAdmittedBackgroundServicePlugin({
+        target: projectActivationTarget({ pluginId: id, provenance: bundled ? 'first_party' : 'external',
+          source: { kind: bundled ? 'bundled' : 'path' }, manifest: parsed.manifest,
+          manifestPath: join(pluginRoot, 'plugin.json'), daemonEntryPath: bundled ? metadata.packageName : entryPath,
+          sourceSpec: bundled ? { kind: 'bundled', locator: metadata.packageName, trustPolicy: 'local_trusted', installPolicy: 'link' }
+            : { kind: 'path', locator: pluginRoot, trustPolicy: 'local_trusted', installPolicy: 'link' } }),
+        occurrenceId: createPluginRuntimeOccurrenceId(id), sourceCustody: resolvePluginSourceCustody(sourceAuthority),
+        source: bundled ? { kind: 'bundled', moduleId: metadata.packageName, sourceAuthority,
+          processEntry: { entryPath, rootPath: pluginRoot, loadMode: 'immutable-js' }, load: async () => ({}) }
+          : { kind: 'file_backed', sourceAuthority, entryPath },
+      });
+      // The guest cannot read the controller's bundled module. External code
+      // remains at its admitted path and must not be replaced by bundled code.
+      if (bundled) await rm(entryPath);
+      return plugin;
+    }));
+    const packagedRuntime = { kind: 'pinned_runner_snapshot', snapshotId: 'guest-runtime' } as const;
+    const resolveBundledActivationSource = createRuntimeBundledActivationSourceResolver({
+      activationTargets: admitted.map(plugin => plugin.target),
+      packagedRuntime: { root: runtimeRoot, packagedRuntime, provenance: 'packaged-snapshot' },
+    });
+    const registry = await loadAdmittedPluginProcessRegistrations(admitted, 1,
+      async () => { throw new Error('No Account service is available in the guest'); }, undefined,
+      { resolveBundledActivationSource });
+    try {
+      expect([...registry.activatedPluginIds].sort()).toEqual([pluginId, 'acme.external'].sort());
+      expect((await readFile(marker, 'utf8')).trim().split('\n').sort()).toEqual(['external', 'guest']);
+      expect(registry.readPluginSourceCustody(pluginId)).toEqual({ kind: 'bundled_first_party', packagedRuntime });
+      expect(registry.readPluginOccurrenceId(pluginId)).toBe(admitted[0]?.occurrenceId);
+      expect(registry.readPluginSourceCustody('acme.external')).toEqual(admitted[1]?.sourceCustody);
+    } finally { await registry.dispose(); }
+  });
+  it('resolves admitted bundled plugins from the executing packaged runtime when the admitted daemon path is outside it, while keeping external exact sources', async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-member-cli-bundled-source-')));
+    tempDirs.push(root);
+    const pluginId = 'happier.scm.backend.git';
+    const metadata = BUNDLED_FIRST_PARTY_PLUGIN_METADATA.find(entry => entry.pluginId === pluginId);
+    const locator = BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.find(entry => entry.pluginId === pluginId);
+    if (!metadata || !locator) throw new Error('Git bundled source declaration is unavailable');
+    const memberRuntimeRoot = join(root, 'member-cli-runtime');
+    const manifest = createPluginManifestV2Fixture({ id: pluginId });
+    const manifestPath = join(memberRuntimeRoot, locator.manifestRelativePath);
+    await mkdir(dirname(manifestPath), { recursive: true });
+    await writeFile(manifestPath, renderBundledDeclarationAsset(JSON.stringify(normalizePluginManifestV2(manifest))));
+    const memberPluginRoot = join(memberRuntimeRoot, 'node_modules', metadata.packageName);
+    await mkdir(memberPluginRoot, { recursive: true });
+    const marker = join(root, 'activated');
+    await writeFile(join(memberPluginRoot, 'daemon.mjs'), `
+      import { appendFile } from 'node:fs/promises';
+      export async function activate() { await appendFile(${JSON.stringify(marker)}, 'member-cli\\n'); }
+    `);
+    const daemonPackagedRuntime = { kind: 'cli_version_root', versionRootId: 'local-daemon-1' } as const;
+    const memberPackagedRuntime = { kind: 'cli_version_root', versionRootId: 'a'.repeat(64) } as const;
+    const admitted = await Promise.all([pluginId, 'acme.external'].map(async id => {
+      const bundled = id === pluginId;
+      const pluginRoot = join(root, bundled ? 'daemon-private-bundled' : 'controller-external');
+      await mkdir(pluginRoot);
+      const entryPath = join(pluginRoot, 'daemon.mjs');
+      await writeFile(entryPath, `
+        import { appendFile } from 'node:fs/promises';
+        export async function activate() { await appendFile(${JSON.stringify(marker)}, ${JSON.stringify(bundled ? 'daemon\n' : 'external\n')}); }
+      `);
+      const parsed = ingestCanonicalPluginManifest(createPluginManifestV2Fixture({ id }), {
+        sourceProvenance: 'registryCustodied', ...(bundled ? { manifestAuthority: 'bundled_first_party' } : {}),
+      });
+      if (!parsed.ok) throw new Error(parsed.diagnostics.map(entry => entry.message).join('\n'));
+      const sourceAuthority = bundled
+        ? bindPluginRuntimeSourceAuthority({ custody: { kind: 'bundled_first_party', packagedRuntime: daemonPackagedRuntime }, resolvedRoot: pluginRoot })
+        : bindPluginRuntimeSourceAuthority({ custody: { kind: 'development', registeredRootId: pluginRoot }, resolvedRoot: pluginRoot, observedRevision: 1 });
+      const plugin = projectAdmittedBackgroundServicePlugin({
+        target: projectActivationTarget({ pluginId: id, provenance: bundled ? 'first_party' : 'external',
+          source: { kind: bundled ? 'bundled' : 'path' }, manifest: parsed.manifest,
+          manifestPath: join(pluginRoot, 'plugin.json'), daemonEntryPath: bundled ? metadata.packageName : entryPath,
+          sourceSpec: bundled ? { kind: 'bundled', locator: metadata.packageName, trustPolicy: 'local_trusted', installPolicy: 'link' }
+            : { kind: 'path', locator: pluginRoot, trustPolicy: 'local_trusted', installPolicy: 'link' } }),
+        occurrenceId: createPluginRuntimeOccurrenceId(id), sourceCustody: resolvePluginSourceCustody(sourceAuthority),
+        source: bundled ? { kind: 'bundled', moduleId: metadata.packageName, sourceAuthority,
+          processEntry: { entryPath, rootPath: pluginRoot, loadMode: 'immutable-js' }, load: async () => ({}) }
+          : { kind: 'file_backed', sourceAuthority, entryPath },
+      });
+      // Simulate the daemon's private ~/.happier home being inaccessible to the isolated member OS user.
+      if (bundled) await rm(entryPath);
+      return plugin;
+    }));
+    const registry = await loadAdmittedPluginProcessRegistrations(
+      admitted,
+      2,
+      async () => { throw new Error('No Account service is available in the member worker'); },
+      undefined,
+      {
+        resolveExecutingPackagedRuntimeCustody: () => ({
+          root: memberRuntimeRoot,
+          packagedRuntime: memberPackagedRuntime,
+          provenance: 'packaged-module',
+        }),
+      },
+    );
+    try {
+      expect([...registry.activatedPluginIds].sort()).toEqual([pluginId, 'acme.external'].sort());
+      expect((await readFile(marker, 'utf8')).trim().split('\n').sort()).toEqual(['external', 'member-cli']);
+      expect(registry.readPluginSourceCustody(pluginId)).toEqual({ kind: 'bundled_first_party', packagedRuntime: memberPackagedRuntime });
+      expect(registry.readPluginOccurrenceId(pluginId)).toBe(admitted[0]?.occurrenceId);
+      expect(registry.readPluginSourceCustody('acme.external')).toEqual(admitted[1]?.sourceCustody);
+    } finally { await registry.dispose(); }
+  });
+  it('keeps the admitted bundled process entry when already inside the executing packaged runtime root', async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-same-runtime-bundled-source-')));
+    tempDirs.push(root);
+    const pluginId = 'happier.scm.backend.git';
+    const metadata = BUNDLED_FIRST_PARTY_PLUGIN_METADATA.find(entry => entry.pluginId === pluginId);
+    if (!metadata) throw new Error('Git bundled source declaration is unavailable');
+    const runtimeRoot = join(root, 'same-cli-runtime');
+    const pluginRoot = join(runtimeRoot, 'node_modules', metadata.packageName);
+    await mkdir(pluginRoot, { recursive: true });
+    const marker = join(root, 'activated');
+    const entryPath = join(pluginRoot, 'admitted-entry.mjs');
+    await writeFile(entryPath, `
+      import { appendFile } from 'node:fs/promises';
+      export async function activate() { await appendFile(${JSON.stringify(marker)}, 'admitted-same-root\\n'); }
+    `);
+    const parsed = ingestCanonicalPluginManifest(createPluginManifestV2Fixture({ id: pluginId }), {
+      sourceProvenance: 'registryCustodied', manifestAuthority: 'bundled_first_party',
+    });
+    if (!parsed.ok) throw new Error(parsed.diagnostics.map(entry => entry.message).join('\n'));
+    const packagedRuntime = { kind: 'cli_version_root', versionRootId: 'local-same-1' } as const;
+    const sourceAuthority = bindPluginRuntimeSourceAuthority({
+      custody: { kind: 'bundled_first_party', packagedRuntime },
+      resolvedRoot: pluginRoot,
+    });
+    const plugin = projectAdmittedBackgroundServicePlugin({
+      target: projectActivationTarget({ pluginId, provenance: 'first_party',
+        source: { kind: 'bundled' }, manifest: parsed.manifest,
+        manifestPath: join(pluginRoot, 'plugin.json'), daemonEntryPath: metadata.packageName,
+        sourceSpec: { kind: 'bundled', locator: metadata.packageName, trustPolicy: 'local_trusted', installPolicy: 'link' } }),
+      occurrenceId: createPluginRuntimeOccurrenceId(pluginId), sourceCustody: resolvePluginSourceCustody(sourceAuthority),
+      source: { kind: 'bundled', moduleId: metadata.packageName, sourceAuthority,
+        processEntry: { entryPath, rootPath: pluginRoot, loadMode: 'immutable-js' }, load: async () => ({}) },
+    });
+    // No bundled manifest is written under runtimeRoot, so re-resolving would fail; keeping the admitted entry succeeds.
+    const registry = await loadAdmittedPluginProcessRegistrations(
+      [plugin],
+      3,
+      async () => { throw new Error('No Account service is available'); },
+      undefined,
+      {
+        resolveExecutingPackagedRuntimeCustody: () => ({
+          root: runtimeRoot,
+          packagedRuntime,
+          provenance: 'packaged-module',
+        }),
+      },
+    );
+    try {
+      expect([...registry.activatedPluginIds]).toEqual([pluginId]);
+      expect((await readFile(marker, 'utf8')).trim()).toBe('admitted-same-root');
+      expect(registry.readPluginSourceCustody(pluginId)).toEqual({ kind: 'bundled_first_party', packagedRuntime });
+    } finally { await registry.dispose(); }
+  });
+  it('resolves packaged activation metadata when an unrelated contribution is skipped', () => {
+    const packageName = '@happier-dev/plugins-tolerant-fixture';
+    const pluginId = 'happier.tolerant-fixture';
+    const result = resolvePackagedBundledActivationPaths({ runtimeRoot: '/runtime',
+      activationTargets: [{ pluginId, daemonEntryPath: packageName,
+        sourceSpec: { kind: 'bundled' } }],
+      metadata: [{ pluginId, packageName }],
+      locators: [{ pluginId, manifest: createPluginManifestV2Fixture({ id: pluginId,
+        contributes: { actions: [{ id: 'future', futureRestriction: true }] } }) }],
+    });
+    expect(result.entryPathsByPackageName.get(packageName)).toBe(join('/runtime/node_modules', packageName, 'daemon.mjs'));
+  });
   it('keeps another bundled source usable when one declared package root is missing', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-account-missing-bundle-'));
     tempDirs.push(root);
@@ -143,14 +358,68 @@ describe('createBundledActivationSourceResolver', () => {
       ...(mode === 'packaged' ? { packagedRuntime, packagedRuntimeRoot: runtimeRoot } : {}),
     });
     const target = { pluginId: manifest.id, daemonEntryPath: daemon ? packageName : null, sourceSpec, pluginRootPath: packageRoot, manifest };
-    const source = resolveSource(target, { realm: 'account' });
-    expect(source?.sourceAuthority).toEqual({ kind: 'bundled_first_party',
-      packagedRuntime: mode === 'packaged' ? packagedRuntime : { kind: 'source_declaration', packageName },
-      resolvedRoot: await realpath(packageRoot) });
-    expect(resolveSource({ ...target, manifest: { ...manifest, version: '9.0.0' } }, { realm: 'account' })).toBeNull();
-    expect(resolveSource({ ...target, pluginRootPath: runtimeRoot }, { realm: 'account' })).toBeNull();
-    await source?.prepare?.();
-    await expect(source?.load()).rejects.toThrow('declared Account artifact');
+    const packageRootReads = vi.spyOn(fileSystem, 'realpathSync');
+    try {
+      const expectedRoot = await realpath(packageRoot);
+      const source = resolveSource(target, { realm: 'account' });
+      expect(source?.sourceAuthority).toEqual({ kind: 'bundled_first_party',
+        packagedRuntime: mode === 'packaged' ? packagedRuntime : { kind: 'source_declaration', packageName },
+        resolvedRoot: expectedRoot });
+      expect(packageRootReads.mock.calls.filter(([path]) => path === packageRoot)).toHaveLength(1);
+      expect(resolveSource({ ...target, manifest: { ...manifest, version: '9.0.0' } }, { realm: 'account' })).toBeNull();
+      expect(resolveSource({ ...target, pluginRootPath: runtimeRoot }, { realm: 'account' })).toBeNull();
+      await source?.prepare?.();
+      await expect(source?.load()).rejects.toThrow('declared Account artifact');
+
+      const alias = join(runtimeRoot, 'plugin-link');
+      await symlink(packageRoot, alias, 'junction');
+      expect(resolveSource({ ...target, pluginRootPath: alias }, { realm: 'account' })?.sourceAuthority)
+        .toEqual(source?.sourceAuthority);
+      await rm(packageRoot, { recursive: true });
+      expect(resolveSource(target, { realm: 'account' })).toBeNull();
+    } finally {
+      packageRootReads.mockRestore();
+    }
+  });
+  it('reuses an equal Account bundle root across runtime resolutions', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-account-root-reuse-'));
+    tempDirs.push(root);
+    const pluginId = 'happier.scm.forge.github';
+    const packageName = '@happier-dev/plugins-scm-github';
+    const packageRoot = join(root, 'scm-github');
+    await mkdir(packageRoot);
+    await writeFile(join(packageRoot, 'package.json'), JSON.stringify({ name: packageName }));
+    const declaration = {
+      pluginId, pluginRootPath: packageRoot, manifestPath: 'bundled:scm-github',
+      daemonEntryPath: null, devDaemonEntryPath: null,
+      sourceSpec: { kind: 'bundled' as const, locator: packageName, trustPolicy: 'prompt' as const, installPolicy: 'copy' as const },
+      manifest: normalizePluginManifestV2(createPluginManifestV2Fixture({ id: pluginId })),
+    };
+    const resolveRoot = () => createRuntimeBundledActivationSourceResolver({
+      activationTargets: [], bundledDeclarations: [{ ...declaration }], packagedRuntime: null,
+    })({ ...declaration }, { realm: 'account' });
+    const packageRootReads = vi.spyOn(fileSystem, 'realpathSync');
+    try {
+      const expectedRoot = await realpath(packageRoot);
+      expect(resolveRoot()?.sourceAuthority).toMatchObject({ resolvedRoot: expectedRoot });
+      const held = resolveRoot();
+      expect(held?.sourceAuthority).toMatchObject({ resolvedRoot: expectedRoot });
+      expect(packageRootReads.mock.calls.filter(([path]) => path === packageRoot)).toHaveLength(1);
+
+      const replacement = join(root, 'replacement');
+      await mkdir(replacement);
+      await rm(packageRoot, { recursive: true });
+      await symlink(replacement, packageRoot, 'junction');
+      expect(held?.isAccountRootCurrent?.()).toBe(false);
+      const refreshed = resolveRoot();
+      expect(refreshed?.sourceAuthority).toMatchObject({ resolvedRoot: await realpath(replacement) });
+      expect(refreshed?.isAccountRootCurrent?.()).toBe(true);
+      await rm(packageRoot);
+      expect(refreshed?.isAccountRootCurrent?.()).toBe(false);
+      expect(resolveRoot()).toBeNull();
+    } finally {
+      packageRootReads.mockRestore();
+    }
   });
   it('activates frozen bundle plugins and runner leaves on first demand from a bundled host chunk', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-source-first-demand-'));
@@ -196,7 +465,7 @@ describe('createBundledActivationSourceResolver', () => {
     });
   });
 
-  it('activates directly from an authoritative CLI version root without creating a plugin generation', async () => {
+  it('activates admitted packaged bytes without rereading package metadata or creating a plugin generation', async () => {
     const tempDir = await mkdtemp(join(tmpdir(), 'happier-packaged-bundled-direct-'));
     tempDirs.push(tempDir);
     const runtimeRoot = join(tempDir, 'versions', 'cli-version-0.3.0');
@@ -209,72 +478,70 @@ describe('createBundledActivationSourceResolver', () => {
       '@happier-dev',
       'plugins-direct-fixture',
     );
-    const daemonEntryPath = join(packageRoot, '.happier-plugin', 'daemon.js');
+    const daemonEntryPath = join(packageRoot, '.happier-plugin', 'daemon.mjs');
+    const manifestRelativePath = 'assets/bundled-plugin-manifests/direct-fixture.json';
+    const manifest = createPluginManifestV2Fixture({
+      id: pluginId,
+      displayName: 'Direct fixture',
+      entrypoints: { daemon: './.happier-plugin/daemon.mjs' },
+    });
     await mkdir(dirname(daemonEntryPath), { recursive: true });
     await writeFile(join(packageRoot, 'package.json'), JSON.stringify({
       name: packageName,
       version: '1.0.0',
     }), 'utf8');
-    await writeFile(join(packageRoot, '.happier-plugin', 'plugin.json'), JSON.stringify({
-      schemaVersion: 2,
-      id: pluginId,
-      version: '1.0.0',
-      displayName: 'Direct fixture',
-      engines: { happier: '^0.3.0' },
-      runtime: { apiVersion: 1 },
-      entrypoints: { daemon: './.happier-plugin/daemon.js' },
-      hostAccess: { required: [], optional: [] },
-      contributes: {},
-    }), 'utf8');
-    await writeFile(daemonEntryPath, 'export async function activate() {}\n', 'utf8');
+    await writeFile(join(packageRoot, '.happier-plugin', 'plugin.json'), JSON.stringify(manifest), 'utf8');
+    await mkdir(dirname(join(runtimeRoot, manifestRelativePath)), { recursive: true });
+    await writeFile(join(runtimeRoot, manifestRelativePath), renderBundledDeclarationAsset(JSON.stringify(normalizePluginManifestV2(manifest))), 'utf8');
+    await writeFile(daemonEntryPath, 'export async function activate() { return "activated"; }\n', 'utf8');
 
-    const packaged = resolvePackagedBundledActivationPaths({
-      runtimeRoot,
-      activationTargets: [{
-        pluginId,
-        daemonEntryPath: packageName,
-        sourceSpec: { kind: 'bundled' },
-      }],
-      metadata: [{ pluginId, packageName }],
-      locators: [{
-        pluginId,
-        manifest: {
-          schemaVersion: 2,
-          id: pluginId,
-          version: '1.0.0',
-          displayName: 'Direct fixture',
-          engines: { happier: '^0.3.0' },
-          runtime: { apiVersion: 1 },
-          entrypoints: { daemon: './.happier-plugin/daemon.js' },
-          hostAccess: { required: [], optional: [] },
-          contributes: {},
+    // Observe the real filesystem boundary; producer admission and module loading remain real.
+    const opens = vi.spyOn(fileSystem, 'openSync');
+    const readFile = vi.spyOn(fileSystemPromises, 'readFile');
+    try {
+      const packaged = resolvePackagedBundledActivationPaths({
+        runtimeRoot,
+        activationTargets: [{
+          pluginId,
+          daemonEntryPath: packageName,
+          sourceSpec: { kind: 'bundled' },
+        }],
+        metadata: [{ pluginId, packageName }],
+        locators: [{ pluginId, manifestRelativePath }],
+      });
+      const source = createBundledActivationSourceResolver({
+        bundledPackageNames: [packageName],
+        immutableArtifactPackageNames: [packageName],
+        immutableArtifactEntryPathsByPackageName: packaged.entryPathsByPackageName,
+        immutableArtifactRootPathsByPackageName: packaged.rootPathsByPackageName,
+        canImportFirstPartyPluginSource: () => false,
+        packagedRuntime: { kind: 'cli_version_root', versionRootId: 'cli-version-0.3.0' },
+        repoRoot: '/source-checkout-unavailable',
+      })({ pluginId, daemonEntryPath: packageName });
+
+      expect(source?.sourceAuthority).toEqual({
+        kind: 'bundled_first_party',
+        packagedRuntime: {
+          kind: 'cli_version_root',
+          versionRootId: 'cli-version-0.3.0',
         },
-      }],
-    });
-    const importModule = vi.fn(async () => pluginModuleFixture);
-    const source = createBundledActivationSourceResolver({
-      bundledPackageNames: [packageName],
-      immutableArtifactPackageNames: [packageName],
-      immutableArtifactEntryPathsByPackageName: packaged.entryPathsByPackageName,
-      immutableArtifactRootPathsByPackageName: packaged.rootPathsByPackageName,
-      canImportFirstPartyPluginSource: () => false,
-      importModule,
-      packagedRuntime: { kind: 'cli_version_root', versionRootId: 'cli-version-0.3.0' },
-      repoRoot: '/source-checkout-unavailable',
-    })({ pluginId, daemonEntryPath: packageName });
-
-    expect(source?.sourceAuthority).toEqual({
-      kind: 'bundled_first_party',
-      packagedRuntime: {
-        kind: 'cli_version_root',
-        versionRootId: 'cli-version-0.3.0',
-      },
-      resolvedRoot: packageRoot,
-    });
-    await expect(source?.load()).resolves.toBe(pluginModuleFixture);
-    expect(importModule).toHaveBeenCalledWith(pathToFileURL(daemonEntryPath).href);
-    await expect(stat(resolvePluginStorePaths({ happyHomeDir }).generationsDir))
-      .rejects.toMatchObject({ code: 'ENOENT' });
+        resolvedRoot: packageRoot,
+      });
+      if (!source) throw new Error('Packaged activation source is unavailable');
+      const loaded = await source.load();
+      if (typeof loaded.activate !== 'function') throw new Error('Packaged activate export is unavailable');
+      await expect(loaded.activate()).resolves.toBe('activated');
+      expect(opens.mock.calls.filter(([path]) => String(path) === join(runtimeRoot, manifestRelativePath))).toHaveLength(1);
+      expect(readFile.mock.calls.filter(([path]) => (
+        String(path) === join(packageRoot, 'package.json')
+        || String(path) === join(packageRoot, '.happier-plugin', 'plugin.json')
+      ))).toHaveLength(0);
+      await expect(stat(resolvePluginStorePaths({ happyHomeDir }).generationsDir))
+        .rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      opens.mockRestore();
+      readFile.mockRestore();
+    }
   });
 
   it('resolves the canonical checkout through a preserve-symlinks source snapshot path', async () => {
@@ -377,7 +644,7 @@ describe('createBundledActivationSourceResolver', () => {
     })).toBeNull();
   });
 
-  it('fails before importing a bundled plugin module when source-dev shared deps are stale', async () => {
+  it('fails before importing an unadmitted flat plugin copy', async () => {
     const importModule = vi.fn();
     const prepareSourceDevSharedDeps = vi.fn(async () => ({
       type: 'error' as const,
@@ -386,7 +653,7 @@ describe('createBundledActivationSourceResolver', () => {
     const resolveActivationSource = createBundledActivationSourceResolver({
       bundledPackageNames: ['@happier-dev/plugins-scm-git'],
       canImportFirstPartyPluginSource: () => true,
-      existsSync: (path) => path === '/repo/packages/plugins/scm-git/src/index.ts',
+      existsSync: () => false,
       importModule,
       packagedRuntime: { kind: 'cli_version_root', versionRootId: 'cli-version-0.3.0' },
       prepareSourceDevSharedDeps,
@@ -501,7 +768,7 @@ describe('createBundledActivationSourceResolver', () => {
 
     expect(imported).toHaveLength(1);
     expect(imported[0]).toMatch(/\/packages\/plugins\/scm-git\/src\/index\.ts$/u);
-    expect(prepareSourceDevSharedDeps).toHaveBeenCalledTimes(1);
+    expect(prepareSourceDevSharedDeps).not.toHaveBeenCalled();
   });
 
   it('selects the canonical source-development activation input', async () => {
@@ -563,12 +830,10 @@ describe('createBundledActivationSourceResolver', () => {
       canonicalRoot: join(repoRoot, 'packages', 'plugins', 'session-owner'),
       observedRevision: 3,
     });
-    expect(prepareSourceDevSharedDeps).toHaveBeenCalledWith({
-      packageName: '@happier-dev/plugins-session-owner',
-      workspaceNames: ['plugins-session-owner'],
-    });
+    expect(prepareSourceDevSharedDeps).not.toHaveBeenCalled();
     expect(importModule).toHaveBeenCalledWith(
       expect.stringMatching(/\/packages\/plugins\/session-owner\/src\/index\.ts$/u),
+      { loadMode: 'source-ts' },
     );
   });
 
@@ -786,15 +1051,10 @@ describe('createBundledActivationSourceResolver', () => {
     const prepareSourceDevSharedDeps = vi.fn((params: Readonly<{
       packageName: string;
       workspaceNames?: readonly string[];
-      admittedCopyOnly?: boolean;
     }>) =>
       prepareSourceDevSharedDepsForBundledPluginRuntimeLoad({
         ...params,
         cliProjectPath,
-        processEnv: {
-          VITEST: 'true',
-          NODE_ENV: 'test',
-        },
       }));
     const resolveActivationSource = createBundledActivationSourceResolver({
       bundledPackageNames: ['@happier-dev/plugins-scm-git'],
@@ -812,7 +1072,6 @@ describe('createBundledActivationSourceResolver', () => {
     expect(prepareSourceDevSharedDeps).toHaveBeenCalledWith({
       packageName: '@happier-dev/plugins-scm-git',
       workspaceNames: ['plugins-scm-git'],
-      admittedCopyOnly: true,
     });
     expect(importModule).not.toHaveBeenCalled();
   });
@@ -829,15 +1088,10 @@ describe('createBundledActivationSourceResolver', () => {
     const prepareSourceDevSharedDeps = vi.fn((params: Readonly<{
       packageName: string;
       workspaceNames?: readonly string[];
-      admittedCopyOnly?: boolean;
     }>) =>
       prepareSourceDevSharedDepsForBundledPluginRuntimeLoad({
         ...params,
         cliProjectPath,
-        processEnv: {
-          VITEST: 'true',
-          NODE_ENV: 'test',
-        },
       }));
     const resolveActivationSource = createBundledActivationSourceResolver({
       bundledPackageNames: ['@happier-dev/plugins-scm-git'],
@@ -855,7 +1109,6 @@ describe('createBundledActivationSourceResolver', () => {
     expect(prepareSourceDevSharedDeps).toHaveBeenCalledWith({
       packageName: '@happier-dev/plugins-scm-git',
       workspaceNames: ['plugins-scm-git'],
-      admittedCopyOnly: true,
     });
     expect(importModule).toHaveBeenCalledTimes(1);
   });
@@ -865,21 +1118,14 @@ describe('createBundledActivationSourceResolver', () => {
     tempDirs.push(tempDir);
     const cliProjectPath = join(tempDir, 'flat-cli-copy');
     await mkdir(cliProjectPath, { recursive: true });
-    const runSyncProcess = vi.fn();
     const importModule = vi.fn(async () => pluginModuleFixture);
     const prepareSourceDevSharedDeps = vi.fn((params: Readonly<{
       packageName: string;
       workspaceNames?: readonly string[];
-      admittedCopyOnly?: boolean;
     }>) =>
       prepareSourceDevSharedDepsForBundledPluginRuntimeLoad({
         ...params,
         cliProjectPath,
-        processEnv: {
-          VITEST: 'true',
-          NODE_ENV: 'test',
-        },
-        runSyncProcess,
       }));
     const resolveActivationSource = createBundledActivationSourceResolver({
       bundledPackageNames: ['@happier-dev/plugins-scm-git'],
@@ -897,200 +1143,8 @@ describe('createBundledActivationSourceResolver', () => {
     expect(prepareSourceDevSharedDeps).toHaveBeenCalledWith({
       packageName: '@happier-dev/plugins-scm-git',
       workspaceNames: ['plugins-scm-git'],
-      admittedCopyOnly: true,
     });
     expect(importModule).toHaveBeenCalledTimes(1);
-    expect(runSyncProcess).not.toHaveBeenCalled();
   });
 
-  it('shares one deterministic source-dev shared-deps closure preflight across distinct bundled plugin source loads', async () => {
-    const importModule = vi.fn(async () => pluginModuleFixture);
-    let releasePreflight!: () => void;
-    const prepareSourceDevSharedDeps = vi.fn(async () => {
-      await new Promise<void>((resolve) => {
-        releasePreflight = resolve;
-      });
-      return syncedPreflight;
-    });
-    const resolveActivationSource = createBundledActivationSourceResolver({
-      bundledPackageNames: [
-        '@happier-dev/plugins-scm-sapling',
-        '@happier-dev/plugins-scm-git',
-        '@happier-dev/plugins-scm-sapling',
-      ],
-      canImportFirstPartyPluginSource: () => true,
-      existsSync: (path) => path.endsWith('/src/index.ts'),
-      importModule,
-      prepareSourceDevSharedDeps,
-      repoRoot: '/repo',
-    });
-
-    const firstLoad = resolveActivationSource({
-      pluginId: 'happier.scm.backend.git',
-      daemonEntryPath: '@happier-dev/plugins-scm-git',
-    })?.load();
-    const secondLoad = resolveActivationSource({
-      pluginId: 'happier.scm.backend.sapling',
-      daemonEntryPath: '@happier-dev/plugins-scm-sapling',
-    })?.load();
-
-    await new Promise<void>((resolve) => setTimeout(resolve, 0));
-    expect(prepareSourceDevSharedDeps).toHaveBeenCalledTimes(1);
-    expect(prepareSourceDevSharedDeps).toHaveBeenCalledWith({
-      packageName: '@happier-dev/plugins-scm-git',
-      workspaceNames: ['plugins-scm-git', 'plugins-scm-sapling'],
-    });
-    expect(importModule).not.toHaveBeenCalled();
-
-    releasePreflight();
-    await Promise.all([firstLoad, secondLoad]);
-
-    expect(prepareSourceDevSharedDeps).toHaveBeenCalledTimes(1);
-    expect(importModule).toHaveBeenCalledTimes(2);
-  });
-
-  it('falls back to isolated package-local preflight in the same load after closure preflight failure', async () => {
-    const importModule = vi.fn(async () => pluginModuleFixture);
-    let saplingAttempts = 0;
-    const prepareSourceDevSharedDeps = vi.fn(async (params: Readonly<{
-      packageName: string;
-      workspaceNames?: readonly string[];
-    }>) => {
-      if ((params.workspaceNames?.length ?? 0) > 1) {
-        return {
-          type: 'error' as const,
-          errorMessage: 'bundled plugin workspace closure is stale',
-        };
-      }
-      if (params.packageName === '@happier-dev/plugins-scm-sapling') {
-        saplingAttempts += 1;
-        if (saplingAttempts > 1) return syncedPreflight;
-        return {
-          type: 'error' as const,
-          errorMessage: 'sapling workspace is stale',
-        };
-      }
-      return syncedPreflight;
-    });
-    const resolveActivationSource = createBundledActivationSourceResolver({
-      bundledPackageNames: [
-        '@happier-dev/plugins-scm-git',
-        '@happier-dev/plugins-scm-sapling',
-      ],
-      canImportFirstPartyPluginSource: () => true,
-      existsSync: (path) => path.endsWith('/src/index.ts'),
-      importModule,
-      prepareSourceDevSharedDeps,
-      repoRoot: '/repo',
-    });
-
-    const gitSource = resolveActivationSource({
-      pluginId: 'happier.scm.backend.git',
-      daemonEntryPath: '@happier-dev/plugins-scm-git',
-    });
-    const saplingSource = resolveActivationSource({
-      pluginId: 'happier.scm.backend.sapling',
-      daemonEntryPath: '@happier-dev/plugins-scm-sapling',
-    });
-
-    await expect(Promise.allSettled([
-      gitSource?.load(),
-      saplingSource?.load(),
-    ])).resolves.toEqual([
-      expect.objectContaining({
-        status: 'fulfilled',
-        value: pluginModuleFixture,
-      }),
-      expect.objectContaining({
-        status: 'rejected',
-        reason: expect.objectContaining({ message: 'sapling workspace is stale' }),
-      }),
-    ]);
-    await expect(saplingSource?.load()).resolves.toBe(pluginModuleFixture);
-
-    expect(prepareSourceDevSharedDeps).toHaveBeenCalledTimes(4);
-    expect(prepareSourceDevSharedDeps.mock.calls).toEqual([
-      [{
-        packageName: '@happier-dev/plugins-scm-git',
-        workspaceNames: ['plugins-scm-git', 'plugins-scm-sapling'],
-      }],
-      [{
-        packageName: '@happier-dev/plugins-scm-git',
-        workspaceNames: ['plugins-scm-git'],
-      }],
-      [{
-        packageName: '@happier-dev/plugins-scm-sapling',
-        workspaceNames: ['plugins-scm-sapling'],
-      }],
-      [{
-        packageName: '@happier-dev/plugins-scm-sapling',
-        workspaceNames: ['plugins-scm-sapling'],
-      }],
-    ]);
-    expect(importModule).toHaveBeenCalledTimes(2);
-  });
-
-  it('coalesces in-flight source-dev shared-deps preflight for the same bundled plugin target', async () => {
-    const importModule = vi.fn(async () => pluginModuleFixture);
-    let releasePreflight!: () => void;
-    const prepareSourceDevSharedDeps = vi.fn(async () => {
-      await new Promise<void>((resolve) => {
-        releasePreflight = resolve;
-      });
-      return syncedPreflight;
-    });
-    const resolveActivationSource = createBundledActivationSourceResolver({
-      bundledPackageNames: ['@happier-dev/plugins-scm-git'],
-      canImportFirstPartyPluginSource: () => true,
-      existsSync: (path) => path.endsWith('/src/index.ts'),
-      importModule,
-      prepareSourceDevSharedDeps,
-      repoRoot: '/repo',
-    });
-
-    const firstLoad = resolveActivationSource({
-      pluginId: 'happier.scm.backend.git',
-      daemonEntryPath: '@happier-dev/plugins-scm-git',
-    })?.load();
-    const secondLoad = resolveActivationSource({
-      pluginId: 'happier.scm.backend.git',
-      daemonEntryPath: '@happier-dev/plugins-scm-git',
-    })?.load();
-
-    await new Promise<void>((resolve) => setTimeout(resolve, 0));
-    expect(prepareSourceDevSharedDeps).toHaveBeenCalledTimes(1);
-    releasePreflight();
-    await Promise.all([firstLoad, secondLoad]);
-
-    expect(prepareSourceDevSharedDeps).toHaveBeenCalledTimes(1);
-    expect(importModule).toHaveBeenCalledTimes(2);
-  });
-
-  it('retries source-dev shared-deps preflight after a transient bundled plugin load failure', async () => {
-    const importModule = vi.fn(async () => pluginModuleFixture);
-    const prepareSourceDevSharedDeps = vi.fn()
-      .mockResolvedValueOnce({
-        type: 'error' as const,
-        errorMessage: 'source-dev shared deps are temporarily locked',
-      })
-      .mockResolvedValueOnce(syncedPreflight);
-    const resolveActivationSource = createBundledActivationSourceResolver({
-      bundledPackageNames: ['@happier-dev/plugins-scm-git'],
-      canImportFirstPartyPluginSource: () => true,
-      existsSync: (path) => path === '/repo/packages/plugins/scm-git/src/index.ts',
-      importModule,
-      prepareSourceDevSharedDeps,
-      repoRoot: '/repo',
-    });
-    const source = resolveActivationSource({
-      pluginId: 'happier.scm.backend.git',
-      daemonEntryPath: '@happier-dev/plugins-scm-git',
-    });
-
-    await expect(source?.load()).rejects.toThrow('source-dev shared deps are temporarily locked');
-    await expect(source?.load()).resolves.toBe(pluginModuleFixture);
-
-    expect(prepareSourceDevSharedDeps).toHaveBeenCalledTimes(2);
-    expect(importModule).toHaveBeenCalledTimes(1);
-  });
 });

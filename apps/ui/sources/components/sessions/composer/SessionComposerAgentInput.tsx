@@ -1,23 +1,26 @@
 import * as React from 'react';
 import { AgentInput } from '@/components/sessions/agentInput';
-import { useComposerTextValue, type ComposerTextStore } from '@/components/sessions/agentInput/composerTextStore';
 import {
     useSessionComposerStructuredInputMentions,
     type SessionAgentInputComposerPersistence,
 } from '@/hooks/session/useSessionAgentInputComposerPersistence';
+import { useSessionComposerColumn } from './SessionComposerColumn';
 
-/** Text and positional references subscribe here, outside the Session screen's render graph. */
+/** The live text is subscribed by the composer's text leaf, outside the Session screen's and the chrome's render graph. */
 export function SessionComposerAgentInput({
-    textStore,
-    pendingText,
     structuredInputPersistence,
     ...props
-}: Omit<React.ComponentPropsWithoutRef<typeof AgentInput>, 'value'> & Readonly<{
-    textStore: ComposerTextStore;
-    pendingText: string | null;
+}: Omit<React.ComponentPropsWithoutRef<typeof AgentInput>, 'maxPanelHeight' | 'inputMaxHeight' | 'inputExpansion'> & Readonly<{
     structuredInputPersistence: SessionAgentInputComposerPersistence['structuredInputPersistence'];
 }>) {
-    const liveText = useComposerTextValue(textStore);
     const mentions = useSessionComposerStructuredInputMentions(structuredInputPersistence);
-    return <AgentInput {...props} value={pendingText ?? liveText} structuredInputMentions={props.structuredInputMentions ?? mentions} />;
+    // The column owner (under the keyboard scaffold) decides the caps; the input reports its textless height to it.
+    const column = useSessionComposerColumn();
+    const caps = column?.caps;
+    return <AgentInput {...props}
+        maxPanelHeight={caps?.maxPanelHeight}
+        inputMaxHeight={caps?.inputMaxHeight}
+        inputExpansion={caps?.inputExpansion}
+        onTextlessHeightChange={column?.reportTextlessHeight}
+        structuredInputMentions={props.structuredInputMentions ?? mentions} />;
 }

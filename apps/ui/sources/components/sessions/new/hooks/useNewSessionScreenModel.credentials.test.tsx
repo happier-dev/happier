@@ -1,13 +1,20 @@
+import { rememberLastUsedBackendSelection, readLastUsedBackendSelection } from '@/sync/domains/state/newSessionTargetUiState';
 import 'fake-indexeddb/auto';
 import * as React from 'react';
+import { Modal } from '@/modal';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AccountProfileSchema, PluginProjectionV2Schema, createProviderErrorV1 } from '@happier-dev/protocol';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { AccountProfileSchema} from '@happier-dev/protocol/account/profile';
+import { PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { ProviderBoundModelRefSchema } from '@happier-dev/protocol/providers/model-selection';
 import { MachineAgentInventoryItemSchema } from '@happier-dev/protocol/capabilities';
 import { MachinePublishedResourceSummaryV1Schema } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
 import { ConnectedAccountUiProjectionEntryV1Schema } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
+import { NewSessionEmbeddedHostProvider } from '../navigation/newSessionHost';
 import type { NewSessionPathSelectionContentProps } from '../components/NewSessionPathSelectionContent';
 import { createDeferred, createMachineFixture, createPlainMachineRowFixture, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import type { Machine } from '@/sync/domains/state/storageTypes';
 import { AcpCatalogRecordV1Schema, ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { PROFILE_ROWS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, ProfileRecordV1Schema, ProfileRowsListResponseV1Schema,
     ProfileReferenceGuardReadResponseV1Schema } from '@happier-dev/protocol/profiles/profileRecordSchemaV1';
@@ -51,6 +58,14 @@ import { randomUUID } from '@/platform/randomUUID';
 import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
 import { createManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { resolveServerProfileScopeId } from '@/sync/domains/server/serverProfiles';
+import { createMachineReadBatchResponseFixture, createPlainMachineReadHttpResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { teamCapabilitiesFixture, teamPolicyFixture, teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
+import { applyTeamProjection, resetTeamsSnapshotsForTests } from '@/sync/store/teams/teamsSnapshots';
+import { createTeamAddress } from '@/sync/domains/teams/teamAddress';
+import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
+
+// Register the external presentation boundary before eager runtime imports.
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 
 vi.mock('socket.io-client', async (importOriginal) => (
     await import('@/dev/testkit/harness/serverAccountConnectionHarness')
@@ -59,15 +74,17 @@ vi.mock('socket.io-client', async (importOriginal) => (
 // Only platform/navigation, secure storage, HTTP, Socket.IO and machine RPC
 // boundaries are replaced. The complete launcher and all domain owners stay real.
 const authoringRoute = vi.hoisted(() => ({
+    prompt: 'hello' as string | undefined,
     machineId: 'credential-devbox' as string | undefined,
     agentType: 'claude' as string | undefined,
     directory: '/repo' as string | undefined,
     backendTarget: undefined as string | undefined,
     backendTargetKey: undefined as string | undefined,
+    dataId: undefined as string | undefined,
 }));
 installNewSessionScreenModelCommonModuleMocks({ storage: async (importOriginal) => importOriginal(),
     text: async () => vi.importActual<typeof import('@/text')>('@/text'),
-    routerConfig: { pathname: '/new', params: () => ({ prompt: 'hello', ...authoringRoute }) } });
+    routerConfig: { pathname: '/new', params: () => ({ ...authoringRoute }) } });
 installDisconnectedServerSocketBoundary();
 const rpc = vi.hoisted(() => vi.fn());
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({ machineRpcWithServerScope: rpc }));
@@ -107,9 +124,171 @@ function nativeFacts(status: 'signedIn' | 'signedOut') {
 
 afterEach(async () => { await standardCleanup(); await mountedConnection?.dispose(); mountedConnection = null;
     mountedBridge?.dispose(); mountedBridge = null;
-    rpc.mockReset(); storage.setState(initialState, true); authoringRoute.directory = '/repo'; authoringRoute.machineId = 'credential-devbox'; });
+    resetTeamsSnapshotsForTests();
+    rpc.mockReset(); storage.setState(initialState, true); authoringRoute.directory = '/repo'; authoringRoute.machineId = 'credential-devbox'; authoringRoute.dataId = undefined; authoringRoute.prompt = 'hello'; });
 
 describe('New Session selected credential launch gate', () => {
+    it.each(['connected', 'native', 'docked'] as const)('admits model projection at the right time for the %s composer', async (source) => {
+        await prepareSessionDraftPersistenceStorage();
+        mountedBridge = await loadSyncSingletonForTests();
+        const accountId = `credential-model-source-${source}`;
+        const museService = { pluginId: 'happier.agent.muse', localId: 'muse-account' };
+        const agentTargetKey = 'agent:happier.agent.codex/codex';
+        const modelId = 'meta/muse-spark-1.3-contributor';
+        const profile = AccountProfileSchema.parse({ id: accountId, connectedAccountsV4: [{
+            ref: { service: museService, accountId: 'work' }, revisionSemantics: 'revisioned', credentialRevision: `csr_${'a'.repeat(22)}`,
+            status: 'connected', kind: 'oauth', authenticationModeId: 'oauth', configurationReady: true, configurationRevision: null,
+            displayName: 'Muse', providerIdentity: {}, expiresAt: null,
+        }] });
+        const http = createHomeHubArtifactHttpBoundary(accountId, profile, {
+            machines: [createPlainMachineRowFixture({ id: 'credential-devbox', accountId })],
+        });
+        const features = buildServerFeaturesResponse();
+        features.capabilities.connectedServices.qualifiedAccounts = { protocolVersion: 4 };
+        const purposeValue = { v: 1 as const, bindings: [] };
+        const acpRecord = { v: 1 as const, definitions: [] };
+        let secretMaterialReads = 0;
+        mountedConnection = await restoreServerAccountForTest({ serverUrl: `https://${accountId}.test`, accountId,
+            request: (input, init) => {
+                const path = new URL(String(input)).pathname;
+                if (path === '/v1/account/saved-secrets/resources/materials') secretMaterialReads++;
+                if (path === '/v1/features') return Promise.resolve(Response.json(features));
+                if (path === '/v2/account/settings') return Promise.resolve(Response.json({ version: 1,
+                    content: { t: 'plain', v: { useEnhancedSessionWizard: true, lastUsedAgent: 'codex' } } }));
+                if (path === '/v1/account/entity-rows/connected-accounts/purposes') return Promise.resolve(Response.json({
+                    status: 'present', revision: 1, content: { t: 'plain', v: { key: 'purposes', value: purposeValue } } }));
+                if (path === '/v1/account/entity-rows/acp') return Promise.resolve(Response.json({ status: 'present', revision: 1,
+                    content: { t: 'plain', v: acpRecord } }));
+                return http.request(input, init);
+            } });
+        const scope = { serverId: mountedConnection.home.id, accountId };
+        rememberLastUsedBackendSelection(scope, { lastUsedAgent: 'codex', lastUsedBackendTarget: null });
+        storage.setState({ profileScope: scope, settingsScope: scope, profile,
+            settings: { ...settingsDefaults, lastUsedAgent: 'codex', useEnhancedSessionWizard: true } });
+        const machine = createMachineFixture({ id: 'credential-devbox', activeAt: Date.now() });
+        storage.getState().applyMachines([machine], false, { sourceServerId: scope.serverId });
+        applyConnectedAccountCatalogSnapshot(scope, 'purposes', { status: 'ready', revision: 1,
+            record: { key: 'purposes', value: purposeValue } }, true);
+        applyAcpCatalogSnapshot(scope, { status: 'ready', revision: 1, record: acpRecord }, true);
+        const { BUNDLED_CANONICAL_AGENT_DECLARATIONS } = await import('@/agents/registry/generatedBundledPluginEntries');
+        const codex = BUNDLED_CANONICAL_AGENT_DECLARATIONS.codex;
+        if (!codex) throw new Error("Expected the bundled Codex agent");
+        const descriptor = ConnectedAccountUiProjectionEntryV1Schema.parse({ ...connectedDescriptor,
+            id: 'muse-account', serviceId: 'muse-account', pluginId: museService.pluginId, title: 'Muse' });
+        installConnectedAccountDescriptorProjection({ scopeKey: accountId, status: 'ready', conflicts: [], errorReason: null,
+            descriptors: [descriptor] });
+        const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1,
+            familiesById: { connectedAccounts: { family: 'connectedAccounts', entriesById: {
+                'happier.agent.muse/muse-account': descriptor,
+            } } }, agentsById: { codex: { id: 'codex', identity: codex.identity, title: 'Codex', isBuiltIn: true,
+                providerRequirements: codex.providerRequirements,
+                capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+                connectedAccounts: codex.connectedAccounts.map(purpose => ({ ...purpose,
+                    service: typeof purpose.service === 'string' ? { pluginId: codex.identity.pluginId, localId: purpose.service } : purpose.service })),
+            } } });
+        rpc.mockImplementation(async ({ method, payload }: { method: string; payload?: { method?: string } }) => {
+            if (method.includes('contributionRegistryProjection.describe')) return { protocolVersion: 1, projection };
+            if (method === 'capabilities.detect') return { protocolVersion: 1, results: { 'cli.codex': {
+                ok: true, checkedAt: Date.now(), data: nativeFacts('signedIn'),
+            } } };
+            if (method === 'capabilities.invoke' && payload?.method === 'probeModels') return { ok: true, result: {
+                source: 'dynamic', availableModels: [{ id: 'gpt-6-luna', name: 'GPT 6 Luna' }], supportsFreeform: false,
+                runtimeDescriptorV1Accepted: true,
+            } };
+            if (method === 'capabilities.invoke' && payload?.method === 'probeConfigOptions') return { ok: true, result: {
+                source: 'dynamic', configOptions: [],
+            } };
+            return { jobs: [] };
+        });
+        authoringRoute.agentType = 'codex';
+        const draftId = randomUUID();
+        writeNewSessionDraftToRepository({ scope, draftId, draft: {
+            input: 'hello', selectedMachineId: machine.id, selectedPath: '/repo', targetServerId: scope.serverId,
+            agentType: 'codex', selectedProfileId: null, selectedSecretId: null,
+            backendTarget: { kind: 'backend', backendId: 'codex' }, permissionMode: 'default', modelMode: 'default',
+            acpSessionModeId: null, updatedAt: 1,
+            backendNewSessionOptionStateByTargetKey: source === 'connected' ? { [agentTargetKey]: { connectedServices: {
+                v: 2, bindingsByServiceId: { 'happier.agent.muse/muse-account': {
+                    source: 'connected', selection: 'profile', profileId: 'work',
+                } },
+            } } } : {},
+        } });
+        if (source === 'docked') {
+            const frames = new Map<number, FrameRequestCallback>();
+            let frameId = 0;
+            vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+                frames.set(++frameId, callback);
+                return frameId;
+            });
+            vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id));
+            const paint = async () => {
+                const pending = [...frames.values()];
+                frames.clear();
+                await act(async () => { for (const callback of pending) callback(performance.now()); });
+            };
+            const projectionReads = () => rpc.mock.calls.filter(([request]) =>
+                request.method.includes('contributionRegistryProjection.describe')).length;
+            const countBeforeOpen = projectionReads();
+            try {
+                const hook = await renderHook(() => useNewSessionScreenModel({ draftId }), {
+                    wrapper: ({ children }) => <NewSessionEmbeddedHostProvider host={{
+                        kind: 'docked', demanded: true, params: { draftId }, setParams: () => {},
+                        openDraft: () => {}, onHandedOff: () => {},
+                    }}>{children}</NewSessionEmbeddedHostProvider>,
+                    flushOptions: { frames: 0 },
+                });
+                try {
+                    expect(hook.getCurrent().variant).toBe('simple');
+                    expect(projectionReads() - countBeforeOpen).toBe(0);
+                    await paint();
+                    expect(projectionReads() - countBeforeOpen).toBe(0);
+                    await paint();
+                    await vi.waitFor(() => expect(projectionReads() - countBeforeOpen).toBeGreaterThan(0));
+                } finally { await hook.unmount(); }
+            } finally { vi.unstubAllGlobals(); }
+            return;
+        }
+        const materialReadsBeforeComposer = secretMaterialReads;
+        const hook = await renderHook(() => useNewSessionScreenModel({ draftId }));
+        try {
+            const modelProbes = () => rpc.mock.calls.filter(([request]) =>
+                request.method === 'capabilities.invoke' && request.payload?.method === 'probeModels');
+            await flushHookEffects();
+            expect(modelProbes()).toHaveLength(0);
+            expect(secretMaterialReads - materialReadsBeforeComposer).toBe(0);
+            const closed = hook.getCurrent();
+            if (closed.variant !== 'wizard') throw new Error('Expected the enhanced launcher');
+            await act(async () => { closed.wizardProps.agent.onModelPickerOpenChange?.(true); });
+            await vi.waitFor(async () => {
+                await flushHookEffects();
+                const model = hook.getCurrent();
+                if (model.variant !== 'wizard') throw new Error('Expected the enhanced launcher');
+                expect(model.wizardProps.agent.modelOptions.some(option => option.value === 'gpt-6-luna')).toBe(true);
+            });
+            expect(modelProbes()).toHaveLength(1);
+            expect(secretMaterialReads - materialReadsBeforeComposer).toBe(0);
+            const model = hook.getCurrent();
+            if (model.variant !== 'wizard') throw new Error('Expected the enhanced launcher');
+            const selection = { v: 1 as const, updatedAt: 1, ref: { agentTargetKey, providerConnectionId: null, modelId } };
+            await act(async () => {
+                model.wizardProps.agent.setModelSelection?.(selection);
+                model.wizardProps.agent.setAcpConfigOptionOverride?.('reasoning_effort', 'minimal');
+            });
+            await flushHookEffects();
+            const selected = hook.getCurrent();
+            if (selected.variant !== 'wizard') throw new Error('Expected the enhanced launcher');
+            expect(selected.wizardProps.agent.modelMode).toBe(source === 'connected' ? modelId : 'default');
+            if (source === 'connected') {
+                expect(selected.wizardProps.agent.modelSelection?.ref).toEqual(selection.ref);
+                expect(selected.wizardProps.agent.acpConfigOptionOverrides?.overrides.reasoning_effort?.value).toBe('minimal');
+            }
+            if (source === 'native') {
+                await act(async () => { storage.setState({ settings: { ...storage.getState().settings, useProfiles: true } }); });
+                await vi.waitFor(() => expect(secretMaterialReads - materialReadsBeforeComposer).toBe(1));
+            }
+        } finally { await hook.unmount(); authoringRoute.agentType = 'claude'; }
+    });
+
     it('does not probe native suggestions after inherited purpose authority withdraws', async () => {
         await (await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage')).prepareSessionDraftPersistenceStorage();
         const bridge = await loadSyncSingletonForTests();
@@ -142,6 +321,7 @@ describe('New Session selected credential launch gate', () => {
             } });
         const scope = { serverId: connection.home.id, accountId };
         mountedConnection = connection;
+        rememberLastUsedBackendSelection(scope, { lastUsedAgent: 'claude', lastUsedBackendTarget: null });
         storage.setState({ profileScope: scope, settingsScope: scope,
             settings: { ...settingsDefaults, lastUsedAgent: 'claude', useEnhancedSessionWizard: false },
             profile });
@@ -214,6 +394,9 @@ describe('New Session selected credential launch gate', () => {
         { native: 'signedOut' as const, connected: false, selected: 'native', acpReady: true, ready: false },
         { native: 'signedIn' as const, connected: true, selected: 'native', acpReady: false, ready: true },
         { native: 'signedOut' as const, connected: false, selected: 'provider', acpReady: true, ready: true },
+        { native: 'signedOut' as const, connected: false, selected: 'provider-catalog-unavailable', acpReady: true, ready: true },
+        { native: 'signedIn' as const, connected: false, selected: 'required-catalog-unavailable', acpReady: true, ready: false },
+        { native: 'signedOut' as const, connected: false, selected: 'account-provider', acpReady: true, ready: true },
         { native: 'signedOut' as const, connected: false, selected: 'native-with-provider', acpReady: true, ready: false },
         { native: 'signedOut' as const, connected: false, selected: 'provider-unconfirmed', acpReady: true, ready: false },
         { native: 'signedOut' as const, connected: false, selected: 'provider-unavailable', acpReady: true, ready: false },
@@ -226,9 +409,8 @@ describe('New Session selected credential launch gate', () => {
             status: 'connected', kind: 'oauth', authenticationModeId: 'oauth', configurationReady: true, configurationRevision: null,
             displayName: 'Work', providerIdentity: {}, expiresAt: null,
         }] : [] });
-        const http = createHomeHubArtifactHttpBoundary(accountId, profile, {
-            machines: [createPlainMachineRowFixture({ id: 'credential-devbox', accountId })],
-        });
+        const machineRow = createPlainMachineRowFixture({ id: 'credential-devbox', accountId });
+        const http = createHomeHubArtifactHttpBoundary(accountId, profile, { machines: [machineRow] });
         const features = buildServerFeaturesResponse();
         features.features.providers.enabled = true;
         features.capabilities.connectedServices.qualifiedAccounts = { protocolVersion: 4 };
@@ -248,11 +430,14 @@ describe('New Session selected credential launch gate', () => {
             content: { t: 'plain', v: { v: 1, phase: 'active', sourceSettingsVersion: 1, migratedLogicalRevision: 1,
                 inventory: [{ kind: 'account_row', id: profileId, revision: 1 }] } },
         });
+        let catalogFailed = scenario.selected.endsWith('catalog-unavailable');
         const pendingAcpRead = createDeferred<Response>();
         const connection = await restoreServerAccountForTest({ serverUrl: `https://${accountId}.test`, accountId,
             request: (input, init) => {
                 const path = new URL(String(input)).pathname;
-                if (path === '/v1/features') return Promise.resolve(Response.json(features));
+                if (path === '/v1/features' || path === '/v1/features/authenticated') return Promise.resolve(Response.json(features));
+                if (path === '/v1/machines/read-batch' && init?.method === 'POST') return Promise.resolve(createMachineReadBatchResponseFixture(
+                    init.body, id => id === machineRow.id ? machineRow : null));
                 if (lateDraft && path === '/v2/account/settings') return Promise.resolve(Response.json({ version: 1,
                     content: { t: 'plain', v: { useProfiles: true, useEnhancedSessionWizard: false, lastUsedAgent: 'claude' } } }));
                 if (lateDraft && path === PROFILE_ROWS_ROUTE_V1) return Promise.resolve(Response.json(ProfileRowsListResponseV1Schema.parse({
@@ -262,6 +447,9 @@ describe('New Session selected credential launch gate', () => {
                 if (lateDraft && path === PROFILE_REFERENCE_GUARD_ROUTE_V1) return Promise.resolve(Response.json(
                     ProfileReferenceGuardReadResponseV1Schema.parse({ status: 'ready', revision: 1 })));
                 if (lateDraft && path === PROFILE_TRANSFER_ROUTE_V1) return Promise.resolve(Response.json(profileTransfer));
+                if (path === '/v1/account/entity-rows/connected-accounts/purposes' && catalogFailed) {
+                    return Promise.resolve(Response.json({ error: 'unavailable' }, { status: 503 }));
+                }
                 if (path === '/v1/account/entity-rows/connected-accounts/purposes') return Promise.resolve(Response.json({
                     status: 'present', revision: 1, content: { t: 'plain', v: { key: 'purposes', value: purposeValue } } }));
                 if (path === '/v1/account/entity-rows/acp') return scenario.acpReady
@@ -271,11 +459,14 @@ describe('New Session selected credential launch gate', () => {
             } });
         const scope = { serverId: connection.home.id, accountId };
         mountedConnection = connection;
+        rememberLastUsedBackendSelection(scope, { lastUsedAgent: 'claude', lastUsedBackendTarget: null });
         storage.setState({ profileScope: scope, settingsScope: scope, settings: { ...settingsDefaults, lastUsedAgent: 'claude', useEnhancedSessionWizard: false, useProfiles: lateDraft },
             profile });
         const machine = createMachineFixture({ id: 'credential-devbox', activeAt: Date.now() });
         storage.getState().applyMachines([machine], false, { sourceServerId: connection.home.id });
-        applyConnectedAccountCatalogSnapshot(scope, 'purposes', { status: 'ready', revision: 1, record: { key: 'purposes', value: purposeValue } }, true);
+        if (!catalogFailed) {
+            applyConnectedAccountCatalogSnapshot(scope, 'purposes', { status: 'ready', revision: 1, record: { key: 'purposes', value: purposeValue } }, true);
+        }
         applyAcpCatalogSnapshot(scope, scenario.acpReady
             ? { status: 'ready', revision: 1, record: acpRecord }
             : { status: 'loading' }, true);
@@ -293,13 +484,14 @@ describe('New Session selected credential launch gate', () => {
         if (!agentRequirements) throw new Error('Expected real first-party Claude Provider requirements');
         const lmstudio = ProviderContributionV1Schema.parse(LMSTUDIO_PROVIDER_CONTRIBUTION);
         const modelDescriptor = { id: 'local-model', name: 'Local model' };
+        const providerRef = ProviderBoundModelRefSchema.parse({ agentTargetKey, providerConnectionId: 'pc_lmstudio', modelId: modelDescriptor.id });
         const providerGroup = createProviderModelProjectionGroupFixture({
             connectionId: 'pc_lmstudio', providerName: lmstudio.name, connectionName: lmstudio.name,
             authorization: scenario.selected === 'provider-unavailable'
                 ? { authorized: false, error: createProviderErrorV1('provider_not_enabled_on_machine') }
                 : { authorized: true },
             suppressedConnectedServiceIds: agentRequirements.authIsolation.suppressConnectedServiceIds,
-            rows: [{ ref: { agentTargetKey, providerConnectionId: 'pc_lmstudio', modelId: modelDescriptor.id },
+            rows: [{ ref: providerRef,
                 descriptor: modelDescriptor, sources: { probe: true, manual: false, static: false }, confidence: 'probe',
                 compatibility: { ...resolveProviderBindingCompatibilityWithFingerprintV1({ agentTargetKey,
                     endpoints: lmstudio.endpointTemplates, credential: lmstudio.credential, agent: agentRequirements,
@@ -307,10 +499,27 @@ describe('New Session selected credential launch gate', () => {
                 endpointHealth: 'available', catalog: { stale: false }, loadState: 'loaded', visibility: 'visible' }],
         });
         const providerProjection = createProviderModelProjectionFixture({ agentTargetKey, groups: [providerGroup] });
+        const accountModel = {
+            source: 'connected_account', agentTargetKey, modelId: 'anthropic/claude-sonnet-4.6',
+            purpose: { consumer: { pluginId: 'happier.provider.vercel-ai-gateway', localId: 'vercel-ai-gateway' }, purpose: 'model-inference' },
+            endpointTemplateId: 'vercel-anthropic',
+        } as const;
+        const accountBinding = { purpose: accountModel.purpose, target: { kind: 'account', account: {
+            service: { pluginId: 'happier.machine.vercel', localId: 'vercel-account' }, accountId: 'vercel-work',
+        } } } as const;
+        const accountProjection = createProviderModelProjectionFixture({ agentTargetKey, groups: [createProviderModelProjectionGroupFixture({
+            ...providerGroup, connectionId: 'connected-source:vercel-work', providerName: 'Vercel AI Gateway', connectionName: 'Vercel work',
+            connectedAccountTarget: accountBinding.target, connectionRole: 'named', connectionDisplayNameMode: 'custom',
+            rows: [{ ...providerGroup.rows[0]!, ref: accountModel, gatewaySlots: [accountBinding],
+                descriptor: { id: accountModel.modelId, name: 'Claude Sonnet' } }],
+        })] });
         let nativeStatus = scenario.native;
-        rpc.mockImplementation(async ({ method }: { method: string }) => {
+        rpc.mockImplementation(async ({ method, payload }: { method: string; payload?: Record<string, unknown> }) => {
             if (method.includes('contributionRegistryProjection.describe')) return { protocolVersion: 1, projection };
-            if (method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION) return providerProjection;
+            if (method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION) {
+                if (scenario.selected === 'account-provider' && payload?.connectedServices) return accountProjection;
+                return providerProjection;
+            }
             if (method === 'capabilities.detect') return { protocolVersion: 1, results: { 'cli.claude': { ok: true, checkedAt: Date.now(), data: nativeFacts(nativeStatus) } } };
             return { jobs: [] };
         });
@@ -327,6 +536,22 @@ describe('New Session selected credential launch gate', () => {
             } } },
         } satisfies NewSessionDraft;
         if (scenario.selected === 'connected') writeNewSessionDraftToRepository({ scope, draftId, draft: connectedDraft });
+        if (scenario.selected === 'account-provider') {
+            const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+            expect(await getServerFeaturesSnapshot({ serverId: scope.serverId })).toMatchObject({
+                status: 'ready', features: { features: { providers: { enabled: true } } },
+            });
+            writeNewSessionDraftToRepository({ scope, draftId, draft: {
+                ...connectedDraft,
+                agentTarget: { kind: 'agent', identity: consumer },
+                modelSelection: { v: 2, updatedAt: 1, ref: accountModel },
+                backendNewSessionOptionStateByTargetKey: { [agentTargetKey]: { connectedServices: {
+                    v: 2, bindingsByServiceId: { 'happier.machine.vercel/vercel-account': {
+                        source: 'connected', selection: 'profile', profileId: accountBinding.target.account.accountId,
+                    } },
+                } } },
+            } });
+        }
         if (lateDraft) {
             // The route supplies no new folder intent during persisted recovery.
             authoringRoute.directory = undefined;
@@ -337,7 +562,7 @@ describe('New Session selected credential launch gate', () => {
             agentType: 'claude', acpSessionModeId: null, selectedProfileId: null, selectedSecretId: null,
             backendTarget: { kind: 'backend', backendId: 'claude' },
             modelSelection: { v: 1, updatedAt: 1, ref: scenario.selected.startsWith('provider')
-                ? providerGroup.rows[0]!.ref : { agentTargetKey, providerConnectionId: null, modelId: 'default' } },
+                ? providerRef : { agentTargetKey, providerConnectionId: null, modelId: 'default' } },
             permissionMode: 'default', updatedAt: 1,
         } });
         const hook = await renderHook(() => useNewSessionScreenModel({ draftId }));
@@ -420,6 +645,34 @@ describe('New Session selected credential launch gate', () => {
                 expect(current.simpleProps.agentInputExtraActionChips?.some(chip =>
                     chip.collapsedContentPopover?.label?.includes(lmstudio.name))).toBe(true);
             });
+            if (scenario.selected === 'account-provider') {
+                await vi.waitFor(() => {
+                    const current = hook.getCurrent();
+                    if (current.variant !== 'simple') throw new Error('Expected real simple launcher');
+                    expect(current.simpleProps.modelMode).toBe(accountModel.modelId);
+                    expect(current.simpleProps.modelPickerPresentation?.selected).toEqual(accountModel);
+                    const restoredOptions = readNewSessionDraftFromRepository({ scope, draftId })?.backendNewSessionOptionStateByTargetKey;
+                    const projections = rpc.mock.calls.map(([request]) => request).filter(request => request.method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION);
+                    expect(projections.find(request => request.payload?.connectedServices)?.payload, JSON.stringify({
+                        restoredOptions, selectedMachineId: current.simpleProps.selectedMachineId,
+                        target: current.simpleProps.modelPickerPresentation?.agentTargetKey,
+                        projections: projections.map(({ payload }) => payload),
+                        rpcMethods: [...new Set(rpc.mock.calls.map(([request]) => request.method))],
+                        projectionFailed: current.simpleProps.modelPickerPresentation?.providerProjectionFailed,
+                        sourceBrowse: current.simpleProps.modelPickerProps?.sourceBrowse,
+                        status: current.simpleProps.connectionStatus?.text,
+                    })).toMatchObject({ connectedAccountSourcePurpose: accountModel.purpose, connectedServices: {
+                        bindingsByServiceId: { 'happier.machine.vercel/vercel-account': {
+                            selection: 'profile', profileId: 'vercel-work',
+                        } },
+                    } });
+                    expect(current.simpleProps.modelPickerPresentation?.providerGroups).toMatchObject([
+                        { connectionName: 'Vercel work', rows: [{ ref: accountModel }] },
+                    ]);
+                    expect(current.simpleProps.canCreate).toBe(true);
+                });
+                return;
+            }
             const model = hook.getCurrent();
             if (model.variant !== 'simple') throw new Error('Expected real simple launcher');
             const observedAdmission = JSON.stringify({
@@ -430,7 +683,45 @@ describe('New Session selected credential launch gate', () => {
                 agentType: model.simpleProps.agentType,
                 statusBadges: model.simpleProps.statusBadges,
             });
+            if (scenario.selected === 'required-catalog-unavailable') {
+                await vi.waitFor(() => expect(getConnectedAccountCatalogValue(scope, 'purposes'))
+                    .toMatchObject({ status: 'unavailable' }));
+                const current = hook.getCurrent();
+                if (current.variant !== 'simple') throw new Error('Expected real simple launcher');
+                expect(current.simpleProps.canCreate).toBe(false);
+                expect(current.simpleProps.connectionStatus?.text).not.toContain('unreachable');
+                expect(current.simpleProps.connectionStatus?.detail).toBe('Retry (Error unreachable)');
+                expect(current.simpleProps.connectionStatus?.action?.label).toBe('Retry');
+                const { NewSessionSimplePanel } = await import('../components/NewSessionSimplePanel');
+                const panel = await renderScreen(<NewSessionSimplePanel {...current.simpleProps} />);
+                try {
+                    expect(panel.findByTestId('new-session-composer-send')?.props.accessibilityState)
+                        .toMatchObject({ disabled: true });
+                    catalogFailed = false;
+                    const retry = panel.findByTestId('new-session-catalog.retry');
+                    expect(retry).toBeTruthy();
+                    await act(async () => { retry!.props.onPress(); });
+                    await vi.waitFor(() => {
+                        const recovered = hook.getCurrent();
+                        if (recovered.variant !== 'simple') throw new Error('Expected recovered launcher');
+                        expect(recovered.simpleProps.canCreate).toBe(true);
+                        expect(recovered.simpleProps.connectionStatus?.action?.testID).not.toBe('new-session-catalog.retry');
+                    });
+                } finally { await panel.unmount(); }
+                return;
+            }
             expect(model.simpleProps.canCreate, observedAdmission).toBe(scenario.ready);
+            if (scenario.selected === 'provider-catalog-unavailable') {
+                await vi.waitFor(() => expect(getConnectedAccountCatalogValue(scope, 'purposes'))
+                    .toMatchObject({ status: 'unavailable' }));
+                const current = hook.getCurrent();
+                if (current.variant !== 'simple') throw new Error('Expected real simple launcher');
+                const { NewSessionSimplePanel } = await import('../components/NewSessionSimplePanel');
+                const panel = await renderScreen(<NewSessionSimplePanel {...current.simpleProps} />);
+                try { expect(panel.findByTestId('new-session-composer-send')?.props.accessibilityState)
+                    .toMatchObject({ disabled: false }); } finally { await panel.unmount(); }
+                return;
+            }
             expect(model.simpleProps.agentPickerOptions?.find(option => option.id === agentTargetKey)?.disabled).toBe(false);
             // An installed signed-out executable still offers its model/source
             // detail, so the Provider credential can actually be selected.
@@ -453,6 +744,13 @@ describe('New Session selected credential launch gate', () => {
             expect(model.simpleProps.connectionStatus?.action?.testID?.startsWith('new-session-agent-blocker.') === true, observedAdmission)
                 .toBe(!scenario.ready && !scenario.selected.startsWith('provider'));
             if (scenario.native === 'signedOut' && !scenario.connected && scenario.selected === 'native') {
+                // Sign in opens the Agent's own chooser where the person is (owner, 2026-11-05), never another page.
+                const shown = vi.spyOn(Modal, 'show');
+                await act(async () => { model.simpleProps.connectionStatus?.action?.onPress(); });
+                expect(shown).toHaveBeenCalledTimes(1);
+                expect(shown.mock.calls[0]![0].props).toMatchObject({ target: { agent: { agentId: 'claude' }, machineId: machine.id } });
+                Modal.hide(shown.mock.results[0]!.value as string);
+                shown.mockRestore();
                 const inventory = await renderHook(() => useMachineAgents({
                     serverId: scope.serverId, machineId: machine.id, load: false,
                 }));
@@ -572,14 +870,26 @@ describe('New Session ACP catalog authority and retained authoring', () => {
         definitionInventory?: boolean;
         includeCodex?: boolean;
         serverIdentityId?: string;
+        prepareHome?: Parameters<typeof restoreServerAccountForTest>[0]['prepareHome'];
+        isolated?: boolean;
+        profilesPresentationEnabled?: boolean;
+        seedProfile?: boolean;
+        actionDefault?: NewSessionDraft['actionDefault'];
+        actionsSettings?: import('@happier-dev/protocol/actions/actionSettings').ActionsSettingsV1;
+        credentials?: import('@/auth/storage/tokenStorage').AuthCredentials;
+        externalActionRequest?: (request: URL, init?: RequestInit) => Promise<Response | null>;
     }>) {
         await prepareSessionDraftPersistenceStorage();
         mountedBridge = await loadSyncSingletonForTests();
         const accountId = `catalog-authoring-${input.name}`;
+        const baseMachine = createMachineFixture({ id: 'credential-devbox', activeAt: Date.now() });
+        const machine: Machine = input.isolated ? { ...baseMachine, isShared: false, metadata: { ...baseMachine.metadata!,
+            platform: 'linux', agentIsolation: { enabled: true, memberProvisioning: 'linuxUsersV1' } } } : baseMachine;
         const http = createHomeHubArtifactHttpBoundary(accountId, undefined, {
-            machines: [createPlainMachineRowFixture({ id: 'credential-devbox', accountId })],
+            machines: [createPlainMachineRowFixture({ id: machine.id, accountId, machine })],
         });
         const authoringMemory = createAuthoringMemoryHttpBoundary();
+        let accountSettingsWrites = 0;
         const acpRead = createDeferred<void>();
         let acpPhase: AcpPhase = 'ready';
         let pendingAcpRefresh: Promise<void> | null = null;
@@ -621,15 +931,23 @@ describe('New Session ACP catalog authority and retained authoring', () => {
             complete: true, nextCursor: null, referenceGuardRevision: 1, transferControl: transfer, diagnostics: [],
         });
         const connection = await restoreServerAccountForTest({ serverUrl: `https://${accountId}.test`, accountId,
+            credentials: input.credentials,
             serverIdentityId: input.serverIdentityId,
+            prepareHome: input.prepareHome,
             request: async (request, init) => {
+                const actionResponse = await input.externalActionRequest?.(new URL(String(request)), init);
+                if (actionResponse) return actionResponse;
                 const memoryResponse = await authoringMemory.handle(request, init);
                 if (memoryResponse) return memoryResponse;
                 const path = new URL(String(request)).pathname;
+                if (path === '/v2/account/settings' && init?.method === 'POST') accountSettingsWrites += 1;
+                const machineRead = createPlainMachineReadHttpResponseFixture(path, init, accountId, machine);
+                if (machineRead) return machineRead;
                 if (path === '/v1/features') return Response.json(buildServerFeaturesResponse());
                 if (path === '/v2/account/settings') return Response.json({ version: 1,
-                    content: { t: 'plain', v: { useProfiles: Boolean(input.profile || input.rememberedProfile), useEnhancedSessionWizard: false,
-                        lastUsedAgent: 'claude', lastUsedBackendTarget: input.target } } });
+                    content: { t: 'plain', v: { useProfiles: input.profilesPresentationEnabled ?? Boolean(input.profile || input.rememberedProfile), useEnhancedSessionWizard: false,
+                        lastUsedAgent: 'claude', lastUsedBackendTarget: input.target,
+                        ...(input.actionsSettings ? { actionsSettingsV1: input.actionsSettings } : {}) } } });
                 if (path === ACP_CATALOG_ROWS_ROUTE_V1) {
                     if (acpPhase === 'loading') await acpRead.promise;
                     if (acpPhase === 'unavailable') return Response.json({ error: 'unavailable' }, { status: 503 });
@@ -644,10 +962,11 @@ describe('New Session ACP catalog authority and retained authoring', () => {
             } });
         mountedConnection = connection;
         const scope = { serverId: resolveServerProfileScopeId(connection.home), accountId };
+        rememberLastUsedBackendSelection(scope, { lastUsedAgent: 'claude', lastUsedBackendTarget: input.target });
         storage.setState({ settingsScope: scope, profileScope: scope, profile: AccountProfileSchema.parse({ id: accountId }),
-            settings: { ...settingsDefaults, useEnhancedSessionWizard: false, useProfiles: Boolean(input.profile || input.rememberedProfile),
-                lastUsedAgent: 'claude', lastUsedBackendTarget: input.target } });
-        const machine = createMachineFixture({ id: 'credential-devbox', activeAt: Date.now() });
+            settings: { ...settingsDefaults, useEnhancedSessionWizard: false, useProfiles: input.profilesPresentationEnabled ?? Boolean(input.profile || input.rememberedProfile),
+                lastUsedAgent: 'claude', lastUsedBackendTarget: input.target,
+                ...(input.actionsSettings ? { actionsSettingsV1: input.actionsSettings } : {}) } });
         storage.getState().applyMachines([machine], false, { sourceServerId: scope.serverId });
         observeMachinePresenceForTest(scope, [machine.id]);
         const agentCapabilities = { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } };
@@ -675,7 +994,8 @@ describe('New Session ACP catalog authority and retained authoring', () => {
         await Promise.all([refreshAcpCatalog(scope), refreshProfileCatalog(scope),
             refreshMachineAgents({ serverId: scope.serverId, machineId: machine.id, accountLifetime: lifetime })]);
         expect(getAcpCatalogSnapshot(scope)?.catalog.status).toBe('ready');
-        expect(getProfileCatalogSnapshot(scope)?.catalog.status).toBe('ready');
+        const profileCatalog = getProfileCatalogSnapshot(scope)?.catalog;
+        expect(profileCatalog?.status, profileCatalog?.status === 'unavailable' ? profileCatalog.reason : undefined).toBe('ready');
         if (input.definitionInventory) {
             await refreshMachineAgents({ serverId: scope.serverId, machineId: machine.id, accountLifetime: lifetime, force: true });
             expect(machineAgentInventoryStore.read(serverAccountScopedResourceKey(scope, 'machine-agents', machine.id))
@@ -703,10 +1023,12 @@ describe('New Session ACP catalog authority and retained authoring', () => {
             selectedPath: '/repo', targetServerId: scope.serverId,
             ...(input.target.kind === 'agent' ? { agentTarget: input.target } : { backendTarget: input.target }),
             agentType: 'claude', acpSessionModeId: null,
-            selectedProfileId: input.profile ? profileId : null, selectedSecretId: null,
+            selectedProfileId: input.profile && input.seedProfile !== false ? profileId : null, selectedSecretId: null,
+            ...(input.actionDefault ? { actionDefault: input.actionDefault } : {}),
             permissionMode: 'default', updatedAt: 1 } });
         return {
             scope, draftId, profileId, home: connection.home,
+            accountSettingsWrites: () => accountSettingsWrites,
             async refreshDefinitions(selected: 'kiro' | 'review', status: 'signedOut' | 'missing') {
                 acpRecord.definitions.reverse();
                 definitionFacts = acpRecord.definitions.map(definition => MachineAgentInventoryItemSchema.parse({
@@ -736,6 +1058,446 @@ describe('New Session ACP catalog authority and retained authoring', () => {
             },
         };
     }
+
+    it('projects pushed Team model defaults into New Session while explicit choices stay local', async () => {
+        const fixture = await restoreCatalogAuthoringFixture({ name: 'managed-defaults', target: bundledTarget, seedDraft: false });
+        const teamId = 'managed-defaults-team';
+        const address = createTeamAddress(fixture.scope.serverId, teamId)!;
+        const publish = (modelId: string) => applyTeamProjection({ scope: fixture.scope, address, observedAt: Date.now(),
+            team: teamSummaryFixture({ id: teamId, viewerRole: 'member', capabilities: teamCapabilitiesFixture({}),
+                policy: teamPolicyFixture({ managedDefaultsStatus: 'available', managedDefaults: { team: {
+                    modelByAgentTargetKey: { [bundledKey]: { v: 1, updatedAt: 1,
+                        ref: { agentTargetKey: bundledKey, providerConnectionId: null, modelId } } },
+                }, groups: {} } }) }),
+        });
+        publish('haiku');
+        writeNewSessionDraftToRepository({ scope: fixture.scope, draftId: fixture.draftId, draft: {
+            input: 'hello', selectedMachineId: 'credential-devbox', selectedPath: '/repo', selectedProfileId: null, selectedSecretId: null,
+            agentType: 'claude', permissionMode: 'default', acpSessionModeId: null,
+            targetServerId: fixture.scope.serverId, backendTarget: bundledTarget, primaryTeamId: teamId, updatedAt: 1,
+        } });
+        const settingsBefore = storage.getState().settings;
+        const writesBefore = fixture.accountSettingsWrites();
+        let hook = await renderHook(() => useNewSessionScreenModel({ draftId: fixture.draftId }));
+        const simple = () => {
+            const model = hook.getCurrent();
+            if (model.variant !== 'simple') throw new Error('Expected real simple launcher');
+            return model.simpleProps;
+        };
+        try {
+            await vi.waitFor(() => expect(simple().modelMode).toBe('haiku'));
+            await vi.waitFor(() => expect(readNewSessionDraftFromRepository({ scope: fixture.scope, draftId: fixture.draftId })?.updatedAt).toBeGreaterThan(1));
+            await hook.unmount();
+            await act(async () => { publish('sonnet'); });
+            hook = await renderHook(() => useNewSessionScreenModel({ draftId: fixture.draftId }));
+            await vi.waitFor(() => expect(simple().modelMode).toBe('sonnet'));
+            await act(async () => {
+                const setModelMode = simple().setModelMode;
+                if (!setModelMode) throw new Error('Expected the simple launcher model control');
+                setModelMode('opus');
+            });
+            expect(simple().modelMode).toBe('opus');
+            await act(async () => { publish('haiku'); });
+            expect(simple().modelMode).toBe('opus');
+            expect(fixture.accountSettingsWrites() - writesBefore).toBe(0);
+            expect(storage.getState().settings).toEqual(settingsBefore);
+        } finally { await hook.unmount(); }
+    });
+
+    it.each([
+        ['pending', { protection: 'setup_pending', status: { kind: 'member_not_prepared' } }],
+        ['missing', { protection: 'unavailable', status: { kind: 'unavailable', code: 'agent_user_missing' } }],
+        ['unready', { protection: 'unavailable', status: { kind: 'unavailable', code: 'workspace_not_ready' } }],
+    ] as const)('first isolated owner launch: %s', async (scenario, status) => {
+        const fixture = await restoreCatalogAuthoringFixture({ name: `first-launch-${scenario}`,
+            target: bundledTarget, seedDraft: false, isolated: true });
+        authoringRoute.directory = undefined;
+        const original = rpc.getMockImplementation();
+        if (!original) throw new Error('Expected Machine RPC boundary');
+        const launches: unknown[] = [];
+        let statusReads = 0;
+        rpc.mockImplementation((request: { method: string; payload?: unknown }) => {
+            if (request.method === 'machines.agentIsolation.status') {
+                statusReads += 1;
+                return Promise.resolve(status);
+            }
+            if (request.method === RPC_METHODS.SESSION_SPAWN_NEW) {
+                launches.push(request.payload);
+                return Promise.resolve({ type: 'error', code: 'spawn_failed', retryable: false });
+            }
+            return original(request);
+        });
+        const hook = await renderHook(() => useNewSessionScreenModel({ draftId: fixture.draftId }));
+        try {
+            await vi.waitFor(() => {
+                const model = hook.getCurrent();
+                expect(model.requesterIsolation?.status).toEqual(status);
+            });
+            await vi.waitFor(() => {
+                const model = hook.getCurrent();
+                if (model.variant !== 'simple') throw new Error('Expected real simple launcher');
+                expect(model.simpleProps.canCreate, JSON.stringify(model.simpleProps.connectionStatus)).toBe(scenario === 'pending');
+            });
+            const model = hook.getCurrent();
+            if (model.variant !== 'simple') throw new Error('Expected real simple launcher');
+            expect(launches).toEqual([]); // Background status must never prepare the member.
+            if (scenario === 'pending') {
+                expect(model.simpleProps.folderChipState).toMatchObject({ kind: 'launch_preparable' });
+                expect(model.simpleProps.selectedPath).toBe('~');
+                await act(async () => { model.simpleProps.promptStore.setPrompt('First session'); });
+                const authored = hook.getCurrent();
+                if (authored.variant !== 'simple') throw new Error('Expected real simple launcher');
+                await act(async () => { await authored.simpleProps.handleCreateSession({ initialMessage: 'skip' }); });
+                expect(launches).toHaveLength(1);
+                expect(launches[0]).toMatchObject({ directory: { kind: 'path', path: '~' } });
+            } else {
+                expect(model.simpleProps.folderChipState).toMatchObject({ kind: 'failed' });
+                const isolation = model.requesterIsolation;
+                if (!isolation) throw new Error('Expected requester directory state');
+                expect(isolation.failed).toBe(true);
+                await act(async () => { isolation.retry(); });
+                await vi.waitFor(() => expect(statusReads).toBe(2));
+                await vi.waitFor(() => expect(hook.getCurrent().requesterIsolation?.failed).toBe(true));
+                expect(launches).toEqual([]);
+            }
+        } finally { await hook.unmount(); }
+    });
+
+    it('consumes Add Create once in the original composer without sending its retained prompt', async () => {
+        const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { installRealActionExecutorModuleLoader, createServedHomeAccountToken } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
+        const { ActionsSettingsV1Schema } = await import('@happier-dev/protocol/actions/actionSettings');
+        const { ManagedAcceptedV1Schema, managedMachineActionEndpointPathV1 } = await import('@happier-dev/protocol/machines/managed/actionsV1');
+        const { ManagedMachineV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachineV1');
+        const { createMachineReadBatchResponseFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { storeTempData } = await import('@/utils/sessions/tempDataStore');
+        const { NewSessionEmbeddedHostProvider, mergeNewSessionHostParams } = await import('@/components/sessions/new/navigation/newSessionHost');
+        const restoreExecutor = await installRealActionExecutorModuleLoader();
+        onTestFinished(restoreExecutor);
+        const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'machines.managed.acquire': ['ui'] } });
+        const acquired: unknown[] = [];
+        const admission = createDeferred<void>();
+        onTestFinished(() => admission.resolve());
+        let managed: ReturnType<typeof ManagedMachineV1Schema.parse> | null = null;
+        const guest = createMachineFixture({ id: 'created-guest', activeAt: Date.now() });
+        const boundary = await createExternalActionAccountHttpBoundary({
+            serverUrl: 'https://catalog-authoring-create-return.test', serverIdentityId: 'srv_create_return',
+            accountId: 'catalog-authoring-create-return', machineId: 'credential-devbox', installationId: 'installation',
+            actionId: 'machines.managed.acquire', tokenEpoch: 0,
+            execute: async input => {
+                acquired.push(input);
+                await admission.promise;
+                return ManagedAcceptedV1Schema.parse({ managedId: 'created-managed' });
+            },
+        });
+        const fixture = await restoreCatalogAuthoringFixture({ name: 'create-return', target: bundledTarget,
+            profile: 'bundled-only', serverIdentityId: 'srv_create_return', actionsSettings,
+            credentials: { token: createServedHomeAccountToken('catalog-authoring-create-return', true) },
+            externalActionRequest: async (request, init) => {
+                if (request.pathname === managedMachineActionEndpointPathV1('machines.managed.get')) {
+                    if (!managed) throw new Error('Expected admitted managed Machine');
+                    return Response.json(managed);
+                }
+                if (request.pathname === '/v1/machines/read-batch' && init?.method === 'POST') {
+                    return createMachineReadBatchResponseFixture(init.body, id => id === guest.id
+                        ? createPlainMachineRowFixture({ id, accountId: 'catalog-authoring-create-return', machine: guest })
+                        : id === boundary.machine.id ? boundary.machine : null);
+                }
+                if (request.pathname === `/v1/machines/${guest.id}`) return Response.json({ machine:
+                    createPlainMachineRowFixture({ id: guest.id, accountId: 'catalog-authoring-create-return', machine: guest }) });
+                return boundary.handle(request, init);
+            } });
+        authoringRoute.prompt = undefined;
+        authoringRoute.machineId = undefined;
+        authoringRoute.directory = undefined;
+        const selection = createManagedMachineSelectionDraft({
+            enrollmentIdentity: { kind: 'guestProcess', role: 'sandbox' },
+            selection: { kind: 'one-off', homeId: fixture.scope.serverId,
+                launch: { provider: { pluginId: 'happier.machine.lima', localId: 'lima' }, schemaVersion: 1, name: 'Guest', choices: {} },
+                controller: { machineId: 'credential-devbox', installationId: 'installation' },
+                retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
+            receipt: { launch: { provider: { pluginId: 'happier.machine.lima', localId: 'lima' }, schemaVersion: 1, name: 'Guest', choices: {} },
+                controller: { machineId: 'credential-devbox', installationId: 'installation' }, optionStatus: 'current', prerequisites: [],
+                billing: { location: 'local', stoppedBilling: 'not-billed' }, retentionCapabilities: { supportedIntents: ['start', 'stop', 'delete'] },
+                retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
+        });
+        managed = ManagedMachineV1Schema.parse({ id: 'created-managed', homeId: fixture.scope.serverId,
+            custodianAccountId: fixture.scope.accountId, launch: selection.receipt.launch,
+            controller: selection.receipt.controller, enrolledMachineId: guest.id, allocation: 'bound',
+            resource: { contributionRef: selection.receipt.launch.provider, schemaVersion: 1, value: {} },
+            creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 1,
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
+        const retained = readNewSessionDraftFromRepository(fixture);
+        if (!retained) throw new Error('Expected original composer draft');
+        writeNewSessionDraftToRepository({ ...fixture, draft: { ...retained, input: 'Keep the original drafted prompt',
+            selectedPath: '/authored/original', permissionMode: 'read-only' } });
+        const openDraft = vi.fn();
+        let host: import('@/components/sessions/new/navigation/newSessionHost').NewSessionEmbeddedHost = {
+            kind: 'docked', demanded: true, params: { draftId: fixture.draftId, spawnServerId: fixture.scope.serverId },
+            setParams: patch => { host = { ...host, params: mergeNewSessionHostParams(host.params, patch) }; },
+            openDraft, onHandedOff: vi.fn() };
+        const hook = await renderHook(() => useNewSessionScreenModel({ draftId: fixture.draftId }), {
+            wrapper: ({ children }: React.PropsWithChildren) => <NewSessionEmbeddedHostProvider host={host}>{children}</NewSessionEmbeddedHostProvider>,
+        });
+        try {
+            await vi.waitFor(() => {
+                const model = hook.getCurrent();
+                if (model.variant !== 'simple') throw new Error('Expected original simple composer');
+                expect(model.simpleProps.canCreate).toBe(true);
+                expect(model.simpleProps.promptStore.getPrompt()).toBe('Keep the original drafted prompt');
+                expect(model.simpleProps.selectedProfileId).toBe(fixture.profileId);
+            });
+            const returnedDataId = storeTempData({ managedMachineSelection: selection, managedMachineUseOptions: { create: true } });
+            host.setParams({ dataId: returnedDataId,
+                machineId: undefined, spawnServerId: fixture.scope.serverId });
+            await hook.rerender();
+            await vi.waitFor(() => expect(acquired).toHaveLength(1));
+            expect(acquired[0]).not.toHaveProperty('agentStart');
+            expect(hook.getCurrent().managedMachineDraft?.progress).toMatchObject({ kind: 'acquiring' });
+            await act(async () => { admission.resolve(); });
+            await vi.waitFor(() => {
+                const model = hook.getCurrent();
+                if (model.variant !== 'simple') throw new Error('Expected original simple composer');
+                expect(model.simpleProps.selectedMachineId).toBe(guest.id);
+            });
+            await flushHookEffects();
+            expect(acquired).toHaveLength(1);
+            const model = hook.getCurrent();
+            if (model.variant !== 'simple') throw new Error('Expected original simple composer');
+            expect(model.simpleProps.promptStore.getPrompt()).toBe('Keep the original drafted prompt');
+            expect(model.simpleProps.agentType).toBe('claude');
+            expect(model.simpleProps.selectedProfileId).toBe(fixture.profileId);
+            expect(model.simpleProps.selectedPath).toBe('/authored/original');
+            await vi.waitFor(() => expect(readNewSessionDraftFromRepository(fixture)?.selectedMachineId).toBe(guest.id));
+            expect(readNewSessionDraftFromRepository(fixture)?.permissionMode).toBe('read-only');
+            expect(openDraft).not.toHaveBeenCalled();
+            expect(rpc.mock.calls.some(([request]) => request.method === RPC_METHODS.SESSION_SPAWN_NEW
+                || request.payload?.method === RPC_METHODS.SESSION_SPAWN_NEW)).toBe(false);
+        } finally {
+            admission.resolve();
+            await hook.unmount();
+            authoringRoute.dataId = undefined;
+        }
+    });
+
+    it.each(['route', 'temp-data', 'temporary-computer', 'linked-checkout', 'remounted-temp-data'] as const)('reviews the failed allocation before accepting a %s target request', async (entry) => {
+        const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { installRealActionExecutorModuleLoader, createServedHomeAccountToken } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
+        const { ActionsSettingsV1Schema } = await import('@happier-dev/protocol/actions/actionSettings');
+        const { managedMachineActionEndpointPathV1 } = await import('@happier-dev/protocol/machines/managed/actionsV1');
+        const { ManagedMachineV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachineV1');
+        const { storeTempData } = await import('@/utils/sessions/tempDataStore');
+        const { createPlainProjectAccountRowListFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+        const { WorkspaceRefV1Schema } = await import('@happier-dev/protocol/workspaces/workspaceRefV1');
+        const { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/projects/projectAccountRowsV1');
+        const { RunnerArtifactAvailabilityProjectionV1Schema } = await import('@happier-dev/protocol/ephemeralRunner/runnerArtifact');
+        const { EPHEMERAL_RUNNER_ARTIFACTS_PATH_V1 } = await import('@happier-dev/protocol/ephemeralRunner/routes');
+        const { NewSessionMachineSelectionContent } = await import('../components/NewSessionMachineSelectionContent');
+        const { PromptLinkComposerBanner } = await import('@/components/sessions/composerBanners/PromptLinkComposerBanner');
+        const { useNewSessionEmbeddedHostState } = await import('@/components/sessions/new/navigation/useNewSessionEmbeddedHostState');
+        const { holdNewSessionPickerReturn, noteOrdinaryNewSessionPickerOrigin, clearOrdinaryNewSessionPickerOrigin } = await import('@/components/sessions/new/navigation/newSessionPickerReturns');
+        const { NewSessionEmbeddedHostProvider, mergeNewSessionHostParams } = await import('@/components/sessions/new/navigation/newSessionHost');
+        const restoreExecutor = await installRealActionExecutorModuleLoader();
+        onTestFinished(restoreExecutor);
+        const name = `replacement-${entry}`;
+        const accountId = `catalog-authoring-${name}`;
+        const homeId = `srv_replacement_${entry.replaceAll('-', '_')}`;
+        const workspace = WorkspaceRefV1Schema.parse({ id: 'linked-checkout', serverId: homeId, machineId: 'credential-devbox',
+            rootPath: '/replacement', createdAtMs: 1, repositoryIdentity: { kind: 'github', deployment: 'https://github.com', repository: 'acme/example' } });
+        const runnerArtifacts = RunnerArtifactAvailabilityProjectionV1Schema.parse({ status: 'available', artifacts: [{
+            identity: { product: 'happier-runner', version: '0.3.0', target: 'linux-x64', sha256: 'a'.repeat(64) },
+            channel: 'stable', url: 'https://runner.test/runner.tar.gz', checksumsUrl: 'https://runner.test/SHA256SUMS',
+            checksumsSignatureUrl: 'https://runner.test/SHA256SUMS.asc', sizeBytes: 1,
+            entries: [{ path: 'happier-runner', kind: 'file', sizeBytes: 1, mode: 493 }],
+        }] });
+        const deleteAccepted = createDeferred<void>();
+        onTestFinished(() => deleteAccepted.resolve());
+        const deleted: unknown[] = [];
+        const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'machines.managed.delete': ['ui'] } });
+        let managed: ReturnType<typeof ManagedMachineV1Schema.parse>;
+        const boundary = await createExternalActionAccountHttpBoundary({ serverUrl: `https://${accountId}.test`,
+            serverIdentityId: homeId, accountId, machineId: 'credential-devbox', installationId: 'installation',
+            actionId: 'machines.managed.delete', tokenEpoch: 0,
+            execute: async input => {
+                deleted.push(input);
+                await deleteAccepted.promise;
+                return { kind: 'accepted', managedId: 'retained-paid', intentRevision: 5, operation: { operationId: 'delete' },
+                    machineReferences: { homeId, machineId: 'failed-guest', coverage: 'complete', references: [], unavailable: [] } };
+            },
+        });
+        const fixture = await restoreCatalogAuthoringFixture({ name, target: bundledTarget, seedDraft: false,
+            serverIdentityId: homeId, actionsSettings,
+            prepareHome: async home => {
+                const { adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');
+                await adoptHomeProfile({ source: 'manual', descriptor: { v: 1, homeServerIdentityId: homeId,
+                    canonicalServerUrl: home.serverUrl, revision: 1, endpoints: [{ kind: 'https', url: home.serverUrl }] } });
+            },
+            credentials: { token: createServedHomeAccountToken(accountId, true) },
+            externalActionRequest: async (request, init) => {
+                if (entry === 'temporary-computer' && request.pathname === '/v1/features') {
+                    const features = buildServerFeaturesResponse();
+                    return Response.json({ ...features, features: { ...features.features, sessions: { ...features.features.sessions, enabled: true, drafts: { enabled: true }, ephemeralRunner: { enabled: true } } } });
+                }
+                if (request.pathname === EPHEMERAL_RUNNER_ARTIFACTS_PATH_V1) return Response.json(runnerArtifacts);
+                if (request.pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return Response.json(createPlainProjectAccountRowListFixture({ workspaceRefs: [workspace] }));
+                if (request.pathname === managedMachineActionEndpointPathV1('machines.managed.get')) return Response.json(managed);
+                if (request.pathname === '/v1/deployments/machine-references') return Response.json({ homeId,
+                    machineId: 'failed-guest', coverage: 'complete', references: [], nextCursor: null });
+                if (request.pathname === '/v1/machines/pools/list') return Response.json({ pools: [] });
+                return boundary.handle(request, init);
+            },
+        });
+        const selection = createManagedMachineSelectionDraft({
+            selection: { kind: 'preset', homeId, id: 'guest', revision: 1 },
+            receipt: { launch: { provider: { pluginId: 'happier.machine.lima', localId: 'lima' }, schemaVersion: 1, name: 'Guest', choices: {} },
+                controller: { machineId: 'credential-devbox', installationId: 'installation' }, optionStatus: 'current', prerequisites: [],
+                billing: { location: 'local', stoppedBilling: 'not-billed' }, retentionCapabilities: { supportedIntents: ['delete'] },
+                retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
+        });
+        managed = ManagedMachineV1Schema.parse({ id: 'retained-paid', homeId, custodianAccountId: accountId,
+            launch: selection.receipt.launch, controller: selection.receipt.controller,
+            enrolledMachineId: 'failed-guest', allocation: 'bound',
+            resource: { contributionRef: selection.receipt.launch.provider, schemaVersion: 1, value: {} },
+            creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 4,
+            preset: { id: 'guest', revision: 1, contentEncryptionMode: 'plain' },
+            machineSetup: { setup: { scripts: [{ body: 'echo setup' }] }, state: 'failed', errorCode: 'setup_failed' },
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
+        const acquisition = { requestId: 'retained-send', selection: selection.selection, managedId: managed.id };
+        writeNewSessionDraftToRepository({ ...fixture, draft: { input: 'Keep my held prompt', targetServerId: fixture.scope.serverId,
+            selectedMachineId: null, selectedPath: '/authored/retained', agentType: 'claude', backendTarget: bundledTarget,
+            acpSessionModeId: null, selectedProfileId: null, selectedSecretId: null, permissionMode: 'default', updatedAt: 1,
+            managedMachineSelection: selection, managedMachineAcquisition: acquisition } });
+        if (entry === 'linked-checkout') {
+            const { sync } = await import('@/sync/sync');
+            const projects = await sync.projectAccountRowsOwnerFor(fixture.scope);
+            if (!projects) throw new Error('Expected the restored Account Project census');
+            expect((await projects.read()).workspaceRefs).toEqual([workspace]);
+        }
+        let host: import('@/components/sessions/new/navigation/newSessionHost').NewSessionEmbeddedHost = {
+            kind: 'docked', demanded: true, params: { draftId: fixture.draftId, spawnServerId: fixture.scope.serverId },
+            ...(entry === 'linked-checkout' ? { promptLink: { text: 'Linked prompt', removedOffsets: [], project: 'acme/example' } } : {}),
+            setParams: patch => { host = { ...host, params: mergeNewSessionHostParams(host.params, patch) }; },
+            openDraft: vi.fn(), onHandedOff: vi.fn(),
+        };
+        let hook = await renderHook(() => useNewSessionScreenModel({ draftId: fixture.draftId }), {
+            wrapper: ({ children }: React.PropsWithChildren) => <NewSessionEmbeddedHostProvider host={host}>{children}</NewSessionEmbeddedHostProvider>,
+        });
+        const model = () => {
+            const current = hook.getCurrent();
+            if (current.variant !== 'simple') throw new Error('Expected simple composer');
+            return current;
+        };
+        let picker: Awaited<ReturnType<typeof renderScreen>> | null = null;
+        let replacementDataId: string | null = null;
+        const replace = () => {
+            if (entry === 'temporary-computer') {
+                const row = picker?.findByType(NewSessionMachineSelectionContent).props.temporaryComputers?.[0];
+                if (!row || row.disabled) throw new Error('Expected available Temporary computer');
+                row.onSelect({ kind: 'choose_on_endpoint' }, undefined);
+            } else if (entry === 'linked-checkout') {
+                const content = model().simpleProps.composerTopContent;
+                if (!React.isValidElement<{ children: React.ReactNode }>(content)) throw new Error('Expected composer banners');
+                const banner = React.Children.toArray(content.props.children).find(child => React.isValidElement(child) && child.type === PromptLinkComposerBanner);
+                if (!React.isValidElement<React.ComponentProps<typeof PromptLinkComposerBanner>>(banner)) throw new Error('Expected linked prompt banner');
+                const row = banner.props.targetRows?.find(row => row.id === 'project');
+                expect(row?.detail).toBe('/replacement');
+                const action = row?.action;
+                if (!action) throw new Error('Expected linked checkout choice');
+                action.press();
+            } else {
+                const patch = entry === 'route' ? { machineId: 'credential-devbox', directory: '/replacement' }
+                    : { dataId: replacementDataId ??= storeTempData({ executionTarget: { kind: 'machine', target: {
+                        serverId: fixture.scope.serverId, machineId: 'credential-devbox' } }, directory: '/replacement',
+                        prompt: 'A new request prompt', replacePersistedDraftSelections: true }) };
+                if (entry === 'remounted-temp-data') holdNewSessionPickerReturn(fixture.draftId, patch);
+                else host.setParams(patch);
+            }
+        };
+        try {
+            await vi.waitFor(() => expect(model().managedMachineDraft?.acquisition).toEqual(acquisition));
+            await act(async () => { await model().simpleProps.handleCreateSession(); });
+            await vi.waitFor(() => expect(model().managedMachineDraft?.progress).toMatchObject({ kind: 'failed', code: 'setup_failed' }));
+            model().simpleProps.promptStore.setPrompt('Preserve my later edits too');
+            if (entry === 'route') {
+                vi.mocked(Modal.confirm).mockClear();
+                host.setParams({ directory: '/authored/changed' });
+                await hook.rerender();
+                await vi.waitFor(() => expect(model().simpleProps.selectedPath).toBe('/authored/changed'));
+                expect(model().managedMachineDraft?.selection).toEqual(selection);
+                expect(model().managedMachineDraft?.acquisition).toEqual(acquisition);
+                expect(Modal.confirm).not.toHaveBeenCalled();
+                host.setParams({ directory: '/authored/retained' });
+                await hook.rerender();
+                await vi.waitFor(() => expect(model().simpleProps.selectedPath).toBe('/authored/retained'));
+            }
+            // Opening and dismissing the picker has no target intent.
+            vi.mocked(Modal.confirm).mockClear();
+            await act(async () => {
+                model().simpleProps.machinePopover?.onRequestOpen?.();
+                model().simpleProps.machinePopover?.onRequestClose?.();
+            });
+            expect(Modal.confirm).not.toHaveBeenCalled();
+            expect(deleted).toEqual([]);
+            if (entry === 'temporary-computer') {
+                const renderContent = model().simpleProps.machinePopover?.renderContent;
+                if (typeof renderContent !== 'function') throw new Error('Expected Machine picker');
+                const content = renderContent({ maxHeight: 560, requestClose: () => {} });
+                picker = await renderScreen(<>{content}</>);
+                await vi.waitFor(() => expect(picker?.findByType(NewSessionMachineSelectionContent).props.temporaryComputers).toHaveLength(1));
+                expect(picker.findByType(NewSessionMachineSelectionContent).props.temporaryComputers[0].disabled).not.toBe(true);
+            }
+            const declined = createDeferred<boolean>();
+            vi.mocked(Modal.confirm).mockReturnValueOnce(declined.promise);
+            if (entry === 'remounted-temp-data') {
+                await vi.waitFor(() => expect(readNewSessionDraftFromRepository(fixture)?.input).toBe('Preserve my later edits too'));
+                expect(readNewSessionDraftFromRepository(fixture)?.managedMachineAcquisition).toEqual(acquisition);
+                expect(readNewSessionDraftFromRepository(fixture)?.managedMachineSelection).toEqual(selection);
+                await hook.unmount();
+                noteOrdinaryNewSessionPickerOrigin(fixture.draftId);
+                replace();
+                const RestoredHost = ({ children }: React.PropsWithChildren) => {
+                    const restored = useNewSessionEmbeddedHostState();
+                    return <NewSessionEmbeddedHostProvider host={restored.host}>{children}</NewSessionEmbeddedHostProvider>;
+                };
+                hook = await renderHook(() => useNewSessionScreenModel({ draftId: fixture.draftId }), { wrapper: RestoredHost });
+            } else {
+                await act(async () => { replace(); });
+                await hook.rerender();
+            }
+            await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledOnce());
+            expect(model().managedMachineDraft?.selection).toEqual(selection);
+            expect(model().managedMachineDraft?.acquisition).toEqual(acquisition);
+            expect(model().simpleProps.selectedPath).toBe('/authored/retained');
+            expect(model().simpleProps.promptStore.getPrompt()).toBe('Preserve my later edits too');
+            await act(async () => { declined.resolve(false); });
+            await flushHookEffects();
+            expect(model().managedMachineDraft?.selection).toEqual(selection);
+            expect(model().managedMachineDraft?.acquisition).toEqual(acquisition);
+            expect(deleted).toEqual([]);
+            // The embedded navigation boundary publishes its rollback before another choice.
+            await hook.rerender();
+            // A second explicit choice of that same target can be accepted.
+            vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
+            await act(async () => { replace(); });
+            await hook.rerender();
+            await vi.waitFor(() => expect(deleted).toHaveLength(1));
+            expect(model().managedMachineDraft?.selection).toEqual(selection);
+            expect(model().managedMachineDraft?.acquisition).toEqual(acquisition);
+            if (entry === 'route') {
+                model().simpleProps.promptStore.setPrompt('Keep editing while Delete is accepted');
+                await hook.rerender();
+            }
+            await act(async () => { deleteAccepted.resolve(); });
+            if (entry === 'temporary-computer') await vi.waitFor(() => expect(model().simpleProps.isTemporaryComputer).toBe(true));
+            else await vi.waitFor(() => expect(model().simpleProps.selectedMachineId).toBe('credential-devbox'));
+            expect(model().managedMachineDraft?.selection).toBeNull();
+            expect(model().managedMachineDraft?.acquisition).toBeNull();
+            if (entry !== 'temporary-computer') expect(model().simpleProps.selectedPath).toBe('/replacement');
+            if (entry === 'route') expect(model().simpleProps.promptStore.getPrompt()).toBe('Keep editing while Delete is accepted');
+            expect(deleted).toEqual([{ homeId, managedId: 'retained-paid', when: 'now', expectedRevision: 4,
+                intent: 'delete', reviewedDependencies: true }]);
+        } finally { deleteAccepted.resolve(); clearOrdinaryNewSessionPickerOrigin(fixture.draftId); await picker?.unmount(); await hook.unmount(); }
+    });
 
     it('recovers a managed draft and its authored folder through a local Home profile alias', async () => {
         const fixture = await restoreCatalogAuthoringFixture({ name: 'managed-home-alias', target: bundledTarget,
@@ -924,6 +1686,51 @@ describe('New Session ACP catalog authority and retained authoring', () => {
         } finally { await screen.unmount(); }
     });
 
+    it.each([
+        { surface: 'seeded-profile', seedDraft: true, seedProfile: true, configuredAction: false, contextual: true, presentationEnabled: false },
+        { surface: 'configured-action', seedDraft: true, seedProfile: false, configuredAction: true, contextual: true, presentationEnabled: false },
+        { surface: 'ordinary-remembered', seedDraft: false, seedProfile: false, configuredAction: false, contextual: false, presentationEnabled: false },
+        { surface: 'ordinary-remembered-enabled', seedDraft: false, seedProfile: false, configuredAction: false, contextual: true, presentationEnabled: true },
+        { surface: 'explicit-clear', seedDraft: true, seedProfile: false, configuredAction: false, contextual: true, presentationEnabled: true },
+    ])('keeps explicit Profile authoring with presentation disabled or explicitly cleared: $surface', async (scenario) => {
+        const fixture = await restoreCatalogAuthoringFixture({ name: `presentation-${scenario.surface}`, target: bundledTarget,
+            profile: 'bundled-only', rememberedProfile: 'available', profilesPresentationEnabled: scenario.presentationEnabled,
+            seedDraft: scenario.seedDraft, seedProfile: scenario.seedProfile,
+            ...(scenario.configuredAction ? { actionDefault: { pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, configuredActionId: 'fix-check',
+                label: 'Fix check', launchMode: 'review' as const } } : {}),
+        });
+        const hook = await renderHook(() => useNewSessionScreenModel({ draftId: fixture.draftId }));
+        const current = () => {
+            const model = hook.getCurrent();
+            if (model.variant !== 'simple') throw new Error('Expected simple launcher');
+            return model;
+        };
+        try {
+            expect(current().simpleProps.useProfiles).toBe(scenario.contextual);
+            expect(current().simpleProps.selectedProfileId).toBe(scenario.seedProfile || (!scenario.seedDraft && scenario.presentationEnabled)
+                ? fixture.profileId : null);
+            if (scenario.contextual) {
+                const renderContent = current().simpleProps.profilePopover?.renderContent;
+                if (typeof renderContent !== 'function') throw new Error('Expected contextual Profile picker');
+                const content = renderContent({ maxHeight: 560, requestClose: () => {} });
+                if (!React.isValidElement<React.ComponentProps<typeof import('../components/NewSessionProfilePopoverBrowserContent').NewSessionProfilePopoverBrowserContent>>(content)) {
+                    throw new Error('Expected real Profile picker content');
+                }
+                const props = content.props.profilesListProps;
+                const profile = props.customProfiles?.find(profile => profile.id === fixture.profileId);
+                const onPressProfile = props.onPressProfile;
+                if (!profile || !onPressProfile) throw new Error('Expected available Profile');
+                await act(async () => { await onPressProfile(profile); });
+                expect(current().simpleProps.selectedProfileId).toBe(fixture.profileId);
+                if (scenario.seedDraft) {
+                    await vi.waitFor(() => expect(readNewSessionDraftFromRepository(fixture)?.selectedProfileId).toBe(fixture.profileId));
+                }
+            }
+            expect(storage.getState().settings.useProfiles).toBe(scenario.presentationEnabled);
+            expect(fixture.accountSettingsWrites()).toBe(0);
+        } finally { await hook.unmount(); }
+    });
+
     it('keeps explicit Default Environment and Profile selections through remembered-choice refreshes', async () => {
         const fixture = await restoreCatalogAuthoringFixture({ name: 'explicit-profile-depth', target: bundledTarget,
             profile: 'bundled-only', seedDraft: false, rememberedProfile: 'available' });
@@ -1028,7 +1835,7 @@ describe('New Session ACP catalog authority and retained authoring', () => {
         const { publishMachineContributionRegistryProjectionInvalidation } = await import('@/sync/ops/machineContributionRegistryProjectionRevision');
         await act(async () => { publishMachineContributionRegistryProjectionInvalidation({
             serverId: fixture.scope.serverId, machineId: 'credential-devbox',
-        }); });
+        }, 'authority'); });
         const { AgentInputChipPickerPanel } = await import('@/components/sessions/agentInput/components/AgentInputChipPickerPanel');
         const { SessionModelPicker } = await import('@/components/sessions/modelPicker/SessionModelPicker');
         let current!: ReturnType<typeof useNewSessionScreenModel>;
@@ -1108,7 +1915,7 @@ describe('New Session ACP catalog authority and retained authoring', () => {
                 const model = hook.getCurrent();
                 if (model.variant !== 'simple') throw new Error('Expected real simple launcher');
                 expect(model.simpleProps.agentPickerSelectedOptionId, JSON.stringify({
-                    remembered: storage.getState().settings.lastUsedBackendTarget,
+                    remembered: readLastUsedBackendSelection(storage.getState().settingsScope).lastUsedBackendTarget,
                     draft: readNewSessionDraftFromRepository(fixture)?.agentTarget,
                     picker: model.simpleProps.agentPickerOptions?.map(option => option.id),
                 })).toBe(configuredKey);
@@ -1136,7 +1943,7 @@ describe('New Session ACP catalog authority and retained authoring', () => {
                 const model = hook.getCurrent();
                 if (model.variant !== 'simple') throw new Error('Expected real simple launcher');
                 expect(model.simpleProps.agentPickerSelectedOptionId, JSON.stringify({
-                    remembered: storage.getState().settings.lastUsedBackendTarget,
+                    remembered: readLastUsedBackendSelection(storage.getState().settingsScope).lastUsedBackendTarget,
                     picker: model.simpleProps.agentPickerOptions?.map(option => option.id),
                 })).toBe(bundledKey);
                 expect(model.simpleProps.canCreate).toBe(true);

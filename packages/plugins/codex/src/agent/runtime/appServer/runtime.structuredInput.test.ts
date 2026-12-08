@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 import type { AgentSessionInputFilesService } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createCodexAppServerRpcError } from './compatibility.js';
+import { SessionOwnerMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 const UPLOAD_PATH = '.happier/uploads/messages/m1/screenshot.png';
 
@@ -124,16 +125,21 @@ vi.mock('./client.js', async () => {
 
 import { createCodexAppServerClient } from './client.js';
 import { createCodexNativeAppServerSessionRuntime } from './native.js';
-import { createCodexAppServerRuntime } from './runtime.js';
+import { createCodexAppServerRuntime, startCodexAppServerRuntime } from './runtime.js';
+import { CODEX_SUPPORTED_RUNTIME_VERSION } from '../../cli/supportedRuntime.js';
 
-function createRuntime(inputFiles?: AgentSessionInputFilesService) {
+function createRuntime(inputFiles?: AgentSessionInputFilesService, mcpCapture?: {
+  mcpServers: Record<string, unknown>;
+  debug: (message: string, fields?: Readonly<Record<string, unknown>>) => void;
+  nativeVersion: string;
+}) {
   const exec = Object.freeze({}) as unknown as ExecService;
   return createCodexAppServerRuntime({
     host: {
       ...(inputFiles ? { inputFiles } : {}),
       baseProcessEnv: {},
       logger: {
-        debug: vi.fn(),
+        debug: mcpCapture?.debug ?? vi.fn(),
         warn: vi.fn(),
       },
       accountUsage: {
@@ -145,16 +151,20 @@ function createRuntime(inputFiles?: AgentSessionInputFilesService) {
           toRecordId: 'paug_v1_to',
         }),
       },
-      createClient: async (request) => await createCodexAppServerClient({
-        exec,
-        cwd: request.cwd,
-        processEnv: request.processEnv,
-        configOverrides: request.configOverrides,
-        disableUserMcpServers: request.disableUserMcpServers,
-      }),
+      createClient: async (request) => {
+        const client = await createCodexAppServerClient({
+          exec,
+          cwd: request.cwd,
+          processEnv: request.processEnv,
+          configOverrides: request.configOverrides,
+          disableUserMcpServers: request.disableUserMcpServers,
+        });
+        return mcpCapture ? { ...client, launchFeatures: { ...client.launchFeatures, nativeVersion: mcpCapture.nativeVersion } } : client;
+      },
     },
     directory: '/workspace',
     happierSessionId: 'session-1',
+    mcpServers: mcpCapture?.mcpServers,
   });
 }
 
@@ -182,6 +192,54 @@ describe('Codex app-server structured input dispatch', () => {
     clientState.reset();
   });
 
+  it('captures scoped MCP discovery counts after opening the Codex thread', async () => {
+    const debug = vi.fn();
+    const request = clientState.request;
+    let finishDiscovery!: (response: unknown) => void;
+    const discovery = new Promise(resolve => { finishDiscovery = resolve; });
+    const rpc = vi.spyOn(clientState, 'request').mockImplementation(async (method, params) => {
+      if (method === 'mcpServerStatus/list') {
+        expect(params).toEqual({ threadId: 'thread-1', serverName: 'happier__member_tools', detail: 'toolsAndAuthOnly' });
+        return discovery;
+      }
+      return request(method, params);
+    });
+    const runtime = createRuntime(undefined, {
+      debug, nativeVersion: CODEX_SUPPORTED_RUNTIME_VERSION,
+      mcpServers: { member_tools: { command: 'echo', args: ['private-launch-argument'] } },
+    });
+    try {
+      await expect(startCodexAppServerRuntime(runtime)).resolves.toBe('thread-1');
+      finishDiscovery({ data: [{ name: 'happier__member_tools', runtimeStatus: 'connected', tools: { private_tool_name: {} } }] });
+      await vi.waitFor(() => expect(debug).toHaveBeenCalledWith('Codex startup phase', {
+        phase: 'mcp_discovery', sessionId: 'session-1',
+        servers: [{ wireName: 'member_tools', injectedKey: 'happier__member_tools', stage: 'discovered', toolCount: 1 }],
+      }));
+      expect(JSON.stringify(debug.mock.calls)).not.toMatch(/private-launch-argument|private_tool_name/u);
+    } finally {
+      finishDiscovery({ data: [] });
+      await runtime.dispose();
+      rpc.mockRestore();
+    }
+  });
+
+  it('keeps MCP diagnostics from querying ambient inventory on an older Codex runtime', async () => {
+    const debug = vi.fn();
+    const runtime = createRuntime(undefined, {
+      debug, nativeVersion: '0.120.0', mcpServers: { member_tools: { command: 'echo' } },
+    });
+    try {
+      await expect(startCodexAppServerRuntime(runtime)).resolves.toBe('thread-1');
+      expect(clientState.requests.map(({ method }) => method)).not.toContain('mcpServerStatus/list');
+      await vi.waitFor(() => expect(debug).toHaveBeenCalledWith('Codex startup phase', {
+        phase: 'mcp_discovery', sessionId: 'session-1',
+        servers: [{ wireName: 'member_tools', injectedKey: 'happier__member_tools', refusalCode: 'codex_mcp_scoped_status_unavailable' }],
+      }));
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
   it('delivers browser images through the verified host service without a text-only fallback', async () => {
     const browserInput = { v: 1, imageInputs: [{ id: 'browser-image', kind: 'localImage',
       path: '.happier/uploads/artifacts/session-1/capture/screen.png', mimeType: 'image/png',
@@ -201,6 +259,10 @@ describe('Codex app-server structured input dispatch', () => {
 
   it('forwards skill mentions, vendor plugin mentions and verified image attachments to turn/start', async () => {
     const runtime = createCodexNativeAppServerSessionRuntime(createRuntime(), 'session-1');
+    const metadata = SessionOwnerMetadataV1Schema.parse({ v: 1, runtime: {
+      agentRuntimeCapabilitiesV1: runtime.runtimeCapabilities,
+    } });
+    expect(metadata.runtime?.agentRuntimeCapabilitiesV1?.backend?.session?.media?.acceptsImageInput?.supported).toBe(true);
 
     await expect(runtime.send({
       inputIds: ['input-1'],
@@ -247,7 +309,10 @@ describe('Codex app-server structured input dispatch', () => {
       inputIds: ['input-1'],
       input: { text: 'Use @gmail and $review', structuredInput: STRUCTURED_INPUT },
       delivery: { kind: 'newTurn', turnId: 'turn-1' },
-    })).resolves.toMatchObject({ status: 'unsupported' });
+    })).resolves.toMatchObject({ status: 'unsupported', diagnostic: {
+      code: 'codex_send_unsupported', message: 'codex_image_input_unsupported',
+      details: { providerErrorCode: -32602, method: 'turn/start', messageClass: 'JsonRpcApplicationError' },
+    } });
 
     expect(clientState.readTurnInputs('turn/start')).toHaveLength(1);
   });
@@ -266,7 +331,10 @@ describe('Codex app-server structured input dispatch', () => {
       inputIds: ['input-2'],
       input: { text: 'also look at $review', structuredInput: STRUCTURED_INPUT },
       delivery: { kind: 'steer', turnId: 'turn-1' },
-    })).resolves.toMatchObject({ status: 'unsupported' });
+    })).resolves.toMatchObject({ status: 'unsupported', diagnostic: {
+      code: 'codex_send_unsupported', message: 'codex_image_input_unsupported',
+      details: { providerErrorCode: -32602, method: 'turn/steer', messageClass: 'JsonRpcApplicationError' },
+    } });
 
     expect(clientState.readTurnInputs('turn/steer')).toHaveLength(1);
   });
@@ -284,7 +352,10 @@ describe('Codex app-server structured input dispatch', () => {
       inputIds: ['input-mentions'],
       input: { text: 'Use @gmail and $review', structuredInput: input },
       delivery: { kind: 'newTurn', turnId: 'turn-mentions' },
-    })).resolves.toMatchObject({ status: 'unsupported', diagnostic: { code: 'codex_send_unsupported', message: 'codex_structured_input_rejected' } });
+    })).resolves.toMatchObject({ status: 'unsupported', diagnostic: {
+      code: 'codex_send_unsupported', message: 'codex_structured_input_rejected',
+      details: { providerErrorCode: -32602, method: 'turn/start', messageClass: 'JsonRpcApplicationError' },
+    } });
     expect(clientState.readTurnInputs('turn/start')).toEqual([[
       { type: 'text', text: 'Use @gmail and $review' },
       { type: 'mention', name: 'Gmail', path: 'plugin://gmail@openai-curated' },
@@ -314,7 +385,10 @@ describe('Codex app-server structured input dispatch', () => {
         skillMentions: STRUCTURED_INPUT.skillMentions,
       } },
       delivery: { kind: 'steer', turnId: 'turn-primary' },
-    })).resolves.toMatchObject({ status: 'unsupported', diagnostic: { code: 'codex_send_unsupported', message: 'codex_structured_input_rejected' } });
+    })).resolves.toMatchObject({ status: 'unsupported', diagnostic: {
+      code: 'codex_send_unsupported', message: 'codex_structured_input_rejected',
+      details: { providerErrorCode: -32602, method: 'turn/steer', messageClass: 'JsonRpcApplicationError' },
+    } });
     expect(clientState.readTurnInputs('turn/steer')).toEqual([[
       { type: 'text', text: 'Use @gmail and $review' },
       { type: 'mention', name: 'Gmail', path: 'plugin://gmail@openai-curated' },

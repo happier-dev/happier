@@ -1,16 +1,22 @@
 import { cpus, platform, arch } from 'node:os';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { selectActiveTestHomeForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
 import * as ownerEnvelopes from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import * as dataKeyEnvelopes from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import * as metadataSchemas from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import {
-    createPlainSessionOwnerMetadataEnvelopeV1,
-    projectLegacySessionAccessCapabilitiesV1,
-    SessionListQueryResponseV1Schema,
+    createPlainSessionOwnerMetadataEnvelopeV1} from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import {
+    projectLegacySessionAccessCapabilitiesV1} from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import {
+    SessionListQueryResponseV1Schema} from '@happier-dev/protocol/sessions/listing/response';
+import {
     type V2SessionRecord,
-    V2SessionRecordSchema,
+    V2SessionRecordSchema} from '@happier-dev/protocol/sessions/control/contract';
+import {
     type SessionListQueryV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/sessions/listing/query';
+import { SessionReadBatchRequestV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 
 import { encodeBase64 } from '@/encryption/base64';
 import { Encryption } from '@/sync/encryption/encryption';
@@ -33,6 +39,12 @@ import { buildRenderableFromRowAndCache, fetchAndApplySessions as fetchAndApplyS
 import { createCompactSessionListFetchBoundary, createCompactSessionListRowFixture } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { fetchAndApplySessionById } from './sessionById';
 import { buildUpdatedSessionFromSocketUpdate } from './syncSessions';
+import { handleSocketUpdate } from '@/sync/engine/socket/socket';
+import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { loadSyncTuning } from '@/sync/runtime/syncTuning';
+import { countTransportRequests } from '@/dev/testkit/performance/counts';
+import { retainVisibleSessionListSurfaces } from '@/sync/domains/session/sessionSurfaceVisibility';
 
 function fetchAndApplySessions(params: Parameters<typeof fetchAndApplySessionsSource>[0]) {
     const request = params.request;
@@ -46,7 +58,7 @@ import { SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSe
 
 const QUERY: SessionListQueryV1 = {
     v: 1, storage: 'active', includeInactive: true, scope: 'my_work',
-    attention: 'any', audiences: [], tagIds: [],
+    attention: 'any', audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] },
 };
 const initialState = storage.getState();
 
@@ -87,8 +99,10 @@ it('retains admitted plain owner continuation facts independently of public list
     expect(readSessionListRenderableOwnerMetadataView(row, { requireAdmitted: { ...admission,
         accountCurrentness: { ...accountCurrentness, updatedAt: accountCurrentness.updatedAt + 1 },
     } })).toBeNull();
+    // A settings-version bump is outside the admission identity: the full current record still admits.
+    const settingsVersionBumped = { ...accountCurrentness, version: accountCurrentness.version + 1 };
     expect(readSessionListRenderableOwnerMetadataView(row, { requireAdmitted: { ...admission,
-        accountCurrentness: { ...accountCurrentness, version: accountCurrentness.version + 1 },
+        accountCurrentness: settingsVersionBumped,
     } })).not.toBeNull();
     for (const withdrawn of [
         { ...row, metadataVersion: row.metadataVersion + 1 },
@@ -118,7 +132,7 @@ it('hydrates full Sessions only on demand while reusing current display document
             archivedAt: null, encryptionMode: 'e2ee', metadata: encodeBase64(metadata!), metadataVersion: 1,
             agentState: null, agentStateVersion: 0, share: null,
             ...(index === 5 ? { manager: { sessionId: 'demand-2' } } : {}),
-            dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key)) };
+            dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' })) };
     }));
     const serverId = 'hydration-demand-home';
     const sessionDataKeys = new Map<string, Uint8Array>();
@@ -140,8 +154,8 @@ it('hydrates full Sessions only on demand while reusing current display document
     vi.useFakeTimers();
     await refresh();
     await vi.runAllTimersAsync();
-    expect([...sessionDataKeys.keys()].sort()).toEqual(rows.map(row => row.id));
-    expect(open).toHaveBeenCalledTimes(6);
+    expect([...sessionDataKeys.keys()].sort()).toEqual(['demand-1', 'demand-2']);
+    expect(open).toHaveBeenCalledTimes(2);
     await vi.waitFor(() => expect(Object.keys(storage.getState().sessions).filter(id => id.startsWith('demand-')).sort()).toEqual(['demand-1', 'demand-2']));
     const retainedRows = readRows();
     const rowPublications: Array<Readonly<{ changedIds: string[]; fields: string[] }>> = [];
@@ -163,12 +177,12 @@ it('hydrates full Sessions only on demand while reusing current display document
         expect(rowPublications).toEqual([]);
         expect(readRows()).toBe(retainedRows);
     } finally { unsubscribe(); }
-    expect(open).toHaveBeenCalledTimes(6);
+    expect(open).toHaveBeenCalledTimes(2);
     expect(storage.getState().sessions['demand-4']).toBeUndefined();
     expect(vi.getTimerCount()).toBe(0);
     await refresh('demand-4');
     await vi.runAllTimersAsync();
-    expect(open).toHaveBeenCalledTimes(6);
+    expect(open).toHaveBeenCalledTimes(3);
     // AES completes at the platform boundary, independently of fake timer drains.
     await vi.waitFor(() => expect(storage.getState().sessions['demand-4']?.metadata?.summary?.text).toBe('Session 4'));
     expect(storage.getState().sessions['demand-5']).toBeUndefined();
@@ -178,18 +192,23 @@ it('hydrates full Sessions only on demand while reusing current display document
     const [replacementMetadata] = await replacementCipher.encrypt([{ path: '/hydration/4', host: 'home',
         summary: { text: 'Updated Session 4', updatedAt: 2 } }]);
     rows[4] = { ...rows[4]!, metadata: encodeBase64(replacementMetadata!), metadataVersion: 2,
-        dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(replacementKey)) };
-    await refresh();
-    await vi.runAllTimersAsync();
-    // The changed display opens its replacement key, without publishing a full Session.
-    expect(open).toHaveBeenCalledTimes(7);
-    expect(readRows()['demand-4']?.metadata?.summaryText).toBe('Updated Session 4');
-    expect(storage.getState().sessions['demand-4']?.metadata?.summary?.text).toBe('Session 4');
+        dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(replacementKey, { suite: 'legacy', purpose: 'session' })) };
+    const releaseVisible = retainVisibleSessionListSurfaces([{ serverId, sessionId: 'demand-4' }]);
+    try {
+        await refresh();
+        await vi.runAllTimersAsync();
+        // The visible display opens its replacement key without publishing a full Session.
+        expect(open).toHaveBeenCalledTimes(4);
+        expect(readRows()['demand-4']?.metadata?.summaryText).toBe('Updated Session 4');
+        expect(storage.getState().sessions['demand-4']?.metadata?.summary?.text).toBe('Session 4');
+    } finally { releaseVisible(); }
     await refresh('demand-4');
     await vi.runAllTimersAsync();
-    expect(open).toHaveBeenCalledTimes(7);
+    expect(open).toHaveBeenCalledTimes(4);
     await vi.waitFor(() => expect(storage.getState().sessions['demand-4']?.metadata?.summary?.text).toBe('Updated Session 4'));
 });
+
+beforeEach(async () => { await selectActiveTestHomeForTests(); });
 
 afterEach(() => {
     standardCleanup();
@@ -219,7 +238,7 @@ function createOwnerChoicesPage(count = 6) {
         attentionNextCursor: null, attentionHasNext: false };
 }
 
-it('restores 1000 proved display rows from persisted cache without batch hydration', async () => {
+it('FLOWBUDGET restores 1000 proved display rows from persisted cache without batch hydration', async () => {
     storage.setState(storage.getInitialState(), true);
     const serverId = 'persisted-compact-home';
     const credentials = { token: 'persisted-compact-account' };
@@ -236,6 +255,8 @@ it('restores 1000 proved display rows from persisted cache without batch hydrati
         return Response.json({ sessions: listedRows.slice(start, end),
             nextCursor: end < listedRows.length ? String(end) : null, hasNext: end < listedRows.length });
     });
+    const transport = countTransportRequests(boundary, (path, init) =>
+        `${init?.method ?? 'GET'} ${new URL(path instanceof Request ? path.url : path, 'https://persisted-compact.test').pathname}`);
     const refresh = (cachedSessionListEntries?: Record<string, SessionListCacheEntryV1>, scope = { credentials, accountCurrentness }) => fetchAndApplySessionsSource({
         serverId, ...scope, encryption: null, sessionDataKeys: new Map(),
         contentDemand: 'list-projection', sessionListPageSize: 200, sessionListMaxPages: 5,
@@ -247,7 +268,7 @@ it('restores 1000 proved display rows from persisted cache without batch hydrati
                 }
                 batches.push(input.sessionIds.map(String));
             }
-            return boundary(path, init);
+            return transport.request(path, init);
         },
         cachedSessionListEntries,
         getExistingSession: id => storage.getState().sessions[id],
@@ -258,6 +279,7 @@ it('restores 1000 proved display rows from persisted cache without batch hydrati
         awaitSessionListHydration: true, log: { log() {} },
     });
     await refresh();
+    console.info('FLOWBUDGET_LIST_COLD', JSON.stringify({ requests: transport.read(), bodies: batches.flat().length }));
     expect(batches.flat()).toEqual(rows.map(row => row.id));
     expect(Object.keys(storage.getState().sessions)).toEqual([]);
     const written = buildSessionListCacheEntriesFromRenderables(storage.getState().sessionListRowsByServerId[serverId] ?? {});
@@ -265,7 +287,9 @@ it('restores 1000 proved display rows from persisted cache without batch hydrati
         [id, SessionListCacheEntryV1Schema.parse(JSON.parse(JSON.stringify(entry)))]));
     storage.setState(storage.getInitialState(), true);
     batches.length = 0;
+    transport.reset();
     await refresh(restored);
+    console.info('FLOWBUDGET_LIST_WARM', JSON.stringify({ requests: transport.read(), bodies: batches.flat().length }));
     expect(batches).toEqual([]);
     const displayed = storage.getState().sessionListRowsByServerId[serverId] ?? {};
     expect(Object.keys(displayed)).toHaveLength(1_000);
@@ -310,7 +334,7 @@ it('refuses a persisted display proof after an equal-version Session key replace
         const cipher = await encryption.openEncryption(key);
         const [metadata] = await cipher.encrypt([{ v: 1, summary: { text: title, updatedAt: 1 } }]);
         return { ...base, encryptionMode: 'e2ee', metadata: encodeBase64(metadata!),
-            dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key)) };
+            dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' })) };
     };
     let row = await keyedRow(new Uint8Array(32).fill(31), 'Before key replacement');
     let batches = 0;
@@ -341,7 +365,7 @@ it('refuses a persisted display proof after an equal-version Session key replace
     expect(Object.keys(storage.getState().sessions)).toEqual([]);
 });
 
-it('reopens owner metadata after a shared-only socket revision instead of proving the retained owner current', async () => {
+it('reopens owner metadata after a socket revision that changed the owner envelope instead of proving the retained owner current', async () => {
     storage.setState(storage.getInitialState(), true);
     const serverId = 'socket-owner-revision-home';
     const credentials = { token: 'socket-owner-account' };
@@ -360,9 +384,12 @@ it('reopens owner metadata after a shared-only socket revision instead of provin
     expect(opened.ok).toBe(true);
     expect(existing(original.id)?.ownerMetadataView?.name).toBe('Opened owner N');
     const shared = JSON.stringify({ v: 1, summary: { text: 'Shared N+1', updatedAt: 2 } });
+    const freshOwnerEnvelope = createPlainSessionOwnerMetadataEnvelopeV1({ v: 1, workspace: { name: 'Fresh owner N+1', path: '/owner-n-plus-one' } });
+    // A tuple frame carries the owner envelope exactly when it changed (docs/protocol.md); the
+    // socket apply leaves that envelope to the canonical owner reader.
     const { nextSession } = await buildUpdatedSessionFromSocketUpdate({ session: existing(original.id)!,
         getCurrentSession: () => existing(original.id)!, sessionEncryption: null,
-        updateBody: { metadataLayoutVersion: 1, metadata: { version: 2, value: shared } },
+        updateBody: { metadataLayoutVersion: 1, metadata: { version: 2, value: shared }, ownerMetadata: { value: freshOwnerEnvelope } },
         updateSeq: 2, updateCreatedAt: 2 });
     storage.getState().applySessions([nextSession]);
     expect(existing(original.id)?.metadataVersion).toBe(2);
@@ -372,8 +399,7 @@ it('reopens owner metadata after a shared-only socket revision instead of provin
     const entry = buildSessionListCacheEntriesFromRenderables({ [retained.id]: retained })[retained.id]!;
     expect(entry.displayProof).toBeUndefined();
     const restored = SessionListCacheEntryV1Schema.parse(JSON.parse(JSON.stringify(entry)));
-    const fresh = { ...original, metadataVersion: 2, metadata: shared,
-        ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1({ v: 1, workspace: { name: 'Fresh owner N+1', path: '/owner-n-plus-one' } }) };
+    const fresh = { ...original, metadataVersion: 2, metadata: shared, ownerMetadata: freshOwnerEnvelope };
     let batches = 0;
     const boundary = createCompactSessionListFetchBoundary(async path => path === '/v2/sessions/read-batch'
         ? undefined : Response.json({ sessions: [fresh], nextCursor: null, hasNext: false }));
@@ -396,7 +422,120 @@ it('reopens owner metadata after a shared-only socket revision instead of provin
     expect(Object.keys(storage.getState().sessions)).toEqual([]);
 });
 
+it.each(['metadata', 'agent-state'] as const)('reuses a newer admitted %s document when an identical inventory descriptor lags behind', async document => {
+    storage.setState(storage.getInitialState(), true);
+    const serverId = 'lagging-inventory-home';
+    const credentials = { token: 'lagging-inventory-account' };
+    const accountCurrentness = createPlainAccountEncryptionCurrentnessFixture();
+    const base = { ...createOwnerChoicesPage(1).sessions[0]!, metadataLayoutVersion: 0, ownerMetadata: undefined,
+        metadata: JSON.stringify({ path: '/lagging-inventory', host: 'home', summary: { text: 'Original', updatedAt: 1 } }),
+        agentStateVersion: 1, agentState: JSON.stringify({ requests: {} }),
+        pendingPermissionRequestCount: 1, pendingUserActionRequestCount: 0, pendingRequestObservedAt: 1 };
+    const rowAt = (version: number) => ({ ...base,
+        ...(document === 'metadata'
+            ? { metadataVersion: version, metadata: JSON.stringify({ path: '/lagging-inventory', host: 'home',
+                summary: { text: `Opened ${version}`, updatedAt: version } }) }
+            : { agentStateVersion: version, agentState: JSON.stringify({ requests: {
+                [`permission-${version}`]: { tool: 'Bash', kind: 'permission', arguments: { command: 'git status' }, createdAt: version },
+            } }) }),
+    });
+    let inventory = rowAt(1);
+    let detail = rowAt(2);
+    const batches: string[][] = [];
+    const boundary = createCompactSessionListFetchBoundary(async (path, init) => {
+        if (path === '/v2/sessions/read-batch') {
+            const request = SessionReadBatchRequestV1Schema.parse(JSON.parse(String(init.body)));
+            batches.push(request.sessionIds);
+            return Response.json({ results: request.sessionIds.map(sessionId => ({ sessionId,
+                detail: { status: 200, body: { session: detail } } })) });
+        }
+        return Response.json({ sessions: [inventory], nextCursor: null, hasNext: false });
+    });
+    const currentRow = () => storage.getState().sessionListRowsByServerId[serverId]?.[base.id];
+    const refresh = () => fetchAndApplySessionsSource({ serverId, credentials, accountCurrentness, encryption: null,
+        contentDemand: 'list-projection', sessionDataKeys: new Map(), request: boundary,
+        getExistingSession: id => storage.getState().sessions[id], getCurrentSessionListRenderable: currentRow,
+        applySessionListRenderables: values => storage.getState().applyServerScopedSessionListRows(serverId, values, { source: 'rowOnly', mode: 'replace' }),
+        applySessionListRenderablePatches: patches => storage.getState().applyServerScopedSessionListRowPatches(serverId, patches),
+        applySessions: values => storage.getState().applySessions(values), awaitSessionListHydration: true, log: { log() {} },
+    });
+    await refresh();
+    expect(batches).toEqual([[base.id]]);
+    expect(currentRow()?.[document === 'metadata' ? 'metadataVersion' : 'agentStateVersion']).toBe(2);
+    const retained = currentRow();
+    batches.length = 0;
+    for (let refreshIndex = 0; refreshIndex < 3; refreshIndex++) {
+        await refresh();
+        expect(currentRow()).toBe(retained);
+    }
+    expect(batches).toEqual([]);
+    inventory = rowAt(3);
+    detail = rowAt(3);
+    await refresh();
+    expect(batches).toEqual([[base.id]]);
+    if (document === 'metadata') expect(currentRow()?.metadata?.summaryText).toBe('Opened 3');
+    else expect(currentRow()?.currentRequestRef).toMatchObject({ kind: 'permission', requestId: 'permission-3' });
+    const settled = currentRow();
+    batches.length = 0;
+    for (let refreshIndex = 0; refreshIndex < 3; refreshIndex++) {
+        await refresh();
+        expect(currentRow()).toBe(settled);
+    }
+    expect(batches).toEqual([]);
+});
 
+it('opens current request identity after a cache-only socket advances an observed Agent-state version', async () => {
+    storage.setState(storage.getInitialState(), true);
+    const serverId = String(getActiveServerSnapshot().serverId);
+    const credentials = { token: 'socket-state-account' };
+    const accountCurrentness = createPlainAccountEncryptionCurrentnessFixture();
+    const encryption = await Encryption.create(new Uint8Array(32).fill(89));
+    let row = { ...createOwnerChoicesPage(1).sessions[0]!, metadataLayoutVersion: 0, ownerMetadata: undefined,
+        metadata: JSON.stringify({ path: '/state-revision', host: 'home' }), agentStateVersion: 1,
+        pendingPermissionRequestCount: 1, pendingUserActionRequestCount: 0, pendingRequestObservedAt: 1 };
+    let batches = 0;
+    const currentRow = () => storage.getState().sessionListRowsByServerId[serverId]?.[row.id];
+    const boundary = createCompactSessionListFetchBoundary(async path => path === '/v2/sessions/read-batch'
+        ? undefined : Response.json({ sessions: [row], nextCursor: null, hasNext: false }));
+    const refresh = () => fetchAndApplySessionsSource({ serverId, credentials, accountCurrentness, encryption,
+        contentDemand: 'list-projection', sessionDataKeys: new Map(),
+        request: async (path, init) => { if (path === '/v2/sessions/read-batch') batches += 1; return boundary(path, init); },
+        getExistingSession: id => storage.getState().sessions[id], getCurrentSessionListRenderable: currentRow,
+        applySessionListRenderables: values => storage.getState().applyServerScopedSessionListRows(serverId, values, { source: 'rowOnly', mode: 'replace' }),
+        applySessionListRenderablePatches: patches => storage.getState().applyServerScopedSessionListRowPatches(serverId, patches),
+        applySessions: values => storage.getState().applySessions(values), awaitSessionListHydration: true, log: { log() {} },
+    });
+    await refresh();
+    expect(currentRow()?.metadataLayoutVersion).toBe(0);
+    expect(currentRow()?.currentRequestRef).toBeNull();
+    expect(Object.keys(storage.getState().sessions)).toEqual([]);
+    const agentState = JSON.stringify({ requests: { 'permission-current': { tool: 'Bash', kind: 'permission',
+        arguments: { command: 'git status' }, createdAt: 2 } } });
+    vi.useFakeTimers();
+    await handleSocketUpdate({ sourceServerId: serverId, credentials, encryption, readAccountMode: async () => 'plain',
+        update: UpdateContainerSchema.parse({ id: 'socket-observed-state-2', seq: 2, createdAt: 2, body: { t: 'update-session', id: row.id,
+            metadataLayoutVersion: 0, agentState: { version: 2, value: agentState },
+            pendingPermissionRequestCount: 1, pendingUserActionRequestCount: 0, pendingRequestObservedAt: 2 } }),
+        artifactDataKeys: new Map(), applySessions: values => storage.getState().applySessions(values),
+        fetchSessions() {}, hydrateSessionById() {}, applyMessages() {}, onSessionVisible() {},
+        isSessionMessagesLoaded: () => false, getSessionMaterializedMaxSeq: () => 0,
+        markSessionMaterializedMaxSeq() {}, onMessageGapDetected() {}, assumeUsers: async () => {},
+        applyTodoSocketUpdates: async () => {}, invalidateMachines() {}, invalidateSessions() {},
+        invalidateArtifacts() {}, invalidateFriends() {}, invalidateFeed() {},
+        invalidateAutomations() {}, invalidateTodos() {}, log: { log() {} },
+    });
+    await vi.advanceTimersByTimeAsync(loadSyncTuning().activityUpdateDebounceMs);
+    vi.useRealTimers();
+    expect(currentRow()?.agentStateVersion).toBe(2);
+    expect(currentRow()?.currentRequestRef).toBeNull();
+    expect(Object.keys(storage.getState().sessions)).toEqual([]);
+    row = { ...row, agentStateVersion: 2, agentState, pendingRequestObservedAt: 2 };
+    batches = 0;
+    await refresh();
+    expect(batches).toBe(1);
+    expect(currentRow()?.currentRequestRef).toMatchObject({ kind: 'permission', requestId: 'permission-current' });
+    expect(Object.keys(storage.getState().sessions)).toEqual([]);
+});
 
 it('projects Account-opened full-detail owner envelopes through the shared title and mention readers', async () => {
     const secret = new Uint8Array(32).fill(17);
@@ -451,7 +590,7 @@ it('projects Account-opened full-detail owner envelopes through the shared title
     expect(titles.getCurrent()[0]).toBe(t('session.untitled'));
 });
 
-it('hydrates missing cold compact display facts before applying their visibility', async () => {
+it('classifies cold compact visibility without keys and opens explicitly demanded display facts', async () => {
     const secret = new Uint8Array(32).fill(31);
     const credentials = { token: 'visibility', secret: encodeBase64(secret) };
     const accountCurrentness = createLegacyAccountEncryptionCurrentnessFixture({ secret });
@@ -464,7 +603,7 @@ it('hydrates missing cold compact display facts before applying their visibility
         const [metadata] = await cipher.encrypt([{ v: 1, summary: { text: `Private title ${index}`, updatedAt: 1 } }]);
         return { ...row, encryptionMode: 'e2ee' as const,
             metadata: encodeBase64(metadata!),
-            dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key)),
+            dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' })),
             ownerMetadata: ownerEnvelopes.sealSessionOwnerMetadataEnvelopeV1({
                 material: { type: 'legacy', secret: index === 2 ? new Uint8Array(32).fill(91) : secret },
                 ownerMetadata: { v: 1, workspace: { path: `/private/${index}` },
@@ -474,8 +613,9 @@ it('hydrates missing cold compact display facts before applying their visibility
         };
     }));
     const openDataKey = vi.spyOn(dataKeyEnvelopes, 'openEncryptedDataKeyEnvelopeV1');
-    const refresh = () => fetchAndApplySessions({
+    const refresh = (displayDemand = false) => fetchAndApplySessions({
         serverId, credentials, encryption,
+        contentDemand: displayDemand ? 'list-projection' : undefined,
         accountCurrentness,
         sessionDataKeys: new Map(),
         request: async () => Response.json({ sessions: rows, nextCursor: null, hasNext: false }),
@@ -488,6 +628,14 @@ it('hydrates missing cold compact display facts before applying their visibility
         log: { log() {} },
     });
     await refresh();
+    const coldRows = storage.getState().sessionListRowsByServerId[serverId]!;
+    expect(rows.map(row => isUserFacingSession(coldRows[row.id]!))).toEqual([true, false, false]);
+    expect(coldRows['choice-0']?.metadata?.path).toBe('');
+    expect(coldRows['choice-1']?.metadata?.hiddenSystemSession).toBe(true);
+    expect(coldRows['choice-2']?.metadataUnavailable).toBe(true);
+    expect(openDataKey.mock.calls.length).toBe(0);
+    // An explicit inventory reader needs the private display fields and current owner view.
+    await refresh(true);
     const state = storage.getState();
     const index = state.sessionListIndexByServerId[serverId] ?? null;
     expect(resolveVisibleSessionListIndexSummary({ enabled: false, activeServerId: serverId, activeIndex: index }))
@@ -517,7 +665,7 @@ it('hydrates missing cold compact display facts before applying their visibility
             system: { systemSessionV1: { v: 1, key: 'voice_carrier', hidden: true } } },
         randomBytes: length => new Uint8Array(length).fill(11),
     }) };
-    await refresh();
+    await refresh(true);
     const refreshed = storage.getState();
     expect(refreshed.sessionListRowsByServerId[serverId]?.['choice-0']?.metadata).toMatchObject({
         path: '/private/0', summaryText: 'Private title 0', hiddenSystemSession: true,
@@ -606,42 +754,30 @@ it('opens an unchanged owner envelope once and retains unrelated scoped row subs
     } finally { unsubscribe(); }
 });
 
-it.each([
-    { queryMs: 245, currentnessMs: 9216 },
-    // Resume 7 resource totals: 5946.4 ms and 3964.8 ms (rounded up to a timer millisecond).
-    { queryMs: 5946.4, currentnessMs: 3965 },
-])('publishes owner query choices without serializing independent reads ($queryMs / $currentnessMs ms)', async ({ queryMs, currentnessMs }) => {
-    // Recorded HTTP latency is the only substitution. Parsing, Account-mode
-    // validation, owner projection, snapshot publication and the store are real.
-    vi.useFakeTimers();
-    const startedAt = Date.now();
-    let publishedAt: number | undefined;
-    const requests: Array<{ path: string; at: number }> = [];
+it('reads one fresh witness only after a query establishes owner metadata demand', async () => {
+    const requests: string[] = [];
     const body = createOwnerChoicesPage();
     const pending = fetchAndApplySessions({
         serverId: 'latency-home', credentials: { token: 'latency' }, encryption: null, sessionDataKeys: new Map(),
+        awaitSessionListHydration: true,
         source: { kind: 'query', allowV1Fallback: false, body: { ...QUERY, scope: 'all_accessible', includeAttention: false } },
         request: async (path) => {
-            requests.push({ path, at: Date.now() - startedAt });
-            await new Promise(resolve => setTimeout(resolve, path === '/v2/sessions/query' ? queryMs : currentnessMs));
+            requests.push(path);
             return Response.json(path === '/v2/sessions/query' ? body : createPlainAccountEncryptionCurrentnessFixture());
         },
         getExistingSession: () => null,
         applySessionListRenderables: (renderables) => {
-            publishedAt = Date.now() - startedAt;
             storage.getState().applyServerScopedSessionListRows('latency-home', renderables, { source: 'rowOnly', mode: 'replace' });
         },
         applySessionListRenderablePatches: patches => storage.getState().applyServerScopedSessionListRowPatches('latency-home', patches),
         applySessions() {}, log: { log() {} },
     });
-    await vi.runAllTimersAsync();
     const result = await pending;
     expect(result.current).toBe(true);
     const stored = storage.getState().sessionListRowsByServerId['latency-home'];
     expect(Object.keys(stored ?? {})).toHaveLength(6);
     expect(stored?.['choice-0']?.metadata?.path).toBe('/private/0');
-    console.info('SESSION_CHOICES_LATENCY_MEASUREMENT', JSON.stringify({ queryMs, currentnessMs, publishedAt, requests }));
-    expect(publishedAt).toBeLessThanOrEqual(Math.max(queryMs, currentnessMs));
+    expect(requests).toEqual(['/v2/sessions/query', '/v1/account/encryption/currentness']);
 });
 
 it.each(['unavailable-authority', 'retired-read', 'empty-query'] as const)(
@@ -672,6 +808,8 @@ it.each(['unavailable-authority', 'retired-read', 'empty-query'] as const)(
         const outcome = await pending;
         if (scenario === 'unavailable-authority') {
             expect(outcome).toMatchObject({ error: { code: 'account-encryption-currentness-unavailable' } });
+        } else if (scenario === 'retired-read') {
+            expect(outcome).toMatchObject({ error: { name: 'AbortError' } });
         } else {
             expect(outcome).toMatchObject({ result: { current: scenario === 'empty-query', sessionIds: scenario === 'empty-query' ? [] : body.sessions.map(row => row.id) } });
         }
@@ -704,7 +842,7 @@ it('measures real encrypted hydration and rapid query replacement across three f
                 archivedAt: null, encryptionMode: 'e2ee',
                 metadata: encodeBase64(encrypted[0]!, 'base64'), metadataVersion: 1,
                 agentState: encodeBase64(encrypted[1]!, 'base64'), agentStateVersion: 1,
-                dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key), 'base64'),
+                dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }), 'base64'),
                 share: null,
                 effectiveAccess: {
                     v: 1, level: 'owner', sources: [{ kind: 'owner' }],
@@ -805,7 +943,7 @@ it('measures real encrypted hydration and rapid query replacement across three f
         for (let change = 0; change < 5; change += 1) {
             for (const controller of controllers) {
                 pending.push(controller.update({
-                    query: { ...QUERY, tagIds: [`tag-${change}`] },
+                    query: { ...QUERY, tagIds: { include: [`tag-${change}`], exclude: [] } },
                     selected: true, online: true, supported: true,
                 }));
             }
@@ -816,7 +954,7 @@ it('measures real encrypted hydration and rapid query replacement across three f
         // The controller derives corpus identity itself and refuses a caller's, so the
         // settled key is the canonical one for the last requested query — asserted
         // through its owner rather than a literal the controller can never produce.
-        const lastQuery: SessionListQueryV1 = { ...QUERY, tagIds: ['tag-4'] };
+        const lastQuery: SessionListQueryV1 = { ...QUERY, tagIds: { include: ['tag-4'], exclude: [] } };
         for (const home of homes.map((home, index) => ({ home, controller: controllers[index]! }))) {
             expect(home.controller.getSnapshot()).toMatchObject({ phase: 'ready', failureCode: null });
             expect(home.controller.getSnapshot().appliedQueryKey)

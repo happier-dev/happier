@@ -3,31 +3,33 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import type {
     TeamCredentialResourceListFilterV1,
     TeamCredentialResourceSummaryV1,
+    TeamCredentialResourceCatalogEntryV1,
 } from '@happier-dev/protocol/teams';
 
-import { SearchHeader } from '@/components/ui/forms/SearchHeader';
+import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { useTeamCredentialResources } from '@/hooks/teams/useTeamCredentialResources';
-import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { getPreferredLanguage, t } from '@/text';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
 import { useProjectedConnectedServicesRegistry } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { ConnectedServiceMark } from '@/components/settings/connectedServices/ConnectedServiceMark';
+import { teamSignInReturnPath } from '@/components/teams/entry/teamSignInHome';
 
-import { TeamSection } from '../TeamSection';
+import { TeamSection, TeamSectionPageHeader } from '../TeamSection';
 import type { TeamSectionContext } from '../teamSectionContext';
-import { teamCredentialCreatePath, teamCredentialDetailPath } from '../teamsRoutes';
+import { teamCredentialAggregateUsagePath, teamCredentialCreatePath, teamCredentialDetailPath, teamCredentialsPath } from '../teamsRoutes';
 import {
-    orderTeamCredentialResources,
+    presentCredentialListReadFailure,
     resourceAdministrationSummaryLines,
     resourceAccessibilityLabel,
     resourceConnectedServiceMarkId,
+    teamCredentialListSharedState,
 } from './teamCredentialPresentation';
 import { TeamCredentialResourceFilterPicker } from './TeamCredentialResourceFilterPicker';
+import { useTeamCredentialsProjection } from './useTeamCredentialsProjection';
 
 /**
  * One shared credential row.
@@ -37,105 +39,116 @@ import { TeamCredentialResourceFilterPicker } from './TeamCredentialResourceFilt
  * no source identifier, endpoint, fingerprint or revision — none of which is the
  * administrator's task and all of which would be a disclosure.
  */
-const CredentialRow = React.memo(function CredentialRow(props: Readonly<{
+export const CredentialRow = React.memo(function CredentialRow(props: Readonly<{
     address: TeamAddress;
-    resource: TeamCredentialResourceSummaryV1;
+    resource: TeamCredentialResourceSummaryV1 | TeamCredentialResourceCatalogEntryV1;
+    displayName: string | null;
     language: string;
+    /** The cause the list states once above its rows, so this row does not repeat it. */
+    sharedState: string | null;
 }>) {
     const router = useRouter();
-    const { address, resource } = props;
+    const { address, resource, displayName, sharedState } = props;
     const registry = useProjectedConnectedServicesRegistry();
     // Whether the Home disclosed this resource's audience and policy to this
     // viewer is the resource's own `capabilities`, which the presentation owner
     // reads: a member is shown empty grant lists and masked policy defaults
     // because they are not theirs to see, and the Team-wide management flag
     // does not answer that question for one resource.
-    const summaryLines = resourceAdministrationSummaryLines(resource);
+    const summaryLines = resourceAdministrationSummaryLines(resource, sharedState);
     return (
         <Item
             testID={`team-credentials-row:${resource.id}`}
-            title={resource.displayName}
-            icon={<ConnectedServiceMark legacyServiceId={resourceConnectedServiceMarkId(resource, registry)} size="row" />}
+            title={displayName ?? t('teams.credentials.title')}
+            icon={<ConnectedServiceMark service={resource.sourcePresentation?.kind === 'connected_service' ? resource.sourcePresentation.service : null} legacyServiceId={resourceConnectedServiceMarkId(resource, registry)} size="row" />}
             subtitle={summaryLines.join('\n')}
-            accessibilityLabel={resourceAccessibilityLabel(resource)}
+            subtitleLines={0}
+            accessibilityLabel={resourceAccessibilityLabel(resource, displayName)}
             onPress={() => router.push(teamCredentialDetailPath(address, resource.id))}
         />
     );
 });
 
 /**
- * The Home's own decision about this exact Home, not the Home set the person happens to be looking
- * at: a Team screen is bound to one Home for its whole lifetime, and the destination must answer
- * for that one. The list and the header's action read one shared observation.
- */
-function useTeamCredentialsProjection(
-    context: TeamSectionContext,
-    search?: string,
-    filter?: TeamCredentialResourceListFilterV1,
-) {
-    const featureEnabled = useFeatureEnabled('teams.credentialResources', {
-        scopeKind: 'spawn',
-        serverId: context.scope.serverId,
-    });
-    const projection = useTeamCredentialResources({
-        scope: context.scope,
-        address: context.address,
-        enabled: featureEnabled,
-        search,
-        filter,
-    });
-    return { featureEnabled, projection };
-}
-
-/**
  * Offering your own source is the Home's separate decision from administering the Team's resources:
  * it appears only once the Home has said this viewer may, never present-then-gone.
  */
-function mayOfferCredential(
-    viewer: ReturnType<typeof useTeamCredentialResources>['viewer'],
+export function mayOfferCredential(
+    viewer: ReturnType<typeof useTeamCredentialsProjection>['projection']['viewer'],
     context: TeamSectionContext,
 ): boolean {
     return viewer?.offerOwnCredential === true && context.canMutate;
 }
 
 /**
- * Sharing a source starts at the head of the page, like adding a Group or inviting someone. With
- * nothing shared yet the empty state's own action is the one way to start, so it is not offered twice.
+ * The unfiltered first-run empty state owns the share action. In a filtered view,
+ * the header offers sharing if the selected result allows it, even with no matches.
  */
-const ShareCredentialAction = React.memo(function ShareCredentialAction(props: Readonly<{ context: TeamSectionContext }>) {
+const ShareCredentialAction = React.memo(function ShareCredentialAction(props: Readonly<{
+    context: TeamSectionContext;
+    viewer: ReturnType<typeof useTeamCredentialsProjection>['projection']['viewer'];
+    showShare: boolean;
+}>) {
     const router = useRouter();
-    const { featureEnabled, projection } = useTeamCredentialsProjection(props.context);
-    if (!featureEnabled || projection.rows.length === 0 || !mayOfferCredential(projection.viewer, props.context)) return null;
     return (
-        <SectionActionButton
+        <>
+        {props.viewer?.manageCredentials === true ? <SectionActionButton
+            testID="team-credentials-usage"
+            icon="chart-bar"
+            title={t('teams.credentials.usage.title')}
+            onPress={() => router.push(teamCredentialAggregateUsagePath(props.context.address))}
+        /> : null}
+        {props.showShare && mayOfferCredential(props.viewer, props.context) ? <SectionActionButton
             testID="team-credentials-share"
             icon="plus"
             title={t('teams.credentials.create.action')}
             onPress={() => router.push(teamCredentialCreatePath(props.context.address))}
-        />
+        /> : null}
+        </>
     );
 });
 
-const CredentialsList = React.memo(function CredentialsList(props: Readonly<{
+const CredentialsPage = React.memo(function CredentialsPage(props: Readonly<{
     context: TeamSectionContext;
+    conditions: React.ReactNode;
 }>) {
     const { context } = props;
     const router = useRouter();
     const [search, setSearch] = React.useState('');
     const [filter, setFilter] = React.useState<TeamCredentialResourceListFilterV1>('all');
-    const { featureEnabled, projection } = useTeamCredentialsProjection(context, search.trim() || undefined, filter);
-    const showSearch = projection.rows.length >= 10 || projection.hasMore || search.length > 0;
+    const { featureEnabled, projection, hasRows, rows, displayNames, recipientPending, error, settled, retry } = useTeamCredentialsProjection(context, search.trim() || undefined, filter);
+    const showSearch = rows.length >= 10 || projection.hasMore || search.length > 0;
+    const sharedState = React.useMemo(() => teamCredentialListSharedState(rows), [rows]);
 
+    const header = <>
+        <TeamSectionPageHeader
+            title={t('teams.credentials.title')}
+            description={t('teams.pages.credentials')}
+            teamName={context.team.name}
+            homeName={context.homeName}
+            actions={featureEnabled ? (
+                <ShareCredentialAction
+                    context={context}
+                    viewer={projection.viewer}
+                    showShare={hasRows || filter !== 'all'}
+                />
+            ) : undefined}
+        />
+        {props.conditions}
+    </>;
     if (!featureEnabled) {
         return (
-            <SurfaceStateCard
-                testID="team-credentials-unavailable"
-                kind="unavailable"
-                size="pane"
-                iconName="key"
-                title={t('teams.credentials.unavailable')}
-                reason={t('teams.credentials.subtitle')}
-            />
+            <>
+                {header}
+                <SurfaceStateCard
+                    testID="team-credentials-unavailable"
+                    kind="unavailable"
+                    size="pane"
+                    iconName="key"
+                    title={t('teams.credentials.unavailable')}
+                    reason={t('teams.credentials.subtitle')}
+                />
+            </>
         );
     }
 
@@ -149,37 +162,53 @@ const CredentialsList = React.memo(function CredentialsList(props: Readonly<{
     if (projection.viewer !== null
         && !projection.viewer.manageCredentials
         && !projection.viewer.offerOwnCredential
-        && projection.rows.length === 0) {
+        && rows.length === 0 && settled) {
         return (
-            <SurfaceStateCard
-                testID="team-credentials-forbidden"
-                kind="denied"
-                size="pane"
-                title={t('teams.denied.title')}
-                reason={t('teams.credentials.forbidden')}
-            />
+            <>
+                {header}
+                <SurfaceStateCard
+                    testID="team-credentials-forbidden"
+                    kind="denied"
+                    size="pane"
+                    title={t('teams.denied.title')}
+                    reason={t('teams.credentials.forbidden')}
+                />
+            </>
         );
     }
 
-    const rows = orderTeamCredentialResources(projection.rows);
     const hasActiveFilter = filter !== 'all' || search.trim().length > 0;
-    const retryLine = projection.error ? (
-        // Rows already read stay on screen through a failure; the failure is one line beside them.
+    const refusal = error ? presentCredentialListReadFailure(error, {
+        retry: { onPress: () => void retry(), testIDPrefix: 'team-credentials' },
+        openActionSettings: () => router.push('/settings/actions'),
+        signIn: {
+            label: t('teams.entry.signInToTeam'),
+            onPress: () => router.push(teamSignInReturnPath({
+                teamId: context.address.teamId,
+                serverId: context.address.serverId,
+                returnTo: teamCredentialsPath(context.address),
+            })),
+            testID: 'team-credentials-sign-in',
+        },
+    }) : null;
+    const refusalLine = refusal ? (
+        // The failure is one line beside any rows already read.
         <SurfaceStateCard
             testID="team-credentials-error"
             kind="error"
             size="line"
-            title={t('teams.unavailable.offline')}
-            action={{ label: t('common.retry'), onPress: () => void projection.retry(), testID: 'team-credentials-retry' }}
+            title={refusal.message}
+            action={refusal.action}
             accessibilitySemantics="alert"
         />
     ) : null;
 
     // Nothing shared yet, and no search or filter narrowing it: the page itself becomes the invitation
     // (what sharing does, and the one way to start). Search and the filter would act on an empty set.
-    if (rows.length === 0 && projection.status === 'ready' && !hasActiveFilter) {
+    if (rows.length === 0 && settled && !hasActiveFilter) {
         return (
             <>
+                {header}
                 <SurfaceStateCard
                     testID="team-credentials-empty"
                     kind="empty"
@@ -193,16 +222,18 @@ const CredentialsList = React.memo(function CredentialsList(props: Readonly<{
                         ? { label: t('teams.credentials.create.action'), onPress: share, testID: 'team-credentials-empty-share' }
                         : undefined}
                 />
-                {retryLine ? <ItemGroup>{retryLine}</ItemGroup> : null}
+                {refusalLine ? <ItemGroup>{refusalLine}</ItemGroup> : null}
             </>
         );
     }
 
     return (
         <>
+            {header}
             {showSearch ? (
-                <SearchHeader
+                <CompactSearchField
                     testID="team-credentials-search"
+                    placement="page"
                     value={search}
                     onChangeText={setSearch}
                     placeholder={t('teams.directory.searchPlaceholder')}
@@ -219,15 +250,15 @@ const CredentialsList = React.memo(function CredentialsList(props: Readonly<{
                     />
                 </ItemGroup>
             ) : null}
-            <ItemGroup>
-                {projection.status === 'loading' && rows.length === 0 ? (
+            <ItemGroup description={sharedState ?? undefined}>
+                {(projection.status === 'loading' || recipientPending) && rows.length === 0 ? (
                     <ItemLoadStateRows
                         testID="team-credentials-loading"
                         state={{ kind: 'loading' }}
                         rows={3}
                         accessibilityLabel={t('common.loading')}
                     />
-                ) : rows.length === 0 && projection.status === 'ready' ? (
+                ) : rows.length === 0 && settled ? (
                     // Only a real search or filter reaches here: say so, with the way back.
                     <SurfaceStateCard
                         testID="team-credentials-empty"
@@ -248,7 +279,9 @@ const CredentialsList = React.memo(function CredentialsList(props: Readonly<{
                         key={resource.id}
                         address={context.address}
                         resource={resource}
+                        displayName={displayNames[resource.id] ?? null}
                         language={getPreferredLanguage()}
+                        sharedState={sharedState}
                     />
                 ))}
                 {projection.hasMore && !projection.error ? (
@@ -260,7 +293,7 @@ const CredentialsList = React.memo(function CredentialsList(props: Readonly<{
                         showChevron={false}
                     />
                 ) : null}
-                {retryLine}
+                {refusalLine}
             </ItemGroup>
         </>
     );
@@ -276,9 +309,9 @@ export const TeamCredentialsScreen = React.memo(function TeamCredentialsScreen(p
             teamId={props.teamId}
             title={t('teams.credentials.title')}
             description={t('teams.pages.credentials')}
-            renderHeaderActions={(context) => <ShareCredentialAction context={context} />}
+            childRendersHeader
         >
-            {(context) => <CredentialsList context={context} />}
+            {(context, conditions) => <CredentialsPage context={context} conditions={conditions} />}
         </TeamSection>
     );
 });

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import {
@@ -125,6 +125,33 @@ describe('adoptHomeProfileWithCredentials (real storage integration)', () => {
             expect(seen).toContainEqual(['srv_home_b']);
         } finally {
             unsubscribe();
+        }
+    });
+
+    it('resolves just the changed saved Home on a local credential removal', async () => {
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = `usable_home_change_${Date.now()}_${Math.random()}`;
+        restoreLocalStorage = installLocalStorageMock().restore;
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const { adoptHomeProfileWithCredentials } = await import('./adoptHomeProfile');
+        const token = (account: string) => `header.${Buffer.from(JSON.stringify({ sub: account })).toString('base64url')}.signature`;
+        await adoptHomeProfileWithCredentials({
+            descriptor: { ...HOME_B_DESCRIPTOR, homeServerIdentityId: 'srv_home_a', canonicalServerUrl: 'https://home-a.test',
+                endpoints: [{ kind: 'https', url: 'https://home-a.test' }] },
+            source: 'qr',
+            credentials: { token: token('alice') },
+        });
+        await adoptHomeProfileWithCredentials({ descriptor: HOME_B_DESCRIPTOR, source: 'qr', credentials: { token: token('bob') } });
+
+        const projection = await import('@/sync/domains/scope/usableHomeServerIds');
+        expect(projection.readUsableHomeServerIds()).toBeNull();
+        await vi.waitFor(() => expect(projection.readUsableHomeServerIds()).toEqual(['srv_home_a', 'srv_home_b']));
+        const reads = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl');
+        try {
+            expect(await TokenStorage.removeCredentialsForServerUrl('https://home-b.test', { serverId: 'srv_home_b' })).toBe(true);
+            await vi.waitFor(() => expect(projection.readUsableHomeServerIds()).toEqual(['srv_home_a']));
+            expect(reads.mock.calls.map(([url]) => url)).toEqual(['https://home-b.test']);
+        } finally {
+            reads.mockRestore();
         }
     });
 
@@ -406,7 +433,7 @@ describe('adoptHomeProfileWithCredentials (real storage integration)', () => {
         )).resolves.toEqual({ token: 'loopback-home-token' });
     });
 
-    it('moves the canonical URL and credential slot of one established identity while preserving label, aliases, pointers and unrelated Homes', async () => {
+    it.each([false, true])('moves the canonical URL and credential slot while preserving unrelated Homes with retained alias=%s', async (retainedAlias) => {
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = `canonical_url_migration_${Date.now()}_${Math.random()}`;
         const localStorageMock = installLocalStorageMock();
         restoreLocalStorage = localStorageMock.restore;
@@ -432,9 +459,13 @@ describe('adoptHomeProfileWithCredentials (real storage integration)', () => {
         )).resolves.toBe(true);
 
         const moving = await profiles.adoptHomeProfile({
-            source: 'qr',
+            source: retainedAlias ? 'manual' : 'qr',
             suggestedName: 'Workshop Home',
-            descriptor: {
+            descriptor: retainedAlias ? {
+                serverUrl: 'https://moving-home-old.test',
+                canonicalServerUrl: 'https://moving-home-old.test',
+                homeServerIdentityId: 'srv_moving_home',
+            } : {
                 v: 1,
                 homeServerIdentityId: 'srv_moving_home',
                 canonicalServerUrl: 'https://moving-home-old.test',
@@ -447,6 +478,17 @@ describe('adoptHomeProfileWithCredentials (real storage integration)', () => {
             { serverId: 'srv_moving_home' },
             { token: 'moving-home-token' },
         )).resolves.toBe(true);
+        const retainedUrl = 'https://moving-home-retained.test';
+        if (retainedAlias) {
+            await profiles.adoptHomeProfile({
+                source: 'manual',
+                descriptor: { serverUrl: retainedUrl, homeServerIdentityId: 'srv_moving_home' },
+            });
+            expect(profiles.getServerProfileById(moving.id)).toMatchObject({
+                serverUrl: retainedUrl,
+                canonicalServerUrl: 'https://moving-home-old.test',
+            });
+        }
         await profiles.setActiveServerId(other.id);
         await profiles.saveHomeViewState({
             version: 1,
@@ -485,6 +527,11 @@ describe('adoptHomeProfileWithCredentials (real storage integration)', () => {
         )).resolves.toEqual({ token: 'moving-home-new-token' });
         await expect(TokenStorage.getCredentialsForServerUrl('https://moving-home-old.test'))
             .resolves.toBeNull();
+
+        if (retainedAlias) {
+            await expect(TokenStorage.getCredentialsForServerUrl(retainedUrl, { serverId: 'srv_moving_home' }))
+                .resolves.toBeNull();
+        }
 
         // Pointers, groups and the unrelated Home are untouched.
         expect(profiles.getActiveServerSnapshot()).toMatchObject({
@@ -929,14 +976,23 @@ describe('adoptHomeProfileWithCredentials (real storage integration)', () => {
             .resolves.toBeNull();
     });
 
-    it('reports a partial commit with both errors when credential rollback cannot remove the write', async () => {
+    it('can finish a partial commit without writing or reissuing its retained credential', async () => {
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = `adopt_credentials_rollback_failure_${Date.now()}_${Math.random()}`;
         const localStorageMock = installLocalStorageMock();
         restoreLocalStorage = localStorageMock.restore;
 
         const profiles = await import('@/sync/domains/server/serverProfiles');
-        const { adoptHomeProfileWithCredentials, HomeProfileAdoptionPartialCommitError } = await import('./adoptHomeProfile');
-        const write = observeCredentialWrite(localStorageMock, 'new-home-b-token');
+        const { subscribeHomeCredentialMutations } = await import('@/auth/storage/tokenStorage');
+        const published = vi.fn();
+        const unsubscribe = subscribeHomeCredentialMutations(published);
+        onTestFinished(unsubscribe);
+        const {
+            adoptHomeProfileWithCredentials,
+            finalizeRetainedHomeProfileAdoption,
+            HomeProfileAdoptionPartialCommitError,
+        } = await import('./adoptHomeProfile');
+        const credentials = { token: 'new-home-b-token' };
+        const write = observeCredentialWrite(localStorageMock, credentials.token);
         localStorageMock.removeItemMock.mockImplementation((key: string) => {
             if (key === write.key) throw new Error('storage removal unavailable');
             localStorageMock.store.delete(key);
@@ -945,7 +1001,7 @@ describe('adoptHomeProfileWithCredentials (real storage integration)', () => {
         const result = adoptHomeProfileWithCredentials({
             descriptor: HOME_B_DESCRIPTOR,
             source: 'qr',
-            credentials: { token: 'new-home-b-token' },
+            credentials,
             shouldCancel: () => write.key !== null,
         });
         await expect(result).rejects.toBeInstanceOf(HomeProfileAdoptionPartialCommitError);
@@ -964,6 +1020,23 @@ describe('adoptHomeProfileWithCredentials (real storage integration)', () => {
             expect.objectContaining({ serverIdentityId: 'srv_home_b' }),
         ]));
         expect(localStorageMock.store.get(write.key!)).toContain('new-home-b-token');
+        expect(published).not.toHaveBeenCalled();
+
+        const failure = await result.catch((error: unknown) => error);
+        if (!(failure instanceof HomeProfileAdoptionPartialCommitError)) throw new Error('Expected partial commit');
+        const storeCredential = localStorageMock.setItemMock.getMockImplementation()!;
+        localStorageMock.setItemMock.mockImplementation((key, value) => {
+            if (key === write.key) throw new Error('retry wrote the retained credential');
+            storeCredential(key, value);
+        });
+        await expect(finalizeRetainedHomeProfileAdoption(
+            { descriptor: HOME_B_DESCRIPTOR, source: 'qr', credentials },
+            failure,
+        )).resolves.toMatchObject({ serverIdentityId: 'srv_home_b' });
+        expect(localStorageMock.store.get(write.key!)).toBe(JSON.stringify(credentials));
+        expect(published).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            kind: 'credentials_set', serverId: 'srv_home_b',
+        }));
     });
 
     it('reports a partial commit and keeps the concurrent winner when rollback finds the slot rewritten', async () => {

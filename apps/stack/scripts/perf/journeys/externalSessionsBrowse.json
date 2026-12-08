@@ -1,0 +1,13 @@
+{
+  "id": "externalSessionsBrowse",
+  "intent": "Open Browse for an owned Claude Machine. Bind the exact Machine and a unique candidate marker in a copy passed with --journey.",
+  "prepare": [
+    { "op": "open", "path": "/?happier_hmr=0" },
+    { "op": "browser", "args": ["wait", "[data-testid=\"app-rail\"]"] },
+    { "op": "browser", "args": ["eval", "if (['REPLACE_WITH_MACHINE_ID', 'REPLACE_WITH_CANDIDATE_MARKER'].some(value => value.startsWith('REPLACE_' + 'WITH_'))) throw new Error('Bind the owned Machine and candidate marker'); true"] }
+  ],
+  "steps": [
+    { "op": "open", "path": "/external/browse?machineId=REPLACE_WITH_MACHINE_ID&agentId=claude&agentPluginId=happier.agent.claude&agentLocalId=claude&happier_hmr=0" },
+    { "op": "browser", "args": ["wait", "--fn", "[...document.querySelectorAll('[role=option]')].some(row => row.getClientRects().length && row.textContent.includes('REPLACE_WITH_CANDIDATE_MARKER'))"] }
+  ]
+}

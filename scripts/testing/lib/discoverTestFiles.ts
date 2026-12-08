@@ -1,7 +1,6 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { join, relative } from 'node:path';
-
-const TEST_FILE_RE = /\.(?:test|spec)\.(?:[cm]?[jt]sx?)$/;
+import { TEST_FILE_RE } from './testFileNames.mjs';
 const IGNORED_DIRS = new Set([
   '.git',
   '.next',

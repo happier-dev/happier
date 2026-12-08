@@ -1,3 +1,6 @@
+import { plainPrivateLabel, storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
+import { projectPrivateLabelForRecipientV1 } from "@happier-dev/protocol/crypto/privateLabelV1";
+import { TeamGroupNameProjectionV1Schema } from "@happier-dev/protocol/teams";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
@@ -8,6 +11,13 @@ import { admitTeamMemberInTx } from "@/app/teams/memberships/membershipService";
 import { resolveSessionAccessPrincipalsInTx } from "@/app/session/access/sessionAccessPrincipalResolution";
 import { registerSessionAccessGrantRoutes } from "./registerSessionAccessGrantRoutes";
 import { SessionAccessCandidatesInspectResponseV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
+
+function expectedPlainGroupName(value: string, recipientAccountId: string) {
+    return TeamGroupNameProjectionV1Schema.parse({
+        kind: "available",
+        label: projectPrivateLabelForRecipientV1({ stored: plainPrivateLabel(value), recipientAccountId }),
+    });
+}
 
 describe("Selected Session access principals (SQLite HTTP integration)", () => {
     let harness: LightSqliteHarness;
@@ -47,9 +57,9 @@ describe("Selected Session access principals (SQLite HTTP integration)", () => {
             });
             if (!result.ok) throw new Error("fixture membership admission failed");
         });
-        const group = await db.teamGroup.create({ data: { teamId: team.id, name: "Visible Group", nameKey: "visible group" } });
-        const hiddenGroup = await db.teamGroup.create({ data: { teamId: hiddenTeam.id, name: "Hidden Group", nameKey: "hidden group" } });
-        const unrequestedGroup = await db.teamGroup.create({ data: { teamId: team.id, name: "Not requested", nameKey: "not requested" } });
+        const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel("Visible Group") } });
+        const hiddenGroup = await db.teamGroup.create({ data: { teamId: hiddenTeam.id, name: storedPlainPrivateLabel("Hidden Group") } });
+        const unrequestedGroup = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel("Not requested") } });
         const response = await app.inject({
             method: "POST", url: "/v1/session-access/principals/resolve",
             headers: { "x-test-user-id": actor.id },
@@ -69,7 +79,7 @@ describe("Selected Session access principals (SQLite HTTP integration)", () => {
         expect(response.json()).toEqual({ v: 1, principals: [
             { kind: "account", accountId: friend.id, name: null, username: "principal-friend", firstName: null, lastName: null, avatarUrl: null },
             { kind: "team", teamId: team.id, name: "Visible Team" },
-            { kind: "group", teamId: team.id, groupId: group.id, name: "Visible Group", teamName: "Visible Team" },
+            { kind: "group", teamId: team.id, groupId: group.id, name: expectedPlainGroupName("Visible Group", actor.id), teamName: "Visible Team" },
         ] });
         expect(response.body).not.toContain(hidden.username);
         expect(response.body).not.toContain(unrequestedGroup.id);
@@ -100,7 +110,7 @@ describe("Selected Session access principals (SQLite HTTP integration)", () => {
         await inTx((tx) => admitTeamMemberInTx(tx, {
             teamId: team.id, accountId: actor.id, role: "member", historyAccess: "all_existing",
         }));
-        const group = await db.teamGroup.create({ data: { teamId: team.id, name: "Restricted selected Group", nameKey: "restricted selected group" } });
+        const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel("Restricted selected Group") } });
         const payload = { v: 1, subjects: [
             { kind: "team", teamId: team.id },
             { kind: "group", teamId: team.id, groupId: group.id },
@@ -119,7 +129,7 @@ describe("Selected Session access principals (SQLite HTTP integration)", () => {
         expect(admitted.statusCode).toBe(200);
         expect(admitted.json().principals).toEqual([
             { kind: "team", teamId: team.id, name: team.name },
-            { kind: "group", teamId: team.id, groupId: group.id, name: group.name, teamName: team.name },
+            { kind: "group", teamId: team.id, groupId: group.id, name: expectedPlainGroupName("Restricted selected Group", actor.id), teamName: team.name },
         ]);
         await db.teamMembership.update({ where: { teamId_accountId: { teamId: team.id, accountId: actor.id } }, data: { status: "suspended" } });
         expect((await resolve(true)).json()).toEqual({ v: 1, principals: [] });
@@ -154,6 +164,98 @@ describe("Selected Session access principals (SQLite HTTP integration)", () => {
             defaultGrant: { accessLevel: "edit", canApprovePermissions: false },
             externalSharingPolicy: "team_admins_only",
         } });
+    });
+
+    it("allows a qualifying member, explains a refused sign-in to a member, and hides the Team from a non-member", async () => {
+        const accepted = [{ kind: "home_method", methodId: "key_challenge" }];
+        // Recovery-key evidence is current only for an Account that can use that method.
+        const member = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "e2ee" } });
+        const outsider = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "e2ee" } });
+        const restricted = await db.team.create({ data: {
+            name: "Willow Design Studio", sessionCreationPolicy: "team_required",
+            authenticationPolicy: { v: 1, mode: "restricted", accepted },
+        } });
+        const open = await db.team.create({ data: { name: "Open studio" } });
+        for (const teamId of [restricted.id, open.id]) {
+            await inTx((tx) => admitTeamMemberInTx(tx, { teamId, accountId: member.id, role: "member", historyAccess: "all_existing" }));
+        }
+        const decide = (actorId: string, teamId: string, qualified: boolean) => app.inject({
+            method: "POST", url: "/v1/session-access/principals/resolve",
+            headers: {
+                "x-test-user-id": actorId,
+                ...(qualified ? { "x-test-authentication-evidence": JSON.stringify(accepted) } : {}),
+            },
+            payload: { v: 1, subjects: [], creationTeamId: teamId },
+        });
+
+        const refused = await decide(member.id, restricted.id, false);
+        expect(refused.statusCode).toBe(200);
+        expect(refused.json()).toEqual({ v: 1, principals: [], creationDecision: null, creationRefusal: {
+            v: 1, teamId: restricted.id, teamName: restricted.name,
+            code: "session_access_authentication_required", accepted,
+        } });
+
+        const qualified = await decide(member.id, restricted.id, true);
+        expect(qualified.statusCode).toBe(200);
+        expect(qualified.json()).toEqual({ v: 1, principals: [], creationDecision: {
+            v: 1, teamId: restricted.id, teamName: restricted.name, requiredByPolicy: true,
+            defaultGrant: { accessLevel: "edit", canApprovePermissions: false },
+            externalSharingPolicy: "allowed",
+        } });
+
+        const unrestricted = await decide(member.id, open.id, false);
+        expect(unrestricted.statusCode).toBe(200);
+        expect(unrestricted.json().creationDecision).toMatchObject({ teamId: open.id });
+        expect(unrestricted.json()).not.toHaveProperty("creationRefusal");
+
+        // A non-member learns nothing about the Team or its sign-in rule.
+        for (const qualified of [false, true]) {
+            const stranger = await decide(outsider.id, restricted.id, qualified);
+            expect(stranger.statusCode).toBe(200);
+            expect(stranger.json()).toEqual({ v: 1, principals: [], creationDecision: null });
+        }
+    });
+
+    it.each([
+        {
+            label: "repair-required sign-in",
+            policy: { v: 1, mode: "restricted", accepted: [] },
+            code: "session_access_authentication_unavailable",
+            offered: [],
+        },
+        {
+            label: "one offered sign-in",
+            policy: { v: 1, mode: "restricted", accepted: [
+                { kind: "home_method", methodId: "key_challenge" },
+                { kind: "home_method", methodId: "unconfigured-provider" },
+            ] },
+            code: "session_access_authentication_required",
+            offered: [{ kind: "home_method", methodId: "key_challenge" }],
+        },
+    ])("projects the creation refusal for $label only to a current member", async ({ policy, code, offered }) => {
+        const account = () => db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "e2ee" } });
+        const [owner, stranger] = await Promise.all([account(), account()]);
+        const team = await db.team.create({ data: { name: "Private creation context", authenticationPolicy: policy } });
+        await inTx(tx => admitTeamMemberInTx(tx, {
+            teamId: team.id, accountId: owner.id, role: "owner", historyAccess: "all_existing",
+        }));
+        const resolve = (accountId: string) => app.inject({
+            method: "POST", url: "/v1/session-access/principals/resolve",
+            headers: { "x-test-user-id": accountId },
+            payload: { v: 1, subjects: [{ kind: "team", teamId: team.id }], creationTeamId: team.id },
+        });
+        const refusal = await resolve(owner.id);
+        expect(refusal.statusCode).toBe(200);
+        expect(refusal.json()).toEqual({ v: 1, principals: [], creationDecision: null, creationRefusal: {
+            v: 1, teamId: team.id, teamName: team.name, code, accepted: offered,
+        } });
+        const hidden = await resolve(stranger.id);
+        expect(hidden.statusCode).toBe(200);
+        expect(hidden.json()).toEqual({ v: 1, principals: [], creationDecision: null });
+        await db.team.update({ where: { id: team.id }, data: { archivedAt: new Date() } });
+        const archived = await resolve(owner.id);
+        expect(archived.statusCode).toBe(200);
+        expect(archived.json()).toEqual({ v: 1, principals: [], creationDecision: null });
     });
 
     it("rejects authority fields and incomplete Group references at the strict request boundary", async () => {

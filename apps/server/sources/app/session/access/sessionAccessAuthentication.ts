@@ -3,7 +3,6 @@ import type { ApiTokenGrantV1, CallerInputConstraintsV1 } from "@happier-dev/pro
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 
 import {
-    qualifyTeamAuthenticationInTx,
     qualifyTeamAuthenticationsInTx,
     type TeamAuthenticationQualificationV1,
 } from "@/app/auth/entry/qualifyTeamAuthentication";
@@ -23,6 +22,10 @@ export type SessionAccessAuthentication = Readonly<{
     apiTokenGrant?: ApiTokenGrantV1;
     /** Verified caller constraints also survive signed Action-effect admission. */
     callerInputConstraints?: CallerInputConstraintsV1;
+    /** Home-signed scope of the installed decision's non-publishing reply settlement. */
+    approvalDecisionAdmission?: ExternalActionExecutionAuthorizationBindingV1['approvalDecisionAdmission'];
+    /** Verified external signature, including generic roots without decision admission. */
+    externalActionExecutionAuthorized?: true;
 }>;
 
 /** Exact request credential context stamped by the central authentication decorator. */
@@ -35,7 +38,8 @@ export function readSessionAccessAuthenticationFromRequest(request: Readonly<{
     externalActionExecutionAuthorized?: boolean;
     externalActionSessionAccessAdmitted?: boolean;
     externalActionInputConstraints?: CallerInputConstraintsV1;
-    externalActionExecutionAuthorizationBinding?: Pick<ExternalActionExecutionAuthorizationBindingV1, 'sessionActionOrigin'>;
+    externalActionExecutionAuthorizationBinding?: Pick<ExternalActionExecutionAuthorizationBindingV1, 'sessionActionOrigin'>
+        & Partial<Pick<ExternalActionExecutionAuthorizationBindingV1, 'actionId' | 'approvalDecisionAdmission'>>;
 }>): SessionAccessAuthentication {
     if (!request.authAuthority) {
         throw new Error("Verified request authentication authority is unavailable");
@@ -50,8 +54,12 @@ export function readSessionAccessAuthenticationFromRequest(request: Readonly<{
         env: process.env,
         authority: request.authAuthority,
         authenticationEvidence: request.authTokenAuthenticationEvidence,
+        ...(request.externalActionExecutionAuthorized === true
+            && request.externalActionExecutionAuthorizationBinding?.actionId === 'approval.request.decide'
+            ? { approvalDecisionAdmission: request.externalActionExecutionAuthorizationBinding.approvalDecisionAdmission } : {}),
         ...(contentDisclosureSessionId ? { contentDisclosureSessionId } : {}),
         ...(request.externalActionExecutionAuthorized === true ? {
+            externalActionExecutionAuthorized: true,
             callerInputConstraints: request.externalActionInputConstraints,
         } : request.apiTokenPrincipal ? {
             callerInputConstraints: {
@@ -126,10 +134,20 @@ export async function qualifySessionTeamAuthenticationInTx(
         authentication: SessionAccessAuthentication;
     }>,
 ): Promise<TeamAuthenticationQualificationV1> {
+    const qualifications = await qualifySessionTeamAuthenticationsInTx(tx, { ...input, teams: [input.team] });
+    return qualifications.get(input.team.id) ?? { status: 'unavailable' };
+}
+
+/** One credential's current qualifications for transaction-loaded Session grant rows. */
+export async function qualifySessionTeamAuthenticationsInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    teams: readonly Readonly<{ id: string; authenticationPolicy: unknown }>[];
+    authentication: SessionAccessAuthentication;
+}>): Promise<ReadonlyMap<string, TeamAuthenticationQualificationV1>> {
     const authentication = input.authentication;
-    return qualifyTeamAuthenticationInTx(tx, {
+    return qualifyTeamAuthenticationsInTx(tx, {
         env: authentication.env,
-        team: input.team,
+        teams: input.teams,
         accountId: input.accountId,
         verifiedCredentialEvidence: authentication.authenticationEvidence,
         operationContext: { kind: authentication.authority },
@@ -166,12 +184,10 @@ export async function resolveQualifiedSessionTeamIdsInTx(
     // A batch of more than one presents no evidence by the invariant above, and
     // evidence is the only way an Account reaches this decision, so the Account
     // named here is the exact one whenever it matters.
-    const qualifications = await qualifyTeamAuthenticationsInTx(tx, {
-        env: authentication.env,
+    const qualifications = await qualifySessionTeamAuthenticationsInTx(tx, {
         teams: input.teams,
         accountId: accountIds[0],
-        verifiedCredentialEvidence: authentication.authenticationEvidence,
-        operationContext: { kind: authentication.authority },
+        authentication,
     });
     for (const [teamId, qualification] of qualifications) {
         if (qualification.status === "satisfied") qualified.add(teamId);

@@ -23,9 +23,15 @@ import { bindApiSessionSocketMock, createApiSessionSocketStub } from '@/testkit/
 import { getSessionStatus } from './getSessionStatus';
 import { SessionStatusActionResultV1Schema } from '@happier-dev/protocol/sessions/control/contract';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
+import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { buildSessionTurnsProjectionV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 
 const { mockIo } = vi.hoisted(() => ({ mockIo: vi.fn() }));
-vi.mock('axios', () => ({ default: { get: vi.fn(), patch: vi.fn(), isAxiosError: () => false } }));
+vi.mock('axios', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('axios')>();
+  // Keep the real HTTP client's defaults for the credential transport wrapper.
+  return { ...actual, default: { ...actual.default, get: vi.fn(), patch: vi.fn() } };
+});
 vi.mock('socket.io-client', () => ({ io: mockIo }));
 
 const sessionId = 'c123456789012345678901234';
@@ -36,6 +42,8 @@ const machineKey = deriveAccountMachineKeyFromRecoverySecret(secret);
 const publicKey = nacl.box.keyPair.fromSecretKey(machineKey).publicKey;
 const e2eeCredentials = { token: 'test-token', encryption: { type: 'dataKey', machineKey, publicKey } } as const;
 const dataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+  purpose: 'session',
+  suite: 'legacy',
   dataKey: new Uint8Array(32).fill(19),
   recipientPublicKey: publicKey,
   randomBytes: (length) => new Uint8Array(length).fill(11),
@@ -259,6 +267,8 @@ describe('getSessionStatus awareness acquisition', () => {
     vi.mocked(axios.patch).mockImplementation(async () => {
       row = createSessionRecordFixture({ ...row, metadata: winner.sharedMetadata.ciphertext, ownerMetadata: winner.ownerMetadata,
         agentState: winner.agentState, metadataVersion: 8, dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+          purpose: 'session',
+          suite: 'legacy',
           dataKey: winnerKey, recipientPublicKey: publicKey, randomBytes: length => new Uint8Array(length).fill(12) })) });
       return { status: 409, data: { code: 'session_metadata_version_conflict', metadataLayoutVersion: 1,
         sharedMetadata: { version: 8 }, agentState: { version: 4 } } };
@@ -364,6 +374,10 @@ describe('getSessionStatus awareness acquisition', () => {
       session: { id: sessionId },
       awareness: { v: 1, sessionId, runtime: 'working', freshness: 'live', operational: { primary: 'working' } },
     });
+    expect(axios.get).toHaveBeenCalledWith(expect.stringContaining(`/v2/sessions/${sessionId}`),
+      expect.objectContaining({ headers: expect.objectContaining({
+        'X-Happier-Request-Purpose': 'session-detail:session-query',
+      }) }));
   });
 
   function serveE2ee(row: Record<string, unknown>) {
@@ -430,7 +444,35 @@ describe('getSessionStatus awareness acquisition', () => {
     });
   });
 
-  it('exposes exact pending permission and question identities through the status Action contract', async () => {
+  it('settles live status at each concurrent hosted Session deadline', async () => {
+    vi.useFakeTimers();
+    vi.stubEnv('HAPPIER_SESSION_STATUS_LIVE_WAIT_MS', '9000');
+    try {
+      serveRow(true);
+      mockIo.mockImplementation(() => createApiSessionSocketStub());
+      const completed: number[] = [];
+      const statuses = [100, 200].map(timeout => runAddedHostedSession({
+        environment: { HAPPIER_SESSION_STATUS_LIVE_WAIT_MS: String(timeout) },
+        workingDirectory: `/session-${timeout}`, end: () => {},
+      }, async () => {
+        await Promise.resolve();
+        const result = await getSessionStatus({ credentials, idOrPrefix: sessionId, live: true });
+        completed.push(timeout);
+        return result;
+      }));
+      await vi.advanceTimersByTimeAsync(100);
+      expect(completed).toEqual([100]);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(completed).toEqual([100, 200]);
+      expect(await Promise.all(statuses)).toEqual([expect.objectContaining({ ok: true }), expect.objectContaining({ ok: true })]);
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('exposes pending request addresses and published operands through the status Action', async () => {
     serveE2ee({
       dataEncryptionKey,
       agentState: encryptSessionPayload({
@@ -448,10 +490,46 @@ describe('getSessionStatus awareness acquisition', () => {
     expect(SessionStatusActionResultV1Schema.parse(result)).toMatchObject({
       ok: true,
       pendingRequests: [
-        { requestId: 'exec-native-pwd', turnId: 'native-turn-1', kind: 'permission', tool: 'Bash' },
-        { requestId: 'ask-choice', kind: 'user_action', tool: 'AskUserQuestion' },
+        { requestId: 'exec-native-pwd', turnId: 'native-turn-1', kind: 'permission', tool: 'Bash', arguments: { command: 'pwd' } },
+        { requestId: 'ask-choice', kind: 'user_action', tool: 'AskUserQuestion', arguments: { questions: [{ id: 'choice', question: 'Continue?' }] } },
       ],
     });
-    expect(result).not.toHaveProperty('pendingRequests.0.arguments');
+  });
+
+  it.each(['plain', 'e2ee'] as const)('does not reopen a hostless historical-Turn question after unarchive (%s)', async mode => {
+    const selectedCredentials = mode === 'plain' ? credentials : e2eeCredentials;
+    const fields = buildSessionMetadataEnvelopeFields({ credentials: selectedCredentials,
+      accountEncryptionMode: mode,
+      ...(mode === 'e2ee' ? { storedContentMode: 'e2ee', encryptionKey: new Uint8Array(32).fill(19),
+        encryptionVariant: 'dataKey' } as const : { storedContentMode: 'plain' } as const),
+      metadata: { path: '/workspace', host: 'host' }, agentState: { requests: {
+        scoped: { tool: 'AskUserQuestion', kind: 'user_action', arguments: {}, turnId: 'older-turn', createdAt: 100 },
+        lasting: { tool: 'AskUserQuestion', kind: 'user_action', arguments: {}, createdAt: 150 },
+      } },
+    });
+    let archivedAt: number | null = 300;
+    const turns = buildSessionTurnsProjectionV1({ sessionId, updatedAt: 300,
+      turns: [{ turnId: 'older-turn', status: 'cancelled', startedAt: 1, updatedAt: 300 }] });
+    vi.mocked(axios.get).mockImplementation(async url => {
+      if (String(url).endsWith('/encryption/currentness')) return { status: 200,
+        data: createAccountEncryptionCurrentnessFixture(mode === 'plain' ? {} : { mode: 'e2ee',
+          recipientEnvelopeReadiness: { status: 'available' },
+          contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
+            createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+              material: { type: 'dataKey', machineKey }, dataKeyPublicKey: publicKey }).contentPublicKeyFingerprint) }) };
+      if (String(url).endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: createSessionRecordFixture({
+        id: sessionId, share: null, active: false, archivedAt, encryptionMode: mode, metadataLayoutVersion: 1,
+        metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata, agentState: fields.agentState,
+        ...(mode === 'e2ee' ? { dataEncryptionKey } : {}),
+        latestTurnId: 'newer-turn', latestTurnStatus: 'completed',
+      }) } };
+      if (String(url).endsWith(`/v1/sessions/${sessionId}/turns`)) return { status: 200, data: turns };
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    expect(await getSessionStatus({ credentials: selectedCredentials, idOrPrefix: sessionId, live: false }))
+      .toMatchObject({ ok: true, pendingRequests: [] });
+    archivedAt = null;
+    expect(await getSessionStatus({ credentials: selectedCredentials, idOrPrefix: sessionId, live: false }))
+      .toMatchObject({ ok: true, pendingRequests: [{ requestId: 'lasting', kind: 'user_action' }] });
   });
 });

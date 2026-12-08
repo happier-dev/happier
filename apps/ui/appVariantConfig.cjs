@@ -41,6 +41,14 @@ function buildProductionConfig(overrides) {
     };
 }
 
+function resolveAlphaExpoRuntimeVersion() {
+    const version = require('./package.json').happierExpoRuntimeVersion?.trim();
+    if (!version) throw new Error('apps/ui/package.json must define happierExpoRuntimeVersion for alpha');
+    return `${version}-alpha`;
+}
+
+const alphaBundleId = getReleaseRingCatalogEntry('alpha').appBundleId;
+
 const APP_ENVIRONMENT_CONFIGS = {
     internaldev: buildRingBackedConfig('internaldev', {
         name: 'Happier (internal dev)',
@@ -64,6 +72,12 @@ const APP_ENVIRONMENT_CONFIGS = {
         name: 'Happier (preview)',
         iosBundleId: 'dev.happier.app.preview',
         androidPackage: 'dev.happier.app.preview',
+        enableAssociatedDomains: false,
+    }),
+    alpha: buildRingBackedConfig('alpha', {
+        name: 'Happier (alpha)',
+        iosBundleId: alphaBundleId,
+        androidPackage: alphaBundleId,
         enableAssociatedDomains: false,
     }),
     production: buildProductionConfig({
@@ -95,4 +109,5 @@ module.exports = {
     APP_ENVIRONMENT_CONFIGS,
     getAppEnvironmentConfig,
     normalizeAppEnvironmentId,
+    resolveAlphaExpoRuntimeVersion,
 };

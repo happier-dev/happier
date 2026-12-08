@@ -1,11 +1,13 @@
 import * as React from 'react';
 import { parseSavedSecretCatalogReferenceV1, type SavedSecretCatalogEntryV1, type SavedSecretResourceEnvelopeCensusRecipientV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import type { SavedSecret } from '@happier-dev/protocol/profiles/backendProfileSchema';
+import { SharedSavedSecretRepairOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { RoundButton, RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
+import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { Item } from '@/components/ui/lists/Item';
 import { Text } from '@/components/ui/text/Text';
 import { Modal } from '@/modal';
@@ -14,11 +16,13 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import {
     promotePersonalSavedSecretResource,
     readSavedSecretResourceRecipientReadiness,
-    repairApprovedSavedSecretResourceEnvelopesBestEffort,
     setSavedSecretResourceGrants,
 } from '@/sync/ops/settings/savedSecretResourceOperations';
+import { homeDomainActionFailureFromDomainFailure } from '@/sync/api/home/homeDomainActions';
+import type { HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
+import { presentActionExecutionFailure, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
-import { isTeamActionApprovalPendingError } from '@/sync/ops/teams/teamActionClient';
+import { isTeamActionApprovalPendingError, runTeamAction } from '@/sync/ops/teams/teamActionClient';
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 import { t } from '@/text';
 import {
@@ -28,6 +32,11 @@ import {
     type SavedSecretGrantDraft,
 } from '@/components/sharing/secrets/savedSecretGrantDraft';
 import { SavedSecretShareSheet } from '@/components/sharing/secrets/SavedSecretShareSheet';
+import { savedSecretAudiencePresentations } from '@/components/sharing/secrets/useSavedSecretShareController';
+import { announceShareGrantRemovals } from '@/components/sharing/shareAnnouncements';
+import { savedSecretShareDisclosureMessage } from '@/components/sharing/secrets/savedSecretShareDisclosure';
+import { withProfileAccount } from '@/sync/api/account/apiProfileCatalog';
+import { readSavedSecretContentsInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 
 /**
  * Who a Saved Secret reaches — for a secret that is already shared, and for one
@@ -64,7 +73,7 @@ function recipientReadinessLabel(recipient: SavedSecretResourceEnvelopeCensusRec
 type RecipientReadinessState =
     | Readonly<{ status: 'loading' }>
     | Readonly<{ status: 'ready'; revision: number; recipients: readonly SavedSecretResourceEnvelopeCensusRecipientV1[] }>
-    | Readonly<{ status: 'error' }>;
+    | Readonly<{ status: 'error'; failure?: HomeDomainFailure<string> }>;
 
 /**
  * The owner's per-recipient view of one E2EE secret, read from the Home's
@@ -94,7 +103,7 @@ function useSavedSecretRecipientReadiness(input: Readonly<{
             if (!current) return;
             setState(result.ok
                 ? { status: 'ready', revision: result.revision, recipients: result.recipients }
-                : { status: 'error' });
+                : { status: 'error', ...('failure' in result ? { failure: result.failure } : {}) });
         }, () => {
             if (current) setState({ status: 'error' });
         });
@@ -102,6 +111,14 @@ function useSavedSecretRecipientReadiness(input: Readonly<{
     }, [accountId, attempt, input.resourceId, input.revision, serverId]);
     const reload = React.useCallback(() => setAttempt((value) => value + 1), []);
     return { state, reload };
+}
+
+function SavedSecretApprovalOpenButton(props: Readonly<{ onPress: () => void }>) {
+    const title = t('approvals.title');
+    useCurrentUiContextLocalCommands([{
+        key: 'approval.review.open', title, invoke: props.onPress,
+    }], { contextKey: 'saved-secret-access-approval' });
+    return <RoundButton size="small" display="secondary" title={title} onPress={props.onPress} />;
 }
 
 export const SavedSecretAccessEditor = React.memo(function SavedSecretAccessEditor(props: Readonly<{
@@ -130,11 +147,9 @@ export const SavedSecretAccessEditor = React.memo(function SavedSecretAccessEdit
     const dirty = !sameSavedSecretGrantDraft(draft, baselineDraft);
     React.useEffect(() => { props.onDirtyChange?.(dirty); }, [dirty, props.onDirtyChange]);
     const [saving, setSaving] = React.useState(false);
-    const [failure, setFailure] = React.useState<'changed' | 'unavailable' | 'failed' | 'outcome_unknown' | null>(null);
-    /**
-     * Which revision an in-flight save was issued against. A response that
-     * arrives after the row moved must not close the editor.
-     */
+    const [failure, setFailure] = React.useState<string | null>(null);
+    const operationFailed = t('secrets.catalog.operationFailed');
+    /** Confirmation belongs to the revision the person reviewed before submission. */
     const targetKey = entry === null
         ? `${props.scope.serverId}:${props.scope.accountId}:personal:${target.kind === 'personal' ? target.secret.id : ''}`
         : `${props.scope.serverId}:${props.scope.accountId}:${entry.ref}:${entry.revision ?? -1}`;
@@ -187,10 +202,10 @@ export const SavedSecretAccessEditor = React.memo(function SavedSecretAccessEdit
     if (entry !== null && (parsed?.kind !== 'shared_resource' || entry.revision === null || entry.encryptionMode === null)) {
         return (
             <View style={styles.body}>
-                <Text accessibilityRole="alert" style={[styles.notice, { color: theme.colors.state.danger.foreground }]}>
-                    {t('secrets.catalog.operationFailed')}
+                <Text accessibilityRole="alert" style={[styles.notice, { color: theme.colors.state.danger.textForeground }]}>
+                    {operationFailed}
                 </Text>
-                <View style={styles.actions}>
+                <View style={styles.formActions}>
                     <RoundButton size="small" display="secondary" title={t('common.cancel')} onPress={props.onClose} />
                 </View>
             </View>
@@ -207,14 +222,27 @@ export const SavedSecretAccessEditor = React.memo(function SavedSecretAccessEdit
             + (entry?.audience?.teams.length ?? 0)
             + (entry?.audience?.groups.length ?? 0);
         const nextGrantCount = draft.length;
+        setSaving(true);
+        setFailure(null);
+        try {
         // Sharing a personal secret is itself the first
         // disclosure, so it is confirmed exactly like the first
         // external grant on an already-shared one.
         if ((currentGrantCount === 0 && nextGrantCount > 0) || target.kind === 'personal') {
+            // Open the selected content at the disclosure boundary; the catalog's storage
+            // descriptor is presentation metadata and cannot decide what will be shared.
+            const referenceDisclosure = entry
+                ? await withProfileAccount(props.scope, undefined, context => readSavedSecretContentsInContext(context,
+                    [entry.ref], undefined, { expectedRevision: basis ?? entry.revision!, requireManage: true,
+                        isCurrent: () => currentTargetKey.current === requestedTargetKey }))
+                : null;
+            if (referenceDisclosure && !referenceDisclosure.ok) { setFailure(operationFailed); return; }
+            const content = referenceDisclosure?.ok ? referenceDisclosure.contents.get(entry!.ref)?.content : undefined;
+            const source = content?.v === 2 && content.source.kind === 'external' ? content.source : undefined;
             const target = t('secrets.catalog.shareDisclosureTargetCount', { count: nextGrantCount });
             const confirmed = await Modal.confirm(
                 t('secrets.catalog.shareDisclosureTitle'),
-                t('secrets.catalog.shareDisclosureBody'),
+                savedSecretShareDisclosureMessage(source, entry?.storage?.kind === 'external' ? entry.storage.providerLabel : undefined),
                 {
                     cancelText: t('common.cancel'),
                     confirmText: t('secrets.catalog.shareDisclosureConfirm', { target }),
@@ -222,20 +250,24 @@ export const SavedSecretAccessEditor = React.memo(function SavedSecretAccessEdit
             );
             if (!confirmed || currentTargetKey.current !== requestedTargetKey) return;
         }
-        setSaving(true);
-        setFailure(null);
         const encryption = getSyncSingleton().encryption;
-        try {
+        const announceSavedAudience = () => announceShareGrantRemovals(
+            Object.values(savedSecretAudiencePresentations(entry?.audience, props.scope.accountId, null)), draft);
         const finishApproved = async () => {
-            if (!targetMounted.current || currentTargetKey.current !== requestedTargetKey) return;
-            setSaving(false);
-            await props.onSaved();
-            if (targetMounted.current && currentTargetKey.current === requestedTargetKey) props.onClose();
+            if (!targetMounted.current || currentTargetIdentity.current !== targetIdentity) return;
+            setSaving(true);
+            try {
+                announceSavedAudience();
+                await props.onSaved();
+                if (targetMounted.current && currentTargetIdentity.current === targetIdentity) props.onClose();
+            } finally {
+                if (targetMounted.current && currentTargetIdentity.current === targetIdentity) setSaving(false);
+            }
         };
-        const onApprovalFailed = () => {
-            if (!targetMounted.current || currentTargetKey.current !== requestedTargetKey) return;
+        const onApprovalFailed = (code: string) => {
+            if (!targetMounted.current || currentTargetIdentity.current !== targetIdentity) return;
             setSaving(false);
-            setFailure('failed');
+            setFailure(resolveActionExecutionErrorMessage({ code }, operationFailed));
         };
         // One write either way: the personal target becomes a
         // shared resource carrying these grants, and the shared
@@ -261,59 +293,66 @@ export const SavedSecretAccessEditor = React.memo(function SavedSecretAccessEdit
                 onApprovalSucceeded: finishApproved,
                 onApprovalFailed,
             });
-        if (!targetMounted.current || currentTargetKey.current !== requestedTargetKey) return;
-        setSaving(false);
+        // A successful write advances this row's revision. Completion belongs to
+        // the resource, while the server's expectedRevision owns write admission.
+        if (!targetMounted.current || currentTargetIdentity.current !== targetIdentity) return;
         if (!result.ok) {
-            setFailure(result.reason);
+            setSaving(false);
+            setFailure(result.reason === 'outcome_unknown'
+                ? t('secrets.catalog.outcomeUnknown')
+                : resolveActionExecutionErrorMessage(result.failure, operationFailed));
             if (result.reason === 'outcome_unknown') {
                 await props.onSaved().catch(() => undefined);
             }
             return;
         }
+        announceSavedAudience();
         try {
             await props.onSaved();
-        } catch {
-            if (targetMounted.current && currentTargetKey.current === requestedTargetKey) setFailure('failed');
+        } catch (cause) {
+            if (targetMounted.current && currentTargetIdentity.current === targetIdentity) {
+                setFailure(resolveActionExecutionErrorMessage(cause, operationFailed));
+            }
             return;
         }
-        if (targetMounted.current && currentTargetKey.current === requestedTargetKey) props.onClose();
+        if (targetMounted.current && currentTargetIdentity.current === targetIdentity) props.onClose();
         } catch (cause) {
-            if (!targetMounted.current || currentTargetKey.current !== requestedTargetKey) return;
+            if (!targetMounted.current || currentTargetIdentity.current !== targetIdentity) return;
             if (isTeamActionApprovalPendingError(cause)) {
                 props.requestApproval?.(cause.registration);
                 return;
             }
             setSaving(false);
-            setFailure('failed');
+            setFailure(resolveActionExecutionErrorMessage(cause, operationFailed));
         } finally {
-            // Revision changes fence the result, but the same editor still owns
-            // the completed request's busy state and must offer recovery.
+            // The same editor owns the completed request's busy state.
             if (targetMounted.current && currentTargetIdentity.current === targetIdentity) setSaving(false);
         }
     };
 
     const finishSharing = async (revision: number) => {
-        const encryption = getSyncSingleton().encryption;
-        if (!encryption || !parsed || parsed.kind !== 'shared_resource') return;
+        if (!parsed || parsed.kind !== 'shared_resource') return;
         setFinishingSharing(true);
         try {
-            await repairApprovedSavedSecretResourceEnvelopesBestEffort({
+            const outcome = await runTeamAction({
                 scope: props.scope,
-                resourceId: parsed.id,
-                expectedRevision: revision,
-                decryptDataKeyEnvelope: (value) => encryption.decryptEncryptionKey(value, props.scope),
+                actionId: 'secrets.shared.repair',
+                input: { resourceId: parsed.id, expectedRevision: revision },
+                parse: value => SharedSavedSecretRepairOutputV1Schema.parse(value),
+                onApprovalSucceeded: () => readiness.reload(),
             });
+            if (outcome.kind !== 'succeeded') setFailure(resolveActionExecutionErrorMessage(outcome.failure, operationFailed));
+        } catch (cause) {
+            if (isTeamActionApprovalPendingError(cause)) {
+                props.requestApproval?.(cause.registration);
+            } else setFailure(resolveActionExecutionErrorMessage(cause, operationFailed));
         } finally {
             setFinishingSharing(false);
             readiness.reload();
         }
     };
 
-    const failureText = failure
-        ? failure === 'outcome_unknown'
-            ? t('secrets.catalog.outcomeUnknown')
-            : t('secrets.catalog.operationFailed')
-        : movedUnderEditor ? t('secrets.catalog.operationFailed') : null;
+    const failureText = failure ?? (movedUnderEditor && !saving ? operationFailed : null);
 
     // Rendered inside the secret's expanded row: the recipients, what each one needs, then the one
     // write. Nothing is shared until Save (or Share, for a still-personal secret) is pressed.
@@ -324,7 +363,7 @@ export const SavedSecretAccessEditor = React.memo(function SavedSecretAccessEdit
                     <Text accessibilityLiveRegion="polite" style={[styles.notice, styles.grow, { color: theme.colors.text.secondary }]}>
                         {t('secrets.catalog.approvalPending')}
                     </Text>
-                    <RoundButton size="small" display="secondary" title={t('approvals.title')} onPress={props.onOpenApproval} />
+                    <SavedSecretApprovalOpenButton onPress={props.onOpenApproval} />
                 </View>
             ) : null}
             <SavedSecretShareSheet
@@ -338,10 +377,15 @@ export const SavedSecretAccessEditor = React.memo(function SavedSecretAccessEdit
             {readiness.state ? (() => {
                 const state = readiness.state;
                 if (state.status === 'error') {
+                    const unavailable = t('secrets.catalog.recipientReadinessUnavailable');
+                    const message = state.failure
+                        ? presentActionExecutionFailure(homeDomainActionFailureFromDomainFailure(
+                            'secrets.shared.recipients.list', state.failure), unavailable, { closedCodesOnly: true }).reason
+                        : unavailable;
                     return (
                         <View style={styles.row}>
                             <Text style={[styles.notice, styles.grow, { color: theme.colors.text.secondary }]}>
-                                {t('secrets.catalog.recipientReadinessUnavailable')}
+                                {message}
                             </Text>
                             <RoundButton
                                 testID="saved-secret-recipient-readiness-retry"
@@ -417,12 +461,20 @@ export const SavedSecretAccessEditor = React.memo(function SavedSecretAccessEdit
                     testID="saved-secret-access-failure"
                     accessibilityRole="alert"
                     accessibilityLiveRegion="polite"
-                    style={[styles.notice, { color: theme.colors.state.danger.foreground }]}
+                    style={[styles.notice, { color: theme.colors.state.danger.textForeground }]}
                 >
                     {failureText}
                 </Text>
             ) : null}
-            <RoundButtonSizeScope size="normal" presentation="uniform"><View style={styles.actions}>
+            <RoundButtonSizeScope size="normal" presentation="uniform"><View style={styles.formActions}>
+                {/* Cancel leads and the primary closes the row, as every other form in the app. */}
+                <RoundButton
+                    testID="saved-secret-access-cancel"
+                    display="secondary"
+                    title={t('common.cancel')}
+                    disabled={saving || props.approvalPending}
+                    onPress={props.onClose}
+                />
                 <RoundButton
                     testID="saved-secret-access-save"
                     title={target.kind === 'personal' ? t('secretsSettings.share') : t('common.save')}
@@ -447,13 +499,6 @@ export const SavedSecretAccessEditor = React.memo(function SavedSecretAccessEdit
                         }}
                     />
                 ) : null}
-                <RoundButton
-                    testID="saved-secret-access-cancel"
-                    display="secondary"
-                    title={t('common.cancel')}
-                    disabled={saving || props.approvalPending}
-                    onPress={props.onClose}
-                />
             </View></RoundButtonSizeScope>
         </View>
     );
@@ -464,6 +509,8 @@ const styles = StyleSheet.create(() => ({
     row: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
     grow: { flexShrink: 1 },
     actions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
+    // The form's closing row ends at the trailing edge, as the add form's does (SavedSecretCreateEditor).
+    formActions: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', alignItems: 'center', gap: 8 },
     readiness: { gap: 4 },
     readinessTitle: { fontSize: 14, lineHeight: 20 },
     notice: { fontSize: 13, lineHeight: 18 },

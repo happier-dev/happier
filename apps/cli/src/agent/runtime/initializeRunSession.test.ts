@@ -8,6 +8,7 @@ import * as daemonControl from '@/daemon/controlClient'
 import { createDeferredStartupBootstrap } from '@/agent/runtime/startup/createDeferredStartupBootstrap'
 
 import { initializeBackendRunSession } from '@/agent/runtime/initializeBackendRunSession'
+import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope'
 import type { ApiSessionClient } from '@/api/session/sessionClient'
 import type { AgentState, Metadata, Session } from '@/api/types'
 import { SessionCreationPlacementError } from '@/api/session/sessionCreationPlacementError'
@@ -15,6 +16,7 @@ import { SessionCreationCorrespondenceConflictError } from '@/api/session/sessio
 import { createEnvKeyScope } from '@/testkit/env/envScope'
 import { readSessionRunnerLockStatus, withSessionRunnerOwnership } from '@/daemon/sessionRunnerLock'
 import { isSessionRunnerActive, probeSessionRunnerServiceability, resolveSessionRunnerResumeDecision } from '@/daemon/sessions/isSessionRunnerActive'
+import { createManagedSessionDirectories } from '@/session/creation/managedSessionDirectories'
 
 function createSessionStub(overrides: Partial<ApiSessionClient> = {}): ApiSessionClient {
   return {
@@ -40,6 +42,48 @@ function createSessionResponse(id: string, metadata: Metadata, state: AgentState
 }
 
 describe('initialize run session', () => {
+  it.each(['direct', 'deferred'] as const)('binds the admitted managed directory before attaching the %s Session client', async startup => {
+    const dir = tmp.dirSync({ unsafeCleanup: true })
+    const sessionId = `managed-bot-${startup}`
+    const managed = createManagedSessionDirectories({ activeServerDir: dir.name }).prepareForCreation({ sessionCreationTag: sessionId })
+    const metadata = createTestMetadata({ path: managed.directory, startedBy: 'daemon' })
+    const storedMetadata = { ...metadata, path: '' }
+    const state = { controlledByUser: false }
+    const session = createMutableApiSessionClientFixture({ sessionId, metadata: storedMetadata })
+    const report = vi.spyOn(daemonControl, 'notifyDaemonSessionStarted').mockResolvedValue({ status: 'ok' })
+    const sessionSyncClient = vi.fn<Parameters<typeof initializeBackendRunSession>[0]['api']['sessionSyncClient']>(() => session)
+    const api = { getOrCreateSession: async () => null, sessionSyncClient, push: () => null }
+    const credentials = { token: 'fixture-token', encryption: null }
+    const startupMetadataOverrides = { permissionModeOverride: { mode: 'default' as const, updatedAt: 1 } }
+    const attach = { existingSessionId: sessionId, sessionAttachSecret: { encryptionMode: 'plain' as const,
+      snapshot: { metadata: storedMetadata, metadataVersion: 1, agentState: state, agentStateVersion: 1 } } }
+    let deferred: Awaited<ReturnType<typeof createDeferredStartupBootstrap>> | undefined
+    try {
+      await withSessionRunnerOwnership(async () => {
+        if (startup === 'direct') {
+          await initializeBackendRunSession({ ...attach, api, sessionTag: sessionId, metadata, state,
+            uiLogPrefix: '[Test]', startupMetadataOverrides })
+        } else {
+          deferred = await createDeferredStartupBootstrap({ ...attach, credentials, startedBy: 'daemon',
+            initialMachineId: 'machine', machineMetadata: { host: 'test', platform: 'linux', happyCliVersion: 'test',
+              homeDir: dir.name, happyHomeDir: dir.name, happyLibDir: dir.name }, sessionTag: sessionId,
+            initialMetadata: metadata, createInitializedSessionMetadata: () => ({ metadata, state }),
+            uiLogPrefix: '[Test]', startupMetadataOverrides,
+            initializeBackendApiContext: async () => ({ api, machineId: 'machine' }),
+          })
+          await deferred.start?.()
+        }
+        expect(sessionSyncClient).toHaveBeenCalledWith(expect.objectContaining({ metadata: expect.objectContaining({ path: '' }) }),
+          expect.objectContaining({ workingDirectory: managed.directory }))
+      })
+    } finally {
+      await deferred?.cleanup?.()
+      await session.close()
+      report.mockRestore()
+      dir.removeCallback()
+    }
+  })
+
   it.each([
     ['direct', 'runtime'], ['deferred', 'runtime'],
     ['direct', 'startup'], ['deferred', 'startup'],
@@ -188,6 +232,43 @@ describe('initialize run session', () => {
     } finally {
       Object.defineProperty(configuration, 'happyHomeDir', home)
       dir.removeCallback()
+    }
+  })
+
+  it('reports each interleaved hosted Session creation refusal with its own startup nonce', async () => {
+    const envScope = createEnvKeyScope(['HAPPIER_SESSION_STARTUP_SPAWN_NONCE'])
+    envScope.patch({ HAPPIER_SESSION_STARTUP_SPAWN_NONCE: 'host-startup-attempt' })
+    const environments = ['a', 'b'].map(id => ({ HAPPIER_SESSION_STARTUP_SPAWN_NONCE: `attempt-${id}` }))
+    try {
+      const reports = await Promise.all(environments.map((environment, index) => runAddedHostedSession({
+        environment, workingDirectory: '/repo', end: () => undefined,
+      }, async () => {
+        let report: Readonly<{ spawnNonce: string; errorDetail: unknown }> | undefined
+        const failure = new SessionCreationCorrespondenceConflictError()
+        await Promise.resolve()
+        await expect(initializeBackendRunSession({
+          api: {
+            getOrCreateSession: async () => { await Promise.resolve(); throw failure },
+            sessionSyncClient: () => { throw new Error('Refused Session must not attach') },
+          },
+          sessionTag: `hosted-refusal-${index}`,
+          metadata: { startedBy: 'daemon' } as Metadata,
+          state: { controlledByUser: false },
+          uiLogPrefix: '[hosted refusal]',
+          startupMetadataOverrides: { permissionModeOverride: { mode: 'default', updatedAt: 1 } },
+        }, {
+          // The daemon report is the IPC boundary; refusal classification stays real.
+          reportSessionStartupFailureToDaemonIfRunningFn: async input => { report = input },
+        })).rejects.toBe(failure)
+        return report
+      })))
+      expect(reports).toEqual(environments.map(environment => ({
+        spawnNonce: environment.HAPPIER_SESSION_STARTUP_SPAWN_NONCE,
+        errorDetail: { kind: 'session_creation_correspondence_conflict', code: 'creation_conflict' },
+      })))
+      expect(process.env.HAPPIER_SESSION_STARTUP_SPAWN_NONCE).toBe('host-startup-attempt')
+    } finally {
+      envScope.restore()
     }
   })
 

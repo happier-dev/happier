@@ -1,16 +1,32 @@
 import type { DaemonPluginStructuredMessageActionInvocationV1 } from '@happier-dev/protocol';
 import { arePluginMachineMaterializationRefsEqual, arePluginMachineExecutionOriginsEqual } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
-import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { buildQualifiedPluginContributionKey, qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { PluginAccountExecutionSelectionV1 } from '@happier-dev/protocol/plugins/availability';
 import type { PluginInvocationCaller } from '@happier-dev/plugin-sdk';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { normalizePluginSourceCustody, pluginSourceCustodyEqual } from '@/plugins/runtime/sourceAuthority';
 import { listComposerSurfaceDeclarations } from '@/plugins/projection/registry/composer';
+import { readResolvedActionContribution } from '@/plugins/projection/registry/actions';
+import type { PluginUiSelectedActionInputCarrierV1 } from '@happier-dev/protocol/plugins/ui/selectedActionInput';
 import { resolvePluginMachineExecutionOrigin } from '@/plugins/runtime/resolvePluginMachineExecutionOrigin';
+
+export function admitMountedSelectedActionInput(
+    carrier: PluginUiSelectedActionInputCarrierV1,
+    mounted: Extract<Awaited<ReturnType<typeof deriveMountedPluginInvocationCaller>>, { status: 'available' }>,
+    outerPluginId: string | undefined,
+    registry: Pick<ResolvedExecutablePluginRuntimeRegistry, 'readPluginSourceCustody'>,
+): 'plugin_selected_action_input_unavailable' | null {
+    const targetPluginId = mounted.caller.pluginId;
+    const custody = registry.readPluginSourceCustody?.(targetPluginId);
+    if (outerPluginId !== targetPluginId || carrier.result.selection.target.pluginId !== targetPluginId
+        || !custody || !pluginSourceCustodyEqual(carrier.result.selection.target.sourceCustody, custody)) {
+        return 'plugin_selected_action_input_unavailable';
+    }
+    return null;
+}
 
 export type MountedAccountPluginExecutionSelectionResolver = (
     pluginId: string,
-    registry: ResolvedExecutablePluginRuntimeRegistry,
     signal?: AbortSignal,
 ) => Promise<PluginAccountExecutionSelectionV1>;
 
@@ -41,9 +57,9 @@ export async function deriveMountedPluginInvocationCaller(input: Readonly<{
     | Readonly<{
         status: 'available';
         caller: Extract<PluginInvocationCaller, Readonly<{ kind: 'plugin' }>>;
-        /** Re-read the admitted source authority immediately before target effect. */
+        /** Check local execution liveness immediately before target effect. */
         isMountedCallerCurrent: () => Promise<boolean>;
-        /** Account callers retain their current source closure across Inbox decisions. */
+        /** Account callers carry the admitted source across Inbox decisions. */
         approvalInputCustody?: 'live_only';
     }>
 > {
@@ -54,6 +70,7 @@ export async function deriveMountedPluginInvocationCaller(input: Readonly<{
             ? invocation.clientActionBinding
             : undefined;
     if (!binding) return Object.freeze({ status: 'absent' as const });
+    const matchesCallerContributionId = (localId: string) => localId === binding.contributionLocalId;
     const contributes = input.registry.contributes;
     let resolvedMachineContext: Readonly<{ serverIdentityId: string; machineId: string }> | null;
     try {
@@ -77,11 +94,18 @@ export async function deriveMountedPluginInvocationCaller(input: Readonly<{
             if (selection.kind !== 'available' || selection.manifest.id !== binding.pluginId
                 || (binding.pluginVersion !== undefined && binding.pluginVersion !== selection.manifest.version)) return false;
             const contributions = selection.manifest.contributes;
+            // Account custody can supply a client Action, an Account Action, or a Work Items callback.
             const declaredCaller = invocation?.kind === 'clientPluginAction'
-                ? contributions.actions?.some(action => action.id === binding.contributionLocalId && action.execution.target === 'account')
-                : invocation?.kind === 'mountedPluginSurface' && [
-                    ...contributions.ui.views, ...contributions.ui.settingsPages,
-                ].some(surface => surface.id === binding.contributionLocalId);
+                ? contributions.actions?.some(action => matchesCallerContributionId(action.id)
+                    && (action.execution.target === 'account' || action.execution.target === 'client'))
+                    || contributions.workItems?.some(entry => entry.id === binding.contributionLocalId) === true
+                : invocation?.kind === 'mountedPluginSurface' && (() => {
+                    const mountedSurfaces: ReadonlyArray<Readonly<{ id: string }>> = [
+                        ...contributions.ui.views, ...contributions.ui.settingsPages,
+                        ...contributions.targetedPluginContributions,
+                    ];
+                    return mountedSurfaces.some(surface => matchesCallerContributionId(surface.id));
+                })();
             if (!declaredCaller) return false;
             if (accountSourceCustody.kind === 'account_release') {
                 return pluginSourceCustodyEqual(accountSourceCustody, selection.sourceCustody);
@@ -113,11 +137,8 @@ export async function deriveMountedPluginInvocationCaller(input: Readonly<{
                 isMountedCallerCurrent: async (): Promise<boolean> => {
                     try {
                         const currentMachineContext = await input.resolveExecutionOriginContext?.() ?? null;
-                        if (currentMachineContext?.serverIdentityId !== machineContext.serverIdentityId
-                            || currentMachineContext.machineId !== machineContext.machineId) return false;
-                        const current = await resolveSelection(binding.pluginId);
-                        return current.kind === 'available' && current.custodyId === selection.custodyId
-                            && matchesAccountDeclaration(current);
+                        return currentMachineContext?.serverIdentityId === machineContext.serverIdentityId
+                            && currentMachineContext.machineId === machineContext.machineId;
                     } catch { return false; }
                 },
             });
@@ -164,26 +185,37 @@ export async function deriveMountedPluginInvocationCaller(input: Readonly<{
 
     let contributionIdentity: Readonly<{ pluginId: string; localId: string }> | null = null;
     if (invocation?.kind === 'clientPluginAction') {
-        const mountedAction = contributes.actionsById?.get(buildQualifiedPluginContributionKey({
+        const mountedAction = readResolvedActionContribution(contributes, {
             pluginId,
             localId: binding.contributionLocalId,
-        }));
-        if (!mountedAction || !mountedAction.pluginId || !('execution' in mountedAction.definition)) {
-            return Object.freeze({ status: 'unavailable' as const });
+        });
+        // The plugin's declared Work Items registration is the other client caller family;
+        // its callback reaches source Actions through context.services.actions.
+        const workItems = mountedAction ? undefined : contributes.workItems?.find((entry) => (
+            entry.pluginId === pluginId
+            && entry.identity.pluginId === pluginId
+            && entry.identity.localId === binding.contributionLocalId
+        ));
+        if (workItems) {
+            contributionIdentity = workItems.identity;
+        } else {
+            if (!mountedAction || !mountedAction.pluginId || !('execution' in mountedAction.definition)) {
+                return Object.freeze({ status: 'unavailable' as const });
+            }
+            const execution = mountedAction.definition.execution;
+            if (
+                typeof execution !== 'object'
+                || execution === null
+                || !('target' in execution)
+                || execution.target !== 'client'
+            ) {
+                return Object.freeze({ status: 'unavailable' as const });
+            }
+            contributionIdentity = {
+                pluginId: mountedAction.pluginId,
+                localId: mountedAction.definition.id,
+            };
         }
-        const execution = mountedAction.definition.execution;
-        if (
-            typeof execution !== 'object'
-            || execution === null
-            || !('target' in execution)
-            || execution.target !== 'client'
-        ) {
-            return Object.freeze({ status: 'unavailable' as const });
-        }
-        contributionIdentity = {
-            pluginId: mountedAction.pluginId,
-            localId: mountedAction.definition.id,
-        };
     } else {
         const mountedContribution = [
             ...(contributes.uiViewsV2 ?? []),
@@ -198,8 +230,21 @@ export async function deriveMountedPluginInvocationCaller(input: Readonly<{
             && entry.identity.pluginId === pluginId
             && entry.identity.localId === binding.contributionLocalId
         ));
-        if (mountedContribution) {
-            contributionIdentity = mountedContribution.identity;
+        // Embedded setup and picker surfaces use the declaring Event/input type
+        // as their caller, just as the projection's shared embedded-mount owner does.
+        const setupEvent = mountedContribution ? undefined : contributes.automationEligibleEvents?.find(({ event }) => (
+            event.identity.pluginId === pluginId
+            && matchesCallerContributionId(event.identity.localId)
+            && event.automation.source.setupSurface !== undefined
+        ));
+        const inputPicker = mountedContribution || setupEvent ? undefined : contributes.inputTypes?.find((entry) => {
+            if (entry.pluginId !== pluginId || entry.identity.pluginId !== pluginId
+                || !matchesCallerContributionId(entry.identity.localId) || !entry.definition.picker) return false;
+            return qualifyPluginContributionReferenceV1(entry.definition.picker, pluginId).pluginId === pluginId;
+        });
+        const mountedIdentity = mountedContribution?.identity ?? setupEvent?.event.identity ?? inputPicker?.identity;
+        if (mountedIdentity) {
+            contributionIdentity = mountedIdentity;
         } else {
             // A target-owned embedded surface is mounted under its contributor
             // identity, rather than a top-level view id. Only cold admission's
@@ -207,7 +252,7 @@ export async function deriveMountedPluginInvocationCaller(input: Readonly<{
             const declaration = contributes.targetedPluginContributions?.find((entry) => (
                 entry.pluginId === pluginId
                 && entry.identity.pluginId === pluginId
-                && entry.identity.localId === binding.contributionLocalId
+                && matchesCallerContributionId(entry.identity.localId)
             ));
             const admitted = declaration && contributes.readAdmittedTargetedContributions?.({
                 targetPluginId: declaration.definition.target.pluginId,

@@ -4,10 +4,12 @@ import { describe, expect, it, vi } from 'vitest';
 import { createPassThroughModule } from '@/dev/testkit/mocks/components';
 import {
     findTestInstanceByTypeContainingText,
+    renderScreen,
     pressTestInstanceAsync,
 } from '@/dev/testkit';
 import { createStorageModuleStub } from '@/dev/testkit/mocks/storage';
 import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
+import { SecretRequirementModal } from './SecretRequirementModal';
 
 const sharedEntries = [{
     ref: 'happier:shared-secret:v1:shared-a', source: 'shared_resource', relationship: 'recipient',
@@ -27,9 +29,8 @@ vi.mock('@expo/vector-icons', () => ({
     Ionicons: () => null,
 }));
 
-vi.mock('react-native-safe-area-context', () => ({
-    useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
-}));
+vi.mock('react-native-safe-area-context', async () =>
+    (await import('@/dev/testkit/mocks/safeAreaContext')).createSafeAreaContextMock());
 
 vi.mock('@/sync/domains/server/serverProfiles', async (importOriginal) =>
     (await import('@/dev/testkit/mocks/serverProfiles')).createPartialServerProfilesModuleMock(importOriginal, {
@@ -66,9 +67,12 @@ vi.mock('@/components/secrets/SecretsList', () => ({
     },
 }));
 
+const catalogPersonalSecrets = [{ id: 'personal-record', name: 'My key', kind: 'apiKey' as const,
+    encryptedValue: { _isSecretValue: true as const, value: 'sk-personal' }, createdAt: 1, updatedAt: 1 }];
 vi.mock('@/components/secrets/useSavedSecretCatalog', () => ({
     useSavedSecretCatalog: () => ({
         sharedEntries,
+        personalSecrets: catalogPersonalSecrets,
         personalMutationsAvailable: true,
         personalMutations: {
             create: vi.fn(),
@@ -126,9 +130,7 @@ vi.mock('@/components/ui/text/Text', () => ({
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 describe('SecretRequirementModal', () => {
-    it('names an unnamed machine as unnamed, never by its id, in the machine check', async () => {
-        const { renderScreen } = await import('@/dev/testkit');
-        const { SecretRequirementModal } = await import('./SecretRequirementModal');
+    it('shows unavailable rather than absence or a raw Machine id when the environment cannot be checked', async () => {
         machineState.value = { id: 'f98b860d-63e0-436e', metadata: {} };
         renderedItemTitles.length = 0;
         try {
@@ -137,14 +139,12 @@ describe('SecretRequirementModal', () => {
                     profile: ({ id: 'p1', name: 'Profile' } satisfies Pick<AIBackendProfile, 'id' | 'name'>) as unknown as AIBackendProfile,
                     secretEnvVarName: 'OPENAI_API_KEY',
                     machineId: 'f98b860d-63e0-436e',
-                    secrets: [],
                     defaultSecretId: null,
                     onResolve: () => {},
                     onClose: () => {},
                 }),
             );
-            const machineCheck = renderedItemTitles.find((title) => title.startsWith('profiles.requirements.machineEnvStatus.'));
-            expect(machineCheck).toContain('machine=machine.unnamedMachine');
+            expect(renderedItemTitles).toContain('common.unavailable');
             expect(renderedItemTitles.join('\n')).not.toContain('f98b860d');
         } finally {
             machineState.value = null;
@@ -152,8 +152,6 @@ describe('SecretRequirementModal', () => {
     });
 
     it('drives modal card chrome when setChrome is provided', async () => {
-        const { renderScreen } = await import('@/dev/testkit');
-        const { SecretRequirementModal } = await import('./SecretRequirementModal');
 
         const setChrome = vi.fn();
 
@@ -162,7 +160,6 @@ describe('SecretRequirementModal', () => {
                 profile: ({ id: 'p1', name: 'Profile' } satisfies Pick<AIBackendProfile, 'id' | 'name'>) as unknown as AIBackendProfile,
                 secretEnvVarName: 'OPENAI_API_KEY',
                 machineId: null,
-                secrets: [],
                 defaultSecretId: null,
                 onResolve: () => {},
                 onClose: () => {},
@@ -177,13 +174,44 @@ describe('SecretRequirementModal', () => {
         );
     });
 
+    it('lists personal keys from the Saved Secret catalog, and manages them only where the surface allows', async () => {
+        const profile = ({ id: 'p5', name: 'Profile' } satisfies Pick<AIBackendProfile, 'id' | 'name'>) as unknown as AIBackendProfile;
+        await renderScreen(React.createElement(SecretRequirementModal, {
+            profile, secretEnvVarName: 'OPENAI_API_KEY', machineId: null, defaultSecretId: null,
+            variant: 'defaultForProfile', allowManage: true, onResolve: () => {}, onClose: () => {},
+        }));
+        // A key created through the catalog's personal Actions is the record the list shows.
+        expect(observedListProps.secrets).toBe(catalogPersonalSecrets);
+        expect(observedListProps.allowAdd).toBe(true);
+        expect(observedListProps.onCreatePersonal).toBeTypeOf('function');
+        await renderScreen(React.createElement(SecretRequirementModal, {
+            profile, secretEnvVarName: 'OPENAI_API_KEY', machineId: null, defaultSecretId: null,
+            variant: 'defaultForProfile', onResolve: () => {}, onClose: () => {},
+        }));
+        expect(observedListProps.secrets).toBe(catalogPersonalSecrets);
+        expect(observedListProps.allowAdd).toBe(false);
+        expect(observedListProps.onCreatePersonal).toBeUndefined();
+    });
+
+    it('picks a secret without managing it, and leads to Secrets settings for that', async () => {
+        const profile = ({ id: 'p6', name: 'Profile' } satisfies Pick<AIBackendProfile, 'id' | 'name'>) as unknown as AIBackendProfile;
+        renderedItemTitles.length = 0;
+        await renderScreen(React.createElement(SecretRequirementModal, {
+            profile, secretEnvVarName: 'OPENAI_API_KEY', machineId: null, defaultSecretId: null,
+            allowManage: true, onResolve: () => {}, onClose: () => {},
+        }));
+        expect(observedListProps.onSelectId).toBeTypeOf('function');
+        expect(observedListProps.onRenamePersonal).toBeUndefined();
+        expect(observedListProps.onRotatePersonal).toBeUndefined();
+        expect(observedListProps.onDeletePersonal).toBeUndefined();
+        expect(renderedItemTitles).toContain('profiles.requirements.manageSavedSecrets');
+    });
+
     it('feeds Profile requirements from the same shared catalog as other pickers', async () => {
-        const { renderScreen } = await import('@/dev/testkit');
-        const { SecretRequirementModal } = await import('./SecretRequirementModal');
 
         await renderScreen(React.createElement(SecretRequirementModal, {
             profile: ({ id: 'p2', name: 'Profile' } satisfies Pick<AIBackendProfile, 'id' | 'name'>) as unknown as AIBackendProfile,
-            secretEnvVarName: 'OPENAI_API_KEY', machineId: null, secrets: [], defaultSecretId: null,
+            secretEnvVarName: 'OPENAI_API_KEY', machineId: null, defaultSecretId: null,
             variant: 'defaultForProfile', onResolve: () => {}, onClose: () => {},
         }));
 
@@ -191,14 +219,12 @@ describe('SecretRequirementModal', () => {
     });
 
     it('lets a ready shared secret become a Profile default', async () => {
-        const { renderScreen } = await import('@/dev/testkit');
-        const { SecretRequirementModal } = await import('./SecretRequirementModal');
         const onResolve = vi.fn();
         const onSetDefaultSecretId = vi.fn();
 
         await renderScreen(React.createElement(SecretRequirementModal, {
             profile: ({ id: 'p4', name: 'Profile' } satisfies Pick<AIBackendProfile, 'id' | 'name'>) as unknown as AIBackendProfile,
-            secretEnvVarName: 'OPENAI_API_KEY', machineId: null, secrets: [], defaultSecretId: null,
+            secretEnvVarName: 'OPENAI_API_KEY', machineId: null, defaultSecretId: null,
             variant: 'defaultForProfile', onResolve, onSetDefaultSecretId, onClose: () => {},
         }));
 
@@ -215,13 +241,35 @@ describe('SecretRequirementModal', () => {
         });
     });
 
+    it('announces Use once as a button and titles the route screen as a page', async () => {
+        const { PageHeader } = await import('@/components/ui/layout/PageHeader');
+        const screen = await renderScreen(React.createElement(SecretRequirementModal, {
+            profile: ({ id: 'p4', name: 'Profile' } satisfies Pick<AIBackendProfile, 'id' | 'name'>) as unknown as AIBackendProfile,
+            secretEnvVarName: 'OPENAI_API_KEY', machineId: null, defaultSecretId: null,
+            sessionOnlySecretValueByEnvVarName: { OPENAI_API_KEY: 'value' },
+            layoutVariant: 'screen',
+            onResolve: vi.fn(),
+            onClose: vi.fn(),
+        }));
+        const submit = findTestInstanceByTypeContainingText(
+            screen,
+            'Pressable',
+            'profiles.requirements.actions.useOnceButton',
+        );
+        expect(submit?.props.role ?? submit?.props.accessibilityRole).toBe('button');
+        // The page header titles the screen with the profile it is for; leaving is the navigation's Back, not a close of its own.
+        expect(screen.tree.findByType(PageHeader).props).toMatchObject({
+            title: 'profiles.requirements.modalTitle',
+            meta: [{ key: 'profile', text: 'Profile' }],
+        });
+        expect(screen.tree.findAll((node) => node.props.accessibilityLabel === 'common.close')).toHaveLength(0);
+    });
+
     it('returns an Enter Once value without normalizing opaque whitespace', async () => {
-        const { renderScreen } = await import('@/dev/testkit');
-        const { SecretRequirementModal } = await import('./SecretRequirementModal');
         const onResolve = vi.fn();
         const screen = await renderScreen(React.createElement(SecretRequirementModal, {
             profile: ({ id: 'p3', name: 'Profile' } satisfies Pick<AIBackendProfile, 'id' | 'name'>) as unknown as AIBackendProfile,
-            secretEnvVarName: 'OPENAI_API_KEY', machineId: null, secrets: [], defaultSecretId: null,
+            secretEnvVarName: 'OPENAI_API_KEY', machineId: null, defaultSecretId: null,
             sessionOnlySecretValueByEnvVarName: { OPENAI_API_KEY: '   ' },
             onResolve,
             onClose: vi.fn(),

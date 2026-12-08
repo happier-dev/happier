@@ -15,20 +15,22 @@ type SharedValueEntry = {
  * values remain generation-shared exactly like the product registry.
  */
 export function createTriageEphemeralSharedScopeOriginFixture(): Readonly<{
-  forExecutionOrigin(executionOriginKey: string): PluginUiEphemeralSharedScope;
+  forExecutionOrigin(executionOriginKey: string, isCurrent?: () => boolean): PluginUiEphemeralSharedScope;
   /** The host retires the scope (Account or plugin occurrence): every value is disposed. */
   retire(): void;
 }> {
   const values = new Map<string, SharedValueEntry>();
+  let retired = false;
 
   return Object.freeze({
     retire() {
+      retired = true;
       const entries = [...values.values()];
       values.clear();
       for (const entry of entries) entry.dispose();
     },
-    forExecutionOrigin(executionOriginKey: string): PluginUiEphemeralSharedScope {
-      return Object.freeze({
+    forExecutionOrigin(executionOriginKey: string, isCurrent: () => boolean = () => true): PluginUiEphemeralSharedScope {
+      const scope: PluginUiEphemeralSharedScope = Object.freeze({
         acquire<T>(key: string, create: () => Readonly<{
           value: T;
           dispose(): void;
@@ -36,6 +38,7 @@ export function createTriageEphemeralSharedScopeOriginFixture(): Readonly<{
           onIdle?(): void;
           onExecutionOriginChange?(): void;
         }>) {
+          if (retired || !isCurrent()) return null;
           let entry = values.get(key);
           if (entry === undefined) {
             const created = create();
@@ -56,6 +59,11 @@ export function createTriageEphemeralSharedScopeOriginFixture(): Readonly<{
           let released = false;
           return Object.freeze({
             value: entry.value as T,
+            retire() {
+              if (values.get(key) !== entry) return;
+              values.delete(key);
+              entry!.dispose();
+            },
             release() {
               if (released) return;
               released = true;
@@ -87,6 +95,9 @@ export function createTriageEphemeralSharedScopeOriginFixture(): Readonly<{
           });
         },
       });
+      const acquireExecutionBound: PluginUiEphemeralSharedScope['acquire'] = (key, create) =>
+        scope.acquire(JSON.stringify(['execution', executionOriginKey, key]), create);
+      return Object.freeze({ ...scope, acquireExecutionBound });
     },
   });
 }

@@ -1,3 +1,4 @@
+import { readAccountDeliveryPresence } from '@/notifications/activity/accountDeliveryPresence';
 import axios from '@/api/client/credentialAxios';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { followDeliveryMuteScopeKeyV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
@@ -25,7 +26,7 @@ type Demand = { request: Request; contexts: DispatchContext[]; unavailable: bool
 
 /** Account-lifetime non-Session source demand. Refusal is not a new publication. */
 export function createAccountRunFollowRoutes(input: Readonly<{
-  credentials: StoredCredentials; serverHttpBaseUrl: string; signal: AbortSignal; isCurrent: () => Promise<boolean>;
+  credentials: StoredCredentials; serverHttpBaseUrl: string; signal: AbortSignal; isCurrent?: () => Promise<boolean>;
   subscribeAvailability?: (listener: (change: RunFollowAvailability) => void) => () => void;
 }>) {
   const demands = new Map<string, Demand>();
@@ -33,7 +34,7 @@ export function createAccountRunFollowRoutes(input: Readonly<{
   let releaseAvailability: (() => void) | undefined;
   let dispatch: ((request: RunRequest, context: DispatchContext) => Promise<void>) | undefined;
   let dispatchDiscussion: ((source: DiscussionRequest['source']) => Promise<void>) | undefined;
-  const current = async () => !disposed && !input.signal.aborted && await input.isCurrent();
+  const current = async () => !disposed && !input.signal.aborted && (await input.isCurrent?.() ?? true);
   const sourceOf = (request: Request) => 'original' in request ? request.original.source : request.source;
   const keyOf = (request: Request) => JSON.stringify('original' in request ? { original: request.original }
     : { source: followDeliveryMuteScopeKeyV1({ kind: 'source', source: request.source }),
@@ -64,6 +65,9 @@ export function createAccountRunFollowRoutes(input: Readonly<{
     return undefined;
   };
   const read = (request: Request, context: DispatchContext = {}, diagnostic?: SessionFollowRunRouteReleaseReasonV1): Promise<Routes | null> => {
+    if (sourceOf(request).kind === 'workflow_run' && readAccountDeliveryPresence({
+      token: input.credentials.token, serverHttpBaseUrl: input.serverHttpBaseUrl,
+    })?.workflowReceivers === false) return Promise.resolve(null);
     const key = keyOf(request);
     const demand: Demand = demands.get(key) ?? { request, contexts: [], unavailable: false, pending: null };
     if (!demand.contexts.some(previous => sameStrictJsonValue(previous, context))) demand.contexts.push(context);

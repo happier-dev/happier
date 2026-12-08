@@ -3,7 +3,7 @@ import type { ConnectedMetadataCatalogV1 } from '@happier-dev/protocol/connect/c
 import { connectedAcknowledgementSubjectKeyV1, connectedEntitySubjectKeyV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import { connectedServiceProfileKey } from '@happier-dev/protocol/connect/connectedServiceProfilePreferences';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { applyConnectedMetadataCatalogSnapshot, beginConnectedMetadataCatalogLoad, getConnectedMetadataCatalog,
+import { applyAcknowledgedConnectedMetadata, applyConnectedMetadataCatalogSnapshot, beginConnectedMetadataCatalogLoad, getConnectedMetadataCatalog,
     subscribeConnectedMetadataCatalog } from './connectedMetadataCatalogSnapshot';
 
 const service = { pluginId: 'custom.safe-profile', localId: 'compute' };
@@ -16,7 +16,6 @@ const ready: ConnectedMetadataCatalogV1 = {
     presentation: { status: 'ready', entries: [{ v: 1, subject: { kind: 'account', account }, label: 'Current label' },
         { v: 1, subject: { kind: 'group', service, groupId: 'primary' }, label: 'Pool label' }], revision: 3, diagnostics: [] },
     acknowledgements: { status: 'ready', entries: [{ v: 1, subject: acknowledgement, acknowledged: true }], revision: 4, diagnostics: [] },
-    disclosure: [],
 };
 
 describe('Connected metadata catalog publication', () => {
@@ -45,17 +44,33 @@ describe('Connected metadata catalog publication', () => {
         const scope = { serverId: 'refresh-home', accountId: 'refresh-owner' };
         applyConnectedMetadataCatalogSnapshot(scope, ready, true);
         const first = getConnectedMetadataCatalog(scope);
+        let notifications = 0;
+        const stop = subscribeConnectedMetadataCatalog(() => { notifications += 1; });
+        for (let index = 0; index < 10; index += 1) {
+            beginConnectedMetadataCatalogLoad(scope);
+            applyConnectedMetadataCatalogSnapshot(scope, structuredClone(ready), true);
+        }
+        expect(notifications).toBe(0);
+        expect(getConnectedMetadataCatalog(scope)).toBe(first);
         beginConnectedMetadataCatalogLoad(scope);
-        expect(getConnectedMetadataCatalog(scope)).toMatchObject({ presentation: { status: 'loading' },
-            labelsByKey: first.labelsByKey, acknowledgementsByKey: first.acknowledgementsByKey,
-            presentationStale: true, acknowledgementsStale: true });
+        applyConnectedMetadataCatalogSnapshot(scope, { ...ready,
+            presentation: { status: 'ready', entries: [], revision: 5, diagnostics: [] } }, true);
+        expect(notifications).toBe(1);
+        expect(getConnectedMetadataCatalog(scope).labelsByKey).toEqual({});
+        expect(getConnectedMetadataCatalog(scope).acknowledgementsByKey).toBe(first.acknowledgementsByKey);
+        beginConnectedMetadataCatalogLoad(scope, true);
+        expect(getConnectedMetadataCatalog(scope)).toMatchObject({ presentationStale: true, acknowledgementsStale: true });
+        expect(notifications).toBe(2);
+        stop();
+        applyConnectedMetadataCatalogSnapshot(scope, ready, true);
+        const restored = getConnectedMetadataCatalog(scope);
         applyConnectedMetadataCatalogSnapshot(scope, { presentation: { status: 'unavailable', reason: 'unreachable' },
-            acknowledgements: { status: 'unavailable', reason: 'unreachable' }, disclosure: [] }, true);
-        expect(getConnectedMetadataCatalog(scope).labelsByKey).toBe(first.labelsByKey);
+            acknowledgements: { status: 'unavailable', reason: 'unreachable' } }, true);
+        expect(getConnectedMetadataCatalog(scope).labelsByKey).toBe(restored.labelsByKey);
         applyConnectedMetadataCatalogSnapshot(scope, ready, false);
         expect(getConnectedMetadataCatalog(scope).presentation.status).toBe('unavailable');
         applyConnectedMetadataCatalogSnapshot(scope, { presentation: { status: 'unavailable', reason: 'account-mode-mismatch' },
-            acknowledgements: { status: 'unavailable', reason: 'unauthorized' }, disclosure: [] }, true);
+            acknowledgements: { status: 'unavailable', reason: 'unauthorized' } }, true);
         expect(getConnectedMetadataCatalog(scope)).toMatchObject({ labelsByKey: {}, acknowledgementsByKey: {} });
     });
 
@@ -64,8 +79,22 @@ describe('Connected metadata catalog publication', () => {
         applyConnectedMetadataCatalogSnapshot(scope, ready, true);
         applyConnectedMetadataCatalogSnapshot(scope, { presentation: { status: 'partial', entries: [], revision: 6,
             diagnostics: [{ root: 'presentation', reason: 'invalid-entry' }] },
-            acknowledgements: { status: 'ready', entries: [], revision: 7, diagnostics: [] }, disclosure: [] }, true);
+            acknowledgements: { status: 'ready', entries: [], revision: 7, diagnostics: [] } }, true);
         expect(getConnectedMetadataCatalog(scope)).toMatchObject({ labelsByKey: {}, acknowledgementsByKey: {},
             presentation: { status: 'partial' }, presentationStale: true, acknowledgementsStale: false });
+    });
+
+    it('retains the acknowledged row when an older read arrives with a newer sibling row', () => {
+        const scope = { serverId: 'metadata-receipt-home', accountId: 'metadata-receipt-owner' };
+        applyConnectedMetadataCatalogSnapshot(scope, ready, true);
+        applyAcknowledgedConnectedMetadata(scope, { kind: 'presentation', record: { v: 1, entries: [] } }, 4, true);
+
+        applyConnectedMetadataCatalogSnapshot(scope, { ...ready,
+            acknowledgements: { status: 'ready', entries: [], revision: 5, diagnostics: [] } }, true);
+
+        const snapshot = getConnectedMetadataCatalog(scope);
+        expect(snapshot.labelsByKey).toEqual({});
+        expect(snapshot.acknowledgementsByKey).toEqual({});
+        expect(snapshot).toMatchObject({ presentationRevision: 4, acknowledgementsRevision: 5 });
     });
 });

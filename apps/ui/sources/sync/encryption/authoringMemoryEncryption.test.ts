@@ -12,6 +12,7 @@ describe('authoring memory Account envelope', () => {
         const cipher = createAuthoringMemoryCipher({ mode, material: mode === 'plain' ? null : material, randomBytes });
         const content = (retained: typeof value | Readonly<{ machineId: number; directory: string; retired: boolean }>) =>
             mode === 'plain' ? { t: 'plain' as const, v: retained } : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
+                writeRule: 'predecessor',
                 kind: 'authoring_memory', material, randomBytes, payload: { key, value: retained },
             }) };
         expect(cipher.open(key, content(value))).toEqual({ machineId: 'machine-one', directory: '/workspace' });
@@ -26,6 +27,7 @@ describe('authoring memory Account envelope', () => {
             expect(cipher.open(key, cipher.seal(key, 123))).toBe(123);
             expect(() => cipher.seal(key, -1)).toThrow();
             const invalid = mode === 'plain' ? { t: 'plain' as const, v: -1 } : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
+                writeRule: 'predecessor',
                 kind: 'authoring_memory', material, randomBytes, payload: { key, value: -1 },
             }) };
             expect(() => cipher.open(key, invalid)).toThrow();
@@ -51,6 +53,7 @@ describe('authoring memory Account envelope', () => {
     it('opens persisted E2EE payloads with additive fields without weakening the row binding', () => {
         const cipher = createAuthoringMemoryCipher({ mode: 'e2ee', material, randomBytes });
         const content = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
+            writeRule: 'predecessor',
             kind: 'authoring_memory', material, randomBytes,
             payload: { key: 'lastUsedProfile', value: 'p', futurePayloadField: { extra: true } },
         }), futureEnvelopeField: true };

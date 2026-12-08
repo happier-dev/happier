@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokens';
-import { wrapApiTokenEncryptionAccessV1 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
+import { wrapApiTokenEncryptionAccessV1, wrapApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 
 import { createClientCredential } from './clientCredential.js';
 
@@ -29,6 +31,38 @@ const encryptionAccess = wrapApiTokenEncryptionAccessV1({
 });
 
 describe('SDK API-token credential lifetime', () => {
+  it('uses the pinned recipient for local reissue custody and keeps its wrapping secret out of the legacy delegate', async () => {
+    const contentRoot = new Uint8Array(32).fill(28);
+    const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
+    const accountXWingPublicKey = encodeBase64(recipient.publicKey, 'base64url');
+    const reissuedContext = { ...context, accountXWingPublicKey };
+    const reissued = formatAccountApiTokenCredentialV1({
+      bearer, wrappingSecret: encodeBase64(wrappingSecret, 'base64url'),
+      serverIdentityId: context.serverIdentityId, accountId: context.accountId,
+      contentPublicKey: context.contentPublicKey, accountXWingPublicKey,
+    });
+    const access = await wrapApiTokenEncryptionAccessV2({
+      context: reissuedContext, wrappingSecret, contentPrivateKey, contentRoot,
+      randomBytes: (length) => new Uint8Array(length).fill(4),
+    });
+    const credential = createClientCredential(reissued);
+    const fetch = async (wrapped: unknown) => ({
+      v: 1, accountId: context.accountId, tokenId: context.tokenId, encryptionAccess: wrapped,
+    });
+    await expect(credential.encryption!.getMaterial(() => fetch(encryptionAccess)))
+      .rejects.toMatchObject({ code: 'invalid_encrypted_envelope' });
+    await expect(credential.encryption!.getMaterial(() => fetch({
+      ...access, accountXWingPublicKey: encodeBase64(new Uint8Array(recipient.publicKey.length), 'base64url'),
+    }))).rejects.toMatchObject({ code: 'invalid_encrypted_envelope' });
+    const material = await credential.encryption!.getMaterial(() => fetch(access));
+    expect(material.machineKey).toEqual(contentPrivateKey);
+    expect(material.contentRoot).toEqual(contentRoot);
+    expect(() => credential.encryption!.apiTokenContentAccess()).toThrow();
+    credential.dispose();
+    expect(material.machineKey).toEqual(new Uint8Array(32));
+    expect(material.contentRoot).toEqual(new Uint8Array(32));
+  });
+
   it('refreshes shared material per invocation while retaining immutable Runner material', async () => {
     const credential = createClientCredential(token);
     let sharedReads = 0;

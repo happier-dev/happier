@@ -7,7 +7,7 @@ description: Every kind of live runtime event an agent emits, generated from the
 runs. Provider leaves map whatever their agent natively produces into these, so
 the host sees one shape regardless of which agent is running.
 
-There are **24 event kinds**, plus context compaction, which is one kind with
+There are **30 event kinds**, plus context compaction, which is one kind with
 6 phases.
 
 <Callout type="info">
@@ -46,6 +46,16 @@ A turn starts, runs, and ends exactly once. `turn-complete`, `turn-failed` and `
 | `provider-session-id` |
 | `runtime-ended` |
 
+### Background continuation correlation
+
+Native task evidence connects a continuation to its originating tool call. The host retains the original turn authority and releases it when the observer no longer needs it.
+
+| Kind |
+| --- |
+| `provider-continuation-registered` |
+| `provider-continuation-released` |
+| `provider-tool-contexts-released` |
+
 ### Output
 
 What the agent produced, as it produces it.
@@ -70,13 +80,16 @@ A periodic snapshot of what the runtime is doing, rather than a discrete thing t
 | --- |
 | `runtime-activity-snapshot` |
 
-### Available commands
+### Session observations
 
-The commands the current agent runtime can accept. This lets the host refresh command discovery without treating that catalog as transcript output.
+The commands and configuration options the current Agent runtime advertises, the connected-account identity observed in its native session, and changes to its native skills catalog. The host projects these observations into Session state rather than transcript output.
 
 | Kind |
 | --- |
 | `available-commands` |
+| `config-options` |
+| `connected-account-identity-observed` |
+| `catalog-changed` |
 
 ## Context compaction
 

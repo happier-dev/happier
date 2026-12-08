@@ -28,7 +28,7 @@ describe('authenticated manager resource', () => {
     } }); }, 180_000);
     afterAll(async () => { await harness?.close(); });
 
-    it('admits 1,000 candidates within the transaction budget and rechecks a newly public destination', async () => {
+    it('admits 1,000 candidates once within the transaction budget and applies a new public destination on the next request', async () => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const create = () => db.session.create({ data: { accountId: owner.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
         const child = await create();
@@ -79,15 +79,66 @@ describe('authenticated manager resource', () => {
             expect(response.statusCode).toBe(200);
             expect(SessionManagerOptionsV1Schema.parse(response.json())).toEqual({
                 sessionId: child.id, currentManagerSessionId: null,
-                candidates: leads.map((lead, index) => index === 0
-                    ? { sessionId: lead.id, allowed: false, reason: 'pairwise' }
-                    : index === 1 ? { sessionId: lead.id, allowed: false, reason: 'cycle' }
+                candidates: leads.map((lead, index) => index === 1 ? { sessionId: lead.id, allowed: false, reason: 'cycle' }
                     : { sessionId: lead.id, allowed: true }),
+            });
+            expect(phases).toBe(1);
+            const next = await app.inject({ method: 'POST', url: `/v1/sessions/${child.id}/manager/options`,
+                headers: { 'x-test-user-id': owner.id }, payload: { candidateSessionIds: leads.map(lead => lead.id) } });
+            expect(next.statusCode).toBe(200);
+            expect(SessionManagerOptionsV1Schema.parse(next.json()).candidates[0]).toEqual({
+                sessionId: leads[0].id, allowed: false, reason: 'pairwise',
             });
             expect(phases).toBe(2);
             expect(await db.sessionFollowEdge.count({ where: { managerSourceSessionId: child.id } })).toBe(0);
             expect(await db.sessionFollowEdge.findUnique({ where: { managerSourceSessionId: leads[1].id } })).toMatchObject({ destinationSessionId: child.id, relation: 'manager' });
         } finally { snapshot.mockRestore(); await app.close(); }
+    });
+
+    it('backfills an owner’s unknown recovery projections without overwriting a current relation', async () => {
+        const [owner, reader] = await Promise.all(Array.from({ length: 2 }, () => db.account.create({
+            data: { publicKey: randomUUID(), encryptionMode: 'plain' },
+        })));
+        const create = (accountId: string) => db.session.create({
+            data: { accountId, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' },
+        });
+        const [child, manager, unrelated] = await Promise.all([create(owner.id), create(owner.id), create(reader.id)]);
+        const app = createAuthenticatedTestApp();
+        sessionRoutes(app);
+        await app.ready();
+        const headers = { 'x-test-user-id': owner.id };
+        const path = '/v1/session-legacy-state';
+        const markerUrl = '/v1/sessions/usage-limit-waits';
+        const noticeUrl = '/v1/sessions/manager-notices';
+        const write = (target: string, version: number) => app.inject({
+            method: 'POST', url: `${path}/${target}`, headers,
+            payload: { observedMetadataVersion: version, managerChanged: true,
+                usageLimitWait: { status: 'armed', dueAtMs: 42_000 } },
+        });
+        try {
+            const ids = [child.id, manager.id].sort();
+            const first = await app.inject({ url: `${path}?limit=1`, headers });
+            expect(first.statusCode).toBe(200);
+            expect(first.json()).toEqual({ sessionIds: [ids[0]], nextCursor: ids[0] });
+            const second = await app.inject({ url: `${path}?cursor=${ids[0]}`, headers });
+            expect(second.json()).toEqual({ sessionIds: [ids[1]], nextCursor: null });
+            expect((await write(unrelated.id, unrelated.metadataVersion)).statusCode).toBe(404);
+            expect((await write(child.id, child.metadataVersion + 1)).statusCode).toBe(409);
+            expect((await write(child.id, child.metadataVersion)).statusCode).toBe(204);
+            expect((await app.inject({ url: markerUrl, headers })).json()).toMatchObject({
+                waits: [{ sessionId: child.id, intentRevision: child.metadataVersion, status: 'armed', dueAtMs: 42_000 }],
+            });
+            expect((await app.inject({ url: noticeUrl, headers })).json()).toMatchObject({
+                notices: [{ sessionId: child.id, revision: 1, state: 'pending' }],
+            });
+            expect((await setSessionManager({ accountId: owner.id, sessionId: child.id,
+                managerSessionId: manager.id, expectedManagerSessionId: null,
+                authentication: createPresentUserSessionAccessAuthentication({ env: {} }) })).ok).toBe(true);
+            expect((await write(child.id, child.metadataVersion)).statusCode).toBe(204);
+            expect((await app.inject({ url: noticeUrl, headers })).json()).toMatchObject({
+                notices: [{ sessionId: child.id, revision: 2, state: 'pending' }],
+            });
+        } finally { await app.close(); }
     });
 
     it('projects current endpoint and pairwise eligibility without writing a relation or grants', async () => {
@@ -96,17 +147,17 @@ describe('authenticated manager resource', () => {
         })));
         const create = () => db.session.create({ data: { accountId: owner.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain', active: true } });
         const [child, lead, viewerLead] = await Promise.all([create(), create(), create()]);
-        await db.sessionShare.createMany({ data: [child, lead, viewerLead].map((target) => ({
-            sessionId: target.id, sharedByUserId: owner.id, sharedWithUserId: actor.id,
+        await db.sessionGrant.createMany({ data: ([child, lead, viewerLead].map((target) => ({
+            sessionId: target.id, createdByAccountId: owner.id, accountId: actor.id,
             accessLevel: target.id === viewerLead.id ? 'view' as const : 'edit' as const,
-        })) });
+        }))).map(data => ({ ...data, principalKind: 'account' })) });
         const app = createAuthenticatedTestApp();
         sessionRoutes(app);
         await app.ready();
         const headers = { 'x-test-user-id': actor.id };
         const url = `/v1/sessions/${child.id}/manager/options`;
         try {
-            const before = await db.sessionShare.findMany();
+            const before = await db.sessionGrant.findMany({ where: { principalKind: 'account' } });
             const response = await app.inject({ method: 'POST', url, headers, payload: { candidateSessionIds: [lead.id, viewerLead.id, child.id] } });
             expect(response.statusCode).toBe(200);
             expect(response.json()).toEqual({ sessionId: child.id, currentManagerSessionId: null, candidates: [
@@ -118,7 +169,7 @@ describe('authenticated manager resource', () => {
             const denied = await app.inject({ method: 'POST', url, headers, payload: { candidateSessionIds: [lead.id] } });
             expect(denied.json()).toMatchObject({ candidates: [{ sessionId: lead.id, allowed: false, reason: 'pairwise' }] });
             expect(await db.sessionFollowEdge.count({ where: { managerSourceSessionId: child.id } })).toBe(0);
-            expect(await db.sessionShare.findMany()).toEqual(before);
+            expect(await db.sessionGrant.findMany({ where: { principalKind: 'account' } })).toEqual(before);
             expect(await db.session.findMany({ where: { id: { in: [child.id, lead.id] } }, select: { active: true } })).toEqual([{ active: true }, { active: true }]);
         } finally { await app.close(); }
     });
@@ -151,6 +202,47 @@ describe('authenticated manager resource', () => {
         } finally { await app.close(); }
     });
 
+    it('exposes and acknowledges only the current owner-scoped manager notice', async () => {
+        const [owner, reader] = await Promise.all(Array.from({ length: 2 }, () => db.account.create({
+            data: { publicKey: randomUUID(), encryptionMode: 'plain' },
+        })));
+        const create = () => db.session.create({ data: {
+            accountId: owner.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain',
+        } });
+        const [child, manager] = await Promise.all([create(), create()]);
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: child.id,
+            createdByAccountId: owner.id, accountId: reader.id, accessLevel: 'view' } });
+        const app = createAuthenticatedTestApp();
+        sessionRoutes(app);
+        await app.ready();
+        const ownerHeaders = { 'x-test-user-id': owner.id };
+        const readerHeaders = { 'x-test-user-id': reader.id };
+        const notices = '/v1/sessions/manager-notices';
+        const acknowledge = `/v1/sessions/${child.id}/manager-notices/ack`;
+        const setManager = (managerSessionId: string | null, expectedManagerSessionId: string | null) => app.inject({
+            method: 'POST', url: `/v1/sessions/${child.id}/manager`, headers: ownerHeaders,
+            payload: { managerSessionId, expectedManagerSessionId },
+        });
+        try {
+            expect((await setManager(manager.id, null)).statusCode).toBe(200);
+            const first = await app.inject({ method: 'GET', url: notices, headers: ownerHeaders });
+            expect(first.statusCode).toBe(200);
+            expect(first.json()).toEqual({ notices: [{ sessionId: child.id, revision: 1, state: 'pending' }], nextCursor: null });
+            const shared = await app.inject({ method: 'GET', url: notices, headers: readerHeaders });
+            expect(shared.statusCode).toBe(200);
+            expect(shared.json()).toEqual({ notices: [], nextCursor: null });
+            expect((await app.inject({ method: 'POST', url: acknowledge, headers: readerHeaders, payload: { revision: 1 } })).statusCode).toBe(404);
+            expect((await setManager(null, manager.id)).statusCode).toBe(200);
+            expect((await app.inject({ method: 'POST', url: acknowledge, headers: ownerHeaders, payload: { revision: 1 } })).statusCode).toBe(409);
+            const detach = await app.inject({ method: 'GET', url: notices, headers: ownerHeaders });
+            expect(detach.json()).toEqual({ notices: [{ sessionId: child.id, revision: 2, state: 'pending' }], nextCursor: null });
+            for (const _attempt of [1, 2]) {
+                expect((await app.inject({ method: 'POST', url: acknowledge, headers: ownerHeaders, payload: { revision: 2 } })).statusCode).toBe(204);
+            }
+            expect((await app.inject({ method: 'GET', url: notices, headers: ownerHeaders })).json()).toEqual({ notices: [], nextCursor: null });
+        } finally { await app.close(); }
+    });
+
     it('attaches across owners with existing grants and returns typed cycle/CAS/authority refusals', async () => {
         const [workerOwner, leadOwner, outsider] = await Promise.all(Array.from({ length: 3 }, () => db.account.create({
             data: { publicKey: randomUUID(), encryptionMode: 'plain' },
@@ -160,9 +252,9 @@ describe('authenticated manager resource', () => {
         } });
         const child = await create(workerOwner.id);
         const lead = await create(leadOwner.id);
-        await db.sessionShare.createMany({ data: [
-            { sessionId: child.id, sharedByUserId: workerOwner.id, sharedWithUserId: leadOwner.id, accessLevel: 'edit' },
-            { sessionId: lead.id, sharedByUserId: leadOwner.id, sharedWithUserId: workerOwner.id, accessLevel: 'edit' },
+        await db.sessionGrant.createMany({ data: [
+            { principalKind: 'account', sessionId: child.id, createdByAccountId: workerOwner.id, accountId: leadOwner.id, accessLevel: 'edit' },
+            { principalKind: 'account', sessionId: lead.id, createdByAccountId: leadOwner.id, accountId: workerOwner.id, accessLevel: 'edit' },
         ] });
         let actorId = workerOwner.id;
         const app = createAuthenticatedTestApp();

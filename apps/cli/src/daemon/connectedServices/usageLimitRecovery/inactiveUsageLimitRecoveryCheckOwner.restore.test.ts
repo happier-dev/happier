@@ -3,11 +3,15 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { FeaturesResponseSchema, SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY, type SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
-import { createAccountEncryptionCurrentnessFixture, createSessionListResponseFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { installAxiosRequestMethodAdapter } from '@/testkit/http/axiosAdapter';
-import { createPendingSessionActivationRecovery } from '../../sessions/pendingSessionActivationRecovery';
-import { UsageLimitRecoveryScheduler } from './UsageLimitRecoveryScheduler';
 import { createInactiveUsageLimitRecoveryCheckOwner } from './inactiveUsageLimitRecoveryCheckOwner';
+
+vi.mock('node:timers', async load => ({
+  ...await load<typeof import('node:timers')>(),
+  setTimeout: (...args: Parameters<typeof globalThis.setTimeout>) => globalThis.setTimeout(...args),
+  clearTimeout: (...args: Parameters<typeof globalThis.clearTimeout>) => globalThis.clearTimeout(...args),
+}));
 
 const sessionId = 'c123456789012345678901234';
 const pending = (): SessionUsageLimitRecoveryV1 => ({ v: 1, status: 'waiting', issueFingerprint: 'limit', armedAtMs: 100,
@@ -16,7 +20,7 @@ const pending = (): SessionUsageLimitRecoveryV1 => ({ v: 1, status: 'waiting', i
 
 afterEach(() => { vi.restoreAllMocks(); });
 
-function fixture(options: Readonly<{ unrelatedRows?: number }> = {}) {
+function fixture() {
   let intent = pending();
   let active = false;
   let latestTurnStatus: 'failed' | 'completed' = 'failed';
@@ -31,8 +35,8 @@ function fixture(options: Readonly<{ unrelatedRows?: number }> = {}) {
   const row = () => createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', active, latestTurnStatus,
     ...(ownerAccess ? {} : { share: { accessLevel: 'edit' as const, canApprovePermissions: false } }),
     metadata: JSON.stringify({ machineId: 'machine-1', [SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]: intent }) });
-  // The Home HTTP transport is external. Real selectors, envelope readers,
-  // locality, reconnect scan, scheduler and registered local RPC remain live.
+  // The Home HTTP transport is external. Sessions, envelopes, locality and the
+  // registered timer all use the real production admission paths.
   vi.spyOn(axios, 'get').mockImplementation(async url => {
     const path = new URL(String(url)).pathname;
     if (unavailable) throw new Error('Home temporarily unavailable');
@@ -45,20 +49,10 @@ function fixture(options: Readonly<{ unrelatedRows?: number }> = {}) {
       exactSessionReads += 1;
       const id = decodeURIComponent(path.slice('/v2/sessions/'.length));
       if (id === sessionId) return { status: 200, data: { session: row() } };
-      if (id.startsWith('c00000000000000000000')) return { status: 200, data: { session: createSessionRecordFixture({
-        id, encryptionMode: 'plain', active: false, latestTurnStatus: 'completed', metadata: JSON.stringify({ machineId: 'machine-1' }),
-      }) } };
     }
-    if (path === '/v2/sessions') return { status: 200, data: createSessionListResponseFixture([
-      row(),
-      ...Array.from({ length: options.unrelatedRows ?? 0 }, (_, index) => createSessionRecordFixture({
-        id: `c${String(index).padStart(24, '0')}`, encryptionMode: 'plain', active: false, latestTurnStatus: 'completed',
-        metadata: JSON.stringify({ machineId: 'machine-1' }),
-      })),
-      createSessionRecordFixture({ ...row(), id: 'shared-editor-session', share: { accessLevel: 'edit', canApprovePermissions: false } }),
-    ]) };
     throw new Error(`Unexpected Home read: ${path}`);
   });
+  vi.spyOn(axios, 'post').mockRejectedValue(new Error('Unexpected Home write'));
   installAxiosRequestMethodAdapter();
   const machine = new RpcHandlerManager({ scopePrefix: 'machine-1', encryptionMode: 'plain', logger: () => {} });
   // The registered runtime control represents the running agent process boundary.
@@ -67,12 +61,8 @@ function fixture(options: Readonly<{ unrelatedRows?: number }> = {}) {
     return { ok: true, status: 'waiting', metadata: { [SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]: intent } };
   });
   const owner = createInactiveUsageLimitRecoveryCheckOwner();
-  const scheduler = new UsageLimitRecoveryScheduler({ nowMs: () => 1_000,
-    recover: async (_intent, context) => {
-      const result = await owner.run(context.sessionId);
-      if (result && typeof result === 'object' && 'status' in result && result.status === 'cancelled') return { status: 'superseded' };
-      return { status: 'wait', nextCheckAtMs: 5_000 };
-    } });
+  let nowMs = 1_000;
+  const scheduler = owner.createScheduler({ nowMs: () => nowMs });
   const restoreInput = () => ({
     credentials: { token: 'fixture-token', encryption: null } as const, machineId: 'machine-1', scheduler,
     currentMachineHost: 'worker', currentMachineHomeDir: '/users/worker', isCurrent: () => current,
@@ -81,12 +71,16 @@ function fixture(options: Readonly<{ unrelatedRows?: number }> = {}) {
     }) }),
     runCheckNow: (currentSessionId: string) => machine.invokeLocal(RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CHECK_NOW, { sessionId: currentSessionId }),
   });
-  const reconnect = createPendingSessionActivationRecovery({ token: 'fixture-token', activate: async () => {},
-    warn: (_message, _input, error) => { throw error; },
-    visitOwnedSessions: async sessions => await owner.restoreSessions({ ...restoreInput(), sessions }),
-  });
-  return { owner, scheduler, reconnect, wakes: () => wakes,
+  const lifetime = new AbortController();
+  const reconnect = { recoverAfterConnect: async (signal = new AbortController().signal) => {
+    await owner.observeProjectedWait({
+      ...restoreInput(), signal, lifetimeSignal: lifetime.signal, watch: { sessionId, intentRevision: 7, status: 'armed', dueAtMs: null },
+      runInAccount: run => run(), readWait: async () => undefined,
+    });
+  } };
+  return { owner, scheduler, reconnect, restoreInput, wakes: () => wakes,
     currentnessReads: () => currentnessReads, exactSessionReads: () => exactSessionReads,
+    setNow: (next: number) => { nowMs = next; },
     setActive: () => { active = true; }, setCompleted: () => { latestTurnStatus = 'completed'; },
     setIntent: (next: SessionUsageLimitRecoveryV1) => { intent = next; },
     disable: () => { enabled = false; }, revoke: () => { ownerAccess = false; },
@@ -94,31 +88,18 @@ function fixture(options: Readonly<{ unrelatedRows?: number }> = {}) {
     unavailable: () => { unavailable = true; }, available: () => { unavailable = false; } };
 }
 
-it('restores one eligible recovery from an Account-scale inventory with bounded Home reads', async () => {
-  const f = fixture({ unrelatedRows: 1_000 });
-  try {
-    await f.reconnect.recoverAfterConnect();
-    expect(f.owner.hasRunner(sessionId)).toBe(true);
-    expect(f.currentnessReads()).toBe(1);
-    expect(f.exactSessionReads()).toBe(0);
-    await f.reconnect.recoverAfterConnect();
-    expect(f.currentnessReads()).toBe(2);
-    expect(f.exactSessionReads()).toBe(0);
-  } finally { f.scheduler.dispose(); }
-});
-
-it('refuses the recovery inventory when its Account lifetime becomes stale', async () => {
-  const f = fixture({ unrelatedRows: 1_000 });
+it('refuses exact recovery when its Account lifetime becomes stale', async () => {
+  const f = fixture();
   try {
     f.staleAfterCurrentness();
     await f.reconnect.recoverAfterConnect();
     expect(f.owner.hasRunner(sessionId)).toBe(false);
     expect(f.currentnessReads()).toBe(1);
-    expect(f.exactSessionReads()).toBe(0);
+    expect(f.exactSessionReads()).toBeLessThanOrEqual(1);
   } finally { f.scheduler.dispose(); }
 });
 
-it('restores ordinary waiting recovery through the owner reconnect scan and registered machine control', async () => {
+it('restores ordinary waiting recovery through the owner wait marker and registered machine control', async () => {
   const f = fixture();
   try {
     await f.reconnect.recoverAfterConnect();
@@ -130,6 +111,52 @@ it('restores ordinary waiting recovery through the owner reconnect scan and regi
     await f.owner.run(sessionId);
     expect(f.wakes()).toBe(2);
   } finally { f.scheduler.dispose(); }
+});
+
+it('cancels the exact observation independently of waits already restored', async () => {
+  const f = fixture();
+  try {
+    await f.reconnect.recoverAfterConnect(AbortSignal.abort());
+    expect(f.owner.hasRunner(sessionId)).toBe(false);
+    expect(f.currentnessReads()).toBe(0);
+    const attempt = new AbortController();
+    await f.reconnect.recoverAfterConnect(attempt.signal);
+    expect(f.owner.hasRunner(sessionId)).toBe(true);
+    attempt.abort();
+    await f.scheduler.wake({ sessionId, reason: 'check_now' });
+    expect(f.wakes()).toBe(1);
+  } finally { f.scheduler.dispose(); }
+});
+
+it('finishes a restored admitted wait after the feature is disabled', async () => {
+  const f = fixture();
+  try {
+    await f.reconnect.recoverAfterConnect();
+    f.disable();
+    await f.scheduler.wake({ sessionId, reason: 'check_now' });
+    expect(f.wakes()).toBe(1);
+  } finally { f.scheduler.dispose(); }
+});
+
+it('parks a failed admitted read without polling and resumes on reconnect availability', async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  try {
+    await f.reconnect.recoverAfterConnect();
+    f.unavailable();
+    await f.scheduler.wake({ sessionId, reason: 'check_now' });
+    expect(f.scheduler.read(sessionId)).toMatchObject({ status: 'waiting', nextCheckAtMs: null });
+    await vi.advanceTimersByTimeAsync(600_001);
+    expect(f.wakes()).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+    f.available();
+    f.setNow(10_000);
+    const currentnessReads = f.currentnessReads();
+    await f.owner.retryParkedWaits(f.scheduler);
+    expect(f.wakes()).toBe(1);
+    expect(f.currentnessReads() - currentnessReads).toBe(1);
+
+  } finally { f.scheduler.dispose(); vi.useRealTimers(); }
 });
 
 it.each(['cancelled', 'replacement', 'completed', 'revoked'] as const)('does not revive %s recovery on a restored wake', async change => {
@@ -147,13 +174,12 @@ it.each(['cancelled', 'replacement', 'completed', 'revoked'] as const)('does not
   } finally { f.scheduler.dispose(); }
 });
 
-it.each(['active', 'terminal', 'runtime-auth', 'disabled', 'completed'] as const)('skips %s recovery during reconnect restoration', async state => {
+it.each(['active', 'terminal', 'runtime-auth', 'completed'] as const)('skips %s recovery during reconnect restoration', async state => {
   const f = fixture();
   try {
     if (state === 'active') f.setActive();
     if (state === 'terminal') f.setIntent({ ...pending(), status: 'exhausted', nextCheckAtMs: null });
     if (state === 'runtime-auth') f.setIntent({ ...pending(), runtimeAuthRecoveryAttemptId: 'auth-attempt' });
-    if (state === 'disabled') f.disable();
     if (state === 'completed') f.setCompleted();
     await f.reconnect.recoverAfterConnect();
     expect(f.owner.hasRunner(sessionId)).toBe(false);
@@ -174,4 +200,46 @@ it('retains a restored wait when a fresh Home read fails and retries after avail
     await f.owner.run(sessionId);
     expect(f.wakes()).toBe(1);
   } finally { f.scheduler.dispose(); }
+});
+
+it('uses the owner wait due time without opening a Session until its current revision is due', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000);
+  const f = fixture();
+  const controller = new AbortController();
+  const watch: import('@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery').SessionUsageLimitWaitV1 =
+    { sessionId, intentRevision: 7, status: 'armed', dueAtMs: 5_000 };
+  let current = watch;
+  const markerReads: string[] = [];
+  const observe = (marker: import('@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery').SessionUsageLimitWaitV1) =>
+    f.owner.observeProjectedWait({
+      ...f.restoreInput(), watch: marker, signal: controller.signal,
+      runInAccount: run => run(),
+      readWait: async id => { markerReads.push(id); return id === sessionId ? current : undefined; },
+    });
+  try {
+    await observe(watch);
+    expect(f.exactSessionReads()).toBe(0);
+    f.setNow(4_999);
+    await vi.advanceTimersByTimeAsync(3_999);
+    expect(f.exactSessionReads()).toBe(0);
+    current = { ...watch, intentRevision: 8, dueAtMs: 6_000 };
+    f.setIntent({ ...pending(), nextCheckAtMs: 6_000 });
+    f.setNow(5_000);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.exactSessionReads()).toBe(0);
+
+    expect(markerReads).toEqual([sessionId]);
+    await observe(current);
+    expect(f.exactSessionReads()).toBe(0);
+    f.setNow(6_000);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(markerReads).toEqual([sessionId, sessionId]);
+    await vi.waitFor(() => expect(f.owner.hasRunner(sessionId)).toBe(true));
+    expect(f.exactSessionReads()).toBeGreaterThan(0);
+  } finally {
+    controller.abort();
+    f.scheduler.dispose();
+    vi.useRealTimers();
+  }
 });

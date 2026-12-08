@@ -1,5 +1,6 @@
 import type { PluginSourceSpecV1 } from '@happier-dev/protocol';
 import type { PluginUiArtifactsManifestV2 } from '@happier-dev/protocol/plugins/ui';
+import { isDynamicPluginResourceContributionV2 } from '@happier-dev/protocol/plugins/contributions/v2';
 
 import type { PluginStateFileV1, PluginStateSourceRecord } from '@/plugins/store/state';
 import { createPluginRegistryStateStore } from '@/plugins/store/registry/currentState';
@@ -9,10 +10,10 @@ import {
   shouldResolvePluginDevelopmentEntrypoint,
 } from '@/plugins/manifest/daemonEntry';
 import type { CanonicalPluginManifest } from '@/plugins/manifest/types';
+import type { StoredApprovedPluginManifest } from '@/plugins/store/registry/generationStore';
 import type { ResolvedLocalPathPluginSourceSuccess } from '@/plugins/discovery/sources/localPath';
 import { resolveInstalledPluginSource } from '@/plugins/discovery/sources/resolve';
-import { readGeneratedPluginUiArtifactsManifest } from '@/plugins/install/ui/generatedArtifacts';
-import { readInstalledPluginSourceDiagnostic } from './installedSource';
+import { readGeneratedPluginUiArtifactsManifest, readGeneratedPluginCompiledAccountResourceIdsSync } from '@/plugins/install/ui/generatedArtifacts';
 
 export type LoadedPlugin = Readonly<{
   pluginId: string;
@@ -21,7 +22,10 @@ export type LoadedPlugin = Readonly<{
   daemonEntryPath: string | null;
   devDaemonEntryPath: string | null;
   generatedUiArtifactsManifest?: PluginUiArtifactsManifestV2;
+  /** Descriptive build input of the adopted Account graph, never activation authority. */
+  compiledAccountResourceIds?: readonly string[];
   manifest: CanonicalPluginManifest;
+  admissionDiagnostics?: readonly PluginCompatibilityDiagnostic[];
   sourceSpec: PluginSourceSpecV1;
 }>;
 
@@ -47,83 +51,40 @@ function mergeLoadedPluginSourceSpec(params: Readonly<{
 export async function loadPluginsFromState(
   state: PluginStateFileV1,
   materializationIdsByPluginId: Readonly<Record<string, string>> = {},
-  approvedAuthorityManifestsByPluginId: Readonly<Record<string, CanonicalPluginManifest>> = {},
+  approvedAuthorityManifestsByPluginId: Readonly<Record<string, StoredApprovedPluginManifest>> = {},
 ): Promise<LoadInstalledPluginsResult> {
-  const loadedPlugins: LoadedPlugin[] = [];
-  const diagnosticsByPluginId: Record<string, readonly PluginCompatibilityDiagnostic[]> = {};
-  const loadedByManifestId = new Map<string, {
-    statePluginId: string;
-    pluginRootPath: string;
-    loadedPlugin: LoadedPlugin | null;
-  }>();
-
-  for (const [pluginId, record] of Object.entries(state.plugins)) {
-    if (!record.state.enabled) {
-      continue;
-    }
-
-    const sourceDiagnostic = readInstalledPluginSourceDiagnostic(record);
-    if (sourceDiagnostic) {
-      diagnosticsByPluginId[pluginId] = [sourceDiagnostic];
-      continue;
-    }
-
+  const enabled = Object.entries(state.plugins).filter(([, record]) => record.state.enabled);
+  const results = await Promise.all(enabled.map(async ([pluginId, record]) => {
     const resolvedSource = await resolveInstalledPluginSource({
       record,
       approvedAuthorityManifest: approvedAuthorityManifestsByPluginId[pluginId],
     });
     if (!resolvedSource.ok) {
-      diagnosticsByPluginId[pluginId] = resolvedSource.diagnostics;
-      continue;
-    }
-
-    const existingLoaded = loadedByManifestId.get(resolvedSource.manifest.id);
-    if (existingLoaded) {
-      const message = `Duplicate plugin id '${resolvedSource.manifest.id}' from '${resolvedSource.pluginRootPath}' conflicts with '${existingLoaded.pluginRootPath}'`;
-      if (existingLoaded.loadedPlugin) {
-        const loadedIndex = loadedPlugins.indexOf(existingLoaded.loadedPlugin);
-        if (loadedIndex >= 0) {
-          loadedPlugins.splice(loadedIndex, 1);
-        }
-        existingLoaded.loadedPlugin = null;
-      }
-      diagnosticsByPluginId[existingLoaded.statePluginId] = [
-        {
-          code: 'plugin_manifest_duplicate_id',
-          message,
-        },
-      ];
-      diagnosticsByPluginId[pluginId] = [
-        {
-          code: 'plugin_manifest_duplicate_id',
-          message,
-        },
-      ];
-      continue;
+      return { pluginId, diagnostics: resolvedSource.diagnostics };
     }
 
     if (resolvedSource.manifest.id !== pluginId) {
-      diagnosticsByPluginId[pluginId] = [
-        {
-          code: 'plugin_manifest_semantic_invalid',
-          message: `Plugin state id '${pluginId}' does not match manifest id '${resolvedSource.manifest.id}'`,
-        },
-      ];
-      continue;
+      return { pluginId, diagnostics: [{
+        code: 'plugin_manifest_semantic_invalid' as const,
+        message: `Plugin state id '${pluginId}' does not match manifest id '${resolvedSource.manifest.id}'`,
+      }] };
     }
 
     const daemonEntryResolution = await resolvePluginDaemonEntryPath({
       pluginRootPath: resolvedSource.pluginRootPath,
       manifest: resolvedSource.manifest,
+      ...(resolvedSource.diagnostics?.length ? { admissionDiagnostics: resolvedSource.diagnostics } : {}),
       resolveDevEntrypoint: shouldResolvePluginDevelopmentEntrypoint(record),
     });
     if (!daemonEntryResolution.ok) {
-      diagnosticsByPluginId[pluginId] = [daemonEntryResolution.diagnostic];
-      continue;
+      return { pluginId, diagnostics: [daemonEntryResolution.diagnostic] };
     }
     const generatedUiArtifactsManifest = await readGeneratedPluginUiArtifactsManifest(
       resolvedSource.pluginRootPath,
     );
+    const compiledAccountResourceIds = generatedUiArtifactsManifest
+      && resolvedSource.manifest.contributes.resources.some(resource => isDynamicPluginResourceContributionV2(resource) && resource.execution?.target === 'account')
+      ? readGeneratedPluginCompiledAccountResourceIdsSync(resolvedSource.pluginRootPath, pluginId, 'installed') : null;
 
     const loadedPlugin: LoadedPlugin = {
       pluginId,
@@ -132,19 +93,21 @@ export async function loadPluginsFromState(
       daemonEntryPath: daemonEntryResolution.daemonEntryPath,
       devDaemonEntryPath: daemonEntryResolution.devDaemonEntryPath,
       ...(generatedUiArtifactsManifest ? { generatedUiArtifactsManifest } : {}),
+      ...(compiledAccountResourceIds ? { compiledAccountResourceIds } : {}),
       manifest: resolvedSource.manifest,
       sourceSpec: mergeLoadedPluginSourceSpec({
         recordSource: record.source,
         resolvedSource,
       }),
     };
-    loadedPlugins.push(loadedPlugin);
-    loadedByManifestId.set(resolvedSource.manifest.id, {
-      statePluginId: pluginId,
-      pluginRootPath: resolvedSource.pluginRootPath,
-      loadedPlugin,
-    });
-    diagnosticsByPluginId[pluginId] = [];
+    return { pluginId, loadedPlugin, diagnostics: resolvedSource.diagnostics ?? [] };
+  }));
+
+  const loadedPlugins: LoadedPlugin[] = [];
+  const diagnosticsByPluginId: Record<string, readonly PluginCompatibilityDiagnostic[]> = {};
+  for (const result of results) {
+    if (result.loadedPlugin) loadedPlugins.push(result.loadedPlugin);
+    diagnosticsByPluginId[result.pluginId] = result.diagnostics;
   }
 
   return {
@@ -154,11 +117,12 @@ export async function loadPluginsFromState(
   };
 }
 
-export async function loadInstalledPlugins(params?: Readonly<{ happyHomeDir?: string }>): Promise<LoadInstalledPluginsResult> {
+export async function loadInstalledPlugins(params?: Readonly<{ happyHomeDir?: string; pluginIds?: readonly string[] }>): Promise<LoadInstalledPluginsResult> {
   const stateStore = createPluginRegistryStateStore({ happyHomeDir: params?.happyHomeDir });
   const snapshot = await stateStore.readSnapshot();
   return await loadPluginsFromState(
-    snapshot.state,
+    params?.pluginIds ? { ...snapshot.state, plugins: Object.fromEntries(Object.entries(snapshot.state.plugins)
+      .filter(([pluginId]) => params.pluginIds!.includes(pluginId))) } : snapshot.state,
     snapshot.materializationIdsByPluginId,
     snapshot.approvedAuthorityManifestsByPluginId,
   );

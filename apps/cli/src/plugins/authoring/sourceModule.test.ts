@@ -11,7 +11,7 @@ import { defineContributionProtocol } from '@happier-dev/plugin-sdk/contribution
 import { defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
 import { serializeCanonicalPluginManifest } from '@/plugins/manifest/serialize';
 import { classifyPluginAuthorDaemonBuild } from './toolchain';
-import { resolvePluginAuthorWorkspaceAliases } from './hostSdkResolution';
+import { resolvePluginAuthorWorkspaceLoadOptions } from './hostSdkResolution';
 import { evaluatePluginDevelopmentCandidate, evaluatePluginAuthorStagingSource, evaluatePluginAuthorSource, projectEvaluatedPluginDevelopmentSource, projectPluginAuthorModule, resolvePluginAuthorStagingModule, resolvePluginAuthoringSource, resolvePluginAuthorSourceEntrypoint } from './sourceModule';
 
 function projectDefinedPlugin(defined: ReturnType<typeof definePlugin>) {
@@ -65,7 +65,7 @@ describe('plugin author source module owner', () => {
         'export function activate() {}',
       ].join('\n');
       await writeFile(join(dependency, 'src/index.ts'), 'export const marker: string = "source";');
-      const aliases = await resolvePluginAuthorWorkspaceAliases(root);
+      const { aliases } = await resolvePluginAuthorWorkspaceLoadOptions(root);
       expect(aliases).not.toHaveProperty('@happier-dev/devplug-unrelated');
       expect(aliases['@happier-dev/devplug-protocol/schema-63']).toBe(join(dependency, 'src/index.ts'));
       let aliasTargetReads = 0;
@@ -95,7 +95,8 @@ describe('plugin author source module owner', () => {
   it.each(['channels', 'channel-email'])('evaluates the current %s workspace with its source SDK and protocol', async (name) => {
     const root = fileURLToPath(new URL(`../../../../../packages/plugins/${name}/`, import.meta.url));
     const aliasStart = performance.now();
-    const aliases = await resolvePluginAuthorWorkspaceAliases(root);
+    const { aliases } = await resolvePluginAuthorWorkspaceLoadOptions(root);
+    console.info('DEVPLUG alias measurement', JSON.stringify({ name, elapsedMs: performance.now() - aliasStart, aliases: Object.keys(aliases).length }));
     if (name === 'channels') {
       const paths = workspaceSourceCompilerPaths(await readWorkspacePackages(fileURLToPath(new URL('../../../../../', import.meta.url))));
       const fullAliases = Object.fromEntries(Object.entries(paths).map(([specifier, targets]) => [specifier, targets[0]]));
@@ -107,6 +108,7 @@ describe('plugin author source module owner', () => {
           createJiti(import.meta.url, { alias: table, fsCache: false });
           constructions.push({ elapsedMs: performance.now() - start, cpu: process.cpuUsage(cpuStart) });
         }
+        console.info('DEVPLUG construction measurement', JSON.stringify({ mode, aliases: Object.keys(table).length, constructions }));
       }
     }
     for (const observedRevision of [1, 2]) {
@@ -129,8 +131,24 @@ describe('plugin author source module owner', () => {
       } finally {
         maxLagMs = Math.max(maxLagMs, performance.now() - lastTick);
         clearInterval(heartbeat);
+        console.info('DEVPLUG candidate measurement', JSON.stringify({ name, observedRevision, elapsedMs: performance.now() - start, maxLagMs, cpu: process.cpuUsage(cpuStart) }));
       }
     }
+  }, 120_000);
+
+  it('prepares the Workbench source and bundled entries with the same Account Collections', async () => {
+    const root = fileURLToPath(new URL('../../../../../packages/plugins/database-workbench/', import.meta.url));
+    const source = await evaluatePluginDevelopmentCandidate({
+      locator: root,
+      sourceAuthority: { kind: 'development', registeredRootId: 'workbench', canonicalRoot: root, observedRevision: 1 },
+    });
+    const bundled = projectPluginAuthorModule(await import('@happier-dev/plugins-database-workbench'));
+    const collectionIds = ['database-connections', 'saved-database-queries'];
+
+    expect(source.evaluated.manifest.contributes.accountCollections.map(({ id }) => id).sort()).toEqual(collectionIds);
+    expect(bundled.manifest.contributes.accountCollections).toEqual(source.evaluated.manifest.contributes.accountCollections);
+    expect(Object.keys(source.graph.module.collectionMigrations).sort()).toEqual(collectionIds);
+    expect(bundled.module.collectionMigrations).toEqual(source.graph.module.collectionMigrations);
   }, 120_000);
 
   it('admits the external Composer author manifest to the public daemon build path', async () => {
@@ -173,7 +191,7 @@ describe('plugin author source module owner', () => {
     ].join('\n');
     await writeFile(entryPath, source(true), 'utf8');
     await expect(evaluatePluginAuthorSource({ locator: entryPath }))
-      .rejects.toThrow(/value\.contributes\.actions\[0\]\.input\.schema\.parse must contain strict JSON data/u);
+      .rejects.toThrow(/value\.contributes\.actions\[0\]\.input\.schema\.jsonSchema must be an enumerable data property/u);
     const correctedEntryPath = join(root, 'corrected.ts');
     await writeFile(correctedEntryPath, source(false), 'utf8');
     const evaluated = await evaluatePluginAuthorSource({ locator: correctedEntryPath });
@@ -349,7 +367,10 @@ describe('plugin author source module owner', () => {
       // The package declares the SDK but nothing prepared it; the host alias
       // must not substitute for the declared dependency closure.
       await expect(evaluatePluginAuthorSource({ locator: packageRoot }))
-        .rejects.toThrow(/@happier-dev\/plugin-sdk/);
+        .rejects.toMatchObject({
+          code: 'PLUGIN_DAEMON_MODULE_LOAD_FAILED',
+          details: { cause: { phase: 'resolve', code: 'MODULE_NOT_FOUND', specifier: '@happier-dev/plugin-sdk' } },
+        });
     } finally {
       await rm(packageRoot, { recursive: true, force: true });
     }

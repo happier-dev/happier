@@ -1,6 +1,7 @@
 import * as React from 'react';
-import type { FeatureDecision } from '@happier-dev/protocol';
+import type { FeatureDecision } from '@happier-dev/protocol/features/decision';
 import type { VerifiedRunnerArtifactV1 } from '@happier-dev/protocol/ephemeralRunner/runnerArtifact';
+import type { RunnerArtifactPublicationFailureV1 } from '@happier-dev/protocol/ephemeralRunner/errors';
 
 import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
@@ -8,6 +9,7 @@ import {
     createRunnerActivationClient,
     type RunnerActivationClient,
     type RunnerActivationClientErrorCode,
+    type RunnerActivationClientError,
 } from '@/sync/api/ephemeralRunner/runnerActivationClient';
 import type { ServerProfile } from '@/sync/domains/server/serverProfiles';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -33,7 +35,8 @@ export type TemporaryComputerUnavailableReason =
 
 export type TemporaryComputerAvailability =
     | Readonly<{ status: 'loading'; retry: () => void }>
-    | Readonly<{ status: 'unavailable'; reason: TemporaryComputerUnavailableReason; retry: () => void }>
+    | Readonly<{ status: 'unavailable'; reason: TemporaryComputerUnavailableReason;
+        publicationFailure?: RunnerArtifactPublicationFailureV1; retry: () => void }>
     | Readonly<{
         status: 'available';
         artifacts: readonly VerifiedRunnerArtifactV1[];
@@ -86,6 +89,8 @@ export function useTemporaryComputerAvailability(input: Readonly<{
     accountScope: ServerAccountScope | null;
     profile: ServerProfile | null;
     interactive: boolean;
+    /** A retained, hidden composer has no destination picker to populate. */
+    enabled?: boolean;
 }>): TemporaryComputerAvailability {
     const decision = useFeatureDecision('sessions.ephemeralRunner', {
         scopeKind: 'spawn',
@@ -114,7 +119,7 @@ export function useTemporaryComputerAvailability(input: Readonly<{
     }> | null>(null);
 
     React.useEffect(() => {
-        if (eligibility !== 'eligible' || !input.serverId || !input.profile || !input.accountScope) return;
+        if (input.enabled === false || eligibility !== 'eligible' || !input.serverId || !input.profile || !input.accountScope) return;
         // A superseded Home or an unmounted picker cancels its safe projection
         // read at the transport: a canceled read is not a typed unavailability.
         const abortController = new AbortController();
@@ -134,17 +139,17 @@ export function useTemporaryComputerAvailability(input: Readonly<{
                     ? { status: 'available', artifacts: projection.artifacts, client, retry }
                     : { status: 'unavailable', reason: 'artifact_unavailable', retry },
             });
-        }).catch((error: unknown) => {
+        }).catch((error: RunnerActivationClientError) => {
             if (abortController.signal.aborted) return;
-            const reason = error && typeof error === 'object' && 'code' in error
-                ? String(error.code) as RunnerActivationClientErrorCode
-                : 'request_failed';
-            setLoaded({ contextKey: projectionContextKey, result: { status: 'unavailable', reason, retry } });
+            const reason = error?.code ?? 'request_failed';
+            setLoaded({ contextKey: projectionContextKey, result: { status: 'unavailable', reason, retry,
+                ...(error?.publicationFailure ? { publicationFailure: error.publicationFailure } : {}),
+            } });
         });
         return () => {
             abortController.abort(new Error('runner_artifact_projection_read_superseded'));
         };
-    }, [eligibility, input.accountScope?.accountId, input.accountScope?.serverId, input.profile, input.serverId, projectionContextKey, retry]);
+    }, [eligibility, input.accountScope?.accountId, input.accountScope?.serverId, input.enabled, input.profile, input.serverId, projectionContextKey, retry]);
 
     if (eligibility === 'loading') return { status: 'loading', retry };
     if (eligibility !== 'eligible') return { status: 'unavailable', reason: eligibility, retry };

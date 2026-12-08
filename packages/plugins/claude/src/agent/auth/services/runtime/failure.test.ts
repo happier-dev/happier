@@ -1,9 +1,29 @@
+import { createClaudeConnectedServiceRuntimeAuthAdapter } from './failure.js';
 import { buildConnectedServiceCredentialRecord } from '@happier-dev/protocol';
 import { describe, expect, it, vi } from 'vitest';
 
 import { CLAUDE_CODE_RECOMMENDED_OAUTH_SCOPE } from '../native/scopes.js';
 
 describe('canonical Claude failure evidence', () => {
+  it.each([
+    { entry: 'assistant', text: "You've hit your weekly limit · resets Nov 9, 4pm (Europe/Amsterdam)", resetAtMs: Date.parse('2026-11-09T15:00:00Z') },
+    { entry: 'result', text: "You've hit your weekly limit · resets Nov 9, 4pm (Europe/Amsterdam)", resetAtMs: Date.parse('2026-11-09T15:00:00Z') },
+    { entry: 'result', text: "You've hit your weekly limit · resets when available", resetAtMs: null },
+  ] as const)('classifies the native SDK $entry weekly failure with its provider reset', ({ entry, text, resetAtMs }) => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-07T09:00:00Z'));
+    try {
+      const error = entry === 'assistant'
+        ? { type: 'assistant', error: 'rate_limit', message: { role: 'assistant', content: [{ type: 'text', text }] } }
+        : { type: 'result', subtype: 'error_during_execution', is_error: true, errors: [text] };
+      expect(createClaudeConnectedServiceRuntimeAuthAdapter().classifyRuntimeAuthFailure({
+        target: { agentId: 'claude' },
+        selection: { serviceId: 'happier.agent.claude/claude-subscription', profileId: 'issued-profile', groupId: 'issued-pool' },
+        error,
+      })).toMatchObject({ kind: 'usage_limit', limitCategory: 'usage_limit', resetsAtMs: resetAtMs,
+        serviceId: 'happier.agent.claude/claude-subscription', profileId: 'issued-profile', groupId: 'issued-pool' });
+    } finally { clock.mockRestore(); }
+  });
+
   it('retains source organization with the selected provider user', async () => {
     const { classifyClaudeConnectedServiceRuntimeAuthFailure } = await import('./failure.js');
     expect(classifyClaudeConnectedServiceRuntimeAuthFailure({
@@ -170,7 +190,7 @@ describe('Claude runtime auth service classification', () => {
       selection: { serviceId: 'claude-subscription', activeProfileId: 'team', groupId: 'coders' },
       error: { status: 429, error: { type: 'rate_limit_error', retryAfterMs: 1500 } },
     });
-    expect(result).toMatchObject({ kind: 'usage_limit', retryAfterMs: 1500 });
+    expect(result).toMatchObject({ kind: 'rate_limit', limitCategory: 'rate_limit', quotaScope: 'unknown', resetsAtMs: null, retryAfterMs: 1500 });
     expect(result?.providerLimitId).toBeNull();
   });
   it('attaches source provider account identity and group generation to runtime usage-limit classifications', async () => {
@@ -301,6 +321,9 @@ describe('Claude runtime auth service classification', () => {
         credential,
         selection,
       });
+
+      await expect(adapter.materializeActiveProfile({ target: { agentId: 'claude' }, selection }))
+        .resolves.toMatchObject({ supported: true, supportsInTurnApply: true });
 
       expect(adapter.canHotApply({
         target: { agentId: 'claude' },
@@ -639,7 +662,7 @@ describe('Claude runtime auth service classification', () => {
     });
   });
 
-  it('classifies Retry-After HTTP dates with reset and relative retry timing', async () => {
+  it('keeps Retry-After HTTP dates as retry timing without inventing a quota reset', async () => {
     const { classifyClaudeConnectedServiceRuntimeAuthFailure } = await import('./index.js');
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-05-17T12:00:00.000Z'));
@@ -660,15 +683,15 @@ describe('Claude runtime auth service classification', () => {
       });
 
       expect(result).toMatchObject({
-        kind: 'usage_limit',
-        limitCategory: 'usage_limit',
+        kind: 'rate_limit',
+        limitCategory: 'rate_limit',
         serviceId: 'claude-subscription',
         profileId: 'work',
         groupId: 'main',
-        resetsAtMs: resetAtMs,
+        resetsAtMs: null,
         retryAfterMs: 30_000,
         rateLimits: expect.objectContaining({
-          resetAtMs,
+          resetAtMs: null,
           retryAfterMs: 30_000,
         }),
       });
@@ -769,6 +792,10 @@ describe('Claude runtime auth service classification', () => {
       CLAUDE_CODE_OAUTH_TOKEN: 'ambient-oauth-token',
       CLAUDE_CODE_OAUTH_REFRESH_TOKEN: 'ambient-refresh-token',
       CLAUDE_CODE_OAUTH_SCOPES: 'user:inference',
+      CLAUDE_CODE_USE_VERTEX: '1',
+      CLAUDE_CODE_USE_BEDROCK: '1',
+      GOOGLE_APPLICATION_CREDENTIALS: '/machine/vertex-credentials.json',
+      AWS_ACCESS_KEY_ID: 'machine-aws-key',
       CUSTOM_RUNTIME_ENV: 'keep',
     };
 
@@ -779,6 +806,13 @@ describe('Claude runtime auth service classification', () => {
       CLAUDE_CONFIG_DIR: '/tmp/happier-claude-materialized',
       CUSTOM_RUNTIME_ENV: 'keep',
     });
+  });
+
+  it('preserves explicitly selected Machine cloud authentication when no Connected Account is bound', async () => {
+    const isolateClaudeRuntimeAuthEnv = readRuntimeAuthEnvIsolator(await import('./index.js'));
+    const env = { CLAUDE_CODE_USE_VERTEX: '1', CLAUDE_CODE_USE_BEDROCK: '1',
+      GOOGLE_APPLICATION_CREDENTIALS: '/machine/vertex-credentials.json', AWS_ACCESS_KEY_ID: 'machine-aws-key' };
+    expect(isolateClaudeRuntimeAuthEnv({ ...env })).toEqual(env);
   });
 
   it('preserves only Claude subscription OAuth when no materialized key list is available', async () => {
@@ -909,5 +943,18 @@ describe('Claude runtime auth service classification', () => {
     });
     expect(JSON.stringify(diagnostic)).not.toContain('secret');
     expect(JSON.stringify(diagnostic)).not.toContain('/Users/test/.claude');
+  });
+});
+
+
+describe('Claude issued request attribution', () => {
+  it('retains explicit unknown request identity and separate provider organization proof', () => {
+    const adapter = createClaudeConnectedServiceRuntimeAuthAdapter();
+    expect(adapter.classifyRuntimeAuthFailure({target: {agentId: 'claude'},
+      selection: {serviceId: 'happier.agent.claude/claude-subscription', activeProfileId: 'issued-profile',
+        sourceProviderAccountId: null, sourceProviderOrganizationId: null, providerReportedOrganizationId: 'org-proof'},
+      error: {error: 'rate_limit_error', apiErrorStatus: 429, message: 'Usage limit reached'},
+    })).toMatchObject({profileId: 'issued-profile', sourceProviderAccountId: null,
+      sourceProviderOrganizationId: null, providerReportedOrganizationId: 'org-proof'});
   });
 });

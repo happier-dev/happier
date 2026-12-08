@@ -4,7 +4,6 @@ import type {
   VoiceProviderSettingsEnvelopeV1,
   VoiceProviderSettingsJsonValueV1,
 } from '../realtime/providerSettings.js';
-import { VoiceProviderContributionSchema } from '../../plugins/contributions/voiceProviders.js';
 import { buildQualifiedPluginContributionKey, createPluginContributionIdentity } from '../../plugins/contributionIdentity.js';
 
 import {
@@ -12,6 +11,7 @@ import {
 } from './localDirect.js';
 import {
   stripLegacyLocalConversationOwnership,
+  normalizeLegacyLocalConversationInput,
   VoiceLocalConversationSchema,
 } from './localConversation.js';
 export type BundledVoiceSettingsContribution = Readonly<{ pluginId: string; providerId: string; declaration: import('../../plugins/contributions/voiceProviders.js').VoiceProviderContribution }>;
@@ -21,6 +21,46 @@ import {
   type ReleasedVoiceLegacyProjectionContext,
   type ReleasedVoiceLegacyRootMigration,
 } from './migrations/releasedVoiceSettingsCompatibility.js';
+
+import { HAPPIER_HOSTED_VOICE_CONTRIBUTION, HAPPIER_HOSTED_VOICE_PROVIDER_ID } from './hostedConversation.js';
+export {
+  HAPPIER_HOSTED_VOICE_CONTRIBUTION,
+  HAPPIER_HOSTED_VOICE_IDENTITY,
+  HAPPIER_HOSTED_VOICE_PROVIDER_ID,
+  OPENAI_REALTIME_VOICE_ENGINE_FIELDS,
+} from './hostedConversation.js';
+
+export const PREVIOUS_HOSTED_VOICE_PROVIDER_ID = 'happier.voice.openai/realtime-openai';
+
+/** Read the explicit paid mode written by earlier 0.3 builds. BYOK and unknown schemas stay with their owner. */
+export function migrateHostedVoiceProviderEnvelope(
+  providers: Record<string, VoiceProviderSettingsEnvelopeV1>,
+  catalog: VoiceProviderSettingsCatalog,
+  hasExplicitHostedEnvelope: boolean,
+): boolean {
+  const previous = providers[PREVIOUS_HOSTED_VOICE_PROVIDER_ID];
+  const owner = catalog.get(HAPPIER_HOSTED_VOICE_PROVIDER_ID);
+  if (!owner || previous?.schemaVersion !== 1 || typeof previous.config !== 'object'
+    || previous.config === null || !('billingMode' in previous.config) || previous.config.billingMode !== 'happier') return false;
+  const { billingMode: _legacyMode, providerConnectionId, ...config } = previous.config;
+  const admitted = owner.parseStoredConfig(config);
+  if (admitted === null) return false;
+  if (!hasExplicitHostedEnvelope) {
+    providers[HAPPIER_HOSTED_VOICE_PROVIDER_ID] = {
+      schemaVersion: owner.currentSchemaVersion,
+      config: cloneJson(admitted),
+    };
+  }
+  const external = catalog.get(PREVIOUS_HOSTED_VOICE_PROVIDER_ID);
+  if (external) {
+    providers[PREVIOUS_HOSTED_VOICE_PROVIDER_ID] = {
+      schemaVersion: external.currentSchemaVersion,
+      config: cloneJson({ ...config, billingMode: 'byo', ...(typeof providerConnectionId === 'string'
+        ? { providerConnectionId } : {}) }),
+    };
+  }
+  return true;
+}
 
 export type VoiceProviderLegacyRootMigration = ReleasedVoiceLegacyRootMigration;
 
@@ -84,10 +124,6 @@ export function createExternalVoiceProviderSettingsOwner(
   });
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 function cloneJson(value: unknown): VoiceProviderSettingsJsonValueV1 {
   return JSON.parse(JSON.stringify(value)) as VoiceProviderSettingsJsonValueV1;
 }
@@ -130,7 +166,7 @@ function createBuiltInOwners(): readonly VoiceProviderSettingsOwner[] {
         return parsed.success ? stripLegacyLocalConversationOwnership(parsed.data) : null;
       },
       parseStoredConfig(config: unknown) {
-        const parsed = createStoredReadSchema(VoiceLocalConversationSchema).safeParse(config);
+        const parsed = createStoredReadSchema(VoiceLocalConversationSchema).safeParse(normalizeLegacyLocalConversationInput(config));
         return parsed.success ? stripLegacyLocalConversationOwnership(parsed.data) : null;
       },
       migrateLegacy: localConversationCompatibility.migrateLegacy,
@@ -140,17 +176,39 @@ function createBuiltInOwners(): readonly VoiceProviderSettingsOwner[] {
   ]);
 }
 
-function extractBundledOwner(raw: unknown): VoiceProviderSettingsOwner | null {
-  if (!isRecord(raw) || typeof raw.pluginId !== 'string') return null;
-  const publicDeclaration = VoiceProviderContributionSchema.safeParse(raw.declaration);
-  if (publicDeclaration.success
-    && publicDeclaration.data.settings !== undefined) {
+/**
+ * Bundled declarations are generated in their admitted form: plugin manifest
+ * ingestion admits them at build time and the generator's test loads every
+ * generated declaration through VoiceProviderContributionSchema. Startup builds
+ * this catalog for the first Account settings parse, so it does not re-admit them.
+ */
+function extractBundledOwner(raw: Pick<BundledVoiceSettingsContribution, 'pluginId' | 'declaration'>): VoiceProviderSettingsOwner | null {
+  const declaration = raw.declaration;
+  if (declaration.settings !== undefined) {
     const providerId = buildQualifiedPluginContributionKey(createPluginContributionIdentity({
       pluginId: raw.pluginId,
-      localId: publicDeclaration.data.id,
+      localId: declaration.id,
     }));
-    const settings = createExternalVoiceProviderSettingsDescriptor(publicDeclaration.data.settings);
+    const settings = createExternalVoiceProviderSettingsDescriptor(declaration.settings);
     const releasedCompatibility = getReleasedVoiceSettingsCompatibility(providerId, settings);
+    const parseStoredConfig = (config: unknown) => {
+      // Older OpenAI V1 envelopes predate either hosted billing or the custom Provider reference.
+      // Project only those later defaults so invalid values and other missing fields still fail.
+      if (providerId === PREVIOUS_HOSTED_VOICE_PROVIDER_ID && settings.schemaVersion === 1
+        && config && typeof config === 'object' && !Array.isArray(config)) {
+        const { billingMode, providerConnectionId } = settings.defaultConfig;
+        const missingBillingMode = billingMode !== undefined && !Object.hasOwn(config, 'billingMode');
+        const missingProviderConnection = providerConnectionId !== undefined && !Object.hasOwn(config, 'providerConnectionId');
+        if (missingBillingMode || missingProviderConnection) {
+          return settings.parseStoredConfig({
+            ...(missingBillingMode ? { billingMode } : {}),
+            ...(missingProviderConnection ? { providerConnectionId } : {}),
+            ...config,
+          });
+        }
+      }
+      return settings.parseStoredConfig(config);
+    };
     return Object.freeze({
       providerId,
       currentSchemaVersion: settings.schemaVersion,
@@ -160,7 +218,7 @@ function extractBundledOwner(raw: unknown): VoiceProviderSettingsOwner | null {
         : settings.defaultConfig),
       legacyDefaultSelection: releasedCompatibility?.legacyDefaultSelection === true,
       parseConfig: settings.parseConfig,
-      parseStoredConfig: settings.parseStoredConfig,
+      parseStoredConfig,
       ...(releasedCompatibility?.readLegacySecret
         ? { readLegacySecret: releasedCompatibility.readLegacySecret }
         : {}),
@@ -171,12 +229,12 @@ function extractBundledOwner(raw: unknown): VoiceProviderSettingsOwner | null {
         return parsed === null ? null : Object.freeze({ ...migrated, config: parsed });
       },
       projectLegacy(config, context) {
-        const parsed = settings.parseStoredConfig(config);
+        const parsed = parseStoredConfig(config);
         return parsed === null ? null : releasedCompatibility?.projectLegacy(parsed, context) ?? null;
       },
       mergeLegacy(currentConfig, migratedConfig) {
-        const current = settings.parseStoredConfig(currentConfig);
-        const migrated = settings.parseStoredConfig(migratedConfig);
+        const current = parseStoredConfig(currentConfig);
+        const migrated = parseStoredConfig(migratedConfig);
         if (current === null || migrated === null) return null;
         const merged = releasedCompatibility?.mergeLegacy(current, migrated) ?? migrated;
         return settings.parseConfig(merged);
@@ -197,14 +255,14 @@ export function resolveBundledVoiceProviderSettingsOwner(
     declaration?: import('../../plugins/contributions/voiceProviders.js').VoiceProviderContribution;
   }>,
 ): VoiceProviderSettingsOwner | null {
-  return extractBundledOwner(raw);
+  return raw.declaration ? extractBundledOwner({ pluginId: raw.pluginId, declaration: raw.declaration }) : null;
 }
 
 export function createVoiceProviderSettingsCatalog(input: Readonly<{
   bundledContributions: readonly BundledVoiceSettingsContribution[];
 }>): VoiceProviderSettingsCatalog {
   const owners = [...createBuiltInOwners()];
-  for (const contribution of input.bundledContributions) {
+  for (const contribution of [...input.bundledContributions, HAPPIER_HOSTED_VOICE_CONTRIBUTION]) {
     const owner = extractBundledOwner(contribution);
     if (owner) owners.push(owner);
   }

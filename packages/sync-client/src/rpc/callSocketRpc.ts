@@ -1,4 +1,6 @@
-import { resolveSocketRpcSessionAuthorization, SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS, SocketRpcTimeoutMsSchema } from '@happier-dev/protocol/socketRpc';
+import { createRequestOrigin, encodeRequestOrigin, type RequestOrigin } from '@happier-dev/protocol/telemetryRequestOrigin';
+import { isPluginError } from '@happier-dev/protocol/plugins/errors';
+import { resolveSessionBrowserRpcCapabilityV1, resolveSocketRpcSessionAuthorization, SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS, SocketRpcTimeoutMsSchema } from '@happier-dev/protocol/socketRpc';
 import { ANSWERING_CLIENT_RPC_PREFIX_V1, SocketRpcAnsweringClientV1Schema, type SocketRpcAnsweringClientV1 } from '@happier-dev/protocol/socketRpc';
 import type { SocketRpcAuthorizationContext } from '@happier-dev/protocol/socketRpc';
 import { SOCKET_RPC_EVENTS, SessionTransferRoutingV1Schema, SocketRpcSessionActionAuthorizationContextSchema, WorkspaceSyncSourceRoutingV1Schema, WorkspaceSyncTargetRoutingV1Schema, WorkspaceSyncSourceWriterTargetRoutingV1Schema, isSessionActionRpcMethodV1 } from '@happier-dev/protocol/socketRpc';
@@ -6,25 +8,99 @@ import type { SessionTransferRoutingV1, SocketRpcRequestPayload, WorkspaceSyncSo
 import { socketRpcCodec, type SocketRpcContent } from './socketRpcCodec.js';
 import { markRpcRequestDisposition, readRpcRequestDisposition } from './rpcDisposition.js';
 import { createSocketRpcAbortError, createSocketRpcRequestId, issueSocketRpcCallWithCancellation, raceSocketIoAckTimeout } from './socketRpcCancellation.js';
-import { ExternalActionRequestEnvelopeSchema, type ExternalActionRequestEnvelope } from '@happier-dev/protocol/actions/externalActionApi';
-import { isReadOnlyMachineRpcMethod } from '@happier-dev/protocol/actions/actionSpecs';
+import type { ExternalActionRequestEnvelope } from '@happier-dev/protocol/actions/externalActionApi';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { readStructuredMessageActionRoutingV1 } from '@happier-dev/protocol/plugins/actions/daemonInvocationV1';
 import { createRpcCallError, RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
-import { readProjectServiceMoveChildEffectV1 } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
+import { readOriginalActionEnvelopeMachineRpcKindV1, supportsSocketRpcResponseContentV1 } from '@happier-dev/protocol/socketRpc';
 import { WorkspaceSyncSourceExecutionV1Schema, WorkspaceSyncSeedRoutingV1Schema,
   type WorkspaceSyncSourceExecutionV1, type WorkspaceSyncSeedRoutingV1 } from '@happier-dev/protocol/socketRpc';
+import { SocketRpcContinuationDeliveryV1Schema, type SocketRpcContinuationReturnV1 } from '@happier-dev/protocol/socketRpc';
 
-export type SocketRpcAckScope = Readonly<{
-  emit?(event: string, ...args: unknown[]): unknown;
-  emitWithAck?(event: string, ...args: unknown[]): Promise<unknown>;
+export type SocketRpcAckScope<Event extends string = string> = Readonly<{
+  emit?(event: Event, ...args: unknown[]): unknown;
+  emitWithAck?(event: Event, ...args: unknown[]): Promise<unknown>;
 }>;
-export type SocketRpcSocket = SocketRpcAckScope & Readonly<{
+
+type CancelEvent = typeof SOCKET_RPC_EVENTS.CANCEL;
+type CallEvent = typeof SOCKET_RPC_EVENTS.CALL;
+type ContinuationEvent = typeof SOCKET_RPC_EVENTS.CONTINUATION;
+
+type SocketRpcAckTransport<Event extends string = string> = SocketRpcAckScope<Event> & Readonly<{
   connected?: boolean;
-  emit(event: string, ...args: unknown[]): unknown;
-  timeout?(timeoutMs: number): SocketRpcAckScope;
+  emit(event: Event | CancelEvent, ...args: unknown[]): unknown;
+  timeout?(timeoutMs: number): SocketRpcAckScope<Event>;
   /** Retain a pooled transport independently of its logical caller until native ACK settlement. */
   retain?(): () => void;
 }>;
+
+export type SocketRpcSocket = SocketRpcAckTransport<CallEvent> & Readonly<{
+  emit(event: CallEvent | CancelEvent | ContinuationEvent, ...args: unknown[]): unknown;
+  on?(event: ContinuationEvent, listener: (...args: unknown[]) => void): unknown;
+  off?(event: ContinuationEvent, listener: (...args: unknown[]) => void): unknown;
+}>;
+
+export type SocketRpcContinuationCall = (params: unknown) => Promise<unknown>;
+export type SocketRpcContinuationHandler = ((params: unknown, call: SocketRpcContinuationCall) => Promise<unknown>) & { dispose?(): void };
+
+/** A live call's existing codec and relay-selected peer; no operation or credential is created. */
+export function createSocketRpcContinuation(input: Readonly<{
+  socket: SocketRpcSocket; requestId: string; method: string; content: SocketRpcContent;
+  returnTo?: SocketRpcContinuationReturnV1; signal?: AbortSignal; onRequest: SocketRpcContinuationHandler;
+}>) {
+  if (!input.socket.on || !input.socket.off) throw new Error('RPC continuation transport is unavailable');
+  let selectedSocketId = input.returnTo?.socketId;
+  let disposed = false;
+  const pending = new Map<string, { resolve(value: unknown): void; reject(error: unknown): void }>();
+  const send = (callId: string, params: unknown, reply?: true, notification?: true) => input.socket.emit(SOCKET_RPC_EVENTS.CONTINUATION, {
+    requestId: input.requestId, callId, params, ...(reply ? { reply } : {}), ...(notification ? { notification } : {}),
+    ...(input.returnTo ? { returnTo: input.returnTo } : {}),
+  });
+  const notify = async (value: unknown): Promise<void> => {
+    if (disposed || !selectedSocketId) throw createSocketRpcAbortError();
+    const callId = Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+    const encoded = await socketRpcCodec.encodeParams(input.content, value, { method: input.method, callId });
+    if (!disposed) send(callId, encoded, undefined, true);
+  };
+  const call: SocketRpcContinuationCall = async value => {
+    if (disposed || !selectedSocketId) throw createSocketRpcAbortError();
+    const callId = Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+    const encoded = await socketRpcCodec.encodeParams(input.content, value, { method: input.method, callId });
+    if (disposed) throw createSocketRpcAbortError();
+    const ack = await new Promise<unknown>((resolve, reject) => {
+      pending.set(callId, { resolve, reject });
+      try { send(callId, encoded); } catch (error) { pending.delete(callId); reject(error); }
+    });
+    return socketRpcCodec.decodeResult(input.content, ack, callId);
+  };
+  const listener = (value: unknown) => {
+    const delivery = SocketRpcContinuationDeliveryV1Schema.safeParse(value);
+    if (!delivery.success || delivery.data.requestId !== input.requestId || disposed) return;
+    if ('selectedSocketId' in delivery.data) {
+      // Only the relay emits selection deliveries; callers submit frame schema instead.
+      if (!input.returnTo && selectedSocketId === undefined) selectedSocketId = delivery.data.selectedSocketId;
+      return;
+    }
+    if (delivery.data.senderSocketId !== selectedSocketId) return;
+    const frame = delivery.data;
+    if (frame.reply) {
+      const waiter = pending.get(frame.callId);
+      if (waiter) { pending.delete(frame.callId); waiter.resolve(frame.params); }
+      return;
+    }
+    void (async () => {
+      const decoded = await socketRpcCodec.decodeRequestParams(input.content, frame.params, input.method);
+      if (decoded.callId !== null && decoded.callId !== frame.callId) throw new Error('RPC continuation correlation mismatch');
+      const result = await input.onRequest(decoded.params, call);
+      if (!disposed && !frame.notification) send(frame.callId, { ok: true, result: await socketRpcCodec.encodeResponse(input.content, result, decoded.callId) }, true);
+    })().catch(() => { if (!disposed && !frame.notification) send(frame.callId, { ok: false, error: 'RPC continuation failed', errorCode: RPC_ERROR_CODES.FORBIDDEN }, true); });
+  };
+  const cancel = () => { for (const waiter of pending.values()) waiter.reject(createSocketRpcAbortError()); pending.clear(); };
+  input.socket.on(SOCKET_RPC_EVENTS.CONTINUATION, listener);
+  input.signal?.addEventListener('abort', cancel, { once: true });
+  return { call, notify, dispose() { disposed = true; cancel(); input.signal?.removeEventListener('abort', cancel);
+    input.socket.off!(SOCKET_RPC_EVENTS.CONTINUATION, listener); } };
+}
 
 /** Local native observation, distinct from identically worded remote error ACKs. */
 class SocketRpcDisconnectedError extends RpcError {
@@ -35,12 +111,12 @@ class SocketRpcDisconnectedError extends RpcError {
   }
 }
 
-function prepareSocketRpcEmission(socket: SocketRpcSocket, nativeTimeout: number | undefined) {
+function prepareSocketRpcEmission<Event extends string>(socket: SocketRpcAckTransport<Event>, nativeTimeout: number | undefined) {
   // Socket.IO 4.8.3: timeout() returns the physical socket even through the
   // scoped pool; undefined clears the per-emit override without adding a timer.
   // sendBuffer is public, but acks is private. Keep that boundary here: emit
   // buffers synchronously, and invoking its ACK wrapper also clears its timer.
-  type BufferedSocket = SocketRpcAckScope & {
+  type BufferedSocket = SocketRpcAckScope<Event> & {
     sendBuffer?: { id?: number; data?: unknown[] }[];
     acks?: Record<number, ((error: Error) => void) | undefined>;
   };
@@ -65,10 +141,11 @@ function prepareSocketRpcEmission(socket: SocketRpcSocket, nativeTimeout: number
     },
   };
 }
-export async function emitWithAckCancellable<T>(params: Readonly<{
-  socket: SocketRpcSocket; event: string; payload: unknown;
+export async function emitWithAckCancellable<T, Event extends string = string>(params: Readonly<{
+  socket: SocketRpcAckTransport<Event>; event: Event; payload: unknown;
   timeoutMs?: number | null; signal?: AbortSignal; requestId?: string; onIssued?: () => void;
   waitForResultOnCancel?: boolean;
+  cancelIssuedRequest?: false;
 }>): Promise<T> {
   let issued = false;
   try {
@@ -87,7 +164,9 @@ export async function emitWithAckCancellable<T>(params: Readonly<{
     return await issueSocketRpcCallWithCancellation<T>({
       signal: params.signal, requestId: params.requestId, onIssued: params.onIssued,
       waitForResultOnCancel: params.waitForResultOnCancel,
-      emitCancel: (requestId) => { params.socket.emit(SOCKET_RPC_EVENTS.CANCEL, { requestId }); },
+      ...(params.cancelIssuedRequest === false ? {} : {
+        emitCancel: (requestId: string) => { params.socket.emit(SOCKET_RPC_EVENTS.CANCEL, { requestId }); },
+      }),
       issue: () => {
         const release = params.socket.retain?.();
         let result: Promise<unknown>;
@@ -128,6 +207,20 @@ export async function emitWithAckCancellable<T>(params: Readonly<{
     throw markRpcRequestDisposition(failure, issued ? 'outcomeUnknown' : 'notSent');
   }
 }
+/** Checks RPC governance first and loads at most one ActionSpec family on disconnect retry. */
+async function isReadOnlyMachineRpcMethodLazy(method: string): Promise<boolean> {
+  const { resolveMachineRpcGovernance } = await import('@happier-dev/protocol/machines/peer/mediation/rpc/governanceV1');
+  const governance = resolveMachineRpcGovernance(method);
+  if (governance.rpcClassification !== 'action_spec_bound') {
+    return governance.readOnly === true;
+  }
+  const { loadActionSpecAsync } = await import('@happier-dev/protocol/actions/actionSpecsAsync');
+  const spec = governance.actionSpecId ? await loadActionSpecAsync(governance.actionSpecId) : undefined;
+  if (spec) return spec.sideEffectClass === 'none' || spec.sideEffectClass === 'read';
+  const { isReadOnlyMachineRpcMethod } = await import('@happier-dev/protocol/actions/actionSpecs');
+  return isReadOnlyMachineRpcMethod(method);
+}
+
 export async function callSocketRpc<R>(params: Readonly<{
   socket: SocketRpcSocket; target: Readonly<{ kind: 'session' | 'machine'; id: string }>;
   method: string; params: unknown; content: SocketRpcContent;
@@ -141,6 +234,7 @@ export async function callSocketRpc<R>(params: Readonly<{
   workspaceSyncSeedRouting?: WorkspaceSyncSeedRoutingV1;
   originalActionEnvelope?: ExternalActionRequestEnvelope;
   signal?: AbortSignal; onIssued?: () => void; requestId?: string;
+  origin?: RequestOrigin;
   /** Send cooperative cancellation while retaining this call's result custody. */
   waitForResultOnCancel?: boolean;
   /** Records the transport reply before asynchronous result admission/decoding. */
@@ -148,11 +242,16 @@ export async function callSocketRpc<R>(params: Readonly<{
   randomBytes?: (length: number) => Uint8Array;
   transportResponseEnvelopeVersion?: SocketRpcRequestPayload['transportResponseEnvelopeVersion'];
   createExternalActionExecution?: (request: Readonly<{ method: string; requestId: string; params: unknown }>) => SocketRpcRequestPayload['externalActionExecution'];
+  onContinuation?: SocketRpcContinuationHandler;
 }>): Promise<R> {
   let acknowledged = false;
+  let continuation: ReturnType<typeof createSocketRpcContinuation> | undefined;
   try {
     if (params.signal?.aborted) throw createSocketRpcAbortError();
     const timeoutMs = SocketRpcTimeoutMsSchema.parse(params.timeoutMs);
+    // Leaving this wait does not withdraw an admitted irreversible debit.
+    const waitOnly = params.target.kind === 'machine' && params.method === RPC_METHODS.DAEMON_CONNECTED_SERVICE_QUOTA_RECOVERY_CREDIT_CONSUME;
+    const waitForResultOnCancel = !waitOnly && params.waitForResultOnCancel;
     const answeringClient = params.answeringClient === undefined ? undefined
       : SocketRpcAnsweringClientV1Schema.parse(params.answeringClient);
     if (answeringClient && params.target.kind !== 'machine') throw new Error('Answering-client routing requires a Machine continuation');
@@ -170,18 +269,18 @@ export async function callSocketRpc<R>(params: Readonly<{
     const workspaceSyncSourceWriterTargetRouting = params.workspaceSyncSourceWriterTargetRouting === undefined
       ? undefined : WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse(params.workspaceSyncSourceWriterTargetRouting);
     const originalActionEnvelope = params.originalActionEnvelope === undefined
-      ? undefined : ExternalActionRequestEnvelopeSchema.parse(params.originalActionEnvelope);
+      ? undefined
+      : (await import('@happier-dev/protocol/actions/externalActionApi')).ExternalActionRequestEnvelopeSchema.parse(params.originalActionEnvelope);
     const workspaceSyncSourceExecution = params.workspaceSyncSourceExecution === undefined
       ? undefined : WorkspaceSyncSourceExecutionV1Schema.parse(params.workspaceSyncSourceExecution);
     const workspaceSyncSeedRouting = params.workspaceSyncSeedRouting === undefined
       ? undefined : WorkspaceSyncSeedRoutingV1Schema.parse(params.workspaceSyncSeedRouting);
     if (workspaceSyncSeedRouting && (params.target.kind !== 'machine' || params.method !== RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE
-      || !params.createExternalActionExecution || !workspaceSyncSourceExecution || workspaceSyncSourceRouting
+      || !params.createExternalActionExecution || workspaceSyncSourceRouting
       || workspaceSyncTargetRouting || workspaceSyncSourceWriterTargetRouting || originalActionEnvelope || transferRouting)) {
-      throw new Error('Seed routing does not match its installed Project export carrier');
+      throw new Error('Seed routing does not match its signed workspace export carrier');
     }
     if (originalActionEnvelope && (params.target.kind !== 'machine'
-      || params.method !== RPC_METHODS.PROJECTS_OPEN && !readProjectServiceMoveChildEffectV1(params.method)
       || !params.createExternalActionExecution)) throw new Error('Original Project envelope does not match its signed carrier');
     if (transferRouting && (params.target.kind !== 'session'
       || transferRouting.sessionId !== params.target.id || transferRouting.method !== params.method)) {
@@ -190,23 +289,38 @@ export async function callSocketRpc<R>(params: Readonly<{
     const callId = Array.from(params.randomBytes ? params.randomBytes(16) : globalThis.crypto.getRandomValues(new Uint8Array(16)),
       byte => byte.toString(16).padStart(2, '0')).join('');
     const method = `${params.target.id}:${params.method}`;
+    const structuredMessageRouting = params.target.kind === 'machine'
+      ? readStructuredMessageActionRoutingV1(params.method, params.params) : null;
     const encoded = await socketRpcCodec.encodeParams(params.content, params.params, { method, callId });
     if (params.signal?.aborted) throw createSocketRpcAbortError();
-    const requestId = params.requestId ?? (params.signal || params.createExternalActionExecution ? createSocketRpcRequestId() : undefined);
+    const requestId = params.requestId ?? (params.signal || params.createExternalActionExecution || params.onContinuation ? createSocketRpcRequestId() : undefined);
+    if (params.onContinuation && requestId) continuation = createSocketRpcContinuation({ socket: params.socket,
+      requestId, method, content: params.content, onRequest: params.onContinuation, ...(params.signal ? { signal: params.signal } : {}) });
+    const sessionBrowserCapability = params.target.kind === 'session'
+      ? resolveSessionBrowserRpcCapabilityV1(params.method) : null;
     const authorization = sessionActionAuthorization ?? (params.target.kind === 'session'
-      ? resolveSocketRpcSessionAuthorization(params.method)
-        ? { kind: SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_WRITE, sessionId: params.target.id } as const
+      ? sessionBrowserCapability || resolveSocketRpcSessionAuthorization(params.method)
+        ? { kind: sessionBrowserCapability === 'readTranscript'
+          ? SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_READ : SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_WRITE,
+          sessionId: params.target.id } as const
         : undefined
       : params.authorization);
     const externalActionExecution = params.createExternalActionExecution && requestId ? params.createExternalActionExecution({ method, requestId, params: encoded }) : undefined;
-    if (originalActionEnvelope && params.method !== RPC_METHODS.PROJECTS_OPEN
-      && (externalActionExecution?.authorization.binding.actionId !== 'projects.service.relocate'
-        || externalActionExecution.effectActionId !== readProjectServiceMoveChildEffectV1(params.method))) {
+    if (originalActionEnvelope && readOriginalActionEnvelopeMachineRpcKindV1({
+      method: params.method, machineId: params.target.id, execution: externalActionExecution,
+      envelope: originalActionEnvelope, params: params.params,
+    }) === null) {
       throw new Error('Original Project envelope does not match its signed carrier');
     }
+    const traceId = requestId ?? createSocketRpcRequestId();
+    const origin = params.origin ?? createRequestOrigin({ process: 'unattributed' });
     const payload: SocketRpcRequestPayload = {
       method: answeringClient ? `${params.target.id}:${ANSWERING_CLIENT_RPC_PREFIX_V1}${params.method}` : method,
       params: encoded,
+      ...(params.content.mode === 'e2ee' && params.content.responseContentVersion === 1
+        && params.target.kind === 'machine' && supportsSocketRpcResponseContentV1(params.method)
+        ? { responseContentVersion: 1 as const } : {}),
+      ...(structuredMessageRouting ? { structuredMessageRouting } : {}),
       ...(answeringClient ? { answeringClient } : {}),
       ...(transferRouting ? { transferRouting } : {}),
       ...(workspaceSyncSourceRouting ? { workspaceSyncSourceRouting } : {}),
@@ -217,14 +331,19 @@ export async function callSocketRpc<R>(params: Readonly<{
       ...(originalActionEnvelope ? { originalActionEnvelope } : {}),
       // requestId also opts into cancellation custody. Ordinary calls need an
       // observational identity without changing their disconnect semantics.
-      ...(requestId ? { requestId } : { traceId: createSocketRpcRequestId() }),
-      ...(params.waitForResultOnCancel ? { waitForResultOnCancel: true } : {}),
+      ...(requestId ? { requestId } : { traceId }),
+      requestOrigin: encodeRequestOrigin({ ...origin, traceId: origin.traceId ?? traceId }),
+      ...(waitForResultOnCancel ? { waitForResultOnCancel: true } : {}),
+      ...(params.onContinuation ? { continuation: true } : {}),
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
       ...(authorization ? { authorization } : {}),
       ...(externalActionExecution ? { externalActionExecution } : {}),
       ...(params.transportResponseEnvelopeVersion === undefined ? {} : { transportResponseEnvelopeVersion: params.transportResponseEnvelopeVersion }),
     };
-    const ack = await emitWithAckCancellable({ ...params, event: SOCKET_RPC_EVENTS.CALL, payload, requestId });
+    const ack = await emitWithAckCancellable<unknown, CallEvent>({
+      ...params, event: SOCKET_RPC_EVENTS.CALL, payload, requestId, waitForResultOnCancel,
+      ...(waitOnly ? { cancelIssuedRequest: false } : {}),
+    });
     acknowledged = true;
     params.onResponse?.(ack);
     const result = await socketRpcCodec.decodeResult(params.content, ack, callId);
@@ -232,14 +351,17 @@ export async function callSocketRpc<R>(params: Readonly<{
     // acknowledgement remains authoritative even if cancellation arrives later.
     return result as R;
   } catch (error) {
+    // A decoded handler rejection is an admitted response, not a lost transport result.
+    if (acknowledged && isPluginError(error)) throw error;
     // A local socket loss interrupts a declared read, not a potentially applied
     // mutation. Preserve issued disposition; unavailable never means notSent.
     // A relay's uncertain ACK or a post-ACK decoding error is not this fact.
-    if (!acknowledged && error instanceof SocketRpcDisconnectedError && isReadOnlyMachineRpcMethod(params.method)) {
+    if (!acknowledged && error instanceof SocketRpcDisconnectedError
+      && await isReadOnlyMachineRpcMethodLazy(params.method)) {
       throw markRpcRequestDisposition(Object.assign(createRpcCallError({
         error: 'Socket disconnected before the read completed', errorCode: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE,
       }), { cause: error }), 'outcomeUnknown');
     }
     throw readRpcRequestDisposition(error) === null ? markRpcRequestDisposition(error, acknowledged ? 'outcomeUnknown' : 'notSent') : error;
-  }
+  } finally { continuation?.dispose(); params.onContinuation?.dispose?.(); }
 }

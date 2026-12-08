@@ -28,6 +28,8 @@ const promptSpy = vi.hoisted(() => vi.fn(async () => modalChoice.promptAnswer));
 const languageMock = vi.hoisted(() => ({ current: 'en' }));
 const shareTextSafeMock = vi.hoisted(() => vi.fn(async () => 'shared' as const));
 const sharingAvailableMock = vi.hoisted(() => ({ current: true }));
+const announceForAccessibility = vi.hoisted(() => vi.fn());
+const accessibilityPlatform = vi.hoisted(() => ({ current: 'web' }));
 const virtualizedBoundary = vi.hoisted(() => ({
     props: null as Record<string, unknown> | null,
     mountLimit: Number.POSITIVE_INFINITY,
@@ -36,20 +38,14 @@ const navigationState = vi.hoisted(() => ({
     focused: true,
 }));
 
-vi.mock('@/components/ui/lists/virtualized', () => ({
-    VirtualizedList: (props: Record<string, unknown>) => {
-        virtualizedBoundary.props = props;
-        const data = ((props.data as readonly unknown[] | undefined) ?? []).slice(0, virtualizedBoundary.mountLimit);
-        const renderItem = props.renderItem as (info: { item: unknown; index: number }) => React.ReactNode;
-        return React.createElement(
-            'VirtualizedList',
-            { testID: props.testID },
-            props.ListHeaderComponent as React.ReactNode,
-            ...data.map((item, index) => renderItem({ item, index })),
-            props.ListFooterComponent as React.ReactNode,
-        );
-    },
-}));
+// Native recycling is the boundary; keep the app's list normalization and adapters real.
+vi.mock('@legendapp/list/react-native', async () => {
+    const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
+    return createLegendListModuleMock({
+        get renderItemLimit() { return virtualizedBoundary.mountLimit; },
+        onCommit: props => { virtualizedBoundary.props = props; },
+    });
+});
 
 // Sharing is a genuine platform boundary. Make its availability explicit so
 // this screen proves the same link handoff as invitation creation on every host.
@@ -67,6 +63,14 @@ vi.mock('@react-navigation/native', async () => {
 });
 
 installSettingsViewCommonModuleMocks({
+    storage: 'real',
+    reactNative: async () => {
+        const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+        return createReactNativeWebMock({
+            Platform: { get OS() { return accessibilityPlatform.current; } },
+            AccessibilityInfo: { announceForAccessibility },
+        });
+    },
     text: async () => {
         const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
         return createTextModuleMock({ getPreferredLanguage: () => languageMock.current });
@@ -101,6 +105,10 @@ const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 const { resetTeamsSnapshotsForTests } = await import('@/sync/store/teams/teamsSnapshots');
 const { resetTeamsDirectoryEngineForTests } = await import('@/sync/engine/teams/teamsDirectoryEngine');
+// Load the real graph after transport installation, before a case owns an act scope.
+const { TeamInvitationsScreen } = await import('./TeamInvitationsScreen');
+const { NavigationContext } = await import('@react-navigation/native');
+const { createNavigationPropMock } = await import('@/dev/testkit/mocks/reactNavigation');
 
 const TEAM_GET_PATH = '/v1/teams/get';
 const INVITATIONS_LIST_PATH = '/v1/teams/invitations/list';
@@ -108,13 +116,10 @@ const INVITATION_REISSUE_PATH = '/v1/teams/invitations/reissue';
 const INVITATION_REVOKE_PATH = '/v1/teams/invitations/revoke';
 
 async function renderInvitations(serverId: string) {
-    const { TeamInvitationsScreen } = await import('./TeamInvitationsScreen');
-    const { NavigationContext, useNavigation } = await import('@react-navigation/native');
-    const { createNavigationPropMock } = await import('@/dev/testkit/mocks/reactNavigation');
     function NativeRoute({ children }: React.PropsWithChildren) {
         // A native navigator publishes a changed context on focus transitions;
         // a plain mutable flag cannot wake the real memoized destination owner.
-        return <NavigationContext.Provider value={createNavigationPropMock(useNavigation())}>{children}</NavigationContext.Provider>;
+        return <NavigationContext.Provider value={createNavigationPropMock({ isFocused: () => navigationState.focused })}>{children}</NavigationContext.Provider>;
     }
     return renderScreen(<TeamInvitationsScreen serverId={serverId} teamId="team-1" />, { wrapper: NativeRoute });
 }
@@ -171,6 +176,65 @@ afterEach(() => {
 });
 
 describe('TeamInvitationsScreen', () => {
+    it.each([
+        { status: 403, code: 'team_authentication_required', message: 'session.access.authenticationRequired', action: 'team-invitations-sign-in' },
+        { status: 503, code: 'team_authentication_unavailable', message: 'teams.credentials.externalApi.authenticationUnavailable', action: null },
+        { status: 503, code: 'unavailable', message: 'teams.errors.loadFailed', action: 'team-invitations-retry' },
+    ])('offers the recovery for the invitation read refusal $code', async ({ status, code, message, action }) => {
+        const serverId = await addManagedHome();
+        harness.answer(serverId, INVITATIONS_LIST_PATH, { status, body: { error: code } });
+        const screen = await renderInvitations(serverId);
+        await waitForTestId(screen, 'team-invitations-unavailable');
+        expect(screen.getTextContent()).toContain(message);
+        expect(screen.findByTestId('team-invitations-sign-in') !== null).toBe(action === 'team-invitations-sign-in');
+        expect(screen.findByTestId('team-invitations-retry') !== null).toBe(action === 'team-invitations-retry');
+    });
+
+    it('refreshes the invitation roster from page one when its cursor expires', async () => {
+        const serverId = await addManagedHome();
+        harness.answer(serverId, INVITATIONS_LIST_PATH, {
+            body: { items: [teamInvitationRowFixture()], nextCursor: 'expired', emailDelivery: 'available', linkDelivery: 'available' },
+        });
+        const screen = await renderInvitations(serverId);
+        await waitForTestId(screen, 'team-invitations-load-more');
+        harness.answer(serverId, INVITATIONS_LIST_PATH, { status: 400, body: { error: 'invalid_team_cursor' } });
+        await screen.pressByTestIdAsync('team-invitations-load-more');
+        await waitForTestId(screen, 'team-invitations-unavailable');
+        expect(screen.getTextContent()).toContain('teams.errors.listCursorExpired');
+        expect(screen.findByTestId('team-invitations-retry')).toBeNull();
+        harness.answer(serverId, INVITATIONS_LIST_PATH, {
+            body: { items: [], nextCursor: null, emailDelivery: 'available', linkDelivery: 'available' },
+        });
+        await screen.pressByTestIdAsync('team-invitations-reload');
+        await vi.waitFor(() => expect(screen.findByTestId('team-invitations-row:invitation-1')).toBeNull());
+        expect(harness.requestsFor(INVITATIONS_LIST_PATH).map(({ input }) =>
+            (input as { cursor?: string | null }).cursor ?? null)).toEqual([null, 'expired', null]);
+    });
+
+    it('keeps observed invitations visible on return until a Home refusal withdraws them', async () => {
+        const serverId = await addManagedHome();
+        const row = 'team-invitations-row:invitation-1';
+        harness.answer(serverId, INVITATIONS_LIST_PATH, {
+            body: { items: [teamInvitationRowFixture()], nextCursor: null, emailDelivery: 'available', linkDelivery: 'available' },
+        });
+        const initial = await renderInvitations(serverId);
+        await waitForTestId(initial, row);
+        await initial.unmount();
+
+        const observedRequests = harness.requestsFor(INVITATIONS_LIST_PATH).length;
+        const fresh = createDeferred<void>();
+        harness.answer(serverId, INVITATIONS_LIST_PATH, { status: 403, respondAfter: fresh.promise });
+        const returned = await renderInvitations(serverId);
+        await vi.waitFor(() => expect(harness.requestsFor(INVITATIONS_LIST_PATH).length).toBeGreaterThan(observedRequests));
+        const returningIds = collectRenderedTestIds(returned.tree.toJSON());
+        expect(returningIds).toContain(row);
+        expect(returningIds).not.toContain('team-invitations-loading');
+        await act(async () => fresh.resolve());
+        await waitForTestId(returned, 'team-invitations-unavailable');
+        expect(collectRenderedTestIds(returned.tree.toJSON())).not.toContain(row);
+        await returned.unmount();
+    });
+
     it('formats invitation expiry in the selected app language', async () => {
         languageMock.current = 'de';
         const expiresAt = Date.parse('2025-02-03T12:00:00Z');
@@ -190,7 +254,7 @@ describe('TeamInvitationsScreen', () => {
             .toContain(new Intl.DateTimeFormat('de', { day: 'numeric', month: 'short', year: 'numeric' }).format(expiresAt));
     });
     it.each([
-        { status: 403, label: 'teams.errors.forbidden' },
+        { status: 403, label: 'errors.permissionDenied' },
         { status: 404, label: 'teams.unavailable.updateRequired' },
     ])('explains an invitation read refusal ($status) without offering an ineffective retry', async ({ status, label }) => {
         const serverId = await addManagedHome();
@@ -309,6 +373,29 @@ describe('TeamInvitationsScreen', () => {
 
         await vi.waitFor(() => expect(harness.requestsFor(INVITATION_REVOKE_PATH)).toHaveLength(1));
         expect(modalBoundary.confirmations).toHaveLength(1);
+    });
+
+    it('announces the accepted state when acceptance won the race with revocation', async () => {
+        modalChoice.press = 'teams.invitations.revoke';
+        const serverId = await addManagedHome();
+        harness.answer(serverId, INVITATIONS_LIST_PATH, {
+            body: { items: [teamInvitationRowFixture()], nextCursor: null, emailDelivery: 'available', linkDelivery: 'available' },
+        });
+        harness.answer(serverId, INVITATION_REVOKE_PATH, {
+            body: teamInvitationRowFixture({ state: 'accepted' }),
+        });
+
+        const screen = await renderInvitations(serverId);
+        await waitForTestId(screen, 'team-invitations-row:invitation-1');
+        announceForAccessibility.mockClear();
+        accessibilityPlatform.current = 'ios';
+        try {
+            await screen.pressByTestIdAsync('team-invitations-row:invitation-1');
+            await vi.waitFor(() => expect(announceForAccessibility).toHaveBeenCalledWith('teams.invitations.stateAccepted'));
+            expect(announceForAccessibility).not.toHaveBeenCalledWith('teams.invitations.stateRevoked');
+        } finally {
+            accessibilityPlatform.current = 'web';
+        }
     });
 
     it('keeps the Waiting description once a revoke has moved its row to Finished', async () => {
@@ -433,7 +520,7 @@ describe('TeamInvitationsScreen', () => {
         const screen = await renderInvitations(serverId);
         await waitForTestId(screen, 'team-invitations-row:invitation-0');
 
-        expect(virtualizedBoundary.props?.testID).toBe('team-invitations-virtualized-list');
+        expect(virtualizedBoundary.props?.['data-testid']).toBe('team-invitations-virtualized-list');
         expect(virtualizedBoundary.props?.maintainVisibleContentPosition).toBe(true);
         const data = virtualizedBoundary.props?.data as readonly unknown[];
         expect(data.length).toBeLessThan(25);
@@ -545,7 +632,7 @@ describe('TeamInvitationsScreen', () => {
         const before = harness.requestsFor(INVITATIONS_LIST_PATH).length;
 
         const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
-        const { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } = await import('@happier-dev/protocol');
+        const { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1} = await import('@happier-dev/protocol/changes');
 
         // A wake naming other entities is not this list's business.
         await act(async () => {
@@ -563,11 +650,14 @@ describe('TeamInvitationsScreen', () => {
         });
     });
 
-    it('retries an email-bound invitation without reproducing the address behind its mask', async () => {
+    it.each([
+        { recipientEmailMask: 'a•••@example.com', notice: 'teams.invitations.deliveryUnknown' },
+        { recipientEmailMask: null, notice: 'teams.invitations.linkUnavailableRow' },
+    ])('reports $notice for a replacement with no returned URL', async ({ recipientEmailMask, notice }) => {
         const serverId = await addManagedHome();
         harness.answer(serverId, INVITATIONS_LIST_PATH, {
             body: {
-                items: [teamInvitationRowFixture({ recipientEmailMask: 'a•••@example.com' })],
+                items: [teamInvitationRowFixture({ recipientEmailMask })],
                 nextCursor: null,
                 emailDelivery: 'available',
                 linkDelivery: 'available',
@@ -575,8 +665,8 @@ describe('TeamInvitationsScreen', () => {
         });
         harness.answer(serverId, INVITATION_REISSUE_PATH, {
             body: {
-                previous: teamInvitationRowFixture({ state: 'revoked' }),
-                replacement: teamInvitationRowFixture({ id: 'invitation-2' }),
+                previous: teamInvitationRowFixture({ state: 'revoked', recipientEmailMask }),
+                replacement: teamInvitationRowFixture({ id: 'invitation-2', recipientEmailMask }),
                 joinUrl: null,
             },
         });
@@ -598,8 +688,8 @@ describe('TeamInvitationsScreen', () => {
             recipientEmail: null,
         });
         await vi.waitFor(() => {
-            const rendered = JSON.stringify(screen.tree.toJSON());
-            expect(rendered).toContain('teams.invitations.deliveryUnknown');
+            const rendered = screen.getTextContent();
+            expect(rendered).toContain(notice);
             expect(rendered).not.toContain('teams.invitations.bearerUnavailable');
         });
     });

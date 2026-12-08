@@ -1,10 +1,10 @@
 import * as React from 'react';
-import { Pressable, View, type LayoutChangeEvent, type PressableProps, type ViewProps } from 'react-native';
+import { View, type LayoutChangeEvent, type ViewProps } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import { TextInput } from '@/components/ui/text/Text';
+import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
-import { useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
+import { HappierPressable, useHappierMaterialColorResolver, type HappierPressableProps, type HappierStyleProp } from '@happier-dev/plugin-ui/presentation';
 
 export type FileBrowserToolbarActionLike = Readonly<{
     id: string;
@@ -44,7 +44,7 @@ export function resolveVisibleFileBrowserToolbarActionIds(params: Readonly<{
 
 export type FileBrowserToolbarProps = ViewProps & Readonly<{
     searchTestID?: string;
-    searchPlaceholder?: string;
+    searchPlaceholder: string;
     searchValue: string;
     onSearchValueChange: (value: string) => void;
     onWidthChange?: (width: number) => void;
@@ -61,7 +61,6 @@ export function FileBrowserToolbar({
     ...rest
 }: FileBrowserToolbarProps) {
     const { theme } = useUnistyles();
-    const paintColor = useHappierMaterialColorResolver();
 
     const handleLayout = React.useCallback((event: LayoutChangeEvent) => {
         onWidthChange?.(event.nativeEvent.layout.width);
@@ -73,20 +72,13 @@ export function FileBrowserToolbar({
             onLayout={handleLayout}
             style={[styles.row, { borderBottomColor: theme.colors.border.default }, style]}
         >
-            <View style={[styles.searchWrap, { borderColor: theme.colors.border.default, backgroundColor: paintColor(theme.colors.surface.base) }]}>
-                <TextInput
-                    testID={searchTestID}
-                    placeholder={searchPlaceholder}
-                    value={searchValue}
-                    onChangeText={onSearchValueChange}
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    spellCheck={false}
-                    clearButtonMode="never"
-                    style={[styles.searchInput, { color: theme.colors.text.primary }]}
-                    placeholderTextColor={theme.colors.text.secondary}
-                />
-            </View>
+            <CompactSearchField
+                testID={searchTestID}
+                placeholder={searchPlaceholder}
+                value={searchValue}
+                onChangeText={onSearchValueChange}
+                style={styles.search}
+            />
             <View style={styles.actions}>
                 {children}
             </View>
@@ -94,7 +86,10 @@ export function FileBrowserToolbar({
     );
 }
 
-export type FileBrowserToolbarIconButtonProps = Omit<PressableProps, 'children'> & Readonly<{
+/** The gap between the toolbar's actions: the layout and the actions' hit areas share it. */
+const ACTIONS_GAP = 8;
+
+export type FileBrowserToolbarIconButtonProps = Omit<HappierPressableProps, 'children' | 'selected'> & Readonly<{
     selected?: boolean;
     children: React.ReactNode;
 }>;
@@ -104,16 +99,19 @@ export function FileBrowserToolbarIconButton({
     disabled,
     style,
     children,
+    // The toolbar declares its real action gap: each action's hit area takes half of it.
+    hitReach = { left: ACTIONS_GAP / 2, right: ACTIONS_GAP / 2 },
     ...rest
 }: FileBrowserToolbarIconButtonProps) {
     const { theme } = useUnistyles();
     const paintColor = useHappierMaterialColorResolver();
     const userStyle = style;
     return (
-        <Pressable
+        <HappierPressable
             {...rest}
+            hitReach={hitReach}
             disabled={disabled}
-            hitSlop={8}
+            selected={selected}
             style={(state) => ([
                 styles.iconButton,
                 {
@@ -122,10 +120,10 @@ export function FileBrowserToolbarIconButton({
                     opacity: disabled ? 0.5 : (state.pressed ? motionTokens.press.opacity : 1),
                 },
                 typeof userStyle === 'function' ? userStyle(state) : userStyle,
-            ])}
+            ]) as HappierStyleProp}
         >
             {children}
-        </Pressable>
+        </HappierPressable>
     );
 }
 
@@ -138,23 +136,14 @@ const styles = StyleSheet.create(() => ({
         paddingVertical: 10,
         borderBottomWidth: 1,
     },
-    searchWrap: {
+    search: {
         flex: 1,
         minWidth: 160,
-        borderWidth: 1,
-        borderRadius: 10,
-        paddingHorizontal: 10,
-        paddingVertical: 6,
-    },
-    searchInput: {
-        padding: 0,
-        margin: 0,
-        minHeight: 20,
     },
     actions: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 8,
+        gap: ACTIONS_GAP,
         flexShrink: 0,
     },
     iconButton: {

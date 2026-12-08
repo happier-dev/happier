@@ -23,7 +23,8 @@ test("relay-server stage bakes SENTRY_RELEASE into runtime env", () => {
   assert.match(section, /\bENV HAPPIER_RELEASE_SOURCE_SHA=\$SENTRY_RELEASE\b/);
   assert.match(section, /\bARG SENTRY_SERVER_CENTRAL_DSN\b/);
   assert.match(section, /\bENV HAPPIER_SENTRY_CENTRAL_DSN=\$SENTRY_SERVER_CENTRAL_DSN\b/);
-  assert.match(section, /\bENV HAPPIER_SENTRY_USE_CENTRAL_DSN=1\b/);
+  // Self-hosted images never report to the central Sentry project unless the operator opts in.
+  assert.doesNotMatch(section, /^ENV HAPPIER_SENTRY_USE_CENTRAL_DSN\b/m);
 });
 
 test("hosted server stage exposes the exact build source revision", () => {
@@ -49,8 +50,8 @@ test("relay-server target is artifact based and keeps the self-host runtime cont
   assert.doesNotMatch(artifactSection, /happier-ui-web/);
   assert.doesNotMatch(artifactSection, /rm -rf \/opt\/happier\/server\/ui-web/);
   assert.match(artifactSection, /rm -rf \/opt\/happier\/server\/generated\/mysql-client/);
-  assert.match(artifactSection, /libquery_engine-debian-openssl-3\.0\.x\.so\.node/);
-  assert.match(artifactSection, /libquery_engine-linux-arm64-openssl-3\.0\.x\.so\.node/);
+  // Prisma 7 clients embed their query compiler; there are no per-target engine files to prune.
+  assert.doesNotMatch(artifactSection, /query_engine/);
   assert.match(artifactSection, /sharp-libvips-linuxmusl-x64/);
   assert.match(artifactSection, /sharp-linuxmusl-x64/);
   assert.match(artifactSection, /sharp-libvips-linuxmusl-arm64/);

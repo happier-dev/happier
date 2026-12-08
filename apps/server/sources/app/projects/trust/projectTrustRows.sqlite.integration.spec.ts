@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { sealAccountScopedBlobCiphertext } from "@happier-dev/protocol/crypto/accountScopedCipher";
+import { sealAccountScopedBlobCiphertext, resolveAccountScopedWriteRule } from "@happier-dev/protocol/crypto/accountScopedCipher";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 
 import type { Fastify } from "@/app/api/types";
@@ -8,6 +8,7 @@ import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { classifyAccountScopedKvKey } from "@/app/kv/accountScopedKv";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 
 async function createTestApp() {
     const { accountRoutes } = await import("@/app/api/routes/account/accountRoutes");
@@ -42,7 +43,7 @@ describe("Project Trust reserved Account rows", () => {
             const headers = { "x-test-user-id": requester.id };
             const mutate = (payload: unknown) => app.inject({ method: "POST", url: "/v1/account/project-trust/mutate", headers, payload: payload as Record<string, unknown> });
             const automatedGrant = await app.inject({ method: "POST", url: "/v1/account/project-trust/mutate",
-                headers: { ...headers, "x-test-auth-token-kind": "terminal" },
+                headers: { ...headers, "x-test-auth-token-kind": "api_token" },
                 payload: { project, expectedRevision: "absent", content: { t: "plain", v: value } },
             });
             expect(automatedGrant.statusCode).toBe(403);
@@ -136,6 +137,7 @@ describe("Project Trust reserved Account rows", () => {
         const value = { project, reviewedEffectDigest: "private-reviewed-effect", approvedAtMs: 1 };
         const material = { type: "dataKey" as const, machineKey: new Uint8Array(32).fill(7) };
         const content = { t: "encrypted" as const, c: sealAccountScopedBlobCiphertext({
+            writeRule: 'predecessor',
             kind: "project_setup_trust", material, payload: value, randomBytes: length => new Uint8Array(length).fill(11),
         }) };
         const app = await createTestApp();
@@ -155,11 +157,91 @@ describe("Project Trust reserved Account rows", () => {
             const hint = await db.accountChange.findFirstOrThrow({ where: { accountId: account.id } });
             expect(hint.hint).toEqual({ projectTrust: true, project, revision: 0 });
             const wrongPurpose = { t: "encrypted", c: sealAccountScopedBlobCiphertext({
+                writeRule: 'predecessor',
                 kind: "account_settings", material, payload: value, randomBytes: length => new Uint8Array(length).fill(12),
             }) };
             expect((await app.inject({ method: "POST", url: "/v1/account/project-trust/mutate", headers,
                 payload: { project, expectedRevision: 0, content: wrongPurpose },
             })).json()).toEqual({ error: "project_trust_storage_unavailable", reason: "account-mode-mismatch" });
+        } finally { await app.close(); }
+    });
+
+    it("preserves old Project Trust records and refuses old-format replacements after the Account write policy changes", async () => {
+        const account = await db.account.create({ data: { id: randomUUID(), encryptionMode: "e2ee", encryptionModeUpdatedAt: new Date(1000), ...createSignedAccountContentBinding() } });
+        const project = { serverId: "home", projectId: randomUUID() };
+        const value = { project, reviewedEffectDigest: "private-reviewed-effect", approvedAtMs: 1 };
+        const material = { type: "dataKey" as const, machineKey: new Uint8Array(32).fill(7), contentRoot: new Uint8Array(32).fill(9) };
+        const seal = (accountScopedWriteV2At: number | null) => ({ t: "encrypted", c: sealAccountScopedBlobCiphertext({
+            kind: "project_setup_trust", material, payload: value, writeRule: resolveAccountScopedWriteRule({ accountScopedWriteV2At }), randomBytes: length => new Uint8Array(length).fill(5),
+        }) });
+        const legacyContent = seal(null);
+        const app = await createTestApp();
+        try {
+            const post = (path: string, payload: Record<string, unknown>) => app.inject({
+                method: "POST", url: `/v1/account/project-trust/${path}`, headers: { "x-test-user-id": account.id }, payload,
+            });
+            expect((await post("mutate", { project, expectedRevision: "absent", content: legacyContent })).json())
+                .toMatchObject({ status: "updated", revision: 0 });
+            await db.account.update({ where: { id: account.id }, data: { accountScopedWriteV2At: new Date(5000) } });
+            const predecessor = await post("mutate", { project, expectedRevision: 0, content: legacyContent });
+            expect(predecessor.json()).toEqual({ error: "project_trust_storage_unavailable", reason: "invalid-stored-content" });
+            expect((await post("read", { project })).json()).toEqual({ status: "present", revision: 0, content: legacyContent });
+            const currentContent = seal(5000);
+            expect((await post("mutate", { project, expectedRevision: 0, content: currentContent })).json())
+                .toMatchObject({ status: "updated", revision: 1 });
+            expect((await post("read", { project })).json()).toEqual({ status: "present", revision: 1, content: currentContent });
+        } finally { await app.close(); }
+    });
+
+    it("keeps Workflow approvals in a single path-free row, apart from setup consent", async () => {
+        const account = await db.account.create({ data: { id: randomUUID(), encryptionMode: "e2ee", ...createSignedAccountContentBinding() } });
+        const peer = await db.account.create({ data: { id: randomUUID(), encryptionMode: "e2ee", ...createSignedAccountContentBinding() } });
+        const project = { serverId: "home", projectId: `${randomUUID()}:workflows` };
+        const privatePath = ".happier/workflows/private-deploy.yaml";
+        const value = { project, digestsByPath: { [privatePath]: "a".repeat(64), ".happier/workflows/other.yaml": "b".repeat(64) } };
+        const material = { type: "dataKey" as const, machineKey: new Uint8Array(32).fill(7) };
+        const seal = (payload: unknown) => ({ t: "encrypted", c: sealAccountScopedBlobCiphertext({
+            writeRule: 'predecessor',
+            kind: "project_setup_trust", material, payload, randomBytes: length => new Uint8Array(length).fill(5),
+        }) });
+        const setup = seal({ project, reviewedEffectDigest: "setup-effect", approvedAtMs: 1 });
+        const content = seal(value);
+        const app = await createTestApp();
+        try {
+            const post = (path: string, payload: Record<string, unknown>, accountId = account.id) => app.inject({
+                method: "POST", url: `/v1/account/project-trust/${path}`, headers: { "x-test-user-id": accountId }, payload,
+            });
+            const scope = { project, purpose: "workflows" };
+            const write = { ...scope, expectedRevision: "absent", content };
+            expect((await post("mutate", { project, expectedRevision: "absent", content: setup })).statusCode).toBe(200);
+            const saved = await post("mutate", write);
+            expect(saved.statusCode).toBe(200);
+            expect(saved.json()).toMatchObject({ status: "updated", revision: 0 });
+            expect((await post("mutate", write)).json()).toEqual({ status: "conflict", revision: 0 });
+            expect((await post("list", {})).json()).toEqual({ rows: [{ project, revision: 0, content: setup }] });
+            expect((await post("list?purpose=all", {})).json().rows).toEqual(expect.arrayContaining([
+                { project, revision: 0, content: setup }, { ...scope, revision: 0, content },
+            ]));
+            expect((await post("read", scope, peer.id)).json()).toEqual({ status: "absent" });
+            expect((await post("mutate", { project, expectedRevision: 0, content: null })).statusCode).toBe(200);
+            let storageReads = 0;
+            const stopObserving = observeSqliteRequests({ before: request => {
+                if (request.transactionId !== undefined) storageReads++;
+            } });
+            try {
+                const read = await post("read", scope);
+                expect(read.statusCode).toBe(200);
+                expect(read.json()).toEqual({ status: "present", revision: 0, content });
+                expect(storageReads).toBe(1);
+            } finally { stopObserving(); }
+            const rows = await db.userKVStore.findMany({ where: { accountId: account.id } });
+            expect(rows).toHaveLength(2);
+            const key = `@happier/account/project-trust/v1/home/${encodeURIComponent(project.projectId)}:workflows`;
+            const row = rows.find(row => row.key === key);
+            expect(row).toBeDefined();
+            expect(JSON.parse(new TextDecoder().decode(row!.value!))).toEqual(content);
+            const changes = await db.accountChange.findMany({ where: { accountId: account.id } });
+            expect(JSON.stringify({ rows, changes })).not.toContain(privatePath);
         } finally { await app.close(); }
     });
 });

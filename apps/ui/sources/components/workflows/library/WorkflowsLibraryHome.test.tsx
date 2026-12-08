@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { findAllHostTestInstances, renderScreen } from '@/dev/testkit/render/renderScreen';
+import { reportCollectionLayout } from '@/dev/testkit/harness/collectionLayoutHarness';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { storage } from '@/sync/domains/state/storageStore';
 import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot, publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
@@ -9,20 +10,27 @@ import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { UniversalSearchRuntimeProvider } from '@/components/appShell/search/UniversalSearchRuntimeContext';
 import { WorkflowsLibraryHome } from './WorkflowsLibraryHome';
 import { WorkflowsDestinationIndex } from './WorkflowsDestinationIndex';
+// The authoring pane loads this real graph lazily; charge source collection to
+// collection rather than the first pane-identity interaction's test clock.
+import '@/components/sessions/panes/SessionInPane';
 import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { WorkspaceProvider } from '@/components/appShell/workspace/WorkspaceProvider';
 import type { WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { hrefForDestinationRef, resolveCompactAppDestinations } from '@/components/appShell/destinations/compactAppDestinationCatalog';
-import { ModalProvider, useModal } from '@/modal/ModalProvider';
+import { ModalProvider } from '@/modal/ModalProvider';
 import { installWorkflowActionHttpBoundary } from '@/dev/testkit/fixtures/workflowActionHttpBoundary';
 import { installShippedNativeFrameScheduler } from '@/dev/testkit/legend/shippedNativeLegendRuntime';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { createWorkflowRunRecentSummaryFixture as recent } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import type { FetchedMachineRow } from '@/sync/engine/machines/syncMachines';
 
 const execute = vi.hoisted(() => vi.fn());
 const routerPush = vi.hoisted(() => vi.fn());
 const machineRpcAck = vi.hoisted(() => vi.fn());
-const nativeAlert = vi.hoisted(() => vi.fn<typeof import('react-native')['Alert']['alert']>());
 const windowSize = vi.hoisted(() => ({ width: 800, height: 900 }));
+const rowCosts = vi.hoisted(() => new Map<string, {
+    read(): { renders: number; commits: number }; reset(): void;
+}>());
 // Physical Socket.IO ACKs only; the scoped RPC, daemon projection and Action owners remain real.
 vi.mock('socket.io-client', async (importOriginal) => {
     const actual = await importOriginal<typeof import('socket.io-client')>();
@@ -35,10 +43,33 @@ vi.mock('socket.io-client', async (importOriginal) => {
         return socket;
     } };
 });
-// Native Alert is the platform boundary. The real manager owns confirmation
-// settlement and the real provider retains any custom modal custody.
-vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative'))
-    .createReactNativeNativeMock({ platformOS: 'ios' }, { Alert: { alert: nativeAlert }, Dimensions: { get: () => windowSize } }));
+// The real manager and app dialog own cancellable confirmation settlement.
+vi.mock('react-native', async () => {
+    const native = await (await import('@/dev/testkit/mocks/reactNative'))
+        .createReactNativeNativeMock({ platformOS: 'ios' }, { Dimensions: { get: () => windowSize },
+            useWindowDimensions: () => windowSize });
+    const ReactRuntime = await import('react');
+    const { createRenderCommitCounter, useRenderCommitCounter } = await import('@/dev/testkit/performance/counts');
+    // The platform pressable is the row's effect boundary; Collection and its row hooks stay real.
+    const Pressable = ReactRuntime.forwardRef<React.ComponentRef<typeof native.Pressable>, React.ComponentProps<typeof native.Pressable>>((props, ref) => {
+        const counter = ReactRuntime.useMemo(() => {
+            const counter = createRenderCommitCounter();
+            if (typeof props.testID === 'string') rowCosts.set(props.testID, counter);
+            return counter;
+        }, [props.testID]);
+        useRenderCommitCounter(counter);
+        return ReactRuntime.createElement(native.Pressable, { ...props, ref });
+    });
+    return { ...native, Pressable };
+});
+// Native layout boundary: react-test-renderer has no host layout, so the page's real tracker places the windowed
+// Library at the top of its viewport and it mounts what that viewport reaches, as a user sees it.
+vi.mock('@/components/widgets/nearViewport', async (importOriginal) => {
+    const original = await importOriginal<typeof import('@/components/widgets/nearViewport')>();
+    return { ...original, createScrollViewNearViewportTracker: (...args: Parameters<typeof original.createScrollViewNearViewportTracker>) => ({
+        ...original.createScrollViewNearViewportTracker(...args), measureSpan: async () => ({ top: 0 }),
+    }) };
+});
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ pathname: '/workflows', router: { push: routerPush } }).module);
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
@@ -47,56 +78,83 @@ vi.mock('@legendapp/list/react-native', async (original) => (await import('@/dev
     .createCapturingLegendListMock({ original: await original<Record<string, unknown>>() }).module);
 let httpBoundary: Awaited<ReturnType<typeof installWorkflowActionHttpBoundary>> | null = null;
 let automationDefinitionResponse: ((url: URL, init?: RequestInit) => Promise<Response | undefined>) | null = null;
+let machineRows: readonly FetchedMachineRow[] = [];
 let appliedSnapshot: typeof import('@/sync/domains/server/serverRuntime')['getActiveServerSnapshot'];
 const searchRuntime = { open: () => {}, buildCommands: () => [] };
-let modals: ReturnType<typeof useModal>['state']['modals'] = [];
-let answeredNativeConfirmations = 0;
-function ObserveModals() { modals = useModal().state.modals; return null; }
 function Wrapper({ children }: React.PropsWithChildren) {
-    return <ModalProvider><ObserveModals /><InjectedAuthProvider credentials={httpBoundary?.credentials ?? null}>
+    return <ModalProvider><InjectedAuthProvider credentials={httpBoundary?.credentials ?? null}>
         <UniversalSearchRuntimeProvider value={searchRuntime}>{children}</UniversalSearchRuntimeProvider>
     </InjectedAuthProvider></ModalProvider>;
 }
-async function confirmDeletion(accepted = true) {
-    await vi.waitFor(() => expect(nativeAlert.mock.calls.length).toBeGreaterThan(answeredNativeConfirmations));
-    const buttons = nativeAlert.mock.calls[answeredNativeConfirmations++]?.[2];
-    const confirm = buttons?.find(button => (accepted ? button.style !== 'cancel' : button.style === 'cancel')
-        && typeof button.onPress === 'function');
-    expect(confirm?.onPress).toBeTypeOf('function');
-    await act(async () => { confirm?.onPress?.(); });
+async function confirmDeletion(screen: Awaited<ReturnType<typeof renderScreen>>, accepted = true) {
+    const testID = accepted ? 'actions.confirmation-review.decision-approve' : 'actions.confirmation-review.decision-reject';
+    await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(screen.findHostByTestId(testID)).not.toBeNull();
+    });
+    await screen.pressByTestIdAsync(testID);
 }
 async function deleteWithConsent(definitionId: string) {
-    const { deleteWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
-    const deletion = deleteWorkflowDefinition({ definitionId });
-    await confirmDeletion();
-    return await deletion;
+    // A cold editor still has the application's confirmation host after its list unmounts.
+    const screen = await renderScreen(<></>, { wrapper: Wrapper });
+    try {
+        const { deleteWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+        const deletion = deleteWorkflowDefinition({ definitionId });
+        await confirmDeletion(screen);
+        return await deletion;
+    } finally { await screen.unmount(); }
 }
+
 let previous = storage.getState();
 let previousAppliedSnapshot = getAppliedActiveServerSnapshot();
 let previousRuntimeAvailable = isAppliedActiveServerRuntimeAvailable();
 let singleton: Awaited<ReturnType<typeof loadSyncSingletonForTests>> | undefined;
+let fixtureHome = 0;
+it('offers a checkout before discovering repository workflows', async () => {
+    execute.mockImplementation(async (actionId: string) => {
+        if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [] } };
+        if (actionId === 'workflow.run.list') return { ok: true, result: { runs: [] } };
+        throw new Error(`Unexpected Action ${actionId}`);
+    });
+    const screen = await renderScreen(<WorkflowsLibraryHome />, { wrapper: Wrapper });
+    expect(screen.findHostByTestId('workflow-repository:choose')).not.toBeNull();
+    expect(execute.mock.calls.some(([, input]) => input?.includeRepo === true)).toBe(false);
+    await screen.unmount();
+});
+
 beforeEach(async () => {
+    machineRows = [];
     installShippedNativeFrameScheduler();
-    nativeAlert.mockReset();
-    answeredNativeConfirmations = 0;
-    modals = [];
     previous = storage.getState();
     previousAppliedSnapshot = getAppliedActiveServerSnapshot();
     previousRuntimeAvailable = isAppliedActiveServerRuntimeAvailable();
     singleton = await loadSyncSingletonForTests();
     const runtime = await import('@/sync/domains/server/serverRuntime');
     appliedSnapshot = runtime.getActiveServerSnapshot;
-    const home = await runtime.upsertAndActivateServer({ serverUrl: 'http://listsum.test', name: 'Library' });
+    // Each HTTP fixture is a distinct Home: admitted Account/collection state
+    // lives beyond a React store restore and must not alias the next fixture.
+    const home = await runtime.upsertAndActivateServer({ serverUrl: `http://listsum-${++fixtureHome}.test`, name: 'Library' });
     httpBoundary = await installWorkflowActionHttpBoundary({
         fixtureResponse: (actionId, input) => execute(actionId, input),
+        machineRows: () => machineRows,
         automationDefinitions: async (url, init) => automationDefinitionResponse?.(url, init) });
     const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
     await restoreConnectionToActiveServer(httpBoundary.credentials);
+    // Core acquisition owns readiness and applies Account settings. Settle it before
+    // controlled settings/Library fixtures, so its initial wake cannot race the scenario.
+    const { sync } = await import('@/sync/sync');
+    expect(await sync.awaitBootstrapForegroundAcquisition()).toBe(true);
+    await sync.resumeSync('server-reachable');
     publishAppliedActiveServerSnapshot(appliedSnapshot());
     const { settingsDefaults } = await import('@/sync/domains/settings/settings');
     storage.setState({ profileScope: { serverId: home.id, accountId: 'account-a' },
+        settingsScope: { serverId: home.id, accountId: 'account-a' }, settingsVersion: 1,
         settings: { ...settingsDefaults, experiments: true, featureToggles: { automations: true } },
         workflowRunListWindows: {}, workflowRunsById: {} });
+    const { resolveCollectionSpacesV1 } = await import('@happier-dev/protocol/collections/spaces/collectionSpacesV1');
+    const { selectCollectionSpace } = await import('@/sync/domains/session/listing/sessionListSpaces');
+    const defaultSpace = resolveCollectionSpacesV1(storage.getState().settings.collectionSpacesV1, 'workflow')[0]!;
+    expect(await selectCollectionSpace({ serverId: home.id, accountId: 'account-a' }, 'workflow', defaultSpace.id)).toBeUndefined();
     httpBoundary.prime();
 });
 afterEach(async () => {
@@ -114,11 +172,565 @@ afterEach(async () => {
     singleton?.dispose();
     singleton = undefined;
     automationDefinitionResponse = null;
+    windowSize.width = 800;
     storage.setState(previous);
     publishAppliedActiveServerSnapshot(previousAppliedSnapshot, previousRuntimeAvailable);
 });
 
 describe('workflow library page anatomy', () => {
+    it('draws "Your workflows" as the scene 8 table: Uses, Trigger, Steps, Last run, opt-in Next run, Last 8 runs, State', async () => {
+        windowSize.width = 1440;
+        const definitionId = '10000000-0000-4000-8000-000000000083';
+        execute.mockImplementation(async (actionId: string) => {
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [{
+                kind: 'workflow-definition.v1', definitionId, revision: { headerVersion: 1, bodyVersion: 1 },
+                metadata: { title: 'Nightly dependency check' }, ownerAccountId: 'account-a', access: 'owner',
+                contentStatus: 'available', stepCount: 3, nextRunAt: null,
+                triggers: [{ kind: 'schedule', enabled: false, remainingOccurrences: null,
+                    schedule: { kind: 'interval', scheduleExpr: null, everyMs: 3_600_000, timezone: null } }],
+            }] } };
+            if (actionId === 'workflow.run.summaries') return { ok: true, result: { remainingSourceArtifactIds: [], summaries: [{
+                sourceArtifactId: definitionId, recent: [recent({ runId: 'run-waits', state: 'running', attentionRequired: true, invocationAttentionRequired: true })],
+                lastRun: null, needsYouCount: 1, needsYouRunId: 'run-waits' }] } };
+            if (actionId === 'workflow.run.list') return { ok: true, result: { runs: [], metadataByRunId: {} } };
+            return { ok: false, errorCode: 'unexpected', error: 'Unexpected fixture request' };
+        });
+        const screen = await renderScreen(<WorkflowsLibraryHome />, { wrapper: Wrapper });
+        try {
+            const { HostCollection } = await import('@happier-dev/plugin-ui');
+            const library = () => screen.findAllByType(HostCollection).find(node => node.props.testID === 'workflows-home:collection')!;
+            await vi.waitFor(() => expect(library().props.model.keys).toEqual([definitionId]));
+            const fields = library().props.anatomy.fields as readonly { key: string; defaultHidden?: boolean; render: (row: unknown) => unknown }[];
+            const firstRow = () => library().props.model.sections.flatMap((section: { items: unknown[] }) => section.items)[0];
+            const stateOf = () => fields.find(field => field.key === 'state')!.render(firstRow()) as
+                { props: { state: unknown; needsYouRunId: string | null; onOpenRun: (runId: string) => void } };
+            await vi.waitFor(() => expect(stateOf().props.state).toBe('needsYou'));
+            expect(fields.map(field => field.key)).toEqual(['uses', 'trigger', 'steps', 'lastRun', 'nextRun', 'recentRuns', 'state']);
+            // Next run is the opt-in column (owner 2026-11-19); the rest show by default.
+            expect(fields.filter(field => field.defaultHidden === true).map(field => field.key)).toEqual(['nextRun']);
+            const row = library().props.model.sections.flatMap((section: { items: unknown[] }) => section.items)[0];
+            // Off is said once, in the State cell: the trigger sentence doesn't repeat it.
+            expect(fields.find(field => field.key === 'trigger')!.render(row)).not.toContain('workflows.triggers.row.off');
+            expect(fields.find(field => field.key === 'steps')!.render(row)).toBe(3);
+            // The state speaks in one place (the State cell), and the run that needs you is one press away.
+            const state = stateOf();
+            expect(state.props.needsYouRunId).toBe('run-waits');
+            await act(async () => { state.props.onOpenRun('run-waits'); });
+            expect(routerPush).toHaveBeenLastCalledWith(expect.stringContaining('/workflows/runs/run-waits'));
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('switches the same workflow library from the table to cards without reading workflow bodies', async () => {
+        const previousWidth = windowSize.width;
+        windowSize.width = 1440;
+        const definitionId = '10000000-0000-4000-8000-000000000082';
+        execute.mockImplementation(async (actionId: string) => {
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [{
+                kind: 'workflow-definition.v1', definitionId, revision: { headerVersion: 1, bodyVersion: 1 },
+                metadata: { title: 'Release notes' }, ownerAccountId: 'account-a', access: 'owner',
+                contentStatus: 'available', stepCount: 1, triggers: [], nextRunAt: null,
+            }] } };
+            if (actionId === 'workflow.run.summaries') return { ok: true, result: { summaries: [], remainingSourceArtifactIds: [] } };
+            if (actionId === 'workflow.run.list') return { ok: true, result: { runs: [], metadataByRunId: {} } };
+            return { ok: false, errorCode: 'unexpected', error: 'Unexpected fixture request' };
+        });
+        const screen = await renderScreen(<WorkflowsLibraryHome />, { wrapper: Wrapper });
+        try {
+            const { HostCollection } = await import('@happier-dev/plugin-ui');
+            const library = () => screen.findAllByType(HostCollection).find(node => node.props.testID === 'workflows-home:collection')!;
+            await vi.waitFor(() => expect(library().props.model.keys).toEqual([definitionId]));
+            expect(library().props.presentation).toBe('table');
+            const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+            const action = createDefaultActionExecutor();
+            const scope = storage.getState().profileScope!;
+            const context = { surface: 'agent' as const, serverId: scope.serverId, expectedAccountId: scope.accountId };
+            const workflowReads = () => execute.mock.calls.map(([id]) => id)
+                .filter(id => id === 'workflow.definition.list' || id === 'workflow.run.summaries' || id === 'workflow.definition.get');
+            await vi.waitFor(() => expect(workflowReads()).toContain('workflow.run.summaries'));
+            const initialReads = workflowReads();
+            expect(initialReads).not.toContain('workflow.definition.get');
+            await act(async () => {
+                expect(await action.execute('settings.set', {
+                    anchor: 'appearance.collectionDisplay', value: { kind: 'workflow', presentation: 'grid' },
+                }, context)).toMatchObject({ ok: true });
+            });
+            expect(library().props.presentation).toBe('grid');
+            expect(library().props.model.keys).toEqual([definitionId]);
+            await screen.pressByTestIdAsync('workflows-home:presentation:table');
+            await vi.waitFor(() => expect(library().props.presentation).toBe('table'));
+            await vi.waitFor(() => expect(storage.getState().settings.collectionDisplayPreferencesV1.workflow?.presentation).toBe('table'));
+            expect(library().props.model.keys).toEqual([definitionId]);
+            const settingsVersion = storage.getState().settingsVersion;
+            await act(async () => {
+                expect(await action.execute('settings.set', {
+                    anchor: 'appearance.collectionDisplay', value: { kind: 'workflow', presentation: 'table' },
+                }, context)).toMatchObject({ ok: true });
+            });
+            expect(storage.getState().settingsVersion).toBe(settingsVersion);
+            expect(workflowReads()).toEqual(initialReads);
+        } finally {
+            windowSize.width = previousWidth;
+            await screen.unmount();
+        }
+    });
+
+    it('shows the same trigger and last-run facts in the table, phone list and cards', async () => {
+        const { HostCollection } = await import('@happier-dev/plugin-ui');
+        const { AutomationDefinitionDetailSchema, AutomationDefinitionDetailsRequestSchema, AutomationDefinitionListRequestSchema,
+            AutomationDefinitionListResponseSchema } =
+            await import('@happier-dev/protocol/automations/automationApiV3');
+        const { createWorkflowAutomationLastRunSummaryFixture, createWorkflowRunRecentSummaryFixture, createWorkflowRunSummaryFixture } =
+            await import('@/dev/testkit/fixtures/workflowRunFixtures');
+        const { formatOnceScheduleInstant } = await import('../triggers/triggerSchedule');
+        const { t } = await import('@/text');
+        const scheduledAt = Date.now();
+        const nextAt = scheduledAt + 3_600_000;
+        const startedAt = new Date(scheduledAt).toISOString();
+        const time = formatOnceScheduleInstant(scheduledAt);
+        const once = { kind: 'once', scheduledAt };
+        const recurring = { kind: 'interval', everyMs: 3_600_000, scheduleExpr: null, timezone: null };
+        const cases = [
+            { id: 'missed', schedule: once, remaining: 0, next: null, trigger: t('workflows.triggers.once.missedOn', { time }),
+                hasStarted: false, runState: 'missed' as const },
+            { id: 'ran', schedule: once, remaining: 0, next: null, trigger: t('workflows.triggers.once.ranOn', { time }),
+                hasStarted: true, runState: 'succeeded' as const },
+            { id: 'stopped', schedule: once, remaining: 0, next: null, trigger: t('workflows.triggers.once.stoppedOn', { time }),
+                hasStarted: false, runState: 'cancelled' as const },
+            { id: 'pending', schedule: { ...once, scheduledAt: nextAt }, remaining: 1, next: nextAt,
+                trigger: t('workflows.triggers.once.at', { time: formatOnceScheduleInstant(nextAt) }), hasStarted: false },
+            { id: 'recurring', schedule: recurring, remaining: null, next: nextAt, trigger: t('workflows.triggers.summary.everyHours', { count: 1 }), hasStarted: true },
+            { id: 'waiting', schedule: once, remaining: 0, next: null, trigger: t('workflows.triggers.once.missedOn', { time }),
+                hasStarted: false, runState: 'missed' as const, recentRunState: 'queued' as const },
+        ].map((scenario, index) => ({ ...scenario, definitionId: `10000000-0000-4000-8000-00000000007${index}` }));
+        const automations = cases.map(({ id, definitionId, schedule, remaining, next, hasStarted, runState }) => AutomationDefinitionDetailSchema.parse({
+            id, name: `Scheduled ${id}`, description: null, enabled: true,
+            workflowDefinitionId: definitionId, scopeSessionId: null, targetType: null, existingSessionId: null,
+            templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1,
+            assignments: [{ machineId: 'm1', enabled: true, priority: 0, updatedAt: 1 }],
+            executionRecipe: { v: 2, templateVersion: 1, workflow: { t: 'plain', v: {
+                workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
+            } }, triggerEvidence: null },
+            triggers: [{ id: `trigger-${id}`, revision: 1, enabled: true, createdAt: 1, updatedAt: 1, kind: 'schedule',
+                triggerDefinitionEnvelope: null, nextRunAt: next, remainingOccurrences: remaining, schedule }],
+            ...(runState === undefined ? {} : { scheduleOccurrences: [{ triggerId: `trigger-${id}`, triggerRevision: 1,
+                scheduledFor: scheduledAt, held: false, startedAt: hasStarted ? scheduledAt : null, runState }] }),
+        }));
+        const list = AutomationDefinitionListResponseSchema.parse({ automations: automations.map(({
+            executionRecipe: _recipe, scheduleOccurrences: _occurrences, triggers, ...definition
+        }) => ({ ...definition, triggers: triggers.map(({ triggerDefinitionEnvelope: _envelope, ...trigger }) => trigger) })), nextCursor: null });
+        automationDefinitionResponse = async (url, init) => {
+            if (url.pathname === '/v3/automations') return Response.json(list);
+            if (url.pathname !== '/v3/automations/query' || init?.method !== 'POST') return undefined;
+            const input = JSON.parse(String(init.body));
+            const details = input?.details === true;
+            const query = details ? AutomationDefinitionDetailsRequestSchema.parse(input) : AutomationDefinitionListRequestSchema.parse(input);
+            const rows = details ? automations : list.automations;
+            return Response.json({ automations: rows.filter(row => query.scope !== 'account_inline' && row.workflowDefinitionId !== null
+                && (query.workflowDefinitionId === undefined || query.workflowDefinitionId === row.workflowDefinitionId)
+                && (query.workflowDefinitionIds === undefined || query.workflowDefinitionIds.includes(row.workflowDefinitionId))), nextCursor: null });
+        };
+        const missed = createWorkflowRunSummaryFixture({ id: 'run-missed', sourceArtifactId: cases[0]!.definitionId,
+            origin: { kind: 'automation', automationId: 'missed' },
+            state: 'missed', workflowCustodyState: 'settled', finishedAt: startedAt });
+        execute.mockImplementation(async (actionId: string, input: { automationIds?: string[]; sourceArtifactIds?: string[] }) => {
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: cases.map(({ id, definitionId, next }) => ({
+                kind: 'workflow-definition.v1', definitionId, revision: { headerVersion: 1, bodyVersion: 1 },
+                metadata: { title: `Scheduled ${id}` }, contentStatus: 'available', stepCount: 1, triggers: [], nextRunAt: next,
+            })) } };
+            if (actionId === 'workflow.run.list') return { ok: true, result: { runs: [missed], metadataByRunId: {} } };
+            if (actionId === 'workflow.run.summaries') return { ok: true, result: {
+                ...(input.sourceArtifactIds !== undefined ? {
+                    remainingSourceArtifactIds: [],
+                    summaries: cases.filter(({ definitionId }) => input.sourceArtifactIds?.includes(definitionId))
+                        .map(({ id, definitionId, runState, recentRunState = runState, hasStarted }) => {
+                            const recent = recentRunState === undefined && !hasStarted ? null : createWorkflowRunRecentSummaryFixture({
+                                runId: `run-${id}`, state: recentRunState ?? 'succeeded',
+                            });
+                            return { sourceArtifactId: definitionId, recent: recent ? [recent] : [], needsYouCount: 0, needsYouRunId: null,
+                                lastRun: hasStarted ? { ...recent, createdAt: startedAt, startedAt, finishedAt: startedAt } : null };
+                        }),
+                } : {}),
+                ...(input.automationIds !== undefined ? {
+                    remainingAutomationIds: [],
+                    // A missed occurrence was admitted but never started. The summary endpoint only indexes starts.
+                    automationSummaries: cases.filter(({ id }) => input.automationIds?.includes(id)).map(({ id, hasStarted }) => ({
+                        automationId: id, lastRun: hasStarted
+                            ? createWorkflowAutomationLastRunSummaryFixture({ id: `run-${id}`, startedAt, state: 'succeeded' }) : null,
+                    })),
+                } : {}),
+            } };
+            return { ok: false, errorCode: 'unexpected', error: 'Unexpected fixture request' };
+        });
+        const screen = await renderScreen(<WorkflowsLibraryHome />, { wrapper: Wrapper });
+        const previousWidth = windowSize.width;
+        try {
+            for (const [width, presentation] of [[1440, 'table'], [390, 'list'], [1440, 'grid']] as const) {
+                windowSize.width = width;
+                await act(async () => {
+                    const { settings } = storage.getState();
+                    storage.setState({ settings: { ...settings, collectionDisplayPreferencesV1: {
+                        ...settings.collectionDisplayPreferencesV1,
+                        workflow: { presentation, lines: 3, details: { trigger: true, steps: false, nextRun: false, lastRun: true } },
+                    } } });
+                });
+                const collection = () => screen.findAllByType(HostCollection).find(node => node.props.testID === 'workflows-home:collection');
+                const text = (definitionId: string) => {
+                    const rowId = `workflows-home:row:${definitionId}`;
+                    // Row presses may be layered behind the content; inspect the whole item, including its cells.
+                    const row = screen.findAllByTestId(presentation === 'grid' ? `${rowId}:chrome` : rowId)[0];
+                    return row === undefined ? [] : findAllHostTestInstances(row, node => node.children.some(child => typeof child === 'string'))
+                        .flatMap(node => node.children.filter(child => typeof child === 'string'));
+                };
+                await vi.waitFor(() => {
+                    expect(collection()?.props.presentation).toBe(presentation);
+                    expect(collection()?.props.model.keys, `${presentation} row keys`)
+                        .toEqual(expect.arrayContaining(cases.map(({ definitionId }) => definitionId)));
+                });
+                await reportCollectionLayout(screen, 'workflows-home:collection', { width, height: 900 });
+                const age = t('time.nowShort');
+                await vi.waitFor(() => {
+                    for (const { id, definitionId } of cases) expect(text(definitionId), `${presentation}: ${id} rendered text`).not.toHaveLength(0);
+                    expect(text(cases[1]!.definitionId), `${presentation}: last-started Run is loaded`)
+                        .toEqual(expect.arrayContaining([expect.stringContaining(age)]));
+                    expect(text(cases.at(-1)!.definitionId), `${presentation}: waiting state`).toContain(t('workflows.runState.queued'));
+                });
+                for (const { id, definitionId, trigger, hasStarted } of cases) {
+                    const copy = text(definitionId);
+                    if (id === 'waiting') {
+                        expect.soft(copy, `${presentation}: waiting trigger`).not.toContain(trigger);
+                    } else {
+                        expect.soft(copy, `${presentation}: ${id} trigger`).toContain(trigger);
+                    }
+                    expect.soft(copy.filter(line => line.includes(age) || line === t('workflows.destination.neverRan')),
+                        `${presentation}: ${id} last run`).toEqual(hasStarted ? [t('workflows.destination.lastRunStandalone', { age })] : []);
+                }
+            }
+        } finally {
+            windowSize.width = previousWidth;
+            await screen.unmount();
+        }
+    });
+
+    it('files the mounted saved Workflow through the same section Action and groups its retained row', async () => {
+        const definitionId = '10000000-0000-4000-8000-000000000098';
+        const scope = storage.getState().profileScope!;
+        const folder = {
+            folderId: 'delivery', folderKey: 'delivery', archivedAt: null, sortKey: null,
+            parentFolderId: null, parentFolderKey: null, createdAt: 1, updatedAt: 1,
+            display: { t: 'plain', v: { name: 'Delivery', icon: null } },
+        };
+        execute.mockImplementation(async (actionId: string) => {
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [{
+                kind: 'workflow-definition.v1', definitionId, revision: { headerVersion: 1, bodyVersion: 1 },
+                metadata: { title: 'Release notes' }, ownerAccountId: scope.accountId, access: 'owner',
+                contentStatus: 'available', stepCount: 1, triggers: [], nextRunAt: null,
+            }] } };
+            if (actionId === 'workflow.run.summaries') return { ok: true, result: { summaries: [], remainingSourceArtifactIds: [] } };
+            return { ok: false, errorCode: 'unexpected', error: 'Unexpected fixture request' };
+        });
+        const boundary = httpBoundary!;
+        const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+        let assigned: string | null = null;
+        setRuntimeFetch((input, init) => {
+            const url = new URL(String(input));
+            if (url.pathname === '/v2/session-organization' && url.searchParams.get('entityKind') === 'workflow') {
+                expect(url.searchParams.get('includeAllFolderAssignments')).toBe('true');
+                expect(url.searchParams.has('assignmentEntityIds')).toBe(false);
+                return Promise.resolve(Response.json({ snapshot: {
+                    schemaVersion: 1, version: 1, folders: [folder], folderAssignments: [], pins: [],
+                    tags: [], tagAssignments: [], orderEntries: [], labels: [],
+                    entityFolderAssignments: assigned ? [{ entityKind: 'workflow', entityId: definitionId, folderId: assigned }] : [],
+                } }));
+            }
+            if (url.pathname === `/v2/session-organization/folder-assignments/${definitionId}` && init?.method === 'PUT') {
+                const previousFolderId = assigned;
+                const body = JSON.parse(String(init.body));
+                expect(body).toEqual({ entityKind: 'workflow', folderId: 'delivery' });
+                assigned = body.folderId;
+                return Promise.resolve(Response.json({ entityKind: 'workflow', entityId: definitionId,
+                    folderId: assigned, previousFolderId }));
+            }
+            return boundary.request(input, init);
+        });
+        const screen = await renderScreen(<WorkflowsLibraryHome />, { wrapper: Wrapper });
+        try {
+            const { HostCollection } = await import('@happier-dev/plugin-ui');
+            const library = () => screen.findAllByType(HostCollection).find(node => node.props.testID === 'workflows-home:collection')!;
+            await vi.waitFor(() => expect(library().props.model.keys).toEqual([definitionId]));
+            const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+            await act(async () => {
+                expect(await createDefaultActionExecutor().execute('session.section.set', {
+                    entityKind: 'workflow', entityId: definitionId, sectionId: folder.folderId,
+                }, { surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId })).toMatchObject({ ok: true });
+            });
+            await vi.waitFor(() => expect(library().props.model.sections).toEqual(expect.arrayContaining([
+                expect.objectContaining({ group: expect.objectContaining({ title: 'Delivery' }),
+                    items: [expect.objectContaining({ key: definitionId })] }),
+            ])));
+            expect(assigned).toBe(folder.folderId);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('groups a Workflow by the viewer’s own authored placement without opening either document', async () => {
+        windowSize.width = 1440;
+        const scope = storage.getState().profileScope!;
+        const placed = '10000000-0000-4000-8000-000000000083';
+        const shared = '10000000-0000-4000-8000-000000000084';
+        const workspace = { id: 'payments-checkout', machineId: 'machine-1', serverId: scope.serverId,
+            rootPath: '/repo/payments', projectKey: 'payments', label: 'Payments', createdAtMs: 1 };
+        execute.mockImplementation(async (actionId: string) => {
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [
+                { definitionId: placed, access: 'owner', ownerAccountId: scope.accountId, metadata: { title: 'Release notes' } },
+                { definitionId: shared, access: 'view', ownerAccountId: 'another-account', metadata: { title: 'Shared report' } },
+            ].map(row => ({ ...row, kind: 'workflow-definition.v1', revision: { headerVersion: 1, bodyVersion: 1 },
+                contentStatus: 'available', stepCount: 1, triggers: [], nextRunAt: null })) } };
+            if (actionId === 'workflow.run.summaries') return { ok: true, result: { summaries: [], remainingSourceArtifactIds: [] } };
+            return { ok: false, errorCode: 'unexpected', error: 'Unexpected fixture request' };
+        });
+        const screen = await renderScreen(<WorkflowsLibraryHome />, { wrapper: Wrapper });
+        try {
+            const { HostCollection } = await import('@happier-dev/plugin-ui');
+            const library = () => screen.findAllByType(HostCollection).find(node => node.props.testID === 'workflows-home:collection')!;
+            await vi.waitFor(() => expect(library().props.model.keys).toEqual(expect.arrayContaining([placed, shared])));
+            await act(async () => {
+                storage.getState().activateProjectAccountRowsScope(scope);
+                storage.getState().applyProjectAccountRowsForScope(scope, {
+                    scope, status: 'ready', coverage: 'complete', workspaceRefs: [workspace], relationships: [],
+                    organizations: [], revisionsByPhysicalKey: {},
+                });
+                storage.getState().applyAuthoringMemory({ workflowProjectTargetsByDefinitionId: {
+                    [placed]: { machineId: workspace.machineId, directory: workspace.rootPath, workspaceRefId: workspace.id },
+                } });
+            });
+            const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+            await act(async () => {
+                expect(await createDefaultActionExecutor().execute('settings.set', {
+                    anchor: 'appearance.collectionDisplay', value: { kind: 'workflow', groupBy: 'project' },
+                }, { surface: 'agent', serverId: scope.serverId, expectedAccountId: scope.accountId })).toMatchObject({ ok: true });
+            });
+            const sections = library().props.model.sections;
+            expect(sections).toEqual(expect.arrayContaining([
+                expect.objectContaining({ group: expect.objectContaining({ title: 'Payments' }), items: [expect.objectContaining({ key: placed })] }),
+                expect.objectContaining({ group: expect.objectContaining({ title: 'workflows.destination.sections.noProject' }), items: [expect.objectContaining({ key: shared })] }),
+            ]));
+            expect(execute.mock.calls.map(([id]) => id)).not.toContain('workflow.definition.get');
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it.each([['page', false], ['column', false], ['page', true], ['column', true]] as const)('bulk deletes saved definitions after existing confirmation (%s, partial=%s)', async (surface, partial) => {
+        const ids = ['10000000-0000-4000-8000-000000000071', '10000000-0000-4000-8000-000000000072'];
+        const deleted = new Set<string>();
+        execute.mockImplementation(async (actionId: string, input: Record<string, unknown>) => {
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: ids.filter(id => !deleted.has(id)).map(definitionId => ({
+                kind: 'workflow-definition.v1', definitionId, revision: { headerVersion: 1, bodyVersion: 1 },
+                metadata: { title: definitionId }, ownerAccountId: 'account-a', access: 'owner',
+                contentStatus: 'available', stepCount: 1, triggers: [], nextRunAt: null,
+            })) } };
+            if (actionId === 'workflow.definition.delete') {
+                if (partial && input.definitionId === ids[1]) return { ok: false, errorCode: 'artifact_not_found', error: 'Artifact not found' };
+                deleted.add(String(input.definitionId));
+                return { ok: true, result: { definitionId: input.definitionId, deleted: true } };
+            }
+            if (actionId === 'workflow.run.summaries') return { ok: true, result: { summaries: [], remainingSourceArtifactIds: [] } };
+            if (actionId === 'workflow.run.list') return { ok: true, result: { runs: [], metadataByRunId: {} } };
+            return { ok: false, errorCode: 'unexpected', error: 'Unexpected fixture request' };
+        });
+        const { HostCollection } = await import('@happier-dev/plugin-ui');
+        const { WorkflowsColumn } = await import('../column/WorkflowsColumn');
+        const { WorkflowCollectionSelection } = await import('./WorkflowCollectionSelection');
+        const screen = await renderScreen(surface === 'page' ? <WorkflowsLibraryHome /> : <WorkflowsColumn surface="plane" />, { wrapper: Wrapper });
+        try {
+            const collection = () => screen.findAllByType(HostCollection).find(node => node.props.testID === 'workflows-home:collection')!;
+            await vi.waitFor(() => expect(surface === 'page' ? collection()?.props.model.keys.length : screen.findHostByTestId(`workflows-column:library:${ids[0]}`) !== null).toBe(surface === 'page' ? 2 : true));
+            const store = screen.findAllByType(WorkflowCollectionSelection)[0]?.props.store;
+            expect(store).toBeDefined();
+            await act(async () => { store.selectAllVisible(); });
+            expect([...store.getSnapshot().selectedKeys]).toEqual(ids);
+            const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+            const action = createDefaultActionExecutor();
+            const scope = storage.getState().profileScope!;
+            const context = { surface: 'agent' as const, serverId: scope.serverId };
+            await act(async () => { await action.execute('workflow.library.view.set', { searchQuery: ids[0] }, context); });
+            await vi.waitFor(() => expect(store.getSnapshot().visibleOrderedKeys).toEqual([ids[0]]));
+            expect([...store.getSnapshot().selectedKeys]).toEqual(ids);
+            await act(async () => { await action.execute('workflow.library.view.reset', {}, context); });
+            await act(async () => {
+                storage.setState({ profileScope: { ...scope, accountId: 'account-b' } });
+                await httpBoundary!.refreshAccount();
+            });
+            await vi.waitFor(() => expect(store.getSnapshot().count).toBe(0));
+            await act(async () => {
+                storage.setState({ profileScope: scope });
+                await httpBoundary!.refreshAccount();
+            });
+            await vi.waitFor(() => expect(store.getSnapshot().visibleOrderedKeys).toEqual(ids));
+            await act(async () => { store.selectAllVisible(); });
+            await screen.pressByTestIdAsync('workflows-home:selection:delete');
+            expect(deleted.size).toBe(0);
+            await confirmDeletion(screen);
+            await vi.waitFor(() => expect(deleted.size).toBe(1));
+            await confirmDeletion(screen);
+            await vi.waitFor(() => expect([...deleted]).toEqual(partial ? [ids[0]] : ids));
+            await vi.waitFor(() => expect([...store.getSnapshot().selectedKeys]).toEqual(partial ? [ids[1]] : []));
+            if (partial) expect(screen.getTextContent()).toContain(ids[1]);
+        } finally { await screen.unmount(); }
+    });
+
+    it.each([['page', false], ['column', false], ['page', true], ['column', true]] as const)('bulk cancels Runs with each observed revision and names failures (%s, partial=%s)', async (surface, partial) => {
+        const { createWorkflowRunSummaryFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+        const { Alert } = await import('react-native');
+        // The native alert is the platform presentation boundary; cancellation and failure naming stay real.
+        const alert = vi.spyOn(Alert, 'alert');
+        const runs = [3, 9].map((revision, index) => createWorkflowRunSummaryFixture({ id: `bulk-run-${index}`, revision, ownerAccountId: 'account-a', origin: { kind: 'direct' } }));
+        const metadataByRunId = Object.fromEntries(runs.map((run, index) => [run.id, {
+            kind: 'available', value: { title: `Dependency check ${index + 1}` },
+        } satisfies import('@happier-dev/protocol/workflows/actionsV1').WorkflowRunPrivateMetadataV1]));
+        const cancelled: unknown[] = [];
+        execute.mockImplementation(async (actionId: string, input: Record<string, unknown>) => {
+            if (actionId === 'workflow.run.list') return { ok: true, result: { runs, metadataByRunId } };
+            if (actionId === 'workflow.run.cancel') {
+                cancelled.push(input);
+                if (partial && input.runId === runs[1]!.id) return Response.json({ error: 'currentness_conflict' }, { status: 409 });
+                return { ok: true, result: { run: runs.find(run => run.id === input.runId), intent: 'cancel_requested' } };
+            }
+            if (actionId === 'workflow.run.summaries') return { ok: true, result: { summaries: [], remainingSourceArtifactIds: [] } };
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [] } };
+            return { ok: false, errorCode: 'unexpected', error: 'Unexpected fixture request' };
+        });
+        const { WorkflowRunsHome } = await import('./WorkflowRunsHome');
+        const { HostCollection } = await import('@happier-dev/plugin-ui');
+        const { WorkflowRunsColumnRows } = await import('../column/WorkflowRunsColumnRows');
+        const { useWorkflowRunCollection } = await import('./useWorkflowRunCollection');
+        const { WorkflowCollectionSelection } = await import('./WorkflowCollectionSelection');
+        function Column() {
+            const model = useWorkflowRunCollection(true);
+            return <WorkflowRunsColumnRows model={model} selectedRunId={null} testIDPrefix="bulk-runs-column" />;
+        }
+        const screen = await renderScreen(surface === 'page' ? <WorkflowRunsHome /> : <Column />, { wrapper: Wrapper });
+        try {
+            const collection = () => screen.findAllByType(HostCollection).find(node => node.props.testID === 'workflow-runs:collection')!;
+            await vi.waitFor(() => expect(surface === 'page' ? collection()?.props.model.keys.length : screen.findHostByTestId(`bulk-runs-column:row:${runs[0]!.id}`) !== null).toBe(surface === 'page' ? 2 : true));
+            const store = screen.findAllByType(WorkflowCollectionSelection)[0]?.props.store;
+            expect(store).not.toBeNull();
+            await act(async () => { store.selectAllVisible(); });
+            await screen.pressByTestIdAsync('workflow-runs:selection:cancel');
+            await vi.waitFor(() => expect(cancelled).toEqual(runs.map(run => ({ runId: run.id, expectedRevision: run.revision }))));
+            await vi.waitFor(() => expect([...store.getSnapshot().selectedKeys]).toEqual(partial ? [runs[1]!.id] : []));
+            if (partial) {
+                const title = metadataByRunId[runs[1]!.id]!.value.title;
+                await vi.waitFor(() => expect(alert.mock.calls.map(([name]) => name)).toContain(title));
+                const buttons = alert.mock.calls.find(([name]) => name === title)?.[2];
+                buttons?.find(button => button.text === 'approvals.technicalDetails')?.onPress?.();
+                const technicalDetails = alert.mock.lastCall?.[1];
+                expect(technicalDetails).toContain('currentness_conflict');
+                expect(technicalDetails).toMatch(/approvals\.failureTechnicalLabels\.requestId: \S+/);
+            }
+        } finally { await screen.unmount(); alert.mockRestore(); }
+    });
+
+    it('returns focus to the moved New action after the last workflow is deleted on a wide page', async () => {
+        const { WorkflowsColumn } = await import('../column/WorkflowsColumn');
+        const definitionId = '10000000-0000-4000-8000-000000000081';
+        const previousWidth = windowSize.width;
+        windowSize.width = 1440;
+        let deleted = false;
+        execute.mockImplementation(async (actionId: string) => {
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: deleted ? [] : [{
+                kind: 'workflow-definition.v1', definitionId, revision: { headerVersion: 1, bodyVersion: 1 },
+                metadata: { title: 'Last visible workflow' }, ownerAccountId: 'account-a', access: 'owner',
+                contentStatus: 'available', stepCount: 1, triggers: [], nextRunAt: null,
+            }] } };
+            if (actionId === 'workflow.definition.delete') {
+                deleted = true;
+                return { ok: true, result: { definitionId, deleted: true } };
+            }
+            if (actionId === 'workflow.run.summaries') return { ok: true, result: { summaries: [], remainingSourceArtifactIds: [] } };
+            if (actionId === 'workflow.run.list') return { ok: true, result: { runs: [], metadataByRunId: {} } };
+            return { ok: false, errorCode: 'unexpected', error: 'Unexpected fixture request' };
+        });
+        const focused: string[] = [];
+        // Host refs are the native focus boundary; column, library, deletion and focus-return owners stay real.
+        const screen = await renderScreen(<WorkflowsColumn surface="page" definitionsContent={<WorkflowsLibraryHome />} />, {
+            wrapper: Wrapper,
+            createNodeMock: element => ({
+                focus: () => { if (typeof element.props.testID === 'string') focused.push(element.props.testID); },
+                scrollTo: () => {},
+            }),
+        });
+        try {
+            await vi.waitFor(() => expect(screen.findHostByTestId(`workflows-home:row:${definitionId}`)).not.toBeNull());
+            focused.length = 0;
+            const { ContextMenu } = await import('@happier-dev/plugin-ui');
+            const row = screen.findAll(node => node.props.testID === `workflows-home:row:${definitionId}`
+                && Array.isArray(node.props.secondaryActions))[0]!;
+            await act(async () => { row.findByType(ContextMenu).props.onSelect('delete'); });
+            await vi.waitFor(async () => {
+                if (screen.findHostByTestId('actions.confirmation-review.decision-approve')) await confirmDeletion(screen);
+                expect(deleted).toBe(true);
+            });
+            await vi.waitFor(() => expect(screen.findHostByTestId(`workflows-home:row:${definitionId}`)).toBeNull());
+            await vi.waitFor(() => expect(screen.findHostByTestId('workflows-home:deleted')).not.toBeNull());
+            expect(screen.findHostByTestId('workflows-home:new')).not.toBeNull();
+            await vi.waitFor(() => expect(focused).toContain('workflows-home:new'));
+        } finally {
+            await screen.unmount();
+            windowSize.width = previousWidth;
+        }
+    });
+    it('retains unknown trigger facts when only scheduler enrichment is unavailable', async () => {
+        const { WorkflowDefinitionListResultV1Schema } = await import('@happier-dev/protocol/workflows/actionsV1');
+        const { workflowLibraryRowFilterFacts } = await import('./useWorkflowLibraryView');
+        const definition = WorkflowDefinitionListResultV1Schema.parse({ definitions: [{
+            kind: 'workflow-definition.v1', definitionId: '10000000-0000-4000-8000-000000000054',
+            revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'Unavailable trigger summary' },
+            contentStatus: 'available', stepCount: 1, triggers: [], nextRunAt: null, triggerSummaryErrorCode: 'storage_unavailable',
+        }] }).definitions[0]!;
+        expect(workflowLibraryRowFilterFacts({ key: definition.definitionId, group: 'library', definition }, null).triggered).toBeUndefined();
+        expect(workflowLibraryRowFilterFacts({ key: definition.definitionId, group: 'library',
+            definition: { ...definition, triggerSummaryErrorCode: undefined } }, null).triggered).toBe(false);
+        expect(workflowLibraryRowFilterFacts({ key: definition.definitionId, group: 'library', definition }, null).hunts).toBeUndefined();
+        expect(workflowLibraryRowFilterFacts({ key: definition.definitionId, group: 'library',
+            definition: { ...definition, previewReviewScopes: [] } }, null).hunts).toBe(false);
+        expect(workflowLibraryRowFilterFacts({ key: definition.definitionId, group: 'library',
+            definition: { ...definition, previewReviewScopes: ['repository'] } }, null).hunts).toBe(true);
+    });
+    it('keeps readable rows and shows unavailable summaries when the selected trigger query fails', async () => {
+        windowSize.width = 1440;
+        const definitionId = '10000000-0000-4000-8000-000000000053';
+        execute.mockImplementation(async (actionId: string) => {
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [{
+                kind: 'workflow-definition.v1', definitionId, revision: { headerVersion: 1, bodyVersion: 1 },
+                metadata: { title: 'Readable workflow' }, ownerAccountId: 'account-a', access: 'owner',
+                contentStatus: 'available', stepCount: 1, triggers: [], nextRunAt: null,
+            }] } };
+            if (actionId === 'workflow.run.summaries') return { ok: true, result: { summaries: [], remainingSourceArtifactIds: [] } };
+            return { ok: false, errorCode: 'unexpected', error: 'unexpected' };
+        });
+        const { AutomationDefinitionListRequestSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
+        automationDefinitionResponse = async (url, init) => {
+            if (url.pathname !== '/v3/automations/query' || init?.method !== 'POST') return undefined;
+            const query = AutomationDefinitionListRequestSchema.safeParse(JSON.parse(String(init.body)));
+            return query.success && query.data.workflowDefinitionIds?.includes(definitionId)
+                ? Response.json({ error: 'storage_unavailable' }, { status: 503 }) : undefined;
+        };
+        const screen = await renderScreen(<WorkflowsLibraryHome />, { wrapper: Wrapper });
+        const { HostCollection } = await import('@happier-dev/plugin-ui');
+        const { t } = await import('@/text');
+        await vi.waitFor(() => {
+            const collection = screen.findAllByType(HostCollection).find(node => node.props.testID === 'workflows-home:collection');
+            expect(collection?.props.model.keys).toEqual([definitionId]);
+            const row = collection?.props.model.sections[0]?.items[0];
+            const fields = collection?.props.anatomy.fields as readonly { key: string; render: (item: unknown) => unknown }[];
+            expect(fields.find(field => field.key === 'trigger')?.render(row)).toBe(t('common.unavailable'));
+        });
+        expect(screen.findHostByTestId('workflows-home:failed')).toBeNull();
+    });
     it.each(['library', 'column'] as const)('retains the library and creates a distinct draft for each %s Import entrance', async entrance => {
         const { WorkflowsColumnActions } = await import('../column/WorkflowsColumnActions');
         const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
@@ -152,6 +764,8 @@ describe('workflow library page anatomy', () => {
             const state = navigation().state;
             return state.tabs[state.groups[state.focusedGroupId].activeTabId];
         };
+        // Workspace hydration admits navigation independently of the mounted controls.
+        await vi.waitFor(() => expect(navigation().active).toBe(true));
         const library = activeTab();
         const enter = async () => {
             if (entrance === 'column') {
@@ -184,7 +798,7 @@ describe('workflow library page anatomy', () => {
         const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
         const { renderHook } = await import('@/dev/testkit/hooks/renderHook');
         const { useWorkflowDefinitionLibrary } = await import('./workflowLibraryReads');
-        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { createMachineFixture, createPlainMachineRowFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
         const { createWorkflowActionHttpTransport } = await import('@/dev/testkit/fixtures/workflowActionHttpTransport');
         const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
         const { deleteWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
@@ -193,7 +807,12 @@ describe('workflow library page anatomy', () => {
         const admitted = createDeferred<void>();
         machineRpcAck.mockImplementation(async () => { admitted.resolve(); return projection.promise; });
         const machine = createMachineFixture({ id: 'delete-discovery-machine', activeAt: Date.now() });
-        storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: {} });
+        machineRows = [createPlainMachineRowFixture({ id: machine.id, accountId: 'account-a', machine })];
+        // Admit the real plain Machine content into Sync's bound RPC projection;
+        // a display-only Machine fixture lacks its content mode and cannot authorize RPC.
+        const { sync } = await import('@/sync/sync');
+        await sync.refreshMachines();
+        expect(storage.getState().machines[machine.id]?.storageMode).toBe('plain');
         const removedId = '10000000-0000-4000-8000-000000000001';
         const survivorId = '10000000-0000-4000-8000-000000000002';
         const rows = [removedId, survivorId].map(definitionId => ({
@@ -211,13 +830,15 @@ describe('workflow library page anatomy', () => {
             return { ok: false, error: 'Unexpected fixture request' };
         });
         const initial = await renderHook(() => useWorkflowDefinitionLibrary());
-        expect(initial.getCurrent().definitions.map(row => row.definitionId)).toEqual([removedId, survivorId]);
-        expect(initial.getCurrent().loadingMore).toBe(true);
+        await vi.waitFor(() => {
+            expect(initial.getCurrent().definitions.map(row => row.definitionId)).toEqual([removedId, survivorId]);
+            expect(initial.getCurrent().loadingMore).toBe(true);
+        });
         await admitted.promise;
         await initial.unmount();
+        const confirmation = await renderScreen(<></>, { wrapper: Wrapper });
         const deletion = deleteWorkflowDefinition({ definitionId: removedId });
-        await vi.waitFor(() => expect(nativeAlert).toHaveBeenCalled());
-        await confirmDeletion();
+        await confirmDeletion(confirmation);
         await deletion;
         await act(async () => { projection.resolve({ ok: false, error: 'Daemon unavailable', errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND }); await projection.promise; });
         expect(execute.mock.calls.filter(call => call[0] === 'workflow.definition.list')).toHaveLength(1);
@@ -235,6 +856,58 @@ describe('workflow library page anatomy', () => {
         expect(returned.getCurrent().loadingMore).toBe(false);
         await returned.unmount();
     });
+    it('measures 500 library rows while one summary changes and unrelated arrivals stay quiet', async () => {
+        const { WorkflowDefinitionListResultV1Schema } = await import('@happier-dev/protocol/workflows/actionsV1');
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const definitions = WorkflowDefinitionListResultV1Schema.parse({ definitions: Array.from({ length: 500 }, (_, index) => ({
+            kind: 'workflow-definition.v1', definitionId: `10000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+            revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: `Budget workflow ${index}` },
+            ownerAccountId: 'account-a', access: 'owner', contentStatus: 'available', stepCount: 1, triggers: [], nextRunAt: null,
+        })) }).definitions;
+        const changedId = definitions[0]!.definitionId;
+        let changed = false;
+        execute.mockImplementation(async (actionId: string) => {
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions } };
+            if (actionId === 'workflow.run.summaries') return { ok: true, result: {
+                summaries: definitions.map(row => ({ sourceArtifactId: row.definitionId, lastRun: null, recent: [],
+                    needsYouCount: changed && row.definitionId === changedId ? 1 : 0,
+                    needsYouRunId: changed && row.definitionId === changedId ? 'budget-attention-run' : null })),
+                remainingSourceArtifactIds: [],
+            } };
+            return { ok: false, errorCode: 'unexpected', error: 'Unexpected fixture request' };
+        });
+        rowCosts.clear();
+        const screen = await renderScreen(<WorkflowsLibraryHome />, { wrapper: Wrapper });
+        await vi.waitFor(() => expect(screen.findHostByTestId(`workflows-home:row:${changedId}`)).not.toBeNull());
+        const rows = () => [...rowCosts].filter(([id]) => /^workflows-home:row:10000000-0000-4000-8000-\d{12}$/.test(id));
+        await vi.waitFor(() => expect(execute.mock.calls.some(([id]) => id === 'workflow.run.summaries')).toBe(true));
+        await act(async () => {});
+        // 500 definitions, windowed: only the rows near the page's viewport mount.
+        expect(rows().length).toBeGreaterThan(0);
+        expect(rows().length).toBeLessThan(100);
+        const reset = () => { for (const [, counter] of rows()) counter.reset(); };
+        reset(); execute.mockClear();
+        const serverId = storage.getState().profileScope!.serverId;
+        await act(async () => { publishHomeAccountChange(serverId, ['unrelated-budget-session'], { changeKinds: ['session'] }); });
+        expect(execute.mock.calls).toHaveLength(0);
+        expect(rows().reduce((sum, [, counter]) => sum + counter.read().renders, 0)).toBe(0);
+        changed = true;
+        await act(async () => { publishHomeAccountChange(serverId, ['workflow-run:budget-attention-run'], { changeKinds: ['account'] }); });
+        // Needs you speaks in the row: the State cell's press (table) or the word leading line 2 (list rows).
+        await vi.waitFor(() => expect(screen.findHostByTestId(`workflows-home:row:${changedId}:needsYou`) !== null
+            || screen.findAll(node => node.props?.testID === `workflows-home:row:${changedId}:state` && node.props.state === 'needsYou').length > 0)
+            .toBe(true));
+        const measurement = { rows: rows().length,
+            changedRowRenders: rowCosts.get(`workflows-home:row:${changedId}`)?.read().renders,
+            unrelatedRowRenders: rows().filter(([id]) => !id.startsWith(`workflows-home:row:${changedId}`))
+                .reduce((sum, [, counter]) => sum + counter.read().renders, 0),
+            reads: execute.mock.calls.filter(([id]) => id === 'workflow.run.summaries').length };
+        console.info('FIN-FLOWBUDGET Library arrival', measurement);
+        expect(measurement.reads).toBe(1);
+        expect(measurement.changedRowRenders).toBe(1);
+        expect(measurement.unrelatedRowRenders).toBe(0);
+    });
+
     it('publishes readable rows despite a generic Home wake while queuing the authoritative follow-up', async () => {
         const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
         const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
@@ -306,13 +979,13 @@ describe('workflow library page anatomy', () => {
         });
         let screen = await renderScreen(<WorkflowsLibraryHome />, { wrapper: Wrapper });
         const removedRow = () => screen.findHostByTestId(`workflows-home:row:${removedId}`);
-        expect(removedRow()).not.toBeNull();
+        await vi.waitFor(() => expect(removedRow()).not.toBeNull());
         const scope = storage.getState().profileScope!;
         await act(async () => { publishHomeAccountChange(scope.serverId); });
         expect(listReads).toBe(2);
         if (unmounted) await screen.unmount();
         // The editor uses this same writer; no library-row removal callback runs.
-        await act(async () => { await deleteWithConsent(removedId); });
+        await deleteWithConsent(removedId);
         if (unmounted) {
             await act(async () => { staleRead.resolve({ ok: true, result: { definitions: rows } }); await staleRead.promise; });
             expect(listReads).toBe(2);
@@ -363,6 +1036,7 @@ describe('workflow library page anatomy', () => {
         const screen = await renderScreen(<WorkspaceProvider enabled catalog={catalog}><WorkflowsLibraryHome /></WorkspaceProvider>, { wrapper: Wrapper });
         const { ContextMenu, Collection } = await import('@happier-dev/plugin-ui');
         const row = (id: string) => screen.findAll(node => node.props.testID === `workflows-home:row:${id}` && Array.isArray(node.props.secondaryActions))[0]!;
+        await vi.waitFor(() => expect(row('10000000-0000-4000-8000-000000000001')).toBeDefined());
         const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
         const beforeReactivation = captureActiveServerAccountScopeLifetime();
         if (phase === 'pending after runtime reactivation') {
@@ -375,7 +1049,7 @@ describe('workflow library page anatomy', () => {
         let observedRetirement = false;
         const retirementObservation = admittedLifetime?.onRetire(() => { observedRetirement = true; });
         await act(async () => { row('10000000-0000-4000-8000-000000000001').findByType(ContextMenu).props.onSelect('delete'); await Promise.resolve(); });
-        await confirmDeletion();
+        await confirmDeletion(screen);
         await deletionAdmitted;
         expect(row('10000000-0000-4000-8000-000000000001').props.busy).toBe(true);
         if (phase === 'receipt') {
@@ -401,6 +1075,15 @@ describe('workflow library page anatomy', () => {
         expect(observedRetirement).toBe(true);
         expect(captureActiveServerAccountScopeLifetime()?.scope.accountId).toBe('account-b');
         retirementObservation?.dispose();
+        expect(screen.getTextContent()).not.toContain('account-a 10000000-0000-4000-8000-000000000002');
+        const { settingsDefaults } = await import('@/sync/domains/settings/settings');
+        await act(async () => {
+            storage.setState({
+                settingsScope: { serverId: appliedSnapshot().serverId, accountId: 'account-b' },
+                settingsVersion: 1,
+                settings: settingsDefaults,
+            });
+        });
         await vi.waitFor(async () => {
             await act(async () => {});
             expect(screen.getTextContent()).toContain('account-b 10000000-0000-4000-8000-000000000002');
@@ -418,7 +1101,7 @@ describe('workflow library page anatomy', () => {
             expect(row('10000000-0000-4000-8000-000000000001').props.busy).toBe(false);
         }
     });
-    it('keeps a deleting workflow busy until acknowledgement, then presents a deletion receipt', async () => {
+    it('keeps a deleting workflow busy until acknowledgement, then names its temporary deletion receipt', async () => {
         const deleted = new Set<string>();
         const ids = ['10000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000002'];
         let settleDelete!: (value: unknown) => void;
@@ -440,22 +1123,25 @@ describe('workflow library page anatomy', () => {
         const screen = await renderScreen(<WorkspaceProvider enabled catalog={catalog}><WorkflowsLibraryHome /></WorkspaceProvider>, { wrapper: Wrapper });
         const { ContextMenu } = await import('@happier-dev/plugin-ui');
         const row = (id = ids[0]) => screen.findAll(node => node.props.testID === `workflows-home:row:${id}` && Array.isArray(node.props.secondaryActions))[0]!;
+        await vi.waitFor(() => expect(row()).toBeDefined());
         const menu = row().findByType(ContextMenu);
         await act(async () => { menu.props.onSelect('delete'); await Promise.resolve(); });
         expect(execute.mock.calls.filter(call => call[0] === 'workflow.definition.delete')).toEqual([]);
-        expect(modals).toEqual([]); // This ordinary iOS confirmation belongs to native Alert.
-        await confirmDeletion();
-        await vi.waitFor(() => expect({
-            confirmations: nativeAlert.mock.calls.length,
-            deletions: execute.mock.calls.filter(call => call[0] === 'workflow.definition.delete').length,
-        }).toEqual({ confirmations: 1, deletions: 1 }));
+        await confirmDeletion(screen);
+        await vi.waitFor(() => expect(execute.mock.calls.filter(call => call[0] === 'workflow.definition.delete')).toHaveLength(1));
         await deletionAdmitted;
         expect(row().props.busy).toBe(true);
         expect(menu.props.items?.find((item: { id: string }) => item.id === 'delete')?.destructive).toBe(true);
         expect(screen.findHostByTestId('workflows-home:row:10000000-0000-4000-8000-000000000001')).not.toBeNull();
         expect(row().findByType(ContextMenu).props.disabled).toBe(true);
+        // The committed feed can reach the list before this caller receives its delete response.
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
         await act(async () => {
             deleted.add(ids[0]!);
+            publishHomeAccountChange(storage.getState().profileScope!.serverId, undefined, { workflowDefinitionsAffect: true });
+        });
+        await vi.waitFor(() => expect(screen.findHostByTestId(`workflows-home:row:${ids[0]}`)).toBeNull());
+        await act(async () => {
             settleDelete({ ok: true, result: { definitionId: '10000000-0000-4000-8000-000000000001', deleted: true } });
             await Promise.resolve(); await Promise.resolve();
         });
@@ -464,10 +1150,19 @@ describe('workflow library page anatomy', () => {
             expect(screen.findHostByTestId('workflows-home:row:10000000-0000-4000-8000-000000000001')).toBeNull();
             expect(screen.findHostByTestId('workflows-home:deleted')).not.toBeNull();
         });
+        const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+        expect(screen.findAllByType(SurfaceStateCard).find(node => node.props.testID === 'workflows-home:deleted')?.props.reason)
+            .toBe('Saved workflow');
+        // The deletion socket may arrive after this caller's named acknowledgement.
+        await act(async () => publishHomeAccountChange(storage.getState().profileScope!.serverId, [ids[0]!], {
+            source: 'socket', changeKinds: ['artifact'], deletedWorkflowDefinitionIds: [ids[0]!],
+        }));
+        expect(screen.findAllByType(SurfaceStateCard).find(node => node.props.testID === 'workflows-home:deleted')?.props.reason)
+            .toBe('Saved workflow');
         // A prior completion must not masquerade as the next confirmed deletion's outcome.
         deletion = new Promise(resolve => { settleDelete = resolve; });
         await act(async () => { row(ids[1]).findByType(ContextMenu).props.onSelect('delete'); await Promise.resolve(); });
-        await confirmDeletion();
+        await confirmDeletion(screen);
         expect(row(ids[1]).props.busy).toBe(true);
         expect(screen.findHostByTestId('workflows-home:deleted')).toBeNull();
         await act(async () => {
@@ -475,13 +1170,78 @@ describe('workflow library page anatomy', () => {
             settleDelete({ ok: true, result: { definitionId: ids[1], deleted: true } });
         });
         expect(screen.findHostByTestId('workflows-home:deleted')).not.toBeNull();
-        expect(nativeAlert).toHaveBeenCalledTimes(2);
+        expect(screen.findAllByType(SurfaceStateCard).find(node => node.props.testID === 'workflows-home:deleted')?.props.reason)
+            .toBe('Saved workflow');
+        // Both deletions used the real Action/HTTP path. Let the reader's acknowledgement expire
+        // without dismissing it from the test or leaving the page.
+        await vi.waitFor(() => expect(screen.findHostByTestId('workflows-home:deleted')).toBeNull(), { timeout: 10_000 });
     });
-    it('shows one loading status rather than selectable placeholder workflows before the library is known', async () => {
+    it('holds the library rows in its Collection\'s own loading geometry, not selectable placeholder workflows, before the library is known', async () => {
         execute.mockImplementation(() => new Promise(() => {}));
         const screen = await renderScreen(<WorkflowsLibraryHome />, { wrapper: Wrapper });
-        expect(screen.findHostByTestId('workflows-home:loading')).not.toBeNull();
-        expect(screen.findAll(node => node.props.accessibilityRole === 'checkbox')).toHaveLength(0);
+        // The library's Collection holds its rows' geometry (table, list or cards) and its Library section, so the
+        // rows land in place; the generic page Items reserve is gone (TH-PLACEHOLDER-PARITY-1124).
+        const collection = screen.findAll(node => node.props.testID === 'workflows-home:collection' && 'model' in node.props)[0]!;
+        expect(collection.props.loading).toBe(true);
+        expect(collection.props.model.sections.map((section: { group: { key: string } | null; items: unknown[] }) =>
+            [section.group?.key, section.items.length])).toEqual([['library', 0]]);
+        expect(screen.findHostByTestId('workflows-home:loading')).toBeNull();
+        // The filter chips are real controls and stay put; only a placeholder workflow row would be wrong.
+        expect(screen.findAll(node => node.props.accessibilityRole === 'checkbox'
+            && !String(node.props.testID).includes('-quick-filter:'))).toHaveLength(0);
+    });
+    it('lists Account workflows in one Library section after both inventories settle', async () => {
+        const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
+        const accountInventoryRead = createDeferred<void>();
+        const savedInventory = createDeferred<void>();
+        const [{ AutomationDefinitionDetailSchema, AutomationDefinitionListResponseSchema }, { AutomationStoredWorkflowDefinitionRecipeV2Schema }] = await Promise.all([
+            import('@happier-dev/protocol/automations/automationApiV3'), import('@happier-dev/protocol/automations/automationWorkflowRecipeV2')]);
+        const { createWorkflowDefinitionFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+        const inlineDefinition = createWorkflowDefinitionFixture({
+            defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } },
+            blocks: [{ kind: 'step', id: 'first', document: { text: 'Morning digest', references: [], attachments: [] },
+                input: [], result: { kind: 'text' } }],
+        });
+        const detail = AutomationDefinitionDetailSchema.parse({ id: 'digest', name: 'Morning digest', description: null, enabled: true,
+            workflowDefinitionId: null, scopeSessionId: null, targetType: null, existingSessionId: null,
+            templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1,
+            assignments: [{ machineId: 'm1', enabled: true, priority: 0, updatedAt: 1 }],
+            executionRecipe: AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({ v: 2, templateVersion: 1,
+                workflow: { t: 'plain', v: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' }, inlineDefinition } },
+                triggerEvidence: null }),
+            triggers: [{ id: 't1', revision: 1, enabled: true, createdAt: 1, updatedAt: 1, kind: 'schedule',
+                triggerDefinitionEnvelope: null, nextRunAt: null,
+                schedule: { kind: 'cron', scheduleExpr: '0 9 * * *', everyMs: null, timezone: null } }],
+        });
+        const { executionRecipe: _privateRecipe, triggers, ...listItem } = detail;
+        const list = AutomationDefinitionListResponseSchema.parse({ automations: [{ ...listItem,
+            triggers: triggers.map(({ triggerDefinitionEnvelope: _privateEnvelope, ...trigger }) => trigger) }], nextCursor: null });
+        automationDefinitionResponse = async (url, init) => {
+            if (url.pathname === '/v3/automations/query' && init?.method === 'POST') {
+                const { AutomationDefinitionDetailsRequestSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
+                const query = AutomationDefinitionDetailsRequestSchema.parse(JSON.parse(String(init.body)));
+                if (query.scope !== 'account_saved') accountInventoryRead.resolve();
+                return Response.json({ automations: query.scope === 'account_saved' ? [] : [detail], nextCursor: null });
+            }
+            return url.pathname === '/v3/automations' ? Response.json(list)
+                : url.pathname === '/v3/automations/digest' ? Response.json(detail) : undefined;
+        };
+        // The saved library's first page has not answered yet.
+        execute.mockImplementation(async (actionId: string) => {
+            if (actionId === 'workflow.definition.list') {
+                await savedInventory.promise;
+                return { ok: true, result: { definitions: [] } };
+            }
+            if (actionId === 'workflow.run.list') return { ok: true, result: { runs: [], metadataByRunId: {} } };
+            return { ok: false, errorCode: 'unexpected', error: 'unexpected' };
+        });
+        const screen = await renderScreen(<WorkflowsLibraryHome />, { wrapper: Wrapper });
+        await act(async () => { await accountInventoryRead.promise; });
+        expect(screen.findByTestId('workflows-home:row:account-trigger:digest')).toBeNull();
+        await act(async () => { savedInventory.resolve(); });
+        await vi.waitFor(() => expect(screen.findByTestId('workflows-home:row:account-trigger:digest')).not.toBeNull());
+        // The rows' own Library section is the only one: no second titled placeholder section above it.
+        expect(screen.findHostByTestId('workflows-home:collection:skeleton-row')).toBeNull();
     });
     it('keeps the workflow and stays quiet when the executor deletion confirmation is cancelled', async () => {
         const definitionId = '10000000-0000-4000-8000-000000000051';
@@ -498,12 +1258,12 @@ describe('workflow library page anatomy', () => {
         const { ContextMenu, Collection } = await import('@happier-dev/plugin-ui');
         const row = () => screen.findAll(node => node.props.testID === `workflows-home:row:${definitionId}`
             && Array.isArray(node.props.secondaryActions))[0]!;
+        await vi.waitFor(() => expect(row()).toBeDefined());
         await act(async () => { row().findByType(ContextMenu).props.onSelect('delete'); });
-        await confirmDeletion(false);
+        await confirmDeletion(screen, false);
         await vi.waitFor(() => expect(screen.findAllByType(Collection)[0]!.props.selection.focusRequest).toEqual({ key: definitionId }));
         expect(row().props.busy).toBe(false);
         expect(execute.mock.calls.filter(call => call[0] === 'workflow.definition.delete')).toEqual([]);
-        expect(nativeAlert).toHaveBeenCalledOnce();
         expect(screen.findHostByTestId('workflows-home:deleted')).toBeNull();
     });
     it('gives a phone one way to add (the column\'s "+" menu rows) and no second overflow in the title bar (DESIGN-9 N6)', async () => {
@@ -520,23 +1280,25 @@ describe('workflow library page anatomy', () => {
             return { ok: false, errorCode: 'unexpected', error: 'unexpected' };
         });
         const screen = await renderScreen(<DestinationInstanceHost tabId="workflows" ref={{ kind: 'workflows', params: {} }}
-            pathname="/workflows" focused visible phone navigation={{ push: routerPush, replace: () => {}, back: () => {} }}>
+            pathname="/workflows" focused visible phone navigation={{ push: routerPush, pushRetainingCurrent: routerPush, replace: () => {}, back: () => {} }}>
             <WorkflowsDestinationIndex />
         </DestinationInstanceHost>, { wrapper: Wrapper });
         await act(async () => { await Promise.resolve(); await Promise.resolve(); });
         // The canonical Workflows root opts out of native chrome; its page owns identity.
         expect(screen.findHostByTestId('workspace-destination-header')).toBeNull();
+        // A phone tab like the others: the Home line, Activity and the account avatar above its large title.
+        expect(screen.findHostByTestId('main-tab-nav-row')).not.toBeNull();
+        expect(screen.findHostByTestId('main-header-account-avatar')).not.toBeNull();
         await vi.waitFor(() => expect(screen.findHostByTestId('workflows-home:row:10000000-0000-4000-8000-000000000001')).not.toBeNull());
         // One overflow: the title bar carries no page-actions `⋯` of raw buttons beside the column's own.
         expect(screen.findHostByTestId('page-header-actions.trigger')).toBeNull();
         expect(screen.findHostByTestId('workflows-home:new')).toBeNull();
-        // Creation is the column's "+" menu: the lab `nav-N1m` rows (title, subtitle, mark), New workflow first.
+        // Every workflow start is directly available from the same creation menu.
         const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
         const addMenu = screen.findAllByType(DropdownMenu).find((menu) => menu.props.testID === 'workflows-column:add:menu')!;
         expect(addMenu).toBeDefined();
-        expect(addMenu.props.items.map((item: { id: string }) => item.id)).toEqual(['new', 'agent', 'trigger', 'example', 'import']);
-        expect(addMenu.props.items.every((item: { subtitle?: string; icon?: unknown }) => Boolean(item.subtitle) && item.icon !== undefined)).toBe(true);
-        await act(async () => { addMenu.props.onSelect('new'); });
+        expect(addMenu.props.items.map((item: { id: string }) => item.id)).toEqual(['blank', 'trigger', 'agent', 'example', 'import']);
+        await act(async () => { addMenu.props.onSelect('blank'); });
         expect(routerPush).toHaveBeenCalledWith('/workflows/new');
     });
     it('gives a phone-sized web window the same one way to add when no navigation bar shows the title (lab P1)', async () => {
@@ -558,20 +1320,55 @@ describe('workflow library page anatomy', () => {
                 <WorkflowsDestinationIndex />
             </DestinationInstanceHost>, { wrapper: Wrapper });
             await vi.waitFor(() => expect(screen.findHostByTestId('workflows-home:row:10000000-0000-4000-8000-000000000041')).not.toBeNull());
-            // The page header keeps its title and purpose; Import, Create with an agent and New workflow are not stacked under it.
+            // Import, Create with an agent and New workflow are not stacked under the page's name.
             expect(screen.findHostByTestId('workflows-home:new')).toBeNull();
             expect(screen.findHostByTestId('workflows-home:import')).toBeNull();
             expect(screen.findHostByTestId('workflows-home:agent')).toBeNull();
             const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
             const addMenu = screen.findAllByType(DropdownMenu).find((menu) => menu.props.testID === 'workflows-column:add:menu');
-            expect(addMenu?.props.items.map((item: { id: string }) => item.id)).toEqual(['new', 'agent', 'trigger', 'example', 'import']);
+            expect(addMenu?.props.items.map((item: { id: string }) => item.id)).toEqual(['blank', 'trigger', 'agent', 'example', 'import']);
         } finally {
             windowSize.width = 800;
         }
     });
-    it('keeps the full library home, Runs switch and account triggers on a phone destination', async () => {
-        const { AutomationDefinitionDetailSchema, AutomationDefinitionListResponseSchema,
-            AutomationStoredWorkflowDefinitionRecipeV2Schema, validateWorkflowDefinition } = await import('@happier-dev/protocol');
+    it('uses one phone main-screen header for the library title, scope and search', async () => {
+        windowSize.width = 390;
+        execute.mockImplementation(async (actionId: string) => {
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [{
+                kind: 'workflow-definition.v1', definitionId: '10000000-0000-4000-8000-000000000051', revision: { headerVersion: 1, bodyVersion: 1 },
+                metadata: { title: 'Saved workflow' }, ownerAccountId: 'account-a', access: 'owner',
+                contentStatus: 'available', stepCount: 1, triggers: [], nextRunAt: null,
+            }] } };
+            if (actionId === 'workflow.run.summaries') return { ok: true, result: { summaries: [], remainingSourceArtifactIds: [] } };
+            if (actionId === 'workflow.trigger.list') return { ok: true, result: { sets: [] } };
+            if (actionId === 'workflow.run.list') return { ok: true, result: { runs: [], metadataByRunId: {} } };
+            return { ok: false, errorCode: 'unexpected', error: 'unexpected' };
+        });
+        try {
+            const screen = await renderScreen(<DestinationInstanceHost tabId="workflows" ref={{ kind: 'workflows', params: {} }}
+                pathname="/workflows" focused visible navigation={{ push: routerPush, replace: () => {}, back: () => {} }}>
+                <WorkflowsDestinationIndex />
+            </DestinationInstanceHost>, { wrapper: Wrapper });
+            await vi.waitFor(() => expect(screen.findHostByTestId('workflows-home:row:10000000-0000-4000-8000-000000000051')).not.toBeNull());
+            // The main-screen header lends the library its title, scope and search (b07a8cd698d).
+            const header = screen.findHostByTestId('workflows-column:header');
+            expect(header).not.toBeNull();
+            expect(header?.findAll(node => typeof node.type === 'string' && String(node.props.testID ?? '').startsWith('workflows-column-space-title')).length).toBeGreaterThan(0);
+            expect(screen.findHostByTestId('workflows-column:view:definitions')).not.toBeNull();
+            expect(screen.findHostByTestId('workflows-home:header')).toBeNull();
+            expect(screen.findHostByTestId('workflows-home:scope-line')).toBeNull();
+            expect(screen.findHostByTestId('workflows-home:search')).toBeNull();
+            const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+            expect(screen.findAllByType(DropdownMenu).some(menu => menu.props.testID === 'workflows-column:add:menu')).toBe(true);
+        } finally {
+            windowSize.width = 800;
+        }
+    });
+    it.each(['phone', 'beside column'] as const)('keeps Account-only Workflows out of first-visit on %s', async (surface) => {
+        const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
+        const accountQueryAdmitted = createDeferred<void>();
+        const accountQuery = createDeferred<void>();
+        const [{ AutomationDefinitionDetailSchema, AutomationDefinitionListResponseSchema}, { AutomationStoredWorkflowDefinitionRecipeV2Schema}, { validateWorkflowDefinition}] = await Promise.all([import('@happier-dev/protocol/automations/automationApiV3'), import('@happier-dev/protocol/automations/automationWorkflowRecipeV2'), import('@happier-dev/protocol/workflows/workflowValidationV1')]);
         const { createWorkflowDefinitionFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
         const inlineDefinition = createWorkflowDefinitionFixture({
             defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } },
@@ -594,36 +1391,150 @@ describe('workflow library page anatomy', () => {
         const { executionRecipe: _privateRecipe, triggers, ...listItem } = detail;
         const list = AutomationDefinitionListResponseSchema.parse({ automations: [{ ...listItem,
             triggers: triggers.map(({ triggerDefinitionEnvelope: _privateEnvelope, ...trigger }) => trigger) }], nextCursor: null });
-        automationDefinitionResponse = async (url) => url.pathname === '/v3/automations'
-            ? Response.json(list) : url.pathname === '/v3/automations/digest' ? Response.json(detail) : undefined;
+        automationDefinitionResponse = async (url, init) => {
+            if (url.pathname === '/v3/automations/query' && init?.method === 'POST') {
+                const { AutomationDefinitionDetailsRequestSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
+                const query = AutomationDefinitionDetailsRequestSchema.parse(JSON.parse(String(init.body)));
+                if (query.scope === 'account_saved') return Response.json({ automations: [], nextCursor: null });
+                accountQueryAdmitted.resolve();
+                await accountQuery.promise;
+                return Response.json({ automations: [detail], nextCursor: null });
+            }
+            return url.pathname === '/v3/automations' ? Response.json(list)
+                : url.pathname === '/v3/automations/digest' ? Response.json(detail) : undefined;
+        };
         execute.mockImplementation(async (actionId: string) => {
             if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [] } };
             if (actionId === 'workflow.run.list') return { ok: true, result: { runs: [], metadataByRunId: {} } };
             return { ok: false, errorCode: 'unexpected', error: 'unexpected' };
         });
-        const screen = await renderScreen(<WorkflowsDestinationIndex />, { wrapper: Wrapper,
-            // Native refs supply geometry; the real Popover owns placement and portal rendering.
-            createNodeMock: () => ({ measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) => receive(40, 40, 120, 40) }),
+        const { AppShellColumnContext } = await import('@/components/navigation/shell/appRail/appShellColumnContext');
+        const { WorkflowsColumn } = await import('../column/WorkflowsColumn');
+        const besideColumn = surface === 'beside column';
+        windowSize.width = besideColumn ? 1440 : 390;
+        const screen = await renderScreen(<AppShellColumnContext.Provider value={{ present: besideColumn, columnVisible: besideColumn }}>
+            {besideColumn ? <WorkflowsColumn surface="plane" /> : null}
+            <WorkflowsDestinationIndex />
+        </AppShellColumnContext.Provider>, { wrapper: Wrapper,
+            // Native refs supply geometry and scrolling; Popover and Modal own their behavior.
+            createNodeMock: () => ({
+                measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) => receive(40, 40, 120, 40),
+                scrollTo: () => {},
+            }),
         });
-        await act(async () => { await Promise.resolve(); await Promise.resolve(); });
-        expect(screen.findByTestId('workflows-home:firstVisit')).not.toBeNull();
-        expect(screen.findByTestId('workflow-builtins:builtin:plan-with-a-panel')).not.toBeNull();
+        await accountQueryAdmitted.promise;
         expect(screen.findByTestId('workflows-column:view:runs')).not.toBeNull();
-        expect(screen.findByTestId('workflows-column:trigger:digest')).not.toBeNull();
+        // An Account Workflow is a Library row: until that read settles this is not yet a first visit.
+        expect(screen.findByTestId('workflows-home:firstVisit')).toBeNull();
+        expect(screen.findByTestId('workflows-home:empty')).toBeNull();
+        await act(async () => { accountQuery.resolve(); });
+        await vi.waitFor(() => expect(screen.findByTestId('workflows-home:row:account-trigger:digest')).not.toBeNull());
+        if (besideColumn) {
+            // Sidebar membership is visible at its row window even without native viewport measurements.
+            await vi.waitFor(() => expect(screen.findHostByTestId('workflows-column:row-window:account-trigger:digest'), screen.getTextContent()).not.toBeNull());
+            expect(screen.findByTestId('workflows-home:firstVisit')).toBeNull();
+            expect(screen.findByTestId('workflows-home:idle')).toBeNull();
+            expect(execute.mock.calls.filter(([actionId]) => actionId === 'workflow.run.list')).toHaveLength(0);
+            return;
+        }
+        const { formatClockTime } = await import('../triggers/triggerSchedule');
         await vi.waitFor(() => {
-            expect(screen.getTextContent()).toContain('workflows.triggers.summary.everyDayAt(time=9:00 AM)');
+            expect(screen.getTextContent()).toContain(`workflows.triggers.summary.everyDayAt(time=${formatClockTime({ hour: 9, minute: 0 })})`);
         });
-        expect(screen.findHostByTestId('workflows-column:trigger:digest-switch')).not.toBeNull();
-        expect(screen.findByTestId('workflows-column:add')).toBeNull();
-        await screen.pressByTestIdAsync('workflows-column:more');
-        await act(async () => { await new Promise<void>(resolve => setTimeout(resolve, 0)); });
-        expect(screen.findByTestId('workflows-column:add:trigger')).not.toBeNull();
-        expect(screen.findByTestId('workflows-column:more:settings')).not.toBeNull();
-        const { WORKFLOW_STARTER_EXAMPLES_V1 } = await import('@happier-dev/protocol/workflows/builtins/examples');
-        for (const example of WORKFLOW_STARTER_EXAMPLES_V1) {
-            expect(screen.findByTestId(`workflow-examples:${example.key}:use`)).not.toBeNull();
+        expect(screen.findByTestId('workflows-home:firstVisit')).toBeNull();
+        expect(screen.findByTestId('workflow-builtins:builtin:plan-with-a-panel')).not.toBeNull();
+        // One Library row: no separate trigger group and no switch of its own; its press opens its settings.
+        expect(screen.findByTestId('workflows-column:group:triggers')).toBeNull();
+        expect(screen.findByTestId('workflows-column:trigger:digest-switch')).toBeNull();
+        await screen.pressByTestIdAsync('workflows-home:row:account-trigger:digest');
+        await vi.waitFor(() => expect(screen.findByTestId('workflows-column-trigger-popover')).not.toBeNull());
+        // A returning Library keeps the examples one compact row away.
+        await reportCollectionLayout(screen, 'workflow-examples:cards');
+        expect(screen.findAll(node => /^workflow-examples:.+:use$/.test(String(node.props?.testID ?? ''))).length).toBeGreaterThan(0);
+    });
+    it('shows the library overview beside the Workflows column (FIN-COMPOSE F10)', async () => {
+        windowSize.width = 1440;
+        const definitionId = '10000000-0000-4000-8000-000000000071';
+        execute.mockImplementation(async (actionId: string) => {
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [{
+                kind: 'workflow-definition.v1', definitionId, revision: { headerVersion: 1, bodyVersion: 1 },
+                metadata: { title: 'Saved workflow' }, ownerAccountId: 'account-a', access: 'owner',
+                contentStatus: 'available', stepCount: 1, triggers: [], nextRunAt: null,
+            }] } };
+            if (actionId === 'workflow.run.summaries') return { ok: true, result: { summaries: [], remainingSourceArtifactIds: [] } };
+            if (actionId === 'workflow.trigger.list') return { ok: true, result: { sets: [] } };
+            if (actionId === 'workflow.run.list') return { ok: true, result: { runs: [], metadataByRunId: {} } };
+            return { ok: false, errorCode: 'unexpected', error: 'unexpected' };
+        });
+        const { AppShellColumnContext } = await import('@/components/navigation/shell/appRail/appShellColumnContext');
+        const screen = await renderScreen(<AppShellColumnContext.Provider value={{ present: true, columnVisible: true }}>
+            <WorkflowsDestinationIndex />
+        </AppShellColumnContext.Provider>, { wrapper: Wrapper });
+        await vi.waitFor(() => expect(screen.findHostByTestId(`workflows-home:row:${definitionId}`)).not.toBeNull());
+        expect(screen.findHostByTestId('workflows-home:idle')).toBeNull();
+        expect(screen.findHostByTestId('workflows-home:search')).not.toBeNull();
+        // The owner’s 11-19 ruling retains Built-in as a separate index section beside the sidebar.
+        expect(screen.findByTestId('workflows-home:builtins')).not.toBeNull();
+        expect(screen.findHostByTestId('workflows-home:scope-line')).not.toBeNull();
+        // One primary: New workflow opens the blank draft.
+        await screen.pressByTestIdAsync('workflows-home:new');
+        expect(routerPush).toHaveBeenCalledWith('/workflows/new');
+    });
+    it('shows the settled empty library while its first-visit history is pending', async () => {
+        let finishHistory!: () => void;
+        const history = new Promise<void>(resolve => { finishHistory = resolve; });
+        execute.mockImplementation(async (actionId: string) => {
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [] } };
+            if (actionId === 'workflow.run.list') {
+                await history;
+                return { ok: true, result: { runs: [], metadataByRunId: {} } };
+            }
+            return { ok: false, errorCode: 'unexpected', error: 'unexpected' };
+        });
+        const screen = await renderScreen(<WorkflowsLibraryHome />, { wrapper: Wrapper });
+        try {
+            await vi.waitFor(() => expect(execute.mock.calls.some(([id]) => id === 'workflow.run.list')).toBe(true));
+            await vi.waitFor(() => expect(screen.findByTestId('workflows-home:empty')).not.toBeNull());
+            expect(screen.findAll(node => node.props.testID === 'workflows-home:collection' && 'model' in node.props)[0]!.props.loading).toBe(false);
+        } finally {
+            await act(async () => finishHistory());
+            await screen.unmount();
         }
     });
+
+    it('releases first-visit history demand while the library destination is hidden', async () => {
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const { readWorkflowRunReadDemand } = await import('@/sync/domains/workflows/workflowRunReadDemand');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the signed-in library Account');
+        execute.mockImplementation(async (actionId: string) => {
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [] } };
+            if (actionId === 'workflow.run.list') return { ok: true, result: { runs: [], metadataByRunId: {} } };
+            return { ok: false, errorCode: 'unexpected', error: 'unexpected' };
+        });
+        const reads = () => execute.mock.calls.filter(([id]) => id === 'workflow.run.list').length;
+        const navigation = { push: routerPush, replace: () => {}, back: () => {} };
+        const route: React.ComponentProps<typeof DestinationInstanceHost>['ref'] = { kind: 'workflows', params: {} };
+        const destination = (visible: boolean, focused: boolean) => <DestinationInstanceHost
+            tabId="library-history" ref={route} pathname="/workflows" focused={focused} visible={visible} navigation={navigation}>
+            <WorkflowsLibraryHome />
+        </DestinationInstanceHost>;
+        const screen = await renderScreen(destination(true, true), { wrapper: Wrapper });
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('workflows-home:firstVisit')).not.toBeNull());
+            expect(reads()).toBe(1);
+            await screen.update(destination(true, false));
+            expect(readWorkflowRunReadDemand(lifetime)).toBe(true);
+            await screen.update(destination(false, false));
+            expect(readWorkflowRunReadDemand(lifetime)).toBe(false);
+            await act(async () => publishHomeAccountChange(lifetime.scope.serverId, ['workflow-run:new-run']));
+            expect(reads()).toBe(1);
+            await screen.update(destination(true, true));
+            await vi.waitFor(() => expect(reads()).toBe(2));
+        } finally { await screen.unmount(); }
+    });
+
     it.each([false, true])('reads history for an empty library and distinguishes a first visit (has history: %s)', async (hasHistory) => {
         const { createWorkflowRunSummaryFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
         execute.mockImplementation(async (actionId: string) => {
@@ -634,13 +1545,181 @@ describe('workflow library page anatomy', () => {
             return { ok: false, errorCode: 'unexpected', error: 'unexpected' };
         });
         const screen = await renderScreen(<WorkflowsLibraryHome />, { wrapper: Wrapper });
-        expect(execute.mock.calls.filter(([actionId]) => actionId === 'workflow.run.list')).toHaveLength(1);
-        expect(screen.findByTestId('workflows-home:firstVisit') !== null).toBe(!hasHistory);
-        if (hasHistory) expect(screen.findByTestId('workflows-home:empty')).not.toBeNull();
+        await vi.waitFor(() => expect(execute.mock.calls.filter(([actionId]) => actionId === 'workflow.run.list')).toHaveLength(1));
+        await vi.waitFor(() => expect(screen.findByTestId('workflows-home:firstVisit') !== null).toBe(!hasHistory));
+        if (hasHistory) await vi.waitFor(() => expect(screen.findByTestId('workflows-home:empty')).not.toBeNull());
+        if (!hasHistory) {
+            // Lab nav-N3: a first look at a few examples drawn as maps, the whole catalog one press away.
+            const { WORKFLOW_STARTER_EXAMPLES_V1 } = await import('@happier-dev/protocol/workflows/builtins/examples');
+            const { Collection } = await import('@happier-dev/plugin-ui');
+            const cards = screen.findAllByType(Collection).find(collection => collection.props.testID === 'workflow-examples:cards');
+            expect(cards?.props.model.keys).toEqual(WORKFLOW_STARTER_EXAMPLES_V1.slice(0, 4).map(example => example.key));
+            expect(cards?.props.anatomy.card?.body).toBeDefined();
+            expect(screen.findByTestId('workflow-examples:more')).not.toBeNull();
+        }
     });
-    it('lays saved rows on one page sheet like the sections below, and marks built-ins by purpose with their step count', async () => {
+
+    it('N03: demands history only when focused and eligible for first-visit presentation, loading live on eligibility', async () => {
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const action = createDefaultActionExecutor();
+        const context = { surface: 'agent' as const, serverId: storage.getState().profileScope!.serverId };
+        let definitionsCallCount = 0;
+        let finishDefinitions!: () => void;
+        const holdDefinitions = new Promise<void>(resolve => { finishDefinitions = resolve; });
         execute.mockImplementation(async (actionId: string) => {
-            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: ['10000000-0000-4000-8000-000000000005', '10000000-0000-4000-8000-000000000006', '10000000-0000-4000-8000-000000000007'].map((definitionId) => (
+            if (actionId === 'workflow.definition.list') {
+                definitionsCallCount += 1;
+                if (definitionsCallCount === 1) await holdDefinitions;
+                return { ok: true, result: { definitions: [] } };
+            }
+            if (actionId === 'workflow.run.list') return { ok: true, result: { runs: [], metadataByRunId: {} } };
+            return { ok: false, errorCode: 'unexpected', error: 'unexpected' };
+        });
+        const destination = (focused: boolean) => <DestinationInstanceHost tabId="workflows" ref={{ kind: 'workflows', params: {} }}
+            pathname="/workflows" focused={focused} visible={focused} navigation={{ push: routerPush, replace: () => {}, back: () => {} }}>
+            <WorkflowsLibraryHome />
+        </DestinationInstanceHost>;
+        const runListCalls = () => execute.mock.calls.filter(([actionId]) => actionId === 'workflow.run.list');
+
+        // 1. Unfocused mount: 0 history reads.
+        const screen = await renderScreen(destination(false), { wrapper: Wrapper });
+        expect(runListCalls()).toHaveLength(0);
+
+        // 2. Focus while definitions are still loading, set an active filter (Hunts), then finish definitions load:
+        //    libraryIsEmpty becomes true, but firstVisit cannot show while Hunts filter is active -> 0 history reads.
+        await screen.update(destination(true));
+        await vi.waitFor(() => expect(definitionsCallCount).toBe(1));
+        await act(async () => {
+            expect(await action.execute('workflow.library.view.set', { filters: { view: 'hunts' } }, context))
+                .toMatchObject({ ok: true });
+        });
+        await act(async () => { finishDefinitions(); });
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-builtins:builtin:repository-review')).not.toBeNull());
+        expect(screen.findByTestId('workflows-home:firstVisit')).toBeNull();
+        expect(runListCalls()).toHaveLength(0);
+
+        // 3. Blur while empty library is loaded, then clear filter while unfocused -> still 0 history reads!
+        await screen.update(destination(false));
+        await screen.update(destination(true));
+        await act(async () => {
+            await action.execute('workflow.library.view.reset', {}, context);
+        });
+        // 4. Focused + eligible: immediately demands history once and shows first-visit presentation.
+        await vi.waitFor(() => expect(runListCalls()).toHaveLength(1));
+        await vi.waitFor(() => expect(screen.findByTestId('workflows-home:firstVisit')).not.toBeNull());
+
+        // 5. Blur after first-visit loaded: retains presentation without flashing or extra history reads.
+        await screen.update(destination(false));
+        expect(screen.findByTestId('workflows-home:firstVisit')).not.toBeNull();
+        expect(runListCalls()).toHaveLength(1);
+        await screen.unmount();
+    });
+    it('retains the unsaved Hunts filter and mounted library through pure responsive crossings', async () => {
+        execute.mockImplementation(async (actionId: string) => {
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [] } };
+            if (actionId === 'workflow.trigger.list') return { ok: true, result: { sets: [] } };
+            if (actionId === 'workflow.run.list') return { ok: true, result: { runs: [], metadataByRunId: {} } };
+            return { ok: false, errorCode: 'unexpected', error: 'unexpected' };
+        });
+        const { AppShellColumnContext } = await import('@/components/navigation/shell/appRail/appShellColumnContext');
+        const destination = (columnVisible: boolean) => <AppShellColumnContext.Provider value={{ present: columnVisible, columnVisible }}>
+            <WorkflowsDestinationIndex />
+        </AppShellColumnContext.Provider>;
+        windowSize.width = 390;
+        const screen = await renderScreen(destination(false), { wrapper: Wrapper,
+            createNodeMock: () => ({
+                measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) => receive(40, 40, 120, 40),
+                scrollTo: () => {},
+            }),
+        });
+        await vi.waitFor(() => expect(screen.findByTestId('workflows-home:firstVisit')).not.toBeNull());
+        await screen.pressByTestIdAsync('workflows-column-space-title');
+        await vi.waitFor(() => expect(screen.findByTestId('workflows-column-space-menu-facet:view:"hunts"')).not.toBeNull());
+        await screen.pressByTestIdAsync('workflows-column-space-menu-facet:view:"hunts"');
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const action = createDefaultActionExecutor();
+        const context = { surface: 'agent' as const, serverId: storage.getState().profileScope!.serverId };
+        const library = screen.findByType(WorkflowsLibraryHome);
+        for (const width of [800, 1440, 390]) {
+            // Only the window and its shell-column presentation change; the route and mounted destination stay put.
+            windowSize.width = width;
+            await screen.update(destination(width === 1440));
+            expect(await action.execute('workflow.library.view.get', {}, context)).toMatchObject({ ok: true,
+                result: { view: 'hunts', visibleKeys: ['builtin:repository-review'] } });
+            expect(screen.findByTestId('workflows-home:firstVisit')).toBeNull();
+            expect(screen.findByTestId('workflow-builtins:builtin:repository-review')).not.toBeNull();
+            expect(screen.findByTestId('workflow-builtins:builtin:keep-going')).toBeNull();
+            expect(screen.findByType(WorkflowsLibraryHome)).toBe(library);
+        }
+        expect(routerPush).not.toHaveBeenCalled();
+        windowSize.width = 800;
+    });
+    it('keeps first-visit Workflows narrowed by the active Hunt filter and search', async () => {
+        execute.mockImplementation(async (actionId: string) => {
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [] } };
+            if (actionId === 'workflow.run.list') return { ok: true, result: { runs: [], metadataByRunId: {} } };
+            return { ok: false, errorCode: 'unexpected', error: 'unexpected' };
+        });
+        const screen = await renderScreen(<WorkflowsLibraryHome />, { wrapper: Wrapper });
+        await vi.waitFor(() => expect(screen.findByTestId('workflows-home:firstVisit')).not.toBeNull());
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const action = createDefaultActionExecutor();
+        const context = { surface: 'agent' as const, serverId: storage.getState().profileScope!.serverId };
+        await act(async () => {
+            expect(await action.execute('workflow.library.view.set', { filters: { view: 'hunts' } }, context))
+                .toMatchObject({ ok: true });
+        });
+        expect(screen.findByTestId('workflows-home:firstVisit')).toBeNull();
+        expect(screen.findByTestId('workflow-builtins:builtin:repository-review')).not.toBeNull();
+        expect(screen.findByTestId('workflow-builtins:builtin:keep-going')).toBeNull();
+        await act(async () => {
+            await action.execute('workflow.library.view.set', { filters: { view: 'all' }, searchQuery: 'no matching workflow' }, context);
+        });
+        expect(screen.findByTestId('workflows-home:firstVisit')).toBeNull();
+        expect(screen.findByTestId('workflows-home:noMatch')).not.toBeNull();
+        await act(async () => { await action.execute('workflow.library.view.reset', {}, context); });
+        expect(screen.findByTestId('workflows-home:firstVisit')).not.toBeNull();
+    });
+    it('keeps a saved row retained in the window while it is carried, and releases it after', async () => {
+        const definitionId = '10000000-0000-4000-8000-000000000011';
+        execute.mockImplementation(async (actionId: string) => actionId === 'workflow.definition.list'
+            ? { ok: true, result: { definitions: [{
+                kind: 'workflow-definition.v1', definitionId, revision: { headerVersion: 1, bodyVersion: 1 },
+                metadata: { title: 'Carried workflow' }, ownerAccountId: 'account-a', access: 'owner',
+                contentStatus: 'available', stepCount: 1, triggers: [], nextRunAt: null,
+            }] } }
+            : { ok: true, result: { definitions: [], summaries: [], remainingSourceArtifactIds: [] } });
+        const { Collection } = await import('@happier-dev/plugin-ui');
+        const { useEntityDragDropRuntime } = await import('@/components/ui/treeDragDrop/entityDragDropHooks');
+        // The realm runtime is a module value; its source id is otherwise private to the row.
+        const runtime = useEntityDragDropRuntime();
+        const registerSource = vi.spyOn(runtime, 'registerSource');
+        const screen = await renderScreen(<WorkflowsLibraryHome />, { wrapper: Wrapper });
+        const collection = () => screen.findAllByType(Collection)[0]!;
+        await vi.waitFor(() => expect(collection().props.model.keys).toContain(definitionId));
+        await vi.waitFor(() => expect(registerSource.mock.calls.some(([source]) => {
+            const item = source.getItem();
+            return item?.kind === 'workflow' && item.workflowId === definitionId;
+        })).toBe(true));
+        expect(collection().props.retainedRowKeys).toBeUndefined();
+        const source = registerSource.mock.calls.map(([candidate]) => candidate).find(candidate => {
+            const item = candidate.getItem();
+            return item?.kind === 'workflow' && item.workflowId === definitionId;
+        })!;
+        registerSource.mockRestore();
+        let carry: ReturnType<typeof runtime.begin> = null;
+        await act(async () => { carry = runtime.begin(source.id, 'pointer'); });
+        expect(carry).not.toBeNull();
+        await vi.waitFor(() => expect(collection().props.retainedRowKeys).toEqual([definitionId]));
+        await act(async () => { carry?.cancel('test'); });
+        await vi.waitFor(() => expect(collection().props.retainedRowKeys).toBeUndefined());
+        await screen.unmount();
+    });
+
+    it('presents saved workflows in one table and gives built-ins their own action and purpose mark', async () => {
+        const definitionIds = ['10000000-0000-4000-8000-000000000005', '10000000-0000-4000-8000-000000000006', '10000000-0000-4000-8000-000000000007'];
+        execute.mockImplementation(async (actionId: string) => {
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: definitionIds.map((definitionId) => (
                 { kind: 'workflow-definition.v1', definitionId, revision: { headerVersion: 1, bodyVersion: 1 },
                     metadata: { title: definitionId }, ownerAccountId: 'account-a', access: 'owner', contentStatus: 'available', stepCount: 1, triggers: [], nextRunAt: null })) } };
             if (actionId === 'workflow.run.list') return { ok: true, result: { runs: [], metadataByRunId: {} } };
@@ -648,23 +1727,23 @@ describe('workflow library page anatomy', () => {
             return { ok: false, errorCode: 'unexpected', error: 'unexpected' };
         });
         const screen = await renderScreen(<WorkflowsLibraryHome />, { wrapper: Wrapper });
-        await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+        await vi.waitFor(() => expect(screen.findHostByTestId('workflows-home:row:10000000-0000-4000-8000-000000000007')).not.toBeNull());
         // A populated library needs summaries, not a history-window read just to rule out first visit.
         expect(execute.mock.calls.filter(([actionId]) => actionId === 'workflow.run.list')).toHaveLength(0);
-        // A sheet's hairline sits between its rows and never after the group's last one.
-        const divider = (definitionId: string) => screen.findAll((node) => node.props.testID === `workflows-home:row:${definitionId}`
-            && Array.isArray(node.props.secondaryActions))[0]?.props.showDivider;
-        expect(divider('10000000-0000-4000-8000-000000000005')).toBe(true);
-        expect(divider('10000000-0000-4000-8000-000000000006')).toBe(true);
-        expect(divider('10000000-0000-4000-8000-000000000007')).toBe(false);
         const { t } = await import('@/text');
+        const { HostCollection } = await import('@happier-dev/plugin-ui');
+        const savedTable = screen.findAllByType(HostCollection).find(node => node.props.testID === 'workflows-home:collection');
+        expect(savedTable?.props.presentation).toBe('table');
+        expect(new Set(savedTable?.props.model.keys)).toEqual(new Set(definitionIds));
+        expect(screen.findAll((node) => node.type === HostCollection && node.props.testID === 'workflows-home:builtins')).toHaveLength(1);
         const plan = screen.tree.findHostByTestId('workflow-builtins:builtin:plan-with-a-panel');
         expect(plan).not.toBeNull();
         const planCopy = plan!.findAll((node) => typeof node.props.children === 'string').map((node) => node.props.children).join('\n').replace(/\u00a0/g, ' ');
-        const { getBuiltinWorkflowCatalogV1 } = await import('@happier-dev/protocol');
-        const { countWorkflowStepsV1 } = await import('@happier-dev/protocol/workflows/workflowDefinitionEditV1');
+        const { getBuiltinWorkflowCatalogV1} = await import('@happier-dev/protocol/workflows/builtins/catalog');
         const planEntry = getBuiltinWorkflowCatalogV1().find((entry) => entry.id === 'builtin:plan-with-a-panel')!;
-        expect(planCopy).toContain(t('workflows.examples.stepCount', { count: countWorkflowStepsV1(planEntry.definition.blocks) }));
+        // The lab's Built-in row (scene 8, fix 4): what it does under its name, and its own Start.
+        expect(planCopy).toContain(t(planEntry.descriptionKey as never));
+        expect(screen.findByTestId('workflow-builtins:builtin:plan-with-a-panel:start')).not.toBeNull();
         const marks = (id: string) => screen.findAll((node) => node.props.testID === `workflow-builtins:${id}`)[0]
             ?.findAll((node) => typeof node.props.name === 'string').map((node) => node.props.name) ?? [];
         expect(marks('builtin:plan-with-a-panel')).toContain('list-checks');
@@ -673,6 +1752,8 @@ describe('workflow library page anatomy', () => {
         const saved = screen.findAll((node) => node.props.testID === 'workflows-home:row:10000000-0000-4000-8000-000000000005'
             && Array.isArray(node.props.secondaryActions))[0]!;
         expect(saved.findAll((node) => node.props.name === 'caret-right')).toHaveLength(0);
+        // Every saved row would carry the same workflow glyph, so none does; built-ins keep their purpose marks (LIST-ICONS-1108).
+        expect(saved.findAll((node) => node.props.name === 'tree-structure')).toHaveLength(0);
         const { ContextMenu } = await import('@happier-dev/plugin-ui');
         expect(saved.findByType(ContextMenu).props.triggerIcon).toBe('more');
         // A built-in row is a quiet destination: its page holds Run now / Choose a session… (lab `nav-N1`).
@@ -683,6 +1764,46 @@ describe('workflow library page anatomy', () => {
 });
 
 describe('workflow library summaries and filter', () => {
+    it('binds the Account catalog and device Workflow selection to the mounted filter without a second read', async () => {
+        const { CollectionSpacesV1Schema } = await import('@happier-dev/protocol/collections/spaces/collectionSpacesV1');
+        const scope = storage.getState().profileScope!;
+        const catalog = CollectionSpacesV1Schema.parse({ v: 1, spaces: [{ entityKind: 'workflow', id: 'scheduled', name: 'Scheduled releases',
+            icon: { kind: 'icon', name: 'list' }, filter: { view: 'triggered' }, includeNeedsYouEverywhere: false }] });
+        const ids = ['10000000-0000-4000-8000-000000000061', '10000000-0000-4000-8000-000000000062'];
+        execute.mockImplementation(async (actionId: string) => {
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: ids.map((definitionId, index) => ({
+                kind: 'workflow-definition.v1', definitionId, revision: { headerVersion: 1, bodyVersion: 1 },
+                metadata: { title: index === 0 ? 'Scheduled release' : 'Manual release' }, ownerAccountId: 'account-a', access: 'owner',
+                contentStatus: 'available', stepCount: 1, nextRunAt: null,
+                triggers: index === 0 ? [{ kind: 'schedule', schedule: { kind: 'interval', everyMs: 3_600_000, scheduleExpr: null, timezone: null } }] : [],
+            })) } };
+            if (actionId === 'workflow.run.summaries') return { ok: true, result: { summaries: [], remainingSourceArtifactIds: [] } };
+            return { ok: false, errorCode: 'unexpected', error: 'unexpected' };
+        });
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const action = createDefaultActionExecutor();
+        const context = { surface: 'agent' as const, serverId: scope.serverId, expectedAccountId: scope.accountId };
+        await act(async () => {
+            expect(await action.execute('settings.invoke', { anchor: 'workflow.list.spaces', input: {
+                kind: 'collection_space', entityKind: 'workflow', mutation: { op: 'create', space: catalog.spaces[0] },
+            } }, context)).toMatchObject({ ok: true, result: { status: 'completed' } });
+            expect(await action.execute('settings.set', { anchor: 'workflow.list.selectedSpace', value: { spaceId: 'scheduled' } }, context))
+                .toMatchObject({ ok: true });
+        });
+        const screen = await renderScreen(<WorkflowsLibraryHome />, { wrapper: Wrapper });
+        await vi.waitFor(() => expect(screen.findHostByTestId(`workflows-home:row:${ids[0]}`)).not.toBeNull());
+        expect(await action.execute('workflow.library.view.get', {}, { surface: 'agent', serverId: scope.serverId }))
+            .toMatchObject({ ok: true, result: { selectedSpaceId: 'scheduled', filters: { view: 'triggered' } } });
+        expect(screen.findHostByTestId(`workflows-home:row:${ids[1]}`)).toBeNull();
+        const readCount = execute.mock.calls.filter(call => call[0] === 'workflow.definition.list').length;
+        await act(async () => {
+            expect(await action.execute('settings.set', { anchor: 'workflow.list.selectedSpace', value: { spaceId: 'all-workflows' } }, context))
+                .toMatchObject({ ok: true });
+        });
+        expect(screen.findHostByTestId(`workflows-home:row:${ids[1]}`)).not.toBeNull();
+        expect(execute.mock.calls.filter(call => call[0] === 'workflow.definition.list')).toHaveLength(readCount);
+    });
+
     it('uses admitted Library Actions for the displayed membership, query and unavailable views', async () => {
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
         const action = createDefaultActionExecutor();
@@ -695,35 +1816,54 @@ describe('workflow library summaries and filter', () => {
                 kind: 'workflow-definition.v1', definitionId, revision: { headerVersion: 1, bodyVersion: 1 },
                 metadata: { title: index === 0 ? 'Release notes' : 'Dependency review' }, ownerAccountId: 'account-a', access: 'owner',
                 contentStatus: 'available', stepCount: 2, nextRunAt: null,
+                previewReviewScopes: index === 0 ? ['repository'] : ['changes'],
                 triggers: index === 0 ? [{ kind: 'schedule', schedule: { kind: 'interval', everyMs: 3_600_000, scheduleExpr: null, timezone: null } }] : [],
             })) } };
             if (actionId === 'workflow.run.summaries') return { ok: true, result: { remainingSourceArtifactIds: [], summaries: ids.map((sourceArtifactId, index) => ({
-                sourceArtifactId, recent: [{ runId: `run-${index}`, state: index === 0 ? 'succeeded' : 'running' }],
+                sourceArtifactId, recent: [recent({ runId: `run-${index}`, state: index === 0 ? 'succeeded' : 'running' })],
                 lastRun: null, needsYouCount: 0, needsYouRunId: null,
             })) } };
             return { ok: false, errorCode: 'unexpected', error: 'unexpected' };
         });
         const screen = await renderScreen(<WorkflowsLibraryHome />, { wrapper: Wrapper });
-        await vi.waitFor(() => expect(screen.findHostByTestId('workflows-home:filter:running')).not.toBeNull());
+        const { getBuiltinWorkflowCatalogV1 } = await import('@happier-dev/protocol/workflows/builtins/catalog');
+        const builtinIds = getBuiltinWorkflowCatalogV1().map(entry => entry.id);
+        await vi.waitFor(async () => expect(await action.execute('workflow.library.view.get', {}, context)).toMatchObject({ ok: true,
+            result: { offeredViews: ['all', 'triggered', 'running', 'hunts'] } }));
+        // Built-ins are filter rows like the others (R8-7); the home has no view pills of its own.
+        expect(screen.findAll(node => /^workflows-home:filter:/.test(String(node.props?.testID ?? '')))).toHaveLength(0);
         expect(await action.execute('workflow.library.view.get', {}, context)).toMatchObject({ ok: true,
-            result: { view: 'all', searchQuery: '', offeredViews: ['all', 'triggered', 'running'], visibleKeys: ids } });
+            result: { view: 'all', searchQuery: '', offeredViews: ['all', 'triggered', 'running', 'hunts'], visibleKeys: [...ids, ...builtinIds] } });
         const { invokeScopeAction } = await import('@/sync/ops/actions/scopeActionFamily');
         expect(await invokeScopeAction('workflow.library.view.get', {}, { ...context, runtimeAccountId: 'account-b' }))
             .toMatchObject({ ok: false, errorCode: 'client_surface_unavailable' });
         expect(await invokeScopeAction('workflow.library.view.set', { searchQuery: 'foreign' }, { serverId: 'another-home' }))
             .toMatchObject({ ok: false, errorCode: 'client_surface_unavailable' });
+        await screen.pressByTestIdAsync('workflows-home-space-title');
+        await vi.waitFor(() => expect(screen.findByTestId('workflows-home-space-menu-facet:view:"hunts"')).not.toBeNull());
+        await screen.pressByTestIdAsync('workflows-home-space-menu-facet:view:"hunts"');
+        expect(await action.execute('workflow.library.view.get', {}, context)).toMatchObject({ ok: true,
+            result: { view: 'hunts', visibleKeys: expect.arrayContaining([ids[0], 'builtin:repository-review']) } });
+        expect(screen.findHostByTestId(`workflows-home:row:${ids[0]}`)).not.toBeNull();
+        expect(screen.findHostByTestId(`workflows-home:row:${ids[1]}`)).toBeNull();
+        expect(execute.mock.calls.map(([id]) => id)).not.toContain('workflow.definition.get');
         await act(async () => {
-            expect(await action.execute('workflow.library.view.set', { view: 'triggered' }, context)).toEqual({ ok: true, result: { ok: true } });
+            expect(await action.execute('workflow.library.view.set', { filters: { view: 'triggered' } }, context)).toEqual({ ok: true, result: { ok: true } });
         });
         expect(screen.findHostByTestId(`workflows-home:row:${ids[0]}`)).not.toBeNull();
         expect(screen.findHostByTestId(`workflows-home:row:${ids[1]}`)).toBeNull();
         await act(async () => {
-            expect(await action.execute('workflow.library.view.set', { view: 'running', searchQuery: '  DEPENDENCY  ' }, context)).toEqual({ ok: true, result: { ok: true } });
+            expect(await action.execute('workflow.library.view.set', { filters: { view: 'running' }, searchQuery: '  DEPENDENCY  ' }, context)).toEqual({ ok: true, result: { ok: true } });
         });
         expect(screen.findHostByTestId(`workflows-home:row:${ids[0]}`)).toBeNull();
         expect(screen.findHostByTestId(`workflows-home:row:${ids[1]}`)).not.toBeNull();
         expect(screen.findHostByTestId('workflows-home:search')!.props.value).toBe('  DEPENDENCY  ');
-        await screen.pressByTestIdAsync('workflows-home:filter:all');
+        expect(await action.execute('workflow.library.view.set', { filters: { extensions: {
+            'test.retired/stage': { kind: 'boolean', value: true },
+        } } }, context)).toMatchObject({ ok: false, errorCode: 'client_control_unavailable' });
+        expect(await action.execute('workflow.library.view.get', {}, context)).toMatchObject({ ok: true,
+            result: { filters: { view: 'running' }, visibleKeys: [ids[1]] } });
+        await act(async () => { await action.execute('workflow.library.view.set', { filters: { view: 'all' } }, context); });
         expect(await action.execute('workflow.library.view.get', {}, context)).toMatchObject({ ok: true,
             result: { view: 'all', searchQuery: '  DEPENDENCY  ', visibleKeys: [ids[1]] } });
         await act(async () => {
@@ -738,10 +1878,12 @@ describe('workflow library summaries and filter', () => {
             ? { ok: true, result: { definitions: [] } } : { ok: true, result: { runs: [], metadataByRunId: {} } });
         (await import('./workflowLibraryReads')).resetWorkflowLibraryReadsForTests();
         await renderScreen(<WorkflowsLibraryHome />, { wrapper: Wrapper });
-        expect(await action.execute('workflow.library.view.set', { view: 'running', searchQuery: 'atomic' }, context))
-            .toMatchObject({ ok: false, errorCode: 'client_control_unavailable' });
+        await act(async () => {
+            expect(await action.execute('workflow.library.view.set', { filters: { view: 'running' }, searchQuery: 'atomic' }, context))
+                .toEqual({ ok: true, result: { ok: true } });
+        });
         expect(await action.execute('workflow.library.view.get', {}, context)).toMatchObject({ ok: true,
-            result: { view: 'all', searchQuery: '', offeredViews: ['all'], visibleKeys: [] } });
+            result: { view: 'running', filters: { view: 'running' }, searchQuery: 'atomic', offeredViews: ['all', 'hunts'], visibleKeys: [] } });
     });
 
     it('retires Library Actions on retained destination blur and Account lifetime replacement', async () => {
@@ -755,7 +1897,12 @@ describe('workflow library summaries and filter', () => {
             pathname="/workflows" focused={focused} visible={focused} navigation={{ push: routerPush, replace: () => {}, back: () => {} }}>
             <WorkflowsLibraryHome />
         </DestinationInstanceHost>;
-        const screen = await renderScreen(destination(true), { wrapper: Wrapper });
+        const screen = await renderScreen(destination(false), { wrapper: Wrapper });
+        expect(execute.mock.calls.filter(([actionId]) => actionId === 'workflow.definition.list'
+            || actionId === 'workflow.run.summaries')).toHaveLength(0);
+        await screen.update(destination(true));
+        await vi.waitFor(() => expect(execute.mock.calls.filter(([actionId]) => actionId === 'workflow.definition.list'))
+            .toHaveLength(1));
         await act(async () => { await action.execute('workflow.library.view.set', { searchQuery: 'retained' }, context); });
         await screen.update(destination(false));
         expect(await action.execute('workflow.library.view.get', {}, context))
@@ -783,33 +1930,48 @@ describe('workflow library summaries and filter', () => {
     });
 
     it.each(['succeeded', 'interrupted', 'paused'] as const)('offers Running from the shared summaries without treating a %s run as working', async (inactiveState) => {
+        // The run that needs you opens from the wide table's State cell (scene 8); list rows say it as a word.
+        windowSize.width = 1440;
         const row = (definitionId: string, title: string) => ({ kind: 'workflow-definition.v1', definitionId, revision: { headerVersion: 1, bodyVersion: 1 },
             metadata: { title }, ownerAccountId: 'account-a', access: 'owner', contentStatus: 'available', stepCount: 2, triggers: [], nextRunAt: null });
         execute.mockImplementation(async (actionId: string) => {
             if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [
                 row('10000000-0000-4000-8000-000000000011', 'Release notes'), row('10000000-0000-4000-8000-000000000012', 'Dependency review')] } };
             if (actionId === 'workflow.run.summaries') return { ok: true, result: { remainingSourceArtifactIds: [], summaries: [
-                { sourceArtifactId: '10000000-0000-4000-8000-000000000011', recent: [{ runId: 'run-live', state: 'running' }],
-                    lastRun: { runId: 'run-live', state: 'running', createdAt: '2026-10-11T08:00:00.000Z', finishedAt: null }, needsYouCount: 1, needsYouRunId: 'run-live' },
-                { sourceArtifactId: '10000000-0000-4000-8000-000000000012', recent: [{ runId: 'run-done', state: inactiveState }],
-                    lastRun: { runId: 'run-done', state: inactiveState, createdAt: '2026-10-10T08:00:00.000Z', finishedAt: inactiveState === 'succeeded' ? '2026-10-10T08:05:00.000Z' : null }, needsYouCount: 0, needsYouRunId: null },
+                { sourceArtifactId: '10000000-0000-4000-8000-000000000011', recent: [recent({ runId: 'run-live', state: 'running', attentionRequired: true, invocationAttentionRequired: true })],
+                    lastRun: { ...recent({ runId: 'run-live', state: 'running', attentionRequired: true, invocationAttentionRequired: true }), createdAt: '2026-10-11T08:00:00.000Z', startedAt: '2026-10-11T08:00:00.000Z', finishedAt: null }, needsYouCount: 1, needsYouRunId: 'run-live' },
+                { sourceArtifactId: '10000000-0000-4000-8000-000000000012', recent: [recent({ runId: 'run-done', state: inactiveState })],
+                    lastRun: { ...recent({ runId: 'run-done', state: inactiveState }), createdAt: '2026-10-10T08:00:00.000Z', startedAt: '2026-10-10T08:00:00.000Z', finishedAt: inactiveState === 'succeeded' ? '2026-10-10T08:05:00.000Z' : null }, needsYouCount: 0, needsYouRunId: null },
             ] } };
             if (actionId === 'workflow.run.list') return { ok: true, result: { runs: [], metadataByRunId: {} } };
             return { ok: false, errorCode: 'unexpected', error: 'unexpected' };
         });
         const screen = await renderScreen(<WorkflowsLibraryHome />, { wrapper: Wrapper });
         await act(async () => { await Promise.resolve(); await Promise.resolve(); });
-        await vi.waitFor(() => expect(screen.tree.findHostByTestId('workflows-home:filter:running')).not.toBeNull());
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const action = createDefaultActionExecutor();
+        const context = { surface: 'agent' as const, serverId: storage.getState().profileScope!.serverId };
         // No saved workflow has a trigger, so that view stays away; Running is offered on its own.
-        expect(screen.tree.findHostByTestId('workflows-home:filter:triggered')).toBeNull();
-        await screen.tree.pressByTestIdAsync('workflows-home:filter:running');
+        await vi.waitFor(async () => expect(await action.execute('workflow.library.view.get', {}, context)).toMatchObject({ ok: true,
+            result: { offeredViews: ['all', 'running', 'hunts'] } }));
+        await act(async () => { await action.execute('workflow.library.view.set', { filters: { view: 'running' } }, context); });
         expect(screen.tree.findHostByTestId('workflows-home:row:10000000-0000-4000-8000-000000000011')).not.toBeNull();
         expect(screen.tree.findHostByTestId('workflows-home:row:10000000-0000-4000-8000-000000000012')).toBeNull();
-        await screen.pressByTestIdAsync('workflows-home:row:10000000-0000-4000-8000-000000000011:needsYou');
+        // The waiting run opens from the State cell (scene 8): the cell's own press, at the run the summary names.
+        const { HostCollection } = await import('@happier-dev/plugin-ui');
+        const library = screen.findAllByType(HostCollection).find(node => node.props.testID === 'workflows-home:collection')!;
+        const fields = library.props.anatomy.fields as readonly { key: string; render: (row: unknown) => unknown }[];
+        const waiting = library.props.model.sections.flatMap((section: { items: { key: string }[] }) => section.items)
+            .find((row: { key: string }) => row.key === '10000000-0000-4000-8000-000000000011');
+        const state = fields.find(field => field.key === 'state')!.render(waiting) as
+            { props: { needsYouRunId: string | null; onOpenRun: (runId: string) => void } };
+        expect(state.props.needsYouRunId).toBe('run-live');
+        await act(async () => { state.props.onOpenRun('run-live'); });
         expect(routerPush).toHaveBeenLastCalledWith(`/workflows/runs/run-live?serverId=${encodeURIComponent(httpBoundary!.serverId)}`);
     });
 
-    it.each([[390, false], [800, true]] as const)('lays a row out for a %ipx window whether or not navigation chrome shows a title (run strip: %s)', async (width, showsStrip) => {
+    // Scene 8: every row keeps its run strip, a phone's list row too (it ends line 2).
+    it.each([[390, 'list'], [800, 'table']] as const)('presents the library at %ipx as a %s with no navigation chrome', async (width, presentation) => {
         windowSize.width = width;
         const id = '10000000-0000-4000-8000-000000000031';
         execute.mockImplementation(async (actionId: string) => {
@@ -818,7 +1980,7 @@ describe('workflow library summaries and filter', () => {
                 metadata: { title: 'Release notes' }, ownerAccountId: 'account-a', access: 'owner', contentStatus: 'available',
                 stepCount: 2, triggers: [], nextRunAt: null }] } };
             if (actionId === 'workflow.run.summaries') return { ok: true, result: { remainingSourceArtifactIds: [], summaries: [{
-                sourceArtifactId: id, recent: [{ runId: 'run-1', state: 'succeeded' }], lastRun: null, needsYouCount: 0, needsYouRunId: null }] } };
+                sourceArtifactId: id, recent: [recent({ runId: 'run-1', state: 'succeeded' })], lastRun: null, needsYouCount: 0, needsYouRunId: null }] } };
             if (actionId === 'workflow.run.list') return { ok: true, result: { runs: [], metadataByRunId: {} } };
             return { ok: false, errorCode: 'unexpected', error: 'unexpected' };
         });
@@ -826,13 +1988,20 @@ describe('workflow library summaries and filter', () => {
             // No NavigationTitleChromeProvider: a fresh narrow load without phone chrome is still a phone-sized window.
             const screen = await renderScreen(<WorkflowsLibraryHome />, { wrapper: Wrapper });
             await vi.waitFor(() => expect(screen.findHostByTestId(`workflows-home:row:${id}`)).not.toBeNull());
-            expect(screen.findHostByTestId(`workflows-home:row:${id}:strip`) !== null).toBe(showsStrip);
+            const { HostCollection } = await import('@happier-dev/plugin-ui');
+            expect(screen.findAllByType(HostCollection).find(collection =>
+                collection.props.testID === 'workflows-home:collection')?.props.presentation).toBe(presentation);
+            if (presentation === 'list') {
+                await vi.waitFor(() => expect(screen.findHostByTestId(`workflows-home:row:${id}:strip`)).not.toBeNull());
+            }
         } finally {
             windowSize.width = 800;
         }
     });
 
-    it('paints count and shared trigger wording, and filters attached triggers without losing manual workflows', async () => {
+    it('shows the list trigger wording and filters attached triggers without losing manual workflows', async () => {
+        windowSize.width = 390;
+        const timedTriggers = [{ kind: 'schedule' as const, schedule: { kind: 'interval' as const, everyMs: 3_600_000, scheduleExpr: null, timezone: null } }];
         let deletedDefinitionId: string | undefined;
         automationDefinitionResponse = async (url, init) => init?.method === 'DELETE'
             && url.pathname === '/v3/automations/automation-10000000-0000-4000-8000-000000000004'
@@ -843,7 +2012,7 @@ describe('workflow library summaries and filter', () => {
                     metadata: { title: 'Manual work' }, ownerAccountId: 'account-a', access: 'owner', contentStatus: 'available', stepCount: 3, triggers: [], nextRunAt: null },
                 { kind: 'workflow-definition.v1', definitionId: '10000000-0000-4000-8000-000000000004', revision: { headerVersion: 1, bodyVersion: 1 },
                     metadata: { title: 'Timed work' }, ownerAccountId: 'account-a', access: 'owner', contentStatus: 'available', stepCount: 2, nextRunAt: 1_900_000_000_000,
-                    triggers: [{ kind: 'schedule', schedule: { kind: 'interval', everyMs: 3_600_000, scheduleExpr: null, timezone: null } }] },
+                    triggers: timedTriggers },
                 { kind: 'workflow-definition.v1', definitionId: '10000000-0000-4000-8000-000000000008', revision: { headerVersion: 1, bodyVersion: 1 },
                     metadata: { title: 'Unreadable work' }, ownerAccountId: 'account-a', access: 'owner', contentStatus: 'unavailable', contentUnavailableReason: 'invalid_header', stepCount: null, triggers: [], nextRunAt: null },
                 { kind: 'workflow-definition.v1', definitionId: '10000000-0000-4000-8000-000000000009', revision: null, metadata: null,
@@ -860,14 +2029,27 @@ describe('workflow library summaries and filter', () => {
         });
         const screen = await renderScreen(<WorkflowsLibraryHome />, { wrapper: Wrapper });
         await act(async () => { await Promise.resolve(); await Promise.resolve(); });
-        const { formatTriggerSetSummary } = await import('../triggers/formatTriggerSummary');
+        const { formatTriggerSetSummary, formatNextScheduledRun } = await import('../triggers/formatTriggerSummary');
         const { t } = await import('@/text');
-        expect(screen.tree.findHostByTestId('workflows-home:filter:triggered')).not.toBeNull();
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const action = createDefaultActionExecutor();
+        const context = { surface: 'agent' as const, serverId: storage.getState().profileScope!.serverId };
+        const setView = async (view: 'all' | 'triggered') => {
+            await act(async () => { await action.execute('workflow.library.view.set', { filters: { view } }, context); });
+        };
+        await vi.waitFor(async () => expect(await action.execute('workflow.library.view.get', {}, context)).toMatchObject({ ok: true,
+            result: { offeredViews: ['all', 'triggered', 'hunts'] } }));
         const manual = screen.tree.findHostByTestId('workflows-home:row:10000000-0000-4000-8000-000000000003');
         expect(manual).not.toBeNull();
         const copy = manual!.findAll((node) => typeof node.props.children === 'string').map((node) => node.props.children).join('\n');
-        expect(copy).toContain(t('workflows.examples.stepCount', { count: 3 }));
-        expect(copy).toContain(formatTriggerSetSummary([]));
+        // Scene 8 Lines 2: the trigger is the row's detail ("Manual"); the step count is a Lines 3 detail.
+        expect(copy).toContain(t('workflows.triggers.summary.manual'));
+        expect(copy).not.toContain(formatNextScheduledRun(1_900_000_000_000));
+        const timed = screen.tree.findHostByTestId('workflows-home:row:10000000-0000-4000-8000-000000000004');
+        expect(timed).not.toBeNull();
+        // Next run is the opt-in column (owner 2026-11-19): a row says its trigger instead.
+        expect(timed!.findAll(node => typeof node.props.children === 'string').map(node => node.props.children).join('\n'))
+            .toContain(formatTriggerSetSummary(timedTriggers));
         const unreadable = screen.tree.findHostByTestId('workflows-home:row:10000000-0000-4000-8000-000000000008');
         expect(unreadable).not.toBeNull();
         const unavailableCopy = unreadable!.findAll(node => typeof node.props.children === 'string').map(node => node.props.children).join('\n');
@@ -887,14 +2069,96 @@ describe('workflow library summaries and filter', () => {
             await act(async () => { overflow!.props.onSecondaryAction('run'); });
         }
         expect(routerPush).not.toHaveBeenCalled();
-        await screen.tree.pressByTestIdAsync('workflows-home:filter:triggered');
+        await setView('triggered');
         expect(screen.tree.findHostByTestId('workflows-home:row:10000000-0000-4000-8000-000000000003')).toBeNull();
         expect(screen.tree.findHostByTestId('workflows-home:row:10000000-0000-4000-8000-000000000004')).not.toBeNull();
-        await screen.tree.pressByTestIdAsync('workflows-home:filter:all');
+        await setView('all');
         expect(screen.tree.findHostByTestId('workflows-home:row:10000000-0000-4000-8000-000000000003')).not.toBeNull();
-        await screen.tree.pressByTestIdAsync('workflows-home:filter:triggered');
-        await act(async () => { await deleteWithConsent('10000000-0000-4000-8000-000000000004'); });
-        expect(screen.tree.findHostByTestId('workflows-home:filter:triggered')).toBeNull();
-        expect(screen.tree.findHostByTestId('workflows-home:row:10000000-0000-4000-8000-000000000003')).not.toBeNull();
+        await setView('triggered');
+        await deleteWithConsent('10000000-0000-4000-8000-000000000004');
+        expect(await action.execute('workflow.library.view.get', {}, context)).toMatchObject({ ok: true, result: { offeredViews: ['all', 'hunts'] } });
+        expect(screen.tree.findHostByTestId('workflows-home:row:10000000-0000-4000-8000-000000000003')).toBeNull();
+    });
+
+    it('memoizes useWorkflowLibraryView controller, skips projectsByWorkflow when groupBy is source, and avoids duplicate ownLibraryView on phone', async () => {
+        execute.mockImplementation(async (actionId: string) => {
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [{
+                kind: 'workflow-definition.v1', definitionId: '10000000-0000-4000-8000-000000000091',
+                revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'Sample' }, ownerAccountId: 'account-a',
+                access: 'owner', contentStatus: 'available', stepCount: 1, triggers: [], nextRunAt: null,
+            }] } };
+            if (actionId === 'workflow.run.summaries') return { ok: true, result: { remainingSourceArtifactIds: [], summaries: [] } };
+            if (actionId === 'workflow.run.list') return { ok: true, result: { runs: [], metadataByRunId: {} } };
+            return { ok: false, errorCode: 'unexpected', error: 'unexpected' };
+        });
+        const { useWorkflowLibraryView } = await import('./useWorkflowLibraryView');
+        const projectResolver = vi.fn(() => ({ kind: 'none' as const }));
+        const scope = storage.getState().profileScope!;
+        await act(async () => {
+            storage.getState().activateProjectAccountRowsScope(scope);
+            storage.getState().applyProjectAccountRowsForScope(scope, {
+                scope, status: 'ready', coverage: 'complete',
+                workspaceRefs: [{ id: 'w1', machineId: 'm1', serverId: scope.serverId, rootPath: '/repo', projectKey: 'p1', label: 'P1', createdAtMs: 1 }],
+                relationships: [], organizations: [], revisionsByPhysicalKey: {},
+            } as never);
+            storage.getState().applyAuthoringMemory({
+                workflowProjectTargetsByDefinitionId: {
+                    '10000000-0000-4000-8000-000000000091': { machineId: 'm1', directory: '/repo' },
+                },
+            });
+            storage.setState({
+                projectAccountRows: { ...storage.getState().projectAccountRows!, sessionProjectKeyResolver: projectResolver },
+                settings: { ...storage.getState().settings, authoringMemoryV1: {
+                    v: 1, workflowProjectTargetsByDefinitionId: {
+                        '10000000-0000-4000-8000-000000000091': { machineId: 'm1', directory: '/repo' },
+                    },
+                } },
+            });
+        });
+        const controllers: unknown[] = [];
+        function HookHarness({ tick, groupBy }: { tick: number; groupBy: 'source' | 'project' }) {
+            void tick;
+            const ctrl = useWorkflowLibraryView(true, true, { projectGrouping: groupBy === 'project' });
+            controllers.push(ctrl);
+            return null;
+        }
+        const hookScreen = await renderScreen(<HookHarness tick={1} groupBy="source" />, { wrapper: Wrapper });
+        await vi.waitFor(() => expect((controllers.at(-1) as { libraryCount: number; libraryCoverage: string }).libraryCount).toBeGreaterThan(0));
+        await vi.waitFor(() => expect((controllers.at(-1) as { libraryCoverage: string }).libraryCoverage).toBe('complete'));
+        await act(async () => {});
+        expect(projectResolver).not.toHaveBeenCalled();
+        const beforeTick = controllers.at(-1);
+        await hookScreen.update(<HookHarness tick={2} groupBy="source" />);
+        expect(controllers.at(-1)).toBe(beforeTick);
+        await hookScreen.update(<HookHarness tick={3} groupBy="project" />);
+        expect(projectResolver).toHaveBeenCalled();
+        await hookScreen.unmount();
+
+        // Phone surface borrows lent libraryView without computing a duplicate ownLibraryView.
+        const columnModelMod = await import('../column/workflowsColumnModel');
+        const splitSpy = vi.spyOn(columnModelMod, 'splitLibraryDefinitions');
+        const { WorkflowsColumn } = await import('../column/WorkflowsColumn');
+        const previousWidth = windowSize.width;
+        windowSize.width = 390;
+        try {
+            splitSpy.mockClear();
+            const phoneScreen = await renderScreen(<WorkflowsColumn surface="page" definitionsContent={<WorkflowsLibraryHome />} />, { wrapper: Wrapper });
+            await vi.waitFor(() => expect(phoneScreen.findHostByTestId('workflows-home:row:10000000-0000-4000-8000-000000000091')).not.toBeNull());
+            const callsOnMount = splitSpy.mock.calls.length;
+            expect(callsOnMount).toBeLessThanOrEqual(2);
+            // Verify enabled=false skips splitLibraryDefinitions completely for lent slot.
+            function DisabledHarness() {
+                useWorkflowLibraryView(false, false, { enabled: false });
+                return null;
+            }
+            splitSpy.mockClear();
+            const disabledScreen = await renderScreen(<DisabledHarness />, { wrapper: Wrapper });
+            expect(splitSpy).not.toHaveBeenCalled();
+            await disabledScreen.unmount();
+            await phoneScreen.unmount();
+        } finally {
+            splitSpy.mockRestore();
+            windowSize.width = previousWidth;
+        }
     });
 });

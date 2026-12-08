@@ -1,12 +1,16 @@
 import { describe, expect, it } from 'vitest';
 
-import type { ActionId } from './actionIds.js';
+import {
+  ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1,
+  ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1,
+  type ActionId,
+} from './actionIds.js';
 import { getActionSpec } from './actionSpecs.js';
 import { resolveActionSurfaceAvailability } from './actionSurfaceAvailability.js';
+import { resolveCredentialActionAdmissionV1 } from './decisionAuthority.js';
 
 const operations = [
   ['account.security.get', 'GET', '/v1/account/security'],
-  ['account.security.terminalPresentUser.set', 'POST', '/v1/account/security/terminal-present-user'],
   ['account.password.enroll', 'POST', '/v1/account/password/enroll'],
   ['account.password.change', 'POST', '/v1/account/password/change'],
   ['account.password.remove', 'POST', '/v1/account/password/remove'],
@@ -14,6 +18,22 @@ const operations = [
 ] as const;
 
 describe('Account Security Action admission', () => {
+  it.each([ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1])(
+    'keeps scoped credentials out of %s while a person or Session approval can reach it',
+    (id) => {
+      const spec = getActionSpec(id);
+      expect(resolveCredentialActionAdmissionV1({
+        spec, authority: 'account_automation', hasExternalCredential: true, grant: null, surface: 'mcp',
+      })).toEqual({ ok: false, errorCode: 'present_user_required' });
+      expect(resolveCredentialActionAdmissionV1({
+        spec, authority: 'present_user', grant: null, surface: 'cli',
+      })).toEqual({ ok: true });
+      expect(resolveCredentialActionAdmissionV1({
+        spec, authority: 'account_automation', grant: null, surface: 'agent',
+      })).toEqual({ ok: true });
+    },
+  );
+
   it('admits the present-user UI and trusted interactive CLI journeys through the declared Account transport', () => {
     for (const [id, method, path] of operations) {
       const spec = getActionSpec(id as ActionId);

@@ -1,4 +1,4 @@
-import { acceptPasswordTextV1, decodePasswordCredentialFieldV1, E2eeAccountPasswordCredentialV1Schema, PASSWORD_DERIVED_AUTH_KEY_BYTES_V1, PasswordWrappedRecoverySecretV1Schema, type E2eeAccountPasswordCredentialV1, type PasswordTextRejectionReasonV1, type PasswordWrappedRecoverySecretV1, type PlainAccountPasswordCredentialV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
+import { acceptPasswordTextV1, decodePasswordCredentialFieldV1, E2eeAccountPasswordCredentialV1Schema, PASSWORD_DERIVED_AUTH_KEY_BYTES_V1, PasswordWrappedRecoverySecretSchema, type E2eeAccountPasswordCredentialV1, type PasswordTextRejectionReasonV1, type PasswordWrappedRecoverySecret, type PlainAccountPasswordCredentialV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
 
 import { hashPasswordMaterial, verifyPasswordMaterial } from './passwordMaterialVerifier';
 
@@ -23,10 +23,10 @@ export async function preparePlainAccountPasswordCredentialV1(
 }
 
 export async function prepareE2eeAccountPasswordCredentialV1(input: Readonly<{
-    envelope: PasswordWrappedRecoverySecretV1;
+    envelope: PasswordWrappedRecoverySecret;
     authKey: string;
 }>): Promise<Readonly<{ ok: true; credential: E2eeAccountPasswordCredentialV1 }> | PasswordPreparationFailure> {
-    const envelope = PasswordWrappedRecoverySecretV1Schema.safeParse(input.envelope);
+    const envelope = PasswordWrappedRecoverySecretSchema.safeParse(input.envelope);
     if (!envelope.success) return { ok: false, reason: 'invalid_envelope' };
     let authKey: Uint8Array;
     try {

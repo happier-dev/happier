@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
+import { ActionExecuteFailureSchema } from '../actions/actionExecutionResult.js';
 
 export const SCM_OPERATION_ERROR_CODES = {
   CHANGE_MOVED_ON: 'CHANGE_MOVED_ON',
@@ -59,6 +60,17 @@ export const SCM_OPERATION_ERROR_CODES = {
 
 export type ScmOperationErrorCode =
   (typeof SCM_OPERATION_ERROR_CODES)[keyof typeof SCM_OPERATION_ERROR_CODES];
+
+/** Native admission can refuse before an operation has any repository result. */
+export const ScmNativeOperationRefusalSchema = lazyZodSchema(() => z.strictObject({
+  success: z.literal(false),
+  errorCode: z.literal(SCM_OPERATION_ERROR_CODES.BACKEND_UNAVAILABLE),
+  actionErrorCode: z.string(),
+  error: z.optional(z.string()),
+  failureCause: ActionExecuteFailureSchema.shape.failureCause,
+  requestId: ActionExecuteFailureSchema.shape.requestId,
+  effectAttempted: ActionExecuteFailureSchema.shape.effectAttempted,
+}));
 
 export const ScmOperationErrorCodeSchema = lazyZodSchema(() => z.enum([
   SCM_OPERATION_ERROR_CODES.CHANGE_MOVED_ON,

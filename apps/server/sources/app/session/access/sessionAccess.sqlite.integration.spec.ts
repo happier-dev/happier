@@ -1,12 +1,14 @@
+import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import * as privacyKit from "privacy-kit";
 import { db } from "@/storage/db";
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { getActivePrismaRuntime } from "@/storage/prisma";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createPresentUserSessionAccessAuthentication } from "./sessionAccessAuthentication.testkit";
-import { createSessionMessage, reassertSessionLatestTurnStatus, updateSessionReadCursor } from "@/app/session/sessionWriteService";
+import { createSessionMessage, loadSessionOwnerMutationContextInTx, updateSessionReadCursor } from "@/app/session/sessionWriteService";
 import { buildSessionAccessWhere, buildSessionReadableAccountWhereInTx, createApplicableAudienceWhere, buildMembershipHistorySessionAccessWhereInTx, resolveEffectiveSessionAccessWhere } from "./sessionAccessWhere";
-import { assertSessionCapabilityInTx, resolveEffectiveSessionAccess, resolveEffectiveSessionAccessForSessionsInTx, resolveStructuralSessionAccessForAccountsInTx, resolveSessionAccessForOperation, SESSION_CAPABILITY_RULES, type SessionCapability, listCurrentSessionAudienceAccountsInTx, assertSessionTeamReadableGrantInTx, buildSessionAccessProjectionSelect, projectEffectiveSessionAccess } from "./sessionAccess";
+import { resolveSessionAccessCapabilitiesForRowsInTx, assertSessionCapabilityInTx, resolveEffectiveSessionAccess, resolveEffectiveSessionAccessForSessionsInTx, resolveStructuralSessionAccessForAccountsInTx, resolveSessionAccessForOperation, SESSION_CAPABILITY_RULES, type SessionCapability, listCurrentSessionAudienceAccountsInTx, assertSessionTeamReadableGrantInTx, buildSessionAccessProjectionSelect, projectEffectiveSessionAccess } from "./sessionAccess";
 import { inTx, type Tx } from "@/storage/inTx";
 import { canApprovePermissions, canManagePermissionDelegation } from "@/app/session/access/sessionAccess";
 import {
@@ -37,8 +39,8 @@ describe("Session access owner/direct authority (SQLite)", () => {
             accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: "plain",
             metadata: JSON.stringify({ t: "plain", v: {} }), seq: 4,
         } });
-        const share = await db.sessionShare.create({ data: {
-            sessionId: session.id, sharedByUserId: owner.id, sharedWithUserId: actor.id,
+        const share = await db.sessionGrant.create({ data: { principalKind: 'account',
+            sessionId: session.id, createdByAccountId: owner.id, accountId: actor.id,
             accessLevel: level, canApprovePermissions: approval,
         } });
         return { owner, actor, session, share };
@@ -135,6 +137,22 @@ describe("Session access owner/direct authority (SQLite)", () => {
             select: { id: true },
         }));
 
+        const rows = await db.session.findMany({ where: { id: { in: [session.id, sibling.id] } },
+            select: buildSessionAccessProjectionSelect(account.id) });
+        let principalReads = 0;
+        const stop = observeSqliteRequests({ before: request => {
+            if (request.model === 'EphemeralRunnerActivation' && request.action === 'findFirst') principalReads++;
+        } });
+        try {
+            const decisions = await inTx(tx => resolveSessionAccessCapabilitiesForRowsInTx(tx,
+                { accountId: account.id, authentication: runnerAuthentication }, rows,
+                [{}, { capability: 'readTranscript' }, { capability: 'submitAgentInput' }]));
+            expect(principalReads).toBe(1);
+            for (const result of decisions) {
+                expect(result.get(session.id)?.status).toBe('allowed');
+                expect(result.get(sibling.id)).toEqual({ status: 'unavailable' });
+            }
+        } finally { stop(); }
         await expect(decide()).resolves.toMatchObject({ status: "allowed" });
         await expect(query()).resolves.toEqual({ id: session.id });
         expect([...(await batch()).keys()]).toEqual([session.id]);
@@ -183,7 +201,7 @@ describe("Session access owner/direct authority (SQLite)", () => {
             })).map(row => row.id);
         });
         expect(await managers()).toEqual([owner.id]);
-        await db.sessionShare.update({ where: { id: share.id }, data: { accessLevel: "admin" } });
+        await db.sessionGrant.update({ where: { principalKind: 'account', id: share.id }, data: { accessLevel: "admin" } });
         expect(await managers()).toEqual([owner.id, actor.id].sort());
         await db.account.update({ where: { id: actor.id }, data: { status: "suspended" } });
         expect(await managers()).toEqual([owner.id]);
@@ -193,12 +211,12 @@ describe("Session access owner/direct authority (SQLite)", () => {
         const { owner, session } = await fixture("view");
         const team = await db.team.create({ data: { name: crypto.randomUUID() } });
         const other = await db.team.create({ data: { name: crypto.randomUUID() } });
-        const group = await db.teamGroup.create({ data: { teamId: team.id, name: "Visibility", nameKey: "visibility" } });
+        const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel("Visibility") } });
         await db.session.update({ where: { id: session.id }, data: { primaryTeamId: team.id } });
-        await db.sessionGroupGrant.create({ data: { sessionId: session.id, teamGroupId: group.id, accessLevel: "admin", effectiveAt: new Date() } });
+        await db.sessionGrant.create({ data: { principalKind: 'group', sessionId: session.id, teamGroupId: group.id, accessLevel: "admin", effectiveAt: new Date() } });
         const visible = (teamId = team.id) => inTx(tx => assertSessionTeamReadableGrantInTx({ tx, sessionId: session.id, teamId }));
         expect((await visible()).ok).toBe(false);
-        const grant = await db.sessionTeamGrant.create({ data: { sessionId: session.id, teamId: team.id, accessLevel: "view", effectiveAt: new Date() } });
+        const grant = await db.sessionGrant.create({ data: { principalKind: 'team', sessionId: session.id, teamId: team.id, accessLevel: "view", effectiveAt: new Date() } });
         expect((await resolveEffectiveSessionAccess(db, { sessionId: session.id, accountId: owner.id, authentication }))?.sources).toEqual([{ kind: "owner" }]);
         expect((await visible()).ok).toBe(true);
         expect((await visible(other.id)).ok).toBe(false);
@@ -222,7 +240,7 @@ describe("Session access owner/direct authority (SQLite)", () => {
         } finally {
             harness.restoreEnv();
         }
-        await db.sessionTeamGrant.deleteMany({ where: { sessionId: session.id, teamId: team.id } });
+        await db.sessionGrant.deleteMany({ where: { principalKind: 'team', sessionId: session.id, teamId: team.id } });
         expect((await visible()).ok).toBe(false);
     });
 
@@ -243,9 +261,6 @@ describe("Session access owner/direct authority (SQLite)", () => {
         const after = await db.accountSessionReadState.findUnique({ where: readStateWhere });
         expect(after).toEqual(before);
         expect(await db.accountChange.count({ where: { accountId: actor.id } })).toBe(0);
-        expect(await reassertSessionLatestTurnStatus({ actorUserId: actor.id, sessionId: session.id,
-            latestTurnStatus: "completed", latestTurnStatusObservedAt: 200,
-        })).toEqual({ ok: false, error: "forbidden" });
         expect(await db.sessionMessage.count({ where: { sessionId: session.id } })).toBe(0);
     });
 
@@ -263,10 +278,10 @@ describe("Session access owner/direct authority (SQLite)", () => {
     it("requires admin and delegated approval on the same direct grant", async () => {
         const { actor, session, share } = await fixture("admin");
         expect(await canManagePermissionDelegation(actor.id, session.id, authentication)).toBe(false);
-        await db.sessionShare.update({ where: { id: share.id }, data: { accessLevel: "edit", canApprovePermissions: true } });
+        await db.sessionGrant.update({ where: { principalKind: 'account', id: share.id }, data: { accessLevel: "edit", canApprovePermissions: true } });
         expect(await canApprovePermissions(actor.id, session.id, authentication)).toBe(true);
         expect(await canManagePermissionDelegation(actor.id, session.id, authentication)).toBe(false);
-        await db.sessionShare.update({ where: { id: share.id }, data: { accessLevel: "admin" } });
+        await db.sessionGrant.update({ where: { principalKind: 'account', id: share.id }, data: { accessLevel: "admin" } });
         expect(await canManagePermissionDelegation(actor.id, session.id, authentication)).toBe(true);
     });
     it("keeps relational admission and effective capabilities identical for current owner/direct facts", async () => {
@@ -280,7 +295,7 @@ describe("Session access owner/direct authority (SQLite)", () => {
                     expect(row !== null).toBe(access?.capabilities[capability] === true);
                 }
             }
-            await db.sessionShare.delete({ where: { id: share.id } });
+            await db.sessionGrant.delete({ where: { principalKind: 'account', id: share.id } });
             expect(await resolveEffectiveSessionAccess(db, { accountId: actor.id, sessionId: session.id, authentication })).toBeNull();
             expect(await inTx(async tx => tx.session.findFirst({ where: { AND: [{ id: session.id }, await buildSessionAccessWhere({ tx,
                 accountId: actor.id, capability: "readTranscript", mode: "effective_access_v1", authentication,
@@ -305,15 +320,15 @@ describe("Session access owner/direct authority (SQLite)", () => {
         const team = await db.team.create({ data: { name: "Applicable" } });
         const hidden = await db.team.create({ data: { name: "Unrelated" } });
         const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: actor.id, role: "guest" } });
-        const group = await db.teamGroup.create({ data: { teamId: team.id, name: "Exact", nameKey: "exact" } });
+        const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel("Exact") } });
         await db.teamGroupMembership.create({ data: { teamId: team.id, teamGroupId: group.id, teamMembershipId: membership.id } });
-        await db.sessionGroupGrant.create({ data: { sessionId: session.id, teamGroupId: group.id, accessLevel: "view", effectiveAt: new Date() } });
-        await db.sessionTeamGrant.create({ data: { sessionId: session.id, teamId: hidden.id, accessLevel: "view", effectiveAt: new Date() } });
+        await db.sessionGrant.create({ data: { principalKind: 'group', sessionId: session.id, teamGroupId: group.id, accessLevel: "view", effectiveAt: new Date() } });
+        await db.sessionGrant.create({ data: { principalKind: 'team', sessionId: session.id, teamId: hidden.id, accessLevel: "view", effectiveAt: new Date() } });
         await db.session.update({ where: { id: session.id }, data: { primaryTeamId: hidden.id } });
-        const count = (accountId: string, audiences: Parameters<typeof createApplicableAudienceWhere>[0]["audiences"]) => inTx(async tx => {
+        const count = (accountId: string, audiences: Parameters<typeof createApplicableAudienceWhere>[0]["audiences"]['include']) => inTx(async tx => {
             const where = { AND: [{ id: session.id },
                 await buildSessionAccessWhere({ tx, accountId, capability: "readTranscript", mode: "effective_access_v1", authentication }),
-                await createApplicableAudienceWhere({ tx, accountId, audiences, authentication }),
+                await createApplicableAudienceWhere({ tx, accountId, audiences: { include: audiences, exclude: [] }, authentication }),
             ] };
             const rows = await tx.session.findMany({ where, select: { id: true }, take: 1 });
             expect(await tx.session.count({ where })).toBe(rows.length);
@@ -328,9 +343,9 @@ describe("Session access owner/direct authority (SQLite)", () => {
         await db.teamGroupMembership.deleteMany({ where: { teamGroupId: group.id } });
         expect(await count(actor.id, [{ kind: "outside_teams" }])).toBe(1);
         expect(await count(actor.id, [{ kind: "team", teamId: hidden.id }, { kind: "outside_teams" }])).toBe(1);
-        await db.sessionShare.update({ where: { id: share.id }, data: { accessLevel: "admin" } });
+        await db.sessionGrant.update({ where: { principalKind: 'account', id: share.id }, data: { accessLevel: "admin" } });
         expect(await count(actor.id, [{ kind: "team", teamId: hidden.id }])).toBe(1);
-        await db.sessionTeamGrant.deleteMany({ where: { sessionId: session.id } });
+        await db.sessionGrant.deleteMany({ where: { principalKind: 'team', sessionId: session.id } });
         expect(await count(owner.id, [{ kind: "team", teamId: hidden.id }])).toBe(0);
     });
 
@@ -344,8 +359,7 @@ describe("Session access owner/direct authority (SQLite)", () => {
         } });
         const group = await db.teamGroup.create({ data: {
             teamId: team.id,
-            name: "Audience snapshot group",
-            nameKey: "audience-snapshot-group",
+            name: storedPlainPrivateLabel("Audience snapshot group"),
         } });
         await db.teamGroupMembership.create({ data: {
             teamId: team.id,
@@ -382,9 +396,9 @@ describe("Session access owner/direct authority (SQLite)", () => {
                 tx: reader,
                 accountId: actor.id,
                 authentication,
-                audiences: Array.from({ length: 200 }, (_, index) => index % 2 === 0
+                audiences: { include: Array.from({ length: 200 }, (_, index) => index % 2 === 0
                     ? { kind: "team" as const, teamId: team.id }
-                    : { kind: "group" as const, teamId: team.id, groupId: group.id }),
+                    : { kind: "group" as const, teamId: team.id, groupId: group.id }), exclude: [] },
                 collectiveAccessSnapshot: access.collectiveAccessSnapshot,
             });
             expect(membershipReads).toBe(1);
@@ -398,7 +412,7 @@ describe("Session access owner/direct authority (SQLite)", () => {
         const membership = await db.teamMembership.create({ data: {
             teamId: team.id, accountId: actor.id, role: "member", sessionAccessStartsAt: cutoff,
         } });
-        await db.sessionTeamGrant.create({ data: {
+        await db.sessionGrant.create({ data: { principalKind: 'team',
             sessionId: session.id, teamId: team.id, accessLevel: "view", effectiveAt: cutoff,
         } });
         const visible = (actorAccountId = owner.id) => inTx(async tx => {
@@ -449,12 +463,12 @@ describe("Session access owner/direct authority (SQLite)", () => {
         const membership = await db.teamMembership.create({ data: {
             teamId: team.id, accountId: actor.id, role: "guest", sessionAccessStartsAt: new Date("2026-09-02"),
         } });
-        const group = await db.teamGroup.create({ data: { teamId: team.id, name: "History", nameKey: "history" } });
+        const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel("History") } });
         const cutoff = new Date("2026-09-01");
         await db.teamGroupMembership.create({ data: {
             teamId: team.id, teamGroupId: group.id, teamMembershipId: membership.id, sessionAccessStartsAt: cutoff,
         } });
-        await db.sessionGroupGrant.create({ data: {
+        await db.sessionGrant.create({ data: { principalKind: 'group',
             sessionId: session.id, teamGroupId: group.id, accessLevel: "view", effectiveAt: cutoff,
         } });
         const visible = (teamId = team.id) => inTx(async tx => {
@@ -485,20 +499,20 @@ describe("Session access owner/direct authority (SQLite)", () => {
 
     it("uses the same independent membership horizons for point, batch and bounded audience decisions", async () => {
         const { actor, session, share } = await fixture("view");
-        await db.sessionShare.delete({ where: { id: share.id } });
+        await db.sessionGrant.delete({ where: { principalKind: 'account', id: share.id } });
         const cutoff = new Date("2026-09-01T12:00:00.000Z");
         const team = await db.team.create({ data: { name: crypto.randomUUID() } });
         const membership = await db.teamMembership.create({ data: {
             teamId: team.id, accountId: actor.id, role: "member", sessionAccessStartsAt: cutoff,
         } });
-        await db.sessionTeamGrant.create({ data: {
+        await db.sessionGrant.create({ data: { principalKind: 'team',
             sessionId: session.id, teamId: team.id, accessLevel: "admin", effectiveAt: cutoff,
         } });
-        const group = await db.teamGroup.create({ data: { teamId: team.id, name: "Developers", nameKey: "developers" } });
+        const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel("Developers") } });
         await db.teamGroupMembership.create({ data: {
             teamId: team.id, teamGroupId: group.id, teamMembershipId: membership.id, sessionAccessStartsAt: null,
         } });
-        await db.sessionGroupGrant.create({ data: {
+        await db.sessionGrant.create({ data: { principalKind: 'group',
             sessionId: session.id, teamGroupId: group.id, accessLevel: "edit", effectiveAt: cutoff,
             canApprovePermissions: true,
         } });
@@ -529,11 +543,46 @@ describe("Session access owner/direct authority (SQLite)", () => {
         expect(await resolveEffectiveSessionAccess(db, { sessionId: session.id, accountId: actor.id, authentication })).toBeNull();
     });
 
+    it("requires a paid Team seat for Group editing and approvals while preserving independent access", async () => {
+        const { owner, actor, session, share } = await fixture("view");
+        const team = await db.team.create({ data: { name: crypto.randomUUID() } });
+        const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: actor.id, role: "guest" } });
+        const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel("Seat access") } });
+        await db.teamGroupMembership.create({ data: {
+            teamId: team.id, teamGroupId: group.id, teamMembershipId: membership.id,
+        } });
+        await db.sessionGrant.create({ data: {
+            principalKind: "group", sessionId: session.id, teamGroupId: group.id,
+            accessLevel: "edit", canApprovePermissions: true, effectiveAt: new Date(),
+        } });
+        const decide = (accountId: string, capability: SessionCapability) => resolveSessionAccessForOperation(db, {
+            sessionId: session.id, accountId, authentication, capability,
+        });
+        await expect(decide(actor.id, "approveRuntimePermissions")).resolves.toMatchObject({ status: "allowed" });
+        await db.team.update({ where: { id: team.id }, data: { paidSeats: 1 } });
+        await expect(decide(owner.id, "approveRuntimePermissions")).resolves.toMatchObject({ status: "allowed" });
+        await expect(decide(actor.id, "readTranscript")).resolves.toMatchObject({ status: "allowed" });
+        for (const capability of ["submitAgentInput", "approveRuntimePermissions"] as const) {
+            await expect(decide(actor.id, capability)).resolves.toEqual({ status: "team_seat_required" });
+            await inTx(async tx => {
+                const where = await buildSessionAccessWhere({ tx, accountId: actor.id, authentication, capability, mode: "effective_access_v1" });
+                expect(await tx.session.count({ where: { AND: [{ id: session.id }, where] } })).toBe(0);
+                const audience = await buildSessionReadableAccountWhereInTx({ tx, sessionId: session.id, capability });
+                expect(await tx.account.count({ where: { AND: [{ id: actor.id }, audience] } })).toBe(0);
+            });
+        }
+        await db.sessionGrant.update({ where: { principalKind: "account", id: share.id }, data: { accessLevel: "edit", canApprovePermissions: true } });
+        await expect(decide(actor.id, "approveRuntimePermissions")).resolves.toMatchObject({ status: "allowed" });
+        await db.sessionGrant.delete({ where: { principalKind: "account", id: share.id } });
+        await db.teamMembership.update({ where: { id: membership.id }, data: { role: "member" } });
+        await expect(decide(actor.id, "approveRuntimePermissions")).resolves.toMatchObject({ status: "allowed" });
+    });
+
     it("preserves direct sharing relevance when a stronger Team grant supplies the access explanation", async () => {
         const { owner, actor, session } = await fixture("view");
         const team = await db.team.create({ data: { name: crypto.randomUUID() } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: actor.id, role: "member" } });
-        await db.sessionTeamGrant.create({ data: { sessionId: session.id, teamId: team.id, accessLevel: "admin", effectiveAt: new Date() } });
+        await db.sessionGrant.create({ data: { principalKind: 'team', sessionId: session.id, teamId: team.id, accessLevel: "admin", effectiveAt: new Date() } });
         const access = await resolveEffectiveSessionAccess(db, { sessionId: session.id, accountId: actor.id, authentication });
         expect(access?.sources).toEqual([{ kind: "team", teamId: team.id, requiredByTeamPolicy: false }]);
         expect((await loadSessionViewerProjection({ sessionId: session.id, accountId: actor.id, authentication }))?.relevance.reasons)
@@ -551,14 +600,14 @@ describe("Session access owner/direct authority (SQLite)", () => {
             authenticationPolicy: { v: 1, mode: "restricted", accepted: [{ kind: "team_connection", connectionId: "company-sso" }] },
         } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: actor.id, role: "member" } });
-        await db.sessionTeamGrant.create({ data: {
+        await db.sessionGrant.create({ data: { principalKind: 'team',
             sessionId: session.id, teamId: team.id, accessLevel: "admin", canApprovePermissions: true,
             effectiveAt: new Date("2026-09-01T12:00:00.000Z"),
         } });
         expect(await inTx(async tx => (await resolveStructuralSessionAccessForAccountsInTx(tx, {
             sessionId: session.id, accountIds: [actor.id],
         })).get(actor.id))).toMatchObject({ level: "admin", capabilities: { manageAccess: true, approveRuntimePermissions: true } });
-        await db.sessionShare.deleteMany({ where: { sessionId: session.id, sharedWithUserId: actor.id } });
+        await db.sessionGrant.deleteMany({ where: { principalKind: 'account', sessionId: session.id, accountId: actor.id } });
         expect(await inTx(tx => resolveCurrentSessionRecipientAccountIdsInTx(tx, { sessionId: session.id })))
             .toContain(actor.id);
         await expect(inTx(tx => resolveSessionAccessForOperation(tx, {
@@ -586,10 +635,10 @@ describe("Session access owner/direct authority (SQLite)", () => {
         } });
 
         const direct = await createSession("direct");
-        await db.sessionShare.create({ data: {
+        await db.sessionGrant.create({ data: { principalKind: 'account',
             sessionId: direct.id,
-            sharedByUserId: viewer.id,
-            sharedWithUserId: collaborator.id,
+            createdByAccountId: viewer.id,
+            accountId: collaborator.id,
             accessLevel: "view",
         } });
 
@@ -602,7 +651,7 @@ describe("Session access owner/direct authority (SQLite)", () => {
             sessionAccessStartsAt: new Date(effectiveAt.getTime() - 1),
         } });
         const teamSession = await createSession("team");
-        await db.sessionTeamGrant.create({ data: {
+        await db.sessionGrant.create({ data: { principalKind: 'team',
             sessionId: teamSession.id,
             teamId: team.id,
             accessLevel: "view",
@@ -618,8 +667,7 @@ describe("Session access owner/direct authority (SQLite)", () => {
         const groupName = crypto.randomUUID();
         const group = await db.teamGroup.create({ data: {
             teamId: guestTeam.id,
-            name: groupName,
-            nameKey: groupName,
+            name: storedPlainPrivateLabel(groupName),
         } });
         await db.teamGroupMembership.create({ data: {
             teamId: guestTeam.id,
@@ -627,7 +675,7 @@ describe("Session access owner/direct authority (SQLite)", () => {
             teamMembershipId: guestMembership.id,
         } });
         const groupSession = await createSession("group");
-        await db.sessionGroupGrant.create({ data: {
+        await db.sessionGrant.create({ data: { principalKind: 'group',
             sessionId: groupSession.id,
             teamGroupId: group.id,
             accessLevel: "view",
@@ -642,7 +690,7 @@ describe("Session access owner/direct authority (SQLite)", () => {
             sessionAccessStartsAt: effectiveAt,
         } });
         const cutoffSession = await createSession("cutoff");
-        await db.sessionTeamGrant.create({ data: {
+        await db.sessionGrant.create({ data: { principalKind: 'team',
             sessionId: cutoffSession.id,
             teamId: cutoffTeam.id,
             accessLevel: "view",
@@ -650,17 +698,17 @@ describe("Session access owner/direct authority (SQLite)", () => {
         } });
 
         const unpublished = await createSession("unpublished", "machine_only");
-        await db.sessionShare.create({ data: {
+        await db.sessionGrant.create({ data: { principalKind: 'account',
             sessionId: unpublished.id,
-            sharedByUserId: viewer.id,
-            sharedWithUserId: collaborator.id,
+            createdByAccountId: viewer.id,
+            accountId: collaborator.id,
             accessLevel: "view",
         } });
         const suspendedDirect = await createSession("suspended");
-        await db.sessionShare.create({ data: {
+        await db.sessionGrant.create({ data: { principalKind: 'account',
             sessionId: suspendedDirect.id,
-            sharedByUserId: viewer.id,
-            sharedWithUserId: suspended.id,
+            createdByAccountId: viewer.id,
+            accountId: suspended.id,
             accessLevel: "view",
         } });
 
@@ -697,7 +745,7 @@ describe("Session access owner/direct authority (SQLite)", () => {
     it("qualifies only the exact credential for restricted Team point, query, and mutation access", async () => {
         const { actor, session, share } = await fixture("view");
         await enableKeyChallengeForAccount(actor.id);
-        await db.sessionShare.delete({ where: { id: share.id } });
+        await db.sessionGrant.delete({ where: { principalKind: 'account', id: share.id } });
         const policy = {
             v: 1 as const,
             mode: "restricted" as const,
@@ -705,7 +753,7 @@ describe("Session access owner/direct authority (SQLite)", () => {
         };
         const team = await db.team.create({ data: { name: crypto.randomUUID(), authenticationPolicy: policy } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: actor.id, role: "member" } });
-        await db.sessionTeamGrant.create({ data: {
+        await db.sessionGrant.create({ data: { principalKind: 'team',
             sessionId: session.id,
             teamId: team.id,
             accessLevel: "admin",
@@ -727,7 +775,7 @@ describe("Session access owner/direct authority (SQLite)", () => {
             accountId: actor.id,
             sessionId: session.id,
             authentication: unqualified,
-        }))).resolves.toEqual({ status: "authentication_required" });
+        }))).resolves.toEqual({ status: "authentication_required", signInTeamId: team.id });
         await expect(inTx(tx => resolveSessionAccessForOperation(tx, {
             accountId: actor.id,
             sessionId: session.id,
@@ -735,7 +783,7 @@ describe("Session access owner/direct authority (SQLite)", () => {
                 ...qualified,
                 authenticationEvidence: [{ kind: "home_method", methodId: "password" }],
             },
-        }))).resolves.toEqual({ status: "authentication_required" });
+        }))).resolves.toEqual({ status: "authentication_required", signInTeamId: team.id });
         await expect(inTx(tx => listCurrentSessionAudienceAccountsInTx({
             tx,
             sessionId: session.id,
@@ -782,14 +830,14 @@ describe("Session access owner/direct authority (SQLite)", () => {
             },
         } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: actor.id, role: "member" } });
-        await db.sessionTeamGrant.create({ data: {
+        await db.sessionGrant.create({ data: { principalKind: 'team',
             sessionId: session.id,
             teamId: team.id,
             accessLevel: "admin",
             effectiveAt: new Date(),
         } });
-        await db.sessionShare.update({
-            where: { id: share.id },
+        await db.sessionGrant.update({
+            where: { principalKind: 'account', id: share.id },
             data: { accessLevel: "edit", canApprovePermissions: false },
         });
         const enabled = {
@@ -810,7 +858,7 @@ describe("Session access owner/direct authority (SQLite)", () => {
                 sessionId: session.id,
                 authentication: enabled,
                 capability: "manageAccess",
-            })).resolves.toEqual({ status: "authentication_required" });
+            })).resolves.toEqual({ status: "authentication_required", signInTeamId: team.id });
             await expect(resolveSessionAccessForOperation(tx, {
                 accountId: actor.id,
                 sessionId: session.id,
@@ -838,8 +886,8 @@ describe("Session access owner/direct authority (SQLite)", () => {
                 },
             })).resolves.toMatchObject({ ok: true, access: { level: "admin" } });
 
-            await tx.sessionTeamGrant.update({
-                where: { sessionId_teamId: { sessionId: session.id, teamId: team.id } },
+            await tx.sessionGrant.update({
+                where: { principalKind: 'team', sessionId_teamId: { sessionId: session.id, teamId: team.id } },
                 data: { accessLevel: "view" },
             });
             await expect(resolveSessionAccessForOperation(tx, {
@@ -865,9 +913,9 @@ describe("Session access owner/direct authority (SQLite)", () => {
         for (const team of [qualifiedTeam, unqualifiedTeam]) {
             await db.teamMembership.create({ data: { teamId: team.id, accountId: actor.id, role: "member" } });
         }
-        await db.sessionTeamGrant.createMany({ data: [
-            { sessionId: session.id, teamId: qualifiedTeam.id, accessLevel: "edit", effectiveAt: new Date() },
-            { sessionId: session.id, teamId: unqualifiedTeam.id, accessLevel: "admin", canApprovePermissions: true, effectiveAt: new Date() },
+        await db.sessionGrant.createMany({ data: [
+            { principalKind: 'team', sessionId: session.id, teamId: qualifiedTeam.id, accessLevel: "edit", effectiveAt: new Date() },
+            { principalKind: 'team', sessionId: session.id, teamId: unqualifiedTeam.id, accessLevel: "admin", canApprovePermissions: true, effectiveAt: new Date() },
         ] });
         const authentication = {
             env: {
@@ -911,7 +959,7 @@ describe("Session access owner/direct authority (SQLite)", () => {
     it("delivers protected Session events only to the qualified credential for one Account", async () => {
         const { actor, session, share } = await fixture("view");
         await enableKeyChallengeForAccount(actor.id);
-        await db.sessionShare.delete({ where: { id: share.id } });
+        await db.sessionGrant.delete({ where: { principalKind: 'account', id: share.id } });
         const team = await db.team.create({ data: {
             name: crypto.randomUUID(),
             authenticationPolicy: {
@@ -921,7 +969,7 @@ describe("Session access owner/direct authority (SQLite)", () => {
             },
         } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: actor.id, role: "member" } });
-        await db.sessionTeamGrant.create({ data: {
+        await db.sessionGrant.create({ data: { principalKind: 'team',
             sessionId: session.id,
             teamId: team.id,
             accessLevel: "view",
@@ -1023,7 +1071,7 @@ describe("Session access owner/direct authority (SQLite)", () => {
     it("qualifies organization mutations against the acting credential", async () => {
         const { actor, session, share } = await fixture("view");
         await enableKeyChallengeForAccount(actor.id);
-        await db.sessionShare.delete({ where: { id: share.id } });
+        await db.sessionGrant.delete({ where: { principalKind: 'account', id: share.id } });
         const team = await db.team.create({ data: {
             name: crypto.randomUUID(),
             authenticationPolicy: {
@@ -1033,7 +1081,7 @@ describe("Session access owner/direct authority (SQLite)", () => {
             },
         } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: actor.id, role: "member" } });
-        await db.sessionTeamGrant.create({ data: { sessionId: session.id, teamId: team.id, accessLevel: "view", effectiveAt: new Date() } });
+        await db.sessionGrant.create({ data: { principalKind: 'team', sessionId: session.id, teamId: team.id, accessLevel: "view", effectiveAt: new Date() } });
         const base = {
             env: { HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "1" },
             authority: "present_user" as const,
@@ -1063,7 +1111,7 @@ describe("Session access owner/direct authority (SQLite)", () => {
             },
         } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: actor.id, role: "member" } });
-        await db.sessionTeamGrant.create({ data: { sessionId: session.id, teamId: team.id, accessLevel: "admin", effectiveAt: new Date() } });
+        await db.sessionGrant.create({ data: { principalKind: 'team', sessionId: session.id, teamId: team.id, accessLevel: "admin", effectiveAt: new Date() } });
 
         const independentTeam = await db.team.create({ data: { name: crypto.randomUUID() } });
         const independentMembership = await db.teamMembership.create({ data: {
@@ -1073,15 +1121,14 @@ describe("Session access owner/direct authority (SQLite)", () => {
         } });
         const group = await db.teamGroup.create({ data: {
             teamId: independentTeam.id,
-            name: "Independent",
-            nameKey: crypto.randomUUID(),
+            name: storedPlainPrivateLabel("Independent"),
         } });
         await db.teamGroupMembership.create({ data: {
             teamId: independentTeam.id,
             teamGroupId: group.id,
             teamMembershipId: independentMembership.id,
         } });
-        await db.sessionGroupGrant.create({ data: {
+        await db.sessionGrant.create({ data: { principalKind: 'group',
             sessionId: session.id,
             teamGroupId: group.id,
             accessLevel: "edit",
@@ -1098,7 +1145,7 @@ describe("Session access owner/direct authority (SQLite)", () => {
             },
         }))).resolves.toMatchObject({ status: "allowed", access: { level: "edit", sources: [{ kind: "direct" }] } });
 
-        await db.sessionShare.deleteMany({ where: { sessionId: session.id, sharedWithUserId: actor.id } });
+        await db.sessionGrant.deleteMany({ where: { principalKind: 'account', sessionId: session.id, accountId: actor.id } });
         await expect(inTx(tx => resolveSessionAccessForOperation(tx, {
             accountId: actor.id,
             sessionId: session.id,
@@ -1110,18 +1157,55 @@ describe("Session access owner/direct authority (SQLite)", () => {
         }))).resolves.toMatchObject({ status: "allowed", access: { level: "edit", sources: [{ kind: "group", teamId: independentTeam.id, groupId: group.id }] } });
     });
 
+    it("leaves Team and Group relation filters out of access reads for an Account without Team memberships", async () => {
+        const { owner, actor, session } = await fixture("view");
+        const team = await db.team.create({ data: { name: crypto.randomUUID() } });
+        const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel("Projection") } });
+        await db.sessionGrant.create({ data: { principalKind: 'team', sessionId: session.id, teamId: team.id, accessLevel: "admin", effectiveAt: new Date() } });
+        await db.sessionGrant.create({ data: { principalKind: 'group', sessionId: session.id, teamGroupId: group.id, accessLevel: "admin", effectiveAt: new Date() } });
+        // The engine compiles every relation filter of a read against the wide Team/Membership/Account
+        // types (P03-SERVER-CPU-2: ~1.4 ms engine CPU of a ~4 ms access read); an Account with no
+        // membership row can match no Team or Group grant, so its reads carry none of them.
+        const collectiveBranches: number[] = [];
+        const stop = observeSqliteRequests({ before: request => {
+            const select = (request.args as { select?: { grants?: { where?: { OR?: { principalKind?: string }[] } } } } | undefined)?.select;
+            const branches = select?.grants?.where?.OR;
+            if (request.model === 'Session' && branches) collectiveBranches.push(branches.filter(branch => branch.principalKind !== 'account').length);
+        } });
+        try {
+            // Single-row, batch and structural owner readers, and a Session write's mutation
+            // context (its inline locked read), share the projection request shape.
+            const read = (writer: string) => inTx(async tx => {
+                const accesses = [
+                    await resolveEffectiveSessionAccess(tx, { sessionId: session.id, accountId: actor.id, authentication }),
+                    (await resolveEffectiveSessionAccessForSessionsInTx(tx, { accountId: actor.id, sessionIds: [session.id], authentication })).get(session.id),
+                    (await resolveStructuralSessionAccessForAccountsInTx(tx, { sessionId: session.id, accountIds: [actor.id] })).get(actor.id),
+                ];
+                expect(await loadSessionOwnerMutationContextInTx(tx, { actorUserId: writer, sessionId: session.id })).toMatchObject({ ok: true });
+                return accesses;
+            });
+            for (const access of await read(owner.id)) expect(access).toMatchObject({ level: "view", sources: [{ kind: "direct" }] });
+            expect(collectiveBranches).toEqual([0, 0, 0, 0]);
+            collectiveBranches.length = 0;
+            await db.teamMembership.create({ data: { teamId: team.id, accountId: actor.id, role: "member" } });
+            await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: "member" } });
+            for (const access of await read(owner.id)) expect(access).not.toBeNull();
+            expect(collectiveBranches).toEqual([2, 2, 2, 2]);
+        } finally { stop(); }
+    });
+
     it("keeps direct access available while disabled Session sharing cannot expand recipients", async () => {
         const { owner, actor, session, share } = await fixture("view");
         const team = await db.team.create({ data: { name: crypto.randomUUID() } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: actor.id, role: "member" } });
-        await db.sessionTeamGrant.create({ data: {
+        await db.sessionGrant.create({ data: { principalKind: 'team',
             sessionId: session.id, teamId: team.id, accessLevel: "admin", effectiveAt: new Date(),
         } });
         harness.resetEnv({ HAPPIER_BUILD_FEATURES_DENY: "sharing.session" });
         try {
             expect(await resolveEffectiveSessionAccess(db, { sessionId: session.id, accountId: actor.id, authentication }))
                 .toMatchObject({ level: "view" });
-            await db.sessionShare.delete({ where: { id: share.id } });
+            await db.sessionGrant.delete({ where: { principalKind: 'account', id: share.id } });
             expect(await inTx(tx => resolveCurrentSessionRecipientAccountIdsInTx(tx, { sessionId: session.id })))
                 .toEqual([owner.id]);
         } finally {

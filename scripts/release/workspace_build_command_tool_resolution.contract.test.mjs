@@ -62,7 +62,10 @@ test('Turbo retains the compiler override in finite typecheck environments and c
 
 test('compiler orchestration has one native TypeScript resolver with no TS5 fallback', async () => {
   const resolver = await readFile(resolve(repoRoot, 'scripts/workspaces/resolveTypeScriptCliInvocation.mjs'), 'utf8');
-  assert.match(resolver, /@typescript\/native\/package\.json/);
+  const nativeExecutableOwner = await readFile(resolve(repoRoot, 'scripts/workspaces/resolveTypeScriptApiExecutable.mjs'), 'utf8');
+  assert.match(resolver, /import \{ NATIVE_TYPESCRIPT_PACKAGE_JSON,[^\n]+from '\.\/resolveTypeScriptApiExecutable\.mjs'/);
+  assert.match(resolver, /const packageName = options \? 'tsrs\/package\.json' : NATIVE_TYPESCRIPT_PACKAGE_JSON/);
+  assert.match(nativeExecutableOwner, /NATIVE_TYPESCRIPT_PACKAGE_JSON = '@typescript\/native\/package\.json'/);
   assert.doesNotMatch(resolver, /typescript\/lib\/tsc|typescript\/bin\/tsc|node_modules[^\n]*\.bin[^\n]*tsc/);
 
   for (const relativePath of [

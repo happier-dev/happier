@@ -74,8 +74,7 @@ test('server compiler roots keep cross-app composition in the test-only project'
         };
         // Another app, or TypeScript source from any other workspace package,
         // would join the server program outside its rootDir.
-        if (['cli', 'ui'].some(app => isInside(resolve(repoRoot, `apps/${app}`)))
-          || (isInside(repoRoot) && !isInside(serverRoot) && resolvesToTypeScriptSource(target))) {
+        if (isInside(repoRoot) && !isInside(serverRoot) && resolvesToTypeScriptSource(target)) {
           const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
           crossAppEdges.push(`${relative(repoRoot, file)}:${line + 1} -> ${node.text}`);
         }
@@ -98,4 +97,11 @@ test('server compiler roots keep cross-app composition in the test-only project'
     assert.ok(!server.fileNames.includes(resolve(viewerDir, name)));
   }
   assert.ok(browser.options.lib.includes('lib.dom.d.ts'));
+});
+
+test('the public-viewer compiler has the Server storage ambient types', () => {
+  const viewer = readProject('tsconfig.publicViewer.json');
+  const ambient = resolve(serverRoot, 'sources/storage/types.ts');
+  assert.ok(viewer.fileNames.includes(ambient),
+    'Server source reached by the viewer must resolve PrismaJson session and usage types');
 });

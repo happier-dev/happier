@@ -1,9 +1,10 @@
-import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
-import { asProtocolZod } from "../../plugins/actions/internalProtocolZodAdapter.js";
+import { lazyDefinition, lazyZodSchema } from '../../lazyZodSchema.js';
+import { z } from '../../zodRuntimePolicy.js';
+import { asProtocolZod, projectZodProtocolSchema } from "../../plugins/actions/internalProtocolZodAdapter.js";
 import { defineProtocolString } from '../../plugins/actions/protocolComposableSchema.js';
 
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
+import { ExpressionRefV1Schema, type ExpressionRefV1 } from '../../expressions/expressionRefV1.js';
 import {
   buildQualifiedPluginContributionKey,
   PluginContributionIdentityV1Schema,
@@ -17,6 +18,8 @@ import {
   MAX_COMPOSER_INSTANCE_ID_CODE_POINTS_V1,
 } from './composerInstanceId.js';
 import { MENTION_BOUNDS } from './mentionRefV1.js';
+import { SessionInputForgeEvidenceV1Schema } from '../../sessions/messages/sessionInputForgeEvidenceV1.js';
+import { SessionMessageRefV1Schema } from '../../sessions/messages/sessionMessageRefV1.js';
 import {
   ComposerSessionMediaContentV1Schema,
   ComposerStagedMediaContentV1Schema,
@@ -117,6 +120,8 @@ export const ComposerAttachmentAuthorPresentationV1Schema = lazyZodSchema(() => 
   )),
   icon: z.optional(PluginUiIconTokenV1Schema),
   tone: z.optional(z.enum(PluginUiToneV1Schema.options.filter((value): value is Exclude<(typeof PluginUiToneV1Schema.options)[number], 'accent'> => !(['accent'] as readonly string[]).includes(value)))),
+  /** Immutable source link admitted with the display facts; never a plugin value lookup in history. */
+  source: z.optional(SessionMessageRefV1Schema),
 }));
 export type ComposerAttachmentAuthorPresentationV1 = DeepReadonly<
   z.infer<typeof ComposerAttachmentAuthorPresentationV1Schema>
@@ -153,16 +158,45 @@ const ComposerAttachmentRecordBaseV1Schema = lazyZodSchema(() => z.strictObject(
   key: ComposerAttachmentKeyV1Schema,
   value: ComposerAttachmentValueV1Schema,
   presentation: ComposerAttachmentPresentationV1Schema,
+  /** Descriptive annotation admitted from this attachment's preparation callback. */
+  forgeEvidence: z.optional(asProtocolZod(SessionInputForgeEvidenceV1Schema)),
 }));
 
-function withComposerAttachmentRecordSizeLimit<TSchema extends z.ZodMiniType>(schema: TSchema): TSchema {
+export const COMPOSER_EXPRESSION_ATTACHMENT_V1 = Object.freeze({ pluginId: 'happier.core', localId: 'expression' });
+
+function isComposerExpressionAttachment(identity: PluginContributionIdentityV1): boolean {
+  return identity.pluginId === COMPOSER_EXPRESSION_ATTACHMENT_V1.pluginId
+    && identity.localId === COMPOSER_EXPRESSION_ATTACHMENT_V1.localId;
+}
+
+export function readComposerExpressionV1(attachment: PortableComposerAttachmentV1): ExpressionRefV1 | null {
+  if (!isComposerExpressionAttachment(attachment.attachment)) return null;
+  const parsed = ExpressionRefV1Schema.safeParse(attachment.value);
+  return parsed.success ? parsed.data : null;
+}
+
+function checkComposerExpressionAttachment(
+  record: z.infer<typeof ComposerAttachmentRecordBaseV1Schema> & { content?: unknown },
+  context: z.core.$RefinementCtx,
+): void {
+  if (!isComposerExpressionAttachment(record.attachment)) return;
+  if (!ExpressionRefV1Schema.safeParse(record.value).success) {
+    context.addIssue({ code: 'custom', path: ['value'], message: 'A core expression requires a portable expression reference.' });
+  }
+  if (record.content !== undefined) {
+    context.addIssue({ code: 'custom', path: ['content'], message: 'A core expression cannot carry staged or uploaded media.' });
+  }
+}
+
+function withComposerAttachmentRecordSizeLimit<TSchema extends z.ZodMiniType<z.infer<typeof ComposerAttachmentRecordBaseV1Schema>>>(schema: TSchema): TSchema {
   return schema.check(z.superRefine((value, context) => {
-  rejectOversizedCanonicalJson(
-    value,
-    context,
-    MAX_COMPOSER_ATTACHMENT_RECORD_JSON_BYTES_V1,
-    'Composer attachment records',
-  );
+    checkComposerExpressionAttachment(value, context);
+    rejectOversizedCanonicalJson(
+      value,
+      context,
+      MAX_COMPOSER_ATTACHMENT_RECORD_JSON_BYTES_V1,
+      'Composer attachment records',
+    );
   })) as TSchema;
 }
 
@@ -203,6 +237,7 @@ export type ComposerAttachmentInputV1 = DeepReadonly<z.infer<typeof ComposerAtta
 export const ResolvedComposerAttachmentDispatchV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ComposerAttachmentRecordBaseV1Schema, {
   data: z.optional(ComposerAttachmentValueV1Schema),
 })).check(z.superRefine((value, context) => {
+  checkComposerExpressionAttachment(value, context);
   rejectOversizedCanonicalJson(
     value,
     context,
@@ -222,6 +257,7 @@ export const ComposerAttachmentAuthorValueV1Schema = lazyZodSchema(() => z.stric
 export type ComposerAttachmentAuthorValueV1 = DeepReadonly<
   z.infer<typeof ComposerAttachmentAuthorValueV1Schema>
 >;
+export const ComposerAttachmentAuthorValueV1ProtocolSchema = lazyDefinition(() => projectZodProtocolSchema(ComposerAttachmentAuthorValueV1Schema));
 
 export const ComposerAttachmentUpdateV1Schema = lazyZodSchema(() => z.strictObject({
   value: ComposerAttachmentValueV1Schema,
@@ -245,5 +281,5 @@ export const ComposerAttachmentViewV1Schema = lazyZodSchema(() => (<T extends z.
   // A draft snapshot may expose only the opaque stage; durable SessionMedia
   // references begin at canonical admission and never re-enter Composer UI.
   content: z.optional(ComposerStagedMediaContentV1Schema),
-})));
+})).check(z.superRefine(checkComposerExpressionAttachment)));
 export type ComposerAttachmentViewV1 = DeepReadonly<z.infer<typeof ComposerAttachmentViewV1Schema>>;

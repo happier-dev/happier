@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import type { ConnectedServicesProfileOption } from '@happier-dev/agents';
-import type { QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol';
+import { resolveConnectedServiceSessionSelection, type ConnectedServicesProfileOption } from '@happier-dev/agents';
+import type { QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { connectedServiceProfileKey } from './connectedServiceProfilePreferences';
 import { presentConnectedAccountIdentity } from './maskAccountEmail';
 import { QualifiedConnectedAccountGroupV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
@@ -24,15 +24,53 @@ it('projects the qualified Account pool label into choices without changing its 
     const service = { pluginId: 'acme.review', localId: 'reviewer-service' };
     const group = QualifiedConnectedAccountGroupV4Schema.parse({ v: 1, ref: { service, groupId: 'primary' },
         displayName: 'Definition name', incarnation: 'primary:1', generation: 2, runtimeStateRevision: 3,
-        policy: {}, activeConnectedAccountId: null, state: {}, createdAt: 0, updatedAt: 0, members: [] });
+        policy: { quotaLimitSelection: { mode: 'selected', providerLimitIds: ['weekly'] } }, activeConnectedAccountId: null, state: {}, createdAt: 0, updatedAt: 0, members: [] });
     const input = { groups: [group], supportedServiceIds: [NOVEL_SERVICE_KEY],
         labelsByKey: { [connectedEntitySubjectKeyV1({ kind: 'group', ...group.ref })]: 'Personal name' } };
     expect(buildQualifiedConnectedAccountGroupOptionsByServiceId(input)[NOVEL_SERVICE_KEY]?.[0]?.label).toBe('Personal name');
     expect(buildQualifiedConnectedAccountGroupOptionsByServiceId({ ...input, labelsByKey: {} })[NOVEL_SERVICE_KEY]?.[0]?.label).toBe('Definition name');
     expect(group.displayName).toBe('Definition name');
+    expect(buildQualifiedConnectedAccountGroupOptionsByServiceId(input)[NOVEL_SERVICE_KEY]?.[0]).toMatchObject({
+        quotaLimitSelection: group.policy.quotaLimitSelection,
+    });
+});
+
+it('retains a pool with a shared active member as a Session group selection without an owned profile', () => {
+    const service = { pluginId: 'acme.review', localId: 'reviewer-service' };
+    const teamCredential = { teamId: 'team-one', resourceId: 'share-one' };
+    const group = QualifiedConnectedAccountGroupV4Schema.parse({
+        v: 1, ref: { service, groupId: 'primary' }, displayName: 'Shared pool', incarnation: 'primary:1', generation: 2,
+        runtimeStateRevision: 3, policy: {}, activeConnectedAccountId: null, activeTeamCredentialMemberKey: 'member-one',
+        state: {}, createdAt: 0, updatedAt: 0,
+        members: [{ v: 1, teamCredential, memberKey: 'member-one', enabled: true, priority: 1, state: {}, createdAt: 0, updatedAt: 0 }],
+    });
+    const groupOptions = buildQualifiedConnectedAccountGroupOptionsByServiceId({ groups: [group], supportedServiceIds: [NOVEL_SERVICE_KEY] })[NOVEL_SERVICE_KEY] ?? [];
+    expect(groupOptions[0]).toMatchObject({ activeSharedSource: teamCredential, activeProfileId: null, memberProfileIds: [], enabledMemberCount: 1 });
+    expect(resolveConnectedServiceSessionSelection({
+        serviceId: NOVEL_SERVICE_KEY, binding: { source: 'connected', selection: 'group', groupId: 'primary' },
+        availability: { kind: 'known', profileOptions: [], groupOptions, accountGroupsEnabled: true },
+    })).toEqual({ status: 'valid_selection', selection: { selection: 'group', groupId: 'primary' } });
 });
 
 describe('buildQualifiedConnectedAccountProfileOptionsByServiceId privacy', () => {
+    it('keeps colliding account names distinct in the composer options using the list identity owner', () => {
+        const service = { pluginId: 'acme.review', localId: 'reviewer-service' };
+        const account = {
+            ref: { service, accountId: 'work' }, status: 'connected', authenticationModeId: 'oauth',
+            revisionSemantics: 'revisioned', credentialRevision: 'revision-1',
+            configurationReady: true, configurationRevision: null, scopes: [],
+            displayName: 'Leeroy Brun', providerIdentity: { email: 'work@example.com' },
+        } satisfies QualifiedConnectedAccountProfileV4;
+        const options = buildQualifiedConnectedAccountProfileOptionsByServiceId({
+            accounts: [account, { ...account, ref: { service, accountId: 'personal' }, providerIdentity: { email: 'personal@example.com' } }],
+            supportedServiceIds: [NOVEL_SERVICE_KEY], labelsByKey: {},
+            presentIdentity: input => presentConnectedAccountIdentity({ ...input, hidden: false,
+                label: input.label ?? null, email: input.email ?? null, accountId: input.accountId ?? null }),
+        });
+        expect(options[NOVEL_SERVICE_KEY]?.[0]).toMatchObject({ label: 'Leeroy Brun', providerEmail: 'work@example.com' });
+        expect(options[NOVEL_SERVICE_KEY]?.[1]).toMatchObject({ label: 'Leeroy Brun', providerEmail: 'personal@example.com' });
+    });
+
     it('uses the canonical user name before a provider display name and masks derived identities', () => {
         const service = { pluginId: 'acme.review', localId: 'reviewer-service' };
         const account = {
@@ -104,12 +142,27 @@ function profileOption(params: Readonly<{
 }
 
 describe('applyProjectedCredentialKindRestrictions', () => {
+    it('offers the credential kinds of every purpose using the same service regardless of declaration order', () => {
+        const declarations = [
+            ...CLAUDE_SUBSCRIPTION_TOKEN_ONLY_PURPOSE,
+            { ...CLAUDE_SUBSCRIPTION_TOKEN_ONLY_PURPOSE[0], purpose: 'oauth', credentialKinds: ['oauth'] as const },
+        ];
+        const options = { [CLAUDE_SUBSCRIPTION_SERVICE_KEY]: [
+            profileOption({ profileId: 'max', kind: 'oauth' }),
+            profileOption({ profileId: 'api', kind: 'token' }),
+        ] };
+        for (const connectedAccounts of [declarations, [...declarations].reverse()]) {
+            expect(applyProjectedCredentialKindRestrictions({ optionsByServiceId: options, connectedAccounts })).toEqual(options);
+        }
+    });
+
     it('marks a bundled service option unsupported from its public purpose declaration', () => {
         const restricted = applyProjectedCredentialKindRestrictions({
             optionsByServiceId: {
                 [CLAUDE_SUBSCRIPTION_SERVICE_KEY]: [
                     profileOption({ profileId: 'max', kind: 'oauth' }),
                     profileOption({ profileId: 'api', kind: 'token' }),
+                    profileOption({ profileId: 'unclassified', kind: null }),
                 ],
             },
             connectedAccounts: CLAUDE_SUBSCRIPTION_TOKEN_ONLY_PURPOSE,
@@ -118,6 +171,7 @@ describe('applyProjectedCredentialKindRestrictions', () => {
         expect(restricted[CLAUDE_SUBSCRIPTION_SERVICE_KEY]).toEqual([
             expect.objectContaining({ profileId: 'max', status: 'unsupported_kind', kind: 'oauth' }),
             expect.objectContaining({ profileId: 'api', status: 'connected', kind: 'token' }),
+            expect.objectContaining({ profileId: 'unclassified', status: 'connected', kind: null }),
         ]);
     });
 
@@ -129,7 +183,6 @@ describe('applyProjectedCredentialKindRestrictions', () => {
                 ],
             },
             connectedAccounts: [{
-                purpose: 'primary',
                 service: { pluginId: 'acme.review', localId: 'reviewer-service' },
                 credentialKinds: ['token'],
             }],
@@ -161,6 +214,7 @@ describe('applyProjectedCredentialKindRestrictions', () => {
         const options = {
             [CLAUDE_SUBSCRIPTION_SERVICE_KEY]: [
                 profileOption({ profileId: 'max', kind: 'oauth' }),
+                profileOption({ profileId: 'unclassified', kind: null }),
             ],
         } as const;
 
@@ -168,6 +222,11 @@ describe('applyProjectedCredentialKindRestrictions', () => {
             optionsByServiceId: options,
             connectedAccounts: [],
         })).toEqual(options);
+        const unrestricted = { service: CLAUDE_SUBSCRIPTION_TOKEN_ONLY_PURPOSE[0].service };
+        for (const connectedAccounts of [[...CLAUDE_SUBSCRIPTION_TOKEN_ONLY_PURPOSE, unrestricted],
+            [unrestricted, ...CLAUDE_SUBSCRIPTION_TOKEN_ONLY_PURPOSE]]) {
+            expect(applyProjectedCredentialKindRestrictions({ optionsByServiceId: options, connectedAccounts })).toEqual(options);
+        }
     });
 });
 

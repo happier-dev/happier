@@ -38,6 +38,7 @@ export function useAgentInputCoreControlHandlers(params: Readonly<{
     onPermissionModeChange?: (mode: PermissionMode) => void;
     onPermissionClick?: () => void;
     sessionModeChipInteraction?: ChipOptionInteraction<string> | null;
+    sessionModeSelectedId?: string | null;
     onSessionModeChange?: (modeId: string) => void;
     profilePopover?: AgentInputContentPopoverConfig;
     onProfileClick?: () => void;
@@ -61,6 +62,7 @@ export function useAgentInputCoreControlHandlers(params: Readonly<{
     resolvedAgentLabel: string;
     handlePermissionPress: () => void;
     handleModePress: () => void;
+    handleModeCycle: () => boolean;
     handleProfilePress: () => void;
     handleEnvVarsPress: () => void;
     handleAgentPress: () => void;
@@ -91,14 +93,20 @@ export function useAgentInputCoreControlHandlers(params: Readonly<{
 
     const handleModePress = React.useCallback(() => {
         hapticsLight();
-        if (params.sessionModeChipInteraction?.kind === 'cycle') {
-            params.onSessionModeChange?.(params.sessionModeChipInteraction.nextOptionId);
-            return;
-        }
         if (params.sessionModeChipInteraction?.kind === 'picker') {
             params.toggleSelectionOverlay('sessionMode', 'chip');
         }
-    }, [params.onSessionModeChange, params.sessionModeChipInteraction, params.toggleSelectionOverlay]);
+    }, [params.sessionModeChipInteraction, params.toggleSelectionOverlay]);
+
+    const handleModeCycle = React.useCallback(() => {
+        if (params.sessionModeChipInteraction?.kind !== 'picker' || !params.onSessionModeChange) return false;
+        const options = params.sessionModeChipInteraction.selectableOptionIds;
+        const next = options[(options.indexOf(params.sessionModeSelectedId ?? '') + 1) % options.length];
+        if (next === undefined) return false;
+        params.onSessionModeChange(next);
+        hapticsLight();
+        return true;
+    }, [params.sessionModeChipInteraction, params.sessionModeSelectedId, params.onSessionModeChange]);
 
     const handleProfilePress = React.useCallback(() => {
         hapticsLight();
@@ -167,6 +175,7 @@ export function useAgentInputCoreControlHandlers(params: Readonly<{
         resolvedAgentLabel,
         handlePermissionPress,
         handleModePress,
+        handleModeCycle,
         handleProfilePress,
         handleEnvVarsPress,
         handleAgentPress,

@@ -1,5 +1,7 @@
 import * as React from 'react';
-import { Redirect, useLocalSearchParams, useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { Redirect, useLocalSearchParams, useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
+import { DestinationBodyLoading } from '@/components/appShell/workspace/DestinationBodyLoading';
+import { useRouteLaunchCurtainHold } from '@/components/appShell/workspace/useRouteLaunchCurtainHold';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
@@ -9,8 +11,8 @@ import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { CollectionRows } from '@/components/ui/lists/collection/CollectionList';
 import { ItemList } from '@/components/ui/lists/ItemList';
-import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { VirtualizedItemList } from '@/components/ui/lists/VirtualizedItemList';
 import { teamAddressKey, type TeamAddress } from '@/sync/domains/teams/teamAddress';
@@ -19,7 +21,7 @@ import { t } from '@/text';
 import { TeamRow } from './TeamRow';
 import { teamCredentialCreatePath, teamDetailPath, teamsCreatePath, type TeamCredentialSourceHint } from './teamsRoutes';
 import type { TeamsDirectoryRow, TeamsDirectoryUnavailableHome } from './teamsDirectoryViewState';
-import { teamsUnavailableHomeReason, teamsUnavailableHomeSettingsAction, teamsUnavailableHomeStateKind } from './teamsDirectoryViewState';
+import { teamsDirectoryHomeAction, teamsDirectoryHomeReason, teamsUnavailableHomeReason, teamsUnavailableHomeStateKind } from './teamsDirectoryViewState';
 import { TeamsCollectionAddButton } from './collection/TeamsCollectionRail';
 import {
     readLastVisitedTeamsCollectionTeam,
@@ -27,7 +29,7 @@ import {
     resolveTeamsCollectionLanding,
 } from './collection/teamsCollection';
 import { useTeamsCollection, type TeamsCollection } from './collection/useTeamsCollection';
-import { teamsCreateRefusalText } from './collection/teamsCreateGuidanceText';
+import { teamsCreateEligibilityFailureText, teamsCreateRefusalText } from './collection/teamsCreateGuidanceText';
 import { homeTeamCreationPolicyHref } from '@/components/settings/home/governance/homeTeamsPolicySettings';
 import { useHappierCollectionIndexView } from '@happier-dev/plugin-ui/presentation';
 
@@ -38,8 +40,14 @@ type TeamsDirectoryVirtualizedRow = Readonly<{
     render: () => React.ReactElement;
 }>;
 
+/**
+ * Homes whose Teams could not be read. Beside Homes that answered, they are a section that names each
+ * gap; when no Home answered, the failure is the page's own state, said once.
+ */
 const UnavailableHomes = React.memo(function UnavailableHomes(props: Readonly<{
     homes: readonly TeamsDirectoryUnavailableHome[];
+    /** At least one other Home answered, so these are gaps in a list that is shown. */
+    partial: boolean;
     onRetry: () => void;
     /**
      * Distinguishes the active list's report from the archived list's, because
@@ -53,8 +61,29 @@ const UnavailableHomes = React.memo(function UnavailableHomes(props: Readonly<{
     if (props.homes.length === 0) return null;
 
     const prefix = props.testIDPrefix ?? 'teams-home-unavailable';
+    const recovery = (home: TeamsDirectoryUnavailableHome, index: number) => teamsDirectoryHomeAction(
+        home, props.onRetry, (href) => router.push(href as Href), {
+            retry: index === 0 ? props.retryTestID ?? 'teams-directory-retry' : `${prefix}:${home.serverId}:retry`,
+            reload: prefix === 'teams-home-unavailable' && index === 0 ? 'teams-directory-reload' : `${prefix}:${home.serverId}:reload`,
+        },
+    );
+    const only = props.homes.length === 1 ? props.homes[0]! : null;
+    if (!props.partial && only && only.reason !== 'loading') {
+        // The one Home's message is the page state: what failed and the one way forward.
+        return (
+            <SurfaceStateCard
+                testID={`${prefix}:${only.serverId}`}
+                kind={teamsUnavailableHomeStateKind(only)}
+                title={teamsDirectoryHomeReason(only)}
+                action={recovery(only, 0)}
+            />
+        );
+    }
     return (
-        <ItemGroup title={t('teams.directory.unreachableHomes')} description={t('teams.directory.partialHomes')}>
+        <ItemGroup
+            title={props.partial ? t('teams.directory.unreachableHomes') : undefined}
+            description={props.partial ? t('teams.directory.partialHomes') : undefined}
+        >
             {props.homes.map((home, index) => home.reason === 'loading' ? (
                 <Item
                     key={home.serverId}
@@ -72,12 +101,8 @@ const UnavailableHomes = React.memo(function UnavailableHomes(props: Readonly<{
                     kind={teamsUnavailableHomeStateKind(home)}
                     size="line"
                     title={home.homeName}
-                    reason={teamsUnavailableHomeReason(home)}
-                    action={home.retryable ? {
-                        testID: index === 0 ? props.retryTestID ?? 'teams-directory-retry' : `${prefix}:${home.serverId}:retry`,
-                        label: t('teams.unavailable.retry'),
-                        onPress: props.onRetry,
-                    } : teamsUnavailableHomeSettingsAction(home, () => router.push('/settings/actions'))}
+                    reason={teamsDirectoryHomeReason(home)}
+                    action={recovery(home, index)}
                 />
             ))}
         </ItemGroup>
@@ -96,20 +121,27 @@ const TeamsEmptyState = React.memo(function TeamsEmptyState(props: Readonly<{
     const router = useRouter();
     const { collection } = props;
     const { refusal, openCreationPolicyServerId } = collection.createGuidance;
+    const eligibilityFailure = collection.createEligibilityFailure;
     return (
         <EmptyState
             testID="teams-directory-empty"
             layout="page"
             // An invitation to add only when this viewer can create a Team.
-            variant={collection.showCreateTeam ? 'add' : 'default'}
+            variant={collection.showCreateTeam && !eligibilityFailure ? 'add' : 'default'}
             iconName="users"
             // The page's own Daybreak moment (DESIGN.md › Emptiness is designed): a bench under a tree,
             // the place people gather. The page header already says what a Team is, so the state
             // says how to start rather than repeating it.
             scene="invitePeople"
             title={t('teams.directory.emptyTitle')}
-            subtitle={t('teams.directory.emptyStart')}
-            primaryAction={collection.showCreateTeam ? {
+            // One message: when nobody here can start a Team, who creates them replaces the invitation.
+            subtitle={refusal ? teamsCreateRefusalText(refusal)
+                : eligibilityFailure ? teamsCreateEligibilityFailureText(eligibilityFailure) : t('teams.directory.emptyStart')}
+            primaryAction={eligibilityFailure?.retryable ? {
+                label: t('common.retry'),
+                onPress: collection.refreshCreateEligibility,
+                testID: 'teams-directory-create-eligibility-retry',
+            } : !eligibilityFailure && collection.showCreateTeam ? {
                 label: t('teams.directory.newTeam'),
                 onPress: props.onCreate,
                 disabled: !collection.canCreateTeam,
@@ -120,7 +152,6 @@ const TeamsEmptyState = React.memo(function TeamsEmptyState(props: Readonly<{
                 onPress: () => router.push(homeTeamCreationPolicyHref(openCreationPolicyServerId) as never),
                 testID: 'teams-directory-open-creation-policy',
             } : undefined}
-            actionUnavailableReason={refusal ? teamsCreateRefusalText(refusal) : undefined}
         />
     );
 });
@@ -132,15 +163,10 @@ const TeamsEmptyState = React.memo(function TeamsEmptyState(props: Readonly<{
  */
 export const TeamsDirectoryScreen = React.memo(function TeamsDirectoryScreen() {
     const view = useHappierCollectionIndexView();
-    const navigation = useNavigation();
     const params = useLocalSearchParams();
     const sourceHint = React.useMemo(() => readTeamCredentialSourceHint(params), [params]);
 
-    React.useEffect(() => {
-        navigation.setOptions({ title: t('teams.title') });
-    }, [navigation]);
-
-    if (view === 'pending') return null;
+    if (view === 'pending') return <DestinationBodyLoading routeServerId={sourceHint?.serverId} />;
     if (view === 'land') return <TeamsCollectionLanding sourceHint={sourceHint} />;
     return <TeamsDirectoryPage sourceHint={sourceHint} />;
 });
@@ -152,6 +178,10 @@ const TeamsCollectionLanding = React.memo(function TeamsCollectionLanding(props:
     const router = useRouter();
     const collection = useTeamsCollection({ sourceHint: props.sourceHint, query: '' });
     const { active } = collection;
+    const waiting = !props.sourceHint && active.kind === 'loading' && active.rows.length === 0;
+    const landing = props.sourceHint || waiting
+        ? null
+        : resolveTeamsCollectionLanding(active.rows, readLastVisitedTeamsCollectionTeam());
 
     if (props.sourceHint) {
         // Sharing a credential: the rail beside this page is the choice.
@@ -166,26 +196,22 @@ const TeamsCollectionLanding = React.memo(function TeamsCollectionLanding(props:
         );
     }
 
-    // Wait for an answer so "first Team" is not a guess. The rail beside this pane shows the one
-    // loading state; the pane keeps only its header meanwhile.
-    if (active.kind === 'loading' && active.rows.length === 0) {
-        return (
-            <ItemList>
-                <PageHeader testID="teams-directory-header" title={t('teams.title')} description={t('teams.pages.directory')} />
-            </ItemList>
-        );
-    }
-    const landing = resolveTeamsCollectionLanding(active.rows, readLastVisitedTeamsCollectionTeam());
-    if (landing) return <Redirect href={teamDetailPath(landing) as never} />;
+    // The index stays visible during the transition to the chosen Team's lazy route.
+    if (waiting || landing) return <>
+        <DestinationBodyLoading routeServerId={landing?.serverId} />
+        {landing ? <Redirect href={teamDetailPath(landing) as never} /> : null}
+    </>;
 
+    // A Home that failed to answer has not said it has no Teams: name the failure, never "No Teams yet" beside it.
+    const answeredUnavailableHomes = active.unavailableHomes.filter((home) => home.reason !== 'loading');
     return (
         <ItemList>
             <PageHeader testID="teams-directory-header" title={t('teams.title')} description={t('teams.pages.directory')} />
-            <TeamsEmptyState collection={collection} onCreate={() => router.push(teamsCreatePath() as never)} />
-            <UnavailableHomes
-                homes={active.unavailableHomes.filter((home) => home.reason !== 'loading')}
-                onRetry={active.refresh}
-            />
+            {answeredUnavailableHomes.length === 0 ? (
+                <TeamsEmptyState collection={collection} onCreate={() => router.push(teamsCreatePath() as never)} />
+            ) : (
+                <UnavailableHomes homes={answeredUnavailableHomes} partial={active.answered} onRetry={active.refresh} />
+            )}
         </ItemList>
     );
 });
@@ -198,6 +224,9 @@ const TeamsDirectoryPage = React.memo(function TeamsDirectoryPage(props: Readonl
     const { sourceHint } = props;
     const [query, setQuery] = React.useState('');
     const collection = useTeamsCollection({ sourceHint, query });
+    const active = collection.active;
+    const waiting = active.kind === 'loading' && active.unavailableHomes.every(home => home.reason === 'loading');
+    useRouteLaunchCurtainHold(waiting, sourceHint?.serverId);
 
     const openTeam = React.useCallback(
         (address: TeamAddress) => {
@@ -209,7 +238,7 @@ const TeamsDirectoryPage = React.memo(function TeamsDirectoryPage(props: Readonl
     );
 
     const createTeam = React.useCallback(() => router.push(teamsCreatePath() as never), [router]);
-    const rows = useTeamsDirectoryRows({ collection, sourceHint, openTeam, createTeam });
+    const rows = useTeamsDirectoryRows({ collection, sourceHint, openTeam, createTeam, waiting });
 
     const renderRow = React.useCallback(
         ({ item }: Readonly<{ item: TeamsDirectoryVirtualizedRow }>) => item.render(),
@@ -260,8 +289,9 @@ function useTeamsDirectoryRows(input: Readonly<{
     sourceHint: TeamCredentialSourceHint | null;
     openTeam: (address: TeamAddress) => void;
     createTeam: () => void;
+    waiting: boolean;
 }>): readonly TeamsDirectoryVirtualizedRow[] {
-    const { collection, sourceHint, openTeam, createTeam } = input;
+    const { collection, sourceHint, openTeam, createTeam, waiting } = input;
     const {
         active,
         archived,
@@ -282,15 +312,18 @@ function useTeamsDirectoryRows(input: Readonly<{
                 const first = start === 0;
                 const last = start + TEAM_DIRECTORY_CHUNK_SIZE >= list.length;
                 add(`${keyPrefix}:${teamAddressKey(chunk[0]!.address)}`, () => (
-                    <ItemGroup title={first ? title : undefined} virtualizedSegment={{ first, last }}>
-                        {chunk.map((row) => (
-                            <TeamRow
-                                key={`${keyPrefix}:${teamAddressKey(row.address)}`}
-                                row={row}
-                                showHome={active.multiHome}
-                                onPress={openTeam}
-                            />
-                        ))}
+                    <ItemGroup surface="none" title={first ? title : undefined} virtualizedSegment={{ first, last }}>
+                        {/* A browse list lies flat, its rows parted by the one list-row rule across chunks (LISTS-BUILD). */}
+                        <CollectionRows continued={!last}>
+                            {chunk.map((row) => (
+                                <TeamRow
+                                    key={`${keyPrefix}:${teamAddressKey(row.address)}`}
+                                    row={row}
+                                    showHome={active.multiHome}
+                                    onPress={openTeam}
+                                />
+                            ))}
+                        </CollectionRows>
                     </ItemGroup>
                 ));
             }
@@ -298,21 +331,23 @@ function useTeamsDirectoryRows(input: Readonly<{
 
         // Homes still being read are covered by the loading row; only an answer that failed is named.
         const answeredUnavailableHomes = active.unavailableHomes.filter((home) => home.reason !== 'loading');
-        if (active.kind === 'loading' && answeredUnavailableHomes.length === 0) {
+        if (waiting) {
+            // How many Teams there are is the directory's answer: one quiet line waits, and no rows are guessed.
             add('loading', () => (
-                <ItemGroup>
-                    <ItemLoadStateRows
+                <ItemGroup surface="none">
+                    <SurfaceStateCard
                         testID="teams-directory-loading"
-                        state={{ kind: 'loading' }}
-                        rows={3}
-                        accessibilityLabel={t('teams.directory.loading')}
+                        size="line"
+                        kind="loading"
+                        title={t('teams.directory.loading')}
+                        accessibilitySemantics="status"
                     />
                 </ItemGroup>
             ));
             return result;
         }
 
-        if (active.stale) {
+        if (active.stale && answeredUnavailableHomes.length === 0) {
             add('stale', () => (
                 <AttentionBanner
                     testID="teams-directory-stale"
@@ -352,7 +387,7 @@ function useTeamsDirectoryRows(input: Readonly<{
 
         if (answeredUnavailableHomes.length > 0) {
             add('unavailable-homes', () => (
-                <UnavailableHomes homes={answeredUnavailableHomes} onRetry={active.refresh} />
+                <UnavailableHomes homes={answeredUnavailableHomes} partial={active.answered} onRetry={active.refresh} />
             ));
         }
 
@@ -395,6 +430,8 @@ function useTeamsDirectoryRows(input: Readonly<{
                 add('archived-unavailable-homes', () => (
                     <UnavailableHomes
                         homes={archived.unavailableHomes}
+                        // The archived list sits under active Teams that were shown.
+                        partial
                         onRetry={archived.refresh}
                         testIDPrefix="teams-archived-home-unavailable"
                         retryTestID="teams-directory-archived-retry"
@@ -412,5 +449,5 @@ function useTeamsDirectoryRows(input: Readonly<{
         }
 
         return result;
-    }, [active, archived, archivedPending, collection, createTeam, normalizedQuery, openTeam, showArchived, sourceHint, toggleArchived, visibleActiveRows, visibleArchivedRows]);
+    }, [active, archived, archivedPending, collection, createTeam, normalizedQuery, openTeam, showArchived, sourceHint, toggleArchived, visibleActiveRows, visibleArchivedRows, waiting]);
 }

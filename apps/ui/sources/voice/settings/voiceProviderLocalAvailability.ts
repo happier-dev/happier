@@ -1,34 +1,39 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
-import { useStoreWithEqualityFn } from 'zustand/traditional';
 
 import { MachineLiveStreamRelayDisabledReasonSchema, readMachineLiveStreamRelayCaps } from '@happier-dev/protocol/features/payload/capabilities/machineLiveStreamCapabilities';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { getDefaultModelPackId, getModelPackCatalogEntry, resolveCanonicalModelPackId } from '@happier-dev/protocol/voice/modelPacks/catalog';
+import { getDefaultModelPackId, getModelPackCatalogEntry, resolveCanonicalModelPackId } from '@happier-dev/protocol/modelPacks/catalog';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { resolveMachineRpcRelayFallbackDecision, resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import type {
-    DaemonVoiceInferenceModelStatus,
-    FeaturesResponse,
-    MachineLiveStreamRelayDisabledReason,
-    ModelPackKind,
+    DaemonVoiceInferenceModelStatus} from '@happier-dev/protocol/daemon/voiceInference';
+import type {
+    FeaturesResponse} from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import type {
+    MachineLiveStreamRelayDisabledReason} from '@happier-dev/protocol/features/payload/capabilities/machineLiveStreamCapabilities';
+import type {
+    ModelPackKind} from '@happier-dev/protocol/modelPacks/manifest';
+import type {
     VoiceReadinessRole,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/voice/realtime/capabilities';
 
 import { useAuth } from '@/auth/context/AuthContext';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
-import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import { resolveFeatureAvailabilityArm } from '@/hooks/server/resolveFeatureAvailabilityArm';
+import type { FeatureAvailabilityArm } from '@/hooks/server/resolveFeatureAvailabilityArm';
+import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
 import { useServerFeaturesRuntimeSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
 import { resolveMachineRpcDirectRoutePreflight } from '@/sync/domains/machines/peer/mediation/rpc/directRoutePreflight';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
-import { storage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import {
     readDeviceSpeechRecognitionAvailability,
     type DeviceSpeechRecognitionAvailability,
 } from '@/voice/input/deviceSpeechRecognitionAvailability';
 import { resolveDaemonSpeechPcmCaptureAvailability } from '@/voice/runtime/daemonInference/resolveDaemonSpeechPcmCaptureAvailability';
-import type { VoiceReadinessFact, VoiceRoleReadiness } from '@/voice/registry/readiness';
+import { projectVoiceReadinessRequirement, type VoiceReadinessFact, type VoiceRoleReadiness } from '@/voice/registry/readiness';
 
 import type {
     ResolveVoiceProviderAvailabilityInput,
@@ -39,10 +44,11 @@ import type {
     VoiceDaemonPcmCaptureAvailability,
     VoiceDaemonRouteAvailability,
     VoiceDaemonRuntimeAvailability,
+    VoiceDaemonSpeechAvailability,
     VoiceProviderUnavailableReason,
 } from './resolveVoiceProviderAvailability';
 import { getDefaultBrowserWebSpeechCapability, useBrowserWebSpeechCapability } from './browserWebSpeechCapability';
-import type { VoiceExecutionMachineSelection } from './executionMachine';
+import { projectVoiceExecutionMachineReadiness, type VoiceExecutionMachineSelection } from './executionMachine';
 
 export type VoiceProviderLocalAvailability = NonNullable<ResolveVoiceProviderAvailabilityInput['local']>;
 export type VoiceDaemonRouteDiagnosticReason = Extract<
@@ -81,46 +87,12 @@ export function resolveVoiceDaemonHeavyAudioReadiness(input: Readonly<{
 }>): VoiceRoleReadiness | null {
     if (!input.daemon) return null;
     if (input.daemon.featureEnabled !== true) {
-        return Object.freeze({
-            role: input.role,
-            providerId: input.providerId,
-            status: 'unavailable',
-            code: 'server_feature_disabled',
-            reasonKey: 'voice.readiness.server_feature_disabled',
-            recoveryAction: 'switch_provider',
-        });
+        return projectVoiceReadinessRequirement(input.role, input.providerId, 'server_feature',
+            input.daemon.featureAvailability === 'policy_disabled' ? 'policy_disabled' : 'missing');
     }
-    // The selected machine is offline or gone: its reason says it isn't reachable (the code name is historical).
-    if (input.executionMachineSelectionKind === 'selected_unreachable') {
-        return Object.freeze({
-            role: input.role,
-            providerId: input.providerId,
-            status: 'incompatible',
-            code: 'execution_machine_incompatible',
-            reasonKey: 'voice.readiness.execution_machine_incompatible',
-            recoveryAction: 'select_execution_machine',
-        });
-    }
-    if (input.executionMachineSelectionKind === 'selected_unknown') {
-        return Object.freeze({
-            role: input.role,
-            providerId: input.providerId,
-            status: 'unavailable',
-            code: 'execution_machine_unknown',
-            reasonKey: 'voice.readiness.execution_machine_unknown',
-            recoveryAction: 'retry',
-        });
-    }
-    if (!input.executionMachineId) {
-        return Object.freeze({
-            role: input.role,
-            providerId: input.providerId,
-            status: 'needs_setup',
-            code: 'execution_machine_missing',
-            reasonKey: 'voice.readiness.execution_machine_missing',
-            recoveryAction: 'select_execution_machine',
-        });
-    }
+    const machineReadiness = projectVoiceReadinessRequirement(input.role, input.providerId, 'execution_machine',
+        projectVoiceExecutionMachineReadiness(input.executionMachineSelectionKind, input.executionMachineId));
+    if (machineReadiness) return machineReadiness;
     const code = resolveVoiceDaemonRouteDiagnosticReason({ daemon: input.daemon });
     if (!code) {
         return null;
@@ -137,7 +109,7 @@ export function resolveVoiceDaemonHeavyAudioReadiness(input: Readonly<{
 
 /** Canonical passive projection of the daemon inference-runtime fact. */
 export function projectVoiceDaemonRuntimeReadinessFact(
-    daemon: VoiceProviderLocalAvailability['daemon'] | null | undefined,
+    daemon: Readonly<{ runtimeState?: VoiceDaemonRuntimeAvailability }> | null | undefined,
 ): VoiceReadinessFact {
     if (!daemon) return 'unknown';
     if (daemon.runtimeState === 'available') return 'ready';
@@ -168,7 +140,7 @@ export function projectVoiceDaemonExecutionMachineReadinessFact(
 }
 
 export function projectVoiceDaemonModelReadinessFact(
-    daemon: VoiceProviderLocalAvailability['daemon'] | null | undefined,
+    daemon: Readonly<{ modelState: VoiceDaemonModelAvailability }> | null | undefined,
 ): VoiceReadinessFact {
     if (daemon?.modelState === 'ready') return 'ready';
     if (daemon?.modelState === 'missing') return 'missing';
@@ -371,12 +343,14 @@ export function resolveVoiceDaemonModelAvailabilityFromCatalogState(input: Reado
 export function resolveVoiceProviderLocalAvailability(input: Readonly<{
     serverFeatures: ServerFeaturesForRelay;
     daemonFeatureEnabled: boolean;
+    daemonFeatureAvailability?: FeatureAvailabilityArm;
     platformOs?: string;
     browserSpeechCapability?: VoiceBrowserSpeechCapability;
     browserSpeechSupport?: VoiceBrowserSpeechSupport;
     browserSpeechOnDevice?: VoiceBrowserSpeechOnDeviceAvailability;
     daemonModelState?: VoiceDaemonModelAvailability;
     daemonRuntimeState?: VoiceDaemonRuntimeAvailability;
+    daemonSpeech?: VoiceDaemonSpeechAvailability;
     daemonPcmCapture?: VoiceDaemonPcmCaptureAvailability;
     daemonDirectRouteAvailability?: VoiceDaemonDirectRouteAvailability;
     nativeDeviceRequested?: boolean;
@@ -385,18 +359,21 @@ export function resolveVoiceProviderLocalAvailability(input: Readonly<{
     const platformOs = input.platformOs ?? Platform.OS;
     const defaultBrowserSpeechCapability = getDefaultBrowserWebSpeechCapability(platformOs);
     return {
+        hostedVoiceEnabled: input.serverFeatures != null && readServerEnabledBit(input.serverFeatures, 'voice.happierVoice') === true,
         browserSpeech: input.browserSpeechCapability ?? {
             support: input.browserSpeechSupport ?? defaultBrowserSpeechCapability.support,
             onDevice: input.browserSpeechOnDevice ?? defaultBrowserSpeechCapability.onDevice,
         },
         daemon: {
             featureEnabled: input.daemonFeatureEnabled,
+            ...(input.daemonFeatureAvailability ? { featureAvailability: input.daemonFeatureAvailability } : {}),
             route: resolveVoiceDaemonRouteAvailabilityFromServerFeatures(
                 input.serverFeatures,
                 input.daemonDirectRouteAvailability,
             ),
             modelState: input.daemonModelState ?? 'unknown',
             runtimeState: input.daemonRuntimeState ?? 'unknown',
+            ...(input.daemonSpeech ? { speech: input.daemonSpeech } : {}),
             ...(input.daemonPcmCapture ? { pcmCapture: input.daemonPcmCapture } : {}),
         },
         nativeDevice: {
@@ -439,6 +416,7 @@ function useNativeDeviceSpeechRecognitionAvailability(
 export function useVoiceProviderLocalAvailability(input: Readonly<{
     daemonModelState?: VoiceDaemonModelAvailability;
     daemonRuntimeState?: VoiceDaemonRuntimeAvailability;
+    daemonSpeech?: VoiceDaemonSpeechAvailability;
     daemonMachineId?: string | null;
 }> = {}): VoiceProviderLocalAvailability {
     const activeServer = useActiveServerSnapshot();
@@ -451,27 +429,31 @@ export function useVoiceProviderLocalAvailability(input: Readonly<{
     const browserSpeechCapability = useBrowserWebSpeechCapability();
     const nativeDeviceSpeechRecognition = useNativeDeviceSpeechRecognitionAvailability();
     const daemonPcmCapture = resolveDaemonSpeechPcmCaptureAvailability();
-    const daemonFeatureEnabled = useFeatureEnabled('voice.daemonInference', {
+    const daemonFeatureDecision = useFeatureDecision('voice.daemonInference', {
         scopeKind: 'runtime',
     });
+    const daemonFeatureEnabled = daemonFeatureDecision?.state === 'enabled';
+    const daemonFeatureAvailability = resolveFeatureAvailabilityArm(daemonFeatureDecision);
     // Read the consumed route fact, not the whole Machine. Resource publications
     // stay quiet while preflight still observes endpoint expiry on source changes.
-    const daemonDirectRouteAvailability = useStoreWithEqualityFn(storage, React.useCallback(state => (
+    const daemonDirectRouteAvailability = useStorage(React.useCallback(state => (
         resolveVoiceDaemonDirectRouteAvailability({
             serverFeatures,
             credentials,
             endpoint: resolveServerScopedMachine(state, activeServer.serverId, daemonMachineId)
                 ?.daemonState?.peerMediation?.loopback?.endpoint ?? null,
         })
-    ), [activeServer.serverId, daemonMachineId, serverFeatures, credentials]));
+    ), [activeServer.serverId, daemonMachineId, serverFeatures, credentials]), { machines: [daemonMachineId] });
 
     return React.useMemo(
         () => resolveVoiceProviderLocalAvailability({
             serverFeatures,
             daemonFeatureEnabled,
+            daemonFeatureAvailability,
             browserSpeechCapability,
             daemonModelState: input.daemonModelState,
             daemonRuntimeState: input.daemonRuntimeState,
+            daemonSpeech: input.daemonSpeech,
             daemonPcmCapture,
             daemonDirectRouteAvailability,
             nativeDeviceSpeechRecognition,
@@ -480,9 +462,11 @@ export function useVoiceProviderLocalAvailability(input: Readonly<{
             browserSpeechCapability,
             daemonDirectRouteAvailability,
             daemonFeatureEnabled,
+            daemonFeatureAvailability,
             daemonPcmCapture,
             input.daemonModelState,
             input.daemonRuntimeState,
+            input.daemonSpeech,
             nativeDeviceSpeechRecognition,
             serverFeatures,
         ],

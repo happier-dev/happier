@@ -1,8 +1,12 @@
 import React from 'react';
-import { Linking, Platform, Pressable, View } from 'react-native';
-import { useRouter, useLocalSearchParams } from 'expo-router';
+import { Platform, View } from 'react-native';
+import { useRouter, useLocalSearchParams, type Href } from 'expo-router';
+import { useRouter as useDestinationRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import * as WebBrowser from 'expo-web-browser';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { resolvePostAuthLanding } from '@/components/onboarding/state/resolvePostAuthLanding';
+import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { useUnistyles } from 'react-native-unistyles';
 
 import {
@@ -15,6 +19,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { t } from '@/text';
 import {
     TokenStorage,
+    homeAccountCredentialScope,
     normalizeAccountDirectoryEndpoint,
     type PendingAccountDirectoryAuth,
     type AccountHomeAuthenticationContinuation,
@@ -22,9 +27,9 @@ import {
 } from '@/auth/storage/tokenStorage';
 import { createAccountServiceReturn } from '@/auth/accountDirectory/accountDirectoryNavigation';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
-import { authChallenge } from '@/auth/flows/challenge';
-import { createAuthenticationFailure } from '@/auth/flows/authenticationFailure';
-import { authenticationErrorMessage } from '@/auth/flows/authenticationErrorMessage';
+import { finalizeKeyedExternalOAuth } from '@/auth/flows/finalizeKeyedExternalOAuth';
+import { canonicalizeKeyChallengeV2AudienceOrigin } from '@happier-dev/protocol/auth/keyChallenge';
+import { probeServerFeaturesAtUrl } from '@/sync/api/capabilities/serverFeaturesClient';
 import {
     createServerFetchAtEndpoint,
     serverFetch,
@@ -33,24 +38,37 @@ import { isSessionSharingSupported } from '@/sync/api/capabilities/sessionSharin
 import { getAuthProvider } from '@/auth/providers/registry';
 import { isSafeExternalAuthUrl } from '@/auth/providers/externalAuthUrl';
 import { createHomeOAuthRequestContext } from '@/auth/providers/homeExternalAuthTarget';
-import { accountDirectoryAuthClient, acquireAccountServiceAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
+import { scheduleCreatedAccountPqEnrollment } from '@/auth/flows/scheduleCreatedAccountPqEnrollment';
+import type { CreatedAccountHome } from '@/auth/flows/enrollCreatedAccountPq';
+import { accountDirectoryAuthClient, acquireAccountServiceAuthTransport, createVerifiedAccountServiceAuthority } from '@/auth/accountDirectory/accountDirectoryAuthClient';
+import { HomeRecoveryAuthenticationFlow } from '@/components/account/auth/HomeRecoveryAuthenticationFlow';
+import { cancelAccountServiceOAuth, launchAccountServiceOAuthAuthentication } from '@/components/account/auth/accountServiceAuthenticationActions';
+import { OAuthBrowserWaitStep, type OAuthBrowserWait } from '@/components/account/auth/OAuthBrowserWaitStep';
+import { openExternalAuthenticationUrl } from '@/auth/flows/openExternalAuthenticationUrl';
 import { buildContentKeyBinding } from '@/auth/oauth/contentKeyBinding';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
 import { setActiveServerAndSwitch } from '@/sync/domains/server/activeServerSwitch';
 import { resolveRoutineServerSelectionScope } from '@/sync/domains/server/selection/serverSelectionScope';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
-import { Text, TextInput } from '@/components/ui/text/Text';
+import { Text } from '@/components/ui/text/Text';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { trackAccountCreated, trackAccountRestored } from '@/track';
+import { HostedTermsConsent } from '@/components/account/auth/HostedTermsConsent';
+import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 
-import { WizardModalShell } from '@/components/onboarding/ui/WizardModalShell';
+import { AuthRouteStepFrame } from '@/components/onboarding/ui/AuthRouteStepFrame';
+import { StepMark } from '@/components/onboarding/unauthShell/StepMark';
+import { describeOAuthProvider, oauthProviderIconName } from '@/components/account/auth/homeAuthenticationActionPresentation';
+import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
-import { admitInternalRouteHref, normalizeInternalReturnPath } from '@/utils/path/routeUtils';
+import { admitInternalRouteHref, admitOpaqueInternalReturnPath, normalizeInternalReturnPath } from '@/utils/path/routeUtils';
+import { buildHomeRecoveryHref } from '@/components/settings/server/navigation/serverSettingsRouteParams';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import {
     resolveServerProfileScopeId,
     resolveServerProfileForPortableIdentity,
+    getServerProfileById,
 } from '@/sync/domains/server/serverProfiles';
 import {
     cancelAccountPasswordEnrollmentExternalAuth,
@@ -78,18 +96,31 @@ import {
     presentTeamAuthenticationFailure,
     type TeamAuthenticationFailureCode,
 } from '@/components/teams/entry/teamAuthenticationFailure';
-import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import {
     classifyAccountServiceOAuthCallbackFailure,
-    describeAccountServiceFailure,
+    classifyOAuthProviderRejection,
+    describeHomeOAuthFinalizeFailure,
+    describeOAuthSignInFailure,
     type AccountServiceFailureCode,
 } from '@/components/account/auth/accountServiceFailurePresentation';
 import { TeamInvitationPostAuthContinuationV1Schema } from '@happier-dev/protocol/teams';
+import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 type AccountDirectoryCallbackStage = 'signing_in';
-type AccountDirectoryCallbackState = Readonly<{ providerName: string; endpointUrl: string }> & (
-    | Readonly<{ kind: 'progress'; stage: AccountDirectoryCallbackStage }>
-    | Readonly<{ kind: 'error'; failure: AccountServiceFailureCode }>
-);
+type HomeOAuthRetry = Readonly<{
+    profileRef: string;
+    providerId: string;
+    returnTo: string;
+}>;
+type AccountDirectoryCallbackState =
+    | Readonly<{ kind: 'progress'; stage: AccountDirectoryCallbackStage; providerName: string; endpointUrl: string }>
+    | Readonly<{ kind: 'error'; failure: AccountServiceFailureCode; providerName: string; badgeIconName?: IconName; endpointUrl: string }>
+    | Readonly<{ kind: 'browser_wait'; wait: OAuthBrowserWait; returnTo: string }>;
+type ExternalSignInFailure = Readonly<{
+    presentation: ReturnType<typeof describeOAuthSignInFailure>;
+    iconName: IconName;
+    restart: Href;
+    retry?: HomeOAuthRetry;
+}>;
 
 const ACCOUNT_ENCRYPTION_FIRST_KEY_PURPOSE =
     'account_encryption_first_key';
@@ -165,18 +196,15 @@ function mapFinalizeErrorToMessage(code: string): string {
     }
 }
 
-export function sanitizeExternalOAuthCallbackError(
-    code: string,
-    providerName: string,
-): string {
-    switch (code) {
-        case 'oauth_not_configured':
-            return t('friends.providerGate.notConfigured', { provider: providerName });
-        case 'invalid_state':
-            return t('errors.oauthStateMismatch');
-        default:
-            return t('errors.operationFailed');
-    }
+const invalidSignIn = { source: 'oauth_callback', code: 'invalid_request' } as const;
+
+function publishCancelledSignIn(iconName: IconName) {
+    publishPresentationNotice({
+        key: 'oauth-return',
+        severity: 'info',
+        message: t('errors.oauthCancelled'),
+        leading: <Icon name={iconName} size={ICON_SIZE.sm} />,
+    });
 }
 
 function trackSuccessfulOAuthAuth(params: {
@@ -264,6 +292,8 @@ async function maybeActivateServerTarget(
 
 function OAuthProviderReturnBody() {
     const router = useRouter();
+    const destinationRouter = useDestinationRouter();
+    const replaceAdmitted = useEventCallback((href: Href) => destinationRouter.replaceAdmitted(href));
     const params = useLocalSearchParams() as any;
     const auth = useAuth();
     const { theme } = useUnistyles();
@@ -272,6 +302,11 @@ function OAuthProviderReturnBody() {
     const [usernameHint, setUsernameHint] = React.useState<string | null>(null);
     const [usernameValue, setUsernameValue] = React.useState<string>('');
     const [provisioningChoiceOpen, setProvisioningChoiceOpen] = React.useState(false);
+    const [termsRequiredMode, setTermsRequiredMode] = React.useState<'plain' | 'e2ee' | null>(null);
+    const [termsAccepted, setTermsAccepted] = React.useState(false);
+    const [termsProblem, setTermsProblem] = React.useState(false);
+    const [directoryTermsRequired, setDirectoryTermsRequired] = React.useState(false);
+    const [directoryTermsAccepted, setDirectoryTermsAccepted] = React.useState(false);
     const [accountDirectoryJourney, setAccountDirectoryJourney] =
         React.useState<AccountDirectoryCallbackState | null>(null);
     const [persistedAccountDirectoryReturn, setPersistedAccountDirectoryReturn] =
@@ -285,6 +320,8 @@ function OAuthProviderReturnBody() {
         code: TeamAuthenticationFailureCode;
         returnTo: string;
     }> | null>(null);
+    const [externalFailure, setExternalFailure] = React.useState<ExternalSignInFailure | null>(null);
+    const [homeOAuthRetry, setHomeOAuthRetry] = React.useState<HomeOAuthRetry | null>(null);
     const accountDirectoryAttemptRef = React.useRef<null | Readonly<{
         controller: AbortController;
         target: Readonly<{ endpoint: string; serverIdentityId: string }> | null;
@@ -336,6 +373,7 @@ function OAuthProviderReturnBody() {
     const resolvedResultHandle = paramString(params, 'resultHandle');
     const resolvedRegistrationId = paramString(params, 'registrationId');
     const resolvedInstallationVerified = paramString(params, 'verified');
+    const resolvedInstallationId = paramString(params, 'installationId');
     const resolvedManifestCreated = paramString(params, 'created');
     const resolvedCredentialTarget = paramString(params, 'credentialTarget');
     const resolvedEndpointUrl =
@@ -366,7 +404,7 @@ function OAuthProviderReturnBody() {
         return true;
     }, [router]);
 
-    const finalizeAuth = React.useCallback((params: { mode: 'plain' | 'e2ee' }) => {
+    const finalizeAuth = React.useCallback((params: { mode: 'plain' | 'e2ee'; termsAcceptance?: { version: typeof HAPPIER_CLOUD_TERMS_VERSION } }) => {
         const ctx = pendingAuthContextRef.current;
         if (!ctx) {
             router.replace('/');
@@ -384,6 +422,7 @@ function OAuthProviderReturnBody() {
             // A Team-scoped attempt fails back to the exact Home-qualified Team
             // page it started from; only an ordinary Home attempt falls to the root.
             const failureReturnTo = ctx.teamContinuation ? ctx.returnTo : '/';
+            const iconName = oauthProviderIconName(ctx.providerId, ctx.presentation);
             const clearTeamContinuationCustody = async () => {
                 await TokenStorage.clearPendingExternalAuth(continuationPending ? {
                     removeExact: continuationPending,
@@ -394,10 +433,9 @@ function OAuthProviderReturnBody() {
             try {
                 if (!await ownsContinuation()) return;
                 if (params.mode === 'plain' && !ctx.proof) {
-                    await Modal.alert(t('common.error'), t('errors.oauthInitializationFailed'));
-                    await TokenStorage.clearPendingExternalAuth();
+                    await clearTeamContinuationCustody();
                     pendingAuthContextRef.current = null;
-                    router.replace('/');
+                    setExternalFailure({ presentation: describeOAuthSignInFailure(invalidSignIn), iconName, restart: admitInternalRouteHref(failureReturnTo) });
                     return;
                 }
 
@@ -429,10 +467,7 @@ function OAuthProviderReturnBody() {
                                 run: guardOrdinaryAuthIngress,
                             });
                         } else {
-                            await Modal.alert(
-                                t('common.error'),
-                                t('errors.oauthInitializationFailed'),
-                            );
+                            setExternalFailure({ presentation: describeOAuthSignInFailure(invalidSignIn), iconName, restart: admitInternalRouteHref(failureReturnTo) });
                         }
                         return;
                     }
@@ -462,48 +497,49 @@ function OAuthProviderReturnBody() {
                     })
                     : serverFetch;
 
-                const payload: any =
-                    params.mode === 'plain'
-                        ? {
-                            pending: ctx.pending,
-                            proof: ctx.proof,
-                            ...(ctx.username ? { username: ctx.username } : {}),
-                        }
-                        : (() => {
-                            const secretBytes = decodeBase64(secret!, 'base64url');
-                            const { challenge, signature, publicKey } = authChallenge(secretBytes);
-                            const keyedBody: any = {
-                                pending: ctx.pending,
-                                publicKey: encodeBase64(publicKey),
-                                challenge: encodeBase64(challenge),
-                                signature: encodeBase64(signature),
-                                ...(ctx.proof ? { proof: ctx.proof } : {}),
-                                ...(ctx.username ? { username: ctx.username } : {}),
-                            };
-                            if (ctx.intent === 'reset') {
-                                keyedBody.reset = true;
-                            }
-                            return keyedBody;
-                        })();
-
-                if (params.mode === 'e2ee') {
+                const signal = ctx.continuationCustody?.signal;
+                const sendFinalize = async (body: object) => await request(finalizePath, {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(body), signal,
+                }, { includeAuth: false, retry: 'none' });
+                const pending = {
+                    pending: ctx.pending,
+                    ...(params.termsAcceptance ? { termsAcceptance: params.termsAcceptance } : {}),
+                    ...(ctx.proof ? { proof: ctx.proof } : {}),
+                    ...(ctx.username ? { username: ctx.username } : {}),
+                };
+                let response: Response;
+                let pqEnrollmentHome: CreatedAccountHome | undefined;
+                if (params.mode === 'plain') {
+                    response = await sendFinalize(pending);
+                } else {
                     const secretBytes = decodeBase64(secret!, 'base64url');
-                    const supportsSharing = await isSessionSharingSupported({
-                        ...(ctx.serverId ? { serverId: ctx.serverId } : {}),
-                    });
-                    if (supportsSharing) {
-                        const binding = await buildContentKeyBinding(secretBytes);
-                        payload.contentPublicKey = binding.contentPublicKey;
-                        payload.contentPublicKeySig = binding.contentPublicKeySig;
+                    try {
+                        const reset = ctx.intent === 'reset';
+                        const address = base || getActiveServerSnapshot().serverUrl;
+                        const origin = canonicalizeKeyChallengeV2AudienceOrigin(address);
+                        const features = await probeServerFeaturesAtUrl({ endpointUrl: address, ...acquired?.transport,
+                            serverId: ctx.serverId, signal });
+                        const serverIdentityId = ctx.accountContinuation?.homeServerIdentityId
+                            ?? (features.status === 'ready' ? features.serverIdentityId : null);
+                        if (!origin || !serverIdentityId) throw new Error('OAuth Key Challenge Home identity is unavailable');
+                        if (base) pqEnrollmentHome = {
+                            endpointUrl: base, canonicalServerUrl: base,
+                            serverIdentityId, serverId: ctx.serverId ?? serverIdentityId,
+                        };
+                        const supportsSharing = await isSessionSharingSupported({ ...(ctx.serverId ? { serverId: ctx.serverId } : {}) });
+                        const binding = supportsSharing ? await buildContentKeyBinding(secretBytes) : {};
+                        response = await finalizeKeyedExternalOAuth({
+                            providerId: ctx.providerId,
+                            pending: { ...pending, ...binding, ...(reset ? { reset: true } : {}) },
+                            secret: secretBytes, expectedAudience: { origin, serverIdentityId },
+                            credentialKind: 'account', bootstrapping: reset || ctx.intent === 'signup' || !ctx.secret,
+                            request, ownsCustody: ownsContinuation, signal,
+                        });
+                    } finally {
+                        secretBytes.fill(0);
                     }
                 }
-
-                const response = await request(finalizePath, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(payload),
-                    ...(ctx.continuationCustody ? { signal: ctx.continuationCustody.signal } : {}),
-                }, { includeAuth: false, retry: 'none' });
                 const json = await response.json().catch(() => ({}));
                 if (!await ownsContinuation()) return;
 
@@ -547,26 +583,28 @@ function OAuthProviderReturnBody() {
                         continuationPending = updatedPending;
                         retainPostAuthInvitation = true;
                     }
-                    const persistenceOptions = base ? {
-                        target: {
-                            serverUrl: base,
-                            ...(ctx.serverId ? { serverId: ctx.serverId } : {}),
-                        },
-                    } as const : null;
+                    const persistenceOptions = {
+                        ...(base ? {
+                            target: {
+                                serverUrl: base,
+                                ...(ctx.serverId ? { serverId: ctx.serverId } : {}),
+                            },
+                        } : {}),
+                        signInMethodId: ctx.providerId,
+                    } as const;
                     await presentFirstKeyCredentialLifecycle({
                         run: async () =>
                             params.mode === 'plain'
-                                ? persistenceOptions
-                                    ? await auth.loginWithCredentials(
-                                        { token: String(json.token) },
-                                        persistenceOptions,
-                                    )
-                                    : await auth.loginWithCredentials({ token: String(json.token) })
-                                : persistenceOptions
-                                    ? await auth.login(String(json.token), secret!, persistenceOptions)
-                                    : await auth.login(String(json.token), secret!),
+                                ? await auth.loginWithCredentials({ token: String(json.token) }, persistenceOptions)
+                                : await auth.login(String(json.token), secret!, persistenceOptions),
                         onCompleted: async () => {
                             if (!await ownsContinuation()) return;
+                            if (json.accountCreated === true && pqEnrollmentHome) {
+                                const home = pqEnrollmentHome;
+                                scheduleCreatedAccountPqEnrollment(home, String(json.token), ctx.accountContinuation
+                                    ? () => acquireAccountServiceAuthTransport(home)
+                                    : undefined);
+                            }
                             // Only a retained invitation continuation keeps the
                             // pending record; the Team page claims it exactly once.
                             if (!ctx.teamContinuation) {
@@ -577,6 +615,7 @@ function OAuthProviderReturnBody() {
                             pendingAuthContextRef.current = null;
                             setUsernameHint(null);
                             setProvisioningChoiceOpen(false);
+                            setTermsRequiredMode(null);
                             if (ctx.accountContinuation) {
                                 const destination = createAccountServiceReturn(ctx.accountContinuation);
                                 if (!destination) throw new Error('Invalid Home authentication return');
@@ -586,7 +625,7 @@ function OAuthProviderReturnBody() {
                                 }, { expectedCredentialTokenDigest: ctx.accountContinuation.credentialTokenDigest })) {
                                     throw new Error('Account Service credential custody changed');
                                 }
-                                router.replace(admitInternalRouteHref(destination));
+                                resolvePostAuthLanding({ replace: replaceAdmitted, continuation: admitInternalRouteHref(destination) });
                                 return;
                             }
                             await maybeActivateServerTarget(ctx.serverUrl, ctx.serverId, auth.refreshFromActiveServer);
@@ -594,19 +633,26 @@ function OAuthProviderReturnBody() {
                                 secret,
                                 intent: ctx.intent,
                             });
-                            router.replace(admitInternalRouteHref(ctx.teamContinuation && retainPostAuthInvitation
-                                ? teamSignInReturnPath({
+                            resolvePostAuthLanding({
+                                replace: replaceAdmitted,
+                                revealHome: router.replace,
+                                teamContinuation: ctx.teamContinuation ? teamSignInReturnPath({
                                     teamId: ctx.teamContinuation.destination.teamId,
                                     carrier: ctx.teamContinuation.homeServerIdentityId,
-                                    postAuthInvitation: true,
-                                })
-                                : ctx.returnTo));
+                                    postAuthInvitation: retainPostAuthInvitation,
+                                }) : undefined,
+                                returnTo: ctx.returnTo,
+                            });
                         },
                     });
                     return;
                 }
 
                 const err = typeof json?.error === 'string' ? json.error : 'token-exchange-failed';
+                if (err === 'terms_acceptance_required') {
+                    setTermsRequiredMode(params.mode);
+                    return;
+                }
                 if (err === 'provider-already-linked') {
                     await TokenStorage.clearPendingExternalAuth();
                     pendingAuthContextRef.current = null;
@@ -625,13 +671,6 @@ function OAuthProviderReturnBody() {
                     setUsernameHint(initialHint);
                     return;
                 }
-                if (err === 'invalid-pending') {
-                    await Modal.alert(t('common.error'), t('errors.oauthStateMismatch'));
-                    await TokenStorage.clearPendingExternalAuth();
-                    pendingAuthContextRef.current = null;
-                    router.replace(admitInternalRouteHref(failureReturnTo));
-                    return;
-                }
                 if (ctx.teamContinuation && isTeamAuthenticationFailureCode(err)) {
                     await clearTeamContinuationCustody();
                     pendingAuthContextRef.current = null;
@@ -639,13 +678,22 @@ function OAuthProviderReturnBody() {
                     return;
                 }
 
-                const failure = createAuthenticationFailure(response.status, json);
-                await Modal.alert(t('common.error'), failure.code
-                    ? authenticationErrorMessage(failure, ctx.serverUrl) ?? mapFinalizeErrorToMessage(err)
-                    : mapFinalizeErrorToMessage(err));
-                await TokenStorage.clearPendingExternalAuth();
+                const presentation = describeHomeOAuthFinalizeFailure(err, response.status, ctx.serverUrl);
+                await clearTeamContinuationCustody();
                 pendingAuthContextRef.current = null;
-                router.replace(admitInternalRouteHref(failureReturnTo));
+                const home = !ctx.teamContinuation && !ctx.accountContinuation && ctx.intent !== 'signup' && ctx.serverId
+                    ? getServerProfileById(ctx.serverId)
+                    : null;
+                let restart: Href;
+                if (home) {
+                    restart = buildHomeRecoveryHref({ profileRef: home.id, returnTo: admitOpaqueInternalReturnPath(ctx.returnTo) ?? '/' });
+                } else {
+                    restart = admitInternalRouteHref(failureReturnTo);
+                }
+                setExternalFailure({ presentation, iconName, restart, ...(home ? { retry: {
+                    profileRef: home.id, providerId: ctx.providerId,
+                    returnTo: admitOpaqueInternalReturnPath(ctx.returnTo) ?? '/',
+                } } : {}) });
             } finally {
                 await closeTransport();
                 setBusy(false);
@@ -653,7 +701,7 @@ function OAuthProviderReturnBody() {
         })();
         fireAndForget(promise, { tag: 'OAuthProviderReturn.finalizeAuth' });
         return promise;
-    }, [auth, router, returnHomeAuthenticationRequired]);
+    }, [auth, replaceAdmitted, router, returnHomeAuthenticationRequired]);
 
     const submitUsername = React.useCallback(() => {
         const ctx = pendingAuthContextRef.current;
@@ -779,11 +827,21 @@ function OAuthProviderReturnBody() {
             if (disposed || controller.signal.aborted) return;
             router.replace(admitInternalRouteHref(path));
         };
-
         fireAndForget((async () => {
             if (resolvedPurpose === GITHUB_APP_MANIFEST_SETUP_PURPOSE) {
                 const pendingSetup = consumePendingGitHubAppManifestSetup();
-                if (!pendingSetup || !resolvedRegistrationId || resolvedManifestCreated !== '1' || error) {
+                const created = Boolean(resolvedRegistrationId) && resolvedManifestCreated === '1' && !error;
+                if (created && !pendingSetup) {
+                    // The Home stored the App; only this browser lacks the record of which
+                    // administration tree started the setup, so it cannot open the App itself.
+                    await Modal.alertAsync(
+                        t('identityAdministration.githubManifestCreatedTitle'),
+                        t('identityAdministration.githubManifestCreatedElsewhere'),
+                    );
+                    safeReplace('/settings');
+                    return;
+                }
+                if (!pendingSetup || !resolvedRegistrationId || !created) {
                     await Modal.alertAsync(t('common.error'), t('identityAdministration.error'));
                     safeReplace('/settings');
                     return;
@@ -801,7 +859,19 @@ function OAuthProviderReturnBody() {
                     ? consumePendingGitHubAppVerification(resolvedRegistrationId)
                     : null;
                 const fallback = pendingVerification?.returnTo ?? '/settings';
-                if (!pendingVerification || error || resolvedInstallationVerified !== '1') {
+                const verified = Boolean(resolvedRegistrationId)
+                    && Boolean(resolvedInstallationId)
+                    && resolvedInstallationVerified === '1'
+                    && !error;
+                if (verified && !pendingVerification) {
+                    // The Home verified and stored the installation; only this browser lacks the
+                    // record of which App page started it (another origin or browser), so it
+                    // cannot open the App itself.
+                    await Modal.alertAsync(
+                        t('identityAdministration.githubInstallationVerifiedTitle'),
+                        t('identityAdministration.githubInstallationVerifiedElsewhere'),
+                    );
+                } else if (!verified) {
                     await Modal.alertAsync(t('common.error'), t('identityAdministration.error'));
                 }
                 safeReplace(fallback);
@@ -917,7 +987,7 @@ function OAuthProviderReturnBody() {
                 const directoryProvider = providerId
                     ? getAuthProvider(providerId)
                     : null;
-                const providerName = directoryProvider?.displayName ?? providerId;
+                const providerPresentation = describeOAuthProvider(providerId, pendingDirectoryAuth?.presentation);
                 accountDirectoryAttemptRef.current = {
                     controller,
                     target: directoryTarget,
@@ -935,7 +1005,7 @@ function OAuthProviderReturnBody() {
                     safeSetDirectoryJourney({
                         kind: 'progress',
                         stage,
-                        providerName,
+                        ...providerPresentation,
                         endpointUrl: directoryEndpoint ?? resolvedEndpointUrl ?? '',
                     });
                 };
@@ -946,7 +1016,7 @@ function OAuthProviderReturnBody() {
                         safeSetDirectoryJourney({
                             kind: 'error',
                             failure: { source: 'oauth_callback', code: 'credential_storage_failed' },
-                            providerName,
+                            ...providerPresentation,
                             endpointUrl: directoryEndpoint ?? resolvedEndpointUrl ?? '',
                         });
                         return;
@@ -959,10 +1029,16 @@ function OAuthProviderReturnBody() {
                                 })
                                 .catch(() => false);
                         }
+                        const failure = classifyOAuthProviderRejection(error);
+                        if (failure === 'cancelled') {
+                            publishCancelledSignIn(providerPresentation.badgeIconName ?? 'sign-in');
+                            safeReplace(pendingDirectoryAuth?.accountEntryReturnTo ?? directoryReturnTo);
+                            return;
+                        }
                         safeSetDirectoryJourney({
                             kind: 'error',
-                            failure: { source: 'oauth_callback', code: 'provider_failed' },
-                            providerName,
+                            failure,
+                            ...providerPresentation,
                             endpointUrl: directoryEndpoint ?? resolvedEndpointUrl ?? '',
                         });
                         return;
@@ -982,7 +1058,7 @@ function OAuthProviderReturnBody() {
                         safeSetDirectoryJourney({
                             kind: 'error',
                             failure: { source: 'oauth_callback', code: 'invalid_request' },
-                            providerName,
+                            ...providerPresentation,
                             endpointUrl: directoryEndpoint ?? resolvedEndpointUrl ?? '',
                         });
                         return;
@@ -1004,6 +1080,7 @@ function OAuthProviderReturnBody() {
                         pendingKey: resolvedPending,
                         mode: resolvedMode,
                         pending: pendingDirectoryAuth,
+                        ...(directoryTermsAccepted ? { termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } } : {}),
                         onCredentialCommitStarted: () => {
                             accountDirectoryCredentialCommitStartedRef.current = true;
                             setDirectoryStage('signing_in');
@@ -1014,7 +1091,7 @@ function OAuthProviderReturnBody() {
                         result.kind !== 'cancelled' || !result.accountCredentialCommitted
                     )) return;
                     if (result.kind === 'authenticated') {
-                        router.replace(admitInternalRouteHref(result.destination));
+                        resolvePostAuthLanding({ replace: replaceAdmitted, continuation: admitInternalRouteHref(result.destination) });
                         return;
                     }
                     if (result.kind === 'cancelled') {
@@ -1022,6 +1099,10 @@ function OAuthProviderReturnBody() {
                             const destination = createAccountServiceReturn(pendingDirectoryAuth);
                             if (destination) router.replace(admitInternalRouteHref(destination));
                         }
+                        return;
+                    }
+                    if (result.kind === 'failed' && result.code === 'terms_acceptance_required') {
+                        setDirectoryTermsRequired(true);
                         return;
                     }
 
@@ -1039,9 +1120,11 @@ function OAuthProviderReturnBody() {
                                 endpointServerIdentityId: directoryIdentity,
                                 canonicalServerUrl: pendingDirectoryAuth.canonicalServerUrl,
                                 providerId,
+                                presentation: pendingDirectoryAuth.presentation,
                                 mode: 'keyed',
                                 entryIntent: pendingDirectoryAuth.entryIntent,
                                 returnTo: pendingDirectoryAuth.returnTo,
+                                accountEntryReturnTo: pendingDirectoryAuth.accountEntryReturnTo,
                                 ...(pendingDirectoryAuth.linkHomeServerIdentityId ? { linkHomeServerIdentityId: pendingDirectoryAuth.linkHomeServerIdentityId } : {}),
                                 ...(pendingDirectoryAuth.explicitHomeServerIdentityId ? { explicitHomeServerIdentityId: pendingDirectoryAuth.explicitHomeServerIdentityId } : {}),
                                 signal: controller.signal,
@@ -1049,19 +1132,28 @@ function OAuthProviderReturnBody() {
                             if (!isSafeExternalAuthUrl(keyedStart.url)) {
                                 throw new Error('Invalid keyed Account Service OAuth URL');
                             }
-                            await Linking.openURL(keyedStart.url);
+                            const keyedPending = keyedStart.pending;
+                            const handoff = await openExternalAuthenticationUrl(keyedStart.url, keyedPending.desktopAttemptId);
+                            if (handoff === 'system_browser') {
+                                safeSetDirectoryJourney({
+                                    kind: 'browser_wait',
+                                    returnTo: keyedPending.accountEntryReturnTo ?? directoryReturnTo,
+                                    wait: {
+                                        ...providerPresentation,
+                                        destination: { kind: 'find_homes' },
+                                        cancel: () => cancelAccountServiceOAuth(keyedPending),
+                                    },
+                                });
+                            }
                             return;
                         } catch {
                             if (keyedStart) {
-                                await TokenStorage.clearPendingAccountDirectoryAuth({
-                                    endpoint: keyedStart.pending.endpoint,
-                                    serverIdentityId: keyedStart.pending.serverIdentityId,
-                                }, { expected: keyedStart.pending }).catch(() => false);
+                                await cancelAccountServiceOAuth(keyedStart.pending);
                             }
                             safeSetDirectoryJourney({
                                 kind: 'error',
                                 failure: { source: 'oauth_callback', code: 'token_exchange_failed' },
-                                providerName,
+                                ...providerPresentation,
                                 endpointUrl: directoryEndpoint,
                             });
                             return;
@@ -1084,7 +1176,7 @@ function OAuthProviderReturnBody() {
                         failure: result.kind === 'relink_required'
                             ? { source: 'oauth_callback', code: 'directory_link_conflict' }
                             : classifyAccountServiceOAuthCallbackFailure(result.code),
-                        providerName,
+                        ...providerPresentation,
                         endpointUrl: directoryEndpoint ?? resolvedEndpointUrl ?? '',
                     });
                 } finally {
@@ -1139,11 +1231,20 @@ function OAuthProviderReturnBody() {
                 : await TokenStorage.getPendingExternalConnect();
             const boundConnect = pendingConnect?.provider === providerId ? pendingConnect : null;
             const connectReturnTo = normalizeInternalReturnPath(boundConnect?.returnTo) ?? '/settings/account';
-            const startCustody = flow === 'auth' ? pendingAuthStateForFlow?.value ?? null : pendingConnect;
-            const provider = getAuthProvider(
-                providerId,
-                startCustody?.provider === providerId ? startCustody.presentation : undefined,
-            );
+            const startCustody = flow === 'auth'
+                ? pendingAuthStateForFlow?.serverMismatch ? null : pendingAuthStateForFlow?.value
+                : boundConnect;
+            const boundPresentation = startCustody?.provider === providerId ? startCustody.presentation : undefined;
+            const provider = getAuthProvider(providerId, boundPresentation);
+            const iconName = oauthProviderIconName(providerId, boundPresentation);
+            const showInvalidSignIn = (restart: string) => {
+                if (disposed || controller.signal.aborted) return;
+                setExternalFailure({
+                    presentation: describeOAuthSignInFailure(invalidSignIn),
+                    iconName,
+                    restart: admitInternalRouteHref(restart),
+                });
+            };
             if (!provider) {
                 if (isFirstKeyReturn || isPasswordEnrollmentReturn) {
                     if (isPasswordEnrollmentReturn) {
@@ -1158,11 +1259,18 @@ function OAuthProviderReturnBody() {
             }
 
             if (error) {
-                const providerName = provider.displayName ?? providerId;
-                const message = sanitizeExternalOAuthCallbackError(error, providerName);
-                await Modal.alert(t('common.error'), message);
+                const failure = classifyOAuthProviderRejection(error);
+                if (failure === 'cancelled') {
+                    publishCancelledSignIn(iconName);
+                } else if (flow !== 'auth') {
+                    const message = error === 'oauth_not_configured'
+                        ? t('friends.providerGate.notConfigured', { provider: provider.displayName ?? providerId })
+                        : error === 'invalid_state' ? t('errors.oauthStateMismatch') : t('errors.operationFailed');
+                    await Modal.alert(t('common.error'), message);
+                }
                 let passwordEnrollmentReturnTo = '/settings/account/security';
-                let authenticationReturnTo = '/';
+                let authenticationReturnTo: Href = '/';
+                let homeRetry: HomeOAuthRetry | undefined;
                 if (flow !== 'auth') {
                     await TokenStorage.clearPendingExternalConnect();
                 } else if (isPasswordEnrollmentReturn) {
@@ -1186,13 +1294,21 @@ function OAuthProviderReturnBody() {
                     await TokenStorage.clearPendingExternalAuth();
                 } else {
                     const pendingAuth = pendingAuthStateForFlow?.value;
-                    if (!pendingAuthStateForFlow?.serverMismatch
-                        && pendingAuth?.provider === providerId
-                        && pendingAuth.teamContinuation) {
-                        authenticationReturnTo = teamSignInReturnPath({
-                            teamId: pendingAuth.teamContinuation.destination.teamId,
-                            carrier: pendingAuth.teamContinuation.homeServerIdentityId,
-                        });
+                    if (!pendingAuthStateForFlow?.serverMismatch && pendingAuth?.provider === providerId) {
+                        if (pendingAuth.teamContinuation) {
+                            authenticationReturnTo = admitInternalRouteHref(teamSignInReturnPath({
+                                teamId: pendingAuth.teamContinuation.destination.teamId,
+                                carrier: pendingAuth.teamContinuation.homeServerIdentityId,
+                            }));
+                        } else if (!pendingAuth.accountContinuation && pendingAuth.serverId && pendingAuth.intent !== 'signup') {
+                            const home = getServerProfileById(pendingAuth.serverId);
+                            if (home) {
+                                const retry = { profileRef: home.id, providerId,
+                                    returnTo: admitOpaqueInternalReturnPath(pendingAuth.returnTo) ?? '/' };
+                                authenticationReturnTo = buildHomeRecoveryHref(retry);
+                                if (failure !== 'cancelled') homeRetry = retry;
+                            }
+                        }
                         await TokenStorage.clearPendingExternalAuth({
                             serverUrl: pendingAuth.serverUrl,
                             serverId: pendingAuth.serverId,
@@ -1200,17 +1316,17 @@ function OAuthProviderReturnBody() {
                         });
                     }
                 }
-                safeReplace(
-                    flow === 'auth'
-                    && !isFirstKeyReturn
-                    && !isPasswordEnrollmentReturn
-                        ? authenticationReturnTo
-                        : isPasswordEnrollmentReturn
-                            ? passwordEnrollmentReturnTo
-                            : flow !== 'auth'
-                                ? connectReturnTo
-                                : '/settings/account',
-                );
+                let restart: Href = '/settings/account';
+                if (flow === 'auth' && !isFirstKeyReturn && !isPasswordEnrollmentReturn) {
+                    restart = authenticationReturnTo;
+                } else if (isPasswordEnrollmentReturn) {
+                    restart = admitInternalRouteHref(passwordEnrollmentReturnTo);
+                } else if (flow !== 'auth') {
+                    restart = admitInternalRouteHref(connectReturnTo);
+                }
+                if (disposed || controller.signal.aborted) return;
+                if (failure === 'cancelled' || flow !== 'auth') router.replace(restart);
+                else setExternalFailure({ presentation: describeOAuthSignInFailure(failure), iconName, restart, retry: homeRetry });
                 return;
             }
 
@@ -1361,8 +1477,7 @@ function OAuthProviderReturnBody() {
                             })
                             : '/';
                         await TokenStorage.clearPendingExternalAuth();
-                        await Modal.alert(t('common.error'), t('errors.oauthStateMismatch'));
-                        safeReplace(mismatchRecoveryPath);
+                        showInvalidSignIn(mismatchRecoveryPath);
                         return;
                     }
                     // In dev (React strict-mode) or certain hydration paths, this screen can mount more than once.
@@ -1373,8 +1488,7 @@ function OAuthProviderReturnBody() {
                         safeReplace('/');
                         return;
                     }
-                    await Modal.alert(t('common.error'), t('errors.oauthInitializationFailed'));
-                    safeReplace('/');
+                    showInvalidSignIn('/');
                     return;
                 }
                 // The continuation stores the Home's *portable* identity. That is
@@ -1388,7 +1502,7 @@ function OAuthProviderReturnBody() {
                         teamId: state.teamContinuation.destination.teamId,
                         carrier: state.teamContinuation.homeServerIdentityId,
                     })
-                    : normalizeInternalReturnPath(state.returnTo) ?? '/';
+                    : state.returnTo ?? '/';
 
                 try {
                     const login = loginFromParams;
@@ -1451,10 +1565,11 @@ function OAuthProviderReturnBody() {
                                 return;
                             }
 
-                            await Modal.alert(t('common.error'), t('errors.oauthInitializationFailed'));
-                            await TokenStorage.clearPendingExternalAuth();
+                            await TokenStorage.clearPendingExternalAuth({
+                                serverUrl: state.serverUrl, serverId: state.serverId, removeExact: state,
+                            });
                             pendingAuthContextRef.current = null;
-                            safeReplace('/');
+                            showInvalidSignIn(state.teamContinuation ? returnTo : '/');
                             return;
                         }
                         if (resolvedStoragePolicy === 'plaintext_only') {
@@ -1509,9 +1624,10 @@ function OAuthProviderReturnBody() {
                 const replacement = await provider.finalizeConnect(credentials, input, connectRequestContext);
                 if (!replacement.token) return true;
                 const adopted = { ...credentials, token: replacement.token };
-                const lifecycle = connectTarget
-                    ? await auth.loginWithCredentials(adopted, { target: connectTarget })
-                    : await auth.loginWithCredentials(adopted);
+                const lifecycle = await auth.loginWithCredentials(adopted, {
+                    ...(connectTarget ? { target: connectTarget } : {}),
+                    expectedCredentials: credentials,
+                });
                 return lifecycle.kind === 'completed';
             };
             const presentTeamConnectFailure = async (error: unknown): Promise<boolean> => {
@@ -1638,6 +1754,7 @@ function OAuthProviderReturnBody() {
         };
 	    // Keep deps primitive so we don't dispose mid-flight due to param identity changes.
 	    }, [
+        replaceAdmitted,
         router,
         resolvedProviderId,
         resolvedFlow,
@@ -1655,9 +1772,13 @@ function OAuthProviderReturnBody() {
         resolvedEndpointIdentity,
         resolvedCanonicalServerUrl,
         resolvedDirectoryReturn,
+        directoryTermsAccepted,
         auth.login,
         auth.loginWithCredentials,
-        resolvedFlow === 'auth' ? '' : auth.credentials?.token ?? '',
+        resolvedFlow === 'auth' ? '' : homeAccountCredentialScope(
+            getActiveServerSnapshot().serverId,
+            auth.credentials?.token,
+        )?.accountId ?? '',
     ]);
 
     const handleBack = React.useCallback(() => {
@@ -1687,126 +1808,134 @@ function OAuthProviderReturnBody() {
         }
         accountDirectoryAttemptRef.current = null;
         accountDirectoryCredentialCommitStartedRef.current = false;
-        router.replace(admitInternalRouteHref(attempt?.returnTo ?? '/settings/account'));
+        router.replace(admitInternalRouteHref(attempt?.pending?.accountEntryReturnTo ?? attempt?.returnTo ?? '/settings/account'));
     }, [resolvedEndpointIdentity, resolvedEndpointUrl, router]);
 
-    const recoverAccountDirectoryJourney = React.useCallback(() => {
-        const returnTo = accountDirectoryAttemptRef.current?.returnTo
-            ?? '/settings/account';
+    const recoverAccountDirectoryJourney = React.useCallback(async () => {
+        const attempt = accountDirectoryAttemptRef.current;
+        if (busy || attempt?.controller.signal.aborted) return;
+        const pending = attempt?.pending;
+        if (attempt && pending) {
+            const signal = attempt.controller.signal;
+            setBusy(true);
+            try {
+                const { transport, close } = await acquireAccountServiceAuthTransport({
+                    serverIdentityId: pending.serverIdentityId, canonicalServerUrl: pending.canonicalServerUrl,
+                });
+                try {
+                    const discovery = await accountDirectoryAuthClient.discoverAuthenticationMethods({
+                        endpointUrl: pending.endpoint, expectedServerIdentityId: pending.serverIdentityId, ...transport, signal,
+                    });
+                    if (discovery.kind === 'supported_account_service') {
+                        const method = discovery.authenticationActions.find(({ execution }) => execution.kind === 'oauth'
+                            && execution.providerId === pending.provider && (!pending.mode || execution.mode === pending.mode));
+                        if (method?.execution.kind === 'oauth') {
+                            const result = await launchAccountServiceOAuthAuthentication({
+                                authority: createVerifiedAccountServiceAuthority(discovery), execution: method.execution,
+                                presentation: method.method.presentation,
+                                intent: pending.entryIntent, returnTo: attempt.returnTo,
+                                accountEntryReturnTo: pending.accountEntryReturnTo, transport, signal,
+                                onBrowserHandoff: (handoff) => setAccountDirectoryJourney({
+                                    kind: 'browser_wait',
+                                    returnTo: pending.accountEntryReturnTo ?? attempt.returnTo,
+                                    wait: { ...handoff, destination: { kind: 'find_homes' } },
+                                }),
+                            });
+                            if (result !== 'failed') return;
+                        }
+                    }
+                } finally { await close(); }
+            } catch {
+                // The service entry offers recovery if the original provider is unavailable.
+            } finally { if (!signal.aborted) setBusy(false); }
+            if (signal.aborted) return;
+        }
         accountDirectoryAttemptRef.current = null;
         accountDirectoryCredentialCommitStartedRef.current = false;
-        router.replace(admitInternalRouteHref(returnTo));
-    }, [router]);
+        router.replace(admitInternalRouteHref(pending?.accountEntryReturnTo ?? attempt?.returnTo ?? '/settings/account'));
+    }, [busy, router]);
 
     const wizardTitle =
-        provisioningChoiceOpen
+        termsRequiredMode
+            ? t('settingsAccount.nativePassword.createTitle')
+            : provisioningChoiceOpen
             ? t('welcome.chooseEncryptionTitle')
             : usernameHint != null
                 ? t('profile.username')
                 : t('setupOnboarding.resumeIntentTitle');
 
     const wizardSubtitle =
-        provisioningChoiceOpen
+        termsRequiredMode
+            ? t('settings.termsOfService')
+            : provisioningChoiceOpen
             ? t('welcome.chooseEncryptionBody')
             : usernameHint != null
                 ? usernameHint
                 : t('setupOnboarding.resumeIntentBody');
 
-    const body = provisioningChoiceOpen ? (
-        <View style={{ width: '100%', maxWidth: 420, alignSelf: 'center', gap: theme.space.s12 }}>
-            <Pressable
+    // The return lands in the step frame (the welcome pane signed out): its choices and field are
+    // the shared button and field owners on the frame's column, not a centred island of their own.
+    const body = termsRequiredMode ? (
+        <View style={{ width: '100%', gap: theme.space.s16 }}>
+            <HostedTermsConsent testID="oauth-terms-accept" checked={termsAccepted}
+                onChange={(checked) => { setTermsAccepted(checked); setTermsProblem(false); }} showRequired={termsProblem} />
+            <RoundButton testID="oauth-terms-continue" size="normal" title={t('common.continue')}
+                disabled={busy} action={async () => {
+                    if (!termsAccepted) { setTermsProblem(true); return; }
+                    await finalizeAuth({ mode: termsRequiredMode, termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } });
+                }} />
+        </View>
+    ) : provisioningChoiceOpen ? (
+        <View style={{ width: '100%', gap: theme.space.s12 }}>
+            <RoundButton
                 testID="oauth-provisioning-choice-e2ee"
-                onPress={() => chooseProvisioningMode('e2ee')}
-                style={{
-                    paddingVertical: theme.space.s10,
-                    borderRadius: 8,
-                    backgroundColor: theme.colors.button.primary.background,
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                }}
-            >
-                <Text style={{ color: theme.colors.button.primary.tint }}>
-                    {t('welcome.chooseEncryptionEncrypted')}
-                </Text>
-            </Pressable>
-
-            <Pressable
+                size="normal"
+                title={t('welcome.chooseEncryptionEncrypted')}
+                action={async () => { await chooseProvisioningMode('e2ee'); }}
+                disabled={busy}
+            />
+            <RoundButton
                 testID="oauth-provisioning-choice-plain"
-                onPress={() => chooseProvisioningMode('plain')}
-                style={{
-                    paddingVertical: theme.space.s10,
-                    borderRadius: 8,
-                    borderWidth: 1,
-                    borderColor: theme.colors.border.default,
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                }}
-            >
-                <Text style={{ color: theme.colors.text.primary }}>
-                    {t('welcome.chooseEncryptionPlain')}
-                </Text>
-            </Pressable>
-
+                size="normal"
+                display="secondary"
+                title={t('welcome.chooseEncryptionPlain')}
+                action={async () => { await chooseProvisioningMode('plain'); }}
+                disabled={busy}
+            />
             {busy ? <ActivitySpinner size="small" /> : null}
         </View>
     ) : usernameHint != null ? (
-        <View style={{ width: '100%', maxWidth: 420, alignSelf: 'center', gap: theme.space.s12 }}>
-            <TextInput
+        <View style={{ width: '100%', gap: theme.space.s16 }}>
+            <FieldTextInput
                 testID="oauth-username-input"
                 value={usernameValue}
                 onChangeText={setUsernameValue}
                 autoCapitalize="none"
-                autoCorrect={false}
+                accessibilityLabel={t('profile.username')}
                 placeholder={t('profile.username')}
-                placeholderTextColor={theme.colors.input.placeholder}
-                style={{
-                    borderWidth: 1,
-                    borderColor: theme.colors.border.default,
-                    borderRadius: 8,
-                    paddingHorizontal: theme.space.s12,
-                    paddingVertical: theme.space.s10,
-                    backgroundColor: theme.colors.input.background,
-                    color: theme.colors.input.text,
-                }}
+                returnKeyType="done"
+                onSubmitEditing={submitUsername}
             />
-            <View style={{ flexDirection: 'row', gap: theme.space.s12 }}>
-                <Pressable
-                    testID="oauth-username-cancel"
-                    onPress={cancelUsername}
-                    style={{
-                        flex: 1,
-                        paddingVertical: theme.space.s10,
-                        borderRadius: 8,
-                        borderWidth: 1,
-                        borderColor: theme.colors.border.default,
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                    }}
-                >
-                    <Text style={{ color: theme.colors.text.primary }}>{t('common.cancel')}</Text>
-                </Pressable>
-                <Pressable
-                    testID="oauth-username-save"
-                    onPress={submitUsername}
-                    style={{
-                        flex: 1,
-                        paddingVertical: theme.space.s10,
-                        borderRadius: 8,
-                        backgroundColor: theme.colors.button.primary.background,
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                    }}
-                >
-                    <Text style={{ color: theme.colors.button.primary.tint }}>{t('common.save')}</Text>
-                </Pressable>
-            </View>
-            {busy ? <ActivitySpinner size="small" /> : null}
+            <RoundButton
+                testID="oauth-username-save"
+                size="normal"
+                title={t('common.save')}
+                onPress={submitUsername}
+                loading={busy}
+            />
+            <RoundButton
+                testID="oauth-username-cancel"
+                size="normal"
+                display="inverted"
+                title={t('common.cancel')}
+                onPress={cancelUsername}
+            />
         </View>
-    ) : (
-        <View style={{ alignItems: 'center', justifyContent: 'center' }}>
-            {busy ? <ActivitySpinner size="small" /> : null}
+    ) : busy ? (
+        <View style={{ alignItems: 'flex-start' }}>
+            <ActivitySpinner size="small" />
         </View>
-    );
+    ) : null;
 
     const visibleAccountDirectoryJourney = (resolvedDirectoryReturn || persistedAccountDirectoryReturn)
         ? accountDirectoryJourney ?? {
@@ -1822,79 +1951,141 @@ function OAuthProviderReturnBody() {
 
     if (teamFailure) {
         const presentation = presentTeamAuthenticationFailure(teamFailure.code);
+        // A terminal answer of the sign-in step: it reads in the step frame like every other
+        // terminal step (heading, the cause, the way forward), never as a card floating outside it.
         return (
-            <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
-                <SurfaceStateCard
-                    testID="oauth-team-failure"
-                    kind={presentation.kind}
-                    title={presentation.title}
-                    reason={presentation.body}
-                    diagnosticCode={teamFailure.code}
-                    action={{
-                        label: t('teams.entry.returnToTeamSignIn'),
-                        onPress: () => router.replace(admitInternalRouteHref(teamFailure.returnTo)),
-                    }}
-                    secondaryAction={{
-                        label: t('teams.entry.returnToHappier'),
-                        onPress: () => router.replace('/'),
-                    }}
-                    accessibilitySemantics="alert"
-                />
-            </View>
+            <AuthRouteStepFrame
+                testID="oauth-team-failure"
+                status
+                mark={<StepMark iconName={presentation.glyph} />}
+                title={presentation.title}
+                subtitle={presentation.body}
+                primary={{
+                    testID: 'oauth-team-failure-action',
+                    label: t('teams.entry.returnToTeamSignIn'),
+                    onPress: () => router.replace(admitInternalRouteHref(teamFailure.returnTo)),
+                }}
+                secondary={{
+                    testID: 'oauth-team-failure-secondary-action',
+                    label: t('teams.entry.returnToHappier'),
+                    onPress: () => router.replace('/'),
+                }}
+            >
+                {null}
+            </AuthRouteStepFrame>
         );
     }
 
+    if (directoryTermsRequired) {
+        return <AuthRouteStepFrame
+            testID="oauth-account-directory-terms"
+            mark={<StepMark iconName="file-text" />}
+            title={t('settingsAccount.nativePassword.createTitle')}
+            subtitle={t('settings.termsOfService')}
+            onBack={() => { void cancelAccountDirectoryJourney(); }}
+            primary={{ testID: 'oauth-account-directory-terms-continue', label: t('common.continue'), disabled: busy,
+                onPress: () => {
+                    if (!termsAccepted) { setTermsProblem(true); return; }
+                    setDirectoryTermsRequired(false);
+                    setDirectoryTermsAccepted(true);
+                } }}
+        >
+            <HostedTermsConsent testID="oauth-account-directory-terms-accept" checked={termsAccepted}
+                onChange={(checked) => { setTermsAccepted(checked); setTermsProblem(false); }} showRequired={termsProblem} />
+        </AuthRouteStepFrame>;
+    }
+
     if (visibleAccountDirectoryJourney) {
+        if (visibleAccountDirectoryJourney.kind === 'browser_wait') {
+            const { wait, returnTo } = visibleAccountDirectoryJourney;
+            return <OAuthBrowserWaitStep wait={wait} onBack={async () => {
+                await wait.cancel();
+                router.replace(admitInternalRouteHref(returnTo));
+            }} />;
+        }
         const canCancel = visibleAccountDirectoryJourney.kind === 'progress'
             && visibleAccountDirectoryJourney.stage === 'signing_in'
             && !accountDirectoryCredentialCommitStartedRef.current;
-        const directoryFailure = visibleAccountDirectoryJourney.kind === 'error'
-            ? describeAccountServiceFailure(visibleAccountDirectoryJourney.failure)
-            : null;
+        if (visibleAccountDirectoryJourney.kind === 'error') {
+            const directoryFailure = describeOAuthSignInFailure(visibleAccountDirectoryJourney.failure);
+            // A failed sign-in is the step's own answer (lab direction A): the provider's mark, what happened, and
+            // Start again; never a card under a "Signing in…" heading that is no longer true.
+            return (
+                <AuthRouteStepFrame
+                    testID="oauth-account-directory-failure"
+                    status
+                    mark={<StepMark iconName={visibleAccountDirectoryJourney.badgeIconName ?? 'sign-in'} />}
+                    title={directoryFailure.title}
+                    subtitle={directoryFailure.body}
+                    onBack={() => { void cancelAccountDirectoryJourney(); }}
+                    backDisabled={busy}
+                    primary={{
+                        testID: 'oauth-account-directory-recover',
+                        label: directoryFailure.action.label,
+                        disabled: busy,
+                        onPress: directoryFailure.action.kind === 'restart'
+                            ? recoverAccountDirectoryJourney
+                            : () => { void cancelAccountDirectoryJourney(); },
+                    }}
+                >
+                    {null}
+                </AuthRouteStepFrame>
+            );
+        }
         return (
-            <WizardModalShell
+            <AuthRouteStepFrame
                 testID="oauth-return-wizard"
-                stepIndex={0}
-                stepCount={1}
                 title={t('settingsAccount.accountServiceOAuth.stages.signingIn')}
-                showBack={false}
-                showSkip={false}
-                onSecondary={canCancel ? cancelAccountDirectoryJourney : undefined}
-                secondaryLabel={t('common.cancel')}
+                secondary={canCancel
+                    ? { label: t('common.cancel'), onPress: () => { void cancelAccountDirectoryJourney(); } }
+                    : undefined}
                 footerHint={canCancel ? (
                     <Text testID="oauth-account-directory-cancel-note">
                         {t('settingsAccount.accountServiceOAuth.cancelNote')}
                     </Text>
                 ) : undefined}
             >
-                {directoryFailure ? (
-                    <SurfaceStateCard
-                        testID="oauth-account-directory-failure"
-                        kind="error"
-                        title={directoryFailure.title}
-                        reason={directoryFailure.body}
-                        accessibilitySemantics="alert"
-                        action={{ label: t('common.back'), onPress: recoverAccountDirectoryJourney }}
-                    />
-                ) : (
+                <View style={{ alignItems: 'flex-start' }}>
                     <ActivitySpinner size="small" />
-                )}
-            </WizardModalShell>
+                </View>
+            </AuthRouteStepFrame>
         );
     }
 
+    // The recovery flow is its own signed-out step (it frames itself with the Home it signs in to).
+    if (homeOAuthRetry) return (
+        <HomeRecoveryAuthenticationFlow profileRef={homeOAuthRetry.profileRef} returnTo={homeOAuthRetry.returnTo}
+            retryOAuth={homeOAuthRetry} onAuthenticated={() => resolvePostAuthLanding({
+                replace: replaceAdmitted, returnTo: homeOAuthRetry.returnTo, revealHome: router.replace,
+            })}
+            onBack={() => setHomeOAuthRetry(null)} />
+    );
+
+    if (externalFailure) return (
+        <AuthRouteStepFrame testID="oauth-external-failure" status
+            mark={<StepMark iconName={externalFailure.iconName} />}
+            title={externalFailure.presentation.title} subtitle={externalFailure.presentation.body}
+            onBack={() => router.replace(externalFailure.restart)}
+            primary={{ testID: 'oauth-external-start-again', label: externalFailure.presentation.action.label,
+                onPress: () => {
+                    if (externalFailure.presentation.action.kind === 'restart' && externalFailure.retry) {
+                        setHomeOAuthRetry(externalFailure.retry);
+                    } else router.replace(externalFailure.restart);
+                } }}>
+            {null}
+        </AuthRouteStepFrame>
+    );
+
     return (
-        <WizardModalShell
+        <AuthRouteStepFrame
             testID="oauth-return-wizard"
-            stepIndex={1}
-            stepCount={3}
+            progress={{ index: 1, count: 3 }}
             title={wizardTitle}
             subtitle={wizardSubtitle}
             onBack={handleBack}
-            showSkip={false}
         >
             {body}
-        </WizardModalShell>
+        </AuthRouteStepFrame>
     );
 }
 

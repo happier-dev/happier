@@ -1,4 +1,5 @@
-import type { SessionActivityAttention } from '@/activity/attention/activityAttentionTypes';
+import { resolveActivitySurfaceHiddenKinds } from '@/activity/attention/resolveActivitySurfacePolicy';
+import { isSessionActivityCandidate, type ActivityAttentionItem, type ActivitySurfaceCandidate, type SessionActivityAttention } from '@/activity/attention/activityAttentionTypes';
 import type { ActivitySurfacePrivacyMode } from '@/activity/attention/resolveActivitySurfacePolicy';
 import { normalizeSessionAddress, sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 
@@ -16,7 +17,7 @@ import { listPendingSessionRequests } from '@/sync/domains/session/pending/listP
 import { listSessionListPresentationPendingRequests } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { readCurrentPersonalFollowOnceOccurrenceForViewer } from '@/sync/domains/session/readState/sessionViewerAttention';
 import { isFollowDeliveryMutedV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
-import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { ActivityAttentionSource } from '@/activity/source/activityAttentionSourceTypes';
 
 type LocalSettingsLike = Readonly<Record<string, unknown>>;
@@ -34,7 +35,8 @@ function resolveCandidateServerId(candidate: SessionActivityAttention): string |
 }
 
 /** Opaque exact-address key; two Homes may legitimately carry the same Session ID. */
-function candidateDeliveryKey(candidate: SessionActivityAttention): string {
+function candidateDeliveryKey(candidate: ActivitySurfaceCandidate): string {
+    if (!isSessionActivityCandidate(candidate)) return candidate.activityInstanceKey;
     return sessionAddressKey({
         serverId: resolveCandidateServerId(candidate) ?? '',
         sessionId: candidate.sessionId,
@@ -46,8 +48,12 @@ function candidateDeliveryKey(candidate: SessionActivityAttention): string {
  * attention owner's committed reasons rather than re-derived from session state.
  */
 export function resolveActivityCandidateEventKind(
-    candidate: SessionActivityAttention,
+    candidate: ActivitySurfaceCandidate,
 ): ActivityAttentionDeliveryEventKind {
+    if (!isSessionActivityCandidate(candidate)) {
+        return candidate.attentionState === 'permission_required' ? 'permission_request'
+            : candidate.template === 'needs_you' ? 'user_action_request' : 'ready';
+    }
     if (candidate.reasons.hasPendingPermissionRequests) return 'permission_request';
     if (candidate.reasons.hasPendingUserActionRequests || candidate.reasons.hasBlockedPendingDelivery) {
         return 'user_action_request';
@@ -88,7 +94,7 @@ function resolveCandidateFollowIntent(candidate: SessionActivityAttention): Reso
         questionV1: request.questionV1, currentHandler: request.currentHandler });
     const onceMatches = once && (event.kind === 'needs_you'
         ? once.event === pendingReason && once.requestId === request?.id
-        : event.kind === 'failed_or_stopped' ? once.event === 'failed'
+        : event.kind === 'failed_or_stopped' ? once.event === 'failed' || once.event === 'cancelled' && once.wakeExit === true
         : event.kind === 'finished' && (once.event === 'ready' || once.event === 'cancelled'));
     if (onceMatches && once.event === 'cancelled') event = { kind: 'failed_or_stopped' };
     return { policies: [...(policy ? [policy] : []), ...(candidate.followRulePolicies ?? []),
@@ -98,8 +104,9 @@ function resolveCandidateFollowIntent(candidate: SessionActivityAttention): Reso
 export type ActivitySurfaceDeliveryAdmission = Readonly<{
     /** Candidates whose own Home admits this surface, in the input order. */
     candidates: readonly SessionActivityAttention[];
+    items?: readonly ActivityAttentionItem[];
     /** Exact-Home privacy projection for an admitted candidate, otherwise `null`. */
-    privacyModeFor: (candidate: SessionActivityAttention) => ActivitySurfacePrivacyMode | null;
+    privacyModeFor: (candidate: ActivitySurfaceCandidate) => ActivitySurfacePrivacyMode | null;
     /** Stable identity of the admission result, so bridges resync on a policy mutation. */
     fingerprint: string;
 }>;
@@ -113,29 +120,45 @@ export type ActivitySurfaceDeliveryAdmission = Readonly<{
  */
 export function resolveActivitySurfaceDeliveryAdmission(params: Readonly<{
     candidates: readonly SessionActivityAttention[];
+    items?: readonly ActivityAttentionItem[];
     surface: ActivityAttentionSurface;
     resolveAccountSettings: ExactHomeAccountSettingsResolver;
     localSettings: LocalSettingsLike;
     now: Date;
+    /** An already-authorized conversation open is scoped to the Action's Account. */
+    intent?: Readonly<{ kind: 'explicit_open'; scope: ServerAccountScope }>;
     accountDeliveryMutesByServerId?: ActivityAttentionSource['accountDeliveryMutesByServerId'];
     audienceScopes?: ActivityAttentionSource['audienceScopes'];
 }>): ActivitySurfaceDeliveryAdmission {
     const privacyModeByKey = new Map<string, ActivitySurfacePrivacyMode>();
     const admitted: SessionActivityAttention[] = [];
+    const admittedItems: ActivityAttentionItem[] = [];
     const fingerprintEntries: string[] = [];
+    const explicitScope = params.intent?.scope;
 
-    for (const candidate of params.candidates) {
+    const candidates = params.items?.length ? [...params.candidates, ...params.items] : params.candidates;
+    for (const candidate of candidates) {
         const key = candidateDeliveryKey(candidate);
-        const serverId = resolveCandidateServerId(candidate);
+        const session = isSessionActivityCandidate(candidate) ? candidate : null;
+        const item = isSessionActivityCandidate(candidate) ? null : candidate;
+        const serverId = session ? resolveCandidateServerId(session) : item?.scope.serverId ?? null;
         const muteSnapshot = serverId ? params.accountDeliveryMutesByServerId?.[serverId] : null;
         const scope = serverId ? params.audienceScopes?.get(serverId) : null;
-        if (!muteSnapshot || !scope || !areServerAccountScopesEqual(scope, muteSnapshot.scope)
-            || isFollowDeliveryMutedV1(muteSnapshot.scopes, { senderSessionId: candidate.sessionId,
-                source: { kind: 'session', sessionId: candidate.sessionId } })) {
+        const muteSource = session ? { kind: 'session' as const, sessionId: session.sessionId }
+            : item?.subject.kind !== 'account_notice' ? item?.subject : undefined;
+        const scoped = scope && (!item || areServerAccountScopesEqual(scope, item.scope)) && (explicitScope
+            ? areServerAccountScopesEqual(scope, explicitScope)
+            : muteSnapshot && areServerAccountScopesEqual(scope, muteSnapshot.scope)
+                && !isFollowDeliveryMutedV1(muteSnapshot.scopes, { senderSessionId: session?.sessionId, source: muteSource }));
+        if (!scoped) {
             fingerprintEntries.push(JSON.stringify([key, false]));
             continue;
         }
-        const accountSettings = params.resolveAccountSettings(resolveCandidateServerId(candidate));
+        const accountSettings = params.resolveAccountSettings(serverId);
+        if (accountSettings && resolveActivitySurfaceHiddenKinds(accountSettings, params.surface).includes(item?.glyph ?? 'session')) {
+            fingerprintEntries.push(JSON.stringify([key, false]));
+            continue;
+        }
         const plan = accountSettings
             ? resolveActivityAttentionDeliveryPlan({
                 accountSettings,
@@ -144,9 +167,11 @@ export function resolveActivitySurfaceDeliveryAdmission(params: Readonly<{
                 channel: params.surface,
                 surface: params.surface,
                 now: params.now,
-                follow: resolveCandidateFollowIntent(candidate),
-                inboxItemType: candidate.personalAttention.primary === 'mentioned' ? 'mention'
-                    : candidate.personalAttention.primary === 'unread_discussion' ? 'update' : undefined,
+                ...(explicitScope ? {} : {
+                    follow: session ? resolveCandidateFollowIntent(session) : item?.follow,
+                    inboxItemType: session?.personalAttention.primary === 'mentioned' ? 'mention'
+                        : session?.personalAttention.primary === 'unread_discussion' ? 'update' : undefined,
+                }),
             })
             : null;
         if (!plan || plan.delivery === 'suppress') {
@@ -156,12 +181,14 @@ export function resolveActivitySurfaceDeliveryAdmission(params: Readonly<{
 
         const privacyMode = plan.previewBehavior;
         privacyModeByKey.set(key, privacyMode);
-        admitted.push(candidate);
+        if (session) admitted.push(session);
+        if (item) admittedItems.push(item);
         fingerprintEntries.push(JSON.stringify([key, true, privacyMode]));
     }
 
     return {
         candidates: admitted,
+        ...(admittedItems.length ? { items: admittedItems } : {}),
         privacyModeFor: (candidate) => privacyModeByKey.get(candidateDeliveryKey(candidate)) ?? null,
         fingerprint: JSON.stringify(fingerprintEntries.sort()),
     };

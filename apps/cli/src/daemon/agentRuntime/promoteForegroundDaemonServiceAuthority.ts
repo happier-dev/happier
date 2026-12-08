@@ -5,8 +5,7 @@ import type {
 import {
   clearSessionMarkerAgentRuntimeDaemonServicePromotionIfOwned,
   updateSessionMarkerAgentRuntimeDaemonServiceAuthorityPath,
-  updateSessionMarkerRunnerAgentSourceCustody,
-  updateSessionMarkerRunnerManagedDependencyRetention,
+  updateSessionMarkerRunnerAgentCustody,
 } from '@/daemon/sessionRegistry';
 import {
   type AgentSessionRunnerBindingV1,
@@ -38,6 +37,7 @@ import {
 } from './clearTrackedRunnerAgentDaemonServiceAdmission';
 import { resolveTrackedSessionRunnerIdentity } from '../sessions/sessionReportCorrelation';
 import type { ConnectedServiceMaterializedStateObservationBinding } from '../connectedServices/materialization/materializer';
+import { trackedSessionForSingleSessionProcess, type ReadonlyTrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
 
 function clearPromotedAuthorityIfExact(input: Readonly<{
   tracked: TrackedSession;
@@ -54,6 +54,7 @@ function clearPromotedAuthorityIfExact(input: Readonly<{
   }
   delete input.tracked.agentRuntimeDaemonServiceAuthorityFilePath;
   delete input.tracked.agentRuntimeDaemonServiceCapabilityHash;
+  delete input.tracked.agentRuntimeDaemonServiceNativeRealtimeAdmission;
   delete input.tracked.materializedStateObservationBinding;
   clearTrackedRunnerAgentDaemonServiceAdmission(input.tracked);
 }
@@ -80,7 +81,7 @@ export async function promoteForegroundDaemonServiceAuthority(input: Readonly<{
   publicReleaseRing: Parameters<
     typeof readAgentRuntimeDaemonServiceAuthorityForVerifiedMarker
   >[0]['publicReleaseRing'];
-  trackedSessions: ReadonlyMap<number, TrackedSession>;
+  trackedSessions: ReadonlyTrackedSessionMap;
   canonicalSessionId: string;
   foregroundPid: number;
   authorityFilePath: string;
@@ -91,10 +92,7 @@ export async function promoteForegroundDaemonServiceAuthority(input: Readonly<{
   capabilityDigest: string;
   invocationContext: RunnerAgentInvocationContext;
   persistAuthorityPath?: typeof updateSessionMarkerAgentRuntimeDaemonServiceAuthorityPath;
-  persistRunnerAgentSourceCustody?:
-    typeof updateSessionMarkerRunnerAgentSourceCustody;
-  persistRunnerManagedDependencyRetention?:
-    typeof updateSessionMarkerRunnerManagedDependencyRetention;
+  persistRunnerAgentCustody?: typeof updateSessionMarkerRunnerAgentCustody;
   attachRunnerRetainedPluginGenerations?:
     typeof attachExactRunnerRetainedPluginGenerations;
   clearPersistedPromotion?:
@@ -107,7 +105,7 @@ export async function promoteForegroundDaemonServiceAuthority(input: Readonly<{
   ) => Promise<boolean>;
 }>): Promise<boolean> {
   const tracked =
-    input.trackedSessions.get(input.foregroundPid)
+    trackedSessionForSingleSessionProcess(input.trackedSessions, input.foregroundPid)
     ?? [...input.trackedSessions.values()].find((candidate) =>
       candidate.happySessionId === input.canonicalSessionId
       && (
@@ -225,6 +223,7 @@ export async function promoteForegroundDaemonServiceAuthority(input: Readonly<{
       ?? clearSessionMarkerAgentRuntimeDaemonServicePromotionIfOwned
     )({
       pid: input.foregroundPid,
+      trackingKey: tracked.trackingKey,
       sessionId: input.canonicalSessionId,
       processCommandHash: runner.processCommandHash,
       processStartTimeMs: runner.processStartTimeMs,
@@ -264,6 +263,7 @@ export async function promoteForegroundDaemonServiceAuthority(input: Readonly<{
     ?? updateSessionMarkerAgentRuntimeDaemonServiceAuthorityPath
   )({
     pid: input.foregroundPid,
+    trackingKey: tracked.trackingKey,
     sessionId: input.canonicalSessionId,
     processCommandHash: runner.processCommandHash,
     processStartTimeMs: runner.processStartTimeMs,
@@ -302,32 +302,20 @@ export async function promoteForegroundDaemonServiceAuthority(input: Readonly<{
           .adoptedManagedProviderAuthority.sourceCustody.immutableGenerationId]
         : []),
     ],
-    attach: async () => {
-      const sourceCustodyPersisted = await (
-        input.persistRunnerAgentSourceCustody
-        ?? updateSessionMarkerRunnerAgentSourceCustody
-      )({
-        pid: input.foregroundPid,
-        sessionId: input.canonicalSessionId,
-        processCommandHash: runner.processCommandHash,
-        processStartTimeMs: runner.processStartTimeMs,
-        sourceCustody: input.retainedAgent.sourceCustody,
-        ...(input.materializedStateObservationBinding
-          ? { materializedStateObservationBinding: input.materializedStateObservationBinding } : {}),
-        ...(requester ? { requesterWorkAttributionV1: requester.bootstrap.attribution } : {}),
-      });
-      if (!sourceCustodyPersisted) return false;
-      return await (
-        input.persistRunnerManagedDependencyRetention
-        ?? updateSessionMarkerRunnerManagedDependencyRetention
-      )({
-        pid: input.foregroundPid,
-        sessionId: input.canonicalSessionId,
-        processCommandHash: runner.processCommandHash,
-        processStartTimeMs: runner.processStartTimeMs,
-        retention: runnerManagedDependencyRetentionV1,
-      });
-    },
+    attach: async () => await (
+      input.persistRunnerAgentCustody ?? updateSessionMarkerRunnerAgentCustody
+    )({
+      pid: input.foregroundPid,
+      trackingKey: tracked.trackingKey,
+      sessionId: input.canonicalSessionId,
+      processCommandHash: runner.processCommandHash,
+      processStartTimeMs: runner.processStartTimeMs,
+      sourceCustody: input.retainedAgent.sourceCustody,
+      retention: runnerManagedDependencyRetentionV1,
+      ...(input.materializedStateObservationBinding
+        ? { materializedStateObservationBinding: input.materializedStateObservationBinding } : {}),
+      ...(requester ? { requesterWorkAttributionV1: requester.bootstrap.attribution } : {}),
+    }),
   });
   if (!custodyPersisted) {
     await clearPersistedPromotion(false);
@@ -359,6 +347,8 @@ export async function promoteForegroundDaemonServiceAuthority(input: Readonly<{
     runnerManagedDependencyRetentionV1;
   tracked.runnerAgentInvocationContext = Object.freeze({
     cwd: input.invocationContext.cwd,
+    ...(input.invocationContext.profileId ? { profileId: input.invocationContext.profileId } : {}),
+    ...(input.invocationContext.secretReferenceOverlay ? { secretReferenceOverlay: input.invocationContext.secretReferenceOverlay } : {}),
     environment: Object.freeze({}),
     ...(input.invocationContext.agentCliLaunch
       ? { agentCliLaunch: input.invocationContext.agentCliLaunch }
@@ -382,6 +372,7 @@ export async function promoteForegroundDaemonServiceAuthority(input: Readonly<{
     await removeStaleAuthority();
     return false;
   }
+  tracked.commandSecretCustody = input.invocationContext.commandSecretCustody;
   if (requester) {
     tracked.requesterSessionRuntimeContext = requester;
     tracked.requesterWorkAttributionV1 = requester.bootstrap.attribution;

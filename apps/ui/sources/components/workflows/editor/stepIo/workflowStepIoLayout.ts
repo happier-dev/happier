@@ -1,0 +1,93 @@
+import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
+
+import {
+  DEFAULT_RIGHT_MIN_PX,
+  DEFAULT_RIGHT_PREFERRED_PX,
+} from '@/components/ui/panels/paneBreakpoints';
+
+/**
+ * The Step I/O overlay's geometry (Plan D `OD-D3`), derived from its owners rather than chosen here.
+ *
+ * The centre pane holds the Option A label-left rows, so its narrowest is one row of them: the inspector label
+ * column, the row's leading gap, a field box at its inline minimum, and the pane's own inset on both sides.
+ * The Input and Output panes are side columns, so they keep the shell's side-pane minimum and preferred width.
+ * Below the room for all three at their minimums the overlay stacks into one-level tabs, as on a phone.
+ */
+export const WORKFLOW_STEP_IO_PANE_INSET_PX =
+  HAPPIER_PAGE_METRICS.cardPaddingPx;
+
+export const WORKFLOW_STEP_IO_CENTER_MIN_PX =
+  HAPPIER_PAGE_METRICS.inspectorLabelColumnPx +
+  HAPPIER_PAGE_METRICS.rowLeadingGapPx +
+  HAPPIER_PAGE_METRICS.fieldInlineMinWidthPx +
+  2 * WORKFLOW_STEP_IO_PANE_INSET_PX;
+
+export const WORKFLOW_STEP_IO_SIDE_MIN_PX = DEFAULT_RIGHT_MIN_PX;
+export const WORKFLOW_STEP_IO_SIDE_PREFERRED_PX = DEFAULT_RIGHT_PREFERRED_PX;
+
+/** The narrowest overlay that still shows Input | centre | Output side by side. */
+export const WORKFLOW_STEP_IO_COLUMNS_MIN_PX =
+  2 * WORKFLOW_STEP_IO_SIDE_MIN_PX + WORKFLOW_STEP_IO_CENTER_MIN_PX;
+
+export type WorkflowStepIoPaneWidths = Readonly<{
+  input: number;
+  output: number;
+}>;
+
+export const WORKFLOW_STEP_IO_DEFAULT_PANE_WIDTHS: WorkflowStepIoPaneWidths =
+  Object.freeze({
+    input: WORKFLOW_STEP_IO_SIDE_PREFERRED_PX,
+    output: WORKFLOW_STEP_IO_SIDE_PREFERRED_PX,
+  });
+
+/** Columns when the overlay can hold all three panes at their minimums; otherwise one-level tabs. */
+export function resolveWorkflowStepIoPresentation(
+  input: Readonly<{ compact: boolean; overlayWidthPx: number | null }>,
+): 'columns' | 'tabs' {
+  if (input.compact) return 'tabs';
+  // Before the first measurement a wide host draws columns; a host too narrow for them recomposes once measured.
+  if (input.overlayWidthPx === null) return 'columns';
+  return input.overlayWidthPx >= WORKFLOW_STEP_IO_COLUMNS_MIN_PX
+    ? 'columns'
+    : 'tabs';
+}
+
+/**
+ * The widths drawn for a measured overlay: the remembered widths, each side giving way so the centre keeps its
+ * minimum. A side never goes under its own minimum; the overlay recomposes into tabs before that would happen.
+ */
+export function fitWorkflowStepIoPaneWidths(
+  remembered: WorkflowStepIoPaneWidths,
+  overlayWidthPx: number,
+): WorkflowStepIoPaneWidths {
+  const sideRoom = Math.max(0, overlayWidthPx - WORKFLOW_STEP_IO_CENTER_MIN_PX);
+  const input = Math.max(WORKFLOW_STEP_IO_SIDE_MIN_PX, remembered.input);
+  const output = Math.max(WORKFLOW_STEP_IO_SIDE_MIN_PX, remembered.output);
+  if (input + output <= sideRoom)
+    return input === remembered.input && output === remembered.output
+      ? remembered
+      : { input, output };
+  // Each side gets its minimum first; the room left over is shared in proportion to what each asked beyond it,
+  // so the two sides together never take more than the room there is.
+  const min = WORKFLOW_STEP_IO_SIDE_MIN_PX;
+  const spare = Math.max(0, sideRoom - 2 * min);
+  const inputExtra = input - min;
+  const outputExtra = output - min;
+  const asked = inputExtra + outputExtra;
+  if (asked === 0) return { input: min, output: min };
+  return {
+    input: min + Math.floor((spare * inputExtra) / asked),
+    output: min + Math.floor((spare * outputExtra) / asked),
+  };
+}
+
+/** The most one side may take now, so a drag never pushes the centre under its minimum. */
+export function maxWorkflowStepIoSideWidth(
+  overlayWidthPx: number,
+  otherSidePx: number,
+): number {
+  return Math.max(
+    WORKFLOW_STEP_IO_SIDE_MIN_PX,
+    overlayWidthPx - WORKFLOW_STEP_IO_CENTER_MIN_PX - otherSidePx,
+  );
+}

@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import * as React from 'react';
 import { act } from 'react';
-import { Button, defineUiSurface, Stack, Text } from '@happier-dev/plugin-ui';
+import { Button, defineUiSurface, Stack, Text, usePluginTheme } from '@happier-dev/plugin-ui';
+import type { PluginUiScrollActivityTracker } from '@happier-dev/plugin-ui/advanced';
 import {
   createPluginUiTestkit,
   createSurfaceContextFixture,
@@ -19,6 +20,7 @@ import {
 import {
   TriageDetailPanelNavigationProvider,
   useTriageDetailPanelOpener,
+  useTriageDetailFilesCount,
 } from './detailPanelNavigation.js';
 
 (
@@ -50,6 +52,38 @@ async function mount(Body: () => React.ReactElement): Promise<PluginUiTestkit> {
 }
 
 describe('the shared detail story for an error group', () => {
+  it.each([
+    { kind: 'loading' as const, canLoadMore: false, incomplete: null, failure: null },
+    { kind: 'ready' as const, canLoadMore: true, incomplete: null, failure: null },
+    { kind: 'ready' as const, canLoadMore: false, incomplete: 'short', failure: null },
+    { kind: 'ready' as const, canLoadMore: false, incomplete: null, failure: 'failed' },
+  ])('does not publish a partial file walk as a total: %j', async (state) => {
+    const answers: Array<number | null> = [];
+    function Files() {
+      useTriageDetailFilesCount({ ...state, rows: ['a'], omittedRowCount: 0 });
+      return <Text value="files" />;
+    }
+    await mount(() => <TriageDetailPanelNavigationProvider navigation={{ panels: ['files'], select() {}, publishFilesCount: count => { answers.push(count); } }}>
+      <Files />
+    </TriageDetailPanelNavigationProvider>);
+    expect(answers).toEqual([null]);
+  });
+  it('publishes completed provider file reads to the frame, and withdraws on retirement', async () => {
+    const answers: Array<number | null> = [];
+    const publishFilesCount = (count: number | null) => { answers.push(count); };
+    function Files() {
+      useTriageDetailFilesCount({ kind: 'ready', rows: ['a', 'b'], omittedRowCount: 0,
+        canLoadMore: false, incomplete: null, failure: null });
+      return <Text value="files" />;
+    }
+    const page = await mount(() => <TriageDetailPanelNavigationProvider navigation={{ panels: ['files'], select() {}, publishFilesCount }}>
+      <Files />
+    </TriageDetailPanelNavigationProvider>);
+    expect(answers).toEqual([2]);
+    await page.dispose();
+    mounted.splice(mounted.indexOf(page), 1);
+    expect(answers).toEqual([2, null]);
+  });
   it('titles ① "What happened" and shows the spread as the step after it', async () => {
     const page = await mount(() => (
       <TriageDetailStory
@@ -87,14 +121,13 @@ describe('the shared detail story for an error group', () => {
     await expect(
       page.getByRole('heading', { name: 'Spread' }),
     ).resolves.toBeDefined();
-    // Each tile shows its value and says what the value counts.
-    for (const [value, label] of [
-      ['1.2K', 'Events'],
-      ['318', 'Users affected'],
-      ['4.12.0', 'First seen in'],
+    // The shared Metric exposes the label and its value as one accessible group.
+    for (const name of [
+      'Events: 1.2K, Events',
+      'Users affected: 318, Users affected',
+      'First seen in: 4.12.0, First seen in',
     ]) {
-      await expect(page.getByText(value!)).resolves.toBeDefined();
-      await expect(page.getByText(label!)).resolves.toBeDefined();
+      await expect(page.getByRole('group', { name })).resolves.toBeDefined();
     }
     await expect(page.getByText('Last 24 hours')).resolves.toBeDefined();
     // The interactive chart exposes every exact value through its shared Details table.
@@ -109,7 +142,7 @@ describe('the shared detail story for an error group', () => {
     expect(rows).toHaveLength(3);
     for (const [index, count] of [3, 9, 44].entries()) {
       expect(rows[index]!.getAttribute('aria-label')).toMatch(
-        new RegExp(`, Events per hour: ${count}$`),
+        new RegExp(`Events per hour: ${count}$`),
       );
     }
   });
@@ -160,13 +193,31 @@ describe('the ask of a long change request', () => {
       </TriageDetailStory>
     ));
     await measureAsk(4000);
-    const more = await page.getByRole('button', { name: 'Show more' });
+    const more = await page.getByRole('button', { name: 'Read more' });
     await act(async () => {
       await page.press(more);
     });
     await expect(
       page.getByRole('button', { name: 'Show less' }),
     ).resolves.toBeDefined();
+  });
+
+  it('opens a clipped preview when keyboard focus enters it, and says whether it is open', async () => {
+    const page = await mount(() => (
+      <TriageDetailStory kind="ask" changes={<Text value="What changed follows" />}>
+        <Text value="A pull request description several screens long." />
+        <Button title="Read the design notes" onPress={() => undefined} />
+      </TriageDetailStory>
+    ));
+    await measureAsk(4000);
+    const more = await page.getByRole('button', { name: 'Read more' });
+    expect(document.querySelector('[aria-label="Read more"], [role="button"][aria-expanded]')?.getAttribute('aria-expanded')).toBe('false');
+    // Tab reaches a control that sits below the clip: the preview opens so focus never lands on something hidden.
+    const trailing = [...document.querySelectorAll<HTMLElement>('[role="button"]')]
+      .find((node) => node.textContent === 'Read the design notes')!;
+    await act(async () => { trailing.focus(); });
+    await expect(page.getByRole('button', { name: 'Show less' })).resolves.toBeDefined();
+    expect(more).toBeDefined();
   });
 
   it('keeps the read state above the preview, so a failed read is never clipped into it', async () => {
@@ -182,6 +233,26 @@ describe('the ask of a long change request', () => {
     expect(document.body.textContent).toContain('GitHub could not read the current description');
   });
 
+  it('holds the ask with lines of reading text while the first read settles, then shows the words in place', async () => {
+    let settle!: () => void;
+    function Story() {
+      const [loading, setLoading] = React.useState(true);
+      settle = () => setLoading(false);
+      return (
+        <TriageDetailStory kind="ask" loading={loading} changes={<Text value="What changed follows" />}>
+          {loading ? null : <Text value="Cart totals were rounded on the client." />}
+        </TriageDetailStory>
+      );
+    }
+    const page = await mount(Story);
+    await expect(page.getByRole('progressbar', { name: 'Reading this entry' })).resolves.toBeDefined();
+    expect(document.querySelector('[data-testid="triage-story-ask-body"]')).toBeNull();
+    expect(document.body.textContent).toContain('What changed follows');
+    await act(async () => { settle(); });
+    await expect(page.queryByRole('progressbar', { name: 'Reading this entry' })).resolves.toBeUndefined();
+    expect(document.querySelector('[data-testid="triage-story-ask-body"]')?.textContent).toContain('rounded on the client');
+  });
+
   it('shows a short ask whole, with nothing to open', async () => {
     const page = await mount(() => (
       <TriageDetailStory kind="ask">
@@ -190,7 +261,7 @@ describe('the ask of a long change request', () => {
     ));
     await measureAsk(60);
     await expect(
-      page.queryByRole('button', { name: 'Show more' }),
+      page.queryByRole('button', { name: 'Read more' }),
     ).resolves.toBeUndefined();
   });
 });
@@ -260,6 +331,84 @@ describe('the shared story of a change request', () => {
     await expect(page.getByText('src/a.ts')).resolves.toBeDefined();
     await expect(page.getByText('edit')).resolves.toBeDefined();
     expect(document.querySelector('[role="img"]')).toBeNull();
+  });
+
+  it('retains focus on the file disclosure while expanding and collapsing it', async () => {
+    const page = await mount(() => (
+      <TriageDetailChangeSummary more rows={Array.from({ length: 5 }, (_, index) => file(`file-${index}.ts`, 5 - index, 1))} />
+    ));
+    await page.getByRole('button', { name: '1 smaller file' });
+    const button = [...document.querySelectorAll<HTMLElement>('[role="button"]')]
+      .find(node => node.textContent === '1 smaller file');
+    if (!button) throw new Error('Expected the mounted file disclosure');
+    await act(async () => { button.focus(); });
+    expect(document.activeElement).toBe(button);
+
+    const enter = () => act(async () => {
+      const event = { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true };
+      const control = document.activeElement;
+      control?.dispatchEvent(new KeyboardEvent('keydown', event));
+      control?.dispatchEvent(new KeyboardEvent('keyup', event));
+      // jsdom does not generate the activation click for Enter.
+      control?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    });
+
+    await enter();
+    expect(await page.getByRole('button', { name: 'Show less' })).toBeDefined();
+    expect(document.activeElement).toBe(button);
+
+    await enter();
+    expect(await page.getByRole('button', { name: '1 smaller file' })).toBeDefined();
+    expect(document.activeElement).toBe(button);
+  });
+
+  it('keeps disclosed file links in page order and mounts only the visible window as the page scrolls', async () => {
+    // The frame and targeted provider can each load Plugin UI. Share the frame's physical viewport across those copies.
+    vi.resetModules();
+    const { PluginUiScrollActivityProvider } = await import('@happier-dev/plugin-ui/advanced');
+    const rows = Array.from({ length: 120 }, (_, index) =>
+      file(`qa-large-pr/row-${String(index).padStart(3, '0')}.txt`, 120 - index, 1));
+    const viewportHeight = 715;
+    let viewport = { top: 0, bottom: viewportHeight };
+    const listeners = new Set<() => void>();
+    // JSDOM has no physical scroll layout. Supply the measurements made by the existing page scroller.
+    const tracker: PluginUiScrollActivityTracker = {
+      onScroll() {}, onLayout() {}, onContentSizeChange() {},
+      subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+      getWindow: () => viewport,
+      measureSpan: async () => ({ top: 0 }),
+      invalidateLayout() {}, getLayoutRevision: () => 0,
+    };
+    const opened: string[] = [];
+    let rowPitch = 0;
+    const page = await mount(() => {
+      const theme = usePluginTheme();
+      rowPitch = (theme.typography.code ?? theme.typography.reading).lineHeight + theme.spacing.small;
+      return (
+        <PluginUiScrollActivityProvider tracker={tracker}>
+          <TriageDetailChangeSummary rows={rows} more={false} onOpenFile={path => opened.push(path)} />
+        </PluginUiScrollActivityProvider>
+      );
+    });
+    const fileLinks = () => [...document.querySelectorAll<HTMLElement>('[role="link"][aria-label^="qa-large-pr/"]')];
+    expect(fileLinks()).toHaveLength(4);
+    await act(async () => { await page.press(await page.getByRole('button', { name: '116 smaller files' })); });
+    const seen = new Set<string>();
+    for (let top = 0; top < rows.length * rowPitch; top += viewportHeight / 2) {
+      await act(async () => {
+        viewport = { top, bottom: top + viewportHeight };
+        listeners.forEach(listener => listener());
+      });
+      const paths = fileLinks().map(link => link.getAttribute('aria-label')!);
+      // Two partially visible edge rows and List's retained keyboard entry may accompany the full rows.
+      expect(paths.length).toBeLessThanOrEqual(Math.floor(viewportHeight / rowPitch) + 3);
+      expect(paths).toEqual([...paths].sort());
+      paths.forEach(path => seen.add(path));
+      if (paths.includes(rows.at(-1)!.path)) break;
+    }
+    expect([...seen]).toEqual(rows.map(row => row.path));
+    await act(async () => { await page.press(await page.getByRole('link', { name: rows.at(-1)!.path })); });
+    expect(opened).toEqual([rows.at(-1)!.path]);
   });
 
   it('summarizes the checks the way the source counted them and lists what failed', async () => {

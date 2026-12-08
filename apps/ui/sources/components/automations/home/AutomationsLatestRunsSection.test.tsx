@@ -1,13 +1,17 @@
 import * as React from 'react';
 import { StyleSheet } from 'react-native';
 import { act } from 'react-test-renderer';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AutomationDefinitionListItemSchema, AutomationV3RunListItemSchema } from '@happier-dev/protocol';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AutomationDefinitionListItemSchema, AutomationV3RunListItemSchema } from '@happier-dev/protocol/automations/automationApiV3';
 
 import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createAutomationDefinitionSummary } from '@/sync/domains/automations/automationDefinitionProjection';
 import type { AutomationDefinition, AutomationDefinitionRun } from '@/sync/domains/automations/automationTypes';
 import { storage } from '@/sync/domains/state/storageStore';
+import { resetWorkflowLibraryReadsForTests } from '@/components/workflows/library/workflowLibraryReads';
+import { t } from '@/text';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -21,7 +25,8 @@ const server = vi.hoisted(() => ({
     fail: false,
     pending: null as null | Promise<void>,
     refreshes: 0,
-    runReads: [] as string[],
+    forcedRefreshes: 0,
+    runReads: [] as number[],
     pushed: [] as unknown[],
     featureState: 'enabled' as 'enabled' | 'disabled',
 }));
@@ -52,25 +57,39 @@ vi.mock('@/sync/domains/state/storageStore', async () => {
     const { create } = await import('zustand');
     const { createAutomationsDomain } = await import('@/sync/store/domains/automations');
     const { createWorkflowRunsDomain } = await import('@/sync/store/domains/workflowRuns');
+    const { scopeStorageSubscriptions } = await import('@/sync/domains/state/scopedStorage');
     type DomainArgs = Parameters<typeof createAutomationsDomain>[0];
-    const store = create<Record<string, unknown>>()((set, get) => {
+    type ScopedStoreApi = Parameters<typeof scopeStorageSubscriptions>[0];
+    // The app store's own key-scoped hook (selector, scope, equality) over this store's state.
+    const store = scopeStorageSubscriptions(create<Record<string, unknown>>()((set, get) => {
         const args = { set, get } as unknown as DomainArgs;
         return {
             isDataReady: true,
             // Row metrics read the reader's list density straight from the store's local settings.
             localSettings: { uiItemDensity: 'cozy' },
+            workflowRunsById: {},
+            workflowRunListWindows: {},
+            workflowRunInvocationsByRunId: {},
             ...createWorkflowRunsDomain(args as never),
             ...createAutomationsDomain(args),
         };
-    });
-    return { storage: store, getStorage: () => store };
+    }) as unknown as ScopedStoreApi);
+    return { storage: store, getStorage: () => store, useStorage: store };
 });
+let lifetime: ServerAccountScopeLifetime;
+let accountNumber = 0;
 vi.mock('@/sync/domains/state/storage', async () => {
     const ReactModule = await import('react');
     const { storage: store } = await import('@/sync/domains/state/storageStore');
+    const { resolveWorkflowRunRows } = await import('@/sync/store/domains/workflowRuns');
+    const { useShallow } = await import('zustand/react/shallow');
     const { createStorageModuleStub, createUseLocalSettingMock } = await import('@/dev/testkit/mocks/storage');
     return createStorageModuleStub({
         useLocalSetting: createUseLocalSettingMock({ values: { uiItemDensity: 'cozy' } }),
+        storage: store,
+        useActiveServerAccountScopeLifetime: () => lifetime,
+        useWorkflowRunRows: (ids: readonly string[], scope: ServerAccountScopeLifetime['scope']) =>
+            store(useShallow(state => resolveWorkflowRunRows(state.workflowRunsById, ids, scope))),
         useAutomations: () => {
             const byId = (store as unknown as (selector: (state: { automations: Record<string, AutomationDefinition> }) => unknown) => Record<string, AutomationDefinition>)(
                 (state) => state.automations,
@@ -81,27 +100,34 @@ vi.mock('@/sync/domains/state/storage', async () => {
 });
 vi.mock('@/sync/sync', async () => {
     const { storage: store } = await import('@/sync/domains/state/storageStore');
+    const ensureAutomationsRead = async () => {
+        server.refreshes += 1;
+        if (server.pending) await server.pending;
+        if (server.fail) throw new Error('offline');
+        store.getState().applyAutomations(server.automations as AutomationDefinition[], null);
+    };
+    const refreshAutomations = async () => {
+        server.forcedRefreshes += 1;
+        return ensureAutomationsRead();
+    };
     return {
         sync: {
-            refreshAutomations: async () => {
-                server.refreshes += 1;
-                if (server.pending) await server.pending;
+            refreshAutomations,
+            // The orchestrator's not-yet-read path; its read-once reuse is covered by the Sync composed test.
+            ensureAutomationsRead,
+            readLatestAutomationRuns: async (_lifetime: ServerAccountScopeLifetime, limit: number) => {
+                server.runReads.push(limit);
                 if (server.fail) throw new Error('offline');
-                store.getState().applyAutomations(server.automations as AutomationDefinition[], null);
-            },
-            fetchAutomationRuns: async (automationId: string) => {
-                server.runReads.push(automationId);
-                if (server.fail) throw new Error('offline');
-                store.getState().setAutomationRuns(
-                    automationId,
-                    (server.runsByAutomationId[automationId] ?? []) as AutomationDefinitionRun[],
-                    null,
-                );
-                return { nextCursor: null };
+                return (Object.values(server.runsByAutomationId).flat() as AutomationDefinitionRun[])
+                    .sort((left, right) => right.createdAt - left.createdAt || right.id.localeCompare(left.id))
+                    .slice(0, limit);
             },
         },
     };
 });
+
+// Load the section's page graph outside a test deadline; each test still mounts the real section.
+const { AutomationsLatestRunsSection } = await import('./AutomationsLatestRunsSection');
 
 function automation(id: string, name: string, lastRunAt: number | null): AutomationDefinition {
     return createAutomationDefinitionSummary(AutomationDefinitionListItemSchema.parse({
@@ -156,12 +182,25 @@ function serveTwoAutomations() {
     };
 }
 
-afterEach(() => {
-    standardCleanup();
-    vi.restoreAllMocks();
+beforeEach(() => {
+    lifetime = {
+        scope: { serverId: 'widget-home', accountId: String(++accountNumber) },
+        isCurrent: () => true,
+        onRetire: () => ({ dispose: () => {} }),
+    };
+});
+function resetSectionStoreAndReaders() {
+    resetWorkflowLibraryReadsForTests();
     act(() => {
         storage.getState().applyAutomations([], null);
+        storage.setState({ workflowRunsById: {}, workflowRunListWindows: {} });
     });
+}
+
+afterEach(async () => {
+    await standardCleanup();
+    vi.restoreAllMocks();
+    resetSectionStoreAndReaders();
     server.automations = [];
     server.runsByAutomationId = {};
     server.fail = false;
@@ -173,13 +212,21 @@ afterEach(() => {
 });
 
 async function renderSection() {
-    const { AutomationsLatestRunsSection } = await import('./AutomationsLatestRunsSection');
     const screen = await renderScreen(<AutomationsLatestRunsSection menu="menu:here" />);
     await flushHookEffects({ cycles: 4 });
     return screen;
 }
 
 describe('Automations · Latest runs on Home', () => {
+    it('honors Plain through the exported Home section while retaining its runs', async () => {
+        serveTwoAutomations();
+        const screen = await renderScreen(<AutomationsLatestRunsSection frameStyle="plain" />);
+        await flushHookEffects({ cycles: 4 });
+        const surface = screen.tree.root.findAll(node => node.props.testID === 'home-automations' && 'materialRole' in node.props)[0];
+        expect(surface).toBeTruthy();
+        expect(surface?.props.materialRole).toBeUndefined();
+        expect(screen.findByTestId('home-automations.run.t2')).toBeTruthy();
+    });
     it('draws a done Run quietly in the ink, a failed one (glyph and line) in rose, one to look at in attention amber', async () => {
         const { LatestRunRow } = await import('./AutomationsLatestRunsSection');
         const { automationRunTone } = await import('./latestAutomationRuns');
@@ -201,7 +248,7 @@ describe('Automations · Latest runs on Home', () => {
         expect(done.subtitleStyle).toBeUndefined();
         const failed = await glyphOf('failed', 'x-circle');
         expect(failed.color).toBe(lightTheme.colors.state.danger.foreground);
-        expect(failed.subtitleStyle?.color).toBe(lightTheme.colors.state.danger.foreground);
+        expect(failed.subtitleStyle?.color).toBe(lightTheme.colors.state.danger.textForeground);
         expect((await glyphOf('outcome_uncertain', 'warning-circle')).color).toBe(lightTheme.colors.state.attention.foreground);
     });
 
@@ -211,10 +258,12 @@ describe('Automations · Latest runs on Home', () => {
         server.automations = [automation('triage', 'Morning triage', now - 12 * 60_000)];
         server.runsByAutomationId = { triage: [run('recent', 'triage', now - 12 * 60_000, 'succeeded')] };
         const screen = await renderSection();
-        expect(screen.getTextContent()).toContain('12m');
+        // The compact age is localized (5bb16238b9a); the text testkit renders its key.
+        const age = t('time.compactAge.minutes', { count: 12 });
+        expect(screen.getTextContent()).toContain(age);
         const item = screen.tree.root.findAll((node) => node.props.testID === 'home-automations.run.recent' && 'subtitle' in node.props)[0];
-        expect(item?.props.detail).toBe('12m');
-        expect(String(item?.props.subtitle)).not.toContain('12m');
+        expect(item?.props.detail).toBe(age);
+        expect(String(item?.props.subtitle)).not.toContain(age);
     });
     it('shows the newest Runs across Automations, with when they were read and a way to Automations', async () => {
         serveTwoAutomations();
@@ -226,8 +275,7 @@ describe('Automations · Latest runs on Home', () => {
         expect(screen.findByTestId('home-automations.run.d1')).toBeTruthy();
         expect(screen.findByTestId('home-automations.run.t1')).toBeTruthy();
         expect(screen.findByTestId('home-automations.asOf')).toBeTruthy();
-        // Only the Automations the rows can come from are read.
-        expect([...server.runReads].sort()).toEqual(['deps', 'triage']);
+        expect(server.runReads).toEqual([4]);
 
         screen.pressByTestId('home-automations.open');
         expect(server.pushed).toEqual(['/automations']);
@@ -238,6 +286,33 @@ describe('Automations · Latest runs on Home', () => {
             target: 'occurrence',
             automationId: 'deps',
         });
+    });
+
+    it('includes the newest occurrence even when its Automation has no started Run', async () => {
+        serveTwoAutomations();
+        const older = ['third', 'fourth'].map((id, index) => automation(id, id, 5_000 + index));
+        server.automations = [...server.automations, ...older, automation('skipped', 'Skipped Automation', null)];
+        for (const [index, item] of older.entries()) {
+            server.runsByAutomationId[item.id] = [run(item.id, item.id, 100 + index, 'succeeded')];
+        }
+        server.runsByAutomationId.skipped = [run('newest', 'skipped', 4_000, 'skipped')];
+        const screen = await renderSection();
+
+        expect(screen.findByTestId('home-automations.run.newest')).toBeTruthy();
+        expect(screen.findByTestId('home-automations.run.t2')).toBeTruthy();
+        expect(screen.findByTestId('home-automations.run.d1')).toBeTruthy();
+        expect(screen.findByTestId('home-automations.run.t1')).toBeTruthy();
+        expect(screen.findByTestId('home-automations.run.fourth')).toBeFalsy();
+    });
+
+    it('opens managed history directly in the canonical Workflow Run', async () => {
+        server.automations = [automation('triage', 'Morning triage', 2_000)];
+        server.runsByAutomationId = { triage: [AutomationV3RunListItemSchema.parse({
+            ...run('managed-run', 'triage', 2_000, 'succeeded'), workflowRunState: 'succeeded',
+        })] };
+        const screen = await renderSection();
+        screen.pressByTestId('home-automations.run.managed-run');
+        expect(server.pushed).toEqual(['/workflows/runs/managed-run']);
     });
 
     it('reserves its rows until the first read answers, then says what will appear when nothing has run', async () => {
@@ -253,6 +328,48 @@ describe('Automations · Latest runs on Home', () => {
         expect(screen.findByTestId('home-automations.empty')).toBeTruthy();
     });
 
+    // P03-ANDROID-FIX-2: Home hides through Activity, so every return re-presents this widget and refreshes it.
+    // With no workflow yet, each return put the answered card back into its loading rows until the refresh answered.
+    it('keeps its answered empty card while a return to Home refreshes it', async () => {
+        const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+        const home = (presented: boolean) => <PluginSurfaceFocusEligibilityProvider active={presented} presentationActive={presented}>
+            <AutomationsLatestRunsSection menu="menu:here" />
+        </PluginSurfaceFocusEligibilityProvider>;
+        const screen = await renderScreen(home(true));
+        await flushHookEffects({ cycles: 4 });
+        expect(screen.findByTestId('home-automations.empty')).toBeTruthy();
+        await screen.update(home(false));
+        server.pending = new Promise<void>(() => {});
+        await screen.update(home(true));
+        await flushHookEffects({ cycles: 4 });
+        expect(screen.findByTestId('home-automations.loading')).toBeNull();
+        expect(screen.findByTestId('home-automations.empty')).toBeTruthy();
+    });
+
+    it('with no workflows yet, hands the frame its scene and one way to a new workflow', async () => {
+        server.automations = [];
+        const screen = await renderSection();
+
+        const state = screen.tree.root.findAll((node) => node.props.testID === 'home-automations.empty' && 'kind' in node.props)[0];
+        expect(state?.props.scene).toBe('noAutomations');
+        // The frame step sizes it: the body names no size.
+        expect(state?.props.size).toBeUndefined();
+        // One action on the card: the footer's Open does not compete with it.
+        expect(screen.findByTestId('home-automations.open')).toBeNull();
+        screen.pressByTestId('home-automations.empty-action');
+        expect(server.pushed).toEqual(['/workflows/new']);
+    });
+
+    it('with workflows that have not run yet, keeps the way to them instead of offering a new one', async () => {
+        server.automations = [automation('fresh', 'Weekly notes', null)];
+        const screen = await renderSection();
+
+        expect(screen.findByTestId('home-automations.empty')).toBeTruthy();
+        expect(screen.findByTestId('home-automations.empty-action')).toBeNull();
+        screen.pressByTestId('home-automations.open');
+        expect(server.pushed).toEqual(['/automations']);
+    });
+
     it('answers from Automations this device already knows while its refresh is still out', async () => {
         server.pending = new Promise<void>(() => {});
         act(() => {
@@ -262,6 +379,44 @@ describe('Automations · Latest runs on Home', () => {
         // Nothing has run: that is known now, so no skeleton stands in for it.
         expect(screen.findByTestId('home-automations.loading')).toBeNull();
         expect(screen.findByTestId('home-automations.empty')).toBeTruthy();
+    });
+
+    it('presented in Home\'s row of smalls, holds the same body room as a small widget there, empty or not (owner 24(2))', async () => {
+        const { getWidgetSizeFootprintV1 } = await import('@happier-dev/protocol/widgets');
+        const { readHomeHubCardSizeV1 } = await import('@happier-dev/protocol/home');
+        const { resolveHomeHubCardPresentation } = await import('@/components/hub/HomeHubSectionList');
+        const { WidgetFrame } = await import('@/components/widgets/frame/WidgetFrame');
+        const placement = { ownsRow: false, inRowOfThree: true, leads: false };
+        // The built-in card's declared size, through the same placement rule a Small widget beside it goes through.
+        const declared = readHomeHubCardSizeV1({ kind: 'builtin', id: 'automations', hidden: false, hideable: true });
+        expect(declared).toBe('small');
+        const presentation = resolveHomeHubCardPresentation(declared!, placement);
+        expect(presentation.footprint).toEqual(getWidgetSizeFootprintV1('home', presentation.size));
+        const room = (screen: Awaited<ReturnType<typeof renderScreen>>, id: string) => {
+            const style = StyleSheet.flatten(screen.findByTestId(`${id}.viewport`)?.props.style);
+            return style?.height ?? style?.minHeight ?? null;
+        };
+        const widget = await renderScreen(<WidgetFrame testID="small-widget" frameStyle="card" placement="home" fill title="Local services"
+            widgetPresentation={presentation} body={{ kind: 'empty', title: 'Nothing running', reason: 'Local services show here.' }} />);
+        await flushHookEffects({ cycles: 2 });
+        const widgetRoom = room(widget, 'small-widget');
+        // A Home card hugs what it shows (owner 2026-11-18): no reserved footprint for either card.
+        expect(widgetRoom).toBeNull();
+        await standardCleanup();
+        resetSectionStoreAndReaders();
+        // No workflows yet: the scene and its action follow the same rule as the Small beside it.
+        server.automations = [];
+        const empty = await renderScreen(<AutomationsLatestRunsSection widgetPresentation={presentation} />);
+        await flushHookEffects({ cycles: 4 });
+        expect(empty.findByTestId('home-automations.empty')).toBeTruthy();
+        expect(room(empty, 'home-automations')).toBe(widgetRoom);
+        await standardCleanup();
+        resetSectionStoreAndReaders();
+        serveTwoAutomations();
+        const withRuns = await renderScreen(<AutomationsLatestRunsSection widgetPresentation={presentation} />);
+        await flushHookEffects({ cycles: 4 });
+        expect(withRuns.findByTestId('home-automations.run.t2')).toBeTruthy();
+        expect(room(withRuns, 'home-automations')).toBe(widgetRoom);
     });
 
     it('reserves room for the Runs it has, not for rows that will never come', async () => {
@@ -275,7 +430,8 @@ describe('Automations · Latest runs on Home', () => {
         server.automations = [automation('deps', 'Nightly deps', 1_000)];
         server.runsByAutomationId = { deps: [run('d1', 'deps', 1_000, 'failed')] };
         const oneRun = reservedHeight(await renderSection(), 'home-automations.run.d1');
-        standardCleanup();
+        await standardCleanup();
+        resetSectionStoreAndReaders();
 
         serveTwoAutomations();
         const threeRuns = reservedHeight(await renderSection(), 'home-automations.run.t2');
@@ -297,16 +453,13 @@ describe('Automations · Latest runs on Home', () => {
     });
 
     it('keeps the last-known Runs when its refresh fails, with the reason and Retry in place of Open', async () => {
-        // What this device already read (the app's startup load), then a refresh that cannot answer.
         serveTwoAutomations();
-        act(() => {
-            storage.getState().applyAutomations(server.automations as AutomationDefinition[], null);
-            for (const [automationId, runs] of Object.entries(server.runsByAutomationId)) {
-                storage.getState().setAutomationRuns(automationId, runs as AutomationDefinitionRun[], null);
-            }
-        });
-        server.fail = true;
         const screen = await renderSection();
+        server.fail = true;
+        await act(async () => {
+            publishHomeAccountChange(lifetime.scope.serverId, ['automation:triage'], { changeKinds: ['automation'] });
+        });
+        await flushHookEffects({ cycles: 4 });
 
         expect(screen.findByTestId('home-automations.loading')).toBeNull();
         expect(screen.findByTestId('home-automations.run.t2')).toBeTruthy();
@@ -326,5 +479,39 @@ describe('Automations · Latest runs on Home', () => {
         const screen = await renderSection();
         expect(screen.findByTestId('home-automations')).toBeNull();
         expect(server.refreshes).toBe(0);
+    });
+
+    it('does not permanently force refreshAutomations on subsequent Home returns after one Retry (W2-15)', async () => {
+        server.forcedRefreshes = 0;
+        server.fail = true;
+        const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+        const screen = await renderScreen(
+            <PluginSurfaceFocusEligibilityProvider active>
+                <AutomationsLatestRunsSection layout="stack" />
+            </PluginSurfaceFocusEligibilityProvider>,
+        );
+        await flushHookEffects({ cycles: 4 });
+        expect(server.forcedRefreshes).toBe(0);
+
+        server.fail = false;
+        serveTwoAutomations();
+        screen.pressByTestId('home-automations.error-action');
+        await flushHookEffects({ cycles: 6 });
+        expect(server.forcedRefreshes).toBe(1);
+
+        // Hide and re-present Home: should call ensureAutomationsRead, NOT refreshAutomations again.
+        await screen.update(
+            <PluginSurfaceFocusEligibilityProvider active={false}>
+                <AutomationsLatestRunsSection layout="stack" />
+            </PluginSurfaceFocusEligibilityProvider>,
+        );
+        await flushHookEffects({ cycles: 2 });
+        await screen.update(
+            <PluginSurfaceFocusEligibilityProvider active>
+                <AutomationsLatestRunsSection layout="stack" />
+            </PluginSurfaceFocusEligibilityProvider>,
+        );
+        await flushHookEffects({ cycles: 4 });
+        expect(server.forcedRefreshes).toBe(1);
     });
 });

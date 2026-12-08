@@ -2,16 +2,23 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
+import { ChartDatum, formatHappierDataExactShare, formatHappierDataValue, HappierDataMetric } from '@happier-dev/plugin-ui/presentation';
 import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { Text } from '@/components/ui/text/Text';
+import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { Typography } from '@/constants/Typography';
 import { formatUsageCost } from '@/utils/format/usageNumbers';
 import { getPreferredLanguage, t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { projectProviderAccountSubscriptionMonetaryFacts } from '@happier-dev/protocol/connect/accountSubscription';
 import type { UsagePlanInsights } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
-import { usageDimensionLabel, type UsageBodyProps } from './usageBodyKit';
-import { summarizeUsagePlanFit, type UsagePlanAccount } from './plans/usagePlansModel';
+import { UsageBodyReading, UsagePageDependencyNoticeContext, usageDimensionLabel, useUsagePluginTheme, type UsageBodyProps } from './usageBodyKit';
+import { WidgetFrameInstanceIdContext } from '@/components/widgets/frame/widgetFrameDemand';
+import { isUsagePlanAccountFirstReading, readUsagePlanFitAccountInsight, summarizeUsagePlanFit, usagePlanFitHasOnlyPriceDisclosure, type UsagePlanAccount, type UsagePlanFit } from './plans/usagePlansModel';
 import { readUsagePersonalPaceTarget } from './plans/usagePacingTarget';
 import { UsageBillingButton, UsageSubscriptionPriceEditor } from './plans/UsagePlanActions';
 import {
@@ -19,17 +26,19 @@ import {
   type UsagePlanAccountName,
 } from './plans/useUsagePlans';
 import {
-  formatPlanMoment,
   formatPlanPercent,
   planPaceReasonText,
   UsagePlanIdentity,
   UsagePlanAccountStates,
-  isUsagePlanAccountSettledUnread,
+  isUsagePlanAccountDrawn,
   UsagePlanSectionHead,
   UsagePlansNothingRead,
   usePlanText,
   UsagePlanDisclosure,
 } from './plans/UsagePlanParts';
+import { formatMoment } from '@/utils/datetime/formatMoment';
+import { UsagePooledValueDetails } from './plans/UsagePooledValueDetails';
+import { useUsageDisclosureCommand } from './usageMountedControls';
 
 /**
  * What each plan costs and how it ends, from the connected-account producer's own facts: paid versus
@@ -38,13 +47,25 @@ import {
  * headroom, recorded-reset prices and recorded weeks. Unsupported account value remains explicit.
  */
 export function UsagePlanFitWidget(props: UsageBodyProps) {
-  const { projection, nameOf, nowMs } = useUsagePlans(props.slice, props.model);
+  const { projection, nameOf, nowMs } = useUsagePlans(props.slice, props.model.refresh);
   const text = usePlanText();
   // A tile keeps every plan's facts on two lines and says the unrecorded comparisons once.
   const tile = useWidgetPresentation()?.size === 'small';
   // The viewer's own advice target, as echoed by the same allowance read; never a default.
   const target = readUsagePersonalPaceTarget(props.slice.quota?.[0]?.targets ?? []);
   useWidgetFrameBodyCaption(t('usage.board.plans.planFitCaption'));
+  const [caveatsOpen, setCaveatsOpen] = React.useState(false);
+  const planFitGaps = readPlanFitGaps(props.slice.planInsights);
+  // Why plan value can't be worked out is a mechanism, not a plan fact: on the Usage page it is said once under the
+  // header's Details, naming this card (82F F7); off the page the card keeps its own line.
+  const registerDependency = React.useContext(UsagePageDependencyNoticeContext);
+  const cardId = React.useContext(WidgetFrameInstanceIdContext);
+  const attributionInDetails = planFitGaps.attribution && registerDependency !== null;
+  React.useLayoutEffect(() => attributionInDetails ? registerDependency?.('planValueUnattributed', cardId) : undefined,
+    [attributionInDetails, registerDependency, cardId]);
+  const pooledValueDetails = projection.pools.length > 0
+    ? <UsagePooledValueDetails value={props.slice.planInsights?.pooledUnusedValue} testID={`${props.testID}.pooledValueDetails`} />
+    : null;
   if (projection.accounts.length === 0) {
     return (
       <View style={styles.body}>
@@ -52,21 +73,49 @@ export function UsagePlanFitWidget(props: UsageBodyProps) {
           testID={`${props.testID}.none`}
           replacesContent={props.slice.planInsights?.recordedWeek.status !== 'available'}
           slice={props.slice}
+          noPlansConnected={projection.noPlansConnected}
+          promise={t('usage.board.plans.planFitNoneConnected')}
           onRetry={props.model.refresh}
         />
         {props.slice.planInsights?.recordedWeek.status === 'available'
           ? <RecordedWeek value={props.slice.planInsights.recordedWeek} compact={tile} testID={`${props.testID}.recordedWeek`} /> : null}
+        {pooledValueDetails}
       </View>
     );
   }
-  const insightsOf = (account: UsagePlanAccount) => props.slice.planInsights?.accounts.find(entry => entry.source.ref.accountId === account.accountId
-    && entry.source.ref.service.pluginId === account.service.pluginId && entry.source.ref.service.localId === account.service.localId);
-  // Never-read accounts are one quiet line, not rows (R1); a missing price shared by every row is said once (R9).
-  const drawn = projection.accounts.filter((account) => !isUsagePlanAccountSettledUnread(account));
-  const unreadCount = projection.accounts.length - drawn.length;
-  const noPriceOnce = drawn.length > 1 && drawn.every((account) => readPlanKeyFact(account, insightsOf(account), nowMs) === null);
-  return (
-    <View style={styles.body} testID={`${props.testID}.planFit`}>
+  // The rows are revealed together once every first read has answered: added one at a time, a first visit stepped the
+  // page down ten times (R6 #7: 116 → 567 over 11 s). The placeholder holds space for those rows while settled
+  // failures remain visible. A re-read of a drawn account keeps its row.
+  if (projection.accounts.some(isUsagePlanAccountFirstReading)) {
+    return <View style={styles.body}>
+      <UsageBodyReading testID={`${props.testID}.reading`} shape={{ kind: 'meters', rows: projection.accounts.length }}
+        waitingOn={{ slice: props.slice, sources: ['quota'] }} />
+      <UsagePlanAccountStates accounts={projection.accounts} nameOf={nameOf} slice={props.slice}
+        onRetry={props.model.refresh} testID={`${props.testID}.state`} pendingInHeadline />
+    </View>;
+  }
+  const insightsOf = (account: UsagePlanAccount) => readUsagePlanFitAccountInsight(account, props.slice.planInsights);
+  // Never-read accounts are one quiet line, not rows (R1), and a first read in flight is said by the state line under
+  // the rows; a missing price shared by every row is said once (R9).
+  const drawn = projection.accounts.filter(isUsagePlanAccountDrawn);
+  const noPriceOnce = usagePlanFitHasOnlyPriceDisclosure(drawn, props.slice.planInsights);
+  // Rows with no ended window yet say so once under the list, not on every row (sweep 1110 item 19).
+  const noneEndedOnce = drawn.filter((account) => account.read?.current
+    && summarizeUsagePlanFit(account, target).reason === 'none_ended').length > 1;
+  // While no plan has a price, an ended window or known terms, every row would say only that it has nothing yet:
+  // the widget says it once and keeps the plans (price editor, billing) one press away (acceptance 11-18 #7).
+  const nothingYet = noPriceOnce && drawn.every((account) => summarizeUsagePlanFit(account, target).observed === 0 && !isPlanRenewalKnown(account));
+  // The one line names why there is nothing to compare: ended windows not loaded or unavailable, else none ended yet.
+  const sharedFitReason = nothingYet
+    ? drawn.map((account) => summarizeUsagePlanFit(account, target).reason)
+      .find((reason) => reason !== 'none_ended') ?? 'none_ended'
+    : noneEndedOnce ? 'none_ended' : null;
+  // A gap more readings cure is one quiet promise; attribution says what it needs. (No price anywhere collapses the
+  // widget to its one line below, so it is never a caveat here.)
+  const caveats = [noneEndedOnce ? t('usage.board.plans.fitNoneEndedOnce') : null,
+    planFitGaps.attribution && !attributionInDetails ? t('usage.board.plans.attributionNote') : null,
+    planFitGaps.history ? t('usage.board.plans.moreDetailLater') : null].filter((line): line is string => line !== null);
+  const planRows = (
       <View style={styles.rows} accessibilityRole="list">
         {drawn.map((account) => (
           <PlanRow
@@ -80,37 +129,95 @@ export function UsagePlanFitWidget(props: UsageBodyProps) {
             onSettled={props.model.refresh}
             insights={insightsOf(account)}
             noPriceSaidOnce={noPriceOnce}
+            sharedFitReason={sharedFitReason}
             testID={`${props.testID}.plan.${account.accountId}`}
           />
         ))}
       </View>
-      {noPriceOnce || unreadCount > 0 ? (
-        <Text testID={`${props.testID}.once`} style={[styles.quiet, text.detail]}>
-          {[noPriceOnce ? t('usage.board.plans.planNoPriceAll') : null,
-            unreadCount > 0 ? t('usage.board.plans.capacityNotRead', { count: unreadCount }) : null].filter(Boolean).join(' · ')}
-        </Text>
+  );
+  // The recorded week and the pace target do not depend on plan prices or ended windows: every state keeps them.
+  const recordedWeek = props.slice.planInsights?.recordedWeek.status === 'available'
+    ? <RecordedWeek value={props.slice.planInsights.recordedWeek} compact={tile} testID={`${props.testID}.recordedWeek`} /> : null;
+  // The pace these rows are read against is set here: the one route from a plan's value to its target.
+  // A quiet link under the rows, like the planner's export (lab p2fit): a settings row with a glyph and a chevron read as
+  // a second list inside the card (review 77B V15).
+  const paceTargetLink = tile ? null : <UsagePlanFitPaceTargetLink testID={`${props.testID}.paceTarget`} />;
+  // Plan fit answers "what does each plan cost"; while no plan has a price, a row per plan only repeats that it has
+  // none (nine rows on a pooled Account, and again on Costs). The widget says so once and keeps every plan, with its
+  // ended windows and its price editor, one press away (acceptance 11-21 #3).
+  // The card is then its one line (82B Costs #1): the line itself opens the plans, their price editors and the pace
+  // target, so nothing else stands at rest under it.
+  if (nothingYet || noPriceOnce) {
+    return (
+      <View style={styles.body} testID={`${props.testID}.planFit`}>
+        {/* With no price anywhere the line is the price editor's entry, named as the control it is; the explainer went
+            (ruling 1204 22:18Z: controls stay as one line, the sentence goes). */}
+        <UsagePlanDisclosure testID={`${props.testID}.plans`} dependency={nothingYet}
+          title={nothingYet ? t(sharedFitReason === 'not_loaded' ? 'usage.board.plans.pastCyclesNotLoaded'
+            : sharedFitReason === 'unavailable' ? 'usage.board.plans.pastCyclesUnavailable' : 'usage.board.plans.fitNoneEndedOnce')
+            : t('usage.board.plans.planPricesAdd')}>
+          {nothingYet ? <Text style={[styles.note, text.detail]}>{t('usage.board.plans.fitNoneEndedReason')}</Text> : null}
+          {planRows}
+          {paceTargetLink}
+        </UsagePlanDisclosure>
+        {recordedWeek}
+        {pooledValueDetails}
+        <UsagePlanAccountStates accounts={projection.accounts} nameOf={nameOf} slice={props.slice}
+          onRetry={props.model.refresh} testID={`${props.testID}.state`} promise={t('usage.board.plans.planFitNoneConnected')} />
+      </View>
+    );
+  }
+  return (
+    <View style={styles.body} testID={`${props.testID}.planFit`}>
+      {drawn.length > 0 ? planRows : null}
+      {/* The list's caveats are one quiet line: the first, with the rest one press away, never a run-on line plus
+          a sentence (USAGE-ACCEPT #7). */}
+      {caveats.length > 0 ? (
+        <UsagePlanFitCaveatLine testID={`${props.testID}.once`} caveats={caveats} expanded={caveatsOpen}
+          onToggle={() => setCaveatsOpen(open => !open)} />
       ) : null}
-      {props.slice.planInsights?.recordedWeek.status === 'available'
-        ? <RecordedWeek value={props.slice.planInsights.recordedWeek} compact={tile} testID={`${props.testID}.recordedWeek`} /> : null}
-      {/* What has no basis yet is not a list of feature names: one quiet promise, said once. */}
-      {(props.slice.planInsights?.accounts ?? []).some(entry => readPlanInsightMissing(entry).length > 0)
-        || props.slice.planInsights?.recordedWeek.status !== 'available' ? (
-        <Text testID={`${props.testID}.notRecorded`} style={[styles.quiet, text.detail]}>
-          {t('usage.board.plans.moreDetailLater')}
-        </Text>
-      ) : null}
+      {recordedWeek}
+      {pooledValueDetails}
       <UsagePlanAccountStates accounts={projection.accounts} nameOf={nameOf} slice={props.slice}
-        onRetry={props.model.refresh} testID={`${props.testID}.state`} />
+        onRetry={props.model.refresh} testID={`${props.testID}.state`} replacesContent={drawn.length === 0}
+        showStandaloneUnreadCount
+        promise={drawn.length === 0 && caveats.length > 0 ? undefined : t('usage.board.plans.planFitNoneConnected')} />
+      {paceTargetLink}
     </View>
   );
 }
 
-/** The row's one figure: value as a multiple of the price, else the known price; null when neither is known. */
-function readPlanKeyFact(account: UsagePlanAccount, insights: UsagePlanInsights['accounts'][number] | undefined, nowMs: number): string | null {
-  const value = insights?.value;
-  if (value?.status === 'available' && value.priceMultiple.status === 'available') return 'multiple';
-  const price = projectProviderAccountSubscriptionMonetaryFacts({ subscription: account.subscription, nowMs, tier: account.planLabel });
-  return account.subscription?.enteredMonthlyPrice || price.paid || price.list ? 'price' : null;
+function UsagePlanFitPaceTargetLink({ testID }: Readonly<{ testID: string }>) {
+  const router = useRouter();
+  const title = t('usage.board.plans.paceTargetLink');
+  const label = t('usage.board.plans.paceTargetLinkSubtitle');
+  const open = () => router.push(SETTINGS_ROUTES.sessionProviderLimits as Parameters<typeof router.push>[0]);
+  useCurrentUiContextLocalCommands([{ key: 'paceTarget', title, invoke: open }]);
+  return <View style={styles.paceTarget}>
+    <TextLinkButton testID={testID} tone="quiet" size="meta" label={label}
+      accessibilityLabel={`${title}: ${label}`} onPress={open} />
+  </View>;
+}
+
+function UsagePlanFitCaveatLine({ testID, caveats, expanded, onToggle }: Readonly<{
+  testID: string;
+  caveats: readonly string[];
+  expanded: boolean;
+  onToggle: () => void;
+}>) {
+  const hasDetails = caveats.length > 1;
+  const detailsLabel = t('common.details');
+  useUsageDisclosureCommand(detailsLabel, expanded, onToggle, hasDetails);
+  return <SurfaceFreshnessLine testID={testID} tone="neutral" glyph="info"
+    reason={expanded ? caveats.join('\n') : caveats[0]!}
+    {...(hasDetails ? { action: { label: expanded ? t('usage.showLess') : detailsLabel,
+      testID: `${testID}.detail`, onPress: onToggle } } : {})} />;
+}
+
+/** The plan says when it renews or ends. */
+function isPlanRenewalKnown(account: UsagePlanAccount): boolean {
+  const subscription = account.subscription;
+  return subscription?.status === 'subscribed' && subscription.currentPeriodEndAtMs !== undefined && subscription.renewal !== 'unknown';
 }
 
 function PlanRow(
@@ -126,10 +233,13 @@ function PlanRow(
     insights?: UsagePlanInsights['accounts'][number];
     /** Every row lacks a price and the list says so once; the row stays quiet about it. */
     noPriceSaidOnce?: boolean;
+    /** The shared history message covers rows with this same reason. */
+    sharedFitReason: UsagePlanFit['reason'];
   }>,
 ) {
   const { account, nowMs } = props;
   const text = usePlanText();
+  const chartTheme = useUsagePluginTheme();
   const fit = summarizeUsagePlanFit(account, props.target);
   if (!account.read?.current) {
     return <View testID={props.testID} style={styles.row}>
@@ -200,15 +310,15 @@ function PlanRow(
       : subscription.renewal === 'off'
         ? unused !== null && unused > 0
           ? t('usage.board.plans.planEndsUnused', {
-              time: formatPlanMoment(end, nowMs),
+              time: formatMoment(end, nowMs),
               percent: formatPlanPercent(unused),
             })
           : t('usage.board.plans.planEnds', {
-              time: formatPlanMoment(end, nowMs),
+              time: formatMoment(end, nowMs),
             })
         : subscription.renewal === 'on'
           ? t('usage.board.plans.planRenews', {
-              time: formatPlanMoment(end, nowMs),
+              time: formatMoment(end, nowMs),
             })
           : t('usage.board.plans.planRenewalUnknown');
   const ending = subscription?.renewal === 'off';
@@ -217,50 +327,68 @@ function PlanRow(
   const value = props.insights?.value;
   const multiple = value?.status === 'available' && value.priceMultiple.status === 'available' ? value.priceMultiple.multiple : null;
   const known = Boolean(entered || price.paid || price.list);
-  const keyFact = multiple !== null
-    ? `${multiple.toLocaleString(getPreferredLanguage(), { maximumFractionDigits: 1 })}×`
-    : known ? priceText : null;
+  const shownMultiple = multiple?.toLocaleString(getPreferredLanguage(), { maximumFractionDigits: 1 });
+  const selectedPrice = entered ?? price.paid ?? price.list;
+  // The row's end holds one short figure ("4×", "$17.00"); what kind of price it is joins the line under the name,
+  // so a dated list price never squeezes the name to a sliver on a phone (review 77B V3).
+  const amountText = selectedPrice ? formatUsageCost(selectedPrice.amount, selectedPrice.currency) : null;
+  const keyFact = shownMultiple !== undefined ? `${shownMultiple}×` : known ? amountText : null;
+  const priceBasis = multiple !== null || !known ? null : entered ? t('usage.board.plans.planEnteredBasis')
+    : price.paid ? t('usage.board.plans.planPaidBasis')
+      : price.list ? t('usage.board.plans.planListBasis', { date: formatWithCachedDateTimeFormatter(price.list.asOfMs,
+        getPreferredLanguage(), { day: 'numeric', month: 'short', year: 'numeric' }) }) : null;
+  const exactPrice = selectedPrice ? formatHappierDataValue(selectedPrice.amount, getPreferredLanguage()) : null;
+  const exactFigure = multiple !== null ? `${formatHappierDataValue(multiple, getPreferredLanguage())}×`
+    : selectedPrice && exactPrice && !(amountText ?? '').includes(exactPrice) ? `${selectedPrice.currency} ${exactPrice}` : null;
+  const figure = keyFact === null ? null : (
+    <Text style={[styles.price, text.title]} numberOfLines={1}>
+      {keyFact}
+    </Text>
+  );
   // The verdict is the outcome ("never ran out in 242"); the counted windows stay in Details.
   const verdict = fit.observed === 0 ? null : fit.usedUp === 0
     ? t('usage.board.plans.fitNeverRanOut', { total: fit.observed })
     : t('usage.board.plans.fitRanOut', { count: fit.usedUp, total: fit.observed });
-  const renewalKnown = subscription?.status === 'subscribed' && end !== undefined && subscription.renewal !== 'unknown';
+  const renewalKnown = isPlanRenewalKnown(account);
   // An unknown value is a quiet reason right under the plan's name, never a lone dash at the far edge.
   const secondary = [
-    keyFact === null && !props.noPriceSaidOnce ? t('usage.board.plans.planNoPriceShort') : null,
+    keyFact === null && !props.noPriceSaidOnce ? t('usage.board.plans.planNoPriceShort') : priceBasis,
     renewalKnown ? periodText : null,
-    fitWindow, verdict ?? (fit.observed === 0 ? t('usage.board.plans.fitNoneEnded') : null),
+    verdict ? fitWindow : null,
+    verdict ?? (fit.reason === props.sharedFitReason ? null : fitText),
   ].filter(Boolean).join(' · ');
+  const figureNode = exactFigure !== null ? <ChartDatum testID={`${props.testID}.figure`}
+    datum={{ keyboard: false, label: props.name.title, value: exactFigure, subtitle: [priceText, periodText, fitText].join(' · ') }}>{figure}</ChartDatum> : figure;
+  const identity = <UsagePlanIdentity name={props.name} compact />;
+  const secondaryLine = (
+    <Text
+      testID={fit.observed === 0 ? `${props.testID}.fit.insufficient` : `${props.testID}.fit`}
+      accessibilityLabel={`${t('usage.board.plans.fitTitle')}: ${fitText}`}
+      style={[styles.secondary, text.detail, ending ? styles.warning : null]}
+      // A tile keeps two lines; the full view wraps whole, so the verdict is never cut after the price's basis.
+      numberOfLines={props.compact ? 2 : undefined}
+    >
+      {secondary}
+    </Text>
+  );
   return (
     <View
       testID={props.testID}
       style={styles.row}
-      accessibilityLabel={[props.name.title, priceText, periodText, paceText].filter(Boolean).join(', ')}
     >
-      <View style={styles.rowHead}>
-        <View style={styles.rowIdentity}>
-          <UsagePlanIdentity name={props.name} compact />
-        </View>
-        {keyFact !== null ? (
-          <Text style={[styles.price, text.title]} numberOfLines={1}>
-            {keyFact}
-          </Text>
-        ) : null}
-      </View>
-      <Text
-        testID={fit.observed === 0 ? `${props.testID}.fit.insufficient` : `${props.testID}.fit`}
-        accessibilityLabel={`${t('usage.board.plans.fitTitle')}: ${fitText}`}
-        style={[styles.secondary, text.detail, ending ? styles.warning : null]}
-        // Two lines on a phone, so the verdict is never cut after the price reason.
-        numberOfLines={2}
-      >
-        {secondary}
-      </Text>
-      {props.compact ? null : (
-        <UsagePlanDisclosure title={t('usage.board.plans.planDetails')} testID={`${props.testID}.details`}>
+      {/* The plan row itself opens its exact values and details at every widget size. */}
+        <UsagePlanDisclosure loadExactHistory title={`${props.name.title}, ${t('usage.board.charts.showValues')}`} testID={`${props.testID}.details`}
+          meta={[multiple !== null || keyFact === null ? priceText : null, periodText, paceText].filter(Boolean).join(', ')}
+          label={<>{identity}{secondaryLine}</>} trailing={keyFact === null ? null : (
+            <HappierDataMetric testID={`${props.testID}.metric`} theme={chartTheme} label={t('usage.board.plans.planValueTitle')}
+              value={shownMultiple === undefined ? priceText : t('usage.board.plans.planValueMultiple', { multiple: shownMultiple })}>
+              {figureNode}
+            </HappierDataMetric>
+          )}>
           <View style={styles.details}>
             {/* Terms first (what it costs, when it ends), then how it is being used, then what you can do. */}
             <View style={styles.terms}>
+              {exactFigure !== null ? <Text style={[styles.fit, text.detail]}>{exactFigure}</Text> : null}
               <Text style={[known ? styles.fit : styles.quiet, text.detail]}>{priceText}</Text>
               <Text style={[renewalKnown ? styles.fit : styles.quiet, text.detail]}>{periodText}</Text>
             </View>
@@ -271,14 +399,13 @@ function PlanRow(
               </Text>
               {props.insights ? <PlanExtras value={props.insights} compact={false} testID={props.testID} /> : null}
             </View>
-            <View style={styles.actions}>
-              <UsageBillingButton account={account} serverId={props.serverId} testID={`${props.testID}.billing`} />
-              <UsageSubscriptionPriceEditor account={account} serverId={props.serverId}
+            {account.source ? <View style={styles.actions}>
+              <UsageBillingButton account={{ ...account, source: account.source }} serverId={props.serverId} testID={`${props.testID}.billing`} />
+              <UsageSubscriptionPriceEditor account={{ ...account, source: account.source }} serverId={props.serverId}
                 testID={`${props.testID}.priceEditor`} onSettled={props.onSettled} />
-            </View>
+            </View> : null}
           </View>
         </UsagePlanDisclosure>
-      )}
     </View>
   );
 }
@@ -300,7 +427,27 @@ function PlanExtras(props: Readonly<{ value: UsagePlanInsights['accounts'][numbe
         : t('usage.board.plans.planList', { amount: formatUsageCost(multiple.priceAmount, multiple.currency),
           date: formatWithCachedDateTimeFormatter(multiple.priceAsOfMs, getPreferredLanguage(), { day: 'numeric', month: 'short', year: 'numeric' }) }) : null,
   ].filter(Boolean).join(' · ') : t('usage.board.plans.planValueInsufficient');
-  return <View style={styles.rowFit}>
+  const percent = (fraction: number) => formatHappierDataExactShare(fraction, getPreferredLanguage());
+  const money = (amount: number, currency: string) => `${currency} ${formatHappierDataValue(amount, getPreferredLanguage())}`;
+  const numericFacts = [
+    ...(value.status === 'available' ? [{ label: t('usage.board.plans.planValueTitle'), exact: money(value.amountUsd, value.currency),
+      hidden: !formatUsageCost(value.amountUsd, value.currency).includes(formatHappierDataValue(value.amountUsd, getPreferredLanguage())) }] : []),
+    ...(multiple?.status === 'available' ? [{ label: t('usage.board.plans.planValueTitle'),
+      exact: `${formatHappierDataValue(multiple.multiple, getPreferredLanguage())}× · ${money(multiple.priceAmount, multiple.currency)}`,
+      hidden: !valueText.includes(formatHappierDataValue(multiple.multiple, getPreferredLanguage()))
+        || !formatUsageCost(multiple.priceAmount, multiple.currency).includes(formatHappierDataValue(multiple.priceAmount, getPreferredLanguage())) }] : []),
+    ...props.value.weather.filter(row => row.status === 'available').map(row => ({ label: `${t('usage.board.plans.weatherTitle')} · ${row.label}`,
+      exact: `${percent(row.projectedUsedFraction)} · ${t('usage.board.plans.estimatedFrom', { count: row.sampleCount })}`,
+      hidden: formatPlanPercent(row.projectedUsedFraction) !== percent(row.projectedUsedFraction) })),
+    ...props.value.modelHeadroom.filter(row => row.status === 'available').map(row => ({ label: `${t('usage.board.plans.modelHeadroomTitle')} · ${usageDimensionLabel('model', row.modelId)}`,
+      exact: percent(row.remainingFraction), hidden: formatPlanPercent(row.remainingFraction) !== percent(row.remainingFraction) })),
+    ...props.value.pricePerReset.filter(row => row.status === 'available').map(row => ({ label: `${t('usage.board.plans.pricePerResetTitle')} · ${row.label}`,
+      exact: `${money(row.amount, row.currency)} · ${row.recordedResetCount} · ${money(row.priceAmount, row.currency)}`,
+      hidden: !formatUsageCost(row.amount, row.currency).includes(formatHappierDataValue(row.amount, getPreferredLanguage()))
+        || !formatUsageCost(row.priceAmount, row.currency).includes(formatHappierDataValue(row.priceAmount, getPreferredLanguage())) })),
+  ];
+  const visual = <View style={styles.rowFit} accessible testID={`${props.testID}.values.exact`}
+    accessibilityLabel={[...numericFacts.map(fact => `${fact.label}: ${fact.exact}`), valueText].join(' · ')}>
     {value.status === 'available' ? <Text testID={`${props.testID}.value`} accessibilityLabel={valueText}
       style={[styles.note, text.detail]} numberOfLines={props.compact ? 2 : undefined}>{valueText}</Text> : null}
     {props.value.weather.filter(row => row.status === 'available').map(row => <Text key={`weather:${row.meterId}`} testID={`${props.testID}.weather.${row.meterId}`}
@@ -321,16 +468,21 @@ function PlanExtras(props: Readonly<{ value: UsagePlanInsights['accounts'][numbe
               : t('usage.board.plans.planList', { amount: formatUsageCost(row.priceAmount, row.currency), date: formatWithCachedDateTimeFormatter(row.priceAsOfMs, getPreferredLanguage(), { day: 'numeric', month: 'short', year: 'numeric' }) })].join(' · ')}`}
     </Text>)}
   </View>;
+  return numericFacts.some(fact => fact.hidden)
+    ? <ChartDatum testID={`${props.testID}.values.detail`} datum={{ keyboard: false, label: t('usage.board.plans.planDetails'),
+      value: numericFacts.map(fact => `${fact.label}: ${fact.exact}`).join(' · '), subtitle: valueText }}>{visual}</ChartDatum> : visual;
 }
 
-/** What one account has no basis for yet; the widget says the union once, under every plan. */
-function readPlanInsightMissing(value: UsagePlanInsights['accounts'][number]): string[] {
-  return [
-    ...(value.value.status !== 'available' ? [t('usage.board.plans.planValueTitle')] : []),
-    ...(value.weather.some(row => row.status !== 'available') ? [t('usage.board.plans.weatherTitle')] : []),
-    ...(value.modelHeadroom.some(row => row.status !== 'available') ? [t('usage.board.plans.modelHeadroomTitle')] : []),
-    ...(value.pricePerReset.some(row => row.status !== 'available') ? [t('usage.board.plans.pricePerResetTitle')] : []),
-  ];
+/** Only reasons more recorded history cures earn the "after a few weeks" promise. */
+const PLAN_HISTORY_REASONS: ReadonlySet<string> = new Set(['recorded_resets_unavailable', 'recorded_activity_unavailable']);
+
+function readPlanFitGaps(insights: UsagePlanInsights | undefined): Readonly<{ attribution: boolean; history: boolean }> {
+  const accounts = insights?.accounts ?? [];
+  const reasonOf = (row: { status: string; reason?: string }) => row.status === 'insufficient_basis' ? row.reason : undefined;
+  const attribution = accounts.some(entry => reasonOf(entry.value) === 'account_attribution_unavailable');
+  const history = accounts.some(entry => [...entry.pricePerReset, entry.value].some(row => PLAN_HISTORY_REASONS.has(reasonOf(row) ?? '')))
+    || PLAN_HISTORY_REASONS.has(insights ? reasonOf(insights.recordedWeek) ?? '' : '');
+  return { attribution, history };
 }
 
 function RecordedWeek(props: Readonly<{ value: UsagePlanInsights['recordedWeek']; compact: boolean; testID: string }>) {
@@ -357,7 +509,6 @@ const styles = StyleSheet.create((theme) => ({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: theme.colors.border.default,
   },
-  rowHead: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s16 },
   secondary: { ...Typography.default(), color: theme.colors.text.tertiary },
   details: { gap: theme.space.s12 },
   terms: { flexDirection: 'row', flexWrap: 'wrap', columnGap: theme.space.s16, rowGap: theme.space.s2 },
@@ -369,7 +520,6 @@ const styles = StyleSheet.create((theme) => ({
     borderTopColor: theme.colors.border.default,
   },
   factLabel: { ...Typography.default('semiBold'), color: theme.colors.text.primary },
-  rowIdentity: { flex: 1, minWidth: 0 },
   rowFacts: {
     flexGrow: 1,
     flexBasis: 200,
@@ -383,6 +533,7 @@ const styles = StyleSheet.create((theme) => ({
     fontVariant: ['tabular-nums'],
   },
   notRecorded: { gap: theme.space.s4 },
+  paceTarget: { alignSelf: 'flex-start' },
   noteTitle: { ...Typography.default('medium'), color: theme.colors.text.secondary },
   price: {
     ...Typography.default('semiBold'),
@@ -396,7 +547,7 @@ const styles = StyleSheet.create((theme) => ({
     textAlign: 'right',
   },
   quiet: { ...Typography.default(), color: theme.colors.text.tertiary },
-  warning: { color: theme.colors.state.warning.foreground },
+  warning: { color: theme.colors.state.warning.textForeground },
   note: {
     ...Typography.default(),
     color: theme.colors.text.tertiary,

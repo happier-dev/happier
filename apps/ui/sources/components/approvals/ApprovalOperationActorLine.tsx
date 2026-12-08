@@ -1,13 +1,12 @@
 import * as React from 'react';
-import { Pressable, View } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import type { ActionOperationCredentialUseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { Icon } from '@/components/ui/icons/Icon';
-import {
-  ExpandableItem,
-  ExpandableItemCaret,
-} from '@/components/ui/lists/ExpandableItem';
+import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
+import { DisclosureCaret } from '@/components/ui/lists/DisclosureCaret';
 import { Text } from '@/components/ui/text/Text';
 import { useTeamsDirectory } from '@/hooks/teams/useTeamsDirectory';
 import { t } from '@/text';
@@ -67,8 +66,9 @@ function OperationActorUse(
       onExpandedChange={setOpen}
       showDivider={false}
       header={({ headerProps, expanded }) => (
-        <Pressable
+        <HappierPressable
           {...headerProps}
+          expanded={expanded}
           testID={props.testID}
           accessibilityLabel={usingText(use)}
           style={styles.header}
@@ -77,8 +77,8 @@ function OperationActorUse(
           <Text variant="meta" style={styles.fact} numberOfLines={1}>
             {usingText(use)}
           </Text>
-          <ExpandableItemCaret expanded={expanded} />
-        </Pressable>
+          <DisclosureCaret expanded={expanded} />
+        </HappierPressable>
       )}
     >
       <View style={styles.details}>

@@ -1,9 +1,11 @@
 import * as React from 'react';
 import type {
-    AcpConfigOptionOverridesV1,
-    PersistedBackendTargetRefV2,
-    SessionModelSelectionV1,
-} from '@happier-dev/protocol';
+    AcpConfigOptionOverridesV1} from '@happier-dev/protocol/sessions/metadata/overrides';
+import type {
+    PersistedBackendTargetRefV2} from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import type {
+    SessionModelSelection,
+} from '@happier-dev/protocol/providers/selection/v2';
 
 import {
     areRememberedEngineSelectionsEquivalent,
@@ -20,7 +22,7 @@ import {
 export const REMEMBERED_ENGINE_SELECTION_WRITE_DELAY_MS = 3000;
 
 type RememberedEngineSelectionInput = Readonly<{
-    modelSelection: SessionModelSelectionV1 | null;
+    modelSelection: SessionModelSelection | null;
     acpSessionModeId: string | null;
     sessionConfigOptionOverrides: AcpConfigOptionOverridesV1 | null;
 }>;

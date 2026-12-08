@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { buildTrustedHostSessionInputAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { buildCausalSessionInputAdmissionV1 } from '@/session/services/sessionInputAdmissionIdentity';
+import { resolveCurrentProviderSpawnDefinitiveRejection } from '@/providers/spawn/currentDefinitiveRejection';
 
 const mocks = vi.hoisted(() => ({
   fetchAccountMachineReplacements: vi.fn(),
@@ -42,6 +43,71 @@ beforeEach(() => {
   mocks.fetchAccountMachineReplacements.mockResolvedValue([{ id: 'machine-1' }, { id: 'machine-2' }]);
 });
 
+describe('runSessionAgentTransition — canonical Team model', () => {
+  it('commits the canonical Team model intent with its provider binding witness', async () => {
+    const ref = { source: 'team_resource' as const, agentTargetKey: 'agent:happier.agent.codex/codex',
+      modelId: 'meta/muse-spark-1.3-contributor', teamId: 'team', resourceId: 'resource',
+      expectedResourceRevision: 3, deliveryMode: 'brokered' as const };
+    const harness = createTransitionDepsHarness();
+    harness.deps.resolveCurrentProviderSpawnDefinitiveRejection = resolveCurrentProviderSpawnDefinitiveRejection;
+    const result = await runSessionAgentTransition({ credentials: TEST_CREDENTIALS,
+      request: buildTransitionRequest({ selection: { v: 1, agentId: 'codex', modelSelection: ref } }),
+      actionRequestId: 'team-switch', deps: harness.deps });
+    expect(result).toEqual({ type: 'accepted', localId: TEST_LOCAL_ID });
+    const cutover = vi.mocked(harness.deps.applySessionAgentTransitionCutover).mock.calls[0]?.[0];
+    const view = cutover?.currentView;
+    if (view?.kind !== 'legacy_v0') throw new Error('Expected fixture metadata');
+    expect(JSON.parse(view.metadataCiphertext)).toMatchObject({ modelSelectionIntentV2: { v: 2, ref } });
+    expect(cutover?.teamCredentialBindings).toContainEqual(expect.objectContaining({
+      slot: { kind: 'provider_model' }, teamId: ref.teamId, resourceId: ref.resourceId,
+      expectedResourceRevision: ref.expectedResourceRevision, deliveryMode: ref.deliveryMode,
+      providerModelSelection: { agentTargetKey: ref.agentTargetKey, modelId: ref.modelId },
+    }));
+  });
+
+});
+
+describe('runSessionAgentTransition — settings-only cutover', () => {
+  it('commits the target selection without admitting a message or starting an empty runtime', async () => {
+    const harness = createTransitionDepsHarness();
+    const result = await runSessionAgentTransition({
+      credentials: TEST_CREDENTIALS,
+      request: buildTransitionRequest({ input: undefined, selection: {
+        v: 1, agentId: 'codex', modelId: 'target-model', acpSessionModeId: 'plan',
+      } }),
+      actionRequestId: 'settings-switch-1',
+      deps: harness.deps,
+    });
+
+    expect(result).toEqual({ type: 'accepted', localId: 'settings-switch-1' });
+    expect(harness.calls).toContain('stop');
+    const cutover = vi.mocked(harness.deps.applySessionAgentTransitionCutover).mock.calls[0]?.[0];
+    expect(cutover).toBeDefined();
+    const view = cutover?.currentView;
+    if (view?.kind !== 'legacy_v0') throw new Error('Expected the fixture legacy current view');
+    expect(JSON.parse(view.metadataCiphertext)).toMatchObject({
+      flavor: 'codex', modelSelectionIntentV1: { selection: { modelId: 'target-model' } },
+      sessionModeOverrideV1: { modeId: 'plan' },
+    });
+    expect(cutover!.divider.localId).toBe('agent-transition:settings-switch-1');
+    expect(harness.deps.sendSessionMessage).not.toHaveBeenCalled();
+    expect(harness.deps.requestInactiveSessionResume).not.toHaveBeenCalled();
+  });
+
+  it('retains the submitted input identity and delivers the exact input when present', async () => {
+    const harness = createTransitionDepsHarness();
+    const request = buildTransitionRequest();
+    const result = await runSessionAgentTransition({
+      credentials: TEST_CREDENTIALS, request, actionRequestId: 'settings-switch-1', deps: harness.deps,
+    });
+    expect(result).toEqual({ type: 'accepted', localId: TEST_LOCAL_ID });
+    expect(harness.deps.sendSessionMessage).toHaveBeenCalledWith(expect.objectContaining({
+      localId: TEST_LOCAL_ID, message: 'continue please',
+    }));
+    expect(harness.calls.indexOf('send')).toBeLessThan(harness.calls.indexOf('resume'));
+  });
+});
+
 /**
  * The recorded machine is NOT a gate on the transition.
  *
@@ -74,6 +140,22 @@ describe('runSessionAgentTransition — the recorded machine is not a gate', () 
 
     expect(result).toEqual({ type: 'accepted', localId: TEST_LOCAL_ID });
     expect(mocks.fetchAccountMachineReplacements).not.toHaveBeenCalled();
+  });
+});
+
+describe('runSessionAgentTransition — admitted reopen authority', () => {
+  it('reopens the target Session under the admitted invocation authority', async () => {
+    const harness = createTransitionDepsHarness();
+    const result = await runSessionAgentTransition({
+      credentials: TEST_CREDENTIALS,
+      request: buildTransitionRequest(),
+      deps: harness.deps,
+      executionAuthority: 'account_automation',
+    });
+
+    expect(result).toEqual({ type: 'accepted', localId: TEST_LOCAL_ID });
+    expect(harness.deps.requestInactiveSessionResume).toHaveBeenCalledWith(
+      expect.objectContaining({ executionAuthority: 'account_automation' }));
   });
 });
 
@@ -267,7 +349,7 @@ describe('runSessionAgentTransition — pre-stop failures leave the source untou
       return {
         ok: true as const,
         sessionId: 'session-1',
-        rawSession: { id: 'session-1', machineId: 'machine-1', seq: 42, active: false, archivedAt: null },
+        rawSession: { id: 'session-1', machineId: 'machine-1', seq: 42, active: true, archivedAt: null },
         accountEncryptionCurrentness: { mode: 'plain' },
         ctx: null,
         mode: 'plain' as const,
@@ -297,14 +379,14 @@ describe('runSessionAgentTransition — pre-stop failures leave the source untou
     expect(harness.deps.requestSessionStop).not.toHaveBeenCalled();
   });
 
-  it('rejects the same Agent as a no-op only when the caller also expected it', async () => {
+  it.each(['claude', 'happier.agent.claude/claude'])('rejects the same Agent %s as a no-op only when the caller also expected it', async (agentId) => {
     const harness = createTransitionDepsHarness();
 
     const result = await runSessionAgentTransition({
       credentials: TEST_CREDENTIALS,
       request: buildTransitionRequest({
         expectedCurrentAgentId: 'claude',
-        selection: { v: 1, agentId: 'claude' },
+        selection: { v: 1, agentId },
       }),
       deps: harness.deps,
     });
@@ -450,7 +532,7 @@ describe('runSessionAgentTransition — exact input admission by localId (QA-T-0
     });
   });
 
-  it('retrying after outcome_unknown admits the same localId exactly once', async () => {
+  it.each(['codex', 'happier.agent.codex/codex'])('retrying %s after outcome_unknown admits the same localId exactly once with an unloaded target', async (agentId) => {
     // First pass: the cutover transport is ambiguous, so the daemon cannot name
     // an effect and never reaches admission.
     const first = createTransitionDepsHarness({
@@ -472,6 +554,7 @@ describe('runSessionAgentTransition — exact input admission by localId (QA-T-0
     // the retry reconciles instead of switching again, and admits the SAME
     // localId once.
     const retry = createTransitionDepsHarness({
+      readAgentCatalogSnapshot: (() => ({ agentDefinitionsById: new Map(), catalogEntriesById: {}, executionRunProfiles: [], pluginEnablementById: {} })) as never,
       findTranscriptMessageByLocalId: vi.fn(async () => ({
         type: 'found' as const,
         message: {
@@ -508,7 +591,7 @@ describe('runSessionAgentTransition — exact input admission by localId (QA-T-0
 
     const retryResult = await runSessionAgentTransition({
       credentials: TEST_CREDENTIALS,
-      request: buildTransitionRequest(),
+      request: buildTransitionRequest({ selection: { v: 1, agentId } }),
       deps: retry.deps,
     });
 

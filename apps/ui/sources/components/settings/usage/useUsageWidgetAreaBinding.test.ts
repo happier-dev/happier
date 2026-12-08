@@ -9,7 +9,7 @@ describe('the Usage page as widgets follow it', () => {
         const { readUsageWidgetPageContext } = await import('./usageWidgetPageContext');
         const context = usageWidgetSurfaceContext(readUsageWidgetPageContext(UsageQuerySchema.parse({
             period: { relative: '7days' }, agents: [], machines: ['m1', 'm2'], projects: [], sources: [], costBasis: 'reported',
-        })), '7days');
+        })));
         const slots = context.slots!;
         for (const [path, slot] of Object.entries(slots)) {
             expect(slot.label, path).toBe('widgetAdd.thisPage');
@@ -22,7 +22,7 @@ describe('the Usage page as widgets follow it', () => {
     });
     it('follows “This session” on a Session’s Usage page', async () => {
         const { usageWidgetSurfaceContext } = await import('./usageWidgetPageContext');
-        const context = usageWidgetSurfaceContext({ session: ['session-1'] }, '30days', 'session-1');
+        const context = usageWidgetSurfaceContext({ session: ['session-1'] }, 'session-1');
         expect(context.slots!.session!.label).toBe('usage.board.page.slotSession');
         expect(context.slots!.session!.offered).toBeUndefined();
     });

@@ -1,0 +1,225 @@
+import { artifactHtmlBundleFromBodyV1, type ArtifactHtmlBundleV1 } from '@happier-dev/plugin-sdk/ui';
+import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
+import { createDecodedBudget, DocumentArchive, UnsupportedDocument } from '../archive.js';
+import type { Preview, PreviewPage, PreviewPart } from '../preview.js';
+import { imageMime } from './image.js';
+import { attribute, descendants, element, elements, escapeHtml, packagePath, parseXml, textContent, type XmlElement } from './xml.js';
+
+type Budget = ReturnType<typeof createDecodedBudget>;
+
+async function xml(archive: DocumentArchive, path: string, budget: Budget, signal?: AbortSignal): Promise<XmlElement> {
+    return parseXml(await archive.text(path, budget, signal));
+}
+
+const style = `<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>:root{color-scheme:light dark}body{font:1rem/1.6 system-ui;margin:1.75rem;color:CanvasText;background:Canvas}
+main{max-width:70rem;margin:auto}img{max-width:100%;height:auto}table{border-collapse:collapse;min-width:100%}
+th,td{border:1px solid GrayText;padding:.2rem .55rem;text-align:start;vertical-align:top}p{white-space:pre-wrap}</style>`;
+
+function officeDocument(chunks: Iterable<string>, assets?: ArtifactHtmlBundleV1['files']): PreviewPage {
+    // XLSX cells can repeat one shared string many times after inflation. Bound that HTML
+    // before joining or encoding it, using the same ceiling as the selected document bytes.
+    const budget = createDecodedBudget();
+    const encoder = new TextEncoder();
+    const body: string[] = [];
+    for (const chunk of chunks) {
+        budget.remaining -= encoder.encode(chunk).length;
+        if (budget.remaining < 0) return { kind: 'unsupported', truncated: true };
+        body.push(chunk);
+    }
+    const bundle = artifactHtmlBundleFromBodyV1(`<!doctype html><html><head>${style}</head><body><main>${body.join('')}</main></body></html>`);
+    return { kind: 'document', bundle: {
+        ...bundle, ...(assets ? { files: { ...bundle.files, ...assets } } : {}), requestedCapabilities: { network: 'none' },
+    } };
+}
+
+async function relationships(archive: DocumentArchive, path: string, budget: Budget, signal?: AbortSignal): Promise<Map<string, string>> {
+    const slash = path.lastIndexOf('/') + 1;
+    const relPath = `${path.slice(0, slash)}_rels/${path.slice(slash)}.rels`;
+    const result = new Map<string, string>();
+    if (!archive.find(relPath)) return result;
+    for (const relation of elements(await xml(archive, relPath, budget, signal), 'Relationship')) {
+        const id = attribute(relation, 'Id');
+        const target = attribute(relation, 'Target');
+        if (id && target && attribute(relation, 'TargetMode') !== 'External') {
+            const member = packagePath(path, target);
+            if (member) result.set(id, member);
+        }
+    }
+    return result;
+}
+
+function enabled(node: XmlElement | undefined): boolean {
+    return node !== undefined && !['0', 'false', 'off'].includes(attribute(node, 'val') ?? '');
+}
+
+async function officeImages(archive: DocumentArchive, root: XmlElement, path: string, budget: Budget, signal?: AbortSignal) {
+    const images = new Map<string, string>();
+    const assets: ArtifactHtmlBundleV1['files'] = {};
+    const embeds = new Set([...descendants(root, 'blip')].map(node => attribute(node, 'embed')));
+    if (embeds.size > 0) {
+        const relations = await relationships(archive, path, budget, signal);
+        for (const id of embeds) {
+            const member = id ? relations.get(id) : undefined;
+            const entry = member ? archive.find(member) : undefined;
+            if (!id || !entry || entry.kind !== 'file') continue;
+            const read = await archive.read(entry, budget, signal);
+            if (read.truncated) return { truncated: true } as const;
+            const mime = imageMime(read.bytes);
+            if (!mime) continue;
+            const assetPath = `assets/image-${images.size + 1}`;
+            assets[assetPath] = { mime, contentBase64: encodeBase64(read.bytes, 'base64') };
+            images.set(id, assetPath);
+        }
+    }
+    return { truncated: false, images, assets } as const;
+}
+
+function* imageTags(node: XmlElement, images: ReadonlyMap<string, string>): Generator<string> {
+    for (const embed of descendants(node, 'blip')) {
+        const asset = images.get(attribute(embed, 'embed') ?? '');
+        if (asset) yield `<img src="${asset}" alt="">`;
+    }
+}
+
+function* wordParagraph(node: XmlElement, images: ReadonlyMap<string, string>): Generator<string> {
+    const styleName = attribute(elements(node, 'pPr').flatMap(properties => elements(properties, 'pStyle'))[0], 'val');
+    const heading = styleName?.match(/^Heading\s*([1-6])$/iu)?.[1];
+    const tag = heading ? 'h' + heading : styleName === 'Title' ? 'h1' : 'p';
+    yield `<${tag}>`;
+    for (const run of descendants(node, 'r')) {
+        const properties = element(run, 'rPr');
+        const tags = properties ? ([
+            ['b', 'strong'], ['i', 'em'], ['u', 'u'], ['strike', 's'],
+        ] as const).filter(([setting]) => enabled(element(properties, setting))).map(([, tag]) => tag) : [];
+        for (const inline of tags) yield `<${inline}>`;
+        for (const child of elements(run)) {
+            if (child.name === 't') yield escapeHtml(textContent(child));
+            if (child.name === 'br' || child.name === 'cr') yield '<br>';
+            if (child.name === 'tab') yield '\t';
+            if (child.name === 'drawing') yield* imageTags(child, images);
+        }
+        for (const inline of tags.reverse()) yield `</${inline}>`;
+    }
+    yield `</${tag}>`;
+}
+
+function* wordBlocks(node: XmlElement, images: ReadonlyMap<string, string>): Generator<string> {
+    for (const block of elements(node)) {
+        if (block.name === 'p') yield* wordParagraph(block, images);
+        if (block.name !== 'tbl') continue;
+        yield '<table><tbody>';
+        for (const row of elements(block, 'tr')) {
+            yield '<tr>';
+            for (const cell of elements(row, 'tc')) {
+                yield '<td>';
+                for (const paragraph of elements(cell, 'p')) yield* wordParagraph(paragraph, images);
+                yield '</td>';
+            }
+            yield '</tr>';
+        }
+        yield '</tbody></table>';
+    }
+}
+
+function column(cell: XmlElement, fallback: number): number {
+    const label = attribute(cell, 'r')?.match(/^([A-Z]+)\d+$/u)?.[1];
+    if (!label || label.length > 3) return fallback;
+    let value = 0;
+    for (const character of label) value = value * 26 + character.charCodeAt(0) - 64;
+    return value;
+}
+
+function* sheetTable(node: XmlElement, sharedStrings: readonly string[]): Generator<string> {
+    const data = element(node, 'sheetData');
+    if (!data) return;
+    yield '<table><tbody>';
+    for (const row of elements(data, 'row')) {
+        yield '<tr>';
+        let next = 1;
+        for (const cell of elements(row, 'c')) {
+            const gap = column(cell, next) - next;
+            if (gap === 1) yield '<td></td>';
+            if (gap > 1) yield `<td colspan="${gap}"></td>`;
+            next += Math.max(0, gap) + 1;
+            const cached = element(cell, 'v');
+            const value = cached ? textContent(cached) : '';
+            const type = attribute(cell, 't');
+            const label = type === 's' ? sharedStrings[Number(value)] ?? ''
+                : type === 'inlineStr' ? [...descendants(cell, 't')].map(textContent).join('')
+                    : type === 'b' ? value === '1' ? 'TRUE' : 'FALSE' : value;
+            yield `<td>${escapeHtml(label)}</td>`;
+        }
+        yield '</tr>';
+    }
+    yield '</tbody></table>';
+}
+
+function* slideBody(node: XmlElement, images: ReadonlyMap<string, string>): Generator<string> {
+    for (const paragraph of descendants(node, 'p')) {
+        const label = [...descendants(paragraph, 't')].map(textContent).join('');
+        if (label) yield `<p>${escapeHtml(label)}</p>`;
+    }
+    yield* imageTags(node, images);
+}
+
+type OfficePart = PreviewPart & { path: string };
+
+export async function previewOffice(
+    format: 'docx' | 'xlsx' | 'pptx',
+    archive: DocumentArchive,
+    signal?: AbortSignal,
+): Promise<Preview> {
+    const budget = createDecodedBudget();
+    const path = format === 'docx' ? 'word/document.xml'
+        : format === 'xlsx' ? 'xl/workbook.xml' : 'ppt/presentation.xml';
+    const parts: OfficePart[] = [];
+    if (!archive.find(path)) throw new UnsupportedDocument();
+    if (format === 'docx') {
+        parts.push({ id: 'document', label: { kind: 'document' }, path });
+    } else {
+        const document = await xml(archive, path, budget, signal);
+        const relations = await relationships(archive, path, budget, signal);
+        const items = format === 'xlsx' ? descendants(document, 'sheet') : descendants(document, 'sldId');
+        let index = 0;
+        for (const item of items) {
+            index += 1;
+            // Presentation IDs and relationship IDs can coexist on the same element.
+            const relationshipId = Object.entries(item.attributes).find(([name]) => name.endsWith(':id'))?.[1];
+            const selected = relationshipId ? relations.get(relationshipId) : undefined;
+            if (!selected) continue;
+            const label = format === 'xlsx'
+                ? attribute(item, 'name') || { kind: 'sheet' as const, number: index }
+                : { kind: 'slide' as const, number: index };
+            parts.push({ id: String(index), label, path: selected });
+        }
+    }
+    const byId = new Map(parts.map(part => [part.id, part.path]));
+    return {
+        parts,
+        async select(id, selectedSignal) {
+            const selected = byId.get(id);
+            if (!selected) return { kind: 'unsupported' };
+            try {
+                const budget = createDecodedBudget();
+                const current = await xml(archive, selected, budget, selectedSignal);
+                if (format !== 'xlsx') {
+                    const body = format === 'docx' ? element(current, 'body') : current;
+                    if (!body) return { kind: 'unsupported' };
+                    const resources = await officeImages(archive, body, selected, budget, selectedSignal);
+                    if (resources.truncated) return { kind: 'unsupported', truncated: true };
+                    const chunks = format === 'docx' ? wordBlocks(body, resources.images) : slideBody(body, resources.images);
+                    return officeDocument(chunks, resources.assets);
+                }
+                const sharedPath = 'xl/sharedStrings.xml';
+                const shared = archive.find(sharedPath)
+                    ? elements(await xml(archive, sharedPath, budget, selectedSignal), 'si')
+                        .map(item => [...descendants(item, 't')].map(textContent).join(''))
+                    : [];
+                return officeDocument(sheetTable(current, shared));
+            } catch {
+                return { kind: 'unsupported' };
+            }
+        },
+    };
+}

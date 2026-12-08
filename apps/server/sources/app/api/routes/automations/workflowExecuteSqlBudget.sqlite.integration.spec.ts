@@ -1,0 +1,323 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { randomUUID } from "node:crypto";
+import tweetnacl from "tweetnacl";
+import {
+    AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER,
+    PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1,
+    WORKFLOW_RUN_STORAGE_HTTP_PATH,
+} from "@happier-dev/protocol";
+import {
+    sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
+    sealWorkflowCheckpointStoredEnvelopeV1,
+    sealWorkflowProgressStoredEnvelopeV1,
+    serializeWorkflowStoredContentEnvelopeV1,
+} from "@happier-dev/protocol/workflows";
+
+import { db } from "@/storage/db";
+import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { materializeWorkflowAcceptedSnapshotFixture } from "@/testkit/workflowAcceptedSnapshot";
+import {
+    createSignedPluginInstallationPublisherHeader,
+    createTrustedMachineInstallation,
+} from "@/testkit/pluginInstallationPublisherTestkit";
+import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { enableMonitoring } from "@/app/api/utils/enableMonitoring";
+import { automationRoutes } from "@/app/api/routes/automations/automationRoutes";
+import {
+    automationAccountCurrentnessSelect,
+    deriveAutomationAccountCurrentnessWitness,
+} from "@/app/automations/automationAccountCurrentness";
+
+function parseSqlCount(header: unknown): number {
+    const match = /^orm=(\d+);sql=(\d+);tx=(\d+)$/u.exec(String(header ?? ""));
+    if (!match) {
+        throw new Error(`Missing or malformed x-happier-sql-stats header: ${String(header)}`);
+    }
+    return Number(match[2]);
+}
+
+describe("workflowExecute server SQL budgets (sqlite)", () => {
+    let harness: LightSqliteHarness;
+
+    beforeAll(async () => {
+        harness = await createLightSqliteHarness({
+            tempDirPrefix: "happier-wf-exec-sql-budget-",
+            env: {
+                HAPPIER_FEATURE_AUTOMATIONS__ENABLED: "1",
+                HAPPIER_SQL_TELEMETRY: "1",
+                HAPPIER_SQL_TELEMETRY_FINGERPRINTS: "1",
+            },
+        });
+    }, 120_000);
+
+    afterAll(async () => {
+        await harness.close();
+    });
+
+    it("measures and bounds physical SQL across workflowExecute claim and workflow-storage calls", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const machineId = `machine-${randomUUID()}`;
+        const installationId = `inst-${randomUUID()}`;
+        const keyPair = tweetnacl.sign.keyPair();
+        await createTrustedMachineInstallation({
+            accountId: account.id,
+            machineId,
+            installationId,
+            keyPair,
+        });
+        const witness = deriveAutomationAccountCurrentnessWitness(
+            await db.account.findUniqueOrThrow({
+                where: { id: account.id },
+                select: automationAccountCurrentnessSelect,
+            }),
+        )!;
+        const runId = randomUUID();
+        const rootId = randomUUID();
+        const childId = randomUUID();
+
+        const acceptedSnapshot = await materializeWorkflowAcceptedSnapshotFixture({
+            definition: {
+                version: 1,
+                inputs: [],
+                defaults: { agentTarget: { kind: "agent", identity: { pluginId: "happier.agent.codex", localId: "codex" } } },
+                blocks: [{ kind: "wait", id: "step_1", document: { text: "Do work", references: [], attachments: [] } }],
+            },
+            context: {
+                source: { kind: "inline" },
+                inputs: {},
+                machineId,
+                executionTarget: { kind: "session" },
+                workspaceTarget: { project: { machineId, directory: "/repo", checkoutRootPath: "/repo" } },
+                origin: { kind: "direct" },
+                authorization: { principal: { kind: "host" } },
+            },
+        });
+        const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+            mode: "plain",
+            binding: { v: 1, purpose: "accepted_snapshot", accountId: account.id, runId },
+            acceptedSnapshot,
+        }));
+        const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+            mode: "plain",
+            binding: { v: 1, purpose: "checkpoint", accountId: account.id, runId },
+            checkpoint: { kind: "happier.workflow-checkpoint.v1", rootRecordId: rootId, nextSequence: "1", frontier: { nextBlockOrdinal: 0, paused: false } },
+        }));
+        const checkpointEnvelope2 = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+            mode: "plain",
+            binding: { v: 1, purpose: "checkpoint", accountId: account.id, runId },
+            checkpoint: { kind: "happier.workflow-checkpoint.v1", rootRecordId: rootId, nextSequence: "2", frontier: { nextBlockOrdinal: 0, paused: false } },
+        }));
+        const checkpointEnvelope3 = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+            mode: "plain",
+            binding: { v: 1, purpose: "checkpoint", accountId: account.id, runId },
+            checkpoint: { kind: "happier.workflow-checkpoint.v1", rootRecordId: rootId, nextSequence: "2", frontier: { nextBlockOrdinal: 1, paused: false } },
+        }));
+        const rootProgressEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+            mode: "plain",
+            binding: { v: 1, purpose: "invocation_progress", accountId: account.id, runId, recordId: rootId, sequence: "0", parentRecordId: null, memberOrdinal: "0", attempt: "0" },
+            progress: { kind: "happier.workflow-progress.v1", invocationPath: { blockId: "$root", scope: [] }, blockKind: "root", attempt: "0", logicalInvocationRecordId: rootId },
+        }));
+        const rootProgressEnvelope2 = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+            mode: "plain",
+            binding: { v: 1, purpose: "invocation_progress", accountId: account.id, runId, recordId: rootId, sequence: "0", parentRecordId: null, memberOrdinal: "0", attempt: "0" },
+            progress: { kind: "happier.workflow-progress.v1", invocationPath: { blockId: "$root", scope: [] }, blockKind: "root", attempt: "0", logicalInvocationRecordId: rootId, result: "step_1_done" },
+        }));
+        const childPendingEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+            mode: "plain",
+            binding: { v: 1, purpose: "invocation_progress", accountId: account.id, runId, recordId: childId, sequence: "1", parentRecordId: rootId, memberOrdinal: "0", attempt: "0" },
+            progress: { kind: "happier.workflow-progress.v1", invocationPath: { blockId: "step_1", scope: [] }, blockKind: "wait", attempt: "0", logicalInvocationRecordId: childId, result: "pending" },
+        }));
+        const childRunningEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+            mode: "plain",
+            binding: { v: 1, purpose: "invocation_progress", accountId: account.id, runId, recordId: childId, sequence: "1", parentRecordId: rootId, memberOrdinal: "0", attempt: "0" },
+            progress: { kind: "happier.workflow-progress.v1", invocationPath: { blockId: "step_1", scope: [] }, blockKind: "wait", attempt: "0", logicalInvocationRecordId: childId, result: "running" },
+        }));
+        const childCompletedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+            mode: "plain",
+            binding: { v: 1, purpose: "invocation_progress", accountId: account.id, runId, recordId: childId, sequence: "1", parentRecordId: rootId, memberOrdinal: "0", attempt: "0" },
+            progress: { kind: "happier.workflow-progress.v1", invocationPath: { blockId: "step_1", scope: [] }, blockKind: "wait", attempt: "0", logicalInvocationRecordId: childId, result: "completed" },
+        }));
+
+        await withAuthenticatedTestApp(
+            (app) => {
+                enableMonitoring(app);
+                automationRoutes(app);
+            },
+            async (app) => {
+                const postSigned = async (label: string, path: string, payload: Record<string, unknown>, extraHeaders?: Record<string, string>) => {
+                    const header = createSignedPluginInstallationPublisherHeader({
+                        machineId,
+                        installationId,
+                        keyPair,
+                        method: "POST",
+                        path,
+                        body: payload,
+                        nonce: randomUUID(),
+                    });
+                    const response = await app.inject({
+                        method: "POST",
+                        url: path,
+                        headers: {
+                            "x-test-user-id": account.id,
+                            [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: header,
+                            ...extraHeaders,
+                        },
+                        payload,
+                    });
+                    expect(response.statusCode, `${label}: ${response.body}`).toBe(200);
+                    return {
+                        body: response.json(),
+                        sql: parseSqlCount(response.headers["x-happier-sql-stats"]),
+                        stats: String(response.headers["x-happier-sql-stats"]),
+                    };
+                };
+
+                const admitRes = await postSigned("admit", WORKFLOW_RUN_STORAGE_HTTP_PATH, {
+                    operation: "admit",
+                    publisherMachineId: machineId,
+                    runId,
+                    origin: { kind: "direct" },
+                    machineId,
+                    accountCurrentness: witness,
+                    acceptedEnvelope,
+                });
+
+                const claimRes = await postSigned("claim", "/v3/automations/runs/claim", {
+                    machineId,
+                    leaseDurationMs: 30_000,
+                    scope: "workflow",
+                }, {
+                    [AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER]: "1",
+                });
+                expect(claimRes.body.run?.id).toBe(runId);
+                expect(claimRes.body.workflowSnapshot?.run?.id).toBe(runId);
+                const attempt = claimRes.body.run.attempt as number;
+                let rev = claimRes.body.run.revision as number;
+
+                const initRes = await postSigned("initialize", WORKFLOW_RUN_STORAGE_HTTP_PATH, {
+                    operation: "initialize",
+                    publisherMachineId: machineId,
+                    runId,
+                    parentAttempt: attempt,
+                    expectedRevision: rev,
+                    accountCurrentness: witness,
+                    checkpointEnvelope,
+                    rootInvocation: { id: rootId, contentEnvelope: rootProgressEnvelope },
+                    rootLifecycle: "running",
+                });
+                rev = initRes.body.run.revision as number;
+
+                const admitInvRes = await postSigned("invocations.admit", WORKFLOW_RUN_STORAGE_HTTP_PATH, {
+                    operation: "invocations.admit",
+                    publisherMachineId: machineId,
+                    runId,
+                    parentAttempt: attempt,
+                    expectedRevision: rev,
+                    accountCurrentness: witness,
+                    checkpointEnvelope: checkpointEnvelope2,
+                    invocations: [{
+                        id: childId,
+                        sequence: "1",
+                        parentRecordId: rootId,
+                        memberOrdinal: "0",
+                        lifecycle: "pending",
+                        contentEnvelope: childPendingEnvelope,
+                    }],
+                });
+                rev = admitInvRes.body.parentRevision as number;
+
+                const factRunningRes = await postSigned("invocations.fact(running)", WORKFLOW_RUN_STORAGE_HTTP_PATH, {
+                    operation: "invocations.fact",
+                    publisherMachineId: machineId,
+                    runId,
+                    parentAttempt: attempt,
+                    accountCurrentness: witness,
+                    invocationId: childId,
+                    invocationAttempt: "0",
+                    expectedContentRevision: "0",
+                    expectedLifecycle: "pending",
+                    lifecycle: "running",
+                    contentEnvelope: childRunningEnvelope,
+                });
+
+                const factCompletedRes = await postSigned("invocations.fact(completed+frontier+root)", WORKFLOW_RUN_STORAGE_HTTP_PATH, {
+                    operation: "invocations.fact",
+                    publisherMachineId: machineId,
+                    runId,
+                    parentAttempt: attempt,
+                    accountCurrentness: witness,
+                    invocationId: childId,
+                    invocationAttempt: "0",
+                    expectedContentRevision: "1",
+                    expectedLifecycle: "running",
+                    lifecycle: "completed",
+                    contentEnvelope: childCompletedEnvelope,
+                    frontier: {
+                        expectedParentRevision: rev,
+                        checkpointEnvelope: checkpointEnvelope3,
+                    },
+                    rootProgress: {
+                        invocationId: rootId,
+                        invocationAttempt: "0",
+                        expectedContentRevision: "0",
+                        expectedLifecycle: "running",
+                        contentEnvelope: rootProgressEnvelope2,
+                    },
+                });
+                rev = factCompletedRes.body.parentRevision as number;
+
+                const transitionRes = await postSigned("transition(succeeded)", WORKFLOW_RUN_STORAGE_HTTP_PATH, {
+                    operation: "transition",
+                    publisherMachineId: machineId,
+                    runId,
+                    parentAttempt: attempt,
+                    expectedRevision: rev,
+                    accountCurrentness: witness,
+                    state: "succeeded",
+                    checkpointEnvelope: checkpointEnvelope3,
+                    resultEnvelope: null,
+                    settleCustodyWhenClear: true,
+                    invocationTransitions: [{
+                        id: rootId,
+                        expectedLifecycle: "running",
+                        lifecycle: "completed",
+                        expectedContentRevision: "1",
+                    }],
+                });
+
+                const getRes = await postSigned("get", WORKFLOW_RUN_STORAGE_HTTP_PATH, {
+                    operation: "get",
+                    runId,
+                });
+
+                const emptyClaimRes = await postSigned("claim(empty)", "/v3/automations/runs/claim", {
+                    machineId,
+                    leaseDurationMs: 30_000,
+                    scope: "workflow",
+                }, {
+                    [AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER]: "1",
+                });
+                expect(emptyClaimRes.body.run).toBeNull();
+
+                // Assert strict post-optimization physical SQL budgets (includes 5-SQL homeSettings middleware per request)
+                expect(admitRes.sql).toBeLessThanOrEqual(25);
+                expect(claimRes.sql).toBeLessThanOrEqual(21);
+                expect(initRes.sql).toBeLessThanOrEqual(23);
+                expect(admitInvRes.sql).toBeLessThanOrEqual(17);
+                expect(factRunningRes.sql).toBeLessThanOrEqual(21);
+                expect(factCompletedRes.sql).toBeLessThanOrEqual(24);
+                expect(transitionRes.sql).toBeLessThanOrEqual(26);
+                expect(getRes.sql).toBeLessThanOrEqual(15);
+                expect(emptyClaimRes.sql).toBeLessThanOrEqual(14);
+                expect(claimRes.body.workflowSnapshot?.keyCensus?.ownerAccountId).toBe(account.id);
+                expect(claimRes.body.workflowSnapshot?.keyCensus?.encryptionMode).toBe("plain");
+                expect(claimRes.body.workflowSnapshot?.run?.state).toBe("claimed");
+                expect(claimRes.body.workflowSnapshot?.run?.revision).toBe(claimRes.body.run.revision);
+                expect(initRes.body.run.state).toBe("running");
+                expect(transitionRes.body.state).toBe("succeeded");
+                expect(transitionRes.body.workflowCustodyState).toBe("settled");
+                expect(getRes.body.run.state).toBe("succeeded");
+            },
+        );
+    }, 60_000);
+});

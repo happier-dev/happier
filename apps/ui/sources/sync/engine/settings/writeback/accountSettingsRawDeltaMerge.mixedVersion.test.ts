@@ -1,8 +1,21 @@
 import { describe, expect, it } from 'vitest';
+import { ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION } from '@happier-dev/protocol/account/settings/accountSettings';
 
 import { mergePendingSettingsIntoRawBaseline } from './accountSettingsRawDeltaMerge';
 
 describe('account settings raw delta merge mixed-version preservation', () => {
+    it('preserves the released commit-message Agent choice as a runner when saving an unrelated preference', () => {
+        const merged = mergePendingSettingsIntoRawBaseline({
+            rawBaseline: { scmCommitMessageGeneratorBackendId: 'codex' },
+            pendingSettings: { showLineNumbers: true },
+            normalizeForPersistedStorage: raw => ({ value: raw, changed: false }),
+        });
+        expect(merged.outgoingRaw).toMatchObject({ scmCommitMessageGeneratorRunnerV1: {
+            modelSelection: { agentTargetKey: 'agent:happier.agent.codex/codex' },
+        }, showLineNumbers: true });
+        expect(merged.outgoingRaw).not.toHaveProperty('scmCommitMessageGeneratorBackendId');
+    });
+
     it('refuses recovered pending entity and retired-alias writers while preserving original raw sources', () => {
         const rawBaseline = { profiles: [{ id: 'original' }], secretBindingsByProfileId: { original: { TOKEN: 'source' } },
             inferenceOpenAIKey: 'untransferred-source', remoteHostsV1: [{ id: 'original-host' }] };
@@ -126,7 +139,7 @@ describe('account settings raw delta merge mixed-version preservation', () => {
         });
 
         expect(merged.outgoingRaw).toEqual({
-            schemaVersion: 6,
+            schemaVersion: ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION,
             analyticsOptOut: true,
             providerSettingsV1,
             connectedAccountPurposeBindingsV1,
@@ -155,7 +168,7 @@ describe('account settings raw delta merge mixed-version preservation', () => {
 
         expect(merged.pendingRaw).toEqual({});
         expect(merged.outgoingRaw).toEqual({
-            schemaVersion: 7,
+            schemaVersion: ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION,
             secretBindingsByProfileId: {
                 'opaque-profile': opaqueCarrier,
                 'current-profile': { OPENAI_API_KEY: 'secret-current' },
@@ -201,7 +214,7 @@ describe('account settings raw delta merge mixed-version preservation', () => {
             favoriteModelSelectionsV1,
         });
         expect(merged.outgoingRaw).toEqual({
-            schemaVersion: 7,
+            schemaVersion: ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION,
             favoriteModelSelectionsV1,
             lastEngineSelectionsByScopeV1,
         });

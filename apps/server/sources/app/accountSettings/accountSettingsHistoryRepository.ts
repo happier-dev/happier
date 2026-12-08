@@ -1,4 +1,8 @@
-import type { TransactionClient } from "@/storage/prisma";
+import { randomUUID } from "node:crypto";
+
+import { getDbProviderFromEnv, type TransactionClient } from "@/storage/prisma";
+import { readStoredTextByteLength } from "@/storage/storedContent";
+import { storageSql, storedDateTimestamp } from "@/storage/storageSql";
 import {
     AccountSettingsV2HistoryMutationRequestSchema,
     type AccountSettingsV2HistoryMutationRequest,
@@ -9,13 +13,18 @@ import { listTransferredProfileIdsV1, PROFILE_TRANSFERRED_SOURCE_ROOTS_V1 } from
 import { sameStrictJsonValue } from "@happier-dev/protocol/json/strictJsonValue";
 import type { AccountSettingsStoredContentEnvelope } from "@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope";
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
+import { readAccountScopedWritePolicyRejectionInTx } from "@/app/encryption/accountScopedWritePolicy";
 import { readProfileTransferControlInTx } from "@/app/account/profiles/profileTransferControl";
 import { validateSavedSecretHistoryTransferProofsInTx } from "@/app/account/savedSecrets/savedSecretResourceService";
 import { readPromptLibraryRowInTx } from "@/app/account/prompts/promptLibraryRows";
 import { PROMPT_LIBRARY_RETAINED_ROOTS_V1 } from "@happier-dev/protocol/prompts/library/promptLibraryCatalogV1";
 import { PlainAccountSettingsStorageUnavailableError, storePlainAccountSettingsDbValue } from "@/app/encryption/accountSettingsStorage";
 import { readConnectedAccountCatalogRowInTx } from "@/app/account/connectedAccounts/configurationRows";
-import { parseConnectedAccountCatalogMigrationContentV1 } from "@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1";
+import {
+    CONNECTED_ACCOUNT_CATALOG_RETAINED_ROOTS_V1,
+    CONNECTED_ACCOUNT_CATALOG_TRANSFERRED_ROOTS_V1,
+    parseConnectedAccountCatalogMigrationContentV1,
+} from "@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1";
 import { readProviderConnectionsRowInTx } from "@/app/account/providers/connectionRows";
 import { parseProviderConnectionsMigrationContentV1 } from "@happier-dev/protocol/providers/connections/connectionRowsV1";
 import { readMcpServerCatalogRowInTx } from "@/app/account/mcp/serverRows";
@@ -34,7 +43,9 @@ import {
     resolveAccountSettingsHistoryLimitFromEnv,
 } from "./accountSettingsHistoryConfig";
 import {
+    classifyAccountSettingsSnapshotContent,
     resolveAccountSettingsSnapshotContentKind,
+    encodeAccountSettingsSnapshotDbValue,
     accountSettingsSnapshotToContent,
     type AccountSettingsSnapshotEncryptionMode,
 } from "./accountSettingsHistoryContent";
@@ -56,7 +67,7 @@ export async function mutateAccountSettingsHistorySnapshotInTx(input: Readonly<{
     const parsed = AccountSettingsV2HistoryMutationRequestSchema.safeParse(input.mutation);
     if (!parsed.success) return { status: "invalid_content" };
     const mutation = parsed.data;
-    const fence = await acquireAccountEncryptionTransitionFenceInTx(input.tx, input.accountId, "content");
+    const fence = await acquireAccountEncryptionTransitionFenceInTx(input.tx, input.accountId, "content", { includeSettings: true });
     if (fence.status !== "ready") return { status: "storage_unavailable" };
     const expected = mutation.expectedEncryptionCurrentness;
     if (fence.account.settingsVersion !== mutation.expectedSettingsVersion
@@ -75,7 +86,7 @@ export async function mutateAccountSettingsHistorySnapshotInTx(input: Readonly<{
     });
     if (!snapshot) return { status: "not_found" };
     const where = { accountId: input.accountId, version: input.version,
-        encryptionMode: snapshot.encryptionMode, settingsDbValue: snapshot.settingsDbValue };
+        encryptionMode: snapshot.encryptionMode, settingsDbValue: snapshot.settingsDbValue, settingsDbValueBytes: snapshot.settingsDbValueBytes };
     if (mutation.operation.kind === "purge") {
         const deleted = await input.tx.accountSettingsSnapshot.deleteMany({ where });
         return { status: deleted.count === 1 ? "applied" : "conflict" };
@@ -136,11 +147,12 @@ export async function mutateAccountSettingsHistorySnapshotInTx(input: Readonly<{
     for (const key of ["configurations", "purposes"] as const) {
         const expectedRevision = key === "configurations" ? privateRevisions.connectedConfigurations : privateRevisions.connectedPurposes;
         if (expectedRevision === undefined) continue;
-        const root = key === "configurations" ? "connectedAccountServiceConfigurationsV1" : "connectedAccountPurposeBindingsV1";
+        const root = CONNECTED_ACCOUNT_CATALOG_RETAINED_ROOTS_V1[key];
         const row = await readConnectedAccountCatalogRowInTx(input.tx, { accountId: input.accountId, key });
         const refusal = admitPrivateRow(root, expectedRevision, row, content =>
             parseConnectedAccountCatalogMigrationContentV1(content, key) !== null);
         if (refusal) return refusal;
+        CONNECTED_ACCOUNT_CATALOG_TRANSFERRED_ROOTS_V1[key].forEach(sourceRoot => privateRoots.add(sourceRoot));
     }
     if (privateRevisions.remoteHosts !== undefined) {
         if (!operation.removedRoots.includes('remoteHostsV1')) return { status: 'invalid_content' };
@@ -251,11 +263,14 @@ export async function mutateAccountSettingsHistorySnapshotInTx(input: Readonly<{
     // needs an admitted destination domain; exact history CAS alone is not cleanup authority.
     if (current?.t === "encrypted" && !claimsProfiles && promptKeys.length === 0
         && (operation.savedSecretTransfers?.length ?? 0) === 0 && roleTransfers === undefined && privateRoots.size === 0) return { status: "invalid_content" };
-    // Recorded mode, not the Account's current mode, owns retained snapshot storage.
+    if (next?.t === "encrypted" && await readAccountScopedWritePolicyRejectionInTx(input.tx, input.accountId, fence, {
+        kind: "account_settings", ciphertext: next.c,
+    })) return { status: "conflict" };
+    // Retained snapshots keep their recorded storage mode.
     const settingsDbValue = next?.t === "plain" ? storePlainAccountSettingsDbValue({ accountId: input.accountId, content: next })
         : next?.t === "encrypted" ? next.c : null;
     const updated = await input.tx.accountSettingsSnapshot.updateMany({ where, data: {
-        settingsDbValue, contentKind: resolveAccountSettingsSnapshotContentKind({ encryptionMode: snapshot.encryptionMode, settingsDbValue }),
+        ...encodeAccountSettingsSnapshotDbValue({ encryptionMode: snapshot.encryptionMode, settingsDbValue }), contentKind: resolveAccountSettingsSnapshotContentKind({ encryptionMode: snapshot.encryptionMode, settingsDbValue }),
     } });
     return { status: updated.count === 1 ? "applied" : "conflict" };
 }
@@ -286,21 +301,68 @@ async function ensureAccountSettingsSnapshot(
     tx: TransactionClient,
     snapshot: AccountSettingsSnapshotInput,
 ): Promise<void> {
-    await tx.accountSettingsSnapshot.upsert({
-        where: {
-            accountId_version: {
-                accountId: snapshot.accountId,
-                version: snapshot.version,
-            },
-        },
-        create: {
-            accountId: snapshot.accountId,
-            version: snapshot.version,
-            settingsDbValue: snapshot.settingsDbValue,
-            encryptionMode: snapshot.encryptionMode,
-            contentKind: resolveAccountSettingsSnapshotContentKind(snapshot),
-        },
-        update: {},
+    const data = {
+        accountId: snapshot.accountId,
+        version: snapshot.version,
+        ...encodeAccountSettingsSnapshotDbValue(snapshot),
+        encryptionMode: snapshot.encryptionMode,
+        contentKind: resolveAccountSettingsSnapshotContentKind(snapshot),
+    };
+    // Retained history may already have been normalized by its exact-content
+    // CAS. Recording a Settings write must never replace that existing row.
+    if (getDbProviderFromEnv(process.env, "postgres") === "sqlite") {
+        // SQLite's Prisma delegate does not support createMany.skipDuplicates.
+        await tx.$executeRaw`
+            INSERT INTO "AccountSettingsSnapshot"
+                ("id", "accountId", "version", "settingsDbValue", "settingsDbValueBytes", "encryptionMode", "contentKind")
+            VALUES (${randomUUID()}, ${data.accountId}, ${data.version}, ${data.settingsDbValue}, ${data.settingsDbValueBytes}, ${data.encryptionMode}, ${data.contentKind})
+            ON CONFLICT ("accountId", "version") DO NOTHING
+        `;
+        return;
+    }
+    await tx.accountSettingsSnapshot.createMany({
+        data,
+        skipDuplicates: true,
+    });
+}
+
+type SnapshotLengthRow = Readonly<{
+    id: string;
+    version: number;
+    createdAt: Date | bigint | number | string;
+    encryptionMode: string;
+    settingsDbValue: string | null;
+    legacyTextLength: number | bigint | null;
+    ciphertextLength: number | bigint | null;
+}>;
+
+function readSnapshotLengthsInTx(tx: TransactionClient, accountId: string): Promise<SnapshotLengthRow[]> {
+    const { sql, identifier: name, bytes, textBytes } = storageSql();
+    const text = name("settingsDbValue");
+    const ciphertext = name("settingsDbValueBytes");
+    return tx.$queryRaw<SnapshotLengthRow[]>(sql.sql`
+        SELECT ${name("id")}, ${name("version")}, ${name("createdAt")}, ${name("encryptionMode")},
+            CASE WHEN ${ciphertext} IS NULL THEN NULL ELSE ${text} END AS ${name("settingsDbValue")},
+            CASE WHEN ${ciphertext} IS NULL THEN ${textBytes("settingsDbValue")} ELSE NULL END AS ${name("legacyTextLength")},
+            ${bytes("settingsDbValueBytes")} AS ${name("ciphertextLength")}
+        FROM ${name("AccountSettingsSnapshot")}
+        WHERE ${name("accountId")} = ${accountId}
+        ORDER BY ${name("version")} DESC, ${name("createdAt")} DESC
+    `);
+}
+
+function readSnapshotLength(row: SnapshotLengthRow): number {
+    return readStoredTextByteLength(row.settingsDbValue, row.legacyTextLength, row.ciphertextLength);
+}
+
+export async function listAccountSettingsSnapshotMetadataInTx(tx: TransactionClient, accountId: string) {
+    return (await readSnapshotLengthsInTx(tx, accountId)).map(row => {
+        let byteLength = 0;
+        const contentKind = classifyAccountSettingsSnapshotContent(row.encryptionMode, () => {
+            byteLength = readSnapshotLength(row);
+            return byteLength > 0;
+        });
+        return { version: Number(row.version), createdAt: new Date(storedDateTimestamp(row.createdAt)).toISOString(), contentKind, byteLength };
     });
 }
 
@@ -308,23 +370,13 @@ async function pruneAccountSettingsSnapshots(
     tx: TransactionClient,
     params: Readonly<{ accountId: string; limit: number }>,
 ): Promise<void> {
-    const snapshots = await tx.accountSettingsSnapshot.findMany({
-        where: { accountId: params.accountId },
-        orderBy: [
-            { version: "desc" },
-            { createdAt: "desc" },
-        ],
-        select: {
-            id: true,
-            settingsDbValue: true,
-        },
-    });
+    const snapshots = await readSnapshotLengthsInTx(tx, params.accountId);
     const stale: string[] = [];
     let retainedCount = 0;
     let retainedBytes = 0;
     let pruningOlderSnapshots = false;
     for (const snapshot of snapshots) {
-        const snapshotBytes = Buffer.byteLength(snapshot.settingsDbValue ?? "", "utf8");
+        const snapshotBytes = readSnapshotLength(snapshot);
         if (
             // Snapshots are newest first: once one cannot stay, retaining an older
             // row would create a hole instead of one contiguous newest suffix.

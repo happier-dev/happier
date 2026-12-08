@@ -1,7 +1,9 @@
 import * as React from 'react';
 
-import type { PersistedBackendTargetRefV2, SessionModelSelectionV1 } from '@happier-dev/protocol';
+import type { PersistedBackendTargetRefV2} from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import type { NewSessionDraftAgentIntent } from '@happier-dev/protocol/actions/appShellActionFamily';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
+import type { RuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import {
     projectAgentConnectedAccountPurposeDefaultsToSessionBindings,
     resolveAgentConnectedAccountPurposeDefaults,
@@ -14,12 +16,13 @@ import {
     type NewSessionEngineOptionDetailProps,
 } from '@/components/sessions/new/components/NewSessionEngineOptionDetail';
 import { resolveNewSessionModelCapabilityProbeContext } from '@/components/sessions/new/modules/newSessionCapabilityProbeContext';
+import { SessionModelRoutingHint } from '@/components/sessions/modelPicker/SessionModelRoutingHint';
 import type { OptionPickerProbeState } from '@/components/sessions/pickers/OptionPickerOverlay';
 import type { FavoriteModelSelectionV1 } from '@/sync/domains/models/favoriteModelSelections';
-import type { Settings } from '@/sync/domains/settings/settings';
 import type { SessionModelPickerExperimentalConfirmationController } from '@/components/sessions/modelPicker/SessionModelPicker';
 import type { FavoriteModelTogglePayload } from '@/components/sessions/new/hooks/screenModel/newSessionFavoriteModelsPickerOption';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useConnectedAccountCatalog } from '@/sync/store/settings/useConnectedAccountCatalog';
 
 /**
@@ -28,28 +31,21 @@ import { useConnectedAccountCatalog } from '@/sync/store/settings/useConnectedAc
  * New Session projects this into authoring state; the in-session picker keeps it
  * as the target-Agent part of an armed continuation until the message is sent.
  */
-export type SessionAgentPickerSelection = Readonly<{
-    modelId: string;
-    modelSelection?: SessionModelSelectionV1 | null;
-    /**
-     * What the pane called {@link modelId}, or null while the row is still on the
-     * Agent's own settings. Carried rather than re-derived so the composer's engine
-     * chip can name an armed model in the exact words the reader just selected.
-     */
-    modelLabel?: string | null;
-    sessionModeId: string | null;
-    configOverrides: Readonly<Record<string, string>>;
-}>;
+export type SessionAgentPickerSelection = Readonly<Extract<NewSessionDraftAgentIntent, { kind: 'picker' }>['selection']>;
 
 type SessionAgentPickerDetailContentParams = Readonly<{
     backendTarget: PersistedBackendTargetRefV2;
     agentCatalogEntry: ResolvedAgentCatalogEntry;
     runtimeCarrierAgentId?: string | null;
     selectedMachineId: string | null;
+    accountScope?: ServerAccountScope | null;
     capabilityServerId: string;
     cwd: string | null;
-    settings: Settings;
+    settings: Readonly<Record<string, unknown>>;
     connectedServices?: ConnectedServiceBindingsV2 | null;
+    includeProviderConnectedAccounts?: boolean;
+    selectedProfileId?: string | null;
+    runtimeDescriptorV1?: RuntimeDescriptorV1 | null;
     refreshProbe?: OptionPickerProbeState | null;
     /**
      * One short line under the section label saying what choosing here means on
@@ -57,9 +53,13 @@ type SessionAgentPickerDetailContentParams = Readonly<{
      * that the conversation carries over and nothing is sent yet.
      */
     modelSummary?: string;
+    /** Several Sessions that run different models: no model reads as chosen, and the running line says Mixed. */
+    mixedSelection?: NewSessionEngineOptionDetailProps['mixedSelection'];
     selection: SessionAgentPickerSelection;
+    reconcileSelection?: NewSessionEngineOptionDetailProps['reconcileSelection'];
     favoriteModelSelections?: readonly FavoriteModelSelectionV1[];
     onToggleFavoriteModel?: (model: FavoriteModelTogglePayload) => void;
+    onUpdateFavoriteModelReasoningEffort?: NewSessionEngineOptionDetailProps['onUpdateFavoriteModelReasoningEffort'];
     favoriteEngine?: Readonly<{
         favorite: boolean;
         onToggle: () => void;
@@ -87,17 +87,20 @@ function SessionAgentPickerDetailContent(params: SessionAgentPickerDetailContent
         ?? parseQualifiedPluginContributionKey(params.agentCatalogEntry.qualifiedId);
     const connectedServices = consumer && connectedAccountPurposeBindings
         ? projectAgentConnectedAccountPurposeDefaultsToSessionBindings(resolveAgentConnectedAccountPurposeDefaults({
-            settings: params.settings,
             purposeBindings: connectedAccountPurposeBindings,
-            agentId: params.agentCatalogEntry.agentId,
             consumer,
             declarations: params.agentCatalogEntry.connectedAccounts,
         }))
         : null;
     const capabilityProbeContext = resolveNewSessionModelCapabilityProbeContext({
         backendTarget: params.backendTarget,
+        modelId: params.selection.modelId,
         settings: params.settings,
         runtimeCarrierAgentId: params.runtimeCarrierAgentId ?? null,
+        machineId: params.selectedMachineId,
+        accountScope: params.accountScope,
+        selectedProfileId: params.selectedProfileId,
+        runtimeDescriptorV1: params.runtimeDescriptorV1,
         connectedServices: 'connectedServices' in params ? params.connectedServices : connectedServices,
     });
 
@@ -109,14 +112,27 @@ function SessionAgentPickerDetailContent(params: SessionAgentPickerDetailContent
             capabilityServerId={params.capabilityServerId}
             cwd={params.cwd}
             capabilityProbeContext={capabilityProbeContext}
+            connectedServices={'connectedServices' in params ? params.connectedServices : connectedServices}
+            includeProviderConnectedAccounts={params.includeProviderConnectedAccounts}
             refreshProbe={params.refreshProbe}
             modelSummary={params.modelSummary}
+            modelRoutingHint={params.agentCatalogEntry.connectedAccounts.length > 0 ? (
+                <SessionModelRoutingHint
+                    entry={params.agentCatalogEntry}
+                    machineId={params.selectedMachineId}
+                    serverId={params.capabilityServerId}
+                    accountScope={params.accountScope}
+                />
+            ) : undefined}
+            mixedSelection={params.mixedSelection}
             selectedModelId={params.selection.modelId}
             selectedModelSelection={params.selection.modelSelection ?? null}
             selectedSessionModeId={params.selection.sessionModeId}
             selectedConfigOverrides={params.selection.configOverrides}
+            reconcileSelection={params.reconcileSelection}
             favoriteModelSelections={params.favoriteModelSelections ?? []}
             onToggleFavoriteModel={params.onToggleFavoriteModel}
+            onUpdateFavoriteModelReasoningEffort={params.onUpdateFavoriteModelReasoningEffort}
             favoriteEngine={params.favoriteEngine}
             {...(params.providerProjection ? { providerProjection: params.providerProjection } : {})}
             teamModels={params.teamModels}

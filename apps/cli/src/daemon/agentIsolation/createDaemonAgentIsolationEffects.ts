@@ -1,0 +1,73 @@
+import { join } from 'node:path';
+import { getFirstPartyComponentCatalogEntry, resolveFirstPartyInstallLayout, resolveManagedCliReleaseChannelSync } from '@happier-dev/cli-common/firstPartyRuntime';
+import { getMachineAdminAccessV1 } from '@happier-dev/protocol/machines/adminAccessV1';
+import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
+import type { ApiMachineClient } from '@/api/apiMachine';
+import type { DaemonMachineAdminAccessRoutes } from '@/rpc/handlers/daemonMachineAdminAccess';
+import { logger } from '@/ui/logger';
+import { isCanonicalAbsolutePathInsideRoot, resolveHomeDirFromEnvironment } from '@/utils/path/expandHomeDirPath';
+import type { LiveWorkProducerV1 } from '../lifecycle/managedActivity';
+import type { AgentIsolationEffectDependencies } from './agentIsolationProvisioner';
+import { resolveAgentIsolationMemberCliRuntime } from './memberCliRuntime';
+
+/** The daemon's exact-Machine metadata and Workspace census remain authorities. */
+export function createDaemonAgentIsolationEffects(input: Readonly<{
+  getMachineClient(): Pick<ApiMachineClient, 'getMachineMetadataSnapshot' | 'compareAndSwapMachineMetadata' | 'publishAgentIsolationStatus' | 'getAgentIsolationSnapshot'> | null;
+  adminAccess: Pick<DaemonMachineAdminAccessRoutes, 'target' | 'observer'>;
+  readRoots: AgentIsolationEffectDependencies['readRoots'];
+  trackedSessions: ReadonlyMap<number, unknown>;
+  sessionChanges?: Pick<LiveWorkProducerV1, 'subscribe'>;
+  protectedRoots: readonly string[];
+  privateRoots: readonly string[];
+  legacyPluginCodeRoot?: string;
+  releaseChannel?: PublicReleaseRingId;
+  readMemberBindingScope?: AgentIsolationEffectDependencies['readMemberBindingScope'];
+}>): AgentIsolationEffectDependencies {
+  const channel = input.releaseChannel
+    ?? resolveManagedCliReleaseChannelSync({ processEnv: process.env, argv: process.argv }).ringId;
+  const layout = resolveFirstPartyInstallLayout({ componentId: 'happier-cli', channel });
+  const installedCli = join(layout.currentPath, getFirstPartyComponentCatalogEntry('happier-cli').binaryRelativePath);
+  const mutagenLayout = resolveFirstPartyInstallLayout({ componentId: 'mutagen-engine', channel });
+  const memberCliRuntime = process.platform === 'linux'
+    ? resolveAgentIsolationMemberCliRuntime(installedCli, { sourceMutagenInstallRoot: mutagenLayout.installRoot })
+    : undefined;
+  const sharedCliRuntime = memberCliRuntime && [...input.privateRoots, resolveHomeDirFromEnvironment()]
+    .some(root => isCanonicalAbsolutePathInsideRoot(root, installedCli)) ? memberCliRuntime : undefined;
+  input.sessionChanges?.subscribe(() => {
+    if (input.trackedSessions.size !== 0) return;
+    const client = input.getMachineClient();
+    if (!client) return;
+    void client.publishAgentIsolationStatus({ kind: 'disabled' }, state => {
+      const current = client.getAgentIsolationSnapshot();
+      // Evaluate in the publication drain: a queued retirement cannot overwrite
+      // a later Apply, an enabled policy, or another runtime's retained status.
+      return input.trackedSessions.size === 0 && !current.enabled
+        && current.status.kind === 'applying' && current.status.phase === 'runtime_replacement'
+        && state.agentIsolation?.kind === 'applying' && state.agentIsolation.phase === 'runtime_replacement';
+    }).catch(() => logger.warnLocalFile('[agentIsolation] Failed to publish retired runtime status'));
+  });
+  return { platform: process.platform, installedCli, memberCliRuntime, sharedCliRuntime, legacyPluginCodeRoot: input.legacyPluginCodeRoot, readRoots: input.readRoots, nativeReadiness: { privateRoots: input.privateRoots },
+    // Retained entries remain in custody until the existing exit observer
+    // finishes retirement. A requested stop, pause or unknown identity is live.
+    readSessionsToReplace: () => input.trackedSessions.size,
+    protectedRoots: memberCliRuntime ? [...input.protectedRoots, memberCliRuntime.root] : input.protectedRoots,
+    readMemberBindingScope: input.readMemberBindingScope,
+    readDaemonObservation: () => input.adminAccess.observer.read(),
+    elevation: { get installationId() { return input.adminAccess.target()?.installationId ?? ''; }, installedCli,
+      readPolicy: async () => {
+        const current = await getMachineAdminAccessV1({
+          read: async () => input.getMachineClient()?.getMachineMetadataSnapshot() ?? { status: 'unavailable' },
+          compareAndSwap: async () => ({ status: 'unavailable' }),
+        });
+        if (current.status !== 'ready') throw new Error('machine_admin_access_policy_unavailable');
+        return current.policy;
+      },
+      observe: async () => (await input.adminAccess.observer.inspect()).observation,
+    },
+    publishStatus: async status => {
+      const client = input.getMachineClient();
+      if (!client) throw new Error('machine_agent_isolation_publication_unavailable');
+      await client.publishAgentIsolationStatus(status);
+    },
+  };
+}

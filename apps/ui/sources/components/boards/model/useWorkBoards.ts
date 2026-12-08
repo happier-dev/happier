@@ -13,24 +13,73 @@ import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccoun
 import { apiSocket } from '@/sync/api/session/apiSocket';
 import { InvalidateSync } from '@/utils/sessions/sync';
 import { parseToken } from '@/utils/auth/parseToken';
-import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
+import { createLazyDefaultActionExecutor as createDefaultActionExecutor } from '@/sync/ops/actions/lazyDefaultActionExecutor';
 import { classifyWidgetDefinitionCommandResult } from '@/components/widgets/definitions/widgetDefinitionCommands';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { randomUUID } from '@/platform/randomUUID';
 import { t } from '@/text';
 import { createWorkBoardUiActionPort, type WorkBoardEntityContext } from './workBoardEntityDrop';
-import { createWorkBoardAccountStore } from './workBoardAccountStore';
+import { createWorkBoardAccountStore, type WorkBoardRetainedSummaries } from './workBoardAccountStore';
+import { loadWorkBoardSummariesWarmCache, saveWorkBoardSummariesWarmCache } from '@/sync/domains/state/warmCachePersistence';
 import { projectDisplayedWorkBoards, type WorkBoardSaveOutcome, type WorkBoardSaveQueue, type WorkBoardSaveState } from './workBoardSaveQueue';
-import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isDemoRuntimeInstalled } from '@/sync/domains/state/demoRuntimeInstallation';
+import { isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
+import { presentDemoUnavailableNotice } from '@/components/ui/surfaces/demoUnavailablePresentation';
+import type { UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 
 export type WorkBoardUiSaveQueue = Omit<WorkBoardSaveQueue, 'dispatch'> & Readonly<{
-    dispatch(intent: WorkBoardIntentV1, confirmation?: ActionExecutorContext['presentUserConfirmation']): Promise<WorkBoardSaveOutcome>;
+    dispatch(intent: WorkBoardIntentV1, operation?: Pick<UiActionOperation, 'confirmed'>): Promise<WorkBoardSaveOutcome>;
 }>;
 
-type MountedBoards = ReturnType<typeof createWorkBoardAccountStore> & Readonly<{ retain(demand: string): () => void; isCurrent(): boolean }>;
+type MountedBoards = ReturnType<typeof createWorkBoardAccountStore> & Readonly<{
+    retain(demand: string): () => void;
+    isCurrent(): boolean;
+    acceptActionAcknowledgement?: (board: WorkBoardV1) => void;
+}>;
 const stores = new WeakMap<ActiveServerAccountScopeLifetime, WeakMap<AuthCredentials, MountedBoards>>();
+const demoStores = new WeakMap<ActiveServerAccountScopeLifetime, MountedBoards>();
 const refuse = async (): Promise<never> => { throw new Error('Board Account unavailable'); };
-const unavailable = createWorkBoardAccountStore({ read: refuse, list: refuse, create: refuse, update: refuse, delete: refuse }, () => false);
+const unavailableTransport = { read: refuse, list: refuse, create: refuse, update: refuse, delete: refuse };
+const unavailable = createWorkBoardAccountStore(unavailableTransport, () => false);
+
+function getDemoBoardStore(lifetime: ActiveServerAccountScopeLifetime): MountedBoards {
+    const existing = demoStores.get(lifetime);
+    if (existing) return existing;
+    const executor = createDefaultActionExecutor();
+    const { serverId, accountId } = lifetime.scope;
+    const domain = createWorkBoardAccountStore(unavailableTransport, lifetime.isCurrent, undefined, async () => {
+        const result = await executor.execute('boards.list', {}, { serverId, expectedAccountId: accountId, surface: 'ui' });
+        if (!result.ok) throw createActionExecuteFailureError(result);
+        return WorkBoardActionOutputSchemasV1['boards.list'].parse(result.result).boards;
+    });
+    let reading: Promise<void> | undefined;
+    const mounted: MountedBoards = { ...domain, isCurrent: lifetime.isCurrent, acceptActionAcknowledgement: domain.acknowledgeProjectedBoard, retain(demand) {
+        const release = domain.retainView(() => () => {}, demand);
+        if (!reading && domain.getReadState().status === 'loading') {
+            reading = domain.refresh().finally(() => { reading = undefined; });
+        }
+        return release;
+    } };
+    lifetime.onRetire(domain.retire);
+    demoStores.set(lifetime, mounted);
+    return mounted;
+}
+
+/** The device's last-read Board headers for this Account, through the warm-cache owner. */
+function retainedWorkBoardSummaries(serverId: string, accountId: string): WorkBoardRetainedSummaries {
+    let cached: ReturnType<typeof loadWorkBoardSummariesWarmCache> = null;
+    try { cached = loadWorkBoardSummariesWarmCache(serverId, accountId); } catch { /* Unreadable device storage: a cold read. */ }
+    return {
+        summaries: (cached?.boards ?? []).map(board => ({ id: board.id, name: board.name, pinnedInSessions: board.pinnedInSessions,
+            source: { sections: board.readsNeedsYou ? ['needs_you' as const] : [] }, counts: board.counts ?? null })),
+        remember: summaries => saveWorkBoardSummariesWarmCache(serverId, accountId, { boards: summaries.map(board => ({
+            id: board.id, name: board.name, pinnedInSessions: board.pinnedInSessions,
+            readsNeedsYou: board.source.sections.includes('needs_you'),
+            counts: board.counts,
+        })) }),
+    };
+}
 
 /** All mounted Board surfaces share one projection/queue in the canonical active Account lifetime. */
 function useBoardStore(bodyDemand = 'headers') {
@@ -42,7 +91,9 @@ function useBoardStore(bodyDemand = 'headers') {
     let accountId: string | null = null;
     try { if (credentials) accountId = parseToken(credentials.token); } catch { /* No Account identity can be established. */ }
     // Session-index readiness does not govern this Account Artifact reader.
-    if (credentials && scope && lifetime && accountId === scope.accountId
+    if (lifetime && isDemoRuntimeInstalled()) {
+        store = getDemoBoardStore(lifetime);
+    } else if (credentials && scope && lifetime && accountId === scope.accountId
         && scope.serverId === server.serverId && server.serverUrl) {
         let byCredentials = stores.get(lifetime);
         if (!byCredentials) { byCredentials = new WeakMap(); stores.set(lifetime, byCredentials); }
@@ -74,7 +125,7 @@ function useBoardStore(bodyDemand = 'headers') {
                 update: async input => { input.signal?.throwIfAborted(); return (await getContext()).workflowArtifacts.update(input); },
                 delete: async (id, options) => { options?.signal?.throwIfAborted(); return (await getContext()).workflowArtifacts.delete(id, options); },
             };
-            const domain = createWorkBoardAccountStore(transport, shouldContinue);
+            const domain = createWorkBoardAccountStore(transport, shouldContinue, retainedWorkBoardSummaries(scope.serverId, scope.accountId));
             lifetime.onRetire(() => {
                 domain.retire();
                 if (context) void context.then(account => account.dispose(), () => {});
@@ -82,22 +133,57 @@ function useBoardStore(bodyDemand = 'headers') {
             let refresh: (() => void) | null = null;
             mounted = { ...domain, isCurrent: shouldContinue, retain(demand) {
                 const release = domain.retainView(() => {
-                    const invalidation = new InvalidateSync(async () => { if (shouldContinue()) await domain.refresh(); });
-                    refresh = () => { if (shouldContinue()) invalidation.invalidate(); };
+                    let inventoryRequired = false;
+                    const invalidation = new InvalidateSync(async () => {
+                        const inventory = inventoryRequired;
+                        inventoryRequired = false;
+                        if (shouldContinue()) await domain.refresh({ inventory });
+                    });
+                    const invalidate = (inventory: boolean) => {
+                        if (!shouldContinue()) return;
+                        inventoryRequired ||= inventory;
+                        invalidation.invalidate();
+                    };
+                    refresh = () => invalidate(false);
                     // Existing Artifact socket and catch-up materialization own publication; observe their projection.
                     const unsubscribeArtifacts = storage.subscribe((state, previous) => {
                         if (!shouldContinue() || state.artifacts === previous.artifacts) return;
                         const changed = new Set([...Object.keys(state.artifacts), ...Object.keys(previous.artifacts)]);
                         const changedBoards: string[] = [];
+                        const changedHeaders: Parameters<typeof domain.applyArtifactHeaders>[0][number][] = [];
+                        const observed = new Map<string, Readonly<{ headerVersion: number; bodyVersion: number }>>();
+                        let structural = false;
                         for (const id of changed) {
                             const next = state.artifacts[id], old = previous.artifacts[id];
                             if (next !== old && (next?.header?.kind === WORK_BOARD_ARTIFACT_KIND_V1 || old?.header?.kind === WORK_BOARD_ARTIFACT_KIND_V1)) {
+                                if (old === undefined && next?.header?.kind === WORK_BOARD_ARTIFACT_KIND_V1) {
+                                    if (next.bodyVersion === undefined && domain.holdsHeaderVersion(id, next.headerVersion)) continue;
+                                    if (next.bodyVersion !== undefined && domain.holdsRevision(id, next.headerVersion, next.bodyVersion)) continue;
+                                }
+                                const membershipChanged = (next?.header?.kind === WORK_BOARD_ARTIFACT_KIND_V1) !== (old?.header?.kind === WORK_BOARD_ARTIFACT_KIND_V1)
+                                    && !(old === undefined && next?.header?.kind === WORK_BOARD_ARTIFACT_KIND_V1 && domain.holdsHeaderVersion(id, next.headerVersion));
+                                structural ||= membershipChanged;
+                                if (!membershipChanged && next?.headerVersion === old?.headerVersion
+                                    && (next?.bodyVersion === old?.bodyVersion || next?.bodyVersion === undefined)) continue;
                                 changedBoards.push(id);
+                                if (next && next.bodyVersion !== undefined) observed.set(id, { headerVersion: next.headerVersion, bodyVersion: next.bodyVersion });
+                                else if (next) observed.set(id, { headerVersion: next.headerVersion, bodyVersion: 0 });
+                                if (next?.header?.kind === WORK_BOARD_ARTIFACT_KIND_V1) changedHeaders.push({ artifactId: id,
+                                    header: next.rawHeader ?? next.header, headerVersion: next.headerVersion });
                             }
                         }
-                        if (changedBoards.length > 0) { domain.invalidateBodies(changedBoards); refresh?.(); }
+                        if (changedBoards.length > 0) {
+                            domain.applyArtifactHeaders(changedHeaders);
+                            domain.invalidateBodies(changedBoards, observed);
+                            invalidate(structural);
+                        }
+                    }, { artifacts: true });
+                    // Board changes made while the socket was down reach `storage.artifacts` through the changes
+                    // catch-up above; a reconnect re-reads only a read that did not succeed.
+                    const unsubscribeReconnect = apiSocket.onReconnected(() => {
+                        if (domain.getReadState().status === 'ready') return;
+                        domain.invalidateBodies(); invalidate(true);
                     });
-                    const unsubscribeReconnect = apiSocket.onReconnected(() => { domain.invalidateBodies(); refresh?.(); });
                     return () => { invalidation.stop(); refresh = null; unsubscribeArtifacts(); unsubscribeReconnect(); };
                 }, demand);
                 refresh?.();
@@ -124,20 +210,20 @@ export function useWorkBoardSaveQueue(context?: Omit<WorkBoardEntityContext, 'sc
             const current = latestContext.current;
             return isCurrent() && scope && current && current.board.id === boardId ? { ...current, scope } : null;
         }, queue, store.readBoardAccess, () => isCurrent() ? projectDisplayedWorkBoards(store.getBoards(), queue.getState().pending) : null) });
-        const dispatch: WorkBoardUiSaveQueue['dispatch'] = async (intent, confirmation) => {
+        const dispatch: WorkBoardUiSaveQueue['dispatch'] = async (intent, operation) => {
             if (!isCurrent() || !scope) return { status: 'refused', code: 'board_scope_retired' };
             const previousFailure = queue.getState().failure;
             let result: Awaited<ReturnType<typeof executor.execute>>;
             try {
+                const invoke = operation?.confirmed ? executor.executeConfirmed : executor.execute;
                 result = intent.kind === 'widget_size'
-                    ? await executor.execute('widgets.item.size.set', { ref: {
+                    ? await invoke('widgets.item.size.set', { ref: {
                         ...intent.ref, surface: { ...intent.ref.surface, serverId: scope.serverId },
                     }, size: intent.size }, {
                         serverId: scope.serverId, expectedAccountId: scope.accountId, surface: 'ui', authority: 'present_user',
                         actionCaller: { kind: 'host' }, actionRequestId: randomUUID(),
                     })
-                    : await executor.execute('boards.apply', { intent }, { serverId: scope.serverId, expectedAccountId: scope.accountId, surface: 'ui',
-                        ...(confirmation ? { presentUserConfirmation: confirmation } : {}) });
+                    : await invoke('boards.apply', { intent }, { serverId: scope.serverId, expectedAccountId: scope.accountId, surface: 'ui' });
             } catch {
                 if (isCurrent()) queue.recordFailure(intent, 'unavailable');
                 return { status: 'refused', code: isCurrent() ? 'board_action_unavailable' : 'board_scope_retired' };
@@ -150,9 +236,17 @@ export function useWorkBoardSaveQueue(context?: Omit<WorkBoardEntityContext, 'sc
                 // Approval owns the request now; no optimistic or persisted acknowledgement is fabricated.
                 return { status: 'pending', code: 'approval_required' };
             }
-            if (sizeOutcome?.kind === 'applied' || !sizeOutcome && result.ok && WorkBoardActionOutputSchemasV1['boards.apply'].safeParse(result.result).success)
+            const applied = !sizeOutcome && result.ok ? WorkBoardActionOutputSchemasV1['boards.apply'].safeParse(result.result) : null;
+            if (sizeOutcome?.kind === 'applied' || applied?.success) {
+                if (applied?.success && applied.data.board && isCurrent() && 'acceptActionAcknowledgement' in store)
+                    store.acceptActionAcknowledgement?.(applied.data.board);
                 return { status: 'applied', boards: store.getBoards() };
+            }
             const code = sizeOutcome?.kind === 'refused' ? sizeOutcome.errorCode : result.ok ? 'approval_required' : result.errorCode ?? 'board_action_refused';
+            if (isDemoUnavailable(code)) {
+                if (isCurrent()) presentDemoUnavailableNotice();
+                return { status: 'refused', code };
+            }
             const unknown = code === 'outcome_unknown' || code === 'approval_execution_outcome_unknown';
             if (isCurrent() && queue.getState().failure === previousFailure) queue.recordFailure(intent, code === 'board_not_found' ? 'not_found'
                 : code === 'invalid_parameters' || code === 'widget_inputs_invalid' ? 'invalidValue' : 'unavailable');
@@ -184,8 +278,9 @@ export function useWorkBoardSummaries(enabled = true) {
     return React.useSyncExternalStore(store.subscribe, store.getSummaries, store.getSummaries);
 }
 
+/** Observe loaded bodies for collection previews; mounted exact-Board readers own body demand. */
 export function useWorkBoards(): WorkBoardsV1 {
-    const store = useBoardStore('all');
+    const store = useBoardStore();
     const acknowledged = React.useSyncExternalStore(store.subscribe, store.getBoards, store.getBoards);
     const { pending } = React.useSyncExternalStore(store.queue.subscribe, store.queue.getState, store.queue.getState);
     return React.useMemo(() => pending.length === 0 ? acknowledged : projectDisplayedWorkBoards(acknowledged, pending), [acknowledged, pending]);
@@ -214,5 +309,12 @@ export function useDispatchWorkBoardIntent(context?: Omit<WorkBoardEntityContext
 export function useAcknowledgedWorkBoard(boardId: string): WorkBoardV1 | null {
     const store = useBoardStore('inactive');
     const snapshot = React.useCallback(() => store.getBoard(boardId), [store, boardId]);
+    return React.useSyncExternalStore(store.subscribe, snapshot, snapshot);
+}
+
+/** Whether someone besides the owner can change this Board, from the read that delivered its body. */
+export function useWorkBoardOthersCanWrite(boardId: string): boolean | undefined {
+    const store = useBoardStore('inactive');
+    const snapshot = React.useCallback(() => store.isBoardWritableByOthers(boardId), [store, boardId]);
     return React.useSyncExternalStore(store.subscribe, snapshot, snapshot);
 }

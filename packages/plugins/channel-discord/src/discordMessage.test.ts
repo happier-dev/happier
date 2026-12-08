@@ -22,6 +22,28 @@ function message(overrides: Readonly<Record<string, unknown>> = {}) {
 }
 
 describe('Discord message parser', () => {
+  it.each(['<@bot-1>', '<@!bot-1>'])('normalizes an addressed command after %s for the shared command owner', (mention) => {
+    const parsed = parseDiscordMessageDispatch({ event: 'MESSAGE_CREATE', context: { ...context, messageContentIntentEnabled: false },
+      channel: { kind: 'thread', channelId: 'thread-1', parentChannelId: 'channel-1' },
+      payload: message({ content: `  ${mention} /stop`, mentions: [{ id: context.botUserId }] }),
+    });
+    expect(parsed).toMatchObject({ kind: 'message', message: { text: '/stop', addressingEvidence: 'directIntegrationMention' } });
+  });
+
+  it('preserves mentions of other people and bot mentions inside ordinary text', () => {
+    for (const text of ['<@other-user> /stop', 'ask <@bot-1> /stop']) {
+      expect(parseDiscordMessageDispatch({ event: 'MESSAGE_CREATE', context,
+        channel: { kind: 'shared', channelId: 'channel-1' },
+        payload: message({ content: text, mentions: [{ id: context.botUserId }] }),
+      })).toMatchObject({ kind: 'message', message: { text } });
+    }
+  });
+  it('retains the guild nickname as sender presentation without changing identity', () => {
+    expect(parseDiscordMessageDispatch({ event: 'MESSAGE_CREATE', context,
+      channel: { kind: 'shared', channelId: 'channel-1' },
+      payload: message({ member: { nick: 'Countess Ada' }, author: { id: 'user-1', username: 'ada', global_name: 'Ada Lovelace' } }),
+    })).toMatchObject({ actor: { principalId: 'discord:user:user-1', label: 'Countess Ada' } });
+  });
   it.each(['caption', ''])('projects attachment metadata with content %j without retaining signed URLs', (content) => {
     const parsed = parseDiscordMessageDispatch({
       event: 'MESSAGE_CREATE',
@@ -308,7 +330,7 @@ describe('Discord message parser', () => {
     }
   });
 
-  it('keeps only genuinely unroutable deletes out of ingress while preserving authenticated bodyless refusals', () => {
+  it('preserves authenticated bodyless refusals for unsupported messages', () => {
     expect(parseDiscordMessageDispatch({
       event: 'MESSAGE_UPDATE',
       payload: message({ edited_timestamp: '2024-01-02T03:05:05.000Z' }),
@@ -320,12 +342,6 @@ describe('Discord message parser', () => {
       occurrenceId: 'discord:message:message-1:edit:2024-01-02T03:05:05.000Z',
       message: { id: 'message-1', revision: '2024-01-02T03:05:05.000Z' },
     });
-    expect(parseDiscordMessageDispatch({
-      event: 'MESSAGE_DELETE',
-      payload: message(),
-      channel: { kind: 'shared', channelId: 'channel-1' },
-      context,
-    })).toEqual({ kind: 'notIngress', reason: 'delete' });
     expect(parseDiscordMessageDispatch({
       event: 'MESSAGE_CREATE',
       payload: message({ type: 7 }),

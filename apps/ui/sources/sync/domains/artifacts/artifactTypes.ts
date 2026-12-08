@@ -1,12 +1,17 @@
-import type { ArtifactBodyV1, ArtifactBlobWriteV1, ArtifactBodyEnvelopeV1, ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol';
+import type { ArtifactBodyV1, ArtifactBlobWriteV1, ArtifactBodyEnvelopeV1, ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import type { ArtifactOrganizationHeaderV1 } from '@happier-dev/protocol/artifacts/artifactOrganizationV1';
 import type { ArtifactPublicAudienceV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import type { ArtifactHttpLockedListItemV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import type { ResourceTeamShareScopeV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import type { ArtifactHtmlBundleV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import type { CoordinationMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import type { ArtifactCoarseKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import type { ApprovalArtifactStateV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
+import type { ArtifactIdScopeV1 } from '@happier-dev/protocol';
+import type { ReviewMetadataWriteV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 
-/** Opened private bytes stay separate from the Home's isolated shell location. */
-export type ArtifactHtmlPreview = Readonly<{ url: string; bundle: ArtifactHtmlBundleV1 }>;
+/** Authorized opened bytes for the opaque local frame. */
+export type ArtifactHtmlPreview = Readonly<{ bundle: ArtifactHtmlBundleV1 }>;
 
 export type ArtifactBodyInput = ArtifactBodyV1 | null | Readonly<{ bytes: Uint8Array; mime: string }>;
 
@@ -20,13 +25,17 @@ export interface Artifact {
     id: string;
     /** Authenticated sharing and owner Account-mode projection from HTTP. */
     ownerAccountId: string;
+    ownerDisplayName?: string | null;
     access: 'owner' | 'view' | 'edit' | 'admin';
     encryptionMode: 'plain' | 'e2ee';
     publicAudience?: ArtifactPublicAudienceV1;
+    sharedTeamIds?: readonly string[];
+    sharedWithTeamScope?: ResourceTeamShareScopeV1;
     header: string;  // Base64 encoded encrypted JSON { "title": string | null }
     headerVersion: number;
     body?: string;  // Base64 encoded encrypted JSON { "body": string | null } - only in full fetch
     bodyVersion?: number;  // Current head revision, also projected by header-only HTTP lists
+    storedSizeBytes?: number;
     dataEncryptionKey: string;  // Base64 encoded encryption key (encrypted with user key)
     provenance?: string | null;
     provenanceDataEncryptionKey?: string | null;
@@ -34,6 +43,11 @@ export interface Artifact {
     createdAt: number;
     updatedAt: number;
 }
+
+/** Team discovery can retain an admitted row without disclosing unavailable content or key envelopes. */
+export type ArtifactLockedListItem = ArtifactHttpLockedListItemV1;
+
+export type ArtifactListItem = Artifact | ArtifactLockedListItem;
 
 /**
  * Decrypted artifact header
@@ -73,12 +87,16 @@ export type ArtifactLockedReason =
     | 'invalid_stored_content';
 
 export interface DecryptedArtifactBase {
+    /** In-memory Home of an authenticated read, never a private header's profile alias or persisted authority. */
+    sourceServerId?: string;
     /** Server-visible coarse kind; absence retains unknown classification across warm reloads. */
     kind?: ArtifactCoarseKindV1 | null;
     kindHint?: string | null;
     /** HTTP grant projection; content-only socket events do not carry authority. */
     access?: 'owner' | 'view' | 'edit' | 'admin';
     ownerAccountId?: string;
+    ownerDisplayName?: string | null;
+    sharedTeamIds?: readonly string[];
     /** Authenticated exact-read exposure; missing/socket/list facts never establish privacy. */
     publicAudience?: ArtifactPublicAudienceV1;
     id: string;
@@ -90,8 +108,11 @@ export interface DecryptedArtifactBase {
     draft?: boolean;      // Optional draft flag - hides artifact from visible list when true
     body?: ArtifactBodyV1 | null;  // Only loaded when viewing full artifact
     provenance?: ArtifactRevisionProvenanceV1;
+    /** The exact open-approval revision failed body admission before the body was evicted. */
+    evictedOpenApprovalAdmission?: 'unreadable' | 'superseded_header_facts';
     headerVersion: number;
     bodyVersion?: number;
+    storedSizeBytes?: number;
     seq: number;
     createdAt: number;
     updatedAt: number;
@@ -101,7 +122,12 @@ export interface DecryptedArtifactBase {
      */
     storageMode?: 'plain' | 'e2ee';
     /** Exact HTTP key envelopes used to open this row; never persisted or inferred from a cached key. */
-    storageIdentity?: Readonly<{ contentKeyEnvelope: string; provenanceKeyEnvelope: string | null }>;
+    storageIdentity?: Readonly<{
+        contentKeyEnvelope: string;
+        provenanceKeyEnvelope: string | null;
+        /** Exact stored header behind this opened projection; in-memory only. */
+        header?: string;
+    }>;
 }
 
 /**
@@ -135,6 +161,10 @@ export type DecryptedArtifact =
  * Request to create a new artifact
  */
 export interface ArtifactCreateRequest {
+    reviewMetadata?: ReviewMetadataWriteV1;
+    idScope?: ArtifactIdScopeV1;
+    approvalState?: ApprovalArtifactStateV1 | null;
+    approvalSessionId?: string | null;
     /** Stored write hint (legacy coarse or tagged exact), not the served Artifact.kind projection. */
     kind?: string;
     memoryDecisionSource?: CoordinationMessageRefV1;
@@ -151,6 +181,11 @@ export interface ArtifactCreateRequest {
  * Request to update an existing artifact
  */
 export interface ArtifactUpdateRequest {
+    reviewMetadata?: ReviewMetadataWriteV1;
+    approvalInputCustody?: import('@happier-dev/protocol/approvals/approvalInputCustody').ApprovalInputCustody;
+    transcriptVisualPublication?: import('@happier-dev/protocol/sessions/messages/transcriptObservationV1').ApprovalTranscriptVisualPublicationV1;
+    approvalState?: ApprovalArtifactStateV1 | null;
+    approvalSessionId?: string | null;
     /** Stored write hint; served rows project coarse kind and separate kindHint. */
     kind?: string;
     memoryDecisionSource?: CoordinationMessageRefV1;
@@ -160,6 +195,7 @@ export interface ArtifactUpdateRequest {
     blob?: ArtifactBlobWriteV1 | null;
     header?: string;  // Base64 encoded encrypted header
     expectedHeaderVersion?: number;
+    updateOperationId?: string;
     body?: string;  // Base64 encoded encrypted body
     expectedBodyVersion?: number;
 }

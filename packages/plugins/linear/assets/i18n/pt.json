@@ -80,7 +80,7 @@
   "plugins.triage.detailStory.noLineCounts": "Contagem de linhas não informada",
   "plugins.triage.detailStory.fileLines": "{path}: {additions} adicionadas, {deletions} removidas",
   "plugins.triage.detailStory.notAllRead": "há verificações não lidas",
-  "plugins.triage.detailStory.showMore": "Mostrar mais",
+  "plugins.triage.detailStory.showMore": "Ler mais",
   "plugins.triage.detailStory.showLess": "Mostrar menos",
   "plugins.triage.detailStory.inFiles.one": "em {count} arquivo",
   "plugins.triage.detailStory.inFiles.few": "em {count} arquivos",
@@ -155,7 +155,14 @@
   "plugins.triage.sourceWrite.uncertain.description": "Verifique lá antes de tentar novamente.",
   "plugins.triage.sourceWrite.open": "Abrir no {source}",
   "plugins.triage.sourceWrite.comment.label": "Comentário",
-  "plugins.triage.sourceWrite.comment.placeholder": "Escreva um comentário",
-  "plugins.triage.sourceWrite.comment.publish": "Publicar comentário",
-  "plugins.triage.sourceWrite.comment.published": "Comentário publicado"
+  "plugins.triage.sourceWrite.comment.placeholder": "Responder no {source}…",
+  "plugins.triage.sourceWrite.comment.publish": "Publicar no {source}",
+  "plugins.triage.sourceWrite.comment.published": "Comentário publicado",
+  "plugins.triage.readPartial": "Mostrando o que foi lido até agora",
+  "plugins.linear.activity.commented": "Comentou",
+  "plugins.linear.activity.empty": "Nenhum comentário ainda",
+  "plugins.linear.activity.label": "Comentários desta issue do Linear",
+  "plugins.linear.activity.empty.description": "Os comentários desta issue no Linear aparecem aqui.",
+  "plugins.linear.activity.more": "Mostrar mais comentários",
+  "plugins.linear.activity.refresh": "Ler novamente os comentários do Linear"
 }

@@ -3,6 +3,9 @@ title: Managed services
 description: Supervise plugin-owned local services through context.services.managedServices.
 ---
 
+To deploy an app as a user, follow [Deploy an app on your Machine](/extras/deploy-an-app)
+(0.3 development). This page covers the plugin-author service API.
+
 Use `context.services.managedServices.supervise(...)` from a daemon runtime for plugin-owned loopback services. It is not callable from a browser, React Native, or other client realm. For managed-spawn mode, declare the consumed managed dependencies and executable access in the cold manifest first. External-attach mode uses its declared endpoint and applicable host-access policy without inventing a launch dependency.
 
 A managed model Provider uses this same exact-handle lifecycle from its runtime
@@ -44,6 +47,39 @@ These are development-source contracts, not a claim that sessionless Project
 Services or every native tool is available. Native supervision requires the
 current admitted lifecycle role; an unavailable role refuses before launch.
 
+## Retained workload observation (0.3 development)
+
+Inside a host-admitted native workload invocation, attach to an existing service:
+
+```ts
+const result = await context.services.managedServices.observeWorkload({ serviceId });
+if (result.kind === 'ready') {
+  const workload = result.workload;
+  const observation = workload.observe(row => render(row));
+  const current = workload.snapshot(); // health, endpoint and projected ports
+  const logs = await workload.readLogs();
+  await workload.control('restart'); // requires admitted mutation authority
+  observation.dispose();
+  await workload.dispose(); // detach; leave the native workload serving
+}
+```
+
+The host admits the Machine and resource once. A service identifier alone does
+not grant access; ordinary invocations return typed unavailable. Daemon deployment
+roles receive their admitted Environment binding. Observe/link roles can read
+without acquiring native mutation authority. Native controls and logs retain the
+existing adapter's supported operations and unavailable results. No additional
+Windows or macOS native adapter is introduced by this API.
+
+After daemon restart, a new invocation joins the existing Environment recovery
+and attaches to the recovered generation. The handle is process-local; do not
+persist it or create another native scan or supervisor. Invocation cleanup and
+handle disposal detach observations and log watches. Explicit Stop remains a
+separate admitted effect. These are development-source contracts, not a claim
+of loaded-runtime certification.
+
+## Exact-handle HTTP requests
+
 The following HTTP example requires an endpoint-producing specification.
 
 ```ts
@@ -55,25 +91,30 @@ await service.waitUntilHealthy({ signal: context.signal });
 
 const response = await service.request({
   pathAndQuery: '/v1/events',
+  interactive: true,
   signal: context.signal
 });
 ```
 
 `request(...)` resolves only against this exact handle's validated loopback
-endpoint. Its optional 1–300,000 ms timeout (default 300,000 ms) bounds request
-establishment through validated response headers only; it is not a
-whole-response or streaming-body deadline. After headers arrive, the caller
-signal, exact handle scope and currentness, hard retirement, and explicit
-disposal own the streaming body lifetime. The host rejects redirects, absolute
-URLs, caller authorization headers, path ambiguity, stale handles, and retired
-invocation scopes before exposing a response.
+endpoint. In the unreleased 0.3 SDK, an optional `timeoutMs` bounds request
+establishment through validated response headers; omission adds no request
+deadline. The timeout does not cover the response body. An admitted finite
+request completes across credential or scope revocation; the next request is
+refused. Caller cancellation and explicit Stop or disposal still end that work.
+Set `interactive: true` for open-ended event subscriptions, as above, so scope
+retirement also closes the stream. Pass a relative path on the service handle.
+The host rejects absolute request URLs, caller authorization headers, ambiguous
+paths, stale handles, and retired invocation scopes. Service responses can
+redirect through the shared HTTP redirect policy, which protects host-managed
+credentials across hops.
 
 The snapshot may expose the validated `baseUrl` needed by declaration contracts
 such as MCP discovery, but not a separate host, port, PID, token, password, or
 custody identity. `clientAccess` defaults to `{ kind: 'none' }`. Generated access
-is spawn-only: `{ kind: 'hostBearer', ... }` is limited to a canonical
-managed-Provider start, while `{ kind: 'hostBasic', ... }` is limited to an
-owned Session-runner spawn. Attach accepts `{ kind: 'none' }` (or omission) or
+is available for owned spawns. `hostBearer` requires a managed Provider start.
+`hostBasic` requires an exact Session under runner custody or an exact
+operation under daemon custody. Attach accepts `{ kind: 'none' }` (or omission) or
 `{ kind: 'declaredSecretBasic', passwordSecretId, ... }`. The latter names a
 Settings field declared with `secret: { custody: 'daemon' }`; the host resolves
 that daemon-local secret and applies Basic authentication to health probes and

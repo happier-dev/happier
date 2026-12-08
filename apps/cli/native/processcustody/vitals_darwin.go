@@ -20,11 +20,9 @@ func readNativeVitals(extras bool) (vitalsNativeSample, error) {
 	if err != nil {
 		return s, err
 	}
-	availablePercent, err := unix.SysctlUint32("kern.memorystatus_level")
-	if err != nil || availablePercent > 100 {
-		return s, fmt.Errorf("invalid kern.memorystatus_level: %d: %v", availablePercent, err)
-	}
-	s.Memory = vitalsMemory{TotalBytes: total, AvailableBytes: total * uint64(availablePercent) / 100, PressureLevel: "not_reported", PressureSource: "none"}
+	// The JS host reads allocation headroom through os.freemem(), also used by
+	// Lume. kern.memorystatus_level includes active pages; it is not free RAM.
+	s.Memory = vitalsMemory{TotalBytes: total, PressureLevel: "not_reported", PressureSource: "none"}
 	if level, err := unix.SysctlUint32("kern.memorystatus_vm_pressure_level"); err == nil {
 		switch level {
 		case 1:
@@ -75,7 +73,7 @@ func readNativeVitals(extras bool) (vitalsNativeSample, error) {
 			s.Limits["processes"] = vitalsLimit{uint64(len(procs)), uint64(max)}
 		}
 	}
-	s.Volumes, err = readDarwinVitalsVolumes()
+	s.Volumes, err = readNativeVitalsVolumes()
 	if err != nil {
 		return s, err
 	}
@@ -107,7 +105,10 @@ func darwinVitalsAPFSContainer(st unix.Statfs_t) string {
 	return ""
 }
 
-func readDarwinVitalsVolumes() ([]vitalsVolume, error) {
+// Darwin's power boundary is pmset, shared by monitoring and the policy owner.
+func readNativeVitalsPower(bool) (*vitalsPower, *vitalsBattery) { return nil, nil }
+
+func readNativeVitalsVolumes() ([]vitalsVolume, error) {
 	stats, err := readDarwinVitalsMounts()
 	if err != nil {
 		return nil, err

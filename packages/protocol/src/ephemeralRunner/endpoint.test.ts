@@ -146,6 +146,20 @@ describe('Runner claim verification', () => {
     })).toBeNull();
   });
 
+  it('requires the installed Ed25519 key as well as the activation key to bind the Runner X-Wing recipient', () => {
+    const { binding, payload, installationKey, sign } = claimFixture();
+    const installationXWingPublicKey = encodeBase64(new Uint8Array(1216).fill(69), 'base64url');
+    const unsigned = { ...payload, installation: { ...payload.installation, installationXWingPublicKey } };
+    expect(verifyRunnerClaimV1({ claim: { payload: unsigned, signature: sign(unsigned) }, expectedBinding: binding })).toBeNull();
+    const proof = signMachineInstallationProof({ payload: {
+      version: 1, installationId: payload.installation.installationId, machineId: binding.machineId,
+      accountId: binding.creatorAccountId, installationXWingPublicKey,
+    }, privateKey: installationKey.secretKey });
+    const signed = { ...unsigned, installation: { ...unsigned.installation, proof } };
+    const claim = { payload: signed, signature: sign(signed) };
+    expect(verifyRunnerClaimV1({ claim, expectedBinding: binding })).toEqual(claim);
+  });
+
   it('rejects unknown fields, noncanonical keys, low-order box keys and recipient mode confusion even when signed', () => {
     const { binding, payload, sign } = claimFixture();
     const canonicalKey = payload.runnerBoxPublicKey;

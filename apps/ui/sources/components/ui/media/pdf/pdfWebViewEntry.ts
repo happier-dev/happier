@@ -11,6 +11,7 @@ declare const __PDFJS_WORKER_SOURCE__: string;
 declare global {
     interface Window {
         ReactNativeWebView?: { postMessage(message: string): void };
+        __pdfBind(documentId: string): void;
         __pdfBegin(size: number): void;
         __pdfAppend(slice: string): void;
         __pdfOpen(): Promise<void>;
@@ -19,11 +20,15 @@ declare global {
         __pdfZoom(zoom: PdfZoom, anchor?: { x: number; y: number }): void;
         __pdfGoToPage(page: number): void;
         __pdfRestore(position: PdfViewPosition | null): void;
-        __pdfDispose(): Promise<void>;
+        __pdfUnlock(documentId: string, password: string): void;
+        __pdfDispose(documentId?: string): Promise<void>;
     }
 }
 
-const send = (message: PdfWebViewMessage) => window.ReactNativeWebView?.postMessage(JSON.stringify(message));
+let mountedDocumentId: string | null = null;
+const send = (message: PdfWebViewMessage) => {
+    if (mountedDocumentId !== null) window.ReactNativeWebView?.postMessage(JSON.stringify({ documentId: mountedDocumentId, ...message }));
+};
 const emit = (name: string, detail: unknown) => window.dispatchEvent(new CustomEvent(name, { detail }));
 const workerUrl = URL.createObjectURL(new Blob([__PDFJS_WORKER_SOURCE__], { type: 'text/javascript' }));
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
@@ -56,12 +61,13 @@ const container = () => {
     if (!element) throw new Error('PDF WebView requires the pdf-pages scroll container');
     return element;
 };
-const scaleFor = () => {
+const scaleFor = (mode: PdfZoom = zoom) => {
     const element = container();
-    return resolvePdfScale(zoom, { pageWidth: firstPageWidth, pageHeight: firstPageHeight, ...readPdfViewport(element) });
+    return resolvePdfScale(mode, { pageWidth: firstPageWidth, pageHeight: firstPageHeight, ...readPdfViewport(element) });
 };
 const loader = createPdfDocumentLoader({
     getDocument: bytes => pdfjs.getDocument({ data: bytes, useWorkerFetch: false, useWasm: false }),
+    passwordPrompt: { responses: pdfjs.PasswordResponses, onChallenge: reason => send({ type: 'password', reason }) },
     setDocument: (next, signal) => {
         if (viewer) position?.locationChanged(viewer.getViewPosition());
         position?.dispose(); position = null;
@@ -80,7 +86,8 @@ const loader = createPdfDocumentLoader({
                 onError: () => send({ type: 'state', state: 'error' }),
                 onReaderMove: () => position?.readerMoved(), onLocationChange: value => position?.locationChanged(value),
                 onPagesInit: count => position?.pagesInit(count), onPagesLoaded: count => position?.pagesLoaded(count),
-                onScaleChange: value => { zoom = value; emit('happier-pdf-zoom', value); },
+                fitScale: () => scaleFor('fit-width'),
+                onScaleChange: (_scale, next) => { zoom = next; send({ type: 'zoom', zoom: next }); emit('happier-pdf-zoom', next); },
             });
             return viewer.ready.then(() => {
                 if (signal?.aborted) return;
@@ -92,6 +99,7 @@ const loader = createPdfDocumentLoader({
     },
 });
 
+window.__pdfBind = documentId => { mountedDocumentId ??= documentId; };
 window.__pdfBegin = size => {
     if (disposed) return;
     assembler = createPdfSliceAssembler(size);
@@ -104,7 +112,7 @@ window.__pdfOpen = async () => {
     const pending = assembler; assembler = null;
     try {
         const result = await loader.load(pending.finish());
-        if (result.status === 'error') send({ type: 'state', state: result.reason === 'protected' ? 'protected' : 'error' });
+        if (result.status === 'error') send({ type: 'state', state: result.reason === 'failed' ? 'error' : result.reason });
     } catch { send({ type: 'state', state: 'error' }); }
 };
 window.__pdfFind = (query, matchCase = false) => { find.setOptions({ regex: false, matchCase }); find.setQuery(query); };
@@ -112,8 +120,12 @@ window.__pdfStep = direction => find.step(direction);
 window.__pdfZoom = (next, anchor) => { zoom = next; if (viewer) viewer.setScale(scaleFor(), anchor); emit('happier-pdf-zoom', next); };
 window.__pdfGoToPage = page => viewer?.goToPage(page);
 window.__pdfRestore = next => { restorePosition = next; };
-window.__pdfDispose = async () => {
-    if (disposed) return; disposed = true; assembler = null;
+window.__pdfUnlock = (documentId, password) => {
+    if (!disposed && mountedDocumentId === documentId) loader.submitPassword(password);
+};
+window.__pdfDispose = async (documentId) => {
+    if (disposed || (documentId !== undefined && documentId !== mountedDocumentId)) return;
+    disposed = true; assembler = null;
     find.close(); unsubscribe();
     runtimeListeners.abort();
     try { await loader.dispose(); } finally { URL.revokeObjectURL(workerUrl); }

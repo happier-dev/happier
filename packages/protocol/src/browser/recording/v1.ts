@@ -1,5 +1,6 @@
+import { createRecordingResultSchemas } from '../../recording/results.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
 import {
   BrowserRenderEngineKindV1Schema,
@@ -8,28 +9,22 @@ import {
 import { BrowserDiagnosticFidelityV1Schema } from '../diagnostics/v1.js';
 import { BrowserViewTargetKindV1Schema } from '../target/v1.js';
 
-const IdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(256)));
+import {
+  BrowserRecordingCaptureKindV1Schema,
+  BrowserRecordingRetentionClassV1Schema,
+  type BrowserRecordingCaptureKindV1,
+  type BrowserRecordingRetentionClassV1,
+} from './kinds.js';
+export {
+  BrowserRecordingCaptureKindV1Schema,
+  BrowserRecordingRetentionClassV1Schema,
+  type BrowserRecordingCaptureKindV1,
+  type BrowserRecordingRetentionClassV1,
+} from './kinds.js';
+
+const IdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
 const NonNegativeIntSchema = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative()));
 const PositiveIntSchema = lazyZodSchema(() => z.number().check(z.int(), z.positive()));
-
-export const BrowserRecordingCaptureKindV1Schema = lazyZodSchema(() => z.enum([
-  'cdpScreencast',
-  'webContentsCapture',
-  'nativeViewCapture',
-  'streamFrameCapture',
-  'mediaRecorder',
-  'unavailable',
-]));
-export type BrowserRecordingCaptureKindV1 = z.infer<typeof BrowserRecordingCaptureKindV1Schema>;
-
-export const BrowserRecordingRetentionClassV1Schema = lazyZodSchema(() => z.enum([
-  'preSend',
-  'attached',
-  'clearOnClose',
-  'clearOnSend',
-  'diagnosticsOnly',
-]));
-export type BrowserRecordingRetentionClassV1 = z.infer<typeof BrowserRecordingRetentionClassV1Schema>;
 
 export const BrowserRecordingRedactionLevelV1Schema = lazyZodSchema(() => z.enum([
   'none',
@@ -43,9 +38,6 @@ export const BrowserRecordingPolicyStateV1Schema = lazyZodSchema(() => z.enum([
   'allowed',
   'permissionDenied',
   'policyDenied',
-  'sensitiveOrigin',
-  'sensitiveFieldsPresent',
-  'ephemeralOnly',
   'captureUnavailable',
   'retentionLimited',
 ]));
@@ -54,7 +46,6 @@ export type BrowserRecordingPolicyStateV1 = z.infer<typeof BrowserRecordingPolic
 export const BrowserRecordingStatusV1Schema = lazyZodSchema(() => z.enum([
   'starting',
   'recording',
-  'paused',
   'stopping',
   'completed',
   'finalized',
@@ -69,19 +60,13 @@ export const BrowserRecordingOutcomeReasonV1Schema = lazyZodSchema(() => z.enum(
   'user_stopped',
   'user_canceled',
   'user_discarded',
-  'duration_cap',
-  'size_cap',
-  'view_hidden',
-  'view_parked',
-  'view_suspended',
-  'host_lost',
-  'view_closed',
   'policy_revoked',
   'permission_denied',
-  'adapter_lost',
   'session_closed',
   'logout',
   'capture_failed',
+  /** Capture stopped cleanly but its Session media could not be saved or attached. */
+  'media_persistence_failed',
   'capture_unavailable',
   'unsupported',
   'retention_limit',
@@ -93,7 +78,7 @@ export const BrowserEvidenceSessionMediaReferenceV1Schema = lazyZodSchema(() => 
     refKind: z.literal('sessionMedia'),
     mediaId: IdSchema,
     mediaKind: z.enum(['image', 'video']),
-    mimeType: z.string().check(z.trim(), z.minLength(1), z.maxLength(128)),
+    mimeType: z.string().check(z.trim(), z.minLength(1)),
     sizeBytes: PositiveIntSchema,
   }));
 export type BrowserEvidenceSessionMediaReferenceV1 = z.infer<
@@ -156,11 +141,11 @@ export const BrowserRecordingActionChapterV1Schema = lazyZodSchema(() => z.stric
     actionId: z.optional(IdSchema),
     startOffsetMs: NonNegativeIntSchema,
     endOffsetMs: NonNegativeIntSchema,
-    actionKind: z.string().check(z.trim(), z.minLength(1), z.maxLength(128)),
+    actionKind: z.string().check(z.trim(), z.minLength(1)),
     status: z.enum(['queued', 'running', 'succeeded', 'failed', 'interrupted', 'canceled']),
     requesterClass: z.enum(['human', 'agent', 'system']),
-    targetSummary: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(512))),
-    reason: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))),
+    targetSummary: z.optional(z.string().check(z.trim(), z.minLength(1))),
+    reason: z.optional(z.string().check(z.trim(), z.minLength(1))),
     diagnosticsRefs: z._default(z.optional(z.array(IdSchema)), []),
   }).check(z.superRefine((chapter, context) => {
     if (chapter.endOffsetMs < chapter.startOffsetMs) {
@@ -173,38 +158,33 @@ export const BrowserRecordingActionChapterV1Schema = lazyZodSchema(() => z.stric
   })));
 export type BrowserRecordingActionChapterV1 = z.infer<typeof BrowserRecordingActionChapterV1Schema>;
 
-export const BrowserRecordingSessionV1Schema = lazyZodSchema(() => z.strictObject({
+// Shared capture lifecycle facts. Source identity and navigation belong to their adapters.
+export const RecordingSessionFieldsV1Schema = lazyZodSchema(() => z.strictObject({
     v: z.literal(1),
     recordingId: IdSchema,
-    browserSessionId: IdSchema,
-    viewId: IdSchema,
-    profileId: IdSchema,
-    targetKind: BrowserViewTargetKindV1Schema,
-    adapterKind: BrowserSemanticAdapterKindV1Schema,
-    renderEngineKind: BrowserRenderEngineKindV1Schema,
     captureKind: BrowserRecordingCaptureKindV1Schema,
-    fidelity: BrowserDiagnosticFidelityV1Schema,
     startedAtMs: NonNegativeIntSchema,
     stoppedAtMs: z.optional(NonNegativeIntSchema),
     status: BrowserRecordingStatusV1Schema,
     outcomeReason: z.optional(BrowserRecordingOutcomeReasonV1Schema),
-    navigationGenerationStart: NonNegativeIntSchema,
-    navigationGenerationEnd: z.optional(NonNegativeIntSchema),
     durationMs: NonNegativeIntSchema,
     byteSize: NonNegativeIntSchema,
     frameCount: NonNegativeIntSchema,
     fps: z.number().check(z.nonnegative()),
-    mimeType: z.string().check(z.trim(), z.minLength(1), z.maxLength(128)),
+    mimeType: z.string().check(z.trim(), z.minLength(1)),
     retentionClass: BrowserRecordingRetentionClassV1Schema,
     redactionLevel: BrowserRecordingRedactionLevelV1Schema,
     policyState: BrowserRecordingPolicyStateV1Schema,
-    maxDurationMs: PositiveIntSchema,
-    maxBytes: PositiveIntSchema,
     expiresAtMs: z.optional(NonNegativeIntSchema),
     mediaRef: z.optional(BrowserEvidenceSessionMediaReferenceV1Schema),
     actionChapters: z._default(z.optional(z.array(BrowserRecordingActionChapterV1Schema)), []),
     relatedReferences: z._default(z.optional(z.array(BrowserEvidenceReferenceV1Schema)), []),
-  }).check(z.superRefine((session, context) => {
+}));
+export type RecordingSessionFieldsV1 = z.infer<typeof RecordingSessionFieldsV1Schema>;
+
+export function validateRecordingSessionV1(session: RecordingSessionFieldsV1, context: {
+  addIssue(issue: { code: 'custom'; path: string[]; message: string }): void;
+}): void {
     if (session.stoppedAtMs != null && session.stoppedAtMs < session.startedAtMs) {
       context.addIssue({
         code: "custom",
@@ -213,17 +193,7 @@ export const BrowserRecordingSessionV1Schema = lazyZodSchema(() => z.strictObjec
       });
     }
     if (
-      session.navigationGenerationEnd != null
-      && session.navigationGenerationEnd < session.navigationGenerationStart
-    ) {
-      context.addIssue({
-        code: "custom",
-        path: ['navigationGenerationEnd'],
-        message: 'Browser recording navigationGenerationEnd must not be before navigationGenerationStart.',
-      });
-    }
-    if (
-      ['paused', 'completed', 'finalized', 'failed', 'canceled', 'discarded', 'expired'].includes(session.status)
+      ['completed', 'finalized', 'failed', 'canceled', 'discarded', 'expired'].includes(session.status)
       && !session.outcomeReason
     ) {
       context.addIssue({
@@ -244,6 +214,31 @@ export const BrowserRecordingSessionV1Schema = lazyZodSchema(() => z.strictObjec
         code: "custom",
         path: ['mediaRef'],
         message: 'Discarded or expired browser recordings must not retain media references.',
+      });
+    }
+}
+
+export const BrowserRecordingSessionV1Schema = lazyZodSchema(() => z.strictObject({
+    ...RecordingSessionFieldsV1Schema.shape,
+    browserSessionId: IdSchema,
+    viewId: IdSchema,
+    profileId: IdSchema,
+    targetKind: BrowserViewTargetKindV1Schema,
+    adapterKind: BrowserSemanticAdapterKindV1Schema,
+    renderEngineKind: BrowserRenderEngineKindV1Schema,
+    fidelity: BrowserDiagnosticFidelityV1Schema,
+    navigationGenerationStart: NonNegativeIntSchema,
+    navigationGenerationEnd: z.optional(NonNegativeIntSchema),
+  }).check(z.superRefine((session, context) => {
+    validateRecordingSessionV1(session, context);
+    if (
+      session.navigationGenerationEnd != null
+      && session.navigationGenerationEnd < session.navigationGenerationStart
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ['navigationGenerationEnd'],
+        message: 'Browser recording navigationGenerationEnd must not be before navigationGenerationStart.',
       });
     }
   })));
@@ -309,8 +304,8 @@ export const BrowserEvidenceArtifactV1Schema = lazyZodSchema(() => z.strictObjec
 export type BrowserEvidenceArtifactV1 = z.infer<typeof BrowserEvidenceArtifactV1Schema>;
 
 export const DaemonBrowserRecordingUnavailableReasonV1Schema = lazyZodSchema(() => z.strictObject({
-    code: z.string().check(z.trim(), z.minLength(1), z.maxLength(128)),
-    message: z.string().check(z.trim(), z.minLength(1), z.maxLength(512)),
+    code: z.string().check(z.trim(), z.minLength(1)),
+    message: z.string().check(z.trim(), z.minLength(1)),
   }));
 export type DaemonBrowserRecordingUnavailableReasonV1 = z.infer<
   typeof DaemonBrowserRecordingUnavailableReasonV1Schema
@@ -326,7 +321,7 @@ export const DaemonBrowserRecordingStartInputV1Schema = lazyZodSchema(() => z.st
     captureKind: BrowserRecordingCaptureKindV1Schema,
     fidelity: BrowserDiagnosticFidelityV1Schema,
     navigationGeneration: NonNegativeIntSchema,
-    mimeType: z.string().check(z.trim(), z.minLength(1), z.maxLength(128)),
+    mimeType: z.string().check(z.trim(), z.minLength(1)),
     retentionClass: BrowserRecordingRetentionClassV1Schema,
     policyState: z.optional(BrowserRecordingPolicyStateV1Schema),
     mediaTarget: z.optional(BrowserRecordingSessionMediaTargetV1Schema),
@@ -338,16 +333,10 @@ export type DaemonBrowserRecordingStartInputV1 = z.infer<
   typeof DaemonBrowserRecordingStartInputV1Schema
 >;
 
-export const DaemonBrowserRecordingStartResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
-  z.strictObject({
-      status: z.literal('started'),
-      recording: BrowserRecordingSessionV1Schema,
-    }),
-  z.strictObject({
-      status: z.literal('unavailable'),
-      reason: DaemonBrowserRecordingUnavailableReasonV1Schema,
-    }),
-]));
+const browserRecordingResults = createRecordingResultSchemas(BrowserRecordingSessionV1Schema,
+  BrowserRecordingOutcomeReasonV1Schema, DaemonBrowserRecordingUnavailableReasonV1Schema);
+
+export const DaemonBrowserRecordingStartResultV1Schema = browserRecordingResults.start;
 export type DaemonBrowserRecordingStartResultV1 = z.infer<
   typeof DaemonBrowserRecordingStartResultV1Schema
 >;
@@ -362,21 +351,7 @@ export type DaemonBrowserRecordingStopInputV1 = z.infer<
   typeof DaemonBrowserRecordingStopInputV1Schema
 >;
 
-export const DaemonBrowserRecordingStopResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
-  z.strictObject({
-      status: z.literal('finalized'),
-      recording: BrowserRecordingSessionV1Schema,
-    }),
-  z.strictObject({
-      status: z.literal('failed'),
-      recording: BrowserRecordingSessionV1Schema,
-      reason: BrowserRecordingOutcomeReasonV1Schema,
-    }),
-  z.strictObject({
-      status: z.literal('unavailable'),
-      reason: DaemonBrowserRecordingUnavailableReasonV1Schema,
-    }),
-]));
+export const DaemonBrowserRecordingStopResultV1Schema = browserRecordingResults.stop;
 export type DaemonBrowserRecordingStopResultV1 = z.infer<
   typeof DaemonBrowserRecordingStopResultV1Schema
 >;
@@ -390,16 +365,7 @@ export type DaemonBrowserRecordingCancelInputV1 = z.infer<
   typeof DaemonBrowserRecordingCancelInputV1Schema
 >;
 
-export const DaemonBrowserRecordingTerminalResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
-  z.strictObject({
-      status: z.enum(['paused', 'failed', 'canceled', 'discarded']),
-      recording: BrowserRecordingSessionV1Schema,
-    }),
-  z.strictObject({
-      status: z.literal('unavailable'),
-      reason: DaemonBrowserRecordingUnavailableReasonV1Schema,
-    }),
-]));
+export const DaemonBrowserRecordingTerminalResultV1Schema = browserRecordingResults.terminal;
 export type DaemonBrowserRecordingTerminalResultV1 = z.infer<
   typeof DaemonBrowserRecordingTerminalResultV1Schema
 >;
@@ -412,6 +378,7 @@ export type DaemonBrowserRecordingStatusInputV1 = z.infer<
 >;
 
 export const DaemonBrowserRecordingListInputV1Schema = lazyZodSchema(() => z.strictObject({
+    browserSessionId: IdSchema,
     viewId: IdSchema,
   }));
 export type DaemonBrowserRecordingListInputV1 = z.infer<
@@ -509,6 +476,7 @@ export type DaemonBrowserRecordingStatusResponseV1 = z.infer<
 export const DaemonBrowserRecordingListRequestV1Schema = lazyZodSchema(() => z.strictObject({
     protocolVersion: z.literal(1),
     machineId: IdSchema,
+    browserSessionId: IdSchema,
     viewId: IdSchema,
   }));
 export type DaemonBrowserRecordingListRequestV1 = z.infer<

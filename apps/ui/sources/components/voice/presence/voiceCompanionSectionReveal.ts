@@ -22,9 +22,32 @@ export function revealVoiceCompanionSection(): boolean {
     return reveal();
 }
 
+/**
+ * Whether a Companion Voice section is on screen right now (near its viewport). On a phone the
+ * floating Island steps aside while it is, so one call shows one set of Mute · End (lab N2p).
+ */
+let sectionsOnScreen = 0;
+const onScreenListeners = new Set<() => void>();
+export function reportVoiceCompanionSectionOnScreen(): () => void {
+    sectionsOnScreen += 1;
+    onScreenListeners.forEach((listener) => listener());
+    return () => {
+        sectionsOnScreen -= 1;
+        onScreenListeners.forEach((listener) => listener());
+    };
+}
+export function subscribeVoiceCompanionSectionOnScreen(listener: () => void): () => void {
+    onScreenListeners.add(listener);
+    return () => { onScreenListeners.delete(listener); };
+}
+export function isVoiceCompanionSectionOnScreen(): boolean {
+    return sectionsOnScreen > 0;
+}
+
 // Mounted presentation owners lend their existing controls; no request survives an unmount.
 let glance: ((open: boolean) => void) | null = null;
-let setup: ((open: boolean) => boolean | void) | null = null;
+type SetupControl = (open: boolean) => boolean | void;
+let setup: SetupControl | null = null;
 let position: ((point: Readonly<{ x: number; y: number }>) => boolean) | null = null;
 
 export function registerVoiceGlancePresentation(control: NonNullable<typeof glance>): () => void {
@@ -36,16 +59,24 @@ export function setVoiceGlanceOpen(open: boolean): boolean {
     glance(open);
     return true;
 }
-export function hasVoiceTranscriptPresentation(): boolean {
-    return glance !== null || mounted.length > 0;
-}
-export function registerVoiceSetupPresentation(control: NonNullable<typeof setup>): () => void {
+// Setup unfolded in place over the work (from the composer mark) answers before a host's tile (Home's
+// Get set up, Settings → Voice), which re-registers as its items change; each falls back on unmount.
+let setupInPlace: SetupControl | null = null;
+export function registerVoiceSetupPresentation(
+    control: NonNullable<typeof setup>,
+    options?: Readonly<{ inPlace?: boolean }>,
+): () => void {
+    if (options?.inPlace) {
+        setupInPlace = control;
+        return () => { if (setupInPlace === control) setupInPlace = null; };
+    }
     setup = control;
     return () => { if (setup === control) setup = null; };
 }
 export function setVoiceSetupOpen(open: boolean): boolean {
-    if (!setup) return false;
-    return setup(open) !== false;
+    const control = setupInPlace ?? setup;
+    if (!control) return false;
+    return control(open) !== false;
 }
 export function registerVoicePresencePosition(control: NonNullable<typeof position>): () => void {
     position = control;

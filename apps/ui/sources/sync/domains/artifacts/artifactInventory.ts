@@ -1,7 +1,35 @@
 import { getArtifactKindPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
-import { deriveApprovalArtifactQueryHintsV1, isApprovalArtifactKindV1, type ApprovalArtifactStateV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
+import { deriveArtifactKindV1, doesArtifactIndexedKindMatchV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { deriveApprovalArtifactQueryHintsV1, isApprovalArtifactKindV1, readApprovalArtifactSubjectIndexedKindV1,
+    type ApprovalArtifactStateV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { INBOX_ARTIFACT_KINDS } from './inboxArtifacts';
 import type { ArtifactListSelectionOptionsV1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
+import type { DecryptedArtifact } from './artifactTypes';
+
+export type ArtifactInventoryView = 'browserListed' | 'promptLibrary';
+
+/** Unknown opaque classification is shared by local projection and absence reconciliation. */
+export function readArtifactBrowserMembership(artifact: DecryptedArtifact): boolean | null {
+    const header = artifact.rawHeader ?? artifact.header;
+    if (header) return doesArtifactInventorySelectionMatchHeader('browserListed', header);
+    return Object.hasOwn(artifact, 'kindHint') && artifact.kindHint !== undefined
+        ? getArtifactKindPolicyV1(artifact.kindHint).browserListed : null;
+}
+
+/** Local membership follows the query owner, retaining unresolved candidates truthfully. */
+export function doesArtifactInventoryViewMatchRow(view: ArtifactInventoryView, artifact: DecryptedArtifact): boolean {
+    if (artifact.draft) return false;
+    if (view === 'browserListed') return readArtifactBrowserMembership(artifact) !== false;
+    const header = artifact.rawHeader ?? artifact.header;
+    if (header) return doesArtifactInventorySelectionMatchHeader(PROMPT_LIBRARY_ARTIFACT_KINDS, header);
+    if (!Object.hasOwn(artifact, 'kindHint') || artifact.kindHint === undefined) return true;
+    return typeof artifact.kindHint === 'string' && PROMPT_LIBRARY_ARTIFACT_KINDS.includes(artifact.kindHint);
+}
+
+export type ArtifactInventoryReadWindow = Readonly<{
+    isSatisfied: (read: readonly DecryptedArtifact[]) => boolean;
+    readFirstPageLimit: () => number | undefined;
+}>;
 
 /** Omitted selects the full Account census; browser membership includes unknown ordinary kinds. */
 export type ArtifactInventorySelection = readonly string[] | 'browserListed' | 'inboxOpen'
@@ -25,6 +53,12 @@ export function artifactInventorySelectionOptions(selection?: ArtifactInventoryS
     return { kinds: selection };
 }
 
+export function doesApprovalInventoryKindMatchHeader(kinds: readonly string[], header: Readonly<Record<string, unknown>>): boolean {
+    if (typeof header.kind === 'string' && kinds.includes(header.kind)) return true;
+    const indexedKind = readApprovalArtifactSubjectIndexedKindV1(header);
+    return indexedKind !== null && kinds.includes(indexedKind);
+}
+
 /** Reconcile only the members whose absence this acquisition can establish. */
 export function doesArtifactInventorySelectionMatchHeader(selection: ArtifactInventorySelection | undefined,
     header: Readonly<Record<string, unknown>>): boolean {
@@ -36,9 +70,10 @@ export function doesArtifactInventorySelectionMatchHeader(selection: ArtifactInv
         && (hints?.approvalState === 'open' || !isApprovalArtifactKindV1(header.kind));
     if (isApprovalSessionInventorySelection(selection)) return hints?.approvalSessionId !== null
         && hints?.approvalSessionId !== undefined && selection.approvalSessionIds.includes(hints.approvalSessionId);
-    if (isApprovalStateInventorySelection(selection)) return typeof header.kind === 'string' && selection.kinds.includes(header.kind)
+    if (isApprovalStateInventorySelection(selection)) return doesApprovalInventoryKindMatchHeader(selection.kinds, header)
         && hints?.approvalState !== null && hints?.approvalState !== undefined && selection.approvalStates.includes(hints.approvalState);
-    return typeof header.kind === 'string' && selection.includes(header.kind);
+    const { kindHint } = deriveArtifactKindV1(header);
+    return kindHint !== null && selection.some(kind => doesArtifactIndexedKindMatchV1(kind, kindHint));
 }
 
 /** Selection containment is shared by the inventory's queue and its admitted store facts. */

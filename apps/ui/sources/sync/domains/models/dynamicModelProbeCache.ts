@@ -1,6 +1,7 @@
+import { isSameDynamicModelCatalog } from '@/sync/domains/models/dynamicModelProbeCacheKey';
 import { normalizeAcpConfigOptionsArray, type AcpConfigOption } from '@/sync/domains/sessionControl/configOptionsControl';
 import { createUnavailablePreflightModelList, type PreflightModelList } from '@/sync/domains/models/modelOptions';
-import { ProviderModelDescriptorV1Schema } from '@happier-dev/protocol/models/descriptor';
+import { AgentModelsProbeObservationSchema, AgentProbeModelSchema } from '@happier-dev/protocol/capabilities';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import type { ProbedResourceSnapshot } from '@happier-dev/protocol/common/probedResourceCache';
 import type { SpawnFailureV1 } from '@happier-dev/protocol/machines/processes/spawnFailureV1';
@@ -15,6 +16,8 @@ export type DynamicModelProbeCacheEntry = ProbedResourceFailure & (
         value: PreflightModelList;
         cacheable?: boolean;
         staticFallback?: boolean;
+        /** Failed refreshes recorded on this fallback list; the cache owns the fast-retry budget. */
+        staticFallbackFailures?: number;
         errorUpdatedAt?: number;
         spawnFailure?: SpawnFailureV1;
     }>
@@ -32,6 +35,8 @@ export const DYNAMIC_MODEL_PROBE_ERROR_BACKOFF_MS = 60_000;
 // When dynamic model probing temporarily falls back to a static list (no per-model options),
 // retry quickly so users don't have to manually hit refresh to see things like Thinking/Speed.
 export const DYNAMIC_MODEL_PROBE_STATIC_FALLBACK_RETRY_MS = 2_000;
+// Fast retries after the failed refresh that produced a static fallback; later failures take the error backoff.
+export const DYNAMIC_MODEL_PROBE_STATIC_FALLBACK_FAST_RETRIES = 2;
 export const DYNAMIC_MODEL_PROBE_TRANSIENT_SUCCESS_MAX_AGE_MS = 10 * 60_000;
 
 const PERSIST_KEY = 'dynamic-model-probe-cache-v1';
@@ -56,10 +61,11 @@ function normalizePersistedModelList(input: unknown): PreflightModelList | null 
         const modelRecord = rawModel as Record<string, unknown>;
         if (typeof modelRecord.id !== 'string' || typeof modelRecord.name !== 'string') return [];
         const modelOptions = normalizeModelOptions(modelRecord.modelOptions);
-        const descriptor = createStoredReadSchema(ProviderModelDescriptorV1Schema).safeParse({
+        const descriptor = createStoredReadSchema(AgentProbeModelSchema).safeParse({
             id: modelRecord.id,
             name: modelRecord.name,
             capabilities: modelRecord.capabilities,
+            upstreamRef: modelRecord.upstreamRef,
         });
         if (!descriptor.success) return [];
         return [{
@@ -68,9 +74,10 @@ function normalizePersistedModelList(input: unknown): PreflightModelList | null 
             ...(typeof modelRecord.description === 'string' ? { description: modelRecord.description } : {}),
             ...(typeof modelRecord.extendedContextModelId === 'string'
                 && modelRecord.extendedContextModelId.trim().length > 0
-                ? { extendedContextModelId: modelRecord.extendedContextModelId.trim() }
+                ? { extendedContextModelId: modelRecord.extendedContextModelId }
                 : {}),
             ...(modelOptions ? { modelOptions } : {}),
+            ...(descriptor.data.upstreamRef ? { upstreamRef: descriptor.data.upstreamRef } : {}),
             // Retained catalogs may contain synthetic rows; missing persisted evidence stays unknown until a new probe.
             capabilities: {
                 ...descriptor.data.capabilities,
@@ -80,7 +87,9 @@ function normalizePersistedModelList(input: unknown): PreflightModelList | null 
     });
     const supportsFreeform = Boolean(supportsFreeformRaw);
     if (modelsRaw.length > 0 && models.length === 0 && supportsFreeform !== true) return null;
-    return { availableModels: models, supportsFreeform };
+    const source = AgentModelsProbeObservationSchema.shape.source.safeParse(inputRecord.source);
+    return { availableModels: models, supportsFreeform,
+        ...(source.success && source.data !== undefined ? { source: source.data } : {}) };
 }
 
 const transientSuccessByKey = new Map<string, Readonly<{
@@ -89,6 +98,7 @@ const transientSuccessByKey = new Map<string, Readonly<{
     retainUntil: number;
     value: PreflightModelList;
     staticFallback: boolean;
+    staticFallbackFailures: number;
     errorUpdatedAt?: number;
 }>>();
 
@@ -108,6 +118,11 @@ const persistedCache = createPersistentProbedResourceCache<PreflightModelList>({
     errorCooldownMs: DYNAMIC_MODEL_PROBE_ERROR_BACKOFF_MS,
     normalizePersistedValue: normalizePersistedModelList,
     deleteOnPersistVersionMismatch: true,
+    onAccountRetired: () => {
+        transientSuccessByKey.clear();
+        transientUnavailableByKey.clear();
+        for (const key of [...listenersByKey.keys()]) notifyDynamicModelProbeCache(key);
+    },
 });
 
 const listenersByKey = new Map<string, Set<() => void>>();
@@ -132,6 +147,16 @@ function notifyDynamicModelProbeCache(key: string): void {
     for (const listener of listenersByKey.get(key) ?? []) listener();
 }
 
+/** The name this device last saw for a model in any list of the same catalog as `key`. */
+export function findRetainedDynamicModelName(key: string, modelId: string): string | null {
+    for (const [retainedKey, entry] of persistedCache.listRetained()) {
+        if (!isSameDynamicModelCatalog(retainedKey, key)) continue;
+        const model = entry.value.availableModels.find((candidate) => candidate.id === modelId || candidate.extendedContextModelId === modelId);
+        if (model?.name.trim() && model.name !== modelId) return model.name;
+    }
+    return null;
+}
+
 export function resetDynamicModelProbeCacheForTests(): void {
     transientSuccessByKey.clear();
     transientUnavailableByKey.clear();
@@ -152,6 +177,7 @@ function readTransientSuccess(key: string, nowMs = Date.now(), successMaxAgeMs =
         value: entry.value,
         cacheable: false,
         staticFallback: entry.staticFallback,
+        ...(entry.staticFallback ? { staticFallbackFailures: entry.staticFallbackFailures } : {}),
         ...(entry.errorUpdatedAt !== undefined ? { errorUpdatedAt: entry.errorUpdatedAt } : {}),
     };
 }
@@ -196,7 +222,7 @@ export function readDynamicModelProbeCache(
         };
     }
     const transientUnavailable = readTransientUnavailable(key);
-    if (transientUnavailable) return failure ? { ...transientUnavailable, ...diagnostic } : transientUnavailable;
+    if (transientUnavailable) return { ...transientUnavailable, ...diagnostic };
     if (snap.errorUpdatedAt !== null) {
         return {
             kind: 'error',
@@ -227,6 +253,7 @@ export function writeDynamicModelProbeCacheTransientSuccess(
         expiresAt: nowMs + (staticFallback ? DYNAMIC_MODEL_PROBE_STATIC_FALLBACK_RETRY_MS : DYNAMIC_MODEL_PROBE_SUCCESS_TTL_MS),
         retainUntil: Date.now() + (staticFallback ? DYNAMIC_MODEL_PROBE_TRANSIENT_SUCCESS_MAX_AGE_MS : DYNAMIC_MODEL_PROBE_SUCCESS_TTL_MS),
         staticFallback,
+        staticFallbackFailures: 0,
         value,
     });
     notifyDynamicModelProbeCache(key);
@@ -234,20 +261,21 @@ export function writeDynamicModelProbeCacheTransientSuccess(
 
 export function writeDynamicModelProbeCacheError(key: string, nowMs = Date.now(), spawnFailure?: SpawnFailureV1, failure?: ProbedResourceFailure): void {
     const transient = transientSuccessByKey.get(key);
-    if (transient) transientSuccessByKey.set(key, { ...transient, errorUpdatedAt: nowMs });
+    if (transient) transientSuccessByKey.set(key, { ...transient, errorUpdatedAt: nowMs,
+        staticFallbackFailures: transient.staticFallback ? transient.staticFallbackFailures + 1 : 0 });
     transientUnavailableByKey.delete(key);
     persistedCache.writeError(key, new DynamicModelProbeError(spawnFailure, failure), nowMs);
     notifyDynamicModelProbeCache(key);
 }
 
-export function writeDynamicModelProbeCacheUnavailable(key: string, nowMs = Date.now(), spawnFailure?: SpawnFailureV1): void {
+export function writeDynamicModelProbeCacheUnavailable(key: string, nowMs = Date.now(), spawnFailure?: SpawnFailureV1, failure?: ProbedResourceFailure): void {
     const previous = readDynamicModelProbeCache(key);
     if (previous?.kind === 'success' && !previous.value.unavailable && !previous.staticFallback) {
-        writeDynamicModelProbeCacheError(key, nowMs, spawnFailure);
+        writeDynamicModelProbeCacheError(key, nowMs, spawnFailure, failure);
         return;
     }
     transientSuccessByKey.delete(key);
-    persistedCache.writeError(key, new DynamicModelProbeError(spawnFailure), nowMs);
+    persistedCache.writeError(key, new DynamicModelProbeError(spawnFailure, failure), nowMs);
     transientUnavailableByKey.set(key, {
         updatedAt: nowMs,
         expiresAt: nowMs + DYNAMIC_MODEL_PROBE_ERROR_BACKOFF_MS,
@@ -264,19 +292,26 @@ export async function runDynamicModelProbeDedupe<T>(
     return await persistedCache.runDedupe(key, run, signal);
 }
 
+/** A static fallback still inside its fast-retry budget, shared by every consumer of the key. */
+export function hasDynamicModelProbeStaticFallbackFastRetry(entry: DynamicModelProbeCacheEntry | null): boolean {
+    return entry?.kind === 'success' && entry.staticFallback === true
+        && (entry.staticFallbackFailures ?? 0) <= DYNAMIC_MODEL_PROBE_STATIC_FALLBACK_FAST_RETRIES;
+}
+
 /** Retry failures without renewing the timestamp of the last successful observation. */
 export function dynamicModelProbeRetryAt(entry: DynamicModelProbeCacheEntry | null): number | null {
     if (!entry) return null;
-    if (entry.reason === 'outcomeUnknown') return null;
+    if (entry.reason === 'outcomeUnknown' || entry.retryable === false) return null;
     if (entry.kind === 'error') return entry.expiresAt;
     if (entry.value.unavailable) return entry.expiresAt;
-    if (entry.staticFallback) return (entry.errorUpdatedAt ?? entry.updatedAt) + DYNAMIC_MODEL_PROBE_STATIC_FALLBACK_RETRY_MS;
+    if (entry.staticFallback) return (entry.errorUpdatedAt ?? entry.updatedAt) + (hasDynamicModelProbeStaticFallbackFastRetry(entry)
+        ? DYNAMIC_MODEL_PROBE_STATIC_FALLBACK_RETRY_MS : DYNAMIC_MODEL_PROBE_ERROR_BACKOFF_MS);
     return entry.errorUpdatedAt === undefined ? null : entry.errorUpdatedAt + DYNAMIC_MODEL_PROBE_ERROR_BACKOFF_MS;
 }
 
 export function isDynamicModelProbeCacheFresh(entry: DynamicModelProbeCacheEntry | null, nowMs = Date.now()): boolean {
     if (!entry) return false;
-    if (entry.reason === 'outcomeUnknown') return true;
+    if (entry.reason === 'outcomeUnknown' || entry.retryable === false) return true;
     const retryAt = dynamicModelProbeRetryAt(entry);
     return nowMs < (retryAt ?? entry.expiresAt);
 }

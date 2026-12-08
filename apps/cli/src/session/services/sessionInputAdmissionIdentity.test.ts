@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { derivePluginSessionInputLocalIdV1, SessionInputRequestV1Schema, settleSessionInputRequestV1, type ActionCaller } from '@happier-dev/protocol';
+import { settleSessionMessageProvenanceV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 
 import {
   buildAutomationSessionInputAdmissionV1,
@@ -12,7 +14,22 @@ import {
   deriveAutomationSessionInputLocalIdV1,
   deriveWorkflowSessionInputLocalIdV2,
   requiresMachineAdmissionForSessionInput,
+  resolveSessionInputTargetMachineId,
 } from './sessionInputAdmissionIdentity';
+
+it.each(['raw', 'metadata'] as const)('targets the resumed Session using its %s Machine rather than its creation recipe', source => {
+  const sessionCreationCorrespondenceV1 = buildSessionCreationCorrespondence({
+    identity: { callerCreationNamespace: 'approval-delivery', creationKey: 'resumed-session' },
+    recipe: { execution: { machineId: 'birth-machine', directory: { kind: 'path', path: '/repo' } },
+      organization: { folderId: null, tagIds: [] },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
+  });
+  const input = { rawSession: source === 'raw' ? { machineId: 'resumed-machine' } : {},
+    decryptedMetadata: { sessionCreationCorrespondenceV1, ...(source === 'metadata' ? { machineId: 'resumed-machine' } : {}) } };
+  expect(resolveSessionInputTargetMachineId(input)).toBe('resumed-machine');
+  expect(resolveSessionInputTargetMachineId({ ...input, targetMachineId: 'resumed-machine' })).toBe('resumed-machine');
+  expect(resolveSessionInputTargetMachineId({ ...input, targetMachineId: 'birth-machine' })).toBeNull();
+});
 
 describe('derivePluginSessionInputLocalIdV1', () => {
   it('keeps a human-origin return on Account admission for encrypted input', () => {
@@ -28,6 +45,7 @@ describe('derivePluginSessionInputLocalIdV1', () => {
   };
 
   it.each([
+    { kind: 'host' },
     { kind: 'session', sessionId: 'parent-session', starterDepth: 0, turnDepth: 0 },
     { kind: 'plugin', pluginId: 'acme.channels', contributionLocalId: 'inbound' },
     { kind: 'automationRun', automationId: 'automation', runId: 'run', cause: { kind: 'manual', invokedAt: 1 } },
@@ -35,7 +53,7 @@ describe('derivePluginSessionInputLocalIdV1', () => {
     const cause = { requestRef: 'original-parent-input', requester: { serverId: 'home', accountId: 'person' },
       persona: { serverId: 'home', sessionId: 'parent-session' }, origin: null };
     const first = buildSessionSpawnInitialInputAdmissionForLocalIdV1({ actionCaller,
-      callerSurface: 'agent', localId: 'child-first-input', actionRequestAttributionV1: cause });
+      callerSurface: 'agent', callerAuthority: 'present_user', localId: 'child-first-input', actionRequestAttributionV1: cause });
     const inputAdmissionReceipt = { v: 1, issuer: 'authenticatedMachine' } as const;
     const authority = settleSessionInputRequestV1({ request: first.inputAdmission.request,
       currentSessionPermissionCeiling: 'default', inputAdmissionReceipt });
@@ -44,6 +62,7 @@ describe('derivePluginSessionInputLocalIdV1', () => {
       messageRole: 'user', inputAuthority: authority, inputAdmissionReceipt });
     expect(derived).toEqual(cause);
     expect(derived).not.toBe(cause);
+    expect(first).not.toHaveProperty('executionAuthority');
   });
 
   it('derives one stable bounded Pending identity from caller, Session, and exact public key', () => {
@@ -97,6 +116,7 @@ describe('derivePluginSessionInputLocalIdV1', () => {
       caller,
       surface: 'mcp',
       source: {
+        displayNameSnapshot: 'Telegram · Release planning',
         sourceRef: 'channel-7',
         sourceRevisionOrEpoch: 'message-42',
         remoteApprovalMaxScope: 'request',
@@ -108,6 +128,7 @@ describe('derivePluginSessionInputLocalIdV1', () => {
       provenance: {
         v: 1,
         kind: 'pluginSession',
+        displayNameSnapshot: 'Telegram · Release planning',
         pluginId: 'acme.channels',
         contributionLocalId: 'inbound',
         surface: 'mcp',
@@ -368,4 +389,39 @@ describe('derivePluginSessionInputLocalIdV1', () => {
       },
     });
   });
+});
+
+describe('host-caller first input provenance (D15)', () => {
+  const owner = { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'person', sessionRelationship: 'owner' } as const;
+  const machine = { v: 1, issuer: 'authenticatedMachine' } as const;
+  const requester = { requestRef: 'spawn-first-turn:typed', requester: { serverId: 'home', accountId: 'person' },
+    persona: { serverId: 'home', sessionId: 'new-session' }, origin: null };
+  const settle = (
+    admission: ReturnType<typeof buildSessionSpawnInitialInputAdmissionForLocalIdV1>['inputAdmission'],
+    receipt: typeof owner | typeof machine,
+  ) => settleSessionMessageProvenanceV1({ request: admission.request, requestedProvenance: admission.provenance,
+    inputAdmissionReceipt: receipt });
+
+  it('attributes the words a present person typed into a new Session over the app RPC to that person', () => {
+    const first = buildSessionSpawnInitialInputAdmissionForLocalIdV1({ actionCaller: { kind: 'host' },
+      callerSurface: 'rpc', callerAuthority: 'present_user', localId: 'spawn-first-turn:typed' });
+    expect(first.executionAuthority).toBe('present_user');
+    expect(settle(first.inputAdmission, owner)).toEqual({ v: 1, kind: 'happierApp', actor: { kind: 'owner' } });
+    // Encrypted send: Machine receipt plus the requester attribution the sender stamps for present_user.
+    const sealed = { ...first.inputAdmission, request: { ...first.inputAdmission.request, actionRequestAttributionV1: requester } };
+    expect(settle(sealed, machine)).toEqual({ v: 1, kind: 'happierApp', actor: { kind: 'person', accountId: 'person' } });
+  });
+
+  it.each([
+    { name: 'an Agent Action', actionCaller: { kind: 'session', sessionId: 'parent', starterDepth: 0, turnDepth: 0 },
+      callerSurface: 'agent', callerAuthority: 'account_automation' },
+    { name: 'an unattended Account over RPC', actionCaller: { kind: 'host' }, callerSurface: 'rpc', callerAuthority: 'account_automation' },
+    { name: 'a descendant of another request', actionCaller: { kind: 'host' }, callerSurface: 'rpc', callerAuthority: 'present_user',
+      actionRequestAttributionV1: requester },
+  ] satisfies ReadonlyArray<Omit<Parameters<typeof buildSessionSpawnInitialInputAdmissionForLocalIdV1>[0], 'localId'> & { name: string }>)(
+    'keeps host provenance for first input from $name', ({ name: _name, ...params }) => {
+      const first = buildSessionSpawnInitialInputAdmissionForLocalIdV1({ ...params, localId: 'spawn-first-turn:host' });
+      expect(settle(first.inputAdmission, params.actionRequestAttributionV1 ? machine : owner))
+        .toEqual({ v: 1, kind: 'host', producer: 'sessionAction' });
+    });
 });

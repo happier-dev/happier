@@ -1,5 +1,10 @@
+import { readSessionHandoffImportDiagnostics } from './importDiagnostics';
+import type { ClaudeHandoffTargetImportDiagnosticV1 } from '@happier-dev/protocol/sessions/control/handoff/handoffStatus';
+import { projectActionFailureCauseV1, readActionErrorCodeV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ImportedSessionHandoffBundle, SessionHandoffAgentBundle } from '../types';
-import { projectSessionMetadataForAgentHandoff, readProviderSessionIdSessionState, resolveAgentIdFromSessionMetadata, type HandoffImportResultV1 } from '@happier-dev/agents';
+import { projectSessionMetadataForAgentHandoff, type HandoffImportResultV1 } from '@happier-dev/agents/runtime/surfaces';
+import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
+import { readProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
 import { resolveLinkedExternalSessionAuthorityV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import type { CurrentCatalogAgentExecutionSurfaces } from '@/agent/runtime/bridges/session/sessionBridgeContract';
 
@@ -16,19 +21,29 @@ export type SessionHandoffTypedImportFailureCode =
 
 export class SessionHandoffTypedImportError extends Error {
   readonly code: SessionHandoffTypedImportFailureCode;
+  readonly diagnostics: readonly ClaudeHandoffTargetImportDiagnosticV1[];
+  readonly failureCause: ActionFailureCauseV1;
 
   constructor(input: Readonly<{
     code: SessionHandoffTypedImportFailureCode;
     message?: string;
     cause?: unknown;
+    failureCause?: ActionFailureCauseV1;
+    diagnostics?: unknown;
   }>) {
     super(input.message ?? input.code, input.cause === undefined ? undefined : { cause: input.cause });
     this.name = 'SessionHandoffTypedImportError';
     this.code = input.code;
+    this.diagnostics = readSessionHandoffImportDiagnostics(input.diagnostics);
+    const nativeErrorCode = readActionErrorCodeV1(this.diagnostics[0]);
+    this.failureCause = input.failureCause ?? {
+      ...projectActionFailureCauseV1({ code: input.code }, 'session_handoff.target_import', { allowUnknownErrorCode: true }),
+      ...(nativeErrorCode ? { nativeErrorCode } : {}),
+    };
   }
 }
 
-function readSessionHandoffTypedImportFailureCode(
+export function readSessionHandoffTypedImportFailureCode(
   error: unknown,
 ): SessionHandoffTypedImportFailureCode | null {
   if (!error || typeof error !== 'object') return null;
@@ -64,6 +79,8 @@ export async function importSessionHandoffAgentBundle(params: Readonly<{
         code,
         message: error instanceof Error ? error.message : undefined,
         cause: error,
+        diagnostics: error instanceof SessionHandoffTypedImportError ? error.diagnostics : undefined,
+        failureCause: projectActionFailureCauseV1(error, 'session_handoff.target_import', { allowUnknownErrorCode: true }),
       });
     }
     throw error;
@@ -74,12 +91,27 @@ export async function importSessionHandoffAgentBundle(params: Readonly<{
       throw new SessionHandoffTypedImportError({
         code: typedCode,
         message: imported.message,
+        diagnostics: imported.diagnostics,
       });
     }
     throw new Error(imported.message ?? `Session handoff import failed: ${imported.code}`);
   }
   return projectNativeSessionHandoffState({ value: imported.value, currentRuntime, agentId: params.bundle.agentId,
     targetPath: params.targetPath, sessionStorageMode: params.sessionStorageMode });
+}
+
+/** The member import returns the Agent's native result; the host projects it once, as here. */
+export async function projectImportedSessionHandoffState(params: Readonly<{
+  value: HandoffImportResultV1;
+  agentId: string;
+  targetPath: string;
+  sessionStorageMode?: 'direct' | 'persisted';
+}>): Promise<ImportedSessionHandoffBundle> {
+  const currentRuntime = await getSessionHostBridge().resolveCurrentExecutionSurfacesForCatalogAgent(params.agentId);
+  if (!currentRuntime || currentRuntime.agentId !== params.agentId) {
+    throw new Error(`Unsupported handoff provider: ${params.agentId}`);
+  }
+  return projectNativeSessionHandoffState({ ...params, currentRuntime });
 }
 
 function projectNativeSessionHandoffState(params: Readonly<{

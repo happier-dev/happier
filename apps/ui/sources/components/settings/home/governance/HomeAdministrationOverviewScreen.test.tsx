@@ -21,6 +21,7 @@ import {
 } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { collectRenderedTestIds } from '@/dev/testkit/render/collectRenderedTestIds';
 import { renderScreen, type RenderScreenResult } from '@/dev/testkit/render/renderScreen';
+import { ModalChromeHost } from '@/dev/testkit/harness/modalChromeHost';
 
 import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelpers';
 
@@ -34,6 +35,9 @@ const modal = vi.hoisted(() => ({
     prompt: null as null | { mockResolvedValueOnce: (value: string | null) => void },
 }));
 
+// The Team field's menu opens in place, so its choices are part of the rendered tree.
+vi.mock('@/components/ui/popover', async (importOriginal) =>
+    (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal));
 vi.mock('@/components/ui/lists/virtualized', () => ({
     VirtualizedList: (props: Record<string, any>) => React.createElement(
         'VirtualizedList',
@@ -44,6 +48,7 @@ vi.mock('@/components/ui/lists/virtualized', () => ({
 }));
 
 installSettingsViewCommonModuleMocks({
+    storage: 'real',
     reactNative: async () => {
         const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
         const dimensions = () => ({ width: windowState.width, height: windowState.height, scale: 1, fontScale: 1 });
@@ -225,6 +230,49 @@ describe('Home console Overview (A)', () => {
         expect(routerPush).toHaveBeenCalledWith(`/settings/home/${home}/email`);
     });
 
+    it('revisits Overview, Email and Reach without reading settled snapshots or the People roster again', async () => {
+        const home = await addHome();
+        windowState.width = 390;
+        const owner = homeAccountRowFixture('account-ada', { homeRole: 'owner' });
+        harness.answer(home, GOVERNANCE_PATH, { body: {
+            ...homeGovernanceProjectionFixture({ activeOwnerCount: 1 }),
+            activeOwners: [{ accountId: owner.accountId, profile: owner.profile }],
+            totalAccountCount: 40,
+        } });
+        const { HomeAdministrationEmailScreen } = await import('./HomeAdministrationEmailScreen');
+        const { HomeAdministrationReachScreen } = await import('./HomeAdministrationReachScreen');
+        const screen = await renderOverview(home);
+        const revisit = (page: React.ReactNode) => screen.update(
+            <HomeConsoleShell serverId={home} rail="console">{page}</HomeConsoleShell>,
+        );
+        await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-overview-owner:account-ada'));
+        await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-overview-address'));
+        await revisit(<HomeAdministrationEmailScreen serverId={home} />);
+        await revisit(<HomeAdministrationReachScreen serverId={home} />);
+        await revisit(<HomeAdministrationOverviewScreen serverId={home} />);
+        expect(ids(screen)).toContain('home-overview-owner:account-ada');
+        expect(screen.getTextContent()).toContain('people=40');
+        for (const path of [GOVERNANCE_PATH, SETTINGS_PATH, MAIL_PATH, REACH_PATH]) {
+            expect(harness.requestsFor(path), path).toHaveLength(1);
+        }
+        expect(harness.requestsFor(ACCOUNTS_PATH)).toHaveLength(0);
+    });
+
+    it('uses the legacy governance response and People roster after an older Home refuses the projection', async () => {
+        const home = await addHome();
+        harness.answer(home, GOVERNANCE_PATH, { select: input => (
+            typeof input === 'object' && input !== null && 'projection' in input
+                ? { status: 400, body: { error: 'invalid_home_input' } }
+                : { body: homeGovernanceProjectionFixture() }
+        ) });
+        const screen = await renderOverview(home);
+        await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-overview-owner:account-ada'));
+        expect(harness.requestsFor(GOVERNANCE_PATH).map(request => request.input)).toEqual([
+            { projection: 'administration_with_ownership' }, {},
+        ]);
+        expect(harness.requestsFor(ACCOUNTS_PATH)).toHaveLength(1);
+    });
+
     it('drops healthy rows, and states a failed read in its own section while the rest still render', async () => {
         const home = await addHome();
         harness.answer(home, MAIL_PATH, { status: 500, body: { error: 'internal' } });
@@ -362,6 +410,10 @@ describe('Home console Overview (A)', () => {
         await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-overview-name.rename'));
         const header = () => screen.tree.root.findAllByProps({ testID: 'home-admin-header' }).find((node) => typeof node.props.title === 'string');
         expect(header()?.props.title).toBe('Acme');
+        await waitForHomeGovernance(() => {
+            expect(harness.requestsFor(MAIL_PATH)).toHaveLength(1);
+            expect(harness.requestsFor(REACH_PATH)).toHaveLength(1);
+        });
         await act(async () => screen.pressByTestId('home-overview-name.rename'));
         expect(harness.requestsFor(SETTINGS_SET_PATH)).toHaveLength(0);
         await act(async () => screen.changeTextByTestId('home-overview-name.input', 'Studio'));
@@ -375,6 +427,8 @@ describe('Home console Overview (A)', () => {
         });
         await screen.pressByTestIdAsync('home-overview-name.rename');
         expect(screen.findByTestId('home-overview-name.input')?.props.value).toBe('Studio');
+        expect(harness.requestsFor(MAIL_PATH)).toHaveLength(1);
+        expect(harness.requestsFor(REACH_PATH)).toHaveLength(1);
     });
 
     it('keeps a refused rename in the inline draft rather than opening an error dialog', async () => {
@@ -457,7 +511,7 @@ describe('Invite people', () => {
     async function renderDialog(home: string) {
         chromeTitles.length = 0;
         const { HomeInvitePeopleDialog } = await import('./HomeInvitePeopleDialog');
-        return renderScreen(<HomeInvitePeopleDialog serverId={home} onClose={vi.fn()} setChrome={(chrome) => { chromeTitles.push(chrome?.title); }} />);
+        return renderScreen(<ModalChromeHost onChrome={(chrome) => { chromeTitles.push(chrome?.title); }}>{(setChrome) => <HomeInvitePeopleDialog serverId={home} onClose={vi.fn()} setChrome={setChrome} />}</ModalChromeHost>);
     }
 
     function answerTeam(home: string, teamId: string, name: string) {
@@ -467,6 +521,16 @@ describe('Invite people', () => {
             capabilities: teamCapabilitiesFixture({ manageInvitations: true }),
         });
     }
+
+    it('shows the Home’s Team invitation listing refusal without Retry', async () => {
+        const home = await addHome();
+        harness.answer(home, TEAMS_LIST_PATH, { status: 403, body: { error: 'team_forbidden' } });
+
+        const screen = await renderDialog(home);
+        await waitForHomeGovernance(() => expect(screen.getTextContent().split('errors.permissionDenied')).toHaveLength(2));
+        expect(ids(screen)).not.toContain('home-invite-people-teams-failed-retry');
+        expect(ids(screen)).not.toContain('home-invite-people-no-teams');
+    });
 
     it('goes straight to the invitation form when the viewer can invite to one Team (a Personal Home)', async () => {
         const home = await addHome();
@@ -498,12 +562,59 @@ describe('Invite people', () => {
         });
 
         const screen = await renderDialog(home);
-        await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-invite-people-team:team-2'));
+        // The Team is one field, whatever the count: the Teams stay in its menu until it opens (D-B).
+        await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-invite-people-team.trigger'));
+        expect(ids(screen)).not.toContain('home-invite-people-team:team-2');
         expect(ids(screen)).not.toContain('team-invite-submit');
 
-        await act(async () => screen.pressByTestId('home-invite-people-team:team-2'));
+        await screen.pressByTestIdAsync('home-invite-people-team.trigger');
+        await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-invite-people-team:team-2'));
+        await screen.pressByTestIdAsync('home-invite-people-team:team-2');
         await waitForHomeGovernance(() => expect(ids(screen)).toContain('team-invite-submit'));
         expect(chromeTitles.at(-1)).toBe('teams.invitations.inviteTitle(team=Design)');
+    });
+
+    it('finds a later-page invitation Team through an empty local search without losing the current selection', async () => {
+        const home = await addHome();
+        const platform = answerTeam(home, 'team-platform', 'Platform');
+        const design = answerTeam(home, 'team-design', 'Design');
+        const later = answerTeam(home, 'team-later', 'TH177 API renamed');
+        harness.answer(home, TEAMS_LIST_PATH, {
+            body: { items: [platform, design], nextCursor: 'next-teams-page' },
+            select: (input) => (input as { cursor?: string } | undefined)?.cursor === 'next-teams-page'
+                ? { body: { items: [later], nextCursor: null } } : undefined,
+        });
+        harness.answer(home, TEAM_GET_PATH, {
+            body: platform,
+            select: (input) => (input as { teamId?: string } | undefined)?.teamId === later.id ? { body: later } : undefined,
+        });
+        harness.answer(home, INVITATION_LIST_PATH, {
+            body: { items: [], nextCursor: null, emailDelivery: 'available', linkDelivery: 'available' },
+        });
+        const screen = await renderDialog(home);
+        await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-invite-people-team.trigger'));
+        await screen.pressByTestIdAsync('home-invite-people-team.trigger');
+        await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-invite-people-team:team-platform'));
+        await screen.pressByTestIdAsync('home-invite-people-team:team-platform');
+        await waitForHomeGovernance(() => expect(ids(screen)).toContain('team-invite-submit'));
+        expect(chromeTitles.at(-1)).toBe('teams.invitations.inviteTitle(team=Platform)');
+
+        await screen.pressByTestIdAsync('home-invite-people-team.trigger');
+        await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-invite-people-team:team-design'));
+        const search = screen.root.find((node) => typeof node.type === 'string'
+            && node.props.placeholder === 'homeGovernance.invite.teamSearch'
+            && typeof node.props.onChangeText === 'function');
+        await act(async () => search.props.onChangeText('TH177 API renamed'));
+        expect(ids(screen)).not.toContain('home-invite-people-team:team-platform');
+        expect(ids(screen)).not.toContain('home-invite-people-team:team-later');
+        expect(ids(screen)).toContain('home-invite-people-teams-load-more');
+        await screen.pressByTestIdAsync('home-invite-people-teams-load-more');
+        await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-invite-people-team:team-later'));
+        expect(chromeTitles.at(-1)).toBe('teams.invitations.inviteTitle(team=Platform)');
+        expect(search.props.value).toBe('TH177 API renamed');
+        expect(ids(screen)).not.toContain('home-invite-people-teams-load-more');
+        await screen.pressByTestIdAsync('home-invite-people-team:team-later');
+        await waitForHomeGovernance(() => expect(chromeTitles.at(-1)).toBe('teams.invitations.inviteTitle(team=TH177 API renamed)'));
     });
 
     it('says who invites when the Home has Teams but the viewer administers none of them', async () => {
@@ -525,7 +636,7 @@ describe('Invite people', () => {
         harness.answer(home, ELIGIBILITY_PATH, { body: { teamsEnabled: true, createTeam: true, createTeamForChosenAccount: true, teamCreationPolicy: 'managed_only' } });
         const onClose = vi.fn();
         const { HomeInvitePeopleDialog } = await import('./HomeInvitePeopleDialog');
-        const screen = await renderScreen(<HomeInvitePeopleDialog serverId={home} onClose={onClose} />);
+        const screen = await renderScreen(<ModalChromeHost>{(setChrome) => <HomeInvitePeopleDialog serverId={home} onClose={onClose} setChrome={setChrome} />}</ModalChromeHost>);
         await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-invite-people-create-team'));
         expect(ids(screen)).toContain('home-invite-people-not-administered');
 
@@ -543,6 +654,16 @@ describe('Invite people', () => {
         const screen = await renderDialog(home);
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('teams.directory.createAdministered(names=Ada)'));
         expect(ids(screen)).not.toContain('home-invite-people-create-team');
+    });
+
+    it('shows the Home’s Team creation refusal in the empty invitations chooser', async () => {
+        const home = await addHome();
+        harness.answer(home, TEAMS_LIST_PATH, { body: { items: [], nextCursor: null } });
+        harness.answer(home, ELIGIBILITY_PATH, { status: 404, body: { error: 'home_account_not_found' } });
+        const screen = await renderDialog(home);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('homeGovernance.errorAccountNotFound'));
+        expect(ids(screen)).not.toContain('home-invite-people-create-team');
+        expect(ids(screen)).not.toContain('home-invite-people-eligibility-retry');
     });
 
     it('says there is no Team to invite to rather than offering a form', async () => {

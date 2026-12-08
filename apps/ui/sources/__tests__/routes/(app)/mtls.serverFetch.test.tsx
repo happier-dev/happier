@@ -2,7 +2,7 @@ import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { act } from 'react-test-renderer';
-import { AccountEncryptionMigrateRequestSchema, createAccountEncryptionMigrateRequestBindingDigestV1 } from '@happier-dev/protocol';
+import { AccountEncryptionMigrateRequestSchema, createAccountEncryptionMigrateRequestBindingDigestV1 } from '@happier-dev/protocol/account/encryptionMigrate';
 import { renderScreen } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -21,6 +21,7 @@ const boundary = vi.hoisted<{
 }));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
     params: () => boundary.params, router: { replace: boundary.replace },
+    pathname: '/mtls', segments: ['(app)', 'mtls'],
 }).module);
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -35,6 +36,7 @@ const { setRuntimeFetch, resetRuntimeFetch } = await import('@/utils/system/runt
 setRuntimeFetch(async () => { throw new Error('Unexpected mTLS HTTP request before fixture arrangement'); });
 // The real app entry publishes the Sync producer before routes or connection cleanup run.
 await loadSyncSingletonForTests();
+const { RootLayoutRedirectGate } = await import('@/components/navigation/root/RootLayoutRedirectGate');
 const [
     { AuthProvider, getCurrentAuth, setCurrentAuth }, { default: Route },
     { adoptHomeProfile, setActiveServerId, getActiveServerUrl, removeServerProfile },
@@ -170,7 +172,7 @@ async function mountRoute() {
     if (!auth) throw new Error('Expected the real mounted AuthProvider');
     // Observation only: preserve the actual credential-adoption implementation.
     login = vi.spyOn(auth, 'loginWithCredentials');
-    await screen.update(<AuthProvider initialCredentials={null}><Route /></AuthProvider>);
+    await screen.update(<AuthProvider initialCredentials={null}><RootLayoutRedirectGate><Route /></RootLayoutRedirectGate></AuthProvider>);
     await act(async () => {});
 }
 function claimCalls() {
@@ -192,7 +194,7 @@ describe('MtlsCallbackScreen', () => {
         expect(claimCalls()).toHaveLength(1);
         expect(JSON.parse(String(claimCalls()[0]?.[1]?.body))).toEqual({ code: 'mtls-code' });
         expect(globalFetch).not.toHaveBeenCalled();
-        expect(login).toHaveBeenCalledWith({ token }, { target: { serverId: home.id, serverUrl: home.serverUrl } });
+        expect(login).toHaveBeenCalledWith({ token }, { signInMethodId: 'mtls', target: { serverId: home.id, serverUrl: home.serverUrl } });
         expect(clearCustody).toHaveBeenCalledWith({ serverId: home.id, serverUrl: home.serverUrl });
         expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toEqual({ token });
         expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
@@ -210,7 +212,7 @@ describe('MtlsCallbackScreen', () => {
         await mountRoute();
         await vi.waitFor(() => expect(boundary.replace).toHaveBeenCalledWith(teamReturn()));
         expect(JSON.parse(String(claimCalls()[0]?.[1]?.body))).toEqual({ code: 'mtls-code', admissionReference: 'mtls-admission-1' });
-        expect(login).toHaveBeenCalledWith({ token }, { target: { serverId: home.id, serverUrl: home.serverUrl } });
+        expect(login).toHaveBeenCalledWith({ token }, { signInMethodId: 'mtls', target: { serverId: home.id, serverUrl: home.serverUrl } });
         expect(clearCustody).toHaveBeenCalledWith({ serverId: home.id, serverUrl: home.serverUrl });
         expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toEqual({ token });
         expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
@@ -223,7 +225,7 @@ describe('MtlsCallbackScreen', () => {
         await mountRoute();
         await vi.waitFor(() => expect(boundary.replace).toHaveBeenCalledWith(teamReturn() + '&postAuthInvitation=1'));
         expect(clear).not.toHaveBeenCalled();
-        expect(login).toHaveBeenCalledWith({ token }, { target: { serverId: home.id, serverUrl: home.serverUrl } });
+        expect(login).toHaveBeenCalledWith({ token }, { signInMethodId: 'mtls', target: { serverId: home.id, serverUrl: home.serverUrl } });
         expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toEqual({ ...pending, postAuthInvitation: invitation });
         expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toEqual({ token });
     });
@@ -306,7 +308,7 @@ describe('MtlsCallbackScreen', () => {
         modal.onRequestClose();
         await act(async () => {});
         expect(clear).not.toHaveBeenCalled();
-        expect(login).toHaveBeenCalledWith({ token: 'replacement-token' }, { target });
+        expect(login).toHaveBeenCalledWith({ token: 'replacement-token' }, { signInMethodId: 'mtls', target });
         expect(boundary.replace).not.toHaveBeenCalled();
         expect(Modal.alert).not.toHaveBeenCalled();
         expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toEqual(marked.recovery.pending);

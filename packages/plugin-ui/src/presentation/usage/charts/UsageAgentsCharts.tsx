@@ -1,27 +1,36 @@
 import { useId, type ReactNode } from 'react';
+import type { UsageCollaborationRelation } from '@happier-dev/protocol/usage/usageCollaboration';
 import { View } from 'react-native';
-import { Circle, Defs, Ellipse, G, Marker, Path, Pattern, Rect, Svg } from 'react-native-svg';
+import { Circle, Defs, Ellipse, G, Marker, Path, Pattern, Rect } from 'react-native-svg';
 import { HAPPIER_WIDGET_FRAME_METRICS } from '../../layout/WidgetFrame.js';
+import { HAPPIER_DATA_METRICS } from '../../data/dataMetrics.js';
 
 import { HappierText } from '../../text/Text.js';
+import { ChartDatum, ChartDrawing, ChartMark, ChartPathMark, ChartPlotHitTarget, findTopChartMark, type ChartPlotHit } from '../../data/ChartDatum.js';
+import { formatHappierDataExactShare, formatHappierDataValue, formatHappierDataValueWithPrecision, resolveHappierSeriesRampColor, resolveHappierSeriesRampStep } from '../../data/dataModel.js';
 import {
-  UsageChartCaption, UsageChartColumn, UsageChartKey, UsageChartValues, resolveUsageChartInk, usageChartRound as r1, usageSmoothPath,
+  UsageDecorativeSvg as Svg,
+  UsageChartCaption, UsageChartColumn, UsageChartKey, UsageChartValues, resolveUsageChartInk, usageChartRound as r1, usageSmoothPath, createUsageSmoothProgress,
   useUsageChartSvgText, useUsageChartWidth, type UsageChartAgent, type UsageChartBaseProps, type UsageChartKeyItem, type UsageChartValuesLabels,
 } from './chartKit.js';
 import type { UsagePlanetSlot } from './usagePlanetSlot.js';
+import { placeUsageOrbitLabels, usageOrbitAngles } from './usageOrbitLabelLayout.js';
 
 type AgentsProps = UsageChartBaseProps & Readonly<{ agents: readonly UsageChartAgent[] }>;
 const agentOf = (agents: readonly UsageChartAgent[], id: string | null) => agents.find((agent) => agent.id === id);
 /** An Agent's display name; a member the owner could not attribute is the host's neutral, localized Unknown. */
 const shortName = (agents: readonly UsageChartAgent[], id: string | null, unknown: string) => id === null ? unknown : agentOf(agents, id)?.shortName ?? agentOf(agents, id)?.name ?? id;
 const fullName = (agents: readonly UsageChartAgent[], id: string | null, unknown: string) => id === null ? unknown : agentOf(agents, id)?.name ?? id;
+const exactPercent = (share: number) => formatHappierDataExactShare(share);
 
-/* ═════ Score (new body): the selected week, a staff line per Agent, equal round dots ═════ */
+/* ═════ Score (new body): the selected week, a staff line per Agent, one tick per busy hour ═════ */
 
 export type UsageScoreModel = Readonly<{
-  /** Monday of the week, ISO date. */
+  /** First displayed local date, or Monday for a weekday profile, as an ISO date. */
   weekStart: string;
-  /** `minutes`: dot strength = busy minutes in that hour (private). `presence`: busy in the hour only. */
+  /** The supplied date span, including in-period days with unavailable hours. Defaults to the legacy week view. */
+  dayCount?: number;
+  /** `minutes`: tick height = busy minutes in that hour (private). `presence`: busy in the hour only. */
   encoding: 'minutes' | 'presence';
   rows: readonly Readonly<{ agentId: string | null; hours: readonly (readonly (number | null)[])[] }>[];
 }>;
@@ -31,61 +40,134 @@ export type UsageScoreLabels = Readonly<{
   clock: (hour: number) => string;
   key: Readonly<{ light: string; medium: string; strong: string; presence: string; presenceNote: string }>;
   unknownAgent: string;
+  /** Names the one row a large cast folds into; without it every Agent keeps its own row. */
+  other?: string;
   values: UsageChartValuesLabels & Readonly<{ agentColumn: string; dayColumn: string; hoursColumn: string; formatHours: (minutesByHour: readonly (number | null)[]) => string }>;
 }>;
-const scoreOpacity = (encoding: UsageScoreModel['encoding'], minutes: number) => encoding === 'presence' ? (minutes ? 0.9 : 0)
-  : minutes > 40 ? 1 : minutes > 15 ? 0.66 : minutes ? 0.36 : 0;
+/** A Score names this many Agents; a larger cast folds the rest into one Other row (the values table keeps every Agent). */
+const SCORE_LEADERS = 6;
+type ScoreRow = Readonly<{ key: string; name: string; full: string; color: string; hours: readonly (readonly (number | null)[])[] }>;
+const busyTotal = (hours: readonly (readonly (number | null)[])[]) => hours.reduce((sum, day) => sum + day.reduce<number>((acc, minutes) => acc + (minutes ?? 0), 0), 0);
+// Height encodes the tier, leaving each tick one hour slot wide at the Agent's full hue.
+const SCORE_TIERS = [{ id: 'light', scale: 1 / 3 }, { id: 'medium', scale: 2 / 3 }, { id: 'strong', scale: 1 }] as const;
+const scoreTier = (encoding: UsageScoreModel['encoding'], minutes: number) =>
+  SCORE_TIERS[encoding === 'presence' || minutes > 40 ? 2 : minutes > 15 ? 1 : 0];
+
+function ScoreTick({ x, center, width, band, scale, color }: Readonly<{
+  x: number; center: number; width: number; band: number; scale: number; color: string;
+}>) {
+  const height = band * scale;
+  return <Rect x={x} y={center - height / 2} width={width} height={height} fill={color} />;
+}
 
 export function UsageScore(props: AgentsProps & Readonly<{ model: UsageScoreModel; labels: UsageScoreLabels }>) {
   const [width, onLayout] = useUsageChartWidth(props.width);
   const ink = resolveUsageChartInk(props.theme, props.paint);
   const svgText = useUsageChartSvgText(props.theme);
   const phone = width !== null && width < 560;
-  const rows = props.model.rows;
+  const dayCount = props.model.dayCount ?? 7;
   const colour = (id: string | null) => agentOf(props.agents, id)?.color ?? ink.neutral;
+  const own = props.model.rows.map((row): ScoreRow => ({ key: JSON.stringify(row.agentId), name: shortName(props.agents, row.agentId, props.labels.unknownAgent),
+    full: fullName(props.agents, row.agentId, props.labels.unknownAgent), color: colour(row.agentId), hours: row.hours }));
+  // A large cast keeps its busiest Agents in owner order; the rest share one Other row whose hour is their combined agent
+  // time (20 + 30 min reads as 50 min, as the key's "agent time in the hour" says), never the busiest member alone.
+  const rows = (() => {
+    if (!props.labels.other || own.length <= SCORE_LEADERS + 1) return own;
+    const lead = new Set(own.map((row, index) => ({ index, total: busyTotal(row.hours) })).sort((a, b) => b.total - a.total || a.index - b.index)
+      .slice(0, SCORE_LEADERS).map((entry) => entry.index));
+    const rest = own.filter((_, index) => !lead.has(index));
+    const days = Math.max(...rest.map((row) => row.hours.length));
+    const hours = Array.from({ length: days }, (_, day) => Array.from({ length: 24 }, (_, hour) => {
+      const read = rest.map((row) => row.hours[day]?.[hour]).filter((minutes): minutes is number => minutes !== null && minutes !== undefined);
+      return read.length ? read.reduce((sum, minutes) => sum + minutes, 0) : null;
+    }));
+    return [...own.filter((_, index) => lead.has(index)), { key: 'other', name: props.labels.other, full: props.labels.other, color: ink.neutral, hours }];
+  })();
+  const datum = (row: ScoreRow, day: number, hour: number, minutes: number) => ({ keyboard: false,
+    // A minutes value already names its hour ("10:00 18 min"), so its title stops at the day.
+    label: `${props.label} · ${props.model.encoding === 'presence'
+      ? `${row.full} · ${props.labels.day(day)} · ${props.labels.clock(hour)}`
+      : `${row.full} · ${props.labels.day(day)}`}`,
+    value: props.model.encoding === 'presence' ? props.labels.key.presence : props.labels.values.formatHours(row.hours[day]!.map((value, index) => index === hour ? value : null)) || formatHappierDataValue(minutes),
+    color: row.color,
+  });
+  const scoreHit = (index: number, day: number, hour: number,
+    bounds: { x: number; y: number; width: number; height: number }, phone: boolean) => {
+    const row = rows[index];
+    const minutes = hour >= 0 && hour < 24 ? row?.hours[day]?.[hour] : undefined;
+    if (!row || minutes == null || !minutes && (!phone || props.model.encoding === 'presence')) return undefined;
+    const key = `${index}.${day}.${hour}`;
+    return { key, bounds, datum: datum(row, day, hour, minutes), testID: props.testID ? `${props.testID}.hour.${key}` : undefined };
+  };
+  const plotTestID = props.testID ? `${props.testID}.plot` : undefined;
+  const keyTick = (scale: number): UsageChartKeyItem['swatch'] => ({ kind: 'mark',
+    node: <Svg width={8} height={8}><ScoreTick x={0} center={4} width={8} band={8} scale={scale} color={ink.secondary} /></Svg>,
+  });
   const keyItems: UsageChartKeyItem[] = props.model.encoding === 'presence'
-    ? [{ id: 'p', label: props.labels.key.presence, swatch: { kind: 'dot', color: ink.text } }]
-    : [{ id: 'l', label: props.labels.key.light, swatch: { kind: 'dot', color: ink.neutral } },
-      { id: 'm', label: props.labels.key.medium, swatch: { kind: 'dot', color: props.theme.colors.secondaryText } },
-      { id: 's', label: props.labels.key.strong, swatch: { kind: 'dot', color: ink.text } }];
-  const table = rows.flatMap((row) => row.hours.map((hours, day) => [fullName(props.agents, row.agentId, props.labels.unknownAgent), props.labels.day(day),
-    props.labels.values.formatHours(hours)] as const)).filter((row) => row[2] !== '');
+    ? [{ id: 'p', label: props.labels.key.presence, swatch: keyTick(1) }]
+    : SCORE_TIERS.map((tier) => ({ id: tier.id, label: props.labels.key[tier.id], swatch: keyTick(tier.scale) }));
   let chart: ReactNode = <View style={{ height: rows.length * 26 + 26 }} />;
   if (width !== null && !phone) {
-    const label = 92, plot = width - label, step = plot / 168, rowHeight = 26, height = rows.length * rowHeight + 26, radius = Math.min(2.5, step * 0.4);
-    chart = <View style={{ height }} accessible accessibilityRole="image" accessibilityLabel={props.label}><Svg width={width} height={height}>
-      {Array.from({ length: 8 }, (_, day) => <Path key={`v${day}`} d={`M${r1(label + day * 24 * step)},2V${height - 18}`} stroke={ink.grid} strokeWidth={1} />)}
+    const label = 92, plot = width - label, step = plot / (24 * dayCount), rowHeight = 26, height = rows.length * rowHeight + 26;
+    chart = <ChartDrawing style={{ height }} accessibilityLabel={props.label}><Svg width={width} height={height}>
+      {Array.from({ length: dayCount + 1 }, (_, day) => <Path key={`v${day}`} d={`M${r1(label + day * 24 * step)},2V${height - 18}`} stroke={ink.grid} strokeWidth={1} />)}
       {rows.map((row, index) => {
         const y = index * rowHeight + rowHeight / 2 + 2;
-        return <G key={JSON.stringify(row.agentId)}>
+        return <G key={row.key}>
           <Path d={`M${label},${y}H${width}`} stroke={ink.grid} strokeWidth={1} />
-          {svgText.draw({ x: 0, y: y + 4, text: shortName(props.agents, row.agentId, props.labels.unknownAgent), tone: 'secondary', size: 'body' })}
-          {row.hours.flatMap((hours, day) => hours.map((minutes, hour) => minutes ? <Circle key={`${day}-${hour}`} cx={r1(label + (day * 24 + hour + 0.5) * step)} cy={y}
-            r={r1(radius)} fill={colour(row.agentId)} fillOpacity={scoreOpacity(props.model.encoding, minutes)} /> : null))}
+          {svgText.draw({ x: 0, y: y + 4, text: row.name, tone: 'secondary', size: 'body' })}
+          {row.hours.flatMap((hours, day) => hours.map((minutes, hour) => minutes
+            ? <ScoreTick key={`${day}-${hour}`} x={label + (day * 24 + hour) * step} center={y} width={step}
+              band={rowHeight} scale={scoreTier(props.model.encoding, minutes).scale} color={row.color} />
+            : null))}
         </G>;
       })}
-      {Array.from({ length: 7 }, (_, day) => svgText.draw({ x: label + day * 24 * step + 3, y: height - 4, text: props.labels.day(day) }, `d${day}`))}
-    </Svg></View>;
+      {Array.from({ length: dayCount }, (_, day) => svgText.draw({ x: label + day * 24 * step + 3, y: height - 4, text: props.labels.day(day) }, `d${day}`))}
+    </Svg><ChartPlotHitTarget width={width} height={height} testID={plotTestID} hitAt={(x, y) => {
+      const slot = Math.floor((x - label) / step);
+      const index = Math.floor((y - 2) / rowHeight);
+      if (slot < 0 || slot >= dayCount * 24) return undefined;
+      return scoreHit(index, Math.floor(slot / 24), slot % 24,
+        { x: label + slot * step, y: index * rowHeight + 2, width: step, height: rowHeight }, false);
+    }} /></ChartDrawing>;
   } else if (width !== null) {
-    // A phone recomposes the week into seven day strips: one row of 24 dots per Agent.
-    const label = 34, plot = width - label, step = plot / 24;
-    chart = <View accessible accessibilityRole="image" accessibilityLabel={props.label} style={{ gap: 4 }}>
-      {Array.from({ length: 7 }, (_, day) => {
-        const height = 6 + rows.length * 7 + 4;
-        return <Svg key={day} width={width} height={height}>
-          {svgText.draw({ x: 0, y: 12, text: props.labels.day(day), tone: 'secondary', size: 'body' })}
-          {rows.map((row, index) => (row.hours[day] ?? []).map((minutes, hour) => minutes === null ? null : <Circle key={`${index}-${hour}`} cx={r1(label + (hour + 0.5) * step)} cy={6 + index * 7}
-            r={2.1} fill={minutes ? colour(row.agentId) : ink.track} fillOpacity={minutes ? scoreOpacity(props.model.encoding, minutes) : 1} />))}
-        </Svg>;
-      })}
-      <Svg width={width} height={14}>{[0, 6, 12, 18].map((hour) => svgText.draw({ x: label + hour * step, y: 11, text: props.labels.clock(hour) }, `h${hour}`))}</Svg>
-    </View>;
+    // A phone draws the lab's weekday × hour grid (u3ens-P): each day is a band of one tick row per Agent across 24
+    // hours, named in a left gutter sized to the longest day name so no hour mark draws under it (native N5).
+    // An explicit span keeps each in-period date. Legacy week callers omit unread days at either end.
+    const read = Array.from({ length: dayCount }, (_, day) => props.model.dayCount !== undefined
+      || rows.some((row) => (row.hours[day] ?? []).some((minutes) => minutes !== null)));
+    const first = read.indexOf(true), last = read.lastIndexOf(true);
+    const days = first < 0 ? [] : Array.from({ length: last - first + 1 }, (_, index) => first + index);
+    const size = svgText.styles.body.fontSize ?? 13, longest = Math.max(0, ...days.map((day) => props.labels.day(day).length));
+    const gutter = Math.min(width * 0.2, Math.max(32, Math.ceil(longest * size * 0.62) + 8)), step = (width - gutter) / 24, pitch = 6;
+    const bandHeight = Math.max(size + 2, rows.length * pitch + 2);
+    chart = <ChartDrawing accessibilityLabel={props.label} style={{ gap: 8 }}>
+      {days.map((day) => <View key={day} style={{ height: bandHeight }}><Svg width={width} height={bandHeight}>
+          {svgText.draw({ x: 0, y: size - 2, text: props.labels.day(day), tone: 'secondary', size: 'body' })}
+          {rows.map((row, index) => (row.hours[day] ?? []).map((minutes, hour) => minutes === null ? null
+            : <ScoreTick key={`${index}-${hour}`} x={gutter + hour * step} center={3 + index * pitch} width={step}
+              band={pitch} scale={(minutes ? scoreTier(props.model.encoding, minutes) : SCORE_TIERS[0]).scale}
+              color={minutes ? row.color : ink.track} />))}
+        </Svg></View>)}
+      {days.length ? <ChartPlotHitTarget width={width} height={days.length * (bandHeight + 8) - 8} testID={plotTestID} hitAt={(x, y) => {
+        const dayIndex = Math.floor(y / (bandHeight + 8));
+        const day = days[dayIndex];
+        const yStart = dayIndex * (bandHeight + 8);
+        const index = Math.floor((y - yStart) / pitch);
+        const hour = Math.floor((x - gutter) / step);
+        if (day === undefined || y - yStart >= bandHeight) return undefined;
+        return scoreHit(index, day, hour,
+          { x: gutter + hour * step, y: yStart + index * pitch, width: step, height: pitch }, true);
+      }} /> : null}
+      <Svg width={width} height={14}>{[0, 6, 12, 18].map((hour) => svgText.draw({ x: gutter + hour * step, y: 11, text: props.labels.clock(hour) }, `h${hour}`))}</Svg>
+    </ChartDrawing>;
   }
   return <UsageChartColumn testID={props.testID} onLayout={onLayout}>
     {chart}
-    <UsageChartKey theme={props.theme} items={keyItems} note={props.model.encoding === 'presence' ? props.labels.key.presenceNote : undefined} />
-    <UsageChartValues theme={props.theme} label={props.label} labels={props.labels.values} testID={props.testID}
-      table={{ columns: [{ label: props.labels.values.agentColumn }, { label: props.labels.values.dayColumn }, { label: props.labels.values.hoursColumn, priority: 'secondary' }], rows: table }} />
+    <UsageChartValues lead={<UsageChartKey theme={props.theme} items={keyItems} note={props.model.encoding === 'presence' ? props.labels.key.presenceNote : undefined} />} theme={props.theme} label={props.label} labels={props.labels.values} testID={props.testID}
+      hasRows={own.some((row) => row.hours.some((day) => day.some((minutes) => minutes !== null)))}
+      table={() => ({ columns: [{ label: props.labels.values.agentColumn }, { label: props.labels.values.dayColumn }, { label: props.labels.values.hoursColumn, priority: 'secondary' }],
+        rows: own.flatMap((row) => row.hours.map((hours, day) => [row.full, props.labels.day(day), props.labels.values.formatHours(hours)] as const)).filter((row) => row[2] !== '') })} />
   </UsageChartColumn>;
 }
 
@@ -93,7 +175,7 @@ export function UsageScore(props: AgentsProps & Readonly<{ model: UsageScoreMode
 
 export type UsageAgentShare = Readonly<{
   agentId: string | null;
-  /** Null = no measured denominator or not shared: drawn as "—", never a source-method claim. */
+  /** Null = no measured denominator or not shared: disclosed as unknown, never a source-method claim. */
   share: number | null;
   /** How this Agent's usage is measured, as the host names it ("Measured · Happier and its logs"). */
   coverage?: Readonly<{ long: string; short: string }>;
@@ -101,55 +183,81 @@ export type UsageAgentShare = Readonly<{
   activeDays?: number | null;
 }>;
 
-export type UsageOrbitLabels = Readonly<{ percent: (share: number) => string; unknown: (names: string) => string; unknownAgent: string }>;
+export type UsageOrbitLabels = Readonly<{ percent: (share: number) => string; unknown: (names: string) => string; unknownAgent: string;
+  /** Names the one planet a large cast folds into; without it every Agent keeps its own orbit. */
+  other?: string;
+  values: UsageChartValuesLabels & Readonly<{ agentColumn: string; shareColumn: string }> }>;
+
+/** An Orbit names this many Agents; a larger cast folds the rest into one Other planet (the values table keeps every Agent). */
+const ORBIT_LEADERS = 5;
 
 /** Orbit (new body): the closer orbit did more (rank by share); the dot's area is its share; unknown shares sit apart. */
 export function UsageOrbit(props: AgentsProps & Readonly<{ model: readonly UsageAgentShare[]; labels: UsageOrbitLabels; renderPlanet?: UsagePlanetSlot }>) {
   const [width, onLayout] = useUsageChartWidth(props.width);
   const ink = resolveUsageChartInk(props.theme, props.paint);
   const svgText = useUsageChartSvgText(props.theme);
-  const known = props.model.filter((entry): entry is UsageAgentShare & { share: number } => entry.share !== null).sort((a, b) => b.share - a.share);
+  const ranked = props.model.filter((entry): entry is UsageAgentShare & { share: number } => entry.share !== null).sort((a, b) => b.share - a.share);
+  // A large cast keeps the lab's handful of planets: the five leaders, then one Other on the outer orbit with the rest.
+  const other = props.labels.other;
+  const known: (Readonly<{ agentId: string | null; share: number; other?: true }>)[] = other && ranked.length > ORBIT_LEADERS + 1
+    ? [...ranked.slice(0, ORBIT_LEADERS), { agentId: null, share: ranked.slice(ORBIT_LEADERS).reduce((sum, entry) => sum + entry.share, 0), other: true }] : ranked;
+  const nameOf = (entry: (typeof known)[number]) => entry.other ? other! : shortName(props.agents, entry.agentId, props.labels.unknownAgent);
+  const fullOf = (entry: (typeof known)[number]) => entry.other ? other! : fullName(props.agents, entry.agentId, props.labels.unknownAgent);
+  const colourOf = (entry: (typeof known)[number]) => entry.other ? ink.neutral : agentOf(props.agents, entry.agentId)?.color ?? ink.neutral;
+  const keyOf = (entry: (typeof known)[number]) => entry.other ? 'other' : JSON.stringify(entry.agentId);
   const unknown = props.model.filter((entry) => entry.share === null);
-  const height = width !== null && width < 420 ? 240 : 300;
+  // One or two planets need fewer orbits: the drawing keeps the lab's room without a tall empty card.
+  const small = known.length <= 2;
+  const height = width !== null && width < 420 ? (small ? 180 : 240) : small ? 220 : 300;
   return <UsageChartColumn testID={props.testID} onLayout={onLayout}>
-    <View style={{ height }} accessible accessibilityRole="image" accessibilityLabel={props.label}>
+    <ChartDrawing style={{ height }} accessibilityLabel={props.label}>
       {width !== null ? (() => {
         const cx = width / 2, cy = height / 2 - 8;
         const orbits = Math.max(2, known.length);
         const outer = Math.max(60, Math.min(width / 2 - 72, 260));
         const aspect = Math.min(0.75, Math.max(0.42, (height / 2 - 24) / outer));
         const rx0 = Math.min(width * 0.17, 74), step = (outer - rx0) / (orbits - 1);
-        const angles = [-0.12, 3.0, 0.42, 3.62, -0.62, 2.4, 0.95];
+        const angles = usageOrbitAngles(known.length, width < 420);
+        const placed = known.map((entry, index) => {
+          const rx = rx0 + index * step, ry = rx * aspect, t = angles[index]!;
+          const x = cx + rx * Math.cos(t), y = cy + ry * Math.sin(t), radius = 3 + Math.sqrt(entry.share) * 13;
+          // A label sits beside its planet on the outward side; one with no room there sits under its planet, centred and
+          // kept inside the body, so it is never clamped onto its own planet or turned inward onto the centre.
+          const text = `${nameOf(entry)} ${props.labels.percent(entry.share)}`;
+          const size = svgText.styles.body.fontSize ?? 13, span = text.length * size * 0.7, right = Math.cos(t) >= 0;
+          const beside = x + (right ? radius + 6 : -radius - 6);
+          if (right ? beside + span > width : beside - span < 0)
+            return { entry, x, y, radius, text, span, anchor: 'start' as const, at: Math.min(Math.max(0, x - span / 2), width - span), baseline: y + radius + size + 2 };
+          return { entry, x, y, radius, text, span, anchor: right ? 'start' as const : 'end' as const, at: beside, baseline: y + 4 };
+        });
+        const labelY = placeUsageOrbitLabels(placed.map((label) => ({ x: label.at, y: label.baseline, span: label.span, anchor: label.anchor })),
+          // The "unknown share" line owns the bottom row, so planet labels stay above it.
+          { height: unknown.length ? height - ((svgText.styles.body.fontSize ?? 13) + 3) : height, line: (svgText.styles.body.fontSize ?? 13) + 3 });
         return <>
           <Svg width={width} height={height}>
             {known.map((_, index) => <Ellipse key={`o${index}`} cx={cx} cy={cy} rx={r1(rx0 + index * step)} ry={r1((rx0 + index * step) * aspect)} stroke={ink.grid} strokeWidth={1} fill="none" />)}
-            {known.map((entry, index) => {
-              const rx = rx0 + index * step, ry = rx * aspect, t = angles[index % angles.length]!;
-              const x = cx + rx * Math.cos(t), y = cy + ry * Math.sin(t), radius = 3 + Math.sqrt(entry.share) * 13, right = Math.cos(t) >= 0;
-              return <G key={JSON.stringify(entry.agentId)}>
-                <Circle cx={r1(x)} cy={r1(y)} r={r1(radius)} fill={agentOf(props.agents, entry.agentId)?.color ?? ink.neutral} />
-                {(() => {
-                  // A label beside its planet, kept inside the body on a narrow width (it moves to the edge, never off it).
-                  const text = `${shortName(props.agents, entry.agentId, props.labels.unknownAgent)} ${props.labels.percent(entry.share)}`;
-                  const span = text.length * (svgText.styles.body.fontSize ?? 13) * 0.7;
-                  const at = x + (right ? radius + 6 : -radius - 6);
-                  return right ? svgText.draw({ x: Math.min(at, width - span), y: y + 4, anchor: 'start', tone: 'secondary', size: 'body', halo: props.paint.paper, text })
-                    : svgText.draw({ x: Math.max(at, span), y: y + 4, anchor: 'end', tone: 'secondary', size: 'body', halo: props.paint.paper, text });
-                })()}
-              </G>;
-            })}
+            {placed.map(({ entry, x, y, radius }) => <Circle key={keyOf(entry)} cx={r1(x)} cy={r1(y)} r={r1(radius)} fill={colourOf(entry)} />)}
+            {placed.map(({ entry, text, at, anchor }, index) => svgText.draw({ x: at, y: labelY[index]!, anchor, tone: 'secondary', size: 'body', halo: props.paint.paper, text }, `l${index}-${keyOf(entry)}`))}
             {unknown.length ? svgText.draw({ x: width, y: height - 4, anchor: 'end', text: props.labels.unknown(unknown.map((entry) => shortName(props.agents, entry.agentId, props.labels.unknownAgent)).join(', ')) }) : null}
           </Svg>
+          {placed.map(({ entry, x, y, radius }) => <ChartMark key={keyOf(entry)} testID={`${props.testID}.agent.${entry.other ? 'other' : entry.agentId}`}
+            datum={{ keyboard: false, label: `${props.label} · ${fullOf(entry)}`, value: exactPercent(entry.share), color: colourOf(entry) }}
+            bounds={{ x: x - radius, y: y - radius, width: radius * 2, height: radius * 2 }} />)}
           {props.renderPlanet ? <View pointerEvents="none" style={{ position: 'absolute', left: r1(cx - 36), top: r1(cy - 36), width: 72, height: 72 }}>
             {props.renderPlanet({ size: 72, radius: 20, halo: 0.5, tail: 0, rise: 1, rotate: -0.6, style: 'rich' })}
           </View> : null}
         </>;
       })() : null}
-    </View>
+    </ChartDrawing>
+    <UsageChartValues theme={props.theme} label={props.label} labels={props.labels.values} testID={props.testID}
+      hasRows={props.model.length > 0}
+      table={() => ({ columns: [{ label: props.labels.values.agentColumn }, { label: props.labels.values.shareColumn }],
+        rows: props.model.map(entry => [fullName(props.agents, entry.agentId, props.labels.unknownAgent), entry.share === null
+          ? formatHappierDataValue(null, undefined, props.labels.values.unknownLabel) : exactPercent(entry.share)]) })} />
   </UsageChartColumn>;
 }
 
-export type UsageCrewLabels = Readonly<{ percent: (share: number) => string; days: (activeDays: number) => string; unknownAgent: string }>;
+export type UsageCrewLabels = Pick<UsageChartValuesLabels, 'unknownLabel'> & Readonly<{ percent: (share: number) => string; days: (activeDays: number) => string; unknownAgent: string }>;
 
 /** Crew (Breakdowns · Style Crew): every Agent with its share, how it is measured and (when shared) its active days. */
 export function UsageCrew(props: AgentsProps & Readonly<{ model: readonly UsageAgentShare[]; labels: UsageCrewLabels }>) {
@@ -158,7 +266,6 @@ export function UsageCrew(props: AgentsProps & Readonly<{ model: readonly UsageA
   const svgText = useUsageChartSvgText(props.theme);
   const text = svgText.styles;
   const compact = width !== null && width < 380;
-  const showDays = props.model.some((entry) => entry.activeDays !== undefined);
   return <View testID={props.testID} onLayout={onLayout} accessibilityLabel={props.label} style={{ minWidth: 0 }}>
     {props.model.map((entry, index) => {
       const agent = agentOf(props.agents, entry.agentId);
@@ -170,14 +277,23 @@ export function UsageCrew(props: AgentsProps & Readonly<{ model: readonly UsageA
           : agent?.mark ?? <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: agent?.color ?? ink.neutral }} />}</View>
         <View style={{ flex: 1, minWidth: 0 }}>
           <HappierText style={text.strong} numberOfLines={1}>{compact ? shortName(props.agents, entry.agentId, props.labels.unknownAgent) : fullName(props.agents, entry.agentId, props.labels.unknownAgent)}</HappierText>
-          {entry.coverage ? <HappierText style={text.caption} numberOfLines={1}>{compact ? entry.coverage.short : entry.coverage.long}</HappierText> : null}
+          {/* The short word at rest keeps the row one line and its share level with its bar; the long reason is the share's press detail (82E N4). */}
+          {entry.share !== null && entry.coverage ? <HappierText style={text.caption} numberOfLines={1} testID={props.testID ? `${props.testID}.coverage.${entry.agentId}` : undefined}>{entry.coverage.short}</HappierText> : null}
         </View>
-        {!compact ? <View style={{ width: 100, height: 4, borderRadius: 2, backgroundColor: ink.track, overflow: 'hidden' }}>
-          {entry.share !== null ? <View style={{ width: `${Math.round(Math.sqrt(entry.share) * 100)}%`, height: 4, borderRadius: 2, backgroundColor: agent?.color ?? ink.neutral }} /> : null}
+        {!compact && entry.share !== null ? <View style={{ width: 100, height: 4, borderRadius: 2, backgroundColor: ink.track, overflow: 'hidden' }}>
+          <View style={{ width: `${Math.round(Math.sqrt(entry.share) * 100)}%`, height: 4, borderRadius: 2, backgroundColor: agent?.color ?? ink.neutral }} />
         </View> : null}
-        <HappierText tabularNumbers style={{ ...text.strong, minWidth: 40, textAlign: 'right' }}>{entry.share === null ? '—' : props.labels.percent(entry.share)}</HappierText>
-        {showDays ? <HappierText tabularNumbers style={{ ...text.body, color: props.theme.colors.mutedText, minWidth: compact ? 56 : 88, textAlign: 'right' }}>
-          {entry.activeDays === null || entry.activeDays === undefined ? '—' : props.labels.days(entry.activeDays)}</HappierText> : null}
+        {/* A datum's trigger fills its parent's cross axis; in this row that is the row's height, which put the share on the
+            name's line, above its bar and days, whenever a coverage word made the row two lines (82F N4). Its own column keeps
+            it the share's height, centred with the bar. */}
+        {entry.share !== null ? <View>
+          <ChartDatum datum={{ label: `${props.label} · ${fullName(props.agents, entry.agentId, props.labels.unknownAgent)}`, value: exactPercent(entry.share),
+            subtitle: entry.coverage?.long, color: agent?.color ?? ink.neutral }} testID={`${props.testID}.agent.${entry.agentId}`}>
+            <HappierText tabularNumbers style={{ ...text.strong, minWidth: 40, textAlign: 'right' }}>{props.labels.percent(entry.share)}</HappierText>
+          </ChartDatum>
+        </View> : null}
+        {entry.activeDays != null ? <HappierText tabularNumbers style={{ ...text.body, color: props.theme.colors.mutedText, minWidth: compact ? 56 : 88, textAlign: 'right' }}>
+          {props.labels.days(entry.activeDays)}</HappierText> : null}
       </View>;
     })}
   </View>;
@@ -188,89 +304,280 @@ export function UsageCrew(props: AgentsProps & Readonly<{ model: readonly UsageA
 export type UsageRiverModel = Readonly<{
   /** `amount`: width = the week's metric total; `level`: width = the week's labelled intensity (public), never an amount. */
   width: 'amount' | 'level' | 'share';
+  /** The host's coverage notice when these shares are only of the admitted facts. */
+  coverage?: UsageAgentShare['coverage'];
   /** Null in composition-only mode: equal width, with no implied weekly amount. */
   weeks: readonly Readonly<{ start: string; end: string; partial: boolean; total: number | null;
-    shares: readonly Readonly<{ agentId: string | null; share: number }>[] }>[];
+    /** Null is an unreported composition; an empty array is a measured week with no shares. */
+    shares: readonly Readonly<{ agentId: string | null; share: number }>[] | null }>[];
 }>;
-export type UsageRiverLabels = Readonly<{ week: (start: string) => string; inline: (name: string, share: number) => string; caption: string; unknownAgent: string;
+export type UsageRiverLabels = Readonly<{ week: (start: string) => string; inline: (name: string, share: number, week: string) => string; caption: string; partialCaption?: string; unknownAgent: string;
   /** A week the period clips, named by the days it covers ("13–15 Jul · part week"); its shares are of those days only. */
   partialWeek: (start: string, end: string) => string;
-  values: UsageChartValuesLabels & Readonly<{ weekColumn: string; totalColumn: string; formatTotal: (total: number) => string; percent: (share: number) => string }> }>;
+  values: UsageChartValuesLabels & Readonly<{ weekColumn: string; totalColumn?: string; formatTotal?: (total: number) => string; percent: (share: number) => string }> }>;
+
+/** Round the combined share, then give any extra percentage point to the larger fractional part. */
+function roundRiverInlinePair(leader: number, runnerUp: number): readonly [number, number] {
+  const leadPercent = leader * 100;
+  const nextPercent = runnerUp * 100;
+  const leadWhole = Math.floor(leadPercent);
+  const nextWhole = Math.floor(nextPercent);
+  const total = Math.round(leadPercent + nextPercent);
+  const extra = total - leadWhole - nextWhole;
+  const leadRounded = leadWhole + Number(extra === 2 || (extra === 1 && leadPercent - leadWhole >= nextPercent - nextWhole));
+  return [leadRounded / 100, (total - leadRounded) / 100];
+}
 
 export function UsageAgentRiver(props: AgentsProps & Readonly<{ model: UsageRiverModel; labels: UsageRiverLabels }>) {
   const [width, onLayout] = useUsageChartWidth(props.width);
+  const unknown = formatHappierDataValue(null, undefined, props.labels.values.unknownLabel);
   const svgText = useUsageChartSvgText(props.theme);
-  const weeks = props.model.weeks;
-  const shareOf = (week: UsageRiverModel['weeks'][number], id: string | null) => week.shares.find(entry => entry.agentId === id)?.share ?? 0;
+  const { weeks, coverage } = props.model;
+  const { totalColumn, formatTotal } = props.labels.values;
+  const showTotals = props.model.width === 'amount' && totalColumn !== undefined && formatTotal !== undefined;
+  const shareOf = (week: UsageRiverModel['weeks'][number], id: string | null) => week.shares === null
+    ? null : week.shares.find(entry => entry.agentId === id)?.share ?? (coverage ? null : 0);
+  const qualify = (value: string) => coverage ? `${value} · ${coverage.short}` : value;
   const weight = (week: UsageRiverModel['weeks'][number]) => props.model.width === 'share' ? 1 : week.total ?? 0;
   const height = width !== null && width < 480 ? 150 : 190;
   // Every member with a share, the unattributed one included (it is part of the composition, never dropped).
-  const members: (string | null)[] = [...props.agents.map((agent) => agent.id), ...(weeks.some((week) => shareOf(week, null) > 0) ? [null] : [])];
-  const order = members.filter((id) => weeks.some((week) => shareOf(week, id) > 0))
-    .sort((a, b) => weeks.reduce((sum, week) => sum + shareOf(week, a) * weight(week), 0) - weeks.reduce((sum, week) => sum + shareOf(week, b) * weight(week), 0));
-  const rows = weeks.map((week) => [week.partial ? props.labels.partialWeek(week.start, week.end) : props.labels.week(week.start), week.total === null ? '—' : props.labels.values.formatTotal(week.total),
-    ...order.slice().reverse().map((id) => props.labels.values.percent(shareOf(week, id)))] as const);
-  return <UsageChartColumn testID={props.testID} onLayout={onLayout}>
-    <View style={{ height }} accessible accessibilityRole="image" accessibilityLabel={props.label}>
-      {width !== null && weeks.length >= 2 ? (() => {
+  const members: (string | null)[] = [...props.agents.map((agent) => agent.id), ...(weeks.some((week) => (shareOf(week, null) ?? 0) > 0) ? [null] : [])];
+  const order = members.filter((id) => weeks.some((week) => (shareOf(week, id) ?? 0) > 0))
+    .sort((a, b) => weeks.reduce((sum, week) => sum + (shareOf(week, a) ?? 0) * weight(week), 0) - weeks.reduce((sum, week) => sum + (shareOf(week, b) ?? 0) * weight(week), 0));
+  const weekLabels = weeks.map(week => week.partial ? props.labels.partialWeek(week.start, week.end) : props.labels.week(week.start));
+  const colour = (id: string | null) => agentOf(props.agents, id)?.color ?? props.theme.colors.mutedText;
+  const drawing = width !== null && weeks.length >= 2 ? (() => {
         const max = Math.max(...weeks.map(weight)) || 1;
-        const mid = (height - 20) / 2, half = mid - 6, x = (index: number) => 4 + (index / (weeks.length - 1)) * (width - 8);
+        const inset = 4;
+        const mid = (height - 20) / 2, half = mid - 6, x = (index: number) => inset + (index / (weeks.length - 1)) * (width - 2 * inset);
         let floor = weeks.map((week) => -(weight(week) / max) * half);
         const bands = order.map((id) => {
           const low = floor.slice();
-          const high = weeks.map((week, index) => low[index]! + (shareOf(week, id) * weight(week) / max) * half * 2);
+          const shares = weeks.map(week => shareOf(week, id));
+          const high = weeks.map((week, index) => low[index]! + ((shares[index] ?? 0) * weight(week) / max) * half * 2);
           floor = high;
-          return { id, low, high };
+          const segments: string[] = [];
+          const segmentBounds: Array<{ first: number; last: number; left: number; right: number } | undefined> = [];
+          let start = 0;
+          for (let end = 0; end <= weeks.length; end++) {
+            if (end < weeks.length && shares[end] !== null) continue;
+            if (end > start) {
+              const isolated = end === start + 1;
+              const padding = isolated ? inset : 0;
+              const bounds = { first: start, last: end - 1, left: r1(x(start) - padding), right: r1(x(end - 1) + padding) };
+              for (let at = start; at < end; at++) segmentBounds[at] = bounds;
+              if (isolated) {
+                // A single witnessed week has a mark of its own instead of sloping to zero across a gap.
+                const top = r1(mid - high[start]!), bottom = r1(mid - low[start]!);
+                segments.push(`M${bounds.left},${top}H${bounds.right}V${bottom}H${bounds.left}Z`);
+              } else {
+                // A band that enters or leaves beside an unrecorded week tapers to its floor over half a step, as the
+                // flow chart's layers do, instead of standing as a vertical wall (82B N-A).
+                const step = (x(1) - x(0)) / 2;
+                const enters = start > 0, leaves = end < weeks.length;
+                const top = [
+                  ...(enters ? [[x(start) - step, mid - low[start]!] as const] : []),
+                  ...high.slice(start, end).map((value, offset) => [x(start + offset), mid - value] as const),
+                  ...(leaves ? [[x(end - 1) + step, mid - low[end - 1]!] as const] : []),
+                ];
+                const bottom = [
+                  ...(enters ? [[x(start) - step, mid - low[start]!] as const] : []),
+                  ...low.slice(start, end).map((value, offset) => [x(start + offset), mid - value] as const),
+                  ...(leaves ? [[x(end - 1) + step, mid - low[end - 1]!] as const] : []),
+                ].reverse();
+                const right = top[top.length - 1]![0];
+                segments.push(`${usageSmoothPath(top)}L${r1(right)},${r1(bottom[0]![1])}${usageSmoothPath(bottom).replace(/^M[^C]*/u, '')}Z`);
+              }
+            }
+            start = end + 1;
+          }
+          const d = segments.join('');
+          return { id, low, high, d, shares, segmentBounds };
         });
-        const colour = (id: string | null) => agentOf(props.agents, id)?.color ?? props.theme.colors.mutedText;
-        const leaders = order.slice(-2).reverse();
-        return <Svg width={width} height={height}>
-          {bands.map((band) => {
-            const top = band.high.map((value, index) => [x(index), mid - value] as const);
-            const bottom = band.low.map((value, index) => [x(index), mid - value] as const).reverse();
-            return <Path key={band.id ?? "unknown"} d={`${usageSmoothPath(top)}L${r1(bottom[0]![0])},${r1(bottom[0]![1])}${usageSmoothPath(bottom).replace(/^M[^C]*/u, '')}Z`} fill={colour(band.id)} fillOpacity={0.9} />;
-          })}
+        const placement = (() => {
+            const [leader, runnerUp] = bands.slice(-2).reverse();
+            if (!leader) return null;
+            const minRoom = 16;
+            const smoothProgress = createUsageSmoothProgress();
+            const weekAt = (atX: number) => ((atX - inset) / (width - 2 * inset)) * (weeks.length - 1);
+            const thickness = (band: typeof leader, at: number) => band.high[at]! - band.low[at]!;
+            const label = (band: typeof leader, share: number, index: number) => ({
+              band,
+              // A band is named by agent and share (lab u3ens-A); the cohort qualifier and its reasons stay in the tooltip and
+              // Values, one press away, never on the drawing or chained under it (design clarity 1203 #22, #23).
+              text: props.labels.inline(shortName(props.agents, band.id, props.labels.unknownAgent), share, weekLabels[index]!),
+            });
+            const place = (index: number, labels: readonly ReturnType<typeof label>[]) => {
+              // Measure each centred label against the visible part of its own band and the card inset.
+              const labelX = x(index);
+              const cardInset = HAPPIER_WIDGET_FRAME_METRICS.cardInsetPx;
+              const fits = labels.every(({ band, text }) => {
+                const bounds = band.segmentBounds[index];
+                const halfText = text.length * (svgText.styles.body.fontSize ?? 13) * 0.33;
+                const left = labelX - halfText;
+                const right = labelX + halfText;
+                if (!bounds || left < Math.max(cardInset, bounds.left) || right > Math.min(width - cardInset, bounds.right)) return false;
+
+                // Both edges of a smooth segment are monotone. The text edges and the
+                // intervening week points suffice to check the whole centred text extent.
+                const centre = (band.high[index]! + band.low[index]!) / 2;
+                const fitsAt = (position: number) => {
+                  const before = Math.floor(position), after = Math.ceil(position);
+                  const progress = smoothProgress(position - before);
+                  const low = band.low[before]! + (band.low[after]! - band.low[before]!) * progress;
+                  const high = band.high[before]! + (band.high[after]! - band.high[before]!) * progress;
+                  return low <= centre - minRoom / 2 && high >= centre + minRoom / 2;
+                };
+                const first = Math.max(bounds.first, weekAt(left));
+                const last = Math.min(bounds.last, weekAt(right));
+                if (!fitsAt(first) || !fitsAt(last)) return false;
+                for (let at = Math.floor(first) + 1; at < last; at++) {
+                  if (!fitsAt(at)) return false;
+                }
+                return true;
+              });
+              return fits ? { index, labelX, labels } : null;
+            };
+            let placement: ReturnType<typeof place> = null;
+            if (runnerUp) {
+              // Rank interior weeks by room in the thinner band. The later week wins a tie.
+              let bestRoom = minRoom;
+              for (let at = 1; at < weeks.length - 1; at++) {
+                const room = Math.min(thickness(leader, at), thickness(runnerUp, at));
+                const leadShare = leader.shares[at], nextShare = runnerUp.shares[at];
+                if (room < bestRoom || leadShare == null || nextShare == null) continue;
+                const [leadDisplay, nextDisplay] = roundRiverInlinePair(leadShare, nextShare);
+                const candidate = place(at, [label(leader, leadDisplay, at), label(runnerUp, nextDisplay, at)]);
+                if (!candidate) continue;
+                bestRoom = room;
+                placement = candidate;
+              }
+            }
+            if (!placement) {
+              let bestRoom = 0;
+              for (let at = 0; at < weeks.length; at++) {
+                const room = thickness(leader, at);
+                const share = leader.shares[at];
+                if (room < minRoom || share == null) continue;
+                const score = room * (weeks.length > 2 && (at === 0 || at === weeks.length - 1) ? 0.6 : 1);
+                if (score < bestRoom) continue;
+                const candidate = place(at, [label(leader, share, at)]);
+                if (!candidate) continue;
+                bestRoom = score;
+                placement = candidate;
+              }
+            }
+            return placement;
+          })();
+        // Any band left without an inline label is named in the key (N3: every band is named).
+        // Every third week and the last. The last label always shows; a mid label that would crowd it yields.
+        // The week the inline shares describe gets its tick straight under them, so "Claude 64%" names its week and
+        // never reads as the period's share beside Orbit's (review 77B V7); other ticks yield to it, and it yields only
+        // to the last week's.
+        const last = weeks.length - 1;
+        const pinned = placement?.index ?? null;
+        const extent = (text: string) => text.length * svgText.fontSize * HAPPIER_DATA_METRICS.averageCharacterEm;
+        const anchorOf = (index: number) => index === last ? 'end' : index === 0 ? 'start' : 'middle';
+        const span = (index: number) => {
+          const width = extent(weekLabels[index]!);
+          const anchor = anchorOf(index);
+          const left = anchor === 'end' ? x(index) - width : anchor === 'start' ? x(index) : x(index) - width / 2;
+          return { left, right: left + width };
+        };
+        const overlaps = (one: number, other: number) => one !== other
+          && span(one).right + HAPPIER_DATA_METRICS.columnGapPx > span(other).left
+          && span(other).right + HAPPIER_DATA_METRICS.columnGapPx > span(one).left;
+        const kept = pinned === null || overlaps(last, pinned) ? [last] : [pinned, last];
+        const ticks = weeks.flatMap((week, index) => {
+          if (!kept.includes(index) && (index % 3 !== 0 || kept.some(other => overlaps(index, other)))) return [];
+          return [{ index, partial: week.partial, text: weekLabels[index]! }];
+        });
+        const smoothProgress = createUsageSmoothProgress();
+        const riverHit = (pointerX: number, pointerY: number): ChartPlotHit | undefined => {
+          const position = ((pointerX - inset) / (width - 2 * inset)) * (weeks.length - 1);
+          const index = Math.round(position);
+          if (index < 0 || index >= weeks.length) return undefined;
+          const left = index === 0 ? 0 : (x(index - 1) + x(index)) / 2;
+          const right = index === weeks.length - 1 ? width : (x(index) + x(index + 1)) / 2;
+          for (let bandIndex = bands.length - 1; bandIndex >= 0; bandIndex--) {
+            const band = bands[bandIndex]!;
+            const share = band.shares[index];
+            const segment = band.segmentBounds[index];
+            if (share === null || share === undefined || !segment) continue;
+            let low: number, high: number;
+            if (segment.first === segment.last) {
+              if (pointerX < segment.left || pointerX >= segment.right) continue;
+              low = band.low[index]!;
+              high = band.high[index]!;
+            } else if (position < segment.first) {
+              if (segment.first === 0 || position < segment.first - 0.5) continue;
+              low = band.low[segment.first]!;
+              high = low + (band.high[segment.first]! - low) * smoothProgress((position - segment.first + 0.5) / 0.5);
+            } else if (position > segment.last) {
+              if (segment.last === weeks.length - 1 || position > segment.last + 0.5) continue;
+              low = band.low[segment.last]!;
+              high = low + (band.high[segment.last]! - low) * (1 - smoothProgress((position - segment.last) / 0.5));
+            } else {
+              const before = Math.floor(position), after = Math.ceil(position);
+              if (before < segment.first || after > segment.last) continue;
+              const progress = smoothProgress(position - before);
+              low = band.low[before]! + (band.low[after]! - band.low[before]!) * progress;
+              high = band.high[before]! + (band.high[after]! - band.high[before]!) * progress;
+            }
+            if (pointerY < mid - high || pointerY > mid - low) continue;
+            return { key: `${band.id}-${index}`, testID: props.testID ? `${props.testID}.week.${index}.${band.id}` : undefined,
+              datum: { keyboard: false, label: `${props.label} · ${fullName(props.agents, band.id, props.labels.unknownAgent)} · ${weekLabels[index]}`,
+                value: qualify(exactPercent(share)), subtitle: showTotals && weeks[index]!.total !== null ? `${totalColumn}: ${formatTotal(weeks[index]!.total!)}` : undefined,
+                color: colour(band.id) }, bounds: { x: left, y: 0, width: right - left, height } };
+          }
+          return undefined;
+        };
+        return { markedPartial: ticks.some(tick => tick.partial),
+          unnamed: placement === null || placement.labels.length < bands.length, node: <><Svg width={width} height={height}>
+          {bands.map((band) => <Path key={band.id ?? "unknown"} d={band.d} fill={colour(band.id)} fillOpacity={0.9} />)}
           {(() => {
-            // Each leading Agent is named where its band is thickest (never the same week twice), kept inside the plot.
-            const used = new Set<number>();
-            return leaders.map((id) => {
-              const band = bands.find((entry) => entry.id === id);
-              if (!band) return null;
-              let index = -1;
-              // Interior weeks are preferred: a label at either end of the river sits against the plot's edge.
-              const room = (at: number) => (band.high[at]! - band.low[at]!) * (weeks.length > 2 && (at === 0 || at === weeks.length - 1) ? 0.6 : 1);
-              for (let at = 0; at < weeks.length; at++) if (!used.has(at) && (index < 0 || room(at) > room(index))) index = at;
-              if (index < 0 || band.high[index]! - band.low[index]! < 16) return null;
-              used.add(index);
-              const text = props.labels.inline(shortName(props.agents, id, props.labels.unknownAgent), shareOf(weeks[index]!, id));
-              // The label is drawn semibold in the body role; it keeps the card's inset from either edge of the river.
-              const half = (text.length * (svgText.styles.body.fontSize ?? 13) * 0.66) / 2;
-              const inset = HAPPIER_WIDGET_FRAME_METRICS.cardInsetPx;
+            if (!placement) return null;
+            const { index, labelX, labels } = placement;
+            return labels.map(({ band, text }) => {
               const y = mid - (band.low[index]! + band.high[index]!) / 2;
-              return <G key={`l${id ?? "unknown"}`}>{svgText.draw({ x: Math.min(width - half - inset, Math.max(half + inset, x(index))), y: y + 4, anchor: 'middle', tone: 'onMark', size: 'body', text })}</G>;
+              return <G key={`l${band.id ?? "unknown"}`}>{svgText.draw({ x: labelX, y: y + 4, anchor: 'middle', tone: 'onMark', mark: colour(band.id), size: 'body', text })}</G>;
             });
           })()}
-          {weeks.map((week, index) => index % 3 === 0 || index === weeks.length - 1 ? svgText.draw({ x: x(index), y: height - 3,
-            anchor: index === weeks.length - 1 ? 'end' : index === 0 ? 'start' : 'middle', text: props.labels.week(week.start) }, `w${index}`) : null)}
-        </Svg>;
-      })() : null}
-    </View>
-    <UsageChartCaption theme={props.theme}>{props.labels.caption}</UsageChartCaption>
-    <UsageChartValues theme={props.theme} label={props.label} labels={props.labels.values} testID={props.testID}
-      table={{ columns: [{ label: props.labels.values.weekColumn }, { label: props.labels.values.totalColumn },
-        ...order.slice().reverse().map((id) => ({ label: shortName(props.agents, id, props.labels.unknownAgent), priority: 'secondary' as const }))], rows }} />
+          {ticks.map(({ index, text }) =>
+            svgText.draw({ x: x(index), y: height - 3, anchor: anchorOf(index), text }, `w${index}`))}
+        </Svg><ChartPlotHitTarget width={width} height={height} testID={props.testID ? `${props.testID}.plot` : undefined} hitAt={riverHit} /></> };
+      })() : null;
+  const caption = [props.labels.caption, drawing?.markedPartial ? props.labels.partialCaption : null, coverage?.long].filter(Boolean).join(' ');
+  return <UsageChartColumn testID={props.testID} onLayout={onLayout}>
+    <ChartDrawing style={{ height }} accessibilityLabel={props.label}>
+      {drawing?.node}
+    </ChartDrawing>
+    {/* When no band has room for its name, the shared key names every colour under the plot. */}
+    {/* How the shares are counted is said when the values open (82E). */}
+    <UsageChartValues lead={drawing?.unnamed ? <UsageChartKey theme={props.theme} testID={`${props.testID}.key`} items={order.slice().reverse().map((id) => ({
+      id: id ?? 'unknown', label: shortName(props.agents, id, props.labels.unknownAgent),
+      swatch: { kind: 'dot' as const, color: colour(id) } }))} /> : null} reading={caption || undefined} theme={props.theme} label={props.label} labels={props.labels.values} testID={props.testID}
+      hasRows={weeks.length > 0}
+      table={() => ({ columns: [{ label: props.labels.values.weekColumn }, ...(showTotals ? [{ label: totalColumn }] : []),
+        ...order.slice().reverse().map((id) => ({ label: shortName(props.agents, id, props.labels.unknownAgent), priority: 'secondary' as const }))],
+        rows: weeks.map((week, index) => [weekLabels[index]!, ...(showTotals ? [week.total === null ? unknown
+          : formatHappierDataValueWithPrecision(formatHappierDataValue(week.total), formatTotal(week.total))] : []),
+        ...order.slice().reverse().map((id) => {
+          const share = shareOf(week, id);
+          return share === null ? unknown : qualify(formatHappierDataValueWithPrecision(exactPercent(share), props.labels.values.percent(share)));
+        })] as const) })} />
   </UsageChartColumn>;
 }
 
 /* ═════ Shipped (Outcomes · Style Shipped): merged pull requests on a shelf ═════ */
 
 export type UsageShippedModel =
-  /** Private: one spine per merged PR in its merge week, coloured by its leading Agent (`mixed` below the lead share). */
-  | Readonly<{ mode: 'weeks'; weeks: readonly Readonly<{ start: string; spines: readonly (string | 'mixed')[] }>[]; undated: number; total: number }>
+  /** Private: one spine per linked merge, coloured by its leading Agent. The exact period total can be unknown. */
+  | Readonly<{ mode: 'weeks'; weeks: readonly Readonly<{ start: string; spines: readonly (string | 'mixed')[] }>[]; undated: number; total: number | null }>
   /** Public or no merge dates: the count only, one anonymous shelf. */
   | Readonly<{ mode: 'count'; total: number }>;
 export type UsageShippedLabels = Readonly<{ week: (start: string) => string; noDate: string; countLine: (total: number) => string; mixed: string; noMergeDate: string;
-  colourBy: 'agent' | 'accent' }>;
+  colourBy: 'agent' | 'accent'; accentRamp?: string; values: UsageChartValuesLabels & Readonly<{ weekColumn: string; countColumn: string }> }>;
 
 export function UsageShipped(props: AgentsProps & Readonly<{ model: UsageShippedModel; labels: UsageShippedLabels }>) {
   const [width, onLayout] = useUsageChartWidth(props.width);
@@ -281,16 +588,30 @@ export function UsageShipped(props: AgentsProps & Readonly<{ model: UsageShipped
   const model = props.model;
   const spineInk = props.paint.accent;
   const mix = `usage-shipped-mix-${useId().replace(/[^a-zA-Z0-9_-]/gu, '')}`;
-  const counts = new Map<string, number>();
-  if (model.mode === 'weeks') for (const week of model.weeks) for (const spine of week.spines) counts.set(spine, (counts.get(spine) ?? 0) + 1);
   const byAgent = model.mode === 'weeks' && props.labels.colourBy === 'agent';
+  const counts = new Map<string, number>();
+  if (byAgent) for (const week of model.weeks) for (const spine of week.spines) counts.set(spine, (counts.get(spine) ?? 0) + 1);
+  const weeklyCounts = model.mode === 'weeks' && !byAgent ? model.weeks.map(week => week.spines.length).filter(count => count > 0) : [];
+  const low = weeklyCounts.length ? Math.min(...weeklyCounts) : 0;
+  const high = weeklyCounts.length ? Math.max(...weeklyCounts) : 0;
+  const accent = (count: number) => resolveHappierSeriesRampColor(spineInk, props.paint.paper,
+    resolveHappierSeriesRampStep(high - count, high - low + 1));
+  const rampKey: UsageChartKeyItem[] = (low === high ? low ? [low] : [] : [low, high]).map(count => ({
+    id: `merges-${count}`, label: props.labels.countLine(count), swatch: { kind: 'dot', color: accent(count) },
+  }));
+  const hits: ChartPlotHit[] = [];
   const keyItems: UsageChartKeyItem[] = model.mode === 'weeks' ? [
+    ...rampKey,
     ...(byAgent ? props.agents.filter((agent) => counts.get(agent.id)).map((agent) => ({ id: agent.id, label: agent.shortName ?? agent.name, value: String(counts.get(agent.id)), swatch: { kind: 'dot' as const, color: agent.color } })) : []),
     ...(byAgent ? [{ id: 'mixed', label: props.labels.mixed, value: String(counts.get('mixed') ?? 0), swatch: { kind: 'split' as const, colors: [props.agents[0]?.color ?? ink.neutral, props.agents[1]?.color ?? ink.neutral] as const } }] : []),
     { id: 'undated', label: props.labels.noMergeDate, value: String(model.undated), swatch: { kind: 'hatch', color: ink.neutral } },
   ] : [];
+  // Nothing merged is a statement, not a drawing: no axis over an empty shelf.
+  if (model.total === 0) return <UsageChartColumn testID={props.testID} onLayout={onLayout}>
+    <HappierText style={svgText.styles.body}>{props.labels.countLine(0)}</HappierText>
+  </UsageChartColumn>;
   return <UsageChartColumn testID={props.testID} onLayout={onLayout}>
-    <View style={{ height }} accessible accessibilityRole="image" accessibilityLabel={props.label}>
+    <ChartDrawing style={{ height }} accessibilityLabel={props.label}>
       {width !== null ? <Svg width={width} height={height}>
         <Defs>
           <Pattern id={mix} width={5} height={5} patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
@@ -300,38 +621,62 @@ export function UsageShipped(props: AgentsProps & Readonly<{ model: UsageShipped
         {model.mode === 'count' ? (() => {
           const n = model.total, spine = Math.max(3, Math.min(9, (width - 4) / Math.max(1, n) - 2.5));
           const perRow = Math.max(1, Math.floor((width - 4) / (spine + 2.5))), rows = Math.max(1, Math.ceil(n / perRow)), per = Math.ceil(n / rows), rowHeight = Math.min(46, (bottom - 4) / rows);
+          hits.push({ key: 'count', testID: props.testID ? `${props.testID}.count` : undefined,
+            datum: { keyboard: false, placement: 'top', label: props.label, value: props.labels.countLine(model.total), color: spineInk },
+            bounds: { x: 0, y: 0, width, height: bottom } });
           return [...Array.from({ length: n }, (_, index) => {
             const row = Math.floor(index / per), column = index % per, h = rowHeight * (0.72 + ((index * 7) % 5) * 0.06);
             return <Rect key={index} x={r1(column * (spine + 2.5))} y={r1(bottom - row * (rowHeight + 6) - h)} width={r1(spine)} height={r1(h)} rx={1} fill={spineInk} />;
           }), <Path key="base" d={`M0,${bottom + 0.5}H${width}`} stroke={ink.base} strokeWidth={1} />,
           svgText.draw({ x: 0, y: height - 3, text: props.labels.countLine(n) }, 'count')];
         })() : (() => {
-          const n = Math.max(1, model.weeks.length), gap = 6, tail = 54, column = (width - tail - gap * n) / n, unit = Math.min(20, (bottom - 10) / 7);
-          const colour = (spine: string) => !byAgent ? spineInk : spine === 'mixed' ? `url(#${mix})` : agentOf(props.agents, spine)?.color ?? ink.neutral;
+          const n = Math.max(1, model.weeks.length), tail = Math.min(54, width / 3), slot = (width - tail) / n;
+          const gap = Math.min(6, slot / 4), column = slot - gap, unit = Math.min(20, (bottom - 10) / 7);
           const out: ReactNode[] = [];
           model.weeks.forEach((week, index) => {
-            const x = index * (column + gap);
+            const x = index * slot;
+            const pitch = Math.min(6.5, column / Math.max(1, week.spines.length));
+            const w = Math.min(5, pitch * 0.8);
+            const weekInk = accent(week.spines.length);
             week.spines.forEach((spine, j) => {
-              const w = Math.max(2.5, Math.min(5, (column - 2) / 7)), h = unit * (0.8 + ((index * 7 + j * 3) % 5) * 0.06) * 3.2;
-              out.push(<Rect key={`${index}-${j}`} x={r1(x + j * (w + 1.5))} y={r1(bottom - h)} width={r1(w)} height={r1(h)} rx={1} fill={colour(spine)} />);
+              const h = unit * (0.8 + ((index * 7 + j * 3) % 5) * 0.06) * 3.2;
+              const color = byAgent ? agentOf(props.agents, spine)?.color ?? ink.neutral : weekInk;
+              out.push(<Rect key={`${index}-${j}`} x={x + j * pitch} y={r1(bottom - h)} width={w} height={r1(h)} rx={1}
+                fill={byAgent && spine === 'mixed' ? `url(#${mix})` : color} />);
+              hits.push({ key: `spine-${index}-${j}`, testID: props.testID ? `${props.testID}.spine.${index}.${j}` : undefined,
+                datum: { keyboard: false, placement: 'top', label: `${props.label} · ${byAgent ? `${props.labels.week(week.start)} · ${spine === 'mixed' ? props.labels.mixed : agentOf(props.agents, spine)?.name ?? spine}` : props.labels.week(week.start)}`,
+                  value: props.labels.countLine(1), color }, bounds: { x: x + j * pitch, y: bottom - h, width: w, height: h } });
             });
             if (index % 3 === 0) out.push(svgText.draw({ x, y: height - 3, text: props.labels.week(week.start) }, `w${index}`));
           });
           out.push(<Path key="base" d={`M0,${bottom + 0.5}H${width - tail + 4}`} stroke={ink.base} strokeWidth={1} />);
           const ux = width - tail + 14;
           for (let j = 0; j < model.undated; j++) out.push(<Rect key={`u${j}`} x={ux + (j % 6) * 7} y={r1(bottom - unit * 2.6)} width={4.5} height={r1(unit * 2.6)} rx={1} fill="none" stroke={ink.neutral} strokeDasharray="2 1.5" />);
+          if (model.undated > 0) hits.push({ key: 'undated', testID: props.testID ? `${props.testID}.undated` : undefined,
+            datum: { keyboard: false, placement: 'top', label: `${props.label} · ${props.labels.noMergeDate}`, value: props.labels.countLine(model.undated), color: ink.neutral },
+            bounds: { x: ux, y: bottom - unit * 2.6, width: Math.min(6, model.undated) * 7, height: unit * 2.6 } });
           out.push(svgText.draw({ x: ux - 2, y: height - 3, text: props.labels.noDate }, 'nodate'));
           return out;
         })()}
       </Svg> : null}
-    </View>
-    {keyItems.length ? <UsageChartKey theme={props.theme} items={keyItems} /> : null}
+      {width !== null ? <ChartPlotHitTarget width={width} height={height} testID={props.testID ? `${props.testID}.plot` : undefined}
+        hitAt={(x, y) => findTopChartMark(hits, x, y)} /> : null}
+    </ChartDrawing>
+    <UsageChartValues lead={keyItems.length ? <UsageChartKey theme={props.theme} items={keyItems} note={rampKey.length ? props.labels.accentRamp : undefined} /> : null} theme={props.theme} label={props.label} labels={props.labels.values} testID={props.testID}
+      hasRows={model.mode === 'count' || model.weeks.some((week) => week.spines.length > 0) || model.undated > 0}
+      table={() => ({ columns: [{ label: props.labels.values.weekColumn }, { label: props.labels.values.countColumn }],
+        rows: model.mode === 'count' ? [[props.label, props.labels.countLine(model.total)]] : [
+          ...model.weeks.flatMap(week => week.spines.map(spine => [byAgent
+            ? `${props.labels.week(week.start)} · ${spine === 'mixed' ? props.labels.mixed : agentOf(props.agents, spine)?.name ?? spine}`
+            : props.labels.week(week.start), props.labels.countLine(1)])),
+          ...(model.undated > 0 ? [[props.labels.noMergeDate, props.labels.countLine(model.undated)]] : []),
+        ] })} />
   </UsageChartColumn>;
 }
 
 /* ═════ Constellation (new body): how Agents worked together, from witnessed directed typed relations ═════ */
 
-export type UsageCollaborationKind = 'spawn' | 'run' | 'native' | 'review' | 'plan' | 'report' | 'replay' | 'handoff';
+export type UsageCollaborationKind = UsageCollaborationRelation;
 export type UsageConstellationModel = Readonly<{
   /** Each Agent's share sizes its planet; null = unknown share (drawn small, never estimated). */
   nodes: readonly Readonly<{ agentId: string | null; share: number | null }>[];
@@ -339,20 +684,29 @@ export type UsageConstellationModel = Readonly<{
   edges: readonly Readonly<{ from: string; to: string; kind: 'session' | 'run' | 'native'; count: number }>[] | null;
   unknownStarts: number | null;
 }>;
-export type UsageConstellationLabels = Readonly<{ kinds: Readonly<{ session: string; run: string; native: string }>; arrowNote: string;
-  unknownStarts: (count: number) => string; nodesOnly: string; unknownAgent: string }>;
+export type UsageConstellationLabels = Pick<UsageChartValuesLabels, 'unknownLabel'> & Readonly<{ kinds: Readonly<{ session: string; run: string; native: string }>; arrowNote: string;
+  unknownStarts: (count: number) => string; nodesOnly: string; unknownAgent: string;
+  values: UsageChartValuesLabels & Readonly<{ agentColumn: string; shareColumn: string; kindColumn: string; countColumn: string }> }>;
 const EDGE_DASH = { session: undefined, run: '5 3', native: '1.5 3' } as const;
 const CONSTELLATION_SLOTS = 7;
 
 export function UsageConstellation(props: AgentsProps & Readonly<{ model: UsageConstellationModel; labels: UsageConstellationLabels; renderPlanet?: UsagePlanetSlot }>) {
   const [width, onLayout] = useUsageChartWidth(props.width);
+  const unknown = formatHappierDataValue(null, undefined, props.labels.unknownLabel);
   const ink = resolveUsageChartInk(props.theme, props.paint);
   const svgText = useUsageChartSvgText(props.theme);
   // Marker ids are document-global; each drawing owns its own so another edition on the page can't supply its arrows.
   const markerId = `usage-const-${useId().replace(/[^a-zA-Z0-9_-]/gu, '')}`;
   const phone = width !== null && width < 600;
-  // Every member is placed. Up to seven sit on the composed slots; more go round one ring, planets scaled to fit.
-  const nodes = props.model.nodes;
+  // Every linked member is placed; the composed slots fill with the largest unlinked ones (the values table keeps every
+  // member). More linked members than slots go round one ring, planets scaled to fit.
+  const linked = new Set((props.model.edges ?? []).flatMap((edge) => [edge.from, edge.to]));
+  const nodes = props.model.nodes.length <= CONSTELLATION_SLOTS ? props.model.nodes : (() => {
+    const room = Math.max(0, CONSTELLATION_SLOTS - props.model.nodes.filter((node) => node.agentId !== null && linked.has(node.agentId)).length);
+    const kept = new Set(props.model.nodes.filter((node) => node.agentId === null || !linked.has(node.agentId))
+      .sort((a, b) => (b.share ?? 0) - (a.share ?? 0)).slice(0, room));
+    return props.model.nodes.filter((node) => (node.agentId !== null && linked.has(node.agentId)) || kept.has(node));
+  })();
   const crowded = nodes.length > CONSTELLATION_SLOTS;
   const scale = crowded ? Math.sqrt(CONSTELLATION_SLOTS / nodes.length) : 1;
   const height = crowded ? (phone ? 380 : 360) : phone ? 340 : 330;
@@ -362,7 +716,7 @@ export function UsageConstellation(props: AgentsProps & Readonly<{ model: UsageC
   const keyItems: UsageChartKeyItem[] = props.model.edges ? (['session', 'run', 'native'] as const).map((kind) => ({ id: kind, label: props.labels.kinds[kind],
     swatch: { kind: 'line' as const, color: ink.text, dashed: kind === 'run', dotted: kind === 'native' } })) : [];
   return <UsageChartColumn testID={props.testID} onLayout={onLayout}>
-    <View style={{ height }} accessible accessibilityRole="image" accessibilityLabel={props.label}>
+    <ChartDrawing style={{ height }} accessibilityLabel={props.label}>
       {width !== null ? (() => {
         const ring = (index: number) => {
           const angle = -Math.PI / 2 + (index / nodes.length) * 2 * Math.PI;
@@ -371,6 +725,21 @@ export function UsageConstellation(props: AgentsProps & Readonly<{ model: UsageC
         const position = new Map(nodes.map((node, index) => [node.agentId, crowded ? ring(index) : [slots[index]![0]! * width, slots[index]![1]! * height] as const]));
         const radius = (id: string | null) => (9 + Math.sqrt(nodes.find((node) => node.agentId === id)?.share ?? 0.02) * (phone ? 22 : 30)) * scale;
         const edges = (props.model.edges ?? []).filter((edge) => position.has(edge.from) && position.has(edge.to));
+        const edgeMarks: ReactNode[] = [];
+        // A crowded ring on a phone has no room under each planet: names sit beside their planet facing the
+        // centre, kept inside the drawing, and the Orbit's label owner moves any that would touch down a line.
+        const fontSize = svgText.styles.body.fontSize ?? 13;
+        const nameOf = (id: string | null) => shortName(props.agents, id, props.labels.unknownAgent);
+        const besideLabels = phone && crowded ? (() => {
+          const boxes = nodes.map((node) => {
+            const [x, y] = position.get(node.agentId)!, r = radius(node.agentId), text = nameOf(node.agentId);
+            const span = text.length * fontSize * 0.7, anchor = x >= width / 2 ? 'end' as const : 'start' as const;
+            const beside = anchor === 'end' ? x - r - 6 : x + r + 6;
+            return { x: anchor === 'start' ? Math.min(beside, width - span) : Math.max(beside, span), y: y + 4, span, anchor };
+          });
+          const ys = placeUsageOrbitLabels(boxes, { height, line: fontSize + 3 });
+          return new Map(nodes.map((node, index) => [node.agentId, { ...boxes[index]!, y: ys[index]! }]));
+        })() : null;
         return <>
           <Svg width={width} height={height}>
             <Defs>{nodes.map((node) => <Marker key={JSON.stringify(node.agentId)} id={`${markerId}-arrow-${node.agentId}`} viewBox="0 0 8 8" refX={7} refY={4} markerWidth={9} markerHeight={9}
@@ -378,10 +747,18 @@ export function UsageConstellation(props: AgentsProps & Readonly<{ model: UsageC
             {edges.map((edge, index) => {
               const stroke = 1 + Math.sqrt(edge.count) * 0.28;
               const [x1, y1] = position.get(edge.from)!, [x2, y2] = position.get(edge.to)!;
+              const datum = { keyboard: false, label: `${props.label} · ${fullName(props.agents, edge.from, props.labels.unknownAgent)} → ${fullName(props.agents, edge.to, props.labels.unknownAgent)} · ${props.labels.kinds[edge.kind]}`,
+                value: formatHappierDataValue(edge.count), color: colour(edge.from) };
+              const countWidth = formatHappierDataValue(edge.count).length * (svgText.styles.body.fontSize ?? 13) * 0.7;
+              const countHeight = (svgText.styles.body.fontSize ?? 13) * 1.5;
               if (edge.from === edge.to) {
                 const r = radius(edge.from);
+                const d = `M${r1(x1 - r * 0.75)},${r1(y1 - r * 0.62)}C${r1(x1 - r * 2.4)},${r1(y1 - r * 2.8)} ${r1(x1 + r * 2.4)},${r1(y1 - r * 2.8)} ${r1(x1 + r * 0.75)},${r1(y1 - r * 0.62)}`;
+                edgeMarks.push(<ChartPathMark key={index} testID={`${props.testID}.edge.${index}`} datum={datum} d={d} strokeWidth={r1(stroke)}
+                  bounds={{ x: 0, y: 0, width, height }}
+                  focusBounds={{ x: x1 - countWidth / 2, y: y1 - r * 2.35 - (svgText.styles.body.fontSize ?? 13), width: countWidth, height: countHeight }} />);
                 return <G key={index}>
-                  <Path d={`M${r1(x1 - r * 0.75)},${r1(y1 - r * 0.62)}C${r1(x1 - r * 2.4)},${r1(y1 - r * 2.8)} ${r1(x1 + r * 2.4)},${r1(y1 - r * 2.8)} ${r1(x1 + r * 0.75)},${r1(y1 - r * 0.62)}`}
+                  <Path d={d}
                     fill="none" stroke={colour(edge.from)} strokeOpacity={0.9} strokeWidth={r1(stroke)} strokeDasharray={EDGE_DASH[edge.kind]} markerEnd={`url(#${markerId}-arrow-${edge.from})`} />
                   {svgText.draw({ x: x1, y: y1 - r * 2.35, anchor: 'middle', tone: 'strong', halo: props.paint.paper, text: String(edge.count) })}
                 </G>;
@@ -392,17 +769,30 @@ export function UsageConstellation(props: AgentsProps & Readonly<{ model: UsageC
               const bend = twin ? (edge.kind === 'session' ? -40 : 0) : back ? -40 : 14;
               const sx = x1 + ux * (radius(edge.from) + 4), sy = y1 + uy * (radius(edge.from) + 4), tx = x2 - ux * (radius(edge.to) + 7), ty = y2 - uy * (radius(edge.to) + 7);
               const mx = (sx + tx) / 2 - uy * bend, my = (sy + ty) / 2 + ux * bend;
+              const labelX = (sx + tx) / 2 - uy * bend * 0.62, labelY = (sy + ty) / 2 + ux * bend * 0.62;
+              const d = `M${r1(sx)},${r1(sy)}Q${r1(mx)},${r1(my)} ${r1(tx)},${r1(ty)}`;
+              edgeMarks.push(<ChartPathMark key={index} testID={`${props.testID}.edge.${index}`} datum={datum} d={d} strokeWidth={r1(stroke)}
+                bounds={{ x: 0, y: 0, width, height }}
+                focusBounds={{ x: labelX - countWidth / 2, y: labelY - (svgText.styles.body.fontSize ?? 13), width: countWidth, height: countHeight }} />);
               return <G key={index}>
-                <Path d={`M${r1(sx)},${r1(sy)}Q${r1(mx)},${r1(my)} ${r1(tx)},${r1(ty)}`} fill="none" stroke={colour(edge.from)} strokeOpacity={0.9} strokeWidth={r1(stroke)}
+                <Path d={d} fill="none" stroke={colour(edge.from)} strokeOpacity={0.9} strokeWidth={r1(stroke)}
                   strokeDasharray={EDGE_DASH[edge.kind]} markerEnd={`url(#${markerId}-arrow-${edge.from})`} />
                 {svgText.draw({ x: (sx + tx) / 2 - uy * bend * 0.62, y: (sy + ty) / 2 + ux * bend * 0.62 + 4, anchor: 'middle', tone: 'strong', halo: props.paint.paper, text: String(edge.count) })}
               </G>;
             })}
             {nodes.map((node) => { const [x, y] = position.get(node.agentId)!; return <G key={`n${node.agentId}`}>
               {!props.renderPlanet ? <Circle cx={r1(x)} cy={r1(y)} r={r1(radius(node.agentId) * 0.8)} fill={colour(node.agentId)} /> : null}
-              {svgText.draw({ x, y: y + radius(node.agentId) + 15, anchor: 'middle', tone: 'strong', size: 'body', text: shortName(props.agents, node.agentId, props.labels.unknownAgent) })}
+              {svgText.draw(besideLabels ? { ...besideLabels.get(node.agentId)!, tone: 'strong', size: 'body', halo: props.paint.paper, text: nameOf(node.agentId) }
+                : { x, y: y + radius(node.agentId) + 15, anchor: 'middle', tone: 'strong', size: 'body', text: nameOf(node.agentId) })}
             </G>; })}
           </Svg>
+          {edgeMarks}
+          {nodes.map((node) => {
+            const [x, y] = position.get(node.agentId)!, r = radius(node.agentId);
+            return <ChartMark key={`datum-${node.agentId}`} testID={`${props.testID}.node.${node.agentId}`}
+              datum={{ keyboard: false, label: `${props.label} · ${fullName(props.agents, node.agentId, props.labels.unknownAgent)}`, value: node.share === null ? unknown : exactPercent(node.share), color: colour(node.agentId) }}
+              bounds={{ x: x - r, y: y - r, width: r * 2, height: r * 2 }} />;
+          })}
           {props.renderPlanet ? nodes.map((node) => {
             const [x, y] = position.get(node.agentId)!, r = radius(node.agentId), size = Math.ceil(r * 2.9);
             return <View key={`p${node.agentId}`} pointerEvents="none" style={{ position: 'absolute', left: r1(x - size / 2), top: r1(y - size / 2), width: size, height: size }}>
@@ -411,8 +801,18 @@ export function UsageConstellation(props: AgentsProps & Readonly<{ model: UsageC
           }) : null}
         </>;
       })() : null}
-    </View>
-    {props.model.edges?.length ? <UsageChartKey theme={props.theme} items={keyItems} note={props.labels.arrowNote} /> : <UsageChartCaption theme={props.theme}>{props.labels.nodesOnly}</UsageChartCaption>}
-    {props.model.edges && props.model.unknownStarts !== null && props.model.unknownStarts > 0 ? <UsageChartCaption theme={props.theme}>{props.labels.unknownStarts(props.model.unknownStarts)}</UsageChartCaption> : null}
+    </ChartDrawing>
+    {/* The arrow's meaning and the unnamed starters are read with the values (82E); "no collaboration yet" stays in view. */}
+    {props.model.edges?.length ? null : <UsageChartCaption theme={props.theme}>{props.labels.nodesOnly}</UsageChartCaption>}
+    <UsageChartValues lead={props.model.edges?.length ? <UsageChartKey theme={props.theme} items={keyItems} /> : null}
+      reading={props.model.edges?.length ? [props.labels.arrowNote, props.model.unknownStarts !== null && props.model.unknownStarts > 0
+        ? props.labels.unknownStarts(props.model.unknownStarts) : null].filter(Boolean).join(' · ') : undefined} theme={props.theme} label={props.label} labels={props.labels.values} testID={props.testID}
+      hasRows={props.model.nodes.length > 0 || (props.model.edges?.length ?? 0) > 0}
+      table={() => ({ columns: [{ label: props.labels.values.agentColumn }, { label: props.labels.values.shareColumn },
+        { label: props.labels.values.kindColumn }, { label: props.labels.values.countColumn }], rows: [
+          ...props.model.nodes.map(node => [fullName(props.agents, node.agentId, props.labels.unknownAgent), node.share === null ? unknown : exactPercent(node.share), '', '']),
+          ...(props.model.edges ?? []).map(edge => [`${fullName(props.agents, edge.from, props.labels.unknownAgent)} → ${fullName(props.agents, edge.to, props.labels.unknownAgent)}`,
+            '', props.labels.kinds[edge.kind], formatHappierDataValue(edge.count)]),
+        ] })} />
   </UsageChartColumn>;
 }

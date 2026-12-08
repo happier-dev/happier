@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { listArtifactHeadersV1 } from './artifactListSelectionV1.js';
+import { artifactActionListSelectionV1, listArtifactHeadersV1 } from './artifactListSelectionV1.js';
+import { ArtifactListInputV1Schema } from './artifactActionsV1.js';
 import { createRoleSourceReaderV1 } from '../prompts/roles/accountRoleActions.js';
 import { BUILT_IN_ROLES_V1 } from '../prompts/roles/builtInRolesV1.js';
 import { readCompleteSkillLibraryInventoryV1 } from '../prompts/library/skills/readSkillLibraryCatalog.js';
@@ -12,6 +13,132 @@ const encodeCursor = (row: Readonly<{ artifactId: string }>) => row.artifactId;
 const completeKindCoverage = { status: 'complete', unclassifiedCount: 0 } as const;
 
 describe('Artifact coarse selection', () => {
+  it('fills one Project Work page through other project headers without exposing the Project key to transport', async () => {
+    const rows = ['first', 'second', 'third', 'linked'].map((artifactId, index) => ({
+      artifactId, header: { kind: 'design_work.v1', projectKey: index === 3 ? 'selected' : 'other' },
+      createdAt: 1, updatedAt: 4 - index,
+    }));
+    const transportPages: unknown[] = [];
+    async function readPage(page?: PageOptions) {
+      transportPages.push(page);
+      const index = rows.findIndex(row => row.artifactId === page?.cursor) + 1;
+      const row = rows[index]!;
+      return { items: [row], nextCursor: index < rows.length - 1 ? row.artifactId : undefined, kindCoverage: completeKindCoverage };
+    }
+
+    const unscoped = ArtifactListInputV1Schema.parse({ kind: 'design_work.v1', limit: 1 });
+    const baseline = await listArtifactHeadersV1({ options: artifactActionListSelectionV1(unscoped), encodeCursor, readPage });
+    expect(baseline.items.filter(row => row.header.projectKey === 'selected')).toEqual([]);
+    expect(baseline.nextCursor).toBe('first');
+    transportPages.length = 0;
+
+    const scoped = ArtifactListInputV1Schema.parse({ ...unscoped, projectKey: 'selected' });
+    const result = await listArtifactHeadersV1({ options: artifactActionListSelectionV1(scoped), encodeCursor, readPage });
+    expect(result.items.map(row => row.artifactId)).toEqual(['linked']);
+    expect(result.nextCursor).toBeUndefined();
+    expect(transportPages).toHaveLength(4);
+    for (const page of transportPages) expect(page).not.toHaveProperty('projectKey');
+  });
+
+  it.each(['library', 'received'] as const)('orders the %s Action list by stored bytes before paging', async scope => {
+    const audience = scope === 'received' ? scope : undefined;
+    const input = ArtifactListInputV1Schema.parse({ sort: 'size_desc', limit: 2, audience });
+    const row = (artifactId: string, updatedAt: number, storedSizeBytes?: number) =>
+      ({ artifactId, header: { title: artifactId }, createdAt: 1, updatedAt, storedSizeBytes });
+    const requests: Array<Readonly<{ includeStoredSize?: boolean; includeBody?: boolean; cursor?: string; audience?: 'received' }> | undefined> = [];
+    const list = (cursor?: string) => listArtifactHeadersV1({
+      options: artifactActionListSelectionV1({ ...input, ...(cursor === undefined ? {} : { cursor }) }),
+      encodeCursor,
+      readPage: async page => {
+        requests.push(page);
+        return page?.cursor === 'small'
+          ? { items: [row('largest', 1, 10), row('empty', 0, 0)], kindCoverage: completeKindCoverage }
+          : { items: [row('unknown', 3), row('small', 2, 1)], nextCursor: 'small', kindCoverage: completeKindCoverage };
+      },
+    });
+    const first = await list();
+    expect(first.items.map(item => item.artifactId)).toEqual(['largest', 'small']);
+    expect(first.nextCursor).toBe('small');
+    expect((await list(first.nextCursor)).items.map(item => item.artifactId)).toEqual(['empty', 'unknown']);
+    expect(requests.map(page => [page?.includeStoredSize, page?.cursor]))
+      .toEqual([[true, undefined], [true, 'small'], [true, undefined], [true, 'small']]);
+    expect(requests.every(page => page?.audience === audience && page?.includeBody !== true)).toBe(true);
+  });
+
+  it('selects exact header identities separately from inventory selectors', () => {
+    expect(ArtifactListInputV1Schema.parse({ artifactIds: ['review-a', 'review-b'] }))
+      .toEqual({ artifactIds: ['review-a', 'review-b'] });
+    expect(ArtifactListInputV1Schema.parse({ artifactIds: [] })).toEqual({ artifactIds: [] });
+    expect(ArtifactListInputV1Schema.safeParse({ artifactIds: ['review-a'], kind: undefined }).success).toBe(true);
+    expect(ArtifactListInputV1Schema.safeParse({ artifactIds: ['review-a', 'review-a'] }).success).toBe(false);
+    expect(ArtifactListInputV1Schema.safeParse({ artifactIds: [''] }).success).toBe(false);
+    expect(ArtifactListInputV1Schema.safeParse({ artifactIds: ['review-a'], kind: 'review.v1' }).success).toBe(false);
+    expect(ArtifactListInputV1Schema.safeParse({ artifactIds: ['review-a'], cursor: 'inventory-frontier' }).success).toBe(false);
+  });
+
+  it('keeps a Team bucket on one structural page including a sparse search and retained legacy hints', async () => {
+    const options = artifactActionListSelectionV1(ArtifactListInputV1Schema.parse({
+      sharedWithTeamId: 'team', teamResourceKind: 'otherArtifacts', limit: 2, search: 'chosen',
+    }));
+    const requests: unknown[] = [];
+    const row = { artifactId: 'legacy', header: { title: 'Chosen legacy' }, createdAt: 1, updatedAt: 2 };
+    const result = await listArtifactHeadersV1({ options, encodeCursor,
+      readPage: async request => { requests.push(request); return { items: [row], nextCursor: 'frontier', kindCoverage: completeKindCoverage }; },
+      readBodies: async () => { throw new Error('Team discovery must not open resource bodies'); },
+    });
+    expect(result).toEqual({ items: [row], nextCursor: 'frontier', coverage: 'complete', kindCoverage: completeKindCoverage });
+    expect(requests).toEqual([{ sharedWithTeamId: 'team', teamResourceKind: 'otherArtifacts', limit: 2 }]);
+  });
+  it('keeps received template discovery to one structural header page, including sparse searches and partial coverage', async () => {
+    const input = ArtifactListInputV1Schema.parse({ audience: 'received', kinds: ['bot_template.v1'], limit: 2, search: 'chosen' });
+    const options = artifactActionListSelectionV1(input);
+    const requests: unknown[] = [];
+    const partial = { status: 'partial', unclassifiedCount: 1, reason: 'unclassified_legacy_rows' } as const;
+    const result = await listArtifactHeadersV1({ options, encodeCursor,
+      readPage: async request => { requests.push(request); return { items: [
+        { artifactId: 'first', header: { kind: 'bot_template.v1', title: 'Other' }, createdAt: 1, updatedAt: 3 },
+        { artifactId: 'frontier', header: { kind: 'bot_template.v1', title: 'Other too' }, createdAt: 1, updatedAt: 2 },
+      ], nextCursor: 'frontier', kindCoverage: partial }; },
+      readBodies: async () => { throw new Error('Received discovery must not open bodies'); },
+    });
+    expect(result).toEqual({ items: [], nextCursor: 'frontier', coverage: 'partial', kindCoverage: partial });
+    expect(requests).toEqual([{ audience: 'received', kinds: ['bot_template.v1'], limit: 2 }]);
+  });
+  it('requires separate body reads when asynchronous header authority must precede hydration', async () => {
+    await expect(listArtifactHeadersV1({ options: { includeBody: true, headerAdmission: async () => false }, encodeCursor,
+      readPage: async () => { throw new Error('Must not request bodies before header admission'); },
+    })).rejects.toBeInstanceOf(TypeError);
+  });
+
+  it('admits headers before body demand across physical and legacy pages, then rechecks fresh subjects', async () => {
+    const row = (artifactId: string, admitted: boolean) => ({ artifactId, createdAt: 1, updatedAt: 2,
+      header: { kind: 'approval_request.v1', approvalStatus: 'open', admitted } });
+    const denied = row('denied', false);
+    const allowed = row('allowed', true);
+    const legacyDenied = row('legacy-denied', false);
+    const legacyAllowed = row('legacy-allowed', true);
+    const hydrated: string[] = [];
+    const requests: unknown[] = [];
+    const partial = { status: 'partial', unclassifiedCount: 2, reason: 'unclassified_legacy_rows' } as const;
+    const result = await listArtifactHeadersV1({ options: { kinds: ['approval_request.v1'], limit: 2, includeBody: true,
+      headerAdmission: async header => header.admitted === true }, encodeCursor,
+      readPage: async options => {
+        requests.push(options);
+        return options?.unclassified ? { items: [legacyDenied, legacyAllowed], kindCoverage: partial }
+          : options?.cursor ? { items: [allowed], kindCoverage: partial }
+            : { items: [denied], nextCursor: denied.artifactId, kindCoverage: partial };
+      },
+      readBodies: async items => {
+        hydrated.push(...items.map(item => item.artifactId));
+        return items.map(item => item.artifactId === 'allowed' ? row('allowed', false) : item);
+      },
+    });
+    expect(hydrated.sort()).toEqual(['allowed', 'legacy-allowed']);
+    expect(result.items.map(item => item.artifactId)).toEqual(['legacy-allowed']);
+    expect(requests).toEqual([{ limit: 500, kinds: ['approval_request.v1'] },
+      { limit: 500, cursor: 'denied', kinds: ['approval_request.v1'] }, { limit: 500, unclassified: true }]);
+  });
+
   it('keeps relevant legacy approvals with unknown state partial without opening settled or unrelated bodies', async () => {
     const rows = [
       { artifactId: 'unknown', header: { kind: 'approval_request.v1', approvalStatus: 'invalid', approvalSubjectKey: 'managed-delete:subject' }, createdAt: 1, updatedAt: 3 },

@@ -1,7 +1,9 @@
 import {
   Children,
+  Component,
   createContext,
   isValidElement,
+  useCallback,
   useContext,
   useEffect,
   useId,
@@ -12,22 +14,40 @@ import {
   type ReactElement,
   type ReactNode,
 } from 'react';
-import { I18nManager, View, type ViewStyle } from 'react-native';
+import { I18nManager, Platform, View, type ScrollView, type ViewStyle } from 'react-native';
 
 import {
   HappierUiAnimationActivityProviderInternal,
+  useOptionalHappierUiAccessibility,
   useOptionalHappierUiLocalization,
+  useOptionalHappierUiPalette,
   useOptionalHappierUiTypography,
 } from '../../environment/context.js';
+import { HAPPIER_SEGMENTED_METRICS } from '../form/SegmentedChoice.js';
 import { resolveHappierRovingTabStop } from '../collection/semantics.js';
+import { resolveHappierCollectionSpaceStripRevealX } from '../collection/CollectionSpacesStrip.js';
 import type { HappierUiTheme } from '../../environment/types.js';
+import type { HappierScrollEvent } from '../portableTypes.js';
 import { HappierScrollArea } from '../layout/Layout.js';
+import { useHappierColumnEdgePx, useHappierColumnEdgeRemainder } from '../layout/columnEdge.js';
+import { HAPPIER_PAGE_METRICS } from '../layout/pageMetrics.js';
+import { useOptionalPluginUiPresentationHost } from '../../presentationHost/context.js';
+import {
+  HappierRetainedScrollAnchorContextInternal,
+  HappierRetainedScrollContextInternal,
+  type HappierRetainedScrollAnchorReaderInternal,
+  type HappierRetainedScrollAnchorsInternal,
+  type HappierRetainedScrollInternal,
+} from '../../presentationHost/scrollActivity.js';
+import { HappierScrollHeadContextInternal, type HappierScrollHeadInternal } from '../layout/scrollHead.js';
 import { happierFocusRingStyle } from '../interaction/focusVisible.js';
+import { hasWebFocusableElement } from '../interaction/webFocusableElements.js';
 import { HappierPressable } from '../interaction/Pressable.js';
 import { HappierText } from '../text/Text.js';
 import { readHappierTypeRoleTabular, resolveHappierTypeRoleStyle } from '../text/typeRole.js';
-import { HAPPIER_TONE_COLOR_TOKEN, type HappierTone } from '../semantics.js';
+import { resolveHappierToneTextColor, type HappierTone } from '../semantics.js';
 import { HAPPIER_PRESS_FEEDBACK_V1 } from '../interaction/pressFeedback.js';
+import { useHappierTabSelection } from './tabSelection.js';
 
 /** A tab's pointer height (lab `.tabs .tb`); a native touch platform's floor still wins. */
 const TAB_STRIP_HEIGHT = 38;
@@ -46,6 +66,7 @@ export type HappierTabDescriptor = Readonly<{
   title: string;
   icon?: ReactNode;
   badge?: string;
+  reserveBadge?: boolean;
   /** The badge's tone; quiet (`secondary`) unless the count is itself a state ("2 failing"). */
   badgeTone?: HappierTone;
   /** A quiet dot whose localized meaning is included in the accessible tab name. */
@@ -114,6 +135,53 @@ const fillStyle: ViewStyle = { flex: 1, minHeight: 0 };
  */
 export type HappierTabsLayout = 'content' | 'fill';
 
+type RetainedTabScrollProps = Readonly<{
+  active: boolean;
+  anchors: HappierRetainedScrollAnchorsInternal | null;
+  children: ReactNode;
+}>;
+
+type SavedTabScroll = Readonly<{ offset: number; anchor?: () => number | undefined }>;
+
+class RetainedTabScroll extends Component<RetainedTabScrollProps, object, SavedTabScroll | null> {
+  private saved: SavedTabScroll | null = null;
+  private release: (() => void) | undefined;
+
+  override getSnapshotBeforeUpdate(previous: RetainedTabScrollProps): SavedTabScroll | null {
+    const { active, anchors } = previous;
+    if (!active || anchors === null || (this.props.active && this.props.anchors === anchors)) return null;
+
+    // Capture the outgoing viewport before hiding it can clamp the shared scroll area.
+    const offset = anchors.scroll.readOffset(true);
+    for (const read of anchors.readers) {
+      const anchor = read(offset);
+      if (anchor !== undefined) return { offset, anchor };
+    }
+    return { offset };
+  }
+
+  override componentDidUpdate(previous: RetainedTabScrollProps, _state: object, snapshot: SavedTabScroll | null): void {
+    if (snapshot !== null) {
+      this.saved = snapshot;
+      this.release?.();
+      this.release = undefined;
+    }
+
+    const { active, anchors } = this.props;
+    if (!active || anchors === null || this.saved === null || (previous.active && previous.anchors === anchors)) return;
+    const offset = this.saved.anchor?.();
+    this.release = anchors.scroll.restoreOffset(offset ?? this.saved.offset, offset !== undefined);
+  }
+
+  override componentWillUnmount(): void {
+    this.release?.();
+  }
+
+  override render(): ReactNode {
+    return this.props.children;
+  }
+}
+
 /**
  * One panel's mounted subtree and the single owner of its active interval.
  *
@@ -137,11 +205,37 @@ function HappierTabPanel(props: Readonly<{
    * where focus goes next, and the panel is the thing disappearing.
    */
   onFocusWithinChange?: (focused: boolean) => void;
+  retainedScroll?: HappierRetainedScrollInternal | null;
   fill?: boolean;
   children?: ReactNode;
 }>): ReactElement {
   const ancestorActivity = useOptionalHappierTabPanelActivityInternal();
   const active = props.active && ancestorActivity?.active !== false;
+  const { retainedScroll } = props;
+  const enclosingAnchors = useContext(HappierRetainedScrollAnchorContextInternal);
+  const anchors = useMemo(() => retainedScroll ? {
+    scroll: retainedScroll,
+    readers: new Set<HappierRetainedScrollAnchorReaderInternal>(),
+  } : null, [retainedScroll]);
+  const panelRef = useRef<View>(null);
+  useLayoutEffect(() => {
+    const panel: unknown = panelRef.current;
+    if (Platform.OS !== 'web' || !active || props.labelledBy === undefined
+      || typeof HTMLElement === 'undefined' || !(panel instanceof HTMLElement)) return;
+    const updateTabStop = (): void => {
+      const tabIndex = hasWebFocusableElement(panel) ? null : '0';
+      if (panel.getAttribute('tabindex') === tabIndex) return;
+      if (tabIndex === null) panel.removeAttribute('tabindex');
+      else panel.setAttribute('tabindex', tabIndex);
+    };
+    updateTabStop();
+    // A mounted source receives controls asynchronously without rerendering
+    // this parent. Observe only its active panel; no polling or React state.
+    const observer = new MutationObserver(updateTabStop);
+    observer.observe(panel, { childList: true, subtree: true, attributes: true,
+      attributeFilter: ['tabindex', 'disabled', 'aria-disabled', 'hidden', 'aria-hidden', 'inert', 'href', 'type', 'contenteditable', 'style', 'class'] });
+    return () => { observer.disconnect(); panel.removeAttribute('tabindex'); };
+  }, [active, props.labelledBy]);
   const [openInterval, setOpenInterval] = useState(() => new AbortController());
   let controller = openInterval;
   if (active && controller.signal.aborted) {
@@ -174,8 +268,11 @@ function HappierTabPanel(props: Readonly<{
 
   return (
     <HappierTabPanelActivityContext.Provider value={activity}>
+      <HappierRetainedScrollAnchorContextInternal.Provider value={anchors ?? enclosingAnchors}>
+      <RetainedTabScroll active={active} anchors={anchors}>
       <HappierUiAnimationActivityProviderInternal active={props.active}>
       <View
+        ref={panelRef}
         role={props.labelledBy === undefined ? undefined : 'tabpanel'}
         nativeID={props.nativeID}
         aria-labelledby={props.labelledBy}
@@ -192,6 +289,8 @@ function HappierTabPanel(props: Readonly<{
         {props.children}
       </View>
       </HappierUiAnimationActivityProviderInternal>
+      </RetainedTabScroll>
+      </HappierRetainedScrollAnchorContextInternal.Provider>
     </HappierTabPanelActivityContext.Provider>
   );
 }
@@ -211,8 +310,11 @@ export function resolveHappierTabGlyphOnly(input: Readonly<{
   return input.labels === 'none' && input.tabs.length > 0 && input.tabs.every((tab) => tab.icon != null);
 }
 
-/** One equality rule for controlled selection across core and plugin adapters. */
-export function isHappierTabSelected(value: string, candidate: string): boolean {
+/**
+ * One equality rule for controlled selection across core and plugin adapters. A `null` value is a value
+ * choice nobody has made yet: no option is selected.
+ */
+export function isHappierTabSelected(value: string | null, candidate: string): boolean {
   return value === candidate;
 }
 
@@ -226,6 +328,7 @@ export function resolveHappierTabKeySelection<T extends object>(input: Readonly<
   currentIndex: number;
   key: string;
   rtl: boolean;
+  orientation?: 'horizontal' | 'vertical';
 }>): number | null {
   if (input.tabs.length === 0) return null;
   if (input.key === 'Home') return input.tabs.findIndex((tab) => !isHappierTabDisabled(tab));
@@ -236,7 +339,9 @@ export function resolveHappierTabKeySelection<T extends object>(input: Readonly<
     }
     return null;
   }
-  const direction = input.key === 'ArrowRight'
+  const direction = input.orientation === 'vertical'
+    ? input.key === 'ArrowDown' ? 1 : input.key === 'ArrowUp' ? -1 : 0
+    : input.key === 'ArrowRight'
     ? (input.rtl ? -1 : 1)
     : input.key === 'ArrowLeft'
       ? (input.rtl ? 1 : -1)
@@ -248,6 +353,17 @@ export function resolveHappierTabKeySelection<T extends object>(input: Readonly<
     if (tab && !isHappierTabDisabled(tab)) return index;
   }
   return null;
+}
+
+/** What leads a page above its tabs, handed to the selected panel while the tab row is drawn elsewhere. */
+const HappierTabsLeadContext = createContext<ReactNode>(null);
+
+/**
+ * Where a panel's story starts: the page's lead (`HappierTabs` `lead`) while its tab row is drawn elsewhere (the host's
+ * navigation, or no row), so the lead scrolls away with the story; nothing while the lead stands above the tab row.
+ */
+export function HappierTabsLead(): ReactElement {
+  return <>{useContext(HappierTabsLeadContext)}</>;
 }
 
 export function HappierTabs(props: Readonly<{
@@ -264,6 +380,21 @@ export function HappierTabs(props: Readonly<{
    * tablist of its own.
    */
   tabList?: 'shown' | 'host';
+  /** Host-resolved trigger order; panel membership and retention remain author-owned. */
+  stripValues?: readonly string[];
+  /** Hide host-placed chrome without replacing the mounted panel tree. */
+  hideStrip?: boolean;
+  /**
+   * What leads the page above its tabs (an item's title and facts, lab merged-detail-pr phone). Drawn above the tab
+   * row while the row is drawn here; while it is drawn elsewhere the selected panel places it with `HappierTabsLead`.
+   */
+  lead?: ReactNode;
+  /**
+   * `page`: a destination's page tabs in the host's page-tab presentation (no track, glyph beside label,
+   * the chosen tab on the ink selection fill), the same strip built-in detail pages draw. `underline`
+   * (default): in-body tabs over one hairline.
+   */
+  strip?: 'underline' | 'page';
   layout?: HappierTabsLayout;
   sharedPanel?: ReactNode;
   /** `none`: each tab as its glyph alone when every tab has one ({@link resolveHappierTabGlyphOnly}). */
@@ -279,13 +410,26 @@ export function HappierTabs(props: Readonly<{
    * do not fit, by measurement rather than by device class.
    */
   onStripLayout?: (metrics: Readonly<{ contentWidth: number; viewportWidth: number }>) => void;
+  /** Where each tab sits in the strip, for a host that scrolls the strip and keeps the chosen tab in view. */
+  onTabLayout?: (value: string, place: Readonly<{ x: number; width: number }>) => void;
 }>) {
   const fill = props.layout === 'fill';
+  const pageStrip = props.strip === 'page';
+  const plain = HAPPIER_SEGMENTED_METRICS.plain;
+  const pageTabSelected = useOptionalHappierUiPalette(props.theme)?.pageTabSelected ?? props.theme.colors.control;
+  const stripGap = pageStrip ? plain.gapPx : props.theme.spacing.large;
+  // An underline strip in a page column that draws only its row gutter (a plugin page: fills 8, text 20) puts its first
+  // label on the page text edge with the title and section titles; its hairline still spans the column. A host that
+  // draws no column edge (a widget, a pane body that pads itself) keeps the strip on its own edge.
+  const columnEdgePx = useHappierColumnEdgePx();
+  const pageTextRemainderPx = useHappierColumnEdgeRemainder(HAPPIER_PAGE_METRICS.pageTextInsetPx);
+  const stripLeadPx = pageStrip || columnEdgePx === 0 ? 0 : pageTextRemainderPx;
   const stripWidths = useRef<{ content: number | null; viewport: number | null }>({ content: null, viewport: null });
   const reportStrip = (part: 'content' | 'viewport', width: number): void => {
     stripWidths.current[part] = width;
     const { content, viewport } = stripWidths.current;
     if (content !== null && viewport !== null) props.onStripLayout?.({ contentWidth: content, viewportWidth: viewport });
+    revealShownTab();
   };
   const localization = useOptionalHappierUiLocalization();
   const typography = useOptionalHappierUiTypography();
@@ -316,8 +460,47 @@ export function HappierTabs(props: Readonly<{
     reportedDuplicates.current = duplicateTabValues;
   });
   const selected = tabs.find((tab) => tab.value === props.value) ?? tabs.find((tab) => !tab.disabled);
-  const glyphOnly = resolveHappierTabGlyphOnly({ labels: props.labels, tabs });
+  // The strip answers a press in the next frame; the owner's value still decides the panel, so the chosen panel is
+  // built after that frame has painted (`useHappierTabSelection`).
+  const [shownValue, select] = useHappierTabSelection(props.value, props.onValueChange);
+  const shown = shownValue === props.value ? selected : tabs.find((tab) => tab.value === shownValue) ?? selected;
+  const stripTabs = props.stripValues === undefined ? tabs
+    : props.stripValues.flatMap(value => { const tab = tabs.find(candidate => candidate.value === value); return tab ? [tab] : []; });
+  const glyphOnly = resolveHappierTabGlyphOnly({ labels: props.labels, tabs: stripTabs });
   const tabRefs = useRef(new Map<string, View>());
+  // The chosen tab is always whole: a strip narrower than its tabs scrolls just enough to show it, however it was
+  // chosen (a press, a key, the owner), with the reveal the spaces strip uses. The first reveal lands without motion.
+  const reducedMotion = useOptionalHappierUiAccessibility()?.reducedMotion === true;
+  const stripScroller = useRef<ScrollView | null>(null);
+  const stripList = useRef<View | null>(null);
+  const stripScrollX = useRef(0);
+  const stripRevealed = useRef(false);
+  const shownTabValue = useRef<string | undefined>(undefined);
+  shownTabValue.current = shown?.value;
+  const revealShownTab = (): void => {
+    const value = shownTabValue.current;
+    const tab = value === undefined ? undefined : tabRefs.current.get(value);
+    const list = stripList.current;
+    if (!tab?.measureLayout || !list) return;
+    tab.measureLayout(list, (x, _y, width) => {
+      const { content, viewport } = stripWidths.current;
+      if (content === null || viewport === null || shownTabValue.current !== value) return;
+      const target = resolveHappierCollectionSpaceStripRevealX({ x, width }, { x: stripScrollX.current, width: viewport },
+        { edgeInsetPx: stripGap, contentWidth: content });
+      if (target !== null) {
+        stripScroller.current?.scrollTo({ x: target, animated: stripRevealed.current && !reducedMotion });
+        stripScrollX.current = target;
+      }
+      stripRevealed.current = true;
+    }, () => {});
+  };
+  const revealShownTabRef = useRef(revealShownTab);
+  revealShownTabRef.current = revealShownTab;
+  useEffect(() => { revealShownTabRef.current(); }, [shown?.value]);
+  const recordStripScroll = useCallback((event: HappierScrollEvent) => {
+    const x = (event.nativeEvent as { contentOffset?: { x?: unknown } } | null)?.contentOffset?.x;
+    if (typeof x === 'number') stripScrollX.current = x;
+  }, []);
   // Which TAB currently holds focus — its trigger or anything inside its panel —
   // published by the part that holds it while that part still exists. A removed
   // node cannot be identified afterwards, which is why this is recorded as the
@@ -373,13 +556,14 @@ export function HappierTabs(props: Readonly<{
       ? [tab.value]
       : []
   ));
+  const enclosingScroll = useContext(HappierRetainedScrollContextInternal);
 
   // The tablist reaches the same roving tab-stop rule every composite
   // collection uses, so a tablist whose controlled value names a disabled tab
   // still offers exactly one Tab-reachable trigger instead of none.
   const tabStopIndex = resolveHappierRovingTabStop({
-    entries: tabs.map((tab) => ({ disabled: isHappierTabDisabled(tab) })),
-    selectedIndex: selected === undefined ? -1 : tabs.indexOf(selected),
+    entries: stripTabs.map((tab) => ({ disabled: isHappierTabDisabled(tab) })),
+    selectedIndex: shown === undefined ? -1 : stripTabs.indexOf(shown),
   });
 
   // A source withdraws a tab while a reader is standing on its trigger, or on a
@@ -390,7 +574,7 @@ export function HappierTabs(props: Readonly<{
   // single roving tab stop. Only a reader whose focus was still inside the
   // removed trigger or panel is moved — a reader who had already left keeps
   // their place.
-  const fallbackTabValue = tabStopIndex === null ? undefined : tabs[tabStopIndex]?.value;
+  const fallbackTabValue = tabStopIndex === null ? undefined : stripTabs[tabStopIndex]?.value;
   useEffect(() => {
     const previouslyFocused = focusedTabValue.current;
     if (previouslyFocused === null) return;
@@ -403,29 +587,38 @@ export function HappierTabs(props: Readonly<{
     tabRefs.current.get(fallbackTabValue)?.focus?.();
   }, [fallbackTabValue, tabs]);
 
-  if (props.tabList === 'host') {
-    return (
-      <View testID={props.testID} style={{ flex: 1, minHeight: 0 }}>
-        {selected === undefined ? null : props.sharedPanel !== undefined ? (
-          <HappierTabPanel active fill={fill}>{props.sharedPanel}</HappierTabPanel>
-        ) : tabs.map((tab) => mountedPanels.includes(tab.value) ? (
-          <HappierTabPanel key={tab.value} active={tab.value === selectedValue} fill={fill}>
-            {tab.children}
-          </HappierTabPanel>
-        ) : null)}
-      </View>
-    );
-  }
-
-  return (
-    <View testID={props.testID} style={fill ? { ...fillStyle, gap: props.theme.spacing.medium } : { gap: props.theme.spacing.medium }}>
-      <View style={props.trailing === undefined ? undefined : { flexDirection: 'row', alignItems: 'center', gap: props.theme.spacing.xsmall }}>
+  const hideStrip = props.tabList === 'host' || props.hideStrip === true;
+  const trailingBeforeTabs = props.sharedPanel !== null;
+  // Nested Tabs without a lead of their own pass the enclosing page's lead through to their panels.
+  const enclosingLead = useContext(HappierTabsLeadContext);
+  const panelLead = props.lead === undefined ? enclosingLead : hideStrip ? props.lead : null;
+  // With its row drawn here, the lead and the row are offered to the selected panel's primary scroll area so they
+  // scroll as one page (the row pinned); drawn above the panel only while no scroll area there claims them.
+  const enclosingHead = useContext(HappierScrollHeadContextInternal);
+  const [headClaims, setHeadClaims] = useState(0);
+  const claimHead = useMemo(() => () => {
+    setHeadClaims((count) => count + 1);
+    return () => { setHeadClaims((count) => count - 1); };
+  }, []);
+  const headOffered = !hideStrip && props.lead !== undefined;
+  const headClaimed = headOffered && headClaims > 0;
+  const stripNode = <View style={props.trailing === undefined ? undefined : { flexDirection: trailingBeforeTabs ? 'row-reverse' : 'row', alignItems: 'center', gap: props.theme.spacing.xsmall }}>
       {/* The strip's one hairline across the full width; the selected tab's underline lands on it (lab `.tabs`). */}
-      <View pointerEvents="none" style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: 1, backgroundColor: props.theme.colors.divider }} />
-      <View style={props.trailing === undefined ? undefined : { flex: 1, minWidth: 0 }}>
-      <HappierScrollArea horizontal testID={`${props.testID ?? 'tabs'}:viewport`}
+      {pageStrip ? null : <View pointerEvents="none" style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: 1, backgroundColor: props.theme.colors.divider }} />}
+      {/* With an owned panel, More precedes the tablist in keyboard order;
+          reversing the row preserves its visual placement. Strip-only hosts
+          keep their existing order because the destination lives elsewhere. */}
+      {trailingBeforeTabs ? props.trailing : null}
+      {/* A page strip puts its first tab's label, not its fill, on the content edge (polish-1130 §2): the strip
+          stands one tab padding into the leading gutter, the way a plain button's label keeps a text edge. The offset
+          is visual only, so the strip's measured room does not change. */}
+      <View style={[props.trailing === undefined ? undefined : { flex: 1, minWidth: 0 },
+        pageStrip ? { position: 'relative', [rtl ? 'right' : 'left']: -plain.paddingHorizontalPx } : undefined]}>
+      <HappierScrollArea horizontal testID={`${props.testID ?? 'tabs'}:viewport`} scrollerRef={stripScroller}
+        onScroll={recordStripScroll} scrollEventThrottle={32}
         onLayout={(event) => { reportStrip('viewport', event.nativeEvent.layout.width); }}>
         <View
+          ref={stripList}
           testID={`${props.testID ?? 'tabs'}:strip`}
           onLayout={(event) => { reportStrip('content', event.nativeEvent.layout.width); }}
           role="tablist"
@@ -434,22 +627,23 @@ export function HappierTabs(props: Readonly<{
           // The strip scrolls rather than wraps: a wrapped tablist reflows the
           // panel below it every time a source adds or withdraws a tab.
           // The tabs are spaced, not boxed: each underline is its label's own width.
-          style={{ flexDirection: 'row', flexWrap: 'nowrap', gap: props.theme.spacing.large }}
+          style={{ flexDirection: 'row', flexWrap: 'nowrap', gap: stripGap, ...(stripLeadPx === 0 ? null : { [rtl ? 'paddingRight' : 'paddingLeft']: stripLeadPx }) }}
         >
-          {tabs.map((tab, tabIndex) => {
-            const isSelected = isHappierTabSelected(selected?.value ?? '', tab.value);
+          {stripTabs.map((tab, stripIndex) => {
+            const tabIndex = tabs.indexOf(tab);
+            const isSelected = isHappierTabSelected(shown?.value ?? '', tab.value);
             // Values are opaque product keys and may contain whitespace. Indexes
             // keep ARIA token identities valid without normalizing author data.
             const tabId = `${instanceId}-tab-${tabIndex}`;
             const panelId = `${instanceId}-panel-${tabIndex}`;
-            return (
+            const trigger = (
               <HappierPressable
                 key={tab.value}
                 accessibilityRole="tab"
-                accessibilityLabel={[tab.title, tab.marker].filter(Boolean).join(' ')}
+                accessibilityLabel={[tab.title, tab.reserveBadge ? tab.badge : undefined, tab.marker].filter(Boolean).join(' ')}
                 selected={isSelected}
                 disabled={tab.disabled}
-                tabIndex={tabIndex === tabStopIndex ? 0 : -1}
+                tabIndex={stripIndex === tabStopIndex ? 0 : -1}
                 nativeID={tabId}
                 controls={panelId}
                 controlRef={(node) => {
@@ -458,23 +652,23 @@ export function HappierTabs(props: Readonly<{
                 }}
                 onKeyDown={(key) => {
                   const nextIndex = resolveHappierTabKeySelection({
-                    tabs,
-                    currentIndex: tabIndex,
+                    tabs: stripTabs,
+                    currentIndex: stripIndex,
                     key,
                     rtl,
                   });
                   if (nextIndex === null) return false;
-                  const next = tabs[nextIndex];
+                  const next = stripTabs[nextIndex];
                   if (!next) return false;
-                  props.onValueChange(next.value);
-                  if (nextIndex !== tabIndex) tabRefs.current.get(next.value)?.focus?.();
+                  select(next.value);
+                  if (nextIndex !== stripIndex) tabRefs.current.get(next.value)?.focus?.();
                   return true;
                 }}
-                onPress={() => props.onValueChange(tab.value)}
+                onPress={() => select(tab.value)}
                 onFocusChange={(isFocused) => { recordFocusWithin(tab.value, isFocused); }}
                 testID={`${props.testID ?? 'tabs'}:${tab.value}`}
                 // The strip's scroller clips above and below; sideways each tab reaches half the gap.
-                hitReach={{ top: 0, bottom: 0, left: props.theme.spacing.large / 2, right: props.theme.spacing.large / 2 }}
+                hitReach={{ top: 0, bottom: 0, left: stripGap / 2, right: stripGap / 2 }}
                 style={(state) => ({
                   flexDirection: 'row',
                   alignItems: 'center',
@@ -482,54 +676,103 @@ export function HappierTabs(props: Readonly<{
                   // instead compress until its own label is unreadable.
                   flexShrink: 0,
                   gap: props.theme.spacing.xsmall,
-                  minHeight: TAB_STRIP_HEIGHT,
-                  borderBottomWidth: 2,
-                  borderBottomColor: isSelected ? props.theme.colors.accent : 'transparent',
+                  ...(pageStrip ? {
+                    paddingVertical: plain.paddingVerticalPx,
+                    paddingHorizontal: plain.paddingHorizontalPx,
+                    borderRadius: plain.radiusPx,
+                    backgroundColor: isSelected ? pageTabSelected : 'transparent',
+                  } : {
+                    minHeight: TAB_STRIP_HEIGHT,
+                    borderBottomWidth: 2,
+                    borderBottomColor: isSelected ? props.theme.colors.accent : 'transparent',
+                  }),
                   // Inset: the strip scrolls, and its scroller clips anything drawn outside a tab.
                   ...happierFocusRingStyle({ visible: state.focused, color: props.theme.colors.focus, placement: 'inset' }),
                   opacity: state.disabled ? 0.4 : state.pressed ? HAPPIER_PRESS_FEEDBACK_V1.opacity : 1,
                 })}
               >
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: props.theme.spacing.xsmall }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: pageStrip ? plain.iconGapPx : props.theme.spacing.xsmall }}>
                   {tab.icon}
                   {glyphOnly ? null : (
-                    <HappierText style={{ ...labelStyle, color: isSelected ? props.theme.colors.accent : props.theme.colors.secondaryText }} tabularNumbers={readHappierTypeRoleTabular('label', typography)}>{tab.title}</HappierText>
+                    <HappierText style={{ ...labelStyle, color: isSelected ? pageStrip ? props.theme.colors.text : props.theme.colors.accent : props.theme.colors.secondaryText }} tabularNumbers={readHappierTypeRoleTabular('label', typography)}>{tab.title}</HappierText>
                   )}
-                  {tab.badge ? <HappierText style={{ ...badgeStyle, color: props.theme.colors[HAPPIER_TONE_COLOR_TOKEN[tab.badgeTone ?? 'secondary']] }} tabularNumbers>{tab.badge}</HappierText> : null}
+                  {tab.reserveBadge ? <View>
+                    {/* A glyph-width sample uses the same font scaling as the count and stays out of the accessible name. */}
+                    <HappierText aria-hidden style={{ ...badgeStyle, opacity: 0 }} tabularNumbers>000000</HappierText>
+                    {tab.badge ? <HappierText numberOfLines={1} tabularNumbers
+                      style={{ ...badgeStyle, position: 'absolute', left: 0, right: 0,
+                        color: resolveHappierToneTextColor(props.theme, tab.badgeTone ?? 'secondary') }}>{tab.badge}</HappierText> : null}
+                  </View> : tab.badge ? <HappierText style={{ ...badgeStyle, color: resolveHappierToneTextColor(props.theme, tab.badgeTone ?? 'secondary') }} tabularNumbers>{tab.badge}</HappierText> : null}
                   {tab.marker ? <HappierTabMarker color={props.theme.colors.mutedText}
                     testID={`${props.testID ?? 'tabs'}:${tab.value}:marker`} /> : null}
                 </View>
               </HappierPressable>
             );
+            if (props.onTabLayout === undefined) return trigger;
+            const onTabLayout = props.onTabLayout;
+            return <View key={tab.value} style={{ flexShrink: 0 }} onLayout={(event) => { onTabLayout(tab.value, event.nativeEvent.layout); }}>{trigger}</View>;
           })}
         </View>
       </HappierScrollArea>
       </View>
-      {props.trailing}
-      </View>
+      {trailingBeforeTabs ? null : props.trailing}
+      </View>;
+  const panelHead: HappierScrollHeadInternal | null = headOffered
+    ? { lead: props.lead, strip: stripNode, selection: selectedValue ?? '', claim: claimHead } : enclosingHead;
+  // A strip drawn over bounded panels is the band their content scrolls beneath: the panels' primary scrollers shade
+  // the strip's foot, never the pane header above it (and the actions between). Elsewhere the strip scrolls with its
+  // content, or is drawn by the host, and the enclosing scope keeps the shade.
+  const bandScroll = useOptionalPluginUiPresentationHost()?.paneHeaderScroll;
+  const stripShaded = fill && !hideStrip && !headClaimed;
+  const panelGap = props.theme.spacing.medium;
+  const body = (
+    <View testID={props.testID} style={fill ? { ...fillStyle, gap: panelGap } : { gap: panelGap }}>
+      {headOffered && !headClaimed ? props.lead : null}
+      {hideStrip || headClaimed ? null : (
+        <View style={STRIP_BAND_STYLE}>
+          {stripNode}
+          {stripShaded && bandScroll?.renderBandShade !== undefined ? (
+            // At the panels' top edge, where their content clips.
+            <View pointerEvents="none" style={{ position: 'absolute', left: 0, right: 0, top: '100%', marginTop: panelGap, height: 0 }}>
+              {bandScroll.renderBandShade()}
+            </View>
+          ) : null}
+        </View>
+      )}
       {/* `null`: the strip selects something its host draws elsewhere (a page's widget area), so no empty panel or gap follows it. */}
       {props.sharedPanel === null ? null : props.sharedPanel !== undefined && selected !== undefined ? (
         <HappierTabPanel
           active
           nativeID={`${instanceId}-panel-${tabs.indexOf(selected)}`}
-          labelledBy={`${instanceId}-tab-${tabs.indexOf(selected)}`}
+          labelledBy={hideStrip ? undefined : `${instanceId}-tab-${tabs.indexOf(selected)}`}
           onFocusWithinChange={(focused) => { recordFocusWithin(selected.value, focused); }}
           fill={fill}
         >
-          {props.sharedPanel}
+          <HappierScrollHeadContextInternal.Provider value={panelHead}>{props.sharedPanel}</HappierScrollHeadContextInternal.Provider>
         </HappierTabPanel>
       ) : tabs.map((tab, tabIndex) => (mountedPanels.includes(tab.value) ? (
         <HappierTabPanel
           key={tab.value}
           active={tab.value === selectedValue}
           nativeID={`${instanceId}-panel-${tabIndex}`}
-          labelledBy={`${instanceId}-tab-${tabIndex}`}
+          labelledBy={hideStrip ? undefined : `${instanceId}-tab-${tabIndex}`}
           onFocusWithinChange={(focused) => { recordFocusWithin(tab.value, focused); }}
+          retainedScroll={props.tabList === 'host' && tab.retention === 'retain' ? enclosingScroll : null}
           fill={fill}
         >
-          {tab.children}
+          <HappierScrollHeadContextInternal.Provider value={tab.value === selectedValue ? panelHead : null}>
+            {tab.children}
+          </HappierScrollHeadContextInternal.Provider>
         </HappierTabPanel>
       ) : null))}
     </View>
   );
+  return (
+    <HappierTabsLeadContext.Provider value={panelLead}>
+      {bandScroll?.renderBandScope === undefined ? body : bandScroll.renderBandScope({ passThrough: !stripShaded, children: body })}
+    </HappierTabsLeadContext.Provider>
+  );
 }
+
+/** Above the panels that follow it, so the shade it draws at their top edge paints over their content. */
+const STRIP_BAND_STYLE: ViewStyle = { position: 'relative', zIndex: 1 };

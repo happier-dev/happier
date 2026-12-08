@@ -1,3 +1,7 @@
+import { createActivityLiveSessionTarget, LIVE_ACTIVITY_ASK_TARGET_PREFIX } from '@happier-dev/protocol/activity/live/remoteUpdates';
+
+export { createLiveActivityAskTarget, LIVE_ACTIVITY_ASK_TARGET_PREFIX } from '@happier-dev/protocol/activity/live/remoteUpdates';
+
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 
 export const ACTIVITY_SURFACE_TARGETS = {
@@ -64,12 +68,7 @@ export function createActivitySurfaceSessionTarget(
     sessionId: string,
     serverId?: string | null,
 ): string {
-    const target = `${OPEN_SESSION_PREFIX}${encodeURIComponent(sessionId)}`;
-    const normalizedServerId = typeof serverId === 'string' ? serverId.trim() : '';
-    if (!normalizedServerId) {
-        return target;
-    }
-    return `${target}?serverId=${encodeURIComponent(normalizedServerId)}`;
+    return createActivityLiveSessionTarget(sessionId, serverId);
 }
 
 export function createActivitySurfaceSessionRoute(
@@ -78,4 +77,22 @@ export function createActivitySurfaceSessionRoute(
     query?: Readonly<Record<string, string>>,
 ): ReturnType<typeof buildScopedSessionRouteHref> {
     return buildScopedSessionRouteHref({ sessionId, serverId, query });
+}
+
+export function parseLiveActivityAskTarget(target: string): (ActivitySurfaceSessionTargetIdentity & {
+    requestId: string;
+    choiceId: string | null;
+}) | null {
+    if (!target.startsWith(LIVE_ACTIVITY_ASK_TARGET_PREFIX)) return null;
+    try {
+        const decoded: unknown = JSON.parse(decodeURIComponent(target.slice(LIVE_ACTIVITY_ASK_TARGET_PREFIX.length)));
+        if (!Array.isArray(decoded) || decoded.length !== 3) return null;
+        const [sessionTarget, requestId, choiceId] = decoded;
+        if (typeof sessionTarget !== 'string' || typeof requestId !== 'string' || !requestId.trim()) return null;
+        if (choiceId !== null && (typeof choiceId !== 'string' || !choiceId.trim())) return null;
+        const identity = parseActivitySurfaceSessionTarget(sessionTarget);
+        return identity ? { ...identity, requestId, choiceId } : null;
+    } catch {
+        return null;
+    }
 }

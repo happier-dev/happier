@@ -8,11 +8,18 @@ export type ProcessOwnerRequesterContext = Readonly<{
     requesterIdentities?: ReadonlyMap<string, Readonly<{ accountId: string; displayName: string }>>;
 }>;
 
+export type ProcessOwnerRootSource = readonly HappierProcessRoot[] | Readonly<{
+    byOwner: ReadonlyMap<string, readonly HappierProcessRoot[]>;
+    requesterFor(owner: ProcessOwnerRef): ProcessOwnerRequester | null;
+}>;
+
 /** Projects admitted lifecycle attribution from this read's roots, never a second ownership store. */
 export function resolveProcessOwnerRequester(
-    owner: ProcessOwnerRef, roots: readonly HappierProcessRoot[], context: ProcessOwnerRequesterContext,
+    owner: ProcessOwnerRef, roots: ProcessOwnerRootSource, context: ProcessOwnerRequesterContext,
 ): ProcessOwnerRequester | null {
-    const matching = roots.filter(root => processOwnerKey(root.owner) === processOwnerKey(owner));
+    const key = processOwnerKey(owner);
+    const matching = 'byOwner' in roots ? roots.byOwner.get(key) ?? []
+        : roots.filter(root => processOwnerKey(root.owner) === key);
     if (matching.length === 0) return null;
     const current = matching.some(root => root.live) ? matching.filter(root => root.live) : matching;
     let stamps = current.flatMap(root => root.requesterWorkAttributionV1 ? [root.requesterWorkAttributionV1] : []);
@@ -22,7 +29,8 @@ export function resolveProcessOwnerRequester(
         if (sessionIds.size > 1) return null;
         const sessionId = [...sessionIds][0];
         if (sessionId && owner.kind !== 'session') {
-            return resolveProcessOwnerRequester({ kind: 'session', sessionId }, roots, context);
+            const session = { kind: 'session' as const, sessionId };
+            return 'byOwner' in roots ? roots.requesterFor(session) : resolveProcessOwnerRequester(session, roots, context);
         }
         if (owner.kind !== 'happier' && owner.kind !== 'workspace_sync' && owner.kind !== 'browser_sidecar') return null;
         stamps = [{ ...context.target, accountId: context.custodianAccountId }];

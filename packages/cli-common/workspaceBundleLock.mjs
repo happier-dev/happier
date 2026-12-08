@@ -19,6 +19,7 @@ import { spawnSync } from 'node:child_process';
 import { Worker } from 'node:worker_threads';
 import { basename, dirname, join, resolve, win32 } from 'node:path';
 import { createFileChangeObserver, DEFAULT_FILE_CHANGE_CATCH_UP_MS } from './fileChangeObserver.mjs';
+import { createWorkspaceBundleLockPriorityOwner } from './workspaceBundleLockPriority.mjs';
 
 import {
   createWorkspaceLockLeaseValue,
@@ -181,11 +182,14 @@ async function waitForWorkspaceBundleLockChange({
   maxWaitMs,
   signal,
   observer,
+  prioritySnapshot,
+  priorityOptions,
 }) {
   const key = snapshot => [Boolean(snapshot?.exists), Boolean(snapshot?.readable), snapshot?.raw];
   await observer.wait({
-    snapshot: JSON.stringify([key(lockSnapshot), key(claimSnapshot)]),
-    readSnapshot: () => JSON.stringify([key(readLockOwnerSnapshot(lockPath)), key(readLockOwnerSnapshot(claimPath))]),
+    snapshot: JSON.stringify([key(lockSnapshot), key(claimSnapshot), prioritySnapshot]),
+    readSnapshot: () => JSON.stringify([key(readLockOwnerSnapshot(lockPath)), key(readLockOwnerSnapshot(claimPath)),
+      observeWorkspaceBundleLockPriority(lockPath, priorityOptions)]),
     maxWaitMs, signal,
   });
 }
@@ -199,7 +203,7 @@ function resolveWorkspaceBundleLockWaitMs({
   initializationGraceMs,
 }) {
   const nowMs = Date.now();
-  const remainingTimeoutMs = hasFreshAuthenticatedOwnerHeartbeat(snapshot, staleAfterMs, nowMs)
+  const remainingTimeoutMs = timeoutMs === null || hasFreshAuthenticatedOwnerHeartbeat(snapshot, staleAfterMs, nowMs)
     ? Infinity
     : Math.max(1, timeoutMs - (nowMs - startedAt));
   const configuredFallbackMs = Number(options.watchFallbackMs);
@@ -296,7 +300,7 @@ function workspaceBundleLockWaitTimedOut(lockPath, snapshot, staleAfterMs, start
   // Healthy authenticated owners may publish for longer than the contention budget. The existing
   // heartbeat/reclamation policy owns their lifetime. An EEXIST/owner observation can straddle
   // release or initialization, so confirm the same blocker before applying the elapsed bound.
-  if (nowMs - startedAt <= timeoutMs || hasFreshAuthenticatedOwnerHeartbeat(snapshot, staleAfterMs, nowMs)) {
+  if (timeoutMs === null || nowMs - startedAt <= timeoutMs || hasFreshAuthenticatedOwnerHeartbeat(snapshot, staleAfterMs, nowMs)) {
     return false;
   }
   const currentSnapshot = readLockOwnerSnapshot(lockPath);
@@ -462,33 +466,60 @@ export function observeWorkspaceBundleLock(lockPath, options = {}) {
   return { active, ownerId };
 }
 
-function reclaimLockSnapshot(lockPath, expectedRaw) {
-  if (expectedRaw == null) return true;
-  const reclaimPath = `${lockPath}.reclaim-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  try {
-    renameSync(lockPath, reclaimPath);
-  } catch (error) {
-    if (error?.code === 'ENOENT') return true;
-    throw error;
-  }
+function workspaceLockCleanupError(cause, lockPath, operation) {
+  const error = new Error(
+    `Failed to safely reclaim workspace bundle lock: ${lockPath} (${operation}: ${cause?.code ?? 'unknown'})`,
+    { cause },
+  );
+  error.code = 'EWORKSPACEBUNDLELOCKCLEANUP';
+  error.path = lockPath;
+  error.operation = operation;
+  return error;
+}
 
-  let movedRaw = null;
-  try {
-    movedRaw = readFileSync(reclaimPath, 'utf8');
-  } catch {
+function reclaimLockSnapshot(lockPath, expectedRaw, baseLockPath = lockPath) {
+  if (expectedRaw == null) return true;
+  while (true) {
+    // Retained snapshots share the base lock's namespace; never grow their names.
+    const reclaimPath = `${baseLockPath}.reclaim-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    try {
+      renameSync(lockPath, reclaimPath);
+    } catch (error) {
+      if (error?.code === 'ENOENT') return true;
+      throw error;
+    }
+
+    let movedRaw = null;
+    try {
+      movedRaw = readFileSync(reclaimPath, 'utf8');
+    } catch (error) {
+      // Quarantine names are retained snapshots too. A peer recoverer may have
+      // already retired or restored this one; reobserve before deciding whether
+      // any of the expected record remains to be reclaimed.
+      if (error?.code === 'ENOENT' && !readLockOwnerSnapshot(reclaimPath).exists) {
+        const current = readLockOwnerSnapshot(lockPath);
+        if (!current.exists || (current.readable && current.raw !== expectedRaw)) return true;
+        // A peer restored this exact snapshot before its quarantine was read.
+        // Reclaim it through the same comparison, preserving replacements.
+        if (current.readable) continue;
+        return false;
+      }
+      restoreQuarantinedLockSnapshot(lockPath, reclaimPath);
+      throw workspaceLockCleanupError(error, lockPath, 'read-quarantine');
+    }
+
+    if (movedRaw === expectedRaw) {
+      try {
+        unlinkSync(reclaimPath);
+      } catch (error) {
+        if (error?.code !== 'ENOENT') throw workspaceLockCleanupError(error, lockPath, 'unlink-quarantine');
+      }
+      return true;
+    }
+
     restoreQuarantinedLockSnapshot(lockPath, reclaimPath);
     return false;
   }
-
-  if (movedRaw === expectedRaw) {
-    try {
-      unlinkSync(reclaimPath);
-    } catch {}
-    return true;
-  }
-
-  restoreQuarantinedLockSnapshot(lockPath, reclaimPath);
-  return false;
 }
 
 function restoreQuarantinedLockSnapshot(lockPath, reclaimPath) {
@@ -530,7 +561,7 @@ function classifyRetainedLockSnapshots(
       (releasedOwner && ownerSnapshotMatchesCurrentProcess(snapshot, releasedOwner))
       || shouldReclaim(snapshot, staleAfterMs, Date.now(), lockOwnerObservationOptions(options, initializationGraceMs))
     ) {
-      const retired = reclaimLockSnapshot(retainedPath, snapshot.raw);
+      const retired = reclaimLockSnapshot(retainedPath, snapshot.raw, lockPath);
       if (!retired) {
         throw new Error(`Workspace bundle lock recovery cleanup failed: ${lockPath}`);
       }
@@ -594,14 +625,14 @@ function recoverRetainedLockSnapshot(lockPath, classificationOptions) {
     throw new Error(`Workspace bundle lock recovery is pending: ${lockPath}`);
   }
   for (const duplicate of duplicates) {
-    if (!reclaimLockSnapshot(duplicate.retainedPath, duplicate.snapshot.raw)) {
+    if (!reclaimLockSnapshot(duplicate.retainedPath, duplicate.snapshot.raw, lockPath)) {
       throw new Error(`Workspace bundle lock recovery cleanup failed: ${lockPath}`);
     }
   }
   return true;
 }
 
-function serializeLockOwner({ createdAtMs, updatedAtMs, ownerToken, processInstanceFingerprint }, options = {}) {
+function serializeLockOwner({ createdAtMs, updatedAtMs, ownerToken, processInstanceFingerprint, priorityScopeId }, options = {}) {
   const host = readCurrentProcessHostIdentity(options);
   return JSON.stringify({
     pid: process.pid,
@@ -609,6 +640,7 @@ function serializeLockOwner({ createdAtMs, updatedAtMs, ownerToken, processInsta
     updatedAtMs,
     token: ownerToken,
     processInstanceFingerprint: processInstanceFingerprint ?? null,
+    ...(priorityScopeId ? { priorityScopeId } : {}),
     ...(host ? {
       processMachineId: host.machineId,
       ...(host.bootId ? { processBootId: host.bootId } : {}),
@@ -788,32 +820,38 @@ function createWorkspaceBundleLockOwnershipLostError(lockPath) {
   return error;
 }
 
-function assertWorkspaceLockMayWait(options, lockPath) {
+function assertWorkspaceLockMayWait(options, lockPath, snapshot) {
   // Native admission alone marks charged payloads. This restriction cannot
   // admit a process or transfer a lease; even an explicit wait:true must not
   // let a lock-only consumer wait while its ancestor's envelope is charged.
   const admitted = options.env?.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED === '0'
     || process.env.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED === '0';
   if (options.wait !== false && !admitted) return;
-  const error = new Error(`${admitted ? 'HSTACK_WORKSPACE_ADMISSION_ORDER: ' : ''}Workspace publication lease is busy: ${lockPath}`);
+  const nowMs = Date.now();
+  const elapsedMs = snapshot.owner?.createdAtMs == null
+    ? 'unknown'
+    : Math.max(0, nowMs - snapshot.owner.createdAtMs);
+  const error = new Error(`${admitted ? 'HSTACK_WORKSPACE_ADMISSION_ORDER: ' : ''}Workspace publication lease is busy: ${lockPath} (${describeLockOwner(snapshot, nowMs)} elapsedMs=${elapsedMs})`);
   error.code = WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE;
   throw error;
 }
 
-function resolveHeldLockValue(options) {
+function resolveHeldLockValues(options) {
   const env = options.env ?? process.env;
   const primary = String(options.heldLockValue ?? options.heldLockPath
     ?? env.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_HELD ?? '').trim();
-  if (callerHoldsWorkspaceBundleLock(options.lockPath, primary)) return primary;
   // Joint build admission may own both publication and package leases. Each
   // remains an ordinary token-authenticated lease of the existing lock owner;
   // the outermost legacy value cannot represent both exact paths.
   let leases;
   try { leases = JSON.parse(env.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_LEASES ?? '[]'); }
-  catch { return primary; }
-  if (!Array.isArray(leases)) return primary;
-  return leases.find(lease => typeof lease === 'string'
-    && callerHoldsWorkspaceBundleLock(options.lockPath, lease)) ?? primary;
+  catch { return [primary]; }
+  return [primary, ...(Array.isArray(leases) ? leases.filter(lease => typeof lease === 'string') : [])];
+}
+
+function resolveHeldLockValue(options) {
+  const values = resolveHeldLockValues(options);
+  return values.find(value => callerHoldsWorkspaceBundleLock(options.lockPath, value)) ?? values[0];
 }
 
 function notifyWaiter(options, lockPath, snapshot, startedAt, staleAfterMs, timeoutMs) {
@@ -844,6 +882,70 @@ function cleanupFailedOwnerInitialization(lockPath, fd, initializationError) {
   }
 }
 
+const workspaceBundlePriority = createWorkspaceBundleLockPriorityOwner({
+  read: readLockOwnerSnapshot,
+  protect: protectLockFile,
+  remove: reclaimLockSnapshot,
+  sameOwner: (left, right, path) => {
+    if (!String(left.owner?.token ?? '').trim()) return false;
+    return workspaceLockLeaseMatchesOwner({ lockPath: path, owner: right.owner,
+      leaseValue: createWorkspaceLockLeaseValue({ lockPath: path, ownerToken: left.owner.token }) });
+  },
+  owner: ({ createdAtMs }, options) => JSON.parse(serializeLockOwner({
+    createdAtMs, updatedAtMs: Date.now(), ownerToken: randomUUID(),
+    processInstanceFingerprint: options.priorityProcessFingerprint,
+  }, options)),
+  reclaimable: (snapshot, options) => shouldReclaimLockSnapshot(snapshot,
+    options.staleAfterMs ?? DEFAULT_WORKSPACE_BUNDLE_LOCK_TIMEOUT_MS, Date.now(),
+    lockOwnerObservationOptions(options, options.initializationGraceMs ?? 5_000)),
+  recover: (path, options) => {
+    try {
+      return recoverRetainedLockSnapshot(path, {
+        staleAfterMs: options.staleAfterMs ?? DEFAULT_WORKSPACE_BUNDLE_LOCK_TIMEOUT_MS,
+        initializationGraceMs: options.initializationGraceMs ?? 5_000, options,
+      });
+    } catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+  },
+  clear: (path, raw, owner, options) => {
+    while (true) {
+      if (!clearPriorityClaimIfOwned(path, raw)) return false;
+      try {
+        if (classifyRetainedLockSnapshots(path, {
+          staleAfterMs: options.staleAfterMs ?? DEFAULT_WORKSPACE_BUNDLE_LOCK_TIMEOUT_MS,
+          initializationGraceMs: options.initializationGraceMs ?? 5_000, options,
+          releasedOwner: { ownerToken: owner.token, processInstanceFingerprint: owner.processInstanceFingerprint },
+        }).length > 0) return false;
+      } catch (error) { if (error.code !== 'ENOENT') throw error; }
+      const current = readLockOwnerSnapshot(path);
+      if (!current.exists) return true;
+      // A peer can link the compared quarantine back before its unlink. The
+      // bytes have not changed owners; finish withdrawing that restored record
+      // before allowing the caller to retire any resource index.
+      if (!current.readable || current.raw !== raw) return false;
+    }
+  },
+  holdsPublication: (path, options) => resolveHeldLockValues(options)
+    .some(value => callerHoldsWorkspaceBundleLock(path, value)),
+});
+
+function createPriorityScope(options, fingerprint) {
+  return workspaceBundlePriority.create({ ...options, priorityProcessFingerprint: fingerprint });
+}
+
+/** Continuous preference only; actual publication exclusion remains this owner.
+ * Dependency declarations are opaque here and authenticated by their producer. */
+export function createWorkspaceBundleLockPriorityScope(options) {
+  return createPriorityScope(options, readWorkspaceLockProcessInstanceFingerprint(process.pid, null, options));
+}
+
+export function observeWorkspaceBundleLockPriority(lockPath, options = {}) {
+  return workspaceBundlePriority.snapshot(lockPath, options);
+}
+
+export function isWorkspaceBundleLockPriorityChange(lockPath, filename, priorityScope) {
+  return workspaceBundlePriority.isRelevant(lockPath, filename, priorityScope);
+}
+
 export async function withWorkspaceBundleLock(fn, options = {}) {
   options.signal?.throwIfAborted();
   const lockPath = String(options.lockPath ?? '').trim();
@@ -867,9 +969,9 @@ export async function withWorkspaceBundleLock(fn, options = {}) {
   }
 
   mkdirSync(dirname(lockPath), { recursive: true });
-  const timeoutMs = options.timeoutMs ?? DEFAULT_WORKSPACE_BUNDLE_LOCK_TIMEOUT_MS;
+  const timeoutMs = options.timeoutMs === null ? null : (options.timeoutMs ?? DEFAULT_WORKSPACE_BUNDLE_LOCK_TIMEOUT_MS);
   const pollIntervalMs = options.pollIntervalMs ?? 250;
-  const staleAfterMs = options.staleAfterMs ?? timeoutMs;
+  const staleAfterMs = options.staleAfterMs ?? timeoutMs ?? DEFAULT_WORKSPACE_BUNDLE_LOCK_TIMEOUT_MS;
   const initializationGraceMs = options.initializationGraceMs ?? Math.min(5_000, staleAfterMs);
   const startedAt = Date.now();
   const ownerToken = randomUUID();
@@ -886,20 +988,28 @@ export async function withWorkspaceBundleLock(fn, options = {}) {
   let heartbeat = null;
   let heartbeatWorker = null;
   let waited = false;
+  const ownPriorityScope = !options.priorityScope && options.wait !== false;
+  const priorityScope = options.priorityScope ?? (ownPriorityScope
+    ? createPriorityScope({ ...options, resources: [{ path: lockPath }] }, processInstanceFingerprint) : null);
+  const priorityObservationOptions = { ...options, priorityScope };
   // The acquisition owns one native watch. Reopening it on every fallback wake
   // repeatedly registers FSEvents clients during long macOS build contention.
   const observer = createFileChangeObserver([dirname(lockPath)], {
     isRelevant: (_directory, filename) => filename == null
-      || String(filename) === basename(lockPath) || String(filename) === basename(claimPath),
+      || String(filename) === basename(lockPath) || String(filename) === basename(claimPath)
+      || isWorkspaceBundleLockPriorityChange(lockPath, filename, priorityScope),
   });
   const waitForLockChange = options.waitForLockChangeImpl
-    ?? ((input) => waitForWorkspaceBundleLockChange({ ...input, observer }));
+    ?? ((input) => waitForWorkspaceBundleLockChange({ ...input, observer, priorityOptions: priorityObservationOptions,
+      prioritySnapshot: input.prioritySnapshot ?? observeWorkspaceBundleLockPriority(lockPath, priorityObservationOptions) }));
   const claimHistoryOptions = { staleAfterMs, initializationGraceMs, options, priorityClaim: true };
   classifyRetainedLockSnapshots(claimPath, claimHistoryOptions);
 
   try {
+    if (options.priorityScope) priorityScope.activate();
     while (true) {
       options.signal?.throwIfAborted();
+      let continuedThroughPriority = false;
       if (ownClaimRaw !== null) {
         ownClaimRaw = refreshPriorityClaim({
           claimPath,
@@ -918,7 +1028,8 @@ export async function withWorkspaceBundleLock(fn, options = {}) {
         }
         if (claimSnapshot.exists) {
           const waitSnapshot = lockSnapshot.exists ? lockSnapshot : claimSnapshot;
-          assertWorkspaceLockMayWait(options, lockPath);
+          assertWorkspaceLockMayWait(options, lockPath, waitSnapshot);
+          if (ownPriorityScope) priorityScope.activate();
           if (workspaceBundleLockWaitTimedOut(
             lockSnapshot.exists ? lockPath : claimPath,
             waitSnapshot, staleAfterMs, startedAt, timeoutMs,
@@ -952,6 +1063,26 @@ export async function withWorkspaceBundleLock(fn, options = {}) {
         }
       }
 
+      if (ownClaimRaw === null && priorityScope) {
+        const { predecessor, snapshot: prioritySnapshot } = workspaceBundlePriority.observation(lockPath, priorityScope, options);
+        if (predecessor) {
+          const lockSnapshot = readLockOwnerSnapshot(lockPath);
+          continuedThroughPriority = !lockSnapshot.exists
+            && workspaceBundlePriority.canContinue(priorityScope, predecessor, options);
+          if (!continuedThroughPriority) {
+            assertWorkspaceLockMayWait(options, lockPath, predecessor.snapshot);
+            if (ownPriorityScope) priorityScope.activate();
+            waited = true;
+            notifyWaiter(options, lockPath, predecessor.snapshot, startedAt, staleAfterMs, timeoutMs);
+            await waitForLockChange({ signal: options.signal, lockPath, claimPath,
+              lockSnapshot, claimSnapshot: readLockOwnerSnapshot(claimPath), prioritySnapshot,
+              maxWaitMs: resolveWorkspaceBundleLockWaitMs({ options, snapshot: predecessor.snapshot,
+                staleAfterMs, startedAt, timeoutMs, initializationGraceMs }) });
+            continue;
+          }
+        }
+      }
+
       if (!readLockOwnerSnapshot(lockPath).exists && recoverRetainedLockSnapshot(lockPath, {
         staleAfterMs,
         initializationGraceMs,
@@ -967,6 +1098,7 @@ export async function withWorkspaceBundleLock(fn, options = {}) {
           updatedAtMs: createdAtMs,
           ownerToken,
           processInstanceFingerprint,
+          priorityScopeId: workspaceBundlePriority.scopeId(priorityScope),
         }, options);
         fd = openSync(lockPath, 'wx', 0o600);
         try {
@@ -1019,8 +1151,10 @@ export async function withWorkspaceBundleLock(fn, options = {}) {
             throw new Error(`Failed to safely reclaim workspace bundle lock: ${lockPath}`);
           }
         }
-        assertWorkspaceLockMayWait(options, lockPath);
-        if (ownClaimRaw === null) {
+        assertWorkspaceLockMayWait(continuedThroughPriority ? { ...options, wait: false } : options, lockPath, snapshot);
+        if (ownPriorityScope) priorityScope.activate();
+        if (ownClaimRaw === null && !options.priorityScope
+          && (!priorityScope || !workspaceBundlePriority.observation(lockPath, priorityScope, options).predecessor)) {
           const claim = tryAcquirePriorityClaim({
             claimPath,
             ownerToken,
@@ -1064,9 +1198,11 @@ export async function withWorkspaceBundleLock(fn, options = {}) {
     throw error;
   } finally {
     observer.close();
+    if (ownPriorityScope && fd === null) priorityScope.dispose();
   }
 
   try {
+    if (ownPriorityScope) priorityScope.dispose();
     // The acquired lock now owns exclusion. A reaper may restore this claim during
     // quarantine validation; retain it for the existing release cleanup instead
     // of failing publication after admission. Filesystem errors still propagate.
@@ -1168,11 +1304,16 @@ export function withWorkspaceBundleLockSync(fn, options = {}) {
   let fd = null;
   let waited = false;
   let heartbeatWorker = null;
+  const ownPriorityScope = !options.priorityScope && options.wait !== false;
+  const priorityScope = options.priorityScope ?? (ownPriorityScope
+    ? createPriorityScope({ ...options, resources: [{ path: lockPath }] }, processInstanceFingerprint) : null);
   const claimHistoryOptions = { staleAfterMs, initializationGraceMs, options, priorityClaim: true };
   classifyRetainedLockSnapshots(claimPath, claimHistoryOptions);
 
   try {
+    if (options.priorityScope) priorityScope.activate();
     while (true) {
+      let continuedThroughPriority = false;
       if (ownClaimRaw !== null) {
         ownClaimRaw = refreshPriorityClaim({
           claimPath,
@@ -1191,7 +1332,8 @@ export function withWorkspaceBundleLockSync(fn, options = {}) {
         }
         if (claimSnapshot.exists) {
           const waitSnapshot = lockSnapshot.exists ? lockSnapshot : claimSnapshot;
-          assertWorkspaceLockMayWait(options, lockPath);
+          assertWorkspaceLockMayWait(options, lockPath, waitSnapshot);
+          if (ownPriorityScope) priorityScope.activate();
           if (workspaceBundleLockWaitTimedOut(
             lockSnapshot.exists ? lockPath : claimPath,
             waitSnapshot, staleAfterMs, startedAt, timeoutMs,
@@ -1211,6 +1353,22 @@ export function withWorkspaceBundleLockSync(fn, options = {}) {
         }
       }
 
+      if (ownClaimRaw === null && priorityScope) {
+        const { predecessor } = workspaceBundlePriority.observation(lockPath, priorityScope, options);
+        if (predecessor) {
+          continuedThroughPriority = !readLockOwnerSnapshot(lockPath).exists
+            && workspaceBundlePriority.canContinue(priorityScope, predecessor, options);
+          if (!continuedThroughPriority) {
+            assertWorkspaceLockMayWait(options, lockPath, predecessor.snapshot);
+            if (ownPriorityScope) priorityScope.activate();
+            waited = true;
+            notifyWaiter(options, lockPath, predecessor.snapshot, startedAt, staleAfterMs, timeoutMs);
+            sleepSync(Math.max(pollIntervalMs, 25));
+            continue;
+          }
+        }
+      }
+
       if (!readLockOwnerSnapshot(lockPath).exists && recoverRetainedLockSnapshot(lockPath, {
         staleAfterMs,
         initializationGraceMs,
@@ -1225,6 +1383,7 @@ export function withWorkspaceBundleLockSync(fn, options = {}) {
           updatedAtMs: Date.now(),
           ownerToken,
           processInstanceFingerprint,
+          priorityScopeId: workspaceBundlePriority.scopeId(priorityScope),
         }, options);
         fd = openSync(lockPath, 'wx', 0o600);
         try {
@@ -1277,8 +1436,10 @@ export function withWorkspaceBundleLockSync(fn, options = {}) {
             throw new Error(`Failed to safely reclaim workspace bundle lock: ${lockPath}`);
           }
         }
-        assertWorkspaceLockMayWait(options, lockPath);
-        if (ownClaimRaw === null) {
+        assertWorkspaceLockMayWait(continuedThroughPriority ? { ...options, wait: false } : options, lockPath, snapshot);
+        if (ownPriorityScope) priorityScope.activate();
+        if (ownClaimRaw === null && !options.priorityScope
+          && (!priorityScope || !workspaceBundlePriority.observation(lockPath, priorityScope, options).predecessor)) {
           const claim = tryAcquirePriorityClaim({
             claimPath,
             ownerToken,
@@ -1306,9 +1467,12 @@ export function withWorkspaceBundleLockSync(fn, options = {}) {
     clearPriorityClaimIfOwned(claimPath, ownClaimRaw);
     classifyRetainedLockSnapshots(claimPath, { ...claimHistoryOptions, releasedOwner: { ownerToken, processInstanceFingerprint } });
     throw error;
+  } finally {
+    if (ownPriorityScope && fd === null) priorityScope.dispose();
   }
 
   try {
+    if (ownPriorityScope) priorityScope.dispose();
     // Keep an inconclusive cleanup for release; admission already holds the lock.
     if (clearPriorityClaimIfOwned(claimPath, ownClaimRaw)) ownClaimRaw = null;
     heartbeatWorker = (options.startWorkspaceLockHeartbeatImpl ?? startWorkspaceLockHeartbeat)({

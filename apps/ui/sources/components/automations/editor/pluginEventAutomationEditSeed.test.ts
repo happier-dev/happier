@@ -1,16 +1,24 @@
 import {
-    AutomationDefinitionDetailSchema,
-    AutomationSourceSelectorIdV1Schema,
-    AutomationTriggerIdSchema,
-    sealAutomationTriggerDefinitionStoredEnvelopeV1,
+    AutomationDefinitionDetailSchema, buildHealthCheckMonitorPlacementInputV1 } from '@happier-dev/protocol/automations/automationApiV3';
+import {
+    AutomationSourceSelectorIdV1Schema} from '@happier-dev/protocol/automations/automationEventJsonBoundsV1';
+import {
+    AutomationTriggerIdSchema} from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import {
+    sealAutomationTriggerDefinitionStoredEnvelopeV1} from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
+import {
     type PluginJsonValueV2,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/plugins/contributions/jsonSchema';
+import { HEALTH_CHECK_EVENT_REFS_V1, HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { createHealthCheckSourceInstanceIdV1 } from '@happier-dev/protocol/deployments/healthCheckSubjectV1';
+import type { HealthCheckDefinitionV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createAutomationDefinitionFromDetail } from '@/sync/domains/automations/automationDefinitionProjection';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import {
     pluginEventAutomationEditSeedFromDraftInput,
+    readHealthCheckMonitorPlacementEditSeed,
     readPluginEventAutomationEditSeed,
     readPluginEventAutomationPrivateDetail,
 } from '@/sync/domains/automations/pluginEventAutomationEditSeed';
@@ -22,8 +30,8 @@ function eventDefinition(
     revision = 4,
     observationKind: 'checkpointedPull' | 'socket' = 'checkpointedPull',
     storedFields: Readonly<Record<string, PluginJsonValueV2>> = {},
+    eventRef = { pluginId: 'acme.github', localId: 'issue-opened' },
 ) {
-    const eventRef = { pluginId: 'acme.github', localId: 'issue-opened' };
     const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse('11111111-1111-4111-8111-111111111111');
     const triggerDefinitionEnvelope = JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
         mode: 'plain',
@@ -58,7 +66,7 @@ function eventDefinition(
                 kind: observationKind,
                 watcher: {
                     machineId: 'machine-1', machineInstallationId: 'installation-1',
-                    pluginId: 'acme.github', materializationId: 'github-1',
+                    pluginId: eventRef.pluginId, materializationId: 'github-1',
                 },
             },
             sourceStatus: null, sourceCatalogStatus: null, triggerDefinitionEnvelope,
@@ -81,6 +89,66 @@ function eventDefinition(
 }
 
 describe('pluginEventAutomationEditSeed', () => {
+    it('reads both monitor placements and builds a return to the original Machine at the live Home revision', () => {
+        const subject = { kind: 'environment', environmentId: 'environment-1' } as const;
+        const check = {
+            checkId: 'ready',
+            kind: { pluginId: HEALTH_CHECK_EVENT_REFS_V1.status.pluginId, localId: 'http' },
+            binding: { kind: 'healthCheck' }, config: { endpoint: 'https://service.example/ready', expectStatus: 204 },
+            periodMs: 60_000, consecutiveFailuresBeforeAlerting: 2,
+        } satisfies HealthCheckDefinitionV1;
+        const source = {
+            sourceInstanceId: createHealthCheckSourceInstanceIdV1(subject),
+            sourceConfig: { v: 1, subject, checks: [check] },
+            displayLabel: 'Service readiness',
+        };
+        const machine = eventDefinition(4, 'checkpointedPull', source, HEALTH_CHECK_EVENT_REFS_V1.status);
+        if (machine.detail.kind !== 'available') throw new Error('Expected Machine detail');
+        const seed = readHealthCheckMonitorPlacementEditSeed(machine, triggerId, { mode: 'plain' });
+        if (seed?.placement !== 'machine') throw new Error('Expected Machine placement seed');
+        expect(seed.trigger).toEqual({ ...source, kind: 'pluginEvent', eventRef: HEALTH_CHECK_EVENT_REFS_V1.status,
+            sourceContractVersion: 3, filter: null, maximumObservationAgeMs: null,
+            observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: {
+                machineId: 'machine-1', pluginId: HEALTH_CHECK_EVENT_REFS_V1.status.pluginId, materializationId: 'github-1',
+            } },
+        });
+        expect(seed.check).toEqual(check);
+        const request = buildHealthCheckMonitorPlacementInputV1({
+            automationId: seed.automationId, triggerId: seed.triggerId, expectedRevision: seed.expectedRevision,
+            placement: 'home', check: seed.check, timeoutMs: 4_000,
+        });
+        if (request?.placement !== 'server') throw new Error('Expected Home placement request');
+        const [trigger] = machine.detail.value.triggers;
+        const home = createAutomationDefinitionFromDetail(AutomationDefinitionDetailSchema.parse({
+            ...machine.detail.value,
+            triggers: [{
+                ...trigger, revision: 5, enabled: true, eventRef: HOME_MONITOR_EVENT_REFS_V1.monitor,
+                sourceContractVersion: 1, observation: { kind: 'checkpointedPull', watcher: null },
+                triggerDefinitionEnvelope: JSON.stringify({ v: 1, definition: request.definition, consecutiveFailures: 0 }),
+            }],
+        }));
+        const homeSeed = readHealthCheckMonitorPlacementEditSeed(home, triggerId, { mode: 'e2ee' });
+        expect(homeSeed).toEqual({
+            automationId: machine.id, triggerId, expectedRevision: 5, enabled: true,
+            placement: 'home', definition: request.definition,
+        });
+        if (homeSeed?.placement !== 'home') throw new Error('Expected Home placement seed');
+        expect(buildHealthCheckMonitorPlacementInputV1({
+            automationId: homeSeed.automationId, triggerId: homeSeed.triggerId, expectedRevision: homeSeed.expectedRevision,
+            placement: 'machine', trigger: seed.trigger,
+        })).toEqual({ automationId: machine.id, triggerId, expectedRevision: 5, placement: 'machine', trigger: seed.trigger });
+        expect(readPluginEventAutomationEditSeed(home, triggerId, { mode: 'plain' })).toBeNull();
+    });
+
+    it('retains observation-only intent when reopening a definition without an execution recipe', () => {
+        const definition = eventDefinition();
+        if (definition.detail.kind !== 'available') throw new Error('Expected private detail');
+        const { executionRecipe: _recipe, ...detail } = definition.detail.value;
+        const observation = createAutomationDefinitionFromDetail(AutomationDefinitionDetailSchema.parse({ ...detail,
+            targetType: null, assignments: [], observationOnly: { kind: 'observationOnly', templateVersion: detail.templateVersion } }));
+        expect(readPluginEventAutomationEditSeed(observation, triggerId, { mode: 'plain' })?.source.observationOnly)
+            .toEqual({ kind: 'observationOnly' });
+    });
     it('opens retained event definitions without discarding opaque source config', () => {
         const sourceConfig = { repository: 'acme/widgets', retired: { nativeField: 'opaque-source-value' } };
         const definition = eventDefinition(4, 'checkpointedPull', { sourceConfig, retired: { enabled: true } });
@@ -90,9 +158,10 @@ describe('pluginEventAutomationEditSeed', () => {
         });
         expect(readPluginEventAutomationEditSeed(definition, triggerId, { mode: 'plain' })?.source.sourceConfig).toEqual(sourceConfig);
     });
-    it('opens a saved event through Sync currentness and exact private transport, without plaintext Account keys', async () => {
+    it.each(['available', 'unloaded'] as const)('opens a saved event through Sync currentness, acquiring private content only when needed (%s)', async detailKind => {
         const { sync } = await import('@/sync/sync');
         const { apiSocket } = await import('@/sync/api/session/apiSocket');
+        const { storage } = await import('@/sync/domains/state/storage');
         const owner = sync as unknown as {
             credentials: import('@/auth/storage/tokenStorage').AuthCredentials | undefined;
             appliedServerTarget: { serverId: string; serverUrl: string; generation: number } | null;
@@ -100,10 +169,15 @@ describe('pluginEventAutomationEditSeed', () => {
         };
         const previousCredentials = owner.credentials;
         const previousTarget = owner.appliedServerTarget;
+        const previousAutomations = storage.getState().automations;
         const definition = eventDefinition();
         if (definition.detail.kind !== 'available') throw new Error('Expected private detail');
+        storage.setState({ automations: { [definition.id]: detailKind === 'available' ? definition
+            : { ...definition, detail: { kind: 'unloaded', templateVersion: definition.templateVersion } } } });
         // apiSocket's prepared request is the network boundary; API parsing, currentness and opening stay real.
+        const paths: string[] = [];
         const transport = vi.spyOn(apiSocket, 'createRequestForPreparedTarget').mockReturnValue(async (path: string) => {
+            paths.push(path);
             return new Response(JSON.stringify(path === '/v1/account/encryption/currentness'
                 ? { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }
                 : definition.detail.kind === 'available' ? definition.detail.value : null), { status: 200 });
@@ -114,10 +188,13 @@ describe('pluginEventAutomationEditSeed', () => {
             await expect(owner.getAutomationPluginEventEditSeed('automation-1', triggerId)).resolves.toMatchObject({
                 triggerId, expectedTriggerRevision: 4, source: { sourceInstanceId: 'repository:42', sourceConfig: { repository: 'acme/widgets' } },
             });
+            expect(paths.filter(path => path === '/v3/automations/automation-1')).toHaveLength(detailKind === 'available' ? 0 : 1);
+            expect(paths.filter(path => path === '/v1/account/encryption/currentness')).toHaveLength(1);
         } finally {
             transport.mockRestore();
             owner.credentials = previousCredentials;
             owner.appliedServerTarget = previousTarget;
+            storage.setState({ automations: previousAutomations });
         }
     });
     it('opens and seeds only the explicitly requested trigger identity and revision', () => {

@@ -12,25 +12,35 @@ import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { invokeTestInstanceHandler, renderScreen } from '@/dev/testkit/render/renderScreen';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import { loadVitestModuleForNodeRequire } from '@/dev/vitestRnShim';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import type { SessionViewerController } from '@/components/sessions/viewer/SessionViewerController';
 import { sealMachineLiveStreamEnvelopeV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/payloadV1';
+import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
 
 const viewport = vi.hoisted(() => ({ width: 1440, height: 900, scale: 1, fontScale: 1 }));
+const viewerHostRenders = vi.hoisted(() => ({ count: 0 }));
 
 vi.mock('react-native', async () => {
+    const React = await import('react');
     const { createReactNativeWebMock, createMeasuredImageMock } = await import('@/dev/testkit/mocks/reactNative');
     // Image measurement is native/browser-owned; the actual stream and picture remain real.
     return createReactNativeWebMock({ Image: createMeasuredImageMock({ width: 800, height: 600 }),
+        // Count native host renders without replacing the Computer model, controls or ingestion.
+        View: React.forwardRef<unknown, Record<string, unknown>>(function CountedView(props, ref) {
+            if (props.testID === 'computer-screen-viewer') viewerHostRenders.count++;
+            return React.createElement('View', { ...props, ref });
+        }),
         useWindowDimensions: () => viewport });
 });
 
 // Resolve the genuine cold graph only after its external network boundary is
 // installed. Collection cost is not a Computer owner readiness deadline.
 const network = await installSessionOpsNetworkBoundary();
+await loadSyncSingletonForTests();
 const { createWorkspaceNavigationAdapter } = await import('@/components/appShell/workspace/workspaceNavigationAdapter');
 const { createWorkspaceState, reduceWorkspaceState } = await import('@/components/appShell/workspace/workspaceState');
 const { hrefForDestinationRef } = await import('@/components/appShell/destinations/compactAppDestinationCatalog');
@@ -61,6 +71,7 @@ describe('SessionComputerScreenPane retained source', () => {
         // Only HTTP/Socket.IO and device credentials are replaced; the actual pane,
         // model, control projection, Action executor and stream ingestion remain real.
         const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+        const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
         const { createRetainedPresentationSlotsStore, RetainedPresentationSlotsProvider } = await import('@/components/ui/presentation/retainedPresentationSlots');
         const { SessionViewerSourceAccountScopeProvider } = await import('@/components/sessions/viewer/SessionViewerSourceAccountScope');
         const { SessionViewerControllerProvider } = await import('@/components/sessions/viewer/SessionViewerControllerProvider');
@@ -208,6 +219,8 @@ describe('SessionComputerScreenPane retained source', () => {
         try { await socketReady.promise; } finally { stopStatus(); stopError(); }
         const accountLifetime = captureActiveServerAccountScopeLifetime();
         expect(accountLifetime?.isCurrent()).toBe(true);
+        // A retained row and socket reconnect are not a fresh Machine-presence observation.
+        observeMachinePresenceForTest({ serverId: home.id, accountId: home.accountId }, [machineId]);
         phase = 'validating the real Action selection';
         // Establish the real parsed selection outcome before presentation work.
         // A refusal from this front door is fixture setup, never retention RED.
@@ -221,6 +234,7 @@ describe('SessionComputerScreenPane retained source', () => {
         phase = 'mounting the real Computer body';
         const { SessionComputerScreenPane } = await import('./SessionComputerScreenPane');
         const { ComputerScreenViewer } = await import('./ComputerScreenViewer');
+        const { ComputerScreenStreamScope } = await import('./ComputerScreenStreamScope');
         const { useRouter } = await import('expo-router');
         const store = createRetainedPresentationSlotsStore();
         const destinationId = 'computer-destination';
@@ -319,7 +333,7 @@ describe('SessionComputerScreenPane retained source', () => {
             // the destination's open viewer state, not an absent controller.
             const presentation = details ? <DetailsAccount>{viewerPresentation}</DetailsAccount> : viewerPresentation;
             // Match production: retention and destination authority outlive responsive shells.
-            return <React.Profiler id="computer-route-continuity" onRender={recordCommit}><RetainedPresentationSlotsProvider store={store}>
+            return <InjectedAuthProvider credentials={{ token: home.token }}><React.Profiler id="computer-route-continuity" onRender={recordCommit}><RetainedPresentationSlotsProvider store={store}>
                 <DestinationInstanceHost tabId={routed ? destination.id : destinationId}
                     ref={routed ? destination.target : standaloneDestination}
                     pathname={routed ? hrefForDestinationRef([], destination.target)!.split('?')[0] : `/session/${sessionId}`} focused visible navigation={navigation}>
@@ -327,7 +341,7 @@ describe('SessionComputerScreenPane retained source', () => {
                     {presentation}
                 </SourceAccount>
                 </DestinationInstanceHost>
-            </RetainedPresentationSlotsProvider></React.Profiler>;
+            </RetainedPresentationSlotsProvider></React.Profiler></InjectedAuthProvider>;
         }
         // Window measurement is the native boundary; real phone/wide binders own placement.
         let placeholderSize = { width: 358, height: 224 };
@@ -335,11 +349,15 @@ describe('SessionComputerScreenPane retained source', () => {
         const screen = await renderScreen(<Harness shell="pane" />, {
             createNodeMock: () => ({ measureInWindow: (callback: (x: number, y: number, width: number, height: number) => void) => callback(16, 120, placeholderSize.width, placeholderSize.height) }),
         });
+        const readStream = () => screen.root.findByType(ComputerScreenStreamScope).props.runtime;
+        const measurePicture = async () => { await act(async () => {
+            invokeTestInstanceHandler(screen.findByTestId(`browser-keepalive-placeholder-${slotId}`)!, 'onLayout', {});
+        }); };
         async function waitForMountedStream(): Promise<string> {
             let mountedStreamId = '';
             await vi.waitFor(async () => {
                 await flushHookEffects();
-                const stream = screen.root.findByType(ComputerScreenViewer).props.stream;
+                const stream = readStream();
                 if (!stream?.input) throw new Error('The remounted Computer stream is not ready');
                 mountedStreamId = stream.input.streamId;
                 expect(activeStreams.has(mountedStreamId)).toBe(true);
@@ -352,10 +370,10 @@ describe('SessionComputerScreenPane retained source', () => {
             try {
                 const body = screen.root.findByType(ComputerScreenViewer);
                 lastBody = { shared: body.props.shared, title: body.props.targetTitle,
-                    presence: body.props.presence, stream: body.props.stream !== null,
-                    streamDiagnostic: body.props.stream?.playerState?.diagnostic,
-                    player: body.props.stream?.playerState,
-                    input: body.props.stream?.input?.streamId ?? null,
+                    presence: body.props.presence, stream: readStream() !== null,
+                    streamDiagnostic: readStream()?.playerState?.diagnostic,
+                    player: readStream()?.playerState,
+                    input: readStream()?.input?.streamId ?? null,
                     socketId: apiSocket.getSocketId(),
                     sockets: network.socketBoundaries.map(boundary => ({ id: boundary.socket.id, connected: boundary.socket.connected })),
                     slots: store.getPortalSnapshot().map(entry => ({ visible: entry.visible, geometry: entry.geometry })),
@@ -367,13 +385,12 @@ describe('SessionComputerScreenPane retained source', () => {
         };
         try {
             phase = 'waiting for share selection without asserting that consent ended';
+            // The real portal parks demand until its native/browser placeholder is measured.
+            await measurePicture();
+            await vi.waitFor(() => expect(screen.root.findByType(ComputerScreenViewer).props.machineOnline).toBe(true));
             expect(screen.root.findByType(ComputerScreenViewer).props.selectionPending).toBe(true);
-            expect(screen.root.findByType(ComputerScreenViewer).props.machineOnline).toBe(true);
             expect(screen.findByTestId('computer-screen-viewer-not-shared')).toBeNull();
             expect(screen.findByTestId('computer-screen-viewer-connecting')).not.toBeNull();
-            await act(async () => {
-                invokeTestInstanceHandler(screen.findByTestId(`browser-keepalive-placeholder-${slotId}`)!, 'onLayout', {});
-            });
             await act(async () => { selectionRead!.resolve(); });
             // Physical status completion follows the initial get/list phases;
             // microtask count alone is not an owner readiness predicate.
@@ -388,13 +405,18 @@ describe('SessionComputerScreenPane retained source', () => {
                     return parsed.success ? [parsed.data.actionId] : [];
                 }) })).toBe(true);
             expect(body.props.targetTitle).toBe('Retained window');
-            expect(body.props.stream).not.toBeNull();
+            expect(readStream()).not.toBeNull();
             phase = 'waiting for real grant and daemon stream admission';
             await act(async () => { await vi.waitFor(() => expect(activeStreams.size,
-                JSON.stringify({ stream: body.props.stream?.playerState, http: network.httpRequests.map(request => request.url) })).toBe(1)); });
+                JSON.stringify({ stream: readStream()?.playerState, http: network.httpRequests.map(request => request.url) })).toBe(1)); });
             await flushHookEffects();
             expect(activeStreams.size).toBe(1);
             const streamId = await waitForMountedStream();
+            const controlReads = () => network.requests.filter(request => {
+                const parsed = DaemonComputerActionExecuteRequestV1Schema.safeParse(request.payload);
+                return parsed.success && (parsed.data.actionId === 'computer.target.get' || parsed.data.actionId === 'computer.control.status');
+            }).length;
+            const readsBeforeFirstFrame = controlReads();
             const firstFrame = await sealMachineLiveStreamEnvelopeV1({
                 v: 1, sourceMachineId: machineId, targetMachineId: machineId, viewerSocketId: apiSocket.getSocketId(),
                 message: { kind: 'frame', frame: { v: 1, streamId, sequence: 1,
@@ -407,11 +429,32 @@ describe('SessionComputerScreenPane retained source', () => {
             });
             await vi.waitFor(async () => {
                 await flushHookEffects();
-                expect(body.props.stream?.playerState?.lastFrameAtMs).toBe(1000);
+                expect(readStream()?.playerState?.lastFrameAtMs).toBe(1000);
             });
+            expect(controlReads() - readsBeforeFirstFrame).toBe(0);
             const picture = () => screen.root.findAllByType('Image')
                 .filter(image => image.props.testID?.includes('player'))
                 .map(image => image.props.source?.uri);
+            phase = 'advancing real frames without rerendering the viewer controls';
+            await flushHookEffects();
+            viewerHostRenders.count = 0;
+            for (const [offset, payloadBase64] of ['AgID', 'AwID', 'BAID'].entries()) {
+                const previousPicture = picture();
+                const nextFrame = await sealMachineLiveStreamEnvelopeV1({
+                    v: 1, sourceMachineId: machineId, targetMachineId: machineId, viewerSocketId: apiSocket.getSocketId(),
+                    message: { kind: 'frame', frame: { v: 1, streamId, sequence: offset + 2,
+                        timestampMs: 1000, codecId: 'image.frame.v1', payloadKind: 'image_keyframe',
+                        payloadEncoding: 'binary_base64', payloadBase64, payloadSizeBytes: 3 } },
+                }, { mode: 'plain' });
+                if (!nextFrame.ok) throw new Error(nextFrame.code);
+                await act(async () => {
+                    for (const socket of network.socketBoundaries) socket.trigger(MACHINE_LIVE_STREAM_SOCKET_EVENT, nextFrame.value);
+                });
+                await vi.waitFor(() => expect(picture()).not.toEqual(previousPicture));
+                await flushHookEffects();
+            }
+            console.info('Computer frame render count', JSON.stringify({ frames: 3, viewerHostRenders: viewerHostRenders.count }));
+            expect(viewerHostRenders.count).toBe(0);
             const lastPicture = picture();
             expect(lastPicture).toHaveLength(1);
             const reflowSamples: Array<{ placement: string; durationMs: number; pictures: number; starts: number; live: number }> = [];
@@ -469,7 +512,7 @@ describe('SessionComputerScreenPane retained source', () => {
                 const entry = store.getPortalSnapshot().find(entry => entry.slotId === slotId);
                 transitionPictures.push({ pictures: picture().length, visible: entry?.visible === true,
                     placed: Boolean(entry?.geometry && entry.geometry.width > 0 && entry.geometry.height > 0),
-                    streamId: screen.root.findByType(ComputerScreenViewer).props.stream?.input?.streamId ?? null,
+                    streamId: readStream()?.input?.streamId ?? null,
                     starts: streamStarts });
             };
             await reflow('routed');
@@ -484,7 +527,7 @@ describe('SessionComputerScreenPane retained source', () => {
             expect(store.getPortalSnapshot().map(entry => entry.slotId)).toEqual([slotId]);
             expect(screen.root.findByType(ComputerScreenViewer)).toBe(body);
             expect(picture()).toEqual(lastPicture);
-            expect(body.props.stream?.input?.streamId).toBe(streamId);
+            expect(readStream()?.input?.streamId).toBe(streamId);
             expect(streamStarts).toBe(startsBeforePhone);
             phase = 'returning from phone Details through the actual Chat route';
             await act(async () => {
@@ -494,7 +537,7 @@ describe('SessionComputerScreenPane retained source', () => {
             expect(workspace.tabs[workspace.groups[workspace.focusedGroupId].activeTabId].target.kind).toBe('session');
             expect(screen.findByTestId('session-viewer-sticky')).not.toBeNull();
             expect(screen.root.findByType(ComputerScreenViewer)).toBe(body);
-            expect(body.props.stream?.input?.streamId).toBe(streamId);
+            expect(readStream()?.input?.streamId).toBe(streamId);
             expect(streamStarts).toBe(startsBeforePhone);
             expect(picture()).toEqual(lastPicture);
             viewport.width = 1440;
@@ -517,19 +560,20 @@ describe('SessionComputerScreenPane retained source', () => {
             expect(screen.root.findByType(ComputerScreenViewer)).toBe(body);
             expect(activeStreams.size).toBe(0);
             const parkedPicture = picture();
-            const parkedInput = body.props.stream?.input;
+            const parkedInput = readStream()?.input;
             const parkedReads = network.requests.length;
             await act(async () => { storage.getState().applySessions([{ ...session, thinking: true }]); });
             await flushHookEffects();
             expect(network.requests).toHaveLength(parkedReads);
             await reflow('pane');
+            await measurePicture();
             await waitForMountedStream();
             console.info('Computer retained reflow measurement', JSON.stringify(reflowSamples));
             expect(parkedPicture).toEqual(lastPicture);
             expect(parkedInput).toBeNull();
             expect(picture()).toEqual(lastPicture);
-            expect(body.props.stream?.input?.streamId).toBe(streamId);
-            expect(body.props.stream?.playerState?.lastFrameAtMs).toBe(1000);
+            expect(readStream()?.input?.streamId).toBe(streamId);
+            expect(readStream()?.playerState?.lastFrameAtMs).toBe(1000);
             expect(screen.root.findByType(ComputerScreenViewer)).toBe(body);
             expect(body.props.targetTitle).toBe('Retained window');
             expect(store.getPortalSnapshot().map(entry => entry.slotId)).toEqual([slotId]);
@@ -542,9 +586,6 @@ describe('SessionComputerScreenPane retained source', () => {
             await reflow('phone');
             expect(screen.findByTestId('session-viewer-sticky')).not.toBeNull();
             expect(picture()).toEqual(lastPicture);
-            const measurePicture = async () => { await act(async () => {
-                invokeTestInstanceHandler(screen.findByTestId(`browser-keepalive-placeholder-${slotId}`)!, 'onLayout', {});
-            }); };
             await measurePicture();
             const placedPicture = () => {
                 const entry = store.getPortalSnapshot().find(entry => entry.slotId === slotId);
@@ -576,7 +617,7 @@ describe('SessionComputerScreenPane retained source', () => {
             placedPicture();
             await waitForMountedStream();
             expect(picture()).toEqual(lastPicture);
-            expect(body.props.stream?.input?.streamId).toBe(streamId);
+            expect(readStream()?.input?.streamId).toBe(streamId);
             expect(activeStreams.size).toBe(1);
             expect(streamStarts).toBe(startsBeforeViewports);
             console.info('Computer viewer placement measurement', JSON.stringify(reflowSamples));
@@ -634,7 +675,7 @@ describe('SessionComputerScreenPane retained source', () => {
             expect(reconnectedStreamId).not.toBe(streamId);
             expect(streamStarts).toBe(startsBeforeReconnect + 1);
             expect(screen.root.findByType(ComputerScreenViewer)).toBe(body);
-            expect(body.props.stream?.playerState?.phase).toBe('reconnecting');
+            expect(readStream()?.playerState?.phase).toBe('reconnecting');
             expect(picture()).toEqual(lastPicture);
             recordContinuity = null;
             expect(recoveryPictures.length).toBeGreaterThan(0);
@@ -651,11 +692,13 @@ describe('SessionComputerScreenPane retained source', () => {
             // entire app root (retired authority correctly cannot send a late network Stop).
             await act(async () => { store.removePortalEntry(slotId); });
             await screen.update(<Harness shell="floating" />);
+            // This is a genuinely new portal, so its predecessor's geometry is not retained.
+            await measurePicture();
             await act(async () => { delayStart!.resolve(); });
             await flushHookEffects();
             const mountedStreamId = await waitForMountedStream();
             expect(mountedStreamId).not.toBe(streamId);
-            expect(screen.root.findByType(ComputerScreenViewer).props.stream?.playerState?.phase).not.toBe('error');
+            expect(readStream()?.playerState?.phase).not.toBe('error');
             expect(viewerController!.presence.get('computer')?.presence.kind).toBe('agent');
             const frame = await sealMachineLiveStreamEnvelopeV1({
                 v: 1, sourceMachineId: machineId, targetMachineId: machineId, viewerSocketId: apiSocket.getSocketId(),
@@ -670,7 +713,7 @@ describe('SessionComputerScreenPane retained source', () => {
             });
             await vi.waitFor(async () => {
                 await flushHookEffects();
-                const player = screen.root.findByType(ComputerScreenViewer).props.stream?.playerState;
+                const player = readStream()?.playerState;
                 expect(player?.lastFrameAtMs, JSON.stringify(player)).toBe(1234);
             });
             expect(viewerController!.presence.get('computer')?.presence.kind).toBe('agent');

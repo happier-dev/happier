@@ -1,3 +1,34 @@
+export {
+    createMachineProvisionerConformanceFixture,
+    MANAGED_ID as PROVIDER_CONFORMANCE_MANAGED_ID,
+    NATIVE_EXPIRY as PROVIDER_CONFORMANCE_NATIVE_EXPIRY,
+    PRIVATE_BINDING as PROVIDER_CONFORMANCE_PRIVATE_BINDING,
+    PUBLIC_KEY as PROVIDER_CONFORMANCE_PUBLIC_KEY,
+} from './machineProvisionerConformance.js';
+export type {
+    ProviderConformanceCase,
+    ProviderConformanceExpectedFailures,
+    ProviderConformanceFailure,
+    ProviderConformanceFixture,
+    ProviderConformanceHttpReply,
+    ProviderConformanceHttpRequestFacts,
+    ProviderConformanceVendor,
+    ProviderConformanceVendorFacts,
+    ProviderConformanceVendorState,
+    ProviderConformanceWorld,
+    ProviderFixture as MachineProvisionerConformanceFixture,
+} from './machineProvisionerConformance.js';
+export { createTestResourceInvocationContext } from './resourceInvocation.js';
+export { createPluginHttpFixture } from './http.js';
+export { createPluginActionHandlerUnavailableFixture } from './actionFailure.js';
+export { matchesTestCollectionNumericRange, parseTestCollectionQueryLimit } from './collectionQuery.js';
+export { createPluginClientTestkit } from './client.js';
+export type {
+    PluginClientTestkit,
+    PluginClientTestkitOptions,
+    PluginClientTestkitRegistration,
+    PluginClientTestkitRegistrationByFamily,
+} from './client.js';
 export type { AgentSessionRuntimeEventKind } from './runtimeEvents.js';
 export type { ObservedAgentLaunch, AgentLaunchObserverBoundaries } from './observeAgentLaunch.js';
 export { createAgentLaunchObserver } from './observeAgentLaunch.js';
@@ -80,3 +111,5 @@ export { createPluginTestkit } from './host.js';
 export { createPluginUiTestkit } from './uiHost.js';
 export { readPluginUiTestkitTargetedSurfaceAdmission } from './uiHost.js';
 export { createSurfaceContextFixture, SURFACE_CONTEXT_THEME_FIXTURE } from '../ui/surfaceContext.fixture.js';
+
+export { createPluginUiActionControlTestHost } from './actionControlHost.js';

@@ -1,4 +1,4 @@
-import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability/v1';
+import { PluginManifestV2LoadSchema } from '@happier-dev/protocol/plugins/manifest';
 import { normalizePluginAccountCollectionContractsV1, type NormalizedPluginAccountCollectionContractV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { resolvePluginCollectionMigrationArtifactOwnerV1 } from '@happier-dev/protocol/plugins/data/collectionContributionV1';
 import {
@@ -15,7 +15,7 @@ import {
 import {
     type PluginAccountCollectionMigrationRuntimeProjection,
 } from '@happier-dev/plugin-sdk';
-import { normalizePluginAccountCollectionMigrationRuntimeProjection } from '@happier-dev/plugin-sdk/host/registration';
+import { normalizePluginAccountCollectionMigrationRuntimeProjection } from '@/sync/domains/plugins/registrationProjections';
 
 import {
     createPluginReactNativeArtifactLeaseCacheSink,
@@ -94,7 +94,7 @@ export type CandidatePluginCollectionMigrationArtifactAccountHostedTargetResult 
 export type CandidatePluginCollectionMigrationArtifact = Readonly<{
     release: Readonly<{
         ref: Readonly<{ pluginId: string; version: string }>;
-        normalizedManifest: ReturnType<typeof PluginPortableReleaseManifestV1Schema.parse>;
+        normalizedManifest: ReturnType<typeof PluginManifestV2LoadSchema.parse>;
     }>;
     collectionContracts: readonly NormalizedPluginAccountCollectionContractV1[];
     collectionMigrations: PluginAccountCollectionMigrationRuntimeProjection;
@@ -341,6 +341,8 @@ function createCandidateLease(input: Readonly<{
         retirement.dispose();
         revoke();
     };
+    // The holder's `releaseFiles` drops this lease's view of the verified bytes, as the selected lease does.
+    let files: typeof input.files | null = input.files;
     return Object.freeze({
         dispose,
         lease: Object.freeze({
@@ -352,7 +354,10 @@ function createCandidateLease(input: Readonly<{
                 if (!isCurrent()) {
                     return Object.freeze({ kind: 'unavailable' as const, code: 'artifact_lease_revoked' as const });
                 }
-                const record = input.files.get(relativePath);
+                if (!files) {
+                    return Object.freeze({ kind: 'unavailable' as const, code: 'artifact_lease_files_released' as const });
+                }
+                const record = files.get(relativePath);
                 if (!record) {
                     return Object.freeze({ kind: 'unavailable' as const, code: 'artifact_file_not_declared' as const });
                 }
@@ -362,6 +367,7 @@ function createCandidateLease(input: Readonly<{
                     bytes: new Uint8Array(record.bytes),
                 });
             },
+            releaseFiles: () => { files = null; },
             isCurrent,
             onRevoke: (listener: () => void) => {
                 if (revoked) {
@@ -543,7 +549,7 @@ export function createCandidatePluginCollectionMigrationArtifactLoader(
             }
             const payload = readCandidateModulePayload(moduleValue);
             const parsedManifest = payload
-                ? PluginPortableReleaseManifestV1Schema.safeParse(payload.manifest)
+                ? PluginManifestV2LoadSchema.safeParse(payload.manifest)
                 : null;
             if (
                 !payload

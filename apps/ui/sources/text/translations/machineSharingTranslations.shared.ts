@@ -1,12 +1,27 @@
+import type { MachineAgentIsolationStatusV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
+
 export type MachineSharingCopy = Readonly<{
     title: string; description: string; recipientDescription: string; trustedOsLead: string; trustedOsDetail: string;
+    memberUsersLead: string; memberUsersDetail: string; memberUsersPendingLead: string; memberUsersPendingDetail: string;
     recipientTrustLead: string; recipientTrustDetail: string; manageHelp: string; recipientEncryptionIncompatible: string;
-    loading: string; readError: string; offline: string; offlineRecipient: string; approvalPending: string; denied: string; use: string; manage: string;
+    loading: string; readError: string; offline: string; offlineRecipient: string; asleep: string; asleepRecipient: string; approvalPending: string; denied: string; use: string; manage: string;
     allMembers: string; pending: string; incompatible: string; incompatibleHelp: string; plain: string;
-    saved: string; yourAccess: string; ownHistory: string; through: string; leave: string; inherited: string; unavailable: string; saveFailed: string;
-    effectiveLoss: string; overlap: string; custodianProtected: string; revoked: string;
+    saved: string; yourAccess: string;
+    /** What a machine is, as the share sheet's identity line names it ("Machine · Linux · End-to-end encrypted"). */
+    kind: string; ownHistory: string; through: string; leave: string; inherited: string; unavailable: string; saveFailed: string;
+    unsupportedOperation: string; outcomeUnknown: string;
+    effectiveLoss: string; removalWork: string; leaveLoss: string; overlap: string; custodianProtected: string; revoked: string;
     unpublished: string; custodianOnly: string; upgradeRequired: string; unpublishedTag: string; unpublishedMember: string;
     destinations: Readonly<{ yours: string; created: string; shared: string; sharedWithoutOwner: string; owner: string; ownerOnly: string; pendingKey: string; sharedPurposeUnsupported: string }>;
+    /** Guest execution without separate users: the people added run as the owner. */
+    fallback: Readonly<{ lead: string;
+        /** Said to the owner when sharing a Machine whose isolation is off: the people added work as them. */
+        ownerLead: string; detail: string; offer: string; turnOn: string; previewing: string;
+        reviewUsers: string; reviewFolders: string; reviewSessions: string; reviewAdmin: string; confirm: string;
+        applying: string; alreadyOn: string; changed: string; reviewAgain: string; failed: string; locked: string;
+        unknown: string; unavailable: string; approval: string;
+        adminDisabled: string; adminCheckRequired: string; managedCliRequired: string;
+        prerequisites: Readonly<Record<Extract<MachineAgentIsolationStatusV1, { kind: 'unavailable' }>['code'], string>> }>;
     terminals: Readonly<{ projectEmpty: string; opening: string; sharedOsLead: string; sharedOsDetail: string; denied: string;
         rootDenied: string; offline: string; openUnknown: string; unavailable: string; failed: string }>;
 }>;
@@ -14,27 +29,44 @@ export type MachineSharingCopy = Readonly<{
 /** Locale-owned templates retain the typed interpolation contract. */
 export function createMachineSharingTranslations(copy: MachineSharingCopy) {
     const format = (value: string, parameters: Readonly<Record<string, string>>) =>
-        value.replace(/\{(machine|person|audience|team|owner|platform|draft|current)\}/g, (match, name: string) => parameters[name] ?? match);
+        value.replace(/\{(machine|person|people|work|audience|team|owner|platform|draft|current)\}/g, (match, name: string) => parameters[name] ?? match);
     const machine = (value: string) => (parameters: Readonly<{ machine: string }>) => format(value, parameters);
     return { machines: { sharing: {
         title: copy.title, description: machine(copy.description), recipientDescription: machine(copy.recipientDescription),
         trustedOsLead: machine(copy.trustedOsLead), trustedOsDetail: machine(copy.trustedOsDetail),
+        memberUsersLead: machine(copy.memberUsersLead), memberUsersDetail: machine(copy.memberUsersDetail),
+        memberUsersPendingLead: machine(copy.memberUsersPendingLead), memberUsersPendingDetail: machine(copy.memberUsersPendingDetail),
         recipientTrustLead: machine(copy.recipientTrustLead), recipientTrustDetail: machine(copy.recipientTrustDetail),
         manageHelp: machine(copy.manageHelp), loading: machine(copy.loading),
-        readError: machine(copy.readError), offline: machine(copy.offline), offlineRecipient: machine(copy.offlineRecipient), approvalPending: copy.approvalPending, denied: machine(copy.denied),
+        readError: machine(copy.readError), offline: machine(copy.offline), offlineRecipient: machine(copy.offlineRecipient), asleep: machine(copy.asleep), asleepRecipient: machine(copy.asleepRecipient), approvalPending: copy.approvalPending, denied: machine(copy.denied),
         use: copy.use, manage: copy.manage, allMembers: copy.allMembers, pending: machine(copy.pending),
         incompatible: (parameters: Readonly<{ machine: string; person: string }>) => format(copy.incompatible, parameters),
         incompatibleHelp: (parameters: Readonly<{ person: string }>) => format(copy.incompatibleHelp, parameters),
-        plain: copy.plain, saved: copy.saved, yourAccess: copy.yourAccess, ownHistory: machine(copy.ownHistory),
+        plain: copy.plain, saved: copy.saved, yourAccess: copy.yourAccess, kind: copy.kind, ownHistory: machine(copy.ownHistory),
         through: (parameters: Readonly<{ audience: string }>) => format(copy.through, parameters),
         leave: copy.leave, inherited: (parameters: Readonly<{ audience: string }>) => format(copy.inherited, parameters),
         unavailable: machine(copy.unavailable),
-        saveFailed: (parameters: Readonly<{ person: string; draft: string; current: string }>) => format(copy.saveFailed, parameters), effectiveLoss: copy.effectiveLoss, overlap: copy.overlap,
+        unsupportedOperation: copy.unsupportedOperation, outcomeUnknown: copy.outcomeUnknown,
+        saveFailed: (parameters: Readonly<{ person: string; draft: string; current: string }>) => format(copy.saveFailed, parameters),
+        effectiveLoss: (parameters: Readonly<{ people: string; machine: string }>) => format(copy.effectiveLoss, parameters),
+        removalWork: (parameters: Readonly<{ person: string; work: string; machine: string }>) => format(copy.removalWork, parameters),
+        leaveLoss: machine(copy.leaveLoss), overlap: copy.overlap,
         revoked: (parameters: Readonly<{ owner: string; machine: string }>) => format(copy.revoked, parameters),
         custodianProtected: copy.custodianProtected,
         unpublished: machine(copy.unpublished), custodianOnly: machine(copy.custodianOnly), upgradeRequired: machine(copy.upgradeRequired),
         unpublishedTag: copy.unpublishedTag,
         unpublishedMember: (parameters: Readonly<{ machine: string; person: string }>) => format(copy.unpublishedMember, parameters),
+        fallback: {
+            lead: machine(copy.fallback.lead), ownerLead: machine(copy.fallback.ownerLead), detail: machine(copy.fallback.detail), offer: machine(copy.fallback.offer),
+            turnOn: copy.fallback.turnOn, previewing: machine(copy.fallback.previewing), reviewUsers: machine(copy.fallback.reviewUsers),
+            reviewFolders: copy.fallback.reviewFolders, reviewSessions: machine(copy.fallback.reviewSessions),
+            reviewAdmin: machine(copy.fallback.reviewAdmin), confirm: copy.fallback.confirm, applying: machine(copy.fallback.applying),
+            alreadyOn: copy.fallback.alreadyOn, changed: machine(copy.fallback.changed), reviewAgain: copy.fallback.reviewAgain,
+            failed: copy.fallback.failed, locked: machine(copy.fallback.locked), unknown: machine(copy.fallback.unknown),
+            unavailable: machine(copy.fallback.unavailable), approval: copy.fallback.approval,
+            adminDisabled: copy.fallback.adminDisabled, adminCheckRequired: copy.fallback.adminCheckRequired,
+            managedCliRequired: copy.fallback.managedCliRequired, prerequisites: copy.fallback.prerequisites,
+        },
     }, destinations: {
         recipientEncryptionIncompatible: copy.recipientEncryptionIncompatible,
         yours: copy.destinations.yours, created: copy.destinations.created,

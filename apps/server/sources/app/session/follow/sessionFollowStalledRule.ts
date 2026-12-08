@@ -1,50 +1,72 @@
+import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { isDeepStrictEqual } from 'node:util';
 import { SESSION_FOLLOW_ZERO_FRONTIER_V1, isSessionFollowTurnEqualV1, type SessionFollowFrontierV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowFrontierV1';
 import { isSessionFollowStalledOccurrenceCurrentV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceOccurrenceV1';
 import { parseSessionFollowRulePhysicalKeyV1, buildSessionFollowRulePhysicalKeyV1, type SessionFollowPersonalProgressRequestV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
 import { mergeSessionFollowSelectedDeliveriesV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import type { SessionFollowSessionPendingObservationV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
-import { mutateReservedAccountScopedKvRowInTx } from '@/app/kv/reservedAccountScopedKvRow';
+import type { ReadyAccountEncryptionTransitionFence } from '@/app/encryption/accountEncryptionTransition';
+import type { AccountChangePublication } from '@/app/changes/markAccountChanged';
+import { mutateReservedAccountScopedKvRowsInTx } from '@/app/kv/reservedAccountScopedKvRow';
 import { mayInjectSessionContextInTx } from '@/app/session/access/sessionContextInjection';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { invalidateSessionRelationProjectionsInTx } from '@/app/session/relations/sessionRelationChanges';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { TransactionReplayRequiredError, type Tx } from '@/storage/inTx';
 import { accountFollowRuleRowDomain, listAccountFollowRuleRowsInTx } from './accountFollowRuleService';
-import { readSessionFollowRuleProgressInTx, writeSessionFollowRuleProgressInTx, type SessionFollowRuleProgressAdmission } from './sessionFollowRuleProgress';
+import { readSessionFollowRuleProgressesInTx, writeSessionFollowRuleProgressesInTx, type SessionFollowRuleProgressAdmission } from './sessionFollowRuleProgress';
 import { createDeliveryMuteReaderInTx } from './sessionDeliveryMuteService';
-import { readCurrentSourceSessionFollowFrontier, type SessionFollowSourceFrontierRow } from '@/app/session/relations/sessionEdgeFrontier';
+import { readCurrentSourceSessionFollowFrontier, SESSION_FOLLOW_SOURCE_FRONTIER_SELECT,
+    type SessionFollowSourceFrontierRow } from '@/app/session/relations/sessionEdgeFrontier';
+import { hasSessionTranscriptPublicationLiveFacts } from '@/app/session/sessionTranscriptPublicationPolicy';
 
 type StalledRuleSelection = Extract<SessionFollowPersonalProgressRequestV1, { kind: 'session_stalled' }>;
 type RuleObservation = Extract<SessionFollowSessionPendingObservationV1, { relation: 'rule' }>;
-const sourceSelect = { id: true, active: true, lastActiveAt: true, latestTurnId: true, latestTurnStatus: true, archivedAt: true,
-    seq: true, latestReadyEventSeq: true, agentStateVersion: true } as const;
+type StalledRuleCandidate = { progress: SessionFollowRuleProgressAdmission;
+    stalled: NonNullable<NonNullable<SessionFollowRuleProgressAdmission['envelope']['sources']>[number]['stalled']> };
+const sourceSelect = { ...SESSION_FOLLOW_SOURCE_FRONTIER_SELECT, id: true, lastActiveAt: true, archivedAt: true } as const;
 
 /** The private Account executor admits its match; Home never opens its rule. */
 export async function admitStalledSessionFollowRulesInTx(tx: Tx, input: Readonly<{
     accountId: string; authentication: SessionAccessAuthentication; selection: StalledRuleSelection;
+    fence?: ReadyAccountEncryptionTransitionFence;
 }>) {
     const selection = input.selection;
     const [source, destination] = await Promise.all([
-        tx.session.findUnique({ where: { id: selection.sourceSessionId }, select: sourceSelect }),
+        tx.session.findUnique({ where: { id: selection.sourceSessionId }, select: withSessionContentSelect(sourceSelect) }).then(decodeSessionStoredContent),
         tx.session.findUnique({ where: { id: selection.destinationSessionId }, select: { accountId: true, archivedAt: true } }),
     ]);
-    if (!source || destination?.accountId !== input.accountId || destination.archivedAt !== null
+    if (!source || !hasSessionTranscriptPublicationLiveFacts(source) || destination?.accountId !== input.accountId || destination.archivedAt !== null
         || !isSessionFollowStalledOccurrenceCurrentV1(selection.presence, { ...source, activeAt: source.lastActiveAt.getTime() })
         || !(await mayInjectSessionContextInTx(tx, { authentication: input.authentication, sourceSessionId: source.id,
             destinationSessionId: selection.destinationSessionId, configuringAccountId: input.accountId })).ok)
         return { accepted: false, alreadyRepresented: false };
     const muted = createDeliveryMuteReaderInTx(tx, { accountId: input.accountId,
         receiver: { kind: 'session', sessionId: selection.destinationSessionId } });
+    if (await muted({ senderSessionId: source.id, source: { kind: 'session', sessionId: source.id } }) !== false) {
+        return { accepted: false, alreadyRepresented: false };
+    }
+    const progressByRuleId = await readSessionFollowRuleProgressesInTx(tx, {
+        accountId: input.accountId,
+        rules: selection.rules,
+        sourceSessionId: source.id,
+        destinationSessionId: selection.destinationSessionId,
+        ...(input.fence ? { mode: input.fence.account.currentness.encryptionMode } : {}),
+    });
     let accepted = false;
     let alreadyRepresented = true;
+    const mutationsByKey = new Map<string, {
+        physicalKey: string;
+        expectedRevision: number;
+        envelope: SessionFollowRuleProgressAdmission['envelope'];
+        domain: typeof accountFollowRuleRowDomain;
+    }>();
+    const turn = { id: selection.presence.turnId, status: 'stalled' as const };
     for (const rule of selection.rules) {
-        const progress = await readSessionFollowRuleProgressInTx(tx, { accountId: input.accountId, rule,
-            sourceSessionId: source.id, destinationSessionId: selection.destinationSessionId });
-        if (!progress || await muted({ senderSessionId: source.id, source: { kind: 'session', sessionId: source.id } }) !== false
+        const progress = progressByRuleId.get(rule.ruleId);
+        if (!progress
             || await muted({ senderSessionId: source.id, source: { kind: 'rule', ruleId: rule.ruleId } }) !== false) continue;
         accepted = true;
-        const turn = { id: selection.presence.turnId, status: 'stalled' as const };
         if (isSessionFollowTurnEqualV1(progress.delivered.turn, turn)) continue;
         alreadyRepresented = false;
         const stalled = { ruleVersion: rule.ruleVersion, presence: selection.presence, effectiveDelivery: rule.selectedDelivery };
@@ -52,18 +74,62 @@ export async function admitStalledSessionFollowRulesInTx(tx: Tx, input: Readonly
         if (isDeepStrictEqual(previous?.stalled, stalled)) continue;
         const sources = (progress.envelope.sources ?? []).filter(entry => entry.sourceSessionId !== source.id);
         sources.push({ sourceSessionId: source.id, delivered: progress.delivered, stalled });
-        const result = await mutateReservedAccountScopedKvRowInTx(tx, { accountId: input.accountId,
-            physicalKey: buildSessionFollowRulePhysicalKeyV1(rule.ruleId), expectedRevision: progress.revision,
-            envelope: { ...progress.envelope, sources }, domain: accountFollowRuleRowDomain,
+        const physicalKey = buildSessionFollowRulePhysicalKeyV1(rule.ruleId);
+        mutationsByKey.set(physicalKey, {
+            physicalKey,
+            expectedRevision: progress.revision,
+            envelope: { ...progress.envelope, sources },
+            domain: accountFollowRuleRowDomain,
+        });
+    }
+    if (mutationsByKey.size > 0) {
+        let publicationPromise: Promise<AccountChangePublication> | undefined;
+        const result = await mutateReservedAccountScopedKvRowsInTx(tx, {
+            accountId: input.accountId,
+            ...(input.fence ? { fence: input.fence } : {}),
+            mutations: [...mutationsByKey.values()],
             markChanged: async ({ tx: changedTx }) => {
-                const changes = await invalidateSessionRelationProjectionsInTx(changedTx, [selection.destinationSessionId]);
-                const change = changes.find(entry => entry.accountId === input.accountId);
-                if (!change) throw new Error('Follow stalled selection requires receiver publication');
-                return change;
-            } });
+                publicationPromise ??= (async () => {
+                    const changes = await invalidateSessionRelationProjectionsInTx(changedTx, [selection.destinationSessionId]);
+                    const change = changes.find(entry => entry.accountId === input.accountId);
+                    if (!change) throw new Error('Follow stalled selection requires receiver publication');
+                    return change;
+                })();
+                return publicationPromise;
+            },
+        });
         if (result.status !== 'updated') throw new TransactionReplayRequiredError('follow-rule-progress-conflict');
     }
     return { accepted, alreadyRepresented: accepted && alreadyRepresented };
+}
+
+function collectStalledRuleCandidates(listed: Awaited<ReturnType<typeof listAccountFollowRuleRowsInTx>>, input: Readonly<{
+    accountId: string; destinationSessionId?: string; sourceSessionId?: string; includeRepresented?: true;
+}>): StalledRuleCandidate[] {
+    if (listed.status !== 'listed') return [];
+    const candidates: StalledRuleCandidate[] = [];
+    for (const row of listed.rows) {
+        const envelope = row.envelope;
+        const ruleId = parseSessionFollowRulePhysicalKeyV1(row.physicalKey);
+        if (!envelope || !ruleId || envelope.receiver.kind !== 'session'
+            || input.destinationSessionId && envelope.receiver.sessionId !== input.destinationSessionId) continue;
+        for (const entry of envelope.sources ?? []) {
+            if (!entry.stalled || entry.stalled.ruleVersion !== envelope.version
+                || input.sourceSessionId && entry.sourceSessionId !== input.sourceSessionId
+                || !input.includeRepresented && isSessionFollowTurnEqualV1(entry.delivered.turn,
+                    { id: entry.stalled.presence.turnId, status: 'stalled' })) continue;
+            candidates.push({ progress: { accountId: input.accountId, destinationSessionId: envelope.receiver.sessionId,
+                sourceSessionId: entry.sourceSessionId, rule: { ruleId, ruleVersion: envelope.version },
+                revision: row.revision, envelope, delivered: entry.delivered, encountered: true }, stalled: entry.stalled });
+        }
+    }
+    return candidates;
+}
+
+/** Account recovery consumes the same unrepresented stalled selections as receiver observation. */
+export async function readPendingStalledSessionFollowReceiverIdsInTx(tx: Tx, input: Readonly<{ accountId: string }>): Promise<string[]> {
+    const listed = await listAccountFollowRuleRowsInTx(tx, input);
+    return [...new Set(collectStalledRuleCandidates(listed, input).map(candidate => candidate.progress.destinationSessionId))];
 }
 
 /** Private progress stays here; runtime readers receive only an aggregate vote. */
@@ -71,35 +137,19 @@ export async function readStalledSessionFollowRulesInTx(tx: Tx, input: Readonly<
     accountId: string; destinationSessionId: string; sourceSessionId?: string; includeRepresented?: true;
     readMuted?: ReturnType<typeof createDeliveryMuteReaderInTx>;
 }>) {
-    const listed = await listAccountFollowRuleRowsInTx(tx, input);
-    if (listed.status !== 'listed') return [];
-    const candidates: { progress: SessionFollowRuleProgressAdmission;
-        stalled: NonNullable<NonNullable<SessionFollowRuleProgressAdmission['envelope']['sources']>[number]['stalled']> }[] = [];
-    for (const row of listed.rows) {
-        const envelope = row.envelope;
-        const ruleId = parseSessionFollowRulePhysicalKeyV1(row.physicalKey);
-        if (!envelope || !ruleId || envelope.receiver.kind !== 'session' || envelope.receiver.sessionId !== input.destinationSessionId) continue;
-        for (const entry of envelope.sources ?? []) {
-            if (!entry.stalled || entry.stalled.ruleVersion !== envelope.version
-                || input.sourceSessionId && entry.sourceSessionId !== input.sourceSessionId
-                || !input.includeRepresented && isSessionFollowTurnEqualV1(entry.delivered.turn,
-                    { id: entry.stalled.presence.turnId, status: 'stalled' })) continue;
-            candidates.push({ progress: { accountId: input.accountId, destinationSessionId: input.destinationSessionId,
-                sourceSessionId: entry.sourceSessionId, rule: { ruleId, ruleVersion: envelope.version },
-                revision: row.revision, envelope, delivered: entry.delivered, encountered: true }, stalled: entry.stalled });
-        }
-    }
+    const candidates = collectStalledRuleCandidates(await listAccountFollowRuleRowsInTx(tx, input), input);
     const sources = new Map<string, SessionFollowSourceFrontierRow & { id: string; lastActiveAt: Date; archivedAt: Date | null }>();
     for (const ids of portableQueryChunks({ values: [...new Set(candidates.map(entry => entry.progress.sourceSessionId))],
         bindingsPerValue: 1, fixedBindings: 0 })) {
-        for (const source of await tx.session.findMany({ where: { id: { in: [...ids] } }, select: sourceSelect })) sources.set(source.id, source);
+        for (const source of await tx.session.findMany({ where: { id: { in: [...ids] } }, select: withSessionContentSelect(sourceSelect) }).then(decodeSessionStoredContent)) sources.set(source.id, source);
     }
     const muted = input.readMuted ?? createDeliveryMuteReaderInTx(tx, { accountId: input.accountId,
         receiver: { kind: 'session', sessionId: input.destinationSessionId } });
     const grouped = new Map<string, { observation: RuleObservation; progress: SessionFollowRuleProgressAdmission[] }>();
     for (const { progress, stalled } of candidates) {
         const source = sources.get(progress.sourceSessionId);
-        if (!source || !isSessionFollowStalledOccurrenceCurrentV1(stalled.presence, { ...source, activeAt: source.lastActiveAt.getTime() })
+        if (!source || !hasSessionTranscriptPublicationLiveFacts(source)
+            || !isSessionFollowStalledOccurrenceCurrentV1(stalled.presence, { ...source, activeAt: source.lastActiveAt.getTime() })
             || await muted({ senderSessionId: source.id, source: { kind: 'session', sessionId: source.id } }) !== false
             || await muted({ senderSessionId: source.id, source: { kind: 'rule', ruleId: progress.rule.ruleId } }) !== false) continue;
         const group = grouped.get(source.id);
@@ -119,8 +169,9 @@ export async function readStalledSessionFollowRulesInTx(tx: Tx, input: Readonly<
 /** Provider acceptance is checked by the incumbent no-original ACK owner first. */
 export async function acknowledgeStalledSessionFollowRulesInTx(tx: Tx,
     progress: readonly SessionFollowRuleProgressAdmission[], consumed: SessionFollowFrontierV1): Promise<void> {
-    for (const entry of progress) {
-        if (!await writeSessionFollowRuleProgressInTx(tx, entry, { ...entry.delivered, turn: consumed.turn }))
-            throw new TransactionReplayRequiredError('follow-rule-progress-conflict');
+    if (!await writeSessionFollowRuleProgressesInTx(tx, {
+        updates: progress.map(entry => ({ admission: entry, delivered: { ...entry.delivered, turn: consumed.turn } })),
+    })) {
+        throw new TransactionReplayRequiredError('follow-rule-progress-conflict');
     }
 }

@@ -6,7 +6,9 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import {
     PluginSurfaceCompanionContext,
     PluginSurfaceInteractionAvailabilityContext,
+    PluginSurfaceMachineRecoveryContext,
     PluginSurfacePageHeaderContext,
+    useClaimableOfflineNotice,
     useOfflineSurfaceNotice,
 } from './pluginSurfaceInteractionAvailability';
 
@@ -45,6 +47,13 @@ export function PluginSurfaceInteractionBoundary(
     const offlineNotice = useOfflineSurfaceNotice(props.enabled, props.snapshotTitle, props.hasContent);
     const companion = React.useContext(PluginSurfaceCompanionContext);
     const pageIdentity = React.useContext(PluginSurfacePageHeaderContext);
+    const machineRecovery = React.useContext(PluginSurfaceMachineRecoveryContext);
+    // A body with nothing cached claims the offline notice as its one line; the boundary then draws none. It is offered
+    // whenever the boundary would draw that line: offline, or its Machine unreachable while the surface is still enabled.
+    const offlineClaim = useClaimableOfflineNotice({
+        offline: (!props.enabled || Boolean(machineRecovery)) && !offlineNotice.nothingLoaded && !companion,
+        ...(machineRecovery?.retry ? { retry: machineRecovery.retry } : {}),
+    });
     const interactionEnabled = props.enabled && props.focusEligible !== false;
     const wasEnabledRef = React.useRef(props.enabled);
     const wasInteractionEnabledRef = React.useRef(interactionEnabled);
@@ -114,6 +123,16 @@ export function PluginSurfaceInteractionBoundary(
             testID={`plugin-surface-interaction-boundary:${props.surfaceId}`}
             style={styles.root}
         >
+            {!offlineNotice.nothingLoaded && machineRecovery && !companion && !offlineClaim.claimed ? (
+                <SurfaceStateCard
+                    testID={`plugin-surface-machine-unavailable:${props.surfaceId}`}
+                    kind="unavailable" size="line"
+                    title={offlineNotice.title}
+                    reason={offlineNotice.reason}
+                    action={machineRecovery.retry}
+                    secondaryAction={machineRecovery.chooseMachine}
+                />
+            ) : null}
             <View
                 testID={`plugin-surface-snapshot:${props.surfaceId}`}
                 pointerEvents={interactionEnabled ? 'auto' : 'none'}
@@ -125,7 +144,7 @@ export function PluginSurfaceInteractionBoundary(
                 {offlineNotice.nothingLoaded ? null : (
                     <PluginSurfaceInteractionAvailabilityContext.Provider value={props.enabled}>
                         <PluginSurfacePageHeaderContext.Provider value={null}>
-                            {props.children}
+                            {offlineClaim.provide(props.children)}
                         </PluginSurfacePageHeaderContext.Provider>
                     </PluginSurfaceInteractionAvailabilityContext.Provider>
                 )}
@@ -139,6 +158,8 @@ export function PluginSurfaceInteractionBoundary(
                         replacesContent
                         title={offlineNotice.title}
                         reason={offlineNotice.reason}
+                        action={offlineNotice.kind === 'unavailable' ? machineRecovery?.retry : undefined}
+                        secondaryAction={offlineNotice.kind === 'unavailable' ? machineRecovery?.chooseMachine : undefined}
                     />
                 </>
             ) : null}
@@ -152,7 +173,7 @@ export function PluginSurfaceInteractionBoundary(
                     style={styles.loadedRuntimeMarker}
                 />
             ) : null}
-            {!props.enabled && !offlineNotice.nothingLoaded ? (
+            {!props.enabled && !offlineNotice.nothingLoaded && !machineRecovery && !offlineClaim.claimed ? (
                 <View
                     testID={`plugin-surface-offline-summary:${props.surfaceId}`}
                     accessible

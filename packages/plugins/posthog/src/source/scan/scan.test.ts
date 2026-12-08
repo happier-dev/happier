@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { scanSortedPosthogPage } from './sorted.js';
 
 import page1 from '../../api/__fixtures__/queryIssuesPage1.json' with { type: 'json' };
 import page2 from '../../api/__fixtures__/queryIssuesPage2.json' with { type: 'json' };
@@ -356,5 +357,45 @@ describe('scanPosthogIssuePage failure handling', () => {
             failure: { kind: 'cancelled' },
             uninterpretable: false,
         });
+    });
+
+    it('batches eligible empty environment lanes concurrently in sorted scan while preserving deterministic order', async () => {
+        let inFlight = 0;
+        let maxInFlight = 0;
+        const client = createPosthogApiClient({
+            origin: ORIGIN,
+            now: () => Date.UTC(2026, 7, 14, 12, 0, 0),
+            materializeHeaders: async () => ({ ok: true, authorization: 'Bearer test-personal-api-key' }),
+            transport: async (url: string) => {
+                inFlight += 1;
+                maxInFlight = Math.max(maxInFlight, inFlight);
+                await new Promise((resolve) => setTimeout(resolve, 10));
+                inFlight -= 1;
+                if (url.includes('/projects/101/')) {
+                    return json({ ...page1, hasMore: false, results: [page1.results[0]] });
+                }
+                return json({ ...page2, hasMore: false, results: [page2.results[0]] });
+            },
+        });
+
+        const outcome = await scanSortedPosthogPage({
+            client,
+            origin: ORIGIN,
+            sourceInstanceDigest: 'digest-1',
+            environments: [
+                { teamPathId: 101, teamUuid: '00000000-0000-4000-8000-000000000101', displayName: 'Env A' },
+                { teamPathId: 202, teamUuid: '00000000-0000-4000-8000-000000000202', displayName: 'Env B' },
+            ],
+            window: WINDOW,
+            sort: { field: 'updated', direction: 'desc' },
+            page: { kind: 'initial', limit: 200 },
+            incomplete: false,
+            signal: new AbortController().signal,
+        });
+
+        expect(outcome.ok).toBe(true);
+        expect(maxInFlight).toBe(2);
+        if (!outcome.ok) return;
+        expect(outcome.observations).toHaveLength(2);
     });
 });

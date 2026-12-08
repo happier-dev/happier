@@ -1,15 +1,26 @@
+import { join } from 'node:path';
 import type {
   WorkflowAuthoredProducerRef,
   WorkflowWorkspaceCreationIntentV1,
   WorkflowWorkspaceDescriptorV1,
   WorkflowWorkspaceResolutionV1,
   WorkflowWorkspaceSelection,
-  WorkflowAcceptedWorkspaceTargetV1,
+  WorkflowAcceptedWorkspaceTargetPreparation,
   WorkflowProjectTargetV1,
 } from '@happier-dev/protocol/workflows';
-import type { WorkflowDefinitionV1, WorkflowProgressEnvelopeV1, WorkflowStep, WorkflowWorkspaceProgressV1 } from '@happier-dev/protocol';
-import type { WorkspaceRefV1 } from '@happier-dev/protocol';
-import { realpath, stat } from 'node:fs/promises';
+import { workflowDefinitionInvocationBlocksV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import type { WorkflowAcceptedSnapshotV1, WorkflowDefinitionV1, WorkflowProgressEnvelopeV1, WorkflowStep, WorkflowWorkspaceProgressV1 } from '@happier-dev/protocol';
+import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { MANAGED_POWER_REQUIRED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
+import { readSessionPlacementProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
+import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { matchesAcceptedManagedWorkspaceRef } from '@/workspaces/acceptedManagedWorkspace';
+import { resolveSessionTargetWorkspace } from '@/daemon/sessions/sessionTargetWorkspaces';
+import { readManagedWorkspaceFailureCode } from '@/workspaces/source/managedWorkspaceFailure';
+import {
+  currentWorkspaceSource, runWithWorkspaceSourceDemand, selectWorkspaceSource,
+  type WorkspaceSource, type WorkspaceSourcePlacement,
+} from '@/workspaces/source/workspaceSource';
 
 import { getPathRemainderWithinBase } from '@/session/handoff/paths/sessionHandoffPathNormalization';
 import { inspectWorkspaceLocationWithScmWorkspace } from '@/scm/workspace/workspaceLocationInspection';
@@ -41,10 +52,6 @@ export type WorkflowWorkspaceRestoreResult = Readonly<{ ok: true }> | Readonly<{
   code: 'workflow_workspace_restore_unavailable' | 'workflow_workspace_restore_failed';
 }>;
 
-export type WorkflowAcceptedWorkspaceTargetPreparation =
-  | Readonly<{ ok: true; workspaceTarget: WorkflowAcceptedWorkspaceTargetV1 }>
-  | Readonly<{ ok: false; code: 'workspace_unavailable' | 'workspace_conflict' | 'committed_revision_unavailable' }>;
-
 type Dependencies = Readonly<{
   resolveProducerWorkspace?: (producer: WorkflowAuthoredProducerRef) => Promise<WorkflowWorkspaceSource | null>;
   inspectLocation?: (input: Readonly<{ candidatePath: string }>) => Promise<Readonly<{
@@ -72,7 +79,7 @@ function creationDisplayName(runId: string, logicalInvocationRecordId: string, s
 async function canonicalExistingPathsEqual(left: string, right: string): Promise<boolean> {
   const canonicalize = async (path: string) => {
     try {
-      return await realpath(path);
+      return await currentWorkspaceSource().realpath(path);
     } catch {
       return path;
     }
@@ -80,8 +87,13 @@ async function canonicalExistingPathsEqual(left: string, right: string): Promise
   return canonicalAbsolutePathsEqual(await canonicalize(left), await canonicalize(right));
 }
 
+function inspectWorkflowWorkspaceLocation(input: Readonly<{ candidatePath: string; signal?: AbortSignal }>) {
+  // A Run accepts local checkout identity and an optional original revision.
+  return inspectWorkspaceLocationWithScmWorkspace({ ...input, includeHostingProviders: false });
+}
+
 async function inspectCommittedRevision(directory: string): Promise<string | null> {
-  const inspected = await inspectWorkspaceLocationWithScmWorkspace({ candidatePath: directory });
+  const inspected = await inspectWorkflowWorkspaceLocation({ candidatePath: directory });
   return inspected?.inspection.committedRevision ?? null;
 }
 
@@ -109,13 +121,13 @@ export async function verifyWorkflowWorkspaceCurrentness(
 ): Promise<'available' | 'missing' | 'conflict'> {
   const pathIsDirectory = input.pathIsDirectory ?? (async (path: string) => {
     try {
-      return (await stat(path)).isDirectory();
+      return (await currentWorkspaceSource().stat(path)).isDirectory();
     } catch {
       return false;
     }
   });
   if (!await pathIsDirectory(workspace.directory)) return 'missing';
-  const inspected = await (input.inspectLocation ?? inspectWorkspaceLocationWithScmWorkspace)({
+  const inspected = await (input.inspectLocation ?? inspectWorkflowWorkspaceLocation)({
     candidatePath: workspace.directory,
   });
   if (!inspected) return workspace.checkout ? 'conflict' : 'available';
@@ -137,7 +149,7 @@ export async function verifyWorkflowWorkspaceCurrentness(
     }
   }
   if (!checkout?.repositoryIdentityPath || !input.creationIntent) return 'conflict';
-  const source = await (input.inspectLocation ?? inspectWorkspaceLocationWithScmWorkspace)({
+  const source = await (input.inspectLocation ?? inspectWorkflowWorkspaceLocation)({
     candidatePath: input.creationIntent.sourceDirectory,
   });
   const sourceCheckout = source?.checkoutDiscovery?.find((candidate) => (
@@ -157,7 +169,7 @@ function workflowUsesOriginalCommittedRevision(definition: WorkflowDefinitionV1)
     selection?.kind === 'new_worktree' && selection.source.kind === 'original'
   );
   if (selectionUsesOriginal(definition.defaults.workspace)) return true;
-  for (const block of walkWorkflowBlocks(definition.blocks)) {
+  for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))) {
     if (block.kind === 'step' || block.kind === 'action' || block.kind === 'wait' || block.kind === 'workflow') {
       if (selectionUsesOriginal(block.execution?.workspace)) return true;
     }
@@ -182,67 +194,142 @@ export function normalizeWorkflowProjectTarget(input: Readonly<{
     ...(input.projectTarget.workspaceRefId
       ? { workspaceRefId: input.projectTarget.workspaceRefId }
       : {}),
+    ...(input.projectTarget.sessionPlacement ? { sessionPlacement: input.projectTarget.sessionPlacement } : {}),
   };
 }
 
-/**
- * Resolves the selected project on the exact target daemon before the accepted
- * Run snapshot is sealed. Definitions remain portable; the resulting absolute
- * path/root and optional original Git revision do not.
- */
-export async function prepareWorkflowAcceptedWorkspaceTarget(input: Readonly<{
+type ManagedWorkflowWorkspace = NonNullable<WorkspaceSourcePlacement['workspace']>;
+export type RestoreManagedWorkflowWorkspaceSource = (
+  workspace: ManagedWorkflowWorkspace, signal?: AbortSignal,
+) => Promise<WorkspaceSource | null>;
+
+type WorkflowWorkspacePreparation = WorkflowAcceptedWorkspaceTargetPreparation & Readonly<{ workspaceSource?: WorkspaceSource }>;
+type WorkflowProjectWorkspaceAdmission = Readonly<{
+  ok: true;
+  workspaceSource?: WorkspaceSource;
+  workspaceRef?: WorkspaceRefV1;
+  prepare(definition: WorkflowDefinitionV1): Promise<WorkflowWorkspacePreparation>;
+}> | Extract<WorkflowAcceptedWorkspaceTargetPreparation, { ok: false }>;
+
+/** Open the already-admitted source through the shared workspace routing owner. */
+export async function selectManagedWorkflowWorkspaceSource(input: Readonly<{
+  workspace: ManagedWorkflowWorkspace;
+  accountId: string;
+  restore?: RestoreManagedWorkflowWorkspaceSource;
+  signal?: AbortSignal;
+}>): Promise<WorkspaceSource | null> {
+  try {
+    return await selectWorkspaceSource({ workspace: input.workspace, requesterAccountId: input.accountId },
+      resolveSessionTargetWorkspace, undefined, workspace => input.restore?.(workspace, input.signal) ?? Promise.resolve(null));
+  } catch (error) {
+    input.signal?.throwIfAborted();
+    const code = readManagedWorkspaceFailureCode(error)
+      ?? (error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : undefined);
+    switch (code) {
+      case 'workspace_target_unavailable':
+      case MANAGED_POWER_REQUIRED:
+      case 'admission_unavailable':
+      case 'managed_target_access_unavailable':
+        return null;
+    }
+    throw error;
+  }
+}
+
+/** Bind the selected Project once, before a repository definition can read its filesystem. */
+export async function admitWorkflowProjectWorkspace(input: Readonly<{
   projectTarget: WorkflowProjectTargetV1;
-  definition: WorkflowDefinitionV1;
+  executionTargetKind?: WorkflowAcceptedSnapshotV1['executionTarget']['kind'];
   currentServerId?: string;
-  resolveWorkspaceRef?: (workspaceRefId: string) => WorkspaceRefV1 | null;
+  accountId?: string;
+  restoreManagedWorkspaceSource?: RestoreManagedWorkflowWorkspaceSource;
+  signal?: AbortSignal;
+  resolveWorkspaceRef?: (workspaceRefId: string) => WorkspaceRefV1 | null | Promise<WorkspaceRefV1 | null>;
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
   inspectLocation?: (input: Readonly<{ candidatePath: string }>) => Promise<Readonly<{
     inspection: Readonly<{ rootPath: string; committedRevision?: string }>;
   }> | null>;
   pathIsDirectory?: (path: string) => Promise<boolean>;
-}>): Promise<WorkflowAcceptedWorkspaceTargetPreparation> {
+}>): Promise<WorkflowProjectWorkspaceAdmission> {
   const normalizedTarget = normalizeWorkflowProjectTarget({
     projectTarget: input.projectTarget,
     env: input.env,
     platform: input.platform,
   });
   if (!normalizedTarget) return { ok: false, code: 'workspace_unavailable' };
-  const pathIsDirectory = input.pathIsDirectory ?? (async (path: string) => {
-    try {
-      return (await stat(path)).isDirectory();
-    } catch {
-      return false;
-    }
-  });
-  if (!await pathIsDirectory(normalizedTarget.directory)) return { ok: false, code: 'workspace_unavailable' };
-
-  const inspected = await (input.inspectLocation ?? inspectWorkspaceLocationWithScmWorkspace)({
-    candidatePath: normalizedTarget.directory,
-  });
-  if (input.projectTarget.workspaceRefId) {
-    const workspaceRef = input.resolveWorkspaceRef?.(input.projectTarget.workspaceRefId) ?? null;
-    if (!workspaceRef
-      || (input.currentServerId !== undefined && workspaceRef.serverId !== input.currentServerId)
-      || workspaceRef.machineId !== input.projectTarget.machineId
-      || !inspected
-      || getPathRemainderWithinBase(workspaceRef.rootPath, inspected.inspection.rootPath) !== '') {
+  const requestedPlacement = normalizedTarget.sessionPlacement;
+  const requestedManaged = requestedPlacement?.kind === 'in_place' ? requestedPlacement.workspace : undefined;
+  const refId = requestedManaged?.workspaceId ?? normalizedTarget.workspaceRefId;
+  const workspaceRef = refId ? await input.resolveWorkspaceRef?.(refId) ?? null : null;
+  // A Project-launched Run can name the checkout by its signed Account row id.
+  const selectedAddress = requestedPlacement === undefined && workspaceRef ? workspaceAddressFromRefV2(workspaceRef) : undefined;
+  const managed = requestedManaged ?? (selectedAddress?.kind === 'managed' ? selectedAddress : undefined);
+  // Detached Run admission currently carries a controller cwd, not a guest address.
+  if (managed && input.executionTargetKind === 'detached_run') return { ok: false, code: 'workflow_in_place_not_available' };
+  const placement = managed ? { kind: 'in_place' as const, workspace: managed } : requestedPlacement;
+  if (managed && (input.currentServerId !== managed.serverId || normalizedTarget.machineId !== managed.controller.machineId
+    || (normalizedTarget.workspaceRefId && normalizedTarget.workspaceRefId !== refId)
+    || getPathRemainderWithinBase(normalizedTarget.directory, managed.rootPath) === null)) {
+    return { ok: false, code: 'workspace_conflict' };
+  }
+  let workspaceSource: WorkspaceSource | undefined;
+  if (managed) {
+    if (!input.accountId || requestedManaged && !matchesAcceptedManagedWorkspaceRef(workspaceRef, requestedManaged)) {
       return { ok: false, code: 'workspace_conflict' };
     }
+    workspaceSource = await selectManagedWorkflowWorkspaceSource({ workspace: managed,
+      accountId: input.accountId, restore: input.restoreManagedWorkspaceSource, signal: input.signal }) ?? undefined;
+    if (!workspaceSource) return { ok: false, code: 'workspace_unavailable' };
+  } else if (refId && (!workspaceRef
+    || (input.currentServerId !== undefined && workspaceRef.serverId !== input.currentServerId)
+    || workspaceRef.machineId !== normalizedTarget.machineId)) {
+    return { ok: false, code: 'workspace_conflict' };
   }
-  const project: WorkflowWorkspaceDescriptor = {
-    machineId: input.projectTarget.machineId,
-    directory: normalizedTarget.directory,
-    checkoutRootPath: inspected?.inspection.rootPath ?? normalizedTarget.directory,
-    ...(input.projectTarget.workspaceRefId ? { workspaceRefId: input.projectTarget.workspaceRefId } : {}),
+
+  const prepare = async (definition: WorkflowDefinitionV1): Promise<WorkflowWorkspacePreparation> => {
+    const pathIsDirectory = input.pathIsDirectory ?? (async (path: string) => {
+      try {
+        return (await currentWorkspaceSource().stat(path)).isDirectory();
+      } catch {
+        return false;
+      }
+    });
+    if (!await pathIsDirectory(normalizedTarget.directory)) return { ok: false, code: 'workspace_unavailable' };
+    const inspected = await (input.inspectLocation ?? inspectWorkflowWorkspaceLocation)({
+      candidatePath: normalizedTarget.directory,
+    });
+    if (workspaceRef && (inspected
+      ? getPathRemainderWithinBase(workspaceRef.rootPath, inspected.inspection.rootPath) !== ''
+      : getPathRemainderWithinBase(normalizedTarget.directory, workspaceRef.rootPath) === null)) {
+      return { ok: false, code: 'workspace_conflict' };
+    }
+    const project: WorkflowWorkspaceDescriptor = {
+      machineId: normalizedTarget.machineId,
+      directory: normalizedTarget.directory,
+      checkoutRootPath: inspected?.inspection.rootPath ?? workspaceRef?.rootPath ?? normalizedTarget.directory,
+      ...(refId ? { workspaceRefId: refId } : {}),
+    };
+    const projectFiles = readSessionPlacementProjectFilesV1(placement).projectFiles;
+    const target = { project, ...(placement ? { sessionPlacement: placement } : {}),
+      ...(projectFiles ? { projectFiles } : {}) };
+    const originalCommittedRevision = workflowUsesOriginalCommittedRevision(definition)
+      ? inspected?.inspection.committedRevision ?? null : undefined;
+    if (originalCommittedRevision === null) return { ok: false, code: 'committed_revision_unavailable' };
+    return { ok: true,
+      workspaceTarget: { ...target, ...(originalCommittedRevision ? { originalCommittedRevision } : {}) },
+      ...(workspaceSource ? { workspaceSource } : {}),
+    };
   };
-  if (!workflowUsesOriginalCommittedRevision(input.definition)) {
-    return { ok: true, workspaceTarget: { project } };
-  }
-  const originalCommittedRevision = inspected?.inspection.committedRevision;
-  return originalCommittedRevision
-    ? { ok: true, workspaceTarget: { project, originalCommittedRevision } }
-    : { ok: false, code: 'committed_revision_unavailable' };
+  return { ok: true, ...(workspaceSource ? { workspaceSource } : {}), ...(workspaceRef ? { workspaceRef } : {}),
+    prepare: definition => workspaceSource ? runWithWorkspaceSourceDemand(workspaceSource, () => prepare(definition)) : prepare(definition) };
+}
+
+/** Freeze the admitted Project path, SCM root, and optional original Git revision. */
+export async function prepareWorkflowAcceptedWorkspaceTarget(input: Parameters<typeof admitWorkflowProjectWorkspace>[0]
+  & Readonly<{ definition: WorkflowDefinitionV1 }>): Promise<WorkflowWorkspacePreparation> {
+  const admitted = await admitWorkflowProjectWorkspace(input);
+  return admitted.ok ? await admitted.prepare(input.definition) : admitted;
 }
 
 async function realizeWorktree(intent: WorkflowWorkspaceCreationIntent): Promise<Readonly<{
@@ -261,6 +348,7 @@ async function realizeWorktree(intent: WorkflowWorkspaceCreationIntent): Promise
       sourceDirectory: intent.sourceDirectory,
       sourceRootPath: realized.sourceRootPath,
       checkoutRootPath: realized.realization.targetPath,
+      source: currentWorkspaceSource(),
     });
   } catch (error) {
     if (error instanceof DirectoryInCheckoutError) return null;
@@ -410,13 +498,7 @@ export async function resolveWorkflowWorkspace(input: Readonly<{
   return { ok: true, workspace };
 }
 
-/** Binds the pure workspace policy adapter to the coordinator's one row-local persistence owner. */
-export function createCoordinatorWorkspaceResolver(input: Readonly<{
-  store: WorkflowCoordinatorStore;
-  projectWorkspace: WorkflowWorkspaceDescriptor;
-  originalCommittedRevision?: string;
-  scm?: Pick<Dependencies, 'inspectLocation' | 'inspectCommittedRevision' | 'realizeWorktree' | 'verifyRecordedWorkspace'>;
-}>): (params: Readonly<{
+type CoordinatorWorkspaceResolveInput = Readonly<{
   runId: string;
   definition: WorkflowDefinitionV1;
   step: Pick<WorkflowStep, 'id' | 'execution'>;
@@ -428,8 +510,117 @@ export function createCoordinatorWorkspaceResolver(input: Readonly<{
   conversationWorkspace?: WorkflowConversationWorkspace;
   useConversationWorkspace?: boolean;
   projectWorkspace?: WorkflowWorkspaceSource;
-}>) => Promise<WorkflowWorkspaceResolution> {
-  return async (params) => {
+  publishProjectWorkspaceWithAdmission?: true;
+  ensurePersisted?: () => Promise<WorkflowCoordinatorInvocation>;
+}>;
+
+async function statDirFingerprint(source: WorkspaceSource, path: string): Promise<string | null> {
+  try {
+    const entry = await source.stat(path);
+    if (!entry.isDirectory()) return null;
+    return `${entry.dev}:${entry.ino}:${entry.mode}:${entry.ctimeMs}:${entry.mtimeMs}`;
+  } catch {
+    return null;
+  }
+}
+
+async function statGitMarkerFingerprint(source: WorkspaceSource, checkoutRootPath: string): Promise<string> {
+  try {
+    const entry = await source.stat(join(checkoutRootPath, '.git'));
+    if (entry.isDirectory()) return `d:${entry.dev}:${entry.ino}:${entry.mode}`;
+    if (entry.isFile()) return `f:${entry.dev}:${entry.ino}:${entry.mode}:${entry.size}:${entry.ctimeMs}:${entry.mtimeMs}`;
+    return `o:${entry.dev}:${entry.ino}:${entry.mode}:${entry.ctimeMs}:${entry.mtimeMs}`;
+  } catch {
+    return 'missing';
+  }
+}
+
+async function readWorkspaceStatFingerprint(
+  workspace: WorkflowWorkspaceDescriptor,
+  creationIntent?: WorkflowWorkspaceCreationIntent,
+): Promise<string | null> {
+  const source = currentWorkspaceSource();
+  const dirStat = await statDirFingerprint(source, workspace.directory);
+  if (!dirStat) return null;
+  const rootStat = workspace.checkoutRootPath === workspace.directory
+    ? dirStat
+    : await statDirFingerprint(source, workspace.checkoutRootPath);
+  if (!rootStat) return null;
+  const gitMarker = await statGitMarkerFingerprint(source, workspace.checkoutRootPath);
+  const sourceDirStat = creationIntent?.sourceDirectory
+    ? await statDirFingerprint(source, creationIntent.sourceDirectory)
+    : '';
+  if (sourceDirStat === null) return null;
+  return `${dirStat}|${rootStat}|${gitMarker}|${sourceDirStat}`;
+}
+
+/** Binds the pure workspace policy adapter to the coordinator's one row-local persistence owner. */
+export function createCoordinatorWorkspaceResolver(input: Readonly<{
+  store: WorkflowCoordinatorStore;
+  projectWorkspace: WorkflowWorkspaceDescriptor;
+  workspaceSource?: WorkspaceSource;
+  originalCommittedRevision?: string;
+  signal?: AbortSignal;
+  scm?: Pick<Dependencies, 'inspectLocation' | 'inspectCommittedRevision' | 'realizeWorktree' | 'verifyRecordedWorkspace'>;
+}>): (params: CoordinatorWorkspaceResolveInput) => Promise<WorkflowWorkspaceResolution & { publishWithAdmission?: true }> {
+  // Claim-scoped, stat-guarded SCM verification cache (strictly bound to this claim & AbortSignal; never a TTL cache).
+  const verifiedWorkspaces = new Map<string, string>();
+  const inFlightVerifications = new Map<string, Promise<'available' | 'missing' | 'conflict'>>();
+  const clearVerifiedWorkspaces = () => {
+    verifiedWorkspaces.clear();
+    inFlightVerifications.clear();
+  };
+  if (input.signal) {
+    if (input.signal.aborted) clearVerifiedWorkspaces();
+    else input.signal.addEventListener('abort', clearVerifiedWorkspaces, { once: true });
+  }
+  const verifyRaw: NonNullable<Dependencies['verifyRecordedWorkspace']> = input.scm?.verifyRecordedWorkspace
+    ?? (async (workspace, creationIntent) => (
+      await verifyWorkflowWorkspaceCurrentness(workspace, {
+        creationIntent,
+        ...(input.scm?.inspectLocation ? { inspectLocation: input.scm.inspectLocation } : {}),
+      })
+    ));
+  const verifyWorkspaceForClaim: NonNullable<Dependencies['verifyRecordedWorkspace']> = async (workspace, creationIntent) => {
+    const cacheKey = JSON.stringify([
+      currentWorkspaceSource().id,
+      workspace.machineId,
+      workspace.directory,
+      workspace.checkoutRootPath,
+      workspace.checkout?.kind ?? '',
+      workspace.checkout?.branchName ?? '',
+      creationIntent?.sourceDirectory ?? '',
+    ]);
+    if (input.signal?.aborted) {
+      clearVerifiedWorkspaces();
+      return await verifyRaw(workspace, creationIntent);
+    }
+    const fingerprint = await readWorkspaceStatFingerprint(workspace, creationIntent);
+    if (fingerprint === null) {
+      verifiedWorkspaces.delete(cacheKey);
+      return await verifyRaw(workspace, creationIntent);
+    }
+    if (verifiedWorkspaces.get(cacheKey) === fingerprint) {
+      return 'available';
+    }
+    verifiedWorkspaces.delete(cacheKey);
+    const inFlightKey = `${cacheKey}\0${fingerprint}`;
+    const existingInFlight = inFlightVerifications.get(inFlightKey);
+    if (existingInFlight) return await existingInFlight;
+    const pending = verifyRaw(workspace, creationIntent).then((result) => {
+      if (result === 'available' && !input.signal?.aborted) {
+        verifiedWorkspaces.set(cacheKey, fingerprint);
+      } else {
+        verifiedWorkspaces.delete(cacheKey);
+      }
+      return result;
+    }).finally(() => {
+      inFlightVerifications.delete(inFlightKey);
+    });
+    inFlightVerifications.set(inFlightKey, pending);
+    return await pending;
+  };
+  const resolve = async (params: CoordinatorWorkspaceResolveInput): Promise<WorkflowWorkspaceResolution & { publishWithAdmission?: true }> => {
     const selection: WorkflowWorkspaceSelection = params.step.execution?.workspace ?? { kind: 'inherit' };
     const defaultSelection: WorkflowWorkspaceSelection = params.definition.defaults.workspace ?? { kind: 'project_checkout' };
     const frameProject = params.invocation.blockKind === 'workflow';
@@ -448,13 +639,15 @@ export function createCoordinatorWorkspaceResolver(input: Readonly<{
     };
     const persistWorkspaceProgress = async (owner: WorkflowCoordinatorInvocation,
       progress: WorkflowWorkspaceProgressV1, selectedProject: boolean) => {
+      const persistedOwner = owner === params.invocation && params.ensurePersisted
+        ? await params.ensurePersisted() : owner;
       if (!selectedProject) {
-        await input.store.commitFact({ key: owner.key, lifecycle: owner.lifecycle, workspace: progress });
+        await input.store.commitFact({ key: persistedOwner.key, lifecycle: persistedOwner.lifecycle, workspace: progress });
         return;
       }
-      const current = await input.store.read(owner.key);
+      const current = await input.store.read(persistedOwner.key);
       if (current?.container?.kind !== 'body') throw new Error('workflow_frame_container_missing');
-      await input.store.commitFact({ key: owner.key, lifecycle: current.lifecycle,
+      await input.store.commitFact({ key: persistedOwner.key, lifecycle: current.lifecycle,
         container: { ...current.container,
           frameProjectWorkspace: { ...current.container.frameProjectWorkspace, ...progress } } });
     };
@@ -478,9 +671,7 @@ export function createCoordinatorWorkspaceResolver(input: Readonly<{
       persistWorkspace: async (descriptor) => {
         await persistWorkspaceProgress(owner, { descriptor }, selectedProject);
       },
-      verifyRecordedWorkspace: input.scm?.verifyRecordedWorkspace ?? (async (workspace, creationIntent) => (
-        await verifyWorkflowWorkspaceCurrentness(workspace, { creationIntent })
-      )),
+      verifyRecordedWorkspace: verifyWorkspaceForClaim,
     });
     const resolveForOwner = (
       owner: WorkflowCoordinatorInvocation,
@@ -489,6 +680,7 @@ export function createCoordinatorWorkspaceResolver(input: Readonly<{
       sources: Readonly<{ workflowWorkspace?: WorkflowWorkspaceSource; inheritedWorkspace?: WorkflowWorkspaceSource }> = {},
       conversationWorkspace?: WorkflowConversationWorkspace,
       selectedProject = false,
+      publishWithAdmission = false,
     ) => resolveWorkflowWorkspace({
       selection: selected,
       defaultSelection: defaults,
@@ -502,7 +694,8 @@ export function createCoordinatorWorkspaceResolver(input: Readonly<{
       ...(selectedProject ? { creationSlot: 'frame_project' as const } : {}),
       ...(input.originalCommittedRevision ? { originalCommittedRevision: input.originalCommittedRevision } : {}),
       recorded: recordedWorkspace(owner, selectedProject),
-      deps: dependencies(owner, selectedProject),
+      deps: { ...dependencies(owner, selectedProject),
+        ...(publishWithAdmission ? { persistWorkspace: undefined } : {}) },
     });
 
     // A leaf's recorded correspondence is exact, even if its lazy default or
@@ -533,7 +726,7 @@ export function createCoordinatorWorkspaceResolver(input: Readonly<{
         // Remote reuse retains only the Session's cwd. The cwd is the
         // descriptor's scope; no coordinator-side SCM root is inferred.
         const inspected = conversationWorkspace.machineId === input.projectWorkspace.machineId
-          ? await (input.scm?.inspectLocation ?? inspectWorkspaceLocationWithScmWorkspace)({ candidatePath: directory })
+          ? await (input.scm?.inspectLocation ?? inspectWorkflowWorkspaceLocation)({ candidatePath: directory })
           : null;
         const checkoutRootPath = inspected?.inspection.rootPath ?? directory;
         source = { descriptor: {
@@ -562,11 +755,22 @@ export function createCoordinatorWorkspaceResolver(input: Readonly<{
         ...(recorded?.workspace?.creationIntent ? { creationIntent: recorded.workspace.creationIntent } : {}),
       };
     }
-    return await resolveForOwner(params.invocation, selection,
+    // The accepted project itself has no mutable producer or creation slot.
+    // The caller still verifies it here, then records it with input admission.
+    const project = params.projectWorkspace?.descriptor ?? input.projectWorkspace;
+    const publishWithAdmission = params.publishProjectWorkspaceWithAdmission === true
+      && (params.invocation.blockKind === 'action' || params.invocation.blockKind === 'step')
+      && !frameProject && !params.projectWorkspace?.creationIntent && !project.sourceInvocation
+      && project.checkout?.kind !== 'git_worktree'
+      && (selection.kind === 'project_checkout' || selection.kind === 'inherit' && defaultSelection.kind === 'project_checkout');
+    const resolution = await resolveForOwner(params.invocation, selection,
       workflowWorkspace && selection.kind === 'inherit' ? { kind: 'project_checkout' } : defaultSelection,
       {
         ...(workflowWorkspace ? { workflowWorkspace } : {}),
         ...(workflowWorkspace && selection.kind === 'inherit' ? { inheritedWorkspace: workflowWorkspace } : {}),
-      }, conversationWorkspace, frameProject);
+      }, conversationWorkspace, frameProject, publishWithAdmission);
+    return resolution.ok && publishWithAdmission ? { ...resolution, publishWithAdmission: true } : resolution;
   };
+  const source = input.workspaceSource;
+  return source ? params => runWithWorkspaceSourceDemand(source, () => resolve(params)) : resolve;
 }

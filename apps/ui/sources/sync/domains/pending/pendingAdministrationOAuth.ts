@@ -5,18 +5,22 @@ import {
     type PendingAdministrationOAuthPersistence,
 } from './pendingAdministrationOAuth.owner';
 
-const storage = new MMKV({ id: scopedStorageId('pending-administration-oauth', readStorageScopeFromEnv()) });
+const storageId = scopedStorageId('pending-administration-oauth', readStorageScopeFromEnv());
+let storage: MMKV | null = null;
+function getStorage(): MMKV {
+    return (storage ??= new MMKV({ id: storageId }));
+}
 const KEY_RECORD = 'record:v1';
 
 const persistence: PendingAdministrationOAuthPersistence = {
     read: () => {
-        try { return storage.getString(KEY_RECORD) ?? null; } catch { return undefined; }
+        try { return getStorage().getString(KEY_RECORD) ?? null; } catch { return undefined; }
     },
     write: (value) => {
-        try { storage.set(KEY_RECORD, value); return true; } catch { return false; }
+        try { getStorage().set(KEY_RECORD, value); return true; } catch { return false; }
     },
     clear: () => {
-        try { storage.delete(KEY_RECORD); } catch { /* best-effort retirement */ }
+        try { getStorage().delete(KEY_RECORD); } catch { /* best-effort retirement */ }
     },
 };
 

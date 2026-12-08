@@ -1,13 +1,20 @@
+import { sealProfileTransferContentV1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import tweetnacl from 'tweetnacl';
 
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
-import type { Encryption } from '@/sync/encryption/encryption';
+import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
+import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { Encryption } from '@/sync/encryption/encryption';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
+import { createDefaultCollectionSpaceV1, reduceCollectionSpacesV1 } from '@happier-dev/protocol/collections/spaces/collectionSpacesV1';
+import { settingsParse } from '@/sync/domains/settings/settings';
 import {
-    ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION,
+    ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION} from '@happier-dev/protocol/account/settings/accountSettings';
+import {
     openAccountScopedBlobCiphertext,
     sealAccountScopedBlobCiphertext,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/crypto/accountScopedCipher';
 
 const mocks = vi.hoisted(() => {
     return {
@@ -25,7 +32,7 @@ const mocks = vi.hoisted(() => {
         transferControl: { status: 'absent' } as unknown,
         analyticsOptIn: vi.fn(),
         analyticsOptOut: vi.fn(),
-        realSettingsState: null as (() => unknown) | null,
+        realSettingsState: null as (() => object) | null,
         storageState: {
             settings: {
                 analyticsOptOut: false,
@@ -40,8 +47,6 @@ const mocks = vi.hoisted(() => {
             applySettingsLocal: vi.fn(),
         },
         storageStoreState: {
-            setSessionOrganizationLoading: vi.fn(),
-            setSessionOrganizationError: vi.fn(),
             applySessionOrganizationSnapshot: vi.fn(),
             setSessionTagAssignmentsOptimistic: vi.fn(() => 'optimistic-tag-assignment'),
             commitSessionOrganizationOptimistic: vi.fn(),
@@ -82,7 +87,8 @@ vi.mock('@/sync/domains/settings/debugSettings', () => ({
     isSettingsSyncDebugEnabled: () => false,
 }));
 
-vi.mock('@/sync/domains/server/serverRuntime', () => ({
+vi.mock('@/sync/domains/server/serverRuntime', async importOriginal => ({
+    ...await importOriginal<typeof import('@/sync/domains/server/serverRuntime')>(),
     getActiveServerSnapshot: () => ({
         serverId: 'server-a',
         serverUrl: 'http://127.0.0.1:3009',
@@ -102,13 +108,16 @@ vi.mock('@/sync/domains/scope/activeServerAccountScope', () => ({
     }),
 }));
 
-vi.mock('@/sync/domains/server/serverProfiles', () => ({
+vi.mock('@/sync/domains/server/serverProfiles', async (importOriginal) => {
+    const { createPartialServerProfilesModuleMock } = await import('@/dev/testkit/mocks/serverProfiles');
+    return createPartialServerProfilesModuleMock(importOriginal, { overrides: {
     getServerProfileById: () => null,
     getServerProfileLegacyServerIds: () => ['localhost-52753'],
     resolveServerProfileScopeId: () => '',
-    listServerProfiles: () => [{ id: 'server-a', serverUrl: 'http://127.0.0.1:3009', name: 'A' }],
+    listServerProfiles: () => [{ id: 'server-a', serverUrl: 'http://127.0.0.1:3009', name: 'A', createdAt: 1, updatedAt: 1, lastUsedAt: 1 }],
     loadHomeViewState: () => null,
-}));
+    } });
+});
 
 vi.mock('@/sync/domains/state/storage', async () => {
     const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
@@ -119,7 +128,8 @@ vi.mock('@/sync/domains/state/storage', async () => {
     });
 });
 
-vi.mock('@/sync/domains/state/persistence', () => ({
+vi.mock('@/sync/domains/state/persistence', async (importOriginal) => ({
+    parseStoredPendingSettings: (await importOriginal<typeof import('@/sync/domains/state/persistence')>()).parseStoredPendingSettings,
     loadPendingSettings: () => ({}),
     loadSettings: () => ({
         settings: { ...mocks.storageState.settings },
@@ -130,7 +140,6 @@ vi.mock('@/sync/domains/state/persistence', () => ({
     loadProfile: () => ({}),
     loadSessionDrafts: () => ({}),
     loadSessionReviewCommentsDrafts: () => ({}),
-    loadSessionActionDrafts: () => ({}),
     loadNewSessionDraft: () => null,
     loadSessionPermissionModes: () => ({}),
     loadSessionPermissionModeUpdatedAts: () => ({}),
@@ -149,7 +158,6 @@ vi.mock('@/sync/domains/state/persistence', () => ({
     saveSessionDrafts: vi.fn(),
     saveSessionReviewCommentsDrafts: vi.fn(),
     saveWorkspaceReviewCommentsDrafts: vi.fn(),
-    saveSessionActionDrafts: vi.fn(),
     saveNewSessionDraft: vi.fn(),
     clearNewSessionDraft: vi.fn(),
     saveSessionPermissionModes: vi.fn(),
@@ -165,7 +173,8 @@ vi.mock('@/sync/domains/state/persistence', () => ({
     clearPersistence: vi.fn(),
 }));
 
-vi.mock('@/sync/domains/state/persistenceStorage', () => ({
+vi.mock('@/sync/domains/state/persistenceStorage', async importOriginal => ({
+    ...await importOriginal<typeof import('@/sync/domains/state/persistenceStorage')>(),
     getPersistenceStorage: () => ({
         getString: (key: string) => mocks.persistenceValues.get(key),
         set: (key: string, value: string) => {
@@ -179,7 +188,8 @@ vi.mock('@/sync/domains/state/persistenceStorage', () => ({
     }),
 }));
 
-vi.mock('@/sync/http/client', () => ({
+vi.mock('@/sync/http/client', async importOriginal => ({
+    ...await importOriginal<typeof import('@/sync/http/client')>(),
     serverFetch: mocks.serverFetch,
     createServerFetchAtEndpoint: mocks.createServerFetchAtEndpoint,
 }));
@@ -188,11 +198,13 @@ vi.mock('@/sync/runtime/connectivity/serverReachabilityRuntimeFetch', () => ({
     runtimeFetchWithServerReachability: mocks.runtimeFetchWithServerReachability,
 }));
 
-vi.mock('@/sync/domains/state/storageStore', () => ({
-    getStorage: () => ({
-        getState: () => mocks.storageStoreState,
-    }),
-}));
+vi.mock('@/sync/domains/state/storageStore', () => {
+    const storage = { getState: () => ({
+        ...mocks.storageStoreState,
+        ...(mocks.realSettingsState?.() ?? mocks.storageState),
+    }) };
+    return { storage, getStorage: () => storage };
+});
 
 vi.mock('@/platform/cryptoRandom', () => ({
     getRandomBytes: mocks.getRandomBytes,
@@ -208,19 +220,20 @@ import { encodeBase64 } from '@/encryption/base64';
 import { SessionOrganizationSnapshotResponseSchema } from '@happier-dev/protocol/sessions/organization/snapshot';
 import { ImportLegacySessionOrganizationResponseSchema } from '@happier-dev/protocol/sessions/organization/mutations';
 
+const TEST_MACHINE_KEY = new Uint8Array(32).fill(11);
 const credentials: AuthCredentials = {
     token: 'token',
+    custody: 'historical',
     encryption: {
-        publicKey: encodeBase64(new Uint8Array(32).fill(12), 'base64'),
-        machineKey: encodeBase64(new Uint8Array(32).fill(11), 'base64'),
+        publicKey: encodeBase64(tweetnacl.box.keyPair.fromSecretKey(TEST_MACHINE_KEY).publicKey, 'base64'),
+        machineKey: encodeBase64(TEST_MACHINE_KEY, 'base64'),
     },
 };
 
-const TEST_MACHINE_KEY = new Uint8Array(32).fill(11);
-
-const ENCRYPTION_STUB = {
-    getContentPrivateKey: () => TEST_MACHINE_KEY,
-} as unknown as Encryption;
+const HISTORY_ENCRYPTION = await Encryption.createFromContentKeyPair({
+    machineKey: TEST_MACHINE_KEY,
+    publicKey: tweetnacl.box.keyPair.fromSecretKey(TEST_MACHINE_KEY).publicKey,
+});
 const SETTINGS_SCOPE = { serverId: 'server-a', accountId: 'account-a' } as const;
 
 /** Legacy entity root (classification `legacy`) must survive restore unchanged. */
@@ -397,7 +410,7 @@ describe('classification-aware account settings history restore', () => {
             v: 1, phase: 'active', sourceSettingsVersion: 6, migratedLogicalRevision: 1, inventory: [],
         } } };
         const material = { type: 'dataKey' as const, machineKey: TEST_MACHINE_KEY };
-        const recorded = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', material,
+        const recorded = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material,
             payload: { profiles: [{ id: 'old' }], futureSetting: { keep: true } }, randomBytes: mocks.getRandomBytes }) };
         mocks.serverFetch.mockImplementation(async (path: string) => {
             if (path === '/v1/account/encryption/currentness') return jsonResponse({ mode: 'plain', version: 2, settingsVersion: 7,
@@ -409,7 +422,7 @@ describe('classification-aware account settings history restore', () => {
             if (path === '/v2/account/settings/history/6/mutate') return jsonResponse({ status: 'applied' });
             throw new Error(`Unexpected request ${path}`);
         });
-        expect(await normalizeAccountSettingsHistoryAfterTransfer({ credentials, encryption: ENCRYPTION_STUB,
+        expect(await normalizeAccountSettingsHistoryAfterTransfer({ credentials, encryption: HISTORY_ENCRYPTION,
             settingsScope: SETTINGS_SCOPE, destinationAuthority: { activeTransferredRoots: ['profiles'] } })).toEqual({ status: 'complete' });
         const post = mocks.serverFetch.mock.calls.find(([path]) => path === '/v2/account/settings/history/6/mutate');
         const body = JSON.parse(String(post?.[1]?.body));
@@ -417,6 +430,116 @@ describe('classification-aware account settings history restore', () => {
         expect(body.expectedContent).toEqual(recorded);
         expect(openAccountScopedBlobCiphertext({ kind: 'account_settings', material, ciphertext: body.operation.content.c })?.value)
             .toEqual({ futureSetting: { keep: true } });
+    });
+
+    it('rewrites recorded Settings history with the admitted current Account format', async () => {
+        const contentRoot = new Uint8Array(32).fill(22);
+        const credentialsWithCurrentRoot: AuthCredentials = {
+            token: credentials.token,
+            encryption: { ...credentials.encryption, contentRoot: encodeBase64(contentRoot, 'base64') },
+        };
+        await TokenStorage.setCredentialsForServerUrl('http://127.0.0.1:3009', { serverId: 'server-a' }, credentialsWithCurrentRoot);
+        const encryption = await createEncryptionFromAuthCredentials(credentialsWithCurrentRoot);
+        const currentness = {
+            ...createAccountEncryptionCurrentnessFixtureForCredentials(credentialsWithCurrentRoot), settingsVersion: 7,
+            accountScopedWriteV2At: 12,
+        };
+        const historicalMaterial = { type: 'dataKey' as const, machineKey: TEST_MACHINE_KEY };
+        mocks.transferControl = { status: 'present', revision: 2, content: sealProfileTransferContentV1({
+            mode: 'e2ee', material: historicalMaterial,
+            record: { v: 1, phase: 'active', sourceSettingsVersion: 6, migratedLogicalRevision: 1, inventory: [] },
+        }) };
+        const retained = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+            writeRule: 'predecessor',
+            kind: 'account_settings', material: historicalMaterial,
+            payload: { profiles: [{ id: 'old' }], futureSetting: { keep: true } }, randomBytes: mocks.getRandomBytes,
+        }) };
+        mocks.serverFetch.mockImplementation(async (path: string) => {
+            if (path === '/v1/account/encryption/currentness') return jsonResponse(currentness);
+            if (path === '/v2/account/settings/history') return jsonResponse({ snapshots: [{
+                version: 6, createdAt: '2026-01-01T00:00:00.000Z', contentKind: 'encrypted', byteLength: 100,
+            }] });
+            if (path === '/v2/account/settings/history/6') return jsonResponse({
+                version: 6, createdAt: '2026-01-01T00:00:00.000Z', content: retained,
+            });
+            if (path === '/v2/account/settings/history/6/mutate') return jsonResponse({ status: 'applied' });
+            throw new Error(`Unexpected request ${path}`);
+        });
+        expect(await normalizeAccountSettingsHistoryAfterTransfer({ credentials: credentialsWithCurrentRoot, encryption,
+            settingsScope: SETTINGS_SCOPE, destinationAuthority: { activeTransferredRoots: ['profiles'] } }))
+            .toEqual({ status: 'complete' });
+        const post = mocks.serverFetch.mock.calls.find(([path]) => path === '/v2/account/settings/history/6/mutate');
+        const body = JSON.parse(String(post?.[1]?.body));
+        const ciphertext = body.operation.content.c;
+        expect(openAccountScopedBlobCiphertext({ kind: 'account_settings', material: { type: 'contentRoot', contentRoot }, ciphertext }))
+            .toMatchObject({ format: 'account_scoped_v2', value: { futureSetting: { keep: true } } });
+        expect(openAccountScopedBlobCiphertext({ kind: 'account_settings',
+            material: { ...historicalMaterial, contentRoot: TEST_MACHINE_KEY }, ciphertext })).toBeNull();
+    });
+
+    // P03-HOME-NATIVE round 2: catalog maintenance triggers coalesce single-flight with one trailing pass. A trigger
+    // never reuses a pass that started before it (freshness of the transferred-secret purge); triggers arriving while
+    // a pass runs share one trailing pass instead of each running their own.
+    it('gives triggers that arrive during a pass one shared trailing pass, never the earlier pass', async () => {
+        let listReads = 0;
+        let releaseFirst!: () => void;
+        const firstHeld = new Promise<void>(resolve => { releaseFirst = resolve; });
+        mocks.serverFetch.mockImplementation(async (path: string) => {
+            if (path === '/v1/account/encryption/currentness') return currentnessResponse('e2ee');
+            if (path === '/v2/account/settings/history') {
+                if (++listReads === 1) await firstHeld;
+                return jsonResponse({ snapshots: [] });
+            }
+            throw new Error(`Unexpected request ${path}`);
+        });
+        const trigger = () => normalizeAccountSettingsHistoryAfterTransfer({ credentials, encryption: HISTORY_ENCRYPTION,
+            settingsScope: SETTINGS_SCOPE, destinationAuthority: { activeTransferredRoots: [] } });
+        const first = trigger();
+        await vi.waitFor(() => expect(listReads).toBe(1));
+        const during = [trigger(), trigger(), trigger()];
+        // Each trigger first captures its Account request (async); let them all reach the owner before releasing.
+        for (let turn = 0; turn < 20; turn += 1) await new Promise(resolve => setTimeout(resolve, 0));
+        releaseFirst();
+        await expect(Promise.all([first, ...during])).resolves.toEqual(Array(4).fill({ status: 'complete' }));
+        // One pass for the first trigger, one trailing pass for the three that arrived while it ran.
+        expect(listReads).toBe(2);
+    });
+
+    // Orchestrator ruling (P03-HOME-NATIVE round 3): a pass whose inputs are a superset of a trigger's, started after
+    // that trigger, covers it; a pass with fewer inputs never covers a trigger that needs more.
+    it('lets a later superset pass cover a waiting smaller trigger, never the reverse', async () => {
+        let listReads = 0;
+        let detailReads = 0;
+        let releaseFirst!: () => void;
+        const firstHeld = new Promise<void>(resolve => { releaseFirst = resolve; });
+        mocks.serverFetch.mockImplementation(async (path: string) => {
+            if (path === '/v1/account/encryption/currentness') return currentnessResponse('e2ee');
+            if (path === '/v2/account/settings/history') {
+                if (++listReads === 1) await firstHeld;
+                return jsonResponse({ snapshots: [{ version: 6, createdAt: '2026-01-01T00:00:00.000Z', contentKind: 'plain', byteLength: 10 }] });
+            }
+            if (path === '/v2/account/settings/history/6') {
+                detailReads += 1;
+                return jsonResponse({ content: { t: 'plain', v: { preferredLanguage: 'de' } }, version: 6, createdAt: '2026-01-01T00:00:00.000Z' });
+            }
+            throw new Error(`Unexpected request ${path}`);
+        });
+        const trigger = (legacyRoleArtifactTransfers?: []) => normalizeAccountSettingsHistoryAfterTransfer({ credentials,
+            encryption: HISTORY_ENCRYPTION, settingsScope: SETTINGS_SCOPE,
+            destinationAuthority: { activeTransferredRoots: [], ...(legacyRoleArtifactTransfers ? { legacyRoleArtifactTransfers } : {}) } });
+        const running = trigger();
+        await vi.waitFor(() => expect(listReads).toBe(1));
+        // While it runs: a smaller trigger (an MCP-like catalog), then a superset one (prompt-library's legacy Role transfers).
+        const smaller = trigger();
+        const superset = trigger([]);
+        for (let turn = 0; turn < 20; turn += 1) await new Promise(resolve => setTimeout(resolve, 0));
+        releaseFirst();
+        await expect(Promise.all([running, smaller, superset])).resolves.toEqual(Array(3).fill({ status: 'complete' }));
+        // One trailing pass serves both waiting triggers, not one each (a pass over a non-empty inventory lists twice)...
+        expect(listReads).toBe(4);
+        // ...and it is the superset's: its legacy Role verdict inputs re-judge the row the first pass fetched,
+        // from the recorded bytes that pass handed over rather than a second fetch.
+        expect(detailReads).toBe(1);
     });
 
     it('reports a concurrently retained new version cleanup-pending without sweeping it', async () => {
@@ -443,7 +566,7 @@ describe('classification-aware account settings history restore', () => {
             encryption: { publicKey: 'public', machineKey: encodeBase64(TEST_MACHINE_KEY) } };
         await TokenStorage.setCredentialsForServerUrl('http://127.0.0.1:3009', { serverId: 'server-a' }, encryptedCredentials);
         mocks.transferControl = { status: 'present', revision: 2, content: { t: 'encrypted',
-            c: sealAccountScopedBlobCiphertext({ kind: 'account_profile_transfer', material: { type: 'dataKey', machineKey: TEST_MACHINE_KEY },
+            c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_profile_transfer', material: { type: 'dataKey', machineKey: TEST_MACHINE_KEY },
                 payload: { v: 1, phase: 'active', sourceSettingsVersion: 6, migratedLogicalRevision: 1,
                     inventory: [{ kind: 'account_row', id: inheritedProfileId, revision: 1 }] }, randomBytes: mocks.getRandomBytes }) } };
         const recorded = { t: 'plain', v: { profiles: [{ id: inheritedProfileId }], profileEnabledById: { [inheritedProfileId]: false, anthropic: true },
@@ -458,7 +581,7 @@ describe('classification-aware account settings history restore', () => {
             if (path === '/v2/account/settings/history/6/mutate') return jsonResponse({ status: 'applied' });
             throw new Error(`Unexpected request ${path}`);
         });
-        expect(await normalizeAccountSettingsHistoryAfterTransfer({ credentials: encryptedCredentials, encryption: ENCRYPTION_STUB,
+        expect(await normalizeAccountSettingsHistoryAfterTransfer({ credentials: encryptedCredentials, encryption: HISTORY_ENCRYPTION,
             settingsScope: SETTINGS_SCOPE, destinationAuthority: { activeTransferredRoots: ['profiles'] } })).toEqual({ status: 'complete' });
         const post = mocks.serverFetch.mock.calls.find(([path]) => path === '/v2/account/settings/history/6/mutate');
         expect(JSON.parse(String(post?.[1]?.body)).operation).toEqual({ kind: 'normalize',
@@ -510,6 +633,40 @@ describe('classification-aware account settings history restore', () => {
         }));
         expect(commitPrepared).not.toHaveBeenCalled();
         expect(mocks.serverFetch.mock.calls.filter(([, init]) => init?.method === 'POST')).toEqual([]);
+    });
+
+    it('rebases a space field intent on a CAS winner without losing another entity or a concurrent property', async () => {
+        const space = { ...createDefaultCollectionSpaceV1('sessionWork'), id: 'work', name: 'Work' };
+        const workflow = { ...createDefaultCollectionSpaceV1('workflow'), id: 'flows', name: 'Concurrent flow' };
+        const baseline = { schemaVersion: 2, collectionSpacesV1: { v: 1, spaces: [space] } };
+        const winner = { ...baseline, collectionSpacesV1: { v: 1, spaces: [{ ...space, includeNeedsYouEverywhere: true }, workflow] } };
+        const writes: { expectedVersion: number; content: { t: 'plain'; v: Record<string, unknown> } }[] = [];
+        mocks.serverFetch.mockImplementation(async (path: string, init?: RequestInit) => {
+            if (path === '/v1/account/encryption/currentness') return currentnessResponse('plain');
+            if (path === '/v1/account/encryption') return jsonResponse({ mode: 'plain', updatedAt: 0 });
+            if (path === '/v2/account/settings' && init?.method === 'POST') {
+                writes.push(JSON.parse(String(init.body)));
+                return jsonResponse(writes.length === 1 ? { success: false, error: 'version-mismatch', currentVersion: 8,
+                    currentContent: { t: 'plain', v: winner } } : { success: true, version: 9 });
+            }
+            if (path === '/v2/account/settings') return jsonResponse({ content: { t: 'plain', v: baseline }, version: 7 });
+            throw new Error(`Unexpected request ${path}`);
+        });
+        expect(await syncSettings({ credentials, encryption: null, settingsScope: SETTINGS_SCOPE,
+            pendingSettings: {}, clearPendingSettings: () => {}, oneShotServerSettingsMutation: {
+                expectedSettingsVersion: 7, rebaseOnConflict: true,
+                mutate: raw => {
+                    const result = reduceCollectionSpacesV1(settingsParse(raw).collectionSpacesV1, {
+                        kind: 'collection_space', entityKind: 'sessionWork', mutation: { op: 'edit', spaceId: 'work', changes: { name: 'Renamed' } },
+                    });
+                    if (!result.ok) throw new Error(result.reason);
+                    return { settings: { ...raw, collectionSpacesV1: result.value }, value: result.value };
+                },
+            } })).toMatchObject({ status: 'applied', settingsVersion: 9 });
+        expect(writes.map(write => write.expectedVersion)).toEqual([7, 8]);
+        expect(writes[1]?.content.v.collectionSpacesV1).toEqual({ v: 1, spaces: [
+            { ...space, name: 'Renamed', includeNeedsYouEverywhere: true }, workflow,
+        ] });
     });
 
     it('allows an explicitly prepared empty document and refuses a malformed rebase candidate', async () => {
@@ -596,7 +753,6 @@ describe('classification-aware account settings history restore', () => {
         const post = mocks.serverFetch.mock.calls.find(([path, init]) => path === '/v2/account/settings' && init?.method === 'POST');
         expect(JSON.parse(String(post?.[1]?.body)).content).toEqual({ t: 'plain', v: {
             sessionReplayMaxSeedChars: 120000,
-            machineAdministrationSelectionsV1: { v: 1, pluginExecutionOriginsByPluginId: origins },
             profiles: LATEST_BASELINE.profiles, schemaVersion: ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION,
         } });
     });
@@ -640,14 +796,14 @@ describe('classification-aware account settings history restore', () => {
             expectedVersion: number;
         };
         expect(body).toEqual({ content: { t: 'plain', v: MERGED_BASELINE }, expectedVersion: 7, expectedProfileTransferRevision: 'absent' });
-        expect(mocks.storageState.applySettingsForScope).toHaveBeenCalledWith(
+        expect(mocks.storageState.applySettingsForScope.mock.lastCall?.slice(0, 3)).toEqual([
             SETTINGS_SCOPE,
             expect.objectContaining({
                 sessionTmuxSessionName: 'old-name',
                 preferredLanguage: 'de',
             }),
             8,
-        );
+        ]);
     });
 
     it('passes destination authority into restore so a latest source cannot be reseeded', async () => {
@@ -749,8 +905,11 @@ describe('classification-aware account settings history restore', () => {
             .toHaveLength(1);
     });
 
-    it('opens a plain-recorded snapshot on an e2ee account and reseals the merged document to the current mode', async () => {
+    it('reseals a plain-recorded snapshot to the current E2EE mode when custody is historical', async () => {
+        const encryption = await createEncryptionFromAuthCredentials(credentials);
+        const currentness = createAccountEncryptionCurrentnessFixtureForCredentials(credentials);
         const latestCiphertext = sealAccountScopedBlobCiphertext({
+            writeRule: 'predecessor',
             kind: 'account_settings',
             material: { type: 'dataKey', machineKey: TEST_MACHINE_KEY },
             payload: LATEST_BASELINE,
@@ -760,7 +919,7 @@ describe('classification-aware account settings history restore', () => {
             if (path === '/v1/account/encryption') {
                 return jsonResponse({ mode: 'e2ee', updatedAt: Date.now() });
             }
-            if (path === '/v1/account/encryption/currentness') return currentnessResponse('e2ee');
+            if (path === '/v1/account/encryption/currentness') return jsonResponse({ ...currentness, settingsVersion: 7 });
             if (path === '/v2/account/settings' && (init?.method ?? 'GET') === 'GET') {
                 return jsonResponse({ content: { t: 'encrypted', c: latestCiphertext }, version: 7 });
             }
@@ -780,7 +939,7 @@ describe('classification-aware account settings history restore', () => {
 
         await expect(restoreAccountSettingsFromHistorySnapshot({
             credentials,
-            encryption: ENCRYPTION_STUB,
+            encryption,
             settingsScope: SETTINGS_SCOPE,
             historyVersion: 3,
             expectedSettingsVersion: 7,

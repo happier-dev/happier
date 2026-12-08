@@ -2,11 +2,14 @@ import * as React from 'react';
 
 import type { MachineAgent } from '@/agents/machineAgents/machineAgentTypes';
 import { withAgentInstallJobFailureFeedback } from '@/agents/machineAgents/installJobs/installJobActionFeedback';
+import { ensureMachineAgentInstallJobs } from '@/agents/machineAgents/installJobs/installJobStore';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { openExternalUrl } from '@/utils/url/openExternalUrl';
+import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
+import { useServerScopedMachine } from '@/sync/store/hooks';
 
-import type { MachineAgentRowAction } from './machineAgentPresentation';
+import { canPerformMachineAgentAction, type MachineAgentRowAction } from './machineAgentPresentation';
 import { showAgentSignInTerminalSheet } from './AgentSignInTerminalSheet';
 import { useAgentSignInTerminalHost } from './signInTerminalHost';
 
@@ -21,22 +24,30 @@ export function useMachineAgentRowActions(input: Readonly<{
     machineId: string;
     machineName: string;
     onOpenForm: (agent: MachineAgent) => void;
+    canManage?: boolean;
 }>): (agent: MachineAgent, action: MachineAgentRowAction) => void {
     const terminalHost = useAgentSignInTerminalHost();
     const { serverId, machineId, machineName, onOpenForm } = input;
-    const { binding, execute, isCurrent } = useMountedActionExecution(serverId, { openOnRequest: true });
+    const scopedCanManage = useServerScopedMachine(serverId, machineId, canManageMachine);
+    const canManage = input.canManage ?? scopedCanManage;
+    const { binding, execute, isCurrent } = useMountedActionExecution(serverId);
     return React.useCallback((agent, action) => {
         const target = { serverId, machineId, agentId: agent.agentId, definitionId: agent.definitionId };
+        if (!canPerformMachineAgentAction(agent, action.kind, canManage)) return;
         switch (action.kind) {
             case 'install':
             case 'retry':
             case 'update': {
                 if (!binding?.isCurrent()) return;
+                if (action.kind === 'retry' && agent.job?.readFailure) {
+                    fireAndForget(ensureMachineAgentInstallJobs({ ...target, ...binding.scope }), { tag: 'machineAgentRowAction.refreshJob' });
+                    onOpenForm(agent);
+                    return;
+                }
                 const intent = action.kind === 'retry' ? agent.job?.intent ?? 'install' : action.kind;
                 fireAndForget(withAgentInstallJobFailureFeedback(execute(intent === 'uninstall' ? 'machines.agents.uninstall' : 'machines.agents.install', {
                     machineId, agentId: agent.agentId, ...(agent.definitionId === undefined ? {} : { definitionId: agent.definitionId }),
-                    // Consent is reviewed by the shared Action confirmation before execution.
-                    ...(intent === 'uninstall' ? {} : { intent, consent: { vendorRecipe: agent.install.requiresVendorConsent } }),
+                    ...(intent === 'uninstall' ? {} : { intent }),
                 }), isCurrent), { tag: 'machineAgentRowAction.install' });
                 onOpenForm(agent);
                 return;
@@ -65,5 +76,5 @@ export function useMachineAgentRowActions(input: Readonly<{
                 fireAndForget(openExternalUrl(action.url), { tag: 'machineAgentRowAction.guide' });
                 return;
         }
-    }, [binding, execute, isCurrent, machineId, machineName, onOpenForm, serverId, terminalHost]);
+    }, [binding, canManage, execute, isCurrent, machineId, machineName, onOpenForm, serverId, terminalHost]);
 }

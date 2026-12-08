@@ -1,15 +1,19 @@
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
+import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import axios from 'axios';
 import { buildApprovalExecutionOriginV1, createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
 import nacl from 'tweetnacl';
 import type { PromptLibraryStoredArtifact } from '@happier-dev/protocol/prompts/library/promptLibraryActionOperations';
-import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { ApprovalExecutionOriginV1Schema, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -30,6 +34,7 @@ vi.mock('@/api/machine/fetchAccountMachineReplacements', () => ({
 }));
 
 import { createDaemonExternalActionTargetResolver, createDaemonApprovalExecutionOriginCurrentness } from './daemonExternalActionTargetResolver';
+import { reconcileExternalActionTarget, resolveExternalActionMachineTarget } from './reconcileExternalActionTarget';
 import { encryptSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
 
 const ENCRYPTION_KEY = new Uint8Array(32).fill(7);
@@ -98,6 +103,23 @@ describe('createDaemonExternalActionTargetResolver', () => {
     resetActiveAccountSettingsSnapshotForTests();
   });
 
+  it('accepts an exact explicit spawn Machine through caller selection, ingress and the real locality resolver', async () => {
+    const actionId = 'session.spawn_new' as const;
+    const rawInput = { directory: { kind: 'path', path: '/tmp' },
+      executionTarget: { serverId: 'home', machineId: 'machine-selected' } };
+    const target = { kind: 'machine', machineId: 'machine-selected' } as const;
+    expect(resolveExternalActionMachineTarget({ actionId, rawInput, target, fallbackMachineId: 'machine-ambient' }))
+      .toEqual({ kind: 'ready', machineId: 'machine-selected' });
+    const reconciled = reconcileExternalActionTarget({ actionId, rawInput, target, currentMachineId: 'machine-selected' });
+    expect(reconciled).toMatchObject({ kind: 'ready', target });
+    if (reconciled.kind !== 'ready') throw new Error('Exact Machine reconciliation failed');
+    const resolveTarget = createDaemonExternalActionTargetResolver({ credentials: TOKEN_ONLY_CREDENTIALS });
+    await expect(resolveTarget({ actionId, actionInput: rawInput, target: reconciled.target,
+      currentMachineId: 'machine-selected' })).resolves.toEqual(target);
+    await expect(resolveTarget({ actionId, actionInput: rawInput, target,
+      currentMachineId: 'machine-ambient' })).resolves.toBeNull();
+  });
+
   it('rechecks an Agent-produced private fill approval without requiring public signed-root admission', async () => {
     const currentSession = { ...session('machine-local'), metadata: JSON.stringify({ machineId: 'machine-local' }) };
     mocks.fetchSessionById.mockResolvedValue(currentSession);
@@ -117,9 +139,10 @@ describe('createDaemonExternalActionTargetResolver', () => {
     let approval: ApprovalRequest | null = null;
     const readApproval = (): ApprovalRequest | null => approval;
     await createActionExecutor({
+    readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"computer.secret.fill": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }),
       ...createUnavailableActionTransportDeps(),
       approvalsCreate: async ({ request }) => { approval = request; return { artifactId: 'approval' }; },
-      isActionApprovalRequired: () => false,
+
     }).execute('computer.secret.fill', {
       serverId: 'home', sessionId: currentSession.id, machineId: 'machine-local', purpose: 'Sign in',
       sourceId: 'source', target: { kind: 'window', displayId: 'display', pid: 1, windowId: 2 },
@@ -134,10 +157,10 @@ describe('createDaemonExternalActionTargetResolver', () => {
     expect(captured.executionOriginV1).toMatchObject({ actionId: 'computer.secret.fill', surface: 'agent' });
     expect(await resolveTarget({ actionId: 'computer.secret.fill', target: captured.executionOriginV1.target,
       currentMachineId: 'machine-local' })).not.toBeNull();
-    expect(await isCurrent({ origin: captured.executionOriginV1, request: captured }),
+    expect(await isCurrent({ origin: ApprovalExecutionOriginV1Schema.parse(captured.executionOriginV1), request: captured }),
       JSON.stringify(captured.executionOriginV1)).toBe(true);
     mocks.fetchSessionById.mockResolvedValue({ ...currentSession, metadata: JSON.stringify({ machineId: 'machine-elsewhere' }) });
-    expect(await isCurrent({ origin: captured.executionOriginV1, request: captured })).toBe(false);
+    expect(await isCurrent({ origin: ApprovalExecutionOriginV1Schema.parse(captured.executionOriginV1), request: captured })).toBe(false);
   });
 
   it.each(['automatic', 'explicit', 'unchanged'] as const)('keeps the reviewed shared Session memory target and revision through %s approval replay', async mode => {
@@ -233,7 +256,7 @@ describe('createDaemonExternalActionTargetResolver', () => {
     // This unsigned Agent proposal must not be reclassified as a UI host
     // proposal when a human later decides it (FX35 custody neighbor).
     expect(captured.executionOriginV1).toMatchObject({ surface: 'agent', caller: { kind: 'host' } });
-    expect(await isCurrent({ origin: captured.executionOriginV1, request: captured }),
+    expect(await isCurrent({ origin: ApprovalExecutionOriginV1Schema.parse(captured.executionOriginV1), request: captured }),
       JSON.stringify(captured.executionOriginV1)).toBe(true);
     expect(await executor.execute('approval.request.decide', { artifactId: 'approval', decision: 'approve' }, {
       surface: 'ui', authority: 'present_user', serverId: 'home', actionCaller: { kind: 'host' },
@@ -292,12 +315,67 @@ describe('createDaemonExternalActionTargetResolver', () => {
     await expect(isCurrent({ origin: executionOrigin })).resolves.toBe(false);
   });
 
-  it('rechecks a managed guest Session approval through Home source custody without inventing a guest-local source runner', async () => {
+  it('keeps a signed host child Ask current under its own request ID and the retained root', async () => {
+    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+    const target = { kind: 'machine' as const, machineId: 'controller' };
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-undo-proof', binding: {
+      serverIdentityId: 'srv_home', accountId: 'account-1', custodianAccountId: 'account-1',
+      machineId: 'controller', installationId: 'controller-installation', actionId: 'machines.guard.activity.undo',
+      authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
+      requestId: 'guard-undo', requestEnvelopeDigest: 'c'.repeat(43), target,
+    } });
+    const childInput = { serverId: 'srv_home', machineId: 'controller', terminalKey: 'closed-terminal' };
+    const childOrigin = (actionId: 'machines.terminal.open' | 'machines.guard.activity.undo', actionRequestId: string) =>
+      buildApprovalExecutionOriginV1({ actionId, input: childInput, targetSessionId: null, context: {
+        surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'home-profile',
+        serverIdentityId: 'srv_home', runtimeAccountId: 'account-1', actionRequestId,
+        externalActionTarget: target, externalActionExecutionAuthorization: authorization,
+        signExternalActionApprovalInput: ({ actionId: signedActionId, input, target: signedTarget }) => signExternalActionApprovalInputV1({
+          authorizationToken: authorization.token, actionId: signedActionId, input, target: signedTarget, privateKey: keys.secretKey }),
+      } });
+    const origin = childOrigin('machines.terminal.open', 'guard-undo-child');
+    expect(origin).not.toBeNull();
+    if (!origin) throw new Error('Signed host child approval origin was unavailable');
+    let homeCurrent = true;
+    // Only Home HTTP is substituted; schema, signature and root binding stay real.
+    const verify = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+      expect(url).toBe('https://home.example/v1/actions/machines.guard.activity.undo/execution-authorization/verify');
+      const admitted = homeCurrent && sameStrictJsonValue(body.binding, authorization.binding);
+      return { status: admitted ? 200 : 403, data: admitted ? { ok: true }
+        : { error: 'credential_scope_denied', authorizationRefusal: 'effect_family' } };
+    });
+    const isCurrent = createDaemonApprovalExecutionOriginCurrentness({
+      accountId: 'account-1', machineId: 'controller', serverId: 'home-profile',
+      resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'srv_home', machineId: 'controller' }),
+      resolveTarget: createDaemonExternalActionTargetResolver({ credentials: TOKEN_ONLY_CREDENTIALS }),
+      isAccountCurrent: async () => true,
+      listAccountApiTokens: async () => ({ tokens: [] }), externalActionMachinePublicKey: keys.publicKey,
+      verifyExternalExecutionAuthorization: args => verifyExternalActionExecutionAuthorizationCurrent({ ...args,
+        privateKey: keys.secretKey, installationId: 'controller-installation', serverHttpBaseUrl: 'https://home.example' }),
+    });
+    await expect(isCurrent({ origin, actionInput: childInput })).resolves.toBe(true);
+    // The child signature binds its exact operands; another terminal is not approved.
+    await expect(isCurrent({ origin, actionInput: { ...childInput, terminalKey: 'other' } })).resolves.toBe(false);
+    // The root Action itself still needs its exact admitted request ID.
+    expect(childOrigin('machines.guard.activity.undo', 'guard-undo-child')).toBeNull();
+    homeCurrent = false;
+    verify.mockClear();
+    await expect(isCurrent({ origin, actionInput: childInput })).rejects.toMatchObject({
+      errorCode: 'action_forbidden', error: 'action_forbidden (home_signed_authorization_rejected:effect_family)',
+      failureCause: { phase: 'home.authorization.effect_family', httpStatus: 403 },
+    });
+    expect(verify).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, true])('rechecks a managed guest Session approval through Home source custody without inventing a guest-local source runner (cause=%s)', async hasCause => {
     const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
     const caller = { kind: 'session' as const, sessionId: 'source-session', starterDepth: 1, turnDepth: 2 };
     const causalPermissionAuthority = { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'yolo' as const };
+    const cause = hasCause ? { requestRef: 'authenticated-input', requester: { serverId: 'srv_home', accountId: 'account-1' },
+      persona: { serverId: 'srv_home', sessionId: caller.sessionId }, origin: null } : undefined;
     const sessionActionOrigin = SessionActionRpcOriginV1Schema.parse({ v: 1, caller, sourceTurnId: 'accepted-turn',
-      callerPermissionMode: 'yolo', causalPermissionAuthority, requestId: 'managed-creation' });
+      callerPermissionMode: 'yolo', causalPermissionAuthority, requestId: 'managed-creation',
+      ...(cause ? { actionRequestAttributionV1: cause } : {}) });
     const target = { kind: 'machine' as const, machineId: 'guest' };
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-child-proof', binding: {
       serverIdentityId: 'srv_home', accountId: 'account-1', custodianAccountId: 'account-1',
@@ -317,6 +395,7 @@ describe('createDaemonExternalActionTargetResolver', () => {
       serverIdentityId: 'srv_home', runtimeAccountId: 'account-1', actionRequestId: sessionActionOrigin.requestId,
       externalActionTarget: target, externalActionExecutionAuthorization: authorization,
       callerPermissionMode: 'yolo', causalPermissionAuthority, sessionAgentSpawnPolicyV1: spawnPolicy,
+      ...(sessionActionOrigin.actionRequestAttributionV1 ? { actionRequestAttributionV1: sessionActionOrigin.actionRequestAttributionV1 } : {}),
       sessionInputSource: { sourceSessionId: caller.sessionId, sourceTurnId: sessionActionOrigin.sourceTurnId, via: 'action' },
       signExternalActionApprovalInput: ({ actionId, input, target: signedTarget }) => signExternalActionApprovalInputV1({
         authorizationToken: authorization.token, actionId, input, target: signedTarget, privateKey: keys.secretKey }),
@@ -328,9 +407,11 @@ describe('createDaemonExternalActionTargetResolver', () => {
     let currentPolicy = spawnPolicy;
     // Only Home HTTP and the current identity/permission/settings reads are
     // substituted. Signature verification, source selection and policy stay real.
-    vi.spyOn(axios, 'post').mockImplementation(async url => {
+    const verify = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
       expect(url).toBe('https://home.example/v1/actions/session.spawn_new/execution-authorization/verify');
-      return { status: homeCurrent ? 200 : 403, data: homeCurrent ? { ok: true } : {} };
+      const admitted = homeCurrent && sameStrictJsonValue(body.binding, authorization.binding);
+      return { status: admitted ? 200 : 401, data: admitted ? { ok: true }
+        : { error: 'invalid_token', authorizationRefusal: 'source_after_principal' } };
     });
     const isCurrent = createDaemonApprovalExecutionOriginCurrentness({
       accountId: 'account-1', machineId: 'guest', serverId: 'home-profile',
@@ -348,18 +429,26 @@ describe('createDaemonExternalActionTargetResolver', () => {
     const staleReasons: string[] = [];
     const check = () => isCurrent({ origin, actionInput: spawnInput, reportStale: (reason: string) => { staleReasons.push(reason); } });
     await expect(check()).resolves.toBe(true);
+    // Editable Artifact content cannot replace the original Home-bound cause.
+    await expect(isCurrent({ origin: { ...origin, actionRequestAttributionV1: {
+      requestRef: 'forged-input', requester: { serverId: 'srv_home', accountId: 'other-person' },
+      persona: { serverId: 'srv_home', sessionId: caller.sessionId }, origin: null,
+    } }, actionInput: spawnInput })).resolves.toBe(false);
     homeCurrent = false;
-    await expect(check()).resolves.toBe(false);
+    verify.mockClear();
+    const reportStale = vi.fn();
+    await expect(isCurrent({ origin, actionInput: spawnInput, reportStale })).resolves.toBe(false);
+    expect(reportStale).toHaveBeenCalledWith('session_changed');
+    expect(verify).toHaveBeenCalledTimes(1);
     homeCurrent = true;
     permission = 'default';
     await expect(check()).resolves.toBe(false);
     permission = 'yolo';
-    currentPolicy = { ...spawnPolicy, allowCrossMachine: false };
+    currentPolicy = { ...spawnPolicy, machineReach: { kind: 'own_machine' } };
     await expect(check()).resolves.toBe(false);
     expect(staleReasons.at(-1)).toBe('spawn_policy_changed');
     currentPolicy = spawnPolicy;
-    // A signed Session invocation without the managed-child tuple still needs
-    // its incumbent local source owner; Home signature alone is not a waiver.
+    // Home refuses a supplied binding that drops the signed managed-child tuple.
     await expect(isCurrent({ origin: { ...origin, externalActionExecutionAuthorization: {
       ...authorization, binding: { ...authorization.binding, managedContinuation: undefined },
     } }, actionInput: spawnInput })).resolves.toBe(false);
@@ -394,12 +483,15 @@ describe('createDaemonExternalActionTargetResolver', () => {
     mocks.fetchSessionById.mockResolvedValue(session('machine-local'));
     const resolver = createDaemonExternalActionTargetResolver({ credentials: TOKEN_ONLY_CREDENTIALS });
 
+    const admittedMachines: string[] = [];
     await expect(resolver({
       actionId: 'session.open',
       target: { kind: 'session', sessionId: 'c111111111111111111111111' },
       currentMachineId: 'machine-local',
+      onAdmittedSessionMachine: machineId => admittedMachines.push(machineId),
       signal,
     })).resolves.toEqual({ kind: 'session', sessionId: 'c111111111111111111111111' });
+    expect(admittedMachines).toEqual(['machine-local']);
 
     expect(mocks.fetchSessionById).toHaveBeenCalledWith({
       token: 'daemon-token',
@@ -464,10 +556,13 @@ describe('createDaemonExternalActionTargetResolver', () => {
     mocks.fetchAccountMachineReplacements.mockResolvedValue([]);
     const resolver = createDaemonExternalActionTargetResolver({ credentials: TOKEN_ONLY_CREDENTIALS });
 
+    const admittedMachines: string[] = [];
     await expect(resolver({
       actionId: 'session.open',
       target: { kind: 'session', sessionId: 'c111111111111111111111111' },
       currentMachineId: 'machine-local',
+      onAdmittedSessionMachine: machineId => admittedMachines.push(machineId),
     })).resolves.toBeNull();
+    expect(admittedMachines).toEqual([]);
   });
 });

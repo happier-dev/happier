@@ -1,13 +1,21 @@
 import * as React from 'react';
 import renderer, { act } from 'react-test-renderer';
 import { Text } from 'react-native';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { PluginUiResourceSnapshot } from '@happier-dev/plugin-ui/hostApi';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { PluginUiResourceSnapshot, PluginUiResourceProjection as PluginUiResourceValueProjection } from '@happier-dev/plugin-ui/hostApi';
+import type { Disposable, PluginAccountApi } from '@happier-dev/plugin-sdk';
+import type { PluginActionReadInvalidation } from '@happier-dev/plugin-sdk/actions';
+import { definePlugin, PluginError } from '@happier-dev/plugin-sdk';
+import { parsePluginManifest } from '@happier-dev/plugin-sdk/manifest';
+import type { PluginDynamicResourceRuntime } from '@happier-dev/plugin-sdk/resources';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
+import { installNativeRuntimeFetchBoundaryForTest } from '@/dev/testkit/harness/nativeRuntimeFetch';
+import { createPluginAccountResourceClient } from './pluginAccountResourceClient';
 import { createPluginSurfaceActionHostApi } from './pluginSurfaceActionDispatch';
 import { createCanonicalPluginReactNativeHostApiAdapter } from '@/components/plugins/reactNative/hostApi';
 import { createPluginSurfaceContextFixture } from '@/dev/testkit/fixtures/pluginSurfaceContextFixture';
@@ -18,12 +26,17 @@ import { widgetProjectionOf, widgetInstalledPackage, widgetExecutionOrigin } fro
 import { AppShellPluginUiProjectionValueProvider } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { unionPluginUiProjections } from '@/sync/domains/plugins/ui/projectionUnion';
 import { createBoundPluginSurfaceController } from './boundPluginSurfaceController';
-import { createPluginContextualResourceReadClient, createPluginSurfaceResourceReadHandler } from './pluginSurfaceResourceRead';
+import { createPluginContextualResourceReadClient, createPluginSurfaceResourceReadHandler, readPluginResourceStoreSnapshot } from './pluginSurfaceResourceRead';
 import { createPluginContextualResourceWatchClient, createPluginSurfaceResourceWatchHandlers } from './pluginSurfaceResourceWatch';
 import { DeclarativeWidgetDocument } from '@/components/widgets/DeclarativeWidgetDocument';
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
-import { PluginDeclarativeDocumentV1Schema, createWorkBoardV1, buildWorkBoardWidgetKeyV1, type WorkBoardWidgetPlacementV1 } from '@happier-dev/protocol';
+import { renderHook } from '@/dev/testkit/hooks/renderHook';
+import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plugins/ui';
+import { resolveRightSidebarPluginTabs } from '@/components/appShell/rightSidebar/rightSidebarPluginTabs';
+import { PluginRightSidebarCountState, readPluginRightSidebarCount, pluginRightSidebarCountHasContent } from '@/components/appShell/rightSidebar/rightSidebarPluginCount';
+import { PluginDeclarativeDocumentV1Schema} from '@happier-dev/protocol/plugins/contributions/ui/declarative-document-authoring';
+import { createWorkBoardV1, buildWorkBoardWidgetKeyV1, type WorkBoardWidgetPlacementV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import { BoardCanvas, type BoardCanvasWidgetRender } from '@/components/boards/canvas/BoardCanvas';
 import { projectBoardMembership } from '@/components/boards/model/boardMembership';
 import { createEntityDragDropRuntime } from '@/components/ui/treeDragDrop/entityDragDropRuntime';
@@ -35,6 +48,437 @@ import { WidgetSnapshotConfirmPanel } from '@/components/widgets/definitions/Wid
 import { t } from '@/text';
 import { normalizePluginInstalledUiDeclarations } from '@/sync/domains/plugins/ui/projection';
 import { WidgetDefinitionV1Schema } from '@happier-dev/protocol/widgets/widgetDefinitionV1';
+import { RightSidebarActionRail } from '@/components/appShell/rightSidebar/RightSidebarActionRail';
+import { Modal } from '@/modal';
+import type { NavigationPlacementPreferences } from '@/sync/domains/settings/navigationPlacement';
+import type { PluginUiPhysicalSurfacePlacementProjection } from '@/sync/domains/plugins/ui/projection';
+import { resolvePluginSidebarResourceContext } from './pluginSurfaceMountBinding';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { publishCommittedAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
+import type { PluginUiProjectionModel, PluginUiResourceProjection } from '@/sync/domains/plugins/ui/projection';
+import { selectPluginRightSidebarTabPlacements } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
+import { readProjectWidgetAreaContextV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
+import { createPluginMountedResourceDemand } from './pluginMountedResourceDemand';
+import { ServiceColumnResourceBatch, ServiceColumnResources, useServiceColumnValue, type ServiceColumnDemand, type ServiceColumnValue } from '@/components/projects/deployments/ServiceColumnResources';
+import { admitPluginListFilterFieldV1, PluginServiceListFieldResourceInputV1Schema } from '@happier-dev/plugin-sdk/ui';
+import { createServiceColumnSource } from '../../../../../../packages/plugin-sdk/fixtures/external-targeted-packages/list-extension-source';
+import { createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
+import { derivePluginDaemonContributionRegistrationRights } from '@happier-dev/protocol/plugins/contributions/catalog';
+import { createPluginRegistrationScope } from '@/sync/domains/plugins/registrationScope';
+import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/ui/declarationProjection';
+import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
+import { DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1, DATABASE_CAPTURE_RESOURCE_REF_V1, DATABASE_PLUGIN_ID_V1, TELEMETRY_REQUESTS_WINDOW_MS_V1 } from '@happier-dev/database-protocol';
+import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
+import { projectTelemetryCaptureResourceDemandV1 } from '@happier-dev/protocol/daemon/machineServiceLogsResource';
+
+it.each([
+    { case: 'mounts at most two added Services byline facts at phone width and reads their scalars without trends', wideColumn: false, keyed: true },
+    { case: 'folds a drawn Services column into one byline fact and drops its history demand', wideColumn: true, keyed: false },
+    { case: 'shows the same keyed Services fact in a column and a folded byline when another scalar shares the Resource', wideColumn: true, keyed: true },
+])('$case', async ({ wideColumn, keyed }) => {
+    const requests: unknown[] = [];
+    const harness = await createPortableAccountResourceHarness({
+        read({ context }) {
+            if (context.kind !== 'surface') throw new Error('Expected Services surface');
+            const input = PluginServiceListFieldResourceInputV1Schema.parse(context.launchInput);
+            requests.push(input);
+            return JSON.stringify({ items: input.environmentIds.map(environmentId => ({
+                environmentId, value: keyed ? 38 : 1234.567, facts: {
+                    ...(keyed ? { latency: { value: 1234.567 } } : {}), errors: { value: 7 }, issues: { value: 9 },
+                },
+            })) });
+        },
+        observe() { return { dispose() {} }; },
+    }, {}, 'surface');
+    const { DeploymentEnvironmentRows, SERVICES_APPS_COLLECTION_ID } = await import('@/components/projects/deployments/DeploymentEnvironmentRows');
+    const { scope } = harness.account.lifetime;
+    const manifest = PluginManifestV2Schema.parse(definePlugin({
+        id: harness.pluginId, version: '1.0.0',
+        ui: { listExtensions: { facts: { entity: 'service',
+            filterFields: [
+                { id: 'latency', title: 'Latency', value: { kind: 'number' as const, unit: 'ms' },
+                    ...(wideColumn ? { column: { width: 128, priority: 20 } } : {}) },
+                { id: 'errors', title: 'Errors', value: { kind: 'number' as const, unit: '{issue}' } },
+                { id: 'issues', title: 'Issues', value: { kind: 'number' as const, unit: '{issue}' } },
+            ].map(field => ({ ...field, byline: true, source: { resource: 'status' } })),
+        } } },
+    }).manifest);
+    const declarations = normalizePluginInstalledUiDeclarations(projectPluginPortableUiDeclarationsV1(manifest), undefined,
+        widgetInstalledPackage(harness.pluginId, 'Service facts'));
+    const projection = { ...declarations, resourcesById: harness.input.resourcesById };
+    const unpublish = publishCommittedAppShellPluginUiProjection(() => projection);
+    const screen = await renderScreen(<AppShellPluginUiProjectionValueProvider value={{
+        pluginUiProjection: projection, accountLifetime: harness.account.lifetime, pluginBrowserProjection: null,
+        phase: 'current', interactionEnabled: true, serverId: scope.serverId, machineId: null, platform: 'web',
+        clientExecutableActivation: { status: 'ready' }, reloadConnectedAccountProjection() {}, reloadClientExecutables() {},
+    }}>
+        <DeploymentEnvironmentRows testID="phone-services" accessibilityLabel="Services" serverId={scope.serverId}
+            lifetime={harness.account.lifetime} columns={{ collectionId: SERVICES_APPS_COLLECTION_ID }} items={[{
+                environment: createDeploymentEnvironmentHeaderV1({ id: 'env-phone', serverId: scope.serverId }),
+                currentDeployment: { ...createDeploymentReceiptHeaderV1({ state: 'succeeded' }), commitSubject: 'Ship the storefront' },
+                title: 'Storefront',
+            }]} />
+    </AppShellPluginUiProjectionValueProvider>);
+    try {
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Issues 9'));
+        if (wideColumn) {
+            const field = buildQualifiedPluginContributionKey({ pluginId: harness.pluginId, localId: 'latency' });
+            expect(screen.findByTestId(`phone-services.row.env-phone:column:${field}`)).not.toBeNull();
+            expect(screen.getTextContent()).not.toMatch(/Latency\s+1[.,\s]/u);
+            expect(screen.findAll(node => typeof node.props.accessibilityLabel === 'string'
+                && node.props.accessibilityLabel.includes('Latency')
+                && /1[,\s]?234[.,]567/u.test(node.props.accessibilityLabel)).length).toBeGreaterThan(0);
+        }
+        await act(async () => {
+            screen.findHostByTestId('phone-services.table:stage')!.props.onLayout({ nativeEvent: { layout: { width: 390, height: 640 } } });
+        });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Latency'));
+        expect(screen.getTextContent()).toContain('Ship the storefront');
+        expect(screen.getTextContent()).toContain('Errors 7');
+        expect.soft(screen.getTextContent()).not.toContain('Issues 9');
+        expect.soft(screen.findAll(node => typeof node.props.accessibilityLabel === 'string'
+            && node.props.accessibilityLabel.includes('Latency')
+            && /1[,\s]?234[.,]567/u.test(node.props.accessibilityLabel)).length).toBeGreaterThan(0);
+        // The folded fact's full readout (value, unit, source) is held above the finger for a long press, then let go.
+        const latency = `phone-services.row.env-phone:byline:${buildQualifiedPluginContributionKey({ pluginId: harness.pluginId, localId: 'latency' })}`;
+        await act(async () => { screen.findHostByTestId(latency)!.props.onLongPress(); });
+        await vi.waitFor(() => expect(screen.findByTestId(`${latency}-tooltip`)).not.toBeNull());
+        const readout = screen.findAll(node => node.props.testID === `${latency}-tooltip` && typeof node.props.label === 'string')[0];
+        expect(readout?.props.label).toMatch(/^Latency 1[,\s]?234[.,]567 ms · Service facts/u);
+        await act(async () => { screen.findHostByTestId(latency)!.props.onPressOut(); });
+        expect(screen.findByTestId(`${latency}-tooltip`)).toBeNull();
+        const request = { entity: 'service', serverId: scope.serverId, environmentIds: ['env-phone'] };
+        await vi.waitFor(() => expect(requests).toEqual([...(wideColumn ? [request] : []), { ...request, includeTrend: false }]));
+    } finally { await screen.unmount(); unpublish(); await harness.dispose(); }
+});
+
+it('collects only mounted Services fields into one Resource batch and releases hidden fields', async () => {
+    let reads = 0;
+    let observers = 0;
+    const batches: string[][] = [];
+    const harness = await createPortableAccountResourceHarness({
+        read(options) {
+            reads++;
+            if (options.context.kind !== 'surface') throw new Error('Expected Services surface');
+            const { environmentIds: ids } = PluginServiceListFieldResourceInputV1Schema.parse(options.context.launchInput);
+            batches.push(ids);
+            return JSON.stringify({ items: ids.map((environmentId, index) => ({ environmentId, value: index })) });
+        },
+        observe() { observers++; return { dispose() { observers--; } }; },
+    }, {}, 'surface');
+    const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
+    const projection = { ...EMPTY_PLUGIN_UI_PROJECTION, resourcesById: harness.input.resourcesById,
+        installedPackagesById: { [harness.pluginId]: widgetInstalledPackage(harness.pluginId, 'Public service fields') } };
+    const unpublish = publishCommittedAppShellPluginUiProjection(() => projection);
+    const admitted = admitPluginListFilterFieldV1({ pluginId: harness.pluginId, factKeys: new Set(), field: {
+        id: 'requests', title: 'Requests', source: { resource: 'status' }, value: { kind: 'number', unit: '{request}' },
+    } });
+    if (admitted.kind !== 'admitted') throw new Error('Expected public number field');
+    const { field } = admitted;
+    const ids = Array.from({ length: 40 }, (_, index) => `environment-${index}`);
+    function Cell(props: Readonly<{ id: string; collector: string | null }>) {
+        const value = useServiceColumnValue({ environmentId: props.id, collectorMachineId: props.collector,
+            pluginId: harness.pluginId, field });
+        return <Text testID={props.id}>{String(value?.value ?? 'unknown')}</Text>;
+    }
+    function App(props: Readonly<{ shown: boolean; collectors?: boolean }>) {
+        return <PluginContextualResourceStoreProvider><ServiceColumnResources projection={projection} lifetime={harness.account.lifetime}>
+            {props.shown ? ids.map((id, index) => <Cell key={id} id={id} collector={props.collectors ? `machine-${index % 2}` : null} />) : null}
+        </ServiceColumnResources></PluginContextualResourceStoreProvider>;
+    }
+    const screen = await renderScreen(<App shown={false} />);
+    try {
+        expect(reads).toBe(0);
+        await act(async () => { screen.tree.update(<App shown />); });
+        await vi.waitFor(() => expect(screen.findByTestId(ids[0]!)?.props.children).toBe('0'));
+        expect(reads).toBe(1);
+        expect(batches[0]).toHaveLength(40);
+        expect(observers).toBe(1);
+        await act(async () => { screen.tree.update(<App shown={false} />); });
+        await vi.waitFor(() => expect(observers).toBe(0));
+        expect(reads).toBe(1);
+        await act(async () => { screen.tree.update(<App shown collectors />); });
+        await vi.waitFor(() => expect(reads).toBe(2));
+        expect(batches[1]).toEqual(batches[0]);
+        expect(observers).toBe(1);
+        await screen.unmount();
+        await vi.waitFor(() => expect(observers).toBe(0));
+        expect(machineResourceRpc.read).not.toHaveBeenCalled();
+    } finally { await screen.unmount(); unpublish(); await harness.dispose(); }
+});
+
+it.each([true, false])('publishes the selected collector’s Services snapshot with trend demand %s', async includeTrend => {
+    installLiveResourceRpc();
+    const account = await createAccountLifetime({ accountId: 'service-collector' });
+    const { scope } = account.lifetime;
+    const resource = { pluginId: DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId, localId: DATABASE_CAPTURE_RESOURCE_REF_V1.contributionId };
+    const fieldId = includeTrend ? 'requests' : 'http-p95';
+    const admitted = admitPluginListFilterFieldV1({ pluginId: resource.pluginId, factKeys: new Set(), field: {
+        id: fieldId, title: fieldId, source: { resource: resource.localId },
+        value: { kind: 'number', unit: includeTrend ? '{request}' : 'ms' },
+        ...(includeTrend ? {} : { byline: true }),
+    } });
+    if (admitted.kind !== 'admitted') throw new Error('Expected public number field');
+    const owner = createPluginMountedResourceDemand<ServiceColumnDemand, ServiceColumnValue>();
+    const environmentIds = ['app', 'neighbor'];
+    const demands = environmentIds.map(environmentId => ({ key: environmentId, environmentId,
+        collectorMachineId: 'machine-1', field: admitted.field, resource, includeTrend }));
+    const release = demands.map(demand => owner.mount(demand.key, demand));
+    const launchInput = { entity: 'service', serverId: scope.serverId, environmentIds,
+        ...(includeTrend ? {} : { includeTrend: false }) };
+    const exact = { ...binding(account.lifetime), pluginId: resource.pluginId,
+        context: { kind: 'surface' as const, mountInstanceKey: 'services', launchInput } };
+    machineResourceRpc.read.mockResolvedValue({ supported: true,
+        result: { ok: false, reason: 'unavailable', code: 'deployment_target_role_unavailable' } });
+    const until = 1795772248737;
+    const start = 1795772245827;
+    const fractionalEnd = 1795772247409.9998;
+    const rows = [5, 1].map((value, index) => {
+        const provenance = { basis: 'metric_points', producers: [{ serviceName: 'DBW R4 control', serviceVersion: 'R4 control' }],
+            window: { since: until - TELEMETRY_REQUESTS_WINDOW_MS_V1, until }, observedWindow: { since: start, until },
+            completeness: 'complete', reasons: ['missing_intervals'] };
+        return { environmentId: environmentIds[index], value, provenance,
+            facts: { 'http-p95': { value: index === 0 ? 4750 : 2000, provenance } },
+            trend: includeTrend ? (index === 0 ? [{ at: 1795772245844, value: 1 }, { at: fractionalEnd, value: 1 },
+                { at: fractionalEnd, value: 1 }, { at: until, value: 2 }] : [{ at: until, value }]) : [] };
+    });
+    const result = { ...resourceResponse('a').result, resource, bytesBase64: Buffer.from(JSON.stringify({ items: rows })).toString('base64') };
+    const transport = await import('@/sync/api/externalActionAccountTransport');
+    const followEnded = createDeferred<void>();
+    const original = vi.spyOn(transport, 'executeOriginalAccountMachineAction').mockImplementation(async request => {
+        const continuation = request.resourceContinuation;
+        if (!continuation || continuation.params.resource.hostRead !== 'telemetry.capture') throw new Error('Expected collector continuation');
+        expect(projectTelemetryCaptureResourceDemandV1(continuation.params.resource)).toEqual(launchInput);
+        if (continuation.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ) return { ok: true, result };
+        if (continuation.method !== RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN) throw new Error('Expected a pushed subscription');
+        const opened = watchOpenResponse(continuation.params.subscriptionId, 'a').result;
+        request.onHostResourceFrame?.(opened);
+        const signal = request.signal!;
+        if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+        followEnded.resolve(undefined);
+        return { ok: true, result: opened };
+    });
+    const screen = await renderScreen(<PluginContextualResourceStoreProvider><ServiceColumnResourceBatch owner={owner}
+        demands={demands} binding={exact} resource={resource} /></PluginContextualResourceStoreProvider>);
+    try {
+        await vi.waitFor(() => expect(owner.read('app')?.value).toBe(includeTrend ? 5 : 4750));
+        expect(owner.read('neighbor')?.value).toBe(includeTrend ? 1 : 2000);
+        expect(owner.read('app')?.trend?.map(point => point.at) ?? []).toEqual(includeTrend ? [1795772245844, fractionalEnd, fractionalEnd, until] : []);
+        await vi.waitFor(() => expect(original.mock.calls.map(([request]) => request.resourceContinuation?.method).sort()).toEqual([
+            RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ, RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN,
+        ].sort()));
+        expect(machineResourceRpc.read).not.toHaveBeenCalled();
+        expect(machineResourceRpc.next).not.toHaveBeenCalled();
+        await screen.unmount();
+        await followEnded.promise;
+    } finally { await screen.unmount(); release.forEach(dispose => dispose()); original.mockRestore(); }
+});
+
+it('opens the mounted Workbench Queries host watch before one signed baseline and ends it on mount retirement', async () => {
+    installLiveResourceRpc();
+    const account = await createAccountLifetime({ accountId: 'workbench-requester' });
+    const { scope } = account.lifetime;
+    const fixture = createDatabaseDescriptorV1Fixture().target;
+    const action = parseQualifiedPluginActionId(DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1);
+    if (fixture.kind !== 'worktree' || fixture.workspace.kind === 'managed' || !action) throw new Error('Expected a local database and Queries Action');
+    const databaseTarget = { ...fixture, accountId: scope.accountId, workspace: { ...fixture.workspace, serverId: scope.serverId } };
+    const { machineId, workspaceId } = databaseTarget.workspace;
+    const input = projectNativeJsonValueForTransport({ databaseTarget, page: { limit: 20 }, source: {
+        kind: 'worktree', serverId: scope.serverId, machineId, workspaceId, projectId: databaseTarget.projectKey,
+    } });
+    const reference = { hostRead: 'telemetry.capture' as const, input: { action, input } };
+    const resource = { pluginId: DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId, localId: DATABASE_CAPTURE_RESOURCE_REF_V1.contributionId };
+    const transport = await import('@/sync/api/externalActionAccountTransport');
+    const methods: string[] = [];
+    let publish: (() => void) | undefined;
+    let watchSignal: AbortSignal | undefined;
+    const ended = createDeferred<void>();
+    let marker = 'a';
+    const signed = vi.spyOn(transport, 'executeOriginalAccountMachineAction').mockImplementation(async request => {
+        const continuation = request.resourceContinuation;
+        if (!continuation || continuation.params.resource.hostRead !== 'telemetry.capture') throw new Error('Expected signed Capture Resource');
+        expect(continuation.params.machineId).toEqual(machineId);
+        expect(projectTelemetryCaptureResourceDemandV1(continuation.params.resource)).toEqual({ view: 'queries', input });
+        methods.push(continuation.method);
+        if (continuation.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ) {
+            return { ok: true, result: { ...resourceResponse(marker).result, resource, bytesBase64: Buffer.from(marker).toString('base64') } };
+        }
+        if (continuation.method !== RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN) throw new Error('Expected a pushed watch');
+        const { subscriptionId } = continuation.params;
+        const opened = watchOpenResponse(subscriptionId, marker).result;
+        publish = () => request.onHostResourceFrame?.(invalidatedResponse(subscriptionId, marker).result);
+        request.onHostResourceFrame?.(opened);
+        watchSignal = request.signal;
+        if (!watchSignal?.aborted) await new Promise<void>(resolve => watchSignal?.addEventListener('abort', () => resolve(), { once: true }));
+        ended.resolve(undefined);
+        return { ok: true, result: opened };
+    });
+    const controller = createBoundPluginSurfaceController({ facts: {
+        pluginId: DATABASE_PLUGIN_ID_V1, contributionId: 'database-workbench', surfaceId: 'workbench-queries-native',
+        placement: 'appSurface', platform: 'web', channel: 'internal', resourceScope: [],
+        accountLifetime: account.lifetime, machineId, serverId: scope.serverId, occurrenceId: 'workbench-occurrence',
+        interactionEnabled: true, daemonInteractionEnabled: true,
+    } });
+    try {
+        const entry = controller.resourceStore?.getEntry(reference);
+        if (!entry) throw new Error('Expected mounted Workbench Resource store');
+        expect(methods).toEqual([]);
+        const read = () => entry.getSnapshot().value?.digest;
+        const release = entry.subscribe(() => {}, true);
+        await vi.waitFor(() => expect(read()).toEqual(resourceResponse('a').result.digest));
+        expect(methods).toEqual([RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN, RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ]);
+        const releasePeer = entry.subscribe(() => {}, true);
+        release();
+        expect(watchSignal?.aborted).toBe(false);
+        marker = 'b';
+        publish?.();
+        await vi.waitFor(() => expect(read()).toEqual(resourceResponse('b').result.digest));
+        expect(methods).toEqual([RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN, RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ,
+            RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ]);
+        controller.dispose();
+        await ended.promise;
+        expect(watchSignal?.aborted).toBe(true);
+        expect(entry.getSnapshot().error?.code).toBe('plugin_surface_retired');
+        releasePeer();
+        expect(machineResourceRpc.read).not.toHaveBeenCalled();
+        expect(machineResourceRpc.next).not.toHaveBeenCalled();
+    } finally { controller.dispose(); signed.mockRestore(); }
+});
+
+it('batches mounted Services subjects once at the real Resource boundary and preserves measured zero and missing rows', async () => {
+    installLiveResourceRpc();
+    const account = await createAccountLifetime({ accountId: 'service-columns' });
+    let fixtureReads = 0;
+    const selectedValues = { zero: 0, busy: 7, outside: 23 };
+    const fixture = createServiceColumnSource(() => fixtureReads++, selectedValues);
+    const parsed = parsePluginManifest(fixture.manifest);
+    if (!parsed.ok) throw new Error(JSON.stringify(parsed.diagnostics));
+    const registration = createPluginRegistrationScope({ pluginId: fixture.manifest.id, target: { realm: 'daemon' },
+        rights: derivePluginDaemonContributionRegistrationRights(parsed.manifest.contributes) });
+    await fixture.activate(registration.api);
+    const producer = registration.commit().find(row => row.family === 'resources');
+    if (!producer || producer.family !== 'resources') throw new Error('Expected public Resource registration');
+    const field = parsed.manifest.contributes?.ui?.listExtensions?.[0]?.filterFields?.[0];
+    const admitted = admitPluginListFilterFieldV1({ pluginId: fixture.manifest.id, factKeys: new Set(), field });
+    if (admitted.kind !== 'admitted') throw new Error('Expected public number field');
+    const owner = createPluginMountedResourceDemand<ServiceColumnDemand, ServiceColumnValue>();
+    const demands = ['zero', 'busy', 'missing'].map(environmentId => ({ key: environmentId, environmentId,
+        collectorMachineId: 'machine-1', field: admitted.field, resource: { pluginId: fixture.manifest.id, localId: producer.localId }, includeTrend: true }));
+    const releases = demands.map(demand => owner.mount(demand.key, demand));
+    const exact = { ...binding(account.lifetime), pluginId: fixture.manifest.id, context: { kind: 'surface' as const, mountInstanceKey: 'services',
+        launchInput: { entity: 'service', serverId: account.lifetime.scope.serverId, environmentIds: demands.map(demand => demand.environmentId) } } };
+    let unavailable = false;
+    let malformed = false;
+    machineResourceRpc.read.mockImplementation(async () => {
+        if (unavailable) return { supported: true, result: { ok: false, reason: 'unavailable', code: 'plugin_resource_unavailable' } };
+        if (malformed) {
+            const response = resourceResponse('d');
+            return { ...response, result: { ...response.result, resource: demands[0]!.resource, kind: 'asset',
+                bytesBase64: Buffer.from(JSON.stringify({ items: [{ environmentId: 'busy', value: { malformed: true } }] })).toString('base64') } };
+        }
+        const bytes = await producer.value.read(createTestResourceInvocationContext({ context: exact.context }));
+        const response = resourceResponse(selectedValues.busy === 7 ? 'a' : 'b');
+        return { ...response, result: { ...response.result,
+            resource: demands[0]!.resource, kind: 'asset', bytesBase64: Buffer.from(typeof bytes === 'string' ? new TextEncoder().encode(bytes) : bytes).toString('base64') } };
+    });
+    const screen = await renderScreen(<PluginContextualResourceStoreProvider><ServiceColumnResourceBatch owner={owner}
+        demands={demands} binding={exact} resource={demands[0]!.resource} /></PluginContextualResourceStoreProvider>);
+    const notifyBusy = vi.fn();
+    const notifyZero = vi.fn();
+    const unsubscribeBusy = owner.subscribe('busy', notifyBusy);
+    const unsubscribeZero = owner.subscribe('zero', notifyZero);
+    try {
+        await vi.waitFor(() => expect(owner.read('busy')?.value).toBe(7));
+        expect(owner.read('zero')?.value).toBe(0);
+        expect(owner.read('zero')).toEqual({
+            value: 0,
+            provenance: {
+                basis: 'metric_points',
+                producers: [{ serviceName: 'acme-web', serviceVersion: '1.0.0' }],
+                window: { since: 0, until: 100 },
+                observedWindow: { since: 10, until: 90 },
+                completeness: 'partial',
+                reasons: ['missing_intervals'],
+            },
+            trend: [{ at: 50, value: null }, { at: 100, value: 0 }],
+        });
+        expect(owner.read('missing')?.value).toBeNull();
+        expect(machineResourceRpc.read).toHaveBeenCalledTimes(1);
+        expect(fixtureReads).toBe(1);
+        expect(machineResourceRpc.read.mock.calls[0]?.[1].context.launchInput.environmentIds).toEqual(['zero', 'busy', 'missing']);
+        expect(owner.read('outside')).toBeNull();
+        const freshnessId = `services.columns.${fixture.manifest.id}.${producer.localId}.machine-1.freshness`;
+        expect(screen.findByTestId(freshnessId)).toBeNull();
+        const refresh = async () => {
+            const lease = acquirePluginContextualResourceStore(exact)!;
+            try {
+                const entry = lease.store.getEntry(demands[0]!.resource);
+                await act(async () => { await entry.refresh(); });
+                return entry.getSnapshot();
+            } finally { lease.dispose(); }
+        };
+        notifyBusy.mockClear();
+        notifyZero.mockClear();
+        selectedValues.outside++;
+        await refresh();
+        expect(notifyBusy).not.toHaveBeenCalled();
+        expect(notifyZero).not.toHaveBeenCalled();
+        malformed = true;
+        const invalid = await refresh();
+        expect(invalid).toMatchObject({ digest: resourceResponse('d').result.digest, freshness: 'fresh' });
+        expect(invalid.error).toBeUndefined();
+        await vi.waitFor(() => expect(screen.findHostByTestId(`${freshnessId}-action`)).not.toBeNull());
+        expect(owner.read('busy')?.value).toBe(7);
+        malformed = false;
+        unavailable = true;
+        await act(async () => { await screen.findHostByTestId(`${freshnessId}-action`)!.props.onPress(); });
+        await vi.waitFor(() => expect(screen.findByTestId(freshnessId)).not.toBeNull());
+        expect(owner.read('busy')?.value).toBe(7);
+        unavailable = false;
+        selectedValues.busy++;
+        await act(async () => { await screen.findHostByTestId(`${freshnessId}-action`)!.props.onPress(); });
+        await vi.waitFor(() => expect(owner.read('busy')?.value).toBe(8));
+        expect(screen.findByTestId(freshnessId)).toBeNull();
+        expect(owner.read('zero')?.value).toBe(0);
+        expect(notifyBusy).toHaveBeenCalledTimes(1);
+        expect(notifyZero).not.toHaveBeenCalled();
+        expect(machineResourceRpc.read).toHaveBeenCalledTimes(5);
+        // Adding a mounted Environment changes this collector's admitted occurrence while the original cell stays mounted.
+        const replacement = { ...exact, context: { ...exact.context, launchInput: { ...exact.context.launchInput,
+            environmentIds: [...exact.context.launchInput.environmentIds, 'new-environment'] } } };
+        const added = { ...demands[0]!, key: 'new-environment', environmentId: 'new-environment' };
+        releases.push(owner.mount(added.key, added));
+        machineResourceRpc.read.mockResolvedValue({ supported: true,
+            result: { ok: false, reason: 'unavailable', code: 'plugin_resource_unavailable' } });
+        await screen.update(<PluginContextualResourceStoreProvider><ServiceColumnResourceBatch owner={owner}
+            demands={[...demands, added]} binding={replacement} resource={demands[0]!.resource} /></PluginContextualResourceStoreProvider>);
+        await vi.waitFor(() => expect(machineResourceRpc.read.mock.calls.length).toBeGreaterThanOrEqual(6));
+        expect.soft(owner.read('busy')?.value).toBe(8);
+        const empty = resourceResponse('c');
+        machineResourceRpc.read.mockResolvedValue({ ...empty, result: { ...empty.result,
+            resource: demands[0]!.resource, kind: 'asset', bytesBase64: Buffer.from(JSON.stringify({ items: [] })).toString('base64') } });
+        const beforeEmpty = machineResourceRpc.read.mock.calls.length;
+        const replacementLease = acquirePluginContextualResourceStore(replacement)!;
+        try { await act(async () => { await replacementLease.store.getEntry(demands[0]!.resource).refresh(); }); }
+        finally { replacementLease.dispose(); }
+        expect(machineResourceRpc.read.mock.calls.length).toBeGreaterThan(beforeEmpty);
+        await vi.waitFor(() => expect(owner.read('busy')?.value).toBeNull());
+        await screen.unmount();
+        releases.forEach(release => release());
+        await vi.waitFor(() => expect(machineResourceRpc.close).toHaveBeenCalledTimes(2));
+        expect([...owner.demands()]).toEqual([]);
+        expect(owner.read('zero')).toBeNull();
+    } finally {
+        unsubscribeBusy();
+        unsubscribeZero();
+        await screen.unmount();
+        releases.forEach(release => release());
+        await registration.dispose();
+    }
+});
 
 vi.mock('socket.io-client', async (importOriginal) => (
     await import('@/dev/testkit/harness/serverAccountConnectionHarness')
@@ -52,6 +496,10 @@ const machineResourceRpc = vi.hoisted(() => ({
     next: vi.fn(),
     close: vi.fn(),
 }));
+
+// Account-only cases measure zero daemon traffic in their own lifetime, not
+// calls left by an earlier Machine-backed case in this shared boundary.
+beforeEach(() => { for (const port of Object.values(machineResourceRpc)) port.mockClear(); });
 
 // Mock only the daemon network boundary. Keep RPC request/response admission,
 // contextual clients, Resource store, and watch pump real.
@@ -93,7 +541,590 @@ import {
 
 type AccountLifetime = PluginContextualResourceBinding['accountLifetime'];
 
+it('shares an exact inactive Home Resource across independent credential consumers and releases only the last consumer', async () => {
+    installLiveResourceRpc();
+    const active = await createAccountLifetime({ accountId: 'account-a' });
+    const { upsertServerProfileOnly } = await import('@/sync/domains/server/serverRuntime');
+    const { removeServerProfile } = await import('@/sync/domains/server/serverProfiles');
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
+    const home = await upsertServerProfileOnly({ serverUrl: 'http://contextual-other-home.test', name: 'Count test Home' });
+    const written = await TokenStorage.setCredentialsForServerUrlWithRollback(home.serverUrl, { serverId: home.id },
+        { token: `e30.${Buffer.from(JSON.stringify({ sub: 'account-b' })).toString('base64url')}.signature` });
+    if (!written) throw new Error('Expected test credential write');
+    const first = await renderHook(() => useServerCredentialAccountScopeBinding(home.id));
+    const second = await renderHook(() => useServerCredentialAccountScopeBinding(home.id));
+    let firstLease: ReturnType<typeof acquirePluginContextualResourceStore> = null;
+    let secondLease: ReturnType<typeof acquirePluginContextualResourceStore> = null;
+    let releaseFirst = () => {};
+    let releaseSecond = () => {};
+    try {
+        await vi.waitFor(() => { expect(first.getCurrent().binding?.scope.accountId).toBe('account-b');
+            expect(second.getCurrent().binding?.scope.accountId).toBe('account-b'); });
+        firstLease = acquirePluginContextualResourceStore(binding(first.getCurrent().binding!));
+        secondLease = acquirePluginContextualResourceStore(binding(second.getCurrent().binding!));
+        expect(firstLease).not.toBeNull();
+        expect(secondLease).not.toBeNull();
+        releaseFirst = firstLease!.store.getEntry(RESOURCE_ID).subscribe(() => {}, true);
+        releaseSecond = secondLease!.store.getEntry(RESOURCE_ID).subscribe(() => {}, true);
+        await vi.waitFor(() => expect(machineResourceRpc.open).toHaveBeenCalledTimes(1));
+        expect(machineResourceRpc.read).toHaveBeenCalledTimes(1);
+        releaseFirst();
+        await first.unmount();
+        expect(active.lifetime.isCurrent()).toBe(true);
+        expect(machineResourceRpc.close).not.toHaveBeenCalled();
+        releaseSecond();
+        await second.unmount();
+        await vi.waitFor(() => expect(machineResourceRpc.close).toHaveBeenCalledTimes(1));
+    } finally {
+        releaseFirst(); releaseSecond(); firstLease?.dispose(); secondLease?.dispose();
+        await first.unmount(); await second.unmount(); await written.rollback(); await removeServerProfile(home.id);
+    }
+});
+
+it('selects content separately from numeric data without another read/watch or positive-to-positive layout work', async () => {
+    installLiveResourceRpc();
+    const account = await createAccountLifetime({ accountId: 'account-a' });
+    const exact = binding(account.lifetime);
+    let contentComputations = 0;
+    let numericValue: string | null = null;
+    const selectNumber = (snapshot: PluginUiResourceSnapshot | null) => snapshot?.value ? new TextDecoder().decode(snapshot.value.bytes) : null;
+    const selectContent = (snapshot: PluginUiResourceSnapshot | null) => snapshot?.value ? Number(new TextDecoder().decode(snapshot.value.bytes)) > 0 : null;
+    const screen = await renderScreen(<PluginContextualResourceStoreProvider>
+        <PluginContextualResourceState binding={exact} resource={RESOURCE_ID} select={selectContent}>
+            {content => { contentComputations += 1; return <Text testID="content">{String(content)}</Text>; }}
+        </PluginContextualResourceState>
+        <PluginContextualResourceState binding={exact} resource={RESOURCE_ID} select={selectNumber}>
+            {count => { numericValue = count; return <Text>{String(count)}</Text>; }}
+        </PluginContextualResourceState>
+    </PluginContextualResourceStoreProvider>);
+    try {
+        await vi.waitFor(() => expect(numericValue).toBe('1'));
+        await vi.waitFor(() => expect(machineResourceRpc.open).toHaveBeenCalledTimes(1));
+        expect(machineResourceRpc.read).toHaveBeenCalledTimes(1);
+        const before = contentComputations;
+        machineResourceRpc.read.mockResolvedValue({ ...resourceResponse('b'), result: { ...resourceResponse('b').result, bytesBase64: 'Mg==' } });
+        const lease = acquirePluginContextualResourceStore(exact)!;
+        try { await act(async () => { await lease.store.getEntry(RESOURCE_ID).refresh(); }); }
+        finally { lease.dispose(); }
+        await vi.waitFor(() => expect(numericValue).toBe('2'));
+        expect(contentComputations).toBe(before);
+    } finally { await screen.unmount(); }
+    await vi.waitFor(() => expect(machineResourceRpc.close).toHaveBeenCalledTimes(1));
+});
+
 const RESOURCE_ID = 'control-state';
+
+it('shows both labelled Project page counts before opening the page, sharing body demand and releasing hidden chrome demand', async () => {
+    const { ProjectPageChromeCounts } = await import('@/components/projects/navigation/ProjectPageChromeCounts');
+    const { ProjectShellHeader } = await import('@/components/projects/shell/ProjectShellHeader');
+    const { resolveProjectPageCatalog } = await import('@/components/projects/detail/projectPageCatalog');
+    const { resolvePluginRightSidebarCountBinding } = await import('@/components/appShell/rightSidebar/rightSidebarPluginCount');
+    const account = await createAccountLifetime({ accountId: 'account-a' });
+    let payload: unknown = { running: 2, failed: 1 };
+    let revision = 0;
+    const digestMarker = () => revision.toString(16);
+    installLiveResourceRpc({
+        read: () => {
+            const resource = resourceResponse(digestMarker());
+            return { ...resource, result: { ...resource.result,
+                bytesBase64: Buffer.from(JSON.stringify(payload)).toString('base64') } };
+        },
+        openMarker: digestMarker,
+    });
+    const pluginId = 'acme.composer';
+    const executionOrigin = widgetExecutionOrigin(pluginId, 'machine-1');
+    const projection = widgetProjectionOf([], { [pluginId]: { ...widgetInstalledPackage(pluginId, 'Counts'), occurrenceId: 'occurrence-42', executionOrigin } },
+        { [buildQualifiedPluginContributionKey({ pluginId, localId: RESOURCE_ID })]: { id: RESOURCE_ID, pluginId,
+            resourceKind: 'config', contentType: 'application/json', scope: 'surface', occurrenceId: 'occurrence-42' } });
+    const destination = normalizePluginUiDestinationBindingV1({ pluginId, destinationId: 'builds', rendererId: 'native',
+        container: 'appPage', target: { kind: 'project' } })!;
+    const placement: PluginUiPhysicalSurfacePlacementProjection = {
+        id: `surfacePlacement:${pluginId}:builds`, descriptorId: 'builds', pluginId, occurrenceId: 'occurrence-42',
+        contributionKind: 'surfacePlacement', binding: destination, target: destination.target,
+        renderer: { kind: 'declarative', contributionId: 'native' }, executionOrigin,
+        runtime: { resourceCapability: { readable: true, dynamic: true } },
+        display: { title: 'Builds', counts: { resourceId: RESOURCE_ID,
+            items: [{ field: 'running', label: 'Running' }, { field: 'failed', label: 'Failed' }] } },
+        availability: { state: 'available', reason: 'available', diagnostics: [] }, headerActions: [],
+    };
+    const context = readProjectWidgetAreaContextV1({ serverId: account.lifetime.scope.serverId, activeCheckout: {
+        id: 'checkout-a', projectKey: 'project-a', serverId: account.lifetime.scope.serverId, machineId: 'machine-1', rootPath: '/repo', createdAtMs: 1,
+    }, authority: account.lifetime });
+    const pages = resolveProjectPageCatalog({ target: { kind: 'project', workspaceRefId: 'checkout-a', serverId: account.lifetime.scope.serverId },
+        placements: [placement], policyContext: context.policyContext });
+    const page = pages.at(-1)!;
+    const descriptor = { tab: { placement, plugin: { pluginId, descriptorId: 'builds' }, counts: page.pluginPage!.counts },
+        runtime: { pluginUiProjection: projection, machineId: 'machine-1', serverId: account.lifetime.scope.serverId,
+            accountLifetime: account.lifetime, interactionEnabled: true }, target: context.target! };
+    let shown: readonly import('@/components/projects/navigation/ProjectPageChromeCounts').ProjectPageChromeDescriptor[] = [];
+    const view = (hidden: boolean, body: boolean) => <PluginContextualResourceStoreProvider>
+        <ProjectPageChromeCounts pages={pages} context={context} projection={projection} authority={account.lifetime}
+            preferences={{ orderedIds: [], placements: { [page.id]: hidden ? 'hidden' : 'overflow' } }}>{counted => {
+                shown = counted;
+                return <ProjectShellHeader projectName="Project" checkout={null} pages={[counted[0]!]}
+                    overflowPages={counted.slice(1)} activePage="overview" onSelectPage={() => {}} onNewSession={null} menuActions={[]} />
+            }}</ProjectPageChromeCounts>
+        {body ? <PluginRightSidebarCountState descriptor={descriptor}>{() => null}</PluginRightSidebarCountState> : null}
+    </PluginContextualResourceStoreProvider>;
+    const screen = await renderScreen(view(false, false));
+    try {
+        await vi.waitFor(() => {
+            expect(shown.at(-1)?.count).toContain('Running 2');
+            expect(shown.at(-1)?.count).toContain('Failed 1');
+        });
+        expect(shown.at(-1)?.counts).toEqual([{ field: 'running', label: 'Running', count: 2 },
+            { field: 'failed', label: 'Failed', count: 1 }]);
+        const baseline = shown;
+        await screen.update(view(false, false));
+        expect(shown).toBe(baseline);
+        expect(machineResourceRpc.read).toHaveBeenCalledTimes(1);
+        expect(machineResourceRpc.read.mock.calls[0]![1].context.target).toEqual(context.target);
+        const refresh = async (next: unknown) => {
+            payload = next; revision += 1;
+            const lease = acquirePluginContextualResourceStore(resolvePluginRightSidebarCountBinding(descriptor)!)!;
+            try { await act(async () => { await lease.store.getEntry(RESOURCE_ID).refresh(); }); }
+            finally { lease.dispose(); }
+        };
+        await refresh({ running: 3, failed: 1 });
+        await vi.waitFor(() => expect(shown.at(-1)?.count).toContain('Running 3'));
+        expect(shown[0]).toBe(baseline[0]);
+        expect(shown.at(-1)?.counts?.[1]).toBe(baseline.at(-1)?.counts?.[1]);
+        const changed = shown;
+        await refresh({ running: 3, failed: 1 });
+        expect(shown).toBe(changed);
+        await refresh({ running: null, failed: 1 });
+        await vi.waitFor(() => expect(shown.at(-1)?.counts?.[0]?.count).toBeNull());
+        // An unknown count is dropped from the label, not drawn as a dash; only non-zero counts are named.
+        expect(shown.at(-1)?.count).toBe('Failed 1');
+        await refresh({ running: 0, failed: 0 });
+        await vi.waitFor(() => expect(shown.at(-1)?.counts?.[1]?.count).toBe(0));
+        expect(shown.at(-1)?.count).toBeUndefined();
+        const readsBeforeBody = machineResourceRpc.read.mock.calls.length;
+        await screen.update(view(false, true));
+        expect(machineResourceRpc.read).toHaveBeenCalledTimes(readsBeforeBody);
+        await vi.waitFor(() => expect(machineResourceRpc.open).toHaveBeenCalledTimes(1));
+        await screen.update(view(true, true));
+        expect(machineResourceRpc.close).not.toHaveBeenCalled();
+        await screen.update(view(true, false));
+        await vi.waitFor(() => expect(machineResourceRpc.close).toHaveBeenCalledTimes(1));
+    } finally { await screen.unmount(); }
+});
+
+it('keeps retained Project count demand stable across device placement reorder and a new earlier catalog page', async () => {
+    const { ProjectPageChromeCounts } = await import('@/components/projects/navigation/ProjectPageChromeCounts');
+    const { resolveProjectPageCatalog } = await import('@/components/projects/detail/projectPageCatalog');
+    const account = await createAccountLifetime({ accountId: 'account-a' });
+    installLiveResourceRpc({ read: () => ({ ...resourceResponse('a'), result: { ...resourceResponse('a').result,
+        bytesBase64: Buffer.from('{"running":2,"failed":1}').toString('base64') } }) });
+    const pluginId = 'acme.composer';
+    const executionOrigin = widgetExecutionOrigin(pluginId, 'machine-1');
+    const projection = widgetProjectionOf([], { [pluginId]: { ...widgetInstalledPackage(pluginId, 'Counts'), occurrenceId: 'occurrence-42', executionOrigin } },
+        { [buildQualifiedPluginContributionKey({ pluginId, localId: RESOURCE_ID })]: { id: RESOURCE_ID, pluginId,
+            resourceKind: 'config', contentType: 'application/json', scope: 'surface', occurrenceId: 'occurrence-42' } });
+    const context = readProjectWidgetAreaContextV1({ serverId: account.lifetime.scope.serverId, activeCheckout: {
+        id: 'checkout-a', projectKey: 'project-a', serverId: account.lifetime.scope.serverId, machineId: 'machine-1', rootPath: '/repo', createdAtMs: 1,
+    }, authority: account.lifetime });
+    const placements = ['builds', 'releases'].map(localId => {
+        const binding = normalizePluginUiDestinationBindingV1({ pluginId, destinationId: localId, rendererId: 'native', container: 'appPage', target: { kind: 'project' } })!;
+        return { id: `surfacePlacement:${pluginId}:${localId}`, descriptorId: localId, pluginId, occurrenceId: 'occurrence-42',
+            contributionKind: 'surfacePlacement' as const, binding, target: binding.target,
+            renderer: { kind: 'declarative' as const, contributionId: 'native' }, executionOrigin,
+            runtime: { resourceCapability: { readable: true, dynamic: true } },
+            display: { title: localId, counts: { resourceId: RESOURCE_ID, items: [{ field: 'running', label: 'Running' }, { field: 'failed', label: 'Failed' }] } },
+            availability: { state: 'available' as const, reason: 'available', diagnostics: [] }, headerActions: [] };
+    });
+    const pages = resolveProjectPageCatalog({ target: { kind: 'project', workspaceRefId: 'checkout-a', serverId: account.lifetime.scope.serverId },
+        placements, policyContext: context.policyContext });
+    const ids = pages.filter(page => page.kind === 'plugin').map(page => page.id);
+    const view = (orderedIds: readonly string[], catalogPages = pages) => <ProjectPageChromeCounts pages={catalogPages} context={context}
+        projection={projection} authority={account.lifetime} preferences={{ orderedIds, placements: {} }}>{() => null}</ProjectPageChromeCounts>;
+    const screen = await renderScreen(view(ids));
+    try {
+        await vi.waitFor(() => expect(machineResourceRpc.open).toHaveBeenCalledTimes(2));
+        expect(machineResourceRpc.read).toHaveBeenCalledTimes(2);
+        await screen.update(view([...ids].reverse()));
+        expect(machineResourceRpc.read).toHaveBeenCalledTimes(2);
+        expect(machineResourceRpc.open).toHaveBeenCalledTimes(2);
+        expect(machineResourceRpc.close).not.toHaveBeenCalled();
+        const earlierBinding = normalizePluginUiDestinationBindingV1({ pluginId, destinationId: 'a-builds', rendererId: 'native',
+            container: 'appPage', target: { kind: 'project' } })!;
+        const earlier = { ...placements[0]!, id: `surfacePlacement:${pluginId}:a-builds`, descriptorId: 'a-builds',
+            binding: earlierBinding, target: earlierBinding.target, display: { ...placements[0]!.display, title: 'A Builds' } };
+        const expanded = resolveProjectPageCatalog({ target: { kind: 'project', workspaceRefId: 'checkout-a', serverId: account.lifetime.scope.serverId },
+            placements: [earlier, ...placements], policyContext: context.policyContext, baseline: pages });
+        await screen.update(view(ids, expanded));
+        await vi.waitFor(() => expect(machineResourceRpc.open).toHaveBeenCalledTimes(3));
+        expect(machineResourceRpc.read).toHaveBeenCalledTimes(3);
+        expect(machineResourceRpc.close).not.toHaveBeenCalled();
+        await screen.update(view(ids));
+        await vi.waitFor(() => expect(machineResourceRpc.close).toHaveBeenCalledTimes(1));
+        expect(machineResourceRpc.open).toHaveBeenCalledTimes(3);
+        expect(machineResourceRpc.read).toHaveBeenCalledTimes(3);
+    } finally { await screen.unmount(); }
+});
+
+it('projects ordered labelled counts atomically with one read/watch and stable unchanged values', async () => {
+    const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+    const account = await createAccountLifetime({ accountId: 'account-a' });
+    let payload: unknown = { running: 2, failed: 1 };
+    let revision = 0;
+    installLiveResourceRpc({ read: () => {
+        const marker = 'abcdef01'[revision]!;
+        return { ...resourceResponse(marker), result: { ...resourceResponse(marker).result,
+            bytesBase64: Buffer.from(JSON.stringify(payload)).toString('base64') } };
+    } });
+    const pluginId = 'acme.composer';
+    const executionOrigin = widgetExecutionOrigin(pluginId, 'machine-1');
+    const projection = widgetProjectionOf([], { [pluginId]: { ...widgetInstalledPackage(pluginId, 'Counts'), occurrenceId: 'occurrence-42', executionOrigin } },
+        { [buildQualifiedPluginContributionKey({ pluginId, localId: RESOURCE_ID })]: { id: RESOURCE_ID, pluginId,
+            resourceKind: 'config', contentType: 'application/json', scope: 'session', occurrenceId: 'occurrence-42' } });
+    const destination = normalizePluginUiDestinationBindingV1({ pluginId, destinationId: 'builds', rendererId: 'native',
+        container: 'rightSidebarTab', target: { kind: 'session' } })!;
+    const [tab] = resolveRightSidebarPluginTabs({ scope: 'session', placements: [{
+        id: `surfacePlacement:${pluginId}:builds`, descriptorId: 'builds', pluginId, occurrenceId: 'occurrence-42',
+        contributionKind: 'surfacePlacement', binding: destination, target: destination.target,
+        renderer: { kind: 'declarative', contributionId: 'native' }, executionOrigin,
+        runtime: { resourceCapability: { readable: true, dynamic: true } },
+        display: { title: 'Builds' }, availability: { state: 'available', reason: 'available', diagnostics: [] }, headerActions: [],
+    }] });
+    const descriptor = { tab: { ...tab!, counts: { resourceId: RESOURCE_ID,
+        items: [{ field: 'running', label: 'Running' }, { field: 'failed', label: 'Failed' }] } },
+        runtime: { pluginUiProjection: projection, machineId: 'machine-1', serverId: account.lifetime.scope.serverId,
+            accountLifetime: account.lifetime, interactionEnabled: true }, sessionId: 'session-1' };
+    type CountItem = Readonly<{ field: string; label: string; count: number | null }>;
+    let shown: readonly CountItem[] | undefined;
+    let renders = 0;
+    let content: boolean | null = null;
+    let contentRenders = 0;
+    const view = (placement: 'pinned' | 'overflow') => <PluginContextualResourceStoreProvider>
+        <PluginRightSidebarCountState descriptor={descriptor}>{(scalar, items) => {
+            expect(scalar).toBeNull(); shown = items; renders += 1; return null;
+        }}</PluginRightSidebarCountState>
+        <PluginRightSidebarCountState descriptor={descriptor} select={(_scalar, items) => items}>
+            {() => null}
+        </PluginRightSidebarCountState>
+        <PluginRightSidebarCountState descriptor={descriptor} select={pluginRightSidebarCountHasContent}>
+            {value => { content = value; contentRenders += 1; return null; }}
+        </PluginRightSidebarCountState>
+        <RightSidebarActionRail surfaceId="sessionRail" testIDPrefix="pair-rail" actions={[{ id: 'builds', label: 'Builds', icon: 'folder',
+            active: false, defaultPlacement: placement, pluginCount: descriptor, onPress() {} }]} />
+    </PluginContextualResourceStoreProvider>;
+    const screen = await renderScreen(view('pinned'));
+    const expected = (running: number | null, failed: number | null) => [
+        { field: 'running', label: 'Running', count: running }, { field: 'failed', label: 'Failed', count: failed },
+    ];
+    const refresh = async (next: unknown) => {
+        payload = next; revision += 1;
+        const lease = acquirePluginContextualResourceStore(binding(account.lifetime))!;
+        try { await act(async () => { await lease.store.getEntry(RESOURCE_ID).refresh(); }); }
+        finally { lease.dispose(); }
+    };
+    try {
+        await vi.waitFor(() => expect(shown).toEqual(expected(2, 1)));
+        await vi.waitFor(() => expect(machineResourceRpc.open).toHaveBeenCalledTimes(1));
+        expect(machineResourceRpc.read).toHaveBeenCalledTimes(1);
+        expect(content).toBe(true);
+        expect(screen.findByTestId('pair-rail:builds')?.props.accessibilityLabel).toContain('Running 2');
+        expect(screen.findByTestId('pair-rail:builds')?.props.accessibilityLabel).toContain('Failed 1');
+        await screen.update(view('overflow'));
+        const menu = screen.tree.findByType(DropdownMenu);
+        expect(menu.props.items.find((item: { id: string }) => item.id === 'builds').subtitle).toBe('Running 2 · Failed 1');
+        expect(screen.findByTestId('pair-rail:more')?.props.accessibilityLabel).toContain('Running 2 · Failed 1');
+        const baseline = shown;
+        const before = renders;
+        const contentBefore = contentRenders;
+        await refresh({ running: 2, failed: 1 });
+        expect(shown).toBe(baseline);
+        expect(renders).toBe(before);
+        await refresh({ running: 3, failed: 1 });
+        await vi.waitFor(() => expect(shown).toEqual(expected(3, 1)));
+        expect(shown?.[1]).toBe(baseline?.[1]);
+        expect(contentRenders).toBe(contentBefore);
+        for (const invalid of [{ running: 4 }, { running: 4, failed: -1 }, { running: 4, failed: 0, label: 'Injected' }]) {
+            await refresh(invalid);
+            await vi.waitFor(() => expect(shown).toEqual(expected(null, null)));
+            expect(content).toBeNull();
+        }
+        await refresh({ running: 0, failed: 0 });
+        await vi.waitFor(() => expect(shown).toEqual(expected(0, 0)));
+        expect(content).toBe(false);
+        // Zero counts say nothing: the overflow row carries no subtitle, as the tab label carries no count.
+        expect(screen.tree.findByType(DropdownMenu).props.items.find((item: { id: string }) => item.id === 'builds').subtitle)
+            .toBeUndefined();
+        await refresh({ running: null, failed: 1 });
+        await vi.waitFor(() => expect(shown).toEqual(expected(null, 1)));
+        expect(content).toBe(true);
+        expect(screen.tree.findByType(DropdownMenu).props.items.find((item: { id: string }) => item.id === 'builds').subtitle)
+            .toBe('Failed 1');
+        expect(machineResourceRpc.open).toHaveBeenCalledTimes(1);
+    } finally { await screen.unmount(); }
+    await vi.waitFor(() => expect(machineResourceRpc.close).toHaveBeenCalledTimes(1));
+});
+
+it('reads unopened Project and unioned App surface counts using the pane context, and global counts without borrowing the containing Session', async () => {
+    const account = await createAccountLifetime({ accountId: 'account-a' });
+    const pluginId = 'acme.composer';
+    const executionOrigin = widgetExecutionOrigin(pluginId, 'machine-1');
+    const snapshot = { hostingProvider: null, branch: { head: 'feature/ci', upstream: null, ahead: 0, behind: 0, detached: false } };
+    const project = readProjectWidgetAreaContextV1({ serverId: account.lifetime.scope.serverId, activeCheckout: {
+        id: 'checkout-a', projectKey: 'project-a', serverId: account.lifetime.scope.serverId, machineId: 'machine-1', rootPath: '/repo', createdAtMs: 1,
+    }, snapshot, authority: account.lifetime }).target!;
+    for (const [targetKind, scope] of [['project', 'surface'], ['app', 'surface'], ['session', 'global']] as const) {
+        installLiveResourceRpc({ read: () => ({ ...resourceResponse('a'), result: { ...resourceResponse('a').result,
+            bytesBase64: Buffer.from('{"count":1}').toString('base64') } }) });
+        const base = widgetProjectionOf([], { [pluginId]: { ...widgetInstalledPackage(pluginId, 'Counts'), occurrenceId: 'occurrence-42', executionOrigin } },
+            { [buildQualifiedPluginContributionKey({ pluginId, localId: RESOURCE_ID })]: { id: RESOURCE_ID, pluginId, resourceKind: 'config', contentType: 'application/json', scope, occurrenceId: 'occurrence-42' } });
+        const destination = normalizePluginUiDestinationBindingV1({ pluginId, destinationId: 'issues', rendererId: 'native',
+            container: 'rightSidebarTab', target: { kind: targetKind } })!;
+        const placement: PluginUiPhysicalSurfacePlacementProjection = {
+            id: `surfacePlacement:${pluginId}:issues`, descriptorId: 'issues', pluginId, occurrenceId: 'occurrence-42',
+            contributionKind: 'surfacePlacement', binding: destination, target: destination.target,
+            renderer: { kind: 'declarative', contributionId: 'native' }, executionOrigin,
+            runtime: { resourceCapability: { readable: true, dynamic: true } },
+            display: { title: 'Issues', defaultPlacement: 'auto', countResourceId: RESOURCE_ID },
+            availability: { state: 'available', reason: 'available', diagnostics: [] }, headerActions: [],
+        };
+        const model = { ...base, surfacePlacementsById: { [placement.id]: placement } };
+        const projected = unionPluginUiProjections([{ machineId: 'machine-1', serverId: account.lifetime.scope.serverId,
+            projection: model, phase: 'current', interactionEnabled: true }], new Map([[pluginId, executionOrigin]]));
+        const projection = projected.pluginUiProjection;
+        if (!projection) throw new Error('Expected the admitted plugin projection');
+        const [tab] = resolveRightSidebarPluginTabs({ scope: targetKind, placements: selectPluginRightSidebarTabPlacements(projection, targetKind) });
+        let shown: number | null = null;
+        const descriptor = { tab: tab!, runtime: { pluginUiProjection: model, machineId: targetKind === 'app' ? 'containing-machine' : 'machine-1',
+            serverId: account.lifetime.scope.serverId, accountLifetime: account.lifetime, interactionEnabled: true },
+            projectId: 'checkout-a', sessionId: 'containing-session', ...(targetKind === 'project' ? { target: project } : {}) };
+        const screen = await renderScreen(<AppShellPluginUiProjectionValueProvider value={{ ...projected,
+            pluginBrowserProjection: null, platform: 'web', accountLifetime: account.lifetime, clientExecutableActivation: { status: 'ready' },
+            reloadClientExecutables() {}, reloadConnectedAccountProjection() {} }}>
+            <PluginContextualResourceStoreProvider><PluginRightSidebarCountState descriptor={descriptor}>{value => { shown = value; return null; }}</PluginRightSidebarCountState></PluginContextualResourceStoreProvider>
+        </AppShellPluginUiProjectionValueProvider>);
+        try {
+            await vi.waitFor(() => expect(shown).toBe(1));
+            expect(machineResourceRpc.read).toHaveBeenCalledTimes(1);
+            expect(machineResourceRpc.read.mock.calls[0]![0]).toBe('machine-1');
+            expect(machineResourceRpc.read.mock.calls[0]![1].context).toEqual(scope === 'global' ? { kind: 'global' }
+                : resolvePluginSidebarResourceContext({ binding: destination, ...(targetKind === 'project' ? { target: project } : {}), sessionId: 'containing-session' }));
+            if (targetKind === 'project') expect(machineResourceRpc.read.mock.calls[0]![1].context.target).toEqual(project);
+        } finally { await screen.unmount(); }
+        await vi.waitFor(() => expect(machineResourceRpc.close).toHaveBeenCalledTimes(1));
+    }
+});
+
+it('reads only the exact count declaration on unrelated committed App publications', async () => {
+    const account = await createAccountLifetime({ accountId: 'account-a' });
+    installLiveResourceRpc({ read: () => ({ ...resourceResponse('a'), result: { ...resourceResponse('a').result,
+        bytesBase64: Buffer.from('{"count":2}').toString('base64') } }) });
+    const pluginId = 'acme.composer';
+    const key = buildQualifiedPluginContributionKey({ pluginId, localId: RESOURCE_ID });
+    const executionOrigin = widgetExecutionOrigin(pluginId, 'machine-1');
+    const base = widgetProjectionOf([], { [pluginId]: { ...widgetInstalledPackage(pluginId, 'Counts'), occurrenceId: 'occurrence-42', executionOrigin } },
+        { [key]: { id: RESOURCE_ID, pluginId, resourceKind: 'config', contentType: 'application/json', scope: 'global', occurrenceId: 'occurrence-42' } });
+    const destination = normalizePluginUiDestinationBindingV1({ pluginId, destinationId: 'issues', rendererId: 'native',
+        container: 'rightSidebarTab', target: { kind: 'app' } })!;
+    const placement: PluginUiPhysicalSurfacePlacementProjection = {
+        id: `surfacePlacement:${pluginId}:issues`, descriptorId: 'issues', pluginId, occurrenceId: 'occurrence-42',
+        contributionKind: 'surfacePlacement', binding: destination, target: destination.target,
+        renderer: { kind: 'declarative', contributionId: 'native' }, executionOrigin,
+        runtime: { resourceCapability: { readable: true, dynamic: true } },
+        display: { title: 'Issues', defaultPlacement: 'auto', countResourceId: RESOURCE_ID },
+        availability: { state: 'available', reason: 'available', diagnostics: [] }, headerActions: [],
+    };
+    const projected = unionPluginUiProjections([{ machineId: 'machine-1', serverId: account.lifetime.scope.serverId,
+        projection: { ...base, surfacePlacementsById: { [placement.id]: placement } }, phase: 'current', interactionEnabled: true }],
+    new Map([[pluginId, executionOrigin]]));
+    const admittedProjection = projected.pluginUiProjection;
+    if (!admittedProjection) throw new Error('Expected the admitted plugin projection');
+    const [tab] = resolveRightSidebarPluginTabs({ scope: 'app', placements: selectPluginRightSidebarTabPlacements(admittedProjection, 'app') });
+    const descriptor = { tab: tab!, runtime: { pluginUiProjection: admittedProjection, machineId: 'machine-1',
+        serverId: account.lifetime.scope.serverId, accountLifetime: account.lifetime, interactionEnabled: true } };
+    let renders = 0;
+    let shown: number | null = null;
+    const screen = await renderScreen(<AppShellPluginUiProjectionValueProvider value={{ ...projected,
+        pluginBrowserProjection: null, platform: 'web', accountLifetime: account.lifetime, clientExecutableActivation: { status: 'ready' },
+        reloadClientExecutables() {}, reloadConnectedAccountProjection() {} }}>
+        <PluginContextualResourceStoreProvider><PluginRightSidebarCountState descriptor={descriptor}>{count => { renders += 1; shown = count; return null; }}</PluginRightSidebarCountState></PluginContextualResourceStoreProvider>
+    </AppShellPluginUiProjectionValueProvider>);
+    let withdraw: (() => void) | undefined;
+    try {
+        await vi.waitFor(() => expect(shown).toBe(2));
+        await vi.waitFor(() => expect(machineResourceRpc.open).toHaveBeenCalledTimes(1));
+        const before = renders;
+        let enumerations = 0;
+        let exactReads = 0;
+        let unrelatedReads = 0;
+        const declaration = admittedProjection.resourcesById[key]!;
+        const rows: Record<string, PluginUiResourceProjection> = { [key]: declaration };
+        for (let index = 0; index < 1_000; index += 1) {
+            const id = `unrelated-${index}`;
+            rows[buildQualifiedPluginContributionKey({ pluginId, localId: id })] = { ...declaration, id };
+        }
+        for (let revision = 1; revision <= 3; revision += 1) {
+            const unrelatedKey = buildQualifiedPluginContributionKey({ pluginId, localId: 'unrelated-0' });
+            // Input observation only: exercise the real committed selector, not a replacement lookup.
+            const resources = new Proxy({ ...rows, [unrelatedKey]: { ...rows[unrelatedKey]!, digest: `sha256:${String(revision).repeat(64)}` } }, {
+                ownKeys(target) { enumerations += 1; return Reflect.ownKeys(target); },
+                get(target, property, receiver) {
+                    if (typeof property === 'string') { if (property === key) exactReads += 1; else unrelatedReads += 1; }
+                    return Reflect.get(target, property, receiver);
+                },
+            });
+            const projection: PluginUiProjectionModel = { ...admittedProjection, generation: revision, resourcesById: resources };
+            await act(async () => { withdraw = publishCommittedAppShellPluginUiProjection(() => projection); });
+        }
+        expect(enumerations).toBe(0);
+        expect(unrelatedReads).toBe(0);
+        expect(exactReads).toBe(3);
+        expect(renders).toBe(before);
+        expect(machineResourceRpc.read).toHaveBeenCalledTimes(1);
+        expect(machineResourceRpc.open).toHaveBeenCalledTimes(1);
+    } finally { await screen.unmount(); withdraw?.(); }
+});
+
+it('drives unopened static-renderer sidebar content and numeric leaves from one declared Resource lifecycle', async () => {
+    const placementOwner = await import('@/sync/domains/settings/navigationPlacement');
+    // Observe the real layout owner, without replacing its implementation.
+    const placementComputations = vi.spyOn(placementOwner, 'resolveNavigationPlacements');
+    const account = await createAccountLifetime({ accountId: 'account-a' });
+    let count: number | null = null;
+    let revision = 0;
+    let invalidate: () => void = () => { throw new Error('Expected a live watch'); };
+    installLiveResourceRpc({ read: () => {
+        const marker = String.fromCharCode(97 + revision);
+        return { ...resourceResponse(marker), result: { ...resourceResponse(marker).result,
+            bytesBase64: Buffer.from(`${JSON.stringify({ count })}${' '.repeat(revision)}`).toString('base64') } };
+    }, onNext: options => new Promise(resolve => {
+        invalidate = () => resolve(invalidatedResponse(options.subscriptionId, String.fromCharCode(97 + revision)));
+        options.signal.addEventListener('abort', () => resolve({ supported: false, reason: 'aborted' }), { once: true });
+    }) });
+    const pluginId = 'acme.composer';
+    const executionOrigin = widgetExecutionOrigin(pluginId, 'machine-1');
+    const projection = widgetProjectionOf([], { [pluginId]: { ...widgetInstalledPackage(pluginId, 'Counts'), occurrenceId: 'occurrence-42', executionOrigin } },
+        { [buildQualifiedPluginContributionKey({ pluginId, localId: RESOURCE_ID })]: { id: RESOURCE_ID, pluginId, resourceKind: 'config', contentType: 'application/json', scope: 'session', occurrenceId: 'occurrence-42' } });
+    const destination = normalizePluginUiDestinationBindingV1({ pluginId, destinationId: 'issues', rendererId: 'native',
+        container: 'rightSidebarTab', target: { kind: 'session' } })!;
+    const [tab] = resolveRightSidebarPluginTabs({ scope: 'session', placements: [{
+        id: `surfacePlacement:${pluginId}:issues`, descriptorId: 'issues', pluginId, occurrenceId: 'occurrence-42',
+        contributionKind: 'surfacePlacement', binding: destination, target: destination.target,
+        renderer: { kind: 'declarative', contributionId: 'native' }, executionOrigin,
+        runtime: { resourceCapability: { readable: true, dynamic: true } },
+        display: { title: 'Issues', defaultPlacement: 'auto', countResourceId: RESOURCE_ID, badge: { label: 'Preview' } },
+        availability: { state: 'available', reason: 'available', diagnostics: [] }, headerActions: [],
+    }] });
+    const descriptor = { tab: tab!, runtime: { pluginUiProjection: projection, machineId: 'machine-1',
+        serverId: account.lifetime.scope.serverId, accountLifetime: account.lifetime, interactionEnabled: true }, sessionId: 'session-1' };
+    let shownCount: number | null = null;
+    let content: boolean | null = null;
+    let layouts = 0;
+    let numericComputations = 0;
+    let renderPreview: ((preferences: NavigationPlacementPreferences) => React.ReactNode) | undefined;
+    const modal = vi.spyOn(Modal, 'show').mockImplementation(config => {
+        // Presentation is the boundary; the captured preview uses the real rail controls.
+        renderPreview = (config.props as { renderPreview?: typeof renderPreview }).renderPreview;
+        return 'count-preview';
+    });
+    const screen = await renderScreen(<PluginContextualResourceStoreProvider>
+        <PluginRightSidebarCountState descriptor={descriptor}>{value => { numericComputations += 1; shownCount = value; return <Text>{String(value)}</Text>; }}</PluginRightSidebarCountState>
+        <PluginRightSidebarCountState descriptor={descriptor} select={value => value === null ? null : value > 0}>
+            {value => { layouts += 1; content = value; return <Text>{String(value)}</Text>; }}
+        </PluginRightSidebarCountState>
+        <RightSidebarActionRail surfaceId="workspaceRail" testIDPrefix="count-rail" actions={[
+            { id: tab!.id, label: 'Issues', icon: 'folder', active: false, defaultPlacement: 'overflow',
+                pluginCount: descriptor, onPress: () => { throw new Error('Preview must not launch a pane'); } },
+        ]} />
+    </PluginContextualResourceStoreProvider>);
+    try {
+        await vi.waitFor(() => expect(machineResourceRpc.open).toHaveBeenCalledTimes(1));
+        expect(machineResourceRpc.read).toHaveBeenCalledTimes(1);
+        for (const nextCount of [0, 3, 3, 8, 0]) {
+            const previousLayouts = layouts;
+            const previousNumericComputations = numericComputations;
+            const previousPlacementComputations = placementComputations.mock.calls.length;
+            const previousCount = shownCount;
+            count = nextCount; revision += 1;
+            await act(async () => invalidate());
+            const lease = acquirePluginContextualResourceStore(binding(account.lifetime))!;
+            try {
+                await vi.waitFor(() => expect(lease.store.getEntry(RESOURCE_ID).getSnapshot().digest)
+                    .toBe(`sha256:${String.fromCharCode(97 + revision).repeat(64)}`));
+            } finally { lease.dispose(); }
+            await vi.waitFor(() => expect(shownCount).toBe(nextCount));
+            expect(content).toBe(nextCount > 0);
+            expect(screen.findByTestId('count-rail:more')!.props.accessibilityLabel).toBe(nextCount > 0 ? `${t('common.more')} ${nextCount}` : t('common.more'));
+            if (nextCount === 8 || nextCount === previousCount) {
+                expect(layouts).toBe(previousLayouts);
+                expect(placementComputations).toHaveBeenCalledTimes(previousPlacementComputations);
+            }
+            if (nextCount === previousCount) expect(numericComputations).toBe(previousNumericComputations);
+            if (nextCount === 3) {
+                await act(async () => screen.findByTestId('count-rail:more')!.props.onLongPress());
+                await vi.waitFor(() => expect(renderPreview).toBeTypeOf('function'));
+            }
+        }
+        const entry = acquirePluginContextualResourceStore(binding(account.lifetime))!;
+        try {
+            const snapshot = entry.store.getEntry(RESOURCE_ID).getSnapshot();
+            expect(readPluginRightSidebarCount({ ...snapshot, error: { code: 'plugin_resource_access_denied', message: 'Denied' } })).toBeNull();
+            expect(readPluginRightSidebarCount({ ...snapshot, value: snapshot.value ? { ...snapshot.value,
+                bytes: new TextEncoder().encode('{"count":-1}') } : undefined })).toBeNull();
+        } finally { entry.dispose(); }
+    } finally { await screen.unmount(); modal.mockRestore(); placementComputations.mockRestore(); }
+    await vi.waitFor(() => expect(machineResourceRpc.close).toHaveBeenCalledTimes(1));
+    const reads = machineResourceRpc.read.mock.calls.length;
+    const watches = machineResourceRpc.open.mock.calls.length;
+    const preview = await renderScreen(<>{renderPreview!({ orderedIds: [], placements: { [tab!.id]: 'pinned' } })}</>);
+    try {
+        expect(preview.findByTestId('count-rail:more')).toBeNull();
+        await act(async () => preview.findByTestId(`count-rail:${tab!.id}`)!.props.onPress());
+        expect(machineResourceRpc.read).toHaveBeenCalledTimes(reads);
+        expect(machineResourceRpc.open).toHaveBeenCalledTimes(watches);
+    } finally { await preview.unmount(); }
+});
+
+it('withdraws a hidden automatic rail count immediately without retaining Resource demand in an exit ghost', async () => {
+    const account = await createAccountLifetime({ accountId: 'account-a' });
+    const { nextSignals } = installLiveResourceRpc({ read: () => ({ ...resourceResponse('a'), result: { ...resourceResponse('a').result,
+        bytesBase64: Buffer.from('{"count":2}').toString('base64') } }) });
+    const pluginId = 'acme.composer';
+    const executionOrigin = widgetExecutionOrigin(pluginId, 'machine-1');
+    const projection = widgetProjectionOf([], { [pluginId]: { ...widgetInstalledPackage(pluginId, 'Counts'), occurrenceId: 'occurrence-42', executionOrigin } },
+        { [buildQualifiedPluginContributionKey({ pluginId, localId: RESOURCE_ID })]: { id: RESOURCE_ID, pluginId,
+            resourceKind: 'config', contentType: 'application/json', scope: 'session', occurrenceId: 'occurrence-42' } });
+    const binding = normalizePluginUiDestinationBindingV1({ pluginId, destinationId: 'issues', rendererId: 'native',
+        container: 'rightSidebarTab', target: { kind: 'session' } })!;
+    const [tab] = resolveRightSidebarPluginTabs({ scope: 'session', placements: [{
+        id: `surfacePlacement:${pluginId}:issues`, descriptorId: 'issues', pluginId, occurrenceId: 'occurrence-42',
+        contributionKind: 'surfacePlacement', binding, target: binding.target,
+        renderer: { kind: 'declarative', contributionId: 'native' }, executionOrigin,
+        runtime: { resourceCapability: { readable: true, dynamic: true } },
+        display: { title: 'Issues', defaultPlacement: 'auto', countResourceId: RESOURCE_ID },
+        availability: { state: 'available', reason: 'available', diagnostics: [] }, headerActions: [],
+    }] });
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    const prior = storage.getState().localSettings.navigationSurfacePlacementsV1;
+    storage.getState().applyLocalSettings({ navigationSurfacePlacementsV1: { ...prior, sessionRail: { orderedIds: [], placements: {} } } }, { persist: false });
+    const screen = await renderScreen(<RightSidebarActionRail surfaceId="sessionRail" testIDPrefix="hidden-count" actions={[{
+        id: tab!.id, label: 'Issues', icon: 'folder', active: false, defaultPlacement: 'auto',
+        pluginCount: { tab: tab!, runtime: { pluginUiProjection: projection, machineId: 'machine-1',
+            serverId: account.lifetime.scope.serverId, accountLifetime: account.lifetime, interactionEnabled: true }, sessionId: 'session-1' },
+        onPress() {},
+    }]} />);
+    try {
+        await vi.waitFor(() => expect(screen.findByTestId(`hidden-count:${tab!.id}:badge`)).not.toBeNull());
+        await vi.waitFor(() => expect(machineResourceRpc.open).toHaveBeenCalledTimes(1));
+        await vi.waitFor(() => expect(nextSignals).toHaveLength(1));
+        await act(async () => storage.getState().applyLocalSettings({ navigationSurfacePlacementsV1: { ...prior,
+            sessionRail: { orderedIds: [], placements: { [tab!.id]: 'hidden' } } } }, { persist: false }));
+        await vi.waitFor(() => expect(machineResourceRpc.close).toHaveBeenCalledTimes(1));
+        expect(nextSignals.every(signal => signal.aborted)).toBe(true);
+        expect(machineResourceRpc.read).toHaveBeenCalledTimes(1);
+        expect(screen.findByTestId(`hidden-count:leaving:${tab!.id}`)).toBeNull();
+    } finally {
+        await screen.unmount();
+        storage.getState().applyLocalSettings({ navigationSurfacePlacementsV1: prior }, { persist: false });
+    }
+});
 
 function resourceResponse(marker: string) {
     return {
@@ -169,6 +1200,959 @@ function binding(
         context: Object.freeze({ kind: 'session' as const, sessionId: 'session-1' }),
     });
 }
+
+it('derives Machine readiness from the referenced Resource declaration', async () => {
+    const account = await createAccountLifetime({ accountId: 'account-resource-placement' });
+    const exact = binding(account.lifetime);
+    const store = createPluginDeclaredResourceStore({ ...exact, machineId: null, resourceDeclarationsComplete: true,
+        resourcesById: { portable: { id: 'portable', pluginId: exact.pluginId, resourceKind: 'config', scope: 'global',
+            execution: { target: 'account', account: { artifactId: 'portable', exportName: 'activate' } } },
+        daemon: { id: 'daemon', pluginId: exact.pluginId, resourceKind: 'config', scope: 'global' } } })!;
+    expect(store.requiresMachine?.('portable')).toBe(false);
+    expect(store.requiresMachine?.({ pluginId: exact.pluginId, localId: 'portable' })).toBe(false);
+    expect(store.requiresMachine?.('daemon')).toBe(true);
+    expect(store.requiresMachine?.({ pluginId: 'another.plugin', localId: 'portable' })).toBe(true);
+    expect(store.getEntry('daemon').getSnapshot().error?.code).toBe('plugin_resource_transport_unavailable');
+    store.dispose();
+});
+
+it('fails factory-backed Resource admission explicitly in an unsupported Account placement', async () => {
+    let directReads = 0;
+    const harness = await createPortableAccountResourceHarness({
+        read() { directReads++; return '{}'; }, observe: () => ({ dispose() {} }),
+        createProducer() { throw new Error('Daemon producer must not start in Account placement'); },
+    });
+    const store = createPluginDeclaredResourceStore(harness.input)!;
+    try {
+        const snapshot = await store.getEntry('status').refresh();
+        expect(snapshot.error?.code).toBe('plugin_resource_producer_placement_unavailable');
+        expect(snapshot.value).toBeUndefined();
+        expect(directReads).toBe(0);
+    } finally { store.dispose(); await harness.dispose(); }
+});
+
+async function createPortableAccountResourceHarness(runtime?: PluginDynamicResourceRuntime,
+    dependencies: Readonly<Record<string, PluginDynamicResourceRuntime>> = {}, scope: 'global' | 'session' | 'surface' = 'session',
+    named: Readonly<{ pluginId?: string; resourceId?: string }> = {}) {
+    const account = await createAccountLifetime({ accountId: 'portable-resource-account' });
+    const { createPluginReactNativeBundleCache } = await import('@/components/plugins/reactNative/bundleCache');
+    const { createPluginUiCommonJsLoaderBackend } = await import('@/components/plugins/reactNative/commonJsLoaderBackend');
+    const { getInstalledPluginUiClientExecutableComposition } = await import('@/components/plugins/reactNative/clientExecutableContributions');
+    const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
+    const pluginId = named.pluginId ?? 'acme.portable-resource';
+    const resourceId = named.resourceId ?? 'status';
+    const hostAccountOrigin = { ...account.lifetime.scope, custodyId: 'portable-resource-custody',
+        sourceCustody: { kind: 'bundled_first_party' as const, packagedRuntime: { kind: 'source_declaration' as const, packageName: '@acme/portable-resource' } } };
+    const target = { realm: 'account' as const, artifactId: 'portable-resource', exportName: 'activate', platform: 'web' as const };
+    const declaration = { pluginId, id: resourceId, source: 'dynamic' as const, resourceKind: 'config' as const,
+        scope, contentType: 'application/json', occurrenceId: hostAccountOrigin.custodyId,
+        execution: { target: 'account' as const, account: { artifactId: target.artifactId, exportName: target.exportName } }, hostAccountOrigin };
+    const declarations = [declaration, ...Object.keys(dependencies).map(id => ({ ...declaration, id }))];
+    const resourcesById = Object.fromEntries(declarations.map(resource => [`${pluginId}/${resource.id}`, resource]));
+    const projection = { ...EMPTY_PLUGIN_UI_PROJECTION, resourcesById };
+    const unpublish = publishCommittedAppShellPluginUiProjection(() => projection);
+    const cache = createPluginReactNativeBundleCache();
+    const identity = { pluginId, contributionId: `resources/${resourceId}`, artifactId: target.artifactId,
+        artifactDigest: `sha256:${'a'.repeat(64)}` as const, platform: 'web' as const };
+    cache.putInstalledArtifact({ identity, format: 'plainJs', bytes: new TextEncoder().encode(
+        "exports.activate = function(api) { let reads = 0; api.resources.registerDynamicResource('status', {read(options) { return JSON.stringify({sessionId: options.context.sessionId, reads: ++reads}); }, observe() { return {dispose() {}}; }}); };",
+    ) });
+    const composition = getInstalledPluginUiClientExecutableComposition();
+    let activationEntered = false;
+    let activationError: unknown;
+    try {
+        const reconciled = await composition.reconcile([{ pluginId, contributes: { resources: declarations }, target,
+            executionOrigin: null, occurrenceId: hostAccountOrigin.custodyId, pluginVersion: '1.0.0', accountLifetime: account.lifetime,
+            hostUiApiRange: '^1.0.0', cache, identity, moduleReference: { exportName: 'activate' },
+            // Executable module loading is the genuine boundary. The registered
+            // runtime, Account custody and Resource store below stay real.
+            backend: runtime ? { backendId: 'commonJs', available: true, diagnostics: [],
+                loadInstalledBundle: async () => (api: PluginAccountApi) => {
+                    activationEntered = true;
+                    try {
+                        api.resources.registerDynamicResource(resourceId, runtime);
+                        for (const [id, dependency] of Object.entries(dependencies)) api.resources.registerDynamicResource(id, dependency);
+                    } catch (error) { activationError = error; throw error; }
+                } }
+                : createPluginUiCommonJsLoaderBackend(),
+            authority: { kind: 'account', ...account.lifetime.scope, custodyId: hostAccountOrigin.custodyId },
+            isCurrent: account.lifetime.isCurrent }]);
+        expect(reconciled, JSON.stringify({ results: reconciled.map(row => row.result), activationEntered,
+            activationError: activationError instanceof Error ? { name: activationError.name, message: activationError.message, stack: activationError.stack }
+                : activationError ?? null })).toMatchObject([{ result: { ok: true } }]);
+        const input = { accountLifetime: account.lifetime, pluginId, machineId: null, serverId: account.lifetime.scope.serverId,
+            expectedCallerOccurrenceId: hostAccountOrigin.custodyId, resourcesById, resourceDeclarationsComplete: true, sessionId: 'session-portable' };
+        return { account, input, composition, pluginId,
+            async dispose() { unpublish(); await composition.invalidatePlugin(pluginId); } };
+    } catch (error) { unpublish(); await composition.invalidatePlugin(pluginId); throw error; }
+}
+
+it.each(['retained sample', 'offline collector'] as const)('offers the latest Account issue on the Telemetry tab (%s)', async (scenario) => {
+    const { TELEMETRY_LAST_ISSUE_SEEN_FACT_ID, TELEMETRY_LATEST_ISSUE_ENTRY_FACT_ID, TELEMETRY_OPEN_ISSUES_FIELD } =
+        await import('@happier-dev/plugins-telemetry/capture-views');
+    const { buildTriageEntryRouteSegmentV1 } = await import('@happier-dev/triage-protocol/v1');
+    const { TelemetryExceptionSummary } = await import('@/components/projects/deployments/TelemetryExceptionSummary');
+    const entry = buildTriageEntryRouteSegmentV1({ source: { pluginId: 'happier.telemetry', localId: 'exceptions' },
+        kindId: 'exception', collisionScope: 'account:self', entryId: 'checkout-failure' });
+    const harness = await createPortableAccountResourceHarness({
+        read({ context }) {
+            const input = context.kind === 'surface' ? PluginServiceListFieldResourceInputV1Schema.parse(context.launchInput) : null;
+            return JSON.stringify({ items: (input?.environmentIds ?? []).map(environmentId => ({ environmentId, value: null, facts: {
+                [TELEMETRY_OPEN_ISSUES_FIELD.id]: { value: 1 }, [TELEMETRY_LAST_ISSUE_SEEN_FACT_ID]: { value: 1_795_900_000_000 },
+                [TELEMETRY_LATEST_ISSUE_ENTRY_FACT_ID]: { value: entry } } })) });
+        },
+        observe() { return { dispose() {} }; },
+    }, {}, 'surface', { pluginId: DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId, resourceId: TELEMETRY_OPEN_ISSUES_FIELD.source.resource });
+    const lifetime = harness.account.lifetime;
+    // The Account-executed Resource binds only for an enabled installed package, as the App's committed projection carries it.
+    const manifest = PluginManifestV2Schema.parse(definePlugin({ id: harness.pluginId, version: '1.0.0' }).manifest);
+    const projection = { ...normalizePluginInstalledUiDeclarations(projectPluginPortableUiDeclarationsV1(manifest), undefined,
+        widgetInstalledPackage(harness.pluginId, 'Telemetry')), resourcesById: harness.input.resourcesById };
+    let surface = <TelemetryExceptionSummary active environmentId="env-billing" lifetime={lifetime} retainedLastSeen={1_795_800_000_000} />;
+    if (scenario === 'offline collector') {
+        const { DeploymentTelemetryPanel } = await import('@/components/projects/deployments/DeploymentTelemetryPanel');
+        const { createDeploymentEnvironmentDetailV1 } = await import('@happier-dev/deployments/testing/v1');
+        const { TelemetryCaptureFixtureProvider } = await import('@/dev/testkit/fixtures/telemetryCaptureFixtures');
+        const detail = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ id: 'env-billing' }) });
+        surface = <TelemetryCaptureFixtureProvider invoke={async () => {
+            throw Object.assign(new Error('machine_offline'), { code: 'machine_offline' });
+        }}>
+            <DeploymentTelemetryPanel active lifetime={lifetime} environmentName="Billing" onChanged={() => {}}
+                detail={{ ...detail, environment: { ...detail.environment, telemetryMachineId: 'offline-collector' },
+                    content: { ...detail.content, telemetry: { metrics: false, appLlmCost: false, exceptions: true } } }} />
+        </TelemetryCaptureFixtureProvider>;
+    }
+    const unpublish = publishCommittedAppShellPluginUiProjection(() => projection);
+    const screen = await renderScreen(<AppShellPluginUiProjectionValueProvider value={{
+        pluginUiProjection: projection, accountLifetime: lifetime,
+        pluginBrowserProjection: null, phase: 'current', interactionEnabled: true, serverId: lifetime.scope.serverId, machineId: null,
+        platform: 'web', clientExecutableActivation: { status: 'ready' }, reloadConnectedAccountProjection() {}, reloadClientExecutables() {},
+    }}>
+        {surface}
+    </AppShellPluginUiProjectionValueProvider>);
+    try {
+        await vi.waitFor(() => expect(screen.findByTestId('project-deployments.telemetry.exceptions.open-triage')).not.toBeNull());
+        expect(screen.getTextContent()).toContain(t('deploymentTelemetry.exceptionSummary.openCount', { count: 1 }));
+    } finally { await screen.unmount(); unpublish(); await harness.dispose(); }
+});
+
+it('correlates a mounted Session Resource refusal when its committed Account declaration disappears', async () => {
+    const harness = await createPortableAccountResourceHarness();
+    const store = createPluginDeclaredResourceStore(harness.input)!;
+    let unpublish: (() => void) | undefined;
+    try {
+        const mounted = store.getEntry('status');
+        expect((await mounted.refresh()).value).toBeDefined();
+
+        const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
+        unpublish = publishCommittedAppShellPluginUiProjection(() => EMPTY_PLUGIN_UI_PROJECTION);
+        const lookup = store.getEntry('status');
+        const missing = await lookup.refresh();
+        expect(missing).toMatchObject({ error: { code: 'plugin_resource_not_found',
+            details: { requestId: expect.any(String) } } });
+        expect(missing.value).toBeUndefined();
+        expect(lookup.getSnapshot()).toBe(missing);
+
+        const withdrawn = mounted.getSnapshot();
+        expect(withdrawn).toMatchObject({ error: { code: 'plugin_resource_not_found',
+            details: { requestId: expect.any(String) } } });
+        expect(withdrawn.value).toBeUndefined();
+        expect(await mounted.refresh()).toBe(withdrawn);
+        expect(withdrawn.error?.details).not.toEqual(missing.error?.details);
+        const requestSurface = { pluginId: harness.pluginId, contributionId: 'widget', surfaceId: 'refused-resource',
+            sessionId: 'session-portable', placement: 'sessionPane' as const, platform: 'ios' as const,
+            channel: 'internal' as const, resourceScope: [], diagnostics: [] };
+        const host = createPluginSurfaceActionHostApi({ surfaceContext: requestSurface, resource: {
+            machineId: null, expectedCallerOccurrenceId: harness.input.expectedCallerOccurrenceId, store,
+        } });
+        const adapter = createCanonicalPluginReactNativeHostApiAdapter({
+            surface: createPluginSurfaceContextFixture({ mount: { kind: 'destination',
+                destination: { pluginId: harness.pluginId, localId: 'widget' }, container: 'rightPane' },
+                target: { kind: 'session', sessionId: 'session-portable' } }),
+            requestSurface, handleRequest: host.handleRequest, installedMethods: host.installedMethods,
+        });
+        try {
+            await expect(adapter.api.readResource('status')).rejects.toMatchObject({ code: 'plugin_resource_not_found',
+                details: missing.error?.details });
+        } finally { adapter.dispose(); }
+    } finally { unpublish?.(); store.dispose(); await harness.dispose(); }
+});
+
+
+it('reads a global Account Resource on an app surface when its complete namespace also contains static assets', async () => {
+    const harness = await createPortableAccountResourceHarness({
+        read: options => JSON.stringify({ context: options.context.kind }),
+        observe: () => ({ dispose() {} }),
+    }, {}, 'global');
+    // Channels publishes global management Resources alongside brand/i18n
+    // assets, which have no dynamic context scope (src/manifest.ts).
+    const resourcesById = { ...harness.input.resourcesById,
+        brand: { id: 'brand-icon', pluginId: harness.pluginId, resourceKind: 'asset' as const,
+            path: 'assets/brand.png', contentType: 'image/png' } };
+    const projection = widgetProjectionOf([], {}, resourcesById);
+    let resourceDeclarations: PluginUiProjectionModel['resourcesById'] | undefined;
+    const controller = createBoundPluginSurfaceController({ facts: {
+        pluginId: harness.pluginId, contributionId: 'settings', surfaceId: 'settings-native',
+        placement: 'appSurface', platform: 'web', channel: 'internal', resourceScope: [],
+        accountLifetime: harness.account.lifetime, machineId: 'machine-1', serverId: harness.input.serverId,
+        occurrenceId: harness.input.expectedCallerOccurrenceId,
+        resourceCapability: { readable: true, dynamic: true },
+        resourceContext: { kind: 'surface', mountInstanceKey: 'settings', launchInput: null, target: { kind: 'app' } },
+        pluginUiProjection: projection,
+        readActionInputFacts: () => ({ pluginUiProjection: projection, resourceDeclarations }),
+        interactionEnabled: true, daemonInteractionEnabled: true,
+    } });
+    // A global daemon Resource rejects a containing surface context; this is
+    // the network boundary's real refusal, not a replacement Resource owner.
+    machineResourceRpc.read.mockResolvedValue({ supported: true,
+        result: { ok: false, reason: 'unavailable', code: 'plugin_resource_context_unavailable' } });
+    try {
+        // The current mounted target delivers its complete declarations late;
+        // the physical surface does not remount or need re-adoption.
+        resourceDeclarations = resourcesById;
+        controller.updateMountedBindings?.({});
+        const entry = controller.resourceStore?.getEntry('status');
+        expect(entry).toBeDefined();
+        const snapshot = await entry!.refresh();
+        expect(snapshot.error).toBeUndefined();
+        expect(JSON.parse(new TextDecoder().decode(snapshot.value!.bytes))).toEqual({ context: 'global' });
+        expect(machineResourceRpc.read).not.toHaveBeenCalled();
+        machineResourceRpc.read.mockResolvedValue(resourceResponse('a'));
+        const asset = await controller.resourceStore!.getEntry('brand-icon').refresh();
+        expect(asset.error).toBeUndefined();
+        expect(asset.value).toBeDefined();
+        expect(machineResourceRpc.read).toHaveBeenLastCalledWith('machine-1', expect.objectContaining({ context: { kind: 'global' } }));
+    } finally { controller.dispose(); await harness.dispose(); }
+});
+
+it.each([
+    { code: 'collection_index_not_ready', composed: false },
+    { code: 'collection_update_required', composed: false },
+    { code: 'collection_content_mode_mismatch', composed: false },
+    { code: 'collection_contract_inconsistent', composed: false },
+    { code: 'collection_update_required', composed: true },
+])('settles the Account Resource Collection refusal $code (composed=$composed) until its producer changes', async ({ code, composed }) => {
+    let refused = true;
+    let reads = 0;
+    let observations = 0;
+    let invalidate: (() => void) | undefined;
+    // Only executable-module loading is substituted by the existing harness;
+    // registration, Account Resource client and shared Resource store stay real.
+    const leaf: PluginDynamicResourceRuntime = {
+        read() {
+            reads += 1;
+            if (refused) throw new PluginError({ code });
+            return '{}';
+        },
+        observe(notify) {
+            observations += 1;
+            invalidate = notify;
+            return { dispose() { invalidate = undefined; } };
+        },
+    };
+    const harness = await createPortableAccountResourceHarness(composed ? {
+        async read(options) { return (await options.resources.read('leaf')).bytes; },
+        observe(notify, options) { return options.resources.watch('leaf', notify); },
+    } : leaf, composed ? { leaf } : {});
+    vi.useFakeTimers();
+    const store = createPluginDeclaredResourceStore(harness.input)!;
+    const entry = store.getEntry('status');
+    const release = entry.subscribe(() => {}, true);
+    try {
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect({ reads, observations }).toEqual({ reads: 1, observations: 1 });
+        expect(entry.getSnapshot()).toMatchObject({ pending: 'idle', error: { code, retryable: false } });
+        expect(invalidate).toBeTypeOf('function');
+        refused = false;
+        invalidate!();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(reads).toBe(2);
+        expect(entry.getSnapshot()).toMatchObject({ freshness: 'fresh', subscription: 'live' });
+    } finally {
+        release(); store.dispose();
+        await harness.dispose();
+        vi.useRealTimers();
+    }
+});
+
+it('shares one portable Account Resource read for the exact Session and withdraws its retired producer', async () => {
+    const harness = await createPortableAccountResourceHarness();
+    const { account, input, composition, pluginId } = harness;
+    const first = createPluginDeclaredResourceStore(input)!;
+    const second = createPluginDeclaredResourceStore(input)!;
+    let releaseFirst = () => {};
+    let releaseSecond = () => {};
+    try {
+        const a = first.getEntry('status');
+        const b = second.getEntry('status');
+        releaseFirst = a.subscribe(() => {}, true);
+        releaseSecond = b.subscribe(() => {}, true);
+        await vi.waitFor(() => expect(a.getSnapshot().value).toBeDefined());
+        expect(b.getSnapshot().value).toBe(a.getSnapshot().value);
+        expect(JSON.parse(new TextDecoder().decode(a.getSnapshot().value!.bytes))).toEqual({ sessionId: 'session-portable', reads: 1 });
+        expect(machineResourceRpc.read).not.toHaveBeenCalled();
+        await composition.invalidatePlugin(pluginId);
+        expect(a.getSnapshot().value).toBeUndefined();
+        expect(b.getSnapshot().value).toBeUndefined();
+        account.retire();
+    } finally {
+        releaseFirst(); releaseSecond(); first?.dispose(); second?.dispose();
+        await harness.dispose();
+    }
+});
+
+it.each(['initial observation', 'live observation', 'dependent watch', 'repeated retirement with a fresh snapshot'] as const)('readmits a retired Account Resource projection during %s', async (phase) => {
+    installNativeRuntimeFetchBoundaryForTest();
+    const account = await createAccountLifetime({ accountId: 'nested-read-retirement' });
+    const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
+    const pluginId = 'example.retiring-account-source';
+    const execution = { target: 'account', account: { artifactId: 'read-retirement', exportName: 'activate' } };
+    const parsed = parsePluginManifest({ schemaVersion: 2, id: pluginId, version: '1.0.0', displayName: 'Read retirement source',
+        engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 }, contributes: {
+            actions: [{ id: 'source', title: 'Source', scopes: ['global'], surfaces: ['plugin'],
+                execution, dangerLevel: 'safe', readOnly: true }],
+            resources: [{ id: 'status', source: 'dynamic', scope: 'session', kind: 'config',
+                contentType: 'application/json', execution },
+                { id: 'dependent', source: 'dynamic', scope: 'session', kind: 'config',
+                    contentType: 'application/json', execution }],
+        } });
+    if (!parsed.ok) throw new Error(`Invalid authored read fixture: ${JSON.stringify(parsed.diagnostics)}`);
+    let nativeReads = 0;
+    let holdNative = phase === 'initial observation';
+    let projectionRevision = 'initial-private-value';
+    let accessRemoved = false;
+    const initialObservation = createDeferred<void>();
+    const replacementObservation = createDeferred<void>();
+    const dependentObserving = createDeferred<void>();
+    const invalidations: PluginActionReadInvalidation[] = [];
+    const nativePending: ReturnType<typeof createDeferred<{ value: string }>>[] = [];
+    const source = { pluginId, localId: 'source' };
+    const fixture = await installPortableAccountPluginReleaseForTest({ manifest: parsed.manifest, accountLifetime: account.lifetime, publishProjection: true,
+        activate(api) {
+            api.actions.register('source', async () => {
+                nativeReads++;
+                if (accessRemoved) throw new PluginError({ code: 'permission_denied' });
+                if (!holdNative) return { value: projectionRevision };
+                const gate = createDeferred<{ value: string }>();
+                nativePending.push(gate);
+                return await gate.promise;
+            }, { async observeRead(_input, invalidate) {
+                invalidations.push(invalidate);
+                if (phase === 'initial observation' && invalidations.length === 1) await initialObservation.promise;
+                if (phase !== 'initial observation' && invalidations.length === 2) await replacementObservation.promise;
+                return { dispose() {} };
+            } });
+            api.resources.registerDynamicResource('status', {
+                async read(options) {
+                    const result = await options.readAction(source, {}, { signal: options.signal });
+                    if (!result.ok) throw new PluginError({ code: result.errorCode });
+                    return JSON.stringify(result.result);
+                },
+                observe: (invalidate, options) => options.observeAction(source, {}, invalidate, { signal: options.signal }),
+            });
+            api.resources.registerDynamicResource('dependent', {
+                async read(options) { return (await options.resources.read('status', { signal: options.signal })).bytes; },
+                observe(invalidate, options) {
+                    const watch = options.resources.watch('status', () => invalidate());
+                    dependentObserving.resolve();
+                    return watch;
+                },
+            });
+        } });
+    const declaration = fixture.projection.resourcesById[`${pluginId}/status`];
+    if (!declaration) throw new Error('Expected admitted Account Resource declaration');
+    if (phase === 'initial observation') {
+        const context = { kind: 'session', sessionId: 'read-retirement-session' } as const;
+        const { resources } = createTestResourceInvocationContext({ context });
+        const client = createPluginAccountResourceClient({ pluginId, declaration, context, accountLifetime: account.lifetime,
+            bindResources: () => resources, isCurrent: account.lifetime.isCurrent,
+            readBaseline: (signal): Promise<PluginUiResourceSnapshot> => readPluginResourceStoreSnapshot(entry, signal, false, true),
+        });
+        const store = createPluginUiResourceStore({ client });
+        const entry = store.getEntry('status');
+        const release = entry.subscribe(() => {}, true);
+        try {
+            await vi.waitFor(() => expect(invalidations).toHaveLength(1));
+            expect(entry.getSnapshot()).toMatchObject({ subscription: 'establishing', pending: 'initial' });
+            expect(entry.getSnapshot().value).toBeUndefined();
+            // This demand reaches the host while watch admission is pending.
+            // It has no read grant yet and remains demanded across retirement.
+            const snapshot = client.readResource('status');
+            void snapshot.catch(() => {});
+            await new Promise<void>(resolve => setImmediate(resolve));
+            holdNative = false;
+            projectionRevision = 'current-authority';
+            invalidations[0]!.retire();
+            const content = await snapshot;
+            expect(new TextDecoder().decode(content.bytes)).toBe('{"value":"current-authority"}');
+            await vi.waitFor(() => expect(entry.getSnapshot()).toMatchObject({
+                subscription: 'live', pending: 'idle', freshness: 'fresh', digest: content.digest,
+            }));
+            expect(invalidations).toHaveLength(2);
+        } finally {
+            initialObservation.resolve();
+            for (const pending of nativePending) pending.resolve({ value: 'disposed' });
+            release(); store.dispose(); await fixture.dispose();
+        }
+        return;
+    }
+    const store = createPluginDeclaredResourceStore({ accountLifetime: account.lifetime, pluginId, machineId: null,
+        serverId: account.lifetime.scope.serverId, expectedCallerOccurrenceId: declaration.occurrenceId!,
+        resourcesById: fixture.projection.resourcesById, resourceDeclarationsComplete: true, sessionId: 'read-retirement-session' });
+    if (!store) throw new Error('Expected current Account Resource store');
+    const entry = store.getEntry('status');
+    if (phase === 'dependent watch' || phase === 'repeated retirement with a fresh snapshot') {
+        const releaseSource = entry.subscribe(() => {}, true);
+        const dependent = store.getEntry('dependent');
+        let releaseDependent = () => {};
+        let mounted: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        let shown: PluginUiResourceSnapshot | null = null;
+        try {
+            await vi.waitFor(() => expect(entry.getSnapshot()).toMatchObject({
+                subscription: 'live', pending: 'idle', value: expect.anything(),
+            }));
+            projectionRevision = 'configured-source';
+            holdNative = true;
+            invalidations[0]!.retire();
+            await vi.waitFor(() => expect(invalidations).toHaveLength(2));
+            expect(entry.getSnapshot()).toMatchObject({
+                pending: 'initial', error: { code: 'expired_resource' },
+            });
+            if (phase !== 'dependent watch') {
+                mounted = await renderScreen(<PluginContextualResourceStoreProvider>
+                    <PluginContextualResourceState binding={{ accountLifetime: account.lifetime, pluginId, machineId: null,
+                        serverId: account.lifetime.scope.serverId, accountResource: fixture.projection.resourcesById[`${pluginId}/dependent`]!,
+                        expectedCallerOccurrenceId: declaration.occurrenceId!, context: { kind: 'session', sessionId: 'read-retirement-session' } }}
+                    resource="dependent">
+                        {snapshot => { shown = snapshot; return null; }}
+                    </PluginContextualResourceState>
+                </PluginContextualResourceStoreProvider>);
+                await dependentObserving.promise;
+                await act(async () => {
+                    holdNative = false;
+                    invalidations[1]!.retire();
+                    replacementObservation.resolve();
+                    for (const pending of nativePending) pending.resolve({ value: projectionRevision });
+                });
+                await vi.waitFor(() => {
+                    expect(shown).toMatchObject({ freshness: 'fresh', pending: 'idle' });
+                    expect(shown?.error).toBeUndefined();
+                    expect(new TextDecoder().decode(shown!.value!.bytes)).toBe('{"value":"configured-source"}');
+                });
+                expect(invalidations).toHaveLength(2);
+                // The next Refresh reopens the child watch and the same mounted
+                // dependency continues receiving pushes from that entry.
+                await act(async () => { await entry.refresh(); });
+                await vi.waitFor(() => expect(entry.getSnapshot().subscription).toBe('live'));
+                await act(async () => {
+                    projectionRevision = 'updated-source';
+                    invalidations[2]!();
+                });
+                await vi.waitFor(() => {
+                    expect(shown?.value && new TextDecoder().decode(shown.value.bytes)).toBe('{"value":"updated-source"}');
+                });
+                return;
+            }
+            releaseDependent = dependent.subscribe(() => {}, true);
+            await dependentObserving.promise;
+            const refreshed = dependent.refresh({ supersede: true });
+            holdNative = false;
+            replacementObservation.resolve();
+            for (const pending of nativePending) pending.resolve({ value: projectionRevision });
+            await refreshed;
+            await vi.waitFor(() => expect(entry.getSnapshot()).toMatchObject({
+                subscription: 'live', pending: 'idle', value: expect.anything(),
+            }));
+            expect(new TextDecoder().decode(entry.getSnapshot().value!.bytes)).toBe('{"value":"configured-source"}');
+            await vi.waitFor(() => expect(dependent.getSnapshot()).toMatchObject({
+                subscription: 'live', pending: 'idle', value: entry.getSnapshot().value,
+            }));
+            expect(invalidations).toHaveLength(2);
+            projectionRevision = 'updated-source';
+            invalidations[1]!();
+            await vi.waitFor(() => {
+                expect(dependent.getSnapshot()).toMatchObject({ subscription: 'live', pending: 'idle' });
+                expect(new TextDecoder().decode(dependent.getSnapshot().value!.bytes)).toBe('{"value":"updated-source"}');
+            });
+            expect(invalidations).toHaveLength(2);
+        } finally {
+            replacementObservation.resolve();
+            for (const pending of nativePending) pending.resolve({ value: projectionRevision });
+            await mounted?.unmount();
+            releaseDependent(); releaseSource(); store.dispose(); await fixture.dispose();
+        }
+        return;
+    }
+    const decode = vi.fn((content: NonNullable<PluginUiResourceSnapshot['value']>, _previous: { text: string } | undefined) => ({
+        text: new TextDecoder().decode(content.bytes),
+    }));
+    const projection: PluginUiResourceValueProjection<{ text: string }> = { decode };
+    const selected = entry.select(projection, snapshot => snapshot);
+    const presented: ReturnType<typeof selected.getSnapshot>[] = [];
+    const release = selected.subscribe(() => { presented.push(selected.getSnapshot()); }, true);
+    try {
+        await vi.waitFor(() => expect(entry.getSnapshot()).toMatchObject({ subscription: 'live', value: expect.anything() }));
+        expect(entry.getSnapshot().error).toBeUndefined();
+        expect(nativeReads).toBe(1);
+        expect(invalidations).toHaveLength(1);
+        const oldBytes = entry.getSnapshot().value;
+        const oldTypedValue = selected.getSnapshot().value;
+        holdNative = true;
+        invalidations[0]!();
+        await vi.waitFor(() => expect(nativePending).toHaveLength(1));
+        expect(entry.getSnapshot().value).toBe(oldBytes);
+        expect(selected.getSnapshot().value).toBe(oldTypedValue);
+
+        invalidations[0]!.retire();
+        expect(entry.getSnapshot().value).toBeUndefined();
+        expect(entry.getSnapshot().digest).toBeUndefined();
+        expect(selected.getSnapshot().value).toBeUndefined();
+        await vi.waitFor(() => expect(invalidations).toHaveLength(2));
+        holdNative = false;
+        projectionRevision = 'replacement-private-value';
+        // Refresh joins fresh admission even if the replacement observer itself retires.
+        const refreshed = selected.refresh({ supersede: true });
+        invalidations[1]!.retire();
+        nativePending[0]!.resolve({ value: 'late-old-private-value' });
+        await refreshed;
+        await vi.waitFor(() => expect(selected.getSnapshot().value?.text).toBe('{"value":"replacement-private-value"}'));
+        replacementObservation.resolve();
+        expect(decode).toHaveBeenLastCalledWith(expect.anything(), undefined, 'read');
+        expect(entry.getSnapshot().subscription).toBe('reconnecting');
+        await selected.refresh({ supersede: true });
+        await vi.waitFor(() => expect(entry.getSnapshot().subscription).toBe('live'));
+        expect(invalidations).toHaveLength(3);
+        accessRemoved = true;
+        invalidations[2]!.retire();
+        await vi.waitFor(() => expect(entry.getSnapshot()).toMatchObject({
+            pending: 'idle', subscription: 'ended', error: { code: 'permission_denied' },
+        }));
+        expect(selected.getSnapshot().value).toBeUndefined();
+        expect(presented.some(snapshot => snapshot.value?.text.includes('late-old-private-value'))).toBe(false);
+        expect(new Set(presented.flatMap(snapshot => snapshot.pending === 'idle' && snapshot.error ? [snapshot.error.code] : [])))
+            .toEqual(new Set(['permission_denied']));
+    } finally {
+        release(); store.dispose();
+        replacementObservation.resolve();
+        for (const pending of nativePending) pending.resolve({ value: 'disposed' });
+        await fixture.dispose();
+    }
+});
+
+it('supplies one unopened Account Resource with admitted Session SCM facts and withdraws its old HEAD demand', async () => {
+    const observations: Array<Readonly<{ context: unknown; signal: AbortSignal }>> = [];
+    const read = vi.fn((options: Parameters<PluginDynamicResourceRuntime['read']>[0]) => JSON.stringify(options.context));
+    const harness = await createPortableAccountResourceHarness({ read,
+        observe(_notify, options) { observations.push({ context: options.context, signal: options.signal }); return { dispose() {} }; } });
+    const target = { kind: 'session' as const, sessionId: 'session-portable', repository: {
+        kind: 'github' as const, deployment: 'https://github.com', repository: 'owner/repo',
+    }, branch: 'feature/ci', headOid: 'abc123' };
+    const first = createPluginDeclaredResourceStore({ ...harness.input, target })!;
+    const second = createPluginDeclaredResourceStore({ ...harness.input, target: structuredClone(target) })!;
+    const a = first.getEntry('status');
+    const b = second.getEntry('status');
+    const releaseA = a.subscribe(() => {}, true);
+    const releaseB = b.subscribe(() => {}, true);
+    let replacement: ReturnType<typeof createPluginDeclaredResourceStore> = null;
+    let releaseReplacement = () => {};
+    try {
+        await vi.waitFor(() => expect(a.getSnapshot().value).toBeDefined());
+        expect(JSON.parse(new TextDecoder().decode(a.getSnapshot().value!.bytes))).toEqual({ kind: 'session', sessionId: target.sessionId, target });
+        expect(b.getSnapshot().value).toBe(a.getSnapshot().value);
+        expect(read).toHaveBeenCalledTimes(1);
+        expect(observations[0]?.context).toEqual({ kind: 'session', sessionId: target.sessionId, target });
+        releaseA(); releaseB(); first.dispose(); second.dispose();
+        await vi.waitFor(() => expect(observations[0]?.signal.aborted).toBe(true));
+        const nextTarget = { ...target, headOid: 'def456' };
+        replacement = createPluginDeclaredResourceStore({ ...harness.input, target: nextTarget })!;
+        const next = replacement.getEntry('status');
+        releaseReplacement = next.subscribe(() => {}, true);
+        await vi.waitFor(() => expect(next.getSnapshot().value).toBeDefined());
+        expect(JSON.parse(new TextDecoder().decode(next.getSnapshot().value!.bytes))).toEqual({ kind: 'session', sessionId: target.sessionId, target: nextTarget });
+        harness.account.retire();
+        expect(next.getSnapshot().value).toBeUndefined();
+        expect(observations.at(-1)?.signal.aborted).toBe(true);
+        expect(machineResourceRpc.read).not.toHaveBeenCalled();
+    } finally {
+        releaseA(); releaseB(); releaseReplacement(); first.dispose(); second.dispose(); replacement?.dispose(); await harness.dispose();
+    }
+});
+
+it.each(['session', 'project'] as const)('shares labelled %s count chrome with the portable Account Resource without a Machine transport', async kind => {
+    const read = vi.fn(() => JSON.stringify({ running: 2, failed: 1 }));
+    const observe = vi.fn(() => ({ dispose() {} }));
+    const harness = await createPortableAccountResourceHarness({ read, observe }, {}, kind === 'project' ? 'surface' : 'session');
+    const context = readProjectWidgetAreaContextV1({ serverId: harness.account.lifetime.scope.serverId,
+        projectRef: { id: 'checkout-a', projectKey: 'project-a', serverId: harness.account.lifetime.scope.serverId,
+            machineId: 'unselected-machine', rootPath: '/repo', createdAtMs: 1 }, activeCheckout: null, authority: harness.account.lifetime });
+    const target = kind === 'session' ? { kind: 'session' as const, sessionId: harness.input.sessionId, branch: 'feature/ci', headOid: 'abc123' }
+        : context.target!;
+    const destination = normalizePluginUiDestinationBindingV1({ pluginId: harness.pluginId, destinationId: 'builds', rendererId: 'native',
+        container: kind === 'session' ? 'rightSidebarTab' : 'appPage', target: { kind } })!;
+    const placement: PluginUiPhysicalSurfacePlacementProjection = {
+        id: `surfacePlacement:${harness.pluginId}:builds`, descriptorId: 'builds', pluginId: harness.pluginId,
+        occurrenceId: harness.input.expectedCallerOccurrenceId, contributionKind: 'surfacePlacement', binding: destination, target: destination.target,
+        renderer: { kind: 'declarative', contributionId: 'native' }, display: { title: 'Builds', counts: { resourceId: 'status',
+            items: [{ field: 'running', label: 'Running' }, { field: 'failed', label: 'Failed' }] } },
+        availability: { state: 'available', reason: 'available', diagnostics: [] }, headerActions: [],
+    };
+    const body = createPluginDeclaredResourceStore({ ...harness.input, target,
+        ...(kind === 'project' ? { surfaceContext: resolvePluginSidebarResourceContext({ binding: destination, target })! } : {}) })!;
+    const entry = body.getEntry('status');
+    const release = entry.subscribe(() => {}, true);
+    const projection = widgetProjectionOf([], {}, harness.input.resourcesById);
+    const [tab] = resolveRightSidebarPluginTabs({ scope: 'session', placements: kind === 'session' ? [placement] : [] });
+    const { ProjectPageChromeCounts } = await import('@/components/projects/navigation/ProjectPageChromeCounts');
+    const { resolveProjectPageCatalog } = await import('@/components/projects/detail/projectPageCatalog');
+    const pages = resolveProjectPageCatalog({ target: { kind: 'project', workspaceRefId: 'checkout-a', serverId: harness.account.lifetime.scope.serverId },
+        placements: kind === 'project' ? [placement] : [], policyContext: context.policyContext });
+    let shown: readonly Readonly<{ field: string; label: string; count: number | null }>[] | undefined;
+    const screen = await renderScreen(<PluginContextualResourceStoreProvider>
+        {kind === 'project' ? <ProjectPageChromeCounts pages={pages} context={context} projection={projection} authority={harness.account.lifetime}>
+            {counted => { shown = counted.at(-1)?.counts; return null; }}
+        </ProjectPageChromeCounts> : <PluginRightSidebarCountState descriptor={{ tab: tab!, target, sessionId: harness.input.sessionId,
+            runtime: { pluginUiProjection: projection, machineId: null,
+                serverId: harness.account.lifetime.scope.serverId, accountLifetime: harness.account.lifetime, interactionEnabled: true } }}>
+            {(_scalar, items) => { shown = items; return null; }}
+        </PluginRightSidebarCountState>}
+    </PluginContextualResourceStoreProvider>);
+    try {
+        await vi.waitFor(() => expect(shown).toEqual([{ field: 'running', label: 'Running', count: 2 }, { field: 'failed', label: 'Failed', count: 1 }]));
+        expect(read).toHaveBeenCalledTimes(1);
+        expect(observe).toHaveBeenCalledTimes(1);
+        expect(machineResourceRpc.read).not.toHaveBeenCalled();
+        expect(machineResourceRpc.open).not.toHaveBeenCalled();
+        harness.account.retire();
+        await vi.waitFor(() => expect(shown?.map(item => item.count)).toEqual([null, null]));
+    } finally { release(); await screen.unmount(); body.dispose(); await harness.dispose(); }
+});
+
+it('keeps a portable Resource watch establishing until async attachment succeeds and preserves attach failure', async () => {
+    const attached = createDeferred<Disposable>();
+    const runtime: PluginDynamicResourceRuntime = { read: () => '{}', observe: () => attached.promise };
+    const harness = await createPortableAccountResourceHarness(runtime);
+    const store = createPluginDeclaredResourceStore(harness.input)!;
+    const entry = store.getEntry('status');
+    const release = entry.subscribe(() => {}, true);
+    const failure = Object.assign(new Error('Dependency admission failed'), { code: 'dependency_denied', retryable: false });
+    try {
+        expect(entry.getSnapshot().subscription).toBe('establishing');
+        expect(entry.getSnapshot().value).toBeUndefined();
+        attached.reject(failure);
+        await vi.waitFor(() => expect(entry.getSnapshot().subscription).toBe('ended'));
+        expect(entry.getSnapshot().error).toMatchObject({ code: 'dependency_denied' });
+    } finally { attached.resolve({ dispose() {} }); release(); store.dispose(); await harness.dispose(); }
+});
+
+it.each(['request', 'registration', 'Account'] as const)('disposes a late async Resource observer after %s cancellation', async cause => {
+    const attached = createDeferred<Disposable>();
+    const observing = createDeferred<void>();
+    const dispose = vi.fn();
+    const harness = await createPortableAccountResourceHarness({ read: () => '{}', observe() { observing.resolve(); return attached.promise; } });
+    const store = createPluginDeclaredResourceStore(harness.input)!;
+    const entry = store.getEntry('status');
+    const release = entry.subscribe(() => {}, true);
+    try {
+        expect(entry.getSnapshot().subscription).toBe('establishing');
+        await observing.promise;
+        if (cause === 'request') release();
+        else if (cause === 'registration') await harness.composition.invalidatePlugin(harness.pluginId);
+        else harness.account.retire();
+        attached.resolve({ dispose });
+        await vi.waitFor(() => expect(dispose).toHaveBeenCalledTimes(1));
+        expect(entry.getSnapshot().subscription).not.toBe('live');
+    } finally { attached.resolve({ dispose }); release(); store.dispose(); await harness.dispose(); }
+});
+
+it('admits the first Account Resource baseline through a Machine capability change', async () => {
+    const observing = createDeferred<AbortSignal>();
+    const reading = createDeferred<AbortSignal>();
+    const ready = createDeferred<void>();
+    const harness = await createPortableAccountResourceHarness({
+        async read(options) { reading.resolve(options.signal); await ready.promise; return '{"linked":true}'; },
+        async observe(_notify, options) {
+            observing.resolve(options.signal);
+            await ready.promise;
+            return { dispose() {} };
+        },
+    });
+    const machineId = 'session-machine';
+    let resourceCapability = { readable: true, dynamic: true };
+    const controller = createBoundPluginSurfaceController({ facts: {
+        pluginId: harness.pluginId, contributionId: 'links', surfaceId: 'session-links', placement: 'sessionPane',
+        platform: 'web', channel: 'internal', machineId, serverId: harness.input.serverId,
+        occurrenceId: harness.input.expectedCallerOccurrenceId, accountLifetime: harness.account.lifetime,
+        sessionId: harness.input.sessionId, interactionEnabled: true, daemonInteractionEnabled: true,
+        readActionInputFacts: () => ({ resourceCapability, resourceDeclarations: harness.input.resourcesById }),
+    } });
+    const entry = controller.resourceStore!.getEntry('status');
+    const release = entry.subscribe(() => {}, true);
+    try {
+        const [observeSignal, readSignal] = await Promise.all([observing.promise, reading.promise]);
+        resourceCapability = { readable: false, dynamic: false };
+        controller.updateMountedBindings?.({});
+        expect(observeSignal.aborted).toBe(false);
+        expect(readSignal.aborted).toBe(false);
+        ready.resolve();
+        await vi.waitFor(() => expect(entry.getSnapshot()).toMatchObject({ subscription: 'live', freshness: 'fresh' }));
+        expect(new TextDecoder().decode(entry.getSnapshot().value?.bytes)).toBe('{"linked":true}');
+    } finally { ready.resolve(); release(); controller.dispose(); await harness.dispose(); }
+});
+
+it('preserves the cancellation source and request ID when a Resource cancels its own Action dependency', async () => {
+    installNativeRuntimeFetchBoundaryForTest();
+    const account = await createAccountLifetime({ accountId: 'resource-action-cancellation' });
+    const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
+    const pluginId = 'example.resource-action-cancellation';
+    const execution = { target: 'account', account: { artifactId: 'read-cancellation', exportName: 'activate' } };
+    const parsed = parsePluginManifest({ schemaVersion: 2, id: pluginId, version: '1.0.0', displayName: 'Resource cancellation',
+        engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 }, contributes: {
+            actions: [{ id: 'source', title: 'Source', scopes: ['global'], surfaces: ['plugin'],
+                execution, dangerLevel: 'safe', readOnly: true }],
+            resources: [{ id: 'status', source: 'dynamic', scope: 'session', kind: 'config',
+                contentType: 'application/json', execution }],
+        } });
+    if (!parsed.ok) throw new Error('Expected a valid Account plugin fixture');
+    const dependency = new AbortController();
+    const requested = createDeferred<string | undefined>();
+    const finish = createDeferred<{ value: string }>();
+    const fixture = await installPortableAccountPluginReleaseForTest({ manifest: parsed.manifest, accountLifetime: account.lifetime,
+        publishProjection: true, activate(api) {
+            api.actions.register('source', async (_input, context) => {
+                requested.resolve(context.requestId);
+                return await finish.promise;
+            });
+            api.resources.registerDynamicResource('status', {
+                async read(options) {
+                    const result = await options.readAction({ pluginId, localId: 'source' }, {}, { signal: dependency.signal });
+                    if (result.ok) return JSON.stringify(result.result);
+                    return JSON.stringify({ code: result.errorCode, details: result.details });
+                },
+                observe: () => ({ dispose() {} }),
+            });
+        } });
+    const store = createPluginDeclaredResourceStore({ accountLifetime: account.lifetime, pluginId, machineId: null,
+        serverId: account.lifetime.scope.serverId, expectedCallerOccurrenceId: fixture.projection.resourcesById[`${pluginId}/status`]!.occurrenceId!,
+        resourcesById: fixture.projection.resourcesById, resourceDeclarationsComplete: true, sessionId: 'resource-action-cancellation-session' })!;
+    try {
+        const snapshot = store.getEntry('status').refresh();
+        const requestId = await requested.promise;
+        expect(requestId).toEqual(expect.any(String));
+        dependency.abort();
+        expect(JSON.parse(new TextDecoder().decode((await snapshot).value?.bytes))).toMatchObject({
+            code: 'plugin_action_aborted', details: { requestId, abortSource: 'resource_action_caller' },
+        });
+    } finally { finish.resolve({ value: 'late result' }); store.dispose(); await fixture.dispose(); }
+});
+
+it('admits a completed async Resource observer and rejects an invalid observer', async () => {
+    const attached = createDeferred<Disposable>();
+    const dispose = vi.fn();
+    const harness = await createPortableAccountResourceHarness({ read: () => '{}', observe: () => attached.promise });
+    const store = createPluginDeclaredResourceStore(harness.input)!;
+    const entry = store.getEntry('status');
+    const release = entry.subscribe(() => {}, true);
+    try {
+        attached.resolve({ dispose });
+        await vi.waitFor(() => expect(entry.getSnapshot().subscription).toBe('live'));
+        release(); release();
+        expect(dispose).toHaveBeenCalledTimes(1);
+    } finally { release(); store.dispose(); await harness.dispose(); }
+    const invalid = await createPortableAccountResourceHarness({ read: () => '{}',
+        // A trusted JS plugin can still violate its typed runtime boundary.
+        observe: () => Promise.resolve({}) as Promise<Disposable> });
+    const invalidStore = createPluginDeclaredResourceStore(invalid.input)!;
+    const invalidEntry = invalidStore.getEntry('status');
+    const releaseInvalid = invalidEntry.subscribe(() => {}, true);
+    try { await vi.waitFor(() => expect(invalidEntry.getSnapshot().error).toMatchObject({ code: 'plugin_resource_observation_invalid' })); }
+    finally { releaseInvalid(); invalidStore.dispose(); await invalid.dispose(); }
+});
+
+it('fails Account watch admission when its shared baseline read fails and releases the attached observer', async () => {
+    const failure = Object.assign(new Error('Baseline read denied'), { code: 'baseline_denied', retryable: false });
+    const dispose = vi.fn();
+    const harness = await createPortableAccountResourceHarness({ read: () => { throw failure; }, observe: () => ({ dispose }) });
+    const store = createPluginDeclaredResourceStore(harness.input)!;
+    const entry = store.getEntry('status');
+    const release = entry.subscribe(() => {}, true);
+    try {
+        await vi.waitFor(() => expect(entry.getSnapshot().error?.code).toBe('baseline_denied'));
+        expect(entry.getSnapshot().subscription).not.toBe('live');
+        await vi.waitFor(() => expect(dispose).toHaveBeenCalledTimes(1));
+    } finally { release(); store.dispose(); await harness.dispose(); }
+});
+
+it('settles an explicit warm Account Resource refresh when the retained bytes are unchanged', async () => {
+    let nextRead: ReturnType<typeof createDeferred<string>> | undefined;
+    const unchanged = JSON.stringify({ connections: [] });
+    const harness = await createPortableAccountResourceHarness({
+        read: () => nextRead?.promise ?? unchanged,
+        observe: () => ({ dispose() {} }),
+    }, {}, 'global');
+    const store = createPluginDeclaredResourceStore(harness.input)!;
+    const entry = store.getEntry('status');
+    const release = entry.subscribe(() => {}, true);
+    try {
+        await vi.waitFor(() => expect(entry.getSnapshot()).toMatchObject({
+            subscription: 'live', pending: 'idle', freshness: 'fresh',
+        }));
+        const retained = entry.getSnapshot().value;
+        expect(retained).toBeDefined();
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+            nextRead = createDeferred<string>();
+            const refreshed = entry.refresh();
+            await vi.waitFor(() => expect(entry.getSnapshot()).toMatchObject({ pending: 'refresh', freshness: 'stale' }));
+            expect(entry.getSnapshot().value).toBe(retained);
+            nextRead.resolve(unchanged);
+            await expect(refreshed).resolves.toMatchObject({ subscription: 'live', pending: 'idle', freshness: 'fresh' });
+            expect(entry.getSnapshot().value).toBe(retained);
+        }
+    } finally {
+        nextRead?.resolve(unchanged);
+        release(); store.dispose(); await harness.dispose();
+    }
+});
+
+it('shares a parent Resource dependency with direct UI demand and releases it when parent demand ends', async () => {
+    let value = 'first';
+    let invalidate = () => {};
+    let reads = 0;
+    const stopped = vi.fn();
+    const harness = await createPortableAccountResourceHarness({
+        async read(options) { return (await options.resources.read('relations', { signal: options.signal })).bytes; },
+        async observe(changed, options) { return await options.resources.watch('relations', () => changed()); },
+    }, { relations: { read() { reads += 1; return JSON.stringify({ value }); },
+        observe(changed) { invalidate = changed; return { dispose: stopped }; } } });
+    const parent = createPluginDeclaredResourceStore(harness.input)!;
+    const direct = createPluginDeclaredResourceStore(harness.input)!;
+    const a = parent.getEntry('status');
+    const b = direct.getEntry('relations');
+    let releaseA = a.subscribe(() => {}, true);
+    const releaseB = b.subscribe(() => {}, true);
+    try {
+        await vi.waitFor(() => {
+            expect(a.getSnapshot()).toMatchObject({ subscription: 'live', pending: 'idle' });
+            expect(a.getSnapshot().value).toBeDefined();
+            expect(b.getSnapshot()).toMatchObject({ subscription: 'live', pending: 'idle' });
+        });
+        expect(JSON.parse(new TextDecoder().decode(a.getSnapshot().value!.bytes))).toEqual({ value: 'first' });
+        expect(a.getSnapshot().value?.bytes).toEqual(b.getSnapshot().value?.bytes);
+        expect(reads).toBe(1);
+        value = 'second'; invalidate();
+        await vi.waitFor(() => expect(JSON.parse(new TextDecoder().decode(a.getSnapshot().value!.bytes))).toEqual({ value: 'second' }));
+        expect(reads).toBe(2);
+        releaseA();
+        expect(stopped).not.toHaveBeenCalled();
+        releaseA = a.subscribe(() => {}, true);
+        await vi.waitFor(() => expect(a.getSnapshot().subscription).toBe('live'));
+        expect(reads).toBe(2);
+        releaseB();
+        expect(stopped).not.toHaveBeenCalled();
+        releaseA();
+        expect(stopped).toHaveBeenCalledTimes(1);
+    } finally { releaseA(); releaseB(); parent.dispose(); direct.dispose(); await harness.dispose(); }
+});
+
+it('isolates own Resource read bytes from the child snapshot shared with direct UI demand', async () => {
+    let reads = 0;
+    class AliasingBytes extends Uint8Array {
+        override slice(): this { return this; }
+    }
+    const harness = await createPortableAccountResourceHarness({
+        async read(options) {
+            const child = await options.resources.read('relations', { signal: options.signal });
+            child.bytes.fill(0);
+            return '{}';
+        },
+        async observe(changed, options) { return await options.resources.watch('relations', () => changed()); },
+    }, { relations: { read() { reads += 1; return new AliasingBytes(new TextEncoder().encode('{"value":"intact"}')); },
+        observe: () => ({ dispose() {} }) } });
+    const parent = createPluginDeclaredResourceStore(harness.input)!;
+    const direct = createPluginDeclaredResourceStore(harness.input)!;
+    const a = parent.getEntry('status');
+    const b = direct.getEntry('relations');
+    const releaseA = a.subscribe(() => {}, true);
+    const releaseB = b.subscribe(() => {}, true);
+    try {
+        await vi.waitFor(() => expect(a.getSnapshot()).toMatchObject({ subscription: 'live', pending: 'idle' }));
+        expect(a.getSnapshot().value).toBeDefined();
+        expect(JSON.parse(new TextDecoder().decode(b.getSnapshot().value!.bytes))).toEqual({ value: 'intact' });
+        expect(reads).toBe(1);
+    } finally { releaseA(); releaseB(); parent.dispose(); direct.dispose(); await harness.dispose(); }
+});
+
+it.each([false, true])('releases child live demand when its parent becomes static, preserving independent child demand: %s', async directDemand => {
+    let invalidate = () => {};
+    let reads = 0;
+    const stopped = vi.fn();
+    const harness = await createPortableAccountResourceHarness({
+        async read(options) { return (await options.resources.read('relations', { signal: options.signal })).bytes; },
+        async observe(changed, options) { return await options.resources.watch('relations', () => changed()); },
+    }, { relations: { read() { reads += 1; return JSON.stringify({ reads }); },
+        observe(changed) { invalidate = changed; return { dispose: stopped }; } } });
+    const parent = createPluginDeclaredResourceStore(harness.input)!;
+    const direct = createPluginDeclaredResourceStore(harness.input)!;
+    const a = parent.getEntry('status');
+    const b = direct.getEntry('relations');
+    const releaseLive = a.subscribe(() => {}, true);
+    const releaseStatic = a.subscribe(() => {}, false);
+    const releaseDirect = directDemand ? b.subscribe(() => {}, true) : () => {};
+    try {
+        await vi.waitFor(() => expect(a.getSnapshot()).toMatchObject({ subscription: 'live', pending: 'idle' }));
+        expect(reads).toBe(1);
+        releaseLive();
+        await vi.waitFor(() => expect(a.getSnapshot().subscription).not.toBe('live'));
+        expect(a.getSnapshot().value).toBeDefined();
+        if (directDemand) {
+            expect(stopped).not.toHaveBeenCalled();
+            invalidate();
+            await vi.waitFor(() => expect(reads).toBe(2));
+            expect(JSON.parse(new TextDecoder().decode(a.getSnapshot().value!.bytes))).toEqual({ reads: 1 });
+            releaseDirect();
+        }
+        await vi.waitFor(() => expect(stopped).toHaveBeenCalledTimes(1));
+        const settledReads = reads;
+        invalidate();
+        await Promise.resolve();
+        expect(reads).toBe(settledReads);
+    } finally { releaseLive(); releaseStatic(); releaseDirect(); parent.dispose(); direct.dispose(); await harness.dispose(); }
+});
+
+it('releases an explicitly disposed child watch while its parent remains live', async () => {
+    let stopChild: Disposable | undefined;
+    const stopped = vi.fn();
+    const harness = await createPortableAccountResourceHarness({
+        read: () => '{}',
+        async observe(_changed, options) {
+            stopChild = await options.resources.watch('relations', () => {});
+            return { dispose: () => stopChild?.dispose() };
+        },
+    }, { relations: { read: () => '{}', observe: () => ({ dispose: stopped }) } });
+    const store = createPluginDeclaredResourceStore(harness.input)!;
+    const entry = store.getEntry('status');
+    const release = entry.subscribe(() => {}, true);
+    try {
+        await vi.waitFor(() => expect(entry.getSnapshot().subscription).toBe('live'));
+        await stopChild!.dispose();
+        expect(stopped).toHaveBeenCalledTimes(1);
+        expect(entry.getSnapshot().subscription).toBe('live');
+    } finally { release(); store.dispose(); await harness.dispose(); }
+});
+
+it('rejects cyclic own Resource dependencies without leaving attachment pending', async () => {
+    const harness = await createPortableAccountResourceHarness({
+        async read(options) { return (await options.resources.read('relations')).bytes; },
+        async observe(changed, options) { return await options.resources.watch('relations', () => changed()); },
+    }, { relations: {
+        async read(options) { return (await options.resources.read('status')).bytes; },
+        async observe(changed, options) { return await options.resources.watch('status', () => changed()); },
+    } });
+    const store = createPluginDeclaredResourceStore(harness.input)!;
+    const entry = store.getEntry('status');
+    const release = entry.subscribe(() => {}, true);
+    try { await vi.waitFor(() => expect(entry.getSnapshot().error?.code).toBe('plugin_resource_dependency_cycle')); }
+    finally { release(); store.dispose(); await harness.dispose(); }
+});
 
 function installLiveResourceRpc(input?: Readonly<{
     read?: (call: number) => ReturnType<typeof resourceResponse>;
@@ -321,6 +2305,27 @@ describe('PluginContextualResourceStoreProvider', () => {
         await run('demanded');
     });
 
+    it('names a missing Channels Resource declaration without dispatching a read', async () => {
+        installLiveResourceRpc();
+        const account = await createAccountLifetime({ accountId: 'fresh-account' });
+        const document = PluginDeclarativeDocumentV1Schema.parse({ version: 1, root: { kind: 'table', label: 'Channel connections',
+            data: { kind: 'resource', resource: { pluginId: 'happier.channels', localId: 'connections-v1' },
+                inputSchema: { type: 'object', additionalProperties: false },
+                outputSchema: { type: 'object', properties: { connections: { type: 'array', items: {
+                    type: 'object', properties: { connectionId: { type: 'string' } }, required: ['connectionId'],
+                } } }, required: ['connections'] } },
+            rows: ['connections'], columns: [{ label: 'Connection', field: { path: ['connectionId'], type: 'string' } }] } });
+        const runtime = { pluginUiProjection: widgetProjectionOf([], {}, {}), pluginBrowserProjection: null,
+            phase: 'current' as const, interactionEnabled: true, machineId: null, serverId: account.lifetime.scope.serverId,
+            platform: 'web' as const, accountLifetime: account.lifetime };
+        const screen = await renderScreen(<DeclarativeWidgetDocument document={document} input={{}} runtime={runtime}
+            accountLifetime={account.lifetime} isCurrent={account.lifetime.isCurrent} testID="channels-definition" />);
+        try {
+            expect(JSON.stringify(screen.tree.toJSON())).toContain('plugin_resource_not_found');
+            expect(machineResourceRpc.read).not.toHaveBeenCalled();
+        } finally { await act(async () => { screen.tree.unmount(); }); }
+    });
+
     it('renders declared typed Resource data and removes the previous viewer bytes on Account retirement', async () => {
         const firstWatch = installLiveResourceRpc();
         const a = await createAccountLifetime({ accountId: 'account-a' });
@@ -344,16 +2349,16 @@ describe('PluginContextualResourceStoreProvider', () => {
         // node still denies an origin from another Home before opening a read.
         expect(resolveDeclarativeDataResourceBinding({ projection: foreign.pluginUiProjection, input: {},
             machineId: null, serverId: null, accountLifetime: a.lifetime, sessionId: 'session-1',
-            isCurrent: a.lifetime.isCurrent }, document.root)).toBeNull();
+            isCurrent: a.lifetime.isCurrent }, document.root)).toMatchObject({ ok: false, errorCode: 'plugin_resource_admission_unavailable' });
         expect(resolveDeclarativeDataResourceBinding({ projection: retained.pluginUiProjection, input: {},
             machineId: 'machine-1', serverId: a.lifetime.scope.serverId, accountLifetime: a.lifetime,
-            sessionId: 'session-1', isCurrent: a.lifetime.isCurrent, requireReadAuthority: true }, document.root)).toBeNull();
+            sessionId: 'session-1', isCurrent: a.lifetime.isCurrent, requireReadAuthority: true }, document.root)).toMatchObject({ ok: false, errorCode: 'plugin_resource_admission_unavailable' });
         const unselected = unionPluginUiProjections([{ machineId: 'machine-1', serverId: a.lifetime.scope.serverId,
             projection, phase: 'current', interactionEnabled: true }], new Map());
         // A descriptive union row cannot borrow the caller's ambient machine authority.
         expect(resolveDeclarativeDataResourceBinding({ projection: unselected.pluginUiProjection, input: {},
             machineId: 'machine-1', serverId: a.lifetime.scope.serverId, accountLifetime: a.lifetime,
-            sessionId: 'session-1', isCurrent: a.lifetime.isCurrent }, document.root)).toBeNull();
+            sessionId: 'session-1', isCurrent: a.lifetime.isCurrent }, document.root)).toMatchObject({ ok: false, errorCode: 'plugin_resource_admission_unavailable' });
         const renderA = (pluginUiProjection: typeof projection) => <DeclarativeWidgetDocument document={document} input={{}}
             runtime={{ ...runtime, pluginUiProjection }} accountLifetime={a.lifetime} sessionId="session-1"
             isCurrent={a.lifetime.isCurrent} testID="typed-a" />;
@@ -437,6 +2442,33 @@ describe('PluginContextualResourceStoreProvider', () => {
         } finally { lease.dispose(); await act(async () => { screen.tree.unmount(); }); }
     });
 
+    it('draws a data node\u2019s own loading shape while its first read is in flight, then its data', async () => {
+        installLiveResourceRpc();
+        const a = await createAccountLifetime({ accountId: 'account-a' });
+        const document = PluginDeclarativeDocumentV1Schema.parse({ version: 1, root: { kind: 'metric', label: 'Checks',
+            data: { kind: 'resource', resource: { pluginId: 'acme.composer', localId: RESOURCE_ID },
+                inputSchema: { type: 'object', additionalProperties: false }, outputSchema: { type: 'number' } },
+            value: { path: [], type: 'number' } } });
+        const projection = widgetProjectionOf([{ pluginId: 'acme.composer', localId: 'widget', target: 'app' }],
+            { 'acme.composer': { ...widgetInstalledPackage('acme.composer', 'Composer'), occurrenceId: 'occurrence-42' } },
+            { state: { id: RESOURCE_ID, pluginId: 'acme.composer', resourceKind: 'config', contentType: 'application/json', scope: 'session' } });
+        const runtime = { pluginUiProjection: projection, pluginBrowserProjection: null, phase: 'current' as const,
+            interactionEnabled: true, machineId: 'machine-1', serverId: a.lifetime.scope.serverId, platform: 'web' as const, accountLifetime: a.lifetime };
+        let finishRead!: (value: unknown) => void;
+        machineResourceRpc.read.mockImplementationOnce(() => new Promise(resolve => { finishRead = resolve; }));
+        const screen = await renderScreen(<DeclarativeWidgetDocument document={document} input={{}} runtime={runtime}
+            accountLifetime={a.lifetime} sessionId="session-1" isCurrent={a.lifetime.isCurrent} testID="first" />);
+        try {
+            await vi.waitFor(() => expect(screen.findAllByTestId('first-data-loading').length).toBeGreaterThan(0));
+            // The metric itself holds its lines, never a generic list of placeholder rows.
+            expect(screen.tree.root.findByType(HappierDataMetric).props).toMatchObject({ label: 'Checks', pending: true });
+            await act(async () => { finishRead(resourceResponse('a')); });
+            await vi.waitFor(() => { expect(JSON.stringify(screen.tree.toJSON())).toContain('"1"'); });
+            expect(screen.findAllByTestId('first-data-loading')).toHaveLength(0);
+            expect(screen.tree.root.findByType(HappierDataMetric).props.pending).toBeUndefined();
+        } finally { await act(async () => { screen.tree.unmount(); }); }
+    });
+
     it('removes private typed content on server authority loss before the local projection retires', async () => {
         installLiveResourceRpc();
         const a = await createAccountLifetime({ accountId: 'account-a' });
@@ -492,7 +2524,9 @@ describe('PluginContextualResourceStoreProvider', () => {
             await act(async () => { screen.tree.update(renderDocument('session-2')); });
             expect(screen.findByTestId('private-preview.preview')).toBeNull();
             expect(screen.findByTestId('private-preview.primary')!.props.disabled).toBe(true);
-            expect(screen.tree.root.findAllByType(HappierDataMetric)).toHaveLength(0);
+            const loadingMetric = screen.tree.root.findByType(HappierDataMetric);
+            expect(loadingMetric.props.pending).toBe(true);
+            expect(loadingMetric.props.value).toBe('');
             expect(captureSlot.capture()?.frozenByPath.size).toBe(0);
         } finally { lease.dispose(); await act(async () => { screen.tree.unmount(); }); }
     });
@@ -502,7 +2536,7 @@ describe('PluginContextualResourceStoreProvider', () => {
         const instance = { v: 1 as const, id: 'configured-widget', definition: { kind: 'installed' as const,
             surface: { pluginId: 'acme.composer', localId: 'widget' } }, bindings: {} };
         account.http.seed({ v: 1, items: [{ kind: 'widget', instance }], order: [instance.id], hidden: [] });
-        const resources = { state: { id: RESOURCE_ID, pluginId: 'acme.composer', resourceKind: 'config' as const,
+        const resources = { [buildQualifiedPluginContributionKey({ pluginId: 'acme.composer', localId: RESOURCE_ID })]: { id: RESOURCE_ID, pluginId: 'acme.composer', resourceKind: 'config' as const,
             contentType: 'application/json', scope: 'global' as const } };
         const executionOrigin = widgetExecutionOrigin('acme.composer', 'machine-1');
         const model = widgetProjectionOf([{ pluginId: 'acme.composer', localId: 'widget', target: 'app',
@@ -542,10 +2576,12 @@ describe('PluginContextualResourceStoreProvider', () => {
         const requestSurface = { pluginId: 'acme.composer', contributionId: 'widget', surfaceId: 'widget-native',
             placement: 'appSurface' as const, platform: 'ios' as const, channel: 'internal' as const,
             resourceScope: [], diagnostics: [] };
-        const projected = widgetProjectionOf([{ pluginId: 'acme.composer', localId: 'widget', target: 'app' }],
+        // Ordinary transport is for a publication that has not arrived, not a
+        // complete publication containing an invalid pathless/scopeless row.
+        const projected = owner === 'shared' ? widgetProjectionOf([{ pluginId: 'acme.composer', localId: 'widget', target: 'app' }],
             { 'acme.composer': widgetInstalledPackage('acme.composer', 'Composer') },
             { state: { id: RESOURCE_ID, pluginId: 'acme.composer', resourceKind: 'config',
-                contentType: 'application/json', ...(owner === 'shared' ? { scope: 'session' as const } : {}) } });
+                contentType: 'application/json', scope: 'session' } }) : undefined;
         const controller = createBoundPluginSurfaceController({ facts: { ...requestSurface,
             accountLifetime: account.lifetime, machineId: 'machine-1', serverId: account.lifetime.scope.serverId,
             sessionId: 'session-1', occurrenceId: 'occurrence-42',
@@ -556,11 +2592,11 @@ describe('PluginContextualResourceStoreProvider', () => {
         const host = controller.hostApi;
         const surface = createPluginSurfaceContextFixture();
         const adapter = createCanonicalPluginReactNativeHostApiAdapter({
-            surface, requestSurface, requestIdPrefix: 'shared-native',
+            surface, requestSurface,
             handleRequest: host.handleRequest, installedMethods: host.installedMethods });
         let snapshot: PluginUiResourceSnapshot | null = null;
         const readSnapshot = (): PluginUiResourceSnapshot | null => snapshot;
-        let refresh = () => {};
+        let refresh: (options?: Readonly<{ supersede?: boolean }>) => void = () => {};
         let privateStore: unknown;
         const useResource = mode === 'live' ? useLivePluginResource : usePluginResource;
         function NativeResourceBody() {
@@ -603,11 +2639,16 @@ describe('PluginContextualResourceStoreProvider', () => {
             expect(tree.root.findAll(node => typeof node.type === 'string' && node.props.testID === 'native-frame.refreshing')
                 .map(node => node.props.accessibilityLabel)).toContain(t('widgetDefinition.refreshing'));
             expect(JSON.stringify(tree.toJSON())).toContain('Composer');
-            await act(async () => { finishRead(resourceResponse('b')); });
+            machineResourceRpc.read.mockResolvedValueOnce(resourceResponse('b'));
+            await act(async () => { refresh(); });
+            await vi.waitFor(() => { expect(machineResourceRpc.read).toHaveBeenCalledTimes(baselineReads + 2); });
             await vi.waitFor(() => { expect(snapshot?.digest).toBe(`sha256:${'b'.repeat(64)}`); });
+            // A boundary that ignores cancellation must not replace the recovery result later.
+            await act(async () => { finishRead(resourceResponse('c')); });
+            expect(readSnapshot()?.digest).toBe(`sha256:${'b'.repeat(64)}`);
             expect(tree.root.findAll(node => node.props.testID === 'native-frame.refreshing')).toHaveLength(0);
             expect(tree.root.findByType(NativeResourceBody)).toBe(body);
-            expect(machineResourceRpc.read).toHaveBeenCalledTimes(baselineReads + 1);
+            expect(machineResourceRpc.read).toHaveBeenCalledTimes(baselineReads + 2);
             expect(machineResourceRpc.open).toHaveBeenCalledTimes(mode === 'live' ? 1 : 0);
         } finally { await act(async () => { tree?.unmount(); }); adapter.dispose(); controller.dispose(); release?.(); lease?.dispose(); }
     });
@@ -701,7 +2742,7 @@ describe('PluginContextualResourceStoreProvider', () => {
                 resource: { ...exactBinding, store }, isCurrent: account.lifetime.isCurrent });
             const pending = read({ requestId: 'withdraw-cached-read', method: 'readResource', payload: { resource: RESOURCE_ID } });
             resourcesById = {};
-            await expect(pending).resolves.toMatchObject({ code: 'unavailable', diagnostics: ['plugin_resource_not_found'] });
+            await expect(pending).resolves.toMatchObject({ code: 'plugin_resource_not_found', diagnostics: [] });
         } finally { store.dispose(); }
     });
 
@@ -751,7 +2792,7 @@ describe('PluginContextualResourceStoreProvider', () => {
             readActionInputFacts: () => ({ pluginUiProjection: projection }),
             interactionEnabled: true, daemonInteractionEnabled: true } });
         const adapter = createCanonicalPluginReactNativeHostApiAdapter({ surface: createPluginSurfaceContextFixture(),
-            requestSurface, requestIdPrefix: 'ordinary-authority', handleRequest: controller.hostApi.handleRequest,
+            requestSurface, handleRequest: controller.hostApi.handleRequest,
             installedMethods: controller.hostApi.installedMethods });
         const events: unknown[] = [];
         const release = controller.subscribeResourceInvalidations(event => { events.push(event); adapter.publishResourceSubscriptionEvent(event); });
@@ -774,7 +2815,7 @@ describe('PluginContextualResourceStoreProvider', () => {
             await expect(pending).rejects.toMatchObject({ code: 'unavailable', diagnostics: [{ code: 'plugin_resource_aborted' }] });
             projection = { ...projection, resourcesById: {} };
             controller.updateMountedBindings?.({});
-            await expect(adapter.api.watchResource(RESOURCE_ID, () => {})).rejects.toMatchObject({ code: 'unavailable', diagnostics: [{ code: 'plugin_resource_not_found' }] });
+            await expect(adapter.api.watchResource(RESOURCE_ID, () => {})).rejects.toMatchObject({ code: 'plugin_resource_not_found', diagnostics: [{ code: 'plugin_resource_not_found' }] });
         } finally { finishRead(resourceResponse('a')); subscription?.dispose(); release(); adapter.dispose(); controller.dispose(); }
     });
 
@@ -790,12 +2831,29 @@ describe('PluginContextualResourceStoreProvider', () => {
         const other = createPluginDeclaredResourceStore({ ...base, resourcesById })!;
         const retained = store.getEntry(RESOURCE_ID);
         const shared = other.getEntry(RESOURCE_ID);
+        const decode = vi.fn((content: NonNullable<PluginUiResourceSnapshot['value']>) => new TextDecoder().decode(content.bytes));
+        const projection: PluginUiResourceValueProjection<string> = { decode };
+        const selected = retained.select(projection, snapshot => snapshot.value);
+        const selectedOther = shared.select(projection, snapshot => snapshot.value);
+        const changes = vi.fn();
+        const releaseSelected = selected.subscribe(changes, false);
         const release = retained.subscribe(() => {}, false);
         const releaseOther = shared.subscribe(() => {}, false);
         try {
             await vi.waitFor(() => expect(retained.getSnapshot().value).toBeDefined());
+            expect(selected.getSnapshot()).toBe('1');
+            expect(selectedOther.getSnapshot()).toBe('1');
+            expect(decode).toHaveBeenCalledTimes(1);
+            changes.mockClear();
             resourcesById = {};
+            // Rendering can read before committed reconciliation withdraws demand.
+            expect(selected.getSnapshot()).toBeUndefined();
             expect(store.getEntry(RESOURCE_ID).getSnapshot().error?.code).toBe('plugin_resource_not_found');
+            expect(store.getEntry(RESOURCE_ID).select(projection, snapshot => snapshot.error?.code).getSnapshot()).toBe('plugin_resource_not_found');
+            expect(changes).toHaveBeenCalledTimes(1);
+            await selected.refresh();
+            expect(selected.getSnapshot()).toBeUndefined();
+            expect(selectedOther.getSnapshot()).toBe('1');
             expect(store.getEntry(RESOURCE_ID).getSnapshot().value).toBeUndefined();
             expect(retained.getSnapshot().value).toBeUndefined();
             expect((await retained.refresh()).error?.code).toBe('plugin_resource_not_found');
@@ -805,7 +2863,7 @@ describe('PluginContextualResourceStoreProvider', () => {
             expect(replacement).not.toBe(retained);
             expect((await replacement.refresh()).value).toBeDefined();
             expect(retained.getSnapshot().value).toBeUndefined();
-        } finally { release(); releaseOther(); store.dispose(); other.dispose(); }
+        } finally { releaseSelected(); release(); releaseOther(); store.dispose(); other.dispose(); }
     });
 
     it('shares declared global bytes across app and Session mounts while keeping Session A and B distinct', async () => {
@@ -867,7 +2925,7 @@ describe('PluginContextualResourceStoreProvider', () => {
             surface: createPluginSurfaceContextFixture({ mount: { kind: 'destination',
                 destination: { pluginId: 'acme.composer', localId: 'widget' }, container: 'rightPane' },
                 target: { kind: 'session', sessionId: 'session-1' } }),
-            requestSurface, requestIdPrefix: 'shared-resource', handleRequest: host.handleRequest,
+            requestSurface, handleRequest: host.handleRequest,
             installedMethods: host.installedMethods });
         // These are the actual guest Resource stores over the public IPC API,
         // not a substituted watcher/reducer. Only daemon/network is replaced.
@@ -1251,7 +3309,7 @@ describe('PluginContextualResourceStoreProvider', () => {
         const surface = createPluginSurfaceContextFixture();
         const hostApi = controller.hostApi;
         const adapter = createCanonicalPluginReactNativeHostApiAdapter({ surface, requestSurface,
-            requestIdPrefix: 'native-scope-transition', handleRequest: hostApi.handleRequest,
+            handleRequest: hostApi.handleRequest,
             installedMethods: hostApi.installedMethods });
         const lifetime = new AbortController();
         const retirement = controller.onRetire(() => lifetime.abort());

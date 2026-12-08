@@ -18,10 +18,7 @@ import {
 } from '@/session/external/providerOps';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 
-import {
-    executeExternalSessionCandidateQuery,
-    hydrateExternalSessionCandidateThroughAgentSource,
-} from '../candidateQuery';
+import { executeExternalSessionCandidateQuery } from '../candidateQuery';
 
 const roots: string[] = [];
 const unavailableManagedEndpointRead: AgentExternalSessionsManagedEndpointRead = async () => {
@@ -39,7 +36,7 @@ describe('MEASURE candidate page operations', () => {
         }));
     });
 
-    it('counts Agent operations for one 50-row complete-index page', async () => {
+    it('counts native calls for first, continued, and reopened 50-row Browse pages', async () => {
         const activeServerDir = await mkdtemp(join(tmpdir(), 'measure-server-'));
         const configDir = realpathSync(await mkdtemp(join(tmpdir(), 'measure-claude-')));
         roots.push(activeServerDir, configDir);
@@ -83,19 +80,15 @@ describe('MEASURE candidate page operations', () => {
         if (!contribution) throw new Error('no contribution');
         const source = { kind: 'claudeConfig', configDir } as const;
 
-        const counters = { listCandidates: 0, resolveLinkIdentity: 0 };
-        const leafListCandidates = async (request: Readonly<{
-            cursor?: string;
-            limit: number;
-            searchTerm?: string;
-            searchMode?: 'fast' | 'full';
-        }>) => {
-            counters.listCandidates += 1;
+        let listCalls = 0;
+        const leafListCandidates: Parameters<typeof executeExternalSessionCandidateQuery>[0]['listCandidates'] = async (request) => {
+            listCalls += 1;
             const result = await contribution.listCandidates({
                 source,
                 ...(request.cursor ? { cursor: request.cursor } : {}),
                 ...(request.searchTerm ? { searchTerm: request.searchTerm } : {}),
                 ...(request.searchMode ? { searchMode: request.searchMode } : {}),
+                ...(request.readCandidateIndexState ? { readCandidateIndexState: request.readCandidateIndexState } : {}),
                 maxItems: request.limit,
                 maxSerializedBytes: 1_048_576,
                 signal: new AbortController().signal,
@@ -114,38 +107,6 @@ describe('MEASURE candidate page operations', () => {
             }
             return result.value as ExternalSessionCandidatesPage;
         };
-        const providerOps = {
-            listCandidates: async (params: Readonly<{
-                source: unknown;
-                cursor?: string;
-                limit: number;
-                searchTerm?: string;
-                searchMode?: 'fast' | 'full';
-            }>) => await leafListCandidates(params),
-            resolveLinkIdentity: async (params: Readonly<{
-                remoteSessionId: string;
-                source: unknown;
-                metadata?: Record<string, unknown>;
-            }>) => {
-                counters.resolveLinkIdentity += 1;
-                const result = await contribution.resolveLinkIdentity({
-                    source,
-                    remoteSessionId: params.remoteSessionId,
-                    ...(params.metadata?.linkData === undefined
-                        ? {}
-                        : { linkData: params.metadata.linkData }),
-                    signal: new AbortController().signal,
-                    deadlineAtMs: Date.now() + 15_000,
-                    maxSerializedBytes: 262_144,
-                    managedEndpointRead: unavailableManagedEndpointRead,
-                    exec: unavailableInvocationExec,
-                    ripgrep: unavailableInvocationRipgrep,
-                } as never);
-                if (!result.ok) throw new Error(`resolveLinkIdentity failed: ${result.code}`);
-                return result.value;
-            },
-        };
-
         const query = (cursor?: string) => executeExternalSessionCandidateQuery({
             activeServerDir,
             agentSourceCustody: { kind: 'development', registeredRootId: 'fixture-source-root' },
@@ -154,117 +115,28 @@ describe('MEASURE candidate page operations', () => {
             ...(cursor ? { cursor } : {}),
             limit: 50,
             listCandidates: leafListCandidates,
-            hydrateCandidate: async (candidate) => {
-                try {
-                    return await hydrateExternalSessionCandidateThroughAgentSource({
-                        source: source as never,
-                        candidate,
-                        providerOps: providerOps as never,
-                    });
-                } catch (error) {
-                    // eslint-disable-next-line no-console
-                    console.log(`HYDRATE FAIL ${JSON.stringify(candidate)} -> ${String(error)}`);
-                    throw error;
-                }
-            },
         });
 
-        const buildStart = performance.now();
-        let page: ExternalSessionCandidatesPage | null = null;
-        let attempts = 0;
-        while (attempts < 2000) {
-            attempts += 1;
-            const result = await query();
-            if (!result.preparation) { page = result; break; }
-        }
-        const buildMs = performance.now() - buildStart;
-        if (!page) throw new Error('index never completed');
-        // eslint-disable-next-line no-console
-        console.log(`BUILD: corpus=${projectCount * perProject} browseRequests=${attempts} listCandidatesCalls=${counters.listCandidates} wallMs=${buildMs.toFixed(0)}`);
+        const firstStart = performance.now();
+        const first = await query();
+        const firstMs = performance.now() - firstStart;
+        expect(first.candidates).toHaveLength(50);
+        expect(listCalls).toBe(1);
+        expect(first.nextCursor).toEqual(expect.any(String));
 
-        // Measure the request that actually SERVES a 50-row complete-index page.
-        let serveCalls = 0;
-        let served: ExternalSessionCandidatesPage | null = null;
-        let serveOps = { listCandidates: 0, resolveLinkIdentity: 0 };
-        let serveMs = 0;
-        while (serveCalls < 200) {
-            serveCalls += 1;
-            counters.listCandidates = 0;
-            counters.resolveLinkIdentity = 0;
-            const start = performance.now();
-            const result = await query();
-            const elapsed = performance.now() - start;
-            if (!result.preparation) {
-                served = result;
-                serveOps = { ...counters };
-                serveMs = elapsed;
-                break;
-            }
-            // eslint-disable-next-line no-console
-            console.log(`  serve attempt ${serveCalls}: preparation scanned=${result.preparation.scanned} rows=${result.candidates.length} listCandidates=${counters.listCandidates}`);
-        }
-        if (!served) throw new Error('never served');
-        // eslint-disable-next-line no-console
-        console.log(`ROOT SERVE: rootRequestsUntilServe=${serveCalls} rows=${served.candidates.length} listCandidates=${serveOps.listCandidates} resolveLinkIdentity=${serveOps.resolveLinkIdentity} total=${serveOps.listCandidates + serveOps.resolveLinkIdentity} wallMs=${serveMs.toFixed(1)}`);
-        // eslint-disable-next-line no-console
-        console.log(`ROW SAMPLE: ${JSON.stringify(served.candidates[0])}`);
+        const continuedStart = performance.now();
+        const continued = await query(first.nextCursor ?? undefined);
+        const continuedMs = performance.now() - continuedStart;
+        expect(continued.candidates).toHaveLength(50);
+        expect(listCalls).toBe(2);
 
-        const cursor = served.nextCursor;
-        expect(cursor).toEqual(expect.any(String));
-        counters.listCandidates = 0;
-        counters.resolveLinkIdentity = 0;
-        const contStart = performance.now();
-        const continued = await query(cursor ?? undefined);
-        const contMs = performance.now() - contStart;
+        const reopenedStart = performance.now();
+        const reopened = await query();
+        const reopenedMs = performance.now() - reopenedStart;
+        expect(reopened.candidates).toEqual(first.candidates);
+        expect(listCalls).toBe(3);
         // eslint-disable-next-line no-console
-        console.log(`CURSOR PAGE: rows=${continued.candidates.length} listCandidates=${counters.listCandidates} resolveLinkIdentity=${counters.resolveLinkIdentity} total=${counters.listCandidates + counters.resolveLinkIdentity} wallMs=${contMs.toFixed(1)}`);
-        // eslint-disable-next-line no-console
-        console.log(`CURSOR ROW SAMPLE: ${JSON.stringify(continued.candidates[0])}`);
-
-        // A root request against the already-complete index: the brief's exact
-        // unit, "one 50-row complete-index page". Every root request
-        // revalidates the whole corpus, so report requests AND wall to a
-        // paginatable (non-preparation) page, not just the first response.
-        counters.listCandidates = 0;
-        counters.resolveLinkIdentity = 0;
-        const steadyStart = performance.now();
-        let steadyRequests = 0;
-        let steady: ExternalSessionCandidatesPage | null = null;
-        let firstRowsMs = 0;
-        let firstRows = 0;
-        while (steadyRequests < 400) {
-            steadyRequests += 1;
-            const result = await query();
-            if (steadyRequests === 1) {
-                firstRowsMs = performance.now() - steadyStart;
-                firstRows = result.candidates.length;
-            }
-            if (!result.preparation) { steady = result; break; }
-        }
-        const steadyMs = performance.now() - steadyStart;
-        if (!steady) throw new Error('steady root never served');
-        // eslint-disable-next-line no-console
-        console.log(`STEADY ROOT PAGE: requests=${steadyRequests} rows=${steady.candidates.length} paginatable=${String(steady.nextCursor !== null)} listCandidates=${counters.listCandidates} resolveLinkIdentity=${counters.resolveLinkIdentity} total=${counters.listCandidates + counters.resolveLinkIdentity} wallMs=${steadyMs.toFixed(1)} firstResponseRows=${firstRows} firstResponseMs=${firstRowsMs.toFixed(1)}`);
-
-        // The work the stored title removes, measured on this exact corpus:
-        // drive the serve-time hydration path the untitled rows used to need.
-        counters.listCandidates = 0;
-        counters.resolveLinkIdentity = 0;
-        const hydrateStart = performance.now();
-        for (const row of continued.candidates) {
-            await hydrateExternalSessionCandidateThroughAgentSource({
-                source: source as never,
-                candidate: {
-                    remoteSessionId: row.remoteSessionId,
-                    updatedAtMs: row.updatedAtMs,
-                    ...(row.linkData === undefined ? {} : { linkData: row.linkData as never }),
-                },
-                providerOps: providerOps as never,
-            });
-        }
-        const hydrateMs = performance.now() - hydrateStart;
-        // eslint-disable-next-line no-console
-        console.log(`REMOVED WORK (serve-time hydration of the same 50 rows): listCandidates=${counters.listCandidates} resolveLinkIdentity=${counters.resolveLinkIdentity} total=${counters.listCandidates + counters.resolveLinkIdentity} wallMs=${hydrateMs.toFixed(1)}`);
+        console.log(`BROWSE PAGES: corpus=${projectCount * perProject} nativeCalls=${listCalls} firstMs=${firstMs.toFixed(1)} continuationMs=${continuedMs.toFixed(1)} reopenedMs=${reopenedMs.toFixed(1)}`);
     }, 600_000);
 
     it('attributes the per-row title read to history.jsonl', async () => {

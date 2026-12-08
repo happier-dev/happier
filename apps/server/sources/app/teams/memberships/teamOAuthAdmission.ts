@@ -15,6 +15,7 @@ import { isTeamMembershipAdmissionEnabled } from "./membershipService";
 export type TeamOAuthAdmissionResult =
     | Readonly<{ status: "qualified_existing_member" }>
     | Readonly<{ status: "admitted"; outcome: "added" | "already_member" }>
+    | Readonly<{ status: "seat_pending"; requestId: string }>
     | Readonly<{ status: "invitation_required" }>
     | Readonly<{ status: "admission_required" }>
     | Readonly<{ status: "unavailable" }>;
@@ -141,9 +142,11 @@ export async function finalizeTeamOAuthAdmissionInTx(
             teamId: input.teamId,
             accountId: input.accountId,
         });
-        return applied
-            ? { status: "admitted", outcome: "added" }
-            : { status: "admission_required" };
+        return applied.pendingSeatRequestId !== null
+            ? { status: "seat_pending", requestId: applied.pendingSeatRequestId }
+            : applied.applied
+                ? { status: "admitted", outcome: "added" }
+                : { status: "admission_required" };
     }
 
     const home = await readHomeGovernancePolicyInTx(tx);
@@ -165,6 +168,7 @@ export async function finalizeTeamOAuthAdmissionInTx(
         desired: "active",
         historyAccess: "from_membership",
     });
+    if (admitted.status === "seat_pending") return { status: "seat_pending", requestId: admitted.requestId };
     return (admitted.status === "applied" || admitted.status === "unchanged")
         && admitted.teamMembershipId !== null
         ? { status: "admitted", outcome: admitted.status === "applied" ? "added" : "already_member" }

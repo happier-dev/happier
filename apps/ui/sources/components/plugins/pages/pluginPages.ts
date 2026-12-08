@@ -5,8 +5,13 @@ import {
     normalizePluginUiSubPathV1,
     type PluginUiDestinationReferenceV1,
 } from '@happier-dev/protocol/plugins/ui';
+import {
+    arePluginMachineExecutionOriginsEqual,
+    type PluginMachineExecutionOriginV1,
+} from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 
 import {
+    buildPluginSurfaceDestinationId,
     resolvePluginSurfaceDestinations,
     type PluginSurfaceDestination,
 } from '@/components/plugins/surfaces/pluginSurfaceDestinations';
@@ -18,7 +23,9 @@ import type {
 } from '@/sync/domains/plugins/ui/projection';
 import { selectPluginSurfacePlacementsForBinding } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
 import { reconcilePluginUiProjectionValue } from '@/sync/domains/plugins/ui/projection';
-import { buildPluginAppPageRoutePath, buildPluginProjectPageRoutePath, pluginPageTargetKey, type PluginPageTarget } from './pluginPageRoute';
+import { readPluginUiProjectionEntryOrPackageExecutionOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
+import { resolvePluginUiProjectionContributionId } from '@/sync/domains/plugins/ui/projectionRefs';
+import { buildPluginPageRoutePath, pluginPageTargetKey, type PluginPageTarget } from './pluginPageRoute';
 export type { PluginPageTarget } from './pluginPageRoute';
 export { buildPluginAppPageRoutePath, PLUGIN_APP_PAGE_ROUTE_PREFIX } from './pluginPageRoute';
 
@@ -109,10 +116,12 @@ export function readPluginPageSubPath(value: string | readonly string[] | undefi
 
 export function selectPluginPagePlacements(
     model: PluginUiProjectionModel | null | undefined,
-    slot: Readonly<{ container: 'appPage'; targetKind: 'app' | 'project' }>,
+    slot: Readonly<{ container: 'appPage'; targetKind: PluginPageTarget['kind'] }>,
+    context?: 'review',
 ): readonly PluginUiSurfacePlacementProjection[] {
     return model
-        ? selectPluginSurfacePlacementsForBinding(model, slot)
+        ? selectPluginSurfacePlacementsForBinding(model, slot).filter(placement =>
+            (placement.binding.target.kind === 'app' ? placement.binding.target.context : undefined) === context)
         : [];
 }
 
@@ -171,10 +180,7 @@ export function resolvePluginPages(input: Readonly<{
             ...(description === undefined ? {} : { description }),
             ...(destination.placement.display.headerStyle === 'toolbar' ? { headerStyle: 'toolbar' as const } : {}),
             localId: destination.placement.binding.destination.localId,
-            routePath: input.target.kind === 'app' ? buildPluginAppPageRoutePath({
-                pluginId: destination.pluginId,
-                localId: destination.placement.binding.destination.localId,
-            }) : buildPluginProjectPageRoutePath({ ...input.target, pluginId: destination.pluginId,
+            routePath: buildPluginPageRoutePath({ ...input.target, pluginId: destination.pluginId,
                 localId: destination.placement.binding.destination.localId }),
             ...(columnPlacement ? { columnPlacement } : {}),
         }));
@@ -203,6 +209,42 @@ export function resolvePluginPageForRoute(input: Readonly<{
     return input.pages.find((page) => page.pluginId === pluginId && page.localId === localId) ?? null;
 }
 
+/** Resolve a Machine-owned page's executable from the same admitted occurrence as its host API. */
+export function resolveQualifiedPluginPageArtifact(input: Readonly<{
+    projection: PluginUiProjectionModel | null;
+    pagePlacementId: string;
+    pluginId: string;
+    occurrenceId: string | null;
+    executionOrigin: PluginMachineExecutionOriginV1 | null | undefined;
+    rendererKind: 'hostedWeb' | 'reactNative';
+}>): Readonly<Record<string, unknown>> | null {
+    const { projection, executionOrigin, occurrenceId } = input;
+    if (!projection || !executionOrigin || !occurrenceId) return null;
+    const page = projection.surfacePlacementsById[input.pagePlacementId];
+    if (page?.occurrenceId !== occurrenceId || page.renderer.kind !== input.rendererKind) return null;
+    const family = input.rendererKind === 'reactNative' ? 'reactNativeBundle' : 'hostedWeb';
+    const entriesById = family === 'reactNativeBundle' ? projection.reactNativeBundlesById : projection.hostedWebById;
+    const id = resolvePluginUiProjectionContributionId({
+        family, pluginId: input.pluginId, contributionId: page.renderer.contributionId, entriesById,
+    });
+    const artifact = id ? entriesById[id] : undefined;
+    if (artifact?.artifactSelectionOwner !== 'daemonProjection' || artifact.occurrenceId !== occurrenceId) return null;
+    const artifactOrigin = readPluginUiProjectionEntryOrPackageExecutionOrigin(projection, artifact);
+    return artifactOrigin && arePluginMachineExecutionOriginsEqual(artifactOrigin, executionOrigin) ? artifact : null;
+}
+
+/** A declared view supplies the page's presentation while the route retains its base page. */
+export function resolvePluginPageView<Page extends Readonly<{ id: string }>>(
+    page: Page | null,
+    pages: readonly Page[] | undefined,
+    pluginId: string,
+    view: string | null,
+): Page | null {
+    if (view === null) return page;
+    const id = buildPluginSurfaceDestinationId(pluginId, view.trim());
+    return page?.id === id ? page : pages?.find(candidate => candidate.id === id) ?? page;
+}
+
 /**
  * Resolve the page an exact `openSurface(destination, …)` reference names.
  *
@@ -222,17 +264,17 @@ export function resolvePluginPageForReference(input: Readonly<{
 }
 
 /** A mounted owner carries one prior catalog, scoped by the incumbent Account and locale. */
-export function usePluginPages(input: Parameters<typeof resolvePluginPages>[0]): readonly PluginPage[] {
+export function usePluginPages(input: Omit<Parameters<typeof resolvePluginPages>[0], 'target'> & { target: PluginPageTarget | null }): readonly PluginPage[] {
     const authority = captureActiveServerAccountScopeLifetime();
     const locale = getPreferredLanguage();
-    const targetKey = pluginPageTargetKey(input.target);
+    const targetKey = input.target ? pluginPageTargetKey(input.target) : null;
     const previous = React.useRef<Readonly<{
-        authority: typeof authority; locale: string; targetKey: string; pages: readonly PluginPage[];
+        authority: typeof authority; locale: string; targetKey: string | null; pages: readonly PluginPage[];
     }> | null>(null);
     return React.useMemo(() => {
         const baseline = previous.current?.authority === authority && previous.current.locale === locale
             && previous.current.targetKey === targetKey ? previous.current.pages : undefined;
-        const pages = resolvePluginPages({ ...input, baseline });
+        const pages = input.target ? resolvePluginPages({ ...input, target: input.target, baseline }) : [];
         previous.current = { authority, locale, targetKey, pages };
         return pages;
     }, [authority, input.localize, input.placements, input.policyContext, locale, targetKey]);

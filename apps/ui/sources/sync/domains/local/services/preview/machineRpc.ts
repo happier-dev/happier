@@ -13,6 +13,8 @@ import {
     isRpcMethodNotFoundError,
 } from '@happier-dev/protocol/rpcErrors';
 
+import { readLocalServiceRpcFailure } from '../rpcFailure';
+
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 
 import {
@@ -32,10 +34,9 @@ export type LocalServicePreviewSnapshotRpcResult =
     | Readonly<{ ok: true; protocolSnapshot: LocalServicePreviewSnapshotV1; snapshot: LocalServicePreviewSnapshot }>
     | Extract<LocalServicePreviewSnapshotClientResult, { ok: false }>;
 
-// The daemon lifecycle handler throws `local_service_preview_lifecycle_refused:<reasonCode>`
-// for an honest domain refusal (wrong machine, unknown inventory entry, non-loopback target).
-// Recover that reason code so the executor reports a stable `preview_<reason>` disabled code
-// instead of a generic transport failure.
+// Typed daemon refusals and legacy uncoded RPC errors retain this message. Read
+// both returned payloads and transport exceptions through the same presentation
+// projection instead of sending honest refusals to the success DTO parser.
 const LIFECYCLE_REFUSAL_PATTERN = /local_service_preview_lifecycle_refused:([\w.-]+)/;
 
 function readLifecycleRefusalReason(value: unknown): string | null {
@@ -43,7 +44,9 @@ function readLifecycleRefusalReason(value: unknown): string | null {
         ? value.message
         : typeof value === 'string'
             ? value
-            : null;
+            : value && typeof value === 'object' && 'error' in value && typeof value.error === 'string'
+                ? value.error
+                : null;
     const match = message ? LIFECYCLE_REFUSAL_PATTERN.exec(message) : null;
     return match ? match[1] : null;
 }
@@ -73,20 +76,23 @@ export async function fetchLocalServicePreviewSnapshotViaMachineRpc(
             machineId: input.machineId,
             serverId: input.serverId,
             method: RPC_METHODS.DAEMON_LOCAL_SERVICES_PREVIEW_SNAPSHOT,
+            accountId: input.accountId,
             payload,
             signal: input.signal,
         });
         if (isRpcMethodNotFoundResult(raw)) {
-            return { ok: false, reason: 'unavailable' };
+            return { ok: false, reason: 'unavailable', ...readLocalServiceRpcFailure(raw) };
         }
+        const failure = readLocalServiceRpcFailure(raw);
+        if (failure) return { ok: false, reason: 'request_failed', ...failure };
         const parsed = DaemonLocalServicePreviewSnapshotResponseV1Schema.safeParse(raw);
         if (!parsed.success) {
             return { ok: false, reason: 'invalid_response' };
         }
         const snapshot = normalizeLocalServicePreviewSnapshotPayload(parsed.data.snapshot, input.machineId);
         return snapshot ? { ok: true, snapshot, protocolSnapshot: parsed.data.snapshot } : { ok: false, reason: 'invalid_response' };
-    } catch {
-        return { ok: false, reason: 'request_failed' };
+    } catch (error) {
+        return { ok: false, reason: 'request_failed', ...readLocalServiceRpcFailure(error) };
     }
 }
 
@@ -106,14 +112,18 @@ export async function openOrCreateLocalServicePreviewViaMachineRpc(
             signal: input.signal,
         });
         if (isRpcMethodNotFoundResult(raw)) {
-            return { ok: false, reason: 'unavailable' };
+            return { ok: false, reason: 'unavailable', ...readLocalServiceRpcFailure(raw) };
         }
+        const refusal = readLifecycleRefusalReason(raw);
+        if (refusal) return { ok: false, reason: `refused:${refusal}`, ...readLocalServiceRpcFailure(raw) };
+        const failure = readLocalServiceRpcFailure(raw);
+        if (failure) return { ok: false, reason: 'request_failed', ...failure };
         const parsed = DaemonLocalServicePreviewOpenOrCreateResponseV1Schema.safeParse(raw);
         return parsed.success
             ? { ok: true, response: parsed.data }
             : { ok: false, reason: 'invalid_response' };
     } catch (error) {
-        return { ok: false, reason: lifecycleFailureFromError(error) };
+        return { ok: false, reason: lifecycleFailureFromError(error), ...readLocalServiceRpcFailure(error) };
     }
 }
 
@@ -133,13 +143,17 @@ export async function revokeLocalServicePreviewViaMachineRpc(
             signal: input.signal,
         });
         if (isRpcMethodNotFoundResult(raw)) {
-            return { ok: false, reason: 'unavailable' };
+            return { ok: false, reason: 'unavailable', ...readLocalServiceRpcFailure(raw) };
         }
+        const refusal = readLifecycleRefusalReason(raw);
+        if (refusal) return { ok: false, reason: `refused:${refusal}`, ...readLocalServiceRpcFailure(raw) };
+        const failure = readLocalServiceRpcFailure(raw);
+        if (failure) return { ok: false, reason: 'request_failed', ...failure };
         const parsed = DaemonLocalServicePreviewRevokeResponseV1Schema.safeParse(raw);
         return parsed.success
             ? { ok: true, response: parsed.data }
             : { ok: false, reason: 'invalid_response' };
     } catch (error) {
-        return { ok: false, reason: lifecycleFailureFromError(error) };
+        return { ok: false, reason: lifecycleFailureFromError(error), ...readLocalServiceRpcFailure(error) };
     }
 }

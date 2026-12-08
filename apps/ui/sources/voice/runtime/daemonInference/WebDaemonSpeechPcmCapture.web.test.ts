@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createWebDaemonSpeechPcmCapture } from './WebDaemonSpeechPcmCapture.web';
+import { createDeferred } from '@/dev/testkit';
 const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
 await loadSyncSingletonForTests();
 const { installVoiceWebRtcBrowserBoundary } = await import('@/dev/testkit/harness/voiceWebRtcHarness');
@@ -169,10 +170,49 @@ describe('createWebDaemonSpeechPcmCapture', () => {
     vi.unstubAllGlobals();
   });
 
-  it('preserves the microphone acquisition stage in the Voice machine error', async () => {
+  it('refuses autoplay-blocked capture with a visible retry instead of awaiting a gesture forever', async () => {
     const { audioContext } = createAudioContext();
     const micSession = createMicSession({ audioContext });
-    vi.mocked(navigator.mediaDevices.getUserMedia).mockRejectedValueOnce(new Error('permission denied'));
+    await micSession.ensureActive();
+    const activation = { hasBeenActive: false };
+    vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { userActivation: activation }));
+    audioContext.state = 'suspended';
+    const resume = createDeferred<void>();
+    audioContext.resume.mockImplementation(async () => { await resume.promise; audioContext.state = 'running'; });
+    const onError = vi.fn();
+    const capture = createWebDaemonSpeechPcmCapture({ micSession, onAudioStarted: vi.fn(), onChunk: vi.fn(), onError });
+    const start = capture.start();
+    try {
+      await vi.waitFor(() => expect(onError).toHaveBeenCalledWith(expect.objectContaining({
+        kind: 'service_temporarily_unavailable', reason: 'audio_user_gesture_required',
+        recoveryAction: 'retry', presentation: 'error',
+      })));
+      await start;
+      expect(capture.isActive()).toBe(false);
+    } finally {
+      resume.resolve();
+      await start;
+      await capture.stop();
+    }
+    activation.hasBeenActive = true;
+    audioContext.state = 'suspended';
+    await capture.start();
+    expect(capture.isActive()).toBe(true);
+    await capture.stop();
+    // Browsers that already allow autoplay need no gesture even on a fresh page.
+    activation.hasBeenActive = false;
+    await capture.start();
+    expect(capture.isActive()).toBe(true);
+    await capture.stop();
+  });
+
+  it.each([
+    ['NotFoundError', 'mic_unavailable', 'retry'],
+    ['NotAllowedError', 'mic_permission_denied', 'open_settings'],
+  ])('preserves %s as a microphone failure rather than a provider failure', async (name, kind, recoveryAction) => {
+    const { audioContext } = createAudioContext();
+    const micSession = createMicSession({ audioContext });
+    vi.mocked(navigator.mediaDevices.getUserMedia).mockRejectedValueOnce(new DOMException('Microphone acquisition refused', name));
     const onError = vi.fn();
     const capture = createWebDaemonSpeechPcmCapture({
       micSession,
@@ -184,8 +224,8 @@ describe('createWebDaemonSpeechPcmCapture', () => {
     await capture.start();
 
     expect(onError).toHaveBeenCalledWith(expect.objectContaining({
-      kind: 'provider_error',
-      reason: 'daemon_streaming_stt_web_mic_acquisition_failed',
+      kind,
+      recoveryAction,
     }));
   });
 

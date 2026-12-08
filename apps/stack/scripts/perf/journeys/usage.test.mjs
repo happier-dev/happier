@@ -1,0 +1,151 @@
+import assert from 'node:assert/strict';
+import { runInNewContext } from 'node:vm';
+import { readFile, writeFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
+import { runNodeCapture } from '../../testkit/core/run_node_capture.mjs';
+import { buildUsageJourney } from './usage.mjs';
+import { runBrowserJourneyStep } from './browser-steps.mjs';
+import { journeys } from './registry.mjs';
+import { checkJustifications } from '../justification.mjs';
+
+const witness = (testId, text) => ({ testId, text });
+
+test('the Usage export budget rejects a new route, excess requests and excess bytes', async t => {
+  const tmp = await createTempFixture(t, { prefix: 'perf-usage-budget-' });
+  const perf = fileURLToPath(new URL('../perf.mjs', import.meta.url));
+  const census = fileURLToPath(new URL('../request-census.mjs', import.meta.url));
+  const fixture = 'small';
+  const flow = 'usageExport';
+  const request = (encodedBytes, pathname = '/v1/automations/actions/index') => ({
+    method: 'GET', url: 'https://home.test' + pathname, encodedBytes, decodedBytes: 8,
+  });
+  const cases = [
+    { name: 'count', requests: [request(1), request(1)], metrics: ['requests', 'routes:GET /v1/automations/actions/index'] },
+    { name: 'within', requests: [request(65)], metrics: [] },
+    { name: 'new-route', requests: [request(1, '/v1/unexpected')], metrics: ['routes:GET /v1/unexpected'] },
+    { name: 'bytes', requests: [request(66)], metrics: ['bytes:httpEncoded', 'routeBytes:GET /v1/automations/actions/index:encoded'] },
+  ];
+  for (const { name, requests, metrics } of cases) {
+    const observations = tmp.path(name + '-observations.json');
+    const output = tmp.path(name + '-suite.json');
+    await writeFile(observations, JSON.stringify({ fixture, flows: { [flow]: { requests, frames: [] } } }));
+    const result = await runNodeCapture([perf, 'run', '--suite', 'requests,bytes', '--flow', flow,
+      '--observations', observations, '--out', output]);
+    assert.equal(result.code, metrics.length ? 1 : 0, name + ': ' + result.stderr);
+    const run = JSON.parse(await readFile(output, 'utf8'));
+    assert.equal(run.budgets?.ok, !metrics.length, name);
+    for (const metric of metrics) assert.ok(run.budgets.failures.some(failure => failure.metric === metric), metric);
+    const saved = await runNodeCapture([census, '--input=' + output]);
+    assert.equal(saved.code, metrics.length ? 1 : 0, name + ': ' + saved.stderr);
+  }
+});
+const ready = (steps, elements, layout = 'plans') => runInNewContext(steps.at(-1).args[2], {
+  document: { querySelectorAll: selector => elements.filter(node => selector === `[data-testid="${node.testId}"]`), querySelector: () => null },
+  location: new URL('http://127.0.0.1/settings/usage?layoutId=' + layout),
+  URLSearchParams,
+});
+
+test('Work waits for an exact amount in the collapsed project collection', () => {
+  const projectAmount = witness('usage-area.widget.fixture.body.projects', '$13.72');
+  const { steps } = buildUsageJourney('usageWork', { work: projectAmount });
+  const projects = (amount, visible = true) => ({
+    ...element({ ...projectAmount, text: `Fixture project${amount}All projects` }),
+    querySelectorAll: () => [{ ...element({ text: amount }), getClientRects: () => visible ? [{}] : [] }],
+  });
+  assert.equal(ready(steps, [projects('$13.71')], 'work'), false);
+  assert.equal(ready(steps, [projects('$13.72', false)], 'work'), false);
+  assert.equal(ready(steps, [projects('$13.72')], 'work'), true);
+  assert.throws(() => buildUsageJourney('usageWork', {
+    work: witness('usage-area.widget.fixture.body.project.alpha.toggle', 'Fixture project · Machine'),
+  }), /project collection/);
+});
+const element = ({ testId, text }) => ({
+  testId,
+  textContent: text,
+  getAttribute: name => name === 'data-testid' ? testId : null,
+  getClientRects: () => [{}],
+});
+
+test('borrowed pool finishes only after both seeded member values and their aggregate are visible', () => {
+  const memberA = witness('usage-area.widget.fixture.cell.first.datum', '25%');
+  const memberB = witness('usage-area.widget.fixture.cell.second.datum', '75%');
+  const aggregate = witness('usage-area.widget.fixture.pooledHeadline.figure', '50%');
+  const { steps } = buildUsageJourney('borrowedPoolQuota', { pool: { memberA, memberB, aggregate } });
+  assert.equal(ready(steps, [memberA, aggregate].map(element)), false);
+  assert.equal(ready(steps, [memberA, memberB, { ...aggregate, text: '25%' }].map(element)), false);
+  assert.equal(ready(steps, [memberA, memberB, aggregate].map(element)), true);
+  assert.throws(() => buildUsageJourney('borrowedPoolQuota', { pool: { memberA, memberB: memberA, aggregate } }), /distinct/);
+});
+
+test('borrowed pool only budgets measured selection bytes and keeps the shared Usage batch separate', () => {
+  const selection = 'RPC daemon.connectedServices.pools.selection.get';
+  const batch = 'POST /v2/usage/query-batch';
+  for (const [fixture, decodedBytes] of [['small', 963220], ['large', 2577490]]) {
+    const check = (selectionBytes, selections = 1) => {
+      const requestDetails = [
+        { endpoint: batch, requestBytes: 868, decodedBytes, sqlStatements: 0 },
+        ...Array.from({ length: selections }, () => ({ endpoint: selection, requestBytes: selectionBytes, sqlStatements: 0 })),
+      ];
+      const row = { status: 'ok', requests: 1, requestDetails };
+      checkJustifications({ fixture, flows: { borrowedPoolQuota: row } }, journeys);
+      return row.justification;
+    };
+    const observed = check(869);
+    assert.deepEqual([observed.totals.http.minimum, observed.totals.rpc.minimum, observed.totals.bytes.minimum], [1, 1, 869]);
+    assert.deepEqual(observed.matches.map(({ endpoint, operation }) => [endpoint, operation]), [
+      [batch, 'shared-usage-values'], [selection, 'qualified-pool-selection'],
+    ]);
+    assert.deepEqual(observed.failures.map(({ kind, endpoint, excess }) => [kind, endpoint, excess]), [
+      ['bytes', batch, 868 + decodedBytes],
+    ]);
+    assert.ok(check(870).failures.some(({ kind, endpoint, excess }) => kind === 'bytes' && endpoint === selection && excess === 1));
+    assert.ok(check(1, 2).failures.some(({ kind, endpoint, excess }) => kind === 'rpc' && endpoint === selection && excess === 1));
+  }
+});
+
+test('borrowed accounts without comparable totals use the member count within the same Limits widget', () => {
+  const memberA = witness('usage-area.widget.fixture.cell.first.datum', '100% left');
+  const memberB = witness('usage-area.widget.fixture.cell.second.datum', '0% left');
+  const aggregate = witness('usage-area.widget.fixture.capacity', '2 accounts');
+  const { steps } = buildUsageJourney('borrowedPoolQuota', { pool: { memberA, memberB, aggregate } });
+  const capacity = (text) => ({ ...element({ ...aggregate, text: text + ' other displayed facts' }),
+    querySelectorAll: () => [element({ text })] });
+  assert.equal(ready(steps, [...[memberA, memberB].map(element), capacity('1 account')]), false);
+  assert.equal(ready(steps, [...[memberA, memberB].map(element), capacity('2 accounts')]), true);
+  assert.throws(() => buildUsageJourney('borrowedPoolQuota', { pool: { memberA, memberB,
+    aggregate: witness('usage-area.widget.other.capacity', '2 accounts') } }), /same Limits widget/);
+});
+
+test('period drilldown rejects the previous value as its post-interaction witness', () => {
+  const overview = witness('usage-area.widget.fixture.total', '120 tokens');
+  assert.throws(() => buildUsageJourney('usagePeriodDrilldown', { overview, period: overview }), /different/);
+  const { prepare, steps } = buildUsageJourney('usagePeriodDrilldown', {
+    overview, period: witness(overview.testId, '20 tokens'),
+  });
+  assert.match(prepare.at(-1).args[2], /120 tokens/);
+  assert.match(steps.at(-1).args[2], /20 tokens/);
+});
+
+test('opening the Agent popover waits for its deferred choice before interacting', async () => {
+  const overview = witness('usage-area.widget.fixture.total', '120 tokens');
+  const agentOption = 'usage-filters.agents:claude';
+  const { steps } = buildUsageJourney('usageAgentDrilldown', {
+    overview, agent: witness(overview.testId, '20 tokens'), agentOption,
+  });
+  const selector = `[data-testid="${agentOption}"]`;
+  let visible = false;
+  let completed = false;
+  for (const step of steps) {
+    await runBrowserJourneyStep(step, { url: 'http://127.0.0.1', browser: async ([command, target]) => {
+      if (target !== selector) return;
+      if (command === 'wait') visible = true;
+      if (command === 'click') {
+        assert.ok(visible, 'The browser cannot interact with an unmounted popover choice');
+        completed = true;
+      }
+    } });
+  }
+  assert.ok(completed);
+});

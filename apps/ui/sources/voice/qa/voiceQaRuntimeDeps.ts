@@ -14,6 +14,7 @@ import { getVoiceSessionLifecycleController } from '@/voice/session/voiceSession
 import { localVoiceRuntimeController } from '@/voice/local/localVoiceRuntimeController';
 import { installDaemonSpeechStreamQaRouteRequirement } from '@/voice/runtime/daemonInference/daemonSpeechStreamQaRouteRequirement';
 import {
+    createDurableVoiceTextTurnError,
     submitDurableVoiceTextTurn,
     voiceTextTurnPendingPort,
 } from '@/voice/binding/sendVoiceSessionComposerText';
@@ -133,24 +134,26 @@ export function createDefaultVoiceQaControllerDeps(): VoiceQaControllerDeps {
             const adapter = binding?.adapterId
                 ? getVoiceAdapterRegistry().get(binding.adapterId)
                 : resolveActiveRealtimeAdapter();
-            if (!adapter?.sendTextTurn) throw new Error('realtime_voice_session_not_registered');
+            if (!adapter?.prepareTextTurn) throw new Error('realtime_voice_session_not_registered');
+            const dispatch = adapter.prepareTextTurn({
+                controlSessionId,
+                conversationSessionId,
+                text,
+            });
             const result = await submitDurableVoiceTextTurn({
                 conversationSessionId,
                 text,
                 dispatch: async ({ localId, deliveryCommand, onAccepted }) => {
-                    await adapter.sendTextTurn!({
-                        controlSessionId,
-                        conversationSessionId,
-                        text,
+                    await dispatch({
                         localId,
                         deliveryCommand,
                         onAccepted,
                     });
                 },
             });
-            if (!result.ok) throw new Error(result.message ?? result.reason);
-            if (result.disposition === 'settled') return;
-            throw new Error(result.disposition === 'ambiguous' ? 'voice_turn_dispatch_ambiguous' : 'voice_turn_pending');
+            if (!result.ok) throw createDurableVoiceTextTurnError(result);
+            if (result.disposition === 'settled' || result.disposition === 'accepted_unsettled') return;
+            throw createDurableVoiceTextTurnError(result);
         },
         waitForInterruptedLocalAssistantTurn: async ({ conversationSessionId, timeoutMs, baseline }) => {
             const currentBaseline = baseline ?? captureAssistantTextMessageBaseline(conversationSessionId);

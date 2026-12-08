@@ -38,13 +38,24 @@ export type UserTurnDraft = Readonly<{
     transcriptBlockIndex: number | null;
     /** Null when any row of the turn is outside the loaded window (unknown, never zero). */
     facts?: TranscriptNavigationTurnFacts | null;
+    settledDurationMs?: number;
 }>;
+
+export function indexSettledDurationsByPromptSeq(turnEnds: DeriveTranscriptNavigationEntriesParams['turnEnds']): ReadonlyMap<number, number> {
+    const durations = new Map<number, number>();
+    for (const turn of turnEnds ?? []) {
+        for (const seq of turn.promptSeqs) durations.set(seq, turn.durationMs);
+    }
+    return durations;
+}
 
 type TurnFactsAccumulator = {
     complete: boolean;
     toolCount: number;
     failedCount: number;
     approvals: TranscriptNavigationTurnApproval[];
+    questionCount: number;
+    hasPendingQuestion: boolean;
     running: boolean;
     lastToolFailed: boolean;
     endedAtMs: number | null;
@@ -56,6 +67,8 @@ function createTurnFactsAccumulator(user: TranscriptNavigationLoadedMessage): Tu
         toolCount: 0,
         failedCount: 0,
         approvals: [],
+        questionCount: 0,
+        hasPendingQuestion: false,
         running: false,
         lastToolFailed: false,
         endedAtMs: normalizeFiniteInteger(user.createdAtMs),
@@ -81,7 +94,12 @@ function accumulateTurnRow(acc: TurnFactsAccumulator, message: TranscriptNavigat
     if (tool.state === 'running') acc.running = true;
     acc.lastToolFailed = tool.state === 'error';
     acc.endedAtMs = laterOf(acc.endedAtMs, tool.completedAtMs);
-    if (tool.permission) acc.approvals.push({ outcome: tool.permission, label: tool.label });
+    if (tool.question) {
+        acc.questionCount += 1;
+        if (tool.permission === 'pending') acc.hasPendingQuestion = true;
+    } else if (tool.permission) {
+        acc.approvals.push({ outcome: tool.permission, label: tool.label });
+    }
 }
 
 /** Facts of a turn that is only its prompt so far (nothing ran yet), or null when unloaded. */
@@ -95,6 +113,8 @@ function finishTurnFacts(acc: TurnFactsAccumulator): TranscriptNavigationTurnFac
         toolCount: acc.toolCount,
         failedCount: acc.failedCount,
         approvals: acc.approvals,
+        ...(acc.questionCount > 0 ? { questionCount: acc.questionCount } : {}),
+        ...(acc.hasPendingQuestion ? { hasPendingQuestion: true as const } : {}),
         running: acc.running,
         lastToolFailed: acc.lastToolFailed,
         endedAtMs: acc.endedAtMs,
@@ -260,6 +280,7 @@ function findPinForUserSeq(pins: readonly TranscriptNavigationPin[], seq: number
 function deriveLoadedUserTurns(
     sessionId: string,
     loadedMessages: readonly TranscriptNavigationLoadedMessage[],
+    settledDurationsByPromptSeq: ReadonlyMap<number, number>,
 ): Map<number, UserTurnDraft> {
     const turnsBySeq = new Map<number, UserTurnDraft>();
     let activeUser: TranscriptNavigationLoadedMessage | null = null;
@@ -297,6 +318,7 @@ function deriveLoadedUserTurns(
             blockOrder: normalizeBlockIndex(activeUser.transcriptBlockIndex, 'user'),
             transcriptBlockIndex: normalizeFiniteInteger(activeUser.transcriptBlockIndex),
             facts: activeFacts ? finishTurnFacts(activeFacts) : null,
+            settledDurationMs: activeUser.isForeignContext ? undefined : settledDurationsByPromptSeq.get(seq),
         });
         activeUser = null;
         activeAgentPreview = null;
@@ -413,6 +435,7 @@ export function buildUserEntry(turn: UserTurnDraft, mode: 'all' | 'pinned', pin:
             pinnedAtMs,
             loaded: turn.loaded,
             facts: turn.facts ?? null,
+            settledDurationMs: turn.settledDurationMs,
         },
     };
 }
@@ -495,7 +518,7 @@ export function deriveTranscriptNavigationEntries(params: DeriveTranscriptNaviga
             loadedMessages,
             params.remoteMessages.map(normalizeLoadedMessage),
         ).sort(compareLoadedMessage);
-    const turnsBySeq = deriveLoadedUserTurns(sessionId, turnRows);
+    const turnsBySeq = deriveLoadedUserTurns(sessionId, turnRows, indexSettledDurationsByPromptSeq(params.turnEnds));
 
     const userTurns = [...turnsBySeq.values()].sort((a, b) => a.seq - b.seq);
     const entries: NavigationEntryWithOrder[] = [];
@@ -553,6 +576,7 @@ function transcriptNavigationEntriesMatch(
         && a.pinned === b.pinned
         && a.pinnedAtMs === b.pinnedAtMs
         && a.loaded === b.loaded
+        && a.settledDurationMs === b.settledDurationMs
         && transcriptNavigationTurnFactsMatch(a.facts ?? null, b.facts ?? null);
 }
 

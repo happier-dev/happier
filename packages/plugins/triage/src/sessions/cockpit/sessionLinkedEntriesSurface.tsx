@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { readPluginErrorRequestIdV1 } from '@happier-dev/plugin-sdk';
 import type { SurfaceContext, RenderContext, RenderSurface } from '@happier-dev/plugin-sdk/ui';
 import {
     Avatar,
@@ -16,32 +17,43 @@ import {
     Screen,
     Stack,
     Status,
+    SurfaceState,
     Text,
     defineUiSurface,
+    projectPluginActionRejectionV1,
     usePluginHostApi,
     usePluginTheme,
     usePluginTranslation,
     useSurfaceContext,
     type IconName,
     type ListSectionData,
+    type PluginActionExecution,
     type TextTone,
 } from '@happier-dev/plugin-ui';
 
 import { TRIAGE_DISPLAY_NAME } from '../../displayName.js';
-import type { TriageSessionLinkedEntryRowV1, TriageSessionLinkedEntrySummaryV1 } from './linkedEntryRows.js';
+import type { TriageSessionLinkedEntriesNoticeV1, TriageSessionLinkedEntryRowV1, TriageSessionLinkedEntrySummaryV1 } from './linkedEntryRows.js';
+import { projectTriageUnavailableLinkSources, type TriageUnavailableLinkSourceV1 } from './linkedEntrySourceHealth.js';
 import type { TriageSessionLinkedEntryCandidateV1 } from './linkedEntrySearch.js';
 import { linkTriageSessionEntry, useTriageSessionLinkCandidates } from './useSessionLinkCandidates.js';
-import { formatTriageCompactAgeV1 } from '../../ui/list/rows.js';
+import { formatTriageCompactAgeV1 } from '@happier-dev/triage-protocol/v1';
 import { readTriageEntryGlyphV1 } from '../../ui/window/entryDisplay.js';
 import { triageEntryRowKey } from '../../projection/listWindow.js';
 import { TRIAGE_ENTRY_DETAIL_DESTINATION_V1 } from '../../composer/openEntryDetails.js';
 import { useTriageUnlinkLinkedEntry } from './useUnlinkLinkedEntry.js';
 import { useTriageSessionLinkedEntries } from './useSessionLinkedEntries.js';
+import { isHostCancellation } from '../../hostCancellation.js';
+import { presentTriageMountedUiActionFailure } from '../../ui/mountedActions.js';
 import { openTriageLinkedEntry } from '../../ui/navigation/openLinkedEntry.js';
 import { resolveTriageSourceWorkflowSubjectV1 } from '../../ui/detail/sourceSurface.js';
 import { applyTriageSessionPullRequestStatus } from './linkedEntrySummary.js';
 import { useLinkedPullRequestStatus, type LinkedPullRequestStatusRead } from './useLinkedPullRequestStatus.js';
-import { PullRequestStatus } from './pullRequestStatus.js';
+import { PullRequestStatusFacts } from '../pullRequestGlance/PullRequestGlance.js';
+import { PullRequestFailureDetails } from '../pullRequestGlance/PullRequestReadFailure.js';
+import { ActionFailureDetails } from '../../ui/ActionFailureDetails.js';
+import { presentTriageSourceConnectionFailure } from '../../ui/configuration/sourceConnectionFailure.js';
+import { TriageFailureLineAction } from '../../ui/shell/sourceFailure.js';
+import { readTriageSourceFailureCopyV1, readTriageSourceFailureRecoveryV1 } from '../../ui/shell/windowState.js';
 
 /**
  * The Session-targeted linked-entries surface.
@@ -80,15 +92,17 @@ function entryOf(row: LinkedRow): LinkedEntry | null {
 }
 
 function rowKind(row: LinkedRow, sources: SurfaceContext['targetedContributions']): 'pullRequest' | 'issue' | 'other' {
-    const entry = entryOf(row);
-    if (entry !== null) return entry.kind;
+    if (row.presentation.kind === 'nativePullRequest') return 'pullRequest';
     if (row.presentation.kind !== 'linked') return 'other';
-    const subject = resolveTriageSourceWorkflowSubjectV1(sources, row.presentation.entryRef);
-    return subject === 'pullRequest' || subject === 'issue' ? subject : 'other';
+    const subject = row.presentation.entry?.kind ?? resolveTriageSourceWorkflowSubjectV1(sources, row.presentation.entryRef);
+    if (subject === 'issue' || subject === 'errorIssue') return 'issue';
+    return subject === 'pullRequest' ? 'pullRequest' : 'other';
 }
 
 function rowTitle(row: LinkedRow, text: Translate): string {
     switch (row.presentation.kind) {
+        case 'nativePullRequest':
+            return row.presentation.displayPath;
         case 'linked':
             return row.presentation.entry?.title ?? row.presentation.displayPath;
         case 'reading':
@@ -103,8 +117,8 @@ function rowTitle(row: LinkedRow, text: Translate): string {
 /** The one glyph an entry wears (the PRs & Issues row owner), coloured by where its lifecycle is. */
 function entryMark(row: LinkedRow, sources: SurfaceContext['targetedContributions']): Readonly<{ name: IconName; tone: TextTone }> {
     const entry = entryOf(row);
-    const kind = rowKind(row, sources);
-    const subject = kind === 'other' ? null : kind;
+    const subject = entry?.kind ?? (row.presentation.kind === 'nativePullRequest' ? 'pullRequest' : row.presentation.kind === 'linked'
+        ? resolveTriageSourceWorkflowSubjectV1(sources, row.presentation.entryRef) : null);
     if (entry === null) return { name: readTriageEntryGlyphV1('active', subject), tone: 'secondary' };
     switch (entry.lifecycle) {
         case 'open':
@@ -118,6 +132,8 @@ function entryMark(row: LinkedRow, sources: SurfaceContext['targetedContribution
             return { name: readTriageEntryGlyphV1('closed', subject), tone: 'danger' };
         case 'notPlanned':
             return { name: readTriageEntryGlyphV1('closed', subject), tone: 'muted' };
+        case 'suppressed':
+            return { name: readTriageEntryGlyphV1('suppressed', subject), tone: 'muted' };
         default:
             return { name: readTriageEntryGlyphV1('active', subject), tone: 'secondary' };
     }
@@ -160,7 +176,7 @@ function LinkedRowFacts(props: Readonly<{ row: LinkedRow }>): React.ReactElement
     const entry = entryOf(props.row);
     const linkedAge = useAge(props.row.linkedAtMs > 0 ? props.row.linkedAtMs : null);
     const loud = loudFact(entry, text);
-    if (props.row.presentation.kind !== 'linked') return null;
+    if (props.row.presentation.kind !== 'linked' && props.row.presentation.kind !== 'nativePullRequest') return null;
     if (entry === null) {
         const kind = rowKind(props.row, targetedContributions);
         const noun = kind === 'pullRequest'
@@ -242,6 +258,7 @@ function LinkedRowPeek(props: Readonly<{
     const [openFailed, setOpenFailed] = React.useState(false);
     const presentation = row.presentation;
     const entryRef = presentation.kind === 'linked' ? presentation.entryRef : null;
+    const sourceInstanceId = presentation.kind === 'linked' ? presentation.sourceInstanceId : undefined;
     const entry = entryOf(row);
     const updated = useAge(entry?.updatedAtMs ?? null);
     const linked = useAge(row.linkedAtMs > 0 ? row.linkedAtMs : null);
@@ -253,13 +270,14 @@ function LinkedRowPeek(props: Readonly<{
         void openTriageLinkedEntry(host, entryRef).then((result) => {
             setOpening(false);
             setOpenFailed(result.kind === 'refused');
+            if (result.kind === 'refused' && result.reason === 'unavailable') return presentTriageMountedUiActionFailure(host, result.error, text);
         });
-    }, [entryRef, host, opening]);
+    }, [entryRef, host, opening, text]);
 
     const unlink = React.useCallback(() => {
         if (entryRef === null) return;
-        void unlinkRelationship({ sessionId, entryRef, ...(row.sourceOwned ? { sourceOwned: true } : {}) });
-    }, [entryRef, sessionId, unlinkRelationship, row.sourceOwned]);
+        void unlinkRelationship({ sessionId, entryRef, sourceInstanceId });
+    }, [entryRef, sourceInstanceId, sessionId, unlinkRelationship]);
 
     if (entryRef === null || presentation.kind !== 'linked') return null;
     const facts = entry === null
@@ -294,12 +312,13 @@ function LinkedRowPeek(props: Readonly<{
 
     return (
         <Stack gap="medium" testID={`triage-session-link-peek:${row.key}`}>
-            {hasDetails && status !== null ? <PullRequestStatus status={status} /> : <Metadata entries={facts} />}
+            {hasDetails && status !== null ? <PullRequestStatusFacts status={status} /> : <Metadata entries={facts} />}
             {props.statusRead.phase === 'reading' ? <FreshnessLine tone="neutral" reason={text('plugins.triage.sessionLinks.status.reading', 'Reading PR status…')} />
                 : props.statusRead.phase === 'unavailable' ? <FreshnessLine tone="warning" reason={text('plugins.triage.sessionLinks.status.unavailable', 'PR status is unavailable.')}
                     action={{ label: text('plugins.triage.surface.refresh', 'Refresh'), onPress: onRefresh }} />
                     : partial ? <FreshnessLine tone="neutral" reason={text('plugins.triage.sessionLinks.status.partial', 'Some status details could not be read.')} /> : null}
-            <Row gap="small" align="center">
+            {/* A narrow pane wraps the actions to a second line; a label never breaks inside a word ("Op/en"). */}
+            <Row gap="small" align="center" wrap>
                 <Button
                     variant="primary"
                     title={text('plugins.triage.sessionLinks.open', 'Open')}
@@ -310,7 +329,7 @@ function LinkedRowPeek(props: Readonly<{
                     <Button
                         variant="plain"
                         title={text('plugins.triage.surface.detail.openAtSource', 'Open at source')}
-                        onPress={() => { void host.openExternalLink(webUrl).catch(() => undefined); }}
+                        onPress={() => { void host.openExternalLink(webUrl).catch(error => { if (!isHostCancellation(error, undefined)) return presentTriageMountedUiActionFailure(host, error, text); }); }}
                     />
                 )}
                 <Stack grow />
@@ -351,7 +370,10 @@ function LinkedEntryRow(props: Readonly<{
     const { targetedContributions } = useSurfaceContext();
     const mark = entryMark(row, targetedContributions);
     const title = rowTitle(row, text);
-    const linked = row.presentation.kind === 'linked';
+    const native = row.presentation.kind === 'nativePullRequest' ? row.presentation : null;
+    const linked = row.presentation.kind === 'linked' || native !== null;
+    const nativeUrl = native?.url;
+    const expandable = row.presentation.kind === 'linked' || nativeUrl !== undefined;
     return (
         <List.Item
             testID={`triage-session-link:${row.key}`}
@@ -359,13 +381,15 @@ function LinkedEntryRow(props: Readonly<{
             titleNumberOfLines={1}
             accessibilityLabel={title}
             {...(entry === null ? {} : { accessibilityHint: [whereLabel(entry), entry.stateLabel].filter(Boolean).join(', ') })}
-            tone={row.presentation.kind === 'unreadable' ? 'warning' : row.presentation.kind === 'linked' ? 'neutral' : 'muted'}
+            tone={row.presentation.kind === 'unreadable' ? 'warning' : linked ? 'neutral' : 'muted'}
             busy={row.presentation.kind === 'reading'}
             icon={<Icon name={mark.name} size="small" tone={mark.tone} />}
-            {...(linked ? {
+            {...(expandable ? {
                 onPress: () => { props.onToggle(row.key); },
                 expanded: props.expanded,
-                expandedContent: <LinkedRowPeek row={row} sessionId={props.sessionId} onRefresh={props.onRefresh} statusRead={statusRead} />,
+                expandedContent: nativeUrl === undefined
+                    ? <LinkedRowPeek row={row} sessionId={props.sessionId} onRefresh={props.onRefresh} statusRead={statusRead} />
+                    : <NativePullRequestPeek url={nativeUrl} />,
             } : {})}
             accessory={row.presentation.kind === 'unreadable' ? (
                 <Button
@@ -379,6 +403,145 @@ function LinkedEntryRow(props: Readonly<{
             <LinkedRowFacts row={row} />
         </List.Item>
     );
+}
+
+function NativePullRequestPeek({ url }: Readonly<{ url: string }>): React.ReactElement {
+    const host = usePluginHostApi();
+    const text = usePluginTranslation();
+    return (
+        <Stack gap="medium">
+            <FreshnessLine tone="neutral" reason={text('plugins.triage.sessionLinks.status.sourceRequired', 'Configure a source for more details.')} />
+            <Button variant="primary" title={text('plugins.triage.surface.detail.openAtSource', 'Open at source')}
+                onPress={() => { void host.openExternalLink(url).catch(error => { if (!isHostCancellation(error, undefined)) return presentTriageMountedUiActionFailure(host, error, text); }); }} />
+        </Stack>
+    );
+}
+
+/** "{source}: {reason}": the connection's own name, then why it could not be read. */
+function sourceProblemText(text: Translate, source: TriageUnavailableLinkSourceV1, reason: string | undefined): string {
+    return text('plugins.triage.sessionLinks.sourceProblem', '{source}: {reason}', {
+        source: source.label,
+        reason: reason ?? text(source.reason.key, source.reason.fallback),
+    });
+}
+
+function readFailureDetails(text: Translate, code: string, requestId?: string): string {
+    const codeLabel = text('plugins.triage.sourceFailure.code', 'Code');
+    const requestLabel = text('plugins.triage.sourceFailure.requestId', 'Request ID');
+    return requestId === undefined ? `${codeLabel}: ${code}` : `${codeLabel}: ${code}\n${requestLabel}: ${requestId}`;
+}
+
+function SessionLinkFailureLine({ title, code, requestId, presentation, connectionRecovery }: Readonly<{
+    title: string;
+    code: string;
+    requestId: string | undefined;
+    presentation: ReturnType<typeof presentTriageSourceConnectionFailure>;
+    connectionRecovery: ReturnType<typeof readTriageSourceFailureRecoveryV1>;
+}>): React.ReactElement {
+    const host = usePluginHostApi();
+    const text = usePluginTranslation();
+    const instructions = presentation?.recovery;
+    const reportFailure = (error: unknown) => {
+        if (!isHostCancellation(error, undefined)) return presentTriageMountedUiActionFailure(host, error, text);
+    };
+    const action = instructions !== undefined
+        ? { label: instructions.label, onPress: () => host.openExternalLink(instructions.url).catch(reportFailure) }
+        : connectionRecovery !== null && host.version().methods.includes('openConnectedAccounts')
+        ? {
+            label: connectionRecovery === 'signIn'
+                ? text('plugins.triage.sourceFailure.signInAgain', 'Sign in again')
+                : text('plugins.triage.sourceFailure.connectedAccounts', 'Connected Accounts'),
+            onPress: () => host.openConnectedAccounts().catch(reportFailure),
+        } : undefined;
+    return <SurfaceState kind="unavailable" size="line" title={title} description={presentation?.description}
+        details={readFailureDetails(text, code, requestId)} action={action} />;
+}
+
+function sourceRecoveryReason(text: Translate, recovery: ReturnType<typeof readTriageSourceFailureRecoveryV1>): string | undefined {
+    if (recovery === null) return undefined;
+    const copy = readTriageSourceFailureCopyV1(recovery === 'signIn' ? 'authentication' : 'permission');
+    return text(copy.key, copy.fallback);
+}
+
+/**
+ * The sources a Session's links could not be read from, each named with why, as the quiet line over rows that
+ * are still shown. One Refresh serves the lines that can be retried. Connection refusals have their own action.
+ */
+function UnavailableLinkSources(props: Readonly<{
+    notice: TriageSessionLinkedEntriesNoticeV1;
+    onRefresh: () => void;
+    empty?: boolean;
+}>): React.ReactElement {
+    const text = usePluginTranslation();
+    const { error, sources, readFailures } = props.notice;
+    if (error !== undefined) return <LinkReadFailure notice={props.notice} onRefresh={props.onRefresh} />;
+    const related = readFailures?.filter(failure => !sources.some(({ diagnostic }) =>
+        diagnostic?.code === failure.code && diagnostic.requestId === failure.requestId))
+        .map(failure => ({
+            failure,
+            presentation: presentTriageSourceConnectionFailure(failure.code, text),
+            connectionRecovery: readTriageSourceFailureRecoveryV1(failure),
+        })) ?? [];
+    const refreshLabel = text('plugins.triage.surface.refresh', 'Refresh');
+    const sourceLines = sources.map(source => ({
+        source, presentation: presentTriageSourceConnectionFailure(source.diagnostic?.code, text),
+    }));
+    const refreshIndex = sourceLines.findIndex(({ source, presentation }) => source.recovery === null && presentation === undefined);
+    const canRefresh = refreshIndex !== -1 || (sources.length === 0
+        && (related.length === 0 || related.some(line => line.connectionRecovery === null && line.presentation === undefined)));
+    return (
+        <Stack gap="xsmall">
+            {props.empty && canRefresh ? <ErrorState kind="unavailable" layout="line"
+                title={text('plugins.triage.sessionLinks.unavailable', 'Linked entries could not be read')}
+                onRetry={props.onRefresh} retryLabel={refreshLabel} /> : null}
+            {sourceLines.map(({ source, presentation }, index) => {
+                const { diagnostic } = source;
+                const reason = sourceProblemText(text, source, presentation?.title);
+                if ((presentation === undefined && source.recovery === null) || diagnostic === undefined) {
+                    return <Stack key={reason} gap="xsmall">
+                        <FreshnessLine tone="warning" reason={reason} {...(!props.empty && index === refreshIndex
+                            ? { action: { label: refreshLabel, onPress: props.onRefresh } } : {})} />
+                        <PullRequestFailureDetails codes={[diagnostic?.code]}
+                            title={`${text('plugins.triage.surface.detail.tab.details', 'Details')}: ${source.label}`}
+                            requestId={diagnostic?.requestId} />
+                    </Stack>;
+                }
+                return <SessionLinkFailureLine key={`${reason}\u0000${diagnostic.code}\u0000${diagnostic.requestId ?? ''}`}
+                    title={reason} code={diagnostic.code} requestId={diagnostic.requestId}
+                    presentation={presentation} connectionRecovery={source.recovery} />;
+            })}
+            {related.map(({ failure, presentation, connectionRecovery }) => {
+                const reason = presentation?.title ?? sourceRecoveryReason(text, connectionRecovery);
+                return <SessionLinkFailureLine key={failure.sessionId}
+                    title={reason === undefined
+                        ? text('plugins.triage.sessionLinks.nativeReadFailed', 'Pull request links could not be read')
+                        : `${text('plugins.triage.sessionLinks.nativeReadSource', 'Pull request links')}: ${reason}`}
+                    code={failure.code} requestId={failure.requestId}
+                    presentation={presentation} connectionRecovery={connectionRecovery} />;
+            })}
+        </Stack>
+    );
+}
+
+function LinkReadFailure({ notice, onRefresh }: Readonly<{
+    notice: TriageSessionLinkedEntriesNoticeV1; onRefresh: () => void;
+}>): React.ReactElement {
+    const text = usePluginTranslation();
+    const error = notice.error;
+    const code = error?.code;
+    const presentation = presentTriageSourceConnectionFailure(code, text);
+    const connectionRecovery = readTriageSourceFailureRecoveryV1({ code });
+    const reason = presentation?.title ?? sourceRecoveryReason(text, connectionRecovery);
+    if (reason !== undefined && code !== undefined) return <SessionLinkFailureLine
+        title={reason} code={code} requestId={readPluginErrorRequestIdV1(error)}
+        presentation={presentation} connectionRecovery={connectionRecovery} />;
+    return <ActionFailureDetails code={code} message={error?.message} details={error?.details}
+        requestId={readPluginErrorRequestIdV1(error)} inline={{
+            fallback: text('plugins.triage.sessionLinks.unavailable', 'Linked entries could not be read'),
+            diagnostics: error?.diagnostics,
+            action: error?.retryable === false ? undefined
+                : <TriageFailureLineAction label={text('plugins.triage.surface.refresh', 'Refresh')} onPress={onRefresh} />,
+        }} />;
 }
 
 /**
@@ -416,33 +579,43 @@ function LinkEntryControl(props: Readonly<{
  * The open picker: the public List with its own search over the one candidate reader. Every match is listed
  * (the List's virtualization bounds what mounts; nothing is cut at a count), a linked entry wears a check.
  */
-function LinkEntryPicker(props: Readonly<{ sessionId: string; label: string; onLinked: () => void }>): React.ReactElement {
+export function LinkEntryPicker(props: Readonly<{ sessionId: string; label: string; onLinked: () => void }>): React.ReactElement {
     const text = usePluginTranslation();
     const host = usePluginHostApi();
     const [query, setQuery] = React.useState('');
     const [linking, setLinking] = React.useState<string | null>(null);
-    const [failed, setFailed] = React.useState(false);
-    const { candidates, status } = useTriageSessionLinkCandidates(props.sessionId, query);
+    const [failure, setFailure] = React.useState<PluginActionExecution | null>(null);
+    const { candidates, status, sourceHealth, refresh } = useTriageSessionLinkCandidates(props.sessionId, query);
+    // Healthy rows and search stay; a source that could not be read is named with why, never folded into "no match".
+    const unavailable = React.useMemo(() => projectTriageUnavailableLinkSources(sourceHealth), [sourceHealth]);
     const link = React.useCallback((candidate: TriageSessionLinkedEntryCandidateV1) => {
         if (candidate.alreadyLinked || linking !== null) return;
         setLinking(candidateKey(candidate));
-        setFailed(false);
+        setFailure(null);
         void linkTriageSessionEntry(host, props.sessionId, candidate.entry).then((result) => {
             setLinking(null);
             if (result.status === 'failed') {
-                setFailed(true);
+                setFailure(projectPluginActionRejectionV1({
+                    message: text('plugins.triage.sessionLinks.linkFailed', 'That link didn’t go through. Try again.'),
+                }, text));
                 return;
             }
             props.onLinked();
+        }).catch((error: unknown) => {
+            setLinking(null);
+            setFailure(projectPluginActionRejectionV1(error, text));
         });
-    }, [host, linking, props]);
+    }, [host, linking, props, text]);
     const renderCandidate = React.useCallback((candidate: TriageSessionLinkedEntryCandidateV1): React.ReactElement => {
         const facts = [whereLabel(candidate.entry), candidate.alreadyLinked ? text('plugins.triage.sessionLinks.alreadyLinked', 'Linked') : null].filter(Boolean);
         return (
             <List.Item
                 title={candidate.entry.title}
                 titleNumberOfLines={1}
-                icon={<Icon name={candidate.entry.kind === 'issue' ? 'issue' : 'change-open'} size="small" tone={candidate.entry.lifecycle === 'open' ? 'success' : 'secondary'} />}
+                icon={<Icon name={readTriageEntryGlyphV1(candidate.entry.lifecycle === 'suppressed' ? 'suppressed'
+                    : candidate.entry.lifecycle === 'closed' || candidate.entry.lifecycle === 'notPlanned' ? 'closed'
+                    : candidate.entry.lifecycle === 'done' || candidate.entry.lifecycle === 'merged' ? 'resolved' : 'active', candidate.entry.kind)}
+                    size="small" tone={candidate.entry.lifecycle === 'open' ? 'success' : 'secondary'} />}
                 busy={linking === candidateKey(candidate)}
                 disabled={candidate.alreadyLinked}
                 // A linked entry says so with a mark at the row's end, as in the lab; the words stay beside it.
@@ -465,11 +638,15 @@ function LinkEntryPicker(props: Readonly<{ sessionId: string; label: string; onL
             // The List owns the field; the match is the PRs & Issues search owner's (inside the candidate reader).
             search={{
                 label: text('plugins.triage.sessionLinks.search', 'Search PRs & Issues'),
-                placeholder: text('plugins.triage.sessionLinks.searchPlaceholder', 'Search by title or number'),
+                placeholder: text('plugins.triage.sessionLinks.searchPlaceholder', 'Search by title, number or repository'),
                 value: query,
                 onValueChange: setQuery,
                 filter: keepProjectedCandidate,
             }}
+            // Under the search, where it is seen with the first results; a footer would wait at the end of a long list.
+            header={unavailable.length === 0 ? null : (
+                <UnavailableLinkSources notice={{ sources: unavailable }} onRefresh={() => { void refresh(); }} />
+            )}
             empty={status === 'loading' ? (
                 <LoadingState rows={3} title={text('plugins.triage.sessionLinks.loading', `Reading linked ${TRIAGE_DISPLAY_NAME}`)} />
             ) : (
@@ -477,12 +654,22 @@ function LinkEntryPicker(props: Readonly<{ sessionId: string; label: string; onL
                     layout="line"
                     title={status === 'unavailable'
                         ? text('plugins.triage.sessionLinks.unavailable', 'Linked entries could not be read')
-                        : text('plugins.triage.sessionLinks.searchEmpty', 'Nothing matches in PRs & Issues yet')}
+                        : status === 'partial'
+                            ? text('plugins.triage.sessionLinks.searchEmptyPartial', 'Nothing matches in the sources that could be read')
+                            : text('plugins.triage.sessionLinks.searchEmpty', 'Nothing matches in PRs & Issues yet')}
                 />
             )}
             footer={(
                 <Stack gap="xsmall">
-                    {failed ? <Status tone="warning" label={text('plugins.triage.sessionLinks.linkFailed', 'That link didn’t go through. Try again.')} /> : null}
+                    {failure?.status === 'error' || failure?.status === 'outcomeUnknown' ? (
+                        <Stack gap="small">
+                            <ErrorState size="pane" title={failure.message} />
+                            <PullRequestFailureDetails
+                                codes={[failure.code, ...(failure.status === 'error' ? failure.diagnostics?.map(diagnostic => diagnostic.code) ?? [] : [])]}
+                                requestId={failure.requestId}
+                            />
+                        </Stack>
+                    ) : null}
                     <Text variant="micro" tone="secondary" value={text('plugins.triage.sessionLinks.linkReassurance', 'Linking doesn’t change anything at the source.')} />
                 </Stack>
             )}
@@ -516,17 +703,16 @@ function TriageSessionLinkedEntriesPanel(
     const text = usePluginTranslation();
     const host = usePluginHostApi();
     const { spacing } = usePluginTheme();
-    const { view, refresh, loadMore } = useTriageSessionLinkedEntries(props.sessionId);
+    const { view, refresh, refreshRevision, loadMore } = useTriageSessionLinkedEntries(props.sessionId, true);
     const { targetedContributions } = useSurfaceContext();
     const mounted = React.useRef(true);
     const [loadingMore, setLoadingMore] = React.useState(false);
     const [expandedKey, setExpandedKey] = React.useState<string | null>(null);
-    const [refreshRevision, setRefreshRevision] = React.useState(0);
     React.useEffect(() => {
         mounted.current = true;
         return () => { mounted.current = false; };
     }, []);
-    const onRefresh = React.useCallback(() => { setRefreshRevision((revision) => revision + 1); void refresh(); }, [refresh]);
+    const onRefresh = React.useCallback(() => { void refresh(); }, [refresh]);
     const onToggle = React.useCallback((key: string) => {
         setExpandedKey((current) => (current === key ? null : key));
     }, []);
@@ -588,21 +774,7 @@ function TriageSessionLinkedEntriesPanel(
         return (
             <Screen safeArea>
                 {header}
-                <ErrorState
-                    kind="unavailable"
-                    title={text(
-                        'plugins.triage.sessionLinks.unavailable',
-                        'Linked entries could not be read',
-                    )}
-                    description={view.message}
-                    action={(
-                        <Button
-                            title={text('plugins.triage.surface.refresh', 'Refresh')}
-                            variant="secondary"
-                            onPress={onRefresh}
-                        />
-                    )}
-                />
+                <UnavailableLinkSources notice={view.notice} onRefresh={onRefresh} empty />
             </Screen>
         );
     }
@@ -623,7 +795,7 @@ function TriageSessionLinkedEntriesPanel(
                         <Button
                             variant="plain"
                             title={text('plugins.triage.sessionLinks.browse', 'Browse PRs & Issues')}
-                            onPress={() => { void host.openSurface(TRIAGE_ENTRY_DETAIL_DESTINATION_V1).catch(() => undefined); }}
+                            onPress={() => { void host.openSurface(TRIAGE_ENTRY_DETAIL_DESTINATION_V1).catch(error => { if (!isHostCancellation(error, undefined)) return presentTriageMountedUiActionFailure(host, error, text); }); }}
                         />
                     )}
                 />
@@ -648,11 +820,7 @@ function TriageSessionLinkedEntriesPanel(
                     // Links are durable Account state, so they stay readable whenever the Account server is
                     // reachable — with or without a daemon. What can go missing is the entry's current provider
                     // facts: one freshness line over the retained rows, never a banner.
-                    <FreshnessLine
-                        tone="warning"
-                        reason={view.notice}
-                        action={{ label: text('plugins.triage.surface.refresh', 'Refresh'), onPress: onRefresh }}
-                    />
+                    <UnavailableLinkSources notice={view.notice} onRefresh={onRefresh} />
                 )}
                 footer={view.more ? (
                     <Row gap="small" align="center" style={{ paddingHorizontal: spacing.large, paddingVertical: spacing.small }}>

@@ -1,6 +1,10 @@
 import { HOME_TEAM_CREATION_POLICY_DEFAULT_V1, HOME_TEAMS_VISIBLE_TO_MEMBERS_DEFAULT_V1, readHomeAuthenticationPolicyV1, readHomeIdentityNetworkPolicyV1, readHomeTeamProviderPolicyV1, readTeamCreationPolicyV1, type HomeAuthenticationPolicyReadV1, type HomeAuthenticationPolicyV1, type HomeGovernancePolicySetInputV1, type HomeIdentityNetworkPolicyReadV1, type HomeTeamProviderPolicyReadV1, type ManagedIdentityProviderKindV1, type TeamCreationPolicyV1 } from '@happier-dev/protocol/home/governance';
+import { ManagedSessionDefaultsV1Schema, readManagedDefaultsV1, type ManagedSessionDefaultsV1 } from '@happier-dev/protocol/teams';
 import { type HomeSignInServicePolicyV1 } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
+import { HomeGovernancePolicyFieldV1Schema, type HomeGovernanceErrorCodeV1 } from "@happier-dev/protocol/home/governance";
+import { managedPlacementAudienceInTx } from "@/app/teams/managedPlacementAudience";
 import { db, isPrismaErrorCode } from "@/storage/db";
 import { resolveEffectiveHomeAuthMethodsInTx } from "@/app/auth/methods/effectiveHomeAuthMethods";
 import { checkHomeAuthenticationPolicyRetainsLoginRoutesInTx } from "@/app/auth/methods/effectiveAccountLoginMethods";
@@ -21,6 +25,7 @@ import {
 import { readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import type { EffectiveAuthMethodDecision } from "@/app/auth/methods/effectiveAuthMethods";
 import type { ProviderCatalogContext } from "@/app/auth/providers/providerReference";
+import type { TeamAuthenticationReadCapture } from '@/app/auth/entry/teamAuthenticationReadCapture';
 
 /**
  * The Home database holds exactly one governance policy. There is no separate
@@ -40,15 +45,17 @@ export type HomeGovernancePolicyRecord = Readonly<{
     authentication: HomeAuthenticationPolicyReadV1;
     teamProviders: HomeTeamProviderPolicyReadV1;
     identityNetwork: HomeIdentityNetworkPolicyReadV1;
+    sessionDefaults?: ManagedSessionDefaultsV1 | null;
 }>;
 
-type HomeGovernancePolicyRow = Readonly<{
+export type HomeGovernancePolicyRow = Readonly<{
     revision: number;
     teamCreationPolicy: string;
     teamsVisibleToMembers: boolean;
     authenticationPolicy: unknown;
     teamProviderPolicy: unknown;
     identityNetworkPolicy: unknown;
+    sessionDefaults: unknown;
 }>;
 
 const DEPLOYMENT_DEFAULT_POLICY: HomeGovernancePolicyRecord = Object.freeze({
@@ -60,8 +67,10 @@ const DEPLOYMENT_DEFAULT_POLICY: HomeGovernancePolicyRecord = Object.freeze({
     identityNetwork: Object.freeze({ status: "inherited" as const }),
 });
 
+export { projectPolicyRow as projectHomeGovernancePolicyRow };
 function projectPolicyRow(row: HomeGovernancePolicyRow | null): HomeGovernancePolicyRecord {
     if (!row) return DEPLOYMENT_DEFAULT_POLICY;
+    const sessionDefaults = ManagedSessionDefaultsV1Schema.safeParse(row.sessionDefaults);
     return Object.freeze({
         revision: row.revision,
         teamCreationPolicy: readTeamCreationPolicyV1(row.teamCreationPolicy),
@@ -69,6 +78,7 @@ function projectPolicyRow(row: HomeGovernancePolicyRow | null): HomeGovernancePo
         authentication: readHomeAuthenticationPolicyV1(row.authenticationPolicy),
         teamProviders: readHomeTeamProviderPolicyV1(row.teamProviderPolicy),
         identityNetwork: readHomeIdentityNetworkPolicyV1(row.identityNetworkPolicy),
+        ...(sessionDefaults.success ? { sessionDefaults: sessionDefaults.data } : {}),
     });
 }
 
@@ -82,6 +92,7 @@ async function findPolicyRowInTx(tx: Tx): Promise<HomeGovernancePolicyRow | null
             authenticationPolicy: true,
             teamProviderPolicy: true,
             identityNetworkPolicy: true,
+            sessionDefaults: true,
         },
     });
 }
@@ -90,7 +101,8 @@ async function findPolicyRowInTx(tx: Tx): Promise<HomeGovernancePolicyRow | null
  * Reads the Home policy. An absent row is the deployment default, so ordinary
  * reads never write; only a mutation or bootstrap creates the row.
  */
-export async function readHomeGovernancePolicyInTx(tx: Tx): Promise<HomeGovernancePolicyRecord> {
+export async function readHomeGovernancePolicyInTx(tx: Tx, capture?: TeamAuthenticationReadCapture): Promise<HomeGovernancePolicyRecord> {
+    if (capture) return capture.home;
     return projectPolicyRow(await findPolicyRowInTx(tx));
 }
 
@@ -104,6 +116,7 @@ export async function readHomeGovernancePolicy(): Promise<HomeGovernancePolicyRe
             authenticationPolicy: true,
             teamProviderPolicy: true,
             identityNetworkPolicy: true,
+            sessionDefaults: true,
         },
     });
     return projectPolicyRow(row);
@@ -140,7 +153,11 @@ export type HomeGovernancePolicySetResult =
     | Readonly<{ status: "revision_conflict"; policy: HomeGovernancePolicyRecord }>
     | Readonly<{ status: "forbidden" }>
     | Readonly<{ status: "invalid_policy" }>
-    /** The patch widens sign-in, admission or storage policy without `confirmWidening`; nothing was written. */
+    | Readonly<{ status: "refused"; code: Extract<HomeGovernanceErrorCodeV1, "managed_default_machine_not_member_usable"> }>
+    /**
+     * The patch widens sign-in, admission or storage policy without `confirmWidening`; nothing was
+     * written. The route admits that operand only from a present person (never automation authority).
+     */
     | Readonly<{ status: "widening_unconfirmed" }>;
 
 class HomeGovernancePolicyCreateConflictError extends Error {
@@ -171,12 +188,6 @@ export function isHomeGovernancePolicyCreateConflictError(
  * reauthorizes the actor, and observes the winning revision through the same
  * canonical owner.
  */
-function homeGovernancePolicyChangeAudience(patch: HomeGovernancePolicySetInputV1): "all_active_accounts" | "administrators" {
-    return patch.teamCreationPolicy !== undefined || patch.teamsVisibleToMembers !== undefined
-        || patch.authenticationPolicy !== undefined || patch.teamProviderPolicy !== undefined
-        || patch.identityNetworkPolicy !== undefined ? "all_active_accounts" : "administrators";
-}
-
 export async function setHomeGovernancePolicy(input: Readonly<{
     actorAccountId: string;
     patch: HomeGovernancePolicySetInputV1;
@@ -184,15 +195,8 @@ export async function setHomeGovernancePolicy(input: Readonly<{
 }>): Promise<HomeGovernancePolicySetResult> {
     const emailDeliveryReady = input.patch.authenticationPolicy !== undefined
         && await isAuthEmailDeliveryReady({ env: input.env });
-    const attempt = async () => await inTx(async (tx) => {
-        const result = await setHomeGovernancePolicyInTx(tx, { ...input, emailDeliveryReady });
-        if (result.status === "applied") {
-            await publishHomeGovernanceChangedInTx(tx, {
-                audience: homeGovernancePolicyChangeAudience(input.patch),
-            });
-        }
-        return result;
-    }, { isolationLevel: "Serializable" });
+    const attempt = () => inTx(tx => setHomeGovernancePolicyInTx(tx, { ...input, emailDeliveryReady }),
+        { isolationLevel: "Serializable" });
 
     try {
         return await attempt();
@@ -307,37 +311,37 @@ async function assessAuthenticationPolicyChangeInTx(
     return { valid: true, widens };
 }
 
-const POLICY_FIELDS = [
-    "teamCreationPolicy",
-    "teamsVisibleToMembers",
-    "authenticationPolicy",
-    "teamProviderPolicy",
-    "identityNetworkPolicy",
-] as const;
+/** The audit contract owns which policy fields a change records. */
+const POLICY_FIELDS = HomeGovernancePolicyFieldV1Schema.options;
 
 /** Records the fields this patch changed, as stored before and after (§3.9). */
-async function recordPolicyChangeInTx(tx: Tx, input: Readonly<{
+function readPolicyChanges(before: HomeGovernancePolicyRow | null, patch: HomeGovernancePolicySetInputV1) {
+    return POLICY_FIELDS.flatMap(field => {
+        const to = patch[field];
+        if (to === undefined) return [];
+        const from = before?.[field] ?? null;
+        return sameStrictJsonValue(from, to, { omitUndefinedObjectMembers: true }) ? [] : [{ field, from, to }];
+    });
+}
+
+async function publishPolicyChangeInTx(tx: Tx, input: Readonly<{
     actorAccountId: string;
-    before: HomeGovernancePolicyRow | null;
-    patch: HomeGovernancePolicySetInputV1;
+    changes: ReturnType<typeof readPolicyChanges>;
     revision: number;
     widening: boolean;
+    audience: "all_active_accounts" | "administrators";
 }>): Promise<void> {
-    const changes = POLICY_FIELDS.flatMap((field) => {
-        const next = input.patch[field];
-        if (next === undefined) return [];
-        const from = input.before ? (input.before[field] ?? null) : null;
-        return JSON.stringify(from) === JSON.stringify(next) ? [] : [{ field, from, to: next }];
-    });
-    if (changes.length === 0) return;
-    await recordHomeAdministrationEventInTx(tx, {
-        actor: { kind: "account", accountId: input.actorAccountId },
-        target: null,
-        detail: {
-            action: "home.policy.set",
-            summary: { revision: input.revision, changes, ...(input.widening ? { widening: true as const } : {}) },
-        },
-    });
+    if (input.changes.length > 0) {
+        await recordHomeAdministrationEventInTx(tx, {
+            actor: { kind: "account", accountId: input.actorAccountId },
+            target: null,
+            detail: {
+                action: "home.policy.set",
+                summary: { revision: input.revision, changes: input.changes, ...(input.widening ? { widening: true as const } : {}) },
+            },
+        });
+    }
+    await publishHomeGovernanceChangedInTx(tx, { facet: "policy", audience: input.audience });
 }
 
 /**
@@ -357,7 +361,7 @@ export async function setHomeGovernancePolicyInTx(
         emailDeliveryReady: boolean;
     }>,
 ): Promise<HomeGovernancePolicySetResult> {
-    const operations = new Set<"set_team_creation_policy" | "set_authentication_policy">();
+    const operations = new Set<"set_team_creation_policy" | "set_authentication_policy" | "set_session_defaults">();
     // Who may create Teams and whether members outside every Team see them are
     // one Teams-policy authority.
     if (input.patch.teamCreationPolicy !== undefined
@@ -365,10 +369,12 @@ export async function setHomeGovernancePolicyInTx(
     if (input.patch.authenticationPolicy !== undefined
         || input.patch.teamProviderPolicy !== undefined
         || input.patch.identityNetworkPolicy !== undefined) operations.add("set_authentication_policy");
+    if (input.patch.sessionDefaults !== undefined) operations.add("set_session_defaults");
+    const audience = POLICY_FIELDS.some(field => input.patch[field] !== undefined) ? "all_active_accounts" : "administrators";
     await acquireHomeGovernanceAdmissionInTx(tx, {
         accountIds: [input.actorAccountId],
         intent: operations.has("set_authentication_policy") ? "exclusive" : "content",
-        audience: homeGovernancePolicyChangeAudience(input.patch),
+        audience,
     });
     for (const operation of operations) {
         const authorization = await authorizeHomeGovernanceMutationInTx(tx, {
@@ -413,6 +419,16 @@ export async function setHomeGovernancePolicyInTx(
             policy: input.patch.identityNetworkPolicy,
         }).status === "invalid") return { status: "invalid_policy" };
 
+    if (input.patch.sessionDefaults != null && !sameStrictJsonValue(
+        projectPolicyRow(current).sessionDefaults?.placement, input.patch.sessionDefaults.placement,
+    )) {
+        const audience = await managedPlacementAudienceInTx(tx, { kind: "home" }, input.patch.sessionDefaults.placement);
+        if (!audience.ok) return { status: "refused", code: audience.error };
+    }
+
+    const changes = readPolicyChanges(current, input.patch);
+    if (current && changes.length === 0) return { status: "applied", policy: projectPolicyRow(current) };
+
     const teamsVisibleToMembersWrite = input.patch.teamsVisibleToMembers === undefined
         ? {}
         : { teamsVisibleToMembers: input.patch.teamsVisibleToMembers };
@@ -437,6 +453,9 @@ export async function setHomeGovernancePolicyInTx(
                 ? getActivePrismaRuntime().DbNull
                 : input.patch.identityNetworkPolicy,
         };
+    const sessionDefaultsWrite = input.patch.sessionDefaults === undefined
+        ? {}
+        : { sessionDefaults: input.patch.sessionDefaults === null ? getActivePrismaRuntime().DbNull : input.patch.sessionDefaults };
 
     if (!current) {
         try {
@@ -449,6 +468,7 @@ export async function setHomeGovernancePolicyInTx(
                     ...authenticationPolicyWrite,
                     ...teamProviderPolicyWrite,
                     ...identityNetworkPolicyWrite,
+                    ...sessionDefaultsWrite,
                 },
                 select: { id: true },
             });
@@ -458,7 +478,7 @@ export async function setHomeGovernancePolicyInTx(
             }
             throw error;
         }
-        await recordPolicyChangeInTx(tx, { actorAccountId: input.actorAccountId, before: null, patch: input.patch, revision: 1, widening });
+        await publishPolicyChangeInTx(tx, { actorAccountId: input.actorAccountId, changes, revision: 1, widening, audience });
         return { status: "applied", policy: projectPolicyRow(await findPolicyRowInTx(tx)) };
     }
 
@@ -471,17 +491,18 @@ export async function setHomeGovernancePolicyInTx(
             ...authenticationPolicyWrite,
             ...teamProviderPolicyWrite,
             ...identityNetworkPolicyWrite,
+            ...sessionDefaultsWrite,
         },
     });
     if (applied.count === 0) {
         return { status: "revision_conflict", policy: projectPolicyRow(await findPolicyRowInTx(tx)) };
     }
-    await recordPolicyChangeInTx(tx, {
+    await publishPolicyChangeInTx(tx, {
         actorAccountId: input.actorAccountId,
-        before: current,
-        patch: input.patch,
+        changes,
         revision: currentRevision + 1,
         widening,
+        audience,
     });
     return { status: "applied", policy: projectPolicyRow(await findPolicyRowInTx(tx)) };
 }

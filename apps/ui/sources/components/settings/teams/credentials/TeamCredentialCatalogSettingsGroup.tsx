@@ -2,12 +2,14 @@ import * as React from 'react';
 import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
 
 import { Item } from '@/components/ui/lists/Item';
-import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ItemGroup, type ItemGroupProps } from '@/components/ui/lists/ItemGroup';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { teamsUnavailableHomeReason } from '../teamsDirectoryViewState';
 import type { HomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCredentialModelCatalog';
 import { t } from '@/text';
+import { teamCredentialCatalogConfidenceLabel } from './catalogConfidencePresentation';
+import { teamCredentialCatalogStatusLabel } from './catalogStatusPresentation';
 
 import {
     deliveryModeLabel,
@@ -18,11 +20,20 @@ import {
     teamCredentialRecoveryPresentation,
 } from './teamCredentialPresentation';
 import { CollectionListGroupLabel, collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
 export const TeamCredentialCatalogSettingsGroup = React.memo(function TeamCredentialCatalogSettingsGroup(props: Readonly<{
+    /** The active recipient identity that may open the catalog's already-projected labels. */
+    scope: ServerAccountScope | null;
     title: string;
+    /** A page section's sentence above its rows (Credentials and Providers say what is shared with you). */
+    description?: string;
+    /** Each resource's identity mark (its service or provider), drawn by the page that knows its marks. */
+    renderMark?: (resource: TeamCredentialResourceCatalogEntryV1) => React.ReactNode;
     /** `group`: a titled section of a page. `rail`: a labelled group of rows in a collection rail. */
     variant?: 'group' | 'rail';
+    /** The page section's material: an index of entities is flat (`none`), as the page around it. */
+    surface?: ItemGroupProps['surface'];
     sourceKind: 'connected_service' | 'provider';
     catalog: HomeTeamCredentialModelCatalog;
     onOpen: (resource: TeamCredentialResourceCatalogEntryV1) => void;
@@ -35,14 +46,22 @@ export const TeamCredentialCatalogSettingsGroup = React.memo(function TeamCreden
             if (resource.sourcePresentation?.kind !== props.sourceKind) continue;
             unique.set(`${resource.teamId}:${resource.id}`, resource);
         }
-        return [...unique.values()].sort((left, right) => (
-            left.displayName.localeCompare(right.displayName) || left.id.localeCompare(right.id)
-        ));
+        return [...unique.values()];
     }, [props.catalog.resources, props.sourceKind]);
+    const displayNames = props.catalog.displayNames;
+    const orderedResources = React.useMemo(() => [...resources].sort((left, right) => {
+        const leftName = displayNames[left.id];
+        const rightName = displayNames[right.id];
+        // A recipient projection without a current key cannot establish a sort
+        // order. Retain a deterministic non-content order until it opens.
+        return leftName !== null && leftName !== undefined && rightName !== null && rightName !== undefined
+            ? leftName.localeCompare(rightName) || left.id.localeCompare(right.id)
+            : left.id.localeCompare(right.id);
+    }), [displayNames, resources]);
 
     // Last-known is truthful only when there are retained rows. Disabled and
     // current-empty catalogs stay absent; cold loads and failures name their state.
-    if (resources.length === 0 && !props.catalog.condition) return null;
+    if (orderedResources.length === 0 && !props.catalog.condition) return null;
     const rail = props.variant === 'rail';
     const condition = props.catalog.condition;
     const retry = props.onRetry && condition?.retryable !== false ? {
@@ -50,7 +69,7 @@ export const TeamCredentialCatalogSettingsGroup = React.memo(function TeamCreden
         label: t('common.retry'),
         onPress: () => Promise.resolve(props.onRetry?.()).catch(() => undefined),
     } : undefined;
-    const state = !props.catalog.current ? resources.length > 0 ? (
+    const state = !props.catalog.current ? orderedResources.length > 0 ? (
         <SurfaceFreshnessLine
             testID={`team-credential-catalog-stale:${props.sourceKind}`}
             reason={[t('teams.stale.label'), condition && condition.reason !== 'loading' ? teamsUnavailableHomeReason(condition) : null].filter(Boolean).join(' ')}
@@ -68,8 +87,10 @@ export const TeamCredentialCatalogSettingsGroup = React.memo(function TeamCreden
         />
     ) : null : null;
 
-    const rows = resources.map((resource) => {
-        const resourceCurrent = props.catalog.currentResourceKeys.has(`${resource.teamId}:${resource.id}`);
+    const rows = orderedResources.map((resource) => {
+        const displayName = displayNames[resource.id] ?? t('teams.credentials.title');
+        const status = props.catalog.resourceStatusByKey.get(`${resource.teamId}:${resource.id}`) ?? { kind: 'pending' as const };
+        const resourceCurrent = status.kind === 'current';
         // The catalog row never decides who may repair a resource: every
         // navigable recovery opens the exact resource's own Settings, which
         // applies the Home's viewer decision. Recoveries without a
@@ -78,7 +99,7 @@ export const TeamCredentialCatalogSettingsGroup = React.memo(function TeamCreden
         const recovery = teamCredentialRecoveryPresentation(resource.recoveryAction);
         const canOpen = resourceCurrent;
         const teamName = props.catalog.teamNameById[resource.teamId] ?? t('teams.title');
-        const state = resourceStateLabel(resource.readiness.kind);
+        const state = teamCredentialCatalogStatusLabel(status) ?? resourceStateLabel(resource.readiness);
         // A disabled row must still say why it cannot open and what its
         // recovery is; an openable row's destination is the recovery, so
         // the state alone is enough.
@@ -87,22 +108,31 @@ export const TeamCredentialCatalogSettingsGroup = React.memo(function TeamCreden
             : null;
         const mode = recipientDeliveryMode(resource);
         const delivery = mode ? deliveryModeLabel(mode) : null;
-        const subtitle = [teamName, delivery, state, recoveryLabel].filter((part): part is string => Boolean(part)).join(' · ');
+        const confidence = resource.providerModels.some(row => row.confidence === 'account_unverified')
+            ? teamCredentialCatalogConfidenceLabel({ confidence: 'account_unverified' }) : null;
+        // One message per state: a recovery its state sentence already says is not said twice.
+        const subtitle = [teamName, delivery, state, confidence, recoveryLabel && state?.includes(recoveryLabel) ? null : recoveryLabel]
+            .filter((part): part is string => Boolean(part)).join(' · ');
         return (
             <Item
+                rowRole="catalogRow"
                 key={`${resource.teamId}:${resource.id}`}
                 density={rail ? 'compact' : undefined}
                 pressableStyle={rail ? collectionListStyles.row : undefined}
                 showChevron={rail ? false : undefined}
                 testID={`team-credential-catalog-resource:${resource.teamId}:${resource.id}`}
-                title={resource.displayName}
+                title={displayName}
                 subtitle={subtitle}
+                // On a page the line carries a repair in words: it wraps rather than stopping mid-sentence.
+                subtitleLines={rail ? undefined : 0}
+                icon={props.renderMark?.(resource)}
                 accessibilityLabel={[
-                    resource.displayName,
+                    displayName,
                     teamName,
                     sourceKindLabel(resource.sourcePresentation),
                     delivery,
                     state,
+                    confidence,
                     recoveryLabel,
                 ].filter((part): part is string => Boolean(part)).join(', ')}
                 disabled={!canOpen}
@@ -116,7 +146,7 @@ export const TeamCredentialCatalogSettingsGroup = React.memo(function TeamCreden
             <>
                 <CollectionListGroupLabel
                     title={props.title}
-                    count={props.catalog.current || resources.length > 0 ? resources.length : undefined}
+                    count={props.catalog.current || orderedResources.length > 0 ? orderedResources.length : undefined}
                 />
                 {rows}
                 {state}
@@ -124,7 +154,7 @@ export const TeamCredentialCatalogSettingsGroup = React.memo(function TeamCreden
         );
     }
     return (
-        <ItemGroup title={props.title}>
+        <ItemGroup title={props.title} description={props.description} surface={props.surface}>
             {rows}
             {state}
         </ItemGroup>

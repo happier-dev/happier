@@ -4,6 +4,8 @@ import { join } from 'node:path';
 
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
+import { ExternalSessionTranscriptPageResponseSchema } from '@happier-dev/protocol';
+
 import type { DeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
 
 const validateExternalMachineSourceMock = vi.fn();
@@ -29,7 +31,11 @@ vi.mock('@/api/session/external/secureRefresh/resolveExternalSessionTranscriptRe
   resolveExternalSessionTranscriptRefreshCurrentness: async (...args: unknown[]) => {
     const binding = await resolveTranscriptRefreshBindingMock(...args);
     return binding
-      ? { binding, occurrenceId: resolveTranscriptRefreshOccurrenceIdMock() }
+      ? {
+          binding,
+          occurrenceId: resolveTranscriptRefreshOccurrenceIdMock(),
+          linked: (await loadLinkedExternalSessionMock()).session,
+        }
       : null;
   },
 }));
@@ -66,6 +72,30 @@ describe('external session transcript actions', () => {
 
   afterEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('carries required byte-offset diagnostics in a backward transcript action response', async () => {
+    const source = { kind: 'claudeConfig', configDir: '/tmp/claude' } as const;
+    const diagnostics = [{ code: 'malformed_source_utf8', severity: 'required', count: 1, positions: [1258] }];
+    validateExternalMachineSourceMock.mockResolvedValue({
+      ok: true,
+      source,
+      transcriptMediaReadRoots: [],
+      providerOps: {
+        pageTranscript: async () => ({
+          items: [], nextCursor: null, tailCursor: 'tail', hasMore: false, diagnostics,
+        }),
+      },
+    });
+
+    const result = await transcriptActionsModule.executeExternalSessionTranscriptPageAction({
+      machineId: 'machine-1', agentId: 'claude', remoteSessionId: 'native-session',
+      source, direction: 'older',
+    });
+
+    expect(ExternalSessionTranscriptPageResponseSchema.parse(result)).toMatchObject({
+      ok: true, diagnostics,
+    });
   });
 
   it('returns an explicit advanced secure-refresh result only for the current qualified binding', async () => {
@@ -168,12 +198,7 @@ describe('external session transcript actions', () => {
       deviceLocalSecretStorage:
         secureRefreshContext.deviceLocalSecretStorage,
     });
-    expect(resolveTranscriptRefreshBindingMock).toHaveBeenNthCalledWith(2, {
-      sessionId: binding.sessionId,
-      cursor: secureRefreshCursor,
-      deviceLocalSecretStorage:
-        secureRefreshContext.deviceLocalSecretStorage,
-    });
+    expect(resolveTranscriptRefreshBindingMock).toHaveBeenCalledTimes(1);
   });
 
   it('fails closed when an Agent returns a malformed current raw record', async () => {
@@ -311,6 +336,32 @@ describe('external session transcript actions', () => {
     });
   });
 
+  it.each([
+    ['source_unavailable', 'agent_unavailable', 'transcript_source_unavailable'],
+    ['read_failed', 'agent_error', 'transcript_read_failed'],
+  ] as const)('preserves %s without mislabeling a read fault as unavailability', async (outcome, errorCode, error) => {
+    const source = { kind: 'codexHome' as const, home: 'user' as const, slot: 'one' };
+    validateExternalMachineSourceMock.mockResolvedValue({
+      ok: true, source, transcriptMediaReadRoots: [],
+      providerOps: { readAfterTranscript: async () => ({ outcome }) },
+    });
+    await expect(transcriptActionsModule.executeExternalSessionTranscriptReadAfterAction({
+      machineId: 'machine-1', agentId: 'codex', remoteSessionId: 'remote-1', source, cursor: 'cursor-1',
+    })).resolves.toEqual({ ok: false, errorCode, error });
+  });
+
+  it('retains the bounded cause when the direct transcript tail cannot advance', async () => {
+    const source = { kind: 'codexHome' as const, home: 'user' as const, slot: 'one' };
+    const diagnostics = [{ code: 'malformed_source_utf8', severity: 'required', count: 1, positions: [1258] }];
+    validateExternalMachineSourceMock.mockResolvedValue({
+      ok: true, source, transcriptMediaReadRoots: [],
+      providerOps: { readAfterTranscript: async () => ({ outcome: 'read_failed', diagnostics }) },
+    });
+    await expect(transcriptActionsModule.executeExternalSessionTranscriptReadAfterAction({
+      machineId: 'machine-1', agentId: 'codex', remoteSessionId: 'remote-1', source, cursor: 'cursor-1',
+    })).resolves.toEqual({ ok: false, errorCode: 'agent_error', error: 'transcript_read_failed', diagnostics });
+  });
+
   it('classifies a stalled advanced direct-session read as a gap with zero items', async () => {
     validateExternalMachineSourceMock.mockResolvedValue({
       ok: true,
@@ -413,7 +464,7 @@ describe('external session transcript actions', () => {
     });
   });
 
-  it('applies zero source items when the encrypted request cursor derives a stale binding identity', async () => {
+  it('returns a gap without reading any items when only the cursor binding is stale', async () => {
     const binding = {
       v: 1 as const,
       machineId: 'machine-1',
@@ -442,12 +493,12 @@ describe('external session transcript actions', () => {
     }, secureRefreshContext)).resolves.toEqual({
       v: 1,
       binding,
-      result: { outcome: 'source_replaced' },
+      result: { outcome: 'gap_or_cursor_expired' },
     });
     expect(resolveExternalSessionSurfaceOpsMock).not.toHaveBeenCalled();
   });
 
-  it('applies zero source items when the live plugin occurrence changes during readAfter', async () => {
+  it('finishes an admitted read under its captured binding and refuses a subsequent request after authority changes', async () => {
     const binding = {
       v: 1 as const,
       machineId: 'machine-1',
@@ -465,9 +516,6 @@ describe('external session transcript actions', () => {
       cursorIdentity: secureRefreshCursorIdentity,
     };
     resolveTranscriptRefreshBindingMock.mockResolvedValue(binding);
-    resolveTranscriptRefreshOccurrenceIdMock
-      .mockReturnValueOnce('occurrence-1')
-      .mockReturnValueOnce('occurrence-2');
     readStoredCredentialsMock.mockResolvedValue({ token: 'token', encryption: null });
     loadLinkedExternalSessionMock.mockResolvedValue({
       ok: true,
@@ -478,7 +526,10 @@ describe('external session transcript actions', () => {
       },
     });
     resolveExternalSessionSurfaceOpsMock.mockResolvedValue({
-      readAfterTranscript: async () => ({
+      readAfterTranscript: async () => {
+        resolveTranscriptRefreshBindingMock.mockResolvedValue(null);
+        readStoredCredentialsMock.mockResolvedValue(null);
+        return {
         outcome: 'advanced',
         items: [{
           id: 'item-from-retired-generation',
@@ -494,7 +545,9 @@ describe('external session transcript actions', () => {
         }],
         nextCursor: 'happier_external_cursor_v1:Y3Vyc29yLTI',
         boundary: 'item-from-retired-generation',
-      }),
+        hasMore: false,
+        };
+      },
     });
 
     await expect(transcriptActionsModule.executeExternalSessionTranscriptReadAfterAction({
@@ -504,9 +557,22 @@ describe('external session transcript actions', () => {
     }, secureRefreshContext)).resolves.toEqual({
       v: 1,
       binding,
-      result: { outcome: 'source_replaced' },
+      result: expect.objectContaining({
+        outcome: 'advanced',
+        nextCursor: 'happier_external_cursor_v1:Y3Vyc29yLTI',
+        items: [expect.objectContaining({ id: 'item-from-retired-generation' })],
+      }),
     });
-    expect(resolveTranscriptRefreshBindingMock).toHaveBeenCalledTimes(2);
+    expect(resolveTranscriptRefreshBindingMock).toHaveBeenCalledTimes(1);
+    await expect(transcriptActionsModule.executeExternalSessionTranscriptReadAfterAction({
+      v: 1,
+      binding,
+      cursor: secureRefreshCursor,
+    }, secureRefreshContext)).resolves.toEqual({
+      v: 1,
+      binding,
+      result: { outcome: 'source_unavailable' },
+    });
   });
 
   it('keeps direct-session media browsing transient with scoped read files only', async () => {

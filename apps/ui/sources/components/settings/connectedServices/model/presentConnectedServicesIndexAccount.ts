@@ -2,6 +2,8 @@ import { presentQualifiedConnectedAccountTarget } from '@/sync/domains/connected
 import { resolveConnectedServiceProfileLabel } from '@/sync/domains/connectedServices/connectedServiceProfilePreferences';
 import type { QualifiedConnectedAccountPresentationAccount } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
 import type { ConnectedAccountIdentityPresenter } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
+import type { ConnectedAccountAccessMode } from './presentConnectedAccountAccessMode';
+import { resolveConnectedAccountAccessMode } from './resolveConnectedAccountAccessMode';
 
 import type {
     ConnectedServicesIndexAccount,
@@ -16,6 +18,15 @@ export type ConnectedServicesIndexAccountPresentation = Readonly<{
     identityLabel: string | null;
     /** Raw provider account id, for the detail header. */
     accountIdLabel: string | null;
+    /**
+     * A Credentials row's title: a subscription's email (as the privacy presenter shows it), so every
+     * account of every service reads the same way; a key, or an account without an email, keeps `title`.
+     */
+    listTitle: string;
+    /** The name someone gave an account whose row leads with its email, said beside its plan; else null. */
+    listName: string | null;
+    /** The producing account's mode; usage readers may fill unknown subscriptions. */
+    accessMode: ConnectedAccountAccessMode | null;
 }>;
 
 /**
@@ -66,12 +77,40 @@ export function presentConnectedServicesIndexAccount(
         presentIdentity: present,
     });
     const providerAccountId = profile.providerIdentity?.accountId?.trim() || null;
-    const shown = present({ accountId: providerAccountId });
+    const providerEmail = profile.providerIdentity?.email?.trim() || null;
+    const shown = present({ accountId: providerAccountId, email: providerEmail });
+    const title = presentation.primaryLabel;
+    const identityLabel = presentation.identityLabel ?? null;
+    const accessMode = account.kind === 'qualified' ? resolveConnectedAccountAccessMode(account.profile) : null;
+    const isKey = accessMode?.kind === 'apiKey';
+    // The naming owner already put the shown email beside a name; a row turns that pair around.
+    const leadsWithEmail = !isKey && shown.email !== null && identityLabel === shown.email;
     return {
-        title: presentation.primaryLabel,
-        identityLabel: presentation.identityLabel ?? null,
+        title,
+        identityLabel,
         accountIdLabel: account.kind === 'qualified' ? shown.accountId : null,
+        listTitle: leadsWithEmail ? identityLabel : title,
+        listName: leadsWithEmail ? title : null,
+        accessMode,
     };
+}
+
+/** Credentials offer search (the rail's field, the phone Overview's) once the accounts no longer fit at a glance. */
+export const CONNECTED_SERVICES_SEARCH_THRESHOLD = 6;
+
+/**
+ * Whether an account answers a Credentials search: its shown name, its identity or its service's name, the words
+ * the person sees on its row. `needle` is the trimmed, lower-cased query; an empty one matches everything.
+ */
+export function connectedServicesAccountMatchesSearch(
+    sheet: ConnectedServicesIndexSheet,
+    presentation: ConnectedServicesIndexAccountPresentation,
+    needle: string,
+): boolean {
+    return !needle
+        || presentation.title.toLowerCase().includes(needle)
+        || (presentation.identityLabel ?? '').toLowerCase().includes(needle)
+        || sheet.label.toLowerCase().includes(needle);
 }
 
 /** A pool's name, through the one qualified-target presenter. */

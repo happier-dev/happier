@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ManagedResourceDependencyV1Schema, ManagedResourceDispositionV1Schema } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
+import { isManagedOpaquePresetResourceDependencyV1, ManagedResourceDependencyV1Schema, ManagedResourceDispositionV1Schema } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 import { reloadConfiguration } from '@/configuration';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
@@ -31,6 +31,7 @@ const resource = ManagedResourceDependencyV1Schema.parse({
     managedId: 'managed-review', homeId: 'home', custodianAccountId: 'account', intentRevision: 8,
     controller: { machineId: 'controller', installationId: 'installation' },
     provider: { pluginId, localId: 'cloud' }, allocation: 'may-exist',
+    resource: { contributionRef: { pluginId, localId: 'cloud' }, schemaVersion: 1, value: { nativeId: 'native-8' } },
     recovery: { reference: 'native-8', reason: 'credential_missing', consoleUrl: 'https://provider.example/native-8' },
 });
 
@@ -67,15 +68,18 @@ describe('plugin removal Actions', () => {
     });
 
     it.each(['disable', 'uninstall'] as const)('preserves the exact managed-resource review and reviewed retry for %s', async (method) => {
+        if (isManagedOpaquePresetResourceDependencyV1(resource)) throw new Error('managed_resource_fixture_must_be_full');
         const review = { kind: 'managedResourcesReviewRequired' as const, pluginId, resources: [resource] };
         daemonControl.requestDaemonPluginChange.mockResolvedValueOnce(review);
         await expect(executePluginDevLoopAction({ actionId: `plugins.${method}`, input: { pluginId }, happyHomeDir }))
-            .resolves.toEqual({ ok: false, kind: `plugins_${method}`, action: method, pluginId, change: review });
+            .resolves.toEqual({ ok: false, kind: `plugins_${method}`, action: method, pluginId, change: review,
+                diagnostics: [expect.objectContaining({ code: 'managed_resources_review_required' })] });
         expect((await createPluginStateStore({ happyHomeDir }).read()).plugins[pluginId]?.state.enabled).toBe(true);
 
         const disposition = ManagedResourceDispositionV1Schema.parse({
             managedId: resource.managedId, expectedIntentRevision: resource.intentRevision,
-            expectedAllocation: resource.allocation, expectedRecovery: resource.recovery, responsibility: 'manual',
+            expectedAllocation: resource.allocation, expectedResource: resource.resource,
+            expectedNativeOperationRef: resource.nativeOperationRef, expectedRecovery: resource.recovery, responsibility: 'manual',
         });
         const committed = { kind: 'committed' as const, pluginId, desiredGeneration: null,
             appliedGeneration: null, pendingSurfaces: [] };
@@ -94,18 +98,24 @@ describe('plugin removal Actions', () => {
         await expect(executePluginDevLoopAction({ actionId: `plugins.${method}`,
             input: { pluginId, managedResourceDispositions: [{ managedId: resource.managedId, responsibility: 'manual' }] }, happyHomeDir }))
             .rejects.toMatchObject({ issues: expect.arrayContaining([
-                expect.objectContaining({ path: ['expectedIntentRevision'] }),
+                expect.objectContaining({ code: 'invalid_union', errors: expect.arrayContaining([
+                    expect.arrayContaining([expect.objectContaining({ path: ['expectedIntentRevision'] })]),
+                ]) }),
             ]) });
         expect(daemonControl.requestDaemonPluginChange).not.toHaveBeenCalled();
     });
 
     it.each([
-        { kind: 'dataRemovalPartial', pluginId, completed: ['uninstall'], pending: ['daemonStorage', 'secrets'], causeCode: 'storage_unavailable' },
-        { kind: 'outcomeUnknown', pluginId },
-        { kind: 'conflict', pluginId },
-    ] satisfies readonly PluginChangeRequestResult[])('preserves the typed $kind removal outcome without claiming commitment', async (change) => {
+        { change: { kind: 'dataRemovalPartial', pluginId, completed: ['uninstall'], pending: ['daemonStorage', 'secrets'], causeCode: 'storage_unavailable' },
+            diagnosticCode: 'plugin_data_removal_partial' },
+        { change: { kind: 'outcomeUnknown', pluginId },
+            diagnosticCode: 'outcome_unknown' },
+        { change: { kind: 'conflict', pluginId },
+            diagnosticCode: 'conflict' },
+    ] satisfies readonly Readonly<{ change: PluginChangeRequestResult; diagnosticCode: string }>[])('preserves the typed $change.kind removal outcome without claiming commitment', async ({ change, diagnosticCode }) => {
         daemonControl.requestDaemonPluginChange.mockResolvedValueOnce(change);
         await expect(executePluginDevLoopAction({ actionId: 'plugins.uninstall', input: { pluginId }, happyHomeDir }))
-            .resolves.toEqual({ ok: false, kind: 'plugins_uninstall', action: 'uninstall', pluginId, change });
+            .resolves.toEqual({ ok: false, kind: 'plugins_uninstall', action: 'uninstall', pluginId, change,
+                diagnostics: [expect.objectContaining({ code: diagnosticCode })] });
     });
 });

@@ -1,20 +1,38 @@
 import type { Message, ToolCallMessage, UserTextMessage } from "@happier-dev/session-core/messages";
 import type { DiscardedPendingMessage, PendingMessage } from '@/sync/domains/state/storageTypes';
 import { isToolCallMessageGroupableInTranscript } from '@/components/sessions/transcript/toolCalls/isToolCallMessageGroupableInTranscript';
-import { filterVisibleContextCompactionLifecycleMessageIds } from '@/components/sessions/transcript/events/contextCompactionLifecycleProjection';
-import { filterCommittedTranscriptMessageIdsForPendingState } from '@/sync/domains/pending/pendingTranscriptProjection';
+import { filterVisibleTranscriptMessageIds } from '@/components/sessions/transcript/events/runtimeIssueRepeatProjection';
+import type { TranscriptWorkflowRunStarts } from '@/sync/store/latestWorkerUpdates';
+import {
+    isTranscriptPlanWriteToolCall,
+    resolveTranscriptPlanStepIdForSeq,
+    type TranscriptPlanSteps,
+} from '@/components/sessions/transcript/planSteps/transcriptPlanSteps';
 
-export type TranscriptTurnToolCallsGroupStrategy = 'consecutive_tools' | 'all_tools_in_turn';
+/**
+ * How a turn's tool calls are grouped (account setting `transcriptTurnToolCallsGroupStrategy`). `by_plan_step`
+ * groups consecutive calls as `consecutive_tools` does, and additionally tags every row in a started plan step's
+ * transcript span with that step; a turn without stamped steps renders exactly as the default.
+ */
+export type TranscriptTurnToolCallsGroupStrategy = 'consecutive_tools' | 'all_tools_in_turn' | 'by_plan_step';
+
+/** The one reader of the stored setting: anything unknown is the default. */
+export function normalizeTranscriptTurnToolCallsGroupStrategy(value: unknown): TranscriptTurnToolCallsGroupStrategy {
+    return value === 'all_tools_in_turn' || value === 'by_plan_step' ? value : 'consecutive_tools';
+}
 
 export type TranscriptTurnContent =
     | {
         kind: 'message';
         messageId: string;
+        /** The plan step whose transcript span holds the row (`by_plan_step` only). */
+        stepId?: string;
     }
     | {
         kind: 'tool_calls';
         id: string;
         toolMessageIds: string[];
+        stepId?: string;
     };
 
 export type TranscriptTurn = {
@@ -47,18 +65,51 @@ function isToolMessage(m: Message): m is ToolCallMessage {
     return m.kind === 'tool-call';
 }
 
-function isGroupableToolMessage(m: Message): m is ToolCallMessage {
-    if (!isToolMessage(m)) return false;
-    return isToolCallMessageGroupableInTranscript(m);
+const GROUPABLE_TOOL_KEY = 'tool:groupable';
+
+function isGroupableKey(key: string | undefined): boolean {
+    return key === GROUPABLE_TOOL_KEY || key?.startsWith(`${GROUPABLE_TOOL_KEY}|`) === true;
 }
+
+// The key is a pure function of the message, and the store keeps unchanged rows' identity,
+// so each tool call is classified once rather than on every rebuild (every arrival) of a
+// long transcript; classifying parses the tool's envelope metadata.
+const toolGroupingKeys = new WeakMap<ToolCallMessage, string>();
 
 function getMessageGroupingKey(message: Message | undefined): string {
     if (!message) return 'missing';
     if (isUserMessage(message)) return 'user';
     if (isToolMessage(message)) {
-        return isToolCallMessageGroupableInTranscript(message) ? 'tool:groupable' : 'tool:standalone';
+        let key = toolGroupingKeys.get(message);
+        if (key === undefined) {
+            key = isToolCallMessageGroupableInTranscript(message) ? GROUPABLE_TOOL_KEY : 'tool:standalone';
+            toolGroupingKeys.set(message, key);
+        }
+        return key;
     }
     return `message:${message.kind}`;
+}
+
+/** The plan's own write under `by_plan_step`: the steps show it, so it takes no place in its turn. */
+const PLAN_WRITE_KEY = 'tool:plan-write';
+
+/**
+ * In `by_plan_step` a row's key carries its step, so a moved step boundary rebuilds exactly the rows it regroups;
+ * the plan's own writes are keyed apart and absorbed into the steps.
+ */
+function getMessageGroupingKeyWithStep(
+    message: Message | undefined,
+    planSteps: TranscriptPlanSteps | null | undefined,
+): Readonly<{ key: string; stepId: string | null }> {
+    const key = getMessageGroupingKey(message);
+    if (!planSteps || !message || isUserMessage(message)) return { key, stepId: null };
+    if (isToolMessage(message) && isTranscriptPlanWriteToolCall(message)) return { key: PLAN_WRITE_KEY, stepId: null };
+    const stepId = resolveTranscriptPlanStepIdForSeq(planSteps, message.seq);
+    return stepId === null ? { key, stepId } : { key: `${key}|step:${stepId}`, stepId };
+}
+
+function withStepId<T extends TranscriptTurnContent>(content: T, stepId: string | null): T {
+    return stepId === null ? content : { ...content, stepId };
 }
 
 function createEmptyLastTurnState(opts: Readonly<{
@@ -84,7 +135,10 @@ function appendNonUserToTurn(params: Readonly<{
     turn: TranscriptTurn;
     lastTurnState: TranscriptTurnsLastTurnState;
     messageId: string;
-    message: Message;
+    /** From the message's grouping key, decided once per build. */
+    groupable: boolean;
+    /** The plan step holding the row (`by_plan_step`), decided with its grouping key. */
+    stepId: string | null;
     groupToolCalls: boolean;
     toolCallsGroupStrategy: TranscriptTurnToolCallsGroupStrategy;
 }>): { turn: TranscriptTurn; lastTurnState: TranscriptTurnsLastTurnState } {
@@ -97,7 +151,7 @@ function appendNonUserToTurn(params: Readonly<{
     }
 
     if (params.toolCallsGroupStrategy === 'all_tools_in_turn') {
-        if (isGroupableToolMessage(params.message)) {
+        if (params.groupable) {
             const state =
                 params.lastTurnState.kind === 'all_tools_in_turn'
                     ? params.lastTurnState
@@ -135,31 +189,31 @@ function appendNonUserToTurn(params: Readonly<{
         return { turn: { ...turn, content }, lastTurnState: nextState };
     }
 
-    // consecutive_tools
+    // consecutive_tools, and by_plan_step: the same runs, which a step boundary also ends.
     const state =
         params.lastTurnState.kind === 'consecutive_tools'
             ? params.lastTurnState
             : ({ kind: 'consecutive_tools', openActivityIndex: null } as const);
 
-    if (isGroupableToolMessage(params.message)) {
+    if (params.groupable) {
         if (state.openActivityIndex != null) {
             const prev = content[state.openActivityIndex];
-            if (prev?.kind === 'tool_calls') {
+            if (prev?.kind === 'tool_calls' && (prev.stepId ?? null) === params.stepId) {
                 content[state.openActivityIndex] = { ...prev, toolMessageIds: [...prev.toolMessageIds, params.messageId] };
                 return { turn: { ...turn, content }, lastTurnState: state };
             }
         }
 
         const idx = content.length;
-        content.push({
+        content.push(withStepId({
             kind: 'tool_calls',
             id: `toolCalls:${turn.id}:${params.messageId}`,
             toolMessageIds: [params.messageId],
-        });
+        }, params.stepId));
         return { turn: { ...turn, content }, lastTurnState: { kind: 'consecutive_tools', openActivityIndex: idx } };
     }
 
-    content.push({ kind: 'message', messageId: params.messageId });
+    content.push(withStepId({ kind: 'message', messageId: params.messageId }, params.stepId));
     return { turn: { ...turn, content }, lastTurnState: { kind: 'consecutive_tools', openActivityIndex: null } };
 }
 
@@ -311,14 +365,13 @@ export function buildTranscriptTurnsCached(opts: {
     forkBoundaryBeforeMessageIds?: ReadonlySet<string>;
     forkBoundarySignature?: string;
     forkMetadataByMessageId?: Readonly<Record<string, unknown>>;
+    workflowRunStarts?: TranscriptWorkflowRunStarts;
+    /** The Session's started plan steps; read only by `by_plan_step`. */
+    planSteps?: TranscriptPlanSteps | null;
 }): TranscriptTurnsBuildCache {
-    const contextVisibleMessageIdsOldestFirst = filterVisibleContextCompactionLifecycleMessageIds(opts.messageIdsOldestFirst, opts.messagesById);
-    const visibleMessageIdsOldestFirst = filterCommittedTranscriptMessageIdsForPendingState({
-        messageIdsOldestFirst: contextVisibleMessageIdsOldestFirst,
-        messagesById: opts.messagesById,
-        pendingMessages: opts.pendingMessages,
-        discardedMessages: opts.discardedMessages,
-    });
+    // Keep user anchors as turn boundaries even when Pending owns their presentation.
+    // projectPendingTranscriptItems replaces their visible row after grouping.
+    const visibleMessageIdsOldestFirst = filterVisibleTranscriptMessageIds(opts.messageIdsOldestFirst, opts.messagesById, opts.workflowRunStarts);
     if (opts.forkBoundaryBeforeMessageIds?.size && visibleMessageIdsOldestFirst.length < opts.messageIdsOldestFirst.length) {
         // A filtered first child event still separates its origin from the parent.
         // Carry that existing boundary to the next visible row using the canonical
@@ -334,7 +387,13 @@ export function buildTranscriptTurnsCached(opts: {
         }
         opts = { ...opts, forkBoundaryBeforeMessageIds: visibleBoundaries };
     }
-    const nextMessageGroupingKeysOldestFirst = visibleMessageIdsOldestFirst.map((id) => getMessageGroupingKey(opts.messagesById[id]));
+    const planSteps = opts.groupToolCalls && opts.toolCallsGroupStrategy === 'by_plan_step' ? opts.planSteps : null;
+    const nextMessageStepIdsOldestFirst: (string | null)[] = [];
+    const nextMessageGroupingKeysOldestFirst = visibleMessageIdsOldestFirst.map((id) => {
+        const { key, stepId } = getMessageGroupingKeyWithStep(opts.messagesById[id], planSteps);
+        nextMessageStepIdsOldestFirst.push(stepId);
+        return key;
+    });
     const canReuse =
         opts.cache != null &&
         opts.cache.groupToolCalls === opts.groupToolCalls &&
@@ -384,6 +443,7 @@ export function buildTranscriptTurnsCached(opts: {
                 pushNewTurn(createTurn({ baseId: message.id, userMessageId: message.id }), createEmptyLastTurnState(opts));
                 continue;
             }
+            if (nextMessageGroupingKeysOldestFirst[i] === PLAN_WRITE_KEY) continue;
 
             if (nextTurns.length === 0 || opts.forkBoundaryBeforeMessageIds?.has(id) === true) {
                 pushNewTurn(createTurn({ baseId: message.id, userMessageId: null }), createEmptyLastTurnState(opts));
@@ -394,7 +454,8 @@ export function buildTranscriptTurnsCached(opts: {
                 turn: last,
                 lastTurnState,
                 messageId: message.id,
-                message,
+                groupable: isGroupableKey(nextMessageGroupingKeysOldestFirst[i]),
+                stepId: nextMessageStepIdsOldestFirst[i] ?? null,
                 groupToolCalls: opts.groupToolCalls,
                 toolCallsGroupStrategy: opts.toolCallsGroupStrategy,
             });
@@ -416,7 +477,7 @@ export function buildTranscriptTurnsCached(opts: {
     const turns: TranscriptTurn[] = [];
     let lastTurnState = createEmptyLastTurnState(opts);
 
-    for (const id of visibleMessageIdsOldestFirst) {
+    for (const [index, id] of visibleMessageIdsOldestFirst.entries()) {
         const message = opts.messagesById[id];
         if (!message) continue;
 
@@ -425,6 +486,7 @@ export function buildTranscriptTurnsCached(opts: {
             lastTurnState = createEmptyLastTurnState(opts);
             continue;
         }
+        if (nextMessageGroupingKeysOldestFirst[index] === PLAN_WRITE_KEY) continue;
 
         if (turns.length === 0 || opts.forkBoundaryBeforeMessageIds?.has(id) === true) {
             turns.push(createTurn({ baseId: message.id, userMessageId: null }));
@@ -436,7 +498,8 @@ export function buildTranscriptTurnsCached(opts: {
             turn: last,
             lastTurnState,
             messageId: message.id,
-            message,
+            groupable: isGroupableKey(nextMessageGroupingKeysOldestFirst[index]),
+            stepId: nextMessageStepIdsOldestFirst[index] ?? null,
             groupToolCalls: opts.groupToolCalls,
             toolCallsGroupStrategy: opts.toolCallsGroupStrategy,
         });
@@ -469,6 +532,7 @@ export function buildTranscriptTurns(opts: {
     forkBoundaryBeforeMessageIds?: ReadonlySet<string>;
     forkBoundarySignature?: string;
     forkMetadataByMessageId?: Readonly<Record<string, unknown>>;
+    planSteps?: TranscriptPlanSteps | null;
 }): TranscriptTurn[] {
     return buildTranscriptTurnsCached({
         cache: null,
@@ -481,5 +545,6 @@ export function buildTranscriptTurns(opts: {
         forkBoundaryBeforeMessageIds: opts.forkBoundaryBeforeMessageIds,
         forkBoundarySignature: opts.forkBoundarySignature,
         forkMetadataByMessageId: opts.forkMetadataByMessageId,
+        planSteps: opts.planSteps,
     }).turns;
 }

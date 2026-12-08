@@ -1,13 +1,20 @@
-import * as zMini from 'zod/mini';
+import { USAGE_ANALYTICS_COST_MODES } from './usageVocabularyV1.js';
+import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
-import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
+import { z } from '../zodRuntimePolicy.js';
+import { agentRoutingIdAddressesContributionIdentityV1, PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { NonBlankOpaqueIdentifierSchema } from '../strings/opaqueIdentifier.js';
 import { ProviderConnectionIdSchema, ProviderContributionKeySchema } from '../providers/ids.js';
 import { UsageModelPriceCatalogSchema } from './usageModelPriceSchemas.js';
 import { QualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnectedAccountPersistence.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
+import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
+import { projectNativeJsonValueForTransport } from '../json/strictJsonValue.js';
+import { UsageAgentCalendarSchema } from './usageAgentCalendar.js';
+import { PublicProfileAccountingProjectionSchema } from '../account/publicProfileAccountingContracts.js';
+import { SessionExternalIdentityTagV1Schema } from '../sessions/control/externalIdentityTagV1.js';
+import { UsageAccountingSessionMembershipSchema } from './usageAccountingMembership.js';
 
 const NonNegativeNumberSchema = lazyZodSchema(() => z.number().check(z.minimum(0)));
 const OptionalNonEmptyStringSchema = lazyZodSchema(() => z.nullable(z.optional(z.string().check(z.trim(), z.minLength(1)))));
@@ -20,18 +27,27 @@ export const UsageObservationScopeSchema = lazyZodSchema(() => z.enum([
 export type UsageObservationScope = z.infer<typeof UsageObservationScopeSchema>;
 
 export const UsageObservationTokensSchema = lazyZodSchema(() => z.strictObject({
-  input: NonNegativeNumberSchema,
-  output: NonNegativeNumberSchema,
-  reasoning: NonNegativeNumberSchema,
-  cacheRead: NonNegativeNumberSchema,
-  cacheWrite: NonNegativeNumberSchema,
-  total: NonNegativeNumberSchema,
+  input: z.nullable(NonNegativeNumberSchema),
+  output: z.nullable(NonNegativeNumberSchema),
+  reasoning: z.nullable(NonNegativeNumberSchema),
+  cacheRead: z.nullable(NonNegativeNumberSchema),
+  cacheWrite: z.nullable(NonNegativeNumberSchema),
+  total: z.nullable(NonNegativeNumberSchema),
 }));
 export type UsageObservationTokens = z.infer<typeof UsageObservationTokensSchema>;
 
+/** Additive measured presentation; the six observation fields remain raw reported facts. */
+export const UsageAnalyticsTokensSchema = lazyZodSchema(() => z.strictObject({
+  ...UsageObservationTokensSchema.shape,
+  measured: z.optional(z.strictObject({ total: NonNegativeNumberSchema, fromParts: z.literal(true) })),
+}));
+export type UsageAnalyticsTokens = z.infer<typeof UsageAnalyticsTokensSchema>;
+
+export const UsageAnalyticsCostModeSchema = lazyZodSchema(() => z.enum(USAGE_ANALYTICS_COST_MODES));
+
 export const UsageObservationCostSchema = lazyZodSchema(() => z.strictObject({
-  reportedUsd: NonNegativeNumberSchema,
-  estimatedUsd: NonNegativeNumberSchema,
+  reportedUsd: z.nullable(NonNegativeNumberSchema),
+  estimatedUsd: z.nullable(NonNegativeNumberSchema),
   /** Query projection only; never the authority for vendor-reported or stored estimated costs. */
   apiEquivalentUsd: z.optional(NonNegativeNumberSchema),
   pricingSource: z.optional(z.string().check(z.trim(), z.minLength(1))),
@@ -39,7 +55,7 @@ export const UsageObservationCostSchema = lazyZodSchema(() => z.strictObject({
   reportedTotalId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   /** Query-only scope of a money-only reported total; subsets cannot apportion this charge. */
   reportedTotalContributionIds: z.optional(z.array(z.string().check(z.trim(), z.minLength(1)))),
-  invoiceUsd: z.optional(NonNegativeNumberSchema),
+  invoiceUsd: z.optional(z.nullable(NonNegativeNumberSchema)),
   billingContext: z.optional(z.enum([
     'api_usage',
     'subscription_included',
@@ -54,8 +70,15 @@ export const UsageObservationCostSchema = lazyZodSchema(() => z.strictObject({
     'none',
   ])),
   currency: z.string().check(z.trim(), z.minLength(1)),
-  breakdown: z.optional(z.record(z.string(), NonNegativeNumberSchema)),
+  // Exact-money Symbol provenance is internal; this public map contains only string keys.
+  breakdown: z.optional(z.catchall(z.object({}), NonNegativeNumberSchema)),
   effectiveUsd: z.optional(NonNegativeNumberSchema),
+  /** Compact query projection only: selected availability survives JSON without report member identities. */
+  selectedBasis: z.optional(z.strictObject({ mode: UsageAnalyticsCostModeSchema,
+    // An explicit null witnesses a neutral partition; omission permits a legacy read.
+    missing: z.optional(z.nullable(z.enum(['unpriced', 'basis_unavailable']))),
+    value: z.nullable(z.strictObject({ kind: z.enum(['reported', 'estimated', 'invoice', 'api_equivalent', 'mixed']),
+      currency: z.string().check(z.minLength(1)), source: z.string().check(z.minLength(1)), partial: z.optional(z.literal(true)) })) })),
 }));
 export type UsageObservationCost = z.infer<typeof UsageObservationCostSchema>;
 
@@ -79,6 +102,7 @@ export type UsageNativeAccountingSubject = z.infer<typeof UsageNativeAccountingS
 /** Explicit native evidence; lineage and correlation authority remain server-owned. */
 export const UsageNativeAccountingEvidenceSchema = lazyZodSchema(() => (<T extends zMini.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as zMini.ZodMiniObject<T['shape'], zMini.core.$strict>)(z.extend(z.pick(UsageAccountingMetadataSchema, {
   historyComplete: true, asOfMs: true, counterEpoch: true, inputIncludesCache: true, outputIncludesReasoning: true,
+  nativeSessionKey: true, responseKey: true,
 }), {
   status: z.enum(['available', 'partial']),
   inferenceKey: zMini.optional(NonBlankOpaqueIdentifierSchema),
@@ -112,13 +136,29 @@ export const UsageRequestAttributionSchema = lazyZodSchema(() => z.strictObject(
 export type UsageRequestAttribution = z.infer<typeof UsageRequestAttributionSchema>;
 
 export function readUsageRequestAttribution(metadata: unknown): UsageRequestAttribution | null {
-  const parsed = UsageRequestAttributionSchema.safeParse(metadata && typeof metadata === 'object' ? Reflect.get(metadata, 'usageAttribution') : undefined);
+  const value = metadata && typeof metadata === 'object' ? Reflect.get(metadata, 'usageAttribution') : undefined;
+  if (value === undefined || value === null) return null;
+  const parsed = UsageRequestAttributionSchema.safeParse(value);
   return parsed.success ? parsed.data : null;
 }
+
+/** Provider request clock, with a detected cache lifetime only when known. */
+export const UsagePromptCacheSchema = lazyZodSchema(() => z.strictObject({
+  lastUseAtMs: z.number().check(z.refine(Number.isFinite, 'Expected a finite request clock')),
+  ttlMs: z.optional(z.number().check(z.refine((value) => Number.isFinite(value) && value > 0, 'Expected a finite positive cache lifetime'))),
+}));
+export type UsagePromptCache = z.infer<typeof UsagePromptCacheSchema>;
+
+/** An indexed Session candidate. Admission consumes the tag without storing it. */
+export const UsageNativeSessionLinkSchema = lazyZodSchema(() => z.strictObject({
+  sessionId: z.string().check(z.trim(), z.minLength(1)),
+  externalIdentityTag: z.optional(SessionExternalIdentityTagV1Schema),
+}));
 
 export const UsageEventIngestRequestSchema = lazyZodSchema(() => z.strictObject({
   sessionId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   subject: z.optional(UsageNativeAccountingSubjectSchema),
+  nativeSessionLink: z.optional(UsageNativeSessionLinkSchema),
   accounting: z.optional(UsageNativeAccountingEvidenceSchema),
   attribution: z.optional(UsageRequestAttributionSchema),
   observedAt: z.number().check(z.int(), z.minimum(0)),
@@ -136,6 +176,7 @@ export const UsageEventIngestRequestSchema = lazyZodSchema(() => z.strictObject(
   tokens: UsageObservationTokensSchema,
   cost: UsageObservationCostSchema,
   context: z.optional(UsageObservationContextSchema),
+  promptCache: z.optional(UsagePromptCacheSchema),
   metadata: z.optional(z.record(z.string(), z.unknown())),
 }).check(z.superRefine((request, ctx) => {
   if (request.attribution && (request.subject || request.scope !== 'turn_delta' || request.isCumulative || request.turnId !== request.attribution.turnId)) {
@@ -148,11 +189,50 @@ export const UsageEventIngestRequestSchema = lazyZodSchema(() => z.strictObject(
     if (!request.externalKey) ctx.addIssue({ code: 'custom', path: ['externalKey'], message: 'Native accounting requires replay identity.' });
     if (request.metadata !== undefined) ctx.addIssue({ code: 'custom', path: ['metadata'], message: 'Native accounting does not accept arbitrary metadata.' });
     if (request.machineId && request.machineId !== request.subject.machineId) ctx.addIssue({ code: 'custom', path: ['machineId'], message: 'Machine identity must agree with the subject.' });
-    if (request.agentId !== request.subject.agent.localId && request.agentId !== `${request.subject.agent.pluginId}/${request.subject.agent.localId}`) ctx.addIssue({ code: 'custom', path: ['agentId'], message: 'Agent identity must agree with the subject.' });
+    if (!agentRoutingIdAddressesContributionIdentityV1(request.agentId, request.subject.agent)) ctx.addIssue({ code: 'custom', path: ['agentId'], message: 'Agent identity must agree with the subject.' });
   }
+  if (request.nativeSessionLink && !request.subject) ctx.addIssue({ code: 'custom', path: ['nativeSessionLink'], message: 'Native Session link requires a native subject.' });
   if (request.accounting && !request.subject) ctx.addIssue({ code: 'custom', path: ['accounting'], message: 'Native evidence requires a native subject.' });
 })));
 export type UsageEventIngestRequest = z.infer<typeof UsageEventIngestRequestSchema>;
+
+export const USAGE_NATIVE_EVENT_INGEST_BATCH_PATH = '/v2/usage-events/batch';
+
+// Each row is parsed when its commit is due. A bad row must not erase or
+// prevent the acknowledgement of the valid prefix.
+export const UsageNativeEventIngestBatchRequestSchema = lazyZodSchema(() => z.strictObject({
+  events: z.array(z.unknown()).check(z.minLength(1)),
+}));
+export const UsageNativeEventIngestBatchResponseSchema = lazyZodSchema(() => z.strictObject({
+  acknowledgedCount: z.number().check(z.int(), z.minimum(0)),
+  failure: z.optional(z.strictObject({
+    status: z.union([z.literal(400), z.literal(404), z.literal(500)]),
+    error: z.string(),
+  })),
+}));
+
+/** Established replies shared by the Home HTTP and Session socket ingest transports. */
+export const USAGE_EVENT_INGEST_REFUSALS = {
+  'invalid-params': { status: 400, body: { error: 'Invalid parameters' } },
+  'native-link-not-found': { status: 400, body: { error: 'Native Session link not found' } },
+  'session-not-found': { status: 404, body: { error: 'Session not found' } },
+  'machine-not-found': { status: 404, body: { error: 'Machine not found' } },
+} as const;
+export type UsageEventIngestRefusalCode = keyof typeof USAGE_EVENT_INGEST_REFUSALS;
+export type UsageEventIngestRefusal = typeof USAGE_EVENT_INGEST_REFUSALS[UsageEventIngestRefusalCode];
+
+export function isUsageEventIngestRefusalCode(code: unknown): code is UsageEventIngestRefusalCode {
+  return typeof code === 'string' && Object.hasOwn(USAGE_EVENT_INGEST_REFUSALS, code);
+}
+
+const usageEventIngestRefusalCodes = Object.keys(USAGE_EVENT_INGEST_REFUSALS).filter(isUsageEventIngestRefusalCode);
+
+export function readUsageEventIngestRefusalCode(alias: unknown, status?: number): UsageEventIngestRefusalCode | undefined {
+  return usageEventIngestRefusalCodes.find(code => {
+    const refusal = USAGE_EVENT_INGEST_REFUSALS[code];
+    return (status === undefined || refusal.status === status) && (refusal.body.error === alias || code === alias);
+  });
+}
 
 export const UsageAnalyticsGranularitySchema = lazyZodSchema(() => z.enum([
   'hour',
@@ -163,7 +243,6 @@ export const UsageAnalyticsGranularitySchema = lazyZodSchema(() => z.enum([
 export type UsageAnalyticsGranularity = z.infer<typeof UsageAnalyticsGranularitySchema>;
 
 /** The one cost-mode vocabulary of the usage query, its presentation and Team credential usage. */
-export const UsageAnalyticsCostModeSchema = lazyZodSchema(() => z.enum(['auto', 'reported', 'estimated', 'api_equivalent']));
 
 export const UsageAnalyticsBreakdownDimensionSchema = lazyZodSchema(() => z.enum([
   'agent',
@@ -202,24 +281,47 @@ export const UsageAnalyticsQueryRequestSchema = lazyZodSchema(() => z.strictObje
   granularity: z._default(UsageAnalyticsGranularitySchema, 'day'),
   timeZoneOffsetMinutes: z._default(z.number().check(z.int(), z.minimum(-840), z.maximum(840)), 0),
   costMode: z.optional(UsageAnalyticsCostModeSchema),
-  breakdowns: z.optional(z.array(UsageAnalyticsBreakdownDimensionSchema).check(z.maxLength(8))),
+  breakdowns: z.optional(z.array(UsageAnalyticsBreakdownDimensionSchema).check(z.refine(
+    dimensions => new Set(dimensions).size === dimensions.length, 'Breakdown dimensions must be unique'))),
+  /** Complete private scope keys. Omission retains inventory for requested breakdowns. */
+  scopeKeyDimensions: z.optional(z.array(UsageAnalyticsBreakdownDimensionSchema).check(z.refine(
+    dimensions => new Set(dimensions).size === dimensions.length, 'Scope key dimensions must be unique'))),
   filters: z.optional(UsageAnalyticsQueryFiltersSchema),
   includeSeries: z._default(z.boolean(), true),
+  /** Delivery demand only; server pricing always uses its captured catalog. */
+  includePriceCatalog: z.optional(z.boolean()),
   includeInsights: z.optional(z.boolean()),
   includeActivity: z.optional(z.boolean()),
   includeLeaders: z.optional(z.boolean()),
   includeModelTimeline: z.optional(z.boolean()),
+  /** Omission preserves legacy callers that requested both timelines through includeModelTimeline. */
+  includeEngineTimeline: z.optional(z.boolean()),
   includeMessageStats: z.optional(z.boolean()),
   activityResolution: z.optional(z.enum(['calendar', 'weekdayHour', 'both'])),
-  topLimit: z._default(z.number().check(z.int(), z.minimum(1), z.maximum(100)), 20),
+  topLimit: z._default(z.number().check(z.int(), z.minimum(1)), 20),
 }));
 export type UsageAnalyticsQueryRequest = z.infer<typeof UsageAnalyticsQueryRequestSchema>;
+
+type UsageTimelineDemand = Pick<UsageAnalyticsQueryRequest, 'includeEngineTimeline' | 'includeModelTimeline'>;
+
+export function hasUsageEngineTimelineDemand(query: UsageTimelineDemand): boolean {
+  return query.includeEngineTimeline ?? query.includeModelTimeline === true;
+}
+
+/** An explicit engine flag affects identity only when it changes the inherited demand. */
+export function canonicalUsageEngineTimelineDemand({ includeEngineTimeline, includeModelTimeline }: UsageTimelineDemand): boolean | undefined {
+  return includeEngineTimeline === hasUsageEngineTimelineDemand({ includeModelTimeline }) ? undefined : includeEngineTimeline;
+}
+
+export function hasUsageTimelineDemand(query: UsageTimelineDemand): boolean {
+  return query.includeModelTimeline === true || hasUsageEngineTimelineDemand(query);
+}
 
 export const UsageAnalyticsTotalsSchema = lazyZodSchema(() => z.strictObject({
   eventCount: z.number().check(z.int(), z.minimum(0)),
   /** Number of admitted inference requests; omitted for legacy/personal responses. */
   requestCount: z.optional(z.number().check(z.int(), z.minimum(0))),
-  tokens: UsageObservationTokensSchema,
+  tokens: UsageAnalyticsTokensSchema,
   cost: UsageObservationCostSchema,
   context: z.optional(UsageObservationContextSchema),
 }));
@@ -230,7 +332,7 @@ export const UsageAnalyticsSeriesBucketSchema = lazyZodSchema(() => z.strictObje
   bucketEndMs: z.number().check(z.int(), z.minimum(0)),
   eventCount: z.number().check(z.int(), z.minimum(0)),
   requestCount: z.optional(z.number().check(z.int(), z.minimum(0))),
-  tokens: UsageObservationTokensSchema,
+  tokens: UsageAnalyticsTokensSchema,
   cost: UsageObservationCostSchema,
   context: z.optional(UsageObservationContextSchema),
 }));
@@ -241,7 +343,7 @@ export const UsageAnalyticsBreakdownEntrySchema = lazyZodSchema(() => z.strictOb
   label: z.optional(z.string().check(z.trim(), z.minLength(1))),
   eventCount: z.number().check(z.int(), z.minimum(0)),
   requestCount: z.optional(z.number().check(z.int(), z.minimum(0))),
-  tokens: UsageObservationTokensSchema,
+  tokens: UsageAnalyticsTokensSchema,
   cost: UsageObservationCostSchema,
   context: z.optional(UsageObservationContextSchema),
   latestContextUsedTokens: z.optional(NonNegativeNumberSchema),
@@ -306,7 +408,7 @@ export type UsageAnalyticsSourceContext = z.infer<typeof UsageAnalyticsSourceCon
 export const UsageAnalyticsTimelineSourceSchema = lazyZodSchema(() => (<T extends zMini.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as zMini.ZodMiniObject<T['shape'], zMini.core.$strict>)(z.extend(UsageAnalyticsSourceContextSchema, {
   source: z.string().check(z.trim(), z.minLength(1)),
   eventCount: z.number().check(z.int(), z.minimum(0)),
-  tokens: UsageObservationTokensSchema,
+  tokens: UsageAnalyticsTokensSchema,
   cost: UsageObservationCostSchema,
 })));
 export type UsageAnalyticsTimelineSource = z.infer<typeof UsageAnalyticsTimelineSourceSchema>;
@@ -315,7 +417,7 @@ const UsageAnalyticsLeaderSchema = lazyZodSchema(() => z.strictObject({
   key: z.string().check(z.trim(), z.minLength(1)),
   label: z.optional(z.string().check(z.trim(), z.minLength(1))),
   eventCount: z.number().check(z.int(), z.minimum(0)),
-  tokens: z.optional(UsageObservationTokensSchema),
+  tokens: z.optional(UsageAnalyticsTokensSchema),
   cost: z.optional(UsageObservationCostSchema),
   /** Only timeline leaders carry source partitions; older responses may omit them. */
   sources: z.optional(z.array(UsageAnalyticsTimelineSourceSchema)),
@@ -350,6 +452,8 @@ const UsageAnalyticsCostPresentationSchema = lazyZodSchema(() => z.strictObject(
   source: z.string().check(z.trim(), z.minLength(1)),
 }));
 
+const OpaqueUsageOverlapKeySchema = lazyZodSchema(() => z.string().check(z.regex(/^[0-9a-f]{64}$/)));
+
 export const UsageAccountingMetadataSchema = lazyZodSchema(() => z.strictObject({
   path: z.optional(z.enum(['runtime', 'native', 'legacy', 'unknown'])),
   status: z.optional(z.enum(['available', 'partial', 'unknown', 'unsupported', 'pending', 'error'])),
@@ -357,6 +461,9 @@ export const UsageAccountingMetadataSchema = lazyZodSchema(() => z.strictObject(
   asOfMs: z.optional(z.number().check(z.int(), z.minimum(0))),
   nativeSessionId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   inferenceId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  /** Device-opaque correlation, independent of the configured capture root. */
+  nativeSessionKey: z.optional(OpaqueUsageOverlapKeySchema),
+  responseKey: z.optional(OpaqueUsageOverlapKeySchema),
   counterEpoch: z.optional(z.string().check(z.trim(), z.minLength(1))),
   /** Existing host runtime ordering, only comparable within that incarnation. */
   runtimeEventOrder: z.optional(z.strictObject({
@@ -385,6 +492,43 @@ export const UsageAccountingCoverageReasonSchema = lazyZodSchema(() => z.enum([
 ]));
 export type UsageAccountingCoverageReason = z.infer<typeof UsageAccountingCoverageReasonSchema>;
 
+/**
+ * What a coverage reason does to a counted total. `missing`: usage was left out, so the total can only be low (its
+ * history, its tokens' categories, or, for money, its price or model is missing). `none`: the total itself is
+ * unaffected (a ranking or an unnamed source). `unbounded`: the total can be off either way (records that overlap, a
+ * counter that reset, or a residue attributed without its earlier baseline), so it makes no bound claim at all.
+ */
+const USAGE_COVERAGE_REASON_TOTAL_EFFECT = {
+  missing_baseline: { tokens: 'unbounded', cost: 'unbounded' },
+  counter_discontinuity: { tokens: 'unbounded', cost: 'unbounded' },
+  ambiguous_overlap: { tokens: 'unbounded', cost: 'unbounded' },
+  unattributed_model: { tokens: 'none', cost: 'missing' },
+  unpriced_tokens: { tokens: 'none', cost: 'missing' },
+  unknown_source: { tokens: 'none', cost: 'none' },
+  incomplete_history: { tokens: 'missing', cost: 'missing' },
+  ranked_truncation: { tokens: 'none', cost: 'none' },
+  unknown_token_categories: { tokens: 'missing', cost: 'missing' },
+} as const satisfies Record<UsageAccountingCoverageReason, Readonly<Record<'tokens' | 'cost', 'missing' | 'none' | 'unbounded'>>>;
+
+/**
+ * How far a total over this coverage can be claimed: `exact`, `at_least` (only missing usage, so it is a lower
+ * bound), `partial` (it may be off either way: no exact or bounded claim), or `unknown` (coverage was not established).
+ */
+export type UsageCoverageTotalBound = 'exact' | 'at_least' | 'partial' | 'unknown';
+
+export function readUsageCoverageTotalBound(
+  coverage: Readonly<{ status: 'complete' | 'partial' | 'unknown'; reasons: readonly UsageAccountingCoverageReason[];
+    range: Readonly<{ complete: boolean }> }> | undefined,
+  measure: 'tokens' | 'cost' | 'streak',
+): UsageCoverageTotalBound {
+  if (!coverage || coverage.status === 'unknown') return 'unknown';
+  // Usage days are witnessed by recorded activity, independently of token and price completeness.
+  if (measure === 'streak') return !coverage.range.complete || coverage.reasons.includes('incomplete_history') ? 'at_least' : 'exact';
+  const effects = coverage.reasons.map(reason => USAGE_COVERAGE_REASON_TOTAL_EFFECT[reason][measure]);
+  if (effects.includes('unbounded')) return 'partial';
+  return effects.includes('missing') || !coverage.range.complete ? 'at_least' : 'exact';
+}
+
 export const UsageAnalyticsCostFactKindSchema = lazyZodSchema(() => z.enum([
   'reported', 'estimated', 'api_equivalent', 'invoice', 'unpriced',
 ]));
@@ -395,7 +539,7 @@ export const UsageAnalyticsCostFactValueSchema = lazyZodSchema(() => z.strictObj
   kind: UsageAnalyticsCostFactKindSchema,
   currency: z.string().check(z.trim(), z.minLength(1)),
   amountUsd: z.nullable(NonNegativeNumberSchema),
-  tokens: UsageObservationTokensSchema,
+  tokens: UsageAnalyticsTokensSchema,
   eventCount: z.number().check(z.int(), z.minimum(0)),
   asOfMs: z.number().check(z.int(), z.minimum(0)),
   complete: z.boolean(),
@@ -463,17 +607,69 @@ export const UsageAnalyticsContributionSchema = lazyZodSchema(() => z.strictObje
   workspaceId: z.nullable(z.string().check(z.trim(), z.minLength(1))),
   source: z.nullable(z.string().check(z.trim(), z.minLength(1))),
   sourceContext: z.optional(UsageAnalyticsSourceContextSchema),
-  tokens: UsageObservationTokensSchema,
+  tokens: UsageAnalyticsTokensSchema,
   tokenCategories: z.optional(UsageObservationTokensSchema),
   cost: UsageObservationCostSchema,
 }));
 export type UsageAnalyticsContribution = z.infer<typeof UsageAnalyticsContributionSchema>;
+
+const UsageExactDecimalSchema = lazyZodSchema(() => z.strictObject({ units: z.string().check(z.regex(/^-?\d+$/)),
+  scale: z.number().check(z.int(), z.nonnegative()) }));
+const UsagePricingSelectionStateSchema = lazyZodSchema(() => z.enum(['plain', 'covered', 'unavailable', 'total']));
+/** Tariff-linear sufficient statistics, never observation or Session identities. */
+export const UsagePricingPopulationSchema = lazyZodSchema(() => z.strictObject({ groups: z.array(z.strictObject({
+  modelId: z.nullable(z.string()), categories: z.nullable(UsageObservationTokensSchema),
+  categoryUnits: z.record(z.string(), UsageExactDecimalSchema), cost: UsageObservationCostSchema,
+  costUnits: z.record(z.string(), UsageExactDecimalSchema),
+  tokens: UsageAnalyticsTokensSchema,
+  contributionCount: z.number().check(z.int(), z.nonnegative()), eventCount: z.number().check(z.int(), z.nonnegative()),
+  asOfMs: z.number(), complete: z.boolean(),
+  selection: z.strictObject({ auto: UsagePricingSelectionStateSchema, reported: UsagePricingSelectionStateSchema,
+    estimated: UsagePricingSelectionStateSchema }),
+})) }));
+export type UsagePricingPopulation = z.infer<typeof UsagePricingPopulationSchema>;
+
+/** Rendered facts and grouped tariff operands for local private repricing. */
+export const UsageAnalyticsSummarySchema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1), catalogRevision: z.string(), costMode: UsageAnalyticsCostModeSchema,
+  /** Actual observation bounds, retained without event rows for all-time presentation. */
+  observationRange: z.optional(z.strictObject({ startMs: z.number().check(z.int(), z.nonnegative()),
+    endMs: z.number().check(z.int(), z.nonnegative()) })),
+  pricing: z.optional(z.record(z.string(), UsagePricingPopulationSchema)),
+  countedPricing: z.optional(z.boolean()),
+  rankedPricing: z.optional(z.record(z.string(), z.array(z.strictObject({ value: z.omit(UsageAnalyticsBreakdownEntrySchema, { cost: true }),
+    population: UsagePricingPopulationSchema, sources: z.optional(z.array(z.strictObject({
+      value: z.omit(UsageAnalyticsTimelineSourceSchema, { cost: true }), population: UsagePricingPopulationSchema }))) })))),
+  accountingCalendar: z.optional(z.strictObject({ value: UsageAgentCalendarSchema,
+    pricing: z.optional(z.record(z.string(), UsagePricingPopulationSchema)) })),
+  publicProfileAccounting: z.optional(PublicProfileAccountingProjectionSchema),
+  accounts: z.strictObject({ unknownContributionCount: z.number().check(z.int(), z.nonnegative()),
+    values: z.array(z.strictObject({ ref: asProtocolZod(QualifiedConnectedAccountRefSchema),
+      contributionCount: z.number().check(z.int(), z.nonnegative()), pricedContributionCount: z.number().check(z.int(), z.nonnegative()),
+      apiEquivalentUsd: z.nullable(NonNegativeNumberSchema), pricingSources: z.array(z.string().check(z.minLength(1))) })) }),
+  execution: z.strictObject({ coverage: z.enum(['complete', 'partial', 'unknown']), totalTokens: z.nullable(NonNegativeNumberSchema),
+    tokensFromParts: z.optional(z.literal(true)),
+    groups: z.array(z.strictObject({ execution: UsageAnalyticsExecutionSchema, tokens: z.nullable(NonNegativeNumberSchema),
+      tokensFromParts: z.optional(z.literal(true)),
+      share: z.nullable(NonNegativeNumberSchema) })) }),
+}));
+export type UsageAnalyticsSummary = z.infer<typeof UsageAnalyticsSummarySchema>;
 
 export const UsageAnalyticsQueryResponseSchema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   totals: UsageAnalyticsTotalsSchema,
   series: z.optional(z.array(UsageAnalyticsSeriesBucketSchema)),
   breakdowns: z.optional(UsageAnalyticsBreakdownsSchema),
+  /** Complete filter identities from the admitted population, independent of ranked topLimit. */
+  scopeKeys: z.optional(z.array(z.strictObject({
+    dimension: UsageAnalyticsBreakdownDimensionSchema,
+    keys: z.array(z.string().check(z.trim(), z.minLength(1))),
+    /** Unique observed Machine ids per Project in the private filter inventory. */
+    projectMachines: z.optional(z.array(z.strictObject({
+      key: z.string().check(z.trim(), z.minLength(1)),
+      machineIds: z.array(z.string().check(z.trim(), z.minLength(1))),
+    }))),
+  }))),
   insights: z.optional(UsageAnalyticsInsightsSchema),
   activity: z.optional(UsageAnalyticsActivitySchema),
   leaders: z.optional(UsageAnalyticsLeadersSchema),
@@ -485,26 +681,196 @@ export const UsageAnalyticsQueryResponseSchema = lazyZodSchema(() => z.strictObj
   priceCatalog: zMini.optional(UsageModelPriceCatalogSchema),
   coverage: z.optional(UsageAnalyticsCoverageSchema),
   contributions: z.optional(z.array(UsageAnalyticsContributionSchema)),
+  /** Contributing Session membership, supplied only to an active private-evidence reader. */
+  sessionIds: z.optional(z.array(z.string().check(z.minLength(1)))),
+  /** Historical turn membership for private projections, without per-event accounting or prices. */
+  sessionMembership: z.optional(UsageAccountingSessionMembershipSchema),
+  summary: z.optional(UsageAnalyticsSummarySchema),
   tokenCategories: z.optional(UsageObservationTokensSchema),
 }));
 export type UsageAnalyticsQueryResponse = z.infer<typeof UsageAnalyticsQueryResponseSchema>;
 
+/** One accounting acquisition for a page's distinct slices. Raw rows are opt-in. */
+export const UsageAnalyticsQueryBatchRequestSchema = lazyZodSchema(() => z.strictObject({
+  queries: z.array(UsageAnalyticsQueryRequestSchema).check(z.minLength(1)),
+  includeContributions: z._default(z.boolean(), false),
+  /** Presence selects summary delivery; only these visible detail consumers receive row pages. */
+  contributionQueries: z.optional(z.array(UsageAnalyticsQueryRequestSchema)),
+  sessionQueries: z.optional(z.array(UsageAnalyticsQueryRequestSchema)),
+  /** JSON callers can continue detail; NDJSON carries all pages from one captured read. */
+  contributionOffset: z.optional(z.number().check(z.int(), z.minimum(0))),
+}).check(z.refine(input => {
+  if (input.contributionQueries === undefined) return input.contributionOffset === undefined && input.sessionQueries === undefined;
+  if (input.includeContributions) return false;
+  const queries = new Set(input.queries.map(getUsageAnalyticsQueryRequestKey));
+  return [...input.contributionQueries, ...(input.sessionQueries ?? [])].every(query => queries.has(getUsageAnalyticsQueryRequestKey(query)));
+}, 'Contribution demand must select queries in this summary batch')));
+export type UsageAnalyticsQueryBatchRequest = z.infer<typeof UsageAnalyticsQueryBatchRequestSchema>;
+
+/** Page-local references only: no dictionary survives a line or changes row semantics. */
+const UsageContributionDictionarySchema = lazyZodSchema(() => z.strictObject({
+  fields: z.array(z.keyof(UsageAnalyticsContributionSchema)),
+  values: z.array(z.unknown()),
+  constants: z.optional(z.partialRecord(z.keyof(UsageAnalyticsContributionSchema), z.unknown())),
+  // The decoder checks row shape and each index while expanding this table.
+  indices: z.custom<unknown[]>(Array.isArray),
+}).check(z.refine(page => new Set(page.fields).size === page.fields.length
+  && !page.fields.some(field => page.constants && Object.hasOwn(page.constants, field)), 'Invalid contribution dictionary')));
+const UsageContributionPageRowsSchema = lazyZodSchema(() => z.union([
+  z.array(UsageAnalyticsContributionSchema),
+  z.pipe(UsageContributionDictionarySchema, z.transform((page, context) => {
+    const contributions: UsageAnalyticsContribution[] = [];
+    const width = page.fields.length;
+    const valueCount = page.values.length;
+    const rowCount = page.indices.length;
+    const fieldSchemas = UsageAnalyticsContributionSchema.shape;
+    // Admission belongs to the field, since two columns may reference the
+    // same dictionary value but interpret it through different schemas.
+    const fields = (Object.keys(fieldSchemas) as Array<keyof typeof fieldSchemas>).map(field => ({
+      field,
+      column: page.fields.indexOf(field),
+      constant: !!page.constants && Object.hasOwn(page.constants, field),
+      admitted: new Map<number | null, unknown>(),
+    }));
+    for (let rowIndex = 0; rowIndex < rowCount; rowIndex++) {
+      const row = page.indices[rowIndex];
+      if (!Array.isArray(row) || row.length !== width) {
+        context.issues.push({ code: 'custom', input: row, path: ['indices', rowIndex], message: 'Invalid contribution dictionary' });
+        return z.NEVER;
+      }
+      const contribution: Record<string, unknown> = {};
+      for (const { field, column, constant, admitted } of fields) {
+        const index: unknown = column < 0 ? null : row[column];
+        if (index !== null && (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0 || index >= valueCount)) {
+          context.issues.push({ code: 'custom', input: index, path: ['indices', rowIndex, column], message: 'Invalid contribution dictionary' });
+          return z.NEVER;
+        }
+        if (!admitted.has(index)) {
+          const operand = index === null ? page.constants?.[field] : page.values[index];
+          const parsed = z.safeParse(fieldSchemas[field], operand);
+          if (!parsed.success) {
+            for (const issue of parsed.error.issues) {
+              // The message is already finalized. Preserve the dictionary operand Zod reports
+              // as input, which can be a container around the rejected value at issue.path.
+              context.issues.push({ ...issue, input: operand, path: [rowIndex, field, ...issue.path] } as zMini.core.$ZodRawIssue);
+            }
+            return z.NEVER;
+          }
+          admitted.set(index, parsed.data);
+        }
+        const value = admitted.get(index);
+        if (index !== null || constant || value !== undefined) contribution[field] = value;
+      }
+      // The contribution is built solely from admitted values, in schema order.
+      contributions.push(contribution as UsageAnalyticsContribution);
+    }
+    return contributions;
+  })),
+]));
+export const UsageAnalyticsQueryBatchResponseSchema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1),
+  // A tariff belongs to the acquisition, never copied into every slice.
+  priceCatalog: z.optional(UsageModelPriceCatalogSchema),
+  results: z.array(z.union([
+    z.strictObject({ query: UsageAnalyticsQueryRequestSchema, value: z.omit(UsageAnalyticsQueryResponseSchema, { priceCatalog: true }) }),
+    z.strictObject({ query: UsageAnalyticsQueryRequestSchema, error: z.enum(['not_found', 'usage_query_failed']) }),
+  ])),
+  contributionPages: z.optional(z.array(z.strictObject({
+    query: UsageAnalyticsQueryRequestSchema,
+    offset: z.number().check(z.int(), z.minimum(0)),
+    totalCount: z.number().check(z.int(), z.minimum(0)),
+    nextOffset: z.nullable(z.number().check(z.int(), z.minimum(0))),
+    rows: UsageContributionPageRowsSchema,
+  }))),
+}));
+export type UsageAnalyticsQueryBatchResponse = z.infer<typeof UsageAnalyticsQueryBatchResponseSchema>;
+export type UsageAnalyticsQueryBatchWireResponse = z.input<typeof UsageAnalyticsQueryBatchResponseSchema>;
+
+type UsageValidationIssue = Readonly<{ code: string; path: readonly PropertyKey[];
+  errors?: readonly (readonly UsageValidationIssue[])[] }>;
+export type UsageQueryResultIssue = { code: string; path: Array<string | number> };
+
+function usageIssuePathSchemas(schema: z.core.$ZodType): z.core.$ZodTypes[] {
+  // Zod Core's discriminated definitions supply the admitted schema structure.
+  const typed = schema as z.core.$ZodTypes;
+  const definition = typed._zod.def;
+  if (definition.type === 'lazy') return usageIssuePathSchemas(definition.getter());
+  if ('innerType' in definition) return usageIssuePathSchemas(definition.innerType);
+  if (definition.type === 'union') return definition.options.flatMap(usageIssuePathSchemas);
+  if (definition.type === 'intersection') return [definition.left, definition.right].flatMap(usageIssuePathSchemas);
+  if (definition.type === 'pipe') return [definition.in, definition.out].flatMap(usageIssuePathSchemas);
+  return [typed];
+}
+
+/** Keep declared field names/array indexes, never dictionary keys from response content. */
+function publicUsageIssuePath(schema: z.core.$ZodType, path: readonly PropertyKey[]): Array<string | number> {
+  let schemas = usageIssuePathSchemas(schema);
+  return path.map(part => {
+    const children = schemas.flatMap((candidate): Array<{ schema: z.core.$ZodType; declared: boolean }> => {
+      const definition = candidate._zod.def;
+      if (definition.type === 'object' && typeof part === 'string') {
+        const child = Object.prototype.hasOwnProperty.call(definition.shape, part) ? definition.shape[part] : undefined;
+        if (child) return [{ schema: child, declared: true }];
+        if (definition.catchall) return [{ schema: definition.catchall, declared: false }];
+      }
+      if (definition.type === 'array' && typeof part === 'number') return [{ schema: definition.element, declared: true }];
+      if (definition.type === 'tuple' && typeof part === 'number') {
+        const child = definition.items[part] ?? definition.rest;
+        if (child) return [{ schema: child, declared: true }];
+      }
+      if (definition.type === 'record') return [{ schema: definition.valueType, declared: false }];
+      return [];
+    });
+    schemas = children.flatMap(child => usageIssuePathSchemas(child.schema));
+    return children.some(child => child.declared) && typeof part !== 'symbol' ? part : '*';
+  });
+}
+
+/** Content-free validation evidence: codes and schema paths, never rejected data or prose. */
+export function projectUsageQueryResultIssues(issues: readonly UsageValidationIssue[], schema: z.core.$ZodType): UsageQueryResultIssue[] {
+  const flatten = (selected: readonly UsageValidationIssue[], prefix: readonly PropertyKey[]): UsageQueryResultIssue[] =>
+    selected.flatMap(issue => {
+      const path = [...prefix, ...issue.path];
+      return issue.code === 'invalid_union' && issue.errors
+        ? issue.errors.flatMap(branch => flatten(branch, path))
+        : [{ code: issue.code, path: publicUsageIssuePath(schema, path) }];
+    });
+  return flatten(issues, []);
+}
+
+/** Inputs have been admitted by the request schema; identity adds no second parser. */
+export function getUsageAnalyticsQueryRequestKey(query: UsageAnalyticsQueryRequest): string {
+  const includeEngineTimeline = canonicalUsageEngineTimelineDemand(query);
+  const demand = includeEngineTimeline === query.includeEngineTimeline ? query : { ...query, includeEngineTimeline };
+  return createCanonicalJsonSigningInput(projectNativeJsonValueForTransport(demand));
+}
+
 /** Opened machine labels belong to authorized client reads, never the server accounting response. */
 export const UsageQueryAccountingSchema = lazyZodSchema(() => z.extend(UsageAnalyticsQueryResponseSchema, {
-  coverage: z.optional((<T extends zMini.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as zMini.ZodMiniObject<T['shape'], zMini.core.$strict>)(z.extend(UsageAnalyticsCoverageSchema, { sources: z.array((<T extends zMini.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as zMini.ZodMiniObject<T['shape'], zMini.core.$strict>)(z.extend(UsageAnalyticsSourceCoverageSchema, {
-    displayLocation: z.optional(z.string().check(z.trim(), z.minLength(1))),
-  }))) }))),
+  coverage: z.optional((<T extends zMini.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as zMini.ZodMiniObject<T['shape'], zMini.core.$strict>)(z.extend(UsageAnalyticsCoverageSchema, {
+    sources: z.array((<T extends zMini.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as zMini.ZodMiniObject<T['shape'], zMini.core.$strict>)(z.extend(UsageAnalyticsSourceCoverageSchema, {
+      displayLocation: z.optional(z.string().check(z.trim(), z.minLength(1))),
+    }))),
+    /** Agent delivery replaces per-source rows with these counts; coverage reasons remain intact. */
+    sourceSummary: z.optional(z.strictObject({
+      sourceCount: z.number().check(z.int(), z.minimum(0)),
+      groups: z.array(z.extend(z.pick(UsageAnalyticsSourceCoverageSchema, { path: true, status: true, captureKind: true }), {
+        sourceCount: z.number().check(z.int(), z.minimum(0)),
+        eventCount: z.number().check(z.int(), z.minimum(0)),
+      })),
+    })),
+  }))),
 }));
 
-export const ServerUsageAnalyticsCapabilitiesSchema = lazyZodSchema(() => z.strictObject({
+export const ServerUsageAnalyticsCapabilitiesSchema = lazyZodSchema(() => z.object({
   version: z.literal(1),
-  eventsIngest: z.strictObject({
+  eventsIngest: z.object({
     path: z.string().check(z.trim(), z.minLength(1)),
   }),
-  query: z.strictObject({
+  query: z.object({
     path: z.string().check(z.trim(), z.minLength(1)),
   }),
-  legacy: z.strictObject({
+  legacy: z.object({
     usageReportsPath: z.string().check(z.trim(), z.minLength(1)),
     usageQueryPath: z.string().check(z.trim(), z.minLength(1)),
   }),

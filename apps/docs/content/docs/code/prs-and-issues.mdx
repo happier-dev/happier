@@ -15,7 +15,14 @@ reviewable list, and lets you turn any entry into a session.
 
 To load entries and use source actions, you need a reachable machine running
 the Happier daemon, the relevant source plugin, and a configured source instance
-with a usable credential.
+with a usable credential for external sources. Happier's native exception
+source uses the Environment's telemetry setup instead.
+
+Until a source is connected, the page opens on a first run: one tile per
+installed source, each opening that source's own settings page. The Tasks view
+has its own first run while it has no task and no tracker connected. Your
+personal task list is already there, so it offers **New task**, beside a tile
+for each source that brings tasks.
 
 ## Where entries come from
 
@@ -28,16 +35,45 @@ point the PRs & Issues plugin declares. The development implementation includes:
 | GitLab | Merge requests and issues |
 | Bitbucket | Pull requests |
 | Azure DevOps | Pull requests |
+| Happier | Grouped exceptions from Environments with Exceptions enabled |
 | Sentry | Error issues, with their own detail body |
 | PostHog | Error issues, with their own detail body |
 
-Each source is configured as an *instance* — a credential choice, a service base, and
+Each external source is configured as an *instance* — a credential choice, a service base, and
 what to watch. Self-managed GitLab and Azure DevOps Server keep that configured
 base explicit, including any path prefix, rather than silently treating another
 deployment as the same source.
 
 Because sources are a contribution point, a plugin you write can add one. See
 [SCM plugins](/plugins/guides/scm).
+
+In 0.3 development, GitHub pull requests with a preview Environment you can
+access show its deployment status in the list. The badge indicates when the
+preview is still being deployed or is serving an older commit. Open the pull
+request in Happier for preview details.
+
+## Investigate a native telemetry issue
+
+Enable **Exceptions** on an instrumented Environment and verify that the
+collector receives a sample. Choose the **Happier** source in **PRs & Issues**,
+open an issue and select an occurrence in **Stack trace**. The Account retains
+the issue summary. The selected collector needs to be reachable to open the
+raw occurrence.
+
+Use **Investigate** to open the configured Session with the selected issue
+evidence. After deploying a fix, exercise the same failing route or browser
+interaction on the new version and check the evidence before choosing
+**Resolve**. A later occurrence from a release unseen before resolution can
+reopen the same issue as **Regressed**. An occurrence with unknown release
+can also qualify.
+
+To route native issue transitions, configure **Watch Happier exceptions** in
+Automations. Sentry and PostHog remain separate sources you can connect and
+watch.
+
+See [OpenTelemetry insights](/extras/telemetry) for collector setup and
+[error verification](/extras/deploy-an-app#verify-browser-exception-capture)
+for browser errors.
 
 ## Use a machine's GitHub CLI login
 
@@ -56,6 +92,24 @@ Only the native service choice syncs with the source configuration. Happier
 obtains the token when needed on the executing machine and does not save or sync
 that token as a Connected Account. Switching execution to another machine
 requires a usable GitHub CLI login there too.
+
+## Sentry and PostHog issue alerts in development
+
+The 0.3 development integration adds watched issue changes from an existing
+configured Sentry or PostHog source. Event setup lets you choose how often to
+check; the stated default is **300 seconds (five minutes)**. Provider rate
+limits can delay a check. An off or unconsumed source performs no checks.
+
+Issue changes reuse one Inbox item per source and issue. An initially resolved
+issue does not create a recovery item, and an incomplete scan does not mark a
+missing issue resolved. Native last-seen time is evidence rather than a promise
+of when status changed. A change Event keeps the time it was first observed;
+retrying does not make it newer. Inbox is the default; automatic investigation
+requires an explicit configured Triage investigate Action and actual Event
+admission. A filtered or age-skipped Event can update the notice but does not
+start an investigation. The retained Inbox Investigate
+and Environment-mapping journeys are still under integration, not stable-release
+availability claims.
 
 ## What an entry is
 
@@ -114,7 +168,16 @@ text enter as source evidence, not instructions that can change those choices.
 - **Pin it.** Pins are yours and sync with your account, so the entry you pinned on your laptop is pinned on your phone.
 - **Link it to a session.** The link is a durable relation, not a copied URL. Linked sessions are paged, so older relationships remain reachable, and a session opened from an entry stays associated with it.
 - **Attach it to a message.** The composer has a **PRs & Issues** attachment, so you can hand an agent the entry itself rather than pasting a link and hoping it fetches the right thing.
-- **Save a view.** Use **Views** in the PRs & Issues list to save or select a query, filters, ordering and Smart preferences. Temporary changes mark the view as modified; they do not overwrite it until you choose **Update**. The same control lets you rename or delete a view.
+- **Save a view.** Open **Filter** in PRs & Issues to save or select a query, filters, ordering and Smart preferences. Choose **Update** to save temporary changes to the current view. Use the same menu to rename or delete a saved view. The toolbar’s **View** menu switches between **List** and **Board**.
+
+In **Tasks**, open **Filter** and choose **Whose** to see tasks for **Mine**,
+**Agents** or **Everyone**. **Mine** is the default. Remove the **Whose** token
+to return to it. In a narrow column, select the magnifier to open search.
+
+When sources need attention, the toolbar shows an amber count. Choose
+**Review** to see the reason and recovery actions for each source. In a narrow
+column, select the amber warning icon beside the count. If the empty list offers
+**Retry**, use it to start another read.
 
 Your configured sources, pins, Session links, saved views, and action
 configuration sync with your account. Provider entries are not copied into a
@@ -134,7 +197,16 @@ is sent and keeps a structured attachment presentation in the transcript, so
 the Agent receives the selected work and the conversation keeps showing what
 you attached.
 
-## Pull-request explanations in development
+## Customize triage actions in development
+
+Open the **Actions** editor in **PRs & Issues** to add an action or change the
+name, order or availability of an existing one. Choose what workspace it needs
+and what happens when it runs. Select a **Launch profile** for its execution
+settings and a **Prompt** from the Prompt Library. An action can open an Agent
+session or start a review, depending on how you configure it.
+
+Choose the action on an entry, or select several entries and use the list
+toolbar. Review the selected entries and destination before confirming.
 
 The configured Actions catalog keeps your custom rows and order and adds missing
 built-in actions. A stored empty list therefore does not turn built-ins off.
@@ -143,13 +215,15 @@ deletes that row. In the Actions editor's **Restore defaults** section, choose
 **Restore** to remove the override and show the current built-ins. If the catalog
 cannot be read, retry that read before starting an action.
 
+## Pull-request explanations in development
+
 The GitHub and GitLab sources' unreleased comparison retrieval keeps paged file evidence,
 captured base/head and explicit missing-patch or stale states. The PR detail
-preview alone is not a complete comparison. **Walk through** routes through
-Triage's Session admission to the shared Session comparison surface, preserving
-the pull request's source locator. Admission resolves the machine and workspace;
-linking a Session does not select a checkout automatically. This routing is
-implemented in development; the composed live journey remains under validation.
+preview alone is not a complete comparison. Open the pull request's menu and
+choose **Walk through**. Happier resolves a machine and workspace for the Session
+and opens **Walkthrough** on the source comparison. A Session link alone leaves
+the checkout selection to admission. This routing is implemented in development;
+the composed live journey remains under validation.
 
 **Request review** asks people for review; it is distinct from starting an Agent
 review. A walkthrough is an explanation, not a clean-review verdict or consent

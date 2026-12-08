@@ -1,9 +1,74 @@
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { createServerHttpRequestBodyItemBudgetV1 } from '../server/http/requestBodyBoundsV1.js';
+import { APPROVAL_ARTIFACT_KINDS_V1, ApprovalArtifactQueryHintsV1Schema, deriveApprovalArtifactQueryHintsV1, isApprovalArtifactKindV1,
+  readApprovalArtifactSubjectIndexedKindV1 } from '../approvals/approvalArtifactKindV1.js';
+
+import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, deploymentNoticeEnvironmentIndexedKindV1,
+  readDeploymentNoticeIndexedKindV1 } from '../activity/accountNoticeArtifactKindsV1.js';
 
 /** Plaintext search hint only; access and content admission still open the private header. */
 export const ArtifactCoarseKindV1Schema = z.enum(['skill', 'prompt', 'plugin_ui', 'work_board', 'widget_area_layout', 'widget_definition', 'widget_layout_fragment', 'other']);
 export type ArtifactCoarseKindV1 = z.infer<typeof ArtifactCoarseKindV1Schema>;
+
+/** Disjoint Team discovery buckets; exact contributed kinds remain on each row. */
+export const ArtifactTeamResourceKindV1Schema = z.enum(['projectDocuments', 'prompts', 'workflows', 'reviews', 'otherArtifacts']);
+export type ArtifactTeamResourceKindV1 = z.infer<typeof ArtifactTeamResourceKindV1Schema>;
+// Lightweight identities also consumed by the existing sharing adapters. Keeping
+// their schemas out of this index owner avoids importing the Action policy graph.
+export const PROMPT_DOC_ARTIFACT_KIND_V2 = 'prompt_doc.v2';
+export const PROMPT_BUNDLE_ARTIFACT_KIND_V2 = 'prompt_bundle.v2';
+export const WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 = 'workflow-definition.v1';
+export const THEME_PROFILE_ARTIFACT_KIND_V1 = 'theme_profile.v1';
+export const ASSET_PACK_ARTIFACT_KIND_V1 = 'asset_pack.v1';
+export const APPROVAL_PROFILE_ARTIFACT_KIND_V1 = 'approval-profile.v1';
+export { SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1 } from '../approvals/approvalArtifactKindV1.js';
+export const REVIEW_ARTIFACT_KIND_V1 = 'review.v1';
+export const ANALYTICS_VIEW_ARTIFACT_KIND_V1 = 'analytics-view.v1';
+export const DESIGN_WORK_ARTIFACT_KIND_V1 = 'design_work.v1';
+export const DESIGN_SYSTEM_ARTIFACT_KIND_V1 = 'design_system.v1';
+export const DESIGN_PREVIEW_ARTIFACT_KIND_V1 = 'design_preview.v1';
+export const DESIGN_ARTIFACT_KINDS_V1 = [DESIGN_WORK_ARTIFACT_KIND_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_PREVIEW_ARTIFACT_KIND_V1] as const;
+
+export function isDesignArtifactKindV1(kind: unknown): kind is typeof DESIGN_ARTIFACT_KINDS_V1[number] {
+  return DESIGN_ARTIFACT_KINDS_V1.some(designKind => kind === designKind);
+}
+
+export type ArtifactContentDeliveryPolicyV1 = Readonly<{
+  legacySocketPublication: boolean;
+  bodyPreviewAllowed: boolean;
+}>;
+
+/** Private binary and theme bodies use addressed delivery; approval bodies have no excerpt. */
+export function getArtifactContentDeliveryPolicyV1(kind: unknown): ArtifactContentDeliveryPolicyV1 {
+  const addressedDelivery = kind === THEME_PROFILE_ARTIFACT_KIND_V1 || kind === REVIEW_ARTIFACT_KIND_V1 || kind === ASSET_PACK_ARTIFACT_KIND_V1;
+  return { legacySocketPublication: !addressedDelivery,
+    bodyPreviewAllowed: !addressedDelivery && !isApprovalArtifactKindV1(kind) && !isDesignArtifactKindV1(kind)
+      && kind !== ANALYTICS_VIEW_ARTIFACT_KIND_V1 };
+}
+
+/** Storage selection derives identities from the existing content/sharing owners. */
+export function getArtifactTeamResourceStoredKindsV1() {
+  const stored = (kindHint: string) => ArtifactCoarseKindV1Schema.options.map(kind => encodeArtifactKindV1({ kind, kindHint }));
+  return {
+    projectDocument: stored(PROMPT_DOC_ARTIFACT_KIND_V2),
+    prompts: [...stored(PROMPT_DOC_ARTIFACT_KIND_V2), ...stored(PROMPT_BUNDLE_ARTIFACT_KIND_V2)],
+    workflows: stored(WORKFLOW_DEFINITION_ARTIFACT_KIND_V1),
+    reviews: stored(REVIEW_ARTIFACT_KIND_V1),
+  } as const;
+}
+
+/** A Source context reference specializes an actual document, never memory or setup/widget content. */
+export function deriveArtifactTeamResourceKindV1(input: Readonly<{
+  storedKind: string | null; sourceContextDocument?: boolean;
+}>): ArtifactTeamResourceKindV1 {
+  const kinds = getArtifactTeamResourceStoredKindsV1();
+  if (input.storedKind !== null && kinds.reviews.includes(input.storedKind)) return 'reviews';
+  if (input.storedKind !== null && kinds.workflows.includes(input.storedKind)) return 'workflows';
+  if (input.storedKind !== null && kinds.prompts.includes(input.storedKind)) {
+    return input.sourceContextDocument && kinds.projectDocument.includes(input.storedKind) ? 'projectDocuments' : 'prompts';
+  }
+  return 'otherArtifacts';
+}
 
 export interface ArtifactKindV1 {
   kind: ArtifactCoarseKindV1;
@@ -44,6 +109,8 @@ export const ArtifactStoredKindV1Schema = z.string().check(z.refine(value =>
 
 export const ArtifactKindWriteBatchInputV1Schema = z.strictObject({ items: z.array(z.strictObject({
   artifactId: z.string(), kind: ArtifactStoredKindV1Schema,
+  approvalState: z.optional(ApprovalArtifactQueryHintsV1Schema.shape.approvalState),
+  approvalSessionId: z.optional(ApprovalArtifactQueryHintsV1Schema.shape.approvalSessionId),
   expectedHeaderVersion: z.number().check(z.int(), z.minimum(0)),
 })) });
 export type ArtifactKindWriteBatchInputV1 = z.infer<typeof ArtifactKindWriteBatchInputV1Schema>;
@@ -71,19 +138,62 @@ export function frameArtifactKindWriteBatchesV1(items: readonly ArtifactKindWrit
   return batches;
 }
 
+/**
+ * The owner key holder's label for one opened legacy header. `storedKindClassified`
+ * (when the reader knows it) skips rows a write would leave unclassified, so a
+ * repeated read never rewrites the same row.
+ */
+export function deriveArtifactKindWriteItemV1(row: Readonly<{ artifactId: string; header: Readonly<Record<string, unknown>>;
+  headerVersion: number; storedKindClassified?: boolean }>): ArtifactKindWriteBatchInputV1['items'][number] | undefined {
+  // The generic legacy repair can classify a notice's family. Only a new notice
+  // write publishes its page-association index.
+  const kind = row.header.kind === ACCOUNT_NOTICE_ARTIFACT_KIND_V1
+    ? encodeArtifactKindV1({ kind: deriveArtifactCoarseKindV1(row.header), kindHint: ACCOUNT_NOTICE_ARTIFACT_KIND_V1 })
+    : tryDeriveArtifactStoredKindV1(row.header);
+  if (kind === undefined) return undefined;
+  const approval = isApprovalArtifactKindV1(row.header.kind) ? deriveApprovalArtifactQueryHintsV1(row.header) : undefined;
+  if (row.storedKindClassified && approval?.approvalState == null) return undefined;
+  return { artifactId: row.artifactId, kind, expectedHeaderVersion: row.headerVersion, ...approval };
+}
+
+/** Posts framed labels through the batch route; any refused or malformed batch stops the pass. */
+export async function writeArtifactKindBatchesV1(items: readonly ArtifactKindWriteBatchInputV1['items'][number][],
+  post: (input: ArtifactKindWriteBatchInputV1) => Promise<Readonly<{ status: number; data: unknown }>>,
+  signal?: AbortSignal): Promise<'written' | 'retired' | 'write_unavailable' | 'write_refused'> {
+  for (const input of frameArtifactKindWriteBatchesV1(items)) {
+    if (signal?.aborted) return 'retired';
+    const response = await post(input);
+    if (signal?.aborted) return 'retired';
+    const result = ArtifactKindWriteBatchResponseV1Schema.safeParse(response.data);
+    if (response.status < 200 || response.status >= 300 || !result.success || result.data.items.length !== input.items.length
+      || result.data.items.some((item, index) => item.artifactId !== input.items[index]?.artifactId)) return 'write_unavailable';
+    if (result.data.items.some(item => !item.success)) return 'write_refused';
+  }
+  return 'written';
+}
+
 export function encodeArtifactKindV1(value: ArtifactKindV1): string {
   const stored = `v1:${value.kind}:${value.kindHint ?? ''}`;
   if (!fitsArtifactKindStorage(stored)) throw new RangeError('Artifact kind exceeds its storage column');
   return stored;
 }
 
-/** Only the type discriminator leaves the private header; no title/name/content is extracted. */
+/** The kind and indexed non-content associations leave the private header. */
+export function artifactKindHasIndexedChildrenV1(kind: string): boolean {
+  return kind === APPROVAL_ARTIFACT_KINDS_V1.builtIn || kind === ACCOUNT_NOTICE_ARTIFACT_KIND_V1
+    || deploymentNoticeEnvironmentIndexedKindV1(kind) === kind;
+}
+
+export function doesArtifactIndexedKindMatchV1(selection: string, indexedKind: string): boolean {
+  return selection === indexedKind
+    || (artifactKindHasIndexedChildrenV1(selection) && indexedKind.startsWith(`${selection}#`));
+}
+
+/** Projects membership only. The private header still owns routing and content. */
 export function deriveArtifactKindV1(header: Readonly<Record<string, unknown>>): ArtifactKindV1 {
-  const approvalSubjectKey = header.kind === 'approval_request.v1' && typeof header.approvalSubjectKey === 'string'
-    && header.approvalSubjectKey.startsWith('managed-delete:') ? header.approvalSubjectKey : null;
   return { kind: deriveArtifactCoarseKindV1(header),
-    kindHint: approvalSubjectKey ? `${header.kind}#${approvalSubjectKey}`
-      : typeof header.kind === 'string' && header.kind.length > 0 ? header.kind : null };
+    kindHint: readApprovalArtifactSubjectIndexedKindV1(header) ?? readDeploymentNoticeIndexedKindV1(header)
+      ?? (typeof header.kind === 'string' && header.kind.length > 0 ? header.kind : null) };
 }
 
 export function deriveArtifactStoredKindV1(header: Readonly<Record<string, unknown>>): string {
@@ -100,7 +210,7 @@ export function deriveArtifactCoarseKindV1(header: Readonly<Record<string, unkno
   // Inventory readers retain malformed skill identities so selected Sessions
   // can report unavailable content and GC cannot mistake them for absence.
   if (header.bundleSchemaId === 'skills.skill_md_v1') return 'skill';
-  if (header.kind === 'prompt_doc.v2' || header.kind === 'prompt_bundle.v2') return 'prompt';
+  if (header.kind === PROMPT_DOC_ARTIFACT_KIND_V2 || header.kind === PROMPT_BUNDLE_ARTIFACT_KIND_V2) return 'prompt';
   if (header.kind === 'plugin.ui.archive') return 'plugin_ui';
   if (header.kind === 'work-board.v1') return 'work_board';
   if (header.kind === 'widget-area-layout.v1') return 'widget_area_layout';
@@ -108,3 +218,5 @@ export function deriveArtifactCoarseKindV1(header: Readonly<Record<string, unkno
   if (header.kind === 'widget-layout-fragment.v1') return 'widget_layout_fragment';
   return 'other';
 }
+/** Shared terminal vocabulary for artifact admission consumers. */
+export type InboxArtifactAdmissionDispositionV1 = 'presented' | 'not_presented' | 'unreadable';

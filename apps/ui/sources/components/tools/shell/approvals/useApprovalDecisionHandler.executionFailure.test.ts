@@ -8,9 +8,80 @@ vi.mock('@/modal', async () => {
 
 import { HappyError } from '@/utils/errors/errors';
 import { t } from '@/text';
-import { alertApprovalFailure, assertApprovalExecutionSucceeded } from './useApprovalDecisionHandler';
+import { alertApprovalFailure, assertApprovalExecutionSucceeded, presentRecordedApprovalFailure } from './useApprovalDecisionHandler';
 
 describe('approval decision execution outcome', () => {
+    it('presents an unconfirmed managed Delete through the shared Action failure presenter', async () => {
+        const { ActionFailureCauseV1Schema, projectUnexpectedActionFailureV1 } = await import('@happier-dev/protocol/actions/actionExecutionResult');
+        const { presentActionExecutionFailure } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
+        const failure = { ...projectUnexpectedActionFailureV1(null, 'delete-request'),
+            failureCause: ActionFailureCauseV1Schema.parse({ phase: 'managed.controller.admit_control', errorClass: 'ManagedMachineControllerError',
+                errorCode: 'managed_controller_request_failed', httpStatus: 200 }) };
+        const presentation = presentActionExecutionFailure(failure);
+        expect(presentation.reason).not.toBe(t('approvals.decisionError'));
+        alert.mockClear();
+        alertApprovalFailure(new HappyError('private transport diagnostic', false,
+            { code: failure.errorCode, failureCause: failure.failureCause }));
+        expect(alert.mock.calls[0]?.[1]).toBe(presentation.reason);
+    });
+    it('keeps confirmed execution cancellation quiet without treating the cancelled effect as success', () => {
+        let cancelled: unknown;
+        try {
+            assertApprovalExecutionSucceeded({ executedAtMs: 1, ok: false, errorCode: 'cancelled', error: 'cancelled' });
+        } catch (error) { cancelled = error; }
+        expect(cancelled).toBeInstanceOf(HappyError);
+        expect(cancelled).toMatchObject({ code: 'cancelled' });
+        alert.mockClear();
+        alertApprovalFailure(cancelled);
+        expect(alert).not.toHaveBeenCalled();
+    });
+    it('keeps unconfirmed cancellation and unknown execution outcomes visible', () => {
+        alert.mockClear();
+        alertApprovalFailure(new HappyError('cancelled', false, { code: 'cancelled' }));
+        expect(alert).toHaveBeenCalledTimes(1);
+
+        let unknownOutcome: unknown;
+        try {
+            assertApprovalExecutionSucceeded({ executedAtMs: 1, ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' });
+        } catch (error) { unknownOutcome = error; }
+        alert.mockClear();
+        alertApprovalFailure(unknownOutcome);
+        expect(alert).toHaveBeenCalledTimes(1);
+    });
+    it.each(['database_transaction_timeout', 'unavailable'])('shows an uncertain %s decision next step and discloses its cause without private payloads', errorCode => {
+        alert.mockClear();
+        alertApprovalFailure(new HappyError('private transport text', false, { code: 'unavailable',
+            failureCause: { phase: 'approval.request.decide', errorClass: 'HttpStatusError',
+                errorCode, httpStatus: 503 },
+            details: { reason: 'database_transaction_timeout', token: 'PRIVATE_TOKEN', payload: { text: 'PRIVATE_DRAFT' } },
+        }));
+        const [, message, buttons] = alert.mock.calls[0]!;
+        expect(message).toBe(t('errors.scmOutcomeUnknown'));
+        const details = (buttons as Array<{ text: string; onPress?: () => void }>).find(button => button.text === t('approvals.technicalDetails'));
+        details!.onPress!();
+        expect(JSON.parse(alert.mock.calls[1]![1])).toMatchObject({ code: 'unavailable', phase: 'approval.request.decide',
+            errorClass: 'HttpStatusError', errorCode, httpStatus: 503 });
+        expect(JSON.stringify(alert.mock.calls)).not.toMatch(/PRIVATE_TOKEN|PRIVATE_DRAFT|private transport text/);
+    });
+    it('gives the same recovery for a disconnected approval origin in the alert and receipt', () => {
+        const execution = {
+            executedAtMs: 1, ok: false, effectAttempted: false,
+            errorCode: 'approval_origin_unavailable', error: 'approval_origin_unavailable',
+            failureCause: { phase: 'approval.origin.decide', errorClass: 'RpcError',
+                errorCode: 'target_unavailable', nativeErrorReason: 'unregistered', httpStatus: null },
+        };
+        const presented = presentRecordedApprovalFailure(execution);
+        expect(presented.code).toBe(execution.errorCode);
+        expect(presented.reason).not.toBe(t('approvals.failureNoReason'));
+        alert.mockClear();
+        try {
+            assertApprovalExecutionSucceeded(execution);
+        } catch (error) {
+            alertApprovalFailure(error);
+        }
+        expect(alert.mock.calls[0]?.[1]).toBe(presented.reason);
+    });
+
     it('surfaces a recorded execution failure instead of accepting the decision as success', () => {
         const execution = {
             executedAtMs: 1,
@@ -26,18 +97,22 @@ describe('approval decision execution outcome', () => {
         }
     });
 
-    it('alerts a failed decision in words, with its typed code only behind a deliberate Technical details', () => {
-        // A recorded effect failure: the card and page already hold its code in their own Details.
+    it.each(['target_changed', 'action_request_input_conflict'])('keeps a recorded %s failure available in the alert Technical details', errorCode => {
+        // RU2 R52: a confidential entry failure must retain its typed cause in the alert too.
         let recorded: unknown;
         try {
-            assertApprovalExecutionSucceeded({ executedAtMs: 1, ok: false, errorCode: 'action_request_input_conflict', error: 'action_request_input_conflict' });
+            assertApprovalExecutionSucceeded({ executedAtMs: 1, ok: false, errorCode, error: errorCode });
         } catch (error) { recorded = error; }
         alert.mockClear();
         alertApprovalFailure(recorded);
         expect(alert).toHaveBeenCalledTimes(1);
         const [, recordedMessage, recordedButtons] = alert.mock.calls[0]!;
-        expect(recordedMessage).not.toContain('action_request_input_conflict');
-        expect(recordedButtons).toBeUndefined();
+        expect(recordedMessage).not.toContain(errorCode);
+        const recordedDetails = (recordedButtons as Array<{ text: string; onPress?: () => void }> | undefined)
+            ?.find(button => button.text === t('approvals.technicalDetails'));
+        expect(recordedDetails).toBeTruthy();
+        recordedDetails!.onPress!();
+        expect(alert.mock.calls[1]![1]).toBe(errorCode);
 
         // A decision that couldn't be saved has no page Details: its code waits behind one button.
         alert.mockClear();
@@ -48,5 +123,13 @@ describe('approval decision execution outcome', () => {
         expect(details).toBeTruthy();
         details!.onPress!();
         expect(alert.mock.calls[1]![1]).toBe('approval_origin_unavailable');
+    });
+    it('names an approved clone refused for agent isolation instead of saying no reason was recorded', () => {
+        // Recorded #151 projects.open execution (request replay151-eg-clone): typed refusal, no prose.
+        const presented = presentRecordedApprovalFailure({ errorCode: 'agent_isolation_unavailable', error: 'agent_isolation_unavailable',
+            details: { kind: 'refused', code: 'agent_isolation_unavailable', effectAttempted: false,
+                failureCause: { phase: 'projects.open', errorClass: 'Error', errorCode: 'agent_isolation_unavailable', httpStatus: null } },
+            failureCause: { phase: 'projects.open', errorClass: 'Error', errorCode: 'agent_isolation_unavailable', httpStatus: null } });
+        expect(presented).toEqual({ reason: t('errors.agentIsolationUnavailable'), code: 'agent_isolation_unavailable' });
     });
 });

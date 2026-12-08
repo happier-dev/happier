@@ -29,17 +29,18 @@ export function useSessionArchivedReports(params: Readonly<{
         queryMembership: 'rowOnly' as const,
         query: {
             v: 1 as const, storage: 'archived' as const, includeInactive: true,
-            scope: 'all_accessible' as const, attention: 'any' as const, audiences: [], tagIds: [],
+            scope: 'all_accessible' as const, attention: 'any' as const, audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] },
             underSessionId: params.sessionId,
         },
     }], [params.sessionId, serverId]);
     const query = useSessionListQueryHomeStates({ enabled: active && support[serverId] === true, homes });
     const state = query.statesByServerId[serverId];
-    const cursor = state?.phase === 'ready' && (state.hasNext || state.attentionHasNext)
+    const cursor = active && state?.phase === 'ready' && (state.hasNext || state.attentionHasNext)
         ? `${state.nextCursor}:${state.attentionNextCursor}` : '';
+    const { loadNext } = query;
     React.useEffect(() => {
-        if (cursor) fireAndForget(query.loadNext(), { tag: 'SessionWork.archivedReports.loadNext' });
-    }, [cursor, query]);
+        if (cursor) fireAndForget(loadNext(), { tag: 'SessionWork.archivedReports.loadNext' });
+    }, [cursor, loadNext]);
     // Until the first answer (the Home's support, then the query's first page), the pane cannot say whether
     // this Session ever led anything. A Home that answers "no", or a query that settled, ends the wait.
     const settled = state !== undefined && state.phase !== 'idle' && state.phase !== 'loading';

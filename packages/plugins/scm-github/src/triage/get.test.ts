@@ -1,5 +1,6 @@
-import { MAX_TRIAGE_ROW_FACTS_V1 } from '@happier-dev/triage-protocol/v1';
 import { describe, expect, it } from 'vitest';
+import { TriageGetResultV1Schema, TriageSourceEntrySnapshotV1Schema } from '@happier-dev/triage-protocol/v1';
+import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
 
 import {
   GITHUB_ISSUE_RESPONSE,
@@ -12,10 +13,14 @@ import {
   createStubGithubTransport,
   createTestGithubApiClient,
   fixedClock,
+  githubChecksBatchResponse,
+  readRecordedJsonBody,
   type RecordedGithubRequest,
   type StubHttpResponse,
 } from './testkit/githubTriage.test-support.js';
 import { readGithubPullRequest, runGithubTriageGet } from './get.js';
+import { toTriageGetResult, toTriageObservation, toTriageScanObservation, toTriageSnapshot } from './mapping/protocol.js';
+import { GithubIssueOpeningDetailV1Schema } from './detail/contracts.js';
 import { createGithubRepositoryReader } from './repositories.js';
 import type { GithubTriageEntryLocalRefV1 } from './types.js';
 
@@ -61,7 +66,7 @@ async function runGet(input: Readonly<{
 }>) {
   const transport = createStubGithubTransport({ respond: input.respond });
   const client = await createTestGithubApiClient(transport);
-  const observation = await runGithubTriageGet(
+  const { observation } = await runGithubTriageGet(
     {
       localRef: input.localRef,
       routingToken: 'routingToken' in input ? input.routingToken : ROUTING_TOKEN,
@@ -72,8 +77,167 @@ async function runGet(input: Readonly<{
 }
 
 describe('GitHub triage get', () => {
-  it('does not synthesize a locator when the stored routing token is missing or malformed', async () => {
-    for (const routingToken of [null, '', 'https://api.github.com/repos/octo-org/example-app', 'octo-org', 'a/b/c']) {
+  it('carries the complete already-read PR body only on authoritative get without another body request', async () => {
+    const body = `First paragraph.\n\n${'Complete native Markdown.\n'.repeat(1_000)}`;
+    const { observation, transport } = await runGet({ localRef: PULL_REQUEST_REF, respond: request => {
+      if (request.url.endsWith('/pulls/1284')) return { status: 200, body: { ...GITHUB_PULL_REQUEST_RESPONSE, body } };
+      if (request.url.endsWith('/graphql')) return githubChecksBatchResponse(request);
+      return undefined;
+    } });
+    if (observation.kind !== 'present') throw new Error('Native PR did not resolve');
+    const result = TriageGetResultV1Schema.parse(toTriageGetResult(observation, createTriageSourceV1Fixture().configuredInstance));
+    expect(result).toMatchObject({ kind: 'present', taskFields: { body } });
+    expect(toTriageObservation(observation)).not.toHaveProperty('taskFields');
+    expect(toTriageScanObservation(observation)).not.toHaveProperty('taskFields');
+    if (result.kind !== 'present') throw new Error('Native PR did not resolve');
+    expect(result.snapshot).not.toHaveProperty('summary');
+    expect(result.snapshot).not.toHaveProperty('taskCapabilities');
+    expect(transport.requests.filter(request => request.url.endsWith('/pulls/1284'))).toHaveLength(1);
+    expect(transport.requests.some(request => /\/(?:comments|files|events)(?:\?|$)/u.test(request.url))).toBe(false);
+  });
+
+  // Delta check 30 R2a: the Triage detail leads a PR with its labels and assignees, as it does an issue, from the
+  // same exact read (no further request).
+  it('carries the PR\'s exact labels and assignees on the authoritative get, as the issue read does', async () => {
+    const { observation, transport } = await runGet({ localRef: PULL_REQUEST_REF, respond: request => {
+      if (request.url.endsWith('/pulls/1284')) return { status: 200, body: { ...GITHUB_PULL_REQUEST_RESPONSE,
+        labels: [{ id: 11, name: 'performance' }, { id: 12, name: 'mentions' }], assignees: [{ login: 'mara' }] } };
+      if (request.url.endsWith('/graphql')) return githubChecksBatchResponse(request);
+      return undefined;
+    } });
+    if (observation.kind !== 'present') throw new Error('Native PR did not resolve');
+    const result = TriageGetResultV1Schema.parse(toTriageGetResult(observation, createTriageSourceV1Fixture().configuredInstance));
+    expect(result).toMatchObject({ kind: 'present', taskFields: { labelIds: ['performance', 'mentions'], assigneeIds: ['mara'] } });
+    expect(transport.requests.filter(request => request.url.endsWith('/pulls/1284'))).toHaveLength(1);
+  });
+
+  it.each(['failing', 'running', 'passing', 'empty', 'partial', 'unavailable', 'superseded'] as const)('exposes %s checks through the exact detail result with one counts read', async (state) => {
+    const { observation, transport } = await runGet({ localRef: PULL_REQUEST_REF, respond: request => {
+      if (request.url.endsWith('/pulls/1284')) return { status: 200, body: {
+        ...GITHUB_PULL_REQUEST_RESPONSE,
+        head: { ...GITHUB_PULL_REQUEST_RESPONSE.head, sha: 'a'.repeat(40) },
+      } };
+      if (request.url.endsWith('/graphql')) {
+        if (state === 'unavailable') return { status: 403, body: {} };
+        return githubChecksBatchResponse(request, state === 'superseded' ? { pullRequest: {
+          headRefOid: 'b'.repeat(40), commits: { nodes: [] },
+        } } : { nodes: Array.from({ length: state === 'empty' ? 0 : 250 }, () => ({
+          __typename: 'CheckRun', status: state === 'running' ? 'IN_PROGRESS' : 'COMPLETED',
+          conclusion: state === 'passing' ? 'SUCCESS' : 'FAILURE',
+        })), ...(state === 'partial' ? { errors: [{ message: 'Partial checks response', path: ['row0'] }] } : {}) });
+      }
+      return undefined;
+    } });
+    const result = TriageGetResultV1Schema.parse(toTriageGetResult(observation, createTriageSourceV1Fixture().configuredInstance));
+    expect(result.kind).toBe('present');
+    if (result.kind !== 'present') return;
+    const checks = result.snapshot.facts.find(fact => fact.id === 'github/checks');
+    if (state === 'empty') expect(checks).toBeUndefined();
+    else expect(checks).toMatchObject({
+      value: state === 'failing' ? { value: '250 failing', tone: 'danger' }
+        : state === 'running' ? { value: 'Running', tone: 'info' }
+          : state === 'passing' ? { value: 'All passing', tone: 'success' }
+          : { value: 'Checks unavailable', tone: 'warning' },
+    });
+    const reads = transport.requests.filter(request => request.url.endsWith('/graphql'));
+    expect(reads).toHaveLength(1);
+    const body = readRecordedJsonBody(reads[0]!) as { query: string };
+    expect(body.query).toContain('checkRunCountsByState');
+    expect(body.query).not.toContain('contexts(first:');
+  });
+
+  it('carries complete native issue opening data only through the exact get result', async () => {
+    const body = '# Full issue\n' + 'Complete native Markdown.\n'.repeat(1_000);
+    const { observation, transport } = await runGet({ localRef: ISSUE_REF,
+      respond: request => request.url.endsWith('/issues/7')
+        ? { status: 200, body: { ...GITHUB_ISSUE_RESPONSE, body,
+          repository_url: `https://api.github.com/repos/${ROUTING_TOKEN}`,
+          html_url: `https://github.com/${ROUTING_TOKEN}/issues/7` } }
+        : request.url.endsWith('/parent') ? { status: 404, body: {} }
+          : request.url.endsWith('/sub_issues') || request.url.endsWith('/blocked_by') ? { status: 200, body: [] }
+            : undefined,
+    });
+    expect(observation.kind).toBe('present');
+    if (observation.kind !== 'present') return;
+    const result = toTriageGetResult(observation, createTriageSourceV1Fixture().configuredInstance);
+    expect(result.kind).toBe('present');
+    if (result.kind !== 'present') return;
+    const opening = GithubIssueOpeningDetailV1Schema.parse(result.detailData);
+    expect(opening.overview).toMatchObject({ kind: 'overview', kindId: 'issue', body });
+    expect(opening.capabilities).toMatchObject({ kind: 'capabilities', operations: { issueComment: { kind: 'available' } } });
+    expect(transport.requests).toHaveLength(5);
+    expect(toTriageObservation(observation)).not.toHaveProperty('detailData');
+    expect(toTriageScanObservation(observation)).not.toHaveProperty('detailData');
+    expect(GithubIssueOpeningDetailV1Schema.safeParse({ ...opening, credentials: 'not detail data' }).success).toBe(false);
+    expect(GithubIssueOpeningDetailV1Schema.safeParse({ ...opening, overview: { kind: 'overview', kindId: 'another-source' } }).success).toBe(false);
+  });
+
+  it('carries complete native pull-request opening data only through the exact get result and respects the envelope limit', async () => {
+    const body = '# Full pull request\n' + 'Complete native PR description.\n'.repeat(200);
+    const { observation } = await runGet({
+      localRef: PULL_REQUEST_REF,
+      respond: request => request.url.endsWith('/pulls/1284')
+        ? { status: 200, body: { ...GITHUB_PULL_REQUEST_RESPONSE, body } }
+        : undefined,
+    });
+    expect(observation.kind).toBe('present');
+    if (observation.kind !== 'present') return;
+    const result = toTriageGetResult(observation, createTriageSourceV1Fixture().configuredInstance);
+    expect(result.kind).toBe('present');
+    if (result.kind !== 'present') return;
+    const opening = GithubIssueOpeningDetailV1Schema.parse(result.detailData);
+    expect(opening.overview).toMatchObject({ kind: 'overview', kindId: 'pull-request', body });
+    expect(opening.capabilities).toMatchObject({ kind: 'capabilities', operations: { pullRequestMerge: { kind: 'available' } } });
+    expect(toTriageObservation(observation)).not.toHaveProperty('detailData');
+    expect(toTriageScanObservation(observation)).not.toHaveProperty('detailData');
+
+    const hugeBody = 'x'.repeat(13_000_000);
+    const oversized = await runGet({
+      localRef: PULL_REQUEST_REF,
+      respond: request => request.url.endsWith('/pulls/1284')
+        ? { status: 200, body: { ...GITHUB_PULL_REQUEST_RESPONSE, body: hugeBody } }
+        : undefined,
+    });
+    expect(oversized.observation.kind).toBe('present');
+    if (oversized.observation.kind !== 'present') return;
+    expect(oversized.observation).not.toHaveProperty('detailData');
+  });
+
+  it('offers the repository directory as choices on an exact issue read that asks, and only then', async () => {
+    const respond = (request: RecordedGithubRequest): StubHttpResponse | undefined => {
+      if (request.url.endsWith('/issues/7')) {
+        return { status: 200, body: { ...GITHUB_ISSUE_RESPONSE,
+          repository_url: `https://api.github.com/repos/${ROUTING_TOKEN}`,
+          html_url: `https://github.com/${ROUTING_TOKEN}/issues/7` } };
+      }
+      if (request.url.endsWith('/parent')) return { status: 404, body: {} };
+      if (request.url.endsWith('/sub_issues') || request.url.endsWith('/blocked_by')) return { status: 200, body: [] };
+      if (request.url.includes('/assignees?')) return { status: 200, body: [{ login: 'ada' }, { login: 'grace' }] };
+      if (request.url.includes('/labels?')) return { status: 200, body: [{ name: 'bug' }] };
+      return undefined;
+    };
+    const plain = await runGet({ localRef: ISSUE_REF, respond });
+    expect(plain.transport.requests.filter(request => request.url.includes('/assignees?') || request.url.includes('/labels?'))).toHaveLength(0);
+    expect(plain.observation).not.toHaveProperty('taskFieldChoices');
+
+    const transport = createStubGithubTransport({ respond });
+    const client = await createTestGithubApiClient(transport);
+    const { observation } = await runGithubTriageGet(
+      { localRef: ISSUE_REF, routingToken: ROUTING_TOKEN, includeTaskFieldChoices: true },
+      { client, now: fixedClock(1_000), signal: transport.context.signal },
+    );
+    expect(observation.kind).toBe('present');
+    if (observation.kind !== 'present') return;
+    const result = toTriageGetResult(observation, createTriageSourceV1Fixture().configuredInstance);
+    expect(result).toMatchObject({ taskFieldChoices: {
+      assigneeIds: [{ id: 'ada', label: 'ada' }, { id: 'grace', label: 'grace' }],
+      labelIds: [{ id: 'bug', label: 'bug' }],
+    } });
+    expect(toTriageObservation(observation)).not.toHaveProperty('taskFieldChoices');
+  });
+
+  it('does not replace a malformed supplied routing token with another route', async () => {
+    for (const routingToken of ['', 'https://api.github.com/repos/octo-org/example-app', 'octo-org', 'a/b/c']) {
       const { observation, transport } = await runGet({
         localRef: PULL_REQUEST_REF,
         routingToken,
@@ -104,12 +268,28 @@ describe('GitHub triage get', () => {
     expect(observation.localRef).toEqual(PULL_REQUEST_REF);
     expect(observation.snapshot.nativeRevision)
       .toBe('9f2c1a7d4b6e08f3a5c9d2e1b0847af63d5c1e29');
-    // An authoritative `get` resolves the diff stat a scan row answers `detailOnly`,
-    // and the row it projects stays inside the published fact count. Which facts a
-    // bounded row keeps is `mapping/facts.ts`'s contract and is tested there.
-    expect(observation.snapshot.rowFacts.length).toBeLessThanOrEqual(MAX_TRIAGE_ROW_FACTS_V1);
+    // An authoritative `get` resolves the diff stat a scan row answers `detailOnly`.
+    expect(observation.snapshot.rowFacts.find((fact) => fact.id === 'github/additions-deletions')?.value)
+      .toEqual({ kind: 'text', value: '+214 −88' });
     expect(observation.snapshot.rowFacts.every((fact) => fact.value.kind !== 'detailOnly'))
       .toBe(true);
+  });
+
+  it('publishes the pull request\'s head and base branch names from the same read, through the public snapshot', async () => {
+    const { observation } = await runGet({
+      localRef: PULL_REQUEST_REF,
+      respond: (request) => (request.url.endsWith('/pulls/1284')
+        ? { status: 200, body: GITHUB_PULL_REQUEST_RESPONSE }
+        : undefined),
+    });
+
+    expect(observation.kind).toBe('present');
+    if (observation.kind !== 'present') return;
+    // The strict consumer reads the producer's own public projection, not a hand-built shape.
+    const published = TriageSourceEntrySnapshotV1Schema.parse(
+      toTriageSnapshot(observation.snapshot, observation.locator, observation.localRef.entryId),
+    );
+    expect(published.branches).toEqual({ head: 'frame-pump', base: 'main' });
   });
 
   it('retains the validated provider pull-request number for canonical reread consumers', async () => {
@@ -177,18 +357,17 @@ describe('GitHub triage get', () => {
     expect(observation.kind === 'unresolved' && observation.failure.class).toBe('unknown');
   });
 
-  it('concludes absent for a pull request only on 404 with a readable repository', async () => {
-    const { observation, transport } = await runGet({
+  it('keeps a masked pull request 404 unresolved even when its repository reads 200', async () => {
+    const { observation } = await runGet({
       localRef: PULL_REQUEST_REF,
       respond: (request) => (request.url.includes('/pulls/')
         ? { status: 404, body: { message: 'Not Found' } }
         : { status: 200, body: GITHUB_REPOSITORY_RESPONSE }),
     });
 
-    // The confirming repository read is a private proof step, not emitted metadata.
-    expect(transport.requests).toHaveLength(2);
-    expect(observation).toEqual({ kind: 'absent', localRef: PULL_REQUEST_REF });
-    expect(Object.keys(observation)).toEqual(['kind', 'localRef']);
+    const result = TriageGetResultV1Schema.parse(toTriageGetResult(observation, createTriageSourceV1Fixture().configuredInstance));
+    expect(result).toMatchObject({ kind: 'unresolved', localRef: PULL_REQUEST_REF,
+      failure: { code: 'github_not_found' } });
   });
 
   it('treats an issue 404 as unresolved even when the old repository reads 200', async () => {
@@ -489,6 +668,8 @@ describe('GitHub triage get', () => {
       && forbidden.observation.failure).toEqual({
       class: 'permission',
       code: 'insufficient_scope',
+      detail: 'pull_requests=read',
+      requiredPermissions: 'pull_requests=read',
     });
   });
 
@@ -497,9 +678,6 @@ describe('GitHub triage get', () => {
       localRef: PULL_REQUEST_REF,
       respond: () => ({
         status: 200,
-        // A pull request with no author frees a row slot, so the mergeability fact
-        // this test is about is inside the published fact count rather than bounded
-        // out of the row by generic metadata.
         body: {
           ...GITHUB_PULL_REQUEST_RESPONSE,
           user: null,
@@ -534,9 +712,160 @@ describe('GitHub triage get', () => {
         : undefined);
 
     expect(readMergeability(computing.observation))
-      .toEqual({ kind: 'status', label: 'Computing', tone: 'info' });
+      .toEqual({ kind: 'status', value: 'Computing', tone: 'info' });
     expect(readMergeability(conflicts.observation))
-      .toEqual({ kind: 'status', label: 'Conflicts', tone: 'danger' });
+      .toEqual({ kind: 'status', value: 'Conflicts', tone: 'danger' });
     expect(readMergeability(clean.observation)).toBeUndefined();
+  });
+
+  it('overlaps repository capability read with issue relations and parallelizes cross-repo sub-issue resolution', async () => {
+    let subIssuesResolved = false;
+    let repoReadStartedBeforeSubIssuesResolved = false;
+    let repoAResolved = false;
+    let repoBStartedBeforeRepoAResolved = false;
+    const { observation } = await runGet({
+      localRef: ISSUE_REF,
+      respond: (request) => {
+        const pathname = new URL(request.url).pathname;
+        if (pathname.endsWith('/issues/7')) {
+          return {
+            status: 200,
+            body: {
+              ...GITHUB_ISSUE_RESPONSE,
+              repository: { id: 4210 },
+              repository_url: `https://api.github.com/repos/${ROUTING_TOKEN}`,
+              html_url: `https://github.com/${ROUTING_TOKEN}/issues/7`,
+            },
+          };
+        }
+        if (pathname.endsWith('/parent')) return { status: 404, body: {} };
+        if (pathname.endsWith('/blocked_by')) return { status: 200, body: [] };
+        if (pathname.endsWith('/sub_issues')) {
+          return new Promise((resolve) => {
+            setTimeout(() => {
+              subIssuesResolved = true;
+              resolve({
+                status: 200,
+                body: [
+                  {
+                    ...GITHUB_ISSUE_RESPONSE,
+                    number: 101,
+                    state: 'closed',
+                    repository_url: 'https://api.github.com/repos/octo-org/repo-a',
+                    html_url: 'https://github.com/octo-org/repo-a/issues/101',
+                    url: 'https://api.github.com/repos/octo-org/repo-a/issues/101',
+                    repository: undefined,
+                  },
+                  {
+                    ...GITHUB_ISSUE_RESPONSE,
+                    number: 202,
+                    state: 'open',
+                    repository_url: 'https://api.github.com/repos/octo-org/repo-b',
+                    html_url: 'https://github.com/octo-org/repo-b/issues/202',
+                    url: 'https://api.github.com/repos/octo-org/repo-b/issues/202',
+                    repository: undefined,
+                  },
+                ],
+              });
+            }, 15);
+          });
+        }
+        if (pathname === `/repos/${ROUTING_TOKEN}`) {
+          repoReadStartedBeforeSubIssuesResolved = !subIssuesResolved;
+          return { status: 200, body: GITHUB_REPOSITORY_RESPONSE };
+        }
+        if (pathname === '/repos/octo-org/repo-a') {
+          return new Promise((resolve) => {
+            setTimeout(() => {
+              repoAResolved = true;
+              resolve({
+                status: 200,
+                body: { ...GITHUB_REPOSITORY_RESPONSE, id: 8101, name: 'repo-a', full_name: 'octo-org/repo-a' },
+              });
+            }, 15);
+          });
+        }
+        if (pathname === '/repos/octo-org/repo-b') {
+          repoBStartedBeforeRepoAResolved = !repoAResolved;
+          return {
+            status: 200,
+            body: { ...GITHUB_REPOSITORY_RESPONSE, id: 8202, name: 'repo-b', full_name: 'octo-org/repo-b' },
+          };
+        }
+        return undefined;
+      },
+    });
+    expect(observation.kind).toBe('present');
+    if (observation.kind !== 'present') return;
+    expect(observation.snapshot.relations?.children).toMatchObject({
+      total: 2,
+      completed: 1,
+      complete: true,
+      entries: [
+        { collisionScope: 'github:8101', entryId: '101' },
+        { collisionScope: 'github:8202', entryId: '202' },
+      ],
+    });
+    expect(repoReadStartedBeforeSubIssuesResolved).toBe(true);
+    expect(repoBStartedBeforeRepoAResolved).toBe(true);
+  });
+
+  it('overlaps PR fetch, checks counts, and repository metadata in one concurrent wave when routingToken is known', async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const { observation } = await runGet({
+      localRef: PULL_REQUEST_REF,
+      respond: (request) => {
+        const pathname = new URL(request.url).pathname;
+        if (pathname === `/repos/${ROUTING_TOKEN}/pulls/1284` || pathname === '/graphql' || pathname === `/repos/${ROUTING_TOKEN}`) {
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          return new Promise((resolve) => {
+            setTimeout(() => {
+              inFlight -= 1;
+              if (pathname === `/repos/${ROUTING_TOKEN}/pulls/1284`) {
+                resolve({ status: 200, body: GITHUB_PULL_REQUEST_RESPONSE });
+              } else if (pathname === '/graphql') {
+                resolve(githubChecksBatchResponse(request));
+              } else {
+                resolve({ status: 200, body: GITHUB_REPOSITORY_RESPONSE });
+              }
+            }, 15);
+          });
+        }
+        return undefined;
+      },
+    });
+    expect(observation.kind).toBe('present');
+    expect(maxInFlight).toBe(3);
+  });
+
+  it('overlaps repository-id lookup and PR fetch when routingToken is null (direct route)', async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const { observation } = await runGet({
+      localRef: PULL_REQUEST_REF,
+      routingToken: null,
+      respond: (request) => {
+        const pathname = new URL(request.url).pathname;
+        if (pathname === '/repositories/4210' || pathname === '/repositories/4210/pulls/1284') {
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          return new Promise((resolve) => {
+            setTimeout(() => {
+              inFlight -= 1;
+              resolve({
+                status: 200,
+                body: pathname === '/repositories/4210' ? GITHUB_REPOSITORY_RESPONSE : GITHUB_PULL_REQUEST_RESPONSE,
+              });
+            }, 15);
+          });
+        }
+        if (pathname === '/graphql') return githubChecksBatchResponse(request);
+        return undefined;
+      },
+    });
+    expect(observation.kind).toBe('present');
+    expect(maxInFlight).toBe(2);
   });
 });

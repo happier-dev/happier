@@ -1,0 +1,111 @@
+import * as React from 'react';
+import type { PluginSurfaceTarget } from '@happier-dev/plugin-sdk/ui';
+import { normalizePluginUiSubPathV1, PluginUiDestinationReferenceV1Schema } from '@happier-dev/protocol/plugins/ui';
+
+import { useAppShellPluginUiPageProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { useLocalSearchParams } from '@/components/appShell/workspace/destinationRoute';
+import { PluginPageContent } from '@/components/plugins/pages/PluginPageContent';
+import { usePluginPageCatalogActivationHandler, usePluginPageDestinationHandler } from '@/components/plugins/pages/pluginPageNavigation';
+import { buildPluginPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
+import { resolvePluginPageForRoute, usePluginPages } from '@/components/plugins/pages/pluginPages';
+import {
+    PluginSurfaceDestinationNavigationBindingProvider,
+    usePluginSurfaceDestinationNavigationBindingForScope,
+    useRegisterPluginSurfaceDestinationNavigationOwner,
+} from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
+import { isBundledEnvironmentDatabasePlacement } from '@/components/plugins/surfaces/pluginSurfaceExecutionOrigin';
+import { PluginSurfacePlacementHost } from '@/components/plugins/surfaces';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { t } from '@/text';
+import { usePreferredLanguage } from '@/text/usePreferredLanguage';
+import { selectDeploymentEnvironmentPluginPagePlacements } from './deploymentEnvironmentPluginPageNavigation';
+
+type EnvironmentTarget = Extract<PluginSurfaceTarget, { kind: 'deploymentEnvironment' }>;
+
+type EnvironmentPageScope = Readonly<{
+    target: EnvironmentTarget | null;
+    lifetime: ServerAccountScopeLifetime | null;
+    targetPluginIdsKey: string;
+}>;
+
+export function useDeploymentEnvironmentPluginPages({ target, lifetime, targetPluginIdsKey }: EnvironmentPageScope) {
+    const projection = useAppShellPluginUiPageProjection();
+    const locale = usePreferredLanguage();
+    const localize = usePluginLocalizedTextResolver({ locale, projection: projection.pluginUiProjection });
+    const account = projection.accountLifetime;
+    const sameAccount = account?.isCurrent() === true && lifetime?.isCurrent() === true && target !== null
+        && account.scope.accountId === lifetime.scope.accountId
+        && areServerProfileIdentifiersEquivalent(account.scope.serverId, target.serverId);
+    const placements = React.useMemo(() => {
+        if (!sameAccount) return [];
+        return selectDeploymentEnvironmentPluginPagePlacements(projection.pluginUiProjection, new Set(targetPluginIdsKey.split('\n')));
+    }, [sameAccount, targetPluginIdsKey, projection.pluginUiProjection]);
+    const pages = usePluginPages({ target, placements, localize });
+    const handler = usePluginPageDestinationHandler({ pages });
+    const owner = React.useMemo(() => ({ container: 'appPage' as const, handler, openWindow: handler }), [handler]);
+    const binding = usePluginSurfaceDestinationNavigationBindingForScope({
+        targetKind: 'deploymentEnvironment', placements, accountLifetime: sameAccount ? account : null,
+        projection: projection.pluginUiProjection,
+    });
+    useRegisterPluginSurfaceDestinationNavigationOwner(owner, binding);
+    return { projection, pages, binding };
+}
+
+export function useSelectedDeploymentEnvironmentPluginPage() {
+    const params = useLocalSearchParams<Record<string, string | string[] | undefined>>();
+    const selected = PluginUiDestinationReferenceV1Schema.safeParse({
+        pluginId: params.deploymentPlugin, localId: params.deploymentPluginPage,
+    });
+    const subPath = typeof params.deploymentPluginPath === 'string'
+        ? normalizePluginUiSubPathV1(params.deploymentPluginPath) : '';
+    const view = typeof params.deploymentPluginView === 'string' ? params.deploymentPluginView : null;
+    return { destination: selected.success ? selected.data : null, subPath, view };
+}
+
+export function DeploymentEnvironmentSelectedPluginPage(props: Readonly<{
+    target: EnvironmentTarget;
+    lifetime: ServerAccountScopeLifetime;
+    catalog: ReturnType<typeof useDeploymentEnvironmentPluginPages>;
+    selection: ReturnType<typeof useSelectedDeploymentEnvironmentPluginPage>;
+    page: NonNullable<ReturnType<typeof resolvePluginPageForRoute>>;
+}>): React.ReactElement {
+    const { target, lifetime, catalog: { projection, pages, binding }, selection: { subPath, view }, page } = props;
+    const routePathFor = React.useCallback((path: string, selectedView: string | null) => buildPluginPageRoutePath({
+        ...target, pluginId: page.pluginId, localId: page.localId, subPath: path, view: selectedView,
+    }), [target, page.pluginId, page.localId]);
+    return <PluginSurfaceDestinationNavigationBindingProvider binding={binding}>
+        <PluginPageContent {...{ page, projection, subPath }}
+            deploymentEnvironment={target} isHostCurrent={lifetime.isCurrent}
+            views={pages} initialView={view} pluginId={page.pluginId} localId={page.localId}
+            routePathFor={routePathFor} />
+    </PluginSurfaceDestinationNavigationBindingProvider>;
+}
+
+export function DeploymentEnvironmentPluginPages({ target, lifetime, catalog }: Readonly<{
+    target: EnvironmentTarget;
+    lifetime: ServerAccountScopeLifetime;
+    catalog: ReturnType<typeof useDeploymentEnvironmentPluginPages>;
+}>): React.ReactElement {
+    const { projection, pages } = catalog;
+    const openPage = usePluginPageCatalogActivationHandler();
+    return <PluginSurfaceFocusEligibilityProvider active>
+        {pages.filter(page => !isBundledEnvironmentDatabasePlacement(page.pluginId, page.placement)).map(page => <ItemGroup key={page.id} title={page.label} description={page.description}
+            action={<SectionActionButton testID={`environment-plugin-page-expand:${page.id}`}
+                title={t('common.expand')} destination onPress={() => openPage(page)} />}>
+            <PluginSurfacePlacementHost
+                placement={page.placement}
+                deploymentEnvironment={target}
+                serverId={target.serverId}
+                platform={projection.platform}
+                pluginUiProjection={projection.pluginUiProjection}
+                isHostCurrent={lifetime.isCurrent}
+                projectionInteractionEnabled={projection.phase === 'current' && projection.interactionEnabled}
+            />
+        </ItemGroup>)}
+    </PluginSurfaceFocusEligibilityProvider>;
+}

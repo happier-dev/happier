@@ -1,9 +1,85 @@
-import { describe, expect, it } from 'vitest';
-import { INSTALLABLES_CATALOG, type PluginProjectionV2 } from '@happier-dev/protocol';
+import { describe, expect, it, vi } from 'vitest';
+import {
+    AZ_INSTALLABLE_DESCRIPTOR,
+    COMPUTER_AGENT_DESKTOP_INSTALLABLE_DESCRIPTOR,
+    COMPUTER_CUA_DRIVER_INSTALLABLE_DESCRIPTOR,
+    INSTALLABLES_CATALOG,
+    LOCAL_VOICE_RUNTIME_INSTALLABLE_DESCRIPTOR,
+    projectInstallableContribution,
+} from '@happier-dev/protocol/installables';
+import { type PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
 import { getInstallablesRegistryEntries } from './installablesRegistry';
 
 describe('getInstallablesRegistryEntries', () => {
+    it('uses the selected contribution capability even when its key matches a released installable', () => {
+        const [entry] = getInstallablesRegistryEntries({ projectedInstallables: [{
+            id: 'selected-runtime',
+            key: 'codex-acp',
+            capabilityId: 'dep.selected-runtime',
+            sourceKind: 'github_release_binary',
+            display: { name: 'Selected runtime' },
+            defaultPolicy: { autoInstallWhenNeeded: false, autoUpdateMode: 'notify' },
+            experimental: false,
+        }] });
+        if (!entry) throw new Error('Missing selected runtime');
+        const data = { installed: true, installedVersion: '1.0.0', sourceKind: 'github_release_binary', lastInstallLogPath: null, lastBackgroundUpdateCheckAtMs: null };
+        const result = { ok: true, checkedAt: 1, data } as const;
+        expect(entry.getDetectResult({ 'dep.selected-runtime': result })).toBe(result);
+        expect(entry.getStatus({ 'dep.selected-runtime': result })).toBe(data);
+        expect(entry.buildLatestVersionDetectRequest()).toEqual({ requests: [{
+            id: 'dep.selected-runtime', params: { includeLatestVersion: true, onlyIfInstalled: true },
+        }] });
+    });
+
+    it.each([
+        AZ_INSTALLABLE_DESCRIPTOR,
+        COMPUTER_AGENT_DESKTOP_INSTALLABLE_DESCRIPTOR,
+        COMPUTER_CUA_DRIVER_INSTALLABLE_DESCRIPTOR,
+        LOCAL_VOICE_RUNTIME_INSTALLABLE_DESCRIPTOR,
+    ])('retains descriptor-owned presentation for $key in the catalog fallback', (descriptor) => {
+        const entry = getInstallablesRegistryEntries().find((candidate) => candidate.key === descriptor.key);
+        expect(entry).toMatchObject({
+            title: descriptor.display.name,
+            subtitle: descriptor.display.subtitle ?? descriptor.description,
+            iconName: descriptor.ui?.iconName ?? 'terminal',
+            setupUrl: descriptor.ui?.setupUrl ?? null,
+        });
+    });
+
+    it('uses the descriptor purpose when a projected tool has no separate subtitle', () => {
+        const descriptor = COMPUTER_AGENT_DESKTOP_INSTALLABLE_DESCRIPTOR;
+        const entries = getInstallablesRegistryEntries({ projectedInstallables: [projectInstallableContribution({
+            owner: { provenance: 'built_in', ownerId: 'happier.core' },
+            descriptor,
+        })] });
+        expect(entries[0]?.subtitle).toBe(descriptor.description);
+    });
+
+    it('refreshes a carried-forward version check using its own timestamp', () => {
+        const now = new Date('2026-02-08T00:00:00.000Z').getTime();
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+        try {
+            const entry = getInstallablesRegistryEntries().find(candidate => candidate.key === AZ_INSTALLABLE_DESCRIPTOR.key);
+            if (!entry) throw new Error('Missing declared installable');
+            expect(entry.shouldPrefetchLatestVersion({
+                requireExistingResult: true,
+                result: { ok: true, checkedAt: now, data: {} },
+                data: {
+                    installed: true,
+                    installedVersion: '1.0.0',
+                    sourceKind: 'manual_only',
+                    lastInstallLogPath: null,
+                    lastBackgroundUpdateCheckAtMs: null,
+                    latestVersionCheck: {
+                        ok: true, latestVersion: '1.0.1', label: 'v1.0.1',
+                        checkedAt: now - 2 * 24 * 60 * 60 * 1000,
+                    },
+                },
+            })).toBe(true);
+        } finally { clock.mockRestore(); }
+    });
+
     it.each(['local-embeddings', 'local-voice-runtime', 'difftastic'] as const)('exposes %s for offline preinstallation without version polling', (key) => {
         const entry = getInstallablesRegistryEntries().find((candidate) => candidate.key === key);
         expect(entry).toBeDefined();
@@ -101,8 +177,6 @@ describe('getInstallablesRegistryEntries', () => {
                 installedPackagesById: {},
                 agentsById: {},
                 actionsById: {},
-                toolsById: {},
-                commandsById: {},
                 resourcesById: {},
                 settingsById: {},
                 diagnostics: [],
@@ -143,7 +217,8 @@ describe('getInstallablesRegistryEntries', () => {
             capabilityId: 'dep.acme-tool',
             title: 'Acme Tool',
             subtitle: 'Tools for Acme workspaces',
-            iconName: 'hammer-outline',
+            // A token the app ships no glyph for still draws a mark: the generic tool glyph.
+            iconName: 'terminal',
             setupUrl: 'https://docs.acme.test/tool/setup',
             installLabels: {
                 install: 'Install',

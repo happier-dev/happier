@@ -40,8 +40,7 @@ test('preserved Android submit uses dependency-free canonical app identity and s
     '--release-notes-json', notes, '--source-sha', sourceSha, '--release-id', 'r1', '--app-version', '1.2.3',
     '--dry-run', '--secrets-source', 'env',
   ], { cwd: repoRoot, env: { ...process.env, CI: 'true', EXPO_TOKEN: '', GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: credentialJson, HAPPIER_EXPO_SUBMIT_APP_ENV: '' }, encoding: 'utf8' });
-  assert.ok(out.includes(`(cwd: ${workspace})`));
-  assert.ok(out.includes(`--path ${aab}`));
+  assert.ok(out.includes(`skipping local artifact validation: ${aab}`));
   assert.doesNotMatch(out, /--latest/);
-  assert.match(out, /Google Play production publication: package=dev\.happier\.app versionCode=<from-exact-artifact> /);
+  assert.match(out, /Google Play direct AAB production publication: package=dev\.happier\.app versionCode=<from-exact-artifact> /);
 });

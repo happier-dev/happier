@@ -16,17 +16,25 @@
  *   3. `openStep` wins over `onSelect`; the type-level discriminated union
  *      already enforces mutual exclusion, but the runtime check matches the
  *      type contract for safety.
- *   4. Otherwise: invoke the option-level `onSelect` first, then bubble to
+ *   4. A collapsible section's disclosure row only toggles its section.
+ *   5. Otherwise: invoke the option-level `onSelect` first, then bubble to
  *      the orchestrator's top-level `onSelect`. The order is observable —
  *      consumers rely on the option-level callback to mutate state before the
  *      orchestrator's `onSelect` reads it.
  */
 
-import type { SelectionListOption, SelectionListStep } from './_types';
+import type { GestureResponderEvent } from 'react-native';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import type { CurrentUiContextCommandInvocation } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import type { SelectionListOption, SelectionListProps, SelectionListStep } from './_types';
+import { readSelectionListSectionDisclosureSectionId } from './selectionListSectionDisclosure';
 
 export type ActivateSelectionListRowArgs = Readonly<{
     option: SelectionListOption;
-    onSelect: (id: string, option: SelectionListOption) => void;
+    event?: GestureResponderEvent;
+    onSelect: SelectionListProps['onSelect'];
+    context?: ActionExecutorContext;
+    invocation?: CurrentUiContextCommandInvocation;
     onPushStep: (step: SelectionListStep) => void;
     /**
      * Invoked instead of select/navigate when the option declares
@@ -37,17 +45,29 @@ export type ActivateSelectionListRowArgs = Readonly<{
     onRequiresInput?: () => void;
 }>;
 
-export function activateSelectionListRow(args: ActivateSelectionListRowArgs): void {
+export function activateSelectionListRow(args: ActivateSelectionListRowArgs) {
     const { option, onSelect, onPushStep, onRequiresInput } = args;
-    if (option.disabled === true) return;
+    if (option.disabled === true) return false;
     if (option.requiresInputValue === true) {
         onRequiresInput?.();
-        return;
+        return true;
     }
     if (option.openStep !== undefined) {
         onPushStep(option.openStep);
-        return;
+        return true;
     }
-    option.onSelect?.();
-    onSelect(option.id, option);
+    // A collapsible section's own row (synthesized by the list) opens or closes it; no consumer value was picked.
+    if (readSelectionListSectionDisclosureSectionId(option.id) !== null) {
+        option.onSelect?.(args.event);
+        return true;
+    }
+    if (args.context || args.invocation) {
+        option.onSelect?.(args.event, args.context, args.invocation);
+        const result = onSelect(option.id, option, args.context, args.invocation);
+        if (result instanceof Promise) return result;
+    } else {
+        option.onSelect?.(args.event);
+        onSelect(option.id, option);
+    }
+    return true;
 }

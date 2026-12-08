@@ -1,6 +1,8 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { projectAutomationSubjectStructuralV1 } from './automationSubjectV1.js';
+import { z } from '../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
+import type { JsonValue } from '../json/strictJsonValue.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 
 import {
@@ -36,6 +38,12 @@ import {
 export const AUTOMATION_TRIGGER_DEFINITION_ACCOUNT_SCOPED_BLOB_KIND_V1 =
   'automation_trigger_definition' as const;
 
+/** The private-content owner distinguishes matching Actions from reference-only consent. */
+export function automationTriggerHasPrivateDefinitionV1(trigger: Readonly<{ kind: string; consentFor?: unknown }>): boolean {
+  return trigger.kind === 'sessionLifecycle' || trigger.kind === 'pluginEvent' || trigger.kind === 'prComment' || trigger.kind === 'ciFailed'
+    || trigger.kind === 'action' && trigger.consentFor === undefined;
+}
+
 /**
  * Durable private definition binding. Event routing identity remains public on its
  * AutomationTrigger row; PR selectors need only the common identity tuple. This
@@ -48,6 +56,8 @@ const AutomationTriggerDefinitionBindingBaseV1Schema = lazyZodSchema(() => z.str
   triggerRevision: AutomationTriggerRevisionSchema,
 }));
 export const AutomationTriggerDefinitionBindingV1Schema = lazyZodSchema(() => z.discriminatedUnion('triggerKind', [
+  z.strictObject({ ...AutomationTriggerDefinitionBindingBaseV1Schema.shape, triggerKind: z.literal('action') }),
+  z.strictObject({ ...AutomationTriggerDefinitionBindingBaseV1Schema.shape, triggerKind: z.literal('sessionLifecycle') }),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(AutomationTriggerDefinitionBindingBaseV1Schema, {
     triggerKind: z.literal('pluginEvent'),
     eventRef: asProtocolZod(AutomationQualifiedPluginContributionRefV1Schema),
@@ -60,6 +70,25 @@ export type AutomationTriggerDefinitionBindingV1 = z.infer<
   typeof AutomationTriggerDefinitionBindingV1Schema
 >;
 
+/** The private payload compared before sealing and persisted by the Event writer. */
+export function createAutomationPluginEventTriggerDefinitionV1(
+  definition: AutomationPluginEventDefinitionTrigger,
+): AutomationEventTriggerDefinitionStoredPayloadV1 {
+  return {
+    v: 1,
+    ...(definition.automationDisplay === undefined ? {} : { automationDisplay: definition.automationDisplay }),
+    ...(definition.subject === undefined ? {} : { subject: definition.subject }),
+    sourceInstanceId: definition.sourceInstanceId,
+    ...(definition.observationTransport.kind === 'durablePush' ? {
+      webhookRoutingSourceInstanceId: definition.observationTransport.webhookRoutingSourceInstanceId,
+    } : {}),
+    sourceConfig: definition.sourceConfig,
+    displayLabel: definition.displayLabel,
+    filter: definition.filter,
+    maximumObservationAgeMs: definition.maximumObservationAgeMs,
+  };
+}
+
 /** Canonical mapping from caller-owned Event facts to a revision-bound private definition. */
 export function sealAutomationPluginEventTriggerInputV1(params: Readonly<{
   binding: Extract<AutomationTriggerDefinitionBindingV1, { triggerKind: 'pluginEvent' }>;
@@ -70,20 +99,11 @@ export function sealAutomationPluginEventTriggerInputV1(params: Readonly<{
   }>) => AutomationEncryptedTriggerDefinitionEnvelopeV1;
 }>): AutomationPluginEventEncryptedDefinitionTrigger & Readonly<{ enabled: boolean }> {
   const definition = params.trigger;
-  const storedDefinition: AutomationEventTriggerDefinitionStoredPayloadV1 = {
-    v: 1,
-    sourceInstanceId: definition.sourceInstanceId,
-    ...(definition.observationTransport.kind === 'durablePush' ? {
-      webhookRoutingSourceInstanceId: definition.observationTransport.webhookRoutingSourceInstanceId,
-    } : {}),
-    sourceConfig: definition.sourceConfig,
-    displayLabel: definition.displayLabel,
-    filter: definition.filter,
-    maximumObservationAgeMs: definition.maximumObservationAgeMs,
-  };
+  const storedDefinition = createAutomationPluginEventTriggerDefinitionV1(definition);
   return {
     kind: 'pluginEvent',
     enabled: definition.enabled,
+    ...projectAutomationSubjectStructuralV1(definition.subject),
     eventRef: definition.eventRef,
     sourceSelectorId: params.binding.sourceSelectorId,
     sourceContractVersion: definition.sourceContractVersion,
@@ -197,7 +217,7 @@ export function validateAutomationTriggerDefinitionStoredEnvelopeOuterForModeV1(
 
 export function sealAutomationTriggerDefinitionStoredEnvelopeV1(params: Readonly<{
   binding: AutomationTriggerDefinitionBindingV1;
-  definition: PluginJsonValueV2;
+  definition: JsonValue;
 }> & AutomationTriggerDefinitionStoredEnvelopeSealModeV1): AutomationStoredContentEnvelopeV1 {
   const payload = AutomationTriggerDefinitionStoredPayloadV1Schema.parse({
     v: 1,
@@ -210,6 +230,7 @@ export function sealAutomationTriggerDefinitionStoredEnvelopeV1(params: Readonly
   return AutomationStoredContentEnvelopeV1Schema.parse({
     t: 'encrypted',
     c: sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: AUTOMATION_TRIGGER_DEFINITION_ACCOUNT_SCOPED_BLOB_KIND_V1,
       material: params.material,
       payload,

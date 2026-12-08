@@ -1,4 +1,4 @@
-import { AGENTS } from '@/agent/catalog/registry';
+import { readCurrentCatalogHook } from '@/agent/catalog/runtimeEntry';
 import { resolveCatalogAgentId } from '@/agent/catalog/resolution';
 import type { CatalogAgentId } from '@/agent/catalog/types';
 
@@ -17,7 +17,7 @@ export async function resolveAgentNativeSessionLogPathForAgent(
   input: Readonly<{ vendorResumeId: string }>,
 ): Promise<string | null> {
   const catalogId = resolveCatalogAgentId(agentId);
-  const entry = catalogId ? AGENTS[catalogId] ?? null : null;
-  if (!entry?.resolveAgentNativeSessionLogPath) return null;
-  return await entry.resolveAgentNativeSessionLogPath(input) ?? null;
+  return catalogId
+    ? await readCurrentCatalogHook(catalogId, (entry) => entry.resolveAgentNativeSessionLogPath?.(input) ?? null)
+    : null;
 }

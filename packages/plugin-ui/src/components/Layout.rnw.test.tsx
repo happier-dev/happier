@@ -5,7 +5,10 @@ import { mountThroughReactNativeWeb } from '../rnwMount.testSupport.js';
 import { createHostApiStub, createSurfaceContext } from '../surfaceFixture.testSupport.js';
 import { PluginUiProvider } from './PluginUiProvider.js';
 import { Button } from './Button.js';
+import { Action } from './Action.js';
+import { PluginUiPresentationHostProviderInternal, type PluginUiPresentationHost } from '../presentationHost/context.js';
 import { ListDetailLayout, Row, Screen, ScrollArea, Stack } from './Layout.js';
+import { hitAreaClippingAncestors } from '../presentation/interaction/hitArea.testSupport.js';
 
 /**
  * React Native Web keeps a node's layout observer callback on the host element
@@ -60,6 +63,31 @@ describe('plugin-ui semantic layout', () => {
       expect(handle.getAttribute('aria-valuenow')).toBe('420');
       act(() => handle.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })));
       expect(reset).toHaveBeenCalledOnce();
+    } finally { mount.unmount(); }
+  });
+  it('reaches the divider target past the seam over the detail so it never covers the rail\'s trailing controls', async () => {
+    // The edge target sits on the detail side of the seam so it leaves both
+    // the rail's trailing controls and its scrollbar reachable.
+    const mount = mountLayout(
+      <ListDetailLayout testID="panes" listTestID="rail" detailTestID="body"
+        minListWidth={200} minDetailWidth={400} preferredListRatio={0.4}
+        listWidthPx={320} onListWidthChange={() => {}}
+        labels={{ resize: 'Resize collection' }}
+        list={<Stack />} detail={<Button title="Detail action" />} />,
+    );
+    try {
+      const root = mount.container.querySelector('[data-testid="panes"]') as HTMLElement;
+      const measure = Reflect.get(root, DOM_LAYOUT_HANDLER_NAME) as (event: unknown) => void;
+      act(() => measure({ nativeEvent: { layout: { x: 0, y: 0, width: 1000, height: 600 } } }));
+      const handle = mount.container.querySelector('[role="slider"]') as HTMLElement;
+      // Positioned by the layout row, outside the rail's clip, so the part over the detail is hit-tested.
+      expect(handle.parentElement).toBe(root);
+      expect(hitAreaClippingAncestors(handle, root)).toEqual([]);
+      const px = (value: string) => Number.parseFloat(value) || 0;
+      const start = px(handle.style.left) + px(handle.style.marginLeft);
+      const size = Math.max(px(handle.style.width), px(handle.style.minWidth));
+      expect(start).toBe(320);
+      expect(size).toBe(8);
     } finally { mount.unmount(); }
   });
   it('holds the split with an idle detail so the first selection does not reflow the list', async () => {
@@ -222,6 +250,52 @@ describe('plugin-ui semantic layout', () => {
     expect(mount.container.querySelector('[data-testid="screen"]')).not.toBeNull();
     expect(mount.container.querySelector('[data-testid="stack"]')).not.toBeNull();
     expect(mount.container.querySelector('[data-testid="row"]')).not.toBeNull();
+    mount.unmount();
+  });
+
+  it('keeps a button on its own width in a default column and lets a column that asks to stretch fill it', () => {
+    const mount = mountLayout(
+      <Stack testID="default" gap="small">
+        <Button title="Inline action" onPress={() => undefined} />
+      </Stack>,
+    );
+    const slotOf = (container: HTMLElement, id: string) =>
+      container.querySelector(`[data-testid="${id}"] > *`) as HTMLElement;
+    expect(slotOf(mount.container, 'default').getAttribute('role')).not.toBe('button');
+    mount.unmount();
+
+    const stretched = mountLayout(
+      <Stack testID="stretched" gap="small" align="stretch">
+        <Button title="Filling action" onPress={() => undefined} />
+      </Stack>,
+    );
+    expect(slotOf(stretched.container, 'stretched').getAttribute('role')).toBe('button');
+    stretched.unmount();
+  });
+
+  it('keeps a host-drawn Action.Control on its own width in a default column, like any labelled button', () => {
+    // Sentry's Resolve and Archive drew as bars across the pane (QA-ARM-PHONE-1114 sentry-controls-*).
+    const host: PluginUiPresentationHost = {
+      renderMarkdown: () => null, renderCodeBlock: () => null, renderPopover: () => null, renderIcon: () => null,
+      renderActionControl: ({ presentation }) => <Button title={presentation.title} onPress={() => undefined} />,
+    };
+    const context = createSurfaceContext();
+    const hostApi = createHostApiStub(context, {
+      version: () => ({ apiVersion: '1.0.0', wireVersion: 1, methods: ['actionControl'] }),
+      actionControl: async () => ({ dispose() {}, update: async () => {} }),
+    });
+    const mount = mountThroughReactNativeWeb(
+      <PluginUiProvider hostApi={hostApi} context={context}>
+        <PluginUiPresentationHostProviderInternal host={host}>
+          <Stack testID="default" gap="small">
+            <Action.Control action="projects.compute.exec" title="Resolve" controller={{ prepare: () => null, onSettled() {} }} />
+          </Stack>
+        </PluginUiPresentationHostProviderInternal>
+      </PluginUiProvider>,
+    );
+    const slot = mount.container.querySelector('[data-testid="default"] > *') as HTMLElement;
+    expect(slot.textContent).toBe('Resolve');
+    expect(slot.getAttribute('role')).not.toBe('button');
     mount.unmount();
   });
 

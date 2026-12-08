@@ -7,12 +7,16 @@ import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/prompt
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createPromptDoc } from '@/sync/ops/promptLibrary/promptDocs';
 import { resetPromptLibraryCatalogEngineForTests } from '@/sync/engine/settings/promptLibraryCatalogEngine';
-import { resetPromptLibraryCatalogSnapshotsForTests } from '@/sync/store/settings/promptLibraryCatalogSnapshot';
+import { beginPromptLibraryCatalogRowsLoad, getPromptLibraryCatalogValue, resetPromptLibraryCatalogSnapshotsForTests } from '@/sync/store/settings/promptLibraryCatalogSnapshot';
 import { sealArtifactPrivateRevisionMetadata } from '@/sync/domains/artifacts/accountArtifactEnvelope';
-import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { storage } from '@/sync/domains/state/storage';
+import { decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol';
 import type { PromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { PromptDocEditorScreen } from './PromptDocEditorScreen';
 import { PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { MarkdownCodeEditorField } from '@/components/ui/markdown/editor/MarkdownCodeEditorField';
 const navigation = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), back: vi.fn(), preventRemove: false }));
 const modal = vi.hoisted(() => ({ alert: vi.fn() }));
 
@@ -47,7 +51,9 @@ let fixture: Awaited<ReturnType<typeof createPlainArtifactHomeFixture>> | undefi
 let catalog = createPromptLibraryCatalogBoundary();
 // The browser-hosted Monaco adapter is a platform boundary. With no installed
 // Monaco API it uses its real text-input fallback; draft/save logic stays real.
-beforeEach(async () => { await loadSyncSingletonForTests(); vi.stubGlobal('window', {}); navigation.push.mockClear(); navigation.replace.mockClear(); navigation.back.mockClear(); navigation.preventRemove = false; modal.alert.mockClear(); });
+// The editor's draft, guard and save logic is driven through the raw source boundary: the person's own
+// "Markdown opens as: Raw" preference selects it (Markdown opens in Rich by default).
+beforeEach(async () => { await loadSyncSingletonForTests(); storage.setState((state) => ({ settings: { ...state.settings, markdownDefaultEditMode: 'raw' } })); vi.stubGlobal('window', {}); navigation.push.mockClear(); navigation.replace.mockClear(); navigation.back.mockClear(); navigation.preventRemove = false; modal.alert.mockClear(); });
 afterEach(async () => {
   resetPromptLibraryCatalogEngineForTests();
   resetPromptLibraryCatalogSnapshotsForTests();
@@ -61,6 +67,177 @@ async function home(records: readonly PromptLibraryRecordV1[] = []) {
 }
 
 describe('PromptDocEditorScreen', () => {
+  it('explains a refused save and retains the unsaved prompt', async () => {
+    const f = await home();
+    storage.setState(state => ({ settings: { ...state.settings,
+      actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, actions: { 'prompt_doc.create': { disabledSurfaces: ['ui'] } } }),
+    } }));
+    const screen = await renderScreen(<PromptDocEditorScreen artifactId={null} />);
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId('promptDoc.title')?.props.editable).toBe(true));
+      await act(async () => { screen.changeTextByTestId('promptDoc.title', 'Unsaved instructions'); });
+      await screen.pressByTestIdAsync('promptDoc.save');
+      expect(modal.alert).toHaveBeenCalledWith('common.error', 'actionConfirmations.turnedOffUnnamedMessage');
+      expect(screen.findByTestId('promptDoc.title')?.props.value).toBe('Unsaved instructions');
+      expect(f.boundary.list()).toHaveLength(0);
+      expect(navigation.replace).not.toHaveBeenCalled();
+    } finally { await screen.unmount(); }
+  });
+
+  it('shows a failed document read and retries instead of presenting an editable blank document', async () => {
+    let refusedArtifactId: string | null = null;
+    let readRefused = false;
+    catalog = createPromptLibraryCatalogBoundary();
+    fixture = await createPlainArtifactHomeFixture('https://prompt-doc-read-failure.test', {
+      handleRequest: async (path, init) => {
+        if (refusedArtifactId && path === `/v1/artifacts/${refusedArtifactId}` && (init?.method ?? 'GET') === 'GET') {
+          readRefused = true;
+          return Response.json({ error: 'not_found' }, { status: 404 });
+        }
+        return catalog.handle(path, init);
+      },
+    });
+    const id = await createPromptDoc({ title: 'Saved instructions', markdown: 'Keep this content.' });
+    refusedArtifactId = id;
+    const screen = await renderScreen(<PromptDocEditorScreen artifactId={id} />);
+    await vi.waitFor(() => expect(readRefused).toBe(true));
+    await vi.waitFor(() => expect(screen.findByTestId('promptDoc.readFailed')).not.toBeNull());
+    expect(screen.findByTestId('promptDoc.title')).toBeNull();
+    expect(screen.findByTestId('promptDoc.editor')).toBeNull();
+    expect(screen.findByTestId('promptDoc.save')?.props.disabled).toBe(true);
+    refusedArtifactId = null;
+    await act(async () => { screen.findByType(SurfaceStateCard).props.action.onPress(); });
+    await vi.waitFor(() => expect(screen.findByTestId('promptDoc.title')?.props.value).toBe('Saved instructions'));
+    expect(screen.findByType(MarkdownCodeEditorField).props.value).toBe('Keep this content.');
+    expect(screen.findByTestId('promptDoc.readFailed')).toBeNull();
+  });
+
+  it('opens a new empty document without a read error', async () => {
+    await home();
+    const screen = await renderScreen(<PromptDocEditorScreen artifactId={null} />);
+    await vi.waitFor(() => expect(screen.findByTestId('promptDoc.title')?.props.editable).toBe(true));
+    expect(screen.findByTestId('promptDoc.title')?.props.value).toBe('');
+    expect(screen.findByType(MarkdownCodeEditorField).props.value).toBe('');
+    expect(screen.findByTestId('promptDoc.readFailed')).toBeNull();
+  });
+
+  it('exports the saved Markdown through the editor menu without changing its unsaved draft', async () => {
+    const f = await home();
+    const markdown = '# Saved instructions\n\nReview the change.\n';
+    const id = await createPromptDoc({ title: 'Review instructions', markdown });
+    const screen = await renderScreen(<PromptDocEditorScreen artifactId={id} />);
+    await vi.waitFor(async () => { await flushHookEffects(); expect(screen.findByTestId('promptDoc.title')?.props.value).toBe('Review instructions'); });
+    await act(async () => { screen.changeTextByTestId('promptDoc.title', 'Unsaved title'); });
+    const blobs: Blob[] = [];
+    const downloaded: string[] = [];
+    const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockImplementation(blob => { blobs.push(blob as Blob); return 'blob:prompt'; });
+    const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    vi.stubGlobal('document', { body: { appendChild() {} }, createElement: () => {
+      const anchor = { download: '', style: {}, remove() {}, click() { downloaded.push(anchor.download); } };
+      return anchor;
+    } });
+    try {
+      const menu = screen.findByType(PageHeaderMenu).props.actions as readonly PageHeaderMenuAction[];
+      const exportAction = menu.find(action => action.id === 'export');
+      expect(exportAction).toBeDefined();
+      await act(async () => { await exportAction!.onSelect(); });
+      expect(downloaded).toEqual(['Review instructions.md']);
+      expect(await blobs[0]?.text()).toBe(markdown);
+      expect(screen.findByTestId('promptDoc.title')?.props.value).toBe('Unsaved title');
+      expect(f.boundary.list()).toHaveLength(1);
+      expect(modal.alert).not.toHaveBeenCalled();
+    } finally {
+      createObjectURL.mockRestore();
+      revokeObjectURL.mockRestore();
+    }
+  });
+  it.each(['unavailable', 'stale'] as const)('saves a new unfiled document with a %s folder catalog', async state => {
+    const f = state === 'stale' ? await home() : await createPlainArtifactHomeFixture('https://prompt-editor-folder-outage.test', {
+      handleRequest: async (path, init) => path.startsWith('/v1/account/entity-rows/prompt-library')
+        ? Response.json({ error: 'unavailable' }, { status: 503 }) : catalog.handle(path, init),
+    });
+    fixture = f;
+    const screen = await renderScreen(<PromptDocEditorScreen artifactId={null} />);
+    await vi.waitFor(() => expect(screen.findByTestId('promptDoc.title')?.props.editable).toBe(true));
+    if (state === 'stale') {
+      await vi.waitFor(() => expect(screen.findByTestId('promptDoc.folderName')?.props.editable).toBe(true));
+      await act(async () => {
+        screen.changeTextByTestId('promptDoc.folderName', '  ');
+        screen.changeTextByTestId('promptDoc.tags', ', ');
+        beginPromptLibraryCatalogRowsLoad(storage.getState().profileScope!, ['folders']);
+      });
+    } else {
+      await vi.waitFor(() => expect(getPromptLibraryCatalogValue(storage.getState().profileScope, 'folders').status).toBe('unavailable'));
+    }
+    expect(screen.findByTestId('promptDoc.folderName')?.props.editable).toBe(false);
+    expect(screen.findByTestId('promptDoc.tags')?.props.editable).toBe(false);
+    await act(async () => { screen.changeTextByTestId('promptDoc.title', 'Unfiled draft'); });
+    expect(screen.findByTestId('promptDoc.save')?.props.disabled).toBe(false);
+    await screen.pressByTestIdAsync('promptDoc.save');
+    await vi.waitFor(() => expect(f.boundary.list()).toHaveLength(1));
+    expect(JSON.parse(f.boundary.readPlainBody(f.boundary.list()[0].id)!)).toMatchObject({ markdown: '' });
+    expect(navigation.replace).toHaveBeenCalled();
+    expect(modal.alert).not.toHaveBeenCalled();
+  });
+
+  it.each(['folderName', 'tags'] as const)('visibly refuses a retained %s draft while its catalog is stale', async field => {
+    const f = await home();
+    const screen = await renderScreen(<PromptDocEditorScreen artifactId={null} />);
+    await vi.waitFor(() => expect(screen.findByTestId(`promptDoc.${field}`)?.props.editable).toBe(true));
+    await act(async () => {
+      screen.changeTextByTestId('promptDoc.title', 'Placed draft');
+      screen.changeTextByTestId(`promptDoc.${field}`, 'Keep placement');
+      beginPromptLibraryCatalogRowsLoad(storage.getState().profileScope!, ['folders']);
+    });
+    expect(screen.findByTestId(`promptDoc.${field}`)?.props.editable).toBe(false);
+    await screen.pressByTestIdAsync('promptDoc.save');
+    expect(modal.alert).toHaveBeenCalledWith('common.error', 'promptLibrary.saveError');
+    expect(f.boundary.list()).toHaveLength(0);
+    expect(screen.findByTestId(`promptDoc.${field}`)?.props.value).toBe('Keep placement');
+    expect(navigation.replace).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('preserves existing placement during refresh when its clearing draft is %s', async clearPlacement => {
+    const f = await home([{ key: 'folders', value: { v: 1, folders: [{ id: 'ops', name: 'Ops' }] } }]);
+    const id = await createPromptDoc({ title: 'Filed prompt', markdown: 'Saved content', folderId: 'ops' });
+    const screen = await renderScreen(<PromptDocEditorScreen artifactId={id} />);
+    await vi.waitFor(() => expect(screen.findByTestId('promptDoc.folderName')?.props.value).toBe('Ops'));
+    await act(async () => {
+      if (clearPlacement) screen.changeTextByTestId('promptDoc.folderName', '');
+      else screen.changeTextByTestId('promptDoc.title', 'Content-only edit');
+      beginPromptLibraryCatalogRowsLoad(storage.getState().profileScope!, ['folders']);
+    });
+    await screen.pressByTestIdAsync('promptDoc.save');
+    if (clearPlacement) {
+      expect(modal.alert).toHaveBeenCalledWith('common.error', 'promptLibrary.saveError');
+      expect(screen.findByTestId('promptDoc.folderName')?.props.value).toBe('');
+    } else {
+      expect(modal.alert).not.toHaveBeenCalled();
+      expect(decodePlainArtifactStoredContent(f.boundary.read(id)!.header)).toMatchObject({ title: 'Content-only edit' });
+    }
+    expect(catalog.read('folders')).toMatchObject({ value: { artifactHeadersById: { [id]: { folderId: 'ops' } } } });
+    expect(JSON.parse(f.boundary.readPlainBody(id)!)).toMatchObject({ markdown: 'Saved content' });
+  });
+
+  it('refuses an unconfirmed editor snapshot while preserving the prompt draft and saved bytes', async () => {
+    const f = await home();
+    const id = await createPromptDoc({ title: 'Instructions', markdown: 'Saved markdown' });
+    const screen = await renderScreen(<PromptDocEditorScreen artifactId={id} />);
+    await vi.waitFor(async () => { await flushHookEffects(); expect(screen.findByTestId('promptDoc.title')?.props.value).toBe('Instructions'); });
+    await act(async () => { screen.changeTextByTestId('promptDoc.title', 'Draft title'); });
+    const { MarkdownCodeEditorField } = await import('@/components/ui/markdown/editor/MarkdownCodeEditorField');
+    const handle = screen.findByType(MarkdownCodeEditorField).props.editorRef.current;
+    const flush = vi.spyOn(handle, 'flushPendingChange').mockRejectedValueOnce(new Error('snapshot_unconfirmed'));
+    try {
+      await screen.pressByTestIdAsync('promptDoc.save');
+      expect(modal.alert).toHaveBeenCalledWith('common.error', 'promptLibrary.saveError');
+      expect(screen.findByTestId('promptDoc.title')?.props.value).toBe('Draft title');
+      expect(JSON.parse(f.boundary.readPlainBody(id)!)).toMatchObject({ markdown: 'Saved markdown' });
+      expect(navigation.replace).not.toHaveBeenCalled();
+      expect(navigation.back).not.toHaveBeenCalled();
+    } finally { flush.mockRestore(); await screen.unmount(); }
+  });
+
   it('creates a real new draft and opens its saved document without an unsaved-navigation decision', async () => {
     const f = await home();
     const screen = await renderScreen(<PromptDocEditorScreen artifactId={null} />);
@@ -97,7 +274,7 @@ describe('PromptDocEditorScreen', () => {
     expect(screen.findAllByTestId('promptDoc.link.0')).toHaveLength(0);
     expect(screen.findAllByTestId('promptDoc.manageExternalAssets')).toHaveLength(0);
     expect(screen.findAllByType(PageHeaderMenu)[0]?.props.actions.map((action: PageHeaderMenuAction) => action.id))
-      .toEqual(['duplicate', 'delete']);
+      .toEqual(['duplicate', 'export', 'delete']);
     expect(screen.findAll(node => Array.isArray(node.props.meta)
       && node.props.meta.some((fact: Readonly<{ key: string }>) => fact.key === 'exports'))).toHaveLength(0);
     expect(catalog.read('external-links')).toMatchObject({ value: { links: [{ id: 'link', assetTypeId: 'claude.command' }] } });
@@ -198,7 +375,7 @@ describe('PromptDocEditorScreen', () => {
     expect(screen.findByTestId('promptDoc.title')?.props.value).toBe('Retained draft');
     await screen.pressByTestIdAsync('promptDoc.save');
     await vi.waitFor(async () => { await flushHookEffects(); expect(JSON.parse(f.boundary.readPlainBody(id)!)).toMatchObject({ markdown: 'Current' }); });
-    expect(screen.findByTestId('promptDoc.conflict')).toBeFalsy();
+    await vi.waitFor(async () => { await flushHookEffects(); expect(screen.findByTestId('promptDoc.conflict')).toBeFalsy(); });
     expect(modal.alert).not.toHaveBeenCalled();
   });
 });

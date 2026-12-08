@@ -5,6 +5,7 @@ import { useUnistyles } from 'react-native-unistyles';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { CollectionRows } from '@/components/ui/lists/collection/CollectionList';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
@@ -16,10 +17,11 @@ import { useTeamsDirectory } from '@/hooks/teams/useTeamsDirectory';
 import { t } from '@/text';
 
 import { HomeAdministrationSection } from './HomeAdministrationSection';
-import { canInvitePeople, presentHomeInvitePeople } from './HomeInvitePeopleDialog';
+import { homeInvitePeopleAction } from './HomeInvitePeopleDialog';
+import { HomeTeamsDirectoryFailure } from './HomeTeamsDirectoryFailure';
 import type { HomeAdministrationContext } from './homeAdministrationContext';
-import { segmentHomeAdministrationRows } from './homeAdministrationVirtualizedSegments';
-import { TeamCreationPolicyEditor, TeamsVisibilityPolicyEditor } from './HomeTeamsPolicySections';
+import { segmentVirtualizedRows } from '@/components/ui/lists/virtualizedRowSegments';
+import { HomeMemberDefaultsRow, TeamCreationPolicyEditor, TeamsVisibilityPolicyEditor } from './HomeTeamsPolicySections';
 import { homeAdministrationFeaturesPath } from './homeAdministrationRoutes';
 
 type HomeTeamsVirtualizedRow = Readonly<{
@@ -68,7 +70,10 @@ const HomeTeams = React.memo(function HomeTeams(
         // opened, the answer controls whether the affordance remains visible.
         enabled: enabled && showArchived,
     });
-    const archivedRetryable = archived.unavailableHomes.some((home) => home.retryable);
+    const activeFailure = directory.unavailableHomes.find((home) => home.reason !== 'loading');
+    const archivedFailure = archived.unavailableHomes.find((home) => home.reason !== 'loading');
+    const sharedRefusal = activeFailure && !activeFailure.retryable && activeFailure.reason !== 'cursor_expired'
+        && activeFailure.reason === archivedFailure?.reason;
     const archivedLoading = archived.kind === 'loading'
         && archived.unavailableHomes.some((home) => home.reason === 'loading');
     const offerArchived = !showArchived
@@ -99,13 +104,15 @@ const HomeTeams = React.memo(function HomeTeams(
             ));
             return result;
         }
-        // Who creates Teams, and who sees them, head the Teams page (DR-09, lab `hcTeams-A`).
+        // Who creates Teams, and who sees them, head the Teams page (DR-09, lab `hcTeams-A`); the Teams
+        // follow, and what members' new sessions start with closes it as one row that opens its editor.
         add('policies', () => (
             <>
                 <TeamCreationPolicyEditor context={context} />
                 <TeamsVisibilityPolicyEditor context={context} />
             </>
         ));
+        const addMemberDefaults = () => add('member-defaults', () => <HomeMemberDefaultsRow context={context} />);
         if (!mayGovern) {
             add('forbidden', () => (
                 <ItemGroup>
@@ -118,6 +125,7 @@ const HomeTeams = React.memo(function HomeTeams(
                     />
                 </ItemGroup>
             ));
+            addMemberDefaults();
             return result;
         }
 
@@ -133,70 +141,69 @@ const HomeTeams = React.memo(function HomeTeams(
 
         // Still loading only while the Home has not failed to answer; a failed first read is
         // stated inside the section below instead of a spinner that never resolves.
-        const directoryRetryable = directory.unavailableHomes.some((home) => home.retryable);
         if (
             directory.kind === 'loading'
             && directory.rows.length === 0
             && directory.unavailableHomes.every((home) => home.reason === 'loading')
         ) {
             add('loading', () => (
-                <ItemGroup title={t('homeGovernance.teams')} action={createAction}>
+                <ItemGroup surface="none" title={t('homeGovernance.teams')} action={createAction}>
                     <ItemLoadStateRows testID="home-teams-loading" state={{ kind: 'loading' }} rows={3} accessibilityLabel={t('homeGovernance.teams')} />
                 </ItemGroup>
             ));
+            addMemberDefaults();
             return result;
         }
 
-        if (directory.rows.length === 0 && directory.partial) {
-            // The Home could not list its Teams: the section and its create action stay, and the
-            // unknown list says so with its next action, never as an empty Home.
+        // The Home could not list its Teams: the People page's failed-read row, with Retry when
+        // asking again can help and quiet while the page's banner says the Home is unreachable.
+        const openFeatures = context.projection.capabilities.viewAdministration
+            ? () => router.push(homeAdministrationFeaturesPath(serverId) as never)
+            : undefined;
+        const directoryFailure = <HomeTeamsDirectoryFailure testID="home-teams" home={activeFailure}
+            serverIds={serverIds} refresh={directory.refresh} openFeatures={openFeatures} />;
+        const directoryFailed = directory.rows.length === 0 && directory.partial;
+        if (directoryFailed) {
+            // The section and its create action stay; the unknown list is never an empty Home.
             add('unavailable', () => (
-                <ItemGroup
-                    title={t('homeGovernance.teams')}
-                    description={t('homeGovernance.unavailableBody')}
-                    action={createAction}
-                >
-                    <SurfaceStateCard
-                        testID="home-teams-unavailable"
-                        kind="error"
-                        size="line"
-                        title={t('homeGovernance.unavailableTitle')}
-                        action={directoryRetryable
-                            ? { testID: 'home-teams-retry', label: t('homeGovernance.retry'), onPress: directory.refresh }
-                            : undefined}
-                    />
+                <ItemGroup surface="none" title={t('homeGovernance.teams')} action={createAction}>
+                    {directoryFailure}
                 </ItemGroup>
             ));
         } else if (directory.rows.length === 0) {
             add('empty', () => (
-                <ItemGroup title={t('homeGovernance.teams')} action={createAction}>
+                <ItemGroup surface="none" title={t('homeGovernance.teams')} action={createAction}>
                     <SurfaceStateCard testID="home-teams-empty" kind="empty" size="line" title={t('homeGovernance.teamsEmpty')} />
                 </ItemGroup>
             ));
         } else {
-            for (const segment of segmentHomeAdministrationRows(directory.rows, HOME_TEAMS_CHUNK_SIZE)) {
+            for (const segment of segmentVirtualizedRows(directory.rows, HOME_TEAMS_CHUNK_SIZE)) {
                 const chunk = segment.items;
                 const { first, last } = segment;
                 add(`active:${chunk[0]!.address.teamId}`, () => (
-                    <ItemGroup
+                    <ItemGroup surface="none"
                         title={first ? t('homeGovernance.teams') : undefined}
                         action={first ? createAction : undefined}
                         virtualizedSegment={{ first, last }}
                     >
-                        {chunk.map((row) => (
-                            <TeamRow
-                                key={row.address.teamId}
-                                row={row}
-                                showHome={false}
-                                onPress={openTeam}
-                            />
-                        ))}
+                        {/* A browse list lies flat, its rows parted by the one list-row rule across chunks (LISTS-BUILD). */}
+                        <CollectionRows continued={!last}>
+                            {chunk.map((row) => (
+                                <TeamRow
+                                    key={row.address.teamId}
+                                    row={row}
+                                    showHome={false}
+                                    onPress={openTeam}
+                                />
+                            ))}
+                        </CollectionRows>
                     </ItemGroup>
                 ));
             }
         }
 
-        if (offerArchived) {
+        // Archived Teams are a second read of the same Home: not offered under a list it did not send.
+        if (offerArchived && !directoryFailed) {
             add('toggle-archived', () => (
                 // A quiet button under the list, as on a Team's Groups (lab `tsGroups-A`), not a row.
                 <ItemGroup surface="none">
@@ -217,41 +224,41 @@ const HomeTeams = React.memo(function HomeTeams(
         if (showArchived) {
             if (archivedLoading && archived.archivedRows.length === 0) {
                 add('archived-loading', () => (
-                    <ItemGroup title={t('teams.directory.archivedSection')}>
+                    <ItemGroup surface="none" title={t('teams.directory.archivedSection')}>
                         <ItemLoadStateRows testID="home-teams-archived-loading" state={{ kind: 'loading' }} rows={2} accessibilityLabel={t('teams.directory.archivedSection')} />
                     </ItemGroup>
                 ));
             }
-            for (const segment of segmentHomeAdministrationRows(archived.archivedRows, HOME_TEAMS_CHUNK_SIZE)) {
+            for (const segment of segmentVirtualizedRows(archived.archivedRows, HOME_TEAMS_CHUNK_SIZE)) {
                 const chunk = segment.items;
                 const { first, last } = segment;
                 add(`archived:${chunk[0]!.address.teamId}`, () => (
-                    <ItemGroup
+                    <ItemGroup surface="none"
                         title={first ? t('teams.directory.archivedSection') : undefined}
                         virtualizedSegment={{ first, last }}
                     >
-                        {chunk.map((row) => (
-                            <TeamRow
-                                key={`archived:${row.address.teamId}`}
-                                row={row}
-                                showHome={false}
-                                onPress={openTeam}
-                            />
-                        ))}
+                        <CollectionRows continued={!last}>
+                            {chunk.map((row) => (
+                                <TeamRow
+                                    key={`archived:${row.address.teamId}`}
+                                    row={row}
+                                    showHome={false}
+                                    onPress={openTeam}
+                                />
+                            ))}
+                        </CollectionRows>
                     </ItemGroup>
                 ));
             }
-            if (archived.partial && !archivedLoading) {
+            if (archived.partial && !archivedLoading && !sharedRefusal) {
                 add('archived-failure', () => (
-                    <ItemGroup title={archived.archivedRows.length === 0 ? t('teams.directory.archivedSection') : undefined}>
-                        <ItemLoadStateRows
+                    <ItemGroup surface="none" title={archived.archivedRows.length === 0 ? t('teams.directory.archivedSection') : undefined}>
+                        <HomeTeamsDirectoryFailure
                             testID="home-teams-archived"
-                            state={{
-                                kind: 'failed',
-                                reason: t('homeGovernance.unavailableBody'),
-                                onRetry: archivedRetryable ? archived.refresh : undefined,
-                                homeServerIds: [serverId],
-                            }}
+                            home={archivedFailure}
+                            serverIds={serverIds}
+                            refresh={archived.refresh}
+                            openFeatures={openFeatures}
                         />
                     </ItemGroup>
                 ));
@@ -261,13 +268,7 @@ const HomeTeams = React.memo(function HomeTeams(
         if (directory.partial && directory.rows.length > 0) {
             add('retry', () => (
                 <ItemGroup>
-                    <SurfaceStateCard
-                        testID="home-teams-partial"
-                        kind="error"
-                        size="line"
-                        title={t('homeGovernance.unavailableBody')}
-                        action={{ testID: 'home-teams-retry', label: t('homeGovernance.retry'), onPress: directory.refresh }}
-                    />
+                    {directoryFailure}
                 </ItemGroup>
             ));
         } else if (directory.hasMore) {
@@ -279,8 +280,9 @@ const HomeTeams = React.memo(function HomeTeams(
                 </ItemGroup>
             ));
         }
+        addMemberDefaults();
         return result;
-    }, [archived, archivedLoading, archivedRetryable, context, directory, mayGovern, offerArchived, openTeam, router, serverId, showArchived, teamsEnabled, theme.colors.text.secondary]);
+    }, [activeFailure, archived, archivedFailure, archivedLoading, context, directory, mayGovern, offerArchived, openTeam, router, serverId, serverIds, sharedRefusal, showArchived, teamsEnabled, theme.colors.text.secondary]);
 
     const renderRow = React.useCallback(({ item }: Readonly<{ item: HomeTeamsVirtualizedRow }>) => item.render(), []);
 
@@ -309,16 +311,8 @@ export const HomeAdministrationTeamsScreen = React.memo(function HomeAdministrat
             title={t('homeGovernance.teams')}
             description={t('homeGovernance.pages.teams')}
             presentation="virtualized-list"
-            // Teams is where people are admitted, so Invite people is its primary (lab `hcTeams-A`).
-            pageActions={(context) => (canInvitePeople(context)
-                ? {
-                    primaryAction: {
-                        title: t('homeGovernance.invite.action'),
-                        testID: 'home-teams-invite',
-                        onPress: () => { presentHomeInvitePeople({ serverId: context.scope.serverId }); },
-                    },
-                }
-                : {})}
+            // Teams is where people are admitted, so Invite people is its filled primary (lab `hcTeams-A`).
+            pageActions={(context) => ({ primaryAction: homeInvitePeopleAction(context, 'home-teams-invite', 'primary') })}
         >
             {(context, header) => <HomeTeams context={context} header={header} />}
         </HomeAdministrationSection>

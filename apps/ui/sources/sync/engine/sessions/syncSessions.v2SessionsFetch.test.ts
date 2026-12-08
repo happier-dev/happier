@@ -19,14 +19,17 @@ import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetr
 import { HappyError } from '@/utils/errors/errors';
 import {
     createPlainSessionOwnerMetadataEnvelopeV1,
-    encodeV2SessionListCursorV1,
-    projectLegacySessionAccessCapabilitiesV1,
     projectSessionSharedMetadataV1,
-    SessionOwnerMetadataV1Schema,
+    SessionOwnerMetadataV1Schema} from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import {
+    encodeV2SessionListCursorV1,
     V2SessionRecordSchema,
-    type AccountEncryptionCurrentnessResponse,
     type V2SessionRecord,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/sessions/control/contract';
+import {
+    projectLegacySessionAccessCapabilitiesV1} from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import {
+    type AccountEncryptionCurrentnessResponse} from '@happier-dev/protocol/account/encryptionMode';
 
 import {
     buildRenderableFromRowAndCache,
@@ -75,6 +78,45 @@ function fetchWithoutDefaultCurrentness(params: Parameters<typeof fetchAndApplyS
             ? undefined : request(path, init)) } : {}),
     });
 }
+
+it('reads inline Session display without opening compact Sessions that lack a display projection', async () => {
+    const displayRow = buildSessionRow({
+        id: 'shown',
+        encryptionMode: 'plain',
+        metadataLayoutVersion: 1,
+        metadata: JSON.stringify(projectSessionSharedMetadataV1({ metadata: {} })),
+        ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(SessionOwnerMetadataV1Schema.parse({
+            v: 1, workspace: { path: '/checkout', machineId: 'machine', name: 'Shown Session' },
+        })),
+    });
+    const applySessionListRenderables = vi.fn();
+    const request = vi.fn(async (path: string) => path.startsWith('/v2/sessions?')
+        ? jsonResponse({
+            sessions: [displayRow, buildSessionRow({ id: 'legacy', metadataLayoutVersion: 0 })],
+            nextCursor: null,
+            hasNext: false,
+        })
+        : undefined);
+    const result = await fetchAndApplySessionsSource({
+        credentials: { token: 't', secret: 's' },
+        encryption: null,
+        log: { log: () => {} },
+        accountCurrentness: PLAIN_ACCOUNT_CURRENTNESS,
+        request: createCompactSessionListFetchBoundary(request),
+        applySessions: vi.fn(),
+        applySessionListRenderables,
+        contentDemand: 'list-display',
+        requiredHydrationSessionIds: 'all',
+        awaitSessionListHydration: true,
+        sessionDataKeys: new Map(),
+    });
+    expect(result.sessionIds).toEqual(['shown', 'legacy']);
+    expect(applySessionListRenderables).toHaveBeenCalledWith(expect.arrayContaining([
+        expect.objectContaining({ id: 'shown',
+            metadata: expect.objectContaining({ name: 'Shown Session', path: '/checkout', machineId: 'machine' }) }),
+    ]), expect.anything());
+    expect(request.mock.calls.map(([path]) => new URL(path, 'https://home.test').pathname)).toEqual(['/v2/sessions']);
+});
 
 const onAgentRequest = vi.fn();
 const OWNER_METADATA_CIPHERTEXT =
@@ -193,12 +235,18 @@ function createEncryptionHarness(): {
         const [decrypted] = await decryptEncryptionKeys([value]);
         return decrypted ?? null;
     });
-    const initializeSessions = vi.fn(async () => {});
-    const removeSessionEncryption = vi.fn();
+    // Mirrors the real Encryption boundary: a Session reader exists only after initializeSessions
+    // opened it (and until it is removed). Returning a reader for every id would make each plain
+    // row look like an admitted E2EE Session, which the mode admission refuses as a downgrade.
+    const openedSessionIds = new Set<string>();
+    const initializeSessions = vi.fn(async (sessions: Map<string, Uint8Array | null>) => {
+        for (const sessionId of sessions.keys()) openedSessionIds.add(sessionId);
+    });
+    const removeSessionEncryption = vi.fn((sessionId: string) => { openedSessionIds.delete(sessionId); });
     const decryptMetadata = vi.fn(async (_version: number, value: string) => ({ decrypted: value }));
     const decryptMetadataPayload = vi.fn(async (_version: number, value: string) => ({ decrypted: value }));
     const decryptAgentState = vi.fn(async (_version: number, _value: string | null | undefined) => null);
-    const getSessionEncryption = vi.fn(() => ({
+    const sessionReader = {
         decryptMetadata,
         decryptMetadataPayload,
         decryptAgentState,
@@ -206,7 +254,8 @@ function createEncryptionHarness(): {
         decryptAgentStateResult: vi.fn(async (version: number, value: string | null | undefined) => value === undefined
             ? { status: 'unavailable' as const }
             : { status: 'available' as const, value: await decryptAgentState(version, value) }),
-    }));
+    };
+    const getSessionEncryption = vi.fn((sessionId: string) => openedSessionIds.has(sessionId) ? sessionReader : null);
     const encryption: EncryptionHarnessEncryption = {
         decryptEncryptionKey,
         decryptEncryptionKeys,
@@ -374,10 +423,12 @@ afterEach(() => {
 });
 
 describe('fetchAndApplySessions (/v2/sessions snapshot)', () => {
-    it('prefers matching hydrated Agent identity over a same-version compact cache', () => {
-        const row = buildSessionRow({ id: 's_agent_identity', metadataVersion: 7 });
-        const existing = buildExistingSession({ id: row.id, metadataVersion: 7,
-            metadata: { path: '/repo', host: 'home', flavor: 'claude', runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: {}, provider: {} } } });
+    it('prefers matching hydrated Agent identity over a same-version compact cache', async () => {
+        const row = buildSessionRow({ id: 's_agent_identity', metadataVersion: 7, dataEncryptionKey: 'dek-agent-identity' });
+        // Only a Session opened through the production reader carries document admission.
+        const existing = await openSessionFixture(async () => jsonResponse({ sessions: [row], nextCursor: null, hasNext: false }),
+            buildExistingSession({ id: row.id, metadataVersion: 7,
+                metadata: { path: '/repo', host: 'home', flavor: 'claude', runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: {}, provider: {} } } }));
         const cached = { ...staleCacheEntry(row.id, '/repo'), metadataVersion: 7, flavor: 'claude' };
         expect(buildRenderableFromRowAndCache(row, { token: 't', secret: 's' },
             PLAIN_ACCOUNT_CURRENTNESS, cached, existing).metadata?.flavor).toBe('codex');
@@ -504,7 +555,7 @@ describe('fetchAndApplySessions (/v2/sessions snapshot)', () => {
         ]);
     });
 
-    it('loads Account currentness once through the matching list request only when an owner envelope needs it', async () => {
+    it('loads identity once through an unbound list request without exporting an exact Account witness', async () => {
         const ownerMetadata = SessionOwnerMetadataV1Schema.parse({
             v: 1,
             workspace: { path: '/plain/private-worktree' },
@@ -539,7 +590,7 @@ describe('fetchAndApplySessions (/v2/sessions snapshot)', () => {
             log: { log: () => {} },
         });
 
-        expect(result.accountCurrentness).toEqual(PLAIN_ACCOUNT_CURRENTNESS);
+        expect(result.accountCurrentness).toBeUndefined();
         expect(request.mock.calls.filter(
             ([path]) => path === '/v1/account/encryption/currentness',
         )).toHaveLength(1);
@@ -1615,7 +1666,8 @@ describe('fetchAndApplySessions (/v2/sessions snapshot)', () => {
         expect(decryptEncryptionKey).not.toHaveBeenCalled();
         expect(decryptEncryptionKeys).not.toHaveBeenCalled();
         expect(initializeSessions).not.toHaveBeenCalled();
-        expect(getSessionEncryption).not.toHaveBeenCalled();
+        // Mode admission consults the reader registry for a reported-plain row; none is open.
+        expect(getSessionEncryption.mock.results.every(({ value }) => value === null)).toBe(true);
     });
 
     it('uses a custom session list path when fetching a secondary snapshot', async () => {
@@ -1965,7 +2017,9 @@ describe('fetchAndApplySessions (/v2/sessions snapshot)', () => {
                 sessions: [
                     buildSessionRow({
                         id: 's_plain',
-                        dataEncryptionKey: 'unused-plain-key',
+                        // A reported-plain row carrying a data-key envelope is a refused mode
+                        // downgrade (admitReportedSessionMode); a genuinely plain row has none.
+                        dataEncryptionKey: null,
                         encryptionMode: 'plain',
                         metadata: JSON.stringify({ path: '/repo', host: 'dev' }),
                         agentState: JSON.stringify({}),
@@ -1999,7 +2053,8 @@ describe('fetchAndApplySessions (/v2/sessions snapshot)', () => {
         expect(decryptEncryptionKey).not.toHaveBeenCalled();
         expect(decryptEncryptionKeys).not.toHaveBeenCalled();
         expect(initializeSessions).not.toHaveBeenCalled();
-	        expect(getSessionEncryption).not.toHaveBeenCalled();
+	        // Mode admission consults the reader registry for a reported-plain row; none is open.
+	        expect(getSessionEncryption.mock.results.every(({ value }) => value === null)).toBe(true);
 	        expect(appliedSessions).toHaveLength(1);
         expect(appliedSessions[0]).toEqual(
             expect.objectContaining({
@@ -2219,6 +2274,13 @@ describe('fetchAndApplySessions (/v2/sessions snapshot)', () => {
 
         const { encryption } = createEncryptionHarness();
         const applySessionListRenderables = vi.fn();
+        // The current renderable must come from the production reader: a hand-built row has no
+        // document admission, so the custody boundary would rightly refuse to carry it forward.
+        const admittedSession = await openSessionFixture(requestSpy, buildExistingSession({
+            id: 's_ready_refetch', metadataVersion: 1, agentStateVersion: 1, metadata: { path: '/repo/ready', host: 'dev' },
+        }));
+        const currentRenderable: SessionListRenderableSession = { ...buildSessionListRenderableFromSession(admittedSession),
+            latestReadyEventSeq: 9, latestReadyEventAt: 9_000, hasUnreadMessages: true };
 
         await fetchAndApplySessions({
             credentials: { token: 't', secret: 's' },
@@ -2227,28 +2289,7 @@ describe('fetchAndApplySessions (/v2/sessions snapshot)', () => {
             request: requestSpy,
             applySessions: () => {},
             applySessionListRenderables,
-            getCurrentSessionListRenderable: (sessionId) => sessionId === 's_ready_refetch'
-                ? {
-                    id: 's_ready_refetch',
-                    seq: 10,
-                    createdAt: 1,
-                    updatedAt: 1,
-                    active: true,
-                    activeAt: 1,
-                    archivedAt: null,
-                    lastViewedSessionSeq: 8,
-                    latestTurnStatus: 'in_progress',
-                    latestReadyEventSeq: 9,
-                    latestReadyEventAt: 9_000,
-                    metadataVersion: 1,
-                    agentStateVersion: 1,
-                    metadata: { path: '/repo/ready' },
-                    thinking: false,
-                    thinkingAt: 0,
-                    presence: 'online',
-                    hasUnreadMessages: true,
-                } as any
-                : null,
+            getCurrentSessionListRenderable: (sessionId) => sessionId === 's_ready_refetch' ? currentRenderable : null,
             log: { log: () => {} },
         });
 
@@ -4163,6 +4204,56 @@ describe('fetchAndApplySessions (/v2/sessions snapshot)', () => {
         ]);
     });
 
+    it('does not publish deferred rows after an awaited required row fails', async () => {
+        const { encryption, decryptAgentState } = createEncryptionHarness();
+        const failRequired = createDeferred<void>();
+        const releaseBackground = createDeferred<void>();
+        decryptAgentState.mockImplementation(async (_version: number, value: string) => {
+            if (value === 'metadata-s_required_failed') {
+                await failRequired.promise;
+                throw new Error('Required document could not be opened');
+            }
+            return null;
+        });
+        const applySessions = vi.fn();
+        const sessionListBackgroundHydrationYield = vi.fn(() => releaseBackground.promise);
+        const result = fetchAndApplySessions({
+            credentials: { token: 't', secret: 's' },
+            encryption,
+            sessionDataKeys: new Map(),
+            request: async () => jsonResponse({
+                sessions: [
+                    buildHydrationSchedulingRow({ id: 's_required_failed', dataEncryptionKey: 'required-key' }),
+                    buildHydrationSchedulingRow({ id: 's_background_late', dataEncryptionKey: 'background-key' }),
+                ],
+                nextCursor: null,
+                hasNext: false,
+            }),
+            applySessions,
+            applySessionListRenderables: vi.fn(),
+            awaitSessionListHydration: true,
+            requiredHydrationSessionIds: ['s_required_failed'],
+            sessionListBackgroundHydrationMaxRows: 1,
+            sessionListBackgroundHydrationConcurrencyLimit: 2,
+            sessionListBackgroundHydrationApplyFlushDelayMs: 0,
+            sessionListBackgroundHydrationYield,
+            log: { log: () => {} },
+        });
+
+        const requiredFailure = expect(result).rejects.toThrow('Required session hydration failed');
+        try {
+            await expect.poll(() => sessionListBackgroundHydrationYield.mock.calls.length).toBe(1);
+            failRequired.resolve();
+            await requiredFailure;
+        } finally {
+            failRequired.resolve();
+            releaseBackground.resolve();
+        }
+        // The released worker can open and publish the document within this turn.
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(applySessions).not.toHaveBeenCalled();
+    });
+
     it('does not throw required hydration failure when the caller supersedes the request', async () => {
         const firstRequest = vi.fn(async () =>
             jsonResponse({
@@ -5154,12 +5245,15 @@ describe('fetchAndApplySessions (/v2/sessions snapshot)', () => {
         ], { serverId: 'server-superseded' });
     });
 
-    it('aborts inactive session-list data-key hydration before queued native work dispatches', async () => {
+    // DataKeyOpenings (ecb31634bf2) isolates a borrower's cancellation from the shared opening it
+    // joined: the opening completes under the Encryption scope and retains its keys for the next
+    // borrower. The inactive borrower publishes nothing; the superseding read opens nothing again.
+    it('publishes nothing for an inactive session-list hydration and reuses its shared openings', async () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(4));
         const firstDataKey = new Uint8Array(32).fill(10);
         const secondDataKey = new Uint8Array(32).fill(20);
-        const firstEnvelope = encodeBase64(await encryption.encryptEncryptionKey(firstDataKey), 'base64');
-        const secondEnvelope = encodeBase64(await encryption.encryptEncryptionKey(secondDataKey), 'base64');
+        const firstEnvelope = encodeBase64(await encryption.encryptEncryptionKey(firstDataKey, { suite: 'legacy', purpose: 'session' }), 'base64');
+        const secondEnvelope = encodeBase64(await encryption.encryptEncryptionKey(secondDataKey, { suite: 'legacy', purpose: 'session' }), 'base64');
         const firstDispatch = createDeferred<{
             status: 'ok';
             source: 'native';
@@ -5239,9 +5333,20 @@ describe('fetchAndApplySessions (/v2/sessions snapshot)', () => {
         });
         await fetchPromise;
 
-        expect(nativeDispatches).toEqual([[firstEnvelope]]);
         expect(sessionDataKeys.size).toBe(0);
         expect(initializeSessions).not.toHaveBeenCalled();
+
+        await fetchAndApplySessions({
+            serverId: 'server-native-queue-abort',
+            credentials: { token: 't', secret: 's' },
+            encryption,
+            sessionDataKeys,
+            request: requestSpy,
+            applySessions: vi.fn(),
+            log: { log: () => {} },
+        });
+        expect(nativeDispatches).toEqual([[firstEnvelope], [secondEnvelope]]);
+        expect([...sessionDataKeys.keys()].sort()).toEqual(['s_native_abort_first', 's_native_abort_second']);
     });
 
     it('does not update data-key caches when the account scope changes mid-batch', async () => {

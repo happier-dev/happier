@@ -23,7 +23,7 @@ for (const { subcommand, scriptName } of [
           '--channel',
           channel,
           '--version',
-          `0.2.10-${channel}.1`,
+          `0.3.0-${channel}.1`,
           '--dry-run',
           '--secrets-source',
           'env',

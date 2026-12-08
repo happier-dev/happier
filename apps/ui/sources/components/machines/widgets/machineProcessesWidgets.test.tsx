@@ -6,15 +6,19 @@ import type { MachineProcessesAnswerV1 } from '@happier-dev/protocol/machines/pr
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { WidgetSizeV1 } from '@happier-dev/protocol/widgets';
 
-import { renderScreen } from '@/dev/testkit';
+import { flushHookEffects, renderScreen } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { WidgetFrameBodyMetaContext } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import {
+  createAccountTokenForTests,
   createHomeGovernanceHarness,
   installHomeGovernanceBoundaries,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { publishMachineActivityForTest, publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 
 import {
@@ -49,7 +53,8 @@ vi.mock('@/modal', async () => {
 });
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
-const { Modal, ModalProvider } = await import('@/modal');
+let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
+const { ModalProvider } = await import('@/modal');
 const { AuthProvider } = await import('@/auth/context/AuthContext');
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { machineProcessesStore } =
@@ -113,6 +118,11 @@ const FOOTPRINTS = {
   },
 } as const;
 
+function MetaHost(props: Readonly<{ children: React.ReactNode }>) {
+  const [meta, setMeta] = React.useState<React.ReactNode>(null);
+  return <WidgetFrameBodyMetaContext.Provider value={setMeta}>{meta}{props.children}</WidgetFrameBodyMetaContext.Provider>;
+}
+
 async function mount(
   options: Readonly<{
     Body: typeof MachineTopConsumersWidget;
@@ -123,12 +133,16 @@ async function mount(
     waitFor?: string;
     workingSession?: boolean;
     askBeforeStop?: boolean;
+    restoreAccount?: boolean;
+    active?: boolean;
   }>,
 ) {
-  const serverId = await home.addHome({
+  const serverUrl = `https://process-widgets-${Math.random().toString(36).slice(2)}.test`;
+  let serverId = await home.addHome({
     name: 'Widgets Home',
-    serverUrl: `https://process-widgets-${Math.random().toString(36).slice(2)}.test`,
+    serverUrl,
     accountId: 'owner',
+    active: options.active,
   });
   // The person's own approval setting for Stop on this device (R41); nothing in the widget decides it.
   home.answer(serverId, '/v2/account/settings', {
@@ -146,13 +160,19 @@ async function mount(
       version: 1,
     },
   });
+  if (options.restoreAccount) {
+    connection = await restoreServerAccountForTest({ serverUrl, accountId: 'owner',
+      credentials: { token: createAccountTokenForTests('owner', { currentAccount: true }) }, request: home.request });
+    serverId = connection.serverId;
+  }
   storage.setState({
     sessions: options.workingSession ? { refactor: createSessionFixture({ id: 'refactor', serverId,
       active: true, activeAt: Date.now(), thinking: true, thinkingAt: Date.now() }) } : {},
     machines: {},
-    machineListByServerId: { [serverId]: [machine(options.machine)] },
-    machineListStatusByServerId: { [serverId]: 'idle' },
+    machineListByServerId: {},
+    machineListStatusByServerId: {},
   });
+  await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [machine(options.machine)]);
   const answer = options.answer ?? createProcessesAnswer();
   transport.rpc.mockImplementation(async (rpc: Rpc) => {
     const reply = options.reply?.(rpc);
@@ -165,6 +185,7 @@ async function mount(
   const size: WidgetSizeV1 = options.size ?? 'medium';
   const Body = options.Body;
   const screen = await renderScreen(
+    <MetaHost>
     <AuthProvider
       initialCredentials={{
         token: `e30.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`,
@@ -185,7 +206,8 @@ async function mount(
           />
         </WidgetPresentationProvider>
       </ModalProvider>
-    </AuthProvider>,
+    </AuthProvider>
+    </MetaHost>,
   );
   if (options.waitFor) {
     const id = options.waitFor;
@@ -208,10 +230,64 @@ beforeEach(async () => {
 afterEach(async () => {
   standardCleanup();
   machineProcessesStore.reset();
+  await connection?.dispose();
+  connection = null;
   await home.reset();
 });
 
 describe('Using the most widget', () => {
+  it.each([
+    ['Using the most', MachineTopConsumersWidget, 'widget.total'],
+    ['Left behind', MachineLeftBehindWidget, 'widget.count'],
+  ] as const)('%s dates retained process figures when its machine goes offline', async (_name, Body, figureId) => {
+    const { screen, serverId } = await mount({ Body });
+    await act(async () => { await vi.waitFor(() => expect(screen.findByTestId(figureId)).not.toBeNull()); });
+    expect(screen.findByTestId('widget.asOf')).toBeNull();
+    await act(async () => {
+      const admitted = resolveServerScopedMachine(storage.getState(), serverId, 'machine');
+      expect(admitted).not.toBeNull();
+      publishMachineActivityForTest([admitted!], { active: false, activeAt: Date.now() - 3_600_000 });
+    });
+    await vi.waitFor(async () => {
+      await flushHookEffects();
+      expect(screen.findByTestId('widget.offline')).not.toBeNull();
+    });
+    expect(screen.findByTestId('widget.asOf')).not.toBeNull();
+  });
+
+  it('counts admitted native container memory in Services without offering raw Stop', async () => {
+    const answer = createProcessesAnswer();
+    const owner = answer.owners[0];
+    owner.owner = { kind: 'container', serverId: 'home', machineId: 'machine', serviceId: 'production/web',
+      containerId: 'a'.repeat(64), composeProject: 'production', composeService: 'web', environmentId: 'environment' };
+    delete owner.root;
+    answer.owners = [owner];
+    answer.totals.happier = owner.totals;
+    const { screen } = await mount({ Body: MachineTopConsumersWidget, size: 'wide', answer,
+      waitFor: `machine-processes-share-o:${owner.rowId}` });
+    const composition = screen.root.findAll(node => node.props.testID === 'widget.composition'
+      && Array.isArray(node.props.segments))[0];
+    expect(composition?.props.segments).toEqual([expect.objectContaining({ id: 'services', value: owner.totals.memoryBytes })]);
+    expect(screen.findByTestId(`widget.stop-o:${owner.rowId}`)).toBeNull();
+    expect(transport.rpc.mock.calls.some(([rpc]) => (rpc as Rpc).method === RPC_METHODS.MACHINES_PROCESSES_STOP)).toBe(false);
+  });
+
+  it('draws each owner row\'s share of the widget\'s own total as the hairline beneath it (lab rw C)', async () => {
+    const { screen } = await mount({ Body: MachineTopConsumersWidget, answer: createProcessesAnswer(),
+      waitFor: 'widget.stop-o:service:website', reply: () => undefined });
+    for (const key of ['o:service:website', 'o:session:refactor'])
+      expect(screen.findByTestId(`machine-processes-share-${key}`)).not.toBeNull();
+  });
+
+  it('draws each owner as one line: the name, its status and the memory, with no CPU line beneath (lab rw C)', async () => {
+    const { screen } = await mount({ Body: MachineTopConsumersWidget, answer: createProcessesAnswer(),
+      waitFor: 'widget.stop-o:service:website', reply: () => undefined });
+    const row = screen.root.findAll((node) => node.props.testID === 'machine-processes-row-o:session:refactor')[0]!;
+    const texts = row.findAll((node) => typeof node.props.children === 'string').map((node) => node.props.children as string);
+    expect(screen.findByTestId('machine-processes-memory-o:session:refactor')).not.toBeNull();
+    expect(texts.some((text) => /CPU/.test(text))).toBe(false);
+  });
+
   it('stops and offers the way back from an owner-only Session without requesting its process tree', async () => {
     const answer = createProcessesAnswer();
     answer.owners = answer.owners.map(owner => ({ ...owner, members: [],
@@ -230,7 +306,10 @@ describe('Using the most widget', () => {
         return undefined;
       } });
     await act(async () => { await screen.pressByTestIdAsync('widget.stop-o:session:refactor'); });
-    await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('widget.stopped')).not.toBeNull()); });
+    await vi.waitFor(async () => {
+      await flushHookEffects();
+      expect(screen.findByTestId('widget.stopped')).not.toBeNull();
+    });
     expect(calls[0]?.payload).toMatchObject({ targets: [{ ref: 'runner', expect: {
       level: 'proven', owner: { kind: 'session', sessionId: 'refactor' },
     } }] });
@@ -243,34 +322,37 @@ describe('Using the most widget', () => {
       (rpc as Rpc).method === RPC_METHODS.MACHINES_PROCESSES_LIST && (rpc as Rpc).payload?.view === 'tree')).toHaveLength(0);
   });
 
-  it('keeps a working session running until its explicit Ask-first Stop is approved', async () => {
+  it('keeps a working session running until its native Ask-first Stop confirmation is accepted', async () => {
     const calls: Rpc[] = [];
-    const { screen, serverId } = await mount({ Body: MachineTopConsumersWidget, workingSession: true, askBeforeStop: true,
+    const { screen } = await mount({ Body: MachineTopConsumersWidget, workingSession: true, askBeforeStop: true, restoreAccount: true,
       waitFor: 'widget.stop-o:session:refactor', reply: rpc => {
         if (rpc.method !== RPC_METHODS.MACHINES_PROCESSES_STOP) return undefined;
         calls.push(rpc);
         return { status: 'ended', outcomes: [{ ref: 'runner', outcome: 'ended' }] };
       } });
-    const { decideApprovalAsInbox } = await import('@/dev/testkit/harness/approvalInbox');
-    const { ApprovalRequestV2Schema } = await import('@happier-dev/protocol/approvals/approvalRequestV1');
-    const approvals = home.artifacts(serverId);
-    vi.mocked(Modal.confirm).mockClear();
     await act(async () => { await screen.pressByTestIdAsync('widget.stop-o:session:refactor'); });
-    await vi.waitFor(() => expect(approvals.list()).toHaveLength(1));
-    const first = approvals.list()[0]!;
-    const request = () => ApprovalRequestV2Schema.parse(JSON.parse(approvals.readPlainBody(first.id)!));
-    expect(request()).toMatchObject({ status: 'open', actionId: 'machines.processes.stop',
-      actionArgs: { targets: [{ ref: 'runner', expect: { owner: { kind: 'session', sessionId: 'refactor' } } }] } });
+    await vi.waitFor(() => expect(screen.findByTestId('widget.confirm')).not.toBeNull());
     expect(calls).toHaveLength(0);
+    await act(async () => { await screen.pressByTestIdAsync('widget.confirm-cancel'); });
+    await flushHookEffects();
     expect(screen.findByTestId('widget.confirm')).toBeNull();
-    expect((await decideApprovalAsInbox(serverId, first.id, 'cancel')).ok).toBe(true);
-    expect(request().status).toBe('canceled');
     expect(calls).toHaveLength(0);
     expect(screen.findByTestId('widget.stop-o:session:refactor')).not.toBeNull();
+    expect(screen.findByTestId('widget.stopped')).toBeNull();
     await act(async () => { await screen.pressByTestIdAsync('widget.stop-o:session:refactor'); });
-    await vi.waitFor(() => expect(approvals.list()).toHaveLength(2));
+    await vi.waitFor(() => expect(screen.findByTestId('widget.confirm')).not.toBeNull());
     expect(calls).toHaveLength(0);
-    expect(Modal.confirm).not.toHaveBeenCalled();
+    await act(async () => { await screen.pressByTestIdAsync('widget.confirm-stop'); });
+    await vi.waitFor(async () => {
+      await flushHookEffects();
+      expect(calls).toHaveLength(1);
+      expect(screen.findByTestId('widget.stopped')).not.toBeNull();
+    });
+    expect(calls[0]).toMatchObject({ method: RPC_METHODS.MACHINES_PROCESSES_STOP,
+      payload: { targets: [{ ref: 'runner', expect: {
+        level: 'proven', owner: { kind: 'session', sessionId: 'refactor' },
+      } }] } });
+    expect(screen.findByTestId('widget.confirm')).toBeNull();
   });
 
   it('lets Allowed stop a working session without an inline second approval', async () => {
@@ -316,10 +398,9 @@ describe('Using the most widget', () => {
     await act(async () => {
       await screen.pressByTestIdAsync('widget.stop-o:service:website');
     });
-    await act(async () => {
-      await vi.waitFor(() =>
-        expect(screen.findByTestId('widget.stopped')).not.toBeNull(),
-      );
+    await vi.waitFor(async () => {
+      await flushHookEffects();
+      expect(screen.findByTestId('widget.stopped')).not.toBeNull();
     });
     expect(calls[0]).toMatchObject({
       method: RPC_METHODS.MACHINES_PROCESSES_STOP,
@@ -372,6 +453,7 @@ describe('Using the most widget', () => {
     const offline = await mount({
       Body: MachineTopConsumersWidget,
       machine: { active: false, activeAt: 1_000 },
+      active: false,
       waitFor: 'widget.offline',
     });
     expect(offline.screen.getTextContent()).toContain('Last seen');
@@ -404,7 +486,7 @@ describe('Left behind widget', () => {
     expect(routerMock.spies.push).toHaveBeenCalledWith(expect.stringContaining('filter=leftBehind'));
     expect(
       transport.rpc.mock.calls.some(([rpc]) =>
-        String((rpc as Rpc).method).startsWith('machines.processes.leftBehind'),
+        (rpc as Rpc).method === RPC_METHODS.MACHINES_PROCESSES_STOP,
       ),
     ).toBe(false);
   });

@@ -130,6 +130,9 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
     accountId?: string;
     verificationToken?: string | null;
     connectIntent?: boolean;
+    prefilledEmail?: string;
+    /** A request from another row in the same Security page. */
+    connectRequest?: number;
     /**
      * Publishes the one Account Security projection this section already reads
      * so the route owner can compose its own rows from it. A second reader would
@@ -156,7 +159,7 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
     const [openForm, setOpenForm] = React.useState<OpenForm>(
         props.verificationToken || props.connectIntent ? 'change_password' : 'none',
     );
-    const [draft, setDraft] = React.useState<EmailPasswordDraft>(() => createEmailPasswordDraft());
+    const [draft, setDraft] = React.useState<EmailPasswordDraft>(() => createEmailPasswordDraft(props.prefilledEmail));
     const [problem, setProblem] = React.useState<EmailPasswordProblem | null>(null);
     const [outcome, setOutcome] = React.useState<PasswordOutcome | null>(null);
     const [busy, setBusy] = React.useState(false);
@@ -174,7 +177,7 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
      * It is never written to storage and is wiped when the section retires or
      * the Account/Home scope changes.
      */
-    const unlockedSecretRef = React.useRef<Uint8Array | null>(null);
+    const unlockedSecretRef = React.useRef<Awaited<ReturnType<typeof presentAccountRecoveryKeyEntry>>>(null);
     const passwordEnrollmentResumeRef = React.useRef<string | null>(null);
     const emailInputRef = React.useRef<{ focus(): void } | null>(null);
     const currentPasswordInputRef = React.useRef<{ focus(): void } | null>(null);
@@ -210,7 +213,7 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
         return () => {
             mountedRef.current = false;
             operationAbortRef.current?.abort();
-            unlockedSecretRef.current?.fill(0);
+            unlockedSecretRef.current?.secret.fill(0);
             unlockedSecretRef.current = null;
             const expected = {
                 accountId,
@@ -241,14 +244,14 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
         operationAbortRef.current = null;
         passwordEnrollmentResumeRef.current = null;
         activeActionRef.current = null;
-        unlockedSecretRef.current?.fill(0);
+        unlockedSecretRef.current?.secret.fill(0);
         unlockedSecretRef.current = null;
         // The previous Account's facts must not survive into the new scope.
         onProjectionRef.current?.(null);
         const known = scopeKey ? getLastKnownAccountSecurityProjection(scopeKey) : null;
         setState(known && scopeKey ? { kind: 'ready', scopeKey, projection: known } : { kind: 'loading' });
         setOpenForm(props.verificationToken || props.connectIntent ? 'change_password' : 'none');
-        setDraft(createEmailPasswordDraft());
+        setDraft(createEmailPasswordDraft(props.prefilledEmail));
         setProblem(null);
         setOutcome(null);
         setBusy(false);
@@ -256,10 +259,10 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
         setPendingEnrollment(false);
         setPendingActionId(null);
         setPendingPlainPasswordOAuth(null);
-    }, [props.connectIntent, props.verificationToken, scopeKey]);
+    }, [props.connectIntent, props.prefilledEmail, props.verificationToken, scopeKey]);
 
     React.useEffect(() => {
-        if (!props.verificationToken && !props.connectIntent) return;
+        if (!props.verificationToken && !props.connectIntent && !props.connectRequest) return;
         setPendingPlainPasswordOAuth(null);
         clearAccountPasswordEnrollmentExternalAuthCustody({
             accountId,
@@ -269,13 +272,15 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
             },
         });
         setProblem(null);
-        setDraft(createEmailPasswordDraft());
+        setDraft(createEmailPasswordDraft(props.prefilledEmail));
         setOpenForm('change_password');
     }, [
         activeServer.serverId,
         activeServer.serverUrl,
         accountId,
         props.connectIntent,
+        props.connectRequest,
+        props.prefilledEmail,
         props.verificationToken,
     ]);
 
@@ -299,25 +304,20 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
         if (!auth.credentials || !scopeKey) return;
         const requestedScopeKey = scopeKey;
         const accountLifetime = captureActiveServerAccountScopeCurrentness();
-        const controller = new AbortController();
-        const retirement = accountLifetime.onRetire(() => controller.abort());
         try {
             const projection = await readAccountSecurityProjection(
                 requestedScopeKey,
-                () => client.read(),
+                signal => client.read(signal),
                 { fresh: options?.joinInFlight !== true },
             );
-            if (controller.signal.aborted) return;
             if (!mountedRef.current || !accountLifetime.isCurrent() || scopeKeyRef.current !== requestedScopeKey) return;
             setState({ kind: 'ready', scopeKey: requestedScopeKey, projection });
             onProjectionRef.current?.(projection);
         } catch (cause) {
-            if (!mountedRef.current || controller.signal.aborted || !accountLifetime.isCurrent()
+            if (!mountedRef.current || !accountLifetime.isCurrent()
                 || scopeKeyRef.current !== requestedScopeKey) return;
             setState({ kind: 'unavailable', scopeKey: requestedScopeKey, problem: describeEmailPasswordFailure(cause) });
             onProjectionRef.current?.(null);
-        } finally {
-            retirement.dispose();
         }
     }, [auth.credentials, client, scopeKey]);
 
@@ -702,9 +702,7 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
     // it again on the verified continuation. Same shape as
     // `EmailPasswordAuthPanel`'s mailbox-proof-first creation.
     const enrollmentProvesMailboxFirst = !enrolled && !enrollmentVerificationToken;
-    const recoverySecret = isLegacyAuthCredentials(currentCredentials)
-        ? currentCredentials.secret
-        : null;
+    const recoveryCredentials = isLegacyAuthCredentials(currentCredentials) ? currentCredentials : null;
     const fieldsEditable = !busy && !approvalPending && !pendingPlainPasswordOAuth;
     const emailPending = pendingEmail !== null && !pendingEnrollment;
     const passwordPending = pendingEmail !== null && pendingEnrollment;
@@ -715,18 +713,28 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
      * the existing recovery key once per mounted ceremony (02.05 §5.5). The
      * caller owns the returned copy and wipes it.
      */
-    const resolveE2eeSecretBytes = async (): Promise<Uint8Array | null> => {
-        if (recoverySecret) return decodeBase64(recoverySecret, 'base64url');
-        if (unlockedSecretRef.current) return unlockedSecretRef.current.slice();
+    const resolveE2eeRecoveryKey = async () => {
+        if (recoveryCredentials) {
+            return {
+                secret: decodeBase64(recoveryCredentials.secret, 'base64url'),
+                ...(recoveryCredentials.recoveryLocator
+                    ? { locator: decodeBase64(recoveryCredentials.recoveryLocator, 'base64url') }
+                    : {}),
+            };
+        }
+        if (unlockedSecretRef.current) {
+            const { secret, locator } = unlockedSecretRef.current;
+            return { secret: secret.slice(), ...(locator ? { locator } : {}) };
+        }
         const requestedScopeKey = scopeKeyRef.current;
         const entered = await presentAccountRecoveryKeyEntry();
         if (!entered) return null;
         if (!mountedRef.current || scopeKeyRef.current !== requestedScopeKey) {
-            entered.fill(0);
+            entered.secret.fill(0);
             return null;
         }
         unlockedSecretRef.current = entered;
-        return entered.slice();
+        return { ...entered, secret: entered.secret.slice() };
     };
 
     /**
@@ -908,14 +916,17 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
                     resolveE2eePasswordExpectedAudience(
                         activeServer.serverId,
                     );
-                const secret = await resolveE2eeSecretBytes();
-                if (!secret) return;
+                const key = await resolveE2eeRecoveryKey();
+                if (!key) return;
+                const { secret, locator } = key;
+                const recoveryLocator = locator ? { recoveryLocator: locator } : {};
                 try {
                     if (enrolled) {
                         const request = await prepareE2eeAccountPasswordChange(serverFetch, {
                             expectedCredentialRevision: revision,
                             normalizedNativeEmail: normalizeVerifiedEmail(projection.nativeEmail ?? '')?.normalizedEmail ?? null,
                             secret,
+                            ...recoveryLocator,
                             accountId,
                             expectedAudience,
                             newPassword: validated.password,
@@ -927,6 +938,7 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
                             email: validated.email,
                             normalizedNativeEmail: validated.normalizedEmail,
                             secret,
+                            ...recoveryLocator,
                             accountId,
                             expectedAudience,
                             newPassword: validated.password,
@@ -958,13 +970,16 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
                     resolveE2eePasswordExpectedAudience(
                         activeServer.serverId,
                     );
-                const secret = await resolveE2eeSecretBytes();
-                if (!secret) return;
+                const key = await resolveE2eeRecoveryKey();
+                if (!key) return;
+                const { secret, locator } = key;
+                const recoveryLocator = locator ? { recoveryLocator: locator } : {};
                 try {
                     const request = await prepareE2eeAccountPasswordRemove(serverFetch, {
                         expectedCredentialRevision: revision,
                         normalizedNativeEmail: normalizeVerifiedEmail(projection.nativeEmail ?? '')?.normalizedEmail ?? null,
                         secret,
+                        ...recoveryLocator,
                         accountId,
                         expectedAudience,
                     });
@@ -1240,7 +1255,7 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
                     testID="settings-account-password-outcome"
                     accessibilityRole="alert"
                     accessibilityLiveRegion="polite"
-                    style={[styles.noticeText, { color: theme.colors.state.success.foreground }]}
+                    style={[styles.noticeText, { color: theme.colors.state.success.textForeground }]}
                 >{outcomeMessage}</Text>
             </View>
         </View>

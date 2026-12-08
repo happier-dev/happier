@@ -8,15 +8,19 @@ export const credentialJson = JSON.stringify({ type: 'service_account', client_e
 const target = { name: 'release-42', versionCodes: ['42'], status: 'inProgress', userFraction: 0.1, countryTargeting: { countries: ['CH'], includeRestOfWorld: false }, releaseNotes: [{ language: 'fr-FR', text: 'Conserver' }, { language: 'en-US', text: 'Old notes' }], inAppUpdatePriority: 2 };
 const previous = { versionCodes: ['41'], status: 'completed', releaseNotes: [{ language: 'en-US', text: 'Previous' }] };
 
-function boundary({ releases = [previous, target], failAt, invalidUpdate = false } = {}) {
+function boundary({ releases = [previous, target], failAt, invalidUpdate = false, uploadedVersion = 42 } = {}) {
   const calls = [];
   const fetchImpl = async (url, init = {}) => {
     const call = { url, ...init };
     calls.push(call);
-    if (failAt === calls.length) return new Response(JSON.stringify({ error: { message: 'private server detail' } }), { status: 403 });
+    if (failAt === calls.length) return new Response(JSON.stringify({ error: { status: 'PERMISSION_DENIED',
+      message: `Production release access is required. ${credentialJson} ${calls.length > 1 ? 'fixture-token' : ''} ${new URLSearchParams(calls[0].body).get('assertion')}`,
+      errors: [{ reason: 'forbidden' }],
+    } }), { status: 403 });
     if (url === 'https://oauth2.googleapis.com/token') return Response.json({ access_token: 'fixture-token', token_type: 'Bearer' });
     assert.equal(init.headers.Authorization, 'Bearer fixture-token');
     if (url.endsWith('/edits')) return Response.json({ id: 'edit-1', expiryTimeSeconds: '123' });
+    if (url.includes('/bundles?uploadType=media')) return Response.json({ versionCode: uploadedVersion });
     if (init.method === 'DELETE') return new Response(null, { status: 204 });
     if (url.endsWith(':commit')) return Response.json({ id: 'edit-1' });
     if (init.method === 'PUT') {
@@ -94,10 +98,19 @@ test('the exact version must be present once and alone in its release before cha
   }
 });
 
-test('API permission and commit failures retain honest errors without exposing response details', async () => {
-  for (const failAt of [1, 3, 5]) {
+test('API failures name the failed stage and keep Google status, reason and message without exposing credentials or tokens', async () => {
+  for (const [failAt, operation] of [[1, 'authorize'], [3, 'read_track'], [5, 'commit_edit']]) {
     const { fetchImpl } = boundary({ failAt });
-    await assert.rejects(publishGooglePlayProduction({ ...input, fetchImpl }), (error) => error.code === 'play_api_error' && error.httpStatus === 403 && !error.message.includes('private server detail'));
+    await assert.rejects(publishGooglePlayProduction({ ...input, fetchImpl }), (error) => {
+      assert.equal(error.code, 'play_api_error');
+      assert.equal(error.httpStatus, 403);
+      assert.equal(error.operation, operation);
+      assert.equal(error.apiStatus, 'PERMISSION_DENIED');
+      assert.deepEqual(error.apiReasons, ['forbidden']);
+      assert.match(error.apiMessage, /Production release access is required\./);
+      assert.doesNotMatch(error.message + error.apiMessage, /publisher@example|fixture-token|BEGIN PRIVATE KEY|fixture-key|eyJ/);
+      return true;
+    });
   }
 });
 
@@ -105,4 +118,17 @@ test('an unaccepted track update never commits', async () => {
   const { calls, fetchImpl } = boundary({ invalidUpdate: true });
   await assert.rejects(publishGooglePlayProduction({ ...input, fetchImpl }), { code: 'invalid_play_response' });
   assert.equal(calls.some((call) => call.url.endsWith(':commit')), false);
+});
+
+
+test('direct upload refuses a mismatched bundle response and surfaces upload failure before track mutation', async () => {
+  for (const [options, code, operation] of [[{ uploadedVersion: 43 }, 'invalid_play_response', undefined], [{ failAt: 3 }, 'play_api_error', 'upload_bundle']]) {
+    const { calls, fetchImpl } = boundary(options);
+    await assert.rejects(publishGooglePlayProduction({ ...input, bundle: new Blob(['aab']), fetchImpl }), (error) => {
+      assert.equal(error.code, code);
+      assert.equal(error.operation, operation);
+      return true;
+    });
+    assert.equal(calls.some((call) => call.method === 'PUT' || call.url.endsWith(':commit')), false);
+  }
 });

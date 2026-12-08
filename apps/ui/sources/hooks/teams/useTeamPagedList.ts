@@ -1,10 +1,10 @@
 import * as React from 'react';
 
 import type { HomeDomainFailure } from '@/sync/ops/teams/teamActionClient';
-import { preserveUnchangedSnapshotRows } from '@/sync/domains/scope/preserveUnchangedSnapshotRows';
+import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 import { isAuthoritativeScopedSnapshotRefusalKind } from '@/sync/domains/scope/scopedSnapshotFacts';
-import { loadTeamPageRange, type TeamPageOutcome } from '@/sync/engine/teams/loadTeamPageRange';
-import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { loadTeamPageRange, type TeamPage, type TeamPageOutcome } from '@/sync/engine/teams/loadTeamPageRange';
+import { subscribeHomeAccountChange, type HomeAccountChangeEvent } from '@/sync/runtime/orchestration/homeAccountChange';
 
 /**
  * The paged lifetime for Team reads with one mounted owner.
@@ -17,45 +17,46 @@ import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAcc
  * Separate copies would eventually disagree about the one behaviour that
  * matters — whether a partial roster survives a failure — so it lives here once.
  *
- * Members and Groups collections use the shared Teams snapshot owner instead.
- * This pager holds no cross-surface state. The caller
- * supplies the exact Home/entity identity for the canonical wake, while the
- * Home's HTTP page remains the sole data and authority source.
+ * The pager owns the mounted cursor. A Teams snapshot can provide the last
+ * observed range for display while this observer revalidates from page one.
+ * The caller supplies the exact Home/entity identity for the canonical wake.
  */
 
 export type { TeamPage, TeamPageOutcome } from '@/sync/engine/teams/loadTeamPageRange';
 
-export type TeamPagedListStatus = 'loading' | 'loading_more' | 'ready' | 'error';
+export type TeamPagedListStatus = 'loading' | 'refreshing' | 'loading_more' | 'ready' | 'error';
 
 export type TeamPagedList<TRow> = Readonly<{
     rows: readonly TRow[];
     status: TeamPagedListStatus;
     /** Retained across transport failure; authoritative access loss withdraws rows. */
     error: HomeDomainFailure | null;
+    failedContinuation?: true;
     hasMore: boolean;
     loadMore: () => Promise<void>;
     reload: () => Promise<void>;
 }>;
 
-type ListState<TRow> = Readonly<{
+export type TeamPagedListState<TRow> = Readonly<{
     rows: readonly TRow[];
     status: TeamPagedListStatus;
     error: HomeDomainFailure | null;
+    failedContinuation?: true;
     cursor: string | null;
     hasMore: boolean;
 }>;
 
-function initialState<TRow>(): ListState<TRow> {
+function initialState<TRow>(observation?: TeamPage<TRow>): TeamPagedListState<TRow> {
     return Object.freeze({
-        rows: Object.freeze([]) as readonly TRow[],
-        status: 'loading' as const,
+        rows: observation?.items ?? [],
+        status: observation === undefined ? 'loading' as const : 'refreshing' as const,
         error: null,
         cursor: null,
-        hasMore: true,
+        hasMore: observation !== undefined && observation.nextCursor !== null,
     });
 }
 
-export function useTeamPagedList<TRow>(params: Readonly<{
+export type TeamPagedListOptions<TRow> = Readonly<{
     /**
      * The identity of the sequence. A cursor names a position inside one
      * sequence, so any change here — a different Team, filter or Group — starts
@@ -63,20 +64,34 @@ export function useTeamPagedList<TRow>(params: Readonly<{
      */
     key: string;
     enabled: boolean;
-    loadPage: (cursor: string | null, signal: AbortSignal) => Promise<TeamPageOutcome<TRow>>;
+    loadPage: (cursor: string | null, signal: AbortSignal) => Promise<TeamPageOutcome<TRow> | null>;
     /** Domain identity for admitted rows whose consumers require reference reuse. */
     getRowKey?: (row: TRow) => string;
+    /** The last observed range, shown while this observer refreshes from the first page. */
+    initialPage?: TeamPage<TRow>;
+    /** Persists each settled projection through the caller's canonical owner. */
+    onStateChange?: (state: TeamPagedListState<TRow>) => void;
     /** Optional AccountChange invalidation for the exact Home owning this page. */
-    accountChange?: Readonly<{ serverId: string; entityId: string }>;
-}>): TeamPagedList<TRow> {
+    accountChange?: Readonly<{ serverId: string }> & (
+        | Readonly<{ entityId: string; affects?: never }>
+        | Readonly<{ entityId?: never; affects: (event: HomeAccountChangeEvent) => boolean }>
+    );
+}>;
+
+export function useTeamPagedList<TRow>(params: TeamPagedListOptions<TRow>): TeamPagedList<TRow> {
     const { key, enabled, getRowKey } = params;
-    const [state, setState] = React.useState<ListState<TRow>>(initialState<TRow>);
+    const [rendered, setRendered] = React.useState(() => ({ key, enabled, state: initialState(params.initialPage) }));
+    const state = rendered.key === key && rendered.enabled === enabled ? rendered.state : initialState(params.initialPage);
 
     // Answers for a superseded sequence must never be applied over its successor.
     const generation = React.useRef(0);
     // The caller may rebuild its closure on every render; only the latest is used.
     const loadPageRef = React.useRef(params.loadPage);
     loadPageRef.current = params.loadPage;
+    const initialPageRef = React.useRef(params.initialPage);
+    initialPageRef.current = params.initialPage;
+    const onStateChangeRef = React.useRef(params.onStateChange);
+    onStateChangeRef.current = params.onStateChange;
     const inFlight = React.useRef(false);
     const request = React.useRef<AbortController | null>(null);
     /**
@@ -85,25 +100,30 @@ export function useTeamPagedList<TRow>(params: Readonly<{
      * settled at that moment. This ref and `state` are written together and are
      * always the same value; only the ref is read by the loader.
      */
-    const stateRef = React.useRef<ListState<TRow>>(state);
+    const stateRef = React.useRef<TeamPagedListState<TRow>>(state);
 
-    const publish = React.useCallback((next: ListState<TRow>) => {
+    const publish = React.useCallback((next: TeamPagedListState<TRow>) => {
         stateRef.current = next;
-        setState(next);
-    }, []);
+        setRendered({ key, enabled, state: next });
+    }, [key, enabled]);
 
     const load = React.useCallback(async (mode: 'reset' | 'refresh' | 'more'): Promise<void> => {
         if (!enabled) return;
         if (inFlight.current && mode === 'more') return;
 
         const previous = stateRef.current;
-        if (mode === 'more' && (!previous.hasMore || previous.status === 'loading')) return;
+        if (mode === 'more' && (previous.cursor === null || previous.status === 'loading' || previous.status === 'refreshing')) return;
+        const loadPage = loadPageRef.current;
+        const onStateChange = onStateChangeRef.current;
 
+        const initialPage = initialPageRef.current;
+        const loadedRowCount = mode === 'refresh' ? previous.rows.length
+            : mode === 'reset' ? initialPage?.items.length : undefined;
         const cursor = mode === 'more' ? previous.cursor : null;
         publish(mode === 'reset'
-            ? { ...initialState<TRow>(), status: 'loading' }
+            ? initialState(initialPage)
             : mode === 'refresh'
-                ? { ...previous, status: 'loading', error: null }
+                ? { ...previous, status: initialPage === undefined ? 'loading' : 'refreshing', error: null }
                 : { ...previous, status: 'loading_more', error: null });
 
         const currentGeneration = mode === 'more' ? generation.current : (generation.current += 1);
@@ -113,13 +133,13 @@ export function useTeamPagedList<TRow>(params: Readonly<{
         inFlight.current = true;
         try {
             const isCancelled = () => controller.signal.aborted || currentGeneration !== generation.current;
-            const outcome = mode === 'refresh'
+            const outcome = loadedRowCount !== undefined
                 ? await loadTeamPageRange({
-                    loadedRowCount: previous.rows.length,
-                    loadPage: (freshCursor) => loadPageRef.current(freshCursor, controller.signal),
+                    loadedRowCount,
+                    loadPage: (freshCursor) => loadPage(freshCursor, controller.signal),
                     isCancelled,
                 })
-                : await loadPageRef.current(cursor, controller.signal);
+                : await loadPage(cursor, controller.signal);
             if (outcome === null || isCancelled()) return;
             const base = stateRef.current;
             if (outcome.kind === 'failed') {
@@ -129,25 +149,30 @@ export function useTeamPagedList<TRow>(params: Readonly<{
                 // its slot. React can commit `publish` before this async frame
                 // reaches `finally`.
                 inFlight.current = false;
-                publish({
+                const failed: TeamPagedListState<TRow> = {
                     ...base,
                     rows: withdrawn ? initialState<TRow>().rows : base.rows,
                     cursor: withdrawn ? null : base.cursor,
-                    hasMore: withdrawn ? false : base.hasMore,
+                    hasMore: !withdrawn && base.cursor !== null,
                     status: 'error',
                     error: outcome.failure,
-                });
+                    failedContinuation: mode === 'more' && !withdrawn ? true : undefined,
+                };
+                onStateChange?.(failed);
+                publish(failed);
                 return;
             }
             inFlight.current = false;
             const incoming = mode === 'more' ? [...base.rows, ...outcome.value.items] : outcome.value.items;
-            publish({
-                rows: getRowKey ? preserveUnchangedSnapshotRows(base.rows, incoming, getRowKey) : incoming,
+            const settled: TeamPagedListState<TRow> = {
+                rows: getRowKey ? retainKeyedRows(base.rows, incoming, getRowKey) : incoming,
                 status: 'ready',
                 error: null,
                 cursor: outcome.value.nextCursor,
                 hasMore: outcome.value.nextCursor !== null,
-            });
+            };
+            onStateChange?.(settled);
+            publish(settled);
         } catch (error) {
             if (!controller.signal.aborted) throw error;
         } finally {
@@ -175,14 +200,20 @@ export function useTeamPagedList<TRow>(params: Readonly<{
 
     const accountChangeServerId = params.accountChange?.serverId ?? '';
     const accountChangeEntityId = params.accountChange?.entityId ?? '';
+    const accountChangeHasPredicate = params.accountChange?.affects !== undefined;
+    const accountChangeAffects = React.useRef(params.accountChange?.affects);
+    accountChangeAffects.current = params.accountChange?.affects;
     React.useEffect(() => {
-        if (!enabled || accountChangeServerId === '' || accountChangeEntityId === '') return;
+        if (!enabled || accountChangeServerId === '' || (!accountChangeHasPredicate && accountChangeEntityId === '')) return;
         return subscribeHomeAccountChange((event) => {
             if (event.serverId !== accountChangeServerId) return;
-            if (event.entityIds !== undefined && !event.entityIds.includes(accountChangeEntityId)) return;
+            const affects = accountChangeAffects.current;
+            if (affects) {
+                if (!affects(event)) return;
+            } else if (event.entityIds !== undefined && !event.entityIds.includes(accountChangeEntityId)) return;
             void load('refresh');
-        });
-    }, [enabled, accountChangeServerId, accountChangeEntityId, load]);
+        }, { serverIds: [accountChangeServerId], reconnect: { readNotCurrent: () => stateRef.current.status !== 'ready' } });
+    }, [enabled, accountChangeServerId, accountChangeEntityId, accountChangeHasPredicate, load]);
 
     const loadMore = React.useCallback(() => load('more'), [load]);
     const reload = React.useCallback(() => load('refresh'), [load]);
@@ -191,6 +222,7 @@ export function useTeamPagedList<TRow>(params: Readonly<{
         rows: state.rows,
         status: state.status,
         error: state.error,
+        failedContinuation: state.failedContinuation,
         hasMore: state.hasMore,
         loadMore,
         reload,

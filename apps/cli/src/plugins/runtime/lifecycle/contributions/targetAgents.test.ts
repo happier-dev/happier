@@ -19,6 +19,7 @@ import type {
     AgentExternalSessionHookResolveInstallationRequest,
     AgentExternalSessionHooksContribution,
     AgentExternalSessionObservationContribution,
+    AgentExternalSessionObservationObserveResourceRequest,
     AgentExternalSessionObservationReconcileResultV1,
     AgentExternalSessionsContribution,
     AgentExternalSessionsManagedEndpointRead,
@@ -35,7 +36,6 @@ import type { ActivationTarget } from '../activation/targets';
 import type { ContributionRuntimeRegistration } from '../../api/registrationRightsHost';
 import {
     createContributionRegistrationHost,
-    recordValidatedAgentSessionRunnerFactory,
 } from '../../api/registrationRightsHost';
 import {
     createDeclarativeAcpAgentRuntimeRegistry,
@@ -52,8 +52,11 @@ import {
     createExternalSessionObservationReconciler,
 } from '../../../../api/session/external/leases/createExternalSessionObservationReconciler';
 import { createUnavailablePluginServices } from '../../invocation/services/unavailable';
+import { createContributionOwnedManagedServiceEndpointReadHostCache } from '@/session/external/contributionOwnedManagedServiceEndpointRead';
 import type { CreateAgentInvocationServices } from '../../invocation/services/types';
 import { logger } from '../../../../ui/logger';
+import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { createProductionPluginInvocationServiceOwners } from '../../invocation/services/production';
 
 const providerBinding: AgentProviderBindingAdapter = {
     v: 1,
@@ -478,6 +481,10 @@ function declaringExternalSessionsRegistration(
                 externalSessions: Object.freeze({
                     ...externalSessionsContribution,
                     resolveManagedEndpointService,
+                    async listCandidates(request: Parameters<AgentExternalSessionsContribution['listCandidates']>[0]) {
+                        await request.managedEndpointRead({ pathAndQuery: '/session' });
+                        return externalSessionsContribution.listCandidates(request);
+                    },
                 }),
             },
         } as ContributionRuntimeRegistration,
@@ -485,6 +492,55 @@ function declaringExternalSessionsRegistration(
 }
 
 describe('contribution-owned External Sessions managed endpoint', () => {
+    it('keeps native database browsing read-only even when a plugin declares candidate removal', async () => {
+        const managed = createManagedServicesDouble();
+        const retire = new AbortController();
+        const localHistory: NonNullable<AgentExternalSessionsContribution['localHistory']> = {
+            storage: 'database',
+            async describeLogs() { return { ok: true, value: { logs: [] } }; },
+            async remove({ remoteSessionId, managedEndpointDelete }) {
+                if (!managedEndpointDelete) throw new Error('Missing admitted Session deletion');
+                const response = await managedEndpointDelete({ pathAndQuery: `/session/${remoteSessionId}` });
+                return { ok: true, value: { removed: response.ok } };
+            },
+        };
+        const registry = await createTargetAgentRuntimeRegistry({
+            agents: [{ id: 'assistant', pluginId: 'acme.agent.fixture' }],
+            activationTargets: [target()],
+            targetRegistrations: [{
+                pluginId: 'acme.agent.fixture',
+                occurrenceId: 'generation-7',
+                registration: {
+                    family: 'agents',
+                    localId: 'assistant',
+                    value: { externalSessions: {
+                        ...externalSessionsContribution,
+                        resolveManagedEndpointService: () => HOST_MINTED_SPAWN_SPEC,
+                        localHistory: {
+                            storage: 'database',
+                            async remove({ remoteSessionId, managedEndpointDelete }) {
+                                if (!managedEndpointDelete) throw new Error('Missing admitted Session deletion');
+                                const response = await managedEndpointDelete({ pathAndQuery: `/session/${remoteSessionId}` });
+                                return { ok: true, value: { removed: response.ok } };
+                            },
+                        },
+                    } },
+                } satisfies ContributionRuntimeRegistration,
+            }],
+            isOccurrenceCurrent: () => !retire.signal.aborted,
+            retirementSignal: retire.signal,
+            createAgentInvocationServices: managed.createAgentInvocationServices,
+            onDuplicate: vi.fn(),
+        });
+        const lease = registry.get('assistant');
+        const source = { kind: 'opencodeServer', managedEndpoint: true };
+        expect(lease?.externalSessionCandidateLifecycle).toBeUndefined();
+        await expect(lease!.externalSessions!.listCandidates({
+            source, maxItems: 5, maxSerializedBytes: 1_048_576, signal: retire.signal,
+        })).resolves.toMatchObject({ ok: true });
+        expect(managed.request).not.toHaveBeenCalledWith(expect.objectContaining({ method: 'DELETE' }));
+    });
+
     it('serves a browse listing from a daemon-owned service with no Session runner endpoint', async () => {
         const managed = createManagedServicesDouble({
             respond: () => Object.freeze({
@@ -574,6 +630,92 @@ describe('contribution-owned External Sessions managed endpoint', () => {
                 .map((call) => call[0].correlationId),
         );
         expect(correlationIds.size).toBe(3);
+    });
+
+    it('keeps one daemon-owned server per occurrence across Agent runtime registry rebuilds', async () => {
+        // Lazy activation of another plugin rebuilds every Agent lease of the registry. Each rebuild
+        // must not mint a new acquisition identity (= a new managed server) for an unchanged
+        // occurrence: one usage-source discovery spawned 13 OpenCode browse servers that way.
+        const supervisedCorrelations: string[] = [];
+        const unavailable = createUnavailablePluginServices();
+        const handle = createManagedServicesDouble().supervise;
+        const createAgentInvocationServices = vi.fn(async (
+            invocation: Parameters<CreateAgentInvocationServices>[0],
+        ): Promise<PluginServices> => ({
+            ...unavailable,
+            managedServices: {
+                ...unavailable.managedServices,
+                supervise: async (spec: ManagedServiceSpec, options?: Readonly<{ signal?: AbortSignal }>) => {
+                    supervisedCorrelations.push(invocation.correlationId);
+                    return await handle(spec, options);
+                },
+            },
+        }));
+        const listCandidates = vi.fn(async (
+            request: Parameters<AgentExternalSessionsContribution['listCandidates']>[0],
+        ) => {
+            await request.managedEndpointRead({ pathAndQuery: '/session' });
+            return { ok: true as const, value: { candidates: [], nextCursor: null } };
+        });
+        const targetRegistrations = [{
+            pluginId: 'acme.agent.fixture',
+            occurrenceId: 'generation-7',
+            registration: {
+                family: 'agents',
+                localId: 'assistant',
+                value: {
+                    externalSessions: Object.freeze({
+                        ...externalSessionsContribution,
+                        listCandidates,
+                        resolveManagedEndpointService: () => HOST_MINTED_SPAWN_SPEC,
+                    }),
+                },
+            } as ContributionRuntimeRegistration,
+        }];
+        const contributionOwnedManagedEndpointReads = createContributionOwnedManagedServiceEndpointReadHostCache();
+        const build = async () => await createTargetAgentRuntimeRegistry({
+            agents: [{ id: 'assistant', pluginId: 'acme.agent.fixture' }],
+            activationTargets: [target()],
+            targetRegistrations,
+            isOccurrenceCurrent: () => true,
+            retirementSignal: TEST_RETIREMENT_SIGNAL,
+            createAgentInvocationServices,
+            contributionOwnedManagedEndpointReads,
+            onDuplicate: vi.fn(),
+        });
+        const browse = async (registry: ReturnType<typeof createTargetAgentRuntimeRegistryProduction>) => {
+            const externalSessions = registry.get('assistant')?.externalSessions;
+            if (!externalSessions) throw new Error('Expected External Sessions lease');
+            return await externalSessions.listCandidates({
+                source: { kind: 'opencodeServer', managedEndpoint: true },
+                maxItems: 50,
+                maxSerializedBytes: 1_048_576,
+                deadlineAtMs: Date.now() + 15_000,
+                signal: new AbortController().signal,
+            });
+        };
+
+        const first = await build();
+        expect(await browse(first)).toMatchObject({ ok: true });
+        // A refresh rebuilds leases from the same activated registrations of the same occurrence.
+        const rebuilt = createTargetAgentRuntimeRegistryProduction({
+            agents: [{ id: 'assistant', pluginId: 'acme.agent.fixture', identity: { pluginId: 'acme.agent.fixture', localId: 'assistant' } }],
+            activationTargets: [target()],
+            targetRegistrations: first.sdkRegistrations,
+            readPluginOccurrenceId: first.readPluginOccurrenceId,
+            readPluginSourceCustody: first.readPluginSourceCustody,
+            isOccurrenceCurrent: () => true,
+            retirementSignal: TEST_RETIREMENT_SIGNAL,
+            createAgentInvocationServices,
+            contributionOwnedManagedEndpointReads,
+            onDuplicate: vi.fn(),
+        });
+        expect(rebuilt.get('assistant')).not.toBe(first.get('assistant'));
+        expect(await browse(rebuilt)).toMatchObject({ ok: true });
+        expect(await browse(first)).toMatchObject({ ok: true });
+
+        expect(supervisedCorrelations).toHaveLength(3);
+        expect(new Set(supervisedCorrelations).size).toBe(1);
     });
 
     it('keeps the Session-runner endpoint host when a contribution declares no service', async () => {
@@ -670,6 +812,10 @@ describe('contribution-owned External Sessions managed endpoint', () => {
                         externalSessions: Object.freeze({
                             ...externalSessionsContribution,
                             resolveManagedEndpointService: () => HOST_MINTED_SPAWN_SPEC,
+                            async listCandidates(request: Parameters<AgentExternalSessionsContribution['listCandidates']>[0]) {
+                                await request.managedEndpointRead({ pathAndQuery: '/session' });
+                                return externalSessionsContribution.listCandidates(request);
+                            },
                         }),
                         externalSessionObservation: observation,
                     },
@@ -817,12 +963,67 @@ describe('contribution-owned External Sessions managed endpoint', () => {
             signal: new AbortController().signal,
         });
 
-        expect(resolveManagedEndpointService).toHaveBeenCalled();
+        expect(resolveManagedEndpointService).not.toHaveBeenCalled();
+        await expect(externalSessions.listCandidates({
+            source: { kind: 'opencodeServer', baseUrl: 'http://127.0.0.1:4096' },
+            maxItems: 50,
+            maxSerializedBytes: 262_144,
+            deadlineAtMs: Date.now() + 15_000,
+            signal: new AbortController().signal,
+        })).resolves.toMatchObject({ ok: false });
+        expect(resolveManagedEndpointService).toHaveBeenCalledOnce();
         expect(managed.supervise).not.toHaveBeenCalled();
     });
 });
 
 describe('target Agent runtime registry', () => {
+    it('keeps hosted Session environments isolated in real Agent surface exec output', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'agent-surface-environment-'));
+        // Only executable/path resolution is supplied; service binding and child execution stay real.
+        const owners = createProductionPluginInvocationServiceOwners({
+            resolveRetirementSignal: () => TEST_RETIREMENT_SIGNAL,
+            exec: { resolveExecutable: async () => ({ command: process.execPath }), resolvePath: async () => directory },
+        });
+        try {
+            const registry = await createTargetAgentRuntimeRegistry({
+                agents: [{ id: 'assistant', pluginId: 'acme.agent.fixture' }],
+                activationTargets: [target()], targetRegistrations: [externalSessionsRegistration()],
+                isOccurrenceCurrent: () => true, retirementSignal: TEST_RETIREMENT_SIGNAL, onDuplicate: vi.fn(),
+                createAgentInvocationServices: async (input) => owners.createOperationServices({
+                    plugin: { id: input.pluginId, version: input.pluginVersion },
+                    contribution: { id: input.agentId, qualifiedId: `${input.pluginId}/agents/${input.agentId}` },
+                    occurrenceId: input.occurrenceId, correlationId: input.correlationId, surface: 'cli',
+                    signal: input.signal, isOccurrenceCurrent: input.isOccurrenceCurrent,
+                }, { hostAccessRequests: [], environment: input.environment, defaultCwd: input.cwd,
+                    filesystemRoots: { pluginData: directory, workspace: directory, projects: new Map() },
+                }),
+            });
+            const lease = registry.get('assistant');
+            if (!lease) throw new Error('Expected admitted Agent surface');
+            const hostHome = process.env.HOME;
+            const outcomes = await Promise.all(['session-a', 'session-b'].map((sessionId) => {
+                const home = join(directory, sessionId);
+                return runAddedHostedSession({ environment: { ...process.env, HOME: home }, workingDirectory: directory, end() {} }, async () => {
+                    const context = await lease.createAgentRuntimeSurfaceInvocationContext({ cwd: directory, happierSessionId: sessionId });
+                    const request = { executable: { kind: 'systemTool' as const, id: 'fixture.node' },
+                        args: ['-e', 'process.stdout.write(process.env.HOME ?? "")'] };
+                    const inherited = await context.services.exec.run(request);
+                    const explicit = await context.services.exec.run({ ...request, env: { HOME: directory } });
+                    return { home, inherited, explicit };
+                });
+            }));
+            for (const { home, inherited, explicit } of outcomes) {
+                expect(inherited.termination.observed).toMatchObject({ kind: 'exit', exitCode: 0 });
+                expect(explicit.termination.observed).toMatchObject({ kind: 'exit', exitCode: 0 });
+                expect(Buffer.from(inherited.stdout).toString()).toBe(home);
+                expect(Buffer.from(explicit.stdout).toString()).toBe(directory);
+            }
+            expect(process.env.HOME).toBe(hostHome);
+        } finally {
+            await owners.dispose();
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
     it('carries native observation facts through the daemon and registered facade until demand retirement', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'codex-observation-seam-'));
         const retirement = new AbortController();
@@ -872,7 +1073,7 @@ describe('target Agent runtime registry', () => {
             expect(retirement.signal.aborted).toBe(false);
         } finally { await projection.dispose(); retirement.abort(); await rm(directory, { recursive: true, force: true }); }
     });
-    it('binds managed endpoint reads once before observation and reconciliation entry', async () => {
+    it('binds managed endpoint reads once on demand for each observation and reconciliation', async () => {
         const observeExactRead = vi.fn(async () => Object.freeze({
             ok: true,
             status: 200,
@@ -901,22 +1102,26 @@ describe('target Agent runtime registry', () => {
         const retainedReads: AgentExternalSessionsManagedEndpointRead[] = [];
         const observation = createObservationContribution({
             acquire: async (request) => {
-                expect(managedEndpointRead).toHaveBeenCalledOnce();
+                expect(managedEndpointRead).not.toHaveBeenCalled();
                 retainedReads.push(request.managedEndpointRead);
-                selectedRead = replacementRead;
                 observeRead(await request.managedEndpointRead({
                     pathAndQuery: '/global/event',
                     headers: { accept: 'text/event-stream' },
                 }));
+                selectedRead = replacementRead;
+                await request.managedEndpointRead({ pathAndQuery: '/global/event' });
+                expect(managedEndpointRead).toHaveBeenCalledOnce();
                 return { dispose() {} };
             },
             reconcile: async (request) => {
-                expect(managedEndpointRead).toHaveBeenCalledTimes(2);
+                expect(managedEndpointRead).toHaveBeenCalledOnce();
                 retainedReads.push(request.managedEndpointRead);
-                selectedRead = replacementRead;
                 reconcileRead(await request.managedEndpointRead({
                     pathAndQuery: '/session',
                 }));
+                selectedRead = replacementRead;
+                await request.managedEndpointRead({ pathAndQuery: '/session' });
+                expect(managedEndpointRead).toHaveBeenCalledTimes(2);
                 return {
                     purpose: 'observation_evidence' as const,
                     outcomes: request.links.map(({ linkKey }) => ({
@@ -960,7 +1165,7 @@ describe('target Agent runtime registry', () => {
         if (!retainedObserveRead) throw new Error('Expected retained observe read');
         await expect(retainedObserveRead({ pathAndQuery: '/global/event' }))
             .rejects.toBe('disposed');
-        expect(observeExactRead).toHaveBeenCalledOnce();
+        expect(observeExactRead).toHaveBeenCalledTimes(2);
         expect(replacementRead).not.toHaveBeenCalled();
         selectedRead = reconcileExactRead;
         await lease.reconcileResource({
@@ -1014,8 +1219,8 @@ describe('target Agent runtime registry', () => {
         expect(reconcileExactRead).toHaveBeenCalledWith({
             pathAndQuery: '/session',
         });
-        expect(observeExactRead).toHaveBeenCalledOnce();
-        expect(reconcileExactRead).toHaveBeenCalledOnce();
+        expect(observeExactRead).toHaveBeenCalledTimes(2);
+        expect(reconcileExactRead).toHaveBeenCalledTimes(2);
         expect(replacementRead).not.toHaveBeenCalled();
         expect(managedEndpointRead).toHaveBeenCalledTimes(2);
     });
@@ -1243,9 +1448,15 @@ describe('target Agent runtime registry', () => {
             let bindSignal: AbortSignal | undefined;
             let current = true;
             const retirement = new AbortController();
-            const acquire = vi.fn(async () => ({ dispose() {} }));
+            const acquire = vi.fn(async (request: AgentExternalSessionObservationObserveResourceRequest) => {
+                await request.managedEndpointRead({ pathAndQuery: '/global/event' });
+                return { dispose() {} };
+            });
+            let bindStarted!: () => void;
+            const binding = new Promise<void>((resolve) => { bindStarted = resolve; });
             const managedEndpointRead = vi.fn(({ signal }: { signal: AbortSignal }) => {
                 bindSignal = signal;
+                bindStarted();
                 return new Promise<AgentExternalSessionsManagedEndpointRead>((resolve) => {
                     settleBind = resolve;
                 });
@@ -1274,7 +1485,7 @@ describe('target Agent runtime registry', () => {
                 requestTranscriptRefresh() {},
             }));
             void acquisition.catch(() => undefined);
-            await Promise.resolve();
+            await binding;
             expect(managedEndpointRead).toHaveBeenCalledOnce();
             current = false;
             retirement.abort();
@@ -1282,14 +1493,16 @@ describe('target Agent runtime registry', () => {
             expect(bindSignal?.aborted).toBe(true);
             expect(await readPromiseStateAfterMicrotasks(acquisition)).toBe('rejected');
             await expect(acquisition).rejects.toThrow(/retired generation/u);
-            expect(acquire).not.toHaveBeenCalled();
+            expect(acquire).toHaveBeenCalledOnce();
             expect(vi.getTimerCount()).toBe(0);
 
-            settleBind(async () => {
+            const lateRead = vi.fn(async () => {
                 throw new Error('Late managed endpoint read must remain unreachable');
             });
-            await Promise.resolve();
-            expect(acquire).not.toHaveBeenCalled();
+            settleBind(lateRead);
+            await readPromiseStateAfterMicrotasks(acquisition);
+            expect(lateRead).not.toHaveBeenCalled();
+            expect(acquire).toHaveBeenCalledOnce();
             await expect(acquisition).rejects.toThrow(/retired generation/u);
             await expect(acquisition).rejects.toMatchObject({ code: 'unavailable', retryable: true });
         } finally {
@@ -1303,9 +1516,16 @@ describe('target Agent runtime registry', () => {
             let settleBind!: (read: AgentExternalSessionsManagedEndpointRead) => void;
             let bindSignal: AbortSignal | undefined;
             const caller = new AbortController();
-            const reconcile = vi.fn(createObservationContribution().reconcileResource);
+            const reconcileResource = createObservationContribution().reconcileResource;
+            const reconcile = vi.fn(async (request: Parameters<typeof reconcileResource>[0]) => {
+                await request.managedEndpointRead({ pathAndQuery: '/session' });
+                return reconcileResource(request);
+            });
+            let bindStarted!: () => void;
+            const binding = new Promise<void>((resolve) => { bindStarted = resolve; });
             const managedEndpointRead = vi.fn(({ signal }: { signal: AbortSignal }) => {
                 bindSignal = signal;
+                bindStarted();
                 return new Promise<AgentExternalSessionsManagedEndpointRead>((resolve) => {
                     settleBind = resolve;
                 });
@@ -1337,7 +1557,7 @@ describe('target Agent runtime registry', () => {
                 signal: caller.signal,
             }));
             void reconciliation.catch(() => undefined);
-            await Promise.resolve();
+            await binding;
             expect(managedEndpointRead).toHaveBeenCalledOnce();
             await vi.advanceTimersByTimeAsync(46_000);
             expect(await readPromiseStateAfterMicrotasks(reconciliation)).toBe('pending');
@@ -1346,14 +1566,16 @@ describe('target Agent runtime registry', () => {
             expect(bindSignal?.aborted).toBe(true);
             expect(await readPromiseStateAfterMicrotasks(reconciliation)).toBe('rejected');
             await expect(reconciliation).rejects.toMatchObject({ code: 'cancelled' });
-            expect(reconcile).not.toHaveBeenCalled();
+            expect(reconcile).toHaveBeenCalledOnce();
             expect(vi.getTimerCount()).toBe(0);
 
-            settleBind(async () => {
+            const lateRead = vi.fn(async () => {
                 throw new Error('Late managed endpoint read must remain unreachable');
             });
-            await Promise.resolve();
-            expect(reconcile).not.toHaveBeenCalled();
+            settleBind(lateRead);
+            await readPromiseStateAfterMicrotasks(reconciliation);
+            expect(lateRead).not.toHaveBeenCalled();
+            expect(reconcile).toHaveBeenCalledOnce();
             await expect(reconciliation).rejects.toMatchObject({ code: 'cancelled' });
         } finally {
             vi.useRealTimers();
@@ -1768,12 +1990,6 @@ describe('target Agent runtime registry', () => {
         if (!locator) {
             throw new Error('Expected a session runner factory locator');
         }
-        recordValidatedAgentSessionRunnerFactory(committed.value, {
-            locator,
-            normalizedModulePath: 'agent/runtime.js',
-            loadMode: 'immutable-js',
-        });
-
         const registry = await createTargetAgentRuntimeRegistry({
             agents: [{ id: 'assistant', pluginId: 'acme.agent.fixture' }],
             activationTargets: [target()],
@@ -1816,7 +2032,7 @@ describe('target Agent runtime registry', () => {
         expect(lease).not.toHaveProperty('manifestDigest');
     });
 
-    it('takes a bundled factory binding from the published manifest when registration drifts', async () => {
+    it('takes a bundled factory binding from the published manifest without attesting trusted callback identity', async () => {
         // Package-boundary input, not a release build or checkout-custody override.
         const runtimeRoot = await mkdtemp(join(tmpdir(), 'happier-target-agent-bundled-'));
         let activation: Awaited<ReturnType<typeof activateContributionModule>> | undefined;
@@ -1835,7 +2051,6 @@ describe('target Agent runtime registry', () => {
             };
             const rawManifest = createPluginManifestV2Fixture({
                 id: pluginId,
-                engines: { happier: '^0.3.0' },
                 runtime: { apiVersion: 1, agentFactories: [publishedFactory] },
                 entrypoints: { daemon: './.happier-plugin/daemon.mjs' },
                 contributes: { agents: [{
@@ -1865,7 +2080,7 @@ describe('target Agent runtime registry', () => {
             await writeFile(join(packageRoot, '.happier-plugin', 'daemon.mjs'), `
                 import { createB } from './agent/b.mjs';
                 export function activate(api) {
-                    api.agents.register('assistant', createB, { sessionRunnerFactory: ${JSON.stringify(registeredLocator)} });
+                    api.agents.register('assistant', (...args) => createB(...args), { sessionRunnerFactory: ${JSON.stringify(registeredLocator)} });
                 }
             `);
             const packaged = resolvePackagedBundledActivationPaths({
@@ -1888,7 +2103,7 @@ describe('target Agent runtime registry', () => {
                 moduleNamespace: await source.load(), resolveRelativeModule: source.resolveRelativeModule,
                 isOccurrenceCurrent: () => true,
             });
-            expect(activation.status).toBe('active');
+            expect(activation.status, JSON.stringify(activation.diagnostics)).toBe('active');
             expect(activation.validatedAgentSessionRunnerFactories).toEqual([{
                 localAgentId: 'assistant', locator: registeredLocator,
                 normalizedModulePath: '.happier-plugin/agent/b.mjs', loadMode: 'immutable-js',
@@ -1896,7 +2111,12 @@ describe('target Agent runtime registry', () => {
             const lease = createTargetAgentRuntimeRegistryProduction({
                 agents: [{ id: 'assistant', pluginId }],
                 activationTargets: [publishedTarget],
-                targetRegistrations: activation.registrations.map((registration) => ({ pluginId, occurrenceId, registration })),
+                targetRegistrations: activation.registrations.map((registration) => ({
+                    pluginId, occurrenceId, registration,
+                    ...(registration.family === 'agents'
+                        ? { agentSessionRunnerFactory: activation!.validatedAgentSessionRunnerFactories.find((fact) => fact.localAgentId === registration.localId) }
+                        : {}),
+                })),
                 readPluginOccurrenceId: (id) => id === pluginId ? occurrenceId : null,
                 readPluginSourceCustody: (id) => id === pluginId ? custody : null,
                 isOccurrenceCurrent: () => true,
@@ -2158,8 +2378,11 @@ describe('target Agent runtime registry', () => {
         const externalSessionHooks = registry.get('assistant')?.externalSessionHooks;
         if (!externalSessionHooks) throw new Error('Expected hook lease');
 
+        const approvalContext = { surface: 'agent', runtimeAccountId: 'requester-account',
+            externalActionTarget: { kind: 'machine', machineId: 'installed-machine' } } as const;
         await externalSessionHooks.resolveInstallation(
             resolveInstallationRequest(new AbortController().signal),
+            approvalContext,
         );
 
         expect(receivedContext).toMatchObject({
@@ -2181,6 +2404,7 @@ describe('target Agent runtime registry', () => {
                 occurrenceId: registry.readPluginOccurrenceId('acme.agent.fixture'),
                 cwd: process.cwd(),
                 signal: receivedRequestSignal,
+                approvalContext,
                 isOccurrenceCurrent: expect.any(Function),
             }),
         );
@@ -3527,7 +3751,7 @@ describe('target Agent runtime registry', () => {
         }
     });
 
-    it('carries the immutable registration-ingress Provider binding snapshot into the generation lease', async () => {
+    it('carries the trusted live Provider binding into the generation lease', async () => {
         const originalPrepare = providerBinding.prepare;
         const originalMaterialize = providerBinding.materialize;
         const mutableProviderBinding = { ...providerBinding };
@@ -3580,7 +3804,7 @@ describe('target Agent runtime registry', () => {
         expect(binding).toBe(readAdmittedAgentRegistration(registry, 'acme.agent.fixture').providerBinding);
         expect(binding).toMatchObject({
             v: 1,
-            adapterVersion: 1,
+            adapterVersion: 2,
             prepare: expect.any(Function),
             materialize: expect.any(Function),
         });
@@ -3590,7 +3814,7 @@ describe('target Agent runtime registry', () => {
             v: 1,
             agentTargetKey: 'assistant',
             connectionId: 'connection-1',
-        })).toEqual({ v: 1, materialization: 'spawnEnv' });
+        })).toEqual({ v: 1, materialization: 'configFile' });
         await expect(binding.materialize({
             v: 1,
             binding: {
@@ -3612,8 +3836,7 @@ describe('target Agent runtime registry', () => {
             },
             prepared: { v: 1, materialization: 'spawnEnv' },
             credential: { kind: 'none' },
-        })).resolves.toEqual({ v: 1, kind: 'spawnEnv', env: [] });
-        expect(Object.isFrozen(binding)).toBe(true);
+        })).resolves.toEqual({ v: 1, kind: 'configFile', env: [], files: [] });
     });
 
     it('carries the selected normalized startup-instructions capability into the runtime lease', async () => {

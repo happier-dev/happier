@@ -1,7 +1,8 @@
+import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import * as React from 'react';
 import { FlatList, Pressable, ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import type { DiscussionOpenedSummaryV1 } from '@happier-dev/protocol';
+import type { DiscussionOpenedSummaryV1 } from '@happier-dev/protocol/discussions/actions';
 import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
 import { compileDiscussionListFilterV1, DEFAULT_DISCUSSION_LIST_FILTER_V1, DiscussionListFilterPatchV1Schema,
     discussionListFilterFieldsV1, type DiscussionListFilterV1, type DiscussionListFilterFactsV1 } from '@happier-dev/protocol/discussions/listing/discussionListFilterV1';
@@ -9,22 +10,26 @@ import { getUnsupportedEntityFilterFieldsV1 } from '@happier-dev/protocol/collec
 import type { EntityListFilterResultV1 } from '@happier-dev/protocol/collections/filter/entityListFilterV1';
 import { useCollectionSpaceFilter } from '@/components/ui/lists/collection/useCollectionSpaceFilter';
 import { useCollectionSpaceHeader } from '@/components/ui/lists/collection/useCollectionSpaceHeader';
+import { usePluginSurfaceFocusEligibility } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { CollectionConditionBindings } from '@happier-dev/plugin-ui/components';
-import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
+import { useIsFocused, usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { buildHomeRecoveryHref } from '@/components/settings/server/navigation/serverSettingsRouteParams';
 import { registerDiscussionListScopeActionOwner } from '@/sync/ops/actions/scopeActionFamily';
 
+import { CollectionRowSelectionScope } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
 import { DiscussionRow, DiscussionRowSkeleton } from '@/components/discussions/DiscussionRow';
 import { useDiscussionListRows } from '@/sync/ops/discussions/useDiscussionListRows';
-import { discussionWaitingSessionName } from './discussionSessionLabel';
+import { useDiscussionSessionLabelProjection } from './discussionSessionLabel';
 import type { DiscussionListRow } from '@/activity/attention/buildDiscussionListAttention';
 import { useOpenDiscussion } from './useOpenDiscussion';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { DisclosureCaret } from '@/components/ui/lists/DisclosureCaret';
 import { useHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
-import { COLLECTION_LIST_SEARCH_THRESHOLD, CollectionList, CollectionListGroupLabel, collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
+import { CollectionList, CollectionListGroupLabel, CollectionRowOrder, collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
 import { PaneSectionHeader } from '@/components/ui/lists/PaneSectionHeader';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { ITEM_SUBTITLE_TEXT_METRICS } from '@/components/ui/lists/itemDensityMetrics';
@@ -36,9 +41,9 @@ import {
     type ServerCredentialAccountScopeBinding,
 } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import type { DiscussionRepositoryStatus } from '@/sync/ops/discussions/discussionRepository';
+import { ITEM_COMMENTS_DISCUSSION_LIST_SCOPE, type DiscussionRepositoryStatus } from '@/sync/ops/discussions/discussionRepository';
 import { getDiscussionRepository } from '@/sync/ops/discussions/discussionRepositoryRegistry';
-import { useDiscussionRepositorySnapshot } from '@/sync/ops/discussions/useDiscussionRepositorySnapshot';
+import { useDiscussionCollectionSnapshot } from '@/sync/ops/discussions/useDiscussionRepositorySnapshot';
 import { useDiscussionListSearch } from '@/sync/ops/discussions/useDiscussionListSearch';
 import { t } from '@/text';
 import {
@@ -55,16 +60,24 @@ import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessL
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useSessionDisplayNameProjections, useSetting } from '@/sync/domains/state/storage';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useListMultiSelectionController } from '@happier-dev/plugin-ui/components';
+import { DiscussionListSelection } from './DiscussionListSelection';
+import { SelectionActionBarReserve } from '@/components/ui/selection/SelectionActionBar';
 
 const SKELETON_ROWS = [0, 1, 2] as const;
 
 const styles = StyleSheet.create((theme) => ({
-    headerActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s2 },
     root: { flex: 1, minHeight: 0, minWidth: 0 },
+    // A whole-list state stands in the list's place, centred in the column's body.
+    wholeState: { flex: 1, minHeight: 0, justifyContent: 'center' },
     list: { flex: 1, minHeight: 0 },
     listContent: { flexGrow: 1, paddingBottom: theme.space.s8 },
+    // With the host's sections after it, the list is one section of a flow: it never grows to push them down.
+    listContentFlow: { paddingBottom: theme.space.s8 },
     stateLine: { paddingHorizontal: theme.space.s8 },
     invite: { paddingTop: theme.space.s20, paddingHorizontal: theme.space.s12 },
+    // The pane's invite opens right under its section label; the state line stands on the pane's text edge itself.
+    paneInvite: {},
     freshness: { paddingHorizontal: theme.space.s16, paddingBottom: theme.space.s6 },
     archivedDisclosure: {
         minHeight: HAPPIER_PAGE_METRICS.controlHeightPx,
@@ -92,19 +105,21 @@ type DiscussionListItem = DiscussionActivityItem
     | Readonly<{ kind: 'archived_loading' | 'archived_empty' | 'archived_error' | 'archived_load_more' | 'filter_empty' | 'search_empty' | 'search_more' }>;
 
 /** What the Discussions column shows (lab T2-A filter): everything, or only what needs you, unread or archived. */
-type DiscussionColumnFilter = 'all' | 'needs_you' | 'unread' | 'archived';
+type DiscussionColumnFilter = 'all' | 'needs_you' | 'unread' | 'archived' | 'commentsOnItems';
 
-/** The Discussion fields' words in the shared condition editor (R9): Status, Needs you, Unread. */
+/** The Discussion fields' words and glyphs in the shared filter menu (R9): Status, Needs you, Unread. */
 function buildDiscussionConditionBindings(): CollectionConditionBindings {
     const needsYou = t('session.collaboration.discussion.home.needsYou');
     const unread = t('session.collaboration.discussion.home.filterUnread');
+    const itemComments = t('session.collaboration.discussion.controls.commentsOnItems');
     return { fields: {
-        state: { label: t('sessionsList.filtersStatus'), valueOptions: [
+        state: { label: t('sessionsList.filtersStatus'), icon: 'neutral', valueOptions: [
             { value: 'active', label: t('sessionsList.conditionActive') },
             { value: 'archived', label: t('session.collaboration.discussion.archived') },
         ] },
-        attention: { label: needsYou, valueOptions: [{ value: true, label: needsYou }] },
-        unreadOnly: { label: unread, valueOptions: [{ value: true, label: unread }] },
+        attention: { label: needsYou, icon: 'attention', valueOptions: [{ value: true, label: needsYou }] },
+        unreadOnly: { label: unread, icon: 'mention', valueOptions: [{ value: true, label: unread }] },
+        commentsOnItems: { label: itemComments, icon: 'conversations', valueOptions: [{ value: true, label: itemComments }] },
     } };
 }
 const DISCUSSION_SPACE_ICON = { kind: 'icon', name: 'conversations' } as const;
@@ -113,7 +128,7 @@ const DISCUSSION_SPACE_ICON = { kind: 'icon', name: 'conversations' } as const;
 function discussionListFilterFacts(row: DiscussionOpenedSummaryV1, attention?: DiscussionListRow): DiscussionListFilterFactsV1 {
     const needsYou = attention ? resolveWorkStatusTone({ kind: 'discussion', facts: attention }).bucket === 'needs_you'
         ? true : attention.approvalAttentionAvailable ? false : undefined : undefined;
-    return { state: row.archivedAt === null ? 'active' : 'archived', unread: row.unreadCount > 0,
+    return { state: row.archivedAt === null ? 'active' : 'archived', unread: row.unreadCount > 0, anchorKind: row.anchor?.kind,
         ...(needsYou === undefined ? {} : { needsYou }) };
 }
 
@@ -195,13 +210,50 @@ export function DiscussionsList(props: Readonly<{
             : !areServerAccountScopesEqual(binding.scope, props.scope)
                 ? t('session.collaboration.discussion.scopeMismatch')
                 : null;
-    if (unavailableReason || !binding) return <DiscussionsListPaneState footer={props.footer}><SurfaceStateCard
-        testID="session-conversations-unavailable"
-        kind="unavailable"
-        title={t('session.collaboration.discussion.unavailable')}
-        reason={unavailableReason ?? t('session.collaboration.discussion.bindingUnavailable')}
-    /></DiscussionsListPaneState>;
+    if (unavailableReason || !binding) {
+        const state = <DiscussionsListUnavailableState
+            reason={unavailableReason ?? t('session.collaboration.discussion.bindingUnavailable')}
+            featureOff={!available}
+            // Signed out of this Home: the next step is signing in again, through the Home recovery route.
+            recoveryServerId={available && !binding ? props.address.serverId : null}
+        />;
+        // A column (the main screen, or beside a page) keeps its title row and head line over the state, as the
+        // ready list does; nothing can be created while the list cannot be read, so it offers no "+".
+        if (props.presentation === 'column') return (
+            <CollectionList
+                testID="discussions-column"
+                surface={props.surface ?? 'plane'}
+                phonePage={props.surface === 'page' ? DISCUSSIONS_PHONE_PAGE : null}
+                title={t('session.collaboration.discussion.title')}
+                scrollContent={<View style={styles.wholeState}>{state}</View>}
+            />
+        );
+        return <DiscussionsListPaneState footer={props.footer}>{state}</DiscussionsListPaneState>;
+    }
     return <DiscussionsListReady address={props.address} scope={props.scope} anchor={props.anchor} accountLifetime={binding} presentation={props.presentation ?? 'pane'} surface={props.surface ?? 'plane'} footer={props.footer ?? null} />;
+}
+
+const DISCUSSIONS_PHONE_PAGE = Object.freeze({ backTestID: 'discussions-column:back', rowMark: 'chats-circle' as const });
+
+/**
+ * The whole list cannot be read (conversations off on this Home, signed out of it, another account's scope): one
+ * list-level state with its reason and, where there is one, the next step.
+ */
+function DiscussionsListUnavailableState(props: Readonly<{ reason: string; featureOff: boolean; recoveryServerId: string | null }>) {
+    const router = useRouter();
+    const pathname = usePathname();
+    const { recoveryServerId } = props;
+    const action = React.useMemo(() => recoveryServerId === null ? undefined : {
+        label: t('connect.restoreAccount'),
+        onPress: () => router.push(buildHomeRecoveryHref({ profileRef: recoveryServerId, returnTo: pathname }) as never),
+    }, [pathname, recoveryServerId, router]);
+    return <SurfaceStateCard
+        testID="session-conversations-unavailable"
+        kind={props.featureOff ? 'unavailable' : 'error'}
+        title={t('session.collaboration.discussion.listUnavailable')}
+        reason={props.reason}
+        {...(action ? { action } : {})}
+    />;
 }
 
 /** A whole-list state in the pane: the state, and the host's footer still in reach below it. */
@@ -233,12 +285,13 @@ function DiscussionsListReady(props: Readonly<{
     const statusWords = useSetting('sessionListStatusWords');
     const presented = useLayoutPresentationActive();
     const focused = useIsFocused();
+    const focusEligible = usePluginSurfaceFocusEligibility();
     const view = useCollectionSpaceFilter('discussion', { lifetime: props.accountLifetime,
         defaultName: t('sessionsList.spacesAllDiscussions'), defaultFilter: DEFAULT_DISCUSSION_LIST_FILTER_V1 });
     const filters = column ? view.filters : DEFAULT_DISCUSSION_LIST_FILTER_V1;
     // The existing menu is a presentation of common selections, not a separate filter owner.
     const filter: DiscussionColumnFilter = filters.state === 'archived' ? 'archived'
-        : filters.attention === 'needs_you' ? 'needs_you' : filters.unreadOnly ? 'unread' : 'all';
+        : filters.attention === 'needs_you' ? 'needs_you' : filters.unreadOnly ? 'unread' : filters.commentsOnItems ? 'commentsOnItems' : 'all';
     const query = column ? view.searchQuery : '';
     const update = React.useCallback((patch: Readonly<{ filters?: Partial<DiscussionListFilterV1>; searchQuery?: string }>): boolean => {
         const selected = patch.filters ? DiscussionListFilterPatchV1Schema.safeParse(patch.filters) : null;
@@ -256,22 +309,23 @@ function DiscussionsListReady(props: Readonly<{
         client,
         accountLifetime: props.accountLifetime,
     }), [client, props.accountLifetime, props.address, props.scope]);
-    useDiscussionRepositorySnapshot(repository);
     const anchorSessionId = props.anchor?.sessionId;
-    const collection = repository.getListSnapshot(anchorSessionId);
-    const refreshList = React.useCallback((state: 'active' | 'archived') => anchorSessionId
-        ? repository.refreshAnchoredList(anchorSessionId, state)
-        : repository.refreshList(state), [anchorSessionId, repository]);
-    const loadMoreList = React.useCallback((state: 'active' | 'archived') => anchorSessionId
-        ? repository.loadMoreAnchoredList(anchorSessionId, state)
-        : repository.loadMoreList(state), [anchorSessionId, repository]);
+    const listScope = anchorSessionId ?? (filters.commentsOnItems ? ITEM_COMMENTS_DISCUSSION_LIST_SCOPE : undefined);
+    const collection = useDiscussionCollectionSnapshot(repository, listScope);
+    const refreshList = React.useCallback((state: 'active' | 'archived') => repository.refreshList(state, undefined, listScope), [listScope, repository]);
+    const loadMoreList = React.useCallback((state: 'active' | 'archived') => repository.loadMoreList(state, undefined, listScope), [listScope, repository]);
     const { openDiscussion, openNewDiscussion, activeDiscussionKey } = useOpenDiscussion({ address: props.address, anchor: props.anchor, sourceSurface: props.anchor ? 'collaboration' : 'discussions' });
+    // The column's create action: its title row's "+", and on a phone the bar's "+" beside the tabs.
+    const createDiscussion = React.useMemo(() => ({
+        label: t('session.collaboration.discussion.newDiscussion'), testID: 'session-discussion-new', onPress: openNewDiscussion,
+    }), [openNewDiscussion]);
+    usePublishPageCreateAction(createDiscussion);
     const [archivedExpanded, setArchivedExpanded] = React.useState(false);
     // The column's search (R6): what this device already opened for each Discussion (its title, the people
     // in it, its source), across the whole list; the list pages to its end while a query is typed.
     const searching = column && query.trim().length > 0;
     const searched = useDiscussionListSearch({ repository, scope: props.scope, accountLifetime: props.accountLifetime,
-        query, state: filters.state, ...(anchorSessionId ? { anchorSessionId } : {}) });
+        query, state: filters.state, listScope, list: collection.lists[filters.state] });
     const active = React.useMemo(() => ({ ...collection.lists.active, items: selectDiscussionSummariesForAnchor(collection.lists.active.items, props.anchor) }), [props.anchor, collection.lists.active]);
     const archived = React.useMemo(() => ({ ...collection.lists.archived, items: selectDiscussionSummariesForAnchor(collection.lists.archived.items, props.anchor) }), [props.anchor, collection.lists.archived]);
     const viewerAccountId = props.scope.accountId;
@@ -282,7 +336,7 @@ function DiscussionsListReady(props: Readonly<{
     // one key-scoped projection for the whole list, never a read per row.
     const waitingAddresses = React.useMemo(() => [...new Set(activeRows.flatMap(row => row.waitingSessionId ? [row.waitingSessionId] : []))]
         .map(sessionId => ({ serverId: props.scope.serverId, sessionId })), [activeRows, props.scope.serverId]);
-    const waitingNames = useSessionDisplayNameProjections(waitingAddresses, discussionWaitingSessionName);
+    const waitingNames = useSessionDisplayNameProjections(waitingAddresses, useDiscussionSessionLabelProjection(true));
     const attention = React.useMemo(() => {
         const names = new Map(waitingAddresses.map((address, index) => [address.sessionId, waitingNames[index] ?? null] as const));
         return new Map(activeRows.map(row => [row.id, { ...row, agentName: row.waitingSessionId ? names.get(row.waitingSessionId) ?? null : null }] as const));
@@ -320,31 +374,37 @@ function DiscussionsListReady(props: Readonly<{
             yield discussionListFilterFacts(row, attention.get(row.id));
         }
     }, [active.items, archived.items, attention]);
-    const setFilters = React.useCallback((next: DiscussionListFilterV1) => update({ filters: next }), [update]);
+    const discussionFacets = React.useMemo(() => [
+        { fieldId: 'attention', value: true, label: t('session.collaboration.discussion.home.needsYou') },
+        { fieldId: 'unreadOnly', value: true, label: t('session.collaboration.discussion.home.filterUnread') },
+    ], [conditionBindings]);
     const spaceHeader = useCollectionSpaceHeader({
         entityKind: 'discussion',
+        keyboardEnabled: column && !anchorSessionId && focused && focusEligible,
         testIDPrefix: 'discussions-column-space',
         defaultName: t('sessionsList.spacesAllDiscussions'),
         view: { spaces: view.spaces, selectedSpaceId: view.selectedSpaceId, selectedSpace: view.selectedSpace,
-            spacesReady: view.spacesReady, spaceSettingsScope: view.spaceSettingsScope, filters, setFilters },
+            activeSpace: view.activeSpace, spacesEnabled: view.spacesEnabled,
+            spacesReady: view.spacesReady, spaceSettingsScope: view.spaceSettingsScope, filters, setFilters: view.setFilters },
         registry: discussionListFilterFieldsV1,
         bindings: conditionBindings,
+        facets: discussionFacets,
         ...(column && view.bound && view.spacesReady ? { readHeldFacts } : {}),
         result: projection.filterResult,
         defaultIcon: DISCUSSION_SPACE_ICON,
     });
 
     React.useEffect(() => {
-        const unmount = repository.mount(anchorSessionId ? { anchorSessionId } : undefined);
-        if (repository.getListSnapshot(anchorSessionId).lists.active.status === 'idle') void refreshList('active');
+        const unmount = repository.mount(typeof listScope === 'string' ? { anchorSessionId: listScope } : listScope);
+        if (repository.getListSnapshot(listScope).lists.active.status === 'idle') void refreshList('active');
         return unmount;
-    }, [anchorSessionId, refreshList, repository]);
+    }, [listScope, refreshList, repository]);
 
     React.useEffect(() => {
-        if ((archivedExpanded || filters.state === 'archived') && repository.getListSnapshot(anchorSessionId).lists.archived.status === 'idle') {
+        if ((archivedExpanded || filters.state === 'archived') && repository.getListSnapshot(listScope).lists.archived.status === 'idle') {
             void refreshList('archived');
         }
-    }, [anchorSessionId, archivedExpanded, filters.state, refreshList, repository]);
+    }, [listScope, archivedExpanded, filters.state, refreshList, repository]);
 
     const toggleArchived = React.useCallback(() => {
         setArchivedExpanded((current) => !current);
@@ -372,7 +432,7 @@ function DiscussionsListReady(props: Readonly<{
             return [...projection.items.map((discussion) => ({ kind: 'archived_discussion' as const, discussion })),
                 ...(archived.nextCursor ? [{ kind: 'archived_load_more' as const }] : [])];
         }
-        if (column && (filters.attention !== 'any' || filters.unreadOnly || filters.extensions || !view.bound)) {
+        if (column && (filters.attention !== 'any' || filters.unreadOnly || filters.commentsOnItems || filters.extensions || !view.bound)) {
             // Filtering narrows the loaded rows; reaching the end keeps loading pages until the list is whole.
             const kept = projection.items;
             if (kept.length === 0 && !humanListPending) return [{ kind: 'filter_empty' }];
@@ -393,7 +453,8 @@ function DiscussionsListReady(props: Readonly<{
         const archivedItems: DiscussionListItem[] = [{ kind: 'archived_disclosure' }];
         if (archived.status === 'loading' && archived.items.length === 0) archivedItems.push({ kind: 'archived_loading' });
         else if (isUnreadable(archived.status) && archived.items.length === 0) archivedItems.push({ kind: 'archived_error' });
-        else if (archived.items.length === 0) archivedItems.push({ kind: 'archived_empty' });
+        // A settled empty answer withdraws the group, open or not: nothing is left to show under it (QA-RERUN-1113 F3).
+        else if (archived.items.length === 0) return primary;
         else {
             archivedItems.push(...archived.items.map((discussion) => ({ kind: 'archived_discussion' as const, discussion })));
             if (archived.nextCursor) archivedItems.push({ kind: 'archived_load_more' });
@@ -402,8 +463,35 @@ function DiscussionsListReady(props: Readonly<{
     }, [active.items, active.status, archived.items, archived.nextCursor, archived.status, archivedExpanded, attention, collection.archivedExistence,
         column, filters, projection.items, searched, searching, view.bound]);
 
+    const selectableKeys = React.useMemo(() => items.flatMap(item => item.kind === 'human_discussion' || item.kind === 'archived_discussion'
+        ? [item.discussion.id] : []), [items]);
+    const selectionRows = React.useMemo(() => new Map([...active.items, ...archived.items].map(row => [row.id, row])),
+        [active.items, archived.items]);
+    const eligibleKeys = React.useMemo(() => [...selectionRows.keys()], [selectionRows]);
+    const selectionStore = useListMultiSelectionController({
+        scopeKey: JSON.stringify([props.scope.serverId, props.scope.accountId, anchorSessionId ?? null, view.selectedSpaceId]),
+        visibleOrderedKeys: selectableKeys, eligibleKeys,
+    });
+    const listRef = React.useRef<FlatList<DiscussionListItem>>(null);
+    const revealSelectionRow = React.useCallback((key: string) => {
+        const index = items.findIndex(item => (item.kind === 'human_discussion' || item.kind === 'archived_discussion')
+            && item.discussion.id === key);
+        if (index >= 0) listRef.current?.scrollToIndex({ index, animated: false, viewPosition: 0.5 });
+    }, [items]);
+    const revealUnmeasuredRow = React.useCallback((info: { averageItemLength: number; index: number }) => {
+        listRef.current?.scrollToOffset({ offset: info.averageItemLength * info.index, animated: false });
+    }, []);
+    const selectionBar = <DiscussionListSelection store={selectionStore} rows={selectionRows} repository={repository}
+        serverId={props.scope.serverId} active={focused && focusEligible && presented} />;
     const activeCount = active.nextCursor === null && active.items.length > 0 ? active.items.length : undefined;
-    const renderItem = React.useCallback(({ item }: Readonly<{ item: DiscussionListItem }>) => {
+    const renderItem = React.useCallback(({ item, index }: Readonly<{ item: DiscussionListItem; index: number }>) => {
+        const next = items[index + 1];
+        const nextDiscussionId = next?.kind === 'human_discussion' || next?.kind === 'archived_discussion' ? next.discussion.id : null;
+        const ordered = (row: React.ReactElement) => (
+            <CollectionRowOrder followed={nextDiscussionId !== null} precedesSelected={nextDiscussionId !== null && nextDiscussionId === activeDiscussionKey}>
+                {row}
+            </CollectionRowOrder>
+        );
         switch (item.kind) {
             case 'human_section':
                 return (
@@ -425,7 +513,8 @@ function DiscussionsListReady(props: Readonly<{
             case 'recency_group':
                 return <CollectionListGroupLabel testID={`discussions-column-group-${item.group}`} title={recencyGroupTitle(item.group)} />;
             case 'human_discussion':
-                return (
+            case 'archived_discussion':
+                return ordered(
                     <DiscussionRow
                         discussion={item.discussion}
                         viewerAccountId={viewerAccountId}
@@ -434,16 +523,19 @@ function DiscussionsListReady(props: Readonly<{
                         approvalArtifactId={attention.get(item.discussion.id)?.approvalArtifactIds[0]}
                         statusWords={statusWords}
                         presented={presented}
-                        workStatus={resolveWorkStatusTone({ kind: 'discussion', facts: attention.get(item.discussion.id)
-                            ?? { attentionReason: null, attentionType: null } })}
+                        attentionReason={attention.get(item.discussion.id)?.attentionReason ?? null}
+                        attentionType={attention.get(item.discussion.id)?.attentionType ?? null}
+                    word={attention.get(item.discussion.id)?.word}
+                        agentName={attention.get(item.discussion.id)?.agentName}
                         selected={activeDiscussionKey === item.discussion.id}
-                        onPress={() => openDiscussion(item.discussion.id, item.discussion.title)}
+                        multiSelection={selectionStore}
+                        onOpenDiscussion={openDiscussion}
                     />
                 );
             case 'human_pending':
                 return (
                     <View testID="session-conversations-loading" accessibilityRole="progressbar" accessibilityLabel={t('session.collaboration.discussion.loading')}>
-                        {SKELETON_ROWS.map((index) => <DiscussionRowSkeleton key={index} index={index} />)}
+                        {SKELETON_ROWS.map((index) => <DiscussionRowSkeleton key={index} index={index} column={column} />)}
                     </View>
                 );
             case 'human_empty':
@@ -472,19 +564,21 @@ function DiscussionsListReady(props: Readonly<{
                                 layout="centered"
                                 title={t('session.collaboration.discussion.home.inviteTitle')}
                                 subtitle={t('session.collaboration.discussion.home.inviteBody')}
-                                primaryAction={{ label: t('session.collaboration.discussion.newDiscussion'), onPress: openNewDiscussion }}
+                                primaryAction={{ label: t('session.collaboration.discussion.newDiscussion'), onPress: openNewDiscussion, shortcutCommandId: 'session.new' }}
                             />
                         </View>
                     );
                 }
                 return (
-                    <View style={styles.invite}>
+                    <View style={styles.paneInvite}>
+                        {/* A section of the People pane, not its hero (lab P1-CP "None yet"): one quiet line under the
+                            section header, so Follow and Access keep their place instead of sitting under a centered card. */}
                         <SurfaceStateCard
                             testID="session-conversations-empty"
                             kind="empty"
+                            size="line"
                             iconName="chat-circle"
                             title={t('session.collaboration.pane.inviteTitle')}
-                            reason={t('session.collaboration.pane.inviteBody')}
                             action={{ label: t('session.collaboration.discussion.newDiscussion'), onPress: openNewDiscussion }}
                         />
                     </View>
@@ -499,15 +593,10 @@ function DiscussionsListReady(props: Readonly<{
                         onPress={toggleArchived}
                         style={({ pressed }) => [styles.archivedDisclosure, pressed ? { opacity: motionTokens.press.opacity } : null]}
                     >
-                        <Icon name={archivedExpanded ? 'caret-down' : 'caret-right'} size={13} color={theme.colors.text.tertiary} />
+                        <DisclosureCaret expanded={archivedExpanded} size={13} />
                         <Text style={styles.archivedLabel}>{t('session.collaboration.discussion.archived')}</Text>
                     </Pressable>
                 );
-            case 'archived_discussion':
-                return <DiscussionRow discussion={item.discussion} viewerAccountId={viewerAccountId} geometry={column ? 'column' : 'pane'}
-                    serverId={props.address.serverId} approvalArtifactId={attention.get(item.discussion.id)?.approvalArtifactIds[0]}
-                    statusWords={statusWords} presented={presented} workStatus={resolveWorkStatusTone({ kind: 'discussion', facts: attention.get(item.discussion.id)
-                    ?? { attentionReason: null, attentionType: null } })} selected={activeDiscussionKey === item.discussion.id} onPress={() => openDiscussion(item.discussion.id, item.discussion.title)} />;
             case 'archived_loading':
                 return <View style={styles.center}><ActivitySpinner size="small" /></View>;
             case 'search_more':
@@ -538,7 +627,7 @@ function DiscussionsListReady(props: Readonly<{
             case 'archived_load_more':
                 return <Pressable testID="session-discussion-archived-load-more" style={styles.more} accessibilityRole="button" onPress={() => void loadMoreList('archived')}><Text style={styles.moreText}>{t('session.collaboration.discussion.loadMore')}</Text></Pressable>;
         }
-    }, [active.errorCode, active.items.length, active.status, activeCount, activeDiscussionKey, archived.errorCode, attention, archived.status, archivedExpanded, column, loadMoreList, openDiscussion, openNewDiscussion, presented, props.address.serverId, props.surface, refreshList, retryActive, statusWords, theme.colors.text.tertiary, toggleArchived, viewerAccountId]);
+    }, [active.errorCode, active.items.length, active.status, activeCount, activeDiscussionKey, archived.errorCode, attention, archived.status, archivedExpanded, column, items, loadMoreList, openDiscussion, openNewDiscussion, presented, props.address.serverId, props.surface, refreshList, retryActive, statusWords, theme.colors.text.tertiary, toggleArchived, viewerAccountId]);
 
     // Nothing retained and nothing readable: the whole list is one pane state.
     if (!column && active.items.length === 0 && active.status === 'locked') {
@@ -569,7 +658,6 @@ function DiscussionsListReady(props: Readonly<{
         );
     }
     if (column) {
-        const searchable = query.length > 0 || active.nextCursor !== null || active.items.length > COLLECTION_LIST_SEARCH_THRESHOLD;
         const narrowedCount = projection.filterResult.coverage === 'complete' ? projection.filterResult.matchedCount : null;
         const whole = active.items.length === 0 && active.status === 'locked'
             ? <SurfaceStateCard testID="session-conversations-locked" size="line" kind="error" iconName="lock" title={t('session.collaboration.pane.lockedTitle')} action={{ label: t('session.collaboration.discussion.retry'), onPress: retryActive }} />
@@ -581,37 +669,33 @@ function DiscussionsListReady(props: Readonly<{
             <CollectionList
                 testID="discussions-column"
                 surface={props.surface}
+                phonePage={props.surface === 'page' ? DISCUSSIONS_PHONE_PAGE : null}
                 title={t('session.collaboration.discussion.title')}
                 // The title names the space and opens its menu (R9, the Sessions title chevron).
                 titleControl={spaceHeader.titleControl}
                 strip={<>{spaceHeader.strip}{spaceHeader.overlays}</>}
+                // The column's frame, not its rows, holds the bar: it floats over the column's bottom while the rows scroll.
+                footer={selectionBar}
+                conditions={spaceHeader.conditionRow}
                 // A narrowed column counts what it shows, once that answer is whole.
                 count={searching || filter !== 'all' ? narrowedCount : activeCount ?? null}
-                search={searchable ? {
+                // A main screen's search waits behind its magnifier; the space's conditions (R9, the Sessions editor)
+                // end its field, as the Sessions field ends with its funnel.
+                search={{
                     testID: 'discussions-column-search',
                     collapsible: true,
                     value: query,
                     onChangeText: setQuery,
                     placeholder: t('session.collaboration.discussion.home.search'),
-                } : null}
+                    trailing: spaceHeader.filterButton,
+                }}
                 // Whose Discussions these are, and who reads them (lab T2-A).
                 subtitle={{
                     testID: 'discussions-column-home',
                     text: `${homeLabel} · ${t('session.collaboration.discussion.home.audience')}`,
                     leading: <Icon name="house" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />,
                 }}
-                headerAction={<View style={styles.headerActions}>
-                    {/* The space's conditions, the same editor as Sessions (R9). */}
-                    {spaceHeader.filterButton}
-                    <IconButton
-                        testID="session-discussion-new"
-                        iconName="plus"
-                        variant="plain"
-                        accessibilityLabel={t('session.collaboration.discussion.newDiscussion')}
-                        tooltip={t('session.collaboration.discussion.newDiscussion')}
-                        onPress={openNewDiscussion}
-                    />
-                </View>}
+                create={createDiscussion}
                 scrollContent={whole ? <View style={collectionListStyles.stateLine}>{whole}</View> : (
                     <View style={styles.root} testID="session-discussion-activity-list">
                         {stale ? (
@@ -624,7 +708,9 @@ function DiscussionsListReady(props: Readonly<{
                                 />
                             </View>
                         ) : null}
-                        <FlatList
+                        <CollectionRowSelectionScope store={selectionStore} onReveal={revealSelectionRow}><FlatList
+                            ref={listRef}
+                            onScrollToIndexFailed={revealUnmeasuredRow}
                             style={styles.list}
                             contentContainerStyle={styles.listContent}
                             accessibilityRole="list"
@@ -634,7 +720,8 @@ function DiscussionsListReady(props: Readonly<{
                             renderItem={renderItem}
                             onEndReachedThreshold={0.35}
                             onEndReached={() => { if (source.nextCursor && source.status !== 'loading') void loadMoreList(filters.state); }}
-                        />
+                            ListFooterComponent={<SelectionActionBarReserve store={selectionStore} />}
+                        /></CollectionRowSelectionScope>
                     </View>
                 )}
             />
@@ -655,9 +742,11 @@ function DiscussionsListReady(props: Readonly<{
                     />
                 </View>
             ) : null}
-            <FlatList
+            <CollectionRowSelectionScope store={selectionStore} onReveal={revealSelectionRow}><FlatList
+                ref={listRef}
+                onScrollToIndexFailed={revealUnmeasuredRow}
                 style={styles.list}
-                contentContainerStyle={styles.listContent}
+                contentContainerStyle={props.footer ? styles.listContentFlow : styles.listContent}
                 accessibilityRole="list"
                 accessibilityLabel={t('session.collaboration.conversations')}
                 data={items}
@@ -665,8 +754,10 @@ function DiscussionsListReady(props: Readonly<{
                 renderItem={renderItem}
                 onEndReachedThreshold={0.35}
                 onEndReached={() => { if (active.nextCursor && active.status !== 'loading') void loadMoreList('active'); }}
-                ListFooterComponent={props.footer}
-            />
+                ListFooterComponent={<>{props.footer}<SelectionActionBarReserve store={selectionStore} /></>}
+            /></CollectionRowSelectionScope>
+            {/* The pane's frame, not its rows, holds the bar: it floats over the pane's bottom while the rows scroll. */}
+            {selectionBar}
         </View>
     );
 }

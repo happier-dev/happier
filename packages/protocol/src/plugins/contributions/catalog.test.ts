@@ -4,14 +4,18 @@ import { describe, expect, it } from 'vitest';
 import { PluginManifestV2Schema } from '../manifest/v2.js';
 import { defineProtocolObject, defineProtocolString } from '../actions/protocolComposableSchema.js';
 import * as provisioners from './machineProvisioners.js';
+import { defineAccessProviderSchemas } from './accessProviders.js';
+import { DeploymentTargetPreparationBaseV1ProtocolSchema, deploymentTargetRoleWithNativeSelectorV1, readDeploymentTargetReferenceRolesV1 } from './deploymentTargets.js';
 import { defineMachineProvisionerSchemas, MachineProvisionerCheckResultProtocolV1Schema, MachineProvisionerBootstrapCarrierV1Schema, MachineProvisionerObservationV1Schema, MachineProvisionerPowerResultV1Schema, MachineProvisionerNativeExecResultV1Schema, MachineProvisionerPutFileResultV1Schema } from './machineProvisioners.js';
 
 import {
   assertPluginProjectionFamilyIdsV2,
+  derivePluginAccountExecutionArtifactSlots,
   derivePluginClientContributionRegistrationRights,
   derivePluginContributionRegistrationRights,
   derivePluginDaemonContributionRegistrationRights,
   listPluginProjectionFamilyIdsV2,
+  readContributedProviderCatalogParserIds,
   PLUGIN_CONTRIBUTION_CATALOG_V2,
 } from './catalog.js';
 import {
@@ -21,6 +25,76 @@ import {
 } from './v2.js';
 
 describe('plugin contribution catalog', () => {
+  it('01E admits an availability-only native catalog parser for manual catalogs', () => {
+    expect(readContributedProviderCatalogParserIds({
+      catalog: { source: 'manual', manualModelPolicy: 'allowed' },
+      discovery: { availabilityProbe: { parser: 'ollama-tags' } },
+    })).toEqual(['ollama-tags']);
+  });
+  it('admits access descriptors through their canonical Action contracts and reference graph', () => {
+    const config = defineProtocolObject({}, { policy: 'closed' });
+    const schemas = defineAccessProviderSchemas({ config });
+    const descriptor = {
+      id: 'network', title: 'Network', icon: 'network', schemaVersion: 1,
+      targets: ['machine'], capabilities: ['management'], configSchema: config.jsonSchema,
+      exposure: 'local', inboundPorts: [], credentialPurposes: [], actions: { inspect: 'inspect-network' },
+    };
+    const action = {
+      id: 'inspect-network', title: 'Inspect network', execution: { target: 'daemon' },
+      surfaces: ['plugin'], scopes: ['global'], dangerLevel: 'safe', readOnly: true,
+      inputSchema: schemas.inspectInput.jsonSchema, resultSchema: schemas.result.jsonSchema,
+    };
+    const parsed = PluginContributesV2Schema.safeParse({ accessProviders: [descriptor], actions: [action] });
+    expect(parsed.success, parsed.success ? undefined : JSON.stringify(parsed.error.issues)).toBe(true);
+    if (!parsed.success) return;
+    expect(Reflect.get(parsed.data, 'accessProviders')).toEqual([descriptor]);
+    const family = PLUGIN_CONTRIBUTION_CATALOG_V2.find(entry => entry.manifestKey === 'accessProviders');
+    expect(family?.extractReferences(descriptor)).toEqual([{
+      targetFamily: 'actions', reference: 'inspect-network', path: ['actions', 'inspect'], allowQualifiedCrossPlugin: false,
+    }]);
+    expect(PluginContributesV2Schema.safeParse({ accessProviders: [descriptor], actions: [] }).success).toBe(false);
+    expect(PluginContributesV2Schema.safeParse({ accessProviders: [descriptor], actions: [{ ...action,
+      inputSchema: config.jsonSchema,
+    }] }).success).toBe(false);
+    expect(PluginContributesV2Schema.safeParse({ accessProviders: [descriptor, descriptor], actions: [action] }).success).toBe(false);
+  });
+  it('admits data read Resources with explicit backing Actions and product operands under canonical custody', () => {
+    const closed = { type: 'object', properties: {}, additionalProperties: false };
+    const base = DeploymentTargetPreparationBaseV1ProtocolSchema.jsonSchema;
+    const inputSchema = deploymentTargetRoleWithNativeSelectorV1({ ...base,
+      properties: { ...base.properties, region: { type: 'string' } } }, closed);
+    const target = { id: 'database', role: 'data' as const, targetKind: 'database', title: 'Database', icon: 'server-outline',
+      targetSchema: closed, linkSchema: closed, nativeSelectorSchema: closed, dataV1: { projects: { list: 'projects', listAction: 'list-projects', link: 'link' } } };
+    const actions = ['list-projects', 'link'].map(id => ({ id, title: id, scopes: ['global'], surfaces: ['plugin'],
+      execution: { target: 'daemon' }, dangerLevel: 'safe', readOnly: true, inputSchema, resultSchema: closed }));
+    const resources = [{ id: 'projects', source: 'dynamic', scope: 'surface', kind: 'config', contentType: 'application/json' }];
+    const result = PluginContributesV2Schema.safeParse({ deploymentTargets: [target], actions, resources });
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(readDeploymentTargetReferenceRolesV1(result.data.deploymentTargets![0]!)).toEqual([
+      { role: 'projects.list', reference: 'projects', targetFamily: 'resources', path: ['dataV1', 'projects', 'list'], readOnly: true },
+      { role: 'projects.list', reference: 'list-projects', targetFamily: 'actions', path: ['dataV1', 'projects', 'listAction'], readOnly: true },
+      { role: 'projects.link', reference: 'link', targetFamily: 'actions', path: ['dataV1', 'projects', 'link'], readOnly: true },
+    ]);
+    expect(PluginContributesV2Schema.safeParse({ deploymentTargets: [target], resources,
+      actions: actions.map(action => action.id === 'list-projects' ? { ...action, readOnly: false } : action) }).success).toBe(false);
+    expect(PluginContributesV2Schema.safeParse({ deploymentTargets: [target], resources,
+      actions: actions.map(action => ({ ...action, inputSchema: closed })) }).success).toBe(false);
+  });
+  it('extracts Account Collection migration artifact references only for declared migrations', () => {
+    const entry = PLUGIN_CONTRIBUTION_CATALOG_V2.find((candidate) => candidate.manifestKey === 'accountCollections')!;
+    const migrationArtifact = { artifactId: 'channel-state-migrations', exportName: 'collectionMigrations' };
+    expect(entry.extractReferences({
+      id: 'channels', migrations: [{ id: 'upgrade', fromSchemaVersion: 1, toSchemaVersion: 2 }], migrationArtifact,
+    })).toEqual([{
+      targetFamily: 'generated.uiArtifacts', reference: 'channel-state-migrations',
+      path: ['migrationArtifact', 'artifactId'],
+    }]);
+    expect(entry.extractReferences({ id: 'channels', migrations: [], migrationArtifact })).toEqual([]);
+    expect(entry.extractReferences({ id: 'channels', migrationArtifact })).toEqual([]);
+    expect(entry.extractReferences({ id: 'channels', migrations: [] })).toEqual([]);
+  });
+
   it('extracts portable Action artifact references only from their declared execution target', () => {
     const entry = PLUGIN_CONTRIBUTION_CATALOG_V2.find((candidate) => candidate.manifestKey === 'actions')!;
     expect(entry.extractReferences({ execution: {
@@ -52,9 +126,40 @@ describe('plugin contribution catalog', () => {
       artifactId: 'account-runtime', exportName: 'activateAccount', platform: 'web',
     })).toEqual([]);
   });
+  it('projects distinct Account artifact slots for Actions, Resources and authentication without borrowing native or client rights', () => {
+    const closed = { type: 'object', properties: {}, additionalProperties: false };
+    const action = { title: 'Read', scopes: ['global'], surfaces: ['plugin'], dangerLevel: 'safe', readOnly: true,
+      inputSchema: closed, resultSchema: closed };
+    const authentication = { defaultModeId: 'manual', modes: [{ id: 'manual', kind: 'manual',
+      outcomeReconciliation: 'none', fields: [] }] };
+    const contributes = PluginContributesV2Schema.parse({
+      actions: [
+        { ...action, id: 'shared', execution: { target: 'account', account: { artifactId: 'account-action', exportName: 'activateAction' } } },
+        { ...action, id: 'native', execution: { target: 'daemon' } },
+        { ...action, id: 'client', execution: { target: 'client', platforms: ['web'],
+          client: { artifactId: 'client-action', exportName: 'activateClient' } } },
+      ],
+      resources: [{ id: 'shared', source: 'dynamic', scope: 'global', kind: 'config', contentType: 'application/json',
+        execution: { target: 'account', account: { artifactId: 'account-resource', exportName: 'activateResource' } } }],
+      connectedAccountDescriptors: [
+        { id: 'shared', title: 'Portable authentication', authentication: { ...authentication,
+          account: { artifactId: 'account-authentication', exportName: 'activateAuthentication' } } },
+        { id: 'native', title: 'Native authentication', authentication },
+      ],
+    });
+    const slots = derivePluginAccountExecutionArtifactSlots(contributes);
+    expect(slots.map(({ contributionId, registrationRight }) => ({ contributionId, target: registrationRight.target }))
+      .sort((left, right) => left.contributionId.localeCompare(right.contributionId))).toEqual([
+      { contributionId: 'connectedAccountDescriptors/shared', target: { realm: 'account', artifactId: 'account-authentication', exportName: 'activateAuthentication' } },
+      { contributionId: 'resources/shared', target: { realm: 'account', artifactId: 'account-resource', exportName: 'activateResource' } },
+      { contributionId: 'shared', target: { realm: 'account', artifactId: 'account-action', exportName: 'activateAction' } },
+    ]);
+    expect(slots.find(slot => slot.contributionId === 'connectedAccountDescriptors/shared')
+      ?.registrationRight.connectedAccountDescriptorDeclaration).toEqual(contributes.connectedAccountDescriptors?.[0]);
+  });
   it('admits one machine provisioner declaration and references its same-plugin daemon roles', () => {
-    const roles = ['check', 'acquire', 'bootstrap', 'inspect', 'destroy', 'exec', 'put-file'];
-    const native = defineProtocolObject({}, { policy: 'closed' });
+    const roles = ['check', 'options', 'acquire', 'bootstrap', 'inspect', 'destroy', 'exec', 'put-file'];
+    const native = defineProtocolObject({ label: defineProtocolString({ minLength: 1 }).optional() }, { policy: 'closed' });
     const schemas = defineMachineProvisionerSchemas({ launch: native, resource: native });
     const declaration = {
       id: 'guest', title: 'Guest', icon: 'machine', resourceKind: 'vm', schemaVersion: 1,
@@ -63,16 +168,64 @@ describe('plugin contribution catalog', () => {
       platforms: ['darwin'], prerequisites: [],
       billing: { location: 'local', stoppedBilling: 'not-billed' },
       retention: { supportedIntents: ['delete'] },
-      actions: { check: 'check', acquire: 'acquire', bootstrap: 'bootstrap', inspect: 'inspect', destroy: 'destroy' },
+      actions: { check: 'check', options: 'options', acquire: 'acquire', bootstrap: 'bootstrap', inspect: 'inspect', destroy: 'destroy' },
       bootstrapTransport: { kind: 'native', exec: 'exec', putFile: 'put-file' },
     };
     const actions = roles.map((id) => ({ id, title: id, execution: { target: 'daemon' },
       surfaces: ['plugin'], scopes: ['global'], dangerLevel: 'safe',
-      inputSchema: (id === 'check' ? schemas.checkInput : id === 'acquire' ? schemas.acquireInput : id === 'bootstrap' ? schemas.bootstrapInput : id === 'exec' ? schemas.execInput : id === 'put-file' ? schemas.putFileInput : schemas.resourceInput).jsonSchema,
-      resultSchema: (id === 'check' ? MachineProvisionerCheckResultProtocolV1Schema : id === 'acquire' ? schemas.acquireResult : id === 'bootstrap' ? MachineProvisionerBootstrapCarrierV1Schema : id === 'inspect' ? MachineProvisionerObservationV1Schema : id === 'exec' ? MachineProvisionerNativeExecResultV1Schema : id === 'put-file' ? MachineProvisionerPutFileResultV1Schema : MachineProvisionerPowerResultV1Schema).jsonSchema,
+      inputSchema: (id === 'check' || id === 'options' ? schemas.checkInput : id === 'acquire' ? schemas.acquireInput : id === 'bootstrap' ? schemas.bootstrapInput : id === 'exec' ? schemas.execInput : id === 'put-file' ? schemas.putFileInput : schemas.resourceInput).jsonSchema,
+      resultSchema: (id === 'check' ? MachineProvisionerCheckResultProtocolV1Schema : id === 'options' ? provisioners.MachineProvisionerOptionsResultProtocolV1Schema : id === 'acquire' ? schemas.acquireResult : id === 'bootstrap' ? MachineProvisionerBootstrapCarrierV1Schema : id === 'inspect' ? MachineProvisionerObservationV1Schema : id === 'exec' ? MachineProvisionerNativeExecResultV1Schema : id === 'put-file' ? MachineProvisionerPutFileResultV1Schema : MachineProvisionerPowerResultV1Schema).jsonSchema,
     }));
     const parsed = PluginContributesV2Schema.safeParse({ machineProvisioners: [declaration], actions });
     expect(parsed.success).toBe(true);
+    const manifest = (declaredActions: typeof actions) => PluginManifestV2Schema.safeParse({ schemaVersion: 2,
+      id: 'fixture.machine', version: '1.0.0', displayName: 'Guest', runtime: { apiVersion: 1 },
+      contributes: { machineProvisioners: [declaration], actions: declaredActions } });
+    expect(manifest(actions).success).toBe(true);
+    // Existing writers can predate optional diagnostics and nested option facts.
+    // Their required identity/lifecycle fields still come from the public schemas.
+    const narrowActions = actions.map(action => {
+      const resultSchema = structuredClone(action.resultSchema);
+      for (const envelope of [resultSchema, ...(resultSchema.oneOf ?? []), ...(resultSchema.anyOf ?? [])]) {
+        if (envelope.properties) {
+          delete envelope.properties.nativeCause;
+          if (action.id === 'options') delete envelope.properties.code;
+        }
+      }
+      if (action.id === 'options') {
+        const facts = resultSchema.properties?.dimensions?.properties?.size?.items?.properties?.nativeFacts;
+        if (!facts?.properties?.size?.properties) throw new Error('Expected canonical native option facts');
+        delete facts.properties.network;
+        delete facts.properties.size.properties.memoryBytes;
+      }
+      return { ...action, resultSchema };
+    });
+    expect(manifest(narrowActions).success).toBe(true);
+    const changedNativeResult = structuredClone(actions);
+    const bound = changedNativeResult.find(action => action.id === 'acquire')?.resultSchema.oneOf
+      ?.find(arm => arm.properties?.kind?.const === 'bound');
+    const nativeValue = bound?.properties?.resource?.properties?.value;
+    if (!nativeValue?.properties?.label) throw new Error('Expected the descriptor-owned native value');
+    delete nativeValue.properties.label;
+    expect(manifest(changedNativeResult).success).toBe(false);
+    for (const change of ['open', 'required', 'constraint'] as const) {
+      const altered = structuredClone(narrowActions);
+      const facts = altered.find(action => action.id === 'options')?.resultSchema.properties?.dimensions?.properties?.size?.items?.properties?.nativeFacts;
+      const size = facts?.properties?.size;
+      if (!size?.properties?.id) throw new Error('Expected canonical native size facts');
+      if (change === 'open') size.additionalProperties = true;
+      if (change === 'required') size.required = [];
+      if (change === 'constraint') size.properties.id = { type: 'string' };
+      expect(manifest(altered).success).toBe(false);
+    }
+    for (const resultSchema of [
+      { ...actions[0]!.resultSchema, properties: { ...actions[0]!.resultSchema.properties, nativeCause: { type: 'string' as const } } },
+      { ...actions[0]!.resultSchema, required: [...(actions[0]!.resultSchema.required ?? []), 'nativeCause'] },
+      { ...actions[0]!.resultSchema, required: [] },
+    ]) expect(manifest(actions.map(action => action.id === 'check' ? { ...action, resultSchema } : action)).success).toBe(false);
+    expect(manifest(actions.map(action => action.id === 'options' ? { ...action, resultSchema: {
+      ...action.resultSchema, properties: { ...action.resultSchema.properties, code: { type: 'string' } },
+    } } : action)).success).toBe(false);
     expect(PluginContributesV2Schema.safeParse({ machineProvisioners: [{ ...declaration, retention: { supportedIntents: ['start'] } }], actions }).success).toBe(false);
     const family = PLUGIN_CONTRIBUTION_CATALOG_V2.find((entry) => entry.manifestKey === 'machineProvisioners');
     expect(family?.extractReferences(declaration).map((reference) => reference.reference)).toEqual(roles);
@@ -156,7 +309,7 @@ describe('plugin contribution catalog', () => {
         mcp: { policy: 'pass_through' as const },
         permissionModeMapping: {
           default: null,
-          'safe-yolo': 'smart',
+          'safe-yolo': ['preferred', 'legacy'],
         },
         permissionModeArgv: {
           flag: '--approval-mode',
@@ -170,6 +323,18 @@ describe('plugin contribution catalog', () => {
 
     expect(PluginAgentRuntimeAcpV2Schema.parse(declarativeRuntime))
       .toEqual(declarativeRuntime);
+    for (const candidates of [[], ['']]) {
+      expect(PluginAgentRuntimeAcpV2Schema.safeParse({
+        ...declarativeRuntime,
+        definition: { ...declarativeRuntime.definition, permissionModeMapping: { 'safe-yolo': candidates } },
+      }).success).toBe(false);
+    }
+    expect(PluginAgentRuntimeAcpV2Schema.safeParse({
+      ...declarativeRuntime,
+      definition: { ...declarativeRuntime.definition,
+        permissionModeArgv: { flag: '--approval-mode', map: { 'safe-yolo': ['preferred', 'legacy'] } },
+      },
+    }).success).toBe(false);
     expect(PluginAgentRuntimeAcpV2Schema.safeParse({
       ...declarativeRuntime,
       definition: {
@@ -183,7 +348,7 @@ describe('plugin contribution catalog', () => {
     }).success).toBe(false);
   });
 
-  it('keeps the shared ACP permission map as a direct reference in both raw Manifest dialects', () => {
+  it('keeps launch-time ACP permission values scalar in both raw Manifest dialects', () => {
     for (const target of ['draft-7', 'draft-2020-12'] as const) {
       const raw = z.toJSONSchema(PluginManifestV2Schema, { io: 'input', target, unrepresentable: 'any' });
       const definitions = raw.$defs ?? raw.definitions ?? {};
@@ -193,24 +358,14 @@ describe('plugin contribution catalog', () => {
         && schema.properties?.map !== undefined
         && schema.required?.includes('flag')
         && schema.required.includes('map'));
-      expect(permissionModeArgv?.properties?.map).toEqual({
-        $ref: expect.stringMatching(target === 'draft-7' ? /^#\/definitions\// : /^#\/\$defs\//),
+      expect(permissionModeArgv?.properties?.map).toMatchObject({
+        type: 'object', additionalProperties: false,
+        properties: { 'safe-yolo': { anyOf: [{ type: 'string' }, { type: 'null' }] } },
       });
     }
   });
 
   it('accounts for every schema family with executable semantic metadata', () => {
-    expect(PLUGIN_CORE_CONTRIBUTION_FAMILIES_V2.map((entry) => entry.family)).toEqual([
-      'agents', 'providers', 'machineProvisioners', 'actions', 'commands', 'tools', 'resources', 'inputTypes', 'atmospherePictures', 'registrySources', 'languageServers', 'skills', 'dragSources', 'workItems', 'dropTargets', 'transcriptActivities', 'sessionInfoSections',
-      'sessionHeaderActions', 'browserTargets', 'browserActions', 'settings', 'events',
-      'executionRunProfiles', 'roles', 'workflows', 'notifications', 'notificationChannels', 'scmHostingProviders',
-      'scmBackends', 'connectedAccountDescriptors', 'managedDependencies', 'systemTools',
-      'promptAssets', 'hooks', 'requestInterceptors', 'voiceModelPacks', 'voiceProviders',
-      'backgroundServices', 'captureSources', 'projectNativeAdapters', 'daemonDatabases', 'composerReferences', 'searchProviders',
-      'composerAttachments', 'composerControls',
-      'composerRegions', 'openableContentViewers',
-      'accountCollections', 'webhooks', 'pluginContributionPoints', 'targetedPluginContributions',
-    ]);
     expect(PLUGIN_CORE_CONTRIBUTION_FAMILIES_V2.map((entry) => entry.family)).not.toContain('structuredMessages');
     expect(PLUGIN_CONTRIBUTION_CATALOG_V2.map((entry) => entry.manifestKey)).toEqual([
       ...PLUGIN_CORE_CONTRIBUTION_FAMILIES_V2.map((entry) => entry.family),
@@ -219,6 +374,7 @@ describe('plugin contribution catalog', () => {
       'ui.renderers',
       'ui.settingsGroups',
       'ui.settingsPages',
+      'ui.listExtensions',
       'ui.translations',
       'mcp.servers',
       'mcp.discoverySources',
@@ -238,7 +394,6 @@ describe('plugin contribution catalog', () => {
       expect(entry.runtimeRegistrationHost).toEqual(expect.any(Function));
       expect(entry.runtimeRegistrationFamily).toEqual(expect.any(Function));
       expect(entry.registrationHost === null).toBe(entry.allowedRuntimeRegistration === null);
-      expect(entry.canonicalize).toEqual(expect.any(Function));
       expect(entry.merge).toEqual(expect.any(Function));
       expect(entry.conflictKey).toEqual(expect.any(Function));
       expect(entry.projectIntrospection).toEqual(expect.any(Function));
@@ -249,33 +404,6 @@ describe('plugin contribution catalog', () => {
 
   it('derives and closes daemon projection families from the contribution catalog', () => {
     const projectionFamilyIds = listPluginProjectionFamilyIdsV2();
-    expect(projectionFamilyIds).toEqual([
-      'providers',
-      'machineProvisioners',
-      'inputTypes',
-      'atmospherePictures',
-      'registrySources',
-      'languageServers',
-      'skills',
-      'dragSources',
-      'workItems',
-      'dropTargets',
-      'pluginUi',
-      'pluginBrowser',
-      'roles',
-      'workflows',
-      'scmHostingProviders',
-      'scmBackends',
-      'connectedAccounts',
-      'managedDependencies',
-      'voiceModelPacks',
-      'voiceProviders',
-      'composerAttachments',
-      'composerControls',
-      'composerRegions',
-      'accountCollections',
-      'mcp',
-    ]);
     expect(() => assertPluginProjectionFamilyIdsV2(
       projectionFamilyIds,
       PLUGIN_CONTRIBUTION_CATALOG_V2.filter((entry) => entry.projectionFamily !== 'providers'),
@@ -348,9 +476,7 @@ describe('plugin contribution catalog', () => {
   });
 
   it('owns action references and keeps model providers delegated from Agents', () => {
-    expect(PLUGIN_CONTRIBUTION_CATALOG_V2.find((entry) => entry.manifestKey === 'commands')?.references)
-      .toContainEqual(expect.objectContaining({ field: 'action', targetFamily: 'actions' }));
-    expect(PLUGIN_CONTRIBUTION_CATALOG_V2.find((entry) => entry.manifestKey === 'tools')?.references)
+    expect(PLUGIN_CONTRIBUTION_CATALOG_V2.find((entry) => entry.manifestKey === 'browserActions')?.references)
       .toContainEqual(expect.objectContaining({ field: 'action', targetFamily: 'actions' }));
     expect(PLUGIN_CONTRIBUTION_CATALOG_V2.find((entry) => entry.manifestKey === 'providers')).toEqual(
       expect.objectContaining({ activationDemand: 'conditional', allowedRuntimeRegistration: 'providers' }),
@@ -557,13 +683,13 @@ describe('plugin contribution catalog', () => {
         family: 'providers',
         localId: 'managed',
         target: { realm: 'daemon' },
-        providerArms: { managedRuntime: true, catalogParserIds: [] },
+        providerArms: { managedRuntime: true, catalogParserIds: [], usageParserIds: [], requestCostParser: false },
       },
       {
         family: 'providers',
         localId: 'contributed-format',
         target: { realm: 'daemon' },
-        providerArms: { managedRuntime: false, catalogParserIds: ['acme-catalog-v3'] },
+        providerArms: { managedRuntime: false, catalogParserIds: ['acme-catalog-v3'], usageParserIds: [], requestCostParser: false },
       },
     ]);
 
@@ -583,6 +709,8 @@ describe('plugin contribution catalog', () => {
       providerArms: {
         managedRuntime: true,
         catalogParserIds: ['acme-catalog-v3', 'acme-command-v1'],
+        usageParserIds: [],
+        requestCostParser: false,
       },
     }]);
 
@@ -816,6 +944,12 @@ describe('plugin contribution catalog', () => {
     ]);
     expect(entry('settings').extractReferences({ target: { kind: 'agent', agent: { pluginId: 'com.acme.agent', localId: 'agent' } } })).toEqual([
       { targetFamily: 'agents', reference: { pluginId: 'com.acme.agent', localId: 'agent' }, path: ['target', 'agent'] },
+    ]);
+    expect(entry('notifications').extractReferences({ buttons: [
+      { id: 'open', label: 'Open', effect: { kind: 'open', page: { pageId: 'reviews', subPath: 'one' } } },
+      { id: 'default', label: 'Default', effect: { kind: 'open' } },
+    ] })).toEqual([
+      { targetFamily: 'ui.views', reference: 'reviews', path: ['buttons', 0, 'effect', 'page', 'pageId'] },
     ]);
     expect(entry('mcp.servers').extractReferences({
       transport: { kind: 'stdio', executable: { kind: 'managedDependency', id: 'acme-cli' } },

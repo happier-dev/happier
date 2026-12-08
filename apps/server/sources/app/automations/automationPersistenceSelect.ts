@@ -1,6 +1,7 @@
 import type { Prisma } from "@prisma/client";
 
 import { AUTOMATION_V3_RUN_DETAIL_MAX_EVENTS } from '@happier-dev/protocol/automations/automationApiV3';
+import { automationActionTriggerConfigurationSelect } from './automationActionTriggerConfiguration';
 
 /** The predecessor started transaction committed before any Session effect.
  * Reclaimed pre-start claims remain safe; attempt count is not effect evidence.
@@ -17,13 +18,14 @@ export const automationRunWithoutExecutionWhere = {
 } satisfies Prisma.AutomationRunWhereInput;
 
 export const automationTriggerSelect = {
+    ...automationActionTriggerConfigurationSelect,
     id: true, automationId: true, kind: true, enabled: true, revision: true, deletedAt: true,
-    scheduleKind: true, scheduleExpr: true, everyMs: true, timezone: true, nextRunAt: true,
+    scheduleKind: true, scheduleExpr: true, everyMs: true, timezone: true, nextRunAt: true, scheduledAt: true,
     eventPluginId: true, eventLocalId: true, sourceSelectorId: true, sourceContractVersion: true,
     observationTransport: true, webhookEndpointId: true, observationStartsAt: true,
     watcherMachineId: true, watcherMachineInstallationId: true, watcherPluginId: true,
     watcherMaterializationId: true, definitionEnvelope: true,
-    sessionLifecycleEventsJson: true, sessionLifecyclePolicyKind: true,
+    sessionLifecycleEventsJson: true, sessionLifecycleFilterJson: true, sessionLifecyclePolicyKind: true,
     sessionLifecycleMatchCount: true, remainingOccurrences: true,
     sourceSessionId: true, sourceTurnId: true,
     sourceRunId: true, sourceRunMachineId: true, runLifecycleConfigurationJson: true,
@@ -32,18 +34,19 @@ export const automationTriggerSelect = {
 
 /**
  * The list-specific trigger read: everything the current list/detail DTO
- * needs, without the private definition envelope. Status
+ * needs, including the private definition envelope used to validate the display carrier. Status
  * summaries are batch-loaded by the status projection owner, so no trigger
  * select loads the unused status relation.
  */
 export const automationTriggerListItemSelect = {
+    ...automationActionTriggerConfigurationSelect,
     id: true, automationId: true, kind: true, enabled: true, revision: true, deletedAt: true,
-    scheduleKind: true, scheduleExpr: true, everyMs: true, timezone: true, nextRunAt: true,
+    scheduleKind: true, scheduleExpr: true, everyMs: true, timezone: true, nextRunAt: true, scheduledAt: true,
     eventPluginId: true, eventLocalId: true, sourceSelectorId: true, sourceContractVersion: true,
     observationTransport: true, webhookEndpointId: true, observationStartsAt: true,
     watcherMachineId: true, watcherMachineInstallationId: true, watcherPluginId: true,
-    watcherMaterializationId: true,
-    sessionLifecycleEventsJson: true, sessionLifecyclePolicyKind: true,
+    watcherMaterializationId: true, definitionEnvelope: true,
+    sessionLifecycleEventsJson: true, sessionLifecycleFilterJson: true, sessionLifecyclePolicyKind: true,
     sessionLifecycleMatchCount: true, remainingOccurrences: true,
     sourceSessionId: true, sourceTurnId: true,
     sourceRunId: true, sourceRunMachineId: true, runLifecycleConfigurationJson: true,
@@ -53,9 +56,14 @@ export const automationTriggerListItemSelect = {
 /** Canonical definition read. Every current trigger reader starts here. */
 export const automationListItemSelect = {
     id: true, accountId: true, name: true, description: true, enabled: true,
+    cloudSiteId: true, cloudJobKind: true, cloudScheduledPostId: true, cloudTeamId: true, cloudMediaHandoffs: true, cloudGscTarget: true,
+    cloudDataViewId: true, cloudDataViewRevision: true,
+    priority: true, maxConcurrentRuns: true,
     workflowDefinitionId: true, scopeSessionId: true,
+    deploymentEnvironmentId: true,
+    deploymentPreviewRole: true,
     managedTargetHomeId: true, managedTargetManagedId: true, managedTargetIndexed: true,
-    targetType: true, templateCiphertext: true, templateVersion: true, lastRunAt: true,
+    targetType: true, templateCiphertext: true, templateVersion: true,
     createdAt: true, updatedAt: true,
     assignments: {
         select: { machineId: true, enabled: true, priority: true, updatedAt: true },
@@ -69,9 +77,37 @@ export const automationListItemSelect = {
 } satisfies Prisma.AutomationSelect;
 
 /**
+ * Minimal trigger projection for compact Workflow trigger summaries.
+ * Omits private envelopes, assignments, and status joins because summary
+ * rows only need schedule/event/lifecycle/action metadata.
+ */
+export const automationTriggerWorkflowSummarySelect = {
+    ...automationActionTriggerConfigurationSelect,
+    id: true, kind: true, enabled: true, deletedAt: true,
+    scheduleKind: true, scheduleExpr: true, everyMs: true, timezone: true, nextRunAt: true, scheduledAt: true,
+    eventPluginId: true, eventLocalId: true,
+    sessionLifecycleEventsJson: true, sessionLifecycleFilterJson: true, sessionLifecyclePolicyKind: true,
+    sessionLifecycleMatchCount: true, remainingOccurrences: true,
+    sourceSessionId: true, sourceTurnId: true,
+    runLifecycleConfigurationJson: true,
+} satisfies Prisma.AutomationTriggerSelect;
+
+/** Minimal owned Automation projection for compact Workflow trigger summaries. */
+export const automationWorkflowSummarySelect = {
+    id: true,
+    enabled: true,
+    workflowDefinitionId: true,
+    triggers: {
+        where: { deletedAt: null },
+        select: automationTriggerWorkflowSummarySelect,
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    },
+} satisfies Prisma.AutomationSelect;
+
+/**
  * The list-specific Automation definition read. Identical to the canonical
- * definition read except that each trigger omits its private definition
- * envelope, which no list consumer projects.
+ * definition read with the list trigger projection, including the private
+ * definition envelope required by the mode-aware display-carrier reader.
  */
 export const automationDefinitionListItemSelect = {
     ...automationListItemSelect,
@@ -94,6 +130,7 @@ export const automationRunCauseSelect = {
     causeEventPluginId: true, causeEventLocalId: true, causeScheduledFor: true,
     causeSessionLifecycleEvent: true, causeSourceSessionId: true, causeSourceTurnId: true,
     causeRunLifecycleEvidenceJson: true,
+    causeActionEvidenceJson: true,
     causeOriginRunId: true,
     causeSessionLifecycleRequestId: true, causeSessionLifecycleRequestKind: true,
     causeSessionLifecyclePolicyKind: true, causeSessionLifecycleConfiguredCount: true,
@@ -103,6 +140,7 @@ export const automationRunCauseSelect = {
 export const automationRunItemSelect = {
     ...automationRunCauseSelect,
     id: true, originKind: true, automationId: true, originSessionId: true,
+    cloudSiteId: true, cloudJobKind: true, cloudScheduledPostId: true, cloudTeamId: true, cloudMediaHandoffs: true, cloudGscTarget: true, claimedByWorkerId: true,
     workflowAcceptedSnapshotEnvelope: true,
     accountId: true, state: true,
     legacyManualIdempotencyKey: true, occurrenceEvidenceEqualityTag: true,
@@ -111,7 +149,7 @@ export const automationRunItemSelect = {
     executionDispatchState: true, executionAttempt: true,
     executionDispatchCommittedAt: true, executionDispatchDueAt: true,
     executionNativeRunId: true, executionNativeCallId: true, executionNativeSidechainId: true,
-    resultEnvelope: true, replyContextEnvelope: true,
+    resultEnvelope: true, resultEnvelopeBytes: true, replyContextEnvelope: true,
     replyHandoffActionPluginId: true, replyHandoffActionLocalId: true,
     replyHandoffTargetMachineId: true, replyHandoffTargetMachineInstallationId: true,
     replyHandoffTargetMaterializationId: true, replyHandoffId: true,
@@ -136,6 +174,7 @@ export const automationRunDetailSelect = {
 export const automationRunV3ListItemSelect = {
     ...automationRunCauseSelect,
     id: true, automationId: true, state: true,
+    workflowCustodyState: true,
     executionDispatchState: true, executionAttempt: true,
     errorCode: true,
     replyHandoffState: true, replyHandoffAttempt: true, replyHandoffDueAt: true,

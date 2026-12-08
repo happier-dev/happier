@@ -3,8 +3,9 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
-import { PluginProjectionV2Schema, DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol';
+import { PluginProjectionV2Schema, DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -16,7 +17,7 @@ import { CONNECTED_PRESENTATION_ROWS_ROUTE_V1, CONNECTED_ACKNOWLEDGEMENTS_ROWS_R
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { AgentModelsProbeObservationSchema } from '@happier-dev/protocol/capabilities';
 import { act } from 'react-test-renderer';
-import { renderHook, renderScreen, flushHookEffects } from '@/dev/testkit';
+import { renderHook, renderScreen, flushHookEffects, waitForTestEvent } from '@/dev/testkit';
 import * as React from 'react';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { createResolvedAgentCatalogEntryFixture } from '@/dev/testkit/fixtures/agentCatalogFixtures';
@@ -26,6 +27,7 @@ import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/c
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { NEW_SESSION_MODEL_PROBE_TIMEOUT_MS } from '@/components/sessions/new/modules/newSessionCapabilityProbeTimeoutMs';
+import type { SessionModelDetailState } from '@/components/sessions/modelPicker/SessionModelDiscoveryDetail';
 
 // Native window measurement/portals are outside the inventory wiring under test.
 vi.mock('@/components/ui/popover', async (importOriginal) => {
@@ -52,7 +54,7 @@ let accountConnection: Awaited<ReturnType<typeof restoreServerAccountForTest>> |
 function describeAgent(agentId: string) {
   return DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1,
     projection: PluginProjectionV2Schema.parse({ v: 2, generation: 1,
-      installedPackagesById: {}, actionsById: {}, toolsById: {}, commandsById: {}, resourcesById: {}, settingsById: {}, familiesById: {}, diagnostics: [],
+      installedPackagesById: {}, actionsById: {}, resourcesById: {}, settingsById: {}, familiesById: {}, diagnostics: [],
       agentsById: { [agentId]: { id: agentId, identity: { pluginId: 'acme.voice', localId: 'agent' }, title: 'Acme Agent',
         connectedAccounts: [{ purpose: 'models', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, credentialKinds: ['oauth'] }] } },
     }),
@@ -107,6 +109,113 @@ afterEach(async () => {
 afterAll(async () => { await network.dispose(); });
 
 describe('defaultActionExecutor canonical agent inventory corridor', () => {
+  it.each([
+    ['filesystem_identity_custody_unavailable', false, 'thrown'],
+    ['agent_isolation_unavailable', false, 'returned'],
+    ['provider_endpoint_unreachable', true, 'thrown'],
+    ['connected_service_credential_reconnect_required', false, 'returned'],
+  ] as const)('retains %s (retryable %s, %s) through the Action and model probe', async (errorCode, retryable, carrier) => {
+    resetDynamicModelProbeCacheForTests();
+    // Serialized handler exceptions enter at the genuine Socket boundary.
+    const failure = { error: 'private transport diagnostic', errorCode, details: { retryable } };
+    if (carrier === 'thrown') network.setRpcResponder(async () => {
+      throw Object.assign(new RpcError(failure.error, errorCode), { details: failure.details });
+    });
+    else network.respond(RPC_METHODS.CAPABILITIES_INVOKE, failure);
+    const result = await createDefaultActionExecutor().execute('agents.models.list', {
+      agentId: 'acme-voice-agent', machineId: 'machine-1', probe: { cwd: '/repo' },
+    }, { surface: 'ui', serverId });
+    expect(result).toMatchObject({ ok: false, errorCode, details: { retryable } });
+    if (carrier === 'thrown') expect(result).toMatchObject({ details: {
+      reason: 'outcomeUnknown', requestDisposition: 'outcomeUnknown',
+    } });
+    expect(JSON.stringify(result)).not.toContain('private transport diagnostic');
+    const hook = await renderHook(() => useNewSessionPreflightModelsState({
+      backendTarget: { kind: 'backend', backendId: 'acme-voice-agent' }, runtimeCarrierAgentId: 'acme-voice-agent',
+      selectedMachineId: 'machine-1', capabilityServerId: serverId, cwd: '/repo',
+    }));
+    try {
+      await vi.waitFor(() => expect(hook.getCurrent().probe).toMatchObject({ failed: true, errorCode, retryable }));
+      if (carrier === 'thrown') expect(hook.getCurrent().probe).toMatchObject({
+        reason: 'outcomeUnknown', requestDisposition: 'outcomeUnknown',
+      });
+    } finally { await hook.unmount(); }
+  });
+
+  it('keeps an untyped uncertain transport failure unknown instead of inventing a native reason', async () => {
+    network.setRpcResponder(async () => { throw new Error('private transport diagnostic'); });
+    expect(await createDefaultActionExecutor().execute('agents.models.list', {
+      agentId: 'acme-voice-agent', machineId: 'machine-1', probe: { cwd: '/repo' },
+    }, { surface: 'ui', serverId })).toMatchObject({ ok: false, errorCode: 'action_outcome_unknown',
+      details: { reason: 'outcomeUnknown', requestDisposition: 'outcomeUnknown' } });
+  });
+
+  it.each([
+    ['connected_service_credential_reconnect_required', 'connectedServices.diagnostics.body.connected_service_credential_reconnect_required'],
+    ['filesystem_identity_custody_unavailable', 'settingsProviders.errors.genericDescription'],
+    ['agent_isolation_unavailable', 'settingsProviders.errors.genericDescription'],
+  ] as const)('renders existing recovery copy and the %s reason, keeps nonretryable reads idle, and recovers on refresh', async (errorCode, descriptionKey) => {
+    resetDynamicModelProbeCacheForTests();
+    const { t } = await import('@/text');
+    const { SessionModelPicker } = await import('@/components/sessions/modelPicker/SessionModelPicker');
+    network.respond(RPC_METHODS.CAPABILITIES_INVOKE, { error: 'private transport diagnostic',
+      errorCode, details: { retryable: false } });
+    const screen = await renderScreen(React.createElement(NewSessionEngineOptionDetail, {
+      backendTarget: { kind: 'backend', backendId: 'acme-voice-agent' }, runtimeCarrierAgentId: 'acme-voice-agent',
+      selectedMachineId: 'machine-1', capabilityServerId: serverId, cwd: '/repo',
+    }));
+    const copy = t(descriptionKey);
+    const modelPicker = () => screen.tree.root.findByType(SessionModelPicker);
+    await vi.waitFor(() => expect(JSON.stringify(screen.tree.toJSON())).toContain(copy));
+    expect(JSON.stringify(screen.tree.toJSON())).toContain(errorCode);
+    expect(JSON.stringify(screen.tree.toJSON())).not.toContain('private transport diagnostic');
+    const reads = () => network.requests.filter(request => request.method === RPC_METHODS.CAPABILITIES_INVOKE).length;
+    const before = reads();
+    expect(before).toBeGreaterThan(0);
+    const { DYNAMIC_MODEL_PROBE_ERROR_BACKOFF_MS } = await import('@/sync/domains/models/dynamicModelProbeCache');
+    const beforeClock = Date.now();
+    vi.useFakeTimers();
+    await act(async () => { await vi.advanceTimersByTimeAsync(DYNAMIC_MODEL_PROBE_ERROR_BACKOFF_MS + 1); });
+    expect(reads()).toBe(before);
+    vi.setSystemTime(beforeClock);
+    vi.useRealTimers();
+    const recovered = AgentModelsProbeObservationSchema.parse({
+      availableModels: [{ id: 'recovered-model', name: 'Recovered model' }], supportsFreeform: false, source: 'dynamic',
+    });
+    network.setRpcResponder(async request => {
+      if (request.method !== RPC_METHODS.CAPABILITIES_INVOKE) throw new Error(`Unexpected method: ${request.method}`);
+      const payload = request.payload as { method: string };
+      return { ok: true, result: payload.method === 'probeConfigOptions' ? { configOptions: [], source: 'dynamic' } : recovered };
+    });
+    const refresh = modelPicker().props.probe?.onRefresh;
+    if (!refresh) throw new Error('Expected the model picker refresh action');
+    await act(async () => { refresh(); });
+    await vi.waitFor(() => expect(modelPicker().props.probe?.failed).toBe(false));
+    expect(JSON.stringify(screen.tree.toJSON())).not.toContain(copy);
+    expect(JSON.stringify(screen.tree.toJSON())).toContain('Recovered model');
+  });
+
+  it('retains the shared native refusal in config and mode probe consumers', async () => {
+    const { useNewSessionPreflightConfigOptionsState } = await import('@/components/sessions/new/hooks/screenModel/useNewSessionPreflightConfigOptionsState');
+    const { useNewSessionPreflightSessionModesState } = await import('@/components/sessions/new/hooks/screenModel/useNewSessionPreflightSessionModesState');
+    const { resetDynamicConfigOptionsProbeCacheForTests } = await import('@/sync/domains/sessionControl/dynamicConfigOptionsProbeCache');
+    const { resetDynamicSessionModeProbeCacheForTests } = await import('@/sync/domains/sessionModes/dynamicSessionModeProbeCache');
+    resetDynamicConfigOptionsProbeCacheForTests();
+    resetDynamicSessionModeProbeCacheForTests();
+    const errorCode = 'agent_isolation_unavailable';
+    network.respond(RPC_METHODS.CAPABILITIES_INVOKE, { error: 'private transport diagnostic', errorCode, details: { retryable: false } });
+    const hook = await renderHook(() => {
+      const params = { backendTarget: { kind: 'backend', backendId: 'acme-voice-agent' } as const,
+        runtimeCarrierAgentId: 'acme-voice-agent', selectedMachineId: 'machine-1', capabilityServerId: serverId, cwd: '/shared-failure' };
+      return { config: useNewSessionPreflightConfigOptionsState(params), modes: useNewSessionPreflightSessionModesState(params) };
+    });
+    try {
+      await vi.waitFor(() => {
+        for (const state of Object.values(hook.getCurrent())) expect(state.probe).toMatchObject({ errorCode, retryable: false });
+      });
+    } finally { await hook.unmount(); }
+  });
+
   it('lists connected services when its production callback is called without context', async () => {
     const source = ts.createSourceFile('defaultActionExecutor.ts', readFileSync(
       new URL('./defaultActionExecutor.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
@@ -192,6 +301,118 @@ describe('defaultActionExecutor canonical agent inventory corridor', () => {
       vi.useRealTimers();
     }
   });
+  it.each([false, true])('withholds unverified native candidates from selected-account choices (bound %s)', async bound => {
+    resetDynamicModelProbeCacheForTests();
+    const agentId = 'acme-runtime-agent';
+    const connectedServices = { v: 2, bindingsByServiceId: {
+      'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'acct-work' },
+    } } as const;
+    const diagnosticModels = [{ id: 'native/candidate', name: 'Native candidate' }];
+    let source: 'static' | 'dynamic' = 'static';
+    network.setRpcResponder(async request => {
+      if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return describeAgent(agentId);
+      if (request.method !== RPC_METHODS.CAPABILITIES_INVOKE) throw new Error(`Unexpected method: ${request.method}`);
+      const payload = request.payload as { params?: { connectedServices?: unknown } };
+      expect(payload.params?.connectedServices).toEqual(bound ? connectedServices : undefined);
+      return { ok: true, result: AgentModelsProbeObservationSchema.parse({ agentId, source, supportsFreeform: false,
+        availableModels: diagnosticModels }) };
+    });
+    const probe = { cwd: '/repo', ...(bound ? { connectedServices } : {}) };
+    const diagnostic = await createDefaultActionExecutor().execute('agents.models.list', {
+      agentId, machineId: 'machine-1', probe,
+    }, { surface: 'ui', serverId });
+    expect(diagnostic).toMatchObject({ ok: true, result: { source: 'static',
+      items: [{ modelId: 'native/candidate' }], probeObservation: { availableModels: diagnosticModels } } });
+    const discovery = {
+      backendTarget: { kind: 'backend' as const, backendId: agentId }, runtimeCarrierAgentId: agentId,
+      selectedMachineId: 'machine-1', capabilityServerId: serverId, cwd: '/repo',
+      probeContext: { cacheKeySuffixParts: [bound ? 'account:acct-work' : 'native'], capabilityParams: probe },
+    };
+    const hook = await renderHook(() => useNewSessionPreflightModelsState(discovery));
+    const { SessionModelDiscoveryDetail } = await import('@/components/sessions/modelPicker/SessionModelDiscoveryDetail');
+    let detail: SessionModelDetailState | undefined;
+    const screen = await renderScreen(React.createElement(SessionModelDiscoveryDetail, {
+      agentId, composerOptionsInput: null, selectedModelId: 'native/current', discovery: () => discovery,
+      renderDetail: next => { detail = next; return null; },
+    }));
+    try {
+      await vi.waitFor(() => expect(hook.getCurrent().preflightModels?.availableModels).toEqual(diagnosticModels));
+      expect(hook.getCurrent().modelOptions.some(option => option.value === 'native/candidate')).toBe(!bound);
+      await vi.waitFor(() => expect(detail?.modelOptions.some(option => option.value === 'native/candidate')).toBe(!bound));
+      source = 'dynamic';
+      await act(async () => { hook.getCurrent().probe.onRefresh?.(); });
+      await vi.waitFor(() => expect(hook.getCurrent().modelOptions.some(option => option.value === 'native/candidate')).toBe(true));
+      await vi.waitFor(() => expect(detail?.modelOptions.some(option => option.value === 'native/candidate')).toBe(true));
+    } finally { await screen.unmount(); await hook.unmount(); }
+  });
+
+  it('keeps cached candidates without observation provenance diagnostic for a selected account', async () => {
+    const { buildDynamicModelProbeCacheKey } = await import('@/sync/domains/models/dynamicModelProbeCacheKey');
+    const { writeDynamicModelProbeCacheSuccess } = await import('@/sync/domains/models/dynamicModelProbeCache');
+    resetDynamicModelProbeCacheForTests();
+    const agentId = 'acme-runtime-agent';
+    const targetKey = 'agent:acme.voice/agent';
+    const connectedServices = { v: 2, bindingsByServiceId: {
+      'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'acct-work' },
+    } } as const;
+    const extraKeySuffixParts = ['account:acct-work'];
+    const cached = { availableModels: [{ id: 'native/cached-candidate', name: 'Cached candidate' }], supportsFreeform: false };
+    const cacheKey = buildDynamicModelProbeCacheKey({ machineId: 'machine-1', targetKey,
+      providerConnectionId: null, serverId, cwd: '/repo', extraKeySuffixParts });
+    if (!cacheKey) throw new Error('Expected the selected Machine catalog cache key');
+    writeDynamicModelProbeCacheSuccess(cacheKey, cached);
+    const release = createDeferred<void>();
+    let entered = false;
+    network.setRpcResponder(async request => {
+      if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return describeAgent(agentId);
+      if (request.method !== RPC_METHODS.CAPABILITIES_INVOKE) throw new Error(`Unexpected method: ${request.method}`);
+      entered = true;
+      await release.promise;
+      return { ok: true, result: AgentModelsProbeObservationSchema.parse({ ...cached, agentId, source: 'dynamic' }) };
+    });
+    const hook = await renderHook(() => useNewSessionPreflightModelsState({
+      backendTarget: { kind: 'backend', backendId: agentId }, backendTargetKey: targetKey, runtimeCarrierAgentId: agentId,
+      selectedMachineId: 'machine-1', capabilityServerId: serverId, cwd: '/repo',
+      probeContext: { cacheKeySuffixParts: extraKeySuffixParts, capabilityParams: { connectedServices } },
+    }));
+    try {
+      await vi.waitFor(() => expect(entered).toBe(true));
+      expect(hook.getCurrent().preflightModels?.availableModels).toMatchObject(cached.availableModels);
+      expect(hook.getCurrent().modelOptions.some(option => option.value === 'native/cached-candidate')).toBe(false);
+      release.resolve();
+      await vi.waitFor(() => expect(hook.getCurrent().modelOptions.some(option => option.value === 'native/cached-candidate')).toBe(true));
+    } finally { release.resolve(); await hook.unmount(); }
+  });
+
+  it('withholds bundled fallback choices when a selected-account Session detail observation is unavailable', async () => {
+    resetDynamicModelProbeCacheForTests();
+    const connectedServices = { v: 2, bindingsByServiceId: {
+      'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'acct-work' },
+    } } as const;
+    const described = describeAgent('codex');
+    described.projection.agentsById.codex!.identity = { pluginId: 'happier.agent.codex', localId: 'codex' };
+    network.setRpcResponder(async request => {
+      if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return described;
+      if (request.method !== RPC_METHODS.CAPABILITIES_INVOKE) throw new Error(`Unexpected method: ${request.method}`);
+      expect(request.payload).toMatchObject({ params: { connectedServices } });
+      return { ok: true, result: AgentModelsProbeObservationSchema.parse({ agentId: 'codex', source: 'unavailable',
+        availableModels: [], supportsFreeform: false }) };
+    });
+    const { SessionModelDiscoveryDetail } = await import('@/components/sessions/modelPicker/SessionModelDiscoveryDetail');
+    let detail: SessionModelDetailState | undefined;
+    const screen = await renderScreen(React.createElement(SessionModelDiscoveryDetail, {
+      agentId: 'codex', composerOptionsInput: null,
+      discovery: () => ({ backendTarget: { kind: 'backend' as const, backendId: 'codex' }, selectedMachineId: 'machine-1',
+        capabilityServerId: serverId, cwd: '/repo', probeContext: { cacheKeySuffixParts: ['account:acct-work'],
+          capabilityParams: { connectedServices } } }),
+      renderDetail: next => { detail = next; return null; },
+    }));
+    try {
+      await vi.waitFor(() => expect(detail?.modelOptionsContext.preflight?.unavailable).toBe(true));
+      expect(detail?.modelOptions).toEqual([]);
+    } finally { await screen.unmount(); }
+  });
+
   it('discovers a role engine through its exact machine and connected default, matching Action model options', async () => {
     resetDynamicModelProbeCacheForTests();
     const { writeAgentConnectedAccountPurposeDefault } = await import('@happier-dev/protocol/account/settings/connected-services');
@@ -204,9 +425,8 @@ describe('defaultActionExecutor canonical agent inventory corridor', () => {
     described.projection.agentsById.codex!.title = 'Codex';
     const declarations = [{ purpose: 'primary', service }] as const;
     described.projection.agentsById.codex!.connectedAccounts = [...declarations];
-    const settings = storage.getState().settings;
-    const written = writeAgentConnectedAccountPurposeDefault({ settings,
-      agentId: 'codex', consumer: identity, purpose: 'primary', declarations,
+    const written = writeAgentConnectedAccountPurposeDefault({
+      consumer: identity, purpose: 'primary',
       target: { kind: 'account', account: { service, accountId: 'acct-work' } },
     });
     homes.answer(serverId, `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`, { body: { status: 'present', revision: 1,
@@ -246,7 +466,7 @@ describe('defaultActionExecutor canonical agent inventory corridor', () => {
         draftInput: { agentId: 'codex', machineId: 'role-machine', probe: { cwd: '/role-repo', connectedServices } } }, { surface: 'ui', serverId });
       expect(result).toMatchObject({ ok: true, result: { options: [{ value: 'gpt-6.1-sol', label: 'Sol' }] } });
       const { beginConnectedAccountCatalogLoad, applyConnectedAccountCatalogSnapshot } = await import('@/sync/store/settings/connectedAccountCatalogSnapshot');
-      await act(async () => beginConnectedAccountCatalogLoad({ serverId, accountId: 'account-a' }, 'purposes'));
+      await act(async () => beginConnectedAccountCatalogLoad({ serverId, accountId: 'account-a' }, 'purposes', true));
       expect(readDetail().props.selectedMachineId).toBeNull();
       await act(async () => applyConnectedAccountCatalogSnapshot({ serverId, accountId: 'account-a' }, 'purposes', {
         status: 'ready', revision: 2, record: { key: 'purposes', value: { v: 1, bindings: [] } },
@@ -321,7 +541,7 @@ describe('defaultActionExecutor canonical agent inventory corridor', () => {
       selectedBackendTargetKey: key, setBackendTarget: () => {}, modelMode: 'default', setModelMode: () => {},
       acpSessionModeId: null, setAcpSessionModeId: () => {}, sessionConfigOptionOverrides: null, setSessionConfigOptionOverrides: () => {},
       selectedMachineId: 'machine-1', capabilityServerId: serverId, projectionCurrent: true, selectedPath: '/repo',
-      readSettings: () => storage.getState().settings, selectedConnectedServices: props.binding,
+      selectedConnectedServices: props.binding,
     }), { initialProps: initialPickerProps });
     const readDetail = () => {
       const option = picker.getCurrent().agentPickerOptions?.find(option => option.id === key);
@@ -336,7 +556,7 @@ describe('defaultActionExecutor canonical agent inventory corridor', () => {
       selectedMachineId: 'machine-1', capabilityServerId: serverId, cwd: '/repo', probeContext: props.detail.props.capabilityProbeContext,
     }), { initialProps: { detail: readEngine() } });
     try {
-      await flushHookEffects();
+      await waitForTestEvent(models.subscribe, models.getCurrent, value => !value.probe.namesPending && value.probe.phase === 'idle');
       expect(models.getCurrent().modelOptions.map(model => model.value)).toContain('native/gpt-6.1-sol');
       const sections = buildSessionModelPickerSections({ declarationContext: { kind: 'account' }, agentTargetKey: key, nativeModels: models.getCurrent().modelOptions,
         providerGroups: [], hiddenNativeModelKeys: new Set(), providerProjectionAuthoritative: true });
@@ -348,13 +568,13 @@ describe('defaultActionExecutor canonical agent inventory corridor', () => {
       await picker.rerender({ binding: null });
       await detailScreen.update(readDetail());
       await models.rerender({ detail: readEngine() });
-      await flushHookEffects();
+      await waitForTestEvent(models.subscribe, models.getCurrent, value => !value.probe.namesPending && value.probe.phase === 'idle');
       expect(models.getCurrent().modelOptions.map(model => model.value)).not.toContain('native/gpt-6.1-sol');
       expect(models.getCurrent().modelOptions.map(model => model.value)).toContain('native/other-account');
     } finally { await models.unmount(); await picker.unmount(); }
   });
 
-  it('resolves native model choices from the selected account through the real option-source and probe transport', async () => {
+  it.each(['dynamic', 'static'] as const)('resolves %s native model choices from the selected account through the real option-source and probe transport', async source => {
     const agentId = 'acme-runtime-agent';
     const connectedServices = { v: 2, bindingsByServiceId: {
       'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'acct-work' },
@@ -362,7 +582,7 @@ describe('defaultActionExecutor canonical agent inventory corridor', () => {
     network.respond(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, describeAgent(agentId));
     network.respond(RPC_METHODS.CAPABILITIES_INVOKE, { ok: true, result: AgentModelsProbeObservationSchema.parse({
       availableModels: [{ id: 'selected-account/model', name: 'Selected account model' }],
-      supportsFreeform: false, source: 'dynamic',
+      supportsFreeform: false, source,
     }) });
     const executor = createDefaultActionExecutor();
     const request = { actionId: 'session.spawn_new', fieldPath: 'modelSelection', optionsSourceId: 'agents.models.available',
@@ -371,7 +591,8 @@ describe('defaultActionExecutor canonical agent inventory corridor', () => {
       directory: { kind: 'path', path: '/repo' }, profileId: 'launch-work', connectedServices,
     };
     const result = await executor.execute('action.options.resolve', request, { surface: 'ui', serverId });
-    expect(result).toMatchObject({ ok: true, result: { options: [{ value: 'selected-account/model', label: 'Selected account model' }] } });
+    expect(result).toMatchObject({ ok: true, result: { options: source === 'dynamic'
+      ? [{ value: 'selected-account/model', label: 'Selected account model' }] : [] } });
     expect(network.requests).toContainEqual(expect.objectContaining({ targetId: 'machine-1',
       method: RPC_METHODS.CAPABILITIES_INVOKE, payload: expect.objectContaining({ id: `cli.${agentId}`, method: 'probeModels',
         params: expect.objectContaining({ cwd: '/repo', profileId: 'launch-work', connectedServices }) }) }));
@@ -380,6 +601,44 @@ describe('defaultActionExecutor canonical agent inventory corridor', () => {
       agentTarget: { kind: 'agent', identity: { pluginId: 'uninstalled.agent', localId: 'agent' } },
     }, { surface: 'ui', serverId });
     expect(misbound).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+  });
+
+  it('keeps token-only bundled eligibility when listing without a machine projection', async () => {
+    const service = { pluginId: 'happier.agent.claude', localId: 'anthropic' };
+    const serviceKey = `${service.pluginId}/${service.localId}`;
+    homes.answer(serverId, '/v1/account/profile', { body: { id: 'account-a', connectedAccountsV4:
+      (['oauth', 'token', 'unknown'] as const).map(kind => ({ ref: { service, accountId: kind }, kind: kind === 'unknown' ? null : kind,
+        status: 'connected', authenticationModeId: kind === 'unknown' ? 'oauth' : kind, configurationReady: false, configurationRevision: null,
+        revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', scopes: [] })),
+    } });
+    expect(await createDefaultActionExecutor().execute('sessions.spawn.connected_services.list',
+      { agentId: 'ohMyPi' }, { surface: 'ui', serverId })).toMatchObject({ ok: true, result: {
+        profileOptionsByServiceId: { [serviceKey]: [
+          { profileId: 'oauth', status: 'unsupported_kind' }, { profileId: 'token', status: 'connected' },
+          { profileId: 'unknown', status: 'connected' },
+        ] }, items: [{ value: `${serviceKey}:profile:token` }, { value: `${serviceKey}:profile:unknown` }],
+      } });
+  });
+
+  it('lists a recorded null-kind Codex account and its ready pool through Home inventory', async () => {
+    const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+    const serviceKey = `${service.pluginId}/${service.localId}`;
+    homes.answer(serverId, '/v1/account/profile', { body: { id: 'account-a', connectedAccountsV4: [{
+      ref: { service, accountId: 'primary' }, status: 'connected', kind: null, authenticationModeId: 'oauth',
+      configurationReady: false, configurationRevision: null, revisionSemantics: 'revisioned',
+      credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', scopes: [],
+    }], connectedAccountGroupsV4: [{ v: 1, ref: { service, groupId: 'work' }, displayName: 'Work',
+      incarnation: 'work:1', generation: 2, runtimeStateRevision: 3, policy: { autoSwitch: true },
+      activeConnectedAccountId: 'primary', state: {}, createdAt: 0, updatedAt: 0,
+      members: [{ v: 1, connectedAccountId: 'primary', priority: 0, enabled: true, state: {}, createdAt: 0, updatedAt: 0 }],
+    }] } });
+    const result = await createDefaultActionExecutor().execute('sessions.spawn.connected_services.list',
+      { agentId: 'codex', includeDefaults: false }, { surface: 'ui', serverId });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: {
+        profileOptionsByServiceId: { [serviceKey]: [{ profileId: 'primary', status: 'connected', kind: null }] },
+        groupOptionsByServiceId: { [serviceKey]: [{ groupId: 'work', status: 'ready', activeProfileId: 'primary' }] },
+        items: expect.arrayContaining([expect.objectContaining({ value: `${serviceKey}:profile:primary` })]),
+      } });
   });
 
   it('does not offer bundled connected accounts when the machine declares no purposes', async () => {

@@ -1,6 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
+    BoundReviewCommentEventSensitiveEnvelopeV1Schema,
+    ReviewCommentEventRequestBindingV1Schema,
+    StoredJsonContentEnvelopeSchema,
     openReviewCommentEventSensitiveEnvelopeV1,
     buildReviewCommentEventRequestBindingV1,
     sealReviewCommentEventSensitiveEnvelopeV1,
@@ -175,5 +178,28 @@ describe("Review Comment authoritative event owner", () => {
             },
             stored: bound,
         })).toThrow("review_comment_event_binding_mismatch");
+    });
+
+    it("avoids redundant Zod re-parses and self-seal re-opening when server seals plain event envelopes", () => {
+        const source = event();
+        const binding = requestBinding(source);
+        const eventParse = vi.spyOn(ReviewCommentEventV1Schema, "parse");
+        const envelopeParse = vi.spyOn(StoredJsonContentEnvelopeSchema, "parse");
+        const bindingParse = vi.spyOn(ReviewCommentEventRequestBindingV1Schema, "parse");
+        const boundParse = vi.spyOn(BoundReviewCommentEventSensitiveEnvelopeV1Schema, "parse");
+        try {
+            const bound = bindReviewCommentEventSensitiveForStorage({
+                event: source,
+                requestBinding: binding,
+                storageMode: "plain",
+            });
+            expect(bound.sensitive.t).toBe("plain");
+            expect(eventParse).toHaveBeenCalledTimes(0);
+            expect(envelopeParse).toHaveBeenCalledTimes(1);
+            expect(bindingParse).toHaveBeenCalledTimes(1);
+            expect(boundParse).toHaveBeenCalledTimes(1);
+        } finally {
+            vi.restoreAllMocks();
+        }
     });
 });

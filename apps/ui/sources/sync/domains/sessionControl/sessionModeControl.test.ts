@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
 import type { Metadata } from '@happier-dev/session-core/state';
+import { serializeSessionModeActionOptions } from '@/sync/ops/actions/sessionModeActionSupport';
+
+import {
+  computeSessionModePickerControl,
+  getSessionModePickerOptions,
+  resolveRequestedSessionModeIdForMetadata,
+} from './sessionModeControl';
 
 function createMetadata(overrides: Partial<Metadata> = {}): Metadata {
   return {
@@ -11,8 +18,40 @@ function createMetadata(overrides: Partial<Metadata> = {}): Metadata {
 }
 
 describe('sessionModeControl', () => {
-  it('does not reinterpret a different Agent mode catalog as an explicit override before catalog arrival', async () => {
-    const { computeSessionModePickerControl } = await import('./sessionModeControl');
+  it('uses bundled modes across routing and qualified IDs without borrowing another contribution’s modes', () => {
+    const metadata = createMetadata({
+      sessionModesV2: { v: 2, agentId: 'opencode', updatedAt: 1, currentModeId: 'build',
+        availableModes: [{ id: 'build', name: 'Build' }, { id: 'plan', name: 'Plan' }] },
+      sessionModeOverrideV1: { v: 1, updatedAt: 2, modeId: 'plan' },
+    });
+    expect(computeSessionModePickerControl({ agentId: 'happier.agent.opencode/opencode', metadata }))
+      .toMatchObject({ currentModeId: 'build', requestedModeId: 'plan', isPending: true });
+    expect(computeSessionModePickerControl({ agentId: 'acme.agent/opencode', metadata })).toBeNull();
+  });
+
+  it('keeps CodeBuddy native Default separate from clearing its permission override after custom runtime publication', () => {
+    const native = [{ id: 'default', name: 'Native default' }];
+    expect(getSessionModePickerOptions(native, 'codebuddy').map(option => option.id)).toEqual(['', 'default']);
+    expect(getSessionModePickerOptions(native, 'droid').map(option => option.id)).toEqual(['default']);
+  });
+
+  it('hides a saved Kimi Plan once the advertised workflow only offers Build', () => {
+    const metadata = createMetadata({ sessionModeOverrideV1: { v: 1, updatedAt: 2, modeId: 'plan' } });
+    expect(computeSessionModePickerControl({ agentId: 'kimi', metadata })).toMatchObject({
+      requestedModeId: 'plan', isPending: true,
+    });
+
+    metadata.sessionModesV2 = { v: 2, agentId: 'kimi', updatedAt: 3, currentModeId: 'default', availableModes: [
+      { id: 'default', name: 'Default' }, { id: 'plan', name: 'Plan' },
+    ] };
+    const supportedModes = computeSessionModePickerControl({ agentId: 'kimi', metadata });
+    expect(serializeSessionModeActionOptions(supportedModes).map(option => option.value)).toEqual(['', 'plan']);
+
+    metadata.sessionModesV2 = { ...metadata.sessionModesV2, updatedAt: 4, availableModes: [{ id: 'default', name: 'Default' }] };
+    expect(computeSessionModePickerControl({ agentId: 'kimi', metadata })).toBeNull();
+  });
+
+  it('does not reinterpret a different Agent mode catalog as an explicit override before catalog arrival', () => {
     const metadata = createMetadata({
       sessionModesV1: {
         v: 1, agentId: 'opencode', updatedAt: 2, currentModeId: 'build',
@@ -26,8 +65,7 @@ describe('sessionModeControl', () => {
       requestedModeId: null, isExplicitOverride: false });
     expect(ownStaticModes?.options.map(mode => mode.id)).toContain('plan');
   });
-  it.each(['antigravity', 'acp:fixture', 'opencode'])('infers legacy Plan only when %s advertises it, while preserving explicit intent', async (agentId) => {
-    const { computeSessionModePickerControl } = await import('./sessionModeControl');
+  it.each(['antigravity', 'acp:fixture', 'opencode'])('infers legacy Plan only when %s advertises it, while preserving explicit intent', (agentId) => {
     const metadata = createMetadata({
       permissionMode: 'plan',
       sessionModesV2: { v: 2, agentId, updatedAt: 1, currentModeId: 'default', availableModes: [
@@ -53,8 +91,7 @@ describe('sessionModeControl', () => {
       requestedModeId: null, effectiveModeId: 'default', isPending: false,
     });
   });
-  it('keeps known native choices selectable when current is unknown, without accepting desired state or stale V1 current', async () => {
-    const { computeSessionModePickerControl } = await import('./sessionModeControl');
+  it('keeps known native choices selectable when current is unknown, without accepting desired state or stale V1 current', () => {
     const metadata = createMetadata({
       sessionModesV2: { v: 2, agentId: 'opencode', updatedAt: 3, currentModeId: null, availableModes: [{ id: 'plan', name: 'Plan' }] },
       sessionModesV1: { v: 1, agentId: 'opencode', updatedAt: 1, currentModeId: 'build', availableModes: [{ id: 'build', name: 'Build' }] },
@@ -75,8 +112,7 @@ describe('sessionModeControl', () => {
     });
   });
 
-  it('keeps an explicit non-default override reversible before a mode catalog arrives', async () => {
-    const { computeSessionModePickerControl, getSessionModePickerOptions } = await import('./sessionModeControl');
+  it('keeps an explicit non-default override reversible before a mode catalog arrives', () => {
     const control = computeSessionModePickerControl({
       agentId: 'opencode',
       metadata: createMetadata({
@@ -92,8 +128,7 @@ describe('sessionModeControl', () => {
     expect(getSessionModePickerOptions(control?.options ?? [], 'opencode').map((option) => option.id))
       .toEqual(['default', 'plan']);
   });
-  it('computeSessionModePickerControl returns ACP modes and effective selection', async () => {
-    const { computeSessionModePickerControl } = await import('./sessionModeControl');
+  it('computeSessionModePickerControl returns ACP modes and effective selection', () => {
     const metadata = createMetadata({
       sessionModesV1: {
         v: 1,
@@ -114,8 +149,7 @@ describe('sessionModeControl', () => {
     expect(res?.options.map((option) => option.id)).toEqual(['build', 'plan']);
   });
 
-  it('projects producer-declared modes for an external Agent', async () => {
-    const { computeSessionModePickerControl } = await import('./sessionModeControl');
+  it('projects producer-declared modes for an external Agent', () => {
     const metadata = createMetadata({
       sessionModesV1: {
         v: 1,
@@ -132,8 +166,7 @@ describe('sessionModeControl', () => {
     });
   });
 
-  it('computeSessionModePickerControl marks pending when requested override differs from current (ACP)', async () => {
-    const { computeSessionModePickerControl } = await import('./sessionModeControl');
+  it('computeSessionModePickerControl marks pending when requested override differs from current (ACP)', () => {
     const metadata = createMetadata({
       sessionModesV1: {
         v: 1,
@@ -151,8 +184,7 @@ describe('sessionModeControl', () => {
     expect(res?.requestedModeId).toBe('plan');
   });
 
-  it('computeSessionModePickerControl supports static modes (Claude)', async () => {
-    const { computeSessionModePickerControl } = await import('./sessionModeControl');
+  it('computeSessionModePickerControl supports static modes (Claude)', () => {
     const metadata = createMetadata();
     const res = computeSessionModePickerControl({ agentId: 'claude', metadata });
     expect(res).not.toBeNull();
@@ -161,8 +193,7 @@ describe('sessionModeControl', () => {
     expect(res?.options.map((o) => o.id)).toContain('plan');
   });
 
-  it('computeSessionModePickerControl treats legacy permissionMode=plan as requested plan mode', async () => {
-    const { computeSessionModePickerControl } = await import('./sessionModeControl');
+  it('computeSessionModePickerControl treats legacy permissionMode=plan as requested plan mode', () => {
     const metadata = createMetadata({ permissionMode: 'plan', permissionModeUpdatedAt: 10 } as any);
     const res = computeSessionModePickerControl({ agentId: 'claude', metadata });
     expect(res?.requestedModeId).toBe('plan');
@@ -173,8 +204,7 @@ describe('sessionModeControl', () => {
     });
   });
 
-  it('falls back to legacy ACP metadata keys when canonical keys are absent', async () => {
-    const { computeSessionModePickerControl } = await import('./sessionModeControl');
+  it('falls back to legacy ACP metadata keys when canonical keys are absent', () => {
     const metadata = createMetadata({
       acpSessionModesV1: {
         v: 1,
@@ -190,8 +220,7 @@ describe('sessionModeControl', () => {
     expect(res?.effectiveModeId).toBe('plan');
   });
 
-  it('uses the newest session-mode override alias when canonical and legacy diverge', async () => {
-    const { computeSessionModePickerControl } = await import('./sessionModeControl');
+  it('uses the newest session-mode override alias when canonical and legacy diverge', () => {
     const metadata = createMetadata({
       sessionModesV1: {
         v: 1,
@@ -209,8 +238,7 @@ describe('sessionModeControl', () => {
     expect(res?.requestedModeId).toBe('plan');
   });
 
-  it('computeSessionModePickerControl returns Codex app-server modes from generic session metadata', async () => {
-    const { computeSessionModePickerControl } = await import('./sessionModeControl');
+  it('computeSessionModePickerControl returns Codex app-server modes from generic session metadata', () => {
     const metadata = createMetadata({
       sessionModesV1: {
         v: 1,
@@ -232,8 +260,7 @@ describe('sessionModeControl', () => {
     expect(res?.options.map((option) => option.id)).toEqual(['default', 'plan']);
   });
 
-  it('publishes the real default mode id when the provider exposes default as an actual option', async () => {
-    const { computeSessionModePickerControl, resolveRequestedSessionModeIdForMetadata } = await import('./sessionModeControl');
+  it('publishes the real default mode id when the provider exposes default as an actual option', () => {
     const metadata = createMetadata({
       sessionModesV1: {
         v: 1,
@@ -249,13 +276,10 @@ describe('sessionModeControl', () => {
 
     const control = computeSessionModePickerControl({ agentId: 'codex', metadata });
     expect(resolveRequestedSessionModeIdForMetadata(control, 'default')).toBe('default');
-    const { serializeSessionModeActionOptions } = await import('@/sync/ops/actions/sessionModeActionSupport');
     expect(serializeSessionModeActionOptions(control).map((option) => option.value)).toEqual(['default', 'plan']);
   });
 
-  it('offers mapped permission restoration separately from a provider native default', async () => {
-    const { computeSessionModePickerControl } = await import('./sessionModeControl');
-    const { serializeSessionModeActionOptions } = await import('@/sync/ops/actions/sessionModeActionSupport');
+  it('offers mapped permission restoration separately from a provider native default', () => {
     const control = computeSessionModePickerControl({
       agentId: 'devin',
       metadata: createMetadata({
@@ -268,8 +292,7 @@ describe('sessionModeControl', () => {
     expect(serializeSessionModeActionOptions(control).map((option) => option.value)).toEqual(['', 'default', 'plan']);
   });
 
-  it('treats default as a clear sentinel when the provider does not expose a real default option', async () => {
-    const { computeSessionModePickerControl, resolveRequestedSessionModeIdForMetadata } = await import('./sessionModeControl');
+  it('treats default as a clear sentinel when the provider does not expose a real default option', () => {
     const metadata = createMetadata({
       sessionModesV1: {
         v: 1,

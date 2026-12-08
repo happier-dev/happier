@@ -4,7 +4,6 @@ import {
   composeWidgetGroupContextV1,
   getWidgetSizeFootprintV1,
   isSameWidgetDefinitionV1,
-  resolveConfiguredWidgetInputs,
   widgetCandidateDefinitionV1,
   translateWidgetPublicProfileCopyV1,
   type WidgetLayoutFragmentSummaryV1,
@@ -13,15 +12,15 @@ import {
 
 import type { WidgetAddEntry } from '@/components/widgets/add/widgetAddModel';
 import type {
-  WidgetSetup,
+  WidgetSetupStepModel,
   WidgetSetupDraft,
+  WidgetSetupAdmissionResult,
   WidgetSetupSubmitResult,
 } from '@/components/widgets/add/widgetSetupModel';
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
 import { WidgetSetupPreview } from '@/components/widgets/surface/WidgetSetupPreview';
 import {
   buildWidgetCandidateSetup,
-  widgetProvidedContext,
   widgetSetupFieldsForCandidate,
   type WidgetSurfaceContext,
 } from '@/components/widgets/surface/widgetSurfaceSetup';
@@ -41,10 +40,11 @@ import { resolveWidgetGroupCells } from '@happier-dev/plugin-ui/components';
 import { resolveWidgetGroupColumns } from '@happier-dev/plugin-ui/presentation';
 import { resolveWidgetGroupWidthChoices, WIDGET_GROUP_ICON } from './widgetGroupMenu';
 import { buildWidgetGroupInputsCandidate } from './widgetGroupInputs';
+import { createWidgetGroupFollowedInputReader, readWidgetGroupInputFollowers } from './widgetGroupFollowedInputs';
+import { readWidgetBindingFieldTitle, summarizeWidgetBindingReadings } from '../surface/widgetBindingValueLabel';
 import { isPublicProfileWidgetSurfaceV1 } from '@happier-dev/protocol/widgets';
 import { PublicProfileWidgetPreviewBoundary } from '@/components/settings/account/publicProfile/PublicProfileWidgetSurface';
-
-const NO_VIEWER_VALUES = Object.freeze({});
+import type { ProjectWidgetAreaContextV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
 
 /** A saved group's widgets as people know them: each one's own name, else the widget it is. */
 function describeFragmentChildren(
@@ -92,6 +92,7 @@ export function buildWidgetGroupFragmentEntry(
     scope: WidgetSurfaceRefV1 | null;
     context: WidgetSurfaceContext;
     submitLabel: string;
+    review: (fragment: WidgetLayoutFragmentSummaryV1, draft: WidgetSetupDraft, signal: AbortSignal) => Promise<WidgetSetupAdmissionResult>;
     add: (
       fragment: WidgetLayoutFragmentSummaryV1,
       draft: WidgetSetupDraft,
@@ -103,7 +104,7 @@ export function buildWidgetGroupFragmentEntry(
   const { fragment } = input;
   const children = describeFragmentChildren(fragment, input.candidates);
   const names = children.map((child) => child.title).join(' · ');
-  const setup = (): WidgetSetup => {
+  const setup = (): WidgetSetupStepModel => {
     const publicArea = input.scope !== null && isPublicProfileWidgetSurfaceV1(input.scope);
     let prepared = fragment;
     let publicAvailable = true;
@@ -133,7 +134,16 @@ export function buildWidgetGroupFragmentEntry(
     );
     const firstRequired = baseFields.findIndex((entry) => entry.field.required === true);
     const fields = baseFields.map((entry, index) => (index === firstRequired ? { ...entry, neededHint: askedOnce } : entry));
-    const providedContext = widgetProvidedContext(input.context);
+    const candidates = fragment.group.children.map(child => input.candidates.find(candidate =>
+      isSameWidgetDefinitionV1(widgetCandidateDefinitionV1(candidate), child.instance.definition)));
+    const followers = publicArea ? [] : fragment.group.children.flatMap((child, index) => {
+      const descriptor = candidates[index];
+      if (!descriptor) return [];
+      const instance = { ...child.instance, id: String(index) };
+      const fields = readWidgetGroupInputFollowers(instance, descriptor);
+      return fields.length ? [{ instance, descriptor, fields }] : [];
+    });
+    const declarations = followers.flatMap(child => child.fields);
     const definition = fragment.group.children[0]!.instance.definition;
     const widths = resolveWidgetGroupWidthChoices(
       fragment.group.children.map((child, index) => ({
@@ -154,19 +164,9 @@ export function buildWidgetGroupFragmentEntry(
         width: fragment.group.width,
       },
       widthChoices: widths,
-      resolve: (draft) => publicArea ? publicAvailable && Object.keys(draft.bindings).length === 0
-        ? { status: 'ready', input: {} }
-        : { status: 'denied', fields: [{ path: 'input', status: 'denied', reasonCode: 'widget_public_profile_presentation_unavailable' }] }
-        : resolveConfiguredWidgetInputs({
-          instance: { v: 1, id: 'draft', definition, bindings: draft.bindings },
-          descriptor,
-          providedContext,
-          viewerValues: NO_VIEWER_VALUES,
-        }),
+      readAdmission: (draft, signal) => input.review(fragment, draft, signal),
       optionsContext: (() => {
         if (publicArea) return () => ({ draftInput: {} });
-        const candidates = fragment.group.children.map(child => input.candidates.find(candidate =>
-          isSameWidgetDefinitionV1(widgetCandidateDefinitionV1(candidate), child.instance.definition)));
         const candidate = buildWidgetGroupInputsCandidate({ title: fragment.name, candidates });
         // A removed child's declaration cannot become an unscoped source read. Keep a concrete
         // consumer so canonical descriptor admission refuses unavailable or undeclared fields.
@@ -182,12 +182,30 @@ export function buildWidgetGroupFragmentEntry(
       renderPreview: ({ draft }) => publicArea && !publicAvailable ? null : input.renderGroupPreview(prepared, draft),
       // The group is its own frame: until its inputs are chosen, the same frame with each widget waiting.
       renderWaitingPreview: ({ draft, waiting }) => publicArea && !publicAvailable ? null : input.renderGroupPreview(prepared, draft, waiting),
-      // One answer the widgets follow is worth naming ("following happier"); several are already on
-      // screen above the line, and naming only the first would read as the group's one value.
-      describeOutcome: ({ values }) => t('widgetFrame.groupAddsFollowing', {
-        name: fragment.name, count: fragment.childCount, value: values.length === 1 ? values[0]! : null,
-      }),
-      submit: (draft) => input.add(publicArea && publicAvailable ? prepared : fragment, draft),
+      // Name just one explicit group setting, using the same reading as the child widgets.
+      describeOutcome: ({ bindings }) => {
+        const selected = fields.filter(({ field }) => {
+          const kind = bindings[field.path]?.kind;
+          return kind === 'value' || kind === 'context';
+        });
+        let name: string | null = null;
+        if (selected.length === 1) {
+          const { path } = selected[0]!.field;
+          const readChild = createWidgetGroupFollowedInputReader({ context: input.context, surfaceOwner: input.scope?.owner,
+            bindings, fields: declarations, labelledBindings: undefined, labels: undefined });
+          const readings = followers.flatMap(({ instance, descriptor, fields }) => {
+            const matches = fields.filter(({ slot }) => slot === path);
+            return matches.length ? matches.map(readChild(instance, descriptor)) : [];
+          });
+          if (readings.length > 0) {
+            const reading = summarizeWidgetBindingReadings(readings);
+            name = reading?.kind === 'single' ? reading.label
+              : readWidgetBindingFieldTitle(path, declarations.filter(declaration => declaration.slot === path));
+          }
+        }
+        return t('widgetFrame.groupAddsFollowing', { name: fragment.name, count: fragment.childCount, value: name });
+      },
+      submit: (draft) => input.add(fragment, draft),
     };
   };
   return {
@@ -211,6 +229,7 @@ export function WidgetGroupFragmentPreview(props: Readonly<{
   candidates: readonly WidgetCandidate[];
   scope: WidgetSurfaceRefV1;
   providedContext: Readonly<Record<string, readonly JsonValue[]>>;
+  projectContext?: ProjectWidgetAreaContextV1 | null;
   phone: boolean;
   /** Inputs are still needed: each widget's body says what it waits for instead of reading. */
   waiting?: string | undefined;
@@ -244,13 +263,14 @@ export function WidgetGroupFragmentPreview(props: Readonly<{
           <WidgetFrame testID={`${props.testID}.${id}`} frameStyle="plain" grouped placement="home"
             {...(size && footprint ? { widgetPresentation: { size, footprint } } : {})}
             mark={entry.candidate?.icon ?? 'squares-four'} title={title}
-            body={{ kind: 'content', children: props.waiting ? (
+            body={{ kind: 'content', children: props.waiting !== undefined ? (
               <View style={styles.waitingBody}>
                 <Icon name={entry.candidate?.icon ?? 'squares-four'} size={ICON_SIZE.sm} color={theme.colors.text.tertiary} />
-                <Text style={styles.waiting}>{props.waiting}</Text>
+                {props.waiting ? <Text style={styles.waiting}>{props.waiting}</Text> : null}
               </View>
             ) : entry.candidate ? (
               <WidgetSetupPreview scope={props.scope} providedContext={groupContext} candidate={entry.candidate}
+                projectContext={props.projectContext}
                 draft={{ bindings: entry.child.instance.bindings, ...(size ? { size } : {}) }} testID={`${props.testID}.${id}.body`} />
             ) : null }} />
         );

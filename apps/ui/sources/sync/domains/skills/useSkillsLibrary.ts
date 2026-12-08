@@ -7,7 +7,7 @@ import {
 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
-import { getStorage } from '@/sync/domains/state/storage';
+import { getStorage, useStorage } from '@/sync/domains/state/storage';
 import { skillUsageObservedSinceV1 } from '@happier-dev/protocol/prompts/library/skills/skillUsageV1';
 import { isMigratedReachRuleIdV1 } from '@happier-dev/protocol/reach/reachRulesChangeV1';
 import { resolveArtifactOrganizationHeaderV1 } from '@happier-dev/protocol/artifacts/artifactOrganizationV1';
@@ -20,11 +20,19 @@ import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntim
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
   areServerAccountScopesEqual,
+  readServerAccountScopeOwnerLifetime,
   type ServerAccountScope,
+  type ServerAccountScopeLifetime,
 } from '@/sync/domains/scope/serverAccountScope';
 import { useAppShellPluginUiDeclarationSources } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { createPluginSkillSourceIdentityPublication, EMPTY_PLUGIN_SKILL_SOURCE_IDENTITY, type PluginSkillSourceIdentity } from './pluginSkillSourceIdentity';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { isArtifactInventoryLoaded } from '@/sync/domains/artifacts/artifactInventory';
+import { resolveSkillReachV1 } from '@happier-dev/protocol/prompts/library/skills/firstPartySkillsV1';
+import { useSkillFeatureEnabled } from './useSkillFeatureEnabled';
+
+const SKILL_ARTIFACT_KINDS: readonly string[] = Object.freeze(['prompt_bundle.v2']);
 
 export type SkillsLibraryStatus = 'loading' | 'ready' | 'unavailable';
 export type SkillsLibrary = Readonly<{
@@ -33,6 +41,8 @@ export type SkillsLibrary = Readonly<{
   status: SkillsLibraryStatus;
   /** Last-known items, kept through a refresh and through a failed refresh. */
   items: readonly SkillListItemV1[];
+  /** Available items in the retained read, or unknown before any successful read. */
+  itemCount: number | null;
   /** Known identities with unreadable content; no description, trust or cost is fabricated. */
   unavailableItems?: readonly SkillUnavailableItemV1[];
   /** Items are from an earlier read while a newer one is pending or failed. */
@@ -49,6 +59,11 @@ type Snapshot = Readonly<{
   key: string;
   pluginRevision: PluginSkillSourceIdentity;
   usageObservedSince: number | null;
+  observation?: Readonly<{
+    lifetime: ServerAccountScopeLifetime;
+    sourceKey: string;
+    unreadableSourceCount: number;
+  }>;
 }>;
 /** Last-known `skills.list` result per Account, so reopening the page never flashes empty. */
 const lastKnown = new Map<string, Snapshot>();
@@ -56,13 +71,17 @@ const lastKnown = new Map<string, Snapshot>();
 // inventory publication. No response or extra cache survives settlement here.
 const readsInFlight = new Map<string, Readonly<{ pending: Promise<ActionExecuteResult>; sourceKey: string | null;
   sourceRevisions: readonly string[] | null;
+  sourceUnreadyCount: number;
   pluginRevision: PluginSkillSourceIdentity | null; pluginSourcesCurrent: () => boolean }>>();
 function readSkills(scope: NonNullable<SkillsLibrary['scope']>, sourceRevisions: readonly string[] | null = null,
-  pluginRevision: PluginSkillSourceIdentity | null = null) {
-  const key = `${scope.serverId}:${scope.accountId}`;
+  pluginRevision: PluginSkillSourceIdentity | null = null, skillIds?: readonly string[]) {
+  const key = `${scope.serverId}:${scope.accountId}${skillIds ? `:skills:${contentKey(skillIds)}` : ''}`;
   const existing = readsInFlight.get(key);
   if (existing) return existing;
-  const pluginIdentity = createPluginSkillSourceIdentityPublication();
+  const inventory = getStorage().getState();
+  const sourceUnreadyCount = areServerAccountScopesEqual(scope, inventory.settingsScope)
+    ? skillIds ? skillIds.filter(id => inventory.artifacts[id]?.isDecrypted === false).length : inventory.artifactInventoryUnreadyCount : 0;
+  const pluginIdentity = createPluginSkillSourceIdentityPublication(skillIds);
   const pluginSources = () => pluginIdentity.publish(readCurrentAppShellPluginUiProjection({ scope, declarationsOnly: true }));
   const initialPluginSources = pluginSources();
   // The front door captures the exact Account lifetime, independent of either mounted observer.
@@ -71,7 +90,7 @@ function readSkills(scope: NonNullable<SkillsLibrary['scope']>, sourceRevisions:
     .then(() =>
       execute(
         'skills.list',
-        {},
+        skillIds ? { skillIds: [...skillIds] } : {},
         {
           surface: 'ui',
           authority: 'present_user',
@@ -84,7 +103,7 @@ function readSkills(scope: NonNullable<SkillsLibrary['scope']>, sourceRevisions:
     .finally(() => {
       if (readsInFlight.get(key)?.pending === pending) readsInFlight.delete(key);
     });
-  const read = { pending, sourceKey: sourceRevisions === null ? null : contentKey(sourceRevisions), sourceRevisions,
+  const read = { pending, sourceKey: sourceRevisions === null ? null : contentKey(sourceRevisions), sourceRevisions, sourceUnreadyCount,
     pluginRevision, pluginSourcesCurrent: () => pluginSources() === initialPluginSources };
   readsInFlight.set(key, read);
   return read;
@@ -132,15 +151,19 @@ const emptyUnavailableItems: readonly SkillUnavailableItemV1[] = Object.freeze(
 const readRules = (snapshot: PromptLibraryCatalogValueSnapshot<'skill-rules'>) => snapshot.value;
 const readRulesError = (snapshot: PromptLibraryCatalogValueSnapshot<'skill-rules'>) =>
   snapshot.status === 'unavailable' ? snapshot.reason ?? 'library_unavailable' : null;
-const readUsage = (snapshot: PromptLibraryCatalogValueSnapshot<'skill-usage'>) => snapshot.status === 'ready' ? snapshot.value : null;
+const readUsage = (snapshot: PromptLibraryCatalogValueSnapshot<'skill-usage'>) => snapshot.status === 'unavailable' ? null : snapshot.value;
 const readFolders = (snapshot: PromptLibraryCatalogValueSnapshot<'folders'>) => snapshot.value;
+
+const EMPTY_SKILL_REVISIONS: Readonly<Record<string, string>> = Object.freeze({});
+const EMPTY_SKILL_RULES: readonly (SkillListItemV1['rules'][number])[] = Object.freeze([]);
+const emptyStrings: readonly string[] = Object.freeze([]);
 
 function contentKey(skills: readonly string[]): string {
   return JSON.stringify([...skills].sort());
 }
 
 /** Reuse the previous row object for an unchanged item, so memoised rows keep their identity. */
-function reconcile<T extends Readonly<{ skillId: string }>>(
+export function reconcileSkillLibraryItems<T extends Readonly<{ skillId: string }>>(
   previous: readonly T[],
   next: readonly T[],
 ): readonly T[] {
@@ -149,11 +172,52 @@ function reconcile<T extends Readonly<{ skillId: string }>>(
   const merged = next.map((item, index) => {
     const prior = byId.get(item.skillId);
     const kept =
-      prior && JSON.stringify(prior) === JSON.stringify(item) ? prior : item;
+      prior === item || (prior !== undefined && sameStrictJsonValue(prior, item)) ? prior : item;
     if (kept !== previous[index]) changed = true;
     return kept;
   });
   return changed ? merged : previous;
+}
+
+/** Project live skill rules and usage onto placed items in O(S + R) while preserving unchanged row identities. */
+export function projectDisplayedSkillLibraryItems(
+  placedItems: readonly SkillListItemV1[],
+  rules: Readonly<{ rules: readonly (SkillListItemV1['rules'][number] & Readonly<{ skillId: string }>)[] }> | null | undefined,
+  usage: Readonly<{ lastUsedAt: Readonly<Record<string, number>> }> | null | undefined,
+): readonly SkillListItemV1[] {
+  if (placedItems.length === 0) return placedItems;
+  let rulesBySkillId: Map<string, SkillListItemV1['rules']> | null = null;
+  if (rules) {
+    rulesBySkillId = new Map();
+    for (const rule of rules.rules) {
+      const existing = rulesBySkillId.get(rule.skillId);
+      if (existing) existing.push(rule);
+      else rulesBySkillId.set(rule.skillId, [rule]);
+    }
+  }
+  let changed = false;
+  const next = placedItems.map((item) => {
+    const current = rulesBySkillId ? (rulesBySkillId.get(item.skillId) ?? EMPTY_SKILL_RULES) : item.rules;
+    const { lastUsedAt: previousUse, ...withoutUse } = item;
+    const lastUsedAt = usage && Object.hasOwn(usage.lastUsedAt, item.skillId)
+      ? usage.lastUsedAt[item.skillId] : undefined;
+    const migratedFromContext = current.some(rule => isMigratedReachRuleIdV1(rule.id));
+    if (
+      (item.rules === current || sameStrictJsonValue(item.rules, current))
+      && previousUse === lastUsedAt
+      && item.migratedFromContext === migratedFromContext
+    ) {
+      return item;
+    }
+    changed = true;
+    return {
+      ...withoutUse,
+      rules: current === EMPTY_SKILL_RULES ? [] : [...current],
+      migratedFromContext,
+      ...(lastUsedAt === undefined ? {} : { lastUsedAt }),
+    };
+  });
+  return changed ? next : placedItems;
 }
 
 /**
@@ -164,26 +228,46 @@ function reconcile<T extends Readonly<{ skillId: string }>>(
  */
 export function useSkillsLibrary(
   requestedScope?: ServerAccountScope | null,
+  demand?: Readonly<{ enabled?: boolean; skillIds?: readonly string[] }>,
 ): SkillsLibrary {
+  const enabled = demand?.enabled !== false;
   const activeScope = useAccountSettingsScope();
   const scope = requestedScope === undefined ? activeScope : requestedScope;
-  const scopeKey = scope ? `${scope.serverId}:${scope.accountId}` : null;
+  const isFeatureEnabled = useSkillFeatureEnabled(scope?.serverId);
+  const selectedIdsKey = demand?.skillIds === undefined ? null : contentKey([...new Set(demand.skillIds)]);
+  const selectedIds = React.useMemo<readonly string[] | undefined>(() => selectedIdsKey === null ? undefined : JSON.parse(selectedIdsKey), [selectedIdsKey]);
+  const scopeKey = scope ? `${scope.serverId}:${scope.accountId}${selectedIdsKey === null ? '' : `:skills:${selectedIdsKey}`}` : null;
   const { binding, ready } = useMountedActionExecution(scope);
-  const skillRevisions = getStorage()(state => state.artifactSkillRevisions);
-  const inventoryReady = getStorage()(state => state.isDataReady && state.artifactsLoaded && state.artifactInventoryUnreadyCount === 0);
-  const inventoryComplete = inventoryReady && areServerAccountScopesEqual(scope, activeScope);
-  const rules = usePromptLibraryCatalogSelection('skill-rules', readRules, scope);
-  const rulesError = usePromptLibraryCatalogSelection('skill-rules', readRulesError, scope);
-  const usage = usePromptLibraryCatalogSelection('skill-usage', readUsage, scope);
-  const folders = usePromptLibraryCatalogSelection('folders', readFolders, scope);
-  const declarations = useAppShellPluginUiDeclarationSources();
+  const accountLifetime = binding ? readServerAccountScopeOwnerLifetime(binding) : null;
   const readsActiveScope = areServerAccountScopesEqual(scope, activeScope);
-  const pluginRevision = readsActiveScope ? declarations.skillSourceIdentity : EMPTY_PLUGIN_SKILL_SOURCE_IDENTITY;
+  // Select the reference-stable revisions map so unrelated global store ticks stay O(1).
+  const artifactSkillRevisions = useStorage(state =>
+    readsActiveScope ? state.artifactSkillRevisions : EMPTY_SKILL_REVISIONS);
+  const sourceRevisions = React.useMemo<readonly string[]>(() => {
+    if (!readsActiveScope) return emptyStrings;
+    const list = selectedIds
+      ? selectedIds.flatMap(id => artifactSkillRevisions[id] ? [artifactSkillRevisions[id]] : [])
+      : Object.values(artifactSkillRevisions);
+    return list.length <= 1 ? list : [...list].sort();
+  }, [artifactSkillRevisions, readsActiveScope, selectedIds]);
+  const sourceKey = React.useMemo(() => JSON.stringify(sourceRevisions), [sourceRevisions]);
+  const inventoryUnreadyCount = useStorage(state => selectedIds
+    ? selectedIds.filter(id => state.artifacts[id]?.isDecrypted === false).length : state.artifactInventoryUnreadyCount);
+  const inventoryReady = useStorage(state => selectedIds === undefined && state.isDataReady && isArtifactInventoryLoaded(state, SKILL_ARTIFACT_KINDS)
+    && state.artifactInventoryUnreadyCount === 0);
+  const inventoryComplete = inventoryReady && areServerAccountScopesEqual(scope, activeScope);
+  const rules = usePromptLibraryCatalogSelection('skill-rules', readRules, scope, demand);
+  const rulesError = usePromptLibraryCatalogSelection('skill-rules', readRulesError, scope, demand);
+  const usage = usePromptLibraryCatalogSelection('skill-usage', readUsage, scope, demand);
+  const folders = usePromptLibraryCatalogSelection('folders', readFolders, scope, demand);
+  const declarations = useAppShellPluginUiDeclarationSources();
+  const unreadableSourceCount = readsActiveScope ? inventoryUnreadyCount : 0;
+  const selectedPluginIdentity = React.useMemo(() => createPluginSkillSourceIdentityPublication(selectedIds), [selectedIds]);
+  const pluginRevision = !readsActiveScope ? EMPTY_PLUGIN_SKILL_SOURCE_IDENTITY : selectedIds === undefined
+    ? declarations.skillSourceIdentity : selectedPluginIdentity.publish(declarations.projection);
   const pluginSourcesReady = !readsActiveScope || declarations.ready;
   // Reach and usage already have scoped publications below. Content reads depend on
   // membership and revisions; unknown membership is distinct from an empty inventory.
-  const sourceRevisions = React.useMemo(() => readsActiveScope ? Object.values(skillRevisions) : [], [readsActiveScope, skillRevisions]);
-  const sourceKey = React.useMemo(() => contentKey(sourceRevisions), [sourceRevisions]);
   const completedRead = React.useRef<Readonly<{ observationKey: string; sourceRevisions: readonly string[];
     pluginRevision: PluginSkillSourceIdentity }> | null>(null);
   const [state, setState] = React.useState<{
@@ -193,31 +277,44 @@ export function useSkillsLibrary(
     errorCode: string | null;
   }>(() => ({
     scopeKey,
-    snapshot: scopeKey ? (lastKnown.get(scopeKey) ?? null) : null,
+    snapshot: scopeKey && selectedIds === undefined ? (lastKnown.get(scopeKey) ?? null) : null,
     status: 'loading',
     errorCode: null,
   }));
   const [attempt, setAttempt] = React.useState(0);
+  const retryDemand = React.useRef({ enabled, scopeKey });
+  retryDemand.current = { enabled, scopeKey };
   const retry = React.useCallback(() => {
-    if (scope)
-      fireAndForget(refreshPromptLibraryCatalog(scope), {
-        tag: 'skillsLibrary.retry',
-      });
+    if (!retryDemand.current.enabled || retryDemand.current.scopeKey !== scopeKey || !scope || !binding?.isCurrent()) return;
+    fireAndForget(refreshPromptLibraryCatalog(scope), {
+      tag: 'skillsLibrary.retry',
+    });
     setAttempt((value) => value + 1);
-  }, [scope]);
+  }, [scope, scopeKey, binding]);
   // skills.list refreshes unavailable rules through this same catalog owner.
   // Starting it on failure would reopen loading and cancel its own invocation.
-  const canRead = Boolean(scopeKey) && ready && pluginSourcesReady && rulesError === null;
+  const canRead = enabled && Boolean(scopeKey) && ready && pluginSourcesReady && rulesError === null;
   const readKey = JSON.stringify([
     scopeKey,
     binding?.revision,
     sourceKey,
     attempt,
   ]);
-  const observationKey = JSON.stringify([scopeKey, binding?.revision, attempt]);
+  // A newly opaque possible bundle needs one current Action observation. A
+  // stable unreadable count never retries a settled failure by itself.
+  const observationKey = JSON.stringify([scopeKey, binding?.revision, attempt, unreadableSourceCount]);
 
   React.useEffect(() => {
-    if (!scopeKey || !scope || !canRead) return;
+    if (!scopeKey || !scope || !canRead || !accountLifetime) return;
+    const held = readsActiveScope && selectedIds === undefined && attempt === 0 && state.status === 'loading'
+      ? lastKnown.get(scopeKey) : undefined;
+    if (held?.observation?.lifetime === accountLifetime
+        && held.observation.sourceKey === sourceKey && held.observation.unreadableSourceCount === unreadableSourceCount
+        && held.pluginRevision === pluginRevision && (!inventoryComplete || held.key === sourceKey)) {
+      completedRead.current = { observationKey, sourceRevisions, pluginRevision };
+      setState({ scopeKey, snapshot: held, status: 'ready', errorCode: null });
+      return;
+    }
     // The Action has already read complete membership. Partial sync may publish
     // those same headers later; only a new/changed or removed known row invalidates
     // that result. A complete inventory also proves exact membership.
@@ -242,7 +339,7 @@ export function useSkillsLibrary(
     );
     void (async () => {
       try {
-        const read = readSkills(scope, sourceRevisions, pluginRevision);
+        const read = readSkills(scope, sourceRevisions, pluginRevision, selectedIds);
         const result = await read.pending;
         if (controller.signal.aborted) return;
         if (!result.ok) {
@@ -270,7 +367,8 @@ export function useSkillsLibrary(
         const sourceChanged = read.sourceKey !== sourceKey && (inventoryComplete ? resultKey !== sourceKey
           : sourceRevisions.some(revision => !knownRevisions.has(revision))
             || (read.sourceRevisions ?? []).some(revision => !published.has(revision)));
-        if (!read.pluginSourcesCurrent() || read.pluginRevision !== null && read.pluginRevision !== pluginRevision || sourceChanged) {
+        if (!read.pluginSourcesCurrent() || read.pluginRevision !== null && read.pluginRevision !== pluginRevision
+          || read.sourceUnreadyCount !== unreadableSourceCount || sourceChanged) {
           setAttempt(value => value + 1);
           return;
         }
@@ -281,8 +379,8 @@ export function useSkillsLibrary(
               ? (prev.snapshot?.items ?? emptyItems)
               : emptyItems;
           const snapshot: Snapshot = {
-            items: reconcile(previous, parsed.items),
-            unavailableItems: reconcile(
+            items: reconcileSkillLibraryItems(previous, parsed.items),
+            unavailableItems: reconcileSkillLibraryItems(
               prev.scopeKey === scopeKey
                 ? (prev.snapshot?.unavailableItems ?? emptyUnavailableItems)
                 : emptyUnavailableItems,
@@ -291,8 +389,9 @@ export function useSkillsLibrary(
             key: resultKey ?? sourceKey,
             pluginRevision,
             usageObservedSince: parsed.usageObservedSince ?? null,
+            observation: { lifetime: accountLifetime, sourceKey, unreadableSourceCount },
           };
-          lastKnown.set(scopeKey, snapshot);
+          if (selectedIds === undefined) lastKnown.set(scopeKey, snapshot);
           return { scopeKey, snapshot, status: 'ready', errorCode: null };
         });
       } catch (error) {
@@ -313,38 +412,47 @@ export function useSkillsLibrary(
       }
     })();
     return () => controller.abort();
-  }, [scopeKey, canRead, sourceKey, readKey, observationKey, inventoryComplete, pluginRevision]);
+  }, [scopeKey, canRead, sourceKey, readKey, observationKey, inventoryComplete, pluginRevision, accountLifetime]);
 
   const snapshot =
     state.scopeKey === scopeKey
       ? state.snapshot
-      : scopeKey
+      : scopeKey && selectedIds === undefined
         ? (lastKnown.get(scopeKey) ?? null)
         : null;
-  const displayedItems = React.useMemo(() => {
+  const placedItems = React.useMemo(() => {
     if (!snapshot) return emptyItems;
-    return reconcile(
+    if (!folders) return snapshot.items;
+    return reconcileSkillLibraryItems(
       snapshot.items,
       snapshot.items.map((item) => {
-        const current = rules?.rules.filter(
-          (rule) => rule.skillId === item.skillId,
-        ) ?? item.rules;
-        const { lastUsedAt: previousUse, ...withoutUse } = item;
-        const lastUsedAt = usage && Object.hasOwn(usage.lastUsedAt, item.skillId)
-          ? usage.lastUsedAt[item.skillId] : undefined;
-        const migratedFromContext = current.some(rule => isMigratedReachRuleIdV1(rule.id));
-        // The Action already resolved the safe owned-legacy fallback. Live personal
-        // placement (including explicit null) overrides it through the same owner.
-        const personalFolderId = resolveArtifactOrganizationHeaderV1({ artifactId: item.skillId,
-          artifactHeadersById: folders?.artifactHeadersById, header: {}, owned: false }).folderId;
+        // The Action already resolved placement for the current Account. Reuse
+        // that safe fallback while applying current private overrides/deletions.
         const folderId = isReadOnlySkillProvenanceV1(item.provenance) ? null
-          : personalFolderId === undefined ? item.folderId : personalFolderId;
-        return JSON.stringify(item.rules) === JSON.stringify(current) && previousUse === lastUsedAt
-          && item.migratedFromContext === migratedFromContext && item.folderId === folderId ? item
-          : { ...withoutUse, rules: current, migratedFromContext, folderId, ...(lastUsedAt === undefined ? {} : { lastUsedAt }) };
+          : resolveArtifactOrganizationHeaderV1({ artifactId: item.skillId,
+            organization: folders, header: { folderId: item.folderId }, owned: true }).folderId ?? null;
+        return item.folderId === folderId ? item : { ...item, folderId };
       }),
     );
-  }, [snapshot, rules, usage, folders]);
+  }, [snapshot, folders]);
+  React.useEffect(() => {
+    if (!scopeKey || !snapshot || placedItems === snapshot.items) return;
+    setState(previous => {
+      if (previous.scopeKey !== scopeKey || previous.snapshot !== snapshot) return previous;
+      // Keep the admitted placement in the existing library projection, not
+      // private folder names. Withdrawal must not resurrect its content-read id.
+      const next = { ...snapshot, items: placedItems };
+      if (selectedIds === undefined) lastKnown.set(scopeKey, next);
+      return { ...previous, snapshot: next };
+    });
+  }, [scopeKey, snapshot, placedItems]);
+  const displayedItems = React.useMemo(
+    () => projectDisplayedSkillLibraryItems(placedItems, rules, usage),
+    [placedItems, rules, usage],
+  );
+  const availableItems = React.useMemo(() => displayedItems.filter(item => resolveSkillReachV1(item.skillId, [], {
+    machineId: '', machinePlatform: null, directory: null, projectKey: null, agentId: null }, isFeatureEnabled).available),
+  [displayedItems, isFeatureEnabled]);
   const status: SkillsLibraryStatus =
     rulesError !== null
       ? 'unavailable'
@@ -360,10 +468,11 @@ export function useSkillsLibrary(
     () => ({
       scope,
       status: status === 'loading' && snapshot ? 'ready' : status,
-      items: displayedItems,
+      items: availableItems,
+      itemCount: snapshot === null ? null : availableItems.length,
       unavailableItems: snapshot?.unavailableItems ?? emptyUnavailableItems,
       stale:
-        snapshot !== null && (status !== 'ready' || inventoryComplete
+        snapshot !== null && (status !== 'ready' || completedRead.current?.observationKey !== observationKey || inventoryComplete
           && (snapshot.key !== sourceKey || snapshot.pluginRevision !== pluginRevision)),
       errorCode: status === 'unavailable' ? errorCode : null,
       usageObservedSince: skillUsageObservedSinceV1(usage),
@@ -373,10 +482,11 @@ export function useSkillsLibrary(
       scope,
       status,
       snapshot,
-      displayedItems,
+      availableItems,
       sourceKey,
       pluginRevision,
       inventoryComplete,
+      observationKey,
       errorCode,
       retry,
       usage,

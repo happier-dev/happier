@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import { deriveAutomationOccurrenceKeyV1 } from './automationOccurrenceV1.js';
+import { HOME_MONITOR_EVENT_REFS_V1 } from '../deployments/healthCheckV1.js';
+import { MACHINE_STORAGE_DOCKER_PRUNE_ACTION_ID } from '../actions/specs/storageActionIdsV1.js';
 import {
   AutomationRunExecutionRecipeV1Schema,
   AutomationStoredDefinitionExecutionRecipeV1Schema,
@@ -13,6 +15,7 @@ import {
   materializeAutomationRunExecutionRecipeV1,
   materializeAutomationRunPromptV1,
   parseAutomationRunExecutionRecipeV1,
+  readPublicHomeMonitorEvidenceV1,
   parseAutomationStoredDefinitionExecutionRecipeV1,
   serializeAutomationRunExecutionRecipeV1,
   serializeAutomationStoredDefinitionExecutionRecipeV1,
@@ -99,6 +102,24 @@ describe('materializeAutomationRunPromptV1', () => {
 });
 
 describe('AutomationRunExecutionRecipeV1', () => {
+  it('admits only bounded Home monitor metadata in E2EE execution evidence', () => {
+    const read = (eventRef: typeof HOME_MONITOR_EVENT_REFS_V1.failed | typeof HOME_MONITOR_EVENT_REFS_V1.daemonOffline, payload: unknown) =>
+      readPublicHomeMonitorEvidenceV1({ t: 'plain', v: { ...pluginEventEvidence, eventRef, payload } });
+    expect(read(HOME_MONITOR_EVENT_REFS_V1.failed, { transition: 'failed' })).not.toBeNull();
+    const incident = { transition: 'failed', monitorKind: 'daemon_offline', options: [
+      { kind: 'investigateAndDraftFixPr' },
+      { kind: 'deterministicRemediation', actionId: MACHINE_STORAGE_DOCKER_PRUNE_ACTION_ID, approval: 'required',
+        selection: { kind: 'unusedBuildCacheAndUnreferencedImages' },
+        target: { kind: 'machine', machineId: 'vps' } },
+    ] };
+    expect(read(HOME_MONITOR_EVENT_REFS_V1.daemonOffline, incident)).toMatchObject({ payload: incident });
+    expect(read(HOME_MONITOR_EVENT_REFS_V1.failed, incident)).toBeNull();
+    expect(read(HOME_MONITOR_EVENT_REFS_V1.daemonOffline, { ...incident, secret: 'private' })).toBeNull();
+    expect(read(HOME_MONITOR_EVENT_REFS_V1.daemonOffline, { ...incident, options: [
+      incident.options[0], { ...incident.options[1], approval: 'none' },
+    ] })).toBeNull();
+  });
+
   it('reads unknown stored recipe fields through materialization but rejects them at write admission', () => {
     const canonical = { v: 1, templateVersion: 1, assignmentMachineIds: [],
       template: { t: 'plain', v: { v: 1, prompt: 'Review' } }, triggerEvidence: null,
@@ -132,15 +153,8 @@ describe('AutomationRunExecutionRecipeV1', () => {
     },
     triggerEvidence: null,
     target: {
-      kind: 'executionRun',
-      request: {
-        intent: 'task',
-        backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
-        permissionMode: 'read_only',
-        retentionPolicy: 'ephemeral',
-        runClass: 'bounded',
-        ioMode: 'request_response',
-      },
+      kind: 'existingSession',
+      sessionId: 'session-1',
     },
   } as const;
 
@@ -164,23 +178,31 @@ describe('AutomationRunExecutionRecipeV1', () => {
     }))).toEqual({ kind: 'contentInvalid' });
   });
 
-  it('uses the strict detached execution request and independently mode-matched envelopes', () => {
+  it('validates mode-matched envelopes and rejects retired executionRun target recipes', () => {
     expect(AutomationRunExecutionRecipeV1Schema.safeParse(plainRecipe).success).toBe(true);
     expect(validateAutomationRunExecutionRecipeOuterV1({
       recipe: plainRecipe,
       accountCurrentness: plainCurrentness,
     })).toMatchObject({ kind: 'available' });
 
-    expect(AutomationRunExecutionRecipeV1Schema.safeParse({
+    const retiredExecutionRunRecipe = {
       ...plainRecipe,
       target: {
-        ...plainRecipe.target,
+        kind: 'executionRun',
         request: {
-          ...plainRecipe.target.request,
-          instructions: 'Must be rendered only at dispatch.',
+          intent: 'task',
+          backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+          permissionMode: 'read_only',
+          retentionPolicy: 'ephemeral',
+          runClass: 'bounded',
+          ioMode: 'request_response',
         },
       },
-    }).success).toBe(false);
+    };
+    expect(AutomationRunExecutionRecipeV1Schema.safeParse(retiredExecutionRunRecipe).success).toBe(false);
+    expect(parseAutomationRunExecutionRecipeV1(JSON.stringify(retiredExecutionRunRecipe))).toEqual({
+      kind: 'contentInvalid',
+    });
     expect(validateAutomationRunExecutionRecipeOuterV1({
       recipe: {
         ...plainRecipe,
@@ -553,7 +575,6 @@ describe('Automation Run template composer references', () => {
     const expectedSupport = {
       existingSession: true,
       newSession: false,
-      executionRun: false,
     } as const;
     const targets = [
       { kind: 'existingSession', sessionId: 'sess-target' },
@@ -566,17 +587,6 @@ describe('Automation Run template composer references', () => {
             kind: 'agent',
             identity: { pluginId: 'happier.agent.ohmypi', localId: 'ohmypi' },
           },
-        },
-      },
-      {
-        kind: 'executionRun',
-        request: {
-          intent: 'task',
-          backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
-          permissionMode: 'read_only',
-          retentionPolicy: 'ephemeral',
-          runClass: 'bounded',
-          ioMode: 'request_response',
         },
       },
     ] as const;

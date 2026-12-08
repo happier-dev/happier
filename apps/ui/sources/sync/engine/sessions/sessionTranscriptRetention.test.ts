@@ -172,6 +172,58 @@ describe('createSessionTranscriptRetentionController', () => {
         expect(harness.evicted).toEqual(['s1']);
     });
 
+    it('shares one timer across sources and leaves a body held by two mounts until both release', () => {
+        const harness = createHarness({ recentKeepCount: 1, graceMs: 3_000 });
+        const bodies = new Set(['older', 'newer', 'mounted']);
+        const source = harness.controller.registerSource({
+            readHydratedIds: () => bodies,
+            evict: ids => { for (const id of ids) bodies.delete(id); },
+        });
+        const closeOlder = source.retain(['older']);
+        vi.advanceTimersByTime(1);
+        const closeNewer = source.retain(['newer']);
+        vi.advanceTimersByTime(1);
+        const closeMounted = source.retain(['mounted']);
+        const closeSecondMount = source.retain(['mounted']);
+        closeOlder();
+        closeNewer();
+        closeMounted();
+        harness.hydrated.add('older');
+        harness.controller.scheduleSweep();
+        expect(vi.getTimerCount()).toBe(1);
+
+        vi.advanceTimersByTime(4_000);
+        expect([...bodies]).toEqual(['newer', 'mounted']);
+        expect(harness.evicted).toEqual([]);
+
+        closeSecondMount();
+        vi.advanceTimersByTime(4_000);
+        expect([...bodies]).toEqual(['mounted']);
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('drops pending content retention on reset and ignores a stale mount release', () => {
+        const harness = createHarness({ graceMs: 3_000 });
+        const bodies = new Set(['overlapping-id']);
+        const source = harness.controller.registerSource({
+            readHydratedIds: () => bodies,
+            evict: ids => { for (const id of ids) bodies.delete(id); },
+        });
+        const closeOld = source.retain(['overlapping-id']);
+        source.scheduleSweep();
+        source.reset();
+        expect(vi.getTimerCount()).toBe(0);
+        const closeCurrent = source.retain(['overlapping-id']);
+        closeOld();
+        source.scheduleSweep();
+        vi.advanceTimersByTime(4_000);
+        expect([...bodies]).toEqual(['overlapping-id']);
+
+        closeCurrent();
+        vi.advanceTimersByTime(4_000);
+        expect(bodies.size).toBe(0);
+    });
+
     it('coalesces rapid triggers into a single sweep', () => {
         const harness = createHarness();
         harness.hydrated.add('s1');

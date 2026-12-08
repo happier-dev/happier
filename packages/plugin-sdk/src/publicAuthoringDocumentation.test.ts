@@ -143,7 +143,6 @@ describe('Plugin SDK public authoring documentation', () => {
         expect(guide).toContain('## One `/resources` path, three resource workflows');
         expect(guide).toContain('`ResourcesService`');
         expect(guide).toContain('`@happier-dev/plugin-sdk/ui`');
-        expect(guide).toContain('Host-only: do not import from an installed plugin');
         expect(guide).toContain('Build-realm only');
         expect(guide).toContain('Public browser target and Action descriptors plus the toolchain compatibility packet; browser Actions bind canonical Actions to declared targets.');
         expect(guide).toContain('## What `/testing` proves');
@@ -356,13 +355,10 @@ describe('Plugin SDK public authoring documentation', () => {
             'hdev plugins doctor',
             'hdev plugins reload',
             'hdev plugins change status',
-            'hdev plugins change approve',
-            'hdev plugins change reject',
+            'hdev actions invoke approval.request.decide',
         ]) {
             expect(guide).toContain(command);
         }
-        expect(guide).toContain('same pending ID');
-        expect(guide).toContain('same daemon lifetime');
         expect(guide).toContain('`--packed`');
         expect(guide).toContain('`--sdk-registry <origin>`');
     });

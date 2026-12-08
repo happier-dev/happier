@@ -2,8 +2,9 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { encodeV2SessionListCursorV1, encodeV2SessionListCursorV2 } from '../control/contract.js';
-import { SessionListQueryV1Schema, SessionListUnavailableQueryV1Schema } from '../../index.js';
-import { buildSessionListServerQueryV1 } from './query.js';
+import { FeaturesResponseSchema, SessionListQueryV1Schema, SessionListUnavailableQueryV1Schema } from '../../index.js';
+import { buildSessionListServerQueryV1, sessionListMembershipFilterFromQuery, supportsSessionListCheckoutWorkspaceSelectionV1 } from './query.js';
+import { SessionListQueryResponseV1Schema } from './response.js';
 
 const query = {
   v: 1,
@@ -11,11 +12,66 @@ const query = {
   includeInactive: false,
   scope: 'my_work',
   attention: 'any',
-  audiences: [],
-  tagIds: [],
+  audiences: { include: [], exclude: [] },
+  tagIds: { include: [], exclude: [] },
 } as const;
 
 describe('SessionListQueryV1', () => {
+  it('accepts one exact opaque checkout selector without changing ordinary listing queries', () => {
+    expect(SessionListQueryV1Schema.parse({ ...query, workspaceId: 'checkout-one' }))
+      .toHaveProperty('workspaceId', 'checkout-one');
+    expect(SessionListQueryV1Schema.parse(query)).not.toHaveProperty('workspaceId');
+    expect(SessionListQueryV1Schema.safeParse({ ...query, workspaceId: ' ' }).success).toBe(false);
+  });
+  it('uses the advertised checkout selector contract for both patch publication and listing', () => {
+    const oldHome = FeaturesResponseSchema.parse({ features: { sessions: { enabled: true, filteredListing: { enabled: true } } } });
+    const newHome = FeaturesResponseSchema.parse({ features: { sessions: { enabled: true, filteredListing: {
+      enabled: true, checkoutWorkspaceSelectorVersion: 1,
+    } } } });
+    expect(supportsSessionListCheckoutWorkspaceSelectionV1(oldHome)).toBe(false);
+    expect(supportsSessionListCheckoutWorkspaceSelectionV1(newHome)).toBe(true);
+    expect(supportsSessionListCheckoutWorkspaceSelectionV1(FeaturesResponseSchema.parse({ features: { sessions: { enabled: true,
+      filteredListing: { enabled: false, checkoutWorkspaceSelectorVersion: 1 } } } }))).toBe(false);
+  });
+  it('retains truthful partial smart-membership coverage alongside manual pages', () => {
+    const response = { sessions: [], nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
+      membershipUnavailableReason: 'following' };
+    expect(SessionListQueryResponseV1Schema.parse(response)).toHaveProperty('membershipUnavailableReason', 'following');
+    expect(SessionListQueryResponseV1Schema.safeParse({ ...response, membershipUnavailableReason: 'invented' }).success).toBe(false);
+  });
+  it('admits a closed smart-or-manual branch independently from fixed outer selectors', () => {
+    const value = { ...query, audiences: { include: [{ kind: 'team', teamId: 'fixed' }], exclude: [] }, membership: {
+      mode: 'filter_or_manual', tagIds: [' z ', 'a'], filter: { scope: 'all_accessible', attention: 'any', audiences: { include: [], exclude: [] }, tagIds: { include: ['smart'], exclude: [] } },
+    } };
+    expect(SessionListQueryV1Schema.parse(value)).toMatchObject({ audiences: { include: [{ kind: 'team', teamId: 'fixed' }], exclude: [] }, membership: { tagIds: ['a', 'z'] } });
+    expect(SessionListQueryV1Schema.safeParse({ ...value, membership: { ...value.membership, filter: { ...value.membership.filter, storage: 'archived' } } }).success).toBe(false);
+    expect(SessionListQueryV1Schema.parse({ ...query, membership: { mode: 'manual_only', tagIds: [] } })).toHaveProperty('membership.mode', 'manual_only');
+  });
+  it('normalizes include and exclude selectors independently and rejects legacy query arrays', () => {
+    const selection = { ...query,
+      tagIds: { include: [' z ', 'a'], exclude: [' hidden '] },
+      audiences: { include: [{ kind: 'team', teamId: 't' }], exclude: [
+        { kind: 'group', teamId: 'other', groupId: ' g ' }, { kind: 'team', teamId: 'other' },
+      ] },
+    };
+    expect(SessionListQueryV1Schema.parse(selection)).toMatchObject({
+      tagIds: { include: ['a', 'z'], exclude: ['hidden'] },
+      audiences: { include: [{ kind: 'team', teamId: 't' }], exclude: [{ kind: 'team', teamId: 'other' }] },
+    });
+    for (const patch of [{ tagIds: [] }, { audiences: [] },
+      { tagIds: { include: [], exclude: ['a', ' a '] } },
+      { audiences: { include: [], exclude: [{ kind: 'team', teamId: ' t ' }, { kind: 'team', teamId: 't' }] } },
+    ]) expect(SessionListQueryV1Schema.safeParse({ ...query, ...patch }).success).toBe(false);
+  });
+  it('admits and normalizes Home-local accepted Project selections without changing an omitted selector', () => {
+    expect(SessionListQueryV1Schema.parse({ ...query, projectKeys: { include: [' z ', 'a'], exclude: ['other'] } }))
+      .toMatchObject({ projectKeys: { include: ['a', 'z'], exclude: ['other'] } });
+    expect(SessionListQueryV1Schema.parse(query)).not.toHaveProperty('projectKeys');
+    for (const projectKeys of [
+      { include: [' '], exclude: [] }, { include: ['a', ' a '], exclude: [] },
+      { include: [], exclude: ['a', ' a '] }, { include: [], exclude: [], serverId: 'foreign' },
+    ]) expect(SessionListQueryV1Schema.safeParse({ ...query, projectKeys }).success).toBe(false);
+  });
   it('sends Bot-filter candidate queries without the client-only facet to supported older strict servers', () => {
     expect(buildSessionListServerQueryV1({ ...query, bot: 'bot' })).toEqual(query);
     expect(buildSessionListServerQueryV1(query)).toBe(query);
@@ -36,6 +92,16 @@ describe('SessionListQueryV1', () => {
     ], { cwd: fileURLToPath(new URL('.', import.meta.url)), stdio: 'pipe' });
   }, 30_000);
 
+  it('admits the ordinary first page only on the first active page and keeps it out of structural filters', () => {
+    const ordinaryPage = { limit: 50, includeAttention: true };
+    expect(SessionListQueryV1Schema.parse({ ...query, ordinaryPage })).toMatchObject({ ordinaryPage });
+    const cursor = encodeV2SessionListCursorV2({ sessionId: 'session', meaningfulActivityAt: 1 });
+    for (const invalid of [{ cursor }, { attentionCursor: cursor }, { storage: 'archived' }, { ordinaryPage: { limit: 50, extra: 1 } }]) {
+      expect(SessionListQueryV1Schema.safeParse({ ...query, ordinaryPage, ...invalid }).success).toBe(false);
+    }
+    expect(sessionListMembershipFilterFromQuery(SessionListQueryV1Schema.parse({ ...query, ordinaryPage }))).not.toHaveProperty('ordinaryPage');
+  });
+
   it('requires explicit inactive visibility and rejects unrecognized query or audience fields', () => {
     const { includeInactive: _includeInactive, ...missingInactive } = query;
     expect(SessionListQueryV1Schema.safeParse(missingInactive).success).toBe(false);
@@ -43,43 +109,43 @@ describe('SessionListQueryV1', () => {
       expect(SessionListQueryV1Schema.safeParse({ ...query, [field]: 'private' }).success).toBe(false);
     }
     expect(SessionListQueryV1Schema.safeParse({
-      ...query, audiences: [{ kind: 'team', teamId: 't', role: 'admin' }],
+      ...query, audiences: { include: [{ kind: 'team', teamId: 't', role: 'admin' }], exclude: [] },
     }).success).toBe(false);
   });
 
   it('normalizes IDs and removes redundant child Groups without losing other selections', () => {
     expect(SessionListQueryV1Schema.parse({
       ...query,
-      audiences: [
+      audiences: { include: [
         { kind: 'group', teamId: ' t ', groupId: 'g' },
         { kind: 'team', teamId: 't' },
         { kind: 'group', teamId: 'other', groupId: ' g ' },
         { kind: 'outside_teams' },
-      ],
-      tagIds: [' tag '],
+      ], exclude: [] },
+      tagIds: { include: [' tag '], exclude: [] },
     })).toMatchObject({
-      audiences: expect.arrayContaining([
+      audiences: { include: expect.arrayContaining([
         { kind: 'team', teamId: 't' },
         { kind: 'group', teamId: 'other', groupId: 'g' },
         { kind: 'outside_teams' },
-      ]),
-      tagIds: ['tag'],
+      ]), exclude: [] },
+      tagIds: { include: ['tag'], exclude: [] },
     });
     expect(SessionListQueryV1Schema.parse({
-      ...query, audiences: [{ kind: 'group', teamId: 't', groupId: 'g' }, { kind: 'team', teamId: 't' }],
-    }).audiences).toEqual([{ kind: 'team', teamId: 't' }]);
+      ...query, audiences: { include: [{ kind: 'group', teamId: 't', groupId: 'g' }, { kind: 'team', teamId: 't' }], exclude: [] },
+    }).audiences).toEqual({ include: [{ kind: 'team', teamId: 't' }], exclude: [] });
   });
 
   it('rejects empty IDs and duplicate normalized selectors', () => {
     for (const patch of [
-      { tagIds: [' '] },
-      { tagIds: ['a', ' a '] },
+      { tagIds: { include: [' '], exclude: [] } },
+      { tagIds: { include: ['a', ' a '], exclude: [] } },
       { folderIds: [' '] },
       { folderIds: ['a', ' a '] },
-      { audiences: [{ kind: 'team', teamId: '' }] },
-      { audiences: [{ kind: 'group', teamId: 't', groupId: ' ' }] },
-      { audiences: [{ kind: 'outside_teams' }, { kind: 'outside_teams' }] },
-      { audiences: [{ kind: 'team', teamId: 't' }, { kind: 'team', teamId: ' t ' }] },
+      { audiences: { include: [{ kind: 'team', teamId: '' }], exclude: [] } },
+      { audiences: { include: [{ kind: 'group', teamId: 't', groupId: ' ' }], exclude: [] } },
+      { audiences: { include: [{ kind: 'outside_teams' }, { kind: 'outside_teams' }], exclude: [] } },
+      { audiences: { include: [{ kind: 'team', teamId: 't' }, { kind: 'team', teamId: ' t ' }], exclude: [] } },
     ]) {
       expect(SessionListQueryV1Schema.safeParse({ ...query, ...patch }).success).toBe(false);
     }
@@ -114,10 +180,10 @@ describe('SessionListQueryV1', () => {
       { kind: 'outside_teams' as const },
     ];
     const parsed = SessionListQueryV1Schema.parse({
-      ...query, limit: 200, tagIds: many, audiences: mixedAudiences,
+      ...query, limit: 200, tagIds: { include: many, exclude: [] }, audiences: { include: mixedAudiences, exclude: [] },
     });
-    expect(parsed.tagIds).toHaveLength(120);
-    expect(parsed.audiences).toHaveLength(121);
+    expect(parsed.tagIds.include).toHaveLength(120);
+    expect(parsed.audiences.include).toHaveLength(121);
     for (const limit of [0, 201, 1.5, '50']) {
       expect(SessionListQueryV1Schema.safeParse({ ...query, limit }).success).toBe(false);
     }

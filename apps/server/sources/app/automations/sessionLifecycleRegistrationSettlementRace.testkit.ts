@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { serializeAutomationStoredDefinitionExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
+import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { applySessionTurnMutation as applySessionTurnMutationWithAuthentication } from "@/app/session/sessionWriteService";
 import { db } from "@/storage/db";
 import { getDbProviderFromEnv } from "@/storage/prisma";
@@ -23,10 +24,10 @@ function deferred() {
 }
 
 /** Barrier over canonical delegates only; it reproduces no persistence behavior. */
-function installCanonicalRaceBarrier(params: { sessionId: string; turnId: string }) {
+function installCanonicalRaceBarrier(params: { accountId: string; sessionId: string; turnId: string }) {
     const registrationWitnessed = deferred();
     const settlementTransactionRequested = deferred();
-    const settlementWriteAttempted = deferred();
+    const settlementSerializationLockRequested = deferred();
     const settlementMembershipRead = deferred();
     const releaseRegistration = deferred();
     const releaseSettlementMembership = deferred();
@@ -35,6 +36,7 @@ function installCanonicalRaceBarrier(params: { sessionId: string; turnId: string
     let registrationReads = 0;
     let settlementWrites = 0;
     let settlementHasEntered = false;
+    let registrationHoldsSourceSession = false;
 
     db.$transaction = (async (...args: unknown[]) => {
         const operation = args[0];
@@ -82,9 +84,6 @@ function installCanonicalRaceBarrier(params: { sessionId: string; turnId: string
                             const query = updateArgs[0] as { data?: { status?: unknown } } | undefined;
                             if (query?.data?.status === "completed") {
                                 settlementWrites += 1;
-                                const executing = Promise.resolve(Reflect.apply(originalUpdate, target, updateArgs));
-                                settlementWriteAttempted.resolve();
-                                return executing;
                             }
                             return Reflect.apply(originalUpdate, target, updateArgs);
                         };
@@ -114,6 +113,22 @@ function installCanonicalRaceBarrier(params: { sessionId: string; turnId: string
                 });
                 return await Reflect.apply(operation, undefined, [new Proxy(tx, {
                     get(target, property, receiver) {
+                        if (property === "$queryRawUnsafe") return (...queryArgs: unknown[]) => {
+                            const sql = queryArgs[0];
+                            const sourceSessionLock = typeof sql === "string" && sql.includes("FOR ")
+                                && (sql.includes('FROM "Session"') || sql.includes("FROM `Session`"))
+                                && queryArgs.slice(1).flat().includes(params.sessionId);
+                            const accountLock = typeof sql === "string"
+                                && sql.includes("FROM `Account`") && sql.includes("FOR UPDATE")
+                                && queryArgs.slice(1).includes(params.accountId);
+                            const executing = Promise.resolve(Reflect.apply(Reflect.get(target, property), target, queryArgs));
+                            if (registrationReads > 0 && (accountLock || (sourceSessionLock && registrationHoldsSourceSession))) {
+                                settlementSerializationLockRequested.resolve();
+                            }
+                            return sourceSessionLock && registrationReads === 0
+                                ? executing.then(result => { registrationHoldsSourceSession = true; return result; })
+                                : executing;
+                        };
                         if (property === "sessionTurn") return sessionTurn;
                         if (property === "automationTrigger") return automationTrigger;
                         return Reflect.get(target, property, receiver);
@@ -127,7 +142,8 @@ function installCanonicalRaceBarrier(params: { sessionId: string; turnId: string
     return {
         registrationWitnessed: registrationWitnessed.promise,
         settlementTransactionRequested: settlementTransactionRequested.promise,
-        settlementWriteAttempted: settlementWriteAttempted.promise,
+        settlementSerializationLockRequested: settlementSerializationLockRequested.promise,
+        registrationHoldsSourceSession: () => registrationHoldsSourceSession,
         settlementMembershipRead: settlementMembershipRead.promise,
         releaseRegistration: releaseRegistration.resolve,
         releaseSettlementMembership: releaseSettlementMembership.resolve,
@@ -200,12 +216,14 @@ async function createSessionLifecycleRaceFixture(label: string) {
         mutation: { v: 1, sessionId, mutationId: `begin-${suffix}`, action: "begin", turnId, observedAt: Date.now() - 1_000 },
     });
     if (!begun.ok || !begun.didApply) throw new Error(`${label} source turn did not begin`);
+    const serverId = await getOrCreateServerIdentityId();
     return {
         suffix,
         accountId,
         sessionId,
         turnId,
         automationId,
+        serverId,
         cleanup: async () => {
             await db.automationRun.deleteMany({ where: { accountId } }).catch(() => {});
             await db.automationTrigger.deleteMany({ where: { automation: { accountId } } }).catch(() => {});
@@ -220,9 +238,9 @@ async function createSessionLifecycleRaceFixture(label: string) {
 export async function proveSessionLifecycleRegistrationSettlementRace(
 ): Promise<SessionLifecycleRegistrationSettlementRaceEvidence> {
     const fixture = await createSessionLifecycleRaceFixture("race");
-    const { suffix, accountId, sessionId, turnId, automationId } = fixture;
+    const { suffix, accountId, sessionId, turnId, automationId, serverId } = fixture;
 
-    const barrier = installCanonicalRaceBarrier({ sessionId, turnId });
+    const barrier = installCanonicalRaceBarrier({ accountId, sessionId, turnId });
     try {
         const registration = createAutomationTrigger({
             accountId,
@@ -231,19 +249,23 @@ export async function proveSessionLifecycleRegistrationSettlementRace(
             trigger: {
                 kind: "sessionLifecycle",
                 enabled: true,
-                sourceSessionId: sessionId,
+                subject: { kind: "session", serverId, sessionId },
                 events: ["parentTurnCompleted"],
                 policy: { kind: "currentTurn", sourceTurnId: turnId },
             },
         });
-        await barrier.registrationWitnessed;
+        await Promise.race([barrier.registrationWitnessed, registration.then(() => {
+            throw new Error("Registration completed without reading the source turn");
+        })]);
         const settlement = applySessionTurnMutation({
             actorUserId: accountId,
             mutation: { v: 1, sessionId, mutationId: `complete-${suffix}`, action: "complete", turnId, observedAt: Date.now() },
         });
         const provider = getDbProviderFromEnv(process.env, "postgres");
         let settled: Awaited<typeof settlement> | null = null;
-        if (provider === "postgres") {
+        if (provider === "postgres" && !barrier.registrationHoldsSourceSession()) {
+            // Keep the optimistic interleaving sensitive to a missing source
+            // lock: settlement must commit before the stale witness proceeds.
             await barrier.settlementMembershipRead;
             barrier.releaseSettlementMembership();
             settled = await settlement;
@@ -262,7 +284,10 @@ export async function proveSessionLifecycleRegistrationSettlementRace(
             }
             barrier.releaseRegistration();
         } else {
-            await barrier.settlementWriteAttempted;
+            // Account admission on MySQL and the lifecycle source Session on
+            // PostgreSQL serialize before the turn update or membership read.
+            // Release the holder once its peer requests the same native lock.
+            await barrier.settlementSerializationLockRequested;
             barrier.releaseRegistration();
         }
         const registrationResult = await registration.then(
@@ -312,7 +337,7 @@ export async function proveSessionLifecycleRegistrationSettlementRace(
 export async function proveSessionLifecycleSettlementBeforeRegistration(
 ): Promise<SessionLifecycleRegistrationSettlementRaceEvidence> {
     const fixture = await createSessionLifecycleRaceFixture("completion-first");
-    const { suffix, accountId, sessionId, turnId, automationId } = fixture;
+    const { suffix, accountId, sessionId, turnId, automationId, serverId } = fixture;
     try {
         const settled = await applySessionTurnMutation({
             actorUserId: accountId,
@@ -326,7 +351,7 @@ export async function proveSessionLifecycleSettlementBeforeRegistration(
             trigger: {
                 kind: "sessionLifecycle",
                 enabled: true,
-                sourceSessionId: sessionId,
+                subject: { kind: "session", serverId, sessionId },
                 events: ["parentTurnCompleted"],
                 policy: { kind: "currentTurn", sourceTurnId: turnId },
             },

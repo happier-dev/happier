@@ -14,6 +14,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 
@@ -27,6 +28,7 @@ import {
   bundleWorkspacePackageWithRuntimeDependencies,
   bundleWorkspacePackagesWithRuntimeDependencies,
   hasBundledWorkspacePackagesHealthy,
+  hasBundledWorkspaceRuntimeDependencyTreeHealthy,
   materializePrepublicationWorkspacePackageRoots,
   resolveWorkspaceBundlesFromPackageJson,
   sanitizeBundledPackageJson,
@@ -129,7 +131,7 @@ describe('Transformers isolated runtime closure', () => {
 });
 
 describe('sanitizeBundledPackageJson', () => {
-  it('preserves the exact prepublication author file inventory while stripping ordinary package files', () => {
+  it('preserves declared file inventories for author roots and their private dependencies', () => {
     const declaredAuthorFiles = [
       'dist',
       'package.json',
@@ -160,7 +162,7 @@ describe('sanitizeBundledPackageJson', () => {
       name: '@happier-dev/plugins-example',
       version: '0.0.0',
       files: ['dist', 'README.md'],
-    })).not.toHaveProperty('files');
+    }).files).toEqual(['dist', 'README.md']);
   });
 
   it('keeps the executable entrypoint declaration for every bundled workspace package', () => {
@@ -325,6 +327,32 @@ describe('bundleWorkspacePackageWithRuntimeDependencies', () => {
 
     expect(readFileSync(join(destinationDir, 'README.md'), 'utf8')).toBe('author documentation');
     expect(readFileSync(join(destinationDir, 'API.md'), 'utf8')).toBe('public API inventory');
+  });
+
+  it('accepts Node-resolvable hoisted dependencies from a linked package physical location', () => {
+    const root = createTempRoot('workspace-linked-runtime-health-');
+    const consumerDir = join(root, 'consumer');
+    const dependencyDir = join(root, 'runtime', 'node_modules', 'color');
+    const transitiveDir = join(root, 'runtime', 'node_modules', 'color-convert');
+    writePackage(consumerDir, { name: 'consumer', version: '1.0.0', main: './index.js',
+      dependencies: { color: '^4.0.0' } });
+    writePackage(dependencyDir, { name: 'color', version: '4.0.0', main: './index.js',
+      dependencies: { 'color-convert': '^2.0.0', 'color-string': '^1.0.0' },
+      optionalDependencies: { 'missing-optional-color-runtime': '^1.0.0' } });
+    writePackage(transitiveDir, { name: 'color-convert', version: '2.0.0', main: './index.js' });
+    writePackage(join(root, 'runtime', 'node_modules', 'color-string'), {
+      name: 'color-string', version: '1.0.0', main: './index.js',
+    });
+    mkdirSync(join(consumerDir, 'node_modules'), { recursive: true });
+    symlinkSync(dependencyDir, join(consumerDir, 'node_modules', 'color'),
+      process.platform === 'win32' ? 'junction' : 'dir');
+    const require = createRequire(realpathSync(join(dependencyDir, 'package.json')));
+    expect(require.resolve('color-convert')).toBe(join(transitiveDir, 'index.js'));
+    expect(require.resolve('color-string')).toBe(join(root, 'runtime', 'node_modules', 'color-string', 'index.js'));
+    expect(hasBundledWorkspaceRuntimeDependencyTreeHealthy(join(consumerDir, 'package.json'))).toBe(true);
+
+    rmSync(transitiveDir, { recursive: true });
+    expect(hasBundledWorkspaceRuntimeDependencyTreeHealthy(join(consumerDir, 'package.json'))).toBe(false);
   });
 
   it('accepts absent third-party declarations while requiring their runtime exports', () => {
@@ -586,14 +614,16 @@ describe('bundleWorkspacePackageWithRuntimeDependencies', () => {
 });
 
 describe('materializePrepublicationWorkspacePackageRoots', () => {
-  it('keeps a shared private runtime dependency resolvable from each public author root', () => {
+  it('preserves compact Protocol exports in the private dependency of each public author root', () => {
     const root = createTempRoot('workspace-public-author-shared-private-');
     const bundle = createPrepublicationBundleWriter({ sourceRoot: join(root, 'source'), destinationRoot: join(root, 'author') });
+    const protocolManifest = readPackageJson(fileURLToPath(new URL('../../../protocol/', import.meta.url)));
     const protocol = bundle('@happier-dev/protocol', 'protocol', {
       happier: undefined,
-      exports: { './plugins/contributions/ui/v2': './dist/index.js' },
+      exports: protocolManifest.exports,
     });
-    writeFileSync(join(protocol.srcDir, 'dist/index.js'), 'export const admitted = "canonical-node";\n');
+    mkdirSync(join(protocol.srcDir, 'dist/plugins'));
+    writeFileSync(join(protocol.srcDir, 'dist/plugins/contributionIdentity.js'), 'export const admitted = "canonical-node";\n');
     const sdk = bundle('@happier-dev/plugin-sdk', 'sdk', {
       dependencies: { '@happier-dev/protocol': '0.0.0' },
       bundledDependencies: ['@happier-dev/protocol'],
@@ -605,14 +635,23 @@ describe('materializePrepublicationWorkspacePackageRoots', () => {
     // Physical distributed package bytes are the boundary. Both root modules
     // exercise Node's real sibling/private dependency resolution after publication.
     for (const entry of [sdk, ui]) {
-      writeFileSync(join(entry.srcDir, 'dist/index.js'), 'export { admitted } from "@happier-dev/protocol/plugins/contributions/ui/v2";\n');
+      writeFileSync(join(entry.srcDir, 'dist/index.js'), [
+        'export { admitted } from "@happier-dev/protocol/plugins/contributionIdentity";',
+        'export { admitted as alias } from "@happier-dev/protocol/plugins/contribution-identity";',
+      ].join('\n'));
     }
     materializePrepublicationWorkspacePackageRoots({ bundles: [sdk, ui, protocol],
       rootPackageNames: ['@happier-dev/plugin-sdk', '@happier-dev/plugin-ui'] });
     for (const entry of [sdk, ui]) {
+      const installed = readPackageJson(join(entry.destDir, 'node_modules/@happier-dev/protocol'));
+      // Node 24 reparses the export map while linking each relative .js import.
+      // Keep direct module paths covered by one pattern through author preparation.
+      expect(installed.exports).toHaveProperty(['./*'], { types: './dist/*.d.ts', default: './dist/*.js' });
+      expect(installed.exports).not.toHaveProperty(['./plugins/contributionIdentity']);
+      expect(Object.keys(installed.exports as object).sort()).toEqual(Object.keys(protocolManifest.exports as object).sort());
       expect(execFileSync(process.execPath, ['--input-type=module', '--eval',
-        `const value = await import(${JSON.stringify(pathToFileURL(join(entry.destDir, 'dist/index.js')).href)}); process.stdout.write(value.admitted);`],
-      { encoding: 'utf8' })).toBe('canonical-node');
+        `const value = await import(${JSON.stringify(pathToFileURL(join(entry.destDir, 'dist/index.js')).href)}); process.stdout.write(JSON.stringify([value.admitted, value.alias]));`],
+      { encoding: 'utf8' })).toBe('["canonical-node","canonical-node"]');
     }
     expect(existsSync(protocol.destDir)).toBe(false);
     expect(readPackageJson(ui.destDir).bundledDependencies).toEqual(['@happier-dev/protocol']);

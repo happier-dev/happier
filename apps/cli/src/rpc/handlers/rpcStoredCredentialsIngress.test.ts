@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import type { RpcHandler, RpcHandlerRegistrar } from '@/api/rpc/types';
+import { configuration } from '@/configuration';
 
 const mocks = vi.hoisted(() => ({
   createExecutor: vi.fn(),
@@ -11,7 +12,8 @@ const mocks = vi.hoisted(() => ({
   readStoredCredentials: vi.fn(),
 }));
 
-vi.mock('@/persistence', () => ({
+vi.mock('@/persistence', async importOriginal => ({
+  ...await importOriginal<typeof import('@/persistence')>(),
   readCredentials: mocks.readCredentials,
   readSettings: mocks.readSettings,
   readStoredCredentials: mocks.readStoredCredentials,
@@ -43,7 +45,7 @@ describe('plain-account RPC action ingress', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.readCredentials.mockResolvedValue(null);
-    mocks.readSettings.mockResolvedValue({ machineId: 'machine-1' });
+    mocks.readSettings.mockResolvedValue({ servers: { [configuration.activeServerId]: { serverUrl: 'https://home.example' } } });
     mocks.readStoredCredentials.mockResolvedValue({
       token: 'token-only',
       encryption: null,
@@ -57,6 +59,33 @@ describe('plain-account RPC action ingress', () => {
   });
 
   it.each([
+    { method: RPC_METHODS.APPROVAL_REQUEST_LIST, register: registerApprovalRpcHandlers },
+    { method: RPC_METHODS.SESSIONS_SUBAGENTS_LIST, register: registerSubagentRpcHandlers },
+  ])('reuses the registered Action executor for $method until live custody changes', async ({ method, register }) => {
+    const { handlers, rpcHandlerManager } = createRegistrar();
+    register({ rpcHandlerManager });
+    const invoke = handlers.get(method)!;
+    await invoke({});
+    mocks.readStoredCredentials.mockResolvedValue({ token: 'token-only', encryption: null });
+    await invoke({});
+    expect(mocks.readStoredCredentials).toHaveBeenCalledTimes(2);
+    expect(mocks.createExecutor).toHaveBeenCalledTimes(1);
+    mocks.readStoredCredentials.mockResolvedValue({ token: 'replacement-token', encryption: null });
+    await invoke({});
+    expect(mocks.createExecutor).toHaveBeenCalledTimes(2);
+    mocks.readSettings.mockResolvedValue({ servers: { [configuration.activeServerId]: {
+      serverUrl: 'https://home.example', homeConnectionDescriptor: { serverIdentityId: 'rotated-descriptor' },
+    } } });
+    await invoke({});
+    expect(mocks.createExecutor).toHaveBeenCalledTimes(3);
+    mocks.readStoredCredentials.mockResolvedValue(null);
+    await invoke({});
+    mocks.readStoredCredentials.mockResolvedValue({ token: 'replacement-token', encryption: null });
+    await invoke({});
+    expect(mocks.createExecutor).toHaveBeenCalledTimes(4);
+  });
+
+  it.each([
     {
       name: 'approvals',
       method: RPC_METHODS.APPROVAL_REQUEST_LIST,
@@ -65,7 +94,7 @@ describe('plain-account RPC action ingress', () => {
     },
     {
       name: 'permissions',
-      method: RPC_METHODS.SESSION_PERMISSION_RESPOND,
+      method: RPC_METHODS.SESSION_PERMISSION_MODE_SET,
       register: (rpcHandlerManager: ReturnType<typeof createRegistrar>['rpcHandlerManager']) =>
         registerSessionPermissionRpcHandlers({ rpcHandlerManager }),
     },
@@ -121,41 +150,4 @@ describe('plain-account RPC action ingress', () => {
     }));
   });
 
-  it('threads the exact daemon spawn transport into public session-spawn Action replay', async () => {
-    const { handlers, rpcHandlerManager } = createRegistrar();
-    const directTargetTransport = {
-      machineId: 'machine-1',
-      prepare: vi.fn(),
-      spawnedSession: {
-        spawn: vi.fn(),
-        resolveSpawnSessionByNonce: vi.fn(),
-      },
-    };
-
-    registerSessionSpawnNewRpcHandlers({
-      rpcHandlerManager,
-      sessionSpawnDirectTargetTransport: directTargetTransport,
-    } as Parameters<typeof registerSessionSpawnNewRpcHandlers>[0] & Readonly<{
-      sessionSpawnDirectTargetTransport: typeof directTargetTransport;
-    }>);
-
-    await expect(handlers.get(RPC_METHODS.SESSION_SPAWN_NEW)?.(SessionSpawnNewInputV2Schema.parse({
-      creationKey: 'manual:stored-credentials-direct-target',
-      executionTarget: { serverId: 'srv_account_current', machineId: 'machine-1' },
-      directory: { kind: 'path', path: '/tmp/project' },
-      organizationPlacement: { folderId: null, tagIds: [] },
-      agentTarget: {
-        kind: 'agent',
-        identity: { pluginId: 'happier.agent.codex', localId: 'codex' },
-      },
-    }))).resolves.toBeDefined();
-
-    expect(mocks.createExecutor).toHaveBeenCalledWith(expect.objectContaining({
-      credentials: {
-        token: 'token-only',
-        encryption: null,
-      },
-      sessionSpawnDirectTargetTransport: directTargetTransport,
-    }));
-  });
 });

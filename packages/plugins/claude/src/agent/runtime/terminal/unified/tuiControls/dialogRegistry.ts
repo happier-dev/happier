@@ -1,4 +1,5 @@
 import type { ClaudeNativePermissionPresentation } from './nativePermissionScreen.js';
+import type { NativePermissionChoicesV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import type { ClaudeScreenState } from '../screenState.js';
 
 /**
@@ -39,7 +40,7 @@ export type ClaudeUnifiedDialogDetectorStateKey =
   | 'effortChangeDialogVisible'
   | 'trustFolderPromptVisible';
 
-export type ClaudeUnifiedDialogOwner = 'slash_controls' | 'resume_startup';
+export type ClaudeUnifiedDialogOwner = 'slash_controls' | 'resume_startup' | 'prompt_injection';
 
 export type ClaudeUnifiedDialogOwnerRegistration = Readonly<{
   kind: ClaudeUnifiedDialogOwner;
@@ -148,6 +149,7 @@ export type ClaudeUnifiedVisibleNativeToolDialog = Readonly<{
   question: string;
   options: readonly ClaudeUnifiedDialogOption[];
   permissionPresentation?: ClaudeNativePermissionPresentation;
+  nativeChoices?: NativePermissionChoicesV1;
 }>;
 
 function option(
@@ -208,7 +210,7 @@ export const CLAUDE_UNIFIED_RECOGNIZED_DIALOG_REGISTRY: readonly ClaudeUnifiedRe
   {
     dialogId: 'usage_limit',
     detectorStateKey: 'usageLimitDialogVisible',
-    owner: null,
+    owner: { kind: 'prompt_injection', controlKeys: [] },
     questionId: 'claudeUnifiedTerminalUsageLimit',
     requestReason: 'claude_unified_terminal_usage_limit',
     header: 'Claude usage limit',
@@ -513,6 +515,21 @@ export function buildClaudeUnifiedDialogQuestionInput(
         ...(entryOption.settingMutation ? { settingMutation: entryOption.settingMutation } : {}),
       })),
     }],
+  };
+}
+
+/** Only structural dialog facts may leave the private native presentation in traces. */
+export function buildClaudeUnifiedDialogTraceSummary(dialog: ClaudeUnifiedVisibleDialog) {
+  const questions = dialog.kind === 'native' && dialog.dialogId === 'ask_user_question' ? dialog.questions : null;
+  return {
+    kind: dialog.kind === 'unrecognized' ? 'unrecognized' : 'recognized',
+    ...(/^[a-z0-9_]{1,80}$/.test(dialog.dialogId) ? { id: dialog.dialogId } : {}),
+    ...(dialog.kind === 'unrecognized' ? { mode: dialog.mode } : {}),
+    itemCount: questions ? questions.length : 1,
+    optionCount: questions
+      ? questions.reduce<number>((count, question) => count + (question && typeof question === 'object'
+        && 'options' in question && Array.isArray(question.options) ? question.options.length : 0), 0)
+      : dialog.options.length,
   };
 }
 

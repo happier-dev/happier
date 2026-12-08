@@ -1,8 +1,88 @@
 import { describe, expect, it } from 'vitest';
 
 import { readRetentionPolicyFromEnv } from './readRetentionPolicyFromEnv';
+import { RETENTION_DOMAIN_SERVER_CONFIG } from './retentionServerConfig';
+import { retentionPolicyToPublicPolicy } from './retentionPolicyToPublicPolicy';
+import { retentionPolicyToCapabilities } from './retentionPolicyToCapabilities';
 
 describe('retention/readRetentionPolicyFromEnv', () => {
+    it('defaults to previewing session retention without a scheduled start', () => {
+        expect(readRetentionPolicyFromEnv({})).toMatchObject({
+            dryRun: true,
+            noticeDays: 30,
+            domains: { sessions: { mode: 'keep_forever' } },
+        });
+        expect(readRetentionPolicyFromEnv({}).startsAt).toBeUndefined();
+        expect(readRetentionPolicyFromEnv({ HAPPIER_SERVER_RETENTION__DRY_RUN: 'true' }).dryRun).toBe(true);
+    });
+
+    it('accepts cloud-copy removal as a distinct finite session policy', () => {
+        const env = {
+            HAPPIER_SERVER_RETENTION__ENABLED: 'true',
+            HAPPIER_SERVER_RETENTION__SESSIONS__MODE: 'remove_cloud_copy',
+        };
+        expect(() => readRetentionPolicyFromEnv(env)).toThrow('HAPPIER_SERVER_RETENTION__SESSIONS__INACTIVITY_DAYS');
+        const policy = readRetentionPolicyFromEnv({ ...env, HAPPIER_SERVER_RETENTION__SESSIONS__INACTIVITY_DAYS: '30' });
+        expect(policy.domains.sessions).toEqual({ mode: 'remove_cloud_copy', inactivityDays: 30 });
+        expect(retentionPolicyToCapabilities(policy).sessions).toEqual({ mode: 'keep_forever' });
+    });
+
+
+    it('exposes operator tool-output retention through the existing public policy', () => {
+        const policy = readRetentionPolicyFromEnv({
+            HAPPIER_SERVER_RETENTION__ENABLED: 'true',
+            HAPPIER_SERVER_RETENTION__TOOL_OUTPUTS__MODE: 'delete_older_than',
+            HAPPIER_SERVER_RETENTION__TOOL_OUTPUTS__DAYS: '30',
+        });
+        expect(retentionPolicyToPublicPolicy(policy).domains).toContainEqual({
+            id: 'toolOutputs', policy: { mode: 'delete_older_than', days: 30 },
+        });
+    });
+    it('keeps Reviews by default and exposes the chosen duration through the generic public policy', () => {
+        expect(readRetentionPolicyFromEnv({}).domains).toHaveProperty('reviews', { mode: 'keep_forever' });
+        const policy = readRetentionPolicyFromEnv({
+            HAPPIER_SERVER_RETENTION__ENABLED: 'true',
+            HAPPIER_SERVER_RETENTION__REVIEWS__MODE: 'delete_older_than',
+            HAPPIER_SERVER_RETENTION__REVIEWS__DAYS: '42',
+        });
+        expect(retentionPolicyToPublicPolicy(policy).domains).toContainEqual({
+            id: 'reviews', policy: { mode: 'delete_older_than', days: 42 },
+        });
+        expect(retentionPolicyToPublicPolicy({ ...policy, enabled: false }).domains).toContainEqual({
+            id: 'reviews', policy: { mode: 'keep_forever' },
+        });
+        expect(retentionPolicyToCapabilities(policy)).not.toHaveProperty('reviews');
+        expect(RETENTION_DOMAIN_SERVER_CONFIG.find((entry) => entry.key === 'HAPPIER_SERVER_RETENTION__REVIEWS__MODE'))
+            .toMatchObject({ default: 'keep_forever', editable: 'home', apply: 'live', group: 'reviews' });
+        expect(RETENTION_DOMAIN_SERVER_CONFIG.find((entry) => entry.key === 'HAPPIER_SERVER_RETENTION__REVIEWS__DAYS'))
+            .not.toHaveProperty('default');
+    });
+
+    it('keeps provider history by default and requires an explicit mode and duration for deletion', () => {
+        expect(readRetentionPolicyFromEnv({}).domains).toMatchObject({
+            providerAccountUsageHistory: { mode: 'keep_forever' },
+        });
+        expect(readRetentionPolicyFromEnv({
+            HAPPIER_SERVER_RETENTION__PROVIDER_ACCOUNT_USAGE_HISTORY__DAYS: '180',
+        }).domains).toMatchObject({ providerAccountUsageHistory: { mode: 'keep_forever' } });
+        expect(() => readRetentionPolicyFromEnv({
+            HAPPIER_SERVER_RETENTION__PROVIDER_ACCOUNT_USAGE_HISTORY__MODE: 'delete_older_than',
+        })).toThrow('HAPPIER_SERVER_RETENTION__PROVIDER_ACCOUNT_USAGE_HISTORY__DAYS');
+        expect(RETENTION_DOMAIN_SERVER_CONFIG.find((entry) => entry.key === 'HAPPIER_SERVER_RETENTION__PROVIDER_ACCOUNT_USAGE_HISTORY__MODE'))
+            .toMatchObject({ default: 'keep_forever', editable: 'home', apply: 'live' });
+        expect(RETENTION_DOMAIN_SERVER_CONFIG.find((entry) => entry.key === 'HAPPIER_SERVER_RETENTION__PROVIDER_ACCOUNT_USAGE_HISTORY__DAYS'))
+            .not.toHaveProperty('default');
+    });
+
+    it('defaults public share access logs to 90 days, running even when automatic deletion is off', () => {
+        // Owner ruling 2026-11-15 (Growth decisions final).
+        expect(readRetentionPolicyFromEnv({}).domains.publicShareAccessLogs).toEqual({ mode: 'delete_older_than', days: 90 });
+        expect(RETENTION_DOMAIN_SERVER_CONFIG.find((entry) => entry.key === 'HAPPIER_SERVER_RETENTION__PUBLIC_SHARE_ACCESS_LOGS__MODE'))
+            .toMatchObject({ default: 'delete_older_than', description: expect.stringContaining('Runs even when automatic deletion is off.') });
+        expect(RETENTION_DOMAIN_SERVER_CONFIG.find((entry) => entry.key === 'HAPPIER_SERVER_RETENTION__PUBLIC_SHARE_ACCESS_LOGS__DAYS'))
+            .toMatchObject({ default: 90 });
+    });
+
     it('falls back to defaults when env is undefined', () => {
         const policy = readRetentionPolicyFromEnv(undefined as unknown as NodeJS.ProcessEnv);
 
@@ -10,7 +90,7 @@ describe('retention/readRetentionPolicyFromEnv', () => {
             enabled: false,
             intervalMs: 60 * 60 * 1000,
             batchSize: 500,
-            dryRun: false,
+            dryRun: true,
             maxDeletesPerRulePerRun: 100_000,
             sweepTimeBudgetMs: 10_000,
             maxCandidatesPerRulePerRun: 10_000,
@@ -25,14 +105,14 @@ describe('retention/readRetentionPolicyFromEnv', () => {
         });
     });
 
-    it('defaults every domain to keep_forever with retention disabled', () => {
+    it('keeps automatic deletion disabled by default', () => {
         const policy = readRetentionPolicyFromEnv({});
 
         expect(policy).toMatchObject({
             enabled: false,
             intervalMs: 60 * 60 * 1000,
             batchSize: 500,
-            dryRun: false,
+            dryRun: true,
             maxDeletesPerRulePerRun: 100_000,
             sweepTimeBudgetMs: 10_000,
             maxCandidatesPerRulePerRun: 10_000,
@@ -94,6 +174,10 @@ describe('retention/readRetentionPolicyFromEnv', () => {
         expect(() => readRetentionPolicyFromEnv({
             HAPPIER_SERVER_RETENTION__SESSION_SIDECHAIN_MESSAGES__MODE: 'delete_older_than',
         })).toThrow(/SESSION_SIDECHAIN_MESSAGES__DAYS/i);
+
+        expect(() => readRetentionPolicyFromEnv({
+            HAPPIER_SERVER_RETENTION__REVIEWS__MODE: 'delete_older_than',
+        })).toThrow(/REVIEWS__DAYS/i);
     });
 
     it('rejects non-integer numeric values for positive integer settings', () => {

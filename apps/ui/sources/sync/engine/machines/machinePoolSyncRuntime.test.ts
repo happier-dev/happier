@@ -1,15 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { MachinePoolViewV1 } from '@happier-dev/protocol';
+import type { MachinePoolPrivateViewV1 } from '@happier-dev/protocol/machines/pools/v1';
+import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 import { getServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
+import { upsertServerProfile } from '@/sync/domains/server/serverProfiles';
+import { getActiveServerSnapshot, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { getStorage } from '@/sync/domains/state/storage';
+import { publishAppliedActiveServerRuntimeAvailability, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { act } from 'react-test-renderer';
+import { renderHook } from '@/dev/testkit';
 import { invalidateMachinePoolProjection, observeMachinePoolProjection, resetMachinePoolProjectionForTests } from './machinePoolProjection';
+import { resetMachinePoolSyncRuntimeForTests, useMachinePoolProjectionSync } from './machinePoolSyncRuntime';
 import { applyPlannedChangeActions } from '@/sync/runtime/orchestration/changesApplier';
 import { planSyncActionsFromChanges } from '@/sync/runtime/orchestration/changesPlanner';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -21,13 +27,15 @@ const boundary = {
     pendingResponses: [] as Array<(response: Response) => void>,
 };
 
-const poolView = (name: string, revision: number) => ({
+const poolWire = (name: string, revision: number) => ({
     pool: {
-        id: '00000000-0000-4000-8000-000000000001', name, description: null,
+        id: '00000000-0000-4000-8000-000000000001',
+        name: { kind: 'available' as const, label: { content: { t: 'plain' as const, v: name }, recipientEnvelope: null } },
+        description: null,
         revision, createdAt: 1, updatedAt: revision, members: [],
     },
     availability: { state: 'known' as const, connectedCount: 0, enabledCount: 0 },
-}) satisfies MachinePoolViewV1;
+}) satisfies MachinePoolPrivateViewV1;
 
 async function enableMachinePoolsFeature(serverId: string): Promise<void> {
     vi.stubGlobal('fetch', vi.fn(async () => Response.json({
@@ -54,6 +62,9 @@ describe('machinePoolSyncRuntime', () => {
             const pathname = new URL(String(url)).pathname;
             if (pathname === '/v1/auth/ping') return Response.json({ ok: true });
             if (pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
+            if (pathname === '/v1/account/encryption/currentness') {
+                return Response.json({ mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 0 });
+            }
             if (pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 0 });
             if (pathname === '/v1/machines/pools/list') {
                 boundary.listRequests += 1;
@@ -64,7 +75,8 @@ describe('machinePoolSyncRuntime', () => {
     });
 
     afterEach(() => {
-        resetMachinePoolProjectionForTests();
+        resetMachinePoolSyncRuntimeForTests();
+        publishAppliedActiveServerRuntimeAvailability(false);
         retireActiveServerAccountScopeLifetime(); resetRuntimeFetch(); resetServerFeaturesClientForTests();
         invalidateAccountEncryptionModeCache();
         vi.restoreAllMocks(); vi.unstubAllGlobals();
@@ -74,7 +86,7 @@ describe('machinePoolSyncRuntime', () => {
         const release = observeMachinePoolProjection(boundary.serverId);
         try {
             await vi.waitFor(() => expect(boundary.pendingResponses).toHaveLength(1));
-            boundary.pendingResponses[0]?.(Response.json({ pools: [poolView('Initial', 1)] }));
+            boundary.pendingResponses[0]?.(Response.json({ pools: [poolWire('Initial', 1)] }));
             await vi.waitFor(() => expect(getStorage().getState().machinePoolListStatusByServerId[boundary.serverId]).toBe('idle'));
             const initialPools = getStorage().getState().machinePoolListByServerId[boundary.serverId];
 
@@ -99,25 +111,41 @@ describe('machinePoolSyncRuntime', () => {
 
             const changed = applyPage('machinePool', 21);
             await vi.waitFor(() => expect(boundary.pendingResponses).toHaveLength(2));
-            boundary.pendingResponses[1]?.(Response.json({ pools: [poolView('Changed', 2)] }));
+            boundary.pendingResponses[1]?.(Response.json({ pools: [poolWire('Changed', 2)] }));
             expect(await changed).toMatchObject({ status: 'complete', safeAdvanceCursor: '21' });
             expect(boundary.listRequests).toBe(2);
             expect(getStorage().getState().machinePoolListByServerId[boundary.serverId]?.[0]?.pool.name).toBe('Changed');
 
             publishHomeAccountChange(boundary.serverId);
             await vi.waitFor(() => expect(boundary.pendingResponses).toHaveLength(3));
-            boundary.pendingResponses[2]?.(Response.json({ pools: [poolView('Reconnected', 3)] }));
+            boundary.pendingResponses[2]?.(Response.json({ pools: [poolWire('Reconnected', 3)] }));
             await vi.waitFor(() => expect(getStorage().getState().machinePoolListStatusByServerId[boundary.serverId]).toBe('idle'));
             expect(getStorage().getState().machinePoolListByServerId[boundary.serverId]?.[0]?.pool.name).toBe('Reconnected');
 
             publishHomeAccountChange(boundary.serverId, ['self']);
             await vi.waitFor(() => expect(boundary.pendingResponses).toHaveLength(4));
-            boundary.pendingResponses[3]?.(Response.json({ pools: [poolView('Account changed', 4)] }));
+            boundary.pendingResponses[3]?.(Response.json({ pools: [poolWire('Account changed', 4)] }));
             await vi.waitFor(() => expect(getStorage().getState().machinePoolListStatusByServerId[boundary.serverId]).toBe('idle'));
             expect(getStorage().getState().machinePoolListByServerId[boundary.serverId]?.[0]?.pool.name).toBe('Account changed');
         } finally {
             release();
         }
+    });
+
+    it('refreshes the visible pool audience once for a Team membership wake', async () => {
+        const release = observeMachinePoolProjection(boundary.serverId);
+        try {
+            await vi.waitFor(() => expect(boundary.pendingResponses).toHaveLength(1));
+            boundary.pendingResponses[0]?.(Response.json({ pools: [poolWire('Team builders', 1)] }));
+            await vi.waitFor(() => expect(getStorage().getState().machinePoolListStatusByServerId[boundary.serverId]).toBe('idle'));
+            for (let i = 0; i < 20; i += 1) publishHomeAccountChange(boundary.serverId, ['unrelated-session']);
+            expect(boundary.listRequests).toBe(1);
+            publishHomeAccountChange(boundary.serverId, [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1]);
+            await vi.waitFor(() => expect(boundary.pendingResponses).toHaveLength(2));
+            boundary.pendingResponses[1]?.(Response.json({ pools: [] }));
+            await vi.waitFor(() => expect(getStorage().getState().machinePoolListByServerId[boundary.serverId]).toEqual([]));
+            expect(boundary.listRequests).toBe(2);
+        } finally { release(); }
     });
 
     it('replays an invalidation received during a list request and publishes the fresh cycle', async () => {
@@ -126,9 +154,9 @@ describe('machinePoolSyncRuntime', () => {
         expect(boundary.listRequests).toBe(1);
         const second = invalidateMachinePoolProjection(boundary.serverId);
 
-        boundary.pendingResponses[0]?.(Response.json({ pools: [poolView('Stale', 1)] }));
+        boundary.pendingResponses[0]?.(Response.json({ pools: [poolWire('Stale', 1)] }));
         await vi.waitFor(() => expect(boundary.pendingResponses).toHaveLength(2));
-        boundary.pendingResponses[1]?.(Response.json({ pools: [poolView('Fresh', 2)] }));
+        boundary.pendingResponses[1]?.(Response.json({ pools: [poolWire('Fresh', 2)] }));
 
         await Promise.all([first, second]);
         expect(getStorage().getState().machinePoolListByServerId[boundary.serverId]?.[0]?.pool.name).toBe('Fresh');
@@ -139,6 +167,9 @@ describe('machinePoolSyncRuntime', () => {
             const pathname = new URL(String(url)).pathname;
             if (pathname === '/v1/auth/ping') return Response.json({ ok: true });
             if (pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
+            if (pathname === '/v1/account/encryption/currentness') {
+                return Response.json({ mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 0 });
+            }
             if (pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 0 });
             if (pathname === '/v1/machines/pools/list') {
                 boundary.listRequests += 1;
@@ -172,5 +203,91 @@ describe('machinePoolSyncRuntime', () => {
             blockedCursor: '1',
             blockedReason: 'partial-materialization',
         });
+    });
+
+    it('retains a settled projection across unmount/remount while honoring unmounted invalidations and scope isolation', async () => {
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        const firstRelease = observeMachinePoolProjection(boundary.serverId);
+        await vi.waitFor(() => expect(boundary.pendingResponses).toHaveLength(1));
+        boundary.pendingResponses[0]?.(Response.json({ pools: [] }));
+        await vi.waitFor(() => expect(getStorage().getState().machinePoolListStatusByServerId[boundary.serverId]).toBe('idle'));
+        expect(boundary.listRequests).toBe(1);
+        firstRelease();
+        expect(getStorage().getState().machinePoolListStatusByServerId[boundary.serverId]).toBe('idle');
+
+        // Re-observing without any invalidation reuses the settled projection (0 extra list calls).
+        const secondRelease = observeMachinePoolProjection(boundary.serverId);
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        expect(boundary.listRequests).toBe(1);
+        secondRelease();
+
+        // A foreign Home invalidation/wake while unmounted does not invalidate this Home's retained projection.
+        const otherServerId = (await upsertServerProfile({ serverUrl: 'https://other-home.test', name: 'Other Home' })).id;
+        invalidateAccountEncryptionModeCache({ serverId: otherServerId });
+        publishHomeAccountChange(otherServerId);
+        const thirdRelease = observeMachinePoolProjection(boundary.serverId);
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        expect(boundary.listRequests).toBe(1);
+        thirdRelease();
+
+        // A real catalog invalidation while unmounted triggers no background fetch, then refetches on next observe.
+        invalidateAccountEncryptionModeCache({ serverId: boundary.serverId });
+        expect(boundary.listRequests).toBe(1);
+        const fourthRelease = observeMachinePoolProjection(boundary.serverId);
+        await vi.waitFor(() => expect(boundary.pendingResponses).toHaveLength(2));
+        boundary.pendingResponses[1]?.(Response.json({ pools: [poolWire('After catalog invalidation', 2)] }));
+        await vi.waitFor(() => expect(getStorage().getState().machinePoolListStatusByServerId[boundary.serverId]).toBe('idle'));
+        expect(boundary.listRequests).toBe(2);
+        fourthRelease();
+
+        // A pool-relevant Home wake while unmounted also refetches on next observe.
+        publishHomeAccountChange(boundary.serverId, [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1]);
+        expect(boundary.listRequests).toBe(2);
+        const fifthRelease = observeMachinePoolProjection(boundary.serverId);
+        await vi.waitFor(() => expect(boundary.pendingResponses).toHaveLength(3));
+        boundary.pendingResponses[2]?.(Response.json({ pools: [poolWire('After team wake', 3)] }));
+        await vi.waitFor(() => expect(getStorage().getState().machinePoolListStatusByServerId[boundary.serverId]).toBe('idle'));
+        expect(boundary.listRequests).toBe(3);
+        fifthRelease();
+
+        // Retiring the active Account scope while unmounted forces a fresh read on next observe.
+        retireActiveServerAccountScopeLifetime();
+        expect(boundary.listRequests).toBe(3);
+        const sixthRelease = observeMachinePoolProjection(boundary.serverId);
+        await vi.waitFor(() => expect(boundary.pendingResponses).toHaveLength(4));
+        boundary.pendingResponses[3]?.(Response.json({ pools: [poolWire('After scope retirement', 4)] }));
+        await vi.waitFor(() => expect(getStorage().getState().machinePoolListStatusByServerId[boundary.serverId]).toBe('idle'));
+        expect(boundary.listRequests).toBe(4);
+        sixthRelease();
+    });
+
+    it('does not reissue /v1/machines/pools/list when the active Account lifetime publishes for an already-hydrated Account', async () => {
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        getStorage().setState({ profileScope: null });
+        retireActiveServerAccountScopeLifetime();
+        const hook = await renderHook(() => {
+            const status = getStorage()(state => state.machinePoolListStatusByServerId[boundary.serverId]);
+            return useMachinePoolProjectionSync([{
+                serverId: boundary.serverId,
+                machineLifecycle: { structuralKey: '', structuralFactsById: new Map(), settledPoolMemberIds: null, memberActivityById: new Map() },
+                transportEnabled: true,
+                needsHydration: status !== 'idle',
+            }]);
+        });
+        try {
+            await vi.waitFor(() => expect(boundary.pendingResponses).toHaveLength(1));
+            boundary.pendingResponses[0]?.(Response.json({ pools: [poolWire('Settled', 1)] }));
+            await vi.waitFor(() => expect(getStorage().getState().machinePoolListStatusByServerId[boundary.serverId]).toBe('idle'));
+            expect(boundary.listRequests).toBe(1);
+
+            // Mounting the active Account scope lifetime for the same Account that already settled must not fire a duplicate list request.
+            await act(async () => {
+                getStorage().getState().activateProfileScope({ serverId: boundary.serverId, accountId: 'account-a' });
+            });
+            await new Promise((resolve) => setTimeout(resolve, 25));
+            expect(boundary.listRequests).toBe(1);
+        } finally {
+            await hook.unmount();
+        }
     });
 });

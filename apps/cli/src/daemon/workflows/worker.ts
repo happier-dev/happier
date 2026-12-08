@@ -2,6 +2,7 @@ import type {
   AutomationAccountCurrentnessWitnessV1,
   AutomationRunCause,
 } from '@happier-dev/protocol';
+import type { AutomationV3WorkerWorkflowSnapshot } from '@happier-dev/protocol/automations/automationApiV3';
 import type { LiveWorkProducerV1 } from '../lifecycle/managedActivity';
 
 /**
@@ -32,27 +33,20 @@ export type WorkflowClaimForCoordination = Readonly<{
   /** Frozen cause depth from the server claim receipt, never recomputed by the daemon. */
   causeWorkDepth?: number;
   acceptedEnvelope?: string;
+  workflowSnapshot?: AutomationV3WorkerWorkflowSnapshot;
   /** Automation origin only: separately frozen occurrence evidence. */
   automationEvidenceEnvelope?: string | null;
   /** Automation origin only: immutable bounded cause captured at admission. */
   automationCause?: AutomationRunCause;
-  /**
-   * Registers the exact accepted-authorization predicate with the incumbent
-   * claim heartbeat. The heartbeat owns liveness; the Workflow owner keeps
-   * private source/principal interpretation behind this closure.
-   */
-  registerAuthorizationCurrentnessCheck?: (
-    check: (signal?: AbortSignal) => Promise<boolean>,
-  ) => void;
-  /** Registers the exact persisted Run/invocation control read with the incumbent claim heartbeat. */
-  registerControlCheck?: (
-    check: () => Promise<'running' | 'pause_requested' | 'cancel_requested'>,
-  ) => void;
   /** Exact live coordinator callback; the incumbent worker remains its owner. */
   registerReviewHoldRefresh?: (refresh: () => Promise<void>) => void;
   /** Projects this claim's actual coordinator custody through the incumbent worker map. */
   registerLiveWorkProducer?: (producer: LiveWorkProducerV1) => () => void;
-  /** Reserve the incumbent machine budget after private materialization. */
-  acquireMachineStartCapacity?: (signal?: AbortSignal) => Promise<void>;
+  /** Reserve the incumbent Machine budget. The worker reports a full budget before waiting. */
+  acquireMachineStartCapacity?: (signal: AbortSignal | undefined, onFull: () => Promise<void>) => Promise<void>;
+  /** The claim's transport owner keeps custody until this optional delivery settles. */
+  onSummaryDelivery?: (delivery: Promise<void>) => void;
+  /** Worker lifetime; unlike Stop, shutdown also cancels terminal storage and summary delivery. */
+  storageSignal?: AbortSignal;
   signal?: AbortSignal;
 }>;

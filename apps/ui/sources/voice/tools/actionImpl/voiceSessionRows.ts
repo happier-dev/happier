@@ -2,7 +2,10 @@ import {
   findSessionListLookupSession,
   listSessionListLookupActiveSessions,
   listSessionListLookupServerSessions,
+  type SessionListLookupStateLike,
 } from '@/sync/domains/session/listing/sessionListLookupState';
+import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { readSessionListRenderableOwnerMetadataView } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import type { SessionMetadataLike } from '@/sync/domains/session/listing/sessionListLookupState';
 import { readSessionMetadataLayoutVersion } from '@/sync/engine/sessions/parsePlainSessionPayload';
 import { isUserFacingSession } from '@/sync/domains/session/listing/isUserFacingSession';
@@ -63,7 +66,10 @@ export type VoiceSessionCorpusOptions = Readonly<{
   addresses?: readonly SessionAddress[];
 }>;
 
+type VoiceOwnerMetadata = ReturnType<typeof readVoiceSessionOwnerMetadataFromState>;
+
 type VoiceSessionRowDraft = {
+  ownerMetadata: VoiceOwnerMetadata;
   address: SessionAddress;
   id: string;
   title: string | null;
@@ -155,7 +161,7 @@ function toVoiceSessionRowDraft(
   state: unknown,
   session: unknown,
   sourcePriority: number,
-  options?: Readonly<{ serverId?: string | null; serverName?: string | null; activeServerId?: string | null }>,
+  options?: Readonly<{ serverId?: string | null; serverName?: string | null; activeServerId?: string | null; ownerMetadata?: VoiceOwnerMetadata }>,
 ): VoiceSessionRowDraft | null {
   const record = session && typeof session === 'object' ? (session as Record<string, unknown>) : null;
   const id = normalizeNonEmptyString(record?.id);
@@ -167,11 +173,12 @@ function toVoiceSessionRowDraft(
   // A session whose Home cannot be determined is not addressable, so it cannot
   // participate in cross-Home resolution. The caller records the gap instead.
   if (!address) return null;
-  const ownerMetadata = readVoiceSessionOwnerMetadataFromState(state, address, {
-    activeServerId: options?.activeServerId,
-  });
+  const ownerMetadata = options && 'ownerMetadata' in options
+    ? options.ownerMetadata ?? null
+    : readVoiceSessionOwnerMetadataFromState(state, address, { activeServerId: options?.activeServerId });
   const locationLabel = resolveVoiceSessionLocationLabelFromMetadata(ownerMetadata);
   return {
+    ownerMetadata,
     address,
     id,
     title: resolveVoiceSessionSharedTitleFromMetadata(record?.metadata as SessionMetadataLike)
@@ -190,14 +197,17 @@ function toVoiceSessionRowDraft(
 }
 
 function isUserFacingVoiceSession(
-  state: unknown,
+  state: SessionListLookupStateLike,
   session: unknown,
   address: SessionAddress,
-  options?: Readonly<{ activeServerId?: string | null }>,
+  resolvedOwnerMetadata: VoiceOwnerMetadata,
 ): boolean {
   const record = session && typeof session === 'object' ? session as Record<string, unknown> : null;
   const metadataLayoutVersion = readSessionMetadataLayoutVersion(record?.metadataLayoutVersion);
-  const ownerMetadata = readVoiceSessionOwnerMetadataFromState(state, address, options);
+  const listRow = readSessionListRowForServerId(state?.sessionListRowsByServerId, address.serverId, address.sessionId);
+  // Visibility uses the admitted compact owner projection; execution still needs the full owner view.
+  const ownerMetadata = resolvedOwnerMetadata
+    ?? (listRow ? readSessionListRenderableOwnerMetadataView(listRow) : null);
   return isUserFacingSession({
     metadata: metadataLayoutVersion === 1 ? record?.metadata : ownerMetadata,
     ownerMetadataView: metadataLayoutVersion === 1 ? ownerMetadata : undefined,
@@ -238,7 +248,7 @@ export function collectVoiceSessionCorpus(
   const coveredServerIds = new Set(authoritativeAddressKeys ? selectedServerIds ?? [] : []);
   let hasUnqualifiedSessions = false;
 
-  const pushRow = (session: unknown, sourcePriority: number, rowOptions?: Readonly<{ serverId?: string | null; serverName?: string | null }>) => {
+  const pushRow = (session: unknown, sourcePriority: number, rowOptions?: Readonly<{ serverId?: string | null; serverName?: string | null; ownerMetadata?: VoiceOwnerMetadata }>) => {
     const next = toVoiceSessionRowDraft(state, session, sourcePriority, {
       ...rowOptions,
       activeServerId,
@@ -251,12 +261,12 @@ export function collectVoiceSessionCorpus(
     if (authoritativeAddressKeys && !authoritativeAddressKeys.has(sessionAddressKey(next.address))) return;
     if (selectedServerIds && !selectedServerIds.has(next.address.serverId)) return;
     coveredServerIds.add(next.address.serverId);
-    if (!isUserFacingVoiceSession(state, session, next.address, { activeServerId })) return;
+    if (!isUserFacingVoiceSession(stateRecord, session, next.address, next.ownerMetadata)) return;
     const key = sessionAddressKey(next.address);
     rows.set(key, mergeVoiceSessionRow(rows.get(key), next));
   };
 
-  if (sessions) {
+  if (sessions && !options?.addresses) {
     for (const session of Object.values(sessions)) {
       pushRow(session, 0, { serverId: activeServerId });
     }
@@ -267,11 +277,16 @@ export function collectVoiceSessionCorpus(
     // the exact lookup: a row-only/query acquisition hydrates rows without publishing
     // ordinary membership, so the ordinary enumerators below would never reach them.
     for (const address of options.addresses) {
+      if (selectedServerIds && !selectedServerIds.has(address.serverId)) continue;
+      const ownerMetadata = readVoiceSessionOwnerMetadataFromState(state, address, { activeServerId });
+      const session = address.serverId === activeServerId ? sessions?.[address.sessionId] : null;
+      if (session) pushRow(session, 0, { serverId: activeServerId, ownerMetadata });
       const entry = findSessionListLookupSession(stateRecord, address, { activeServerId });
       if (!entry) continue;
       pushRow(entry.session, 1, {
         serverId: entry.serverId,
         serverName: entry.serverName,
+        ownerMetadata,
       });
     }
   } else {

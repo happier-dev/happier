@@ -2,14 +2,12 @@ import * as React from 'react';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { Icon } from '@/components/ui/icons/Icon';
 
-import { DEFAULT_AGENT_ID } from '@/agents/catalog/catalog';
 import { MachineAdministrationTargetSelector } from '@/components/settings/machines/MachineAdministrationTargetSelector';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Item } from '@/components/ui/lists/Item';
 import { Switch } from '@/components/ui/forms/Switch';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { FieldValueItem } from '@/components/ui/forms/FieldValueItem';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { t } from '@/text';
 
@@ -18,6 +16,7 @@ import { getDaemonMemoryEmbeddingsStatusTranslationKey } from '@/sync/domains/me
 import { presentDaemonMemoryStatus } from '@/sync/domains/memory/presentDaemonMemoryStatus';
 import { presentDaemonMemoryEmbeddingsStatus } from '@/sync/domains/memory/presentDaemonMemoryEmbeddingsStatus';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import { useSetting } from '@/sync/domains/state/storage';
 
 import type { MemorySettingsV1 } from '@happier-dev/protocol/memory/memorySettings';
 import { MemorySettingsArchivedRow } from './MemorySettingsArchivedSection';
@@ -30,6 +29,10 @@ import { MemorySettingsPrivacySection } from './MemorySettingsPrivacySection';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { SettingAnchor, SettingRow, SettingSection } from '@/components/settings/shell/SettingRow';
 import { MEMORY_SETTINGS } from '@/components/settings/memory/memorySettings';
+import { BACKGROUND_TASKS_SETTINGS } from '@/components/settings/llmTasks/backgroundTasksSettings';
+import { backgroundRunnerSummary } from '@/components/settings/llmTasks/backgroundRunnerSummary';
+import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
+import { buildSettingHref } from '@/components/settings/catalog/settingDeclarations';
 import { useMachineMemorySettings } from '@/components/settings/memory/useMachineMemorySettings';
 
 /**
@@ -44,7 +47,6 @@ const MEMORY_EMBEDDINGS_SECTIONS = [MEMORY_SETTINGS.sectionRefs.embeddings];
 
 type IndexMode = MemorySettingsV1['indexMode'];
 type BackfillPolicy = MemorySettingsV1['backfillPolicy'];
-type SummarizerPermissionMode = MemorySettingsV1['hints']['summarizerPermissionMode'];
 
 /** A blank value line: pending rows keep the height they will have, so the sheet does not grow when the values arrive. */
 const PENDING_VALUE_LINE = '\u00A0';
@@ -52,6 +54,7 @@ const PENDING_VALUE_LINE = '\u00A0';
 export const MemorySettingsView = React.memo(function MemorySettingsView() {
     const router = useRouter();
     const memorySearchEnabled = useFeatureEnabled('memory.search');
+    const backgroundTasksDefaultRunnerV1 = useSetting('backgroundTasksDefaultRunnerV1');
     const {
         administrationTargetSelection,
         access,
@@ -71,10 +74,6 @@ export const MemorySettingsView = React.memo(function MemorySettingsView() {
         { id: 'new_only' as const, label: t('memorySearchSettings.backfill.options.newOnlyTitle'), description: t('memorySearchSettings.backfill.options.newOnlySubtitle') },
         { id: 'last_30_days' as const, label: t('memorySearchSettings.backfill.options.last30DaysTitle'), description: t('memorySearchSettings.backfill.options.last30DaysSubtitle') },
         { id: 'all_history' as const, label: t('memorySearchSettings.backfill.options.allHistoryTitle'), description: t('memorySearchSettings.backfill.options.allHistorySubtitle') },
-    ], []);
-    const summarizerPermissionOptions = React.useMemo(() => [
-        { id: 'no_tools' as const, label: t('memorySearchSettings.hints.permissions.options.noToolsTitle'), description: t('memorySearchSettings.hints.permissions.options.noToolsSubtitle') },
-        { id: 'read_only' as const, label: t('memorySearchSettings.hints.permissions.options.readOnlyTitle'), description: t('memorySearchSettings.hints.permissions.options.readOnlySubtitle') },
     ], []);
 
     const statusPresentation = React.useMemo(() => presentDaemonMemoryStatus(memoryStatus), [memoryStatus]);
@@ -282,60 +281,12 @@ export const MemorySettingsView = React.memo(function MemorySettingsView() {
 
                     <MemorySettingsEmbeddingsSection settings={settings} writeSettings={writeSettings} />
 
-                    <ItemGroup
-                        title={t('memorySearchSettings.hints.title')}
-                        description={t('memorySearchSettings.hints.footer')}
-                    >
-                        <SettingAnchor setting={MEMORY_SETTINGS.settings.summarizerBackend}>
-                            <FieldValueItem
-                                testID="memory-settings-summarizer-backend"
-                                fieldTestID="memory-settings-summarizer-backend-field"
-                                title={t(MEMORY_SETTINGS.settings.summarizerBackend.titleKey)}
-                                subtitle={t('memorySearchSettings.hints.backend.promptBody')}
-                                placeholder={DEFAULT_AGENT_ID}
-                                monospace
-                                value={settings.hints.summarizerBackendId}
-                                onCommit={(draft) => {
-                                    if (!draft) return settings.hints.summarizerBackendId;
-                                    void writeSettings({
-                                        ...settings,
-                                        hints: { ...settings.hints, summarizerBackendId: draft },
-                                    });
-                                }}
-                            />
-                        </SettingAnchor>
-                        <SettingAnchor setting={MEMORY_SETTINGS.settings.summarizerModel}>
-                            <FieldValueItem
-                                testID="memory-settings-summarizer-model"
-                                fieldTestID="memory-settings-summarizer-model-field"
-                                title={t(MEMORY_SETTINGS.settings.summarizerModel.titleKey)}
-                                subtitle={t('memorySearchSettings.hints.model.promptBody')}
-                                placeholder="default"
-                                monospace
-                                value={settings.hints.summarizerModelId}
-                                onCommit={(draft) => {
-                                    if (!draft) return settings.hints.summarizerModelId;
-                                    void writeSettings({
-                                        ...settings,
-                                        hints: { ...settings.hints, summarizerModelId: draft },
-                                    });
-                                }}
-                            />
-                        </SettingAnchor>
-                        <SettingAnchor setting={MEMORY_SETTINGS.settings.permissions}>
-                            <SegmentedChoiceItem<SummarizerPermissionMode>
-                                title={t(MEMORY_SETTINGS.settings.permissions.titleKey)}
-                                options={summarizerPermissionOptions}
-                                value={settings.hints.summarizerPermissionMode}
-                                onChange={(mode) => {
-                                    void writeSettings({
-                                        ...settings,
-                                        hints: { ...settings.hints, summarizerPermissionMode: mode },
-                                    });
-                                }}
-                                testIDPrefix="memory-settings-summarizer-permissions"
-                            />
-                        </SettingAnchor>
+                    <ItemGroup title={t('memorySearchSettings.hints.title')}>
+                        <Item title={t(BACKGROUND_TASKS_SETTINGS.settings.memoryRunner.titleKey)}
+                            detail={settings.hints.summarizerRunner === null
+                                ? t('settingsBackgroundTasks.off')
+                                : backgroundRunnerSummary(settings.hints.summarizerRunner ?? backgroundTasksDefaultRunnerV1, 'auto')}
+                            onPress={() => router.push(buildSettingHref(SETTINGS_ROUTES.backgroundTasks, BACKGROUND_TASKS_SETTINGS.settings.memoryRunner))} />
                     </ItemGroup>
 
                     <MemorySettingsBudgetsSection settings={settings} writeSettings={writeSettings} />

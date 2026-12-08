@@ -1,16 +1,22 @@
-import { acquireAccountChangePublicationLocksInTx, beforeAccountChangePublication, markAccountChanged } from "@/app/changes/markAccountChanged";
+import { pqcWriterActivationEnabled } from "@happier-dev/protocol/crypto/pqcWriterActivation";
+import { completeAccountContentRootUpgradeInTx } from "@/app/encryption/completeAccountContentRootUpgrade";
+import { MachineContentRootUpgradeSlotV1Schema } from "@happier-dev/protocol/machines/identity/contentRootUpgradeV1";
+import { getActivePrismaRuntime } from "@/storage/db";
+import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
+import { acquireAccountChangePublicationLocksInTx, markAccountChanged } from "@/app/changes/markAccountChanged";
 import { buildUpdateMachineUpdate, eventRouter } from "@/app/events/eventRouter";
-import { activityCache } from "@/app/presence/sessionCache";
 import { afterTx, TransactionReplayRequiredError } from "@/storage/inTx";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import type { Tx } from "@/storage/inTx";
 import type { MachineReplacementSource } from "./validateMachineReplacement";
-import { validateMachineReplacementTarget } from "./validateMachineReplacement";
+import { validateMachineReplacement } from "./validateMachineReplacement";
 import { readMachineAccessKeySessionBindingsInTx } from "@/app/accessKeys/sessionMachineAccessKeyMutations";
 import { catchUpAutomationRunLifecycleSourcesForRestoredMachineTx } from "@/app/automations/automationRunLifecycleAdmission";
+import type { AutomationPresetPoolSelection } from '@/app/automations/automationPresetPoolSelection';
 import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
 import { readMachineDevcontainerChildInTx } from './managed/managedRows';
 import { resolveMachineAccessInTx } from './machineAccess';
+import { invalidateManagedWakeControllerInTx, readManagedWakeControllerPublicationAccountIdsInTx } from './managed/managedWakeAvailability';
 
 export type ApplyMachineReplacementParams = Readonly<{
     tx: Tx;
@@ -22,41 +28,44 @@ export type ApplyMachineReplacementParams = Readonly<{
     actorUserId: string | null;
     confirmActiveOldMachine?: boolean;
     replacedAt?: Date;
+    signInId?: string;
 }>;
 
 export class MachineReplacementWriteConflictError extends Error {
-    readonly statusCode = 409;
-    readonly reason = "old_machine_replacement_conflict";
-
-    constructor() {
-        super("old_machine_replacement_conflict");
+    constructor(readonly reason = "old_machine_replacement_conflict", readonly statusCode = 409) {
+        super(reason);
     }
 }
 
 export async function applyMachineReplacement(params: ApplyMachineReplacementParams): Promise<void> {
-    await acquireAccountChangePublicationLocksInTx(params.tx, [params.accountId], { includeSingleAccount: true });
-    const previous = await params.tx.machine.findUnique({ where: { id: params.oldMachineId }, select: { replacedByMachineId: true } });
-    beforeAccountChangePublication(params.tx, [params.accountId], async tx => {
-        const [oldMachine, replacementMachine] = await Promise.all([
-            tx.machine.findUnique({ where: { id: params.oldMachineId } }),
-            tx.machine.findUnique({ where: { id: params.replacementMachineId } }),
-        ]);
-        // Reciprocal replacements write distinct Machine rows but publish the
-        // same custodian Account. Recheck after that existing terminal lock,
-        // when the winning replacement/revocation is visible at ReadCommitted.
-        if (!oldMachine || !replacementMachine || oldMachine.accountId !== params.accountId
-            || replacementMachine.accountId !== params.accountId
-            || (previous?.replacedByMachineId !== params.replacementMachineId
-                && !validateMachineReplacementTarget({ oldMachine, replacementMachine, source: params.source }).ok)) {
-            throw new TransactionReplayRequiredError('transaction-account-audience-changed');
-        }
+    // Reciprocal replacements touch different rows. The existing Account admission
+    // serializes their one write-boundary validation before either row changes.
+    const guestAccountIds = await readManagedWakeControllerPublicationAccountIdsInTx(params.tx, [params.oldMachineId]);
+    await acquireAccountChangePublicationLocksInTx(params.tx, [params.accountId, ...guestAccountIds], {
+        includeSingleAccount: true, intent: pqcWriterActivationEnabled ? 'exclusive' : 'serializing',
     });
+    const machines = await params.tx.machine.findMany({ where: { id: { in: [params.oldMachineId, params.replacementMachineId] } } }).then(decodeMachineStoredContent);
+    const oldMachine = machines.find(machine => machine.id === params.oldMachineId) ?? null;
+    const validation = validateMachineReplacement({ accountId: params.accountId,
+        oldMachine,
+        replacementMachine: machines.find(machine => machine.id === params.replacementMachineId) ?? null,
+        replacementMachineId: params.replacementMachineId, source: params.source,
+        confirmActiveOldMachine: params.confirmActiveOldMachine });
+    if (!validation.ok) throw new MachineReplacementWriteConflictError(validation.reason, validation.statusCode);
     const replacedAt = params.replacedAt ?? new Date();
+    const oldSignInId = oldMachine?.signInId;
+    const transferredSignInId = params.source === "automatic" && !oldMachine?.revokedAt && !oldMachine?.deploymentAppDeploymentId
+        && oldSignInId && oldSignInId === params.signInId
+        ? oldSignInId : null;
     const invalidatedSessionBindings = await readMachineAccessKeySessionBindingsInTx(params.tx, {
         accountId: params.accountId,
         machineId: params.oldMachineId,
     });
+    const oldRootSlot = MachineContentRootUpgradeSlotV1Schema.safeParse(oldMachine?.contentRootUpgradeV1);
     const replacementData = {
+        ...(oldMachine?.contentRootUpgradeV1 != null
+            && (!oldRootSlot.success || oldRootSlot.data.phase !== "ready" || transferredSignInId)
+            ? { contentRootUpgradeV1: getActivePrismaRuntime().DbNull } : {}),
         active: false,
         replacedByMachineId: params.replacementMachineId,
         replacedAt,
@@ -82,7 +91,7 @@ export async function applyMachineReplacement(params: ApplyMachineReplacementPar
                     { replacedByMachineId: params.replacementMachineId },
                 ],
             },
-            data: replacementData,
+            data: { ...replacementData, ...(transferredSignInId ? { signInId: null } : {}) },
         });
         if (update.count === 0) {
             const current = await params.tx.machine.findFirst({
@@ -93,6 +102,12 @@ export async function applyMachineReplacement(params: ApplyMachineReplacementPar
                 throw new MachineReplacementWriteConflictError();
             }
         }
+        if (transferredSignInId) {
+            await params.tx.machine.update({
+                where: { accountId_id: { accountId: params.accountId, id: params.replacementMachineId } },
+                data: { signInId: transferredSignInId, contentRootUpgradeV1: getActivePrismaRuntime().DbNull },
+            });
+        }
     } else {
         const updated = await params.tx.machine.updateMany({
             where: { accountId: params.accountId, id: params.oldMachineId,
@@ -102,6 +117,8 @@ export async function applyMachineReplacement(params: ApplyMachineReplacementPar
         if (updated.count !== 1) throw new TransactionReplayRequiredError('transaction-account-audience-changed');
     }
 
+    await completeAccountContentRootUpgradeInTx(params.tx, params.accountId);
+    await invalidateManagedWakeControllerInTx(params.tx, params.oldMachineId);
     const cursor = await markAccountChanged(params.tx, {
         accountId: params.accountId,
         kind: "machine",
@@ -109,10 +126,10 @@ export async function applyMachineReplacement(params: ApplyMachineReplacementPar
     });
 
     afterTx(params.tx, () => {
-        activityCache.invalidateMachine(params.oldMachineId);
         eventRouter.disconnectMachineAndSessionSockets({
             accountId: params.accountId,
             machineId: params.oldMachineId,
+            signInId: transferredSignInId ? null : oldSignInId,
             sessionBindings: invalidatedSessionBindings,
         });
         eventRouter.emitUpdate({
@@ -142,14 +159,16 @@ export async function clearMachineReplacement(params: Readonly<{
     tx: Tx;
     accountId: string;
     oldMachineId: string;
+    presetPoolSelections?: ReadonlyMap<string, AutomationPresetPoolSelection>;
 }>): Promise<void> {
     await acquireWorkflowPublicationLocksInTx(params.tx, {
         accountId: params.accountId,
+        additionalAccountIds: await readManagedWakeControllerPublicationAccountIdsInTx(params.tx, [params.oldMachineId]),
         automationWhere: { accountId: params.accountId, enabled: true, deletedAt: null,
             assignments: { some: { machineId: params.oldMachineId, enabled: true } } },
-        runSourceTriggerWhere: { enabled: true, remainingOccurrences: 1, automation: { accountId: params.accountId,
+        sourceTriggerWhere: { enabled: true, remainingOccurrences: 1, automation: { accountId: params.accountId,
             enabled: true, deletedAt: null, assignments: { some: { machineId: params.oldMachineId, enabled: true } } } },
-    });
+    }, { intent: "exclusive" });
     await params.tx.machine.update({
         where: { accountId_id: { accountId: params.accountId, id: params.oldMachineId } },
         data: {
@@ -161,7 +180,9 @@ export async function clearMachineReplacement(params: Readonly<{
         },
     });
 
-    await catchUpAutomationRunLifecycleSourcesForRestoredMachineTx(params.tx, params.accountId, params.oldMachineId);
+    await catchUpAutomationRunLifecycleSourcesForRestoredMachineTx(params.tx, params.accountId, params.oldMachineId,
+        params.presetPoolSelections);
+    await invalidateManagedWakeControllerInTx(params.tx, params.oldMachineId);
     const child = await readMachineDevcontainerChildInTx(params.tx, params.oldMachineId);
     const access = await resolveMachineAccessInTx(params.tx, { actorAccountId: params.accountId, machineId: params.oldMachineId });
     const devcontainerChild = access?.accessState === 'ready' ? child : null;
@@ -173,7 +194,6 @@ export async function clearMachineReplacement(params: Readonly<{
     });
 
     afterTx(params.tx, () => {
-        activityCache.invalidateMachine(params.oldMachineId);
         eventRouter.emitUpdate({
             userId: params.accountId,
             payload: buildUpdateMachineUpdate(

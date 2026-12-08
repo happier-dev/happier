@@ -1,14 +1,21 @@
 import * as React from 'react';
-import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
+import { useIsFocused } from '@react-navigation/native';
+import { useLocalSearchParams, useNavigation, useRouter, type HrefObject } from 'expo-router';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useWorkspaceRouterFacts, type WorkspaceRouterFacts } from '@/components/appShell/workspace/WorkspaceNavigationContext';
+import { readNewSessionPromptLinkOffer, readNewSessionRouteParams, type NewSessionRouteDto, type PromptLinkOffer } from '@/components/appShell/workspace/promptLinkParams';
+import { noteOrdinaryNewSessionPickerOrigin } from './newSessionPickerReturns';
+import { isNewSessionPickerSubflowPath, pickNewSessionRouteParams, type NewSessionRouteParams } from './setNewSessionPickerReturnParams';
 
-import type { ProviderBoundModelRef } from '@happier-dev/protocol';
+import type { View } from 'react-native';
+import type { ProviderBoundModelRef } from '@happier-dev/protocol/providers/selection/v1';
 import type { DaemonProviderModelProjectionResponseV1 } from '@happier-dev/protocol/rpc';
 import type { ModelOption } from '@/sync/domains/models/modelOptions';
 
 import type { PermissionMode } from '@/constants/PermissionModes';
 import type { SessionSpawnNewActionExecutor } from '@/sync/ops/actions/sessionSpawnNewAction';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { SideChatCurrentUiRouteV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
 
 /**
  * Where the one New Session surface lives.
@@ -26,15 +33,23 @@ export type NewSessionHostParams = Readonly<Record<string, string | string[] | u
 export type NewSessionHostDraftEntry = Readonly<{ draftId: string; draftOrigin: 'ordinary' | null }>;
 
 export type NewSessionEmbeddedHost = Readonly<{
+    /** The persistent shell composer has its own presentation lifetime. */
+    kind?: 'docked';
+    /** Close retires the addressable document even when the editor is retained. */
+    documentActive?: boolean;
     params: NewSessionHostParams;
+    /** A seeded navigation owns the offer; picker returns only patch params. */
+    promptLink?: PromptLinkOffer | null;
     /** A contextual embed's Home, independent of the Account's globally selected Home. */
     targetServerId?: string;
+    /** Captured by the shell before this Side Chat's first submitted turn. */
+    sideChatUiRouteV1?: SideChatCurrentUiRouteV1;
     /** Merges into the host's params; `undefined` clears a key, as `router.setParams` does. */
     setParams: (patch: Readonly<Record<string, unknown>>) => void;
     /** Opens another draft in place of the current one (start another, delete). */
     openDraft: (entry: NewSessionHostDraftEntry) => void;
-    /** The surface handed its draft to a destination (the created session). */
-    onHandedOff: (destination: Parameters<ReturnType<typeof useRouter>['push']>[0]) => void;
+    /** The surface handed its draft to a destination (the created session); `opened` when it went there. */
+    onHandedOff: (destination: Parameters<ReturnType<typeof useRouter>['push']>[0], outcome?: Readonly<{ opened: boolean }>) => void;
     /**
      * Whether the person has shown intent to use the embedded composer (focus, hover, press).
      * Until then its closed chips and pickers issue no machine RPCs.
@@ -52,6 +67,20 @@ export type NewSessionEmbeddedHost = Readonly<{
      */
     createdSessionPresentation?: 'push' | 'inPlace';
     /**
+     * What the host adds to the composer's status row: its own actions, after the draft's (Docked's
+     * close capsule).
+     */
+    statusTrailingActions?: React.ReactNode;
+    /** Receives the composer card's host view, so Docked seats its band on the card rather than its header. */
+    composerPanelRef?: React.RefObject<View | null>;
+    /**
+     * Receives what the surface stacks above the card as part of the composer (a New bot's name and purpose), so
+     * Docked seats its band there instead and no page content shows through that text. Absent: none stacked.
+     */
+    composerTopContentRef?: React.RefObject<View | null>;
+    /** Opens a Session named by the composer's started line (Docked also folds its card as it goes). */
+    onOpenStartedSession?: (href: string) => void;
+    /**
      * A host that fixes part of the creation (the embed's new chat): the composer offers only what
      * the profile allows and hides the pickers it decides. Narrowing only; the grant enforces.
      */
@@ -63,7 +92,7 @@ export type NewSessionCreationProfile = Readonly<{
     draftScope?: ServerAccountScope;
     /** The host owns only frame-local draft custody and must not read Account drafts. */
     draftHydration?: 'local';
-    /** The host binds the machine: no machine, profile or resume picker. */
+    /** When true, the host binds the machine: no machine, profile or resume picker. */
     hostBindsMachine: true;
     /** The injected creation executor's bound target, independent of Account machine records. */
     machineId?: string;
@@ -88,6 +117,18 @@ export function NewSessionEmbeddedHostProvider(props: Readonly<{
     host: NewSessionEmbeddedHost;
     children: React.ReactNode;
 }>): React.ReactElement {
+    const routeParams = useLocalSearchParams();
+    const host = props.host;
+    const returned: NewSessionRouteParams = host.kind !== 'docked' && routeParams.newSessionHostDraftId === host.params.draftId
+        && typeof routeParams.dataId === 'string' ? pickNewSessionRouteParams(routeParams) : {};
+    const returnedKey = JSON.stringify(returned);
+    const consumedDataId = React.useRef<unknown>(undefined);
+    React.useEffect(() => {
+        if (host.kind === 'docked' || returned.newSessionHostDraftId !== host.params.draftId
+            || typeof returned.dataId !== 'string' || consumedDataId.current === returned.dataId) return;
+        consumedDataId.current = returned.dataId;
+        host.setParams(returned);
+    }, [returnedKey, host.params.draftId, host.kind, host.setParams]);
     return (
         <NewSessionEmbeddedHostContext.Provider value={props.host}>
             {props.children}
@@ -99,11 +140,32 @@ export function useNewSessionEmbeddedHost(): NewSessionEmbeddedHost | null {
     return React.useContext(NewSessionEmbeddedHostContext);
 }
 
+/** Presentation belongs to the persistent host rather than the page beneath it. */
+export function useNewSessionHostFocused(): boolean {
+    const focused = useIsFocused();
+    const host = React.useContext(NewSessionEmbeddedHostContext);
+    return host?.kind === 'docked' || focused;
+}
+
 /** The New Session params: the `/new` route's own, or the embedding host's. */
 export function useNewSessionHostParams<T extends object = NewSessionHostParams>(): T {
     const routeParams = useLocalSearchParams();
     const host = React.useContext(NewSessionEmbeddedHostContext);
     return (host ? host.params : routeParams) as T;
+}
+
+/** The authoring model consumes the host's parsed navigation, with a seed retained by the dock. */
+export function useNewSessionHostEntry(): Readonly<{ params: NewSessionRouteDto; promptLink: PromptLinkOffer | null }> {
+    const raw = useLocalSearchParams();
+    const host = React.useContext(NewSessionEmbeddedHostContext);
+    const carrier = host?.params ?? raw;
+    const params = React.useMemo(() => readNewSessionRouteParams(carrier), [carrier]);
+    const embedded = host !== null;
+    const { prompt, engine, backendTarget, backendTargetKey, agentType, agent, model, project, pr } = params;
+    const standaloneLink = React.useMemo(() => embedded ? null : readNewSessionPromptLinkOffer({
+        prompt, engine, backendTarget, backendTargetKey, agentType, agent, model, project, pr,
+    }), [embedded, prompt, engine, backendTarget, backendTargetKey, agentType, agent, model, project, pr]);
+    return { params, promptLink: host ? host.promptLink ?? null : standaloneLink };
 }
 
 /** The embedding host's creation profile, when it fixes part of the creation. */
@@ -147,6 +209,18 @@ function isOwnSetParamsAction(action: unknown): action is SetParamsAction {
  * surface uses only to hand its draft to the created session — pushes the destination instead,
  * so the embedding page stays behind it, then tells the host its draft left.
  */
+/**
+ * The desktop workspace pane a composer's picker opens in: its focused group's tab, which holds the page (Home's inline
+ * composer, or the page the dock seats on). A phone owns no pane navigation.
+ */
+function readOriginPaneNavigation(workspace: WorkspaceRouterFacts | null) {
+    if (!workspace || workspace.hasPhone) return null;
+    const current = workspace.read();
+    if (!current.active) return null;
+    const tabId = current.state.groups[current.state.focusedGroupId]?.activeTabId;
+    return tabId ? workspace.navigationForTab(tabId) : null;
+}
+
 export function useNewSessionHostNavigation(): Readonly<{
     embedded: boolean;
     router: RouterLike;
@@ -156,11 +230,20 @@ export function useNewSessionHostNavigation(): Readonly<{
 }> {
     const router = useRouter();
     const navigation = useDefaultNavigation();
+    const workspace = useWorkspaceRouterFacts();
     const host = React.useContext(NewSessionEmbeddedHostContext);
     const setParams = host?.setParams;
     const openHostDraft = host?.openDraft;
     const onHandedOff = host?.onHandedOff;
     const presentsInPlace = host?.createdSessionPresentation === 'inPlace';
+    const docked = host?.kind === 'docked';
+    const ordinaryDraft = host?.params.draftOrigin === 'ordinary';
+    const hostDraftId = typeof host?.params.draftId === 'string'
+        ? host.params.draftId : null;
+    // Imperative picker pushes read the current draft identity through a ref so settling
+    // `draftId` / `draftOrigin` on mount does not invalidate downstream memo/callback identities.
+    const hostDraftRef = React.useRef({ hostDraftId, ordinaryDraft });
+    hostDraftRef.current = { hostDraftId, ordinaryDraft };
 
     return React.useMemo(() => {
         if (!setParams || !openHostDraft || !onHandedOff) {
@@ -181,12 +264,33 @@ export function useNewSessionHostNavigation(): Readonly<{
             ...router,
             setParams: (patch: Readonly<Record<string, unknown>>) => setParams(patch ?? {}),
             push: ((href: Parameters<RouterLike['push']>[0], options?: Parameters<RouterLike['push']>[1]) => {
+                const { hostDraftId: currentHostDraftId, ordinaryDraft: isOrdinaryDraft } = hostDraftRef.current;
+                if (currentHostDraftId && (docked || !presentsInPlace)) {
+                    let pickerHref: HrefObject | string = href;
+                    let isPicker = false;
+                    if (typeof href === 'object' && isNewSessionPickerSubflowPath(href.pathname)) {
+                        isPicker = true;
+                        if (!docked) router.setParams({ newSessionHostDraftId: currentHostDraftId });
+                        pickerHref = { pathname: href.pathname, params: { ...href.params, newSessionHostDraftId: currentHostDraftId } };
+                    }
+                    // A picker opens inside the pane that holds the page whose composer opened it, docked or inline, so its
+                    // return steps that pane back to that composer with the choice applied (UI refinements rulings
+                    // 2026-11-13 14:10Z, 15:07Z). Without a workspace pane the route is unchanged; only this host's
+                    // picker-return marker is added.
+                    const pane = isPicker ? readOriginPaneNavigation(workspace) : null;
+                    // Home's ordinary composer leaves with its pane; its next mount resumes this draft for the return.
+                    if (pane && !docked && isOrdinaryDraft) noteOrdinaryNewSessionPickerOrigin(currentHostDraftId);
+                    if (pane) pane.push(pickerHref as Parameters<RouterLike['push']>[0]);
+                    else router.push(pickerHref as Parameters<RouterLike['push']>[0], options);
+                    return;
+                }
                 // Preflight machine links must not navigate an in-place chat into the app shell.
                 if (!presentsInPlace) router.push(href, options);
             }) as RouterLike['push'],
-            replace: ((href: Parameters<RouterLike['push']>[0], options?: Parameters<RouterLike['push']>[1]) => {
-                if (!presentsInPlace) router.push(href, options);
-                onHandedOff(href);
+            replace: ((href: Parameters<RouterLike['push']>[0], options?: Parameters<RouterLike['push']>[1] & Readonly<{ opensDestination?: boolean }>) => {
+                const opened = !presentsInPlace || options?.opensDestination === true;
+                if (opened) router.push(href, options);
+                onHandedOff(href, { opened });
             }) as RouterLike['replace'],
         } as RouterLike;
         const embeddedNavigation = {
@@ -209,7 +313,7 @@ export function useNewSessionHostNavigation(): Readonly<{
             navigation: embeddedNavigation,
             openDraft: (entry: NewSessionHostDraftEntry) => openHostDraft(entry),
         };
-    }, [navigation, onHandedOff, openHostDraft, presentsInPlace, router, setParams]);
+    }, [docked, navigation, onHandedOff, openHostDraft, presentsInPlace, router, setParams, workspace]);
 }
 
 /** Applies a `router.setParams`-style patch: `undefined` removes a key. */

@@ -19,7 +19,8 @@ import {
     WIDGET_MENU_MAX_HEIGHT_PX,
 } from '@/components/widgets/frame/widgetFrameMenu';
 
-import { homeHubSectionTitle, isHomeHubCardSection } from '../homeHubSections';
+import { isHomeHubCardSection } from './homeHubLayout';
+import { homeHubSectionTitle } from '../homeHubSectionTitles';
 import type { HomeHubSection } from './homeHubLayout';
 import type { HomeHubLayout } from './useHomeHubLayout';
 import { normalizeWidgetSizeForSurfaceV1, resolveWidgetSizeChoicesV1 } from '@happier-dev/protocol/widgets';
@@ -30,14 +31,15 @@ const ALWAYS_OVERFLOW = Number.POSITIVE_INFINITY;
 
 /**
  * A home section's "⋯": open a widget's page, hide or remove the section, move it, or customize
- * the whole home. With a fine pointer it appears while the section is hovered or the menu has
- * keyboard focus; touch always shows it.
+ * the whole home. In a widget frame the frame shows it (a card always; a plain section on hover or focus);
+ * a frameless built-in shows it while hovered or focused with a fine pointer, and always on touch.
  */
 export function HubSectionMenu(props: Readonly<{
     section: HomeHubSection<WidgetCandidate>;
     index: number;
     layout: HomeHubLayout;
-    hovered: boolean;
+    /** A frameless built-in's row is hovered (its only reveal); a framed section's frame decides. */
+    hovered?: boolean;
     onCustomize: () => void;
     /** A widget whose plugin has one page opens it from here. */
     onOpen?: () => void;
@@ -47,6 +49,8 @@ export function HubSectionMenu(props: Readonly<{
     anchorRef?: React.RefObject<View | null>;
     /** Renames this copy in place (lab dbind E): optional, its binding already names it. */
     onRename?: () => void;
+    /** An HTML copy's Network access… (the Board's panel). */
+    onNetwork?: () => void;
     /** About this widget, for a copy of one of the Account's own widgets (lab dagent G2). */
     onAbout?: () => void;
     onAddTo?: () => void;
@@ -55,19 +59,24 @@ export function HubSectionMenu(props: Readonly<{
      * Remove takes the widget off Home rather than hiding a section.
      */
     inGroup?: Readonly<{ index: number; count: number; onMove: (delta: -1 | 1) => void }>;
-    /** Move to group / Remove from group / Ungroup, or Group with… (`buildWidgetGroupMembershipActions`). */
-    groupActions?: readonly ItemAction[];
+    /**
+     * Move to group / Remove from group / Ungroup, or Group with… (`buildWidgetGroupMembershipActions`). Produced only
+     * when the menu opens: they walk the whole layout and fit each group.
+     */
+    groupActions?: () => readonly ItemAction[];
     /** Inside a half group: the sizes it cannot take there, and why. */
     sizeLimit?: WidgetSizeControl['unavailable'];
 }>) {
-    // The shared reveal owner fades the ⋯ in, and shows it by itself while it has keyboard focus.
-    const revealed = useWidgetMenuAlwaysShown() || props.hovered;
     const { section, layout } = props;
+    // A section drawn in the widget frame leaves its ⋯ to the frame (card: shown; plain: rests unseen on a hover
+    // pointer). Only a frameless built-in (Attention, Setup) reveals it here: with the hovered row, on touch, or on focus.
+    const framed = isHomeHubCardSection(section);
+    const revealed = useWidgetMenuAlwaysShown() || props.hovered === true;
     const title = homeHubSectionTitle(section);
     const surfaceDefault = useWidgetFrameSurfaceDefault('home');
     // Menu events consume rejection; the layout queue retains the failed intent for Customize's Retry.
     // Only sections drawn in the widget frame have a frame to show or hide.
-    const frameActions = isHomeHubCardSection(section) && !props.inGroup
+    const frameActions = framed && !props.inGroup
         ? buildWidgetFrameStyleActions({
             placement: 'home',
             surfaceDefault,
@@ -85,13 +94,7 @@ export function HubSectionMenu(props: Readonly<{
         ...(props.sizeLimit ? { unavailable: props.sizeLimit } : {}),
     } : undefined;
 
-    return (
-        <View
-            ref={props.anchorRef}
-            collapsable={false}
-            testID={`home-hub.${section.id}.menu`}
-        >
-            <RowActionRevealSlot revealed={revealed}>
+    const actions = (
             <ItemRowActions
                 title={title}
                 compactThreshold={ALWAYS_OVERFLOW}
@@ -99,11 +102,18 @@ export function HubSectionMenu(props: Readonly<{
                 // Every entry of a grouped widget's menu shows at once; nothing is cut at the menu's foot.
                 overflowMaxHeightCap={WIDGET_MENU_MAX_HEIGHT_PX}
                 overflowTriggerTestID={`home-hub.${section.id}.menuTrigger`}
-                overflowTriggerAccessibilityLabel={`${section.kind === 'widget' ? t('widgetAdd.widgetOptions') : t('settingsOverview.homeSectionOptions')}: ${title}`}
+                {...(section.kind !== 'widget' ? {
+                    overflowTriggerAccessibilityLabel: `${t('settingsOverview.homeSectionOptions')}: ${title}`,
+                } : {})}
                 onOverflowTriggerKeyDown={key => stepWidgetSizeControl(sizeControl, key)}
                 renderOverflowSection={({ id }) => renderWidgetSizeMenuSection(sizeControl, id, `home-hub.${section.id}.size`)}
-                actions={orderWidgetMenu({
-                    instance: buildWidgetInstanceActions({ editInputs: props.editInputs, onRename: props.onRename }),
+                actions={orderWidgetMenu(menuParts([]))}
+                openActions={props.groupActions ? () => orderWidgetMenu(menuParts(props.groupActions?.() ?? [])) : undefined}
+            />
+    );
+    function menuParts(groupActions: readonly ItemAction[]): Parameters<typeof orderWidgetMenu>[0] {
+        return {
+                    instance: buildWidgetInstanceActions({ editInputs: props.editInputs, onRename: props.onRename, onNetwork: props.onNetwork }),
                     size: buildWidgetSizeActions(sizeControl),
                     frame: frameActions,
                     move: [
@@ -112,7 +122,7 @@ export function HubSectionMenu(props: Readonly<{
                             count: layout.sections.length,
                             onMove: (delta) => { void layout.move(section.id, delta).catch(() => {}); },
                         })),
-                        ...(props.groupActions ?? []),
+                        ...groupActions,
                     ],
                     definition: buildWidgetDefinitionActions({ onAbout: props.onAbout, onAddTo: props.onAddTo }),
                     surface: [
@@ -127,9 +137,15 @@ export function HubSectionMenu(props: Readonly<{
                         icon: 'eye-slash' as const,
                         onPress: () => { void (section.kind === 'widget' ? layout.remove(section.id) : layout.setHidden(section.id, true)).catch(() => {}); },
                     }] : [],
-                })}
-            />
-            </RowActionRevealSlot>
+        };
+    }
+    return (
+        <View
+            ref={props.anchorRef}
+            collapsable={false}
+            testID={`home-hub.${section.id}.menu`}
+        >
+            {framed ? actions : <RowActionRevealSlot revealed={revealed}>{actions}</RowActionRevealSlot>}
         </View>
     );
 }

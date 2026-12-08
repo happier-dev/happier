@@ -1,0 +1,833 @@
+import * as React from 'react';
+import { UI_DATABASE_NAVIGATE_ACTION_ID_V1 } from '@happier-dev/database-protocol';
+import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
+import type {
+    DatabaseCellV1,
+    DatabaseIncomingForeignKeyV1,
+    DatabaseNamedCellV1,
+    DatabaseRelationV1,
+    DatabaseValueV1,
+} from '@happier-dev/plugin-sdk/database';
+import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
+import {
+  Action,
+  Button,
+  CodeBlock,
+  ContentInset,
+  EmptyState,
+  ErrorState,
+  Heading,
+  IconButton,
+  Icon,
+  Item,
+  ItemGroup,
+  Row,
+  ScrollArea,
+  Stack,
+  Text,
+  TextField,
+  useExecutePluginAction,
+  usePluginTranslation,
+  useSurfaceContext,
+  type PluginTranslate,
+} from '@happier-dev/plugin-ui';
+import {
+  Collection,
+  useHappierCollection,
+  useListMultiSelectionController,
+  usePluginUiFocusTarget,
+  type CollectionTableCell,
+  type CollectionTableColumnResize,
+} from '@happier-dev/plugin-ui/components';
+import {
+  WorkbenchProvider,
+  useRelationPage,
+  useWorkbenchCellState,
+  useWorkbenchColumnWidths,
+  useWorkbenchDraft,
+  useWorkbenchInstance,
+  useWorkbenchLocation,
+  useWorkbenchStagedCell,
+} from '../hooks.js';
+import { sameWorkbenchRowQuery } from '../location.js';
+import type { WorkbenchChange, WorkbenchLocation } from '../models.js';
+import { CellText, presentCell } from './cells.js';
+import { gridRowKey, isIdentifierColumn, namingColumnIndex, useGridAnatomy } from './grid.js';
+import { NewRow } from './NewRow.js';
+import { RelationHeader } from './RelationHeader.js';
+import { RowFilters } from './RowFilters.js';
+import { RowsExportSelectionBar, RowsExportTrigger, useRowsExportController } from './RowsExport.js';
+import { formatCount } from './sizes.js';
+import { databaseWriteAccessReason } from './databaseAccessCopy.js';
+import { useWorkbenchReadRecovery, workbenchReadRefusalCode } from './readRecovery.js';
+
+type PageColumn = ReturnType<typeof useRelationPage>['columns'][number];
+type PageRow = ReturnType<typeof useRelationPage>['rows'][number];
+
+const EMPTY_SET: ReadonlySet<string> = new Set();
+const NO_UNIQUE: readonly string[] = [];
+const NO_INCOMING: readonly DatabaseIncomingForeignKeyV1[] = Object.freeze([]);
+const NO_PREVIOUS_PAGES: readonly WorkbenchLocation[] = Object.freeze([]);
+
+
+const StagedCell = React.memo(function StagedCell(
+  props: Readonly<{
+    reviewKey: string;
+    row: PageRow;
+    column: PageColumn;
+    index: number;
+    translate: PluginTranslate;
+  }>,
+) {
+  const { state, staged } = useWorkbenchStagedCell(props.reviewKey, props.row.rowKey, props.column.name);
+  if (state.kind === 'edited' || state.kind === 'inserted') {
+    const cell: DatabaseCellV1 | undefined =
+      staged?.kind === 'value' ? staged.cell : undefined;
+    return (
+      <Row gap="xsmall" align="center">
+        <Icon name="edit" tone="attention" size="small" />
+        {staged?.kind === 'default' ? (
+          <Text
+            value={props.translate('plugins.database.cell.default', 'default')}
+            tone="muted"
+            variant="code"
+          />
+        ) : (
+          <CellText cell={cell} translate={props.translate} identifier={isIdentifierColumn(props.column)} />
+        )}
+      </Row>
+    );
+  }
+  const cell = props.row.cells[props.index];
+  if (state.kind === 'removed')
+    return (
+      <Text
+        value={presentCell(cell, props.translate).text}
+        tone="danger"
+        numberOfLines={1}
+      />
+    );
+  return <CellText cell={cell} translate={props.translate} identifier={isIdentifierColumn(props.column)} />;
+});
+
+/** The row pane: every column, so nothing the table drops is out of reach; editable cells stage locally. */
+function RowDetail(
+  props: Readonly<{
+    row: PageRow;
+    columns: readonly PageColumn[];
+    relation: DatabaseRelationV1;
+    editable: boolean;
+    editCell: CollectionTableCell | null;
+    reason?: string;
+    tools: ValueTools;
+    /** The other tables whose rows point at this table (D41). */
+    incoming: readonly DatabaseIncomingForeignKeyV1[];
+    /** The columns a unique index makes a row's name. */
+    uniqueColumns: readonly string[];
+    /** Beside the table the pane draws its own identity and Close; pushed or in the host pane the band does. */
+    inlineHeader: Readonly<{ onClose: () => void }> | null;
+  }>,
+) {
+  const translate = usePluginTranslation();
+  const instance = useWorkbenchInstance();
+  const location = useWorkbenchLocation();
+  const draft = useWorkbenchDraft(instance);
+  const identity = props.row.identity;
+  const identityLine = rowIdentity(props.row, props.columns, props.uniqueColumns, props.relation, translate);
+  // Review names a staged row by its key, then its name ("id 1002 · INV-2026-04812", lab dbEdit-review).
+  const label = identityLine.reviewLabel;
+  const stage = React.useCallback(
+    (column: string, value: DatabaseValueV1 | null) => {
+      if (!identity) return;
+      const base = {
+        targetKey: location.targetKey,
+        relation: props.relation,
+        rowKey: props.row.rowKey,
+        label,
+      };
+      const held = instance.drafts.get(instance.draftKey(base));
+      const previous = held?.change.kind === 'update' ? held.change : undefined;
+      const original =
+        props.row.cells[
+          props.columns.findIndex((candidate) => candidate.name === column)
+        ];
+      const values = [
+        ...(previous?.values.filter((item) => item.column !== column) ?? []),
+        ...(value
+          ? [{ column, value: { kind: 'value' as const, cell: value } }]
+          : []),
+      ];
+      if (values.length === 0) {
+        draft.takeBack(base);
+        return;
+      }
+      const originals: DatabaseNamedCellV1[] = [
+        ...(previous?.original.filter((item) => item.column !== column) ?? []),
+        ...(original && original.type !== 'partial'
+          ? [{ column, value: original }]
+          : []),
+      ];
+      const change: WorkbenchChange = {
+        ...base,
+        change: {
+          kind: 'update',
+          key: identity.key,
+          values,
+          original: originals,
+        },
+      };
+      draft.stage(change);
+    },
+    [
+      draft,
+      identity,
+      instance,
+      label,
+      location.targetKey,
+      props.columns,
+      props.relation,
+      props.row,
+    ],
+  );
+  const remove = React.useCallback(() => {
+    if (!identity) return;
+    draft.stage({
+      targetKey: location.targetKey,
+      relation: props.relation,
+      rowKey: props.row.rowKey,
+      label,
+      change: { kind: 'delete', key: identity.key },
+    });
+  }, [
+    draft,
+    identity,
+    label,
+    location.targetKey,
+    props.relation,
+    props.row.rowKey,
+  ]);
+  // The row's name and Close stay put; its fields scroll under them, so a long row (its JSON last) is always reachable.
+  return (
+    <Stack gap="medium" grow>
+      {props.inlineHeader ? (
+        <Row gap="small" align="center">
+          <Stack grow gap="xsmall">
+            <Heading level={2} value={identityLine.title} />
+            <Text variant="meta" tone="secondary" value={identityLine.subtitle} numberOfLines={1} />
+          </Stack>
+          <IconButton
+            accessibilityLabel={translate('plugins.database.row.close', 'Close row')}
+            icon={<Icon name="close" tone="secondary" />}
+            onPress={props.inlineHeader.onClose}
+          />
+        </Row>
+      ) : null}
+      <ScrollArea>
+      <Stack gap="medium">
+      <ItemGroup surface="sheet">
+        {props.columns.map((column, index) => (
+          <RowField
+            key={column.name}
+            column={column}
+            cell={props.row.cells[index]}
+            editable={props.editable && identity !== undefined}
+            editRequest={props.editCell?.rowKey === props.row.rowKey &&
+              (props.editCell.columnKey ?? props.columns[0]?.name) === column.name ? props.editCell : null}
+            rowKey={props.row.rowKey}
+            onStage={stage}
+            translate={translate}
+            tools={props.tools}
+            foreignKey={column.foreignKey}
+          />
+        ))}
+      </ItemGroup>
+      <ReferencedBy rowKey={props.row.rowKey} incoming={props.incoming} tools={props.tools} />
+      {props.editable && identity ? (
+        <Row gap="small">
+          <Button
+            variant="destructive"
+            size="small"
+            title={translate('plugins.database.row.delete', 'Delete row')}
+            onPress={remove}
+          />
+        </Row>
+      ) : (
+        <Text
+          tone="secondary"
+          variant="meta"
+          value={
+            props.reason ??
+            (identity
+              ? translate(
+                  'plugins.database.access.readOnly',
+                  'Read only',
+                )
+              : translate(
+                  'plugins.database.row.noKey',
+                  'This table has no primary key, so its rows can’t be edited here.',
+                ))
+          }
+        />
+      )}
+      </Stack>
+      </ScrollArea>
+    </Stack>
+  );
+}
+
+type ForeignKey = NonNullable<PageColumn['foreignKey']>;
+/** What the row pane can do with a loaded value: the page's own producers (D27 #3, #7). */
+type ValueTools = Readonly<{
+  inspectJson: (rowKey: string, column: string) => Promise<JsonCellInspection>;
+  openReference: (rowKey: string, constraintName: string) => void;
+  /** The rows of another table that point at this row (D41): opened through the same location and Back. */
+  openIncoming: (rowKey: string, reference: DatabaseIncomingForeignKeyV1) => void;
+}>;
+type JsonCellInspection = Awaited<ReturnType<NonNullable<ReturnType<typeof useRelationPage>['inspectJson']>>>;
+
+/**
+ * A JSON value, shown once and formatted: the pane reads the whole value as it opens (a value the database cut is read
+ * to its end first) and shows the loaded text in the same block until then (D27 #7).
+ */
+function JsonValue(
+  props: Readonly<{ rowKey: string; column: string; loaded: string; tools: ValueTools; translate: PluginTranslate }>,
+) {
+  const { inspectJson } = props.tools;
+  const [shown, setShown] = React.useState<JsonCellInspection | null>(null);
+  React.useEffect(() => {
+    let live = true;
+    inspectJson(props.rowKey, props.column).then(
+      (result) => { if (live) setShown(result); },
+      () => { if (live) setShown({ status: 'unavailable', reason: 'not_json' }); },
+    );
+    return () => { live = false; };
+  }, [inspectJson, props.rowKey, props.column]);
+  const note = shown === null || shown.status === 'complete' ? null
+    : shown.status === 'incomplete'
+      ? props.translate('plugins.database.row.jsonIncomplete', 'The whole value couldn’t be read, so it isn’t formatted.')
+      : props.translate('plugins.database.row.jsonInvalid', 'This value isn’t valid JSON.');
+  return (
+    <Stack gap="xsmall">
+      <CodeBlock
+        code={shown?.status === 'complete' ? shown.formatted : props.loaded}
+        language="json"
+        copyLabel={props.translate('plugins.database.row.copyValue', 'Copy value')}
+      />
+      {note ? <Text tone="secondary" variant="meta" value={note} /> : null}
+    </Stack>
+  );
+}
+
+/** One reference per pointing table, the first in catalogue order. */
+function firstPerTable(incoming: readonly DatabaseIncomingForeignKeyV1[]): readonly DatabaseIncomingForeignKeyV1[] {
+  const seen = new Set<string>();
+  return incoming.filter((reference) => {
+    const table = `${reference.source.schema}.${reference.source.name}`;
+    if (seen.has(table)) return false;
+    seen.add(table);
+    return true;
+  });
+}
+
+/**
+ * "Referenced by" (lab longValue): each table whose rows point at this row, one press from those rows, filtered to
+ * this row's key by the existing rows read. No counts (D41): naming a table costs nothing, counting it would.
+ */
+function ReferencedBy(props: Readonly<{ rowKey: string; incoming: readonly DatabaseIncomingForeignKeyV1[]; tools: ValueTools }>) {
+  const translate = usePluginTranslation();
+  if (props.incoming.length === 0) return null;
+  const counts = new Map<string, number>();
+  const tables = props.incoming.map((reference) => {
+    const table = `${reference.source.schema}.${reference.source.name}`;
+    counts.set(table, (counts.get(table) ?? 0) + 1);
+    return table;
+  });
+  return (
+    <ItemGroup title={translate('plugins.database.row.referencedBy', 'Referenced by')}>
+      {props.incoming.map((reference, index) => (
+        <Item
+          key={`${tables[index]}:${reference.name}`}
+          title={reference.source.name}
+          identifier
+          icon={<Icon name="table" tone="secondary" />}
+          // Two references from one table say which columns each follows.
+          {...((counts.get(tables[index]!) ?? 0) > 1
+            ? { subtitle: translate('plugins.database.row.referencedVia', 'by {columns}', { columns: reference.sourceColumns.join(', ') }) }
+            : {})}
+          showChevron
+          accessibilityLabel={translate('plugins.database.row.openIncoming', 'Open {table} rows that point here', { table: reference.source.name })}
+          onPress={() => props.tools.openIncoming(props.rowKey, reference)}
+        />
+      ))}
+    </ItemGroup>
+  );
+}
+
+/**
+ * A value longer than this, or on several lines, reads beneath its name rather than beside it: beside, it would
+ * share a 320 pt pane with a name like `amount_cents` (a timestamp with its zone already doesn't fit).
+ */
+const INLINE_VALUE_MAX_CHARACTERS = 20;
+/** Text this long says its length on the name's line (lab longValue "78 characters"). */
+const LONG_TEXT_CHARACTERS = 40;
+
+/**
+ * What the pane names the open row by (lab longValue): the worded value that tells it apart, a text column a unique
+ * index covers, then where it lives and its key. Without one (a status tells no row apart) the key names it.
+ */
+function rowIdentity(
+  row: PageRow,
+  columns: readonly PageColumn[],
+  uniqueColumns: readonly string[],
+  relation: DatabaseRelationV1,
+  translate: PluginTranslate,
+): Readonly<{ title: string; subtitle: string; reviewLabel: string }> {
+  // A key names its row: digits ungrouped, as the table shows it.
+  const key = row.identity?.key.map((cell) => `${cell.column} ${presentCell(cell.value, translate, { identifier: true }).text}`).join(' · ');
+  const naming = namingColumnIndex(columns, uniqueColumns);
+  const named = naming >= 0 && row.cells[naming]?.type === 'text' ? naming : -1;
+  const title = named >= 0 ? presentCell(row.cells[named], translate).text : key ?? row.rowKey;
+  return { title, subtitle: [relation.name, named >= 0 ? key : null].filter(Boolean).join(' · '),
+    reviewLabel: [key ?? row.rowKey, named >= 0 ? title : null].filter(Boolean).join(' · ') };
+}
+
+function isTextEditorCell(column: PageColumn | undefined, cell: DatabaseCellV1 | undefined): boolean {
+  return column?.kind === 'text' && (cell?.type === 'text' || cell?.type === 'null');
+}
+
+function RowField(
+  props: Readonly<{
+    column: PageColumn;
+    cell: DatabaseCellV1 | undefined;
+    editable: boolean;
+    editRequest: CollectionTableCell | null;
+    rowKey: string;
+    onStage: (column: string, value: DatabaseValueV1 | null) => void;
+    translate: PluginTranslate;
+    tools: ValueTools;
+    foreignKey: ForeignKey | undefined;
+  }>,
+) {
+  const state = useWorkbenchCellState(props.rowKey, props.column.name);
+  const shown = presentCell(props.cell, props.translate, { identifier: isIdentifierColumn(props.column) });
+  // Text-like values edit in place; other kinds, cut values and binary stay read-only here.
+  const textual = props.editable && isTextEditorCell(props.column, props.cell);
+  const focusTarget = usePluginUiFocusTarget();
+  React.useLayoutEffect(() => {
+    if (textual && props.editRequest !== null) focusTarget.focus();
+  }, [focusTarget, props.editRequest, textual]);
+  const [value, setValue] = React.useState(
+    props.cell?.type === 'text' ? props.cell.value : '',
+  );
+  // The name leads; its type (and whether it is the key, or where it points) is the quiet line under it, the value
+  // stands beside it or, when long, beneath (lab dbBrowse/longValue).
+  const reference = props.foreignKey && props.cell?.type !== 'null' ? props.foreignKey : undefined;
+  const typeLine = [
+    props.column.typeLabel,
+    props.column.primaryKey ? props.translate('plugins.database.column.key', 'key') : null,
+  ].filter(Boolean).join(' · ') + (reference ? ` → ${reference.table}` : '');
+  const text = shown.incomplete ? `${shown.text}…` : shown.text;
+  if (!textual || props.column.primaryKey) {
+    const json = props.column.kind === 'json' && props.cell?.type !== 'null';
+    if (reference) {
+      return (
+        <Item
+          title={props.column.name}
+          subtitle={typeLine}
+          accessory={
+            // The value is the way to the row it names (D27 #3): accent ink and the destination arrow, as the
+            // grid header marks a reference column.
+            <Button
+              variant="plain"
+              size="small"
+              accessibilityLabel={props.translate('plugins.database.row.openReferenceValue', 'Open {value} in {table}', { value: text, table: reference.table })}
+              onPress={() => props.tools.openReference(props.rowKey, reference.name)}
+            >
+              <Row gap="xsmall" align="center">
+                <Text value={text} tone="info" numberOfLines={1} />
+                <Icon name="external" size="small" tone="info" />
+              </Row>
+            </Button>
+          }
+        />
+      );
+    }
+    // One rule places a value: beside its name while it is short, otherwise beneath, with the type kept under the
+    // name. The row never measures its way into a third order (name, value, type).
+    const beneath = json || text.length > INLINE_VALUE_MAX_CHARACTERS || text.includes('\n');
+    if (beneath) {
+      return (
+        <Item
+          title={props.column.name}
+          subtitle={typeLine}
+          {...(props.column.kind === 'text' && text.length > LONG_TEXT_CHARACTERS ? {
+            detail: props.translate('plugins.database.row.characters', '{count} characters', { count: String(text.length) }),
+          } : {})}
+          accessoryBelow
+          accessory={json ? (
+            <JsonValue rowKey={props.rowKey} column={props.column.name} loaded={text} tools={props.tools} translate={props.translate} />
+          ) : <Text value={text} />}
+        />
+      );
+    }
+    return (
+      <Item
+        title={props.column.name}
+        subtitle={typeLine}
+        detail={text}
+        detailTone={shown.tone === 'muted' ? 'muted' : 'neutral'}
+      />
+    );
+  }
+  return (
+    <Item
+      title={props.column.name}
+      subtitle={typeLine}
+      {...(state.kind === 'edited' ? { detail: props.translate('plugins.database.cell.edited', 'Edited'), detailTone: 'attention' as const } : {})}
+      accessoryBelow
+      accessory={
+        <Stack gap="small">
+          <TextField
+            label={props.column.name}
+            focusTarget={focusTarget}
+            value={value}
+            onChange={setValue}
+            autoCorrect={false}
+            autoCapitalize="none"
+            onSubmitEditing={() =>
+              props.onStage(
+                props.column.name,
+                value === (props.cell?.type === 'text' ? props.cell.value : '') &&
+                  props.cell?.type !== 'null'
+                  ? null
+                  : { type: 'text', value },
+              )
+            }
+          />
+          {reference ? (
+            <Button
+              variant="plain"
+              size="small"
+              title={props.translate('plugins.database.row.openReference', 'Open in {table}', { table: reference.table })}
+              onPress={() => props.tools.openReference(props.rowKey, reference.name)}
+            />
+          ) : null}
+        </Stack>
+      }
+    />
+  );
+}
+
+/** The relation's rows: a table with every column a field, the row pane holding all of them. */
+export function RelationData(
+  props: Readonly<{ relation: DatabaseRelationV1 }>,
+) {
+  const translate = usePluginTranslation();
+  const { mountId } = useSurfaceContext();
+  const navigate = useExecutePluginAction(databaseActionLocalIdV1(UI_DATABASE_NAVIGATE_ACTION_ID_V1));
+  const instance = useWorkbenchInstance();
+  const location = useWorkbenchLocation();
+  const page = useRelationPage(location);
+  const recovery = useWorkbenchReadRecovery(instance.target(location.targetKey).target, workbenchReadRefusalCode(page.error), page.refresh);
+  const [openKey, setOpenKey] = React.useState<string | null>(null);
+  const [selectedCell, setSelectedCell] = React.useState<CollectionTableCell | null>(null);
+  const [editCell, setEditCell] = React.useState<CollectionTableCell | null>(null);
+  const openRow = React.useCallback((key: string | null) => {
+    setEditCell(null);
+    setOpenKey(key);
+  }, []);
+  const rowsByKey = React.useMemo(() => new Map(page.rows.map(row => [row.rowKey, row] as const)), [page.rows]);
+  const columnIndexByName = React.useMemo(() => {
+    const map = new Map<string, number>();
+    for (let index = 0; index < page.columns.length; index += 1) {
+      const name = page.columns[index]!.name;
+      if (!map.has(name)) map.set(name, index);
+    }
+    return map;
+  }, [page.columns]);
+  const reviewKey = React.useMemo(
+    () => instance.reviewKey({ targetKey: location.targetKey, relation: props.relation }),
+    [instance, location.targetKey, props.relation],
+  );
+  const editSelectedCell = React.useCallback(({ rowKey, columnKey }: CollectionTableCell) => {
+    if (!page.capabilities.edit) return false;
+    const row = rowsByKey.get(rowKey);
+    const index = columnKey === null ? 0 : (columnIndexByName.get(columnKey) ?? -1);
+    if (row?.identity === undefined || !isTextEditorCell(page.columns[index], row.cells[index])) return false;
+    setEditCell({ rowKey, columnKey });
+    setOpenKey(rowKey);
+    return true;
+  }, [page.capabilities.edit, page.columns, rowsByKey, columnIndexByName]);
+  const columnWidths = useWorkbenchColumnWidths(props.relation);
+  const widthMap = React.useMemo(() => {
+    const widths = new Map<string | null, number>();
+    page.columns.forEach((column, index) => {
+      const width = columnWidths.widths[column.name];
+      if (typeof width === 'number') widths.set(index === 0 ? null : column.name, width);
+    });
+    return widths;
+  }, [columnWidths.widths, page.columns]);
+  const resizeColumn = React.useCallback(({ columnKey, width }: CollectionTableColumnResize) => {
+    const column = columnKey ?? page.columns[0]?.name;
+    if (column !== undefined) columnWidths.commit(column, width);
+  }, [columnWidths.commit, page.columns]);
+  const [pageHistory, setPageHistory] = React.useState(NO_PREVIOUS_PAGES);
+  const priorPage = pageHistory.at(-1);
+  const previous = priorPage && sameWorkbenchRowQuery(priorPage, location) ? pageHistory : NO_PREVIOUS_PAGES;
+  const renderCell = React.useCallback((row: PageRow, column: PageColumn, index: number) => (
+    <StagedCell reviewKey={reviewKey} row={row} column={column} index={index} translate={translate} />
+  ), [reviewKey, translate]);
+  const anatomy = useGridAnatomy<PageRow, PageColumn>(page.columns, translate, renderCell, true,
+    { rows: page.rows, uniqueColumns: page.uniqueColumns ?? NO_UNIQUE }, 'database-data-row');
+  const tools = React.useMemo<ValueTools>(() => ({
+    inspectJson: async (rowKey, column) => {
+      if (!page.inspectJson) throw new Error('Rows are not loaded');
+      return page.inspectJson(rowKey, column);
+    },
+    openReference: (rowKey, constraintName) => {
+      const target = page.foreignKey?.(rowKey, constraintName);
+      if (target?.status === 'ready') void location.navigate(target.location);
+    },
+    openIncoming: (rowKey, reference) => {
+      const target = page.incomingForeignKey?.(rowKey, reference);
+      if (target?.status === 'ready') void location.navigate(target.location);
+    },
+  }), [location, page]);
+  const model = useHappierCollection({
+    items: page.rows,
+    keyOf: gridRowKey,
+    openKey,
+    onOpenChange: openRow,
+  });
+  // D27 #8: rows chosen for export; the List owns which loaded rows can be chosen.
+  const selection = useListMultiSelectionController({
+    scopeKey: `${props.relation.schema}.${props.relation.name}:${location.page.offset}`,
+    rows: 'collection',
+  });
+  const exportController = useRowsExportController();
+  const sortKey = location.sort[0];
+  const sort = React.useMemo(
+    () => ({
+      key: sortKey?.column ?? '',
+      direction:
+        sortKey?.direction === 'desc'
+          ? ('descending' as const)
+          : ('ascending' as const),
+      onChange: (column: string) => {
+        const direction =
+          sortKey?.column === column && sortKey.direction === 'asc'
+            ? ('desc' as const)
+            : ('asc' as const);
+        void location.navigate({ sort: [{ column, direction }] });
+      },
+    }),
+    [location, sortKey],
+  );
+  const completeness = 'completeness' in page ? page.completeness : undefined;
+  const next = React.useCallback(() => {
+    const continuation =
+      completeness && !completeness.complete && (completeness.continuation?.kind === 'keyset' || completeness.continuation?.kind === 'offset')
+        ? completeness.continuation
+        : undefined;
+    if (!continuation) return;
+    setPageHistory([...previous, location]);
+    void location.navigate({
+      page: {
+        rows: location.page.rows,
+        offset: location.page.offset + page.rows.length,
+        continuation,
+      },
+    });
+  }, [completeness, location, page.rows.length, previous]);
+  const back = React.useCallback(() => {
+    const last = previous[previous.length - 1];
+    if (!last) return;
+    setPageHistory(previous.slice(0, -1));
+    void location.navigate({ page: last.page });
+  }, [location, previous]);
+  if (page.status === 'unavailable') {
+    return (
+      <Stack gap="medium">
+        <RelationHeader targetKey={location.targetKey} />
+        {recovery.render({ size: 'pane' }) ?? <ErrorState
+        kind="unavailable"
+        title={translate('plugins.database.rows.failed', 'Couldn’t read {relation}', { relation: props.relation.name })}
+        details={page.error instanceof Error ? page.error.message : undefined}
+        onRetry={page.refresh}
+        retryLabel={translate('plugins.database.retry', 'Try again')}
+        />}
+      </Stack>
+    );
+  }
+  const open = openKey
+    ? rowsByKey.get(openKey)
+    : undefined;
+  const closeRow = () => openRow(null);
+  // Pushed (a phone) or in the host pane, the band names the row; beside the table the pane names it itself.
+  const detailHeader = (key: string) => {
+    const row = rowsByKey.get(key);
+    if (!row) return { title: key };
+    const { title, subtitle } = rowIdentity(row, page.columns, page.uniqueColumns ?? NO_UNIQUE, props.relation, translate);
+    return { title, subtitle };
+  };
+  const first = location.page.offset + 1;
+  const shownTo = location.page.offset + page.rows.length;
+  const total = page.page.approxTotal;
+  const footer = (
+    <Row gap="small" align="center" justify="space-between">
+      <Text
+        tone="secondary"
+        variant="meta"
+        value={
+          page.rows.length === 0
+            ? ''
+            : total === '1'
+              ? translate('plugins.database.rows.rangeOne', '1 row')
+              : total
+              ? translate(
+                  'plugins.database.rows.range',
+                  '{total} rows · showing {from}–{to}',
+                  { total: formatCount(total, { approximate: true, full: true }) ?? total, from: String(first), to: String(shownTo) },
+                )
+              : translate(
+                  'plugins.database.rows.rangeOpen',
+                  'Showing {from}–{to}',
+                  { from: String(first), to: String(shownTo) },
+                )
+        }
+      />
+      <Row gap="small" align="center">
+      {/* One row on screen (a reference opened here): one "Referenced by" with each pointing table, at the footer's
+          end before the pager (lab dbBrowse/fk). A table that points twice is named once; the row pane offers both. */}
+      {page.rows.length === 1 && (page.incomingForeignKeys?.length ?? 0) > 0 ? (
+        <Row gap="xsmall" align="center">
+          <Icon name="forward" size="small" tone="secondary" />
+          <Text tone="secondary" variant="meta" value={translate('plugins.database.rows.referencedByLead', 'Referenced by')} />
+          {firstPerTable(page.incomingForeignKeys ?? NO_INCOMING).map((reference) => (
+            <Button
+              key={`${reference.source.schema}.${reference.source.name}`}
+              variant="plain"
+              size="small"
+              title={reference.source.name}
+              accessibilityLabel={translate('plugins.database.rows.openIncoming', 'Open {table} rows that point at this row', { table: reference.source.name })}
+              onPress={() => tools.openIncoming(page.rows[0]!.rowKey, reference)}
+            />
+          ))}
+        </Row>
+      ) : null}
+      {/* Paging says nothing about a table with no rows and nowhere to go back to. */}
+      {page.rows.length === 0 && previous.length === 0 ? null : <Row gap="xsmall">
+        <IconButton
+          accessibilityLabel={translate(
+            'plugins.database.rows.previous',
+            'Previous rows',
+          )}
+          icon={<Icon name="back" />}
+          disabled={previous.length === 0}
+          onPress={back}
+        />
+        <IconButton
+          accessibilityLabel={translate(
+            'plugins.database.rows.next',
+            'Next rows',
+          )}
+          icon={<Icon name="forward" />}
+          disabled={!page.page.hasNext}
+          onPress={next}
+        />
+      </Row>}
+      </Row>
+    </Row>
+  );
+  return (
+    <Collection
+      testID="database-data"
+      accessibilityLabel={props.relation.name}
+      model={model}
+      anatomy={anatomy}
+      presentation="table"
+      detail="auto"
+      detailOpenIntent="explicit"
+      sort={sort}
+      tableCells={{ selected: selectedCell, onSelect: setSelectedCell, onEdit: editSelectedCell }}
+      tableColumnSizing={{ widths: widthMap, onResizeEnd: resizeColumn }}
+      selection={{ multiple: { store: selection } }}
+      collapsedGroups={EMPTY_SET}
+      loading={page.status === 'loading' && page.rows.length === 0}
+      empty={
+        // One line under the columns, with its mark: a filter that matches nothing says so (lab dbBrowse/empty).
+        <EmptyState
+          layout="line"
+          icon="table"
+          title={location.conditions
+            ? translate('plugins.database.rows.noneMatch', 'No rows match this filter')
+            : translate('plugins.database.rows.empty', 'This table has no rows yet')}
+        />
+      }
+      header={
+        <RelationHeader
+          targetKey={location.targetKey}
+          filters={
+            <Stack gap="xsmall">
+              {page.status === 'stale' ? recovery.render({ size: 'pane' }) : null}
+              {mountId ? <RowFilters
+                columns={page.columns}
+                conditions={location.conditions}
+                onChange={(filters) => void navigate.execute(projectNativeJsonValueForTransport({
+                  address: { mountId }, mode: 'data', relation: props.relation,
+                  ...(filters ? { filters } : {}),
+                }))}
+              /> : null}
+              <Action.Failure execution={navigate.execution} />
+            </Stack>
+          }
+          trailing={
+            <Row gap="small">
+              {page.capabilities.insert && page.insertColumns ? (
+                <NewRow key={JSON.stringify([location.targetKey, props.relation])}
+                  columns={page.insertColumns} targetKey={location.targetKey} relation={props.relation} />
+              ) : null}
+              <RowsExportTrigger
+                controller={exportController}
+                page={page}
+                selection={selection}
+                filtered={location.conditions !== undefined}
+              />
+            </Row>
+          }
+        />
+      }
+      footer={
+        <Stack gap="small">
+          <RowsExportSelectionBar controller={exportController} page={page} />
+          {/* The page count and pager stand on the page's text edge with the toolbar above the rows. */}
+          <ContentInset>{footer}</ContentInset>
+        </Stack>
+      }
+      // Below a phone's widest page (430 px less its gutters) and in a narrow Session details pane, a row reads as a
+      // named record with its values in one line (lab dbBrowse/gridp); wider, the grid scrolls sideways.
+      minListWidth={400}
+      minDetailWidth={320}
+      preferredListRatio={0.66}
+      detailHeader={detailHeader}
+      renderDetail={(_key, detailContext) =>
+        open ? (
+          <WorkbenchProvider instance={instance}>
+            <RowDetail
+              row={open}
+              columns={page.columns}
+              relation={props.relation}
+              tools={tools}
+              incoming={page.incomingForeignKeys ?? NO_INCOMING}
+              uniqueColumns={page.uniqueColumns ?? NO_UNIQUE}
+              inlineHeader={detailContext.headerHosted ? null : { onClose: closeRow }}
+              editable={page.capabilities.edit}
+              editCell={editCell}
+              reason={databaseWriteAccessReason(translate, page.accessReason, page.environmentAccess) ?? page.capabilities.reason}
+            />
+          </WorkbenchProvider>
+        ) : null
+      }
+    />
+  );
+}

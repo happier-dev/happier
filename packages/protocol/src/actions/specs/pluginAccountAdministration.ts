@@ -1,6 +1,8 @@
+import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { PLUGIN_ACCOUNT_ADMINISTRATION_ACTION_IDS,
   PluginAccountAdministrationActionInputSchemas as inputs,
   PluginAccountAdministrationActionOutputSchemas as outputs } from '../pluginAccountAdministrationActionFamily.js';
+import { PLUGIN_PROJECT_SCOPE_SET_ACTION_ID } from '../pluginAccountAdministrationActionIds.js';
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';
 
 const titles = {
@@ -8,11 +10,15 @@ const titles = {
   'plugins.account.hosting.set': 'Set plugin Account hosting',
   'plugins.account.hosting.remove': 'Disable and remove hosted plugin artifacts',
   'plugins.account.cache.clear': 'Clear downloaded plugin artifacts on this device',
+  [PLUGIN_PROJECT_SCOPE_SET_ACTION_ID]: 'Set the Projects that can use a plugin',
 };
-export const PLUGIN_ACCOUNT_ADMINISTRATION_ACTION_SPECS = PLUGIN_ACCOUNT_ADMINISTRATION_ACTION_IDS.map((id): PreNormalizedActionSpec => ({
+function createPluginAccountAdministrationActionSpecs() {
+  return PLUGIN_ACCOUNT_ADMINISTRATION_ACTION_IDS.map((id): PreNormalizedActionSpec => ({
   id, title: titles[id], approval: { result: 'required' },
   ...(id === 'plugins.account.hosting.remove' ? { irreversible: true as const } : {}),
-  description: 'Use the answering app’s Account Availability selector, intent CAS, exact hosted artifact removal and device download cache owners.',
+  description: id === PLUGIN_PROJECT_SCOPE_SET_ACTION_ID
+    ? 'Set the plugin’s Project scope on your Account. Use null to allow every Project and supply the revision of the intent you are editing.'
+    : 'Use the answering app’s Account Availability selector, intent CAS, exact hosted artifact removal and device download cache owners.',
   safety: id === 'plugins.account.hosting.remove' ? 'danger' : 'safe',
   sideEffectClass: id === 'plugins.account.hosting.remove' ? 'danger' : 'write',
   requiredAuthority: 'account_automation', executionPlacement: 'client', placements: [],
@@ -27,5 +33,12 @@ export const PLUGIN_ACCOUNT_ADMINISTRATION_ACTION_SPECS = PLUGIN_ACCOUNT_ADMINIS
       { path: 'daemon', title: 'Exact candidate daemon source', widget: 'json' as const, required: false },
     ] : []),
     ...(id === 'plugins.account.hosting.set' ? [{ path: 'enabled', title: 'Enable Account hosting', widget: 'boolean' as const, required: true }] : []),
+    ...(id === PLUGIN_PROJECT_SCOPE_SET_ACTION_ID ? [
+      { path: 'projectScope', title: 'Project scope (null for all Projects)', widget: 'json' as const, required: true },
+      { path: 'expectedRevision', title: 'Current intent revision (null when no intent exists)', widget: 'json' as const, required: true },
+    ] : []),
   ] },
 }));
+}
+
+export const PLUGIN_ACCOUNT_ADMINISTRATION_ACTION_SPECS: ReturnType<typeof createPluginAccountAdministrationActionSpecs> = lazyActionSpecArray(createPluginAccountAdministrationActionSpecs);

@@ -1,4 +1,5 @@
-import { z } from 'zod/mini';
+import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
+import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { AutomationEligibleEventsCatalogV1Schema } from '../../daemon/automationEligibleEvents.js';
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';
@@ -16,7 +17,8 @@ export const WorkflowEventsListOutputV1Schema = lazyZodSchema(() => z.strictObje
 }));
 export type WorkflowEventsListOutputV1 = z.output<typeof WorkflowEventsListOutputV1Schema>;
 
-export const WORKFLOW_EVENT_CATALOG_ACTION_SPECS_V1 = [{
+function createWorkflowEventCatalogActionSpecsV1() {
+  return [{
   id: 'workflow.events.list', approval: {result: 'none'},
   title: 'List eligible workflow events',
   description: 'List eligible trigger events from the selected Machine\'s current Event declarations. Returns event ids, titles, supported observation transports and source setup Actions. Use these declarations to discover Event trigger types; runWhen values are workflow block outcome conditions. This catalog does not configure, list or admit source instances.',
@@ -25,10 +27,12 @@ export const WORKFLOW_EVENT_CATALOG_ACTION_SPECS_V1 = [{
   surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
   bindings: { mcpToolName: 'workflow_events_list', voiceClientToolName: 'workflow_events_list' },
   toolExposure: { mcp: 'discoverable_only' },
-  contextualDefaults: { machineId: 'current_session_machine' },
   inputHints: { fields: [{ path: 'machineId', title: 'Machine id', widget: 'text', required: true,
     description: 'In a Session, omit machineId to use that Session’s Machine. For another Machine, use its exact id returned by machines.list; a host name, dev-target name (such as nl1), or server profile id is not a Machine id.' }] },
   cli: { acceptsServerId: true, commands: [{ path: ['workflow', 'events', 'list'], visibility: 'canonical' }] },
   inputSchema: WorkflowEventsListInputV1Schema,
   outputSchema: WorkflowEventsListOutputV1Schema,
 }] as const satisfies readonly PreNormalizedActionSpec[];
+}
+
+export const WORKFLOW_EVENT_CATALOG_ACTION_SPECS_V1: ReturnType<typeof createWorkflowEventCatalogActionSpecsV1> = lazyActionSpecArray(createWorkflowEventCatalogActionSpecsV1);

@@ -1,3 +1,4 @@
+import type { ConnectedAccountPortableRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 /**
  * The `posthog-api` Connected Account runtime.
  *
@@ -87,7 +88,7 @@ type PosthogConfirmation =
     | Readonly<{ status: 'confirmed'; origin: string }>
     | Readonly<{
         status: 'rejected';
-        diagnostic: ReturnType<typeof diagnostic>;
+        diagnostic: NonNullable<PluginConnectedAccountHealthResult['diagnostic']>;
     }>
     | Readonly<{
         status: 'unavailable';
@@ -137,10 +138,16 @@ async function confirmPosthogCredential(
     if (response.status === 401 || response.status === 403) {
         return {
             status: 'rejected',
-            diagnostic: diagnostic(
-                POSTHOG_ACCOUNT_DIAGNOSTIC_CODES.credentialRejected,
-                'PostHog rejected this personal API key for the requested read scopes.',
-            ),
+            diagnostic: {
+                ...diagnostic(
+                    POSTHOG_ACCOUNT_DIAGNOSTIC_CODES.credentialRejected,
+                    'PostHog rejected this personal API key for the requested read scopes.',
+                ),
+                details: {
+                    credentialRefreshFailureKind: response.status === 401 ? 'provider_401' : 'provider_403',
+                    providerHttpStatus: response.status,
+                },
+            },
         };
     }
     if (response.status !== 200 || !hasEnumerableOrganization(response.body)) {
@@ -243,6 +250,26 @@ async function readHealth(
     return { status: 'connected', displayName: connectionDisplayName(confirmation.origin) };
 }
 
+const materializePosthogCredentials: NonNullable<ConnectedAccountPortableRuntime['materialize']> = async (request, context, options) => {
+        if (request.kind !== 'httpHeaders') {
+            throw new Error('PostHog connected accounts support HTTP-header materialization only');
+        }
+        const origin = readConfiguredOrigin(context.configuration);
+        if (origin === null || request.origin !== origin) {
+            throw new Error('PostHog connected accounts cannot materialize credentials for this origin');
+        }
+        if (!request.headerNames.some((name) => name.toLowerCase() === 'authorization')) {
+            return { kind: 'httpHeaders', headers: EMPTY_HTTP_HEADERS };
+        }
+        const personalApiKey
+            = (await context.credentials.get(POSTHOG_PERSONAL_API_KEY_FIELD_ID, options))?.trim()
+                ?? '';
+        if (personalApiKey === '') {
+            throw new Error('PostHog connected-account credentials are unavailable');
+        }
+        return { kind: 'httpHeaders', headers: { authorization: `Bearer ${personalApiKey}` } };
+    };
+
 const posthogConnectedAccountRuntimeDefinition: PluginConnectedAccountRuntime = {
     authentication: {
         modes: {
@@ -263,27 +290,14 @@ const posthogConnectedAccountRuntimeDefinition: PluginConnectedAccountRuntime = 
     async status(context, options) {
         return readHealth(context, options);
     },
-    async materialize(request, context, options) {
-        if (request.kind !== 'httpHeaders') {
-            throw new Error('PostHog connected accounts support HTTP-header materialization only');
-        }
-        const origin = readConfiguredOrigin(context.configuration);
-        if (origin === null || request.origin !== origin) {
-            throw new Error('PostHog connected accounts cannot materialize credentials for this origin');
-        }
-        if (!request.headerNames.some((name) => name.toLowerCase() === 'authorization')) {
-            return { kind: 'httpHeaders', headers: EMPTY_HTTP_HEADERS };
-        }
-        const personalApiKey
-            = (await context.credentials.get(POSTHOG_PERSONAL_API_KEY_FIELD_ID, options))?.trim()
-                ?? '';
-        if (personalApiKey === '') {
-            throw new Error('PostHog connected-account credentials are unavailable');
-        }
-        return { kind: 'httpHeaders', headers: { authorization: `Bearer ${personalApiKey}` } };
-    },
+    materialize: materializePosthogCredentials,
 };
 
 export const posthogConnectedAccountRuntime = Object.freeze(
     posthogConnectedAccountRuntimeDefinition,
 );
+
+export const posthogPortableAccountRuntime: ConnectedAccountPortableRuntime = {
+    authentication: posthogConnectedAccountRuntime.authentication,
+    materialize: materializePosthogCredentials,
+};

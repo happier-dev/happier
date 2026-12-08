@@ -1,0 +1,42 @@
+{
+  "basis": "Environment Overview (/deployments/:projectSourceId?serverId=:serverId&deploymentEnvironment=:environmentId) on a warm authenticated document; lazy tabs (Domains, Variables, Telemetry, Settings) stay deferred until selected.",
+  "responseBytes": "decodedBytes",
+  "operations": [
+    {
+      "id": "project-source-header",
+      "consumer": "ProjectSourceShellHeaderHost (useProjectSource)",
+      "reason": "feature",
+      "why": "Read the parent Project Source once for the shell header.",
+      "http": [
+        { "endpoint": "GET /v1/projects/sources/:id", "count": 1, "bytes": 4096 }
+      ]
+    },
+    {
+      "id": "environment-detail",
+      "consumer": "DeploymentEnvironmentDetail (useDeploymentEnvironment)",
+      "reason": "feature",
+      "why": "Read the selected Environment detail once.",
+      "http": [
+        { "endpoint": "GET /v1/deployments/environments/:id", "count": 1, "bytes": 8192 }
+      ]
+    },
+    {
+      "id": "environment-receipts",
+      "consumer": "DeploymentEnvironmentDetail (recent deployment receipts)",
+      "reason": "feature",
+      "why": "Read recent deployment receipts once for the Overview status and history strip.",
+      "http": [
+        { "endpoint": "GET /v1/deployments/environments/:id/deployments", "count": 1, "bytes": 4096 }
+      ]
+    },
+    {
+      "id": "environment-artifact",
+      "consumer": "DeploymentEnvironmentDetail (deploymentReadTransport artifact hydration)",
+      "reason": "feature",
+      "why": "Hydrate the selected Environment's content artifact once.",
+      "http": [
+        { "endpoint": "POST /v1/artifacts/read", "count": 1, "bytes": 8192 }
+      ]
+    }
+  ]
+}

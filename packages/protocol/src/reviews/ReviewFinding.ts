@@ -1,9 +1,10 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
+import { ReviewFindingExtensionsSchema } from './findingExtensions.js';
 
-import { ReviewFindingSeveritySchema, ReviewFindingCategorySchema } from './reviewFindingClassification.js';
+import { REVIEW_FINDING_SUMMARY_PLACEMENT_V1, ReviewFindingSeveritySchema, ReviewFindingCategorySchema, ReviewFindingScopeAttributionSchema } from './reviewFindingClassification.js';
 import { ReviewCommentScopeV1Schema, ReviewCommentStateV1Schema, validateReviewCommentScopeV1 } from './comments/v1.js';
-export { ReviewFindingSeveritySchema, ReviewFindingCategorySchema, type ReviewFindingSeverity, type ReviewFindingCategory } from './reviewFindingClassification.js';
+export { ReviewFindingSeveritySchema, ReviewFindingCategorySchema, reviewFindingFallsBelowThreshold, type ReviewFindingSeverity, type ReviewFindingCategory } from './reviewFindingClassification.js';
 
 export const ReviewFindingCommentReferenceV1Schema = lazyZodSchema(() => z.strictObject({
   id: z.string().check(z.minLength(1)),
@@ -28,9 +29,23 @@ export const ReviewFindingSchema = lazyZodSchema(() => z.looseObject({
   confidence: z.optional(z.number().check(z.minimum(0), z.maximum(1))),
   suggestion: z.optional(z.string().check(z.minLength(1))),
   patch: z.optional(z.string().check(z.minLength(1))),
+  extensions: z.optional(ReviewFindingExtensionsSchema),
   comment: z.optional(ReviewFindingCommentReferenceV1Schema),
   attributionConfidence: z.optional(z.string().check(z.minLength(1))),
+  scopeAttribution: z.optional(ReviewFindingScopeAttributionSchema),
 }));
 
 export type ReviewFinding = z.infer<typeof ReviewFindingSchema>;
 export type ReviewFindingId = string;
+
+/** Durable finding content excludes the mutable reference back to its owning comment. */
+export const ReviewFindingContentSchema = lazyZodSchema(() => z.object({
+  ...z.omit(ReviewFindingSchema, { comment: true }).shape,
+  publicationPlacement: z.optional(z.literal(REVIEW_FINDING_SUMMARY_PLACEMENT_V1)),
+}));
+export type ReviewFindingContent = z.infer<typeof ReviewFindingContentSchema>;
+
+/** Model-authored content excludes host references and plugin-owned evidence namespaces. */
+export const ReviewModelFindingSchema = lazyZodSchema(() => z.strictObject(z.omit(ReviewFindingSchema, {
+  comment: true, attributionConfidence: true, scopeAttribution: true, extensions: true,
+}).shape));

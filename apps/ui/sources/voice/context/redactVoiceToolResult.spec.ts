@@ -1,14 +1,129 @@
 import { describe, expect, it } from 'vitest';
-import { getActionSpec, projectSessionActivityCompatibilityV1 } from '@happier-dev/protocol';
+import { getActionSpec} from '@happier-dev/protocol/actions/actionSpecs';
+import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { UiActionDispatchResultV1Schema } from '@happier-dev/protocol/actions/clientDispatchV1';
+import { serializeVoiceActionExecuteResult } from '@/voice/tools/voiceActionResult';
+import { projectSessionActivityCompatibilityV1 } from '@happier-dev/protocol/sessions/awareness/action';
 
 import {
   redactVoiceToolResultForProvider,
+  redactVoiceActionExecutionResultForProvider,
   redactVoiceToolResultValue,
 } from './redactVoiceToolResult';
 
 const SHARE_ALL = { shareFilePaths: true, shareSessionSummary: true, sharePermissionRequests: true } as const;
 
 describe('redactVoiceToolResultValue', () => {
+  it('delivers only the closed Voice attempt failure and recovery kinds to the provider', () => {
+    const action = getActionSpec('ui.voice_global.conversations.open');
+    const toolName = action.bindings!.mcpToolName!;
+    const vendorProse = 'Vendor denied ada@example.com access to /home/ada/private/project';
+    const result = {
+      status: 'completed',
+      voice: {
+        status: 'error',
+        presentation: {
+          failureKind: 'provider_error',
+          attemptId: 'attempt-1',
+          surfaceState: 'error',
+          live: false,
+          canStart: true,
+          failureTitle: vendorProse,
+          futureDiagnosticText: vendorProse,
+          failureMessage: vendorProse,
+          recovery: { action: 'retry', label: 'Retry', icon: 'arrow-clockwise', runtimeTarget: null },
+        },
+      },
+    };
+    const expected = {
+      status: 'completed',
+      voice: {
+        status: 'error',
+        presentation: {
+          attemptId: 'attempt-1', surfaceState: 'error', live: false, canStart: true,
+          failureKind: 'provider_error', recovery: { action: 'retry' },
+        },
+      },
+    };
+    expect(redactVoiceToolResultForProvider(action.id, result, SHARE_ALL)).toEqual(expected);
+    expect(redactVoiceActionExecutionResultForProvider(toolName, { ok: true, result }, {
+      ...SHARE_ALL, shareFilePaths: false,
+    })).toEqual({ ok: true, result: expected });
+    expect(result.voice.presentation.failureMessage).toBe(vendorProse);
+  });
+
+  it.each([
+    { ok: false, toolName: 'workflow_run_start', errorCode: 'target_unavailable', error: 'target_unavailable',
+      failureCause: { phase: 'workflow.run.start', errorCode: 'target_unavailable', errorClass: 'Error', httpStatus: null },
+      details: { code: 'target_unavailable', reason: 'workspace_unavailable' } },
+    { ok: false, toolName: 'memoryRemember', errorCode: 'action_disabled', error: 'action_disabled',
+      failureCause: { phase: 'dispatch', errorCode: null, errorClass: 'Error', httpStatus: null } },
+    { ok: false, toolName: 'workflow_run_start', errorCode: 'approval_result_held', error: 'approval_result_held' },
+    { ok: true, toolName: 'memorySearch', result: { hits: [] } },
+    // A skipped enabled check stays visible to the person (02-action-triggers.md R17/R24 Skip notice).
+    { ok: true, toolName: 'connected_services_authentication_begin_connect', result: { status: 'awaitingOAuth', attemptId: 'attempt' },
+      automationNotices: [{ code: 'action_automation_skipped', reason: 'machineRequired', automationId: 'automation', triggerId: 'trigger', workflowId: 'workflow' }] },
+  ])('keeps the reverse Voice receipt parseable ($errorCode)', ({ toolName, ...receipt }) => {
+    expect(UiActionDispatchResultV1Schema.safeParse({ v: 1, execution: receipt }).success).toBe(true);
+    const execution = redactVoiceActionExecutionResultForProvider(toolName,
+      { ...receipt, voiceApprovalGuidance: undefined }, SHARE_ALL);
+    expect(UiActionDispatchResultV1Schema.parse({ v: 1, execution }).execution).toEqual(receipt);
+  });
+
+  it('asks the person for the missing Workflow choice before retrying the refused Action', () => {
+    const action = getActionSpec(WORKFLOW_RUN_START_ACTION_ID_V1);
+    const toolName = action.bindings!.voiceClientToolName!;
+    const choice = 'Choose a value for the required Workflow input "reviewers".';
+    const receipt = {
+      ok: false as const, errorCode: 'invalid_input', error: choice, effectAttempted: false,
+      details: { issues: [{ code: 'missing_reference', path: '/inputs/reviewers', message: choice, severity: 'error' }] },
+    };
+    const prefs = { ...SHARE_ALL, shareFilePaths: false };
+    const execution = redactVoiceActionExecutionResultForProvider(toolName, receipt, prefs);
+
+    expect(UiActionDispatchResultV1Schema.parse({ v: 1, execution }).execution).toMatchObject({
+      ok: false, errorCode: 'invalid_input', effectAttempted: false, error: expect.stringContaining(choice),
+      details: { issues: [{ code: 'missing_reference', path: '<path_redacted>' }] },
+    });
+    expect(execution).toMatchObject({
+      error: expect.stringMatching(/ask the person.*wait.*before.*tool call/i),
+    });
+    expect(redactVoiceToolResultForProvider(action.id, { ...receipt, error: undefined, errorMessage: 'invalid_input' }, prefs))
+      .toMatchObject({ errorCode: 'invalid_input', errorMessage: expect.stringMatching(/reviewers.*ask the person.*wait.*before.*tool call/i) });
+  });
+
+  it('tells the model how to proceed when the bound Session has Memory turned off', () => {
+    const action = getActionSpec('memory.remember');
+    const receipt = { ok: false, errorCode: 'action_disabled', error: 'action_disabled',
+      details: { reason: 'session_memory_off' } };
+    const execution = redactVoiceActionExecutionResultForProvider(action.bindings!.voiceClientToolName!, receipt, SHARE_ALL);
+    expect(execution).toMatchObject({
+      ...receipt,
+      error: expect.stringMatching(/Memory is off.*tell the person.*do not retry/i),
+    });
+  });
+
+  it('delivers only closed approval guidance in the provider Action result', () => {
+    const result = { request: { status: 'open', summary: 'Setting change', actionArgs: { private: 'raw input' } } };
+    const redact = (voiceApprovalGuidance: unknown, sharePermissionRequests = true) =>
+      redactVoiceActionExecutionResultForProvider('approval_request_get', { ok: true, result, voiceApprovalGuidance },
+        { ...SHARE_ALL, sharePermissionRequests });
+    const expected = { request: { status: 'open', summary: 'Setting change' } };
+    expect(UiActionDispatchResultV1Schema.parse({ v: 1, execution: redact('tap_required') }).execution)
+      .toEqual({ ok: true, result: { ...expected, voiceApprovalGuidance: 'tap_required' } });
+    expect(redact({ value: 'private preference payload' })).toEqual({ ok: true, result: expected });
+    expect(redact('tap_required', false)).toMatchObject({ ok: false, errorCode: 'privacy_disabled' });
+  });
+
+  it.each([true, false])('retains the canonical Action envelope around bounded mounted settlement (ok=%s)', ok => {
+    const toolName = getActionSpec('action.invoke').bindings!.voiceClientToolName!;
+    const result = ok ? { ok: true, result: { privatePayload: 'PRIVATE_RESULT' } }
+      : { ok: false, errorCode: 'invalid_parameters', error: 'PRIVATE_ERROR', details: { privatePayload: 'PRIVATE_RESULT' } };
+    const execution = redactVoiceActionExecutionResultForProvider(toolName, result, SHARE_ALL);
+    expect(UiActionDispatchResultV1Schema.parse({ v: 1, execution }).execution).toEqual(ok
+      ? { ok: true, result: { ok: true } }
+      : { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' });
+  });
   it.each(['approval_request_list', 'approval_request_get', 'approval.request.list', 'approval.request.get'])(
     'withholds Account request details from %s when request sharing is off', toolName => {
       const request = { ok: true, items: [{ artifactId: 'own-request', summary: 'PRIVATE REQUEST', actionId: 'settings.set' }] };
@@ -17,17 +132,195 @@ describe('redactVoiceToolResultValue', () => {
       expect(redactVoiceToolResultForProvider(toolName, request, SHARE_ALL)).toEqual(request);
     },
   );
-  it('keeps admitted inventory labels and owner paging while omitting private connection details', () => {
+  it('projects inventory labels without descriptions, refs or connection details', () => {
     const result = redactVoiceToolResultForProvider('listAgentModels', {
-      items: [{ modelId: 'model', label: 'Model', uiConnectedService: 'private', flavorAliases: ['alias'] }],
-      hasMore: true, nextCursor: 'next', totalCount: 12,
+      items: [{ modelId: 'model', label: 'Model', providerConnectionId: 'private-connection', providerName: 'Private name', description: 'Private description' }],
+      hasMore: true, nextCursor: 'private-model-cursor', totalCount: 12,
     }, { ...SHARE_ALL, shareSessionSummary: false, shareDeviceInventory: true });
-    expect(result).toEqual({ items: [{ modelId: 'model', label: 'Model' }], hasMore: true, nextCursor: 'next', totalCount: 12 });
+    expect(result).toEqual({ items: [{ label: 'Model' }], hasMore: true, totalCount: 12 });
     // Inventory permission is not permission to disclose a Session summary
     // nested in another inventory-family Action's result.
     expect(redactVoiceToolResultForProvider('projects.open', { session: { id: 's1', title: 'PRIVATE SESSION' } }, {
       ...SHARE_ALL, shareSessionSummary: false, shareDeviceInventory: true,
     })).toEqual({ session: { id: 's1' } });
+  });
+
+  it.each(['provider_model_ambiguous', 'provider_model_not_found'])(
+    'shares only permitted spawn labels for %s', errorCode => {
+      const team = (resourceId: string) => ({ source: 'team_resource', teamId: 'private-team', resourceId,
+        expectedResourceRevision: 1, deliveryMode: 'brokered', agentTargetKey: 'agent:codex', modelId: 'private-team-model' });
+      const personal = { agentTargetKey: 'agent:codex', providerConnectionId: 'private-personal-id', modelId: 'private-personal-model' };
+      const failure = { ok: false as const, errorCode, error: errorCode, details: {
+        candidates: [
+          { value: team('secret-resource-1'), label: 'Shared Model', description: 'Private Team credential name' },
+          { value: team('secret-resource-2'), label: 'Shared Model', description: 'Other Team credential name' },
+          { value: personal, label: 'Shared Model', description: 'Private Personal connection name' },
+          { value: 'native-opaque-id', label: 'Another Model' },
+          { value: 'slash-model-id', label: 'src/private.json' },
+        ],
+        session: { title: 'PRIVATE TITLE' },
+      } };
+      const prefs = { ...SHARE_ALL, shareSessionSummary: false, shareDeviceInventory: true, shareFilePaths: false };
+      for (const canonicalResult of [false, true]) {
+        const redact = canonicalResult ? redactVoiceActionExecutionResultForProvider : redactVoiceToolResultForProvider;
+        const result: unknown = JSON.parse(serializeVoiceActionExecuteResult('session.spawn_new', failure, { canonicalResult }));
+        const projected = redact('spawnSession', result, prefs);
+        expect(projected).toEqual({ ok: false, errorCode, error: errorCode, details: {
+          candidates: [{ label: 'Shared Model Team', needsModelPicker: true }, { label: 'Shared Model Personal' }, { label: 'Another Model' }],
+        } });
+        const retained = redact('spawnSession', result, { ...prefs, shareFilePaths: true });
+        expect(retained).toMatchObject({ details: {
+          candidates: expect.arrayContaining([{ label: 'src/private.json' }]),
+        } });
+        // Local effect custody projects on settlement and again before provider delivery.
+        expect(redact('spawnSession', retained, prefs)).toEqual(projected);
+        for (const shareDeviceInventory of [false, undefined, 'true']) {
+          expect(Reflect.apply(redact, undefined, ['spawnSession', result, { ...prefs, shareDeviceInventory }]))
+            .toMatchObject({ errorCode, details: { candidates: [] } });
+        }
+      }
+    },
+  );
+
+  it('preserves slash-separated prose and dates in ordinary tool results with private paths', () => {
+    const sample = { message: 'Use and/or in the update due 11/20.' };
+    expect(redactVoiceToolResultForProvider('spawnSession', { sample }, {
+      ...SHARE_ALL, shareFilePaths: false,
+    })).toEqual({ sample });
+  });
+
+  it.each(['agents.models.available', 'teams.credential_models.available'])(
+    'applies inventory consent and label-only projection to %s lookups', optionsSourceId => {
+      const result = { ok: true, optionsSourceId, options: [{ value: 'private-ref', label: 'Model', description: 'Private' }],
+        modelCatalog: { private: 'private-ref' }, machineRecipeDetails: { accountId: 'private-account' } };
+      expect(redactVoiceToolResultForProvider('resolveActionOptions', result, { ...SHARE_ALL, shareDeviceInventory: true }))
+        .toEqual({ ok: true, optionsSourceId, options: [{ label: 'Model' }] });
+      expect(redactVoiceToolResultForProvider('resolveActionOptions', result, SHARE_ALL))
+        .toEqual({ ok: false, errorCode: 'privacy_disabled', errorMessage: expect.stringMatching(/privacy settings.*tell the person.*do not retry/i) });
+      expect(redactVoiceActionExecutionResultForProvider('resolveActionOptions', { ok: true, result }, SHARE_ALL))
+        .toEqual({ ok: false, errorCode: 'privacy_disabled', error: expect.stringMatching(/privacy settings.*tell the person.*do not retry/i) });
+    },
+  );
+
+  it.each([
+    ['sessions.spawn.machines.available', 'Studio Computer', 'private-machine-id'],
+    ['host-input:machine', 'Studio Computer', { machineId: 'private-machine-id', serverId: 'private-home' }],
+    ['sessions.spawn.paths.recent', 'Private Workspace', '{"kind":"path","path":"/home/example/private-workspace"}'],
+    ['host-input:workspace', 'Private Workspace', { path: '/home/example/private-workspace' }],
+    ['sessions.spawn.connected_services.available', 'Work Account', 'service:profile:private-profile'],
+    ['session.connected_services_auth.available', 'Work Account', { profileId: 'private-profile' }],
+    ['sessions.spawn.profiles.available', 'Work Profile', 'private-profile'],
+  ])('withholds %s choices without explicit inventory sharing', (optionsSourceId, label, value) => {
+    const result = { optionsSourceId, options: [{ label, value, description: 'PRIVATE DESCRIPTION' }] };
+    for (const shareDeviceInventory of [false, undefined, 'true']) {
+      for (const shareSessionSummary of [false, true]) {
+        for (const shareFilePaths of [false, true]) {
+          const prefs = { ...SHARE_ALL, shareDeviceInventory, shareSessionSummary, shareFilePaths };
+          const direct = Reflect.apply(redactVoiceToolResultForProvider, undefined, ['resolveActionOptions', result, prefs]);
+          const wrapped = Reflect.apply(redactVoiceActionExecutionResultForProvider, undefined,
+            ['action.options.resolve', { ok: true, result }, prefs]);
+          expect(JSON.parse(JSON.stringify(direct))).toEqual({
+            ok: false, errorCode: 'privacy_disabled', errorMessage: expect.stringMatching(/privacy settings.*tell the person.*do not retry/i),
+          });
+          expect(JSON.parse(JSON.stringify(wrapped))).toEqual({
+            ok: false, errorCode: 'privacy_disabled', error: expect.stringMatching(/privacy settings.*tell the person.*do not retry/i),
+          });
+        }
+      }
+    }
+  });
+
+  it.each([false, true])('retains connected-account selection without sending provider email (summaries=%s)', shareSessionSummary => {
+    const result = {
+      supportedServiceIds: ['happier.openai/account'],
+      profileOptionsByServiceId: { 'happier.openai/account': [
+        { profileId: 'work', label: 'Work Account', providerEmail: 'private@example.test', status: 'connected' },
+        { profileId: 'personal', providerEmail: 'personal@example.test', status: 'connected' },
+        { profileId: 'email-label', label: 'label@example.test', status: 'connected' },
+      ] },
+      groupOptionsByServiceId: { 'happier.openai/account': [{ groupId: 'group', label: 'Work Pool', providerEmail: 'group@example.test' }] },
+      items: [{ value: 'happier.openai/account:profile:personal', label: 'personal@example.test' }],
+      agentId: 'private-agent',
+    };
+    for (const shareFilePaths of [false, true]) {
+      const prefs = { ...SHARE_ALL, shareSessionSummary, shareFilePaths, shareDeviceInventory: true };
+      const projected = redactVoiceToolResultForProvider('listSpawnConnectedServices', result, prefs);
+      const serialized = JSON.stringify(projected);
+      expect(serialized).not.toContain('@example.test');
+      expect(serialized).not.toContain('private-agent');
+      expect(JSON.parse(serialized)).toEqual({
+        supportedServiceIds: ['happier.openai/account'],
+        profileOptionsByServiceId: { 'happier.openai/account': [
+          { profileId: 'work', label: 'Work Account', status: 'connected' },
+          { profileId: 'personal', status: 'connected' },
+          { profileId: 'email-label', status: 'connected' },
+        ] },
+        groupOptionsByServiceId: { 'happier.openai/account': [{ groupId: 'group', label: 'Work Pool' }] },
+      });
+      expect(redactVoiceActionExecutionResultForProvider('sessions.spawn.connected_services.list', { ok: true, result }, prefs))
+        .toEqual({ ok: true, result: projected });
+      expect(redactVoiceToolResultForProvider('listSpawnConnectedServices', projected, prefs)).toEqual(projected);
+      for (const shareDeviceInventory of [false, undefined, 'true']) {
+        expect(Reflect.apply(redactVoiceToolResultForProvider, undefined, [
+          'listSpawnConnectedServices', result, { ...prefs, shareDeviceInventory },
+        ])).toMatchObject({ ok: false, errorCode: 'privacy_disabled' });
+      }
+    }
+  });
+
+  it.each([
+    ['unknown_agent', /ask the person which Agent/i],
+    ['action_home_not_found', /ask the person to select a Home/i],
+  ])('delivers a safe next step for %s without diagnostics', (errorCode, guidance) => {
+    const failure = { ok: false, errorCode, error: 'PRIVATE ERROR', details: { secret: 'PRIVATE DETAIL' } };
+    const prefs = { ...SHARE_ALL, shareDeviceInventory: true };
+    const direct = redactVoiceToolResultForProvider('listSpawnConnectedServices', failure, prefs);
+    const wrapped = redactVoiceActionExecutionResultForProvider('listSpawnConnectedServices', failure, prefs);
+    expect(UiActionDispatchResultV1Schema.parse({ v: 1, execution: wrapped }).execution).toEqual({
+      ok: false, errorCode, error: expect.stringMatching(guidance),
+    });
+    expect(direct).toEqual(wrapped);
+    expect(JSON.stringify(direct)).not.toContain('PRIVATE');
+    expect(redactVoiceToolResultForProvider('listSpawnConnectedServices', direct, prefs)).toEqual(direct);
+  });
+
+  it('keeps non-inventory action options available with inventory sharing off', () => {
+    const result = { optionsSourceId: null, options: [{ label: 'Manual', value: 'manual' }] };
+    expect(redactVoiceToolResultForProvider('resolveActionOptions', result, {
+      ...SHARE_ALL, shareDeviceInventory: false,
+    })).toEqual(result);
+  });
+
+  it('withholds a connected account email even when the options source uses it as a label', () => {
+    const result = { optionsSourceId: 'sessions.spawn.connected_services.available', options: [
+      { value: 'happier.openai/account:profile:work', label: 'Work Account' },
+      { value: 'happier.openai/account:profile:personal', label: 'person@example.test' },
+    ] };
+    expect(redactVoiceToolResultForProvider('resolveActionOptions', result, {
+      ...SHARE_ALL, shareSessionSummary: false, shareFilePaths: false, shareDeviceInventory: true,
+    })).toEqual({ optionsSourceId: result.optionsSourceId, options: [
+      { value: 'happier.openai/account:profile:work', label: 'Work Account' },
+      { value: 'happier.openai/account:profile:personal' },
+    ] });
+  });
+
+  it('retains incompleteness in model options and withholds opaque cursor values', () => {
+    const result = { optionsSourceId: 'agents.models.available', options: [{ value: 'private-ref', label: 'Model' }],
+      hasMore: true, nextCursor: 'private-model-cursor', totalCount: 3 };
+    const prefs = { ...SHARE_ALL, shareDeviceInventory: true };
+    expect(redactVoiceActionExecutionResultForProvider('action.options.resolve', { ok: true, result }, prefs))
+      .toEqual({ ok: true, result: { optionsSourceId: 'agents.models.available', options: [{ label: 'Model' }], hasMore: true, totalCount: 3 } });
+  });
+
+  it('projects runner catalog titles and the task result without selectors or refs', () => {
+    const prefs = { ...SHARE_ALL, shareDeviceInventory: true };
+    expect(redactVoiceToolResultForProvider('listAgentModels', { ok: true, items: [], scmDiffSummaryCatalog: {
+      profiles: [{ title: 'Model', catalogId: 'secret-catalog-id', modelSelector: { providerConnectionId: 'private-ref' } }],
+      automaticProfiles: [], discoveryTargetKeys: ['hidden-agent-key'],
+    } }, prefs)).toEqual({ ok: true, items: [], scmDiffSummaryCatalog: { profiles: [{ title: 'Model' }], automaticProfiles: [] } });
+    expect(redactVoiceToolResultForProvider('listAgentModels', { ok: true, source: 'auto', title: 'Agent and model',
+      runner: { modelSelection: { providerConnectionId: 'private-ref' } },
+    }, prefs)).toEqual({ ok: true, source: 'auto', title: 'Agent and model' });
   });
 
   it('withholds awareness request state and private work without changing the canonical result', () => {

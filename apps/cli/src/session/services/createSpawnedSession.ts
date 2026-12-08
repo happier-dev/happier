@@ -1,25 +1,32 @@
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { normalizeSpawnSessionErrorDetail, SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { readConnectedServiceMaterializationIdentityV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/connectedServiceMaterializationIdentityV1';
 import { normalizeSpawnSessionNonceResolution } from '@happier-dev/protocol/sessions/spawnSessionNonce';
 import { buildSpawnedFirstTurnLocalId, buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
-import { sessionCreationCorrespondenceMatchesV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { SessionCreationCorrespondenceV1ReadSchema, sessionCreationCorrespondenceMatchesV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { isResolvedSessionProjectFilesV1, type SessionProjectFilesV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
+import { withSessionNativeSandbox } from '@/session/shared/sessionCreationCorrespondence';
+import { commitPreparedSessionBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionPreparedBirthV1';
 import { migrateRetainedSessionWorkContextV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { prepareSessionMemoryInheritance } from '@/agent/prompting/coding/sessionPromptStack';
-import { DEFAULT_SESSION_WEBHOOK_TIMEOUT_MS, DEFAULT_SPAWN_INITIAL_INPUT_ADMISSION_TIMEOUT_MS } from '@happier-dev/protocol/sessions/creation/sessionSpawnBudget';
+import { DEFAULT_SESSION_WEBHOOK_TIMEOUT_MS } from '@happier-dev/protocol/sessions/creation/sessionSpawnBudget';
 import { SessionForkFilesNotCopiedV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SessionAttestedContextV1Schema, type SessionAttestedContextV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { hasSessionInputContentV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAuthoringV1';
-import { SessionInputAdmissionRejectionCodeV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import { SessionRolesV1Schema } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { supportsMachineSessionSpawnProtocolVersionV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
-import type { BackendTargetRefV2, MachinePoolSelectionOriginV1, SessionCreationCorrespondenceV1, SessionCreationTagV1, SessionSpawnNewInitialInputDispositionV1, SessionSpawnSourceContextV1, SessionOrganizationPlacementV1, SessionModelSelectionV1, SpawnSessionNonceResolution, PluginSessionInputAttachmentV1, RawIngressStructuredInputV1, SessionForkFilesNotCopiedV1 } from '@happier-dev/protocol';
+import type { BackendTargetRefV2, MachinePoolSelectionOriginV1, SessionCreationCorrespondenceV1, SessionCreationTagV1, SessionSpawnNewInitialInputDispositionV1, SessionSpawnSourceContextV1, SessionOrganizationPlacementV1, SpawnSessionNonceResolution, PluginSessionInputAttachmentV1, RawIngressStructuredInputV1, SessionForkFilesNotCopiedV1 } from '@happier-dev/protocol';
+import { readSessionModelSelectionProviderConnectionId, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import type { SessionSpawnNewInitialInputV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import type { SessionCreationHostContinuationV1 } from '@happier-dev/protocol/actions/executor/types';
+import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError } from '@happier-dev/protocol/rpcErrors';
 import { randomUUID } from 'node:crypto';
 import { isDefiniteSpawnPreAdmissionRejection } from './spawnPreAdmissionRejection';
+import { settleCommittedSessionLaunchFailure } from './settleCommittedSessionLaunchFailure';
 import os from 'node:os';
 import { pickSessionCreateOriginFields } from '@/session/shared/sessionCreateOrigin';
 import { applyInitialSessionCreationFactsToMetadata, buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetadata';
@@ -34,6 +41,7 @@ import {
 } from '@/rpc/handlers/spawnSessionOptionsContract';
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
+import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { readMachineOperationProtocolCapabilitiesV1 } from '@/api/machine/machineOperationProtocolCapabilities';
 import {
   fetchSessionById,
@@ -41,20 +49,24 @@ import {
   getOrCreateSessionByTag,
   lookupSessionsByTags,
 } from '@/session/transport/http/sessionsHttp';
-import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
-import { callExactMachineRpc, readMachineRpcRequestDisposition } from '@/session/transport/rpc/machineRpc';
+import { readSessionMetadataViews, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { callExactMachineRpc, readMachineRpcRequestDisposition, withSharedMachineRpcTransport } from '@/session/transport/rpc/machineRpc';
 import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
-import { summarizeSessionRecord, type SessionSummary } from '@/cli/output/session/sessionSummary';
+import { summarizeSessionRecord, summarizeSessionRowWithMetadata, type SessionSummary } from '@/cli/output/session/sessionSummary';
 import { openSessionEventSource } from '@/session/transport/socket/sessionSocketAgentState';
 import { logger } from '@/utils/logger';
 import { sendSessionMessage } from './sendSessionMessage';
 import { ensureSessionMachineAccessKeyBinding } from '@/api/session/ensureSessionMachineAccessKeyBinding';
-import { resolveServerHttpBaseUrl } from '@/session/transport/http/serverHttpBaseUrl';
-import { resolveSessionUserMessageRequestedAction } from './resolveSessionUserMessageRequestedAction';
+import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl } from '@/session/transport/http/serverHttpBaseUrl';
+import type { RequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { submitSpawnInitialInput } from './submitSpawnInitialInput';
+import { runWithScopedSessionTransportSeed } from './resolveSessionTransportContext';
 import { abandonSpawnedSessionBestEffort, awaitSpawnedSessionId, type SpawnSessionNonceResolver } from './awaitSpawnedSessionId';
 import { archiveSessionOnceInactive } from './archiveSessionOnceInactive';
 import { requestSessionStop } from './requestSessionStop';
 import { createSessionCreationSpawnNonce } from '@/session/shared/spawnNonce';
+import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
+import { measureSessionLaunchPhase, startSessionLaunchPhase } from '@/session/creation/sessionLaunchTiming';
 import { seedForkVisualsBestEffort } from '@/session/fork/seedForkVisuals';
 import {
   createConnectedServiceChildLaunchContext,
@@ -69,7 +81,7 @@ import {
 export type DirectSpawnedSessionTransport = Readonly<{
   spawn: (
     request: SpawnDaemonSessionRequest,
-    options?: Readonly<{ signal?: AbortSignal; localActionContext?: import('@/api/rpc/types').RpcLocalActionContext }> & Pick<SpawnSessionOptions, 'creationAuthorization' | 'callerInputConstraints' | 'requesterSessionBootstrap'>,
+    options?: Readonly<{ signal?: AbortSignal; localActionContext?: import('@/api/rpc/types').RpcLocalActionContext }> & Pick<SpawnSessionOptions, 'creationAuthorization' | 'callerInputConstraints' | 'requesterSessionBootstrap' | 'multiProviderPoolLaunchAdmission'>,
   ) => Promise<unknown>;
   resolveSpawnSessionByNonce: (
     spawnNonce: string,
@@ -119,11 +131,18 @@ type SeededSessionCreationV1 = Omit<ReplaySeededSessionCreationV1, 'flavor' | 's
 
 export type CreateSpawnedSessionParams = Readonly<import('@happier-dev/protocol').SessionCreateOriginFieldsV1 & {
   credentials: StoredCredentials;
+  /** Private Account custody established by the receiving Action owner for this bearer and Home. */
+  admittedAccount?: Pick<RequesterAccountActionTransportContext, 'credentials' | 'serverHttpBaseUrl' | 'isCurrent'>;
+  /** Local launch log correlation, available before the Session ID is settled. */
+  launchOperationId?: string;
+  /** Host-admitted requester Account fact; never accepted from public spawn input. */
+  accountEncryptionCurrentness?: AccountEncryptionCurrentnessResponse;
   /** Authenticated target Home used by qualified Context preparation; never persisted in spawn input. */
   serverId?: string;
+  /** Portable Home identity already observed by the authenticated Action owner. */
+  serverIdentityId?: string | null;
   /** Invocation-local Account policy supplied by the authenticated Action owner. */
   accountSettings?: Readonly<Record<string, unknown>>;
-  directory: string;
   directoryKind?: 'path' | 'managed';
   /**
    * Session creation is always dispatched to this exact machine.
@@ -137,28 +156,52 @@ export type CreateSpawnedSessionParams = Readonly<import('@happier-dev/protocol'
   backendTarget?: BackendTargetRefV2;
   sessionCreationTag?: SessionCreationTagV1;
   sessionCreationCorrespondence?: SessionCreationCorrespondenceV1;
+  /** Distinguishes an explicit native choice from the receiver's derived default. */
+  authoredNativeSandbox?: 'on' | 'off';
+  /** Host-only authored operands; retained creation fills only deferred clone facts. */
+  authoredProjectFiles?: SessionProjectFilesV1;
+  /** Host policy placement resolves only after the existing creation owner finds no retained Session. */
+  prepareSessionIsolation?: () => Promise<Readonly<{
+    sessionCreationCorrespondence: SessionCreationCorrespondenceV1;
+    directory?: string;
+    directoryKind?: 'path' | 'managed';
+    managedTargetPlacement?: import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2').SessionManagedTargetPlacementV1;
+    nativeSandbox?: 'on' | 'off';
+  }> | undefined>;
+  /** Retain only the admitted creator's read capability; never resume launch or input. */
+  observeSessionBirth?: NonNullable<import('@happier-dev/protocol/actions').ActionExecutorContext['operationAcceptance']>['observeSessionBirth'];
   /** Informational origin persisted only by the fresh canonical creator. */
   placementOrigin?: MachinePoolSelectionOriginV1;
+  /** Run the Agent inside one of the person's managed targets (admitted by the Action approval owner). */
+  managedTargetPlacement?: import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2').SessionManagedTargetPlacementV1;
   authoringOrigin?: import('@happier-dev/protocol/plugins/ui').PluginUiNewSessionSeedOriginV1;
   organizationPlacement?: SessionOrganizationPlacementV1;
   initialAccess?: import('@happier-dev/protocol').SessionInitialAccessDraftV1;
   initialTriggers?: readonly import('@happier-dev/protocol').SessionInitialTriggerAdmissionV1[];
+  preparedFinalSessionId?: string;
   /** Birth-only preparation; an authenticated creation-key rejoin never re-admits drafts. */
-  prepareInitialTriggers?: () => Promise<readonly import('@happier-dev/protocol').SessionInitialTriggerAdmissionV1[]>;
+  prepareInitialTriggers?: (preparedFinalSessionId: string) => Promise<readonly import('@happier-dev/protocol').SessionInitialTriggerAdmissionV1[]>;
   manager?: import('@happier-dev/protocol').SessionManagerV1;
   /** Canonical Action host's resolved snapshot; never accepted from raw public Action input. */
   initialSessionRolesV1?: import('@happier-dev/protocol').SessionRolesV1;
   primaryTeamId?: string | null;
-  modelSelection?: SessionModelSelectionV1;
+  modelSelection?: SessionModelSelection;
   /** Mutable presentation written only through the fresh create envelope. */
   initialTitle?: string;
   identity?: import('@happier-dev/protocol/sessions/identity/sessionBotV1').SessionIdentityAdditions;
   /** Host-admitted birth facts, deliberately absent from raw Machine spawn RPC. */
   attestedContext?: import('@happier-dev/protocol').SessionAttestedContextV1;
   memoryEnabled?: boolean;
+  approvalProfileId?: string | null;
+  /** Creation resolver provenance; never accepted from ordinary Action authoring. */
+  approvalProfileTeamOrGroupDerived?: boolean;
   promptStack?: import('@happier-dev/protocol/sessions/context/sessionContextV1').SessionPromptStackV1;
   /** Fresh birth validates required qualified documents before any runner is dispatched. */
   preparePromptStack?: () => Promise<void>;
+  /** Host preparation of committed Session content; never carried over spawn RPC. */
+  beforeLaunch?: SessionCreationHostContinuationV1['beforeLaunch'];
+  /** The admitted host signs exact requester HTTP requests; never serialized to a Machine RPC. */
+  authorizeRequest?: Parameters<typeof getOrCreateSessionByTag>[0]['authorizeRequest'];
   /**
    * Private sidecar from a provenance-bounded predecessor approval-artifact
    * replay; never accepted from live Action/RPC ingress or sent as a server
@@ -174,6 +217,7 @@ export type CreateSpawnedSessionParams = Readonly<import('@happier-dev/protocol'
   buildInitialInputHandoff?: (localId: string) => Readonly<{
     meta?: Record<string, unknown>;
     inputAdmission: NonNullable<Parameters<typeof sendSessionMessage>[0]['inputAdmission']>;
+    executionAuthority?: Parameters<typeof sendSessionMessage>[0]['executionAuthority'];
   }>;
   /** Authenticated target transport required for machine-only input admission. */
   machineAdmissionTransport?: NonNullable<
@@ -189,8 +233,8 @@ export type CreateSpawnedSessionParams = Readonly<import('@happier-dev/protocol'
   sourceContext?: SessionSpawnSourceContextV1;
   /**
    * Commit the Session row here, seeded from a resolved Replay recipe, and
-   * attach the launched runner to it. Absent for ordinary authoring, where the
-   * runner bootstrap creates the row from the creation tag.
+   * attach the launched runner to it. Host preparation also uses this committed
+   * birth owner; other ordinary authoring lets runner bootstrap create the row.
    */
   replaySeededCreation?: ReplaySeededSessionCreationV1;
   /**
@@ -217,6 +261,7 @@ export type CreateSpawnedSessionParams = Readonly<import('@happier-dev/protocol'
   | 'allowedTools'
   | 'unlistedTools'
   | 'workspaceWrites'
+  | 'nativeSandbox'
   | 'creationAuthorization'
   | 'callerInputConstraints'
   | 'permissionModeUpdatedAt'
@@ -233,6 +278,7 @@ export type CreateSpawnedSessionParams = Readonly<import('@happier-dev/protocol'
   | 'approvedNewDirectoryCreation'
   | 'connectedServices'
   | 'connectedServicesUpdatedAt'
+  | 'multiProviderPoolLaunchAdmission'
   | 'teamCredentialBindings'
   | 'capabilitySelection'
   | 'transcriptStorage'
@@ -243,8 +289,13 @@ export type CreateSpawnedSessionParams = Readonly<import('@happier-dev/protocol'
   | 'runtimeDescriptorV1'
   | 'agentSessionStartupInstructionsV1'
   | 'agentTarget'
+  | 'agentArgs'
   | 'managedDirectorySeed'
->>>;
+>> & (
+  | Readonly<{ deferLaunch?: false; directory: string }>
+  /** Host-private birth only; the selected Machine resolves a managed path on Resume. */
+  | Readonly<{ deferLaunch: true; directory: string | undefined }>
+)>;
 
 function readForkFilesNotCopied(metadata: unknown): SessionForkFilesNotCopiedV1 | undefined {
   if (!metadata || typeof metadata !== 'object' || !('forkV1' in metadata)) return undefined;
@@ -260,7 +311,7 @@ const SPAWN_TRANSIENT_ERROR_MARKERS = [
 ] as const;
 
 function resolvePositiveIntFromEnv(key: string, fallback: number): number {
-  const raw = String(process.env[key] ?? '').trim();
+  const raw = String(sessionProcessEnvironment()[key] ?? '').trim();
   if (!raw) return fallback;
   const parsed = Number.parseInt(raw, 10);
   if (!Number.isFinite(parsed) || parsed <= 0) return fallback;
@@ -281,45 +332,67 @@ async function waitForSpawnedSessionVisibility(params: Readonly<{
   signal?: AbortSignal;
 }>): Promise<SpawnedSessionVisibility> {
   const deadlineMs = Date.now() + params.timeoutMs;
-  // The account stream is available before the newly created Session is visible.
-  const events = openSessionEventSource({ ...params, scope: 'user' });
+  const correlation = { sessionId: params.sessionId };
+  const readSession = () => measureSessionLaunchPhase('spawn_session_visibility_fetch', correlation, () => fetchSessionById({
+    reason: 'session-control',
+    token: params.token,
+    sessionId: params.sessionId,
+    ...(params.signal ? { signal: params.signal } : {}),
+  }));
   try {
-    while (true) {
-      const revision = events.currentRevision();
-      if (params.signal?.aborted) return { type: 'cancelled' };
-      let session: Awaited<ReturnType<typeof fetchSessionById>>;
-      try {
-        session = await fetchSessionById({
-          token: params.token,
-          sessionId: params.sessionId,
-          ...(params.signal ? { signal: params.signal } : {}),
-        });
-      } catch {
-        return { type: params.signal?.aborted ? 'cancelled' : 'failed' };
+    if (params.signal?.aborted) return { type: 'cancelled' };
+    const visible = await readSession();
+    if (visible) return { type: 'visible', session: visible };
+    if (params.signal?.aborted) return { type: 'cancelled' };
+    // Only an absent row needs a subscription. Read again after subscribing to
+    // cover a visibility change between the first read and listener setup.
+    const events = openSessionEventSource({ ...params, scope: 'user' });
+    try {
+      while (!params.signal?.aborted) {
+        const revision = events.currentRevision();
+        const session = await readSession();
+        if (session) return { type: 'visible', session };
+        if (!(await measureSessionLaunchPhase('spawn_session_visibility_socket_wait', correlation,
+          () => events.waitForChange(revision, { deadlineMs, signal: params.signal })))) break;
       }
-      if (session) return { type: 'visible', session };
-      if (!(await events.waitForChange(revision, { deadlineMs, signal: params.signal }))) {
-        return { type: params.signal?.aborted ? 'cancelled' : 'unavailable' };
-      }
+      return { type: params.signal?.aborted ? 'cancelled' : 'unavailable' };
+    } finally {
+      await measureSessionLaunchPhase('spawn_session_visibility_socket_dispose', correlation, () => events.close());
     }
   } catch {
     return { type: params.signal?.aborted ? 'cancelled' : 'failed' };
-  } finally {
-    await events.close();
   }
 }
 
-async function readKnownSessionAccountEncryptionCurrentness(params: Readonly<{
-  token: string;
-  signal?: AbortSignal;
-}>): Promise<Awaited<ReturnType<typeof fetchAccountEncryptionCurrentness>> | null> {
+async function readKnownSessionAccountEncryptionCurrentness(
+  params: Pick<CreateSpawnedSessionParams,
+    'credentials' | 'signal' | 'accountEncryptionCurrentness' | 'launchOperationId'>,
+  sessionId?: string,
+  options?: Readonly<{ forWrite?: boolean }>,
+): Promise<AccountEncryptionCurrentnessResponse | null> {
   if (params.signal?.aborted) return null;
+  const finish = startSessionLaunchPhase('spawn_requester_account_currentness', {
+    sessionId, operationId: params.launchOperationId,
+  });
+  if (params.accountEncryptionCurrentness) {
+    finish('completed', { source: 'supplied' });
+    return params.accountEncryptionCurrentness;
+  }
   try {
-    return await fetchAccountEncryptionCurrentness({
-      token: params.token,
-      ...(params.signal ? { signal: params.signal } : {}),
-    });
+    const currentness = options?.forWrite
+      ? await fetchAccountEncryptionCurrentness({
+          token: params.credentials.token,
+          ...(params.signal ? { signal: params.signal } : {}),
+        })
+      : await readAccountEncryptionCurrentnessForRead({
+          token: params.credentials.token,
+          credentials: params.credentials,
+          ...(params.signal ? { signal: params.signal } : {}),
+        });
+    finish('completed', { source: 'fetched' });
+    return currentness;
   } catch {
+    finish('failed', { source: 'fetched' });
     if (!params.signal?.aborted) {
       logger.warn(
         '[SESSION SPAWN] Known Session Account currentness read failed',
@@ -328,6 +401,14 @@ async function readKnownSessionAccountEncryptionCurrentness(params: Readonly<{
     }
     return null;
   }
+}
+
+function logRequesterSessionSettlement(
+  correlation: Readonly<{ sessionId: string; operationId?: string }>,
+  path: 'fresh' | 'seeded' | 'rejoined',
+  disposition: 'created' | 'rejoined',
+): void {
+  startSessionLaunchPhase('spawn_requester_session_settlement', correlation)('completed', { path, disposition });
 }
 
 function isTransientSpawnFailure(spawnResponse: unknown): boolean {
@@ -349,6 +430,23 @@ function isTransientSpawnFailure(spawnResponse: unknown): boolean {
     : '';
   if (!message) return false;
   return SPAWN_TRANSIENT_ERROR_MARKERS.some((marker) => message.includes(marker));
+}
+
+function readSpawnFailureCode(
+  response: Readonly<{ errorCode?: unknown; errorDetail?: unknown; errorMessage?: unknown }> | null | undefined,
+  fallback: string,
+): string {
+  // Preserve the typed refusal through retained Action operations, whose
+  // failure projection carries a code rather than private spawn details.
+  const detail = normalizeSpawnSessionErrorDetail(response?.errorDetail);
+  if (detail?.kind === 'requester_home_unavailable') {
+    return 'project_requester_home_unavailable';
+  }
+  const errorCode = typeof response?.errorCode === 'string' && response.errorCode.trim().length > 0
+    ? response.errorCode : fallback;
+  const failure = projectSessionSpawnFailure({ errorCode,
+    errorMessage: response?.errorMessage, errorDetail: response?.errorDetail });
+  return failure.code === 'spawn_failed' ? failure.launchError?.code ?? errorCode : failure.code;
 }
 
 async function assertStoredAuthTokenValidForSpawn(token: string): Promise<void> {
@@ -379,6 +477,15 @@ function createCodedError(message: string, code: string, details?: unknown): Err
     (error as { details?: unknown }).details = details;
   }
   return error;
+}
+
+function parseDaemonSpawnRequest(input: unknown): SpawnDaemonSessionRequest {
+  const result = SpawnDaemonSessionRequestSchema.safeParse(input);
+  if (!result.success) {
+    const code = SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST;
+    throw createCodedError(code, code);
+  }
+  return result.data;
 }
 
 type LegacyMetadataLabelWriteParams = Readonly<
@@ -508,118 +615,53 @@ function validateExistingSessionCreationCandidate(params: Readonly<{
     : { kind: 'matched' };
 }
 
-async function submitSpawnInitialInput(params: Readonly<{
-  credentials: StoredCredentials;
-  sessionId: string;
-  targetMachineId?: string;
-  initialInput?: CreateSpawnedSessionParams['initialInput'];
-  localId: string;
-  initialInputHandoff?: ReturnType<NonNullable<CreateSpawnedSessionParams['buildInitialInputHandoff']>>;
-  machineAdmissionTransport?: CreateSpawnedSessionParams['machineAdmissionTransport'];
-  signal?: AbortSignal;
-}>): Promise<SessionSpawnNewInitialInputDispositionV1> {
-  const text = typeof params.initialInput?.text === 'string' ? params.initialInput.text : '';
-  const attachmentCount = (params.initialInput?.attachments?.length ?? 0)
-    + (params.initialInput?.structuredInput?.composerAttachments?.length ?? 0);
-  if (!hasSessionInputContentV1({ text, attachmentCount })) return { status: 'notRequested' };
-  // Session identity is already settled at this call site. A caller that
-  // retired before Message admission began has a definite nested rejection,
-  // not a reason to recast the committed Session as cancelled.
-  if (params.signal?.aborted) {
-    return { status: 'rejected', code: 'session_input_cancelled' };
-  }
-  if (!params.initialInputHandoff) {
-    throw createCodedError(
-      'Initial input requires Message-owned admission identity',
-      SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
-      { sessionId: params.sessionId },
-    );
-  }
-  const initialInputHandoff = params.initialInputHandoff;
-  const reviewComments = params.initialInput?.reviewComments;
-  const messageMeta = reviewComments
-    ? {
-        ...(initialInputHandoff.meta ?? {}),
-        displayText: reviewComments.displayText,
-        happier: {
-          kind: 'review_comments.v1',
-          payload: { sessionId: params.sessionId, comments: reviewComments.comments },
-        },
-      }
-    : initialInputHandoff.meta;
+async function prepareCommittedSessionContent(
+  params: Pick<CreateSpawnedSessionParams, 'beforeLaunch'>,
+  birth: Parameters<NonNullable<CreateSpawnedSessionParams['beforeLaunch']>>[0],
+): Promise<void> {
   try {
-    const sent = await sendSessionMessage({
-      credentials: params.credentials,
-      idOrPrefix: params.sessionId,
-      message: text,
-      wait: false,
-      timeoutMs: DEFAULT_SPAWN_INITIAL_INPUT_ADMISSION_TIMEOUT_MS,
-      localId: params.localId,
-      inputAdmission: initialInputHandoff.inputAdmission,
-      ...(params.targetMachineId ? { targetMachineId: params.targetMachineId } : {}),
-      ...(messageMeta ? { messageMeta } : {}),
-      requestedAction: resolveSessionUserMessageRequestedAction({ deliveryIntent: 'runtime_bootstrap' }),
-      ...(params.machineAdmissionTransport
-        ? { machineAdmissionTransport: params.machineAdmissionTransport }
-        : {}),
-      ...(params.signal ? { signal: params.signal } : {}),
-    });
-    const disposition = sent.admissionResult;
-    if (disposition.status === 'rejected' || disposition.status === 'outcomeUnknown') {
-      logger.warn('[SESSION SPAWN] Initial input admission did not accept the message', {
-        sessionId: params.sessionId,
-        localId: params.localId,
-        status: disposition.status,
-        code: disposition.code,
-        ...(!sent.ok && sent.message ? { reason: sent.message } : {}),
-      });
-    }
-    return disposition;
+    await params.beforeLaunch?.(birth);
   } catch (error) {
-    const parsedCause = SessionInputAdmissionRejectionCodeV1Schema.safeParse(
-      error !== null && typeof error === 'object' ? (error as { code?: unknown }).code : undefined,
-    );
-    const code = parsedCause.success ? parsedCause.data : 'session_input_action_execution_failed';
-    logger.warn('[SESSION SPAWN] Initial input admission failed', {
-      sessionId: params.sessionId,
-      localId: params.localId,
-      status: 'outcomeUnknown',
-      code,
-    });
-    return {
-      status: 'outcomeUnknown',
-      localId: params.localId,
-      code,
-    };
+    // Content preparation may fail after birth. Keep that committed identity
+    // visible to the ordinary operation's partial-result and retry owner.
+    if (error instanceof Error) {
+      const details = 'details' in error && error.details && typeof error.details === 'object'
+        ? error.details : {};
+      Object.assign(error, { details: { ...details, sessionId: birth.sessionId } });
+      throw error;
+    }
+    throw createCodedError('Session content preparation failed', SPAWN_SESSION_ERROR_CODES.UNEXPECTED,
+      { sessionId: birth.sessionId });
   }
 }
 
-// This is deliberately the creator's cleanup projection, not a second daemon
-// outcome model. Only these known producers reject before a runner can attach;
-// every other response, throw, or legacy code may still name a live child.
 /**
- * Dispatch the launch for an already-committed row.
- *
- * A returned row may be fresh or rejoined. Cleanup is therefore deliberately
- * narrower than dispatch failure: only a fresh row plus a known pre-admission
- * rejection proves this creator can archive it.
+ * Dispatch the launch for an already-committed row. Only a fresh row plus a
+ * known pre-admission rejection proves this creator can archive it.
  */
 async function dispatchCommittedSpawn(args: Readonly<{
   token: string;
   sessionId: string;
   createdHere: boolean;
+  spawnNonce: string;
+  resolveSpawnSessionByNonce: SpawnSessionNonceResolver;
+  signal?: AbortSignal;
+  authorizeRequest?: CreateSpawnedSessionParams['authorizeRequest'];
   dispatchSpawnRequest: (request: SpawnDaemonSessionRequest) => Promise<unknown>;
   spawnRequestInput: Record<string, unknown>;
-}>): Promise<unknown> {
+}>): Promise<Awaited<ReturnType<typeof awaitSpawnedSessionId>>> {
   const {
     placementOrigin: _creationOwnedPlacementOrigin,
     authoringOrigin: _creationOwnedAuthoringOrigin,
     initialAccess: _creationOwnedInitialAccess,
     initialTriggers: _creationOwnedInitialTriggers,
+    preparedFinalSessionId: _creationOwnedFinalSessionId,
     manager: _creationOwnedManager,
     initialSessionRolesV1: _creationOwnedRoles,
     identity: _creationOwnedIdentity,
     memoryEnabled: _creationOwnedMemoryEnabled,
+    approvalProfileId: _creationOwnedApprovalProfileId,
+    approvalProfileTeamOrGroupDerived: _creationOwnedApprovalProfileTeamOrGroupDerived,
     promptStack: _creationOwnedPromptStack,
     primaryTeamId: _creationOwnedPrimaryTeamId,
     originKind: _originKind,
@@ -631,19 +673,36 @@ async function dispatchCommittedSpawn(args: Readonly<{
     ...attachSpawnRequestInput
   } = args.spawnRequestInput;
   try {
-    return await args.dispatchSpawnRequest(
-      SpawnDaemonSessionRequestSchema.parse({
+    const response = await args.dispatchSpawnRequest(
+      parseDaemonSpawnRequest({
         ...attachSpawnRequestInput,
         existingSessionId: args.sessionId,
         freshSessionCreation: args.createdHere,
       }),
     );
+    const settled = await awaitSpawnedSessionId({ result: response, spawnNonce: args.spawnNonce,
+      resolveSpawnSessionByNonce: args.resolveSpawnSessionByNonce,
+      ...(args.signal ? { signal: args.signal } : {}),
+    });
+    if (settled.type === 'error' && isDefiniteSpawnPreAdmissionRejection(settled.errorCode)) {
+      await settleCommittedSessionLaunchFailure({ token: args.token, sessionId: args.sessionId, failure: settled,
+        ...(args.authorizeRequest ? { authorizeRequest: args.authorizeRequest } : {}),
+      });
+      if (args.createdHere) {
+        await archiveSessionOnceInactive({ token: args.token, sessionId: args.sessionId,
+          ...(args.authorizeRequest ? { resolveAuthorizationHeaders: args.authorizeRequest } : {}),
+        }).catch(() => undefined);
+      }
+    }
+    return settled;
   } catch (error) {
     const code = error && typeof error === 'object'
       ? (error as { code?: unknown }).code
       : undefined;
     if (args.createdHere && isDefiniteSpawnPreAdmissionRejection(code)) {
-      await archiveSessionOnceInactive({ token: args.token, sessionId: args.sessionId })
+      await archiveSessionOnceInactive({ token: args.token, sessionId: args.sessionId,
+        ...(args.authorizeRequest ? { resolveAuthorizationHeaders: args.authorizeRequest } : {}),
+      })
         .catch(() => undefined);
     }
     throw error;
@@ -663,6 +722,8 @@ async function createSeededSpawnedSession(args: Readonly<{
   seededCreation: SeededSessionCreationV1;
   spawnRequestInput: Readonly<Record<string, unknown>>;
   dispatchSpawnRequest: (request: SpawnDaemonSessionRequest) => Promise<unknown>;
+  spawnNonce: string;
+  resolveSpawnSessionByNonce: SpawnSessionNonceResolver;
   initialInputLocalId: string;
   initialInputHandoff?: ReturnType<NonNullable<CreateSpawnedSessionParams['buildInitialInputHandoff']>>;
 }>): Promise<Readonly<{
@@ -682,7 +743,7 @@ async function createSeededSpawnedSession(args: Readonly<{
       SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
     );
   }
-  if (params.resumeOnly === true) {
+  if (params.resumeOnly === true && !params.deferLaunch) {
     // Resume-only must not submit a new launch. A committed earlier attempt is
     // already answered by the correspondence rejoin above, so reaching here
     // means the attempt is unresolved — report it as retryable with the same
@@ -693,10 +754,7 @@ async function createSeededSpawnedSession(args: Readonly<{
       { tag },
     );
   }
-  const accountEncryptionCurrentness = await readKnownSessionAccountEncryptionCurrentness({
-    token: params.credentials.token,
-    ...(params.signal ? { signal: params.signal } : {}),
-  });
+  const accountEncryptionCurrentness = await readKnownSessionAccountEncryptionCurrentness(params, undefined, { forWrite: true });
   let connectedServiceChildLaunch = params.connectedServiceChildLaunch
     ?? createConnectedServiceChildLaunchContext({
       spawn: args.spawnRequestInput,
@@ -705,204 +763,228 @@ async function createSeededSpawnedSession(args: Readonly<{
   // `legacyMetadataLabel` is the predecessor approval-artifact replay's private
   // label and writes the same `tag` metadata field this creation already owns.
   // The two never co-occur: that replay path carries no source recipe.
-  const accountSettings = params.accountSettings ?? await resolveAvailableAccountSettings({ credentials: params.credentials });
+  const accountSettings = params.accountSettings ?? await resolveAvailableAccountSettings({
+    credentials: params.credentials, publication: 'invocation', signal: params.signal,
+  });
   const isWorker = Boolean(params.initialSessionRolesV1 || params.manager);
   const replayMetadata = { ...seededCreation.metadata };
   // Workers use their own Profile, including an explicit or implicit no-Profile choice.
   if (isWorker) delete replayMetadata.profileId;
-  const created = await getOrCreateSessionByTag({
-    ...(params.signal ? { signal: params.signal } : {}),
-    ...(params.creationAuthorization ? { creationAuthorizationToken: params.creationAuthorization.token,
-      prepareCreationAuthorizationProof: params.creationAuthorization.prepareRequestProof } : {}),
-    ...pickSessionCreateOriginFields(params),
-    credentials: params.credentials,
-    tag,
-    metadata: applyInitialSessionCreationFactsToMetadata({
-      tag,
-      path: params.directory,
-      host: os.hostname(),
-      ...(seededCreation.flavor ? { flavor: seededCreation.flavor } : {}),
-      ...(params.placementOrigin ? { placementOrigin: params.placementOrigin } : {}),
-      ...replayMetadata,
-      ...connectedServiceChildLaunch.metadata,
-      ...(typeof params.profileId === 'string' ? { profileId: params.profileId } : {}),
-      ...(params.directoryKind === 'managed' ? { sessionDirectoryV1: { v: 1, kind: 'managed' } } : {}),
-      ...(isWorker ? { work: {
-        ...Object.fromEntries(Object.entries(migrateRetainedSessionWorkContextV1(replayMetadata.work))
-          .filter(([key]) => key !== 'promptStack' && key !== 'disabledInheritedEntryIds')),
-        ...(params.initialSessionRolesV1 ? { sessionRolesV1: SessionRolesV1Schema.parse(params.initialSessionRolesV1) } : {}),
-      } } : {}),
-    }, { ...params, accountSettings: accountSettings ?? undefined }),
-    agentState: null,
-    ...(params.initialAccess !== undefined ? { initialAccess: params.initialAccess } : {}),
-    ...(params.initialTriggers !== undefined ? { initialTriggers: params.initialTriggers } : {}),
-    ...(params.manager !== undefined ? { manager: params.manager } : {}),
-    ...(params.primaryTeamId !== undefined ? { primaryTeamId: params.primaryTeamId } : {}),
-    ...(params.teamCredentialBindings !== undefined ? { teamCredentialBindings: params.teamCredentialBindings } : {}),
-    ...(params.organizationPlacement ? { organizationPlacement: params.organizationPlacement } : {}),
-    ...(accountEncryptionCurrentness ? { accountEncryptionCurrentness } : {}),
-  });
-  const sessionId = typeof created.session?.id === 'string' ? created.session.id.trim() : '';
-  if (!sessionId) {
-    throw createCodedError(
-      'Failed to create seeded session (missing id)',
-      SPAWN_SESSION_ERROR_CODES.UNEXPECTED,
-    );
-  }
-  // A reused creation identity must name the same immutable source recipe.
-  // Creation is get-or-create, so a reused tag rejoins an existing row, and a
-  // rejoin is exactly the sibling correspondence path's rule: the immutable
-  // recipe must be authenticated before this branch attaches a seed or input to
-  // it. An unreadable candidate is refused rather than silently attached, so
-  // neither a transient currentness read nor an undecryptable row can turn a
-  // source conflict into a seeded continuation of another Session. A row this
-  // call just created cannot conflict with itself and needs no such evidence.
   let filesNotCopied = readForkFilesNotCopied(seededCreation.metadata);
-  const ownerMetadata = accountEncryptionCurrentness
-    ? tryDecryptSessionOwnerMetadataView({
-      credentials: params.credentials,
-      accountEncryptionMode: accountEncryptionCurrentness.mode,
-      rawSession: created.session,
-    })
-    : null;
-  const attestedContext = SessionAttestedContextV1Schema.safeParse(ownerMetadata?.attestedContext);
-  if (created.created !== true) {
-    if (!accountEncryptionCurrentness) {
-      throw createCodedError(
-        'Existing Session creation candidate could not be authenticated',
-        SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT,
-        { sessionId },
-      );
-    }
-    filesNotCopied = readForkFilesNotCopied(ownerMetadata);
-    const candidateValidation = validateExistingSessionCreationCandidate({
-      ownerMetadata,
-      correspondence: params.sessionCreationCorrespondence,
-      sourceRecipe: params.sourceContext ?? seededCreation.sourceRecipe,
-      validateSourceRecipe: Boolean(params.sourceContext ?? seededCreation.sourceRecipe),
-    });
-    if (candidateValidation.kind === 'correspondence_conflict') {
-      throw createCodedError(
-        'Existing Session creation correspondence conflicts with the admitted immutable recipe',
-        'creation_conflict',
-        { sessionId },
-      );
-    }
-    // POSITIVE evidence, not merely the absence of a contradiction. A readable
-    // row that names a different source is the loud case; the quiet one is a
-    // row whose owner metadata will not decrypt, or carries no recipe at all —
-    // that row is refused before comparison, so the seed is never attached to
-    // a Session this call did not authenticate. Consumption keeps
-    // these fields (it blanks `seedText` and spreads the rest), so an exact
-    // retry after the child has already run still rejoins.
-    if (candidateValidation.kind === 'source_recipe_missing') {
-      throw createCodedError(
-        'Existing Session creation candidate could not be authenticated',
-        SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT,
-        { sessionId },
-      );
-    }
-    if (candidateValidation.kind === 'source_recipe_conflict') {
-      throw createCodedError(
-        'Existing Session was created from a different source recipe',
-        'creation_conflict',
-        { sessionId },
-      );
-    }
-    if (connectedServiceChildLaunch.materializationIdentity) {
-      const persistedMaterializationIdentity = readConnectedServiceMaterializationIdentityV1FromMetadata(ownerMetadata);
-      if (!persistedMaterializationIdentity) {
+  let organizationPlacement: SessionOrganizationPlacementV1 = params.organizationPlacement
+    ?? { folderId: null, tagIds: [] };
+  const { birth, initialInput } = await commitPreparedSessionBirthV1({
+    commit: async () => {
+      const created = await getOrCreateSessionByTag({
+        ...(params.signal ? { signal: params.signal } : {}),
+        ...(params.authorizeRequest ? { authorizeRequest: params.authorizeRequest } : {}),
+        ...(params.creationAuthorization ? { creationAuthorizationToken: params.creationAuthorization.token,
+          prepareCreationAuthorizationProof: params.creationAuthorization.prepareRequestProof } : {}),
+        ...pickSessionCreateOriginFields(params),
+        credentials: params.credentials,
+        tag,
+        launchMachineId: params.machineId,
+        launchProfileId: params.profileId ?? undefined,
+        metadata: applyInitialSessionCreationFactsToMetadata({
+          tag,
+          ...(params.directory !== undefined ? { path: params.directory, host: os.hostname() } : {}),
+          ...(seededCreation.flavor ? { flavor: seededCreation.flavor } : {}),
+          ...(params.placementOrigin ? { placementOrigin: params.placementOrigin } : {}),
+          ...replayMetadata,
+          ...connectedServiceChildLaunch.metadata,
+          ...(params.sessionCreationCorrespondence ? { sessionCreationCorrespondenceV1: params.sessionCreationCorrespondence } : {}),
+          ...(typeof params.profileId === 'string' ? { profileId: params.profileId } : {}),
+          ...(params.directoryKind === 'managed' ? { sessionDirectoryV1: { v: 1, kind: 'managed' } } : {}),
+          ...(isWorker ? { work: {
+            ...Object.fromEntries(Object.entries(migrateRetainedSessionWorkContextV1(replayMetadata.work))
+              .filter(([key]) => key !== 'promptStack' && key !== 'disabledInheritedEntryIds')),
+            ...(params.initialSessionRolesV1 ? { sessionRolesV1: SessionRolesV1Schema.parse(params.initialSessionRolesV1) } : {}),
+          } } : {}),
+        }, { ...params, accountSettings: accountSettings ?? undefined }),
+        agentState: null,
+        ...(params.initialAccess !== undefined ? { initialAccess: params.initialAccess } : {}),
+        ...(params.initialTriggers !== undefined ? { initialTriggers: params.initialTriggers } : {}),
+        ...(params.preparedFinalSessionId !== undefined ? { preparedFinalSessionId: params.preparedFinalSessionId } : {}),
+        ...(params.manager !== undefined ? { manager: params.manager } : {}),
+        ...(params.primaryTeamId !== undefined ? { primaryTeamId: params.primaryTeamId } : {}),
+        ...(params.teamCredentialBindings !== undefined ? { teamCredentialBindings: params.teamCredentialBindings } : {}),
+        ...(params.organizationPlacement ? { organizationPlacement: params.organizationPlacement } : {}),
+        ...(accountEncryptionCurrentness ? { accountEncryptionCurrentness } : {}),
+      });
+      const sessionId = typeof created.session?.id === 'string' ? created.session.id.trim() : '';
+      if (!sessionId) {
         throw createCodedError(
-          'Existing Session connected-service identity could not be authenticated',
+          'Failed to create seeded session (missing id)',
+          SPAWN_SESSION_ERROR_CODES.UNEXPECTED,
+        );
+      }
+      const ownerMetadata = accountEncryptionCurrentness
+        ? tryDecryptSessionOwnerMetadataView({
+          credentials: params.credentials,
+          accountEncryptionMode: accountEncryptionCurrentness.mode,
+          rawSession: created.session,
+        })
+        : null;
+      return { sessionId, disposition: created.created ? 'created' as const : 'rejoined' as const,
+        metadataRevision: created.session.metadataVersion, value: { created, ownerMetadata } };
+    },
+    authenticateRejoin: async ({ sessionId, value: { ownerMetadata } }) => {
+      // A reused creation identity must name the same immutable source recipe.
+      // Creation is get-or-create, so a reused tag rejoins an existing row, and a
+      // rejoin is exactly the sibling correspondence path's rule: the immutable
+      // recipe must be authenticated before this branch attaches a seed or input to
+      // it. An unreadable candidate is refused rather than silently attached, so
+      // neither a transient currentness read nor an undecryptable row can turn a
+      // source conflict into a seeded continuation of another Session. A row this
+      // call just created cannot conflict with itself and needs no such evidence.
+      if (!accountEncryptionCurrentness) {
+        throw createCodedError(
+          'Existing Session creation candidate could not be authenticated',
+          SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT,
+          { sessionId },
+        );
+      }
+      filesNotCopied = readForkFilesNotCopied(ownerMetadata);
+      const candidateValidation = validateExistingSessionCreationCandidate({
+        ownerMetadata,
+        correspondence: params.sessionCreationCorrespondence,
+        sourceRecipe: params.sourceContext ?? seededCreation.sourceRecipe,
+        validateSourceRecipe: Boolean(params.sourceContext ?? seededCreation.sourceRecipe),
+      });
+      if (candidateValidation.kind === 'correspondence_conflict') {
+        throw createCodedError(
+          'Existing Session creation correspondence conflicts with the admitted immutable recipe',
           'creation_conflict',
           { sessionId },
         );
       }
-      connectedServiceChildLaunch = {
-        ...connectedServiceChildLaunch,
-        materializationIdentity: persistedMaterializationIdentity,
-        spawn: {
+      // POSITIVE evidence, not merely the absence of a contradiction. A readable
+      // row that names a different source is the loud case; the quiet one is a
+      // row whose owner metadata will not decrypt, or carries no recipe at all —
+      // that row is refused before comparison, so the seed is never attached to
+      // a Session this call did not authenticate. Consumption keeps
+      // these fields (it blanks `seedText` and spreads the rest), so an exact
+      // retry after the child has already run still rejoins.
+      if (candidateValidation.kind === 'source_recipe_missing') {
+        throw createCodedError(
+          'Existing Session creation candidate could not be authenticated',
+          SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT,
+          { sessionId },
+        );
+      }
+      if (candidateValidation.kind === 'source_recipe_conflict') {
+        throw createCodedError(
+          'Existing Session was created from a different source recipe',
+          'creation_conflict',
+          { sessionId },
+        );
+      }
+      if (connectedServiceChildLaunch.materializationIdentity) {
+        const persistedMaterializationIdentity = readConnectedServiceMaterializationIdentityV1FromMetadata(ownerMetadata);
+        if (!persistedMaterializationIdentity) {
+          throw createCodedError(
+            'Existing Session connected-service identity could not be authenticated',
+            'creation_conflict',
+            { sessionId },
+          );
+        }
+        connectedServiceChildLaunch = {
+          ...connectedServiceChildLaunch,
+          materializationIdentity: persistedMaterializationIdentity,
+          spawn: {
+            ...connectedServiceChildLaunch.spawn,
+            connectedServiceMaterializationIdentityV1: persistedMaterializationIdentity,
+          },
+          metadata: {
+            ...connectedServiceChildLaunch.metadata,
+            connectedServiceMaterializationIdentityV1: persistedMaterializationIdentity,
+          },
+        };
+      }
+    },
+    bindMachine: async ({ sessionId }) => {
+      // A reused tag is trusted only after its immutable recipe is authenticated.
+      // Bind before dispatch, since its first Message may race Session socket setup.
+      await ensureSessionMachineAccessKeyBinding({
+        serverUrl: resolveServerHttpBaseUrl(),
+        token: params.credentials.token,
+        sessionId,
+        machineId: params.machineId,
+        ...(params.authorizeRequest ? { authorizeRequest: params.authorizeRequest } : {}),
+      });
+    },
+    beforeLaunch: async ({ sessionId, disposition, metadataRevision }) => {
+      await params.beforeLaunch?.({ sessionId, disposition, metadataRevision });
+    },
+    launch: params.deferLaunch ? undefined : async ({ sessionId, value: { created } }) => {
+      const spawnResponse = await dispatchCommittedSpawn({
+        token: params.credentials.token,
+        sessionId,
+        createdHere: created.created === true,
+        spawnNonce: args.spawnNonce,
+        resolveSpawnSessionByNonce: args.resolveSpawnSessionByNonce,
+        ...(params.signal ? { signal: params.signal } : {}),
+        ...(params.authorizeRequest ? { authorizeRequest: params.authorizeRequest } : {}),
+        dispatchSpawnRequest: args.dispatchSpawnRequest,
+        spawnRequestInput: {
+          ...args.spawnRequestInput,
           ...connectedServiceChildLaunch.spawn,
-          connectedServiceMaterializationIdentityV1: persistedMaterializationIdentity,
         },
-        metadata: {
-          ...connectedServiceChildLaunch.metadata,
-          connectedServiceMaterializationIdentityV1: persistedMaterializationIdentity,
-        },
-      };
-    }
-  }
-
-  // A reused tag is trusted only after its immutable recipe is authenticated.
-  // Bind before dispatch, since its first Message may race Session socket setup.
-  await ensureSessionMachineAccessKeyBinding({
-    serverUrl: resolveServerHttpBaseUrl(),
-    token: params.credentials.token,
-    sessionId,
-    machineId: params.machineId,
-  });
-
-  const spawnResponse = await dispatchCommittedSpawn({
-    token: params.credentials.token,
-    sessionId,
-    createdHere: created.created === true,
-    dispatchSpawnRequest: args.dispatchSpawnRequest,
-    spawnRequestInput: {
-      ...args.spawnRequestInput,
-      ...connectedServiceChildLaunch.spawn,
+      });
+      if (spawnResponse.type === 'error') {
+        throw createCodedError(
+          spawnResponse.errorMessage,
+          readSpawnFailureCode(spawnResponse, spawnResponse.errorCode),
+          { sessionId, spawnResponse },
+        );
+      }
+    },
+    submitInitialInput: async ({ sessionId, value: { created } }) => {
+      const correlation = { sessionId, operationId: params.launchOperationId };
+      logRequesterSessionSettlement(correlation, 'seeded', created.created ? 'created' : 'rejoined');
+      try {
+        organizationPlacement = await measureSessionLaunchPhase('spawn_requester_organization_placement', correlation,
+          () => fetchSessionOrganizationPlacement({
+            token: params.credentials.token,
+            sessionId,
+            ...(params.authorizeRequest ? { resolveAuthorizationHeaders: params.authorizeRequest } : {}),
+            ...(params.signal ? { signal: params.signal } : {}),
+          }));
+      } catch {
+        // The committed Session is already known; a mutable presentation read
+        // cannot undo that fact.
+      }
+      // The committed Session is settled here; the initial input flows through
+      // the one Message-owned admission owner so the disposition is the exact
+      // admission outcome, never a fabricated acceptance.
+      const submitSeededInput = () => submitSpawnInitialInput({
+        credentials: params.credentials,
+        serverIdentityId: params.serverIdentityId,
+        ...(params.serverId ? { serverId: params.serverId } : {}),
+        sessionId,
+        targetMachineId: params.machineId,
+        initialInput: params.initialInput,
+        localId: args.initialInputLocalId,
+        ...(!created.created ? { rejoinSession: created.session } : {}),
+        initialInputHandoff: args.initialInputHandoff,
+        machineAdmissionTransport: params.machineAdmissionTransport,
+        ...(params.authorizeRequest ? { authorizeRequest: params.authorizeRequest } : {}),
+        ...(params.deferLaunch ? { resumeInactiveSession: false as const } : {}),
+        ...(params.signal ? { signal: params.signal } : {}),
+      });
+      const initialInput = params.deferLaunch
+        ? await runWithScopedSessionTransportSeed({
+            sessionId,
+            token: params.credentials.token,
+            rawSession: created.session,
+            ...(accountEncryptionCurrentness ? { accountEncryptionCurrentness } : {}),
+          }, submitSeededInput)
+        : await submitSeededInput();
+      return initialInput;
     },
   });
-  const spawnResponseRecord = readSpawnResponseRecord(spawnResponse);
-  const spawnSucceeded = spawnResponseRecord?.type === 'success'
-    || spawnResponseRecord?.success === true;
-  if (!spawnSucceeded) {
-    // Only a fresh row plus a known pre-admission rejection proves this owner
-    // can archive. Rejoins and ambiguous/post-admission outcomes may be live.
-    if (
-      created.created === true
-      && isDefiniteSpawnPreAdmissionRejection(spawnResponseRecord?.errorCode)
-    ) {
-      await archiveSessionOnceInactive({ token: params.credentials.token, sessionId })
-        .catch(() => undefined);
-    }
-    throw createCodedError(
-      typeof spawnResponseRecord?.errorMessage === 'string' && spawnResponseRecord.errorMessage.trim().length > 0
-        ? spawnResponseRecord.errorMessage
-        : typeof spawnResponseRecord?.error === 'string' && spawnResponseRecord.error.trim().length > 0
-          ? spawnResponseRecord.error
-          : 'Failed to spawn session',
-      typeof spawnResponseRecord?.errorCode === 'string' && spawnResponseRecord.errorCode.trim().length > 0
-        ? spawnResponseRecord.errorCode
-        : SPAWN_SESSION_ERROR_CODES.UNEXPECTED,
-      { sessionId, spawnResponse: spawnResponse ?? null },
-    );
-  }
-
-  let organizationPlacement: SessionOrganizationPlacementV1 = params.organizationPlacement
-    ?? { folderId: null, tagIds: [] };
-  try {
-    organizationPlacement = await fetchSessionOrganizationPlacement({
-      token: params.credentials.token,
-      sessionId,
-      ...(params.signal ? { signal: params.signal } : {}),
-    });
-  } catch {
-    // The committed Session is already known; a mutable presentation read
-    // cannot undo that fact.
-  }
-  // The committed Session is settled here; the initial input flows through
-  // the one Message-owned admission owner so the disposition is the exact
-  // admission outcome, never a fabricated acceptance.
-  const initialInput = await submitSpawnInitialInput({
-    credentials: params.credentials,
-    sessionId,
-    targetMachineId: params.machineId,
-    initialInput: params.initialInput,
-    localId: args.initialInputLocalId,
-    initialInputHandoff: args.initialInputHandoff,
-    machineAdmissionTransport: params.machineAdmissionTransport,
-    ...(params.signal ? { signal: params.signal } : {}),
-  });
+  const { sessionId, value: { created, ownerMetadata } } = birth;
+  const attestedContext = SessionAttestedContextV1Schema.safeParse(ownerMetadata?.attestedContext);
   return {
     disposition: created.created ? 'created' : 'rejoined',
     sessionId,
@@ -923,6 +1005,20 @@ async function createSeededSpawnedSession(args: Readonly<{
 }
 
 export async function createSpawnedSession(
+  params: CreateSpawnedSessionParams,
+): Promise<Readonly<{
+  disposition: 'created' | 'rejoined';
+  sessionId: string;
+  organizationPlacement: SessionOrganizationPlacementV1;
+  initialInput: SessionSpawnNewInitialInputDispositionV1;
+  session?: SessionSummary;
+  filesNotCopied?: SessionForkFilesNotCopiedV1;
+  attestedContext?: SessionAttestedContextV1;
+}>> {
+  return await withSharedMachineRpcTransport(() => createSpawnedSessionInTransportScope(params));
+}
+
+async function createSpawnedSessionInTransportScope(
   params: CreateSpawnedSessionParams,
 ): Promise<Readonly<{
   disposition: 'created' | 'rejoined';
@@ -975,19 +1071,20 @@ export async function createSpawnedSession(
   const initialInputHandoff = initialInputRequested
     ? params.buildInitialInputHandoff?.(initialInputLocalId)
     : undefined;
-  if (initialInputRequested && !initialInputHandoff) {
+  if (initialInputRequested && !params.buildInitialInputHandoff) {
     throw createCodedError(
       'Initial input requires Message-owned admission identity',
       SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
     );
   }
-  const spawnRequestInput = {
+  let spawnRequestInput = {
     ...pickSessionCreateOriginFields(params),
     directory: params.directory,
     ...(params.directoryKind ? { directoryKind: params.directoryKind } : {}),
     ...(params.managedDirectorySeed ? { managedDirectorySeed: params.managedDirectorySeed } : {}),
     ...(params.initialAccess !== undefined ? { initialAccess: params.initialAccess } : {}),
     ...(params.initialTriggers !== undefined ? { initialTriggers: params.initialTriggers } : {}),
+    ...(params.preparedFinalSessionId !== undefined ? { preparedFinalSessionId: params.preparedFinalSessionId } : {}),
     ...(params.manager !== undefined ? { manager: params.manager } : {}),
     ...(params.initialSessionRolesV1 !== undefined ? { initialSessionRolesV1: params.initialSessionRolesV1 } : {}),
     ...(params.authoringOrigin !== undefined ? { authoringOrigin: params.authoringOrigin } : {}),
@@ -996,14 +1093,18 @@ export async function createSpawnedSession(
     spawnNonce,
     ...(exactMachineId ? { machineId: exactMachineId } : {}),
     ...(params.agentTarget ? { agentTarget: params.agentTarget } : {}),
+    ...(params.agentArgs !== undefined ? { agentArgs: params.agentArgs } : {}),
     ...(!params.agentTarget && params.backendTarget ? { backendTarget: params.backendTarget } : {}),
     ...(params.sessionCreationTag ? { sessionCreationTag: params.sessionCreationTag } : {}),
     ...(params.sessionCreationCorrespondence
       ? { sessionCreationCorrespondence: params.sessionCreationCorrespondence }
       : {}),
     ...(params.placementOrigin ? { placementOrigin: params.placementOrigin } : {}),
+    ...(params.managedTargetPlacement ? { managedTargetPlacement: params.managedTargetPlacement } : {}),
     ...(params.identity !== undefined ? { identity: params.identity } : {}),
     ...(params.memoryEnabled !== undefined ? { memoryEnabled: params.memoryEnabled } : {}),
+    ...(params.approvalProfileId !== undefined ? { approvalProfileId: params.approvalProfileId,
+      approvalProfileTeamOrGroupDerived: params.approvalProfileTeamOrGroupDerived ?? false } : {}),
     ...(params.promptStack !== undefined ? { promptStack: params.promptStack } : {}),
     ...(typeof params.initialTitle === 'string' && params.initialTitle.trim().length > 0
       ? { initialTitle: params.initialTitle.trim() }
@@ -1013,6 +1114,7 @@ export async function createSpawnedSession(
     ...(params.allowedTools !== undefined ? { allowedTools: [...params.allowedTools] } : {}),
     ...(params.unlistedTools !== undefined ? { unlistedTools: params.unlistedTools } : {}),
     ...(params.workspaceWrites !== undefined ? { workspaceWrites: params.workspaceWrites } : {}),
+    ...(params.nativeSandbox !== undefined ? { nativeSandbox: params.nativeSandbox } : {}),
     ...(typeof params.permissionModeUpdatedAt === 'number' && Number.isFinite(params.permissionModeUpdatedAt)
       ? { permissionModeUpdatedAt: params.permissionModeUpdatedAt }
       : {}),
@@ -1050,16 +1152,39 @@ export async function createSpawnedSession(
       ? { agentSessionStartupInstructionsV1: params.agentSessionStartupInstructionsV1 }
       : {}),
   } satisfies Record<string, unknown>;
-  const spawnRequest = SpawnDaemonSessionRequestSchema.parse(spawnRequestInput);
-  const isProviderBound = spawnRequest.modelSelection?.ref.providerConnectionId != null;
-  await assertStoredAuthTokenValidForSpawn(params.credentials.token);
+  // Deferred birth is trusted host input, not a daemon spawn request: an asleep
+  // Machine has not resolved its managed directory yet. Actual dispatch still
+  // goes through the canonical strict daemon parser.
+  let spawnRequest = params.deferLaunch ? spawnRequestInput : parseDaemonSpawnRequest(spawnRequestInput);
+  const applyIsolation = (prepared: Awaited<ReturnType<NonNullable<CreateSpawnedSessionParams['prepareSessionIsolation']>>>) => {
+    if (!prepared) return;
+    params = { ...params, ...prepared };
+    spawnRequestInput = { ...spawnRequestInput, ...prepared };
+    spawnRequest = params.deferLaunch ? spawnRequestInput : parseDaemonSpawnRequest(spawnRequestInput);
+  };
+  const isProviderBound = spawnRequest.modelSelection !== undefined
+    && readSessionModelSelectionProviderConnectionId(spawnRequest.modelSelection) !== null;
+  if (!params.authorizeRequest) {
+    const admittedAccount = params.admittedAccount;
+    if (admittedAccount?.credentials.token === params.credentials.token
+      && normalizeServerHttpBaseUrl(admittedAccount.serverHttpBaseUrl) === normalizeServerHttpBaseUrl(resolveServerHttpBaseUrl())) {
+      if (!await admittedAccount.isCurrent()) {
+        throw createAuthenticationHttpStatusError(401, 'Requester Account admission retired before spawning session');
+      }
+    } else {
+      await assertStoredAuthTokenValidForSpawn(params.credentials.token);
+    }
+  }
   params.signal?.throwIfAborted();
-  const rejoinExistingCreation = async (afterSpawnFailure = false): Promise<Awaited<ReturnType<typeof createSpawnedSession>> | null> => {
+  const rejoinExistingCreation = async (afterSpawnFailure = false, observeBirthOnly = false): Promise<Awaited<ReturnType<typeof createSpawnedSession>> | null> => {
     if (!params.sessionCreationTag || !params.sessionCreationCorrespondence) return null;
+    // Passive birth observation outlives the execution whose cancellation it reconciles.
+    const signal = observeBirthOnly ? undefined : params.signal;
     const lookup = await lookupSessionsByTags({
       token: params.credentials.token,
       tags: [params.sessionCreationTag],
-      ...(params.signal ? { signal: params.signal } : {}),
+      ...(params.authorizeRequest ? { resolveAuthorizationHeaders: params.authorizeRequest } : {}),
+      ...(signal ? { signal } : {}),
     });
     if (lookup.state === 'unavailable') {
       throw createCodedError(
@@ -1080,10 +1205,9 @@ export async function createSpawnedSession(
     // initial input. Ordinary same-key preflight retains its identity contract.
     if (afterSpawnFailure && existing?.archivedAt !== null && existing?.archivedAt !== undefined) return null;
     if (existing) {
-      const accountEncryptionCurrentness = await readKnownSessionAccountEncryptionCurrentness({
-        token: params.credentials.token,
-        ...(params.signal ? { signal: params.signal } : {}),
-      });
+      const accountEncryptionCurrentness = await readKnownSessionAccountEncryptionCurrentness({ credentials: params.credentials,
+        accountEncryptionCurrentness: params.accountEncryptionCurrentness, launchOperationId: params.launchOperationId,
+        signal }, existing.id);
       // A matching creation tag only finds a candidate. The immutable recipe
       // must be authenticated before this branch can rejoin it or attach input.
       if (!accountEncryptionCurrentness) {
@@ -1098,6 +1222,46 @@ export async function createSpawnedSession(
         accountEncryptionMode: accountEncryptionCurrentness.mode,
         rawSession: existing,
       });
+      const retained = SessionCreationCorrespondenceV1ReadSchema.safeParse(ownerMetadata?.sessionCreationCorrespondenceV1);
+      if (retained.success) {
+        const recipe = params.sessionCreationCorrespondence.recipe;
+        const restorePlacement = retained.data.recipe.managedCreationOrigin !== undefined
+          && recipe.managedCreation === undefined && retained.data.recipe.managedCreation !== undefined;
+        const restoreNativeSandbox = retained.data.recipe.nativeSandboxOrigin !== undefined
+          && params.authoredNativeSandbox === undefined;
+        const authoredProjectFiles = params.authoredProjectFiles;
+        const retainedProjectFiles = retained.data.recipe.projectFiles;
+        const inheritedProjectFiles = authoredProjectFiles?.kind === 'git_clone'
+          && !isResolvedSessionProjectFilesV1(authoredProjectFiles) && retainedProjectFiles?.kind === 'git_clone'
+          ? { ...authoredProjectFiles, source: authoredProjectFiles.source ?? retainedProjectFiles.source,
+            branch: authoredProjectFiles.branch ?? retainedProjectFiles.branch } : undefined;
+        if (restorePlacement || restoreNativeSandbox || inheritedProjectFiles) {
+          const managedCreation = retained.data.recipe.managedCreation;
+          const nativeSandbox = retained.data.recipe.configuration?.nativeSandbox;
+          const projectFilesSource = recipe.projectFilesSource ?? retained.data.recipe.projectFilesSource;
+          const projectFilesOrigin = retained.data.recipe.projectFilesOrigin;
+          const projectFiles = inheritedProjectFiles ?? recipe.projectFiles ?? retained.data.recipe.projectFiles;
+          applyIsolation({
+            sessionCreationCorrespondence: { ...params.sessionCreationCorrespondence, recipe: {
+              ...recipe,
+              ...(restorePlacement ? { managedCreation, managedCreationOrigin: retained.data.recipe.managedCreationOrigin,
+                ...(projectFilesSource ? { projectFilesSource } : {}),
+                ...(projectFilesOrigin ? { projectFilesOrigin } : {}),
+                ...(projectFiles ? { projectFiles } : {}) } : {}),
+              ...(inheritedProjectFiles ? { projectFiles: inheritedProjectFiles } : {}),
+              ...(restoreNativeSandbox ? { nativeSandboxOrigin: retained.data.recipe.nativeSandboxOrigin,
+                configuration: withSessionNativeSandbox(recipe.configuration, nativeSandbox) ?? null } : {}),
+            } },
+            ...(restorePlacement && managedCreation ? { managedTargetPlacement: {
+              managedId: managedCreation.managedId, workspaceRoot: params.directory,
+              ...(projectFilesSource ? { projectFilesSource } : {}),
+              ...(projectFilesOrigin && (projectFilesSource || projectFilesOrigin.contentPolicyDigest)
+                ? { projectFilesSourceWorkspace: projectFilesOrigin.sourceWorkspace } : {}),
+              ...(projectFiles ? { projectFiles } : {}) } } : {}),
+            ...(restoreNativeSandbox && nativeSandbox !== undefined ? { nativeSandbox } : {}),
+          });
+        }
+      }
       const attestedContext = SessionAttestedContextV1Schema.safeParse(ownerMetadata?.attestedContext);
       const candidateValidation = validateExistingSessionCreationCandidate({
         ownerMetadata,
@@ -1122,6 +1286,15 @@ export async function createSpawnedSession(
           { sessionId: existing.id },
         );
       }
+      if (observeBirthOnly) {
+        return { disposition: 'rejoined', sessionId: existing.id,
+          organizationPlacement: params.sessionCreationCorrespondence.recipe.organization,
+          initialInput: initialInputRequested
+            ? { status: 'outcomeUnknown', localId: initialInputLocalId, code: 'outcome_unknown' }
+            : { status: 'notRequested' },
+          ...(attestedContext.success ? { attestedContext: attestedContext.data } : {}),
+        };
+      }
       // Only the exact unstarted baseline authorizes automatic launch. A
       // retained same-input refusal prevents runnerless input admission, but
       // cannot establish that a separate Resume has never since succeeded.
@@ -1144,6 +1317,7 @@ export async function createSpawnedSession(
         // and live-slot validation before input can attach.
         const current = await getOrCreateSessionByTag({
           ...(params.signal ? { signal: params.signal } : {}),
+          ...(params.authorizeRequest ? { authorizeRequest: params.authorizeRequest } : {}),
           ...pickSessionCreateOriginFields(params),
           credentials: params.credentials,
           tag: params.sessionCreationTag,
@@ -1161,23 +1335,36 @@ export async function createSpawnedSession(
         }
         existing = current.session;
       }
-      if (needsInitialRunner && params.resumeOnly !== true) {
+      if (params.beforeLaunch) {
         await ensureSessionMachineAccessKeyBinding({
           serverUrl: resolveServerHttpBaseUrl(), token: params.credentials.token,
           sessionId: existing.id, machineId: params.machineId,
+          ...(params.authorizeRequest ? { authorizeRequest: params.authorizeRequest } : {}),
         });
+      }
+      await prepareCommittedSessionContent(params, {
+        sessionId: existing.id, disposition: 'rejoined', metadataRevision: existing.metadataVersion,
+      });
+      if (needsInitialRunner && params.resumeOnly !== true && !params.deferLaunch) {
+        if (!params.beforeLaunch) {
+          await ensureSessionMachineAccessKeyBinding({
+            serverUrl: resolveServerHttpBaseUrl(), token: params.credentials.token,
+            sessionId: existing.id, machineId: params.machineId,
+            ...(params.authorizeRequest ? { authorizeRequest: params.authorizeRequest } : {}),
+          });
+        }
         // Attach through the same launch owner as seeded creation. Its daemon
         // pre-gate also owns any already-pending runner; rejoin adds no launcher.
         const spawnResponse = await dispatchCommittedSpawn({
           token: params.credentials.token, sessionId: existing.id, createdHere: false,
           spawnRequestInput, dispatchSpawnRequest,
-        });
-        const settled = await awaitSpawnedSessionId({
-          result: spawnResponse, spawnNonce, resolveSpawnSessionByNonce,
+          spawnNonce, resolveSpawnSessionByNonce,
           ...(params.signal ? { signal: params.signal } : {}),
+          ...(params.authorizeRequest ? { authorizeRequest: params.authorizeRequest } : {}),
         });
+        const settled = spawnResponse;
         if (settled.type === 'error') {
-          throw createCodedError(settled.errorMessage, settled.errorCode, {
+          throw createCodedError(settled.errorMessage, readSpawnFailureCode(settled, settled.errorCode), {
             sessionId: existing.id, spawnResponse,
             ...(settled.agentId ? { agentId: settled.agentId } : {}),
             ...(settled.errorDetail ? { errorDetail: settled.errorDetail } : {}),
@@ -1187,7 +1374,8 @@ export async function createSpawnedSession(
           throw createCodedError('Session retry changed its committed Session', 'creation_conflict',
             { sessionId: existing.id });
         }
-        const current = await fetchSessionById({ token: params.credentials.token, sessionId: existing.id,
+        const current = await fetchSessionById({ reason: 'session-control', token: params.credentials.token, sessionId: existing.id,
+          ...(params.authorizeRequest ? { resolveAuthorizationHeaders: params.authorizeRequest } : {}),
           ...(params.signal ? { signal: params.signal } : {}) });
         if (current) existing = current;
       }
@@ -1202,6 +1390,7 @@ export async function createSpawnedSession(
         organizationPlacement = await fetchSessionOrganizationPlacement({
           token: params.credentials.token,
           sessionId: existing.id,
+          ...(params.authorizeRequest ? { resolveAuthorizationHeaders: params.authorizeRequest } : {}),
           ...(params.signal ? { signal: params.signal } : {}),
         });
       } catch {
@@ -1216,16 +1405,26 @@ export async function createSpawnedSession(
         rawSession: existing,
         legacyMetadataLabel: params.legacyMetadataLabel,
       });
-      const initialInput = await submitSpawnInitialInput({
+      logRequesterSessionSettlement({ sessionId: existing.id, operationId: params.launchOperationId }, 'rejoined', 'rejoined');
+      const initialInput = await runWithScopedSessionTransportSeed({
+        sessionId: existing.id,
+        token: params.credentials.token,
+        rawSession: existing,
+        accountEncryptionCurrentness,
+      }, () => submitSpawnInitialInput({
         credentials: params.credentials,
+        serverIdentityId: params.serverIdentityId,
+        ...(params.serverId ? { serverId: params.serverId } : {}),
         sessionId: existing.id,
         targetMachineId: params.machineId,
         initialInput: params.initialInput,
         localId: initialInputLocalId,
+        rejoinSession: existing,
         initialInputHandoff,
         machineAdmissionTransport: params.machineAdmissionTransport,
+        ...(params.authorizeRequest ? { authorizeRequest: params.authorizeRequest } : {}),
         ...(params.signal ? { signal: params.signal } : {}),
-      });
+      }));
       const filesNotCopied = readForkFilesNotCopied(ownerMetadata);
       if (params.replaySeededCreation?.sourceRecipe) await seedForkVisualsBestEffort({
         credentials: params.credentials, sourceSessionId: params.replaySeededCreation.sourceRecipe.sourceSessionId,
@@ -1247,8 +1446,22 @@ export async function createSpawnedSession(
     }
     return null;
   };
+  const observationServerId = params.serverId;
+  if (observationServerId && params.sessionCreationTag && params.sessionCreationCorrespondence) {
+    params.observeSessionBirth?.(async () => {
+      const existing = await rejoinExistingCreation(false, true);
+      if (existing) return { type: 'success', ...existing,
+        executionTarget: { serverId: observationServerId, machineId: exactMachineId } };
+      // An absent tag row is not a negative. This is a snapshot read of the
+      // existing nonce authority, with no wait, launch, restoration or input.
+      const nonce = await resolveSpawnSessionByNonce(spawnNonce, 0);
+      if (nonce.status !== 'error') return null;
+      return projectSessionSpawnFailure(nonce);
+    });
+  }
   const existingCreation = await rejoinExistingCreation();
   if (existingCreation) return existingCreation;
+  if (params.resumeOnly !== true && params.prepareSessionIsolation) applyIsolation(await params.prepareSessionIsolation());
   // Rejoined and nonce-resumed Sessions retain their birth context. Only a
   // genuinely fresh worker captures its lead's current memory attachments.
   let inheritedMemory: Awaited<ReturnType<typeof prepareSessionMemoryInheritance>> | undefined;
@@ -1256,15 +1469,15 @@ export async function createSpawnedSession(
     ?? params.initialSessionRolesV1?.inheritedFrom
     ?? (params.originKind === 'run_step' ? params.originSessionId : undefined);
   if (params.resumeOnly !== true && leadSessionId) {
-    const lead = await fetchSessionById({ token: params.credentials.token, sessionId: leadSessionId,
+    const lead = await fetchSessionById({ reason: 'session-control', token: params.credentials.token, sessionId: leadSessionId,
+      ...(params.authorizeRequest ? { resolveAuthorizationHeaders: params.authorizeRequest } : {}),
       ...(params.signal ? { signal: params.signal } : {}) });
     if (!lead) throw createCodedError('Lead Context is unavailable', 'context_source_unavailable');
     // Reporting membership does not grant access to another Account's Context.
     const leadAccess = readSessionAccessProjectionRoleV1(lead);
     if (leadAccess === 'unavailable') throw createCodedError('Lead Context ownership is unavailable', 'context_source_unavailable');
     if (leadAccess === 'owner') {
-      const currentness = await readKnownSessionAccountEncryptionCurrentness({ token: params.credentials.token,
-        ...(params.signal ? { signal: params.signal } : {}) });
+      const currentness = await readKnownSessionAccountEncryptionCurrentness(params, lead.id);
       const metadata = currentness ? tryDecryptSessionOwnerMetadataView({ credentials: params.credentials,
         accountEncryptionMode: currentness.mode, rawSession: lead }) : null;
       if (!metadata) throw createCodedError('Lead Context is unavailable', 'context_source_unavailable');
@@ -1280,13 +1493,14 @@ export async function createSpawnedSession(
     } : {}),
   } : {};
   if (params.resumeOnly !== true) await params.preparePromptStack?.();
-  const preparedInitialTriggers = params.resumeOnly !== true && params.prepareInitialTriggers
-    ? await params.prepareInitialTriggers()
+  const preparedFinalSessionId = params.preparedFinalSessionId ?? (params.resumeOnly !== true && params.prepareInitialTriggers ? randomUUID() : undefined);
+  const preparedInitialTriggers = preparedFinalSessionId && params.prepareInitialTriggers
+    ? await params.prepareInitialTriggers(preparedFinalSessionId)
     : params.initialTriggers;
   const hasInitialTriggers = (preparedInitialTriggers?.length ?? 0) > 0;
   const hasSessionToolPolicy = params.allowedTools !== undefined || params.unlistedTools !== undefined
     || params.workspaceWrites !== undefined;
-  if (params.resumeOnly !== true && (params.initialSessionRolesV1 || hasInitialTriggers || inheritedMemory || hasSessionToolPolicy)
+  if (params.resumeOnly !== true && (params.initialSessionRolesV1 || hasInitialTriggers || inheritedMemory || hasSessionToolPolicy || params.approvalProfileId !== undefined)
     && !params.directTransport && !params.machineActionTransport) {
     // The moving 0.2 predecessor strips these unknown birth fields. The current
     // spawn protocol is required before dispatch or Replay persistence, but not rejoin.
@@ -1314,11 +1528,12 @@ export async function createSpawnedSession(
     }
   }
   const birthSpawnRequestInput = { ...spawnRequestInput, ...birthContext,
+    ...(preparedFinalSessionId ? { preparedFinalSessionId } : {}),
     ...(preparedInitialTriggers !== undefined ? { initialTriggers: preparedInitialTriggers } : {}) };
-  const birthSpawnRequest = SpawnDaemonSessionRequestSchema.parse(birthSpawnRequestInput);
+  const birthSpawnRequest = params.deferLaunch ? birthSpawnRequestInput : parseDaemonSpawnRequest(birthSpawnRequestInput);
   async function dispatchSpawnRequest(request: SpawnDaemonSessionRequest): Promise<unknown> {
     try {
-      if ((params.creationAuthorization || params.callerInputConstraints) && !params.directTransport) {
+      if ((params.creationAuthorization || params.callerInputConstraints || params.multiProviderPoolLaunchAdmission) && !params.directTransport) {
         throw new Error('Caller launch authority requires the exact host-private daemon transport');
       }
       return params.directTransport
@@ -1333,6 +1548,8 @@ export async function createSpawnedSession(
             ...(params.signal ? { signal: params.signal } : {}),
             ...(params.creationAuthorization ? { creationAuthorization: params.creationAuthorization } : {}),
             ...(params.callerInputConstraints ? { callerInputConstraints: params.callerInputConstraints } : {}),
+            ...(params.multiProviderPoolLaunchAdmission
+              ? { multiProviderPoolLaunchAdmission: params.multiProviderPoolLaunchAdmission } : {}),
           },
         )
         : params.machineActionTransport
@@ -1386,7 +1603,7 @@ export async function createSpawnedSession(
   }
 
   let seededCreation: SeededSessionCreationV1 | undefined = params.replaySeededCreation;
-  if ((params.attestedContext || params.discussionParticipant) && !seededCreation) {
+  if ((params.deferLaunch || params.attestedContext || params.discussionParticipant || params.beforeLaunch) && !seededCreation) {
     const tag = params.sessionCreationTag;
     if (!tag) throw createCodedError('Session birth provenance requires its canonical creation tag', SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST);
     seededCreation = { tag, metadata: buildCommittedLaunchMetadata({
@@ -1397,10 +1614,14 @@ export async function createSpawnedSession(
   }
   if (seededCreation) {
     const result = await createSeededSpawnedSession({
-      params: { ...params, ...birthContext, ...(preparedInitialTriggers !== undefined ? { initialTriggers: preparedInitialTriggers } : {}) },
+      params: { ...params, ...birthContext,
+        ...(preparedFinalSessionId !== undefined ? { preparedFinalSessionId } : {}),
+        ...(preparedInitialTriggers !== undefined ? { initialTriggers: preparedInitialTriggers } : {}) },
       seededCreation,
       spawnRequestInput: birthSpawnRequestInput,
       dispatchSpawnRequest,
+      spawnNonce,
+      resolveSpawnSessionByNonce,
       initialInputLocalId,
       ...(initialInputHandoff ? { initialInputHandoff } : {}),
     });
@@ -1415,7 +1636,7 @@ export async function createSpawnedSession(
   if (params.resumeOnly === true) {
     spawnResponse = { success: true as const, status: 'pending' as const, sessionIdStatus: 'pending' as const, spawnNonce };
   } else {
-    spawnResponse = await dispatchSpawnRequest(birthSpawnRequest);
+    spawnResponse = await dispatchSpawnRequest(parseDaemonSpawnRequest(birthSpawnRequest));
   }
   async function resolveSpawnSessionByNonce(
     nonce: string,
@@ -1478,13 +1699,18 @@ export async function createSpawnedSession(
       : typeof spawnResponseRecord?.error === 'string' && spawnResponseRecord.error.trim().length > 0
         ? spawnResponseRecord.error
         : 'Failed to spawn session';
+    // The daemon asks for folder-creation consent only when the folder is absent at
+    // launch. Creation callers decide consent from target preparation first, so this
+    // reply means the folder is missing now: name that cause instead of `conflict`.
+    if (spawnResponseRecord?.type === 'requestToApproveDirectoryCreation') {
+      throw createCodedError('The Session folder does not exist on the Machine. Choose another folder.',
+        SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING, spawnResponse ?? null);
+    }
     throw createCodedError(
       responseError,
-      spawnResponseRecord?.requiresUserApproval === true || spawnResponseRecord?.type === 'requestToApproveDirectoryCreation'
+      spawnResponseRecord?.requiresUserApproval === true
         ? 'conflict'
-        : typeof spawnResponseRecord?.errorCode === 'string' && spawnResponseRecord.errorCode.trim().length > 0
-          ? spawnResponseRecord.errorCode
-          : 'unknown_error',
+        : readSpawnFailureCode(spawnResponseRecord, 'unknown_error'),
       spawnResponse ?? null,
     );
   }
@@ -1517,7 +1743,8 @@ export async function createSpawnedSession(
           return stopped.ok && stopped.stopped;
         },
         archiveSession: async (sessionId) => {
-          await archiveSessionOnceInactive({ token: params.credentials.token, sessionId });
+          await archiveSessionOnceInactive({ token: params.credentials.token, sessionId,
+            ...(params.authorizeRequest ? { resolveAuthorizationHeaders: params.authorizeRequest } : {}) });
         },
       });
     }
@@ -1527,9 +1754,10 @@ export async function createSpawnedSession(
         ? spawnResponseRecord.error
         : 'Failed to spawn session'),
     );
-    (error as { code?: string }).code = settledSpawn.errorCode;
+    (error as { code?: string }).code = readSpawnFailureCode(settledSpawn, settledSpawn.errorCode);
     (error as { details?: unknown }).details = {
       spawnResponse: spawnResponse ?? null,
+      ...(settledSpawn.sessionId ? { sessionId: settledSpawn.sessionId } : {}),
       ...(settledSpawn.agentId ? { agentId: settledSpawn.agentId } : {}),
       ...(settledSpawn.errorDetail ? { errorDetail: settledSpawn.errorDetail } : {}),
       ...(acceptedWithoutSessionId ? { spawnNonce } : {}),
@@ -1545,18 +1773,24 @@ export async function createSpawnedSession(
       { sessionId, incompatibleTarget: { reason: 'creation_settlement_unavailable' } },
     );
   }
+  logRequesterSessionSettlement({ sessionId, operationId: params.launchOperationId },
+    sessionCreationOutcome.disposition === 'created' ? 'fresh' : 'rejoined', sessionCreationOutcome.disposition);
   // The Session row is committed and settled here; initial input is submitted
   // through the one Message-owned admission owner only after the settled
   // candidate is authenticated, so the returned disposition is the exact
   // admission outcome, never a fabricated acceptance.
-  const submitInitialInput = () => submitSpawnInitialInput({
+  const submitInitialInput = (rejoinSession?: import('@/session/transport/http/sessionsHttp').RawSessionRecord) => submitSpawnInitialInput({
     credentials: params.credentials,
+    serverIdentityId: params.serverIdentityId,
+    ...(params.serverId ? { serverId: params.serverId } : {}),
     sessionId,
     targetMachineId: params.machineId,
     initialInput: params.initialInput,
     localId: initialInputLocalId,
+    ...(rejoinSession ? { rejoinSession } : {}),
     initialInputHandoff,
     machineAdmissionTransport: params.machineAdmissionTransport,
+    ...(params.authorizeRequest ? { authorizeRequest: params.authorizeRequest } : {}),
     ...(params.signal ? { signal: params.signal } : {}),
   });
   const fetchTimeoutMs = resolvePositiveIntFromEnv('HAPPIER_SESSION_SPAWN_FETCH_TIMEOUT_MS', DEFAULT_SPAWNED_SESSION_FETCH_TIMEOUT_MS);
@@ -1593,10 +1827,11 @@ export async function createSpawnedSession(
     };
   }
 
-  const accountEncryptionCurrentness = await readKnownSessionAccountEncryptionCurrentness({
-    token: params.credentials.token,
-    ...(params.signal ? { signal: params.signal } : {}),
-  });
+  const accountEncryptionCurrentness = await readKnownSessionAccountEncryptionCurrentness(
+    params,
+    sessionId,
+    { forWrite: Boolean(params.legacyMetadataLabel) },
+  );
   if (
     !accountEncryptionCurrentness
     && (
@@ -1610,12 +1845,15 @@ export async function createSpawnedSession(
       { sessionId },
     );
   }
-  const ownerMetadata = accountEncryptionCurrentness && (params.sessionCreationCorrespondence || params.sourceContext)
-    ? tryDecryptSessionOwnerMetadataView({
-      credentials: params.credentials,
-      accountEncryptionMode: accountEncryptionCurrentness.mode,
-      rawSession,
-    })
+  const metadataViews = accountEncryptionCurrentness
+    ? readSessionMetadataViews({
+        credentials: params.credentials,
+        accountEncryptionMode: accountEncryptionCurrentness.mode,
+        rawSession,
+      })
+    : null;
+  const ownerMetadata = (params.sessionCreationCorrespondence || params.sourceContext)
+    ? metadataViews?.ownerMetadata ?? null
     : null;
   const attestedContext = SessionAttestedContextV1Schema.safeParse(ownerMetadata?.attestedContext);
   const candidateValidation = validateExistingSessionCreationCandidate({
@@ -1651,7 +1889,12 @@ export async function createSpawnedSession(
       legacyMetadataLabel: params.legacyMetadataLabel,
     });
   }
-  const initialInput = await submitInitialInput();
+  const initialInput = await runWithScopedSessionTransportSeed({
+    sessionId,
+    token: params.credentials.token,
+    rawSession,
+    ...(accountEncryptionCurrentness ? { accountEncryptionCurrentness } : {}),
+  }, () => submitInitialInput(sessionCreationOutcome.disposition === 'rejoined' ? rawSession : undefined));
   const filesNotCopied = readForkFilesNotCopied(ownerMetadata);
 
   return {
@@ -1661,12 +1904,12 @@ export async function createSpawnedSession(
     organizationPlacement: sessionCreationOutcome.organizationPlacement,
     initialInput,
     ...(filesNotCopied ? { filesNotCopied } : {}),
-    ...(accountEncryptionCurrentness
+    ...(metadataViews
       ? {
-          session: summarizeSessionRecord({
+          session: summarizeSessionRowWithMetadata({
             credentials: params.credentials,
-            accountEncryptionMode: accountEncryptionCurrentness.mode,
-            session: rawSession,
+            row: rawSession,
+            metadata: metadataViews.presentation.metadata,
           }),
         }
       : {}),

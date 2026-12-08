@@ -14,9 +14,9 @@ export async function waitForNextPermissionModeMessage<Mode, Message>(opts: {
   abortSignal: AbortSignal;
   session: ApiSessionClient;
   beforeCollectQueuedBatch?: (() => void | Promise<void>) | null;
+  readQueuedFollowWakeLocalIds?: () => readonly string[];
   beforePendingMaterialize?: (() => boolean | Promise<boolean>) | null;
   onMetadataUpdate?: (() => void | Promise<void>) | null;
-  pendingDrainMaxPopPerWake?: number;
   pendingQueueDeliveryTiming?: SessionPendingQueueDeliveryTiming;
   inputConsumer?: SessionProviderInputConsumer<Mode, Message>;
 }): Promise<MessageBatch<Mode, Message> | null> {
@@ -26,11 +26,11 @@ export async function waitForNextPermissionModeMessage<Mode, Message>(opts: {
     reconcileWhenEmpty: 'skip',
     pendingQueueDeliveryTiming: opts.pendingQueueDeliveryTiming,
     refreshBeforeQueuedBatch: false,
-    pendingDrainMaxPopPerWake: opts.pendingDrainMaxPopPerWake,
   });
   return await inputConsumer.waitForNextInput({
     abortSignal: opts.abortSignal,
     beforeCollectQueuedBatch: opts.beforeCollectQueuedBatch,
+    readQueuedFollowWakeLocalIds: opts.readQueuedFollowWakeLocalIds,
     beforePendingMaterialize: opts.beforePendingMaterialize,
     onMetadataUpdate: opts.onMetadataUpdate,
   });
@@ -57,15 +57,13 @@ export function createSessionProviderInputConsumerSessionAdapter(
       ? { materializeNextPendingMessageSafely: (materializeOpts) => materializeNextPendingMessageSafely.call(session, materializeOpts) }
       : {}),
     getMetadataSnapshot: () => session.getMetadataSnapshot(),
+    getPendingMessageEditHoldIds: () => session.getPendingMessageEditHoldIds?.() ?? null,
     getAgentStateSnapshot: () => session.getAgentStateSnapshot(),
     readSubagentLiveWork: () => hostSubagentStore.readLiveWork(session.sessionId),
     subscribeSubagentLiveWork: listener => hostSubagentStore.subscribeLiveWork(session.sessionId, listener),
     getPendingQueueState: () => session.getPendingQueueState(),
-    readPendingQueueStateForLiveWork: async () => {
-      await session.refreshSessionSnapshotFromServerRequired({ reason: 'explicit-drain' });
-      if (!await session.reconcilePendingProviderInputCustodyBeforeMaterialization()) return { known: false };
-      return session.getPendingQueueState();
-    },
+    getCurrentPendingQueueStateForLiveWork: () => session.getCurrentPendingQueueStateForLiveWork?.(),
+    readPendingQueueStateForLiveWork: () => session.readPendingQueueStateForLiveWork(),
     shouldAttemptPendingMaterialization: () =>
       session.shouldAttemptPendingMaterialization?.() ?? true,
     hasPendingProviderInput: () => {
@@ -74,8 +72,8 @@ export function createSessionProviderInputConsumerSessionAdapter(
     },
     ...(session.reconcilePendingProviderInputCustodyBeforeMaterialization
       ? {
-          reconcilePendingProviderInputCustodyBeforeMaterialization: () =>
-            session.reconcilePendingProviderInputCustodyBeforeMaterialization(),
+          reconcilePendingProviderInputCustodyBeforeMaterialization: (opts) =>
+            session.reconcilePendingProviderInputCustodyBeforeMaterialization(opts),
         }
       : {}),
     reconcilePendingQueueState: async (reconcileOpts) => {

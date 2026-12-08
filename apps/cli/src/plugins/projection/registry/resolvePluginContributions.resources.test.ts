@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { LoadedPlugin } from '@/plugins/discovery/load/installed';
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 
-import { projectLoadedPluginContributes } from './resolvePluginContributions';
+import { projectLoadedPluginContributes } from './fullProjection';
 
 describe('resolved plugin resource projection', () => {
     it('preserves the canonical dynamic Resource scope into the runtime owner', () => {
@@ -26,6 +26,7 @@ describe('resolved plugin resource projection', () => {
                     resources: [{
                         id: 'progress', source: 'dynamic', kind: 'config',
                         contentType: 'application/json', scope: 'session',
+                        execution: { target: 'account', account: { artifactId: 'portable', exportName: 'activate' } },
                         hostAccess: ['account-storage'],
                     }],
                 },
@@ -40,6 +41,7 @@ describe('resolved plugin resource projection', () => {
                 id: 'progress',
                 source: 'dynamic',
                 scope: 'session',
+                execution: { target: 'account', account: { artifactId: 'portable', exportName: 'activate' } },
                 hostAccess: ['account-storage'],
             },
         }]);

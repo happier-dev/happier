@@ -3,7 +3,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import {
-    readSessionListScrollRetentionEntryCountForTests,
     releaseSessionListScrollRetention,
     resetSessionListScrollRetentionForTests,
     useSessionListScrollRetention,
@@ -64,21 +63,43 @@ describe('useSessionListScrollRetention', () => {
 
 
     it('releases only the removed route retention entry', async () => {
+        const firstScrollToOffset = vi.fn();
+        const secondScrollToOffset = vi.fn();
         const first = await renderHook(() => useSessionListScrollRetention({
             retentionKey: 'route-a',
-            scrollToOffset: vi.fn(),
+            scrollToOffset: firstScrollToOffset,
         }));
         const second = await renderHook(() => useSessionListScrollRetention({
             retentionKey: 'route-b',
-            scrollToOffset: vi.fn(),
+            scrollToOffset: secondScrollToOffset,
         }));
 
-        expect(readSessionListScrollRetentionEntryCountForTests()).toBe(2);
-        expect(releaseSessionListScrollRetention('route-a')).toBe(true);
-        expect(readSessionListScrollRetentionEntryCountForTests()).toBe(1);
-
+        await act(async () => {
+            first.getCurrent().handleLayout(layoutEvent(416));
+            first.getCurrent().handleScroll(scrollEvent(140, 416));
+            second.getCurrent().handleLayout(layoutEvent(416));
+            second.getCurrent().handleScroll(scrollEvent(280, 416));
+        });
         await first.unmount();
         await second.unmount();
+
+        expect(releaseSessionListScrollRetention('route-a')).toBe(true);
+        const removed = await renderHook(() => useSessionListScrollRetention({
+            retentionKey: 'route-a',
+            scrollToOffset: firstScrollToOffset,
+        }));
+        const retained = await renderHook(() => useSessionListScrollRetention({
+            retentionKey: 'route-b',
+            scrollToOffset: secondScrollToOffset,
+        }));
+        await act(async () => {
+            removed.getCurrent().handleLayout(layoutEvent(416));
+            retained.getCurrent().handleLayout(layoutEvent(416));
+        });
+        expect(removed.getCurrent().initialScrollOffset).toBeUndefined();
+        expect(retained.getCurrent().initialScrollOffset).toBe(280);
+        await removed.unmount();
+        await retained.unmount();
     });
     it('restores the last visible scroll offset when a zero-height retained list becomes visible again', async () => {
         const scrollToOffset = vi.fn();
@@ -136,11 +157,12 @@ describe('useSessionListScrollRetention', () => {
             scrollToOffset: remountScrollToOffset,
         }));
 
+        // The remounted list starts at the reader's place; its first layout does not scroll it again.
+        expect(remountedHook.getCurrent().initialScrollOffset).toBe(280);
         await act(async () => {
             remountedHook.getCurrent().handleLayout(layoutEvent(416));
         });
-
-        expect(remountScrollToOffset).toHaveBeenCalledWith({ offset: 280, animated: false });
+        expect(remountScrollToOffset).not.toHaveBeenCalled();
     });
 
     it('ignores native refresh bounce offsets instead of clearing the retained scroll position', async () => {
@@ -252,6 +274,8 @@ describe('useSessionListScrollRetention', () => {
         );
 
         await act(async () => {
+            hook.getCurrent().handleLayout(layoutEvent(416));
+            hook.getCurrent().handleScroll(scrollEvent(280, 416));
             hook.getCurrent().handleViewableItemsChanged({
                 viewableItems: [
                     { item: { id: 'header:today' }, index: 0, isViewable: true },
@@ -288,7 +312,7 @@ describe('useSessionListScrollRetention', () => {
 
         await act(async () => {
             hook.getCurrent().handleLayout(layoutEvent(416));
-            hook.getCurrent().handleScroll(scrollEvent(0, 416));
+            hook.getCurrent().handleScroll(scrollEvent(120, 416));
             hook.getCurrent().handleViewableItemsChanged({
                 viewableItems: [
                     { item: { id: 'session:home:a' }, index: 1, isViewable: true },
@@ -305,6 +329,39 @@ describe('useSessionListScrollRetention', () => {
         // A same-index anchor still needs restoration when the preceding content changes.
         await hook.rerender({ nodeIds: ['header:filtered', 'session:home:a', 'session:home:c', 'session:home:b'] });
         expect(scrollToIndex).toHaveBeenCalledWith({ index: 1, animated: false, viewOffset: 26, viewPosition: 0 });
+        await hook.unmount();
+    });
+
+    it('keeps a reader at the top at the top when groups arrive above the first session or the layout changes (owner 1250 #01)', async () => {
+        const scrollToOffset = vi.fn();
+        const scrollToIndex = vi.fn();
+        const hook = await renderHook(
+            (props: { nodeIds: readonly string[] }) => useSessionListScrollRetention({
+                retentionKey: 'reader-at-top',
+                scrollToOffset,
+                scrollToIndex,
+                nodeIds: props.nodeIds,
+                measureNodeViewportOffset: async () => 140,
+            }),
+            { initialProps: { nodeIds: ['header:needs-you', 'session:home:a', 'session:home:b'] } },
+        );
+
+        await act(async () => {
+            hook.getCurrent().handleLayout(layoutEvent(416));
+            hook.getCurrent().handleScroll(scrollEvent(0, 416));
+            hook.getCurrent().handleViewableItemsChanged({
+                viewableItems: [
+                    { item: { id: 'header:needs-you' }, index: 0, isViewable: true },
+                    { item: { id: 'session:home:a' }, index: 1, isViewable: true },
+                ],
+            });
+        });
+        // Scheduled and Drafts land above the first session; then the person switches to Recent.
+        await hook.rerender({ nodeIds: ['header:needs-you', 'supporting_sections', 'session:home:a', 'session:home:b'] });
+        await hook.rerender({ nodeIds: ['header:today', 'session:home:b', 'session:home:a'] });
+
+        expect(scrollToIndex).not.toHaveBeenCalled();
+        expect(scrollToOffset).not.toHaveBeenCalled();
         await hook.unmount();
     });
 

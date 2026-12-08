@@ -1,5 +1,4 @@
 import type { PersistedTakeoverAdmissionWaitRegistration } from './persistedTakeoverAdmission';
-import fs from 'fs/promises';
 import { randomUUID } from 'node:crypto';
 import type { SpawnFailure, SpawnFailureLimitsReader } from '@/processes/spawnFailure/classifySpawnFailure';
 
@@ -35,6 +34,7 @@ import type { SpawnLifecycleCallbacks } from './createSpawnLifecycleCallbacks';
 import type { SpawnCommitRevalidation } from './spawnCommitRevalidation';
 import type { HappyCliSubprocessLaunchOptions } from '@/utils/spawnHappyCLI';
 import { waitForTerminalHostedSessionWebhook } from './waitForTerminalHostedSessionWebhook';
+import type { SessionTrackingKey, TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
 
 type SpawnTmuxHostedSessionAndWaitForWebhookResult = Readonly<{
   spawnResult: SpawnSessionResult | null;
@@ -63,12 +63,12 @@ export async function spawnTmuxHostedSessionAndWaitForWebhook(params: Readonly<{
   runnerAgentSessionBootstrapAuthorization?:
     RunnerAgentSessionBootstrapAuthorization | null;
   runnerAgentInvocationContext?: RunnerAgentInvocationContext | null;
-  pidToTrackedSession: Map<number, TrackedSession>;
-  pidToAwaiter: Map<number, (session: TrackedSession) => void>;
-  pidToSpawnResultResolver: Map<number, (result: SpawnSessionResult) => void>;
-  pidToSpawnWebhookTimeout: Map<number, NodeJS.Timeout>;
+  trackedSessionsByKey: TrackedSessionMap;
+  spawnAwaiterByKey: Map<SessionTrackingKey, (session: TrackedSession) => void>;
+  spawnResultResolverByKey: Map<SessionTrackingKey, (result: SpawnSessionResult) => void>;
+  spawnWebhookTimeoutByKey: Map<SessionTrackingKey, NodeJS.Timeout>;
   takeoverAdmission?: PersistedTakeoverAdmissionWaitRegistration;
-  resolveCanonicalTrackedSessionId: (pid: number) => string;
+  resolveCanonicalTrackedSessionId: (trackingKey: SessionTrackingKey) => string;
   onChildExited: (pid: number, exit: ChildExit) => void | Promise<void>;
   spawnLifecycleCallbacks: SpawnLifecycleCallbacks;
   cleanupSpawnResources: () => void | Promise<void>;
@@ -81,8 +81,8 @@ export async function spawnTmuxHostedSessionAndWaitForWebhook(params: Readonly<{
   readSpawnFailureLimits?: SpawnFailureLimitsReader;
 }>): Promise<SpawnTmuxHostedSessionAndWaitForWebhookResult> {
   const sanitizeDiagnosticText = params.sanitizeDiagnosticText ?? ((value: string) => value);
-  const tmuxAvailable = await isTmuxAvailable();
   const tmuxRequested = params.terminalRequest.requested === 'tmux';
+  const tmuxAvailable = tmuxRequested && await isTmuxAvailable();
   const useTmux = tmuxAvailable && tmuxRequested;
 
   const tmuxSessionName = tmuxRequested ? params.terminalRequest.tmux.sessionName : undefined;
@@ -182,17 +182,6 @@ export async function spawnTmuxHostedSessionAndWaitForWebhook(params: Readonly<{
   // Spawn in tmux with the merged window environment so tmux mode matches
   // regular process spawn behavior. `spawnInTmux` keeps values out of tmux
   // client arguments and scopes them to the one launched window.
-  if (tmuxTmpDir) {
-    try {
-      await fs.mkdir(tmuxTmpDir, { recursive: true });
-    } catch (error) {
-      params.logDebug(
-        '[DAEMON RUN] Failed to ensure TMUX_TMPDIR exists; tmux may fail to start',
-        sanitizeDiagnosticText(error instanceof Error ? error.message : String(error)),
-      );
-    }
-  }
-
   const commitRefusal = await params.revalidateBeforeCommit?.() ?? null;
   if (commitRefusal) {
     return {
@@ -260,7 +249,7 @@ export async function spawnTmuxHostedSessionAndWaitForWebhook(params: Readonly<{
     effectiveResume: params.effectiveResume,
     directoryCreated: params.directoryCreated,
     message: params.directoryCreated
-      ? `The path '${params.directory}' did not exist. We created a new folder and spawned a new session in tmux session '${tmuxSession}'. Use 'tmux attach -t ${tmuxSession}' to view the session.`
+      ? `The path '${params.trackedSpawnOptions.directory}' did not exist. We created a new folder and spawned a new session in tmux session '${tmuxSession}'. Use 'tmux attach -t ${tmuxSession}' to view the session.`
       : `Spawned new session in tmux session '${tmuxSession}'. Use 'tmux attach -t ${tmuxSession}' to view the session.`,
     trackedSessionFields: {
       ...(linuxLaunchUnit ? { linuxLaunchUnit } : {}),
@@ -269,10 +258,10 @@ export async function spawnTmuxHostedSessionAndWaitForWebhook(params: Readonly<{
     },
     runnerAgentSessionBootstrapAuthorization: params.runnerAgentSessionBootstrapAuthorization,
     runnerAgentInvocationContext: params.runnerAgentInvocationContext,
-    pidToTrackedSession: params.pidToTrackedSession,
-    pidToAwaiter: params.pidToAwaiter,
-    pidToSpawnResultResolver: params.pidToSpawnResultResolver,
-    pidToSpawnWebhookTimeout: params.pidToSpawnWebhookTimeout,
+    trackedSessionsByKey: params.trackedSessionsByKey,
+    spawnAwaiterByKey: params.spawnAwaiterByKey,
+    spawnResultResolverByKey: params.spawnResultResolverByKey,
+    spawnWebhookTimeoutByKey: params.spawnWebhookTimeoutByKey,
     takeoverAdmission: params.takeoverAdmission,
     onChildExited: params.onChildExited,
     spawnLifecycleCallbacks: params.spawnLifecycleCallbacks,

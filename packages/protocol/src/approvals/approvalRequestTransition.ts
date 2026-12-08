@@ -1,7 +1,23 @@
-import { ActionIdSchema } from '../actions/actionIds.js';
+import { isWorkspaceSyncRelationshipWriteActionId } from '../actions/actionIds.js';
+import { ActionIdSchema, SECRET_REQUEST_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { getActionSpec } from '../actions/actionSpecs.js';
+import { computeActionInputApprovalDigestV1 } from '../actions/decisionAuthority.js';
+import { readPluginInstallApprovalPendingReview } from '../actions/actionApprovalPresentation.js';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '../json/strictJsonValue.js';
-import { ApprovalRequestV2Schema, type ApprovalRequest } from './approvalRequestV1.js';
+import { ApprovalRequestUpdateSchema, ApprovalRequestV2Schema, isHistoricalPublishApprovalRequestV2, isUnansweredSessionSecretTargetFailureV1, type ApprovalRequest, type ApprovalRequestV2, type CurrentApprovalRequest, type StoredApprovalRequestV2 } from './approvalRequestV1.js';
+import { RPC_ERROR_CODES } from '../rpc/errors.js';
+import { isMachineRequestReachabilityFailureV1 } from '../machines/machineReachabilityV1.js';
+import type { SessionInputAdmissionResultV1 } from '../sessions/messages/sessionInputAdmission.js';
+import { actionAutomationTriggerKeyV1, isApprovalRequestExecutionApproved } from './approvalAutomaticChecks.js';
+import { projectApprovalArtifactReceiptFactsV1 } from './approvalArtifactHeaderV1.js';
+import { readPluginPublicationApprovalSubject } from './creation.js';
+import { developmentPluginInstallApprovalIdentityV1, digestApprovalTranscriptToolInputV1,
+  digestPluginInstallApprovalReviewV1, digestPluginInstallDevelopmentIdentityV1 } from './approvalReceiptFactsV1.js';
+import { MachineStorageDeleteNowInputV1Schema, MachineStorageTrashMoveInputV1Schema, PileApplyResultStoredV1Schema } from '../storage/storageV1.js';
+import { DiscussionReplyInputV1Schema } from '../discussions/actions.js';
+import { projectSessionBoardUpsertReceiptBindingV1 } from '../sessions/board/actions.js';
+import { matchesAdmittedApprovalFailureReceiptV1 } from './approvalExecutionFailure.js';
+export { createApprovalRequestArtifact, deriveApprovalRequestArtifactId, assertApprovalRequestCreationBinding, ApprovalRequestConflict } from './creation.js';
 
 /**
  * The one approval subject/transition contract for built-in approval Artifacts.
@@ -12,7 +28,9 @@ import { ApprovalRequestV2Schema, type ApprovalRequest } from './approvalRequest
  * the lifecycle fields and validated append-only Storage retry receipts; the lifecycle is
  *
  *   open -> approved -> executing -> executed | failed
+ *   open -> executing            (local person-approved deferred execution)
  *   open -> rejected | canceled
+ *   open -> failed               (bound Session exited before a secret answer)
  *   approved -> failed            (definitive pre-execution failure)
  *
  * The signed admitted operands (`actionArgs`) stay immutable during replay.
@@ -27,11 +45,23 @@ import { ApprovalRequestV2Schema, type ApprovalRequest } from './approvalRequest
 
 type ApprovalRequestStatus = ApprovalRequest['status'];
 
+export function isApprovalResultRouteUnavailableV1(code: string | null | undefined): boolean {
+  return code === 'server_unreachable' || code === RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE
+    || isMachineRequestReachabilityFailureV1({ rpcErrorCode: code });
+}
+
+export function canReplayApprovalResultDeliveryV1(delivery: SessionInputAdmissionResultV1): boolean {
+  const cause = delivery.status === 'rejected' ? delivery.failureCause : undefined;
+  return Boolean(cause && 'errorCode' in cause && cause.phase === 'approval.result.delivery'
+    && isApprovalResultRouteUnavailableV1(cause.errorCode));
+}
+
 const SETTLED_STATUSES: ReadonlySet<ApprovalRequestStatus> = new Set([
   'rejected',
   'canceled',
   'executed',
   'failed',
+  'outcome_unknown',
 ]);
 
 function isSettled(status: ApprovalRequestStatus): boolean {
@@ -43,25 +73,22 @@ function isSettled(status: ApprovalRequestStatus): boolean {
  * private `approvalPresentation.projectInput` when its spec declares
  * `retainInputOnSettlement`, or otherwise `projectObservationInput`,
  * of the admitted input. Review history keeps exactly the declared operands people approved,
- * without widening what shared Action observations disclose. A request that is already
- * settled, an Action with live-only input custody (its record already holds that
- * projection since creation), a historical Action id with no current spec, and
- * an Action without a projection keep their stored operands unchanged, so the
- * projection is applied exactly once and never to its own output.
+ * without widening what shared Action observations disclose. Existing history is
+ * read as written. A current input without a declared projection is discarded.
  */
 export function settleApprovalRequestActionArgs(request: ApprovalRequest): unknown {
   if (isSettled(request.status)) return request.actionArgs;
   const actionId = ActionIdSchema.safeParse(request.actionId);
-  if (!actionId.success) return request.actionArgs;
+  if (!actionId.success) return null;
   const spec = getActionSpec(actionId.data);
+  if (actionId.data === SECRET_REQUEST_ACTION_ID_V1) return null;
   if (spec.approvalInputCustody === 'live_only') return request.actionArgs;
   if (spec.approvalPresentation?.retainInputOnSettlement && spec.approvalPresentation.projectInput
     && spec.inputSchema.safeParse(request.actionArgs).success) {
     const review = spec.approvalPresentation.projectInput(request.actionArgs);
     return spec.approvalPresentation.inputSchema ? spec.approvalPresentation.inputSchema.parse(review) : review;
   }
-  if (!spec.projectObservationInput) return request.actionArgs;
-  return spec.projectObservationInput(request.actionArgs);
+  return spec.projectObservationInput?.(request.actionArgs) ?? null;
 }
 
 /** The decision choice shares the existing terminal secret-projection contract. */
@@ -73,12 +100,83 @@ export function settleApprovalRequestDecision(request: ApprovalRequest): Approva
 }
 
 /** Raw replay operands share one lifetime, including the original finite invocation envelope. */
-export function settleApprovalRequestReplayInputs(request: ApprovalRequest): ApprovalRequest {
+export function settleApprovalRequestReplayInputs(request: ApprovalRequestV2, execution?: ApprovalRequest['execution']): ApprovalRequestV2;
+export function settleApprovalRequestReplayInputs(request: StoredApprovalRequestV2, execution?: ApprovalRequest['execution']): StoredApprovalRequestV2;
+export function settleApprovalRequestReplayInputs(request: CurrentApprovalRequest, execution?: ApprovalRequest['execution']): CurrentApprovalRequest;
+export function settleApprovalRequestReplayInputs(request: ApprovalRequest, execution?: ApprovalRequest['execution']): ApprovalRequest;
+export function settleApprovalRequestReplayInputs(request: ApprovalRequest, execution?: ApprovalRequest['execution']): ApprovalRequest {
+  if (isSettled(request.status) || isHistoricalPublishApprovalRequestV2(request)) return request;
   const actionArgs = settleApprovalRequestActionArgs(request);
   const decision = settleApprovalRequestDecision(request);
-  if (request.v !== 2) return { ...request, actionArgs, decision };
+  const { preview: _preview, origin: originalToolOrigin, ...subject } = request;
+  const origin = originalToolOrigin && settleTranscriptOrigin(originalToolOrigin);
+  const preview = request.actionId === SECRET_REQUEST_ACTION_ID_V1 && request.preview && typeof request.preview === 'object'
+    && 'sessionSecretRequestInstance' in request.preview && typeof request.preview.sessionSecretRequestInstance === 'string'
+    ? { sessionSecretRequestInstance: request.preview.sessionSecretRequestInstance } : undefined;
+  // Confidential fill keeps its declared value-free request; its schema also
+  // admits the same private review while pending, with no confidential value.
+  const keptArgs = request.actionId === 'computer.secret.fill' || request.actionId === 'browser.automation.secret.fill'
+    ? request.actionArgs : actionArgs;
+  const settled = {
+    ...subject, actionArgs: keptArgs, decision,
+    ...(origin ? { origin } : {}), ...(preview ? { preview } : {}),
+  };
+  if (settled.v !== 2 || request.v !== 2) return settled;
+  const settledReceiptV1 = projectApprovalReceiptFacts(request, execution);
+  const requestInputDigest = request.requestInputDigest
+    ?? computeActionInputApprovalDigestV1(request.actionId, request.actionArgs);
   const { originalActionEnvelope: _envelope, ...executionOriginV1 } = request.executionOriginV1;
-  return { ...request, actionArgs, decision, executionOriginV1 };
+  const automaticChecks = request.automaticChecks;
+  const humanDecision = automaticChecks?.humanDecision;
+  return { ...settled, requestInputDigest, executionOriginV1,
+    ...(Object.keys(settledReceiptV1).length ? { settledReceiptV1 } : {}),
+    ...(automaticChecks ? { automaticChecks: { ...automaticChecks,
+      ...(humanDecision ? { humanDecision: settleApprovalRequestDecision({ ...request, decision: humanDecision }) } : {}) } } : {}) };
+}
+
+function settleTranscriptOrigin(origin: NonNullable<ApprovalRequest['origin']>): NonNullable<ApprovalRequest['origin']> {
+  const { toolInput, ...binding } = origin;
+  const digest = !origin.messageId && !origin.parentMessageId && !origin.toolCallId
+    ? digestApprovalTranscriptToolInputV1(toolInput) : undefined;
+  return digest ? { ...binding, toolInputDigest: digest } : binding;
+}
+
+function projectApprovalReceiptFacts(request: ApprovalRequestV2, execution: ApprovalRequest['execution']) {
+  const storageRetryRefs = projectStorageRetryRefs(request, execution);
+  const reply = request.actionId === 'discussion.reply' && request.executionOriginV1.discussionReplyReturn
+    ? DiscussionReplyInputV1Schema.safeParse(request.actionArgs) : null;
+  const pluginObligationKey = readPluginPublicationApprovalSubject(request)?.localId;
+  const pending = request.actionId === 'plugins.install' ? readPluginInstallApprovalPendingReview(request.preview) : null;
+  const development = pending ? developmentPluginInstallApprovalIdentityV1(pending, request.executionOriginV1) : null;
+  const boardUpsert = request.actionId === 'session.board.item.upsert' && request.origin?.kind === 'transcript_tool_call'
+    ? projectSessionBoardUpsertReceiptBindingV1(request.actionArgs) : undefined;
+  return {
+    ...projectApprovalArtifactReceiptFactsV1(request),
+    ...(boardUpsert ? { boardUpsert } : {}),
+    ...(storageRetryRefs ? { storageRetryRefs } : {}),
+    ...(reply?.success && reply.data.localId && reply.data.replyTarget.kind === 'message'
+      ? { discussionReply: { localId: reply.data.localId, messageId: reply.data.replyTarget.messageId } } : {}),
+    ...(pluginObligationKey ? { pluginObligationKey } : {}),
+    ...(pending ? { pluginInstall: { pendingChangeId: pending.pendingChangeId, reviewDigest: digestPluginInstallApprovalReviewV1(pending),
+      ...(development ? { developmentIdentityDigest: digestPluginInstallDevelopmentIdentityV1(development) } : {}) } } : {}),
+  };
+}
+
+/** A new retry uses the settled failure and the already admitted operand set. */
+function projectStorageRetryRefs(request: ApprovalRequestV2, execution: ApprovalRequest['execution']) {
+  if (execution?.ok !== true) return undefined;
+  const trash = request.actionId === 'machines.storage.trash.move';
+  if (!trash && request.actionId !== 'machines.storage.deleteNow') return undefined;
+  const result = PileApplyResultStoredV1Schema.safeParse(execution.result);
+  if (!result.success || result.data.mode !== (trash ? 'trash' : 'delete')) return undefined;
+  const admitted = resolveApprovalRequestExecutionInput(request);
+  if (!admitted.ok) return undefined;
+  const input = (trash ? MachineStorageTrashMoveInputV1Schema : MachineStorageDeleteNowInputV1Schema).safeParse(admitted.input);
+  if (!input.success || input.data.machineId !== request.executionOriginV1.machineId) return undefined;
+  const unsuccessful = new Set(result.data.outcomes.filter(outcome => outcome.status !== 'moved' && outcome.status !== 'deleted')
+    .map(outcome => outcome.itemId));
+  return input.data.items.filter(({ ref }) => unsuccessful.has(ref.itemId))
+    .map(({ ref: { itemId, path } }) => ({ itemId, path }));
 }
 
 /** Input admission only, shared by the transition writer and the replay executor. */
@@ -108,11 +206,42 @@ function immutableSubject(request: ApprovalRequest, actionArgs: unknown): Readon
     updatedAtMs: _updatedAtMs,
     decision: _decision,
     execution: _execution,
+    delivery: _delivery,
     actionArgs: _actionArgs,
     storageRetryResults: _storageRetryResults,
+    automaticChecks: _automaticChecks,
     ...subject
   } = request;
-  return { ...subject, actionArgs };
+  const automatic = request.v === 2 ? request.automaticChecks : undefined;
+  return { ...subject, actionArgs, ...(automatic ? { automaticChecks: {
+    selected: automatic.selected, subjects: automatic.subjects, selectionStatus: automatic.selectionStatus,
+    humanApprovalRequired: automatic.humanApprovalRequired,
+  } } : {}) };
+}
+
+/** Admission facts and answered decisions survive every pending continuation. */
+function preservesAutomaticChecks(existing: ApprovalRequest, next: ApprovalRequest): boolean {
+  const prior = existing.v === 2 ? existing.automaticChecks : undefined;
+  const following = next.v === 2 ? next.automaticChecks : undefined;
+  return preservesApprovalAutomaticChecksV1(prior, following);
+}
+
+export function preservesApprovalAutomaticChecksV1(
+  prior: import('./approvalAutomaticChecks.js').ApprovalAutomaticChecksV1 | undefined,
+  following: import('./approvalAutomaticChecks.js').ApprovalAutomaticChecksV1 | undefined,
+): boolean {
+  if (!prior || !following) return prior === following;
+  if (prior.humanDecision && !durablyEqual(prior.humanDecision, following.humanDecision)) return false;
+  if (prior.results.length && !durablyEqual(prior.results, following.results)) return false;
+  if (prior.notices.some(notice => !following.notices.some(candidate => durablyEqual(candidate, notice)))) return false;
+  if (prior.runs.some(run => !following.runs.some(candidate => durablyEqual(candidate, run)))) return false;
+  if (prior.consents.length !== following.consents.length || prior.consents.some(consent => !following.consents.some(candidate =>
+    actionAutomationTriggerKeyV1(candidate) === actionAutomationTriggerKeyV1(consent)
+      && (consent.decision === 'pending' || durablyEqual(candidate, consent))))) return false;
+  if (prior.phase === 'passed' || prior.phase === 'refused') return durablyEqual(prior, following);
+  if (prior.phase === 'checking' && following.phase === 'consent') return false;
+  if (prior.phase === 'override' && following.phase !== 'override' && following.phase !== 'passed') return false;
+  return true;
 }
 
 export type ApprovalRequestTransitionDecision =
@@ -141,12 +270,19 @@ const INVALID_TRANSITION = {
 export function decideApprovalRequestTransition(
   existing: ApprovalRequest,
   next: ApprovalRequest,
+  options?: Readonly<{ expectedStatus?: ApprovalRequest['status'] }>,
 ): ApprovalRequestTransitionDecision {
+  if (options?.expectedStatus !== undefined && existing.status !== options.expectedStatus) return INVALID_TRANSITION;
   const settling = !isSettled(existing.status) && isSettled(next.status);
-  const expected = settling ? settleApprovalRequestReplayInputs(existing) : existing;
+  const expected = settling ? settleApprovalRequestReplayInputs(existing, next.execution) : existing;
   if (!durablyEqual(immutableSubject(expected, expected.actionArgs), immutableSubject(next, next.actionArgs))) {
     return SUBJECT_MISMATCH;
   }
+  if (settling && existing.v === 2 && next.v === 2 && !isHistoricalPublishApprovalRequestV2(existing)
+    && next.execution?.receiptDetailsDigest && !matchesAdmittedApprovalFailureReceiptV1(existing, next.execution)) {
+    return SUBJECT_MISMATCH;
+  }
+  if (!preservesAutomaticChecks(expected, next)) return SUBJECT_MISMATCH;
   if (existing.status === 'open') {
     if (next.v === 2 && next.decision?.narrowedInput !== undefined
       && (next.status !== 'approved' || !resolveApprovalRequestExecutionInput(next).ok)) return SUBJECT_MISMATCH;
@@ -160,26 +296,53 @@ export function decideApprovalRequestTransition(
     && (next.storageRetryResults?.length ?? 0) > (existing.storageRetryResults?.length ?? 0)
     && durablyEqual(existing.storageRetryResults ?? [], next.storageRetryResults?.slice(0, existing.storageRetryResults?.length ?? 0));
   if (!durablyEqual(existing.storageRetryResults, next.storageRetryResults) && !isStorageRetryReceipt) return SUBJECT_MISMATCH;
+  const isDeliveryReceipt = existing.v === 2 && next.v === 2
+    && isSettled(existing.status) && next.status === existing.status
+    && next.delivery !== undefined
+    && (existing.delivery === undefined
+      || existing.executionOriginV1.requesterSessionMachineId !== undefined && canReplayApprovalResultDeliveryV1(existing.delivery))
+    && durablyEqual(existing.execution, next.execution)
+    && durablyEqual(existing.automaticChecks, next.automaticChecks)
+    && durablyEqual(existing.storageRetryResults, next.storageRetryResults)
+    && ApprovalRequestV2Schema.safeParse(next).success;
+  if (!durablyEqual(existing.delivery, next.delivery) && !isDeliveryReceipt) return SUBJECT_MISMATCH;
   if (durablyEqual(existing, next)) {
     return existing.status === 'executing' ? INVALID_TRANSITION : { ok: true, changed: false };
   }
+  // A decision outside the stored-request reader's update schema is refused here, never committed unreadable.
   const isOpenDecision = existing.status === 'open'
-    && (next.status === 'approved' || next.status === 'rejected' || next.status === 'canceled');
+    && (next.status === 'approved' || next.status === 'rejected' || next.status === 'canceled')
+    && (next.v !== 2 || ApprovalRequestUpdateSchema.safeParse(next).success);
+  const isAutomaticPendingDecision = existing.v === 2 && next.v === 2
+    && existing.status === 'open' && next.status === 'open'
+    && existing.automaticChecks !== undefined && next.automaticChecks !== undefined
+    && ApprovalRequestV2Schema.safeParse(next).success;
+  const isAutomaticRefusal = existing.v === 2 && next.v === 2 && existing.status === 'open'
+    && next.status === 'failed' && next.automaticChecks?.phase === 'refused'
+    && next.execution?.ok === false && next.execution.effectAttempted === false;
+  const isSecretTargetExit = existing.v === 2 && next.v === 2 && existing.status === 'open'
+    && options?.expectedStatus === 'open' && isUnansweredSessionSecretTargetFailureV1(next)
+    && ApprovalRequestV2Schema.safeParse(next).success;
   // Only current V2 carries the executing claim. Released ApprovalRequestV1
   // has terminal execution results, but no intermediate `executing` state.
+  const isOpenExecutionClaim = existing.v === 2 && next.v === 2
+    && options?.expectedStatus === 'open' && existing.status === 'open'
+    && existing.approval?.flow === 'deferred' && !existing.requesterConfirmation && !existing.automaticChecks
+    && next.decision?.authority === 'present_user' && next.decision.narrowedInput === undefined
+    && ApprovalRequestUpdateSchema.safeParse(next).success;
   const isApprovedExecution = existing.v === 2
-    && existing.status === 'approved'
+    && (existing.status === 'approved' || isOpenExecutionClaim)
     && next.v === 2
     && next.status === 'executing'
-    && next.decision?.kind === 'approve'
+    && isApprovalRequestExecutionApproved(next)
     && next.execution === undefined;
   // A definitive replay-currentness/context failure happens before an Action
   // effect starts, so it settles an approved V2 request directly.
   const isApprovedPreExecutionFailure = existing.v === 2
     && existing.status === 'approved'
     && next.v === 2
-    && next.status === 'failed'
-    && next.decision?.kind === 'approve'
+    && (next.status === 'failed' || next.status === 'outcome_unknown')
+    && isApprovalRequestExecutionApproved(next)
     && next.execution?.ok === false;
   // Released V1 has no replay authority or executing claim; the decision owner
   // may only close an approved V1 request with the fixed non-effectful stale
@@ -195,19 +358,34 @@ export function decideApprovalRequestTransition(
   const isExecutingTerminal = existing.v === 2
     && existing.status === 'executing'
     && next.v === 2
-    && (next.status === 'executed' || next.status === 'failed')
-    && next.decision?.kind === 'approve'
+    && (next.status === 'executed' || next.status === 'failed' || next.status === 'outcome_unknown')
+    && isApprovalRequestExecutionApproved(next)
     && next.execution !== undefined
     // Cancellation owns only unclaimed custody. The writer may have re-read
     // an execution claim after the canceling caller read `approved`.
     && !(next.execution.errorCode === 'approval_canceled' && next.execution.effectAttempted === false);
+  // Read-back may settle the original admitted worker link, but can never
+  // grant another effect claim or rewrite its subject, decision or start time.
+  const isWorkspaceLinkReadBack = existing.v === 2 && next.v === 2
+    && isWorkspaceSyncRelationshipWriteActionId(existing.actionId)
+    && existing.status === 'outcome_unknown' && existing.execution !== undefined && next.execution !== undefined
+    && existing.execution.effectAttempted !== false
+    && next.execution.effectAttempted === existing.execution.effectAttempted
+    && next.execution.executedAtMs === existing.execution.executedAtMs
+    && (next.status === 'executed' && next.execution.ok === true
+      || next.status === 'failed' && next.execution.ok === false);
   if (
     (!isOpenDecision
+      && !isAutomaticPendingDecision
+      && !isAutomaticRefusal
+      && !isSecretTargetExit
       && !isApprovedExecution
       && !isApprovedPreExecutionFailure
       && !isLegacyApprovedStaleFailure
       && !isExecutingTerminal
-      && !isStorageRetryReceipt)
+      && !isWorkspaceLinkReadBack
+      && !isStorageRetryReceipt
+      && !isDeliveryReceipt)
     || next.updatedAtMs < existing.updatedAtMs
   ) {
     return INVALID_TRANSITION;

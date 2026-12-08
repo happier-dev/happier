@@ -1,5 +1,9 @@
+import type { UiSessionManagedWakeFacts } from '../attention/runtimePresentation';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
+import { readSessionAuthoredDisplayV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import { projectSessionAwarenessV1 } from '@happier-dev/protocol/sessions/awareness/projectV1';
+import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessions/awareness/availability';
+import { readSessionRuntimeWorkStatusV1 } from '@happier-dev/protocol/sessions/awareness/projectionV1';
 import { readSessionTerminalControlServiceabilityStateV1 } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
 import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 import { resolveAwarenessCurrentnessV1 } from '@happier-dev/protocol/sessions/awareness/runtime';
@@ -14,15 +18,17 @@ import { readSessionOwnerMetadataView } from '../readSessionOwnerMetadataView';
 import { toAwarenessRuntimeInput } from '../attention/runtimePresentation';
 import { readSessionContentAvailability } from '../encryptedContentAvailability';
 import { readSessionUsageLimitRecoveryFromMetadata } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
-import { readSessionListPresentationRuntime, readSessionListPresentationOwnerMetadata, readSessionListPresentationOwnerMetadataField, readSessionListPresentationDisplay, readSessionListPresentationPendingFlags,
+import { createSessionListPresentationSource, readSessionListPresentationRuntime, readSessionListPresentationOwnerMetadata, readSessionListPresentationOwnerMetadataField, readSessionListPresentationDisplay, readSessionListPresentationPendingFlags, readSessionListRenderableOwnerMetadataView,
     readSessionListPresentationPendingObservedAt, type SessionListPresentationSource } from '../listing/sessionListRenderableSessionProjection';
 
-export type UiSessionAwarenessOptions = Readonly<{
+export type UiSessionAwarenessOptions = UiSessionManagedWakeFacts & Readonly<{
     presentationSource?: SessionListPresentationSource;
     /** Status/count consumers need the same classification without constructing the display title. */
     includeTitle?: boolean;
     /** Summary consumers do not display or reuse the private folder. */
     includeWorkspace?: boolean;
+    /** Chrome that only shows running work does not read the task list. */
+    includeWork?: boolean;
     hasPendingUserMessages?: boolean;
     optimisticPendingUserMessageAt?: number | null;
     hasPendingPermissionRequests?: boolean;
@@ -61,15 +67,16 @@ export function createUiSessionAwarenessInput(
     const source = options.presentationSource;
     const hydrated = 'agentState' in session;
     const ownerMetadata = source ? readSessionListPresentationOwnerMetadata(source) : hydrated ? readSessionOwnerMetadataView(session) : null;
-    const ownerWork = source ? readSessionListPresentationOwnerMetadataField(source, 'work') : ownerMetadata?.work;
-    const statusReason = ownerWork && typeof ownerWork === 'object' && 'statusReason' in ownerWork
-        && typeof ownerWork.statusReason === 'string' ? ownerWork.statusReason : undefined;
+    const ownerWork = options.includeWork === false ? null : source && !source.metadataFromRow ? readSessionListPresentationOwnerMetadataField(source, 'work')
+        : source ? readSessionListRenderableOwnerMetadataView(source.row)?.work
+            : hydrated ? ownerMetadata?.work : readSessionListRenderableOwnerMetadataView(session)?.work;
     const presentationMetadata = hydrated ? readSessionListRenderableSourceMetadata(session) : null;
     const hasReadableMetadata = !('metadataUnavailable' in session && session.metadataUnavailable === true);
     const metadata = hasReadableMetadata
         ? source ? source.metadata : hydrated ? presentationMetadata : session.metadata
         : null;
-    const pending = source ? readSessionListPresentationPendingFlags(source) : hydrated ? derivePendingRequestFlagsFromSession(session, []) : session;
+    const pendingSource = source ?? (!('agentState' in session) ? createSessionListPresentationSource(session) : undefined);
+    const pending = pendingSource ? readSessionListPresentationPendingFlags(pendingSource) : derivePendingRequestFlagsFromSession(session as Session, []);
     const hasPendingPermissionRequests = options.hasPendingPermissionRequests ?? pending.hasPendingPermissionRequests;
     const hasPendingUserActionRequests = options.hasPendingUserActionRequests ?? pending.hasPendingUserActionRequests;
     const hasPendingOptionsEvidence = options.hasPendingPermissionRequests !== undefined
@@ -86,7 +93,7 @@ export function createUiSessionAwarenessInput(
             : ownerMetadata?.terminal?.controlServiceabilityV1
             : hydrated ? ownerMetadata?.terminal?.controlServiceabilityV1 : metadata?.terminalControlServiceabilityV1,
     );
-    const workflowHeadline = source && !source.metadataFromRow ? ownerMetadata?.sessionWorkflowActivityHeadlineV1
+    const workflowHeadline = options.includeWork === false ? null : source && !source.metadataFromRow ? ownerMetadata?.sessionWorkflowActivityHeadlineV1
         : hydrated ? ownerMetadata?.sessionWorkflowActivityHeadlineV1 : null;
     const workflow = workflowHeadline == null ? null : SessionWorkflowActivityHeadlineV1Schema.safeParse(workflowHeadline);
     const fork = hasReadableMetadata
@@ -100,17 +107,22 @@ export function createUiSessionAwarenessInput(
         hasPendingUserMessages: options.hasPendingUserMessages ?? (source?.lifecycle.pendingCount ?? session.pendingCount ?? 0) > 0,
         optimisticThinkingAt: session.optimisticThinkingAt ?? options.optimisticPendingUserMessageAt,
         controlServiceability: controlState === 'unknown' ? null : controlState,
-        pendingRequestObservedAt: options.pendingRequestObservedAt ?? (source ? readSessionListPresentationPendingObservedAt(source)
-            : hydrated ? deriveLatestPendingRequestObservedAtFromSession(session, []) : session.pendingRequestObservedAt),
+        pendingRequestObservedAt: options.pendingRequestObservedAt ?? (pendingSource ? readSessionListPresentationPendingObservedAt(pendingSource)
+            : deriveLatestPendingRequestObservedAtFromSession(session as Session, [])),
     });
     const lifecycle = { ...components.lifecycle,
-        processTerminalState: metadata?.lifecycleState === 'stopped' ? 'stopped' as const : null };
+        latestReadyEventAtMs: source?.lifecycle.latestReadyEventAt ?? session.latestReadyEventAt,
+        processTerminalState: (source ? source.lifecycle.lifecycleStateReason : session.lifecycleStateReason)
+            || metadata?.lifecycleState === 'stopped' ? 'stopped' as const : null };
     return {
         sessionId: session.id,
         origin: session.origin,
+        manager: source?.relations.manager ?? session.manager,
+        managedSessions: source?.relations.managedSessions ?? session.managedSessions,
         nowMs,
         title: options.includeTitle === false ? undefined : readSessionDisplayTitleField({ metadata }).value ?? metadata?.name,
         ...components,
+        runtime: { ...components.runtime, workStatus: readSessionRuntimeWorkStatusV1(source ? source.pending.agentState : hydrated ? session.agentState : null) },
         lifecycle,
         runtimeIssue: session.lastRuntimeIssue,
         usageLimitRecovery: source?.metadataFromRow ? source.row.metadata?.sessionUsageLimitRecoveryV1 ?? null
@@ -118,11 +130,14 @@ export function createUiSessionAwarenessInput(
             : hydrated ? readSessionUsageLimitRecoveryFromMetadata(metadata)
             : hasReadableMetadata ? session.metadata?.sessionUsageLimitRecoveryV1 ?? null : null,
         content: readUiSessionContentAvailability(source ? readSessionListPresentationDisplay(source) : session),
-        statusReason,
-        work: source ? metadata ? source.metadataFromRow ? source.row.workDisplay
+        ...readSessionAuthoredDisplayV1(ownerWork),
+        turnRetry: source ? source.metadata?.sessionTurnProgressV1 ?? source.metadataFallback?.sessionTurnProgressV1
+            : session.metadata?.sessionTurnProgressV1,
+        viewerUnread: session.viewer?.attention.reasons.includes('unread'),
+        work: options.includeWork === false ? null : source ? metadata ? source.metadataFromRow ? source.row.workDisplay
             : readSessionWorkStateV1FromMetadata(metadata) : null
             : hydrated ? metadata ? session.workDisplay !== undefined ? session.workDisplay : readSessionWorkStateV1FromMetadata(metadata) : null : session.workDisplay,
-        workflowHeadline: source ? metadata ? source.metadataFromRow ? source.row.workflowHeadline : workflow?.success ? workflow.data : null : null
+        workflowHeadline: options.includeWork === false ? null : source ? metadata ? source.metadataFromRow ? source.row.workflowHeadline : workflow?.success ? workflow.data : null : null
             : hydrated ? workflow?.success ? workflow.data : null : session.workflowHeadline,
         // A no-folder session's private folder is not a workspace to show or reuse.
         workspace: options.includeWorkspace !== false && metadata && readSessionDirectoryKind(metadata) !== 'managed'
@@ -138,10 +153,22 @@ export function createUiSessionAwarenessInput(
     };
 }
 
+export type UiSessionAwarenessProjection = SessionAwarenessProjectionV1 & UiSessionManagedWakeFacts & Readonly<{ asksTopic?: string }>;
+
 export function projectUiSessionAwareness(
     session: Session | SessionListRenderableSession,
     nowMs: number,
     options?: UiSessionAwarenessOptions,
-): SessionAwarenessProjectionV1 {
-    return projectSessionAwarenessV1(createUiSessionAwarenessInput(session, nowMs, options));
+): UiSessionAwarenessProjection {
+    const awareness = projectSessionAwarenessV1(createUiSessionAwarenessInput(session, nowMs, options));
+    const row = options?.presentationSource?.row ?? (!('agentState' in session) ? session : undefined);
+    const asksTopic = isSessionAwarenessContentReadableV1(awareness.encryption) && awareness.operational.reasons.includes('action_required')
+        ? row?.asksTopic : undefined;
+    if (!asksTopic && !options?.managedWakeProjection && !options?.managedWakeMachine) return awareness;
+    return { ...awareness,
+        ...(asksTopic ? { asksTopic } : {}),
+        ...(options?.managedWakeProjection || options?.managedWakeMachine ? {
+            managedWakeProjection: options.managedWakeProjection, managedWakeMachine: options.managedWakeMachine,
+        } : {}),
+    };
 }

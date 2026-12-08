@@ -16,7 +16,7 @@ import {
   spawnDetachedNode,
   writeUpdateCache,
 } from '@happier-dev/cli-common/update';
-import { resolveManagedCliToolNameForRing } from '@happier-dev/cli-common/firstPartyRuntime';
+import { resolveManagedCliToolNameForRing } from '@happier-dev/cli-common/firstPartyRuntime/resolveManagedCliReleaseChannel';
 import {
   resolvePublicReleaseRingLabelForId,
   type PublicReleaseRingId,
@@ -39,6 +39,7 @@ function updateChecksEnabled(env: NodeJS.ProcessEnv): boolean {
 function resolveSelfChannelArgs(ring: PublicReleaseRingId): string[] {
   if (ring === 'preview') return ['--preview'];
   if (ring === 'publicdev') return ['--dev'];
+  if (ring === 'alpha') return ['--channel=alpha'];
   return [];
 }
 

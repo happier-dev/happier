@@ -1,9 +1,10 @@
 import { Buffer } from 'node:buffer';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { join } from 'node:path';
 
 import { isEmbeddedBunBundlePath } from '@/packagedRuntime/js/isEmbeddedBunBundlePath';
+import { resolveLaunchedRuntimeEntrypointsFromArgv, resolveRuntimeRootsFromLaunchedProcess } from '@/packagedRuntime/resolveRuntimeEntrypointArgv';
 import { logger } from '@/ui/logger';
 import { isBun } from '@/utils/runtime';
 import type { ProcessCustodySpawnSpec, resolveProcessCustodyRuntimeExecutable } from '@/subprocess/supervision/processCustody';
@@ -14,11 +15,12 @@ import { withWindowsFiniteCustody, withWindowsInteractiveCustody } from './windo
 import { SpawnFailureError, type SpawnFailureLimitsReader } from '@/processes/spawnFailure/classifySpawnFailure';
 import { buildCgroupProcessLaunchSpec, prepareCgroupProcessLaunchScope, type LinuxProcessLaunchScope } from '@/daemon/platform/linux/buildCgroupSelfMigratingHappyCliLaunchSpec';
 import { createHappierLinuxScopeName } from '@/daemon/platform/linux/systemdUserResourceGovernor';
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 
 export type Disposable = Readonly<{ dispose: () => void }>;
 
 export type PtyExitEvent = Readonly<{
-  exitCode: number;
+  exitCode: number | null;
   signal?: number;
 }>;
 
@@ -49,6 +51,8 @@ export type PtyProcess = Readonly<{
   write: (data: string) => void;
   resize: (cols: number, rows: number) => void;
   kill: (signal?: string) => void;
+  /** Target-owned group stop; its stream exit does not prove target descendants absent. */
+  terminateTree?: () => Promise<void>;
   onData: (listener: (data: string) => void) => Disposable;
   onDataBytes?: (listener: (data: Buffer | string) => void) => Disposable;
   onExit: (listener: (e: PtyExitEvent) => void) => Disposable;
@@ -133,91 +137,6 @@ export function resolvePtyProviderRequireBase(params?: Readonly<{
     return currentExecPath;
   }
   return importMetaUrl || currentExecPath;
-}
-
-const RUNTIME_ENTRYPOINT_ARGV_SCAN_LIMIT = 3;
-
-function normalizePathLike(pathLike: string): string {
-  return String(pathLike ?? '').trim().replaceAll('\\', '/');
-}
-
-function resolveRuntimeRootFromEntrypointPath(pathLike: string | null | undefined): string | null {
-  const normalized = normalizePathLike(String(pathLike ?? ''));
-  if (!normalized || isEmbeddedBunBundlePath(normalized)) {
-    return null;
-  }
-  if (basename(normalized).toLowerCase() !== 'index.mjs') {
-    return null;
-  }
-
-  const packageDistMarker = `${String.raw`/`}package-dist${String.raw`/`}`;
-  const distMarker = `${String.raw`/`}dist${String.raw`/`}`;
-  const packageDistIndex = normalized.indexOf(packageDistMarker);
-  if (packageDistIndex >= 0) {
-    return normalized.slice(0, packageDistIndex);
-  }
-  const distIndex = normalized.indexOf(distMarker);
-  if (distIndex >= 0) {
-    return normalized.slice(0, distIndex);
-  }
-  return null;
-}
-
-function resolveLaunchedRuntimeEntrypointsFromArgv(
-  argv: readonly string[] = process.argv,
-): string[] {
-  const entrypoints: string[] = [];
-  const seen = new Set<string>();
-  for (const arg of argv.slice(1, RUNTIME_ENTRYPOINT_ARGV_SCAN_LIMIT)) {
-    const entrypoint = String(arg ?? '').trim();
-    if (!entrypoint || seen.has(entrypoint)) {
-      continue;
-    }
-    if (!resolveRuntimeRootFromEntrypointPath(entrypoint)) {
-      continue;
-    }
-    entrypoints.push(entrypoint);
-    seen.add(entrypoint);
-  }
-  return entrypoints;
-}
-
-function resolveRuntimeRootsFromLaunchedArgv(
-  argv: readonly string[] = process.argv,
-): string[] {
-  const roots: string[] = [];
-  for (const entrypoint of resolveLaunchedRuntimeEntrypointsFromArgv(argv)) {
-    const root = resolveRuntimeRootFromEntrypointPath(entrypoint);
-    if (root) {
-      roots.push(root);
-    }
-  }
-  return [...new Set(roots)];
-}
-
-function resolveRuntimeRootFromPackagedBinaryPath(pathLike: string | null | undefined): string | null {
-  const normalized = normalizePathLike(String(pathLike ?? ''));
-  if (!normalized || isEmbeddedBunBundlePath(normalized)) {
-    return null;
-  }
-  const fileName = basename(normalized).toLowerCase();
-  if (!['happier', 'happier.exe', 'happier-dev', 'happier-dev.exe'].includes(fileName)) {
-    return null;
-  }
-  return dirname(normalized);
-}
-
-function resolveRuntimeRootsFromLaunchedProcess(params?: Readonly<{
-  argv?: readonly string[] | null;
-  currentExecPath?: string | null;
-}>): string[] {
-  const argv = params?.argv ?? process.argv;
-  const roots = [
-    ...resolveRuntimeRootsFromLaunchedArgv(argv),
-    resolveRuntimeRootFromPackagedBinaryPath(params?.currentExecPath ?? process.execPath),
-    resolveRuntimeRootFromPackagedBinaryPath(argv[0]),
-  ].filter((root): root is string => Boolean(root));
-  return [...new Set(roots)];
 }
 
 export function resolvePtyProviderModuleIds(
@@ -432,6 +351,7 @@ export function createNodePtyProvider(params?: Readonly<{
   readSpawnFailureLimits?: SpawnFailureLimitsReader;
 }>): PtyProvider {
   const platform = params?.platform ?? process.platform;
+  const environment = params?.env ?? sessionProcessEnvironment();
   const readSpawnFailureLimits = params?.readSpawnFailureLimits;
   const currentExecPath = params?.currentExecPath ?? process.execPath;
   const argv = params?.argv;
@@ -444,7 +364,7 @@ export function createNodePtyProvider(params?: Readonly<{
   const defaultNodeRelayProvider = hasFallbackProviderOverride
     ? null
     : createNodePtyRelayProvider({
-      env: params?.env ?? process.env,
+      env: environment,
       platform,
       currentExecPath,
     });
@@ -452,7 +372,7 @@ export function createNodePtyProvider(params?: Readonly<{
     ?? (hasFallbackProviderOverride
       ? null
       : createPythonPtyRelayProvider({
-        env: params?.env ?? process.env,
+        env: environment,
         platform,
       }));
   const fallbackProvider = hasFallbackProviderOverride
@@ -472,8 +392,64 @@ export function createNodePtyProvider(params?: Readonly<{
   let loggedSecondaryNativeFallback = false;
   let linuxScope: LinuxProcessLaunchScope | null = null;
   let preparation: Promise<void> | null = null;
+  type ResolvedNativePty = Readonly<{ id: string; module: typeof import('node-pty') }>;
+  let cachedPreferredResolved = false;
+  let cachedPreferred: ResolvedNativePty | null = null;
+  let cachedSecondaryResolved = false;
+  let cachedSecondary: ResolvedNativePty | null = null;
+  const resolveNativeModule = (
+    moduleId: string,
+    nativeLoadErrors: Array<{ id: string; message: string }>,
+  ): ResolvedNativePty | null => {
+    for (const candidateId of resolvePtyProviderModuleIds(moduleId, {
+      argv,
+      currentExecPath,
+    })) {
+      try {
+        return { id: moduleId, module: require(candidateId) as typeof import('node-pty') };
+      } catch (error) {
+        nativeLoadErrors.push({
+          id: candidateId,
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    return null;
+  };
+  const resolvePreferredNativePty = (): ResolvedNativePty | null => {
+    if (cachedPreferredResolved) return cachedPreferred;
+    cachedPreferredResolved = true;
+    const nativeLoadErrors: Array<{ id: string; message: string }> = [];
+    cachedPreferred = useNativePty
+      ? resolveNativeModule('node-pty', nativeLoadErrors) ?? resolveNativeModule('@homebridge/node-pty-prebuilt-multiarch', nativeLoadErrors)
+      : null;
+    logger.debug('[terminal-pty] backend resolution', {
+      platform,
+      requireBase,
+      preferredBackend: cachedPreferred?.id ?? null,
+      fallbackBackend: fallbackProvider ? fallbackBackendName : null,
+      nativeLoadErrors,
+    });
+    return cachedPreferred;
+  };
+  const resolveSecondaryNativePty = (preferredId: string): ResolvedNativePty | null => {
+    if (preferredId !== 'node-pty') return null;
+    if (cachedSecondaryResolved) return cachedSecondary;
+    cachedSecondaryResolved = true;
+    const nativeLoadErrors: Array<{ id: string; message: string }> = [];
+    cachedSecondary = resolveNativeModule('@homebridge/node-pty-prebuilt-multiarch', nativeLoadErrors);
+    logger.debug('[terminal-pty] backend resolution', {
+      platform,
+      requireBase,
+      preferredBackend: preferredId,
+      secondaryBackend: cachedSecondary?.id ?? null,
+      fallbackBackend: fallbackProvider ? fallbackBackendName : null,
+      nativeLoadErrors,
+    });
+    return cachedSecondary;
+  };
   const prepare = (): Promise<void> => preparation ??= platform === 'linux'
-    ? prepareCgroupProcessLaunchScope({ environment: params?.env ?? process.env }).then(scope => { linuxScope = scope; })
+    ? prepareCgroupProcessLaunchScope({ environment }).then(scope => { linuxScope = scope; })
     : Promise.resolve();
 
   const provider = withWindowsFiniteCustody({
@@ -486,33 +462,7 @@ export function createNodePtyProvider(params?: Readonly<{
         } }) : null;
       const params = scoped ? { ...spawnParams, file: scoped.filePath, args: scoped.args,
         options: { ...spawnParams.options, env: scoped.env } } : spawnParams;
-      const nativeLoadErrors: Array<{ id: string; message: string }> = [];
-      const tryResolveModule = (moduleId: string): { id: string; module: typeof import('node-pty') } | null => {
-        for (const candidateId of resolvePtyProviderModuleIds(moduleId, {
-          argv,
-          currentExecPath,
-        })) {
-          try {
-            return { id: moduleId, module: require(candidateId) as typeof import('node-pty') };
-          } catch (error) {
-            nativeLoadErrors.push({
-              id: candidateId,
-              message: error instanceof Error ? error.message : String(error),
-            });
-          }
-        }
-        return null;
-      };
-      const preferred = useNativePty
-        ? tryResolveModule('node-pty') ?? tryResolveModule('@homebridge/node-pty-prebuilt-multiarch')
-        : null;
-      logger.debug('[terminal-pty] backend resolution', {
-        platform,
-        requireBase,
-        preferredBackend: preferred?.id ?? null,
-        fallbackBackend: fallbackProvider ? fallbackBackendName : null,
-        nativeLoadErrors,
-      });
+      const preferred = resolvePreferredNativePty();
       let lastError: unknown = null;
       if (!preferred) {
         if (fallbackProvider) {
@@ -534,18 +484,7 @@ export function createNodePtyProvider(params?: Readonly<{
         ), platform);
       } catch (e) {
         lastError = new SpawnFailureError(e, { platform, ...(platform !== 'win32' ? { syscall: platform === 'darwin' ? 'posix_spawn' as const : 'forkpty' as const } : {}), limits: readSpawnFailureLimits?.() });
-        const fallback = preferred.id === 'node-pty'
-          ? tryResolveModule('@homebridge/node-pty-prebuilt-multiarch') : null;
-        if (preferred.id === 'node-pty') {
-          logger.debug('[terminal-pty] backend resolution', {
-            platform,
-            requireBase,
-            preferredBackend: preferred.id,
-            secondaryBackend: fallback?.id ?? null,
-            fallbackBackend: fallbackProvider ? fallbackBackendName : null,
-            nativeLoadErrors,
-          });
-        }
+        const fallback = resolveSecondaryNativePty(preferred.id);
         if (fallback) {
           if (!loggedSecondaryNativeFallback) {
             logger.debug('[terminal-pty] preferred PTY backend failed, trying secondary native backend', {

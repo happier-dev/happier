@@ -9,11 +9,13 @@ import { speakDeviceText } from '@/voice/local/speakDeviceText';
 import { speakKokoroText } from '@/voice/output/KokoroTtsController';
 import { DaemonTtsController } from '@/voice/runtime/daemonInference/DaemonTtsController';
 import { resolveDaemonVoiceInferenceExecution } from '@/voice/runtime/daemonInference/daemonVoiceInferencePolicy';
-import { createVoiceMachineError } from '@/voice/runtime/machine/voiceMachineError';
+import { createVoiceMachineError, VoiceMachineFailure } from '@/voice/runtime/machine/voiceMachineError';
+import { normalizeVoiceFailureCode } from '@happier-dev/protocol/voice/providerOperations';
 import type { VoiceMachineError } from '@/voice/runtime/machine/voiceMachineError';
 import type { VoicePlaybackStopperRegistrar } from '@/voice/runtime/playback/VoicePlaybackController';
 import { readVoiceProviderSettingsConfig, voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
 import { storage } from '@/sync/domains/state/storage';
+import { sync } from '@/sync/sync';
 import { getAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -26,16 +28,25 @@ import { getVoiceSessionAttemptId } from '@/voice/session/voiceSessionStore';
 import { voiceConversationRuntimeMachine } from '@/voice/runtime/machine/VoiceConversationRuntimeMachine';
 import { isCapturedVoiceExecutionMachineCurrent, resolveVoiceExecutionMachineId } from '@/voice/settings/executionMachine';
 import type { BundledSpeechPreparation } from '@/voice/runtime/bundledSpeech/bundledSpeechRuntime';
+import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import { playAudioBytesWithStopper } from '@/voice/output/playAudioBytesWithStopper';
+
+/** Ephemeral presentation identity; never included in synthesis or Action payloads. */
+export type VoiceReadAloudSource = Readonly<{ sessionAddress: SessionAddress; routeMessageId: string }>;
 
 export type LocalVoiceTtsRequest = Readonly<{
     sessionId?: string | null;
     text: string;
+    readAloudChunkChars?: number;
     settings: Readonly<Pick<Settings, 'voice'>>;
     preparation?: BundledSpeechPreparation;
     tts: VoiceLocalTtsSettings;
     networkTimeoutMs: number;
     registerPlaybackStopper: VoicePlaybackStopperRegistrar;
     onSpeaking: () => void;
+    /** Prepared speech holds audio at the existing playback boundary. */
+    playback?: typeof playAudioBytesWithStopper;
+    waitForPlayback?: () => Promise<boolean>;
     /**
      * Surface a non-fallback TTS synthesis/playback failure to the runtime as a
      * recoverable `tts_failed` machine error. Callers that omit the callback
@@ -65,23 +76,41 @@ export function reportTtsFailure(ctx: LocalVoiceTtsRequest, error: unknown): voi
     const machineError = createVoiceMachineError({
         kind: 'tts_failed',
         reason: error instanceof Error && error.message ? error.message : 'tts_failed',
+        cause: error,
     });
     if (ctx.onTtsFailed) {
         ctx.onTtsFailed(machineError);
         return;
     }
-    throw Object.assign(new Error(machineError.reason), machineError);
+    throw Object.assign(new VoiceMachineFailure(machineError.kind,
+        normalizeVoiceFailureCode(machineError.reason) ?? 'tts_failed', error), machineError);
 }
 
 export type LocalVoiceTtsProviderId = VoiceLocalTtsSettings['provider'];
 
 export type LocalVoiceTtsProviderController = Readonly<{
     speak: (ctx: LocalVoiceTtsRequest) => Promise<void>;
+    supportsPrefetch?: boolean;
     sessionVoiceProviderId?: string;
 }>;
 
 export type LocalVoiceTtsController = Readonly<{
     speak: (ctx: LocalVoiceTtsRequest) => Promise<void>;
+    prepare: (ctx: LocalVoiceTtsRequest) => PreparedLocalVoiceSpeech;
+    say: (ctx: Pick<LocalVoiceTtsRequest, 'text' | 'onSpeaking'> & { signal?: AbortSignal; source?: VoiceReadAloudSource }) => Promise<Readonly<{ status: 'completed' | 'cancelled' }>>;
+    stopSay: () => boolean;
+    readSay: () => import('@happier-dev/plugin-ui').VoiceReadAloudPhase;
+    readSaySource: () => VoiceReadAloudSource | null;
+    subscribeSay: (listener: () => void) => () => void;
+}>;
+
+export type PreparedLocalVoiceSpeech = Readonly<{
+    /** Release audio and surface the original synthesis/playback failure. */
+    play: () => Promise<void>;
+    /** Stops synthesis and playback; the caller owns interruption registration. */
+    cancel: () => void;
+    /** Cancellation/cleanup settlement, including synthesis that was never played. */
+    done: Promise<void>;
 }>;
 
 async function speakWithDeviceSpeech(ctx: LocalVoiceTtsRequest): Promise<void> {
@@ -139,7 +168,7 @@ async function speakWithLocalNeuralDaemonRuntime(
     }>,
 ): Promise<void> {
     try {
-        await new DaemonTtsController().speak({
+        await new DaemonTtsController(ctx.playback ? { playAudioBytesWithStopper: ctx.playback } : undefined).speak({
             sessionId: ctx.sessionId ?? null,
             text: ctx.text,
             packId: resolveKokoroDaemonTtsPackId(params.assetSetId),
@@ -223,10 +252,11 @@ async function speakWithLocalNeuralTts(ctx: LocalVoiceTtsRequest): Promise<void>
         return;
     }
 
+    if (ctx.waitForPlayback && !await ctx.waitForPlayback()) return;
     await speakWithLocalNeuralDeviceRuntime(playbackRequest, selection);
 }
 
-export function prepareLocalVoiceTtsRequest(ctx: LocalVoiceTtsRequest): BundledSpeechPreparation | null {
+export async function prepareLocalVoiceTtsRequest(ctx: LocalVoiceTtsRequest): Promise<BundledSpeechPreparation | null> {
     const accountLifetime = captureActiveServerAccountScopeCurrentness();
     const serverId = getAppliedActiveServerSnapshot().serverId;
     const attemptId = getVoiceSessionAttemptId();
@@ -243,17 +273,14 @@ export function prepareLocalVoiceTtsRequest(ctx: LocalVoiceTtsRequest): BundledS
             : ctx.sessionId ? resolveSessionAddressFromLocalState(storage.getState(), ctx.sessionId) : null;
     };
     const target = resolveTarget();
-    const metadata = target ? readVoiceSessionOwnerMetadataFromState(storage.getState(), target, { activeServerId: serverId }) : null;
-    const work = metadata?.work;
-    const preference = readSessionVoicePreferenceV1(work && typeof work === 'object' && 'voicePreference' in work
-        ? work.voicePreference : undefined);
+    let metadata = target ? readVoiceSessionOwnerMetadataFromState(storage.getState(), target, { activeServerId: serverId }) : null;
     const isCurrent = () => {
         if (!accountLifetime.isCurrent() || getVoiceSessionAttemptId() !== attemptId
             || !areServerProfileIdentifiersEquivalent(serverId, getAppliedActiveServerSnapshot().serverId)) return false;
         const current = resolveBinding();
         if (!binding) return current === null && (target === null ? resolveTarget() === null
             : areSessionAddressesEqual(resolveTarget(), target)
-                && readVoiceSessionOwnerMetadataFromState(storage.getState(), target, { activeServerId: serverId }) !== null);
+                && (metadata === null || readVoiceSessionOwnerMetadataFromState(storage.getState(), target, { activeServerId: serverId }) !== null));
         return current?.controlSessionId === binding.controlSessionId
             && current.conversationSessionId === binding.conversationSessionId
             && current.updatedAt === binding.updatedAt
@@ -262,12 +289,20 @@ export function prepareLocalVoiceTtsRequest(ctx: LocalVoiceTtsRequest): BundledS
             && (!target || metadata === null || readVoiceSessionOwnerMetadataFromState(storage.getState(), target, { activeServerId: serverId }) !== null);
     };
     if (!isCurrent()) return null;
+    if (target && !metadata && areServerProfileIdentifiersEquivalent(target.serverId, serverId)) {
+        await sync.ensureSessionVisibleForMessageRoute(target.sessionId, { serverId: target.serverId, hydrateMessages: false });
+        if (!isCurrent()) return null;
+        metadata = readVoiceSessionOwnerMetadataFromState(storage.getState(), target, { activeServerId: serverId });
+    }
     // The incumbent speech Machine chooser is Home-local. An inactive Home's
     // retained Session cannot authorize speech on the active Home's daemon.
     if (target && (!metadata || !areServerProfileIdentifiersEquivalent(target.serverId, serverId))) {
         reportTtsFailure(ctx, new Error('session_metadata_unavailable'));
         return null;
     }
+    const work = metadata?.work;
+    const preference = readSessionVoicePreferenceV1(work && typeof work === 'object' && 'voicePreference' in work
+        ? work.voicePreference : undefined);
     return Object.freeze({
         targetSessionAddress: target, preference, isCurrent,
         onVoiceApplied: inUseVoice => {
@@ -282,7 +317,7 @@ export async function speakWithBundledSpeechTts(
     ctx: LocalVoiceTtsRequest,
     preparation?: BundledSpeechPreparation,
 ): Promise<boolean> {
-    const prepared = preparation ?? prepareLocalVoiceTtsRequest(ctx);
+    const prepared = preparation ?? await prepareLocalVoiceTtsRequest(ctx);
     if (!prepared) return true;
     const originMachineId = resolveVoiceExecutionMachineId();
     // Loading the complete first-party registry while the built-in TTS controller
@@ -309,14 +344,16 @@ export async function speakWithBundledSpeechTts(
     );
     if (!descriptor || (descriptor.role !== 'tts' && descriptor.role !== 'both')) return false;
     if (!prepared.isCurrent()) return true;
-    const runtime = runtimeModule.createBundledSpeechRuntime({ registry });
+    const runtime = runtimeModule.createBundledSpeechRuntime({ registry, play: ctx.playback });
     await runtime.speak(providerId, {
         text: ctx.text,
+        readAloudChunkChars: ctx.readAloudChunkChars,
         providerConfig: readVoiceProviderSettingsConfig(
             voiceSettingsParse(ctx.settings?.voice),
             providerId,
         ),
         preparation: prepared,
+        playbackQueued: ctx.waitForPlayback !== undefined,
         originMachineId,
         registerPlaybackStopper: ctx.registerPlaybackStopper,
         onPlaybackStarted: ctx.onSpeaking,
@@ -327,7 +364,7 @@ export async function speakWithBundledSpeechTts(
 export function createDefaultLocalVoiceTtsProviderControllers(): ReadonlyMap<string, LocalVoiceTtsProviderController> {
     const entries: Array<readonly [string, LocalVoiceTtsProviderController]> = [
         ['device', { speak: speakWithDeviceSpeech }],
-        ['local_neural', { speak: speakWithLocalNeuralTts, sessionVoiceProviderId: BUILT_IN_LOCAL_NEURAL_VOICE_PROVIDER_ID }],
+        ['local_neural', { speak: speakWithLocalNeuralTts, supportsPrefetch: true, sessionVoiceProviderId: BUILT_IN_LOCAL_NEURAL_VOICE_PROVIDER_ID }],
     ];
     return new Map(entries);
 }

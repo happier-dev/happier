@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
+import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 import { join } from 'node:path';
+import tweetnacl from 'tweetnacl';
 
 import {
   assertPersonalHomeServerArtifactCapability,
@@ -7,6 +9,7 @@ import {
   prepareFirstPartyComponentPayloadFromGitHubRelease,
 } from '@happier-dev/cli-common/firstPartyRuntime';
 import { runPersonalHomeBootstrapFromSystemTasks } from '@happier-dev/cli-common/firstPartyRuntime/personalHome/bootstrapSystemTasks';
+import { canonicalizeKeyChallengeV2AudienceOrigin, createKeyChallengeProofSigningInputV3, KeyChallengeV2IssueResponseSchema } from '@happier-dev/protocol/auth/keyChallenge';
 import { SYSTEM_TASK_PROTOCOL_VERSION } from '@happier-dev/protocol/system/tasks/spec';
 import type { HomeConnectionDescriptorV1, SystemTaskSpec } from '@happier-dev/protocol';
 import { resolvePublicReleaseRingIdForLabel } from '@happier-dev/release-runtime/releaseRings';
@@ -16,12 +19,11 @@ import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/
 import { configuration, reloadConfiguration } from '@/configuration';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import {
-  readStoredCredentialsForServerId,
+  readStoredCredentialCustodyForServerId,
   removeStoredCredentialsForServerId,
   writeCredentialsTokenOnlyForServerId,
 } from '@/persistence';
 import { adoptServerProfileHomeConnectionDescriptor, getServerProfile, useServerProfile } from '@/server/serverProfiles';
-import { getLiveSystemTasksRunnerAdapter } from '@/capabilities/systemTasks/liveSystemTasksRunner';
 import {
   readProtectedLocalStateFile,
   removeProtectedLocalStateFile,
@@ -29,7 +31,7 @@ import {
 } from '@/utils/fs/protectedLocalState';
 
 import { runSystemTaskToCompletion } from '../systemTaskCliRunner';
-import { handleSetupCommand } from '../setup';
+import type { handleSetupCommand } from '../setup';
 
 type RuntimeTarget = Readonly<{ channel: 'stable' | 'preview' | 'dev'; mode: 'user' | 'system' }>;
 
@@ -56,20 +58,50 @@ async function writeSeed(serverUrl: string, seed: Uint8Array, serverIdentityId?:
   return readback != null && Buffer.from(readback).equals(Buffer.from(seed));
 }
 
-async function requestToken(endpoint: string, secret: Uint8Array): Promise<string> {
-  const { challenge, publicKey, signature } = authChallenge(secret);
-  const response = await fetch(`${endpoint.replace(/\/+$/u, '')}/v1/auth`, {
+async function requestToken(endpoint: string, secret: Uint8Array, home: {
+  canonicalServerUrl: string;
+  serverIdentityId: string;
+  keyChallengeV2: boolean;
+}): Promise<string> {
+  const baseUrl = endpoint.replace(/\/+$/u, '');
+  const post = (path: string, body: unknown) => fetchWithCredentialRedirectRefusal(`${baseUrl}${path}`, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
       ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
     },
-    body: JSON.stringify({
-      challenge: encodeBase64(challenge),
-      publicKey: encodeBase64(publicKey),
-      signature: encodeBase64(signature),
-    }),
+    body: JSON.stringify(body),
   });
+  let response: Response;
+  if (home.keyChallengeV2) {
+    const issued = await post('/v1/auth/challenge', {});
+    if (!issued.ok) throw new Error(`Personal Home proof challenge returned HTTP ${issued.status}`);
+    const challenge = KeyChallengeV2IssueResponseSchema.parse(await issued.json());
+    if (challenge.audience.origin !== canonicalizeKeyChallengeV2AudienceOrigin(home.canonicalServerUrl)
+      || challenge.audience.serverIdentityId !== home.serverIdentityId) {
+      throw new Error('Personal Home proof challenge did not match the admitted Home');
+    }
+    const pair = tweetnacl.sign.keyPair.fromSeed(secret);
+    try {
+      const proofSuite = 'ed25519';
+      const input = createKeyChallengeProofSigningInputV3({
+        proofSuite, purpose: 'account', credentialKind: 'account', locator: pair.publicKey, challenge,
+      });
+      response = await post('/v1/auth', {
+        challengeId: challenge.challengeId,
+        proofSuite,
+        publicKey: encodeBase64(pair.publicKey),
+        signature: encodeBase64(tweetnacl.sign.detached(input, pair.secretKey)),
+      });
+    } finally {
+      pair.secretKey.fill(0);
+    }
+  } else {
+    const { challenge, publicKey, signature } = authChallenge(secret);
+    response = await post('/v1/auth', {
+      challenge: encodeBase64(challenge), publicKey: encodeBase64(publicKey), signature: encodeBase64(signature),
+    });
+  }
   const body = await response.json().catch(() => null) as { token?: unknown; error?: unknown } | null;
   if (!response.ok) throw Object.assign(new Error(String(body?.error ?? `Authentication failed (${response.status})`)), { code: body?.error });
   const token = typeof body?.token === 'string' ? body.token.trim() : '';
@@ -87,6 +119,7 @@ async function probeEndpoint(endpoint: string) {
   return {
     status: 'ready' as const,
     serverIdentityId,
+    keyChallengeV2: snapshot.features.capabilities.auth.keyChallenge?.v2 === true,
     storagePolicy: snapshot.features.capabilities.encryption.storagePolicy,
     anonymousSignup: anonymous ? (anonymous.enabled ? 'enabled' as const : 'disabled' as const) : 'unknown' as const,
     ...(descriptor?.homeServerIdentityId === serverIdentityId ? { homeConnectionDescriptor: descriptor } : {}),
@@ -116,19 +149,21 @@ export async function createLocalPersonalHome(
       prepared.payloadRoot,
       `${getFirstPartyComponentCatalogEntry('happier-server').binaryRelativePath}${process.platform === 'win32' ? '.exe' : ''}`,
     );
+    const { getLiveSystemTasksRunnerAdapter } = await import('@/capabilities/systemTasks/liveSystemTasksRunner');
     const runner = getLiveSystemTasksRunnerAdapter({ personalHomeRuntime: runtime });
     let completedDescriptor: HomeConnectionDescriptorV1 | undefined;
     let observedServerIdentityId = '';
+    let proofTarget: Parameters<typeof requestToken>[2] | undefined;
     const readBootstrapCredentials = async (serverIdentityId: string) => {
       const profile = await getServerProfile(serverIdentityId).catch((error: unknown) => {
         if (error instanceof Error && error.message === `Server profile not found: ${serverIdentityId}`) return null;
         throw error;
       });
       if (profile?.homeConnectionDescriptor?.homeServerIdentityId === serverIdentityId) {
-        const credentials = await readStoredCredentialsForServerId(profile.id);
+        const credentials = await readStoredCredentialCustodyForServerId(profile.id);
         if (credentials) return credentials;
       }
-      return await readStoredCredentialsForServerId(serverIdentityId);
+      return await readStoredCredentialCustodyForServerId(serverIdentityId);
     };
     const result = await runPersonalHomeBootstrapFromSystemTasks({
       deps: {
@@ -145,6 +180,10 @@ export async function createLocalPersonalHome(
           const snapshot = await probeEndpoint(endpoint);
           if (snapshot.status === 'ready') {
             observedServerIdentityId = snapshot.serverIdentityId;
+            proofTarget = {
+              serverIdentityId: snapshot.serverIdentityId, keyChallengeV2: snapshot.keyChallengeV2,
+              canonicalServerUrl: snapshot.homeConnectionDescriptor?.canonicalServerUrl ?? endpoint,
+            };
             if (snapshot.homeConnectionDescriptor) completedDescriptor = snapshot.homeConnectionDescriptor;
           }
           return snapshot;
@@ -162,24 +201,36 @@ export async function createLocalPersonalHome(
         createLocalAccount: async ({ endpoint, canonicalServerUrl, serverIdentityId }) => {
           const seed = await readSeed(canonicalServerUrl, serverIdentityId);
           if (!seed) throw new Error('Personal Home seed custody is unavailable.');
-          return { token: await requestToken(endpoint, seed) };
+          if (!proofTarget || proofTarget.serverIdentityId !== serverIdentityId) throw new Error('Personal Home proof target is unavailable');
+          try {
+            return { token: await requestToken(endpoint, seed, { ...proofTarget, canonicalServerUrl }) };
+          } finally {
+            seed.fill(0);
+          }
         },
         persistCredentials: async ({ serverIdentityId, credentials }) => {
           await writeCredentialsTokenOnlyForServerId(serverIdentityId, credentials);
-          const readback = await readStoredCredentialsForServerId(serverIdentityId);
+          const readback = await readStoredCredentialCustodyForServerId(serverIdentityId);
           return readback?.token === credentials.token && readback?.encryption === null;
         },
         verifyAuthenticatedAccess: async ({ endpoint, token }) => {
-          const response = await fetch(`${endpoint.replace(/\/+$/u, '')}/v1/auth/ping`, { headers: { Authorization: `Bearer ${token}` } }).catch(() => null);
+          const response = await fetchWithCredentialRedirectRefusal(`${endpoint.replace(/\/+$/u, '')}/v1/auth/ping`, { headers: { Authorization: `Bearer ${token}` } }).catch((error: unknown) => {
+            if (error instanceof CredentialRequestRedirectError) throw error;
+            return null;
+          });
           return response?.status === 200;
         },
         probeAnonymousSignupRefused: async ({ endpoint }) => {
+          if (!proofTarget) throw new Error('Personal Home proof target is unavailable');
+          const randomSeed = getRandomBytes(32);
           try {
-            await requestToken(endpoint, getRandomBytes(32));
+            await requestToken(endpoint, randomSeed, proofTarget);
             return false;
           } catch (error) {
             if (error && typeof error === 'object' && 'code' in error && error.code === 'signup-disabled') return true;
             throw error;
+          } finally {
+            randomSeed.fill(0);
           }
         },
         clearPendingBootstrapSeed: async ({ serverUrl, serverIdentityId }) => {
@@ -204,12 +255,12 @@ export async function createLocalPersonalHome(
             use: false,
           });
           if (adopted.profile.id !== serverIdentityId) {
-            const provisionalCredentials = await readStoredCredentialsForServerId(serverIdentityId);
-            const credentials = provisionalCredentials ?? await readStoredCredentialsForServerId(adopted.profile.id);
+            const provisionalCredentials = await readStoredCredentialCustodyForServerId(serverIdentityId);
+            const credentials = provisionalCredentials ?? await readStoredCredentialCustodyForServerId(adopted.profile.id);
             if (!credentials?.token || credentials.encryption !== null) throw new Error('Verified Personal Home credentials are unavailable.');
             if (provisionalCredentials) {
               await writeCredentialsTokenOnlyForServerId(adopted.profile.id, { token: credentials.token });
-              const copied = await readStoredCredentialsForServerId(adopted.profile.id);
+              const copied = await readStoredCredentialCustodyForServerId(adopted.profile.id);
               if (copied?.token !== credentials.token || copied.encryption !== null) {
                 throw new Error('Personal Home profile credential move could not be verified.');
               }
@@ -250,7 +301,8 @@ export async function reconcileCreatedPersonalHome(
 ): Promise<void> {
   await (deps.useProfile ?? useServerProfile)(profileId);
   (deps.reload ?? reloadConfiguration)();
-  await (deps.runSetup ?? handleSetupCommand)(
+  const runSetup = deps.runSetup ?? (await import('../setup')).handleSetupCommand;
+  await runSetup(
     [
       '--server', profileId, '--skip-providers', '--yes',
       ...(deps.replaceServices === true ? ['--replace-services'] : []),

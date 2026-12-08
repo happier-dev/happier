@@ -700,7 +700,7 @@ test('expoExec restores missing React Native Skia Android binaries before Expo A
   assert.match(argvLog, /expo-android-ran/);
 });
 
-test('expoExec restores missing React Native libsodium native build before Expo iOS runs', async (t) => {
+test('expoExec refuses to start Expo iOS with tampered libsodium source', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'hs-expo-libsodium-ios-'));
   t.after(async () => {
     await rm(root, { recursive: true, force: true });
@@ -721,18 +721,9 @@ test('expoExec restores missing React Native libsodium native build before Expo 
   await writePnpmStub({ binDir, outputPath });
 
   const packageDir = join(root, 'apps', 'ui', 'node_modules', '@more-tech', 'react-native-libsodium');
-  const stagedBuildDir = join(root, 'staged-libsodium-build');
   await mkdir(join(packageDir, 'libsodium'), { recursive: true });
-  await mkdir(join(stagedBuildDir, 'build', 'libsodium-apple', 'Clibsodium.xcframework'), { recursive: true });
-  await mkdir(join(stagedBuildDir, 'build', 'libsodium-ios', 'include'), { recursive: true });
   await writeJson(join(packageDir, 'package.json'), { name: '@more-tech/react-native-libsodium' });
-  await writeFile(join(stagedBuildDir, 'build', 'libsodium-ios', 'include', 'sodium.h'), '/* sodium */\n', 'utf-8');
-  await writeFile(
-    join(stagedBuildDir, 'build', 'libsodium-apple', 'Clibsodium.xcframework', 'marker.txt'),
-    'installed',
-    'utf-8',
-  );
-  await execFileAsync('tar', ['-czf', join(packageDir, 'libsodium', 'build.tgz'), '-C', stagedBuildDir, 'build']);
+  t.mock.method(globalThis, 'fetch', async () => new Response('tampered'));
 
   const expoPath = join(root, 'node_modules', '.bin', 'expo');
   await mkdir(join(expoPath, '..'), { recursive: true });
@@ -752,22 +743,20 @@ test('expoExec restores missing React Native libsodium native build before Expo 
     PATH: `${binDir}:${dirname(process.execPath)}:/usr/bin:/bin`,
     OUTPUT_PATH: outputPath,
     HAPPIER_STACK_ENV_FILE: null,
+    XDG_CACHE_HOME: join(root, 'cache'),
   });
 
-  await expoExec({
+  await assert.rejects(expoExec({
     dir: root,
     projectDir: join(root, 'apps', 'ui'),
     args: ['run:ios'],
     env: process.env,
     ensureDepsLabel: 'happy',
     quiet: true,
-  });
+  }), /source SHA-256 mismatch/);
 
-  const argvLog = await readFile(outputPath, 'utf-8');
-  assert.match(argvLog, /expo-ios-ran/);
-  assert.equal(await fileExists(join(packageDir, 'libsodium', 'build', 'libsodium-ios', 'include', 'sodium.h')), true);
-  assert.equal(
-    await fileExists(join(packageDir, 'libsodium', 'build', 'libsodium-apple', 'Clibsodium.xcframework', 'marker.txt')),
-    true,
-  );
+  assert.doesNotMatch(await readFile(outputPath, 'utf8').catch(error => {
+    if (error?.code === 'ENOENT') return '';
+    throw error;
+  }), /expo-ios-ran/);
 });

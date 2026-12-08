@@ -1,7 +1,7 @@
 import {
     PluginUiOpenNewSessionRequestV1Schema,
+    PluginUiOpenSideChatRequestV1Schema,
     PluginUiPreparedReviewWorkspaceResultV1Schema,
-    PluginUiHostApiErrorCodeV1Schema,
     PluginUiSelectActionInputResultV1Schema,
     pluginUiSelectedActionInputMatchesOperation,
     type PluginUiHostApiErrorCodeV1,
@@ -10,13 +10,19 @@ import {
     type SessionNewSessionSeedOutcome,
 } from '@happier-dev/protocol/plugins/ui';
 
-import { openOrdinaryNewSessionSeed } from '@/components/sessions/new/newSessionSeedNavigation';
+import type { openOrdinaryNewSessionSeed } from '../../sessions/new/newSessionSeedNavigation';
+import type { useSideChat } from '@/components/sessions/sideChat/SideChatProvider';
+import type { CurrentUiContextRecordRef } from '@/components/appShell/currentUiContext/currentUiContextModel';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
+import { actionOperationSelectors } from '@/sync/domains/actionOperations/actionOperationSelectors';
 
 import {
     createPluginSurfaceHostApiError,
+    readPluginSurfaceHostApiErrorPayload,
     type PluginSurfaceHostApiMethodHandler,
     type PluginSurfaceHostApiRequestOptions,
 } from './createPluginSurfaceHostApi';
@@ -27,10 +33,14 @@ function errorPayload(code: PluginUiHostApiErrorCodeV1, diagnostic: string): Plu
 
 type OpenNewSession = (params: Readonly<{
     seed: unknown;
+    teamModelSeed?: Parameters<typeof openOrdinaryNewSessionSeed>[0]['teamModelSeed'];
     pluginId: string;
+    contributionLocalId: string;
     scope: ServerAccountScope;
     signal?: AbortSignal;
     isCurrent: () => boolean;
+    /** The control that asked, so a docked New Session seats in that control's pane. */
+    origin?: unknown;
 }>) => Promise<SessionNewSessionSeedOutcome>;
 
 function failure(outcome: Exclude<SessionNewSessionSeedOutcome, Readonly<{ kind: 'opened' }>>): PluginUiJsonValueV1 {
@@ -57,14 +67,6 @@ function readPreparedRepositoryPath(value: PluginUiJsonValueV1): string | null {
     return prepared.success ? prepared.data.repositoryPath : null;
 }
 
-function asHostApiFailure(value: PluginUiJsonValueV1): PluginUiJsonValueV1 | null {
-    if (!isJsonRecord(value)) return null;
-    return PluginUiHostApiErrorCodeV1Schema.safeParse(value.code).success
-        && Array.isArray(value.diagnostics)
-        ? value
-        : null;
-}
-
 /**
  * Shared binding for the dedicated New Session navigation producer.
  *
@@ -74,6 +76,7 @@ function asHostApiFailure(value: PluginUiJsonValueV1): PluginUiJsonValueV1 | nul
  */
 type PluginOpenNewSessionBinding = Readonly<{
     pluginId: string;
+    contributionLocalId: string;
     accountLifetime: ActiveServerAccountScopeLifetime;
     lifetimeSignal?: AbortSignal;
     isCurrent: () => boolean;
@@ -83,6 +86,8 @@ type PluginOpenNewSessionBinding = Readonly<{
         options?: PluginSurfaceHostApiRequestOptions,
     ) => Promise<PluginUiJsonValueV1>;
     openNewSession?: OpenNewSession;
+    /** The mounted control that asked (a press in the page); absent for client Actions. */
+    origin?: unknown;
 }>;
 
 /** Shared New Session producer for mounted surfaces and client Actions; owns no draft state. */
@@ -92,6 +97,8 @@ export function createPluginOpenNewSessionHandler(input: PluginOpenNewSessionBin
         if (!parsed.success) return errorPayload('invalid_payload', 'open_new_session_request_invalid');
         const mergedSignal = mergeAbortSignals([input.lifetimeSignal, options?.signal]);
         const signal = mergedSignal.signal;
+        let admittedRequestId: string | undefined;
+        let continuationAddress: Readonly<{ serverId: string; operationId: string }> | undefined;
         try {
             const isCurrent = () => input.isCurrent() && input.accountLifetime.isCurrent();
             if (signal?.aborted || !isCurrent()) {
@@ -112,27 +119,44 @@ export function createPluginOpenNewSessionHandler(input: PluginOpenNewSessionBin
                     || target === undefined
                     || (parsed.data.placement !== undefined
                         && (parsed.data.placement.kind !== 'exactTarget'
-                            || parsed.data.placement.serverId !== target.serverId
-                            || parsed.data.placement.machineId !== target.machineId
                             || parsed.data.placement.directory !== undefined))
                 ) {
                     return errorPayload('invalid_payload', 'prepared_review_workspace_selection_invalid');
+                }
+                if (parsed.data.placement !== undefined
+                    && (parsed.data.placement.serverId !== target.serverId
+                        || parsed.data.placement.machineId !== target.machineId)) {
+                    // A valid saved-project choice can belong to a different Machine.
+                    // Keep the source's admitted target and report the placement refusal.
+                    return errorPayload('unavailable', 'workspaceMismatch');
                 }
                 const result = await input.executeSelectedOperation({
                     action: selected.data.action,
                     input: selected.data.input,
                 }, {
                     ...(signal ? { signal } : {}),
+                    onDaemonActionOperationAdmitted: requestId => {
+                        admittedRequestId = requestId;
+                        options?.onDaemonActionOperationAdmitted?.(requestId);
+                    },
                     targetedOperation: operation,
                     selectedActionInput: selected.data,
                 });
-                const actionFailure = asHostApiFailure(result);
-                if (actionFailure !== null) return actionFailure;
+                if (readPluginSurfaceHostApiErrorPayload(result) !== null) return result;
                 const repositoryPath = readPreparedRepositoryPath(result);
                 if (repositoryPath === null) {
-                    return errorPayload('unavailable', 'prepared_review_workspace_unavailable');
+                    // The selected contribution has already parsed its result.
+                    // Preserve its secret-free kind and reason so preparation
+                    // failures retain the fact the person needs to resolve.
+                    if (!isJsonRecord(result) || typeof result.kind !== 'string') {
+                        return errorPayload('unavailable', 'prepared_review_workspace_result_invalid');
+                    }
+                    return createPluginSurfaceHostApiError('unavailable', [
+                        result.kind,
+                        ...(typeof result.reason === 'string' ? [result.reason] : []),
+                    ]);
                 }
-                if (signal?.aborted || !isCurrent()) {
+                if (!admittedRequestId && (signal?.aborted || !isCurrent())) {
                     return errorPayload(isCurrent() ? 'unavailable' : 'stale_surface', 'open_new_session_aborted');
                 }
                 const { candidates: _preparedCandidates, ...seedWithoutCandidates } = parsed.data;
@@ -158,14 +182,72 @@ export function createPluginOpenNewSessionHandler(input: PluginOpenNewSessionBin
             ) {
                 return errorPayload('invalid_payload', 'prepared_review_workspace_selection_unexpected');
             }
-            const outcome = await (input.openNewSession ?? openOrdinaryNewSessionSeed)({
-                seed: settledSeed,
-                pluginId: input.pluginId,
-                scope: input.accountLifetime.scope,
-                ...(signal ? { signal } : {}),
-                isCurrent,
-            });
-            return outcome.kind === 'opened' ? null : failure(outcome);
+            const openDraft = async (): Promise<SessionNewSessionSeedOutcome> => {
+                const { teamModelFromSessionId, ...seed } = settledSeed;
+                const scope = input.accountLifetime.scope;
+                const mayOpen = admittedRequestId ? input.accountLifetime.isCurrent : isCurrent;
+                const openSignal = admittedRequestId ? undefined : signal;
+                let teamModelSeed: Parameters<OpenNewSession>[0]['teamModelSeed'];
+                if (teamModelFromSessionId !== undefined) {
+                    const { readNewSessionTeamModelSeed } = await import('@/components/sessions/new/readNewSessionTeamModelSeed');
+                    if (!mayOpen() || openSignal?.aborted) {
+                        return mayOpen() ? { kind: 'unavailable', reason: 'aborted' } : { kind: 'stale', reason: 'host_retired' };
+                    }
+                    const source = await readNewSessionTeamModelSeed({ scope, sessionId: teamModelFromSessionId,
+                        agentTarget: seed.agentTarget, signal: openSignal, isCurrent: mayOpen,
+                    });
+                    if (!mayOpen()) return { kind: 'stale', reason: 'host_retired' };
+                    if (openSignal?.aborted) return { kind: 'unavailable', reason: 'aborted' };
+                    if (source.kind === 'unavailable') return { kind: 'unavailable', reason: 'origin_unavailable' };
+                    teamModelSeed = source.seed;
+                }
+                const openNewSession = input.openNewSession
+                    ?? (await import('../../sessions/new/newSessionSeedNavigation')).openOrdinaryNewSessionSeed;
+                return openNewSession({
+                    seed,
+                    ...(teamModelSeed === undefined ? {} : { teamModelSeed }),
+                    pluginId: input.pluginId,
+                    contributionLocalId: input.contributionLocalId,
+                    scope,
+                    ...(openSignal ? { signal: openSignal } : {}),
+                    isCurrent: mayOpen,
+                    ...(input.origin === undefined ? {} : { origin: input.origin }),
+                });
+            };
+            const resume = async () => {
+                const outcome = await openDraft();
+                if (outcome.kind !== 'opened' && outcome.kind !== 'stale' && continuationAddress && admittedRequestId) {
+                    actionOperationStore.retainNewSessionContinuation(continuationAddress, resume);
+                    actionOperationStore.markFollowUpNeedsAttention({ ...input.accountLifetime.scope,
+                        requestId: admittedRequestId, message: outcome.reason });
+                }
+                return outcome.kind === 'opened' ? null : failure(outcome);
+            };
+            if (admittedRequestId && input.executionTarget) {
+                const scope = input.accountLifetime.scope;
+                let operation = actionOperationSelectors.selectSnapshotByRequestId(
+                    actionOperationStore.getSnapshot(), admittedRequestId, scope.serverId, scope.accountId,
+                );
+                // The finite result owner also joins immediate completions when
+                // the transport answered before its snapshot reached this client.
+                if (!operation && (signal?.aborted || !isCurrent()) && options?.targetedOperation) {
+                    const { observeActionOperationByRequestId } = await import('../../../sync/domains/actionOperations/observeActionOperationByRequestId');
+                    operation = await observeActionOperationByRequestId({ ...scope,
+                        machineId: input.executionTarget.machineId,
+                        requestIdentity: { requestId: admittedRequestId,
+                            actionId: buildQualifiedPluginContributionKey(options.targetedOperation.action) },
+                    });
+                }
+                if (operation) {
+                    const address = { serverId: scope.serverId, operationId: operation.operationId };
+                    continuationAddress = address;
+                    actionOperationStore.retainNewSessionContinuation(address, resume);
+                    if (signal?.aborted || !isCurrent()) return null;
+                    const continuation = actionOperationStore.takeNewSessionContinuation(address);
+                    return continuation ? await continuation() : null;
+                }
+            }
+            return await resume();
         } finally {
             mergedSignal.dispose();
         }
@@ -179,11 +261,53 @@ export function createPluginOpenNewSessionHostApiHandler(input: Omit<PluginOpenN
         if (request.method !== 'openNewSession') {
             return errorPayload('unsupported_method', 'open_new_session_method_mismatch');
         }
+        // The mounted request arrives with the asking control still focused (a press keeps focus on web); read it
+        // before any await so the docked New Session can seat in that control's pane.
+        const origin = typeof document === 'undefined' ? undefined : document.activeElement ?? undefined;
         return await createPluginOpenNewSessionHandler({
             ...input,
+            ...(origin === undefined ? {} : { origin }),
             executeSelectedOperation: async (payload, operationOptions) => await input.executeSelectedOperation({
                 ...request, method: 'executeAction', payload,
             }, operationOptions),
         })(request.payload, options);
+    };
+}
+
+export function createPluginOpenSideChatHostApiHandler(input: Pick<PluginOpenNewSessionBinding,
+    'pluginId' | 'contributionLocalId' | 'accountLifetime' | 'lifetimeSignal' | 'isCurrent'> & Readonly<{
+    sideChat: NonNullable<ReturnType<typeof useSideChat>>;
+    readRecordRef: () => CurrentUiContextRecordRef | undefined;
+}>): PluginSurfaceHostApiMethodHandler {
+    return async (request, options) => {
+        const parsed = PluginUiOpenSideChatRequestV1Schema.safeParse(request.payload);
+        if (!parsed.success) return errorPayload('invalid_payload', 'open_side_chat_request_invalid');
+        const isCurrent = () => input.isCurrent() && input.accountLifetime.isCurrent();
+        if (!isCurrent()) return errorPayload('stale_surface', 'open_side_chat_surface_retired');
+        if (input.lifetimeSignal?.aborted || options?.signal?.aborted) return errorPayload('unavailable', 'open_side_chat_aborted');
+        const { scope } = input.accountLifetime;
+        const recordRef = input.readRecordRef();
+        if (parsed.data.kind === 'existing') {
+            const result = await input.sideChat.open({ serverId: parsed.data.serverId, sessionId: parsed.data.sessionId },
+                recordRef, () => isCurrent() && !input.lifetimeSignal?.aborted && !options?.signal?.aborted);
+            if (result.status === 'applied') return null;
+            return errorPayload(isCurrent() ? 'unavailable' : 'stale_surface', result.reason);
+        }
+        return createPluginOpenNewSessionHandler({
+            ...input,
+            executeSelectedOperation: async () => errorPayload('invalid_payload', 'side_chat_prepared_workspace_unsupported'),
+            openNewSession: async params => {
+                const { buildNewSessionSeedRoute, openOrdinaryNewSessionSeed } = await import('../../sessions/new/newSessionSeedNavigation');
+                let accepted = false;
+                const result = await openOrdinaryNewSessionSeed({ ...params, presentation: {
+                    navigateToNewSession: entry => {
+                        accepted = input.sideChat.openDraft(scope, {
+                            params: buildNewSessionSeedRoute(entry, scope).params, recordRef,
+                        });
+                    },
+                } });
+                return result.kind === 'opened' && !accepted ? { kind: 'stale', reason: 'host_retired' } : result;
+            },
+        })(parsed.data.seed, options);
     };
 }

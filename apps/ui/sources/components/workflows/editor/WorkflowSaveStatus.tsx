@@ -4,21 +4,34 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable, HAPPIER_PRESS_FEEDBACK_V1 } from '@happier-dev/plugin-ui/presentation';
 
-import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
+import { formatRelativeTime, formatRelativeTimeShort, readRelativeTimeShortRefreshAtMs } from '@/utils/time/formatShortRelativeTime';
 import { Text } from '@/components/ui/text/Text';
+import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { Typography } from '@/constants/Typography';
+import { readDocumentFocusReturnTarget, type FocusReturnTarget } from '@/keyboard/focusReturn';
 import { useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
 import { t } from '@/text';
 import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import type { WorkflowDefinitionGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
+
+import { useSyncedAccountName } from '@/components/account/useSyncedAccountName';
+import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
+import { useActiveServerAccountScope, useUser } from '@/sync/store/hooks';
 
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
+import { buildWorkflowDefinitionCandidate } from '@/sync/domains/workflows/workflowAuthoring';
+import type { CustomModalInjectedProps } from '@/modal';
+import { listWorkflowDraftDifferences } from '@/sync/domains/workflows/workflowDraftDifferences';
+import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
+import { useWorkflowCardModal } from '../run/useWorkflowCardModal';
+import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 
 
 export type WorkflowSaveConflict = Readonly<{
     currentDraft: WorkflowEditorDraft | null;
     currentRevision: WorkflowArtifactRevisionV1 | null;
-}>;
+} & Pick<WorkflowDefinitionGetResultV1, 'savedBy' | 'savedAt'>>;
 
 /**
  * Where the explicit Save stands, as the host's save owner knows it. There is no
@@ -30,8 +43,10 @@ export type WorkflowSaveStatusState =
     | Readonly<{ kind: 'notSaved' }>
     | Readonly<{ kind: 'unsaved' }>
     | Readonly<{ kind: 'saving' }>
+    | Readonly<{ kind: 'checkingAutomations'; onCancel: () => void }>
     /** `savedAtMs` is when this editor saved it; `null` when the time is not known (an opened revision). */
-    | Readonly<{ kind: 'saved'; savedAtMs: number | null; byAgent?: boolean }>
+    /** `discarded`: the saved version is back because edits were just discarded, and Undo can restore them. */
+    | Readonly<{ kind: 'saved'; savedAtMs: number | null; byAgent?: boolean; discarded?: boolean }>
     | Readonly<{ kind: 'failed'; reason: string | null }>
     | Readonly<{ kind: 'conflict'; conflict: WorkflowSaveConflict }>;
 
@@ -91,56 +106,180 @@ const styles = StyleSheet.create((theme) => ({
     conflict: {
         gap: theme.space.s4,
         alignItems: 'flex-end',
+        maxWidth: '100%',
+        minWidth: 0,
     },
+    /** The Compare card's body: the card's own text inset, so its lines start on the title's edge. */
     comparison: {
-        flexDirection: 'row',
-        flexWrap: 'wrap',
         gap: theme.space.s12,
         alignSelf: 'stretch',
+        paddingHorizontal: HAPPIER_PAGE_METRICS.cardPaddingPx,
+        paddingBottom: HAPPIER_PAGE_METRICS.cardPaddingPx,
     },
-    comparisonPane: {
-        flexGrow: 1,
-        flexBasis: 280,
-        minWidth: 0,
-        gap: theme.space.s4,
+    comparisonLead: {
+        ...Typography.variant('body'),
+        color: theme.colors.text.secondary,
     },
-    document: {
-        ...Typography.mono(),
+    // One differing part: its name, and on the same line what differs about it.
+    difference: {
+        flexDirection: 'row',
+        alignItems: 'baseline',
+        justifyContent: 'space-between',
+        columnGap: theme.space.s12,
+        paddingVertical: theme.space.s4,
+    },
+    // A renamed part: its name, then yours and the saved value beneath.
+    renamed: {
+        gap: theme.space.s2,
+        paddingVertical: theme.space.s4,
+    },
+    differenceLabel: {
+        ...Typography.variant('body'),
         color: theme.colors.text.primary,
+        flexShrink: 1,
+        minWidth: 0,
     },
 }));
 
-/** A conflict's Compare is the one place exact revisions appear. */
+/** A conflict's Compare is the one place exact revisions appear, behind its Technical details. */
 export function formatWorkflowArtifactRevision(revision: WorkflowArtifactRevisionV1): string {
     return `h${revision.headerVersion} · b${revision.bodyVersion}`;
 }
 
 function readableDraft(draft: WorkflowEditorDraft): string {
-    return JSON.stringify({
-        name: draft.name,
-        defaults: draft.defaults,
-        inputs: draft.inputs,
-        blocks: draft.blocks,
-        finalOutput: draft.finalOutput,
-    }, null, 2);
+    return JSON.stringify(Object.assign({ name: draft.name }, buildWorkflowDefinitionCandidate(draft)), null, 2);
 }
 
-/** Re-renders once a minute while an age is on screen, so "Saved 2m ago" keeps its word true. */
-function useMinuteClock(active: boolean, fixedNowMs: number | undefined): number {
-    const [now, setNow] = React.useState(() => fixedNowMs ?? Date.now());
-    React.useEffect(() => {
-        if (!active || fixedNowMs !== undefined) return;
-        setNow(Date.now());
-        const id = setInterval(() => setNow(Date.now()), MINUTE_MS);
-        return () => clearInterval(id);
-    }, [active, fixedNowMs]);
-    return fixedNowMs ?? now;
+type WorkflowSaveComparisonProps = Readonly<{
+    localDraft: WorkflowEditorDraft;
+    currentDraft: WorkflowEditorDraft;
+    nowMs?: number;
+    testID: string;
+} & Pick<WorkflowSaveConflict, 'currentRevision' | 'savedBy' | 'savedAt'>>;
+
+/**
+ * The one workflow draft comparison (Plan D `UD3`): a save conflict, a repository file against its unsaved draft
+ * and every other "your draft against another version" open the same card over `listWorkflowDraftDifferences`.
+ * A host with no saver or revision (a file on disk) passes `null` for them and none is invented.
+ */
+export function useWorkflowDraftComparison(params: Readonly<{
+    /** The two drafts while the card is open; `null` closes it. */
+    comparison: Omit<WorkflowSaveComparisonProps, 'testID'> | null;
+    title: string;
+    testIDPrefix: string;
+    focusReturnRef?: Parameters<typeof useWorkflowCardModal>[0]['focusReturnRef'];
+    onRequestClose: () => void;
+}>): void {
+    const { comparison, testIDPrefix } = params;
+    const props = React.useMemo(() => comparison === null ? null
+        : { ...comparison, testID: `${testIDPrefix}-comparison-sheet` }, [comparison, testIDPrefix]);
+    useWorkflowCardModal({
+        open: props !== null,
+        component: WorkflowSaveComparisonSheet,
+        props,
+        title: params.title,
+        testID: `${testIDPrefix}-comparison-modal`,
+        phonePresentation: 'sheet',
+        ...(params.focusReturnRef === undefined ? {} : { focusReturnRef: params.focusReturnRef }),
+        scrollHost: 'bounded',
+        onRequestClose: params.onRequestClose,
+    });
+}
+
+type ComparisonRow = Readonly<{ key: string; label: string; word: string; values?: Readonly<{ yours: string; saved: string }> }>;
+
+const DIFFERENCE_WORD = {
+    changed: 'workflows.page.saveStatus.compareChanged',
+    onlyLocal: 'workflows.page.saveStatus.compareOnlyYours',
+    onlyCurrent: 'workflows.page.saveStatus.compareOnlyNewer',
+} as const;
+
+/**
+ * What differs between your edits and the newer saved version, named as the editor names it: the steps by
+ * their names, the Workflow's name and its settings. The exact documents stay behind Technical details.
+ */
+function WorkflowSaveComparisonSheet(props: CustomModalInjectedProps & WorkflowSaveComparisonProps): React.ReactElement {
+    const { localDraft, currentDraft, currentRevision, savedBy, savedAt } = props;
+    const saverId = savedAt !== undefined && savedBy?.kind === 'person' ? savedBy.accountId : undefined;
+    const scope = useActiveServerAccountScope();
+    const cachedPerson = useUser(saverId);
+    const viewer = useSyncedAccountName(saverId === scope?.accountId ? scope ?? null : null);
+    const name = savedBy?.kind === 'agent'
+        ? t('workflows.authoring.agent')
+        : viewer?.label ?? (cachedPerson ? formatAccountDisplayName(cachedPerson) : null);
+    const presented = useLayoutPresentationActive();
+    const nowMs = useSaveAgeClock(presented && name !== null ? savedAt ?? null : null, props.nowMs);
+    const attribution = name !== null && savedAt !== undefined
+        ? t('workflows.page.saveStatus.compareSavedBy', { name, age: formatRelativeTime(savedAt, nowMs) })
+        : null;
+    const rows = React.useMemo((): readonly ComparisonRow[] => {
+        const differences = listWorkflowDraftDifferences(localDraft, currentDraft);
+        const changed = t(DIFFERENCE_WORD.changed);
+        return [
+            ...(differences.name ? [{ key: 'name', label: t('workflows.page.saveStatus.compareName'), word: changed,
+                values: { yours: localDraft.name, saved: currentDraft.name } }] : []),
+            ...differences.blocks.map(block => ({ key: `block:${block.blockId}`, word: t(DIFFERENCE_WORD[block.kind]),
+                ...(block.field ? {
+                    label: t('workflows.page.saveStatus.compareFieldOf', { part: block.label, field: block.field.target.kind === 'name'
+                        ? t('workflows.page.saveStatus.compareName')
+                        : t('workflows.page.saveStatus.compareLaneName', { position: block.field.target.position }) }),
+                    values: { yours: block.field.local, saved: block.field.current },
+                } : { label: block.label }) })),
+            ...(differences.settings ? [{ key: 'settings', label: t('workflows.page.saveStatus.compareSettings'), word: changed }] : []),
+        ];
+    }, [localDraft, currentDraft]);
+    const technicalLines = React.useMemo(() => [
+        { key: 'yours', label: t('workflows.page.saveStatus.yourEdits'), value: readableDraft(localDraft) },
+        { key: 'newer', label: t('workflows.page.saveStatus.newerVersion'), value: readableDraft(currentDraft) },
+        ...(currentRevision === null ? [] : [{
+            key: 'revision', label: t('workflows.page.saveStatus.compareRevision'), value: formatWorkflowArtifactRevision(currentRevision),
+        }]),
+    ], [localDraft, currentDraft, currentRevision]);
+    return (
+        <View testID={props.testID} style={styles.comparison}>
+            <Text style={styles.comparisonLead}>
+                {attribution ?? (rows.length === 0
+                    ? t('workflows.page.saveStatus.compareSame')
+                    : t('workflows.page.saveStatus.compareIntro'))}
+            </Text>
+            {rows.length === 0 ? null : (
+                <View accessibilityRole="list">
+                    {rows.map(row => row.values ? (
+                        <View key={row.key} testID={`${props.testID}-${row.key}`} style={styles.renamed}>
+                            <Text style={styles.differenceLabel}>{row.label}</Text>
+                            {(['yours', 'saved'] as const).map(side => {
+                                const value = t(side === 'yours' ? 'workflows.page.saveStatus.compareYours' : 'workflows.page.saveStatus.compareSaved',
+                                    { value: row.values[side] });
+                                return <Text key={side} testID={`${props.testID}-${row.key}-${side}`} style={styles.status}>{value}</Text>;
+                            })}
+                        </View>
+                    ) : (
+                        <View key={row.key} testID={`${props.testID}-${row.key}`} accessibilityRole="text" style={styles.difference}>
+                            <Text style={styles.differenceLabel}>{row.label}</Text>
+                            <Text style={styles.status}>{row.word}</Text>
+                        </View>
+                    ))}
+                </View>
+            )}
+            <TechnicalDetailsDisclosure testID={`${props.testID}-technical`} title={t('workflows.run.technicalDetails')} lines={technicalLines} />
+        </View>
+    );
+}
+
+/** Compact and full save ages share the same display boundaries. */
+function useSaveAgeClock(savedAtMs: number | null, fixedNowMs: number | undefined): number {
+    const readNextRefresh = React.useCallback((nowMs: number) =>
+        savedAtMs === null ? null : readRelativeTimeShortRefreshAtMs(savedAtMs, nowMs),
+    [savedAtMs]);
+    const nowMs = useSessionListRuntimeDeadlineNowMs(readNextRefresh, savedAtMs !== null && fixedNowMs === undefined);
+    return fixedNowMs ?? nowMs;
 }
 
 function StatusAction(props: Readonly<{
     label: string;
     keyHint?: string;
     onPress: () => void;
+    preserveFocusOnPress?: boolean;
     /** `quiet`: a fact that also leads somewhere (the issue count), read in the line's own tone. */
     tone?: 'action' | 'quiet';
     testID: string;
@@ -152,6 +291,7 @@ function StatusAction(props: Readonly<{
             accessibilityRole="button"
             accessibilityLabel={props.label}
             onPress={props.onPress}
+            preserveFocusOnPress={props.preserveFocusOnPress}
             style={(state) => [styles.action, state.pressed ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle } : null, focusRingStyle({ focused: state.focused, color: theme.colors.border.focus })]}
         >
             <Text style={props.tone === 'quiet' ? styles.status : styles.actionLabel}>{props.label}</Text>
@@ -188,7 +328,7 @@ function StatusLine(props: Readonly<{ children: React.ReactNode }>): React.React
 }
 
 /**
- * The draft's validity readout ("Ready", or "2 things to fix…" leading to the first issue), drawn
+ * The draft's validity readout ("2 things to fix…" leading to the first issue; a valid draft says nothing), drawn
  * as one fact of the status line — or alone, on a page without a save line.
  */
 export function WorkflowStatusReadout(props: Readonly<{
@@ -206,8 +346,9 @@ export function WorkflowStatusReadout(props: Readonly<{
  *
  * While there are changes it reads "Unsaved changes · Save ⌘S"; pressing Save
  * turns this same element into "Saving…", then "Saved just now", which ages to
- * "Saved 2m ago". It sits alone on its line under the page's primary action, so
- * its changing length never moves a neighbour. Every committed transition is
+ * "Saved 2m ago". It leads the header's right-aligned actions (beside the name on
+ * a phone), so its changing length moves only its own start, never a control
+ * after it. Every committed transition is
  * announced once through the polite live region; nothing toasts.
  */
 export function WorkflowSaveStatus(props: Readonly<{
@@ -215,10 +356,12 @@ export function WorkflowSaveStatus(props: Readonly<{
     localDraft: WorkflowEditorDraft;
     /** The page's gated Save. Absent hides Save (a host that cannot save). */
     onSave?: () => void;
+    /** Reverses the last change; offered beside "Changes discarded". */
+    onUndo?: () => void;
     onSaveAsCopy: () => void;
     /**
-     * The draft's one validity readout ("Ready" or "3 things to fix", 07; a `WorkflowStatusReadout`),
-     * on this same line after the save state ("Saved 2m ago · Ready", lab `editor-E1`), so it never
+     * The draft's one validity readout ("3 things to fix", 07; a `WorkflowStatusReadout`; never "Ready", §2.3
+     * item 11), on this same line after the save state, so it never
      * stacks a row of its own.
      */
     readout?: React.ReactNode;
@@ -228,23 +371,42 @@ export function WorkflowSaveStatus(props: Readonly<{
 }>): React.ReactElement {
     const { state, testIDPrefix } = props;
     const [comparing, setComparing] = React.useState(false);
+    const comparisonFocusReturnRef = React.useRef<FocusReturnTarget>(null);
     const saveKeyHint = useKeyboardShortcutLabel('workflow.save');
-    const savedAtMs = state.kind === 'saved' ? state.savedAtMs : null;
     const presented = useLayoutPresentationActive();
-    const nowMs = useMinuteClock(presented && savedAtMs !== null, props.nowMs);
+    const nowMs = useSaveAgeClock(presented && state.kind === 'saved' && !state.discarded ? state.savedAtMs : null, props.nowMs);
+    // The status line hangs in the page header's action column, too narrow for two documents: Compare opens
+    // them in the canonical card, a centred dialog wide enough to set them side by side, a bottom sheet on a phone.
+    const conflict = state.kind === 'conflict' ? state.conflict : null;
+    const sheetComparison = React.useMemo(() => conflict === null || conflict.currentDraft === null ? null : {
+        localDraft: props.localDraft, currentDraft: conflict.currentDraft, currentRevision: conflict.currentRevision,
+        savedBy: conflict.savedBy, savedAt: conflict.savedAt, nowMs: props.nowMs,
+    }, [conflict, props.localDraft, props.nowMs]);
+    useWorkflowDraftComparison({
+        comparison: comparing ? sheetComparison : null,
+        title: t('workflows.save.conflictTitle'),
+        testIDPrefix,
+        focusReturnRef: comparisonFocusReturnRef,
+        onRequestClose: () => setComparing(false),
+    });
 
     if (state.kind === 'conflict') {
-        const { conflict } = state;
         return (
             <View testID={`${testIDPrefix}-save-status`} style={styles.conflict} accessibilityRole="alert">
                 <StatusLine>
                     <Text style={styles.status}>{t('workflows.save.conflictTitle')}</Text>
                     <Text style={styles.status}>{t('workflows.save.conflictBody')}</Text>
-                    {conflict.currentDraft === null ? null : (
+                    {state.conflict.currentDraft === null ? null : (
                         <StatusAction
                             testID={`${testIDPrefix}-compare`}
                             label={t('workflows.save.compare')}
-                            onPress={() => setComparing((value) => !value)}
+                            preserveFocusOnPress
+                            onPress={() => {
+                                if (!comparing) {
+                                    comparisonFocusReturnRef.current = typeof document === 'undefined' ? null : readDocumentFocusReturnTarget(document);
+                                }
+                                setComparing(!comparing);
+                            }}
                         />
                     )}
                     <StatusAction
@@ -253,24 +415,6 @@ export function WorkflowSaveStatus(props: Readonly<{
                         onPress={props.onSaveAsCopy}
                     />
                 </StatusLine>
-                {!comparing || conflict.currentDraft === null ? null : (
-                    <View testID={`${testIDPrefix}-comparison`} style={styles.comparison}>
-                        <View style={styles.comparisonPane}>
-                            <Text style={styles.status}>{t('workflows.page.saveStatus.yourEdits')}</Text>
-                            <Text selectable style={styles.document}>{readableDraft(props.localDraft)}</Text>
-                        </View>
-                        <View style={styles.comparisonPane}>
-                            <Text style={styles.status}>
-                                {conflict.currentRevision === null
-                                    ? t('workflows.page.saveStatus.newerVersion')
-                                    : t('workflows.page.saveStatus.newerVersionRevision', {
-                                        revision: formatWorkflowArtifactRevision(conflict.currentRevision),
-                                    })}
-                            </Text>
-                            <Text selectable style={styles.document}>{readableDraft(conflict.currentDraft)}</Text>
-                        </View>
-                    </View>
-                )}
             </View>
         );
     }
@@ -279,10 +423,11 @@ export function WorkflowSaveStatus(props: Readonly<{
     switch (state.kind) {
         case 'notSaved': statusText = t('workflows.page.saveStatus.notSaved'); break;
         case 'unsaved': statusText = t('workflows.page.saveStatus.unsaved'); break;
+        case 'checkingAutomations': statusText = t('workflows.triggers.checks.checking'); break;
         case 'saving': statusText = t('workflows.page.saveStatus.saving'); break;
         case 'failed': statusText = t('workflows.page.saveStatus.failed'); break;
         case 'saved':
-            statusText = state.byAgent === true
+            statusText = state.discarded === true ? t('workflows.page.saveStatus.discarded') : state.byAgent === true
                 ? state.savedAtMs !== null && nowMs - state.savedAtMs >= MINUTE_MS
                     ? t('workflows.authoring.savedAge', { age: formatRelativeTimeShort(state.savedAtMs, nowMs) })
                     : t('workflows.authoring.saved')
@@ -301,16 +446,31 @@ export function WorkflowSaveStatus(props: Readonly<{
                     testID={`${testIDPrefix}-save-status-text`}
                     style={styles.status}
                     accessibilityLiveRegion="polite"
-                    {...(state.kind === 'saving' ? { accessibilityState: { busy: true } } : {})}
+                    {...(state.kind === 'saving' || state.kind === 'checkingAutomations' ? { accessibilityState: { busy: true } } : {})}
                 >
                     {statusText}
                 </Text>
+                {state.kind === 'checkingAutomations' ? (
+                    <StatusAction
+                        testID={`${testIDPrefix}-save-cancel`}
+                        label={t('common.cancel')}
+                        onPress={state.onCancel}
+                    />
+                ) : null}
                 {state.kind === 'unsaved' && props.onSave !== undefined ? (
                     <StatusAction
                         testID={`${testIDPrefix}-save`}
                         label={t('workflows.page.save')}
                         {...(saveKeyHint === undefined ? {} : { keyHint: saveKeyHint })}
                         onPress={props.onSave}
+                        preserveFocusOnPress
+                    />
+                ) : null}
+                {state.kind === 'saved' && state.discarded === true && props.onUndo !== undefined ? (
+                    <StatusAction
+                        testID={`${testIDPrefix}-undo-discard`}
+                        label={t('workflows.editor.undo')}
+                        onPress={props.onUndo}
                     />
                 ) : null}
                 {state.kind === 'failed' && props.onSave !== undefined ? (
@@ -318,6 +478,7 @@ export function WorkflowSaveStatus(props: Readonly<{
                         testID={`${testIDPrefix}-save-retry`}
                         label={t('workflows.retry')}
                         onPress={props.onSave}
+                        preserveFocusOnPress
                     />
                 ) : null}
                 {props.readout ?? null}

@@ -21,6 +21,7 @@ import {
 import { acquireAccountChangePublicationLocksInTx, markAccountChanged, markAccountsChanged } from "@/app/changes/markAccountChanged";
 import { readTeamChangePublicationAudienceInTx, TEAM_CHANGE_ENTITY_ID } from '@/app/teams/teamChanges';
 import { setAccountStatusInTx } from "@/app/home/governance/accountLifecycle";
+import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { createDiscussion } from '@/app/discussions/mutations';
 import { acquireDiscussionMutationAccountsInTx } from '@/app/discussions/access';
 import { setDiscussionGrantInTx } from '@/app/discussions/accessService';
@@ -115,7 +116,7 @@ describe("Account Session owner-metadata fence database contract", () => {
             for (const mode of ["NO KEY UPDATE", "UPDATE"]) {
                 await expect(db.$transaction(peer => peer.$queryRawUnsafe(
                     `SELECT "id" FROM "Account" WHERE "id" = $1 FOR ${mode} NOWAIT`, account.id,
-                ))).rejects.toMatchObject({ meta: { code: "55P03" } });
+                ))).rejects.toMatchObject({ meta: { driverAdapterError: { cause: { originalCode: "55P03" } } } });
             }
         });
     });
@@ -293,7 +294,7 @@ describe("Account Session owner-metadata fence database contract", () => {
         const rejected = outcomes.filter(outcome => outcome.status === "rejected");
         expect(rejected).toHaveLength(1);
         expect(rejected[0].reason).toMatchObject({
-            code: "database_transaction_conflict_exhausted", cause: { meta: { code: "40P01" } },
+            code: "database_transaction_conflict_exhausted", cause: { meta: { driverAdapterError: { cause: { originalCode: "40P01" } } } },
         });
         expect(await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { seq: true } }))
             .toEqual({ seq: 1 });
@@ -324,7 +325,7 @@ describe("Account Session owner-metadata fence database contract", () => {
                 .toEqual({ encryptionMode: "plain" });
             await expect(db.$transaction(tx => tx.$queryRawUnsafe(
                 'SELECT "id" FROM "Account" WHERE "id" = $1 FOR UPDATE NOWAIT', account.id,
-            ))).rejects.toMatchObject({ meta: { code: "55P03" } });
+            ))).rejects.toMatchObject({ meta: { driverAdapterError: { cause: { originalCode: "55P03" } } } });
         } finally {
             release.resolve();
             for (const outcome of await holderOutcome) if (outcome.status === "rejected") throw outcome.reason;
@@ -345,7 +346,7 @@ describe("Account Session owner-metadata fence database contract", () => {
         const rejected = outcomes.filter(outcome => outcome.status === "rejected");
         expect(rejected).toHaveLength(1);
         expect(rejected[0].reason).toMatchObject({
-            code: "database_transaction_conflict_exhausted", cause: { meta: { code: "40P01" } },
+            code: "database_transaction_conflict_exhausted", cause: { meta: { driverAdapterError: { cause: { originalCode: "40P01" } } } },
         });
     });
 
@@ -439,6 +440,7 @@ describe("Account Session owner-metadata fence database contract", () => {
     it.skipIf(provider !== 'postgres')('replays an expanded Discussion publication audience before terminal Account locking', async () => {
         const owner = await db.account.create({ data: { publicKey: `${publicKeyPrefix}${randomUUID()}`, encryptionMode: 'plain' } });
         const recipient = await db.account.create({ data: { publicKey: `${publicKeyPrefix}${randomUUID()}`, encryptionMode: 'plain' } });
+        await makeShareEligibleForTest(owner.id, recipient.id);
         const authentication = createPresentUserSessionAccessAuthentication();
         const created = await createDiscussion({ actorAccountId: owner.id, authentication, request: {
             creationLocalId: randomUUID(), titleContent: { t: 'plain', v: { v: 1, title: 'Stable audience' } },
@@ -486,6 +488,6 @@ describe("Account Session owner-metadata fence database contract", () => {
         });
         expect(await db.account.findUniqueOrThrow({ where: { id: recipient.id }, select: { seq: true } }))
             .toEqual({ seq: beforeReplay.seq + 1 });
-        expect(await db.discussionAccountGrant.count({ where: { discussionId, accountId: recipient.id } })).toBe(1);
+        expect(await db.discussionGrant.count({ where: { principalKind: 'account', discussionId, accountId: recipient.id } })).toBe(1);
     });
 });

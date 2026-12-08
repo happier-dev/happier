@@ -1,13 +1,16 @@
+import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { definePlugin, type JsonValue } from '@happier-dev/plugin-sdk';
 import { defineContributionProtocol } from '@happier-dev/plugin-sdk/contributions';
-import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, type ProtocolComposableSchema } from '@happier-dev/plugin-sdk/protocol';
+import { defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defineProtocolString, type ProtocolComposableSchema } from '@happier-dev/plugin-sdk/protocol';
 import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { buildQualifiedPluginContributionKey, PluginJsonValueV2Schema } from '@happier-dev/protocol';
+import { buildQualifiedPluginContributionKey} from '@happier-dev/protocol/plugins/contribution-key';
+import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import { DaemonPluginStructuredMessageActionExecuteRequestSchema } from '@happier-dev/protocol/plugins/actions/daemonInvocationV1';
-import { createDeferred, flushHookEffects, renderHook } from '@/dev/testkit';
+import { createDeferred, flushHookEffects, renderHook, renderScreen } from '@/dev/testkit';
+import { widgetInstalledPackage, widgetProjectionOf } from '@/dev/testkit/fixtures/pluginWidgetProjectionFixtures';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { readPluginAccountAvailability, replacePluginAccountAvailabilityProjection } from '@/sync/domains/plugins/availability/projection';
@@ -15,12 +18,15 @@ import { machinePluginStructuredMessageActionExecute, resetMachineProjectionRead
 import { createPluginSurfaceAccountActionServices } from './pluginSurfaceAccountActionServices';
 import type { PluginAccountAvailabilityIntentReadResponseV1 } from '@happier-dev/protocol/plugins/availability';
 import { readMountedAccountTargetedContributions } from './mountedAccountTargetedContributions';
-import { resolveManifestTargetedContributions, type TargetedContributionManifestDeclaration } from '@happier-dev/plugin-sdk/host/registration';
+import { createBoundPluginSurfaceController } from './boundPluginSurfaceController';
+import { resolveManifestTargetedContributions, type TargetedContributionManifestDeclaration } from '@happier-dev/cli-common/plugins/registration';
 import { projectPluginUiTargetedContributionsV1 } from '@happier-dev/protocol/plugins/ui/targetedContributions';
+import type { PluginUiTargetedContributionsV1 } from '@happier-dev/protocol/plugins/ui';
 import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/ui';
 import {
     DaemonPluginTargetedSourceDeclarationV1Schema,
     DaemonPluginUiTargetedContributionsReadRequestSchema,
+    DaemonPluginUiResourceReadRequestSchema,
     DaemonPluginUiTargetedSurfaceMountV1Schema,
 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
@@ -33,6 +39,51 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', (
 
 const inputSchema = defineProtocolObject({ id: defineProtocolString() }, { policy: 'closed' });
 const resultSchema = defineProtocolObject({ accepted: defineProtocolLiteral(true) }, { policy: 'closed' });
+
+it.each([false, true])('admits the current GitHub source in the Account Triage Session relation view (Machine pending=%s)', async machinePending => {
+    const { PLUGIN_MANIFEST, TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1 } = await import('@happier-dev/plugins-triage/manifest');
+    const { GITHUB_PLUGIN } = await import('../../../../../../packages/plugins/scm-github/src/manifest');
+    const { indexTriageAdmittedSourcesV1 } = await import('../../../../../../packages/plugins/triage/src/actions/listEntries');
+    const manifests = [PLUGIN_MANIFEST, GITHUB_PLUGIN.manifest].map(value => {
+        const parsed = ingestPluginManifestV2(value);
+        if (!parsed.ok) throw new Error(JSON.stringify(parsed.diagnostics));
+        return parsed.manifest;
+    });
+    const home = await serveAccountHomes({ homes: [{ key: 'home', serverUrl: 'https://triage-source-view.test', accountId: 'alice' }], route: () => undefined });
+    let owner: ReturnType<typeof createPluginSurfaceAccountActionServices> | undefined;
+    try {
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected Account lifetime');
+        replacePluginAccountAvailabilityProjection({ scope: lifetime.scope, snapshot: {
+            availabilityCursor: 1, materializations: [], snapshots: [], intentReads: manifests.filter(manifest => machinePending || manifest.id === PLUGIN_MANIFEST.id).map(manifest => ({ pluginId: manifest.id, response: {
+                availabilityCursor: 1, hostingCapability: { enabled: false }, packageAssets: [], uiArtifacts: [],
+                intent: { pluginId: manifest.id, desiredVersion: manifest.version, enabled: true, offlineUiHosting: 'disabled', writableCollections: [], revision: 'one' },
+                release: { ref: { pluginId: manifest.id, version: manifest.version }, archiveDigestSha256: `sha256:${'a'.repeat(64)}`,
+                    normalizedManifest: manifest, collectionContracts: [], uiSlots: [], packageAssetArchive: { archiveDigestSha256: `sha256:${'b'.repeat(64)}`, resources: [] } },
+            } })),
+        } });
+        machineRpc.mockImplementation(async request => {
+            if (request.method !== RPC_METHODS.DAEMON_PLUGIN_UI_TARGETED_CONTRIBUTIONS_READ) throw new Error('Unexpected Machine RPC');
+            return { status: 'sourceDeclarations', pluginId: PLUGIN_MANIFEST.id, sourceDeclarations: manifests.map(manifest => ({
+                occurrenceId: `${manifest.id}:machine`, sourceCustody: { kind: 'development', registeredRootId: `/plugins/${manifest.id}` },
+                manifest: { id: manifest.id, contributes: { actions: manifest.contributes.actions,
+                    pluginContributionPoints: [], targetedPluginContributions: manifest.contributes.targetedPluginContributions,
+                    ui: { renderers: manifest.contributes.ui.renderers } } },
+            })) };
+        });
+        owner = createPluginSurfaceAccountActionServices({ pluginId: PLUGIN_MANIFEST.id, occurrenceId: 'account-triage',
+            accountLifetime: lifetime, signal: new AbortController().signal, isCurrent: () => true,
+            isMachineAvailable: () => !machinePending,
+            machine: { machineId: 'session-machine', serverId: lifetime.scope.serverId }, execute: async () => null });
+        const observation = owner.services.targetedContributions.observeForSelf(TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1, { onInvalidated() {} });
+        try {
+            const snapshot = await observation.readCurrent();
+            expect(snapshot.contributions.map(row => row.contributor.pluginId)).toContain(GITHUB_PLUGIN.manifest.id);
+            expect([...indexTriageAdmittedSourcesV1(snapshot.contributions).values()].map(row => row.contributor.pluginId)).toContain(GITHUB_PLUGIN.manifest.id);
+            if (machinePending) expect(machineRpc).not.toHaveBeenCalled();
+        } finally { observation.dispose(); }
+    } finally { await owner?.dispose(); machineRpc.mockReset(); resetMachineProjectionReadsForTests(); await home.dispose(); }
+});
 const protocol = defineContributionProtocol({ id: 'external-source', version: 1, operations: {
     inspect: { required: true, input: { kind: 'protocolDefined', schema: inputSchema }, resultSchema,
         action: { surfaces: ['plugin'], dangerLevel: 'safe' } },
@@ -46,7 +97,236 @@ const source = definePlugin({ id: 'example.machine-source', version: '1.0.0', ac
     personal: protocol.contribute({ operations: { inspect: protocol.operations.inspect.bind('inspect') } }),
 } } } });
 
+it('hydrates Account surface Actions only for the current Machine occurrence after re-enable', async () => {
+    const home = await serveAccountHomes({
+        homes: [{ key: 'home', serverUrl: 'https://surface-recovery.test', accountId: 'alice' }],
+        route: () => undefined,
+    });
+    let unmount: (() => Promise<void>) | undefined;
+    try {
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected Account lifetime');
+        const parsed = ingestPluginManifestV2(target.manifest);
+        if (!parsed.ok) throw new Error(JSON.stringify(parsed.diagnostics));
+        const manifest = parsed.manifest;
+        replacePluginAccountAvailabilityProjection({ scope: lifetime.scope, snapshot: {
+            availabilityCursor: 1, materializations: [], snapshots: [], intentReads: [{ pluginId: manifest.id, response: {
+                availabilityCursor: 1, hostingCapability: { enabled: false }, packageAssets: [], uiArtifacts: [],
+                intent: { pluginId: manifest.id, desiredVersion: manifest.version, enabled: true,
+                    offlineUiHosting: 'disabled', writableCollections: [], revision: 'one' },
+                release: { ref: { pluginId: manifest.id, version: manifest.version }, normalizedManifest: manifest,
+                    archiveDigestSha256: `sha256:${'a'.repeat(64)}`, collectionContracts: [], uiSlots: [],
+                    packageAssetArchive: { archiveDigestSha256: `sha256:${'b'.repeat(64)}`, resources: [] } },
+            } }],
+        } });
+        const selected = readPluginAccountAvailability(lifetime.scope).readCurrentAccountExecution(manifest.id);
+        if (selected.kind !== 'available' || selected.sourceCustody.kind !== 'account_release') throw new Error('Expected Account target');
+        const accountOrigin = { ...lifetime.scope, custodyId: selected.custodyId, sourceCustody: selected.sourceCustody };
+        const machineTarget = (occurrenceId: string) => ({
+            pluginId: manifest.id, occurrenceId, sourceCustody: { kind: 'development', registeredRootId: 'surface-recovery' },
+        } as const);
+        let daemonOccurrence = 'before-disable';
+        const callers: string[] = [];
+        machineRpc.mockImplementation(async request => {
+            if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+                callers.push(...request.payload.callers.map((caller: { occurrenceId: string }) => caller.occurrenceId));
+                return { protocolVersion: 1, projection: { v: 2, generation: 1 } };
+            }
+            const payload = DaemonPluginUiTargetedContributionsReadRequestSchema.parse(request.payload);
+            const response = payload.readMode === 'sourceDeclarations'
+                ? { status: 'sourceDeclarations', pluginId: manifest.id, sourceDeclarations: [] }
+                : { status: 'current', targetedContributions: { target: machineTarget(daemonOccurrence), points: [] }, targetedSurfaceMounts: [] };
+            return request.decodeResult(response);
+        });
+        const { useMountedTargetedContributions } = await import('./mountedTargetedContributions');
+        let disabled = false;
+        let selectedOccurrence = daemonOccurrence;
+        const mounted = await renderHook(() => useMountedTargetedContributions({
+            accountLifetime: lifetime, accountExecutionOrigin: accountOrigin,
+            machineId: 'machine-1', serverId: lifetime.scope.serverId, pluginId: manifest.id,
+            mountedOccurrenceId: selected.custodyId, machineTarget: machineTarget(selectedOccurrence),
+            enabled: true, disabledByAvailability: disabled,
+        }));
+        unmount = mounted.unmount;
+        await vi.waitFor(() => expect(mounted.getCurrent().projectionInputs?.pluginProjectionV2?.generation).toBe(1));
+        expect(mounted.getCurrent().phase).toBe('ready');
+        expect(callers).toEqual(['before-disable']);
+
+        disabled = true;
+        await mounted.rerender();
+        daemonOccurrence = 'after-enable';
+        disabled = false;
+        await mounted.rerender();
+        await flushHookEffects({ cycles: 3, turns: 2 });
+        expect(mounted.getCurrent().phase).toBe('loading');
+        expect(callers).toEqual(['before-disable']);
+
+        selectedOccurrence = daemonOccurrence;
+        await mounted.rerender();
+        await vi.waitFor(() => expect(mounted.getCurrent().projectionInputs?.pluginProjectionV2?.generation).toBe(1));
+        expect(mounted.getCurrent().phase).toBe('ready');
+        expect(callers).toEqual(['before-disable', 'after-enable']);
+        expect(mounted.getCurrent().targetedContributions?.target.occurrenceId).toBe(selected.custodyId);
+    } finally {
+        await unmount?.();
+        machineRpc.mockReset();
+        resetMachineProjectionReadsForTests();
+        await home.dispose();
+    }
+});
+
+const readSetInput = defineProtocolObject({ sessionIds: defineProtocolArray(defineProtocolString()) }, { policy: 'closed' });
+const readSetResult = defineProtocolObject({ accepted: defineProtocolArray(defineProtocolString()) }, { policy: 'closed' });
+const readSetProtocol = defineContributionProtocol({ id: 'session-read-source', version: 1, operations: {
+    readSessions: { required: true, input: { kind: 'protocolDefined', schema: readSetInput }, resultSchema: readSetResult,
+        action: { surfaces: ['plugin'], dangerLevel: 'safe' } },
+} });
+const readSetTarget = definePlugin({ id: 'example.read-set-target', version: '1.0.0',
+    contributionPoints: { sources: readSetProtocol.point() } });
+const readSetSource = definePlugin({ id: 'example.read-set-source', version: '1.0.0', actions: {
+    'read-sessions': { title: 'Read Sessions', surfaces: ['plugin'], dangerLevel: 'safe', execution: { target: 'daemon' }, readOnly: true,
+        sessionTarget: { field: 'sessionIds.*', cardinality: 'many' }, inputSchema: readSetInput, resultSchema: readSetResult,
+        run: async input => ({ accepted: input.sessionIds }) },
+}, contributesTo: { 'example.read-set-target': { sources: {
+    personal: readSetProtocol.contribute({ operations: { readSessions: readSetProtocol.operations.readSessions.bind('read-sessions') } }),
+} } } });
+
 describe('Account Action targeted-contribution services', () => {
+    it('ends native build observation when the Account invocation is disposed', async () => {
+        const home = await serveAccountHomes({ homes: [{ key: 'home', serverUrl: 'https://account-native-observation.test', accountId: 'alice' }], route: () => undefined });
+        let owner: ReturnType<typeof createPluginSurfaceAccountActionServices> | undefined;
+        try {
+            const lifetime = captureActiveServerAccountScopeLifetime();
+            if (!lifetime) throw new Error('Expected Account lifetime');
+            owner = createPluginSurfaceAccountActionServices({ pluginId: target.manifest.id, occurrenceId: 'native-build',
+                accountLifetime: lifetime, signal: new AbortController().signal, isCurrent: () => true, execute: async () => null });
+            const waiting = owner.services.machineProvisioners.waitForNativeObservation();
+            const cancelled = expect(waiting).rejects.toMatchObject({ code: 'cancelled' });
+            await owner.dispose();
+            await cancelled;
+        } finally { await owner?.dispose(); await home.dispose(); }
+    });
+
+    it('leases only privately bound managed credentials and zeros them when the Account invocation settles', async () => {
+        const home = await serveAccountHomes({ homes: [{ key: 'home', serverUrl: 'https://account-bootstrap-lease.test', accountId: 'alice' }], route: () => undefined });
+        let owner: ReturnType<typeof createPluginSurfaceAccountActionServices> | undefined;
+        const bootstrap = new TextEncoder().encode('bootstrap-private-fixture');
+        const guest = new TextEncoder().encode('guest-private-fixture');
+        let admissions = 0;
+        let current = true;
+        try {
+            const lifetime = captureActiveServerAccountScopeLifetime();
+            if (!lifetime) throw new Error('Expected Account lifetime');
+            owner = createPluginSurfaceAccountActionServices({ pluginId: target.manifest.id, occurrenceId: 'private-lease',
+                accountLifetime: lifetime, signal: new AbortController().signal, isCurrent: () => current,
+                managedBootstrapCredential: { role: 'acquire', isCurrent: () => { admissions++; return current; },
+                    readBootstrapCredential: async () => bootstrap, readGuestHostCredential: async () => guest },
+                execute: async () => null });
+            const service = owner.services.machineProvisioners;
+            const lease = await service.materializeBootstrapCredential({ kind: 'bytes' });
+            expect(lease).toMatchObject({ kind: 'bytes', bytes: new TextEncoder().encode('bootstrap-private-fixture') });
+            const guestLease = await service.materializeGuestHostCredential();
+            expect(guestLease.bytes).toBe(guest);
+            expect(owner.redactDiagnosticText('bootstrap-private-fixture guest-private-fixture')).toBe('[REDACTED] [REDACTED]');
+            expect(admissions).toBe(2);
+            await expect(service.materializeBootstrapCredential({ kind: 'file' })).rejects.toMatchObject({ code: 'plugin_service_unavailable' });
+            await expect(service.materializeNativeCredentialHeaders({ bindingKey: 'other' }))
+                .resolves.toEqual({ ok: false, code: 'native_credential_binding_unavailable' });
+            current = false;
+            await expect(service.materializeGuestHostCredential()).rejects.toMatchObject({ code: 'plugin_service_unavailable' });
+            expect(bootstrap.some(value => value !== 0)).toBe(true);
+            await owner.dispose();
+            expect(bootstrap).toEqual(new Uint8Array(bootstrap.length));
+            expect(guest).toEqual(new Uint8Array(guest.length));
+            expect(machineRpc).not.toHaveBeenCalled();
+        } finally { await owner?.dispose(); machineRpc.mockReset(); await home.dispose(); }
+    });
+
+    it('joins pending private credential acquisition before finishing Account disposal', async () => {
+        const home = await serveAccountHomes({ homes: [{ key: 'home', serverUrl: 'https://account-bootstrap-pending.test', accountId: 'alice' }], route: () => undefined });
+        let owner: ReturnType<typeof createPluginSurfaceAccountActionServices> | undefined;
+        const started = createDeferred<void>();
+        const pending = createDeferred<Uint8Array>();
+        const material = new Uint8Array([7, 8, 9]);
+        try {
+            const lifetime = captureActiveServerAccountScopeLifetime();
+            if (!lifetime) throw new Error('Expected Account lifetime');
+            owner = createPluginSurfaceAccountActionServices({ pluginId: target.manifest.id, occurrenceId: 'pending-lease',
+                accountLifetime: lifetime, signal: new AbortController().signal, isCurrent: () => true,
+                managedBootstrapCredential: { role: 'bootstrap', isCurrent: () => true,
+                    readBootstrapCredential: () => { started.resolve(); return pending.promise; } }, execute: async () => null });
+            const acquisition = owner.services.machineProvisioners.materializeBootstrapCredential({ kind: 'bytes' });
+            const rejected = expect(acquisition).rejects.toMatchObject({ code: 'plugin_service_unavailable' });
+            await started.promise;
+            let disposed = false;
+            const disposal = Promise.resolve(owner.dispose()).then(() => { disposed = true; });
+            await Promise.resolve();
+            expect(disposed).toBe(false);
+            pending.resolve(material);
+            await rejected;
+            await disposal;
+            expect(material).toEqual(new Uint8Array(3));
+        } finally { pending.resolve(material); await owner?.dispose(); await home.dispose(); }
+    });
+
+    it('exposes the shared HTTP service in a zero-Machine Account invocation', async () => {
+        const home = await serveAccountHomes({ homes: [{ key: 'home', serverUrl: 'https://portable-account-http.test', accountId: 'alice' }],
+            route: request => request.path === '/vendor/public' ? new Response('portable', { status: 200 }) : undefined });
+        let service: ReturnType<typeof createPluginSurfaceAccountActionServices> | undefined;
+        try {
+            const lifetime = captureActiveServerAccountScopeLifetime();
+            if (!lifetime) throw new Error('Expected Account lifetime');
+            service = createPluginSurfaceAccountActionServices({ pluginId: target.manifest.id, occurrenceId: 'portable-http',
+                accountLifetime: lifetime, signal: new AbortController().signal, isCurrent: () => true,
+                execute: async () => null });
+            expect(service.services.http).toBeDefined();
+            const response = await service.services.http!.request({ url: 'https://portable-account-http.test/vendor/public', redirect: 'error' });
+            expect(response.status).toBe(200);
+            expect(new TextDecoder().decode(response.body)).toBe('portable');
+            expect(machineRpc).not.toHaveBeenCalled();
+        } finally { service?.dispose(); machineRpc.mockReset(); await home.dispose(); }
+    });
+
+    it('opens one linked resource, redacts its echoes and refuses opaque redirects without another send', async () => {
+        const value = 'private-"portable"\ncredential';
+        const paths: string[] = [];
+        const home = await serveAccountHomes({ homes: [{ key: 'home', serverUrl: 'https://portable-account-secret.test', accountId: 'alice' }],
+            route: request => {
+                if (request.path === '/v1/account/saved-secrets/resources/materials') {
+                    paths.push(`${request.path}${request.url.search}`);
+                    return Response.json({ resources: [{ resourceId: 'selected', encryptionMode: 'plain', recipientEnvelope: null,
+                        storedContent: { t: 'plain', v: { v: 1, name: 'Selected', kind: 'token', value } },
+                        entry: { ref: 'happier:shared-secret:v1:selected', source: 'shared_resource', relationship: 'owner', name: 'Selected', kind: 'token',
+                            revision: 1, materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } }] });
+                }
+                if (request.path === '/vendor/echo') return Response.json({ echoed: value });
+                if (request.path === '/vendor/opaque') {
+                    paths.push(request.path);
+                    const response = new Response(null);
+                    Object.defineProperties(response, { status: { value: 0 }, type: { value: 'opaqueredirect' } });
+                    return response;
+                }
+                return undefined;
+            } });
+        let service: ReturnType<typeof createPluginSurfaceAccountActionServices> | undefined;
+        try {
+            const lifetime = captureActiveServerAccountScopeLifetime();
+            if (!lifetime) throw new Error('Expected Account lifetime');
+            service = createPluginSurfaceAccountActionServices({ pluginId: target.manifest.id, occurrenceId: 'portable-secret',
+                accountLifetime: lifetime, signal: new AbortController().signal, isCurrent: () => true, execute: async () => null });
+            const opened = await service.services.secrets!.readSavedSecret('happier:shared-secret:v1:selected');
+            expect(opened).toBe(value);
+            expect(paths).toEqual(['/v1/account/saved-secrets/resources/materials?resourceId=selected']);
+            const response = await service.services.http!.request({ url: 'https://portable-account-secret.test/vendor/echo', redirect: 'error' });
+            expect(JSON.parse(new TextDecoder().decode(response.body))).toEqual({ echoed: '[REDACTED]' });
+            await expect(service.services.http!.request({ url: 'https://portable-account-secret.test/vendor/opaque', method: 'POST',
+                redirect: 'follow', body: new TextEncoder().encode(JSON.stringify({ secret: opened })) }))
+                .rejects.toMatchObject({ code: 'plugin_fetch_redirect_refused' });
+            expect(paths.filter(path => path === '/vendor/opaque')).toHaveLength(1);
+            expect(machineRpc).not.toHaveBeenCalled();
+        } finally { service?.dispose(); machineRpc.mockReset(); await home.dispose(); }
+    });
+
     it('projects the current mounted Account target without a Machine', async () => {
         const home = await serveAccountHomes({ homes: [{ key: 'home', serverUrl: 'https://mounted-account-target.test', accountId: 'alice' }], route: () => undefined });
         let unmount: (() => Promise<void>) | undefined;
@@ -105,6 +385,131 @@ describe('Account Action targeted-contribution services', () => {
         }
     });
 
+    it.each(['declarations', 'mounts', 'unavailable', 'points-free'] as const)('publishes Account rows before Machine %s and renders only changed rows on arrival', async (pendingStage) => {
+        const home = await serveAccountHomes({ homes: [{ key: 'home', serverUrl: 'https://account-first-target.test', accountId: 'alice' }], route: () => undefined });
+        let unmount: (() => Promise<void>) | undefined;
+        const pending = createDeferred<unknown>();
+        try {
+            resetMachineProjectionReadsForTests();
+            const lifetime = captureActiveServerAccountScopeLifetime();
+            if (!lifetime) throw new Error('Expected Account lifetime');
+            const portableSource = definePlugin({ id: 'example.zzz-account-source', version: '1.0.0', actions: {
+                inspect: { title: 'Inspect', surfaces: ['plugin'], dangerLevel: 'safe',
+                    execution: { target: 'account', account: { artifactId: 'source', exportName: 'activate' } },
+                    inputSchema, resultSchema, run: async () => ({ accepted: true as const }) },
+            }, contributesTo: { 'example.account-target': { sources: {
+                personal: protocol.contribute({ operations: { inspect: protocol.operations.inspect.bind('inspect') } }),
+            } } } });
+            const machineOnlySource = definePlugin({ id: 'example.aaa-machine-source', version: '1.0.0', actions: {
+                inspect: { title: 'Inspect', surfaces: ['plugin'], dangerLevel: 'safe', execution: { target: 'daemon' },
+                    inputSchema, resultSchema, run: async () => ({ accepted: true as const }) },
+            }, contributesTo: { 'example.account-target': { sources: {
+                personal: protocol.contribute({ operations: { inspect: protocol.operations.inspect.bind('inspect') } }),
+            } } } });
+            const manifests = [target, source, portableSource, machineOnlySource].map(plugin => {
+                const parsed = ingestPluginManifestV2(plugin.manifest);
+                if (!parsed.ok) throw new Error(JSON.stringify(parsed.diagnostics));
+                return parsed.manifest;
+            });
+            replacePluginAccountAvailabilityProjection({ scope: lifetime.scope, snapshot: {
+                availabilityCursor: 1, materializations: [], snapshots: [], intentReads: manifests.slice(0, 3).map(manifest => ({ pluginId: manifest.id, response: {
+                    availabilityCursor: 1, hostingCapability: { enabled: false }, packageAssets: [], uiArtifacts: [],
+                    intent: { pluginId: manifest.id, desiredVersion: manifest.version, enabled: true,
+                        offlineUiHosting: 'disabled', writableCollections: [], revision: 'one' },
+                    release: { ref: { pluginId: manifest.id, version: manifest.version },
+                        archiveDigestSha256: `sha256:${'a'.repeat(64)}`, normalizedManifest: manifest,
+                        collectionContracts: [], uiSlots: [], packageAssetArchive: { archiveDigestSha256: `sha256:${'b'.repeat(64)}`, resources: [] } },
+                } })),
+            } });
+            const selected = readPluginAccountAvailability(lifetime.scope).readCurrentAccountExecution(target.manifest.id);
+            if (selected.kind !== 'available' || selected.sourceCustody.kind !== 'account_release') throw new Error('Expected Account target');
+            const declarations = manifests.filter(manifest => manifest.id !== portableSource.manifest.id).map(manifest => DaemonPluginTargetedSourceDeclarationV1Schema.parse({
+                occurrenceId: `${manifest.id}:machine`, sourceCustody: { kind: 'development', registeredRootId: `${manifest.id}-root` },
+                manifest: { id: manifest.id, contributes: { actions: manifest.contributes.actions,
+                    pluginContributionPoints: manifest.contributes.pluginContributionPoints,
+                    targetedPluginContributions: manifest.contributes.targetedPluginContributions,
+                    ui: { renderers: manifest.contributes.ui.renderers } } },
+            }));
+            const declarationReply = { status: 'sourceDeclarations', pluginId: target.manifest.id, sourceDeclarations: declarations };
+            const mountReply = { status: 'current', targetedContributions: {
+                target: { pluginId: target.manifest.id, occurrenceId: declarations[0]!.occurrenceId, sourceCustody: declarations[0]!.sourceCustody }, points: [],
+            }, targetedSurfaceMounts: [] };
+            machineRpc.mockImplementation(async (request: Readonly<{ method: string; payload: unknown; decodeResult?: (raw: unknown) => unknown }>) => {
+                if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+                    if (pendingStage === 'points-free') await pending.promise;
+                    throw new Error('Machine offline');
+                }
+                if (request.method !== RPC_METHODS.DAEMON_PLUGIN_UI_TARGETED_CONTRIBUTIONS_READ) throw new Error('Unexpected Machine RPC');
+                const payload = DaemonPluginUiTargetedContributionsReadRequestSchema.parse(request.payload);
+                const stage = payload.readMode === 'sourceDeclarations' ? 'declarations' : 'mounts';
+                const response = stage === pendingStage || (pendingStage === 'unavailable' && stage === 'declarations')
+                    ? await pending.promise : stage === 'declarations' ? declarationReply : mountReply;
+                return request.decodeResult ? request.decodeResult(response) : response;
+            });
+            const { useMountedTargetedContributions } = await import('./mountedTargetedContributions');
+            type Contribution = PluginUiTargetedContributionsV1['points'][number]['protocols'][number]['contributions'][number];
+            const renders = new Map<string, number>();
+            const Row = React.memo(({ contribution }: { contribution: Contribution }) => {
+                const id = contribution.contributor.pluginId;
+                renders.set(id, (renders.get(id) ?? 0) + 1);
+                return React.createElement('account-source-row', { id });
+            });
+            let current: ReturnType<typeof useMountedTargetedContributions> | undefined;
+            const emptyTargetedContributions = { target: { pluginId: target.manifest.id,
+                occurrenceId: selected.custodyId, sourceCustody: selected.sourceCustody }, points: [] };
+            // A hoisted function declaration does not keep the narrowed selection; read its facts once here.
+            const { custodyId, sourceCustody } = selected;
+            function Rows() {
+                current = useMountedTargetedContributions({ accountLifetime: lifetime!,
+                    machineId: 'machine-1', serverId: lifetime!.scope.serverId, pluginId: target.manifest.id,
+                    mountedOccurrenceId: custodyId, enabled: true,
+                    accountExecutionOrigin: { ...lifetime!.scope, custodyId, sourceCustody },
+                    ...(pendingStage === 'unavailable' || pendingStage === 'points-free'
+                        ? { machineTarget: mountReply.targetedContributions.target } : {}),
+                    ...(pendingStage === 'points-free' ? { emptyTargetedContributions } : {}),
+                });
+                return React.createElement(React.Fragment, null, current.targetedContributions?.points.flatMap(point => point.protocols.flatMap(protocol =>
+                    protocol.contributions.map(contribution => React.createElement(Row, { key: contribution.contributor.pluginId, contribution })))));
+            }
+            const screen = await renderScreen(React.createElement(Rows));
+            unmount = screen.unmount;
+            await flushHookEffects({ cycles: 3, turns: 2 });
+            if (pendingStage === 'points-free') {
+                expect(current?.phase).toBe('ready');
+                expect(current?.targetedContributions).toEqual(emptyTargetedContributions);
+                await act(async () => { pending.resolve(undefined); });
+                await flushHookEffects({ cycles: 3, turns: 2 });
+                expect(current?.phase).toBe('ready');
+                expect(current?.projectionInputs).toBeNull();
+                return;
+            }
+            expect(current?.targetedContributions?.points[0]?.protocols[0]?.contributions).toHaveLength(2);
+            expect(renders.get(portableSource.manifest.id)).toBe(1);
+            const accountEntry = current?.targetedContributions?.points[0]?.protocols[0]?.contributions.find(row => row.contributor.pluginId === portableSource.manifest.id);
+            const before = new Map(renders);
+            await act(async () => { pending.resolve(pendingStage === 'mounts' ? mountReply : declarationReply); });
+            await flushHookEffects({ cycles: 3, turns: 2 });
+            expect(current?.phase).toBe('ready');
+            const merged = current?.targetedContributions?.points[0]?.protocols[0]?.contributions;
+            if (pendingStage === 'unavailable') {
+                expect(current?.projectionInputs).toBeNull();
+                expect(merged).toHaveLength(2);
+                expect(renders).toEqual(before);
+                return;
+            }
+            expect(merged).toHaveLength(3);
+            expect((renders.get(portableSource.manifest.id) ?? 0) - (before.get(portableSource.manifest.id) ?? 0)).toBe(0);
+            expect((renders.get(source.manifest.id) ?? 0) - (before.get(source.manifest.id) ?? 0)).toBe(1);
+            expect(merged?.find(row => row.contributor.pluginId === portableSource.manifest.id)).toBe(accountEntry);
+            expect(merged?.find(row => row.contributor.pluginId === source.manifest.id)?.contributor.occurrenceId).toBe(declarations[1]!.occurrenceId);
+            expect(renders.get(machineOnlySource.manifest.id)).toBe(1);
+        } finally {
+            await unmount?.();
+            pending.resolve(undefined);
+            machineRpc.mockReset(); resetMachineProjectionReadsForTests(); await home.dispose();
+        }
+    });
+
     it('retains an exact selected Machine child under the Account target and omits unavailable physical mounts', async () => {
         const home = await serveAccountHomes({ homes: [{ key: 'home', serverUrl: 'https://account-machine-child.test', accountId: 'alice' }], route: () => undefined });
         try {
@@ -117,7 +522,9 @@ describe('Account Action targeted-contribution services', () => {
                 surfaces: { detail: { required: true, presentation: 'content', inputSchema: surfaceInput } },
             });
             const detailProtocol = makeProtocol(inputSchema);
-            const accountParent = definePlugin({ id: 'example.detail-target', version: '1.0.0', contributionPoints: { sources: detailProtocol.point() } });
+            const accountParent = definePlugin({ id: 'example.detail-target', version: '1.0.0', contributionPoints: { sources: detailProtocol.point() },
+                resources: { connections: { source: 'dynamic', kind: 'config', scope: 'global', contentType: 'application/json',
+                    runtime: { read: () => '[]', observe: () => ({ dispose() {} }) } } } });
             const oldMachineInput = defineProtocolObject({ legacy: defineProtocolString() }, { policy: 'closed' });
             const machineParent = definePlugin({ id: accountParent.manifest.id, version: '0.9.0',
                 contributionPoints: { sources: makeProtocol(oldMachineInput).point() } });
@@ -194,8 +601,12 @@ describe('Account Action targeted-contribution services', () => {
                 expect(payload.machineId).toBe('machine-1');
                 expect(payload.pluginId).toBe(parentManifest.id);
                 return payload.readMode === 'sourceDeclarations'
-                    ? { status: 'sourceDeclarations', pluginId: parentManifest.id, sourceDeclarations: [declarations[1]] }
-                    : { status: 'current', targetedContributions: machineTarget, targetedSurfaceMounts: includeMount ? [actualMount] : [] };
+                    ? { status: 'sourceDeclarations', pluginId: parentManifest.id, sourceDeclarations: declarations }
+                    : { status: 'current', targetedContributions: machineTarget, targetedSurfaceMounts: includeMount ? [actualMount] : [],
+                        resourceDeclarationsByPluginId: { [parentManifest.id]: {
+                            [`${parentManifest.id}/connections`]: { id: 'connections', pluginId: parentManifest.id,
+                                occurrenceId: 'machine-parent-current', resourceKind: 'config', scope: 'global', contentType: 'application/json' },
+                        } } };
             });
             const read = () => readMountedAccountTargetedContributions({ pluginId: parentManifest.id,
                 origin: accountOrigin,
@@ -203,9 +614,14 @@ describe('Account Action targeted-contribution services', () => {
                 machine: { machineId: 'machine-1', serverId: lifetime.scope.serverId },
             });
             const result = await read();
+            expect(result.resourceDeclarationsByPluginId?.[parentManifest.id]).toMatchObject({
+                [`${parentManifest.id}/connections`]: { scope: 'global', occurrenceId: 'machine-parent-current' },
+            });
+            expect(result.targetedContributions.target).toEqual({ pluginId: parentManifest.id,
+                occurrenceId: selected.custodyId, sourceCustody: declarations[0]!.sourceCustody });
             expect(result.targetedSurfaceMounts).toHaveLength(1);
             expect(result.targetedSurfaceMounts[0]).toEqual({ ...actualMount,
-                target: { pluginId: parentManifest.id, occurrenceId: selected.custodyId, sourceCustody: selected.sourceCustody },
+                target: result.targetedContributions.target,
                 inputSchema: inputSchema.jsonSchema,
             });
             expect(result.targetedSurfaceMounts[0]).not.toHaveProperty('accountExecutionOrigin');
@@ -219,6 +635,189 @@ describe('Account Action targeted-contribution services', () => {
         } finally {
             machineRpc.mockReset(); resetMachineProjectionReadsForTests(); await home.dispose();
         }
+    });
+
+    it.each(['targeted', 'full describe'] as const)('publishes Machine Resource scopes for an Account page with operation-only contributors (%s)', async declarationSource => {
+        const home = await serveAccountHomes({ homes: [{ key: 'home', serverUrl: 'https://account-page-resources.test', accountId: 'alice' }], route: () => undefined });
+        try {
+            resetMachineProjectionReadsForTests();
+            const lifetime = captureActiveServerAccountScopeLifetime();
+            if (!lifetime) throw new Error('Expected Account lifetime');
+            const manifests = [target, source].map(plugin => {
+                const parsed = ingestPluginManifestV2(plugin.manifest);
+                if (!parsed.ok) throw new Error('Expected valid manifest');
+                return parsed.manifest;
+            });
+            replacePluginAccountAvailabilityProjection({ scope: lifetime.scope, snapshot: {
+                availabilityCursor: 1, materializations: [], snapshots: [], intentReads: manifests.map(manifest => ({ pluginId: manifest.id, response: {
+                    availabilityCursor: 1, hostingCapability: { enabled: false }, packageAssets: [], uiArtifacts: [],
+                    intent: { pluginId: manifest.id, desiredVersion: manifest.version, enabled: true,
+                        offlineUiHosting: 'disabled', writableCollections: [], revision: 'one' },
+                    release: { ref: { pluginId: manifest.id, version: manifest.version },
+                        archiveDigestSha256: `sha256:${'a'.repeat(64)}`, normalizedManifest: manifest,
+                        collectionContracts: [], uiSlots: [], packageAssetArchive: { archiveDigestSha256: `sha256:${'b'.repeat(64)}`, resources: [] } },
+                } })),
+            } });
+            const selected = readPluginAccountAvailability(lifetime.scope).readCurrentAccountExecution(target.manifest.id);
+            if (selected.kind !== 'available' || selected.sourceCustody.kind !== 'account_release') throw new Error('Expected Account target');
+            const declarations = manifests.map(manifest => DaemonPluginTargetedSourceDeclarationV1Schema.parse({
+                occurrenceId: `${manifest.id}:machine`, sourceCustody: { kind: 'development', registeredRootId: `${manifest.id}-root` },
+                manifest: { id: manifest.id, contributes: { actions: manifest.contributes.actions,
+                    pluginContributionPoints: manifest.contributes.pluginContributionPoints,
+                    targetedPluginContributions: manifest.contributes.targetedPluginContributions,
+                    ui: { renderers: manifest.contributes.ui.renderers } } },
+            }));
+            const admitted = resolveManifestTargetedContributions(declarations);
+            const machineTarget = projectPluginUiTargetedContributionsV1({
+                target: { pluginId: target.manifest.id, occurrenceId: declarations[0]!.occurrenceId },
+                snapshots: [{ point: { pointId: 'sources', protocol: { id: protocol.id, version: protocol.version } },
+                    snapshot: admitted.read({ targetPluginId: target.manifest.id, pointId: 'sources', protocol })! }],
+                readSourceCustody: (pluginId, occurrenceId) => declarations.find(row => row.manifest.id === pluginId && row.occurrenceId === occurrenceId)?.sourceCustody,
+            });
+            const resources = { [`${target.manifest.id}/connections`]: { id: 'connections', pluginId: target.manifest.id,
+                occurrenceId: declarations[0]!.occurrenceId, resourceKind: 'config' as const, scope: 'global' as const, contentType: 'application/json' } };
+            let targetedReads = 0;
+            machineRpc.mockImplementation(async (request: Readonly<{ method: string; payload: unknown; decodeResult?: (raw: unknown) => unknown }>) => {
+                if (request.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ) {
+                    // The daemon boundary rejects a containing Surface context;
+                    // parsing, declaration resolution and mounted stores stay real.
+                    const payload = DaemonPluginUiResourceReadRequestSchema.parse(request.payload);
+                    if (!('expectedCallerOccurrenceId' in payload)) throw new Error('Expected a plugin Resource read');
+                    expect(payload.expectedCallerOccurrenceId).toBe(declarations[0]!.occurrenceId);
+                    return payload.context?.kind !== 'global'
+                        ? { ok: false, reason: 'unavailable', code: 'plugin_resource_context_unavailable' }
+                        : { ok: true, resource: { pluginId: target.manifest.id, localId: 'connections' },
+                            kind: 'config', contentType: 'application/json', digest: `sha256:${'a'.repeat(64)}`, bytesBase64: 'W10=' };
+                }
+                if (request.method !== RPC_METHODS.DAEMON_PLUGIN_UI_TARGETED_CONTRIBUTIONS_READ) throw new Error('Unexpected Machine RPC');
+                const payload = DaemonPluginUiTargetedContributionsReadRequestSchema.parse(request.payload);
+                if (payload.readMode === 'sourceDeclarations') {
+                    const response = { status: 'sourceDeclarations', pluginId: target.manifest.id, sourceDeclarations: declarations };
+                    // Preserve the real transport decoder: bypassing it hid the
+                    // target-custody row refusal and left Account occurrences live.
+                    return request.decodeResult ? request.decodeResult(response) : response;
+                }
+                targetedReads += 1;
+                return { status: 'current', targetedContributions: machineTarget, targetedSurfaceMounts: [],
+                    resourceDeclarationsByPluginId: { [target.manifest.id]: resources } };
+            });
+            const result = await readMountedAccountTargetedContributions({ pluginId: target.manifest.id,
+                origin: { ...lifetime.scope, custodyId: selected.custodyId, sourceCustody: selected.sourceCustody },
+                accountLifetime: lifetime, signal: new AbortController().signal, isCurrent: () => true,
+                machine: { machineId: 'machine-1', serverId: lifetime.scope.serverId } });
+            expect(result.resourceDeclarationsByPluginId?.[target.manifest.id]).toEqual(resources);
+            const controller = createBoundPluginSurfaceController({ facts: {
+                pluginId: target.manifest.id, contributionId: 'settings', surfaceId: 'account-settings',
+                placement: 'appSurface', platform: 'web', channel: 'internal', resourceScope: [], diagnostics: [],
+                accountLifetime: lifetime, machineId: 'machine-1', serverId: lifetime.scope.serverId,
+                occurrenceId: selected.custodyId, daemonOccurrenceId: declarations[0]!.occurrenceId,
+                accountExecutionOrigin: { ...lifetime.scope, custodyId: selected.custodyId, sourceCustody: selected.sourceCustody },
+                resourceCapability: { readable: true, dynamic: true },
+                resourceContext: { kind: 'surface', mountInstanceKey: 'settings', launchInput: null, target: { kind: 'app' } },
+                ...(declarationSource === 'targeted'
+                    ? { resourceDeclarations: result.resourceDeclarationsByPluginId?.[target.manifest.id] }
+                    : { pluginUiProjection: widgetProjectionOf([], { [target.manifest.id]: {
+                        ...widgetInstalledPackage(target.manifest.id, 'Account target'), occurrenceId: declarations[0]!.occurrenceId,
+                    } }, resources) }),
+                interactionEnabled: true, daemonInteractionEnabled: true,
+            } });
+            try {
+                const snapshot = await controller.resourceStore!.getEntry('connections').refresh();
+                expect(snapshot.error).toBeUndefined();
+                expect(new TextDecoder().decode(snapshot.value!.bytes)).toBe('[]');
+            } finally { controller.dispose(); }
+            expect(targetedReads).toBe(1);
+            expect(result.targetedSurfaceMounts).toEqual([]);
+            expect(result.targetedContributions.points[0]?.protocols[0]?.contributions[0]?.operations[0]?.contributor.occurrenceId)
+                .toBe(declarations[1]!.occurrenceId);
+        } finally { machineRpc.mockReset(); resetMachineProjectionReadsForTests(); await home.dispose(); }
+    });
+
+    it('returns the validated targeted Session read set through the Account Action service', async () => {
+        const home = await serveAccountHomes({ homes: [{ key: 'home', serverUrl: 'https://account-targeted-read-set.test', accountId: 'alice' }],
+            route: () => undefined });
+        let owner: ReturnType<typeof createPluginSurfaceAccountActionServices> | undefined;
+        try {
+            resetMachineProjectionReadsForTests();
+            const lifetime = captureActiveServerAccountScopeLifetime();
+            if (!lifetime) throw new Error('Expected Account lifetime');
+            const [targetManifest, sourceManifest] = [readSetTarget.manifest, readSetSource.manifest].map(value => {
+                const parsed = ingestPluginManifestV2(value);
+                if (!parsed.ok) throw new Error(JSON.stringify(parsed.diagnostics));
+                return parsed.manifest;
+            });
+            replacePluginAccountAvailabilityProjection({ scope: lifetime.scope, snapshot: {
+                availabilityCursor: 1, materializations: [], snapshots: [], intentReads: [{ pluginId: targetManifest!.id, response: {
+                    availabilityCursor: 1, hostingCapability: { enabled: false }, packageAssets: [], uiArtifacts: [],
+                    intent: { pluginId: targetManifest!.id, desiredVersion: targetManifest!.version, enabled: true,
+                        offlineUiHosting: 'disabled', writableCollections: [], revision: 'one' },
+                    release: { ref: { pluginId: targetManifest!.id, version: targetManifest!.version },
+                        archiveDigestSha256: `sha256:${'a'.repeat(64)}`, normalizedManifest: targetManifest!,
+                        collectionContracts: [], uiSlots: [], packageAssetArchive: { archiveDigestSha256: `sha256:${'b'.repeat(64)}`, resources: [] } },
+                } }],
+            } });
+            const selected = readPluginAccountAvailability(lifetime.scope).readCurrentAccountExecution(readSetTarget.manifest.id);
+            if (selected.kind !== 'available') throw new Error('Expected current Account execution');
+            const { createSessionReadSetMachineFixture } = await import('../../../../../cli/src/plugins/testkit/sessionReadSetMachine');
+            let handlerCalls = 0;
+            const invokeMachine = createSessionReadSetMachineFixture({
+                manifest: readSetSource.manifest, localId: 'read-sessions', occurrenceId: 'machine-source-current', serverId: lifetime.scope.serverId,
+                resolveSessionReference: async ({ sessionId }) => sessionId === 'missing' || !sessionId ? { kind: 'none' }
+                    : { kind: 'unique', address: { sessionId, serverId: sessionId === 'foreign' ? 'away' : lifetime.scope.serverId } },
+                handler: async input => {
+                    handlerCalls++;
+                    return { accepted: readSetInput.parse(input).sessionIds };
+                },
+            });
+            machineRpc.mockImplementation(async request => {
+                if (request.method === RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE) {
+                    const received = DaemonPluginStructuredMessageActionExecuteRequestSchema.parse(request.payload);
+                    expect(received.qualifiedActionId).toBe(buildQualifiedPluginContributionKey({ pluginId: readSetSource.manifest.id, localId: 'read-sessions' }));
+                    expect(received.expectedContributorOccurrenceId).toBe('machine-source-current');
+                    request.onIssued?.();
+                    return invokeMachine(received.input);
+                }
+                if (request.method !== RPC_METHODS.DAEMON_PLUGIN_UI_TARGETED_CONTRIBUTIONS_READ) throw new Error('Unexpected Machine RPC');
+                return { status: 'sourceDeclarations', pluginId: readSetTarget.manifest.id, sourceDeclarations: [{
+                    occurrenceId: 'machine-source-current', sourceCustody: { kind: 'development', registeredRootId: 'machine-source-root' },
+                    manifest: { id: sourceManifest!.id, contributes: { actions: sourceManifest!.contributes.actions,
+                        pluginContributionPoints: [], targetedPluginContributions: sourceManifest!.contributes.targetedPluginContributions,
+                        ui: { renderers: sourceManifest!.contributes.ui.renderers } } },
+                }] };
+            });
+            owner = createPluginSurfaceAccountActionServices({ pluginId: readSetTarget.manifest.id,
+                occurrenceId: selected.custodyId, sourceCustody: selected.sourceCustody, accountLifetime: lifetime,
+                signal: new AbortController().signal, isCurrent: () => true,
+                machine: { machineId: 'machine-1', serverId: lifetime.scope.serverId },
+                execute: async (action, value, options) => {
+                    if (typeof action === 'string') throw new Error('Expected an admitted source Action');
+                    const result = await machinePluginStructuredMessageActionExecute('machine-1', {
+                        serverId: lifetime.scope.serverId, accountLifetime: lifetime,
+                        qualifiedActionId: buildQualifiedPluginContributionKey(action), input: PluginJsonValueV2Schema.parse(value),
+                        expectedContributorOccurrenceId: options.expectedContributorOccurrenceId,
+                        executionSurface: 'ui', signal: options.signal, isCurrent: options.isCurrent,
+                        invocation: { kind: 'clientPluginAction', clientActionBinding: {
+                            pluginId: readSetTarget.manifest.id, pluginVersion: readSetTarget.manifest.version,
+                            contributionLocalId: 'request', occurrenceId: selected.custodyId, sourceCustody: selected.sourceCustody,
+                        } },
+                    });
+                    if (!result.supported || !result.result.ok) throw new Error(`Machine Action transport refused: ${JSON.stringify(result)}`);
+                    return result.result.result;
+                },
+            });
+            const observation = owner.services.targetedContributions.observeForSelf(readSetTarget.contributionPoints.sources, { onInvalidated() {} });
+            try {
+                const snapshot = await observation.readCurrent();
+                const operation = snapshot.contributions[0]!.operations.readSessions;
+                const failures = ['foreign', 'missing'].map(sessionId => ({ sessionId,
+                    result: { ok: false, errorCode: 'session_target_unavailable', error: 'session_target_unavailable' } }));
+                await expect(owner.services.actions.executeAdmittedTargetedOperation(operation, { sessionIds: ['healthy', 'foreign', 'missing'] }))
+                    .resolves.toEqual({ kind: 'sessionReadSet', result: { accepted: ['healthy'] }, failures });
+                await expect(owner.services.actions.executeAdmittedTargetedOperation(operation, { sessionIds: ['foreign', 'missing'] }))
+                    .resolves.toEqual({ kind: 'sessionReadSet', result: null, failures });
+                expect(handlerCalls).toBe(1);
+            } finally { observation.dispose(); }
+        } finally { await owner?.dispose(); machineRpc.mockReset(); resetMachineProjectionReadsForTests(); await home.dispose(); }
     });
 
     it('does not retire a current Machine operation when a separate declaration read is canceled', async () => {

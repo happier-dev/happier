@@ -165,9 +165,17 @@ describe('daemon control client: foreground Agent runtime admission', () => {
     }).success).toBe(false);
   });
 
-  it('normalizes an older daemon without the admission route to a typed refusal', async () => {
-    const server = http.createServer((_request, response) => {
-      response.statusCode = 404;
+  it.each([
+    { reply: 'older daemon without the route', status: 404, code: 'daemon_unavailable' },
+    { reply: 'invalid success body', status: 200, code: 'daemon_invalid_response' },
+    { reply: 'disconnected transport', status: null, code: 'daemon_unavailable' },
+  ])('classifies $reply without attributing it to the Provider', async ({ status, code }) => {
+    const server = http.createServer((request, response) => {
+      if (status === null) {
+        request.socket.destroy();
+        return;
+      }
+      response.statusCode = status;
       response.setHeader('content-type', 'application/json');
       response.end(JSON.stringify({ error: 'route_not_found' }));
     });
@@ -202,7 +210,8 @@ describe('daemon control client: foreground Agent runtime admission', () => {
       })).resolves.toMatchObject({
         ok: false,
         error: {
-          code: 'provider_agent_runtime_unsupported',
+          kind: 'launch_error',
+          code,
         },
       });
     } finally {

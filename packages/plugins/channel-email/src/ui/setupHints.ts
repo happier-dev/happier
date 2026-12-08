@@ -14,6 +14,11 @@ export const EMAIL_SETUP_INPUT_HINTS = {
     { path: 'mailbox', title: label('channels.email.setup.mailbox'), placeholder: 'team@example.com', widget: 'text', required: true },
     { path: 'credentialRef', title: label('channels.email.setup.account'), description: label('channels.email.setup.accountDescription'),
       widget: 'select', connectedAccountOptions: true, required: true },
+    { path: 'resendInbound', title: 'Receive email through Resend',
+      description: 'Select a mailbox Connected Account configured with a Resend API key.', widget: 'boolean' },
+    { path: 'resendReceivingAddress', title: 'Resend receiving address',
+      description: 'Enter the address Resend lists as the recipient if it differs from the paired mailbox.', widget: 'text',
+      visibleWhen: { op: 'truthy', path: 'resendInbound' } },
     { path: 'trustStrategy.kind', title: label('channels.email.setup.trust'), description: label('channels.email.setup.trustDescription'), widget: 'select', required: true,
       options: [
         { value: 'exchangeOrganization', label: label('channels.email.setup.exchange'), description: label('channels.email.setup.exchangeDescription') },

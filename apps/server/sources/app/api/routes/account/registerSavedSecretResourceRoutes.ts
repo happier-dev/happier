@@ -1,9 +1,10 @@
 import { decodeBase64, encodeBase64 } from "privacy-kit";
 import { z } from "zod/mini";
 
-import { SavedSecretResourceActionErrorV1Schema, SavedSecretResourceEnvelopeRepairInputV1Schema, SavedSecretResourceEnvelopeRepairOutputV1Schema, SavedSecretResourceRecipientEnvelopeInputV1Schema, SharedSavedSecretCreateInputV1Schema, SharedSavedSecretDeleteInputV1Schema, SharedSavedSecretDeleteOutputV1Schema, SharedSavedSecretGrantsSetInputV1Schema, SharedSavedSecretListOutputV1Schema, SharedSavedSecretMutationOutputV1Schema, SharedSavedSecretPromoteInputV1Schema, SharedSavedSecretPromoteOutputV1Schema, SharedSavedSecretUpdateInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
-import { SavedSecretResourceMaterialsResponseV1Schema, SavedSecretResourceEnvelopeCensusRequestV1Schema, SavedSecretResourceEnvelopeCensusResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { SavedSecretResourceActionErrorV1Schema, SavedSecretResourceEnvelopeRepairInputV1Schema, SavedSecretResourceEnvelopeRepairOutputV1Schema, SavedSecretResourceRecipientEnvelopeInputV1Schema, SharedSavedSecretCreateInputV1Schema, SharedSavedSecretDeleteInputV1Schema, SharedSavedSecretDeleteOutputV1Schema, SharedSavedSecretGrantsSetInputV1Schema, SharedSavedSecretListInputV1Schema, SharedSavedSecretListOutputV1Schema, SharedHostedCredentialListInputV1Schema, SharedHostedCredentialListOutputV1Schema, SharedSavedSecretMutationOutputV1Schema, SharedSavedSecretPromoteInputV1Schema, SharedSavedSecretPromoteOutputV1Schema, SharedSavedSecretUpdateInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { SavedSecretResourceMaterialsResponseV1Schema, SavedSecretResourceEnvelopeCensusRequestV1Schema, SavedSecretResourceEnvelopeCensusResponseV1Schema, SavedSecretResourceOwedEnvelopeCensusResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { inReadSnapshot, inTx } from "@/storage/inTx";
+import { getDbProviderFromEnv } from '@/storage/prisma';
 import { AccountSettingsPublicationConflict } from '@/app/accountSettings/writeAccountSettingsInTx';
 import { readUserKvMutationConflict } from '@/app/kv/kvMutate';
 import { type Fastify } from "../../types";
@@ -13,7 +14,9 @@ import {
     deleteSavedSecretResourceInTx,
     listSavedSecretResourceMaterialsForAccountInTx,
     listSavedSecretResourceEnvelopeCensusInTx,
-    listSavedSecretResourcesForAccountInTx,
+    listOwedSavedSecretResourceEnvelopesInTx,
+    listSavedSecretResourcePageForAccountInTx,
+    listHostedCredentialResourcesInTx,
     promoteSavedSecretResourceInTx,
     repairSavedSecretResourceKeyEnvelopesInTx,
     SavedSecretResourceTransactionAbort,
@@ -23,6 +26,8 @@ import {
 } from "@/app/account/savedSecrets/savedSecretResourceService";
 import { homeDomainActionPathForMethod } from "@/app/api/routes/actions/homeDomainActionRoute";
 import { readTeamOperationAuthenticationFromRequest } from "@/app/teams/actorContext";
+import { SavedSecretResourceMaterialSelectionV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { registerSavedSecretActivityRoutes } from '@/app/account/savedSecrets/registerSavedSecretActivityRoutes';
 
 function copyBytes(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
     const copy = new Uint8Array(bytes.byteLength);
@@ -78,32 +83,52 @@ function savedSecretResourceErrorHttpStatus(
     error: SavedSecretResourceServiceError,
     missingResourceStatus: 400 | 404,
 ): 400 | 403 | 404 | 409 {
-    if (error === "forbidden" || error === "recipient_mode_unsupported") return 403;
+    if (error === "forbidden" || error === "recipient_mode_unsupported"
+        || error === 'team_authentication_required' || error === 'team_authentication_unavailable') return 403;
     if (error === "resource_not_found") return missingResourceStatus;
     if (error === "resource_changed" || error === "recipient_changed"
-        || error === "settings_conflict" || error === "references_conflict") return 409;
+        || error === "settings_conflict" || error === "references_conflict" || error === "account_mode_mismatch") return 409;
     return 400;
 }
 
 export function registerSavedSecretResourceRoutes(app: Fastify): void {
+    registerSavedSecretActivityRoutes(app);
     // Personal resource management does not require Teams. The resource owner
     // still gates every Team-derived audience/access arm before admitting it.
     const routes = app;
+    routes.post(homeDomainActionPathForMethod('secrets.shared.hostedCredentials.list', 'POST'), {
+        preHandler: app.authenticate,
+        schema: { body: SharedHostedCredentialListInputV1Schema, response: {
+            200: SharedHostedCredentialListOutputV1Schema,
+            500: SavedSecretResourceActionErrorV1Schema,
+        } },
+    }, async (request, reply) => {
+        try {
+            const authentication = readTeamOperationAuthenticationFromRequest(request);
+            return reply.send(await inReadSnapshot(tx => listHostedCredentialResourcesInTx(tx, {
+                ...request.body, requesterAccountId: request.userId, authentication,
+            })));
+        } catch {
+            return reply.code(500).send({ error: 'internal' });
+        }
+    });
     routes.get(homeDomainActionPathForMethod("secrets.shared.list", "GET"), {
         preHandler: app.authenticate,
         // Catalog reads intentionally return metadata only. Raw plaintext or
         // recipient DEKs are never exposed through a generic HTTP reveal API;
         // materialization remains owned by the admitted daemon/client path.
-        schema: { response: { 200: SharedSavedSecretListOutputV1Schema, 403: SavedSecretResourceActionErrorV1Schema, 500: SavedSecretResourceActionErrorV1Schema } },
+        schema: { querystring: z.extend(SharedSavedSecretListInputV1Schema, {
+            includeHostedWorkerConsents: z.optional(z.pipe(z.literal('true'), z.transform(() => true as const))),
+        }),
+            response: { 200: SharedSavedSecretListOutputV1Schema, 403: SavedSecretResourceActionErrorV1Schema, 500: SavedSecretResourceActionErrorV1Schema } },
     }, async (request, reply) => {
         try {
             const authentication = readTeamOperationAuthenticationFromRequest(request);
-            const resources = await inReadSnapshot((tx) => listSavedSecretResourcesForAccountInTx(
-                tx,
-                request.userId,
-                authentication,
-            ));
-            return reply.send({ resources: [...resources] });
+            const page = await inReadSnapshot(tx => listSavedSecretResourcePageForAccountInTx(tx, {
+                ...request.query, actorAccountId: request.userId, authentication,
+            }));
+            if (!page.ok) return reply.code(403).send({ error: page.error });
+            return reply.send(page.value);
         } catch {
             return reply.code(500).send({ error: "internal" });
         }
@@ -111,15 +136,31 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
 
     routes.get("/v1/account/saved-secrets/resources/materials", {
         preHandler: app.authenticate,
-        schema: { response: { 200: SavedSecretResourceMaterialsResponseV1Schema, 403: SavedSecretResourceActionErrorV1Schema, 500: SavedSecretResourceActionErrorV1Schema } },
+        schema: { querystring: SavedSecretResourceMaterialSelectionV1Schema, response: { 200: SavedSecretResourceMaterialsResponseV1Schema, 400: SavedSecretResourceActionErrorV1Schema, 403: SavedSecretResourceActionErrorV1Schema, 404: SavedSecretResourceActionErrorV1Schema, 409: SavedSecretResourceActionErrorV1Schema, 500: SavedSecretResourceActionErrorV1Schema } },
     }, async (request, reply) => {
         try {
             const authentication = readTeamOperationAuthenticationFromRequest(request);
-            const rows = await inReadSnapshot((tx) => listSavedSecretResourceMaterialsForAccountInTx(
-                tx,
-                request.userId,
-                authentication,
-            ));
+            const selection = request.query;
+            if (selection.requireManage && (request.authTokenKind !== 'account' || request.authAuthority !== 'present_user')) {
+                return reply.code(403).send({ error: 'forbidden' });
+            }
+            const result = await inReadSnapshot(async tx => {
+                const rows = await listSavedSecretResourceMaterialsForAccountInTx(tx, request.userId, authentication,
+                    selection.resourceId ? [selection.resourceId] : selection.resourceIds, selection.includeReferenceCensus === true);
+                // The qualified loader is the one decision: an unauthorized resource answers like a missing one,
+                // a visible non-owned resource refuses management, and its row revision decides currentness.
+                if (selection.resourceId && (selection.requireManage || selection.expectedRevision !== undefined)) {
+                    const [row] = rows;
+                    if (!row) return { ok: false as const, error: 'resource_not_found' as const };
+                    if (selection.requireManage && row.ownerAccountId !== request.userId) return { ok: false as const, error: 'forbidden' as const };
+                    if (selection.expectedRevision !== undefined && row.revision !== selection.expectedRevision) {
+                        return { ok: false as const, error: 'resource_changed' as const };
+                    }
+                }
+                return { ok: true as const, rows };
+            });
+            if (!result.ok) return reply.code(savedSecretResourceErrorHttpStatus(result.error, 404)).send({ error: result.error });
+            const rows = result.rows;
             return reply.send({
                 resources: rows.map((row) => {
                     if (!("resourceId" in row)) return { entry: row.entry };
@@ -142,6 +183,15 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
         }
     });
 
+    // The custodian's repair sweep: every owned E2EE resource's owed envelopes in one read (owner-only by query).
+    routes.get("/v1/account/saved-secrets/resources/envelope-census/owed", {
+        preHandler: app.authenticate,
+        schema: { response: { 200: SavedSecretResourceOwedEnvelopeCensusResponseV1Schema } },
+    }, async (request, reply) => {
+        const resources = await inReadSnapshot((tx) => listOwedSavedSecretResourceEnvelopesInTx(tx, { accountId: request.userId }));
+        return reply.code(200).send({ resources: resources.map((resource) => ({ ...resource, recipients: [...resource.recipients] })) });
+    });
+
     routes.get("/v1/account/saved-secrets/resources/envelope-census", {
         preHandler: app.authenticate,
         schema: {
@@ -161,6 +211,7 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
             resourceId: parsed.data.resourceId,
             cursor: parsed.data.cursor,
             limit: parsed.data.limit,
+            authentication: readTeamOperationAuthenticationFromRequest(request),
         }));
         if (!result.ok) {
             return reply.code(savedSecretResourceErrorHttpStatus(result.error, 404)).send({ error: result.error });
@@ -193,6 +244,7 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
             resourceId: parsed.data.resourceId,
             expectedRevision: parsed.data.expectedRevision,
             keyEnvelopes,
+            authentication: readTeamOperationAuthenticationFromRequest(request),
         }), { /* Secret recipient keys, effective grants and cross-owner reference censuses must stay coherent. */ isolationLevel: "Serializable" });
         if (!result.ok) {
             return reply.code(savedSecretResourceErrorHttpStatus(result.error, 404)).send({ error: result.error });
@@ -280,8 +332,10 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
                 catalogMutations: body.catalogMutations,
                 remoteHostMutation: body.remoteHostMutation,
                 notificationChannelMutation: body.notificationChannelMutation,
+                ...(body.connectedAccountCredentialMutation ? { connectedAccountCredentialMutation: body.connectedAccountCredentialMutation } : {}),
                 additionalSavedSecretResources: additionalResources.filter((resource): resource is NonNullable<typeof resource> => resource !== null),
                 personalSecretPromotions: body.personalSecretPromotions,
+                opaquePresetRewrites: body.opaquePresetRewrites,
             }), { /* Secret recipient keys, effective grants and cross-owner reference censuses must stay coherent. */ isolationLevel: "Serializable" });
         } catch (error) {
             if (await readUserKvMutationConflict(error)) {
@@ -323,6 +377,7 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
         if (!keyEnvelopes) return reply.code(400).send({ error: "invalid_resource" });
         const result = await inTx((tx) => updateSavedSecretResourceInTx(tx, {
             accountId: request.userId,
+            authentication: readTeamOperationAuthenticationFromRequest(request),
             resourceId: body.resourceId,
             expectedRevision: body.expectedRevision,
             displayName: body.displayName,
@@ -330,8 +385,16 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
             storedContent: body.storedContent,
             ...(body.toMode ? { toMode: body.toMode } : {}),
             keyEnvelopes,
-        }), { /* Secret recipient keys, effective grants and cross-owner reference censuses must stay coherent. */ isolationLevel: "Serializable" });
+        }), {
+            // The owner serializes the complete Account audience before its
+            // mode/key reads and Secret CAS. PostgreSQL must refresh the
+            // pre-admission census snapshot after waiting for that fence.
+            isolationLevel: getDbProviderFromEnv(process.env, 'postgres') === 'postgres' ? 'ReadCommitted' : 'Serializable',
+        });
         if (!result.ok) {
+            if (result.error === 'backup_rekey_required') return reply.code(409).send({
+                error: result.error, backups: result.backups, hasOtherBackups: result.hasOtherBackups,
+            });
             return reply.code(savedSecretResourceErrorHttpStatus(result.error, 404)).send({ error: result.error });
         }
         return reply.send(result.value);
@@ -387,10 +450,12 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
         try {
             result = await inTx((tx) => deleteSavedSecretResourceInTx(tx, {
                 accountId: request.userId,
+                authentication: readTeamOperationAuthenticationFromRequest(request),
                 resourceId: body.resourceId,
                 expectedRevision: body.expectedRevision,
                 expectedSettingsVersion: body.expectedSettingsVersion,
                 referenceCensus: body.referenceCensus,
+                onlyIfUnshared: body.onlyIfUnshared,
                 managedResourceDispositions: body.managedResourceDispositions,
             }), { /* Secret recipient keys, effective grants and cross-owner reference censuses must stay coherent. */ isolationLevel: "Serializable" });
         } catch (error) {

@@ -2,7 +2,7 @@ import * as React from 'react';
 
 import { useAuth } from '@/auth/context/AuthContext';
 import { useOptionalModal } from '@/modal';
-import { useOnboardingShowcaseState } from '@/onboarding/showcase';
+import { useOnboardingShowcaseState } from '@/onboarding/showcase/useOnboardingShowcaseState';
 import { getPendingSetupIntent } from '@/sync/domains/pending/pendingSetupIntent';
 
 import { isReleaseNotesStoryCardsEnabled } from './featureGate';
@@ -30,19 +30,26 @@ function hasActiveSetupIntent(): boolean {
  *
  * Place once near other runtime mounts in `(app)/_layout.tsx`.
  */
-export function ReleaseNotesAutoShowMount(): null {
+export function ReleaseNotesAutoShowMount(): React.ReactElement | null {
+    const [completed, setCompleted] = React.useState(false);
+    if (completed || !isReleaseNotesStoryCardsEnabled()) return null;
+    return <ReleaseNotesLaunchObserver setCompleted={setCompleted} />;
+}
+
+function ReleaseNotesLaunchObserver({ setCompleted }: Readonly<{ setCompleted: (value: boolean) => void }>): null {
     const { credentials } = useAuth();
-    const launcher = useReleaseNotesLauncher();
+    const { open } = useReleaseNotesLauncher();
     const onboarding = useOnboardingShowcaseState();
     const modal = useOptionalModal();
     const setupIntentActive = hasActiveSetupIntent();
     const modalStackActive = (modal?.state.modals.length ?? 0) > 0;
-    const releaseNotesEnabled = isReleaseNotesStoryCardsEnabled();
     const ranRef = React.useRef(false);
 
     React.useEffect(() => {
-        if (ranRef.current) return;
-        if (!releaseNotesEnabled) return;
+        if (ranRef.current) {
+            setCompleted(true);
+            return;
+        }
         if (onboarding.hasUnread) return;
         if (!credentials) return; // wait for auth/setup to resolve.
         if (setupIntentActive) return;
@@ -62,19 +69,21 @@ export function ReleaseNotesAutoShowMount(): null {
         // 3) Schedule auto-show after a tick so the route is settled.
         const timer = setTimeout(() => {
             try {
-                launcher.open();
+                open();
             } catch {
                 // ignore — fall back to user tapping the update tag.
+            } finally {
+                setCompleted(true);
             }
         }, 800);
 
         return () => clearTimeout(timer);
     }, [
         credentials,
-        launcher,
+        open,
         modalStackActive,
         onboarding.hasUnread,
-        releaseNotesEnabled,
+        setCompleted,
         setupIntentActive,
     ]);
 

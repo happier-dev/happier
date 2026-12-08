@@ -1,13 +1,11 @@
-import type { Dirent } from 'node:fs'
-import { readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency'
-import { runWithScmBackendRegistryLease } from '@/scm/scmBackendCatalog'
 import type { ScmBackendRegistry } from '@/scm/registry'
 
 import type { DirectoryListingEntry, DirectoryListingEntryType, DirectoryListingResult } from './directoryListingTypes'
 import { sortDirectoryEntries } from './sortDirectoryEntries'
+import { currentWorkspaceSource, type WorkspaceDirent } from '@/workspaces/source/workspaceSource'
 
 type ListDirectoryEntriesInput = Readonly<{
   directoryPath: string
@@ -18,14 +16,15 @@ type ListDirectoryEntriesInput = Readonly<{
   scmRegistry?: ScmBackendRegistry
 }>
 
-function resolveEntryType(entry: Pick<Dirent, 'isDirectory' | 'isFile'>): DirectoryListingEntryType {
+function resolveEntryType(entry: Pick<WorkspaceDirent, 'isDirectory' | 'isFile'>): DirectoryListingEntryType {
   if (entry.isDirectory()) return 'directory'
   if (entry.isFile()) return 'file'
   return 'other'
 }
 
 export async function listDirectoryEntries(input: ListDirectoryEntriesInput): Promise<DirectoryListingResult> {
-  const dirents = await readdir(input.directoryPath, { withFileTypes: true })
+  const source = currentWorkspaceSource()
+  const dirents = await source.readdir(input.directoryPath)
 
   const listedEntries = dirents
     .map((dirent) => {
@@ -34,7 +33,8 @@ export async function listDirectoryEntries(input: ListDirectoryEntriesInput): Pr
         name: dirent.name,
         absolutePath: join(input.directoryPath, dirent.name),
         type,
-      } satisfies Pick<DirectoryListingEntry, 'name' | 'absolutePath' | 'type'>
+        stats: dirent.stats,
+      }
     })
     .filter((entry) => {
       if (input.includeFiles) return true
@@ -49,9 +49,10 @@ export async function listDirectoryEntries(input: ListDirectoryEntriesInput): Pr
   const truncated = normalizedMaxEntries != null && sortedEntries.length > normalizedMaxEntries
   const visibleEntries = truncated ? sortedEntries.slice(0, normalizedMaxEntries) : sortedEntries
 
-  const entries = await mapWithConcurrency(visibleEntries, input.statConcurrency, async (entry) => {
+  const entries = await mapWithConcurrency(visibleEntries, input.statConcurrency, async ({ stats: listedStats, ...entry }) => {
+    if (listedStats === null) return entry
     try {
-      const stats = await stat(entry.absolutePath)
+      const stats = listedStats ?? await source.stat(entry.absolutePath)
       return {
         ...entry,
         size: stats.size,
@@ -64,6 +65,7 @@ export async function listDirectoryEntries(input: ListDirectoryEntriesInput): Pr
 
   if (input.includeGitIgnore === true) {
     try {
+      const { runWithScmBackendRegistryLease } = await import('@/scm/scmBackendCatalog')
       const ignored = await runWithScmBackendRegistryLease(input.scmRegistry, async (registry) => {
         const selected = await registry.selectBackend({ cwd: input.directoryPath, workingDirectory: input.directoryPath })
         const classify = selected?.backend.workspaceIntegration?.classifyDirectoryIgnores

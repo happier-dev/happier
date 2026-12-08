@@ -138,6 +138,14 @@ export const BUNDLED_FIRST_PARTY_AGENT_REGISTRATION_BINDINGS: readonly BundledFi
   }),
   Object.freeze({
     identity: Object.freeze({
+      pluginId: "happier.agent.muse",
+      localId: "muse",
+    }),
+    implementationOwnerId: "muse",
+    registrationFamily: "agents",
+  }),
+  Object.freeze({
+    identity: Object.freeze({
       pluginId: "happier.agent.ohmypi",
       localId: "ohmypi",
     }),
@@ -182,6 +190,22 @@ export const BUNDLED_FIRST_PARTY_AGENT_REGISTRATION_BINDINGS: readonly BundledFi
       localId: "deepsec",
     }),
     implementationOwnerId: "deepsec",
+    registrationFamily: "agents",
+  }),
+  Object.freeze({
+    identity: Object.freeze({
+      pluginId: "happier.review.roborev",
+      localId: "roborev",
+    }),
+    implementationOwnerId: "roborev",
+    registrationFamily: "agents",
+  }),
+  Object.freeze({
+    identity: Object.freeze({
+      pluginId: "happier.review.clawpatch",
+      localId: "clawpatch",
+    }),
+    implementationOwnerId: "clawpatch",
     registrationFamily: "agents",
   }),
 ]);

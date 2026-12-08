@@ -1,28 +1,37 @@
 import * as React from 'react';
-import { Linking, View } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { RemoteSshChecklistPromptCard } from '@/components/onboarding/checklists/remoteSsh/RemoteSshChecklistPromptCard';
 import { HomePairingPanel } from '@/components/auth/pairing/HomePairingPanel';
 import { SshCredentialsFields } from '@/components/ssh/SshCredentialsFields';
+import { useSshHostKeyTrustSheet } from '@/components/ssh/SshHostKeyTrustSheet';
 import type { RemoteSshBootstrapPrompt } from '@/components/systemTasks/remoteSshBootstrap/useRemoteSshBootstrapTask';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { OsCommandBlock } from '@/components/ui/code/blocks/OsCommandBlock';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
+import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import { homeAdministrationReachPath } from '@/components/settings/home/governance/homeAdministrationRoutes';
+import { ThisComputerServiceNotice } from '@/components/settings/machines/localControl/ThisComputerServiceNotice';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { MachineDataDisclosureSection } from './MachineDataDisclosureSection';
 import { SetupPathPanel, type SetupPath } from '@/components/ui/setupBlocks/SetupPathPanel';
 import { Text } from '@/components/ui/text/Text';
 import { HAPPIER_DESKTOP_DOWNLOAD_URL } from '@/constants/downloadUrls';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 
-import { resolveMachineAddInitialPath, type MachineAddPathId } from './machineAddPaths';
+import { resolveMachineAddInitialPath, type MachineAddPathId, type MachineAddRoutePath } from './machineAddPaths';
+import { readMachineAddDevice } from './useMachineAddPaths';
 import {
     MachineAddFailureNotice,
     MachineAddPaneHeader,
+    MachineAddPageLeadProvider,
+    useMachineAddPaneHeaderDrawn,
+    type MachineAddPageLead,
     MachineAddStepList,
     MachineArrivedCard,
     MachineNotSeeingNotice,
@@ -35,14 +44,39 @@ import { ThisComputerAgentsPane } from '@/components/machines/agents/ThisCompute
 import { machineCollectionHref } from '@/components/settings/machines/collection/machineCollectionModel';
 import { useMachine } from '@/sync/domains/state/storage';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
-import { MachineProvisionerPicker } from '@/components/settings/machines/managed/MachineProvisionerPicker';
-import type { ManagedControllerScope } from '@/components/settings/machines/managed/useManagedControllerScope';
+import { MachineProvisionerPicker, type ManagedProvisionerSelection } from '@/components/settings/machines/managed/MachineProvisionerPicker';
+import type { ManagedControllerChoice } from '@/components/settings/machines/managed/useManagedControllerScope';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import { useDeviceType } from '@/utils/platform/responsive';
+import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 
 export type MachineAddFormLayout = 'page' | 'panel';
 
+/** A way's short name: the bar's segment, the phone's row and the title of the page a phone pushes for it. */
+export function machineAddWayTitle(way: MachineAddRoutePath): string {
+    switch (way) {
+        case 'thisComputer': return t('addFlows.pathThisComputerTitle');
+        case 'ssh': return t('addFlows.pathSshChip');
+        case 'anotherComputer': return t('addFlows.pathAnotherTitle');
+        case 'create': return t('managedMachines.add.createPath');
+    }
+}
+
+/** At phone width the Add page lists the ways and pushes the chosen one as its own page. */
+export function useMachineAddPushesWays(): boolean {
+    return useDeviceType() === 'phone';
+}
+
 type Flow = ReturnType<typeof useMachineAddFlow>;
+
+function selectMachineAddController(choice: ManagedControllerChoice): void {
+    updateMachineAddFlowDraft(draft => ({ ...draft, createController: choice }));
+}
+
+function MachineAddCreate(props: React.ComponentProps<typeof MachineProvisionerPicker>) {
+    const choice = useMachineAddFlowDraftSelector(draft => draft.createController);
+    return <MachineProvisionerPicker {...props} draftControllerSelection={{ choice, select: selectMachineAddController }} />;
+}
 
 const PATH_ICON: Readonly<Record<MachineAddPathId, IconName>> = {
     thisComputer: 'laptop',
@@ -85,10 +119,17 @@ type MachineAddFormProps = Readonly<{
     onNewPool?: (() => void) | null;
     /** `page` only: this Home's Account allows Create one (the page reads it once, for its header too). */
     canCreate?: boolean;
-    /** `page` only: the "Managed from" scope whose chip the page shows in its header while Create one is open. */
-    managedScope?: ManagedControllerScope;
+    /** An addressed Create entry can use another Home without retargeting a retained connection task. */
+    creationServerId?: string;
     /** Once, when a machine joins (first-run onboarding advances on it). */
     onArrived?: (machine: Readonly<{ machineId: string; serverId: string }>) => void;
+    onSelectProvisioner?: (selection: ManagedProvisionerSelection) => void;
+    /** `page` on a phone: push the chosen way as its own page (the route's `path`). */
+    onOpenWay?: (way: MachineAddRoutePath) => void;
+    /** `page` on a phone: the way this pushed page shows (the route's `path`); absent, the page lists the ways. */
+    openedWay?: MachineAddRoutePath;
+    /** The page header that names an opened way and shows its pane's lead (the draft screen's). */
+    pageLead?: MachineAddPageLead;
 }>;
 
 export function MachineAddForm(props: MachineAddFormProps) {
@@ -118,16 +159,23 @@ export function MachineAddFormWithFlow(props: MachineAddFormProps & Readonly<{ f
     })), [flow.paths, theme.colors.text.secondary]);
     const active = flow.path ?? resolveMachineAddInitialPath(flow.paths, props.initialPath);
 
+    // Ways in follow the lab and spec order: the connection paths, then Create one (P-M7). A phone or a
+    // browser still opens on Create one (58d §D2); only its place in the order is fixed.
     const offerCreate = props.layout === 'page' && props.canCreate === true;
-    const showCreate = offerCreate && (creating || paths.length === 0 || active === null);
-    // At phone width four ways in don't fit one bar: they group as Connect | Create, and the connection
-    // paths list under Connect (lab m-add Ap).
-    const grouped = useDeviceType() === 'phone' && offerCreate && paths.length > 0;
+    const showCreate = offerCreate && (props.openedWay === 'create' || creating || paths.length === 0 || active === null);
+    // A phone lists the ways in and pushes the chosen one full height; nothing stacks under the list.
+    const { onOpenWay } = props;
+    const pushes = useMachineAddPushesWays() && props.layout === 'page' && Boolean(onOpenWay);
     const { choosePath } = flow;
     const setUpThisComputer = React.useCallback(() => {
         setCreating(false);
         choosePath('thisComputer');
     }, [choosePath, setCreating]);
+    const openWay = React.useCallback((way: MachineAddRoutePath) => {
+        if (way === 'create') setCreating(true);
+        else { setCreating(false); choosePath(way); }
+        onOpenWay?.(way);
+    }, [choosePath, onOpenWay, setCreating]);
 
     if (!offerCreate && (paths.length === 0 || active === null)) {
         return (
@@ -138,14 +186,11 @@ export function MachineAddFormWithFlow(props: MachineAddFormProps & Readonly<{ f
         );
     }
 
-    // Create one's "Managed from" chip ends the row of ways in (lab m-add has no header control): it appears
-    // beside the bar it belongs to, so choosing Create one moves nothing above or below it. A phone has no
-    // room beside its two segments; there the picker leads with the chip as its own row.
-    const scopeChip = showCreate && !grouped ? props.managedScope?.chip ?? null : null;
+    // The bar names ways in only (lab af-add): which computer runs a computer-created VM is the picker's
+    // to say, on that section, and Account-created machines name none.
     const pane = showCreate || active === null
-        ? <MachineProvisionerPicker serverId={flow.serverId} onSetUpThisComputer={setUpThisComputer}
-            scope={scopeChip ? props.managedScope : undefined} />
-        : <MachineAddPane flow={flow} pathId={active} testID={`${props.testID}.pane`} onStartSession={props.onStartSession} />;
+        ? <MachineAddCreate serverId={props.creationServerId ?? flow.serverId} onSetUpThisComputer={setUpThisComputer} onSelectProvisioner={props.onSelectProvisioner} />
+        : <MachineAddPane flow={flow} pathId={active} onPage={props.layout === 'page'} testID={`${props.testID}.pane`} onStartSession={props.onStartSession} />;
     const poolFoot = props.onNewPool ? (
         <Text style={styles.foot}>
             {t('addFlows.machinePoolPrompt')}{' '}
@@ -170,6 +215,42 @@ export function MachineAddFormWithFlow(props: MachineAddFormProps & Readonly<{ f
         );
     }
 
+    if (pushes) {
+        const opened = props.openedWay === 'create' ? (offerCreate ? 'create' : null)
+            : props.openedWay && paths.some((path) => path.id === props.openedWay) ? props.openedWay : null;
+        if (opened === 'create') return <View testID={props.testID}><MachineAddCreate serverId={props.creationServerId ?? flow.serverId} onSetUpThisComputer={setUpThisComputer} onSelectProvisioner={props.onSelectProvisioner} /></View>;
+        if (opened) {
+            return (
+                <View testID={props.testID}>
+                    {/* The pushed page is titled by its way; the pane's lead becomes that header's description (lab add/sshp). */}
+                    <MachineAddPageLeadProvider value={props.pageLead ?? null}>
+                        <MachineAddPane flow={flow} pathId={opened} onPage testID={`${props.testID}.pane`} onStartSession={props.onStartSession} />
+                    </MachineAddPageLeadProvider>
+                </View>
+            );
+        }
+        const createWay = offerCreate ? [{ id: 'create' as const, subtitle: t('managedMachines.add.createPathSubtitle'),
+            glyph: <Icon name="cloud" size={17} color={theme.colors.text.secondary} /> }] : [];
+        const ways = [...paths, ...createWay];
+        return (
+            <View testID={props.testID}>
+                <ItemGroup>
+                    {ways.map((way) => (
+                        <Item
+                            key={way.id}
+                            testID={`${props.testID}.way.${way.id}`}
+                            icon={way.glyph}
+                            title={machineAddWayTitle(way.id)}
+                            subtitle={way.subtitle}
+                            onPress={() => openWay(way.id)}
+                        />
+                    ))}
+                </ItemGroup>
+                <MachineDataDisclosureSection testID={`${props.testID}.disclosure`} />
+            </View>
+        );
+    }
+
     // Page sections own the page edge: the paths and a connect pane sit in edge-only groups, and Create
     // one's own sections render at page level so they line up with the title (anatomy: no nested insets).
     return (
@@ -178,48 +259,27 @@ export function MachineAddFormWithFlow(props: MachineAddFormProps & Readonly<{ f
             {/* Two to four short ways in: one segmented bar, as wide as its words (lab m-add). Each pane
                 opens with its own lead line, so the bar carries names only. */}
             <View style={styles.pathsRow}>
-            <View style={[styles.paths, grouped ? styles.pathsFill : null]}>
-            <SegmentedTabBar<MachineAddPathId | 'connect' | 'create'>
+            <View style={styles.paths}>
+            <SegmentedTabBar<MachineAddPathId | 'create'>
                 role="radiogroup"
-                // A phone's two segments share the row's width (lab m-add Ap); a wide bar is as wide as its words.
-                segmentSizing={grouped ? 'equal' : 'content'}
+                segmentSizing="content"
                 testIDPrefix={`${props.testID}.path`}
                 accessibilityLabel={t('settings.addMachine')}
-                tabs={grouped ? [
-                    { id: 'connect', label: t('managedMachines.add.connect') },
-                    { id: 'create', label: t('managedMachines.add.create') },
-                ] : [
-                    ...paths.map((path) => ({ id: path.id, label: path.chipLabel ?? path.title })),
-                    ...(offerCreate ? [{ id: 'create' as const, label: t('managedMachines.add.createPath') }] : []),
+                tabs={[
+                    ...paths.map((path) => ({ id: path.id, label: machineAddWayTitle(path.id) })),
+                    ...(offerCreate ? [{ id: 'create' as const, label: machineAddWayTitle('create') }] : []),
                 ]}
-                activeTabId={showCreate || active === null ? 'create' : grouped ? 'connect' : active}
+                activeTabId={showCreate || active === null ? 'create' : active}
                 onSelectTab={(next) => {
                     if (next === 'create') setCreating(true);
-                    else if (next === 'connect') setCreating(false);
                     else { setCreating(false); flow.choosePath(next); }
                 }}
             />
             </View>
-            {scopeChip}
             </View>
             </ItemGroup>
-            {grouped && !showCreate && active !== null && paths.length > 1 ? (
-                <ItemGroup>
-                    {paths.map((path) => (
-                        <Item
-                            key={path.id}
-                            testID={`${props.testID}.connectPath.${path.id}`}
-                            icon={path.glyph}
-                            title={path.title}
-                            subtitle={path.subtitle}
-                            selected={path.id === active}
-                            showChevron={false}
-                            onPress={() => flow.choosePath(path.id)}
-                        />
-                    ))}
-                </ItemGroup>
-            ) : null}
-            {showCreate || active === null ? pane : <ItemGroup surface="none"><View style={styles.page}>{pane}</View></ItemGroup>}
+            {pane}
+            <MachineDataDisclosureSection testID={`${props.testID}.disclosure`} />
         </View>
     );
 }
@@ -228,36 +288,69 @@ export function MachineAddFormWithFlow(props: MachineAddFormProps & Readonly<{ f
 function MachineAddPane(props: Readonly<{
     flow: Flow;
     pathId: MachineAddPathId;
+    /** On a page each part owns the page edge, so a section inside the pane lines up with the title (no nested insets). */
+    onPage: boolean;
     testID: string;
     onStartSession: (machine: Readonly<{ machineId: string; serverId: string }>) => void;
 }>) {
-    const { flow, pathId, testID } = props;
+    const { flow, pathId, testID, onPage } = props;
     const router = useRouter();
+    const headerDrawn = useMachineAddPaneHeaderDrawn();
     const path = flow.paths.find((candidate) => candidate.id === pathId) ?? null;
     const { startWatching } = flow;
     const runsCommand = path?.runs === 'command';
     const [showTerminal, setShowTerminal] = React.useState(false);
-    // A command's machine can only announce itself: shown means watching.
+    // Over SSH in the app, the command is the "Run it yourself" fallback beside Connect and install.
+    const [runYourself, setRunYourself] = React.useState(false);
+    // A command's machine can only announce itself: shown means watching. An SSH form shows no command until it can run one.
+    const commandShown = Boolean(flow.commands) && (runsCommand || (pathId === 'ssh' && runYourself)) && (pathId !== 'ssh' || flow.ssh.ready);
+    const commandReadyToWatch = commandShown && Boolean(flow.commands?.[flow.os]);
     React.useEffect(() => {
-        if (runsCommand && flow.watch.status === 'idle') startWatching();
-    }, [flow.watch.status, runsCommand, startWatching]);
+        if (commandReadyToWatch && flow.watch.status === 'idle') startWatching();
+    }, [flow.watch.status, commandReadyToWatch, startWatching]);
+    // A server's host key is asked in the trust sheet (lab af-ssh Kp), not inline; the answer goes back through the flow.
+    const sshPrompt = pathId === 'ssh' && flow.run?.kind === 'ssh' ? flow.run.prompt as RemoteSshBootstrapPrompt | null : null;
+    const hostKeyPrompt = sshPrompt && (sshPrompt.kind === 'ssh.trustHost' || sshPrompt.kind === 'ssh.replaceHostKey') ? sshPrompt : null;
+    useSshHostKeyTrustSheet(hostKeyPrompt ? { host: hostKeyPrompt.host, keyType: hostKeyPrompt.keyType,
+        fingerprint: hostKeyPrompt.fingerprint, existingFingerprint: hostKeyPrompt.existingFingerprint } : null,
+    (trusted) => { if (trusted) flow.continueSshPrompt(); else flow.declineSshPrompt(); });
 
     if (flow.arrived) {
         const arrived = flow.arrived;
         return (
-            <MachineArrivedCard
+            <PaneSection onPage={onPage}><MachineArrivedCard
                 testID={`${testID}.arrived`}
                 machineId={arrived.machineId}
                 serverId={flow.serverId}
                 name={arrived.name}
                 facts={[arrived.facts, t('addFlows.machineConnectedJustNow')].filter(Boolean).join(' · ')}
+                next={arrived.next}
                 onStartSession={() => props.onStartSession({ machineId: arrived.machineId, serverId: flow.serverId })}
                 onAddAnother={flow.addAnother}
-            />
+            /></PaneSection>
         );
     }
     if (!path) return null;
+    // A Home archive refusal applies to the terminal command. Pairing has its own carrier.
+    const pairingCarries = flow.commandUnavailableLinkJoins;
+    const keepsPairing = pathId === 'anotherComputer' && pairingCarries;
+    // The notice pairs with its remedy (patterns: prerequisites lead there): the Home's address, and pairing
+    // as Another machine wherever pairing still works.
+    const needsAddress = flow.commandUnavailableNeedsHomeAddress;
+    const commandUnavailable = <AttentionBanner testID={`${testID}.homeUnavailable`} tone="warning"
+        title={flow.commandUnavailableMessage ?? t('managedMachines.creation.homeNotGuestReachable')}
+        details={flow.commandUnavailableDetails}
+        action={needsAddress ? { label: t('homeGovernance.reach.setAddress'), testID: `${testID}.homeUnavailable.setAddress`,
+            onPress: () => router.push(homeAdministrationReachPath(flow.serverId) as never) } : null}
+        secondaryAction={pairingCarries && pathId !== 'anotherComputer' ? { label: t('addFlows.useAnotherMachine'),
+            testID: `${testID}.homeUnavailable.anotherMachine`, onPress: () => flow.choosePath('anotherComputer') } : null} />;
+    if (flow.remoteHomeUnavailable && !flow.run && !keepsPairing) {
+        return <PaneSection onPage={onPage}>
+            {commandUnavailable}
+        </PaneSection>;
+    }
 
+    // The pairing panel already says it is waiting; a second line only belongs beside the terminal command.
     const watching = flow.watch.status === 'watching' ? (
         <>
             {flow.watch.notSeeing ? (
@@ -267,12 +360,12 @@ function MachineAddPane(props: Readonly<{
                     homeName={flow.homeName}
                 />
             ) : null}
-            <MachineWatchLine
+            {pathId === 'anotherComputer' && !showTerminal ? null : <MachineWatchLine
                 testID={`${testID}.watch`}
                 subject={pathId === 'thisComputer' ? t('addFlows.subjectThisComputer') : pathId === 'ssh' ? (flow.ssh.draft.host.trim() || t('addFlows.subjectAnotherComputer')) : t('addFlows.subjectAnotherComputer')}
                 homeName={flow.homeName}
                 startedAtMs={flow.watch.startedAtMs}
-            />
+            />}
         </>
     ) : null;
 
@@ -282,16 +375,17 @@ function MachineAddPane(props: Readonly<{
         case 'thisComputer': {
             // Already a machine of this Home (lab agent-setup S1): show the computer and its agents.
             if (path.connectedMachineId) {
-                return <ConnectedThisComputerPane flow={flow} machineId={path.connectedMachineId} testID={`${testID}.connected`} onStartSession={props.onStartSession} />;
+                return <PaneSection onPage={onPage}><ConnectedThisComputerPane flow={flow} machineId={path.connectedMachineId} testID={`${testID}.connected`} onStartSession={props.onStartSession} /></PaneSection>;
             }
             if (path.runs === 'command') {
                 return (
-                    <View style={styles.pane}>
+                    <PaneSection onPage={onPage}>
                         <MachineAddPaneHeader title={t('addFlows.pathThisComputerTitle')} lead={t('addFlows.thisComputerCommandLead', { home: flow.homeName })} />
                         {flow.commands ? (
                             <OsCommandBlock
                                 testID={`${testID}.command`}
                                 commands={flow.commands}
+                                unavailableContent={commandUnavailable}
                                 os={flow.os}
                                 onOsChange={flow.setOs}
                                 detectedOs={flow.detectedOs}
@@ -301,16 +395,16 @@ function MachineAddPane(props: Readonly<{
                         {watching}
                         <Text style={styles.hint}>
                             {t('addFlows.desktopAppHint')}{' '}
-                            <Text accessibilityRole="link" style={styles.hintLink} onPress={() => { void Linking.openURL(HAPPIER_DESKTOP_DOWNLOAD_URL); }}>
+                            <Text accessibilityRole="link" style={styles.hintLink} onPress={() => { void requestOpenExternalUrl(HAPPIER_DESKTOP_DOWNLOAD_URL); }}>
                                 {t('addFlows.desktopAppLink')}
                             </Text>
                         </Text>
-                    </View>
+                    </PaneSection>
                 );
             }
             const state = flow.thisComputer;
             return (
-                <View style={styles.pane}>
+                <PaneSection onPage={onPage}>
                     <MachineAddPaneHeader
                         title={t('addFlows.pathThisComputerTitle')}
                         lead={run?.running
@@ -328,6 +422,10 @@ function MachineAddPane(props: Readonly<{
                             secondaryAction={{ label: t('addFlows.keepOnOtherHome'), onPress: () => flow.resolveOnAnotherHome('keep'), testID: `${testID}.onAnotherHome.keep` }}
                         />
                     ) : null}
+                    {/* Signing in, pairing or a broken service is the background service's own state: it says it and its one
+                        operation here (owner 11-11), never an empty pane. */}
+                    {!run && (state.kind === 'needsAuth' || state.kind === 'pairingRequired')
+                        ? <ThisComputerServiceNotice testID={`${testID}.service`} /> : null}
                     {run ? <MachineAddStepList testID={`${testID}.steps`} steps={run.steps} /> : state.kind === 'ready' ? (
                         <Item
                             testID={`${testID}.machine`}
@@ -356,19 +454,23 @@ function MachineAddPane(props: Readonly<{
                         </View>
                     ) : null}
                     {watching}
-                </View>
+                </PaneSection>
             );
         }
         case 'ssh': {
             const host = flow.ssh.draft.host.trim();
-            const approvalNotice = flow.approval.approvalId ? <AttentionBanner testID={`${testID}.approval`} title={t('approvals.title')} description={t('approvals.status.open')}
-                action={{ label: t('approvals.details'), onPress: () => router.push(`/inbox/approvals/${encodeURIComponent(flow.approval.approvalId!)}?serverId=${encodeURIComponent(flow.serverId)}` as never) }} /> : null;
+            const username = flow.ssh.draft.username.trim();
+            const approvalNotice = flow.approval.approvalId ? <MachineAddApprovalNotice testID={`${testID}.approval`}
+                approvalId={flow.approval.approvalId} serverId={flow.serverId} /> : null;
             if (run) {
+                const onPhone = readMachineAddDevice() === 'phone';
                 return (
-                    <View style={styles.pane}>
-                        <MachineAddPaneHeader title={t('addFlows.sshRunningTitle', { host })} lead={t('addFlows.sshRunningLead')} />
+                    <PaneSection onPage={onPage}>
+                        {/* The phone runs the SSH session itself, so leaving the app would stop it (58d AF4). */}
+                        <MachineAddPaneHeader title={t('addFlows.sshRunningTitle', { host })}
+                            lead={onPhone ? t('addFlows.sshRunningLeadPhone') : t('addFlows.sshRunningLead')} />
                         {run.failure ? <MachineAddFailureNotice testID={`${testID}.failure`} failure={run.failure} onRetry={flow.retry} /> : null}
-                        {run.prompt ? (
+                        {run.prompt && !hostKeyPrompt ? (
                             <View style={styles.prompt}>
                                 <RemoteSshChecklistPromptCard
                                     testID={`${testID}.prompt`}
@@ -384,21 +486,35 @@ function MachineAddPane(props: Readonly<{
                             </View>
                         ) : null}
                         {approvalNotice}
-                        <MachineAddStepList testID={`${testID}.steps`} steps={run.steps} />
+                        <MachineAddStepList testID={`${testID}.steps`} steps={run.steps}
+                            identity={{ title: username ? `${username}@${host}` : host, subtitle: t('addFlows.machineJoinsHome', { home: flow.homeName }) }}
+                            hold={onPhone && run.running ? t('addFlows.sshKeepOpen', { host }) : null} />
                         {run.running ? (
                             <View style={styles.actions}>
                                 <RoundButton testID={`${testID}.cancel`} size="small" display="inverted" title={t('addFlows.cancelSetup')} onPress={flow.cancel} />
                             </View>
                         ) : null}
                         {watching}
-                    </View>
+                    </PaneSection>
                 );
             }
+            const command = commandShown && flow.commands ? (
+                <OsCommandBlock
+                    testID={`${testID}.command`}
+                    commands={flow.commands}
+                    unavailableContent={commandUnavailable}
+                    os={flow.os}
+                    onOsChange={flow.setOs}
+                    detectedOs={flow.detectedOs}
+                    detectedLabel={t('addFlows.detectedOs')}
+                />
+            ) : null;
             return (
-                <View style={styles.pane}>
+                <>
+                <PaneSection onPage={onPage}>
                     <MachineAddPaneHeader
                         title={t('addFlows.pathSshTitle')}
-                        lead={path.runs === 'command' ? t('addFlows.sshLeadCommand', { home: flow.homeName }) : t('addFlows.sshLeadTask', { home: flow.homeName })}
+                        lead={runsCommand ? t('addFlows.sshLeadCommand', { home: flow.homeName }) : t('addFlows.sshLeadTask', { home: flow.homeName })}
                     />
                     {!host && flow.ssh.suggestions.length > 0 ? (
                         <View style={styles.suggestions}>
@@ -427,19 +543,33 @@ function MachineAddPane(props: Readonly<{
                         onChangePrivateKeyMaterial={flow.ssh.setPrivateKeyMaterial}
                     />
                     {flow.ssh.hostError ? <Text accessibilityRole="alert" style={styles.fieldError}>{flow.ssh.hostError}</Text> : null}
-                    {path.runs === 'command' ? (
+                    </PaneSection>
+                    {/* What happens where: the app connects from this device; on the server Happier runs as the
+                        sign-in user, with separate users off until the person turns them on (lab add/ssh). */}
+                    <View testID={`${testID}.facts`}>
+                        {runsCommand ? null : (
+                            <ItemGroup>
+                                <Item testID={`${testID}.facts.connectFrom`} mode="info" showChevron={false}
+                                    title={t('addFlows.sshConnectFromTitle')}
+                                    subtitle={t('addFlows.sshConnectFromSubtitle')}
+                                    detail={flow.thisComputer.kind === 'ready' ? flow.thisComputer.machineName : t('addFlows.sshConnectFromThisDevice')} />
+                            </ItemGroup>
+                        )}
+                        <ItemGroup title={t('addFlows.sshOnServerTitle')}>
+                            <Item testID={`${testID}.facts.runsAs`} mode="info" showChevron={false}
+                                title={t('addFlows.sshRunsAsTitle')}
+                                subtitle={username ? t('addFlows.sshRunsAsSubtitleUser', { user: username }) : t('addFlows.sshRunsAsSubtitle')} />
+                            <Item testID={`${testID}.facts.separateUsers`} mode="info" showChevron={false}
+                                title={t('addFlows.sshSeparateUsersTitle')}
+                                subtitle={t('addFlows.sshSeparateUsersSubtitle')}
+                                detail={t('addFlows.sshSeparateUsersOff')} />
+                        </ItemGroup>
+                    </View>
+                    <PaneSection onPage={onPage}>
+                    {runsCommand ? (
                         <>
-                            {flow.commands && flow.ssh.ready ? (
-                                <OsCommandBlock
-                                    testID={`${testID}.command`}
-                                    commands={flow.commands}
-                                    os={flow.os}
-                                    onOsChange={flow.setOs}
-                                    detectedOs={flow.detectedOs}
-                                    detectedLabel={t('addFlows.detectedOs')}
-                                />
-                            ) : null}
-                            {watching}
+                            {command}
+                            {commandShown ? watching : null}
                         </>
                     ) : (
                         <>
@@ -447,28 +577,52 @@ function MachineAddPane(props: Readonly<{
                             <RoundButton
                                 testID={`${testID}.start`}
                                 size="small"
-                                title={host ? t('addFlows.setUpHost', { host }) : t('addFlows.pathSshTitle')}
+                                title={t('addFlows.sshConnectAndInstall')}
                                 disabled={!flow.ssh.ready || flow.approval.approvalPending}
                                 onPress={flow.startSsh}
                             />
-                            <Text style={styles.note}>{t('addFlows.sshSavedNote')}</Text>
+                            <RoundButton
+                                testID={`${testID}.runYourself`}
+                                size="small"
+                                display="secondary"
+                                title={t('addFlows.sshRunItYourself')}
+                                expanded={runYourself}
+                                onPress={() => setRunYourself((current) => !current)}
+                            />
                         </View>
+                        {!host ? <Text testID={`${testID}.startReason`} style={styles.note}>{t('addFlows.sshNeedsAddress')}</Text>
+                            : <Text style={styles.note}>{t('addFlows.sshSavedNote')}</Text>}
                         {approvalNotice}
+                        {runYourself && (command || flow.commandUnavailableDetails) ? (
+                            <>
+                                <Text style={styles.note}>{t('addFlows.sshRunItYourselfLead', { home: flow.homeName })}</Text>
+                                {command ?? commandUnavailable}
+                                {watching}
+                            </>
+                        ) : null}
                         </>
                     )}
-                </View>
+                </PaneSection>
+                </>
             );
         }
         case 'anotherComputer':
+            // The pairing panel's step and scan sections own the page edge, between the lead and the terminal fallback.
             return (
-                <View style={styles.pane}>
-                    <MachineAddPaneHeader title={t('addFlows.pathAnotherTitle')} lead={t('homeSetup.pairingComputerBody', { home: flow.homeName })} />
-                    <HomePairingPanel
-                        purpose="computer"
-                        layout="section"
-                        testIDPrefix={`${testID}.pairing`}
-                        targetProfileId={flow.serverId}
-                    />
+                <>
+                {/* On a pushed page the header hands its lead to the page header and draws nothing: no empty section. */}
+                {headerDrawn ? (
+                    <PaneSection onPage={onPage}>
+                        <MachineAddPaneHeader title={t('addFlows.pathAnotherTitle')} lead={t('addFlows.pathAnotherLead')} />
+                    </PaneSection>
+                ) : <MachineAddPaneHeader title={t('addFlows.pathAnotherTitle')} lead={t('addFlows.pathAnotherLead')} />}
+                <HomePairingPanel
+                    purpose="computer"
+                    layout="section"
+                    testIDPrefix={`${testID}.pairing`}
+                    targetProfileId={flow.serverId}
+                />
+                <PaneSection onPage={onPage}>
                     <View style={styles.actions}>
                         <RoundButton
                             testID={`${testID}.terminal`}
@@ -479,14 +633,16 @@ function MachineAddPane(props: Readonly<{
                             expanded={showTerminal}
                         />
                     </View>
-                    {showTerminal && flow.commands ? (
-                        <>
+                    {showTerminal && (
+                        flow.commands ? <>
                             <Text style={styles.note}>{t('addFlows.anotherLead', { home: flow.homeName })}</Text>
-                            <OsCommandBlock testID={`${testID}.command`} commands={flow.commands} os={flow.os} onOsChange={flow.setOs} />
-                        </>
-                    ) : null}
+                            <OsCommandBlock testID={`${testID}.command`} commands={flow.commands} unavailableContent={commandUnavailable}
+                                os={flow.os} onOsChange={flow.setOs} />
+                        </> : commandUnavailable
+                    )}
                     {watching}
-                </View>
+                </PaneSection>
+                </>
             );
     }
 }
@@ -502,13 +658,6 @@ const styles = StyleSheet.create((theme) => ({
     paths: {
         alignSelf: 'flex-start',
         maxWidth: '100%',
-    },
-    pathsFill: {
-        alignSelf: 'stretch',
-        flexGrow: 1,
-    },
-    page: {
-        gap: theme.space.s20,
     },
     pane: {
         gap: 14,
@@ -545,7 +694,7 @@ const styles = StyleSheet.create((theme) => ({
     },
     fieldError: {
         ...Typography.variant('body'),
-        color: theme.colors.state.danger.foreground,
+        color: theme.colors.state.danger.textForeground,
     },
     foot: {
         ...Typography.variant('meta'),
@@ -569,6 +718,20 @@ const styles = StyleSheet.create((theme) => ({
         color: theme.colors.text.secondary,
     },
 }));
+
+function MachineAddApprovalNotice(props: Readonly<{ testID: string; approvalId: string; serverId: string }>) {
+    const router = useRouter();
+    const openApproval = () => router.push(`/inbox/approvals/${encodeURIComponent(props.approvalId)}?serverId=${encodeURIComponent(props.serverId)}` as never);
+    useCurrentUiContextLocalCommands([{ key: props.testID, title: t('approvals.details'), invoke: openApproval }]);
+    return <AttentionBanner testID={props.testID} title={t('approvals.title')} description={t('approvals.status.open')}
+        action={{ label: t('approvals.details'), onPress: openApproval }} />;
+}
+
+/** One part of a pane. On a page it owns the page edge, as a page section does; in a panel it is the pane's own column. */
+function PaneSection(props: Readonly<{ onPage: boolean; children?: React.ReactNode }>) {
+    const body = <View style={styles.pane}>{props.children}</View>;
+    return props.onPage ? <ItemGroup surface="none">{body}</ItemGroup> : body;
+}
 
 function ConnectedThisComputerPane(props: Readonly<{
     flow: Flow;

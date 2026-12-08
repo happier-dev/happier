@@ -3,6 +3,7 @@ import {
     createDirectRouteGrantSigningInputV2,
     createEphemeralPeerRouteProofHandleV2,
     createSpeechTranscriptionApplicationAuthorityDigestV1,
+    createPeerMediationObservabilityFlowStore,
     decodePeerTcpTunnelBinaryFrameV2,
     encodePeerTcpTunnelBinaryFrameV2,
     PEER_TCP_TUNNEL_BINARY_FRAME_ENCODING_V2,
@@ -21,6 +22,9 @@ import { createLocalServicePreviewRegistry, registerLocalServicePreview } from '
 
 import { createPeerMediationLoopbackApp } from '../loopback/server';
 import { createDeferred } from '@/testkit/async/deferred';
+import { createDaemonPeerMediationDirectFlowObserver } from '../observability/events';
+
+const tunnelFlowScope = { kind: 'machine', accountId: 'account_1', machineId: 'machine_1' } as const;
 
 type RegisterRoutesModule = typeof import('./registerRoutes');
 
@@ -184,6 +188,29 @@ function waitForBinaryFrameKind(
 }
 
 describe('registerPeerTcpTunnelLoopbackRoutes', () => {
+    it('admits nine valid concurrent tunnels when no operator count cap is configured', async () => {
+        const mod = await loadRegisterRoutesModule();
+        if (!mod) throw new Error('expected direct tunnel route module');
+        const app = createPeerMediationLoopbackApp(loopbackOptions);
+        const upstream = createServer(socket => socket.resume());
+        await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+        const address = upstream.address();
+        if (!address || typeof address === 'string') throw new Error('missing TCP fixture');
+        mod.registerPeerTcpTunnelLoopbackRoutes(app, { ...loopbackOptions, trustRoots: routeTrustRoots });
+        try {
+            for (let index = 0; index < 9; index += 1) {
+                const response = await app.inject({ method: 'POST', url: '/peer-mediation/v2/tunnel/open',
+                    payload: createSignedDirectOpen({ grantId: `uncapped-grant-${index}`, tunnelId: `uncapped-${index}`,
+                        destinationPort: address.port }) });
+                expect(response.statusCode).toBe(200);
+                expect(response.json()).toMatchObject({ tunnelId: `uncapped-${index}` });
+            }
+        } finally {
+            await app.close();
+            await new Promise<void>((resolve, reject) => upstream.close(error => error ? reject(error) : resolve()));
+        }
+    });
+
     it('transfers pending preview custody from the POST socket to an idle signed-id WebSocket', async () => {
         const mod = await loadRegisterRoutesModule();
         if (!mod) throw new Error('expected direct tunnel route module');
@@ -207,9 +234,13 @@ describe('registerPeerTcpTunnelLoopbackRoutes', () => {
                 },
                 async delete() { return { data: { ok: true } }; },
             } } });
+        const flows = createPeerMediationObservabilityFlowStore({ nowMs: loopbackOptions.nowMs });
         const app = createPeerMediationLoopbackApp(loopbackOptions);
         mod.registerPeerTcpTunnelLoopbackRoutes(app, {
             nowMs: loopbackOptions.nowMs, trustRoots: routeTrustRoots, maxActiveTunnels: 1,
+            observability: createDaemonPeerMediationDirectFlowObserver({
+                ...loopbackOptions.expected, nowMs: loopbackOptions.nowMs, observability: { emit: event => { flows.publish(event); } },
+            }),
             expected: { accountId: 'account_1', machineId: 'machine_1', endpointFingerprint: 'endpoint_1', irohEndpointId: 'b'.repeat(64) },
             acquirePreviewApplication: previewRoutes.acquireNativeApplication,
         });
@@ -239,6 +270,7 @@ describe('registerPeerTcpTunnelLoopbackRoutes', () => {
             // Native WS rejection/cancellation drops this held control socket before attachment.
             pending.socket.destroy();
             await vi.waitFor(() => expect(registrations[0]?.destroyed).toBe(true));
+            expect(flows.snapshot(tunnelFlowScope).flows.find(flow => flow.flow.flowId === 'pending_preview')?.lifecycleState).toBe('closed');
             const attached = await open('attached_preview');
             expect(attached.status).toBe(200); // No abandoned adapter may occupy the sole admission slot.
             ws = new WebSocket(origin.replace('http:', 'ws:') + '/peer-mediation/v1/tunnel/stream?tunnelId=attached_preview');
@@ -248,6 +280,11 @@ describe('registerPeerTcpTunnelLoopbackRoutes', () => {
             expect(registrations[1]?.destroyed).toBe(false);
             registrations[1]!.destroy();
             await vi.waitFor(() => expect(ws?.readyState).toBe(WebSocket.CLOSED));
+            expect(flows.snapshot(tunnelFlowScope).flows.find(flow => flow.flow.flowId === 'attached_preview')?.lifecycleState).toBe('aborted');
+            for (const flowId of ['pending_preview', 'attached_preview']) {
+                expect(flows.delta(tunnelFlowScope).events.filter(event => event.flow.flowId === flowId
+                    && (event.kind === 'flow.closed' || event.kind === 'flow.aborted'))).toHaveLength(1);
+            }
             // No application substream/frame or guest request was sent before revoke.
         } finally {
             ws?.terminate();
@@ -323,8 +360,6 @@ describe('registerPeerTcpTunnelLoopbackRoutes', () => {
     it.each(['close', 'abort', 'socket_loss'] as const)(
         'releases every real signed mux child and tunnel admission on %s',
         async (terminal) => {
-            const mod = await loadRegisterRoutesModule();
-            if (!mod) throw new Error('expected direct tunnel route module');
             const sockets: Socket[] = [];
             const destination = createServer((socket) => {
                 sockets.push(socket);
@@ -333,14 +368,9 @@ describe('registerPeerTcpTunnelLoopbackRoutes', () => {
             await new Promise<void>((resolve) => destination.listen(0, '127.0.0.1', resolve));
             const address = destination.address();
             if (!address || typeof address === 'string') throw new Error('expected TCP address');
-            const app = createPeerMediationLoopbackApp(loopbackOptions);
-            mod.registerPeerTcpTunnelLoopbackRoutes(app, {
-                nowMs: loopbackOptions.nowMs,
-                expected: {
-                    accountId: 'account_1', machineId: 'machine_1', endpointFingerprint: 'endpoint_1',
-                },
-                trustRoots: routeTrustRoots,
-            });
+            const flows = createPeerMediationObservabilityFlowStore({ nowMs: loopbackOptions.nowMs });
+            const app = createPeerMediationLoopbackApp({ ...loopbackOptions, trustRoots: routeTrustRoots,
+                tunnel: {}, observability: { emit: event => { flows.publish(event); } } });
             const signedOpen = createSignedDirectOpen({
                 grantId: `grant_${terminal}`, tunnelId: 'tun_real', destinationPort: address.port,
             });
@@ -375,6 +405,11 @@ describe('registerPeerTcpTunnelLoopbackRoutes', () => {
                     header: { version: 2, kind: terminal, tunnelId: 'tun_real', payloadLength: 0, reasonCode: 'consumer_closed', ...(terminal === 'close' ? { halfClose: false } : {}) },
                 }));
                 await vi.waitFor(() => expect(sockets.every((socket) => socket.destroyed)).toBe(true));
+                const terminalKind = terminal === 'abort' ? 'flow.aborted' : 'flow.closed';
+                await vi.waitFor(() => expect(flows.snapshot(tunnelFlowScope).flows[0]?.lifecycleState)
+                    .toBe(terminal === 'abort' ? 'aborted' : 'closed'));
+                expect(flows.delta(tunnelFlowScope).events.filter(event => event.kind === 'flow.closed' || event.kind === 'flow.aborted'))
+                    .toMatchObject([{ kind: terminalKind }]);
                 await vi.waitFor(async () => {
                     const next = await app.inject({
                         method: 'POST', url: '/peer-mediation/v2/tunnel/open',
@@ -390,6 +425,23 @@ describe('registerPeerTcpTunnelLoopbackRoutes', () => {
             }
         },
     );
+
+    it.each(['timeout', 'shutdown'] as const)('settles a direct reservation once through the real flow fold on %s', async terminal => {
+        const flows = createPeerMediationObservabilityFlowStore({ nowMs: loopbackOptions.nowMs });
+        const app = createPeerMediationLoopbackApp({ ...loopbackOptions, trustRoots: routeTrustRoots,
+            tunnel: { openStreamTimeoutMs: terminal === 'timeout' ? 10 : undefined },
+            observability: { emit: event => { flows.publish(event); } } });
+        try {
+            expect((await app.inject({ method: 'POST', url: '/peer-mediation/v2/tunnel/open',
+                payload: createSignedDirectOpen({ grantId: `grant_${terminal}`, tunnelId: `tun_${terminal}` }) })).statusCode).toBe(200);
+            expect(flows.snapshot(tunnelFlowScope).flows[0]?.lifecycleState).toBe('ready');
+            if (terminal === 'shutdown') await app.close();
+            await vi.waitFor(() => expect(flows.snapshot(tunnelFlowScope).flows[0]?.lifecycleState).toBe(terminal === 'timeout' ? 'aborted' : 'closed'));
+        } finally {
+            await app.close();
+        }
+        expect(flows.delta(tunnelFlowScope).events.filter(event => event.kind === 'flow.closed' || event.kind === 'flow.aborted')).toHaveLength(1);
+    });
 
     it('uses current Home signing roots for each tunnel open and fails closed when authority is unavailable', async () => {
         const mod = await loadRegisterRoutesModule();
@@ -1115,7 +1167,7 @@ describe('registerPeerTcpTunnelLoopbackRoutes', () => {
             streamId: string;
             generation: number;
             seq: number;
-            pcm16Bytes: Uint8Array;
+            payloadBytes: Uint8Array;
         }>>();
         const connection = {
             write: vi.fn(),
@@ -1207,7 +1259,7 @@ describe('registerPeerTcpTunnelLoopbackRoutes', () => {
             generation: 3,
             seq: 0,
         });
-        expect([...(await appended.promise).pcm16Bytes]).toEqual([0, 0, 1, 0]);
+        expect([...(await appended.promise).payloadBytes]).toEqual([0, 0, 1, 0]);
         expect(voiceBinaryAppendConsumer).toHaveBeenCalledOnce();
         expect(connectTcp).not.toHaveBeenCalled();
         expect(connection.write).not.toHaveBeenCalled();

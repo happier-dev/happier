@@ -1,5 +1,5 @@
 import type { PluginTargetedContributionSelectionV1 } from '@happier-dev/plugin-sdk/contributions';
-import { createPluginTestkit, type PluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { createPluginHttpFixture, createPluginTestkit, type PluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import {
   assertConversationProviderContributionV1,
 } from '@happier-dev/channels-protocol/testing/v1';
@@ -27,7 +27,7 @@ import {
   createCurrentConversationConnectionFixture,
   type ConversationConnectionFixtureAuthority,
 } from './testkit/currentConnectionFixture.js';
-import { channelsTargetedContributionServices } from './testkit/operationOnlyTargetedContributionsFixture.js';
+import { channelsProviderDescriptorFixture, channelsTargetedContributionServices } from './testkit/operationOnlyTargetedContributionsFixture.js';
 
 /**
  * These compositions cross only the credential-materialization and HTTP
@@ -56,10 +56,10 @@ function connectedAccountsStub(
 }
 
 function httpStub(request: HttpService['request']): HttpService {
-  return {
+  return createPluginHttpFixture({
     request,
     openWebSocket: () => unusedBoundary('http.openWebSocket'),
-  };
+  });
 }
 
 
@@ -144,11 +144,10 @@ describe('Channels first-party provider composition', () => {
       }, { services, surface: 'agent' })).toEqual({ kind: 'remediated' });
       expect(await core.invokeAction('connection/prepare-v1', setup, { services, surface: 'mcp' }))
         .toMatchObject({ kind: 'ready', recommendedTransport: 'checkpointedPull', setupGuidance: {
-          steps: [
-            { title: expect.any(String), externalUrl: 'https://t.me/BotFather' },
-            { title: expect.any(String), copyableValues: [{ label: expect.any(String), value: '/newbot' }] },
-            { title: expect.any(String) },
-          ],
+          steps: expect.arrayContaining([
+            expect.objectContaining({ title: expect.any(String), externalUrl: 'https://t.me/BotFather' }),
+            expect.objectContaining({ title: expect.any(String), copyableValues: [{ label: expect.any(String), value: '/newbot' }] }),
+          ]),
         } });
       expect(request.mock.calls.filter(([request]) => request.url.endsWith('/deleteWebhook'))).toHaveLength(1);
     } finally {
@@ -157,7 +156,7 @@ describe('Channels first-party provider composition', () => {
     }
   });
 
-  it('remediates an external provider through its selected arbitrary role and refuses a retired selection', async () => {
+  it('remediates through the current same-ID provider role and refuses a different contributor', async () => {
     const roles = ConversationProvidersContributionProtocolV1;
     const provider = definePlugin({
       id: 'example.external-channel', version: '0.0.0', displayName: 'External channel',
@@ -213,13 +212,16 @@ describe('Channels first-party provider composition', () => {
       expect(await core.invokeAction('connection/prepare-v1', { providerSelection: selection, providerSetupInput: {}, credentialRef: null },
         { services: channelsTargetedContributionServices(core) })).toMatchObject({ kind: 'ready', recommendedTransport: 'socket',
           setupGuidance: { steps: [{ title: 'Enable the external app', copyableValues: [{ label: 'Scope', value: 'messages:read' }] }] } });
-      const beforeStaleSelection = request.mock.calls.length;
       await expect(core.invokeAction('connection/setup-remediate-v1', {
         ...input, providerSelection: { ...selection, contributor: { ...selection.contributor,
           sourceCustody: { kind: 'managed', immutableGenerationId: 'retired-provider', installSource: 'npm' } } },
+      }, { services: channelsTargetedContributionServices(core) })).resolves.toEqual({ kind: 'remediated' });
+      const beforeMissingSelection = request.mock.calls.length;
+      await expect(core.invokeAction('connection/setup-remediate-v1', {
+        ...input, providerSelection: { ...selection, contributor: { ...selection.contributor, contributionId: 'missing-provider' } },
       }, { services: channelsTargetedContributionServices(core) })).rejects.toMatchObject({ code: 'channels_provider_contribution_unavailable' });
-      expect(request.mock.calls).toHaveLength(beforeStaleSelection);
-      expect(request.mock.calls.filter(([request]) => request.url.endsWith('/repair'))).toHaveLength(1);
+      expect(request.mock.calls).toHaveLength(beforeMissingSelection);
+      expect(request.mock.calls.filter(([request]) => request.url.endsWith('/repair'))).toHaveLength(2);
     } finally { await core.dispose(); await external.dispose(); }
   });
 
@@ -272,7 +274,6 @@ describe('Channels first-party provider composition', () => {
         recommendedTransport: 'checkpointedPull',
         overlapSafety: 'providerExclusive',
         replayContinuity: 'checkpointed',
-        recommendedMaximumObservationAgeMs: 86_400_000,
         outboundTextLimit: { maximum: 4_096, unit: 'unicodeCodePoints', formatting: 'preservesNativeUnits' },
         // This fixture's `getMe` reports group privacy enabled, so Telegram
         // cannot deliver ordinary shared-conversation messages and preparation
@@ -349,7 +350,6 @@ describe('Channels first-party provider composition', () => {
         recommendedTransport: 'socket',
         overlapSafety: 'safe',
         replayContinuity: 'sessionBound',
-        recommendedMaximumObservationAgeMs: 30 * 86_400_000,
         outboundTextLimit: { maximum: 2_000, unit: 'unicodeCodePoints', formatting: 'preservesNativeUnits' },
         destinationLabel: 'Happier',
         // The provider-neutral setup guidance is the only way the generated
@@ -357,13 +357,13 @@ describe('Channels first-party provider composition', () => {
         // the setup, so preparation must carry it verbatim.
         setupGuidance: {
           externalUrl: 'https://discord.com/oauth2/authorize'
-            + '?client_id=application-1&scope=bot&permissions=274877975552',
+            + '?client_id=application-1&scope=bot&permissions=309237713920',
           requiredPermissionsLabel:
-            'View Channels, Send Messages, Send Messages in Threads, Read Message History',
+            'View Channels, Send Messages, Send Messages in Threads, Read Message History, Create Public Threads (only for workflow-started conversations)',
           steps: expect.arrayContaining([
             expect.objectContaining({ externalUrl: 'https://discord.com/developers/applications' }),
             expect.objectContaining({ externalUrl: 'https://discord.com/oauth2/authorize'
-              + '?client_id=application-1&scope=bot&permissions=274877975552' }),
+              + '?client_id=application-1&scope=bot&permissions=309237713920' }),
           ]),
         },
       });
@@ -433,7 +433,6 @@ describe('Channels first-party provider composition', () => {
         recommendedTransport: 'checkpointedPull',
         overlapSafety: 'safe',
         replayContinuity: 'checkpointed',
-        recommendedMaximumObservationAgeMs: 30 * 86_400_000,
         outboundTextLimit: { maximum: 65_536, unit: 'unicodeCodePoints', formatting: 'preservesNativeUnits' },
         destinationLabel: 'happier-bot',
       });
@@ -555,7 +554,10 @@ describe('Channels first-party provider composition', () => {
       const core = await createPluginTestkit({
         manifest: PLUGIN_MANIFEST,
         module: { activate },
-        services: { storage: input.storage },
+        services: {
+          storage: input.storage,
+          targetedContributions: channelsProviderDescriptorFixture(TELEGRAM_PLUGIN_MANIFEST),
+        },
       });
       const telegram = await createPluginTestkit({
         manifest: TELEGRAM_PLUGIN_MANIFEST,

@@ -1,4 +1,7 @@
-import type { ComposerAttachmentAuthorValueV1 } from '@happier-dev/protocol';
+import type { ComposerAttachmentAuthorValueV1} from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
+import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
+import type { SessionModelSelectionV2 } from '@happier-dev/protocol/providers/selection/v2';
+import type { HappierSceneId } from '@happier-dev/plugin-ui/presentation';
 import type {
     PluginUiNewSessionPlacementV1,
     PluginUiSessionCheckoutIntentV1,
@@ -8,6 +11,9 @@ import type {
 
 import { DEFAULT_AGENT_ID } from '@/agents/catalog/catalog';
 import { writeNewSessionDraftToRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
+import { planComposerAttachmentAppend, type ComposerAttachmentInsertionItem } from '@/components/sessions/composer/composerAttachmentAppend';
+import { createNewSessionComposerDocumentOwner } from '@/components/sessions/composer/newSessionComposerDocumentOwner';
+import { composerReferencesFromStructuredMentions, composerStructuredMentionsFromReferences } from '@/components/sessions/composer/composerScopeAdapters';
 import { randomUUID } from '@/platform/randomUUID';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type {
@@ -53,6 +59,13 @@ export type NewSessionDraftPromptSeedV1 = Readonly<{
 
 export type NewSessionDraftPlacementSeedV1 = PluginUiNewSessionPlacementV1;
 
+export type NewSessionTeamModelSeed = Readonly<{
+    agentTarget: NonNullable<NewSessionDraft['agentTarget']>;
+    modelSelection: SessionModelSelectionV2 & {
+        ref: Extract<SessionModelSelectionV2['ref'], { source: 'team_resource' }>;
+    };
+}>;
+
 /**
  * One author-shaped composer attachment request, exactly as a live
  * `attachment.add` carries it. The seeding plugin is recorded beside it because
@@ -64,14 +77,29 @@ export type NewSessionDraftAttachmentSeedV1 = Readonly<{
     value: ComposerAttachmentAuthorValueV1;
 }>;
 
+/** Host-authored first-screen copy; the draft's existing local supplement owns it. */
+export type NewSessionDraftIntroV1 = Readonly<{
+    title: string;
+    body: string;
+    scene: HappierSceneId;
+    suggestions: readonly string[];
+}>;
+
 export type NewSessionDraftSeedV1 = Readonly<{
+    intro?: NewSessionDraftIntroV1;
+    actionDefault?: NewSessionDraft['actionDefault'];
+    creationReview?: NewSessionDraft['creationReview'];
+    postCreateAction?: NewSessionDraft['postCreateAction'];
     sessionName?: NewSessionDraft['sessionName'];
     initialSessionFacts?: NewSessionDraft['initialSessionFacts'];
     promptStack?: NewSessionDraft['promptStack'];
     origin?: PluginUiNewSessionSeedOriginV1;
+    spaceMembership?: NewSessionDraft['spaceMembership'];
     prompt?: NewSessionDraftPromptSeedV1;
     profileId?: string;
     agentTarget?: NonNullable<NewSessionDraft['agentTarget']>;
+    modelSelection?: NewSessionTeamModelSeed['modelSelection'];
+    permissionMode?: NewSessionDraft['permissionMode'];
     /**
      * A reader question only. A concrete `checkoutCreationDraft` needs a
      * user-selected name and base ref, so it remains solely in the mounted New
@@ -79,6 +107,7 @@ export type NewSessionDraftSeedV1 = Readonly<{
      */
     checkoutIntent?: PluginUiSessionCheckoutIntentV1;
     placement?: NewSessionDraftPlacementSeedV1;
+    directoryIntent?: SessionDirectoryIntentV1;
     /** Unresolved placement choices remain owned by this draft until selected. */
     candidates?: readonly PluginUiSessionPlacementCandidateV1[];
     attachments?: readonly NewSessionDraftAttachmentSeedV1[];
@@ -102,17 +131,25 @@ function joinDraftInput(existingInput: string, promptText: string): string {
  * `updatedAt` and force `entryIntent` on a draft the reader is still editing.
  */
 export function newSessionDraftSeedDeclaresChangeV1(seed: NewSessionDraftSeedV1): boolean {
-    return seed.sessionName !== undefined
+    return seed.intro !== undefined
+        || seed.actionDefault !== undefined
+        || seed.creationReview !== undefined
+        || seed.postCreateAction !== undefined
+        || seed.sessionName !== undefined
+        || seed.spaceMembership !== undefined
         || seed.initialSessionFacts !== undefined
         || seed.promptStack !== undefined
         || normalizedNonEmpty(seed.prompt?.text) !== null
         || normalizedNonEmpty(seed.profileId) !== null
         || seed.agentTarget !== undefined
+        || seed.modelSelection !== undefined
+        || seed.permissionMode !== undefined
         // An explicit checkout question opens the established picker route. It
         // is not persisted into this draft because it is not yet a concrete
         // worktree selection, but it is still a whole user-visible request.
         || seed.checkoutIntent !== undefined
         || seed.placement !== undefined
+        || seed.directoryIntent !== undefined
         // Candidate placement is a real user-visible request even though it
         // cannot become a persisted selection until the reader picks one.
         || (seed.candidates?.length ?? 0) > 0
@@ -139,7 +176,6 @@ function emptyNewSessionDraft(updatedAt: number): NewSessionDraft {
         // The display fallback is not an authored or remembered Agent choice.
         agentTarget: null,
         permissionMode: 'default',
-        modelSelection: null,
         acpSessionModeId: null,
         updatedAt,
     };
@@ -151,17 +187,28 @@ export function applyNewSessionDraftSeedV1(input: Readonly<{
     updatedAt: number;
 }>): NewSessionDraft {
     const base = input.existingDraft ?? emptyNewSessionDraft(input.updatedAt);
-    const promptText = normalizedNonEmpty(input.seed.prompt?.text);
+    // A seed's prompt keeps its trailing space: it ends where the person continues typing.
+    const seededPrompt = input.seed.prompt?.text ?? '';
+    const promptText = seededPrompt.trim().length > 0 ? seededPrompt.trimStart() : null;
     const profileId = normalizedNonEmpty(input.seed.profileId);
     const placement = input.seed.placement;
     const exactTarget = placement?.kind === 'exactTarget'
         ? { serverId: placement.serverId, machineId: placement.machineId }
         : null;
-    const directory = placement?.directory;
+    const directory = input.seed.directoryIntent?.kind === 'path' ? input.seed.directoryIntent.path : placement?.directory;
+    const origin = input.seed.origin;
+    const workspace = origin?.purpose === 'session' ? origin.workspace : undefined;
+    const inPlaceWorkspace = workspace?.kind === 'managed' && workspace.serverId === exactTarget?.serverId
+        && workspace.controller.machineId === exactTarget.machineId && workspace.rootPath === directory ? workspace : undefined;
 
     return {
         ...base,
+        ...(input.seed.intro === undefined ? {} : { intro: input.seed.intro }),
+        ...(input.seed.actionDefault === undefined ? {} : { actionDefault: input.seed.actionDefault }),
+        ...(input.seed.creationReview === undefined ? {} : { creationReview: input.seed.creationReview }),
+        ...(input.seed.postCreateAction === undefined ? {} : { postCreateAction: input.seed.postCreateAction }),
         ...(input.seed.sessionName === undefined ? {} : { sessionName: input.seed.sessionName }),
+        ...(input.seed.spaceMembership === undefined ? {} : { spaceMembership: input.seed.spaceMembership }),
         ...(input.seed.initialSessionFacts === undefined ? {} : { initialSessionFacts: input.seed.initialSessionFacts }),
         ...(input.seed.promptStack === undefined ? {} : { promptStack: input.seed.promptStack }),
         ...(input.seed.origin === undefined ? {} : { authoringOrigin: input.seed.origin }),
@@ -174,14 +221,22 @@ export function applyNewSessionDraftSeedV1(input: Readonly<{
             }),
         ...(profileId === null ? {} : { selectedProfileId: profileId }),
         ...(input.seed.agentTarget === undefined ? {} : { agentTarget: input.seed.agentTarget }),
+        ...(input.seed.modelSelection === undefined ? {} : { modelSelection: input.seed.modelSelection }),
+        ...(input.seed.permissionMode === undefined ? {} : {
+            permissionMode: input.seed.permissionMode, permissionModeExplicit: true,
+        }),
         ...(exactTarget === null
             ? {}
             : {
                 targetServerId: exactTarget.serverId,
                 selectedMachineId: exactTarget.machineId,
+                placementExplicit: true,
                 executionTarget: { kind: 'machine' as const, target: exactTarget },
             }),
+        ...(inPlaceWorkspace ? { sessionPlacement: { kind: 'in_place' as const, workspace: inPlaceWorkspace } } : {}),
         ...(directory === undefined ? {} : { selectedPath: directory }),
+        ...(input.seed.directoryIntent?.kind === 'managed' ? { directoryKind: 'managed' as const }
+            : directory === undefined ? {} : { directoryKind: undefined }),
         ...(input.seed.candidates === undefined
             ? {}
             : { placementCandidates: input.seed.candidates }),
@@ -202,10 +257,13 @@ export function seedNewSessionDraftV1(input: Readonly<{
     configurationDraft?: NewSessionDraft;
     /** Device-local pending Composer requests, retained with the draft across restart. */
     attachmentSeeds?: readonly NewSessionComposerAttachmentSeedV1[];
+    /** Host-admitted media references and text, never plugin-authored seed data. */
+    composerItems?: readonly ComposerAttachmentInsertionItem[];
 }>): string | null {
     // Credited pending attachments are a complete intent even when the public
     // seed has no prompt or placement. Their mounted admission stays separate.
-    if ((!newSessionDraftSeedDeclaresChangeV1(input.seed) && (input.attachmentSeeds?.length ?? 0) === 0) || !input.scope) return null;
+    const hasComposerContent = input.composerItems?.some(item => 'draft' in item || item.text.trim().length > 0) === true;
+    if ((!newSessionDraftSeedDeclaresChangeV1(input.seed) && (input.attachmentSeeds?.length ?? 0) === 0 && !hasComposerContent) || !input.scope) return null;
     const scope = input.scope;
     const draftId = (input.createDraftId ?? randomUUID)();
     const draft = applyNewSessionDraftSeedV1({
@@ -213,13 +271,29 @@ export function seedNewSessionDraftV1(input: Readonly<{
         existingDraft: input.configurationDraft ?? null,
         updatedAt: input.nowMs?.() ?? Date.now(),
     });
+    // A prompt, attachments and composer media are real content. Everything else an opener declares
+    // (Machine, folder, checkout, Project, Agent, copied setup) is context: the repository keeps it locally
+    // until the person writes, and its authored-content rule decides when the draft is kept.
+    const seedsContent = normalizedNonEmpty(input.seed.prompt?.text) !== null
+        || (input.attachmentSeeds?.length ?? 0) > 0 || hasComposerContent;
     (input.writeDraft ?? writeNewSessionDraftToRepository)({
         scope,
         draftId,
-        materializationIntent: 'seeded',
+        materializationIntent: seedsContent ? 'seeded' : 'seededContext',
         draft: input.attachmentSeeds === undefined
             ? draft
             : { ...draft, composerAttachmentSeeds: input.attachmentSeeds },
     });
+    if (hasComposerContent) {
+        const owner = createNewSessionComposerDocumentOwner({ scope, ref: { kind: 'newSession', instanceId: draftId } });
+        const document = owner.read().document;
+        const next = planComposerAttachmentAppend({ snapshot: { text: document.text,
+            references: composerReferencesFromStructuredMentions({ text: document.text, mentions: document.structuredInputMentions }) },
+            items: input.composerItems ?? [] });
+        owner.replaceDocument({ ...document, text: next.text,
+            structuredInputMentions: composerStructuredMentionsFromReferences({
+                references: next.references, existing: document.structuredInputMentions,
+            }) });
+    }
     return draftId;
 }

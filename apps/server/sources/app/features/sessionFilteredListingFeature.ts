@@ -9,6 +9,12 @@ export function resolveSessionFilteredListingFeature(env: NodeJS.ProcessEnv): Fe
                 enabled: true,
                 filteredListing: {
                     enabled: readSessionFilteredListingFeatureEnv(env).filteredListingEnabled,
+                    checkoutWorkspaceSelectorVersion: 1,
+                    projectSelectorVersion: 1,
+                    membershipSelectorVersion: 1,
+                    ordinaryPageVersion: 1,
+                    ordinaryPageIncludesActive: true,
+                    accountFollowCandidatesVersion: 1,
                 },
             },
         },

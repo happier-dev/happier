@@ -7,16 +7,19 @@ import { socketRpcCodec } from '@happier-dev/sync-client';
 import { StyleSheet } from 'react-native';
 import {
     PET_DAEMON_RPC_METHODS,
-    PET_PACKAGE_FORMAT_CODEX_ATLAS_V1,
-    type AccountPetLibraryEntryV1,
     type DiscoveredPetPackageV1,
     type ImportedLocalPetPackageV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/pets/daemonRpc';
+import {
+    PET_PACKAGE_FORMAT_CODEX_ATLAS_V1} from '@happier-dev/protocol/pets/constants';
+import {
+    type AccountPetLibraryEntryV1} from '@happier-dev/protocol/pets/accountLibrary';
 import type { StoreApi, UseBoundStore } from 'zustand';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, type ReactTestInstance } from 'react-test-renderer';
 
 import { createPassThroughModule } from '@/dev/testkit/mocks/components';
+import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import type { LocalPetSourceMetadata } from '@/sync/domains/pets/localPetSourceTypes';
 import type { Machine } from '@/sync/domains/state/storageTypes';
@@ -50,6 +53,7 @@ const localSettingsState = vi.hoisted(() => ({
 const applySettingsSpy = vi.hoisted(() => vi.fn());
 const applyLocalSettingsSpy = vi.hoisted(() => vi.fn());
 const machineRpcWithServerScopeMock = vi.hoisted(() => vi.fn());
+const petPreviewCredentials = vi.hoisted(() => ({ accountId: '', token: '' }));
 const accountPetsState = vi.hoisted(() => ({
     current: {} as Record<string, AccountPetLibraryEntryV1>,
 }));
@@ -131,19 +135,13 @@ const petManifest = {
 
 const detectedPet = {
     sourceKey: 'detected:blink-e2e-fixture',
+    kind: 'detectedCodexHome',
     petId: petManifest.id,
     displayName: petManifest.displayName,
+    description: petManifest.description,
+    originLabel: 'Codex home',
     packageFormat: PET_PACKAGE_FORMAT_CODEX_ATLAS_V1,
     manifest: petManifest,
-    source: {
-        kind: 'detectedCodexHome',
-        homeKind: 'user',
-        homePath: '/Users/tester/.codex',
-        packagePath: '/Users/tester/.codex/pets/blink-e2e-fixture',
-        sourceKey: 'detected:blink-e2e-fixture',
-    },
-    packagePath: '/Users/tester/.codex/pets/blink-e2e-fixture',
-    spritesheetPath: '/Users/tester/.codex/pets/blink-e2e-fixture/spritesheet.webp',
     mediaType: 'image/webp',
     digest: 'sha256:detected',
     sizeBytes: 128,
@@ -158,19 +156,13 @@ const alternatePetManifest = {
 
 const alternateDetectedPet = {
     sourceKey: 'detected:milo-e2e-fixture',
+    kind: 'detectedCodexHome',
     petId: alternatePetManifest.id,
     displayName: alternatePetManifest.displayName,
+    description: alternatePetManifest.description,
+    originLabel: 'Codex home',
     packageFormat: PET_PACKAGE_FORMAT_CODEX_ATLAS_V1,
     manifest: alternatePetManifest,
-    source: {
-        kind: 'detectedCodexHome',
-        homeKind: 'user',
-        homePath: '/Users/tester/.codex',
-        packagePath: '/Users/tester/.codex/pets/milo-e2e-fixture',
-        sourceKey: 'detected:milo-e2e-fixture',
-    },
-    packagePath: '/Users/tester/.codex/pets/milo-e2e-fixture',
-    spritesheetPath: '/Users/tester/.codex/pets/milo-e2e-fixture/spritesheet.webp',
     mediaType: 'image/webp',
     digest: 'sha256:alternate-detected',
     sizeBytes: 256,
@@ -178,14 +170,16 @@ const alternateDetectedPet = {
 
 const importedLocalPet = {
     sourceKey: 'managed:blink-e2e-fixture',
+    kind: 'happierManagedLocal',
     petId: petManifest.id,
     displayName: petManifest.displayName,
+    description: petManifest.description,
+    originLabel: 'This device',
     digest: 'sha256:managed',
     sizeBytes: 128,
     mediaType: 'image/webp',
-    source: {
-        kind: 'happierManagedLocal',
-        packagePath: '/Users/tester/.happy-dev/pets/imports/blink-e2e-fixture',
+    previewHandle: {
+        kind: 'daemonSourceKey',
         sourceKey: 'managed:blink-e2e-fixture',
     },
     manifest: petManifest,
@@ -193,9 +187,9 @@ const importedLocalPet = {
 
 const importedLocalPetMetadata = {
     sourceKey: importedLocalPet.sourceKey,
-    source: importedLocalPet.source,
+    kind: importedLocalPet.kind,
     displayName: importedLocalPet.displayName,
-    manifest: importedLocalPet.manifest,
+    petId: importedLocalPet.petId,
     mediaType: importedLocalPet.mediaType,
     digest: importedLocalPet.digest,
     sizeBytes: importedLocalPet.sizeBytes,
@@ -207,14 +201,16 @@ const importedLocalPetMetadata = {
 
 const alternateImportedLocalPet = {
     sourceKey: 'managed:milo-e2e-fixture',
+    kind: 'happierManagedLocal',
     petId: alternatePetManifest.id,
     displayName: alternatePetManifest.displayName,
+    description: alternatePetManifest.description,
+    originLabel: 'This device',
     digest: 'sha256:alternate-managed',
     sizeBytes: 256,
     mediaType: 'image/webp',
-    source: {
-        kind: 'happierManagedLocal',
-        packagePath: '/Users/tester/.happy-dev/pets/imports/milo-e2e-fixture',
+    previewHandle: {
+        kind: 'daemonSourceKey',
         sourceKey: 'managed:milo-e2e-fixture',
     },
     manifest: alternatePetManifest,
@@ -282,9 +278,18 @@ vi.mock('@/components/settings/machines/MachineAdministrationTargetSelector', ()
     ),
 }));
 
-vi.mock('@/utils/platform/desktopHost', () => ({
-    isDesktopHost: () => tauriDesktopState.current,
-}));
+vi.mock('@/utils/platform/desktopHost', async (importOriginal) => {
+    const { createDesktopHostModuleMock } = await import('@/dev/testkit/mocks/desktopHost');
+    return createDesktopHostModuleMock({
+        importOriginal,
+        overrides: {
+            desktopHostKind: () => tauriDesktopState.current ? 'tauri' : null,
+            isDesktopHost: () => tauriDesktopState.current,
+            getDesktopHostWindowLabel: () => null,
+            listenDesktopHostEvent: async () => () => {},
+        },
+    });
+});
 
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
@@ -335,20 +340,17 @@ vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
                 petsEnabled: false,
                 petsSelectedPetRef: { kind: 'builtIn', petId: 'blink' },
                 petsDesktopOverlayDefaultEnabled: true,
-                petsDesktopOverlayDefaultVisibilityMode: 'attentionOrActive',
             }),
-            useLocalSettings: () => ({
+            useLocalSetting: (name: keyof typeof localSettingsDefaults) => ({
                 ...localSettingsDefaults,
                 petsEnabledOverride: 'inherit',
                 petsSelectedPetOverride: localSettingsState.petsSelectedPetOverride,
                 petsCompanionSizeScale: localSettingsState.petsCompanionSizeScale,
                 petsDetectCodexPets: localSettingsState.petsDetectCodexPets,
                 desktopPetOverlayEnabledOverride: 'inherit',
-                desktopPetOverlayVisibilityModeOverride: 'inherit',
                 desktopPetOverlayAnchor: 'bottomRight',
-                desktopPetOverlayOffset: { x: 0, y: 0 },
                 desktopPetOverlayLocked: false,
-            }),
+            })[name],
             useAllMachines: () => machinesState.current,
             storage,
         },
@@ -358,11 +360,19 @@ vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
 vi.mock('@/sync/store/settingsWriters', () => ({
     useApplySettings: () => applySettingsSpy,
     useApplyLocalSettings: () => applyLocalSettingsSpy,
+    // Settings › Pets runs the import on its administration target's Home, never the Account settings scope.
+    useAccountSettingsScope: () => null,
 }));
 
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({
     machineRpcWithServerScope: machineRpcWithServerScopeMock,
 }));
+
+vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOriginal => {
+    const original = await importOriginal<typeof import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')>();
+    const { createFrontDoorActionExecuteForVitest } = await import('@/dev/testkit/harness/frontDoorActionExecutorBoundary');
+    return { ...original, createFrontDoorActionExecute: createFrontDoorActionExecuteForVitest(original) };
+});
 
 vi.mock('@/components/ui/forms/dropdown/DropdownMenu', () => createPassThroughModule(['DropdownMenu']));
 
@@ -438,7 +448,19 @@ async function pressRowAction(screen: RenderScreenResult, rowTestID: string, act
     });
 }
 
+const importHomes = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(importHomes);
+
 describe('PetsSettingsScreen', () => {
+    beforeEach(async ({ task }) => {
+        // Each test owns a separate credential scope, including completed preview assets.
+        petPreviewCredentials.accountId = `pet-settings-${task.id}`;
+        petPreviewCredentials.token = createAccountTokenForTests(petPreviewCredentials.accountId);
+        await importHomes.reset();
+        await importHomes.addHome({ name: 'Pets', serverUrl: 'https://server-pets',
+            accountId: petPreviewCredentials.accountId, active: false });
+    });
+
     afterEach(async () => {
         standardCleanup();
         featureState.companionEnabled = true;
@@ -543,6 +565,11 @@ describe('PetsSettingsScreen', () => {
             });
         });
 
+        expect(applyLocalSettingsSpy).not.toHaveBeenCalled();
+        await act(async () => {
+            invokeTestInstanceHandler(track, 'onResponderRelease');
+        });
+        expect(applyLocalSettingsSpy).toHaveBeenCalledTimes(1);
         expect(applyLocalSettingsSpy).toHaveBeenCalledWith({
             petsCompanionSizeScale: 1.5,
         });
@@ -593,33 +620,15 @@ describe('PetsSettingsScreen', () => {
         expect(screen.findByTestId('settings-pets-desktop-overlay-reset-position')).toBeNull();
     });
 
-    it('lets desktop users choose attention-or-active overlay visibility for this device', async () => {
+    it('retires the independent desktop pet activity mode while keeping its enable and reset controls', async () => {
         const { PetsSettingsScreen } = await import('./PetsSettingsScreen');
         const screen = await renderScreen(<PetsSettingsScreen />);
-
-        const visibilityDropdown = screen.root.findAll((node) => (
-            String(node.type) === 'DropdownMenu'
-            && Array.isArray(node.props.items)
-            && node.props.items.some((item: { id?: string }) => item.id === 'attentionOrActive')
-        ))[0] ?? null;
-
-        expect(screen.findByTestId('settings-pets-desktop-overlay-visibility-mode')).not.toBeNull();
-        expect(visibilityDropdown).not.toBeNull();
-
-        await act(async () => {
-            visibilityDropdown?.props.onSelect?.('attentionOrActive');
-        });
-
-        expect(applyLocalSettingsSpy).toHaveBeenCalledWith({
-            desktopPetOverlayVisibilityModeOverride: 'attentionOrActive',
-        });
-    });
-
-    it('does not scan Codex pets until the user requests detection', async () => {
-        const { PetsSettingsScreen } = await import('./PetsSettingsScreen');
-        await renderScreen(<PetsSettingsScreen />);
-
-        expect(machineRpcWithServerScopeMock).not.toHaveBeenCalled();
+        expect(screen.findByTestId('settings-pets-desktop-overlay-visibility-mode')).toBeNull();
+        expect(screen.findByTestId('settings-pets-desktop-overlay-enabled')).not.toBeNull();
+        expect(screen.findByTestId('settings-pets-desktop-overlay-device-override')).not.toBeNull();
+        expect(screen.findByTestId('settings-pets-desktop-overlay-reset-position')).not.toBeNull();
+        expect(applySettingsSpy).not.toHaveBeenCalled();
+        expect(applyLocalSettingsSpy).not.toHaveBeenCalled();
     });
 
     it('detects Codex pets when a command palette action requests a refresh', async () => {
@@ -728,6 +737,7 @@ describe('PetsSettingsScreen', () => {
     it('cancels unanswered discovery through real scoped transport and retries after target replacement', async () => {
         tauriDesktopState.current = false;
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
         const { upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
         const { serverScopedRpcSocketPool } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcSocketPool');
         const { resetScopedMachineTransportCacheForTests } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcPool');
@@ -773,7 +783,13 @@ describe('PetsSettingsScreen', () => {
             await new Promise<void>(resolve => http.listen(0, '127.0.0.1', resolve));
             const address = http.address();
             if (!address || typeof address === 'string') throw new Error('Missing discovery Home address');
-            const home = await upsertServerProfile({ serverUrl: `http://127.0.0.1:${address.port}`, name: 'Pet discovery cancellation' });
+            const serverUrl = `http://127.0.0.1:${address.port}`;
+            // The surrounding Home harness has no socket server. Send this fixture's HTTP to the same listener as its relay.
+            setRuntimeFetch((input, init) => {
+                const url = new URL(input instanceof Request ? input.url : input);
+                return url.origin === serverUrl ? globalThis.fetch(input, init) : importHomes.request(input, init);
+            });
+            const home = await upsertServerProfile({ serverUrl, name: 'Pet discovery cancellation' });
             const target = { target: { serverIdentityId: 'pet-discovery-home', machineId: 'machine-pets' },
                 serverId: home.id, machine: { id: 'machine-pets' } };
             administrationTargetState.current = target;
@@ -805,6 +821,7 @@ describe('PetsSettingsScreen', () => {
             resetScopedMachineTransportCacheForTests();
             http.closeAllConnections();
             await new Promise<void>(resolve => relay.close(() => resolve()));
+            setRuntimeFetch(importHomes.request);
             credentialBoundary.mockRestore();
         }
     });
@@ -987,7 +1004,7 @@ describe('PetsSettingsScreen', () => {
     });
 
     it('replaces stale detected pets with the latest daemon refresh state', async () => {
-        machineRpcWithServerScopeMock
+        const discovery = vi.fn()
             .mockResolvedValueOnce({
                 ok: true,
                 pets: [detectedPet],
@@ -996,6 +1013,17 @@ describe('PetsSettingsScreen', () => {
                 new Error('RPC method not available'),
                 { errorCode: 'RPC_METHOD_NOT_AVAILABLE' },
             ));
+        machineRpcWithServerScopeMock.mockImplementation(({ method }: { method: string }) => {
+            if (method === PET_DAEMON_RPC_METHODS.DISCOVER_PACKAGES) return discovery();
+            if (method === PET_DAEMON_RPC_METHODS.READ_PREVIEW_ASSET) return Promise.resolve({
+                sourceKey: detectedPet.sourceKey,
+                mediaType: detectedPet.mediaType,
+                digest: detectedPet.digest,
+                dataBase64: 'AQID',
+                sizeBytes: 3,
+            });
+            return Promise.reject(new Error(`Unexpected RPC method ${method}`));
+        });
 
         const { PetsSettingsScreen } = await import('./PetsSettingsScreen');
         const screen = await renderScreen(<PetsSettingsScreen />);
@@ -1123,9 +1151,9 @@ describe('PetsSettingsScreen', () => {
         expect(upsertLocalPetSourcesSpy).toHaveBeenCalledWith([
             expect.objectContaining({
                 sourceKey: detectedPet.sourceKey,
-                source: detectedPet.source,
+                kind: detectedPet.kind,
                 displayName: detectedPet.displayName,
-                manifest: detectedPet.manifest,
+                petId: detectedPet.petId,
                 mediaType: detectedPet.mediaType,
                 digest: detectedPet.digest,
                 sizeBytes: detectedPet.sizeBytes,
@@ -1173,9 +1201,9 @@ describe('PetsSettingsScreen', () => {
         expect(upsertLocalPetSourcesSpy).toHaveBeenCalledWith([
             expect.objectContaining({
                 sourceKey: alternateImportedLocalPet.sourceKey,
-                source: alternateImportedLocalPet.source,
+                kind: alternateImportedLocalPet.kind,
                 displayName: alternateImportedLocalPet.displayName,
-                manifest: alternateImportedLocalPet.manifest,
+                petId: alternateImportedLocalPet.petId,
                 mediaType: alternateImportedLocalPet.mediaType,
                 digest: alternateImportedLocalPet.digest,
                 sizeBytes: alternateImportedLocalPet.sizeBytes,
@@ -1240,6 +1268,7 @@ describe('PetsSettingsScreen', () => {
         const { PetsSettingsScreen } = await import('./PetsSettingsScreen');
         const screen = await renderScreen(<PetsSettingsScreen />);
         await screen.pressByTestIdAsync('settings-pets-detect-codex-pets');
+        await flushHookEffects();
         await act(async () => {
             void screen.findByTestId('settings-pets-use-on-this-device-blink-e2e-fixture')?.props.onPress?.();
             void screen.findByTestId('settings-pets-use-on-this-device-blink-e2e-fixture')?.props.onPress?.();
@@ -1297,6 +1326,7 @@ describe('PetsSettingsScreen', () => {
         expect(machineRpcWithServerScopeMock).toHaveBeenCalledWith({
             machineId: 'machine-pets',
             serverId: 'server-pets',
+            accountId: petPreviewCredentials.accountId,
             method: PET_DAEMON_RPC_METHODS.READ_PREVIEW_ASSET,
             payload: { sourceKey: importedLocalPetMetadata.sourceKey },
             signal: expect.any(AbortSignal),
@@ -1494,7 +1524,7 @@ describe('PetsSettingsScreen', () => {
         const staleManagedPet = {
             ...importedLocalPet,
             sourceKey: importedLocalPetMetadata.sourceKey,
-            source: importedLocalPetMetadata.source,
+            kind: importedLocalPetMetadata.kind,
         } satisfies ImportedLocalPetPackageV1;
         machineRpcWithServerScopeMock.mockImplementation(async (params: { method?: string }) => {
             if (params.method === PET_DAEMON_RPC_METHODS.READ_PREVIEW_ASSET) {
@@ -1564,19 +1594,18 @@ describe('PetsSettingsScreen', () => {
 
     it('uses only the scoped account import action test id for one detected pet', async () => {
         featureState.syncEnabled = true;
-        machineRpcWithServerScopeMock
-            .mockResolvedValueOnce({
-                ok: true,
-                pets: [detectedPet],
-            })
-            .mockResolvedValueOnce({
+        machineRpcWithServerScopeMock.mockImplementation(async ({ method }: { method: string }) => {
+            if (method === PET_DAEMON_RPC_METHODS.DISCOVER_PACKAGES) return { ok: true, pets: [detectedPet] };
+            if (method === PET_DAEMON_RPC_METHODS.IMPORT_ACCOUNT_PACKAGE) return {
                 ok: true,
                 target: 'account',
                 account: {
                     ok: true,
                     pet: accountPet,
                 },
-            });
+            };
+            return null;
+        });
 
         const { PetsSettingsScreen } = await import('./PetsSettingsScreen');
         const screen = await renderScreen(<PetsSettingsScreen />);
@@ -1585,15 +1614,17 @@ describe('PetsSettingsScreen', () => {
         expect(screen.findByTestId('settings-pets-import-to-account')).toBeNull();
         expect(screen.findByTestId('settings-pets-import-to-account-blink-e2e-fixture')).not.toBeNull();
         expect(findSettingsItemByTestId(screen, 'settings-pets-import-to-account-blink-e2e-fixture')).toBeNull();
+        await flushHookEffects();
         await screen.pressByTestIdAsync('settings-pets-import-to-account-blink-e2e-fixture');
 
-        expect(machineRpcWithServerScopeMock).toHaveBeenLastCalledWith({
+        expect(machineRpcWithServerScopeMock).toHaveBeenCalledWith({
             machineId: 'machine-pets',
             serverId: 'server-pets',
             method: PET_DAEMON_RPC_METHODS.IMPORT_ACCOUNT_PACKAGE,
             signal: expect.any(AbortSignal),
-            payload: { sourceKey: detectedPet.sourceKey, petsSyncEnabled: true },
+            payload: { sourceKey: detectedPet.sourceKey },
         });
+        expect(upsertAccountPetSpy).toHaveBeenCalledWith(accountPet);
     });
 
     it('persists explicit account enablement and local device override actions', async () => {

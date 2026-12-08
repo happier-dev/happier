@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
 import { Platform, Pressable, View } from 'react-native';
 import { VirtualizedList } from '@/components/ui/lists/virtualized/VirtualizedList';
 import type { VirtualizedListRef } from '@/components/ui/lists/virtualized/virtualizedListTypes';
@@ -7,7 +8,8 @@ import { useUnistyles } from 'react-native-unistyles';
 import { NotSourceControlRepositoryState, SourceControlUnavailableState } from '@/components/workspaces/scm/states';
 import { SourceControlBranchSummary } from '@/components/workspaces/scm/SourceControlBranchSummary';
 import { buildWorkspaceChangedFilesData } from '@/hooks/workspaces/scm/buildWorkspaceChangedFilesData';
-import { Text, TextInput } from '@/components/ui/text/Text';
+import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
+import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { Typography } from '@/constants/Typography';
 import type { ScmFileStatus } from '@/scm/scmStatusFiles';
@@ -20,6 +22,7 @@ import { isAtomicCommitStrategy } from '@/scm/settings/commitStrategy';
 import { resolveChangedFilesViewMode, type ChangedFilesViewMode } from '@/scm/scmAttribution';
 import { storage } from '@/sync/domains/state/storage';
 import { machineScmStashList } from '@/sync/ops/scm/machineScm';
+import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { resolveSnapshotScmStashCount, useScmStashSummaryCount } from '@/scm/stash/useScmStashSummaryCount';
 import { WorkspaceSourceControlBranchMenu } from './WorkspaceSourceControlBranchMenu';
 import { applyWorkspaceFileStageAction, WorkspaceScmCommitSelectionToggleButton } from './WorkspaceScmCommitSelectionToggleButton';
@@ -34,10 +37,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { activeReviewFileKeyForWorkspace, openChangedFileFromList, useActiveReviewFilePath } from '@/components/workspaces/scm/review/activeReviewFile';
 
-export type WorkspaceSourceControlViewProps = Readonly<{
-    serverId: string;
-    machineId: string;
-    rootPath: string;
+export type WorkspaceSourceControlViewProps = WorkspaceScopeBase & Readonly<{
     onOpenFile: (path: string) => void;
     onOpenFilePinned?: (path: string) => void;
     onOpenReviewAllChanges?: () => void;
@@ -64,6 +64,7 @@ function matchesQuery(filePath: string, query: string): boolean {
 
 export const WorkspaceSourceControlView = React.memo((props: WorkspaceSourceControlViewProps) => {
     const { theme } = useUnistyles();
+    const materialColor = useHappierMaterialColorResolver();
     const copyFeedback = useHappierCopyFeedback();
     const [searchQuery, setSearchQuery] = React.useState('');
     const [requestedChangedFilesViewMode, setChangedFilesViewMode] = React.useState<ChangedFilesViewMode>('repository');
@@ -71,7 +72,8 @@ export const WorkspaceSourceControlView = React.memo((props: WorkspaceSourceCont
         serverId: props.serverId,
         machineId: props.machineId,
         rootPath: props.rootPath,
-    }), [props.machineId, props.rootPath, props.serverId]);
+        ...(props.workspace ? { workspace: props.workspace } : {}),
+    }), [props.machineId, props.rootPath, props.serverId, props.workspace]);
     const {
         snapshot, loading, error, refresh,
         commitDraftMessage, setCommitDraftMessage, scmOperationBusy, scmOperationStatus,
@@ -164,7 +166,7 @@ export const WorkspaceSourceControlView = React.memo((props: WorkspaceSourceCont
         snapshotCount: resolveSnapshotScmStashCount(snapshot),
         refreshKey: `${props.machineId}:${props.rootPath}:${snapshot?.fetchedAt ?? 0}`,
         load: React.useCallback(
-            async () => await machineScmStashList(scope.machineId, { cwd: scope.rootPath }, { serverId: scope.serverId }),
+            async () => await machineScmStashList(scope.machineId, { cwd: scope.rootPath }, { serverId: scope.serverId, workspace: scope.workspace }),
             [scope],
         ),
     });
@@ -180,6 +182,7 @@ export const WorkspaceSourceControlView = React.memo((props: WorkspaceSourceCont
             <SourceControlUnavailableState
                 details={error.message}
                 errorCode={error.errorCode}
+                workspaceScope={scope}
                 onRetry={() => {
                     void refresh();
                 }}
@@ -263,6 +266,7 @@ export const WorkspaceSourceControlView = React.memo((props: WorkspaceSourceCont
                                         serverId={props.serverId}
                                         machineId={props.machineId}
                                         rootPath={props.rootPath}
+                                        workspace={props.workspace}
                                         currentBranch={scmStatusFiles.branch}
                                         snapshot={snapshot}
                                         writeEnabled={scmWriteEnabled}
@@ -275,33 +279,11 @@ export const WorkspaceSourceControlView = React.memo((props: WorkspaceSourceCont
                             />
                         ) : null}
                         <View style={{ paddingHorizontal: theme.space.s16, paddingTop: theme.space.s16 }}>
-                            <View
-                                style={{
-                                    flexDirection: 'row',
-                                    alignItems: 'center',
-                                    backgroundColor: theme.colors.input.background,
-                                    borderRadius: 10,
-                                    paddingHorizontal: theme.space.s12,
-                                    paddingVertical: theme.space.s8,
-                                    borderWidth: 1,
-                                    borderColor: theme.colors.border.default,
-                                }}
-                            >
-                                <Icon name="magnifying-glass" size={16} color={theme.colors.text.secondary} style={{ marginRight: theme.space.s8 }} />
-                                <TextInput
-                                    value={searchQuery}
-                                    onChangeText={setSearchQuery}
-                                    placeholder={t('files.searchPlaceholder')}
-                                    style={{
-                                        flex: 1,
-                                        fontSize: 16,
-                                        ...Typography.default(),
-                                    }}
-                                    placeholderTextColor={theme.colors.input.placeholder}
-                                    autoCapitalize="none"
-                                    autoCorrect={false}
-                                />
-                            </View>
+                            <CompactSearchField
+                                value={searchQuery}
+                                onChangeText={setSearchQuery}
+                                placeholder={t('files.searchPlaceholder')}
+                            />
                         </View>
 
                         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: theme.space.s10, gap: theme.space.s10, paddingHorizontal: theme.space.s16, paddingBottom: theme.space.s12 }}>
@@ -456,7 +438,7 @@ export const WorkspaceSourceControlView = React.memo((props: WorkspaceSourceCont
                     style={{
                         borderTopWidth: Platform.select({ ios: 0.33, default: 1 }),
                         borderTopColor: theme.colors.border.default,
-                        backgroundColor: theme.colors.surface.base,
+                        backgroundColor: materialColor(theme.colors.surface.base, 'transparent'),
                     }}
                 >
                     <ScmCommitComposerCard

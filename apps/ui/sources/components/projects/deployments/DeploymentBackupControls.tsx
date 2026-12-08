@@ -1,0 +1,1017 @@
+import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StatusDot } from '@/components/ui/status/StatusDot';
+import type { DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
+import { DeploymentBackupConfigurationV1Schema, type DeploymentBackupConfigurationV1 } from '@happier-dev/deployments/contracts/v1';
+import type { DeploymentBackupVerifyInputV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
+import type { DeploymentBackupHistoryResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupHistoryV1';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { IconButton } from '@/components/ui/buttons/IconButton';
+import { formatElapsedDuration } from '@/components/machines/durationWords';
+import type { DeploymentBackupFacts } from './useDeploymentBackupFacts';
+
+import { Item } from '@/components/ui/lists/Item';
+import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { t } from '@/text';
+import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
+import { createDeploymentActions } from './deploymentActions';
+import { deploymentBackupTargetOperands, deploymentDataTargetOperands, prepareDeploymentBackupConfigurationV1 } from '@happier-dev/deployments';
+import type { DeploymentPreviewDataSelectionV1 } from '@happier-dev/protocol/deployments/deploymentPreviewTemplateV1';
+import { readDeploymentActionError, useDeploymentChangePress } from './deploymentActionOutcome';
+import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
+import { DeployOutcomeBanner, type DeploymentReviewHandle } from './DeploymentEnvironmentDetail';
+import type { DeploymentBackupTestResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
+import { FieldValueItem } from '@/components/ui/forms/FieldValueItem';
+import { presentSavedSecretReferencePicker } from '@/components/ui/forms/valueRefs/presentSavedSecretReferencePicker';
+import { useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
+import { usePluginUiProjectionCurrentness } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
+import { deriveActionInputHints } from '@happier-dev/protocol/actions/schemaInputHints';
+import { seedInputByFieldHints } from '@happier-dev/protocol/inputs/inputFieldRuntime';
+import { resolveEffectiveInputFields } from '@happier-dev/protocol/inputs/inputFieldRuntime';
+import { ActionInputFields, formatActionInputFieldChoice, getValueAtPath } from '@/components/sessions/actions/ActionInputFields';
+import { buildSessionActionFieldOptionsResolver } from '@/components/sessions/actions/sessionActionFieldOptions';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { FieldItem } from '@/components/ui/forms/FieldItem';
+import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
+import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
+import { ItemGroup, withItemGroupDividers } from '@/components/ui/lists/ItemGroup';
+import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { HappyError } from '@/utils/errors/errors';
+import { Text } from '@/components/ui/text/Text';
+import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
+import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
+import type { CustomModalInjectedProps } from '@/modal/types';
+import { Switch } from '@/components/ui/forms/Switch';
+import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
+import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
+import type { DeploymentBackupConfigureInputV1, DeploymentBackupConfigureResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupConfigureV1';
+import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
+import { resolveMachineTargetUnavailableReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { DeploymentBackupReceiverFailureDetailsV1Schema, DeploymentBackupAnotherMachineSetupV1Schema, type DeploymentBackupAnotherMachineSetupV1 } from '@happier-dev/protocol/deployments/deploymentBackupAnotherMachineV1';
+import { sourceWord } from './DeploymentCreationDefaultsRows';
+import { formatAutomationScheduleLabel } from '@/components/automations/list/automationListFormatting';
+import { getWorkflowStarterExamplesV1 } from '@happier-dev/protocol/workflows/builtins/examples';
+import { WORKFLOWS_NEW_ROUTE } from '@/components/workflows/workflowsRoutes';
+import { SFTP_BACKUP_DESTINATION_REF_V1, isBackupVaultDestinationRefV1 } from '@happier-dev/protocol/plugins/contributions/backupDestinations';
+import { ensureHostedTermsOptIn } from '@/components/account/auth/ensureHostedTermsOptIn';
+import { tLoose } from '@/text';
+import { BACKUP_RECEIVER_RECIPE_REF_V1 } from '@happier-dev/protocol/machines/setup/machineRecipeReferenceV1';
+import { MachineSetupV1Schema } from '@happier-dev/protocol/machines/managed/machineSetupV1';
+import { useMachineListForServer } from '@/sync/store/hooks';
+import type { StoragePathCapacityV1 } from '@happier-dev/protocol/storage/storageV1';
+import { SessionMachineField } from '@/components/sessions/new/placement/SessionPlacementChips';
+import { MachineSetupRecipeInputs } from '@/components/settings/machines/managed/MachineSetupRecipeInputs';
+import { readMachineSetupRecipeInputState } from '@/components/settings/machines/managed/machineSetupRecipeInputsModel';
+import { deploymentActionRefusalRemedy, deploymentBackupCredentialLabel as credentialLabel, readDeploymentRefusalRecovery } from './deploymentPresentation';
+import { deploymentSheetStyles, showDeploymentSheet } from './deploymentSheet';
+import { deploymentBackupKeepFields as KEEP_FIELDS, deploymentBackupKeepLabels as KEEP_LABEL,
+  deploymentBackupRetentionDraftFrom as draftFrom, retentionFromDraft,
+  type DeploymentBackupKeepField as KeepField } from './deploymentBackupRetention';
+import { useBackupPathCapacity, BackupPathCapacityReview } from './DeploymentBackupCapacity';
+import { useSavedSecretCatalogName } from '@/components/secrets/useSavedSecretCatalog';
+import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
+export { retentionFromDraft } from './deploymentBackupRetention';
+
+const noop = () => {};
+/** The press position Back up now records, so its progress is told apart from a check or a prune. */
+const BACKUP_RUN_AT = 'backupRun';
+type BackupHistoryEntry = NonNullable<DeploymentBackupHistoryResultV1['history']>['entries'][number];
+type ActionsFactoryForOperations = ReturnType<typeof createDeploymentActions>;
+
+/**
+ * One controller for a configured backup's operations. Back up now, a backup's checks and Remove old backups now share
+ * one result line and one outcome, and each settles by re-reading the history its list shows.
+ */
+export function useDeploymentBackupOperations(props: Readonly<{
+  detail: DeploymentEnvironmentReadDetailV1 | null;
+  configuration: DeploymentBackupConfigurationV1 | null;
+  actions: ActionsFactoryForOperations | null;
+  review: DeploymentReviewHandle | null;
+  onSettled: () => void;
+}>) {
+  const { actions, configuration } = props;
+  const change = useDeploymentChangePress(props.review, props.onSettled);
+  const [result, setResult] = React.useState<string | null>(null);
+  // One admitted backup input (its deployment and config revision) for every operation: run, verify and prune.
+  const input = actions && props.detail && configuration ? deploymentBackupTargetOperands(props.detail, configuration) : null;
+  const deploymentId = props.detail?.runtimeTargetLink?.activeDeploymentId ?? null;
+  const run = actions && input ? () => change.press(async () => {
+    setResult(null);
+    const capture = await actions.runBackup(input);
+    setResult(t('projects.deployments.backupCompleted', { count: capture.manifests.length }));
+    return { ok: true };
+  }, BACKUP_RUN_AT) : null;
+  // A recorded backup names its run and snapshots, so it is checked without reading the destination's inventory.
+  const verify = actions && input ? (entry: BackupHistoryEntry, level: DeploymentBackupVerifyInputV1['level']) => change.press(async () => {
+    setResult(null);
+    for (const snapshotId of entry.snapshotIds) {
+      await actions.verifyBackup({ ...input, backupOperationId: entry.operationId, snapshotId, level });
+    }
+    setResult(t('projects.deployments.backupVerified', { level: level === 'repositoryCheck'
+      ? t('projects.deployments.backupRepositoryCheck') : t('projects.deployments.backupManifestReadBack'),
+      time: formatAsOfTime(entry.completedAt) }));
+    return { ok: true };
+  }) : null;
+  const retention = configuration?.retention.kind === 'keep' ? configuration.retention : null;
+  const prune = actions && input && retention ? () => change.press(async () => {
+    setResult(null);
+    const pruned = await actions.pruneBackups({ ...input, retention });
+    setResult(pruned.forgottenSnapshotIds.length > 0
+      ? t('projects.deployments.settingsSections.pruned', { count: pruned.forgottenSnapshotIds.length })
+      : t('projects.deployments.settingsSections.prunedNothing'));
+    return { ok: true };
+  }) : null;
+  // Back up now shows its own progress in place; a check or a prune running beside it does not borrow it (R16-D7).
+  const backingUp = change.running && change.outcomeAt === BACKUP_RUN_AT;
+  return { change, result, run, verify, prune, backingUp, machineId: input?.machineId ?? null, deployed: deploymentId !== null };
+}
+
+export type DeploymentBackupOperations = ReturnType<typeof useDeploymentBackupOperations>;
+
+/**
+ * The Backups section's operations on its title (lab `database/backups`): Restore…, Back up now, then the rare ones in
+ * the section's `⋯`. The page names those rare operations; Back up now is the operations owner's.
+ */
+export function DeploymentBackupSectionActions(props: Readonly<{
+  operations: DeploymentBackupOperations;
+  onRestore: (() => void) | null;
+  more: readonly Readonly<{ id: string; title: string; onPress: () => void }>[];
+  testID: string;
+}>) {
+  const { operations } = props;
+  const [open, setOpen] = React.useState(false);
+  const items = React.useMemo(() => props.more.map(entry => ({ id: entry.id, title: entry.title,
+    testID: `${props.testID}.more.${entry.id}` })), [props.more, props.testID]);
+  return (
+    <View style={styles.sectionActions}>
+      {props.onRestore ? <SectionActionButton testID={`${props.testID}.restore`} icon="clock-counter-clockwise"
+        title={t('projects.deployments.restoreAction')} onPress={props.onRestore} /> : null}
+      {/* While it runs, the button says so in words rather than turning into a bare spinner (R17-D9). */}
+      {operations.run ? <SectionActionButton testID={`${props.testID}.run`}
+        title={operations.backingUp ? t('projects.deployments.checksBackingUp') : t('projects.deployments.backupRun')}
+        disabled={operations.change.running} onPress={operations.run} /> : null}
+      {items.length > 0 ? (
+        <DropdownMenu open={open} onOpenChange={setOpen} items={items} matchTriggerWidth={false} placement="bottom"
+          popoverAccessibilityLabel={t('projects.deployments.dataBackups')}
+          onSelect={(itemId) => props.more.find(entry => entry.id === itemId)?.onPress()}
+          trigger={({ toggle }) => (
+            <IconButton testID={`${props.testID}.more`} iconName="dots-three" variant="plain"
+              accessibilityLabel={t('common.more')} onPress={toggle} />
+          )} />
+      ) : null}
+    </View>
+  );
+}
+
+/**
+ * The one list of backups: each recorded run once, newest first, with its outcome, what it saved and how long it took;
+ * a run's checks sit in its `⋯`, and a failed run says so in its own row. The facts owner reads the history.
+ */
+export function DeploymentBackupControls(props: Readonly<{
+  operations: DeploymentBackupOperations;
+  facts: DeploymentBackupFacts | null;
+  machineName: (machineId: string) => string;
+  testID: string;
+}>) {
+  const { operations, facts } = props;
+  if (!operations.deployed) return <Item title={t('projects.deployments.backupNeedsDeployment')} mode="info" />;
+  const ready = facts?.status === 'ready' ? facts : null;
+  const verification = ready?.history?.lastVerification;
+  const backups = (ready?.history?.history?.entries ?? []).filter(entry => entry.action === 'backup')
+    .sort((a, b) => b.completedAt - a.completedAt);
+  // The rows part by the section's own row rule even though this component, not the section, lists them.
+  return withItemGroupDividers(
+    <>
+      {operations.result ? <Item testID={`${props.testID}.result`} title={operations.result} mode="info" /> : null}
+      {operations.change.outcome ? <DeployOutcomeBanner controller={operations.change.banner}
+        machine={operations.machineId ? props.machineName(operations.machineId) : null} copy="setting" /> : null}
+      {facts === null || facts.status === 'unavailable' || (ready && !ready.history) ? (
+        <Item testID={`${props.testID}.history.unavailable`} title={t('projects.deployments.databaseHistoryUnavailable')} mode="info" />
+      ) : !ready ? (
+        <Item testID={`${props.testID}.history.loading`} title={t('common.loading')} mode="info" />
+      ) : backups.length === 0 ? (
+        <Item testID={`${props.testID}.history.empty`} title={t('projects.deployments.databaseHistoryEmpty')} mode="info" />
+      ) : backups.map(entry => (
+        <BackupRow key={entry.operationId} entry={entry} operations={operations}
+          verified={verification?.backupOperationId === entry.operationId && verification.result === 'verified'}
+          testID={`${props.testID}.history.${entry.operationId}`} />
+      ))}
+    </>,
+  );
+}
+
+function BackupRow(props: Readonly<{ entry: BackupHistoryEntry; operations: DeploymentBackupOperations; verified: boolean; testID: string }>) {
+  const { entry, operations } = props;
+  const [open, setOpen] = React.useState(false);
+  const backup = t('projects.deployments.databaseHistoryBackup');
+  const checks = entry.state === 'succeeded' && entry.snapshotIds.length > 0 && operations.verify ? [
+    { id: 'manifestReadBack', title: t('projects.deployments.backupManifestReadBack'), testID: `${props.testID}.manifestReadBack` },
+    { id: 'repositoryCheck', title: t('projects.deployments.backupRepositoryCheck'), testID: `${props.testID}.repositoryCheck` },
+  ] : null;
+  const verify = operations.verify;
+  const { theme } = useUnistyles();
+  return (
+    <Item
+      testID={props.testID}
+      // A run's rows share their section with the saved setup: a leading glyph would indent every row of it (R16-D7).
+      // A failure speaks with the section's own dot beside its words; a kept backup says nothing extra.
+      subtitleLeading={entry.state === 'failed'
+        ? <StatusDot size={6} color={theme.colors.state.danger.foreground} /> : undefined}
+      title={formatAsOfTime(entry.completedAt)}
+      subtitle={entry.state === 'failed' ? t('projects.deployments.databaseHistoryFailed', { action: backup })
+        : entry.state === 'cancelled' ? t('projects.deployments.databaseHistoryCancelled', { action: backup })
+        : [t('projects.deployments.databaseHistorySnapshots', { count: entry.snapshotIds.length }),
+          ...(props.verified ? [t('projects.deployments.databaseBackupVerified')] : [])].join(' · ')}
+      detail={formatElapsedDuration(entry.completedAt - entry.startedAt)}
+      mode="info"
+      rightElement={checks && verify ? (
+        <DropdownMenu open={open} onOpenChange={setOpen} items={checks} matchTriggerWidth={false} placement="bottom"
+          popoverAccessibilityLabel={formatAsOfTime(entry.completedAt)}
+          onSelect={(itemId) => { void verify(entry, itemId === 'repositoryCheck' ? 'repositoryCheck' : 'manifestReadBack'); }}
+          trigger={({ toggle }) => (
+            <IconButton testID={`${props.testID}.more`} iconName="dots-three" variant="plain"
+              accessibilityLabel={t('common.more')} disabled={operations.change.running} onPress={toggle} />
+          )} />
+      ) : undefined}
+    />
+  );
+}
+
+type Retention = DeploymentBackupConfigurationV1['retention'];
+
+export { useDeploymentBackupFacts, deploymentBackupAttention, type DeploymentBackupFacts } from './useDeploymentBackupFacts';
+type ActionsFactory = ReturnType<typeof createDeploymentActions>;
+
+function testOutcome(result: DeploymentBackupTestResultV1): Readonly<{ ok: boolean; line: string }> {
+  if (result.kind === 'reachable') return { ok: true, line: t('projects.deployments.settingsSections.destinationReachable') };
+  switch (result.reason) {
+    case 'repository_missing': return { ok: false, line: t('projects.deployments.settingsSections.destinationRepositoryMissing') };
+    case 'native_failed': return { ok: false, line: t('projects.deployments.settingsSections.destinationNativeFailed') };
+    case 'repository_locked': return { ok: false, line: t('projects.deployments.settingsSections.destinationLocked') };
+    case 'repository_password_incorrect': return { ok: false, line: t('projects.deployments.settingsSections.destinationPasswordIncorrect') };
+    default: return { ok: false, line: t('projects.deployments.settingsSections.destinationRetry') };
+  }
+}
+
+/**
+ * Settings › Backups destination and its explicit repository probe. Test writes and reads back a temporary
+ * object through `deployments.backups.test`; a failure names what to check.
+ */
+export function DeploymentBackupDestinationRow(props: Readonly<{
+  detail: DeploymentEnvironmentReadDetailV1;
+  configuration: DeploymentBackupConfigurationV1;
+  /** Absent where this viewer cannot run backup Actions. */
+  actions: ActionsFactory | null;
+  lifetime?: ServerAccountScopeLifetime;
+  testID: string;
+  machineName?: (id: string) => string;
+  onOpenRecovery?: DeploymentReviewHandle['openRecovery'];
+}>) {
+  const { theme } = useUnistyles();
+  const target = deploymentBackupTargetOperands(props.detail, props.configuration);
+  const [tested, setTested] = React.useState<Readonly<{ ok: boolean; line: string; registryLabel?: string }> | null>(null);
+  const [running, setRunning] = React.useState(false);
+  const projection = usePluginUiProjectionCurrentness({ serverId: props.detail.environment.serverId,
+    machineId: props.detail.environment.controllerMachineId, sections: BACKUP_DESTINATION_SECTIONS });
+  const localize = usePluginLocalizedTextResolver({ projection: projection.pluginUiProjection });
+  const destination = projection.pluginUiProjection?.backupDestinationsById[
+    buildQualifiedPluginContributionKey(props.configuration.destinationRef)];
+  const pathCapacity = useBackupPathCapacity(props.detail.environment.serverId,
+    destination?.definition.locality === 'local' ? deploymentDataTargetOperands(props.detail)?.machineId : undefined,
+    props.configuration.config.path, props.lifetime, true);
+  const inputHints = React.useMemo(() => destination
+    ? deriveActionInputHints(destination.definition.configSchema, destination.definition.fieldHints) : null, [destination]);
+  const fields = React.useMemo(() => inputHints
+    ? resolveEffectiveInputFields({ inputHints }, props.configuration.config) : [], [inputHints, props.configuration.config]);
+  // The saved destination reads as its values on one line (lab d7: "acme-backups · happier-api/"), not as a
+  // disabled form; it is edited through Set up backups.
+  const where = fields.flatMap((field) => {
+    if (field.visible === false) return [];
+    const value = getValueAtPath(props.configuration.config, field.path);
+    const choice = formatActionInputFieldChoice(field, value, destinationFieldOptions);
+    if (choice) return [choice];
+    return typeof value === 'string' && value.trim() ? [value] : typeof value === 'number' ? [String(value)] : [];
+  });
+  const { actions } = props;
+  const test = async () => {
+    if (!actions || !target || running) return;
+    setRunning(true);
+    try { setTested(testOutcome(await actions.testBackupDestination(target))); }
+    catch (error) {
+      const outcome = readDeploymentActionError(error);
+      const failure = outcome.kind === 'refused' ? presentActionFailureOutcome(outcome.failure
+        ?? { errorCode: outcome.code, error: outcome.code }, 'deployment') : null;
+      const machineId = target.machineId;
+      const recovery = outcome.kind === 'refused' ? readDeploymentRefusalRecovery(outcome.code, outcome.failure?.details, undefined, undefined,
+        { failureCause: outcome.failure?.failureCause, machine: machineId ? props.machineName?.(machineId) : undefined }) : null;
+      if (recovery?.nextAction.destination === 'registryCredentials') {
+        setTested({ ok: false, line: recovery.remedy, registryLabel: recovery.nextAction.label });
+      } else setTested({ ok: false, line: failure?.reason ?? t('projects.deployments.settingsSections.destinationRetry') });
+    }
+    finally { setRunning(false); }
+  };
+  return (
+    <><Item
+      testID={`${props.testID}.destination`}
+      // The row names the destination; when its plugin can't be read here it still says what the row is.
+      title={destination ? localize(destination.pluginId, destination.definition.title) : t('projects.deployments.backupDestination')}
+      subtitle={destination ? [...where, tested?.line].filter(Boolean).join(' · ') || undefined : tested?.line ?? t('common.unavailable')}
+      subtitleLeading={tested && !tested.ok
+        ? <StatusDot size={6} color={theme.colors.state.danger.foreground} /> : undefined}
+      mode="info"
+      rightElement={actions && target ? (
+        <SectionActionButton testID={`${props.testID}.destination.test`}
+          title={t('projects.deployments.settingsSections.destinationTest')} disabled={running} onPress={test} />
+      ) : undefined}
+    />
+    {tested?.registryLabel && props.onOpenRecovery ? <Item testID={`${props.testID}.destination.recovery`}
+      title={tested.registryLabel} onPress={() => props.onOpenRecovery?.('registryCredentials')} /> : null}
+    <BackupPathCapacityReview capacity={pathCapacity.capacity}
+      machine={pathCapacity.machineName} testID={`${props.testID}.destination`} />
+    {destination?.definition.locality === 'local' ? <Item testID={`${props.testID}.destination.localWarning`}
+      mode="info" title={t('projects.deployments.settingsSections.setupLocalWarning')}
+      // "Keep everything never deletes backups" is true only while nothing is pruned.
+      subtitle={props.configuration.retention.kind === 'keepEverything' ? t('projects.deployments.settingsSections.setupLocalGrowth') : undefined} /> : null}</>
+  );
+}
+
+/**
+ * Remove old backups now: runs `deployments.backups.prune` with the saved keep counts, the Action an agent calls. The
+ * Database page offers it with its other backup operations; Settings offers it only where no Database page exists.
+ */
+export function DeploymentBackupPruneRow(props: Readonly<{
+  detail: DeploymentEnvironmentReadDetailV1;
+  configuration: DeploymentBackupConfigurationV1;
+  actions: ActionsFactory | null;
+  review: DeploymentReviewHandle | null;
+  machineName: (machineId: string) => string;
+  testID: string;
+}>) {
+  // The same operations owner the Database page's ⋯ uses, so prune submits one complete admitted input.
+  const operations = useDeploymentBackupOperations({ detail: props.detail, configuration: props.configuration,
+    actions: props.actions, review: props.review, onSettled: noop });
+  const { change: prune, result: pruned, prune: removeOld, machineId } = operations;
+  if (!removeOld || !machineId) return null;
+  return (
+    <>
+      <Item
+        testID={`${props.testID}.prune`}
+        title={t('projects.deployments.settingsSections.pruneTitle')}
+        subtitle={pruned ?? t('projects.deployments.settingsSections.pruneDescription')}
+        mode="info"
+        rightElement={
+          <SectionActionButton testID={`${props.testID}.prune.run`}
+            title={t('projects.deployments.settingsSections.pruneAction')} disabled={prune.running} onPress={removeOld} />
+        }
+      />
+      {prune.outcome && props.review ? <DeployOutcomeBanner controller={prune.banner}
+        machine={props.machineName(machineId)} copy="setting" /> : null}
+    </>
+  );
+}
+
+/**
+ * Settings › Backups keep counts (lab `database/keep`). Change edits the counts in place and Save writes them through
+ * `deployments.backups.configure`, the Action an agent calls.
+ */
+export function DeploymentBackupRetentionRows(props: Readonly<{
+  detail: DeploymentEnvironmentReadDetailV1;
+  configuration: DeploymentBackupConfigurationV1;
+  label: string;
+  /** Saves new counts; absent where this viewer cannot change settings. */
+  onSave: ((retention: Retention) => Promise<boolean>) | null;
+  actions: ActionsFactory | null;
+  review: DeploymentReviewHandle | null;
+  machineName: (machineId: string) => string;
+  /** Remove old backups now, where no Database page owns it (owner 2026-11-17). */
+  prune: boolean;
+  testID: string;
+}>) {
+  const { configuration, onSave } = props;
+  const [draft, setDraft] = React.useState<Record<KeepField, string> | null>(null);
+  const [saving, setSaving] = React.useState(false);
+  const next = draft ? retentionFromDraft(draft) : null;
+  const save = async () => {
+    if (!onSave || !next || saving) return;
+    setSaving(true);
+    const settled = await onSave(next);
+    setSaving(false);
+    if (settled) setDraft(null);
+  };
+  return (
+    <>
+      <Item
+        testID={`${props.testID}.retention`}
+        title={t('projects.deployments.settingsSections.keepTitle')}
+        subtitle={!draft ? props.label : next
+          ? t('projects.deployments.settingsSections.keepDescription')
+          : t('projects.deployments.settingsSections.keepInvalid')}
+        mode="info"
+        rightElement={!onSave ? undefined : draft ? (
+          <View style={styles.checks}>
+            <SectionActionButton testID={`${props.testID}.retention.cancel`}
+              title={t('projects.deployments.settingsSections.keepCancel')} disabled={saving} onPress={() => setDraft(null)} />
+            <SectionActionButton testID={`${props.testID}.retention.save`}
+              title={t('projects.deployments.settingsSections.keepSave')} disabled={saving || !next} onPress={save} />
+          </View>
+        ) : (
+          <SectionActionButton testID={`${props.testID}.retention.change`}
+            title={t('projects.deployments.settingsSections.keepChange')}
+            onPress={() => setDraft(draftFrom(configuration.retention))} />
+        )}
+      />
+      {draft ? KEEP_FIELDS.map((field) => (
+        <FieldValueItem
+          key={field}
+          testID={`${props.testID}.retention.${field}`}
+          fieldTestID={`${props.testID}.retention.${field}.input`}
+          title={t(`projects.deployments.settingsSections.${KEEP_LABEL[field]}`)}
+          kind="integer"
+          allowEmpty
+          placeholder="0"
+          value={draft[field]}
+          stepper={{ min: 0, max: Number.MAX_SAFE_INTEGER, step: 1 }}
+          compactStepper
+          disabled={saving}
+          onDraftChange={(text) => setDraft((current) => current ? { ...current, [field]: text } : current)}
+          onCommit={(text) => {
+            setDraft((current) => current ? { ...current, [field]: text } : current);
+            return text;
+          }}
+        />
+      )) : null}
+      {props.prune && !draft ? <DeploymentBackupPruneRow detail={props.detail} configuration={configuration}
+        actions={props.actions} review={props.review} machineName={props.machineName} testID={props.testID} /> : null}
+    </>
+  );
+}
+
+type CredentialRole = DeploymentBackupConfigurationV1['credentialBindings'][number]['role'];
+/** A search seed for the Store, not an identity: it only finds the plugins that add backup storage. */
+const STORE_BACKUP_QUERY = 'backup';
+const BACKUP_DESTINATION_SECTIONS = Object.freeze(['familiesById.backupDestinations']);
+const BACKUP_RECEIVER_SECTIONS = Object.freeze(['familiesById.machineRecipes']);
+const BACKUP_RECEIVER_SUPPLIED_INPUTS = Object.freeze(['senderPublicKey']);
+const destinationFieldOptions = buildSessionActionFieldOptionsResolver({});
+
+type BackupDestination = NonNullable<NonNullable<ReturnType<typeof usePluginUiProjectionCurrentness>['pluginUiProjection']>['backupDestinationsById']>[string];
+
+type BackupConfigurePreparation = Exclude<DeploymentBackupConfigureInputV1, { intent: 'markNotNeeded' | 'rekeyAndSave' }>;
+type BackupConfigureDraft = Omit<BackupConfigurePreparation, 'serverId' | 'environmentId' | 'expectedRevision'>;
+type BackupDefaults = Awaited<ReturnType<ActionsFactory['prepareConfigurationDefaults']>>;
+
+/**
+ * The destination the setup sheet opens on: the one the defaults name (last used), else this Machine's own disk
+ * (it needs nothing set up first), else the first offered. Never simply the first plugin's, a provider the person
+ * may not use (PAGE-ACCEPT-176 D20).
+ */
+export function preferredBackupDestination<T extends Readonly<{ pluginId: string; definition: Readonly<{ id: string; locality?: string }> }>>(
+  destinations: readonly T[], chosen: Readonly<{ pluginId: string; localId: string }> | null | undefined,
+): T {
+  return (chosen ? destinations.find(entry => entry.pluginId === chosen.pluginId && entry.definition.id === chosen.localId) : undefined)
+    ?? destinations.find(entry => entry.definition.locality === 'local') ?? destinations[0]!;
+}
+
+/** One captured defaults/source review opens the controller-owned Configure flow. */
+export function DeploymentBackupSetup(props: Readonly<{
+  detail: DeploymentEnvironmentReadDetailV1; serverId: string; review: DeploymentReviewHandle;
+  actions: Pick<ActionsFactory, 'configureBackup' | 'prepareConfigurationDefaults' | 'addBackupSchedule'>;
+  lifetime: ServerAccountScopeLifetime; onChanged: () => void;
+  machineName: (machineId: string) => string; onAddDatabase?: (() => void) | null; testID: string;
+}>) {
+  const router = useRouter();
+  const route = useLocalSearchParams<{ deploymentEnvironment?: string; deploymentSetup?: string }>();
+  const { controllerMachineId } = props.detail.environment;
+  const mounted = React.useRef(true);
+  React.useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const currentEnvironment = React.useRef(props.detail.environment.id);
+  currentEnvironment.current = props.detail.environment.id;
+  const projection = usePluginUiProjectionCurrentness({ serverId: props.serverId,
+    machineId: controllerMachineId, sections: BACKUP_DESTINATION_SECTIONS });
+  const destinations = React.useMemo(() => Object.values(projection.pluginUiProjection?.backupDestinationsById ?? {}),
+    [projection.pluginUiProjection?.backupDestinationsById]);
+  const change = useDeploymentChangePress(props.review, noop);
+  const id = `${props.testID}.setup`;
+  const open = React.useCallback(() => {
+    if (!controllerMachineId || !projection.interactionEnabled || !destinations.length) return;
+    void change.press(async () => {
+      const defaults = await props.actions.prepareConfigurationDefaults(props.detail.environment, 'backups');
+      if (!mounted.current || currentEnvironment.current !== props.detail.environment.id || !props.lifetime.isCurrent()) return { ok: false, error: 'action_account_scope_changed' };
+      const destination = preferredBackupDestination(destinations, defaults.values.backupDestination);
+      showDeploymentSheet({ component: DeploymentBackupSetupSheet,
+        props: { detail: props.detail, destinations, destination, defaults,
+          sourceChoices: defaults.backupSourceChoices ?? [], projection: projection.pluginUiProjection,
+          lifetime: props.lifetime, testID: id, review: props.review,
+          configure: (draft: BackupConfigureDraft) => props.actions.configureBackup(props.detail.environment, draft),
+          onConfigured: (configuration: DeploymentBackupConfigurationV1, schedule: NonNullable<BackupDefaults['values']['backupSchedule']>) =>
+            props.actions.addBackupSchedule({ environmentId: props.detail.environment.id,
+              controllerMachineId, configuration, schedule }).then(() => {}),
+          onChanged: props.onChanged, machine: props.machineName(controllerMachineId) },
+        // The sheet keeps its height while fields fill and rows below it change (R14-D6).
+        title: t('projects.deployments.settingsSections.setupSheetTitle'), testID: `${id}.modal`, scrollHost: 'body' });
+      return { ok: true };
+    });
+  }, [change.press, controllerMachineId, destinations, id, projection.interactionEnabled, projection.pluginUiProjection, props]);
+  const openedFromReadiness = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    const environmentId = props.detail.environment.id;
+    if (route.deploymentEnvironment !== environmentId || route.deploymentSetup !== 'backups') {
+      openedFromReadiness.current = null;
+      return;
+    }
+    if (!controllerMachineId || !projection.interactionEnabled || !destinations.length || openedFromReadiness.current === environmentId) return;
+    openedFromReadiness.current = environmentId;
+    open();
+  }, [route.deploymentEnvironment, route.deploymentSetup, props.detail.environment.id,
+    controllerMachineId, projection.interactionEnabled, destinations.length, open]);
+  // Skipping is offered only where the definition declares no database (PAGE-ACCEPT-176 D14). It is the person's choice,
+  // not a claim: a Compose file's volumes are data the sheet can still back up (R14-D6).
+  const declaresData = (props.detail.content?.template?.data?.length ?? 0) > 0;
+  const finish = (content: React.ReactNode) => <>{content}
+    {declaresData || !controllerMachineId ? null : <Item title={t('projects.deployments.backupSkipOffer')} mode="info" rightElement={
+      <SectionActionButton testID={`${id}.notNeeded`} title={t('projects.deployments.backupNotNeededAction')}
+        disabled={change.running} onPress={() => change.press(async () => {
+          const result = await props.actions.configureBackup(props.detail.environment, { intent: 'markNotNeeded' });
+          if (result.kind === 'notNeeded') props.onChanged();
+          return { ok: true };
+        })} />} />}
+    {change.outcome ? <DeployOutcomeBanner controller={change.banner}
+      machine={controllerMachineId ? props.machineName(controllerMachineId) : null} copy="setting" /> : null}</>;
+  if (projection.phase === 'establishing') return finish(<Item testID={id} title={t('projects.deployments.loading')} mode="info" />);
+  if (!destinations.length && projection.phase !== 'current') return finish(<Item testID={id}
+    title={t('projects.deployments.settingsSections.setupTitle')}
+    // Why setup can't start: the storage options didn't read, not past runs (R2-D17).
+    subtitle={t('projects.deployments.settingsSections.setupDestinationsUnavailable')} mode="info" />);
+  if (!destinations.length) {
+    const openStore = () => router.push(buildPluginsHomeRoute('app', { view: 'search', query: STORE_BACKUP_QUERY }));
+    return finish(<Item testID={id} title={t('projects.deployments.settingsSections.setupTitle')}
+      subtitle={t('projects.deployments.settingsSections.setupNoDestination')} onPress={openStore}
+      rightElement={<SectionActionButton testID={`${id}.store`} title={t('projects.deployments.settingsSections.setupOpenStore')} onPress={openStore} />} />);
+  }
+  return finish(<Item testID={id} title={t('projects.deployments.settingsSections.setupTitle')}
+    subtitle={t('projects.deployments.settingsSections.setupBody')} onPress={open}
+    rightElement={<SectionActionButton testID={`${id}.start`} title={t('projects.deployments.settingsSections.setupStart')}
+      icon="plus" disabled={change.running || !projection.interactionEnabled} onPress={open} />} />);
+}
+
+type PreviewDestinationIntent = NonNullable<Extract<DeploymentPreviewDataSelectionV1, { kind: 'template' }>['destinationBackup']>;
+type BackupSetupCommonProps = Readonly<{
+  detail: DeploymentEnvironmentReadDetailV1; destination: BackupDestination;
+  destinations?: readonly BackupDestination[]; sourceChoices: readonly DeploymentBackupConfigurationV1['sources'][number][];
+  defaults?: BackupDefaults; projection?: PluginUiProjectionModel | null; lifetime?: ServerAccountScopeLifetime;
+  machine: string; testID: string;
+}>;
+type BackupSetupMode = Readonly<{
+  mode?: 'configure'; review: DeploymentReviewHandle;
+  configure: (draft: BackupConfigureDraft) => Promise<DeploymentBackupConfigureResultV1>;
+  onConfigured?: (configuration: DeploymentBackupConfigurationV1, schedule: NonNullable<BackupDefaults['values']['backupSchedule']>) => Promise<void>;
+  onChanged: () => void;
+}> | Readonly<{ mode: 'intent'; initialIntent?: PreviewDestinationIntent; onIntent: (intent: PreviewDestinationIntent) => void }>;
+
+/** One descriptor-driven draft: Configure applies it; preview authoring only returns intent. */
+export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & BackupSetupMode & CustomModalInjectedProps) {
+  const { onClose, setChrome } = props;
+  const id = props.testID;
+  const localize = usePluginLocalizedTextResolver({ projection: props.projection ?? null });
+  const destinations = props.destinations ?? [props.destination];
+  const intent = props.mode === 'intent' ? props : null;
+  const configure = props.mode === 'intent' ? null : props.configure;
+  const onChanged = props.mode === 'intent' ? noop : props.onChanged;
+  const onConfigured = props.mode === 'intent' ? undefined : props.onConfigured;
+  const preferred = intent?.initialIntent?.configuration.destinationRef ?? props.defaults?.values.backupDestination;
+  const [destinationId, setDestinationId] = React.useState(() => destinations.find(entry => preferred
+    && entry.pluginId === preferred.pluginId && entry.definition.id === preferred.localId)?.id ?? props.destination.id);
+  const receiverDestination = destinations.find(entry => entry.pluginId === SFTP_BACKUP_DESTINATION_REF_V1.pluginId
+    && entry.definition.id === SFTP_BACKUP_DESTINATION_REF_V1.localId);
+  const anotherMachine = !intent && destinationId === 'anotherMachine' && receiverDestination !== undefined;
+  const destination = anotherMachine ? receiverDestination : destinations.find(entry => entry.id === destinationId) ?? props.destination;
+  const inputHints = React.useMemo(() => deriveActionInputHints(destination.definition.configSchema, destination.definition.fieldHints), [destination]);
+  const [fields, setFields] = React.useState<Record<string, unknown>>(() => seedInputByFieldHints({ inputHints },
+    intent?.initialIntent?.configuration.config ?? {}));
+  const [destinationSetup, setDestinationSetup] = React.useState<DeploymentBackupAnotherMachineSetupV1>();
+  const pathCapacity = useBackupPathCapacity(props.detail.environment.serverId,
+    anotherMachine ? destinationSetup?.machineId
+      : destination.definition.locality === 'local' ? deploymentDataTargetOperands(props.detail)?.machineId : undefined,
+    anotherMachine ? destinationSetup?.receiverInputs.repositoryPath : fields.path, props.lifetime, !intent);
+  const [sourceIds, setSourceIds] = React.useState(() => intent?.initialIntent?.configuration.sources.map(choice => choice.sourceId) ?? props.sourceChoices.map(choice => choice.sourceId));
+  const [keep, setKeep] = React.useState(() => draftFrom(intent?.initialIntent?.configuration.retention ?? props.defaults?.values.backupRetention ?? { kind: 'keepEverything' }));
+  const [bindings, setBindings] = React.useState<PreviewDestinationIntent['bindings']>(() => intent?.initialIntent?.bindings ?? []);
+  const [prefix, setPrefix] = React.useState(() => intent?.initialIntent?.prefix ?? '');
+  const serverId = props.lifetime?.scope.serverId ?? props.detail.environment.serverId;
+  const machines = useMachineListForServer(serverId, anotherMachine);
+  // A receiver is set up by its installation: only Machines that report one can be chosen.
+  const receiverMachines = React.useMemo(() => (machines ?? []).filter(machine => Boolean(machine.installationId)), [machines]);
+  const receiverProjection = usePluginUiProjectionCurrentness({ serverId, machineId: destinationSetup?.machineId,
+    enabled: anotherMachine && !!destinationSetup, sections: BACKUP_RECEIVER_SECTIONS });
+  const receiverSetup = React.useMemo(() => MachineSetupV1Schema.parse({ items: [{ kind: 'setupRecipe',
+    selection: { ref: BACKUP_RECEIVER_RECIPE_REF_V1, inputs: destinationSetup?.receiverInputs ?? {} } }] }),
+  [destinationSetup?.receiverInputs]);
+  const receiverInputState = React.useMemo(() => readMachineSetupRecipeInputState(receiverSetup,
+    receiverProjection.pluginUiProjection, { suppliedInputKeys: BACKUP_RECEIVER_SUPPLIED_INPUTS }),
+  [receiverSetup, receiverProjection.pluginUiProjection]);
+  const [result, setResult] = React.useState<DeploymentBackupConfigureResultV1 | null>(null);
+  const change = useDeploymentChangePress(props.mode === 'intent' ? null : props.review, noop);
+  const scheduleChange = useDeploymentChangePress(props.mode === 'intent' ? null : props.review, noop);
+  const retention = React.useMemo(() => retentionFromDraft(keep), [keep]);
+  const config = React.useMemo(() => {
+    const parsed = DeploymentBackupConfigurationV1Schema.shape.config.safeParse(
+      Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)));
+    return parsed.success ? parsed.data : null;
+  }, [fields]);
+  const sources = React.useMemo(() => props.sourceChoices.filter(entry => sourceIds.includes(entry.sourceId)), [props.sourceChoices, sourceIds]);
+  const candidate = React.useMemo(() => !retention || !config || !sources.length ? null : DeploymentBackupConfigurationV1Schema.safeParse({
+      configRevision: 1, destinationRef: { pluginId: destination.pluginId, localId: destination.definition.id },
+      occurrenceId: destination.definition.id, config, sources,
+      credentialBindings: bindings.map(({ purpose, configKey, role }) => ({ purpose, configKey, role })),
+      ownership: { environmentId: props.detail.environment.id, prefix: '' }, retention }),
+  [retention, config, sources, destination, bindings, props.detail.environment.id]);
+  const prepared = React.useMemo(() => !candidate?.success ? null : prepareDeploymentBackupConfigurationV1({
+    environmentId: props.detail.environment.id, configuration: candidate.data,
+    destination: { ref: { pluginId: destination.pluginId, localId: destination.definition.id },
+      occurrenceId: destination.definition.id, descriptor: destination.definition },
+    bindings,
+  }), [candidate, destination, bindings, props.detail.environment.id]);
+  const configuration = anotherMachine ? destinationSetup && receiverProjection.interactionEnabled
+    && receiverInputState.rows.length > 0 && receiverInputState.valid && candidate?.success ? candidate.data : null
+    : prepared?.ok ? prepared.configuration : null;
+  // A required credential that is neither chosen here nor already bound makes Save fail: say so before it is pressed.
+  const missingRole = anotherMachine ? undefined : destination.definition.credentialRoles.find(({ role, optional }) => !optional
+    && !bindings.some(binding => binding.role === role)
+    && (intent !== null || !(props.detail.content?.bindings ?? []).some(binding => binding.purpose === 'backupDestination' && binding.role === role)));
+  const complete = configuration !== null && missingRole === undefined && (!intent || (prepared?.ok && prepared.bindingState === 'bound'));
+  // Why Save waits, in the order the sheet asks: where, what, then the credential.
+  const incompleteReason = complete ? null
+    : !sources.length && props.sourceChoices.length ? t('projects.deployments.settingsSections.setupNeedsSource')
+    : configuration === null && !anotherMachine && !config ? t('projects.deployments.settingsSections.setupNeedsDestination')
+    : missingRole ? t('projects.deployments.settingsSections.setupNeedsCredential', { credential: credentialLabel(missingRole.role) })
+    : null;
+  const busy = change.running || scheduleChange.running;
+  const configured = result?.kind === 'configured';
+  const locked = busy || configured;
+  const chooseDestination = (next: string) => {
+    const chosen = next === 'anotherMachine' ? receiverDestination : destinations.find(entry => entry.id === next);
+    setDestinationId(next);
+    // A provider preset is an editable S3 destination: its descriptor defaults seed the new draft.
+    setFields(chosen ? seedInputByFieldHints({ inputHints: deriveActionInputHints(chosen.definition.configSchema,
+      chosen.definition.fieldHints) }, {}) : {});
+    setBindings([]); setDestinationSetup(undefined); setResult(null);
+  };
+  const submit = React.useCallback((intent: BackupConfigurePreparation['intent']) => {
+    if (!configuration || !configure || busy || configured) return;
+    void change.press(async () => {
+      if (isBackupVaultDestinationRefV1({ pluginId: destination.pluginId, localId: destination.definition.id })
+        && !await ensureHostedTermsOptIn(serverId, 'backup_vault', tLoose('settingsAccount.nativePassword.cloudBackupVaultTermsConsent'))) return { ok: true };
+      let next: DeploymentBackupConfigureResultV1;
+      try { next = await configure({ intent, ...(destinationSetup ? { destinationSetup } : {}), configuration, backupBindings: bindings,
+        explicit: { backupDestination: { pluginId: destination.pluginId, localId: destination.definition.id },
+          backupRetention: configuration.retention, ...(props.defaults?.values.backupSchedule !== undefined
+            ? { backupSchedule: props.defaults.values.backupSchedule } : {}) } });
+      } catch (error) {
+        const outcome = readDeploymentActionError(error);
+        const details = outcome.kind === 'refused' ? outcome.failure?.details : undefined;
+        if (details && typeof details === 'object' && !Array.isArray(details) && 'destinationSetup' in details) {
+          const retained = DeploymentBackupAnotherMachineSetupV1Schema.safeParse(details.destinationSetup);
+          if (retained.success) setDestinationSetup(retained.data);
+        }
+        throw error;
+      }
+      if ('destinationSetup' in next && next.destinationSetup) setDestinationSetup(next.destinationSetup);
+      setResult(next);
+      if (next.kind === 'configured') {
+        onChanged();
+        const schedule = props.defaults?.values.backupSchedule;
+        if (schedule && onConfigured) {
+          await scheduleChange.press(async () => {
+            await onConfigured(next.configuration, schedule);
+            onClose();
+            return { ok: true };
+          });
+        } else onClose();
+      }
+      return { ok: true };
+    });
+  }, [configuration, configure, busy, configured, change.press, scheduleChange.press, props.defaults, onChanged, onConfigured,
+    destination, bindings, destinationSetup, onClose, serverId]);
+  const saveIntent = React.useCallback(() => {
+    if (!intent || !complete || !configuration) return;
+    void change.press(async () => {
+      if (isBackupVaultDestinationRefV1(configuration.destinationRef)
+        && !await ensureHostedTermsOptIn(serverId, 'backup_vault', tLoose('settingsAccount.nativePassword.cloudBackupVaultTermsConsent'))) return { ok: true };
+      const { ownership: _ownership, ...authored } = configuration;
+      intent.onIntent({ configuration: authored, prefix, bindings });
+      onClose();
+      return { ok: true };
+    });
+  }, [intent, complete, configuration, prefix, bindings, onClose, change.press, serverId]);
+  const chooseSecret = async (role: CredentialRole) => {
+    if (!props.lifetime) return;
+    const controller = new AbortController();
+    const selection = await presentSavedSecretReferencePicker({ accountLifetime: props.lifetime, signal: controller.signal,
+      isCurrent: () => props.lifetime?.isCurrent() === true, title: credentialLabel(role) });
+    if (selection) { setBindings(current => [...current.filter(binding => binding.role !== role), {
+      purpose: 'backupDestination', configKey: 'destination', role,
+      source: { kind: 'secret', ref: selection.ref, resourceRevision: selection.resourceRevision } }]); setResult(null); }
+  };
+  const repositoryMissing = result?.kind === 'tested' && result.test.kind === 'failed' && result.test.reason === 'repository_missing';
+  const footer = React.useMemo(() => <ModalCardFooterActions cancel={{ onPress: onClose, testID: `${id}.cancel`, disabled: busy }}
+    note={busy ? null : incompleteReason} noteTestID={`${id}.incomplete`}>
+    {intent ? null : <SectionActionButton testID={`${id}.test`} title={t('projects.deployments.settingsSections.destinationTest')}
+      disabled={!complete || locked} onPress={() => submit('test')} />}
+    {/* Creating a repository is offered only once Test found none there, so a mistyped place is never initialized. */}
+    {/* When Test found no repository there, creating one and saving is the sheet's one way forward (R15-D3). */}
+    {/* While it works, the button says so in words rather than turning into dots (R18 Backups). */}
+    {!intent && repositoryMissing ? <RoundButton testID={`${id}.initialize`} size="normal"
+      title={t(busy ? 'projects.deployments.settingsSections.setupCreatingRepository'
+        : 'projects.deployments.settingsSections.setupInitializeAndSave')}
+      disabled={!complete || locked} onPress={() => submit('initializeAndSave')} />
+      : <RoundButton testID={`${id}.save`} size="normal" title={t('projects.deployments.settingsSections.setupSave')}
+        disabled={!complete || locked} loading={busy} onPress={intent ? saveIntent : () => submit('save')} />}
+  </ModalCardFooterActions>, [onClose, id, busy, locked, complete, submit, intent, saveIntent, repositoryMissing, incompleteReason]);
+  const chrome = React.useMemo(() => ({ kind: 'card' as const, footer }), [footer]);
+  useModalCardChrome(setChrome, chrome);
+  React.useEffect(() => () => setChrome?.(null), [setChrome]);
+  const configFields = resolveEffectiveInputFields({ inputHints }, fields);
+  const refused = change.outcome?.kind === 'refused' ? change.outcome : null;
+  const failureDetails = refused?.failure?.details;
+  const registryRecovery = refused ? readDeploymentRefusalRecovery(refused.code, failureDetails, undefined, undefined,
+    { failureCause: refused.failure?.failureCause, machine: props.machine }) : null;
+  const openRegistry = props.mode !== 'intent' && registryRecovery?.nextAction.destination === 'registryCredentials'
+    ? props.review.openRecovery : undefined;
+  const receiverFailure = failureDetails && typeof failureDetails === 'object' && 'receiver' in failureDetails
+    ? DeploymentBackupReceiverFailureDetailsV1Schema.safeParse({ receiver: failureDetails.receiver }).data?.receiver : undefined;
+  const failedReceiver = receiverMachines.find(machine => machine.id === receiverFailure?.machineId);
+  const receiverReason = refused ? resolveMachineTargetUnavailableReasonCopy(receiverFailure?.diagnostic)
+    ?? presentActionFailureOutcome({ ...(refused.failure ?? { errorCode: refused.code, error: refused.code }),
+      ...(receiverFailure?.workflowReason ? { details: { code: refused.code, reason: receiverFailure.workflowReason } } : {}),
+    }, 'deployment', deploymentActionRefusalRemedy(refused.code)).reason : null;
+  const failedReceiverLabel = failedReceiver ? getMachineDisplayName(failedReceiver, receiverMachines) : receiverFailure?.machineId;
+  return <ListPresentationProvider value="page" pageInsets="contained"><View testID={id} style={deploymentSheetStyles.body}>
+    <Text style={deploymentSheetStyles.lead}>{intent ? t('projects.deployments.settingsSections.previewEditor.backupIntentBody')
+      : t('projects.deployments.settingsSections.setupSheetLead', { machine: props.machine })}</Text>
+    {intent ? <FieldItem label={t('projects.deployments.settingsSections.previewEditor.backupPrefix')}>
+      <FieldTextInput testID={`${id}.prefix`} value={prefix} onChangeText={setPrefix}
+        accessibilityLabel={t('projects.deployments.settingsSections.previewEditor.backupPrefix')} />
+    </FieldItem> : null}
+    {destinations.length > 1 || (!intent && receiverDestination) ? <FieldItem label={t('projects.deployments.settingsSections.setupDestination')}>
+      <ValueFieldSelect testID={`${id}.destination`} label={t('projects.deployments.settingsSections.setupDestination')}
+        items={[...destinations.map(entry => ({ id: entry.id, title: localize(entry.pluginId, entry.definition.title) })),
+          ...(!intent && receiverDestination ? [{ id: 'anotherMachine', title: t('projects.deployments.settingsSections.setupAnotherMachine') }] : [])]}
+        selectedId={destinationId} disabled={locked} onSelect={chooseDestination} fill /></FieldItem> : null}
+    {destination.definition.locality === 'local' ? <Item mode="info" title={t('projects.deployments.settingsSections.setupLocalWarning')}
+      subtitle={retention?.kind === 'keepEverything' ? t('projects.deployments.settingsSections.setupLocalGrowth') : undefined} /> : null}
+    {/* Free space belongs to a disk (a Machine folder, an SFTP host); an object-storage bucket has none to read. */}
+    {anotherMachine ? <>
+      <SessionMachineField serverId={serverId} testID={`${id}.receiver`} machines={receiverMachines}
+        title={t('projects.deployments.settingsSections.setupReceiverMachine')}
+        machineId={destinationSetup?.machineId ?? null} placeholder={t('projects.deployments.settingsSections.setupReceiverMachine')}
+        awayMachinesChoosable disabled={locked} onSelectMachine={selected => {
+          if (!selected.installationId) return;
+          setDestinationSetup({ kind: 'anotherMachine', machineId: selected.id, expectedInstallationId: selected.installationId, receiverInputs: {} });
+          setResult(null);
+        }} />
+      {destinationSetup && receiverProjection.interactionEnabled ? <MachineSetupRecipeInputs setup={receiverSetup}
+        projection={receiverProjection.pluginUiProjection} scope={props.lifetime?.scope}
+        suppliedInputKeys={BACKUP_RECEIVER_SUPPLIED_INPUTS} testID={`${id}.receiver.inputs`}
+        onChange={setup => {
+          const item = setup.items?.[0];
+          if (item?.kind !== 'setupRecipe') return;
+          const parsed = DeploymentBackupAnotherMachineSetupV1Schema.shape.receiverInputs.safeParse(item.selection.inputs);
+          if (parsed.success) setDestinationSetup(current => current ? { ...current, receiverInputs: parsed.data } : current);
+          setResult(null);
+        }} /> : null}
+    </> : <ActionInputFields fields={configFields} input={fields} editable={!locked} busy={busy}
+      resolveFieldOptions={destinationFieldOptions} resolveFieldTestID={field => `${id}.${field.path}.input`}
+      onPatch={patch => { setFields(current => ({ ...current, ...patch })); setResult(null); }} />}
+    {/* Free space reads under the folder it is for, before Test as after it, so it never moves (R17-D9). A folder on
+        this Machine has nothing to say about free space until there is a directory to read it for (R16-D7);
+        a disk elsewhere keeps pointing to the Machine that owns it. */}
+    {!result?.review?.capacity && (anotherMachine || (destination.definition.resticTransport !== 's3'
+      && (destination.definition.locality !== 'local' || (typeof fields.path === 'string' && fields.path.trim() !== '')))) ? <BackupPathCapacityReview
+      capacity={pathCapacity.capacity} machine={pathCapacity.machineName || props.machine} testID={id} /> : null}
+    {/* What Test found reads under the place it tested, where the person is looking (R15-D3). */}
+    <DeploymentBackupConfigurationResult result={result} machine={pathCapacity.machineName || props.machine} testID={id}
+      capacity={result?.review?.capacity ? pathCapacity.capacity : undefined} />
+    {props.sourceChoices.length ? <ItemGroup title={t('projects.deployments.backupSources')}>
+      {props.sourceChoices.map(choice => <Item key={choice.sourceId} testID={`${id}.source.${choice.sourceId}`}
+        title={choice.kind === 'dump' ? t('projects.deployments.backupSourceDump', { service: choice.service })
+          : t('projects.deployments.backupSourceVolume', { service: choice.service, volume: choice.volume })}
+        mode="info" rightElement={<Switch value={sourceIds.includes(choice.sourceId)} disabled={locked}
+          onValueChange={include => { setSourceIds(current => include ? [...current, choice.sourceId]
+            : current.filter(value => value !== choice.sourceId)); setResult(null); }} />} />)}
+      </ItemGroup> : <Item title={t('projects.deployments.settingsSections.setupNoDatabaseTitle')}
+        subtitle={t('projects.deployments.settingsSections.setupNoDatabaseBody')} mode="info" />}
+    {/* What the counts mean at 0 is said once, above them, rather than as a row beside four zeros (R16-D7). */}
+    <ItemGroup title={t('projects.deployments.settingsSections.keepTitle')} description={[
+      retention?.kind === 'keepEverything' ? t('projects.deployments.settingsSections.keepEverythingNote') : null,
+      sourceWord(props.defaults?.sources.backupRetention)].filter(Boolean).join(' · ') || undefined}>
+      {KEEP_FIELDS.map(field => <FieldValueItem key={field} testID={`${id}.keep.${field}`} fieldTestID={`${id}.keep.${field}.input`}
+        title={t(`projects.deployments.settingsSections.${KEEP_LABEL[field]}`)} kind="integer" allowEmpty placeholder="0" value={keep[field]}
+        stepper={{ min: 0, max: Number.MAX_SAFE_INTEGER, step: 1 }} compactStepper disabled={locked}
+        onDraftChange={text => setKeep(current => ({ ...current, [field]: text }))}
+        onCommit={text => { setKeep(current => ({ ...current, [field]: text })); return text; }} />)}
+    </ItemGroup>
+    {!intent && props.defaults?.values.backupSchedule !== undefined ? <Item testID={`${id}.schedule`} mode="info"
+      title={t('projects.deployments.settingsSections.scheduleTitle')}
+      detail={props.defaults.values.backupSchedule ? formatAutomationScheduleLabel({ schedule: props.defaults.values.backupSchedule })
+        : t('projects.deployments.settingsSections.scheduleOff')}
+      subtitle={sourceWord(props.defaults.sources.backupSchedule)} /> : null}
+    {anotherMachine ? null : <ItemGroup header="none">{destination.definition.credentialRoles.map(({ role, optional }) => (
+      <BackupCredentialRoleItem key={role} testID={`${id}.role.${role}`} role={role} optional={optional}
+        chosenRef={bindings.find(binding => binding.role === role)?.source.ref ?? null}
+        alreadyBound={!intent && (props.detail.content?.bindings ?? []).some(binding => binding.purpose === 'backupDestination' && binding.role === role)}
+        scope={props.lifetime?.scope ?? null} locked={locked}
+        onChoose={props.lifetime ? () => { void chooseSecret(role); } : null} />))}</ItemGroup>}
+    {refused ? <SurfaceStateCard testID={`${id}.refused`} size="line" kind="error" title={t('projects.deployments.addRefused')}
+      reason={registryRecovery?.nextAction.destination === 'registryCredentials' ? registryRecovery.remedy
+        : failedReceiverLabel ? [failedReceiverLabel, receiverReason].filter(Boolean).join(' · ') : receiverReason ?? undefined}
+      action={openRegistry && registryRecovery ? { testID: `${id}.refused.recovery`, label: registryRecovery.nextAction.label,
+        onPress: () => { onClose(); openRegistry('registryCredentials'); } } : undefined}
+      diagnosticCode={refused.code} /> : null}
+    {scheduleChange.outcome && props.mode !== 'intent' ? <DeployOutcomeBanner controller={scheduleChange.banner}
+      machine={props.machine} copy="setting" /> : null}
+    {setChrome ? null : footer}
+  </View></ListPresentationProvider>;
+}
+
+/** A credential role's row: the chosen Saved Secret by its name (R15-D3: "Saved Secret chosen" named nothing). */
+function BackupCredentialRoleItem(props: Readonly<{
+  testID: string; role: CredentialRole; optional: boolean | undefined; chosenRef: string | null; alreadyBound: boolean;
+  scope: AccountSettingsScope | null; locked: boolean; onChoose: (() => void) | null;
+  /** What an unbound role says on a saved configuration; a new setup says whether the role is required. */
+  missingLabel?: string;
+}>) {
+  const name = useSavedSecretCatalogName(props.chosenRef, props.scope);
+  return <Item testID={props.testID} title={credentialLabel(props.role)} mode="info"
+    subtitle={name.name ?? (props.chosenRef || props.alreadyBound ? t('projects.deployments.settingsSections.credentialSet')
+      : props.missingLabel ?? t(`projects.deployments.settingsSections.${props.optional ? 'setupRoleOptional' : 'setupRoleRequired'}`))}
+    rightElement={props.onChoose ? <SectionActionButton testID={`${props.testID}.choose`}
+      title={t('projects.deployments.settingsSections.credentialChoose')} disabled={props.locked} onPress={props.onChoose} /> : undefined} />;
+}
+
+/** The typed Configure result is shared by first setup and edits of a saved configuration. */
+export function DeploymentBackupConfigurationResult(props: Readonly<{
+  result: DeploymentBackupConfigureResultV1 | null; machine: string; testID: string; capacity?: StoragePathCapacityV1;
+}>) {
+  const { result } = props;
+  const id = props.testID;
+  const capacity = props.capacity ?? result?.review?.capacity;
+  return <>
+    {capacity ? <BackupPathCapacityReview capacity={capacity} machine={props.machine} testID={id} /> : null}
+    {result?.kind === 'tested' ? <Item testID={`${id}.tested`} title={testOutcome(result.test).line} mode="info" /> : null}
+    {result?.kind === 'needsBinding' ? <Item testID={`${id}.needsBinding`} title={t('projects.deployments.settingsSections.credentialMissing')}
+      subtitle={result.missingRoles.map(credentialLabel).join(', ')} mode="info" /> : null}
+    {result?.kind === 'setupIncomplete' ? <SurfaceStateCard testID={`${id}.setupIncomplete`} kind="error" size="line"
+      title={t('projects.deployments.settingsSections.setupIncomplete')} diagnosticCode={result.errorCode} /> : null}
+  </>;
+}
+
+/**
+ * The credential roles a saved destination names, each bound to a Saved Secret through the existing
+ * `deployments.bindings.set` backupDestination path. Values never enter the backup configuration.
+ */
+export function DeploymentBackupCredentialRows(props: Readonly<{
+  detail: DeploymentEnvironmentReadDetailV1;
+  configuration: DeploymentBackupConfigurationV1;
+  lifetime: ServerAccountScopeLifetime | null;
+  actions: ActionsFactory | null;
+  review: DeploymentReviewHandle | null;
+  onChanged: () => void;
+  controllerMachineName: string | null;
+  testID: string;
+}>) {
+  const change = useDeploymentChangePress(props.review, props.onChanged);
+  const { actions, lifetime } = props;
+  const choose = async (role: CredentialRole) => {
+    if (!actions || !lifetime) return;
+    const controller = new AbortController();
+    const selection = await presentSavedSecretReferencePicker({ accountLifetime: lifetime, signal: controller.signal,
+      isCurrent: () => lifetime.isCurrent(), title: credentialLabel(role) });
+    if (!selection) return;
+    await change.press(() => actions.setBindings({ environmentId: props.detail.environment.id,
+      expectedRevision: props.detail.environment.revision, remove: [],
+      set: [{ purpose: 'backupDestination', configKey: 'destination', role,
+        source: { kind: 'secret', ref: selection.ref, resourceRevision: selection.resourceRevision } }] }));
+  };
+  return (
+    <>
+      {props.configuration.credentialBindings.map(({ role }) => {
+        const bound = (props.detail.content?.bindings ?? []).find((binding) =>
+          binding.purpose === 'backupDestination' && binding.configKey === 'destination' && binding.role === role);
+        return (
+          <BackupCredentialRoleItem key={role} testID={`${props.testID}.credential.${role}`} role={role} optional={false}
+            chosenRef={bound?.source.kind === 'secret' ? bound.source.ref : null} alreadyBound={bound !== undefined}
+            missingLabel={t('projects.deployments.settingsSections.credentialMissing')}
+            scope={lifetime?.scope ?? null} locked={change.running}
+            onChoose={actions && lifetime ? () => { void choose(role); } : null} />
+        );
+      })}
+      {change.outcome && props.review ? <DeployOutcomeBanner controller={change.banner}
+        machine={props.controllerMachineName} copy="setting" /> : null}
+    </>
+  );
+}
+
+/** The starter editor owns destination/check selection, grants and scheduling; opening it has no effects. */
+/** The restore-drill door: one per surface, placed by the page that composes the backup rows. */
+export function useDeploymentRestoreDrill(serverId: string | null): Readonly<{ title: string; description: string; open: () => void }> | null {
+  const router = useRouter();
+  const starter = getWorkflowStarterExamplesV1().find(example => example.key === 'restore-drill');
+  if (!starter || !serverId) return null;
+  return { title: t('workflows.examples.restoreDrill.title'), description: t('workflows.examples.restoreDrill.description'),
+    open: () => router.push({ pathname: WORKFLOWS_NEW_ROUTE, params: { example: starter.key, serverId } }) };
+}
+
+export function DeploymentRestoreDrillRow(props: Readonly<{ serverId: string; testID: string }>) {
+  const drill = useDeploymentRestoreDrill(props.serverId);
+  if (!drill) return null;
+  return <Item title={drill.title} subtitle={drill.description} mode="info"
+    rightElement={<SectionActionButton testID={props.testID} title={t('common.open')} onPress={drill.open} />} />;
+}
+
+/**
+ * Backup schedules for the stable Environment, read and added through the trigger owner.
+ */
+export function DeploymentBackupScheduleRow(props: Readonly<{
+  detail: DeploymentEnvironmentReadDetailV1;
+  configuration: DeploymentBackupConfigurationV1;
+  actions: ActionsFactory | null;
+  /** False where a Database page owns the restore drill (owner 2026-11-17). */
+  drill: boolean;
+  presented?: boolean;
+  testID: string;
+}>) {
+  const { actions } = props;
+  const presented = props.presented ?? true;
+  const [sets, setSets] = React.useState<Awaited<ReturnType<ActionsFactory['backupScheduleSets']>> | null>(null);
+  const [failure, setFailure] = React.useState<Readonly<{ reason: string; code: string | null; detail: string | null }> | null>(null);
+  const [adding, setAdding] = React.useState(false);
+  const [reads, setReads] = React.useState(0);
+  // The page's one failure presenter: its reason leads, the code and request id stay in Details for support.
+  const showFailure = (error: unknown, phase: 'read' | 'change') => {
+    const outcome = readDeploymentActionError(error);
+    const requestId = error instanceof HappyError ? error.requestId : undefined;
+    const code = outcome.kind === 'refused' ? outcome.code : null;
+    const presented = code ? presentActionFailureOutcome({ ...(outcome.kind === 'refused' && outcome.failure
+      ? outcome.failure : { ok: false as const, errorCode: code, error: code }), ...(requestId ? { requestId } : {}) },
+      phase === 'change' ? 'deployment' : undefined) : null;
+    setFailure({ reason: phase === 'read' ? t('automations.session.failedToLoad') : presented?.reason ?? t('common.error'), code: presented?.code ?? code,
+      detail: presented?.technicalDetails.filter(line => line.key !== 'failure-code').map(line => `${line.label}: ${line.value}`).join('\n') || null });
+  };
+  const { id: environmentId, controllerMachineId } = props.detail.environment;
+  React.useEffect(() => {
+    if (!actions || !presented) return;
+    let live = true;
+    actions.backupScheduleSets({ environmentId }).then((next) => {
+      if (live) { setSets(next); setFailure(null); }
+    }, (error) => {
+      if (live) { setSets(null); showFailure(error, 'read'); }
+    });
+    return () => { live = false; };
+  }, [actions, environmentId, presented, reads]);
+  const turnOn = actions && controllerMachineId ? async () => {
+    if (adding) return;
+    setAdding(true);
+    try {
+      const starter = getWorkflowStarterExamplesV1().find(example => example.key === 'nightly-backups');
+      if (starter?.triggerSeed?.kind !== 'schedule') throw new Error('workflow_starter_unavailable');
+      const result = await actions.addBackupSchedule({ environmentId, configuration: props.configuration, schedule: starter.triggerSeed.schedule,
+        controllerMachineId });
+      setSets(current => [...(current ?? []), result.set]);
+      setFailure(null);
+    } catch (error) { showFailure(error, 'change'); }
+    finally { setAdding(false); }
+  } : null;
+  const schedules = sets?.flatMap(set => set.triggers.flatMap(trigger => trigger.kind === 'schedule' && trigger.enabled
+    ? [formatAutomationScheduleLabel(trigger)] : []));
+  const status = schedules === undefined ? t('common.unavailable') : schedules.length > 0
+    ? schedules.join(' · ') : t('projects.deployments.settingsSections.scheduleOff');
+  return (
+    <>
+    <Item
+      testID={`${props.testID}.schedule`}
+      title={t('projects.deployments.settingsSections.scheduleTitle')}
+      subtitle={status}
+      mode="info"
+      rightElement={turnOn && schedules?.length === 0 ? (
+        <SectionActionButton testID={`${props.testID}.schedule.on`}
+          title={t('projects.deployments.settingsSections.scheduleTurnOn')} disabled={adding} onPress={turnOn} />
+      ) : undefined}
+    />
+    {failure ? <SurfaceStateCard testID={`${props.testID}.schedule.failed`} size="line" kind="error" title={failure.reason}
+      diagnosticCode={failure.code} diagnosticDetail={failure.detail}
+      action={{ label: t('common.retry'), onPress: () => setReads(count => count + 1) }} /> : null}
+    {/* Environment Settings' one restore-drill door (VISUAL-136 E3: Backup controls no longer draw a second one). */}
+    {props.drill ? <DeploymentRestoreDrillRow serverId={props.detail.environment.serverId} testID={`${props.testID}.drill`} /> : null}
+    </>
+  );
+}
+
+const styles = StyleSheet.create((theme) => ({
+  checks: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8 },
+  sectionActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
+}));

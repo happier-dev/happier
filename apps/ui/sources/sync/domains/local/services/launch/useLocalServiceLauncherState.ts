@@ -2,12 +2,12 @@ import * as React from 'react';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { resolveMachineDaemonReadServerId } from '@/sync/domains/machines/useMachineDaemonReadTarget';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useWorkspaceScopeForSession } from '@/sync/domains/session/resolveWorkspaceScopeForSession';
 
 import type {
     LocalServiceLauncherSnapshotClientInput,
     LocalServiceLauncherSnapshotClientResult,
 } from './api';
-import type { LocalServiceInventorySnapshotClient } from '../inventory/sharedStore';
 import {
     EMPTY_LOCAL_SERVICE_LAUNCHER_STATE,
     getLocalServiceLauncherState,
@@ -25,6 +25,14 @@ export type LocalServiceLauncherSnapshotClient = (
     input: LocalServiceLauncherSnapshotClientInput,
 ) => Promise<LocalServiceLauncherSnapshotClientResult>;
 
+// Without a Machine target no read can start or publish a snapshot. Settle
+// unavailable; a later target publication will subscribe through the same hook.
+const UNAVAILABLE_LOCAL_SERVICE_LAUNCHER_STATE: LocalServiceLauncherState = {
+    ...EMPTY_LOCAL_SERVICE_LAUNCHER_STATE,
+    refreshStatus: 'error',
+    refreshError: 'unavailable',
+};
+
 export type UseLocalServiceLauncherStateInput = Readonly<{
     machineId?: string | null;
     serverId?: string | null;
@@ -34,7 +42,6 @@ export type UseLocalServiceLauncherStateInput = Readonly<{
     enabled?: boolean;
     nowMs?: () => number;
     snapshotClient?: LocalServiceLauncherSnapshotClient;
-    inventorySnapshotClient?: LocalServiceInventorySnapshotClient;
 }>;
 
 export type LocalServiceLauncherStateController = Readonly<{
@@ -66,11 +73,11 @@ export function useLocalServiceLauncherStateController(
     const { binding } = useServerCredentialAccountScopeBinding(serverId);
     const sessionId = normalizeId(input.sessionId);
     const scope = input.scope ?? null;
-    const workspaceRoot = normalizeId(input.workspaceRoot);
+    const sessionWorkspace = useWorkspaceScopeForSession(sessionId, serverId);
+    const workspaceRoot = normalizeId(input.workspaceRoot ?? sessionWorkspace?.rootPath);
     const snapshotClient = input.snapshotClient;
     const nowMs = input.nowMs ?? Date.now;
     const snapshotClientRef = React.useRef(snapshotClient);
-    const inventorySnapshotClientRef = React.useRef(input.inventorySnapshotClient);
     const nowMsRef = React.useRef(nowMs);
     const storeKey = React.useMemo<LocalServiceLauncherStoreKeyInput | null>(() => (
         eligible && machineId && binding?.isCurrent() && binding.credentialKey
@@ -88,15 +95,13 @@ export function useLocalServiceLauncherStateController(
 
     React.useEffect(() => {
         snapshotClientRef.current = snapshotClient;
-        inventorySnapshotClientRef.current = input.inventorySnapshotClient;
         nowMsRef.current = nowMs;
-    }, [nowMs, snapshotClient, input.inventorySnapshotClient]);
+    }, [nowMs, snapshotClient]);
 
     const subscribe = React.useCallback((listener: () => void) => {
         if (!enabled || !storeKey || !binding?.isCurrent()) return () => {};
         const release = subscribeLocalServiceLauncherStore(storeKey, listener, {
                 ...(snapshotClientRef.current ? { snapshotClient: (request) => snapshotClientRef.current!(request) } : {}),
-                ...(inventorySnapshotClientRef.current ? { inventorySnapshotClient: (request) => inventorySnapshotClientRef.current!(request) } : {}),
                 nowMs: () => nowMsRef.current(),
         });
         const retirement = binding.onRetire(() => { release(); listener(); });
@@ -104,8 +109,9 @@ export function useLocalServiceLauncherStateController(
     }, [binding, enabled, storeKey]);
 
     const getSnapshot = React.useCallback(() => (
-        storeKey && binding?.isCurrent() ? getLocalServiceLauncherState(storeKey) : EMPTY_LOCAL_SERVICE_LAUNCHER_STATE
-    ), [binding, storeKey]);
+        !machineId ? UNAVAILABLE_LOCAL_SERVICE_LAUNCHER_STATE
+            : storeKey && binding?.isCurrent() ? getLocalServiceLauncherState(storeKey) : EMPTY_LOCAL_SERVICE_LAUNCHER_STATE
+    ), [binding, machineId, storeKey]);
 
     const state = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 

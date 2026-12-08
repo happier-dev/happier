@@ -1,13 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 
 describe('Account leaving Action admission', () => {
-    it('admits focused Home sign-out as a safe client intent', async () => {
+    it('delivers focused Home sign-out after the user confirms', async () => {
         let delivered = false;
         // Client delivery is a process boundary; admission and policy remain real.
         const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+            presentUserActionConfirmation: async () => true,
             clientActionExecute: async () => {
                 delivered = true;
                 return { ok: true, result: { status: 'signed_out' } };
@@ -19,6 +21,44 @@ describe('Account leaving Action admission', () => {
                 serverId: 'home-a', expectedAccountId: 'alice' });
         expect(result).toEqual({ ok: true, result: { status: 'signed_out' } });
         expect(delivered).toBe(true);
+    });
+
+    it('carries reviewed store cancellation disclosure into confirmed Account deletion', async () => {
+        const accountLifecycleAction: NonNullable<ActionExecutorDeps['accountLifecycleAction']> = async ({ context }) => {
+            expect(context.presentUserConfirmation?.accountErasureStoreCancellationReviewed).toBe(true);
+            return { ok: true as const, result: { status: 'deleted' as const } };
+        };
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+            presentUserActionConfirmation: async () => true,
+            readAccountErasureReview: async () => ({ sharedEnvironments: [], storeCancellations: [
+                { store: 'app_store', url: 'https://apps.apple.com/account/subscriptions' },
+            ] }),
+            accountLifecycleAction,
+        }));
+        await expect(executor.execute('account.delete' as ActionId,
+            { serverId: 'home-a', accountId: 'alice' },
+            { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                serverId: 'home-a', expectedAccountId: 'alice' })).resolves.toEqual({
+            ok: true, result: { status: 'deleted' },
+        });
+    });
+
+    it('keeps the new acknowledgment off deletion when an older Home review has no store links', async () => {
+        const accountLifecycleAction: NonNullable<ActionExecutorDeps['accountLifecycleAction']> = async ({ context }) => {
+            expect(context.presentUserConfirmation?.accountErasureStoreCancellationReviewed).toBeUndefined();
+            return { ok: true, result: { status: 'deleted' } };
+        };
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+            presentUserActionConfirmation: async () => true,
+            readAccountErasureReview: async () => ({ sharedEnvironments: [] }),
+            accountLifecycleAction,
+        }));
+        await expect(executor.execute('account.delete' as ActionId,
+            { serverId: 'home-a', accountId: 'alice' },
+            { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                serverId: 'home-a', expectedAccountId: 'alice' })).resolves.toEqual({
+            ok: true, result: { status: 'deleted' },
+        });
     });
 
     it.each(['account.credentials.forgetAll', 'account.delete'])(

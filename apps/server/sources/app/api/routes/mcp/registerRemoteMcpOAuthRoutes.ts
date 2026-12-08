@@ -1,0 +1,502 @@
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+
+import type { FastifyReply, FastifyRequest } from "fastify";
+import { z } from "zod/mini";
+
+import { API_TOKEN_FULL_GRANT_V1, PrivateLabelStoredV1Schema, type PrivateLabelStoredV1 } from "@happier-dev/protocol";
+import { ApiTokenGrantV1Schema, type ApiTokenGrantV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
+
+import type { Fastify } from "@/app/api/types";
+import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
+import { requirePresentUser } from "@/app/api/utils/requirePresentUser";
+import { auth, ApiTokenOperationError } from "@/app/auth/auth";
+import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
+import { normalizeHttpUrl, resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
+
+import {
+    fetchAndValidateMcpOAuthCimd,
+    isRedirectUriRegistered,
+    PKCE_CODE_CHALLENGE_PATTERN,
+    verifyPkceS256,
+    type FetchMcpOAuthClientMetadata,
+} from "./mcpOAuthCimd";
+
+export const OAUTH_PROTECTED_RESOURCE_PATH = "/.well-known/oauth-protected-resource" as const;
+export const OAUTH_PROTECTED_RESOURCE_MCP_PATH = "/.well-known/oauth-protected-resource/mcp" as const;
+export const OAUTH_AUTHORIZATION_SERVER_PATH = "/.well-known/oauth-authorization-server" as const;
+export const MCP_OAUTH_AUTHORIZE_PATH = "/oauth/mcp/authorize" as const;
+export const MCP_OAUTH_TOKEN_PATH = "/oauth/mcp/token" as const;
+
+const MCP_OAUTH_DEFAULT_SCOPE = "mcp:tools" as const;
+const MCP_OAUTH_AUTH_CODE_TTL_MS = 5 * 60 * 1000;
+const MCP_OAUTH_MAX_PENDING_CODES = 1024;
+const MCP_OAUTH_TOKEN_TTL_SECONDS = 30 * 24 * 60 * 60;
+
+export type RegisterRemoteMcpOAuthRoutesDependencies = Readonly<{
+    fetchClientMetadata?: FetchMcpOAuthClientMetadata;
+    resolvePublicBaseUrl?: (request: FastifyRequest) => Promise<string | undefined> | string | undefined;
+}>;
+
+interface PendingMcpOAuthAuthorizationCode {
+    readonly accountId: string;
+    readonly signedCredential: Readonly<{
+        tokenEpoch?: number;
+        signInId?: string;
+        legacySignIn?: true;
+    }>;
+    readonly clientId: string;
+    readonly clientName: string;
+    readonly redirectUri: string;
+    readonly codeChallenge: string;
+    readonly scope: string;
+    readonly resource: string | null;
+    readonly grant: ApiTokenGrantV1;
+    readonly label: PrivateLabelStoredV1;
+    readonly expiresAtMs: number;
+}
+
+const AuthorizeQuerySchema = z.object({
+    response_type: z.optional(z.string()),
+    client_id: z.optional(z.string()),
+    redirect_uri: z.optional(z.string()),
+    code_challenge: z.optional(z.string()),
+    code_challenge_method: z.optional(z.string()),
+    state: z.optional(z.string()),
+    scope: z.optional(z.string()),
+    resource: z.optional(z.string()),
+});
+
+const AuthorizeConsentBodySchema = z.object({
+    decision: z.union([z.literal("approve"), z.literal("deny")]),
+    response_type: z.optional(z.string()),
+    client_id: z.string().check(z.minLength(1)),
+    redirect_uri: z.string().check(z.minLength(1)),
+    code_challenge: z.string().check(z.minLength(1)),
+    code_challenge_method: z.string().check(z.minLength(1)),
+    state: z.optional(z.string()),
+    scope: z.optional(z.string()),
+    resource: z.optional(z.string()),
+    grant: z.optional(ApiTokenGrantV1Schema),
+    label: z.optional(PrivateLabelStoredV1Schema),
+});
+
+const TokenRequestBodySchema = z.object({
+    grant_type: z.optional(z.string()),
+    code: z.optional(z.string()),
+    redirect_uri: z.optional(z.string()),
+    client_id: z.optional(z.string()),
+    code_verifier: z.optional(z.string()),
+    resource: z.optional(z.string()),
+});
+
+export async function resolveRemoteMcpPublicBaseUrl(
+    request: FastifyRequest,
+    override?: (request: FastifyRequest) => Promise<string | undefined> | string | undefined,
+): Promise<string> {
+    if (override) {
+        const overridden = await override(request);
+        const normalized = overridden ? normalizeHttpUrl(overridden) : null;
+        if (normalized) return normalized;
+    }
+    const configured = resolveConfiguredPublicServerUrl(await readRequestHomeEnv(request));
+    if (configured) {
+        return configured;
+    }
+    const host = typeof request.headers.host === "string" ? request.headers.host.trim() : "";
+    if (host.length > 0) {
+        const protocol = request.protocol === "https" ? "https" : "http";
+        const derived = normalizeHttpUrl(`${protocol}://${host}`);
+        if (derived) return derived;
+    }
+    return "http://localhost";
+}
+
+export function formatRemoteMcpWwwAuthenticateHeader(publicBaseUrl: string): string {
+    const metadataUrl = `${publicBaseUrl}${OAUTH_PROTECTED_RESOURCE_PATH}`;
+    return `Bearer resource_metadata="${metadataUrl}"`;
+}
+
+function sendOAuthError(
+    reply: FastifyReply,
+    statusCode: number,
+    error: string,
+    errorDescription?: string,
+): FastifyReply {
+    return reply
+        .code(statusCode)
+        .header("cache-control", "no-store")
+        .header("pragma", "no-cache")
+        .header("content-type", "application/json; charset=utf-8")
+        .send({
+            error,
+            ...(errorDescription ? { error_description: errorDescription } : {}),
+        });
+}
+
+function digestAuthCode(code: string): string {
+    return createHash("sha256").update(code, "utf8").digest("base64url");
+}
+
+function normalizeOptionalResource(raw: string | undefined): string | null {
+    if (!raw || raw.trim().length === 0) {
+        return null;
+    }
+    return normalizeHttpUrl(raw);
+}
+
+function isResourceAllowedForHome(resource: string | null, publicBaseUrl: string): boolean {
+    if (resource === null) {
+        return true;
+    }
+    const mcpResource = `${publicBaseUrl}/mcp`;
+    return resource === mcpResource || resource === publicBaseUrl;
+}
+
+function appendQueryParams(baseUri: string, params: Record<string, string | undefined>): string {
+    const url = new URL(baseUri);
+    for (const [key, value] of Object.entries(params)) {
+        if (value !== undefined) {
+            url.searchParams.set(key, value);
+        }
+    }
+    return url.toString();
+}
+
+function pruneExpiredCodes(store: Map<string, PendingMcpOAuthAuthorizationCode>, nowMs: number): void {
+    for (const [key, entry] of store) {
+        if (entry.expiresAtMs <= nowMs) {
+            store.delete(key);
+        }
+    }
+    while (store.size >= MCP_OAUTH_MAX_PENDING_CODES) {
+        const oldestKey = store.keys().next().value;
+        if (oldestKey === undefined) break;
+        store.delete(oldestKey);
+    }
+}
+
+/**
+ * Remote Home MCP OAuth 2.1 + PKCE (S256) + CIMD discovery, authorization,
+ * consent binding, and token exchange routes.
+ *
+ * Issues revocable Account API tokens via `auth.createApiToken` so all token
+ * verification, scope enforcement, and next-request revocation share the exact
+ * canonical Account API token owner with zero split-brain.
+ */
+export function registerRemoteMcpOAuthRoutes(
+    app: Fastify,
+    dependencies: RegisterRemoteMcpOAuthRoutesDependencies = {},
+): void {
+    const pendingCodes = new Map<string, PendingMcpOAuthAuthorizationCode>();
+
+    const buildProtectedResourceMetadata = async (request: FastifyRequest) => {
+        const publicBaseUrl = await resolveRemoteMcpPublicBaseUrl(request, dependencies.resolvePublicBaseUrl);
+        return {
+            resource: `${publicBaseUrl}/mcp`,
+            authorization_servers: [publicBaseUrl],
+            bearer_methods_supported: ["header"],
+            scopes_supported: [MCP_OAUTH_DEFAULT_SCOPE],
+            resource_name: "Happier Home MCP",
+        };
+    };
+
+    const handleProtectedResourceMetadata = async (request: FastifyRequest, reply: FastifyReply) => {
+        const metadata = await buildProtectedResourceMetadata(request);
+        return reply
+            .code(200)
+            .header("cache-control", "no-cache")
+            .header("content-type", "application/json; charset=utf-8")
+            .send(metadata);
+    };
+
+    app.get(OAUTH_PROTECTED_RESOURCE_PATH, handleProtectedResourceMetadata);
+    app.get(OAUTH_PROTECTED_RESOURCE_MCP_PATH, handleProtectedResourceMetadata);
+
+    app.get(OAUTH_AUTHORIZATION_SERVER_PATH, async (request, reply) => {
+        const publicBaseUrl = await resolveRemoteMcpPublicBaseUrl(request, dependencies.resolvePublicBaseUrl);
+        return reply
+            .code(200)
+            .header("cache-control", "no-cache")
+            .header("content-type", "application/json; charset=utf-8")
+            .send({
+                issuer: publicBaseUrl,
+                authorization_endpoint: `${publicBaseUrl}${MCP_OAUTH_AUTHORIZE_PATH}`,
+                token_endpoint: `${publicBaseUrl}${MCP_OAUTH_TOKEN_PATH}`,
+                response_types_supported: ["code"],
+                grant_types_supported: ["authorization_code"],
+                code_challenge_methods_supported: ["S256"],
+                token_endpoint_auth_methods_supported: ["none"],
+                client_id_metadata_document_supported: true,
+                scopes_supported: [MCP_OAUTH_DEFAULT_SCOPE],
+            });
+    });
+
+    app.get(
+        MCP_OAUTH_AUTHORIZE_PATH,
+        {
+            config: {
+                rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.apiTokens.read"),
+            },
+        },
+        async (request, reply) => {
+            const parsedQuery = AuthorizeQuerySchema.safeParse(request.query);
+            if (!parsedQuery.success) {
+                return sendOAuthError(reply, 400, "invalid_request", "Malformed authorization query");
+            }
+            const query = parsedQuery.data;
+
+            if (query.response_type !== "code") {
+                return sendOAuthError(reply, 400, "unsupported_response_type", "Only response_type=code is supported");
+            }
+            if (!query.client_id) {
+                return sendOAuthError(reply, 400, "invalid_client", "Missing client_id");
+            }
+            if (!query.redirect_uri) {
+                return sendOAuthError(reply, 400, "invalid_request", "Missing redirect_uri");
+            }
+            if (query.code_challenge_method !== "S256") {
+                return sendOAuthError(reply, 400, "invalid_request", "PKCE code_challenge_method=S256 is required");
+            }
+            if (!query.code_challenge || !PKCE_CODE_CHALLENGE_PATTERN.test(query.code_challenge)) {
+                return sendOAuthError(reply, 400, "invalid_request", "Invalid PKCE code_challenge");
+            }
+
+            const resource = normalizeOptionalResource(query.resource);
+            if (query.resource !== undefined && resource === null) {
+                return sendOAuthError(reply, 400, "invalid_target", "Requested resource does not match this Home MCP endpoint");
+            }
+
+            const [cimd, publicBaseUrl] = await Promise.all([
+                fetchAndValidateMcpOAuthCimd(query.client_id, dependencies.fetchClientMetadata),
+                resolveRemoteMcpPublicBaseUrl(request, dependencies.resolvePublicBaseUrl),
+            ]);
+            if (!cimd.ok) {
+                return sendOAuthError(reply, 400, cimd.error, cimd.description);
+            }
+            if (!isRedirectUriRegistered(cimd.metadata, query.redirect_uri)) {
+                return sendOAuthError(reply, 400, "invalid_request", "redirect_uri is not registered in client metadata");
+            }
+            if (query.resource !== undefined && !isResourceAllowedForHome(resource, publicBaseUrl)) {
+                return sendOAuthError(reply, 400, "invalid_target", "Requested resource does not match this Home MCP endpoint");
+            }
+
+            return reply
+                .code(200)
+                .header("cache-control", "no-store")
+                .header("content-type", "application/json; charset=utf-8")
+                .send({
+                    clientId: query.client_id,
+                    clientName: cimd.clientName,
+                    redirectUri: query.redirect_uri,
+                    scope: query.scope?.trim() || MCP_OAUTH_DEFAULT_SCOPE,
+                    ...(query.state !== undefined ? { state: query.state } : {}),
+                    codeChallenge: query.code_challenge,
+                    codeChallengeMethod: "S256",
+                    resource: resource ?? `${publicBaseUrl}/mcp`,
+                    consentEndpoint: MCP_OAUTH_AUTHORIZE_PATH,
+                });
+        },
+    );
+
+    app.post(
+        MCP_OAUTH_AUTHORIZE_PATH,
+        {
+            config: {
+                rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.apiTokens.mutate"),
+            },
+            preHandler: [app.authenticate, requirePresentUser],
+        },
+        async (request, reply) => {
+            const parsedBody = AuthorizeConsentBodySchema.safeParse(request.body);
+            if (!parsedBody.success) {
+                return sendOAuthError(reply, 400, "invalid_request", "Malformed authorization consent payload");
+            }
+            const body = parsedBody.data;
+            if (body.response_type !== undefined && body.response_type !== "code") {
+                return sendOAuthError(reply, 400, "unsupported_response_type", "Only response_type=code is supported");
+            }
+            if (body.code_challenge_method !== "S256") {
+                return sendOAuthError(reply, 400, "invalid_request", "PKCE code_challenge_method=S256 is required");
+            }
+            if (!PKCE_CODE_CHALLENGE_PATTERN.test(body.code_challenge)) {
+                return sendOAuthError(reply, 400, "invalid_request", "Invalid PKCE code_challenge");
+            }
+
+            const resource = normalizeOptionalResource(body.resource);
+            if (body.resource !== undefined && resource === null) {
+                return sendOAuthError(reply, 400, "invalid_target", "Requested resource does not match this Home MCP endpoint");
+            }
+
+            const [cimd, publicBaseUrl] = await Promise.all([
+                fetchAndValidateMcpOAuthCimd(body.client_id, dependencies.fetchClientMetadata),
+                resolveRemoteMcpPublicBaseUrl(request, dependencies.resolvePublicBaseUrl),
+            ]);
+            if (!cimd.ok) {
+                return sendOAuthError(reply, 400, cimd.error, cimd.description);
+            }
+            if (!isRedirectUriRegistered(cimd.metadata, body.redirect_uri)) {
+                return sendOAuthError(reply, 400, "invalid_request", "redirect_uri is not registered in client metadata");
+            }
+            if (body.resource !== undefined && !isResourceAllowedForHome(resource, publicBaseUrl)) {
+                return sendOAuthError(reply, 400, "invalid_target", "Requested resource does not match this Home MCP endpoint");
+            }
+
+            if (body.decision === "deny") {
+                const redirectUrl = appendQueryParams(body.redirect_uri, {
+                    error: "access_denied",
+                    ...(body.state !== undefined ? { state: body.state } : {}),
+                });
+                return reply
+                    .code(200)
+                    .header("cache-control", "no-store")
+                    .send({
+                        ...(body.state !== undefined ? { state: body.state } : {}),
+                        redirectUrl,
+                    });
+            }
+
+            const nowMs = Date.now();
+            pruneExpiredCodes(pendingCodes, nowMs);
+
+            const code = randomBytes(32).toString("base64url");
+            const label: PrivateLabelStoredV1 = body.label ?? PrivateLabelStoredV1Schema.parse({
+                content: { t: "plain", v: `MCP OAuth: ${cimd.clientName}`.slice(0, 120) },
+                recipients: [],
+            });
+            pendingCodes.set(digestAuthCode(code), {
+                accountId: request.userId,
+                signedCredential: {
+                    tokenEpoch: request.authTokenEpoch,
+                    signInId: request.authSignInId,
+                    legacySignIn: request.authLegacySignIn,
+                },
+                clientId: body.client_id,
+                clientName: cimd.clientName,
+                redirectUri: body.redirect_uri,
+                codeChallenge: body.code_challenge,
+                scope: body.scope?.trim() || MCP_OAUTH_DEFAULT_SCOPE,
+                resource,
+                grant: body.grant ?? API_TOKEN_FULL_GRANT_V1,
+                label,
+                expiresAtMs: nowMs + MCP_OAUTH_AUTH_CODE_TTL_MS,
+            });
+
+            const redirectUrl = appendQueryParams(body.redirect_uri, {
+                code,
+                ...(body.state !== undefined ? { state: body.state } : {}),
+            });
+            return reply
+                .code(200)
+                .header("cache-control", "no-store")
+                .send({
+                    code,
+                    ...(body.state !== undefined ? { state: body.state } : {}),
+                    redirectUrl,
+                });
+        },
+    );
+
+    // Scoped plugin so `application/x-www-form-urlencoded` parsing applies strictly
+    // to the OAuth 2.1 token endpoint without altering any other server route.
+    app.register(async (tokenScope) => {
+        tokenScope.addContentTypeParser(
+            "application/x-www-form-urlencoded",
+            { parseAs: "string" },
+            (_request, body, done) => {
+                try {
+                    const params = new URLSearchParams(body);
+                    const record: Record<string, string> = {};
+                    for (const [key, value] of params.entries()) {
+                        record[key] = value;
+                    }
+                    done(null, record);
+                } catch (error) {
+                    done(error instanceof Error ? error : new Error("Invalid form body"), undefined);
+                }
+            },
+        );
+
+        tokenScope.post(
+            MCP_OAUTH_TOKEN_PATH,
+            {
+                config: {
+                    rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.apiTokens.mutate"),
+                },
+            },
+            async (request, reply) => {
+                const parsedBody = TokenRequestBodySchema.safeParse(request.body);
+                if (!parsedBody.success) {
+                    return sendOAuthError(reply, 400, "invalid_request", "Malformed token request");
+                }
+                const body = parsedBody.data;
+                if (body.grant_type !== "authorization_code") {
+                    return sendOAuthError(reply, 400, "unsupported_grant_type", "Only grant_type=authorization_code is supported");
+                }
+                if (!body.code || !body.redirect_uri || !body.client_id || !body.code_verifier) {
+                    return sendOAuthError(reply, 400, "invalid_request", "Missing required token exchange parameters");
+                }
+
+                const nowMs = Date.now();
+                const key = digestAuthCode(body.code);
+                const pending = pendingCodes.get(key);
+                // Always burn the code on first lookup (single-use + brute-force resistance).
+                if (pending) {
+                    pendingCodes.delete(key);
+                }
+                if (!pending || pending.expiresAtMs <= nowMs) {
+                    return sendOAuthError(reply, 400, "invalid_grant", "Authorization code is invalid or expired");
+                }
+                if (pending.clientId !== body.client_id) {
+                    return sendOAuthError(reply, 400, "invalid_grant", "client_id mismatch");
+                }
+                if (pending.redirectUri !== body.redirect_uri) {
+                    return sendOAuthError(reply, 400, "invalid_grant", "redirect_uri mismatch");
+                }
+                if (body.resource !== undefined) {
+                    const normalizedRequested = normalizeOptionalResource(body.resource);
+                    const publicBaseUrl = await resolveRemoteMcpPublicBaseUrl(request, dependencies.resolvePublicBaseUrl);
+                    const expectedResource = pending.resource ?? `${publicBaseUrl}/mcp`;
+                    if (normalizedRequested === null || normalizedRequested !== expectedResource) {
+                        return sendOAuthError(reply, 400, "invalid_target", "resource mismatch");
+                    }
+                }
+                if (!verifyPkceS256(body.code_verifier, pending.codeChallenge)) {
+                    return sendOAuthError(reply, 400, "invalid_grant", "PKCE code_verifier mismatch");
+                }
+
+                const now = new Date(nowMs);
+                const expiresAt = new Date(nowMs + MCP_OAUTH_TOKEN_TTL_SECONDS * 1000);
+                try {
+                    const created = await auth.createApiToken(
+                        {
+                            accountId: pending.accountId,
+                            tokenId: randomUUID(),
+                            signedCredential: pending.signedCredential,
+                            label: pending.label,
+                            expiresAt,
+                            grant: pending.grant,
+                        },
+                        now,
+                    );
+                    return reply
+                        .code(200)
+                        .header("cache-control", "no-store")
+                        .header("pragma", "no-cache")
+                        .header("content-type", "application/json; charset=utf-8")
+                        .send({
+                            access_token: created.token,
+                            token_type: "Bearer",
+                            expires_in: MCP_OAUTH_TOKEN_TTL_SECONDS,
+                            scope: pending.scope,
+                            token_id: created.tokenId,
+                        });
+                } catch (error) {
+                    if (error instanceof ApiTokenOperationError) {
+                        return sendOAuthError(reply, 400, "invalid_grant", error.code);
+                    }
+                    throw error;
+                }
+            },
+        );
+    });
+}

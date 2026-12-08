@@ -1,11 +1,13 @@
-import * as zMini from 'zod/mini';
+import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
+import { ArtifactCreateIdV1Schema } from './artifactIdV1.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.js';
 import type { ActionExecutorContext } from '../actions/executor/types.js';
 import { ArtifactStoredKindV1Schema } from './artifactKindV1.js';
 import { BinaryBlobAccountEncryptionStageV1Schema, BinaryBlobContentKindV1Schema, BinaryBlobReferenceV1Schema, BinaryBlobStoredContentV1Schema } from '../storage/binaryBlobV1.js';
+import { CanvasEditAcceptTransportInputV1Schema, CanvasEditPreparationV1Schema } from './artifactCollaborationV1.js';
 
 /** Sensitive file metadata stays inside the ordinary Artifact body envelope. */
 export const ArtifactBlobReferenceV1Schema = BinaryBlobReferenceV1Schema;
@@ -14,8 +16,12 @@ export const ArtifactBodyV1Schema = lazyZodSchema(() => z.union([z.string(), Art
 export type ArtifactBodyV1 = z.infer<typeof ArtifactBodyV1Schema>;
 
 /** Save attribution is private metadata, outside public-share content custody. */
+export const ArtifactSavedByPersonV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('person'), accountId: preservedBoundedNfcString(191, 'Account ids'),
+}));
+export type ArtifactSavedByPersonV1 = z.infer<typeof ArtifactSavedByPersonV1Schema>;
 export const ArtifactSavedByV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('person'), accountId: preservedBoundedNfcString(191, 'Account ids') }),
+  ArtifactSavedByPersonV1Schema,
   z.strictObject({ kind: z.literal('agent'), accountId: preservedBoundedNfcString(191, 'Account ids'),
     sessionId: zMini.optional(preservedBoundedNfcString(191, 'Session ids')) }),
 ]));
@@ -35,6 +41,7 @@ export const ArtifactWorkspaceSourceV1Schema = lazyZodSchema(() => z.union([
 export type ArtifactWorkspaceSourceV1 = z.infer<typeof ArtifactWorkspaceSourceV1Schema>;
 export const ArtifactRevisionProvenanceV1Schema = lazyZodSchema(() => z.strictObject({
   savedBy: ArtifactSavedByV1Schema,
+  skillCreator: z.optional(ArtifactSavedByV1Schema),
   source: z.optional(ArtifactWorkspaceSourceV1Schema),
   restoredFromBodyVersion: z.optional(z.number().check(z.int(), z.positive(), z.int())),
 }));
@@ -62,9 +69,25 @@ export function artifactSavedByFromActionContextV1(caller?: ActionExecutorContex
   if (!accountId) return undefined;
   const author = origin?.caller ?? caller.actionCaller;
   const sessionId = author?.kind === 'session' ? author.sessionId : origin?.sessionId ?? caller.defaultSessionId;
-  return ArtifactSavedByV1Schema.parse((origin?.surface ?? caller.surface) === 'agent' || author?.kind === 'session'
-    ? { kind: 'agent', accountId, ...(sessionId ? { sessionId } : {}) }
-    : { kind: 'person', accountId });
+  const surface = origin?.surface ?? caller.surface;
+  if (artifactWriteAuthorityCeilingFromActionContextV1(caller)) {
+    return ArtifactSavedByV1Schema.parse({ kind: 'agent', accountId, ...(sessionId ? { sessionId } : {}) });
+  }
+  if (caller.authority !== 'present_user' || author && author.kind !== 'host'
+    || surface !== 'ui' && surface !== 'cli' && surface !== 'voice') return undefined;
+  return ArtifactSavedByV1Schema.parse({ kind: 'person', accountId });
+}
+
+/** Preserve the admitted automation ceiling when the effect travels on an Account bearer. */
+export function artifactWriteAuthorityCeilingFromActionContextV1(caller: ActionExecutorContext): 'account_automation' | undefined {
+  const origin = caller.approvedActionReplay?.origin;
+  const author = origin?.caller ?? caller.actionCaller;
+  const surface = origin?.surface ?? caller.surface;
+  if (caller.authority === 'account_automation' || surface === 'agent' || surface === 'mcp'
+    || author?.kind === 'session' || author?.kind === 'workflowRun' || author?.kind === 'automationRun'
+    || caller.sessionInputSource || caller.causalPermissionAuthority || caller.rpcSessionAuthorization) {
+    return 'account_automation';
+  }
 }
 
 /** Mode is explicit before any binary opening or disclosure. Payloads use standard base64. */
@@ -77,19 +100,22 @@ const uploadIdentity = {
   artifactId: z.string().check(z.minLength(1)), blobId: z.string().check(z.uuid()), t: BinaryBlobContentKindV1Schema,
   sizeBytes: z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)),
 };
-const artifactUuid = z.string().check(z.uuid());
 /** Destination metadata stays small; file bytes use the finite-transfer chunk owner. */
 export const ArtifactBlobUploadInitV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('create'), ...uploadIdentity, artifactId: artifactUuid,
+  z.strictObject({ kind: z.literal('create'), ...uploadIdentity, artifactId: ArtifactCreateIdV1Schema,
     artifactKind: z.optional(ArtifactStoredKindV1Schema),
     header: z.string(), body: z.string(), dataEncryptionKey: z.string(),
     provenance: z.optional(z.nullable(z.string())), provenanceDataEncryptionKey: z.optional(z.nullable(z.string())) }),
   z.strictObject({ kind: z.literal('update'), ...uploadIdentity,
+    updateOperationId: z.optional(z.string().check(z.uuid())),
     artifactKind: z.optional(ArtifactStoredKindV1Schema),
     header: z.optional(z.string()), expectedHeaderVersion: z.optional(z.number().check(z.int(), z.nonnegative())),
     body: z.string(), expectedBodyVersion: z.number().check(z.int(), z.nonnegative()),
     provenance: z.optional(z.nullable(z.string())), provenanceDataEncryptionKey: z.optional(z.nullable(z.string())) }),
-  z.strictObject({ kind: z.literal('encryption-conversion'), ...uploadIdentity, artifactId: artifactUuid }),
+  z.strictObject({ kind: z.literal('encryption-conversion'), ...uploadIdentity, artifactId: ArtifactCreateIdV1Schema }),
+  z.strictObject({ ...CanvasEditAcceptTransportInputV1Schema.shape, kind: z.literal('canvas-proposal-accept'), ...uploadIdentity,
+    preparation: CanvasEditPreparationV1Schema }).check(z.refine(
+    input => input.artifactId === input.preparation.canvas.ref.artifactId, 'Blob destination must match the proposal preparation')),
 ]));
 export type ArtifactBlobUploadInitV1 = z.infer<typeof ArtifactBlobUploadInitV1Schema>;
 export const ArtifactBlobWriteV1Schema = lazyZodSchema(() => z.strictObject({

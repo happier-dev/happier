@@ -1,8 +1,11 @@
+import { createStore } from 'zustand/vanilla';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
+import { KeyboardShortcutLabelsContext } from '@/keyboard/shortcutLabels';
+import { Tooltip } from '../overlays/Tooltip';
 
 const { IconButton } = await import('./IconButton');
 
@@ -110,6 +113,22 @@ describe('IconButton', () => {
         expect(hitSlopAfterLayout(screen, 'icon-btn', 26)).toEqual({ top: 9, bottom: 9, left: 1, right: 3 });
     });
 
+    it('bounds only the sides it is given: a header control keeps its top or bottom to the room it has and takes the rest', async () => {
+        const screen = await renderScreen(
+            <IconButton
+                testID="icon-btn"
+                iconName="plus"
+                accessibilityLabel="Add"
+                size={28}
+                minimumInteractiveTargetSize={44}
+                interactiveTargetEdgesPx={{ top: 0, bottom: 2 }}
+                onPress={() => {}}
+            />,
+        );
+        // The bounded sides keep only the room they declared; the sides left open reach their half.
+        expect(hitSlopAfterLayout(screen, 'icon-btn', 28)).toEqual({ top: 0, bottom: 2, left: 8, right: 8 });
+    });
+
     it('paints hover, press and selection on the drawn square, never on the hit area', async () => {
         const screen = await renderScreen(
             <IconButton
@@ -136,6 +155,24 @@ describe('IconButton', () => {
         const hoveredSurface = flattenStyle(screen.findByTestId('icon-btn-surface')?.props.style);
         expect(hoveredSurface.width).toBe(24);
         expect(hoveredSurface.backgroundColor).toBeTruthy();
+    });
+
+    it('shows a toggle that is on through its selection, keeping its chrome glyph in the resting ink until engaged', async () => {
+        const { ChromeGlyph } = await import('@/components/ui/icons/chromeGlyphInk');
+        const screen = await renderScreen(
+            <IconButton testID="toggle" accessibilityLabel="Split" variant="plain" size={28} selected
+                icon={<ChromeGlyph name="square-split-horizontal" size={20} />} onPress={() => {}} />,
+        );
+        const glyphInk = () => screen.findAll(node => node.props.name === 'square-split-horizontal' && typeof node.props.color === 'string')[0]!.props;
+        const resting = glyphInk();
+        // On: the selected square says so; the glyph stays as quiet as every other chrome glyph at rest.
+        expect(resting.style).toEqual(expect.objectContaining({ opacity: expect.any(Number) }));
+        expect(flattenStyle(screen.findByTestId('toggle-surface')?.props.style).backgroundColor).toBeTruthy();
+        await act(async () => {
+            screen.findByTestId('toggle')?.props.onHoverIn?.({ nativeEvent: { pointerType: 'mouse' } });
+        });
+        // Hovered, it comes up to the full ink.
+        expect(glyphInk().color).not.toBe(resting.color);
     });
 
     it('keeps the outlined border and its resting fill on the visible surface', async () => {
@@ -338,6 +375,31 @@ describe('IconButton', () => {
             screen.findByTestId('icon-btn')?.props.onHoverOut?.();
         });
         expect(screen.findByTestId('icon-btn-tooltip')).toBeNull();
+    });
+
+    it('resolves both tooltip controls from the current binding and preserves unbound and disabled copy', async () => {
+        const content = (
+            <>
+                <IconButton testID="bound-action" iconName="copy" accessibilityLabel="Search" tooltip="Search"
+                    shortcutCommandId="commandPalette.open" onPress={() => {}} />
+                <IconButton testID="disabled-action" iconName="copy" accessibilityLabel="Search" tooltip="Search"
+                    shortcutCommandId="commandPalette.open" disabled disabledReason="Unavailable" onPress={() => {}} />
+                <Tooltip testID="bound-help" label="Search" shortcutCommandId="commandPalette.open"><React.Fragment /></Tooltip>
+                <Tooltip testID="unbound-help" label="Help" shortcutCommandId="mode.cycle"><React.Fragment /></Tooltip>
+            </>
+        );
+        const screen = await renderScreen(
+            <KeyboardShortcutLabelsContext.Provider value={createStore(() => ({ 'commandPalette.open': 'Ctrl+J' }))}>
+                {content}
+            </KeyboardShortcutLabelsContext.Provider>,
+        );
+        expect(screen.findByTestId('bound-help')?.props.accessibilityLabel).toBe('Search (Ctrl+J)');
+        expect(screen.findByTestId('unbound-help')?.props.accessibilityLabel).toBe('Help');
+        await act(async () => { screen.findByTestId('bound-action')?.props.onHoverIn?.(); });
+        expect(screen.getTextContent()).toContain('Search (Ctrl+J)');
+        await act(async () => { screen.findByTestId('disabled-action')?.props.onHoverIn?.(); });
+        expect(screen.getTextContent()).toContain('Unavailable');
+        expect(screen.getTextContent()).not.toContain('Unavailable (Ctrl+J)');
     });
 
     it('prefers the disabled reason over the tooltip while disabled', async () => {

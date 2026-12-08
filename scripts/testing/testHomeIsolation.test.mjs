@@ -6,7 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createVitest } from 'vitest/node';
 import { createTestTempDirectory } from './process/temporaryDirectories.mjs';
-import { assertTestHomePath, resolveTestHomeEnvironment } from './testHomeEnvironment.mjs';
+import { assertTestHomePath, createTestHomeEnvironment, resolveTestHomeEnvironment } from './testHomeEnvironment.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const configs = [
@@ -22,6 +22,71 @@ const configs = [
   'apps/ui/vitest.config.ts',
   'apps/server/vitest.ui.integration.config.ts',
 ];
+
+test('an isolated user Home can be the native process working directory', () => {
+  const home = createTestHomeEnvironment();
+  try {
+    assertTestHomePath(home.env.HOME, home.env.HAPPIER_TEST_HOME_ROOT);
+    const result = spawnSync(process.execPath, ['-e', 'process.stdout.write(process.cwd())'], {
+      cwd: home.env.HOME, env: { ...process.env, ...home.env }, encoding: 'utf8',
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(resolve(result.stdout), resolve(home.env.HOME));
+  } finally {
+    home.cleanup();
+  }
+});
+
+test('isolated native guests can promote and extract a compressed payload', { skip: process.platform === 'win32' }, () => {
+  const temporary = createTestTempDirectory('happier-native-payload-tools-');
+  const partial = join(temporary.root, 'payload.tar.gz.partial');
+  const archive = join(temporary.root, 'payload.tar.gz');
+  const destination = join(temporary.root, 'installed');
+  try {
+    writeFileSync(join(temporary.root, 'payload.txt'), 'native payload');
+    const packed = spawnSync('tar', ['-czf', partial, '-C', temporary.root, 'payload.txt'], { encoding: 'utf8' });
+    assert.ifError(packed.error);
+    assert.equal(packed.status, 0, packed.stderr);
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+      import assert from 'node:assert/strict';
+      import { mkdirSync, readFileSync } from 'node:fs';
+      import { spawnSync } from 'node:child_process';
+      import { installTestHomeEnvironment } from './scripts/testing/testHomeEnvironment.mjs';
+      const home = installTestHomeEnvironment({ isolateExecutables: true });
+      try {
+        mkdirSync(${JSON.stringify(destination)});
+        const delivered = spawnSync('/bin/sh', ['-c', 'mv "$1" "$2" && tar -xf "$2" -C "$3"',
+          'native-payload', ${JSON.stringify(partial)}, ${JSON.stringify(archive)}, ${JSON.stringify(destination)}], { encoding: 'utf8' });
+        assert.ifError(delivered.error);
+        assert.equal(delivered.status, 0, delivered.stderr);
+        assert.equal(readFileSync(${JSON.stringify(join(destination, 'payload.txt'))}, 'utf8'), 'native payload');
+      } finally { home.cleanup(); }
+    `], { cwd: repoRoot, encoding: 'utf8' });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+  } finally { temporary.cleanup(); }
+});
+
+test('executable isolation keeps only the disposable bin and Windows system directories', () => {
+  const systemRoot = process.env.SystemRoot ?? join(repoRoot, 'fixture-system-root');
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import { delimiter, join } from 'node:path';
+    import { installTestHomeEnvironment } from './scripts/testing/testHomeEnvironment.mjs';
+    const home = installTestHomeEnvironment({ isolateExecutables: true });
+    try {
+      const expected = [join(home.env.HAPPIER_TEST_HOME_ROOT, 'bin')];
+      if (process.platform === 'win32') {
+        const systemDirectory = join(process.env.SystemRoot, 'System32');
+        expected.push(systemDirectory, join(systemDirectory, 'WindowsPowerShell', 'v1.0'));
+      }
+      assert.deepEqual(process.env.PATH.split(delimiter), expected);
+    } finally { home.cleanup(); }
+  `], { cwd: repoRoot, encoding: 'utf8', env: { ...process.env, SystemRoot: systemRoot } });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+});
 
 test('package harnesses isolate even a configuration import before worker setup', async () => {
   const sentinel = createTestTempDirectory('happier-home-sentinel-');

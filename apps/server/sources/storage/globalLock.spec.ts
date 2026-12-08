@@ -51,6 +51,7 @@ describe("acquireGlobalLock", () => {
             where: {
                 key: "server.voice.provider-identity-backfill",
                 value: "lock-owner",
+                expiresAt: { gt: new Date("2026-07-10T10:00:30.000Z") },
             },
             data: {
                 expiresAt: new Date("2026-07-10T10:02:30.000Z"),

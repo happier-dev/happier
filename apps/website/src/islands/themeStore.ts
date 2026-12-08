@@ -117,6 +117,7 @@ export function setTheme(next: ThemeName): void {
     const root = document.documentElement;
     root.classList.toggle('dark', next === 'dark');
     root.classList.toggle('light', next === 'light');
+    root.dataset.theme = next;
     try {
         window.localStorage.setItem(STORAGE_KEY, next);
     } catch {
@@ -151,13 +152,4 @@ export function useTheme(): ThemeStoreValue {
     const theme = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
     const toggle = useCallback(() => toggleTheme(), []);
     return { theme, setTheme, toggle };
-}
-
-/**
- * Test seam. The store is module state, so a test that flips the theme leaks
- * into the next one; this is how a suite puts it back.
- */
-export function __resetThemeStoreForTests(): void {
-    snapshot = null;
-    listeners.clear();
 }

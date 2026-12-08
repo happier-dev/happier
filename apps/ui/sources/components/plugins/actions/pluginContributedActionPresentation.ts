@@ -1,6 +1,21 @@
 import type { IconName } from '@/components/ui/icons/Icon';
-import { ICON_REGISTRY } from '@/components/ui/icons/iconRegistry.generated';
+import { asIconName } from '@/components/ui/icons/asIconName';
 import { PLUGIN_UI_ICON_FALLBACK } from '@/components/plugins/surfaces/iconToken/resolvePluginUiIconToken';
+import type { PluginContributedActionDescriptor } from './pluginContributedActionController';
+
+/** Metadata ordering is shared by live Action presentation and the static placement catalog. */
+export function comparePluginContributedActionDescriptors(
+    left: Pick<PluginContributedActionDescriptor, 'priority' | 'qualifiedActionId'>,
+    right: Pick<PluginContributedActionDescriptor, 'priority' | 'qualifiedActionId'>,
+): number {
+    const priorityDifference = left.priority - right.priority;
+    if (priorityDifference !== 0) return priorityDifference;
+    return left.qualifiedActionId < right.qualifiedActionId
+        ? -1
+        : left.qualifiedActionId > right.qualifiedActionId
+            ? 1
+            : 0;
+}
 
 /**
  * Plugin Action metadata is an open Protocol slug, whereas the application
@@ -10,7 +25,5 @@ import { PLUGIN_UI_ICON_FALLBACK } from '@/components/plugins/surfaces/iconToken
 export function resolvePluginContributedActionIconName(
     icon: string | null | undefined,
 ): IconName {
-    return typeof icon === 'string' && Object.hasOwn(ICON_REGISTRY, icon)
-        ? icon as IconName
-        : PLUGIN_UI_ICON_FALLBACK;
+    return asIconName(icon) ?? PLUGIN_UI_ICON_FALLBACK;
 }

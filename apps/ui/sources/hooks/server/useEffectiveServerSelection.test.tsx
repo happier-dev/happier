@@ -25,6 +25,28 @@ beforeEach(async () => {
 afterEach(standardCleanup);
 
 describe('useResolvedActiveServerSelection', () => {
+    it('snapshots the same identity-qualified multi-Home defaults for a saved-space override', async () => {
+        const first = await harness.addHome({ name: 'A', serverUrl: 'https://spaces.a.example',
+            serverIdentityId: 'srv_spaces_a', accountId: 'account-a' });
+        const second = await harness.addHome({ name: 'B', serverUrl: 'https://spaces.b.example',
+            serverIdentityId: 'srv_spaces_b', accountId: 'account-b' });
+        const { updateEffectiveHomeViewState } = await import('@/sync/domains/server/selection/homeViewSelectionState');
+        await updateEffectiveHomeViewState(() => ({ version: 1,
+            groups: [{ id: 'both', name: 'Both', serverIds: [first, second] }], activeTargetKind: 'group', activeTargetId: 'both',
+        }), { scope: 'device' });
+        const { useResolvedActiveServerSelection } = await import('./useEffectiveServerSelection');
+        const hook = await renderHook(() => useResolvedActiveServerSelection());
+        await waitForHomeGovernance(() => expect(hook.getCurrent().allowedServerIds).toEqual(['srv_spaces_a', 'srv_spaces_b']));
+        const { readResolvedActiveServerSelection } = await import('@/sync/domains/server/selection/serverSelectionResolution');
+        const { settingsDefaults } = await import('@/sync/domains/settings/settings');
+        expect(readResolvedActiveServerSelection(settingsDefaults)).toEqual(hook.getCurrent());
+        const { readCollectionSpaceDefaultV1 } = await import('@/components/settings/session/collectionSpaceDefaults');
+        expect(readCollectionSpaceDefaultV1('sessionWork', settingsDefaults))
+            .toMatchObject({ id: 'my-work', entityKind: 'sessionWork', filter: {
+                homeServerIds: ['srv_spaces_a', 'srv_spaces_b'], scope: 'my_work', audiences: { include: [], exclude: [] },
+            } });
+    });
+
     it('retains only an unchanged Home view in its device namespace, and publishes changed content', async () => {
         const { loadHomeViewState, saveHomeViewState, resetServerProfilesRuntimeForTests } = await import('@/sync/domains/server/serverProfiles');
         // Exercise namespaced browser persistence, not the suite's native
@@ -112,5 +134,16 @@ describe('useEffectiveServerSelection', () => {
         await waitForHomeGovernance(() => expect(hook.getCurrent()).toEqual({
             enabled: false, serverIds: [home], presentation: 'grouped',
         }));
+    });
+    it('derives one selection for every mounted reader (a Session screen mounts hundreds of feature decisions)', async () => {
+        await harness.addHome({ name: 'A', serverUrl: 'https://shared.a.example', accountId: 'account-a' });
+        const { useEffectiveServerSelection, useResolvedActiveServerSelection } = await import('./useEffectiveServerSelection');
+        const readers = 20;
+        const hook = await renderHook(() => Array.from({ length: readers }, (_, index) => index % 2 === 0
+            ? useEffectiveServerSelection() : useResolvedActiveServerSelection()));
+        await waitForHomeGovernance(() => expect((hook.getCurrent()[0] as { serverIds: string[] }).serverIds).toHaveLength(1));
+        const current = hook.getCurrent();
+        expect(new Set(current.filter((_, index) => index % 2 === 0)).size).toBe(1);
+        expect(new Set(current.filter((_, index) => index % 2 === 1)).size).toBe(1);
     });
 });

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { parseConnectedAccountRequestAuthCapabilityDocument } from '@happier-dev/agents/request-auth';
@@ -7,8 +7,10 @@ import type { TrackedSession } from '../types';
 import { createConnectedAccountRequestAuthSubjectRegistry } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthSubjectRegistry';
 import { createConnectedAccountRequestAuthService } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthService';
 import { resolvePurposeTeamCredentialBindingIntentsFromHome } from '@/session/services/spawnConnectedServicesDefaults';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withRealForegroundAdmissionFixture } from './foregroundAdmission.testkit';
 import { createExternalConnectedAccountForegroundFixture } from './prepareForegroundAdmission.connectedServices.testkit';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 const nativeHomeLaunch: AgentConnectedAccountLaunchContributionV1 = {
   stateSharingDescriptor: {
@@ -26,13 +28,94 @@ const claimInput = {
 } as const;
 
 describe('foreground Connected Account custody through real authored Agent activation', () => {
+  it('resumes a retained qualified Account instead of refusing it or using the current default', async () => {
+    const service = { pluginId: 'acme.connected-account', localId: 'credential' } as const;
+    const account = createExternalConnectedAccountForegroundFixture({
+      service, materializationKinds: ['environment'],
+      launch: { environmentUses: [{ purpose: 'primary', environmentKey: 'ACME_TOKEN' }] },
+      materializeAccount: async ({ account: selected, request }) => {
+        if (request.kind !== 'environment') throw new Error('Unexpected Account materialization kind');
+        return { kind: 'environment', env: { ACME_TOKEN: selected.accountId } };
+      },
+    });
+    await withRealForegroundAdmissionFixture({ plugins: account.plugins, runtimeOptions: { connectedAccounts: account.owner } }, async fixture => {
+      const admitted = await fixture.prepare({
+        ...account.requestFor(fixture.runtime.registry), existingSessionId: 'retained-session',
+        connectedServices: { v: 2, bindingsByServiceId: {
+          'acme.connected-account/credential': { source: 'connected', profileId: 'retained-account' },
+        } },
+      }, { ...account.dependencies, connectedServicesMaterializationBaseDir: join(fixture.directory, 'materialized') });
+      expect(admitted.ok, admitted.ok ? undefined : admitted.error.code).toBe(true);
+      if (!admitted.ok) throw new Error(admitted.error.code);
+      const claimed = await admitted.prepared.claim({ ...claimInput, canonicalSessionId: 'retained-session' });
+      expect(claimed.ok, claimed.ok ? undefined : claimed.error.code).toBe(true);
+      if (!claimed.ok) throw new Error(claimed.error.code);
+      expect(claimed.environment.ACME_TOKEN).toBe('retained-account');
+      expect((await account.store.read()).bindings[0]?.target).toEqual(account.binding.target);
+      await admitted.prepared.cleanup();
+    });
+  });
+
+  it.each(['files', 'environment'] as const)('applies only the selected Account mode leaves through foreground claim (%s)', async mode => {
+    const selectedAuth = new Uint8Array([0, 255, 17, 99]);
+    const account = createExternalConnectedAccountForegroundFixture({
+      service: { pluginId: 'acme.connected-account', localId: 'credential' },
+      materializationKinds: ['files', 'environment'],
+      launch: {
+        ...nativeHomeLaunch,
+        environmentUses: [{ purpose: 'primary', environmentKey: 'ACME_TOKEN' }],
+        environmentUnsetUses: [
+          { purpose: 'primary', environmentKey: 'ACME_NATIVE_TOKEN' },
+          { purpose: 'primary', environmentKey: 'ACME_TOKEN' },
+        ],
+      },
+      materializeAccount: async ({ request }) => {
+        if (request.kind === 'environment') return { kind: 'environment', env: mode === 'environment' ? { ACME_TOKEN: 'selected-account-key' } : {} };
+        if (request.kind === 'files') return { kind: 'files', files: mode === 'files' ? { 'auth.json': selectedAuth } : {} };
+        throw new Error('Unexpected Account materialization kind');
+      },
+    });
+    const environment = createEnvKeyScope(['ACME_TOKEN']);
+    environment.patch({ ACME_TOKEN: 'ambient-account-key' });
+    try {
+      await withRealForegroundAdmissionFixture({ plugins: account.plugins, runtimeOptions: { connectedAccounts: account.owner } }, async fixture => {
+        const admitted = await fixture.prepare(account.requestFor(fixture.runtime.registry), {
+          ...account.dependencies, connectedServicesMaterializationBaseDir: join(fixture.directory, 'materialized'),
+        });
+        expect(admitted.ok).toBe(true);
+        if (!admitted.ok) throw new Error(admitted.error.code);
+        const claimed = await admitted.prepared.claim(claimInput);
+        expect(claimed.ok, claimed.ok ? undefined : claimed.error.code).toBe(true);
+        if (!claimed.ok) throw new Error(claimed.error.code);
+        expect(claimed.unsetEnvironmentVariableNames).toContain('ACME_NATIVE_TOKEN');
+        if (mode === 'files') {
+          expect(claimed.environment.ACME_TOKEN).toBeUndefined();
+          expect(claimed.unsetEnvironmentVariableNames).toContain('ACME_TOKEN');
+          await expect(readFile(join(claimed.environment.ACME_NATIVE_HOME!, 'auth.json'))).resolves.toEqual(Buffer.from(selectedAuth));
+        } else {
+          expect(claimed.environment.ACME_TOKEN).toBe('selected-account-key');
+          expect(claimed.unsetEnvironmentVariableNames).not.toContain('ACME_TOKEN');
+          expect(claimed.environment.ACME_NATIVE_HOME).toBeUndefined();
+        }
+        await admitted.prepared.cleanup();
+      });
+    } finally {
+      environment.restore();
+    }
+  });
+
   it.each([
-    { label: 'a novel service', service: { pluginId: 'acme.connected-account', localId: 'credential' } },
-    { label: 'a legacy-mapped service', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } },
-  ] as const)('activates an external Agent request-auth capability for $label without host-issued compatibility provenance', async ({ service }) => {
-    const revision = 'csr_0123456789ABCDEFGHJKMNPQRS';
+    { label: 'a novel service', service: { pluginId: 'acme.connected-account', localId: 'credential' }, retainedAccount: false },
+    { label: 'a legacy-mapped service', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, retainedAccount: false },
+    { label: 'an explicit qualified Account on a legacy-mapped service', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, retainedAccount: true },
+  ] as const)('activates an external Agent request-auth capability for $label without host-issued compatibility provenance', async ({ service, retainedAccount }) => {
+    let revision = 'csr_0123456789ABCDEFGHJKMNPQRS';
+    let displayName = 'Selected Account';
     const account = createExternalConnectedAccountForegroundFixture({
       service, materializationKinds: ['httpHeaders'],
+      resolveTarget: async target => target.kind === 'account'
+        ? { displayName, account: target.account }
+        : null,
       launch: { requestAuthUses: [{ purpose: 'primary', materialization: { kind: 'httpHeaders', origin: 'https://api.example.test', headerNames: ['authorization'] } }] },
       resolveCredentialRevision: async () => revision,
       // The opaque Account materializer is a system boundary. Real purpose
@@ -45,7 +128,12 @@ describe('foreground Connected Account custody through real authored Agent activ
     });
     await withRealForegroundAdmissionFixture({ plugins: account.plugins, runtimeOptions: { connectedAccounts: account.owner } }, async (fixture) => {
       const registry = createConnectedAccountRequestAuthSubjectRegistry();
-      const admitted = await fixture.prepare(account.requestFor(fixture.runtime.registry), {
+      const admitted = await fixture.prepare({
+        ...account.requestFor(fixture.runtime.registry),
+        ...(retainedAccount ? { connectedServices: { v: 2 as const, bindingsByServiceId: {
+          [service.pluginId + '/' + service.localId]: { source: 'connected' as const, profileId: 'selected-account' },
+        } } } : {}),
+      }, {
         ...account.dependencies, connectedServicesMaterializationBaseDir: join(fixture.directory, 'materialized'),
         connectedAccountRequestAuthRegistry: registry, resolveConnectedAccountRequestAuthHttpPort: () => 43123,
       });
@@ -68,17 +156,28 @@ describe('foreground Connected Account custody through real authored Agent activ
         resolveCurrentBinding: async ({ subject, binding }) => await account.owner.resolveCurrentRequestAuthBinding({
           subjectId: subject.subjectId, binding, signal: new AbortController().signal,
         }),
-        materializeBearer: async ({ subject, binding, resolved, materialization }) => await account.owner.materializeRequestAuthBearer({
+        materializeHeaders: async ({ subject, binding, resolved, materialization }) => await account.owner.materializeRequestAuthBearer({
           subjectId: subject.subjectId, binding, resolved, materialization, signal: new AbortController().signal,
         }),
         refreshAfterAuthFailure: async () => { throw new Error('No external auth failure occurred'); },
         reportQuotaFailure: async () => { throw new Error('No external quota failure occurred'); },
       });
       expect(JSON.stringify(claimed)).not.toContain(revision);
+      await expect(broker.lookupRequestAuth({ subject, purpose: account.purpose })).resolves.toMatchObject({ headers: { authorization: 'Bearer ' + (`selected-account-${revision}`) }, facts: {}, credentialContext: { account: { service, accountId: 'selected-account' }, credentialRevision: revision } });
+      displayName = 'Renamed Account';
+      await account.store.update(value => value);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      await expect(stat(capabilityPath!)).resolves.toBeDefined();
+      expect(registry.authenticate(capability.capability)).toMatchObject({ subjectId: subject.subjectId });
       await expect(broker.lookupRequestAuth({ subject, purpose: account.purpose })).resolves.toMatchObject({
-        accessToken: `selected-account-${revision}`,
-        credentialContext: { account: { service, accountId: 'selected-account' }, credentialRevision: revision },
+        headers: { authorization: `Bearer selected-account-${revision}` },
       });
+
+      revision = 'csr_1123456789ABCDEFGHJKMNPQRS';
+      await account.store.update(value => value);
+      await vi.waitFor(() => expect(registry.authenticate(capability.capability)).toBeNull());
+      await expect(stat(capabilityPath!)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(broker.lookupRequestAuth({ subject, purpose: account.purpose })).rejects.toMatchObject({ code: 'request_auth_not_active' });
       await admitted.prepared.cleanup();
       expect(registry.authenticate(capability.capability)).toBeNull();
       await expect(stat(capabilityPath!)).rejects.toMatchObject({ code: 'ENOENT' });
@@ -200,19 +299,19 @@ describe('foreground Connected Account custody through real authored Agent activ
         nativeHomeRoot: await realpath(targetRoot!),
         entries: [{ entryPath: 'projects', sourceEntryRoot: await realpath(join(sourceRoot, 'projects')), materializedEntryPath: join(await realpath(targetRoot!), 'projects') }],
       });
-      const { writeSessionMarker, readSessionMarkerForPid, clearSessionMarkerAgentRuntimeDaemonServicePromotionIfOwned } = await import('../sessionRegistry');
+      const { writeSessionMarker, readSessionMarker, clearSessionMarkerAgentRuntimeDaemonServicePromotionIfOwned } = await import('../sessionRegistry');
       const { configuration } = await import('@/configuration');
       const { promoteForegroundDaemonServiceAuthority } = await import('./promoteForegroundDaemonServiceAuthority');
       const { buildTrackedSessionFromMarker } = await import('../sessions/trackedSessionFromMarker');
-      const tracked: TrackedSession = { startedBy: 'terminal', pid: fixture.foregroundPid,
+      const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(fixture.foregroundPid), startedBy: 'terminal', pid: fixture.foregroundPid,
         happySessionId: claimInput.canonicalSessionId,
         processStartTimeMs: claimed.authority.runner.processStartTimeMs,
         processCommandHash: claimed.authority.runner.processCommandHash };
-      await writeSessionMarker({ pid: tracked.pid, happySessionId: claimInput.canonicalSessionId, startedBy: 'terminal',
+      await writeSessionMarker({ trackingKey: tracked.trackingKey, pid: tracked.pid, happySessionId: claimInput.canonicalSessionId, startedBy: 'terminal',
         processStartTimeMs: tracked.processStartTimeMs, processCommandHash: tracked.processCommandHash });
       expect(await promoteForegroundDaemonServiceAuthority({
         happyHomeDir: fixture.home, publicReleaseRing: configuration.publicReleaseRing,
-        trackedSessions: new Map([[tracked.pid, tracked]]), canonicalSessionId: claimInput.canonicalSessionId,
+        trackedSessions: new Map([[tracked.trackingKey, tracked]]), canonicalSessionId: claimInput.canonicalSessionId,
         foregroundPid: tracked.pid, authorityFilePath: admitted.prepared.authorization.authorityFilePath,
         retainedAgent: claimed.authority.retainedAgent, runner: claimed.authority.runner,
         runnerManagedDependencyRetentionV1: claimed.authority.runnerManagedDependencyRetentionV1,
@@ -220,19 +319,19 @@ describe('foreground Connected Account custody through real authored Agent activ
         materializedStateObservationBinding: claimed.materializedStateObservationBinding,
       })).toBe(true);
       expect(tracked.materializedStateObservationBinding).toBe(claimed.materializedStateObservationBinding);
-      const promotedMarker = await readSessionMarkerForPid(tracked.pid);
+      const promotedMarker = await readSessionMarker(tracked.trackingKey);
       expect(promotedMarker?.materializedStateObservationBinding).toEqual(claimed.materializedStateObservationBinding);
       expect(buildTrackedSessionFromMarker({ marker: promotedMarker!, startedByFallback: 'reattached' }).materializedStateObservationBinding)
         .toEqual(claimed.materializedStateObservationBinding);
       // The existing partial-promotion retirement path can omit source custody
       // when retained-dependency publication did not finish.
       expect(await clearSessionMarkerAgentRuntimeDaemonServicePromotionIfOwned({
-        pid: tracked.pid, sessionId: claimInput.canonicalSessionId,
+        trackingKey: tracked.trackingKey, pid: tracked.pid, sessionId: claimInput.canonicalSessionId,
         processStartTimeMs: claimed.authority.runner.processStartTimeMs,
         processCommandHash: claimed.authority.runner.processCommandHash,
         authorityFilePath: admitted.prepared.authorization.authorityFilePath,
       })).toBe(true);
-      expect(await readSessionMarkerForPid(tracked.pid)).not.toHaveProperty('materializedStateObservationBinding');
+      expect(await readSessionMarker(tracked.trackingKey)).not.toHaveProperty('materializedStateObservationBinding');
       await expect(readFile(join(targetRoot!, 'auth.json'))).resolves.toEqual(Buffer.from(selectedAuth));
       await expect(readFile(join(targetRoot!, 'config.toml'), 'utf8')).resolves.toBe('profile-source\n');
       await expect(readFile(join(sourceRoot, 'auth.json'))).resolves.toEqual(Buffer.from(persistentAuth));
@@ -263,10 +362,10 @@ describe('foreground Connected Account custody through real authored Agent activ
     });
   });
 
-  it('refuses external catalog Agents on the released service-keyed ingress instead of issuing compatibility provenance', async () => {
+  it('refuses an explicit Account outside an external Agent declared services', async () => {
     const account = createExternalConnectedAccountForegroundFixture({
-      service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, materializationKinds: ['files'],
-      materializeAccount: async () => { throw new Error('Refused service-keyed launch must not open Account material'); },
+      service: { pluginId: 'acme.connected-account', localId: 'credential' }, materializationKinds: ['files'],
+      materializeAccount: async () => { throw new Error('Undeclared service must not open Account material'); },
     });
     await withRealForegroundAdmissionFixture({ plugins: account.plugins, runtimeOptions: { connectedAccounts: account.owner } }, async (fixture) => {
       await expect(fixture.prepare({ ...account.requestFor(fixture.runtime.registry), connectedServices: {

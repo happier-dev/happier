@@ -44,7 +44,7 @@ function writeFinalCanonicalLayoutFixtures(rootDir: string): void {
   writeRepoFile(rootDir, 'apps/cli/src/agent/permissions/permissionRequestCoordinator.ts', '');
   writeRepoFile(rootDir, 'apps/cli/src/capabilities/systemTasks/liveSystemTasksRunner.ts', '');
   writeRepoFile(rootDir, 'apps/cli/src/capabilities/registry/toolSystemTasks.ts', '');
-  writeRepoFile(rootDir, 'packages/protocol/src/runtime/events/v1.ts', '');
+  writeRepoFile(rootDir, 'packages/protocol/src/runtime/agentSessionV1.ts', '');
 }
 
 function writeProviderSettingsSingleOwnerFixtures(rootDir: string): void {

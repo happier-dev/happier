@@ -8,9 +8,10 @@ import type { KeepAwake } from '@/integrations/keepAwake';
 import { waitForChangeOrDeadline } from '../lifecycle/waitForChangeOrDeadline';
 
 import { createActivityLog, type ActivityLog } from './activityLog';
+import type { GuardSessionHost } from './guardPlanner';
 import { createGuardRuntime, type GuardPolicyWork, type GuardRuntimeInput } from './guardRuntime';
 import { createGuardStatePublication, type GuardStatePublication } from './guardStatePublication';
-import { createGuardWatch, type GuardWatchInput } from './view/guardWatch';
+import { createGuardWatch, type GuardWatchInput, type GuardViewRequester } from './view/guardWatch';
 
 export type DaemonGuardPolicyWork = GuardPolicyWork & Readonly<{
     refreshOnTick?(): void;
@@ -20,13 +21,14 @@ export type DaemonGuardPolicyWork = GuardPolicyWork & Readonly<{
 
 export type DaemonGuardInput = Readonly<{
     activeServerDir: string;
-    policy: Pick<MachineResourcesPolicyRuntime, 'read' | 'subscribe'>;
+    policy: Pick<MachineResourcesPolicyRuntime, 'read' | 'subscribe' | 'subscribeKey'>;
     sampler: MachineVitalsSampler;
     keepAwake: Pick<KeepAwake, 'read' | 'subscribe'>;
     summary: Pick<MachineResourceSummary, 'setGuardState' | 'reportAutomaticAction'>;
     ownership: GuardWatchInput['ownership'];
     inventory: Pick<ManagedActivityInventory, 'subscribeFacts'>;
     readFacts: GuardWatchInput['readFacts'];
+    readIdleSessionHost?(signal: AbortSignal): Promise<GuardSessionHost | undefined>;
     readLeftBehind: GuardWatchInput['readLeftBehind'];
     readTarget: GuardWatchInput['readTarget'];
     readManagedRetentionRef?: GuardWatchInput['readManagedRetentionRef'];
@@ -46,6 +48,8 @@ export type DaemonGuard = Readonly<{
     runtime: ReturnType<typeof createGuardRuntime>;
     watch: ReturnType<typeof createGuardWatch>;
     state: GuardStatePublication;
+    keepRunning(request: Readonly<{ sessionId?: string }>, requester: GuardViewRequester,
+        signal?: AbortSignal): Promise<Readonly<{ status: 'kept' | 'not_pending' }>>;
     refreshOnTick(): void;
     subscribeInvalidation(listener: () => void): () => void;
     stop(): Promise<void>;
@@ -96,14 +100,18 @@ export async function createDaemonGuard(input: DaemonGuardInput): Promise<Daemon
                 listener();
             });
         }, subscribe: subscribeFacts, policyWork,
-        readFacts: async runtimeSignal => {
+        readFacts: async (runtimeSignal, scope) => {
             const signal = runtimeSignal ?? lifetime.signal;
             let facts: Awaited<ReturnType<DaemonGuardInput['readFacts']>> | undefined;
             // Retire only this reader; incumbent ownership/inventory publishers remain live.
             await waitForChangeOrDeadline({ signal, waitForChange: async () => {
                 const ownership = await input.ownership.readOwners({ freshness: 'fresh' });
                 signal.throwIfAborted();
-                facts = await input.readFacts(ownership, signal);
+                const [observed, sessionHost] = await Promise.all([
+                    input.readFacts(ownership, signal, scope),
+                    ownership.status === 'ok' && readPolicy().memoryGuard.enabled ? input.readIdleSessionHost?.(signal) : undefined,
+                ]);
+                facts = sessionHost ? { ...observed, sessionHost } : observed;
             } });
             signal.throwIfAborted();
             if (!facts) throw new Error('Guard fact read did not complete');
@@ -140,6 +148,13 @@ export async function createDaemonGuard(input: DaemonGuardInput): Promise<Daemon
     input.signal?.addEventListener('abort', onAbort, { once: true });
     if (input.signal?.aborted) await stop();
     return { activityLog, runtime, watch, state, subscribeInvalidation, stop,
+        async keepRunning(request, requester, signal) {
+            if (signal?.aborted) return { status: 'not_pending' };
+            if (!request.sessionId) return { status: 'not_pending' };
+            if (!requester.isCustodian && !(await watch.readView(requester, signal)).idle
+                .some(row => row.sessionRef === request.sessionId)) return { status: 'not_pending' };
+            return { status: await runtime.keepRunning(request.sessionId) };
+        },
         refreshOnTick() {
             if (lifetime.signal.aborted) return;
             state.refresh();

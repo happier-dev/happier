@@ -1,15 +1,20 @@
 import * as React from 'react';
+import { t } from '@/text';
 import { act, type ReactTestInstance } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-    decodePlainArtifactStoredContent,
-    machinePoolActionEndpointPathV1,
+    machinePoolActionEndpointPathV1} from '@happier-dev/protocol/machines/pools/actionsV1';
+import {
+    MachinePoolListOutputV1Schema,
+    MachinePoolPrivateLabelProjectionV1Schema,
     type MachinePoolViewV1,
-} from '@happier-dev/protocol';
-import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceDiscoveryPageV1Schema } from '@happier-dev/protocol/teams';
+} from '@happier-dev/protocol/machines/pools/v1';
+import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceDiscoveryPageV1Schema, TeamCredentialResourceUpdateInputV1Schema } from '@happier-dev/protocol/teams';
+import { PrivateLabelStoredV1Schema } from '@happier-dev/protocol/crypto/privateLabelV1';
+import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, PrivateLabelRecipientCensusResponseV1Schema } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 
 import { collectRenderedTestIds, createDeferred, renderScreen, standardCleanup, teamCapabilitiesFixture, teamCredentialResourceFixture, teamCredentialSourceCandidateFixture, teamCredentialViewerFixture, teamSummaryFixture } from '@/dev/testkit';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import {
     applyTeamCredentialResource,
     applyTeamCredentialResourcesPage,
@@ -21,12 +26,19 @@ import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelp
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const routerBack = vi.hoisted(() => vi.fn());
+const routerPush = vi.hoisted(() => vi.fn());
+const modalConfirm = vi.hoisted(() => vi.fn<typeof import('@/modal')['Modal']['confirm']>(async () => true));
 installSettingsViewCommonModuleMocks({
     router: async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
-        router: { back: routerBack },
+        router: { back: routerBack, push: routerPush },
     }).module,
     storage: 'real',
     text: async () => vi.importActual<typeof import('@/text')>('@/text'),
+    modal: async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({
+        spies: {
+            confirm: modalConfirm,
+        },
+    }).module,
 });
 
 const harness = createHomeGovernanceHarness();
@@ -46,8 +58,12 @@ const TEAM_GET_PATH = '/v1/teams/get';
 const CREDENTIALS_LIST_PATH = '/v1/teams/credential-resources/list';
 const CREDENTIAL_GET_PATH = '/v1/teams/credential-resources/get';
 const CREDENTIAL_UPDATE_PATH = '/v1/teams/credential-resources/update';
+const REQUEST_POLICY_SUPPORT_PATH = '/v1/teams/credential-resources/request-policy-support/get';
 const LIMITS_LIST_PATH = '/v1/teams/credential-resources/limits/list';
 const ARTIFACT_CREATE_PATH = '/v1/artifacts';
+const developmentPoolName = MachinePoolPrivateLabelProjectionV1Schema.parse({
+    kind: 'available', label: { content: { t: 'plain', v: 'Development' }, recipientEnvelope: null },
+});
 
 function poolView(id: string, name: string, connectedCount: number): MachinePoolViewV1 {
     return {
@@ -64,18 +80,8 @@ function poolView(id: string, name: string, connectedCount: number): MachinePool
     };
 }
 
-function approvalRequestFromLastArtifact(): Readonly<Record<string, unknown>> {
-    const request = harness.requestsFor(ARTIFACT_CREATE_PATH).at(-1)?.input;
-    if (!request || typeof request !== 'object' || Array.isArray(request)) throw new Error('approval_artifact_request_missing');
-    const body = (request as { body?: unknown }).body;
-    if (typeof body !== 'string') throw new Error('approval_artifact_body_missing');
-    const decoded = decodePlainArtifactStoredContent(body);
-    if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) throw new Error('approval_artifact_envelope_invalid');
-    const raw = (decoded as { body?: unknown }).body;
-    if (typeof raw !== 'string') throw new Error('approval_artifact_payload_missing');
-    const parsed: unknown = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('approval_request_invalid');
-    return parsed as Readonly<Record<string, unknown>>;
+function lastCredentialUpdateInput() {
+    return TeamCredentialResourceUpdateInputV1Schema.parse(harness.requestsFor(CREDENTIAL_UPDATE_PATH).at(-1)?.input);
 }
 
 function findDeclaredRow(
@@ -165,6 +171,8 @@ async function renderEditor(params?: Readonly<{
     /** The focused administration routes render exactly one section. */
     section?: 'access' | 'request_policy' | 'limits';
     sourceReadFails?: boolean;
+    limitsRefusal?: Readonly<{ status: number; error: string }>;
+    requestPolicySupportUnavailable?: boolean;
     resourceOverrides?: Parameters<typeof teamCredentialResourceFixture>[0];
 }>) {
     const serverId = await harness.addHome({
@@ -176,6 +184,9 @@ async function renderEditor(params?: Readonly<{
         machinePoolsEnabled: params?.poolsEnabled !== false,
     });
     await harness.selectHomes([serverId]);
+    harness.answer(serverId, '/v1/account/private-labels/recipient-census', {
+        body: PrivateLabelRecipientCensusResponseV1Schema.parse({ contentEncryptionMode: 'plain', recipients: [] }),
+    });
     administrationTarget.controller.setMachines([
         { machineId: 'machine-exact', displayName: 'Ada’s Mac mini', serverId, serverIdentityId: 'identity-home-a', serverLabel: 'Home A' },
         { machineId: 'machine-offline', displayName: 'Travel laptop', availability: 'offline', serverId, serverIdentityId: 'identity-home-a', serverLabel: 'Home A' },
@@ -209,18 +220,18 @@ async function renderEditor(params?: Readonly<{
             ],
             selectedPool: params?.placement === 'pool' ? {
                 poolId: firstPoolId,
-                displayName: 'Development',
+                displayName: developmentPoolName,
                 availability: 'unavailable',
                 availableMachineCount: 0,
             } : null,
             eligiblePools: [{
                 poolId: firstPoolId,
-                displayName: 'Development',
+                displayName: developmentPoolName,
                 availability: 'unavailable',
                 availableMachineCount: 0,
             }, {
                 poolId: secondPoolId,
-                displayName: 'Development',
+                displayName: developmentPoolName,
                 availability: 'not_verified',
                 availableMachineCount: null,
             }],
@@ -234,8 +245,16 @@ async function renderEditor(params?: Readonly<{
         },
     });
     harness.answer(serverId, CREDENTIAL_GET_PATH, { body: resource });
+    harness.answer(serverId, CREDENTIAL_UPDATE_PATH, { body: { resourceId: resource.id, revision: resource.revision + 1 } });
+    if (params?.requestPolicySupportUnavailable) {
+        harness.answer(serverId, REQUEST_POLICY_SUPPORT_PATH, {
+            body: { status: 'unavailable', reason: 'source_unavailable' },
+        });
+    }
     harness.answer(serverId, TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, { body: TeamCredentialResourceDiscoveryPageV1Schema.parse({ resources: [], nextCursor: null, failures: [] }) });
-    harness.answer(serverId, LIMITS_LIST_PATH, { body: { limits: [], nextCursor: null } });
+    harness.answer(serverId, LIMITS_LIST_PATH, params?.limitsRefusal
+        ? { status: params.limitsRefusal.status, body: { error: params.limitsRefusal.error } }
+        : { body: { limits: [], nextCursor: null } });
     if (params?.sourceReadFails) {
         harness.answer(serverId, '/v1/teams/credential-resources/sources/list', { status: 503 });
     }
@@ -268,10 +287,20 @@ async function renderEditor(params?: Readonly<{
             {...(params?.section ? { section: params.section } : {})}
         />,
     );
-    await vi.waitFor(() => expect(collectRenderedTestIds(screen.tree.toJSON()), JSON.stringify({
+    if (params?.limitsRefusal) return { screen, firstPoolId, secondPoolId, resource, serverId };
+    await waitForHomeGovernance(() => expect(collectRenderedTestIds(screen.tree.toJSON()), JSON.stringify({
         text: screen.getTextContent(), requests: harness.requests.map(request => request.path),
     }))
         .toContain('team-credential-edit-save'));
+    if (params?.sourceOwner !== false && params?.poolsEnabled !== false && !params?.section
+        && resource.brokerPresentation.eligiblePools.length > 0) {
+        await vi.waitFor(() => {
+            for (const pool of resource.brokerPresentation.eligiblePools) {
+                expect(findDeclaredRow(screen,
+                    `team-credential-edit-broker:machine_pool:${pool.poolId}`)).not.toBeNull();
+            }
+        });
+    }
     return { screen, firstPoolId, secondPoolId, resource, serverId };
 }
 
@@ -285,6 +314,7 @@ beforeEach(async () => {
     await harness.reset();
     await harness.selectHomes([]);
     routerBack.mockReset();
+    modalConfirm.mockReset().mockResolvedValue(true);
 });
 
 afterEach(() => {
@@ -292,7 +322,16 @@ afterEach(() => {
 });
 
 describe('TeamCredentialEditScreen broker placement', () => {
-    it.each(['succeeded', 'unreachable', 'not_visible'] as const)('waits for the exact administration read when a recipient catalog row arrives first (%s)', async (outcome) => {
+    it('saves the sharer’s choice to hide remaining quota through the share update Action', async () => {
+        const { screen } = await renderEditor({ resourceOverrides: { quotaVisible: true } });
+        await screen.pressByTestIdAsync('team-credential-edit-quota-visible');
+        await screen.pressByTestIdAsync('team-credential-edit-save');
+        await vi.waitFor(() => expect(harness.requestsFor(CREDENTIAL_UPDATE_PATH)).toHaveLength(1));
+        expect(lastCredentialUpdateInput()).toMatchObject({ resourceId: 'resource-1', expectedRevision: 3, quotaVisible: false });
+        expect(lastCredentialUpdateInput()).not.toHaveProperty('replacement');
+    });
+
+    it.each(['succeeded', 'unreachable', 'not_visible'] as const)('waits for the exact administration read without requesting the recipient catalog (%s)', async (outcome) => {
         const serverId = await harness.addHome({
             name: 'Home A', serverUrl: 'https://recipient-editor.test', accountId: 'account-maya',
             teamsEnabled: true, credentialResourcesEnabled: true,
@@ -308,22 +347,13 @@ describe('TeamCredentialEditScreen broker placement', () => {
         });
         const exactRead = createDeferred<{ status?: number; body: typeof resource | { error: string } }>();
         harness.answer(serverId, CREDENTIAL_GET_PATH, { select: () => exactRead.promise });
-        harness.answer(serverId, TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, { body: TeamCredentialResourceDiscoveryPageV1Schema.parse({ nextCursor: null, failures: [], resources: [{
-            id: resource.id, teamId: resource.teamId, displayName: resource.displayName,
-            resourceRevision: resource.revision, sourcePresentation: resource.sourcePresentation,
-            readiness: resource.readiness, recoveryAction: resource.recoveryAction,
-            mayBroker: true, mayReceiveDirect: false, directMaterialState: 'never_delivered',
-            sessionUsePolicy: resource.sessionUsePolicy, providerModels: [], connectedServiceSelections: [],
-        }] }) });
         harness.answer(serverId, LIMITS_LIST_PATH, { body: { limits: [], nextCursor: null } });
-        const { getTeamCredentialResourceCatalogSnapshot } = await import('@/sync/store/teams/teamsSnapshots');
         const { TeamCredentialEditScreen } = await import('./TeamCredentialEditScreen');
         const screen = await renderScreen(
             <TeamCredentialEditScreen serverId={serverId} teamId="team-1" resourceId={resource.id} />,
         );
-        await vi.waitFor(() => expect(getTeamCredentialResourceCatalogSnapshot(
-            { serverId, accountId: 'account-maya' }, { serverId, teamId: 'team-1' },
-        )?.status).toBe('ready'));
+        await vi.waitFor(() => expect(harness.requestsFor(CREDENTIAL_GET_PATH)).toHaveLength(1));
+        expect(harness.requestsFor(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1)).toHaveLength(0);
 
         expect(screen.findByTestId('team-credential-edit-unavailable')).toBeNull();
         expect(screen.findByTestId('team-credential-edit-loading')).not.toBeNull();
@@ -343,9 +373,110 @@ describe('TeamCredentialEditScreen broker placement', () => {
         } else {
             await act(async () => exactRead.resolve({ body: resource }));
         }
-        await vi.waitFor(() => expect(screen.findByTestId('team-credential-edit-name')?.props.value).toBe(resource.displayName));
+        await vi.waitFor(() => expect(screen.findByTestId('team-credential-edit-name')?.props.value).toBe('Claude Enterprise'));
         expect(screen.findByTestId('team-credential-edit-unavailable')).toBeNull();
         expect(screen.root.findAllByType('MachineAdministrationTargetSelector')).toHaveLength(0);
+    });
+
+    it.each([
+        { status: 400, error: 'invalid_limit', message: 'teams.credentials.errors.invalidResourceRead' },
+        { status: 400, error: 'token_limit_unavailable', message: 'teams.credentials.limits.tokenReadUnavailable' },
+        { status: 400, error: 'cost_limit_unavailable', message: 'teams.credentials.limits.costReadUnavailable' },
+        { status: 404, error: 'not_found_or_not_visible', message: 'teams.credentials.detail.notFound' },
+        { status: 403, error: 'team_authentication_required', message: 'teams.credentials.errors.teamAuthenticationRequired', recovery: 'sign-in' },
+        { status: 503, error: 'team_authentication_policy_unavailable', message: 'teams.credentials.externalApi.authenticationUnavailable' },
+        { status: 503, error: 'feature_disabled', message: 'teams.credentials.errors.featureDisabled' },
+        { status: 503, error: 'temporarily_unavailable', message: 'teams.errors.loadFailed', recovery: 'retry' },
+    ] as const)('shows the saved limits refusal $error and only its recovery', async (scenario) => {
+        routerPush.mockClear();
+        const { screen, serverId } = await renderEditor({ section: 'limits', limitsRefusal: scenario });
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t(scenario.message)));
+        const recovery = 'recovery' in scenario ? scenario.recovery : null;
+        expect(screen.findByTestId('team-credential-edit-limits-retry') !== null).toBe(recovery === 'retry');
+        expect(screen.findByTestId('team-credential-edit-limits-sign-in') !== null).toBe(recovery === 'sign-in');
+        if (recovery === 'sign-in') {
+            await screen.pressByTestIdAsync('team-credential-edit-limits-sign-in');
+            expect(routerPush).toHaveBeenCalledWith(expect.stringContaining(`/teams/team-1/sign-in?serverId=${serverId}`));
+        }
+        if (recovery === 'retry') {
+            harness.answer(serverId, LIMITS_LIST_PATH, { body: { limits: [], nextCursor: null } });
+            await screen.pressByTestIdAsync('team-credential-edit-limits-retry');
+            await waitForHomeGovernance(() => expect(screen.findByTestId('team-credential-edit-save')).not.toBeNull());
+        }
+    });
+
+    it.each([
+        { confirmed: false, ask: false },
+        { confirmed: true, ask: false },
+        { confirmed: false, ask: true },
+        { confirmed: true, ask: true },
+    ])('uses one completed native source confirmation without asking twice ($confirmed/$ask)', async ({ confirmed, ask }) => {
+        const { screen, serverId, resource } = await renderEditor({ sourceReadFails: true,
+            approvalRequired: ask,
+            resourceOverrides: { deliveryPolicy: { preferredAllowedModes: ['vendor-native'] } },
+        });
+        const source = teamCredentialSourceCandidateFixture().source;
+        expect(source.kind).toBe('connected_pool');
+        if (source.kind !== 'connected_pool') throw new Error('pool_fixture_required');
+        const candidate = teamCredentialSourceCandidateFixture({ label: 'Replacement key',
+            source: { ...source, poolIncarnation: 'replacement-source' },
+        });
+        harness.answer(serverId, '/v1/teams/credential-resources/sources/list', {
+            body: { candidates: [candidate], supportedKinds: ['connected_pool'], brokerPresentation: resource.brokerPresentation },
+        });
+        await screen.pressByTestIdAsync('team-credential-edit-source-retry');
+        await vi.waitFor(() => expect(findDeclaredRow(screen, 'team-credential-create-source')?.props.disabled).toBe(false));
+        const originalLabel = findDeclaredRow(screen, 'team-credential-create-source')?.props.detail;
+        await screen.pressByTestIdAsync('team-credential-create-source');
+        const { Modal } = await import('@/modal');
+        // Modal is the system presentation boundary; the picker and draft owners remain real.
+        const picker = vi.mocked(Modal.show).mock.calls.at(-1)?.[0] as unknown as Readonly<{
+            props: { rootStep: { sections: readonly { options: readonly { id: string; label: string }[] }[] }; onSelect: (id: string) => void };
+        }>;
+        const option = picker.props.rootStep.sections.flatMap(section => section.options).find(row => row.label === 'Replacement key');
+        expect(option).toBeDefined();
+        vi.mocked(Modal.confirm).mockClear().mockResolvedValueOnce(confirmed);
+        await act(async () => picker.props.onSelect(option!.id));
+        expect(Modal.confirm).toHaveBeenCalledOnce();
+        expect(findDeclaredRow(screen, 'team-credential-create-source')?.props.detail).toBe(confirmed ? 'Replacement key' : originalLabel);
+        if (!confirmed) {
+            expect(harness.requestsFor(CREDENTIAL_UPDATE_PATH)).toHaveLength(0);
+            expect(harness.requestsFor(ARTIFACT_CREATE_PATH)).toHaveLength(0);
+            expect(routerBack).not.toHaveBeenCalled();
+            return;
+        }
+        harness.answer(serverId, CREDENTIAL_UPDATE_PATH, { body: { resourceId: resource.id, revision: resource.revision + 1 } });
+        await vi.waitFor(() => expect(screen.findByTestId('team-credential-edit-save')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('team-credential-edit-save');
+        await vi.waitFor(() => expect(harness.requestsFor(CREDENTIAL_UPDATE_PATH)).toHaveLength(1));
+        expect(Modal.confirm).toHaveBeenCalledOnce();
+        expect(harness.requestsFor(ARTIFACT_CREATE_PATH)).toHaveLength(0);
+    });
+
+    it('keeps an existing unsupported source brokered-only when editing', async () => {
+        const { screen } = await renderEditor({ resourceOverrides: { directExportSupport: 'unsupported' } });
+        expect(screen.findByTestId('team-credential-edit-ceiling:direct_allowed')).toBeNull();
+        expect(screen.findByTestId('team-credential-edit-ceiling:brokered_only')?.props.disabled).not.toBe(true);
+        expect(screen.getTextContent()).toContain(t('teams.credentials.edit.directUnsupported'));
+    });
+
+    it('renames an existing native resource without restating its disclosure or audience authority', async () => {
+        const { screen, serverId, resource } = await renderEditor({ resourceOverrides: {
+            deliveryPolicy: { preferredAllowedModes: ['vendor-native'] }, allMembersAllowedRoutes: ['vendor-native'],
+        } });
+        harness.answer(serverId, CREDENTIAL_UPDATE_PATH, { body: { resourceId: resource.id, revision: resource.revision + 1 } });
+        act(() => screen.changeTextByTestId('team-credential-edit-name', 'Renamed key'));
+        await screen.pressByTestIdAsync('team-credential-edit-save');
+        await vi.waitFor(() => expect(harness.requestsFor(CREDENTIAL_UPDATE_PATH)).toHaveLength(1));
+        const input = harness.requestsFor(CREDENTIAL_UPDATE_PATH)[0]?.input as { replacement: Record<string, unknown> };
+        expect(input.replacement.displayName).toEqual(PrivateLabelStoredV1Schema.parse({
+            content: { t: 'plain', v: 'Renamed key' }, recipients: [],
+        }));
+        expect(input.replacement).not.toHaveProperty('custodian');
+        expect(input.replacement).not.toHaveProperty('allMembersAllowedRoutes');
+        expect(input.replacement).not.toHaveProperty('groupGrants');
+        expect(input.replacement).not.toHaveProperty('memberGrants');
+        expect(harness.requestsFor(ARTIFACT_CREATE_PATH)).toHaveLength(0);
     });
 
     it('retries an initial source read without replacing the resource draft', async () => {
@@ -407,36 +538,36 @@ describe('TeamCredentialEditScreen broker placement', () => {
         await vi.waitFor(() => expect(screen.findByTestId('team-credential-edit-save')?.props.disabled).toBe(false));
         await screen.pressByTestIdAsync('team-credential-edit-save');
 
-        await vi.waitFor(() => expect(harness.requestsFor(ARTIFACT_CREATE_PATH), JSON.stringify({
+        await vi.waitFor(() => expect(harness.requestsFor(CREDENTIAL_UPDATE_PATH), JSON.stringify({
             text: screen.getTextContent(), requests: harness.requests.map(request => request.path),
         })).toHaveLength(1));
-        expect(approvalRequestFromLastArtifact()).toMatchObject({
-            actionId: 'teams.credentials.update',
-            actionArgs: {
-                resourceId: 'resource-1',
-                expectedRevision: 3,
-                replacement: {
-                    enabled: true,
-                    displayName: 'Claude Enterprise',
-                    sessionUsePolicy: 'personal_allowed',
-                    requestPolicy: null,
-                    allMembersDeliveryMode: null,
-                    groupGrants: [],
-                    memberGrants: [],
-                    custodian: {
-                        brokerPlacement: { kind: 'machine_pool', poolId: firstPoolId },
-                    },
-                    usageLimitDelta: { upserts: [], deleteIds: [] },
+        expect(lastCredentialUpdateInput()).toMatchObject({
+            resourceId: 'resource-1',
+            expectedRevision: 3,
+            replacement: {
+                enabled: true,
+                sessionUsePolicy: 'personal_allowed',
+                requestPolicy: null,
+                custodian: {
+                    brokerPlacement: { kind: 'machine_pool', poolId: firstPoolId },
                 },
+                usageLimitDelta: { upserts: [], deleteIds: [] },
             },
         });
-        const actionArgs = approvalRequestFromLastArtifact().actionArgs;
+        expect(modalConfirm).toHaveBeenCalledOnce();
+        expect(harness.requestsFor(ARTIFACT_CREATE_PATH)).toHaveLength(0);
+        const actionArgs = lastCredentialUpdateInput();
+        expect(actionArgs.replacement).not.toHaveProperty('displayName');
         expect(actionArgs).not.toHaveProperty('source');
         expect(actionArgs).not.toHaveProperty('brokerPlacement');
     });
 
     it('keeps duplicate Pool names exact and accessible, including an unverified source decision', async () => {
         const { screen, firstPoolId, secondPoolId } = await renderEditor();
+        await vi.waitFor(() => {
+            expect(findDeclaredRow(screen, `team-credential-edit-broker:machine_pool:${firstPoolId}`)?.props.accessibilityLabel).toContain(firstPoolId);
+            expect(findDeclaredRow(screen, `team-credential-edit-broker:machine_pool:${secondPoolId}`)?.props.accessibilityLabel).toContain(secondPoolId);
+        });
         const first = findDeclaredRow(screen, `team-credential-edit-broker:machine_pool:${firstPoolId}`);
         const second = findDeclaredRow(screen, `team-credential-edit-broker:machine_pool:${secondPoolId}`);
         expect(first?.props.title).toBe('Development');
@@ -474,6 +605,7 @@ describe('TeamCredentialEditScreen broker placement', () => {
 
     it('preserves its Pool draft across refresh and adopts the current Pool only on explicit reload', async () => {
         const { screen, firstPoolId, secondPoolId, resource, serverId } = await renderEditor();
+        await vi.waitFor(() => expect(findDeclaredRow(screen, `team-credential-edit-broker:machine_pool:${firstPoolId}`)).not.toBeNull());
         await screen.pressByTestIdAsync(`team-credential-edit-broker:machine_pool:${firstPoolId}`);
 
         act(() => applyTeamCredentialResource({
@@ -514,12 +646,12 @@ describe('TeamCredentialEditScreen broker placement', () => {
         await vi.waitFor(() => expect(screen.findByTestId('team-credential-edit-save')?.props.disabled).toBe(false));
         await screen.pressByTestIdAsync('team-credential-edit-save');
 
-        await vi.waitFor(() => expect(harness.requestsFor(ARTIFACT_CREATE_PATH)).toHaveLength(1));
-        const actionArgs = approvalRequestFromLastArtifact().actionArgs as {
-            replacement?: Readonly<Record<string, unknown>>;
-        };
+        await vi.waitFor(() => expect(harness.requestsFor(CREDENTIAL_UPDATE_PATH)).toHaveLength(1));
+        expect(modalConfirm).toHaveBeenCalledOnce();
+        expect(harness.requestsFor(ARTIFACT_CREATE_PATH)).toHaveLength(0);
+        const actionArgs = lastCredentialUpdateInput();
         expect(actionArgs.replacement).toMatchObject({
-            displayName: 'Manager-visible name',
+            displayName: PrivateLabelStoredV1Schema.parse({ content: { t: 'plain', v: 'Manager-visible name' }, recipients: [] }),
             requestPolicy: null,
             usageLimitDelta: { upserts: [], deleteIds: [] },
         });
@@ -544,6 +676,7 @@ describe('TeamCredentialEditScreen broker placement', () => {
 
     it('keeps broker Machines in the canonical selector and Pools in their own named group', async () => {
         const { screen, firstPoolId, secondPoolId } = await renderEditor({ placement: 'none' });
+        await vi.waitFor(() => expect(brokerChoiceTestIds(screen)).toContain(`team-credential-edit-broker:machine_pool:${firstPoolId}`));
 
         const group = brokerLocationRadioGroup(screen);
         expect(group.props['aria-label'] ?? group.props.accessibilityLabel).toBe('My machine pools');
@@ -621,41 +754,157 @@ describe('TeamCredentialEditScreen broker placement', () => {
         await vi.waitFor(() => expect(screen.findByTestId('team-credential-edit-save')?.props.disabled).toBe(false));
         await screen.pressByTestIdAsync('team-credential-edit-save');
 
-        await vi.waitFor(() => expect(harness.requestsFor(ARTIFACT_CREATE_PATH)).toHaveLength(1));
-        expect(approvalRequestFromLastArtifact()).toMatchObject({
-            actionId: 'teams.credentials.update',
-            actionArgs: {
-                resourceId: 'resource-1',
-                expectedRevision: 3,
-                replacement: {
-                    enabled: true,
-                    displayName: 'Repaired credential',
-                    sessionUsePolicy: 'personal_allowed',
-                    requestPolicy: null,
-                    allMembersDeliveryMode: null,
-                    groupGrants: [],
-                    memberGrants: [],
-                    custodian: {
-                        brokerPlacement: { kind: 'machine', machineId: 'machine-exact' },
-                    },
-                    usageLimitDelta: { upserts: [], deleteIds: [] },
+        await vi.waitFor(() => expect(harness.requestsFor(CREDENTIAL_UPDATE_PATH)).toHaveLength(1));
+        expect(modalConfirm).toHaveBeenCalledOnce();
+        expect(harness.requestsFor(ARTIFACT_CREATE_PATH)).toHaveLength(0);
+        expect(lastCredentialUpdateInput()).toMatchObject({
+            resourceId: 'resource-1',
+            expectedRevision: 3,
+            replacement: {
+                enabled: true,
+                displayName: PrivateLabelStoredV1Schema.parse({ content: { t: 'plain', v: 'Repaired credential' }, recipients: [] }),
+                sessionUsePolicy: 'personal_allowed',
+                requestPolicy: null,
+                custodian: {
+                    brokerPlacement: { kind: 'machine', machineId: 'machine-exact' },
                 },
+                usageLimitDelta: { upserts: [], deleteIds: [] },
             },
         });
-        const actionArgs = approvalRequestFromLastArtifact().actionArgs as Record<string, unknown>;
+        const actionArgs = lastCredentialUpdateInput();
         expect(actionArgs).not.toHaveProperty('displayName');
         expect(actionArgs).not.toHaveProperty('brokerPlacement');
+        expect(actionArgs.replacement).not.toHaveProperty('allMembersAllowedRoutes');
+        expect(actionArgs.replacement).not.toHaveProperty('groupGrants');
+        expect(actionArgs.replacement).not.toHaveProperty('memberGrants');
+    });
+
+    it.each([false, true])('asks before renaming an unchanged native disclosure and preserves a declined draft (reselect=%s)', async (reselect) => {
+        const { screen, serverId, resource } = await renderEditor({
+            approvalRequired: true,
+            sourceReadFails: reselect,
+            resourceOverrides: {
+                deliveryPolicy: { preferredAllowedModes: ['vendor-native', 'brokered'] },
+                allMembersAllowedRoutes: ['vendor-native', 'brokered'],
+            },
+        });
+        if (reselect) {
+            if (resource.source === null) throw new Error('source_fixture_required');
+            const candidate = teamCredentialSourceCandidateFixture({
+                label: 'Current native source', source: resource.source, offeredByResourceId: resource.id,
+            });
+            harness.answer(serverId, '/v1/teams/credential-resources/sources/list', {
+                body: { candidates: [candidate], supportedKinds: [candidate.source.kind], brokerPresentation: resource.brokerPresentation },
+            });
+            await screen.pressByTestIdAsync('team-credential-edit-source-retry');
+            await vi.waitFor(() => expect(findDeclaredRow(screen, 'team-credential-create-source')?.props.disabled).toBe(false));
+            await screen.pressByTestIdAsync('team-credential-create-source');
+            const { Modal } = await import('@/modal');
+            const picker = vi.mocked(Modal.show).mock.calls.at(-1)?.[0] as unknown as Readonly<{
+                props: { rootStep: { sections: readonly { options: readonly { id: string }[] }[] }; onSelect: (id: string) => void };
+            }>;
+            const option = picker.props.rootStep.sections.flatMap(section => section.options)[0];
+            expect(option).toBeDefined();
+            await act(async () => picker.props.onSelect(option!.id));
+            expect(modalConfirm).not.toHaveBeenCalled();
+        }
+        act(() => screen.changeTextByTestId('team-credential-edit-name', 'Renamed native credential'));
+        modalConfirm.mockClear().mockResolvedValueOnce(false);
+        await screen.pressByTestIdAsync('team-credential-edit-save');
+        await waitForHomeGovernance(() => {
+            expect(modalConfirm).toHaveBeenCalledOnce();
+            expect(screen.findByTestId('team-credential-edit-save')?.props.disabled).toBe(false);
+        });
+        expect(harness.requestsFor(CREDENTIAL_UPDATE_PATH)).toHaveLength(0);
+        expect(harness.requestsFor(ARTIFACT_CREATE_PATH)).toHaveLength(0);
+        expect(screen.findByTestId('team-credential-edit-name')?.props.value).toBe('Renamed native credential');
+        expect(routerBack).not.toHaveBeenCalled();
+
+        modalConfirm.mockResolvedValueOnce(true);
+        await screen.pressByTestIdAsync('team-credential-edit-save');
+        await waitForHomeGovernance(() => expect(harness.requestsFor(CREDENTIAL_UPDATE_PATH)).toHaveLength(1));
+        expect(lastCredentialUpdateInput().replacement).toMatchObject({ displayName: PrivateLabelStoredV1Schema.parse({
+            content: { t: 'plain', v: 'Renamed native credential' }, recipients: [],
+        }) });
+        expect(lastCredentialUpdateInput().replacement).not.toHaveProperty('custodian');
+        expect(modalConfirm).toHaveBeenCalledTimes(2);
+        expect(harness.requestsFor(ARTIFACT_CREATE_PATH)).toHaveLength(0);
+    });
+
+    it.each([false, true])('preserves native policy order and migrates only a legacy label (legacy=%s)', async (legacy) => {
+        const { screen, resource } = await renderEditor({
+            approvalRequired: true,
+            resourceOverrides: {
+                deliveryPolicy: { preferredAllowedModes: ['vendor-native', 'brokered'] },
+                allMembersAllowedRoutes: ['vendor-native', 'brokered'],
+                ...(legacy ? { displayName: { ...teamCredentialResourceFixture().displayName, legacyPlaintext: true } } : {}),
+            },
+        });
+        expect(findDeclaredRow(screen, 'team-credential-edit-ceiling:brokered_only')?.props.disabled).toBe(true);
+        expect(findDeclaredRow(screen, 'team-credential-edit-ceiling:direct_allowed')?.props.disabled).toBe(true);
+        selectBrokerMachine(screen, 'machine-offline');
+        await vi.waitFor(() => expect(screen.findByTestId('team-credential-edit-save')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('team-credential-edit-save');
+        await vi.waitFor(() => expect(harness.requestsFor(CREDENTIAL_UPDATE_PATH)).toHaveLength(1));
+        expect(modalConfirm).toHaveBeenCalledOnce();
+        expect(harness.requestsFor(ARTIFACT_CREATE_PATH)).toHaveLength(0);
+        expect(harness.requestsFor(PRIVATE_LABEL_RECIPIENT_CENSUS_PATH)).toHaveLength(legacy ? 1 : 0);
+        const input = lastCredentialUpdateInput();
+        expect(input.replacement).toMatchObject({
+            custodian: { source: resource.source, deliveryPolicy: { preferredAllowedModes: ['vendor-native', 'brokered'] },
+                brokerPlacement: { kind: 'machine', machineId: 'machine-offline' } },
+        });
+        expect(input.replacement).toMatchObject({ sessionUsePolicy: resource.sessionUsePolicy, requestPolicy: resource.requestPolicy });
+        if (legacy) {
+            expect(input.replacement).toHaveProperty('displayName', PrivateLabelStoredV1Schema.parse({
+                content: resource.displayName.content, recipients: [],
+            }));
+        } else {
+            expect(input.replacement).not.toHaveProperty('displayName');
+        }
+        expect(input.replacement).not.toHaveProperty('disclosureCeiling');
+        expect(input.replacement).not.toHaveProperty('allMembersDeliveryMode');
+    });
+
+    it('submits only custodian authority when manager fields are masked', async () => {
+        const { screen, resource } = await renderEditor({
+            approvalRequired: true,
+            resourceOverrides: { capabilities: {
+                ...teamCredentialResourceFixture().capabilities,
+                managePolicy: false, manageAudience: false, manageLimits: false,
+            } },
+        });
+        selectBrokerMachine(screen, 'machine-offline');
+        await vi.waitFor(() => expect(screen.findByTestId('team-credential-edit-save')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('team-credential-edit-save');
+        await vi.waitFor(() => expect(harness.requestsFor(CREDENTIAL_UPDATE_PATH)).toHaveLength(1));
+        expect(modalConfirm).toHaveBeenCalledOnce();
+        expect(harness.requestsFor(ARTIFACT_CREATE_PATH)).toHaveLength(0);
+        expect(lastCredentialUpdateInput()).toMatchObject({
+            resourceId: resource.id, expectedRevision: resource.revision, replacement: {
+                custodian: { source: resource.source, deliveryPolicy: resource.deliveryPolicy,
+                    brokerPlacement: { kind: 'machine', machineId: 'machine-offline' } },
+            },
+        });
+        const input = lastCredentialUpdateInput();
+        expect(Object.keys(input.replacement!)).toEqual(['custodian']);
     });
 
     it('keeps a Pool projection failure actionable and preserves the credential draft while retrying', async () => {
         const { screen, serverId } = await renderEditor();
+        await vi.waitFor(() => expect(brokerChoiceTestIds(screen)).toHaveLength(2));
         const response = createDeferred<void>();
         const listPath = machinePoolActionEndpointPathV1('machines.pools.list');
         const priorReads = harness.requestsFor(listPath).length;
         const retainedPools = storage.getState().machinePoolListByServerId[serverId];
+        if (!retainedPools) throw new Error('Expected the settled Pool list before retrying');
         const retainedChoices = brokerChoiceTestIds(screen);
         harness.answer(serverId, listPath, {
-            body: { pools: retainedPools },
+            body: MachinePoolListOutputV1Schema.parse({ pools: retainedPools.map(row => ({
+                ...row, pool: { ...row.pool, name: {
+                    kind: 'available', label: { content: { t: 'plain', v: row.pool.name }, recipientEnvelope: null },
+                } },
+            })) }),
             respondAfter: response.promise,
         });
         act(() => screen.changeTextByTestId('team-credential-edit-name', 'Draft name'));
@@ -689,6 +938,7 @@ describe('TeamCredentialEditScreen broker placement', () => {
         });
 
         await screen.pressByTestIdAsync('team-credential-audience-everyone');
+        await vi.waitFor(() => expect(screen.findByTestId('team-credential-audience-mode:everyone:brokered')).not.toBeNull());
         await screen.pressByTestIdAsync('team-credential-audience-mode:everyone:brokered');
         await vi.waitFor(() => expect(screen.findByTestId('team-credential-edit-save')?.props.disabled).toBe(false));
         await screen.pressByTestIdAsync('team-credential-edit-save');
@@ -703,7 +953,39 @@ describe('TeamCredentialEditScreen broker placement', () => {
     });
 });
 
+it('keeps saved request restrictions when support is unavailable', async () => {
+    const { screen } = await renderEditor({
+        section: 'request_policy',
+        requestPolicySupportUnavailable: true,
+        resourceOverrides: { requestPolicy: {
+            allowedModelIds: ['stored-model'],
+            allowedProtocolKinds: null,
+            reasoningEffort: null,
+        } },
+    });
+
+    await waitForHomeGovernance(() => {
+        expect(screen.findByTestId('team-credential-request-policy-support-loading')).toBeNull();
+        expect(screen.findByTestId('team-credential-request-policy-stored-unsupported')).not.toBeNull();
+    });
+    const clear = screen.findByTestId('team-credential-request-policy-clear');
+    expect(clear?.props.accessibilityState?.disabled ?? clear?.props.disabled).toBe(true);
+    const save = screen.findByTestId('team-credential-edit-save');
+    expect(save?.props.accessibilityState?.disabled ?? save?.props.disabled).toBe(true);
+    expect(harness.requestsFor(CREDENTIAL_UPDATE_PATH)).toHaveLength(0);
+});
+
 describe('TeamCredentialEditScreen disclosure narrowing', () => {
+    it('shows the source refusal while keeping brokered sharing available', async () => {
+        const message = "This imported Muse login doesn't report when it expires. Reconnect it with Meta sign-in to share it natively.";
+        const { screen } = await renderEditor({ resourceOverrides: {
+            directExportSupport: 'supported', directExportFailure: { code: 'access_only_expiry_unavailable', message },
+        } });
+        expect(screen.getTextContent()).toContain(message);
+        expect(screen.findByTestId('team-credential-edit-ceiling:direct_allowed')?.props.disabled).toBe(true);
+        expect(screen.findByTestId('team-credential-edit-ceiling:brokered_only')).not.toBeNull();
+        expect(screen.findByTestId('team-credential-edit-ceiling:brokered_only')?.props.disabled).not.toBe(true);
+    });
     // Child 01 §7.1 rule 5 and the §7.2 "Narrow direct ceiling" row: broker and
     // direct rights are independent, and narrowing withdraws only the direct
     // half. A direct-only grant ends; it never becomes broker use nobody chose.
@@ -711,16 +993,16 @@ describe('TeamCredentialEditScreen disclosure narrowing', () => {
         const { screen } = await renderEditor({
             approvalRequired: true,
             resourceOverrides: {
-                disclosureCeiling: 'direct_allowed',
+                deliveryPolicy: { preferredAllowedModes: ['brokered', 'direct'] },
                 directExportSupport: 'supported',
-                allMembersDeliveryMode: 'direct',
+                allMembersAllowedRoutes: ['direct'],
                 groupGrants: [
-                    { teamGroupId: 'group-both', deliveryMode: 'both' },
-                    { teamGroupId: 'group-direct', deliveryMode: 'direct' },
+                    { teamGroupId: 'group-both', allowedRoutes: ['brokered', 'direct'] },
+                    { teamGroupId: 'group-direct', allowedRoutes: ['direct'] },
                 ],
                 memberGrants: [
-                    { teamMembershipId: 'membership-direct', deliveryMode: 'direct' },
-                    { teamMembershipId: 'membership-brokered', deliveryMode: 'brokered' },
+                    { teamMembershipId: 'membership-direct', allowedRoutes: ['direct'] },
+                    { teamMembershipId: 'membership-brokered', allowedRoutes: ['brokered'] },
                 ],
             },
         });
@@ -729,15 +1011,22 @@ describe('TeamCredentialEditScreen disclosure narrowing', () => {
         await vi.waitFor(() => expect(screen.findByTestId('team-credential-edit-save')?.props.disabled).toBe(false));
         await screen.pressByTestIdAsync('team-credential-edit-save');
 
-        await vi.waitFor(() => expect(harness.requestsFor(ARTIFACT_CREATE_PATH)).toHaveLength(1));
-        const actionArgs = approvalRequestFromLastArtifact().actionArgs as {
-            replacement: Readonly<Record<string, unknown>>;
-        };
+        await vi.waitFor(() => expect(harness.requestsFor(CREDENTIAL_UPDATE_PATH)).toHaveLength(1));
+        expect(modalConfirm).toHaveBeenCalledOnce();
+        expect(harness.requestsFor(ARTIFACT_CREATE_PATH)).toHaveLength(0);
+        const actionArgs = lastCredentialUpdateInput();
         expect(actionArgs.replacement).toMatchObject({
-            allMembersDeliveryMode: null,
-            groupGrants: [{ teamGroupId: 'group-both', deliveryMode: 'brokered' }],
-            memberGrants: [{ teamMembershipId: 'membership-brokered', deliveryMode: 'brokered' }],
-            custodian: { disclosureCeiling: 'brokered_only' },
+            allMembersAllowedRoutes: null,
+            groupGrants: [{ teamGroupId: 'group-both', allowedRoutes: ['brokered'] }],
+            memberGrants: [{ teamMembershipId: 'membership-brokered', allowedRoutes: ['brokered'] }],
+            custodian: { deliveryPolicy: { preferredAllowedModes: ['brokered'] } },
         });
+    });
+
+    it('skips source discovery, limits, and request-policy support requests on focused section="access"', async () => {
+        await renderEditor({ section: 'access' });
+        expect(harness.requestsFor(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1)).toHaveLength(0);
+        expect(harness.requestsFor(LIMITS_LIST_PATH)).toHaveLength(0);
+        expect(harness.requestsFor(REQUEST_POLICY_SUPPORT_PATH)).toHaveLength(0);
     });
 });

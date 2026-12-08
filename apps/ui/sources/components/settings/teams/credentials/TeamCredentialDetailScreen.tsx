@@ -1,7 +1,7 @@
 import * as React from 'react';
+import type { TeamCredentialResourceSummaryV1, TeamCredentialTestActionOutputV1 } from '@happier-dev/protocol/teams';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 
-import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
@@ -40,24 +40,81 @@ import {
     recipientDeliveryMode,
     requestPolicySummary,
     resourceDeliverySummary,
-    resourceState,
     resourceStateLabel,
     sessionUsePolicyLabel,
     sourceKindLabel,
 } from './teamCredentialPresentation';
 import { UPDATES_ROUTE } from '@/components/updates/updatesRoute';
 import {
-    recoveryDestinationIsNavigable,
     teamCredentialRecoveryLabel,
-    teamCredentialRecoveryPresentation,
+    teamCredentialStatusPresentation,
     type TeamCredentialRecoveryPresentation,
-} from './teamCredentialPresentation';
+} from './credentialStatusPresentation';
 import { useTeamCredentialResourceView } from './useTeamCredentialResourceView';
+import { TeamCredentialRecipientQuotaRows } from './TeamCredentialRecipientQuotaRows';
 import { useTeamCredentialExternalApiAvailability } from './useTeamCredentialExternalApiAvailability';
 import { Icon } from '@/components/ui/icons/Icon';
 import { useProjectedConnectedServicesRegistry } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { ConnectedServiceMark } from '@/components/settings/connectedServices/ConnectedServiceMark';
 import { resourceConnectedServiceMarkId } from './teamCredentialPresentation';
+import { useMachineAdministrationTargetRows } from '@/sync/domains/machines/administration/useTargetSelection';
+import { useOpenedTeamCredentialBrokerPoolNames } from './teamCredentialPrivateLabels';
+
+type BrokerLocationRowProps = Readonly<{
+    context: TeamSectionContext;
+    resource: TeamCredentialResourceSummaryV1;
+    busy: boolean;
+}>;
+
+function BrokerLocationRow(props: BrokerLocationRowProps & Readonly<{
+    machinePresentation?: Readonly<{
+        serverId: string;
+        pickerRows: ReturnType<typeof useMachineAdministrationTargetRows>['pickerRows'];
+    }>;
+}>) {
+    const router = useRouter();
+    const { resource } = props;
+    const poolDisplayNames = useOpenedTeamCredentialBrokerPoolNames({
+        scope: props.context.scope,
+        brokerPresentation: resource.brokerPresentation,
+        enabled: resource.brokerPlacement?.kind === 'machine_pool',
+    });
+    const label = brokerPlacementLabel(resource, {
+        ...props.machinePresentation,
+        poolDisplayNames,
+    });
+    const semantics = resource.brokerPlacement?.kind === 'machine_pool' ? t('machinePools.connectionSemantics') : undefined;
+    const canChange = resource.capabilities.updateBrokerPlacement;
+    return <Item
+        testID="team-credential-broker"
+        title={t('teams.credentials.detail.brokerLabel')}
+        detail={canChange ? undefined : label}
+        subtitle={canChange ? [label, semantics].filter(Boolean).join('\n') : semantics}
+        subtitleLines={0}
+        accessibilityLabel={[t('teams.credentials.detail.brokerLabel'), label, semantics].filter(Boolean).join('. ')}
+        showChevron={false}
+        rightElement={canChange ? <RoundButton
+            testID="team-credential-choose-broker"
+            size="small"
+            display="secondary"
+            title={resource.brokerPlacement === null ? t('common.choose') : t('common.change')}
+            accessibilityLabel={t('teams.credentials.recovery.selectBroker')}
+            disabled={props.busy}
+            onPress={() => router.push(teamCredentialEditPath(props.context.address, resource.id))}
+        /> : undefined}
+    />;
+}
+
+/** Only the custodian's Machine row needs the editor's inventory-qualified name. */
+function CustodianBrokerLocationRow(props: BrokerLocationRowProps) {
+    const { resource, context } = props;
+    const { pickerRows } = useMachineAdministrationTargetRows({
+        accountScope: context.scope,
+        selectedMachineId: resource.brokerPlacement?.kind === 'machine' ? resource.brokerPlacement.machineId : undefined,
+        managedInventoryDemand: false,
+    });
+    return <BrokerLocationRow {...props} machinePresentation={{ serverId: context.scope.serverId, pickerRows }} />;
+}
 
 function directMaterialStateLabel(state: NonNullable<ReturnType<typeof useTeamCredentialResourceView>['catalogResource']>['directMaterialState']): string {
     switch (state) {
@@ -69,44 +126,37 @@ function directMaterialStateLabel(state: NonNullable<ReturnType<typeof useTeamCr
     }
 }
 
-/**
- * The one recovery row the Home's recovery action maps to.
- *
- * Every destination already exists — reload, the resource's own Settings where
- * the source and broker placement live, the app-update owner — and the handoff
- * and choose-another arms are instructions rather than navigations. Whoever
- * reaches this row was allowed here by the Home; the mapper only says what the
- * typed recovery action means, never who may perform it.
- */
-const CredentialRecoveryRow = React.memo(function CredentialRecoveryRow(props: Readonly<{
-    recovery: TeamCredentialRecoveryPresentation;
-    retryTestID: string;
-    onRetry: () => void;
-    onOpenResourceSettings: () => void;
-    onAppUpdate: () => void;
-    onChooseAnotherResource: () => void;
-}>) {
-    const navigable = recoveryDestinationIsNavigable(props.recovery.destination);
-    const label = teamCredentialRecoveryLabel(props.recovery);
-    const isRetry = props.recovery.destination === 'retry';
-    // The resource cannot be used as it is: say so above its details, with the one recovery it has.
-    return (
-        <AttentionBanner
-            testID="team-credential-recovery-notice"
-            title={label}
-            action={navigable ? {
-                label: isRetry ? t('teams.unavailable.retry') : label,
-                testID: isRetry ? props.retryTestID : 'team-credential-recovery',
-                onPress: () => {
-                    if (isRetry) props.onRetry();
-                    else if (props.recovery.destination === 'app_update') props.onAppUpdate();
-                    else if (props.recovery.destination === 'choose_another_resource') props.onChooseAnotherResource();
-                    else props.onOpenResourceSettings();
-                },
-            } : null}
-        />
-    );
-});
+type CredentialTestResult = Readonly<{ message: string | null; code?: string; detail?: string }>;
+
+function presentTestResult(result: TeamCredentialTestActionOutputV1): CredentialTestResult {
+    return {
+        message: result.recovery ?? resourceStateLabel(result.readiness),
+        code: result.failureDetail?.code ?? result.code ?? (result.result === 'needs_attention'
+            ? ('reason' in result.readiness ? result.readiness.reason : undefined) ?? result.readiness.kind
+            : undefined),
+        detail: result.failureDetail ? JSON.stringify({
+            stage: result.failureDetail.stage,
+            httpStatus: result.failureDetail.httpStatus,
+            requestId: result.requestId,
+        }, null, 2) : result.requestId,
+    };
+}
+
+/** Opens the one destination a state row's recovery names; a handoff is never navigable and never reaches here. */
+function openCredentialRecovery(
+    recovery: TeamCredentialRecoveryPresentation,
+    target: Readonly<{
+        router: ReturnType<typeof useRouter>;
+        address: TeamSectionContext['address'];
+        resourceId: string;
+        reload: () => unknown;
+    }>,
+): void {
+    if (recovery.destination === 'retry') void target.reload();
+    else if (recovery.destination === 'app_update') target.router.push(UPDATES_ROUTE);
+    else if (recovery.destination === 'choose_another_resource') target.router.push(teamCredentialsPath(target.address));
+    else target.router.push(teamCredentialEditPath(target.address, target.resourceId));
+}
 
 /**
  * One shared credential.
@@ -123,7 +173,7 @@ const CredentialDetail = React.memo(function CredentialDetail(props: Readonly<{
 }>) {
     const router = useRouter();
     const { context, resourceId } = props;
-    const view = useTeamCredentialResourceView({ context, resourceId });
+    const view = useTeamCredentialResourceView({ context, resourceId, includeRecipient: true, failureTestIDPrefix: 'team-credential' });
     const externalApiAvailability = useTeamCredentialExternalApiAvailability(context.scope.serverId);
     const [mutating, setMutating] = React.useState(false);
     // An unresolved approval already carries this screen's last write, so every
@@ -133,7 +183,7 @@ const CredentialDetail = React.memo(function CredentialDetail(props: Readonly<{
     const [preparationPending, setPreparationPending] = React.useState<number | null>(null);
     const [preparationBusy, setPreparationBusy] = React.useState(false);
     const [testBusy, setTestBusy] = React.useState(false);
-    const [testResult, setTestResult] = React.useState<string | null>(null);
+    const [testResult, setTestResult] = React.useState<CredentialTestResult | null>(null);
     const targetKey = `${context.scope.serverId}:${context.scope.accountId}:${context.address.teamId}:${resourceId}`;
     const currentTargetKey = React.useRef(targetKey);
     currentTargetKey.current = targetKey;
@@ -165,8 +215,8 @@ const CredentialDetail = React.memo(function CredentialDetail(props: Readonly<{
             <PageHeader
                 testID="team-credential-header"
                 alwaysShowTitle
-                title={named?.displayName ?? t('teams.credentials.title')}
-                leading={named ? <ConnectedServiceMark legacyServiceId={resourceConnectedServiceMarkId(named, registry)} size="page" /> : undefined}
+                title={view.displayName ?? t('teams.credentials.title')}
+                leading={named ? <ConnectedServiceMark service={named.sourcePresentation?.kind === 'connected_service' ? named.sourcePresentation.service : null} legacyServiceId={resourceConnectedServiceMarkId(named, registry)} size="page" /> : undefined}
                 description={named ? (sharedBy ?? t('teams.pages.credentialDetail')) : t('teams.pages.credentialDetail')}
             />
             {props.conditionBanners}
@@ -186,14 +236,26 @@ const CredentialDetail = React.memo(function CredentialDetail(props: Readonly<{
         );
     }
 
+    const refusalLine = view.refusal ? (
+        <ItemGroup>
+            <SurfaceStateCard
+                testID="team-credential-error"
+                kind="error"
+                size="line"
+                title={view.refusal.message}
+                action={view.refusal.action}
+                accessibilitySemantics="alert"
+            />
+        </ItemGroup>
+    ) : null;
+
     if (view.resource === null && view.catalogResource !== null) {
         const resource = view.catalogResource;
-        // A least-privilege catalog row carries no custodian identity, so a
-        // recipient is never treated as the person who can repair the source;
-        // the Home's handoff instruction is rendered as is.
-        const recipientRecovery = teamCredentialRecoveryPresentation(resource.recoveryAction, {
-            isSourceCustodian: false,
-        });
+        // A least-privilege catalog row carries no repair authority, so a
+        // recipient is never the person who can repair the source: the state row
+        // says the cause and whom to ask, or carries a repair anyone can make.
+        const status = teamCredentialStatusPresentation(resource);
+        const recovery = status.recovery;
         return frame(
             <>
                 <ItemGroup>
@@ -205,12 +267,26 @@ const CredentialDetail = React.memo(function CredentialDetail(props: Readonly<{
                     />
                     <Item
                         testID="team-credential-recipient-state"
-                        title={resourceStateLabel(resource.readiness.kind)}
+                        // A short label; the state and whom to ask are its description.
+                        title={t('teams.authentication.detail.status')}
+                        subtitle={[status.cause, status.handoff].filter(Boolean).join('\n')}
+                        subtitleLines={0}
                         detail={(() => {
                             const mode = recipientDeliveryMode(resource);
-                            return mode ? deliveryModeLabel(mode) : undefined;
+                            return resource.readiness.kind === 'available' && mode ? deliveryModeLabel(mode) : undefined;
                         })()}
                         showChevron={false}
+                        rightElement={recovery ? (
+                            <RoundButton
+                                testID={recovery.destination === 'retry' ? 'team-credential-recipient-retry' : 'team-credential-recovery'}
+                                size="small"
+                                display="secondary"
+                                title={teamCredentialRecoveryLabel(recovery)}
+                                onPress={() => openCredentialRecovery(recovery, {
+                                    router, address: context.address, resourceId, reload: view.reload,
+                                })}
+                            />
+                        ) : undefined}
                     />
                     {resource.sessionUsePolicy ? (
                         <Item
@@ -245,24 +321,16 @@ const CredentialDetail = React.memo(function CredentialDetail(props: Readonly<{
                         />
                     ) : null}
                 </ItemGroup>
-                {recipientRecovery === null ? null : (
-                    <CredentialRecoveryRow
-                        recovery={recipientRecovery}
-                        retryTestID="team-credential-recipient-retry"
-                        onRetry={() => void view.reload()}
-                        onOpenResourceSettings={() => router.push(teamCredentialEditPath(context.address, resourceId))}
-                        onAppUpdate={() => router.push(UPDATES_ROUTE)}
-                        onChooseAnotherResource={() => router.push(teamCredentialsPath(context.address))}
-                    />
-                )}
+                {resource.mayBroker && resource.sourcePresentation?.kind === 'connected_service'
+                    ? <TeamCredentialRecipientQuotaRows scope={context.scope} resourceId={resourceId} />
+                    : null}
+                {refusalLine}
             </>,
         );
     }
 
     if (view.resource === null) {
-        // Until the Home has answered, absence proves nothing; afterwards it is
-        // the answer, and the retry belongs to whichever of the two it is.
-        return frame(view.resolved ? (
+        return frame(refusalLine ?? (view.resolved ? (
             <SurfaceStateCard
                 testID="team-credential-not-found"
                 kind="unavailable"
@@ -271,17 +339,6 @@ const CredentialDetail = React.memo(function CredentialDetail(props: Readonly<{
                 reason={t('teams.credentials.detail.notFound')}
                 action={{ label: t('teams.credentials.title'), onPress: () => router.push(teamCredentialsPath(context.address)) }}
             />
-        ) : view.error ? (
-            <ItemGroup>
-                <SurfaceStateCard
-                    testID="team-credential-error"
-                    kind="error"
-                    size="line"
-                    title={t('teams.unavailable.offline')}
-                    action={{ label: t('common.retry'), testID: 'team-credential-retry', onPress: () => void view.reload() }}
-                    accessibilitySemantics="alert"
-                />
-            </ItemGroup>
         ) : (
             <ItemGroup>
                 <ItemLoadStateRows
@@ -291,7 +348,7 @@ const CredentialDetail = React.memo(function CredentialDetail(props: Readonly<{
                     accessibilityLabel={t('common.loading')}
                 />
             </ItemGroup>
-        ));
+        )));
     }
 
     const { resource } = view;
@@ -300,23 +357,21 @@ const CredentialDetail = React.memo(function CredentialDetail(props: Readonly<{
     // therefore mean "not shown" and must not be read as state, and the two
     // destinations that would be refused are not offered.
     const { capabilities } = resource;
-    const state = resourceState(resource);
-    const delivery = capabilities.manageAudience ? resourceDeliverySummary(resource) : null;
-    const brokerConnectionSemantics = resource.brokerPlacement?.kind === 'machine_pool'
-        ? t('machinePools.connectionSemantics')
-        : undefined;
-    // The Home's typed recovery for this exact resource. Only its source
-    // custodian can repair the source or move the broker, so anyone else —
-    // including a Team manager — is handed to the owner rather than being
-    // offered a Settings destination that would refuse them.
-    const administratorRecovery = teamCredentialRecoveryPresentation(resource.recoveryAction, {
-        isSourceCustodian: capabilities.updateBrokerPlacement
-            || capabilities.narrowDisclosure
-            || capabilities.refreshDirectMaterial,
-    });
+    const delivery = capabilities.manageAudience && resource.readiness.kind === 'available' ? resourceDeliverySummary(resource) : null;
+    // One status voice: the state row says the cause and, for someone who cannot repair it, whom to ask.
+    // Test is the retry, and the broker's owner changes it on its own row, so neither repeats as a banner.
+    const status = teamCredentialStatusPresentation(resource);
+    const ownerHandoff = status.handoff ?? undefined;
+    // Any other repair this viewer can make is the state row's action; Test waits until it is made.
+    const rowRecovery = status.recovery !== null && status.recovery.destination !== 'retry'
+        && status.recovery.destination !== 'broker_selection'
+        ? status.recovery : null;
 
     return frame(
         <>
+            {view.catalogResource?.mayBroker && view.catalogResource.sourcePresentation?.kind === 'connected_service'
+                ? <TeamCredentialRecipientQuotaRows scope={context.scope} resourceId={resourceId} />
+                : null}
             <ItemGroup>
                 {notice ? (
                     <SurfaceStateCard
@@ -335,11 +390,27 @@ const CredentialDetail = React.memo(function CredentialDetail(props: Readonly<{
                 />
                 <Item
                     testID="team-credential-state"
-                    title={resourceStateLabel(state)}
-                    // The last test's answer, while there is one, says more than the delivery line.
-                    subtitle={testResult ?? delivery ?? undefined}
+                    // A short label, the state as its description: the cause, then the last test's answer while
+                    // there is one, else whom to ask or how it is delivered.
+                    title={t('teams.authentication.detail.status')}
+                    subtitle={[status.cause, testResult?.code ? ownerHandoff ?? delivery : testResult?.message ?? ownerHandoff ?? delivery]
+                        .filter(Boolean).join('\n')}
+                    subtitleLines={0}
                     showChevron={false}
-                    rightElement={(
+                    // Test or the repair is an operation: beside the label while it fits, beneath it on a phone.
+                    accessoryLayout="adaptive"
+                    rightElement={rowRecovery ? (
+                        <RoundButton
+                            testID="team-credential-recovery"
+                            size="small"
+                            display="secondary"
+                            title={teamCredentialRecoveryLabel(rowRecovery)}
+                            disabled={busy}
+                            onPress={() => openCredentialRecovery(rowRecovery, {
+                                router, address: context.address, resourceId, reload: view.reload,
+                            })}
+                        />
+                    ) : (
                         <RoundButton
                             testID="team-credential-test"
                             size="small"
@@ -367,25 +438,24 @@ const CredentialDetail = React.memo(function CredentialDetail(props: Readonly<{
                                             // "it ran".
                                             onApprovalSucceeded: (result) => {
                                                 if (currentTargetKey.current !== requestedTargetKey) return;
-                                                setTestResult(result.recovery ?? resourceStateLabel(result.readiness.kind));
+                                                setTestResult(presentTestResult(result));
                                             },
                                             onApprovalFailed: (code) => {
                                                 if (currentTargetKey.current !== requestedTargetKey) return;
-                                                setTestResult(credentialApprovalFailureMessage(code));
+                                                setTestResult({ message: credentialApprovalFailureMessage(code), code });
                                             },
                                         },
                                     });
                                     if (currentTargetKey.current !== requestedTargetKey) return;
                                     if (outcome.kind === 'succeeded') {
-                                        setTestResult(outcome.value.recovery
-                                            ?? resourceStateLabel(outcome.value.readiness.kind));
+                                        setTestResult(presentTestResult(outcome.value));
                                     } else {
-                                        setTestResult(credentialFailureMessage(outcome.failure));
+                                        setTestResult({ message: credentialFailureMessage(outcome.failure), code: outcome.failure.code ?? undefined });
                                     }
                                 } catch (cause) {
                                     if (currentTargetKey.current !== requestedTargetKey) return;
                                     if (isTeamActionApprovalPendingError(cause)) context.requestApproval(cause.registration);
-                                    else setTestResult(t('teams.errors.generic'));
+                                    else setTestResult({ message: t('teams.errors.generic') });
                                 } finally {
                                     if (currentTargetKey.current === requestedTargetKey) setTestBusy(false);
                                 }
@@ -393,6 +463,18 @@ const CredentialDetail = React.memo(function CredentialDetail(props: Readonly<{
                         />
                     )}
                 />
+                {testResult?.code && testResult.message !== null ? (
+                    <SurfaceStateCard
+                        key={`${testResult.code}:${testResult.detail ?? ''}`}
+                        testID="team-credential-test-result"
+                        kind="error"
+                        size="line"
+                        title={testResult.message}
+                        diagnosticCode={testResult.code}
+                        diagnosticDetail={testResult.detail}
+                        accessibilitySemantics="alert"
+                    />
+                ) : null}
 {capabilities.managePolicy ? <Item
                     testID="team-credential-use-policy"
                     title={t('teams.credentials.usePolicy.label')}
@@ -402,32 +484,11 @@ const CredentialDetail = React.memo(function CredentialDetail(props: Readonly<{
                         : undefined}
                     showChevron={false}
                 /> : null}
-                {resource.source !== null ? <Item
-                    testID="team-credential-broker"
-                    title={t('teams.credentials.detail.brokerLabel')}
-                    // The stored placement is the Home's own opaque Machine id,
-                    // and it names a machine belonging to the source custodian
-                    // rather than to the reader. Printing it would put a raw
-                    // internal identifier on a settings screen without making
-                    // anyone able to act on it.
-                    detail={brokerPlacementLabel(resource)}
-                    subtitle={brokerConnectionSemantics}
-                    accessibilityLabel={[t('teams.credentials.detail.brokerLabel'), brokerPlacementLabel(resource), brokerConnectionSemantics]
-                        .filter(Boolean).join('. ')}
-                    showChevron={false}
-                /> : null}
+                {resource.source !== null ? capabilities.updateBrokerPlacement && resource.brokerPlacement?.kind === 'machine'
+                    ? <CustodianBrokerLocationRow context={context} resource={resource} busy={busy} />
+                    : <BrokerLocationRow context={context} resource={resource} busy={busy} />
+                    : null}
             </ItemGroup>
-
-            {administratorRecovery !== null ? (
-                <CredentialRecoveryRow
-                    recovery={administratorRecovery}
-                    retryTestID="team-credential-admin-retry"
-                    onRetry={() => void view.reload()}
-                    onOpenResourceSettings={() => router.push(teamCredentialEditPath(context.address, resourceId))}
-                    onAppUpdate={() => router.push(UPDATES_ROUTE)}
-                    onChooseAnotherResource={() => router.push(teamCredentialsPath(context.address))}
-                />
-            ) : null}
 
             {capabilities.refreshDirectMaterial ? (
                 <ItemGroup>
@@ -531,11 +592,14 @@ const CredentialDetail = React.memo(function CredentialDetail(props: Readonly<{
                         testID="team-credential-open-external-api"
                         icon={<Icon name="globe" />}
                         title={t('teams.credentials.externalApi.title')}
-                        detail={externalApiAvailability.available
-                            ? t('teams.credentials.state.available')
+                        // "Available" is a short value; a reason is a sentence and reads as the description.
+                        detail={externalApiAvailability.available ? t('teams.credentials.state.available') : undefined}
+                        subtitle={externalApiAvailability.available
+                            ? undefined
                             : externalApiAvailability.reason === 'home_not_public_https'
                                 ? t('teams.credentials.externalApi.publicHttpsRequired')
                                 : t('teams.credentials.externalApi.unavailable')}
+                        subtitleLines={0}
                         onPress={() => router.push(teamCredentialExternalApiPath(context.address, resourceId))}
                     />
                 ) : null}
@@ -667,6 +731,7 @@ const CredentialDetail = React.memo(function CredentialDetail(props: Readonly<{
                     </SectionButtonRow>
                 </ItemGroup>
             ) : null}
+            {refusalLine}
         </>,
     );
 });

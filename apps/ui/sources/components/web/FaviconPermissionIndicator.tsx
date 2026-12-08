@@ -1,6 +1,6 @@
 import React from 'react';
 import { Platform } from 'react-native';
-import { storage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import { updateFaviconWithNotification, resetFavicon } from '@/utils/web/faviconGenerator';
 import { createFaviconPermissionSnapshotSelector } from './faviconPermissionSnapshot';
 
@@ -16,7 +16,7 @@ export const FaviconPermissionIndicator = React.memo(() => {
     const [runtimeFreshnessVersion, refreshRuntimeFreshness] = React.useReducer((value: number) => value + 1, 0);
     const selector = React.useMemo(() => createFaviconPermissionSnapshotSelector(), []);
     void runtimeFreshnessVersion;
-    const faviconSnapshot = storage(selector);
+    const faviconSnapshot = useStorage(selector);
 
     React.useLayoutEffect(() => {
         if (faviconSnapshot.hasFreshPermission) {

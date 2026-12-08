@@ -1,0 +1,94 @@
+{
+  "basis": "Cold signed-in desktop Account Storage on All with one ordinary Artifact on the first page and no Discussion attachments. Document and application requests are counted. The Artifact header and prompt folders allowances cover the cold first page only.",
+  "responseBytes": "decodedBytes",
+  "operations": [
+    {
+      "id": "destination-document",
+      "consumer": "Desktop browser",
+      "reason": "feature",
+      "why": "Load the application entry document for the direct navigation.",
+      "http": [
+        {"endpoint": "GET /settings/storage", "count": 1, "bytes": 16384}
+      ]
+    },
+    {
+      "id": "resolve-home",
+      "consumer": "Home selection at document boot",
+      "reason": "correctness",
+      "why": "Resolve the deployment descriptor that binds the document to its Home.",
+      "http": [
+        {"endpoint": "GET /.well-known/happier-ui-deployment", "count": 1, "bytes": 4096}
+      ]
+    },
+    {
+      "id": "home-capabilities",
+      "consumer": "App shell and destination access decisions",
+      "reason": "security",
+      "why": "Resolve public bootstrap capabilities and the signed-in Account policy once.",
+      "http": [
+        {"endpoint": "GET /v1/features", "count": 1, "bytes": 20480},
+        {"endpoint": "GET /v1/features/authenticated", "count": 1, "bytes": 20480}
+      ]
+    },
+    {
+      "id": "restore-account-preferences",
+      "consumer": "App shell and destination presentation",
+      "reason": "feature",
+      "why": "Read the signed-in Account preferences used to render the destination.",
+      "http": [
+        {"endpoint": "GET /v2/account/settings", "count": 1, "bytes": 4096}
+      ]
+    },
+    {
+      "id": "open-change-stream",
+      "consumer": "Mounted destination and Inbox badge",
+      "reason": "correctness",
+      "why": "Establish the updates transport and seed its reconnect cursor. Reserve one polling handshake for the browser transport.",
+      "http": [
+        {"endpoint": "GET /v1/updates/", "count": 1, "bytes": 4096},
+        {"endpoint": "POST /v1/updates/", "count": 1, "bytes": 4096},
+        {"endpoint": "GET /v2/cursor", "count": 1, "bytes": 1024}
+      ]
+    },
+    {
+      "id": "storage-inventory",
+      "consumer": "Account Storage usage and largest-first inventory",
+      "reason": "feature",
+      "why": "Read the authoritative quota, per-kind totals and first page together. One set-oriented aggregate and page projection use the same inventory.",
+      "http": [
+        {"endpoint": "GET /v1/artifacts/storage/usage", "count": 1, "bytes": 4096}
+      ],
+      "sql": [
+        {"endpoint": "GET /v1/artifacts/storage/usage", "verb": "WITH", "table": "Artifact", "count": 1}
+      ]
+    },
+    {
+      "id": "storage-page-headers",
+      "consumer": "Account Storage row names and locations",
+      "reason": "feature",
+      "why": "Read missing headers in one batch for the displayed Artifact rows, and read the folder labels used by the page.",
+      "http": [
+        {"endpoint": "POST /v1/artifacts/read", "count": 1, "bytes": 8192},
+        {"endpoint": "GET /v1/account/entity-rows/prompt-library/folders", "count": 1, "bytes": 2048}
+      ],
+      "sql": [
+        {"endpoint": "POST /v1/artifacts/read", "verb": "SELECT", "table": "Account", "count": 1},
+        {"endpoint": "POST /v1/artifacts/read", "verb": "SELECT", "table": "Artifact", "count": 1}
+      ]
+    },
+    {
+      "id": "discussion-attention",
+      "consumer": "App rail Inbox badge",
+      "reason": "feature",
+      "why": "Read one bounded Discussion attention projection. A quiet fixture needs the viewer decision, key availability check and unread or proposal frontier.",
+      "http": [
+        {"endpoint": "GET /v1/discussions/attention", "count": 1, "bytes": 2048}
+      ],
+      "sql": [
+        {"endpoint": "GET /v1/discussions/attention", "verb": "SELECT", "table": "Account", "count": 1},
+        {"endpoint": "GET /v1/discussions/attention", "verb": "SELECT", "table": "Discussion", "count": 1},
+        {"endpoint": "GET /v1/discussions/attention", "verb": "WITH", "table": "Discussion", "count": 1}
+      ]
+    }
+  ]
+}

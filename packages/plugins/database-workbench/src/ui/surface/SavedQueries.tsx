@@ -1,0 +1,654 @@
+import * as React from 'react';
+import { SavedDatabaseQueryReadResultV1Schema, type SavedDatabaseQueryRefV1 } from '@happier-dev/database-protocol/v1';
+import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
+import type { PluginUiActionControlExecution } from '@happier-dev/plugin-sdk/ui';
+import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
+import {
+  Action,
+  Button,
+  Field,
+  ModalCardFooterActions,
+  ModalHeader,
+  Popover,
+  Select,
+  Stack,
+  Text,
+  TextField,
+  usePluginTranslation,
+  type PluginTranslate,
+} from '@happier-dev/plugin-ui';
+import { NavigationList } from '@happier-dev/plugin-ui/components';
+import {
+  isPluginActionConfirmationDeclined,
+  projectPluginActionControlExecutionV1,
+  projectPluginActionRejectionV1,
+  usePluginHostApi,
+  type PluginActionExecution,
+} from '@happier-dev/plugin-ui/hostApi';
+import {
+  SAVED_DATABASE_QUERY_DEPRECATE_ACTION_LOCAL_ID_V1,
+  SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1,
+  SAVED_DATABASE_QUERY_SHARE_ACTION_LOCAL_ID_V1,
+  SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1,
+} from '../../actionIdsSavedQueries.js';
+import {
+  useDatabaseSavedQuery,
+  useDatabaseSavedQueryRecord,
+  useWorkbenchInstance,
+} from '../hooks.js';
+import { readConsoleParameter } from '../consoleParameters.js';
+import { readConsoleStatementLayout } from '../consoleSelection.js';
+import {
+  canAttestSavedQuery,
+  isOwnSavedQuery,
+  latestSavedQueries,
+  listSavedQueries,
+  listSavedQueryTeams,
+  normalizeSavedQuerySql,
+  readSavedQuery,
+  savedQueryRef,
+  type SavedQuery,
+  type SavedQueryBadge,
+  type SavedQueryTeam,
+} from '../savedQueries.js';
+
+/** The trust word, said the same way on the rail, in the catalogue and beside the Console title. */
+export function savedQueryBadgeWord(
+  t: PluginTranslate,
+  badge: SavedQueryBadge,
+): string {
+  switch (badge) {
+    case 'verified':
+      return t('plugins.database.savedQuery.verified', 'Verified');
+    case 'deprecated':
+      return t('plugins.database.savedQuery.deprecated', 'Deprecated');
+    case 'edited':
+      return t('plugins.database.savedQuery.edited', 'Edited, not saved');
+    default:
+      return t('plugins.database.savedQuery.draft', 'Draft');
+  }
+}
+
+/** A saved revision one of the query Actions answered with; anything else is the owner's typed refusal. */
+function settleQuery(
+  execution: PluginUiActionControlExecution,
+  t: PluginTranslate,
+):
+  | Readonly<{ kind: 'query'; query: SavedQuery }>
+  | Readonly<{ kind: 'pending' | 'declined' }>
+  | Readonly<{ kind: 'failed'; execution: PluginActionExecution }> {
+  const settled = projectPluginActionControlExecutionV1(execution, t);
+  if (isPluginActionConfirmationDeclined(settled)) return { kind: 'declined' };
+  if (settled.status !== 'success')
+    return { kind: 'failed', execution: settled };
+  if (isPluginActionApprovalRequestCreated(settled.result))
+    return { kind: 'pending' };
+  const parsed = SavedDatabaseQueryReadResultV1Schema.safeParse(settled.result);
+  return parsed.success
+    ? { kind: 'query', query: parsed.data }
+    : {
+        kind: 'failed',
+        execution: projectPluginActionRejectionV1(
+          new TypeError('The saved query answer was not readable.'),
+          t,
+        ),
+      };
+}
+
+export function useSavedQueryTeams(open: boolean) {
+  const host = usePluginHostApi();
+  const [teams, setTeams] = React.useState<
+    readonly SavedQueryTeam[] | 'loading' | 'unavailable'
+  >('loading');
+  React.useEffect(() => {
+    if (!open) return;
+    const controller = new AbortController();
+    void listSavedQueryTeams(host, controller.signal).then(
+      (value) => {
+        if (!controller.signal.aborted) setTeams(value);
+      },
+      () => {
+        if (!controller.signal.aborted) setTeams('unavailable');
+      },
+    );
+    return () => controller.abort();
+  }, [host, open]);
+  return teams;
+}
+
+const ONLY_YOU = 'only-you';
+
+/**
+ * Save query (lab data-views v2): the Console's one read statement becomes a draft revision. Who can use it is the
+ * owner's choice: only them, or view-only for a Team, which shares the saved revision after the save.
+ */
+export function SaveQueryFlow(
+  props: Readonly<{ targetKey: string; onClose(): void }>,
+) {
+  const t = usePluginTranslation();
+  const instance = useWorkbenchInstance();
+  const descriptor = instance.target(props.targetKey);
+  const { saved, adoptSaved } = useDatabaseSavedQuery(props.targetKey);
+  const console = instance.console(props.targetKey);
+  const sql = console.text.get().sql;
+  const own = saved ? isOwnSavedQuery(saved) : false;
+  const [label, setLabel] = React.useState(saved?.label ?? '');
+  const [audience, setAudience] = React.useState(ONLY_YOU);
+  const [execution, setExecution] = React.useState<PluginActionExecution>({
+    status: 'idle',
+  });
+  const [sharing, setSharing] = React.useState<SavedQuery | null>(null);
+  const teams = useSavedQueryTeams(true);
+  if (descriptor.target.kind !== 'connection') return null;
+  const connectionRef = {
+    ownerAccountId: descriptor.target.ownerAccountId,
+    connectionId: descriptor.target.connectionId,
+  };
+  const statement = normalizeSavedQuerySql(sql);
+  const layout = readConsoleStatementLayout(sql, descriptor.engine);
+  const single = layout.length === 1;
+  const selection = console.selection.get('selection');
+  // Console inputs follow the execution selection. Only a whole-statement selection can supply defaults here.
+  const selectsStatement = selection.start === selection.end
+    || normalizeSavedQuerySql(sql.slice(selection.start, selection.end)) === statement;
+  const defaults = selectsStatement ? console.parameterInputs.get('parameters')[0] : undefined;
+  const parameters = (single ? layout[0]!.parameterSlots : []).map(slot => {
+    const input = defaults?.[slot.index - 1];
+    const value =
+      input && (input.type === 'null' || input.text !== '') ? readConsoleParameter(input) : undefined;
+    return {
+      name: slot.placeholder,
+      ...(value ? { defaultValue: value } : {}),
+    };
+  });
+  const input = projectNativeJsonValueForTransport({
+    label: label.trim(),
+    connectionRef,
+    sql: statement,
+    parameters,
+    ...(saved && own ? { previous: savedQueryRef(saved) } : {}),
+  });
+  const team = Array.isArray(teams)
+    ? teams.find((candidate) => candidate.id === audience)
+    : undefined;
+  if (sharing && team) {
+    return (
+      <ShareSavedQuery
+        query={sharing}
+        team={team}
+        step
+        onDone={props.onClose}
+        onCancel={props.onClose}
+      />
+    );
+  }
+  const nextRevision = saved && own ? saved.revision + 1 : 1;
+  const blocked = !single
+    ? t(
+        'plugins.database.savedQuery.oneStatement',
+        'Save one statement at a time.',
+      )
+    : label.trim() === ''
+      ? undefined
+      : null;
+  return (
+    <Stack gap="medium">
+      <ModalHeader
+        presentation="question"
+        title={t('plugins.database.savedQuery.saveTitle', 'Save this query')}
+        subtitle={t(
+          'plugins.database.savedQuery.saveLead',
+          'Agents and other views can use it. The SQL stays in one place.',
+        )}
+        onClose={props.onClose}
+      />
+      <TextField
+        label={t('plugins.database.savedQuery.name', 'Name')}
+        value={label}
+        onChange={setLabel}
+        required
+      />
+      {parameters.length > 0 ? (
+        <Field
+          label={t('plugins.database.savedQuery.parameters', 'Parameters')}
+          description={t(
+            'plugins.database.savedQuery.parametersLead',
+            'Values set in the Console become each one’s default.',
+          )}
+        >
+          <Text
+            variant="body"
+            value={parameters.map((parameter) => parameter.name).join(', ')}
+          />
+        </Field>
+      ) : null}
+      <Select
+        presentation="field"
+        label={t('plugins.database.savedQuery.audience', 'Who can use it')}
+        value={audience}
+        disabled={!Array.isArray(teams)}
+        options={[
+          {
+            value: ONLY_YOU,
+            label: t('plugins.database.savedQuery.onlyYou', 'Only you'),
+          },
+          ...(Array.isArray(teams)
+            ? teams.map((candidate) => ({
+                value: candidate.id,
+                label: t(
+                  'plugins.database.savedQuery.teamView',
+                  '{team}, view only',
+                  { team: candidate.name },
+                ),
+              }))
+            : []),
+        ]}
+        onChange={(value) =>
+          setAudience(typeof value === 'string' ? value : ONLY_YOU)
+        }
+      />
+      {team ? (
+        <Text
+          variant="meta"
+          tone="secondary"
+          value={shareConsequence(t, team.name)}
+        />
+      ) : null}
+      <Action.Failure execution={execution} />
+      <ModalCardFooterActions
+        cancel={{ onPress: props.onClose }}
+        note={
+          blocked ??
+          t(
+            'plugins.database.savedQuery.savedAs',
+            'Saved as a draft, revision {revision}',
+            { revision: String(nextRevision) },
+          )
+        }
+        noteTone={blocked ? 'danger' : 'secondary'}
+      >
+        <Action.Control
+          action={SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1}
+          title={t('plugins.database.savedQuery.save', 'Save query')}
+          variant="primary"
+          disabled={blocked !== null}
+          reviewedInput={input}
+          controller={{
+            prepare: () => (blocked === null ? { input } : null),
+            onSettled(value) {
+              const settled = settleQuery(value, t);
+              if (settled.kind === 'failed') {
+                setExecution(settled.execution);
+                return;
+              }
+              if (settled.kind !== 'query') return;
+              adoptSaved(settled.query, statement);
+              if (team) setSharing(settled.query);
+              else props.onClose();
+            },
+          }}
+        />
+      </ModalCardFooterActions>
+    </Stack>
+  );
+}
+
+function shareConsequence(t: PluginTranslate, team: string) {
+  return t(
+    'plugins.database.savedQuery.shareConsequence',
+    'People in {team} get view access to this SQL. They can run it using their own access to the database.',
+    { team },
+  );
+}
+
+/** View-only share of one saved revision with a Team; its consequence is said before the owner confirms. */
+export function ShareSavedQuery(
+  props: Readonly<{
+    query: SavedQuery;
+    team?: SavedQueryTeam;
+    /** The second step of Save query: the revision is already saved. */
+    step?: boolean;
+    onDone(): void;
+    onCancel(): void;
+  }>,
+) {
+  const t = usePluginTranslation();
+  const teams = useSavedQueryTeams(props.team === undefined);
+  const [chosen, setChosen] = React.useState<string | undefined>(
+    props.team?.id,
+  );
+  const [execution, setExecution] = React.useState<PluginActionExecution>({
+    status: 'idle',
+  });
+  const [pending, setPending] = React.useState(false);
+  const team =
+    props.team ??
+    (Array.isArray(teams)
+      ? teams.find((candidate) => candidate.id === chosen)
+      : undefined);
+  const input = team
+    ? projectNativeJsonValueForTransport({
+        query: savedQueryRef(props.query),
+        audience: { kind: 'team', teamId: team.id },
+      })
+    : null;
+  return (
+    <Stack gap="medium">
+      <ModalHeader
+        presentation="question"
+        title={t('plugins.database.savedQuery.shareTitle', 'Share {name}', {
+          name: props.query.label,
+        })}
+        subtitle={
+          props.step
+            ? t(
+                'plugins.database.savedQuery.shareSaved',
+                'Saved. Now share it for viewing.',
+              )
+            : undefined
+        }
+        onClose={props.onCancel}
+      />
+      {props.team ? null : (
+        <Select
+          presentation="field"
+          label={t('plugins.database.savedQuery.team', 'Team')}
+          value={chosen}
+          disabled={!Array.isArray(teams) || teams.length === 0}
+          options={
+            Array.isArray(teams)
+              ? teams.map((candidate) => ({
+                  value: candidate.id,
+                  label: candidate.name,
+                }))
+              : []
+          }
+          onChange={(value) =>
+            setChosen(typeof value === 'string' ? value : undefined)
+          }
+        />
+      )}
+      {teams === 'unavailable' && !props.team ? (
+        <Text
+          variant="meta"
+          tone="secondary"
+          value={t(
+            'plugins.database.savedQuery.teamsUnavailable',
+            'Your Teams could not be read.',
+          )}
+        />
+      ) : Array.isArray(teams) && teams.length === 0 && !props.team ? (
+        <Text
+          variant="meta"
+          tone="secondary"
+          value={t(
+            'plugins.database.savedQuery.noTeams',
+            'You are not in a Team yet.',
+          )}
+        />
+      ) : null}
+      {team ? <Text value={shareConsequence(t, team.name)} /> : null}
+      {pending ? (
+        <Text
+          variant="meta"
+          tone="secondary"
+          value={t(
+            'plugins.database.savedQuery.pending',
+            'Waiting for approval.',
+          )}
+        />
+      ) : null}
+      <Action.Failure execution={execution} />
+      <ModalCardFooterActions
+        cancel={{ onPress: props.onCancel }}
+        cancelLabel={
+          props.step
+            ? t('plugins.database.savedQuery.notNow', 'Not now')
+            : undefined
+        }
+      >
+        <Action.Control
+          action={SAVED_DATABASE_QUERY_SHARE_ACTION_LOCAL_ID_V1}
+          title={t('plugins.database.savedQuery.share', 'Share for viewing')}
+          variant="primary"
+          disabled={!input}
+          {...(input ? { reviewedInput: input } : {})}
+          controller={{
+            prepare: () => (input ? { input } : null),
+            onSettled(value) {
+              const settled = projectPluginActionControlExecutionV1(value, t);
+              if (isPluginActionConfirmationDeclined(settled)) return;
+              if (settled.status !== 'success') {
+                setExecution(settled);
+                return;
+              }
+              if (isPluginActionApprovalRequestCreated(settled.result)) {
+                setPending(true);
+                return;
+              }
+              props.onDone();
+            },
+          }}
+        />
+      </ModalCardFooterActions>
+    </Stack>
+  );
+}
+
+/**
+ * Owners and editors can Verify or Deprecate the exact saved revision open in the Console.
+ * The menu hides these actions for viewers and while the SQL has unsaved edits.
+ */
+export function SavedQueryMenu(
+  props: Readonly<{ targetKey: string; onShare(): void; onNew(): void }>,
+) {
+  const t = usePluginTranslation();
+  const instance = useWorkbenchInstance();
+  const { saved, badge, adoptSaved } = useDatabaseSavedQuery(props.targetKey);
+  const [open, setOpen] = React.useState(false);
+  const [execution, setExecution] = React.useState<PluginActionExecution>({
+    status: 'idle',
+  });
+  if (!saved) return null;
+  const own = isOwnSavedQuery(saved);
+  const attests = canAttestSavedQuery(saved);
+  const exact = badge !== 'edited';
+  const input = projectNativeJsonValueForTransport(savedQueryRef(saved));
+  const settle = (value: PluginUiActionControlExecution) => {
+    const settled = settleQuery(value, t);
+    if (settled.kind === 'failed') {
+      setExecution(settled.execution);
+      return;
+    }
+    if (settled.kind !== 'query' || saved.sql === undefined) return;
+    adoptSaved(settled.query, saved.sql);
+    setOpen(false);
+  };
+  const label = t('plugins.database.savedQuery.more', 'More');
+  return (
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        setExecution({ status: 'idle' });
+      }}
+      trigger={label}
+      triggerAccessibilityLabel={label}
+      triggerIcon="more"
+      sheet={{ title: saved.label }}
+    >
+      <Stack gap="small">
+        {attests && exact && saved.status === 'draft' ? (
+          <Action.Control
+            action={SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1}
+            variant="plain"
+            title={t(
+              'plugins.database.savedQuery.verify',
+              'Mark revision {revision} Verified',
+              { revision: String(saved.revision) },
+            )}
+            reviewedInput={input}
+            controller={{ prepare: () => ({ input }), onSettled: settle }}
+          />
+        ) : null}
+        {attests && exact && saved.status !== 'deprecated' ? (
+          <Action.Control
+            action={SAVED_DATABASE_QUERY_DEPRECATE_ACTION_LOCAL_ID_V1}
+            variant="plain"
+            title={t(
+              'plugins.database.savedQuery.deprecate',
+              'Deprecate revision {revision}',
+              { revision: String(saved.revision) },
+            )}
+            reviewedInput={input}
+            controller={{ prepare: () => ({ input }), onSettled: settle }}
+          />
+        ) : null}
+        {own ? (
+          <Button
+            variant="plain"
+            title={t(
+              'plugins.database.savedQuery.shareOpen',
+              'Share for viewing…',
+            )}
+            onPress={() => {
+              setOpen(false);
+              props.onShare();
+            }}
+          />
+        ) : null}
+        <Button
+          variant="plain"
+          title={t('plugins.database.savedQuery.new', 'New query')}
+          onPress={() => {
+            setOpen(false);
+            instance.console(props.targetKey).closeSaved();
+            props.onNew();
+          }}
+        />
+        <Action.Failure execution={execution} />
+      </Stack>
+    </Popover>
+  );
+}
+
+type QueryListState = Readonly<
+  | { status: 'loading' }
+  | { status: 'ready'; queries: readonly SavedQuery[]; nextCursor?: string }
+  | { status: 'unavailable'; error: unknown }
+>;
+
+/** One page of saved queries through `queries/list`: own by default, or the ones a Team was given. */
+export function useSavedQueryList(teamId?: string, enabled = true, refreshKey?: string) {
+  const host = usePluginHostApi();
+  const [state, setState] = React.useState<QueryListState>({
+    status: 'loading',
+  });
+  const [attempt, retry] = React.useReducer((value: number) => value + 1, 0);
+  React.useEffect(() => {
+    if (!enabled) return;
+    const controller = new AbortController();
+    // A refresh keeps the last list on screen until the new page arrives.
+    setState(held => (held.status === 'ready' ? held : { status: 'loading' }));
+    void listSavedQueries(
+      host,
+      teamId ? { teamId } : {},
+      controller.signal,
+    ).then(
+      (page) => {
+        if (!controller.signal.aborted)
+          setState({
+            status: 'ready',
+            queries: latestSavedQueries(page.queries),
+            ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+          });
+      },
+      (error) => {
+        if (!controller.signal.aborted)
+          setState({ status: 'unavailable', error });
+      },
+    );
+    return () => controller.abort();
+  }, [host, teamId, attempt, enabled, refreshKey]);
+  return { ...state, retry };
+}
+
+/** Open a saved revision into this database's Console: its SQL, its badge, then the Console. */
+export function useOpenSavedQuery(targetKey: string, onOpened: () => void) {
+  const host = usePluginHostApi();
+  const instance = useWorkbenchInstance();
+  const [failure, setFailure] = React.useState<unknown>();
+  const open = React.useCallback(
+    async (ref: SavedDatabaseQueryRefV1) => {
+      setFailure(undefined);
+      try {
+        const read = await readSavedQuery(host, ref, new AbortController().signal);
+        if (read.sql === undefined)
+          throw new TypeError('The saved query has no SQL for this reader.');
+        await instance.console(targetKey).openSaved({ ...read, sql: read.sql });
+        onOpened();
+      } catch (error) {
+        setFailure(error);
+      }
+    },
+    [host, instance, targetKey, onOpened],
+  );
+  return { open, failure };
+}
+
+/** The database's saved queries in its rail (lab data-views v1), between its own pages and its schemas. */
+export function SavedQueriesRailGroup(
+  props: Readonly<{ targetKey: string; selected: boolean; onOpened(): void }>,
+) {
+  const t = usePluginTranslation();
+  const instance = useWorkbenchInstance();
+  const target = instance.target(props.targetKey).target;
+  const saved = useDatabaseSavedQueryRecord(props.targetKey);
+  // A save, verify or deprecate in this Console lists again once; nothing reads while idle.
+  const list = useSavedQueryList(undefined, target.kind === 'connection', saved ? `${saved.rowId}:${saved.status}` : undefined);
+  const { open, failure } = useOpenSavedQuery(props.targetKey, props.onOpened);
+  if (target.kind !== 'connection' || list.status !== 'ready') return null;
+  const queries = list.queries.filter(
+    (query) =>
+      query.connectionRef.ownerAccountId === target.ownerAccountId &&
+      query.connectionRef.connectionId === target.connectionId,
+  );
+  if (queries.length === 0) return null;
+  return (
+    <NavigationList.Group
+      title={t('plugins.database.savedQuery.railTitle', 'Saved queries')}
+      count={queries.length}
+    >
+      {queries.map((query) => (
+        <NavigationList.Row
+          key={query.queryId}
+          title={query.label}
+          icon="file"
+          detail={
+            query.status === 'draft'
+              ? undefined
+              : savedQueryBadgeWord(t, query.status)
+          }
+          selected={props.selected && saved?.queryId === query.queryId}
+          onPress={() => open(savedQueryRef(query))}
+        />
+      ))}
+      {failure ? (
+        <Action.Failure
+          execution={projectPluginActionRejectionV1(failure, t)}
+        />
+      ) : null}
+    </NavigationList.Group>
+  );
+}
+
+/** A page opened for one saved query (from the Databases catalogue) opens it in the Console once, then shows the Console. */
+export function OpenSavedQueryIntent(props: Readonly<{ targetKey: string; savedQuery: SavedDatabaseQueryRefV1 }>) {
+  const t = usePluginTranslation();
+  const instance = useWorkbenchInstance();
+  const opened = React.useCallback(() => { void instance.navigate({ mode: 'console' }).catch(() => undefined); }, [instance]);
+  const { open, failure } = useOpenSavedQuery(props.targetKey, opened);
+  const { ownerAccountId, rowId, revision } = props.savedQuery;
+  React.useEffect(() => { void open({ ownerAccountId, rowId, revision }); }, [open, ownerAccountId, rowId, revision]);
+  return failure ? <Action.Failure execution={projectPluginActionRejectionV1(failure, t)} /> : null;
+}

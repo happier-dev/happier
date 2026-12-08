@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-import { execFileSync } from 'child_process';
 import { fileURLToPath } from 'url';
 import { join, dirname } from 'path';
 import { createRequire } from 'module';
@@ -20,7 +19,7 @@ function buildRuntimeInvocationEnv() {
   };
 }
 
-function preflightRequiredDependencies(projectRoot) {
+function preflightRequiredDependencies() {
   const cliRequire = createRequire(import.meta.url);
   let protocolEntryPath;
   try {
@@ -65,36 +64,13 @@ function preflightRequiredDependencies(projectRoot) {
   }
 }
 
-// Check if we're already running with the flags
-const hasNoWarnings = process.execArgv.includes('--no-warnings');
-const hasNoDeprecation = process.execArgv.includes('--no-deprecation');
 const projectRoot = dirname(dirname(fileURLToPath(import.meta.url)));
-const wrapperPath = fileURLToPath(import.meta.url);
-preflightRequiredDependencies(projectRoot);
+preflightRequiredDependencies();
+Object.assign(process.env, buildRuntimeInvocationEnv());
 
-if (!hasNoWarnings || !hasNoDeprecation) {
-  // Re-run through the stable importer so wrapper-only handles cannot leak into the runtime process.
-  try {
-    execFileSync(process.execPath, [
-      '--no-warnings',
-      '--no-deprecation',
-      fileURLToPath(new URL('./_importRuntimeEntrypoint.mjs', import.meta.url)),
-      wrapperPath,
-      projectRoot,
-      'index.mjs',
-      ...process.argv.slice(2)
-    ], {
-      stdio: 'inherit',
-      env: buildRuntimeInvocationEnv(),
-    });
-    process.exit(0);
-  } catch (error) {
-    // execFileSync throws if the process exits with non-zero
-    process.exit(error.status || 1);
-  }
-} else {
-  // We're running Node with the flags we wanted, import the CLI entrypoint
-  // module to avoid creating a new process.
-  Object.assign(process.env, buildRuntimeInvocationEnv());
+try {
   await importPreparedRuntimeEntrypoint(projectRoot, 'index.mjs');
+} catch (error) {
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exitCode = 1;
 }

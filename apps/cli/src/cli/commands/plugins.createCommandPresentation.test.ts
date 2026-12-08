@@ -13,7 +13,7 @@ import { describe, expect, it } from 'vitest';
 
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 
-import { formatPluginCreateNextCommands } from './plugins';
+import { formatPluginCreateNextCommands } from './pluginsManagementCommands';
 
 const execFileAsync = promisify(execFile);
 

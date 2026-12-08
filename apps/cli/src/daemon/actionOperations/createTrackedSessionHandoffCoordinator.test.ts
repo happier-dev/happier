@@ -1,8 +1,16 @@
 import { afterEach, describe, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
+import { getActionSpec } from '@happier-dev/protocol/actions';
+import { ActionOperationSnapshotV1Schema, readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { projectRequesterSessionCustodyLaunchError, projectSpawnValidationFailure } from '@/session/shared/spawnSessionContract';
+import { createActionOperationRunner } from './actionOperationRunner';
+import { createActionOperationStore } from './actionOperationStore';
+import { readFiniteActionOutcome } from '@/cli/actions/finiteOutcome';
+import { normalizeActionExecuteResult, normalizeCliActionThrownError, projectCliActionFailure } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
 import axios from 'axios';
+// Load the real dynamic Machine API graph during collection, not the test deadline.
+import '@/api/api';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
@@ -11,12 +19,18 @@ import { deriveManagedDevcontainerChildProjectionV1 } from '@happier-dev/protoco
 import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { createPlainSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { registerMachineSessionHandoffRpcHandlers } from '@/api/machine/sessionHandoff/handlers';
+import { createSessionHandoffPrepareTargetResultGetActionHandler } from '@/api/machine/sessionHandoff/prepareTargetResultGet';
+import { isTerminalHandoffStatus, readPersistedPrepareJob } from '@/api/machine/sessionHandoff/prepareTargetState';
+import { readRpcObservation } from '@/session/transport/rpc/withUserScopedRpcSocket';
 import { getActiveProjectAccountRowsSnapshot, readProjectAccountRows, subscribeActiveProjectAccountRowsSnapshot,
   withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
-import { createPlainProjectAccountRefRow } from '@/workspaces/projectAccountRows.testkit';
+import { createPlainProjectAccountRefRow, projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
 import { ProjectAccountRowV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { createDaemonWorkspaceSyncRuntime } from '@/daemon/startup/createDaemonWorkspaceSyncRuntime';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { seedTestServerProfile } from '@/testkit/serverProfiles';
 import { WorkspaceSyncController } from '@/workspaces/sync/workspaceSyncController';
 import { createWorkspaceSyncMutagenAdapter } from '@/workspaces/sync/workspaceSyncMutagenAdapter';
 import { createWorkspaceRootOwnershipManager } from '@/workspaces/sync/workspaceSyncRootOwnership';
@@ -26,14 +40,20 @@ import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { socketRpcCodec } from '@happier-dev/sync-client';
 import nacl from 'tweetnacl';
 import { createSessionRecordFixture, createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
-import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionMachineRpcExecutionV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { resolveExternalActionRootInvocationAuthority } from '@/api/externalActionExecutionAuthorization';
+import { buildActionExecutorContextForRpc, projectWorkspaceSyncPhysicalContextFromActionContext } from '@/rpc/handlers/_actionDispatchAdapter';
+import type { RpcHandlerContext } from '@/api/rpc/types';
+import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createSessionHandoffSourceExportStore } from '@/session/handoff/state/sessionHandoffSourceExportStore';
+import { createSessionHandoffPrepareTargetJobStore } from '@/session/handoff/prepare/sessionHandoffPrepareTargetJobStore';
 import { createRequesterSessionCredentialCustody, resolveRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { verifyMachineInstallationProof, MachineInstallationProofV1Schema,
   MachineInstallationProofPayloadV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { createCurrentMachineExecutionOriginContextResolver } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { assertResolvedHomeTargetIdentity, resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
+import { FeaturesResponseSchema } from '@happier-dev/protocol';
+import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
 
 const { socketIo } = vi.hoisted(() => ({ socketIo: vi.fn() }));
 vi.mock('socket.io-client', () => ({ io: socketIo }));
@@ -48,8 +68,11 @@ import {
   type WorkspaceSyncStatusV1,
 } from '@/workspaces/sync/workspaceSyncTypes';
 import { createWorkspaceSyncHandoffAdapter } from '@/workspaces/sync/workspaceSyncHandoffAdapter';
+import type { AdmittedRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 
 type MachineCallInput = Parameters<NonNullable<Parameters<typeof createTrackedSessionHandoffCoordinator>[0]['callMachine']>>[0];
+
+const transferCapability = { protocolVersion: 3, atomicTargetResume: false, targetCleanup: false };
 
 afterEach(() => { vi.restoreAllMocks(); socketIo.mockReset(); withdrawActiveProjectAccountRowsSnapshot(); });
 
@@ -80,54 +103,154 @@ function handoffSourceHttpBoundary(sessionId: string) {
   });
 }
 
+function createSandboxHandoffTarget(activeServerDir: string) {
+  const target = new RpcHandlerManager({ scopePrefix: 'target', localMachineId: 'target', encryptionMode: 'plain',
+    authorizeRequest: async () => ({ ok: true }), logger: () => undefined });
+  registerMachineSessionHandoffRpcHandlers({
+    rpcHandlerManager: target, localMachineId: 'target', runtimeConfig: { activeServerDir },
+    readHandoffTargetMachineMetadata: () => ({ status: 'ready', metadataVersion: 1, metadata: { isolationPolicyV1: {
+      configuredSandboxes: { local: { provisioner: { pluginId: 'custom.compute', localId: 'lima' }, presetId: 'local-preset' } },
+      workKinds: { sessions: { kind: 'sandbox', configuredSandboxId: 'local', lifecycle: 'fresh' },
+        botsChannels: { kind: 'directly' }, automationsWorkflows: { kind: 'directly' } },
+    } } }),
+  });
+  return target;
+}
+
 describe('createTrackedSessionHandoffCoordinator', () => {
-  it.each(['existing_session_state_unavailable', 'handoff_existing_state_update_required'])('refuses %s before stopping the source through the target preflight transport', async errorCode => {
-    const sessionId = `c${'d'.repeat(24)}`;
-    handoffSourceHttpBoundary(sessionId);
-    const callMachine = vi.fn(async (input: { method: string }) => {
-      if (input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET) return { protocolVersion: 3, atomicTargetResume: false, targetCleanup: false, existingState: true };
-      if (errorCode === 'handoff_existing_state_update_required') throw createRpcCallError({ error: 'Method not found', errorCode: 'RPC_METHOD_NOT_FOUND' });
-      return { ok: false, errorCode };
+  it('lets the source start again after Home refuses target preparation before admitting effects', async () => {
+    await withTempDir('handoff-admission-refusal-', async activeServerDir => {
+      const sessionId = `c${'d'.repeat(24)}`;
+      handoffSourceHttpBoundary(sessionId);
+      const failureCause = { phase: 'rpc.admission.machine', errorCode: 'custodian_only', errorClass: 'Error', httpStatus: 403 } as const;
+      const refusal = { error: 'Forbidden', errorCode: 'RPC_FORBIDDEN', failureCause, effectAttempted: false };
+      const callMachine = async ({ machineId, method }: MachineCallInput) => {
+        expect(machineId).toBe('target');
+        if (method === RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET) return transferCapability;
+        if (method === RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_V3) throw createRpcCallError(refusal);
+        if (method === RPC_METHODS.DAEMON_SESSION_HANDOFF_ABORT_V3) return { ok: false, errorCode: 'not_found' };
+        throw new Error(`Unexpected Machine method ${method}`);
+      };
+      const source = new RpcHandlerManager({ scopePrefix: 'source', localMachineId: 'source', encryptionMode: 'plain',
+        authorizeRequest: async () => ({ ok: true }), logger: () => undefined });
+      const coordinate = createTrackedSessionHandoffCoordinator({ expectedAccountServerId: 'server-1',
+        readCredentials: async () => ({ token: 'token', encryption: null }), callMachine,
+        workspaceSyncAdapter: createWorkspaceSyncHandoffAdapter({ sync: {} as never,
+          bootstrap: async () => { throw new Error('Unexpected workspace bootstrap'); } }),
+      });
+      registerMachineSessionHandoffRpcHandlers({
+        rpcHandlerManager: source, localMachineId: 'source', runtimeConfig: { activeServerDir },
+        coordinateSessionHandoff: coordinate, loadSessionMetadata: async () => ({ machineId: 'source', path: '/source' }),
+        resolveServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
+          features: { sessions: { enabled: true, handoff: { enabled: true } }, machines: { enabled: true, transfer: { enabled: true, directPeer: { enabled: true } } } },
+          capabilities: {},
+        }) }),
+        stopSessionForHandoff: async () => 'stopped',
+        exportSessionBundle: async () => ({
+          targetPath: '/target', agentBundle: { agentId: 'claude', remoteSessionId: 'native-session', transcriptBase64: 'e30K' },
+        }),
+      });
+      const invoke = (actionRequestId: string) => source.invokeLocal(RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3, {
+        sessionId, targetMachineId: 'target', targetPath: '/target', stateTransfer: 'transfer', workspaceAction: { kind: 'none' },
+      }, { localActionContext: { actionRequestId } });
+      const first = await invoke('first-handoff').catch((error: unknown) => error);
+      await expect(invoke('retry-handoff')).resolves.toMatchObject({ errorCode: 'RPC_FORBIDDEN', effectAttempted: false, failureCause });
+      expect(first).toMatchObject({ errorCode: 'RPC_FORBIDDEN', effectAttempted: false, failureCause });
     });
-    const coordinate = createTrackedSessionHandoffCoordinator({
-      expectedAccountServerId: 'server-1', readCredentials: async () => ({ token: 'token', encryption: null }), callMachine,
-      workspaceSyncAdapter: createWorkspaceSyncHandoffAdapter({ sync: {} as never, bootstrap: async () => { throw new Error('Unexpected workspace bootstrap'); } }),
-    });
-    const start = vi.fn(async () => ({ ok: false as const, errorCode: 'source_stopped', error: 'source_stopped' }));
-    const result = await coordinate({ operationId: 'operation-existing',
-      actionInput: { sessionId, targetMachineId: 'target', targetPath: '/target', stateTransfer: 'existing', workspaceAction: { kind: 'none' } },
-      start, signal: new AbortController().signal, publishOwnerUpdate: vi.fn(),
-    });
-    expect(result).toMatchObject({ ok: false, errorCode });
-    expect(start).not.toHaveBeenCalled();
-    expect(callMachine).toHaveBeenLastCalledWith(expect.objectContaining({ machineId: 'target',
-      method: RPC_METHODS.DAEMON_SESSION_HANDOFF_EXISTING_STATE_CHECK_V3,
-      request: expect.objectContaining({ kind: 'requester_session_handoff_preflight_bootstrap_v1',
-        input: { sessionId, sourceMachineId: 'source', targetMachineId: 'target', targetPath: '/target', sourceSessionStorageMode: 'persisted' },
-      }),
-    }));
   });
 
-  it.each(['source', 'target'])('negotiates %s capability before any source mutation', async unsupportedMachineId => {
-    const sessionId = `c${'e'.repeat(24)}`;
-    handoffSourceHttpBoundary(sessionId);
-    const callMachine = vi.fn(async (input: { machineId: string; method: string }) => input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET
-      ? { protocolVersion: input.machineId === unsupportedMachineId ? 2 : 3, atomicTargetResume: false, targetCleanup: false, existingState: true }
-      : { ok: true });
-    const coordinate = createTrackedSessionHandoffCoordinator({ expectedAccountServerId: 'server-1',
-      readCredentials: async () => ({ token: 'token', encryption: null }), callMachine,
-      workspaceSyncAdapter: createWorkspaceSyncHandoffAdapter({ sync: {} as never, bootstrap: async () => { throw new Error('Unexpected workspace bootstrap'); } }),
+  it.each(['source', 'target'])('receives writer-driven progress and completion from target %s without polling', async targetMachineId => {
+    await withTempDir('handoff-local-status-owner-', async activeServerDir => {
+      const sessionId = `c${'d'.repeat(24)}`;
+      handoffSourceHttpBoundary(sessionId);
+      const store = createSessionHandoffPrepareTargetJobStore({ activeServerDir });
+      const status = { handoffId: 'handoff-local', jobId: 'prepare_local', status: 'pending' as const,
+        phase: 'staging_target' as const, transportStrategy: 'server_routed_stream' as const, recoveryActions: [] };
+      const record = { jobId: status.jobId, handoffId: status.handoffId, createdAtMs: 1, updatedAtMs: 1, status };
+      await store.write(record);
+      const handleResult = createSessionHandoffPrepareTargetResultGetActionHandler({
+        prepareJobStore: store, isTerminalHandoffStatus, readPersistedPrepareJob,
+        invalidRequest: () => ({ ok: false, errorCode: 'invalid_request' }),
+      });
+      let observations = 0;
+      let firstStatusRead!: () => void;
+      const observed = new Promise<void>(resolve => { firstStatusRead = resolve; });
+      const callMachine = async (input: MachineCallInput) => {
+        if (input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET) return transferCapability;
+        if (input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_V3) return { handoffId: status.handoffId, status };
+        if (input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_RESULT_GET_V3) {
+          expect(input.timeoutMs).toBeNull();
+          expect(input.signal).toBeDefined();
+          const signal = input.signal!;
+          return await readRpcObservation({ request: input.request, signal,
+            observation: input.reattachOnReconnect === true ? undefined : input.reattachOnReconnect,
+            read: async request => {
+              observations++;
+              firstStatusRead();
+              return await handleResult(request, { signal });
+            },
+          });
+        }
+        if (input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_ABORT_V3) return { handoffId: status.handoffId, status: { ...status, status: 'aborted' } };
+        throw new Error(`Unexpected Machine method ${input.method}`);
+      };
+      const coordinate = createTrackedSessionHandoffCoordinator({ expectedAccountServerId: 'server-1',
+        readCredentials: async () => ({ token: 'token', encryption: null }), callMachine,
+        workspaceSyncAdapter: createWorkspaceSyncHandoffAdapter({ sync: {} as never,
+          bootstrap: async () => { throw new Error('Unexpected workspace bootstrap'); } }),
+      });
+      const controller = new AbortController();
+      const timers = vi.spyOn(globalThis, 'setTimeout');
+      const operation = coordinate({ operationId: 'local-operation', actionInput: { sessionId, targetMachineId, targetPath: '/source' },
+        signal: controller.signal, publishOwnerUpdate: () => undefined,
+        start: async () => ({ ok: true, result: { handoffId: status.handoffId, targetPath: '/source', endpointCandidates: [],
+          status: { ...status, phase: 'preparing' } } }),
+      });
+      try {
+        const reachedObservation = await Promise.race([observed.then(() => true), operation]);
+        expect(reachedObservation).toBe(true);
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(timers.mock.calls.filter(([, delay]) => delay === 500)).toHaveLength(0);
+        expect(observations).toBe(1);
+        await store.write({ ...record, updatedAtMs: 2, status: { ...status, status: 'awaiting_recovery' },
+          lastErrorCode: 'source_export_failed', lastErrorMessage: 'Source export failed' });
+        await expect(operation).resolves.toMatchObject({ ok: false, errorCode: 'source_export_failed' });
+        expect(observations).toBe(1);
+      } finally {
+        controller.abort();
+        await operation;
+        timers.mockRestore();
+      }
     });
-    const start = vi.fn(async () => ({ ok: false as const, errorCode: 'source_stopped', error: 'source_stopped' }));
-    expect(await coordinate({ operationId: 'operation-existing',
-      actionInput: { sessionId, targetMachineId: 'target', targetPath: '/target', stateTransfer: 'existing' },
-      start, signal: new AbortController().signal, publishOwnerUpdate: vi.fn(),
-    })).toMatchObject({ ok: false, errorCode: 'handoff_existing_state_update_required' });
-    expect(start).not.toHaveBeenCalled();
-    expect(callMachine).not.toHaveBeenCalledWith(expect.objectContaining({ method: RPC_METHODS.DAEMON_SESSION_HANDOFF_EXISTING_STATE_CHECK_V3 }));
+  });
+  it('refuses an ordinary same-Account transfer to a bare sandbox Machine before starting the source', async () => {
+    await withTempDir('handoff-own-bare-sandbox-', async activeServerDir => {
+      const sessionId = `c${'g'.repeat(24)}`;
+      handoffSourceHttpBoundary(sessionId);
+      const target = createSandboxHandoffTarget(activeServerDir);
+      const coordinate = createTrackedSessionHandoffCoordinator({ expectedAccountServerId: 'server-1',
+        readCredentials: async () => ({ token: 'owner-token', encryption: null }),
+        callMachine: async ({ machineId, method, request }) => {
+          expect(machineId).toBe('target');
+          return await target.invokeLocal(method, request, { rpcContext: {
+            machineAdmission: { actorAccountId: 'alice', custodianAccountId: 'alice', machineId: 'target',
+              installationId: 'target-installation', role: 'manage' },
+          } });
+        },
+        workspaceSyncAdapter: createWorkspaceSyncHandoffAdapter({ sync: {} as never,
+          bootstrap: async () => { throw new Error('Unexpected workspace bootstrap'); } }),
+      });
+      const start = vi.fn(async () => ({ ok: false as const, errorCode: 'source_stopped', error: 'source_stopped' }));
+      const result = await coordinate({ operationId: 'ordinary-transfer',
+        actionInput: { sessionId, targetMachineId: 'target', targetPath: '/target', stateTransfer: 'transfer' },
+        start, signal: new AbortController().signal, publishOwnerUpdate: vi.fn(),
+      });
+      expect(result).toMatchObject({ ok: false, errorCode: 'handoff_target_requires_sandbox_preset' });
+      expect(start).not.toHaveBeenCalled();
+    });
   });
 
-  it('preflights an accepted root without source-export custody and preserves its requester authority', async () => {
+  it('preflights an accepted transfer before the source stops', async () => {
     await withTempDir('handoff-read-only-root-', async activeServerDir => {
       const sessionId = `c${'f'.repeat(24)}`;
       handoffSourceHttpBoundary(sessionId);
@@ -150,19 +273,16 @@ describe('createTrackedSessionHandoffCoordinator', () => {
           handoffPreflight: { rootRequestId: root.binding.requestId, rootRequestEnvelopeDigest: root.binding.requestEnvelopeDigest },
         } } };
       });
+      const targetDaemon = createSandboxHandoffTarget(activeServerDir);
       const callMachine = vi.fn(async (input: MachineCallInput) => {
-        expect(input.externalAction?.effectActionId).toBe('session.handoff');
-        expect(input.externalAction?.context.externalActionExecutionAuthorization?.binding.handoffPreflight).toEqual({
+        const signed = input.externalAction;
+        expect(signed?.effectActionId).toBe('session.handoff');
+        const authorization = signed?.context.externalActionExecutionAuthorization;
+        expect(authorization?.binding.handoffPreflight).toEqual({
           rootRequestId: root.binding.requestId, rootRequestEnvelopeDigest: root.binding.requestEnvelopeDigest,
         });
-        if (input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET) {
-          return { protocolVersion: 3, atomicTargetResume: false, targetCleanup: false, existingState: true };
-        }
-        expect(input.request).toMatchObject({ kind: 'requester_session_handoff_preflight_bootstrap_v1',
-          input: { sessionId, sourceMachineId: 'source', targetMachineId: 'target' },
-          requesterBootstrap: { v: 1, disposition: 'ordinary_requester', credentials: { token: 'requester-token' } },
-        });
-        return { ok: false, errorCode: 'existing_session_state_unavailable' };
+        if (!authorization) throw new Error('Missing verified peer preflight');
+        return await targetDaemon.invokeLocal(input.method, input.request, { rpcContext: { callerInputAuthorization: authorization } });
       });
       const coordinate = createTrackedSessionHandoffCoordinator({ expectedAccountServerId: 'server-1',
         readCredentials: async () => ({ token: 'requester-token', encryption: null }), callMachine,
@@ -174,24 +294,43 @@ describe('createTrackedSessionHandoffCoordinator', () => {
       });
       const start = vi.fn(async () => ({ ok: false as const, errorCode: 'source_stopped', error: 'source_stopped' }));
       expect(await coordinate({ operationId: 'original-request',
-        actionInput: { sessionId, targetMachineId: 'target', targetPath: '/target', stateTransfer: 'existing' },
+        actionInput: { sessionId, targetMachineId: 'target', targetPath: '/target', stateTransfer: 'transfer' },
         start, signal: new AbortController().signal, publishOwnerUpdate: vi.fn(),
         context: { externalActionExecutionAuthorization: root },
-      })).toMatchObject({ ok: false, errorCode: 'existing_session_state_unavailable' });
+      })).toMatchObject({ ok: false, errorCode: 'handoff_target_requires_sandbox_preset' });
       expect(start).not.toHaveBeenCalled();
-      expect(callMachine).toHaveBeenCalledWith(expect.objectContaining({ method: RPC_METHODS.DAEMON_SESSION_HANDOFF_EXISTING_STATE_CHECK_V3 }));
+      expect(callMachine).toHaveBeenCalledWith(expect.objectContaining({ machineId: 'target',
+        method: RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET }));
     });
   });
 
-  it.each(['continuation', 'linked_workspace', 'relationship', 'retired_linked_workspace'] as const)(
-    'preserves installed Project rows during a cold requester handoff: %s', async scenario => {
+  it.each(['refuses without sending requester custody', 'continuation', 'successful continuation', 'cancelled continuation', 'different custody root',
+    'rotated signer', 'linked_workspace', 'relationship', 'retired_linked_workspace',
+    'resume missing CLI', 'resume requester custody refusal', 'resume refused after nonce acceptance'] as const)(
+    'handles a cold requester handoff: %s', async scenario => {
     let phase = 'prepare requester custody and Home boundaries';
     onTestFailed(() => console.error('Cold requester Project handoff fixture failed', { scenario, phase }));
     await withTempDir('handoff-requester-continuation-', async activeServerDir => {
       const sessionId = `c${'b'.repeat(24)}`;
       const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(32));
+      const targetKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(33));
+      const targetCustodian = scenario === 'refuses without sending requester custody' ? 'carol' : 'alice';
+      const continuationRefused = scenario === 'different custody root' || scenario === 'rotated signer';
+      const privateDiagnostic = 'Native startup failed at /home/target/private with token=synthetic-secret\n    at native (target.js:1:2)';
+      const custodyReason = 'requester_session_custody_account_mismatch';
+      const deferredRefusal = scenario === 'resume refused after nonce acceptance';
+      const resumeRefusal = scenario === 'resume missing CLI' || deferredRefusal
+        ? projectSpawnValidationFailure('agent_cli_missing', privateDiagnostic)
+        : scenario === 'resume requester custody refusal' ? {
+          ...projectSpawnValidationFailure('requester_session_custody_unavailable', privateDiagnostic),
+          errorDetail: projectRequesterSessionCustodyLaunchError(privateDiagnostic, custodyReason),
+        } : null;
+      const continuationUsed = scenario === 'continuation' || scenario === 'successful continuation'
+        || scenario === 'cancelled continuation' || resumeRefusal !== null;
+      const abortReason = resumeRefusal?.errorCode
+        ?? (scenario === 'cancelled continuation' ? 'action_operation_cancelled' : 'target_transport_reached');
       const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'accepted-original-root', binding: {
-        accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 7 }, serverIdentityId: 'srv_bob',
+        accountId: 'bob', accountEncryptionMode: 'plain', authentication: { kind: 'account', tokenEpoch: 7 }, serverIdentityId: 'srv_bob',
         machineId: 'source', custodianAccountId: 'alice', installationId: 'source-installation', actionId: 'session.handoff',
         requestId: 'original-request', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'source' },
         sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId, starterDepth: 1, turnDepth: 2 },
@@ -201,8 +340,11 @@ describe('createTrackedSessionHandoffCoordinator', () => {
           sourceInstallationId: 'source-installation', targetInstallationId: 'target-installation' },
       } });
       const store = createSessionHandoffSourceExportStore({ activeServerDir });
+      const loadCustody = vi.spyOn(store, 'load');
       await store.save({ handoffId: 'handoff-cold', sessionId, sourceMachineId: 'source', targetMachineId: 'target',
-        exportedAtMs: 1, acceptedHandoffAuthorization: root });
+        exportedAtMs: 1, acceptedHandoffAuthorization: scenario === 'different custody root'
+          ? { ...root, token: 'a-different-accepted-root' } : root });
+      let continuationMints = 0;
       // Only Home HTTP and the target Machine transport are substituted.
       vi.spyOn(axios, 'get').mockImplementation(async url => {
         const path = new URL(String(url)).pathname;
@@ -213,6 +355,10 @@ describe('createTrackedSessionHandoffCoordinator', () => {
         if (path === '/v1/machines/source' || path === '/v1/machines/target') {
           const id = path.split('/').at(-1)!;
           return { status: 200, data: { machine: { id, active: true, installationId: `${id}-installation`,
+            installationPublicKey: Buffer.from(id === 'target' ? targetKeys.publicKey : keys.publicKey).toString('base64'),
+            access: { custodian: { accountId: id === 'target' ? targetCustodian : 'alice',
+              displayName: id === 'target' && targetCustodian === 'carol' ? 'Carol' : 'Alice' },
+            role: 'use', resourceMode: 'plain', accessState: 'ready' },
             metadataVersion: 1, daemonStateVersion: 0, daemonState: null, dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
             devcontainerChild: null, metadata: encodePlainMachineStoredContent({ host: id, platform: 'linux', homeDir: '/home/user',
               happyHomeDir: '/home/user/.happier', happyCliVersion: 'source-fixture' }) } } };
@@ -244,12 +390,22 @@ describe('createTrackedSessionHandoffCoordinator', () => {
       const installedRows = [...installedRefs.map(ref => createPlainProjectAccountRefRow(ref)),
         ProjectAccountRowV1Schema.parse({ key: graphKey, revision: 1,
           content: { t: 'plain', v: { key: graphKey, value: { relationships: [relationship] } } } })];
+      const requesterRows = Array.from({ length: 1024 }, (_, index) => {
+        const key = { kind: 'project-organization' as const, serverId: 'bob-home', projectKey: `unrelated-${index}` };
+        return { key, revision: 0, content: { t: 'plain', v: { key, value: { pinned: true } } } };
+      });
+      let requesterOrganizationBodies = 0;
       let retireDuringRead: (() => Promise<void>) | undefined;
       vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
         if (new URL(String(url)).pathname.endsWith('/account/project-rows/list')) {
           const installed = config?.headers?.Authorization === 'Bearer installed-daemon';
           if (!installed) await retireDuringRead?.();
-          return { status: 200, data: { status: 'listed', coverage: 'complete', rows: installed ? installedRows : [] } };
+          const response = projectAccountRowsReadHttpResponse(installed ? installedRows : requesterRows, String(url), body);
+          if (!installed) {
+            if (!response.data.rows) throw new Error('Expected a Project list response');
+            requesterOrganizationBodies += response.data.rows.length;
+          }
+          return response;
         }
         if (new URL(String(url)).pathname === '/v1/machines/source/admission/verify') {
           if (!body || typeof body !== 'object') throw new Error('Missing installed currentness proof');
@@ -264,23 +420,98 @@ describe('createTrackedSessionHandoffCoordinator', () => {
           return { status: 200, data: { v: 1, ok: true } };
         }
         const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-        expect(request.handoffContinuation).toEqual({ authorization: root, handoffId: 'handoff-cold' });
+        if (request.handoffPreflight) {
+          expect(request.handoffPreflight).toEqual({ authorization: root });
+          return { status: 200, data: { v: 1, token: 'target-child', binding: { ...root.binding,
+            machineId: 'target', custodianAccountId: targetCustodian, installationId: 'target-installation', target: request.envelope.target,
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
+            handoffPreflight: { rootRequestId: root.binding.requestId, rootRequestEnvelopeDigest: root.binding.requestEnvelopeDigest },
+          } } };
+        }
+        expect(request.handoffContinuation).toEqual({ authorization: root, handoffId: 'handoff-cold', holdTarget: true });
+        continuationMints++;
         return { status: 200, data: { v: 1, token: 'target-child', binding: { ...root.binding,
-          machineId: 'target', installationId: 'target-installation', target: request.envelope.target,
-          actionId: 'session.handoff.prepare_target', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
+          machineId: request.machineId, installationId: `${request.machineId}-installation`, target: request.envelope.target,
+          actionId: decodeURIComponent(new URL(String(url)).pathname.split('/')[3]!), requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
           handoffContinuation: { rootRequestId: root.binding.requestId,
-            rootRequestEnvelopeDigest: root.binding.requestEnvelopeDigest, handoffId: 'handoff-cold' },
+            rootRequestEnvelopeDigest: root.binding.requestEnvelopeDigest, handoffId: 'handoff-cold', holdTarget: true },
         } } };
       });
       const credentialBinding = { happyHomeDir: activeServerDir, sessionId,
         attribution: { serverId: 'bob-home', accountId: 'bob', machineId: 'source', installationId: 'source-installation' } };
-      await createRequesterSessionCredentialCustody({ ...credentialBinding, credentials: { token: 'bob-ordinary', encryption: null } });
+      await seedTestServerProfile({ id: credentialBinding.attribution.serverId,
+        homeId: root.binding.serverIdentityId, serverUrl: 'https://bob-home.test' });
+      await createRequesterSessionCredentialCustody({ ...credentialBinding,
+        homeServerIdentityId: root.binding.serverIdentityId, credentials: { token: 'bob-ordinary', encryption: null } });
       phase = 'admit requester Session bootstrap';
       const requester = await resolveRequesterSessionBootstrap({ ...credentialBinding, serverHttpBaseUrl: 'https://bob-home.test',
         machineAdmissionBoundary: { machineId: 'source', daemonToken: 'alice-daemon', isHomeCurrent: () => true,
           readInstallation: () => ({ installationId: 'source-installation', privateKey: keys.secretKey }) } });
       expect(requester).not.toBeNull();
       onTestFinished(() => requester?.dispose());
+      if (scenario === 'refuses without sending requester custody') {
+        phase = 'send the signed capability request to the foreign custodian';
+        const target = createSandboxHandoffTarget(activeServerDir);
+        const custodyOnWire: boolean[] = [];
+        const answer = async (event: string, packet: unknown) => {
+          if (event !== SOCKET_RPC_EVENTS.CALL || !packet || typeof packet !== 'object'
+            || !('method' in packet) || typeof packet.method !== 'string' || !('params' in packet)
+            || !('requestId' in packet) || typeof packet.requestId !== 'string') {
+            throw new Error('Expected a Machine capability RPC');
+          }
+          expect(packet.method).toBe(`target:${RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET}`);
+          const execution = ExternalActionMachineRpcExecutionV1Schema.parse(Reflect.get(packet, 'externalActionExecution'));
+          expect(execution.authorization.binding).toMatchObject({
+            accountId: 'bob', custodianAccountId: 'carol', machineId: 'target', installationId: 'target-installation',
+            handoffPreflight: { rootRequestId: root.binding.requestId },
+          });
+          expect(verifyExternalActionMachineRpcRequestV1({
+            authorizationToken: execution.authorization.token, requesterAccountContext: execution.authorization.requesterAccountContext,
+            effectActionId: execution.effectActionId, target: execution.target, installationId: execution.installationId,
+            method: packet.method, requestId: packet.requestId, params: packet.params,
+            publicKey: keys.publicKey, signature: execution.machineSignature,
+          })).toBe(true);
+          const decoded = await socketRpcCodec.decodeRequestParams({ mode: 'plain' }, packet.params, packet.method);
+          custodyOnWire.push(execution.authorization.requesterAccountContext !== undefined
+            || decoded.params !== null && typeof decoded.params === 'object' && 'requesterBootstrap' in decoded.params);
+          return { ok: true, result: await target.handleRequest({
+            method: packet.method, params: packet.params, callerInputAuthorization: execution.authorization,
+            callerAuthority: resolveExternalActionRootInvocationAuthority(execution.authorization),
+            sessionActionOrigin: execution.authorization.binding.sessionActionOrigin,
+            machineAdmission: { actorAccountId: 'bob', custodianAccountId: 'carol', machineId: 'target',
+              installationId: 'target-installation', role: 'use', encryptionMode: 'plain' },
+          }) };
+        };
+        bindApiSessionSocketMock(socketIo, createApiSessionSocketStub({
+          emitWithAck: answer,
+          emit: async (event, args) => {
+            const response = await answer(event, args[0]);
+            if (typeof args[1] !== 'function') throw new Error('Missing Machine RPC acknowledgement');
+            args[1](response);
+          },
+        }));
+        const coordinate = createTrackedSessionHandoffCoordinator({ expectedAccountServerId: 'bob-home',
+          readCredentials: async () => requester!.credentials,
+          handoffAuthorization: { sourceExportStore: store, serverHttpBaseUrl: 'https://bob-home.test',
+            readSourceInstallation: () => ({ machineId: 'source', installationId: 'source-installation', privateKey: keys.secretKey }) },
+          workspaceSyncAdapter: createWorkspaceSyncHandoffAdapter({ sync: {} as never,
+            bootstrap: async () => { throw new Error('Unexpected workspace bootstrap'); } }),
+        });
+        const start = vi.fn(async () => ({ ok: false as const, errorCode: 'source_stopped', error: 'source_stopped' }));
+        const result = await runWithServerHttpBaseUrl('https://bob-home.test', () => coordinate({
+          operationId: root.binding.requestId, actionInput: { sessionId, targetMachineId: 'target', targetPath: '/target', stateTransfer: 'transfer' },
+          start, signal: new AbortController().signal, publishOwnerUpdate: vi.fn(),
+          context: { surface: 'rpc', externalActionExecutionAuthorization: root, requesterSessionBootstrap: requester! },
+        })).catch((error: unknown) => {
+          if (!custodyOnWire.length) throw error;
+          return error;
+        });
+        if (!custodyOnWire.length) expect(result).toMatchObject({ ok: false, errorCode: 'handoff_target_requires_sandbox_preset' });
+        expect(custodyOnWire).toEqual([false]);
+        expect(result).toMatchObject({ ok: false, errorCode: 'handoff_target_requires_sandbox_preset' });
+        expect(start).not.toHaveBeenCalled();
+        return;
+      }
       phase = 'read installed Project rows';
       const installedSnapshot = await runWithServerHttpBaseUrl('https://bob-home.test', () => readProjectAccountRows({
         credentials: { token: 'installed-daemon', encryption: null }, serverId: 'bob-home', publication: 'installed' }));
@@ -320,57 +551,163 @@ describe('createTrackedSessionHandoffCoordinator', () => {
         lifecycle: { start: async () => { throw new Error('Unexpected native start'); }, stop: async () => undefined },
         localServerId: 'bob-home', localMachineId: 'source', resolveWorkspaceRef: () => null,
         rootOwnershipManager: createWorkspaceRootOwnershipManager({ lockDirectory: join(activeServerDir, 'workspace-locks') }) });
+      let statusReads = 0;
+      const controller = new AbortController();
+      const targetStatus = { handoffId: 'handoff-cold', status: 'in_progress', phase: 'preparing',
+        transportStrategy: 'direct_peer', recoveryActions: [] };
+      let sourceInstallationId = 'source-installation';
       const callMachine = vi.fn(async (request: Parameters<typeof import('@/session/transport/rpc/machineRpc').callMachineRpc>[0]) => {
         expect(request.externalAction?.context.externalActionExecutionAuthorization).toMatchObject({ token: 'target-child',
           binding: { sessionActionOrigin: root.binding.sessionActionOrigin } });
+        expect(request.authorityCeiling).toBe('account_automation');
+        if (request.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET) {
+          return { protocolVersion: 3, atomicTargetResume: false, targetCleanup: false, existingState: true };
+        }
         expect(typeof request.externalAction?.context.externalActionExecutionAuthorization?.requesterAccountProjection?.sealRequesterAccountContext)
           .toBe('function');
-        expect(request.authorityCeiling).toBe('account_automation');
+        if (request.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_ABORT_V3) {
+          expect(request.request).toMatchObject({ handoffId: 'handoff-cold',
+            reason: abortReason });
+          return { handoffId: 'handoff-cold', status: { ...targetStatus, status: 'aborted', phase: 'finalizing' } };
+        }
+        if (request.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_RESULT_GET_V3) {
+          expect(request.request).toEqual({ handoffId: 'handoff-cold', observe: {} });
+          return await readRpcObservation({ request: request.request, signal: request.signal,
+            observation: request.reattachOnReconnect === true ? undefined : request.reattachOnReconnect,
+            read: async value => {
+              if (++statusReads === 1) return { handoffId: 'handoff-cold', status: targetStatus };
+              expect(value).toMatchObject({ observe: { after: { handoffId: 'handoff-cold', phase: 'preparing' } } });
+              if (scenario === 'cancelled continuation') {
+                controller.abort();
+                request.signal?.throwIfAborted();
+              }
+              if (scenario === 'successful continuation' || resumeRefusal) {
+                return { handoffId: 'handoff-cold', status: { ...targetStatus, status: 'ready_for_cutover' },
+                  remoteSessionId: 'native-session',
+                  directSource: { kind: 'claudeConfig', configDir: null, projectId: null },
+                  resume: { directory: '/target', agent: 'claude', resume: 'native-session', transcriptStorage: 'persisted',
+                    approvedNewDirectoryCreation: true,
+                    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } } };
+              }
+              return { ok: false, errorCode: 'target_transport_reached', error: 'target_transport_reached' };
+            } });
+        }
+        if (request.method === RPC_METHODS.SPAWN_HAPPY_SESSION) {
+          return !deferredRefusal && resumeRefusal ? resumeRefusal : { type: 'success', sessionIdStatus: 'pending' };
+        }
+        if (request.method === RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE) {
+          return deferredRefusal ? { ...resumeRefusal, status: 'error' } : { status: 'success', sessionId };
+        }
+        if (request.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_COMMIT_V3) {
+          expect(request.request).toEqual({ handoffId: 'handoff-cold', mode: 'target' });
+          return { handoffId: 'handoff-cold', status: { ...targetStatus, status: 'completed', phase: 'finalizing' } };
+        }
         expect(request.request).toMatchObject({ kind: 'requester_session_handoff_bootstrap_v1',
           input: { handoffId: 'handoff-cold', sessionId, sourceMachineId: 'source', targetMachineId: 'target' },
           requesterBootstrap: { credentials: { token: 'bob-ordinary' } } });
-        return { ok: false, errorCode: 'target_transport_reached', error: 'target_transport_reached' };
+        if (scenario === 'rotated signer') sourceInstallationId = 'rotated-source-installation';
+        return { ok: false, errorCode: 'not_found', error: 'pending' };
       });
       const coordinate = createTrackedSessionHandoffCoordinator({ expectedAccountServerId: 'bob-home',
         readCredentials: async () => ({ token: 'bob-ordinary', encryption: null }), callMachine,
-        handoffAuthorization: { sourceExportStore: createSessionHandoffSourceExportStore({ activeServerDir }),
+        handoffAuthorization: { sourceExportStore: store,
           serverHttpBaseUrl: 'https://bob-home.test', readSourceInstallation: () => ({ machineId: 'source',
-            installationId: 'source-installation', privateKey: keys.secretKey }) },
+            installationId: sourceInstallationId, privateKey: keys.secretKey }) },
         workspaceSyncAdapter: createWorkspaceSyncHandoffAdapter({ sync,
           bootstrap: async () => { throw new Error('Unexpected workspace materialization'); } }),
       });
       phase = 'coordinate requester handoff and workspace membership';
-      expect(await runWithServerHttpBaseUrl('https://bob-home.test', () => coordinate({ operationId: root.binding.requestId,
+      const settleSource = vi.fn(async () => ({ handoffId: 'handoff-cold', status: {
+        ...targetStatus, status: scenario === 'successful continuation' ? 'completed' : 'aborted', phase: 'finalizing',
+      } }));
+      const action = getActionSpec('session.handoff');
+      const scope = { accountId: 'bob', machineId: 'source', sessionId };
+      const operationStore = createActionOperationStore();
+      const runner = createActionOperationRunner({ store: operationStore, generateOperationId: () => 'handoff-resume-operation',
+        resolveAction: () => ({ actionId: action.id, title: action.title, operation: action.operation }) });
+      const invokeHandoff = (publishOwnerUpdate: Parameters<typeof coordinate>[0]['publishOwnerUpdate']) =>
+        runWithServerHttpBaseUrl('https://bob-home.test', () => coordinate({ operationId: root.binding.requestId,
         actionInput: { sessionId, targetMachineId: 'target', targetPath: '/target',
-          ...(scenario === 'continuation' ? {} : { workspaceAction: scenario === 'relationship'
+          ...(continuationUsed || continuationRefused ? {} : { workspaceAction: scenario === 'relationship'
             ? { kind: 'relationship', relationshipId: 'requester-relationship', flushBeforeCommit: true } : { kind: 'linked_workspace' } }) },
-        context: { surface: 'rpc', externalActionExecutionAuthorization: root, requesterSessionBootstrap: requester! }, signal: new AbortController().signal,
+        context: { surface: 'rpc', externalActionExecutionAuthorization: root, requesterSessionBootstrap: requester! }, signal: controller.signal,
         start: async () => ({ ok: true, result: { handoffId: 'handoff-cold', targetPath: '/target', endpointCandidates: [],
           status: { handoffId: 'handoff-cold', sessionId, sourceMachineId: 'source', targetMachineId: 'target',
-            status: 'in_progress', phase: 'preparing', transportStrategy: 'direct_peer', recoveryActions: [] } } }),
-        publishOwnerUpdate: () => undefined,
-      }))).toMatchObject({ ok: false, errorCode: scenario === 'continuation' ? 'target_transport_reached'
+            status: 'in_progress', phase: 'preparing', transportStrategy: 'direct_peer',
+            recoveryActions: resumeRefusal ? ['restart_on_source'] : [] } } }),
+        publishOwnerUpdate, settleSource,
+      }));
+      const outcome = resumeRefusal ? await runner.observe({ actionId: action.id, scope, requestId: root.binding.requestId,
+        response: 'terminal', execute: ({ publishOwnerUpdate }) => invokeHandoff(publishOwnerUpdate) })
+        : await invokeHandoff(() => undefined);
+      if (resumeRefusal) {
+        const terminal = ActionOperationSnapshotV1Schema.parse(JSON.parse(JSON.stringify(operationStore.get(scope, 'handoff-resume-operation'))));
+        const refusal = { ok: false, errorCode: resumeRefusal.errorCode,
+          failureCause: { phase: 'session.handoff.resume', errorCode: resumeRefusal.errorDetail.code,
+            ...(scenario === 'resume requester custody refusal' ? { nativeErrorReason: custodyReason } : {}) } };
+        expect(terminal).toMatchObject({ state: 'failed', progress: { phase: deferredRefusal ? 'confirming_target' : 'resuming_target' },
+          error: { handoffRecovery: { kind: 'session_handoff_source_stopped' } } });
+        const receipt = readActionOperationTerminalResultV1(terminal);
+        expect(receipt).toMatchObject(refusal);
+        expect(outcome).toMatchObject(refusal);
+        if (!receipt) throw new Error('Expected the settled handoff receipt');
+        const normalized = normalizeActionExecuteResult(receipt);
+        if (normalized.ok) throw new Error('Expected a CLI refusal');
+        const cliFailure = projectCliActionFailure(normalized);
+        expect(cliFailure).toMatchObject({ code: resumeRefusal.errorCode, failureCause: refusal.failureCause });
+        const observedFailure = await readFiniteActionOutcome({ actionId: 'action.operations.get',
+          input: { operationId: terminal.operationId, machineId: scope.machineId }, result: { kind: 'found', operation: terminal },
+        }).catch((error: unknown) => projectCliActionFailure(normalizeCliActionThrownError(error).failure));
+        expect(observedFailure).toMatchObject({ code: resumeRefusal.errorCode, failureCause: refusal.failureCause });
+        expect(JSON.stringify({ cliFailure, observedFailure, receipt, outcome, terminal })).not.toMatch(/synthetic-secret|\/home\/target\/private|target\.js:1:2/);
+      } else if (continuationRefused) expect(outcome).toMatchObject({ ok: false, errorCode: 'target_unavailable',
+        failureCause: { phase: 'session.handoff.continuation.custody' } });
+      else if (scenario === 'successful continuation') expect(outcome).toMatchObject({ ok: true, result: { status: { status: 'completed' } } });
+      else expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: false, errorCode: scenario === 'continuation' ? 'target_transport_reached'
+        : scenario === 'cancelled continuation' ? 'cancelled'
         : scenario === 'retired_linked_workspace' ? 'project_requester_authority_unavailable' : 'relationship_source_mismatch' });
       phase = 'settle installed Project subscription after requester handoff';
       await installedRuntime.whenProjectsSettled();
       expect(publications).toBe(0);
+      expect(requesterOrganizationBodies).toBe(0);
       expect(getActiveProjectAccountRowsSnapshot()).toBe(installedSnapshot);
       expect(getActiveProjectAccountRowsSnapshot()?.scopeKey).toBe(installedSnapshot.scopeKey);
       expect(await installedRuntime.managedWorkspaceSync.listRelationships({ workspaceRefId: installedRefs[0]!.id })).toEqual(beforeRelationships);
-      expect(callMachine).toHaveBeenCalledTimes(scenario === 'continuation' ? 1 : 0);
+      expect(callMachine.mock.calls.map(([request]) => request.method)).toEqual(continuationUsed
+        ? [RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET, RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_V3,
+          RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_RESULT_GET_V3,
+          ...(scenario === 'successful continuation' ? [RPC_METHODS.SPAWN_HAPPY_SESSION, RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE,
+            RPC_METHODS.DAEMON_SESSION_HANDOFF_COMMIT_V3] : [
+              ...(resumeRefusal ? [RPC_METHODS.SPAWN_HAPPY_SESSION] : []),
+              ...(deferredRefusal ? [RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE] : []),
+              RPC_METHODS.DAEMON_SESSION_HANDOFF_ABORT_V3])]
+        : scenario === 'different custody root' ? [RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET]
+        : scenario === 'rotated signer' ? [RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET,
+          RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_V3] : []);
+      expect(continuationMints).toBe(continuationUsed || scenario === 'rotated signer' ? 1 : 0);
+      if (continuationUsed) {
+        expect(statusReads).toBe(2);
+        if (scenario === 'successful continuation') expect(settleSource).toHaveBeenCalledWith('cleanup', { handoffId: 'handoff-cold' });
+        else expect(settleSource).toHaveBeenCalledWith('abort', { handoffId: 'handoff-cold',
+          reason: abortReason });
+      }
+      // A rejected root remains unbound, including both abort attempts.
+      expect(loadCustody).toHaveBeenCalledTimes(scenario === 'different custody root' ? 3
+        : continuationUsed || scenario === 'rotated signer' ? 1 : 0);
       // Prove subscription wiring as well as initial loading: a real installed refresh must change discovery.
       installedRows[installedRows.length - 1] = ProjectAccountRowV1Schema.parse({ key: graphKey, revision: 2,
         content: { t: 'plain', v: { key: graphKey, value: { relationships: [] } } } });
       phase = 'refresh installed Project subscription';
       await runWithServerHttpBaseUrl('https://bob-home.test', () => readProjectAccountRows({
-        credentials: { token: 'installed-daemon', encryption: null }, serverId: 'bob-home' }));
+        credentials: { token: 'installed-daemon', encryption: null }, serverId: 'bob-home',
+        selection: { kinds: ['workspace-ref', 'relationship-graph'] } }));
       await installedRuntime.whenProjectsSettled();
       expect(await installedRuntime.managedWorkspaceSync.listRelationships({ workspaceRefId: installedRefs[0]!.id }))
         .toMatchObject({ relationships: [], remoteRelationships: [], membership: { found: false } });
       phase = 'retire fixture requester and installed WorkspaceSync runtime';
     });
   });
-  it.each(['relationship', 'linked_workspace'] as const)('uses immutable Home refs independently of the guest profile before %s child membership without moving the Session', async kind => {
+  it.each(['relationship', 'linked_workspace'] as const)('reads immutable Home refs concurrently with %s child membership without moving the Session', async kind => {
     await withTempDir('happier-child-session-link-', async root => {
       const home = 'srv_child_session_home';
       const homeUrl = 'https://session-home.example';
@@ -411,9 +748,12 @@ describe('createTrackedSessionHandoffCoordinator', () => {
           || !('method' in payload) || typeof payload.method !== 'string' || !('params' in payload)) {
           throw new Error('Unexpected controller socket request');
         }
-        expect(payload.method).toBe('parent:machines.managed.inspect');
         const content = { mode: 'plain' as const };
         const decoded = await socketRpcCodec.decodeRequestParams(content, payload.params, payload.method);
+        if (payload.method === `target:${RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET}`) {
+          return { ok: true, result: await socketRpcCodec.encodeResponse(content, transferCapability, decoded.callId) };
+        }
+        expect(payload.method).toBe('parent:machines.managed.inspect');
         expect(decoded.params).toMatchObject({ homeId: home, managedId: managed.id });
         const inspected = ManagedMachineV1Schema.parse({ ...managed,
           observation: { observedAt: Date.now(), availability: 'present', power: 'running' } });
@@ -434,6 +774,10 @@ describe('createTrackedSessionHandoffCoordinator', () => {
         { key: graphKey, revision: 1, content: { t: 'plain' as const, v: { key: graphKey, value: { relationships: [relation] } } } },
       ];
       const reads: string[] = [];
+      const projectReadStarted = Promise.withResolvers<void>();
+      const releaseProjectRead = Promise.withResolvers<void>();
+      let trackPreflight = false;
+      let projectReads = 0;
       const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
         const path = new URL(String(url)).pathname;
         reads.push(path);
@@ -457,11 +801,21 @@ describe('createTrackedSessionHandoffCoordinator', () => {
             happyHomeDir: '/home/custom-user/.happier', happyCliVersion: 'source-fixture', username: 'custom-user' }) } } };
       });
       const post = vi.spyOn(axios, 'post').mockImplementation(async url => {
-        if (String(url).endsWith('/account/project-rows/list')) return { status: 200, data: { status: 'listed', coverage: 'complete', rows } };
+        if (String(url).endsWith('/account/project-rows/list')) {
+          if (trackPreflight) {
+            projectReads++;
+            projectReadStarted.resolve();
+            await releaseProjectRead.promise;
+          }
+          return { status: 200, data: { status: 'listed', coverage: 'complete', rows } };
+        }
         if (String(url).endsWith('/machines/managed/actions/get')) return { status: 200, data: managed };
         throw new Error('Unexpected Session Home write');
       });
       onTestFinished(() => { get.mockRestore(); post.mockRestore(); withdrawActiveProjectAccountRowsSnapshot(); });
+      // The real target authority consumes the daemon's installed startup
+      // projection; this finite handoff read must not establish that scope.
+      await runWithServerHttpBaseUrl(homeUrl, () => readProjectAccountRows({ credentials, serverId: home, publication: 'installed' }));
       const resolveRef = (id: string) => refs.find(ref => ref.id === id) ?? null;
       const rootOwnershipManager = createWorkspaceRootOwnershipManager({ lockDirectory: join(root, 'locks') });
       const sync = new WorkspaceSyncController({ localServerId: home, localMachineId: 'child', rootOwnershipManager,
@@ -492,14 +846,26 @@ describe('createTrackedSessionHandoffCoordinator', () => {
         },
         readCredentials: async () => credentials, workspaceSyncAdapter });
       let stoppedSource = false;
-      const result = await runWithServerHttpBaseUrl(homeUrl, () => coordinate({
+      trackPreflight = true;
+      const operation = runWithServerHttpBaseUrl(homeUrl, () => coordinate({
         operationId: 'child-session-operation', actionInput: { sessionId: 'session-child-linked', targetMachineId: 'target',
           accountServerId: home, targetPath: '/target', workspaceAction: kind === 'relationship'
             ? { kind, relationshipId: relation.relationshipId, flushBeforeCommit: true } : { kind } },
         start: async () => { stoppedSource = true; throw new Error('Source must not stop when target bootstrap is unavailable'); },
         signal: new AbortController().signal, publishOwnerUpdate() {},
       }));
-      expect(result).toMatchObject({ ok: false, errorCode: 'peer_unavailable' });
+      try {
+        await Promise.race([projectReadStarted.promise, operation]);
+        await vi.waitFor(() => {
+          expect(projectReads).toBe(1);
+          expect(reads.filter(path => path === '/v1/machines/child' || path === '/v1/machines/target').sort())
+            .toEqual(['/v1/machines/child', '/v1/machines/target']);
+        });
+      } finally {
+        releaseProjectRead.resolve();
+        await operation;
+      }
+      expect(await operation).toMatchObject({ ok: false, errorCode: 'peer_unavailable' });
       expect(reads).toEqual(expect.arrayContaining(['/v1/machines/child', '/v1/machines/parent', '/v1/machines/target']));
       expect(workspaceInputs).toEqual([expect.objectContaining({ sourceMachineId: 'child', targetMachineId: 'target',
         sourceWorkspaceRefId: 'child-ref', targetWorkspaceRefId: 'target-ref', sourceRootPath: '/work/custom', targetRootPath: '/target' })]);
@@ -526,11 +892,13 @@ describe('createTrackedSessionHandoffCoordinator', () => {
       relationshipController: { flush },
       bootstrap: async () => ({ release: async () => undefined }),
     });
-    const callMachine = vi.fn(async (input: { method: string }) => (
-      input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_V3
-        ? { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' }
-        : { ok: true }
-    ));
+    const callMachine = vi.fn(async (input: { method: string }) => {
+      if (input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET) return transferCapability;
+      if (input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_V3) {
+        return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+      }
+      return { ok: true };
+    });
     const coordinate = createTrackedSessionHandoffCoordinator({
       expectedAccountServerId: 'server-1',
       readCredentials: async () => ({ token: 'token', encryption: null }),
@@ -589,6 +957,7 @@ describe('createTrackedSessionHandoffCoordinator', () => {
       finalize: vi.fn(), commit: vi.fn(), abort: vi.fn(async () => undefined),
     };
     const callMachine = vi.fn(async (input: MachineCallInput) => {
+      if (input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET) return transferCapability;
       if (input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_V3) {
         return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
       }
@@ -717,7 +1086,8 @@ describe('createTrackedSessionHandoffCoordinator', () => {
       commit: vi.fn(async () => prepared),
       abort: vi.fn(async () => undefined),
     };
-    const callMachine = vi.fn(async () => {
+    const callMachine = vi.fn(async (input: MachineCallInput) => {
+      if (input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET) return transferCapability;
       throw Object.assign(new Error('RPC method not available'), {
         rpcErrorCode: 'RPC_METHOD_NOT_AVAILABLE',
       });
@@ -768,24 +1138,149 @@ describe('createTrackedSessionHandoffCoordinator', () => {
       ok: false,
       errorCode: 'workspace_sync_update_required',
     });
-    expect(callMachine).toHaveBeenCalledTimes(3);
-    expect(callMachine).toHaveBeenNthCalledWith(1, expect.objectContaining({
+    // An older TARGET has no workspace capture; its copy keeps today's placement.
+    expect(callMachine).toHaveBeenCalledTimes(5);
+    expect(callMachine).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      machineId: 'target-1',
+      method: RPC_METHODS.DAEMON_SESSION_HANDOFF_WORKSPACE_CAPTURE_V3,
+    }));
+    expect(callMachine).toHaveBeenNthCalledWith(3, expect.objectContaining({
       machineId: 'target-1',
       method: RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_V3,
     }));
   });
 
+  it.each(['member', 'machine_manage_required', 'workspace_private_checkout_review_required'] as const)('consumes the TARGET workspace capture decision before any workspace effect (%s)', async decision => {
+    const policyInput = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+    const action = { kind: 'copy_once' as const,
+      contentPolicy: { ...policyInput, policyDigest: computeWorkspaceSyncPolicyDigest(policyInput) } };
+    const prepared = { kind: 'copy_once' as const, operationId: 'operation-1', action };
+    const workspaceSyncAdapter = {
+      prepareBetween: vi.fn(async () => { throw new Error('Unexpected workspace route preparation'); }),
+      prepare: vi.fn(async () => prepared),
+      finalize: vi.fn(async () => prepared),
+      commit: vi.fn(async () => prepared),
+      abort: vi.fn(async () => undefined),
+    };
+    const reviewedFolder = { accountId: 'member-a', serverId: 'server-1', machineId: 'target-1',
+      destinationParentPath: '/members/member-a', destinationDirectoryName: 'workspace' };
+    const reviewCause = { phase: 'session.handoff.workspace_capture', errorClass: 'Error',
+      errorCode: 'workspace_private_checkout_review_required', httpStatus: null,
+      nativeErrorReason: 'workspace_private_checkout_review_required' };
+    const captures: unknown[] = [];
+    // The TARGET daemon is the network boundary; the coordinator, transport
+    // wrapping and the workspace input it builds stay real.
+    const callMachine = vi.fn(async (input: MachineCallInput) => {
+      if (input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET) return transferCapability;
+      if (input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_WORKSPACE_CAPTURE_V3) {
+        const request = input.request as { input: { release?: true } };
+        captures.push(request.input);
+        if (request.input.release) return { ok: true, capture: 'released' };
+        if (decision === 'workspace_private_checkout_review_required') {
+          return { ok: false, errorCode: decision, failureCause: reviewCause,
+            details: { kind: 'refused', code: decision, failureCause: reviewCause, destinationReview: reviewedFolder } };
+        }
+        return decision === 'member'
+          ? { ok: true, capture: 'member', sourceWorkspaceRefId: 'source-ref',
+            targetRootPath: '/members/member-a/workspace', targetWorkspaceRefId: 'workspace' }
+          : { ok: false, errorCode: 'machine_manage_required', error: 'Writing outside your own folder needs Manage access to this Machine' };
+      }
+      throw Object.assign(new Error('RPC method not available'), { rpcErrorCode: 'RPC_METHOD_NOT_AVAILABLE' });
+    });
+    const start = vi.fn(async () => ({ ok: true as const, result: { handoffId: 'handoff-1', targetPath: '/members/member-a/workspace',
+      endpointCandidates: [], status: { handoffId: 'handoff-1', sessionId: 'session-1', sourceMachineId: 'source-1',
+        targetMachineId: 'target-1', status: 'in_progress', phase: 'preparing', transportStrategy: 'server_routed_stream',
+        recoveryActions: [] } } }));
+    const coordinate = createTrackedSessionHandoffCoordinator({
+      expectedAccountServerId: 'server-1',
+      readCredentials: async () => ({ token: 'token', encryption: null }),
+      resolveSource: async () => ({ ok: true, sourceMachineId: 'source-1', sourceRootPath: '/source/workspace', sessionStorageMode: 'persisted' }),
+      callMachine,
+      workspaceSyncAdapter,
+    });
+
+    const result = await coordinate({ operationId: 'operation-1', actionInput: { sessionId: 'session-1', targetMachineId: 'target-1',
+      targetPath: '/members/member-a/workspace', accountServerId: 'server-1', workspaceAction: action },
+      start, signal: new AbortController().signal, publishOwnerUpdate: vi.fn() });
+
+    expect(captures[0]).toMatchObject({ sessionId: 'session-1', sourceMachineId: 'source-1', targetMachineId: 'target-1',
+      operationId: 'operation-1', accountServerId: 'server-1', sourceRootPath: '/source/workspace',
+      targetPath: '/members/member-a/workspace', workspaceAction: action });
+    if (decision !== 'member') {
+      expect(result).toMatchObject(decision === 'workspace_private_checkout_review_required'
+        ? { ok: false, errorCode: decision, failureCause: reviewCause,
+          details: { kind: 'refused', code: decision, failureCause: reviewCause, destinationReview: reviewedFolder } }
+        : { ok: false, errorCode: decision });
+      expect(workspaceSyncAdapter.prepare).not.toHaveBeenCalled();
+      expect(start).not.toHaveBeenCalled();
+      expect(captures).toHaveLength(1);
+      return;
+    }
+    expect(workspaceSyncAdapter.prepare).toHaveBeenCalledWith(expect.objectContaining({ operationId: 'operation-1',
+      sourceWorkspaceRefId: 'source-ref', targetWorkspaceRefId: 'workspace', targetRootPath: '/members/member-a/workspace' }));
+    // The SOURCE's terminal state releases this operation's capture, here after a failed target prepare.
+    expect(result).toMatchObject({ ok: false, errorCode: 'workspace_sync_update_required' });
+    expect(captures.at(-1)).toMatchObject({ operationId: 'operation-1', release: true });
+    expect(captures).toHaveLength(2);
+  });
+
+  // HANDOFF-SYNC-CHILD-1124: workspace preparation observes the other endpoint with the admitted requester's
+  // custody, so the coordinator hands it that admitted context; without a requester the call is unchanged.
+  it.each(['admitted requester', 'no requester'] as const)('hands workspace preparation the admitted requester context (%s)', async scenario => {
+    const policyInput = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+    const action = { kind: 'copy_once' as const,
+      contentPolicy: { ...policyInput, policyDigest: computeWorkspaceSyncPolicyDigest(policyInput) } };
+    const prepare = vi.fn(async (_input: unknown, _authority?: unknown, _context?: unknown) => {
+      throw Object.assign(new Error('Workspace preparation reached'), { code: 'workspace_preparation_reached' });
+    });
+    const workspaceSyncAdapter = { prepareBetween: vi.fn(), prepare, finalize: vi.fn(), commit: vi.fn(), abort: vi.fn(async () => undefined) };
+    const callMachine = vi.fn(async (input: MachineCallInput) => {
+      if (input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET) return transferCapability;
+      if (input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_WORKSPACE_CAPTURE_V3) {
+        const request = input.request as { input: { release?: true } };
+        return request.input.release ? { ok: true, capture: 'released' } : { ok: true, capture: 'member',
+          sourceWorkspaceRefId: 'source-ref', targetRootPath: '/members/member-a/workspace', targetWorkspaceRefId: 'workspace' };
+      }
+      throw Object.assign(new Error('RPC method not available'), { rpcErrorCode: 'RPC_METHOD_NOT_AVAILABLE' });
+    });
+    // The ingress-admitted requester (a person with Manage on this SOURCE): its owner is the requester bootstrap.
+    const machineAdmission = { actorAccountId: 'member-a', custodianAccountId: 'owner', machineId: 'source-1',
+      installationId: 'source-installation', role: 'manage' as const, encryptionMode: 'plain' as const };
+    const requester = { credentials: { token: 'member-a-token', encryption: null }, serverHttpBaseUrl: 'https://home.test',
+      attribution: { serverId: 'server-1', accountId: 'member-a', machineId: 'source-1', installationId: 'source-installation' },
+      getBoundSessionId: () => 'session-1', isCurrent: async () => true } as unknown as AdmittedRequesterSessionBootstrap;
+    const coordinate = createTrackedSessionHandoffCoordinator({
+      expectedAccountServerId: 'server-1',
+      readCredentials: async () => ({ token: 'token', encryption: null }),
+      resolveSource: async () => ({ ok: true, sourceMachineId: 'source-1', sourceRootPath: '/source/workspace', sessionStorageMode: 'persisted' }),
+      callMachine,
+      workspaceSyncAdapter,
+    });
+    const result = await coordinate({ operationId: 'operation-1', actionInput: { sessionId: 'session-1', targetMachineId: 'target-1',
+      targetPath: '/members/member-a/workspace', accountServerId: 'server-1', workspaceAction: action },
+      start: vi.fn(), signal: new AbortController().signal, publishOwnerUpdate: vi.fn(),
+      ...(scenario === 'admitted requester' ? { context: { surface: 'rpc' as const, requesterSessionBootstrap: requester, machineAdmission } } : {}) });
+    expect(result).toMatchObject({ ok: false, errorCode: 'workspace_preparation_reached' });
+    expect(prepare).toHaveBeenCalledTimes(1);
+    if (scenario === 'no requester') {
+      expect(prepare.mock.calls[0]).toHaveLength(1);
+      return;
+    }
+    expect(prepare.mock.calls[0]).toEqual([expect.objectContaining({ operationId: 'operation-1' }), undefined,
+      expect.objectContaining({ requesterSessionBootstrap: requester, machineAdmission })]);
+  });
+
   it('routes the accepted handoff through the existing source and target daemon primitives', async () => {
     const calls: Array<Pick<MachineCallInput, 'machineId' | 'method' | 'request' | 'timeoutMs'>> = [];
-    let resultGets = 0;
     const callMachine = vi.fn(async (input: MachineCallInput) => {
       calls.push(input);
+      if (input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET) return transferCapability;
+      // This TARGET is the requester's own: the workspace copy keeps native placement.
+      if (input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_WORKSPACE_CAPTURE_V3) return { ok: true, capture: 'not_required' };
       if (input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_V3) {
         return { ok: false, errorCode: 'not_found', error: 'pending' };
       }
       if (input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_RESULT_GET_V3) {
-        resultGets += 1;
-        if (resultGets === 1) return { ok: false, errorCode: 'not_found', error: 'pending' };
         return {
           handoffId: 'handoff-1',
           status: {
@@ -800,16 +1295,6 @@ describe('createTrackedSessionHandoffCoordinator', () => {
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
             resume: 'remote-1',
             transcriptStorage: 'persisted', approvedNewDirectoryCreation: true,
-          },
-        };
-      }
-      if (input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_STATUS_GET_V3) {
-        return {
-          handoffId: 'handoff-1',
-          transitionRevision: 3,
-          status: {
-            handoffId: 'handoff-1', status: 'in_progress', phase: 'staging_target',
-            transportStrategy: 'server_routed_stream', recoveryActions: [],
           },
         };
       }
@@ -930,8 +1415,18 @@ describe('createTrackedSessionHandoffCoordinator', () => {
       ],
       relationships: [],
     }));
+    const homeStarted = Promise.withResolvers<void>();
+    const home = Promise.withResolvers<string>();
+    const resolveWorkspaceTransferRoot = vi.fn(async () => ({
+      repositoryRoot: '/source/workspace',
+      sessionRelativeCwd: 'packages/app',
+    }));
     const coordinate = createTrackedSessionHandoffCoordinator({
       expectedAccountServerId: 'server-1',
+      resolveWorkspaceAccountServerId: async () => {
+        homeStarted.resolve();
+        return await home.promise;
+      },
       readCredentials: async () => ({ token: 'token', encryption: null }),
       resolveSource: async () => ({
         ok: true,
@@ -940,17 +1435,13 @@ describe('createTrackedSessionHandoffCoordinator', () => {
         sessionStorageMode: 'persisted',
       }),
       callMachine,
-      wait: async () => undefined,
       workspaceSyncAdapter,
       refreshProjectSnapshot,
-      resolveWorkspaceTransferRoot: async () => ({
-        repositoryRoot: '/source/workspace',
-        sessionRelativeCwd: 'packages/app',
-      }),
+      resolveWorkspaceTransferRoot,
     });
 
     let privateStartInput: unknown;
-    const result = await coordinate({
+    const handoff = coordinate({
       operationId: 'action-request-1',
       actionInput: {
         sessionId: 'session-1',
@@ -988,6 +1479,11 @@ describe('createTrackedSessionHandoffCoordinator', () => {
       publishOwnerUpdate: vi.fn(),
     });
 
+    await homeStarted.promise;
+    const gitChecksWhileHomePending = resolveWorkspaceTransferRoot.mock.calls.length;
+    home.resolve('server-1');
+    const result = await handoff;
+    expect(gitChecksWhileHomePending).toBe(1);
     if (!result.ok) throw new Error(JSON.stringify(result));
     expect(result.result).toMatchObject({
       handoffId: 'handoff-1',
@@ -1007,12 +1503,12 @@ describe('createTrackedSessionHandoffCoordinator', () => {
       targetMachineId: 'target-1',
       sessionStorageMode: 'persisted',
       preferredTransportStrategies: ['direct_peer', 'server_routed_stream'],
-      handoffTargetReplacementApprovalReceiptId: 'approval-receipt-1',
+      ...(receiptId ? { handoffTargetReplacementApprovalReceiptId: receiptId } : {}),
     });
     expect(calls.map(({ machineId, method }) => [machineId, method])).toEqual([
+      ['target-1', RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET],
+      ['target-1', RPC_METHODS.DAEMON_SESSION_HANDOFF_WORKSPACE_CAPTURE_V3],
       ['target-1', RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_V3],
-      ['target-1', RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_RESULT_GET_V3],
-      ['target-1', RPC_METHODS.DAEMON_SESSION_HANDOFF_STATUS_GET_V3],
       ['target-1', RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_RESULT_GET_V3],
       ['target-1', RPC_METHODS.SPAWN_HAPPY_SESSION],
       ['target-1', RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE],
@@ -1020,7 +1516,7 @@ describe('createTrackedSessionHandoffCoordinator', () => {
       ['source-1', RPC_METHODS.DAEMON_SESSION_HANDOFF_COMMIT_V3],
     ]);
     expect((calls[4]!.request as { sessionId?: string }).sessionId).toBe('session-1');
-    expect(calls[0]!.request).toEqual(expect.objectContaining({
+    expect(calls[2]!.request).toEqual(expect.objectContaining({
       targetPath: '/target/workspace/packages/app',
       workspaceRootPath: '/target/workspace',
       workspaceSessionRelativeCwd: 'packages/app',
@@ -1039,5 +1535,124 @@ describe('createTrackedSessionHandoffCoordinator', () => {
         sessionId: 'session-1', targetMachineId: 'target-1', targetPath: '/target/workspace',
       },
     }));
+  });
+
+  it('forwards present_user authority, Agent sessionActionOrigin, PAT callerInputConstraints, and permission ceilings into workspaceSyncContext for H02 handoffs', async () => {
+    const policyInput = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+    const action = { kind: 'copy_once' as const,
+      contentPolicy: { ...policyInput, policyDigest: computeWorkspaceSyncPolicyDigest(policyInput) } };
+    const machineAdmission = { actorAccountId: 'guest-b', custodianAccountId: 'owner-a', machineId: 'source-1',
+      installationId: 'source-installation', role: 'use' as const, encryptionMode: 'plain' as const };
+    const keys = nacl.sign.keyPair();
+    const requester = { credentials: { token: 'guest-b-token', encryption: null }, serverHttpBaseUrl: 'https://home.test',
+      attribution: { serverId: 'server-1', accountId: 'guest-b', machineId: 'source-1', installationId: 'source-installation' },
+      getBoundSessionId: () => 'session-1', isCurrent: async () => true,
+      projectExternalActionAuthorization: async <T>(authorization: T) => authorization } as unknown as AdmittedRequesterSessionBootstrap;
+    const handoffRoot = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'handoff-root-token', binding: {
+      accountId: 'guest-b', custodianAccountId: 'owner-a', admittedMachineRole: 'use',
+      authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
+      serverIdentityId: 'server-1', machineId: 'source-1', installationId: 'source-installation',
+      actionId: 'session.handoff', requestId: 'operation-1', requestEnvelopeDigest: 'A'.repeat(43),
+      target: { kind: 'machine', machineId: 'source-1' },
+      handoffAdmission: { sessionId: 'session-1', sourceMachineId: 'source-1', sourceInstallationId: 'source-installation',
+        targetMachineId: 'target-1', targetInstallationId: 'target-installation' },
+    } });
+    vi.spyOn(axios, 'post').mockImplementation(async (_url, body) => {
+      const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+      return { status: 200, data: { v: 1, token: 'target-preflight-child', binding: { ...handoffRoot.binding,
+        machineId: 'target-1', custodianAccountId: 'guest-b', installationId: 'target-installation', target: request.envelope.target,
+        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
+        handoffPreflight: { rootRequestId: handoffRoot.binding.requestId, rootRequestEnvelopeDigest: handoffRoot.binding.requestEnvelopeDigest },
+      } } };
+    });
+    const causalPermissionAuthority = { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'read-only' as const };
+    const sessionActionOrigin = { v: 1 as const, caller: { kind: 'session' as const, sessionId: 'agent-session', starterDepth: 0, turnDepth: 0 },
+      sourceTurnId: 'turn-1', requestId: 'req-agent', callerPermissionMode: 'read-only' as const,
+      causalPermissionAuthority, workspaceWrites: 'deny' as const };
+    const callerInputConstraints = { models: null, permissionModes: ['default'] as const };
+
+    const captureContext = async (contextOverrides: Record<string, unknown>) => {
+      let receivedContext: RpcHandlerContext | undefined;
+      const prepare = vi.fn(async (_input: unknown, _authority?: unknown, context?: RpcHandlerContext) => {
+        receivedContext = context;
+        throw Object.assign(new Error('Workspace preparation reached'), { code: 'workspace_preparation_reached' });
+      });
+      const coordinate = createTrackedSessionHandoffCoordinator({
+        expectedAccountServerId: 'server-1',
+        readCredentials: async () => ({ token: 'owner-a-token', encryption: null }),
+        resolveSource: async () => ({ ok: true, sourceMachineId: 'source-1', sourceRootPath: '/source/workspace', sessionStorageMode: 'persisted' }),
+        handoffAuthorization: {
+          sourceExportStore: { load: async () => null } as never,
+          serverHttpBaseUrl: 'https://home.test',
+          readSourceInstallation: () => ({ machineId: 'source-1', installationId: 'source-installation', privateKey: keys.secretKey }),
+        },
+        callMachine: vi.fn(async (input: MachineCallInput) => {
+          if (input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET) return transferCapability;
+          if (input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_WORKSPACE_CAPTURE_V3) return { ok: true, capture: 'not_required' };
+          throw Object.assign(new Error('RPC method not available'), { rpcErrorCode: 'RPC_METHOD_NOT_AVAILABLE' });
+        }),
+        workspaceSyncAdapter: { prepareBetween: vi.fn(), prepare, finalize: vi.fn(), commit: vi.fn(), abort: vi.fn(async () => undefined) },
+      });
+      const result = await coordinate({
+        operationId: 'operation-1',
+        actionInput: { sessionId: 'session-1', targetMachineId: 'target-1', targetPath: '/target/workspace',
+          accountServerId: 'server-1', workspaceAction: action },
+        start: vi.fn(), signal: new AbortController().signal, publishOwnerUpdate: vi.fn(),
+        context: {
+          surface: 'rpc' as const,
+          requesterSessionBootstrap: requester,
+          machineAdmission,
+          externalActionExecutionAuthorization: handoffRoot,
+          verifyMachineAdmissionCurrent: async () => true,
+          ...contextOverrides,
+        } as never,
+      });
+      expect(result).toMatchObject({ ok: false, errorCode: 'workspace_preparation_reached' });
+      expect(receivedContext).toBeDefined();
+      return {
+        raw: receivedContext!,
+        projected: projectWorkspaceSyncPhysicalContextFromActionContext(buildActionExecutorContextForRpc(receivedContext!)),
+      };
+    };
+
+    // 1. Present-user H02 handoff preserves present_user (never downgraded to account_automation) plus permission ceilings.
+    const presentUser = await captureContext({
+      authority: 'present_user' as const,
+      callerPermissionMode: 'default' as const,
+      causalPermissionAuthority,
+      workspaceWrites: 'allow' as const,
+    });
+    expect(presentUser.raw.callerAuthority).toBe('present_user');
+    expect(presentUser.projected).toMatchObject({
+      callerAuthority: 'present_user',
+      callerPermissionMode: 'default',
+      causalPermissionAuthority,
+      workspaceWrites: 'allow',
+    });
+
+    // 2. Agent-origin H02 handoff preserves sessionActionOrigin and its permission/write ceilings.
+    const agentOrigin = await captureContext({
+      authority: 'account_automation' as const,
+      sessionActionOrigin,
+    });
+    expect(agentOrigin.raw.sessionActionOrigin).toEqual(sessionActionOrigin);
+    expect(agentOrigin.projected).toMatchObject({
+      callerAuthority: 'account_automation',
+      sessionActionOrigin,
+      callerPermissionMode: 'read-only',
+      causalPermissionAuthority,
+      workspaceWrites: 'deny',
+    });
+
+    // 3. PAT-origin H02 handoff preserves callerInputConstraints and account_automation authority.
+    const patOrigin = await captureContext({
+      authority: 'account_automation' as const,
+      callerInputConstraints,
+    });
+    expect(patOrigin.raw.callerInputConstraints).toEqual(callerInputConstraints);
+    expect(patOrigin.projected).toMatchObject({
+      callerAuthority: 'account_automation',
+      callerInputConstraints,
+    });
   });
 });

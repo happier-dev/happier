@@ -1,6 +1,7 @@
+import { REASONING_EFFORT_NOT_ALLOWED } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import type { ManagedServiceRequest } from '@happier-dev/plugin-sdk/managed-services';
-import { PROVIDER_ENDPOINT_SAFETY_LIMITS } from '@happier-dev/protocol/providers/safety/limits';
-import { normalizeProviderOriginRelativePathSyntax } from '@happier-dev/protocol/providers/safety/url';
+import type { MachineProvisionerNativeCredentialBindingV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { normalizeProviderEndpointUrlSyntax, normalizeProviderOriginRelativePathSyntax } from '@happier-dev/protocol/providers/safety/url';
 import { normalizeProviderPublicHeaders } from '@happier-dev/protocol/providers/credential-headers';
 import { TeamCredentialRequestPolicyV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import type { TeamCredentialRequestPolicyV1, TeamCredentialRequestProtocolKindV1 } from '@happier-dev/protocol/teams';
@@ -9,7 +10,7 @@ export type TeamCredentialRequestPolicyFailureCodeV1 =
     | 'request_malformed'
     | 'route_not_allowed'
     | 'model_not_allowed'
-    | 'reasoning_effort_not_allowed'
+    | typeof REASONING_EFFORT_NOT_ALLOWED
     | 'request_constraint_unsupported';
 
 export type TeamCredentialRequestPolicyEvaluationV1 =
@@ -23,6 +24,10 @@ export type TeamCredentialRequestPolicyEvaluationV1 =
     }>
     | Readonly<{ ok: false; reasonCode: TeamCredentialRequestPolicyFailureCodeV1 }>;
 
+// providerBrokerRequestHandler, externalRequestPolicy, managed Provider consumer
+// application and nativeCredentialComposer share this admitted external-wire
+// policy. Route/header spellings are protocol/security facts, not vendor or
+// Agent membership and not a second connected-account selection authority.
 type JsonObject = Record<string, unknown>;
 
 const HEADER_NAME_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/u;
@@ -67,19 +72,17 @@ function parseBody(request: ManagedServiceRequest): JsonObject | null {
 function normalizeHeaderName(rawName: string): string | null {
     if (rawName.trim() !== rawName
         || rawName.length === 0
-        || rawName.length > PROVIDER_ENDPOINT_SAFETY_LIMITS.maxHeaderNameChars
         || !HEADER_NAME_PATTERN.test(rawName)) return null;
     const normalized = rawName.toLowerCase();
     return OBJECT_KEY_POISON_HEADER_NAMES.has(normalized) ? null : normalized;
 }
 
 /**
- * Normalizes the exact request that policy may admit. This is intentionally
- * inside the policy owner: admission and every forwarding consumer receive
- * the same safe bytes, so no caller can authorize one request and dispatch a
- * differently sanitized one.
+ * Normalizes the exact request that a broker may admit or forward. Personal
+ * and Team consumers share this owner, including Connection-nominated header
+ * removal, before strict managed-service transport validation.
  */
-function sanitizeRequest(request: ManagedServiceRequest): ManagedServiceRequest | null {
+export function sanitizeProviderBrokerRequestV1(request: ManagedServiceRequest): ManagedServiceRequest | null {
     let pathAndQuery: string;
     try {
         pathAndQuery = normalizeProviderOriginRelativePathSyntax(request.pathAndQuery, { allowQuery: true });
@@ -88,14 +91,12 @@ function sanitizeRequest(request: ManagedServiceRequest): ManagedServiceRequest 
     }
 
     const entries = Object.entries(request.headers ?? {});
-    if (entries.length > PROVIDER_ENDPOINT_SAFETY_LIMITS.maxPublicHeaders) return null;
     const normalized = new Map<string, string>();
     for (const [rawName, value] of entries) {
         const name = normalizeHeaderName(rawName);
         if (name === null
             || normalized.has(name)
             || typeof value !== 'string'
-            || value.length > PROVIDER_ENDPOINT_SAFETY_LIMITS.maxHeaderValueChars
             || CONTROL_CHARACTER_PATTERN.test(value)) return null;
         normalized.set(name, value);
     }
@@ -133,6 +134,60 @@ function sanitizeRequest(request: ManagedServiceRequest): ManagedServiceRequest 
     }
 }
 
+type RequestRoute = Readonly<{
+    kind: TeamCredentialRequestProtocolKindV1;
+    generation: boolean;
+    brokerPath?: string;
+    wireProtocol: string;
+    backgroundTaskOutputTokenBudget?: number;
+    native?: Readonly<{ path: string; method: 'GET' | 'POST' }>;
+}>;
+
+// Native paths are Agent base-URL append contracts, not origin-relative probe
+// paths. Codex rust-v0.162.1: codex-client/src/provider.rs and codex-api/src/
+// endpoint/{responses,models}.rs. Compaction uses the same Responses stream;
+// our ordinary Codex adapter disables WebSockets. Claude Code 2.1.310's bundled
+// SDK appends /v1/messages and /v1/messages/count_tokens to ANTHROPIC_BASE_URL.
+const REQUEST_ROUTES: readonly RequestRoute[] = [
+    { kind: 'openai_responses', generation: true, brokerPath: '/v1/responses', wireProtocol: 'openai-responses',
+        native: { path: '/responses', method: 'POST' } },
+    { kind: 'openai_chat_completions', generation: true, brokerPath: '/v1/chat/completions', wireProtocol: 'openai-chat' },
+    { kind: 'anthropic_messages', generation: true, brokerPath: '/v1/messages', wireProtocol: 'anthropic',
+        backgroundTaskOutputTokenBudget: 4096,
+        native: { path: '/v1/messages', method: 'POST' } },
+    { kind: 'anthropic_messages', generation: false, brokerPath: '/v1/messages/count_tokens', wireProtocol: 'anthropic',
+        native: { path: '/v1/messages/count_tokens', method: 'POST' } },
+    { kind: 'openai_responses', generation: false, wireProtocol: 'openai-responses',
+        native: { path: '/models', method: 'GET' } },
+];
+
+export function readProviderBrokerGenerationRouteV1(protocol: string): Readonly<{
+    kind: TeamCredentialRequestProtocolKindV1;
+    path: string;
+    backgroundTaskOutputTokenBudget?: number;
+}> | null {
+    const route = REQUEST_ROUTES.find(route => route.generation && route.wireProtocol === protocol);
+    if (!route?.brokerPath) return null;
+    return { kind: route.kind, path: route.brokerPath, backgroundTaskOutputTokenBudget: route.backgroundTaskOutputTokenBudget };
+}
+
+/** Exact native rules from an already source-admitted endpoint. Syntax checks
+ * do not grant endpoint/DNS authority; the Provider source owner still does. */
+export function projectTeamCredentialNativeRequestMatchesV1(input: Readonly<{
+    protocol: string;
+    normalizedUrl: string;
+}>): MachineProvisionerNativeCredentialBindingV1['requests'] | null {
+    try {
+        const endpoint = normalizeProviderEndpointUrlSyntax(input.normalizedUrl, { allowQuery: false });
+        if (endpoint.protocol !== 'https:' || endpoint.normalizedUrl !== input.normalizedUrl) return null;
+        const basePath = new URL(endpoint.normalizedUrl).pathname.replace(/\/$/u, '');
+        const requests = REQUEST_ROUTES.flatMap(route => route.native && route.wireProtocol === input.protocol
+            ? [{ path: normalizeProviderOriginRelativePathSyntax(`${basePath}${route.native.path}`), methods: [route.native.method] }]
+            : []);
+        return requests.length ? requests : null;
+    } catch { return null; }
+}
+
 /** Canonical closed managed-inference route classifier shared by policy and
  * composition; callers must not infer a protocol from an open `/v1/*` prefix. */
 export function classifyTeamCredentialRequestRouteV1(pathAndQuery: string): Readonly<{
@@ -140,11 +195,18 @@ export function classifyTeamCredentialRequestRouteV1(pathAndQuery: string): Read
     generation: boolean;
 }> | null {
     const path = pathAndQuery.split('?', 1)[0];
-    if (path === '/v1/responses') return { kind: 'openai_responses', generation: true };
-    if (path === '/v1/chat/completions') return { kind: 'openai_chat_completions', generation: true };
-    if (path === '/v1/messages') return { kind: 'anthropic_messages', generation: true };
-    if (path === '/v1/messages/count_tokens') return { kind: 'anthropic_messages', generation: false };
-    return null;
+    const route = REQUEST_ROUTES.find(route => route.brokerPath === path);
+    return route ? { kind: route.kind, generation: route.generation } : null;
+}
+
+/** The selected endpoint's headers take precedence over protocol defaults. */
+export function withProviderBrokerGenerationHeaderDefaultsV1(request: Pick<ManagedServiceRequest, 'method' | 'pathAndQuery'>,
+    headers: Readonly<Record<string, string>>): Readonly<Record<string, string>> {
+    if (request.method !== 'POST' || headers['anthropic-version']) return headers;
+    const route = classifyTeamCredentialRequestRouteV1(request.pathAndQuery);
+    return route?.generation && route.kind === 'anthropic_messages'
+        ? { ...headers, 'anthropic-version': '2023-06-01' }
+        : headers;
 }
 
 function configuredEffort(
@@ -155,9 +217,19 @@ function configuredEffort(
     if (!policy.reasoningEffort) return { ok: true, value: value ?? null };
     const effort = value ?? policy.reasoningEffort.defaultValue;
     if (!policy.reasoningEffort.allowedValues.includes(effort)) {
-        return { ok: false, reasonCode: 'reasoning_effort_not_allowed' };
+        return { ok: false, reasonCode: REASONING_EFFORT_NOT_ALLOWED };
     }
     return { ok: true, value: effort };
+}
+
+export function applyProviderBrokerGenerationEffortV1(body: JsonObject, route: TeamCredentialRequestProtocolKindV1, effort: string): void {
+    if (route === 'openai_responses') {
+        body.reasoning = { ...(isObject(body.reasoning) ? body.reasoning : {}), effort };
+    } else if (route === 'openai_chat_completions') {
+        body.reasoning_effort = effort;
+    } else {
+        body.output_config = { ...(isObject(body.output_config) ? body.output_config : {}), effort };
+    }
 }
 
 /** The policy owns no token bound, so the caller's own output field passes
@@ -180,7 +252,7 @@ export function evaluateTeamCredentialRequestPolicyV1(input: Readonly<{
 }>): TeamCredentialRequestPolicyEvaluationV1 {
     const parsedPolicy = TeamCredentialRequestPolicyV1Schema.safeParse(input.policy);
     if (!parsedPolicy.success) return { ok: false, reasonCode: 'request_constraint_unsupported' };
-    const request = sanitizeRequest(input.request);
+    const request = sanitizeProviderBrokerRequestV1(input.request);
     if (!request) return { ok: false, reasonCode: 'request_malformed' };
     const route = classifyTeamCredentialRequestRouteV1(request.pathAndQuery);
     if (!route) return { ok: false, reasonCode: 'route_not_allowed' };
@@ -196,8 +268,7 @@ export function evaluateTeamCredentialRequestPolicyV1(input: Readonly<{
         ? input.resolveCanonicalModelId(requestedModelId)
         : requestedModelId;
     if (!canonicalModelId) return { ok: false, reasonCode: 'model_not_allowed' };
-    if (parsedPolicy.data.allowedModelIds
-        && !parsedPolicy.data.allowedModelIds.includes(canonicalModelId)) {
+    if (parsedPolicy.data.allowedModelIds && !parsedPolicy.data.allowedModelIds.includes(canonicalModelId)) {
         return { ok: false, reasonCode: 'model_not_allowed' };
     }
     if (!route.generation) {
@@ -220,7 +291,6 @@ export function evaluateTeamCredentialRequestPolicyV1(input: Readonly<{
         const reasoning = body.reasoning as JsonObject | undefined;
         effort = configuredEffort(parsedPolicy.data, reasoning?.effort);
         if (!effort.ok) return effort;
-        if (effort.value !== null) body.reasoning = { ...(reasoning ?? {}), effort: effort.value };
         if (!hasUsableOutputTokens(body, 'max_output_tokens', false)) {
             return { ok: false, reasonCode: 'request_malformed' };
         }
@@ -230,7 +300,6 @@ export function evaluateTeamCredentialRequestPolicyV1(input: Readonly<{
         }
         effort = configuredEffort(parsedPolicy.data, body.reasoning_effort);
         if (!effort.ok) return effort;
-        if (effort.value !== null) body.reasoning_effort = effort.value;
         const outputField = body.max_tokens === undefined ? 'max_completion_tokens' : 'max_tokens';
         if (!hasUsableOutputTokens(body, outputField, false)) {
             return { ok: false, reasonCode: 'request_malformed' };
@@ -240,7 +309,6 @@ export function evaluateTeamCredentialRequestPolicyV1(input: Readonly<{
         const outputConfig = body.output_config as JsonObject | undefined;
         effort = configuredEffort(parsedPolicy.data, outputConfig?.effort);
         if (!effort.ok) return effort;
-        if (effort.value !== null) body.output_config = { ...(outputConfig ?? {}), effort: effort.value };
         if (!hasUsableOutputTokens(body, 'max_tokens', route.generation)) {
             return { ok: false, reasonCode: 'request_malformed' };
         }
@@ -265,6 +333,7 @@ export function evaluateTeamCredentialRequestPolicyV1(input: Readonly<{
         }
     }
 
+    if (effort.value !== null) applyProviderBrokerGenerationEffortV1(body, route.kind, effort.value);
     return {
         ok: true,
         request: {

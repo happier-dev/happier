@@ -1,11 +1,16 @@
 import { normalizeUsageQuery, normalizeUsageQueryBatchInput, getUsageQueryKey, UsageQueryBatchInputSchema, type UsageQueryBatchInput } from '../../inputs/usageQuery.js';
-import { UsageQueryBatchResultSchema, type UsageQueryBatchResult } from '../../usage/resolveUsagePageAggregation.js';
-import { UsageExportInputSchema, buildUsageFileResult } from '../../usage/usageExport.js';
+import { UsageQueryBatchResultSchema, type UsageQueryBatchResult } from '../../usage/projectUsageQueryDelivery.js';
+import { UsageExportInputSchema, buildUsageFileResult, prepareUsageExportDocument, type UsageExportDocument } from '../../usage/usageExport.js';
+import { hasApiTokenUsageAppCallsScopeV1, projectApiTokenUsageQueryV1 } from '../../auth/apiTokenGrant.js';
 import type { ActionExecuteFailure, ActionExecuteResult } from '../actionExecutionResult.js';
 import type { ActionExecutorContext } from './types.js';
 import type { UsageActionId } from '../specs/usage.js';
+import { USAGE_HISTORY_ACTION_IDS, USAGE_PRICE_ACTION_IDS, USAGE_PUBLIC_RECAP_ACTION_IDS, USAGE_PRIVATE_RECAP_ACTION_IDS,
+  isUsagePriceActionIdV1, isUsagePublicRecapActionIdV1, isUsagePrivateRecapActionIdV1, USAGE_QUERY_ACTION_ID_V1, USAGE_CALENDAR_EXPORT_ACTION_ID_V1 } from '../../usage/usageActionIdsV1.js';
+import { UsageHistoryReadInputSchema, UsageHistoryReadStateSchema, type UsageHistoryReadInput, type UsageHistoryReadState } from '../../inputs/usageQuery.js';
 import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
-import { UsageRecapComposeInputSchema, UsageRecapExportResultSchema, UsageRecapDeliveryInputSchema,
+import { UsageRecapPrivateComposeInputSchema, UsageRecapPublicComposeInputSchema, UsageRecapExportResultSchema,
+  UsageRecapPrivateDeliveryInputSchema, UsageRecapPublicDeliveryInputSchema,
   UsageRecapDeliveryOutcomeSchema, UsageRecapDeliveryResultSchema, usageRecapImageFileName,
   resolveUsageRecapQuery,
   type UsageRecapComposed, type UsageRecapImageResult, type UsageRecapDeliveryInput, type UsageRecapDeliveryOutcome } from '../../usage/usageRecap.js';
@@ -14,15 +19,28 @@ import { UsageCalendarExportInputSchema, buildUsageCalendarFileResult } from '..
 import { ConnectedServiceQuotaGetResultV1Schema, type ConnectedServiceQuotaGetInputV1, type ConnectedServiceQuotaGetResultV1 } from '../../connect/providerAccountUsageHistory.js';
 import { sameQualifiedConnectedAccountRef } from '../../connect/qualifiedConnectedAccountPersistence.js';
 import { UsageModelPriceCatalogSchema, type UsageModelPriceCatalog } from '../../usage/usageModelPriceSchemas.js';
+import { projectUsageModelPriceDelivery, UsageModelPriceReadInputSchema } from '../../usage/usageModelPriceDelivery.js';
 import { PublicProfileReadResultV1Schema, type PublicProfileReadResultV1 } from '../../account/publicProfilePublication.js';
 import { composePublicUsageRecap } from '../../usage/composePublicUsageRecap.js';
+import { projectUsageQueryDelivery } from '../../usage/projectUsageQueryDelivery.js';
+import { readUsageAppCallsEnvironmentIds } from '../../usage/usageVocabularyV1.js';
+import { isUsageAppCallsReadParentActionIdV1 } from '../../usage/usageActionIdsV1.js';
+import { projectUsageQueryResultIssues } from '../../usage/usageAnalyticsContracts.js';
+
+export type UsageActionReadChild = (actionId: 'deployments.environments.list' | 'action.invoke' | typeof USAGE_PRICE_ACTION_IDS.get,
+  input: unknown, operation?: Readonly<{ signal?: AbortSignal; externalActionTarget?: { kind: 'machine'; machineId: string } }>,
+  admittedEnvironmentIds?: readonly string[]) =>
+  Promise<ActionExecuteResult>;
 
 export type UsageActionPorts = Readonly<{
+  /** The Account Usage owner holds progress and its local cancellation signal. */
+  history?(input: UsageHistoryReadInput, context: ActionExecutorContext): Promise<UsageHistoryReadState | ActionExecuteFailure>;
+  coachSuppressions?(context: ActionExecutorContext): import('../../usage/coach/coachActions.js').UsageCoachSuppressionPort;
   prices?: Readonly<{
     get(context: ActionExecutorContext): Promise<UsageModelPriceCatalog | ActionExecuteFailure>;
     refresh(context: ActionExecutorContext): Promise<UsageModelPriceCatalog | ActionExecuteFailure>;
   }>;
-  query(request: UsageQueryBatchInput, context: ActionExecutorContext): Promise<UsageQueryBatchResult | ActionExecuteFailure>;
+  query(request: UsageQueryBatchInput, context: ActionExecutorContext, readChild?: UsageActionReadChild): Promise<UsageQueryBatchResult | ActionExecuteFailure>;
   /** Optional authorized retained-B opener for explicitly selected calendar accounts. Never refreshes a provider. */
   readQuota?(input: ConnectedServiceQuotaGetInputV1, context: ActionExecutorContext): Promise<ConnectedServiceQuotaGetResultV1 | ActionExecuteFailure>;
   /** Optional client-only rasterization boundary. Headless hosts can read query/B facts without image rendering. */
@@ -31,46 +49,76 @@ export type UsageActionPorts = Readonly<{
   /** Consumes only bytes produced and validated by the same admitted invocation. */
   deliverRecap?(file: UsageRecapImageResult, intent: UsageRecapDeliveryInput['intent'], context: ActionExecutorContext): Promise<UsageRecapDeliveryOutcome>;
   readPublicProfile?(context: ActionExecutorContext): Promise<PublicProfileReadResultV1 | ActionExecuteFailure>;
+  /** Invocation-local recipient for authorized document bytes. It never travels in Action input or output. */
+  receiveExportDocument?(document: UsageExportDocument): void;
 }>;
 
-const failure = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode });
+function bindUsageReadChild(readChild: UsageActionReadChild, environmentIds: readonly string[]): UsageActionReadChild {
+  return (action, input, operation) => readChild(action, input, operation, environmentIds);
+}
 
-export function executeUsageAction(actionId: 'usage.query', value: unknown, ports: UsageActionPorts | undefined, context: ActionExecutorContext): Promise<ActionExecuteFailure | Readonly<{ ok: true; result: UsageQueryBatchResult }>>;
-export function executeUsageAction(actionId: UsageActionId, value: unknown, ports: UsageActionPorts | undefined, context: ActionExecutorContext): Promise<ActionExecuteResult>;
-export async function executeUsageAction(actionId: UsageActionId, value: unknown, ports: UsageActionPorts | undefined, context: ActionExecutorContext): Promise<ActionExecuteResult> {
+const failure = (errorCode: string, details?: ActionExecuteFailure['details']): ActionExecuteFailure =>
+  ({ ok: false, errorCode, error: errorCode, ...(details === undefined ? {} : { details }) });
+
+export function executeUsageAction(actionId: typeof USAGE_QUERY_ACTION_ID_V1, value: unknown, ports: UsageActionPorts | undefined, context: ActionExecutorContext, readChild?: UsageActionReadChild): Promise<ActionExecuteFailure | Readonly<{ ok: true; result: UsageQueryBatchResult }>>;
+export function executeUsageAction(actionId: UsageActionId, value: unknown, ports: UsageActionPorts | undefined, context: ActionExecutorContext, readChild?: UsageActionReadChild): Promise<ActionExecuteResult>;
+export async function executeUsageAction(actionId: UsageActionId, value: unknown, ports: UsageActionPorts | undefined, context: ActionExecutorContext, readChild?: UsageActionReadChild): Promise<ActionExecuteResult> {
   if (context.signal?.aborted) return failure('cancelled');
   if (!ports) return failure('unsupported_action');
-  if (actionId === 'usage.prices.get' || actionId === 'usage.prices.refresh') {
+  if (actionId === USAGE_HISTORY_ACTION_IDS.read) {
+    if (!ports.history) return failure('unsupported_action');
+    const raw = await ports.history(UsageHistoryReadInputSchema.parse(value), context);
+    const refusal = readActionFailureEnvelope(raw);
+    if (refusal) return refusal;
+    const parsed = UsageHistoryReadStateSchema.safeParse(raw);
+    return parsed.success ? { ok: true, result: parsed.data } : failure('usage_history_result_invalid');
+  }
+  if (isUsagePriceActionIdV1(actionId)) {
     if (!ports.prices) return failure('unsupported_action');
-    const raw = await ports.prices[actionId === 'usage.prices.get' ? 'get' : 'refresh'](context);
+    const request = UsageModelPriceReadInputSchema.parse(value);
+    const raw = await ports.prices[actionId === USAGE_PRICE_ACTION_IDS.get ? 'get' : 'refresh'](context);
     if (context.signal?.aborted) return failure('cancelled');
     const refusal = readActionFailureEnvelope(raw);
     if (refusal) return refusal;
     const parsed = UsageModelPriceCatalogSchema.safeParse(raw);
-    return parsed.success ? { ok: true, result: parsed.data } : failure('usage_price_catalog_invalid');
+    return parsed.success ? { ok: true, result: projectUsageModelPriceDelivery(parsed.data, request, context.surface) }
+      : failure('usage_price_catalog_invalid');
   }
-  const read = async (input: UsageQueryBatchInput): Promise<UsageQueryBatchResult | ActionExecuteFailure> => {
-    const { queries } = normalizeUsageQueryBatchInput(input);
-    const raw = await ports.query({ queries }, context);
+  const read = async (input: UsageQueryBatchInput, recapSourceSelection?: readonly string[]): Promise<UsageQueryBatchResult | ActionExecuteFailure> => {
+    const grant = context.externalActionCredential?.grant;
+    const scope = projectApiTokenUsageQueryV1(grant, input, recapSourceSelection);
+    if (!scope.ok) return scope;
+    const { queries } = normalizeUsageQueryBatchInput(scope.input);
+    const child = readChild && grant && hasApiTokenUsageAppCallsScopeV1(grant)
+      && isUsageAppCallsReadParentActionIdV1(actionId)
+      ? bindUsageReadChild(readChild, [...new Set(queries.flatMap(query => readUsageAppCallsEnvironmentIds(query.sources) ?? []))])
+      : readChild;
+    const raw = await ports.query({ queries }, context, child);
     if (context.signal?.aborted) return failure('cancelled');
     const refusal = readActionFailureEnvelope(raw);
     if (refusal) return refusal;
     const parsed = UsageQueryBatchResultSchema.safeParse(raw);
-    if (!parsed.success) return failure('usage_query_result_invalid');
+    if (!parsed.success) return failure('usage_query_result_invalid', { issues: projectUsageQueryResultIssues(parsed.error.issues, UsageQueryBatchResultSchema) });
     const wanted = new Set(queries.map(getUsageQueryKey));
     if (parsed.data.results.length !== wanted.size || parsed.data.results.some(slice =>
       !wanted.delete(slice.key) || getUsageQueryKey(slice.requestedQuery) !== slice.key || getUsageQueryKey(slice.shownQuery) !== slice.key)) {
-      return failure('usage_query_result_invalid');
+      return failure('usage_query_result_invalid', { issues: [{ code: 'custom', path: ['results'] }] });
     }
     return parsed.data;
   };
-  if (actionId === 'usage.query') {
+  if (actionId === USAGE_QUERY_ACTION_ID_V1) {
     const result = await read(UsageQueryBatchInputSchema.parse(value));
-    return 'ok' in result ? result : { ok: true, result };
+    return 'ok' in result ? result : { ok: true, result: projectUsageQueryDelivery(result,
+      context.surface === 'agent' || context.surface === 'mcp' ? context.surface : undefined) };
   }
-  if (actionId === 'usage.recap.compose' || actionId === 'usage.recap.export' || actionId === 'usage.recap.deliver') {
-    const delivery = actionId === 'usage.recap.deliver' ? UsageRecapDeliveryInputSchema.parse(value) : null;
-    const request = delivery ? (({ intent: _intent, ...compose }) => compose)(delivery) : UsageRecapComposeInputSchema.parse(value);
+  const publicRecap = isUsagePublicRecapActionIdV1(actionId);
+  if (publicRecap || isUsagePrivateRecapActionIdV1(actionId)) {
+    const privateSource = !publicRecap;
+    const recapActionIds = privateSource ? USAGE_PRIVATE_RECAP_ACTION_IDS : USAGE_PUBLIC_RECAP_ACTION_IDS;
+    const delivery = actionId === recapActionIds.deliver
+      ? (privateSource ? UsageRecapPrivateDeliveryInputSchema : UsageRecapPublicDeliveryInputSchema).parse(value) : null;
+    const request = delivery ? (({ intent: _intent, ...compose }) => compose)(delivery)
+      : (privateSource ? UsageRecapPrivateComposeInputSchema : UsageRecapPublicComposeInputSchema).parse(value);
     const compose = await (async () => {
       if ('source' in request) {
         if (!ports.readPublicProfile) return { kind: 'unavailable' as const, reason: 'public_profile_source_unavailable' as const };
@@ -81,18 +129,30 @@ export async function executeUsageAction(actionId: UsageActionId, value: unknown
         const source = PublicProfileReadResultV1Schema.safeParse(raw);
         return source.success ? composePublicUsageRecap(request, source.data) : failure('usage_recap_result_invalid');
       }
-      const query = normalizeUsageQuery({ ...resolveUsageRecapQuery(request), breakdown: [...request.query.breakdown,
-        ...(request.selectedFields.includes('agentMix') ? ['agent' as const] : []),
-        ...(request.selectedFields.includes('modelMix') ? ['model' as const] : []),
-      ] });
-      const queried = await read({ queries: [query] });
+      // The originating widget supplies scope, not the card's fact demand.
+      // Explicit selected evidence still uses the negotiated query delivery.
+      const selected = new Set(request.selectedFields);
+      const privateDetail = selected.has('parallel') || selected.has('night') || selected.has('coach');
+      const query = normalizeUsageQuery({ ...resolveUsageRecapQuery(request),
+        includeAccounting: true, includeContributions: false, includeComparison: false, includeQuotaHistory: false,
+        includeInsights: selected.has('activeDays') || selected.has('streak'),
+        includeActivity: selected.has('rhythm') || selected.has('night'), activityResolution: 'both',
+        includeSeries: selected.has('highlights'), includeLeaders: false, includeModelTimeline: false, includeEngineTimeline: undefined, includeMessageStats: false,
+        includeSessionEvidence: privateDetail, includeTranscriptEvidence: privateDetail, includeCoach: selected.has('coach'),
+        includeWorkEvidence: selected.has('work') || selected.has('highlights'), workProjection: 'detail',
+        breakdown: [
+          ...(selected.has('agentMix') ? ['agent' as const] : []),
+          ...(selected.has('modelMix') ? ['model' as const] : []),
+        ],
+      });
+      const queried = await read({ queries: [query] }, request.query.sources);
       if ('ok' in queried) return queried;
       const snapshot = queried.results[0];
       if (!snapshot) return failure('usage_query_result_invalid');
       return composeUsageRecap({ input: { ...request, query }, snapshot });
     })();
     if ('ok' in compose) return compose;
-    if (actionId === 'usage.recap.compose') return { ok: true, result: compose };
+    if (actionId === recapActionIds.compose) return { ok: true, result: compose };
     if (compose.kind !== 'composed') return { ok: true, result: { kind: 'unavailable', reason: 'compose_unavailable', compose } };
     if (!ports.renderRecap) return { ok: true, result: { kind: 'unavailable', reason: 'render_target_unavailable', compose } };
     const rendered = await ports.renderRecap(compose, context);
@@ -105,12 +165,13 @@ export async function executeUsageAction(actionId: UsageActionId, value: unknown
     if (!delivery) return { ok: true, result: result.data };
     if (!ports.deliverRecap) return { ok: true, result: { kind: 'unavailable', reason: 'delivery_target_unavailable', compose } };
     const delivered = await ports.deliverRecap(result.data.file, delivery.intent, context);
-    if (context.signal?.aborted) return failure('cancelled');
+    // Delivery owns the issued device effect. Later cancellation cannot undo
+    // its acknowledged or explicitly unobservable outcome.
     const outcome = UsageRecapDeliveryOutcomeSchema.safeParse(delivered);
     if (!outcome.success) return failure('usage_recap_result_invalid');
     return { ok: true, result: UsageRecapDeliveryResultSchema.parse({ ...outcome.data, compose }) };
   }
-  if (actionId === 'usage.calendar.export') {
+  if (actionId === USAGE_CALENDAR_EXPORT_ACTION_ID_V1) {
     const request = UsageCalendarExportInputSchema.parse(value);
     if (ports.readQuota) {
       const accounts = request.selectedEvents.map(event => event.account).filter((account, index, all) =>
@@ -135,10 +196,25 @@ export async function executeUsageAction(actionId: UsageActionId, value: unknown
     return file ? { ok: true, result: file } : failure('usage_calendar_fact_unavailable');
   }
   const request = UsageExportInputSchema.parse(value);
-  const queried = await read({ queries: [request.query] });
+  const exportQuery = normalizeUsageQuery({ ...request.query, includeAccounting: true,
+    includeComparison: false,
+    includeContributions: request.fields.includes('contributions'), includeQuotaHistory: false,
+    includeSessionEvidence: false, includeTranscriptEvidence: false, includeWorkEvidence: false });
+  const queried = await read({ queries: [exportQuery] });
   if ('ok' in queried) return queried;
   const slice = queried.results[0];
-  if (!slice?.accounting) return failure('usage_accounting_unavailable');
-  const asOfMs = slice.sources.find(source => source.source === 'accounting')?.asOfMs ?? null;
-  return { ok: true, result: buildUsageFileResult(request, slice.accounting, asOfMs) };
+  const accounting = slice?.sources.find(source => source.source === 'accounting');
+  if (!slice?.accounting) {
+    return {
+      ...failure(accounting?.errorCode ?? 'usage_accounting_unavailable', accounting?.details),
+      ...(accounting?.failureCause === undefined ? {} : { failureCause: accounting.failureCause }),
+    };
+  }
+  const asOfMs = accounting?.asOfMs ?? null;
+  const selectedRequest = { ...request, query: { ...request.query, sources: slice.shownQuery.sources } };
+  if (ports.receiveExportDocument) {
+    ports.receiveExportDocument(prepareUsageExportDocument(selectedRequest, slice.accounting, asOfMs));
+    return { ok: true, result: null };
+  }
+  return { ok: true, result: buildUsageFileResult(selectedRequest, slice.accounting, asOfMs) };
 }

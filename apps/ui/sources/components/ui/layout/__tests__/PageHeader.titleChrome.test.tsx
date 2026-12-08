@@ -4,7 +4,9 @@ import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
+import { findAllHostTestInstances } from '@/dev/testkit/render/renderScreen';
 import { installSettingsViewCommonModuleMocks } from '@/components/settings/settingsViewTestHelpers';
+import { t } from '@/text';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -12,10 +14,35 @@ installSettingsViewCommonModuleMocks();
 
 const { PageHeader, NavigationTitleChromeProvider } = await import('@/components/ui/layout/PageHeader');
 const { NavigationBackChromeProvider } = await import('@/components/ui/layout/NavigationBackChrome');
+const { NavigationLargeTitleProvider } = await import('@/components/ui/layout/navigationTitleChrome');
+const { happierPageTextMetrics } = await import('@happier-dev/plugin-ui/presentation');
 
 function BackArrow() {
     return React.createElement('BackArrow');
 }
+
+it('hides the title measuring text and exposes the loading status until the title arrives', async () => {
+    const placeholder = 'Untitled run';
+    const screen = await renderScreen(<PageHeader title={placeholder} titlePending alwaysShowTitle />);
+    const titleText = findAllHostTestInstances(screen.root, node => node.children.includes(placeholder));
+    expect(titleText).toHaveLength(1);
+    const canRead = (node: ReactTestInstance): boolean => {
+        for (let current: ReactTestInstance | null = node; current !== null; current = current.parent) {
+            const props = current.props;
+            if (typeof current.type === 'string' && (props['aria-hidden'] || props.accessibilityElementsHidden
+                || props.importantForAccessibility === 'no-hide-descendants')) return false;
+        }
+        return true;
+    };
+    expect(titleText.filter(canRead)).toHaveLength(0);
+    const loadingStatuses = () => findAllHostTestInstances(screen.root,
+        node => node.props.role === 'status' && node.props.accessibilityLabel === t('common.loading')).filter(canRead);
+    expect(loadingStatuses()).toHaveLength(1);
+    await screen.update(<PageHeader title="Weekly report" alwaysShowTitle />);
+    expect(loadingStatuses()).toHaveLength(0);
+    expect(findAllHostTestInstances(screen.root, node => node.children.includes('Weekly report')).filter(canRead)).toHaveLength(1);
+    await screen.unmount();
+});
 
 async function renderHeader(params: Readonly<{ chromeShowsTitle?: boolean; alwaysShowTitle?: boolean; description?: string }>) {
     const header = (
@@ -46,6 +73,20 @@ function headings(screen: Awaited<ReturnType<typeof renderHeader>>): string[] {
 }
 
 describe('PageHeader title and navigation chrome (R2)', () => {
+    it('takes the large title from the navigation that leaves the name to the page, and the page title everywhere else', async () => {
+        const titleSize = async (largeTitle: boolean) => {
+            const screen = await renderScreen(
+                <NavigationLargeTitleProvider largeTitle={largeTitle}>
+                    <PageHeader title="Inbox" alwaysShowTitle />
+                </NavigationLargeTitleProvider>,
+            );
+            const heading = screen.root.findAll((node: ReactTestInstance) => typeof node.type === 'string' && node.props.accessibilityRole === 'header')[0]!;
+            return [heading.props.style].flat(Infinity).reduce((size: number | undefined, style: { fontSize?: number } | null) => style?.fontSize ?? size, undefined);
+        };
+        expect(await titleSize(true)).toBe(happierPageTextMetrics('heroTitle').fontSize);
+        expect(await titleSize(false)).toBe(happierPageTextMetrics('pageTitle').fontSize);
+    });
+
     it('keeps explicitly page-owned entity actions visible and usable beneath phone title chrome', async () => {
         const onPress = vi.fn();
         const screen = await renderScreen(<NavigationTitleChromeProvider showsTitle>
@@ -96,6 +137,13 @@ describe('PageHeader title and navigation chrome (R2)', () => {
                 accessibilityLabel: 'Name', onChangeText: () => {} }} />
         </NavigationTitleChromeProvider>);
         expect(setTitle).not.toHaveBeenCalledWith(null);
+    });
+    it('names what Back returns to in the bar above a page that keeps its own title (a pushed finding: "Review")', async () => {
+        const setTitle = vi.fn();
+        await renderScreen(<NavigationTitleChromeProvider showsTitle publisher={{ setTitle, setBack: () => {} }}>
+            <PageHeader title="Effect re-subscribes every render" alwaysShowTitle navigationTitle="Review" />
+        </NavigationTitleChromeProvider>);
+        expect(setTitle).toHaveBeenLastCalledWith('Review');
     });
     it('keeps a deep-linked entity Back when title chrome has no navigation Back', async () => {
         const screen = await renderScreen(<NavigationTitleChromeProvider showsTitle showsBack={false}>

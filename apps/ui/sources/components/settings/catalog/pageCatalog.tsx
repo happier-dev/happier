@@ -72,18 +72,10 @@ export const SETTINGS_PAGE_CATALOG: readonly SettingsPageNode[] = [
                     {
                         id: 'homeAdministration',
                         titleKey: 'homeGovernance.title',
+                        subtitleKey: 'homeGovernance.pages.homes',
                         route: homeAdministrationSettingsEntryHref(),
                         keywordsKey: 'settingsSearchKeywords.homeAdministration',
                         icon: ({ theme }) => <Icon name="house" size={16} color={theme.colors.text.secondary} />,
-                    },
-                    {
-                        id: 'secrets',
-                        titleKey: 'settings.secrets',
-                        subtitleKey: 'settings.secretsSubtitle',
-                        route: SETTINGS_ROUTES.secrets,
-                        keywordsKey: 'settingsSearchKeywords.secrets',
-                        gate: { requiresProfiles: true },
-                        icon: ({ theme }) => <Icon name="key" size={16} color={theme.colors.text.secondary} />,
                     },
                     {
                         id: 'usage',
@@ -93,6 +85,22 @@ export const SETTINGS_PAGE_CATALOG: readonly SettingsPageNode[] = [
                         keywordsKey: 'settingsSearchKeywords.usage',
                         gate: { featureId: 'usage.reporting' },
                         icon: ({ theme }) => <Icon name="chart-line" size={16} color={theme.colors.text.secondary} />,
+                    },
+                    {
+                        // What the Account keeps on this server (storage-view lab scene 1): after Usage, ungated like Artifacts.
+                        id: 'storage',
+                        titleKey: 'artifacts.browser.storageView.title',
+                        subtitleKey: 'artifacts.browser.storageView.settingsSubtitle',
+                        route: SETTINGS_ROUTES.storage,
+                        keywordsKey: 'artifacts.browser.storageView.searchKeywords',
+                        icon: ({ theme }) => <Icon name="hard-drives" size={16} color={theme.colors.text.secondary} />,
+                    },
+                    {
+                        id: 'deployments',
+                        titleKey: 'projects.deployments.title',
+                        subtitleKey: 'settings.deploymentsSubtitle',
+                        route: SETTINGS_ROUTES.deployments,
+                        icon: ({ theme }) => <Icon name="hard-drives" size={16} color={theme.colors.text.secondary} />,
                     },
                     {
                         id: 'machines',
@@ -134,6 +142,7 @@ export const SETTINGS_PAGE_CATALOG: readonly SettingsPageNode[] = [
                     {
                         id: 'remoteHosts',
                         titleKey: 'settings.remoteHostsTitle',
+                        subtitleKey: 'settingsRemoteHostsPage.pageDescription',
                         route: SETTINGS_ROUTES.remoteHosts,
                         keywordsKey: 'settingsSearchKeywords.remoteHosts',
                         gate: { featureId: 'remoteHosts.management', requiresTauriDesktop: true },
@@ -175,6 +184,7 @@ export const SETTINGS_PAGE_CATALOG: readonly SettingsPageNode[] = [
                     {
                         id: 'language',
                         titleKey: 'settingsLanguage.title',
+                        subtitleKey: 'settingsLanguage.pageDescription',
                         route: SETTINGS_ROUTES.language,
                         keywordsKey: 'settingsSearchKeywords.language',
                         icon: ({ theme }) => <Icon name="translate" size={16} color={theme.colors.text.secondary} />,
@@ -204,6 +214,14 @@ export const SETTINGS_PAGE_CATALOG: readonly SettingsPageNode[] = [
                         icon: ({ theme }) => <Icon name="sparkle" size={16} color={theme.colors.text.secondary} />,
                     },
                     {
+                        id: 'backgroundTasks',
+                        titleKey: 'settingsBackgroundTasks.title',
+                        subtitleKey: 'settingsBackgroundTasks.description',
+                        route: SETTINGS_ROUTES.backgroundTasks,
+                        keywordsKey: 'settingsBackgroundTasks.searchKeywords',
+                        icon: ({ theme }) => <Icon name="sparkle" size={16} color={theme.colors.text.secondary} />,
+                    },
+                    {
                         id: 'subAgent',
                         titleKey: 'subAgentGuidance.settings.groupTitle',
                         subtitleKey: 'settingsSession.subAgentGuidanceEntry.openSubtitle',
@@ -229,14 +247,6 @@ export const SETTINGS_PAGE_CATALOG: readonly SettingsPageNode[] = [
                         icon: ({ theme }) => <Icon name="flag" size={16} color={theme.colors.text.secondary} />,
                     },
                     {
-                        id: 'delegation',
-                        titleKey: 'roles.delegation.title',
-                        subtitleKey: 'roles.delegation.description',
-                        route: SETTINGS_ROUTES.delegation,
-                        keywordsKey: 'settingsSearchKeywords.delegation',
-                        icon: ({ theme }) => <Icon name="tree-structure" size={16} color={theme.colors.text.secondary} />,
-                    },
-                    {
                         id: 'voice',
                         titleKey: 'settings.voiceAssistant',
                         subtitleKey: 'settings.voiceAssistantSubtitle',
@@ -248,6 +258,7 @@ export const SETTINGS_PAGE_CATALOG: readonly SettingsPageNode[] = [
                             { id: 'voiceDictation', titleKey: 'settingsVoice.intents.dictation.title', subtitleKey: 'settingsVoice.intents.dictation.subtitle', route: SETTINGS_ROUTES.voiceDictation, keywordsKey: 'settingsSearchKeywords.voiceDictation', icon: ({ theme }) => <Icon name="microphone" size={16} color={theme.colors.text.secondary} /> },
                             { id: 'voicePrivacy', titleKey: 'settingsVoice.intents.privacy.title', subtitleKey: 'settingsVoice.intents.privacy.subtitle', route: SETTINGS_ROUTES.voicePrivacy, keywordsKey: 'settingsSearchKeywords.voicePrivacy', icon: ({ theme }) => <Icon name="shield-check" size={16} color={theme.colors.text.secondary} /> },
                             { id: 'voiceAdvanced', titleKey: 'settingsVoice.intents.advanced.title', subtitleKey: 'settingsVoice.intents.advanced.subtitle', route: SETTINGS_ROUTES.voiceAdvanced, keywordsKey: 'settingsSearchKeywords.voiceAdvanced', icon: ({ theme }) => <Icon name="sliders-horizontal" size={16} color={theme.colors.text.secondary} /> },
+                            { id: 'voiceHistory', titleKey: 'settingsVoice.history.title', subtitleKey: 'settingsVoice.history.entrySubtitle', route: SETTINGS_ROUTES.voiceHistory, keywordsKey: 'settingsSearchKeywords.voiceHistory', icon: ({ theme }) => <Icon name="clock-counter-clockwise" size={16} color={theme.colors.text.secondary} /> },
                         ],
                     },
                 ],
@@ -276,12 +287,30 @@ export const SETTINGS_PAGE_CATALOG: readonly SettingsPageNode[] = [
                         icon: ({ theme }) => <Icon name="key" size={16} color={theme.colors.text.secondary} />,
                         children: [
                             {
+                                id: 'connectedServicesPools',
+                                titleKey: 'multiProviderPools.title',
+                                subtitleKey: 'multiProviderPools.description',
+                                route: SETTINGS_ROUTES.connectedServicesPools,
+                                gate: { featureId: 'connectedServices.accountGroups' },
+                                // The Credentials column draws pools with this mark; the Settings rail matches it.
+                                icon: ({ theme }) => <Icon name="stack" size={16} color={theme.colors.text.secondary} />,
+                            },
+                            {
                                 // How agents sign in (the collection rail's foot): per-agent defaults, state sharing.
                                 id: 'connectedServicesAgentSignIn',
                                 titleKey: 'connectedServicesCollection.agentSignInTitle',
                                 subtitleKey: 'connectedServicesSettings.usageDescription',
                                 route: SETTINGS_ROUTES.connectedServicesAgentSignIn,
                                 icon: ({ theme }) => <Icon name="sparkle" size={16} color={theme.colors.text.secondary} />,
+                            },
+                            {
+                                // Saved Secrets, folded into Credentials (owner 10-30): its Secrets group and page.
+                                id: 'secrets',
+                                titleKey: 'settings.secrets',
+                                subtitleKey: 'settings.secretsSubtitle',
+                                route: SETTINGS_ROUTES.secrets,
+                                keywordsKey: 'settingsSearchKeywords.secrets',
+                                icon: ({ theme }) => <Icon name="key" size={16} color={theme.colors.text.secondary} />,
                             },
                         ],
                     },
@@ -353,6 +382,7 @@ export const SETTINGS_PAGE_CATALOG: readonly SettingsPageNode[] = [
                     {
                         id: 'session',
                         titleKey: 'settings.sessions',
+                        subtitleKey: 'settingsSessionPages.runtime.pageDescription',
                         route: SETTINGS_ROUTES.session,
                         keywordsKey: 'settingsSearchKeywords.session',
                         icon: ({ theme }) => <Icon name="terminal" size={16} color={theme.colors.text.secondary} />,
@@ -360,6 +390,7 @@ export const SETTINGS_PAGE_CATALOG: readonly SettingsPageNode[] = [
                     {
                         id: 'coordination',
                         titleKey: 'settingsCoordination.title',
+                        subtitleKey: 'settingsCoordination.pageDescription',
                         route: SETTINGS_ROUTES.coordination,
                         keywordsKey: 'settingsCoordination.keywords',
                         icon: ({ theme }) => <Icon name="tree-structure" size={16} color={theme.colors.text.secondary} />,
@@ -408,6 +439,7 @@ export const SETTINGS_PAGE_CATALOG: readonly SettingsPageNode[] = [
                     {
                         id: 'toolRendering',
                         titleKey: 'settingsSession.toolRendering.title',
+                        subtitleKey: 'settingsSessionPages.toolRendering.pageDescription',
                         route: SETTINGS_ROUTES.toolRendering,
                         keywordsKey: 'settingsSearchKeywords.toolRendering',
                         icon: ({ theme }) => <Icon name="wrench" size={16} color={theme.colors.text.secondary} />,
@@ -415,6 +447,7 @@ export const SETTINGS_PAGE_CATALOG: readonly SettingsPageNode[] = [
                     {
                         id: 'handoff',
                         titleKey: 'settingsSession.handoff.title',
+                        subtitleKey: 'settingsSessionPages.handoff.pageDescription',
                         route: SETTINGS_ROUTES.handoff,
                         keywordsKey: 'settingsSearchKeywords.handoff',
                         icon: ({ theme }) => <Icon name="arrows-left-right" size={16} color={theme.colors.text.secondary} />,
@@ -524,6 +557,7 @@ export const SETTINGS_PAGE_CATALOG: readonly SettingsPageNode[] = [
                     {
                         id: 'diagnosis',
                         titleKey: 'diagnosis.title',
+                        subtitleKey: 'diagnosis.pageDescription',
                         route: SETTINGS_ROUTES.diagnosis,
                         keywordsKey: 'settingsSearchKeywords.diagnosis',
                         icon: ({ theme }) => <Icon name="first-aid-kit" size={16} color={theme.colors.text.secondary} />,
@@ -531,6 +565,7 @@ export const SETTINGS_PAGE_CATALOG: readonly SettingsPageNode[] = [
                     {
                         id: 'reportIssue',
                         titleKey: 'settings.reportIssue',
+                        subtitleKey: 'settings.reportIssueSubtitle',
                         route: SETTINGS_ROUTES.reportIssue,
                         keywordsKey: 'settingsSearchKeywords.reportIssue',
                         icon: ({ theme }) => <Icon name="bug" size={16} color={theme.colors.text.secondary} />,

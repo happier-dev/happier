@@ -1,4 +1,8 @@
+import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SessionRuntimeFailureCauseV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { z } from 'zod/mini';
+import { ConnectedServiceUxDiagnosticV1Schema } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
+import { SessionUsageLimitRecoveryV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 
 import { ConnectedServiceBindingsV2IngressSchema, ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { ExecutionRunConnectedServicesLaunchV1Schema } from '@happier-dev/protocol/daemon/executionRuns';
@@ -7,6 +11,9 @@ import { sanitizeConnectedServiceRuntimeFailureClassification } from '../runtime
 import { ConnectedServiceCredentialRevisionV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { ConnectedServiceRuntimeAuthRefreshSelectionSchema, ConnectedServiceRuntimeAuthRefreshServiceIdSchema } from '../runtimeAuthRefreshAuthorization';
 import type { ConnectedServiceDaemonAuthBridgeRefreshResult } from '../daemonAuthBridgeTypes';
+import { CONNECTED_SERVICE_AUTH_GROUP_QUOTA_PROBE_INCOMPLETE_ERROR_CODE } from '../accountGroups/quotas/preTurnQuotaProbe';
+import { CONNECTED_SERVICE_GROUP_MUTATION_CURRENTNESS_FAILURE_CODES,
+    CONNECTED_SERVICE_CURRENTNESS_AUTHORITY_FAILURE_CODES } from '../accountGroups/generation/groupMutationCurrentnessFailure';
 
 export const ExecutionRunConnectedServicesRegistrationV1Schema = ExecutionRunConnectedServicesLaunchV1Schema;
 export type ExecutionRunConnectedServicesRegistrationV1 = ExecutionRunConnectedServicesLaunchV1;
@@ -33,8 +40,17 @@ export const ConnectedServiceAppliedParentSelectionRequestSchema = z.strictObjec
     /** Startup-only proof from the accepted native open, never a read-time fallback. */
     initialEmpty: z.optional(z.literal(true)),
 });
+const ConnectedServiceAppliedParentSelectionUnavailableReasonSchema = z.enum([
+    'direct_custody', 'not_registered', 'validation_failed',
+]);
+export type ConnectedServiceAppliedParentSelectionUnavailableReason =
+    z.infer<typeof ConnectedServiceAppliedParentSelectionUnavailableReasonSchema>;
+export const ConnectedServiceAppliedParentSelectionUnavailableSchema = z.strictObject({
+    status: z.literal('unavailable'),
+    reason: z.optional(ConnectedServiceAppliedParentSelectionUnavailableReasonSchema),
+});
 export const ConnectedServiceAppliedParentSelectionResultSchema = z.union([
-    z.strictObject({ status: z.literal('unavailable') }),
+    ConnectedServiceAppliedParentSelectionUnavailableSchema,
     z.strictObject({ status: z.literal('applied'), connectedServices: ConnectedServiceBindingsV2Schema }),
 ]);
 export type ConnectedServiceAppliedParentSelectionReader = (
@@ -49,6 +65,8 @@ export const ConnectedServiceRunMaterializeRequestSchema = z.strictObject({
     runnerPid: z.number().check(z.int(), z.positive()),
     agentId: z.string().check(z.trim(), z.minLength(1)),
     connectedServices: ConnectedServiceBindingsV2IngressSchema,
+    /** Existing host controller occurrence; required to admit a terminal retained Run during resume. */
+    controllerOccurrenceId: z.optional(z.string().check(z.trim(), z.minLength(1))),
     cwd: z.string().check(z.trim(), z.minLength(1)),
     modelId: z.optional(z.string().check(z.trim(), z.minLength(1))),
     /** Exact retained activation replacement; never a fresh launch or parent Session resume. */
@@ -61,7 +79,10 @@ export const ConnectedServiceRunMaterializeSuccessResponseSchema = z.strictObjec
     result: z.strictObject({
         activationId: z.string().check(z.uuid()),
         env: z.record(z.string(), z.string()),
+        producedConnectedAccountPurposes: z.optional(z.array(z.string())),
         unsetEnvKeys: z.optional(z.array(z.string())),
+        /** The materializations' own secret set (the credential collector's), for the Run's transcript scope. */
+        secretValues: z.optional(z.array(z.string().check(z.minLength(1)))),
         connectedServicesBindings: z.unknown(),
         registration: ExecutionRunConnectedServicesRegistrationV1Schema,
     }),
@@ -117,8 +138,15 @@ export const ConnectedServiceRunRuntimeFailureRecoveryResultSchema = z.union([
     z.strictObject({ status: z.literal('failed'), reason: z.optional(z.string()) }),
 ]);
 export type ConnectedServiceRunRuntimeFailureRecoveryResult = z.infer<typeof ConnectedServiceRunRuntimeFailureRecoveryResultSchema>;
+/** Optional progress on the admitted recovery request; the final result is unchanged. */
+export const ConnectedServiceRunRuntimeFailureRecoveryFrameSchema = z.discriminatedUnion('type', [
+    z.strictObject({ type: z.literal('waiting'), recovery: SessionUsageLimitRecoveryV1Schema }),
+    z.strictObject({ type: z.literal('result'), result: ConnectedServiceRunRuntimeFailureRecoveryResultSchema }),
+]);
+export type ConnectedServiceRunRuntimeFailureRecoveryFrame = z.infer<typeof ConnectedServiceRunRuntimeFailureRecoveryFrameSchema>;
 export type ConnectedServiceRunRuntimeFailureRecoveryHandler = (
     input: ConnectedServiceRunRuntimeFailureRecoveryRequest, signal: AbortSignal,
+    onRecoveryWaiting?: (recovery: import('@happier-dev/protocol').SessionUsageLimitRecoveryV1) => void,
 ) => Promise<ConnectedServiceRunRuntimeFailureRecoveryResult>;
 export const ConnectedServiceRunGenerationCurrentRequestSchema = z.object({
     runId: z.string().check(z.trim(), z.minLength(1)),
@@ -129,13 +157,42 @@ export type ConnectedServiceRunGenerationCurrentRequest = z.infer<
     typeof ConnectedServiceRunGenerationCurrentRequestSchema
 >;
 
+export const ConnectedServiceRunGenerationCurrentResultSchema = z.discriminatedUnion('ok', [
+    z.object({ ok: z.literal(true), current: z.boolean() }),
+    z.object({ ok: z.literal(false), failureCause: ActionFailureCauseV1Schema }),
+]);
+export type ConnectedServiceRunGenerationCurrentResult = z.infer<typeof ConnectedServiceRunGenerationCurrentResultSchema>;
+
 export const CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES = {
     unavailable: 'connected_service_run_materialization_unavailable',
     blocked: 'connected_service_run_materialization_blocked',
     stale: 'connected_service_run_activation_stale',
     modelUnavailable: 'connected_service_run_model_unavailable',
+    noEligibleMember: 'no_eligible_member',
     resumeUnavailable: 'provider_session_state_unavailable_for_resume',
 } as const;
+
+export const ConnectedServiceRunCurrentnessErrorCodeSchema = z.enum([
+    ...CONNECTED_SERVICE_GROUP_MUTATION_CURRENTNESS_FAILURE_CODES,
+    ...CONNECTED_SERVICE_CURRENTNESS_AUTHORITY_FAILURE_CODES,
+]);
+
+export const ConnectedServiceRunMaterializationFailureResponseSchema = z.strictObject({
+    ok: z.literal(false),
+    errorCode: z.union([
+        z.literal(CONNECTED_SERVICE_AUTH_GROUP_QUOTA_PROBE_INCOMPLETE_ERROR_CODE),
+        z.enum([CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.unavailable,
+            CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.blocked,
+            CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.modelUnavailable,
+            CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.noEligibleMember,
+            CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.resumeUnavailable]),
+        ConnectedServiceRunCurrentnessErrorCodeSchema,
+    ]),
+    modelId: z.optional(z.string()),
+    errorMessage: z.optional(z.string()),
+    uxDiagnostic: z.optional(ConnectedServiceUxDiagnosticV1Schema),
+    failureCause: z.optional(SessionRuntimeFailureCauseV1Schema),
+});
 
 export const ConnectedServiceRunRejectedStartRequestSchema = z.strictObject({
     runId: z.string().check(z.trim(), z.minLength(1)),
@@ -154,17 +211,9 @@ export const ConnectedServiceRunRejectedStartRequestSchema = z.strictObject({
 export type ConnectedServiceRunRejectedStartRequest = z.infer<typeof ConnectedServiceRunRejectedStartRequestSchema>;
 export const ConnectedServiceRunRejectedStartResultSchema = z.union([
     z.strictObject({ ok: z.literal(true), retry: z.literal(true) }),
-    z.strictObject({
-        ok: z.literal(false),
-        errorCode: z.enum([
-            CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.unavailable,
-            CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.blocked,
-            CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.stale,
-            CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.modelUnavailable,
-            CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.resumeUnavailable,
-        ]),
-        modelId: z.optional(z.string()),
-        errorMessage: z.optional(z.string()),
+    z.extend(ConnectedServiceRunMaterializationFailureResponseSchema, {
+        errorCode: z.union([ConnectedServiceRunMaterializationFailureResponseSchema.shape.errorCode,
+            z.literal(CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.stale)]),
     }),
 ]);
 export type ConnectedServiceRunRejectedStartResult = z.infer<typeof ConnectedServiceRunRejectedStartResultSchema>;
@@ -177,18 +226,13 @@ export type ConnectedServiceRunMaterializationHandlerResult =
         ok: true;
         activationId: string;
         env: Readonly<Record<string, string>>;
+        producedConnectedAccountPurposes?: readonly string[];
         unsetEnvKeys?: readonly string[];
+        secretValues?: readonly string[];
         connectedServicesBindings: unknown;
         registration: ExecutionRunConnectedServicesRegistrationV1;
     }>
-    | Readonly<{
-        ok: false;
-        errorCode: typeof CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.blocked
-            | typeof CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.modelUnavailable
-            | typeof CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.resumeUnavailable;
-        modelId?: string;
-        errorMessage?: string;
-    }>;
+    | z.infer<typeof ConnectedServiceRunMaterializationFailureResponseSchema>;
 
 export type ConnectedServiceRunMaterializationHandler = (
     input: ConnectedServiceRunMaterializeRequest,
@@ -201,4 +245,4 @@ export type ConnectedServiceRunReleaseHandler = (
 
 export type ConnectedServiceRunGenerationCurrentHandler = (
     input: ConnectedServiceRunGenerationCurrentRequest,
-) => Promise<Readonly<{ ok: true; current: boolean }>>;
+) => Promise<ConnectedServiceRunGenerationCurrentResult>;

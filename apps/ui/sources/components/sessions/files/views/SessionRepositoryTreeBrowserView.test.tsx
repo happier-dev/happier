@@ -36,6 +36,20 @@ describe('Session shared browser consumer', () => {
         const onOpenFile = vi.fn();
         return { screen: await fixture.render(<SessionRepositoryTreeBrowserView sessionId="s1" serverId={fixture.scope.serverId} onOpenFile={onOpenFile} {...overrides} />), onOpenFile };
     }
+    // In a Session pane the + lives in the pane header, which renders what the view publishes.
+    async function renderInPane() {
+        const { SessionRepositoryTreeBrowserView } = await import('./SessionRepositoryTreeBrowserView');
+        const { PaneHeaderSlotProvider, PaneHeaderSlotScope, usePublishedPaneHeaderContent } = await import('@/components/appShell/panes/paneHeaderSlot');
+        function PaneHeaderAction() {
+            return <>{usePublishedPaneHeaderContent('files')?.action ?? null}</>;
+        }
+        return { screen: await fixture.render(<PaneHeaderSlotProvider>
+            <PaneHeaderAction />
+            <PaneHeaderSlotScope slotKey="files">
+                <SessionRepositoryTreeBrowserView sessionId="s1" serverId={fixture.scope.serverId} onOpenFile={vi.fn()} />
+            </PaneHeaderSlotScope>
+        </PaneHeaderSlotProvider>) };
+    }
     function findSearchResult(screen: Awaited<ReturnType<typeof fixture.render>>, path: string) {
         return screen.findAllByType(Item).find(row => {
             const title: unknown = row.props.title;
@@ -81,13 +95,18 @@ describe('Session shared browser consumer', () => {
         await publishMachineInventoryForTest({ serverId: fixture.scope.serverId, accountId: 'alice' }, [
             { ...original, active: false }, ...peers,
         ]);
-        const { screen } = await render();
+        const { screen } = await renderInPane();
         // Loaded incident: the original d2 daemon is stopped while several
         // other daemons on the same host are active. This is not a lost folder.
         expect(screen.findByTestId('repository-tree-unreachable')).toBeTruthy();
         expect(screen.findByTestId('repository-tree-root-error')).toBeNull();
         expect(fixture.requests.filter(request => request.method === RPC_METHODS.DAEMON_FILESYSTEM_LIST_DIRECTORY
             || request.method === RPC_METHODS.DAEMON_WORKSPACE_FILES_LIST)).toEqual([]);
+        // The header's + keeps its place; the rows it can't run say why once, above them (lab FB1o).
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const createMenu = screen.findAllByType(DropdownMenu).find(menu => menu.props.testID === 'repository-tree-create-menu');
+        expect(createMenu?.props.items.every((item: { disabled?: boolean }) => item.disabled)).toBe(true);
+        expect(createMenu?.props.header?.props).toMatchObject({ kind: 'unavailable', title: 'projects.checkouts.outOfReach' });
 
         // The Home pushes the original Machine's recovery. No Retry or Session
         // metadata write is needed to re-resolve its known folder and list it.
@@ -117,10 +136,13 @@ describe('Session shared browser consumer', () => {
 
     it('reveals a matching folder without opening file Details', async () => {
         const { screen, onOpenFile } = await render();
+        // Go to file stands as its glyph in a Session's Files pane (lab pr974 SG1): it opens the field.
+        await pressTestInstanceAsync(screen.findByTestId('repository-tree-search-open')!, 'Go to file');
         await act(async () => screen.changeTextByTestId('repository-tree-search', 'nested'));
         await vi.waitFor(() => expect(findSearchResult(screen, 'src/nested/')).toBeTruthy());
         await pressTestInstanceAsync(findSearchResult(screen, 'src/nested/'), 'matching folder result');
-        expect(screen.findByTestId('repository-tree-search')?.props.value).toBe('');
+        // The query clears; the empty field may fold back into its glyph.
+        expect(screen.findByTestId('repository-tree-search')?.props.value ?? '').toBe('');
         expect(fixture.storage.getState().getSessionRepositoryTreeExpandedPaths('s1')).toEqual(['src', 'src/nested']);
         expect(onOpenFile).not.toHaveBeenCalled();
     });

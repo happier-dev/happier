@@ -1,4 +1,5 @@
 import { PluginDomainChangeEntrySchema } from '@happier-dev/protocol/changes/pluginDomain';
+import type { PluginCollectionIndexChanges } from '@happier-dev/protocol/changes/pluginDomain';
 import type { ChangeEntry } from '@happier-dev/protocol/changes';
 
 export type PluginAccountSettingsWatchInvalidation =
@@ -10,6 +11,15 @@ export type PluginAccountSettingsWatchInvalidation =
     | Readonly<{ kind: 'full' }>;
 
 const listeners = new Set<(invalidation: PluginAccountSettingsWatchInvalidation) => void>();
+const availabilityListeners = new Set<(accountScopeKey: string, pluginIds: readonly string[] | null) => void>();
+
+/** Null re-reads a cursor reset; an empty list retries only unavailable admission. */
+export function subscribePluginAccountAvailabilityChanges(
+    listener: (accountScopeKey: string, pluginIds: readonly string[] | null) => void,
+): () => void {
+    availabilityListeners.add(listener);
+    return () => { availabilityListeners.delete(listener); };
+}
 
 /**
  * Collection watchers consume the same canonical AccountChange cursor as
@@ -22,6 +32,9 @@ type PluginAccountCollectionWatchExactChangeHint = Readonly<{
     pluginId: string;
     collectionId: string;
     contractDigest: string;
+    /** Existing content-free AccountChange identities, retained for row selectors. */
+    rowIds?: readonly string[];
+    indexChanges?: PluginCollectionIndexChanges;
     full?: never;
     changeCursor: number;
 }>;
@@ -74,6 +87,10 @@ export type PluginAccountCollectionWatchSubscription = Readonly<{
     pluginId: string;
     collectionId: string;
     contractDigest: string;
+    /** An intrinsic physical row identity, not an index or a new wire query. */
+    rowId?: string;
+    /** Canonical encoded equality prefixes of an admitted static index. */
+    indexSelection?: Readonly<{ indexId: string; prefixes: readonly string[] }>;
     /**
      * The cursor returned by the initial authenticated query. The broker uses
      * it only to coalesce a change that arrived before local registration.
@@ -86,12 +103,18 @@ type PluginAccountCollectionWatchListener = (
 ) => void;
 
 type PluginAccountCollectionWatchListenerRegistration = {
-    subscription: PluginAccountCollectionWatchSubscription;
+    subscription: PluginAccountCollectionWatchSubscription | PluginAccountCollectionPresenceWatchSubscription;
     listener: PluginAccountCollectionWatchListener;
     lastObservedCursor: number | null;
     pending: PluginAccountCollectionWatchInvalidation | null;
     scheduled: boolean;
 };
+
+/** Host activation consumes physical presence across retained contract versions. */
+type PluginAccountCollectionPresenceWatchSubscription = Omit<PluginAccountCollectionWatchSubscription, 'contractDigest' | 'rowId'> & Readonly<{
+    contractDigest?: never;
+    rowId?: never;
+}>;
 
 const collectionListeners = new Set<PluginAccountCollectionWatchListenerRegistration>();
 type PluginAccountCollectionWatchState = {
@@ -99,6 +122,7 @@ type PluginAccountCollectionWatchState = {
     latestFullInvalidations: Map<string, PluginAccountCollectionWatchFullInvalidation>;
     latestResetCursor: number | null;
     latestAvailabilityCursors: Map<string, number>;
+    latestKvCursors: Map<string, number>;
 };
 
 const collectionWatchStateByAccountScopeKey = new Map<string, PluginAccountCollectionWatchState>();
@@ -111,6 +135,7 @@ function collectionWatchState(accountScopeKey: string): PluginAccountCollectionW
             latestFullInvalidations: new Map(),
             latestResetCursor: null,
             latestAvailabilityCursors: new Map(),
+            latestKvCursors: new Map(),
         };
         collectionWatchStateByAccountScopeKey.set(accountScopeKey, state);
     }
@@ -133,12 +158,17 @@ function collectionWatchIdentityKey(input: Readonly<{
 }
 
 function projectFullCollectionInvalidationForSubscription(
-    invalidation: PluginAccountCollectionWatchFullInvalidation,
-    subscription: PluginAccountCollectionWatchSubscription,
+    invalidation: PluginAccountCollectionWatchExactInvalidation | PluginAccountCollectionWatchFullInvalidation,
+    subscription?: PluginAccountCollectionWatchSubscription | PluginAccountCollectionPresenceWatchSubscription,
 ): PluginAccountCollectionWatchFullInvalidation {
     return Object.freeze({
-        ...invalidation,
-        contractDigest: subscription.contractDigest,
+        kind: 'collection',
+        accountScopeKey: invalidation.accountScopeKey,
+        pluginId: invalidation.pluginId,
+        collectionId: invalidation.collectionId,
+        contractDigest: subscription?.contractDigest ?? invalidation.contractDigest,
+        changeCursor: invalidation.changeCursor,
+        full: true,
     });
 }
 
@@ -164,7 +194,11 @@ function coalesceCollectionInvalidation(
     // advanced by a following exact hint from the newly rebased domain.
     if (next.kind === 'reset') return next;
     if (pending.kind === 'reset') return pending;
-    return pending.changeCursor >= next.changeCursor ? pending : next;
+    if (pending.changeCursor >= next.changeCursor) return pending;
+    if (next.full) return next;
+    const nextRowIds = next.rowIds;
+    if (!pending.full && pending.rowIds && nextRowIds && pending.rowIds.every(id => nextRowIds.includes(id))) return next;
+    return projectFullCollectionInvalidationForSubscription(next);
 }
 
 function scheduleCollectionListener(
@@ -226,6 +260,15 @@ export function publishPluginAccountSettingsWatchInvalidation(
     }
 }
 
+let accountChangeFeedRunning = false;
+/** The Account change consumer (daemon machine client) runs in this process, so record notices arrive. */
+export function notePluginAccountSettingsChangeFeedRunning(): void {
+    accountChangeFeedRunning = true;
+}
+export function isPluginAccountSettingsChangeFeedRunning(): boolean {
+    return accountChangeFeedRunning;
+}
+
 export function subscribePluginAccountSettingsWatchInvalidation(
     listener: (invalidation: PluginAccountSettingsWatchInvalidation) => void,
 ): () => void {
@@ -245,6 +288,8 @@ export function publishPluginAccountCollectionWatchInvalidation(
         state.latestInvalidations.clear();
         state.latestFullInvalidations.clear();
         state.latestAvailabilityCursors.clear();
+        state.latestKvCursors.clear();
+        for (const listener of availabilityListeners) listener(invalidation.accountScopeKey, null);
         for (const registration of collectionListeners) {
             if (registration.subscription.accountScopeKey === invalidation.accountScopeKey) {
                 scheduleCollectionListener(registration, invalidation);
@@ -271,6 +316,20 @@ export function publishPluginAccountCollectionWatchInvalidation(
         if (!previous || invalidation.changeCursor > previous.changeCursor) {
             state.latestInvalidations.set(key, invalidation);
         }
+        if (invalidation.indexChanges) {
+            // Reuse the identity-scoped catch-up slot: a newly registered
+            // retained reader cannot interpret another contract's index keys.
+            // Live listeners below still receive the precise hint.
+            const identity = collectionWatchIdentityKey(invalidation);
+            const previousFull = state.latestFullInvalidations.get(identity);
+            if (!previousFull || invalidation.changeCursor > previousFull.changeCursor) {
+                state.latestFullInvalidations.set(identity, {
+                    kind: 'collection', accountScopeKey: invalidation.accountScopeKey,
+                    pluginId: invalidation.pluginId, collectionId: invalidation.collectionId,
+                    contractDigest: invalidation.contractDigest, full: true, changeCursor: invalidation.changeCursor,
+                });
+            }
+        }
     }
     for (const registration of collectionListeners) {
         const subscription = registration.subscription;
@@ -288,8 +347,28 @@ export function publishPluginAccountCollectionWatchInvalidation(
                         subscription,
                     ),
                 );
-            } else if (subscription.contractDigest === invalidation.contractDigest) {
-                scheduleCollectionListener(registration, invalidation);
+            } else if (subscription.contractDigest === undefined || subscription.contractDigest === invalidation.contractDigest || invalidation.indexChanges) {
+                const changes = invalidation.indexChanges;
+                if (changes && ((subscription.contractDigest !== undefined && subscription.contractDigest !== invalidation.contractDigest)
+                    || registration.lastObservedCursor === null || registration.lastObservedCursor < changes.previousCursor)) {
+                    // The coalesced row may have replaced an unseen relevant
+                    // change (including a full hint). Keys of a newer contract
+                    // also cannot narrow a retained reader's selection.
+                    scheduleCollectionListener(registration, projectFullCollectionInvalidationForSubscription({
+                        kind: 'collection', accountScopeKey: invalidation.accountScopeKey,
+                        pluginId: invalidation.pluginId, collectionId: invalidation.collectionId,
+                        contractDigest: invalidation.contractDigest, full: true, changeCursor: invalidation.changeCursor,
+                    }, subscription));
+                } else if ((!subscription.rowId || !invalidation.rowIds || invalidation.rowIds.includes(subscription.rowId))
+                    && (!changes || !subscription.indexSelection || changes.keys.some(key =>
+                        key.indexId === subscription.indexSelection!.indexId
+                        && subscription.indexSelection!.prefixes.some(prefix => key.key.startsWith(prefix))))) {
+                    scheduleCollectionListener(registration, invalidation);
+                } else if (changes) {
+                    // Observing an irrelevant successor still establishes its
+                    // predecessor coverage. Do not replace queued relevant work.
+                    registration.lastObservedCursor = Math.max(registration.lastObservedCursor ?? 0, invalidation.changeCursor);
+                }
             }
         }
     }
@@ -310,7 +389,7 @@ export function retirePluginAccountCollectionWatchScope(accountScopeKey: string)
 }
 
 export function subscribePluginAccountCollectionWatchInvalidation(
-    subscription: PluginAccountCollectionWatchSubscription,
+    subscription: PluginAccountCollectionWatchSubscription | PluginAccountCollectionPresenceWatchSubscription,
     listener: PluginAccountCollectionWatchListener,
 ): () => void {
     const registration: PluginAccountCollectionWatchListenerRegistration = {
@@ -335,9 +414,12 @@ export function subscribePluginAccountCollectionWatchInvalidation(
                 changeCursor: state.latestResetCursor,
             }));
         } else {
-            const latestExact = state?.latestInvalidations.get(
-                collectionWatchKey(subscription),
-            );
+            const latestExact = subscription.contractDigest === undefined
+                ? [...(state?.latestInvalidations.values() ?? [])]
+                    .filter(hint => hint.pluginId === subscription.pluginId && hint.collectionId === subscription.collectionId)
+                    .reduce<PluginAccountCollectionWatchExactInvalidation | undefined>((latest, hint) =>
+                        !latest || hint.changeCursor > latest.changeCursor ? hint : latest, undefined)
+                : state?.latestInvalidations.get(collectionWatchKey(subscription));
             const latestFull = state?.latestFullInvalidations.get(
                 collectionWatchIdentityKey(subscription),
             );
@@ -351,7 +433,10 @@ export function subscribePluginAccountCollectionWatchInvalidation(
                 )
                 : latestExact;
             if (latest && latest.changeCursor > subscription.startingCursor) {
-                scheduleCollectionListener(registration, latest);
+                // The existing retained collection cursor coalesces intervening
+                // changes. A later unrelated row must not hide an earlier
+                // relevant change between the initial read and registration.
+                scheduleCollectionListener(registration, projectFullCollectionInvalidationForSubscription(latest, subscription));
             }
         }
     }
@@ -378,11 +463,13 @@ export function readPluginAccountSettingsWatchInvalidations(
     return Object.freeze(invalidations);
 }
 
-/** Availability hints invalidate claim refusals, never select an intent locally. */
+/** Availability hints wake their readers, never select an intent locally. */
 export function publishPluginAccountAvailabilityChanges(
     accountScopeKey: string,
     changes: readonly ChangeEntry[],
+    options?: Readonly<{ accountReadable: true }>,
 ): void {
+    const changedPluginIds = new Set<string>();
     for (const change of changes) {
         const parsed = PluginDomainChangeEntrySchema.safeParse(change);
         if (!parsed.success || parsed.data.hint.pluginDomain !== 'availability') continue;
@@ -390,14 +477,37 @@ export function publishPluginAccountAvailabilityChanges(
         const { cursor, hint } = parsed.data;
         if (state.latestResetCursor !== null && cursor <= state.latestResetCursor) continue;
         const previous = state.latestAvailabilityCursors.get(hint.pluginId);
-        if (previous === undefined || cursor > previous) state.latestAvailabilityCursors.set(hint.pluginId, cursor);
+        if (previous === undefined || cursor > previous) {
+            state.latestAvailabilityCursors.set(hint.pluginId, cursor);
+            changedPluginIds.add(hint.pluginId);
+        }
     }
+    if (changedPluginIds.size === 0 && !options?.accountReadable) return;
+    const pluginIds = Object.freeze([...changedPluginIds]);
+    for (const listener of availabilityListeners) listener(accountScopeKey, pluginIds);
 }
 
 /** Read the existing AccountChange ordering inputs, including cursor-domain resets. */
 export function readPluginAccountAvailabilityChangeKey(accountScopeKey: string, pluginId: string): string {
     const state = collectionWatchStateByAccountScopeKey.get(accountScopeKey);
     return `${state?.latestResetCursor ?? ''}\u0000${state?.latestAvailabilityCursors.get(pluginId) ?? ''}`;
+}
+
+export function publishPluginAccountKvChanges(accountScopeKey: string, changes: readonly ChangeEntry[]): void {
+    for (const change of changes) {
+        const parsed = PluginDomainChangeEntrySchema.safeParse(change);
+        if (!parsed.success || parsed.data.hint.pluginDomain !== 'dataKv') continue;
+        const { cursor, hint } = parsed.data;
+        const state = collectionWatchState(accountScopeKey);
+        if (state.latestResetCursor !== null && cursor <= state.latestResetCursor) continue;
+        const previous = state.latestKvCursors.get(hint.pluginId);
+        if (previous === undefined || cursor > previous) state.latestKvCursors.set(hint.pluginId, cursor);
+    }
+}
+
+export function readPluginAccountKvChangeKey(accountScopeKey: string, pluginId: string): string {
+    const state = collectionWatchStateByAccountScopeKey.get(accountScopeKey);
+    return `${state?.latestResetCursor ?? ''}\u0000${state?.latestKvCursors.get(pluginId) ?? ''}`;
 }
 
 /** Parse only the strict Data Collection AccountChange arm for local wake-ups. */
@@ -408,7 +518,7 @@ export function readPluginAccountCollectionWatchInvalidations(
     for (const change of changes) {
         const parsed = PluginDomainChangeEntrySchema.safeParse(change);
         if (!parsed.success || parsed.data.hint.pluginDomain !== 'dataCollection') continue;
-        if ('full' in parsed.data.hint && parsed.data.hint.full === true) {
+        if ('full' in parsed.data.hint) {
             invalidations.push(Object.freeze({
                 kind: 'collection',
                 pluginId: parsed.data.hint.pluginId,
@@ -423,6 +533,8 @@ export function readPluginAccountCollectionWatchInvalidations(
                 pluginId: parsed.data.hint.pluginId,
                 collectionId: parsed.data.hint.collectionId,
                 contractDigest: parsed.data.hint.contractDigest,
+                rowIds: parsed.data.hint.rowIds,
+                ...(parsed.data.hint.indexChanges ? { indexChanges: parsed.data.hint.indexChanges } : {}),
                 changeCursor: parsed.data.cursor,
             }));
         }

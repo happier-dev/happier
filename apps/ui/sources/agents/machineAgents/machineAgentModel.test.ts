@@ -1,11 +1,57 @@
 import { describe, expect, it } from 'vitest';
 import { projectMachineAgent, projectMachineAgentForCredential, reconcileMachineAgents, resolveMachineAgentSignIn } from './machineAgentModel';
 import type { MachineAgent } from './machineAgentTypes';
+import type { SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
+import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
+import { resolveReviewWalkthroughPlan } from '@/sync/domains/reviews/reviewWalkthroughPlan';
 
 describe('machine agent projection', () => {
-    it('admits explicitly optional native authentication without relaxing selected credentials or missing facts', () => {
+    it.each(['account_provider_connection', 'team_resource'] as const)('defers unread %s model authentication to route admission', source => {
+        const agent = projectMachineAgent({ agentId: 'codex', title: 'Codex', checking: false, stale: false, job: null,
+            connectedServices: [], facts: { agentId: 'codex', title: 'Codex', installed: true, version: '1', latestVersion: null,
+                update: { supported: false, command: null }, signIn: { status: 'signedOut', loginSupport: 'login_terminal' },
+                platform: { supported: true }, install: { available: false, mode: 'manual', sizeBytes: null, guideUrl: null }, dependencies: [] } });
+        const ref: SessionModelRef = source === 'account_provider_connection'
+            ? { source, agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'model-a', providerConnectionId: 'pc_work' }
+            : { source, agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'model-a',
+                teamId: 'team-a', resourceId: 'resource-a', expectedResourceRevision: 0, deliveryMode: 'brokered' };
+        const native: SessionModelRef = {
+            source: 'native', agentTargetKey: ref.agentTargetKey, modelId: ref.modelId,
+        };
+        expect(projectMachineAgentForCredential({ ...agent, signIn: { ...agent.signIn,
+            native: { status: 'signedIn', loginSupport: 'login_terminal' } } }, { credentialBindings: null, modelRef: native })?.state).toBe('ready');
+        expect(projectMachineAgentForCredential(agent, { credentialBindings: null, modelRef: native })?.state).toBe('needsSignIn');
+        expect(projectMachineAgentForCredential(agent, { credentialBindings: null, modelRef: ref })?.state).toBe('unknown');
+        expect(projectMachineAgentForCredential({ ...agent, installed: false }, { credentialBindings: null, modelRef: ref })?.state).toBe('notInstalled');
+        expect(projectMachineAgentForCredential({ ...agent, platform: { supported: false, reason: 'arch' } },
+            { credentialBindings: null, modelRef: ref })?.state).toBe('unsupported');
+    });
+    it('distinguishes an unread Team credential catalog from a known missing selected resource', () => {
+        const serviceId = 'happier.agent.codex/openai-codex';
+        const agent = projectMachineAgent({ agentId: 'codex', title: 'Codex', checking: false, stale: false, job: null,
+            connectedServices: [{ serviceId, title: 'Codex', connected: false, healthy: false, profileLabel: null, profiles: [] }],
+            facts: { agentId: 'codex', title: 'Codex', installed: true, version: '1', latestVersion: null,
+                update: { supported: false, command: null }, signIn: { status: 'signedOut', loginSupport: 'login_terminal' },
+                platform: { supported: true }, install: { available: false, mode: 'manual', sizeBytes: null, guideUrl: null }, dependencies: [] } });
+        const credentialBindings: ConnectedServiceBindingsV2 = { v: 2, bindingsByServiceId: {
+            [serviceId]: { source: 'team_resource', resourceId: 'resource-a', deliveryMode: 'brokered' },
+        } };
+        expect(projectMachineAgentForCredential(agent, { credentialBindings, teamCredentialResources: [] })?.state).toBe('needsSignIn');
+        expect(projectMachineAgentForCredential(agent, { credentialBindings })?.state).toBe('unknown');
+    });
+    it('retains published installation without inventing probe or authentication readiness across credential projections', () => {
+        const agent = projectMachineAgent({ agentId: 'claude', title: 'Claude', facts: null, installed: true,
+            checking: false, stale: false, connectedServices: [], job: null });
+        const selection = { credentialBindings: null };
+        for (const projected of [agent, projectMachineAgentForCredential(agent, selection),
+            projectMachineAgentForCredential(projectMachineAgentForCredential(agent, selection), selection)]) {
+            expect(projected).toMatchObject({ installed: true, state: 'unknown', signIn: { status: 'unknown' } });
+            expect(projected?.signIn.native).toBeUndefined();
+        }
+    });
+    it.each([false, undefined])('admits no-login native authentication (required=%s) without relaxing selected credentials or missing facts', required => {
         const serviceId = 'acme.agent/account';
-        const signIn = { status: 'unknown' as const, loginSupport: 'unsupported' as const, required: false };
+        const signIn = { status: 'unknown' as const, loginSupport: 'unsupported' as const, required };
         const facts = { agentId: 'acme.agent', title: 'Local helper', installed: true, version: null, latestVersion: null,
             update: { supported: false, command: null }, signIn, platform: { supported: true as const },
             install: { available: false, mode: 'none' as const, sizeBytes: null, guideUrl: null }, dependencies: [] };
@@ -16,7 +62,7 @@ describe('machine agent projection', () => {
             signIn: { status: 'unknown', via: null, nativeLogin: 'unsupported', native: signIn } });
         expect(projectMachineAgentForCredential(projectMachineAgent({ ...input,
             facts: { ...facts, signIn: { status: 'unknown', loginSupport: 'unsupported' } },
-        }), { credentialBindings: null })?.state).toBe('unknown');
+        }), { credentialBindings: null })?.state).toBe('ready');
         expect(projectMachineAgentForCredential(projectMachineAgent({ ...input,
             facts: { ...facts, signIn: { ...signIn, required: true } },
         }), { credentialBindings: null })?.state).toBe('unknown');
@@ -28,6 +74,15 @@ describe('machine agent projection', () => {
             connected: true, healthy: false, profileLabel: 'Expired', profiles: [
                 { profileId: 'expired', healthy: false, profileLabel: 'Expired' },
             ] }] });
+        const native = projectMachineAgentForCredential(withAccount, { credentialBindings: null });
+        expect(native?.state).toBe('ready');
+        expect(projectMachineAgentForCredential(withAccount, { credentialBindings: null,
+            credentialBindingsReady: false })?.state).toBe('unknown');
+        expect(projectMachineAgentForCredential(withAccount, { credentialBindings: { v: 2,
+            bindingsByServiceId: { [serviceId]: { source: 'native' } } } })?.state).toBe('ready');
+        expect(resolveReviewWalkthroughPlan({ engines: [{ engineId: 'local-review', label: 'Local review',
+            enabled: true, structuredNarration: true, machineAgent: native }], selectedEngineIds: ['local-review'],
+            walkthrough: false, narratorEngineId: null })).toMatchObject({ canStart: true, blocked: null });
         expect(projectMachineAgentForCredential(withAccount, { credentialBindings })?.state).toBe('needsSignIn');
         expect(projectMachineAgentForCredential(agent, { credentialBindings: null, providerRoute: {
             ready: false, suppressedConnectedServiceIds: [],
@@ -46,6 +101,10 @@ describe('machine agent projection', () => {
         const providerRoute = { ready: true, suppressedConnectedServiceIds: ['claude-subscription', 'anthropic'] };
         const selection = { credentialBindings: null, providerRoute };
         expect(projectMachineAgentForCredential(agent, selection)).toMatchObject({ state: 'ready', signIn: { status: 'signedOut' } });
+        expect(projectMachineAgentForCredential({ ...agent, signIn: { ...agent.signIn, connectedServices: [] } }, {
+            credentialBindings: null,
+            providerRoute: { ...providerRoute, acceptedConnectedServiceIds: [serviceId] },
+        })).toMatchObject({ state: 'ready', signIn: { status: 'signedOut' } });
         expect(projectMachineAgentForCredential({ ...agent, signIn: { ...agent.signIn,
             native: { status: 'unknown', loginSupport: 'login_terminal' }, status: 'unknown' } }, selection)?.state).toBe('ready');
         expect(projectMachineAgentForCredential(agent, { ...selection, credentialBindings: { v: 2, bindingsByServiceId: {
@@ -54,16 +113,37 @@ describe('machine agent projection', () => {
         expect(projectMachineAgentForCredential(agent, { ...selection, credentialBindings: { v: 2, bindingsByServiceId: {
             'acme.agent/anthropic': { source: 'connected', selection: 'profile', profileId: 'missing' },
         } } })?.state).toBe('unknown');
+        // Account inventory may retain services from a different Agent. The exact
+        // selected route's declaration, not those rows, owns native auth replacement.
+        const inventoryWithOtherService = { ...agent, signIn: { ...agent.signIn, connectedServices: [
+            ...agent.signIn.connectedServices, { serviceId: 'happier.agent.muse/muse-account', title: 'Muse',
+                connected: false, healthy: false, profileLabel: null, profiles: [] },
+        ] } };
+        expect(projectMachineAgentForCredential({ ...agent, signIn: { ...agent.signIn,
+            native: { status: 'signedIn', loginSupport: 'login_terminal' }, status: 'signedIn' } },
+            { credentialBindings: null })?.state).toBe('ready');
+        expect(projectMachineAgentForCredential(inventoryWithOtherService, { ...selection,
+            providerRoute: { ...providerRoute, acceptedConnectedServiceIds: [serviceId] },
+        })?.state).toBe('ready');
+        // Claude also accepts the optional Kimi upstream. An unselected alternative
+        // does not restore native vendor sign-in after its selected Provider route is admitted.
+        expect(projectMachineAgentForCredential(agent, { ...selection, providerRoute: { ...providerRoute,
+            acceptedConnectedServiceIds: [serviceId, 'happier.agent.claude/anthropic', 'happier.agent.kimi/kimi-code'],
+        } })?.state).toBe('ready');
         expect(projectMachineAgentForCredential(agent, { credentialBindings: null })?.state).toBe('needsSignIn');
         expect(projectMachineAgentForCredential(agent, { ...selection, providerRoute: { ...providerRoute, ready: false } })?.state).toBe('unknown');
         expect(projectMachineAgentForCredential(agent, { ...selection, providerRoute: { ...providerRoute, suppressedConnectedServiceIds: [] } })?.state).toBe('needsSignIn');
         expect(projectMachineAgentForCredential({ ...agent, stale: true }, selection)?.stale).toBe(true);
         expect(projectMachineAgentForCredential({ ...agent, installed: false, state: 'notInstalled' }, selection)?.state).toBe('notInstalled');
         expect(projectMachineAgentForCredential({ ...agent, platform: { supported: false, reason: 'arch' } }, selection)?.state).toBe('unsupported');
-        expect(projectMachineAgentForCredential({ ...agent, signIn: { ...agent.signIn, connectedServices: [
+        const withOtherAccount = { ...agent, signIn: { ...agent.signIn, connectedServices: [
             ...agent.signIn.connectedServices, { serviceId: 'acme.agent/anthropic', title: 'Other account', connected: false,
                 healthy: false, profileLabel: null, profiles: [] },
-        ] } }, selection)?.state).toBe('needsSignIn');
+        ] } };
+        expect(projectMachineAgentForCredential(withOtherAccount, selection)?.state).toBe('ready');
+        expect(projectMachineAgentForCredential(withOtherAccount, { ...selection, credentialBindings: { v: 2, bindingsByServiceId: {
+            'acme.agent/anthropic': { source: 'connected', selection: 'profile', profileId: 'missing' },
+        } } })?.state).toBe('needsSignIn');
     });
     it('admits a selected healthy account or pool without native CLI sign-in proof', () => {
         const serviceId = 'happier.agent.claude/claude-account';

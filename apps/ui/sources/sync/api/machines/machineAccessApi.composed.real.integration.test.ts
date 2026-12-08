@@ -1,20 +1,25 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import nacl from 'tweetnacl';
 import { randomUUID } from 'node:crypto';
-import { createActionExecutor, getActionSpec, type ActionExecutorDeps, type ApprovalRequest,
-    ApprovalRequestSchema, buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol';
+import { createActionExecutor} from '@happier-dev/protocol/actions/actionExecutor';
+import { getActionSpec} from '@happier-dev/protocol/actions/actionSpecs';
+import { type ActionExecutorDeps} from '@happier-dev/protocol/actions/executor/types';
+import { type ApprovalRequest,
+    ApprovalRequestSchema} from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { isApprovalRequiredByActionsSettings } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
-import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createServedHomeAccountToken, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { resolveServerProfileForPortableIdentity } from '@/sync/domains/server/serverProfiles';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { createDefaultActionExecutor, isApprovalExecutionOriginCurrentForAccountContext } from '@/sync/ops/actions/defaultActionExecutor';
 import { createLightSqliteHarness, type LightSqliteHarness } from '../../../../../server/sources/testkit/lightSqliteHarness';
 import { createAuthenticatedTestApp } from '../../../../../server/sources/app/api/testkit/sqliteFastify';
 import { createSignedAccountContentBinding } from '../../../../../server/sources/testkit/accountEncryption';
+import { makeShareEligibleForTest } from '../../../../../server/sources/testkit/shareEligibility.testkit';
 import { db } from '../../../../../server/sources/storage/db';
 import { machinesRoutes } from '../../../../../server/sources/app/api/routes/machines/machinesRoutes';
 import { artifactsRoutes } from '../../../../../server/sources/app/api/routes/artifacts/artifactsRoutes';
@@ -36,6 +41,7 @@ describe('Machine share approval across device Home profiles (real SQLite)', () 
         const recipientKeys = nacl.box.keyPair();
         const owner = await db.account.create({ data: { ...createSignedAccountContentBinding(ownerKeys.publicKey), encryptionMode: 'e2ee' } });
         const recipient = await db.account.create({ data: { ...createSignedAccountContentBinding(recipientKeys.publicKey), encryptionMode: 'e2ee' } });
+        await makeShareEligibleForTest(owner.id, recipient.id);
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id,
             metadata: encodeBase64(encryptLegacy({ host: 'r34-host', platform: 'linux', happyCliVersion: '0.2',
                 homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }, secret)),
@@ -48,7 +54,8 @@ describe('Machine share approval across device Home profiles (real SQLite)', () 
         // routes and disposable SQLite; approval, grant and key lifecycle owners stay real.
         const homes = await serveActionHomes({ homes: [{ key: 'home', serverUrl: 'https://r34-machine-approval.test',
             serverIdentityId: 'srv_r34_home', accountId: owner.id, accountMode: 'e2ee',
-            credentials: { token: 'fixture-subject', secret: encodeBase64(secret) } }],
+            credentials: { token: createServedHomeAccountToken(owner.id), secret: encodeBase64(secret) },
+            encryptionCurrentness: () => createLegacyAccountEncryptionCurrentnessFixture({ secret }) }],
             route: async request => {
                 const response = await app.inject({ method: request.method, url: request.url.pathname + request.url.search,
                     headers: { 'x-test-user-id': request.accountId ?? '', 'x-happier-account-stored-content-protocol': '4' },
@@ -66,13 +73,13 @@ describe('Machine share approval across device Home profiles (real SQLite)', () 
         const policy = ActionsSettingsV1Schema.parse({ v: 1 });
         let produced: ApprovalRequest | undefined;
         const producerDeps = {
-            isActionApprovalRequired: (id, context) => isApprovalRequiredByActionsSettings(id, policy, context),
+            readActionsSettings: () => policy,
             approvalsCreate: async ({ request }) => {
                 produced = ApprovalRequestSchema.parse(request);
                 const artifactId = await account.createArtifact(buildApprovalRequestArtifactHeaderV1(request), JSON.stringify(request));
                 return { artifactId };
             },
-        } satisfies Pick<ActionExecutorDeps, 'isActionApprovalRequired' | 'approvalsCreate'>;
+        } satisfies Pick<ActionExecutorDeps, 'readActionsSettings' | 'approvalsCreate'>;
         const producer = createActionExecutor(producerDeps as unknown as ActionExecutorDeps);
         try {
             const proposed = await producer.execute('machines.access.grant.set', input, { surface: 'cli',
@@ -83,7 +90,7 @@ describe('Machine share approval across device Home profiles (real SQLite)', () 
                 || typeof proposed.result.artifactId !== 'string') throw new Error('Approval was not created');
             expect(produced).toMatchObject({ v: 2, actionArgs: input,
                 executionOriginV1: { serverId: creatorProfile, serverIdentityId: originIdentity } });
-            expect(await db.machineAccountGrant.count({ where: { machineId: machine.id } })).toBe(0);
+            expect(await db.machineGrant.count({ where: { principalKind: 'account', machineId: machine.id } })).toBe(0);
             const original = ApprovalRequestSchema.parse(produced);
             if (original.v !== 2) throw new Error('Approval origin missing');
             const decidingAccount = await captureLazyActionAccountContext(home.id);
@@ -103,15 +110,19 @@ describe('Machine share approval across device Home profiles (real SQLite)', () 
             const decided = await createDefaultActionExecutor().execute('approval.request.decide',
                 { artifactId: proposed.result.artifactId, decision: 'approve' }, { surface: 'ui', serverId: home.id });
             if (targetKind === 'other-home' || targetKind === 'other-origin') {
-                expect(decided).toMatchObject({ ok: true, result: { status: 'failed', execution: { ok: false,
-                    errorCode: targetKind === 'other-origin' ? 'approval_stale' : 'server_target_mismatch' } } });
-                expect(await db.machineAccountGrant.count({ where: { machineId: machine.id } })).toBe(0);
+                if (targetKind === 'other-origin') {
+                    expect(decided, JSON.stringify(decided)).toMatchObject({ ok: false, errorCode: 'approval_stale' });
+                } else {
+                    expect(decided).toMatchObject({ ok: true, result: { status: 'failed', execution: { ok: false,
+                        errorCode: 'server_target_mismatch' } } });
+                }
+                expect(await db.machineGrant.count({ where: { principalKind: 'account', machineId: machine.id } })).toBe(0);
                 expect(await db.machineKeyEnvelope.count({ where: { machineId: machine.id } })).toBe(0);
                 expect(homes.requests.some(request => request.path.endsWith('/access'))).toBe(false);
                 return;
             }
             expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
-            expect(await db.machineAccountGrant.findUniqueOrThrow({ where: { machineId_accountId: { machineId: machine.id, accountId: recipient.id } } }))
+            expect(await db.machineGrant.findUniqueOrThrow({ where: { principalKind: 'account', machineId_accountId: { machineId: machine.id, accountId: recipient.id } } }))
                 .toMatchObject({ accessLevel: 'view', createdByAccountId: owner.id });
             const retained = await db.machine.findUniqueOrThrow({ where: { id: machine.id } });
             const delivered = await db.machineKeyEnvelope.findFirstOrThrow({ where: { machineId: machine.id, recipientAccountId: recipient.id } });

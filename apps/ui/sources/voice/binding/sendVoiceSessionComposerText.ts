@@ -5,7 +5,7 @@ import {
 import { randomUUID } from '@/platform/randomUUID';
 import { sync } from '@/sync/sync';
 import type { PendingMessageEnqueueResultV2 } from '@/sync/engine/pending/pendingQueueV2';
-import type { PendingDeliveryBlockedReason } from '@happier-dev/protocol';
+import type { PendingDeliveryBlockedReason } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import {
     buildRealtimeConversationTurnMeta,
     type RealtimeConversationTurnSource,
@@ -15,7 +15,9 @@ import { voiceSessionBindingStore } from './voiceConversationBindingStore';
 import { resolveVoiceSessionComposerRouting } from './voiceSessionComposerRouting';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { getVoiceSessionPresentedAttemptId, recordVoiceSessionFirstSuccessInput } from '@/voice/session/voiceSessionStore';
-import { readSafeVoiceRuntimeFailureCode } from '@/voice/runtime/voiceRuntimeFailureCode';
+import { readSafeVoiceRuntimeFailureCode, readSafeVoiceRuntimeFailureFacts, type VoiceRuntimeFailureCause } from '@/voice/runtime/voiceRuntimeFailureCode';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { log } from '@/log';
 
 export type VoiceTextTurnPendingPort = Readonly<{
     enqueuePendingMessage(params: Readonly<{
@@ -35,11 +37,16 @@ export type VoiceTextTurnPendingPort = Readonly<{
     }>): Promise<void>;
 }>;
 
-export type DurableVoiceTextTurnResult =
+export type DurableVoiceTextTurnResult = Readonly<{
+    failureCause?: VoiceRuntimeFailureCause;
+    /** Native/provider turn dispatch, not the persistence outcome of the Pending input. */
+    effectAttempted?: boolean;
+    cause?: unknown;
+}> & (
     | Readonly<{
         ok: true;
         localId: string;
-        disposition: 'pending' | 'settled' | 'ambiguous';
+        disposition: 'pending' | 'settled' | 'accepted_unsettled' | 'ambiguous';
         message?: string;
         errorCode?: string;
     }>
@@ -49,7 +56,31 @@ export type DurableVoiceTextTurnResult =
         localId: string;
         message?: string;
         errorCode?: string;
-    }>;
+    }>);
+
+function retainDurableVoiceTextTurnFailure(
+    result: DurableVoiceTextTurnResult,
+    cause: unknown,
+    enqueueFailure = false,
+): DurableVoiceTextTurnResult {
+    const facts = enqueueFailure
+        // Native/provider turn dispatch cannot begin before enqueue acknowledges custody.
+        // Pending persistence may still be indeterminate; its outbox stays owned.
+        ? { failureCause: projectActionFailureCauseV1(cause, 'voice.pending.enqueue'), effectAttempted: false }
+        : readSafeVoiceRuntimeFailureFacts(cause);
+    return Object.defineProperty({ ...result, ...facts }, 'cause', { value: cause });
+}
+
+/** One failure reconstruction for Local Voice and both QA entry points. */
+export function createDurableVoiceTextTurnError(result: DurableVoiceTextTurnResult): Error {
+    const code = result.errorCode ?? (!result.ok ? result.reason
+        : result.disposition === 'ambiguous' ? 'voice_turn_dispatch_ambiguous' : 'voice_turn_pending');
+    return Object.assign(new Error(!result.ok ? result.message ?? result.reason : code, { cause: result.cause }), {
+        code,
+        ...(result.failureCause ? { failureCause: result.failureCause } : {}),
+        ...(result.effectAttempted !== undefined ? { effectAttempted: result.effectAttempted } : {}),
+    });
+}
 
 export const voiceTextTurnPendingPort: VoiceTextTurnPendingPort = {
     enqueuePendingMessage: async ({ conversationSessionId, text, localId, source }) =>
@@ -109,13 +140,13 @@ export async function submitDurableVoiceTextTurn(params: Readonly<{
         });
     } catch (error) {
         const errorCode = readSafeVoiceRuntimeFailureCode(error);
-        return {
+        return retainDurableVoiceTextTurnFailure({
             ok: false,
             reason: 'send_failed',
             localId,
             ...(errorCode ? { errorCode } : {}),
             ...(error instanceof Error && error.message.trim() ? { message: error.message } : {}),
-        };
+        }, error, true);
     }
     if (enqueueResult.localId !== localId) {
         return { ok: false, reason: 'send_failed', localId, message: 'voice_pending_local_id_mismatch' };
@@ -127,7 +158,12 @@ export async function submitDurableVoiceTextTurn(params: Readonly<{
             : { ok: false, reason: 'terminal_rejected', localId };
     }
     if (enqueueResult.settled === true) return { ok: true, localId, disposition: 'settled' };
-    if (enqueueResult.accepted === false) return { ok: true, localId, disposition: 'pending' };
+    if (enqueueResult.accepted === false) {
+        const result = { ok: true, localId, disposition: 'pending' } as const;
+        return 'failure' in enqueueResult
+            ? retainDurableVoiceTextTurnFailure(result, enqueueResult.failure, true)
+            : result;
+    }
     if (enqueueResult.externalHandoffClaimed !== true) {
         return {
             ok: false,
@@ -141,10 +177,8 @@ export async function submitDurableVoiceTextTurn(params: Readonly<{
     let acceptanceSettled = false;
     let acceptanceSettlementError: unknown;
     let acceptancePromise: Promise<void> | null = null;
-    /** Resolves once the durable settlement write finished, success or failure. */
-    let acceptanceCompletion: Promise<void> = Promise.resolve();
-    const onAccepted = (): Promise<void> => {
-        if (acceptancePromise) return acceptancePromise;
+    const onAccepted = async (): Promise<void> => {
+        if (acceptanceStarted) return;
         acceptanceStarted = true;
         if (attemptId && lifetime) recordVoiceSessionFirstSuccessInput({ attemptId, lifetime,
             conversationSessionId: params.conversationSessionId, localId });
@@ -155,10 +189,16 @@ export async function submitDurableVoiceTextTurn(params: Readonly<{
             acceptanceSettled = true;
         }, (error: unknown) => {
             acceptanceSettlementError = error;
-            throw error;
+            // Provider acceptance already happened. A failed bookkeeping write
+            // retains pending custody without aborting the admitted reply.
+            log.log(`[voicePendingSettlement] ${JSON.stringify({
+                phase: 'handled',
+                errorCode: readSafeVoiceRuntimeFailureCode(error) ?? 'voice_pending_settlement_failed',
+            })}`);
         });
-        acceptanceCompletion = acceptancePromise.catch(() => undefined);
-        return acceptancePromise;
+        // Custody was admitted before dispatch. Let the accepted reply stream
+        // while the tracked bookkeeping write settles; join it below before
+        // returning the durable submission result.
     };
 
     let dispatchFailure: Readonly<{ error: unknown }> | null = null;
@@ -171,7 +211,7 @@ export async function submitDurableVoiceTextTurn(params: Readonly<{
     // A dispatcher may acknowledge acceptance without awaiting the durable
     // settlement write (or abandon it on abort), so the write can still be in
     // flight here. Settlement is only known once that write resolved.
-    await acceptanceCompletion;
+    await acceptancePromise;
 
     if (dispatchFailure) {
         const { error } = dispatchFailure;
@@ -204,30 +244,30 @@ export async function submitDurableVoiceTextTurn(params: Readonly<{
         }
         const message = combineVoiceTextTurnSettlementError(error, settlementError);
         if (definiteRejection) {
-            return {
+            return retainDurableVoiceTextTurnFailure({
                 ok: false,
                 reason: 'terminal_rejected',
                 localId,
                 ...(errorCode ? { errorCode } : {}),
                 ...(message ? { message } : {}),
-            };
+            }, error);
         }
-        return {
+        return retainDurableVoiceTextTurnFailure({
             ok: true,
             localId,
             disposition: 'ambiguous',
             ...(errorCode ? { errorCode } : {}),
             ...(message ? { message } : {}),
-        };
+        }, error);
     }
     if (!acceptanceSettled) {
         const message = combineVoiceTextTurnSettlementError(undefined, acceptanceSettlementError);
-        const errorCode = readSafeVoiceRuntimeFailureCode(acceptanceSettlementError);
+        const errorCode = readSafeVoiceRuntimeFailureCode(acceptanceSettlementError) ?? 'voice_pending_settlement_failed';
         return {
             ok: true,
             localId,
-            disposition: 'ambiguous',
-            ...(errorCode ? { errorCode } : {}),
+            disposition: 'accepted_unsettled',
+            errorCode,
             ...(message ? { message } : {}),
         };
     }
@@ -254,7 +294,12 @@ export async function sendVoiceSessionComposerText(params: Readonly<{
     if (!routing) return { ok: false, reason: 'not_voice_session' };
 
     const adapter = params.getAdapter(routing.binding.adapterId);
-    if (!adapter?.sendTextTurn) return { ok: false, reason: 'adapter_unavailable' };
+    if (!adapter?.prepareTextTurn) return { ok: false, reason: 'adapter_unavailable' };
+    const dispatch = adapter.prepareTextTurn({
+        controlSessionId: routing.binding.controlSessionId,
+        conversationSessionId: routing.binding.conversationSessionId,
+        text: params.text,
+    });
 
     return await submitDurableVoiceTextTurn({
         conversationSessionId: routing.binding.conversationSessionId,
@@ -263,10 +308,7 @@ export async function sendVoiceSessionComposerText(params: Readonly<{
         ...(adapter.transcriptSource ? { source: adapter.transcriptSource } : {}),
         pendingPort: params.pendingPort,
         dispatch: async ({ localId, deliveryCommand, onAccepted }) => {
-            await adapter.sendTextTurn!({
-                controlSessionId: routing.binding.controlSessionId,
-                conversationSessionId: routing.binding.conversationSessionId,
-                text: params.text,
+            await dispatch({
                 localId,
                 deliveryCommand,
                 onAccepted,

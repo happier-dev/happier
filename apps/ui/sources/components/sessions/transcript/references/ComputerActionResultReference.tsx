@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import type { ComputerApprovalDisplayV1 } from '@happier-dev/protocol';
+import { glassContentFill } from '@/components/ui/glass/glassSurfacePaint';
+import type { ComputerApprovalDisplayV1 } from '@happier-dev/protocol/computer/v1';
 import type { ToolCall } from '@happier-dev/session-core/messages';
 
 import { openComputerTargetPickerForSession } from '@/components/computer/openComputerTargetPickerForSession';
@@ -9,7 +10,7 @@ import { useOpenSessionComputerScreen } from '@/components/computer/useOpenSessi
 import { noteSessionComputerMachine } from '@/sync/domains/computer/sessionComputerMachines';
 import { getStorage } from '@/sync/domains/state/storage';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
-import { readMachineName } from '@/utils/sessions/machineDisplayNames';
+import { readDisplayedMachineName } from '@/utils/sessions/machineDisplayNames';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
@@ -20,6 +21,7 @@ import { t } from '@/text';
 
 import { useBrowserSessionAgentIdentity } from '@/components/browser/copresence/BrowserShellPresence';
 import { useSessionViewerSourceAccountLifetime } from '@/components/sessions/viewer/SessionViewerSourceAccountScope';
+import { useCurrentUiContextCommandBridge } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { resolveTranscriptComputerActionReference, type TranscriptComputerActionReference, type TranscriptComputerVerb } from './transcriptComputerActionReference';
 
 const stylesheet = StyleSheet.create((theme) => ({
@@ -31,7 +33,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         padding: theme.space.s12,
         borderRadius: 12,
         borderCurve: 'continuous',
-        backgroundColor: theme.colors.surface.inset,
+        backgroundColor: glassContentFill(theme.colors.surface.inset, theme.colors),
     },
     askText: {
         flex: 1,
@@ -80,7 +82,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         flexShrink: 2,
     },
     outcomeWarning: {
-        color: theme.colors.state.warning.foreground,
+        color: theme.colors.state.warning.textForeground,
     },
     shot: {
         flexDirection: 'row',
@@ -92,9 +94,12 @@ const stylesheet = StyleSheet.create((theme) => ({
 const VERB_ICON = {
     capture: 'camera',
     query: 'text-aa',
+    move: 'cursor',
     click: 'hand',
     type: 'text-aa',
     press: 'text-aa',
+    drag: 'hand',
+    wheel: 'hand',
 } as const satisfies Record<TranscriptComputerVerb, IconName>;
 
 function describeComputerAction(reference: Extract<TranscriptComputerActionReference, { kind: 'action' }>): string {
@@ -102,6 +107,9 @@ function describeComputerAction(reference: Extract<TranscriptComputerActionRefer
     switch (reference.verb) {
         case 'capture': return t(running ? 'computerUse.tool.captureRunning' : 'computerUse.tool.capture');
         case 'query': return t(running ? 'computerUse.tool.queryRunning' : 'computerUse.tool.query');
+        case 'drag': return t(running ? 'browserPresence.doing.drag' : 'computerUse.tool.drag');
+        case 'wheel': return t(running ? 'browserPresence.doing.scroll' : 'computerUse.tool.wheel');
+        case 'move': return t(running ? 'computerUse.tool.moveRunning' : 'computerUse.tool.move');
         case 'click': return !running && reference.targetLabel
             ? t('computerUse.tool.clickTarget', { target: reference.targetLabel })
             : t(running ? 'computerUse.tool.clickRunning' : 'computerUse.tool.click');
@@ -118,7 +126,8 @@ function describeComputerAction(reference: Extract<TranscriptComputerActionRefer
 function ComputerWatchButton(props: Readonly<{ sessionId: string; serverId: string | null; machineId: string; testID: string }>): React.ReactElement | null {
     const open = useOpenSessionComputerScreen({ sessionId: props.sessionId, serverId: props.serverId, machineId: props.machineId });
     if (!open) return null;
-    return <RoundButton size="small" display="secondary" title={t('computerUse.request.watch')} onPress={open} testID={props.testID} />;
+    return <RoundButton size="small" display="secondary" title={t('computerUse.request.watch')}
+        onPress={open.open} disabled={Boolean(open.disabledReason)} accessibilityHint={open.disabledReason ?? undefined} testID={props.testID} />;
 }
 
 /** What the agent did on the shared window: the act in words, its screenshot, and Watch. */
@@ -191,29 +200,31 @@ function MountedComputerActionReference(props: Readonly<{
     const { theme } = useUnistyles();
     const { reference, sessionId } = props;
     const accountLifetime = useSessionViewerSourceAccountLifetime();
+    const commandBridge = useCurrentUiContextCommandBridge();
     const serverId = props.serverId ?? accountLifetime?.scope.serverId ?? null;
     const identity = useBrowserSessionAgentIdentity({ sessionId, serverId });
     const [shared, setShared] = React.useState<ComputerApprovalDisplayV1 | null>(null);
     const store = getStorage();
-    const readName = React.useCallback(() => readMachineName(resolveServerScopedMachine(store.getState(), serverId, reference.machineId)),
+    const readName = React.useCallback(() => readDisplayedMachineName(resolveServerScopedMachine(store.getState(), serverId, reference.machineId)),
         [reference.machineId, serverId, store]);
     const cachedMachineName = React.useSyncExternalStore(store.subscribe, readName, readName);
     const machineName = reference.kind === 'choose' ? reference.machineName : cachedMachineName;
     // The row is where this device learns the Session uses this machine for computer use.
     React.useEffect(() => {
-        noteSessionComputerMachine({ sessionId, machineId: reference.machineId, machineName });
-    }, [machineName, reference.machineId, sessionId]);
+        noteSessionComputerMachine({ sessionId, serverId, accountLifetime, machineId: reference.machineId, machineName });
+    }, [accountLifetime, machineName, reference.machineId, serverId, sessionId]);
     const testID = `transcript-computer-action-${reference.actionId}`;
     const choose = React.useCallback(() => {
         openComputerTargetPickerForSession({
             sessionId,
             serverId,
             accountLifetime,
+            commandBridge,
             machineId: reference.machineId,
             machineName,
             onSelected: (selection) => setShared(selection.approvalDisplay),
         });
-    }, [accountLifetime, machineName, serverId, reference.machineId, sessionId]);
+    }, [accountLifetime, commandBridge, machineName, serverId, reference.machineId, sessionId]);
 
     if (reference.kind === 'action') {
         return <ComputerActionLine reference={reference} sessionId={sessionId} serverId={props.serverId} mediaPreviewEnabled={props.mediaPreviewEnabled} testID={testID} />;

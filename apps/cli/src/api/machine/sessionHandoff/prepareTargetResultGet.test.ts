@@ -1,3 +1,8 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createSessionHandoffPrepareTargetJobStore } from '@/session/handoff/prepare/sessionHandoffPrepareTargetJobStore';
+import { readPersistedPrepareJob, isTerminalHandoffStatus } from './prepareTargetState';
 import { describe, expect, it, vi } from 'vitest';
 
 import { SessionHandoffPrepareTargetResultGetResponseSchema } from '@happier-dev/protocol';
@@ -5,6 +10,74 @@ import { SessionHandoffPrepareTargetResultGetResponseSchema } from '@happier-dev
 import { createSessionHandoffPrepareTargetResultGetActionHandler } from './prepareTargetResultGet';
 
 describe('prepareTargetResultGet typed native-import failures', () => {
+  it('delivers the next target change and terminal refusal from the prepare job writer', async () => {
+    const activeServerDir = await mkdtemp(join(tmpdir(), 'handoff-result-observation-'));
+    const prepareJobStore = createSessionHandoffPrepareTargetJobStore({ activeServerDir });
+    const controller = new AbortController();
+    try {
+      const handoffId = 'handoff-observation';
+      const jobId = 'prepare_handoff_observation';
+      const status = { handoffId, jobId, status: 'in_progress' as const,
+        phase: 'preparing' as const, recoveryActions: [] };
+      const record = { jobId, handoffId, createdAtMs: 1, updatedAtMs: 1, status };
+      await prepareJobStore.write(record);
+      const handler = createSessionHandoffPrepareTargetResultGetActionHandler({ prepareJobStore, readPersistedPrepareJob,
+        isTerminalHandoffStatus, invalidRequest: () => ({ ok: false, errorCode: 'invalid_request' }) });
+      const observe = (after: unknown) => handler({ handoffId, observe: { after } }, { signal: controller.signal });
+      const firstChange = observe(status);
+      const staging = { ...status, phase: 'staging_target' as const };
+      await prepareJobStore.write({ ...record, updatedAtMs: 2, status: staging });
+      expect(await firstChange).toEqual({ handoffId, status: staging });
+      const completion = observe(staging);
+      await prepareJobStore.write({ ...record, updatedAtMs: 3,
+        status: { ...staging, status: 'failed', failure: { code: 'target_identity_conflict' } },
+        lastErrorCode: 'target_identity_conflict', lastErrorMessage: 'Target identity changed' });
+      expect(await completion).toMatchObject({ ok: false, errorCode: 'target_identity_conflict', error: 'Target identity changed' });
+    } finally {
+      controller.abort();
+      await rm(activeServerDir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps waiting for a user-resumable job and withdraws the observation on cancellation', async () => {
+    const activeServerDir = await mkdtemp(join(tmpdir(), 'handoff-result-observation-'));
+    const prepareJobStore = createSessionHandoffPrepareTargetJobStore({ activeServerDir });
+    const controller = new AbortController();
+    try {
+      const handoffId = 'handoff-resumable';
+      const status = { handoffId, jobId: 'prepare_handoff_resumable', status: 'awaiting_user_resume' as const,
+        phase: 'preparing' as const, recoveryActions: [] };
+      await prepareJobStore.write({ jobId: status.jobId, handoffId, createdAtMs: 1, updatedAtMs: 1, status });
+      const handler = createSessionHandoffPrepareTargetResultGetActionHandler({ prepareJobStore, readPersistedPrepareJob,
+        isTerminalHandoffStatus, invalidRequest: () => ({ ok: false, errorCode: 'invalid_request' }) });
+      await expect(handler({ handoffId, observe: {} }, { signal: controller.signal })).resolves.toEqual({ handoffId, status });
+      const observation = handler({ handoffId, observe: { after: status } }, { signal: controller.signal });
+      const reason = new Error('Requester withdrew the handoff');
+      controller.abort(reason);
+      await expect(observation).rejects.toBe(reason);
+    } finally {
+      controller.abort();
+      await rm(activeServerDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([false, true])('returns closed diagnostics from the durable target job (lastErrorCode=%s)', async (lastErrorCode) => {
+    const activeServerDir = await mkdtemp(join(tmpdir(), 'handoff-result-diagnostics-'));
+    const prepareJobStore = createSessionHandoffPrepareTargetJobStore({ activeServerDir });
+    const diagnostics = [{ code: 'not_directory' as const, details: { pathKind: 'session_dir' as const } }];
+    try {
+      await prepareJobStore.write({ jobId: 'prepare_handoff', handoffId: 'handoff', createdAtMs: 1, updatedAtMs: 2,
+        ...(lastErrorCode ? { lastErrorCode: 'target_identity_conflict' } : {}), diagnostics,
+        status: { jobId: 'prepare_handoff', handoffId: 'handoff', status: 'reconciliation_required',
+          phase: 'staging_target', recoveryActions: [], failure: { code: 'target_identity_conflict' } } });
+      const handler = createSessionHandoffPrepareTargetResultGetActionHandler({ prepareJobStore, readPersistedPrepareJob,
+        isTerminalHandoffStatus, invalidRequest: () => ({ ok: false, errorCode: 'invalid_request' }) });
+      const result = await handler({ handoffId: 'handoff' });
+      expect(result).toMatchObject({ ok: false, errorCode: 'target_identity_conflict', details: { diagnostics } });
+      expect(SessionHandoffPrepareTargetResultGetResponseSchema.parse(result)).toHaveProperty('details', { diagnostics });
+    } finally { await rm(activeServerDir, { recursive: true, force: true }); }
+  });
+
   it.each([
     ['target_identity_conflict', 'reconciliation_required'],
     ['agent_version_unsupported', 'failed'],

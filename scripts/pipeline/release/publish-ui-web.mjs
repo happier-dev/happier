@@ -13,7 +13,7 @@ import {
   getPublicReleaseRingEntry,
   normalizePublicReleaseChannel,
   resolveEmbeddedPolicyForChannel,
-  resolveExpoAppEnvironmentForChannel,
+  resolveUiWebBuildEnvForChannel,
   resolveRollingPrerelease,
   resolveRollingReleaseLabel,
   resolveRollingReleaseTagSuffix,
@@ -201,8 +201,9 @@ async function main() {
   }
 
   const dryRun = values['dry-run'] === true;
-  const runContracts = resolveAutoBool(values['run-contracts'], '--run-contracts', process.env.GITHUB_ACTIONS === 'true');
-  const checkInstallers = parseBool(values['check-installers'], '--check-installers');
+  const runContracts = resolveAutoBool(values['run-contracts'], '--run-contracts', false);
+  const checkInstallers = parseBool(values['check-installers'], '--check-installers')
+    && process.env.HAPPIER_RELEASE_TRUST_ROOTS_RESULT !== 'success';
   const releaseMessage = String(values['release-message'] ?? '').trim();
   const phase = String(values.phase ?? 'publish').trim();
   if (!['publish', 'publish-immutable', 'promote-rolling'].includes(phase)) {
@@ -261,15 +262,15 @@ async function main() {
     ? authorizedSha
     : authorizedSha || run(opts, 'git', ['rev-parse', 'HEAD'], { cwd: repoRoot, stdio: 'pipe' }).trim() || 'UNKNOWN_SHA';
 
-  const appEnv = resolveExpoAppEnvironmentForChannel(channel);
+  const uiWebBuildEnv = resolveUiWebBuildEnvForChannel(channel, process.env);
   const embeddedPolicy = resolveEmbeddedPolicyForChannel(channel);
-  const updatesChannel = releaseRing.expoUpdatesChannel;
 
   console.log(`[pipeline] ui-web: tag=${tag} target=${targetSha}`);
 
   if (phase !== 'promote-rolling') await preflightMinisignKey(opts);
 
-  if (runContracts) {
+  // Trusted local/reusable caller projects source admission; this is not a proof token.
+  if (phase !== 'promote-rolling' && (runContracts || process.env.HAPPIER_RELEASE_SOURCE_CONTRACTS_RESULT !== 'success')) {
     run(opts, 'pnpm', ['--silent', 'run', 'test:release:contracts'], { cwd: repoRoot, env: { ...process.env, HAPPIER_EMBEDDED_POLICY_ENV: embeddedPolicy } });
   }
   if (checkInstallers) {
@@ -287,7 +288,7 @@ async function main() {
       '--target-sha', targetSha,
       '--prerelease', prerelease,
       '--notes', notes,
-      '--release-message', releaseMessage,
+      `--release-message=${releaseMessage}`,
       '--repo', repoSlug,
       '--public-key', 'scripts/release/installers/happier-release.pub',
       ...(dryRun ? ['--dry-run'] : []),
@@ -311,8 +312,7 @@ async function main() {
         cwd: repoRoot,
         env: {
           ...process.env,
-          APP_ENV: process.env.APP_ENV ?? appEnv,
-          EXPO_UPDATES_CHANNEL: process.env.EXPO_UPDATES_CHANNEL ?? updatesChannel,
+          ...uiWebBuildEnv,
           HAPPIER_EMBEDDED_POLICY_ENV: process.env.HAPPIER_EMBEDDED_POLICY_ENV ?? embeddedPolicy,
         },
       },
@@ -377,8 +377,7 @@ async function main() {
       'false',
       '--prune-assets',
       'false',
-      '--release-message',
-      releaseMessage,
+      `--release-message=${releaseMessage}`,
       ...(dryRun ? ['--dry-run'] : []),
     ],
     { cwd: repoRoot },
@@ -393,7 +392,7 @@ async function main() {
       '--target-sha', targetSha,
       '--prerelease', prerelease,
       '--notes', notes,
-      '--release-message', releaseMessage,
+      `--release-message=${releaseMessage}`,
       '--repo', repoSlug,
       '--public-key', 'scripts/release/installers/happier-release.pub',
       ...(dryRun ? ['--dry-run'] : []),

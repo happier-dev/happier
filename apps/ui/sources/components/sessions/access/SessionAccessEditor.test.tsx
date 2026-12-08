@@ -1,9 +1,11 @@
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushHookEffects, renderScreen } from '@/dev/testkit';
-import { SELECTION_LIST_DEFAULT_DYNAMIC_DEBOUNCE_MS } from '@/components/ui/selectionList/_constants';
 import { SessionAccessEditor } from './SessionAccessEditor';
+import { createSessionAccessQuery } from './sessionAccessQuery';
 import type { SessionAccessCandidateRowModel, SessionAccessEditorActions, SessionAccessEditorModel, SessionAccessGrantRowModel } from './sessionAccessEditorTypes';
+import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { installBrowserClipboardBoundary } from '@/dev/testkit/harness/browserClipboardBoundary';
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -11,8 +13,8 @@ vi.mock('react-native', async () => {
 });
 // The virtualized list is a third-party rendering boundary; the testkit owns it.
 vi.mock('@legendapp/list/react-native', async () => {
-    const { createCapturingLegendListMock } = await import('@/dev/testkit');
-    return { LegendList: createCapturingLegendListMock({ renderItems: true, renderItemLimit: 20 }).module.LegendList };
+    const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
+    return createLegendListModuleMock({ renderItems: true, renderItemLimit: 20 });
 });
 // The platform screen-reader live region is a genuine OS/DOM boundary.
 // The platform clipboard is an OS boundary.
@@ -44,7 +46,7 @@ const team: SessionAccessGrantRowModel = {
 function model(overrides: Partial<SessionAccessEditorModel> = {}): SessionAccessEditorModel {
     return {
         revision: 1, accessMode: 'editable', content: { phase: 'ready', hasLastAcknowledgedSnapshot: true }, owner: null,
-        grants: [alice, team], directory: { query: 'unrelated search', sections: [] },
+        grants: [alice, team], directory: { sections: [] },
         summary: { label: 'Custom access', accessibilityLabel: 'Session access', requiredByTeamPolicy: true }, ...overrides,
     };
 }
@@ -57,6 +59,18 @@ const ISSUE_ROW_TEST_ID = 'session-access-editor:list:session-access:option:issu
 describe('SessionAccessEditor', () => {
     beforeEach(() => announceAccessibilityMessage.mockClear());
     afterEach(() => vi.useRealTimers());
+    it('offers one independent-copy pointer only for an existing Bot the person can steer', async () => {
+        const bot = createSessionFixture({ metadata: { path: '/garden', host: 'home', bot: { kind: 'bot' } } });
+        const source = { session: bot, serverId: 'home' };
+        const screen = await renderScreen(<SessionAccessEditor model={model()} actions={actions()} presentation="compact" templateSource={source} />);
+        expect(screen.findByTestId('session-access-give-bot-copy')).not.toBeNull();
+        expect(screen.findByTestId('session-access-grant-account:alice')).not.toBeNull();
+        await screen.update(<SessionAccessEditor model={model()} actions={actions()} presentation="full"
+            templateSource={{ ...source, session: { ...bot, access: createSessionAccessFixture('view') } }} />);
+        expect(screen.findByTestId('session-access-give-bot-copy')).toBeNull();
+        await screen.update(<SessionAccessEditor model={model()} actions={actions()} presentation="full" />);
+        expect(screen.findByTestId('session-access-give-bot-copy')).toBeNull();
+    });
     it('adds different principal kinds without closing and preserves source-ranked results', async () => {
         vi.useFakeTimers();
         const intent = actions();
@@ -69,17 +83,17 @@ describe('SessionAccessEditor', () => {
         });
         const people = candidate('account');
         const group = candidate('group');
-        const directory = { query: 'provider-ranked-query', sections: ([people, group]).map((row) => ({
+        const directory = { sections: ([people, group]).map((row) => ({
             kind: row.principal.ref.kind, title: row.principal.ref.kind, candidates: [row], status: 'idle' as const,
             cursor: null, hasMore: false, loadingMore: false,
             resolverKey: `home-one:${row.principal.ref.kind}`, resolveCandidates: async () => [row],
         })) };
-        const screen = await renderScreen(<SessionAccessEditor model={model({ directory })} actions={intent} presentation="full" onRequestClose={close} />);
-        await flushHookEffects({ advanceTimersMs: SELECTION_LIST_DEFAULT_DYNAMIC_DEBOUNCE_MS });
+        const screen = await renderScreen(<SessionAccessEditor model={model({ directory })} query={createSessionAccessQuery('provider-ranked-query')} actions={intent} presentation="full" onRequestClose={close} />);
+        await flushHookEffects({ runOnlyPendingTimers: true });
         expect(screen.findByTestId('session-access-candidate-account:bob')).not.toBeNull();
         await screen.pressByTestIdAsync('session-access-candidate-account:bob');
         await screen.pressByTestIdAsync('session-access-browse:group');
-        await flushHookEffects({ advanceTimersMs: SELECTION_LIST_DEFAULT_DYNAMIC_DEBOUNCE_MS });
+        await flushHookEffects({ runOnlyPendingTimers: true });
         await screen.pressByTestIdAsync('session-access-candidate-group:acme:dev');
         expect(intent.addPrincipal).toHaveBeenNthCalledWith(1, people.principal.ref);
         expect(intent.addPrincipal).toHaveBeenNthCalledWith(2, group.principal.ref);
@@ -97,8 +111,11 @@ describe('SessionAccessEditor', () => {
             'session-access-level:account:alice:admin']);
     });
     it('copies the Session link the host supplies and offers nothing to copy without one', async () => {
+        installBrowserClipboardBoundary(async value => { clipboard.written.push(value); });
         clipboard.written = [];
         const screen = await renderScreen(<SessionAccessEditor model={model()} actions={actions()} presentation="full" linkPath="/session/s-1" />);
+        await screen.pressByTestIdAsync('session-access-help');
+        expect(screen.getTextContent()).not.toContain('People need access to this Project to open its Dashboard.');
         await screen.pressByTestIdAsync('session-access-copy-link');
         await flushHookEffects();
         expect(clipboard.written).toHaveLength(1);
@@ -142,33 +159,90 @@ describe('SessionAccessEditor', () => {
     it('pages only the browsed directory through the canonical list footer', async () => {
         vi.useFakeTimers();
         const intent = actions();
-        const directory = { query: 'acme', sections: [{
+        const query = createSessionAccessQuery('acme');
+        const directory = { sections: [{
             kind: 'group' as const, title: 'Groups', candidates: [], status: 'idle' as const,
             cursor: 'group-page-two', hasMore: true, loadingMore: false,
         }] };
-        const screen = await renderScreen(<SessionAccessEditor model={model({ directory })} actions={intent} presentation="full" />);
+        const screen = await renderScreen(<SessionAccessEditor model={model({ directory })} query={query} actions={intent} presentation="full" />);
         await screen.pressByTestIdAsync('session-access-browse:group');
-        await flushHookEffects({ advanceTimersMs: SELECTION_LIST_DEFAULT_DYNAMIC_DEBOUNCE_MS });
+        await flushHookEffects({ runOnlyPendingTimers: true });
         await screen.pressByTestIdAsync('session-access-editor:list:pagination:more');
         expect(intent.loadMore).toHaveBeenCalledWith('group');
         expect(intent.addPrincipal).not.toHaveBeenCalled();
-        await screen.update(<SessionAccessEditor model={model({ revision: 2, directory: { ...directory, sections: [{ ...directory.sections[0], loadingMore: true }] } })} actions={intent} presentation="full" />);
+        await screen.update(<SessionAccessEditor model={model({ revision: 2, directory: { ...directory, sections: [{ ...directory.sections[0], loadingMore: true }] } })} query={query} actions={intent} presentation="full" />);
         expect(screen.findByTestId('session-access-editor:list:pagination:loading')).not.toBeNull();
     });
     it('routes a failed directory footer through the directory retry owner', async () => {
         vi.useFakeTimers();
         const intent = actions();
-        const directory = { query: '', sections: [{
+        const directory = { sections: [{
             kind: 'group' as const, title: 'Groups', candidates: [], status: 'error' as const,
             error: { code: 'session_access_directory_failed', message: 'Unavailable', retryable: true },
             cursor: 'group-retry', hasMore: true, loadingMore: false,
         }] };
         const screen = await renderScreen(<SessionAccessEditor model={model({ directory })} actions={intent} presentation="full" />);
         await screen.pressByTestIdAsync('session-access-browse:group');
-        await flushHookEffects({ advanceTimersMs: SELECTION_LIST_DEFAULT_DYNAMIC_DEBOUNCE_MS });
+        await flushHookEffects({ runOnlyPendingTimers: true });
         await screen.pressByTestIdAsync('session-access-editor:list:pagination:retry');
         expect(intent.retryDirectory).toHaveBeenCalledWith('group');
         expect(intent.loadMore).not.toHaveBeenCalled();
+    });
+    it('says once why Teams cannot answer, with no Retry or Browse, and keeps Retry for a failure that can recover', async () => {
+        vi.useFakeTimers();
+        const intent = actions();
+        const people = {
+            kind: 'account' as const, title: 'People', candidates: [], status: 'idle' as const,
+            cursor: null, hasMore: false, loadingMore: false, resolverKey: 'people', resolveCandidates: async () => [],
+        };
+        const failed = (kind: 'team' | 'group', retryable: boolean) => ({
+            kind, title: kind, candidates: [], status: 'error' as const, resolved: true,
+            error: { code: 'team_forbidden', message: 'Teams need a newer sign-in.', retryable },
+            cursor: null, hasMore: true, loadingMore: false, resolverKey: kind, resolveCandidates: async () => [],
+        });
+        const screen = await renderScreen(<SessionAccessEditor model={model({ directory: { sections: [people, failed('group', false), failed('team', false)] } })}
+            actions={intent} presentation="compact" />);
+        await flushHookEffects({ runOnlyPendingTimers: true });
+        // One cause, said once, with the Teams whose read it was; the Groups (found through the Teams) do not repeat it.
+        expect(screen.getTextContent()).toContain('Teams need a newer sign-in.');
+        expect(screen.findByTestId('session-access-directory-refusal:team')).not.toBeNull();
+        expect(screen.findByTestId('session-access-directory-refusal:group')).toBeNull();
+        for (const kind of ['team', 'group']) {
+            expect(screen.findByTestId(`session-access-directory-retry:${kind}`)).toBeNull();
+            expect(screen.findByTestId(`session-access-browse:${kind}`)).toBeNull();
+        }
+        // Sharing with a person stays available beside the refusal.
+        expect(screen.findByTestId('session-access-browse:account')).not.toBeNull();
+
+        await screen.update(<SessionAccessEditor model={model({ revision: 2, directory: { sections: [people, failed('group', true)] } })}
+            actions={intent} presentation="compact" />);
+        await flushHookEffects({ runOnlyPendingTimers: true });
+        await screen.pressByTestIdAsync('session-access-directory-retry:group');
+        expect(intent.retryDirectory).toHaveBeenCalledWith('group');
+        expect(screen.findByTestId('session-access-browse:group')).not.toBeNull();
+    });
+    it('says under a Team row which sign-in it needs and offers the way there instead of Add', async () => {
+        vi.useFakeTimers();
+        const intent = actions();
+        const signIn = vi.fn();
+        const willow: SessionAccessCandidateRowModel = {
+            principal: { ref: { kind: 'team', teamId: 'willow' }, key: 'team:willow', displayName: 'Willow Design Studio', accessibilityLabel: 'Willow Design Studio, Team' },
+            addition: { kind: 'allowed' },
+            operation: { kind: 'error', error: { code: 'session_access_authentication_required',
+                message: 'Willow Design Studio needs you signed in with Recovery key.', retryable: false,
+                action: { label: 'Sign in to this Team', onPress: signIn } } },
+        };
+        const directory = { sections: [{
+            kind: 'team' as const, title: 'Teams', candidates: [willow], status: 'idle' as const, resolved: true,
+            cursor: null, hasMore: false, loadingMore: false, resolverKey: 'teams', resolveCandidates: async () => [willow],
+        }] };
+        const screen = await renderScreen(<SessionAccessEditor model={model({ directory })} actions={intent} presentation="compact" />);
+        await flushHookEffects({ runOnlyPendingTimers: true });
+        expect(screen.getTextContent()).toContain('Willow Design Studio needs you signed in with Recovery key.');
+        expect(screen.findByTestId('session-access-add:team:willow')).toBeNull();
+        await screen.pressByTestIdAsync('session-access-candidate-action:team:willow');
+        expect(signIn).toHaveBeenCalledTimes(1);
+        expect(intent.addPrincipal).not.toHaveBeenCalled();
     });
     it.each(['compact', 'full'] as const)('keeps acknowledged principals during search and failed refresh in %s', async (presentation) => {
         const intent = actions();
@@ -205,7 +279,7 @@ describe('SessionAccessEditor', () => {
         const intent = actions();
         const openFullSurface = vi.fn();
         const screen = await renderScreen(
-            <SessionAccessEditor model={model()} actions={intent} presentation="compact" onOpenFullSurface={openFullSurface} />,
+            <SessionAccessEditor model={model()} query={createSessionAccessQuery('unrelated search')} actions={intent} presentation="compact" onOpenFullSurface={openFullSurface} />,
         );
         await screen.pressByTestIdAsync('session-access-open-collaboration');
         expect(openFullSurface).toHaveBeenCalledTimes(1);
@@ -263,6 +337,7 @@ describe('SessionAccessEditor', () => {
                 { teamId: 'design', label: 'Design' },
             ],
         } })} actions={intent} presentation="full" />);
+        expect(screen.getTextContent()).toContain('Primary Team');
         expect(screen.findByTestId('session-access-context-personal')).toBeNull();
         await screen.pressByTestIdAsync('session-access-context');
         await screen.pressByTestIdAsync('session-access-context-personal');
@@ -285,6 +360,21 @@ describe('SessionAccessEditor', () => {
         expect(screen.getTextContent().split('Product Reliability is archived.').length - 1).toBe(1);
         await screen.pressByTestIdAsync('session-access-context-reason');
         expect(intent.explain).toHaveBeenCalledWith(archived);
+    });
+    it.each([
+        ['archived', 'session_access_external_sharing_disabled', 'Harbor Freight Collective is archived.'],
+        ['no longer available', 'session_access_context_policy_unavailable', 'Harbor Freight Collective is no longer available as a primary Team.'],
+    ] as const)('says once, with the list open, why a primary Team that is %s cannot be chosen', async (_state, code, message) => {
+        // The controller hands the option and the context equal reasons as separate objects.
+        const screen = await renderScreen(<SessionAccessEditor model={model({
+            context: { primaryTeamId: 'harbor', unavailableReason: { code, message }, options: [
+                { teamId: null, label: 'No primary Team' },
+                { teamId: 'harbor', label: 'Harbor Freight Collective', blockedReason: { code, message } },
+            ] },
+        })} actions={actions()} presentation="full" />);
+        await screen.pressByTestIdAsync('session-access-context');
+        expect(screen.findByTestId('session-access-context-harbor')).not.toBeNull();
+        expect(screen.getTextContent().split(message).length - 1).toBe(1);
     });
     it('renders context consequences and requires an explicit confirmation', async () => {
         const intent = actions();
@@ -527,7 +617,7 @@ describe('SessionAccessEditor', () => {
                 displayName: 'Developers', accessibilityLabel: 'Developers, Acme Group' },
             addition: { kind: 'allowed' }, operation: { kind: 'idle' },
         };
-        const directory = { query: '', sections: [{
+        const directory = { sections: [{
             kind: 'group' as const, title: 'Groups', candidates: [candidate], status: 'idle' as const,
             cursor: null, hasMore: false, loadingMore: false,
             resolverKey: 'home-one:group', resolveCandidates: async () => [candidate],
@@ -537,7 +627,7 @@ describe('SessionAccessEditor', () => {
                 displayName: 'Owner', accessibilityLabel: 'Owner, Account', avatar: { id: 'owner' } } },
             grants: [aliceWithAvatar, team], directory,
         })} actions={actions()} presentation="full" />);
-        await flushHookEffects({ advanceTimersMs: SELECTION_LIST_DEFAULT_DYNAMIC_DEBOUNCE_MS });
+        await flushHookEffects({ runOnlyPendingTimers: true });
 
         for (const key of ['account:owner', 'account:alice', 'team:acme']) {
             const visual = screen.findByTestId(`session-access-principal-visual:${key}`);
@@ -546,7 +636,7 @@ describe('SessionAccessEditor', () => {
             expect(visual?.props.accessibilityElementsHidden).toBe(true);
         }
         await screen.pressByTestIdAsync('session-access-browse:group');
-        await flushHookEffects({ advanceTimersMs: SELECTION_LIST_DEFAULT_DYNAMIC_DEBOUNCE_MS });
+        await flushHookEffects({ runOnlyPendingTimers: true });
         expect(screen.findByTestId('session-access-principal-visual:group:acme:dev')?.props.accessibilityElementsHidden).toBe(true);
     });
 

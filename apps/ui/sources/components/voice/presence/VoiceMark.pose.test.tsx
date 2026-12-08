@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { drawPlanetMarkFrame } from '@happier-dev/brand/planet';
 import { act } from 'react-test-renderer';
-import { useUnistyles } from 'react-native-unistyles';
+import { useChromeGlyphInk } from '@/components/ui/icons/chromeGlyphInk';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen, type RenderScreenResult } from '@/dev/testkit';
@@ -74,14 +74,14 @@ function expectSameFrame(actual: number[][], expected: number[][]): void {
 }
 
 describe('VoiceMark interrupted pose', () => {
-    it('rests as the line waveform glyph in the composer icon tint, drawing no dots', async () => {
+    it('rests as the line waveform glyph in the chrome glyph ink, drawing no dots', async () => {
         let tint: string | null = null;
-        function ComposerTint() {
-            tint = useUnistyles().theme.colors.button.secondary.tint;
+        function ChromeInk() {
+            tint = useChromeGlyphInk().color;
             return null;
         }
-        screen = await renderScreen(<><ComposerTint /><VoiceMarkArt pose="mic" size={26} testID="mark" /></>);
-        const glyph = screen.find((node) => node.props?.name === 'waveform');
+        screen = await renderScreen(<><ChromeInk /><VoiceMarkArt pose="mic" size={26} testID="mark" /></>);
+        const glyph = screen.find((node) => node.props?.name === 'waveform' && typeof node.props?.color === 'string');
         expect(glyph.props.color).toBe(tint);
         expect(glyph.props.size).toBe(16);
         expect(screen.findByTestId('mark-rest')?.props.style).toMatchObject({ opacity: 1 });

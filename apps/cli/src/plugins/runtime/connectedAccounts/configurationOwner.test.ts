@@ -9,7 +9,7 @@ import {
     parseConnectedAccountConfigurationRecordContent,
     type ConnectedAccountConfigurationRecord,
     type ConnectedAccountConfigurationTarget,
-} from './configurationOwner';
+} from '@happier-dev/cli-common/connectedAccounts';
 
 const service = Object.freeze({ pluginId: 'acme.accounts', localId: 'work' });
 const account = Object.freeze({ service, accountId: 'account-a' });
@@ -165,7 +165,123 @@ function createHarness(records: readonly Readonly<{
 }
 
 describe('ConnectedAccountConfigurationOwner', () => {
-    it('stages validated host account configuration under the admitted revision without writing it early', async () => {
+    it('rejects discovered fields absent from the established Account schema before staging', async () => {
+        const mode = PluginConnectedAccountAuthenticationModeV2Schema.parse({
+            ...configuredMode('account'), kind: 'oauthAuthorizationCode', pkce: 'required',
+            callbackUrl: 'https://provider.example/callback',
+        });
+        const target = { kind: 'attempt' as const, attemptId: 'discovered-attempt', service, modeId: mode.id };
+        const record = { revision: 'revision-1', values: { endpoint: 'https://provider.example' },
+            secretRefs: {}, secretValues: { clientSecret: 'secret' } };
+        const { owner, replace } = createHarness([{ target, record }]);
+        const admission = await owner.admit({ intent: 'connect', service, mode, attemptId: target.attemptId, ...generation });
+        if (admission.status !== 'ready') throw new Error('Expected Account configuration admission');
+        await expect(owner.stageAccountConfiguration({ snapshot: admission.snapshot, replacement: {
+            values: { ...record.values, undeclaredAccount: 'account-1' }, secretValues: record.secretValues,
+            fields: [{ id: 'undeclaredAccount', title: 'Account', schema: { type: 'string' }, required: true, secret: false }],
+        } })).rejects.toMatchObject({ code: 'connected_account_configuration_invalid' });
+        expect(replace).not.toHaveBeenCalled();
+    });
+
+    it('hides deferred fields only from initial display while preserving their validated values', async () => {
+        const mode = PluginConnectedAccountAuthenticationModeV2Schema.parse({
+            id: 'browser', kind: 'oauthAuthorizationCode', callbackUrl: 'https://provider.example/callback',
+            pkce: 'required', outcomeReconciliation: 'none', postAuthenticationFieldIds: ['accountId'],
+            configuration: { scope: 'account', changeBehavior: 'reconnect', fields: [
+                { id: 'accountId', title: 'Account', schema: { type: 'string', minLength: 1 } },
+                { id: 'clientId', title: 'Client', schema: { type: 'string' } },
+            ] },
+        });
+        if (mode.kind !== 'oauthAuthorizationCode') throw new Error('Expected browser mode');
+        const target = { kind: 'attempt' as const, attemptId: 'deferred-attempt', service, modeId: mode.id };
+        const record = { revision: 'revision-1', values: { accountId: 'established', clientId: 'own-client' }, secretRefs: {} };
+        const accountTarget = { kind: 'account' as const, account, modeId: mode.id };
+        const { owner } = createHarness([{ target, record }, { target: accountTarget, record }]);
+        const initial = await owner.inspect({ target, mode, ...generation });
+        expect(initial.mode.configuration?.fields.map(field => field.id)).toEqual(['clientId']);
+        expect(PluginConnectedAccountAuthenticationModeV2Schema.safeParse(initial.mode).success).toBe(true);
+        expect(initial.values).toEqual(record.values);
+        const established = await owner.inspect({ target: accountTarget, mode, ...generation });
+        expect(established.mode.configuration?.fields.map(field => field.id)).toEqual(['accountId', 'clientId']);
+        const resumed = await owner.inspect({ target, mode: { ...mode, postAuthenticationFieldIds: [] }, ...generation });
+        expect(resumed.mode.configuration?.fields.map(field => field.id)).toEqual(['accountId', 'clientId']);
+    });
+
+    it('admits and restores an attempt with only deferred fields until stored configuration replaces its basis', async () => {
+        const mode = PluginConnectedAccountAuthenticationModeV2Schema.parse({
+            id: 'browser', kind: 'oauthAuthorizationCode', pkce: 'required', outcomeReconciliation: 'none',
+            postAuthenticationFieldIds: ['accountId'],
+            configuration: { scope: 'account', changeBehavior: 'reconnect', fields: [
+                { id: 'accountId', title: 'Account', schema: { type: 'string' } },
+            ] },
+        });
+        const target = { kind: 'attempt' as const, attemptId: 'deferred-attempt', service, modeId: mode.id };
+        const { owner, setRecord } = createHarness([]);
+        const input = { intent: 'connect' as const, service, mode, attemptId: target.attemptId, ...generation };
+
+        const view = await owner.inspect({ target, mode, ...generation });
+        expect(view).toMatchObject({ status: 'ready', revision: null });
+        expect(PluginConnectedAccountAuthenticationModeV2Schema.safeParse(view.mode).success).toBe(true);
+        const admitted = await owner.admit(input);
+        if (admitted.status !== 'ready') throw new Error(`Unexpected admission: ${admitted.status}`);
+        const restore = () => owner.admit({ ...input, expectedConfigurationRevision: admitted.snapshot.revision });
+        await expect(restore()).resolves.toMatchObject({ status: 'ready' });
+        await expect(owner.isCurrent(admitted.snapshot)).resolves.toBe(true);
+
+        setRecord(target, { revision: 'picked-account', values: { accountId: 'selected' }, secretRefs: {} });
+        await expect(restore()).resolves.toMatchObject({ status: 'conflict', code: 'connected_account_configuration_changed' });
+        await expect(owner.isCurrent(admitted.snapshot)).resolves.toBe(false);
+    });
+
+    it.each([false, true])('resolves Home client configuration once per owner operation (configured=%s)', async (configured) => {
+        const mode = PluginConnectedAccountAuthenticationModeV2Schema.parse({
+            id: 'browser', kind: 'oauthAuthorizationCode', callbackUrl: 'https://provider.example/callback',
+            pkce: 'required', outcomeReconciliation: 'none',
+            clientConfiguration: { clientIdFieldId: 'clientId', scopesFieldId: 'registeredScopes' },
+            configuration: { scope: 'account', changeBehavior: 'reconnect', fields: [
+                { id: 'accountId', title: 'Account ID', schema: { type: 'string', minLength: 1 }, required: true },
+                { id: 'clientId', title: 'Client ID', schema: { type: 'string', minLength: 1 },
+                    presentation: { advanced: true, control: 'text', placeholder: 'Own client' } },
+                { id: 'registeredScopes', title: 'Scopes', schema: { type: 'string', minLength: 1 } },
+            ] },
+        });
+        const target = { kind: 'attempt' as const, attemptId: 'attempt-client', service, modeId: mode.id };
+        let selected = configured ? { clientId: 'home-client', scopes: ['read'] } : null;
+        const readPublicOAuthClient = vi.fn(async () => selected);
+        let record: ConnectedAccountConfigurationRecord = { revision: 'revision-1', values: { accountId: 'acct' }, secretRefs: {} };
+        // Home metadata and persisted configuration are genuine external boundaries.
+        const owner = createConnectedAccountConfigurationOwner({
+            read: async () => record, readPublicOAuthClient,
+            replace: async input => ({ status: 'committed', record: record = { ...input.replacement, revision: 'revision-2' } }),
+            destroyAttempt: async () => {}, isRuntimeCurrent: () => true,
+            secrets: { has: async () => false, read: async () => null, admit: async () => undefined },
+        });
+        const view = await owner.inspect({ target, mode, ...generation });
+        expect(readPublicOAuthClient).toHaveBeenCalledTimes(1);
+        expect(view.missingFieldIds).toEqual(configured ? [] : ['clientId', 'registeredScopes']);
+        expect(PluginConnectedAccountAuthenticationModeV2Schema.safeParse(view.mode).success).toBe(true);
+        expect(view.mode.configuration?.fields.filter(field => field.id !== 'accountId').map(field => ({
+            required: field.required, advanced: field.presentation?.advanced,
+        }))).toEqual([{ required: !configured, advanced: configured ? true : undefined }, { required: !configured, advanced: configured ? true : undefined }]);
+        expect(view.mode.configuration?.fields.find(field => field.id === 'clientId')?.presentation).toEqual({
+            control: 'text', placeholder: 'Own client', ...(configured ? { advanced: true } : {}),
+        });
+        const admission = await owner.admit({ intent: 'connect', service, mode, attemptId: target.attemptId, ...generation });
+        expect(readPublicOAuthClient).toHaveBeenCalledTimes(2);
+        expect(admission.status).toBe(configured ? 'ready' : 'configurationRequired');
+        const values = { accountId: 'acct', clientId: 'own-client', registeredScopes: 'write' };
+        const replaced = await owner.replaceForControl({ target, mode, expectedRevision: 'revision-1', values, secretValues: {}, ...generation });
+        expect(readPublicOAuthClient).toHaveBeenCalledTimes(3);
+        expect(replaced.status).toBe('committed');
+        if (replaced.status !== 'committed') throw new Error('Expected configuration commit');
+        expect(replaced.configuration.values).toEqual(values);
+        expect(replaced.configuration.mode).toEqual(view.mode);
+        selected = { clientId: 'changed-home-client', scopes: ['other'] };
+        await expect(replaced.snapshot.getPublicOAuthClient?.()).resolves.toEqual(configured ? { clientId: 'home-client', scopes: ['read'] } : null);
+        expect(readPublicOAuthClient).toHaveBeenCalledTimes(3);
+    });
+
+    it('stages validated account configuration after the admitted manual draft is consumed without writing it early', async () => {
         const mode = configuredMode('account');
         const hostService = { pluginId: 'happier', localId: 'mcp-sign-in' };
         const target = { kind: 'attempt' as const, attemptId: 'host-attempt', service: hostService, modeId: mode.id };
@@ -182,35 +298,13 @@ describe('ConnectedAccountConfigurationOwner', () => {
         expect(harness.replace).not.toHaveBeenCalled();
         await expect(harness.owner.stageAccountConfiguration({ snapshot: admission.snapshot, replacement: { values: { endpoint: 42 }, secretValues: replacement.secretValues } }))
             .rejects.toMatchObject({ code: 'connected_account_configuration_invalid' });
-        harness.setRecord(target, { ...record, revision: 'revision-replaced' });
+        // Submission consumes the persisted manual draft before provider work.
+        // Its admitted configuration remains the basis of the existing attempt.
+        harness.read.mockResolvedValue(null);
         await expect(harness.owner.stageAccountConfiguration({ snapshot: admission.snapshot, replacement }))
-            .rejects.toMatchObject({ code: 'connected_account_configuration_stale' });
+            .resolves.toMatchObject({ values: { endpoint: 'https://new.example.test', audience: 'default-audience' }, secretValues: { clientSecret: 'new-secret' } });
     });
 
-    it('keeps a captured configuration current across runtime replacement until its record changes', async () => {
-        const mode = configuredMode('service');
-        const target = { kind: 'service' as const, service, modeId: mode.id };
-        const record = {
-            revision: 'revision-1',
-            values: { endpoint: 'https://api.example.test' },
-            secretRefs: { clientSecret: 'saved-secret-1' },
-        };
-        const harness = createHarness([{ target, record }]);
-        const admission = await harness.owner.admit({
-            intent: 'connect', service, mode, ...generation,
-        });
-        if (admission.status !== 'ready') throw new Error('Expected a ready configuration');
-
-        harness.setGenerationCurrent(false);
-        expect(await harness.owner.isCurrent(admission.snapshot)).toBe(true);
-        expect(await admission.snapshot.getSecret('clientSecret')).toBe('super-secret');
-
-        harness.setRecord(target, { ...record, revision: 'revision-2' });
-        expect(await harness.owner.isCurrent(admission.snapshot)).toBe(false);
-        await expect(admission.snapshot.getSecret('clientSecret')).rejects.toMatchObject({
-            code: 'connected_account_configuration_stale',
-        });
-    });
     it('accepts schema-valid nested objects without imposing a duplicate field budget', () => {
         const nested = Object.fromEntries(
             Array.from({ length: 65 }, (_value, index) => [`field-${index}`, index]),
@@ -286,6 +380,7 @@ describe('ConnectedAccountConfigurationOwner', () => {
             mode,
             ...generation,
         })).resolves.toEqual({
+            mode,
             status: 'ready',
             revision: 'revision-current',
             values: {
@@ -314,6 +409,16 @@ describe('ConnectedAccountConfigurationOwner', () => {
                     endpoint: 'https://new.example.test',
                     audience: 'custom-audience',
                 },
+            },
+            configuration: {
+                status: 'ready',
+                revision: expect.any(String),
+                values: {
+                    endpoint: 'https://new.example.test',
+                    audience: 'custom-audience',
+                },
+                configuredSecretFieldIds: ['clientSecret'],
+                missingFieldIds: [],
             },
         });
         expect(harness.replaceForControl).toHaveBeenCalledWith(expect.objectContaining({
@@ -426,7 +531,15 @@ describe('ConnectedAccountConfigurationOwner', () => {
             code: 'connected_account_configuration_secret_field_invalid',
         });
 
+        harness.read.mockRejectedValueOnce(new Error('configuration transport offline'));
+        await expect(harness.owner.isCurrent(admission.snapshot)).rejects.toMatchObject({
+            code: 'connected_account_configuration_unavailable',
+        });
+        expect(harness.owner.currentnessSignal(admission.snapshot).aborted).toBe(false);
+        await expect(harness.owner.isCurrent(admission.snapshot)).resolves.toBe(true);
+
         harness.setGenerationCurrent(false);
+        await expect(harness.owner.isCurrent(admission.snapshot)).resolves.toBe(true);
         await expect(admission.snapshot.getSecret('clientSecret')).resolves.toBe('super-secret');
         harness.setRecord(target, {
             revision: 'revision-8',
@@ -670,6 +783,14 @@ describe('ConnectedAccountConfigurationOwner', () => {
                     }
                     : {}),
             });
+            const edited = await harness.owner.replaceForControl({
+                target, mode: configuredMode('account'), expectedRevision: result.snapshot.revision,
+                values: { endpoint: 'https://edited.example.test' }, secretValues: {}, ...generation,
+            });
+            expect(edited).toMatchObject({ status: 'committed', configuration: { values: { endpoint: 'https://edited.example.test' } } });
+            if (edited.status !== 'committed') throw new Error('Expected configuration edit');
+            await expect(edited.snapshot.getSecret('clientSecret')).resolves.toBe(`inline-${target.kind}`);
+            expect(harness.readSecret).not.toHaveBeenCalled();
         }
     });
 
@@ -1023,6 +1144,10 @@ describe('ConnectedAccountConfigurationOwner', () => {
         expect(harness.replace).not.toHaveBeenCalled();
         const admission = await harness.owner.admit({ intent: 'connect', service, mode, ...generation });
         if (admission.status !== 'ready') throw new Error('Expected a mode without configuration to be ready');
+        await expect(harness.owner.inspect({
+            target: { kind: 'account', account, modeId: mode.id }, mode, ...generation,
+        })).resolves.toMatchObject({ status: 'ready', revision: null, values: {},
+            configuredSecretFieldIds: [], missingFieldIds: [] });
         harness.setRecord({ kind: 'service', service, modeId: mode.id }, {
             revision: 'irrelevant-record', values: {}, secretRefs: {},
         });

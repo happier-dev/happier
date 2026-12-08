@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
+import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
 import { Pressable, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
@@ -24,22 +26,42 @@ function isDiffFenceLanguage(language: string | null): boolean {
     return language === 'diff' || language === 'patch';
 }
 
-export const MarkdownCodeBlock = React.memo((props: Readonly<{
+type MarkdownCodeBlockProps = Readonly<{
     content: string;
     language: string | null;
     selectable: boolean;
     findRanges?: readonly FindTextRange[];
-}>) => {
-    const normalizedLanguage = normalizeFenceLanguage(props.language);
+}>;
+
+const MarkdownPlainCodeBlock = React.memo((props: MarkdownCodeBlockProps) => {
+    const [wrapLines, setWrapLines] = useMarkdownCodeBlockWrap();
+    const showWrapControls = useSetting('showChatCodeBlockWrapControls');
+    const headerRight = React.useMemo(
+        () => (showWrapControls !== false ? <WrapLinesToggleButton wrapLines={wrapLines} onChange={setWrapLines} /> : null),
+        [setWrapLines, showWrapControls, wrapLines],
+    );
+
+    return (
+        <CodeBlockView
+            code={props.content}
+            language={props.language}
+            selectable={props.selectable}
+            wrap={wrapLines}
+            headerRight={headerRight}
+            showCopyButton={true}
+            scrollTestID="markdown-code-block-scroll"
+            findRanges={props.findRanges}
+        />
+    );
+});
+
+const MarkdownDiffCodeBlock = React.memo((props: MarkdownCodeBlockProps) => {
     const tokenizationMaxBytesSetting = useSetting('filesDiffTokenizationMaxBytes');
     const tokenizationMaxBytes = typeof tokenizationMaxBytesSetting === 'number'
         ? tokenizationMaxBytesSetting
         : (settingsDefaults.filesDiffTokenizationMaxBytes as number);
 
-    const canRenderDiff = isDiffFenceLanguage(normalizedLanguage)
-        && typeof props.content === 'string'
-        && props.content.length <= tokenizationMaxBytes;
-
+    const canRenderDiff = typeof props.content === 'string' && props.content.length <= tokenizationMaxBytes;
     const [mode, setMode] = React.useState<'diff' | 'code'>(canRenderDiff ? 'diff' : 'code');
 
     const [wrapLines, setWrapLines] = useMarkdownCodeBlockWrap();
@@ -93,8 +115,8 @@ export const MarkdownCodeBlock = React.memo((props: Readonly<{
     if (!canRenderDiff || props.findRanges?.length || files.length === 0) return codeView;
 
     return (
-        <View>
-            <View style={styles.toggleRow}>
+        <View {...(effectiveMode === 'diff' ? { dataSet: themeSurfaceDataSet('code-block', 'root', 'default') } : {})} style={effectiveMode === 'diff' ? themeSurfaceStyles.surface({ surface: 'code-block', part: 'root', state: 'default' }) : undefined}>
+            <View {...{ dataSet: themeSurfaceDataSet('code-block', 'header', 'default') }} style={[styles.toggleRow, themeSurfaceStyles.surface({ surface: 'code-block', part: 'header', state: 'default' })]}>
                 <Pressable
                     testID="markdown-code-block-toggle:diff"
                     accessibilityRole="button"
@@ -118,6 +140,7 @@ export const MarkdownCodeBlock = React.memo((props: Readonly<{
             </View>
 
             {effectiveMode === 'diff' ? (
+                <View {...{ dataSet: themeSurfaceDataSet('code-block', 'body', 'default') }} style={themeSurfaceStyles.surface({ surface: 'code-block', part: 'body', state: 'default' })}>
                 <DiffFilesListView
                     files={files}
                     expandedKeys={expandedKeys}
@@ -129,9 +152,18 @@ export const MarkdownCodeBlock = React.memo((props: Readonly<{
                     virtualizeFileList={virtualizeFileList}
                     virtualizedListLayout="intrinsic"
                 />
+                </View>
             ) : codeView}
         </View>
     );
+});
+
+export const MarkdownCodeBlock = React.memo((props: MarkdownCodeBlockProps) => {
+    const normalizedLanguage = normalizeFenceLanguage(props.language);
+    if (!isDiffFenceLanguage(normalizedLanguage)) {
+        return <MarkdownPlainCodeBlock {...props} />;
+    }
+    return <MarkdownDiffCodeBlock {...props} />;
 });
 
 const styles = StyleSheet.create((theme) => ({

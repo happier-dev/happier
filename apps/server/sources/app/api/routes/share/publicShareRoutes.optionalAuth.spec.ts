@@ -4,8 +4,8 @@ import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from "@happier-dev/pr
 import { createDbMocks, createDbTransactionMock, installDbModuleMock, matchesDbMockWhere, inTxPostgresControlStatementMock } from "../../testkit/dbMocks";
 import { isPrismaErrorCode } from '@/storage/prismaErrors';
 import { createRouteTestBuilder } from "../../testkit/routeTestBuilder";
-import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { homeConfigSnapshotPostgresQueryMock } from '@/app/home/settings/homeConfigSnapshot.testkit';
+import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 
 let auth: typeof import("@/app/auth/auth").auth;
 
@@ -73,8 +73,13 @@ function retainCredentialRows() {
 
 installDbModuleMock(() => ({
     isPrismaErrorCode,
-    db: dbTransaction.wrapDb(dbMocks.db),
+    // The Home configuration snapshot is one statement on PostgreSQL and runs on the primary client.
+    db: Object.assign(dbTransaction.wrapDb(dbMocks.db), {
+        $queryRawUnsafe: (query: string, id: string) => homeConfigSnapshotPostgresQueryMock.$queryRawUnsafe.call(dbMocks.db, query, id),
+    }),
 }));
+// This testkit imports storage; load it after installing the database boundary.
+const { createSignedAccountContentBinding } = await import("@/testkit/accountEncryption");
 
 const STORED_OWNER_METADATA_ENVELOPE_V1 = JSON.stringify({
     t: "encrypted",
@@ -704,8 +709,8 @@ describe("publicShareRoutes optional auth (no reply-already-sent)", () => {
     ])("treats the public token as the only per-viewer authority for $label", async ({ kind, expectedLoggedUserId }) => {
         await dbMocks.db.account.create({ data: { id: "viewer-1", encryptionMode: "plain" } });
         const token = kind === "account"
-            ? await auth.createToken("viewer-1", undefined, { kind: "account", authority: "present_user" })
-            : (await auth.createApiToken({ accountId: "viewer-1", tokenId: crypto.randomUUID(), label: "public-viewer" })).token;
+            ? await auth.createToken("viewer-1", undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" })
+            : (await auth.createApiToken({ accountId: "viewer-1", tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel("viewer-1", "public-viewer") })).token;
         expect(await auth.verifyTokenDisposition(token, { allowLegacyHome: true })).toMatchObject({
             status: "verified", credential: { userId: "viewer-1", authTokenKind: kind },
         });

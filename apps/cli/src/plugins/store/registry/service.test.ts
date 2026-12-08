@@ -26,7 +26,7 @@ function next(current: PluginRegistryCommitRecord, transactionId: string): Plugi
 async function setup() {
   const happyHomeDir = await import('node:fs/promises').then(({ mkdtemp }) => mkdtemp(join(tmpdir(), 'happier-registry-service-')));
   const paths = resolvePluginStorePaths({ happyHomeDir });
-  const coordinator = createPluginRegistryCommitCoordinator({ paths, owner: { pid: 300, instanceId: 'daemon-a' } });
+  const coordinator = createPluginRegistryCommitCoordinator({ paths });
   await coordinator.commit({
     transactionId: 'bootstrap', baseRevision: null,
     expectedCurrent: null,
@@ -119,7 +119,6 @@ describe('plugin registry transaction service', () => {
     const { paths } = await setup();
     const coordinator = createPluginRegistryCommitCoordinator({
       paths,
-      owner: { pid: 301, instanceId: 'daemon-durability-pending' },
       flushCommit: async () => { throw new Error('fsync failed'); },
     });
     const current = await coordinator.readCurrent();
@@ -157,7 +156,6 @@ describe('plugin registry transaction service', () => {
     });
     const restartedCoordinator = createPluginRegistryCommitCoordinator({
       paths,
-      owner: { pid: 302, instanceId: 'daemon-restarted' },
     });
     await expect(restartedCoordinator.readCurrent()).resolves.toMatchObject({
       revision: 1,

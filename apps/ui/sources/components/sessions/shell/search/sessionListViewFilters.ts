@@ -10,14 +10,19 @@ import {
     type SessionListFilterV1,
     type SessionListFilterDefaultsInputV1,
 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
+import type { SetSelectionV1 } from '@happier-dev/protocol/collections/filter/entityListFilterV1';
 
 export { buildQualifiedAudienceSelectionKey, buildQualifiedTagAddressKey };
 export type { QualifiedAudienceSelection, QualifiedTagAddress };
 import type {
     SessionListQueryV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/sessions/listing/query';
+import { sessionListMembershipFilterFromQuery } from '@happier-dev/protocol/sessions/listing/query';
+import type { SessionListSpaceMembership } from '@/sync/domains/session/listing/sessionListWorkFilter';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { buildSessionListQueryKey } from '@/sync/domains/session/listing/sessionListQueryKey';
 import { projectSessionListFilterHomeQueriesV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterQueryV1';
+import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import {
     canSessionListOrdinaryPageAnswerQuery,
     type SessionListOrdinaryPageAdapter,
@@ -73,9 +78,10 @@ function normalizeId(raw: unknown): string {
 export function createSessionListViewFilterDefaults(
     input: SessionListViewFilterDefaultsInput = {},
 ): SessionListViewFilters {
+    const { searchQuery, ...selection } = input;
     return {
-        ...normalizeSessionListFilterV1(input),
-        searchQuery: input.searchQuery ?? '',
+        ...normalizeSessionListFilterV1(selection),
+        searchQuery: searchQuery ?? '',
     };
 }
 
@@ -95,7 +101,7 @@ export function resolveSessionListViewContextDefaults(
                 defaults: createSessionListViewFilterDefaults({
                     scope: 'all_accessible',
                     homeServerIds: [team.serverId],
-                    audiences: [{ serverId: team.serverId, kind: 'team', teamId: team.teamId }],
+                    audiences: { include: [{ serverId: team.serverId, kind: 'team', teamId: team.teamId }], exclude: [] },
                     source,
                 }),
             };
@@ -189,26 +195,33 @@ export function normalizeSessionListViewFilters(
     input: SessionListViewFilters,
     viewContext?: SessionListViewContext,
     fixedShow?: SessionListViewFilters['show'],
+    fixedIncludeInactive?: true,
 ): SessionListViewFilters {
-    const filters = createSessionListViewFilterDefaults(fixedShow ? { ...input, show: fixedShow } : input);
+    const filters = createSessionListViewFilterDefaults({
+        ...input,
+        ...(fixedShow ? { show: fixedShow } : {}),
+        ...(fixedIncludeInactive ? { includeInactive: true } : {}),
+    });
     if (viewContext?.kind !== 'team') return filters;
     const team = createTeamAddress(viewContext.team.serverId, viewContext.team.teamId);
     if (!team) return filters;
-    const audiences = filters.audiences.filter((audience) => (
+    const inTeam = (audience: QualifiedAudienceSelection) => (
         audience.serverId === team.serverId
         && audience.kind !== 'outside_teams'
         && audience.teamId === team.teamId
-    ));
+    );
+    const audiences = filters.audiences.include.filter(inTeam);
     // Groups narrow the fixed destination; clearing its last narrowing returns
     // to that Team, never to all accessible Sessions on the Home. A removed Home
     // stays removed rather than being reintroduced by the destination default.
     return {
         ...filters,
-        audiences: !filters.homeServerIds.includes(team.serverId)
+        audiences: { include: !filters.homeServerIds.includes(team.serverId)
             ? []
             : audiences.length > 0
                 ? audiences
                 : [{ serverId: team.serverId, kind: 'team', teamId: team.teamId }],
+            exclude: filters.homeServerIds.includes(team.serverId) ? filters.audiences.exclude.filter(inTeam) : [] },
     };
 }
 
@@ -221,9 +234,13 @@ export function removeHomeFromSessionListViewFilters(
     return {
         ...filters,
         homeServerIds: filters.homeServerIds.filter((value) => value !== serverId),
-        audiences: filters.audiences.filter((value) => value.serverId !== serverId),
-        tagIds: filters.tagIds.filter((value) => value.serverId !== serverId),
+        audiences: filterSelection(filters.audiences, value => value.serverId !== serverId),
+        tagIds: filterSelection(filters.tagIds, value => value.serverId !== serverId),
     };
+}
+
+function filterSelection<T>(selection: SetSelectionV1<T>, keep: (value: T) => boolean): SetSelectionV1<T> {
+    return { include: selection.include.filter(keep), exclude: selection.exclude.filter(keep) };
 }
 
 export function removeUnavailableSessionListFilterSelections(
@@ -242,18 +259,20 @@ export function removeUnavailableSessionListFilterSelections(
     if (deletedHomes.size === 0 && deletedAudiences.size === 0 && deletedTags.size === 0) return filters;
 
     const homeServerIds = filters.homeServerIds.filter((serverId) => !deletedHomes.has(serverId));
-    const audiences = filters.audiences.filter((audience) => (
+    const audiences = filterSelection(filters.audiences, (audience) => (
         !deletedHomes.has(audience.serverId)
         && !deletedAudiences.has(buildQualifiedAudienceSelectionKey(audience))
     ));
-    const tagIds = filters.tagIds.filter((tag) => (
+    const tagIds = filterSelection(filters.tagIds, (tag) => (
         !deletedHomes.has(tag.serverId)
         && !deletedTags.has(buildQualifiedTagAddressKey(tag))
     ));
     if (
         homeServerIds.length === filters.homeServerIds.length
-        && audiences.length === filters.audiences.length
-        && tagIds.length === filters.tagIds.length
+        && audiences.include.length === filters.audiences.include.length
+        && audiences.exclude.length === filters.audiences.exclude.length
+        && tagIds.include.length === filters.tagIds.include.length
+        && tagIds.exclude.length === filters.tagIds.exclude.length
     ) {
         return filters;
     }
@@ -265,6 +284,8 @@ export function buildSessionListFilterQueryHomes(
     options: Readonly<{
         storage: SessionListQueryV1['storage'];
         includeInactive: boolean;
+        /** Exhaustive readers already visit attention rows in the ordinary corpus. */
+        includeAttention?: boolean;
         /** Homes currently mounted by the canonical Home-selection owner. */
         mountedHomeServerIds: readonly string[];
         /** Page policy for this surface. Absent means the Home's released default. */
@@ -276,24 +297,42 @@ export function buildSessionListFilterQueryHomes(
          * narrowed by the same qualified selection on the client.
          */
         tagFacet?: 'query' | 'local';
+        /** Where the Project predicate is applied; `query` asks the Home for the Project's Sessions only. */
+        projectFacet?: 'query' | 'local';
+        /** Ordinary GET adapters do not prove Section membership before paging. */
+        sectionFacet?: 'query' | 'local';
+        spaceMembership?: SessionListSpaceMembership;
+        viewerAccountIdByServerId?: ReadonlyMap<string, string>;
+        /** The Account's checkouts, so a selected Project asks for every key its Sessions may carry (owner 11-08). */
+        workspaceRefs?: readonly WorkspaceRefV1[];
     }>,
 ): SessionListFilterQueryHome[] {
-    return projectSessionListFilterHomeQueriesV1(filters, options).map(({ serverId, query }) => ({
-        serverId, queryKey: buildSessionListQueryKey(serverId, query), query,
-    }));
+    const space = options.spaceMembership;
+    const smartHomes = new Map(space?.membership.mode === 'filter_or_manual' && space.filter.show !== 'runs'
+        ? projectSessionListFilterHomeQueriesV1(space.filter, { ...options, tagFacet: 'query', sectionFacet: 'query', projectFacet: 'query' })
+            .map(home => [home.serverId, home.query] as const) : []);
+    return projectSessionListFilterHomeQueriesV1(filters, options).map(({ serverId, query: outer }) => {
+        const smart = smartHomes.get(serverId);
+        const query = !space ? outer : { ...outer, membership: {
+            mode: space.membership.mode,
+            tagIds: space.membership.tags.filter(tag => areServerProfileIdentifiersEquivalent(tag.serverId, serverId)
+                && tag.accountId === options.viewerAccountIdByServerId?.get(serverId)).map(tag => tag.tagId),
+            ...(smart ? { filter: sessionListMembershipFilterFromQuery(smart) } : {}),
+        } };
+        return { serverId, queryKey: buildSessionListQueryKey(serverId, query), query };
+    });
 }
 
 /**
- * Source and text search are local projections over canonical Session rows. When
- * a Home cannot serve filtered listing, the existing ordinary per-Home page
- * adapter can still advance that corpus so either projection does not silently
- * stop at the active Home's first page. Structural Team/Group/tag/attention
- * queries never receive this adapter: the released GET does not answer those
- * predicates and must not broaden them.
+ * Source narrows the existing Session corpus without changing its paging owner.
+ * Text search and other compatible refinements can use the ordinary per-Home
+ * adapter when filtered listing is unavailable. Structural queries require their
+ * own server evidence.
  */
 export function resolveSessionListFilterOrdinaryPageAdapter(
     filters: SessionListViewFilters,
     query: SessionListQueryV1,
+    canReuseManagedOrdinaryCorpus = false,
 ): SessionListOrdinaryPageAdapter | null {
     if (!canSessionListOrdinaryPageAnswerQuery(query)) return null;
     if (query.storage === 'archived') {
@@ -301,14 +340,14 @@ export function resolveSessionListFilterOrdinaryPageAdapter(
     }
     if (
         (
-            filters.source !== 'all'
+            canReuseManagedOrdinaryCorpus
             || filters.bot !== undefined
             || filters.projects !== undefined
-            || (filters.statuses?.length ?? 0) > 0
+            || Boolean(filters.statuses?.include.length || filters.statuses?.exclude.length)
             || filters.searchQuery.trim().length > 0
             // A tag selection the request does not carry is a local projection over
-            // this corpus, exactly like Source and text search.
-            || filters.tagIds.length > 0
+            // this corpus, like text search.
+            || filters.tagIds.include.length + filters.tagIds.exclude.length > 0
         )
         && query.storage === 'active'
     ) {
@@ -332,13 +371,13 @@ export function shouldUseSessionListFilterQuerySource(
         .filter((serverId) => mountedHomeServerIds.includes(serverId));
     return normalized.homeServerIds.length === 0
         || selectedMountedHomeServerIds.length !== mountedHomeServerIds.length
-        || normalized.audiences.length > 0
-        || normalized.tagIds.length > 0
+        || normalized.audiences.include.length + normalized.audiences.exclude.length > 0
+        || normalized.tagIds.include.length + normalized.tagIds.exclude.length > 0
         || normalized.bot !== undefined
         || normalized.coordinator !== undefined
         || normalized.underSessionId !== undefined
         || normalized.projects !== undefined
-        || (normalized.statuses?.length ?? 0) > 0
+        || Boolean(normalized.statuses?.include.length || normalized.statuses?.exclude.length)
         || normalized.attention !== 'any'
         || normalized.scope !== 'my_work';
 }
@@ -373,21 +412,23 @@ export function buildSessionListSelectionScopeSignature(
     const eligibleTags = new Set(
         dedupeTagIds(eligibility.eligibleTagIds).map(buildQualifiedTagAddressKey),
     );
-    const audiences = filters.audiences
+    const audienceKeys = (values: readonly QualifiedAudienceSelection[]) => values
         .filter((audience) => (
             selectedHomeSet.has(audience.serverId)
             && eligibleAudiences.has(buildQualifiedAudienceSelectionKey(audience))
         ))
         .map(buildQualifiedAudienceSelectionKey)
         .sort();
-    const tagIds = filters.tagIds
+    const tagKeys = (values: readonly QualifiedTagAddress[]) => values
         .filter((tag) => (
             selectedHomeSet.has(tag.serverId)
             && eligibleTags.has(buildQualifiedTagAddressKey(tag))
         ))
         .map(buildQualifiedTagAddressKey)
         .sort();
+    const { searchQuery: _searchQuery, ...selection } = filters;
     return JSON.stringify({
+        ...selection,
         show: filters.show,
         startedBy: [...filters.startedBy].sort(),
         scope: filters.scope,
@@ -398,12 +439,14 @@ export function buildSessionListSelectionScopeSignature(
             include: filters.projects.include.map(project => JSON.stringify([project.serverId, project.projectKey])).sort(),
             exclude: filters.projects.exclude.map(project => JSON.stringify([project.serverId, project.projectKey])).sort(),
         } }),
-        ...(filters.statuses === undefined ? {} : { statuses: [...filters.statuses].sort() }),
+        ...(filters.statuses === undefined ? {} : { statuses: {
+            include: [...filters.statuses.include].sort(), exclude: [...filters.statuses.exclude].sort(),
+        } }),
         ...(filters.underSessionId === undefined ? {} : { underSessionId: filters.underSessionId }),
         source: filters.source,
         searchQuery: normalizeSearchQueryIdentity(filters.searchQuery),
         homeServerIds: [...selectedHomes].sort(),
-        audiences,
-        tagIds,
+        audiences: { include: audienceKeys(filters.audiences.include), exclude: audienceKeys(filters.audiences.exclude) },
+        tagIds: { include: tagKeys(filters.tagIds.include), exclude: tagKeys(filters.tagIds.exclude) },
     });
 }

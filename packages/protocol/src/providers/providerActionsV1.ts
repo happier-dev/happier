@@ -1,20 +1,23 @@
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import {
   DaemonProviderConnectionMutationRequestV1Schema, DaemonProviderConnectionMutationResponseV1Schema,
   DaemonProviderConnectionsDescribeRequestV1Schema, DaemonProviderConnectionsDescribeResponseV1Schema,
   DaemonProviderModelsRequestV1Schema, DaemonProviderModelsResponseV1Schema,
+  DaemonProviderModelRefreshRequestV1Schema, DaemonProviderModelRefreshResponseV1Schema,
   DaemonProviderModelProjectionRequestV1Schema, DaemonProviderModelProjectionResponseV1Schema,
   DaemonProviderModelSettingsMutationRequestV1Schema, DaemonProviderModelSettingsMutationResponseV1Schema,
   DaemonProviderModelLoadRequestV1Schema, DaemonProviderModelLoadResponseV1Schema,
   DaemonProviderProbeRequestV1Schema, DaemonProviderProbeResponseV1Schema,
-  DaemonProviderBindingStatusRequestV1Schema, DaemonProviderBindingStatusResponseV1Schema,
+  DaemonProviderUsageRefreshRequestV1Schema, DaemonProviderUsageRefreshResponseV1Schema,
+  DaemonProviderBindingStatusRequestV1Schema, DaemonProviderBindingStatusResponseV1Schema, DaemonProviderBindingStatusChangedResponseV1Schema,
   DaemonProviderProfileMigrationPrepareSourceRequestV1Schema, DaemonProviderProfileMigrationPrepareSourceResponseV1Schema,
 } from '../rpc/providers.js';
 import { ProviderDefaultModelSelectionMutationV1Schema } from './selection/v1.js';
 import { ProviderConnectionIdSchema, ProviderMachineIdSchema } from './ids.js';
 import type { ProviderActionIdV1 } from './providerActionIdsV1.js';
 import { ProviderGatewayChoiceInputV1Schema, ProviderGatewayChoiceResultV1Schema } from './gatewayContributionsV1.js';
+import { SessionProviderBindingSecurityChangeConfirmationV1Schema } from './sessions/bindingMetadataV1.js';
 export { PROVIDER_ACTION_IDS_V1, isProviderActionIdV1, type ProviderActionIdV1 } from './providerActionIdsV1.js';
 
 type ConnectionAction = z.output<typeof DaemonProviderConnectionMutationRequestV1Schema>['action'];
@@ -29,11 +32,10 @@ function connectionInput<A extends ConnectionAction>(action: A): ConnectionOptio
   });
 }
 type AccountOperand<T> = { [K in keyof (Omit<T, 'machineId'> & { machineId?: string })]: (Omit<T, 'machineId'> & { machineId?: string })[K] };
+type AccountCreationConfiguration = Pick<z.output<ConnectionOption<'update'>>, 'deployment' | 'gatewayPlacement' | 'roleModels'>;
 type AccountCreationOperand<T extends { authoringReview: unknown }> = {
-  [K in keyof (Omit<AccountOperand<T>, 'authoringReview'> & { authoringReview?: T['authoringReview'];
-    deployment?: z.output<ConnectionOption<'update'>>['deployment'] })]:
-    (Omit<AccountOperand<T>, 'authoringReview'> & { authoringReview?: T['authoringReview'];
-      deployment?: z.output<ConnectionOption<'update'>>['deployment'] })[K]
+  [K in keyof (Omit<AccountOperand<T>, 'authoringReview'> & { authoringReview?: T['authoringReview'] } & AccountCreationConfiguration)]:
+    (Omit<AccountOperand<T>, 'authoringReview'> & { authoringReview?: T['authoringReview'] } & AccountCreationConfiguration)[K]
 };
 function accountInput<S extends z.ZodMiniObject>(schema: S): z.ZodMiniType<AccountOperand<z.output<S>>, AccountOperand<z.input<S>>> {
   // Zod's public safeExtend retains refinements at runtime; its subtype-only typing
@@ -83,10 +85,13 @@ export const PROVIDER_ACTION_INPUT_SCHEMAS_V1 = {
   'providers.connections.create_contribution': lazyZodSchema(() => {
     const input = connectionInput('createContribution');
     const extend = z.safeExtend.bind(null, input) as unknown as (shape: { machineId: z.ZodMiniOptional<typeof ProviderMachineIdSchema>;
-      authoringReview: z.ZodMiniOptional<typeof input.shape.authoringReview>; deployment: ConnectionOption<'update'>['shape']['deployment'] }) =>
+      authoringReview: z.ZodMiniOptional<typeof input.shape.authoringReview>; deployment: ConnectionOption<'update'>['shape']['deployment'];
+      gatewayPlacement: ConnectionOption<'update'>['shape']['gatewayPlacement']; roleModels: ConnectionOption<'update'>['shape']['roleModels'] }) =>
         z.ZodMiniType<AccountCreationOperand<z.output<typeof input>>, AccountCreationOperand<z.input<typeof input>>>;
     return extend({ machineId: z.optional(ProviderMachineIdSchema), authoringReview: z.optional(input.shape.authoringReview),
-      deployment: connectionInput('update').shape.deployment });
+      deployment: connectionInput('update').shape.deployment,
+      gatewayPlacement: connectionInput('update').shape.gatewayPlacement,
+      roleModels: connectionInput('update').shape.roleModels });
   }),
   'providers.connections.create_custom': lazyZodSchema(() => accountInput(connectionInput('createCustom'))),
   'providers.connections.enable_detected': connectionInput('enableDetected'),
@@ -100,7 +105,7 @@ export const PROVIDER_ACTION_INPUT_SCHEMAS_V1 = {
   'providers.models.list': lazyZodSchema(() => accountInput(DaemonProviderModelsRequestV1Schema)),
   // Refresh contacts external Providers and cannot be smuggled into a safe read.
   'providers.models.projection': lazyZodSchema(() => accountInput(z.safeExtend(DaemonProviderModelProjectionRequestV1Schema, { forceRefresh: z.optional(z.never()) }))),
-  'providers.models.refresh': lazyZodSchema(() => z.safeExtend(DaemonProviderModelProjectionRequestV1Schema, { forceRefresh: z.literal(true) })),
+  'providers.models.refresh': DaemonProviderModelRefreshRequestV1Schema,
   'providers.models.manual.add': lazyZodSchema(() => accountInput(modelSettingsInput('manualAdd'))),
   'providers.models.manual.remove': lazyZodSchema(() => accountInput(modelSettingsInput('manualRemove'))),
   'providers.models.visibility.set': lazyZodSchema(() => accountInput(modelSettingsInput('setVisibility'))),
@@ -113,7 +118,11 @@ export const PROVIDER_ACTION_INPUT_SCHEMAS_V1 = {
   'providers.models.load': modelLoadInput('load'),
   'providers.models.cancel_load': modelLoadInput('cancel'),
   'providers.probe': DaemonProviderProbeRequestV1Schema,
-  'providers.binding.status': DaemonProviderBindingStatusRequestV1Schema,
+  'providers.usage.refresh': DaemonProviderUsageRefreshRequestV1Schema,
+  'providers.binding.status': lazyZodSchema(() => z.union([
+    DaemonProviderBindingStatusRequestV1Schema,
+    z.strictObject({ machineId: ProviderMachineIdSchema, sessionId: SessionProviderBindingSecurityChangeConfirmationV1Schema.shape.sessionId }),
+  ])),
   'providers.legacy.prepare': DaemonProviderProfileMigrationPrepareSourceRequestV1Schema,
   'providers.defaults.set': ProviderDefaultModelSelectionMutationV1Schema,
 } as const satisfies Record<ProviderActionIdV1, z.ZodMiniType>;
@@ -133,7 +142,7 @@ export const PROVIDER_ACTION_OUTPUT_SCHEMAS_V1 = {
   'providers.connections.secrets.bind': DaemonProviderConnectionMutationResponseV1Schema,
   'providers.models.list': DaemonProviderModelsResponseV1Schema,
   'providers.models.projection': DaemonProviderModelProjectionResponseV1Schema,
-  'providers.models.refresh': DaemonProviderModelProjectionResponseV1Schema,
+  'providers.models.refresh': DaemonProviderModelRefreshResponseV1Schema,
   'providers.models.manual.add': DaemonProviderModelSettingsMutationResponseV1Schema,
   'providers.models.manual.remove': DaemonProviderModelSettingsMutationResponseV1Schema,
   'providers.models.visibility.set': DaemonProviderModelSettingsMutationResponseV1Schema,
@@ -144,7 +153,13 @@ export const PROVIDER_ACTION_OUTPUT_SCHEMAS_V1 = {
   'providers.models.load': DaemonProviderModelLoadResponseV1Schema,
   'providers.models.cancel_load': DaemonProviderModelLoadResponseV1Schema,
   'providers.probe': DaemonProviderProbeResponseV1Schema,
-  'providers.binding.status': DaemonProviderBindingStatusResponseV1Schema,
+  'providers.usage.refresh': DaemonProviderUsageRefreshResponseV1Schema,
+  'providers.binding.status': lazyZodSchema(() => z.union([
+    DaemonProviderBindingStatusResponseV1Schema,
+    z.safeExtend(DaemonProviderBindingStatusChangedResponseV1Schema, {
+      providerBindingSecurityChangeConfirmationV1: SessionProviderBindingSecurityChangeConfirmationV1Schema,
+    }),
+  ])),
   'providers.legacy.prepare': DaemonProviderProfileMigrationPrepareSourceResponseV1Schema,
   'providers.defaults.set': lazyZodSchema(() => z.strictObject({ status: z.literal('updated') })),
 } as const satisfies Record<ProviderActionIdV1, z.ZodMiniType>;
@@ -161,8 +176,8 @@ function resolveProviderActionOwnershipV1(
     case 'providers.models.list':
     case 'providers.models.projection': return { owner: request.input?.machineId !== undefined ? 'machine' : 'accountCatalog', placements: ['account', 'machine'] };
     case 'providers.connections.create_contribution': return { owner: request.input?.authoringReview?.candidateId != null ? 'machine' : 'accountCatalog', placements: ['account', 'machine'] };
+    case 'providers.connections.enabled.set': return { owner: request.input?.scope === 'machine' && request.input.enabled ? 'machine' : 'accountCatalog', placements: ['account', 'machine'] };
     case 'providers.connections.endpoint.set':
-    case 'providers.connections.enabled.set':
     case 'providers.connections.secrets.bind': return { owner: request.input?.scope === 'machine' ? 'machine' : 'accountCatalog', placements: ['account', 'machine'] };
     case 'providers.connections.enable_detected':
     case 'providers.connections.start_local':
@@ -170,6 +185,7 @@ function resolveProviderActionOwnershipV1(
     case 'providers.models.load':
     case 'providers.models.cancel_load':
     case 'providers.probe':
+    case 'providers.usage.refresh':
     case 'providers.binding.status':
     case 'providers.legacy.prepare': return { owner: 'machine', placements: ['machine'] };
     default: return { owner: 'accountCatalog', placements: ['account'] };
@@ -219,6 +235,7 @@ export function parseProviderActionRequestV1(actionId: ProviderActionIdV1, input
     case 'providers.models.load': return { actionId, input: PROVIDER_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
     case 'providers.models.cancel_load': return { actionId, input: PROVIDER_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
     case 'providers.probe': return { actionId, input: PROVIDER_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
+    case 'providers.usage.refresh': return { actionId, input: PROVIDER_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
     case 'providers.binding.status': return { actionId, input: PROVIDER_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
     case 'providers.legacy.prepare': return { actionId, input: PROVIDER_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
     case 'providers.defaults.set': return { actionId, input: PROVIDER_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };

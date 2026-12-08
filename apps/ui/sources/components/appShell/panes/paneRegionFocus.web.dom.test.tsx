@@ -4,6 +4,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { focusPaneRegion, usePaneRegionFocusBoundary } from './paneRegion';
+import { focusNamedPaneRegion } from './paneRegionFocus';
 
 // Exercise the browser host refs and real focus-return owner at the platform boundary.
 vi.mock('react-native', async () => vi.importActual('react-native-web'));
@@ -38,4 +39,19 @@ it('restores the last interactive target and excludes a retained hidden region',
     mainFirst.focus();
     expect(focusPaneRegion('previous')).toBe(true);
     expect(document.activeElement).toBe(mainFirst);
+});
+
+it('enters a control after the landmark root was focused programmatically', async () => {
+    function Pane() {
+        const boundary = usePaneRegionFocusBoundary('main', true);
+        return <section {...boundary} tabIndex={-1}><button>Continue</button></section>;
+    }
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () => root.render(<Pane />));
+    container.querySelector('section')!.focus();
+    expect(focusNamedPaneRegion('main')).toBe(true);
+    expect(document.activeElement).toBe(container.querySelector('button'));
 });

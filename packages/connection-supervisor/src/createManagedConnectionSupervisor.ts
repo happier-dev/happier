@@ -57,6 +57,7 @@ export function createManagedConnectionSupervisor(
   let generation = 0;
   let detachCurrentListeners: Array<() => void> = [];
   let startInFlight: Promise<void> | null = null;
+  let cancelVerification: (() => void) | null = null;
   const maxFastRetries =
     Number.isFinite(config.maxFastRetries) ? Math.max(0, Math.floor(config.maxFastRetries)) : 0;
 
@@ -83,17 +84,25 @@ export function createManagedConnectionSupervisor(
     retryTimer = null;
   }
 
-  async function cleanupTransport(params: { intentional?: boolean } = {}): Promise<void> {
-    const transport = currentTransport;
-    currentTransport = null;
+  function detachTransportListeners(): void {
     for (const detach of detachCurrentListeners.splice(0)) {
       detach();
     }
-    if (!transport) return;
+  }
+
+  async function disposeTransport(transport: ManagedConnectionTransport, params: { intentional?: boolean } = {}): Promise<void> {
     try {
       await transport.disconnect({ intentional: params.intentional === true });
     } catch {}
     await transport.destroy().catch(() => {});
+  }
+
+  async function cleanupTransport(params: { intentional?: boolean } = {}): Promise<void> {
+    cancelVerification?.();
+    const transport = currentTransport;
+    currentTransport = null;
+    detachTransportListeners();
+    if (transport) await disposeTransport(transport, params);
   }
 
   async function establishConnection(params: { initial?: boolean; attempt: number }): Promise<void> {
@@ -141,7 +150,22 @@ export function createManagedConnectionSupervisor(
 
     const transport = config.createTransport();
     currentTransport = transport;
+    const markTransportConnected = observeTransport(transport, localGeneration, params);
 
+    try {
+      await transport.connect();
+      if (transport.isConnected()) markTransportConnected();
+    } catch (error) {
+      if (localGeneration !== generation || isStopped) return;
+      await applyExternallyReportedProbeResult(classifyTransportError(config, error), { generation: localGeneration });
+    }
+  }
+
+  function observeTransport(
+    transport: ManagedConnectionTransport,
+    localGeneration: number,
+    params: { initial?: boolean; attempt: number },
+  ): () => void {
     const markTransportConnected = () => {
       if (
         localGeneration !== generation
@@ -208,15 +232,88 @@ export function createManagedConnectionSupervisor(
       }),
     ];
 
-    try {
-      await transport.connect();
-      if (transport.isConnected()) {
-        markTransportConnected();
-      }
-    } catch (error) {
-      if (localGeneration !== generation || isStopped) return;
-      await applyExternallyReportedProbeResult(classifyTransportError(config, error), { generation: localGeneration });
+    return markTransportConnected;
+  }
+
+  function verifyOnlineTransport(input: Parameters<NonNullable<ManagedConnectionSupervisor['verifyOnlineTransport']>>[0]): void {
+    const incumbent = currentTransport;
+    if (isStopped || cancelVerification || state.phase !== 'online' || !incumbent?.isConnected() || input.signal?.aborted) return;
+    const scope = captureProbeReportScope();
+    const controller = new AbortController();
+    let candidate: ReturnType<typeof input.createCandidate> | undefined;
+    let incumbentFailed = false;
+    let candidateFailed = false;
+    let failure: unknown;
+    let timer: ReturnType<typeof setTimeout>;
+
+    function discardCandidate(): void {
+      if (!candidate) return;
+      candidate.discard();
+      void disposeTransport(candidate.transport, { intentional: true });
+      candidate = undefined;
     }
+
+    function finish(keepCandidate = false): void {
+      clearTimeout(timer);
+      cancelVerification = null;
+      input.signal?.removeEventListener('abort', cancel);
+      controller.abort();
+      if (!keepCandidate) discardCandidate();
+    }
+
+    function cancel(): void { finish(); }
+
+    function reportFailure(): void {
+      if (!incumbentFailed || !candidateFailed) return;
+      finish();
+      if (input.isCurrent()) reportProbeResult(classifyTransportError(config, failure), scope);
+    }
+
+    async function dialCandidate(): Promise<void> {
+      if (controller.signal.aborted) return;
+      if (!input.isCurrent()) { finish(); return; }
+      try {
+        candidate = input.createCandidate();
+        await candidate.transport.connect();
+        if (controller.signal.aborted) return;
+        await candidate.verify(controller.signal);
+        if (controller.signal.aborted) return;
+        if (!input.isCurrent()) { finish(); return; }
+        if (!candidate.transport.isConnected() || !candidate.isReady()) {
+          throw new Error('Replacement transport lost admission during verification');
+        }
+
+        finish(true);
+        detachTransportListeners();
+        clearRetryTimer();
+        currentTransport = candidate.transport;
+        observeTransport(candidate.transport, ++generation, { attempt: 0 });
+        try {
+          candidate.activate();
+        } catch (error) {
+          reportProbeResult(classifyTransportError(config, error), captureProbeReportScope());
+        } finally {
+          void disposeTransport(incumbent!, { intentional: true });
+        }
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        candidateFailed = true;
+        failure = error;
+        discardCandidate();
+        reportFailure();
+      }
+    }
+
+    cancelVerification = cancel;
+    input.signal?.addEventListener('abort', cancel, { once: true });
+    timer = setTimeout(() => { void dialCandidate(); }, input.graceMs);
+    void input.verifyIncumbent(controller.signal).then(() => {
+      if (!controller.signal.aborted) finish();
+    }, () => {
+      if (controller.signal.aborted) return;
+      incumbentFailed = true;
+      reportFailure();
+    });
   }
 
   async function applyExternallyReportedProbeResult(
@@ -338,6 +435,7 @@ export function createManagedConnectionSupervisor(
   }
 
   async function handleDisconnect(event: TransportDisconnectEvent): Promise<void> {
+    cancelVerification?.();
     if (state.failure) return;
     const disconnectGeneration = generation;
     const attempt = reconnectAttempt + 1;
@@ -419,6 +517,7 @@ export function createManagedConnectionSupervisor(
       await cleanupTransport({ intentional: true });
     },
     reportProbeResult,
+    verifyOnlineTransport,
     captureProbeReportScope,
     resetRetryBackoff(): void {
       if (isStopped || state.phase !== 'online') return;

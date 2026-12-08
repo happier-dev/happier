@@ -1,0 +1,684 @@
+import { useState, type ReactElement, type ReactNode } from 'react';
+import { measureApprovalPostLength } from '@happier-dev/plugin-sdk/actions';
+import {
+  Avatar,
+  Button,
+  DetailsPaneFooter,
+  FactStrip,
+  Heading,
+  Item,
+  ItemGroup,
+  LocalDateTimeField,
+  Row,
+  Select,
+  Stack,
+  Text,
+  TextField,
+  usePluginTheme,
+  usePluginTranslation,
+} from '@happier-dev/plugin-ui';
+import {
+  HappierSocialThreadPreview,
+  resolveHappierFutureLocalDateTime,
+  toHappierLocalDateTimeDraft,
+  type HappierSocialPostPart,
+} from '@happier-dev/plugin-ui/components';
+import { findUnboundMedia } from '../../postDraft.js';
+import type {
+  SocialAccountFacts,
+  SocialMediaFacts,
+  SocialNetwork,
+  SocialPartFacts,
+  SocialPostMetrics,
+  SocialPublishedPost,
+  SocialPublishedPostRef,
+  SocialQueuedPost,
+  SocialReply,
+  SocialSiteAttribution,
+} from '../model.js';
+import {
+  attentionWords,
+  compactNumber,
+  previewNetwork,
+  timeWords,
+  whenWords,
+  type SocialClock,
+  type SocialTranslate,
+} from './postWords.js';
+
+/** What the person can ask for from a post; the page's owner routes each through its Action or host intent. */
+export type SocialPostIntents = Readonly<{
+  draftWithAgent: () => void;
+  editWithAgent: (post: SocialQueuedPost) => void;
+  postNow: (post: SocialQueuedPost) => void;
+  reschedule: (post: SocialQueuedPost) => void;
+  cancel: (post: SocialQueuedPost) => void;
+  relinkFile: (post: SocialQueuedPost) => void;
+  verifyOnProfile: (post: SocialQueuedPost) => void;
+  postTheRest: (post: SocialQueuedPost) => void;
+  openLink: (url: string) => void;
+  replyWithAgent: (reply: SocialReply, post: SocialPublishedPost) => void;
+  renderPublishedReplies?: (post: SocialPublishedPost) => ReactNode;
+  saveScheduled?: (post: SocialQueuedPost, patch: { parts?: readonly SocialPartFacts[]; scheduledAt?: number }) => Promise<boolean>;
+  reconcile?: (post: SocialQueuedPost, resolution: { status: 'failed' } | { status: 'published'; posts: readonly SocialPublishedPostRef[] }) => Promise<boolean>;
+  openSettings: () => void;
+  /** The post's own performance read on open (`published-metrics`); absent, the page shows the facts it was given. */
+  renderPublishedMetrics?: (post: SocialPublishedPost, narrow: boolean) => ReactNode;
+  /** Ask an agent to add Happier Analytics to the site, so the post's visits can be counted. */
+  addAnalytics?: () => void;
+  /** One timed follow-up reply after the post went out (`social-auto-plug-schedule`). */
+  scheduleAutoPlug?: (post: SocialPublishedPost, plug: Readonly<{ text: string; delayMinutes: number }>) => Promise<boolean>;
+  /** Post it again through the evergreen Action, unchanged or reworded by an agent; either asks under Approval settings. */
+  repostEvergreen?: (post: SocialPublishedPost) => void;
+  rewordEvergreen?: (post: SocialPublishedPost) => void;
+}>;
+
+export type SocialNetworkMark = (network: SocialNetwork) => ReactNode;
+
+function OutcomeForm({ post, reconcile }: {
+  post: SocialQueuedPost; reconcile: NonNullable<SocialPostIntents['reconcile']>;
+}) {
+  const t = usePluginTranslation();
+  const attention = post.attention;
+  const known = attention?.kind === 'notConfirmed' ? attention.published ?? [] : [];
+  const [posts, setPosts] = useState<readonly SocialPublishedPostRef[]>(
+    () => post.parts.map((_, index) => known[index] ?? { id: '', url: '' }),
+  );
+  const [busy, setBusy] = useState(false);
+  const settle = async (resolution: Parameters<typeof reconcile>[1]) => {
+    setBusy(true);
+    try { await reconcile(post, resolution); }
+    finally { setBusy(false); }
+  };
+  return <ItemGroup title={t('plugins.social.recovery.title', 'Publication outcome')}
+    description={t('plugins.social.recovery.description', 'Check the network and confirm the original send has stopped. Record the post links if it went out.')}>
+    {posts.map((entry, index) => {
+      if (known[index]) return <Text key={index} value={entry.url} />;
+      const change = (field: 'id' | 'url', value: string) => setPosts(previous =>
+        previous.map((entry, current) => current === index ? { ...entry, [field]: value } : entry));
+      return <Stack key={index} gap="small">
+        <TextField label={t('plugins.social.recovery.id', 'Network post ID for part {part}', { part: index + 1 })}
+          value={entry.id} onChange={value => change('id', value)} autoCapitalize="none" autoCorrect={false} />
+        <TextField label={t('plugins.social.recovery.url', 'Post URL for part {part}', { part: index + 1 })}
+          value={entry.url} onChange={value => change('url', value)} keyboardType="url" />
+      </Stack>;
+    })}
+    <Row gap="small">
+      <Button title={t('plugins.social.recovery.published', 'Mark as published')}
+        disabled={busy || posts.some(({ id, url }) => !id.trim() || !/^https:\/\//u.test(url))}
+        onPress={() => settle({ status: 'published', posts })} />
+      {attention?.kind === 'notConfirmed' && <Button
+        title={t('plugins.social.recovery.failed', 'Mark as failed')} variant="secondary" disabled={busy}
+        onPress={() => settle({ status: 'failed' })} />}
+    </Row>
+  </ItemGroup>;
+}
+
+/** A moved file keeps its approved digest, so the publisher still checks the bytes; its old Artifact copy no longer applies. */
+function relinked(media: SocialMediaFacts, path: string): SocialMediaFacts {
+  const { artifactId: _artifactId, artifactRevision: _artifactRevision, ...rest } = media;
+  return { ...rest, path };
+}
+
+function ScheduledEditForm({ post, mode, onSave }: {
+  post: SocialQueuedPost; mode: 'parts' | 'time';
+  onSave: (patch: { parts?: readonly SocialPartFacts[]; scheduledAt?: number }) => Promise<boolean>;
+}) {
+  const t = usePluginTranslation();
+  const [parts, setParts] = useState(post.parts);
+  const [when, setWhen] = useState(() => toHappierLocalDateTimeDraft(new Date(post.scheduledAt)));
+  const [saving, setSaving] = useState(false);
+  const date = mode === 'time' ? resolveHappierFutureLocalDateTime(when, Date.now()) : null;
+  const needsMediaReview = mode === 'parts' && findUnboundMedia(parts) !== undefined;
+  return <ItemGroup title={mode === 'time' ? t('plugins.social.edit.time', 'Schedule') : t('plugins.social.edit.parts', 'Edit post')}>
+    {mode === 'time' ? <LocalDateTimeField value={when} onChange={setWhen} nowMs={Date.now()} testIDPrefix="social.edit.scheduledAt"
+      labels={{ date: t('plugins.social.edit.date', 'Date'), time: t('plugins.social.edit.clockTime', 'Time'),
+        pastInstant: t('plugins.social.edit.future', 'Choose a future time.') }} /> :
+      parts.map((part, index) => {
+        const change = (next: SocialPartFacts) => setParts(parts => parts.map((part, at) => at === index ? next : part));
+        return <Stack key={index} gap="small">
+          <TextField label={t('plugins.social.edit.text', 'Text for part {part}', { part: index + 1 })} multiline
+            value={part.text} onChange={text => change({ ...part, text })} />
+          {part.media?.map((media, at) => <Row key={at} gap="small" align="center">
+            <Stack grow><TextField label={t('plugins.social.edit.path', 'Attachment {file} workspace path', { file: at + 1 })}
+              value={media.path} autoCapitalize="none" autoCorrect={false}
+              onChange={path => change({ ...part, media: part.media?.map((media, slot) =>
+                slot === at ? relinked(media, path) : media) })} /></Stack>
+            <Button title={t('plugins.social.edit.remove', 'Remove')} variant="plain"
+              onPress={() => change({ ...part, media: part.media?.filter((_, slot) => slot !== at) })} />
+          </Row>)}
+          <Button title={t('plugins.social.edit.add', 'Add attachment')} variant="secondary"
+            onPress={() => change({ ...part, media: [...(part.media ?? []), { path: '' }] })} />
+        </Stack>;
+      })}
+    {needsMediaReview ? <Text tone="secondary" value={t('plugins.social.edit.mediaReview', 'An agent in this project can prepare the attachment for approval.')} /> : null}
+    <Button title={needsMediaReview ? t('plugins.social.edit.reviewWithAgent', 'Review with agent') : t('plugins.social.edit.save', 'Save changes')}
+      disabled={saving || (mode === 'time' ? date === null : parts.some(part => part.media?.some(media => !media.path.trim())))}
+      onPress={async () => {
+        setSaving(true);
+        try { await onSave(date === null ? { parts } : { scheduledAt: date }); }
+        finally { setSaving(false); }
+      }} />
+  </ItemGroup>;
+}
+
+export function fileName(path: string): string {
+  return path.slice(
+    Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1,
+  );
+}
+
+/** The parts as the shared thread preview reads them: the preview, not this page, draws the thread. */
+export function previewParts(
+  parts: readonly SocialPartFacts[],
+): readonly HappierSocialPostPart[] {
+  return parts.map((part) => ({
+    text: part.text,
+    ...(part.media?.length
+      ? {
+          media: part.media.map((media) => ({
+            name: fileName(media.path),
+            kind:
+              media.kind ??
+              (/\.(mp4|mov|webm)$/iu.test(media.path)
+                ? ('video' as const)
+                : ('image' as const)),
+            ...(media.altText === undefined ? {} : { altText: media.altText }),
+          })),
+        }
+      : {}),
+  }));
+}
+
+/** A post exactly as its network shows it: the shared thread preview with the account's own limit and anatomy. */
+export function ThreadPreview(
+  props: Readonly<{
+    account: SocialAccountFacts;
+    parts: readonly SocialPartFacts[];
+    mark: SocialNetworkMark;
+    narrow: boolean;
+    meta?: string;
+  }>,
+): ReactElement {
+  const theme = usePluginTheme();
+  const { constraints } = props.account;
+  const mark = props.mark(props.account.network);
+  const network = previewNetwork(props.account.network);
+  return (
+    <HappierSocialThreadPreview
+      theme={theme}
+      parts={previewParts(props.parts)}
+      narrow={props.narrow}
+      {...(network === undefined ? {} : { network })}
+      testID="social.thread"
+      author={{
+        name: props.account.displayName,
+        handle: props.account.handle,
+        ...(mark ? { mark } : {}),
+      }}
+      {...(props.meta === undefined ? {} : { meta: props.meta })}
+      {...(constraints === undefined
+        ? {}
+        : {
+            length: {
+              max: constraints.maxLength,
+              measure: (text: string) => measureApprovalPostLength(text, constraints.lengthUnit),
+            },
+          })}
+    />
+  );
+}
+
+/**
+ * A queued post: when and where it goes out, anything that needs the person, then the thread exactly as it will go
+ * out (the same preview the Session approval card shows), and the post's verbs pinned at the bottom.
+ */
+export function QueuedPostDetail(
+  props: Readonly<{
+    post: SocialQueuedPost;
+    agentEdit?: ReactNode;
+    clock: SocialClock;
+    intents: SocialPostIntents;
+    mark: SocialNetworkMark;
+    narrow: boolean;
+  }>,
+): ReactElement {
+  const t = usePluginTranslation();
+  const { post, clock, intents } = props;
+  const [editor, setEditor] = useState<'parts' | 'time' | 'outcome' | null>(null);
+  const unconfirmed = post.attention?.kind === 'notConfirmed' ? post.attention : null;
+  const editable = post.attention === null || post.attention.kind === 'missed' || post.attention.kind === 'mediaMissing';
+  const when = whenWords(t, post.scheduledAt, clock);
+  const attention =
+    post.attention === null
+      ? null
+      : attentionWords(
+          t,
+          post.attention,
+          post.scheduledAt,
+          clock,
+          post.account,
+          post.parts.length,
+        );
+  return (
+    <Stack gap="large" testID={`social.post.detail.${post.id}`}>
+      <ItemGroup>
+        <Item
+          title={attention === null ? when : `${attention.word} · ${when}`}
+          titleNumberOfLines={2}
+          subtitle={
+            attention?.reason ??
+            t(
+              'plugins.social.detail.sender',
+              '{machine} sends it; if it is off, the post waits for you.',
+              { machine: post.machineName },
+            )
+          }
+          subtitleNumberOfLines={3}
+          {...(attention === null ? {} : { tone: attention.tone })}
+          accessory={unconfirmed || (intents.saveScheduled && (!editable || post.attention?.kind === 'mediaMissing')) ? undefined : (
+            <Button
+              title={t('plugins.social.action.reschedule', 'Reschedule…')}
+              variant="secondary"
+              size="small"
+              onPress={() => intents.saveScheduled ? setEditor('time') : intents.reschedule(post)}
+              testID="social.detail.reschedule"
+            />
+          )}
+        />
+      </ItemGroup>
+      {post.attention?.kind === 'partial' ? (
+        <ItemGroup
+          title={t('plugins.social.detail.partial', 'Already out')}
+          description={t(
+            'plugins.social.detail.partial.description',
+            'These went out. Post the rest when you are ready; nothing is sent twice.',
+          )}
+          action={
+            <Button
+              title={t('plugins.social.action.postRest', 'Post the rest')}
+              variant="primary"
+              size="small"
+              onPress={() => intents.postTheRest(post)}
+              testID="social.detail.postRest"
+            />
+          }
+        >
+          {post.attention.published.map((published, index) => (
+            <Item
+              key={published.id}
+              identifier
+              title={published.url}
+              subtitle={t(
+                'plugins.social.detail.partial.part',
+                'Post {index}',
+                { index: index + 1 },
+              )}
+              showChevron
+              onPress={() => intents.openLink(published.url)}
+              testID={`social.detail.published.${published.id}`}
+            />
+          ))}
+        </ItemGroup>
+      ) : null}
+      <Stack gap="small">
+        <Heading level={3}>
+          {t('plugins.social.detail.thread', 'Thread')}
+        </Heading>
+        <ThreadPreview
+          account={post.account}
+          parts={post.parts}
+          mark={props.mark}
+          narrow={props.narrow}
+        />
+      </Stack>
+      {editor === 'outcome' && unconfirmed && intents.reconcile ? <OutcomeForm post={post}
+        reconcile={async (post, resolution) => {
+          const saved = await intents.reconcile!(post, resolution);
+          if (saved) setEditor(null);
+          return saved;
+        }} /> : null}
+      {(editor === 'parts' || editor === 'time') && editable && intents.saveScheduled ? <ScheduledEditForm key={editor} post={post} mode={editor}
+        onSave={async patch => { const saved = await intents.saveScheduled!(post, patch); if (saved) setEditor(null); return saved; }} /> : null}
+      {props.agentEdit}
+      {unconfirmed && (unconfirmed.profileUrl || intents.reconcile) ? (
+        <DetailsPaneFooter testID="social.detail.footer">
+          {unconfirmed.profileUrl ? <Button
+            title={t('plugins.social.action.verify', 'Verify on profile')}
+            variant="secondary"
+            onPress={() => intents.verifyOnProfile(post)}
+          /> : null}
+          {intents.reconcile ? <Button title={t('plugins.social.recovery.record', 'Record outcome')}
+            onPress={() => setEditor(editor === 'outcome' ? null : 'outcome')} /> : null}
+        </DetailsPaneFooter>
+      ) : null}
+      {!unconfirmed && <DetailsPaneFooter testID="social.detail.footer">
+        <Row gap="small" align="center">
+          {intents.saveScheduled && editable ? <Button
+            title={post.attention?.kind === 'mediaMissing' ? t('plugins.social.action.relink', 'Relink file…') : t('plugins.social.action.edit', 'Edit post…')}
+            variant="secondary"
+            onPress={() => setEditor('parts')}
+            testID="social.detail.edit"
+          /> : null}
+          {editable ? <Button
+            title={t('plugins.social.action.editWithAgent', 'Edit with an agent')}
+            variant="secondary"
+            onPress={() => intents.editWithAgent(post)}
+            testID="social.detail.editWithAgent"
+          /> : null}
+          {post.attention?.kind !== 'partial' && (
+            <Button
+              title={t('plugins.social.action.postNow', 'Post now')}
+              variant="plain"
+              onPress={() => intents.postNow(post)}
+              testID="social.detail.postNow"
+            />
+          )}
+          <Stack grow />
+          <Button
+            title={t('plugins.social.action.cancelPost', 'Cancel post')}
+            variant="plain"
+            onPress={() => intents.cancel(post)}
+            testID="social.detail.cancel"
+          />
+        </Row>
+      </DetailsPaneFooter>}
+    </Stack>
+  );
+}
+
+/** One reply under a published post: who, what, and one press to answer it with an agent; answered replies step back. */
+export function ReplyRow(
+  props: Readonly<{
+    reply: SocialReply;
+    post: SocialPublishedPost;
+    clock: SocialClock;
+    intents: SocialPostIntents;
+  }>,
+): ReactElement {
+  const t = usePluginTranslation();
+  const { reply } = props;
+  return (
+    <Item
+      icon={<Avatar name={reply.author.name} />}
+      title={reply.author.handle ? `${reply.author.name} ${reply.author.handle}` : reply.author.name}
+      subtitle={reply.text}
+      subtitleNumberOfLines={4}
+      {...(reply.answered ? { tone: 'secondary' as const } : {})}
+      detail={
+        reply.answered
+          ? t('plugins.social.reply.answered', 'You replied')
+          : undefined
+      }
+      accessory={
+        reply.answered ? undefined : (
+          <Button
+            title={t(
+              'plugins.social.action.replyWithAgent',
+              'Reply with agent',
+            )}
+            variant="secondary"
+            size="small"
+            onPress={() => props.intents.replyWithAgent(reply, props.post)}
+            testID={`social.reply.${reply.id}.agent`}
+          />
+        )
+      }
+      accessoryWraps
+      testID={`social.reply.${reply.id}`}
+    />
+  );
+}
+
+/** A published post: four quiet numbers, the thread as it went out, and what came back. */
+export function PublishedPostDetail(
+  props: Readonly<{
+    post: SocialPublishedPost;
+    clock: SocialClock;
+    intents: SocialPostIntents;
+    mark: SocialNetworkMark;
+    narrow: boolean;
+  }>,
+): ReactElement {
+  const t = usePluginTranslation();
+  const { post, clock } = props;
+  const waiting = post.replies.filter((reply) => reply.answered === false).length;
+  const allAnswered = post.replies.every((reply) => reply.answered === true);
+  return (
+    <Stack gap="large" testID={`social.published.detail.${post.id}`}>
+      {props.intents.renderPublishedMetrics ? props.intents.renderPublishedMetrics(post, props.narrow) : (
+        <PerformanceFacts
+          metrics={post.metrics}
+          site={post.site}
+          clock={clock}
+          narrow={props.narrow}
+          {...(props.intents.addAnalytics ? { onAddAnalytics: props.intents.addAnalytics } : {})}
+        />
+      )}
+      <Stack gap="small">
+        <Heading level={3}>
+          {t('plugins.social.detail.thread', 'Thread')}
+        </Heading>
+        <ThreadPreview
+          account={post.account}
+          parts={post.parts}
+          mark={props.mark}
+          narrow={props.narrow}
+          meta={timeWords(post.publishedAt, clock)}
+        />
+      </Stack>
+      {props.intents.renderPublishedReplies ? props.intents.renderPublishedReplies(post) : <ItemGroup
+        surface="none"
+        title={t('plugins.social.detail.replies', 'Replies')}
+        description={
+          post.replies.length === 0
+            ? t('plugins.social.detail.replies.none', 'No replies yet.')
+            : allAnswered
+              ? t(
+                  'plugins.social.detail.replies.allAnswered',
+                  'You answered every reply.',
+                )
+              : waiting === 0
+                ? undefined
+                : t(
+                  'plugins.social.detail.replies.waiting',
+                  '{count} you haven\u2019t answered.',
+                  { count: waiting },
+                )
+        }
+      >
+        {post.replies.map((reply) => (
+          <ReplyRow
+            key={reply.id}
+            reply={reply}
+            post={post}
+            clock={clock}
+            intents={props.intents}
+          />
+        ))}
+      </ItemGroup>}
+      {props.intents.scheduleAutoPlug || props.intents.repostEvergreen ? (
+        <AfterPosted post={post} clock={clock} intents={props.intents} />
+      ) : null}
+    </Stack>
+  );
+}
+
+/** The network's own counts in a fixed order, then any other count it reports, each under its own name. */
+const COUNT_ORDER = ['views', 'impressions', 'likes', 'reposts', 'replies', 'bookmarks'] as const;
+
+function countLabel(t: SocialTranslate, name: string): string {
+  switch (name) {
+    case 'views': return t('plugins.social.metric.views', 'Views');
+    case 'impressions': return t('plugins.social.metric.impressions', 'Impressions');
+    case 'likes': return t('plugins.social.metric.likes', 'Likes');
+    case 'reposts': return t('plugins.social.metric.reposts', 'Reposts');
+    case 'replies': return t('plugins.social.metric.replies', 'Replies');
+    case 'bookmarks': return t('plugins.social.metric.bookmarks', 'Bookmarks');
+    default: return name.slice(0, 1).toUpperCase() + name.slice(1);
+  }
+}
+
+/**
+ * A post's performance: what the network reports beside what Happier Analytics measured on the site, never blended.
+ * A count nobody measured reads "Not measured", never 0; a network that reports nothing says so in one line.
+ */
+export function PerformanceFacts(
+  props: Readonly<{
+    /** `unsupported`: this network shares no per-post numbers; `null`: none were read. */
+    metrics: SocialPostMetrics | 'unsupported' | null;
+    site: SocialSiteAttribution;
+    clock: SocialClock;
+    narrow: boolean;
+    onAddAnalytics?: () => void;
+  }>,
+): ReactElement {
+  const t = usePluginTranslation();
+  const { metrics, site, clock } = props;
+  const notMeasured = t('plugins.social.metric.notMeasured', 'Not measured');
+  const counts = metrics !== null && metrics !== 'unsupported' ? metrics.counts : {};
+  const names = [
+    ...COUNT_ORDER.filter((name) => counts[name] !== undefined),
+    ...Object.keys(counts).filter((name) => !(COUNT_ORDER as readonly string[]).includes(name)),
+  ];
+  const siteDetail = site.status === 'measured'
+    ? t('plugins.social.metric.site.source', 'Happier Analytics')
+    : site.reason === 'analyticsMissing'
+      ? t('plugins.social.metric.site.missing', 'Analytics not connected')
+      : t('plugins.social.metric.site.none', 'No tagged visits yet');
+  const facts = [
+    ...names.map((name) => ({
+      key: name,
+      label: countLabel(t, name),
+      value: compactNumber(counts[name]!, clock.locale),
+    })),
+    {
+      key: 'siteClicks',
+      label: t('plugins.social.metric.siteClicks', 'Site clicks'),
+      value: site.status === 'measured' ? compactNumber(site.siteClicks, clock.locale) : notMeasured,
+      detail: siteDetail,
+      testID: 'social.metric.siteClicks',
+    },
+    {
+      key: 'signUps',
+      label: t('plugins.social.metric.signUps', 'Sign-ups'),
+      value: site.status === 'measured' && site.signUps !== undefined ? compactNumber(site.signUps, clock.locale) : notMeasured,
+      detail: siteDetail,
+      testID: 'social.metric.signUps',
+    },
+  ];
+  return (
+    <Stack gap="small" testID="social.performance">
+      <FactStrip layout="columns" narrow={props.narrow} facts={facts} />
+      {metrics === 'unsupported' ? (
+        <Text variant="meta" tone="secondary"
+          value={t('plugins.social.metric.unsupported', 'This network shares no numbers per post.')} />
+      ) : null}
+      {site.status === 'notMeasured' && site.reason === 'analyticsMissing' ? (
+        <Row gap="small" align="center" testID="social.performance.analyticsMissing">
+          <Stack grow>
+            <Text variant="meta" tone="secondary" value={t('plugins.social.metric.site.missing.reason',
+              'Happier Analytics isn\u2019t on your site, so visits from this post can\u2019t be counted.')} />
+          </Stack>
+          {props.onAddAnalytics ? (
+            <Button title={t('plugins.social.action.addAnalytics', 'Add Analytics with agent')} variant="plain" size="small"
+              onPress={props.onAddAnalytics} testID="social.performance.addAnalytics" />
+          ) : null}
+        </Row>
+      ) : null}
+    </Stack>
+  );
+}
+
+const PLUG_DELAYS = [30, 60, 180] as const;
+
+/**
+ * Rules for this post only, after it went out: one timed follow-up reply, and an evergreen repost. Each runs as an
+ * Automation under the person's Approval settings; nothing here waits on likes or reads the network's insights.
+ */
+function AfterPosted(
+  props: Readonly<{ post: SocialPublishedPost; clock: SocialClock; intents: SocialPostIntents }>,
+): ReactElement {
+  const t = usePluginTranslation();
+  const { post, clock, intents } = props;
+  const [text, setText] = useState('');
+  const [delay, setDelay] = useState<number>(PLUG_DELAYS[0]);
+  const [busy, setBusy] = useState(false);
+  const [scheduled, setScheduled] = useState(false);
+  const open = post.publishedAt + delay * 60_000 > clock.now;
+  const delayLabel = (minutes: number) => minutes < 60
+    ? t('plugins.social.plug.minutes', '{count} min', { count: minutes })
+    : t('plugins.social.plug.hours', '{count} h', { count: minutes / 60 });
+  return (
+    <ItemGroup
+      title={t('plugins.social.after.title', 'After it\u2019s posted')}
+      description={t('plugins.social.after.description',
+        'Rules for this post only. Each runs as an Automation and follows your Approval settings.')}
+      testID="social.after"
+    >
+      {intents.scheduleAutoPlug ? (
+        <Stack gap="small" testID="social.autoPlug">
+          <Item
+            title={t('plugins.social.plug.title', 'Auto-plug')}
+            subtitle={scheduled
+              ? t('plugins.social.plug.scheduled', 'Follow-up scheduled {delay} after it\u2019s posted.', { delay: delayLabel(delay) })
+              : open
+                ? t('plugins.social.plug.description',
+                  'Reply once, {delay} after it\u2019s posted. You approve the reply like the post; likes never trigger it.',
+                  { delay: delayLabel(delay) })
+                : t('plugins.social.plug.elapsed', 'The follow-up time for this post has passed.')}
+            subtitleNumberOfLines={3}
+          />
+          {open && !scheduled ? (
+            <>
+              <Select
+                label={t('plugins.social.plug.delay', 'When')}
+                presentation="segmented"
+                options={PLUG_DELAYS.map((minutes) => ({ value: minutes, label: delayLabel(minutes) }))}
+                value={delay}
+                onChange={(value) => { if (typeof value === 'number') setDelay(value); }}
+                testID="social.autoPlug.delay"
+              />
+              <TextField label={t('plugins.social.plug.text', 'Follow-up reply')} value={text} onChange={setText} multiline
+                testID="social.autoPlug.text" />
+              <Row gap="small">
+                <Button
+                  title={t('plugins.social.plug.schedule', 'Schedule follow-up')}
+                  variant="secondary"
+                  size="small"
+                  disabled={busy || !text.trim()}
+                  onPress={async () => {
+                    setBusy(true);
+                    try { if (await intents.scheduleAutoPlug!(post, { text: text.trim(), delayMinutes: delay })) setScheduled(true); }
+                    finally { setBusy(false); }
+                  }}
+                  testID="social.autoPlug.schedule"
+                />
+              </Row>
+            </>
+          ) : null}
+        </Stack>
+      ) : null}
+      {intents.repostEvergreen ? (
+        <Item
+          title={t('plugins.social.evergreen.title', 'Evergreen')}
+          subtitle={t('plugins.social.evergreen.description',
+            'Post it again later. A reworded repost asks for your approval like any new post; unchanged copy uses the approval it already has.')}
+          subtitleNumberOfLines={4}
+          accessory={(
+            <Row gap="small">
+              {intents.rewordEvergreen ? (
+                <Button title={t('plugins.social.evergreen.reword', 'Reword with agent')} variant="plain" size="small"
+                  onPress={() => intents.rewordEvergreen!(post)} testID="social.evergreen.reword" />
+              ) : null}
+              <Button title={t('plugins.social.evergreen.repost', 'Repost')} variant="secondary" size="small"
+                onPress={() => intents.repostEvergreen!(post)} testID="social.evergreen.repost" />
+            </Row>
+          )}
+          accessoryWraps
+          testID="social.evergreen"
+        />
+      ) : null}
+    </ItemGroup>
+  );
+}

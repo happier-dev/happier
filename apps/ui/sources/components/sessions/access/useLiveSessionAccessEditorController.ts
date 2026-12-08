@@ -1,5 +1,6 @@
 import * as React from 'react';
-import type { PrincipalRefV1, SessionGrantMutationV1 } from '@happier-dev/protocol';
+import type { PrincipalRefV1} from '@happier-dev/protocol/teams/principal';
+import type { SessionGrantMutationV1 } from '@happier-dev/protocol/sessions/access/sessionAccessGrantV1';
 import type {
     RemoveSessionAccessGrantResponseV1,
     SetSessionAccessGrantResponseV1,
@@ -15,6 +16,9 @@ import { useSessionCollaborationAvailability } from '@/hooks/session/useSessionC
 import { createSessionAccessClient, inspectSessionAccessCandidates, SessionAccessApiError, SessionAccessApprovalPendingError } from '@/sync/api/session/sessionAccessApi';
 import { readSessionDataKeyEnvelopeCollectionPage, prepareSessionDataKeyEnvelopesDetached } from '@/sync/api/session/sessionDataKeyEnvelopesApi';
 import { t } from '@/text';
+// The workspace's router: a hosted pane (the Session's Share) navigates through its destination owner.
+import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
+import { presentTeamSignInRequired } from '@/components/teams/entry/teamSignInRequirement';
 import { HappyError } from '@/utils/errors/errors';
 import { projectSessionAccessEditorSnapshot, sessionAccessSubjectKey } from './projectSessionAccessEditorSnapshot';
 import { sessionAccessGrantMutation } from './sessionAccessGrantMutation';
@@ -25,6 +29,7 @@ import {
     reduceSessionAccessEditorState,
     settledEncryptionFromCollection,
     type SessionAccessEncryptionReadOrigin,
+    type SessionAccessEditorState,
     settledEncryptionFromOutcome,
 } from './sessionAccessEditorState';
 import { useSessionAccessDirectory, type SessionAccessDirectoryTeamContext } from './useSessionAccessDirectory';
@@ -39,8 +44,12 @@ import type {
 } from './sessionAccessEditorTypes';
 import { presentSessionAccessFailure, presentSessionAccessReason } from './presentSessionAccessFailure';
 import { useSessionAccessApprovalHold } from './useSessionAccessApprovalHold';
+import { createSessionAccessQuery } from './sessionAccessQuery';
 import { readSessionMetadataLayoutVersion } from '@/sync/engine/sessions/parsePlainSessionPayload';
 import { useShareViewerProfile } from '@/components/sharing/useShareViewerProfile';
+import { useTeamGroupNameProjectionDisplayNames } from '@/hooks/teams/useTeamGroupDisplayNames';
+import { useOpenedPrivateLabels } from '@/sync/ops/privateLabels/useOpenedPrivateLabels';
+import { teamCredentialDisplayNameBinding } from '@/sync/ops/teams/teamCredentialLabels';
 
 /** Mounted exact-scope grant state; acknowledged server rows remain visible until refreshed. */
 export function useLiveSessionAccessEditorController(input: Readonly<{
@@ -51,14 +60,31 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
     /** The card needs grants; recipient and directory details need an open Share panel. */
     detailsDemanded?: boolean;
 }>): SessionAccessEditorController {
+    // Privileged access reads and mutations intentionally fail closed until the exact Home decision settles.
     const availability = useSessionCollaborationAvailability(input.scope.serverId);
     const detailsDemanded = input.detailsDemanded ?? true;
     const detailsDemandedRef = React.useRef(detailsDemanded);
     detailsDemandedRef.current = detailsDemanded;
     const viewerProfile = useShareViewerProfile(input.scope);
     const scopeKey = `${serverAccountScopeKeySuffix(input.scope)}:${input.sessionId}:${availability}`;
+    // Share's route restores the editor and, for a Team row, its directory step.
+    const shareSignInOrigin = React.useCallback((showTeams: boolean) => ({
+        pathname: `/session/${encodeURIComponent(input.sessionId)}/sharing`,
+        search: new URLSearchParams({
+            serverId: input.scope.serverId,
+            ...(showTeams ? { shareDirectory: 'team' } : {}),
+        }).toString(),
+    }), [input.scope.serverId, input.sessionId]);
+    const teamSignInOrigin = React.useMemo(() => shareSignInOrigin(true), [shareSignInOrigin]);
+    // Read at press time: navigation is not an input of the grant requests.
+    const router = useRouter();
+    const routerRef = React.useRef(router);
+    routerRef.current = router;
     const [state, dispatch] = React.useReducer(reduceSessionAccessEditorState,scopeKey,createSessionAccessEditorState);
-    const [query,setQuery] = React.useState('');
+    // The typed search lives in its own store: this controller is hosted above the whole
+    // Collaboration pane, and a key must not re-render it.
+    const [query] = React.useState(createSessionAccessQuery);
+    const setQuery = query.write;
     const [directoryRevision,setDirectoryRevision] = React.useState(0);
     const [pendingContextTeamId, setPendingContextTeamId] = React.useState<string | null | undefined>(undefined);
     const currentScope = React.useRef(scopeKey);
@@ -114,11 +140,20 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
             return snapshot;
         } catch(error) {
             if (!lifetime.current || currentScope.current!==scopeKey || revision!==requestRevision.current) return null;
-            const issue=presentSessionAccessFailure(error);
+            const issue = error instanceof SessionAccessApiError && error.signInTeamId !== undefined
+                ? presentTeamSignInRequired({
+                    code: error.code,
+                    teamId: error.signInTeamId,
+                    serverId: input.scope.serverId,
+                    accepted: [],
+                    origin: () => shareSignInOrigin(false),
+                    navigate: (href) => routerRef.current.push(href as Href),
+                })
+                : presentSessionAccessFailure(error);
             dispatch({type:'failed',scopeKey,issue,denied:(error instanceof HappyError || error instanceof SessionAccessApiError) && (error.status===403 || error.status===404 || error.code==='session_access_forbidden' || error.code==='session_access_session_not_found')});
             return null;
         }
-    },[availability,client,input.scope.accountId,input.scope.serverId,input.sessionId,lifetime,scopeKey]);
+    },[availability,client,input.scope.accountId,input.scope.serverId,input.sessionId,lifetime,scopeKey,shareSignInOrigin]);
     React.useEffect(()=>{
         lifetime.current=true;
         setContextOperation('idle');
@@ -136,13 +171,13 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
         // below stays the only access state owner, and a denial it proves is
         // applied by the ordinary failure path rather than guessed here.
         const unsubscribeAccountChange=subscribeHomeAccountChange((event)=>{
-            if (!areServerProfileIdentifiersEquivalent(event.serverId,input.scope.serverId)) return;
+            if (event.sessionAccessAffects === false || !areServerProfileIdentifiersEquivalent(event.serverId,input.scope.serverId)) return;
             // An absent entity page is a conservative wake and must be honored.
             // A named page refetches this private roster only when it actually
             // names this Session.
             if (event.entityIds&&!event.entityIds.includes(input.sessionId)) return;
             void refresh();
-        });
+        },{reconnect:'refresh'});
         void refresh();
         return ()=>{lifetime.current=false;requestRevision.current++;unsubscribe();unsubscribeAccountChange();};
     },[input.scope.serverId,input.sessionId,lifetime,refresh,scopeKey]);
@@ -371,8 +406,19 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
         if(mutation&&result.changed)prepareEncryptedAccess(undefined,'pass');
     },[lifetime,prepareEncryptedAccess,refresh,scopeKey]);
     const settleFailedMutation=React.useCallback(async(
-        key:string,mutation:SessionGrantMutationV1|null,subject:PrincipalRefV1,issue:SessionAccessUiError,
+        key:string,mutation:SessionGrantMutationV1|null,subject:PrincipalRefV1,failure:SessionAccessUiError,
     )=>{
+        // A removal qualifies the actor's authority, which can come from a different Team than the removed row.
+        // A policy that could not be read also cannot justify sending the person to sign in.
+        const teamId=mutation&&subject.kind!=='account'?subject.teamId:null;
+        const team=teamId?directoryTeamsRef.current.find((candidate)=>candidate.teamId===teamId):undefined;
+        const issue:SessionAccessUiError=teamId&&failure.code==='session_access_authentication_required'
+            ? presentTeamSignInRequired({code:failure.code,teamId,serverId:input.scope.serverId,
+                accepted:team?.authenticationPolicy?.accepted??[],origin:shareSignInOrigin(subject.kind === 'team'),navigate:(href)=>routerRef.current.push(href as Href)})
+            : failure;
+        if(!mutation&&stateRef.current.confirmingRemoval===key){
+            dispatch({type:'confirm',scopeKey,key:null});
+        }
         dispatch({type:'operation',scopeKey,key,operation:issue.retryable
             ? {kind:'error',error:issue,reconcileIntent:mutation?{kind:'set',mutation}:{kind:'remove',subject}}
             : {kind:'error',error:issue}});
@@ -380,7 +426,7 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
         // committed. The authoritative list settles the row only when it proves
         // this exact set/remove intent; a mismatching row keeps the retryable error.
         if(issue.retryable)await refresh();
-    },[refresh,scopeKey]);
+    },[input.scope.serverId,refresh,scopeKey,shareSignInOrigin]);
     const mutate=React.useCallback(async(subject:PrincipalRefV1,mutation:SessionGrantMutationV1|null,adds=false)=>{
         if (!lifetime.current || currentScope.current!==scopeKey) return;
         // One approval at a time, exactly like the Board: an open approval holds the editor.
@@ -482,8 +528,26 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
         });
     }, [approvalHeldRef, client, contextOperation, holdForApproval, input.sessionId, isScopeCurrent, lifetime, refresh, scopeKey]);
     const current=state.scopeKey===scopeKey?state:createSessionAccessEditorState(scopeKey);
+    const groupLabelInputs = React.useMemo(() => current.snapshot?.grants.flatMap(row =>
+        row.principal.kind === 'group' ? [{ id: row.principal.groupId, name: row.principal.name }] : []) ?? [],
+    [current.snapshot]);
+    const openedGroupDisplayNames = useTeamGroupNameProjectionDisplayNames({ scope: input.scope, groups: groupLabelInputs });
+    const credentialLabelRequests = React.useMemo(() => current.snapshot?.visibility === 'complete'
+        ? (current.snapshot.credentialBindingConsequences ?? []).map((consequence) => ({
+            key: consequence.resourceId,
+            binding: teamCredentialDisplayNameBinding(consequence.resourceId),
+            label: consequence.displayName,
+            readPolicy: { kind: 'team-resource' as const },
+        }))
+        : [], [current.snapshot]);
+    const openedCredentialDisplayNames = useOpenedPrivateLabels({
+        scope: input.scope,
+        requests: credentialLabelRequests,
+        enabled: detailsDemanded && availability === 'available',
+    });
     const projection=current.snapshot?projectSessionAccessEditorSnapshot({snapshot:current.snapshot,operations:current.operations,
-        confirmingRemoval:current.confirmingRemoval,viewerAccountId:input.scope.accountId,viewerProfile}):{
+        confirmingRemoval:current.confirmingRemoval,viewerAccountId:input.scope.accountId,viewerProfile,
+        openedCredentialDisplayNames,openedGroupDisplayNames}):{
         owner:null,grants:[],accessMode:'read_only' as const,summary:{label:t('session.access.title'),accessibilityLabel:t('session.access.title'),requiredByTeamPolicy:false},
     };
     // Current grant Teams preserve their admitted display names while the directory
@@ -494,6 +558,7 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
         .map(row=>({teamId:row.grant.kind==='team'?row.grant.teamId:'',name:row.principal.displayName})),[projection.grants]);
     const directory=useSessionAccessDirectory({
         scope:input.scope,sessionId:input.sessionId,availability,contextTeams,
+        teamSignInOrigin,
         operations:current.operations,revision:directoryRevision,enabled:detailsDemanded&&projection.accessMode==='editable',
     });
     const [candidatePolicy, setCandidatePolicy] = React.useState<Readonly<{
@@ -505,7 +570,7 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
     const unavailablePolicyReason: SessionAccessUiReason = {
         code: 'session_access_context_policy_unavailable', message: t('session.access.contextPolicyUnavailable'),
     };
-    const inspectCandidatePolicy = React.useCallback(async (subjects: readonly PrincipalRefV1[], signal?: AbortSignal) => {
+    const inspectCandidatePolicy = React.useCallback(async function inspectPolicy(subjects: readonly PrincipalRefV1[], signal?: AbortSignal) {
         const primaryTeamId = stateRef.current.scopeKey === scopeKey ? stateRef.current.snapshot?.primaryTeamId : undefined;
         if (!primaryTeamId) return null;
         try {
@@ -521,11 +586,20 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
             return { result, reason: null };
         } catch (error) {
             if (!isScopeCurrent() || signal?.aborted) return null;
-            // An older Home has no inspection operation. Do not infer permission from directory policy.
-            const reason = error instanceof SessionAccessApiError && error.status === 403
-                ? presentSessionAccessFailure(error) : {
-                    code: 'session_access_context_policy_unavailable', message: t('session.access.contextPolicyUnavailable'),
-                };
+            const missingInspection = error instanceof SessionAccessApiError && (
+                (error.status === 404 && error.code === 'session_access_request_failed')
+                || error.code === 'session_access_context_policy_unavailable'
+            );
+            const issue = missingInspection ? {
+                code: 'session_access_context_policy_unavailable',
+                message: t('session.access.contextPolicyUnavailable'),
+                retryable: false,
+            } : presentSessionAccessFailure(error);
+            const reason: SessionAccessUiReason = issue.retryable ? {
+                code: issue.code,
+                message: issue.message,
+                action: { label: t('common.retry'), onPress: () => { void inspectPolicy([]); } },
+            } : issue;
             setCandidatePolicy((previous) => previous?.scopeKey === scopeKey && previous.primaryTeamId === primaryTeamId
                 && previous.error?.code === reason.code && previous.error.message === reason.message
                 ? previous : { scopeKey, primaryTeamId, context: null, error: reason });
@@ -540,17 +614,34 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
     }, [current.snapshot, detailsDemanded, directoryRevision, inspectCandidatePolicy, projection.accessMode]);
     const admittedCandidateContext = candidatePolicy?.scopeKey === scopeKey
         && candidatePolicy.primaryTeamId === current.snapshot?.primaryTeamId ? candidatePolicy : null;
+    // A newly committed context renders before its exact candidate-policy read
+    // can settle. Absence is therefore the read's pending state, not evidence of
+    // failure. Candidate additions remain blocked until their own exact inspect;
+    // only a settled failed inspection publishes the unavailable reason.
+    const candidateContext = admittedCandidateContext?.context;
+    const externalSharingReason = candidateContext?.externalSharingReason;
     const contextPolicyReason: SessionAccessUiReason | undefined = !current.snapshot?.primaryTeamId ? undefined
-        : admittedCandidateContext?.error ?? (admittedCandidateContext?.context?.archived ? {
+        : admittedCandidateContext?.error ?? (candidateContext?.archived ? {
             code: 'session_access_external_sharing_disabled',
-            message: t('session.access.contextTeamArchived', { team: admittedCandidateContext.context.name }),
-        } : admittedCandidateContext?.context?.externalSharingReason
-            ? presentSessionAccessReason(admittedCandidateContext.context.externalSharingReason)
-            : admittedCandidateContext ? undefined : unavailablePolicyReason);
+            message: t('session.access.contextTeamArchived', { team: candidateContext.name }),
+        } : candidateContext && externalSharingReason === 'session_access_authentication_required'
+            ? presentTeamSignInRequired({
+                code: externalSharingReason,
+                teamId: candidateContext.teamId,
+                serverId: input.scope.serverId,
+                accepted: [],
+                origin: () => shareSignInOrigin(false),
+                navigate: (href) => routerRef.current.push(href as Href),
+            })
+            : externalSharingReason ? presentSessionAccessReason(externalSharingReason) : undefined);
+    // The picker passes the row's principal ref through to Add. Binding the
+    // preview to that reference gives it the row's lifetime, including search.
+    const [admittedCandidateRows] = React.useState(() => new WeakMap<PrincipalRefV1, SessionAccessEditorState['snapshot']>());
     const resolveCandidateAvailability = React.useCallback(async (
         rows: readonly SessionAccessCandidateRowModel[], signal?: AbortSignal,
     ): Promise<readonly SessionAccessCandidateRowModel[]> => {
-        if (rows.length === 0 || !stateRef.current.snapshot?.primaryTeamId) return rows;
+        const snapshot = stateRef.current.snapshot;
+        if (rows.length === 0 || !snapshot?.primaryTeamId) return rows;
         const inspected = await inspectCandidatePolicy(rows.map((row) => row.principal.ref), signal);
         const result = inspected?.result;
         const decisions = new Map(result?.candidates.map((candidate) => [sessionAccessSubjectKey(candidate.subject), candidate]));
@@ -562,9 +653,13 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
                 : result?.context?.archived ? {
                     code: decision.reason, message: t('session.access.contextTeamArchived', { team: result.context.name }),
                 } : presentSessionAccessReason(decision.reason);
-            return reason ? { ...row, addition: { kind: 'blocked' as const, reason } } : row;
+            if (reason) return { ...row, addition: { kind: 'blocked' as const, reason } };
+            if (row.addition.kind !== 'allowed' || signal?.aborted) return row;
+            const ref: PrincipalRefV1 = { ...row.principal.ref };
+            admittedCandidateRows.set(ref, snapshot);
+            return { ...row, principal: { ...row.principal, ref } };
         });
-    }, [inspectCandidatePolicy]);
+    }, [admittedCandidateRows, inspectCandidatePolicy]);
     const candidateSections = React.useMemo(() => directory.sections.map((section) => ({
         ...section,
         // Known rows have not yet been inspected in this resolver. Its returned page carries each verdict.
@@ -595,7 +690,7 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
             current: currentTeam,
             grants: snapshot.grants.map((row) => row.grant),
             ...(snapshot.visibility === 'complete' && snapshot.credentialBindingConsequences
-                ? { credentialBindings: snapshot.credentialBindingConsequences } : {}),
+                ? { credentialBindings: snapshot.credentialBindingConsequences, openedCredentialDisplayNames } : {}),
         });
         if (consequences.length > 0) {
             setPendingContextTeamId(teamId);
@@ -618,10 +713,11 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
         retryMutation,
         addPrincipal:(subject)=>{void (async () => {
             if (!isScopeCurrent()) return;
-            if (stateRef.current.snapshot?.primaryTeamId) {
+            const snapshot = stateRef.current.snapshot;
+            if (snapshot?.primaryTeamId && admittedCandidateRows.get(subject) !== snapshot) {
                 const inspected = await inspectCandidatePolicy([subject]);
                 const result = inspected?.result;
-                if (!isScopeCurrent()) return;
+                if (!isScopeCurrent() || stateRef.current.snapshot !== snapshot) return;
                 const decision = result?.candidates.find((candidate) => sessionAccessSubjectKey(candidate.subject) === sessionAccessSubjectKey(subject));
                 if (!decision || decision.reason) {
                     const reason = decision?.reason ? presentSessionAccessReason(decision.reason) : inspected?.reason ?? {
@@ -662,7 +758,7 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
         loadMoreRecipients,
         openPendingApproval,
         updateHistoricalLayout,
-    }),[confirmContext,directory,inspectCandidatePolicy,isScopeCurrent,loadMoreRecipients,mutate,openPendingApproval,prepareEncryptedAccess,refresh,retryMutation,scopeKey,setContext,toggleAllRecipients,updateHistoricalLayout]);
+    }),[admittedCandidateRows,confirmContext,directory,inspectCandidatePolicy,isScopeCurrent,loadMoreRecipients,mutate,openPendingApproval,prepareEncryptedAccess,refresh,retryMutation,scopeKey,setContext,toggleAllRecipients,updateHistoricalLayout]);
     // Lane 04's existing projection names every grant principal; the encryption
     // resource deliberately carries no names, roles or avatars.
     const grantedDisplayNameForAccount=React.useCallback((accountId:string)=>{
@@ -755,21 +851,23 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
         current: currentContextPolicyTeam,
         grants: current.snapshot?.grants.map((row) => row.grant) ?? [],
         ...(current.snapshot?.visibility === 'complete' && current.snapshot.credentialBindingConsequences
-            ? { credentialBindings: current.snapshot.credentialBindingConsequences } : {}),
+            ? { credentialBindings: current.snapshot.credentialBindingConsequences, openedCredentialDisplayNames } : {}),
     });
-    return {actions,model:{...projection,revision:directoryRevision,
-        ...(current.snapshot && availability === 'available' ? { context: { primaryTeamId: current.snapshot.primaryTeamId, options: [{ teamId: null, label: t('session.access.private'),
+    return {actions,query,model:{...projection,revision:directoryRevision,
+        ...(current.snapshot && availability === 'available' ? { context: { primaryTeamId: current.snapshot.primaryTeamId, options: [{ teamId: null, label: t('session.access.noPrimaryTeam'),
             ...(contextLockedByTeamPolicy ? { blockedReason: { code: 'session_access_team_policy_required', message: t('session.access.required') } }
                 : currentContextPolicyUnavailable ? { blockedReason: { code: 'session_access_context_policy_unavailable', message: t('session.access.contextPolicyUnavailable') } } : {}) }, ...namedContextTeams, ...currentContextTeam], operation: contextOperation,
-            ...(contextPolicyReason ? { unavailableReason: contextPolicyReason } : {}),
+            // A Team that is no longer a context (archived, or one the person left) is said under the context row,
+            // where it shows without opening the list.
+            ...(contextPolicyReason || currentContextRecoveryAllowed ? { unavailableReason: unavailableContextReason } : {}),
             ...(contextError ? { error: contextError } : {}),
             ...(pendingContextTeamId !== undefined ? { confirmation: {
                 teamId: pendingContextTeamId,
-                label: pendingContextTeam?.name ?? t('session.access.private'),
+                label: pendingContextTeam?.name ?? t('session.access.noPrimaryTeam'),
                 consequences: pendingConsequences,
             } } : {}) } } : {}),
         content:{phase:current.refreshing?(current.snapshot?'refreshing':'initial'):current.issue?'error':current.snapshot?'ready':'initial',hasLastAcknowledgedSnapshot:current.snapshot!==null,...(current.issue?{issue:current.issue}:{})},
-        directory:{query,sections:candidateSections},
+        directory:{sections:candidateSections},
         ...(contextPolicyReason ? { notice: { message: contextPolicyReason.message, reason: contextPolicyReason } } : {}),
         ...(encryption?{encryption}:{}),
         ...(currentPendingApproval?{pendingApproval:currentPendingApproval}:{}),

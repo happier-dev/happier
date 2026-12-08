@@ -10,14 +10,16 @@ import type {
     LocalServicePublicExposureV1,
     LocalServicePublicPreviewSnapshotV1,
 } from '@happier-dev/protocol';
-import { DaemonLocalServicePublicPreviewCopyUrlResponseV1Schema, DaemonLocalServicePublicPreviewCreateResponseV1Schema, DaemonLocalServicePublicPreviewRevokeResponseV1Schema, DaemonLocalServicePublicPreviewStatusResponseV1Schema, LocalServicePublicExposureV1Schema, LocalServicePublicPreviewCreateFailureV1Schema, type LocalServicePublicPreviewCreateFailureReasonV1 } from '@happier-dev/protocol/local/services/public/v1';
-import axios from 'axios';
+import { DaemonLocalServicePublicPreviewCopyUrlResponseV1Schema, DaemonLocalServicePublicPreviewCreateResponseV1Schema, DaemonLocalServicePublicPreviewRevokeResponseV1Schema, DaemonLocalServicePublicPreviewStatusResponseV1Schema, LocalServicePublicExposureV1Schema, LocalServicePublicPolicyV1Schema, LocalServicePublicPreviewSnapshotV1Schema, LocalServicePublicPreviewCreateFailureV1Schema, type LocalServicePublicPreviewCreateFailureReasonV1 } from '@happier-dev/protocol/local/services/public/v1';
+import axios from '@/api/client/credentialAxios';
 import { isDeepStrictEqual } from 'node:util';
+import { z } from 'zod';
 
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
-import { assertLocalServiceCredentialAdmission } from '../credentialAdmission';
+import { assertLocalServiceCredentialAdmission, assertLocalServiceReadCustody } from '../credentialAdmission';
+import { createTemporaryPreviewRoutes, type TemporaryPreviewInput } from './temporaryRoutes';
 
 /** Positive refusal of the create request, never a later status-read failure. */
 export class LocalServicePublicPreviewCreateRefusal extends RpcError {
@@ -28,14 +30,27 @@ export class LocalServicePublicPreviewCreateRefusal extends RpcError {
 }
 
 /** Only the HTTP control boundary interprets HTTP refusals; callers keep the canonical RPC code. */
-function throwPublicPreviewHttpFailure(error: unknown, createRequest = false): never {
+export function throwPublicPreviewHttpFailure(error: unknown, createRequest = false): never {
     if (axios.isAxiosError<unknown>(error)) {
         const status = error.response?.status;
-        if (status === 403 || status === 503) {
+        if (status === 404) {
+            const ended = z.strictObject({
+                error: z.literal('public_preview_not_found'),
+                reasonCode: z.literal('exposure_not_found'),
+            }).safeParse(error.response?.data);
+            if (ended.success) throw new RpcError(ended.data.reasonCode, ended.data.reasonCode);
+        }
+        if (status === 403 || status === 503 || status === 404) {
             const refusal = LocalServicePublicPreviewCreateFailureV1Schema.safeParse(error.response?.data);
             if (refusal.success) {
-                if (createRequest) throw new LocalServicePublicPreviewCreateRefusal(refusal.data.reasonCode, status);
-                throw new RpcError(refusal.data.reasonCode, refusal.data.reasonCode);
+                const reasonCode = refusal.data.reasonCode;
+                // SV-C17: a guest must not learn another Session's or preview's binding.
+                if (reasonCode === 'session_not_authorized' || reasonCode === 'preview_binding_mismatch') {
+                    throw new RpcError('public_preview_denied', RPC_ERROR_CODES.FORBIDDEN);
+                }
+                if (createRequest && status !== 404) throw new LocalServicePublicPreviewCreateRefusal(reasonCode, status);
+                if (reasonCode === 'audit_sink_unavailable') throw new RpcError(reasonCode, reasonCode);
+                throw new RpcError('public_preview_denied', RPC_ERROR_CODES.FORBIDDEN);
             }
         }
         if (status === 401 || status === 403) throw new RpcError('public_preview_denied', RPC_ERROR_CODES.FORBIDDEN);
@@ -58,6 +73,7 @@ export type LocalServicePublicPreviewRoutes = Readonly<{
         request: DaemonLocalServicePublicPreviewCopyUrlRequestV1,
         context?: RpcHandlerContext,
     ): Promise<DaemonLocalServicePublicPreviewCopyUrlResponseV1>;
+    readNativeRoutes?: ReturnType<typeof createTemporaryPreviewRoutes>['readActiveRoutes'];
 }>;
 
 type PublicPreviewHttpTransport = Readonly<{
@@ -77,6 +93,8 @@ export type CreateLocalServicePublicPreviewServerRoutesInput = Readonly<{
     accountId?: string;
     serverBaseUrl?: string;
     http?: PublicPreviewHttpTransport;
+    temporary?: TemporaryPreviewInput;
+    homeEnabled?: () => boolean;
 }>;
 
 function trimTrailingSlash(value: string): string {
@@ -159,80 +177,93 @@ export function createLocalServicePublicPreviewServerRoutes(
     const resolveBaseUrl = () => input.serverBaseUrl ?? resolveServerHttpBaseUrl();
     const assertCredentialAdmission = (machineId: string, context?: RpcHandlerContext) =>
         assertLocalServiceCredentialAdmission({ accountId: input.accountId, machineId, context });
+    const temporary = input.temporary && createTemporaryPreviewRoutes(input.temporary, input.accountId);
+    const homeEnabled = input.homeEnabled ?? (() => true);
+
+    function localSnapshot(request: DaemonLocalServicePublicPreviewStatusRequestV1, context?: RpcHandlerContext): LocalServicePublicPreviewSnapshotV1 {
+        const { machineId, sessionId, previewId } = request;
+        return { v: 1, machineId, ...(sessionId ? { sessionId } : {}), ...(previewId ? { previewId } : {}),
+            generatedAt: (input.temporary?.now ?? Date.now)(), refreshState: 'idle',
+            policy: LocalServicePublicPolicyV1Schema.parse({}), diagnostics: [], exposures: temporary?.getExposures(request, context) ?? [] };
+    }
+
+    async function getHomeStatus(request: DaemonLocalServicePublicPreviewStatusRequestV1, context?: RpcHandlerContext) {
+        // Status-only disabled reads have no Home exposure data to fetch.
+        if (!homeEnabled()) return undefined;
+        const response = await http.post(endpoint(resolveBaseUrl(), '/v1/local-services/public/status'), request, { headers })
+            .catch((error: unknown) => throwPublicPreviewHttpFailure(error));
+        const snapshot = DaemonLocalServicePublicPreviewStatusResponseV1Schema.parse(response.data).snapshot;
+        await assertLocalServiceReadCustody({ accountId: input.accountId, machineId: request.machineId, context });
+        assertStatusSnapshotBinding(snapshot, request);
+        return snapshot;
+    }
 
     async function getStatus(
         request: DaemonLocalServicePublicPreviewStatusRequestV1,
         context?: RpcHandlerContext,
     ): Promise<LocalServicePublicPreviewSnapshotV1> {
-        await assertCredentialAdmission(request.machineId, context);
-        const response = await http.post(
-            endpoint(resolveBaseUrl(), '/v1/local-services/public/status'),
-            request,
-            { headers },
-        ).catch((error: unknown) => throwPublicPreviewHttpFailure(error));
-        const snapshot = DaemonLocalServicePublicPreviewStatusResponseV1Schema.parse(response.data).snapshot;
-        await assertCredentialAdmission(request.machineId, context);
-        assertStatusSnapshotBinding(snapshot, request);
-        return snapshot;
+        const requesterOnly = await assertLocalServiceReadCustody({ accountId: input.accountId, machineId: request.machineId, context });
+        if (!temporary || request.machineId !== input.temporary?.machineId) {
+            const home = requesterOnly ? undefined : await getHomeStatus(request, context);
+            if (!home) throw new RpcError('public_preview_disabled', 'public_preview_disabled');
+            return home;
+        }
+        const [home, offers] = await Promise.all([
+            requesterOnly || request.exposureId && temporary.has(request.exposureId) ? undefined : getHomeStatus(request, context),
+            request.exposureId ? undefined : temporary.getOffers(context?.signal),
+        ]);
+        const local = localSnapshot(request, context);
+        return home ? { ...home, exposures: [...home.exposures, ...local.exposures], ...(offers ? { temporaryOffers: offers } : {}) }
+            : { ...local, ...(offers ? { temporaryOffers: offers } : {}) };
     }
 
     return {
         getStatus,
+        ...(temporary ? { readNativeRoutes: temporary.readActiveRoutes } : {}),
         async createExposure(request, context) {
+            if (request.temporaryProvider) {
+                if (!temporary) throw new RpcError('public_preview_disabled', 'public_preview_disabled');
+                const exposure = await temporary.create({ ...request, temporaryProvider: request.temporaryProvider }, context);
+                return DaemonLocalServicePublicPreviewCreateResponseV1Schema.parse({ protocolVersion: 1, exposure });
+            }
             await assertCredentialAdmission(request.machineId, context);
             const response = await http.post(
                 endpoint(resolveBaseUrl(), '/v1/local-services/public'),
-                {
-                    machineId: request.machineId,
-                    sessionId: request.sessionId,
-                    ...(request.serviceTarget ? { serviceTarget: request.serviceTarget } : {}),
-                    previewId: request.previewId,
-                    mode: request.mode,
-                    ttlMs: request.ttlMs,
-                    ...(request.rateLimitProfileId ? { rateLimitProfileId: request.rateLimitProfileId } : {}),
-                    ...(request.confirmation ? { confirmation: request.confirmation } : {}),
-                },
+                request,
                 { headers },
             ).catch((error: unknown) => throwPublicPreviewHttpFailure(error, true));
-            const rawExposure = typeof response.data === 'object' && response.data !== null
-                ? (response.data as { exposure?: unknown }).exposure
-                : undefined;
-            const exposure = LocalServicePublicExposureV1Schema.parse(rawExposure);
+            const payload = z.object({ exposure: LocalServicePublicExposureV1Schema,
+                snapshot: z.optional(z.unknown()) }).parse(response.data);
+            const { exposure } = payload;
             assertExposureBinding(exposure, request);
-            const snapshot = await getStatus({
-                machineId: request.machineId,
-                sessionId: request.sessionId,
-                ...(request.serviceTarget ? { serviceTarget: request.serviceTarget } : {}),
-                previewId: request.previewId,
-            }, context);
+            // The minted link is the result. Optional snapshot context must not turn a
+            // successful create into a failure that encourages minting a second link.
+            const parsedSnapshot = LocalServicePublicPreviewSnapshotV1Schema.safeParse(payload.snapshot);
+            const snapshot = parsedSnapshot.success && snapshotMatchesStatusRequest(parsedSnapshot.data, request)
+                ? parsedSnapshot.data : undefined;
             return DaemonLocalServicePublicPreviewCreateResponseV1Schema.parse({
                 protocolVersion: 1,
                 exposure,
-                snapshot,
+                ...(snapshot ? { snapshot } : {}),
             });
         },
         async revokeExposure(request, context) {
+            if (temporary?.has(request.exposureId)) {
+                await assertLocalServiceReadCustody({ accountId: input.accountId, machineId: request.machineId, context });
+                const revokedAt = await temporary.revoke(request, context);
+                return DaemonLocalServicePublicPreviewRevokeResponseV1Schema.parse({ protocolVersion: 1,
+                    exposureId: request.exposureId, revokedAt, snapshot: localSnapshot(request, context) });
+            }
             await assertCredentialAdmission(request.machineId, context);
-            await http.delete(
+            const response = await http.delete(
                 endpoint(resolveBaseUrl(), `/v1/local-services/public/${encodeURIComponent(request.exposureId)}`),
                 {
                     headers,
-                    data: {
-                        machineId: request.machineId,
-                        sessionId: request.sessionId,
-                        ...(request.serviceTarget ? { serviceTarget: request.serviceTarget } : {}),
-                        previewId: request.previewId,
-                        exposureId: request.exposureId,
-                    },
+                    data: request,
                 },
             ).catch((error: unknown) => throwPublicPreviewHttpFailure(error));
-            const snapshot = await getStatus({
-                machineId: request.machineId,
-                sessionId: request.sessionId,
-                ...(request.serviceTarget ? { serviceTarget: request.serviceTarget } : {}),
-                previewId: request.previewId,
-                exposureId: request.exposureId,
-            }, context);
+            const { snapshot } = z.object({ snapshot: LocalServicePublicPreviewSnapshotV1Schema }).parse(response.data);
+            assertStatusSnapshotBinding(snapshot, request);
             const exposure = findBoundExposure(snapshot, request);
             if (!exposure || exposure.state !== 'revoked' || typeof exposure.revokedAt !== 'number') {
                 throw new Error('local_services_public_preview_revoke_not_confirmed');
@@ -245,13 +276,7 @@ export function createLocalServicePublicPreviewServerRoutes(
             });
         },
         async copyUrl(request, context) {
-            const snapshot = await getStatus({
-                machineId: request.machineId,
-                sessionId: request.sessionId,
-                ...(request.serviceTarget ? { serviceTarget: request.serviceTarget } : {}),
-                previewId: request.previewId,
-                exposureId: request.exposureId,
-            }, context);
+            const snapshot = await getStatus(request, context);
             const exposure = findBoundExposure(snapshot, request);
             if (!exposure || !isExposureSafeToCopy(snapshot, exposure)) {
                 throw new Error('local_services_public_preview_exposure_unavailable');

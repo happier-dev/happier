@@ -7,12 +7,10 @@ import Animated, {
     withTiming,
     type WithTimingConfig,
 } from 'react-native-reanimated';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { SegmentedTabBar, type SegmentedTab } from '@/components/ui/navigation/SegmentedTabBar';
-import { Text } from '@/components/ui/text/Text';
-import { Typography } from '@/constants/Typography';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import type {
     BrowserDiagnosticFamilyProjection,
@@ -25,10 +23,12 @@ import { selectBrowserDiagnosticsForView, useBrowserDiagnosticsDaemonSnapshot } 
 import { browserViewKey } from '@happier-dev/protocol/browser/view/key';
 import type { StoreApi } from 'zustand/vanilla';
 import { t } from '@/text';
+import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 
 import { BROWSER_DRAWER_MAX_HEIGHT_FRACTION } from '../browserChromeDensity';
 import { BrowserDiagnosticsPanel } from './BrowserDiagnosticsPanel';
-import { Icon } from '@/components/ui/icons/Icon';
+import type { BrowserDiagnosticsAvailability } from '@/sync/domains/browser/adapters/capabilities';
+import { BrowserDiagnosticsRequestDetailSourceContext, type BrowserDiagnosticsRequestDetailSource } from './BrowserNetworkRequestExtras';
 import type {
     BrowserDiagnosticsInteractionControls,
     BrowserDiagnosticsInteractionSurface,
@@ -139,8 +139,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         alignItems: 'center',
         gap: theme.space.s8,
         paddingHorizontal: theme.space.s12,
-        paddingTop: theme.space.s4,
-        paddingBottom: theme.space.s8,
+        paddingBottom: theme.space.s6,
     },
     grabberSlot: {
         alignItems: 'center',
@@ -156,22 +155,12 @@ const stylesheet = StyleSheet.create((theme) => ({
     grabberActive: {
         backgroundColor: theme.colors.text.secondary,
     },
-    titleColumn: {
+    sectionScroll: {
         flex: 1,
         minWidth: 0,
-        gap: theme.space.s2,
-    },
-    title: {
-        ...Typography.variant('label', 'semiBold'),
-        color: theme.colors.text.primary,
-    },
-    sectionBar: {
-        borderTopWidth: 1,
-        borderTopColor: theme.colors.border.default,
     },
     sectionBarContent: {
-        paddingHorizontal: theme.space.s12,
-        paddingVertical: theme.space.s6,
+        alignItems: 'center',
     },
     bodyClip: {
         flexShrink: 1,
@@ -233,6 +222,7 @@ function BrowserDiagnosticsDrawerBody(props: Readonly<{
     diagnostics: BrowserDiagnosticsPanelProjection;
     state?: BrowserDiagnosticsUiStore;
     eventSource?: DiagnosticsEventSource;
+    diagnosticsAvailability?: BrowserDiagnosticsAvailability;
     daemonSnapshot?: UseBrowserDiagnosticsDaemonSnapshotInput;
     section: SectionKey | null;
     interaction?: BrowserDiagnosticsInteractionControls;
@@ -246,21 +236,40 @@ function BrowserDiagnosticsDrawerBody(props: Readonly<{
         : null, [props.eventSource, props.state, viewKey]);
     const view = React.useSyncExternalStore(props.eventSource?.subscribe ?? noSubscribe, readView, readView);
     const diagnostics = React.useMemo(() => {
-        const projection = props.diagnostics.sourceKind === 'browserDiagnostics' && (props.eventSource || props.state)
-            ? selectBrowserDiagnosticsForView({ viewsByKey: view && viewKey ? { [viewKey]: view } : {} }, props.diagnostics)
+        const storedProjection = props.diagnostics.sourceKind === 'browserDiagnostics' && (props.eventSource || props.state)
+            ? selectBrowserDiagnosticsForView({ viewsByKey: view && viewKey ? { [viewKey]: view } : {} }, {
+                browserSessionId: props.diagnostics.browserSessionId,
+                viewId: props.diagnostics.viewId,
+                ...(props.section && props.section !== PREVIEW_PROXY_SECTION ? { consumedFamilies: [props.section] } : {}),
+            })
             : props.diagnostics;
+        const projection = storedProjection.sourceKind === 'browserDiagnostics' && props.diagnosticsAvailability?.status === 'unavailable'
+            ? { ...storedProjection, status: 'unavailable' as const, reasonCode: props.diagnosticsAvailability.reasonCode }
+            : storedProjection;
         return projection.sourceKind === 'browserDiagnostics' && props.section && props.section !== PREVIEW_PROXY_SECTION
             ? projectionForSection(projection, props.section)
             : projection;
-    }, [props.diagnostics, props.eventSource, props.state, props.section, view, viewKey]);
-    return <BrowserDiagnosticsPanel diagnostics={diagnostics} interaction={props.interaction}
-        interactionSurface={props.interactionSurface} testID={props.testID} />;
+    }, [props.diagnostics, props.eventSource, props.state, props.section, props.diagnosticsAvailability, view, viewKey]);
+    const daemonView = props.daemonSnapshot?.view ?? null;
+    const daemonMachineId = props.daemonSnapshot?.machineId;
+    const daemonServerId = props.daemonSnapshot?.serverId;
+    const daemonEnabled = props.daemonSnapshot?.enabled;
+    const requestDetailSource = React.useMemo<BrowserDiagnosticsRequestDetailSource | null>(() => (daemonView
+        ? { view: daemonView, machineId: daemonMachineId, serverId: daemonServerId, enabled: daemonEnabled }
+        : null), [daemonEnabled, daemonMachineId, daemonServerId, daemonView]);
+    return (
+        <BrowserDiagnosticsRequestDetailSourceContext.Provider value={requestDetailSource}>
+            <BrowserDiagnosticsPanel diagnostics={diagnostics} interaction={props.interaction}
+                interactionSurface={props.interactionSurface} testID={props.testID} />
+        </BrowserDiagnosticsRequestDetailSourceContext.Provider>
+    );
 }
 
 export function BrowserDiagnosticsDrawer(props: Readonly<{
     diagnostics: BrowserDiagnosticsPanelProjection;
     state?: BrowserDiagnosticsUiStore;
     eventSource?: DiagnosticsEventSource;
+    diagnosticsAvailability?: BrowserDiagnosticsAvailability;
     daemonSnapshot?: UseBrowserDiagnosticsDaemonSnapshotInput;
     /**
      * A second diagnostics source (the preview proxy). Rendered as an extra SECTION of this drawer,
@@ -279,7 +288,6 @@ export function BrowserDiagnosticsDrawer(props: Readonly<{
 }>): React.ReactElement | null {
     const testID = props.testID ?? 'browser-diagnostics-drawer';
     const bodyTestID = `${testID}-body`;
-    const { theme } = useUnistyles();
     const reducedMotion = useReducedMotionPreference();
 
     const expandedHeight = React.useMemo(() => {
@@ -433,9 +441,20 @@ export function BrowserDiagnosticsDrawer(props: Readonly<{
         ? props.interaction
         : undefined;
 
-    React.useImperativeHandle(props.handleRef, () => ({ open: () => setDrawerState('expanded') }), []);
-
     const bodyVisible = drawerState !== 'closed';
+    const collapseDrawer = () => setDrawerState('collapsed');
+    const expandDrawer = () => setDrawerState('expanded');
+    const commands = useCurrentUiContextLocalCommands([
+        { key: 'open', title: t('browserShell.devtools.title'), invoke: () => setDrawerState('expanded') },
+        ...(bodyVisible ? [
+            { key: 'close', title: t('browserShell.devtools.close'), invoke: () => setDrawerState('closed') },
+            drawerState === 'expanded'
+                ? { key: 'collapse', title: t('browserShell.devtools.collapse'), invoke: collapseDrawer }
+                : { key: 'expand', title: t('browserShell.devtools.expand'), invoke: expandDrawer },
+            ...sections.map(section => ({ key: `section:${section}`, title: sectionLabel(section), invoke: () => setActiveSection(section) })),
+        ] : []),
+    ], { contextKey: persistenceKey, unbound: 'local' });
+    React.useImperativeHandle(props.handleRef, () => ({ open: () => { void commands.invoke('open'); } }), [commands]);
     const tabs = React.useMemo<readonly SegmentedTab<SectionKey>[]>(
         () => sections.map((section) => ({ id: section, label: sectionLabel(section) })),
         [sections],
@@ -457,84 +476,78 @@ export function BrowserDiagnosticsDrawer(props: Readonly<{
                             style={[stylesheet.grabber, dragging ? stylesheet.grabberActive : null]}
                         />
                     </View>
-                    <View style={stylesheet.handleRow}>
-                        <Icon name="bug" size={16} color={theme.colors.text.secondary} />
-                        <View style={stylesheet.titleColumn}>
-                            <Text style={stylesheet.title}>{t('browserShell.devtools.title')}</Text>
-                        </View>
-                        <>
-                            {drawerState === 'expanded' ? (
-                                <IconButton
-                                    testID={`${testID}-collapse`}
-                                    iconName="caret-down"
-                                    accessibilityLabel={t('browserShell.devtools.collapse')}
-                                    tooltip={t('browserShell.devtools.collapse')}
-                                    size={30}
-                                    interactiveTargetGapPx={8}
-                                    iconSize={16}
-                                    onPress={() => setDrawerState('collapsed')}
-                                />
-                            ) : (
-                                <IconButton
-                                    testID={`${testID}-expand`}
-                                    iconName="caret-up"
-                                    accessibilityLabel={t('browserShell.devtools.expand')}
-                                    tooltip={t('browserShell.devtools.expand')}
-                                    size={30}
-                                    interactiveTargetGapPx={8}
-                                    iconSize={16}
-                                    onPress={() => setDrawerState('expanded')}
-                                />
-                            )}
-                            <IconButton
-                                testID={`${testID}-close`}
-                                iconName="x"
-                                accessibilityLabel={t('browserShell.devtools.close')}
-                                tooltip={t('browserShell.devtools.close')}
-                                size={30}
-                                interactiveTargetGapPx={8}
-                                iconSize={16}
-                                onPress={() => setDrawerState('closed')}
-                            />
-                        </>
-                    </View>
                 </View>
-
-                {bodyVisible && activeSection !== null && tabs.length > 0 ? (
-                    <View style={stylesheet.sectionBar}>
-                        {/*
-                          * The canonical tab bar, not eight hand-rolled `role="tab"` Pressables in a
-                          * plain View. It brings the `tablist` container the old markup never had,
-                          * arrow-key roving focus, the sliding thumb and WCAG 2.5.8 sizing — all of
-                          * which already existed one import away.
-                          */}
+                {/*
+                  * One row: the sections (⋯ → Diagnostics already named the drawer, so it carries no
+                  * title of its own) and the drawer's two controls. The canonical tab bar brings the
+                  * tablist, roving focus, the sliding thumb and target sizing.
+                  */}
+                <View style={stylesheet.handleRow}>
+                    {activeSection !== null && tabs.length > 0 ? (
                         <ScrollView
                             testID={`${testID}-sections`}
                             horizontal
                             showsHorizontalScrollIndicator={false}
+                            style={stylesheet.sectionScroll}
                             contentContainerStyle={stylesheet.sectionBarContent}
                         >
                             <SegmentedTabBar<SectionKey>
                                 testIDPrefix={`${testID}-tab`}
                                 tabs={tabs}
                                 activeTabId={activeSection}
-                                onSelectTab={setActiveSection}
+                                onSelectTab={section => { void commands.invoke(`section:${section}`); }}
                                 compact
                                 segmentSizing="content"
                                 accessibilityLabel={t('browserShell.devtools.title')}
                             />
                         </ScrollView>
-                    </View>
-                ) : null}
+                    ) : (
+                        <View style={stylesheet.sectionScroll} />
+                    )}
+                    {drawerState === 'expanded' ? (
+                        <IconButton
+                            testID={`${testID}-collapse`}
+                            iconName="caret-down"
+                            accessibilityLabel={t('browserShell.devtools.collapse')}
+                            tooltip={t('browserShell.devtools.collapse')}
+                            size={30}
+                            interactiveTargetGapPx={8}
+                            iconSize={16}
+                            onPress={collapseDrawer}
+                        />
+                    ) : (
+                        <IconButton
+                            testID={`${testID}-expand`}
+                            iconName="caret-up"
+                            accessibilityLabel={t('browserShell.devtools.expand')}
+                            tooltip={t('browserShell.devtools.expand')}
+                            size={30}
+                            interactiveTargetGapPx={8}
+                            iconSize={16}
+                            onPress={expandDrawer}
+                        />
+                    )}
+                    <IconButton
+                        testID={`${testID}-close`}
+                        iconName="x"
+                        accessibilityLabel={t('browserShell.devtools.close')}
+                        tooltip={t('browserShell.devtools.close')}
+                        size={30}
+                        interactiveTargetGapPx={8}
+                        iconSize={16}
+                        onPress={() => { void commands.invoke('close'); }}
+                    />
+                </View>
             </View>
 
             {bodyVisible ? (
                 <Animated.View testID={`${testID}-body-clip`} style={[stylesheet.bodyClip, bodyAnimatedStyle]}>
-                    <ScrollView style={stylesheet.bodyScroll} showsVerticalScrollIndicator={false}>
+                    <ScrollView style={stylesheet.bodyScroll}>
                         <BrowserDiagnosticsDrawerBody
                             diagnostics={bodyDiagnostics}
                             state={showingSupplemental ? undefined : props.state}
                             eventSource={showingSupplemental ? undefined : props.eventSource}
+                            diagnosticsAvailability={showingSupplemental ? undefined : props.diagnosticsAvailability}
                             daemonSnapshot={props.daemonSnapshot}
                             section={activeSection}
                             interaction={bodyInteraction}

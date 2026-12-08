@@ -2,6 +2,10 @@ import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import renderer, { act } from 'react-test-renderer';
 import { flushHookEffects, renderScreen } from '@/dev/testkit';
+import { getStateFromPath } from '@react-navigation/core';
+import { getRoutes } from 'expo-router/build/getRoutes';
+import { getReactNavigationConfig } from 'expo-router/build/getReactNavigationConfig';
+import type { RequireContext } from 'expo-router/build/types';
 
 
 type ReactActEnvironmentGlobal = typeof globalThis & {
@@ -150,10 +154,6 @@ vi.mock('@expo/vector-icons', () => {
     };
 });
 
-vi.mock('@/components/navigation/Header', () => {
-    return { createHeader: () => null };
-});
-
 vi.mock('@/onboarding/showcase', () => ({
     OnboardingShowcaseAutoShowMount: () => null,
     useOnboardingShowcaseState: () => ({
@@ -294,6 +294,7 @@ vi.mock('expo-router', async () => {
     return {
         ...expoRouterMock.module,
         Stack,
+        Slot: () => React.createElement('DesktopPresenterRoute'),
     };
 });
 
@@ -308,14 +309,9 @@ vi.mock('@/auth/context/AuthContext', () => {
     };
 });
 
-vi.mock('@/sync/domains/state/storage', async () => {
-    const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
-    return createStorageModuleStub({
-        useProfile: () => ({
-            linkedProviders: [],
-            username: null,
-        }),
-        useLocalSettings: () => ({}),
+vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
+    const { createStorageModuleMock } = await import('@/dev/testkit/mocks/storage');
+    return createStorageModuleMock({ importOriginal, overrides: {
         useEndpointConnectivity: () => ({
             status: endpointConnectivityStatus,
             reason: null,
@@ -326,7 +322,7 @@ vi.mock('@/sync/domains/state/storage', async () => {
             lastErrorMessage: null,
         }),
         useSyncError: () => syncErrorState,
-    } as any);
+    } });
 });
 
 vi.mock('@/auth/routing/authRouting', () => {
@@ -352,12 +348,18 @@ vi.mock('@/utils/platform/platform', () => {
     return { isRunningOnMac: () => false };
 });
 
-vi.mock('@/utils/platform/desktopHost', () => ({
-    isDesktopHost: () => tauriDesktopState.value,
-    desktopHostKind: () => tauriDesktopState.value ? 'tauri' : null,
-    invokeDesktopHost: (...args: any[]) => invokeDesktopHostSpy(...args),
-    listenDesktopHostEvent: vi.fn(async () => () => {}),
-}));
+vi.mock('@/utils/platform/desktopHost', async (importOriginal) => {
+    const { createDesktopHostModuleMock } = await import('@/dev/testkit/mocks/desktopHost');
+    return createDesktopHostModuleMock({
+        importOriginal,
+        overrides: {
+            isDesktopHost: () => tauriDesktopState.value,
+            desktopHostKind: () => tauriDesktopState.value ? 'tauri' : null,
+            invokeDesktopHost: invokeDesktopHostSpy,
+            listenDesktopHostEvent: vi.fn(async () => () => {}),
+        },
+    });
+});
 
 // Import once under the unavailable-native-module scenario. Resetting the whole graph after
 // each case forks the live root/testkit singletons while these component references survive.
@@ -400,6 +402,25 @@ afterEach(() => {
 });
 
 describe('RootLayout hooks order', () => {
+    it('renders the presenter route without Home navigation or phone chrome', async () => {
+        pathname = '/desktop/activity-overlay';
+        segments = ['(app)', 'desktop', 'activity-overlay'];
+        const internals = { invoke: invokeDesktopHostSpy };
+        vi.stubGlobal('__TAURI_INTERNALS__', internals);
+        vi.stubGlobal('window', { location: { href: `http://tauri.localhost${pathname}` }, __TAURI_INTERNALS__: internals });
+        tauriDesktopState.value = true;
+        stubFeatureFetch();
+
+        const screen = await renderScreen(React.createElement(RootLayout));
+        try {
+            expect(screen.findByType('DesktopPresenterRoute' as never)).toBeTruthy();
+            expect(screen.tree.root.findAllByType('MobileBottomChromeHost' as never)).toHaveLength(0);
+            expect(stackNavigatorScreenOptionsHistory).toHaveLength(0);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('does not throw when redirecting after a non-redirect render', async () => {
         stubFeatureFetch();
 
@@ -424,7 +445,7 @@ describe('RootLayout hooks order', () => {
         }
     }, 60_000);
 
-    it('renders a redirect instead of a blank tree for unauthenticated protected routes', async () => {
+    it('redirects an unauthenticated protected Settings route to Home with its sign-in destination', async () => {
         stubFeatureFetch();
 
         isAuthenticated = false;
@@ -437,7 +458,11 @@ describe('RootLayout hooks order', () => {
             tree = screen.tree;
 
             const redirect = screen.findByType('Redirect' as never);
-            expect(redirect.props.href).toBe('/');
+            const home = new URL(redirect.props.href, 'https://app.example.test');
+            expect(home.pathname).toBe('/');
+            expect(JSON.parse(home.searchParams.get('onboardingDestination')!)).toEqual([
+                '/settings/account', 'server-active', false, null,
+            ]);
         } finally {
             if (tree) {
                 act(() => {
@@ -449,6 +474,45 @@ describe('RootLayout hooks order', () => {
 });
 
 describe('RootLayout stack options', () => {
+    it('registers every declared Project page with its own header', async () => {
+        stubFeatureFetch();
+        const { PROJECT_PAGES } = await import('@/components/workspaceCockpit/project/projectCockpitState');
+        const screen = await renderScreen(React.createElement(RootLayout));
+        const screens = screen.tree.root.findAllByType('StackScreen');
+        for (const page of PROJECT_PAGES) {
+            const name = `projects/[workspaceRefId]/${page}`;
+            const matches = screens.filter(node => node.props.name === name);
+            expect(matches, name).toHaveLength(1);
+            expect(matches[0]?.props.options, name).toMatchObject({ headerShown: false });
+        }
+    });
+
+    it('keeps Home behind a directly linked New modal without duplicating Home on a root load', async () => {
+        const layout = await nativeUnavailableRootLayoutImport;
+        const screen = { default: () => null };
+        // Metro is the external module boundary; Expo still discovers and projects the real layout export.
+        const modules: Record<string, object> = {
+            './_layout.tsx': screen,
+            './(app)/_layout.tsx': layout,
+            './(app)/index.tsx': screen,
+            './(app)/new/index.tsx': screen,
+        };
+        const context = Object.assign((id: string) => modules[id], {
+            keys: () => Object.keys(modules),
+            resolve: (id: string) => id,
+            id: 'app-layout-link-state',
+        }) as RequireContext;
+        const routes = getRoutes(context, { skipGenerated: true, importMode: 'sync' });
+        const app = routes?.children.find(route => route.route === '(app)');
+        expect(app).toBeDefined();
+        const config = getReactNavigationConfig(app ?? null, true);
+        const state = getStateFromPath('/new?draftId=owned-draft', config);
+        expect(state?.routes.map(route => route.name)).toEqual(['index', 'new/index']);
+        expect(state?.index).toBe(1);
+        expect(state?.routes[1]?.params).toMatchObject({ draftId: 'owned-draft' });
+        expect(getStateFromPath('/', config)?.routes.map(route => route.name)).toEqual(['index']);
+    });
+
     it('keeps root stack screen options stable across unchanged renders', async () => {
         stubFeatureFetch();
 
@@ -675,6 +739,10 @@ describe('RootLayout public capability entry routes', () => {
         // exact entry leaf is a public destination.
         const teamSessions = screens.find((node) => node.props?.name === 'teams/[teamId]/sessions');
         expect(teamSessions?.props?.options?.headerShown).not.toBe(false);
+
+        const teamSetup = screens.find((node) => node.props?.name === 'teams/[teamId]/setup');
+        expect(teamSetup).toBeDefined();
+        expect(teamSetup?.props?.options?.headerShown).not.toBe(false);
     }, 60_000);
 });
 
@@ -750,7 +818,7 @@ describe('RootLayout auth recovery route hold', () => {
         expect(router.replace).not.toHaveBeenCalledWith('/');
     }, 60_000);
 
-    it('still redirects an unauthenticated base session route to home when no auth recovery signal is active', async () => {
+    it('retains the base Session as the sign-in destination when auth recovery is inactive', async () => {
         stubFeatureFetch();
         isAuthenticated = false;
         segments = ['(app)', 'session', '[id]'];
@@ -762,7 +830,11 @@ describe('RootLayout auth recovery route hold', () => {
         const screen = await renderScreen(React.createElement(RootLayout));
 
         const redirect = screen.findByType('Redirect' as never);
-        expect(redirect.props.href).toBe('/');
+        const home = new URL(redirect.props.href, 'https://app.example.test');
+        expect(home.pathname).toBe('/');
+        expect(JSON.parse(home.searchParams.get('onboardingDestination')!)).toEqual([
+            '/session/s1', 'server-active', false, null,
+        ]);
     }, 60_000);
 
     it('normalizes a nested stale-auth session route back to the base session route', async () => {

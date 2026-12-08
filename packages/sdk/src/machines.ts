@@ -42,8 +42,13 @@ export function parseMachineListResponse(value: unknown): readonly HappierMachin
 }
 
 export type MachineProtectedActionMaterialResolution =
-  /** Not a restricted Runner: the released Account-material sealing applies. */
-  | Readonly<{ kind: 'account' }>
+  /**
+   * Not a restricted Runner: the released Account-material sealing applies.
+   * `cacheable` is true only when the target resolved to an explicit, active,
+   * non-shared persistent Machine row owned by this Account (never for unlisted
+   * targets that may later receive a sharing grant).
+   */
+  | Readonly<{ kind: 'account'; cacheable?: boolean }>
   | Readonly<{ kind: 'runner'; material: ProtectedActionMaterial }>
   | Readonly<{ kind: 'machine'; material: ProtectedActionMaterial }>
   | Readonly<{ kind: 'plain' }>
@@ -117,7 +122,13 @@ export function resolveMachineProtectedActionMaterial(params: Readonly<{
       && row.access.custodian.accountId !== params.accountId;
     // Resource mode, not actor/custodian equality, decides a Plain invocation.
     // Older rows without an access projection retain released Account sealing.
-    if (!shared && row.access?.resourceMode !== 'plain') return { kind: 'account' };
+    if (!shared && row.access?.resourceMode !== 'plain') {
+      const cacheable = target.kind === 'machine'
+        && row.kind === 'persistent'
+        && row.revokedAt === null
+        && row.replacedByMachineId === null;
+      return cacheable ? { kind: 'account', cacheable: true } : { kind: 'account' };
+    }
     if (row.access?.accessState !== 'ready'
       || !row.installationId || row.revokedAt !== null || row.replacedByMachineId !== null) {
       return { kind: 'unavailable' };

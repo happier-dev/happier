@@ -1,4 +1,7 @@
-import { router, usePathname } from 'expo-router';
+import { router, Slot } from 'expo-router';
+import { readCurrentRouteAddress, useCurrentRoutePathname } from '@/components/appShell/workspace/currentRouteLocation';
+import { isHomeInventoryDemandOnlyDestination } from '@/components/appShell/workspace/workspaceRoutes';
+import { useLaunchUsable } from '@/boot/launchCurtain';
 import { WorkspaceRootStack as Stack } from '@/components/appShell/workspace/WorkspaceRootStack';
 import type { ExtendedStackNavigationOptions } from 'expo-router/build/layouts/StackClient';
 import { getFocusedRouteNameFromRoute, type ParamListBase, type RouteProp } from '@react-navigation/native';
@@ -11,19 +14,19 @@ import { createAppStackScreenOptions, useAppStackUsesCustomHeader } from '@/comp
 import { useAuth } from '@/auth/context/AuthContext';
 import { isTerminalConnectWebPathname } from '@/utils/path/terminalConnectUrl';
 import { useRootStackRouteOptions } from '@/components/navigation/root/useRootStackRouteOptions';
-import { isDesktopOverlayWindowContext } from '@/desktop/window/isDesktopOverlayWindowContext';
+import { resolveDesktopWindowContext } from '@/desktop/window/isDesktopAuxiliaryWindowContext';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { AppHeaderCloseButton } from '@/components/navigation/AppHeaderCloseButton';
 import { DefaultBackButton } from '@/components/navigation/Header';
 import { NavigationTitleChromeProvider } from '@/components/ui/layout/PageHeader';
 import { useAppShellColumn } from '@/components/navigation/shell/appRail/appShellColumnContext';
-import { MobileBottomChromeHost } from '@/components/navigation/mobile/chrome/MobileBottomChromeHost';
-import { tryRenderWebPortal } from '@/components/ui/popover/portal';
+import { MobileBottomChromePortal } from '@/components/navigation/mobile/chrome/MobileBottomChromePortal';
 import { AuthenticatedAppRuntimeMounts } from '@/components/appShell/runtime/AuthenticatedAppRuntimeMounts';
+import { PresentationNoticeHost } from '@/components/sessions/presentation/PresentationNoticeHost';
 import { DesktopMainWindowRuntimes } from '@/desktop/DesktopMainWindowRuntimes';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
-import { useSetting } from '@/sync/domains/state/storage';
+import { useAccountInventoryDemand, useSetting } from '@/sync/domains/state/storage';
 import {
     isNewSessionFloatingComposerPresentation,
     resolveNewSessionRoutePresentation,
@@ -31,11 +34,17 @@ import {
 } from '@/components/sessions/new/navigation/newSessionPresentation';
 import { RootLayoutNavigationEffects } from '@/components/navigation/root/RootLayoutNavigationEffects';
 import { renderRootLayoutRedirectGate } from '@/components/navigation/root/RootLayoutRedirectGate';
-import { useOnboardingJourneySessionActive } from '@/components/onboarding/tour/state/journeySession';
 import { VoiceAnnouncer } from '@/components/voice/surface/VoiceAnnouncer';
-import { ActivityPersonalSessionMembershipProvider } from '@/activity/source/activityPersonalSessionMembership';
 import { buildUniversalSearchRouteScreenOptions } from '@/components/appShell/search/universalSearchRouteScreenOptions';
 import { buildSessionRouteScreenOptions } from '@/components/navigation/sessionRouteScreenOptions';
+import { NavigatorSafeAreaBleed } from '@/components/navigation/safeArea/HorizontalSafeArea';
+import { renderAppStackScreen } from '@/components/navigation/appStackScreenLayout';
+import { ROOT_STACK_ANCHOR } from '@/components/navigation/root/rootStackAnchor';
+import { withSessionsFallbackBack } from '@/components/navigation/root/sessionsFallbackBack';
+import { PROJECT_PAGE_ROUTE_NAMES } from '@/components/workspaceCockpit/project/projectPages';
+
+// Direct modal links need a presenting Home screen, including when linking rebuilds the stack.
+export const unstable_settings = { anchor: ROOT_STACK_ANCHOR.routeName };
 
 type StackScreenOptions = ExtendedStackNavigationOptions;
 type ModalRouteNavigation = Readonly<{
@@ -62,52 +71,40 @@ const sessionRouteScreenOptions = ({ route }: { route: RouteProp<ParamListBase, 
 );
 
 /**
- * Keeps authenticated runtimes outside the full-viewport onboarding journey and
- * preserves the desktop-overlay/terminal-connect route exclusions.
+ * Preserves the desktop-overlay/terminal-connect route exclusions for authenticated runtimes.
  *
  * Keeping these subscriptions in this leaf prevents their updates from reaching
  * the Stack subtree.
  */
 function AuthenticatedAppRuntimeMountsGate({
-    isDesktopOverlayWindow,
+    windowRole,
     isAuthenticated,
     isDesktopShell,
 }: Readonly<{
-    isDesktopOverlayWindow: boolean;
+    windowRole: ReturnType<typeof resolveDesktopWindowContext>['role'];
     isAuthenticated: boolean;
     isDesktopShell: boolean;
 }>): React.ReactElement | null {
-    const pathname = usePathname();
-    const onboardingJourneyActive = useOnboardingJourneySessionActive();
-    if (onboardingJourneyActive) return null;
-
-    if (isDesktopOverlayWindow || isTerminalConnectWebPathname(pathname)) {
+    const pathname = useCurrentRoutePathname();
+    const launchUsable = useLaunchUsable();
+    const needsLegacyInventoryAdmission = Platform.OS === 'web' && windowRole === 'primary' && isAuthenticated
+        && launchUsable && !isTerminalConnectWebPathname(pathname)
+        && !isHomeInventoryDemandOnlyDestination(readCurrentRouteAddress()?.pathname ?? pathname);
+    // Leaving independent Settings opens the existing fallback for destinations that rely on it.
+    useAccountInventoryDemand(['sessions', 'machines', 'projectRows'], needsLegacyInventoryAdmission);
+    if (windowRole === 'presenter' || isTerminalConnectWebPathname(pathname)) {
         return null;
     }
 
     return (
-        <AuthenticatedAppRuntimeMounts
-            isAuthenticated={isAuthenticated}
-            isDesktopShell={isDesktopShell}
-        />
+        <>
+            {windowRole === 'primary' ? <AuthenticatedAppRuntimeMounts
+                isAuthenticated={isAuthenticated}
+                isDesktopShell={isDesktopShell}
+            /> : null}
+            {isAuthenticated ? <PresentationNoticeHost /> : null}
+        </>
     );
-}
-
-function MobileBottomChromeMountGate(props: Readonly<{
-    newSessionRendersFloatingComposer: boolean;
-}>): React.ReactElement | null {
-    const onboardingJourneyActive = useOnboardingJourneySessionActive();
-    if (onboardingJourneyActive) return null;
-    // The retained navigator is hidden while the workspace owns the visible session.
-    // Keep its single bottom-chrome host visible and in the same React registry.
-    const chrome = <MobileBottomChromeHost newSessionRendersFloatingComposer={props.newSessionRendersFloatingComposer} />;
-    return <>{tryRenderWebPortal({
-        shouldPortalWeb: Platform.OS === 'web',
-        portalTargetOnWeb: 'body',
-        modalPortalTarget: null,
-        getBoundaryDomElement: () => null,
-        content: chrome,
-    }) ?? chrome}</>;
 }
 
 const RootLayoutShell = React.memo(function RootLayoutShell(): React.ReactElement {
@@ -115,7 +112,7 @@ const RootLayoutShell = React.memo(function RootLayoutShell(): React.ReactElemen
     const isAuthenticated = auth.isAuthenticated;
     const { theme } = useUnistyles();
     const preferredLanguage = getPreferredLanguage();
-    const isDesktopOverlayWindow = isDesktopOverlayWindowContext();
+    const windowContext = resolveDesktopWindowContext();
     const isDesktopShell = isDesktopHost();
     const newSessionPresentationMode = useSetting('newSessionPresentationModeV1');
     // `/new` renders either the bare composer (simple) or the profile wizard, and the two want
@@ -129,29 +126,24 @@ const RootLayoutShell = React.memo(function RootLayoutShell(): React.ReactElemen
         variant: newSessionVariant,
         platformOs: Platform.OS,
     });
-    const stackContentStyle = React.useMemo(
-        () => ({
-            backgroundColor: isDesktopOverlayWindow ? 'transparent' : theme.colors.surface.base,
-        }),
-        [isDesktopOverlayWindow, theme.colors.surface.base],
-    );
+
 
     // Use custom header on Android and Mac Catalyst, native header on iOS (non-Catalyst)
     const shouldUseCustomHeader = useAppStackUsesCustomHeader();
     const appShellPresent = useAppShellColumn().present;
     const rootStackScreenOptions = React.useMemo(() => createAppStackScreenOptions({
-        contentStyle: stackContentStyle,
         headerBackTitle: t('common.back'),
         shouldUseCustomHeader,
         theme,
     }), [
         shouldUseCustomHeader,
-        stackContentStyle,
         preferredLanguage,
         theme.colors.chrome.header.background,
         theme.colors.chrome.header.foreground,
+        theme.colors.surface.base,
     ]);
     const rootStackRouteOptions = useRootStackRouteOptions();
+    const accountHomesScreenOptions = React.useMemo(() => withSessionsFallbackBack(rootStackRouteOptions['homes/index'], 'account-homes-back'), [rootStackRouteOptions]);
     const workflowEditorScreenOptions = React.useCallback(() => ({
         ...rootStackRouteOptions['workflows/[id]/index'],
         // Desktop workflow pages own Back when their column is collapsed.
@@ -225,28 +217,17 @@ const RootLayoutShell = React.memo(function RootLayoutShell(): React.ReactElemen
     }), [preferredLanguage]);
 
     return (
-            <ActivityPersonalSessionMembershipProvider enabled={isAuthenticated}>
+            <>
             {/*
-              * The one automatic Voice announcer for the whole app (§5.4a). It sits
-              * OUTSIDE `AuthenticatedAppRuntimeMountsGate` on purpose: that gate returns
-              * null while the onboarding journey is active, and the journey still renders
-              * a Voice surface — mounting inside it would make onboarding silent on every
-              * platform. Horizon, the orb and the composer planet expose labels and states
-              * only; two live regions do not coalesce.
+              * The one automatic Voice announcer for the whole app (§5.4a). Horizon, the orb
+              * and the composer planet expose labels and states only; two live regions do
+              * not coalesce.
               */}
-            {/*
-              * The one automatic Voice announcer for the whole app (§5.4a). It sits
-              * OUTSIDE `AuthenticatedAppRuntimeMountsGate` on purpose: that gate returns
-              * null while the onboarding journey is active, and the journey still renders
-              * a Voice surface — mounting inside it would make onboarding silent on every
-              * platform. Horizon, the orb and the composer planet expose labels and states
-              * only; two live regions do not coalesce.
-              */}
-            <VoiceAnnouncer />
+            {windowContext.role === 'primary' ? <VoiceAnnouncer /> : null}
             {/* The main window's tray and Quit handoff, outside the onboarding gate (R13C-F3). */}
-            {isDesktopShell && !isDesktopOverlayWindow ? <DesktopMainWindowRuntimes /> : null}
+            {isDesktopShell && windowContext.role === 'primary' ? <DesktopMainWindowRuntimes /> : null}
             <AuthenticatedAppRuntimeMountsGate
-                isDesktopOverlayWindow={isDesktopOverlayWindow}
+                windowRole={windowContext.role}
                 isAuthenticated={isAuthenticated}
                 isDesktopShell={isDesktopShell}
             />
@@ -257,7 +238,8 @@ const RootLayoutShell = React.memo(function RootLayoutShell(): React.ReactElemen
               * carries the title. Settings re-provides its own value.
               */}
             <NavigationTitleChromeProvider showsTitle={!appShellPresent}>
-            <Stack screenOptions={rootStackScreenOptions} layout={renderRootLayoutRedirectGate}>
+            <NavigatorSafeAreaBleed>
+            <Stack screenOptions={rootStackScreenOptions} layout={renderRootLayoutRedirectGate} screenLayout={renderAppStackScreen}>
                 <Stack.Screen
                     name="index"
                     options={rootStackRouteOptions['index']}
@@ -279,6 +261,10 @@ const RootLayoutShell = React.memo(function RootLayoutShell(): React.ReactElemen
                     options={rootStackRouteOptions['discussions/new']}
                 />
                 <Stack.Screen
+                    name="discussions/storage"
+                    options={rootStackRouteOptions['discussions/storage']}
+                />
+                <Stack.Screen
                     name="discussions/[discussionId]"
                     options={rootStackRouteOptions['discussions/[discussionId]']}
                 />
@@ -289,6 +275,10 @@ const RootLayoutShell = React.memo(function RootLayoutShell(): React.ReactElemen
                 <Stack.Screen
                     name="oauth/mcp/callback"
                     options={rootStackRouteOptions['oauth/mcp/callback']}
+                />
+                <Stack.Screen
+                    name="oauth/connected-account/callback"
+                    options={rootStackRouteOptions['oauth/connected-account/callback']}
                 />
                 {/* All tabs (phone): a full page over the session, reached by pulling the session title down. */}
                 <Stack.Screen
@@ -321,6 +311,18 @@ const RootLayoutShell = React.memo(function RootLayoutShell(): React.ReactElemen
                 />
                 <Stack.Screen
                     name="desktop/activity-overlay"
+                    options={rootStackRouteOptions['desktop/activity-overlay']}
+                />
+                <Stack.Screen
+                    name="desktop/capture"
+                    options={rootStackRouteOptions['desktop/activity-overlay']}
+                />
+                <Stack.Screen
+                    name="desktop/capture-selection"
+                    options={rootStackRouteOptions['desktop/activity-overlay']}
+                />
+                <Stack.Screen
+                    name="desktop/opening"
                     options={rootStackRouteOptions['desktop/activity-overlay']}
                 />
                 <Stack.Screen
@@ -387,6 +389,10 @@ const RootLayoutShell = React.memo(function RootLayoutShell(): React.ReactElemen
                     name="projects/index"
                     options={rootStackRouteOptions['projects/index']}
                 />
+                {/* Bar destinations a phone can pin from More: declared so their tab options apply. */}
+                <Stack.Screen name="projects/deployments" options={rootStackRouteOptions['projects/deployments']} />
+                <Stack.Screen name="machines/index" options={rootStackRouteOptions['machines/index']} />
+                <Stack.Screen name="monitoring/index" options={rootStackRouteOptions['monitoring/index']} />
                 <Stack.Screen
                     name="projects/[workspaceRefId]/index"
                     options={rootStackRouteOptions['projects/[workspaceRefId]/index']}
@@ -394,13 +400,8 @@ const RootLayoutShell = React.memo(function RootLayoutShell(): React.ReactElemen
 
 
 
-                <Stack.Screen name="projects/[workspaceRefId]/overview" options={rootStackRouteOptions['projects/[workspaceRefId]/overview']} />
-                <Stack.Screen name="projects/[workspaceRefId]/code" options={rootStackRouteOptions['projects/[workspaceRefId]/code']} />
-                <Stack.Screen name="projects/[workspaceRefId]/changes" options={rootStackRouteOptions['projects/[workspaceRefId]/changes']} />
-                <Stack.Screen name="projects/[workspaceRefId]/scripts" options={rootStackRouteOptions['projects/[workspaceRefId]/scripts']} />
-                <Stack.Screen name="projects/[workspaceRefId]/services" options={rootStackRouteOptions['projects/[workspaceRefId]/services']} />
-                <Stack.Screen name="projects/[workspaceRefId]/context" options={rootStackRouteOptions['projects/[workspaceRefId]/context']} />
-                <Stack.Screen name="projects/[workspaceRefId]/memory" options={rootStackRouteOptions['projects/[workspaceRefId]/memory']} />
+                {PROJECT_PAGE_ROUTE_NAMES.map(name => <Stack.Screen key={name} name={name} options={rootStackRouteOptions[name]} />)}
+                <Stack.Screen name="deployments/[projectSourceId]" options={rootStackRouteOptions['deployments/[projectSourceId]']} />
                 {/*
                   * `session/[id]` has its own `_layout` (a Slot), so this is the stack's only screen for
                   * every Session route (no `session/[id]/…` entry here would name a stack child). The
@@ -423,6 +424,10 @@ const RootLayoutShell = React.memo(function RootLayoutShell(): React.ReactElemen
                     name="teams/[teamId]/sessions"
                     options={rootStackRouteOptions['teams/[teamId]/sessions']}
                 />
+                <Stack.Screen
+                    name="teams/[teamId]/setup"
+                    options={rootStackRouteOptions['teams/[teamId]/setup']}
+                />
                 {/*
                  * The two public Team entries. Both are opened from a link by
                  * somebody who may have no Home Account yet, so they take the
@@ -436,6 +441,14 @@ const RootLayoutShell = React.memo(function RootLayoutShell(): React.ReactElemen
                 <Stack.Screen
                     name="join/[token]"
                     options={rootStackRouteOptions['join/[token]']}
+                />
+                <Stack.Screen
+                    name="account"
+                    options={rootStackRouteOptions.account}
+                />
+                <Stack.Screen
+                    name="projects/setup"
+                    options={rootStackRouteOptions['projects/setup']}
                 />
                 <Stack.Screen
                     name="terminal/connect"
@@ -500,18 +513,8 @@ const RootLayoutShell = React.memo(function RootLayoutShell(): React.ReactElemen
                 />
                 <Stack.Screen
                     name="homes/index"
-                    options={({ navigation }) => ({
-                        ...rootStackRouteOptions['homes/index'],
-                        // Opened from the Sessions header's Home line; phone web reports no stack `back`,
-                        // so the page names its own way back (lab `xacct-P1`), falling back to Sessions.
-                        headerLeft: ({ tintColor }: { tintColor?: string }) => (
-                            <DefaultBackButton
-                                testID="account-homes-back"
-                                tintColor={tintColor}
-                                onPress={() => safeRouterBack({ router, navigation, fallbackHref: '/' })}
-                            />
-                        ),
-                    })}
+                    // Opened from the Sessions header's Home line (lab `xacct-P1`).
+                    options={accountHomesScreenOptions}
                 />
                 <Stack.Screen
                     name="artifacts/index"
@@ -525,6 +528,7 @@ const RootLayoutShell = React.memo(function RootLayoutShell(): React.ReactElemen
                     name="artifacts/new"
                     options={rootStackRouteOptions['artifacts/new']}
                 />
+                <Stack.Screen name="bot-template" options={rootStackRouteOptions['bot-template']} />
                 <Stack.Screen
                     name="artifacts/edit/[id]"
                     options={rootStackRouteOptions['artifacts/edit/[id]']}
@@ -565,6 +569,10 @@ const RootLayoutShell = React.memo(function RootLayoutShell(): React.ReactElemen
                     name="new/pick/secret-requirement"
                     options={rootStackRouteOptions['new/pick/secret-requirement']}
                 />
+                <Stack.Screen name="new/pick/preview-machine" options={rootStackRouteOptions['new/pick/preview-machine']} />
+                <Stack.Screen name="new/pick/secret" options={rootStackRouteOptions['new/pick/secret']} />
+                <Stack.Screen name="new/pick/resume" options={rootStackRouteOptions['new/pick/resume']} />
+                <Stack.Screen name="new/pick/resume-browse" options={rootStackRouteOptions['new/pick/resume-browse']} />
                 <Stack.Screen
                     name="new/index"
                     options={({ navigation }) => {
@@ -616,13 +624,18 @@ const RootLayoutShell = React.memo(function RootLayoutShell(): React.ReactElemen
                     options={rootStackRouteOptions['zen/view']}
                 />
             </Stack>
+            </NavigatorSafeAreaBleed>
             </NavigationTitleChromeProvider>
-            <MobileBottomChromeMountGate newSessionRendersFloatingComposer={newSessionRendersFloatingComposer} />
-            </ActivityPersonalSessionMembershipProvider>
+            <MobileBottomChromePortal site="route" />
+            </>
     );
 });
 
 export default function RootLayout(): React.ReactElement {
+    if (resolveDesktopWindowContext().role === 'presenter') {
+        return <Slot />;
+    }
+
     // Composition root: subscribes to nothing that changes per navigation, so the
     // `<RootLayoutShell />` element reference stays stable and its Stack subtree is not
     // re-rendered when the route changes. Navigation/auth side effects live in the null-rendering

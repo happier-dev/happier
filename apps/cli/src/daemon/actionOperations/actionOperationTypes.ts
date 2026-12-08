@@ -1,11 +1,54 @@
 import type {
   ActionOperationDeclarationV1,
-  ActionOperationDomainRefV1,
+  ActionExecuteResult,
+  ActionExecutorContext,
   ActionOperationSnapshotV1,
 } from '@happier-dev/protocol/actions';
-import type { ActionOperationObservationV1 } from '@happier-dev/protocol/actions/operations/v1';
 import type { ProjectSetupConsentFailureDetailsV1 } from '@happier-dev/protocol/actions/projectActionFamily';
-import type { ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { z } from 'zod/mini';
+import { ActionApprovalRequestCreatedResultSchema, ActionExecuteResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionActorV1Schema } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { ActionOperationDomainRefV1Schema, ActionOperationObservationV1Schema,
+  ActionOperationProgressPhaseV1Schema, ActionOperationProgressStepV1Schema } from '@happier-dev/protocol/actions/operations/v1';
+import type { RpcHandlerContext } from '@/api/rpc/types';
+import type { ExternalSessionOperationAccountAdmission } from '@/session/actions/externalSessions/operationRecordStore';
+
+/** Actual guest continuation outcome, retained privately with its acquisition invocation. */
+export type ManagedCreationContinuationResult = ActionExecuteResult;
+
+export type HostActionOperationExecute = (context: Readonly<{
+  actionRequestId?: string;
+  resumeActionRequest?: true;
+  signal: AbortSignal;
+  /** Earlier compatible invocation selected by this host's operation owner. */
+  earlierActiveResult?: Promise<ActionExecuteResult>;
+  requesterWorkAttributionV1?: import('@happier-dev/protocol/machines/requesterWorkAttributionV1').RequesterWorkAttributionV1;
+  operationProgress: Readonly<{ update: (update: ActionOperationProgressUpdate) => void }>;
+  operationOwnerUpdate: Readonly<{ update: (update: ActionOperationOwnerUpdate) => void }>;
+  operationAcceptance?: import('@happier-dev/protocol').ActionExecutorContext['operationAcceptance'];
+  operationCancellation?: ActionOperationCancellation;
+  operationReview?: ActionOperationReviewContinuation;
+  restartUserServices?: RegisterSetupUserServiceRestart;
+  settleManagedNativeOperation?: import('@/machines/managed/managedIntentReconciler').ManagedMachineOperationSettlementContext['settleManagedNativeOperation'];
+}>) => Promise<ActionExecuteResult>;
+
+/** Native Setup registers its last effect. The receipt owner controls its dispatch and settlement. */
+export type SetupRestartJournalAccess = 'readable' | 'denied';
+export type RegisterSetupUserServiceRestart = (restart: () => Promise<'applied' | 'not_applied' | 'outcome_unknown'>,
+  journalAccess?: SetupRestartJournalAccess) => void;
+
+/** Host-only authority captured from the currently admitted cancellation request. */
+export type ActionOperationCancellationContext = Readonly<Partial<Pick<RpcHandlerContext,
+  'signal' | 'machineAdmission' | 'verifyMachineAdmissionCurrent' | 'requesterSessionBootstrap'
+  | 'callerInputAuthorization' | 'originalActionEnvelope' | 'callerAuthority' | 'callerInputConstraints'>> & {
+  assertCurrent(): Promise<void>;
+  /** Daemon-private capture of this external-operation request, never transported. */
+  externalSessionOperationAdmission?: ExternalSessionOperationAccountAdmission;
+}>;
+
+export type ActionOperationCancellation = Readonly<{
+  onRequest(listener: (context?: ActionOperationCancellationContext) => void | Promise<void>): () => void;
+}>;
 
 /** Retained setup-review continuation; the original invocation owns review and re-entry. */
 export type ActionOperationSetupDecision = Readonly<{ reviewedEffectDigest: string; skipForInvocation: boolean }>;
@@ -18,6 +61,12 @@ export type ActionOperationReviewContinuation = Readonly<{
 }>;
 
 export type ActionOperationScope = ActionOperationSnapshotV1['scope'];
+/** Private native-invocation custody, never a public receipt or grant. */
+export type DeploymentTokenOperationOrigin = Readonly<{
+  serverIdentityId: string;
+  credentialId: string;
+  environmentId: string;
+}>;
 export type ActionOperationQueryScope = Readonly<{
   accountId: string;
   machineId: string;
@@ -31,34 +80,34 @@ export type ResolvedTrackedAction = Readonly<{
   operationReentry?: import('@happier-dev/protocol/actions/operations/v1').ActionOperationReentryPolicyV1;
 }>;
 
-export type ActionOperationProgressUpdate = Readonly<{
-  label?: string;
-  phase?: string;
-  queueAhead?: number;
-  current?: number;
-  total?: number;
-  approval?: ActionApprovalRequestCreatedResult;
-}>;
+/** Exact existing host-sink updates; private remote continuations consume this owner. */
+export const ActionOperationProgressUpdateSchema = z.strictObject({ label: z.optional(z.string()),
+  phase: z.optional(ActionOperationProgressPhaseV1Schema), queueAhead: z.optional(z.number()),
+  current: z.optional(z.number()), total: z.optional(z.number()), steps: z.optional(z.readonly(z.array(ActionOperationProgressStepV1Schema))), approval: z.optional(ActionApprovalRequestCreatedResultSchema) });
+export type ActionOperationProgressUpdate = Readonly<z.infer<typeof ActionOperationProgressUpdateSchema>>;
 
-export type ActionOperationOwnerUpdate = Readonly<{
-  state?: 'running';
-  progress?: ActionOperationProgressUpdate;
-  domainRef?: ActionOperationDomainRefV1;
-  observation?: ActionOperationObservationV1 | null;
-}>;
+export const ActionOperationOwnerUpdateSchema = z.strictObject({ actor: z.optional(z.nullable(ActionActorV1Schema)),
+  state: z.optional(z.literal('running')), cancellation: z.optional(z.enum(['supported', 'unsupported'])),
+  outcome: z.optional(ActionExecuteResultSchema), progress: z.optional(ActionOperationProgressUpdateSchema),
+  domainRef: z.optional(ActionOperationDomainRefV1Schema), observation: z.optional(z.nullable(ActionOperationObservationV1Schema)),
+  /** The owner's prepared operand when it differs from the admitted intent (a Move's SOURCE setup review). */
+  preparedInput: z.optional(z.unknown()) });
+export type ActionOperationOwnerUpdate = Readonly<
+  Parameters<NonNullable<ActionExecutorContext['operationOwnerUpdate']>['update']>[0] & { preparedInput?: unknown }
+>;
 
 /** A projection of a lifecycle already owned by another domain. No runner or AbortController is created. */
 export interface ActionOperationDomainOwner {
   readonly actionIds: readonly string[];
   list(scope: ActionOperationQueryScope): Promise<readonly import('@happier-dev/protocol/actions').ActionOperationSnapshotV1[]>;
   get(scope: ActionOperationQueryScope, operationId: string): Promise<import('@happier-dev/protocol/actions').ActionOperationSnapshotV1 | null>;
-  cancel(scope: ActionOperationQueryScope, operationId: string): Promise<import('@happier-dev/protocol/actions').ActionOperationCancelV1Response | null>;
+  cancel(scope: ActionOperationQueryScope, operationId: string, context?: ActionOperationCancellationContext): Promise<import('@happier-dev/protocol/actions').ActionOperationCancelV1Response | null>;
   refreshSetupReview?(scope: ActionOperationQueryScope, operationId: string): Promise<void>;
   decideSetupReview?(scope: ActionOperationQueryScope, operationId: string,
     workspace: import('@happier-dev/protocol/workspaces/workspaceRefV1').WorkspaceAddressV1,
     phase: 'setup' | 'teardown', decision: ActionOperationSetupDecision): Promise<ActionOperationSnapshotV1 | null>;
   waitForTerminal?(scope: ActionOperationQueryScope, operationId: string, signal?: AbortSignal,
-    options?: Readonly<{ includeSetupReview?: true }>): Promise<ActionOperationSnapshotV1 | null>;
+    options?: Readonly<{ includeSetupReview?: true; includeManagedPrompt?: true; sinceRevision?: number }>): Promise<ActionOperationSnapshotV1 | null>;
   subscribe(input: Readonly<{
     resolveScope(): Promise<ActionOperationQueryScope | null>;
     publishSnapshot(snapshot: import('@happier-dev/protocol/actions').ActionOperationSnapshotV1): void;

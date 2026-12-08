@@ -1,3 +1,14 @@
+import { buildVoiceConversationBirthMetadataV1 } from '@happier-dev/protocol/voice/voiceConversationBirthV1';
+import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { EXTERNAL_ACTION_RESOLVED_TARGET_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
+import { decodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { HomeSessionDefaultsProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
+import { admitSessionSpawnNewActionInputV2, SessionSpawnNewActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { projectSessionSpawnNewActionResultV1, SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { createSessionListSourceFixture, createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { rememberLastUsedBackendSelection, readLastUsedBackendSelection } from '@/sync/domains/state/newSessionTargetUiState';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import {
@@ -5,15 +16,27 @@ import {
   GLOBAL_VOICE_AGENT_STARTUP_INSTRUCTIONS_REVISION,
 } from '@happier-dev/agents';
 import {
-  MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent,
-  AgentSessionRealtimeInspectResultV1Schema,
-  PluginProjectionV2Schema, SessionCurrentProjectionRecordV1Schema,
-  SessionMetadataTuplePatchV1Schema, SessionSpawnNewInputV2Schema,
-  V2SessionListResponseSchema, MachineAccessGrantsListResponseV1Schema,
-  SessionOrganizationSnapshotResponseSchema,
+  MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent} from '@happier-dev/protocol/machines/machineStoredContent';
+import {
+  AgentSessionRealtimeInspectResultV1Schema} from '@happier-dev/protocol/voice/realtime/agentSession';
+import {
+  PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { SessionCurrentProjectionRecordV1Schema} from '@happier-dev/protocol/sessions/listing/response';
+import {
+  SessionMetadataTuplePatchV1Schema} from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { SessionSpawnNewInputV2Schema} from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import {
+  V2SessionListResponseSchema} from '@happier-dev/protocol/sessions/control/contract';
+import { MachineAccessGrantsListResponseV1Schema} from '@happier-dev/protocol/machines/machineAccessV1';
+import { ManagedMachineActionOutputSchemasV1, managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import {
+  SessionOrganizationSnapshotResponseSchema} from '@happier-dev/protocol/sessions/organization/snapshot';
+import {
   SPAWN_SESSION_ERROR_CODES,
-} from '@happier-dev/protocol';
+  type SpawnSessionResult,
+} from '@happier-dev/protocol/spawnSession';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { buildDeferredDaemonProjectionSections, DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { SessionCreationCorrespondenceV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { ConnectedAccountCatalogRowReadResponseV1Schema, type ConnectedPurposeCatalogV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
@@ -26,14 +49,16 @@ import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSessionRunnerRuntimeStatusFixture } from '@/dev/testkit/fixtures/sessionRunnerRuntimeFixtures';
+import { createSessionProviderBindingFingerprintV1, SessionProviderBindingMetadataV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
-import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { TeamCredentialProviderModelSelectionV1Schema } from '@happier-dev/protocol/teams';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { clearDaemonMergedProjectionCacheForTests } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
+import { forgetDaemonProjectionSectionStore } from '@/sync/ops/machineProjectionSectionStore';
 import { resolveBundledAgentIdFromContributionIdentity } from '@/agents/catalog/catalog';
-import { buildVoiceSpawnUserAttemptId } from '@/voice/shared/voiceSpawnAttempt';
 import { useVoiceTargetStore } from '@/voice/runtime/voiceTargetStore';
 import { storage } from '@/sync/domains/state/storage';
+import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import type { StorageState } from '@/sync/store/types';
@@ -47,10 +72,10 @@ type WireSpawnFixtureInput = Omit<ReturnType<typeof SessionSpawnNewInputV2Schema
   directory: string; machineId: string; serverId: string;
   backendTarget: { kind: 'backend'; backendId: string }; userAttemptId: string | undefined;
 };
-type MachineSpawnTrustedHiddenSystemSessionFn = (
+type HiddenSessionSpawnFixture = (
   input: WireSpawnFixtureInput,
   marker: NonNullable<ReturnType<typeof SessionSpawnNewInputV2Schema.parse>['agentSessionStartupInstructionsV1']>,
-) => ReturnType<typeof import('@/sync/ops/machines').machineSpawnTrustedHiddenSystemSession>;
+) => Promise<SpawnSessionResult>;
 // Mutable external fixtures cover retained/malformed rows; actual wire schemas and readers remain real.
 type TestState = {
   authoringMemory?: { recentMachinePaths: { machineId: string; path: string }[] };
@@ -65,17 +90,22 @@ type TestState = {
 };
 let state: TestState;
 let homeId = '';
+const spawnHttpBoundaries = new Map<string, Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>>>();
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>>;
 const sessionRecords = new Map<string, ReturnType<typeof sessionWireRecord>>();
 const projectionResponse = vi.fn<MachineContributionRegistryProjectionDescribeFn>();
+let deferredProjection: ReturnType<typeof buildDeferredDaemonProjectionSections> | null = null;
+const projectionSectionReads: string[] = [];
 const spawnResponse = vi.fn();
-const trustedSpawnResponse = vi.fn<MachineSpawnTrustedHiddenSystemSessionFn>();
+const trustedSpawnResponse = vi.fn<HiddenSessionSpawnFixture>();
 const spawnRequests = vi.fn();
 const listResponse = vi.fn();
 let sessionListWireOverride: ReturnType<typeof V2SessionListResponseSchema.parse> | null = null;
 const metadataPatchResponse = vi.fn<(sessionId: string) => Promise<void>>();
+const metadataPatchStatuses: number[] = [];
+let runnerInitWritesBeforePatch = 0;
+let omitCommittedVoiceBirth = false;
 const sessionDetailResponse = vi.fn();
-let sessionOrganizationFailure: Error | null = null;
 const sessionRpcResponse = vi.fn();
 const operationResponse = vi.fn();
 const resumeResponse = vi.fn();
@@ -83,6 +113,7 @@ const unarchiveResponse = vi.fn<(sessionId: string) => Promise<Response>>();
 let runnerObservedAtMs = 2000;
 let purposeBindings: ConnectedPurposeCatalogV1 = { v: 1, bindings: [] };
 let purposeCatalogUnavailable = false;
+let purposeCatalogNetworkDown = false;
 let purposeCatalogReads = 0;
 const globalVoiceStartupInstructionsMarker = Object.freeze({
   v: 1 as const,
@@ -106,18 +137,9 @@ function sessionCreationCorrespondence(input: Pick<ReturnType<typeof SessionSpaw
       agentSessionStartupInstructionsMarkerV1: input.agentSessionStartupInstructionsV1
         ? { v: 1, id: input.agentSessionStartupInstructionsV1.id, revision: input.agentSessionStartupInstructionsV1.revision }
         : null,
+      ...(input.initialVoiceConversation ? { initialVoiceConversation: input.initialVoiceConversation } : {}),
       checkout: null,
     },
-  });
-}
-
-function rejectNextMetadataCommitForSession(sessionId: string, error: Error): void {
-  let shouldReject = true;
-  metadataPatchResponse.mockImplementation(async targetSessionId => {
-    if (targetSessionId === sessionId && shouldReject) {
-      shouldReject = false;
-      throw error;
-    }
   });
 }
 
@@ -153,18 +175,49 @@ function commitFixtureSession(id: string) {
   sessionRecords.set(id, record);
   return record;
 }
+async function spawnHttpBoundary(machineId: string) {
+  let boundary = spawnHttpBoundaries.get(machineId);
+  if (!boundary) {
+    boundary = await createExternalActionAccountHttpBoundary({
+      serverUrl: 'https://voice-conversation.example.test', serverIdentityId: connection.home.serverIdentityId ?? 'srv_voice_conversation',
+      accountId: 'account-1', machineId, installationId: 'test-installation', tokenEpoch: 0, actionId: 'session.spawn_new',
+      execute: async input => projectSessionSpawnNewActionResultV1(SessionSpawnNewResultV1Schema.parse(
+        await dispatchMachineRpc({ machineId, serverId: homeId, method: RPC_METHODS.SESSION_SPAWN_NEW,
+          payload: admitSessionSpawnNewActionInputV2(SessionSpawnNewActionInputV2Schema.parse(input)) }))),
+    });
+    spawnHttpBoundaries.set(machineId, boundary);
+  }
+  return boundary;
+}
 // Real Sync owns tuple parsing, retries and projection application; only Home HTTP is synthetic.
-async function respondToServerRequest(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+async function respondToServerRequest(input: RequestInfo | URL, init?: RequestInit): Promise<Response | null> {
   const path = new URL(String(input)).pathname;
+  if (path === '/v2/sessions/read-batch') return null;
+  if (path.startsWith('/v1/actions/session.spawn_new')) {
+    const body = JSON.parse(String(init?.body));
+    const signedTarget = new Headers(init?.headers).get(EXTERNAL_ACTION_RESOLVED_TARGET_HEADER);
+    const target = signedTarget ? decodeExternalActionResolvedTargetV1(signedTarget) : body.target;
+    const machineId = body.machineId ?? (target?.kind === 'machine' ? target.machineId : undefined);
+    const boundary = await spawnHttpBoundary(machineId);
+    return boundary.handle(new URL(String(input)), init);
+  }
   const json = (body: unknown) => Response.json(body);
+  if (path === managedMachineActionEndpointPathV1('machines.managed.list')) {
+    return json(ManagedMachineActionOutputSchemasV1['machines.managed.list'].parse({ machines: [] }));
+  }
   if (path === '/health') return json({});
   if (path === '/v2/cursor') return json({ cursor: 0, changesFloor: 0 });
   if (path === '/v2/changes') return json({ changes: [], nextCursor: 0 });
   if (path === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 0 });
+  if (path === '/v1/account/profile') return json(AccountProfileSchema.parse({ id: 'account-1' }));
+  if (path === '/v1/home/governance/get' && init?.method === 'POST') {
+    return json(HomeSessionDefaultsProjectionV1Schema.parse({ homeDefaults: null }));
+  }
   if (path === '/v2/account/settings') return json({ content: { t: 'plain', v: state.settings }, version: 1 });
   if (path === '/v1/account/encryption/currentness') return json(createPlainAccountEncryptionCurrentnessFixture());
   if (path === '/v1/account/entity-rows/connected-accounts/purposes') {
     purposeCatalogReads += 1;
+    if (purposeCatalogNetworkDown) throw new TypeError('Failed to fetch');
     return purposeCatalogUnavailable ? new Response('{}', { status: 503 })
       : json(ConnectedAccountCatalogRowReadResponseV1Schema.parse({ status: 'present', revision: 1,
         content: { t: 'plain', v: { key: 'purposes', value: purposeBindings } } }));
@@ -178,9 +231,6 @@ async function respondToServerRequest(input: RequestInfo | URL, init?: RequestIn
   if (path === '/v1/account/project-rows/list') return json({ status: 'listed', rows: [], coverage: 'complete' });
   if (path === '/v1/artifacts') return json([]);
   if (path === '/v2/session-organization') {
-    if (sessionOrganizationFailure && state.sessions['voice-home-session']) {
-      return Response.json({ error: sessionOrganizationFailure.message }, { status: 422 });
-    }
     return json(SessionOrganizationSnapshotResponseSchema.parse({
     snapshot: { schemaVersion: 1, version: 0, pins: [], folders: [], folderAssignments: [],
       tags: [], tagAssignments: [], orderEntries: [], labels: [] },
@@ -199,8 +249,9 @@ async function respondToServerRequest(input: RequestInfo | URL, init?: RequestIn
   if (unarchive && init?.method === 'POST') return await unarchiveResponse(decodeURIComponent(unarchive[1]));
   if (path === '/v2/sessions' || path === '/v2/sessions/active' || path === '/v1/sessions') {
     if (path !== '/v2/sessions/active') {
-      await listResponse();
-      if (sessionListWireOverride) return json(V2SessionListResponseSchema.parse(sessionListWireOverride));
+      const response = await listResponse();
+      if (response instanceof Response) return response;
+      if (sessionListWireOverride) return json(sessionListWireOverride);
     }
     for (const id of Object.keys(state.sessions)) commitFixtureSession(id);
     for (const id of Object.keys(state.sessionListRowsByServerId?.[homeId] ?? {})) commitFixtureSession(id);
@@ -210,12 +261,15 @@ async function respondToServerRequest(input: RequestInfo | URL, init?: RequestIn
         ? sessionWireRecord(createSessionFixture({ ...row, id: record.id, serverId: homeId }))
         : record;
     });
-    return json(V2SessionListResponseSchema.parse({ sessions, hasNext: false, nextCursor: null }));
+    return json(createSessionListSourceFixture({ sessions, hasNext: false, nextCursor: null }));
   }
   const detail = /^\/v2\/sessions\/([^/]+)$/.exec(path);
   if (detail) {
     const id = decodeURIComponent(detail[1]);
-    if (init?.method !== 'PATCH') await sessionDetailResponse(id, { serverId: homeId });
+    if (init?.method !== 'PATCH') {
+      const response = await sessionDetailResponse(id, { serverId: homeId });
+      if (response instanceof Response) return response;
+    }
     let current = commitFixtureSession(id);
     if (current?.metadataLayoutVersion === 0 && current.metadata === JSON.stringify(null) && state.sessions[id]?.metadata) {
       current = sessionWireRecord(createSessionFixture({ ...state.sessions[id], id, serverId: homeId }));
@@ -225,14 +279,29 @@ async function respondToServerRequest(input: RequestInfo | URL, init?: RequestIn
     if (init?.method === 'PATCH') {
       const patch = SessionMetadataTuplePatchV1Schema.parse(JSON.parse(String(init.body)));
       if (patch.mode !== 'owner_migration' && patch.mode !== 'owner') throw new Error('Expected owner tuple mutation');
+      const expectedVersion = patch.mode === 'owner_migration'
+        ? patch.source.metadata.version : patch.sharedMetadata.expectedVersion;
+      if (runnerInitWritesBeforePatch > 0) {
+        runnerInitWritesBeforePatch -= 1;
+        // A runner publication wins the shared tuple after the browser read.
+        current = { ...current, metadataVersion: current.metadataVersion + 1 };
+        sessionRecords.set(id, current);
+      }
+      if (expectedVersion !== current.metadataVersion) {
+        metadataPatchStatuses.push(409);
+        return Response.json({ code: 'session_metadata_version_conflict', metadataLayoutVersion: 1,
+          sharedMetadata: { version: current.metadataVersion }, agentState: { version: current.agentStateVersion } }, { status: 409 });
+      }
       await metadataPatchResponse(id);
       const target = patch.mode === 'owner_migration' ? patch.target : patch;
       const committed = SessionCurrentProjectionRecordV1Schema.parse({
         ...current, metadataLayoutVersion: 1, metadata: target.sharedMetadata.ciphertext,
+        displayProjectionV1: target.displayProjectionV1 ?? undefined,
         metadataVersion: current.metadataVersion + 1, ownerMetadata: target.ownerMetadata,
         agentState: target.agentState.ciphertext, agentStateVersion: (current.agentStateVersion ?? 0) + 1,
       });
       sessionRecords.set(id, committed);
+      metadataPatchStatuses.push(200);
       return json({ success: true, metadataLayoutVersion: 1,
         sharedMetadata: { version: committed.metadataVersion }, agentState: { version: committed.agentStateVersion } });
     }
@@ -241,6 +310,7 @@ async function respondToServerRequest(input: RequestInfo | URL, init?: RequestIn
   const machineDetail = /^\/v1\/machines\/([^/]+)$/.exec(path);
   if (path === '/v1/machines' || path === '/v1/machines/read-batch' || machineDetail) {
     const defaults = createMachineFixture().metadata!;
+    const boundaries = new Map(await Promise.all(Object.keys(state.machines).map(async id => [id, await spawnHttpBoundary(id)] as const)));
     const machines = Object.values(state.machines).map(machine => ({
     ...createPlainMachineRowFixture({ id: machine.id, accountId: 'account-1' }),
     ...machine, seq: machine.seq ?? 1, createdAt: 1, updatedAt: 1, activeAt: machine.activeAt ?? Date.now(),
@@ -252,6 +322,8 @@ async function respondToServerRequest(input: RequestInfo | URL, init?: RequestIn
       homeDir: '', happyHomeDir: '', ...machine.metadata,
     }) : null,
     daemonState: null, dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+    installationId: boundaries.get(machine.id)!.machine.installationId,
+    installationPublicKey: boundaries.get(machine.id)!.machine.installationPublicKey,
     }));
     if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body,
       id => machines.find(machine => machine.id === id) ?? null);
@@ -281,6 +353,17 @@ installDisconnectedServerSocketBoundary(socket => {
   });
 });
 // Synthetic daemon responses sit below the real scoped transport, Action and catalogs.
+function fixtureCommittedBirthMetadata(metadata: Record<string, unknown>,
+  input: ReturnType<typeof SessionSpawnNewInputV2Schema.parse>, disposition?: 'created' | 'rejoined') {
+  const correspondence = sessionCreationCorrespondence(input);
+  const committed = { ...metadata, sessionCreationCorrespondenceV1: correspondence,
+    ...(!omitCommittedVoiceBirth && disposition !== 'rejoined'
+      ? buildVoiceConversationBirthMetadataV1(correspondence.recipe) : {}) };
+  const owner = createSessionOwnerMetadataV1({ metadata: committed });
+  if (!owner.ok) throw new Error(`Synthetic daemon published invalid owner metadata: ${owner.unsupportedFields.join(',')}`);
+  return committed;
+}
+
 async function dispatchMachineRpc(request: { method: string; payload: unknown; machineId: string; serverId?: string }) {
     if (request.method === 'actionOperation.get.v2') return await operationResponse(request.payload);
     if (request.method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT) {
@@ -301,6 +384,15 @@ async function dispatchMachineRpc(request: { method: string; payload: unknown; m
       return createSessionRunnerRuntimeStatusFixture({ sessionId: payload.sessionId, machineId: request.machineId, wrapperPid: 122, observedAtMs: runnerObservedAtMs });
     }
     if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+      if (deferredProjection) {
+        const payload = request.payload as Readonly<{
+          sectionRead?: { digest: string; offset: number; includeDigests?: readonly string[] };
+        }>;
+        if (!payload.sectionRead) return deferredProjection.manifest;
+        if (payload.sectionRead.offset === 0) projectionSectionReads.push(payload.sectionRead.digest, ...payload.sectionRead.includeDigests ?? []);
+        return deferredProjection.read(payload.sectionRead.digest, payload.sectionRead.offset,
+          payload.sectionRead.includeDigests);
+      }
       const response = await projectionResponse(request.machineId, { serverId: request.serverId });
       return response.supported ? { protocolVersion: 1, projection: response.projection } : { error: 'RPC_METHOD_NOT_FOUND', errorCode: 'RPC_METHOD_NOT_FOUND' };
     }
@@ -313,7 +405,7 @@ async function dispatchMachineRpc(request: { method: string; payload: unknown; m
     const backendId = resolveBundledAgentIdFromContributionIdentity(identity) ?? buildQualifiedPluginContributionKey(identity);
     const options = {
       ...input, machineId: input.executionTarget.machineId, serverId: input.executionTarget.serverId,
-      directory: input.directory.kind === 'path' ? input.directory.path : '',
+      directory: input.directory.kind === 'path' ? input.directory.path : '/daemon/managed/carrier',
       backendTarget: { kind: 'backend' as const, backendId }, userAttemptId: input.creationKey,
     };
     const spawned = input.agentSessionStartupInstructionsV1
@@ -322,9 +414,7 @@ async function dispatchMachineRpc(request: { method: string; payload: unknown; m
     if (spawned.type !== 'success') return spawned;
     const created = state.sessions[spawned.sessionId];
     if (created?.metadata) {
-      created.metadata.sessionCreationCorrespondenceV1 = sessionCreationCorrespondence(input);
-      const owner = createSessionOwnerMetadataV1({ metadata: created.metadata });
-      if (!owner.ok) throw new Error(`Synthetic daemon published invalid owner metadata: ${owner.unsupportedFields.join(',')}`);
+      created.metadata = fixtureCommittedBirthMetadata(created.metadata, input, spawned.disposition);
     }
     return { ...spawned, disposition: spawned.disposition ?? 'created', executionTarget: input.executionTarget,
       organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' } };
@@ -339,20 +429,27 @@ afterEach(async () => {
   await connection?.dispose();
   vi.restoreAllMocks();
 });
-async function restoreAccount() {
+async function restoreAccount(account: Partial<Pick<Parameters<typeof restoreServerAccountForTest>[0], 'serverIdentityId' | 'credentials'>> = {}) {
   unarchiveResponse.mockReset();
   unarchiveResponse.mockImplementation(async () => Response.json({ success: true, archivedAt: null }));
   purposeBindings = { v: 1, bindings: [] };
   purposeCatalogUnavailable = false;
+  purposeCatalogNetworkDown = false;
   purposeCatalogReads = 0;
   sessionRecords.clear();
+  spawnHttpBoundaries.clear();
+  metadataPatchStatuses.length = 0;
+  runnerInitWritesBeforePatch = 0;
+  omitCommittedVoiceBirth = false;
   sessionListWireOverride = null;
-  sessionOrganizationFailure = null;
   connection = await restoreServerAccountForTest({
+    serverIdentityId: 'srv_voice_conversation',
+    credentials: { token: createAccountTokenForTests('account-1', { currentAccount: true }) },
+    ...account,
     serverUrl: 'https://voice-conversation.example.test', accountId: 'account-1',
     credentialScope: 'restored-home', activation: 'switch', request: createSessionReadBatchFetchBoundary(respondToServerRequest),
   });
-  homeId = connection.home.id;
+  homeId = connection.serverId;
   state.settingsScope = { serverId: homeId, accountId: 'account-1' };
   // Finish the real bootstrap census before a case replaces its external
   // Machine rows. A refresh may otherwise join the older bootstrap census.
@@ -360,6 +457,7 @@ async function restoreAccount() {
   await sync.refreshMachines();
 }
 async function loadConversationSession() {
+  rememberLastUsedBackendSelection(state.settingsScope ?? null, settingsParse(state.settings));
   const normalize = (id: string, session: Parameters<typeof createSessionFixture>[0]) =>
     createSessionFixture({ ...session, id, serverId: homeId,
       metadata: session?.metadata ? { ...voiceFixtureMetadataDefaults, ...session.metadata } : null });
@@ -378,7 +476,9 @@ async function loadConversationSession() {
   }
   const { sync } = await import('@/sync/sync');
   await sync.refreshMachines();
-  storage.setState({ ...structuredClone(state), authoringMemory: {
+  // Preserve the real hydration owner's content/access projection rather than
+  // replacing it with the external fixture's unhydrated Machine inputs.
+  storage.setState({ ...structuredClone(state), machines: storage.getState().machines, authoringMemory: {
     ...storage.getState().authoringMemory, ...state.authoringMemory,
   }, settings: settingsParse(state.settings), profileScope: { serverId: homeId, accountId: 'account-1' } });
   return import('./voiceConversationSession');
@@ -525,6 +625,8 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
     resumeResponse.mockReset();
     resumeResponse.mockImplementation(async ({ payload }) => ({ type: 'success', sessionId: payload.sessionId }));
     projectionResponse.mockReset();
+    deferredProjection = null;
+    projectionSectionReads.length = 0;
     projectionResponse.mockResolvedValue({ supported: false, reason: 'not-supported' });
 
     state = {
@@ -541,8 +643,7 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
               agent: {
                 agentSource: 'session',
                 voiceHomeSubdirName: 'voice-agent',
-                rootSessionPolicy: 'keep_warm',
-                maxWarmRoots: 1,
+                rootSessionPolicy: 'continue',
               },
             } },
           },
@@ -594,6 +695,351 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
     sessionDetailResponse.mockClear();
   });
 
+  it('cold Voice Home birth commits the initial binding and scope without PATCH conflicts', async () => {
+    state.settings.voice.providers.local_conversation.config.conversationMode = 'agent';
+    await loadConversationSession();
+    runnerInitWritesBeforePatch = 2;
+    const { createBuiltinVoiceAdapterAssembly } = await import('@/dev/testkit/harness/builtinVoiceAdapters');
+    const { registerVoiceAdapters, resetVoiceAdapterRegistryForTests } = await import('@/voice/session/voiceAdapterRegistry');
+    const { voiceSessionBindingManager } = await import('@/voice/binding/voiceConversationBindingRuntime');
+    const { voiceSessionBindingStore } = await import('@/voice/binding/voiceConversationBindingStore');
+    const assembly = await createBuiltinVoiceAdapterAssembly();
+    registerVoiceAdapters(assembly.adapters);
+    try {
+      const binding = await voiceSessionBindingManager.ensureBound({ adapterId: 'local_conversation', controlSessionId: '__voice_agent__',
+        requestedTargetSessionId: null, requestedTargetServerId: homeId,
+        conversationSelection: { kind: 'new', creationKey: 'w4a-atomic' } });
+      expect(binding?.conversationSessionId).toBe('voice-home-session');
+      const { readVoiceSessionOwnerMetadataFromState } = await import('@/voice/shared/readVoiceSessionOwnerMetadata');
+      expect(readVoiceSessionOwnerMetadataFromState(storage.getState(), 'voice-home-session')).toMatchObject({
+        systemSessionV1: { key: 'voice_conversation' }, voiceConversationScopeV1: { kind: 'voice_home' },
+        voiceConversationBindingV1: { adapterId: 'local_conversation', controlSessionId: '__voice_agent__' },
+      });
+      expect(metadataPatchStatuses.filter(status => status === 409)).toHaveLength(0);
+      expect(metadataPatchStatuses).toEqual([]);
+    } finally {
+      voiceSessionBindingStore.getState().unbind('voice-home-session');
+      resetVoiceAdapterRegistryForTests();
+      await assembly.dispose();
+    }
+  });
+
+  it('W4A loads projections and parses settings once during Home carrier creation', async () => {
+    const projections = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
+    const settings = await import('@/sync/domains/settings/voiceSettings');
+    const { ensureVoiceConversationSessionForVoiceHome } = await loadConversationSession();
+    const load = vi.spyOn(projections, 'loadDaemonMergedProjectionInputs');
+    const parse = vi.spyOn(settings, 'voiceSettingsParse');
+    await ensureVoiceConversationSessionForVoiceHome(null, undefined, { kind: 'new', creationKey: 'w4a-projection' });
+    expect({ projectionLoads: load.mock.calls.length, settingsParses: parse.mock.calls.length })
+      .toEqual({ projectionLoads: 1, settingsParses: 1 });
+  });
+
+  it('VI-LIFE creates fresh conversations without retiring or adopting an unrelated recipe candidate', async () => {
+    state.settings.voice.providers.local_conversation.config.agent.rootSessionPolicy = 'new';
+    let created = 0;
+    spawnResponse.mockImplementation(async input => {
+      const id = `conversation-${++created}`;
+      state.sessions[id] = { id, active: true, updatedAt: created,
+        metadata: { machineId: input.machineId, path: input.directory, flavor: 'codex' } };
+      return { type: 'success', sessionId: id };
+    });
+    const { ensureVoiceConversationSessionForVoiceHome } = await loadConversationSession();
+    const first = await ensureVoiceConversationSessionForVoiceHome();
+    const firstKey = spawnRequests.mock.calls.at(-1)![0].creationKey;
+    const second = await ensureVoiceConversationSessionForVoiceHome();
+    expect(second).not.toBe(first);
+    expect(spawnRequests.mock.calls.at(-1)![0].creationKey).not.toBe(firstKey);
+    expect(readSessionOwnerMetadataView(storage.getState().sessions[first]!)).toMatchObject({
+      systemSessionV1: { key: 'voice_conversation', hidden: true },
+    });
+  });
+
+  it.each(['session', 'codex', 'external'] as const)('reads only Agent projection bodies for a %s Voice carrier while preserving native-auth creation', async selection => {
+    await forgetDaemonProjectionSectionStore({ serverId: homeId, accountId: 'account-1' });
+    const externalIdentity = { pluginId: 'acme.voice', localId: 'agent' };
+    if (selection !== 'session') {
+      const agent = state.settings.voice.providers.local_conversation.config.agent;
+      agent.agentSource = 'agent';
+      agent.agentId = selection === 'codex' ? 'codex' : 'acme-voice-agent';
+      if (selection === 'external') {
+        agent.agentIdentity = externalIdentity;
+        agent.agentTargetKey = 'agent:acme.voice/agent';
+      }
+    }
+    deferredProjection = buildDeferredDaemonProjectionSections(DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+      protocolVersion: 1, projectionDigest: 'a'.repeat(64), projection: {
+        v: 2, generation: 1, agentsById: {
+          codex: { id: 'codex', identity: { pluginId: 'happier.agent.codex', localId: 'codex' }, isBuiltIn: true },
+          'acme-voice-agent': { id: 'acme-voice-agent', identity: externalIdentity, title: 'Acme Voice Agent' },
+        },
+        familiesById: { pluginUi: { family: 'pluginUi', entriesById: {} } },
+      },
+    }));
+    const { ensureVoiceConversationSessionForVoiceHome, resolveQualifiedAgentBackendTargetForMachine } = await loadConversationSession();
+    await expect(ensureVoiceConversationSessionForVoiceHome()).resolves.toBe('voice-home-session');
+    expect(spawnRequests).toHaveBeenCalledWith(expect.objectContaining({ agentTarget: {
+      kind: 'agent', identity: selection === 'external' ? externalIdentity : { pluginId: 'happier.agent.codex', localId: 'codex' },
+    } }));
+    await expect(resolveQualifiedAgentBackendTargetForMachine({ machineId: 'machine-1', agent: externalIdentity }))
+      .resolves.toEqual({ kind: 'backend', backendId: 'acme.voice/agent' });
+    const requestedSections = Object.entries(deferredProjection.manifest.sections)
+      .filter(([, digest]) => projectionSectionReads.includes(digest)).map(([section]) => section).sort();
+    expect(requestedSections).toEqual(['agentsById', 'base', 'installedPackagesById']);
+  });
+
+  it.each(['codex', 'opencode'])('keeps the fixed Local Voice %s Agent and selected model on its Home carrier', async agentId => {
+    const agent = state.settings.voice.providers.local_conversation.config.agent;
+    agent.agentSource = 'agent';
+    agent.agentId = agentId;
+    agent.chatModelSource = 'custom';
+    agent.chatModelId = 'gpt-6-luna';
+    const { ensureVoiceConversationSessionForVoiceHome } = await loadConversationSession();
+    await expect(ensureVoiceConversationSessionForVoiceHome()).resolves.toBe('voice-home-session');
+    expect(spawnRequests).toHaveBeenCalledWith(expect.objectContaining({
+      agentTarget: { kind: 'agent', identity: { pluginId: `happier.agent.${agentId}`, localId: agentId } },
+      modelSelection: expect.objectContaining({ ref: {
+        agentTargetKey: `agent:happier.agent.${agentId}/${agentId}`, providerConnectionId: null, modelId: 'gpt-6-luna',
+      } }),
+    }));
+  });
+
+  it.each(['home', 'session'] as const)('preserves the configured Provider model ref from Voice settings through %s carrier creation', async entry => {
+    const agent = state.settings.voice.providers.local_conversation.config.agent;
+    const chat = { agentTargetKey: 'agent:happier.agent.opencode/opencode',
+      providerConnectionId: 'pc_voice_gateway', modelId: 'openrouter/free' };
+    agent.agentSource = 'agent';
+    agent.agentId = 'opencode';
+    agent.chatModelSource = 'custom';
+    agent.chatModelId = chat.modelId;
+    agent.providerChat = { status: 'configured', chat, commit: { ...chat, modelId: 'commit-model' } };
+    state.sessions['root-session'] = { id: 'root-session', active: true, updatedAt: 1,
+      metadata: { machineId: 'machine-1', path: '/work', flavor: 'codex' } };
+    const { ensureVoiceConversationSessionForVoiceHome, ensureVoiceConversationSessionForSessionRoot } = await loadConversationSession();
+    const conversationSelection = { kind: 'new' as const, creationKey: `ui-session-attempt-provider-${entry}` };
+    await expect(entry === 'home'
+      ? ensureVoiceConversationSessionForVoiceHome(null, undefined, conversationSelection)
+      : ensureVoiceConversationSessionForSessionRoot({ sessionRootAddress: { serverId: homeId, sessionId: 'root-session' },
+        conversationSelection })).resolves.toBe('voice-home-session');
+    expect(spawnRequests).toHaveBeenCalledWith(expect.objectContaining({
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } },
+      modelSelection: expect.objectContaining({ ref: chat }),
+    }));
+  });
+
+  it.each(['provider_compatibility_unverified', 'provider_materialization_failed',
+    'provider_incompatible_with_agent', 'provider_credential_transport_unavailable'] as const)(
+    'retains %s from real Voice Home Start through presentation and shared recovery', async code => {
+    const { createProviderErrorV1 } = await import('@happier-dev/protocol/providers/errors');
+    const { transitionVoiceRuntimeToIdle } = await import('@/voice/runtime/machine/voiceConversationRuntimeHelpers');
+    const { voiceConversationRuntimeMachine } = await import('@/voice/runtime/machine/VoiceConversationRuntimeMachine');
+    const { deriveLocalVoiceSessionSnapshot } = await import('@/voice/runtime/machine/deriveLocalVoiceSessionSnapshot');
+    const { projectVoiceAttemptPresentation } = await import('@/components/voice/attempt/projectVoiceAttemptPresentation');
+    const { executeVoiceAttemptRecovery } = await import('@/components/voice/attempt/voiceAttemptRecovery');
+    const { presentProviderError, presentProviderRecoveryAction } = await import('@/providers/connection/errorPresentation');
+    const { VoiceAttemptPresentationSchema } = await import('@happier-dev/protocol/voice/attemptPresentation');
+    const { t } = await import('@/text');
+    const agent = state.settings.voice.providers.local_conversation.config.agent;
+    const ref = { agentTargetKey: 'agent:happier.agent.opencode/opencode',
+      providerConnectionId: 'pc_4d7bde6f-8271-4489-86ca-b89c8ca15aad', modelId: 'openrouter/free' };
+    Object.assign(agent, { agentSource: 'agent', agentId: 'opencode', chatModelSource: 'custom',
+      chatModelId: ref.modelId, providerChat: { status: 'configured', chat: ref, commit: ref } });
+    const providerError = createProviderErrorV1(code, { connectionId: ref.providerConnectionId, machineId: 'machine-1' });
+    spawnResponse.mockResolvedValue({ type: 'error', code: 'spawn_failed', retryable: false, providerError });
+    const { ensureVoiceConversationSessionForVoiceHome } = await loadConversationSession();
+    const error = await ensureVoiceConversationSessionForVoiceHome().then(() => null, (cause: unknown) => cause);
+    expect(error).toMatchObject({ providerError });
+    transitionVoiceRuntimeToIdle({ controlSessionId: '__voice_agent__', reason: 'spawn_failed', cause: error });
+    const snapshot = deriveLocalVoiceSessionSnapshot('local_conversation', 'local', voiceConversationRuntimeMachine.getSnapshot());
+    expect(snapshot).toMatchObject({ errorMessage: code, errorProviderError: providerError, errorPresentation: 'error' });
+    const context = { connectRecoveryTarget: { kind: 'unavailable' as const }, runtimeRecoveryTarget: null,
+      attemptSessionId: '__voice_agent__', startSessionId: null, globalStartAuthorized: true, providerError };
+    const presentation = VoiceAttemptPresentationSchema.parse(projectVoiceAttemptPresentation({
+      control: { availability: 'recoverable', live: false, canStart: false, canStop: false, canMute: false,
+        muted: false, capturing: false, primaryAction: 'recover', recoveryAvailable: true,
+        surfaceState: 'error', tone: 'error', stop: 'blush', sessionId: '__voice_agent__', markPose: 'blocked', statusCell: null },
+      attemptId: 'provider-start', ended: false, ...snapshot, recoveryAction: snapshot.errorRecoveryAction ?? null,
+      recoveryContext: context, serviceTitle: 'Voice', agentTitle: 'OpenCode', agentMachineLabel: 'Computer',
+    }));
+    const copy = presentProviderError(providerError);
+    expect(presentation).toMatchObject({ providerError, failureTitle: t(copy.titleKey), failureMessage: t(copy.descriptionKey),
+      recovery: { label: t(presentProviderRecoveryAction(providerError, {})!.titleKey) } });
+    const destinations: unknown[] = [];
+    await expect(executeVoiceAttemptRecovery({ recoveryAction: snapshot.errorRecoveryAction ?? null,
+      setupIncomplete: false, context, navigate: href => { destinations.push(href); } })).resolves.toBe(true);
+    expect(destinations).toEqual([code === 'provider_incompatible_with_agent'
+      ? '/(app)/settings/providers' : `/(app)/settings/providers/${ref.providerConnectionId}`]);
+    voiceConversationRuntimeMachine.reset();
+  });
+
+  it.each([
+    { launchCode: 'SPAWN_FAILED', failureCause: { phase: 'client_start' as const,
+      failureReason: 'model_selection_required' as const, code: 'agent_startup_model_reconciliation_failed' } },
+    { launchCode: 'database_transaction_timeout', failureCause: undefined },
+  ])('presents the safe launch cause from the real Home spawn Action without exposing diagnostic prose ($launchCode)', async ({ launchCode, failureCause }) => {
+    spawnResponse.mockResolvedValue({ type: 'error', code: 'spawn_failed', retryable: true,
+      launchError: { kind: 'launch_error', code: launchCode, message: 'PRIVATE_LAUNCH_BODY',
+        ...(failureCause ? { failureCause: { ...failureCause, providerErrorMessage: 'PRIVATE_PROVIDER_BODY' } } : {}) } });
+    const { ensureVoiceConversationSessionForVoiceHome } = await loadConversationSession();
+    const error = await ensureVoiceConversationSessionForVoiceHome().then(() => null, (cause: unknown) => cause);
+    expect(error).toMatchObject({ code: launchCode });
+    if (failureCause) expect(error).toHaveProperty('failureCause', failureCause);
+    else expect(error).not.toHaveProperty('failureCause');
+    const { transitionVoiceRuntimeToIdle } = await import('@/voice/runtime/machine/voiceConversationRuntimeHelpers');
+    const { voiceConversationRuntimeMachine } = await import('@/voice/runtime/machine/VoiceConversationRuntimeMachine');
+    const { deriveLocalVoiceSessionSnapshot } = await import('@/voice/runtime/machine/deriveLocalVoiceSessionSnapshot');
+    const { projectVoiceAttemptPresentation } = await import('@/components/voice/attempt/projectVoiceAttemptPresentation');
+    const { presentSessionStartupFailureCause } = await import('@/components/sessions/presentation/sessionRuntimeIssuePresentation');
+    transitionVoiceRuntimeToIdle({ controlSessionId: '__voice_agent__', reason: launchCode, cause: error });
+    const snapshot = deriveLocalVoiceSessionSnapshot('local_conversation', 'local', voiceConversationRuntimeMachine.getSnapshot());
+    expect(snapshot.errorFailureCause).toEqual(failureCause ?? {
+      phase: 'voice.runtime', errorClass: 'Error', errorCode: launchCode, httpStatus: null,
+    });
+    const presentation = projectVoiceAttemptPresentation({
+      control: { availability: 'recoverable', live: false, canStart: false, canStop: false, canMute: false,
+        muted: false, capturing: false, primaryAction: 'recover', recoveryAvailable: true,
+        surfaceState: 'error', tone: 'error', stop: 'blush', sessionId: '__voice_agent__', markPose: 'blocked', statusCell: null },
+      attemptId: 'launch-start', ended: false, ...snapshot, recoveryAction: snapshot.errorRecoveryAction ?? null,
+      recoveryContext: { connectRecoveryTarget: { kind: 'unavailable' }, runtimeRecoveryTarget: null,
+        attemptSessionId: '__voice_agent__', startSessionId: null, globalStartAuthorized: true },
+      serviceTitle: 'Voice', agentTitle: 'Codex', agentMachineLabel: 'Computer',
+    });
+    const expectedMessage = presentSessionStartupFailureCause(failureCause?.code ?? launchCode, undefined, failureCause);
+    expect(expectedMessage).not.toBeNull();
+    expect(presentation.failureMessage).toBe(expectedMessage);
+    expect(JSON.stringify({ error, snapshot, presentation })).not.toMatch(/PRIVATE_LAUNCH_BODY|PRIVATE_PROVIDER_BODY/);
+    voiceConversationRuntimeMachine.reset();
+  });
+
+  it.each(['creation_conflict', 'update_required'] as const)('carries the typed %s refusal through the Voice producer', async code => {
+    const details = { kind: 'update_required', operation: 'session.spawn_new', component: 'daemon', reason: 'unsupported_protocol' };
+    spawnResponse.mockResolvedValue({ type: 'error', code, retryable: false,
+      ...(code === 'update_required' ? { details } : {}) });
+    const { ensureVoiceConversationSessionForVoiceHome } = await loadConversationSession();
+    const error = await ensureVoiceConversationSessionForVoiceHome().catch((cause: unknown) => cause);
+    const { isPluginError } = await import('@happier-dev/protocol/plugins/errors');
+    expect(isPluginError(error)).toBe(true);
+    expect(error).toMatchObject({ code, ...(code === 'update_required' ? { details } : {}) });
+  });
+
+  it('starts a new admitted creation after pool refusal and source change, preserving plain Retry identity', async () => {
+    state.settings.voice.providers.local_conversation.config.conversationMode = 'agent';
+    const agent = state.settings.voice.providers.local_conversation.config.agent;
+    Object.assign(agent, { agentSource: 'agent', agentId: 'codex', connectedServices: { v: 2, bindingsByServiceId: {
+      'happier.agent.codex/openai-codex': { source: 'connected', selection: 'group', groupId: 'voice-pool' },
+    } } });
+    await loadConversationSession();
+    const { createBuiltinVoiceAdapterAssembly } = await import('@/voice/adapters/registerBuiltinVoiceAdapters');
+    const { registerVoiceAdapters, resetVoiceAdapterRegistryForTests } = await import('@/voice/session/voiceAdapterRegistry');
+    const { ensureVoiceConversationBindingResolution } = await import('@/voice/binding/resolveVoiceConversationBindingResolution');
+    const assembly = createBuiltinVoiceAdapterAssembly({ bundledEntries: [] });
+    registerVoiceAdapters(assembly.adapters);
+    try {
+      let selection: import('@/voice/binding/voiceConversationBindingTypes').VoiceConversationSelection = {
+        kind: 'new', creationKey: 'ui-session-attempt-pool-source-retry',
+      };
+      const observe = (next: typeof selection) => { selection = next; };
+      spawnResponse.mockResolvedValue({ type: 'error', code: 'spawn_failed', retryable: false,
+        launchError: { kind: 'launch_error', code: 'no_eligible_member', message: 'no_eligible_member' } });
+      const start = () => ensureVoiceConversationBindingResolution({ providerId: 'local_conversation',
+        controlSessionId: '__voice_agent__', settings: storage.getState().settings,
+        conversationSelection: selection, onConversationSelection: observe });
+      await expect(start()).rejects.toMatchObject({ code: 'no_eligible_member' });
+      const refusal = await start().catch((error: unknown) => error);
+      const { isPluginError } = await import('@happier-dev/protocol/plugins/errors');
+      expect(isPluginError(refusal)).toBe(true);
+      const first = spawnRequests.mock.calls.at(-1)![0];
+      await expect(start()).rejects.toMatchObject({ code: 'no_eligible_member' });
+      expect(spawnRequests.mock.calls.at(-1)![0].creationKey).toBe(first.creationKey);
+      agent.connectedServices = null;
+      storage.setState({ settings: settingsParse(state.settings) });
+      // The ordinary Session admission rejects reuse of one creation key with a
+      // different immutable recipe. This boundary models that observed refusal.
+      spawnResponse.mockImplementation(async (input) => input.creationKey === first.creationKey
+        ? { type: 'error', code: 'creation_conflict', retryable: false }
+        : { type: 'error', code: 'spawn_failed', retryable: false,
+            launchError: { kind: 'launch_error', code: 'agent_signed_out', message: 'agent_signed_out' } });
+      await expect(start()).rejects.toMatchObject({ code: 'agent_signed_out' });
+      const changed = spawnRequests.mock.calls.at(-1)![0];
+      expect(changed.creationKey).not.toBe(first.creationKey);
+      expect(changed.connectedServices).toEqual({ v: 2, bindingsByServiceId: {} });
+      await expect(start()).rejects.toMatchObject({ code: 'agent_signed_out' });
+      expect(spawnRequests.mock.calls.at(-1)![0].creationKey).toBe(changed.creationKey);
+    } finally {
+      resetVoiceAdapterRegistryForTests();
+      await assembly.dispose();
+    }
+  });
+
+  it.each(['profile', 'group', 'native', 'default', 'stale'] as const)('uses the persisted Local Voice %s selection for a fresh Home carrier', async selection => {
+    const agent = state.settings.voice.providers.local_conversation.config.agent;
+    agent.agentSource = 'agent';
+    agent.agentId = 'codex';
+    if (selection !== 'default') agent.connectedServices = selection === 'native' ? null : { v: 2, bindingsByServiceId: {
+      ...(selection === 'stale' ? {
+        'happier.agent.claude/claude-subscription': { source: 'team_resource', resourceId: 'outgoing-account', deliveryMode: 'brokered' },
+      } : {
+        'happier.agent.codex/openai-codex': selection === 'profile'
+          ? { source: 'connected', selection, profileId: 'voice-account' }
+          : { source: 'connected', selection, groupId: 'voice-pool' },
+      }),
+    } };
+    purposeBindings = { v: 1, bindings: [{ purpose: {
+      consumer: { pluginId: 'happier.agent.codex', localId: 'codex' }, purpose: 'primary',
+    }, target: { kind: 'group', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, groupId: 'account-default-pool' } }] };
+    const { ensureVoiceConversationSessionForVoiceHome } = await loadConversationSession();
+    await expect(ensureVoiceConversationSessionForVoiceHome()).resolves.toBe('voice-home-session');
+    const usesDefault = selection === 'default' || selection === 'stale';
+    const expected = usesDefault ? { v: 2, bindingsByServiceId: {
+      'happier.agent.codex/openai-codex': { source: 'connected', selection: 'group', groupId: 'account-default-pool' },
+    } } : agent.connectedServices ?? { v: 2, bindingsByServiceId: {} };
+    expect(spawnRequests).toHaveBeenCalledWith(expect.objectContaining({ connectedServices: expected }));
+    expect(purposeCatalogReads).toBe(usesDefault ? 1 : 0);
+  });
+
+  it.each(['brokered', 'vendor-native'] as const)('carries the configured exact Team model into a fresh Home carrier (%s)', async deliveryMode => {
+    const selection = TeamCredentialProviderModelSelectionV1Schema.parse({
+      kind: 'team_credential_provider_model', teamId: 'team-custom', resourceId: 'resource-custom',
+      expectedResourceRevision: 9, deliveryMode, agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'custom-model',
+      ...(deliveryMode === 'vendor-native' ? { nativeDelivery: {
+        managedId: 'managed-custom', controllerInstallationId: 'controller-custom', guestInstallationId: 'guest-custom',
+        bindingKey: 'binding-custom', placeholderRef: 'placeholder-custom', sourceRevision: 'source-custom',
+        providerTicket: 't'.repeat(43),
+      } } : {}),
+    });
+    Object.assign(state.settings.voice.providers.local_conversation.config.agent, {
+      agentSource: 'agent', agentId: 'codex', chatModelSource: 'custom', chatModelId: selection.modelId,
+      chatModelSelection: selection,
+    });
+    const { ensureVoiceConversationSessionForVoiceHome } = await loadConversationSession();
+    await expect(ensureVoiceConversationSessionForVoiceHome()).resolves.toBe('voice-home-session');
+    expect(spawnRequests).toHaveBeenCalledWith(expect.objectContaining({
+      teamCredentialBindings: [{ v: 1, slot: { kind: 'provider_model' }, teamId: selection.teamId,
+        resourceId: selection.resourceId, expectedResourceRevision: selection.expectedResourceRevision,
+        deliveryMode, providerModelSelection: { agentTargetKey: selection.agentTargetKey, modelId: selection.modelId },
+        ...(selection.nativeDelivery ? { nativeDelivery: selection.nativeDelivery } : {}),
+      }],
+    }));
+    const { kind: _kind, ...ref } = selection;
+    expect(spawnRequests.mock.calls.at(-1)?.[0].modelSelection).toMatchObject({ v: 2, ref: { source: 'team_resource', ...ref } });
+  });
+
+  it('carries the configured exact Team model only while its custom source is selected', async () => {
+    Object.assign(state.settings.voice.providers.local_conversation.config.agent, {
+      agentSource: 'agent', agentId: 'codex', chatModelSource: 'session', chatModelId: 'retained-custom-model',
+      chatModelSelection: TeamCredentialProviderModelSelectionV1Schema.parse({
+        kind: 'team_credential_provider_model', teamId: 'team-custom', resourceId: 'resource-custom',
+        expectedResourceRevision: 9, deliveryMode: 'brokered', agentTargetKey: 'agent:happier.agent.codex/codex',
+        modelId: 'retained-custom-model',
+      }),
+    });
+    const { ensureVoiceConversationSessionForVoiceHome } = await loadConversationSession();
+    await expect(ensureVoiceConversationSessionForVoiceHome()).resolves.toBe('voice-home-session');
+    const input = spawnRequests.mock.calls.at(-1)?.[0];
+    expect(input.teamCredentialBindings).toBeUndefined();
+    expect(input.modelSelection).toBeUndefined();
+  });
+
   it('R41 gives changed fixed-Agent authentication distinct carriers while keeping unchanged retries stable', async () => {
     state.settings.voice.providers.local_conversation.config.agent.agentSource = 'agent';
     state.settings.voice.providers.local_conversation.config.agent.agentId = 'codex';
@@ -617,7 +1063,8 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
       consumer: { pluginId: 'happier.agent.codex', localId: 'codex' }, purpose: 'primary',
     }, target: { kind: 'group', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, groupId: 'codex-pool' } }] };
     // A new fixed choice must not silently adopt the still-live old carrier.
-    const second = await ensureVoiceConversationSessionForVoiceHome();
+    const secondSelection = { kind: 'new' as const, creationKey: 'ui-session-attempt-fixed-auth-2' };
+    const second = await ensureVoiceConversationSessionForVoiceHome(null, undefined, secondSelection);
     const secondRequest = spawnRequests.mock.calls.at(-1)![0];
     expect(second).not.toBe(first);
     expect(secondRequest.creationKey).not.toBe(firstRequest.creationKey);
@@ -626,7 +1073,7 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
     state.sessions[second].active = false;
     storage.setState({ sessions: { ...storage.getState().sessions,
       [second]: { ...storage.getState().sessions[second]!, active: false } } });
-    expect(await ensureVoiceConversationSessionForVoiceHome()).toBe(second);
+    expect(await ensureVoiceConversationSessionForVoiceHome(null, undefined, secondSelection)).toBe(second);
     expect(spawnRequests.mock.calls.at(-1)![0].creationKey).toBe(secondRequest.creationKey);
     expect(sessionRecords.has(first)).toBe(true);
     expect(sessionRecords.has(second)).toBe(true);
@@ -637,9 +1084,18 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
     state.settings.voice.providers.local_conversation.config.agent.agentId = 'codex';
     purposeCatalogUnavailable = true;
     const { ensureVoiceConversationSessionForVoiceHome } = await loadConversationSession();
-    await expect(ensureVoiceConversationSessionForVoiceHome()).rejects.toMatchObject({
-      code: 'connected_account_purpose_catalog_unavailable',
-    });
+    // The storage-read owner classifies a Home answering 503 as unreachable; that typed cause passes through.
+    await expect(ensureVoiceConversationSessionForVoiceHome()).rejects.toMatchObject({ code: 'server_unreachable' });
+    expect(spawnRequests).not.toHaveBeenCalled();
+  });
+
+  it('passes the catalog owner\'s unreachable Home through as the Home-unreachable cause', async () => {
+    state.settings.voice.providers.local_conversation.config.agent.agentSource = 'agent';
+    state.settings.voice.providers.local_conversation.config.agent.agentId = 'codex';
+    purposeCatalogNetworkDown = true;
+    const { ensureVoiceConversationSessionForVoiceHome } = await loadConversationSession();
+    // The Home did not answer: the Voice surfaces say so in the Home's words, not "accounts unavailable".
+    await expect(ensureVoiceConversationSessionForVoiceHome()).rejects.toMatchObject({ code: 'server_unreachable' });
     expect(spawnRequests).not.toHaveBeenCalled();
   });
 
@@ -661,7 +1117,7 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
 
     const second = await ensureVoiceConversationSessionForVoiceHome();
     expect(second).not.toBe(first);
-    expect(spawnRequests.mock.calls.at(-1)![0].creationKey).toBe(firstKey);
+    expect(spawnRequests.mock.calls.at(-1)![0].creationKey).not.toBe(firstKey);
     expect(storage.getState().sessions[first]).toBeUndefined();
     expect(storage.getState().sessions[second]).toBeDefined();
   });
@@ -669,7 +1125,10 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
   it.each(['account-1', 'other-account'])('keeps Voice preparation bound to %s while the canonical creation operation settles without a socket update', async accountId => {
     const spawn = spawnResponse.getMockImplementation()!;
     spawnResponse.mockImplementationOnce(async input => {
-      await spawn(input);
+      const { sessionId } = await spawn(input);
+      const carrier = state.sessions[sessionId];
+      if (!carrier?.metadata) throw new Error('Pending fixture did not commit its Session');
+      carrier.metadata = fixtureCommittedBirthMetadata(carrier.metadata, SessionSpawnNewInputV2Schema.parse(spawnRequests.mock.lastCall?.[0]));
       return { type: 'pending', outcome: 'accepted', retryWithSameCreationKey: true,
         operation: { serverId: homeId, machineId: 'machine-1', operationId: 'voice-pending' } };
     });
@@ -806,6 +1265,47 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
     }
   });
 
+  it('passes the selected Voice model through Home realtime composition', async () => {
+    enableCodexStartupInstructionsV1();
+    const agent = state.settings.voice.providers.local_conversation.config.agent;
+    agent.agentSource = 'agent';
+    agent.agentId = 'opencode';
+    agent.rootSessionPolicy = 'continue';
+    agent.chatModelSource = 'custom';
+    agent.chatModelId = 'gpt-6-luna';
+    state.sessions['last-local'] = { id: 'last-local', serverId: homeId, active: true, updatedAt: 20,
+      metadata: { machineId: 'machine-1', path: '/Users/test/.happier/voice-agent', flavor: 'opencode',
+        voiceConversationScopeV1: { v: 1, kind: 'voice_home' },
+        systemSessionV1: { v: 1, key: 'voice_conversation', hidden: true } } };
+    trustedSpawnResponse.mockImplementation(async params => {
+      state.sessions['realtime-home'] = { id: 'realtime-home', active: true, updatedAt: 1,
+        metadata: { machineId: params.machineId, path: params.directory,
+          runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: {} },
+          connectedServices: params.connectedServices } };
+      return { type: 'success', sessionId: 'realtime-home' };
+    });
+    sessionRpcResponse.mockResolvedValue(AgentSessionRealtimeInspectResultV1Schema.parse({
+      ok: true, status: 'available', transport: 'webrtc',
+    }));
+    await loadConversationSession();
+    const lease = createBundledConversationRuntimeHostLease();
+    try {
+      const resolveBinding = lease.host.resolveAgentRealtimeVoiceConversationBinding;
+      if (!resolveBinding) throw new Error('Agent realtime binding resolver is unavailable');
+      await expect(resolveBinding({ provider: { pluginId: 'acme.voice', localId: 'realtime' },
+        agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
+        controlSessionId: lease.host.globalVoiceSessionId, requestedTargetSessionAddress: null,
+        settings: state.settings, connectedServices: { v: 2, bindingsByServiceId: {} },
+      })).resolves.toMatchObject({ conversationSessionAddress: { sessionId: 'realtime-home' } });
+      expect(spawnRequests).toHaveBeenCalledWith(expect.objectContaining({
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        modelSelection: expect.objectContaining({ ref: {
+          agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'gpt-6-luna',
+        } }),
+      }));
+    } finally { lease.revoke(); }
+  });
+
   it('spawns a global hidden session with the exact qualified Agent backend when local ids collide', async () => {
     enableCollidingQualifiedAgentProjection();
     const connectedServices = {
@@ -862,7 +1362,7 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
       };
       await expect(resolveBinding(bindingInput)).resolves.toEqual({
         conversationSessionAddress: {
-          serverId: homeId,
+          serverId: connection.home.serverIdentityId ?? homeId,
           sessionId: 'installed-codex-global',
         },
         transcriptMode: 'native_session',
@@ -892,14 +1392,30 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
     }
   });
 
-  it('spawns on the preferred machine when auto mode has no active voice target session', async () => {
+  it('spawns on the preferred machine and leaves carrier naming to the ordinary Session title owner', async () => {
+    state.settings.voice.providers.local_conversation.config.agent.permissionIntent = 'read-only';
     const { ensureVoiceConversationSessionForVoiceHome } = await loadConversationSession();
 
     await expect(ensureVoiceConversationSessionForVoiceHome()).resolves.toBe('voice-home-session');
+    const { getSessionName } = await import('@/utils/sessions/sessionUtils');
+    const { t } = await import('@/text');
+    expect(getSessionName(storage.getState().sessions['voice-home-session']!)).toBe(t('voicePresence.title'));
+    const metadata = readSessionOwnerMetadataView(storage.getState().sessions['voice-home-session']!);
+    const { buildHappierSessionTitleGuidanceV1 } = await import('@happier-dev/protocol/prompts/systemPromptBaseV1');
+    expect(buildHappierSessionTitleGuidanceV1({ sessionMetadata: metadata,
+      settings: { codingPromptBehaviorV1: { sessionTitleUpdates: 'initial' } },
+    })).toContain('change_title');
+    expect(metadata?.summary).toBeUndefined();
+
+    const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+    expect(await createDefaultActionExecutor().execute('session.title.set', {
+      sessionId: 'voice-home-session', title: 'Plan the release',
+    }, { surface: 'ui', serverId: homeId })).toMatchObject({ ok: true });
+    expect(getSessionName(storage.getState().sessions['voice-home-session']!)).toBe('Plan the release');
 
     expect(spawnResponse).toHaveBeenCalledWith(expect.objectContaining({
       machineId: 'machine-1',
-      directory: '/Users/test/.happier/voice-agent',
+      directory: '/daemon/managed/carrier',
       permissionMode: 'read-only',
       serverId: homeId,
     }));
@@ -945,7 +1461,7 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
 
     expect(spawnResponse).toHaveBeenCalledWith(expect.objectContaining({
       machineId: 'machine-1',
-      directory: '/Users/test/.happier/voice-agent',
+      directory: '/daemon/managed/carrier',
       backendTarget: { kind: 'backend', backendId: 'acme.voice/agent' },
     }));
   });
@@ -1063,6 +1579,25 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
     expect(spawnResponse).toHaveBeenCalledTimes(2);
   });
 
+  it.each([false, true])('keeps the connected account diagnostic through carrier creation (retryable=%s)', async retryable => {
+    const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+    await connection.dispose();
+    await restoreAccount({ credentials: { token: createAccountTokenForTests('account-1', { currentAccount: true }) } });
+    const { ConnectedServiceUxDiagnosticV1Schema } = await import('@happier-dev/protocol/connect/connectedServiceUxDiagnostics');
+    const uxDiagnostic = ConnectedServiceUxDiagnosticV1Schema.parse({
+      code: retryable ? 'connected_service_credential_refresh_unavailable' : 'connected_service_credential_reconnect_required',
+      failurePhase: 'materialization', source: 'spawn_resume', serviceId: 'happier.agent.codex/openai-codex',
+      profileId: 'voice-profile', retryable,
+      suggestedActions: retryable ? ['retry', 'open_connected_accounts'] : ['reconnect_profile', 'open_connected_accounts'],
+    });
+    spawnResponse.mockResolvedValueOnce({ type: 'error', code: 'spawn_failed', retryable,
+      launchError: { kind: 'launch_error', code: uxDiagnostic.code, message: 'PRIVATE_PROVIDER_BODY', uxDiagnostic } });
+    const { ensureVoiceConversationSessionForVoiceHome } = await loadConversationSession();
+    const rejection = await ensureVoiceConversationSessionForVoiceHome().then(() => null, (error: unknown) => error);
+    expect(rejection).toMatchObject({ code: uxDiagnostic.code, message: uxDiagnostic.code, uxDiagnostic });
+    expect(JSON.stringify(rejection)).not.toContain('PRIVATE_PROVIDER_BODY');
+  });
+
   it('does not expose private raw spawn diagnostics across the canonical Action boundary', async () => {
     const errorDetail = {
       kind: 'connected_service_ux_diagnostic' as const,
@@ -1090,12 +1625,12 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
       () => null,
       (error: unknown) => error,
     );
-    expect(rejection).toMatchObject({ code: 'action_failed', message: 'action_failed' });
+    expect(rejection).toMatchObject({ code: 'VOICE_CONVERSATION_SPAWN_PENDING', message: 'voice_conversation_spawn_pending' });
     expect(rejection).not.toHaveProperty('errorDetail');
     expect(JSON.stringify(rejection)).not.toContain('private connected-service credential refresh transport detail');
   });
 
-  it('uses the canonical absolute directory identity for voice-home reuse', async () => {
+  it('continues the explicitly selected absolute-directory conversation despite a home-relative current recipe', async () => {
     state.machines['machine-1'].metadata = {
       homeDir: '/Users/test',
     };
@@ -1117,11 +1652,16 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
 
     const { ensureVoiceConversationSessionForVoiceHome } = await loadConversationSession();
 
-    await expect(ensureVoiceConversationSessionForVoiceHome()).resolves.toBe('absolute-voice-home-session');
+    let prepared: { newlyCreated: boolean; hydratedInCurrentAttempt: boolean } | undefined;
+    await expect(ensureVoiceConversationSessionForVoiceHome(null, undefined, {
+      kind: 'continue', conversationSessionAddress: { serverId: homeId, sessionId: 'absolute-voice-home-session' },
+    }, undefined, undefined, { onPrepared: preparation => { prepared = preparation; } })).resolves.toBe('absolute-voice-home-session');
     expect(spawnResponse).not.toHaveBeenCalled();
+    expect(resumeResponse).not.toHaveBeenCalled();
+    expect(prepared).toEqual({ newlyCreated: false, hydratedInCurrentAttempt: true });
   });
 
-  it('uses the canonical absolute directory identity in the voice-home digest while preserving the raw spawn directory', async () => {
+  it('keeps Home carrier creation independent of recent project paths with an explicit creation key', async () => {
     state.machines['machine-1'].metadata = {
       homeDir: '/Users/test',
     };
@@ -1132,33 +1672,19 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
 
     const { ensureVoiceConversationSessionForVoiceHome } = await loadConversationSession();
 
-    await expect(ensureVoiceConversationSessionForVoiceHome()).resolves.toBe('voice-home-session');
+    await expect(ensureVoiceConversationSessionForVoiceHome(null, undefined, {
+      kind: 'new', creationKey: 'ui-session-attempt-home-relative',
+    })).resolves.toBe('voice-home-session');
     expect(spawnResponse).toHaveBeenCalledWith(expect.objectContaining({
-      directory: '~/repo',
-      userAttemptId: buildVoiceSpawnUserAttemptId({
-        surface: 'voice_home',
-        serverId: homeId,
-        machineId: 'machine-1',
-        directory: '/Users/test/repo',
-        backendTarget: { kind: 'backend', backendId: 'codex' },
-        connectedServices: { v: 2, bindingsByServiceId: {} },
-        permissionMode: 'read-only',
-        requirements: null,
-      }),
+      directory: '/daemon/managed/carrier',
+      userAttemptId: 'ui-session-attempt-home-relative',
     }));
   });
 
   it('preserves the typed metadata failure with only a sanitized compensation identity when retirement also fails', async () => {
-    const metadataFailure = new Error('private provider startup payload');
     const retirementFailure = new Error('private provider retirement payload');
-    let failedPatchCount = 0;
-    metadataPatchResponse.mockImplementation(async (sessionId: string) => {
-      if (sessionId === 'voice-home-session' && failedPatchCount < 2) {
-        const failure = failedPatchCount === 0 ? metadataFailure : retirementFailure;
-        failedPatchCount += 1;
-        throw failure;
-      }
-    });
+    omitCommittedVoiceBirth = true;
+    metadataPatchResponse.mockRejectedValue(retirementFailure);
 
     const {
       ensureVoiceConversationSessionForVoiceHome,
@@ -1176,49 +1702,18 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
       sessionId: 'voice-home-session',
       compensationFailureCode: 'VOICE_CONVERSATION_RETIREMENT_FAILED',
     });
-    // The real HTTP adapter converts the synthetic transport rejection to a Sync error.
-    expect(failedEnsure).toHaveProperty('cause', expect.any(Error));
-    expect(Object.getOwnPropertyDescriptor(failedEnsure, 'cause')?.enumerable).toBe(false);
-    expect(JSON.stringify(failedEnsure)).not.toContain(metadataFailure.message);
+    expect(failedEnsure).toHaveProperty('reason', 'birth_metadata_missing');
     expect(JSON.stringify(failedEnsure)).not.toContain(retirementFailure.message);
   });
 
-  it('distinguishes a session refresh failure from a metadata write rejection behind the typed commit error', async () => {
-    const refreshFailure = new Error('private session refresh transport detail');
-    sessionOrganizationFailure = refreshFailure;
-
+  it('refuses to open Voice when the committed carrier lacks its birth metadata', async () => {
+    omitCommittedVoiceBirth = true;
     const { ensureVoiceConversationSessionForVoiceHome } = await loadConversationSession();
-
-    const refreshRejection = await ensureVoiceConversationSessionForVoiceHome().then(
+    const rejection = await ensureVoiceConversationSessionForVoiceHome().then(
       () => null,
       (error: unknown) => error,
     );
-
-    sessionOrganizationFailure = null;
-    const metadataFailure = new Error('private metadata write response');
-    rejectNextMetadataCommitForSession('voice-home-session', metadataFailure);
-    const writeRejection = await ensureVoiceConversationSessionForVoiceHome().then(
-      () => null,
-      (error: unknown) => error,
-    );
-
-    expect(refreshRejection).toMatchObject({
-      code: 'VOICE_CONVERSATION_METADATA_COMMIT_FAILED',
-      sessionId: 'voice-home-session',
-      reason: 'session_refresh_failed',
-    });
-    expect(refreshRejection).toHaveProperty('cause', expect.any(Error));
-    expect(writeRejection).toMatchObject({
-      code: 'VOICE_CONVERSATION_METADATA_COMMIT_FAILED',
-      sessionId: 'voice-home-session',
-      reason: 'metadata_write_rejected',
-    });
-    expect(writeRejection).toHaveProperty('cause', expect.any(Error));
-    expect((refreshRejection as { reason?: unknown }).reason)
-      .not.toBe((writeRejection as { reason?: unknown }).reason);
-    const serializedRejections = `${JSON.stringify(refreshRejection)}${JSON.stringify(writeRejection)}`;
-    expect(serializedRejections).not.toContain(refreshFailure.message);
-    expect(serializedRejections).not.toContain(metadataFailure.message);
+    expect(rejection).toMatchObject({ code: 'VOICE_CONVERSATION_METADATA_COMMIT_FAILED', sessionId: 'voice-home-session', reason: 'birth_metadata_missing' });
   });
 
   it('finalizes a fresh global carrier by exact address when it is absent from the ordinary Session list', async () => {
@@ -1232,7 +1727,9 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
     sessionListWireOverride = { sessions: [], hasNext: false, nextCursor: null };
     const { ensureVoiceConversationSessionForVoiceHome } = await loadConversationSession();
 
+    const refreshCount = listResponse.mock.calls.length;
     const result = await ensureVoiceConversationSessionForVoiceHome().catch((error: unknown) => error);
+    expect(listResponse.mock.calls.length - refreshCount).toBe(0);
     expect(spawnResponse).toHaveBeenCalled();
     expect(result).toBe('voice-home-session');
 
@@ -1246,7 +1743,7 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
     expect(sessionDetailResponse).toHaveBeenCalledWith('voice-home-session', { serverId: homeId });
   });
 
-  it('reports a stalled session-metadata wait as its own typed commit reason', async () => {
+  it('uses delayed pushed exact-Home metadata once without polling after by-id ensure', async () => {
     spawnResponse.mockImplementation(async () => {
       state.sessions['voice-home-session'] = {
         id: 'voice-home-session',
@@ -1259,16 +1756,60 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
 
     const { ensureVoiceConversationSessionForVoiceHome } = await loadConversationSession();
 
-    // Keep real scoped transport timers live while exercising the persistence owner's wait boundary.
-    const pending = ensureVoiceConversationSessionForVoiceHome().then(
-      () => null,
-      (error: unknown) => error,
-    );
-    await expect(pending).resolves.toMatchObject({
-        code: 'VOICE_CONVERSATION_METADATA_COMMIT_FAILED',
-        sessionId: 'voice-home-session',
-        reason: 'session_metadata_wait_timed_out',
+    const polls: number[] = [];
+    const hydrationRead = createDeferred<void>();
+    sessionDetailResponse.mockImplementation(async (id: string) => { if (id === 'voice-home-session') hydrationRead.resolve(); });
+    const schedule = globalThis.setTimeout;
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation((...args: Parameters<typeof setTimeout>) => {
+      const delay = args[1];
+      if (delay === 100 && new Error().stack?.includes('voiceConversationSession.ts')) polls.push(delay);
+      return schedule(...args);
     });
+    const pending = ensureVoiceConversationSessionForVoiceHome();
+    let settled = false;
+    void pending.then(() => { settled = true; }, () => { settled = true; });
+    await Promise.race([hydrationRead.promise, pending]);
+    await new Promise<void>(resolve => schedule(resolve, 0));
+    // An identically named Session on another Home is not this Start's fact.
+    const carrier = storage.getState().sessions['voice-home-session']!;
+    storage.setState({ sessions: { ...storage.getState().sessions, 'voice-home-session': {
+      ...carrier, serverId: 'wrong-home', metadata: { path: '/wrong', host: 'wrong', machineId: 'machine-1' },
+    } } });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    const request = SessionSpawnNewInputV2Schema.parse(spawnRequests.mock.calls[0]?.[0]);
+    const metadata = { path: '/Users/test/.happier/voice-agent', host: 'voice.test', machineId: 'machine-1', flavor: 'codex',
+      ...buildVoiceConversationBirthMetadataV1(sessionCreationCorrespondence(request).recipe) };
+    state.sessions['voice-home-session'].metadata = metadata;
+    sessionRecords.set('voice-home-session', sessionWireRecord(createSessionFixture({ id: 'voice-home-session', serverId: homeId, metadata })));
+    storage.setState({ sessions: { ...storage.getState().sessions, 'voice-home-session': { ...carrier, serverId: homeId, metadata } } });
+    await expect(pending).resolves.toBe('voice-home-session');
+    expect(spawnResponse).toHaveBeenCalledTimes(1);
+    expect(polls).toEqual([]);
+  });
+
+  it('End cancels an unresolved metadata wait without later finalization', async () => {
+    spawnResponse.mockImplementation(async (input: WireSpawnFixtureInput) => {
+      state.sessions['voice-home-session'] = { id: 'voice-home-session', active: true, updatedAt: 1,
+        metadata: spawnResponse.mock.calls.length === 1 ? null
+          : { path: input.directory, host: 'voice.test', machineId: input.machineId, flavor: 'codex' } };
+      return { type: 'success', sessionId: 'voice-home-session' };
+    });
+    const { ensureVoiceConversationSessionForVoiceHome } = await loadConversationSession();
+    const hydrationRead = createDeferred<void>();
+    sessionDetailResponse.mockImplementation(async (id: string) => { if (id === 'voice-home-session') hydrationRead.resolve(); });
+    const controller = new AbortController();
+    const pending = ensureVoiceConversationSessionForVoiceHome(null, controller.signal);
+    await Promise.race([hydrationRead.promise, pending]);
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
+    const cancelled = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    controller.abort();
+    await cancelled;
+    // The abandoned wait never receives its missing push. A new Start must
+    // still reach creation and finalize using that new request's owner facts.
+    await expect(ensureVoiceConversationSessionForVoiceHome()).resolves.toBe('voice-home-session');
+    expect(spawnResponse).toHaveBeenCalledTimes(2);
+    expect(metadataPatchStatuses).toEqual([]);
   });
 
   it('lets a raw online machine record reach the authoritative spawn operation without UI-only readiness projection', async () => {
@@ -1277,7 +1818,7 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
     await expect(ensureVoiceConversationSessionForVoiceHome()).resolves.toBe('voice-home-session');
     expect(spawnResponse).toHaveBeenCalledWith(expect.objectContaining({
       machineId: 'machine-1',
-      directory: '/Users/test/.happier/voice-agent',
+      directory: '/daemon/managed/carrier',
       serverId: homeId,
     }));
   });
@@ -1343,7 +1884,7 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
 
     expect(spawnResponse).toHaveBeenCalledWith(expect.objectContaining({
       machineId: 'machine-new',
-      directory: '/Users/test/.happier/voice-agent',
+      directory: '/daemon/managed/carrier',
       serverId: homeId,
     }));
   });
@@ -1438,7 +1979,7 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' },
         definitionId: 'stale-review-bot' },
     }));
-    expect(storage.getState().settings.lastUsedBackendTarget).toMatchObject({
+    expect(readLastUsedBackendSelection(storage.getState().settingsScope).lastUsedBackendTarget).toMatchObject({
       kind: 'agent', definitionId: 'stale-review-bot',
     });
   });
@@ -1462,7 +2003,7 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
 
     expect(spawnResponse).toHaveBeenCalledWith(expect.objectContaining({
       machineId: 'machine-2',
-      directory: '/Users/fixed/.happier/voice-agent',
+      directory: '/daemon/managed/carrier',
       serverId: homeId,
     }));
   });
@@ -1522,12 +2063,12 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
     await expect(pending).resolves.toBe('voice-home-session');
     expect(spawnResponse).toHaveBeenCalledWith(expect.objectContaining({
       machineId: 'machine-1',
-      directory: '/Users/test/.happier/voice-agent',
+      directory: '/daemon/managed/carrier',
       serverId: homeId,
     }));
   });
 
-  it('fails closed instead of roaming when the sticky auto target has no voice-home directory', async () => {
+  it('uses the sticky Machine without requiring a client-resolved Voice home directory', async () => {
     useVoiceTargetStore.getState().rememberAutoTargetMachine(state.settingsScope!, 'stale-machine');
     state.machines['stale-machine'] = {
       id: 'stale-machine',
@@ -1537,10 +2078,11 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
 
     const { ensureVoiceConversationSessionForVoiceHome } = await loadConversationSession();
 
-    await expect(ensureVoiceConversationSessionForVoiceHome()).rejects.toMatchObject({
-      code: 'VOICE_CONVERSATION_TARGET_MISSING',
-    });
-    expect(spawnResponse).not.toHaveBeenCalled();
+    await expect(ensureVoiceConversationSessionForVoiceHome()).resolves.toBe('voice-home-session');
+    expect(spawnRequests).toHaveBeenCalledWith(expect.objectContaining({
+      executionTarget: { serverId: homeId, machineId: 'stale-machine' },
+      directory: { kind: 'managed' },
+    }));
   });
 
   it('fails closed instead of roaming when the sticky auto target is inactive', async () => {
@@ -1599,12 +2141,12 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
 
     expect(spawnResponse).toHaveBeenCalledWith(expect.objectContaining({
       machineId: 'machine-1',
-      directory: '/Users/test/.happier/voice-agent',
+      directory: '/daemon/managed/carrier',
       serverId: homeId,
     }));
   });
 
-  it('reuses an existing voice conversation session when the visible lookup metadata is fresh but raw metadata is stale', async () => {
+  it('continues an explicit voice-home identity using fresh visible owner metadata', async () => {
     state.sessions['voice-home-session'] = {
       id: 'voice-home-session',
       active: true,
@@ -1657,11 +2199,13 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
 
     const { ensureVoiceConversationSessionForVoiceHome } = await loadConversationSession();
 
-    await expect(ensureVoiceConversationSessionForVoiceHome()).resolves.toBe('voice-home-session');
+    await expect(ensureVoiceConversationSessionForVoiceHome(null, undefined, {
+      kind: 'continue', conversationSessionAddress: { serverId: homeId, sessionId: 'voice-home-session' },
+    })).resolves.toBe('voice-home-session');
     expect(spawnResponse).not.toHaveBeenCalled();
   });
 
-  it('reuses the newest exact-compatible voice-home session instead of a newer incompatible candidate', async () => {
+  it('continues the explicit compatible voice-home identity without inspecting a newer candidate', async () => {
     enableCodexStartupInstructionsV1();
     state.sessions['newer-incompatible'] = {
       id: 'newer-incompatible',
@@ -1711,8 +2255,6 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
       },
       permissionMode: 'read-only',
     };
-    const isReusableSession = vi.fn(async ({ sessionId }: { sessionId: string }) =>
-      sessionId === 'older-compatible');
 
     const { ensureVoiceConversationSessionForVoiceHome } = await loadConversationSession();
 
@@ -1730,23 +2272,17 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
       },
       permissionIntent: 'read-only',
       coldResumeStartupInstructionsEffective: true,
-      isReusableSession,
-    })).resolves.toBe('older-compatible');
+    }, undefined, { kind: 'continue', conversationSessionAddress: { serverId: homeId, sessionId: 'older-compatible' } })).resolves.toBe('older-compatible');
 
-    expect(isReusableSession).toHaveBeenCalledTimes(2);
-    expect(isReusableSession.mock.calls.map(([candidate]) => candidate.sessionId)).toEqual([
-      'newer-incompatible',
-      'older-compatible',
-    ]);
     expect(spawnResponse).not.toHaveBeenCalled();
     expect(trustedSpawnResponse).not.toHaveBeenCalled();
   });
 
-  it('creates a fresh matching session when V1 create is supported but cold-resume effectiveness is unproven', async () => {
+  it.each([true, false])('continues a native conversation with unproven cold-resume startup delivery only while active=%s', async active => {
     enableCodexStartupInstructionsV1();
     state.sessions['unproven-cold-resume'] = {
       id: 'unproven-cold-resume',
-      active: true,
+      active,
       updatedAt: 20,
       metadata: {
         machineId: 'machine-1',
@@ -1758,25 +2294,23 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
       },
       permissionMode: 'read-only',
     };
-    const isReusableSession = vi.fn(async () => true);
 
     const { ensureVoiceConversationSessionForVoiceHome } = await loadConversationSession();
 
-    await expect(ensureVoiceConversationSessionForVoiceHome({
+    const ensured = ensureVoiceConversationSessionForVoiceHome({
       backendTarget: { kind: 'backend', backendId: 'codex' },
       permissionIntent: 'read-only',
       coldResumeStartupInstructionsEffective: false,
-      isReusableSession,
-    })).resolves.toBe('voice-home-session');
-
-    expect(isReusableSession).not.toHaveBeenCalled();
-    expect(trustedSpawnResponse).toHaveBeenCalledWith(
-      expect.objectContaining({
-        backendTarget: { kind: 'backend', backendId: 'codex' },
-        permissionMode: 'read-only',
-      }),
-      expect.objectContaining(globalVoiceStartupInstructionsMarker),
-    );
+    }, undefined, { kind: 'continue', conversationSessionAddress: { serverId: homeId, sessionId: 'unproven-cold-resume' } });
+    if (active) {
+      await expect(ensured).resolves.toBe('unproven-cold-resume');
+      expect(resumeResponse).not.toHaveBeenCalled(); // W4A-03: active reachable carrier uses lazy recovery.
+    } else {
+      await expect(ensured).rejects.toMatchObject({ code: 'VOICE_AGENT_STARTUP_INSTRUCTIONS_UNSUPPORTED' });
+      expect(resumeResponse).not.toHaveBeenCalled();
+    }
+    expect(trustedSpawnResponse).not.toHaveBeenCalled();
+    expect(spawnResponse).not.toHaveBeenCalled();
   });
 
   it('R43 refuses a rejoined Agent-realtime carrier when cold-resume instruction delivery is unproven', async () => {
@@ -1788,12 +2322,11 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
       backendTarget: { kind: 'backend', backendId: 'codex' },
       permissionIntent: 'read-only',
       coldResumeStartupInstructionsEffective: false,
-      isReusableSession: async () => true,
     })).rejects.toMatchObject({ code: 'VOICE_AGENT_STARTUP_INSTRUCTIONS_UNSUPPORTED' });
     expect(resumeResponse).not.toHaveBeenCalled();
   });
 
-  it('spawns an exact voice-home session instead of reusing a stale-account candidate', async () => {
+  it('refuses exact native continuation with a stale connected-account binding', async () => {
     enableCodexStartupInstructionsV1();
     state.sessions['wrong-account'] = {
       id: 'wrong-account',
@@ -1819,7 +2352,6 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
       },
       permissionMode: 'safe-yolo',
     };
-    const isReusableSession = vi.fn(async () => true);
 
     const { ensureVoiceConversationSessionForVoiceHome } = await loadConversationSession();
 
@@ -1837,30 +2369,15 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
       },
       permissionIntent: 'safe-yolo',
       coldResumeStartupInstructionsEffective: false,
-      isReusableSession,
-    })).resolves.toBe('voice-home-session');
+    }, undefined, { kind: 'continue', conversationSessionAddress: { serverId: homeId, sessionId: 'wrong-account' } })).rejects.toMatchObject({
+      code: 'VOICE_AGENT_STARTUP_INSTRUCTIONS_UNSUPPORTED',
+    });
 
-    expect(isReusableSession).not.toHaveBeenCalled();
-    expect(trustedSpawnResponse).toHaveBeenCalledWith(
-      expect.objectContaining({
-        backendTarget: { kind: 'backend', backendId: 'codex' },
-        connectedServices: {
-          v: 2,
-          bindingsByServiceId: {
-            'happier.voice.openai/openai': {
-              source: 'connected',
-              selection: 'profile',
-              profileId: 'realtime-work',
-            },
-          },
-        },
-        permissionMode: 'safe-yolo',
-      }),
-      expect.objectContaining(globalVoiceStartupInstructionsMarker),
-    );
+    expect(trustedSpawnResponse).not.toHaveBeenCalled();
+    expect(resumeResponse).not.toHaveBeenCalled();
   });
 
-  it('rejects hidden candidates with the wrong backend target or permission intent before facet inspection', async () => {
+  it.each(['wrong-backend', 'wrong-permission'])('refuses exact native continuation of %s before facet inspection', async sessionId => {
     enableCodexStartupInstructionsV1();
     state.sessions['wrong-backend'] = {
       id: 'wrong-backend',
@@ -1884,13 +2401,13 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
         machineId: 'machine-1',
         path: '/Users/test/.happier/voice-agent',
         flavor: 'codex',
+        permissionMode: 'yolo',
         voiceConversationScopeV1: { v: 1, kind: 'voice_home' },
         systemSessionV1: { v: 1, key: 'voice_conversation', hidden: true },
         voiceAgentStartupInstructionsV1: globalVoiceStartupInstructionsMarker,
       },
       permissionMode: 'yolo',
     };
-    const isReusableSession = vi.fn(async () => true);
 
     const { ensureVoiceConversationSessionForVoiceHome } = await loadConversationSession();
 
@@ -1898,61 +2415,16 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
       backendTarget: { kind: 'backend', backendId: 'codex' },
       permissionIntent: 'read-only',
       coldResumeStartupInstructionsEffective: false,
-      isReusableSession,
-    })).resolves.toBe('voice-home-session');
+    }, undefined, { kind: 'continue', conversationSessionAddress: { serverId: homeId, sessionId } })).rejects.toMatchObject({
+      code: 'VOICE_AGENT_STARTUP_INSTRUCTIONS_UNSUPPORTED',
+    });
 
-    expect(isReusableSession).not.toHaveBeenCalled();
-    expect(trustedSpawnResponse).toHaveBeenCalledWith(
-      expect.objectContaining({
-        backendTarget: { kind: 'backend', backendId: 'codex' },
-        permissionMode: 'read-only',
-      }),
-      expect.objectContaining(globalVoiceStartupInstructionsMarker),
-    );
+    expect(trustedSpawnResponse).not.toHaveBeenCalled();
+    expect(resumeResponse).not.toHaveBeenCalled();
   });
 
-  it('spawns instead of reusing a candidate whose declaration-gated realtime facet is unavailable', async () => {
-    enableCodexStartupInstructionsV1();
-    state.sessions['facet-unavailable'] = {
-      id: 'facet-unavailable',
-      active: true,
-      updatedAt: 20,
-      metadata: {
-        machineId: 'machine-1',
-        path: '/Users/test/.happier/voice-agent',
-        flavor: 'codex',
-        voiceConversationScopeV1: { v: 1, kind: 'voice_home' },
-        systemSessionV1: { v: 1, key: 'voice_conversation', hidden: true },
-        voiceAgentStartupInstructionsV1: globalVoiceStartupInstructionsMarker,
-      },
-      permissionMode: 'read-only',
-    };
-    const inspectRealtimeFacet = vi.fn(async (
-      _sessionId: string,
-    ): Promise<{ status: 'available' | 'unavailable' }> => ({ status: 'unavailable' }));
-    const isReusableSession = vi.fn(async ({ sessionId }: { sessionId: string }) =>
-      (await inspectRealtimeFacet(sessionId)).status === 'available');
 
-    const { ensureVoiceConversationSessionForVoiceHome } = await loadConversationSession();
-
-    await expect(ensureVoiceConversationSessionForVoiceHome({
-      backendTarget: { kind: 'backend', backendId: 'codex' },
-      permissionIntent: 'read-only',
-      coldResumeStartupInstructionsEffective: true,
-      isReusableSession,
-    })).resolves.toBe('voice-home-session');
-
-    expect(inspectRealtimeFacet).toHaveBeenCalledWith('facet-unavailable');
-    expect(trustedSpawnResponse).toHaveBeenCalledWith(
-      expect.objectContaining({
-        backendTarget: { kind: 'backend', backendId: 'codex' },
-        permissionMode: 'read-only',
-      }),
-      expect.objectContaining(globalVoiceStartupInstructionsMarker),
-    );
-  });
-
-  it('migrates a matching released voice_carrier home session in place instead of spawning a replacement', async () => {
+  it('continues an explicitly selected released voice_carrier home Session without replacement', async () => {
     state.sessions['legacy-voice-home-session'] = {
       id: 'legacy-voice-home-session',
       active: true,
@@ -1967,120 +2439,44 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
     const {
       ensureVoiceConversationSessionForVoiceHome,
     } = await loadConversationSession();
-    const {
-      listVoiceConversationSystemSessions,
-    } = await import('./voiceConversationSystemSessionLookup');
-    expect(listVoiceConversationSystemSessions(state)).toEqual([
-      expect.objectContaining({
-        sessionId: 'legacy-voice-home-session',
-        legacySystemKey: true,
-        reusable: true,
-      }),
-    ]);
-
-    const pending = ensureVoiceConversationSessionForVoiceHome();
+    const pending = ensureVoiceConversationSessionForVoiceHome(null, undefined, {
+      kind: 'continue', conversationSessionAddress: { serverId: homeId, sessionId: 'legacy-voice-home-session' },
+    });
 
     await expect(pending).resolves.toBe('legacy-voice-home-session');
     expect(spawnResponse).not.toHaveBeenCalled();
     expect(readSessionOwnerMetadataView(storage.getState().sessions['legacy-voice-home-session']!)).toMatchObject({
-      systemSessionV1: { v: 1, key: 'voice_conversation', hidden: true },
-      voiceConversationScopeV1: { v: 1, kind: 'voice_home' },
+      systemSessionV1: { v: 1, key: 'voice_carrier', hidden: true },
     });
   });
 
-  it('retires a legacy voice home session when visible lookup metadata matches the target but raw metadata is stale', async () => {
+  it('leaves an unrelated externally linked legacy Session untouched when starting a new conversation', async () => {
     useVoiceTargetStore.setState({ primaryActionSessionAddress: null, lastFocusedSessionAddress: null });
     state.sessions['legacy-session'] = {
       id: 'legacy-session',
       active: false,
       updatedAt: 10,
       metadata: {
-        machineId: 'machine-stale',
-        path: '/Users/test/.happier/voice-agent-old',
-      },
-    };
-    state.sessions['voice-home-session'] = {
-      id: 'voice-home-session',
-      active: true,
-      updatedAt: 11,
-      metadata: {
         machineId: 'machine-1',
         path: '/Users/test/.happier/voice-agent',
-        voiceConversationScopeV1: {
-          v: 1,
-          kind: 'voice_home',
+        externalSessionV1: {
+          v: 1, agentId: 'codex', machineId: 'machine-1', remoteSessionId: 'remote-legacy',
+          source: { kind: 'codexHome', home: 'user' },
         },
+        voiceConversationScopeV1: { v: 1, kind: 'voice_home' },
         systemSessionV1: { v: 1, key: 'voice_conversation', hidden: true },
       },
-    };
-    state.sessionListRowsByServerId = {
-      ...(state.sessionListRowsByServerId ?? {}),
-      [homeId]: {
-        ...(state.sessionListRowsByServerId?.[homeId] ?? {}),
-        'legacy-session': {
-          id: 'legacy-session',
-          active: false,
-          updatedAt: 10,
-          presence: 'online',
-          metadata: {
-            machineId: 'machine-1',
-            path: '/Users/test/.happier/voice-agent',
-            externalSessionV1: {
-              v: 1,
-              agentId: 'codex',
-              machineId: 'machine-1',
-              remoteSessionId: 'remote-legacy',
-              source: {
-                kind: 'codexHome',
-                home: 'user',
-              },
-            },
-            voiceConversationScopeV1: {
-              v: 1,
-              kind: 'voice_home',
-            },
-            systemSessionV1: { v: 1, key: 'voice_conversation', hidden: true },
-          },
-        },
-        'voice-home-session': {
-          id: 'voice-home-session',
-          active: true,
-          updatedAt: 11,
-          presence: 'online',
-          metadata: {
-            machineId: 'machine-1',
-            path: '/Users/test/.happier/voice-agent',
-            voiceConversationScopeV1: {
-              v: 1,
-              kind: 'voice_home',
-            },
-            systemSessionV1: { v: 1, key: 'voice_conversation', hidden: true },
-          },
-        },
-      },
-    };
-    state.ordinarySessionListMembershipByServerId = {
-      ...(state.ordinarySessionListMembershipByServerId ?? {}),
-      [homeId]: ['legacy-session', 'voice-home-session'],
-    };
-    state.sessionListIndexByServerId = {
-      ...(state.sessionListIndexByServerId ?? {}),
-      [homeId]: [
-        { type: 'session', sessionId: 'legacy-session', serverId: homeId, serverName: 'Server 1' },
-        { type: 'session', sessionId: 'voice-home-session', serverId: homeId, serverName: 'Server 1' },
-      ],
     };
 
     const { ensureVoiceConversationSessionForVoiceHome } = await loadConversationSession();
 
     await expect(ensureVoiceConversationSessionForVoiceHome()).resolves.toBe('voice-home-session');
 
-    expect(metadataPatchResponse.mock.calls.some(([sessionId]) => sessionId === 'legacy-session')).toBe(true);
-    expect(readSessionOwnerMetadataView(storage.getState().sessions['legacy-session']!)).not.toHaveProperty('voiceAgentRunV1');
+    // Ordinary Sync may upgrade the owner envelope; starting Voice must not
+    // retire this unrelated Session or erase its external execution identity.
     expect(readSessionOwnerMetadataView(storage.getState().sessions['legacy-session']!)).toMatchObject({
-      machineId: 'machine-stale',
-      path: '/Users/test/.happier/voice-agent-old',
-      systemSessionV1: { v: 1, key: 'voice_conversation_retired', hidden: true },
+      externalSessionV1: { remoteSessionId: 'remote-legacy' },
+      systemSessionV1: { v: 1, key: 'voice_conversation', hidden: true },
     });
   });
 
@@ -2146,17 +2542,20 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
 
     const { ensureVoiceConversationSessionForVoiceHome } = await loadConversationSession();
 
-    await expect(ensureVoiceConversationSessionForVoiceHome()).rejects.toMatchObject({
+    const selection = { kind: 'new' as const, creationKey: 'ui-session-attempt-timeout-home' };
+    await expect(ensureVoiceConversationSessionForVoiceHome(null, undefined, selection)).rejects.toMatchObject({
       code: 'VOICE_CONVERSATION_SPAWN_PENDING',
     });
-    await expect(ensureVoiceConversationSessionForVoiceHome()).rejects.toMatchObject({
+    await expect(ensureVoiceConversationSessionForVoiceHome(null, undefined, selection)).rejects.toMatchObject({
       code: 'VOICE_CONVERSATION_SPAWN_PENDING',
     });
     expect(spawnResponse.mock.calls[0]?.[0]).not.toHaveProperty('spawnAttemptKey');
     expect(spawnResponse.mock.calls[1]?.[0]).not.toHaveProperty('spawnAttemptKey');
     expect(spawnRequests.mock.calls[0]?.[0].creationKey).toBe(spawnRequests.mock.calls[1]?.[0].creationKey);
     expect(spawnRequests).toHaveBeenCalledTimes(2);
-    expect(sessionDetailResponse).not.toHaveBeenCalled();
+    // Account bootstrap may hydrate that row independently; unresolved create
+    // custody must never adopt it or resume its runtime as this conversation.
+    expect(resumeResponse).not.toHaveBeenCalled();
   });
 });
 
@@ -2234,8 +2633,20 @@ describe('ensureVoiceConversationSessionForSessionRoot', () => {
     sessionDetailResponse.mockClear();
   });
 
-  it('inherits the coding root Agent, model and connected account instead of Account defaults', async () => {
+  // Voice Team models are owner-approved; preserve their exact source through ordinary Session admission.
+  it.each(['native', 'provider', 'team', 'team-native'])('inherits the coding root Agent, model and connected account instead of Account defaults (%s)', async source => {
     state.settings.voice.providers.local_conversation.config.agent.chatModelSource = 'session';
+    const providerConnectionId = source === 'provider' ? 'pc_root_gateway' : null;
+    const teamCredentialModel = source.startsWith('team') ? TeamCredentialProviderModelSelectionV1Schema.parse({
+      kind: 'team_credential_provider_model', teamId: 'team-1', resourceId: 'team-resource',
+      expectedResourceRevision: 7, deliveryMode: source === 'team-native' ? 'vendor-native' : 'brokered',
+      agentTargetKey: 'agent:happier.agent.claude/claude', modelId: 'claude-haiku-4-5',
+      ...(source === 'team-native' ? { nativeDelivery: {
+        managedId: 'managed-1', controllerInstallationId: 'controller-1', guestInstallationId: 'guest-1',
+        bindingKey: 'binding-1', placeholderRef: 'placeholder-1', sourceRevision: 'source-revision-1',
+        providerTicket: 't'.repeat(43),
+      } } : {}),
+    }) : null;
     const connectedServices = { v: 2, bindingsByServiceId: {
       'happier.agent.claude/claude-subscription': { source: 'connected', selection: 'profile', profileId: 'claude-root-account' },
     } };
@@ -2246,24 +2657,83 @@ describe('ensureVoiceConversationSessionForSessionRoot', () => {
         selection: { agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: null, modelId: 'last-accepted-model' } },
       sessionModelsV1: { v: 1, agentId: 'claude', updatedAt: 30, currentModelId: 'claude-haiku-4-5',
         availableModels: [{ id: 'claude-haiku-4-5', name: 'Haiku' }],
-        activeSelectionV1: { v: 1, source: 'runtime_apply',
-          selection: { agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: null, modelId: 'claude-haiku-4-5' },
+        activeSelectionV1: { v: teamCredentialModel ? 2 : 1, source: 'runtime_apply',
+          selection: { agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId, modelId: 'claude-haiku-4-5' },
           runner: { pid: 123, processStartTimeMs: 1000 },
+          ...(teamCredentialModel ? { teamCredentialModel } : {}),
         },
       },
     } };
+    if (source === 'provider') {
+      // Runtime metadata is an external boundary: the Session owner requires
+      // the retained Provider binding as well as the exact runner model fact.
+      const binding = SessionProviderBindingMetadataV1Schema.parse({
+        v: 1, connectionId: providerConnectionId, contributionKey: 'plugin.openrouter/openrouter',
+        connectionRevision: 1, model: { id: 'claude-haiku-4-5', name: 'Haiku' },
+        protocol: 'openai-responses', materialization: 'engineConfig', adapterBindingKey: 'openrouter',
+        compatibilityFingerprint: 'compatibility-v1', bindingSecurityFingerprint: 'pending',
+        displaySnapshot: { providerName: 'OpenRouter', connectionName: 'Work',
+          connectionRole: 'named', connectionDisplayNameMode: 'custom' },
+        runtimeBindingBasis: {
+          v: 1, deployment: { kind: 'external' }, agentTargetKey: 'agent:happier.agent.claude/claude',
+          connectionId: providerConnectionId, contributionKey: 'plugin.openrouter/openrouter',
+          endpoint: { endpointTemplateId: 'responses', normalizedUrl: 'https://provider.example/v1',
+            protocol: 'openai-responses', publicHeaders: {} },
+          runtimeCredentialTransport: { id: 'runtime-bearer', protocols: ['openai-responses'], uses: ['runtime'],
+            destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } },
+          prepared: { v: 1, materialization: 'engineConfig', adapterBindingKey: 'openrouter' }, adapterVersion: 1,
+          credentialAuthorization: { connectionSecurityFingerprint: 'connection-v1', grantFingerprint: 'grant-v1',
+            selectedSecretBindingId: 'binding-v1', selectedSecretRecordFingerprint: 'record-v1' },
+          agentSupport: { acceptsProtocols: ['openai-responses'], required: { streaming: true },
+            credentialSupport: { supportsNoAuth: false, apiKeyTransports: [{ protocol: 'openai-responses',
+              destination: { kind: 'httpHeader', names: ['authorization'], formats: ['bearer'] } }] },
+            authIsolation: { suppressConnectedServiceIds: [], ownedEnvKeys: ['OPENAI_API_KEY'] },
+            materialization: 'engineConfig', applyPolicy: 'live', supportsFreeformModelIds: true },
+        },
+      });
+      state.sessions['root-session'].metadata.providerBindingV1 = {
+        ...binding, bindingSecurityFingerprint: createSessionProviderBindingFingerprintV1(binding),
+      };
+    }
     const { ensureVoiceConversationSessionForSessionRoot } = await loadConversationSession();
     await expect(ensureVoiceConversationSessionForSessionRoot({
       sessionRootAddress: { serverId: homeId, sessionId: 'root-session' },
     })).resolves.toBe('voice-root-session');
     expect(spawnRequests).toHaveBeenCalledWith(expect.objectContaining({
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
-      modelSelection: expect.objectContaining({ ref: expect.objectContaining({ modelId: 'claude-haiku-4-5', providerConnectionId: null }) }),
+      ...(teamCredentialModel ? { teamCredentialBindings: [{
+        v: 1, slot: { kind: 'provider_model' }, teamId: 'team-1', resourceId: 'team-resource',
+        expectedResourceRevision: 7, deliveryMode: teamCredentialModel.deliveryMode,
+        ...(teamCredentialModel.nativeDelivery ? { nativeDelivery: teamCredentialModel.nativeDelivery } : {}),
+        providerModelSelection: { agentTargetKey: 'agent:happier.agent.claude/claude', modelId: 'claude-haiku-4-5' },
+      }] } : { modelSelection: expect.objectContaining({ ref: {
+        agentTargetKey: 'agent:happier.agent.claude/claude', modelId: 'claude-haiku-4-5', providerConnectionId,
+      } }) }),
       connectedServices,
+    }));
+    if (teamCredentialModel) expect(spawnRequests.mock.calls.at(-1)?.[0].modelSelection).toMatchObject({ v: 2, ref: { source: 'team_resource', teamId: 'team-1', resourceId: 'team-resource', modelId: 'claude-haiku-4-5' } });
+  });
+
+  it('uses the Home default Agent when a Home carrier has persisted Session-source settings', async () => {
+    state.sessions['root-session'] = { id: 'root-session', active: true, updatedAt: 5, metadata: {
+      machineId: 'machine-target', path: '/Users/test/.happier/voice-agent', host: 'target.local', flavor: 'claude',
+      voiceConversationScopeV1: { v: 1, kind: 'voice_home' },
+      systemSessionV1: { v: 1, key: 'voice_conversation', hidden: true },
+    } };
+
+    const { ensureVoiceConversationSessionForSessionRoot } = await loadConversationSession();
+    const machine = storage.getState().machines['machine-target'];
+    if (machine) publishMachineActivity(machine, { active: true, activeAt: Date.now() }, [machine]);
+    await expect(ensureVoiceConversationSessionForSessionRoot({
+      sessionRootAddress: { serverId: homeId, sessionId: 'root-session' },
+      conversationSelection: { kind: 'new', creationKey: 'home-default-agent' },
+    })).resolves.toBe('voice-root-session');
+    expect(spawnRequests).toHaveBeenCalledWith(expect.objectContaining({
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
     }));
   });
 
-  it('reuses the creation key for unchanged root model selections observed at different times', async () => {
+  it('preserves the deliberate New-conversation retry key across refreshed root model observations', async () => {
     state.settings.voice.providers.local_conversation.config.agent.chatModelSource = 'session';
     state.sessions['root-session'] = { id: 'root-session', active: true, updatedAt: 5, metadata: {
       machineId: 'machine-target', path: '/Users/test/workspace/rebound', host: 'target.local', flavor: 'claude',
@@ -2280,10 +2750,12 @@ describe('ensureVoiceConversationSessionForSessionRoot', () => {
     } };
     spawnResponse.mockResolvedValue({ type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' });
     const { ensureVoiceConversationSessionForSessionRoot } = await loadConversationSession();
+    const conversationSelection = { kind: 'new' as const, creationKey: 'ui-session-attempt-root-model-retry' };
     for (const observedAtMs of [2000, 3000]) {
       runnerObservedAtMs = observedAtMs;
       await expect(ensureVoiceConversationSessionForSessionRoot({
         sessionRootAddress: { serverId: homeId, sessionId: 'root-session' },
+        conversationSelection,
       })).rejects.toMatchObject({ code: 'VOICE_CONVERSATION_SPAWN_PENDING' });
     }
     const first = spawnRequests.mock.calls[0]?.[0];
@@ -2294,7 +2766,11 @@ describe('ensureVoiceConversationSessionForSessionRoot', () => {
     expect(retry.creationKey).toBe(first.creationKey);
   });
 
-  it.each(['Agent', 'connected account', 'permission'])('refuses to reuse a scoped carrier with another %s', async mismatch => {
+  it('creates from the coding root identity without adopting a differently configured unrelated conversation', async () => {
+    state.settings.voice.providers.local_conversation.config.agent.permissionIntent = 'read-only';
+    state.settings.voice.providers.local_conversation.config.agent.connectedServices = { v: 2, bindingsByServiceId: {
+      'happier.agent.claude/claude-subscription': { source: 'connected', selection: 'profile', profileId: 'voice-only-account' },
+    } };
     const rootBinding = { v: 2, bindingsByServiceId: {
       'happier.agent.claude/claude-subscription': { source: 'connected', selection: 'profile', profileId: 'root-account' },
     } };
@@ -2304,13 +2780,13 @@ describe('ensureVoiceConversationSessionForSessionRoot', () => {
     } };
     state.sessions['wrong-agent-carrier'] = { id: 'wrong-agent-carrier', active: false, updatedAt: 10, metadata: {
       machineId: 'machine-target', path: '/Users/test/workspace/rebound', host: 'target.local',
-      flavor: mismatch === 'Agent' ? 'codex' : 'claude',
-      connectedServices: mismatch !== 'connected account' ? rootBinding : { v: 2, bindingsByServiceId: {
+      flavor: 'codex',
+      connectedServices: { v: 2, bindingsByServiceId: {
         'happier.agent.claude/claude-subscription': { source: 'connected', selection: 'profile', profileId: 'another-account' },
       } },
       voiceConversationScopeV1: { v: 1, kind: 'session_root', sessionRootId: 'root-session' },
       systemSessionV1: { v: 1, key: 'voice_conversation', hidden: true },
-      permissionMode: mismatch === 'permission' ? 'yolo' : 'read-only',
+      permissionMode: 'yolo',
     } };
     const { ensureVoiceConversationSessionForSessionRoot } = await loadConversationSession();
     await expect(ensureVoiceConversationSessionForSessionRoot({
@@ -2318,7 +2794,17 @@ describe('ensureVoiceConversationSessionForSessionRoot', () => {
     })).resolves.toBe('voice-root-session');
     expect(spawnRequests).toHaveBeenCalledWith(expect.objectContaining({
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      connectedServices: rootBinding,
+      permissionMode: 'read-only',
     }));
+    expect(resumeResponse).not.toHaveBeenCalled();
+    expect(readSessionOwnerMetadataView(storage.getState().sessions['wrong-agent-carrier']!)).toMatchObject({
+      flavor: 'codex',
+      connectedServices: { v: 2, bindingsByServiceId: {
+        'happier.agent.claude/claude-subscription': { source: 'connected', selection: 'profile', profileId: 'another-account' },
+      } },
+      systemSessionV1: { v: 1, key: 'voice_conversation', hidden: true },
+    });
   });
 
   it('keeps a root external Agent contribution qualified through carrier creation', async () => {
@@ -2398,7 +2884,7 @@ describe('ensureVoiceConversationSessionForSessionRoot', () => {
     }));
   });
 
-  it('reuses an existing voice conversation session when the visible lookup metadata is fresh but raw metadata is stale', async () => {
+  it('continues an explicit root conversation using fresh visible owner metadata', async () => {
     state.sessions['root-session'] = {
       id: 'root-session',
       active: true,
@@ -2459,7 +2945,10 @@ describe('ensureVoiceConversationSessionForSessionRoot', () => {
 
     const { ensureVoiceConversationSessionForSessionRoot } = await loadConversationSession();
 
-    await expect(ensureVoiceConversationSessionForSessionRoot({ sessionRootAddress: { serverId: homeId, sessionId: 'root-session' } })).resolves.toBe('voice-root-session');
+    await expect(ensureVoiceConversationSessionForSessionRoot({
+      sessionRootAddress: { serverId: homeId, sessionId: 'root-session' },
+      conversationSelection: { kind: 'continue', conversationSessionAddress: { serverId: homeId, sessionId: 'voice-root-session' } },
+    })).resolves.toBe('voice-root-session');
     expect(spawnResponse).not.toHaveBeenCalled();
   });
 
@@ -2538,14 +3027,11 @@ describe('ensureVoiceConversationSessionForSessionRoot', () => {
     expect(visibilityCalls.every((call) => call.serverId === homeId)).toBe(true);
   });
 
-  it('awaits authoritative session-list hydration before reusing a matching inactive hidden session', async () => {
+  it('awaits exact cold conversation hydration before resuming without scanning unrelated hidden Sessions', async () => {
     const sessionListHydration = createDeferred<void>();
-    const rootRead = createDeferred<void>();
     const carrierRead = createDeferred<void>();
-    const listRead = createDeferred<void>();
     sessionDetailResponse.mockImplementation(async (sessionId: string) => {
       if (sessionId === 'root-session') {
-        rootRead.resolve();
         state.sessions['root-session'] = {
           id: 'root-session',
           active: false,
@@ -2560,7 +3046,7 @@ describe('ensureVoiceConversationSessionForSessionRoot', () => {
         return;
       }
       if (sessionId === 'unrelated-hidden-session') {
-        throw new Error('unrelated hidden hydration failed');
+        return Response.json({ error: 'unavailable' }, { status: 503 });
       }
       expect(sessionId).toBe('voice-root-session');
       carrierRead.resolve();
@@ -2582,7 +3068,6 @@ describe('ensureVoiceConversationSessionForSessionRoot', () => {
       };
     });
     listResponse.mockImplementation(async () => {
-      listRead.resolve();
       state.sessionListRowsByServerId ??= {};
       state.sessionListRowsByServerId[homeId] ??= {};
       state.sessionListRowsByServerId[homeId]['voice-root-session'] = {
@@ -2613,7 +3098,10 @@ describe('ensureVoiceConversationSessionForSessionRoot', () => {
     });
 
     const { ensureVoiceConversationSessionForSessionRoot } = await loadConversationSession();
-    const ensured = ensureVoiceConversationSessionForSessionRoot({ sessionRootAddress: { serverId: homeId, sessionId: 'root-session' } });
+    const ensured = ensureVoiceConversationSessionForSessionRoot({
+      sessionRootAddress: { serverId: homeId, sessionId: 'root-session' },
+      conversationSelection: { kind: 'continue', conversationSessionAddress: { serverId: homeId, sessionId: 'voice-root-session' } },
+    });
     // Observe failure immediately, and release external hydration even when an assertion fails.
     let ensureSettled = false;
     void ensured.then(
@@ -2622,12 +3110,13 @@ describe('ensureVoiceConversationSessionForSessionRoot', () => {
     );
 
     try {
-      await Promise.all([rootRead.promise, listRead.promise, carrierRead.promise]);
-      expect(sessionDetailResponse).toHaveBeenCalledWith('root-session', { serverId: homeId });
-      expect(listResponse).toHaveBeenCalledWith();
+      await carrierRead.promise;
+      expect(sessionDetailResponse).not.toHaveBeenCalledWith('root-session', { serverId: homeId });
       expect(sessionDetailResponse).toHaveBeenCalledWith('voice-root-session', { serverId: homeId });
+      expect(sessionDetailResponse).not.toHaveBeenCalledWith('unrelated-hidden-session', { serverId: homeId });
       expect(ensureSettled).toBe(false);
       expect(spawnResponse).not.toHaveBeenCalled();
+      expect(resumeResponse).not.toHaveBeenCalled();
 
       sessionListHydration.resolve();
 
@@ -2693,7 +3182,9 @@ describe('ensureVoiceConversationSessionForSessionRoot', () => {
     });
     const ensured = ensureVoiceConversationSessionForSessionRoot({ sessionRootAddress: {
       serverId: homeId, sessionId: entry === 'coding root' ? 'root-session' : 'voice-root-session',
-    } }).then(id => { order.push('endpoint'); return id; });
+    }, ...(entry === 'coding root' ? { conversationSelection: {
+      kind: 'continue' as const, conversationSessionAddress: { serverId: homeId, sessionId: 'voice-root-session' },
+    } } : {}) }).then(id => { order.push('endpoint'); return id; });
     try {
       await resumeEntered.promise;
       expect(order.length).toBeGreaterThan(0);
@@ -2819,16 +3310,16 @@ describe('ensureVoiceConversationSessionForSessionRoot', () => {
 
     const { ensureVoiceConversationSessionForSessionRoot } = await loadConversationSession();
 
-    await expect(ensureVoiceConversationSessionForSessionRoot({ sessionRootAddress: { serverId: homeId, sessionId: 'root-session' } })).rejects.toMatchObject({
+    const conversationSelection = { kind: 'new' as const, creationKey: 'ui-session-attempt-timeout-root' };
+    await expect(ensureVoiceConversationSessionForSessionRoot({ sessionRootAddress: { serverId: homeId, sessionId: 'root-session' }, conversationSelection })).rejects.toMatchObject({
       code: 'VOICE_CONVERSATION_SPAWN_PENDING',
     });
-    await expect(ensureVoiceConversationSessionForSessionRoot({ sessionRootAddress: { serverId: homeId, sessionId: 'root-session' } })).rejects.toMatchObject({
+    await expect(ensureVoiceConversationSessionForSessionRoot({ sessionRootAddress: { serverId: homeId, sessionId: 'root-session' }, conversationSelection })).rejects.toMatchObject({
       code: 'VOICE_CONVERSATION_SPAWN_PENDING',
     });
     expect(spawnResponse.mock.calls[0]?.[0]).not.toHaveProperty('spawnAttemptKey');
     expect(spawnResponse.mock.calls[1]?.[0]).not.toHaveProperty('spawnAttemptKey');
     expect(spawnRequests.mock.calls[0]?.[0].creationKey).toBe(spawnRequests.mock.calls[1]?.[0].creationKey);
     expect(spawnRequests).toHaveBeenCalledTimes(2);
-    expect(sessionDetailResponse).not.toHaveBeenCalled();
   });
 });

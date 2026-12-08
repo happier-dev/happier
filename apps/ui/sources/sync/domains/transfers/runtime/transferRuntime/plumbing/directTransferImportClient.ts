@@ -6,20 +6,29 @@ import type { ComposerContentHandleV1 } from '@happier-dev/protocol/runtime/inpu
 import type { SessionAttachmentUploadInitRequestV1 } from '@happier-dev/protocol/transfers/sessions/sessionAttachmentUploadInitRequestV1';
 import { DIRECT_TRANSFER_SESSION_EXPIRES_AT_HEADER, isSafeDirectTransferEndpointCandidate, normalizeDirectPeerImportEndpointBaseUrl } from '@happier-dev/protocol/machines/transfer/directPeerUrls';
 import { TransferEndpointCandidateSchema } from '@happier-dev/protocol/machines/transfer/transferStream';
+import { bindPreparedUploadEnvelope, selectTransferEnvelopeFormat, type TransferEnvelope } from '@happier-dev/transfers';
 
 import { readBoundedResponseBody } from '@/utils/system/readBoundedResponseBody';
-import { runtimeFetch } from '@/utils/system/runtimeFetch';
+import { runtimeFetchManualResponse } from '@/utils/system/runtimeFetch';
+import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 import { callGuardedMachineRpcWithPolicy } from '@/sync/runtime/orchestration/serverScopedRpc/guardedMachineRpc';
 import { resolveBulkTransferJsonMaxBytes } from './resolveBulkTransferJsonMaxBytes';
 import {
     createDirectTransferRequestAbortSignal,
     resolveDirectTransferRequestTimeoutMs,
+    resolveMachineCarrierRequestTimeoutMs,
 } from './directTransferRequestDeadline';
 import {
     DirectTransferHttpStatusError,
     DirectTransferRequestTimeoutError,
 } from './directTransferEndpointRetry';
-import { rebaseMachineCarrierHttpEndpoint, type MachineCarrierHttpLease, type MachineCarrierHttpRequester } from './machineCarrierHttpLease';
+import {
+    MACHINE_CARRIER_REQUIRED_TRANSFER_ERROR,
+    rebaseMachineCarrierHttpEndpoint,
+    type MachineCarrierHttpLease,
+    type MachineCarrierHttpRequester,
+} from './machineCarrierHttpLease';
+import { createEncryptedTransferChunkEnvelope, createFiniteUploadSender } from './transferChunkEncryption';
 
 export type ComposerMediaStageUploadRequest = Readonly<{
     t: 'composer_media_stage_upload_v1';
@@ -126,6 +135,8 @@ export type PreparedDirectImportSession = Readonly<{
     expiresAt: number;
     baseUrls: readonly string[];
     request?: MachineCarrierHttpRequester;
+    carrierKind?: MachineCarrierHttpLease['kind'];
+    envelope: TransferEnvelope;
     releaseCarrier?: (() => Promise<void> | void) | null;
     filesystemRootPath?: string;
 }>;
@@ -147,6 +158,7 @@ export function resolveDirectImportCarrierRequest(input: Readonly<{
 }>): Readonly<{
     url: string;
     request?: MachineCarrierHttpRequester;
+    carrierKind?: MachineCarrierHttpLease['kind'];
     /** True when a carrier or explicit origin owns this request path. */
     carrierBound: boolean;
 }> {
@@ -157,6 +169,7 @@ export function resolveDirectImportCarrierRequest(input: Readonly<{
     return {
         url: localOrigin ? rebaseMachineCarrierHttpEndpoint(input.endpointUrl, localOrigin) : input.endpointUrl,
         ...(request ? { request } : {}),
+        ...(input.carrier ? { carrierKind: input.carrier.kind } : {}),
         carrierBound: localOrigin !== null || request !== undefined,
     };
 }
@@ -273,7 +286,7 @@ async function readJsonResponse(response: Response, maxBytes: number, signal: Ab
     }
 }
 
-async function readFinalizeRecoveryRequiredResponse(
+async function readFinalizeFailureResponse(
     response: Response,
     signal: AbortSignal,
 ): Promise<Extract<DirectTransferImportFinalizeResponse, { success: false }> | null> {
@@ -290,9 +303,13 @@ async function readFinalizeRecoveryRequiredResponse(
         });
         const text = new TextDecoder('utf-8', { fatal: true }).decode(body);
         const decoded = JSON.parse(text) as unknown;
-        if (!isDirectTransferImportFinalizeRecoveryRequiredResponse(decoded)) {
+        if (!isDirectTransferImportFinalizeResponse(decoded) || decoded.success !== false) {
             return null;
         }
+        if (response.status !== DIRECT_IMPORT_FINALIZE_RECOVERY_REQUIRED_STATUS) {
+            return { ...decoded, error: 'Failed to finalize upload' };
+        }
+        if (!isDirectTransferImportFinalizeRecoveryRequiredResponse(decoded)) return null;
         const expiresAtRaw = response.headers.get(DIRECT_TRANSFER_SESSION_EXPIRES_AT_HEADER);
         const expiresAt = expiresAtRaw === null ? Number.NaN : Number(expiresAtRaw);
         return Number.isSafeInteger(expiresAt) && expiresAt > 0
@@ -318,7 +335,7 @@ export async function abortPreparedDirectImportSessionViaMachineRpc(params: Read
     filesystemRootPath?: string;
     signal?: AbortSignal | null;
 }>): Promise<Readonly<{ aborted: boolean | null }>> {
-    const timeoutMs = resolveDirectTransferRequestTimeoutMs(params.timeoutMs);
+    const timeoutMs = resolveMachineCarrierRequestTimeoutMs(params.timeoutMs, 'server_rpc');
     const cleanupRequestSignal = createDirectTransferRequestAbortSignal({ timeoutMs, signal: params.signal });
     try {
         if (params.filesystemRootPath) {
@@ -326,7 +343,7 @@ export async function abortPreparedDirectImportSessionViaMachineRpc(params: Read
                 actionId: 'daemon.filesystem.transfer.cancel', machineId: params.machineId, serverId: params.serverId,
                 accountId: params.accountId,
                 input: { rootPath: params.filesystemRootPath, direction: 'upload', transferId: params.uploadId },
-                timeoutMs, signal: cleanupRequestSignal.signal,
+                ...(timeoutMs === null ? {} : { timeoutMs }), signal: cleanupRequestSignal.signal,
             }));
             if (!response.success) throw new Error(response.error);
             return { aborted: response.aborted };
@@ -339,7 +356,7 @@ export async function abortPreparedDirectImportSessionViaMachineRpc(params: Read
             ...(typeof params.serverId === 'string' ? { serverId: params.serverId } : {}),
             method: RPC_METHODS.DAEMON_DIRECT_TRANSFER_IMPORT_ABORT,
             payload: { uploadId: params.uploadId },
-            timeoutMs,
+            ...(timeoutMs === null ? {} : { timeoutMs }),
             signal: cleanupRequestSignal.signal,
         });
         if (!isObject(response) || response.success !== true) {
@@ -365,7 +382,7 @@ function createDirectImportCleanupFailure(error: unknown): DirectImportPrepareFa
     return {
         success: false,
         error: `Direct import cleanup failed: ${error instanceof Error ? error.message : 'abort request failed'}`,
-        errorCode: DIRECT_IMPORT_CLEANUP_FAILED_ERROR_CODE,
+        errorCode: error instanceof CredentialRequestRedirectError ? error.code : DIRECT_IMPORT_CLEANUP_FAILED_ERROR_CODE,
     };
 }
 
@@ -376,7 +393,7 @@ export async function abortOwnedDirectImportSession(params: Readonly<{
     uploadId: string;
     timeoutMs?: number | null;
     filesystemRootPath?: string;
-    preparedSession?: Pick<PreparedDirectImportSession, 'baseUrls' | 'request'>;
+    preparedSession?: Pick<PreparedDirectImportSession, 'baseUrls' | 'request' | 'carrierKind'>;
     signal?: AbortSignal | null;
 }>): Promise<DirectImportPrepareFailure | null> {
     try {
@@ -387,11 +404,11 @@ export async function abortOwnedDirectImportSession(params: Readonly<{
             if (path.at(-1) !== params.uploadId || !path.join('/').includes('/machine-transfers/direct/imports/')) {
                 return createDirectImportCleanupFailure(new Error('Prepared import capability does not match the owned transfer'));
             }
-            const deadline = createDirectTransferRequestAbortSignal({ timeoutMs: resolveDirectTransferRequestTimeoutMs(params.timeoutMs), signal: params.signal });
+            const deadline = createDirectTransferRequestAbortSignal({ timeoutMs: resolveMachineCarrierRequestTimeoutMs(params.timeoutMs, params.preparedSession?.carrierKind), signal: params.signal });
             try {
-                const response = await (params.preparedSession?.request ?? runtimeFetch)(buildDirectImportEndpoint(baseUrl, 'abort'), {
+                const response = await fetchWithCredentialRedirectRefusal(buildDirectImportEndpoint(baseUrl, 'abort'), {
                     method: 'POST', credentials: 'same-origin', signal: deadline.signal,
-                });
+                }, params.preparedSession?.request ?? runtimeFetchManualResponse);
                 const result = await readJsonResponse(response, DIRECT_IMPORT_CHUNK_RESPONSE_MAX_BYTES, deadline.signal);
                 if (!isObject(result) || result.success !== true) throw new Error('Prepared import abort was not confirmed');
                 return null;
@@ -426,6 +443,7 @@ export async function prepareDirectImportSession(params: Readonly<{
 > {
     const timeoutMs = resolveDirectTransferRequestTimeoutMs(params.timeoutMs);
     let prepare: unknown;
+    let preacquiredCarrierOutcome: PromiseSettledResult<MachineCarrierHttpLease | null> | undefined;
     if (params.preparedImport) prepare = { success: true, ...params.preparedImport };
     else if (params.request.t === 'session_file_upload_v1') {
         const sourceId = params.filesystemCopyInput?.source.sourceId ?? randomUUID();
@@ -446,19 +464,52 @@ export async function prepareDirectImportSession(params: Readonly<{
             ? { success: true, ...receipt.data.prepared }
             : { success: false, error: isObject(response) && typeof response.error === 'string' ? response.error : unsupportedPrepareResponseError(response),
                 errorCode: isObject(response) && typeof response.errorCode === 'string' ? response.errorCode : DIRECT_IMPORT_PREPARE_INVALID_ERROR_CODE };
+    } else if (params.acquirePreparedCarrier) {
+        const [prepareOutcome, carrierOutcome] = await Promise.allSettled([
+            callGuardedMachineRpcWithPolicy<DirectTransferImportPrepareResponse, DirectTransferImportOpenRequest>({
+                machineId: params.machineId,
+                ...(typeof params.serverId === 'string' ? { serverId: params.serverId } : {}),
+                ...(typeof params.preferScoped === 'boolean' ? { preferScoped: params.preferScoped } : {}),
+                method: RPC_METHODS.DAEMON_DIRECT_TRANSFER_IMPORT_PREPARE,
+                payload: params.request,
+                ...(params.timeoutMs == null ? {} : { timeoutMs }),
+                ...(params.signal ? { signal: params.signal } : {}),
+            }),
+            params.acquirePreparedCarrier({
+                operationId: randomUUID(),
+                ...(params.signal ? { signal: params.signal } : {}),
+            }),
+        ]);
+        preacquiredCarrierOutcome = carrierOutcome;
+        if (prepareOutcome.status === 'rejected') {
+            if (carrierOutcome.status === 'fulfilled' && carrierOutcome.value) {
+                await Promise.resolve(carrierOutcome.value.release()).catch(() => undefined);
+            }
+            throw prepareOutcome.reason;
+        }
+        prepare = prepareOutcome.value;
     } else {
-    prepare = await callGuardedMachineRpcWithPolicy<DirectTransferImportPrepareResponse, DirectTransferImportOpenRequest>({
-        machineId: params.machineId,
-        ...(typeof params.serverId === 'string' ? { serverId: params.serverId } : {}),
-        ...(typeof params.preferScoped === 'boolean' ? { preferScoped: params.preferScoped } : {}),
-        method: RPC_METHODS.DAEMON_DIRECT_TRANSFER_IMPORT_PREPARE,
-        payload: params.request,
-        timeoutMs,
-        ...(params.signal ? { signal: params.signal } : {}),
-    });
+        prepare = await callGuardedMachineRpcWithPolicy<DirectTransferImportPrepareResponse, DirectTransferImportOpenRequest>({
+            machineId: params.machineId,
+            ...(typeof params.serverId === 'string' ? { serverId: params.serverId } : {}),
+            ...(typeof params.preferScoped === 'boolean' ? { preferScoped: params.preferScoped } : {}),
+            method: RPC_METHODS.DAEMON_DIRECT_TRANSFER_IMPORT_PREPARE,
+            payload: params.request,
+            ...(params.timeoutMs == null ? {} : { timeoutMs }),
+            ...(params.signal ? { signal: params.signal } : {}),
+        });
     }
 
+    const releasePreacquiredCarrier = async (): Promise<void> => {
+        if (preacquiredCarrierOutcome?.status === 'fulfilled' && preacquiredCarrierOutcome.value) {
+            const lease = preacquiredCarrierOutcome.value;
+            preacquiredCarrierOutcome = undefined;
+            await Promise.resolve(lease.release()).catch(() => undefined);
+        }
+    };
+
     if (!isObject(prepare)) {
+        await releasePreacquiredCarrier();
         return {
             success: false,
             error: unsupportedPrepareResponseError(prepare),
@@ -466,6 +517,7 @@ export async function prepareDirectImportSession(params: Readonly<{
         };
     }
     if (prepare.success !== true) {
+        await releasePreacquiredCarrier();
         return typeof prepare.error === 'string'
             ? {
                 success: false,
@@ -480,7 +532,11 @@ export async function prepareDirectImportSession(params: Readonly<{
     }
 
     const uploadId = typeof prepare.uploadId === 'string' ? prepare.uploadId.trim() : '';
-    const failOwnedSession = async (failure: DirectImportPrepareFailure): Promise<DirectImportPrepareFailure> => {
+    const failOwnedSession = async (
+        failure: DirectImportPrepareFailure,
+        preparedSession?: Pick<PreparedDirectImportSession, 'baseUrls' | 'request' | 'carrierKind'>,
+    ): Promise<DirectImportPrepareFailure> => {
+        await releasePreacquiredCarrier();
         if (!uploadId) {
             return failure;
         }
@@ -489,7 +545,8 @@ export async function prepareDirectImportSession(params: Readonly<{
             ...(typeof params.serverId === 'string' ? { serverId: params.serverId } : {}),
             ...(params.accountId ? { accountId: params.accountId } : {}),
             uploadId,
-            timeoutMs,
+            preparedSession,
+            timeoutMs: params.timeoutMs,
             ...(params.request.t === 'session_file_upload_v1' ? { filesystemRootPath: params.request.workingDirectory } : {}),
         }) ?? failure;
     };
@@ -513,7 +570,21 @@ export async function prepareDirectImportSession(params: Readonly<{
     }
 
     let preparedCarrier: Awaited<ReturnType<NonNullable<typeof params.acquirePreparedCarrier>>> | null = null;
-    if (params.acquirePreparedCarrier) {
+    if (preacquiredCarrierOutcome) {
+        const outcome = preacquiredCarrierOutcome;
+        preacquiredCarrierOutcome = undefined;
+        if (outcome.status === 'rejected') {
+            return await failOwnedSession({
+                success: false,
+                error: 'Direct import machine carrier unavailable',
+                errorCode: 'machine_carrier_transport_failed',
+            });
+        }
+        preparedCarrier = outcome.value;
+        if (preparedCarrier?.kind === 'server_rpc') {
+            preparedCarrier.bindOperationId?.(uploadId);
+        }
+    } else if (params.acquirePreparedCarrier) {
         try {
             preparedCarrier = await params.acquirePreparedCarrier({
                 operationId: uploadId,
@@ -570,19 +641,49 @@ export async function prepareDirectImportSession(params: Readonly<{
             : { success: false, error: 'Direct import endpoints unavailable' });
     }
 
+    const format = selectTransferEnvelopeFormat({ protectedWrite: true });
+    const envelope = bindPreparedUploadEnvelope({ requiredFormat: format, recipientPublicKeyBase64, admission: preparedCarrier?.finiteAdmission });
+    const transport = {
+        baseUrls,
+        ...(preparedCarrier && preparedCarrier.kind !== 'native_http' ? { request: preparedCarrier.request } : {}),
+        ...(preparedCarrier ? { carrierKind: preparedCarrier.kind, releaseCarrier: preparedCarrier.release } : {}),
+    };
+    if (envelope.format === 'unavailable') {
+        try {
+            return await failOwnedSession({
+                success: false,
+                error: MACHINE_CARRIER_REQUIRED_TRANSFER_ERROR,
+                errorCode: envelope.errorCode,
+            }, transport);
+        } finally {
+            await Promise.resolve(transport.releaseCarrier?.()).catch(() => undefined);
+        }
+    }
+    return { success: true, session: {
+        ...transport,
+        envelope,
+        uploadId,
+        destDisplayPath: prepare.destDisplayPath,
+        expectedSizeBytes: prepare.expectedSizeBytes,
+        chunkSizeBytes,
+        recipientPublicKeyBase64,
+        expiresAt: prepare.expiresAt,
+        ...(params.request.t === 'session_file_upload_v1' ? { filesystemRootPath: params.request.workingDirectory } : {}),
+    } };
+}
+
+export function createDirectImportChunkWriter(session: PreparedDirectImportSession) {
+    const finite = session.envelope.format === 'finite_manifest_v1'
+        ? createFiniteUploadSender(session, session.envelope.admission) : null;
     return {
-        success: true,
-        session: {
-            uploadId,
-            destDisplayPath: prepare.destDisplayPath,
-            expectedSizeBytes: prepare.expectedSizeBytes,
-            chunkSizeBytes,
-            recipientPublicKeyBase64,
-            expiresAt: prepare.expiresAt,
-            baseUrls,
-            ...(params.request.t === 'session_file_upload_v1' ? { filesystemRootPath: params.request.workingDirectory } : {}),
-            ...(preparedCarrier && preparedCarrier.kind !== 'native_http' ? { request: preparedCarrier.request } : {}),
-            ...(preparedCarrier ? { releaseCarrier: preparedCarrier.release } : {}),
+        finite: finite !== null,
+        async prepareChunk(index: number, bytes: Uint8Array) {
+            return finite ? await finite.prepareChunk(index, bytes) : await createEncryptedTransferChunkEnvelope({
+                transferId: session.uploadId, sequence: index, payload: bytes, recipientPublicKeyBase64: session.recipientPublicKeyBase64,
+            });
+        },
+        async prepareFinalize() {
+            return await finite?.prepareFinalize();
         },
     };
 }
@@ -590,13 +691,13 @@ export async function prepareDirectImportSession(params: Readonly<{
 async function putJson(url: string, input: Readonly<{
     body: unknown;
     maxResponseBytes: number;
-    timeoutMs: number;
+    timeoutMs: number | null;
     signal?: AbortSignal | null;
     request?: MachineCarrierHttpRequester;
 }>): Promise<unknown> {
     const requestSignal = createDirectTransferRequestAbortSignal(input);
     try {
-        const response = await (input.request ?? runtimeFetch)(url, {
+        const response = await fetchWithCredentialRedirectRefusal(url, {
             method: 'PUT',
             headers: {
                 'content-type': 'application/json',
@@ -604,7 +705,7 @@ async function putJson(url: string, input: Readonly<{
             body: JSON.stringify(input.body),
             credentials: 'same-origin',
             signal: requestSignal.signal,
-        });
+        }, input.request ?? runtimeFetchManualResponse);
         return await readJsonResponse(response, input.maxResponseBytes, requestSignal.signal);
     } catch (error) {
         if (!input.signal?.aborted && requestSignal.signal.aborted) {
@@ -620,10 +721,11 @@ export async function sendDirectImportChunk(params: Readonly<{
     baseUrl: string;
     index: number;
     payloadBase64: string;
-    encryptedDataKeyEnvelopeBase64: string;
+    encryptedDataKeyEnvelopeBase64?: string;
     timeoutMs?: number | null;
     signal?: AbortSignal | null;
     request?: MachineCarrierHttpRequester;
+    carrierKind?: MachineCarrierHttpLease['kind'];
 }>): Promise<DirectTransferImportChunkResponse> {
     const response = await putJson(
         buildDirectImportEndpoint(params.baseUrl, 'chunks', params.index),
@@ -633,7 +735,7 @@ export async function sendDirectImportChunk(params: Readonly<{
                 encryptedDataKeyEnvelopeBase64: params.encryptedDataKeyEnvelopeBase64,
             },
             maxResponseBytes: DIRECT_IMPORT_CHUNK_RESPONSE_MAX_BYTES,
-            timeoutMs: resolveDirectTransferRequestTimeoutMs(params.timeoutMs),
+            timeoutMs: resolveMachineCarrierRequestTimeoutMs(params.timeoutMs, params.carrierKind),
             signal: params.signal ?? null,
             request: params.request,
         },
@@ -672,12 +774,14 @@ function isAuthoritativePreCommitFinalizeStatus(status: number): boolean {
 
 export async function finalizeDirectImportSession(params: Readonly<{
     baseUrl: string;
+    start?: Readonly<{ encryptedDataKeyEnvelopeBase64: string }>;
     timeoutMs?: number | null;
     signal?: AbortSignal | null;
     request?: MachineCarrierHttpRequester;
+    carrierKind?: MachineCarrierHttpLease['kind'];
 }>): Promise<DirectTransferImportFinalizeResponse> {
     const requestSignal = createDirectTransferRequestAbortSignal({
-        timeoutMs: resolveDirectTransferRequestTimeoutMs(params.timeoutMs),
+        timeoutMs: resolveMachineCarrierRequestTimeoutMs(params.timeoutMs, params.carrierKind),
         signal: params.signal ?? null,
     });
     let finalizeRequestIssued = false;
@@ -689,23 +793,25 @@ export async function finalizeDirectImportSession(params: Readonly<{
         }
         const finalizeUrl = buildDirectImportEndpoint(params.baseUrl, 'finalize');
         finalizeRequestIssued = true;
-        const response = await (params.request ?? runtimeFetch)(finalizeUrl, {
+        const response = await fetchWithCredentialRedirectRefusal(finalizeUrl, {
             method: 'POST',
+            ...(params.start ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(params.start) } : {}),
             credentials: 'same-origin',
             signal: requestSignal.signal,
-        });
+        }, params.request ?? runtimeFetchManualResponse);
         // The pinned direct-import handler awaits target finalization. 400/404/409
         // authoritatively precede commit, while 200 means finalization committed.
         // The additive retained-session recovery response is handled separately below.
         authoritativePreCommitResponseObserved = isAuthoritativePreCommitFinalizeStatus(response.status);
         remoteFinalizeCommittedByServerContract = response.status === 200;
         if (authoritativePreCommitResponseObserved) {
-            await cancelResponseBody(response);
+            const failure = await readFinalizeFailureResponse(response, requestSignal.signal);
+            if (failure) return failure;
             throw new Error(`Direct import request failed with status ${response.status}`);
         }
         if (!remoteFinalizeCommittedByServerContract) {
             if (response.status === DIRECT_IMPORT_FINALIZE_RECOVERY_REQUIRED_STATUS) {
-                const recoveryRequired = await readFinalizeRecoveryRequiredResponse(
+                const recoveryRequired = await readFinalizeFailureResponse(
                     response,
                     requestSignal.signal,
                 );
@@ -733,6 +839,7 @@ export async function finalizeDirectImportSession(params: Readonly<{
         }
         return decoded;
     } catch (error) {
+        if (error instanceof CredentialRequestRedirectError) throw error;
         if (remoteFinalizeCommittedByServerContract) {
             return createRemoteCommittedResultUnusableFailure();
         }

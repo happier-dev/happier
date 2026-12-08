@@ -3,12 +3,11 @@ import { act } from 'react';
 import { View } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
-import {
-  homePlanetGeometry,
-  homePlanetSceneOptions,
-} from '../homePlanetPlacement';
+import { horizonPlanetGeometry } from '@happier-dev/brand/planet-placement';
+import { createLoadingMarkScene, glyphFrame, planetGlyphLayer } from '@happier-dev/brand/glyph-scene';
 import { useHomeLoadingMoment, type HomePlanetHold } from './homeLoadingMoment';
-import type { PlanetMomentTarget } from './planetMomentTimeline';
+import { createThemeFixture } from '@/dev/testkit';
+import { loadingMarkInk, loadingMarkOrigin, type PlanetMomentTarget } from './planetMomentTimeline';
 
 vi.mock('react-native', async () => {
   const { createReactNativeWebMock } =
@@ -16,16 +15,23 @@ vi.mock('react-native', async () => {
   return createReactNativeWebMock();
 });
 
+const pixels = vi.hoisted(() => ({ body: null as Uint8Array | null }));
+vi.mock('../glyph/glyphAtlas.native', async () => ({
+  glyphAtlas: (await import('@/dev/testkit/mocks/reactNativeSkia')).createGlyphAtlasRasterMock,
+}));
+vi.mock('@shopify/react-native-skia', async () => {
+  const { createReactNativeSkiaGlyphMock } = await import('@/dev/testkit/mocks/reactNativeSkia');
+  return createReactNativeSkiaGlyphMock({ onImage: (info, bytes) => {
+    if (info.width === Math.ceil(pane.width / 8)) pixels.body = bytes.slice();
+  } });
+});
+
 const pane = { width: 1150, height: 900 };
-const orientation = { rotate: -1.5, mirror: false };
-const planet: PlanetMomentTarget = {
+const planet = {
   kind: 'planet',
-  options: homePlanetSceneOptions(homePlanetGeometry('corner', pane), pane, {
-    theme: 'dark',
-    style: 'balanced',
-    digits: true,
-  }),
-};
+  pane,
+  layer: planetGlyphLayer({ geometry: horizonPlanetGeometry(pane), intensity: 'full', digits: true }),
+} satisfies PlanetMomentTarget;
 
 type Seen = { hold: HomePlanetHold; layer: boolean };
 
@@ -45,7 +51,6 @@ function Home(
       waiting: props.waiting,
       target: props.target,
       drawn: props.drawn,
-      orientation,
     }),
     [props.drawn, props.target, props.waiting],
   );
@@ -58,6 +63,7 @@ function Home(
     theme: 'dark',
     pane,
     home,
+    cover: null,
   });
   props.seen.push({ hold: moment.hold, layer: moment.layer !== null });
   return <View testID="home">{moment.layer}</View>;
@@ -74,6 +80,7 @@ async function frames(ms: number) {
 
 describe('Home loading moment', () => {
   beforeEach(() => {
+    pixels.body = null;
     vi.useFakeTimers({
       toFake: ['requestAnimationFrame', 'cancelAnimationFrame', 'performance'],
     });
@@ -132,6 +139,8 @@ describe('Home loading moment', () => {
     // Landed, but Home's canvas has not drawn yet: the moment keeps the landed planet up.
     expect(screen.findByTestId('loading-planet')).not.toBeNull();
     expect(seen.at(-1)?.hold.held).toBe(true);
+    const homeFrame = glyphFrame({ view: { w: pane.width, h: pane.height }, dpr: 1, theme: 'dark', layers: [planet.layer] });
+    expect(pixels.body).toEqual(homeFrame.body?.rgba);
 
     const before = seen.length;
     await screen.update(
@@ -150,6 +159,20 @@ describe('Home loading moment', () => {
     });
   });
 
+  it('keeps moving for as long as Home loads and stops its clock once Home has taken over', async () => {
+    const seen: Seen[] = [];
+    const screen = await renderScreen(<Home waiting target={null} drawn={false} seen={seen} />);
+    // Well past the decode and a whole breath later, the clock is still running.
+    await frames(5400);
+    expect(screen.findByTestId('loading-planet.assembly')).not.toBeNull();
+    expect(vi.getTimerCount()).toBe(1);
+    await screen.update(<Home waiting={false} target={planet} drawn={false} seen={seen} />);
+    await frames(1200);
+    await screen.update(<Home waiting={false} target={planet} drawn seen={seen} />);
+    expect(screen.findByTestId('loading-planet')).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("under reduced motion releases Home's planet on ready and cross-fades the resting one away", async () => {
     const seen: Seen[] = [];
     const screen = await renderScreen(
@@ -157,6 +180,11 @@ describe('Home loading moment', () => {
     );
     await frames(1000);
     expect(screen.findByTestId('loading-planet.assembly')).not.toBeNull();
+    // One whole planet at rest: the Still frame, never a planet caught mid-decode; grey in the theme's ink, no bloom.
+    const ink = loadingMarkInk(createThemeFixture())!;
+    const whole = glyphFrame({ view: { w: pane.width, h: pane.height }, dpr: 1, theme: 'dark',
+      layers: createLoadingMarkScene()(0, loadingMarkOrigin(pane), 1, undefined, { ink, colour: 0 }) });
+    expect(pixels.body).toEqual(whole.body?.rgba);
     // The reduced-motion resting planet has no changing fact to display while Home connects.
     expect(vi.getTimerCount()).toBe(0);
     await act(async () => { vi.advanceTimersByTime(60_000); });

@@ -276,9 +276,13 @@ These are four policies over the same owners: source validation reads source and
 
 For the checkout-derived repository producer, `dev.mjs` automatically requests publication after successful non-destructive server/daemon preparation. Live activation remains separately fenced when newer source arrives, so a superseded restart does not discard useful completed bytes. The background publisher keeps one publication in flight, coalesces later requests into one trailing identity recomputation, reconciles web/server/daemon identities on restart, preserves the current snapshot and source services on failure, and does not restart consumers.
 
+In 0.3 development, `hstack stack dev <name> --restart` queues for the source-bundle lease when restarting its build producer. For a repository producer with a local server, the current server keeps serving while the replacement source bundle is prepared and while the restart waits for its turn. If preparation fails, the incumbent keeps serving. The lease wait has no separate deadline. After the lease is granted, the restart retires the incumbent and starts the prepared bundle.
+
 ## Controlled stacks for agent QA
 
-A controlled stack is an ordinary named stack with an explicit reload boundary. In 0.3 development, new `--qa` and `agent-qa-*` stacks default to direct source bundles: stacks on the same runtime host share a read-only bundle for unchanged source and tool inputs, and run the emitted JS without watchers. A restart selects the current inputs and builds only when they changed. Starting again while preparation is pending supersedes that stack's earlier pending start. Source QA does not build or select native runtime snapshots; `--runtime=built` remains an explicit option for existing built outputs.
+A controlled stack is an ordinary named stack with an explicit reload boundary. In 0.3 development, new `--qa` and `agent-qa-*` stacks run direct source bundles without watchers. A start or restart without a revision or overlay selects the latest proven QA cut when available. Stacks on the same runtime host share its read-only bundle for matching source and tool inputs. Use `--rev=HEAD` to test the current commit explicitly. Starting again while preparation is pending supersedes that stack's earlier pending start. `--runtime=built` remains an explicit option for existing built outputs.
+
+A development stack can also run in **committed mode** (`HAPPIER_STACK_RUNTIME_MODE=committed`, with `HAPPIER_STACK_REPO_DIR` pointing at a `git worktree add --detach` worktree of your checkout): it is the same hot-reloading `stack dev`, but it loads only committed code, moving to the newest commit after each commit. `hstack stack info <stack> --json` shows `runtime.sourceMode` (`live` or `committed`) and `runtime.committedHead`. It is a 0.3 development mode for shared stacks.
 
 Run these commands from the checkout under test with its existing checkout-local launcher, not a bare `hstack` found on `PATH`. The launcher is part of the stack toolchain: it binds the command to this checkout and prevents re-exec into another installed checkout.
 
@@ -327,6 +331,55 @@ node ./apps/stack/scripts/repo_local.mjs stack info agent-qa-17 --json
 
 Require each requested role's nonempty `runtime.sourceRuntimeIdentities.<role>.selected` to equal `.loaded`, and verify that role is actually running on its configured host. Moving source edits do not change the already emitted code. `stack happier agent-qa-17 --runtime=source -- <args>` uses the retained source CLI bundle rather than requesting publication.
 
+For source-built guest QA in 0.3 development, source preparation selects a native guest payload from the daemon's captured sources. Revision-tree reloads on the same host reuse a completed native payload when the revision and build inputs match and the stack has no local overlay. The daemon uses the retained payload. Reload READY includes both identities in `identities.daemon`, with the payload under `guestPayload`. The original payload directory is preserved. A failed guest build leaves the incumbent running. Custom interpreter-script roots without canonical target metadata remain manual overrides without a source-build identity.
+
+### Serve a development Home's CLI to new guests
+
+In unreleased 0.3, a **source-built** Home can serve its own CLI archives to new
+guests. Add this operator setting to that Home's stack env file before preparing
+and restarting its source server:
+
+```dotenv
+HAPPIER_DEV_GUEST_CLI_EXPORT=1
+```
+
+Use the source-stack restart command above so preparation includes the server.
+Preparation builds the CLI for the available native targets through the existing
+payload producer and retains the archives with that server runtime. This can take
+longer than a server-only rebuild. A daemon-only reload or browser refresh does
+not enable an older running server. Changing the setting also requires a server
+restart; leaving it unset or setting it to `0` disables serving, even if retained
+producer archives exist.
+
+For a Darwin arm64 guest served by a Linux Home, run the same payload producer
+natively on an arm64 Mac at the selected source revision. Transfer that producer's
+retained archive using Stack's existing runtime file transfer. Before preparing
+the Home server, register the archive in the existing
+`HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_METADATA` stack setting as JSON:
+
+```json
+{"archives":[{"target":{"os":"darwin","arch":"arm64"},"sha256":"<producer archive SHA-256>","archivePath":"/absolute/path/on/home-build-host/darwin-arm64.tar.gz"}]}
+```
+
+Use the producer's exact target and SHA-256. The archive path is local to the
+Home's preparation host, so transfer it there first. Leave
+`HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT` unset unless you also supply a native
+unpacked payload root. Preparation selects its native payload, verifies and copies
+the registered archive into the same retained archive collection, and publishes
+both through the existing export. A checksum mismatch refuses preparation.
+Replacing or removing a registration takes effect on the next server preparation
+and restart. Linux never cross-builds the Mac payload.
+
+The Home advertises only archives it actually has. Each new guest operation
+captures its target and exact archive SHA-256, and the guest checks that digest
+before extracting or running the CLI. Copied Add Machine commands use that same
+export and pin for This machine and Another machine. If the Home replaces an
+archive after you copy the command, copy a new command; changed bytes fail the
+digest check before extraction. Only exported Linux/macOS targets are available.
+This uses the development Home as a trusted source; it adds no publisher signature.
+Released server builds compile this export capability out and keep the existing
+signed public-release download path, regardless of the environment setting.
+
 During source-reload preparation, `stack info` reports `runtime.sourceReload` and the health issue `runtime_preparing`. After selection, `runtime_identity_pending` remains until the replacement identity is loaded. A healthy response from the incumbent alone cannot confirm the replacement. Lost remote daemon transport reports `daemon_unknown`, retains the recorded loaded identity, and exposes the target's lifecycle phase until readiness or retirement is confirmed.
 
 For daemon-only changes in 0.3 development, use the narrower reload:
@@ -367,7 +420,7 @@ node ./apps/stack/scripts/repo_local.mjs stack env agent-qa-shared set HAPPIER_S
 
 The preset places the QA server on the source server's host. That server reads the source stack's existing database URL, at-rest secret, and file roots on the host; a local source uses its local stack env, and a remote source uses its active remote stack env. No secret is copied into the QA env file. QA has separate ports, runtime/data directories, CLI home, daemon state, logs, and process ownership. New `--qa` stacks and new `agent-qa-*` stacks request linux3, linux2 and linux1, selecting the largest actually available memory budget after live reservations. This accounts for linux1's live development Expo without double-counting its resident memory. Include windows1-linux only after its outer Windows C: disk is healthy; it is not a default candidate. Heavy validation uses its own fitting hosts and class envelopes. Runtime selection persists one fixed daemon pin. Browser placement independently compares current memory across the QA pool for each browser lifetime. Sessions, resume and workspaces belong to the pinned Machine, so later pool changes cannot move it and an unavailable pin fails closed. Existing stacks retain their placement until their owner explicitly changes it before the next restart. QA metrics and automatic migrations are disabled, and Stack skips migration. Do not migrate or restart the development server to recover a QA stack.
 
-All Accounts and their data are in one database, with normal Account access controls unchanged. A new QA Account does not inherit the development Account's connected services: use the development Account when you are authorized to test its connected services. Separate servers still have separate in-memory socket/RPC relays, so database sharing alone does not route live operations to a daemon connected to the other server.
+All Accounts and their data are in one database, with normal Account access controls unchanged. A new QA Account does not inherit the development Account's connected services: use the development Account when you are authorized to test its connected services. Separate servers still have separate in-memory socket/RPC relays, so database sharing alone does not route live operations to a daemon connected to the other server. Each QA server is also its own Home: it creates its Home identity in its private data directory on first start and publishes that identity with its own canonical URL. Clients that open the QA URL therefore stay on the QA server instead of treating it as the development Home. The stack's own CLI profiles move with it: when server readiness proves the QA server publishes the identity recorded in its data directory, daemon start re-establishes each stack CLI identity's saved Home onto it (the internal `happier server set --home-identity-record` flag, which the CLI verifies against the live authenticated server). Any other Home identity change is still refused. When the stack's daemons run on a different dev target from its server, the controller starts each of those daemons only after the server is ready, and first copies the server's identity record over its own SSH connection to the same place in the daemon host's stack data; later `stack daemon <stack> start --identity=<name>` runs on that host read the same copy. If the reload then rolls back, the incumbent revision's saved Home is restored first, so its server is accepted again. Devices and daemons outside the stack sign in again.
 
 Start directly on the existing database and daemon hosts:
 
@@ -379,7 +432,7 @@ In 0.3 development, source QA starts each role from its runnable retained bundle
 
 The server and daemon use their respective host mirrors; controller CLI login uses its own source bundle. Healthy synchronization and installed host dependencies are prerequisites, not native snapshot publication. Create a new QA Account in the browser and approve `stack auth agent-qa-shared login --no-open` there, or sign into an explicitly authorized existing Account.
 
-For browser QA, provision eligible hosts with `dev-targets qa setup <target> --stack=<qa>`, then retain the foreground `dev-targets browser start <lane-session> --stack=<qa> --url=<qa-ui-url>` command. Chromium runs on the selected QA pool host; use its returned loopback CDP endpoint from controller-local agent-browser or Playwright and open the returned browser-facing `url`. The existing origin-preserving reverse SOCKS route keeps the QA Home and borrowed Expo addresses reachable after Account restore. Do not rewrite the Home origin or add lane-specific proxy flags. Interrupt that exact handle after QA and verify cleanup before stopping the stack. An unusable pool or unavailable selected host fails closed without a controller-local browser. The paired daemon materializes connected-service credentials; never copy user Agent credentials during provisioning.
+For browser QA in 0.3 development, provision eligible hosts with `dev-targets qa setup <target> --stack=<qa>`, then retain the foreground `dev-targets browser start <lane-session> --stack=<qa>` command. Browser start selects the current UI URL from Stack info, including the current Home port for borrowed Expo; `--url=<qa-ui-url>` preserves an explicit diagnostic override. Chromium runs on the selected QA pool host; use its returned loopback CDP endpoint from controller-local agent-browser or Playwright and open the returned browser-facing `url`. The existing origin-preserving reverse SOCKS route keeps the QA Home and borrowed Expo addresses reachable after Account restore. Do not rewrite the Home origin or add lane-specific proxy flags. Interrupt that exact handle after QA and verify cleanup before stopping the stack. An unusable pool or unavailable selected host fails closed without a controller-local browser. The paired daemon materializes connected-service credentials; never copy user Agent credentials during provisioning.
 
 In 0.3 development, when the browser and QA daemon run on the same host, a daemon peer endpoint such as `http://127.0.0.1:<observed-port>/peer-mediation/v2/rpc` belongs to that worker. Pass its observed URL as `--worker-loopback-url=<endpoint>` to `dev-targets browser start --target=<daemon-host>`. The browser reaches only that exact loopback origin directly; Home and Expo still use the controller's SOCKS route. The option rejects a controller Home or Expo origin and URLs with credentials or a non-loopback host. Read the current endpoint again after a daemon restart; its port can change. This option does not make a daemon on another host reachable.
 
@@ -401,7 +454,7 @@ node ./apps/stack/scripts/repo_local.mjs stack stop agent-qa-shared --json
 
 ### Default browser QA with the repository Expo server
 
-Source QA borrows dev Expo/Metro by default while keeping its source-bundled server and daemon. New QA stacks record their checkout's repository producer; configure it explicitly when adopting a retained stack:
+In 0.3 development, source QA uses a completed shared web export when its captured inputs, build options and requested capture boundary match on the serving host. Otherwise it reports the missing match and falls back to borrowed dev Expo/Metro. Default selection never builds an export. Both modes keep the source-bundled server and daemon. New QA stacks record their checkout's repository producer; configure it explicitly when adopting a retained stack:
 
 ```bash
 node ./apps/stack/scripts/repo_local.mjs stack list
@@ -409,15 +462,71 @@ node ./apps/stack/scripts/repo_local.mjs stack env agent-qa-17 set HAPPIER_STACK
 node ./apps/stack/scripts/repo_local.mjs tui stack start agent-qa-17 --runtime=source --ui=borrowed --mobile
 ```
 
-The TUI reports Expo as borrowed, displays the producer's Expo logs in the Expo pane, and routes the browser or development client to the consumer stack's server. Even with `--mobile`, the consumer does not start, own, restart, or stop Expo; the producer is its sole lifecycle owner. Browser URLs use the consumer's named `.localhost` origin, include its `server` URL, and set `happier_hmr=0`; the tab stays on its currently loaded UI until you reload it manually. On reload it receives the producer's latest development bundle, so this is intentionally controlled-live rather than immutable.
+For a development-only desktop shell that also borrows Expo, prepare its native helper with `HAPPIER_WORKSPACE_BUILD_MODE=source-dev pnpm --dir apps/ui run tauri:prepare:sidecar --borrowed-ui`, then use the existing Stack Tauri dev configuration with both `build.devUrl` and `build.frontendDist` set to the borrowed Expo URL. A URL-valued `frontendDist` keeps the installed shell on live Expo rather than embedding a web export. Scope its existing native capabilities to that exact Expo origin. UI changes then need only a page reload; native changes still require rebuilding. The existing Development Settings → Hot Reload control can enable or disable Fast Refresh / HMR for that WebView. This mode requires Expo to remain running and is not a standalone release build.
 
-Borrowers share the producer's bundle per platform: server and Account/stack URLs are runtime parameters, outside its bundle identity. If Expo is down, server/daemon starts and reloads continue normally; park only UI/QA-UI until `Expo READY`. Stack info shows UI `waiting for dev Expo` and detects recovery without a consumer restart. Never start Metro or a fresh export as fallback. Use `--ui=export` only for explicit release/boundary acceptance; unchanged captured inputs/options reuse the completed validated export through the same publication owner, with independent serving paths. Use `--no-ui` for headless workers. `happier_hmr=0` is web-only; an installed native development client can use the producer's advertised/tunnelled Metro URL, but its native Fast Refresh behavior is unchanged.
+The TUI reports Expo as borrowed, displays the producer's Expo logs in the Expo pane, and routes the browser or development client to the consumer stack's server. Even with `--mobile`, the consumer does not start, own, restart, or stop Expo; the producer is its sole lifecycle owner. Browser URLs use the consumer's named `.localhost` origin, include its `server` URL, and set `happier_hmr=0`; the tab stays on its currently loaded UI until you reload it manually. On reload it receives the producer's latest development bundle, so this is intentionally controlled-live rather than immutable. Borrowed Expo bundles the shared checkout's live sources, so in a shared checkout it also shows other lanes' uncommitted edits; use `--ui=export` to see only the Stack's revision (plus its declared overlay).
+
+Borrowers share the producer's bundle per platform: server and Account/stack URLs are runtime parameters, outside its bundle identity. If Expo is down, server/daemon starts and reloads continue normally; park only UI/QA-UI until `Expo READY`. Stack info shows UI `waiting for dev Expo` and detects recovery without a consumer restart. Never start Metro or a fresh export as fallback. Use `--ui=export` to explicitly request producer work; unchanged captured inputs/options reuse the completed validated export through the same publication owner, with independent serving paths. On a QA stack, `--ui=export` requests its revision's one shared export: the repository producer builds it once per revision, and every stack on that revision adopts it. A default reload only adopts and never builds. Use `--no-ui` for headless workers. `happier_hmr=0` is web-only; an installed native development client can use the producer's advertised/tunnelled Metro URL, but its native Fast Refresh behavior is unchanged.
 
 Doctor:
 
 ```bash
 node ./apps/stack/scripts/repo_local.mjs stack doctor agent-qa-17
 ```
+
+### QA beds: a seeded, signed-in stack with a fake Claude (0.3 development)
+
+`stack qa-bed` turns the controlled QA stack above into a ready bed in one command. It uses the same lifecycle (`stack new --qa`, `stack start --runtime=source`), so the server and daemon adopt the repository producer's built revision and nothing is compiled for the bed.
+
+```bash
+node ./apps/stack/scripts/repo_local.mjs stack qa-bed create agent-qa-<lane>-bed --profile=small   # or --profile=large
+node ./apps/stack/scripts/repo_local.mjs stack qa-bed check  agent-qa-<lane>-bed
+node ./apps/stack/scripts/repo_local.mjs stack qa-bed reset  agent-qa-<lane>-bed [--profile=large]
+```
+
+`create`:
+
+1. creates the stack (`--qa`, light server, SQLite, `--no-copy-auth`), or adopts an earlier bed of that name. It refuses any stack that is not a bed;
+2. pins the daemon to the server's host and points the Claude Agent at the fake Claude fixture (`packages/tests/src/fixtures/fake-claude-code-cli.js`) in that host's checkout (`HAPPIER_CLAUDE_PATH` in the stack env);
+3. starts the stack, then seeds a fresh Account through the server's own HTTP API with the canonical seeder (`packages/tests/src/testkit/qaBed/seedQaBedAccount.ts`);
+4. signs the stack CLI in with that Account's recovery key over stdin (`happier auth login --secrets-json-stdin`), restarts the daemon to load the credential, and runs `check`.
+
+If a full stack start fails, the bed runs `stack stop` before it reports `NOT_READY`. The verdict's `cleanup` field says `stopped` or `stop_failed`. If cleanup fails, stop the bed before retrying. If the daemon restart fails after sign-in, the bed reports `qa_bed_daemon_restart_failed` and keeps serving.
+
+Profiles: `small` is 12 Sessions (one 120-message transcript), 2 Machines and 6 Artifacts. `large` is 300 Sessions (three 1,200-message transcripts), 6 Machines and 100 Artifacts, the sizes the signed-in device and web profiling used. Sessions are created through `POST /v1/sessions` with legacy metadata, and Artifacts carry no classification. These are the 0.2-era shapes 0.3 must keep reading; 0.3 migrates them the first time they are shown. The fixture Machines have no daemon, so they show as offline. The bed's own daemon is the one live Machine.
+
+`deploy-preview` creates a listed Project with Production and a deployed `purpose: preview` Environment for reviewing deployment screens. These are **records only**: the seeder uses the ordinary encrypted Project row, signed HTTP admission and receipt settlement APIs, never dispatches a deployment, and makes no platform or forge writes. The receipt has no workload or health observations. The example address `https://preview.records-only.invalid/` is marked with a warning and unavailable network exposure; it has no DNS or native route. Its saved preview admission Workflow has no triggers. This profile has one offline fixture Machine and no seeded Sessions.
+
+`demo` seeds the demo story world (`packages/tests/src/testkit/qaBed/demoStory.ts`): one offline fixture Machine, four named Sessions and one Artifact. The featured Session holds one agent turn with an Edit diff and a test run's terminal output, and it waits on one pending approval. Use it for visual QA and screenshots of the key flows; the future demo app reads the same story.
+
+To seed an existing running QA Home without creating another stack:
+
+```bash
+cd packages/tests
+node scripts/runTsxEntrypoint.mjs src/testkit/qaBed/seedQaBedMain.ts \
+  --server-url <qa-home-url> --profile deploy-preview --key-file <private-key-file>
+```
+
+This creates a fresh Account and writes its recovery key only to the specified file (mode 0600). The JSON summary includes the Project, Source, Environment and receipt ids. Deployments and Workflows must be enabled on that Home. It does not prove a real deployment or unblock an agent/provider live test.
+
+`check` prints one JSON line (`kind: "qa_bed"`). `status` is `READY` only when every check passes; otherwise `check` names the first failure:
+
+| check | proves |
+|---|---|
+| `roles` | the server and daemon each run their selected source revision (selected = loaded) |
+| `key_login` | the server issues key challenges, which "Use a key" sign-in needs. A server without `HAPPIER_CANONICAL_SERVER_URL` answers 503 here. |
+| `cli_auth` | the stack CLI is signed in |
+| `seeded_data` | `session list` returns the seeded Sessions, including the long transcripts |
+| `agent_turn` | a Claude Session started by the daemon answers a prompt through the fake Claude, then is stopped and archived |
+
+`reset` seeds a new Account with the bed's profile (or `--profile`), signs the CLI in again, restarts the daemon and runs `check`. Earlier Accounts stay in the bed's own database, unseen by the new one. After a reset, clear the app's data on a device or simulator before signing in again to clear the previous server's transport details.
+
+The recovery key is written only to `~/.happier/stacks/<bed>/qa-bed/account.key` (mode 0600). `seed.json` next to it holds counts and Session ids. Neither is printed. Sign in to the web app or a device with "Use a key", filling the key from that file. In a browser, use an asserted `locator.fill`; on a device, use a temporary file or the simulator pasteboard. Never type it or put it on a command line.
+
+Clients:
+
+- **Web:** open the bed's `uiUrl` from `check` (or `stack info`). It serves the producer's shared web export or borrowed dev Expo, as described above.
+- **iOS simulator / Android emulator:** install the shared development client once with `hstack mobile-dev-client --install` (Android: `--reuse` installs the cached APK from `~/.happier-stack/mobile-dev-client/<profile>/android/`, so no per-bed native build). Point it at the producer's Metro and the bed's `mobileUrl`. See [Mobile app development (iOS)](/hstack/mobile-ios).
 
 ## Edit a stack (interactive)
 
@@ -672,6 +781,8 @@ hstack stack auth <stack> login --identity=account-b --no-open
 hstack stack daemon <stack> start --identity=account-a
 hstack stack daemon <stack> stop  --identity=account-a
 ```
+
+In 0.3 development, add `--runtime=source` to daemon start to prepare current daemon/plugin source on its observed host. It activates that source through the same Session-preserving replacement path as source restart, including when an older daemon is already running.
 
 - For the **main** stack, use `<stack>=main` and the default `<port>=53288` (unless you changed it).
 - If you use Tailscale Serve, `HAPPIER_WEBAPP_URL` should be your HTTPS URL (what you get from `hstack tailscale url`).

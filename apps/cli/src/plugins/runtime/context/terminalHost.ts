@@ -16,18 +16,25 @@ import {
 } from '@happier-dev/agents';
 
 import type { CatalogAgentLookupId } from '@/agent/catalog/ids';
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { resolveTerminalHost } from '@/integrations/terminal/host/resolveTerminalHost';
 import type { TerminalHostResolution } from '@/integrations/terminal/host/_types';
 import type { TerminalHostAdapter } from '@/integrations/terminal/host/_types';
 import type { TerminalHostNativeLaunch } from '@/integrations/terminal/host/_types';
 import {
     authorizeResolvedAgentNativeExecLaunchForHost,
+    captureAgentNativeLaunchAuthorityForHost,
+    requireAgentNativeLaunchAuthorityForHost,
     type HostAuthorizedPluginExecLaunch,
 } from '@/plugins/runtime/invocation/services/exec';
 import { readHostProcessOwnerTag, withHostProcessOwnerEnvironment } from '@/processes/ownerTag';
 import { createTerminalLaunchSpec, type TerminalLaunchSpec } from '@/terminal/host/launchSpec';
-import { resolveTerminalHostCreationFailure } from '@/integrations/terminal/host/errors';
+import { createNativeProcessExitObserver } from '@/terminal/host/nativeProcessExit';
+import { matchesTerminalClientInvocation } from '@/terminal/host/terminalClientCustody';
+import { assertTerminalPreambleTransport, resolveTerminalHostCreationFailure, TerminalHostCreationError, TerminalPreambleTransportUnsupportedError } from '@/integrations/terminal/host/errors';
 import { createDefaultTerminalHostAdapterInventory } from '@/integrations/terminal/host/defaultAdapters';
+import { createPtyTerminalHostAdapter } from '@/terminal/pty/hostAdapter';
+import { resolveSessionProcessPtyTarget } from '@/subprocess/supervision/sessionHolder';
 import {
     readTerminalHostAttachmentInfo,
     readTerminalHostAttachmentState,
@@ -152,7 +159,12 @@ type ActiveTerminalHost = Readonly<{
     handle: TerminalHostHandle;
     lifecycle: 'owned' | 'borrowed';
     currentHostProcess?: BorrowedTerminalProcess;
-    currentHostState?: { exited: boolean; result?: TerminalHostExit; listeners: Set<(exit: TerminalHostExit) => void> };
+    exitState?: {
+        exited: boolean;
+        result?: TerminalHostExit;
+        listeners: Set<(exit: TerminalHostExit) => void>;
+        observer?: ReturnType<typeof createNativeProcessExitObserver>;
+    };
     launch?: TerminalLaunchSpec;
     physicalDisposition?: Promise<void>;
     rollbackCreation?(): Promise<void>;
@@ -169,6 +181,13 @@ export type PreparedTerminalHostRequest = Readonly<{
     windowsVerbatimArguments?: boolean;
     signal?: AbortSignal;
     beforeSpawn?(): void;
+    /**
+     * When supplied, this request already contains the finalized native export.
+     * Recheck the same captured custody and return its identical held tuple/release;
+     * this is not a late tuple transformer. The host owns physical release while
+     * its prepared startup wrapper continues to execute that export unchanged.
+     */
+    finalizeNativeLaunch?(): Promise<HostAuthorizedPluginExecLaunch>;
 }>;
 
 export type PreparedTerminalHostOwner = Readonly<{
@@ -312,6 +331,22 @@ function createPluginTerminalHostOwner(params: CreatePluginTerminalHostServicePa
     prepared: PreparedTerminalHostOwner;
 }> {
     const activeHosts = new Map<TerminalHostHandle, ActiveTerminalHost>();
+    const setActiveHost = (handle: TerminalHostHandle, active: ActiveTerminalHost) => {
+        const previous = activeHosts.get(handle);
+        if (previous?.exitState !== active.exitState) previous?.exitState?.observer?.stop();
+        activeHosts.set(handle, active);
+    };
+    const publishExit = (state: NonNullable<ActiveTerminalHost['exitState']>, result: TerminalHostExit) => {
+        if (state.exited) return;
+        state.exited = true;
+        state.result = result;
+        state.observer?.stop();
+        for (const listener of state.listeners) {
+            try { listener(result); }
+            catch { logger.infoFile('[terminal-host] Exit observer failed (terminal_exit_observer_failed)'); }
+        }
+        state.listeners.clear();
+    };
     let retainedLaunch: TerminalLaunchSpec | null = null;
     const uncertainNativeLaunches = new Set<HostAuthorizedPluginExecLaunch>();
     // Public plugin launches and host-private native presentations share the exact
@@ -350,22 +385,46 @@ function createPluginTerminalHostOwner(params: CreatePluginTerminalHostServicePa
         let nativeLaunch: HostAuthorizedPluginExecLaunch | undefined;
         let finalLaunchPromise: Promise<TerminalHostNativeLaunch> | undefined;
         const prepareLaunch = request.finalizeNativeLaunch ? () => finalLaunchPromise ??= (async () => {
-            nativeLaunch = await request.finalizeNativeLaunch!();
-            try { request.signal?.throwIfAborted(); }
-            catch (error) {
-                await nativeLaunch.release();
-                nativeLaunch = undefined;
-                throw error;
+            try {
+                nativeLaunch = await request.finalizeNativeLaunch!();
+                assertTerminalPreambleTransport(nativeLaunch.stdinPreamble,
+                    !request.preparedLaunch && !currentHandle && resolution.adapter.nativePreambleTransport === 'pty');
+                try { request.signal?.throwIfAborted(); }
+                catch (error) {
+                    await nativeLaunch.release();
+                    nativeLaunch = undefined;
+                    throw error;
+                }
+                if (request.preparedLaunch) {
+                    // The private handoff already contains the final native
+                    // export. Recheck its original custody without replacing
+                    // the startup launcher/receipt or quoting it as native argv.
+                    return { spawnArgv: request.preparedLaunch.argv,
+                        workingDirectory: request.workingDirectory, spawnEnv: request.spawnEnv,
+                        ...(request.unsetEnvKeys ? { unsetEnvKeys: request.unsetEnvKeys } : {}),
+                        isolatedEnv: request.isolatedEnv };
+                }
+                return {
+                    spawnArgv: [nativeLaunch.command, ...nativeLaunch.args],
+                    workingDirectory: nativeLaunch.cwd ?? request.workingDirectory,
+                    spawnEnv: withHostProcessOwnerEnvironment(nativeLaunch.env, nativeLaunch.processOwnerTag ?? readHostProcessOwnerTag()),
+                    // The complete native export already applied removals. Neither a
+                    // terminal server nor the runner's ambient env may revive them.
+                    unsetEnvKeys: [], isolatedEnv: true,
+                    ...(nativeLaunch.stdinPreamble?.byteLength ? { stdinPreamble: nativeLaunch.stdinPreamble } : {}),
+                    ...(nativeLaunch.requiredFiles?.length ? { requiredFiles: nativeLaunch.requiredFiles } : {}),
+                    ...(nativeLaunch.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+                };
+            } catch (error) {
+                // Public terminal services retain the original typed refusal;
+                // only the private prepared owner has a staged handoff to retire.
+                if (!request.preparedLaunch || error instanceof TerminalPreambleTransportUnsupportedError) throw error;
+                // This exact callback precedes adapter submission. Later create
+                // failures still retain their own physical/uncertain disposition.
+                throw new TerminalHostCreationError([error], 'Native launch admission failed before terminal creation', {
+                    creationDisposition: 'not_created', cleanupIncomplete: false,
+                });
             }
-            return {
-                spawnArgv: [nativeLaunch.command, ...nativeLaunch.args],
-                workingDirectory: nativeLaunch.cwd ?? request.workingDirectory,
-                spawnEnv: withHostProcessOwnerEnvironment(nativeLaunch.env, nativeLaunch.processOwnerTag ?? readHostProcessOwnerTag()),
-                // The complete native export already applied removals. Neither a
-                // terminal server nor the runner's ambient env may revive them.
-                unsetEnvKeys: [], isolatedEnv: true,
-                ...(nativeLaunch.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
-            };
         })() : undefined;
         let submitted = false;
         let currentHostProcess: BorrowedTerminalProcess | undefined;
@@ -406,11 +465,15 @@ function createPluginTerminalHostOwner(params: CreatePluginTerminalHostServicePa
                 && active.handle.sessionName === createdHandle.sessionName);
             if (incumbent) return incumbent.handle;
         }
-        const currentHostState: ActiveTerminalHost['currentHostState'] = currentHostProcess
+        const installedAgentIsDirectChild = request.providerExitOwnership === 'direct'
+            && (!nativeLaunch || matchesTerminalClientInvocation(request.spawnArgv, nativeLaunch));
+        const exitState: ActiveTerminalHost['exitState'] = currentHostProcess
+            || (installedAgentIsDirectChild && resolution.adapter.captureProcessObservations)
             ? { exited: false, listeners: new Set() } : undefined;
         const active = {
             adapter: resolution.adapter, handle: createdHandle, lifecycle,
-            ...(currentHostProcess ? { currentHostProcess, currentHostState } : {}),
+            ...(currentHostProcess ? { currentHostProcess } : {}),
+            ...(exitState ? { exitState } : {}),
             ...(request.preparedLaunch ? { launch: request.preparedLaunch } : {}),
             ...(nativeLaunch ? { releaseNativeLaunch: nativeLaunch.release } : {}),
             rollbackCreation: async () => {
@@ -419,7 +482,7 @@ function createPluginTerminalHostOwner(params: CreatePluginTerminalHostServicePa
             },
         };
         // Custody starts on physical creation, before binding can fail.
-        activeHosts.set(createdHandle, active);
+        setActiveHost(createdHandle, active);
         let handle = createdHandle;
         try {
             handle = await params.onHostCreated?.(createdHandle, lifecycle) ?? createdHandle;
@@ -435,11 +498,7 @@ function createPluginTerminalHostOwner(params: CreatePluginTerminalHostServicePa
             }
             throw error;
         }
-        if (currentHostProcess && currentHostState) {
-            const installedAgentIsDirectChild = request.providerExitOwnership === 'direct'
-                && (!nativeLaunch || (nativeLaunch.command === request.spawnArgv[0]
-                    && nativeLaunch.args.length === request.spawnArgv.length - 1
-                    && nativeLaunch.args.every((argument, index) => argument === request.spawnArgv[index + 1])));
+        if (currentHostProcess && exitState) {
             const notifyExit = (result: TerminalHostExit) => {
                 // The launcher reports its immediate child's exit. A shell shim's
                 // closure does not prove that the selected Agent process stopped.
@@ -448,19 +507,25 @@ function createPluginTerminalHostOwner(params: CreatePluginTerminalHostServicePa
                     ...(result.nativeExited === true && installedAgentIsDirectChild
                         ? { nativeExited: true as const } : {}),
                 };
-                currentHostState.exited = true;
-                currentHostState.result = qualifiedResult;
-                for (const listener of currentHostState.listeners) {
-                    try { listener(qualifiedResult); }
-                    catch { logger.infoFile('[terminal-host] Exit observer failed (terminal_exit_observer_failed)'); }
-                }
-                currentHostState.listeners.clear();
+                publishExit(exitState, qualifiedResult);
             };
             void currentHostProcess.whenExited.then(notifyExit, () => notifyExit({ code: null, signal: null }));
         }
         activeHosts.delete(createdHandle);
         const { rollbackCreation: _rollback, ...bound } = active;
-        activeHosts.set(handle, { ...bound, handle });
+        setActiveHost(handle, { ...bound, handle });
+        if (!currentHostProcess && exitState && resolution.adapter.captureProcessObservations) {
+            const captureProcessObservations = resolution.adapter.captureProcessObservations.bind(resolution.adapter);
+            exitState.observer = createNativeProcessExitObserver({
+                invocation: nativeLaunch ?? { command: request.spawnArgv[0]!, args: request.spawnArgv.slice(1) },
+                captureProcessObservations: () => captureProcessObservations(handle),
+                onExit: () => {
+                    if (activeHosts.get(handle)?.exitState === exitState) {
+                        publishExit(exitState, { code: null, signal: null, nativeExited: true });
+                    }
+                },
+            });
+        }
         return handle;
     };
 
@@ -468,9 +533,14 @@ function createPluginTerminalHostOwner(params: CreatePluginTerminalHostServicePa
         ...(params.resolveExistingHostForAdoption ? {
             async adoptExistingHost() {
                 assertCapability(params);
+                const binding = AGENT_CHILD_LAUNCH_BINDINGS.get(service);
+                const authority = binding?.exec ? requireAgentNativeLaunchAuthorityForHost(
+                    captureAgentNativeLaunchAuthorityForHost(binding.exec, 'attach', binding.signal)) : null;
+                await authority?.admit(binding?.signal);
                 const existing = await params.resolveExistingHostForAdoption!();
                 if (!existing) return null;
-                activeHosts.set(existing.handle, existing);
+                await authority?.admit(binding?.signal);
+                setActiveHost(existing.handle, existing);
                 return existing.handle;
             },
         } : {}),
@@ -507,7 +577,8 @@ function createPluginTerminalHostOwner(params: CreatePluginTerminalHostServicePa
                 ...(binding?.exec ? {
                     finalizeNativeLaunch: () => authorizeResolvedAgentNativeExecLaunchForHost(binding.exec!, {
                         command: launch.command, args: spawnArgv.slice(1), cwd: request.workingDirectory, env: spawnEnv,
-                    }, binding.signal, binding.nativeLaunch),
+                        ...(request.launch.requiredFiles?.length ? { requiredFiles: request.launch.requiredFiles } : {}),
+                    }, binding.signal, binding.nativeLaunch, 'terminal'),
                     ...(binding.signal ? { signal: binding.signal } : {}),
                 } : {}),
                 ...(request.launch.unsetEnvKeys ? { unsetEnvKeys: request.launch.unsetEnvKeys } : {}) });
@@ -527,9 +598,12 @@ function createPluginTerminalHostOwner(params: CreatePluginTerminalHostServicePa
             const active = resolveActiveHost(activeHosts, handle);
             await active.adapter.interruptTurn(active.handle);
         },
+        interruptSendsEscape(handle: Parameters<AgentTerminalHostService['interruptSendsEscape']>[0]) {
+            return activeHosts.get(handle)?.adapter.interruptSendsEscape === true;
+        },
         async evaluateLiveness(handle: Parameters<AgentTerminalHostService['evaluateLiveness']>[0]) {
             const active = resolveActiveHost(activeHosts, handle);
-            if (active.currentHostState?.exited) {
+            if (active.currentHostProcess && active.exitState?.exited) {
                 return { paneAlive: false, paneDead: true, observedAt: Date.now() };
             }
             return active.adapter.evaluateLiveness(active.handle);
@@ -539,11 +613,11 @@ function createPluginTerminalHostOwner(params: CreatePluginTerminalHostServicePa
             listener: (exit: TerminalHostExit) => void,
         ) {
             const active = resolveActiveHost(activeHosts, handle);
-            const state = active.currentHostState;
+            const state = active.exitState;
             if (!state) return null;
             let disposed = false;
             const notify = (result: TerminalHostExit) => {
-                if (!disposed && activeHosts.get(handle)?.currentHostState === state) listener(result);
+                if (!disposed && activeHosts.get(handle)?.exitState === state) listener(result);
             };
             if (state.result) {
                 const result = state.result;
@@ -551,8 +625,15 @@ function createPluginTerminalHostOwner(params: CreatePluginTerminalHostServicePa
                     try { notify(result); }
                     catch { logger.infoFile('[terminal-host] Exit observer failed (terminal_exit_observer_failed)'); }
                 });
-            } else state.listeners.add(notify);
-            return { dispose() { disposed = true; state.listeners.delete(notify); } };
+            } else {
+                state.listeners.add(notify);
+                if (!active.physicalDisposition) state.observer?.start();
+            }
+            return { dispose() {
+                disposed = true;
+                state.listeners.delete(notify);
+                if (state.listeners.size === 0) state.observer?.stop();
+            } };
         },
         async captureInputState(handle: Parameters<AgentTerminalHostService['captureInputState']>[0]) {
             const active = resolveActiveHost(activeHosts, handle);
@@ -569,6 +650,7 @@ function createPluginTerminalHostOwner(params: CreatePluginTerminalHostServicePa
             intent: Parameters<AgentTerminalHostService['dispose']>[1],
         ) {
             const active = resolveActiveHost(activeHosts, handle);
+            active.exitState?.observer?.stop();
             const physicalDisposition = active.physicalDisposition ?? Promise.resolve().then(async () => {
                 if (active.rollbackCreation) await active.rollbackCreation();
                 else {
@@ -576,10 +658,15 @@ function createPluginTerminalHostOwner(params: CreatePluginTerminalHostServicePa
                     await params.disposeHost({ handle: active.handle, adapter: active.adapter, intent, lifecycle: active.lifecycle });
                 }
             });
-            activeHosts.set(handle, { ...active, physicalDisposition });
+            setActiveHost(handle, { ...active, physicalDisposition });
             try { await physicalDisposition; }
             catch (error) {
-                if (activeHosts.get(handle)?.physicalDisposition === physicalDisposition) activeHosts.set(handle, active);
+                if (activeHosts.get(handle)?.physicalDisposition === physicalDisposition) {
+                    setActiveHost(handle, active);
+                    if (active.exitState && !active.exitState.exited && active.exitState.listeners.size > 0) {
+                        active.exitState.observer?.start();
+                    }
+                }
                 throw error;
             }
             await active.launch?.discard();
@@ -666,7 +753,7 @@ async function resolveDefaultTerminalHost(
 
 function buildProviderCliProcessEnv(input: AgentTerminalHostLaunchInput): NodeJS.ProcessEnv {
     return buildScopedProcessEnv({
-        baseEnv: process.env,
+        baseEnv: sessionProcessEnvironment(),
         explicitEnv: input.env,
         unsetEnvKeys: input.unsetEnvKeys,
     });
@@ -686,15 +773,19 @@ export function createDefaultPreparedTerminalHostOwner(
 }
 
 function createDefaultTerminalHostOwner(params: CreateDefaultPluginTerminalHostServiceParams) {
+    const sessionTarget = resolveSessionProcessPtyTarget();
+    const targetAdapter = sessionTarget ? createPtyTerminalHostAdapter({ sessionTarget }) : null;
     return createPluginTerminalHostOwner({
         ...(params.executionRunId ? { executionRunId: params.executionRunId } : {}),
         hasCapability: params.hasCapability,
-        resolveTerminalHost: (preference) => resolveDefaultTerminalHost(params, preference),
+        resolveTerminalHost: (preference) => targetAdapter
+            ? { status: 'resolved', adapter: targetAdapter, reason: 'windows_console_available' }
+            : resolveDefaultTerminalHost(params, preference),
         resolveAgentCliLaunch: (launch) => requireAgentCliLaunchSpec(launch.agentId as CatalogAgentLookupId, {
             processEnv: buildProviderCliProcessEnv(launch),
         }),
         resolveCurrentHost: async () => {
-            if (params.executionRunId) return null;
+            if (sessionTarget || params.executionRunId) return null;
             const metadata = params.currentTerminalMetadata;
             const handle = metadata?.terminal
                 ? buildActiveTerminalHostHandleFromMetadata(metadata.terminal)
@@ -710,7 +801,7 @@ function createDefaultTerminalHostOwner(params: CreateDefaultPluginTerminalHostS
             };
         },
         resolveExistingHostForAdoption: async () => {
-            if (params.executionRunId) return null;
+            if (sessionTarget || params.executionRunId) return null;
             // A foreground launch in a user's current terminal takes the existing
             // borrowing path, never historical owned-host adoption.
             if (params.currentTerminalMetadata?.terminal
@@ -799,7 +890,7 @@ function createDefaultTerminalHostOwner(params: CreateDefaultPluginTerminalHostS
             const expectedStatus = lifecycle === 'borrowed' ? 'retired' : 'destroyed';
             if ((mustDestroyExactHost || lifecycle === 'borrowed') && disposition.status !== expectedStatus) {
                 const failure = disposition.status === 'parked' ? disposition.reason : disposition.status;
-                throw new Error(`Exact terminal-host disposal did not complete: ${failure}`);
+                throw Object.assign(new Error(`Exact terminal-host disposal did not complete: ${failure}`), { failureCause: disposition.failureCause });
             }
         },
     });

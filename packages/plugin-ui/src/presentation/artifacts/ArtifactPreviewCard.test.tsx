@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 vi.mock('react-native', () => ({ View: 'View' }));
 
 import { HappierArtifactPreviewCard, type HappierArtifactPreview, type HappierArtifactPreviewCardProps } from './ArtifactPreviewCard.js';
+import { HAPPIER_PAGE_METRICS } from '../layout/pageMetrics.js';
 
 const colors = { primary: 'black', secondary: 'gray', tertiary: 'gray', paper: 'white', paperBorder: 'gray' };
 let textRenders = 0;
@@ -61,6 +62,14 @@ async function layoutRows(rowHeight: number, summaryHeight?: number) {
 }
 
 describe('HappierArtifactPreviewCard visible structure', () => {
+  it('does not mount a second row below the band after the shared card inset', async () => {
+    await act(async () => { tree = create(card({ kind: 'workflow', steps: [{ title: 'First' }, { title: 'Second' }] })); });
+    await layoutBand(HAPPIER_PAGE_METRICS.cardPaddingPx + 16 + HAPPIER_PAGE_METRICS.rowCompactGapPx - 1);
+    await layoutRows(16);
+    expect(rows()).toHaveLength(1);
+    expect(JSON.stringify(tree.toJSON())).not.toContain('Second');
+  });
+
   it('mounts only steps intersecting the measured band, including its partially visible last row', async () => {
     const preview = { kind: 'workflow', steps: Array.from({ length: 1000 }, (_, index) => ({ title: `Step ${index + 1}` })) } as const;
     textRenders = 0;
@@ -108,6 +117,33 @@ describe('HappierArtifactPreviewCard visible structure', () => {
     expect(rendered).not.toContain('Widget 5');
     expect(preview.layout.widgets).toHaveLength(1000);
     expect(previewBand().props.importantForAccessibility).toBe('no-hide-descendants');
+  });
+
+  it('keeps Board widget rows when the host re-projects the same Board, which fires no new layout', async () => {
+    const board = (): HappierArtifactPreview => ({ kind: 'board', layout: { mode: 'canvas',
+      source: { sections: ['my_machines'], hasFilter: false, pickedCount: 0 },
+      widgets: [
+        { title: 'Fleet', size: 'wide' as const, footprint: { columns: 2, columnSpan: 2, rowSpan: 1 }, position: { x: 0, y: 0 } },
+        { title: 'Usage', size: 'small' as const, footprint: { columns: 2, columnSpan: 1, rowSpan: 1 }, position: { x: 0, y: 1 } },
+      ] } });
+    await act(async () => { tree = create(card(board())); });
+    await layoutBand(127);
+    await layoutRows(16, 35);
+    expect(rows()).toHaveLength(2);
+    // A fresh projection of unchanged content: native layout does not fire again for unchanged geometry.
+    await act(async () => tree.update(card(board())));
+    expect(rows()).toHaveLength(2);
+    expect(JSON.stringify(tree.toJSON())).toContain('Usage');
+  });
+
+  it('never collapses Board widget rows to none while the summary is still unmeasured', async () => {
+    const preview: HappierArtifactPreview = { kind: 'board', layout: { mode: 'canvas',
+      source: { sections: ['my_machines'], hasFilter: false, pickedCount: 0 },
+      widgets: [{ title: 'Fleet', size: 'wide' as const, footprint: { columns: 2, columnSpan: 2, rowSpan: 1 }, position: { x: 0, y: 0 } }] } };
+    await act(async () => { tree = create(card(preview)); });
+    expect(rows()).toHaveLength(1);
+    await layoutBand(127);
+    expect(rows()).toHaveLength(1);
   });
 
   it('remeasures a replacement structure rather than reusing the previous labels geometry', async () => {

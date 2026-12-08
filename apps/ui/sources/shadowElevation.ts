@@ -167,27 +167,44 @@ export function buildGlassBorderColor(dark: boolean): string {
         : 'rgba(255, 255, 255, 0.92)';
 }
 
+/** The width of dark glass's one even line (the composer and the floating glass capsules, as in 0.2). */
+const GLASS_RIM_WIDTH_DARK = 1.5;
+
+/**
+ * The edge of floating glass and the composer, decided once. Light glass draws no line: its fill, inner shade and
+ * soft cast shadow carry the edge, as 0.2's composer did, because a white rim reads as a full ring wherever the
+ * glass stands on anything but white (the sidebar's "+" on the grey list) and an ink one as a drawn border (the
+ * composer over the planet) (owner, 2026-11-16). Dark keeps one even glass line.
+ */
+export function resolveGlassRimStyle(theme: Readonly<{ dark: boolean; colors: Readonly<{ glass: Readonly<{ border: string }> }> }>) {
+    return theme.dark
+        ? { borderWidth: GLASS_RIM_WIDTH_DARK, borderColor: theme.colors.glass.border }
+        : { borderWidth: 0 };
+}
+
 /**
  * The seam between the lifted page sheet and the navigation plane beside it (calm-shell `csedge.S1`).
  *
- * Two layers: a long, faint blur that carries the depth, and a 1 px contact shade that draws the
- * edge the old hairline used to. X-offset only, no spread: the cast travels sideways onto the
- * neighbouring plane rather than pooling under the sheet.
+ * Two layers: a crisp 1 px hairline on each casting edge that draws the edge, and a tight centred ground with
+ * no sideways offset. The sheet's own lighter paint does the separation; the ground only settles it (owner,
+ * 2026-12-01: the 16 px sideways cast read as a dark band down the sheet's edge in dark; Capy draws a 0.5 px ring,
+ * Linear nearly flat). Light keeps an ink hairline over a 2 px, 3% ground; dark a faint light rim (a black line read
+ * as a hard cut beside a lighter glass column, owner 2026-11-11 desktop #25) over a soft 8 px, 6% ground.
  *
- * `side` says which page edge casts: `leading` falls on the column left of the page; `trailing` is
- * its mirror, for a side panel standing on the canvas right of the page. Same blur and alpha.
+ * `sides`: `leading` casts on the column left of the page; `both` also on a side panel standing on the canvas right
+ * of it. The ground is centred, so it is drawn once either way.
  *
- * Web-only by contract. Native has no sideways-only box-shadow equivalent, and the RN
+ * Web-only by contract. Native has no edge-only box-shadow equivalent, and the RN
  * `shadow*`/`elevation` approximation would paint on all four edges; native separates the
  * two planes by their paint (canvas beside the page) and the sheet's corners.
  *
  * One owner on purpose: every page seam reads this recipe through its theme tokens.
  */
-export function buildSeamCastShadow(dark: boolean, side: 'leading' | 'trailing' = 'leading'): string {
-    const sign = side === 'leading' ? '-' : '';
-    return dark
-        ? `${sign}6px 0 32px rgba(0, 0, 0, 0.34), ${sign}1px 0 2px rgba(0, 0, 0, 0.42)`
-        : `${sign}6px 0 30px rgba(0, 0, 0, 0.055), ${sign}1px 0 2px rgba(0, 0, 0, 0.035)`;
+export function buildSeamCastShadow(dark: boolean, sides: 'leading' | 'both' = 'leading'): string {
+    const ground = dark ? '0 0 8px rgba(0, 0, 0, 0.06)' : '0 0 2px rgba(0, 0, 0, 0.03)';
+    const line = dark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(0, 0, 0, 0.05)';
+    const edges = sides === 'both' ? [`-1px 0 0 ${line}`, `1px 0 0 ${line}`] : [`-1px 0 0 ${line}`];
+    return [ground, ...edges].join(', ');
 }
 
 /**
@@ -197,6 +214,15 @@ export function buildSeamCastShadow(dark: boolean, side: 'leading' | 'trailing' 
  */
 export function buildPaneHeaderShade(dark: boolean): string {
     return dark ? 'rgba(0, 0, 0, 0.32)' : 'rgba(0, 0, 0, 0.045)';
+}
+
+/**
+ * The joined right panel's Shadow divider (R11-3, owner 11-01): the start colour of the short sideways fade the
+ * panel casts onto the page. Softer than the header's shade, since it stands the whole window's height: it
+ * reads as the panel's edge, never as a band.
+ */
+export function buildJoinedPanelShade(dark: boolean): string {
+    return dark ? 'rgba(0, 0, 0, 0.2)' : 'rgba(0, 0, 0, 0.028)';
 }
 
 /**
@@ -231,6 +257,23 @@ export function buildGlassCastShadow(dark: boolean): string {
     return dark
         ? '0px 4px 28px rgba(0, 0, 0, 0.22)'
         : '0px 4px 28px rgba(0, 0, 0, 0.07)';
+}
+
+/**
+ * How far a single CSS box shadow paints past its box on each side: blur plus spread, shifted by the offset.
+ * A window or clip that holds the box must reach this far, or the shadow is cut into a hard edge (the desktop
+ * notch's window, owner 11-19). Reads the same recipe the surface draws, so the two cannot drift.
+ */
+export function resolveBoxShadowPaintInsets(shadow: string): Readonly<{ top: number; right: number; bottom: number; left: number }> {
+    const lengths = shadow.replace(/rgba?\([^)]*\)|#[0-9a-f]+/gi, ' ').match(/-?\d+(?:\.\d+)?(?=px|\b)/g)?.map(Number) ?? [];
+    const [x = 0, y = 0, blur = 0, spread = 0] = lengths;
+    const reach = Math.max(0, blur + spread);
+    return {
+        top: Math.max(0, reach - y),
+        right: Math.max(0, reach + x),
+        bottom: Math.max(0, reach + y),
+        left: Math.max(0, reach - x),
+    };
 }
 
 /**

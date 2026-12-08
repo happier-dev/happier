@@ -1,16 +1,27 @@
 import { randomUUID } from 'node:crypto';
+import tweetnacl from 'tweetnacl';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2, AutomationRunCauseSchema,
-  deriveAutomationManualOccurrenceKeyV1 } from '@happier-dev/protocol';
+  deriveAutomationManualOccurrenceKeyV1, MACHINE_PLAIN_DATA_KEY_MARKER, decodeBase64,
+  encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { admitExecutionRunLifecycleAutomationRunsTx, catchUpAutomationRunLifecycleSourcesTx,
+import { admitExecutionRunLifecycleAutomationRunsTx, admitWorkflowRunLifecycleAutomationRunsTx, catchUpAutomationRunLifecycleSourcesTx,
+  readExecutionRunLifecycleCandidateAutomationIds,
+  prepareWorkflowRunLifecyclePoolSelections,
+  readRestoredMachineRunLifecycleCandidateAutomationIds,
   validateAutomationRunLifecycleSourceTx } from './automationRunLifecycleAdmission';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { decodeAutomationRunCause, encodeAutomationRunCause } from './automationRunCauseCodec';
 import { automationRunCauseSelect } from './automationPersistenceSelect';
 import { cancelWorkflowRun } from '@/app/workflows/workflowRunService';
 import { applyMachineReplacement, clearMachineReplacement } from '@/app/machines/applyMachineReplacement';
+import type { Fastify } from '@/app/api/types';
+import type { MachineDaemonPresenceSocketServer } from '@/app/machines/machineDaemonPresence';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
+import { storeOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
 
 describe('Run lifecycle source admission (retained SQLite owners)', () => {
   let harness: LightSqliteHarness;
@@ -49,6 +60,135 @@ describe('Run lifecycle source admission (retained SQLite owners)', () => {
     expect((await db.automationTrigger.findUniqueOrThrow({ where: { id: trigger.id } })).remainingOccurrences).toBe(0);
   });
 
+  it('preflights only the authenticated Account’s execution Run watchers', async () => {
+    const owner = await fixture();
+    const other = await fixture();
+    const runId = randomUUID();
+    for (const candidate of [owner, other]) {
+      await db.automationTrigger.create({ data: { automationId: candidate.automationId, kind: 'runLifecycle',
+        enabled: true, sourceRunId: runId, sourceRunMachineId: owner.machineId, remainingOccurrences: 1,
+        runLifecycleConfigurationJson: JSON.stringify({ kind: 'runLifecycle',
+          source: { kind: 'execution_run', machineId: owner.machineId, runId }, condition: 'terminal' }) } });
+    }
+    expect(await readExecutionRunLifecycleCandidateAutomationIds({ accountId: owner.accountId,
+      machineId: owner.machineId, runId })).toEqual([owner.automationId]);
+  });
+
+  it('preflights workflow Run watchers only for Accounts allowed to read the source', async () => {
+    const owner = await fixture();
+    const foreign = await fixture();
+    const source = await db.automationRun.create({ data: { accountId: owner.accountId, originKind: 'direct',
+      causeKind: null, state: 'succeeded', scheduledAt: new Date(), dueAt: new Date(),
+      workflowCustodyState: 'settled', workflowAcceptedSnapshotEnvelope: '{}', revision: 1 } });
+    for (const watcher of [owner, foreign]) {
+      await db.automationTrigger.create({ data: { automationId: watcher.automationId, kind: 'runLifecycle',
+        enabled: true, sourceRunId: source.id, remainingOccurrences: 1,
+        runLifecycleConfigurationJson: JSON.stringify({ kind: 'runLifecycle',
+          source: { kind: 'workflow_run', runId: source.id }, condition: 'terminal' }) } });
+    }
+    const selections = await prepareWorkflowRunLifecyclePoolSelections({ runId: source.id,
+      io: {} as MachineDaemonPresenceSocketServer,
+      forwardRpcForUser: (async () => { throw new Error('No pool transport expected'); }) as Fastify['forwardRpcForUser'] });
+    expect([...selections.keys()]).toEqual([owner.accountId]);
+  });
+
+  it('preflights only waiting Run watchers assigned to the restored Account Machine', async () => {
+    const owner = await fixture();
+    const other = await fixture();
+    await db.automationAssignment.create({ data: { automationId: other.automationId,
+      machineId: owner.machineId, enabled: true } });
+    for (const candidate of [owner, other]) {
+      await db.automationTrigger.create({ data: { automationId: candidate.automationId, kind: 'runLifecycle',
+        enabled: true, sourceRunId: randomUUID(), sourceRunMachineId: null, remainingOccurrences: 1,
+        runLifecycleConfigurationJson: JSON.stringify({ kind: 'runLifecycle',
+          source: { kind: 'workflow_run', runId: randomUUID() }, condition: 'terminal' }) } });
+    }
+    expect(await readRestoredMachineRunLifecycleCandidateAutomationIds({ accountId: owner.accountId,
+      machineId: owner.machineId })).toEqual([owner.automationId]);
+  });
+
+  it('admits a lifecycle occurrence through its selected pool preset controller', async () => {
+    const f = await fixture();
+    const homeId = await getOrCreateServerIdentityId();
+    const installationId = randomUUID();
+    await db.machine.update({ where: { id: f.machineId }, data: { installationId, active: true,
+      installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey),
+      metadata: encodePlainMachineStoredContent({ host: 'pool-controller', platform: 'linux', happyCliVersion: 'test',
+        homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }),
+      dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')) } });
+    const poolId = randomUUID();
+    const presetId = randomUUID();
+    await db.machinePool.create({ data: { id: poolId, accountId: f.accountId,
+      name: storedPlainPrivateLabel('Lifecycle pool'), members: { create: { machineId: f.machineId, priorityTier: 0 } } } });
+    await db.managedMachinePreset.create({ data: { id: presetId, homeId, custodianAccountId: f.accountId,
+      name: '', launch: storeOpaquePresetLaunch({ contentEncryptionMode: 'plain', recipients: [],
+        controllerPoolId: poolId, content: { t: 'plain', v: { v: 1, name: 'Lifecycle preset',
+          launch: { provider: { pluginId: 'fixture.compute', localId: 'vm' }, schemaVersion: 1,
+            name: 'Fixture', choices: {} } } } }) } });
+    const serialized = serializeAutomationStoredWorkflowDefinitionRecipeV2({ v: 2, templateVersion: 1,
+      triggerEvidence: null, presetTarget: { homeId, presetId, controllerMachineId: f.machineId },
+      workflow: { t: 'plain', v: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
+        inlineDefinition: { version: 1, blocks: [{ kind: 'action', id: 'notice',
+          actionId: 'notifications.notify_me', input: { message: { kind: 'literal', value: 'Done' } } }] } } } });
+    if (serialized.kind !== 'available') throw new Error('Invalid preset recipe');
+    await db.automation.update({ where: { id: f.automationId }, data: { templateCiphertext: serialized.serialized } });
+    const source = { kind: 'execution_run' as const, machineId: f.machineId, runId: randomUUID() };
+    await db.automationTrigger.create({ data: { automationId: f.automationId, kind: 'runLifecycle', enabled: true,
+      sourceRunId: source.runId, sourceRunMachineId: f.machineId, remainingOccurrences: 1,
+      runLifecycleConfigurationJson: JSON.stringify({ kind: 'runLifecycle', source, condition: 'terminal' }) } });
+    const occurrence = { v: 1 as const, kind: 'runLifecycle' as const, source, condition: 'terminal' as const,
+      sourceRevision: 1, occurredAt: Date.now() };
+    const withoutSelection = await inTx(tx => admitExecutionRunLifecycleAutomationRunsTx({ tx, ...f, occurrence }));
+    expect(withoutSelection.map(item => item.result)).toEqual([expect.objectContaining({ kind: 'ineligible' })]);
+    const result = await inTx(tx => admitExecutionRunLifecycleAutomationRunsTx({ tx, ...f, occurrence,
+      presetPoolSelections: new Map([[f.automationId, { kind: 'resolved' as const, homeId, presetId,
+        presetRevision: 0, poolId, controllerMachineId: f.machineId, controllerInstallationId: installationId }]]) }));
+    expect(result.map(item => item.result)).toEqual([expect.objectContaining({ kind: 'admitted' })]);
+    expect(await db.automationRun.count({ where: { automationId: f.automationId } })).toBe(1);
+  });
+
+  it('admits a workflow Run watcher through its selected pool preset controller', async () => {
+    const f = await fixture();
+    const homeId = await getOrCreateServerIdentityId();
+    const installationId = randomUUID();
+    await db.machine.update({ where: { id: f.machineId }, data: { installationId, active: true,
+      installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey),
+      metadata: encodePlainMachineStoredContent({ host: 'workflow-pool-controller', platform: 'linux',
+        happyCliVersion: 'test', homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }),
+      dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')) } });
+    const poolId = randomUUID();
+    const presetId = randomUUID();
+    await db.machinePool.create({ data: { id: poolId, accountId: f.accountId,
+      name: storedPlainPrivateLabel('Workflow lifecycle pool'),
+      members: { create: { machineId: f.machineId, priorityTier: 0 } } } });
+    await db.managedMachinePreset.create({ data: { id: presetId, homeId, custodianAccountId: f.accountId,
+      name: '', launch: storeOpaquePresetLaunch({ contentEncryptionMode: 'plain', recipients: [],
+        controllerPoolId: poolId, content: { t: 'plain', v: { v: 1, name: 'Workflow lifecycle preset',
+          launch: { provider: { pluginId: 'fixture.compute', localId: 'vm' }, schemaVersion: 1,
+            name: 'Fixture', choices: {} } } } }) } });
+    const serialized = serializeAutomationStoredWorkflowDefinitionRecipeV2({ v: 2, templateVersion: 1,
+      triggerEvidence: null, presetTarget: { homeId, presetId, controllerMachineId: f.machineId },
+      workflow: { t: 'plain', v: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
+        inlineDefinition: { version: 1, blocks: [{ kind: 'action', id: 'notice',
+          actionId: 'notifications.notify_me', input: { message: { kind: 'literal', value: 'Done' } } }] } } } });
+    if (serialized.kind !== 'available') throw new Error('Invalid preset recipe');
+    await db.automation.update({ where: { id: f.automationId }, data: { templateCiphertext: serialized.serialized } });
+    const sourceRun = await db.automationRun.create({ data: { accountId: f.accountId, originKind: 'direct',
+      causeKind: null, state: 'succeeded', scheduledAt: new Date(), dueAt: new Date(),
+      workflowCustodyState: 'settled', workflowAcceptedSnapshotEnvelope: '{}', revision: 1 } });
+    const trigger = await db.automationTrigger.create({ data: { automationId: f.automationId, kind: 'runLifecycle',
+      enabled: true, sourceRunId: sourceRun.id, remainingOccurrences: 1,
+      runLifecycleConfigurationJson: JSON.stringify({ kind: 'runLifecycle',
+        source: { kind: 'workflow_run', runId: sourceRun.id }, condition: 'terminal' }) } });
+    await inTx(tx => admitWorkflowRunLifecycleAutomationRunsTx(tx, sourceRun.id));
+    expect(await db.automationRun.count({ where: { triggerId: trigger.id } })).toBe(0);
+    const selection = new Map([[f.automationId, { kind: 'resolved' as const, homeId, presetId,
+      presetRevision: 0, poolId, controllerMachineId: f.machineId, controllerInstallationId: installationId }]]);
+    await inTx(tx => admitWorkflowRunLifecycleAutomationRunsTx(tx, sourceRun.id, undefined,
+      new Map([[f.accountId, selection]])));
+    expect(await db.automationRun.count({ where: { triggerId: trigger.id } })).toBe(1);
+  });
+
   it('catches up retained FIN attention using the full predicate and fails closed on lost Account access', async () => {
     const f = await fixture();
     const run = await db.automationRun.create({ data: { accountId: f.accountId, originKind: 'direct',
@@ -71,6 +211,39 @@ describe('Run lifecycle source admission (retained SQLite owners)', () => {
     await inTx(tx => catchUpAutomationRunLifecycleSourcesTx(tx, f.automationId));
     await inTx(tx => catchUpAutomationRunLifecycleSourcesTx(tx, f.automationId));
     expect(await db.automationRun.count({ where: { automationId: f.automationId } })).toBe(1);
+  });
+
+  it('retains exact terminal and persistent-attention cause revisions after the source advances', async () => {
+    for (const condition of ['terminal', 'needs_attention'] as const) {
+      const f = await fixture();
+      const firstRevision = condition === 'terminal' ? 2 : 6;
+      const firstAt = new Date('2026-11-17T10:00:00.000Z');
+      const sourceRun = await db.automationRun.create({ data: { accountId: f.accountId, originKind: 'direct', causeKind: null,
+        state: condition === 'terminal' ? 'succeeded' : 'interrupted', scheduledAt: firstAt, dueAt: firstAt,
+        workflowCustodyState: 'pending', workflowAcceptedSnapshotEnvelope: '{}', revision: firstRevision,
+        updatedAt: firstAt, ...(condition === 'terminal' ? { finishedAt: firstAt } : {}) } });
+      if (condition === 'needs_attention') await db.workflowRunInvocation.create({ data: { id: randomUUID(), runId: sourceRun.id,
+        sequence: 1n, parentRecordId: null, memberOrdinal: 0n, attempt: 0n, contentRevision: 1n,
+        lifecycle: 'needs_attention', contentEnvelope: '{}' } });
+      const source = { kind: 'workflow_run' as const, runId: sourceRun.id };
+      const register = () => db.automationTrigger.create({ data: { automationId: f.automationId, kind: 'runLifecycle', enabled: true,
+        sourceRunId: sourceRun.id, remainingOccurrences: 1,
+        runLifecycleConfigurationJson: JSON.stringify({ kind: 'runLifecycle', source, condition }) } });
+      await register();
+      await inTx(tx => catchUpAutomationRunLifecycleSourcesTx(tx, f.automationId));
+      const nextAt = new Date(firstAt.getTime() + 1_000);
+      // A persisted custody update may coalesce the source summary; it does not rewrite the admitted cause.
+      await db.automationRun.update({ where: { id: sourceRun.id }, data: {
+        revision: firstRevision + 1, updatedAt: nextAt, ...(condition === 'terminal' ? { workflowCustodyState: 'settled' } : {}),
+      } });
+      await register();
+      await inTx(tx => catchUpAutomationRunLifecycleSourcesTx(tx, f.automationId));
+      const children = await db.automationRun.findMany({ where: { automationId: f.automationId }, select: automationRunCauseSelect });
+      expect(children.map(row => decodeAutomationRunCause(row))).toEqual(expect.arrayContaining([firstRevision, firstRevision + 1].map(revision =>
+        expect.objectContaining({ kind: 'trigger', triggerKind: 'runLifecycle', occurredAt: revision === firstRevision ? firstAt.getTime() : nextAt.getTime(),
+          evidence: expect.objectContaining({ source, condition, sourceRevision: revision }) }))));
+      expect(children).toHaveLength(2);
+    }
   });
 
   it('suppresses the originating trigger on its own retained run event before reserving its occurrence', async () => {
@@ -209,5 +382,137 @@ describe('Run lifecycle source admission (retained SQLite owners)', () => {
     expect(await db.automationRun.count({ where: { triggerId: unrelatedTrigger.id } })).toBe(0);
     await inTx(tx => clearMachineReplacement({ tx, accountId: f.accountId, oldMachineId: f.machineId }));
     expect(await db.automationRun.count({ where: { triggerId: trigger.id } })).toBe(1);
+  });
+
+  it('NDP-08: batches multiple workflow_run lifecycle watchers in one access check and one admission pass without self-re-read', async () => {
+    const f = await fixture();
+    const run = await db.automationRun.create({ data: { accountId: f.accountId, originKind: 'direct', causeKind: null,
+      state: 'succeeded', scheduledAt: new Date(), dueAt: new Date(), workflowCustodyState: 'settled',
+      workflowAcceptedSnapshotEnvelope: '{}', revision: 4, finishedAt: new Date() } });
+    const recipe = await db.automation.findUniqueOrThrow({ where: { id: f.automationId } });
+    const automationIds = [f.automationId];
+    for (let i = 0; i < 3; i += 1) {
+      const child = await db.automation.create({ data: {
+        accountId: f.accountId, name: `Watcher ${i + 2}`, enabled: true,
+        templateCiphertext: recipe.templateCiphertext, templateVersion: recipe.templateVersion,
+        assignments: { create: { machineId: f.machineId, enabled: true } },
+      } });
+      automationIds.push(child.id);
+    }
+    const triggerIds = await Promise.all(automationIds.map(async (automationId) => (await db.automationTrigger.create({
+      data: {
+        automationId, kind: 'runLifecycle', enabled: true, sourceRunId: run.id, remainingOccurrences: 1,
+        runLifecycleConfigurationJson: JSON.stringify({ kind: 'runLifecycle', source: { kind: 'workflow_run', runId: run.id }, condition: 'terminal' }),
+      },
+    })).id));
+
+    let automationRunFindMany = 0;
+    let automationFindMany = 0;
+    let runSelfRereads = 0;
+    let accessRecipientsQueries = 0;
+    const stopObserving = observeSqliteRequests({
+      before: (request) => {
+        if (request.model === 'AutomationRun' && request.action === 'findMany') automationRunFindMany += 1;
+        if (request.model === 'Automation' && request.action === 'findMany') automationFindMany += 1;
+        if (request.model === 'AutomationRun' && request.action === 'findUnique') {
+          const select = (request.args as { select?: Record<string, unknown> } | undefined)?.select;
+          if (select && 'executionInputEnvelope' in select) runSelfRereads += 1;
+        }
+        if (request.model === 'WorkflowRunRecipient' && request.action === 'findMany') accessRecipientsQueries += 1;
+      },
+    });
+    try {
+      await inTx(tx => admitWorkflowRunLifecycleAutomationRunsTx(tx, run.id));
+    } finally {
+      stopObserving();
+    }
+    expect(await db.automationRun.count({ where: { triggerId: { in: triggerIds } } })).toBe(4);
+    expect(runSelfRereads).toBe(0);
+    // Access for workflow_run is checked once per account (not 1 + 4 times across rows), and batched into 1 admission pass.
+    expect(accessRecipientsQueries).toBe(0);
+    // 1 findMany for existing occurrences + 1 for batched lookup if needed, never 4x individual admitAutomationRunTx passes.
+    expect(automationRunFindMany).toBe(1);
+    expect(automationFindMany).toBe(1);
+  });
+
+  it('uses per-id updateMany CAS instead of updateManyAndReturn when DB provider is mysql (Prisma 7.10.1 delegate parity)', async () => {
+    const f = await fixture();
+    const run = await db.automationRun.create({ data: { accountId: f.accountId, originKind: 'direct', causeKind: null,
+      state: 'succeeded', scheduledAt: new Date(), dueAt: new Date(), workflowCustodyState: 'settled',
+      workflowAcceptedSnapshotEnvelope: '{}', revision: 4, finishedAt: new Date() } });
+    const recipe = await db.automation.findUniqueOrThrow({ where: { id: f.automationId } });
+    const automationIds = [f.automationId];
+    for (let i = 0; i < 2; i += 1) {
+      const child = await db.automation.create({ data: {
+        accountId: f.accountId, name: `MySQL Watcher ${i + 2}`, enabled: true,
+        templateCiphertext: recipe.templateCiphertext, templateVersion: recipe.templateVersion,
+        assignments: { create: { machineId: f.machineId, enabled: true } },
+      } });
+      automationIds.push(child.id);
+    }
+    const triggerIds = await Promise.all(automationIds.map(async (automationId) => (await db.automationTrigger.create({
+      data: {
+        automationId, kind: 'runLifecycle', enabled: true, sourceRunId: run.id, remainingOccurrences: 1,
+        runLifecycleConfigurationJson: JSON.stringify({ kind: 'runLifecycle', source: { kind: 'workflow_run', runId: run.id }, condition: 'terminal' }),
+      },
+    })).id));
+
+    let updateManyAndReturnCalls = 0;
+    let updateManyCalls = 0;
+    const prevHappierProvider = process.env.HAPPIER_DB_PROVIDER;
+    const prevHappyProvider = process.env.HAPPY_DB_PROVIDER;
+    try {
+      await inTx(async (tx) => {
+        const mysqlLikeTriggerDelegate = new Proxy(tx.automationTrigger, {
+          get(target, prop, receiver) {
+            if (prop === 'updateManyAndReturn') {
+              return () => {
+                updateManyAndReturnCalls += 1;
+                throw new Error("Operation 'updateManyAndReturn' for model 'AutomationTrigger' does not match any query.");
+              };
+            }
+            if (prop === 'updateMany') {
+              return (...args: Parameters<typeof target.updateMany>) => {
+                updateManyCalls += 1;
+                return target.updateMany(...args);
+              };
+            }
+            return Reflect.get(target, prop, receiver);
+          },
+        });
+        const wrappedTx = new Proxy(tx, {
+          get(target, prop, receiver) {
+            if (prop === 'automationTrigger') return mysqlLikeTriggerDelegate;
+            if (prop === '$queryRawUnsafe') {
+              return (query: string, ...values: unknown[]) =>
+                target.$queryRawUnsafe(query.replace(/\s+FOR\s+UPDATE\b/gi, ''), ...values);
+            }
+            return Reflect.get(target, prop, receiver);
+          },
+        });
+        expect(typeof wrappedTx.automationTrigger.updateManyAndReturn).toBe('function');
+        process.env.HAPPIER_DB_PROVIDER = 'mysql';
+        delete process.env.HAPPY_DB_PROVIDER;
+        try {
+          await admitWorkflowRunLifecycleAutomationRunsTx(wrappedTx, run.id);
+        } finally {
+          if (prevHappierProvider === undefined) delete process.env.HAPPIER_DB_PROVIDER;
+          else process.env.HAPPIER_DB_PROVIDER = prevHappierProvider;
+          if (prevHappyProvider === undefined) delete process.env.HAPPY_DB_PROVIDER;
+          else process.env.HAPPY_DB_PROVIDER = prevHappyProvider;
+        }
+      });
+    } finally {
+      if (prevHappierProvider === undefined) delete process.env.HAPPIER_DB_PROVIDER;
+      else process.env.HAPPIER_DB_PROVIDER = prevHappierProvider;
+      if (prevHappyProvider === undefined) delete process.env.HAPPY_DB_PROVIDER;
+      else process.env.HAPPY_DB_PROVIDER = prevHappyProvider;
+    }
+
+    expect(updateManyAndReturnCalls).toBe(0);
+    expect(updateManyCalls).toBe(3);
+    expect(await db.automationRun.count({ where: { triggerId: { in: triggerIds } } })).toBe(3);
+    const triggers = await db.automationTrigger.findMany({ where: { id: { in: triggerIds } }, select: { remainingOccurrences: true } });
+    expect(triggers.every(t => t.remainingOccurrences === 0)).toBe(true);
   });
 });

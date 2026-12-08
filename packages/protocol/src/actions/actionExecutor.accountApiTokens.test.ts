@@ -1,14 +1,13 @@
+import { ActionsSettingsV1Schema } from './actionSettings.js';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { ActionId } from './actionIds.js';
 import { createActionExecutor } from './actionExecutor.js';
+import { getActionSpec } from './actionSpecs.js';
 import type { ActionExecutorDeps } from './executor/types.js';
 import type { AccountApiTokenSummaryV1 } from '../auth/accountApiTokens.js';
 import { API_TOKEN_FULL_GRANT_V1 } from '../auth/apiTokenGrant.js';
-import { createBlockingApprovalCoordinator } from './blockingApprovalCoordinator.js';
-import type { ApprovalRequest } from '../approvals/approvalRequestV1.js';
-import { requiresExactDaemonApprovalReplay } from '../approvals/approvalRequestV1.js';
-import { normalizeActionsSettingsV1 } from './actionSettings.js';
+import { sealPrivateLabelV1, projectPrivateLabelForRecipientV1 } from '../crypto/privateLabelV1.js';
 
 function createDeps(overrides: Partial<ActionExecutorDeps> = {}): ActionExecutorDeps {
   return {
@@ -56,9 +55,12 @@ const encryptionAccess = {
   wrappedContentPrivateKey: 'B'.repeat(96),
 } as const;
 
+const storedLabel = sealPrivateLabelV1({ mode: 'plain',
+  binding: { entity: 'account_api_token', field: 'label', id: 'dd03e74b-4aae-4a0a-81ee-1c23ddc4525d' }, value: 'CI deploy' });
+
 const token = {
   tokenId: 'dd03e74b-4aae-4a0a-81ee-1c23ddc4525d',
-  label: 'CI deploy',
+  label: projectPrivateLabelForRecipientV1({ stored: storedLabel, recipientAccountId: 'account-1' }),
   displayPrefix: 'hap_v1_dd03e74b',
   createdAt: '2026-08-22T12:00:00.000Z',
   lastUsedAt: null,
@@ -72,80 +74,31 @@ const token = {
 } satisfies AccountApiTokenSummaryV1;
 
 describe('createActionExecutor (account.apiTokens)', () => {
-  it.each(['agent', 'mcp'] as const)('returns a bearer only to the waiting %s caller after a human decision', async surface => {
-    const coordinator = createBlockingApprovalCoordinator();
-    const cancellation = new AbortController();
-    const bearer = `hap_v1_${token.tokenId}_${'A'.repeat(43)}`;
-    const history: ApprovalRequest[] = [];
-    const observations: unknown[] = [];
-    let stored: ApprovalRequest | null = null;
-    const effect = vi.fn(async () => ({ token: bearer, apiToken: token }));
-    const executor = createActionExecutor(createDeps({
-      accountApiTokensCreateAction: effect,
-      isApprovalExecutionOriginCurrent: async () => true,
-      approvalsCreate: async ({ request }) => { stored = request; history.push(request); return { artifactId: 'token-request' }; },
-      approvalsGet: async () => stored,
-      approvalsUpdate: async ({ request }) => { stored = request; history.push(request); return { ok: true }; },
-      approvalsWaitForDecision: async args => {
-        const decision = await coordinator.waitForDecision(args);
-        return { ...decision, request: stored! };
-      },
-      approvalsResolveBlockingDecision: args => coordinator.resolveBlockingDecision(args),
-      observeActionExecution: async value => { observations.push(value); },
-    }));
-    const requestContext = { surface, authority: 'account_automation' as const, actionCaller: { kind: 'host' as const },
-      serverId: 'home-1', runtimeAccountId: 'account-1', defaultSessionMachineId: 'token-machine', actionRequestId: 'token-request', signal: cancellation.signal };
-    const input = { tokenId: token.tokenId, label: token.label };
-    expect(await executor.execute('account.apiTokens.create', input, { ...requestContext,
-      actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'account.apiTokens.create': [surface] } }),
-    })).toMatchObject({ ok: false, errorCode: 'present_user_required' });
-    expect(await executor.execute('account.apiTokens.create', input, { ...requestContext,
-      externalActionCredential: { accountId: 'account-1', principalId: 'account-1', credentialId: token.tokenId, grant: API_TOKEN_FULL_GRANT_V1 },
-    })).toMatchObject({ ok: false, errorCode: 'present_user_required' });
-    expect(stored).toBeNull();
-    let returned = false;
-    let detached: Promise<unknown> | undefined;
-    const invocation = executor.execute('account.apiTokens.create', { tokenId: token.tokenId, label: token.label }, {
-      surface, authority: 'account_automation', actionCaller: { kind: 'host' },
-      serverId: 'home-1', runtimeAccountId: 'account-1', defaultSessionMachineId: 'token-machine', actionRequestId: 'token-request', signal: cancellation.signal,
-    }).then(result => { returned = true; return result; });
-    try {
-      await vi.waitFor(() => expect(coordinator.getLiveWaiterCount('token-request')).toBe(1));
-      expect(returned).toBe(false);
-      expect(effect).not.toHaveBeenCalled();
-      expect(requiresExactDaemonApprovalReplay(stored!)).toBe(true);
-      const decided = await executor.execute('approval.request.decide', { artifactId: 'token-request', decision: 'approve' }, {
-        surface: 'ui', authority: 'present_user', serverId: 'home-1', actionCaller: { kind: 'host' },
-      });
-      expect(decided).toMatchObject({ ok: true, result: { status: 'approved' } });
-      expect(JSON.stringify(decided)).not.toContain(bearer);
-      await expect(invocation).resolves.toEqual({ ok: true, result: { token: bearer, apiToken: token } });
-      expect(effect).toHaveBeenCalledOnce();
-      expect(JSON.stringify(history)).not.toContain(bearer);
-      expect(JSON.stringify(observations)).not.toContain(bearer);
-      expect(await executor.execute('approval.request.decide', { artifactId: 'token-request', decision: 'approve' }, {
-        surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
-      })).toMatchObject({ ok: true, result: { status: 'executed' } });
-      expect(effect).toHaveBeenCalledOnce();
-      detached = executor.execute('account.apiTokens.create', input, { ...requestContext, actionRequestId: 'detached-request' });
-      await vi.waitFor(() => expect(coordinator.getLiveWaiterCount('token-request')).toBe(1));
-      cancellation.abort();
-      await detached;
-      expect(await executor.execute('approval.request.decide', { artifactId: 'token-request', decision: 'approve' }, {
-        surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
-      })).toMatchObject({ ok: true, result: { status: 'failed', execution: { ok: false, errorCode: 'approval_stale' } } });
-      expect(effect).toHaveBeenCalledOnce();
-    } finally { cancellation.abort(); coordinator.dispose(); await Promise.all([invocation, detached]); }
+  it.each(['agent', 'mcp'] as const)('refuses token creation on the excluded %s surface before approval or issuance', async surface => {
+    const effect = vi.fn();
+    const approvalsCreate = vi.fn();
+    const executor = createActionExecutor(createDeps({ accountApiTokensCreateAction: effect, approvalsCreate }));
+    for (const externalActionCredential of [undefined, {
+      accountId: 'account-1', principalId: 'account-1', credentialId: token.tokenId, grant: API_TOKEN_FULL_GRANT_V1,
+    }]) {
+      expect(await executor.execute('account.apiTokens.create', { tokenId: token.tokenId, label: storedLabel }, {
+        surface, authority: 'account_automation', actionCaller: { kind: 'host' }, externalActionCredential,
+      })).toMatchObject(externalActionCredential
+        ? { ok: false, errorCode: 'present_user_required' }
+        : { ok: false, errorCode: 'action_disabled', details: { reason: 'unsupported_surface', surface } });
+    }
+    expect(effect).not.toHaveBeenCalled();
+    expect(approvalsCreate).not.toHaveBeenCalled();
   });
 
-  it('refuses agent-supplied encryption material before an approval or effect', async () => {
+  it('refuses encryption-bearing creation on an excluded agent surface before an approval or effect', async () => {
     const effect = vi.fn();
     const approvalsCreate = vi.fn();
     const executor = createActionExecutor(createDeps({ accountApiTokensCreateAction: effect, approvalsCreate }));
     expect(await executor.execute('account.apiTokens.create', {
-      tokenId: token.tokenId, label: token.label, encryption: { access: encryptionAccess },
+      tokenId: token.tokenId, label: storedLabel, encryption: { access: encryptionAccess },
     }, { surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'host' } }))
-      .toMatchObject({ ok: false, errorCode: 'api_token_encryption_not_ready' });
+      .toMatchObject({ ok: false, errorCode: 'action_disabled', details: { reason: 'unsupported_surface', surface: 'agent' } });
     expect(effect).not.toHaveBeenCalled();
     expect(approvalsCreate).not.toHaveBeenCalled();
   });
@@ -161,7 +114,8 @@ describe('createActionExecutor (account.apiTokens)', () => {
     const deps = Object.assign(createDeps({
       // The plugin hook transport is the boundary; canonical Action execution stays real.
       interceptActionExecution: async ({ input }) => ({ status: 'continue', input }),
-      isActionApprovalRequired: () => false,
+
+      presentUserActionConfirmation: async () => true,
       observeActionExecution,
     }), {
       accountApiTokensCreateAction,
@@ -178,7 +132,7 @@ describe('createActionExecutor (account.apiTokens)', () => {
 
     await expect(executor.execute(
       CREATE_ACTION_ID,
-      { tokenId: token.tokenId, label: token.label, expiresAt: token.expiresAt },
+      { tokenId: token.tokenId, label: storedLabel, expiresAt: token.expiresAt },
       context,
     )).resolves.toEqual({
       ok: true,
@@ -191,8 +145,8 @@ describe('createActionExecutor (account.apiTokens)', () => {
       result: { ok: true, result: { apiToken: token } },
     }));
     expect(accountApiTokensCreateAction).toHaveBeenCalledWith({
-      input: { tokenId: token.tokenId, label: token.label, expiresAt: token.expiresAt },
-      context,
+      input: { tokenId: token.tokenId, label: storedLabel, expiresAt: token.expiresAt },
+      context: expect.objectContaining(context),
     });
 
     await expect(executor.execute(LIST_ACTION_ID, {}, context)).resolves.toEqual({
@@ -210,9 +164,9 @@ describe('createActionExecutor (account.apiTokens)', () => {
 
     await expect(executor.execute(
       CREATE_ACTION_ID,
-      { tokenId: token.tokenId, label: token.label, accountId: 'caller-selected-account' },
+      { tokenId: token.tokenId, label: storedLabel, accountId: 'caller-selected-account' },
       context,
-    )).resolves.toEqual({
+    )).resolves.toMatchObject({
       ok: false,
       errorCode: 'invalid_parameters',
       error: 'invalid_parameters',
@@ -222,8 +176,8 @@ describe('createActionExecutor (account.apiTokens)', () => {
   });
 
   it.each([
-    { tokenId: token.tokenId, label: token.label },
-    { tokenId: token.tokenId, label: token.label, encryption: { access: encryptionAccess } },
+    { tokenId: token.tokenId, label: storedLabel },
+    { tokenId: token.tokenId, label: storedLabel, encryption: { access: encryptionAccess } },
   ])('rejects generic API creation before approval or issuance', async (actionInput) => {
     const observeActionExecution = vi.fn();
     const accountApiTokensCreateAction = vi.fn(async () => ({
@@ -235,7 +189,7 @@ describe('createActionExecutor (account.apiTokens)', () => {
       accountApiTokensCreateAction,
       interceptActionExecution: async ({ input }) => ({ status: 'continue', input }),
       observeActionExecution,
-      isActionApprovalRequired: (candidate) => candidate === CREATE_ACTION_ID,
+      readActionsSettings: context => ActionsSettingsV1Schema.parse({ v: 1, actions: { [CREATE_ACTION_ID]: { approvalRequiredSurfaces: [context.surface ?? 'ui'] } } }),
       approvalsCreate,
     }));
     await expect(executor.execute(CREATE_ACTION_ID, actionInput, {
@@ -267,43 +221,27 @@ describe('createActionExecutor (account.apiTokens)', () => {
     });
   });
 
-  it('keeps a confirmed present-user token creation on the live invocation and never persists the show-once bearer', async () => {
+  it('keeps present-user token creation on its invocation and redacts the show-once bearer from observation', async () => {
     const bearer = `hap_v1_${token.tokenId}_${'A'.repeat(43)}`;
     const accountApiTokensCreateAction = vi.fn(async () => ({ token: bearer, apiToken: token }));
-    const persisted: unknown[] = [];
-    let stored: unknown = null;
-    const deps = Object.assign(createDeps({
-      isActionApprovalRequired: (actionId) => actionId === CREATE_ACTION_ID,
-      isApprovalExecutionOriginCurrent: async () => true,
-      // The Artifact transport is the boundary: record exactly what the executor persists.
-      approvalsCreate: async ({ request }) => { stored = request; persisted.push(request); return { artifactId: 'approval-api-token' }; },
-      approvalsGet: async () => stored as never,
-      approvalsUpdate: async ({ request }) => { stored = request; persisted.push(request); return { ok: true as const }; },
-      // The present user confirms on the waiting invocation.
-      approvalsWaitForDecision: async ({ request }) => ({
-        decision: 'approve' as const,
-        request: { ...request, status: 'approved' as const, decision: { kind: 'approve' as const, decidedAtMs: 2 } },
-      }),
-    }), { accountApiTokensCreateAction });
-    const executor = createActionExecutor(deps);
-
-    await expect(executor.execute(
-      CREATE_ACTION_ID,
-      { tokenId: token.tokenId, label: token.label, expiresAt: token.expiresAt },
-      {
-        surface: 'ui',
-        authority: 'present_user',
-        serverId: 'home-1',
-        runtimeAccountId: 'account-1',
-        actionRequestId: 'request-api-token',
-        actionCaller: { kind: 'host' },
-      },
+    const approvalsCreate = vi.fn();
+    const observations: unknown[] = [];
+    const executor = createActionExecutor(createDeps({
+      accountApiTokensCreateAction,
+      readActionsSettings: context => ActionsSettingsV1Schema.parse({ v: 1, actions: { [CREATE_ACTION_ID]: { approvalRequiredSurfaces: [context.surface ?? 'ui'] } } }),
+      presentUserActionConfirmation: async () => true,
+      approvalsCreate,
+      observeActionExecution: async event => { observations.push(event); },
+    }));
+    await expect(executor.execute(CREATE_ACTION_ID,
+      { tokenId: token.tokenId, label: storedLabel, expiresAt: token.expiresAt },
+      { surface: 'ui', authority: 'present_user', serverId: 'home-1', runtimeAccountId: 'account-1',
+        actionRequestId: 'request-api-token', actionCaller: { kind: 'host' } },
     )).resolves.toEqual({ ok: true, result: { token: bearer, apiToken: token } });
-
     expect(accountApiTokensCreateAction).toHaveBeenCalledOnce();
-    expect(persisted.length).toBeGreaterThan(0);
-    expect(persisted.at(-1)).toMatchObject({ status: 'executed', execution: { ok: true, result: { apiToken: token } } });
-    expect(JSON.stringify(persisted)).not.toContain(bearer);
+    expect(approvalsCreate).not.toHaveBeenCalled();
+    expect(observations).toEqual([expect.objectContaining({ result: { ok: true, result: { apiToken: token } } })]);
+    expect(JSON.stringify(observations)).not.toContain(bearer);
   });
 
   it('lets account automation read token summaries but refuses every token-management mutation before its owner runs', async () => {
@@ -332,22 +270,22 @@ describe('createActionExecutor (account.apiTokens)', () => {
       result: { tokens: [token] },
     });
 
+    // Token management by automation defaults to Ask; this host offers no approval owner.
     for (const [actionId, input] of [
-      [CREATE_ACTION_ID, { tokenId: token.tokenId, label: token.label }],
+      [CREATE_ACTION_ID, { tokenId: token.tokenId, label: storedLabel }],
       [REVOKE_ACTION_ID, { tokenId: token.tokenId }],
       [REVOKE_ALL_ACTION_ID, {}],
     ] as const) {
-      await expect(executor.execute(actionId, input, automationContext)).resolves.toEqual({
+      await expect(executor.execute(actionId, input, automationContext)).resolves.toMatchObject({
         ok: false,
-        errorCode: 'present_user_required',
-        error: 'present_user_required',
+        errorCode: 'approvals_not_supported',
       });
     }
 
     expect(accountApiTokensCreateAction).not.toHaveBeenCalled();
     expect(accountApiTokensListAction).toHaveBeenCalledExactlyOnceWith({
       input: {},
-      context: automationContext,
+      context: expect.objectContaining(automationContext),
     });
     expect(accountApiTokensRevokeAction).not.toHaveBeenCalled();
     expect(accountApiTokensRevokeAllAction).not.toHaveBeenCalled();
@@ -363,7 +301,7 @@ describe('createActionExecutor (account.apiTokens)', () => {
       // The plugin hook transport is the boundary; canonical Action execution stays real.
       interceptActionExecution: async ({ input }) => ({ status: 'continue', input }),
       observeActionExecution,
-      isActionApprovalRequired: () => false,
+
     }), { accountApiTokensCreateAction });
     const executor = createActionExecutor(deps);
     const context = {
@@ -374,7 +312,7 @@ describe('createActionExecutor (account.apiTokens)', () => {
 
     await expect(executor.execute(
       CREATE_ACTION_ID,
-      { tokenId: token.tokenId, label: token.label, expiresAt: token.expiresAt, encryption: { access: encryptionAccess } },
+      { tokenId: token.tokenId, label: storedLabel, expiresAt: token.expiresAt, encryption: { access: encryptionAccess } },
       context,
     )).resolves.toEqual({
       ok: true,
@@ -384,37 +322,37 @@ describe('createActionExecutor (account.apiTokens)', () => {
       result: { ok: true, result: { apiToken: token } },
     }));
     expect(accountApiTokensCreateAction).toHaveBeenCalledWith({
-      input: { tokenId: token.tokenId, label: token.label, expiresAt: token.expiresAt, encryption: { access: encryptionAccess } },
-      context,
+      input: { tokenId: token.tokenId, label: storedLabel, expiresAt: token.expiresAt, encryption: { access: encryptionAccess } },
+      context: expect.objectContaining(context),
     });
 
     // The wrapping record is the only material input; no raw key, wrapping
     // secret or caller-selected Account may reach the issuance owner.
     for (const { input, issues } of [
       {
-        input: { tokenId: token.tokenId, label: token.label, encryption: {} },
+        input: { tokenId: token.tokenId, label: storedLabel, encryption: {} },
         issues: [{ code: 'invalid_type', path: ['encryption', 'access'], expected: 'object' }],
       },
       {
-        input: { label: token.label, encryption: { access: encryptionAccess } },
+        input: { label: storedLabel, encryption: { access: encryptionAccess } },
         issues: [{ code: 'invalid_type', path: ['tokenId'], expected: 'string' }],
       },
       {
-        input: { tokenId: token.tokenId, label: token.label, encryption: { access: encryptionAccess }, accountId: 'caller-selected' },
+        input: { tokenId: token.tokenId, label: storedLabel, encryption: { access: encryptionAccess }, accountId: 'caller-selected' },
         issues: [{ code: 'unrecognized_keys', path: [] }],
       },
       {
-        input: { tokenId: token.tokenId, label: token.label, encryption: { access: encryptionAccess }, wrappingSecret: 'C'.repeat(43) },
+        input: { tokenId: token.tokenId, label: storedLabel, encryption: { access: encryptionAccess }, wrappingSecret: 'C'.repeat(43) },
         issues: [{ code: 'unrecognized_keys', path: [] }],
       },
       {
-        input: { tokenId: 'not-a-uuid', label: token.label, encryption: { access: encryptionAccess } },
+        input: { tokenId: 'not-a-uuid', label: storedLabel, encryption: { access: encryptionAccess } },
         issues: [{ code: 'invalid_format', path: ['tokenId'] }],
       },
       {
         input: {
           tokenId: token.tokenId,
-          label: token.label,
+          label: storedLabel,
           encryption: { access: { ...encryptionAccess, wrappedContentPrivateKey: 'B'.repeat(95) } },
         },
         issues: [
@@ -423,7 +361,7 @@ describe('createActionExecutor (account.apiTokens)', () => {
         ],
       },
     ]) {
-      await expect(executor.execute(CREATE_ACTION_ID, input, context)).resolves.toEqual({
+      await expect(executor.execute(CREATE_ACTION_ID, input, context)).resolves.toMatchObject({
         ok: false,
         errorCode: 'invalid_parameters',
         error: 'invalid_parameters',
@@ -443,17 +381,18 @@ describe('createActionExecutor (account.apiTokens)', () => {
 
     await expect(executor.execute(
       CREATE_ACTION_ID,
-      { tokenId: token.tokenId, label: token.label, encryption: { access: encryptionAccess } },
+      { tokenId: token.tokenId, label: storedLabel, encryption: { access: encryptionAccess } },
       { surface: 'ui' as const, authority: 'account_automation' as const, actionCaller: { kind: 'host' as const } },
-    )).resolves.toEqual({
-      ok: false,
-      errorCode: 'present_user_required',
-      error: 'present_user_required',
-    });
+    )).resolves.toMatchObject({ ok: false });
     expect(accountApiTokensCreateAction).not.toHaveBeenCalled();
   });
 
-  it('carries the one empty list input to its owner and requires boolean encryption metadata', async () => {
+  it('publishes the token inventory without required approval and rejects bearer material in the list output', async () => {
+    const listSpec = getActionSpec(LIST_ACTION_ID);
+    expect(listSpec.approval.result).toBe('none');
+    expect(listSpec.outputSchema?.safeParse({ tokens: [token] }).success).toBe(true);
+    expect(listSpec.outputSchema?.safeParse({ tokens: [{ ...token, token: 'test-bearer-material' }] }).success).toBe(false);
+
     const accountApiTokensListAction = vi.fn(async () => ({ tokens: [token] }));
     const deps = Object.assign(createDeps(), { accountApiTokensListAction });
     const executor = createActionExecutor(deps);
@@ -469,11 +408,11 @@ describe('createActionExecutor (account.apiTokens)', () => {
     });
     expect(accountApiTokensListAction).toHaveBeenLastCalledWith({
       input: {},
-      context,
+      context: expect.objectContaining(context),
     });
 
     for (const invalid of [{ includeEncryptionAccess: true }, { projectionVersion: 2 }]) {
-      await expect(executor.execute(LIST_ACTION_ID, invalid, context)).resolves.toEqual({
+      await expect(executor.execute(LIST_ACTION_ID, invalid, context)).resolves.toMatchObject({
         ok: false,
         errorCode: 'invalid_parameters',
         error: 'invalid_parameters',

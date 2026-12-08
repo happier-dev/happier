@@ -2,16 +2,19 @@ import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 
 const RECOVERY_KEY_BYTE_LENGTH = 32;
 const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+const ROTATED_RECOVERY_KEY_TAG = 'HAP-RK1';
 
 type RecoveryKeyParseInvalidReason =
   | 'empty'
   | 'unsupported_characters'
   | 'invalid_encoding'
-  | 'invalid_length';
+  | 'invalid_length'
+  | 'requires_enrolled_account';
 
-type RecoveryKeyParseResult =
-  | Readonly<{ ok: true; bytes: Uint8Array }>
-  | Readonly<{ ok: false; reason: RecoveryKeyParseInvalidReason; byteLength?: number }>;
+type UnrotatedRecoveryKey = Readonly<{ ok: true; bytes: Uint8Array; locator?: never }>;
+type RotatedRecoveryKey = Readonly<{ ok: true; bytes: Uint8Array; locator: Uint8Array }>;
+type InvalidRecoveryKey = Readonly<{ ok: false; reason: RecoveryKeyParseInvalidReason; byteLength?: number }>;
+type RecoveryKeyParseResult = UnrotatedRecoveryKey | RotatedRecoveryKey | InvalidRecoveryKey;
 
 function bytesToBase32(bytes: Uint8Array): string {
   let result = '';
@@ -50,7 +53,7 @@ function base32ToBytes(base32: string): Uint8Array {
   return new Uint8Array(bytes);
 }
 
-function parseRawBase64(input: string): RecoveryKeyParseResult | null {
+function parseRawBase64(input: string): UnrotatedRecoveryKey | InvalidRecoveryKey | null {
   const compact = input;
   if (compact.length < 43 || compact.length > 45) return null;
   if (!/^[A-Za-z0-9+/_=-]+$/u.test(compact)) {
@@ -75,14 +78,8 @@ function parseRawBase64(input: string): RecoveryKeyParseResult | null {
     : { ok: false, reason: 'invalid_encoding' };
 }
 
-export function parseRecoveryKey(input: string): RecoveryKeyParseResult {
-  const trimmed = input.trim();
-  if (trimmed.length === 0) return { ok: false, reason: 'empty' };
-
-  const raw = parseRawBase64(trimmed);
-  if (raw) return raw;
-
-  const displayForm = trimmed
+function parseBase32RecoveryField(input: string): UnrotatedRecoveryKey | InvalidRecoveryKey {
+  const displayForm = input
     .toUpperCase()
     .replace(/0/gu, 'O')
     .replace(/1/gu, 'I')
@@ -103,7 +100,35 @@ export function parseRecoveryKey(input: string): RecoveryKeyParseResult {
   return { ok: true, bytes };
 }
 
-export function formatRecoveryKey(bytes: Uint8Array): string {
+export function parseRecoveryKey(input: string): RecoveryKeyParseResult {
+  const trimmed = input.trim();
+  if (trimmed.length === 0) return { ok: false, reason: 'empty' };
+
+  // A tagged backup always names its profile and both fields. It never falls back to
+  // the legacy reader, which would let callers derive another Account's locator.
+  if (trimmed.includes(':')) {
+    const [tag, recoveryField, locatorField, ...extra] = trimmed.split(':');
+    if (tag?.toUpperCase() !== ROTATED_RECOVERY_KEY_TAG || !recoveryField || !locatorField || extra.length > 0) {
+      return { ok: false, reason: 'invalid_encoding' };
+    }
+    const locator = parseBase32RecoveryField(locatorField);
+    if (!locator.ok) return locator;
+    const recovery = parseBase32RecoveryField(recoveryField);
+    return recovery.ok ? { ok: true, bytes: recovery.bytes, locator: locator.bytes } : recovery;
+  }
+  return parseRawBase64(trimmed) ?? parseBase32RecoveryField(trimmed);
+}
+
+/** An authentication flow which can only derive its locator from the original recovery key. */
+export function parseUnrotatedRecoveryKey(input: string): UnrotatedRecoveryKey | InvalidRecoveryKey {
+  const result = parseRecoveryKey(input);
+  if (!result.ok) return result;
+  if (result.locator === undefined) return { ok: true, bytes: result.bytes };
+  result.bytes.fill(0);
+  return { ok: false, reason: 'requires_enrolled_account' };
+}
+
+function formatBase32RecoveryField(bytes: Uint8Array): string {
   if (bytes.byteLength !== RECOVERY_KEY_BYTE_LENGTH) {
     throw new Error(
       `Invalid recovery key: expected ${RECOVERY_KEY_BYTE_LENGTH} bytes, got ${bytes.byteLength}`,
@@ -117,8 +142,16 @@ export function formatRecoveryKey(bytes: Uint8Array): string {
   return groups.join('-');
 }
 
+export function formatRecoveryKey(bytes: Uint8Array, locator?: Uint8Array): string {
+  const recoveryField = formatBase32RecoveryField(bytes);
+  return locator === undefined
+    ? recoveryField
+    : `${ROTATED_RECOVERY_KEY_TAG}:${recoveryField}:${formatBase32RecoveryField(locator)}`;
+}
+
+/** Normalize inputs for legacy consumers whose base64url representation cannot carry a locator. */
 export function normalizeRecoveryKey(input: string): string {
-  const result = parseRecoveryKey(input);
+  const result = parseUnrotatedRecoveryKey(input);
   if (!result.ok) {
     if (result.reason === 'invalid_length') {
       throw new Error(
@@ -127,6 +160,9 @@ export function normalizeRecoveryKey(input: string): string {
     }
     if (result.reason === 'unsupported_characters' || result.reason === 'empty') {
       throw new Error('No valid characters found');
+    }
+    if (result.reason === 'requires_enrolled_account') {
+      throw new Error('Recovery key requires an enrolled Account');
     }
     throw new Error('Invalid recovery key encoding');
   }

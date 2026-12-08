@@ -15,11 +15,20 @@ boundary. One handle-based JSON lifecycle exists on the native owner:
 shared endpoint or sibling leases down; the application endpoint remains alive
 until process/native lifecycle shutdown.
 
+The JavaScript Home adapter reads status immediately on the first subscription
+and schedules a read every two seconds per subscribed lease. It skips a tick
+while a read is in flight. The last unsubscribe or lease release stops that
+lease's polling. The Home lifecycle bindings expose
+`getTunnelStatus`. Switching this subscription to push requires a native Home
+tunnel status event in the Rust ABI and platform bindings.
+
 The Expo module links the shared `rust/happier-iroh-native` crate. Android builds
 produce `arm64-v8a` and `x86_64` JNI libraries through `scripts/build-rust-android.sh`;
 iOS CocoaPods builds produce a static `HappierIrohNativeRust.xcframework` through
 `scripts/build-rust-ios.sh`. The scripts require the matching Rust targets and
-Android NDK/Xcode toolchains on the build host.
+Android NDK/Xcode toolchains on the build host. The iOS pod and its Rust and
+AWS-LC build use the iOS 16.4 minimum declared in this package's
+`package.json`, matching the Expo app.
 
 ## Node/Bun lifecycle addon (server/desktop)
 

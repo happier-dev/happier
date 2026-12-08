@@ -1,17 +1,24 @@
 import { type Fastify } from "../../types";
 import { createServerFeatureGatedRouteApp } from "@/app/features/catalog/serverFeatureGate";
 
+import { registerAutomationActionIndexRoutes } from './registerAutomationActionIndexRoutes';
 import { registerAutomationEventRoutes } from "./registerAutomationEventRoutes";
 import { registerAutomationV3Routes } from "./registerAutomationV3Routes";
 import { registerAutomationConversationRoutes } from "./registerAutomationConversationRoutes";
 import { registerWorkflowRunStorageRoutes } from "./registerWorkflowRunStorageRoutes";
+import { registerAutomationActionRoutes } from './registerAutomationActionRoutes';
+import { registerHomeMonitorRoutes } from './registerHomeMonitorRoutes';
+import { registerHostedDataViewRoutes } from './registerHostedDataViewRoutes';
 
 export function automationRoutes(app: Fastify): void {
-    const gated = createServerFeatureGatedRouteApp(app, "automations", process.env);
-    const workflowGated = createServerFeatureGatedRouteApp(gated, "workflows", process.env);
+    const gated = createServerFeatureGatedRouteApp(app, "workflows", process.env);
 
+    registerAutomationActionIndexRoutes(gated);
     registerAutomationEventRoutes(gated);
+    registerAutomationActionRoutes(gated);
+    registerHomeMonitorRoutes(gated);
+    registerHostedDataViewRoutes(gated);
     registerAutomationConversationRoutes(gated);
     registerAutomationV3Routes(gated);
-    registerWorkflowRunStorageRoutes(workflowGated);
+    registerWorkflowRunStorageRoutes(gated);
 }

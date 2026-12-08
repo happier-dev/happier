@@ -1,24 +1,26 @@
+import { readActiveMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import type { ResolvedSessionTransport } from '../actions/cliActionDeps/types';
 import type { CliActionDepsParams, CurrentMachineControlIdentity } from '../actions/cliActionDeps/types';
 import { homedir } from 'node:os';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { type SessionActionRpcOriginV1 } from '@happier-dev/protocol/socketRpc';
 import { resolveSessionRoleRpcOrigin } from '../actions/sessionRoleRpcOrigin';
-import { resolveSessionAutoResumeAdmissionV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import type { SessionBridgeLifecycleHookEventIdV1, ActionExecutorContext } from '@happier-dev/protocol';
 import { RoleActionRefusalV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import { configuration } from '@/configuration';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { isAuthenticationError } from '@/api/client/httpStatusError';
+import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import type { getPreferredHostName } from '@/daemon/machine/metadata';
-import type { readSettings } from '@/persistence';
 import { createCliBoundSessionMetadataReader } from '../actions/resolveCliActionCallerSession';
-import { prepareInstalledWorkflowActionAuthorization } from '@/api/externalActionExecutionAuthorization';
+import { prepareInstalledWorkflowActionAuthorization } from '@/api/installedWorkflowActionAuthorization';
 import type { requestInactiveSessionResume } from '@/session/services/requestInactiveSessionResume';
 import { type SessionResumeRequestV1 } from '@happier-dev/protocol/sessions/control/sessionResumeRequestV1';
 import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { callSessionRpc, resolveSessionRpcContent } from '@/session/transport/rpc/sessionRpc';
-import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { buildRunScopedExecutionPermissionRequestId } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { readRpcErrorCode, RpcError } from '@happier-dev/protocol/rpcErrors';
 import type { getSessionHostBridge } from '@/agent/runtime/bridges/session/SessionHostBridge';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -44,12 +46,14 @@ export type CliSessionActionTransport = Readonly<{
     localId: string;
     effectActionId: 'execution.run.start' | 'session.open' | 'session.user_action.answer';
     context?: ActionExecutorContext;
+    /** Admitted invocation authority when the caller has no Session-Resume context to lend. */
+    executionAuthority?: ActionExecutorContext['authority'];
     signal?: AbortSignal;
     waitForReady?: boolean;
     approvedNewDirectoryCreation?: boolean;
     resumeRequest?: SessionResumeRequestV1;
   }>) => Promise<InactiveSessionResumeResult>;
-  callSessionRpcForTransport: (transport: ResolvedSessionTransport, methodSuffix: string, request: unknown, signal?: AbortSignal, timeoutMs?: number | null) => Promise<unknown>;
+  callSessionRpcForTransport: (transport: ResolvedSessionTransport, methodSuffix: string, request: unknown, signal?: AbortSignal, timeoutMs?: number | null, authorityCeiling?: 'account_automation') => Promise<unknown>;
   readSessionActionRpcOrigin: (method: string, context: ActionExecutorContext) => SessionActionRpcOriginV1;
   callSessionActionRpc: (transport: ResolvedSessionTransport, method: string, input: unknown, context: ActionExecutorContext) => Promise<unknown>;
   dispatchSessionLifecycleHookEvent: (event: Readonly<{
@@ -63,9 +67,8 @@ export type CliSessionActionTransport = Readonly<{
 }>;
 export function createCliSessionActionTransport(
   params: CliActionDepsParams,
-  { callMachineAction, isWorkflowAuthorizationCurrent, normalizeStringValue, readCurrentSessionMetadata, readServerFeaturesSnapshot, resolveCurrentSessionValue, resolveServerRequestHeaders, withProjectHome }: Readonly<{
+  { callMachineAction, normalizeStringValue, readCurrentSessionMetadata, readServerFeaturesSnapshot, resolveCurrentSessionValue, resolveServerRequestHeaders, withProjectHome }: Readonly<{
     callMachineAction: CliMachineActionCall;
-    isWorkflowAuthorizationCurrent: (context: ActionExecutorContext) => Promise<boolean>;
     normalizeStringValue: (value: unknown) => string | null;
     readCurrentSessionMetadata: ReturnType<typeof createCliBoundSessionMetadataReader>;
     readServerFeaturesSnapshot: () => Promise<CliServerFeaturesSnapshot | undefined>;
@@ -86,8 +89,7 @@ export function createCliSessionActionTransport(
     currentMachineControlIdentityPromise ??= (async () => {
       let machineId: string | null = null;
       try {
-        const { readSettings } = await import("@/persistence");
-        machineId = normalizeStringValue((await readSettings()).machineId);
+        machineId = await readActiveMachineId();
       } catch {
         machineId = null;
       }
@@ -134,6 +136,7 @@ export function createCliSessionActionTransport(
       credentials,
       idOrPrefix: normalized,
       ...(exactSessionAddress ? { expectedSessionAddress: exactSessionAddress } : {}),
+      ...(caller?.context.actionRequestId ? { actionRequestId: caller.context.actionRequestId } : {}),
       ...(signal ? { signal } : {}),
       ...(caller ? { resolveAuthorizationHeaders: request => resolveServerRequestHeaders(caller.context,
         // Reference/manager reads prepare the admitted root. A preview's
@@ -141,7 +144,15 @@ export function createCliSessionActionTransport(
         caller.context.externalActionExecutionAuthorization?.binding.actionId ?? caller.actionId, request) } : {}),
       ...(serverFeaturesSnapshot ? { serverFeaturesSnapshot } : {}),
     });
-    const resolved = await (caller ? withProjectHome(read) : read());
+    let resolved: Awaited<ReturnType<typeof read>>;
+    try {
+      resolved = await (caller ? withProjectHome(read) : read());
+    } catch (error) {
+      signal?.throwIfAborted();
+      // Home's typed refusal of the signed read reaches the caller unchanged.
+      if (!isAuthenticationError(error) || error instanceof SignedHomeAuthorizationHttpError) throw error;
+      return { ok: false, code: 'not_authenticated' };
+    }
     if (!resolved.ok) {
       return {
         ok: false,
@@ -160,25 +171,13 @@ export function createCliSessionActionTransport(
     localId: string;
     effectActionId: 'execution.run.start' | 'session.open' | 'session.user_action.answer';
     context?: ActionExecutorContext;
+    /** Admitted invocation authority when the caller has no Session-Resume context to lend. */
+    executionAuthority?: ActionExecutorContext['authority'];
     signal?: AbortSignal;
     waitForReady?: boolean;
     approvedNewDirectoryCreation?: boolean;
     resumeRequest?: SessionResumeRequestV1;
   }>) => {
-    if (input.effectActionId === 'session.user_action.answer') {
-      const metadata = readTransportSessionOwnerMetadata(input.transport);
-      const admission = resolveSessionAutoResumeAdmissionV1({ metadata,
-        archivedAt: input.transport.rawSession.archivedAt, authorityAvailable: metadata !== null,
-        // The existing exact-Machine resume/RPC owners admit reachability next;
-        // this lifecycle check must also precede the active-runner shortcut.
-        machineAvailable: true,
-      });
-      if (admission !== 'eligible') return { ok: false,
-        code: admission === 'archived' ? 'session_archived' as const
-          : admission === 'machine_unavailable' ? 'unsupported' as const : admission,
-        message: `Question host is unavailable: ${admission}`,
-      } as const;
-    }
     if (input.transport.rawSession.active === true && !input.resumeRequest) {
       return { ok: true } as const;
     }
@@ -198,6 +197,11 @@ export function createCliSessionActionTransport(
         approvedNewDirectoryCreation: _approvedNewDirectoryCreation, ...controls } = input.resumeRequest;
       return controls;
     })() : undefined;
+    // A request can date an already admitted explicit Resume. Its payload cannot grant that authority.
+    const authorization = input.resumeRequest?.executionAuthorization;
+    const explicitResumeRequestedAt = input.effectActionId === 'session.open' && input.context?.authority === 'present_user'
+      && authorization?.provenance === 'user_request' && authorization.requestId === input.localId
+      ? authorization.requestedAt : undefined;
     const { requestInactiveSessionResume } = await import("@/session/services/requestInactiveSessionResume");
     return await requestInactiveSessionResume({
       credentials: params.credentials,
@@ -207,8 +211,9 @@ export function createCliSessionActionTransport(
       metadata,
       // Answering may wake its lost host, never clear a person's explicit Stop.
       ...(input.effectActionId === 'session.user_action.answer' ? { executionAuthority: 'account_automation' as const }
-        : input.context?.authority ? { executionAuthority: input.context.authority } : {}),
+        : (input.executionAuthority ?? input.context?.authority) ? { executionAuthority: input.executionAuthority ?? input.context?.authority } : {}),
       ...(input.effectActionId !== 'session.user_action.answer' && input.context ? { actionContext: input.context } : {}),
+      ...(explicitResumeRequestedAt !== undefined ? { explicitResumeRequestedAt } : {}),
       ...(resumeControls ? { incomingOptions: resumeControls,
         ...(input.resumeRequest?.initialGoal ? { initialGoal: input.resumeRequest.initialGoal } : {}),
       } : {}),
@@ -230,6 +235,7 @@ export function createCliSessionActionTransport(
     request: unknown,
     signal?: AbortSignal,
     timeoutMs?: number | null,
+    authorityCeiling?: 'account_automation',
   ): Promise<unknown> => {
     if (!params.credentials) {
       return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
@@ -245,6 +251,7 @@ export function createCliSessionActionTransport(
         request,
         ...(signal ? { signal } : {}),
         ...(timeoutMs === undefined ? {} : { timeoutMs }),
+        ...(authorityCeiling ? { authorityCeiling } : {}),
       });
     } catch (error) {
       const errorCode = readRpcErrorCode(error) ?? 'session_rpc_failed';
@@ -259,12 +266,17 @@ export function createCliSessionActionTransport(
   };
 
   const readSessionActionRpcOrigin = (method: string, context: ActionExecutorContext): SessionActionRpcOriginV1 => {
-    const questionMethod = method === SESSION_RPC_METHODS.SESSION_NEEDS_YOU_RAISE
-      || method === 'session.user_action.answer';
+    const raisesQuestion = method === SESSION_RPC_METHODS.SESSION_NEEDS_YOU_RAISE;
+    const questionMethod = raisesQuestion || method === RPC_METHODS.SESSION_USER_ACTION_ANSWER;
     const origin = questionMethod && context.readSessionActionRpcOrigin
       ? context.readSessionActionRpcOrigin()
       : resolveSessionRoleRpcOrigin(context);
     if (!origin) throw new RpcError('role_rpc_origin_unavailable', 'role_rpc_origin_unavailable');
+    if (raisesQuestion && context.runtimeRunId && context.runtimeRunOccurrenceId) {
+      return { ...origin, requestId: buildRunScopedExecutionPermissionRequestId({
+        runId: context.runtimeRunId, controllerOccurrenceId: context.runtimeRunOccurrenceId, providerRequestId: origin.requestId,
+      }) };
+    }
     return origin;
   };
 
@@ -287,12 +299,11 @@ export function createCliSessionActionTransport(
       }
       const authorization = await prepareInstalledWorkflowActionAuthorization({
         credentials: params.credentials, context, input,
-        actionId: method === SESSION_RPC_METHODS.SESSION_ROLES_CONFIGURATION_SET ? 'session.roles.apply_to_reports' : method,
+        actionId: method,
         target: { kind: 'session', sessionId: transport.sessionId }, machineId: caller.baseline.machineId,
         serverId: params.serverId ?? configuration.activeServerId, serverIdentityId: params.serverIdentityId,
         serverHttpBaseUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
         installationId: params.externalActionMachineInstallationId, privateKey: params.externalActionMachineRequestPrivateKey,
-        isCurrent: async () => await isWorkflowAuthorizationCurrent(context),
       });
       if (!authorization) throw new RoleActionRefusalV1('run_access_denied');
       const { resolveSessionRpcContent } = await import("@/session/transport/rpc/sessionRpc");

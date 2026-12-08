@@ -1,6 +1,13 @@
+import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
+import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { accountSettingsParse, buildBackendTargetKeyV2, createActionExecutor, readBackendTargetRefV2, ScmComparisonCaptureInputSchema, ScmComparisonCaptureOutputSchema, ScmDiffSummaryGenerateInputSchema, type ActionExecutorDeps } from '@happier-dev/protocol';
+import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
+import { ExternalActionMachineBootstrapV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import type {
   ActionApprovalRequestCreatedResult,
   ActionsService,
@@ -10,6 +17,8 @@ import type {
 } from '@happier-dev/plugin-sdk/actions';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
+import credentialAxios from '@/api/client/credentialAxios';
+import { randomUUID } from 'node:crypto';
 import { rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createLocalScmRepositoryFixture } from '@/testkit/scm/scmBackendContractFixtures';
@@ -17,7 +26,6 @@ import { withTempDir } from '@/testkit/fs/tempDir';
 import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { reloadConfiguration } from '@/configuration';
-import { updateSettings } from '@/persistence';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -25,6 +33,12 @@ import { createLocalTestMetadata, createTestMetadata } from '@/testkit/backends/
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { createCapabilitiesService } from '@/capabilities/service';
+import { executionRunsCapability } from '@/capabilities/registry/toolExecutionRuns';
+import { CHECKLIST_IDS } from '@/capabilities/checklistIds';
+import { enableLocalSessionRpcCalls, registerLocalSessionRpcTarget } from '@/session/transport/rpc/localSessionRpcChannel';
+import { scmRpcOperationContextStorage } from '@/scm/rpc/operationContext';
+import { runWithScmAccountScope } from '@/scm/accountScope';
 
 const {
   callMachineRpc,
@@ -42,7 +56,8 @@ vi.mock('@/session/transport/rpc/sessionRpc', () => ({
   callSessionRpc,
 }));
 
-vi.mock('@/session/transport/rpc/machineRpc', () => ({
+vi.mock('@/session/transport/rpc/machineRpc', async (importOriginal) => ({
+  executionRunAuthorityCeiling: (await importOriginal<typeof import('@/session/transport/rpc/machineRpc')>()).executionRunAuthorityCeiling,
   callMachineRpc,
   callExactMachineRpc: callMachineRpc,
   readMachineRpcRequestDisposition,
@@ -58,8 +73,38 @@ vi.mock('@/session/transport/http/sessionsHttp', async (importOriginal) => ({
 import { createPluginInvocationActionsService } from '@/plugins/runtime/invocation/services/actions';
 import { createPluginActionCallerMaterializationFixture } from '@/plugins/runtime/invocation/services/actionCaller.testkit';
 import { createCliActionDeps, type MachineActionDirectTargetTransport } from './createCliActionDeps';
+import { createCliActionInventoryDeps } from './cliActionDeps/createCliActionInventoryDeps';
+import { createCliMachineInventoryActionDeps } from './cliActionDeps/machineInventory';
 
 const executionMaterialization = createPluginActionCallerMaterializationFixture('acme.execution');
+// Installed Run transports require the Account identity in an authenticated credential.
+const ownerToken = `fixture.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+
+function runProtocolDescribeResponse(overrides?: Readonly<{ version?: number; features?: Readonly<Record<string, boolean>> }> | null) {
+  const response = createCapabilitiesService({ capabilities: [executionRunsCapability],
+    checklists: { [CHECKLIST_IDS.NEW_SESSION]: [], [CHECKLIST_IDS.MACHINE_DETAILS]: [] },
+    buildContext: async () => { throw new Error('Protocol description must not discover native capabilities'); } }).describe();
+  if (overrides === undefined) return response;
+  return { ...response, capabilities: response.capabilities.map(descriptor => ({ ...descriptor,
+    protocol: overrides === null ? undefined : descriptor.protocol && { ...descriptor.protocol, ...overrides } })) };
+}
+
+function serveEmptyExecutionRunAutomationIndex(): string {
+  const accountId = randomUUID();
+  const token = `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+  const features = FeaturesResponseSchema.parse({ features: { workflows: { enabled: true } } });
+  // These fixtures represent an authenticated Account with no Action automations.
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+    if (new URL(String(url)).pathname !== '/v1/features') throw new Error('Unexpected server feature request');
+    return Response.json(features);
+  });
+  vi.spyOn(credentialAxios, 'request').mockImplementation(async (config) => {
+    if (config.method !== 'GET' || !config.url || new URL(config.url).pathname !== AUTOMATION_ACTION_INDEX_HTTP_PATH_V1
+      || config.headers?.Authorization !== `Bearer ${token}`) throw new Error('Unexpected Account index request');
+    return { status: 200, data: { v: 1, rows: [] } };
+  });
+  return token;
+}
 
 function serveSessionRecord(row: Readonly<{ id: string; active: boolean; machineId?: string; path?: string; local?: boolean }>) {
   fetchSessionById.mockImplementation(async () => createSessionRecordFixture({
@@ -74,6 +119,15 @@ function serveSessionRecord(row: Readonly<{ id: string; active: boolean; machine
 
 const SCM_TEST_MACHINE_ID = 'machine-scm';
 const SCM_TEST_HOME_ID = 'scm-capture-home';
+
+function receivingScmOperation<T>(workingDirectory: string, run: () => T): T {
+  return runWithScmAccountScope('scm-fixture-account', () => scmRpcOperationContextStorage.run({
+    context: { signal: new AbortController().signal },
+    workingDirectory,
+    accessPolicy: { kind: 'restrictedRoots', roots: [workingDirectory] },
+  }, run));
+}
+
 /**
  * SCM Actions run on the Session's Machine. This host is that Machine: the installed plugin runtime
  * (real Git backend) and the Machine identity are the real owners, so capture runs unchanged beneath the Action.
@@ -85,7 +139,10 @@ async function withLocalScmMachine<T>(run: () => Promise<T>): Promise<T> {
     try {
       env.patch({ HAPPIER_HOME_DIR: home, HAPPIER_ACTIVE_SERVER_ID: SCM_TEST_HOME_ID });
       reloadConfiguration();
-      await updateSettings(settings => ({ ...settings, machineIdByServerId: { [SCM_TEST_HOME_ID]: SCM_TEST_MACHINE_ID } }));
+      await updateMachineRegistration(registration => ({
+        ...registration,
+        machineId: SCM_TEST_MACHINE_ID,
+      }), SCM_TEST_HOME_ID);
       admitted = await createAdmittedPluginRuntimeFixture({ happyHomeDir: home, controller: pluginReloadController,
         runtimeOptions: { pluginIds: ['happier.scm.backend.git'] } });
       return await run();
@@ -110,9 +167,71 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks(); resetActiveAccountSettingsSnapshotForTests(); });
 
 describe('detached exact Run output observation transport', () => {
+  it('reads V2 support from safe describe without effectful detection and preserves caller authority', async () => {
+    const service = createCapabilitiesService({ capabilities: [executionRunsCapability],
+      checklists: { [CHECKLIST_IDS.NEW_SESSION]: [], [CHECKLIST_IDS.MACHINE_DETAILS]: [] },
+      buildContext: async () => { throw new Error('Discovery is unavailable'); } });
+    const invoke = vi.fn<MachineActionDirectTargetTransport['invoke']>(async method => {
+      if (method !== RPC_METHODS.CAPABILITIES_DESCRIBE) throw new Error('Effectful capability detection is unavailable');
+      return service.describe();
+    });
+    const deps = createCliActionDeps({ token: ownerToken, credentials: { token: ownerToken, encryption: null },
+      sessionId: 'cli-global', mode: 'plain', ctx: null,
+      machineActionDirectTargetTransport: { machineId: 'machine-1', invoke } });
+    await expect(deps.executionRunCheckProtocolV2?.(null, {
+      detachedScope: true, startAndWait: false, exactInputResults: false,
+      runScopedAgentBindings: false, secretReferenceOverlay: false,
+    }, { exactMachineId: 'machine-1', authority: 'account_automation' })).resolves.toEqual({
+      ok: true, exactMachineId: 'machine-1',
+    });
+    expect(invoke).toHaveBeenCalledWith(RPC_METHODS.CAPABILITIES_DESCRIBE, {},
+      expect.objectContaining({ localActionContext: expect.objectContaining({ authority: 'account_automation' }) }));
+  });
+
+  it.each([
+    ['missing', undefined],
+    ['disabled', { version: 2, available: false, features: { detachedScope: true } }],
+    ['malformed', { version: 2, available: true, features: { detachedScope: 'true' } }],
+  ] as const)('keeps %s Run describe facts unsupported without falling back to discovery', async (_name, protocol) => {
+    const methods: string[] = [];
+    const deps = createCliActionDeps({ token: ownerToken, credentials: { token: ownerToken, encryption: null },
+      sessionId: 'cli-global', mode: 'plain', ctx: null,
+      machineActionDirectTargetTransport: { machineId: 'machine-1', invoke: async method => {
+        methods.push(method);
+        // Released .17 and current ../0.2 describe this capability without a V2 fact.
+        return { protocolVersion: 1, capabilities: [{ id: 'tool.executionRuns', kind: 'tool', protocol }], checklists: {} };
+      } } });
+    await expect(deps.executionRunCheckProtocolV2?.(null, {
+      detachedScope: true, startAndWait: false, exactInputResults: false,
+      runScopedAgentBindings: false, secretReferenceOverlay: false,
+    }, { exactMachineId: 'machine-1', authority: 'account_automation' })).resolves.toMatchObject({
+      ok: false, errorCode: 'execution_run_protocol_unsupported',
+    });
+    expect(methods).toEqual([RPC_METHODS.CAPABILITIES_DESCRIBE]);
+  });
+
+  it.each(['installed', 'remote'] as const)('preserves a received %s Run refusal without treating it as a lost acknowledgement', async route => {
+    const invoke = vi.fn<MachineActionDirectTargetTransport['invoke']>();
+    const targetMachineId = route === 'installed' ? 'machine-1' : 'machine-2';
+    const boundary = route === 'installed' ? invoke : callMachineRpc;
+    const deps = createCliActionDeps({ token: ownerToken, credentials: { token: ownerToken, encryption: null },
+      sessionId: 'cli-global', mode: 'plain', ctx: null,
+      machineActionDirectTargetTransport: { machineId: 'machine-1', invoke } });
+    for (const [reply, rpcErrorCode] of [
+      [{ error: 'Policy unavailable', errorCode: 'policy_unavailable' }, 'policy_unavailable'],
+      [{ error: 'Unknown error' }, 'action_failed'],
+    ] as const) {
+      boundary.mockResolvedValueOnce(reply);
+      await expect(deps.executionRunList(null, {}, { targetMachineId }))
+        .rejects.toMatchObject({ rpcErrorCode, message: reply.error });
+    }
+    boundary.mockRejectedValueOnce(new Error('Connection lost'));
+    expect(await deps.executionRunList(null, {}, { targetMachineId }))
+      .toMatchObject({ ok: false, code: 'execution_run_target_unavailable' });
+  });
   it('preserves the current causal ceiling on a direct retained Run send without start depth', async () => {
     const invoke = vi.fn<MachineActionDirectTargetTransport['invoke']>(async () => ({ ok: true }));
-    const deps = createCliActionDeps({ token: 'token', credentials: { token: 'token', encryption: null },
+    const deps = createCliActionDeps({ token: ownerToken, credentials: { token: ownerToken, encryption: null },
       sessionId: 'cli-global', mode: 'plain', ctx: null,
       machineActionDirectTargetTransport: { machineId: 'machine-1', invoke } });
     const causalPermissionAuthority = { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'default' as const };
@@ -133,7 +252,7 @@ describe('detached exact Run output observation transport', () => {
     const response = operation === 'list' ? { runs: [] } : { runId: 'detached-run', callId: 'call', sidechainId: 'sidechain' };
     const invoke = vi.fn(async () => response);
     callMachineRpc.mockClear();
-    const deps = createCliActionDeps({ token: 'token', credentials: { token: 'token', encryption: null },
+    const deps = createCliActionDeps({ token: ownerToken, credentials: { token: ownerToken, encryption: null },
       sessionId: 'cli-global', mode: 'plain', ctx: null,
       machineActionDirectTargetTransport: { machineId: 'machine-1', invoke } });
     const request = operation === 'list' ? {} : { kind: 'delegate', intent: 'delegate', instructions: 'Read the fixture',
@@ -152,7 +271,7 @@ describe('detached exact Run output observation transport', () => {
     const response = { runs: [] };
     const invoke = vi.fn();
     callMachineRpc.mockReset().mockResolvedValue(response);
-    const deps = createCliActionDeps({ token: 'token', credentials: { token: 'token', encryption: null },
+    const deps = createCliActionDeps({ token: ownerToken, credentials: { token: ownerToken, encryption: null },
       sessionId: 'cli-global', mode: 'plain', ctx: null,
       machineActionDirectTargetTransport: { machineId: 'machine-1', invoke } });
     expect(await deps.executionRunList(null, {}, { targetMachineId: 'machine-2' })).toEqual(response);
@@ -170,6 +289,23 @@ describe('detached exact Run output observation transport', () => {
     expect(invoke).not.toHaveBeenCalled();
   });
 
+  it.each(['installed', 'public'] as const)('keeps the code-only cause of a %s detached start connection reset', async (transport) => {
+    const reset = Object.assign(new Error('PRIVATE_SOCKET_DETAIL'), { code: 'ECONNRESET' });
+    const invoke = vi.fn<MachineActionDirectTargetTransport['invoke']>().mockRejectedValue(reset);
+    callMachineRpc.mockReset().mockRejectedValue(reset);
+    readMachineRpcRequestDisposition.mockReset().mockImplementation(error => (error === reset ? 'notSent' : null));
+    const deps = createCliActionDeps({ token: ownerToken, credentials: { token: ownerToken, encryption: null },
+      sessionId: 'cli-global', mode: 'plain', ctx: null,
+      machineActionDirectTargetTransport: { machineId: 'machine-1', invoke } });
+    const result = await deps.executionRunStart(null, { intent: 'delegate', prompt: 'Start' },
+      { targetMachineId: transport === 'installed' ? 'machine-1' : 'machine-2' });
+    expect(result).toMatchObject({ ok: false, code: 'execution_run_target_unavailable',
+      details: { executionRunStart: { runCreation: 'noRunCreated' } },
+      failureCause: { phase: 'execution.run.start', errorClass: 'Error', errorCode: 'ECONNRESET', httpStatus: null } });
+    expect(JSON.stringify(result)).not.toContain('PRIVATE_');
+    expect(transport === 'installed' ? invoke : callMachineRpc).toHaveBeenCalledTimes(1);
+  });
+
   it('ends a local passive observation at its authored deadline despite blocked output', async () => {
     const snapshot = { run: {
       runId: 'run-watch', callId: 'call', sidechainId: 'call', intent: 'delegate',
@@ -178,7 +314,7 @@ describe('detached exact Run output observation transport', () => {
     } };
     let release!: () => void;
     const blocked = new Promise<void>(resolve => { release = resolve; });
-    const deps = createCliActionDeps({ token: 'token', credentials: { token: 'token', encryption: null },
+    const deps = createCliActionDeps({ token: ownerToken, credentials: { token: ownerToken, encryption: null },
       sessionId: 'cli-global', mode: 'plain', ctx: null,
       machineActionDirectTargetTransport: { machineId: 'machine-1', invoke: async () =>
         ({ ok: true, status: 'running', disposition: 'snapshot', result: snapshot }) } });
@@ -212,7 +348,7 @@ describe('detached exact Run output observation transport', () => {
       retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', startedAtMs: 1, status: 'running',
       attention: { kind: 'permission_required', requestIds: ['permission'] },
     } } };
-    const deps = createCliActionDeps({ token: 'token', credentials: { token: 'token', encryption: null },
+    const deps = createCliActionDeps({ token: ownerToken, credentials: { token: ownerToken, encryption: null },
       sessionId: 'cli-global', mode: 'plain', ctx: null,
       machineActionDirectTargetTransport: { machineId: 'machine-1', invoke: async () => result } });
     expect(await deps.executionRunWait(null, { runId: 'run-watch', condition: 'needs_attention' },
@@ -236,7 +372,7 @@ describe('detached exact Run output observation transport', () => {
     callSessionRpc.mockImplementationOnce(boundary);
     callMachineRpc.mockImplementationOnce(boundary);
     serveSessionRecord({ id: 'session-1', active: true, machineId: 'machine-1' });
-    const credentials = { token: 'token', encryption: null };
+    const credentials = { token: ownerToken, encryption: null };
     const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId: 'cli-global', mode: 'plain', ctx: null });
     const snapshots: unknown[] = [];
     const waiting = deps.executionRunWait(sessionId, { runId: 'run-watch' }, { targetMachineId: 'machine-1',
@@ -250,7 +386,7 @@ describe('detached exact Run output observation transport', () => {
   it.each([{ waitForInputId: 'input-1' }, { waitForOutput: { kind: 'review_walkthrough' as const, comparisonId: 'comparison-1' } }])
   ('keeps exact get observation under caller lifecycle: %j', async (wait) => {
     callMachineRpc.mockResolvedValueOnce({ run: { runId: 'run-1' } });
-    const credentials = { token: 'token', encryption: null };
+    const credentials = { token: ownerToken, encryption: null };
     const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId: 'cli-global', mode: 'plain', ctx: null });
     const controller = new AbortController();
     await deps.executionRunGet(null, { runId: 'run-1', ...wait }, { targetMachineId: 'machine-1', signal: controller.signal });
@@ -297,7 +433,7 @@ function createExecutionRunSuccessCase<K extends ExecutionRunActionId>(
 function createExecutionRunActionsService(detachedTransport?: 'installed' | 'public') {
   const directInvoke = vi.fn<MachineActionDirectTargetTransport['invoke']>();
   const credentials = {
-    token: 'token',
+    token: ownerToken,
     encryption: null,
   };
   resetActiveAccountSettingsSnapshotForTests();
@@ -318,9 +454,10 @@ function createExecutionRunActionsService(detachedTransport?: 'installed' | 'pub
     } : {}),
   });
   const actionExecutor = createActionExecutor({
+    readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"execution.run.list": Object.keys(ActionSurfaceSchema.shape), "execution.run.get": Object.keys(ActionSurfaceSchema.shape), "execution.run.send": Object.keys(ActionSurfaceSchema.shape), "execution.run.stop": Object.keys(ActionSurfaceSchema.shape), "execution.run.action": Object.keys(ActionSurfaceSchema.shape), "execution.run.start": Object.keys(ActionSurfaceSchema.shape), "execution.run.ensure": Object.keys(ActionSurfaceSchema.shape), "execution.run.ensure_or_start": Object.keys(ActionSurfaceSchema.shape), "execution.run.stream.start": Object.keys(ActionSurfaceSchema.shape), "execution.run.stream.read": Object.keys(ActionSurfaceSchema.shape), "execution.run.stream.cancel": Object.keys(ActionSurfaceSchema.shape), "scm.diffSummary.generate": Object.keys(ActionSurfaceSchema.shape), "scm.diffSummary.draftPullRequest": Object.keys(ActionSurfaceSchema.shape), "scm.diffSummary.capture": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }),
     ...deps,
     isActionEnabled: () => true,
-    isActionApprovalRequired: () => false,
+
   });
   const retirement = new AbortController();
   const service = createPluginInvocationActionsService({
@@ -358,9 +495,72 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
   afterEach(async () => {
     await Promise.all(directories.splice(0).map(path => rm(path, { recursive: true, force: true })));
   });
+  it('dispatches the selected connected Claude profile despite signed-out native inventory', async () => {
+    const credentials = { token: 'requesting-account', encryption: null };
+    const serviceId = 'happier.agent.claude/claude-subscription';
+    const agentId = 'happier.agent.claude/claude';
+    serveSessionRecord({ id: 'session-1', active: true, machineId: 'machine-1' });
+    const originalGet = vi.mocked(axios.get).getMockImplementation()!;
+    vi.mocked(axios.get).mockImplementation(async (url, ...args) => {
+      if (new URL(String(url)).pathname === '/v1/machines/machine-1') {
+        return { status: 200, data: { machine: { id: 'machine-1', machineKind: 'permanent',
+          managedMachineRef: null, installationId: null, active: true, activeAt: Date.now(),
+          revokedAt: null, replacedByMachineId: null } } };
+      }
+      if (new URL(String(url)).pathname === '/v1/account/entity-rows/connected-accounts/purposes') {
+        return { status: 200, data: { status: 'present', revision: 1,
+          content: { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: [] } } } } };
+      }
+      return originalGet(url, ...args);
+    });
+    // These are the Machine and Session RPC boundaries. Keep Action admission,
+    // inventory projection, Account defaults, selection and Run dispatch real.
+    const machineRpc = async ({ method }: Readonly<{ method: string }>) => {
+      if (method === RPC_METHODS.CAPABILITIES_DESCRIBE) return runProtocolDescribeResponse();
+      if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+        return { protocolVersion: 1, projection: { v: 2, generation: 1, familiesById: {}, agentsById: {
+          [agentId]: { id: 'claude', title: 'Claude', capabilities: {
+            sessions: { open: ['create'], delivery: ['newTurn'], cancel: true },
+          } },
+        } } };
+      }
+      if (method === RPC_METHODS.CAPABILITIES_DETECT) return { protocolVersion: 1, results: {
+        [`cli.${agentId}`]: { ok: true, checkedAt: 1, data: {
+          installed: true, version: '1', latestVersion: null, update: { supported: false, command: null },
+          signIn: { status: 'signedOut', loginSupport: 'login_terminal' }, platform: { supported: true },
+          install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [],
+        } },
+      } };
+      throw new Error(`Unexpected Machine RPC: ${method}`);
+    };
+    callMachineRpc.mockImplementation(machineRpc);
+    callSessionRpc.mockResolvedValue({ runId: 'run-connected', callId: 'call-connected', sidechainId: 'call-connected' });
+    const params = { token: credentials.token, credentials, sessionId: 'cli-global', mode: 'plain' as const, ctx: null };
+    const inventoryDeps = createCliActionInventoryDeps(params);
+    const machineDeps = createCliMachineInventoryActionDeps(params, { inventoryDeps, callMachineAction: machineRpc });
+    expect(await machineDeps.machinesAgentsList!({ machineId: 'machine-1' }, {})).toMatchObject({
+      items: [{ agentId, signIn: { status: 'signedOut' } }],
+    });
+    expect(await inventoryDeps.agentsConnectedDefaultRoutesRead!({ agentIds: [agentId] }, {})).toEqual({ [agentId]: 'native' });
+    const executor = createActionExecutor({ ...createCliActionDeps(params), ...inventoryDeps, ...machineDeps });
+    const result = await executor.execute('execution.run.start', {
+      sessionId: 'session-1', intent: 'delegate', backendTarget: { kind: 'agent',
+        identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      instructions: 'Report ready.', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
+      runClass: 'bounded', ioMode: 'request_response',
+      connectedServices: `${serviceId}:profile:owned-profile`,
+    }, { surface: 'cli', defaultSessionId: 'session-1', defaultSessionMachineId: 'machine-1' });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { runId: 'run-connected' } });
+    expect(callSessionRpc).toHaveBeenCalledWith(expect.objectContaining({
+      token: credentials.token, sessionId: 'session-1', method: `session-1:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`,
+      request: expect.objectContaining({ connectedServices: { v: 2, bindingsByServiceId: {
+        [serviceId]: { source: 'connected', selection: 'profile', profileId: 'owned-profile' },
+      } } }),
+    }));
+  });
   it.each([null, 'source-session'])('does not send an admitted private stamp through public RPC (Session: %s)', async sessionId => {
-    const credentials = { token: 'token', encryption: null };
-    const deps = createCliActionDeps({ token: 'token', credentials, sessionId: 'cli-global', mode: 'plain', ctx: null });
+    const credentials = { token: ownerToken, encryption: null };
+    const deps = createCliActionDeps({ token: ownerToken, credentials, sessionId: 'cli-global', mode: 'plain', ctx: null });
     const result = await deps.executionRunStart(sessionId, { instructions: 'Inspect' }, {
       exactMachineId: 'machine-1', workDepth: 1, workspaceWrites: 'deny',
     });
@@ -369,10 +569,33 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
     expect(callSessionRpc).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { authority: 'account_automation' as const, spawns: 0 },
+    { authority: 'present_user' as const, spawns: 1 },
+  ])('Run start into a stopped Session forwards $authority to the Resume owner ($spawns spawns)', async ({ authority, spawns }) => {
+    const stop = { v: 1, cause: 'explicit_stop', requestId: 'person-stop', requestedAtMs: 100 } as const;
+    fetchSessionById.mockImplementation(async () => createSessionRecordFixture({
+      id: 'session-1', active: false, machineId: 'machine-1', encryptionMode: 'plain',
+      metadata: JSON.stringify({ ...await createTestMetadata({ machineId: 'machine-1', path: '/repo' }),
+        runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} }, claudeSessionId: 'native-1', sessionExplicitStopV1: stop }),
+    }));
+    // The launch itself is outside this contract: admission and its authority are what must hold.
+    callMachineRpc.mockResolvedValue({ type: 'error', errorCode: 'spawn_failed', errorMessage: 'launch refused' });
+    const credentials = { token: ownerToken, encryption: null };
+    const deps = createCliActionDeps({ token: ownerToken, credentials, sessionId: 'cli-global', mode: 'plain', ctx: null });
+    const result = await deps.executionRunStart('session-1', { instructions: 'Summarize' }, { authority });
+    expect(result).toMatchObject({ ok: false, code: 'execution_run_target_unavailable',
+      details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } } });
+    const launches = callMachineRpc.mock.calls.map(call => call[0]).filter(call => call.method.includes('spawn-happy-session'));
+    expect(launches).toHaveLength(spawns);
+    if (spawns) expect(launches[0].request.executionAuthorization).toMatchObject({ provenance: 'user_request' });
+    expect(callSessionRpc).not.toHaveBeenCalled();
+  });
+
   it('carries admitted depth and write ceiling in the exact-daemon private context, not Run input', async () => {
     const invoke = vi.fn(async () => ({ runId: 'run-1' }));
-    const credentials = { token: 'token', encryption: null };
-    const deps = createCliActionDeps({ token: 'token', credentials, sessionId: 'cli-global', mode: 'plain', ctx: null,
+    const credentials = { token: ownerToken, encryption: null };
+    const deps = createCliActionDeps({ token: ownerToken, credentials, sessionId: 'cli-global', mode: 'plain', ctx: null,
       machineActionDirectTargetTransport: { machineId: 'machine-1', invoke },
     });
     await deps.executionRunStart(null, { instructions: 'Inspect' }, { exactMachineId: 'machine-1', workDepth: 3, workspaceWrites: 'deny' });
@@ -380,6 +603,40 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
       { instructions: 'Inspect' },
       expect.objectContaining({ localActionContext: expect.objectContaining({ surface: 'agent', agentStartWorkDepth: 3, agentStartWorkspaceWrites: 'deny' }) }));
     expect(callMachineRpc).not.toHaveBeenCalled();
+  });
+
+  it('starts an attached Run through the exact local Session owner without discarding its admitted ceilings', async () => {
+    await withTempDir('attached-run-admission-', async home => {
+      const env = createEnvKeyScope(['HAPPIER_HOME_DIR']);
+      env.patch({ HAPPIER_HOME_DIR: home });
+      reloadConfiguration();
+      enableLocalSessionRpcCalls();
+      const token = `h.${Buffer.from(JSON.stringify({ sub: 'owner', extras: { provenance: {
+        v: 1, kind: 'terminal', authority: 'account_automation',
+      } } })).toString('base64url')}.s`;
+      const retire = await registerLocalSessionRpcTarget({ sessionId: 'session-1', credentialToken: token,
+        handleRequest: async () => ({}), cancelRequest: () => {}, readTrustedCaller: async () => null });
+      try {
+        serveSessionRecord({ id: 'session-1', active: true, machineId: 'machine-1' });
+        callSessionRpc.mockResolvedValue({ runId: 'attached-run', callId: 'attached-call', sidechainId: 'attached-call' });
+        const invoke = vi.fn();
+        const deps = createCliActionDeps({ token, credentials: { token, encryption: null },
+          sessionId: 'cli-global', mode: 'plain', ctx: null,
+          machineActionDirectTargetTransport: { machineId: 'machine-1', invoke } });
+        const result = await deps.executionRunStart('session-1', { instructions: 'Review' }, {
+          exactMachineId: 'machine-1', workDepth: 3, workspaceWrites: 'deny',
+          effectiveCallerPermissionMode: 'read_only',
+          causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+        });
+        expect(result).toMatchObject({ ok: true, data: { runId: 'attached-run' } });
+        expect(callSessionRpc).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'session-1',
+          request: { instructions: 'Review' }, localActionContext: expect.objectContaining({
+            agentStartWorkDepth: 3, agentStartWorkspaceWrites: 'deny', callerPermissionMode: 'read_only',
+            causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+          }) }));
+        expect(invoke).not.toHaveBeenCalled();
+      } finally { await retire(); env.restore(); reloadConfiguration(); }
+    });
   });
 
   it('carries exact Workflow invocation services only through the local detached start', async () => {
@@ -393,29 +650,19 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
     };
     const workflowObservationSink = { commit: vi.fn(async () => undefined) };
     const invoke = vi.fn(async (method: string) => {
-      if (method === RPC_METHODS.CAPABILITIES_DETECT) return {
-        protocolVersion: 2,
-        results: {
-          'tool.executionRuns': {
-            ok: true,
-            data: {
-              protocolVersion: 2,
-              features: { detachedScope: true, startAndWait: true, exactInputResults: true, runScopedAgentBindings: true },
-            },
-          },
-        },
-      };
+      if (method === RPC_METHODS.CAPABILITIES_DESCRIBE) return runProtocolDescribeResponse({ version: 2, features: { detachedScope: true, startAndWait: true, exactInputResults: true, runScopedAgentBindings: true } });
       if (method === SESSION_RPC_METHODS.EXECUTION_RUN_START) return {
         runId: 'run-1', callId: 'call-1', sidechainId: 'call-1',
       };
       throw new Error(`unexpected:${method}`);
     });
-    const credentials = { token: 'token', encryption: null };
+    const credentials = { token: ownerToken, encryption: null };
     const deps = createCliActionDeps({
       token: credentials.token, credentials, sessionId: 'cli-global', mode: 'plain', ctx: null,
       machineActionDirectTargetTransport: { machineId: 'machine-1', invoke },
     });
-    const executor = createActionExecutor({ ...deps, isActionEnabled: () => true, isActionApprovalRequired: () => false });
+    const executor = createActionExecutor({
+    readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"execution.run.start": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }), ...deps, isActionEnabled: () => true });
 
     await expect(executor.execute('execution.run.start', {
       sessionId: null,
@@ -512,7 +759,8 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
       streamId: 'stream-1',
     })).resolves.toEqual({ ok: true });
 
-    expect(fetchSessionById).toHaveBeenCalledTimes(5);
+    // The caller's approval profile is resolved once. Each dispatch still reads its current target.
+    expect(fetchSessionById).toHaveBeenCalledTimes(6);
     expect(callSessionRpc.mock.calls.map(([request]) => request.rawSession.machineId)).toEqual([
       'machine-1', 'machine-2', 'machine-2', 'machine-2', 'machine-2',
     ]);
@@ -555,7 +803,7 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
     directories.push(fixture.rootPath);
     await writeFile(join(fixture.rootPath, fixture.trackedPath), 'captured through session Action\n');
     const credentials = {
-      token: 'token',
+      token: ownerToken,
       encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(1) },
     };
     serveSessionRecord({ id: 'session-1', active: true, machineId: SCM_TEST_MACHINE_ID, path: fixture.rootPath, local: true });
@@ -580,7 +828,7 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
       ctx: null,
     });
 
-    const observed = await deps.scmActionExecute?.({
+    const observed = await receivingScmOperation(fixture.rootPath, () => deps.scmActionExecute?.({
       actionId: 'scm.diffSummary.generate',
       input: {
         cwd: fixture.rootPath,
@@ -593,12 +841,13 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
             sourceKind: 'configured',
             configuredBackendId: 'fixture-model',
           }),
+          modelId: 'fixture-model-v1',
         },
       },
       context: { defaultSessionId: 'session-1' },
       executeCanonicalAction,
-    });
-    expect(observed).toMatchObject({ success: true, runId: 'run-1',
+    }));
+    expect(observed, JSON.stringify(observed)).toMatchObject({ success: true, runId: 'run-1',
       comparison: { inventory: { state: 'complete', files: [expect.objectContaining({ path: fixture.trackedPath })] } },
       outputs: { summary: { state: 'pending' } },
     });
@@ -613,7 +862,7 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
   }));
 
   it.each(['scm.diffSummary.generate', 'scm.diffSummary.draftPullRequest'] as const)('keeps delayed %s admission and its typed refusal under the caller lifetime', async actionId => {
-    const credentials = { token: 'token', encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(1) } };
+    const credentials = { token: ownerToken, encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(1) } };
     const controller = new AbortController();
     let release!: () => void;
     let dispatched!: () => void;
@@ -647,16 +896,16 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
 
   it('captures selected-session inventory without model admission', () => withLocalScmMachine(async () => {
     const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'scm-capture-deps-' });
-    const credentials = { token: 'token', encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(1) } };
+    const credentials = { token: ownerToken, encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(1) } };
     serveSessionRecord({ id: 'session-1', active: true, machineId: SCM_TEST_MACHINE_ID, path: fixture.rootPath, local: true });
     const executeCanonicalAction = vi.fn(async () => { throw new Error('Capture must not admit an analysis run'); });
     const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId: 'cli-global', mode: 'plain', ctx: null });
     try {
       await writeFile(join(fixture.rootPath, fixture.trackedPath), 'Inventory before prose\n');
-      await expect(deps.scmActionExecute?.({ actionId: 'scm.diffSummary.capture',
+      await expect(receivingScmOperation(fixture.rootPath, () => deps.scmActionExecute?.({ actionId: 'scm.diffSummary.capture',
         input: { cwd: fixture.rootPath, source: { kind: 'workingTree' } },
         context: { defaultSessionId: 'session-1' }, executeCanonicalAction,
-      })).resolves.toMatchObject({ success: true, comparison: { inventory: { state: 'complete',
+      }))).resolves.toMatchObject({ success: true, comparison: { inventory: { state: 'complete',
         files: [expect.objectContaining({ path: fixture.trackedPath })],
       } } });
       expect(executeCanonicalAction).not.toHaveBeenCalled();
@@ -666,12 +915,12 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
   it('reads pinned comparison evidence without recapturing later pending files', () => withLocalScmMachine(async () => {
     const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'scm-pinned-capture-deps-' });
     directories.push(fixture.rootPath);
-    const credentials = { token: 'token', encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(1) } };
+    const credentials = { token: ownerToken, encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(1) } };
     serveSessionRecord({ id: 'session-1', active: true, machineId: SCM_TEST_MACHINE_ID, path: fixture.rootPath, local: true });
     const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId: 'cli-global', mode: 'plain', ctx: null });
     const executeCanonicalAction = vi.fn(async () => { throw new Error('Pinned reads must not admit another action'); });
-    const execute = (input: unknown) => deps.scmActionExecute?.({ actionId: 'scm.diffSummary.capture', input,
-      context: { defaultSessionId: 'session-1' }, executeCanonicalAction });
+    const execute = (input: unknown) => receivingScmOperation(fixture.rootPath, () => deps.scmActionExecute?.({ actionId: 'scm.diffSummary.capture', input,
+      context: { defaultSessionId: 'session-1' }, executeCanonicalAction }));
     await writeFile(join(fixture.rootPath, fixture.trackedPath), 'Captured first version\n');
     const captured = ScmComparisonCaptureOutputSchema.parse(await execute({ cwd: fixture.rootPath, source: { kind: 'workingTree' } }));
     if (!captured.success) throw new Error('Fixture comparison capture failed');
@@ -688,7 +937,7 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
   it('reads PR evidence through the canonical constrained source Action from page one', () => withLocalScmMachine(async () => {
     const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'scm-pr-source-deps-' });
     directories.push(fixture.rootPath);
-    const credentials = { token: 'token', encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(1) } };
+    const credentials = { token: ownerToken, encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(1) } };
     serveSessionRecord({ id: 'session-1', active: true, machineId: SCM_TEST_MACHINE_ID, path: fixture.rootPath, local: true });
     // The contributed plugin process is the system boundary; canonical Action
     // admission, source-input shaping, and evidence capture stay real.
@@ -708,7 +957,7 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
     });
     const canonical = createActionExecutor({ invokeContributedAction } as unknown as ActionExecutorDeps);
     const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId: 'cli-global', mode: 'plain', ctx: null });
-    await expect(deps.scmActionExecute?.({ actionId: 'scm.diffSummary.capture',
+    await expect(receivingScmOperation(fixture.rootPath, () => deps.scmActionExecute?.({ actionId: 'scm.diffSummary.capture',
       input: { cwd: fixture.rootPath, source: { kind: 'pullRequest', locator: {
         providerId: 'fixture', repository: 'owner/repo', number: 1,
         sourceAction: { action: { pluginId: 'acme.source', localId: 'changed-files' },
@@ -716,7 +965,7 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
             comparison: false, continuation: 'client-midpage' } },
       } } }, context: { defaultSessionId: 'session-1' },
       executeCanonicalAction: (actionId, input, options) => canonical.execute(actionId, input, { surface: 'api', ...options }),
-    })).resolves.toMatchObject({ success: true, comparison: { endpoints: { before: 'a'.repeat(40), after: 'b'.repeat(40) },
+    }))).resolves.toMatchObject({ success: true, comparison: { endpoints: { before: 'a'.repeat(40), after: 'b'.repeat(40) },
       inventory: { state: 'complete', files: [expect.objectContaining({ path: 'first.ts' }), expect.objectContaining({ path: 'second.ts' })] },
     } });
     expect(invokeContributedAction).toHaveBeenNthCalledWith(1, expect.objectContaining({
@@ -733,7 +982,7 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
 
   it('refuses selected-session evidence outside the machine filesystem policy before capture or admission', async () => {
     const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'scm-summary-permission-' });
-    const credentials = { token: 'token', encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(1) } };
+    const credentials = { token: ownerToken, encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(1) } };
     serveSessionRecord({ id: 'session-1', active: true, path: fixture.rootPath, local: true });
     const executeCanonicalAction = vi.fn(async () => ({ ok: true as const, result: { runId: 'denied-run', callId: 'call', sidechainId: 'sidechain' } }));
     const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId: 'cli-global', mode: 'plain', ctx: null,
@@ -813,17 +1062,7 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
       serveSessionRecord({ id: 'session-1', active: true, machineId: 'machine-1' });
       const rpc = transport === 'installed' ? directInvoke : callMachineRpc;
       rpc
-        .mockResolvedValueOnce({
-          results: {
-            'tool.executionRuns': {
-              ok: true,
-              data: {
-                protocolVersion: 2,
-                features: { detachedScope: true },
-              },
-            },
-          },
-        })
+        .mockResolvedValueOnce(runProtocolDescribeResponse({ version: 2, features: { detachedScope: true } }))
         .mockResolvedValueOnce({ ok: true });
 
       await expect(service.execute('execution.run.send', {
@@ -842,8 +1081,8 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
       expect(requests).toEqual([
         {
           machineId: 'machine-1',
-          method: RPC_METHODS.CAPABILITIES_DETECT,
-          request: { requests: [{ id: 'tool.executionRuns' }] },
+          method: RPC_METHODS.CAPABILITIES_DESCRIBE,
+          request: {},
         },
         {
           machineId: 'machine-1',
@@ -875,17 +1114,7 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
       serveSessionRecord({ id: 'session-1', active: true, machineId: 'machine-1' });
       const rpc = transport === 'installed' ? directInvoke : callMachineRpc;
       rpc
-        .mockResolvedValueOnce({
-          results: {
-            'tool.executionRuns': {
-              ok: true,
-              data: {
-                protocolVersion: 2,
-                features: { detachedScope: true },
-              },
-            },
-          },
-        })
+        .mockResolvedValueOnce(runProtocolDescribeResponse({ version: 2, features: { detachedScope: true } }))
         .mockResolvedValueOnce({ ok: true });
 
       await expect(service.execute('execution.run.stream.cancel', {
@@ -920,17 +1149,7 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
       serveSessionRecord({ id: 'session-1', active: true, machineId: 'machine-1' });
       const rpc = transport === 'installed' ? directInvoke : callMachineRpc;
       rpc
-        .mockResolvedValueOnce({
-          results: {
-            'tool.executionRuns': {
-              ok: true,
-              data: {
-                protocolVersion: 2,
-                features: { detachedScope: true },
-              },
-            },
-          },
-        })
+        .mockResolvedValueOnce(runProtocolDescribeResponse({ version: 2, features: { detachedScope: true } }))
         .mockResolvedValueOnce({ ok: true });
 
       await expect(service.execute('execution.run.stop', {
@@ -964,17 +1183,7 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
       serveSessionRecord({ id: 'session-1', active: true, machineId: 'machine-1' });
       const rpc = transport === 'installed' ? directInvoke : callMachineRpc;
       rpc
-        .mockResolvedValueOnce({
-          results: {
-            'tool.executionRuns': {
-              ok: true,
-              data: {
-                protocolVersion: 2,
-                features: { detachedScope: true },
-              },
-            },
-          },
-        })
+        .mockResolvedValueOnce(runProtocolDescribeResponse({ version: 2, features: { detachedScope: true } }))
         .mockResolvedValueOnce({
           ok: false,
           errorCode: 'execution_run_not_allowed',
@@ -994,7 +1203,7 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
         ? directInvoke.mock.calls.map(([method]) => method)
         : callMachineRpc.mock.calls.map(([request]) => request.method);
       expect(methods).toEqual([
-        RPC_METHODS.CAPABILITIES_DETECT,
+        RPC_METHODS.CAPABILITIES_DESCRIBE,
         SESSION_RPC_METHODS.EXECUTION_RUN_SEND,
       ]);
       expect(callSessionRpc).not.toHaveBeenCalled();
@@ -1009,17 +1218,7 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
       serveSessionRecord({ id: 'session-1', active: true, machineId: 'machine-1' });
       const rpc = transport === 'installed' ? directInvoke : callMachineRpc;
       rpc
-        .mockResolvedValueOnce({
-          results: {
-            'tool.executionRuns': {
-              ok: true,
-              data: {
-                protocolVersion: 2,
-                features: { detachedScope: true },
-              },
-            },
-          },
-        })
+        .mockResolvedValueOnce(runProtocolDescribeResponse({ version: 2, features: { detachedScope: true } }))
         .mockRejectedValueOnce(sendError);
       readMachineRpcRequestDisposition.mockImplementation((error) => (
         error === sendError ? disposition : null
@@ -1089,7 +1288,7 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
 
   it('fails closed before transport when the CLI action owner has no authenticated credentials', async () => {
     const deps = createCliActionDeps({
-      token: 'token',
+      token: ownerToken,
       sessionId: 'plugin-global',
       mode: 'plain',
       ctx: null,
@@ -1116,9 +1315,10 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
         isOccurrenceCurrent: () => true,
       },
       actionExecutor: createActionExecutor({
+    readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"execution.run.ensure": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }),
         ...deps,
         isActionEnabled: () => true,
-        isActionApprovalRequired: () => false,
+
       }),
       invokeContributedAction: vi.fn(),
     });
@@ -1132,26 +1332,15 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
 
   it('preflights an attached immediate secret overlay against the exact Session machine before start dispatch', async () => {
     const credentials = {
-      token: 'token',
+      token: serveEmptyExecutionRunAutomationIndex(),
       encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(1) },
     };
     serveSessionRecord({ id: 'session-1', active: true, machineId: 'machine-1' });
-    callMachineRpc.mockResolvedValueOnce({
-      protocolVersion: 2,
-      results: {
-        'tool.executionRuns': {
-          ok: true,
-          data: {
-            protocolVersion: 2,
-            features: {
+    callMachineRpc.mockResolvedValueOnce(runProtocolDescribeResponse({ version: 2, features: {
               detachedScope: true,
               startAndWait: true,
               secretReferenceOverlay: false,
-            },
-          },
-        },
-      },
-    });
+            } }));
     const deps = createCliActionDeps({
       token: credentials.token,
       credentials,
@@ -1165,10 +1354,11 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
       sidechainId: 'call-1',
     }));
     const executor = createActionExecutor({
+    readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"execution.run.start": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }),
       ...deps,
       executionRunStart,
       isActionEnabled: () => true,
-      isActionApprovalRequired: () => false,
+
     });
 
     await expect(executor.execute('execution.run.start', {
@@ -1202,10 +1392,10 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
     });
 
     expect(callMachineRpc).toHaveBeenCalledWith(expect.objectContaining({
-      credentials: expect.objectContaining({ token: 'token' }),
+      credentials: expect.objectContaining({ token: credentials.token }),
       machineId: 'machine-1',
-      method: RPC_METHODS.CAPABILITIES_DETECT,
-      request: { requests: [{ id: 'tool.executionRuns' }] },
+      method: RPC_METHODS.CAPABILITIES_DESCRIBE,
+      request: {},
     }));
     expect(executionRunStart).not.toHaveBeenCalled();
     expect(callSessionRpc).not.toHaveBeenCalled();
@@ -1213,31 +1403,20 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
 
   it('starts no attached Team-bound run when the Session moves after exact-machine capability admission', async () => {
     const credentials = {
-      token: 'token',
+      token: serveEmptyExecutionRunAutomationIndex(),
       encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(1) },
     };
     const rawSession = { id: 'session-1', active: true, machineId: 'machine-capable' };
     serveSessionRecord(rawSession);
     callMachineRpc.mockImplementationOnce(async () => {
       rawSession.machineId = 'machine-replaced';
-      return {
-        protocolVersion: 2,
-        results: {
-          'tool.executionRuns': {
-            ok: true,
-            data: {
-              protocolVersion: 2,
-              features: {
+      return runProtocolDescribeResponse({ version: 2, features: {
                 detachedScope: true,
                 startAndWait: true,
                 exactInputResults: true,
                 runScopedAgentBindings: true,
                 secretReferenceOverlay: true,
-              },
-            },
-          },
-        },
-      };
+              } });
     });
     const deps = createCliActionDeps({
       token: credentials.token,
@@ -1247,9 +1426,10 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
       ctx: null,
     });
     const executor = createActionExecutor({
+    readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"execution.run.start": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }),
       ...deps,
       isActionEnabled: () => true,
-      isActionApprovalRequired: () => false,
+
     });
     const agentTargetKey = buildBackendTargetKeyV2({ kind: 'backend', backendId: 'codex' });
     const teamCredentialModel = {
@@ -1287,27 +1467,26 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
       details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } },
     });
 
-    expect(callMachineRpc).toHaveBeenCalledTimes(1);
+    expect(callMachineRpc.mock.calls.some(([request]) => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_START)).toBe(false);
     expect(callMachineRpc).toHaveBeenCalledWith(expect.objectContaining({
       machineId: 'machine-capable',
-      method: RPC_METHODS.CAPABILITIES_DETECT,
+      method: RPC_METHODS.CAPABILITIES_DESCRIBE,
     }));
     expect(callSessionRpc).not.toHaveBeenCalled();
   });
 
   it.each(['account', 'session'] as const)('reports certain no-Run when the fresh %s lookup fails after capability admission', async (boundary) => {
-    const credentials = { token: 'token', encryption: null };
+    const credentials = { token: ownerToken, encryption: null };
     serveSessionRecord({ id: 'session-1', active: true, machineId: 'machine-1' });
     callMachineRpc.mockImplementationOnce(async () => {
       if (boundary === 'session') fetchSessionById.mockRejectedValueOnce(new Error('HTTP 500'));
       else vi.mocked(axios.get).mockRejectedValueOnce(new Error('HTTP 500'));
-      return { results: { 'tool.executionRuns': { ok: true, data: {
-        protocolVersion: 2, features: { detachedScope: true, startAndWait: true, secretReferenceOverlay: true },
-      } } } };
+      return runProtocolDescribeResponse({ version: 2, features: { detachedScope: true, startAndWait: true, secretReferenceOverlay: true } });
     });
     const executor = createActionExecutor({
+    readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"execution.run.start": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }),
       ...createCliActionDeps({ token: credentials.token, credentials, sessionId: 'cli-global', mode: 'plain', ctx: null }),
-      isActionEnabled: () => true, isActionApprovalRequired: () => false,
+      isActionEnabled: () => true,
     });
     const result = await executor.execute('execution.run.start', {
       sessionId: 'session-1', intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
@@ -1315,7 +1494,7 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
       runClass: 'bounded', ioMode: 'request_response',
       secretReferenceOverlay: { v: 1, bindings: { API_KEY: { ref: 'happier:shared-secret:v1:resource-1', revision: 2 } } },
     }, { surface: 'rpc', defaultSessionId: 'session-1' });
-    expect(callMachineRpc).toHaveBeenCalledWith(expect.objectContaining({ method: RPC_METHODS.CAPABILITIES_DETECT }));
+    expect(callMachineRpc).toHaveBeenCalledWith(expect.objectContaining({ method: RPC_METHODS.CAPABILITIES_DESCRIBE }));
     expect(result).toMatchObject({ ok: false, errorCode: 'execution_run_target_unavailable',
       details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } } });
     expect(callSessionRpc).not.toHaveBeenCalled();
@@ -1327,7 +1506,7 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
     'executionRunStreamStart', 'executionRunStreamRead', 'executionRunStreamCancel',
     'executionRunCancelTurn', 'executionRunStop', 'executionRunAction', 'executionRunWait',
   ] as const)('cancels %s while its fresh Session transport is pending, before any RPC', async (operation) => {
-    const credentials = { token: 'token', encryption: null };
+    const credentials = { token: ownerToken, encryption: null };
     const sessionId = 'c111111111111111111111111';
     const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId: 'cli-global', mode: 'plain', ctx: null });
     const caller = new AbortController();
@@ -1367,20 +1546,11 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
 
   it('uses the exact Session machine capability fact and refuses detached dispatch to a V1 daemon', async () => {
     const credentials = {
-      token: 'token',
+      token: serveEmptyExecutionRunAutomationIndex(),
       encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(1) },
     };
     serveSessionRecord({ id: 'session-1', active: true, machineId: 'machine-1' });
-    callMachineRpc.mockResolvedValue({
-      protocolVersion: 1,
-      results: {
-        'tool.executionRuns': {
-          ok: true,
-          checkedAt: 1,
-          data: { available: true, intents: [], backends: {} },
-        },
-      },
-    });
+    callMachineRpc.mockResolvedValue(runProtocolDescribeResponse(null));
     const deps = createCliActionDeps({
       token: credentials.token,
       credentials,
@@ -1389,9 +1559,10 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
       ctx: null,
     });
     const executor = createActionExecutor({
+    readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"execution.run.start": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }),
       ...deps,
       isActionEnabled: () => true,
-      isActionApprovalRequired: () => false,
+
     });
 
     await expect(executor.execute('execution.run.start', {
@@ -1412,17 +1583,17 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
 
     expect(callMachineRpc).toHaveBeenCalledTimes(1);
     expect(callMachineRpc).toHaveBeenCalledWith(expect.objectContaining({
-      credentials: expect.objectContaining({ token: 'token' }),
+      credentials: expect.objectContaining({ token: credentials.token }),
       machineId: 'machine-1',
-      method: RPC_METHODS.CAPABILITIES_DETECT,
-      request: { requests: [{ id: 'tool.executionRuns' }] },
+      method: RPC_METHODS.CAPABILITIES_DESCRIBE,
+      request: {},
     }));
     expect(callSessionRpc).not.toHaveBeenCalled();
   });
 
-  it('classifies an unavailable V2 capability method as protocol-unsupported before start dispatch', async () => {
+  it('retains the unavailable V2 capability method refusal before start dispatch', async () => {
     const credentials = {
-      token: 'token',
+      token: serveEmptyExecutionRunAutomationIndex(),
       encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(1) },
     };
     serveSessionRecord({ id: 'session-1', active: true, machineId: 'machine-1' });
@@ -1438,9 +1609,10 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
       ctx: null,
     });
     const executor = createActionExecutor({
+    readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"execution.run.start": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }),
       ...deps,
       isActionEnabled: () => true,
-      isActionApprovalRequired: () => false,
+
     });
 
     await expect(executor.execute('execution.run.start', {
@@ -1454,9 +1626,13 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
       ioMode: 'request_response',
     }, { surface: 'rpc', defaultSessionId: 'session-1' })).resolves.toEqual({
       ok: false,
-      errorCode: 'execution_run_protocol_unsupported',
-      error: 'execution_run_protocol_unsupported',
-      details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } },
+      errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
+      error: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
+      failureCause: { phase: 'capabilities.describe', errorClass: 'RpcError', errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, httpStatus: null },
+      details: {
+        executionRunStart: { v: 1, runCreation: 'noRunCreated' },
+        executionRunPreflight: { phase: 'capabilities.describe', cause: { code: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE } },
+      },
     });
 
     expect(callMachineRpc).toHaveBeenCalledTimes(1);
@@ -1465,22 +1641,11 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
 
   it('classifies a malformed V2 capability fact as protocol-unsupported before start dispatch', async () => {
     const credentials = {
-      token: 'token',
+      token: serveEmptyExecutionRunAutomationIndex(),
       encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(1) },
     };
     serveSessionRecord({ id: 'session-1', active: true, machineId: 'machine-1' });
-    callMachineRpc.mockResolvedValueOnce({
-      protocolVersion: 2,
-      results: {
-        'tool.executionRuns': {
-          ok: true,
-          data: {
-            protocolVersion: 1,
-            features: { detachedScope: true },
-          },
-        },
-      },
-    });
+    callMachineRpc.mockResolvedValueOnce(runProtocolDescribeResponse({ version: 1, features: { detachedScope: true } }));
     const deps = createCliActionDeps({
       token: credentials.token,
       credentials,
@@ -1489,9 +1654,10 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
       ctx: null,
     });
     const executor = createActionExecutor({
+    readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"execution.run.start": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }),
       ...deps,
       isActionEnabled: () => true,
-      isActionApprovalRequired: () => false,
+
     });
 
     await expect(executor.execute('execution.run.start', {
@@ -1514,29 +1680,9 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
     expect(callSessionRpc).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ['ACP_CATALOG_UNAVAILABLE', 'execution_run_target_unavailable'],
-    ['unknown-capability', 'execution_run_protocol_unsupported'],
-  ] as const)('classifies the capability observation %s without inventing protocol support', async (code, errorCode) => {
-    const deps = createCliActionDeps({
-      token: 'token', credentials: { token: 'token', encryption: null },
-      sessionId: 'cli-global', mode: 'plain', ctx: null,
-      machineActionDirectTargetTransport: { machineId: 'machine-1', invoke: async () => ({
-        protocolVersion: 1,
-        results: { 'tool.executionRuns': { ok: false, checkedAt: 1,
-          error: { code, message: 'Capability unavailable' } } },
-      }) },
-    });
-    await expect(deps.executionRunCheckProtocolV2?.(null, {
-      detachedScope: true, startAndWait: false, exactInputResults: false, runScopedAgentBindings: false, secretReferenceOverlay: false,
-    }, { exactMachineId: 'machine-1' })).resolves.toMatchObject({
-      ok: false, errorCode,
-    });
-  });
-
   it('classifies a failed V2 capability probe as target-unavailable before start dispatch', async () => {
     const credentials = {
-      token: 'token',
+      token: serveEmptyExecutionRunAutomationIndex(),
       encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(1) },
     };
     serveSessionRecord({ id: 'session-1', active: true, machineId: 'machine-1' });
@@ -1549,9 +1695,10 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
       ctx: null,
     });
     const executor = createActionExecutor({
+    readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"execution.run.start": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }),
       ...deps,
       isActionEnabled: () => true,
-      isActionApprovalRequired: () => false,
+
     });
 
     await expect(executor.execute('execution.run.start', {
@@ -1567,13 +1714,17 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
       ok: false,
       errorCode: 'execution_run_target_unavailable',
       error: 'execution_run_target_unavailable',
-      details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } },
+      failureCause: { phase: 'capabilities.describe', errorClass: 'Error', errorCode: null, httpStatus: null },
+      details: {
+        executionRunStart: { v: 1, runCreation: 'noRunCreated' },
+        executionRunPreflight: { phase: 'capabilities.describe', cause: { code: null } },
+      },
     });
 
     expect(callMachineRpc).toHaveBeenCalledTimes(1);
     expect(callMachineRpc.mock.calls[0]?.[0]).toMatchObject({
       machineId: 'machine-1',
-      method: RPC_METHODS.CAPABILITIES_DETECT,
+      method: RPC_METHODS.CAPABILITIES_DESCRIBE,
     });
     expect(callSessionRpc).not.toHaveBeenCalled();
   });
@@ -1594,6 +1745,7 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
 
     const invocation = service.execute('execution.run.start', {
       sessionId: null,
+      childSelection: 'agentDefault',
       intent: 'delegate',
       backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
       instructions: 'Summarize the change.',
@@ -1610,7 +1762,7 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
     await expect(invocation).rejects.toMatchObject({ code: 'plugin_action_aborted' });
     expect(capabilitySignal?.aborted).toBe(true);
     expect(callMachineRpc.mock.calls.map(([request]) => request.method)).toEqual([
-      RPC_METHODS.CAPABILITIES_DETECT,
+      RPC_METHODS.CAPABILITIES_DESCRIBE,
     ]);
     expect(callSessionRpc).not.toHaveBeenCalled();
   });
@@ -1618,22 +1770,12 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
   it('keeps a detached start identity when its CLI waiter catches an AbortError', async () => {
     const caller = new AbortController();
     const credentials = {
-      token: 'token',
+      token: serveEmptyExecutionRunAutomationIndex(),
       encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(1) },
     };
     callMachineRpc.mockImplementation(async ({ method }: Readonly<{ method: string }>) => {
-      if (method === RPC_METHODS.CAPABILITIES_DETECT) {
-        return {
-          results: {
-            'tool.executionRuns': {
-              ok: true,
-              data: {
-                protocolVersion: 2,
-                features: { detachedScope: true, startAndWait: true },
-              },
-            },
-          },
-        };
+      if (method === RPC_METHODS.CAPABILITIES_DESCRIBE) {
+        return runProtocolDescribeResponse({ version: 2, features: { detachedScope: true, startAndWait: true } });
       }
       if (method === SESSION_RPC_METHODS.EXECUTION_RUN_START) {
         return { runId: 'run-detached', callId: 'call-detached', sidechainId: 'call-detached' };
@@ -1654,9 +1796,10 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
       ctx: null,
     });
     const executor = createActionExecutor({
+    readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"execution.run.start": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }),
       ...deps,
       isActionEnabled: () => true,
-      isActionApprovalRequired: () => false,
+
     });
 
     await expect(executor.execute('execution.run.start', {
@@ -1685,7 +1828,8 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
     });
 
     expect(callMachineRpc.mock.calls.map(([request]) => request.method)).toEqual([
-      RPC_METHODS.CAPABILITIES_DETECT,
+      RPC_METHODS.CAPABILITIES_DESCRIBE,
+      RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE,
       SESSION_RPC_METHODS.EXECUTION_RUN_START,
       SESSION_RPC_METHODS.EXECUTION_RUN_WAIT,
     ]);
@@ -1694,23 +1838,13 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
 
   it('uses the host-stamped detached machine for V2 preflight and start instead of the origin Session machine', async () => {
     const credentials = {
-      token: 'token',
+      token: ownerToken,
       encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(1) },
     };
     serveSessionRecord({ id: 'origin-session', active: true, machineId: 'machine-origin' });
     callMachineRpc.mockImplementation(async ({ method }: Readonly<{ method: string }>) => {
-      if (method === RPC_METHODS.CAPABILITIES_DETECT) {
-        return {
-          results: {
-            'tool.executionRuns': {
-              ok: true,
-              data: {
-                protocolVersion: 2,
-                features: { detachedScope: true, startAndWait: true },
-              },
-            },
-          },
-        };
+      if (method === RPC_METHODS.CAPABILITIES_DESCRIBE) {
+        return runProtocolDescribeResponse({ version: 2, features: { detachedScope: true, startAndWait: true } });
       }
       if (method === SESSION_RPC_METHODS.EXECUTION_RUN_START) {
         return { runId: 'run-detached', callId: 'call-detached', sidechainId: 'call-detached' };
@@ -1725,9 +1859,10 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
       ctx: null,
     });
     const executor = createActionExecutor({
+    readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"execution.run.start": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }),
       ...deps,
       isActionEnabled: () => true,
-      isActionApprovalRequired: () => false,
+
     });
 
     await expect(executor.execute('execution.run.start', {
@@ -1749,7 +1884,8 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
       machineId: request.machineId,
       method: request.method,
     }))).toEqual([
-      { machineId: 'machine-admitted', method: RPC_METHODS.CAPABILITIES_DETECT },
+      { machineId: 'machine-admitted', method: RPC_METHODS.CAPABILITIES_DESCRIBE },
+      { machineId: 'machine-admitted', method: RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE },
       { machineId: 'machine-admitted', method: SESSION_RPC_METHODS.EXECUTION_RUN_START },
     ]);
     expect(fetchSessionById).not.toHaveBeenCalled();
@@ -1761,23 +1897,18 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
     ['outcomeUnknown', 'outcomeUnknown'],
   ] as const)('projects a %s detached start transport failure as %s', async (disposition, runCreation) => {
     const credentials = {
-      token: 'token',
+      token: serveEmptyExecutionRunAutomationIndex(),
       encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(1) },
     };
     const startError = new Error(`start ${disposition}`);
-    callMachineRpc
-      .mockResolvedValueOnce({
-        results: {
-          'tool.executionRuns': {
-            ok: true,
-            data: {
-              protocolVersion: 2,
-              features: { detachedScope: true, startAndWait: true },
-            },
-          },
-        },
-      })
-      .mockRejectedValueOnce(startError);
+    callMachineRpc.mockImplementation(async ({ method }) => {
+      if (method === RPC_METHODS.CAPABILITIES_DESCRIBE) {
+        return runProtocolDescribeResponse({ version: 2, features: { detachedScope: true, startAndWait: true } });
+      }
+      if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return null;
+      if (method === SESSION_RPC_METHODS.EXECUTION_RUN_START) throw startError;
+      throw new Error(`Unexpected machine RPC ${method}`);
+    });
     readMachineRpcRequestDisposition.mockImplementation((error) => (
       error === startError ? disposition : null
     ));
@@ -1789,9 +1920,10 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
       ctx: null,
     });
     const executor = createActionExecutor({
+    readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"execution.run.start": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }),
       ...deps,
       isActionEnabled: () => true,
-      isActionApprovalRequired: () => false,
+
     });
 
     await expect(executor.execute('execution.run.start', {
@@ -1812,6 +1944,76 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
       errorCode: 'execution_run_target_unavailable',
       error: 'execution_run_target_unavailable',
       details: { executionRunStart: { v: 1, runCreation } },
+      failureCause: { phase: SESSION_RPC_METHODS.EXECUTION_RUN_START, errorClass: 'Error', errorCode: null, httpStatus: null },
     });
   });
+});
+
+describe('background memory hint Runs', () => {
+  // User decision 2026-11-10: a hint never wakes an inactive Session. The real
+  // memory hint runner, text-prompt adapter, Action executor and CLI Run deps run
+  // here; only Session HTTP, Session RPC and Machine RPC are boundaries.
+  it('starts the hint Run in detached scope and reads, resumes or spawns no Session', () => withTempDir('memory-hint-detached-home-', async home => {
+    const readHome = vi.mocked(axios.get).getMockImplementation();
+    vi.mocked(axios.get).mockImplementation(async (url, ...args) => {
+      if (new URL(String(url)).pathname === '/v1/machines/machine-local') {
+        return { status: 200, data: { machine: ExternalActionMachineBootstrapV1Schema.parse({
+          id: 'machine-local', managedMachineRef: null, kind: 'persistent', active: true,
+          revokedAt: null, replacedByMachineId: null,
+        }) } };
+      }
+      if (!readHome) throw new Error(`Unexpected HTTP read: ${url}`);
+      return readHome(url, ...args);
+    });
+    const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID']);
+    try {
+      env.patch({ HAPPIER_HOME_DIR: home, HAPPIER_ACTIVE_SERVER_ID: 'memory-hint-home' });
+      reloadConfiguration();
+      await updateMachineRegistration(registration => ({
+        ...registration,
+        machineId: 'machine-local',
+      }), 'memory-hint-home');
+      serveSessionRecord({ id: 'inactive-session', active: false, machineId: 'machine-local' });
+      fetchSessionById.mockClear();
+      callSessionRpc.mockReset();
+      callMachineRpc.mockReset().mockImplementation(async ({ method }: Readonly<{ method: string }>) => {
+        if (method === RPC_METHODS.CAPABILITIES_DESCRIBE) {
+          return runProtocolDescribeResponse({ version: 2, features: { detachedScope: true, startAndWait: true } });
+        }
+        if (method === SESSION_RPC_METHODS.EXECUTION_RUN_START) {
+          return { runId: 'run-hint', callId: 'call-hint', sidechainId: 'call-hint' };
+        }
+        if (method === SESSION_RPC_METHODS.EXECUTION_RUN_WAIT) return { ok: false, code: 'execution_run_wait_unavailable' };
+        throw new Error(`Unexpected machine RPC ${method}`);
+      });
+      const credentials = { token: ownerToken, encryption: null };
+      const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId: 'cli-global', mode: 'plain', ctx: null });
+      const executor = createActionExecutor({
+    readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"execution.run.start": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }), ...deps, isActionEnabled: () => true });
+      const { runMemoryHintsExecutionRun } = await import('@/daemon/memory/hints/runMemoryHintsExecutionRun');
+      const { runLlmTaskTextPrompt } = await import('@/agent/executionRuns/tasks/textPromptWithRunnerConfig');
+
+      await runMemoryHintsExecutionRun({
+        sessionId: 'inactive-session', prompt: 'Summarize', credentials, sessionAgentTargetKey: null,
+        choice: { v: 1, modelSelection: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'default' }, permissionMode: 'no_tools' },
+        runTextPrompt: request => runLlmTaskTextPrompt({
+          ...request, executeStart: (input, context) => executor.execute('execution.run.start', input, context),
+        }),
+      }).catch(() => undefined);
+
+      const methods = callMachineRpc.mock.calls.map(([request]) => `${request.machineId}:${request.method}`);
+      // 0 Session reads ⇒ 0 resume decisions ⇒ 0 runner spawns.
+      expect({ sessionReads: fetchSessionById.mock.calls.length, sessionRpcs: callSessionRpc.mock.calls.length })
+        .toEqual({ sessionReads: 0, sessionRpcs: 0 });
+      expect(methods.filter(method => method.endsWith(`:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`)))
+        .toEqual([`machine-local:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`]);
+      expect(methods.filter(method => !method.endsWith(`:${RPC_METHODS.CAPABILITIES_DESCRIBE}`)
+        && !method.endsWith(`:${RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE}`)
+        && !method.endsWith(`:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`)
+        && !method.endsWith(`:${SESSION_RPC_METHODS.EXECUTION_RUN_WAIT}`))).toEqual([]);
+    } finally {
+      env.restore();
+      reloadConfiguration();
+    }
+  }));
 });

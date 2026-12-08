@@ -5,6 +5,7 @@ import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { storage } from '@/sync/domains/state/storageStore';
+import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { removeServerProfile, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { beginMachineAddWatch } from '@/components/machines/add/machineAddTaskLifetime';
 import { discardMachineAddFlowDraft, readMachineAddFlowDraft } from '@/components/machines/add/machineAddFlowStore';
@@ -71,13 +72,17 @@ describe('useAwaitedMachineArrival', () => {
                 onBaselineCaptured: (next) => { baseline = next; },
             }));
             expect(baseline).toBeNull();
-            await act(async () => storage.setState({ machineListByServerId: {
-                [home.id]: [createMachineFixture({ id: 'already-there', activeAt: Date.now() })],
-            } }));
+            await act(async () => {
+                const machine = createMachineFixture({ id: 'already-there', activeAt: Date.now(), presenceProtocolVersion: 1 });
+                publishMachineActivityForTest([machine]);
+                storage.setState({ machineListByServerId: { [home.id]: [machine] } });
+            });
             expect(hook.getCurrent().status).toBe('waiting');
-            await act(async () => storage.setState({ machineListByServerId: {
-                [home.id]: [createMachineFixture({ id: 'new-here', activeAt: Date.now() })],
-            } }));
+            await act(async () => {
+                const machine = createMachineFixture({ id: 'new-here', activeAt: Date.now(), presenceProtocolVersion: 1 });
+                publishMachineActivityForTest([machine]);
+                storage.setState({ machineListByServerId: { [home.id]: [machine] } });
+            });
             expect(hook.getCurrent().machine?.id).toBe('new-here');
             await hook.unmount();
         } finally {
@@ -97,6 +102,34 @@ describe('useAwaitedMachineArrival', () => {
             expect(hook.getCurrent().machine?.id).toBe('after-watch');
             await hook.rerender({ enabled: false });
             expect(hook.getCurrent().status).toBe('waiting');
+            await hook.unmount();
+        } finally { storage.setState(previousState); }
+    });
+    it('does no arrival rendering or baseline publication for Machine changes until a watch is enabled', async () => {
+        const previousState = storage.getState();
+        try {
+            seedMachines();
+            let renders = 0;
+            const onBaselineCaptured = vi.fn();
+            const hook = await renderHook(({ enabled }: { enabled: boolean }) => {
+                renders += 1;
+                return useAwaitedMachineArrival({ enabled, onBaselineCaptured });
+            }, { initialProps: { enabled: false } });
+            const initialRenders = renders;
+            const waiting = hook.getCurrent();
+            for (let index = 0; index < 5; index += 1) {
+                await applyMachine({ id: `before-watch-${index}`, activeAt: Date.now() });
+            }
+            expect(renders - initialRenders).toBe(0);
+            expect(onBaselineCaptured).not.toHaveBeenCalled();
+            expect(hook.getCurrent()).toBe(waiting);
+
+            await hook.rerender({ enabled: true });
+            expect(hook.getCurrent().status).toBe('waiting');
+            expect(onBaselineCaptured).toHaveBeenCalledTimes(1);
+            await applyMachine({ id: 'after-watch', activeAt: Date.now() });
+            expect(hook.getCurrent().machine?.id).toBe('after-watch');
+            expect(renders).toBeGreaterThan(initialRenders);
             await hook.unmount();
         } finally { storage.setState(previousState); }
     });
@@ -135,7 +168,10 @@ describe('useAwaitedMachineArrival', () => {
 
             await applyMachine({ id: 'm-returning', active: true, activeAt: freshAt, updatedAt: freshAt });
 
+            // Recovery publishes presence while retaining the content inventory.
             expect(storage.getState().machines).toBe(machines);
+            expect(machines['m-returning']?.activeAt).toBe(staleAt);
+            expect(storage.getState().machines['m-returning']?.metadata).toBe(machines['m-returning']?.metadata);
             expect(hook.getCurrent().status).toBe('arrived');
             expect(hook.getCurrent().machine?.id).toBe('m-returning');
             expect(hook.getCurrent().isOnline).toBe(true);
@@ -145,7 +181,7 @@ describe('useAwaitedMachineArrival', () => {
         }
     });
 
-    it('observes presence recovery only for the named Home while retaining its inventory', async () => {
+    it('observes presence recovery only for the named Home without replacing the other Home inventory', async () => {
         const previousState = storage.getState();
         const one = await upsertServerProfile({ serverUrl: 'https://arrival-one.example.test', name: 'Arrival one' });
         const two = await upsertServerProfile({ serverUrl: 'https://arrival-two.example.test', name: 'Arrival two' });
@@ -159,9 +195,14 @@ describe('useAwaitedMachineArrival', () => {
 
             await applyMachine({ id: 'shared-id', activeAt: Date.now(), updatedAt: Date.now() }, two.id);
             expect(hook.getCurrent()).toBe(waiting);
+            expect(storage.getState().machineListByServerId[one.id]).toBe(inventory);
+            const otherInventory = storage.getState().machineListByServerId[two.id];
             await applyMachine({ id: 'shared-id', activeAt: Date.now(), updatedAt: Date.now() }, one.id);
 
             expect(storage.getState().machineListByServerId[one.id]).toBe(inventory);
+            expect(storage.getState().machineListByServerId[two.id]).toBe(otherInventory);
+            expect(inventory?.[0]?.activeAt).toBe(staleAt);
+            expect(storage.getState().machineListByServerId[one.id]?.[0]?.metadata).toBe(inventory?.[0]?.metadata);
             expect(hook.getCurrent()).toMatchObject({ status: 'arrived', machine: { id: 'shared-id' }, isOnline: true });
             await hook.unmount();
         } finally {
@@ -197,7 +238,12 @@ describe('useAwaitedMachineArrival', () => {
                     },
                 })));
             }
-            expect(storage.getState().machineListByServerId[home.id]).toBe(inventory);
+            if (recovery === 'inventory-and-presence') {
+                expect(storage.getState().machineListByServerId[home.id]).toBe(inventory);
+                expect(inventory?.[0]?.activeAt).toBe(staleAt);
+            } else {
+                expect(storage.getState().machineListByServerId[home.id]).toBe(inventory);
+            }
 
             if (capture === 'retained') beginMachineAddWatch(home.id, 'ssh');
             let baseline: AwaitedMachineArrivalBaseline | null = capture === 'retained' ? readMachineAddFlowDraft().baseline : null;

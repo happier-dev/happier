@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useRef } from 'react';
 
 import type {
   MachinePublishedResourceSummaryV1,
@@ -16,6 +16,7 @@ import { formatHappierDataBytesParts } from '@happier-dev/plugin-ui/presentation
 import type { MachineResourceTone } from '@/components/machines/summary/machineSummaryStripModel';
 import type { MachineVitalsRange } from '@/sync/domains/machines/resources/machineRpc';
 import type { MachineResourceState } from '@/sync/domains/machines/resources/machineResourceStore';
+import { readMachineResourceObservation } from '@/sync/domains/machines/resources/machineResourceAvailability';
 
 /**
  * The Overview's pure rules (plan 20 VU-6): which of the six states a machine is in, the history each
@@ -56,6 +57,8 @@ export type MachineVitalsOverviewView =
     }>
   /** Offline with nothing this app session read: the banner and one quiet line. */
   | Readonly<{ kind: 'offline_empty' }>
+  /** Monitoring is Off by choice: nothing reads; what was read before stays, as of its time. */
+  | Readonly<{ kind: 'monitoring_off'; sample: MachineVitalsSampleV1 | null }>
   | Readonly<{
       kind: 'ready';
       sample: MachineVitalsSampleV1;
@@ -66,6 +69,8 @@ export function selectMachineVitalsOverviewView(
   input: Readonly<{
     online: boolean | null;
     published: MachinePublishedResourceSummaryV1 | null;
+    /** The machine's saved monitoring mode; null while its policy can't be read. */
+    monitoring?: 'off' | 'while_viewing' | 'always' | null;
     state: Readonly<{
       status: MachineResourceState['status'];
       snapshot: MachineVitalsSnapshotV1 | null;
@@ -75,6 +80,7 @@ export function selectMachineVitalsOverviewView(
   }>,
 ): MachineVitalsOverviewView {
   const { state, published } = input;
+  const observation = readMachineResourceObservation(state, published?.vitals ?? null);
   const sample = state.snapshot?.sample ?? null;
   // The last report stays while a machine is away; nothing is shown as zero (OS 3).
   if (input.online === false)
@@ -84,9 +90,11 @@ export function selectMachineVitalsOverviewView(
   if (input.online === null) return sample
     ? { kind: 'ready', sample, freshness: 'stale' }
     : { kind: 'unavailable', since: null, reason: 'request_failed' };
+  // Off is the person's choice, not a failure or an empty machine: say so before any read state.
+  if (input.monitoring === 'off') return { kind: 'monitoring_off', sample };
   if (state.status === 'not_reported') return { kind: 'older_happier' };
   // The daemon itself says its sampler is failing: the body is one state card that names it (OS 5).
-  if (published?.vitals.state === 'unavailable') {
+  if (published?.vitals.state === 'unavailable' && (published.vitals.reason === 'helper_missing' || observation.readerFailed)) {
     return {
       kind: 'unavailable',
       since: published.vitals.since,
@@ -107,7 +115,7 @@ export function selectMachineVitalsOverviewView(
     return {
       kind: 'ready',
       sample,
-      freshness: state.stale || state.status === 'slow' || state.status === 'error' ? 'stale' : 'live',
+      freshness: observation.freshness === 'live' ? 'live' : 'stale',
     };
   if (state.status === 'error')
     return { kind: 'unavailable', since: null, reason: 'request_failed', ...(state.errorCode ? { errorCode: state.errorCode } : {}) };
@@ -121,7 +129,7 @@ export function selectMachineVitalsOverviewView(
 
 // ── Bytes ────────────────────────────────────────────────────────────────────────────────────────────
 
-/** A byte figure split for the tile's big value and its quieter unit ("71" "GB"). */
+/** A byte figure split for the tile's big value and its quieter unit ("71" "GiB"). */
 export function machineBytesParts(bytes: number, kind: 'memory' | 'storage') {
   return formatHappierDataBytesParts(bytes, { kind });
 }
@@ -175,13 +183,13 @@ export function resolveMachineUptimeParts(
 }
 
 /** Exact CPU capacity used by accounting, including a container's fractional quota. */
-export function resolveMachineCpuCapacityCores(host: MachineVitalsHostFactsV1): number {
+export function resolveMachineCpuCapacityCores(host: Pick<MachineVitalsHostFactsV1, 'logicalCores' | 'effectiveCores'>): number {
   return host.effectiveCores !== undefined && host.effectiveCores > 0 ? host.effectiveCores : host.logicalCores;
 }
 
 /** Cores as the machine has them, rounded only for the displayed machine fact. */
 export function resolveMachineCoreCount(
-  host: MachineVitalsHostFactsV1,
+  host: Pick<MachineVitalsHostFactsV1, 'logicalCores' | 'effectiveCores'>,
 ): number {
   return Math.round(resolveMachineCpuCapacityCores(host) * 10) / 10;
 }
@@ -350,11 +358,250 @@ function maximum(values: readonly (number | null)[]): number | null {
 
 const NO_LIVE_TIMELINE_SAMPLES: readonly MachineVitalsSampleV1[] = [];
 
+type ProjectedHistoryPoints = Readonly<{
+  points: readonly MachineVitalsTimelinePoint[];
+  lastMeasuredT: number;
+}>;
+
+const projectedHistoryCache = new WeakMap<MachineVitalsHistoryV1, ProjectedHistoryPoints>();
+
+function isMeasuredTimelinePoint(point: MachineVitalsTimelinePoint): boolean {
+  return point.cpu !== null || point.usedBytes !== null || point.rxBps !== null || point.txBps !== null;
+}
+
+function projectHistoryPoints(
+  range: MachineVitalsRange,
+  history: MachineVitalsHistoryV1,
+): ProjectedHistoryPoints {
+  const cached = projectedHistoryCache.get(history);
+  if (cached) return cached;
+  const points: MachineVitalsTimelinePoint[] = [];
+  const anchorIndex = history.points.findIndex((point) => point !== null);
+  const anchor = anchorIndex >= 0 ? history.points[anchorIndex]! : null;
+  let previousT: number | null = null;
+  let previousIndex = -1;
+  let lastMeasuredT = -1;
+  history.points.forEach((record, index) => {
+    if (record === null) {
+      // An hour lists gaps in order without a time; ranges are evenly bucketed.
+      if (range === '1h') {
+        const nextIndex = history.points.findIndex((point, following) => following > index && point !== null);
+        const next = nextIndex >= 0 ? history.points[nextIndex]! : null;
+        if (previousT !== null) {
+          points.push(GAP(next
+            ? previousT + (next.t - previousT) * (index - previousIndex) / (nextIndex - previousIndex)
+            : previousT + (index - previousIndex) * history.bucketMs));
+        } else if (next) points.push(GAP(next.t - (nextIndex - index) * history.bucketMs));
+      } else if (anchor)
+        points.push(GAP(anchor.t + (index - anchorIndex) * history.bucketMs));
+      return;
+    }
+    // Stored minute records describe one measured minute. Projected live/range
+    // points carry their own coverage; an unobserved bucket span is never idle.
+    const rxMs = record.rxObservedMs ?? (range === '1h' ? MINUTE_MS : null);
+    const txMs = record.txObservedMs ?? (range === '1h' ? MINUTE_MS : null);
+    const point: MachineVitalsTimelinePoint = {
+      t: record.t,
+      cpu: record.cpu,
+      cpuMax: record.cpuMax,
+      usedBytes: record.mem,
+      usedBytesMax: record.memMax,
+      level: record.lvl,
+      rxBps: record.rx === null || rxMs === null ? null : record.rx * 1000 / rxMs,
+      txBps: record.tx === null || txMs === null ? null : record.tx * 1000 / txMs,
+    };
+    points.push(point);
+    if (point.cpu !== null || point.usedBytes !== null) lastMeasuredT = point.t;
+    previousT = record.t;
+    previousIndex = index;
+  });
+  const projected: ProjectedHistoryPoints = { points, lastMeasuredT };
+  projectedHistoryCache.set(history, projected);
+  return projected;
+}
+
+type FoldedMinuteSlice = Readonly<{
+  minuteKey: number;
+  firstT: number;
+  lastT: number;
+  raw: readonly MachineVitalsTimelinePoint[];
+  folded: readonly MachineVitalsTimelinePoint[];
+}>;
+
+type FoldedHistoricalCache = Readonly<{
+  range: '1h';
+  history: MachineVitalsHistoryV1 | null;
+  liveFrom: number;
+  lastMeasuredHistoryT: number;
+  lastHistoricalSampleT: number;
+  slices: readonly FoldedMinuteSlice[];
+}>;
+
+function foldMinuteGroup(
+  minuteKey: number,
+  group: readonly MachineVitalsTimelinePoint[],
+): readonly MachineVitalsTimelinePoint[] {
+  if (group.length <= 1) return group;
+  // Folding may reduce measured points, but must never erase a break in any metric's line.
+  const hasBreak = (key: 'cpu' | 'usedBytes' | 'rxBps' | 'txBps') =>
+    group.some(entry => entry[key] === null) && group.some(entry => entry[key] !== null);
+  if (hasBreak('cpu') || hasBreak('usedBytes') || hasBreak('rxBps') || hasBreak('txBps')) return group;
+  return [{
+    t: minuteKey,
+    cpu: mean(group.map((entry) => entry.cpu)),
+    cpuMax: maximum(group.map((entry) => entry.cpuMax)),
+    usedBytes: mean(group.map((entry) => entry.usedBytes)),
+    usedBytesMax: maximum(group.map((entry) => entry.usedBytesMax)),
+    level: group.reduce<MachineVitalsLevel>(
+      (worst, entry) =>
+        LEVEL_RANK[entry.level] > LEVEL_RANK[worst] ? entry.level : worst,
+      'not_reported',
+    ),
+    rxBps: mean(group.map((entry) => entry.rxBps)),
+    txBps: mean(group.map((entry) => entry.txBps)),
+  }];
+}
+
+function buildFoldedHistoricalSlices(
+  points: readonly MachineVitalsTimelinePoint[],
+  liveFrom: number,
+): readonly FoldedMinuteSlice[] {
+  const groups = new Map<number, MachineVitalsTimelinePoint[]>();
+  const order: number[] = [];
+  for (const point of points) {
+    if (point.t > liveFrom) continue;
+    const key = Math.ceil(point.t / MINUTE_MS) * MINUTE_MS;
+    let group = groups.get(key);
+    if (!group) {
+      group = [];
+      groups.set(key, group);
+      order.push(key);
+    }
+    group.push(point);
+  }
+  return order.map((minuteKey) => {
+    const raw = groups.get(minuteKey)!;
+    let firstT = raw[0]!.t;
+    let lastT = raw[0]!.t;
+    for (let i = 1; i < raw.length; i += 1) {
+      const t = raw[i]!.t;
+      if (t < firstT) firstT = t;
+      if (t > lastT) lastT = t;
+    }
+    return {
+      minuteKey,
+      firstT,
+      lastT,
+      raw,
+      folded: foldMinuteGroup(minuteKey, raw),
+    };
+  });
+}
+
+function resolveLiveTimelineEnd(
+  historyPoints: readonly MachineVitalsTimelinePoint[],
+  lastMeasuredHistoryT: number,
+  samples: readonly MachineVitalsSampleV1[],
+): number | null {
+  for (let i = samples.length - 1; i >= 0; i -= 1) {
+    const sample = samples[i]!;
+    if (sample.sampledAt <= lastMeasuredHistoryT) break;
+    const point = fromSample(sample);
+    if (isMeasuredTimelinePoint(point)) return point.t;
+  }
+  for (let i = historyPoints.length - 1; i >= 0; i -= 1) {
+    if (isMeasuredTimelinePoint(historyPoints[i]!)) return historyPoints[i]!.t;
+  }
+  return null;
+}
+
 /** Long ranges consume daemon buckets; only the hour consumes the changing live tail. */
 export function useMachineVitalsTimeline(input: Parameters<typeof buildMachineVitalsTimeline>[0]): MachineVitalsTimeline | null {
   const { range, history } = input;
   const samples = range === '1h' ? input.samples : NO_LIVE_TIMELINE_SAMPLES;
-  return useMemo(() => buildMachineVitalsTimeline({ range, history, samples }), [range, history, samples]);
+  const cacheRef = useRef<FoldedHistoricalCache | null>(null);
+  return useMemo(() => {
+    if (range !== '1h') {
+      cacheRef.current = null;
+      return buildMachineVitalsTimeline({ range, history, samples });
+    }
+    const matchingHistory = history && history.range === '1h' ? history : null;
+    const projected = matchingHistory ? projectHistoryPoints('1h', matchingHistory) : null;
+    const historyPoints = projected?.points ?? [];
+    const lastMeasuredHistoryT = projected?.lastMeasuredT ?? -1;
+    const end = resolveLiveTimelineEnd(historyPoints, lastMeasuredHistoryT, samples);
+    if (end === null) {
+      cacheRef.current = null;
+      return null;
+    }
+    const start = end - MACHINE_VITALS_RANGE_MS['1h'];
+    const liveFrom = Math.ceil(end / MINUTE_MS) * MINUTE_MS - MINUTE_MS;
+
+    // Find the last historical sample timestamp (<= liveFrom) so we detect if historical samples changed.
+    let lastHistoricalSampleT = -1;
+    let firstLiveSampleIndex = samples.length;
+    for (let i = samples.length - 1; i >= 0; i -= 1) {
+      if (samples[i]!.sampledAt > liveFrom) {
+        firstLiveSampleIndex = i;
+      } else {
+        lastHistoricalSampleT = samples[i]!.sampledAt;
+        break;
+      }
+    }
+
+    let cache = cacheRef.current;
+    if (
+      !cache
+      || cache.history !== matchingHistory
+      || cache.liveFrom !== liveFrom
+      || cache.lastMeasuredHistoryT !== lastMeasuredHistoryT
+      || cache.lastHistoricalSampleT !== lastHistoricalSampleT
+    ) {
+      const historicalPoints: MachineVitalsTimelinePoint[] = [];
+      for (const point of historyPoints) {
+        if (point.t <= liveFrom) historicalPoints.push(point);
+      }
+      for (let i = 0; i < firstLiveSampleIndex; i += 1) {
+        const sample = samples[i]!;
+        if (sample.sampledAt > lastMeasuredHistoryT) {
+          historicalPoints.push(fromSample(sample));
+        }
+      }
+      cache = {
+        range: '1h',
+        history: matchingHistory,
+        liveFrom,
+        lastMeasuredHistoryT,
+        lastHistoricalSampleT,
+        slices: buildFoldedHistoricalSlices(historicalPoints, liveFrom),
+      };
+      cacheRef.current = cache;
+    }
+
+    const result: MachineVitalsTimelinePoint[] = [];
+    for (const slice of cache.slices) {
+      if (slice.lastT <= start) continue;
+      if (slice.firstT <= start) {
+        const inWindow = slice.raw.filter((point) => point.t > start);
+        if (inWindow.length > 0) {
+          result.push(...foldMinuteGroup(slice.minuteKey, inWindow));
+        }
+      } else {
+        result.push(...slice.folded);
+      }
+    }
+    // Append any history points newer than liveFrom (if any), then the <= 30 live tail samples.
+    for (const point of historyPoints) {
+      if (point.t > liveFrom && point.t > start) result.push(point);
+    }
+    for (let i = firstLiveSampleIndex; i < samples.length; i += 1) {
+      const sample = samples[i]!;
+      if (sample.sampledAt > lastMeasuredHistoryT && sample.sampledAt > start) {
+        result.push(fromSample(sample));
+      }
+    }
+    return { start, end, points: result };
+  }, [range, history, samples]);
 }
 
 /**
@@ -374,55 +621,14 @@ export function buildMachineVitalsTimeline(
   const rangeMs = MACHINE_VITALS_RANGE_MS[input.range];
   const history =
     input.history && input.history.range === input.range ? input.history : null;
-  const points: MachineVitalsTimelinePoint[] = [];
-  if (history) {
-    const anchorIndex = history.points.findIndex((point) => point !== null);
-    const anchor = anchorIndex >= 0 ? history.points[anchorIndex]! : null;
-    let previousT: number | null = null;
-    let previousIndex = -1;
-    history.points.forEach((record, index) => {
-      if (record === null) {
-        // An hour lists gaps in order without a time; ranges are evenly bucketed.
-        if (input.range === '1h') {
-          const nextIndex = history.points.findIndex((point, following) => following > index && point !== null);
-          const next = nextIndex >= 0 ? history.points[nextIndex]! : null;
-          if (previousT !== null) {
-            points.push(GAP(next
-              ? previousT + (next.t - previousT) * (index - previousIndex) / (nextIndex - previousIndex)
-              : previousT + (index - previousIndex) * history.bucketMs));
-          } else if (next) points.push(GAP(next.t - (nextIndex - index) * history.bucketMs));
-        } else if (anchor)
-          points.push(GAP(anchor.t + (index - anchorIndex) * history.bucketMs));
-        return;
-      }
-      // Stored minute records describe one measured minute. Projected live/range
-      // points carry their own coverage; an unobserved bucket span is never idle.
-      const rxMs = record.rxObservedMs ?? (input.range === '1h' ? MINUTE_MS : null);
-      const txMs = record.txObservedMs ?? (input.range === '1h' ? MINUTE_MS : null);
-      points.push({
-        t: record.t,
-        cpu: record.cpu,
-        cpuMax: record.cpuMax,
-        usedBytes: record.mem,
-        usedBytesMax: record.memMax,
-        level: record.lvl,
-        rxBps: record.rx === null || rxMs === null ? null : record.rx * 1000 / rxMs,
-        txBps: record.tx === null || txMs === null ? null : record.tx * 1000 / txMs,
-      });
-      previousT = record.t;
-      previousIndex = index;
-    });
-  }
+  const projected = history ? projectHistoryPoints(input.range, history) : null;
+  const points: MachineVitalsTimelinePoint[] = projected ? [...projected.points] : [];
   if (input.range === '1h') {
-    let last = -1;
-    for (const point of points) if (point.cpu !== null || point.usedBytes !== null) last = point.t;
+    const last = projected?.lastMeasuredT ?? -1;
     for (const sample of input.samples)
       if (sample.sampledAt > last) points.push(fromSample(sample));
   }
-  const drawn = points.filter(
-    (point) =>
-      point.cpu !== null || point.usedBytes !== null || point.rxBps !== null || point.txBps !== null,
-  );
+  const drawn = points.filter(isMeasuredTimelinePoint);
   if (drawn.length === 0) return null;
   const end = drawn.at(-1)!.t;
   const start = end - rangeMs;
@@ -431,6 +637,40 @@ export function buildMachineVitalsTimeline(
     start,
     end,
     points: input.range === '1h' ? foldToMinutes(inRange, end) : inRange,
+  };
+}
+
+/**
+ * A service's CPU and memory over a range (service page), from the history's per-service points: drawn through the
+ * Machine's own timeline rules (gaps, buckets, range start). Null when the answer carries no point for this service.
+ * A service's CPU may exceed one core (100%); its network is the Machine's and is never drawn as the service's.
+ */
+export function buildMachineServiceTimeline(input: Readonly<{
+  range: MachineVitalsRange;
+  serviceId: string;
+  history: MachineVitalsHistoryV1 | null;
+}>): MachineVitalsTimeline | null {
+  const service = input.history?.service;
+  if (!input.history || !service || service.serviceId !== input.serviceId) return null;
+  return buildMachineVitalsTimeline({
+    range: input.range,
+    samples: NO_LIVE_TIMELINE_SAMPLES,
+    history: { ...input.history, points: service.points.map((point) => point && {
+      t: point.t, cpu: point.cpuPercent, cpuMax: point.cpuMaxPercent, mem: point.memoryBytes, memMax: point.memoryMaxBytes,
+      lvl: 'not_reported' as const, swp: null, rx: null, tx: null,
+    }) },
+  });
+}
+
+/** A service chart's scale: CPU at least one core (0–100 %) and up to the next round step above it; memory to its round step. */
+export function resolveMachineServiceUsageScales(timeline: MachineVitalsTimeline) {
+  const peak = (values: readonly (number | null)[]) => Math.max(0, ...values.map((value) => value ?? 0));
+  const cpuPeak = peak(timeline.points.flatMap((point) => [point.cpu, point.cpuMax]));
+  const cpuMax = cpuPeak <= 100 ? 100 : resolveRateCeiling(cpuPeak);
+  const memoryMax = resolveRateCeiling(peak(timeline.points.flatMap((point) => [point.usedBytes, point.usedBytesMax])));
+  return {
+    cpu: { domain: { min: 0, max: cpuMax }, ticks: [0, cpuMax / 2, cpuMax] as const },
+    memory: { domain: { min: 0, max: memoryMax }, ticks: [0, memoryMax / 2, memoryMax] as const },
   };
 }
 
@@ -456,26 +696,8 @@ function foldToMinutes(
   }
   return result.flatMap((point) => {
     if (point.t > liveFrom) return [point];
-    const group = groups.get(Math.ceil(point.t / MINUTE_MS) * MINUTE_MS)!;
-    if (group.length === 1) return [point];
-    // Folding may reduce measured points, but must never erase a break in any metric's line.
-    const hasBreak = (key: 'cpu' | 'usedBytes' | 'rxBps' | 'txBps') =>
-      group.some(entry => entry[key] === null) && group.some(entry => entry[key] !== null);
-    if (hasBreak('cpu') || hasBreak('usedBytes') || hasBreak('rxBps') || hasBreak('txBps')) return group;
-    return [{
-      t: Math.ceil(point.t / MINUTE_MS) * MINUTE_MS,
-      cpu: mean(group.map((entry) => entry.cpu)),
-      cpuMax: maximum(group.map((entry) => entry.cpuMax)),
-      usedBytes: mean(group.map((entry) => entry.usedBytes)),
-      usedBytesMax: maximum(group.map((entry) => entry.usedBytesMax)),
-      level: group.reduce<MachineVitalsLevel>(
-        (worst, entry) =>
-          LEVEL_RANK[entry.level] > LEVEL_RANK[worst] ? entry.level : worst,
-        'not_reported',
-      ),
-      rxBps: mean(group.map((entry) => entry.rxBps)),
-      txBps: mean(group.map((entry) => entry.txBps)),
-    }];
+    const key = Math.ceil(point.t / MINUTE_MS) * MINUTE_MS;
+    return foldMinuteGroup(key, groups.get(key)!);
   });
 }
 
@@ -557,18 +779,49 @@ export function selectMachineVitalsExtras(
   latest: MachineVitalsSampleV1,
   samples: readonly MachineVitalsSampleV1[],
 ): MachineVitalsExtras {
-  const recent = [latest, ...[...samples].reverse()].filter(
-    (sample) => latest.sampledAt - sample.sampledAt <= EXTRAS_HELD_MS,
-  );
-  const pick = <K extends keyof MachineVitalsExtras>(
-    key: K,
-  ): MachineVitalsExtras[K] =>
-    recent.find((sample) => sample[key] !== undefined)?.[key];
-  return {
-    gpu: pick('gpu'),
-    battery: pick('battery'),
-    thermal: pick('thermal'),
-    sharedMemory: pick('sharedMemory'),
-    limits: pick('limits'),
-  };
+  let gpu = latest.gpu;
+  let battery = latest.battery;
+  let thermal = latest.thermal;
+  let sharedMemory = latest.sharedMemory;
+  let limits = latest.limits;
+  const n = samples.length;
+  if (
+    n > 0 &&
+    (gpu === undefined ||
+      battery === undefined ||
+      thermal === undefined ||
+      sharedMemory === undefined ||
+      limits === undefined)
+  ) {
+    const cutoff = latest.sampledAt - EXTRAS_HELD_MS;
+    // Live vitals buffers are chronological; break early once older than the 30s window.
+    const isChronological =
+      n === 1 || samples[0]!.sampledAt <= samples[n - 1]!.sampledAt;
+    for (let index = n - 1; index >= 0; index--) {
+      const sample = samples[index]!;
+      if (sample.sampledAt < cutoff) {
+        if (isChronological) break;
+        continue;
+      }
+      if (gpu === undefined && sample.gpu !== undefined) gpu = sample.gpu;
+      if (battery === undefined && sample.battery !== undefined)
+        battery = sample.battery;
+      if (thermal === undefined && sample.thermal !== undefined)
+        thermal = sample.thermal;
+      if (sharedMemory === undefined && sample.sharedMemory !== undefined)
+        sharedMemory = sample.sharedMemory;
+      if (limits === undefined && sample.limits !== undefined)
+        limits = sample.limits;
+      if (
+        gpu !== undefined &&
+        battery !== undefined &&
+        thermal !== undefined &&
+        sharedMemory !== undefined &&
+        limits !== undefined
+      ) {
+        break;
+      }
+    }
+  }
+  return { gpu, battery, thermal, sharedMemory, limits };
 }

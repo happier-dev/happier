@@ -1,6 +1,8 @@
 import * as React from 'react';
-import { Platform, Pressable, View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { Platform, View } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { useSharedValue } from 'react-native-reanimated';
+import { GaugeRing } from '@/components/instrument/gauge/GaugeRing';
 
 import { SessionUsagePopoverContent } from '@/components/navigation/shell/sidebarFooter/SessionUsagePopoverContent';
 import { RAIL_POPOVER_WIDE_WIDTH_PX } from '@/components/navigation/shell/sidebarFooter/sidebarFooterLayout';
@@ -13,7 +15,8 @@ import { t } from '@/text';
 
 import { AgentInputContentPopover } from '../components/AgentInputContentPopover';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
-import { instrumentStripStyles } from './instrumentStripStyles';
+import { instrumentStripStyles, useInstrumentStripHitReach } from './instrumentStripStyles';
+import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 /**
  * Plan/quota usage instrument: the ring is the session's tightest limit (the canonical System-B quota
@@ -22,7 +25,8 @@ import { instrumentStripStyles } from './instrumentStripStyles';
  */
 
 export type QuotaRingInstrumentProps = Readonly<{
-    viewModel: ConnectedServiceQuotaGaugeViewModel;
+    viewModel: ConnectedServiceQuotaGaugeViewModel | null;
+    onRetry?: (() => void) | null;
     /** The session's metadata and agent: the popover reads which account the session signs in with. */
     metadata?: Metadata | null;
     agentId?: string | null;
@@ -45,12 +49,13 @@ function mapQuotaToneToTokenTone(tone: ConnectedServiceQuotaGaugeViewModel['tone
 export const QuotaRingInstrument = React.memo(function QuotaRingInstrument(props: QuotaRingInstrumentProps) {
     const styles = quotaStyles;
     const anchorRef = React.useRef(null);
+    const hitReach = useInstrumentStripHitReach();
     // Resting the pointer on the ring previews the popover (web); a press pins it (the shared hover owner).
-    const { mode, toggle, close, hoverProps } = useHoverPreviewPopover({ enabled: Platform.OS === 'web' });
+    const { mode, toggle, close, hoverProps, popoverLayer } = useHoverPreviewPopover({ enabled: Platform.OS === 'web' });
 
     const { viewModel } = props;
     // Each globally selected window reports the percentage left.
-    const rings = viewModel.usageRings.length > 0
+    const rings = !viewModel ? [] : viewModel.usageRings.length > 0
         ? viewModel.usageRings
         : [{
             meterId: viewModel.effectiveMeter.meterId,
@@ -61,62 +66,64 @@ export const QuotaRingInstrument = React.memo(function QuotaRingInstrument(props
             tone: viewModel.tone,
         }];
     // One ring reads as before; extra rings are named so each one can be told apart.
-    const ringAccessibilityValues = rings.length === 1
+    const ringAccessibilityValues = rings.length === 1 && viewModel
         ? [viewModel.badgeLabel]
         : rings.map((ring) => `${ring.label} ${ring.valueLabel}`);
     const accessibilityLabel = t('agentInput.providerUsage.accessibilityLabel', {
-        value: ringAccessibilityValues.join(', '),
+        value: viewModel ? ringAccessibilityValues.join(', ') : t('usage.board.page.readFailedTitle'),
     });
-    const providerCaption = viewModel.scopePrefix ?? viewModel.providerDisplayName;
+    const providerCaption = viewModel?.scopePrefix ?? viewModel?.providerDisplayName;
     // Each ring says what is left beside it ("9% left"), at every width: a bare number inside the ring
     // next to the context gauge reads as another percentage used. A compact strip drops only the caption.
 
     return (
         <>
             <View ref={anchorRef} style={styles.trigger} {...hoverProps}>
-                <Pressable
+                <HappierPressable
                     testID={props.testID ?? 'session-instrument-quota-ring'}
                     accessibilityRole="button"
                     accessibilityLabel={accessibilityLabel}
                     onPress={() => toggle()}
-                    hitSlop={12}
+                    hitReach={hitReach}
                     style={({ pressed }) => (pressed ? styles.triggerPressed : null)}
                 >
-                    <View style={styles.rings}>
-                        {rings.map((ring, index) => {
-                            const testIDSuffix = index === 0 ? '' : `:${ring.meterId}`;
-                            return (
-                                <View key={ring.meterId} style={styles.ring}>
-                                    {props.showLabels === true || rings.length > 1 ? (
+                    {viewModel ? (
+                        <View style={styles.rings}>
+                            {rings.map((ring, index) => {
+                                const testIDSuffix = index === 0 ? '' : `:${ring.meterId}`;
+                                return (
+                                    <View key={ring.meterId} style={styles.ring}>
+                                        {props.showLabels === true || rings.length > 1 ? (
+                                            <Text
+                                                testID={`session-instrument-quota-meter-label${testIDSuffix}`}
+                                                style={instrumentStripStyles.instrumentLabelText}
+                                                numberOfLines={1}
+                                            >
+                                                {ring.label}
+                                            </Text>
+                                        ) : null}
+                                        <TokenUsageRing
+                                            used={ring.usedPct}
+                                            limit={100}
+                                            label={rings.length === 1 ? accessibilityLabel : ringAccessibilityValues[index]!}
+                                            tone={mapQuotaToneToTokenTone(ring.tone)}
+                                            size={16}
+                                            strokeWidth={2}
+                                            ringTestID={`session-instrument-quota-ring-arc${testIDSuffix}`}
+                                        />
                                         <Text
-                                            testID={`session-instrument-quota-meter-label${testIDSuffix}`}
-                                            style={instrumentStripStyles.instrumentLabelText}
+                                            testID={`session-instrument-quota-ring-value${testIDSuffix}`}
+                                            style={instrumentStripStyles.instrumentValueText}
                                             numberOfLines={1}
                                         >
-                                            {ring.label}
+                                            {ring.valueLabel}
                                         </Text>
-                                    ) : null}
-                                    <TokenUsageRing
-                                        used={ring.usedPct}
-                                        limit={100}
-                                        label={rings.length === 1 ? accessibilityLabel : ringAccessibilityValues[index]!}
-                                        tone={mapQuotaToneToTokenTone(ring.tone)}
-                                        size={16}
-                                        strokeWidth={2}
-                                        ringTestID={`session-instrument-quota-ring-arc${testIDSuffix}`}
-                                    />
-                                    <Text
-                                        testID={`session-instrument-quota-ring-value${testIDSuffix}`}
-                                        style={instrumentStripStyles.instrumentValueText}
-                                        numberOfLines={1}
-                                    >
-                                        {ring.valueLabel}
-                                    </Text>
-                                </View>
-                            );
-                        })}
-                    </View>
-                </Pressable>
+                                    </View>
+                                );
+                            })}
+                        </View>
+                    ) : <UnknownQuotaRing />}
+                </HappierPressable>
                 {props.showProviderGlyph && providerCaption ? (
                     <Text style={styles.providerCaption} numberOfLines={1}>
                         {providerCaption}
@@ -128,6 +135,7 @@ export const QuotaRingInstrument = React.memo(function QuotaRingInstrument(props
                 open={mode !== 'closed'}
                 autoFocusOnOpen={mode === 'open'}
                 hoverProps={hoverProps}
+                layer={popoverLayer}
                 anchorRef={anchorRef}
                 onRequestClose={close}
                 maxWidthCap={RAIL_POPOVER_WIDE_WIDTH_PX}
@@ -138,6 +146,7 @@ export const QuotaRingInstrument = React.memo(function QuotaRingInstrument(props
                         metadata={props.metadata ?? null}
                         agentId={props.agentId ?? null}
                         viewModel={viewModel}
+                        quotaReadFailure={viewModel ? undefined : { onRetry: props.onRetry }}
                         onUseReset={props.onRecoveryCreditPress}
                         resetPending={props.recoveryCreditPending}
                     />
@@ -146,6 +155,23 @@ export const QuotaRingInstrument = React.memo(function QuotaRingInstrument(props
         </>
     );
 });
+
+/** The failed first read keeps its quiet track and dot inside the shared quota control. */
+function UnknownQuotaRing() {
+    const { theme } = useUnistyles();
+    const fillPct = useSharedValue(0);
+    const strokeColor = useSharedValue(theme.colors.text.tertiary);
+    return (
+        <View style={quotaStyles.ring}>
+            <GaugeRing fillPct={fillPct} strokeColor={strokeColor} size={16} trackColor={theme.colors.border.default}
+                stale staleDotColor={theme.colors.text.tertiary} testID="session-instrument-quota-ring-arc" />
+            <Text testID="session-instrument-quota-ring-value" style={[instrumentStripStyles.instrumentValueText, { color: theme.colors.text.tertiary }]}
+                numberOfLines={1}>
+                {t('usage.board.page.readFailedTitle')}
+            </Text>
+        </View>
+    );
+}
 
 const quotaStyles = StyleSheet.create((theme) => ({
     trigger: {

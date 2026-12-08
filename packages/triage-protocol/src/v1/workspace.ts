@@ -1,9 +1,15 @@
+import { defineTriageStringUnionV1 } from './strings.js';
+import { triageListSourceSchemasV1 } from './listSourceSchemaInstances.js';
+import { TriageSourceFailureV1Schema } from './diagnostics.js';
+import { ScmComparisonSourceProtocolSchema } from '@happier-dev/plugin-sdk/scm';
 import {
     defineProtocolLiteral,
     defineProtocolJsonValue,
     defineProtocolNumber,
     defineProtocolObject,
     defineProtocolUnion,
+    type ProtocolComposableSchema,
+    type ProtocolSchemaOutput,
 } from '@happier-dev/plugin-sdk/protocol';
 
 import {
@@ -48,16 +54,8 @@ export type TriageSelectedWorkspaceScopeV1 = ReturnType<
  * snapshot carries this exact three-field projection and preparation combines
  * it with the target stamp below.
  */
-const triagePullRequestReviewRevisionFieldsV1 = {
-    baseSha: TriageIdentifierV1ProtocolSchema,
-    headSha: TriageIdentifierV1ProtocolSchema,
-    nativeRevision: TriageIdentifierV1ProtocolSchema,
-} as const;
-
-export const TriagePullRequestReviewRevisionV1Schema = defineProtocolObject(
-    triagePullRequestReviewRevisionFieldsV1,
-    { policy: 'closed' },
-);
+const { triagePullRequestReviewRevisionFieldsV1 } = triageListSourceSchemasV1;
+export const { TriagePullRequestReviewRevisionV1Schema } = triageListSourceSchemasV1;
 export type TriagePullRequestReviewRevisionV1 = ReturnType<
     typeof TriagePullRequestReviewRevisionV1Schema.parse
 >;
@@ -97,16 +95,20 @@ export const TriageReviewWorkspaceCurrentnessV1Schema = defineProtocolUnion([
         kind: defineProtocolLiteral('preservedStale'),
         resolvedHeadSha: TriageIdentifierV1ProtocolSchema,
         observedHeadSha: TriageIdentifierV1ProtocolSchema,
-        reason: defineProtocolUnion([
-            defineProtocolLiteral(TRIAGE_REVIEW_WORKSPACE_STALE_REASONS_V1[0]),
-            defineProtocolLiteral(TRIAGE_REVIEW_WORKSPACE_STALE_REASONS_V1[1]),
-            defineProtocolLiteral(TRIAGE_REVIEW_WORKSPACE_STALE_REASONS_V1[2]),
-        ]),
+        reason: defineTriageStringUnionV1(TRIAGE_REVIEW_WORKSPACE_STALE_REASONS_V1),
     }, { policy: 'closed' }),
 ]);
 export type TriageReviewWorkspaceCurrentnessV1 = ReturnType<
     typeof TriageReviewWorkspaceCurrentnessV1Schema.parse
 >;
+
+/** Provider-owned occurrence identity and routing; saved source and workspace choices remain separate. */
+export const TriagePullRequestReviewTargetV1Schema = defineProtocolObject({
+    entryRef: TriageEntryRefV1Schema,
+    lastKnownLocator: TriageEntryLocatorV1Schema,
+    comparisonSource: ScmComparisonSourceProtocolSchema,
+}, { policy: 'closed' });
+export type TriagePullRequestReviewTargetV1 = ReturnType<typeof TriagePullRequestReviewTargetV1Schema.parse>;
 
 /**
  * The optional source-owned preparation request. An omitted `workspace` means no
@@ -176,47 +178,46 @@ export function projectTriagePrepareReviewWorkspaceInputV1(input: Readonly<{
  * authority; `repositoryPath` is the prepared local result and `branch` is
  * display/workspace data that Triage never normalizes (`CONTRACT.md` §5.3).
  */
+const preparedReviewWorkspace = defineProtocolObject({
+    kind: defineProtocolLiteral('prepared'),
+    repositoryPath: TriageLocationV1ProtocolSchema,
+    branch: TriageTextV1ProtocolSchema,
+    created: defineProtocolUnion([
+        defineProtocolLiteral(true),
+        defineProtocolLiteral(false),
+    ]),
+    currentness: TriageReviewWorkspaceCurrentnessV1Schema,
+    /**
+     * An opaque transport of the canonical SCM pull-request
+     * reference. Its parser stays at the SCM/Reviews producer: Triage and
+     * sources must not grow a second `ScmPullRequestReference` grammar.
+     */
+    pullRequest: defineProtocolJsonValue(),
+}, { policy: 'closed' });
+export interface TriagePreparedReviewWorkspaceV1 extends ProtocolSchemaOutput<typeof preparedReviewWorkspace> {}
+const preparedReviewWorkspaceSchema: ProtocolComposableSchema<TriagePreparedReviewWorkspaceV1> = preparedReviewWorkspace;
+
 export const TriagePrepareReviewWorkspaceResultV1Schema = defineProtocolUnion([
-    defineProtocolObject({
-        kind: defineProtocolLiteral('prepared'),
-        repositoryPath: TriageLocationV1ProtocolSchema,
-        branch: TriageTextV1ProtocolSchema,
-        created: defineProtocolUnion([
-            defineProtocolLiteral(true),
-            defineProtocolLiteral(false),
-        ]),
-        currentness: TriageReviewWorkspaceCurrentnessV1Schema,
-        /**
-         * A bounded opaque transport of the canonical SCM pull-request
-         * reference. Its parser stays at the SCM/Reviews producer: Triage and
-         * sources must not grow a second `ScmPullRequestReference` grammar.
-         */
-        pullRequest: defineProtocolJsonValue({ maxSerializedUtf8Bytes: 512 }),
-    }, { policy: 'closed' }),
+    preparedReviewWorkspaceSchema,
     defineProtocolObject({
         kind: defineProtocolLiteral('workspaceRequired'),
     }, { policy: 'closed' }),
     defineProtocolObject({
         kind: defineProtocolLiteral('workspaceMismatch'),
+        failure: TriageSourceFailureV1Schema.optional(),
     }, { policy: 'closed' }),
     defineProtocolObject({
         kind: defineProtocolLiteral('unsupported'),
     }, { policy: 'closed' }),
     defineProtocolObject({
         kind: defineProtocolLiteral('unavailable'),
-        reason: defineProtocolUnion([
-            defineProtocolLiteral(TRIAGE_REVIEW_WORKSPACE_UNAVAILABLE_REASONS_V1[0]),
-            defineProtocolLiteral(TRIAGE_REVIEW_WORKSPACE_UNAVAILABLE_REASONS_V1[1]),
-            defineProtocolLiteral(TRIAGE_REVIEW_WORKSPACE_UNAVAILABLE_REASONS_V1[2]),
-        ]),
+        failure: TriageSourceFailureV1Schema.optional(),
+        reason: defineTriageStringUnionV1(TRIAGE_REVIEW_WORKSPACE_UNAVAILABLE_REASONS_V1),
     }, { policy: 'closed' }),
     defineProtocolObject({
         kind: defineProtocolLiteral('refused'),
-        reason: defineProtocolUnion([
-            defineProtocolLiteral(TRIAGE_REVIEW_WORKSPACE_REFUSED_REASONS_V1[0]),
-            defineProtocolLiteral(TRIAGE_REVIEW_WORKSPACE_REFUSED_REASONS_V1[1]),
-            defineProtocolLiteral(TRIAGE_REVIEW_WORKSPACE_REFUSED_REASONS_V1[2]),
-        ]),
+        failure: TriageSourceFailureV1Schema.optional(),
+        reason: defineTriageStringUnionV1(TRIAGE_REVIEW_WORKSPACE_REFUSED_REASONS_V1),
     }, { policy: 'closed' }),
 ]);
 export type TriagePrepareReviewWorkspaceResultV1 = ReturnType<
@@ -224,21 +225,31 @@ export type TriagePrepareReviewWorkspaceResultV1 = ReturnType<
 >;
 
 /**
- * Final source-owned verification of an already prepared review workspace.
+ * Final source-owned verification of a prepared workspace or accepted checkout.
  * It repeats the exact selected source, provider revision and saved-workspace
- * scope, while `prepared` carries only the source's own prior materialization
- * result. Triage cannot substitute a path or provider reference from another
- * source.
+ * scope. A prior preparation carries its opaque provider reference; an accepted
+ * checkout carries only its path and obtains that reference from the source's
+ * authoritative reread. Both require canonical native checkout verification.
  */
+const priorPreparation = defineProtocolObject({
+    repositoryPath: TriageLocationV1ProtocolSchema,
+    pullRequest: defineProtocolJsonValue(),
+}, { policy: 'closed' });
+export interface TriagePriorReviewWorkspacePreparationV1 extends ProtocolSchemaOutput<typeof priorPreparation> {}
+const priorPreparationSchema: ProtocolComposableSchema<TriagePriorReviewWorkspacePreparationV1> = priorPreparation;
+
 const triageVerifyReviewWorkspaceInputFieldsV1 = {
     entryRef: TriageEntryRefV1Schema,
     lastKnownLocator: TriageEntryLocatorV1Schema,
     observed: TriageReviewWorkspaceObservedRevisionV1Schema,
     workspace: TriageSelectedWorkspaceScopeV1Schema,
-    prepared: defineProtocolObject({
-        repositoryPath: TriageLocationV1ProtocolSchema,
-        pullRequest: defineProtocolJsonValue({ maxSerializedUtf8Bytes: 512 }),
-    }, { policy: 'closed' }),
+    prepared: defineProtocolUnion([
+        priorPreparationSchema,
+        defineProtocolObject({
+            kind: defineProtocolLiteral('acceptedCheckout'),
+            repositoryPath: TriageLocationV1ProtocolSchema,
+        }, { policy: 'closed' }),
+    ]),
 } as const;
 export const TriageVerifyReviewWorkspaceInputV1Schema = defineProtocolObject({
     v: defineProtocolLiteral(1),
@@ -264,29 +275,28 @@ export type TriageVerifyReviewWorkspaceInputV1 = ReturnType<
  * No failing arm returns a replacement path or silently refreshes the user's
  * selection.
  */
+const verifiedReviewWorkspace = defineProtocolObject({
+    kind: defineProtocolLiteral('verified'),
+    pullRequest: defineProtocolJsonValue(),
+}, { policy: 'closed' });
+export interface TriageVerifiedReviewWorkspaceV1 extends ProtocolSchemaOutput<typeof verifiedReviewWorkspace> {}
+const verifiedReviewWorkspaceSchema: ProtocolComposableSchema<TriageVerifiedReviewWorkspaceV1> = verifiedReviewWorkspace;
+
 export const TriageVerifyReviewWorkspaceResultV1Schema = defineProtocolUnion([
-    defineProtocolObject({
-        kind: defineProtocolLiteral('verified'),
-        pullRequest: defineProtocolJsonValue({ maxSerializedUtf8Bytes: 512 }),
-    }, { policy: 'closed' }),
+    verifiedReviewWorkspaceSchema,
     defineProtocolObject({
         kind: defineProtocolLiteral('workspaceMismatch'),
+        failure: TriageSourceFailureV1Schema.optional(),
     }, { policy: 'closed' }),
     defineProtocolObject({
         kind: defineProtocolLiteral('unavailable'),
-        reason: defineProtocolUnion([
-            defineProtocolLiteral(TRIAGE_REVIEW_WORKSPACE_UNAVAILABLE_REASONS_V1[0]),
-            defineProtocolLiteral(TRIAGE_REVIEW_WORKSPACE_UNAVAILABLE_REASONS_V1[1]),
-            defineProtocolLiteral(TRIAGE_REVIEW_WORKSPACE_UNAVAILABLE_REASONS_V1[2]),
-        ]),
+        failure: TriageSourceFailureV1Schema.optional(),
+        reason: defineTriageStringUnionV1(TRIAGE_REVIEW_WORKSPACE_UNAVAILABLE_REASONS_V1),
     }, { policy: 'closed' }),
     defineProtocolObject({
         kind: defineProtocolLiteral('refused'),
-        reason: defineProtocolUnion([
-            defineProtocolLiteral(TRIAGE_REVIEW_WORKSPACE_REFUSED_REASONS_V1[0]),
-            defineProtocolLiteral(TRIAGE_REVIEW_WORKSPACE_REFUSED_REASONS_V1[1]),
-            defineProtocolLiteral(TRIAGE_REVIEW_WORKSPACE_REFUSED_REASONS_V1[2]),
-        ]),
+        failure: TriageSourceFailureV1Schema.optional(),
+        reason: defineTriageStringUnionV1(TRIAGE_REVIEW_WORKSPACE_REFUSED_REASONS_V1),
     }, { policy: 'closed' }),
 ]);
 export type TriageVerifyReviewWorkspaceResultV1 = ReturnType<

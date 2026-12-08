@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
 import type { MachineAgent, MachineAgentSignInSession } from '@/agents/machineAgents/machineAgentTypes';
+import { formatMachineAgentStatus } from './machineAgentCopy';
+import { projectMachineAgent } from '@/agents/machineAgents/machineAgentModel';
+import { MachineAgentInventoryItemSchema } from '@happier-dev/protocol/capabilities';
+import { t } from '@/text';
+import { resolveMachineAgentState, isMachineAgentReady } from '@/agents/machineAgents/resolveMachineAgentState';
 
 import {
     isMachineAgentUnchecked,
@@ -36,6 +41,60 @@ function agent(overrides: Partial<MachineAgent> = {}): MachineAgent {
 }
 
 describe('machine agent presentation', () => {
+    it('distinguishes a known installation with unknown sign-in from a failed Machine check', () => {
+        // Recorded QA Machine result: installed Droid 1.7.1, unknown native auth, no unavailable result.
+        const facts = MachineAgentInventoryItemSchema.parse({ agentId: 'droid', title: 'Factory Droid',
+            installed: true, version: '1.7.1', latestVersion: null, update: { supported: false, command: null },
+            signIn: { status: 'unknown', loginSupport: 'login_terminal' }, platform: { supported: true },
+            install: { available: true, mode: 'vendor_recipe', sizeBytes: null, guideUrl: null }, dependencies: [] });
+        const project = (installed: boolean) => projectMachineAgent({ agentId: facts.agentId, title: facts.title,
+            facts: { ...facts, installed }, checking: false, stale: false, connectedServices: [], job: null });
+        const installed = project(true);
+        expect(installed.state).toBe('unknown');
+        expect(isMachineAgentReady(installed)).toBe(false);
+        expect(installed.version).toBe('1.7.1');
+        expect(resolveMachineAgentStatus(installed)).toEqual({ kind: 'signInUnknown', tone: 'quiet' });
+        expect(formatMachineAgentStatus(resolveMachineAgentStatus(installed))).toBe(t('machineAgents.signInUnknown'));
+        expect(resolveMachineAgentRowAction(installed)).toBeNull();
+        expect(resolveMachineAgentStatus(project(false))).toMatchObject({ kind: 'notInstalled' });
+        expect(resolveMachineAgentStatus({ ...installed, stale: true, staleReason: 'error',
+            unavailableReason: { reason: 'probe_failed', errorCode: 'cli-detection-failed' } })).toMatchObject({ kind: 'unavailable' });
+    });
+
+    it('does not offer setup from retained Agent facts while its Machine is offline', () => {
+        const missing = agent({ stale: true, staleReason: 'offline' });
+        const signedOut = agent({ installed: true, state: 'needsSignIn', stale: true, staleReason: 'offline' });
+        expect(resolveMachineAgentPickerPlacement(missing)).toMatchObject({ opensSetup: false });
+        expect(resolveMachineAgentPickerPlacement(signedOut)).toMatchObject({ opensSetup: false });
+        expect(resolveMachineAgentPickerPlacement({ ...missing, stale: false })).toMatchObject({ opensSetup: true });
+    });
+    it('keeps a runnable installed Agent selectable while its optional update is pending or failed', () => {
+        const installed = agent({ installed: true, version: '1.0.0', latestVersion: '2.0.0',
+            update: { supported: true, command: null },
+            signIn: { status: 'signedIn', via: { kind: 'native', accountLabel: null }, nativeLogin: 'terminal', connectedServices: [] } });
+        for (const outcome of [null, { kind: 'failed', code: 'download_failed', stepId: 'download', message: 'Update failed' }] as const) {
+            const job: NonNullable<MachineAgent['job']> = { jobId: 'optional-update', intent: 'update',
+                startedAtMs: 1, steps: [], logLine: null, outcome };
+            const row = { ...installed, job, state: resolveMachineAgentState({ ...installed, job }) };
+            expect(row.state).toBe('updateAvailable');
+            expect(isMachineAgentReady(row)).toBe(true);
+            expect(resolveAgentSessionStartBlock(row)).toBeNull();
+            expect(resolveMachineAgentPickerPlacement(row)).toMatchObject({ group: 'onMachine', opensSetup: false });
+            // The existing job presentation still makes the optional update outcome visible.
+            expect(resolveMachineAgentStatus(row).kind).toBe(outcome === null ? 'installing' : 'failed');
+        }
+    });
+    it('keeps transport diagnostics out of the shared status copy used by the composer and Machine rows', () => {
+        expect(formatMachineAgentStatus({ kind: 'unavailable', tone: 'quiet',
+            reason: { reason: 'probe_failed', errorCode: 'transport-error' } })).toBe(t('machineAgents.unknown'));
+    });
+    it('preserves the inventory-owned classified failure in its status instead of presenting unknown', () => {
+        const row = agent({ installed: true, state: 'unknown', stale: true, staleReason: 'error',
+            unavailableReason: { reason: 'probe_failed', errorCode: 'RPC_FORBIDDEN' } });
+        expect(resolveMachineAgentStatus(row)).toEqual({ kind: 'unavailable', tone: 'quiet',
+            reason: { reason: 'probe_failed', errorCode: 'RPC_FORBIDDEN' } });
+    });
+
     it('tells an agent nobody asked about yet from a check in progress or a failed one', () => {
         expect(isMachineAgentUnchecked(null, 'idle')).toBe(true);
         expect(isMachineAgentUnchecked(null, 'loading')).toBe(false);
@@ -143,7 +202,7 @@ describe('machine agent presentation', () => {
 
     it('shows last-known facts for an offline machine and offers no action', () => {
         const offline = agent({
-            agentId: 'claude', title: 'Claude Code', state: 'ready', installed: true, version: '2.1.278', stale: true,
+            agentId: 'claude', title: 'Claude Code', state: 'ready', installed: true, version: '2.1.278', stale: true, staleReason: 'offline',
             signIn: { status: 'signedIn', via: { kind: 'native', accountLabel: null }, nativeLogin: 'terminal', connectedServices: [] },
         });
         expect(resolveMachineAgentRowAction(offline, idleSession)).toBeNull();
@@ -161,7 +220,7 @@ describe('machine agent presentation', () => {
         expect(resolveMachineAgentPickerPlacement(null, idleSession)).toEqual({ group: 'onMachine', marker: 'none', opensSetup: false });
     });
 
-    it('lists installed agents first and never offers what cannot run here, keeping a just-installed agent where its form opened', () => {
+    it('lists installed agents first and never offers what cannot run here, keeping a just-installed agent where its open form is', () => {
         const installed = agent({ agentId: 'claude', state: 'ready', installed: true, version: '2', signIn: { status: 'signedIn', via: { kind: 'native', accountLabel: null }, nativeLogin: 'terminal', connectedServices: [] } });
         const missing = agent({ agentId: 'gemini' });
         const unsupported = agent({ agentId: 'kimi', state: 'unsupported', platform: { supported: false, reason: 'os' } });
@@ -169,9 +228,14 @@ describe('machine agent presentation', () => {
             agentId: 'antigravity', state: 'needsSignIn', installed: true, version: '1.1.1',
             job: { jobId: 'j', intent: 'install', startedAtMs: 0, logLine: null, steps: [], outcome: { kind: 'succeeded', version: '1.1.1' } },
         });
-        const split = splitMachineAgents([installed, missing, unsupported, justInstalled]);
+        const split = splitMachineAgents([installed, missing, unsupported, justInstalled], (entry) => entry === justInstalled);
         expect(split.installed.map((entry) => entry.agentId)).toEqual(['claude']);
         expect(split.available.map((entry) => entry.agentId)).toEqual(['gemini', 'antigravity']);
+        expect(split.anyInstalled).toBe(true);
+        // Once its form closes, the agent is listed with what is installed (R88).
+        const closed = splitMachineAgents([missing, justInstalled], () => false);
+        expect(closed.installed.map((entry) => entry.agentId)).toEqual(['antigravity']);
+        expect(closed.available.map((entry) => entry.agentId)).toEqual(['gemini']);
     });
 
     it('blocks starting a session with an agent that is not on the machine or signed out, never on missing facts', () => {

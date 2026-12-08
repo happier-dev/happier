@@ -1,7 +1,7 @@
 import { createContext, useContext, useMemo, type Context, type ReactNode } from 'react';
 import type { PluginUiThemeV1 } from '@happier-dev/plugin-sdk/ui';
 
-import { resolveHappierSkeletonInk } from './skeletonInk.js';
+import { resolveHappierUiPalette } from './hostedRealmPalette.js';
 
 import type {
   HappierUiAccessibility,
@@ -87,6 +87,12 @@ export type HappierUiPlatformProviderProps = Readonly<{
   children?: ReactNode;
 }>;
 
+/** Supply a prepared theme without subscribing the host root to unrelated capabilities. */
+export type HappierUiThemeProviderProps = Readonly<{
+  theme: PluginUiThemeV1;
+  children?: ReactNode;
+}>;
+
 function requireEnvironmentCapability<T>(value: T | null, capability: string): T {
   if (value === null) {
     throw new Error(
@@ -120,19 +126,37 @@ export function resolveHappierUiPresentationTheme(
   });
 }
 
-export function HappierUiPlatformProvider({
-  platform,
-  children,
-}: HappierUiPlatformProviderProps) {
+/**
+ * Host-private presentation projection for the application root: whether anyone
+ * can see the host at all (a hidden window, a background tab). Not part of the
+ * author ABI; mounted surfaces narrow it further through their own environment.
+ */
+type HappierUiPlatformProviderInternalProps = HappierUiPlatformProviderProps & Readonly<{
+  presentationActive?: boolean;
+}>;
+
+export function HappierUiPlatformProvider(props: HappierUiPlatformProviderProps) {
+  const { platform, children } = props;
+  const { presentationActive = true } = props as HappierUiPlatformProviderInternalProps;
   const platformValue = useMemo(
     () => platform,
     [platform.platform, platform.colorScheme],
   );
 
   return (
-    <HappierUiPlatformContext.Provider value={platformValue}>
+    <HappierUiAnimationActivityProviderInternal active={presentationActive}>
+      <HappierUiPlatformContext.Provider value={platformValue}>
+        {children}
+      </HappierUiPlatformContext.Provider>
+    </HappierUiAnimationActivityProviderInternal>
+  );
+}
+
+export function HappierUiThemeProvider({ theme, children }: HappierUiThemeProviderProps) {
+  return (
+    <HappierUiThemeContext.Provider value={theme}>
       {children}
-    </HappierUiPlatformContext.Provider>
+    </HappierUiThemeContext.Provider>
   );
 }
 
@@ -176,7 +200,7 @@ export function HappierUiEnvironmentProvider(props: HappierUiEnvironmentProvider
 
   return (
     <HappierUiAnimationActivityProviderInternal active={presentationActive}>
-      <HappierUiThemeContext.Provider value={themeValue}>
+      <HappierUiThemeProvider theme={themeValue}>
         <HappierUiLocalizationContext.Provider value={localizationValue}>
           <HappierUiAccessibilityContext.Provider value={accessibilityValue}>
             <HappierUiPlatformProvider platform={platform}>
@@ -186,7 +210,7 @@ export function HappierUiEnvironmentProvider(props: HappierUiEnvironmentProvider
             </HappierUiPlatformProvider>
           </HappierUiAccessibilityContext.Provider>
         </HappierUiLocalizationContext.Provider>
-      </HappierUiThemeContext.Provider>
+      </HappierUiThemeProvider>
     </HappierUiAnimationActivityProviderInternal>
   );
 }
@@ -277,37 +301,7 @@ export function HappierUiPaletteProvider({
   );
 }
 
-/**
- * Each page-anatomy colour role from the public theme snapshot: the nearest
- * snapshot role, so a realm without host facts (a hosted-web frame, the author
- * test fixture) draws the same anatomy in its own theme.
- */
-export function resolveHappierUiPalette(theme: PluginUiThemeV1): HappierUiPalette {
-  const colors = theme.colors;
-  const skeleton = resolveHappierSkeletonInk(colors.text);
-  return {
-    page: colors.surface,
-    sheet: colors.surface,
-    sheetBorder: colors.divider,
-    rowDivider: colors.divider,
-    // The snapshot has one hairline role; the group separator's lighter weight is a host fact.
-    groupDivider: colors.divider,
-    controlBorder: colors.divider,
-    fieldBackground: colors.surface,
-    placeholder: colors.mutedText,
-    // Selection is ink (DESIGN.md: colour means state): a host that projects no palette of its own
-    // still draws chosen tiles, rings and radio marks in the text colour, never the accent.
-    selection: colors.text,
-    switchTrackOn: colors.accent,
-    switchTrackOff: colors.control,
-    switchThumb: colors.onAccent,
-    segmentTrack: colors.control,
-    segmentThumb: colors.surface,
-    navigationSelected: colors.elevatedSurface,
-    navigationHover: colors.control,
-    ...(skeleton === null ? {} : { skeleton }),
-  };
-}
+export { resolveHappierUiPalette };
 
 const snapshotPalettes = new WeakMap<PluginUiThemeV1, HappierUiPalette>();
 
@@ -328,7 +322,35 @@ function snapshotPalette(theme: PluginUiThemeV1): HappierUiPalette {
 export function useOptionalHappierUiPalette(theme?: PluginUiThemeV1 | null): HappierUiPalette | null {
   const installed = useContext(HappierUiPaletteContext);
   const environmentTheme = useContext(HappierUiThemeContext);
-  if (installed) return installed;
+  const contrast = useContext(HappierUiAccessibilityContext)?.contrast ?? 'normal';
   const resolvedTheme = theme ?? environmentTheme;
-  return resolvedTheme ? snapshotPalette(resolvedTheme) : null;
+  const palette = installed ?? (resolvedTheme ? snapshotPalette(resolvedTheme) : null);
+  if (palette === null || !resolvedTheme) return palette;
+  return resolveHappierUiPresentationPalette(palette, resolvedTheme, contrast);
+}
+
+const contrastPalettes = new WeakMap<HappierUiPalette, WeakMap<PluginUiThemeV1, HappierUiPalette>>();
+
+/**
+ * High contrast reaches the palette through the same decision as the theme (`resolveHappierUiPresentationTheme`):
+ * a field's inside and a bordered secondary action take the contrast-adjusted control fill and border, so inactive
+ * controls stay distinct on every plane without component-local contrast policy. `theme` is the presentation theme
+ * (already contrast-adjusted). Cached per palette and theme, so consumers keep a stable reference.
+ */
+export function resolveHappierUiPresentationPalette(
+  palette: HappierUiPalette,
+  theme: PluginUiThemeV1,
+  contrast: HappierUiAccessibility['contrast'],
+): HappierUiPalette {
+  if (contrast !== 'high') return palette;
+  let byTheme = contrastPalettes.get(palette);
+  if (byTheme === undefined) {
+    byTheme = new WeakMap();
+    contrastPalettes.set(palette, byTheme);
+  }
+  const existing = byTheme.get(theme);
+  if (existing) return existing;
+  const adjusted = Object.freeze({ ...palette, fieldBackground: theme.colors.control, controlBorder: theme.colors.border });
+  byTheme.set(theme, adjusted);
+  return adjusted;
 }

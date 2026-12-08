@@ -577,7 +577,9 @@ test('release admission derives Runner payload shape and publication eligibility
   }
 });
 
-test('the tracked shell sources contain no build output or staged Bun core', () => {
+test('the tracked shell sources contain no build output or staged Bun core', {
+  skip: !existsSync(join(repoRoot, '.git')) && 'Git checkout metadata is required to inspect tracked paths',
+}, () => {
   const tracked = execFileSync('git', ['ls-files', '--', RUNNER_NATIVE_SHELL_DIR], {
     cwd: repoRoot,
     encoding: 'utf8',

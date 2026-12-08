@@ -25,41 +25,17 @@ function fixture(t) {
   executable('readelf', 'printf "Version needs section\\n Name: GLIBC_2.35\\n Name: GLIBCXX_3.4.30\\n"');
   executable('python3', 'printf "%s\\n" "$PROBE_WEBKIT_VERSION"');
   const stage = path.join(root, 'stage');
-  const run = (cacheHit, extra = {}) => spawnSync('bash', [recipe, '--stage-dir', stage, '--build-dir', path.join(root, 'build'), '--cache-hit', String(cacheHit)], {
+  const run = (extra = {}) => spawnSync('bash', [recipe, '--stage-dir', stage, '--build-dir', path.join(root, 'build')], {
     cwd: repoRoot, encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, PROBE_COMMANDS: commands, PROBE_WEBKIT_VERSION: '2.54.1', ...extra },
   });
-  const populate = () => {
-    const lib = path.join(stage, 'usr/lib/x86_64-linux-gnu');
-    for (const relative of ['libwebkit2gtk-4.1.so.0', 'libjavascriptcoregtk-4.1.so.0', ...['WebKitWebProcess', 'WebKitNetworkProcess', 'WebKitGPUProcess', 'MiniBrowser', 'jsc', 'injected-bundle/libwebkit2gtkinjectedbundle.so'].map((file) => `webkit2gtk-4.1/${file}`), '../../bin/WebKitWebDriver']) {
-      const file = path.join(lib, relative);
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, 'ELF inspection fixture');
-    }
-  };
-  return { stage, run, populate, calls: () => fs.existsSync(commands) ? fs.readFileSync(commands, 'utf8') : '' };
+  return { stage, run, calls: () => fs.existsSync(commands) ? fs.readFileSync(commands, 'utf8') : '' };
 }
 
 test('a source checksum failure stops before extraction or compilation', (t) => {
   const f = fixture(t);
-  const result = f.run(false);
+  const result = f.run();
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /checksum did NOT match|computed checksum did NOT match/);
   assert.equal(f.calls(), 'curl\n');
   assert.equal(fs.existsSync(path.join(f.stage, 'usr')), false);
-});
-
-test('an exact cache hit validates without downloading or compiling; invalid caches fail', (t) => {
-  const f = fixture(t);
-  f.populate();
-  const valid = f.run(true);
-  assert.equal(valid.status, 0, valid.stderr);
-  assert.doesNotMatch(f.calls(), /curl|cmake/);
-  const wrongVersion = f.run(true, { PROBE_WEBKIT_VERSION: '2.50.4' });
-  assert.notEqual(wrongVersion.status, 0);
-  assert.match(wrongVersion.stderr, /expected WebKitGTK 2.54.1/);
-  fs.unlinkSync(path.join(f.stage, 'usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/WebKitGPUProcess'));
-  const missingHelper = f.run(true);
-  assert.notEqual(missingHelper.status, 0);
-  assert.match(missingHelper.stderr, /WebKitGPUProcess/);
-  assert.doesNotMatch(f.calls(), /curl|cmake/);
 });

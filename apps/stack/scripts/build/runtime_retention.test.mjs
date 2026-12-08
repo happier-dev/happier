@@ -1,3 +1,4 @@
+// @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -80,6 +81,7 @@ test('component retention batches eligible artifacts into two censuses and retai
       await mkdir(join(procRoot, '42', 'fd'), { recursive: true });
       await writeFile(join(procRoot, '42', 'status'), `State:\tS\nUid:\t${Array(4).fill(process.getuid()).join('\t')}\n`);
       await writeFile(join(procRoot, '42', 'environ'), '');
+      await writeFile(join(procRoot, '42', 'cmdline'), '');
       await writeFile(join(procRoot, '42', 'maps'), '');
       fs.symlinkSync(stackBaseDir, join(procRoot, '42', 'cwd'));
       const eligibleIds = [];
@@ -134,6 +136,7 @@ test('worker artifact retention uses the canonical count but preserves live desc
   await symlink(stackBaseDir, join(procRoot, '42', 'cwd'));
   await writeFile(join(procRoot, '42', 'maps'), '');
   await writeFile(join(procRoot, '42', 'environ'), '');
+  await writeFile(join(procRoot, '42', 'cmdline'), '');
   const held = await writeArtifact(stackBaseDir, 'server', 'held', '2026-10-01T00:00:00Z');
   const obsolete = await writeArtifact(stackBaseDir, 'server', 'obsolete', '2026-10-02T00:00:00Z');
   await writeArtifact(stackBaseDir, 'server', 'latest', '2026-10-03T00:00:00Z');

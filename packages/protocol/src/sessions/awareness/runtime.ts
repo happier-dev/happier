@@ -1,4 +1,4 @@
-import { hasActiveSessionRuntimeActivity } from '../runtime/activity/sessionRuntimeActivity.js';
+import { hasActiveSessionRuntimeActivity, hasPendingSessionRuntimeScheduledWake } from '../runtime/activity/sessionRuntimeActivity.js';
 import type { PrimaryTurnStatusV1 } from '../control/runtimeIssueV1.js';
 import {
   normalizeAwarenessCountV1,
@@ -67,7 +67,7 @@ export function hasProjectedActiveTurnV1(
 /** Presence and the Session's own persisted turn are independent, clock-free facts. */
 export function isProjectedSessionStalledV1(input: Readonly<{
   active?: boolean | null;
-  latestTurnStatus: string | null | undefined;
+  latestTurnStatus?: string | null;
 }>): boolean {
   return input.active === false && hasProjectedActiveTurnV1(input.latestTurnStatus);
 }
@@ -114,7 +114,8 @@ export function resolveAwarenessCurrentnessV1(params: Readonly<{
     || typeof params.runtime.active === 'boolean'
     || typeof params.runtime.thinking === 'boolean'
     || (params.runtime.activityState ?? null) !== null
-    || typeof params.runtime.activityActiveCount === 'number';
+    || typeof params.runtime.activityActiveCount === 'number'
+    || params.runtime.scheduledWake !== undefined;
   return {
     lifecycle: hasLifecycleEvidence ? 'observed' : 'unavailable',
     runtime: hasRuntimeEvidence ? 'observed' : 'unavailable',
@@ -141,11 +142,14 @@ export type SessionAwarenessRuntimeFactsV1 = Readonly<{
   resuming: boolean;
   working: boolean;
   backgroundActive: boolean;
+  scheduledWakeOutcome?: NonNullable<SessionRuntimeAwarenessInputV1['scheduledWake']>['outcome'];
+  reportedActiveCount: number;
   freshPermissionRequired: boolean;
   freshActionRequired: boolean;
   blockedInput: boolean;
   queuedInput: boolean;
   lostSinceMs: number | null;
+  lastObservedAtMs: number | null;
   runtime: SessionAwarenessRuntimeV1;
   freshness: SessionAwarenessFreshnessV1;
 }>;
@@ -155,10 +159,23 @@ export type ProjectSessionAwarenessRuntimeV1Input = Readonly<{
   lifecycle: SessionLifecycleAwarenessInputV1;
   runtime: SessionRuntimeAwarenessInputV1;
   pending: SessionPendingAwarenessInputV1;
+  managedWorkingCount?: number;
   runtimeEvidenceUnavailable?: boolean;
   /** Observation ceiling for callers projecting a retained/delayed aggregate snapshot. */
   currentnessObservedAtMs?: number | null;
 }>;
+
+/**
+ * Whether the Session's runtime is running: durable `active`, not contradicted by an observed
+ * detach. Unobserved presence (a fresh client before the runtime next publishes) is not a stop.
+ * `isLiveSessionRuntimeV1` is the separate "this device observes a live connection" fact.
+ */
+export function isSessionRuntimeRunningV1(
+  input: Readonly<{ presence: 'online' | 'offline' | 'unknown'; active?: boolean | null }>,
+  archived: boolean,
+): boolean {
+  return !archived && input.active === true && input.presence !== 'offline';
+}
 
 /**
  * Whether the runtime that publishes this Session's state is still there to publish it.
@@ -178,9 +195,11 @@ export function isLiveSessionRuntimeV1(
 export function resolveSessionAwarenessLifecycleV1(
   lifecycle: SessionLifecycleAwarenessInputV1,
   evidenceUnavailable: boolean,
+  scheduledWakeOutcome?: SessionAwarenessRuntimeFactsV1['scheduledWakeOutcome'],
 ): SessionAwarenessLifecycleV1 {
   if (evidenceUnavailable) return 'unknown';
   if (normalizeAwarenessTimestampV1(lifecycle.archivedAtMs) !== null) return 'archived';
+  if (scheduledWakeOutcome) return scheduledWakeOutcome === 'stopped' ? 'cancelled' : 'failed';
   switch (lifecycle.latestTurnStatus) {
     case 'failed':
       return 'failed';
@@ -245,19 +264,17 @@ export function projectSessionAwarenessRuntimeV1(
     || freshOptimisticPendingInput
     || (resuming && !hasTerminalPrimaryTurnProjection && !waitingForAction);
 
-  const hasProviderRuntimeActivity = !archived && hasActiveSessionRuntimeActivity({
-    state: runtime.activityState, activeCount: normalizeAwarenessCountV1(runtime.activityActiveCount),
-  });
-  const backgroundActive = !working && hasProviderRuntimeActivity;
+  const activity = { state: runtime.activityState, activeCount: normalizeAwarenessCountV1(runtime.activityActiveCount) };
+  const reportedActiveCount = !archived && hasActiveSessionRuntimeActivity(activity) ? activity.activeCount : 0;
+  const backgroundActive = !archived && !working
+    && (reportedActiveCount > 0 || (input.managedWorkingCount ?? 0) > 0
+      || hasPendingSessionRuntimeScheduledWake(runtime.scheduledWake, nowMs));
 
   // Pending facts and runtime reachability are orthogonal. A host can observe the runtime's
   // active projection without owning a presence channel (the CLI V2 row is the concrete case).
   // Preserve actionable pending evidence unless reachability is known offline; unavailable
   // runtime evidence has already been replaced above and therefore cannot satisfy `active`.
-  const potentiallyLive = !archived
-    && !unservable
-    && runtime.active === true
-    && runtime.presence !== 'offline';
+  const potentiallyLive = !unservable && isSessionRuntimeRunningV1(runtime, archived);
   // Keep an outstanding request visible until its count clears or its owning runtime is no
   // longer live. The request timestamp need not advance while it waits, so age is not settlement
   // evidence. Updated CLIs retain and retry settlement intents; older producers can leave an
@@ -320,11 +337,15 @@ export function projectSessionAwarenessRuntimeV1(
     resuming,
     working,
     backgroundActive,
+    ...(lifecycle.latestTurnStatus === 'completed' && runtime.scheduledWake?.outcome
+      ? { scheduledWakeOutcome: runtime.scheduledWake.outcome } : {}),
+    reportedActiveCount,
     freshPermissionRequired,
     freshActionRequired,
     blockedInput,
     queuedInput,
     lostSinceMs,
+    lastObservedAtMs,
     runtime: runtimeState,
     freshness,
   };
@@ -343,11 +364,11 @@ export function hasSessionAwarenessReadyEvidenceV1(
   if (lifecycle.latestTurnStatus === 'in_progress'
     || lifecycle.latestTurnStatus === 'waiting'
     || lifecycle.latestTurnStatus === 'failed'
-    || lifecycle.latestTurnStatus === 'cancelled'
+    || (lifecycle.latestTurnStatus === 'cancelled' && lifecycle.processTerminalState === 'stopped')
     || normalizeAwarenessTimestampV1(lifecycle.archivedAtMs) !== null) return false;
   const readySeq = normalizeAwarenessSequenceV1(lifecycle.latestReadyEventSeq);
   if (readySeq !== null && readySeq > 0) return true;
-  if (lifecycle.latestTurnStatus !== 'completed') return false;
+  if (lifecycle.latestTurnStatus !== 'completed' && lifecycle.latestTurnStatus !== 'cancelled') return false;
   return !hasActivityClearlyAfterTerminalProjectionV1(
     lifecycle.meaningfulActivityAtMs,
     lifecycle.latestTurnStatusObservedAtMs,

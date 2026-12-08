@@ -46,6 +46,51 @@ vi.mock('@/api/session/sockets', async (importOriginal) => {
 afterEach(() => vi.restoreAllMocks());
 
 describe('exact Workflow recovery observation', () => {
+  it.each([7, -1])('uses a retained shell exit to distinguish stopped work from a transport refusal (%s)', async exitCode => {
+    const observed = await observeWorkflowInvocationRecoveryEvidence({
+      runId: 'workflow-run', credentials: { token: 'token', encryption: null }, machineId: 'machine',
+      progress: {
+        ...progress, blockKind: 'action',
+        execution: {
+          kind: 'action', actionId: 'machines.command.run', actionRequestId: 'invocation',
+          localInputId: 'input', input: { command: 'exit 7' },
+        },
+        timing: { startedAt: '2026-11-21T07:25:16.883Z', finishedAt: '2026-11-21T07:25:25.703Z' },
+        result: { exitCode, stdout: '', stderr: '' }, reason: { code: 'command_failed' },
+      },
+      getRun: async () => { throw new Error('The shell command has no detached Agent Run'); },
+    });
+    expect(observed).toEqual({ activity: exitCode > 0 ? 'not_active' : 'unknown',
+      canReattach: false, canContinueConversation: false });
+  });
+
+  it.each([
+    { receiptRunId: 'run-1', unknown: false }, { receiptRunId: 'other-run', unknown: false },
+    { receiptRunId: 'run-1', unknown: true },
+  ])('binds recovered approval evidence to the original Workflow Run ($receiptRunId, unknown=$unknown)', async ({ receiptRunId, unknown }) => {
+    const request = { v: 1, kind: 'plugin_target_action', status: unknown ? 'outcome_unknown' : 'executed', createdAtMs: 1, updatedAtMs: 3,
+      createdBy: { surface: 'agent' }, requestedSurface: 'agent', summary: 'Update',
+      qualifiedActionId: 'example.workflow/actions/update', input: {}, secretInputPaths: [],
+      sourceCustody: { kind: 'development', registeredRootId: 'root' },
+      policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64),
+      executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', serverId: 'home',
+        serverIdentityId: 'home-identity', accountId: 'owner', machineId: 'machine', actionId: 'action.invoke',
+        requestId: 'invocation', caller: { kind: 'workflowRun', runId: receiptRunId,
+          authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } } },
+      decision: { kind: 'approve', decidedAtMs: 2 },
+      execution: unknown ? { executedAtMs: 3, ok: false, effectAttempted: true, errorCode: 'approval_execution_outcome_unknown' }
+        : { executedAtMs: 3, ok: true, effectAttempted: true, result: { updated: true } } };
+    const observed = await observeWorkflowInvocationRecoveryEvidence({ runId: 'run-1',
+      credentials: { token: 'token', encryption: null }, machineId: 'machine',
+      progress: { ...progress, execution: { kind: 'action', actionId: 'example.workflow/actions/update',
+        actionRequestId: 'invocation', localInputId: 'input', input: {},
+        output: { kind: 'approval_request_created', artifactId: 'receipt', actionId: 'action.invoke' } } },
+      getRun: async () => { throw new Error('Approval recovery does not read detached Runs'); },
+      getApproval: async () => ({ artifactId: 'receipt', request }),
+    });
+    expect(observed).toEqual({ activity: receiptRunId === 'run-1' && !unknown ? 'not_active' : 'unknown',
+      canReattach: receiptRunId === 'run-1' && !unknown, canContinueConversation: false });
+  });
   it.each(['current', 'replaced', 'no-target'] as const)
   ('starts a Home-qualified input participant and readies only its accepted exact Machine (%s)', async scenario => {
     const credentials = { token: 'token', encryption: null };
@@ -126,6 +171,7 @@ describe('exact Workflow recovery observation', () => {
         if (operation.operation !== 'admit') throw new Error('Unexpected participant admission storage request');
         acceptedEnvelope = String(operation.acceptedEnvelope);
         return { kind: 'created', run: WorkflowRunSummaryV1Schema.parse({
+          attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false, attentionSeenFailureAt: null, finishedAt: null,
           id: runId, sourceArtifactId: null, ownerAccountId: 'participant-account', visibleTeamId: null,
           origin: { kind: 'direct' }, state: 'queued', revision: 0, machineId: 'coordinator-machine',
           workflowCustodyState: 'pending', originDeliveryAckRevision: null,
@@ -222,7 +268,13 @@ describe('exact Workflow recovery observation', () => {
     observedRun = { ...run, inputTurns: { occurrenceId: 'retained-occurrence', current: {
       turnId: 'another-input', inputIds: ['another-input'], state: 'active' } } };
     expect(await observe(request)).toEqual(uncertain);
-    observedRun = { ...run, runId: 'another-run' };
+    // A terminal native Run cannot still be executing its own exact input.
+    // Older Stop producers could retain this active witness after retirement.
+    observedRun = { ...run, inputTurns: { occurrenceId: 'retained-occurrence', current: {
+      turnId: 'input-1', inputIds: ['input-1'], state: 'active' } } };
+    expect(await observe(request)).toEqual({ kind: 'stopped', code: uncertain.code });
+    observedRun = { ...run, runId: 'another-run', inputTurns: { occurrenceId: 'retained-occurrence', current: {
+      turnId: 'input-1', inputIds: ['input-1'], state: 'active' } } };
     expect(await observe(request)).not.toMatchObject({ kind: 'stopped' });
     observedRun = run;
     expect(await observe(request)).toEqual({ kind: 'stopped', code: uncertain.code });
@@ -244,14 +296,16 @@ describe('exact Workflow recovery observation', () => {
       sessionId: 'c111111111111111111111111', localInputId: 'input-1' } },
       terminalParent: cancelled, cancellationRequested: cancelled })).toEqual({ kind: 'unresolved', code: 'session_not_found' });
   });
-  it.each(['local', 'remote', 'wrong-machine', 'missing-machine', 'missing-witness'] as const)
+  it.each(['local', 'remote', 'mapped', 'wrong-machine', 'missing-machine', 'missing-witness'] as const)
   ('recovers Session continuation only from its retained Machine and selected Agent projection (%s)', async scenario => {
     const sessionId = 'c111111111111111111111111';
     const selectedMachineId = scenario === 'local' ? 'machine-1' : 'participant-machine';
     const session = createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', active: true,
       metadata: JSON.stringify({ ...(scenario === 'missing-machine' ? {} : {
         machineId: scenario === 'wrong-machine' ? 'machine-1' : selectedMachineId,
-      }), path: '/repo', flavor: 'codex' }) });
+      }), path: scenario === 'mapped' ? 'stack-state/agent-qa-fin2/workspace' : '/repo',
+        ...(scenario === 'mapped' ? { sessionWorkspaceLocationV1: { v: 1, machineId: selectedMachineId,
+          agentPath: 'stack-state/agent-qa-fin2/workspace', machinePath: '/repo' } } : {}), flavor: 'codex' }) });
     vi.spyOn(axios, 'get').mockImplementation(async (url) => {
       const path = new URL(String(url)).pathname;
       if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
@@ -264,6 +318,9 @@ describe('exact Workflow recovery observation', () => {
       if (path.endsWith('/pending')) return { status: 200, data: { pending: [], version: 0 } };
       throw new Error(`Unexpected HTTP boundary: ${path}`);
     });
+    if (scenario === 'mapped') expect(await resolveWorkflowSessionConversation({
+      credentials: { token: 'token', encryption: null }, sessionId, machineId: selectedMachineId,
+    })).toMatchObject({ directory: '/repo' });
     const roster = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1,
       projection: { v: 2, generation: 1, agentsById: { codex: { id: 'codex', capabilities: {
         sessions: { open: ['resume'], delivery: ['newTurn'], cancel: true },
@@ -281,15 +338,15 @@ describe('exact Workflow recovery observation', () => {
       }
       throw new Error('Unexpected machine RPC');
     });
-    expect(await observeWorkflowInvocationRecoveryEvidence({ credentials: { token: 'token', encryption: null }, machineId: 'machine-1',
+    expect(await observeWorkflowInvocationRecoveryEvidence({ runId: 'run-1', credentials: { token: 'token', encryption: null }, machineId: 'machine-1',
       progress: { ...progress, ...(scenario === 'missing-witness' ? {} : { workspace: { descriptor: {
         machineId: selectedMachineId, directory: '/repo', checkoutRootPath: '/repo',
       } } }), execution: { kind: 'session', sessionId, localInputId: 'input-1' } },
       getRun: async () => { throw new Error('No invented Run'); },
-    })).toEqual({ activity: 'unknown', canReattach: scenario === 'local' || scenario === 'remote',
-      canContinueConversation: scenario === 'local' || scenario === 'remote' });
+    })).toEqual({ activity: 'unknown', canReattach: scenario === 'local' || scenario === 'remote' || scenario === 'mapped',
+      canContinueConversation: scenario === 'local' || scenario === 'remote' || scenario === 'mapped' });
     expect(replacementAware).not.toHaveBeenCalled();
-    if (scenario !== 'local' && scenario !== 'remote') expect(exact).not.toHaveBeenCalled();
+    if (scenario !== 'local' && scenario !== 'remote' && scenario !== 'mapped') expect(exact).not.toHaveBeenCalled();
   });
   it.each(['remote', 'refused', 'wrong-machine', 'missing-witness'] as const)
   ('cancels a retained remote Session input only after verifying its frozen Machine (%s)', async scenario => {
@@ -384,7 +441,7 @@ describe('exact Workflow recovery observation', () => {
       output: { operation: accepted }, awaitedOperations: [target] } },
       frozenActionContract: { inputSchema: {}, outputSchema: contract.terminalOutputSchema, completion: contract },
       terminalParent: false, cancellationRequested: true };
-    expect(await observeWorkflowInvocationRecoveryEvidence({ credentials: { token: 'token', encryption: null },
+    expect(await observeWorkflowInvocationRecoveryEvidence({ runId: 'run-1', credentials: { token: 'token', encryption: null },
       machineId: 'controller', progress: request.progress, getRun: async () => { throw new Error('No invented Execution Run'); },
       getOperation: async (address) => { expect(address).toEqual(target); return { kind: 'found', operation: accepted }; } }))
       .toEqual({ activity: 'unknown', canReattach: true, canContinueConversation: false });
@@ -457,7 +514,7 @@ describe('exact Workflow recovery observation', () => {
           cancel: async () => { throw new Error('Recovery must not stop healthy startup'); },
           wait: async () => { throw new Error('Startup is terminal'); } },
       });
-      const observed = await observe({ run: { id: runId }, index: { id: invocationId },
+      const observed = await observe({ run: { id: runId }, index: { id: invocationId, lifecycle: 'running' },
         progress: { ...progress, execution: { kind: 'action', actionId: operation.actionId,
           actionRequestId: creationKey, localInputId: creationKey, input: { creationKey }, output: { operation },
           awaitedOperations: [{ key: 'startup', serverId: 'home', machineId: 'worker', operationId: operation.operationId }] } },
@@ -595,5 +652,134 @@ describe('exact Workflow recovery observation', () => {
       ...{ observationOnly: true } });
     expect(result).toEqual({ kind: 'unresolved', code: 'execution_run_input_pending' });
     expect(execute.mock.calls.map((call) => call[0])).toEqual(['execution.run.get']);
+  });
+
+  it('carries verified Session authorization from prepare to materialize (1 auth check instead of 2) and fails closed on cross-Account or revoked Session', async () => {
+    const sessionId = 'c222222222222222222222222';
+    const machineId = 'machine-auth-carry';
+    const directory = '/repo/auth-carry';
+    const accountACredentials: StoredCredentials = { token: 'token-account-a', encryption: null };
+    const accountBCredentials: StoredCredentials = { token: 'token-account-b', encryption: null };
+    let revoked = false;
+    const sessionReadsByToken: string[] = [];
+
+    vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+      const path = new URL(String(url)).pathname;
+      const authHeader = String((config?.headers as Record<string, unknown> | undefined)?.Authorization ?? '');
+      const token = authHeader.replace(/^Bearer\s+/i, '');
+      if (path === '/v1/account/encryption/currentness') {
+        return {
+          status: 200,
+          data: { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 },
+        };
+      }
+      if (path === `/v2/sessions/${sessionId}` || path === '/v2/sessions/c333333333333333333333333') {
+        sessionReadsByToken.push(token);
+        if (path !== `/v2/sessions/${sessionId}` || revoked || token !== accountACredentials.token) {
+          return { status: 404, data: { error: 'Session not found' } };
+        }
+        return {
+          status: 200,
+          data: {
+            session: createSessionRecordFixture({
+              id: sessionId,
+              encryptionMode: 'plain',
+              active: true,
+              metadata: JSON.stringify({ machineId, path: directory, flavor: 'codex' }),
+            }),
+          },
+        };
+      }
+      if (path === '/v2/sessions' || path === '/v2/sessions/archived') {
+        return { status: 200, data: { sessions: [], hasNext: false, nextCursor: null } };
+      }
+      throw new Error(`Unexpected HTTP boundary: ${path}`);
+    });
+    vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { sessions: [] } });
+
+    const unused = async () => { throw new Error('Unexpected fresh/shared/producer conversation call'); };
+    const ownerA = createProductionWorkflowConversationOwner({
+      credentials: accountACredentials,
+      machineId,
+      createFreshConversation: unused,
+      resolveSharedRunConversation: unused,
+      resolveProducerConversation: unused,
+      resolveExistingSessionConversation: params => resolveWorkflowSessionConversation({ credentials: accountACredentials, ...params }),
+    });
+
+    const originRequest: Parameters<typeof ownerA.prepare>[0] = {
+      runId: 'run-auth-carry',
+      step: {
+        kind: 'step',
+        id: 'step-1',
+        document: { text: 'Continue in origin', references: [], attachments: [] },
+        input: [],
+        result: { kind: 'text' },
+      },
+      invocation: {
+        kind: 'happier.workflow-progress.v1',
+        blockKind: 'step',
+        invocationPath: { blockId: 'step-1', scope: [] },
+        logicalInvocationRecordId: 'inv-1',
+        attempt: '0',
+      },
+      execution: { conversation: { kind: 'origin_session' } },
+      executionTarget: { kind: 'session' },
+      originSessionId: sessionId,
+      onOriginInputOffered: async () => {},
+      authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
+    };
+
+    // 1. Prepare -> materialize carries verified authorization: 1 session auth fetch, NOT 2.
+    const prepared1 = await ownerA.prepare(originRequest);
+    expect(prepared1.existing).toMatchObject({ sessionId, machineId, directory });
+    expect(sessionReadsByToken).toEqual([accountACredentials.token]);
+
+    const materialized1 = await ownerA.materialize(prepared1, {
+      ...originRequest,
+      input: { text: 'Continue in origin', references: [], attachments: [], values: [] },
+      beforeInputAdmission: async () => {},
+      onInputAccepted: async () => { throw new Error('Materialization must not accept input'); },
+      workspace: { machineId, directory, checkoutRootPath: directory },
+    });
+    expect(materialized1).toMatchObject({ sessionId, machineId, directory });
+    expect(sessionReadsByToken).toEqual([accountACredentials.token]);
+
+    // 2. Cross-Account boundary: a prepared conversation from Account A cannot satisfy Account B's materialize.
+    const preparedForCrossAccount = await ownerA.prepare(originRequest);
+    const ownerB = createProductionWorkflowConversationOwner({
+      credentials: accountBCredentials,
+      machineId,
+      createFreshConversation: unused,
+      resolveSharedRunConversation: unused,
+      resolveProducerConversation: unused,
+      resolveExistingSessionConversation: params => resolveWorkflowSessionConversation({ credentials: accountBCredentials, ...params }),
+    });
+    await expect(ownerB.materialize(preparedForCrossAccount, {
+      ...originRequest,
+      input: { text: 'Cross-account attempt', references: [], attachments: [], values: [] },
+      beforeInputAdmission: async () => {},
+      onInputAccepted: async () => { throw new Error('Materialization must not accept input'); },
+      workspace: { machineId, directory, checkoutRootPath: directory },
+    })).rejects.toMatchObject({ code: 'workflow_conversation_unavailable' });
+
+    // 3. Mismatched requested sessionId at materialize must NOT reuse carried authorization from a different session.
+    const preparedForMismatch = await ownerA.prepare(originRequest);
+    await expect(ownerA.materialize(preparedForMismatch, {
+      ...originRequest,
+      originSessionId: 'c333333333333333333333333',
+      input: { text: 'Mismatched requested session', references: [], attachments: [], values: [] },
+      beforeInputAdmission: async () => {},
+      onInputAccepted: async () => { throw new Error('Materialization must not accept input'); },
+      workspace: { machineId, directory, checkoutRootPath: directory },
+    })).rejects.toMatchObject({ code: 'workflow_conversation_unavailable' });
+
+    // 4. Revocation at the next natural boundary (next step prepare) fails closed immediately.
+    revoked = true;
+    await expect(ownerA.prepare({
+      ...originRequest,
+      step: { ...originRequest.step, id: 'step-2' },
+      invocation: { ...originRequest.invocation, invocationPath: { blockId: 'step-2', scope: [] }, logicalInvocationRecordId: 'inv-2' },
+    })).rejects.toMatchObject({ code: 'workflow_conversation_unavailable' });
   });
 });

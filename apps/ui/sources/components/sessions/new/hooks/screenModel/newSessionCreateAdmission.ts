@@ -1,6 +1,9 @@
+import type { AgentPluginSettingsReadiness } from '@/agents/registry/registryUiBehavior';
+
 export type NewSessionCreateRequirement = Readonly<{
     ready: boolean;
-    reason: string;
+    /** Why it blocks, for the composer's status line; `null` when a control on the card already asks. */
+    reason: string | null;
 }>;
 
 /** The screen's ordered admission requirements, including their user-visible reason. */
@@ -12,4 +15,49 @@ export function resolveNewSessionCreateAdmission(requirements: ReadonlyArray<New
     return blocker
         ? { canCreate: false, disabledReason: blocker.reason }
         : { canCreate: true, disabledReason: null };
+}
+
+/**
+ * The selected Agent's settings: loading is not a problem to report (the composer would read "Unavailable" while they
+ * arrive), only settings that settled without being ready, or failed, are.
+ */
+export function resolveNewSessionAgentSettingsRequirement(input: Readonly<{
+    /** `null` when the Agent declares no scoped settings. */
+    readiness: AgentPluginSettingsReadiness | null;
+    unavailableReason: string;
+}>): NewSessionCreateRequirement {
+    const { readiness } = input;
+    if (!readiness || readiness.ready) return { ready: true, reason: null };
+    return { ready: false, reason: readiness.settled || readiness.error ? input.unavailableReason : null };
+}
+
+type NewSessionTargetReasonKey = 'newSession.noMachineSelected' | 'newSession.machineUnavailableStatus';
+
+/**
+ * Where the session runs: a target (machine or cloud machine), then a folder, then a machine that can start it.
+ * With no machine on the Home yet (58d AF1) the "Run on…" chip is the ask, so the status line stays empty. A missing
+ * folder is the folder chip's own resolving state, so it stays empty too: loading must not read as an error.
+ */
+export function resolveNewSessionTargetRequirement(input: Readonly<{
+    ready: boolean;
+    hasTarget: boolean;
+    /** The getting-started owner's "this Home has a machine" fact; `null` while unknown. */
+    hasMachine: boolean | null;
+    needsFolder: boolean;
+    /** A managed default placed a preset that still needs its review; the line names that step instead. */
+    placedPresetReason?: string | null;
+    translate: (key: NewSessionTargetReasonKey) => string;
+}>): NewSessionCreateRequirement {
+    const reason = !input.hasTarget
+        ? input.placedPresetReason ?? (input.hasMachine === false ? null : input.translate('newSession.noMachineSelected'))
+        : input.needsFolder ? null : input.translate('newSession.machineUnavailableStatus');
+    return { ready: input.ready, reason };
+}
+
+/** The Account's credential defaults: still arriving is not a problem to report, only a settled failure is. */
+export function resolveNewSessionCredentialDefaultsRequirement(input: Readonly<{
+    status: 'loading' | 'ready' | 'unavailable';
+    unavailableReason: string;
+}>): NewSessionCreateRequirement {
+    return { ready: input.status === 'ready', reason: input.status === 'unavailable' ? input.unavailableReason : null };
 }

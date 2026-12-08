@@ -2,11 +2,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
     UiBrowserRecordingCaptureFrameResponseV1Schema,
-    uiBrowserAutomationDispatchMethod,
     type UiBrowserRecordingCaptureFrameRequestV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/browser/recording/reverseCaptureV1';
+import {
+    uiBrowserAutomationDispatchMethod} from '@happier-dev/protocol/browser/automation/reverseDispatchV1';
 import type { Encryption } from '@/sync/encryption/encryption';
 import { createSocketIoBoundaryStub } from '@/dev/testkit/mocks/socketIo';
 import { createBrowserAutomationControlService } from '@/sync/domains/browser/automation/controlService';
@@ -20,6 +22,8 @@ import { SecretBoxEncryption } from '@/sync/encryption/encryptor';
 import { EncryptionCache } from '@/sync/encryption/encryptionCache';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createMachineRpcReadAdmission } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcReadAdmission';
+import type { UiActionDispatchRequestV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
+import { THEME_ACTION_IDS } from '@happier-dev/protocol/actions/themeActionIdsV1';
 
 type SocketEventHandler = (...args: unknown[]) => void;
 type SocketStub = ReturnType<typeof createSocketIoBoundaryStub>['socket'];
@@ -99,6 +103,145 @@ afterEach(() => {
 });
 
 describe('apiSocket inbound machine-scoped reverse RPC (RU2 G1)', () => {
+    it('sends the encoded reply before an accepted effect retires the receiving socket', async () => {
+        const { socket } = createSocketStub();
+        const machineEncryption = createMachineEncryption();
+        await bootApiSocket({ socket, getMachineEncryption: () => machineEncryption });
+        const method = `machine-1:${RPC_METHODS.UI_ACTION_EXECUTE}`;
+        const acceptance = { v: 1, execution: { ok: true, result: { status: 'accepted', serverId: 'next-home' } } };
+        const effects: string[] = [];
+        const dispose = apiSocket.registerMachineScopedRpcHandler('machine-1', RPC_METHODS.UI_ACTION_EXECUTE, async (_raw, context) => {
+            context?.afterResponse?.(async () => {
+                effects.push('changed-home');
+                apiSocket.disconnect();
+            });
+            return acceptance;
+        });
+        try {
+            const receive = getRegisteredHandler(socket, SOCKET_RPC_EVENTS.REQUEST)!;
+            const params = await socketRpcCodec.encodeParams(callerContent, {}, { method, callId });
+            const ack = await new Promise<unknown>(resolve => receive({ method, params }, (value: unknown) => {
+                expect(effects).toEqual([]);
+                resolve(value);
+            }));
+            expect(await machineDecryptAck(ack)).toEqual(acceptance);
+            expect(effects).toEqual(['changed-home']);
+        } finally { dispose(); }
+    });
+
+    it.each(['plain', 'e2ee'] as const)('dispatches an addressed client Action through the existing %s Machine carrier with labelled candidates', async mode => {
+        const { socket } = createSocketStub();
+        const machineId = mode === 'plain' ? 'client-action-plain-machine' : 'machine-1';
+        const machineEncryption = createMachineEncryption();
+        const { storage } = await import('@/sync/domains/state/storage');
+        storage.getState().applyMachines([createMachineFixture({ id: machineId, storageMode: mode })], true);
+        await bootApiSocket({ socket, getMachineEncryption: () => mode === 'plain' ? null : machineEncryption });
+        const request: UiActionDispatchRequestV1 = {
+            v: 1, actionId: THEME_ACTION_IDS.list, input: {}, context: { surface: 'ui', authority: 'present_user' },
+        };
+        const execution = { v: 1, execution: { ok: true, result: { themes: [] } } };
+        const candidates = [{ id: socket.id, deviceLabel: 'My browser' }, { id: 'app-other', deviceLabel: 'Phone' }];
+        const receive = getRegisteredHandler(socket, SOCKET_RPC_EVENTS.REQUEST)!;
+        const dispose = apiSocket.registerMachineScopedRpcHandler(machineId, RPC_METHODS.UI_ACTION_EXECUTE, async raw => {
+            expect(raw).toEqual(request);
+            return execution;
+        });
+        const emitWithAck = socket.emitWithAck.getMockImplementation()!;
+        socket.emitWithAck.mockImplementation(async (event, raw) => {
+            if (event !== SOCKET_RPC_EVENTS.CALL) return await emitWithAck(event, raw);
+            expect(raw).toMatchObject({
+                method: `${machineId}:answering-client.v1/${RPC_METHODS.UI_ACTION_EXECUTE}`,
+                answeringClient: { clientId: socket.id, includeCandidates: true },
+            });
+            if (typeof raw !== 'object' || raw === null || !('params' in raw)) throw new Error('Missing RPC content');
+            const result = await new Promise<unknown>(resolve => receive({ method: `${machineId}:${RPC_METHODS.UI_ACTION_EXECUTE}`, params: raw.params }, resolve));
+            return { ok: true, result, answeringClients: candidates };
+        });
+        try {
+            await expect(apiSocket.callClientAction({ machineId, request,
+                answeringClient: { clientId: socket.id, includeCandidates: true },
+            })).resolves.toEqual({ result: execution, answeringClients: candidates });
+        } finally { dispose(); }
+    });
+
+    it('preserves server receiver-choice failures and their candidate labels', async () => {
+        const { socket } = createSocketStub();
+        const { storage } = await import('@/sync/domains/state/storage');
+        storage.getState().applyMachines([createMachineFixture({ id: 'client-choice-machine', storageMode: 'plain' })], true);
+        await bootApiSocket({ socket, getMachineEncryption: () => null });
+        const clients = [{ id: 'app-a', deviceLabel: 'Phone' }, { id: 'app-b', deviceLabel: null }];
+        const emitWithAck = socket.emitWithAck.getMockImplementation()!;
+        socket.emitWithAck.mockImplementation(async (event, raw) => event === SOCKET_RPC_EVENTS.CALL
+            ? { ok: false, error: 'Choose a client', errorCode: 'RPC_CLIENT_AMBIGUOUS', answeringClients: clients }
+            : await emitWithAck(event, raw));
+        await expect(apiSocket.callClientAction({ machineId: 'client-choice-machine',
+            request: { v: 1, actionId: THEME_ACTION_IDS.list, input: {}, context: { surface: 'ui', authority: 'present_user' } },
+            answeringClient: { requireSingle: true },
+        })).rejects.toMatchObject({ rpcErrorCode: 'RPC_CLIENT_AMBIGUOUS', details: { clients } });
+    });
+
+    it.each(['plain', 'e2ee'] as const)('redacts thrown RPC messages and preserves producer causes in %s replies', async mode => {
+        const { socket } = createSocketStub();
+        const machineId = mode === 'plain' ? 'catch-plain-machine' : 'machine-1';
+        const machineEncryption = createMachineEncryption();
+        const { storage } = await import('@/sync/domains/state/storage');
+        storage.getState().applyMachines([createMachineFixture({ id: machineId, storageMode: mode })], true);
+        await bootApiSocket({ socket, getMachineEncryption: () => mode === 'plain' ? null : machineEncryption });
+        const content = mode === 'plain' ? { mode: 'plain' as const } : callerContent;
+        const receive = getRegisteredHandler(socket, SOCKET_RPC_EVENTS.REQUEST)!;
+        const producerCause = ActionFailureCauseV1Schema.parse({ phase: 'machine.setup.apply', errorClass: 'Error', errorCode: 'ENOSPC', httpStatus: null });
+        for (const cause of [undefined, producerCause]) {
+            const method = `${machineId}:ui.throwing`;
+            const dispose = apiSocket.registerMachineScopedRpcHandler(machineId, 'ui.throwing', async () => {
+                throw cause ? Object.assign(new Error('request failed token=PRIVATE_TOKEN'), { failureCause: cause })
+                    : Object.assign(new Error('request failed token=PRIVATE_TOKEN'), { code: 'ECONNRESET' });
+            });
+            try {
+                const params = await socketRpcCodec.encodeParams(content, {}, { method, callId });
+                const ack = await new Promise<unknown>(resolve => receive({ method, params }, resolve));
+                const result = await socketRpcCodec.decodeResult(content, { ok: true, result: ack }, callId);
+                expect(result).toEqual({ error: expect.stringContaining('request failed'), failureCause: cause ?? {
+                    phase: 'rpc.handler', errorClass: 'Error', errorCode: 'ECONNRESET', httpStatus: null,
+                } });
+                expect(JSON.stringify(result)).not.toContain('PRIVATE_TOKEN');
+            } finally { dispose(); }
+        }
+    });
+
+    it.each(['plain', 'e2ee'] as const)('settles a retired automation handler through the %s codec as known unavailable', async mode => {
+        const { socket } = createSocketStub();
+        const machineId = mode === 'plain' ? 'retired-plain-machine' : 'machine-1';
+        const machineEncryption = createMachineEncryption();
+        const { storage } = await import('@/sync/domains/state/storage');
+        storage.getState().applyMachines([createMachineFixture({ id: machineId, storageMode: mode })], true);
+        await bootApiSocket({ socket, getMachineEncryption: () => mode === 'plain' ? null : machineEncryption });
+        const view = { browserSessionId: 'retired-browser', viewId: 'retired-view', sessionId: 'retired-session' };
+        const dispose = apiSocket.installBrowserAutomationReverseDispatch(machineId, view);
+        const receive = getRegisteredHandler(socket, SOCKET_RPC_EVENTS.REQUEST)!;
+        dispose();
+        const { loadBrowserDaemonRuntimeForTests } = await import('@/dev/testkit/harness/browserDaemonRuntime');
+        const { createBrowserAutomationReverseDispatcher } = await loadBrowserDaemonRuntimeForTests();
+        const content = mode === 'plain' ? { mode: 'plain' as const } : callerContent;
+        const execute = createBrowserAutomationReverseDispatcher({ getMachineClient: () => ({
+            hasConnectedClientRpcHandler: () => true,
+            callConnectedClientRpc: async (method, payload, options) => {
+                const qualifiedMethod = `${machineId}:${method}`;
+                const params = await socketRpcCodec.encodeParams(content, payload, { method: qualifiedMethod, callId });
+                options?.onIssued?.();
+                const ack = await new Promise<unknown>(resolve => receive({ method: qualifiedMethod, params }, resolve));
+                const result = await socketRpcCodec.decodeResult(content, { ok: true, result: ack }, callId);
+                expect(result).toMatchObject({ errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND });
+                return { ok: true, result };
+            },
+        }) });
+        expect(await execute({ actionId: 'browser.automation.click', input: {
+            v: 1, browserSessionId: view.browserSessionId, viewId: view.viewId, automationRequestId: 'retired-click',
+            actionKind: 'click', navigationGeneration: 0, requestedBy: 'agent', requesterRef: { kind: 'agent', id: 'agent' },
+            timeoutMs: 1000, payload: { selector: '#go' },
+        }, context: { surface: 'agent', authority: 'account_automation', defaultSessionId: view.sessionId } }))
+            .toMatchObject({ ok: false, errorCode: 'runtime_action_disabled' });
+    });
+
     it('fingerprints token-only admitted reads without exposing the bearer or merging replacement tokens', async () => {
         const { socket } = createSocketStub();
         socket.emitWithAck.mockResolvedValue({ ok: true, result: { ready: true } });
@@ -411,7 +554,6 @@ describe('apiSocket inbound machine-scoped reverse RPC (RU2 G1)', () => {
             navigationGeneration: 2,
             captureRequestId: 'capture_1',
             outputPath: '/tmp/recordings/rec.capture_1.native-view.png',
-            maxBytes: 16_000_000,
         };
         const requestHandler = getRegisteredHandler(socket, SOCKET_RPC_EVENTS.REQUEST)!;
         const ack = await invokeMachineRpc(requestHandler, prefixed, request);

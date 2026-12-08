@@ -4,8 +4,9 @@ import { z } from "zod/mini";
 import type { Fastify } from "@/app/api/types";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { asServerProtocolZod } from "@/app/api/utils/protocolComposableZodAdapter";
-import { listAuthoringMemoryInTx, mutateAuthoringMemoryInTx, readAuthoringMemoryInTx } from "@/app/kv/authoringMemoryStorage";
-import { inReadSnapshot, inTx } from "@/storage/inTx";
+import { listAuthoringMemoryInTx, mutateAuthoringMemory, readAuthoringMemoryInTx } from "@/app/kv/authoringMemoryStorage";
+import { inReadSnapshot } from "@/storage/inTx";
+import { isTransactionStorageError } from '@/storage/transactionErrors';
 
 const AuthoringMemoryRouteParamsSchema = z.strictObject({ key: asServerProtocolZod(AuthoringMemoryKeyV1Schema) });
 const InvalidParamsSchema = z.strictObject({ error: z.literal("invalid-params") });
@@ -37,11 +38,12 @@ export function registerAuthoringMemoryRoutes(app: Fastify): void {
         },
     }, async (request, reply) => {
         try {
-            const result = await inReadSnapshot(tx => readAuthoringMemoryInTx(tx, { accountId: request.userId, key: request.params.key }));
+            const result = await inReadSnapshot(tx => readAuthoringMemoryInTx(tx, { accountId: request.userId, key: request.params.key }), { singleStatementRead: true });
             const response = readResponse(result);
             if (response === null) return reply.code(503).send(unavailable());
             return reply.send(response);
-        } catch {
+        } catch (error) {
+            if (isTransactionStorageError(error)) return reply.code(503).send(unavailable());
             return reply.code(500).send({ error: "internal" });
         }
     });
@@ -60,13 +62,14 @@ export function registerAuthoringMemoryRoutes(app: Fastify): void {
         },
     }, async (request, reply) => {
         try {
-            const result = await inTx(tx => mutateAuthoringMemoryInTx(tx, {
+            const result = await mutateAuthoringMemory({
                 accountId: request.userId, key: request.params.key,
                 expectedRevision: request.body.expectedRevision, envelope: request.body.content,
-            }));
+            });
             if (result.status === "updated" || result.status === "conflict") return reply.send(result);
             return reply.code(503).send(unavailable());
-        } catch {
+        } catch (error) {
+            if (isTransactionStorageError(error)) return reply.code(503).send(unavailable());
             return reply.code(500).send({ error: "internal" });
         }
     });
@@ -83,7 +86,8 @@ export function registerAuthoringMemoryRoutes(app: Fastify): void {
             const result = await inReadSnapshot(tx => listAuthoringMemoryInTx(tx, { accountId: request.userId }));
             if (result.status !== "listed") return reply.code(503).send({ error: "authoring_memory_storage_unavailable" });
             return reply.send({ rows: [...result.rows] });
-        } catch {
+        } catch (error) {
+            if (isTransactionStorageError(error)) return reply.code(503).send(unavailable());
             return reply.code(500).send({ error: "internal" });
         }
     });

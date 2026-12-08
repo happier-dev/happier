@@ -1,3 +1,4 @@
+import { PluginActionContributionV2Schema, pluginActionRequiresPresentUserIntent } from '@happier-dev/protocol';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { parsePluginManifest } from '@happier-dev/plugin-sdk/manifest';
 import { checkTriageSourceContributionV1 } from '@happier-dev/triage-protocol/testing/v1';
@@ -32,6 +33,13 @@ function serializedManifest(): unknown {
  * so a contract change fails here instead of drifting into a second admission opinion.
  */
 describe('Bitbucket Triage source contribution conformance', () => {
+  it.each([BITBUCKET_TRIAGE_ACTION_IDS.prepareReviewWorkspace, BITBUCKET_TRIAGE_ACTION_IDS.verifyReviewWorkspace])(
+    'keeps workspace source %s observable until its typed result settles', id => {
+      const action = PLUGIN_MANIFEST.contributes.actions.find(action => action.id === id);
+      expect(action).toMatchObject({ execution: { target: 'daemon' },
+        operation: { version: 1, visibility: 'activity', progress: 'reported' } });
+    },
+  );
   it('declares the descriptor, protocol identity and all three required role Actions', () => {
     const result = checkTriageSourceContributionV1(serializedManifest());
 
@@ -48,6 +56,8 @@ describe('Bitbucket Triage source contribution conformance', () => {
 
     expect(descriptor.kinds.map((kind) => kind.id)).toEqual(['pull-request']);
     expect(descriptor.kinds[0]?.workflowSubject).toBe('pullRequest');
+    expect(descriptor.kinds[0]?.detailTabs?.find(tab => tab.id === 'checks'))
+      .toMatchObject({ summaryFact: 'bitbucket/builds' });
     expect(descriptor.purpose).toBe('bitbucket-connected-account');
     expect(JSON.stringify(PLUGIN_MANIFEST.contributes.targetedPluginContributions))
       .not.toContain('issue');
@@ -92,6 +102,11 @@ describe('Bitbucket Triage source contribution conformance', () => {
     expect(action, 'workspace preparation Action must be declared').toBeDefined();
     expect(action?.surfaces).toEqual(declaration.surfaces);
     expect(action?.dangerLevel).toBe('writesLocal');
+    // The person's own press is consent for the checkout they asked for; agents keep Ask.
+    expect(action?.confirmationWhen).toEqual({ presentUserUi: false });
+    // The one field is the bound account, so a draft that names it settles without a form.
+    expect(action?.inputHints?.fields).toEqual([expect.objectContaining({
+      path: 'instance.binding.account', widget: 'select', connectedAccountOptions: true })]);
     expect(action?.inputSchema).toEqual(TriageSourceConnectedAccountInputsV1.prepareReviewWorkspace.jsonSchema);
     expect(action?.resultSchema).toEqual(declaration.resultSchema.jsonSchema);
     expect(action?.hostAccess).toEqual(['bitbucket-api', 'bitbucket-connected-account']);
@@ -121,7 +136,7 @@ describe('Bitbucket Triage source contribution conformance', () => {
     }]);
   });
 
-  it('declares each source-native detail plane as a UI-surfaced account-bound read', () => {
+  it('declares each source-native detail plane as an account-bound read on every supported surface', () => {
     const actions = new Map(PLUGIN_MANIFEST.contributes.actions.map((action) => [action.id, action]));
 
     for (const id of Object.values(BITBUCKET_TRIAGE_DETAIL_ACTION_IDS)) {
@@ -130,7 +145,7 @@ describe('Bitbucket Triage source contribution conformance', () => {
       // refused by the host, and the panel would report a contract break the user
       // cannot act on.
       expect(action, `${id} must be declared`).toBeDefined();
-      expect(action?.surfaces).toEqual(['ui', 'agent', 'mcp', 'cli']);
+      expect(action?.surfaces).toEqual(['ui', 'agent', 'mcp', 'cli', 'plugin']);
       expect(action?.dangerLevel).toBe('safe');
       expect(action?.hostAccess).toEqual(['bitbucket-api', 'bitbucket-connected-account']);
       // Every detail plane carries a configured instance, so every one binds the
@@ -152,18 +167,24 @@ describe('Bitbucket Triage source contribution conformance', () => {
     // shared source roles; provider-specific detail reads stay ordinary Actions.
     const contribution = PLUGIN_MANIFEST.contributes.targetedPluginContributions[0];
     expect(Object.keys(contribution?.operations ?? {}).sort())
-      .toEqual(['get', 'listInstances', 'prepareReviewWorkspace', 'scan', 'verifyReviewWorkspace']);
-    // And the mounted-only list is exact: discovery, the authoritative read and
-    // the five detail planes, and nothing else.
+      .toEqual(['get', 'listInstances', 'prepareReviewWorkspace', 'resolveResource', 'scan', 'verifyReviewWorkspace']);
+    // Source reads own this mounted-only subset. Unrelated hosting operations
+    // have their own declarations and conformance tests.
+    const sourceActionIds = new Set<string>([
+      ...Object.values(BITBUCKET_TRIAGE_ACTION_IDS),
+      ...Object.values(BITBUCKET_TRIAGE_DETAIL_ACTION_IDS),
+      ...Object.values(BITBUCKET_TRIAGE_MUTATION_ACTION_IDS),
+    ]);
     expect(
       PLUGIN_MANIFEST.contributes.actions
-        .filter((action) => action.placementBindings !== undefined
-          && action.placementBindings.length === 0)
+        .filter((action) => sourceActionIds.has(action.id)
+          && action.placementBindings !== undefined && action.placementBindings.length === 0)
         .map((action) => action.id)
         .sort(),
     ).toEqual([
       BITBUCKET_TRIAGE_ACTION_IDS.get,
       BITBUCKET_TRIAGE_ACTION_IDS.listInstances,
+      BITBUCKET_TRIAGE_ACTION_IDS.resolveResource,
       ...Object.values(BITBUCKET_TRIAGE_DETAIL_ACTION_IDS),
     ].sort());
   });
@@ -186,6 +207,7 @@ describe('Bitbucket Triage source contribution conformance', () => {
     for (const id of [
       BITBUCKET_TRIAGE_ACTION_IDS.scan,
       BITBUCKET_TRIAGE_ACTION_IDS.get,
+      BITBUCKET_TRIAGE_ACTION_IDS.resolveResource,
       'triage-prepare-review-workspace',
       'triage-verify-review-workspace',
     ]) {
@@ -243,4 +265,25 @@ describe('Bitbucket Triage source contribution conformance', () => {
     expect(bindingRejections('page.continuation.token'))
       .toEqual(['contributes.actions.0.connectedAccountPurposeBindings.0.path']);
   });
+});
+
+it.each([
+  BITBUCKET_TRIAGE_MUTATION_ACTION_IDS.resolveComment,
+  BITBUCKET_TRIAGE_MUTATION_ACTION_IDS.unresolveComment,
+])('skips only the present person UI prompt for %s', id => {
+  const action = PluginActionContributionV2Schema.parse(PLUGIN_MANIFEST.contributes.actions?.find(action => action.id === id));
+  for (const surface of ['agent', 'mcp', 'cli', 'ui']) {
+    expect(pluginActionRequiresPresentUserIntent(action, surface, undefined, 'account_automation')).toBe(true);
+  }
+  expect(pluginActionRequiresPresentUserIntent({ ...action, approvalRequiredByActionSettings: true }, 'ui', undefined, 'present_user')).toBe(true);
+  expect(pluginActionRequiresPresentUserIntent(action, 'ui', undefined, 'present_user')).toBe(false);
+});
+
+it.each([
+  BITBUCKET_TRIAGE_MUTATION_ACTION_IDS.merge,
+  BITBUCKET_TRIAGE_MUTATION_ACTION_IDS.decline,
+  BITBUCKET_TRIAGE_MUTATION_ACTION_IDS.submitReview,
+])('retains the present person UI confirmation for %s', id => {
+  const action = PluginActionContributionV2Schema.parse(PLUGIN_MANIFEST.contributes.actions?.find(action => action.id === id));
+  expect(pluginActionRequiresPresentUserIntent(action, 'ui', undefined, 'present_user')).toBe(true);
 });

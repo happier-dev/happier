@@ -3,154 +3,71 @@ title: Custom ACP
 description: Add your own ACP-compatible CLIs to Happier by defining selectable custom ACP backends.
 ---
 
-**Custom ACP** is Happier's generic Agent family for any CLI that speaks the Agent Client Protocol (ACP).
+Bring any Agent Client Protocol (ACP) coding CLI into Happier as a first-class selectable Agent—with its own launcher, defaults, and readiness hints—when Happier does not ship a dedicated built-in integration for it.
+
+## Availability
+
+Custom ACP is marked **experimental** in released 0.2. In 0.3 development, open **Settings → Agents**, choose **Add an agent**, then **Add an ACP agent**. For the released 0.2 path, see [Creating a custom ACP backend](/agents/acp-backends#creating-a-custom-acp-backend).
+
+## How Custom ACP works
+
+Custom ACP gives you **custom ACP backends**, where each definition is both:
+
+- the launcher definition (command, arguments, environment, transport profile, defaults, and auth hints) for an ACP-compatible CLI, and
+- a first-class Agent choice that appears in the **new session** picker, **profile compatibility**, **permissions** defaults, **review / plan / delegate** launchers, and guidance surfaces.
+
+For the complete field list and step-by-step creation guide, see [ACP backends](/agents/acp-backends).
+
+## Models, modes, and favorites
+
+When the underlying ACP CLI supports it, Happier probes each configured backend directly for available models, modes, and capability hints. Different custom backends can expose different models or modes even when they launch the same CLI with different arguments or environment variables.
+
+Custom ACP models can be favorited from the new-session Agent and model picker, and favorites are stored per configured backend rather than shared across all Custom ACP choices.
+
+## Authentication
+
+Custom ACP has no single global Agent-level login state. Instead, each ACP backend definition stores its own auth and readiness hints (login command, status check support, machine-login keys, and docs URLs). Some ACP CLIs support non-interactive status checks while others are manual-only. See [Agent authentication](/agents/provider-authentication).
+
+## Custom ACP vs built-in Agents
+
+Use a built-in Agent (such as [Kiro](/agents/kiro), [Claude](/agents/claude), or [Codex](/agents/codex)) when Happier already ships a dedicated integration.
+
+Use **Custom ACP** when you want to:
+
+- run an internal or third-party ACP-compatible CLI that Happier does not ship out of the box;
+- expose multiple variants of the same CLI with different arguments, environment variables, or default models/modes;
+- point Happier at a local ACP stub or test harness during development.
+
+## Unreleased 0.3 development behavior
 
 <Callout>
   In unreleased 0.3 development builds, **Custom ACP Agent** is one Agent
   integration with a separate selectable choice for each configured definition.
-  A saved session draft keeps the exact definition you chose, including when
-  several choices run the same CLI. Launch resolves that definition's command,
-  arguments, environment and capabilities from your Account's ACP catalog. If
-  the definition was deleted or the catalog is unavailable, Happier refuses
-  launch; restore the definition or choose another available Agent explicitly.
+  A saved session draft keeps the exact definition you chose, even when several
+  choices run the same CLI. If a definition is deleted or the catalog is
+  unavailable, Happier refuses launch rather than switching to another Agent.
   Retained detached Workflows also require a verified native
   [permission mapping](/agents/acp-backends#retained-detached-runs).
 </Callout>
 
-Use it when Happier does not ship a dedicated built-in Agent for the tool you want to run, or when you want to add your own backend choices on top of an ACP-compatible CLI.
+### Session resume
 
-## What Custom ACP gives you
+In unreleased 0.3 development source, the custom ACP backend editor includes **Supports session resume** (off by default). Enable it before starting a session with an agent that supports ACP `session/load`. Enabling it does not recover older sessions whose native resume identity was never recorded, and a failed explicit resume reports an error rather than silently starting a new conversation.
 
-Custom ACP lets you define **custom ACP backends**.
+## Troubleshooting
 
-Each custom ACP backend is both:
+### Configured backend does not appear or fails to launch
 
-- the launcher definition for an ACP-compatible CLI
-- the user-facing backend choice you select throughout Happier
+Open the saved definition under **Custom agents** in **Settings → Agents** (0.3 development) or in the **Custom ACP** agent settings (0.2). Confirm the backend has a valid ID and title, and that its command is installed on the target machine.
 
-## Where to find it
+### Resume is unavailable for an older Custom ACP session
 
-Open:
+Enable **Supports session resume** in the backend definition before starting new sessions; older sessions created without a recorded native resume identity cannot be resumed retroactively.
 
-1. **Settings**
-2. **Agents**
-3. **Custom ACP**
-
-From there, Happier links to the shared ACP catalog screens where you can manage:
-
-- **ACP Backends**
-- **Custom backends**
-
-You can also open the catalog directly from **Settings → ACP Backends**.
-
-## What a custom ACP backend contains
-
-A custom ACP backend stores the information Happier needs to launch and reason about one backend choice.
-
-Typical backend details include:
-
-- id / name / title
-- description
-- command
-- arguments
-- environment variables
-- transport profile
-- auth metadata
-- capability hints
-- optional default mode
-- optional default model
-
-## How Custom ACP appears in Happier
-
-Configured ACP backends are first-class backend choices.
-
-They can appear in:
-
-- the **new session** backend picker
-- **profile compatibility** and backend-specific defaults
-- **permissions** defaults
-- **session launcher** flows such as review, plan, and delegate
-- backend-aware guidance and suggestion surfaces
-
-This means you do not need to remember raw commands once the backend is configured.
-
-## Models, modes, and defaults
-
-When the underlying ACP CLI supports it, Happier can probe a configured backend directly for:
-
-- available models
-- available modes
-- other ACP capability hints
-
-That lets different custom backends behave as distinct backend choices, even when they happen to launch the same CLI with different args or env.
-
-Custom ACP models can also be saved as favorites from the new-session engine picker. Favorites are stored per configured backend, not just per Agent family.
-
-## Session resume
-
-In unreleased 0.3 development source, the custom ACP agent editor includes
-**Supports session resume**. It defaults to off. Enable it before starting a
-session with an agent that supports ACP `session/load`.
-
-Enabling the setting does not recover an older session whose native resume
-identity was never recorded. Exact-agent eligibility and runtime negotiation
-still apply; a failed explicit resume remains an error rather than silently
-starting a new agent conversation.
-
-## Authentication
-
-Custom ACP does not imply one single Agent-level auth system.
-
-Instead, auth/readiness metadata lives with each ACP backend definition. Depending on the CLI, a backend can describe:
-
-- a login command
-- status-check support
-- machine-login hints
-- documentation links
-
-Some ACP CLIs support safe non-interactive status detection. Others are effectively manual-only.
-
-See [Agent authentication](/agents/provider-authentication) for the general model.
-
-## Custom ACP vs built-in Agents
-
-Use a built-in Agent when Happier already ships a dedicated integration for that tool.
-
-Use Custom ACP when:
-
-- you are adding a different ACP-compatible CLI
-- you want your own backend choice with custom launcher/auth/defaults metadata
-- you want a generic ACP integration rather than a bespoke Agent page
-
-For example:
-
-- use [Kiro](/agents/kiro) for Happier's built-in Kiro integration
-- use **Custom ACP** for arbitrary user-defined ACP backends
-
-## Common use cases
-
-### One CLI, multiple backend choices
-
-If you want multiple variants of the same CLI, create multiple custom ACP backends.
-
-That is the recommended pattern when:
-
-- the command is mostly the same
-- the auth setup is the same
-- the args, env, or defaults differ per role
-
-### Team-internal ACP agent
-
-Use Custom ACP when your team has an internal ACP-compatible CLI that Happier does not know about out of the box.
-
-### Development and testing
-
-Use Custom ACP when you want to point Happier at a local ACP stub or test harness during development.
-
-## Related guides
+## Related
 
 - [ACP backends](/agents/acp-backends)
-- [Model and engine selection](/agents/model-and-engine-selection)
+- [Agent and model selection](/agents/model-and-engine-selection)
 - [Profiles](/agents/profiles)
 - [Session settings](/sessions/session-settings)
 - [Agent authentication](/agents/provider-authentication)

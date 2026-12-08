@@ -1,11 +1,13 @@
-import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Animated, Easing, Platform, StyleSheet, View, type ViewStyle } from 'react-native';
-import { Circle, ClipPath, Defs, Path, Pattern, Rect, Svg } from 'react-native-svg';
+import { Circle, ClipPath, Defs, LinearGradient, Path, Pattern, Rect, Stop } from 'react-native-svg';
 
+import { HappierDecorativeSvg as Svg } from '../content/DecorativeSvg.js';
 import type { HappierUiTheme } from '../../environment/types.js';
-import { useOptionalHappierUiAccessibility, useOptionalHappierUiLocalization } from '../../environment/context.js';
+import { useOptionalHappierUiAccessibility, useOptionalHappierUiLocalization, useOptionalHappierUiPalette } from '../../environment/context.js';
 import { useHappierNativeMinimumInteractiveTargetSize } from '../../environment/interactiveTarget.js';
 import { HappierPressable } from '../interaction/Pressable.js';
+import { HAPPIER_FOCUS_RING_DELEGATED_STYLE as POINT_RING_CONTROL, isHappierFocusVisible } from '../interaction/focusVisible.js';
 import type { HappierHitReach } from '../../environment/interactiveTarget.js';
 import { HAPPIER_MOTION_V1 } from '../interaction/motion.js';
 import type { HappierFocusable, HappierLayoutChangeEvent, HappierPortableStyle } from '../portableTypes.js';
@@ -13,7 +15,11 @@ import { readHappierVisibleLayoutWidth } from '../layout/pageMetrics.js';
 import { HappierText } from '../text/Text.js';
 import { HAPPIER_DATA_METRICS, useHappierDataTextStyles } from './dataText.js';
 import { HappierDataTable } from './DataRows.js';
+import { ChartDatum, resolveChartColumnKey, useChartInteractionAvailable, type ChartControlOptions, type ChartDatumControl } from './ChartDatum.js';
+import { SeriesHistoryDatum } from './SeriesHistoryDatum.js';
 import { buildHappierSeriesPath, describeHappierSeriesBucket, describeHappierSeriesCoordinate, formatHappierDataValue, resolveHappierSeriesGeometry, resolveHappierSeriesRampColor, resolveHappierSeriesRampStep, type HappierSeries, type HappierSeriesBucket } from './dataModel.js';
+import { HappierDataValuesToggle } from './ValuesToggle.js';
+import { HappierSkeletonBlock } from '../feedback/Skeleton.js';
 
 /** A line-chart fill between caller-produced bounds; it adds no values or forecast semantics. */
 export type StackedSeriesBand = Readonly<{
@@ -32,6 +38,11 @@ export type StackedSeriesChartProps = Readonly<{
   size: 'inline' | 'tile' | 'full';
   viewportHeight?: number;
   width?: number;
+  /**
+   * The series' first read is still in flight: the chart keeps its own frame (the plot at its height, the axis line
+   * and the Details toggle's room) with the quiet loading fill in the plot, so the read lands without moving anything.
+   */
+  pending?: boolean;
   /** Share geometry only; exact values always retain the caller's original numbers. */
   normalized?: boolean;
   /** Fit a micro-line to its observed range, as the incumbent sparkline does. */
@@ -56,6 +67,8 @@ export type StackedSeriesChartProps = Readonly<{
   summary?: string;
   valuesLabel?: string;
   valuesCollapseLabel?: string;
+  /** Name of the x-coordinate in exact values, such as Day or Time. */
+  valuesCoordinateLabel?: string;
   /** Controlled exact-values disclosure; omit to retain the chart's initially collapsed state. */
   valuesExpanded?: boolean;
   /** Requests the next disclosure state; controlled callers supply the updated valuesExpanded prop. */
@@ -82,10 +95,18 @@ export type StackedSeriesChartProps = Readonly<{
   barEmphasis?: 'last' | 'maximum' | 'none';
   showPointLabels?: boolean;
   showPeakValue?: boolean;
+  /** When supplied, only these bucket IDs can receive the peak label. An empty list hides the label. */
+  peakEligibleBucketIds?: readonly string[];
   /** Every tick sits at a bucket: a `{ label, bucket }` tick at that bucket ("6 AM" under the 6 AM bar; on a line or area, at
    * the bucket's own x). Plain strings are spread over the buckets in order, the first on the first bucket and the last on the
    * last, so a label is never set between buckets. Absent, the first and last bucket name the plot's two ends. */
   axisTicks?: readonly (string | Readonly<{ label: string; bucket: number }>)[];
+  /**
+   * Labelled points on a line (lab p2burn B1: "64% now", "~97% at reset"): a dot on that series at that bucket with its
+   * label beside it, inside the plot. The chart says the reading where it is drawn instead of in a caption under it.
+   * A mark whose series or bucket is absent draws nothing. Line form only.
+   */
+  marks?: readonly Readonly<{ seriesId: string; bucketId: string; label: string; hollow?: boolean }>[];
   /** One labelled reference level (a typical day): a quiet dotted rule, never a series of its own. */
   reference?: Readonly<{ value: number; label: string }>;
   /** Quiet background for caller-selected semantic bar slots (for example, weekends). */
@@ -102,17 +123,30 @@ export type StackedSeriesChartProps = Readonly<{
   leads?: Readonly<Record<string, ReactNode>>;
   /** Callers supply localized unavailable wording. */
   unknownLabel?: string;
+  /** Names the hatch in the bar chart legend. */
+  gapLabel?: string;
+  /** Bar bucket IDs to hatch. Omit to hatch all-null buckets. */
+  gapBucketIds?: readonly string[];
+  /** Bar bucket IDs whose figure is incomplete (an at-least reading): their segments carry the paper hatch (lab d2top "Partial"). */
+  partialBucketIds?: readonly string[];
+  /** Names the partial hatch in the bar chart legend. */
+  partialLabel?: string;
   valueFormatter?: (value: number) => string;
   /**
-   * Say each value in an accessible name as `valueFormatter` reads it (unit and display precision) instead of with every
-   * meaningful digit. A host chart whose values are measurements ("74 %") opts in; the default keeps the exact value.
+   * True uses `valueFormatter` in accessible names. A function formats names, tooltips and Exact values
+   * at a precision independent of the plot scale.
    */
-  formattedReadings?: boolean;
+  formattedReadings?: boolean | ((value: number) => string);
   /** The caller's reading of a numeric x (a time bucket as its date) for exact values and Details. */
   coordinateFormatter?: (x: number) => string;
   onSelect?: (bucketId: string) => void;
+  /**
+   * A picture, not a reading: the caller states the values (a row's sparkline beside its figure). The chart draws its ink
+   * only, with no per-bucket hit layer, selection, readout or accessible name, and is hidden from assistive technology.
+   */
+  decorative?: boolean;
   /** Host overlay adapter; the chart retains selection and exact values. */
-  renderBucket?: (bucket: HappierSeriesBucket, visual: ReactNode, select: () => void) => ReactNode;
+  renderBucket?: (bucket: HappierSeriesBucket, visual: ReactNode, select: () => void, renderControl: ChartDatumControl) => ReactNode;
   /** Incumbent horizontal frame adapter, without another scrolling owner. */
   renderFrame?: (visual: ReactNode) => ReactNode;
   /**
@@ -135,11 +169,19 @@ export type StackedSeriesPlot = Readonly<{
   buckets: readonly HappierSeriesBucket[];
   /** One x per bucket, in the plot's own coordinates. */
   centers: readonly number[];
+  /** Each series' drawn colour, by series index, so a lens keys rows with the ink on the plot. */
+  seriesColors: readonly string[];
+  /** The chart's own value reading (caller units and precision). */
+  format: (value: number) => string;
+  /** The chart's selected bucket (keyboard focus or a press), where a lens reads without a pointer. */
+  selectedBucketId: string | null;
+  rightScale?: Readonly<{ min: number; max: number; yAt: (value: number) => number }>;
 }>;
 
+/** A light hatch (lab kitstates "Partial"): it marks a span without outweighing the fill it sits on (80B M1). */
 function HatchPattern(props: Readonly<{ id: string; color: string }>) {
   return <Pattern id={props.id} width={6} height={6} patternUnits="userSpaceOnUse">
-    <Path d="M-1 1 L1 -1 M0 6 L6 0 M5 7 L7 5" stroke={props.color} strokeWidth={1} strokeOpacity={0.65} />
+    <Path d="M-1 1 L1 -1 M0 6 L6 0 M5 7 L7 5" stroke={props.color} strokeWidth={1} strokeOpacity={0.4} />
   </Pattern>;
 }
 
@@ -152,26 +194,43 @@ function HatchSwatch(props: Readonly<{ ink: string }>) {
 /** A column narrower than a compact peak figure ("12.4M") cannot centre it without cutting it at the plot's edge. */
 const PEAK_LABEL_SLOT_PX = 44;
 
+type SeriesBarProps = Readonly<{ top: number; height: number; color: string; opacity: number; fillPattern?: 'hatch'; patternInk: string;
+  motion: StackedSeriesChartProps['barMotion']; reducedMotion: boolean; testID?: string }>;
+type BarChange = NonNullable<NonNullable<StackedSeriesChartProps['barMotion']>['change']>;
+
 /** A segment that already has a height follows its value changes with the host spring; it never starts from zero. */
-function SeriesBar(props: Readonly<{ top: number; height: number; color: string; opacity: number; fillPattern?: 'hatch'; patternInk: string;
-  motion: StackedSeriesChartProps['barMotion']; reducedMotion: boolean; testID?: string }>) {
+function SeriesBar(props: SeriesBarProps) {
   const change = props.reducedMotion ? undefined : props.motion?.change;
-  const animatedHeight = useRef(new Animated.Value(props.height)).current;
+  const previous = useRef({ height: props.height, animated: change !== undefined });
+  const animateOnMount = change !== undefined && previous.current.animated === false && previous.current.height !== props.height;
+  const initialHeight = previous.current.height;
+  previous.current = { height: props.height, animated: change !== undefined };
+  return change ? <AnimatedSeriesBar {...props} change={change} initialHeight={initialHeight} animateOnMount={animateOnMount} />
+    : <StaticSeriesBar {...props} />;
+}
+
+function StaticSeriesBar(props: SeriesBarProps) {
+  const base = { position: 'absolute' as const, width: '100%' as const, backgroundColor: props.color, opacity: props.opacity };
+  const pattern = props.fillPattern === 'hatch' ? <HatchSwatch ink={props.patternInk} /> : null;
+  return <View testID={props.testID} style={{ ...base, top: props.top, height: props.height }}>{pattern}</View>;
+}
+
+function AnimatedSeriesBar(props: SeriesBarProps & Readonly<{ change: BarChange; initialHeight: number; animateOnMount: boolean }>) {
+  const [animatedHeight] = useState(() => new Animated.Value(props.initialHeight));
   const mounted = useRef(false);
   useEffect(() => {
     const first = !mounted.current;
     mounted.current = true;
-    if (first || !change) {
+    if (first && !props.animateOnMount) {
       animatedHeight.setValue(props.height);
       return;
     }
-    const animation = Animated.spring(animatedHeight, { toValue: props.height, ...change, useNativeDriver: false });
+    const animation = Animated.spring(animatedHeight, { toValue: props.height, ...props.change, useNativeDriver: false });
     animation.start();
     return () => animation.stop();
-  }, [animatedHeight, props.height, change]);
+  }, [animatedHeight, props.animateOnMount, props.change, props.height]);
   const base = { position: 'absolute' as const, width: '100%' as const, backgroundColor: props.color, opacity: props.opacity };
   const pattern = props.fillPattern === 'hatch' ? <HatchSwatch ink={props.patternInk} /> : null;
-  if (!change) return <View testID={props.testID} style={{ ...base, top: props.top, height: props.height }}>{pattern}</View>;
   return <Animated.View testID={props.testID} style={{ ...base, top: Animated.subtract(props.top + props.height, animatedHeight), height: animatedHeight }}>{pattern}</Animated.View>;
 }
 
@@ -196,38 +255,102 @@ const riseStyles = StyleSheet.create({
  */
 function StackRise(props: Readonly<{ rise: Readonly<{ durationMs: number; delayMs: number }> | null; height: number; testID?: string; children: ReactNode }>) {
   const rise = useRef(props.rise).current;
-  const lift = useRef(new Animated.Value(rise ? props.height : 0)).current;
-  useEffect(() => {
-    if (!rise || Platform.OS === 'web') return;
-    const animation = Animated.timing(lift, { toValue: 0, duration: rise.durationMs, delay: rise.delayMs,
-      easing: Easing.bezier(...HAPPIER_MOTION_V1.standardBezier), useNativeDriver: true });
-    animation.start();
-    return () => animation.stop();
-  }, [lift, rise]);
-  const fill = { position: 'absolute' as const, left: 0, right: 0, top: 0, bottom: 0 };
-  if (!rise) return <View testID={props.testID} style={fill}>{props.children}</View>;
+  if (!rise) {
+    const fill = { position: 'absolute' as const, left: 0, right: 0, top: 0, bottom: 0 };
+    return <View testID={props.testID} style={fill}>{props.children}</View>;
+  }
   if (Platform.OS === 'web') {
+    const fill = { position: 'absolute' as const, left: 0, right: 0, top: 0, bottom: 0 };
     const timing: WebRiseStyle = { ...fill, animationDuration: `${rise.durationMs}ms`, animationDelay: `${rise.delayMs}ms`,
       animationFillMode: 'backwards', animationTimingFunction: HAPPIER_MOTION_V1.standardEasingCss };
     return <View testID={props.testID} style={[riseStyles.fromAxis, timing]}>{props.children}</View>;
   }
+  return <NativeStackRise {...props} rise={rise} />;
+}
+
+function NativeStackRise(props: Readonly<{ rise: Readonly<{ durationMs: number; delayMs: number }>; height: number; testID?: string; children: ReactNode }>) {
+  const [lift] = useState(() => new Animated.Value(props.height));
+  useEffect(() => {
+    const animation = Animated.timing(lift, { toValue: 0, duration: props.rise.durationMs, delay: props.rise.delayMs,
+      easing: Easing.bezier(...HAPPIER_MOTION_V1.standardBezier), useNativeDriver: true });
+    animation.start();
+    return () => animation.stop();
+  }, [lift, props.rise]);
+  const fill = { position: 'absolute' as const, left: 0, right: 0, top: 0, bottom: 0 };
   return <Animated.View testID={props.testID} style={[fill, { transform: [{ translateY: lift }] }]}>{props.children}</Animated.View>;
+}
+
+type LiveInkProps = Readonly<{ motion: NonNullable<StackedSeriesChartProps['liveMotion']>; reducedMotion: boolean; width: number; height: number; testID?: string; children: ReactNode; endpoints: ReactNode }>;
+
+function LiveInk(props: LiveInkProps) {
+  if (props.reducedMotion || props.motion.active === false) return <StaticLiveInk {...props} />;
+  return <AnimatedLiveInk {...props} />;
+}
+
+function StaticLiveInk(props: Readonly<{ width: number; height: number; testID?: string; children: ReactNode; endpoints: ReactNode }>) {
+  return <View style={{ width: props.width, height: props.height, overflow: 'hidden' }}>
+    <View testID={props.testID} style={{ transform: [{ translateX: 0 }] }}>{props.children}</View>
+    {props.endpoints}
+  </View>;
+}
+
+function AnimatedLiveInk(props: Readonly<{ motion: NonNullable<StackedSeriesChartProps['liveMotion']>; width: number; height: number; testID?: string; children: ReactNode; endpoints: ReactNode }>) {
+  const [liveOffset] = useState(() => new Animated.Value(0));
+  const liveInk = useRef<View | null>(null);
+  const priorLive = useRef({ sampleKey: props.motion.sampleKey, active: props.motion.active !== false });
+  useLayoutEffect(() => {
+    const previous = priorLive.current;
+    const active = props.motion.active !== false;
+    priorLive.current = { sampleKey: props.motion.sampleKey, active };
+    if (Platform.OS !== 'web') {
+      liveOffset.stopAnimation();
+      liveOffset.setValue(0);
+    }
+    if (!active || !previous.active || previous.sampleKey === undefined || previous.sampleKey === props.motion.sampleKey) return;
+    if (Platform.OS === 'web') {
+      const element = liveInk.current as (View & { animate?: Element['animate'] }) | null;
+      const animation = element?.animate?.([{ transform: `translateX(${props.motion.stepPx}px)` }, { transform: 'translateX(0px)' }],
+        { duration: props.motion.durationMs, easing: 'linear' });
+      return () => animation?.cancel();
+    }
+    liveOffset.setValue(props.motion.stepPx);
+    const animation = Animated.timing(liveOffset, { toValue: 0, duration: props.motion.durationMs, easing: Easing.linear, useNativeDriver: true });
+    animation.start();
+    return () => animation.stop();
+  }, [liveOffset, props.motion.active, props.motion.durationMs, props.motion.sampleKey, props.motion.stepPx]);
+  return <View style={{ width: props.width, height: props.height, overflow: 'hidden' }}>
+    <Animated.View ref={liveInk} testID={props.testID} style={{ transform: [{ translateX: Platform.OS === 'web' ? 0 : liveOffset }] }}>
+      {props.children}
+    </Animated.View>
+    {props.endpoints}
+  </View>;
 }
 
 type AxisTick = Readonly<{ label: string; bucket: number }>;
 
+/** Round mantissas for a scale step: the step is the largest of these × a power of ten that is at most half the top. */
+const ROUND_SCALE_MANTISSAS = [8, 7.5, 6, 5, 4, 3, 2.5, 2, 1.5, 1] as const;
+function roundScaleStep(max: number): number {
+  const half = max / 2;
+  const power = 10 ** Math.floor(Math.log10(half));
+  // A step that is exactly half the top (a top of 100) stays whole despite floating-point division.
+  const mantissa = ROUND_SCALE_MANTISSAS.find(candidate => candidate * power <= half * (1 + 1e-9)) ?? 1;
+  return mantissa * power;
+}
+
 /** The one tick rule: every axis label belongs to a bucket, and the plot places it there. */
-function resolveAxisTicks(ticks: StackedSeriesChartProps['axisTicks'], buckets: readonly HappierSeriesBucket[], pointLabels: boolean): readonly AxisTick[] {
+function resolveAxisTicks(ticks: StackedSeriesChartProps['axisTicks'], buckets: readonly HappierSeriesBucket[],
+  plotOrder: readonly Readonly<{ index: number }>[], pointLabels: boolean): readonly AxisTick[] {
   const last = buckets.length - 1;
   if (last < 0) return [];
   if (ticks) {
     return ticks.flatMap((tick, index): AxisTick[] => {
-      if (typeof tick === 'string') return [{ label: tick, bucket: ticks.length === 1 ? 0 : Math.round(index * last / (ticks.length - 1)) }];
+      if (typeof tick === 'string') return [{ label: tick, bucket: plotOrder[ticks.length === 1 ? 0 : Math.round(index * last / (ticks.length - 1))]!.index }];
       return Number.isInteger(tick.bucket) && tick.bucket >= 0 && tick.bucket <= last ? [tick] : [];
     });
   }
-  if (pointLabels) return buckets.map((bucket, index) => ({ label: bucket.label, bucket: index }));
-  return last === 0 ? [{ label: buckets[0]!.label, bucket: 0 }] : [{ label: buckets[0]!.label, bucket: 0 }, { label: buckets[last]!.label, bucket: last }];
+  const points = pointLabels || last === 0 ? plotOrder : [plotOrder[0]!, plotOrder[last]!];
+  return points.map(({ index }) => ({ label: buckets[index]!.label, bucket: index }));
 }
 
 /** Reach past a tick's own column or point on each side so a centred label never wraps or clips. */
@@ -237,10 +360,21 @@ const AXIS_TICK_REACH_PX = 40;
 /** A fragment of fewer consecutive samples than this (cut off by gaps) is drawn as a line only: an area under 2 or 3 points is a hard-edged sliver. A chart that is itself that short keeps its area. */
 const MIN_AREA_RUN_SAMPLES = 4;
 
+/** A host can supply the last exact reading, whether or not its mark is drawn. */
+/** The gap under each annotation line above the plot ("9P · Busiest"); a first read holding that line holds it too. */
+export const HAPPIER_SERIES_ANNOTATION_GAP_PX = 6;
+
+export const HappierSeriesTrailingReadingContext = createContext<readonly HappierSeries[] | null>(null);
+
 export function StackedSeriesChart(props: StackedSeriesChartProps) {
+  const trailingSeries = useContext(HappierSeriesTrailingReadingContext);
+  const interactive = useChartInteractionAvailable();
+  const defaultDatum = interactive && !props.renderBucket && !props.renderPlotOverlay;
   const patternId = `chart-hatch-${useId().replace(/:/gu, '')}`;
   const thresholdId = `chart-threshold-${useId().replace(/:/gu, '')}`;
+  const fadeId = `chart-fade-${useId().replace(/:/gu, '')}`;
   const text = useHappierDataTextStyles(props.theme);
+  const palette = useOptionalHappierUiPalette(props.theme);
   const [measuredWidth, setWidth] = useState(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [uncontrolledValuesExpanded, setUncontrolledValuesExpanded] = useState(false);
@@ -249,36 +383,11 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
   const localization = useOptionalHappierUiLocalization();
   const nativeTarget = useHappierNativeMinimumInteractiveTargetSize();
   const reducedMotion = accessibility?.reducedMotion === true || (props.reducedMotion ?? accessibility?.reducedMotion ?? true);
-  const liveOffset = useRef(new Animated.Value(0)).current;
-  const liveInk = useRef<View | null>(null);
-  const priorLive = useRef({ sampleKey: props.liveMotion?.sampleKey, active: props.liveMotion?.active !== false });
-  useLayoutEffect(() => {
-    const motion = props.liveMotion;
-    const previous = priorLive.current;
-    const active = motion?.active !== false;
-    priorLive.current = { sampleKey: motion?.sampleKey, active };
-    if (Platform.OS !== 'web') {
-      liveOffset.stopAnimation();
-      liveOffset.setValue(0);
-    }
-    if (!motion || !active || !previous.active || reducedMotion || props.variant === 'bar'
-      || previous.sampleKey === undefined || previous.sampleKey === motion.sampleKey) return;
-    if (Platform.OS === 'web') {
-      // RNW's View ref is the DOM element. Let the browser move the ink without
-      // the JS Animated driver committing React work on every frame.
-      const element = liveInk.current as (View & { animate?: Element['animate'] }) | null;
-      const animation = element?.animate?.([{ transform: `translateX(${motion.stepPx}px)` }, { transform: 'translateX(0px)' }],
-        { duration: motion.durationMs, easing: 'linear' });
-      return () => animation?.cancel();
-    }
-    liveOffset.setValue(motion.stepPx);
-    const animation = Animated.timing(liveOffset, { toValue: 0, duration: motion.durationMs, easing: Easing.linear, useNativeDriver: true });
-    animation.start();
-    return () => animation.stop();
-  }, [liveOffset, props.liveMotion?.sampleKey, props.liveMotion?.active, props.liveMotion?.stepPx, props.liveMotion?.durationMs, props.variant, reducedMotion]);
   const controls = useRef(new Map<string, HappierFocusable>());
   const historyControlRef = useRef<HappierFocusable | null>(null);
   const plotHasFocus = useRef(false);
+  const ringsPoint = props.variant === 'line';
+  const [ringedId, setRingedId] = useState<string | null>(null);
   // Marks created after the first commit are joining a chart the viewer is already reading.
   const drawn = useRef(false);
   useEffect(() => { drawn.current = true; }, []);
@@ -290,32 +399,44 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
     ? localization?.translate('happier.plugin-ui.state.details', 'Details') ?? 'Details' : undefined);
   // Expanded, the toggle says what it now does; a caller that names the open label names the closed one too.
   const collapseLabel = props.valuesCollapseLabel ?? (props.valuesLabel === undefined
-    ? localization?.translate('happier.plugin-ui.state.collapseDetails', 'Collapse') ?? 'Collapse' : valuesLabel);
+    ? localization?.translate('happier.plugin-ui.state.collapseDetails', 'Collapse') ?? 'Collapse' : props.valuesLabel);
   const showAxis = props.showAxis ?? !inline;
   const showLegend = props.showLegend ?? (!inline && props.series.length > 1);
   // The values toggle is quiet meta: at the legend's trailing end when there is one, else on its own line
   // at the same trailing edge. On the leading edge it sat under the first axis label and read as one more.
   const toggleInLegend = showLegend && !props.summary;
-  const valuesToggle = valuesLabel ? <HappierPressable testID={props.testID ? `${props.testID}-values-toggle` : undefined}
-    accessibilityLabel={valuesExpanded ? collapseLabel : valuesLabel}
-    expanded={valuesExpanded} onPress={() => {
+  const valuesToggle = valuesLabel ? <HappierDataValuesToggle theme={props.theme}
+    testID={props.testID ? `${props.testID}-values-toggle` : undefined}
+    label={valuesExpanded ? collapseLabel : valuesLabel} expanded={valuesExpanded} onPress={() => {
       const expanded = !valuesExpanded;
       if (props.valuesExpanded === undefined) setUncontrolledValuesExpanded(expanded);
       props.onValuesExpandedChange?.(expanded);
     }}
-    style={toggleInLegend ? { marginLeft: 'auto' } : { alignSelf: 'flex-end', marginTop: HAPPIER_DATA_METRICS.blockGapPx }}>
-    <HappierText style={text.captionStrong}>{valuesExpanded ? collapseLabel : valuesLabel}</HappierText>
-  </HappierPressable> : null;
+    style={toggleInLegend ? { marginLeft: 'auto' } : { alignSelf: 'flex-end', marginTop: HAPPIER_DATA_METRICS.blockGapPx }} /> : null;
   const height = Math.max(1, (props.viewportHeight ?? (inline ? 16 : props.size === 'tile' ? 64 : 150)));
   const peakInset = props.showPeakValue ? 32 : 0;
   // Stacked areas part on a thin paper seam (lab kitcharts "1.6px paper gap"), never a darker outline.
   const stroke = props.strokeWidth ?? (props.variant === 'area' ? (props.series.length > 1 ? HAPPIER_DATA_METRICS.areaSeamPx : 0) : HAPPIER_DATA_METRICS.lineStrokePx);
   const inset = props.variant === 'bar' ? 0 : props.plotInset ?? stroke / 2;
-  const plotWidth = Math.max(0, width - (props.scaleGutter ?? 0));
+  // A second unit's scale takes the trailing gutter; the primary scale then reads from a leading gutter of the same
+  // width, so its numbers stand beside the plot rather than under the series they measure.
+  const leadingGutter = props.showScaleValues && !props.pending && props.series.some((entry) => entry.axis === 'right')
+    ? (props.scaleGutter ?? 0) : 0;
+  const plotWidth = Math.max(0, width - (props.scaleGutter ?? 0) - leadingGutter);
   const geometry = useMemo(() => resolveHappierSeriesGeometry(props.series, {
     width: plotWidth, height: Math.max(1, height - inset * 2), variant: props.variant,
     normalized: props.normalized, fitLine: props.fitLine, minimumMaximum: props.minimumMaximum, domain: props.domain,
   }), [props.series, plotWidth, height, inset, props.variant, props.normalized, props.fitLine, props.minimumMaximum, props.domain]);
+  const trailingReading = useMemo(() => trailingSeries
+    ? resolveHappierSeriesGeometry(trailingSeries, { width: 0, height: 0, variant: props.variant }).buckets[0]
+    : undefined, [trailingSeries, props.variant]);
+  // Sparse series keep their authored sample alignment for ink. Reading order follows the shared hit geometry.
+  const plotBuckets = useMemo(() => geometry.plotOrder.map(({ index }) => geometry.buckets[index]!), [geometry]);
+  const readingBuckets = useMemo(() => {
+    if (!trailingReading) return plotBuckets;
+    const preceding = plotBuckets.at(-1)?.id === trailingReading.id ? plotBuckets.slice(0, -1) : plotBuckets;
+    return [...preceding, trailingReading];
+  }, [plotBuckets, trailingReading]);
   // A subpixel hit target cannot identify an exact sample by pointer. Keep the complete path and
   // geometry, but use one physical plot control with exact traversal. Native inline charts retain
   // their complete accessible image instead. This also avoids mounting all targets before layout.
@@ -327,13 +448,24 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
     const changed = previousDenseLine.current !== denseLine;
     previousDenseLine.current = denseLine;
     if (!changed || !plotHasFocus.current) return;
-    const target = denseLine ? historyControlRef.current : controls.current.get(selectedId ?? geometry.buckets[0]?.id ?? '');
+    const target = denseLine ? historyControlRef.current : controls.current.get(selectedId ?? plotBuckets[0]?.id ?? '');
     target?.focus();
-  }, [denseLine, selectedId, geometry.buckets]);
-  const unknown = props.unknownLabel ?? '—';
+  }, [denseLine, selectedId, plotBuckets]);
+  const unknown = props.unknownLabel ?? formatHappierDataValue(null, text.locale);
+  const gapBucketIds = props.gapBucketIds && new Set(props.gapBucketIds);
+  const showsGap = (bucket: HappierSeriesBucket) =>
+    gapBucketIds?.has(bucket.id) ?? bucket.values.every(entry => entry.value === null);
+  // Bars and stacked areas mark a not-recorded bucket on the baseline with the hatch, and the key names it (78 N10).
+  const marksGaps = props.variant === 'bar' || (props.variant === 'area' && props.series.filter(entry => !entry.overlay).length > 1);
+  const gapKey = props.gapLabel && marksGaps && geometry.buckets.some(showsGap) ? props.gapLabel : null;
+  const partialBuckets = props.variant === 'bar' && props.partialBucketIds?.length ? new Set(props.partialBucketIds) : undefined;
+  const partialKey = props.partialLabel && partialBuckets
+    && geometry.buckets.some(bucket => partialBuckets.has(bucket.id) && bucket.values.some(entry => entry.value !== null)) ? props.partialLabel : null;
   const magnitude = (value: number) => props.mirrored ? Math.abs(value) : value;
   const format = (value: number) => props.valueFormatter ? props.valueFormatter(magnitude(value)) : formatHappierDataValue(magnitude(value), text.locale);
-  const reading = { formatCoordinate: props.coordinateFormatter, ...(props.formattedReadings && props.valueFormatter ? { formatValue: props.valueFormatter } : {}), locale: text.locale };
+  const exactFormat = typeof props.formattedReadings === 'function' ? props.formattedReadings : undefined;
+  const reading = { formatCoordinate: props.coordinateFormatter, locale: text.locale,
+    formatValue: exactFormat ?? (props.formattedReadings ? props.valueFormatter : undefined) };
   const describe = (bucket: HappierSeriesBucket) => describeHappierSeriesBucket(props.mirrored
     ? { ...bucket, values: bucket.values.map((entry) => ({ ...entry, value: entry.value === null ? null : magnitude(entry.value) })) } : bucket, unknown, reading);
   const selected = geometry.buckets.find((bucket) => bucket.id === selectedId) ?? null;
@@ -344,31 +476,62 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
   const seriesAccent = props.theme.colors.dataAccent ?? props.theme.colors.accent;
   const color = (index: number) => props.series[index]?.color
     ?? resolveHappierSeriesRampColor(seriesAccent, props.theme.colors.surface, resolveHappierSeriesRampStep(index, props.series.length));
-  // A live or dense history is one image (plan 20 §6.7): it names its range, its newest reading in the caller's
+  // A live or dense history names its range and its newest reading in the caller's
   // units ("As of 7:35 AM: Mean 12%", past any trailing gap) and, below, its threshold. The plot control, the bucket
-  // controls and the exact-values table keep every exact point; a short chart still names each of its buckets.
+  // controls and the exact-values table keep every exact point; interactive plots expose a labelled group.
   const summarised = (props.liveMotion !== undefined || (denseLine && !nativeInline)) && geometry.buckets.length > 0;
   let latest: HappierSeriesBucket | null = null;
   if (summarised) {
-    let index = geometry.buckets.length - 1;
-    while (index > 0 && geometry.buckets[index]!.values.every(entry => entry.value === null)) index -= 1;
-    latest = geometry.buckets[index]!;
+    let index = plotBuckets.length - 1;
+    while (index > 0 && plotBuckets[index]!.values.every(entry => entry.value === null)) index -= 1;
+    latest = plotBuckets[index]!;
   }
   const asOf = (time: string) => (localization?.translate('happier.plugin-ui.state.asOf', 'As of {time}') ?? 'As of {time}').replace('{time}', time);
   const imageName = (bucket: HappierSeriesBucket) => {
-    const first = geometry.buckets[0]!;
-    const last = geometry.buckets[geometry.buckets.length - 1]!;
+    const first = plotBuckets[0]!;
+    const last = plotBuckets[plotBuckets.length - 1]!;
     // The range reads as the plot's own two ends when the caller labels them ("24 h ago – now"): a clock reading can drop
     // the date of an end that is today and then names a day-long range as a few hours. Otherwise the buckets' own readings.
-    const ends = props.axisTicks ? resolveAxisTicks(props.axisTicks, geometry.buckets, false) : [];
-    const named = ends.length > 1 && ends[0]!.bucket === 0 && ends[ends.length - 1]!.bucket === geometry.buckets.length - 1
+    const ends = props.axisTicks ? resolveAxisTicks(props.axisTicks, geometry.buckets, geometry.plotOrder, false) : [];
+    const named = ends.length > 1 && geometry.buckets[ends[0]!.bucket] === first && geometry.buckets[ends.at(-1)!.bucket] === last
       ? `${ends[0]!.label} – ${ends[ends.length - 1]!.label}` : null;
     const range = first === last ? '' : `, ${named ?? `${describeHappierSeriesCoordinate(first, reading)} – ${describeHappierSeriesCoordinate(last, reading)}`}`;
     const values = bucket.values.map(entry => `${entry.label} ${entry.value === null ? unknown : format(entry.value)}`).join(', ');
     return `${range}; ${asOf(describeHappierSeriesCoordinate(bucket, reading))}${bucket.annotation ? ` · ${bucket.annotation}` : ''}: ${values}`;
   };
-  const exact = latest ? '' : geometry.buckets.map(describe).join('; ');
+  const extraReading = trailingReading && trailingReading.id !== latest?.id ? describe(trailingReading) : '';
+  const exact = props.decorative ? '' : latest ? extraReading : readingBuckets.map(describe).join('; ');
   const reference = props.reference && Number.isFinite(props.reference.value) ? props.reference : null;
+  const showScaleValues = props.showScaleValues && !props.pending;
+  const referenceLabelY = showScaleValues && reference && props.scaleGutter && geometry.buckets.length
+    ? geometry.yAt(reference.value) : null;
+  const scaleLabelClearance = (text.caption.lineHeight ?? props.theme.typography.caption.lineHeight) * 1.5;
+  // Only labels clear of the reference compete for a place on the scale.
+  // A scale from zero reads round values at their own heights ("$15 · $30"), never the exact peak and its half
+  // ("$15.31 · $30.62", 82F N8); the peak's own figure is the bar's to say.
+  const roundStep = !props.mirrored && geometry.min === 0 && geometry.max > 0 ? roundScaleStep(geometry.max) : null;
+  const scaleTickY = (value: number, axis?: 'right') => inset + geometry.yAt(value, axis);
+  const automaticTicks = props.mirrored ? [geometry.max, 0, geometry.min]
+    : roundStep !== null ? [0, roundStep, Math.min(geometry.max, 2 * roundStep)]
+      : [geometry.min, geometry.min / 2 + geometry.max / 2, geometry.max];
+  const gridTicks = props.scaleTicks?.map(tick => scaleTickY(tick.value)) ?? (showScaleValues
+    ? automaticTicks.map(value => scaleTickY(value))
+    : [0, 0.5, 1].map(fraction => fraction * (height - 1)));
+  const scaleLabels = showScaleValues ? automaticTicks.map(value => {
+    const y = scaleTickY(value);
+    return referenceLabelY !== null && Math.abs(y - (inset + referenceLabelY)) < scaleLabelClearance ? null : { y, label: format(value) };
+  }) : [];
+  const [firstScaleLabel, , lastScaleLabel] = scaleLabels;
+  const scaleLabelLine = text.caption.lineHeight ?? props.theme.typography.caption.lineHeight;
+  const scaleLabelTop = (y: number) => peakInset + y - scaleLabelLine / 2;
+  // A second unit reads on the trailing edge, in its own scale; the primary scale then reads from the leading edge so
+  // each number stands beside the side it measures.
+  const rightScale = showScaleValues ? geometry.rightScale : undefined;
+  const rightScaleLabels = rightScale
+    ? [rightScale.min, rightScale.min / 2 + rightScale.max / 2, rightScale.max].map(value => ({ y: scaleTickY(value, 'right'), label: format(value) }))
+      .filter((tick, index, all) => index === 0 || tick.label !== all[0]!.label)
+    : [];
+  const pairedScaleEnds = props.mirrored && geometry.min < 0 && geometry.max > 0;
   const shading = new Map((props.bucketShading ?? []).map(entry => [entry.bucketId, entry]));
   const barRanges = props.variant === 'bar' ? (props.barRanges ?? []).filter(range => Number.isFinite(range.lower)
     && Number.isFinite(range.upper) && range.lower < range.upper && range.lower >= geometry.min && range.upper <= geometry.max
@@ -378,48 +541,105 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
   const thresholdY = threshold ? Math.max(0, Math.min(height, inset + geometry.yAt(threshold.value))) : 0;
   const thresholdColor = threshold?.tone === 'error' ? props.theme.colors.danger : props.theme.colors.warning;
   // A stacked bucket's peak is its whole column, not its first series.
-  const overlays = new Set(props.series.filter(entry => entry.overlay).map(entry => entry.id));
-  const bucketTotal = (bucket: HappierSeriesBucket): number | null => bucket.values.some((entry) => !overlays.has(entry.seriesId) && entry.value !== null)
-    ? bucket.values.reduce((sum, entry) => sum + (overlays.has(entry.seriesId) ? 0 : entry.value ?? 0), 0) : null;
-  const peakIndex = geometry.buckets.reduce((peak, bucket, index) => (bucketTotal(bucket) ?? -Infinity) > (bucketTotal(geometry.buckets[peak]!) ?? -Infinity) ? index : peak, 0);
+  const nonPrimaryBars = new Set(props.series.filter(entry => entry.overlay || entry.axis === 'right').map(entry => entry.id));
+  const bucketTotal = (bucket: HappierSeriesBucket): number | null => bucket.values.some((entry) => !nonPrimaryBars.has(entry.seriesId) && entry.value !== null)
+    ? bucket.values.reduce((sum, entry) => sum + (nonPrimaryBars.has(entry.seriesId) ? 0 : entry.value ?? 0), 0) : null;
+  const findPeak = () => {
+    let peak: { index: number; total: number } | undefined;
+    for (const [index, bucket] of geometry.buckets.entries()) {
+      const total = bucketTotal(bucket);
+      if (total !== null && (!peak || total > peak.total)) peak = { index, total };
+    }
+    return peak;
+  };
+  const labelEligibility = props.showPeakValue && props.peakEligibleBucketIds !== undefined ? new Set(props.peakEligibleBucketIds) : undefined;
+  const overallPeak = props.barEmphasis === 'maximum' || props.showPeakValue ? findPeak() : undefined;
+  const labelPeak = overallPeak && (!labelEligibility || labelEligibility.has(geometry.buckets[overallPeak.index]!.id))
+    ? overallPeak : undefined;
+  // The peak's figure, when one stands on its bar; the scale's top never says the same figure beside it (R7).
+  const peakText = props.showPeakValue && labelPeak && labelPeak.total > 0 ? format(labelPeak.total) : null;
   const barGap = props.barGap ?? HAPPIER_DATA_METRICS.barGapPx;
   const barSlotWidth = props.barSlotWidth ?? Math.max(0, plotWidth - (props.barLeadingInset ?? 0) * 2 - barGap * Math.max(0, geometry.buckets.length - 1)) / Math.max(1, geometry.buckets.length);
   const nativeDense = !props.renderBucket && !inline && nativeTarget !== undefined && geometry.buckets.length > 0
     && (height < nativeTarget || geometry.buckets.some((_, index) => (props.variant === 'bar' ? barSlotWidth : geometry.hitRangeAt(index).width) < nativeTarget));
   const selectByKey = (index: number, key: string) => {
-    const next = key === 'ArrowRight' ? Math.min(index + 1, geometry.buckets.length - 1)
-      : key === 'ArrowLeft' ? Math.max(0, index - 1) : key === 'Home' ? 0 : key === 'End' ? geometry.buckets.length - 1 : null;
+    const next = resolveChartColumnKey(key, index, plotBuckets.length);
     if (next === null) return null;
-    const id = geometry.buckets[next]!.id;
+    const id = plotBuckets[next]!.id;
     select(id);
     return id;
   };
   // A bucket's hit area never reaches a neighbouring bucket: bar columns split their gap, stacked
   // exact-value rows stay on their own row.
-  const bucketControl = (bucket: HappierSeriesBucket, index: number, visual: ReactNode, style: HappierPortableStyle | undefined, hitReach: HappierHitReach, key: string | number = bucket.id) => <HappierPressable key={key}
+  const exactCoordinate = (bucket: HappierSeriesBucket) => {
+    const coordinate = describeHappierSeriesCoordinate(bucket, reading);
+    return bucket.id === trailingReading?.id && bucket.annotation ? `${coordinate} · ${bucket.annotation}` : coordinate;
+  };
+  const datumOf = (bucket: HappierSeriesBucket) => ({
+    label: exactCoordinate(bucket),
+    value: bucket.values.map(entry => {
+      if (entry.value === null) return `${entry.label}: ${unknown}`;
+      if (exactFormat) return `${entry.label}: ${exactFormat(magnitude(entry.value))}`;
+      const exact = formatHappierDataValue(magnitude(entry.value), text.locale);
+      const visible = format(entry.value);
+      return `${entry.label}: ${visible.includes(exact) ? visible : `${visible} (${exact})`}`;
+    }).join(' · '),
+    subtitle: [bucket.id === trailingReading?.id ? undefined : bucket.annotation, props.summary].filter(Boolean).join(' · ') || undefined,
+    color: bucket.values[0]?.color ?? color(0),
+  });
+  const bucketControl = (bucket: HappierSeriesBucket, index: number, visual: ReactNode, style: HappierPortableStyle | undefined,
+    hitReach: HappierHitReach, key: string | number = bucket.id, withDatum = false, decoration?: ReactNode) => {
+    const datum = defaultDatum && withDatum;
+    const exactReading = nativeDense ? datumOf(bucket) : null;
+    // The tooltip wrapper sizes to its trigger, so the control needs the column's resolved height.
+    const control: ChartDatumControl = ({ interaction, accessibilityLabel, testID }: ChartControlOptions = {}) => <HappierPressable
     hitReach={hitReach}
-    testID={props.testID ? `${props.testID}-bucket-${bucket.id}` : undefined}
+    testID={testID ?? (props.testID ? `${props.testID}-bucket-${bucket.id}` : undefined)}
     controlRef={(control) => { if (control) controls.current.set(bucket.id, control); else controls.current.delete(bucket.id); }}
-    accessibilityLabel={describe(bucket)} selected={selectedId === bucket.id}
-    onPress={() => select(bucket.id)} onFocusChange={(focused) => { plotHasFocus.current = focused; if (focused) setSelectedId(bucket.id); }}
+    accessibilityLabel={accessibilityLabel ?? (exactReading ? `${exactReading.label}: ${exactReading.value}` : describe(bucket))}
+    describedById={interaction?.describedBy} selected={selectedId === bucket.id}
+    tabIndex={withDatum && props.renderBucket ? (activeIndex === index ? 0 : -1) : undefined}
+    onPress={() => { select(bucket.id); interaction?.onPress(); }}
+    onHoverChange={interaction?.onHoverChange}
+    onFocusChange={(focused) => { plotHasFocus.current = focused; if (focused) setSelectedId(bucket.id);
+      if (ringsPoint) setRingedId((current) => focused ? isHappierFocusVisible() ? bucket.id : null : current === bucket.id ? null : current);
+      interaction?.onFocusChange(focused); }}
     onKeyDown={(key) => {
       const id = selectByKey(index, key);
       if (id === null) return false;
       controls.current.get(id)?.focus(); return true;
-    }} style={style}>{visual}</HappierPressable>;
-  const activeIndex = Math.max(0, geometry.buckets.findIndex(bucket => bucket.id === selectedId));
-  const activeBucket = geometry.buckets[activeIndex];
+    }} style={[withDatum && (datum || props.renderBucket) ? { height } : style, ringsPoint && plotWidth > 0 && bucket.values.some(value => value.value !== null) ? POINT_RING_CONTROL : null]}>
+      {props.renderBucket ? null : decoration}{visual}
+    </HappierPressable>;
+    if (withDatum && props.renderBucket) return <View key={key} style={style}>{decoration}{props.renderBucket(bucket, visual, () => select(bucket.id), control)}</View>;
+    return datum ? <View key={key} style={style}><ChartDatum datum={datumOf(bucket)}
+      testID={props.testID ? `${props.testID}-bucket-${bucket.id}-datum` : undefined} renderTrigger={interaction => control({ interaction })}>{visual}</ChartDatum></View>
+      : <Fragment key={key}>{control()}</Fragment>;
+  };
+  const activeIndex = Math.max(0, plotBuckets.findIndex(bucket => bucket.id === selectedId));
+  const activeBucket = plotBuckets[activeIndex];
   const historyCanInteract = denseLine && !nativeInline && (nativeTarget === undefined || height >= nativeTarget);
-  const historyControl = historyCanInteract && activeBucket ? <HappierPressable
+  const historyControl = historyCanInteract && activeBucket ? <SeriesHistoryDatum enabled={defaultDatum}
+    buckets={geometry.buckets} selectedIndex={geometry.plotOrder[activeIndex]!.index} indexAt={geometry.indexAt} datumOf={datumOf} width={plotWidth} height={height}
+    testID={props.testID ? `${props.testID}-history-datum` : undefined}
+    renderControl={(interaction, onKeyboardUse) => <HappierPressable
     testID={props.testID ? `${props.testID}-history-control` : undefined}
     controlRef={control => { historyControlRef.current = control; }}
-    accessibilityLabel={describe(activeBucket)} accessibilityPositionInSet={activeIndex + 1} accessibilitySetSize={geometry.buckets.length}
+    accessibilityLabel={describe(activeBucket)}
+    {...(nativeTarget === undefined ? {} : { accessibilityPositionInSet: activeIndex + 1, accessibilitySetSize: geometry.buckets.length })}
     accessibilityActions={nativeTarget === undefined ? undefined : [{ name: 'increment' }, { name: 'decrement' }]}
     onAccessibilityAction={nativeTarget === undefined ? undefined : ({ nativeEvent }) => {
+      onKeyboardUse?.();
       if (nativeEvent.actionName === 'increment' || nativeEvent.actionName === 'decrement')
         selectByKey(activeIndex, nativeEvent.actionName === 'increment' ? 'ArrowRight' : 'ArrowLeft');
     }}
-    onFocusChange={focused => { plotHasFocus.current = focused; if (focused && selectedId === null) setSelectedId(activeBucket.id); }}
+    onHoverChange={interaction?.onHoverChange}
+    onFocusChange={focused => {
+      plotHasFocus.current = focused;
+      if (focused && selectedId === null) setSelectedId(activeBucket.id);
+      if (ringsPoint) setRingedId(focused && isHappierFocusVisible() ? activeBucket.id : null);
+      interaction?.onFocusChange(focused);
+    }}
     onPress={event => {
       const native = event?.nativeEvent;
       // RN supplies locationX; RNW's click boundary supplies a MouseEvent. Keyboard clicks (detail=0)
@@ -430,20 +650,21 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
             ? native.offsetX : null
         : null;
       if (x !== null && Number.isFinite(x)) {
-        let nearest = activeIndex;
-        for (let index = 0; index < geometry.buckets.length; index += 1) {
-          if (Math.abs(geometry.xAt(index) - x) < Math.abs(geometry.xAt(nearest) - x)) nearest = index;
-        }
-        select(geometry.buckets[nearest]!.id);
+        const nearest = geometry.indexAt(x);
+        if (nearest !== null) select(geometry.buckets[nearest]!.id);
       } else select(activeBucket.id);
+      interaction?.onPress();
     }}
-    onKeyDown={key => selectByKey(activeIndex, key) !== null}
-    style={{ position: 'absolute', left: 0, top: 0, width: plotWidth, height }}><View /></HappierPressable> : null;
+    onKeyDown={key => { onKeyboardUse?.(); return selectByKey(activeIndex, key) !== null; }}
+    style={[{ width: plotWidth, height },
+      ringsPoint && plotWidth > 0 && activeBucket.values.some(value => value.value !== null) ? POINT_RING_CONTROL : null]}><View /></HappierPressable>} /> : null;
 
   const bandPaths = props.variant !== 'line' || plotWidth <= 0 ? [] : (props.bands ?? []).flatMap((band) => {
     const lowerIndex = props.series.findIndex((entry) => entry.id === band.lowerSeriesId);
     const upperIndex = props.series.findIndex((entry) => entry.id === band.upperSeriesId);
     if (lowerIndex < 0 || upperIndex < 0) return [];
+    const axis = props.series[lowerIndex]?.axis ?? 'left';
+    if (axis !== (props.series[upperIndex]?.axis ?? 'left')) return [];
     const runs: number[][] = [];
     let run: number[] = [];
     geometry.buckets.forEach((bucket, index) => {
@@ -456,8 +677,8 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
     });
     if (run.length > 1) runs.push(run);
     return runs.map((indexes, index) => {
-      const upper = indexes.map((bucketIndex) => ({ x: geometry.xAt(bucketIndex), y: inset + geometry.yAt(geometry.buckets[bucketIndex]!.values[upperIndex]!.upper) }));
-      const lower = [...indexes].reverse().map((bucketIndex) => ({ x: geometry.xAt(bucketIndex), y: inset + geometry.yAt(geometry.buckets[bucketIndex]!.values[lowerIndex]!.upper) }));
+      const upper = indexes.map((bucketIndex) => ({ x: geometry.xAt(bucketIndex), y: inset + geometry.yAt(geometry.buckets[bucketIndex]!.values[upperIndex]!.upper, axis) }));
+      const lower = [...indexes].reverse().map((bucketIndex) => ({ x: geometry.xAt(bucketIndex), y: inset + geometry.yAt(geometry.buckets[bucketIndex]!.values[lowerIndex]!.upper, axis) }));
       const path = `${buildHappierSeriesPath(upper, 0)} ${buildHappierSeriesPath(lower, 0).replace(/^M/u, 'L')} Z`;
       return <Path key={`${band.id}:${index}`} testID={props.testID ? `${props.testID}-band-${band.id}-${index}` : undefined}
         d={path} fill={band.color ?? color(upperIndex)} fillOpacity={band.opacity ?? HAPPIER_DATA_METRICS.barRestOpacity} stroke="none" />;
@@ -466,14 +687,19 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
 
   const thresholdPaths: ReactNode[] = [];
   const paths = props.variant === 'bar' || plotWidth <= 0 ? null : props.series.flatMap((entry, seriesIndex) => {
-    // Missing points break the ribbon/stroke rather than silently becoming zero or bridging a gap.
+    // Missing points break the ribbon/stroke rather than silently becoming zero or bridging a gap. A stacked area
+    // breaks at the buckets the bars mark not recorded (`showsGap`); one unread series inside a recorded bucket
+    // already stacks as nothing, so its own ribbon thins to nothing there instead of splitting into specks.
+    const stackedArea = props.variant === 'area' && !entry.overlay && props.series.filter(other => !other.overlay).length > 1;
     const runs: number[][] = [];
     let run: number[] = [];
     geometry.buckets.forEach((bucket, index) => {
-      if (bucket.values[seriesIndex]!.value === null || (props.normalized && !bucket.values.some((value) => value.value !== null && value.value > 0))) { if (run.length) runs.push(run); run = []; }
+      const missing = stackedArea ? showsGap(bucket) || bucket.values.every(value => value.value === null) : bucket.values[seriesIndex]!.value === null;
+      if (missing || (props.normalized && !bucket.values.some((value) => value.value !== null && value.value > 0))) { if (run.length) runs.push(run); run = []; }
       else run.push(index);
     });
     if (run.length) runs.push(run);
+    if (stackedArea) runs.splice(0, runs.length, ...runs.filter(indexes => indexes.some(index => geometry.buckets[index]!.values[seriesIndex]!.value !== null)));
     // A gap is a plain break: nothing is drawn across it and nothing marks it, so the line and its wash simply stop
     // where the samples stop and resume where they resume.
     const variant = entry.overlay ? 'line' : props.variant;
@@ -488,41 +714,70 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
       else out.push({ indexes: current ? [indexes[position - 1]!, bucketIndex] : [bucketIndex], ink, runLength: indexes.length });
       return out;
     }, []));
+    const showThreshold = threshold && entry.axis !== 'right';
     const washed = variant === 'area' && entry.fillOpacity !== undefined;
     return pieces.map(({ indexes, ink, runLength }, index) => {
       // A run of a few samples is not a solid area to read: filled, it is a hard-edged sliver. It is the line alone, at the
-      // chart's line stroke, with no fill beneath it. A wash is faint enough to sit under any run.
-      if (indexes.length > 1 && variant === 'area' && !washed && entry.fillPattern !== 'hatch' && runLength < MIN_AREA_RUN_SAMPLES && runLength < geometry.buckets.length) {
-        const points = indexes.map((bucketIndex) => ({ x: geometry.xAt(bucketIndex), y: inset + geometry.yAt(geometry.buckets[bucketIndex]!.values[seriesIndex]!.upper) }));
+      // chart's line stroke, with no fill beneath it. A wash is faint enough to sit under any run. A run stacked on other
+      // series keeps its ribbon: alone, its upper edge would float over the stack as a stray stroke. So does the stack's
+      // base under a layer drawn on it: as a stroke, the layer above would float over an empty band (USAGE-VISUAL-82 #1).
+      const stacked = indexes.some((bucketIndex) => {
+        const values = geometry.buckets[bucketIndex]!.values;
+        return values[seriesIndex]!.lower !== 0
+          || (stackedArea && values.some((value, other) => other !== seriesIndex && value.upper > value.lower));
+      });
+      // One lone sample is a dot: as an area it would be a thin column dropping to the baseline, and as a line a dash a
+      // few pixels wide. So is a run bunched inside one dot (a burst of samples seconds apart on a day's axis): drawn as a
+      // path it is a sub-pixel speck. A lone sample stacked on other series keeps its sliver in the stack: as a dot it
+      // floats above the curve as a speck (USAGE-ACCEPT 1121 #11). A line drawn by the caller's renderer keeps that
+      // renderer's mark.
+      const lineDot = variant === 'line' && !props.renderLinePath;
+      const r = Math.max(stroke, HAPPIER_DATA_METRICS.lineStrokePx);
+      // A whole run (never one ink's stretch of a longer line) whose ends sit inside one dot's width.
+      const bunched = runLength === indexes.length
+        && Math.abs(geometry.xAt(indexes[indexes.length - 1]!) - geometry.xAt(indexes[0]!)) < r * 2;
+      if (bunched && (variant === 'area' || lineDot) && !stacked && entry.fillPattern !== 'hatch') {
+        const xs = indexes.map((bucketIndex) => geometry.xAt(bucketIndex));
+        const ys = indexes.map((bucketIndex) => inset + geometry.yAt(geometry.buckets[bucketIndex]!.values[seriesIndex]!.upper, props.series[seriesIndex]?.axis));
+        const [left, right, top, bottom] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+        if (indexes.length === 1 || (right - left < r * 2 && bottom - top < r * 2)) {
+          // A sample at the plot's maximum or at either end of the x-domain stands whole inside the plot, its centre
+          // moved in by at most its radius, rather than clipped to a sliver by the plot's edge.
+          const cy = Math.min(Math.max(r, (top + bottom) / 2), Math.max(r, height - r));
+          const cx = Math.min(Math.max(r, (left + right) / 2), Math.max(r, plotWidth - r));
+          // Above a line chart's limit, the dot takes the limit's ink, as the stretch of a line above it does.
+          const dotInk = lineDot && showThreshold && cy < thresholdY ? thresholdColor : ink;
+          return <Circle key={`${entry.id}:${index}`} testID={props.testID ? `${props.testID}-lone-${seriesIndex}-${index}` : undefined}
+            cx={cx} cy={cy} r={r} fill={dotInk} />;
+        }
+      }
+      if (indexes.length > 1 && variant === 'area' && !washed && !stacked && entry.fillPattern !== 'hatch' && runLength < MIN_AREA_RUN_SAMPLES && runLength < geometry.buckets.length) {
+        const points = indexes.map((bucketIndex) => ({ x: geometry.xAt(bucketIndex), y: inset + geometry.yAt(geometry.buckets[bucketIndex]!.values[seriesIndex]!.upper, props.series[seriesIndex]?.axis) }));
         const linePath = buildHappierSeriesPath(points, 0);
         const lineKey = `${entry.id}:${index}`;
-        if (threshold && points.some((point) => point.y < thresholdY)) thresholdPaths.push(<Path key={lineKey}
+        if (showThreshold && points.some((point) => point.y < thresholdY)) thresholdPaths.push(<Path key={lineKey}
           testID={props.testID ? `${props.testID}-threshold-path-${seriesIndex}-${index}` : undefined}
           d={linePath} clipPath={`url(#${thresholdId})`} fill="none" stroke={thresholdColor} strokeWidth={HAPPIER_DATA_METRICS.lineStrokePx}
           strokeLinecap="round" strokeLinejoin="round" />);
         return <Path key={lineKey} testID={props.testID ? `${props.testID}-short-run-${seriesIndex}-${index}` : undefined}
           d={linePath} fill="none" stroke={ink} strokeWidth={HAPPIER_DATA_METRICS.lineStrokePx} strokeLinecap="round" strokeLinejoin="round" />;
       }
-      // One lone sample is a dot: as an area it would be a thin column dropping to the baseline.
-      if (indexes.length === 1 && variant === 'area' && entry.fillPattern !== 'hatch') {
-        const only = geometry.buckets[indexes[0]!]!.values[seriesIndex]!;
-        return <Circle key={`${entry.id}:${index}`} testID={props.testID ? `${props.testID}-lone-${seriesIndex}-${index}` : undefined}
-          cx={geometry.xAt(indexes[0]!)} cy={inset + geometry.yAt(only.upper)} r={Math.max(stroke, HAPPIER_DATA_METRICS.lineStrokePx)} fill={ink} />;
-      }
-      const upper = indexes.map((bucketIndex) => ({ x: geometry.xAt(bucketIndex), y: inset + geometry.yAt(geometry.buckets[bucketIndex]!.values[seriesIndex]!.upper) }));
+      const upper = indexes.map((bucketIndex) => ({ x: geometry.xAt(bucketIndex), y: inset + geometry.yAt(geometry.buckets[bucketIndex]!.values[seriesIndex]!.upper, props.series[seriesIndex]?.axis) }));
       if (indexes.length === 1) {
         const center = upper[0]!;
         upper.splice(0, 1, { x: geometry.buckets.length === 1 ? 0 : Math.max(0, center.x - stroke), y: center.y }, { x: geometry.buckets.length === 1 ? plotWidth : Math.min(plotWidth, center.x + stroke), y: center.y });
       }
-      let path = buildHappierSeriesPath(upper, variant === 'area' ? 1 : 0);
+      // A stack's edges ease between samples on level tangents, so a thinning band never dips under the one beneath (78 N10).
+      const tangents = stackedArea ? 'level' as const : 'monotone' as const;
+      let path = buildHappierSeriesPath(upper, variant === 'area' ? 1 : 0, tangents);
       const edge = washed ? path : null;
       if (variant === 'area') {
-        const lower = [...indexes].reverse().map((bucketIndex) => ({ x: geometry.xAt(bucketIndex), y: inset + geometry.yAt(geometry.buckets[bucketIndex]!.values[seriesIndex]!.lower) }));
+        const lower = [...indexes].reverse().map((bucketIndex) => ({ x: geometry.xAt(bucketIndex), y: inset + geometry.yAt(geometry.buckets[bucketIndex]!.values[seriesIndex]!.lower, props.series[seriesIndex]?.axis) }));
         if (indexes.length === 1) { lower[0] = { x: upper[1]!.x, y: lower[0]!.y }; lower.push({ x: upper[0]!.x, y: lower[0]!.y }); }
-        path += ` ${buildHappierSeriesPath(lower, 1).replace(/^M/u, 'L')} Z`;
+        path += ` ${buildHappierSeriesPath(lower, 1, tangents).replace(/^M/u, 'L')} Z`;
       }
       const key = `${entry.id}:${index}`;
-      if (threshold && upper.some((point) => point.y < thresholdY)) thresholdPaths.push(<Path key={key}
+      if (showThreshold && upper.some((point) => point.y < thresholdY)) thresholdPaths.push(<Path key={key}
         testID={props.testID ? `${props.testID}-threshold-path-${seriesIndex}-${index}` : undefined}
         d={path} clipPath={`url(#${thresholdId})`} fill={variant === 'area' ? thresholdColor : 'none'}
         stroke={variant === 'line' ? thresholdColor : props.theme.colors.surface} strokeWidth={lineStroke}
@@ -530,7 +785,13 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
         strokeLinecap="round" strokeLinejoin="round" />);
       if (variant === 'line' && props.renderLinePath) return <View key={key} style={{ position: 'absolute', left: 0, top: 0 }}>{props.renderLinePath(path, { width: plotWidth, height, color: ink, strokeWidth: stroke, reducedMotion })}</View>;
       const dash = entry.lineStyle === 'dotted' ? [1.5, 3.5] : entry.lineStyle === 'dashed' ? [4, 4] : undefined;
-      if (edge) return <Fragment key={key}><Path d={path} fill={ink} fillOpacity={entry.fillOpacity} stroke="none" />
+      if (edge) return <Fragment key={key}>
+        {entry.fillFade ? <Defs><LinearGradient id={`${fadeId}-${seriesIndex}-${index}`} x1="0" y1="0" x2="0" y2="1">
+          <Stop offset="0" stopColor={ink} stopOpacity={entry.fillOpacity} />
+          <Stop offset="1" stopColor={ink} stopOpacity={0} />
+        </LinearGradient></Defs> : null}
+        <Path testID={props.testID && entry.fillFade ? `${props.testID}-fade-${seriesIndex}-${index}` : undefined} d={path}
+          fill={entry.fillFade ? `url(#${fadeId}-${seriesIndex}-${index})` : ink} fillOpacity={entry.fillFade ? 1 : entry.fillOpacity} stroke="none" />
         <Path d={edge} fill="none" stroke={ink} strokeWidth={props.strokeWidth ?? HAPPIER_DATA_METRICS.lineStrokePx} strokeDasharray={dash} strokeLinecap="round" strokeLinejoin="round" /></Fragment>;
       return <Fragment key={key}><Path d={path} fill={variant === 'area' ? ink : 'none'} stroke={variant === 'line' ? ink : props.theme.colors.surface} strokeWidth={lineStroke} strokeDasharray={dash} strokeLinecap="round" strokeLinejoin="round" />
         {variant === 'area' && entry.fillPattern === 'hatch' ? <Path d={path} fill={`url(#${patternId})`} /> : null}</Fragment>;
@@ -542,6 +803,18 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
   const pathInk = props.variant === 'line' && props.renderLinePath
     ? <>{bandPaths.length ? <Svg width={plotWidth} height={height}>{bandPaths}</Svg> : null}{paths}</>
     : <Svg width={plotWidth} height={height}>{hasAreaHatch ? <Defs><HatchPattern id={patternId} color={props.theme.colors.surface} /></Defs> : null}{bandPaths}{paths}</Svg>;
+  // A stacked area's not-recorded buckets carry the bars' baseline hatch across their slot, so the break reads as
+  // "not recorded" and its key entry names something drawn.
+  const areaGapMarks = props.variant === 'area' && marksGaps && plotWidth > 0 ? geometry.buckets.map((bucket, index) => {
+    if (!showsGap(bucket)) return null;
+    const slot = geometry.hitRangeAt(index);
+    return <View key={`gap-${bucket.id}`} pointerEvents="none" aria-hidden importantForAccessibility="no-hide-descendants"
+      testID={props.testID ? `${props.testID}-gap-${bucket.id}` : undefined}
+      style={{ position: 'absolute', left: slot.left, width: slot.width, top: inset + Math.max(0, geometry.yAt(0) - HAPPIER_DATA_METRICS.blockGapPx),
+        height: Math.min(height, HAPPIER_DATA_METRICS.blockGapPx) }}>
+      <HatchSwatch ink={props.theme.colors.secondaryText} />
+    </View>;
+  }) : null;
   const thresholdInk = thresholdPaths.length ? <Svg width={plotWidth} height={height} style={{ position: 'absolute', left: 0, top: 0 }}>
     <Defs><ClipPath id={thresholdId}><Rect testID={props.testID ? `${props.testID}-threshold-clip` : undefined}
       x={0} y={0} width={plotWidth} height={thresholdY} /></ClipPath></Defs>{thresholdPaths}
@@ -550,21 +823,91 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
     style={{ position: 'absolute', left: 0, top: 0 }}>
     {geometry.buckets[geometry.buckets.length - 1]!.values.map((entry, index) => entry.value === null ? null : <Circle key={entry.seriesId}
       testID={props.testID ? `${props.testID}-endpoint-${index}` : undefined}
-      cx={geometry.xAt(geometry.buckets.length - 1)} cy={inset + geometry.yAt(entry.upper)} r={HAPPIER_DATA_METRICS.lineStrokePx}
-      fill={threshold && inset + geometry.yAt(entry.upper) < thresholdY ? thresholdColor : entry.color ?? color(index)}
+      cx={geometry.xAt(geometry.buckets.length - 1)} cy={inset + geometry.yAt(entry.upper, props.series[index]?.axis)} r={HAPPIER_DATA_METRICS.lineStrokePx}
+      fill={threshold && props.series[index]?.axis !== 'right' && inset + geometry.yAt(entry.upper, props.series[index]?.axis) < thresholdY ? thresholdColor : entry.color ?? color(index)}
       stroke={props.theme.colors.surface} strokeWidth={HAPPIER_DATA_METRICS.barSeamPx} />)}
   </Svg> : null;
-  const ink = props.liveMotion ? <View style={{ width: plotWidth, height, overflow: 'hidden' }}>
-    <Animated.View ref={liveInk} testID={props.testID ? `${props.testID}-sliding-ink` : undefined} style={{ transform: [{ translateX: Platform.OS === 'web' ? 0 : liveOffset }] }}>
-      {pathInk}{thresholdInk}
-    </Animated.View>{liveEndpoints}
-  </View> : <>{pathInk}{thresholdInk}</>;
+  // Each mark sits on its own drawn point; its label stands beside the dot and stays inside the plot: leading-aligned at
+  // the start, trailing-aligned at the end, centred between, and below the dot when the dot is at the plot's top.
+  const markLabelPx = 160;
+  const placedMarks = props.variant === 'line' && plotWidth > 0 ? (props.marks ?? []).flatMap((mark) => {
+    const bucketIndex = geometry.buckets.findIndex((bucket) => bucket.id === mark.bucketId);
+    const seriesIndex = props.series.findIndex((entry) => entry.id === mark.seriesId);
+    const value = bucketIndex < 0 || seriesIndex < 0 ? null : geometry.buckets[bucketIndex]!.values[seriesIndex]!;
+    if (!value || value.value === null) return [];
+    const x = geometry.xAt(bucketIndex);
+    const y = inset + geometry.yAt(value.upper, props.series[seriesIndex]?.axis);
+    // A mark on the last drawn point of a line that rose into it ("30% now"): other ink continues up and to the right
+    // from that dot (a projection), so its label stands above-left of it instead of straddling the dot (C93-12).
+    const drawn = (bucket: (typeof geometry.buckets)[number] | undefined) => bucket?.values[seriesIndex]?.value ?? null;
+    const before = geometry.buckets.slice(0, bucketIndex).reverse().map(drawn).find((entry) => entry !== null);
+    const risingEnd = before != null && before <= value.value && !geometry.buckets.slice(bucketIndex + 1).some((bucket) => drawn(bucket) !== null);
+    return [{ mark, x, y, risingEnd, color: value.color ?? color(seriesIndex) }];
+  }) : [];
+  // A line's datum is a point: keyboard focus rings that point, never the thin hit column around it (C93-8).
+  const ringedPoints = ringsPoint && ringedId !== null && plotWidth > 0 ? (() => {
+    const index = denseLine ? geometry.plotOrder[activeIndex]?.index : geometry.buckets.findIndex(bucket => bucket.id === ringedId);
+    if (index === undefined || index < 0) return [];
+    return geometry.buckets[index]!.values.flatMap((value, seriesIndex) => value.value === null ? []
+      : [{ key: value.seriesId, x: geometry.xAt(index), y: inset + geometry.yAt(value.upper, props.series[seriesIndex]?.axis) }]);
+  })() : [];
+  const focusInk = ringedPoints.length ? <Svg width={plotWidth} height={height} style={{ position: 'absolute', left: 0, top: 0, overflow: 'visible' }}
+    testID={props.testID ? `${props.testID}-focus-ring` : undefined}>
+    {ringedPoints.map((point) => <Circle key={point.key} cx={point.x} cy={point.y} r={6} fill="none"
+      stroke={props.theme.colors.focus} strokeWidth={2} />)}
+  </Svg> : null;
+  const markCharPx = (text.captionStrong.fontSize ?? props.theme.typography.caption.fontSize) * HAPPIER_DATA_METRICS.averageCharacterEm;
+  const markLinePx = text.captionStrong.lineHeight ?? props.theme.typography.caption.lineHeight;
+  const markLabelInk: { start: number; end: number; top: number; bottom: number }[] = [];
+  const markInk = placedMarks.length ? <View pointerEvents="none" aria-hidden importantForAccessibility="no-hide-descendants"
+    style={{ position: 'absolute', left: 0, top: 0, width: plotWidth, height }}>
+    <Svg width={plotWidth} height={height} style={{ position: 'absolute', left: 0, top: 0 }}>
+      {placedMarks.map(({ mark, x, y, color: ink }) => <Circle key={`${mark.seriesId}:${mark.bucketId}`}
+        testID={props.testID ? `${props.testID}-mark-dot-${mark.seriesId}-${mark.bucketId}` : undefined}
+        // A dot on the plot's top edge (a run-out on the limit) keeps its whole circle inside the drawing (D308-2).
+        cx={Math.min(plotWidth - 4, Math.max(4, x))} cy={Math.max(4, y)} r={3.5} fill={mark.hollow ? props.theme.colors.surface : ink}
+        stroke={mark.hollow ? ink : props.theme.colors.surface} strokeWidth={mark.hollow ? 1.6 : HAPPIER_DATA_METRICS.barSeamPx} />)}
+    </Svg>
+    {placedMarks.map(({ mark, x, y, risingEnd }) => {
+      const inkPx = Math.min(markLabelPx, mark.label.length * markCharPx);
+      // A rising end's label ends at its dot whenever its own ink fits to the left, a phone's narrow plot included:
+      // judged by the 160 px box it fell back to centred and the projection ran through "now" (C93-12).
+      const preferred = x > plotWidth * 2 / 3 || (risingEnd && x >= inkPx) ? 'right' : x < plotWidth / 3 ? 'left' : 'center';
+      const below = y < 22;
+      // One label never prints over another (D308-2: "runs out Tue 3:34 AM" over "75% now"): where its preferred place
+      // meets an earlier label's ink, it starts at its own dot, or ends at it, whichever is clear and inside the plot.
+      const top = below ? y + 6 : y - 6 - markLinePx;
+      const inkOf = (side: 'left' | 'right' | 'center') => {
+        const start = side === 'right' ? x - inkPx : side === 'left' ? x : Math.min(plotWidth - inkPx, Math.max(0, x - inkPx / 2));
+        return { start, end: start + inkPx, top, bottom: top + markLinePx };
+      };
+      const clear = (side: 'left' | 'right' | 'center') => {
+        const ink = inkOf(side);
+        return ink.start >= 0 && ink.end <= plotWidth
+          && !markLabelInk.some((other) => ink.start < other.end && ink.end > other.start && ink.top < other.bottom && ink.bottom > other.top);
+      };
+      const align = clear(preferred) ? preferred : (['left', 'right', 'center'] as const).find(clear) ?? preferred;
+      markLabelInk.push(inkOf(align));
+      const left = align === 'right' ? x - markLabelPx : align === 'left' ? x : Math.min(plotWidth - markLabelPx, Math.max(0, x - markLabelPx / 2));
+      return <HappierText key={`${mark.seriesId}:${mark.bucketId}`} numberOfLines={1}
+        testID={props.testID ? `${props.testID}-mark-${mark.seriesId}-${mark.bucketId}` : undefined}
+        style={{ ...text.captionStrong, position: 'absolute', left, width: markLabelPx, textAlign: align,
+          ...(below ? { top: y + 6 } : { bottom: height - y + 6 }) }} tabularNumbers>{mark.label}</HappierText>;
+    })}
+  </View> : null;
+  const ink = props.liveMotion ? <LiveInk motion={props.liveMotion} reducedMotion={reducedMotion || props.variant === 'bar'}
+    width={plotWidth} height={height} testID={props.testID ? `${props.testID}-sliding-ink` : undefined} endpoints={liveEndpoints}>
+    {pathInk}{thresholdInk}{areaGapMarks}
+  </LiveInk> : <>{pathInk}{thresholdInk}{areaGapMarks}</>;
   const plot = <View style={{ width: props.renderFrame ? undefined : plotWidth, height, marginTop: peakInset, position: 'relative', borderBottomWidth: inline || showGrid ? 0 : 1, borderBottomColor: props.theme.colors.divider }}>
     {props.variant === 'bar' ? null : <View pointerEvents="none" aria-hidden importantForAccessibility="no-hide-descendants" style={{ position: 'absolute', width: '100%', height }}>
       {props.renderInk ? props.renderInk(ink, reducedMotion) : ink}
+      {markInk}
+      {focusInk}
     </View>}
     <View style={{ height, flexDirection: 'row', gap: props.variant === 'bar' ? barGap : 0, paddingHorizontal: props.variant === 'bar' ? props.barLeadingInset : undefined }}>
-      {denseLine ? historyControl : geometry.buckets.map((bucket, index) => {
+      {props.decorative ? null : denseLine ? historyControl : geometry.plotOrder.map(({ index }, position) => {
+        const bucket = geometry.buckets[index]!;
         const shade = shading.get(bucket.id);
         const range = ranges.get(bucket.id);
         const visual = props.variant !== 'bar' ? <View style={{ flex: 1 }} /> : <View style={{ height, width: '100%', position: 'relative' }}>
@@ -578,21 +921,22 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
               : props.barMotion.change && drawn.current ? { durationMs: HAPPIER_MOTION_V1.baseMs, delayMs: 0 } : null}>
           {bucket.values.map((entry, seriesIndex) => {
             if (entry.value === null) return null;
-            const extent = Math.max(props.barMinHeight ?? (entry.value === 0 ? HAPPIER_DATA_METRICS.barStubPx : 0), Math.abs(geometry.yAt(entry.lower) - geometry.yAt(entry.upper)));
+            const extent = Math.max(props.barMinHeight ?? (entry.value === 0 ? HAPPIER_DATA_METRICS.barStubPx : 0), Math.abs(geometry.yAt(entry.lower, props.series[seriesIndex]?.axis) - geometry.yAt(entry.upper, props.series[seriesIndex]?.axis)));
             // Stacked segments part on a paper seam, as stacked areas do; the base segment sits on the axis.
             const seam = props.series.length > 1 && seriesIndex > 0 && entry.lower !== 0 && extent > HAPPIER_DATA_METRICS.barSeamPx * 2 ? HAPPIER_DATA_METRICS.barSeamPx : 0;
             const barHeight = extent - seam;
-            const emphasized = index === (props.barEmphasis === 'maximum' ? peakIndex : geometry.buckets.length - 1);
+            const emphasized = index === (props.barEmphasis === 'maximum' ? overallPeak?.index ?? 0 : geometry.buckets.length - 1);
             return <SeriesBar key={entry.seriesId} testID={props.testID ? `${props.testID}-bar-${index}-${seriesIndex}` : undefined}
-              top={entry.value >= 0 ? Math.max(0, geometry.yAt(entry.lower) - extent) : geometry.yAt(entry.lower) + seam} height={barHeight}
+              top={entry.value >= 0 ? Math.max(0, geometry.yAt(entry.lower, props.series[seriesIndex]?.axis) - extent) : geometry.yAt(entry.lower, props.series[seriesIndex]?.axis) + seam} height={barHeight}
               color={entry.color ?? color(seriesIndex)} opacity={entry.opacity ?? (selectedId === bucket.id || props.series.length > 1 || emphasized || props.barEmphasis === 'none' ? 1 : props.barEmphasis === 'maximum' ? Math.max(0.55, 0.9 * barHeight / height) : 0.65)}
-              fillPattern={props.series[seriesIndex]?.fillPattern} patternInk={props.theme.colors.surface}
+              fillPattern={partialBuckets?.has(bucket.id) ? 'hatch' : props.series[seriesIndex]?.fillPattern} patternInk={props.theme.colors.surface}
               motion={props.barMotion} reducedMotion={reducedMotion} />;
           })}</StackRise>
-          {bucket.values.every(entry => entry.value === null) ? <View pointerEvents="none" aria-hidden importantForAccessibility="no-hide-descendants"
+          {showsGap(bucket) ? <View pointerEvents="none" aria-hidden importantForAccessibility="no-hide-descendants"
             testID={props.testID ? `${props.testID}-gap-${bucket.id}` : undefined}
             style={{ position: 'absolute', left: 0, right: 0, top: Math.max(0, geometry.yAt(0) - HAPPIER_DATA_METRICS.blockGapPx),
-              height: Math.min(height, HAPPIER_DATA_METRICS.blockGapPx), opacity: HAPPIER_DATA_METRICS.barRestOpacity }}>
+              // The hatch draws in the secondary-text ink, so a day with no figure reads in light and dark alike (R138).
+              height: Math.min(height, HAPPIER_DATA_METRICS.blockGapPx) }}>
             <HatchSwatch ink={props.theme.colors.secondaryText} />
           </View> : null}
           {range ? <View pointerEvents="none" aria-hidden importantForAccessibility="no-hide-descendants"
@@ -605,7 +949,7 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
         const columnStyle = props.variant === 'bar'
           ? { ...(props.barSlotWidth ? { width: props.barSlotWidth } : { flex: 1 }), height }
           : { position: 'absolute' as const, ...geometry.hitRangeAt(index), height };
-        const peakTotal = props.showPeakValue && index === peakIndex ? bucketTotal(bucket) : null;
+        const peakTotal = props.showPeakValue && labelPeak?.index === index ? labelPeak.total : null;
         // A peak of nothing names nothing ("$0.00" over an empty plot).
         // It rests on its own bar (a scale rounded above the peak would otherwise leave it floating at the
         // plot's top), and the edge buckets align it inward so a narrow column never cuts it at the card edge.
@@ -614,17 +958,25 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
             bottom: height - geometry.yAt(peakTotal) + HAPPIER_DATA_METRICS.axisGapPx,
             alignSelf: barSlotWidth >= PEAK_LABEL_SLOT_PX ? 'center' : index === 0 ? 'flex-start' : index === geometry.buckets.length - 1 ? 'flex-end' : 'center' }}
             tabularNumbers>{format(peakTotal)}</HappierText> : null;
-        if (props.renderBucket) return <View key={columnKey} style={columnStyle}>{peakLabel}{props.renderBucket(bucket, visual, () => select(bucket.id))}</View>;
         if (nativeInline || nativeDense) return <View key={columnKey} style={columnStyle} aria-hidden importantForAccessibility="no-hide-descendants">{peakLabel}{visual}</View>;
-        return bucketControl(bucket, index, <>{peakLabel}{visual}</>, columnStyle, { left: barGap / 2, right: barGap / 2 }, columnKey);
+        return bucketControl(bucket, position, visual, columnStyle, { left: barGap / 2, right: barGap / 2 }, columnKey, true, peakLabel);
       })}
     </View>
     {props.renderPlotOverlay && plotWidth > 0 && geometry.buckets.length ? <View pointerEvents="box-none" style={{ position: 'absolute', left: 0, top: 0, width: plotWidth, height }}>
-      {props.renderPlotOverlay({ width: plotWidth, height, buckets: geometry.buckets, centers: geometry.buckets.map((_, index) => props.variant === 'bar'
-        ? (props.barLeadingInset ?? 0) + index * (barSlotWidth + barGap) + barSlotWidth / 2 : geometry.xAt(index)) })}
+      {props.renderPlotOverlay({ width: plotWidth, height, buckets: plotBuckets, centers: geometry.plotOrder.map(({ index, x }) => props.variant === 'bar'
+        ? (props.barLeadingInset ?? 0) + index * (barSlotWidth + barGap) + barSlotWidth / 2 : x),
+        seriesColors: props.series.map((_, index) => color(index)), format, selectedBucketId: selectedId,
+        ...(geometry.rightScale ? { rightScale: { ...geometry.rightScale, yAt: value => inset + geometry.yAt(value, 'right') } } : {}) })}
     </View> : null}
   </View>;
-  const axisTicks = resolveAxisTicks(props.axisTicks, geometry.buckets, props.showPointLabels === true);
+  const axisTicks = useMemo(
+    () => resolveAxisTicks(props.axisTicks, geometry.buckets, geometry.plotOrder, props.showPointLabels === true),
+    [geometry.buckets, geometry.plotOrder, props.axisTicks, props.showPointLabels],
+  );
+  const axisTickByBucket = useMemo(
+    () => new Map(axisTicks.map((tick) => [tick.bucket, tick])),
+    [axisTicks],
+  );
   const axisTop = props.showPeakValue && props.showPointLabels ? 16 : HAPPIER_DATA_METRICS.axisGapPx;
   const axisId = (bucket: number) => props.testID ? `${props.testID}-axis-${bucket}` : undefined;
   // A bar's tick lives in its bar's slot; a line or area has no slots, so its tick sits at the bucket's own x.
@@ -632,15 +984,17 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
     ? <View testID={props.testID ? `${props.testID}-axis` : undefined}
       style={{ flexDirection: 'row', gap: barGap, paddingLeft: props.barLeadingInset, paddingRight: (props.barLeadingInset ?? 0) + (props.scaleGutter ?? 0), marginTop: axisTop }}>
       {geometry.buckets.map((bucket, index) => {
-        const tick = axisTicks.find((entry) => entry.bucket === index);
+        const tick = axisTickByBucket.get(index);
         const slot = props.barSlotWidth ? { width: props.barSlotWidth } : { flex: 1, minWidth: 0 };
         if (props.showPointLabels) return <View key={bucket.id} testID={axisId(index)} style={slot}>
           {tick ? <HappierText style={{ ...text.caption, textAlign: 'center' }}>{tick.label}</HappierText> : null}
         </View>;
         return <View key={bucket.id} testID={axisId(index)} style={{ ...slot, height: text.caption.lineHeight }}>
           {tick ? <HappierText style={{ ...text.caption, position: 'absolute',
-            // An edge bar's tick reads inward from the plot's edge, which would otherwise cut half of it off.
-            ...(index === 0 ? { left: 0, right: -AXIS_TICK_REACH_PX, textAlign: 'left' } : index === geometry.buckets.length - 1 ? { left: -AXIS_TICK_REACH_PX, right: 0, textAlign: 'right' }
+            // A slot wide enough for a centred label keeps it under its bar (a two-bar chart). In a narrow slot an edge
+            // bar's tick reads inward from the plot's edge, which would otherwise cut half of it off.
+            ...(barSlotWidth >= AXIS_TICK_REACH_PX * 2 ? { left: 0, right: 0, textAlign: 'center' }
+              : index === 0 ? { left: 0, right: -AXIS_TICK_REACH_PX, textAlign: 'left' } : index === geometry.buckets.length - 1 ? { left: -AXIS_TICK_REACH_PX, right: 0, textAlign: 'right' }
               : { left: -AXIS_TICK_REACH_PX / 2, right: -AXIS_TICK_REACH_PX / 2, textAlign: 'center' }) }}>{tick.label}</HappierText> : null}
         </View>;
       })}
@@ -656,24 +1010,52 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
         return <HappierText key={tick.bucket} testID={axisId(tick.bucket)} style={{ ...text.caption, position: 'absolute', ...place }}>{tick.label}</HappierText>;
       }) : null}
     </View>;
-  const chartBody = <View>
+  const chartBody = props.pending ? <View>
+    <HappierSkeletonBlock color={palette?.skeleton ?? props.theme.colors.control} width="100%" height={height}
+      radius={props.theme.radii.small} style={{ marginTop: peakInset }} testID={props.testID ? `${props.testID}-pending` : undefined} />
+    {showAxis ? <View style={{ height: text.caption.lineHeight, marginTop: axisTop }} /> : null}
+  </View> : <View>
     {plot}
     {showAxis && geometry.buckets.length ? axis : null}
   </View>;
-  return <View testID={props.testID} accessible={nativeInline ? true : undefined}
-    accessibilityRole={threshold || props.mirrored || summarised ? 'image' : undefined}
-    accessibilityLabel={`${props.label}${latest ? imageName(latest) : exact ? `: ${exact}` : ''}${threshold ? `; ${threshold.label} ${format(threshold.value)}` : ''}${reference ? `; ${reference.label} ${reference.value}` : ''}${barRanges.map(range => `; ${range.label} ${range.lower}–${range.upper}`).join('')}`}
+  const showNativeValues = nativeDense && (valuesExpanded || (!valuesLabel && !historyCanInteract));
+  const showExactValues = showNativeValues || valuesExpanded;
+  const expandedValues = useMemo(() => {
+    if (!showExactValues || !props.series.some(entry => entry.foldedMembers?.length)) return null;
+    const exactMembers = props.series.flatMap((entry, index) =>
+      (entry.foldedMembers?.length ? entry.foldedMembers : [null]).map(member => ({
+        index, label: member?.label ?? entry.label, member,
+      })));
+    const buckets = readingBuckets.map(bucket => ({ ...bucket, values: exactMembers.map(({ index, member }) => {
+      const drawn = bucket.values[index]!;
+      if (!member) return drawn;
+      const value = member.valueByBucket.get(bucket.id);
+      return { ...drawn, seriesId: member.id, label: member.label,
+        value: typeof value === 'number' && Number.isFinite(value) ? value : null };
+    }) }));
+    return { columns: exactMembers, buckets };
+  }, [showExactValues, props.series, readingBuckets]);
+  const exactColumns = expandedValues?.columns ?? props.series;
+  const exactBuckets = expandedValues?.buckets ?? readingBuckets;
+  return <View testID={props.testID} accessible={nativeInline && !props.decorative ? true : undefined}
+    aria-hidden={props.decorative} importantForAccessibility={props.decorative ? 'no-hide-descendants' : undefined}
+    role={!props.decorative && !nativeInline ? 'group' : undefined}
+    accessibilityRole={!props.decorative && nativeInline ? 'image' : undefined}
+    {...(props.pending ? { 'aria-busy': true } : {})}
+    accessibilityLabel={props.decorative ? undefined : props.pending ? props.label : `${props.label}${latest ? imageName(latest) : ''}${exact ? `: ${exact}` : ''}${threshold ? `; ${threshold.label} ${format(threshold.value)}` : ''}${reference ? `; ${reference.label} ${reference.value}` : ''}${barRanges.map(range => `; ${range.label} ${range.lower}–${range.upper}`).join('')}`}
     onLayout={(event: HappierLayoutChangeEvent) => {
       const visibleWidth = readHappierVisibleLayoutWidth(event.nativeEvent.layout.width);
       if (visibleWidth !== null) setWidth(visibleWidth);
-    }} style={props.width ? { width: props.width } : undefined}>
-    {props.showAnnotations ? geometry.buckets.filter((bucket) => bucket.annotation).map((bucket) => <HappierText key={bucket.id} style={{ ...text.caption, marginBottom: 6 }}>{bucket.label}{` · ${bucket.annotation}`}</HappierText>) : null}
+    // A chart still being read has no bars to size it: its plot fills its column until they land.
+    }} style={props.width ? { width: props.width } : props.pending ? { alignSelf: 'stretch' } : undefined}>
+    {props.showAnnotations ? geometry.buckets.filter((bucket) => bucket.annotation).map((bucket) => <HappierText key={bucket.id} style={{ ...text.caption, marginBottom: HAPPIER_SERIES_ANNOTATION_GAP_PX }}>{bucket.label}{` · ${bucket.annotation}`}</HappierText>) : null}
     <View style={{ position: 'relative' }}>
-      {showGrid ? <View pointerEvents="none" style={{ position: 'absolute', left: 0, right: props.scaleGutter ?? 0, top: peakInset, height }}>
-        {(props.scaleTicks ? props.scaleTicks.map((tick) => inset + geometry.yAt(tick.value)) : [0, 0.5, 1].map((fraction) => fraction * (height - 1)))
-          .map((top, index) => <View key={index} style={{ position: 'absolute', left: 0, right: 0, top, borderTopWidth: 1, borderTopColor: props.theme.colors.divider, opacity: 0.55 }} />)}
+      {showGrid && !props.pending ? <View pointerEvents="none" style={{ position: 'absolute', left: leadingGutter, right: props.scaleGutter ?? 0, top: peakInset, height }}>
+        {gridTicks.map((top, index) => <View key={index} style={{ position: 'absolute', left: 0, right: 0, top, borderTopWidth: 1, borderTopColor: props.theme.colors.divider, opacity: 0.55 }} />)}
       </View> : null}
-      {props.renderFrame ? props.renderFrame(chartBody) : chartBody}
+      {leadingGutter > 0
+        ? <View style={{ paddingLeft: leadingGutter }}>{props.renderFrame ? props.renderFrame(chartBody) : chartBody}</View>
+        : props.renderFrame ? props.renderFrame(chartBody) : chartBody}
       {reference && geometry.buckets.length ? <View pointerEvents="none" aria-hidden importantForAccessibility="no-hide-descendants"
         style={{ position: 'absolute', left: 0, right: 0, top: peakInset + inset + geometry.yAt(reference.value), flexDirection: 'row', alignItems: 'center' }}>
         <View style={{ flex: 1, marginRight: props.scaleGutter ?? 0, borderTopWidth: 1, borderStyle: 'dashed', borderTopColor: props.theme.colors.secondaryText, opacity: 0.6 }} />
@@ -683,13 +1065,18 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
         style={{ position: 'absolute', left: 0, right: props.scaleGutter ?? 0, top: peakInset + thresholdY, borderTopWidth: 1, borderStyle: 'dashed', borderTopColor: thresholdColor }}>
         <HappierText style={{ ...text.caption, color: thresholdColor, position: 'absolute', left: 0, bottom: HAPPIER_DATA_METRICS.axisGapPx }}>{threshold.label}</HappierText>
       </View> : null}
-      {/* The reference label shares the scale gutter: a scale value it would print over steps aside for it. */}
-      {props.showScaleValues ? (props.mirrored ? [geometry.max, 0, geometry.min] : [geometry.min, geometry.min / 2 + geometry.max / 2]).map((value, index) =>
-        reference && props.scaleGutter && geometry.buckets.length
-          && Math.abs(geometry.yAt(value) - geometry.yAt(reference.value)) < (text.caption.lineHeight ?? props.theme.typography.caption.lineHeight) * 1.5 ? null
-          : <HappierText key={index} testID={props.testID ? `${props.testID}-scale-${index}` : undefined}
-            style={{ ...text.caption, position: 'absolute', right: 4, top: Math.max(0, peakInset + geometry.yAt(value) - 16) }} tabularNumbers>{format(value)}</HappierText>) : null}
-      {props.scaleTicks?.map((tick) => <HappierText key={tick.value} style={{ ...text.caption, position: 'absolute', right: 0, top: Math.max(0, Math.min(height - 14, inset + geometry.yAt(tick.value) - 7)) }} tabularNumbers>{tick.label}</HappierText>)}
+      {scaleLabels.map((tick, index) => {
+        if (!tick) return null;
+        // Endpoints convey the range first. Mirrored endpoints can say the same magnitude on opposite sides of zero.
+        if (index === 1 && (tick.label === firstScaleLabel?.label || tick.label === lastScaleLabel?.label)) return null;
+        if (index === 2 && !pairedScaleEnds && tick.label === firstScaleLabel?.label) return null;
+        if (index === (props.mirrored ? 0 : 2) && tick.label === peakText) return null;
+        return <HappierText key={index} testID={props.testID ? `${props.testID}-scale-${index}` : undefined}
+          style={{ ...text.caption, position: 'absolute', ...(rightScale ? { left: 0 } : { right: 4 }), top: scaleLabelTop(tick.y) }} tabularNumbers>{tick.label}</HappierText>;
+      })}
+      {rightScaleLabels.map((tick, index) => <HappierText key={`right-${index}`} testID={props.testID ? `${props.testID}-right-scale-${index}` : undefined}
+        style={{ ...text.caption, position: 'absolute', right: 4, top: scaleLabelTop(tick.y) }} tabularNumbers>{tick.label}</HappierText>)}
+      {props.scaleTicks?.map((tick) => <HappierText key={tick.value} style={{ ...text.caption, position: 'absolute', right: 0, top: scaleLabelTop(scaleTickY(tick.value)) }} tabularNumbers>{tick.label}</HappierText>)}
     </View>
     {selected && (props.showReadout ?? !inline) ? <View testID={props.testID ? `${props.testID}-readout` : undefined} accessibilityLiveRegion="polite">
       <HappierText style={text.captionStrong}>{selected.label}{selected.annotation ? ` · ${selected.annotation}` : ''}</HappierText>
@@ -702,7 +1089,7 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
         if (props.series.slice(0, index).some((earlier, at) => look(earlier, at) === look(entry, index))) return null;
         const chosen = props.selectedSeriesIds?.includes(entry.id) === true;
         const key = <>
-          <View style={{ width: 8, height: 8, borderRadius: 2, overflow: 'hidden', backgroundColor: color(index) }}>
+          <View style={{ width: HAPPIER_DATA_METRICS.legendSwatchPx, height: HAPPIER_DATA_METRICS.legendSwatchPx, borderRadius: HAPPIER_DATA_METRICS.legendSwatchRadiusPx, overflow: 'hidden', backgroundColor: color(index) }}>
             {entry.fillPattern === 'hatch' ? <HatchSwatch ink={props.theme.colors.surface} /> : null}
           </View>
           {props.leads?.[entry.id] ?? null}
@@ -715,17 +1102,40 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
           accessibilityLabel={pressLabel ?? entry.label} selected={chosen}
           onPress={() => press(entry.id)} style={row}>{key}</HappierPressable> : <View key={entry.id} style={row}>{key}</View>;
       })}
+      {gapKey ? <View testID={props.testID ? `${props.testID}-gap-key` : undefined}
+        style={{ flexDirection: 'row', alignItems: 'center', gap: HAPPIER_DATA_METRICS.axisGapPx }}>
+        <View style={{ width: 8, height: 8, borderRadius: 2, overflow: 'hidden' }}>
+          <HatchSwatch ink={props.theme.colors.secondaryText} />
+        </View>
+        <HappierText style={text.caption}>{gapKey}</HappierText>
+      </View> : null}
+      {partialKey ? <View testID={props.testID ? `${props.testID}-partial-key` : undefined}
+        style={{ flexDirection: 'row', alignItems: 'center', gap: HAPPIER_DATA_METRICS.axisGapPx }}>
+        <View style={{ width: HAPPIER_DATA_METRICS.legendSwatchPx, height: HAPPIER_DATA_METRICS.legendSwatchPx, borderRadius: HAPPIER_DATA_METRICS.legendSwatchRadiusPx,
+          overflow: 'hidden', backgroundColor: props.theme.colors.secondaryText }}>
+          <HatchSwatch ink={props.theme.colors.surface} />
+        </View>
+        <HappierText style={text.caption}>{partialKey}</HappierText>
+      </View> : null}
       {toggleInLegend ? valuesToggle : null}
     </View> : null}
     {props.summary ? <HappierText style={text.caption} tabularNumbers>{props.summary}</HappierText> : null}
-    {valuesLabel && !toggleInLegend ? valuesToggle : null}
-    {nativeDense && (valuesExpanded || (!valuesLabel && !historyCanInteract)) ? <View testID={props.testID ? `${props.testID}-values` : undefined}>
-      {geometry.buckets.map((bucket, index) => bucketControl(bucket, index, <HappierText style={text.caption} tabularNumbers>{describe(bucket)}</HappierText>,
+    {valuesLabel && !toggleInLegend ? props.pending
+      // The toggle's room is held, undrawn and inert, until there are values to open.
+      ? <View aria-hidden pointerEvents="none" importantForAccessibility="no-hide-descendants" style={{ opacity: 0 }}>{valuesToggle}</View>
+      : valuesToggle : null}
+    {showNativeValues ? <View testID={props.testID ? `${props.testID}-values` : undefined}>
+      {exactBuckets.map((bucket, index) => bucketControl(bucket, index, <HappierText style={text.caption} tabularNumbers>{describe(bucket)}</HappierText>,
         { justifyContent: 'center', paddingVertical: HAPPIER_DATA_METRICS.cellPaddingVerticalPx }, { top: 0, bottom: 0 }))}
     </View> : valuesExpanded ? <View style={{ marginTop: HAPPIER_DATA_METRICS.blockGapPx }}><HappierDataTable theme={props.theme} label={props.label}
-      columns={[{ label: props.label }, ...props.series.map((entry) => ({ label: entry.label }))]}
-      // Details keeps every meaningful digit (a display formatter may abbreviate); coordinates read in the caller's words.
-      rows={geometry.buckets.map((bucket) => [describeHappierSeriesCoordinate(bucket, reading), ...bucket.values.map((entry) => entry.value === null ? unknown : magnitude(entry.value))])}
+      // The caption names the table. A short coordinate heading leaves room for the series figures on narrow cards.
+      columns={[{ label: props.valuesCoordinateLabel ?? localization?.translate('happier.plugin-ui.chart.pointName', 'Name') ?? 'Name' },
+        ...exactColumns.map((entry) => ({ label: entry.label }))]}
+      // Format numeric cells at the table owner so alignment and numeric styling still use the raw measurement.
+      valueFormatter={exactFormat}
+      rows={exactBuckets.map((bucket) => [exactCoordinate(bucket),
+        ...bucket.values.map((entry) => entry.value === null ? unknown : magnitude(entry.value))])}
+      rowDatums={exactBuckets.map(datumOf)}
       testID={props.testID ? `${props.testID}-values` : undefined} /></View> : null}
   </View>;
 }

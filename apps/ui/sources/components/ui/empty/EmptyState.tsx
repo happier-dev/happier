@@ -22,15 +22,17 @@ import { KeyHint } from '@/components/ui/keyboard/KeyHint';
 import { CenteredInfoTile } from '@/components/ui/lists/CenteredInfoTile';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
-import { useListPresentation } from '@/components/ui/lists/listPresentation';
+import { BareSectionLineEdge, useListPresentation } from '@/components/ui/lists/listPresentation';
 import { useIsInsideItemSection } from '@/components/ui/lists/sectionLeadingColumn';
 import { SceneArt } from '@/components/ui/surfaces/SceneArt';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { useDeviceType } from '@/utils/platform/responsive';
 
 
 /** The one thing to do about an empty page: create the first item, connect, sign in. */
 export type EmptyStatePrimaryAction = Readonly<{
+    shortcutCommandId?: React.ComponentProps<typeof RoundButton>['shortcutCommandId'];
     /** Already-translated verb ("New Team", "Create token"). */
     label: string;
     onPress: () => void | Promise<unknown>;
@@ -54,10 +56,13 @@ type EmptyStateProps = Readonly<{
      * states keep their glyph.
      */
     scene?: HappierSceneInput;
+    sceneTestID?: string;
     /** Whether the scene may play its one-shot rise (false for a surface the viewer is not looking at). */
     animationEnabled?: boolean;
     /** Already-translated title string. */
     title: string;
+    /** A loading state's words: one quiet line rather than a title (`SurfaceStateCard kind="loading"`). */
+    quietTitle?: boolean;
     /** Optional glyph decoration; the original title remains available as semantic copy. */
     titleContent?: React.ReactNode;
     /** Already-translated supporting copy: one line saying what would be here and why. */
@@ -68,11 +73,18 @@ type EmptyStateProps = Readonly<{
      */
     primaryAction?: EmptyStatePrimaryAction;
     /**
-     * A quiet second way forward under the primary action, as a text button (for example, opening the
-     * setting that would let everyone do this). Only rendered with a `primaryAction`, except in the
-     * `line` layout, where it is a second inline link.
+     * A second way forward beside the primary action (for example, opening the setting that would let
+     * everyone do this): the same size, in the secondary (bordered) style, moving beneath it when the
+     * column is too narrow for both. Only rendered with a `primaryAction` or a custom `action` (a menu's
+     * trigger), except in the `line` layout, where it is a second inline link.
      */
     secondaryAction?: EmptyStatePrimaryAction;
+    /**
+     * A quieter second door for someone who doesn't know which way to take yet ("Not sure where to start?" ·
+     * Describe your app): the question, then one bordered button with a sparkle, a group's step beneath the action
+     * row. Page and centred layouts only, and only beside a way forward.
+     */
+    prompt?: Readonly<{ question: string; action: EmptyStatePrimaryAction }>;
     /**
      * Why this viewer cannot take the page's main action, and who can ("Only administrators of Studio
      * can create Teams…"). Shown in the action's place instead of leaving a dead end.
@@ -94,6 +106,11 @@ type EmptyStateProps = Readonly<{
      */
     layout?: 'page' | 'line' | 'inline' | 'centered';
     /**
+     * `page` only: this page has no header of its own, so the state's title is the page's level-one heading even
+     * inside a page column (where a page normally starts with its `PageHeader`).
+     */
+    namesPage?: boolean;
+    /**
      * `centered` only: the container's size step (pane, details, page, phone), which sets the measure,
      * glyph and type. `SurfaceStateCard` passes its container's size here.
      */
@@ -111,12 +128,13 @@ type EmptyStateProps = Readonly<{
     paddingVertical?: number;
 }>;
 
-const LINE_LINK_HIT_REACH = { left: 4, right: 4 } as const;
+/** Half the gap between two line links: a finger reaches each one without padding that moves its words. */
+const LINE_LINK_HIT_REACH = { left: 8, right: 8 } as const;
 
 const EmptyStateLineLink = React.memo(function EmptyStateLineLink(props: Readonly<{ link: EmptyStatePrimaryAction }>) {
     // The link draws as its text line; a finger reaches the touch target through the shared hit area
     // (sideways half the gap to the next link).
-    const hitArea = useHappierHitArea({ restingStyle: () => null, hitReach: LINE_LINK_HIT_REACH, hitSlop: 6 });
+    const hitArea = useHappierHitArea({ restingStyle: () => null, hitReach: LINE_LINK_HIT_REACH });
     return (
         <Pressable
             testID={props.link.testID}
@@ -130,7 +148,7 @@ const EmptyStateLineLink = React.memo(function EmptyStateLineLink(props: Readonl
             style={stylesheet.lineLink}
         >
             {hitArea.frame}
-            <Text style={stylesheet.lineLinkLabel}>{props.link.label}</Text>
+            <Text testID={props.link.testID === undefined ? undefined : `${props.link.testID}:label`} style={stylesheet.lineLinkLabel}>{props.link.label}</Text>
         </Pressable>
     );
 });
@@ -151,12 +169,13 @@ export const EmptyState = React.memo((props: EmptyStateProps) => {
     // unless a section (`ItemGroup`) around it already sits in that column.
     const inSection = useIsInsideItemSection();
     const inPageColumn = useListPresentation() === 'page' && !inSection;
+    // A phone page stretches its ways forward to the column, as every phone state does (the phone size step).
+    const phone = useDeviceType() === 'phone';
 
     if (props.layout === 'line') {
         // In a list line the ways forward are quiet inline links, never buttons: the rows around it
-        // stay the content. After a one-line statement ("Nothing in My work. Show all sessions") they
-        // follow it on the line; under an explanatory sentence they sit below it on its edge, so a
-        // wrapping sentence keeps the whole row width (lab ST "Nothing started yet").
+        // stay the content. On a page or in a list they follow their sentence (beneath it once the sentence
+        // needs the row), never at the far end of a wide column; a menu or catalog row keeps them on its end.
         const lineLinks = [props.primaryAction, props.secondaryAction].filter(
             (entry): entry is EmptyStatePrimaryAction => entry !== undefined,
         );
@@ -182,18 +201,21 @@ export const EmptyState = React.memo((props: EmptyStateProps) => {
         // The one in-list line (`HappierStateLine`), which the plugin line states draw too; core binds its
         // own Text (so the reader's type scale applies), glyphs and links.
         return (
+            <BareSectionLineEdge enabled={props.lineDensity === undefined}>
             <HappierStateLine
                 testID={props.testID}
                 icon={lineGlyph}
                 action={lineAction ?? undefined}
+                actionPlacement={props.lineDensity === undefined ? 'after' : undefined}
                 density={props.lineDensity}
             >
-                <Text style={stylesheet.lineText}>
+                <Text testID={props.titleTestID} style={stylesheet.lineText}>
                     {props.title}
                     {sentence ? ' · ' : null}
                     {sentence ? <Text testID={props.subtitleTestID} style={stylesheet.lineText}>{sentence}</Text> : null}
                 </Text>
             </HappierStateLine>
+            </BareSectionLineEdge>
         );
     }
 
@@ -204,7 +226,7 @@ export const EmptyState = React.memo((props: EmptyStateProps) => {
             scene={props.scene}
             size={sceneSize}
             still={props.animationEnabled === false}
-            testID={props.testID ? `${props.testID}-scene` : undefined}
+            testID={props.sceneTestID ?? (props.testID ? `${props.testID}-scene` : undefined)}
         />
     ) : props.icon ?? (props.iconName
         ? <Icon name={props.iconName} size={sizeMetrics?.glyphPx ?? ICON_SIZE.xl} color={theme.colors.text.secondary} />
@@ -212,6 +234,7 @@ export const EmptyState = React.memo((props: EmptyStateProps) => {
     const primaryButton = props.primaryAction ? (
         <RoundButton
             testID={props.primaryAction.testID}
+            shortcutCommandId={props.primaryAction.shortcutCommandId}
             size="normal"
             title={props.primaryAction.label}
             accessibilityLabel={props.primaryAction.label}
@@ -220,13 +243,15 @@ export const EmptyState = React.memo((props: EmptyStateProps) => {
             trailing={props.primaryAction.shortcut ? <KeyHint label={props.primaryAction.shortcut} tone="onFill" /> : undefined}
         />
     ) : null;
-    const actionContent = primaryButton && props.secondaryAction ? (
-        <View style={stylesheet.actionStack}>
-            {primaryButton}
+    // The second way forward pairs with whichever leads: the primary button, or a custom action such as a menu's trigger.
+    const leadAction = primaryButton ?? (props.actionUnavailableReason ? null : props.action ?? null);
+    const actionContent = leadAction && props.secondaryAction ? (
+        <View style={stylesheet.actionRow}>
+            {leadAction}
             <RoundButton
                 testID={props.secondaryAction.testID}
-                size="small"
-                display="inverted"
+                size="normal"
+                display="secondary"
                 title={props.secondaryAction.label}
                 accessibilityLabel={props.secondaryAction.label}
                 disabled={props.secondaryAction.disabled}
@@ -236,20 +261,42 @@ export const EmptyState = React.memo((props: EmptyStateProps) => {
     ) : primaryButton ? primaryButton : props.actionUnavailableReason ? (
         <Text style={stylesheet.unavailableReason}>{props.actionUnavailableReason}</Text>
     ) : props.action;
+    const promptContent = props.prompt && leadAction && props.layout !== 'inline' ? (
+        <View style={stylesheet.actionGroup}>
+            {actionContent}
+            <View style={stylesheet.prompt}>
+                <Text style={stylesheet.promptQuestion}>{props.prompt.question}</Text>
+                <RoundButton
+                    testID={props.prompt.action.testID}
+                    size="normal"
+                    display="secondary"
+                    title={props.prompt.action.label}
+                    accessibilityLabel={props.prompt.action.label}
+                    disabled={props.prompt.action.disabled}
+                    leading={<Icon name="sparkle" size={ICON_SIZE.sm} color={theme.colors.text.primary} />}
+                    action={() => Promise.resolve(props.prompt!.action.onPress())}
+                />
+            </View>
+        </View>
+    ) : null;
 
     if (props.layout === 'inline') {
         return (
-            <View testID={props.testID} style={[stylesheet.inline, frame, !actionContent ? { flexWrap: 'nowrap' } : null, props.paddingHorizontal != null ? { paddingHorizontal: props.paddingHorizontal } : null, props.paddingVertical != null ? { paddingVertical: props.paddingVertical } : null]}>
+            <View testID={props.testID} style={[stylesheet.inline, frame, props.paddingHorizontal != null ? { paddingHorizontal: props.paddingHorizontal } : null, props.paddingVertical != null ? { paddingVertical: props.paddingVertical } : null]}>
                 {glyph ? <View style={stylesheet.inlineMark}>{glyph}</View> : null}
-                <View style={stylesheet.inlineCopy}>
-                    <Text testID={props.titleTestID} style={stylesheet.inlineTitle}>{props.titleContent ?? props.title}</Text>
-                    {props.subtitle ? (
-                        <Text testID={props.subtitleTestID} style={stylesheet.inlineSubtitle}>{props.subtitle}</Text>
+                {/* The mark keeps its own column; the copy and its action wrap within the rest, so an action that
+                    moves beneath the copy (a phone, a narrow pane) stands on the copy's edge, not under the mark. */}
+                <View style={stylesheet.inlineBody}>
+                    <View style={stylesheet.inlineCopy}>
+                        <Text testID={props.titleTestID} style={stylesheet.inlineTitle}>{props.titleContent ?? props.title}</Text>
+                        {props.subtitle ? (
+                            <Text testID={props.subtitleTestID} style={stylesheet.inlineSubtitle}>{props.subtitle}</Text>
+                        ) : null}
+                    </View>
+                    {actionContent !== null && actionContent !== undefined ? (
+                        <View testID={props.actionTestID}>{actionContent}</View>
                     ) : null}
                 </View>
-                {actionContent !== null && actionContent !== undefined ? (
-                    <View testID={props.actionTestID}>{actionContent}</View>
-                ) : null}
             </View>
         );
     }
@@ -259,11 +306,12 @@ export const EmptyState = React.memo((props: EmptyStateProps) => {
         <HappierInfoState
             testID={frame || page ? undefined : props.testID}
             actionTestID={props.actionTestID}
-            action={actionContent}
-            size={page ? undefined : props.size}
+            action={promptContent ?? actionContent}
+            size={page ? phone ? 'phone' : undefined : props.size}
         >
             <CenteredInfoTile
                 size={page ? undefined : props.size}
+                quietTitle={props.quietTitle}
                 icon={glyph}
                 iconGap={sceneSize ? HAPPIER_SCENE_ART_METRICS[sceneSize].gapPx : undefined}
                 title={props.title}
@@ -271,6 +319,8 @@ export const EmptyState = React.memo((props: EmptyStateProps) => {
                 description={props.subtitle ?? null}
                 titleTestID={props.titleTestID}
                 descriptionTestID={props.subtitleTestID}
+                // A page state alone in its page, or in a page with no header, names that page; under a page's own header it heads a section.
+                headingLevel={page ? (inPageColumn && !props.namesPage) || inSection ? 2 : 1 : undefined}
                 paddingHorizontal={props.paddingHorizontal}
                 paddingVertical={page ? HAPPIER_EMPTY_STATE_FRAME.pageTilePaddingVertical : undefined}
             />
@@ -315,9 +365,21 @@ const stylesheet = StyleSheet.create((theme) => ({
         ...HAPPIER_EMPTY_STATE_FRAME.pageAdd,
         borderColor: theme.colors.border.default,
     },
-    actionStack: {
+    // Primary then secondary on one line, centred; a column too narrow for both puts the secondary beneath.
+    actionRow: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        justifyContent: 'center',
         alignItems: 'center',
-        gap: theme.space.s4,
+        gap: theme.space.s8,
+    },
+    // Journey-deploy empty: the action row, then the question-led group a section step below it.
+    actionGroup: { alignItems: 'center', gap: theme.space.s24 },
+    prompt: { alignItems: 'center', gap: theme.space.s6 },
+    promptQuestion: {
+        ...Typography.variant('meta'),
+        color: theme.colors.text.secondary,
+        textAlign: 'center',
     },
     unavailableReason: {
         ...Typography.default(),
@@ -333,11 +395,12 @@ const stylesheet = StyleSheet.create((theme) => ({
     lineLinks: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: theme.space.s8,
+        gap: theme.space.s16,
     },
+    // No padding of its own: its words start on the line's text edge when it wraps beneath them (the hit area
+    // gives a finger its reach).
     lineLink: {
         justifyContent: 'center',
-        paddingHorizontal: theme.space.s4,
     },
     // A quiet inline link: primary ink with an underline, not a button and not an accent colour.
     lineLinkLabel: {
@@ -349,10 +412,8 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     inline: {
         flexDirection: 'row',
-        flexWrap: 'wrap',
         alignItems: 'center',
         columnGap: theme.space.s16,
-        rowGap: theme.space.s12,
         paddingVertical: theme.space.s16,
         paddingHorizontal: PAGE_LIST_METRICS.rowPaddingHorizontalPx + 2,
     },
@@ -360,6 +421,15 @@ const stylesheet = StyleSheet.create((theme) => ({
         flexDirection: 'row',
         alignItems: 'center',
         gap: theme.space.s6,
+    },
+    inlineBody: {
+        flex: 1,
+        minWidth: 0,
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        alignItems: 'center',
+        columnGap: theme.space.s16,
+        rowGap: theme.space.s12,
     },
     inlineCopy: {
         flexGrow: 1,

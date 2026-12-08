@@ -1,3 +1,4 @@
+import { readIndexedBundledDeclarationManifest } from '../../../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { PluginProjectionEntry } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
@@ -5,13 +6,15 @@ import {
     EMPTY_PLUGIN_UI_PROJECTION,
     type PluginUiProjectionModel,
 } from '@/sync/domains/plugins/ui/projection';
-import { setPreferredLanguageFromSettings } from '@/text';
+import { preloadTranslations, setPreferredLanguageFromSettings } from '@/text';
 import { normalizeInputHintsText } from '@happier-dev/protocol/inputs/inputFields';
 import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest';
 import { EMAIL_SETUP_INPUT_SCHEMA } from '../../../../../../packages/plugins/channel-email/src/config';
 import { EMAIL_CHANNEL_ACTION_IDS } from '../../../../../../packages/plugins/channel-email/src/constants';
-import emittedEmailManifest from '../../../../../../apps/cli/assets/bundled-plugin-manifests/channel-email.json';
-import type { PluginLocalizedStringV2, PluginProjectedActionV2 } from '@happier-dev/protocol';
+
+import type { PluginLocalizedStringV2} from '@happier-dev/protocol/plugins/contributions/public-types';
+import type { PluginProjectedActionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { DaemonPluginActionFormConnectedAccountOptionsResolveResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { SessionServerStartSpawnDraftV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import type {
     PluginUiTargetedContributionOperationV1,
@@ -22,6 +25,8 @@ import { PluginUiSelectActionInputResultV1Schema } from '@happier-dev/protocol/p
 import {
     createPluginActionInputSelectionHostApiHandler,
 } from './pluginActionInputSelectionHostApi';
+
+const emittedEmailManifest = readIndexedBundledDeclarationManifest(new URL('../../../../../../apps/cli/assets/bundled-plugin-manifests/channel-email.json', import.meta.url));
 
 // Only the daemon RPC boundary is substituted; schema reading and form admission remain real.
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () => {
@@ -195,6 +200,25 @@ function request() {
 }
 
 describe('plugin Action input selection Host API producer', () => {
+    it('forwards a Connected Account options refusal through the targeted Host API', async () => {
+        const projected = projection();
+        const plugin = projected['acme.setup']!;
+        const inputHints = { fields: [...plugin.actions[0]!.inputHints!.fields,
+            { path: 'credentialRef', title: 'Account', widget: 'select' as const, connectedAccountOptions: true as const }] };
+        let result = DaemonPluginActionFormConnectedAccountOptionsResolveResponseSchema.parse({ ok: true, options: [] });
+        const handler = createPluginActionInputSelectionHostApiHandler({
+            pluginProjectionById: { ...projected, 'acme.setup': { ...plugin, actions: plugin.actions.map(action => ({ ...action, inputHints })) } },
+            targetedContributions: targetedContributions(),
+            host: { machineId: 'machine-a', serverId: 'server-a', targetPluginId: 'acme.caller', accountLifetime },
+            isCurrent: () => true,
+            resolveConnectedAccountOptions: async () => ({ supported: true, result }),
+            present: ({ form }) => form.cancel(),
+        });
+        await expect(handler(request())).resolves.toEqual({ kind: 'cancelled' });
+        result = DaemonPluginActionFormConnectedAccountOptionsResolveResponseSchema.parse({ ok: false, code: 'credential_scope_denied' });
+        await expect(handler(request())).resolves.toMatchObject({ code: 'credential_scope_denied', diagnostics: ['credential_scope_denied'] });
+    });
+
     it.each(['development', 'managed'] as const)('initializes the published Email setup and reopens an explicit false draft for a %s contributor', async (custodyKind) => {
         const selectedOperation: PluginUiTargetedContributionOperationV1 = {
             ...operation,
@@ -255,14 +279,15 @@ describe('plugin Action input selection Host API producer', () => {
             connectedAccount: { kind: 'selected', fieldPath: 'credentialRef', ref: account },
         });
         expect(present).toHaveBeenCalledTimes(2);
-        for (const invalidDraft of [
-            { ...draft, trustStrategy: { kind: 'unsupported', authservId: 'mx.seed1.test.local' } },
-            { ...draft, credentialRef: account },
-        ]) {
-            await expect(handler({ ...request(), payload: { operation: selectedOperation, draft: invalidDraft } })).resolves.toEqual({
-                code: 'invalid_payload', diagnostics: ['invalid_draft'],
-            });
-        }
+        await expect(handler({ ...request(), payload: { operation: selectedOperation,
+            draft: { ...draft, trustStrategy: { kind: 'unsupported', authservId: 'mx.seed1.test.local' } } } })).resolves.toEqual({
+            code: 'invalid_payload', diagnostics: ['invalid_draft'],
+        });
+        // A complete draft that already names one of the person's offered accounts settles as the form would,
+        // without presenting it (owner ruling, AGENT-ACTIONS-UI-1107 account carriage).
+        await expect(handler({ ...request(), payload: { operation: selectedOperation, draft: { ...draft, credentialRef: account } } }))
+            .resolves.toMatchObject({ kind: 'submitted', input: draft,
+                connectedAccount: { kind: 'selected', fieldPath: 'credentialRef', ref: account } });
         expect(present).toHaveBeenCalledTimes(2);
     });
 
@@ -331,6 +356,7 @@ describe('plugin Action input selection Host API producer', () => {
     });
 
     it('resolves localized Action form presentation from the mounted projection', async () => {
+        await preloadTranslations('es');
         setPreferredLanguageFromSettings('es');
         try {
             const projected = projection();

@@ -7,6 +7,7 @@ import { scaleTextStyle } from '@/components/ui/text/uiFontScale';
 import { referenceChipCssVariables } from '@/components/ui/referenceChip/referenceChipStyles';
 
 import { MULTI_TEXT_INPUT_BASE_FONT_SIZE } from '../multiTextInputTypography';
+import { COMPOSER_EDITOR_LINE_HEIGHT_RATIO } from './composerEditorLineHeight';
 
 type Theme = UnistylesThemes[keyof UnistylesThemes];
 
@@ -37,8 +38,11 @@ export function resolveComposerEditorHostStyle(
   }>,
 ): CSSProperties {
   const { theme } = input;
+  // The field's size is the composer base unless the caller declares one. A style system entry (a Unistyles
+  // stylesheet entry) keeps its metrics in CSS classes on web, which this raw DOM host cannot read, so the
+  // base stands in rather than the browser default, and it scales with the in-app text size.
   const scaled = scaleTextStyle(
-    input.textStyle ?? { fontSize: MULTI_TEXT_INPUT_BASE_FONT_SIZE },
+    { fontSize: MULTI_TEXT_INPUT_BASE_FONT_SIZE, ...input.textStyle },
     typeof input.uiFontScale === 'number' ? input.uiFontScale : 1,
   );
   const maxHeight =
@@ -57,20 +61,23 @@ export function resolveComposerEditorHostStyle(
     fontWeight: scaled.fontWeight,
     fontStyle: scaled.fontStyle,
     letterSpacing: scaled.letterSpacing,
-    lineHeight: scaled.lineHeight ? `${scaled.lineHeight}px` : '1.4',
+    lineHeight: scaled.lineHeight ? `${scaled.lineHeight}px` : String(COMPOSER_EDITOR_LINE_HEIGHT_RATIO),
     paddingTop: input.paddingTop,
     paddingBottom: input.paddingBottom,
     paddingLeft: input.paddingLeft,
     paddingRight: input.paddingRight,
     maxHeight,
+    // However little room its host leaves, the field shows one whole line of the prompt; the box is border-box,
+    // so the line sits inside the padding (DESIGN-ACCEPT-4 R1: at 200% zoom only descenders showed).
+    minHeight: `calc(1lh + ${input.paddingTop ?? 0}px + ${input.paddingBottom ?? 0}px)`,
     overflowY: 'auto',
     overscrollBehavior: 'contain',
     scrollbarWidth: 'none',
     '--happier-placeholder-color': input.placeholderInk,
     '--happier-composer-monospace': Typography.mono().fontFamily,
     '--happier-composer-muted': theme.colors.text.secondary,
-    '--happier-composer-warning': theme.colors.state.warning.foreground,
-    '--happier-composer-success': theme.colors.state.success.foreground,
+    '--happier-composer-warning': theme.colors.state.warning.textForeground,
+    '--happier-composer-success': theme.colors.state.success.textForeground,
     '--happier-composer-accent': theme.colors.accent.blue,
     ...referenceChipCssVariables({
       secondary: theme.colors.text.secondary,

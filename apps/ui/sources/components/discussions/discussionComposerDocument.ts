@@ -24,6 +24,33 @@ import {
 import { parseComposerStructuredInputMentionsForText } from '@/sync/domains/input/draftValues/sessionDraftValueTypes';
 import { composerReferencesFromStructuredMentions } from '@/components/sessions/composer/composerScopeAdapters';
 import type { StoredAttachmentPayloadV1 } from '@happier-dev/protocol/transfers/attachments/attachmentPayloadV1';
+import type { PortableComposerAttachmentV1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
+import { readTriageEntryComposerAttachmentRefV1 } from '@happier-dev/triage-protocol/v1';
+import { isComposerTokenBoundaryChar, parseComposerSuggestionQuery, parseComposerTokenEnd } from '@/components/autocomplete/composerSuggestionGrammar';
+
+/** Unselected @ queries stay text; Send asks the author to acknowledge that explicitly. */
+export function readUnresolvedDiscussionMentionTokens(
+    text: string,
+    mentions: readonly ComposerStructuredInputMention[],
+): string[] {
+    const selected = parseComposerStructuredInputMentionsForText(mentions, text).mentions;
+    const unresolved: string[] = [];
+    let selectedIndex = 0;
+    for (let index = 0; index < text.length; index += 1) {
+        while (selected[selectedIndex] && selected[selectedIndex]!.end <= index) selectedIndex += 1;
+        const mention = selected[selectedIndex];
+        if (mention && index >= mention.start) {
+            index = mention.end - 1;
+            continue;
+        }
+        if (text.charAt(index) !== '@' || !isComposerTokenBoundaryChar(text.charAt(index - 1))) continue;
+        const end = parseComposerTokenEnd(text, index, text.length);
+        const token = text.slice(index, end);
+        if (parseComposerSuggestionQuery(token)?.query.trim()) unresolved.push(token);
+        index = end - 1;
+    }
+    return unresolved;
+}
 
 /** The passage travels inside C3's admitted content, beside the human comment. */
 export function prepareDiscussionContentForPassage(input: Readonly<{
@@ -126,11 +153,22 @@ export function resolveDiscussionCreationTitle(input: Readonly<{
     return derived || null;
 }
 
+export function projectDiscussionEntryParts(attachments: readonly PortableComposerAttachmentV1[] | undefined, viewerAccountId: string) {
+    const parts: Extract<DiscussionTextMessageContentV1['parts'][number], { t: 'triage_entry' }>[] = [];
+    for (const attachment of attachments ?? []) {
+        const entry = readTriageEntryComposerAttachmentRefV1(attachment, viewerAccountId);
+        if (!entry) return null;
+        parts.push({ t: 'triage_entry', entry });
+    }
+    return parts;
+}
+
 export function buildDiscussionContent(
     text: string,
     mentions: readonly ComposerStructuredInputMention[],
     resolvedModelSessions?: ReadonlyMap<string, string>,
     attachments: readonly StoredAttachmentPayloadV1[] = [],
+    entries: readonly Extract<DiscussionTextMessageContentV1['parts'][number], { t: 'triage_entry' }>[] = [],
 ): DiscussionTextMessageContentV1 {
     const parts: DiscussionTextMessageContentV1['parts'][number][] = [];
     let offset = 0;
@@ -158,6 +196,7 @@ export function buildDiscussionContent(
     }
     if (offset < text.length) parts.push({ t: 'text', text: text.slice(offset).normalize('NFC') });
     parts.push(...attachments.map(attachment => ({ t: 'attachment' as const, attachment })));
+    parts.push(...entries);
     return DiscussionTextMessageContentV1Schema.parse({ v: 1, parts });
 }
 

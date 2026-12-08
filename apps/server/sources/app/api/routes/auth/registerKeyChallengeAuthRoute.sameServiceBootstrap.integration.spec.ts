@@ -1,3 +1,4 @@
+import { createKeyChallengeProofSigningInputV3, KeyChallengeV2IssueResponseSchema } from "@happier-dev/protocol/auth/keyChallenge";
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
@@ -12,7 +13,6 @@ import {
 } from "@/app/serverIdentity/serverIdentity";
 import {
     signAccountContentKeyBindingV1,
-    createKeyChallengeV2SigningInput,
 } from "@happier-dev/protocol";
 import { registerKeyChallengeAuthRoute } from "./registerKeyChallengeAuthRoute";
 import {
@@ -62,13 +62,11 @@ async function authenticateWithKey(params: Readonly<{
         payload: {},
     });
     expect(challengeResponse.statusCode).toBe(200);
-    const challenge = challengeResponse.json();
-    const signingInput = createKeyChallengeV2SigningInput({
-        challengeId: challenge.challengeId,
-        nonce: challenge.nonce,
-        issuedAt: challenge.issuedAt,
-        expiresAt: challenge.expiresAt,
-        audience: challenge.audience,
+    const challenge = KeyChallengeV2IssueResponseSchema.parse(challengeResponse.json());
+    const kind = params.directoryPurpose ? "account_directory" : "account";
+    const proofSuite = "ed25519";
+    const signingInput = createKeyChallengeProofSigningInputV3({
+        proofSuite, purpose: kind, credentialKind: kind, locator: params.signingKeyPair.publicKey, challenge,
     });
     const signature = tweetnacl.sign.detached(signingInput, params.signingKeyPair.secretKey);
     const response = await params.app.inject({
@@ -76,6 +74,7 @@ async function authenticateWithKey(params: Readonly<{
         url: params.directoryPurpose ? "/v1/auth/account-directory" : "/v1/auth",
         payload: {
             challengeId: challenge.challengeId,
+            proofSuite,
             publicKey: privacyKit.encodeBase64(new Uint8Array(params.signingKeyPair.publicKey)),
             signature: privacyKit.encodeBase64(new Uint8Array(signature)),
             ...(params.content ?? {}),

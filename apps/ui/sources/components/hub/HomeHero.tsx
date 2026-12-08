@@ -6,7 +6,7 @@ import {
   type NativeScrollEvent,
   type NativeSyntheticEvent,
 } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 
 import {
@@ -14,16 +14,22 @@ import {
   useAtmosphereStage,
   type AtmosphereStageGeometry,
 } from '@/components/atmosphere/atmosphereStage';
+import type { AtmosphereBackdrop } from '@/components/atmosphere/atmosphereBandBoundary';
 import type { HomePlanetHero } from '@/components/atmosphere/HomePlanet';
+import type { HomeOrbitRect } from '@/components/atmosphere/orbit/homeOrbitScene';
+import { resolveAgentInputRestingCardTopInset } from '@/components/sessions/agentInput/components/agentInputChromeStyles';
+import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
+import { useHeaderHeight } from '@/utils/platform/responsive';
 import {
-  HOME_HEADLINE_ABOVE_SEAM_PX,
   HOME_HERO_COMPOSER_GAP_PX,
+  HOME_HERO_FOOT_PX,
   HOME_HERO_SIDE_PX,
-  HOME_PHONE_HEADLINE_ABOVE_SEAM_PX,
   HOME_PHONE_HERO_COMPOSER_GAP_PX,
+  HOME_PHONE_HERO_FOOT_PX,
   HOME_PHONE_HERO_SIDE_PX,
-  homeAtmosphereSeam,
+  homeHeroTop,
   homeHorizonBand,
+  homeRiseFoot,
   type HomePane,
 } from '@/components/atmosphere/homePlanetPlacement';
 import { PAGE_COLUMN_MAX_WIDTH_PX } from '@/components/ui/layout/contentWidthMode';
@@ -33,16 +39,22 @@ import { Typography } from '@/constants/Typography';
 import { HubComposerSection } from './composer/HubComposerSection';
 import { AtmosphereBandBoundary } from '@/components/atmosphere/atmosphereBandBoundary';
 
-type Measured = Readonly<{ y: number; height: number }>;
+type Measured = Readonly<{ x: number; y: number; width: number; height: number }>;
 type Frame = Readonly<{
   rect: AtmosphereStageGeometry['rect'];
-  headline: Measured;
+  headline: Measured | null;
   composer: Measured | null;
   suggestions: Measured | null;
   next: Measured | null;
 }>;
 
 const bottomOf = (box: Measured) => box.y + box.height;
+
+function sameMeasurement(left: Measured | null, right: Measured | null): boolean {
+  return left === right || (left !== null && right !== null
+    && left.x === right.x && left.y === right.y
+    && left.width === right.width && left.height === right.height);
+}
 
 function measureInWindow(
   node: View | null,
@@ -69,7 +81,7 @@ function measureInWindow(
  * what the shell's picture is cut to; while Home is on screen it holds the atmosphere stage.
  */
 export function useHomeHeroFrame(
-  input: Readonly<{ active: boolean; focused: boolean; phone: boolean }>,
+  input: Readonly<{ active: boolean; focused: boolean; phone: boolean; backdrop?: AtmosphereBackdrop | null }>,
 ) {
   const paneRef = React.useRef<View>(null);
   const headlineRef = React.useRef<View>(null);
@@ -92,13 +104,13 @@ export function useHomeHeroFrame(
         measureInWindow(ref.current),
       ),
     ).then(([paneBox, headline, composer, suggestions, next]) => {
-      if (current !== generation.current || !paneBox || !headline) return;
+      if (current !== generation.current || !paneBox) return;
       // Page coordinates: where each thing sits in the scrolled content, independent of the scroll.
       const page = (
-        box: { y: number; height: number } | null,
+        box: { x: number; y: number; width: number; height: number } | null,
       ): Measured | null =>
         box
-          ? { y: box.y - paneBox.y + scrollY.current, height: box.height }
+          ? { x: box.x - paneBox.x, y: box.y - paneBox.y + scrollY.current, width: box.width, height: box.height }
           : null;
       setPane((previous) =>
         previous.width === paneBox.width && previous.height === paneBox.height
@@ -107,29 +119,33 @@ export function useHomeHeroFrame(
       );
       const next_: Frame = {
         rect: paneBox,
-        headline: page(headline)!,
+        headline: page(headline),
         composer: page(composer),
         suggestions: page(suggestions),
         next: page(next),
       };
       // Composer-derived atmosphere geometry stays still for the entire focus interval, including
       // shrinking a prefilled draft. Content lays out normally; blur or a resized pane takes a new frame.
-      setFrame((previous) =>
-        previous &&
-        writing.current &&
-        previous.rect.width === paneBox.width &&
-        previous.rect.height === paneBox.height
-          ? { ...previous, rect: paneBox }
-          : next_,
-      );
+      setFrame((previous) => {
+        if (!previous) return next_;
+        const sameRect = sameMeasurement(previous.rect, paneBox);
+        if (writing.current && previous.rect.width === paneBox.width && previous.rect.height === paneBox.height) {
+          return sameRect ? previous : { ...previous, rect: paneBox };
+        }
+        if (sameRect && sameMeasurement(previous.headline, next_.headline)
+          && sameMeasurement(previous.composer, next_.composer)
+          && sameMeasurement(previous.suggestions, next_.suggestions)
+          && sameMeasurement(previous.next, next_.next)) return previous;
+        return next_;
+      });
     });
   }, []);
   const geometry = React.useMemo<AtmosphereStageGeometry | null>(() => {
     if (!frame) return null;
     const band = homeHorizonBand({
-      headlineTop: frame.headline.y,
-      composerBottom: frame.composer ? frame.composer.y + frame.composer.height : null,
-      seam: homeAtmosphereSeam(frame.rect.height, input.phone),
+      headlineTop: frame.headline?.y ?? 0,
+      headlineBottom: frame.headline ? bottomOf(frame.headline) : 0,
+      composerBottom: frame.composer ? bottomOf(frame.composer) : null,
       phone: input.phone,
     });
     const centre = frame.composer ?? frame.headline;
@@ -139,25 +155,39 @@ export function useHomeHeroFrame(
       horizonAt: band.horizonAt,
       focus: {
         x: frame.rect.width / 2,
-        y: centre.y + centre.height / 2,
+        y: centre ? centre.y + centre.height / 2 : frame.rect.height / 2,
       },
     };
   }, [frame, input.phone]);
   const visible = useDestinationVisibility();
   const destinationKey = useDestinationInstanceKey();
-  const holdsStage = input.active && (destinationKey !== null ? visible : input.focused);
-  const stageId = useAtmosphereStage(holdsStage ? 'home' : null, holdsStage ? geometry : null, input.focused);
+  const holdsStage = destinationKey !== null ? visible : input.focused;
+  const stageId = useAtmosphereStage(holdsStage ? 'home' : null, holdsStage ? geometry : null, input.focused, input.active, input.backdrop);
+  const { theme } = useUnistyles();
+  const restingCardTopInset = resolveAgentInputRestingCardTopInset(theme);
   const hero = React.useMemo<HomePlanetHero | null>(
     () =>
-      frame
+      frame?.headline
         ? {
-            composerTop: frame.composer ? frame.composer.y : null,
+            composerTop: frame.composer ? frame.composer.y + restingCardTopInset : null,
             aboveBottom: bottomOf(frame.suggestions ?? frame.composer ?? frame.headline),
             nextTop: frame.next ? frame.next.y : null,
           }
         : null,
-    [frame],
+    [frame, restingCardTopInset],
   );
+  // What takes the pointer over the moons, in page coordinates: the hero's content, and on a phone the
+  // transparent route header Home sits under (rootStackRouteOptions 'home'). A moon under them could be
+  // seen but not pressed.
+  const headerHeight = useHeaderHeight();
+  const headerTop = useChromeSafeAreaInsets().top;
+  const keepOut = React.useMemo<readonly HomeOrbitRect[]>(() => {
+    if (!frame) return [];
+    const content = [frame.headline, frame.composer, frame.suggestions].filter((box): box is Measured => box !== null);
+    if (frame.next) content.push({ x: 0, y: frame.next.y, width: frame.rect.width,
+      height: Math.max(frame.next.height, frame.rect.height - frame.next.y) });
+    return input.phone ? [{ x: 0, y: 0, width: frame.rect.width, height: headerTop + headerHeight }, ...content] : content;
+  }, [frame, headerHeight, headerTop, input.phone]);
   const onScroll = React.useCallback(
     (event: NativeSyntheticEvent<NativeScrollEvent>) => {
       scrollY.current = event.nativeEvent.contentOffset.y;
@@ -183,7 +213,9 @@ export function useHomeHeroFrame(
     suggestionsRef,
     nextRef,
     pane,
+    scrollY,
     hero,
+    keepOut,
     measure,
     onScroll,
   };
@@ -197,51 +229,54 @@ export function useHomeHeroFrame(
 export function HomeHero(
   props: Readonly<{
     title: string;
+    /** On the greeting's own line (lab `voice-moments` B0): Brief me turns this line into the brief. */
+    titleAccessory?: React.ReactNode;
     phone: boolean;
     paneHeight: number;
     /** Rise keeps the widgets clear of the planet's body. */
     rise: boolean;
-    suggestions: 'links' | 'pills';
+    /** `none` while no machine exists (58d AF1). */
+    suggestions: 'links' | 'pills' | 'none';
     showComposer: boolean;
     frame: ReturnType<typeof useHomeHeroFrame>;
   }>,
 ) {
-  const seam = homeAtmosphereSeam(props.paneHeight, props.phone);
-  const top = Math.max(
-    16,
-    seam -
-      (props.phone
-        ? HOME_PHONE_HEADLINE_ABOVE_SEAM_PX
-        : HOME_HEADLINE_ABOVE_SEAM_PX),
-  );
+  const top = homeHeroTop({ paneHeight: props.paneHeight, phone: props.phone, composer: props.showComposer });
   const { frame } = props;
   // Padding-only changes do not resize web's observed content box. Measure the committed layout
   // when these choices move the headline or the next section, including entering/leaving Rise.
-  React.useLayoutEffect(() => { frame.measure(); }, [frame.measure, props.rise, top]);
+  // Rise's foot ends where the lab keeps the first section, just above the fold; a hero without its
+  // composer (and any phone hero) ends one foot under its last line, where its band ends too.
+  const aboveBottom = frame.hero?.aboveBottom ?? null;
+  const foot = props.rise
+    ? homeRiseFoot({ paneHeight: props.paneHeight, aboveBottom: aboveBottom ?? 0 })
+    : props.phone ? HOME_PHONE_HERO_FOOT_PX : props.showComposer ? HERO_COMPOSER_FOOT_PX : HOME_HERO_FOOT_PX;
+  React.useLayoutEffect(() => { frame.measure(); }, [frame.measure, props.rise, top, foot]);
   const atmosphereBoundary = React.useMemo(() => ({
-    // Home measures its existing composer wrapper; only focus crosses this boundary here.
-    ref: undefined,
+    ref: frame.composerRef,
     onLayout: frame.measure,
     onFocusChange: frame.onComposerFocusChange,
-  }), [frame.measure, frame.onComposerFocusChange]);
+  }), [frame.composerRef, frame.measure, frame.onComposerFocusChange]);
   const composerHero = React.useMemo(
     () => ({
-      composerRef: frame.composerRef,
       suggestionsRef: frame.suggestionsRef,
       onLayout: frame.measure,
     }),
-    [frame.composerRef, frame.measure, frame.suggestionsRef],
+    [frame.measure, frame.suggestionsRef],
   );
   return (
+    // Home's Bot moons stand under the hero: its empty space passes presses through to them.
     <View
       testID="home-hero"
-      style={[styles.hero, { paddingTop: top }, props.rise && styles.riseFoot]}
+      pointerEvents="box-none"
+      style={{ paddingTop: top, paddingBottom: foot }}
     >
-      <View style={[styles.column, props.phone && styles.phoneColumn]}>
-        <View ref={frame.headlineRef} onLayout={frame.measure}>
-          <Text accessibilityRole="header" style={styles.headline}>
+      <View pointerEvents="box-none" style={[styles.column, props.phone && styles.phoneColumn]}>
+        <View ref={frame.headlineRef} onLayout={frame.measure} style={props.titleAccessory ? styles.headlineRow : null}>
+          <Text accessibilityRole="header" aria-level={1} style={styles.headline}>
             {props.title}
           </Text>
+          {props.titleAccessory}
         </View>
         {props.showComposer ? (
           <View style={props.phone ? styles.composerPhone : styles.composer}>
@@ -255,10 +290,13 @@ export function HomeHero(
   );
 }
 
+/**
+ * Under the composer's suggestions a desktop hero keeps the lab's 52 px before the page continues; a
+ * phone hero ends at its foot like the lab's phone, where the first card follows the composer closely.
+ */
+const HERO_COMPOSER_FOOT_PX = 52;
+
 const styles = StyleSheet.create((theme) => ({
-  hero: { paddingBottom: 52 },
-  // Lab Rise: the widgets start 200 px lower, after the planet's ordered foot fade.
-  riseFoot: { paddingBottom: 252 },
   // The page's reading column, so a change to it moves the composer with the rest of the app.
   column: {
     width: '100%',
@@ -272,6 +310,14 @@ const styles = StyleSheet.create((theme) => ({
     ...happierPageTextMetrics('heroTitle'),
     color: theme.colors.text.primary,
     textAlign: 'center',
+  },
+  headlineRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'center',
+    columnGap: theme.space.s16,
+    rowGap: theme.space.s8,
   },
   composer: { marginTop: HOME_HERO_COMPOSER_GAP_PX },
   composerPhone: { marginTop: HOME_PHONE_HERO_COMPOSER_GAP_PX },

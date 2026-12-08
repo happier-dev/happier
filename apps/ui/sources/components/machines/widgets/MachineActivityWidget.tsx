@@ -1,3 +1,4 @@
+import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
@@ -7,18 +8,20 @@ import type { WidgetSizeV1 } from '@happier-dev/protocol/widgets';
 import { isGuardRestoration } from '@/components/machines/guard/activity/guardActivityPresentation';
 import { MachineActivityRow } from '@/components/machines/guard/activity/MachineActivityRow';
 import { useGuardWayBack } from '@/components/machines/guard/activity/useGuardWayBack';
+import { readGuardActivityFreshness } from '@/components/machines/guard/useGuardFreshness';
+import type { MachineFreshness } from '@/components/machines/page/MachineFreshnessChip';
 import { Text } from '@/components/ui/text/Text';
 import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { Typography } from '@/constants/Typography';
-import { isMachineVisibleForLaunchSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
+import { useMachineActivity } from '@/hooks/machine/useMachineActivity';
+import { selectMachineFleet } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import { isMachineGuardOn, useMachinesGuardActivity } from '@/sync/domains/machines/guard/useMachineGuardView';
-import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { readSyncedMachineResourcesPolicy } from '@/sync/domains/machines/resources/machineResourcesPolicy';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import type { MachineGuardStatus } from '@/sync/domains/machines/guard/machineGuardStore';
-import { resolveServerScopedMachines } from '@/sync/domains/machines/resolveServerScopedMachines';
-import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
-import { storage } from '@/sync/domains/state/storageStore';
+import { useMachineListForServerSelection, useServerScopedMachineRecords } from '@/sync/store/hooks';
+import type { Machine } from '@/sync/domains/state/storageTypes';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { getPreferredLanguage, t } from '@/text';
 
 import {
@@ -31,6 +34,7 @@ import {
   useMachineWidgetTarget,
   useOpenMachinePage,
   type MachineWidgetBodyProps,
+  type MachineWidgetFreshness,
   type MachineWidgetTarget,
 } from './machineWidgetKit';
 
@@ -50,29 +54,25 @@ type MachineActivityReading = Readonly<{
   status: MachineGuardStatus;
   entries: readonly MachineGuardActivityRowV1[] | null;
   offline: boolean;
+  freshness: MachineFreshness;
   guardOn: boolean | null;
   name: string;
   recipient: boolean;
-  lastSeenAt: number | null;
   retry: () => void;
 }>;
 type ActivityReceipt = Readonly<{
   entry: MachineGuardActivityRowV1;
   target: MachineWidgetTarget;
+  machineName: string;
   place: string | null;
   readOnly: boolean;
 }>;
 
-/**
- * Activity (rw:AC): what Happier did on its own — what, when, on which machine, what came of it and the
- * way back. One machine, or (no machine bound) every machine of the Home. Each machine's receipts come
- * from plan 50's Activity read for that machine, mounted row-locally so each one demands and releases
- * its own read; nothing here lists, polls or merges anything the owner does not answer.
- */
+/** Guard receipts for the bound Machine or for the fleet preview's visible rows. */
 export function MachineActivityWidget(props: MachineWidgetBodyProps) {
   const target = useMachineWidgetTarget(props.input);
   const size = useMachineWidgetSize();
-  const machineIds = useActivityMachineIds(target, props.serverId);
+  const { machineIds, hasMoreMachines } = useActivityMachineDemand(target, props.serverId, ROWS[size]);
   const serverId = target?.serverId ?? props.serverId;
   // Plan 50's Activity read, composed per machine at its owner (one read per machine; no aggregate).
   const activities = useMachinesGuardActivity({ serverId, machineIds, ...WEEK });
@@ -83,12 +83,13 @@ export function MachineActivityWidget(props: MachineWidgetBodyProps) {
       const fact = facts[index];
       if (!fact) return;
       byMachine[activity.machineId] = { status: activity.status, entries: activity.list?.entries ?? null, offline: activity.offline,
-        guardOn: fact.guardOn, name: fact.name, recipient: fact.recipient, lastSeenAt: fact.lastSeenAt, retry: activity.retry };
+        freshness: readGuardActivityFreshness(activity),
+        guardOn: fact.guardOn, name: fact.name, recipient: fact.recipient, retry: activity.retry };
     });
     return byMachine;
   }, [activities, facts]);
   useWidgetFrameBodyCaption(
-    target ? null : t('machines.widgets.body.activity.allMachines'),
+    target || hasMoreMachines ? null : t('machines.widgets.body.activity.allMachines'),
   );
   return (
     <ActivityContent
@@ -96,71 +97,68 @@ export function MachineActivityWidget(props: MachineWidgetBodyProps) {
       target={target}
       serverId={serverId}
       machineIds={machineIds}
+      hasMoreMachines={hasMoreMachines}
       readings={readings}
       testID={props.testID}
     />
   );
 }
 
-/** The bound machine, or every visible machine of the widget's Home (the machine list owner's own projection). */
-function useActivityMachineIds(
-  target: MachineWidgetTarget | null,
-  serverId: string,
-): readonly string[] {
-  const signature = storage(
-    React.useCallback(
-      (state: ReturnType<typeof storage.getState>) => {
-        if (target) return JSON.stringify([target.machineId]);
-        const machines =
-          resolveServerScopedMachines({
-            serverId,
-            activeServerId: getActiveServerSnapshot().serverId,
-            activeMachines: Object.values(state.machines).filter(
-              (machine): machine is NonNullable<typeof machine> =>
-                Boolean(machine),
-            ),
-            machineListByServerId: state.machineListByServerId,
-            machineListStatusByServerId: state.machineListStatusByServerId,
-          }) ?? [];
-        return JSON.stringify(
-          machines
-            .filter((machine) => isMachineVisibleForLaunchSelection(machine))
-            .map((machine) => machine.id)
-            .sort(),
-        );
-      },
-      [serverId, target],
-    ),
-  );
-  return React.useMemo(() => JSON.parse(signature) as string[], [signature]);
+function useActivityMachineDemand(target: MachineWidgetTarget | null, serverId: string, visibleRows: number) {
+  const targetId = target?.machineId;
+  const select = React.useCallback((machines: readonly Machine[]) => {
+    if (targetId) return JSON.stringify({ machineIds: [targetId], hasMoreMachines: false });
+    const fleet = selectMachineFleet(machines);
+    return JSON.stringify({
+      machineIds: fleet.slice(0, visibleRows).map((machine) => machine.id),
+      hasMoreMachines: fleet.length > visibleRows,
+    });
+  }, [targetId, visibleRows]);
+  const signature = useMachineListForServerSelection(targetId ? '' : serverId, select);
+  return React.useMemo(() => JSON.parse(signature) as Readonly<{
+    machineIds: readonly string[];
+    hasMoreMachines: boolean;
+  }>, [signature]);
 }
 
-/** Each machine's name, custody, last seen and whether any automatic rule is on, from the machine list owner. */
-function useActivityMachineFacts(serverId: string, machineIds: readonly string[]) {
-  const signature = storage(
-    React.useCallback(
-      (state: ReturnType<typeof storage.getState>) =>
-        JSON.stringify(
-          machineIds.map((machineId) => {
-            const machine = resolveServerScopedMachine(state, serverId, machineId);
-            const policy = readSyncedMachineResourcesPolicy(machine);
-            const guard = policy.status === 'ready' ? (policy.policy.guard ?? null) : null;
-            const activeAt = machine?.activeAt;
-            return {
-              name: machine ? getMachineDisplayName(machine) : machineId,
-              recipient: machine ? machine.isShared !== false : false,
-              lastSeenAt: typeof activeAt === 'number' && activeAt > 0 ? activeAt : null,
-              guardOn: guard ? isMachineGuardOn(guard) : null,
-            };
-          }),
-        ),
-      [machineIds, serverId],
-    ),
-  );
-  return React.useMemo(
-    () => JSON.parse(signature) as readonly Readonly<{ name: string; recipient: boolean; lastSeenAt: number | null; guardOn: boolean | null }>[],
-    [signature],
-  );
+type ActivityMachineFact = Readonly<{
+  name: string;
+  recipient: boolean;
+  guardOn: boolean | null;
+}>;
+
+/** Each machine's name, custody and whether any automatic rule is on, from the machine list owner. */
+export function useActivityMachineFacts(
+  serverId: string,
+  machineIds: readonly string[],
+): readonly ActivityMachineFact[] {
+  const targets = React.useMemo(() => machineIds.map(machineId => ({ serverId, machineId })), [machineIds, serverId]);
+  const machines = useServerScopedMachineRecords(targets);
+  const retainedFactsRef = React.useRef<readonly ActivityMachineFact[] | undefined>(undefined);
+  return React.useMemo(() => {
+    const next = machineIds.map((machineId, index): ActivityMachineFact => {
+      const machine = machines[index] ?? null;
+      const policy = readSyncedMachineResourcesPolicy(machine);
+      const guard = policy.status === 'ready' ? (policy.policy.guard ?? null) : null;
+      return {
+        name: machine ? getMachineDisplayName(machine) : machineId,
+        recipient: machine ? !canManageMachine(machine) : false,
+        guardOn: guard ? isMachineGuardOn(guard) : null,
+      };
+    });
+    const retained = retainDeep(retainedFactsRef.current, next);
+    retainedFactsRef.current = retained;
+    return retained;
+  }, [machineIds, machines]);
+}
+
+function OfflineActivityState(props: Readonly<{ serverId: string; machineId: string; machineName: string; testID: string }>) {
+  const { serverId, machineId } = props;
+  const targets = React.useMemo(() => [{ serverId, machineId }], [serverId, machineId]);
+  const [machine] = useServerScopedMachineRecords(targets);
+  const activity = useMachineActivity(machine);
+  return <MachineWidgetState kind="offline" machineName={props.machineName}
+    lastSeenAt={activity?.activeAt ?? null} testID={props.testID} />;
 }
 
 function startOfDay(at: number): number {
@@ -175,6 +173,7 @@ function ActivityContent(
     target: MachineWidgetTarget | null;
     serverId: string;
     machineIds: readonly string[];
+    hasMoreMachines: boolean;
     readings: Readonly<Record<string, MachineActivityReading>>;
     testID: string;
   }>,
@@ -189,15 +188,21 @@ function ActivityContent(
         ? { serverId: props.serverId, machineId: props.machineIds[0] }
         : null),
   );
-  useMachineWidgetFreshness(
-    single?.offline ? { kind: 'offline' } : { kind: 'live' },
-    props.testID,
-  );
   const known = props.machineIds
     .map((id) => readings[id])
     .filter(
       (reading): reading is MachineActivityReading => reading !== undefined,
     );
+  const answered = known.filter((reading) => reading.entries !== null);
+  const heldTimes = known.flatMap(({ freshness }) =>
+    freshness.kind === 'stale' || freshness.kind === 'offline' ? [freshness.at] : []);
+  const heldAt = heldTimes.length > 0 ? Math.min(...heldTimes) : null;
+  const freshness: MachineWidgetFreshness = single?.offline
+    ? { kind: 'offline', ...(heldAt !== null ? { heldAt } : {}) }
+    : heldAt !== null ? { kind: 'stale', at: heldAt } : { kind: 'live' };
+  useMachineWidgetFreshness(freshness, props.testID,
+    !props.target && (props.hasMoreMachines || answered.length < props.machineIds.length)
+      ? t('machines.widgets.body.activity.coverage', { answered: answered.length }) : null);
   const receipts = React.useMemo(() => {
     const all: ActivityReceipt[] = [];
     for (const machineId of props.machineIds) {
@@ -206,6 +211,7 @@ function ActivityContent(
         all.push({
           entry,
           target: { serverId: props.serverId, machineId },
+          machineName: reading!.name,
           place: props.target ? null : reading!.name,
           readOnly: reading!.recipient || reading!.offline,
         });
@@ -222,14 +228,13 @@ function ActivityContent(
         testID={props.testID}
       />
     );
-  const answered = known.filter((reading) => reading.entries !== null);
   if (answered.length === 0) {
     if (single?.offline)
       return (
-        <MachineWidgetState
-          kind="offline"
+        <OfflineActivityState
+          serverId={props.serverId}
+          machineId={props.target?.machineId ?? props.machineIds[0]!}
           machineName={single.name}
-          lastSeenAt={single.lastSeenAt}
           testID={props.testID}
         />
       );
@@ -414,6 +419,7 @@ const ActivityEntryRow = React.memo(function ActivityEntryRow(
   return (
     <MachineActivityRow
       entry={props.receipt.entry}
+      machineName={props.receipt.machineName}
       pendingId={wayBack.pendingId}
       onWayBack={wayBack.run}
       readOnly={props.receipt.readOnly}

@@ -37,6 +37,7 @@ export function buildAccountEncryptionSessionDraftsDirective(
           t: 'encrypted' as const,
           ...(payload.v === 2 ? { v: 2 as const } : {}),
           c: sealAccountScopedBlobCiphertext({
+            writeRule: 'predecessor',
             kind: 'account_session_draft_private_payload',
             material: params.target.material,
             payload,

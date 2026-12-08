@@ -5,7 +5,7 @@ import type { DetailsTabPresentation } from '@/components/appShell/panes/details
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { useWorkspaceLiveFileWrites } from '@/sync/domains/session/changes/hooks/useWorkspaceLiveFileWrites';
 import type { LiveFileWrite } from '@/sync/domains/session/changes/derivation/deriveLiveFileWrites';
-import { storage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { t } from '@/text';
@@ -16,7 +16,7 @@ import { t } from '@/text';
  */
 export function useLiveFileWriteAgentLabels(writes: ReadonlyMap<string, LiveFileWrite>): Readonly<{ get(sessionId: string): string }> {
     const sessionIds = React.useMemo(() => [...new Set([...writes.values()].map(write => write.sessionId))], [writes]);
-    const agentIds = storage(useShallow(state => sessionIds.map(id => {
+    const agentIds = useStorage(useShallow(state => sessionIds.map(id => {
         const session = state.sessions[id];
         return session ? readSessionPresentationAgentId(session) : null;
     })));

@@ -3,15 +3,19 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 import {
-    normalizePluginDeclarativeDocumentV1,
-    PluginDeclarativeProjectedModelV1Schema,
+    normalizePluginDeclarativeDocumentV1} from '@happier-dev/protocol/plugins/contributions/ui/declarativeDocument';
+import {
+    PluginDeclarativeProjectedModelV1Schema} from '@happier-dev/protocol/plugins/contributions/ui/declarativeProjectedModelV1';
+import {
     PluginDragSourceContributionV1Schema,
-    PluginDropTargetContributionV1Schema,
+    PluginDropTargetContributionV1Schema} from '@happier-dev/protocol/plugins/contributions/entityDragDrop';
+import {
     type JsonValue,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/json/strictJsonValue';
 import { PluginUiHostPresentationScope } from '@happier-dev/plugin-ui/advanced';
 import { projectHappierUiEnvironment } from '@happier-dev/plugin-ui/environment';
 
+import { readPluginUiExecutableConsumerDemand } from '../reactNative/clientExecutableConsumerDemand';
 import { renderScreen } from '@/dev/testkit';
 import { createEntityDragDropRuntime } from '@/components/ui/treeDragDrop/entityDragDropRuntime';
 import { resolveThemeProfile } from '@/theme/profiles/resolveThemeProfile';
@@ -60,6 +64,8 @@ describe('mounted declarative drag controls', () => {
                 dragSources: [{ identity: sourceIdentity, qualifiedId: `${pluginId}/card`, occurrenceId, referenceSchema: source.referenceSchema }],
                 dropTargets: [{ identity: targetIdentity, qualifiedId: `${pluginId}/tray`, occurrenceId }] }, root: normalized.root,
         });
+        const scope = { serverId: 'home', accountId: 'account' };
+        expect(readPluginUiExecutableConsumerDemand(scope).size).toBe(0);
         const runtime = createEntityDragDropRuntime();
         const applied: JsonValue[] = [];
         let current = true;
@@ -90,6 +96,7 @@ describe('mounted declarative drag controls', () => {
         </PluginUiHostPresentationScope>, { createNodeMock: node => node.props.testID === 'plugin-declarative-drag-source:root.children[0]' ? row
             : node.props.testID === 'plugin-declarative-drop-target:root.children[1]' ? tray : null });
         try {
+            expect(readPluginUiExecutableConsumerDemand(scope)).toEqual(new Set(['dragSources/acme.review/card', 'dropTargets/acme.review/tray']));
             await act(async () => { row.dispatchEvent(dragEvent('dragstart')); });
             expect(runtime.getSnapshot().item).toMatchObject({ kind: 'plugin', contribution: sourceIdentity, reference: { cardId: '42' } });
             await act(async () => { tray.dispatchEvent(dragEvent('dragover')); });
@@ -105,6 +112,7 @@ describe('mounted declarative drag controls', () => {
         } finally {
             await act(async () => { binding.dispose(); });
             await screen.unmount();
+            expect(readPluginUiExecutableConsumerDemand(scope).size).toBe(0);
         }
     });
 });

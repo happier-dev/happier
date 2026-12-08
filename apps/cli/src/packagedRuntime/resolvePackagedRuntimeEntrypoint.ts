@@ -1,70 +1,43 @@
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import cliDistBuildManifest from '@happier-dev/cli-common/cliDistBuildManifest';
 import {
+  assertValidFirstPartyVersionId,
   FirstPartyVersionRootIdentityError,
+  FIRST_PARTY_INSTALL_HOME_ENV_KEY,
   readDefaultManagedReleaseChannelSync,
   resolveFirstPartyInstallLayout,
   resolveFirstPartyVersionRootIdentity,
   resolveInstalledFirstPartyComponentPaths,
-  resolveFirstPartyComponentPublicReleaseVariant,
+  resolveInstalledCliRuntimeLayout,
 } from '@happier-dev/cli-common/firstPartyRuntime';
-import { PUBLIC_RELEASE_RING_IDS } from '@happier-dev/release-runtime/releaseRings';
+import { PUBLIC_RELEASE_RING_IDS, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import type { BundledPackagedRuntimeCustodyV1 } from '@happier-dev/protocol';
-import { projectPath, projectPathFromModuleUrl } from '@/projectPath';
+import { projectPath } from '@/projectPath';
 import { isEmbeddedBunBundlePath } from '@/packagedRuntime/js/isEmbeddedBunBundlePath';
-import { defaultCanImportFirstPartyPluginSource } from './firstPartySourceRuntime';
+import { resolveAgentIsolationMemberCliVersionRoot } from '@/daemon/agentIsolation/memberCliRuntime';
 export { defaultCanImportFirstPartyPluginSource } from './firstPartySourceRuntime';
 import {
+  resolveAuthoritativeRuntimeAuthority,
+  type AuthoritativePackagedRuntimeProjectRoot,
+  type RuntimeAuthorityParams,
+} from './authoritativeRuntimeRoot';
+export {
+  isExecutingFirstPartySourceRuntime,
+  resolveAuthoritativePackagedRuntimeProjectRoot,
+  type AuthoritativePackagedRuntimeProjectRoot,
+  type RuntimeAuthorityParams,
+} from './authoritativeRuntimeRoot';
+import {
   isRunnerSnapshotRuntimeRoot,
-  resolveRunnerSnapshotBackingRuntimeRootFromPath,
   resolveRunnerSnapshotRuntimeRootFromPath,
   resolveRuntimeRootsFromLaunchedProcess,
 } from '@/packagedRuntime/resolveRuntimeEntrypointArgv';
 
-const MANAGED_CLI_SHIM_INSTALLS = new Map(
-  (['stable', 'preview', 'publicdev'] as const).flatMap((channel) => {
-    const variant = resolveFirstPartyComponentPublicReleaseVariant({
-      componentId: 'happier-cli',
-      channel,
-    });
-    const legacyShimAliases =
-      channel === 'preview'
-        ? ['happier-preview']
-        : channel === 'publicdev'
-          ? ['happier-dev']
-          : [];
-    const shimNames = [...variant.installShims, ...legacyShimAliases];
-    return shimNames.map((shimName) => [
-      normalizeExecutableBase(shimName),
-      { channel, installRootName: variant.installRootName },
-    ] as const);
-  }),
-);
-
 function normalizePathLike(pathLike: string): string {
   return String(pathLike ?? '').trim().replaceAll('\\', '/');
-}
-
-/** A compiled source runtime retains the source role, but never imports moving TS.
- * Its explicit launch root must agree with the executing module and CLI owner.
- */
-export function isExecutingFirstPartySourceRuntime(moduleUrl: string): boolean {
-  const runtime = resolveAuthoritativePackagedRuntimeProjectRoot({ moduleUrl });
-  if (runtime?.provenance !== 'source-module') return false;
-  if (defaultCanImportFirstPartyPluginSource()) return true;
-  const modulePath = normalizeRootForEquality(fileURLToPath(moduleUrl));
-  if (!modulePath.startsWith(`${normalizeRootForEquality(runtime.root)}/src/`)) return false;
-  const explicitRoot = process.env.HAPPIER_STACK_CLI_ROOT_DIR;
-  if (!explicitRoot || normalizeRootForEquality(explicitRoot) !== normalizeRootForEquality(runtime.root)) return false;
-  try {
-    const manifest: unknown = JSON.parse(readFileSync(join(runtime.root, 'package.json'), 'utf8'));
-    return !!manifest && typeof manifest === 'object' && 'name' in manifest && manifest.name === '@happier-dev/cli';
-  } catch {
-    return false;
-  }
 }
 
 function normalizeExecutableBase(pathLike: string): string {
@@ -85,7 +58,7 @@ function resolveRuntimeRootFromBinaryPath(pathLike: string): string | null {
 }
 
 function resolveManagedInstalledCliProjectRootForChannel(
-  channel: 'stable' | 'preview' | 'publicdev',
+  channel: PublicReleaseRingId,
 ): string | null {
   try {
     const paths = resolveInstalledFirstPartyComponentPaths({
@@ -108,34 +81,14 @@ function resolveManagedInstalledCliProjectRootForChannel(
   return null;
 }
 
-function resolveRuntimeRootFromInstalledShimPath(pathLike: string): string | null {
-  const normalized = normalizePathLike(pathLike);
-  if (!normalized || isEmbeddedBunBundlePath(normalized) || isJavaScriptRuntimeExecutable(normalized)) {
-    return null;
-  }
-
-  const shimInstall = MANAGED_CLI_SHIM_INSTALLS.get(normalizeExecutableBase(normalized));
-  if (!shimInstall) {
-    return null;
-  }
-
-  const binaryDir = dirname(normalized);
-  if (basename(binaryDir).toLowerCase() !== 'bin') {
-    return null;
-  }
-
-  return resolveManagedInstalledCliProjectRootForChannel(shimInstall.channel)
-    ?? join(dirname(binaryDir), shimInstall.installRootName, 'current');
-}
-
 function resolveManagedInstalledCliProjectRoot(): string | null {
-  const channels: Array<'stable' | 'preview' | 'publicdev'> = [];
+  const channels: PublicReleaseRingId[] = [];
   try {
     channels.push(readDefaultManagedReleaseChannelSync());
   } catch {
     // fall through to canonical channel sweep
   }
-  for (const channel of ['stable', 'preview', 'publicdev'] as const) {
+  for (const channel of PUBLIC_RELEASE_RING_IDS) {
     if (!channels.includes(channel)) {
       channels.push(channel);
     }
@@ -153,8 +106,6 @@ export function resolvePackagedRuntimeProjectRoots(): string[] {
   const roots: string[] = [];
   const candidateRoots = [
     ...resolveRuntimeRootsFromLaunchedProcess(),
-    resolveRuntimeRootFromInstalledShimPath(process.execPath),
-    resolveRuntimeRootFromInstalledShimPath(process.argv[0]),
     resolveManagedInstalledCliProjectRoot(),
     resolveRuntimeRootFromBinaryPath(process.execPath),
     resolveRuntimeRootFromBinaryPath(process.argv[0]),
@@ -172,175 +123,6 @@ export function resolvePackagedRuntimeProjectRoots(): string[] {
   return [...new Set(roots)];
 }
 
-export type AuthoritativePackagedRuntimeProjectRoot = Readonly<{
-  root: string;
-  provenance:
-    | 'source-module'
-    | 'source-snapshot'
-    | 'packaged-module'
-    | 'packaged-snapshot'
-    | 'packaged-launch'
-    | 'packaged-shim';
-}>;
-
-type AuthoritativeRuntimeAuthority = Readonly<{
-  projectRoot: string;
-  runtimeRoot: string;
-  provenance: AuthoritativePackagedRuntimeProjectRoot['provenance'];
-}>;
-
-function isExplicitStackSourceRoot(
-  root: string,
-  processEnv: NodeJS.ProcessEnv,
-): boolean {
-  const configuredRoot = String(processEnv.HAPPIER_STACK_CLI_ROOT_DIR ?? '').trim();
-  if (!configuredRoot) return false;
-  const normalizeForEquality = (value: string): string => {
-    const normalized = normalizePathLike(value).replace(/\/+$/, '');
-    return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
-  };
-  if (normalizeForEquality(configuredRoot) !== normalizeForEquality(root)) {
-    return false;
-  }
-  try {
-    const physicalRoot = realpathSync(root);
-    const physicalConfiguredRoot = realpathSync(configuredRoot);
-    const sourceDir = realpathSync(join(physicalRoot, 'src'));
-    const packageJsonPath = realpathSync(join(physicalRoot, 'package.json'));
-    const packageJson = JSON.parse(readFileSync(packageJsonPath, 'utf8')) as { name?: unknown };
-    return normalizeForEquality(physicalConfiguredRoot) === normalizeForEquality(physicalRoot)
-      && normalizeForEquality(dirname(sourceDir)) === normalizeForEquality(physicalRoot)
-      && statSync(sourceDir).isDirectory()
-      && normalizeForEquality(dirname(packageJsonPath)) === normalizeForEquality(physicalRoot)
-      && statSync(packageJsonPath).isFile()
-      && packageJson.name === '@happier-dev/cli';
-  } catch {
-    return false;
-  }
-}
-
-function resolveRunnerSnapshotRuntimeAuthority(
-  snapshotRoot: string,
-  processEnv: NodeJS.ProcessEnv,
-): AuthoritativeRuntimeAuthority | null {
-  const backingRoot = resolveRunnerSnapshotBackingRuntimeRootFromPath(snapshotRoot);
-  if (!backingRoot) return null;
-  const isSourceSnapshot = isExplicitStackSourceRoot(backingRoot, processEnv);
-  // Packaged snapshots carry their own manifest and dependency closure. Their
-  // parent can be a daemon home with no package at all; only an explicitly
-  // proven source snapshot uses its backing checkout for authoring packages.
-  return {
-    projectRoot: isSourceSnapshot ? backingRoot : snapshotRoot,
-    runtimeRoot: snapshotRoot,
-    provenance: isSourceSnapshot ? 'source-snapshot' : 'packaged-snapshot',
-  };
-}
-
-function resolveModuleRuntimeAuthority(
-  moduleUrl: string,
-  processEnv: NodeJS.ProcessEnv,
-): AuthoritativeRuntimeAuthority | null {
-  try {
-    const modulePath = normalizePathLike(fileURLToPath(moduleUrl));
-    if (isEmbeddedBunBundlePath(modulePath)) {
-      return null;
-    }
-    const snapshotRoot = resolveRunnerSnapshotRuntimeRootFromPath(modulePath);
-    if (snapshotRoot) {
-      return resolveRunnerSnapshotRuntimeAuthority(snapshotRoot, processEnv);
-    }
-
-    const moduleProjectRoot = projectPathFromModuleUrl(moduleUrl);
-    const normalizedModuleProjectRoot = normalizePathLike(moduleProjectRoot).replace(/\/+$/u, '');
-    const moduleTree = modulePath.startsWith(`${normalizedModuleProjectRoot}/`)
-      ? modulePath.slice(normalizedModuleProjectRoot.length + 1).split('/')[0]
-      : null;
-    if (moduleTree === 'src') {
-      return {
-        projectRoot: moduleProjectRoot,
-        runtimeRoot: moduleProjectRoot,
-        provenance: 'source-module',
-      };
-    }
-    // `.dist.hstack-backup` is the stack PM's rename-aside layout for `dist`
-    // while a rebuild is in flight, and `bin/_resolveRuntimeEntrypoint.mjs`
-    // boots it as a supported runtime tree. A module executing from it must
-    // classify its owning checkout exactly like `dist`; leaving it
-    // unrecognized makes the plugin-authoring toolchain fail closed with an
-    // unavailable runtime root even though the checkout is right there.
-    if (moduleTree === 'dist' || moduleTree === '.dist.hstack-backup') {
-      return {
-        projectRoot: moduleProjectRoot,
-        runtimeRoot: moduleProjectRoot,
-        provenance: existsSync(join(moduleProjectRoot, 'src'))
-          ? 'source-module'
-          : 'packaged-module',
-      };
-    }
-    if (moduleTree === 'package-dist') {
-      return {
-        projectRoot: moduleProjectRoot,
-        runtimeRoot: moduleProjectRoot,
-        provenance: 'packaged-module',
-      };
-    }
-  } catch {
-    // Runtime process evidence remains available below.
-  }
-  return null;
-}
-
-type RuntimeAuthorityParams = Readonly<{
-  moduleUrl?: string;
-  argv?: readonly string[];
-  currentExecPath?: string;
-  processEnv?: NodeJS.ProcessEnv;
-}>;
-
-function resolveAuthoritativeRuntimeAuthority(
-  params: RuntimeAuthorityParams = {},
-): AuthoritativeRuntimeAuthority | null {
-  const processEnv = params.processEnv ?? process.env;
-  const moduleAuthority = resolveModuleRuntimeAuthority(params.moduleUrl ?? import.meta.url, processEnv);
-  if (moduleAuthority) {
-    return moduleAuthority;
-  }
-
-  const argv = params.argv ?? process.argv;
-  const launchedRoot = resolveRuntimeRootsFromLaunchedProcess({
-    argv,
-    currentExecPath: params.currentExecPath ?? process.execPath,
-  })[0];
-  if (launchedRoot) {
-    const snapshotAuthority = resolveRunnerSnapshotRuntimeAuthority(launchedRoot, processEnv);
-    if (snapshotAuthority) return snapshotAuthority;
-    return {
-      projectRoot: launchedRoot,
-      runtimeRoot: launchedRoot,
-      provenance: 'packaged-launch',
-    };
-  }
-
-  const exactShimRoot = resolveRuntimeRootFromInstalledShimPath(params.currentExecPath ?? process.execPath)
-    ?? resolveRuntimeRootFromInstalledShimPath(argv[0] ?? '');
-  return exactShimRoot
-    ? {
-        projectRoot: exactShimRoot,
-        runtimeRoot: exactShimRoot,
-        provenance: 'packaged-shim',
-      }
-    : null;
-}
-
-export function resolveAuthoritativePackagedRuntimeProjectRoot(
-  params: RuntimeAuthorityParams = {},
-): AuthoritativePackagedRuntimeProjectRoot | null {
-  const authority = resolveAuthoritativeRuntimeAuthority(params);
-  return authority
-    ? Object.freeze({ root: authority.projectRoot, provenance: authority.provenance })
-    : null;
-}
-
 export type AuthoritativePackagedRuntimeCustody = Readonly<{
   root: string;
   packagedRuntime: BundledPackagedRuntimeCustodyV1;
@@ -352,12 +134,11 @@ export type AuthoritativePackagedRuntimeCustody = Readonly<{
 
 /**
  * Resolve first-party packaged custody to either the exact executing runner
- * snapshot, Stack daemon artifact, or immutable managed version root. Source modules intentionally
- * return null. Snapshot custody is selected before managed-layout validation;
- * snapshots are already immutable runtime roots, not version-layout aliases.
+ * snapshot, Stack daemon artifact, or immutable managed version root. A
+ * retained version is resolved within the store that owns the executing root.
  */
 export function resolveAuthoritativePackagedRuntimeCustody(
-  params: RuntimeAuthorityParams = {},
+  params: RuntimeAuthorityParams & Readonly<{ retainedVersionRootId?: string }> = {},
 ): AuthoritativePackagedRuntimeCustody | null {
   const authority = resolveAuthoritativeRuntimeAuthority(params);
   if (authority && isRunnerSnapshotRuntimeRoot(authority.runtimeRoot)) {
@@ -413,26 +194,38 @@ export function resolveAuthoritativePackagedRuntimeCustody(
     // owner below; never substitute another installed channel's runtime.
   }
 
+  const { retainedVersionRootId } = params;
+  if (retainedVersionRootId !== undefined) assertValidFirstPartyVersionId(retainedVersionRootId);
+  const memberVersion = resolveAgentIsolationMemberCliVersionRoot(authority.runtimeRoot, retainedVersionRootId);
+  if (memberVersion) return Object.freeze({
+    root: memberVersion.root,
+    packagedRuntime: Object.freeze({ kind: 'cli_version_root', versionRootId: memberVersion.versionRootId }),
+    provenance: authority.provenance,
+  });
+
   const processEnv = params.processEnv ?? process.env;
+  // A copied/hardlinked managed shim proves its installation home. A loaded
+  // immutable module can outlive channel/version pointer changes, so validate
+  // every ring there through the same identity owner as the configured home.
+  const argv = params.argv ?? process.argv;
+  const shimLayouts = [...new Set([params.currentExecPath ?? process.execPath, argv[0] ?? ''])]
+    .map((execPath) => resolveInstalledCliRuntimeLayout(execPath, processEnv));
+  const installEnvs = [
+    ...shimLayouts.flatMap((layout) => layout
+      ? [{ ...processEnv, [FIRST_PARTY_INSTALL_HOME_ENV_KEY]: layout.happyHomeDir }]
+      : []),
+    processEnv,
+  ];
+  const layouts = installEnvs.flatMap((env) => PUBLIC_RELEASE_RING_IDS.map((channel) => (
+    resolveFirstPartyInstallLayout({ componentId: 'happier-cli', channel, processEnv: env })
+  )));
   let outsideLayoutError: FirstPartyVersionRootIdentityError | null = null;
-  for (const channel of PUBLIC_RELEASE_RING_IDS) {
-    const layout = resolveFirstPartyInstallLayout({
-      componentId: 'happier-cli',
-      channel,
-      processEnv,
-    });
+  for (const layout of layouts) {
+    let executingVersion;
     try {
-      const identity = resolveFirstPartyVersionRootIdentity({
+      executingVersion = resolveFirstPartyVersionRootIdentity({
         layout,
         runtimeRoot: authority.runtimeRoot,
-      });
-      return Object.freeze({
-        root: identity.root,
-        packagedRuntime: Object.freeze({
-          kind: 'cli_version_root',
-          versionRootId: identity.versionRootId,
-        }),
-        provenance: authority.provenance,
       });
     } catch (error) {
       if (
@@ -444,6 +237,14 @@ export function resolveAuthoritativePackagedRuntimeCustody(
       }
       throw error;
     }
+    const identity = retainedVersionRootId !== undefined && retainedVersionRootId !== executingVersion.versionRootId
+      ? resolveFirstPartyVersionRootIdentity({ layout, runtimeRoot: join(layout.versionsDir, retainedVersionRootId) })
+      : executingVersion;
+    return Object.freeze({
+      root: identity.root,
+      packagedRuntime: Object.freeze({ kind: 'cli_version_root', versionRootId: identity.versionRootId }),
+      provenance: authority.provenance,
+    });
   }
   throw outsideLayoutError ?? new FirstPartyVersionRootIdentityError(
     'FIRST_PARTY_VERSION_ROOT_OUTSIDE_LAYOUT',

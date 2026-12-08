@@ -5,13 +5,29 @@ import { renderScreen } from '@/dev/testkit';
 import { createHomeGovernanceHarness, createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
+import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { ModalProvider, useOptionalModal } from '@/modal';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { getStorage } from '@/sync/domains/state/storage';
 import { setRuntimeFetch, resetRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { parseToken } from '@/utils/auth/parseToken';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
+import { AUTOMATION_ACTION_ADMIT_HTTP_PATH_V1, AutomationActionAdmitRequestV1Schema } from '../../../../../../packages/protocol/src/automations/automationActionOccurrenceV1';
 
-import { isPluginError } from '@happier-dev/plugin-sdk';
+// Exercise the native host's direct Account execution; browser placement has
+// its own composed dispatcher/relay contract coverage.
+vi.mock('@/utils/platform/tauri/transferFetch', () => ({
+    resolveTauriRuntimeFetch: async () => (input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init),
+}));
+
+import { DATABASE_ACCESS_READ_ACTION_ID_V1, DATABASE_PLUGIN_ID_V1, UI_DATABASE_HISTORY_CLEAR_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
+import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
+import { TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1, TriageMountedUiInputV1Schema } from '../../../../../../packages/plugins/triage/src/actions/mountedUiProtocol';
+import { readPluginUiAccountExecutableOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
+import { derivePluginUiEphemeralSharedScopeIdentity, getPluginUiEphemeralSharedScope } from '@/components/plugins/surfaces/pluginUiEphemeralSharedScope';
+import { PluginActionContributionV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import type { PluginClientApi } from '@happier-dev/plugin-sdk';
 import type { PluginClientActionHandler } from '@happier-dev/plugin-sdk/actions';
 import {
@@ -21,15 +37,21 @@ import {
     activate as activatePublicAuthoringReviewClientActions,
 } from '../../../../../../packages/plugin-sdk/examples/public-authoring/ui/reviewClientActions.ts';
 import {
-    formatQualifiedPluginActionId,
+    formatQualifiedPluginActionId} from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import {
     PluginProjectionInstalledPackageV2Schema,
     PluginProjectedActionV2Schema,
-    type CurrentUiContextSnapshotV1,
-    type PluginContributionClientPlatform,
-    type PluginMachineExecutionOriginV1,
     type PluginProjectedActionV2,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import {
+    CurrentUiContextSnapshotV1Schema, type CurrentUiContextSnapshotV1} from '@happier-dev/protocol/plugins/ui/currentUiContext';
+import {
+    type PluginContributionClientPlatform} from '@happier-dev/protocol/plugins/contributions/catalog';
+import {
+    type PluginMachineExecutionOriginV1} from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { PluginUiArtifactsManifestEntryV2Schema } from '@happier-dev/protocol/plugins/ui';
+import { PluginProjectedNotificationCategoryEntryV1Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { PluginSessionInboxRowV1Schema } from '@happier-dev/protocol/plugins/contributions/ui/sessionInbox';
 import type { PluginUiActionProjection, PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
 import { PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY } from '@/sync/domains/plugins/ui/projectionUnion';
@@ -37,14 +59,20 @@ import { createPluginReactNativeBundleCache } from '@/components/plugins/reactNa
 import { getInstalledPluginUiClientExecutableComposition, resolvePluginUiClientActionRegistration } from '@/components/plugins/reactNative/clientExecutableContributions';
 import { resolveProjectedPluginUiClientExecutables } from '@/components/plugins/reactNative/clientExecutableProjection';
 import { dispatchPluginSurfaceAction } from '@/components/plugins/surfaces/pluginSurfaceActionDispatch';
+import { createPluginSurfaceHostApi } from '@/components/plugins/surfaces/createPluginSurfaceHostApi';
+import { createCanonicalPluginReactNativeHostApiAdapter } from '@/components/plugins/reactNative/hostApi';
 import type {
     PluginReactNativeExecutableExport,
     PluginReactNativeLoaderBackend,
 } from '@/components/plugins/reactNative/loader';
 import type { PluginReactNativeBundleCacheIdentity } from '@/sync/domains/plugins/ui/reactNativeRuntime';
-import { preloadTranslationsForSettings, setPreferredLanguageFromSettings } from '@/text';
+import { getPreferredLanguage, preloadTranslationsForSettings, setPreferredLanguageFromSettings } from '@/text';
+import { createPluginUiTranslationRuntime } from '@/sync/domains/plugins/ui/i18n';
+import { publishCommittedAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { SOCKET_RPC_EVENTS, SocketRpcCancellationPayloadSchema, SocketRpcRequestIdSchema } from '@happier-dev/protocol/socketRpc';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import type { ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 
 // Daemon replies are an external Socket boundary. Home selection, Account
 // mode, machine transport, mediation policy and issuance/cancellation stay real.
@@ -87,10 +115,12 @@ let clientHomeId: string;
 let publicHomeId: string;
 let modalScreen: Awaited<ReturnType<typeof renderScreen>>;
 let visibleModalCount = 0;
+let onVisibleVoiceConfirmation: (() => void) | undefined;
 const credentialsToRestore: NonNullable<Awaited<ReturnType<typeof TokenStorage.setCredentialsForServerUrlWithRollback>>>[] = [];
 const initialState = getStorage().getState();
 function ModalStateProbe() {
     visibleModalCount = useOptionalModal()?.state.modals.length ?? 0;
+    React.useEffect(() => { if (visibleModalCount > 0) onVisibleVoiceConfirmation?.(); });
     return null;
 }
 
@@ -146,7 +176,7 @@ afterEach(async () => {
 
 import { resetMachineProjectionReadsForTests } from '@/sync/ops/machineContributionRegistryProjection';
 import type { CurrentUiContextResolvedCommand } from './CurrentUiContextProvider';
-import { executeCurrentUiContextAction, registerCurrentUiContextActionPort } from './currentUiContextActionRuntime';
+import { executeCurrentUiContextAction, readCurrentUiContextActionReader, registerCurrentUiContextActionPort } from './currentUiContextActionRuntime';
 import {
     createCurrentUiContributedActionRpcHandler,
     bindCurrentUiContextVoiceToolPortToAdmission,
@@ -172,6 +202,9 @@ const ACTION_ORIGIN = Object.freeze({
     },
 });
 
+const TRIAGE_MOUNTED_ACTION = Object.freeze({
+    pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1,
+});
 const CLIENT_ACTION_ID = Object.freeze({ pluginId: 'acme.current-ui', localId: 'retiring-client-action' });
 const CLIENT_ACTION_TARGET = Object.freeze({
     artifactId: 'current-ui-client-action-bundle',
@@ -432,17 +465,29 @@ function clientActionIdentity(): PluginReactNativeBundleCacheIdentity {
 
 function createCurrentUiClientActionFixture(input: Readonly<{
     handler: PluginClientActionHandler;
+    identity?: Readonly<{ pluginId: string; localId: string }>;
+    occurrenceId?: string;
+    accountLifetime?: import('@/sync/domains/scope/activeServerAccountScope').ActiveServerAccountScopeLifetime;
     scopes?: PluginProjectedActionV2['scopes'];
     surfaces?: PluginProjectedActionV2['surfaces'];
     serverId?: string;
     dangerLevel?: PluginProjectedActionV2['dangerLevel'];
+    confirmation?: PluginProjectedActionV2['confirmation'];
     placementBindings?: PluginProjectedActionV2['placementBindings'];
 }>) {
-    actionSchemasByQualifiedId.set(`${CLIENT_ACTION_ID.pluginId}/${CLIENT_ACTION_ID.localId}`, { inputSchema: {} });
+    const actionId = input.identity ?? CLIENT_ACTION_ID;
+    actionSchemasByQualifiedId.set(`${actionId.pluginId}/${actionId.localId}`, { inputSchema: {} });
+    const occurrenceId = input.occurrenceId ?? CLIENT_ACTION_OCCURRENCE_ID;
+    const accountOrigin = input.accountLifetime ? {
+        ...input.accountLifetime.scope,
+        custodyId: occurrenceId,
+        sourceCustody: { kind: 'bundled_first_party' as const,
+            packagedRuntime: { kind: 'source_declaration' as const, packageName: actionId.pluginId } },
+    } : undefined;
     const action = PluginProjectedActionV2Schema.parse({
-        id: CLIENT_ACTION_ID.localId,
-        pluginId: CLIENT_ACTION_ID.pluginId,
-        occurrenceId: CLIENT_ACTION_OCCURRENCE_ID,
+        id: actionId.localId,
+        pluginId: actionId.pluginId,
+        occurrenceId,
         title: 'Retiring client action',
         scopes: input.scopes ?? ['global'],
         surfaces: input.surfaces ?? ['voice'],
@@ -454,42 +499,50 @@ function createCurrentUiClientActionFixture(input: Readonly<{
             },
             platforms: [CLIENT_ACTION_TARGET.platform],
         },
-        executionOrigin: CLIENT_ACTION_EXECUTION_ORIGIN,
+        ...(accountOrigin ? {} : { executionOrigin: CLIENT_ACTION_EXECUTION_ORIGIN }),
         dangerLevel: input.dangerLevel ?? 'safe',
-        ...(input.dangerLevel && input.dangerLevel !== 'safe' ? { confirmation: { title: 'Confirm client mutation' } } : {}),
+        ...(input.dangerLevel && input.dangerLevel !== 'safe' ? { confirmation: input.confirmation ?? { title: 'Confirm client mutation' } } : {}),
         available: true,
-        authorization: CLIENT_ACTION_AUTHORIZATION,
+        authorization: { ...CLIENT_ACTION_AUTHORIZATION, generation: {
+            targetGeneration: occurrenceId, desiredGeneration: occurrenceId, appliedGeneration: occurrenceId,
+        } },
         ...(input.placementBindings ? { placementBindings: input.placementBindings } : {}),
     });
     const hostOrigin = { ...CLIENT_ACTION_HOST_ORIGIN, serverId: input.serverId ?? CLIENT_ACTION_HOST_ORIGIN.serverId };
     const projectedAction = Object.freeze({
         ...action,
-        [PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY]: hostOrigin,
+        ...(accountOrigin ? {
+            hostAccountOrigin: accountOrigin,
+            accountActionDeclaration: PluginActionContributionV2Schema.parse({
+                id: action.id, title: action.title, execution: action.execution, scopes: action.scopes,
+                surfaces: action.surfaces, dangerLevel: action.dangerLevel, confirmation: action.confirmation, inputSchema: {},
+            }),
+        } : { [PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY]: hostOrigin }),
     });
     const identity = clientActionIdentity();
-    const bundleId = `reactNativeBundle:${CLIENT_ACTION_ID.pluginId}:${CLIENT_ACTION_ID.localId}`;
+    const bundleId = `reactNativeBundle:${actionId.pluginId}:${actionId.localId}`;
     const projection = Object.freeze({
         ...EMPTY_PLUGIN_UI_PROJECTION,
         generation: CLIENT_ACTION_GENERATION,
         installedPackagesById: Object.freeze({
-            [CLIENT_ACTION_ID.pluginId]: PluginProjectionInstalledPackageV2Schema.parse({
-                id: CLIENT_ACTION_ID.pluginId,
+            [actionId.pluginId]: PluginProjectionInstalledPackageV2Schema.parse({
+                id: actionId.pluginId,
                 displayName: 'Current UI test plugin',
                 version: '1.2.3',
                 enabled: true,
-                source: { kind: 'localPath', locator: CLIENT_ACTION_ID.pluginId },
+                source: { kind: 'localPath', locator: actionId.pluginId },
             }),
         }),
         actionsById: Object.freeze({
-            [`${CLIENT_ACTION_ID.pluginId}/${CLIENT_ACTION_ID.localId}`]: projectedAction,
+            [`${actionId.pluginId}/${actionId.localId}`]: projectedAction,
         }),
         reactNativeBundlesById: Object.freeze({
             [bundleId]: Object.freeze({
                 id: bundleId,
-                pluginId: CLIENT_ACTION_ID.pluginId,
+                pluginId: actionId.pluginId,
                 occurrenceId: action.occurrenceId,
                 contributionKind: 'reactNativeBundle' as const,
-                contributionId: CLIENT_ACTION_ID.localId,
+                contributionId: actionId.localId,
                 generatedOwnerKind: 'clientContribution' as const,
                 artifactGraph: CLIENT_ACTION_ARTIFACT_GRAPH,
                 runtime: Object.freeze({
@@ -497,7 +550,7 @@ function createCurrentUiClientActionFixture(input: Readonly<{
                     loadPolicy: Object.freeze({ source: 'installedArtifact' }),
                     cacheIdentity: Object.freeze({ artifactDigest: identity.artifactDigest }),
                 }),
-                [PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY]: hostOrigin,
+                ...(accountOrigin ? { hostAccountOrigin: accountOrigin } : { [PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY]: hostOrigin }),
             }),
         }),
     }) satisfies PluginUiProjectionModel;
@@ -516,7 +569,7 @@ function createCurrentUiClientActionFixture(input: Readonly<{
         format: 'plainJs',
     });
     const activate = vi.fn((api: PluginClientApi) => {
-        api.actions.register(CLIENT_ACTION_ID.localId, input.handler);
+        api.actions.register(actionId.localId, input.handler);
     });
     const backend: PluginReactNativeLoaderBackend = Object.freeze({
         backendId: 'commonJs',
@@ -536,7 +589,8 @@ function createCurrentUiClientActionFixture(input: Readonly<{
         moduleReference: executable.moduleReference,
         backend,
         authority: executable.authority,
-        isCurrent: () => true,
+        accountLifetime: input.accountLifetime,
+        isCurrent: () => input.accountLifetime?.isCurrent() ?? true,
     });
     return Object.freeze({
         action: projectedAction as PluginProjectedActionV2,
@@ -565,6 +619,8 @@ function withoutAbortSignalAny(): () => void {
 function createDaemonActionProjection(input: Readonly<{
     dangerLevel?: PluginProjectedActionV2['dangerLevel'];
     sessionTarget?: PluginProjectedActionV2['sessionTarget'];
+    surfaces?: PluginProjectedActionV2['surfaces'];
+    operation?: PluginProjectedActionV2['operation'];
 }> = {}): PluginUiProjectionModel {
     const dangerLevel = input.dangerLevel ?? 'safe';
     const daemonAction = PluginProjectedActionV2Schema.parse({
@@ -573,9 +629,10 @@ function createDaemonActionProjection(input: Readonly<{
         occurrenceId: 'acme-triage-occurrence-27',
         title: 'File ticket',
         scopes: ['global'],
-        surfaces: ['voice'],
+        surfaces: input.surfaces ?? ['voice'],
         execution: { target: 'daemon' },
         dangerLevel,
+        ...(input.operation ? { operation: input.operation } : {}),
         ...(input.sessionTarget ? { sessionTarget: input.sessionTarget } : {}),
         ...(dangerLevel === 'safe'
             ? {}
@@ -617,7 +674,1054 @@ function requireActionInvoker(port: ReturnType<typeof createCurrentUiContextVoic
     return port.invokeAction;
 }
 
+async function startSpokenConfirmation(serverId: string, adapterId: string, canApproveRequests = true) {
+    const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+    const { tryWriteServerEnabledBitInPlace } = await import('@happier-dev/protocol/features/serverEnabledBit');
+    const features = createRootLayoutFeaturesResponse();
+    tryWriteServerEnabledBitInPlace(features, 'voice', true);
+    homes.answer(serverId, '/v1/features', { body: features });
+    const { settingsDefaults } = await import('@/sync/domains/settings/settings');
+    const voice = { ...settingsDefaults.voice, canApproveRequests };
+    homes.answer(serverId, 'GET /v2/account/settings', { body: { version: 1, content: { t: 'plain', v: { voice } } } });
+    getStorage().getState().applySettingsLocal({ voice });
+    const store = await import('@/voice/session/voiceSessionStore');
+    store.setVoiceSessionSnapshot({ adapterId, sessionId: 'contributed-voice', status: 'connected', mode: 'listening', canStop: true });
+    return store;
+}
+
 describe('current UI context Voice tool port', () => {
+    it('refuses another Design record before dispatch and only delivers the bound Action settlement', async () => {
+        const action = CLIENT_ACTION_ID;
+        const handler = vi.fn(async (value: unknown) => ({ applied: value }));
+        const fixture = createCurrentUiClientActionFixture({ handler, surfaces: ['agent'] });
+        await fixture.composition.reconcile([fixture.activation]);
+        const record = { kind: 'happier.design/design-work', id: 'mounted-work' };
+        const ref = { serverId: clientHomeId, artifactId: record.id };
+        const snapshot: CurrentUiContextSnapshotV1 = { navigation: { area: 'design', screen: 'work' },
+            commands: [{ id: COMMAND_ID, title: 'Edit frame layers' }] };
+        const receive = vi.fn();
+        const command: CurrentUiContextResolvedCommand = {
+            id: COMMAND_ID, actionInputKeys: ['operations'],
+            command: { kind: 'executeAction', action, input: { ref, frameId: 'active-frame', expectedFrameRevision: 4 } },
+            onActionResult: receive, retirementSignal: new AbortController().signal,
+        };
+        const matches = (pin: typeof record | undefined) => !pin || pin.kind === record.kind && pin.id === record.id;
+        const port = createCurrentUiContextVoiceToolPort({ invocationSurface: 'agent',
+            reader: { readCurrentUiContext: pin => matches(pin) ? snapshot : null,
+                resolveCurrentUiCommand: (id, pin) => id === command.id && matches(pin) ? command : null,
+                subscribe: () => () => {} },
+            readProjection: () => fixture.projection, readNavigationBinding: () => null,
+        });
+        const operations = [{ op: 'set_text', nodeId: 'label', text: 'Updated' }];
+        const invoke = port.invokeCurrentUiCommand!;
+        try {
+            await expect(invoke({ commandId: COMMAND_ID, recordPin: record, input: {
+                ref: { ...ref, artifactId: 'foreign-work' }, operations,
+            } })).resolves.toMatchObject({ ok: false, errorCode: 'invalid_input', actionHandlerInvocation: 'notStarted' });
+            await expect(invoke({ commandId: COMMAND_ID, recordPin: { ...record, id: 'foreign-work' }, input: { operations } }))
+                .resolves.toMatchObject({ ok: false, errorCode: 'client_not_available' });
+            expect(handler).not.toHaveBeenCalled();
+            expect(receive).not.toHaveBeenCalled();
+            const boundInput = { ref, frameId: 'active-frame', expectedFrameRevision: 4, operations };
+            await expect(invoke({ commandId: COMMAND_ID, recordPin: record, input: { operations } }))
+                .resolves.toEqual({ ok: true, result: { applied: boundInput } });
+            expect(receive).toHaveBeenCalledExactlyOnceWith({ action: action.localId, input: boundInput, result: { applied: boundInput } });
+        } finally {
+            await fixture.composition.unload();
+        }
+    });
+
+    it('executes all mounted UI Actions through the admitted shared MCP Voice handle', async () => {
+        const handler = vi.fn(async (value: unknown) => ({ applied: value }));
+        const fixture = createCurrentUiClientActionFixture({ handler, surfaces: ['voice'], dangerLevel: 'writesRemote',
+            confirmation: { title: 'Confirm client mutation', inputFields: [{ path: 'ticket', title: 'Ticket' }] } });
+        await fixture.composition.reconcile([fixture.activation]);
+        const store = await startSpokenConfirmation(clientHomeId, 'shared-mounted');
+        const command: CurrentUiContextResolvedCommand = { id: COMMAND_ID,
+            command: { kind: 'executeAction', action: CLIENT_ACTION_ID, input: { ticket: 'command' } },
+            retirementSignal: new AbortController().signal };
+        const snapshot: CurrentUiContextSnapshotV1 = { navigation: { area: 'settings', screen: 'settings_page' }, commands: [] };
+        const unpublish = publishCommittedAppShellPluginUiProjection(() => fixture.projection);
+        const unregister = registerCurrentUiContextActionPort((invocationSurface, hostAction) => createCurrentUiContextVoiceToolPort({
+            invocationSurface, hostAction, readProjection: () => fixture.projection, readNavigationBinding: () => null,
+            reader: { readCurrentUiContext: () => snapshot, resolveCurrentUiCommand: id => id === command.id ? command : null,
+                subscribe: () => () => {} },
+        }));
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const account = await captureLazyActionAccountContext(clientHomeId);
+        const { DaemonVoiceAgentClient } = await import('@/voice/agent/daemonVoiceAgentClient');
+        const playHostText = vi.fn(async () => ({ status: 'completed' as const }));
+        const handle: import('@/voice/agent/types').VoiceAgentHandle = {
+            client: new DaemonVoiceAgentClient(account.accountLifetime.scope), accountLifetime: account.accountLifetime,
+            voiceAgentId: 'mounted-voice-run', rpcSessionId: 'mounted-voice-carrier', backend: 'daemon',
+            transcriptEpoch: 0, metadataSessionId: null, agentBackendId: 'codex',
+            actionInvocation: { caller: { kind: 'host' }, surface: 'voice', authority: 'present_user' },
+            toolTurnContext: { current: { turnOrigin: 'person', playHostText } },
+        };
+        const controller = new AbortController();
+        const { createVoiceRunActionReverseHandler } = await import('@/voice/agent/voiceRunActionReverseHandler');
+        const reverse = createVoiceRunActionReverseHandler(handle, 'contributed-voice');
+        const invoke = (actionId: import('@happier-dev/protocol/actions/actionIds').ActionId, input: unknown, actionRequestId: string) =>
+            reverse({ v: 1, actionId, input, voiceRun: { runId: handle.voiceAgentId, sessionId: handle.rpcSessionId,
+                occurrenceId: 'mounted-voice-occurrence', turnId: 'mounted-voice-turn', actionRequestId } }, { signal: controller.signal });
+        try {
+            expect(await invoke('ui.current_context.read', {}, 'mounted-read')).toMatchObject({ v: 1,
+                execution: { ok: true, result: snapshot } });
+            expect(await invoke('ui.current_context.command.invoke', { commandId: COMMAND_ID }, 'mounted-command'))
+                .toMatchObject({ v: 1, execution: { ok: true, result: { ok: true } } });
+            expect(await invoke('action.invoke', { action: CLIENT_ACTION_ID, input: { ticket: 'direct' } }, 'mounted-action'))
+                .toMatchObject({ v: 1, execution: { ok: true, result: { ok: true } } });
+            expect(handler.mock.calls.map(([input]) => input)).toEqual([{ ticket: 'command' }, { ticket: 'direct' }]);
+            expect(playHostText).toHaveBeenCalledTimes(2);
+            expect(visibleModalCount).toBe(0);
+        } finally {
+            controller.abort(); account.dispose(); unregister(); unpublish(); store.resetVoiceSessionStoreForTests();
+            await fixture.composition.unload();
+        }
+    });
+    it.each(['native', 'command', 'generic', 'tap', 'unavailable', 'synthetic', 'missing'] as const)('binds spoken confirmation to the prepared contributed inner effect (%s)', async runtimeShape => {
+        const handler = vi.fn(async (value: unknown) => ({ applied: value }));
+        const fixture = createCurrentUiClientActionFixture({ handler, surfaces: ['voice'], dangerLevel: 'writesRemote',
+            confirmation: { title: 'Confirm client mutation', inputFields: [{ path: 'ticket', title: 'Ticket' }] } });
+        const summary = 'Confirm client mutation\n\nTicket: original';
+        await fixture.composition.reconcile([fixture.activation]);
+        const { resetVoiceSessionStoreForTests } = await startSpokenConfirmation(clientHomeId, runtimeShape, runtimeShape !== 'tap');
+        const command: CurrentUiContextResolvedCommand = { id: COMMAND_ID, command: { kind: 'executeAction', action: CLIENT_ACTION_ID, input: { ticket: 'original' } }, retirementSignal: new AbortController().signal };
+        const port = createCurrentUiContextVoiceToolPort({
+            reader: { readCurrentUiContext: () => null, resolveCurrentUiCommand: () => command, subscribe: () => () => {} },
+            readProjection: () => fixture.projection, readNavigationBinding: () => null,
+        });
+        const { createVoiceToolHandlers } = await import('@/voice/tools/handlers');
+        const playHostText = vi.fn(async () => runtimeShape === 'unavailable'
+            ? { status: 'unavailable' as const, code: 'host_text_playback_unavailable' }
+            : { status: 'completed' as const });
+        const handlers = createVoiceToolHandlers({ resolveSessionId: () => null, currentServerId: clientHomeId, currentUiContext: port,
+            playHostText,
+        });
+        const controller = new AbortController();
+        const tappedConfirmation = new Promise<'tap'>(resolve => { onVisibleVoiceConfirmation = () => resolve('tap'); });
+        let pending!: Promise<string>;
+        const invoke = (ticket = 'original') =>
+            (runtimeShape === 'generic' ? handlers.action_execute! : runtimeShape === 'command' ? handlers.invokeCurrentUiCommand! : handlers.invokeAction!)(runtimeShape === 'generic'
+                ? { actionId: 'action.invoke', input: { action: CLIENT_ACTION_ID, input: { ticket } } }
+                : runtimeShape === 'command' ? { commandId: COMMAND_ID } : { action: CLIENT_ACTION_ID, input: { ticket } },
+            { serverId: clientHomeId, effectId: 'contributed-person-request', signal: controller.signal,
+                ...(runtimeShape === 'missing' ? {} : { turnOrigin: runtimeShape === 'synthetic' ? 'synthetic' as const : 'person' as const }) });
+        await act(async () => { pending = invoke(); });
+        try {
+            const result = await Promise.race([pending.then(JSON.parse), tappedConfirmation]);
+            if (runtimeShape === 'tap' || runtimeShape === 'unavailable' || runtimeShape === 'synthetic' || runtimeShape === 'missing') {
+                expect(result).toBe('tap');
+                expect(handler).not.toHaveBeenCalled();
+                if (runtimeShape !== 'unavailable') expect(playHostText).not.toHaveBeenCalled();
+                else expect(playHostText).toHaveBeenCalledWith(expect.objectContaining({ text: summary }));
+                await modalScreen.pressByTestIdAsync('app-shell-confirmation-confirm');
+                expect(JSON.parse(await pending)).toMatchObject({ ok: true, result: { applied: { ticket: 'original' } } });
+                expect(handler).toHaveBeenCalledOnce();
+                return;
+            }
+            expect(result).not.toBe('tap');
+            if (runtimeShape === 'native' || runtimeShape === 'command' || runtimeShape === 'generic') {
+                expect(playHostText).toHaveBeenCalledWith(expect.objectContaining({ text: summary }));
+                expect(result).toMatchObject({ ok: true, result: { applied: { ticket: 'original' } } });
+                expect(handler).toHaveBeenCalledOnce();
+            }
+        } finally { onVisibleVoiceConfirmation = undefined; controller.abort(); await pending.catch(() => {}); resetVoiceSessionStoreForTests(); await fixture.composition.unload(); }
+    });
+    it.each(['native', 'retired', 'session'] as const)('binds spoken confirmation to the exact daemon target and occurrence (%s)', async runtimeShape => {
+        const store = await startSpokenConfirmation(actionHomeId, runtimeShape);
+        let projection = createDaemonActionProjection({ dangerLevel: 'writesRemote',
+            ...(runtimeShape === 'session' ? { sessionTarget: { field: 'sessionId', cardinality: 'one' } as const } : {}) });
+        if (runtimeShape === 'session') {
+            const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
+            await loadSyncSingletonForTests();
+            const { createSessionFixture, createPlainSessionByIdResponseFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+            const targetSession = createSessionFixture({ id: 'voice-target', serverId: actionHomeId });
+            const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+            const state = getStorage().getState();
+            getStorage().setState({
+                sessions: { ...state.sessions, [targetSession.id]: targetSession },
+                sessionListRowsByServerId: { ...state.sessionListRowsByServerId,
+                    [actionHomeId]: { ...state.sessionListRowsByServerId[actionHomeId],
+                        [targetSession.id]: buildSessionListRenderableFromSession(targetSession) } },
+            });
+            const session = createPlainSessionByIdResponseFixture(targetSession);
+            for (const suffix of ['', '?accessProjectionVersion=1']) {
+                homes.answer(actionHomeId, `/v2/sessions/voice-target${suffix}`, { body: session });
+            }
+        }
+        const operands = { ticket: 'original', ...(runtimeShape === 'session' ? { sessionId: 'voice-target' } : {}) };
+        actionSchemasByQualifiedId.set(`${ACTION_ID.pluginId}/${ACTION_ID.localId}`, { inputSchema: {
+            type: 'object', properties: { ticket: { type: 'string' }, sessionId: { type: 'string' } }, required: ['ticket'], additionalProperties: false,
+        } });
+        const effects = vi.fn(async (_input: unknown, _context: Readonly<{ invocation: ExternalActionRequesterInvocationV1 }>) => ({ applied: true }));
+        await answerExternalActionAccountForHome(homes, actionHomeId, {
+            actionId: 'action.invoke', machineId: 'machine-actions', tokenEpoch: 0, requesterInvocation: 'required',
+            execute: effects,
+        });
+        const port = createCurrentUiContextVoiceToolPort({
+            reader: { readCurrentUiContext: () => null, resolveCurrentUiCommand: () => null, subscribe: () => () => {} },
+            readProjection: () => projection, readNavigationBinding: () => null,
+        });
+        const playHostText = vi.fn(async () => {
+            if (runtimeShape === 'retired') {
+                const key = `${ACTION_ID.pluginId}/${ACTION_ID.localId}`;
+                projection = { ...projection, actionsById: { [key]: { ...projection.actionsById[key]!, occurrenceId: 'replacement-occurrence' } } };
+            }
+            return { status: 'completed' as const };
+        });
+        const controller = new AbortController();
+        const invoke = async () => JSON.stringify(await requireActionInvoker(port)({
+            action: ACTION_ID, input: operands, signal: controller.signal,
+            spokenActionRequest: { actionRequestId: 'daemon-person-request', turnOrigin: 'person', playHostText },
+        }));
+        const tapped = new Promise<'tap'>(resolve => { onVisibleVoiceConfirmation = () => resolve('tap'); });
+        let pending!: Promise<string>;
+        await act(async () => { pending = invoke(); });
+        try {
+            const result = await Promise.race([pending.then(JSON.parse), tapped]);
+            expect(result).not.toBe('tap');
+            if (runtimeShape === 'retired') {
+                expect(result).toMatchObject({ ok: false });
+                expect(effects).not.toHaveBeenCalled();
+            } else {
+                expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { applied: true } });
+                expect(effects).toHaveBeenCalledOnce();
+                if (runtimeShape === 'native' || runtimeShape === 'session') {
+                    expect(playHostText).toHaveBeenCalledWith(expect.objectContaining({ text: 'Confirm ticket creation' }));
+                }
+                expect(effects.mock.calls[0]![0]).toMatchObject({ action: ACTION_ID, input: operands,
+                    expectedContributorOccurrenceId: 'acme-triage-occurrence-27' });
+                expect(effects.mock.calls[0]![1].invocation).toMatchObject({ surface: 'voice',
+                    presentUserConfirmation: { actionId: 'action.invoke', target: { kind: 'machine', machineId: 'machine-actions' } } });
+                if (runtimeShape === 'session') {
+                    // A Session operand must not re-enter the dispatcher and
+                    // normalize the same operation before its inner read-back.
+                    expect(daemonReply.mock.calls.filter(([request]) => request.method === RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ)).toHaveLength(1);
+                }
+            }
+        } finally { onVisibleVoiceConfirmation = undefined; controller.abort(); await pending.catch(() => {}); store.resetVoiceSessionStoreForTests(); }
+    });
+    it('dispatches shared cross-plugin controls with admission-time row custody, viewer confirmation and target CAS', async () => {
+        const { definePlugin } = await import('@happier-dev/plugin-sdk');
+        const { defineProtocolObject, defineProtocolNumber, defineProtocolString } = await import('@happier-dev/plugin-sdk/protocol');
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { installPortableAccountPluginForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
+        const { dispatchPluginDeclarativeButton } = await import('@/components/plugins/surfaces/pluginDeclarativeButtonDispatch');
+        const account = await captureLazyActionAccountContext(actionHomeId);
+        let revision = 1;
+        let effects = 0;
+        let handlerEntries = 0;
+        const received: Array<Readonly<{ sessionId: string; surface: string; callerKind?: string }>> = [];
+        const authored = definePlugin({ id: 'acme.row-control-target', version: '1.0.0', displayName: 'External row control target',
+            actions: { apply: { title: 'Apply the current revision', surfaces: ['ui'], dangerLevel: 'writesRemote',
+                confirmation: { title: 'Apply this revision?' },
+                execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activate' } },
+                inputSchema: defineProtocolObject({ expectedRevision: defineProtocolNumber({ integer: true }),
+                    sessionId: defineProtocolString() }, { policy: 'closed' }),
+                run: async (value, context) => {
+                    handlerEntries += 1;
+                    received.push({ sessionId: value.sessionId, surface: context.surface,
+                        ...(context.caller ? { callerKind: context.caller.kind } : {}) });
+                    if (value.expectedRevision !== revision) return { applied: false, revision };
+                    revision += 1;
+                    effects += 1;
+                    return { applied: true, revision };
+                },
+            } } });
+        const installed = await installPortableAccountPluginForTest({ manifest: authored.manifest,
+            activate: api => authored.activateAccount(api, { artifactId: 'account-runtime', exportName: 'activate' }),
+            accountLifetime: account.accountLifetime });
+        let currentProjection = installed.projection;
+        let projectionChanged = () => {};
+        const unpublish = publishCommittedAppShellPluginUiProjection(read => read?.scope.accountId === account.accountId
+            && areServerProfileIdentifiersEquivalent(read.scope.serverId, account.serverId) ? currentProjection : null,
+        undefined, listener => { projectionChanged = listener; return () => {}; });
+        const row = PluginSessionInboxRowV1Schema.parse({ id: 'external-row',
+            session: { serverId: account.serverId, sessionId: 'row-session' }, title: 'External review', detail: null,
+            detailResource: { pluginId: 'acme.inbox-producer', resourceId: 'row-detail' }, controls: [
+                { id: 'Continue / now', label: 'Continue', effect: { kind: 'action', invocation: {
+                    action: { pluginId: authored.manifest.id, localId: 'apply' }, input: { expectedRevision: 1, sessionId: 'row-session' },
+                } } },
+                { id: 'Open', label: 'Open', effect: { kind: 'open', page: { pageId: 'review', subPath: 'items/124' } } },
+            ],
+        });
+        const [button, open] = row.controls ?? [];
+        if (!button || !open) throw new Error('Expected admitted Inbox controls');
+        let current = true;
+        const dispatch = (input?: Readonly<{ expectedRevision: number; sessionId: string }>, signal?: AbortSignal) => dispatchPluginDeclarativeButton({
+            button, ownerPluginId: 'acme.inbox-producer', scope: account.accountLifetime.scope,
+            defaultRoute: '/inbox', sessionId: row.session.sessionId, isCurrent: () => current,
+            ...(input ? { input } : {}),
+            ...(signal ? { signal } : {}),
+        });
+        const confirm = async (start: () => ReturnType<typeof dispatch>, beforeConfirm?: () => void) => {
+            await vi.waitFor(() => expect(modalScreen.findByTestId('app-shell-confirmation-confirm')).toBeNull());
+            let pending!: ReturnType<typeof dispatch>;
+            await act(async () => { pending = start(); });
+            await vi.waitFor(() => expect(modalScreen.findByTestId('app-shell-confirmation-confirm')).not.toBeNull());
+            beforeConfirm?.();
+            await modalScreen.pressByTestIdAsync('app-shell-confirmation-confirm');
+            return pending;
+        };
+        try {
+            expect(await dispatchPluginDeclarativeButton({ button: open, ownerPluginId: 'acme.inbox-producer',
+                scope: account.accountLifetime.scope, defaultRoute: '/inbox', isCurrent: () => current }))
+                .toEqual({ kind: 'open', route: `/plugins/acme.inbox-producer/review/items/124?serverId=${encodeURIComponent(account.serverId)}` });
+            expect(await confirm(() => dispatch(), () => {
+                current = false;
+                currentProjection = { ...currentProjection, actionsById: Object.fromEntries(Object.entries(currentProjection.actionsById)
+                    .map(([id, action]) => [id, { ...action }])) };
+                projectionChanged();
+            })).toMatchObject({ kind: 'action', result: { ok: true, result: { applied: true, revision: 2 } } });
+            expect(effects).toBe(1);
+            expect(received).toEqual([{ sessionId: 'row-session', surface: 'ui' }]);
+            expect(await dispatch()).toEqual({ kind: 'unavailable' });
+            current = true;
+            // The target Action owns replay admission: the unchanged producer
+            // input reaches its real handler again, and its CAS grants nothing.
+            expect(await confirm(() => dispatch())).toMatchObject({ kind: 'action', result: { ok: true, result: { applied: false, revision: 2 } } });
+            expect(handlerEntries).toBe(2);
+            expect(effects).toBe(1);
+            // A stale row cannot admit a new press. An explicit cancellation
+            // still belongs to the admitted operation rather than its renderer.
+            const cancellation = new AbortController();
+            let retiring!: ReturnType<typeof dispatch>;
+            await vi.waitFor(() => expect(modalScreen.findByTestId('app-shell-confirmation-confirm')).toBeNull());
+            await act(async () => { retiring = dispatch(undefined, cancellation.signal); });
+            await vi.waitFor(() => expect(modalScreen.findByTestId('app-shell-confirmation-confirm')).not.toBeNull());
+            await act(async () => { cancellation.abort(); });
+            await retiring;
+            expect(handlerEntries).toBe(2);
+            expect(revision).toBe(2);
+            expect(daemonRequests).toEqual([]);
+        } finally { unpublish(); await installed.dispose(); account.dispose(); }
+    });
+
+    it('executes a parsed external native notification binding with captured scope and per-notice input', async () => {
+        const actionProjection = createDaemonActionProjection({ surfaces: ['ui'] });
+        const category = PluginProjectedNotificationCategoryEntryV1Schema.parse({
+            id: `${ACTION_ID.pluginId}/review`, pluginId: ACTION_ID.pluginId, pluginVersion: '1.0.0',
+            occurrenceId: 'acme-triage-occurrence-27', definition: { id: 'review', title: 'Review', kind: 'plugin', eventIds: [],
+                buttons: [
+                    { id: 'Ship 🚀', label: 'Ship this', effect: { kind: 'action', invocation: { action: ACTION_ID, input: { title: 'default title' } } } },
+                    { id: 'Show / review', label: 'Show review', effect: { kind: 'open' } },
+                ] },
+        });
+        const projection: PluginUiProjectionModel = { ...actionProjection, notificationCategoriesById: { [category.id]: category } };
+        const unpublish = publishCommittedAppShellPluginUiProjection(() => projection);
+        daemonReply.mockResolvedValue({ ok: true, result: { ticketId: 'native-button-ticket' } });
+        const { parseNotificationTap } = await import('@/activity/notifications/notificationRouting');
+        const { executePluginNotificationButton } = await import('@/activity/notifications/pluginNotificationActions');
+        const commandFor = (buttonId: string, buttonInputs?: Record<string, { title: string }>) => {
+            const parsed = parseNotificationTap({ defaultActionIdentifier: 'default', response: {
+                actionIdentifier: `happier.pluginNotification.v1/${ACTION_ID.pluginId}/review/${encodeURIComponent(buttonId)}`,
+                notification: { request: { identifier: 'external-button-notice', content: { data: {
+                    v: 1, topic: 'account_notice', serverId: actionHomeId, serverUrl: 'https://current-ui-actions.test',
+                    accountId: 'current-ui-account', artifactId: 'external-notice',
+                    source: { kind: 'plugin', pluginId: ACTION_ID.pluginId, itemId: 'review-124' },
+                    page: { pageId: 'review', subPath: 'items/124' },
+                    pluginNotification: { pluginId: ACTION_ID.pluginId, categoryId: 'review', occurrenceId: 'acme-triage-occurrence-27',
+                        clientRequestId: 'notice-send-one', ...(buttonInputs ? { buttonInputs } : {}) },
+                } } } },
+            } });
+            if (parsed?.command.kind !== 'openNotice') throw new Error('Expected parsed plugin notice button');
+            return parsed.command;
+        };
+        try {
+            const open = commandFor('Show / review');
+            expect(await executePluginNotificationButton(open, { allowExecution: true })).toBe(open.route);
+            expect(daemonRequests).toEqual([]);
+            const action = commandFor('Ship 🚀', { 'Ship 🚀': { title: 'notice-selected title' } });
+            expect(await executePluginNotificationButton(action, { allowExecution: true })).toBeNull();
+            expect(daemonReply).toHaveBeenCalledWith(expect.objectContaining({ machineId: 'machine-actions',
+                method: RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE,
+                payload: expect.objectContaining({ input: { title: 'notice-selected title' }, executionSurface: 'ui',
+                    expectedContributorOccurrenceId: 'acme-triage-occurrence-27' }) }));
+            daemonReply.mockClear();
+            expect(await executePluginNotificationButton(commandFor('Ship 🚀'), { allowExecution: true })).toBeNull();
+            expect(daemonReply).toHaveBeenCalledWith(expect.objectContaining({ payload: expect.objectContaining({ input: { title: 'default title' } }) }));
+            daemonReply.mockClear();
+            expect(await executePluginNotificationButton(action, { allowExecution: false })).toBe(action.route);
+            expect(daemonReply).not.toHaveBeenCalled();
+            expect(visibleModalCount).toBe(0);
+        } finally { unpublish(); }
+    });
+
+    it('falls back from native notification buttons requiring review or carrying a stale category or foreign Account', async () => {
+        const category = PluginProjectedNotificationCategoryEntryV1Schema.parse({
+            id: `${ACTION_ID.pluginId}/review`, pluginId: ACTION_ID.pluginId, pluginVersion: '1.0.0',
+            occurrenceId: 'acme-triage-occurrence-27', definition: { id: 'review', title: 'Review', kind: 'plugin', eventIds: [],
+                buttons: [{ id: 'Ship 🚀', label: 'Ship this', effect: { kind: 'action', invocation: { action: ACTION_ID, input: {} } } }] },
+        });
+        const projection: PluginUiProjectionModel = { ...createDaemonActionProjection({ surfaces: ['ui'], dangerLevel: 'writesRemote' }),
+            notificationCategoriesById: { [category.id]: category } };
+        const unpublish = publishCommittedAppShellPluginUiProjection(() => projection);
+        const { parseNotificationTap } = await import('@/activity/notifications/notificationRouting');
+        const { executePluginNotificationButton } = await import('@/activity/notifications/pluginNotificationActions');
+        try {
+            for (const [accountId, occurrenceId] of [['current-ui-account', 'acme-triage-occurrence-27'],
+                ['current-ui-account', 'retired-category'], ['foreign-account', 'acme-triage-occurrence-27']]) {
+                const parsed = parseNotificationTap({ defaultActionIdentifier: 'default', response: {
+                    actionIdentifier: `happier.pluginNotification.v1/${ACTION_ID.pluginId}/review/${encodeURIComponent('Ship 🚀')}`,
+                    notification: { request: { identifier: 'external-button-refused', content: { data: {
+                        v: 1, topic: 'plugin_session', serverId: actionHomeId, serverUrl: 'https://current-ui-actions.test', accountId,
+                        sessionId: 'native-source-session', pluginNotification: { pluginId: ACTION_ID.pluginId, categoryId: 'review',
+                            occurrenceId, clientRequestId: 'notice-send-refused' },
+                    } } } },
+                } });
+                if (parsed?.command.kind !== 'openNotice') throw new Error('Expected parsed plugin Session notice');
+                expect(await executePluginNotificationButton(parsed.command, { allowExecution: true })).toBe(parsed.command.route);
+            }
+            expect(daemonRequests).toEqual([]);
+            expect(homes.requests.filter(request => request.path === '/v1/artifacts' && request.input != null)).toEqual([]);
+            expect(visibleModalCount).toBe(0);
+        } finally { unpublish(); }
+    });
+
+    it('runs an exact captured-scope native Action without a mounted port and retains one-shot preparation', async () => {
+        const projection = createDaemonActionProjection({ surfaces: ['ui'], operation: {
+            version: 1, visibility: 'activity', progress: 'indeterminate', presentation: { onStart: 'activity' },
+        } });
+        const unpublish = publishCommittedAppShellPluginUiProjection(read => areServerProfileIdentifiersEquivalent(read?.scope.serverId, actionHomeId)
+            && read?.scope.accountId === 'current-ui-account' ? projection : null);
+        daemonReply.mockResolvedValue({ ok: true, result: { ticketId: 'native-ticket' } });
+        try {
+            const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+            const prepared = await createFrontDoorActionExecute().prepare('action.invoke', {
+                action: ACTION_ID, input: { title: 'native ticket' },
+            }, { surface: 'ui', serverId: actionHomeId, expectedAccountId: 'current-ui-account',
+                expectedContributedActionOccurrenceId: 'acme-triage-occurrence-27', interactivePresentation: 'unavailable',
+                actionRequestId: 'native-contributed-request' });
+            expect(prepared.kind).toBe('ready');
+            expect(daemonRequests).toEqual([]);
+            if (prepared.kind !== 'ready') throw new Error('Expected captured-scope prepared invocation');
+            const result = prepared.invocation.run();
+            expect(prepared.invocation.run()).toBe(result);
+            await expect(result).resolves.toEqual({ ok: true, result: { ticketId: 'native-ticket' } });
+            expect(daemonReply).toHaveBeenCalledWith(expect.objectContaining({ machineId: 'machine-actions',
+                method: RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE,
+                payload: expect.objectContaining({ executionSurface: 'ui', expectedContributorOccurrenceId: 'acme-triage-occurrence-27',
+                    requestId: 'native-contributed-request' }) }));
+            expect(visibleModalCount).toBe(0);
+        } finally { unpublish(); }
+    });
+
+    it('refuses native interactive review and retired occurrences before a prompt or contributed effect', async () => {
+        let projection: PluginUiProjectionModel | null = createDaemonActionProjection({ dangerLevel: 'writesRemote', surfaces: ['ui'] });
+        const unpublish = publishCommittedAppShellPluginUiProjection(() => projection);
+        try {
+            const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+            const execute = createFrontDoorActionExecute();
+            const context = { surface: 'ui' as const, serverId: actionHomeId, expectedAccountId: 'current-ui-account',
+                interactivePresentation: 'unavailable' as const, expectedContributedActionOccurrenceId: 'acme-triage-occurrence-27' };
+            await expect(execute('action.invoke', { action: ACTION_ID, input: {} }, context))
+                .resolves.toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
+            projection = createDaemonActionProjection({ surfaces: ['ui'] });
+            await expect(execute('action.invoke', { action: ACTION_ID, input: {} }, {
+                ...context, expectedContributedActionOccurrenceId: 'retired-occurrence',
+            })).resolves.toMatchObject({ ok: false, errorCode: 'plugin_action_generation_retired' });
+            const prepared = await execute.prepare('action.invoke', { action: ACTION_ID, input: {} }, context);
+            expect(prepared.kind).toBe('ready');
+            projection = null;
+            if (prepared.kind !== 'ready') throw new Error('Expected prepared invocation');
+            await expect(prepared.invocation.run()).resolves.toMatchObject({ ok: false });
+            expect(visibleModalCount).toBe(0);
+            expect(daemonRequests).toEqual([]);
+        } finally { unpublish(); }
+    });
+
+    it('retains ordinary foreground confirmation for an exact captured-scope Action without a mounted port', async () => {
+        const projection = createDaemonActionProjection({ dangerLevel: 'writesRemote', surfaces: ['ui'] });
+        const unpublish = publishCommittedAppShellPluginUiProjection(() => projection);
+        daemonReply.mockResolvedValue({ ok: true, result: { applied: true } });
+        try {
+            const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+            let pending!: ReturnType<ReturnType<typeof createFrontDoorActionExecute>>;
+            await act(async () => { pending = createFrontDoorActionExecute()('action.invoke', { action: ACTION_ID, input: {} }, {
+                surface: 'ui', serverId: actionHomeId, expectedAccountId: 'current-ui-account',
+                expectedContributedActionOccurrenceId: 'acme-triage-occurrence-27',
+            }); });
+            await vi.waitFor(() => expect(modalScreen.findByTestId('app-shell-confirmation-confirm')).not.toBeNull());
+            expect(daemonRequests).toEqual([]);
+            await modalScreen.pressByTestIdAsync('app-shell-confirmation-confirm');
+            await expect(pending).resolves.toEqual({ ok: true, result: { applied: true } });
+        } finally { unpublish(); }
+    });
+
+    it('retains the captured Home when a mounted foreground port exposes a different origin', async () => {
+        const projection = createDaemonActionProjection({ surfaces: ['ui'] });
+        const key = `${ACTION_ID.pluginId}/${ACTION_ID.localId}`;
+        const ambient: PluginUiProjectionModel = { ...projection, actionsById: { [key]: {
+            ...projection.actionsById[key]!, hostOrigin: { ...ACTION_ORIGIN, serverId: clientHomeId,
+                machineId: 'machine-current-ui-client-action' },
+        } } };
+        const unpublish = publishCommittedAppShellPluginUiProjection(() => projection);
+        const unregister = registerCurrentUiContextActionPort((invocationSurface, hostAction) => createCurrentUiContextVoiceToolPort({
+            invocationSurface, hostAction, readProjection: () => ambient, readNavigationBinding: () => null,
+            reader: { readCurrentUiContext: () => null, resolveCurrentUiCommand: () => null, subscribe: () => () => {} },
+        }));
+        daemonReply.mockResolvedValue({ ok: true, result: { applied: true } });
+        try {
+            const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+            await expect(createFrontDoorActionExecute()('action.invoke', { action: ACTION_ID, input: {} }, {
+                surface: 'ui', serverId: actionHomeId, expectedAccountId: 'current-ui-account',
+                expectedContributedActionOccurrenceId: 'acme-triage-occurrence-27',
+            })).resolves.toEqual({ ok: true, result: { applied: true } });
+            expect(daemonReply).toHaveBeenCalledWith(expect.objectContaining({ machineId: 'machine-actions',
+                method: RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE }));
+        } finally { unregister(); unpublish(); }
+    });
+
+    it('refuses a client-target native Action before entering its declared UI handler', async () => {
+        const handler = vi.fn(async () => ({ applied: true }));
+        const fixture = createCurrentUiClientActionFixture({ handler, surfaces: ['ui'] });
+        await fixture.composition.unload();
+        const unpublish = publishCommittedAppShellPluginUiProjection(() => fixture.projection);
+        try {
+            await fixture.composition.reconcile([fixture.activation]);
+            const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+            await expect(createFrontDoorActionExecute()('action.invoke', { action: CLIENT_ACTION_ID, input: {} }, {
+                surface: 'ui', serverId: clientHomeId, expectedAccountId: 'current-ui-account',
+                expectedContributedActionOccurrenceId: fixture.action.occurrenceId, interactivePresentation: 'unavailable',
+            })).resolves.toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
+            expect(handler).not.toHaveBeenCalled();
+            expect(visibleModalCount).toBe(0);
+        } finally { unpublish(); await fixture.composition.unload(); }
+    });
+
+    it('uses the captured Account Action policy while another Account is focused', async () => {
+        const { definePlugin } = await import('@happier-dev/plugin-sdk');
+        const { defineProtocolObject } = await import('@happier-dev/plugin-sdk/protocol');
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { installPortableAccountPluginForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
+        const accountId = 'native-action-account';
+        const serverUrl = 'https://captured-native-account.test';
+        const serverId = await homes.addHome({ name: 'Captured Account', serverUrl, accountId, currentAccount: true });
+        const credentials = await TokenStorage.setCredentialsForServerUrlWithRollback(serverUrl, { serverId }, {
+            token: createAccountTokenForTests(accountId, { currentAccount: true }),
+        });
+        if (!credentials) throw new Error('Captured Account credential unavailable');
+        credentialsToRestore.push(credentials);
+        homes.answer(serverId, '/v1/auth/ping', { body: { ok: true } });
+        const account = await captureLazyActionAccountContext(serverId);
+        let effects = 0;
+        const authored = definePlugin({ id: 'acme.native-account', version: '1.0.0', displayName: 'Native Account',
+            actions: { apply: { title: 'Apply', surfaces: ['ui'],
+                execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activate' } },
+                inputSchema: defineProtocolObject({}, { policy: 'closed' }),
+                run: async () => { effects += 1; return { applied: true }; },
+            } } });
+        const installed = await installPortableAccountPluginForTest({ manifest: authored.manifest,
+            activate: api => authored.activateAccount(api, { artifactId: 'account-runtime', exportName: 'activate' }),
+            accountLifetime: account.accountLifetime });
+        const action = { pluginId: authored.manifest.id, localId: 'apply' };
+        const unpublish = publishCommittedAppShellPluginUiProjection(read => areServerProfileIdentifiersEquivalent(read?.scope.serverId, serverId)
+            && read?.scope.accountId === accountId ? installed.projection : null);
+        // The focused Account's policy forbids the Action; the addressed
+        // Account's baseline allows it, so ambient settings would be decisive.
+        getStorage().getState().activateProfileScope({ serverId: publicHomeId, accountId: 'current-ui-account' });
+        getStorage().getState().applySettingsLocal({ actionsSettingsV1: { v: 1,
+            actions: { [formatQualifiedPluginActionId(action)]: { disabledSurfaces: ['ui'] } } } });
+        try {
+            const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+            await expect(createFrontDoorActionExecute()('action.invoke', { action, input: {} }, {
+                surface: 'ui', serverId, expectedAccountId: accountId, interactivePresentation: 'unavailable',
+                expectedContributedActionOccurrenceId: installed.projection.actionsById[`${action.pluginId}/${action.localId}`]!.occurrenceId,
+            })).resolves.toEqual({ ok: true, result: { applied: true } });
+            expect(effects).toBe(1);
+            expect(visibleModalCount).toBe(0);
+        } finally { unpublish(); await installed.dispose(); account.dispose(); }
+    });
+
+    it('reads exact Account schemas on demand when the listed descriptor carries no schema', async () => {
+        const { definePlugin } = await import('@happier-dev/plugin-sdk');
+        const { defineProtocolObject } = await import('@happier-dev/plugin-sdk/protocol');
+        const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
+        const connection = await restoreServerAccountForTest({ serverUrl: 'https://current-ui-public.test',
+            accountId: 'current-ui-account', request: homes.request });
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected current Account');
+        const authored = definePlugin({ id: 'acme.cold-schema', version: '1.0.0', displayName: 'Cold schema',
+            actions: { read: { title: 'Read', surfaces: ['ui', 'voice'],
+                execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activate' } },
+                inputSchema: defineProtocolObject({}, { policy: 'closed' }), run: async () => null } } });
+        const installed = await installPortableAccountPluginReleaseForTest({ manifest: authored.manifest,
+            activate: api => authored.activateAccount(api, { artifactId: 'account-runtime', exportName: 'activate' }), accountLifetime: lifetime });
+        const key = `${authored.manifest.id}/read`;
+        const { accountActionDeclaration: _declaration, ...descriptor } = installed.projection.actionsById[key]!;
+        const projection = { ...installed.projection, actionsById: { [key]: descriptor } };
+        const port = createCurrentUiContextVoiceToolPort({ invocationSurface: 'ui', readProjection: () => projection,
+            readNavigationBinding: () => null,
+            reader: { readCurrentUiContext: () => null, resolveCurrentUiCommand: () => null, subscribe: () => () => {} } });
+        try {
+            expect(await port.readCurrentContributedActionSchemas?.(formatQualifiedPluginActionId({ pluginId: authored.manifest.id, localId: 'read' })))
+                .toMatchObject({ inputSchema: { type: 'object', additionalProperties: false } });
+        } finally { await installed.dispose(); await connection.dispose(); }
+    });
+
+    it.each(['ready', 'aborted', 'absent'] as const)(
+        'settles a one-shot Action read during Account activation (%s)', async settlement => {
+        const { definePlugin } = await import('@happier-dev/plugin-sdk');
+        const { defineProtocolObject } = await import('@happier-dev/plugin-sdk/protocol');
+        const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
+        const { AppShellPluginUiProjectionValueProvider, useAppShellPluginUiProjection } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+        const { CurrentUiContextBridge } = await import('./CurrentUiContextProvider');
+        const { CurrentUiContextActionHost } = await import('./currentUiContextVoiceToolPort');
+        const { readCurrentUiContextActionReader } = await import('./currentUiContextActionRuntime');
+        const connection = await restoreServerAccountForTest({ serverUrl: 'https://current-ui-public.test',
+            accountId: 'current-ui-account', request: homes.request });
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Account lifetime missing');
+        let reads = 0;
+        const authored = definePlugin({ id: 'acme.cold-catalog', version: '1.0.0', displayName: 'Cold catalog',
+            actions: { read: { title: 'Read', surfaces: ['ui'],
+                execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activate' } },
+                inputSchema: defineProtocolObject({}, { policy: 'closed' }),
+                run: async () => { reads += 1; return { offered: true }; },
+            } } });
+        const install = () => installPortableAccountPluginReleaseForTest({ manifest: authored.manifest,
+            activate: api => authored.activateAccount(api, { artifactId: 'account-runtime', exportName: 'activate' }),
+            accountLifetime: lifetime });
+        const installed = await install();
+        await getInstalledPluginUiClientExecutableComposition().invalidatePlugin(authored.manifest.id);
+        let replacement: typeof installed | undefined;
+        let projection: PluginUiProjectionModel | null = installed.projection;
+        let published = false;
+        function AppShell() {
+            const defaults = useAppShellPluginUiProjection(value => value);
+            return React.createElement(AppShellPluginUiProjectionValueProvider, { declarationReady: true,
+                value: { ...defaults, pluginUiProjection: projection, phase: 'current',
+                    clientExecutableActivation: { status: published ? 'ready' : 'establishing' },
+                    accountLifetime: lifetime, serverId: lifetime.scope.serverId },
+                children: React.createElement(CurrentUiContextBridge, { publisher: null,
+                    reader: { readCurrentUiContext: () => null, resolveCurrentUiCommand: () => null, subscribe: () => () => {} },
+                    children: React.createElement(CurrentUiContextActionHost) }),
+            });
+        }
+        const screen = await renderScreen(React.createElement(AppShell));
+        const controller = new AbortController();
+        const currentPort = readCurrentUiContextActionReader({ surface: 'ui' });
+        if (!currentPort?.invokeAction) throw new Error('Action invocation missing');
+        let outcome: 'pending' | 'settled' = 'pending';
+        const pending = currentPort.invokeAction({ action: { pluginId: authored.manifest.id, localId: 'read' },
+            input: {}, signal: controller.signal }).then(result => { outcome = 'settled'; return result; });
+        try {
+            await act(async () => {});
+            expect(outcome).toBe('pending');
+            expect(reads).toBe(0);
+            if (settlement === 'ready') { replacement = await install(); projection = replacement.projection; }
+            if (settlement === 'aborted') controller.abort();
+            if (settlement === 'absent') projection = null;
+            published = true;
+            await screen.update(React.createElement(AppShell));
+            const result = await pending;
+            expect(result, JSON.stringify(result)).toMatchObject(settlement === 'ready'
+                ? { ok: true, result: { offered: true } } : { ok: false, code: 'unavailable' });
+            expect(reads).toBe(settlement === 'ready' ? 1 : 0);
+        } finally {
+            controller.abort(); await pending; await screen.unmount();
+            await replacement?.dispose(); await installed.dispose(); await connection.dispose();
+        }
+    });
+
+    it('enables the investigation controls when Retry outlasts Machine client Action replacement', async () => {
+        const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { AppShellPluginUiProjectionValueProvider, useAppShellPluginUiProjection } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+        const { CurrentUiContextBridge } = await import('./CurrentUiContextProvider');
+        const { CurrentUiContextActionHost } = await import('./currentUiContextVoiceToolPort');
+        const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+        const { createAccountNoticeInvestigation } = await import('@/hooks/inbox/accountNoticeInvestigation');
+        const { useBoundFailureInvestigation } = await import('@/hooks/inbox/useInvestigateFailure');
+        const { InvestigationAgentActionButtons } = await import('@/components/inbox/detail/InvestigationAgentActionButtons');
+        const { AgentActionButton, Button } = await import('@happier-dev/plugin-ui/components');
+        const { waitForTestEvent } = await import('@/dev/testkit');
+        const connection = await restoreServerAccountForTest({ serverUrl: 'https://current-ui-client.test',
+            accountId: 'current-ui-account', request: homes.request });
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected current Account');
+        const retired = createCurrentUiClientActionFixture({
+            surfaces: ['ui'], handler: async () => ({ kind: 'presentation',
+                outcome: { kind: 'unavailable', code: 'plugin_action_generation_retired' } }),
+        });
+        const choices = [
+            { actionId: 'investigate', label: 'Investigate', launchMode: 'start', startable: true },
+            { actionId: 'fix', label: 'Fix this deploy', launchMode: 'review', startable: true },
+        ] as const;
+        const successor = createCurrentUiClientActionFixture({
+            occurrenceId: 'replacement-catalog', surfaces: ['ui'],
+            handler: async () => ({ kind: 'actions', actions: choices.map(choice => ({ ...choice })) }),
+        });
+        const owner = createAccountNoticeInvestigation({ scope: lifetime.scope, isCurrent: lifetime.isCurrent,
+            execute: createFrontDoorActionExecute(),
+            binding: { pluginId: CLIENT_ACTION_ID.pluginId, action: CLIENT_ACTION_ID.localId },
+        });
+        const subject = { kind: 'deploymentReceipt', serverId: lifetime.scope.serverId,
+            environmentId: 'environment', deploymentId: 'failed-receipt' } as const;
+        const investigation = {
+            readAgentActions: owner.readAgentActions.bind(null, subject),
+            launch: owner.launch.bind(null, subject),
+        };
+        const reader = { readCurrentUiContext: () => null, resolveCurrentUiCommand: () => null, subscribe: () => () => {} };
+        let fixture = retired;
+        let establishing = false;
+        let status: ReturnType<typeof useBoundFailureInvestigation> | undefined;
+        function Controls() {
+            const state = useBoundFailureInvestigation(investigation, { agentActions: 'withDefault' });
+            status = state;
+            return React.createElement(InvestigationAgentActionButtons, {
+                actions: state.actions ?? [], pending: state.pending,
+                catalogOutcome: state.catalogOutcome, onRetry: state.retryCatalog, compact: false, onLaunch() {},
+            });
+        }
+        function Shell() {
+            const defaults = useAppShellPluginUiProjection(value => value);
+            return React.createElement(AppShellPluginUiProjectionValueProvider, { declarationReady: true,
+                value: { ...defaults, pluginUiProjection: fixture.projection, phase: 'current',
+                    clientExecutableActivation: { status: establishing ? 'establishing' : 'ready' },
+                    accountLifetime: lifetime, serverId: lifetime.scope.serverId },
+                children: React.createElement(CurrentUiContextBridge, { publisher: null, reader },
+                    React.createElement(React.Fragment, null, React.createElement(CurrentUiContextActionHost), React.createElement(Controls))),
+            });
+        }
+        const { composition } = retired;
+        await composition.reconcile([retired.activation]);
+        const screen = await renderScreen(React.createElement(Shell));
+        try {
+            await act(async () => { await waitForTestEvent(screen.subscribe, () => status?.catalogOutcome?.kind === 'unavailable', Boolean); });
+            expect(status?.catalogOutcome).toEqual({ kind: 'unavailable', code: 'plugin_action_generation_retired' });
+            await composition.invalidatePlugin(CLIENT_ACTION_ID.pluginId);
+            fixture = successor;
+            establishing = true;
+            await screen.update(React.createElement(Shell));
+            await screen.pressByTestIdAsync('investigation.agentActions.unavailable-action');
+            expect(status?.catalogOutcome).toEqual({ kind: 'loading' });
+            expect(screen.findByTestId('investigation.agentActions.loading-action')).not.toBeNull();
+            expect(screen.findAllByType(AgentActionButton)).toHaveLength(0);
+            await act(async () => { await composition.reconcile([successor.activation]); });
+            await act(async () => { await waitForTestEvent(screen.subscribe, () => status?.actions, Array.isArray); });
+            const faces = screen.findAllByType(Button).filter(button =>
+                choices.some(choice => choice.label === button.props.title));
+            expect(faces.map(button => [button.props.title, button.props.disabled, button.props.busy]))
+                .toEqual([['Investigate', false, false], ['Fix this deploy', false, false]]);
+        } finally {
+            await screen.unmount();
+            await composition.unload();
+            await connection.dispose();
+        }
+    });
+
+    it.each(['installed', 'initial', 'absent', 'aborted', 'retired', 'replaced', 'replacement-gap',
+        'replacement-absent', 'replacement-disabled', 'replacement-aborted', 'replacement-retired', 'after-acquired',
+        'activation-gap', 'target-unavailable', 'after-acquired-retired', 'during-attachment'] as const)(
+        'settles cold Action acquisition from AppShell declaration publication (%s)', async settlement => {
+        const { definePlugin } = await import('@happier-dev/plugin-sdk');
+        const { defineProtocolObject } = await import('@happier-dev/plugin-sdk/protocol');
+        const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
+        const { AppShellPluginUiProjectionValueProvider, useAppShellPluginUiProjection } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+        const { CurrentUiContextBridge } = await import('./CurrentUiContextProvider');
+        const { useCurrentUiContextVoiceToolPort } = await import('./currentUiContextVoiceToolPort');
+        const { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityMaterializationsReadActionOutputV1Schema,
+            PluginAvailabilityIntentsListActionOutputV1Schema } = await import('@happier-dev/protocol/plugins/availability');
+        // Supply the cold HTTP census below real Sync, parsing each boundary
+        // reply with its owner schema before the real consumer reads it.
+        const censusReplies = new Map<string, unknown>([
+            [PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read'],
+                PluginAvailabilityMaterializationsReadActionOutputV1Schema.parse({ availabilityCursor: 0, snapshots: [] })],
+            [PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'],
+                PluginAvailabilityIntentsListActionOutputV1Schema.parse({ availabilityCursor: 0, pluginIds: [], intentReads: [], failedPluginIds: [] })],
+        ]);
+        const request = vi.fn(async (...args: Parameters<typeof homes.request>) => {
+            const reply = censusReplies.get(new URL(String(args[0])).pathname);
+            return reply ? new Response(JSON.stringify(reply), { headers: { 'Content-Type': 'application/json' } })
+                : homes.request(...args);
+        });
+        setRuntimeFetch(request);
+        const connection = await restoreServerAccountForTest({ serverUrl: 'https://current-ui-public.test',
+            accountId: 'current-ui-account', request });
+        // Join the actual startup discovery queue before measuring arrival
+        // costs; its initial census is not a read caused by this acquisition.
+        const { sync } = await import('@/sync/sync');
+        await sync.refreshPluginAccountAvailability();
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Account lifetime missing');
+        let attachments = 0;
+        let disposals = 0;
+        const attachedVersions: string[] = [];
+        let releaseAttachment!: () => void;
+        const attachmentGate = new Promise<void>(resolve => { releaseAttachment = resolve; });
+        const defineReadPlugin = (version: string) => definePlugin({ id: 'acme.cold-observation', version, displayName: 'Cold observation',
+            actions: { read: { title: 'Read', surfaces: ['ui', 'voice'], readOnly: true,
+                execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activate' } },
+                inputSchema: defineProtocolObject({}, { policy: 'closed' }),
+                run: async () => null,
+                observeRead: async () => {
+                    attachments += 1; attachedVersions.push(version);
+                    if (settlement === 'during-attachment' && version === '1.0.0') await attachmentGate;
+                    return { dispose() { disposals += 1; } };
+                },
+            } } });
+        const authored = defineReadPlugin('1.0.0');
+        const installed = await installPortableAccountPluginReleaseForTest({ manifest: authored.manifest,
+            activate: api => authored.activateAccount(api, { artifactId: 'account-runtime', exportName: 'activate' }),
+            accountLifetime: lifetime });
+        const replacing = settlement.startsWith('replace') || settlement === 'after-acquired'
+            || settlement === 'activation-gap' || settlement === 'target-unavailable' || settlement === 'after-acquired-retired'
+            || settlement === 'during-attachment';
+        const composition = getInstalledPluginUiClientExecutableComposition();
+        if (replacing && settlement !== 'after-acquired' && settlement !== 'after-acquired-retired' && settlement !== 'during-attachment') {
+            await composition.invalidatePlugin(authored.manifest.id);
+        }
+        let replacement: typeof installed | undefined;
+        let projection: PluginUiProjectionModel | null = settlement === 'activation-gap' || settlement === 'target-unavailable'
+            ? { ...installed.projection, reactNativeBundlesById: {} } : replacing ? installed.projection : null;
+        let published = false;
+        const installs = settlement === 'installed' || settlement === 'initial' || settlement === 'replaced'
+            || settlement === 'replacement-gap' || settlement === 'after-acquired' || settlement === 'activation-gap'
+            || settlement === 'during-attachment';
+        let port: ReturnType<typeof useCurrentUiContextVoiceToolPort> = null;
+        const reader = { readCurrentUiContext: () => null, resolveCurrentUiCommand: () => null, subscribe: () => () => {} };
+        function Probe() { port = useCurrentUiContextVoiceToolPort(); return null; }
+        function AppShell() {
+            const defaults = useAppShellPluginUiProjection(value => value);
+            return React.createElement(AppShellPluginUiProjectionValueProvider, { declarationReady: true,
+                value: { ...defaults, pluginUiProjection: replacing ? projection : published && installs ? installed.projection : null,
+                    // Keep the Account's cold publication distinct from passive Machine discovery.
+                    phase: !published && settlement !== 'target-unavailable' && (settlement === 'initial' || replacing) ? 'establishing' : 'current',
+                    accountCensusPending: !published && (!replacing || settlement === 'activation-gap'),
+                    hasEstablishingMembers: !published && settlement !== 'initial' && settlement !== 'target-unavailable',
+                    clientExecutableActivation: { status: replacing && !published ? 'establishing' : 'ready' },
+                    accountLifetime: lifetime, serverId: lifetime.scope.serverId },
+                children: React.createElement(CurrentUiContextBridge, { publisher: null, reader,
+                    children: React.createElement(Probe) }),
+            });
+        }
+        const screen = await renderScreen(React.createElement(AppShell));
+        const controller = new AbortController();
+        // Account restoration also bootstraps unrelated Session and settings
+        // reads. Count physical plugin acquisition requests at the HTTP boundary.
+        const acquisitionReads = () => request.mock.calls.filter(([url]) => new URL(String(url)).pathname.startsWith('/v1/plugins/')).length;
+        const readCount = acquisitionReads();
+        const daemonReadCount = daemonRequests.length;
+        // Capture the real hook-produced port with its Account-scoped admission.
+        const currentPort = port as ReturnType<typeof useCurrentUiContextVoiceToolPort>;
+        if (!currentPort?.observeAction) throw new Error('Action observer missing');
+        let outcome: 'pending' | 'attached' | 'refused' = 'pending';
+        const refusalCodes: unknown[] = [];
+        const observeAction = currentPort.observeAction;
+        const observe = () => observeAction({ action: { pluginId: authored.manifest.id, localId: 'read' }, input: {},
+            signal: controller.signal, isCurrent: settlement === 'after-acquired-retired' ? () => true : lifetime.isCurrent,
+            invalidate: () => {} });
+        const pending = observe().then(observer => { outcome = 'attached'; return { observer }; }, error => {
+            refusalCodes.push(error !== null && typeof error === 'object' ? Reflect.get(error, 'code') : 'unexpected');
+            outcome = 'refused'; return { error: isPluginError(error) ? error.code : 'unexpected' };
+        });
+        // Retire after acquire's synchronous read but before its awaiting
+        // observation consumer resumes. Only the target lifetime ends.
+        if (settlement === 'after-acquired') await composition.invalidatePlugin(authored.manifest.id);
+        if (settlement === 'after-acquired-retired') await act(async () => {
+            getStorage().getState().activateProfileScope({ serverId: lifetime.scope.serverId, accountId: 'retired-account' });
+        });
+        if (settlement === 'during-attachment') {
+            await act(async () => {});
+            expect(attachments).toBe(1);
+            await composition.invalidatePlugin(authored.manifest.id);
+            releaseAttachment();
+        }
+        try {
+            await act(async () => {});
+            if (settlement === 'after-acquired-retired') {
+                expect(outcome).toBe('refused');
+                expect(await pending).toEqual({ error: 'plugin_action_generation_retired' });
+                expect(attachments).toBe(0);
+                return;
+            }
+            if (settlement === 'target-unavailable') {
+                // Global activation of unrelated targets supplies no exact
+                // admission and no reason to wait after discovery settled.
+                expect(outcome).toBe('refused');
+                expect(await pending).toEqual({ error: 'contributed_action_unavailable' });
+                expect(attachments).toBe(0);
+                expect(acquisitionReads()).toBe(readCount);
+                expect(daemonRequests.length).toBe(daemonReadCount);
+                return;
+            }
+            expect(outcome, refusalCodes.join(',')).toBe('pending');
+            expect(attachments).toBe(settlement === 'during-attachment' ? 1 : 0);
+            for (let arrival = 0; arrival < 10; arrival += 1) await screen.update(React.createElement(AppShell));
+            expect(outcome).toBe('pending');
+            if (settlement === 'replacement-gap') {
+                projection = null;
+                await screen.update(React.createElement(AppShell));
+                expect(outcome).toBe('refused');
+                expect(await pending).toEqual({ error: 'contributed_action_unavailable' });
+            }
+            if (replacing && settlement !== 'replacement-absent'
+                && settlement !== 'replacement-aborted' && settlement !== 'replacement-retired') {
+                const successor = defineReadPlugin('1.0.1');
+                replacement = await installPortableAccountPluginReleaseForTest({ manifest: successor.manifest,
+                    activate: api => successor.activateAccount(api, { artifactId: 'account-runtime', exportName: 'activate' }),
+                    accountLifetime: lifetime });
+                // The successor registration cannot settle the wait before AppShell publishes its declaration.
+                expect(outcome).toBe(settlement === 'replacement-gap' ? 'refused' : 'pending');
+                projection = settlement === 'replacement-disabled' ? replacement.disable() : replacement.projection;
+            }
+            if (settlement === 'replacement-absent') projection = null;
+            if (settlement === 'aborted' || settlement === 'replacement-aborted') controller.abort();
+            if (settlement === 'retired' || settlement === 'replacement-retired') await act(async () => {
+                getStorage().getState().activateProfileScope({ serverId: lifetime.scope.serverId, accountId: 'different-account' });
+            });
+            published = true;
+            await screen.update(React.createElement(AppShell));
+            const result = settlement === 'replacement-gap' ? { observer: await observe() } : await pending;
+            expect(attachments).toBe(settlement === 'during-attachment' ? 2 : installs ? 1 : 0);
+            expect(attachedVersions).toEqual(settlement === 'during-attachment' ? ['1.0.0', '1.0.1']
+                : installs ? [replacing ? '1.0.1' : '1.0.0'] : []);
+            if ('observer' in result) await result.observer.dispose();
+            else expect(result.error).toBe(settlement === 'absent' || settlement === 'replacement-absent'
+                || settlement === 'replacement-disabled' ? 'contributed_action_unavailable' : 'plugin_action_generation_retired');
+            expect(disposals).toBe(settlement === 'during-attachment' ? 2 : installs ? 1 : 0);
+            expect(acquisitionReads(), JSON.stringify(request.mock.calls.map(([url]) => new URL(String(url)).pathname)
+                .filter(path => path.startsWith('/v1/plugins/')))).toBe(readCount);
+            expect(daemonRequests.length).toBe(daemonReadCount);
+        } finally {
+            releaseAttachment(); controller.abort(); await pending; await screen.unmount(); await replacement?.dispose(); await installed.dispose(); await connection.dispose();
+        }
+    });
+
+    it.each([true, false])('retains cold Session observer attachment through equal Account declarations and refuses replacement, cancellation and retirement (caller current: %s)', async callerRemainsCurrent => {
+        const { definePlugin } = await import('@happier-dev/plugin-sdk');
+        const { defineProtocolObject, defineProtocolString } = await import('@happier-dev/plugin-sdk/protocol');
+        const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { installPortableAccountPluginForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
+        const connection = await restoreServerAccountForTest({ serverUrl: 'https://current-ui-public.test',
+            accountId: 'current-ui-account', request: homes.request });
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the captured Account lifetime');
+        let executions = 0;
+        let invalidations = 0;
+        let observerAttachments = 0;
+        let observerDisposals = 0;
+        let callerCurrent = true;
+        let publish: (() => void) | undefined;
+        const authored = definePlugin({ id: 'acme.portable-context', version: '1.0.0', displayName: 'Portable context',
+            actions: { read: { title: 'Read portable context', surfaces: ['ui', 'voice'],
+                readOnly: true,
+                execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activate' } },
+                inputSchema: defineProtocolObject({}, { policy: 'closed' }),
+                resultSchema: defineProtocolObject({ value: defineProtocolString() }, { policy: 'closed' }),
+                run: async () => { executions += 1; return { value: 'portable' }; },
+                observeRead: (_input, invalidate) => { observerAttachments += 1; publish = invalidate; return { dispose() { observerDisposals += 1; } }; },
+            } } });
+        const installed = await installPortableAccountPluginForTest({ manifest: authored.manifest,
+            activate: api => authored.activateAccount(api, { artifactId: 'account-runtime', exportName: 'activate' }), accountLifetime: lifetime });
+        let projection = installed.projection;
+        getStorage().setState({ machines: {}, machineListByServerId: {} });
+        const port = createCurrentUiContextVoiceToolPort({ invocationSurface: 'ui', readProjection: () => projection,
+            readNavigationBinding: () => null,
+            reader: { readCurrentUiContext: () => null, resolveCurrentUiCommand: () => null, subscribe: () => () => {} } });
+        const action = { pluginId: authored.manifest.id, localId: 'read' };
+        try {
+            expect(bindCurrentUiContextVoiceToolPortToAdmission(port, new AbortController().signal).observeAction).toBeUndefined();
+            expect(port.listCurrentContributedActionDefinitions?.('allSurfaces')).toEqual(expect.arrayContaining([
+                expect.objectContaining({ id: formatQualifiedPluginActionId(action) }),
+            ]));
+            expect(await port.readCurrentContributedActionSchemas?.(formatQualifiedPluginActionId(action)))
+                .toMatchObject({ inputSchema: { type: 'object' }, outputSchema: { type: 'object' } });
+            const observerAttachment = port.observeAction?.({ action, input: {}, defaultSessionId: 'cold-session',
+                invalidate: () => { invalidations += 1; }, isCurrent: () => callerCurrent && lifetime.isCurrent() });
+            const key = `${action.pluginId}/${action.localId}`;
+            const current = projection.actionsById[key]!;
+            // The first observer captures selected Account authority before
+            // asynchronous admission. A reconstructed publication is not a replacement.
+            projection = { ...projection, actionsById: { [key]: { ...current } } };
+            const observer = await observerAttachment;
+            expect(observer).toBeDefined();
+            expect(executions).toBe(0);
+            expect(observerAttachments).toBe(1);
+            expect(observerDisposals).toBe(0);
+            expect(invalidations).toBe(0);
+            // Reconstruction after attachment must also retain the actual subscription.
+            projection = { ...projection, actionsById: { [key]: { ...current } } };
+            publish?.();
+            expect(invalidations).toBe(1);
+            expect(observerAttachments).toBe(1);
+            expect(await port.invokeAction?.({ action, input: {} })).toEqual({ ok: true, result: { value: 'portable' } });
+            for (const mismatched of [
+                { ...current, hostAccountOrigin: { ...current.hostAccountOrigin!, accountId: 'another-account' } },
+                { ...current, hostAccountOrigin: { ...current.hostAccountOrigin!, serverId: clientHomeId } },
+                { ...current, occurrenceId: 'replacement-generation' },
+            ]) {
+                projection = { ...installed.projection, actionsById: { [key]: mismatched } };
+                expect(await port.invokeAction?.({ action, input: {} })).toMatchObject({ ok: false });
+            }
+            projection = installed.projection;
+            const canceled = new AbortController(); canceled.abort();
+            expect(await port.invokeAction?.({ action, input: {}, signal: canceled.signal })).toMatchObject({ ok: false });
+            callerCurrent = callerRemainsCurrent;
+            await installed.dispose();
+            // Target retirement invalidates a still-current caller once, but
+            // never permits the retired observer to publish again.
+            expect(invalidations).toBe(callerRemainsCurrent ? 2 : 1);
+            publish?.();
+            expect(invalidations).toBe(callerRemainsCurrent ? 2 : 1);
+            getStorage().getState().activateProfileScope({ serverId: lifetime.scope.serverId, accountId: 'another-account' });
+            expect(await port.invokeAction?.({ action, input: {} })).toMatchObject({ ok: false });
+            publish?.();
+            expect(invalidations).toBe(callerRemainsCurrent ? 2 : 1);
+            await observer?.dispose();
+            expect(observerDisposals).toBe(1);
+            expect(executions).toBe(1);
+            expect(daemonRequests).toEqual([]);
+        } finally { await installed.dispose(); await connection.dispose(); }
+    });
+
+    it('borrows ready committed translation copy without demanding unseen catalog Resources', async () => {
+        const previousLanguage = getPreferredLanguage();
+        await preloadTranslationsForSettings('fr');
+        setPreferredLanguageFromSettings('fr');
+        const base = createDaemonActionProjection();
+        const projection: PluginUiProjectionModel = { ...base, actionsById: {
+            ...base.actionsById, [`${ACTION_ID.pluginId}/${ACTION_ID.localId}`]: {
+                ...base.actionsById[`${ACTION_ID.pluginId}/${ACTION_ID.localId}`]!, title: { key: 'title', fallback: 'File ticket' },
+            },
+        }, translationsByPluginId: {
+            [ACTION_ID.pluginId]: { id: `translations:${ACTION_ID.pluginId}`, pluginId: ACTION_ID.pluginId,
+                contributionKind: 'translations', locales: ['en', 'fr'], resourceIdsByLocale: { en: 'copy-en', fr: 'copy-fr' } },
+        } };
+        let reads = 0;
+        const runtime = createPluginUiTranslationRuntime({ projection, readResourceBytes: async (_projection, _pluginId, resourceId) => {
+            reads++;
+            return new TextEncoder().encode(JSON.stringify({ title: resourceId === 'copy-fr' ? 'Créer un ticket' : 'File ticket' }));
+        } });
+        let committed = projection;
+        const unpublish = publishCommittedAppShellPluginUiProjection(() => committed, undefined, undefined, runtime);
+        try {
+            const port = createCurrentUiContextVoiceToolPort({
+                reader: { readCurrentUiContext: () => null, resolveCurrentUiCommand: () => null, subscribe: () => () => {} },
+                readProjection: () => projection, readNavigationBinding: () => null,
+            });
+            expect(port.listCurrentContributedActionDefinitions?.()[0]?.title).toBe('File ticket');
+            expect(reads).toBe(0);
+            await runtime.demand(ACTION_ID.pluginId, 'fr');
+            expect(port.listCurrentContributedActionDefinitions?.()[0]?.title).toBe('Créer un ticket');
+            expect(reads).toBe(2);
+            committed = EMPTY_PLUGIN_UI_PROJECTION;
+            runtime.setProjection(committed);
+            expect(port.listCurrentContributedActionDefinitions?.()[0]?.title).toBe('File ticket');
+        } finally {
+            unpublish(); runtime.dispose(); setPreferredLanguageFromSettings(previousLanguage);
+        }
+    });
+
     it('retains the strict daemon SessionTarget declaration in Voice discovery', () => {
         const projection = createDaemonActionProjection({ sessionTarget: { field: 'sessionId', cardinality: 'one' } });
         const port = createCurrentUiContextVoiceToolPort({
@@ -676,6 +1780,51 @@ describe('current UI context Voice tool port', () => {
             expect(handler).toHaveBeenCalledTimes(1);
         } finally { unregister(); await fixture.composition.unload(); }
     });
+    it('borrows the current AppShell declaration when a reverse CLI Action arrives before publication', async () => {
+        const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { AppShellPluginUiProjectionValueProvider, useAppShellPluginUiProjection } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+        const { readCurrentAppShellPluginUiProjection } = await import('@/components/appShell/plugins/committedPluginUiProjection');
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const connection = await restoreServerAccountForTest({ serverUrl: 'https://current-ui-client.test',
+            accountId: 'current-ui-account', request: homes.request });
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the current Account');
+        const fixture = createCurrentUiClientActionFixture({ serverId: lifetime.scope.serverId, surfaces: ['cli'],
+            handler: async (_input, context) => ({ surface: context.invocationSurface }) });
+        function Runtime({ projection }: Readonly<{ projection: PluginUiProjectionModel }>) {
+            const defaults = useAppShellPluginUiProjection(value => value);
+            return React.createElement(AppShellPluginUiProjectionValueProvider, { declarationReady: true, value: { ...defaults,
+                ...lifetime!.scope, accountLifetime: lifetime, pluginUiProjection: projection, phase: 'current',
+                accountCensusPending: projection === EMPTY_PLUGIN_UI_PROJECTION, interactionEnabled: true,
+                clientExecutableActivation: { status: 'ready' },
+            } });
+        }
+        const screen = await renderScreen(React.createElement(Runtime, { projection: EMPTY_PLUGIN_UI_PROJECTION }));
+        const unregister = registerCurrentUiContextActionPort((invocationSurface, hostAction) => createCurrentUiContextVoiceToolPort({
+            invocationSurface, hostAction, readProjection: readCurrentAppShellPluginUiProjection, readNavigationBinding: () => null,
+            reader: { readCurrentUiContext: () => null, resolveCurrentUiCommand: () => null, subscribe: () => () => {} },
+        }));
+        const receive = createCurrentUiContributedActionRpcHandler({ machineId: CLIENT_ACTION_HOST_ORIGIN.machineId,
+            ...lifetime.scope, readProjection: readCurrentAppShellPluginUiProjection, isCurrent: lifetime.isCurrent,
+            execute: createDefaultActionExecutor().execute });
+        const controller = new AbortController();
+        const request = { v: 1, action: CLIENT_ACTION_ID, input: null, surface: 'cli',
+            expectedContributorOccurrenceId: fixture.action.occurrenceId };
+        try {
+            await fixture.composition.unload();
+            const pending = receive(request, { signal: controller.signal });
+            await fixture.composition.reconcile([fixture.activation]);
+            await screen.update(React.createElement(Runtime, { projection: fixture.projection }));
+            expect(await pending).toEqual({ ok: true, result: { surface: 'cli' } });
+            expect(await receive({ ...request, expectedContributorOccurrenceId: 'retired' })).toMatchObject({
+                ok: false, errorCode: 'contributed_action_unavailable', actionHandlerInvocation: 'notStarted',
+            });
+        } finally {
+            controller.abort(); unregister(); await fixture.composition.unload(); await screen.unmount(); await connection.dispose();
+        }
+    });
+
     it('delivers contributed Actions through the real Machine reverse registration and refuses a mis-bound receiver', async () => {
         const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
         const connection = await restoreServerAccountForTest({ serverUrl: 'https://current-ui-client.test',
@@ -713,8 +1862,10 @@ describe('current UI context Voice tool port', () => {
         });
         let deliveries = 0;
         const dispatch = createClientActionMachineRpcExecutor(() => ({
-            hasConnectedClientRpcHandler: method => methods.has(`${machineId}:${method}`),
             callConnectedClientRpc: async (method, payload, options) => {
+                // The server's live RPC registry, not a client advertisement
+                // preflight, owns the typed unavailable transport receipt.
+                if (!methods.has(`${machineId}:${method}`)) return { ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE };
                 options.onIssued(); deliveries += 1;
                 const result = await new Promise<unknown>(resolve => {
                     for (const receive of socket.listeners(SOCKET_RPC_EVENTS.REQUEST)) {
@@ -725,7 +1876,7 @@ describe('current UI context Voice tool port', () => {
             },
         }));
         function Runtime({ projection }: Readonly<{ projection: PluginUiProjectionModel | null }>) {
-            const defaults = useAppShellPluginUiProjection();
+            const defaults = useAppShellPluginUiProjection(value => value);
             return React.createElement(AppShellPluginUiProjectionValueProvider, { value: { ...defaults,
                 pluginUiProjection: projection, phase: projection ? 'current' : 'unavailable',
                 interactionEnabled: projection !== null, serverId: answeringServerId,
@@ -785,6 +1936,76 @@ describe('current UI context Voice tool port', () => {
             await fixture.composition.unload(); await connection.dispose();
         }
     });
+    it('delivers a retained launcher terminal to the viewed Session pane instance through the reverse receiver', async () => {
+        const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+        const { createUiClientActionReverseHandler } = await import('@/sync/ops/actions/clientActionReverseDispatch');
+        const { appPaneReduce, createAppPaneState } = await import('@/components/appShell/panes/model/appPaneReducer');
+        const { createSessionPaneScopeId } = await import('@/components/sessions/panes/sessionPaneScopeId');
+        const { registerSessionTerminalWorkspaceOwner, readSessionTerminalWorkspaceForScope } =
+            await import('@/components/sessions/terminal/sessionTerminalWorkspaceRuntime');
+        const { resolveSessionTerminalIdentity } = await import('@/components/sessions/terminal/sessionTerminalMode');
+        const { describeSessionTerminal } = await import('@/components/sessions/terminal/presentation/describeSessionTerminal');
+        const { publishTerminalSurfaceSummary, peekTerminalSurfaceSummary, forgetTerminalSurfaceSummary } =
+            await import('@/components/sessions/terminal/terminalSurfaceSummary');
+        const { buildUiActionDispatchRequestV1 } = await import('@happier-dev/protocol/actions/clientDispatchV1');
+        const connection = await restoreServerAccountForTest({ serverUrl: 'https://current-ui-client.test',
+            accountId: 'current-ui-account', request: homes.request });
+        const serverId = connection.serverId;
+        const sessionId = 'launcher-session';
+        const scopeId = createSessionPaneScopeId(sessionId, serverId);
+        const paneScopeId = createSessionPaneScopeId(sessionId, serverId, 'session-tab');
+        let state = appPaneReduce(createAppPaneState({ maxScopesInMemory: 3 }), { type: 'activateScope', scopeId: paneScopeId });
+        const retire = registerSessionTerminalWorkspaceOwner({
+            getState: () => state, dispatch: action => { state = appPaneReduce(state, action); },
+        });
+        const receive = createUiClientActionReverseHandler({
+            serverId, accountId: 'current-ui-account', isCurrent: () => true,
+        });
+        const target = { kind: 'terminal_view' as const, machineId: CLIENT_ACTION_HOST_ORIGIN.machineId,
+            terminalId: '58cf29e4-425b-44b6-bac9-fd7de890bd5a', terminalKey: 'project-service:launcher',
+            cwd: '/repo', workspace: { serverId, machineId: CLIENT_ACTION_HOST_ORIGIN.machineId, workspaceId: 'workspace', rootPath: '/repo' },
+            interactive: true,
+        };
+        const open = () => receive(buildUiActionDispatchRequestV1({
+            actionId: 'session.terminals.open', input: { scopeId, target }, context: {
+                surface: 'mcp', authority: 'account_automation', defaultSessionId: sessionId,
+                runtimeAccountId: 'current-ui-account', actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+            },
+        }), { signal: new AbortController().signal });
+        let summaryKey: string | undefined;
+        try {
+            const outcome = await open();
+            expect(outcome.execution).toMatchObject({ ok: true, result: { ok: true, terminalId: expect.any(String) } });
+            const members = () => readSessionTerminalWorkspaceForScope(paneScopeId)?.tabs
+                .flatMap(tab => tab.terminals).filter(terminal => terminal.target.kind === 'terminal_view');
+            const [member] = members() ?? [];
+            if (!member) throw new Error('The viewed pane has no borrowed terminal');
+            expect(member).toMatchObject({ target });
+            expect(outcome.execution).toMatchObject({ result: { terminalId: member.id } });
+            const { terminalKey } = resolveSessionTerminalIdentity({ scopeId: paneScopeId, sessionId, terminal: member });
+            summaryKey = terminalKey;
+            const describe = () => describeSessionTerminal(member, peekTerminalSurfaceSummary(terminalKey), {
+                agentId: null, agentName: null, agentAsking: false, agentTerminalHost: null,
+                sessionMachineId: target.machineId, sessionMachineName: null, machineName: () => null,
+            });
+            const summary = { title: null, bell: null, error: null, failure: null };
+            publishTerminalSurfaceSummary(terminalKey, { ...summary, status: 'connected', url: 'http://localhost:4000' });
+            expect(describe()).toMatchObject({ borrowed: true, status: 'running', url: 'http://localhost:4000' });
+            publishTerminalSurfaceSummary(terminalKey, { ...summary, status: 'exited', url: null });
+            await expect(open()).resolves.toMatchObject({ execution: { ok: true, result: { ok: true, terminalId: member.id } } });
+            expect(members()).toEqual([member]);
+            expect(describe()).toMatchObject({ borrowed: true, status: 'exited', url: null });
+            expect(readSessionTerminalWorkspaceForScope(scopeId)).toBeNull();
+            state = appPaneReduce(state, { type: 'activateScope', scopeId: createSessionPaneScopeId('other-session', serverId, 'other-tab') });
+            await expect(open()).resolves.toMatchObject({ execution: { ok: false, errorCode: 'unsupported_action' } });
+            expect(members()).toEqual([member]);
+        } finally {
+            if (summaryKey) forgetTerminalSurfaceSummary(summaryKey);
+            retire();
+            await connection.dispose();
+        }
+    });
+
     it('keeps a known reverse client Action result when its own navigation changes the viewed Session', async () => {
         const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
@@ -864,6 +2085,199 @@ describe('current UI context Voice tool port', () => {
         }
     });
 
+    it.each([
+        { name: 'DB Workbench History Clear', mountId: '0dc76ace-1589-4749-bf0b-77189d8a19f1',
+            action: { pluginId: DATABASE_PLUGIN_ID_V1, localId: databaseActionLocalIdV1(UI_DATABASE_HISTORY_CLEAR_ACTION_ID_V1) },
+            status: 'cleared', operation: null, confirm: true },
+        { name: 'Triage Summary', mountId: 'review-panel', action: TRIAGE_MOUNTED_ACTION, status: 'applied',
+            operation: { kind: 'setPublicationSummary', summary: 'Keep the retry deadline across reconnects.' } },
+        { name: 'Triage saved View', mountId: '_r_16_', action: TRIAGE_MOUNTED_ACTION, status: 'applied',
+            operation: { kind: 'selectSavedView', viewId: 'c6027590-2b4c-42ea-8528-0d16be2a4d98' } },
+    ])('admits $name from the mounted Account Client Action reverse ingress', async ({ mountId, action, operation, status, confirm }) => {
+        const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const { UiContributedActionExecuteResponseV1Schema } = await import('@happier-dev/protocol/plugins/actions/clientInvocationV1');
+        const connection = await restoreServerAccountForTest({ serverUrl: 'https://current-ui-public.test',
+            accountId: 'current-ui-account', request: homes.request });
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected current Account');
+        const occurrenceId = 'account-client-custody';
+        let mounted = true;
+        const snapshot = { navigation: { area: 'plugin', screen: 'page' }, commands: [],
+            detail: { address: { mountId } } } satisfies CurrentUiContextSnapshotV1;
+        const actionInput = (address: { mountId: string }) => operation ? { ...address, operation } : { address };
+        const accessRead = { pluginId: DATABASE_PLUGIN_ID_V1, localId: databaseActionLocalIdV1(DATABASE_ACCESS_READ_ACTION_ID_V1) };
+        const accessReadKey = `${accessRead.pluginId}/${accessRead.localId}`;
+        const machineId = 'machine-public-authoring-client-action';
+        const applied = vi.fn();
+        const publication = operation?.kind === 'setPublicationSummary' ? await import('./mountGithubReviewPublication.test-support') : null;
+        const handler = vi.fn<PluginClientActionHandler>(async (input, context) => {
+            if (publication) return publication.handleMountedReviewAction(TriageMountedUiInputV1Schema.parse(input), context);
+            if (!mounted || JSON.stringify(input) !== JSON.stringify(actionInput({ mountId }))) return { status: 'unavailable' };
+            if (confirm) await context.ui.executeAction(accessRead.localId, { target: { linkId: 'workbench-link' } });
+            applied();
+            return { status };
+        });
+        const fixture = createCurrentUiClientActionFixture({ identity: action, accountLifetime: lifetime, occurrenceId,
+            surfaces: ['agent'], handler, dangerLevel: confirm ? 'writesLocal' : 'safe',
+        });
+        const accessReadOccurrence = 'daemon-access-read-occurrence';
+        const projection: PluginUiProjectionModel = confirm ? {
+            ...fixture.projection, actionsById: { ...fixture.projection.actionsById, [accessReadKey]: {
+                ...PluginProjectedActionV2Schema.parse({
+                    id: accessRead.localId, pluginId: accessRead.pluginId, occurrenceId: accessReadOccurrence,
+                    title: 'Read database access', scopes: ['global'], surfaces: ['agent', 'plugin'],
+                    execution: { target: 'daemon' }, dangerLevel: 'safe', available: true,
+                }),
+                [PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY]: { ...ACTION_ORIGIN, machineId, serverId: lifetime.scope.serverId },
+            } },
+        } : fixture.projection;
+        const defaultReply = daemonReply.getMockImplementation()!;
+        daemonReply.mockImplementation(request => request.method === RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE
+            ? Promise.resolve({ ok: true, result: { allowed: true } }) : defaultReply(request));
+        await fixture.composition.unload();
+        let publishedProjection = projection;
+        const unpublish = publishCommittedAppShellPluginUiProjection(() => publishedProjection);
+        const unregister = registerCurrentUiContextActionPort((invocationSurface, hostAction) => createCurrentUiContextVoiceToolPort({
+            invocationSurface, hostAction, readProjection: () => publishedProjection, readNavigationBinding: () => null,
+            reader: { readCurrentUiContext: () => mounted ? snapshot : null, resolveCurrentUiCommand: () => null, subscribe: () => () => {} },
+        }));
+        const execute = createDefaultActionExecutor().execute;
+        const binding = { machineId, ...lifetime.scope,
+            readProjection: () => projection, isCurrent: lifetime.isCurrent, execute };
+        const receive = createCurrentUiContributedActionRpcHandler(binding);
+        let sheet: Awaited<ReturnType<NonNullable<typeof publication>['mountGithubReviewPublication']>> | undefined;
+        try {
+            expect(await fixture.composition.reconcile([fixture.activation])).toMatchObject([{ result: { ok: true } }]);
+            if (publication) {
+                const scope = getPluginUiEphemeralSharedScope({ ...derivePluginUiEphemeralSharedScopeIdentity({
+                    accountLifetime: lifetime, pluginId: action.pluginId, occurrenceId: 'review-renderer',
+                    accountExecutionOrigin: readPluginUiAccountExecutableOrigin(fixture.action),
+                    artifactDigest: `sha256:${'c'.repeat(64)}`,
+                }), isCurrent: lifetime.isCurrent });
+                if (!scope) throw new Error('Expected the Account review renderer scope');
+                sheet = await publication.mountGithubReviewPublication({ mountId, scope });
+                expect(await sheet.getByRole('textbox', { name: 'Summary' })).toHaveProperty('value', '');
+            }
+            const read = await executeCurrentUiContextAction({ actionId: 'ui.current_context.read', input: {}, context: { surface: 'agent' } });
+            if (!read?.ok) throw new Error('Expected current mounted UI context');
+            expect(read.result).toEqual(snapshot);
+            const detail = CurrentUiContextSnapshotV1Schema.parse(read.result).detail;
+            const address = detail && typeof detail === 'object' && 'address' in detail ? detail.address : null;
+            if (!address || typeof address !== 'object' || !('mountId' in address) || typeof address.mountId !== 'string') {
+                throw new Error('Missing current mount address');
+            }
+            const request = { v: 1, action, input: actionInput({ mountId: address.mountId }), surface: 'agent',
+                expectedContributorOccurrenceId: occurrenceId };
+            const invoke = async (requestParams: typeof request) => UiContributedActionExecuteResponseV1Schema.parse(await receive(requestParams));
+            expect(await invoke({ ...request, expectedContributorOccurrenceId: 'retired-occurrence' })).toMatchObject({
+                ok: false, errorCode: 'contributed_action_unavailable', actionHandlerInvocation: 'notStarted',
+            });
+            expect(await createCurrentUiContributedActionRpcHandler({ ...binding, accountId: 'different-account' })(request)).toMatchObject({
+                ok: false, errorCode: 'contributed_action_unavailable', actionHandlerInvocation: 'notStarted',
+            });
+            expect(handler).not.toHaveBeenCalled();
+            const answer = async (beforeConfirm: () => void) => {
+                if (!confirm) {
+                    if (!publication) return invoke(request);
+                    let result!: Awaited<ReturnType<typeof invoke>>;
+                    await act(async () => { result = await invoke(request); });
+                    return result;
+                }
+                let pending!: ReturnType<typeof invoke>;
+                await act(async () => { pending = invoke(request); });
+                await vi.waitFor(() => expect(modalScreen.findByTestId('app-shell-confirmation-confirm')).not.toBeNull());
+                beforeConfirm();
+                await modalScreen.pressByTestIdAsync('app-shell-confirmation-confirm');
+                return pending;
+            };
+            const answered = await answer(() => {
+                expect(handler).not.toHaveBeenCalled();
+                // Discovery refreshes independently of the still-registered occurrence.
+                publishedProjection = { ...projection, actionsById: { [accessReadKey]: projection.actionsById[accessReadKey]! } };
+            });
+            publishedProjection = projection;
+            expect(answered).toEqual({ ok: true, result: { status } });
+            expect(handler).toHaveBeenCalledTimes(1);
+            if (sheet && operation?.kind === 'setPublicationSummary') {
+                expect(await sheet.getByRole('textbox', { name: 'Summary' })).toHaveProperty('value', operation.summary);
+                await act(async () => {
+                    expect(await invoke({ ...request, input: { mountId, operation: { ...operation, summary: '' } } }))
+                        .toEqual({ ok: true, result: { status: 'applied' } });
+                });
+                expect(await sheet.getByRole('textbox', { name: 'Summary' })).toHaveProperty('value', '');
+                await sheet.dispose();
+                sheet = undefined;
+                expect(await invoke(request)).toEqual({ ok: true, result: { status: 'unavailable' } });
+                return;
+            }
+            expect(applied).toHaveBeenCalledTimes(1);
+            if (confirm) expect(daemonReply).toHaveBeenCalledWith(expect.objectContaining({
+                machineId, method: RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE,
+                payload: expect.objectContaining({ qualifiedActionId: accessReadKey, expectedContributorOccurrenceId: accessReadOccurrence,
+                    invocation: expect.objectContaining({ kind: 'clientPluginAction',
+                        clientActionBinding: expect.objectContaining({ occurrenceId }) }) }),
+            }));
+            mounted = false;
+            expect(await answer(() => expect(handler).toHaveBeenCalledTimes(1)))
+                .toMatchObject({ ok: true, result: { status: 'unavailable' } });
+            expect(applied).toHaveBeenCalledTimes(1);
+        } finally {
+            await sheet?.dispose();
+            unregister(); unpublish(); await fixture.composition.unload(); await connection.dispose();
+        }
+    });
+
+    it('carries an Agent’s invoking Account Action through the mounted UI and refuses retired or changed custody', async () => {
+        const { definePlugin } = await import('@happier-dev/plugin-sdk');
+        const { defineProtocolObject } = await import('@happier-dev/plugin-sdk/protocol');
+        const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
+        const connection = await restoreServerAccountForTest({ serverUrl: 'https://current-ui-public.test',
+            accountId: 'current-ui-account', request: homes.request });
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected current Account');
+        const account = { artifactId: 'account-runtime', exportName: 'activate' };
+        const authored = definePlugin({ id: 'acme.invoking-account', version: '1.0.0', displayName: 'Invoking Account',
+            actions: { compose: { title: 'Compose', surfaces: ['agent'],
+                execution: { target: 'account', account, invokingUi: true, agentInvokingUi: { when: { op: 'eq', path: 'compose', value: true } } },
+                inputSchema: defineProtocolObject({}, { policy: 'closed' }), run: async () => null } } });
+        const installed = await installPortableAccountPluginReleaseForTest({ manifest: authored.manifest,
+            activate: api => authored.activateAccount(api, account), accountLifetime: lifetime });
+        const action = { pluginId: authored.manifest.id, localId: 'compose' };
+        const occurrenceId = installed.projection.actionsById[`${action.pluginId}/${action.localId}`]!.occurrenceId;
+        const caller = { kind: 'session', sessionId: 'invoking-session', starterDepth: 1, turnDepth: 2 } as const;
+        let mounted = true;
+        let accountCurrent = true;
+        const execute = vi.fn(async () => ({ ok: true as const, result: { opened: true } }));
+        const receive = createCurrentUiContributedActionRpcHandler({
+            machineId: 'invoking-machine', serverId: lifetime.scope.serverId, accountId: lifetime.scope.accountId,
+            readProjection: () => installed.projection, isCurrent: () => accountCurrent, canExecute: () => mounted, execute,
+        });
+        const request = { v: 1, action, input: { compose: true }, surface: 'agent', expectedContributorOccurrenceId: occurrenceId,
+            invokingAccountAction: { accountId: lifetime.scope.accountId, caller } };
+        try {
+            expect(await receive(request)).toEqual({ ok: true, result: { opened: true } });
+            expect(execute).toHaveBeenCalledWith('action.invoke', { action, input: { compose: true } }, expect.objectContaining({
+                actionCaller: caller, expectedAccountId: lifetime.scope.accountId, defaultSessionId: caller.sessionId,
+            }));
+            expect(await receive({ ...request, invokingAccountAction: { ...request.invokingAccountAction, accountId: 'other-account' } }))
+                .toMatchObject({ ok: false, errorCode: 'client_not_available', actionHandlerInvocation: 'notStarted' });
+            mounted = false;
+            expect(await receive(request)).toMatchObject({
+                ok: false, errorCode: 'client_not_available', actionHandlerInvocation: 'notStarted',
+            });
+            mounted = true;
+            accountCurrent = false;
+            expect(await receive(request)).toMatchObject({
+                ok: false, errorCode: 'client_not_available', actionHandlerInvocation: 'notStarted',
+            });
+            expect(execute).toHaveBeenCalledTimes(1);
+        } finally { await installed.dispose(); await connection.dispose(); }
+    });
+
     it('routes generic action.invoke through the answering default UI executor', async () => {
         expect(visibleModalCount).toBe(0);
         const fixture = createCurrentUiClientActionFixture({
@@ -887,6 +2301,46 @@ describe('current UI context Voice tool port', () => {
                 expect(outcome).toEqual({ ok: true, result: { surface } });
             }
             expect(visibleModalCount).toBe(0);
+        } finally { unregister(); await fixture.composition.unload(); }
+    });
+
+    it('retains automation notices through the actual reverse UI host and reuses its Account index', async () => {
+        const fixture = createCurrentUiClientActionFixture({ surfaces: ['cli'], handler: async () => ({ applied: true }) });
+        const actionId = formatQualifiedPluginActionId(CLIENT_ACTION_ID);
+        const notice = { code: 'action_automation_skipped', reason: 'machine_required', automationId: 'automation',
+            triggerId: 'after', workflowId: 'workflow' } as const;
+        homes.answer(clientHomeId, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, { body: { v: 1, rows: [{
+            automationId: notice.automationId, triggerId: notice.triggerId, triggerRevision: 1,
+            workflowId: notice.workflowId, workflowRevision: 1, ownerAccountId: 'current-ui-account',
+            actionIds: [actionId], phase: 'after',
+        }] } });
+        homes.answer(clientHomeId, AUTOMATION_ACTION_ADMIT_HTTP_PATH_V1, { body: { results: [{
+            automationId: notice.automationId, triggerId: notice.triggerId, kind: 'skipped', reason: notice.reason,
+        }] } });
+        await fixture.composition.unload();
+        const unregister = registerCurrentUiContextActionPort((invocationSurface, hostAction) => createCurrentUiContextVoiceToolPort({
+            invocationSurface, hostAction,
+            reader: { readCurrentUiContext: () => null, resolveCurrentUiCommand: () => null, subscribe: () => () => {} },
+            readProjection: () => fixture.projection, readNavigationBinding: () => null,
+        }));
+        try {
+            await fixture.composition.reconcile([fixture.activation]);
+            const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+            const receive = createCurrentUiContributedActionRpcHandler({
+                machineId: CLIENT_ACTION_HOST_ORIGIN.machineId, serverId: clientHomeId,
+                readProjection: () => fixture.projection, isCurrent: () => true,
+                execute: createDefaultActionExecutor().execute,
+            });
+            for (let invocation = 0; invocation < 2; invocation += 1) {
+                expect(await receive({ v: 1, action: CLIENT_ACTION_ID, input: null, surface: 'cli',
+                    actionRequestId: `reverse-original-${invocation}`,
+                    expectedContributorOccurrenceId: fixture.action.occurrenceId }))
+                    .toMatchObject({ ok: true, result: { applied: true }, automationNotices: [notice] });
+            }
+            expect(homes.requests.filter(request => request.path === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1)).toHaveLength(1);
+            const occurrences = homes.requests.filter(request => request.path === AUTOMATION_ACTION_ADMIT_HTTP_PATH_V1)
+                .map(request => AutomationActionAdmitRequestV1Schema.parse(request.input));
+            expect(occurrences.map(value => value.evidence.requestId)).toEqual(['reverse-original-0', 'reverse-original-1']);
         } finally { unregister(); await fixture.composition.unload(); }
     });
 
@@ -934,6 +2388,40 @@ describe('current UI context Voice tool port', () => {
         } finally { await fixture.composition.unload(); }
     });
 
+    it.each(['generic', 'voice'] as const)('retains authored recovery from the mounted contributed Action through the generic executor (%s)', async surface => {
+        const failureCause = { phase: 'deployment.target.create', errorClass: 'Error', errorCode: null,
+            nativeErrorCode: '10000', httpStatus: 403 } as const;
+        const fixture = createCurrentUiClientActionFixture({ surfaces: [surface === 'voice' ? 'voice' : 'agent'], handler: async () => {
+            throw new PluginError({ code: 'credential_unavailable', message: 'Sign in to the selected cloud account.',
+                remediation: { kind: 'retry' }, failureCause, details: { nativeCause: { localCause: 'native_options_changed' } },
+                diagnostics: [{ code: 'local_debug', severity: 'error', message: 'PRIVATE_DIAGNOSTIC' }],
+            }, { cause: new Error('PRIVATE_CAUSE') });
+        } });
+        await fixture.composition.unload();
+        const unregister = registerCurrentUiContextActionPort((invocationSurface, hostAction) => createCurrentUiContextVoiceToolPort({
+            invocationSurface, hostAction,
+            reader: { readCurrentUiContext: () => null, resolveCurrentUiCommand: () => null, subscribe: () => () => {} },
+            readProjection: () => fixture.projection, readNavigationBinding: () => null,
+        }));
+        try {
+            await fixture.composition.reconcile([fixture.activation]);
+            const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+            const { createVoiceToolHandlers } = await import('@/voice/tools/handlers');
+            const port = readCurrentUiContextActionReader({ surface: 'voice' });
+            const result = surface === 'voice' ? JSON.parse(await createVoiceToolHandlers({
+                resolveSessionId: () => null, currentServerId: clientHomeId, currentUiContext: port ?? undefined,
+            }).action_execute!({ actionId: 'action.invoke', input: { action: CLIENT_ACTION_ID, input: null } }))
+            : await createDefaultActionExecutor().execute('action.invoke', { action: CLIENT_ACTION_ID, input: null }, {
+                surface: 'agent', expectedContributedActionOccurrenceId: fixture.action.occurrenceId,
+            });
+            expect(result).toMatchObject({ ok: false, errorCode: 'credential_unavailable',
+                error: 'Sign in to the selected cloud account.', failureCause,
+                details: { name: 'PluginError', code: 'credential_unavailable', remediation: { kind: 'retry' },
+                    details: { nativeCause: { localCause: 'native_options_changed' } } } });
+            expect(JSON.stringify(result)).not.toMatch(/PRIVATE_DIAGNOSTIC|PRIVATE_CAUSE/);
+        } finally { unregister(); await fixture.composition.unload(); }
+    });
+
     it('enforces the safe-only guard at generic default execution before a client handler can start', async () => {
         const handler = vi.fn(async () => ({ mutated: true }));
         const fixture = createCurrentUiClientActionFixture({ handler, surfaces: ['agent'], dangerLevel: 'writesRemote' });
@@ -949,7 +2437,7 @@ describe('current UI context Voice tool port', () => {
             expect(await createDefaultActionExecutor().execute('action.invoke', { action: CLIENT_ACTION_ID, input: null }, {
                 surface: 'agent', expectedContributedActionOccurrenceId: fixture.action.occurrenceId,
                 requiredContributedActionDangerLevel: 'safe',
-            })).toEqual({ ok: false, errorCode: 'plugin_action_read_requires_safe', error: 'plugin_action_read_requires_safe',
+            })).toMatchObject({ ok: false, errorCode: 'plugin_action_read_requires_safe', error: 'plugin_action_read_requires_safe',
                 details: { actionHandlerInvocation: 'notStarted' } });
             expect(handler).not.toHaveBeenCalled();
             unregister();
@@ -1034,6 +2522,41 @@ describe('current UI context Voice tool port', () => {
         expect(daemonRequests).toEqual([]);
     });
 
+    it('keeps unconditional plugin reads out of effect triggers while predicates remain hookable', async () => {
+        const { projectedActionToDefinition } = await import('./contributedActionDefinition');
+        const { projectActionAutomationChoices } = await import('@happier-dev/protocol/actions/actionCatalog');
+        const projection = createDaemonActionProjection({ surfaces: ['ui'] });
+        const action = Object.values(projection.actionsById)[0]!;
+        for (const readOnly of [true, false, { op: 'eq', path: 'mode', value: 'preview' }] as const) {
+            const definition = projectedActionToDefinition({ ...action, readOnly }, projection);
+            expect(projectActionAutomationChoices(definition)).toMatchObject({
+                before: readOnly !== true, after: readOnly !== true,
+            });
+            expect(definition.sideEffectClass).toBe(readOnly === true ? 'read' : 'external');
+        }
+    });
+
+    it('preserves client and daemon placement in the shared discovery definition', async () => {
+        const { projectedActionToDefinition } = await import('./contributedActionDefinition');
+        const daemon = createDaemonActionProjection({ surfaces: ['agent'] });
+        const client = createCurrentUiClientActionFixture({ surfaces: ['agent'], handler: async () => null });
+        const daemonAction = Object.values(daemon.actionsById)[0]!;
+        expect(projectedActionToDefinition(daemonAction, daemon).executionPlacement).toBe('machine');
+        expect(projectedActionToDefinition(client.action, client.projection).executionPlacement).toBe('client');
+        if (client.action.execution.target !== 'client') throw new Error('Expected a client fixture');
+        const accountAction = { ...client.action, id: 'account-only',
+            execution: { target: 'account' as const, account: client.action.execution.client } };
+        const definitions = [projectedActionToDefinition(daemonAction, daemon),
+            projectedActionToDefinition(client.action, client.projection),
+            projectedActionToDefinition(accountAction, client.projection)];
+        const { searchSerializedActionSpecsForSurface } = await import('@happier-dev/protocol/actions/actionCatalog');
+        const summaries = searchSerializedActionSpecsForSurface({ surface: 'agent', limit: null,
+            includeOutputSchema: false, isActionEnabled: () => false, additionalDefinitions: definitions });
+        expect(summaries.find(row => row.id === definitions[0]!.id)?.automation?.workflowStep).toBe(true);
+        expect(summaries.find(row => row.id === definitions[1]!.id)?.automation?.workflowStep).toBe(false);
+        expect(summaries.find(row => row.id === definitions[2]!.id)?.automation?.workflowStep).toBe(false);
+    });
+
     it('derives exact Voice Action definitions from the latest current AppShell projection', async () => {
         let projection = createDaemonActionProjection();
         const current = projection.actionsById[`${ACTION_ID.pluginId}/${ACTION_ID.localId}`]!;
@@ -1109,6 +2632,7 @@ describe('current UI context Voice tool port', () => {
             title: 'File ticket',
             description: 'Creates an issue in the current project.',
             safety: 'safe',
+            executionPlacement: 'machine',
             approval: { result: 'none' },
             placements: [],
             slash: null,
@@ -1137,6 +2661,15 @@ describe('current UI context Voice tool port', () => {
                 }],
             },
         }]);
+        // Exact demand preserves the existing surface mode without borrowing
+        // a sibling declaration or expanding back to the complete catalog.
+        const uiOnlyId = formatQualifiedPluginActionId({ pluginId: ACTION_ID.pluginId, localId: 'ui-only' });
+        expect(port.listCurrentContributedActionDefinitions?.(undefined, { id: uiOnlyId })).toEqual([]);
+        expect(port.listCurrentContributedActionDefinitions?.('allSurfaces', { id: uiOnlyId }))
+            .toEqual([expect.objectContaining({ id: uiOnlyId })]);
+        expect(port.listCurrentContributedActionDefinitions?.('allSurfaces', {
+            id: formatQualifiedPluginActionId({ pluginId: ACTION_ID.pluginId, localId: 'missing' }),
+        })).toEqual([]);
         // Schemas are not listed; they are read per Action from its machine.
         await expect(port.readCurrentContributedActionSchemas?.(ACTION_DISCOVERY_ID)).resolves.toEqual({
             inputSchema,
@@ -1309,6 +2842,11 @@ describe('current UI context Voice tool port', () => {
     });
 
     it('activates and dispatches the public-authoring review Action through the generic executable projection on web, iOS, and Android', async () => {
+        const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+        const connection = await restoreServerAccountForTest({ serverUrl: 'https://current-ui-public.test',
+            accountId: 'current-ui-account', request: homes.request });
+        const lifetime = (await import('@/sync/domains/scope/activeServerAccountScope')).captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected current Account for Machine-contributed Voice Action');
         const composition = getInstalledPluginUiClientExecutableComposition();
         // Switching OS inputs also switches the real credential owner's storage
         // backend. Supply only browser-origin persistence, not credential readers.
@@ -1354,6 +2892,8 @@ describe('current UI context Voice tool port', () => {
                                 : null
                         ),
                         invocationSurface: 'voice',
+                        // Machine-contributed client Actions retain occurrence custody even with an Account lifetime.
+                        actionAccountLifetime: lifetime,
                         clientAction: {
                             openSurface,
                         },
@@ -1377,6 +2917,7 @@ describe('current UI context Voice tool port', () => {
             await composition.unload();
             if (originalLocalStorage) Object.defineProperty(globalThis, 'localStorage', originalLocalStorage);
             else Reflect.deleteProperty(globalThis, 'localStorage');
+            await connection.dispose();
         }
     });
 
@@ -1508,7 +3049,7 @@ describe('current UI context Voice tool port', () => {
                 const unregister = registerCurrentUiContextActionPort((surface) => surface === invocationSurface ? port : null);
                 try {
                     expect(await executeCurrentUiContextAction({ actionId: 'ui.current_context.command.invoke', input: { commandId: COMMAND_ID }, context: { surface: invocationSurface } }))
-                        .toEqual({ ok: true, result: { surface: invocationSurface } });
+                        .toEqual({ ok: true, result: { value: { surface: invocationSurface } } });
                 } finally { unregister(); }
                 expect(await executeCurrentUiContextAction({ actionId: 'ui.current_context.command.invoke', input: { commandId: COMMAND_ID }, context: { surface: invocationSurface } }))
                     .toMatchObject({ ok: false, errorCode: 'unsupported_action' });
@@ -1633,10 +3174,10 @@ describe('current UI context Voice tool port', () => {
     });
 
     it('delegates a generic Voice Action through the canonical dispatcher with its exact origin and returns only its bounded settlement', async () => {
-        daemonReply.mockReset();
-        daemonReply.mockResolvedValue({
-            ok: true,
-            result: { ticketId: 'T-124' },
+        const execute = vi.fn(async (_input: unknown, _context: Readonly<{ invocation: ExternalActionRequesterInvocationV1 }>) => ({ ticketId: 'T-124' }));
+        await answerExternalActionAccountForHome(homes, actionHomeId, {
+            actionId: 'action.invoke', machineId: 'machine-actions', tokenEpoch: 0, requesterInvocation: 'required',
+            execute,
         });
         const projection = createDaemonActionProjection();
         const port = createCurrentUiContextVoiceToolPort({
@@ -1657,23 +3198,19 @@ describe('current UI context Voice tool port', () => {
 
         expect(outcome).toEqual({ ok: true, result: { ticketId: 'T-124' } });
         expect(JSON.stringify(outcome)).not.toContain('private ticket title');
-        expect(daemonReply).toHaveBeenCalledWith(expect.objectContaining({
-            machineId: 'machine-actions',
-            method: RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE,
-            payload: expect.objectContaining({
-                expectedContributorOccurrenceId: 'acme-triage-occurrence-27',
-                qualifiedActionId: 'acme.triage/file-ticket',
-                input: { title: 'private ticket title' },
-                executionSurface: 'voice',
-                sessionId: 'host-daemon-session',
-            }),
-        }));
+        expect(execute).toHaveBeenCalledOnce();
+        expect(execute.mock.calls[0]![0]).toMatchObject({ action: ACTION_ID,
+            expectedContributorOccurrenceId: 'acme-triage-occurrence-27',
+            input: { title: 'private ticket title' }, sessionId: 'host-daemon-session' });
+        expect(execute.mock.calls[0]![1].invocation).toMatchObject({ surface: 'voice', defaultSessionId: 'host-daemon-session' });
     });
 
     it('projects an issued daemon Action acknowledgement loss to the retained Voice outcome_unknown settlement', async () => {
-        daemonReply.mockReset();
-        daemonReply.mockImplementation(async () => {
-            throw new Error('active Action socket acknowledgement timed out after emission');
+        const execute = vi.fn(async () => {
+            throw new Error('active Action HTTP acknowledgement was lost after issuance');
+        });
+        await answerExternalActionAccountForHome(homes, actionHomeId, {
+            actionId: 'action.invoke', machineId: 'machine-actions', tokenEpoch: 0, requesterInvocation: 'required', execute,
         });
         const projection = createDaemonActionProjection();
         const port = createCurrentUiContextVoiceToolPort({
@@ -1690,16 +3227,14 @@ describe('current UI context Voice tool port', () => {
             action: ACTION_ID,
             input: { title: 'private ticket title' },
         })).resolves.toEqual({ ok: false, code: 'outcome_unknown' });
-        expect(daemonReply).toHaveBeenCalledWith(expect.objectContaining({
-            method: RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE,
-        }));
+        expect(execute).toHaveBeenCalledOnce();
     });
 
     it('retains a post-handler daemon retirement as outcome_unknown', async () => {
-        daemonReply.mockReset();
-        daemonReply.mockResolvedValue({
-            ok: false,
-            code: 'plugin_action_outcome_unknown',
+        const execute = vi.fn(async () => ({ code: 'plugin_action_outcome_unknown' }));
+        await answerExternalActionAccountForHome(homes, actionHomeId, {
+            actionId: 'action.invoke', machineId: 'machine-actions', tokenEpoch: 0, requesterInvocation: 'required', execute,
+            failure: () => ({ errorCode: 'plugin_action_outcome_unknown', error: 'plugin_action_outcome_unknown' }),
         });
         const projection = createDaemonActionProjection();
         const port = createCurrentUiContextVoiceToolPort({
@@ -1716,9 +3251,7 @@ describe('current UI context Voice tool port', () => {
             action: ACTION_ID,
             input: { title: 'private ticket title' },
         })).resolves.toEqual({ ok: false, code: 'outcome_unknown' });
-        expect(daemonReply).toHaveBeenCalledWith(expect.objectContaining({
-            method: RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE,
-        }));
+        expect(execute).toHaveBeenCalledOnce();
     });
 
     it('delegates an opaque execute-Action command through that same dispatcher and preserves a known success after its publication retires', async () => {
@@ -1731,10 +3264,12 @@ describe('current UI context Voice tool port', () => {
             },
             retirementSignal: new AbortController().signal,
         };
-        daemonReply.mockReset();
-        daemonReply.mockImplementation(async () => {
-            current = null;
-            return { ok: true, result: { ticketId: 'T-125' } };
+        await answerExternalActionAccountForHome(homes, actionHomeId, {
+            actionId: 'action.invoke', machineId: 'machine-actions', tokenEpoch: 0, requesterInvocation: 'required',
+            execute: async () => {
+                current = null;
+                return { ticketId: 'T-125' };
+            },
         });
         const projection = createDaemonActionProjection();
         const port = createCurrentUiContextVoiceToolPort({
@@ -1763,10 +3298,13 @@ describe('current UI context Voice tool port', () => {
             },
             retirementSignal: new AbortController().signal,
         };
-        daemonReply.mockReset();
-        daemonReply.mockImplementation(async () => {
+        const execute = vi.fn(async () => {
             current = null;
-            return { ok: false, code: 'plugin_action_unavailable' };
+            return { code: 'plugin_action_unavailable' };
+        });
+        await answerExternalActionAccountForHome(homes, actionHomeId, {
+            actionId: 'action.invoke', machineId: 'machine-actions', tokenEpoch: 0, requesterInvocation: 'required', execute,
+            failure: () => ({ errorCode: 'plugin_action_unavailable', error: 'plugin_action_unavailable' }),
         });
         const projection = createDaemonActionProjection();
         const port = createCurrentUiContextVoiceToolPort({
@@ -1785,9 +3323,7 @@ describe('current UI context Voice tool port', () => {
             errorCode: 'plugin_action_unavailable',
         });
         expect(current).toBeNull();
-        expect(daemonReply).toHaveBeenCalledWith(expect.objectContaining({
-            method: RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE,
-        }));
+        expect(execute).toHaveBeenCalledOnce();
     });
 
     it('forwards exact command retirement before a non-safe daemon Action dispatches', async () => {
@@ -1819,8 +3355,9 @@ describe('current UI context Voice tool port', () => {
         expect(daemonRequests).toEqual([]);
     });
 
-    it('retains outcome_unknown and sends correlated cancellation when an already-dispatched non-safe daemon Action retires', async () => {
+    it.each(['retirement', 'caller cancellation'] as const)('keeps an admitted daemon Action settlement distinct from %s', async cancellation => {
         const retirement = new AbortController();
+        const attempt = new AbortController();
         let current: CurrentUiContextResolvedCommand | null = {
             id: COMMAND_ID,
             command: {
@@ -1832,18 +3369,27 @@ describe('current UI context Voice tool port', () => {
         };
         let rpcStarted!: () => void;
         const rpcStartedPromise = new Promise<void>((resolve) => { rpcStarted = resolve; });
-        let resolveRpc = (_result: Readonly<{ ok: false; code: string }>): void => {
+        type Reply = Readonly<{ ok: false; code: string }> | Readonly<{ ok: true; result: { ticketId: string } }>;
+        let resolveRpc = (_result: Reply): void => {
             throw new Error('daemon Action RPC did not start');
         };
         let observedSignal: AbortSignal | undefined;
-        daemonReply.mockReset();
-        daemonReply.mockImplementation((input: Readonly<{ signal?: AbortSignal }>) => (
-            new Promise<Readonly<{ ok: false; code: string }>>((resolve) => {
-                observedSignal = input.signal;
-                resolveRpc = resolve;
-                rpcStarted();
-            })
-        ));
+        await answerExternalActionAccountForHome(homes, actionHomeId, {
+            actionId: 'action.invoke', machineId: 'machine-actions', tokenEpoch: 0, requesterInvocation: 'required',
+            // Native host commands use the Home's private requester carrier.
+            // Only its network response is simulated; custody and crypto stay real.
+            execute: async (_input, context) => {
+                observedSignal = context.signal ?? undefined;
+                const reply = await new Promise<Reply>((resolve, reject) => {
+                    resolveRpc = resolve;
+                    context.signal?.addEventListener('abort', () => reject(new DOMException('Request aborted', 'AbortError')), { once: true });
+                    rpcStarted();
+                });
+                return reply.ok ? reply.result : reply;
+            },
+            failure: result => result && typeof result === 'object' && 'ok' in result && result.ok === false
+                && 'code' in result && typeof result.code === 'string' ? { errorCode: result.code, error: result.code } : null,
+        });
         const projection = createDaemonActionProjection({ dangerLevel: 'writesRemote' });
         const port = createCurrentUiContextVoiceToolPort({
             reader: {
@@ -1856,29 +3402,27 @@ describe('current UI context Voice tool port', () => {
         });
 
         let pending!: Promise<CurrentUiContextVoiceInvocationOutcome>;
-        await act(async () => { pending = requireCommandInvoker(port)({ commandId: COMMAND_ID }); });
+        await act(async () => { pending = requireCommandInvoker(port)({ commandId: COMMAND_ID, signal: attempt.signal }); });
         await vi.waitFor(() => expect(modalScreen.findByTestId('app-shell-confirmation-confirm')).not.toBeNull());
-        expect(daemonRequests).toEqual([]);
+        expect(homes.requestsFor('/v1/actions/action.invoke')).toEqual([]);
         await modalScreen.pressByTestIdAsync('app-shell-confirmation-confirm');
         await rpcStartedPromise;
         current = null;
-        await act(async () => { retirement.abort(new Error('the exact command retired while confirmation was pending')); });
+        await act(async () => {
+            if (cancellation === 'retirement') retirement.abort(new Error('the presenting command retired'));
+            else attempt.abort(new Error('the caller cancelled its dispatched Action'));
+        });
         try {
-            expect(observedSignal?.aborted).toBe(true);
+            expect(observedSignal?.aborted).toBe(cancellation === 'caller cancellation');
         } finally {
-            resolveRpc({ ok: false, code: 'plugin_action_aborted' });
+            resolveRpc(cancellation === 'caller cancellation'
+                ? { ok: false, code: 'plugin_action_aborted' }
+                : { ok: true, result: { ticketId: 'T-126' } });
         }
-        await expect(pending).resolves.toEqual({ ok: false, code: 'outcome_unknown' });
-        const calls = transportSockets.flatMap(socket => vi.mocked(socket.emitWithAck).mock.calls);
-        const dispatched = calls.find(([event, payload]) => event === SOCKET_RPC_EVENTS.CALL
-            && payload && typeof payload === 'object' && 'method' in payload
-            && payload.method === `machine-actions:${RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE}`);
-        expect(dispatched).toBeDefined();
-        const requestId = SocketRpcRequestIdSchema.parse(dispatched?.[1]?.requestId);
-        const cancellations = transportSockets.flatMap(socket => vi.mocked(socket.emit).mock.calls)
-            .filter(([event]) => event === SOCKET_RPC_EVENTS.CANCEL)
-            .map(([, payload]) => SocketRpcCancellationPayloadSchema.parse(payload));
-        expect(cancellations.map(receipt => receipt.requestId)).toEqual([requestId]);
+        await expect(pending).resolves.toEqual(cancellation === 'caller cancellation'
+            ? { ok: false, code: 'outcome_unknown' }
+            : { ok: true, result: { ticketId: 'T-126' } });
+        expect(homes.requestsFor('/v1/actions/action.invoke')).toHaveLength(1);
     });
 
     it.each(['action', 'command'] as const)('admits a Session-scoped client %s using only the host current Session binding', async (entryPoint) => {
@@ -2032,7 +3576,7 @@ describe('current UI context Voice tool port', () => {
         }
     });
 
-    it('projects a retirement after a client handler begins as outcome_unknown', async () => {
+    it('projects explicit caller withdrawal after a client handler begins as outcome_unknown', async () => {
         let handlerEntered!: () => void;
         const handlerEnteredPromise = new Promise<void>((resolve) => { handlerEntered = resolve; });
         const handler = vi.fn(() => {
@@ -2069,7 +3613,7 @@ describe('current UI context Voice tool port', () => {
                     signal: attempt.signal,
                 });
                 await handlerEnteredPromise;
-                retirement.abort(new Error('the exact current command retired after its client Action entered'));
+                attempt.abort(new Error('the caller withdrew after its client Action entered'));
                 await expect(pending).resolves.toEqual({ ok: false, code: 'outcome_unknown' });
             } finally {
                 restoreAbortSignalAny();
@@ -2080,16 +3624,47 @@ describe('current UI context Voice tool port', () => {
         }
     });
 
-    it('retains a known client settlement when the exact current command retires afterward', async () => {
-        let handlerReturned!: () => void;
-        const handlerReturnedPromise = new Promise<void>((resolve) => { handlerReturned = resolve; });
-        const handler = vi.fn(() => {
-            handlerReturned();
-            return { committed: true };
-        });
-        const fixture = createCurrentUiClientActionFixture({ handler });
+    it('retains the client result when settling ephemeral input closes its publishing modal', async () => {
         const retirement = new AbortController();
         const attempt = new AbortController();
+        const selectionAttempt = new AbortController();
+        let modalOpen = true;
+        let selectedInput: unknown;
+        const requestSurface = {
+            pluginId: CLIENT_ACTION_ID.pluginId, contributionId: 'comparison-picker',
+            surfaceId: 'comparison-picker-modal', placement: 'ephemeralSurface' as const,
+            platform: 'ios' as const, channel: 'internal' as const, resourceScope: [], diagnostics: [],
+        };
+        const host = createPluginSurfaceHostApi({
+            surfaceContext: requestSurface,
+            isCurrent: () => modalOpen,
+            handlers: { settleEphemeralInput: request => {
+                selectedInput = request.payload;
+                modalOpen = false;
+                retirement.abort();
+                // Closing the modal also runs the mounted selection's cleanup.
+                selectionAttempt.abort();
+                return null;
+            } },
+        });
+        const carrier = createCanonicalPluginReactNativeHostApiAdapter({
+            surface: {
+                mount: { kind: 'destination', destination: { pluginId: CLIENT_ACTION_ID.pluginId, localId: 'comparison-picker' }, container: 'modal' },
+                target: { kind: 'app' }, platform: 'ios', locale: 'en', direction: 'ltr',
+                colorScheme: 'light', contrast: 'normal', textScale: 1, reducedMotion: false,
+                screenReaderEnabled: false, safeAreaInsets: { top: 0, right: 0, bottom: 0, left: 0 }, translations: {},
+                targetedContributions: { target: { pluginId: CLIENT_ACTION_ID.pluginId, immutableGenerationId: 'generation' }, points: [] },
+            },
+            requestSurface,
+            handleRequest: host.handleRequest,
+            installedMethods: host.admissionMethods,
+            isCurrent: () => modalOpen,
+        });
+        const handler = vi.fn(async () => {
+            await carrier.api.settleEphemeralInput({ kind: 'completed', input: { pullRequestNumber: 63 } }, { signal: attempt.signal });
+            return { status: 'applied' };
+        });
+        const fixture = createCurrentUiClientActionFixture({ handler });
         const current: CurrentUiContextResolvedCommand = {
             id: COMMAND_ID,
             command: {
@@ -2101,7 +3676,7 @@ describe('current UI context Voice tool port', () => {
         const port = createCurrentUiContextVoiceToolPort({
             reader: {
                 readCurrentUiContext: () => null,
-                resolveCurrentUiCommand: (id) => id === COMMAND_ID ? current : null,
+                resolveCurrentUiCommand: (id) => modalOpen && id === COMMAND_ID ? current : null,
                 subscribe: () => () => {},
             },
             readProjection: () => fixture.projection,
@@ -2112,19 +3687,41 @@ describe('current UI context Voice tool port', () => {
             await fixture.composition.reconcile([fixture.activation]);
             const restoreAbortSignalAny = withoutAbortSignalAny();
             try {
-                const pending = requireCommandInvoker(port)({
+                await expect(requireCommandInvoker(port)({
                     commandId: COMMAND_ID,
                     signal: attempt.signal,
-                });
-                await handlerReturnedPromise;
-                retirement.abort(new Error('the exact current command retired after the client Action settled'));
-                await expect(pending).resolves.toEqual({ ok: true, result: { committed: true } });
+                })).resolves.toEqual({ ok: true, result: { status: 'applied' } });
+                expect(modalOpen).toBe(false);
+                expect(selectedInput).toEqual({ kind: 'completed', input: { pullRequestNumber: 63 } });
             } finally {
                 restoreAbortSignalAny();
             }
             expect(handler).toHaveBeenCalledTimes(1);
         } finally {
+            carrier.dispose();
+            host.dispose?.();
             await fixture.composition.unload();
         }
+    });
+
+    it.each([undefined, { mountId: 'bound', operation: { kind: 'refresh' } }])('uses caller JSON only for an opaque Action with no authored input (%j)', async authoredInput => {
+        const callerInput = { mountId: 'picker', operation: { kind: 'search', query: 'PR 63' } };
+        const fixture = createCurrentUiClientActionFixture({ handler: async input => ({ received: input }) });
+        const current: CurrentUiContextResolvedCommand = {
+            id: COMMAND_ID,
+            command: { kind: 'executeAction', action: CLIENT_ACTION_ID, ...(authoredInput === undefined ? {} : { input: authoredInput }) },
+            retirementSignal: new AbortController().signal,
+        };
+        const port = createCurrentUiContextVoiceToolPort({
+            reader: { readCurrentUiContext: () => null, resolveCurrentUiCommand: id => id === COMMAND_ID ? current : null, subscribe: () => () => {} },
+            readProjection: () => fixture.projection, readNavigationBinding: () => null,
+        });
+        await fixture.composition.unload();
+        try {
+            await fixture.composition.reconcile([fixture.activation]);
+            await expect(requireCommandInvoker(port)({ commandId: COMMAND_ID, input: callerInput })).resolves.toEqual({
+                ok: true, result: { received: authoredInput ?? callerInput },
+            });
+        } finally { await fixture.composition.unload(); }
     });
 });

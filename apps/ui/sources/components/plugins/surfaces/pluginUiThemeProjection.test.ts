@@ -11,8 +11,12 @@ import { getThemeProfileTokenDefinition } from '@/theme/profiles/themeProfileTok
 import type { ThemeProfileMode, ThemeProfileV1 } from '@/theme/profiles/themeProfileTypes';
 
 import { shadowLevelStyle } from '@/shadowElevation';
+import { applyThemeStyleScales, resolveThemeStyleScales } from '@/theme/themeStyleScales';
+import { BUNDLED_FONTS } from '@/constants/bundledFonts';
+import { PluginUiHostApiSurfaceThemeV1Schema } from '@happier-dev/protocol/plugins/ui/surfaceContext';
 
 import {
+    projectPluginUiControlPalette,
     PLUGIN_UI_THEME_COLOR_TOKEN_IDS,
     projectPluginUiHostPalette,
     projectPluginUiTheme,
@@ -32,6 +36,55 @@ function builtInProfile(index: number): ThemeProfileV1 {
 }
 
 describe('plugin UI semantic theme projection (§3.3, UI-D12)', () => {
+    it('selects field and switch paints from the same inputs as their rendered host palette', () => {
+        const theme = themeFor(null, 'dark');
+        const paints = projectPluginUiControlPalette(theme.colors);
+        expect(paints).toMatchObject({
+            controlBorder: theme.colors.border.strong,
+            fieldBackground: theme.colors.edge.fill,
+            placeholder: theme.colors.input.placeholder,
+            switchTrackOn: theme.colors.switch.track.active,
+            switchTrackOff: theme.colors.switch.track.inactive,
+            switchThumb: theme.colors.switch.thumb.active,
+        });
+        expect(projectPluginUiHostPalette(theme)).toMatchObject(paints);
+    });
+    it('carries the prepared native surface table through the strict host snapshot', () => {
+        const theme = themeFor(null, 'dark');
+        const surfaces = { composer: { root: { base: { paddingTop: 7, backgroundColor: 'rgb(1, 2, 3)' }, states: { disabled: { opacity: 0.4 } } } } };
+        const sanitizedCss = '[data-surface="composer"] { padding-top: 7px; }';
+        const projected = PluginUiHostApiSurfaceThemeV1Schema.parse(projectPluginUiTheme({ ...theme, surfaces }, undefined, sanitizedCss));
+        expect(projected.surfaces).toEqual(surfaces);
+        expect(projected.sanitizedCss).toBe(sanitizedCss);
+        expect(PluginUiHostApiSurfaceThemeV1Schema.safeParse({ ...projected, surfaces: {
+            composer: { root: { base: { paddingTop: { invalid: true } }, states: {} } },
+        } }).success).toBe(false);
+    });
+
+    it('refreshes shared text role faces from the selected bundled family', () => {
+        const base = themeFor(null);
+        const styled = applyThemeStyleScales(base, resolveThemeStyleScales({ fontFamily: BUNDLED_FONTS.plexMono.faces.regular.family }));
+        expect(readPluginUiHostTypography(styled).body.fontFamily).toContain(BUNDLED_FONTS.plexMono.faces.regular.family);
+        expect(readPluginUiHostTypography(styled).weights?.semiBold.fontFamily).toContain(BUNDLED_FONTS.plexMono.faces.semiBold.family);
+        expect(projectPluginUiTheme(styled).typography.title.fontFamily).toBe(BUNDLED_FONTS.plexMono.faces.semiBold.family);
+        expect(readPluginUiHostTypography(base).body.fontFamily).not.toContain(BUNDLED_FONTS.plexMono.faces.regular.family);
+    });
+    it('projects resolved profile corners and typeface without changing independent appearance preferences', () => {
+        const base = themeFor(null, 'dark');
+        const styled = applyThemeStyleScales(base, resolveThemeStyleScales({
+            radius: 'round', fontFamily: 'Example Sans', monoFontFamily: 'Example Mono',
+            density: 'compact', finish: 'flat',
+        }));
+        const projected = PluginUiHostApiSurfaceThemeV1Schema.parse(projectPluginUiTheme(styled));
+        expect(projected.radii.control).toBe(styled.borderRadius.md);
+        expect(projected.radii.panel).toBe(styled.borderRadius.xl);
+        expect(projected.typography.body.fontFamily).toBe('Example Sans');
+        expect(projected.typography.title.fontFamily).toBe('Example Sans');
+        expect(projected.typography.code.fontFamily).toBe('Example Mono');
+        expect(projected.spacing.medium).toBe(styled.space.s12);
+        expect(projected.typography.body.fontSize).toBe(projectPluginUiTheme(base).typography.body.fontSize);
+        expect(projected.surfaceFinish?.card).toBeNull();
+    });
     it('retains same-realm and SDK theme inputs across Unistyles wrapper replacement, without losing profile geometry', async () => {
         const theme = themeFor(null, 'dark');
         const palette = await renderHook((input: typeof theme) => usePluginUiHostPalette(new Proxy(input, {})), { initialProps: theme });
@@ -88,6 +141,11 @@ describe('plugin UI semantic theme projection (§3.3, UI-D12)', () => {
             for (const variant of ['success', 'warning', 'attention', 'danger', 'info', 'neutral'] as const) {
                 expect(projected.statusText?.[variant]).toBe(theme.colors.state[variant].textForeground);
             }
+            // The tints behind status words are the host's state backgrounds; attention borrows the warning tint.
+            for (const variant of ['success', 'warning', 'danger', 'info', 'neutral'] as const) {
+                expect(projected.statusTint?.[variant]).toBe(theme.colors.state[variant].background);
+            }
+            expect(projected.statusTint?.attention).toBe(theme.colors.state.warning.background);
         }
     });
     it('projects every colour field from the canonical token it names', () => {
@@ -105,6 +163,19 @@ describe('plugin UI semantic theme projection (§3.3, UI-D12)', () => {
                         `theme.colors.${field} must project ${tokenId}`,
                     ).toBe(canonical);
                 }
+            }
+        }
+    });
+
+    it('projects a real blue and purple for marks a person colours, in every built-in profile, never the accent and never each other', () => {
+        for (const profile of [null, ...BUILT_IN_THEME_PROFILES.map((definition) => definition.profile)]) {
+            for (const mode of ['light', 'dark'] as const) {
+                const theme = themeFor(profile, mode);
+                const projected = projectPluginUiTheme(theme);
+                expect(projected.colors.blue).toBe(theme.colors.accent.blue);
+                expect(projected.colors.blue).not.toBe(projected.colors.accent);
+                expect(projected.colors.purple).toBe(theme.colors.accent.purple);
+                expect(projected.colors.purple).not.toBe(projected.colors.blue);
             }
         }
     });

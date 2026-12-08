@@ -1,3 +1,6 @@
+import { randomUUID } from '@/platform/randomUUID';
+import { carryActionFailureDiagnostic, readActionOutputDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
+import { logPluginSurfaceDiagnostic } from '@/components/plugins/shared/pluginSurfaceDiagnosticLog';
 import {
     createPluginReactNativeArtifactLeaseCacheSink,
     createPluginReactNativeArtifactLeasePersistentScope,
@@ -10,7 +13,7 @@ import type {
     PluginSelectedArtifactLeaseAcquireResult,
 } from './artifactLease';
 import {
-    fetchPluginArtifactBytesViaMachineRpc,
+    fetchPluginArtifactBytesViaMachineTransfer,
     type PluginArtifactDaemonByteFetcher,
 } from './artifactDaemonSource';
 import {
@@ -45,10 +48,27 @@ export type PluginReactNativeArtifactAvailabilityHandle = Readonly<{
     accountHosting?: Promise<PluginAccountHostedArtifactPublicationResult>;
 }>;
 
+type ArtifactPreparationRefusal = Extract<PluginSelectedArtifactLeaseAcquireResult, { kind: 'unavailable' }>
+    | Extract<PluginReactNativeArtifactLeaseCacheMaterializationResult, { kind: 'unavailable' }>;
+
 export type PluginReactNativeArtifactAvailability =
     | (Readonly<{ kind: 'available' }> & PluginReactNativeArtifactAvailabilityHandle)
-    | Extract<PluginSelectedArtifactLeaseAcquireResult, { kind: 'unavailable' }>
-    | Extract<PluginReactNativeArtifactLeaseCacheMaterializationResult, { kind: 'unavailable' }>;
+    | (ArtifactPreparationRefusal & Readonly<{ layer: 'artifact'; phase: 'preparation'; retryable: boolean; requestId: string }>);
+
+function refusePreparation(failure: ArtifactPreparationRefusal, input: PluginReactNativeArtifactAvailabilityInput): Extract<PluginReactNativeArtifactAvailability, { kind: 'unavailable' }> {
+    // This owner has not entered an Action. Only a failed byte transport is
+    // transient here; selection, graph and integrity refusals require changed facts.
+    const refusal = Object.freeze(carryActionFailureDiagnostic({ ...failure, requestId: randomUUID(), layer: 'artifact' as const, phase: 'preparation' as const, retryable:
+        failure.code === 'artifact_bytes_rpc_unavailable' || failure.code === 'artifact_bytes_fetch_failed'
+        || failure.code === 'transport_unavailable' }, failure));
+    logPluginSurfaceDiagnostic({ pluginId: input.cacheIdentity.pluginId,
+        contributionId: input.cacheIdentity.contributionId, surfaceId: null }, {
+        kind: 'artifact_preparation_refused', code: refusal.code, requestId: refusal.requestId,
+        layer: refusal.layer, phase: refusal.phase, retryable: refusal.retryable,
+        failureDiagnostic: readActionOutputDiagnostic(refusal),
+    });
+    return refusal;
+}
 
 export type PluginReactNativeArtifactAvailabilityProducer = Readonly<{
     acquire: (
@@ -84,7 +104,7 @@ export function createPluginReactNativeArtifactAvailabilityProducer(
     return Object.freeze({
         acquire: async (input): Promise<PluginReactNativeArtifactAvailability> => {
             if (!isCurrent(input)) {
-                return Object.freeze({ kind: 'unavailable', code: 'artifact_lease_revoked' });
+                return refusePreparation({ kind: 'unavailable', code: 'artifact_lease_revoked' }, input);
             }
             const cache = dependencies.getCache();
             const persistent = createPluginReactNativeArtifactLeasePersistentScope({
@@ -97,7 +117,7 @@ export function createPluginReactNativeArtifactAvailabilityProducer(
             });
             try {
                 if (!isCurrent(input)) {
-                    return Object.freeze({ kind: 'unavailable', code: 'artifact_lease_revoked' });
+                    return refusePreparation({ kind: 'unavailable', code: 'artifact_lease_revoked' }, input);
                 }
 
                 const selected = await acquirePluginReactNativeArtifactLease({
@@ -117,10 +137,10 @@ export function createPluginReactNativeArtifactAvailabilityProducer(
                     ...(input.daemon ? { daemon: input.daemon } : {}),
                     ...(input.daemons ? { daemons: input.daemons } : {}),
                 });
-                if (selected.kind !== 'available') return selected;
+                if (selected.kind !== 'available') return refusePreparation(selected, input);
                 if (!isCurrent(input)) {
                     selected.lease.dispose();
-                    return Object.freeze({ kind: 'unavailable', code: 'artifact_lease_revoked' });
+                    return refusePreparation({ kind: 'unavailable', code: 'artifact_lease_revoked' }, input);
                 }
 
                 const materialized = await materializePluginReactNativeArtifactLeaseInCache({
@@ -132,8 +152,11 @@ export function createPluginReactNativeArtifactAvailabilityProducer(
                 });
                 if (materialized.kind !== 'available') {
                     selected.lease.dispose();
-                    return materialized;
+                    return refusePreparation(materialized, input);
                 }
+                // The executable cache now holds the bytes; this capability
+                // keeps only currentness and revocation.
+                selected.lease.releaseFiles();
                 return Object.freeze({
                     kind: 'available' as const,
                     cacheKey: materialized.cacheKey,
@@ -152,7 +175,7 @@ export function createPluginReactNativeArtifactAvailabilityProducer(
 const installedReactNativeArtifactAvailabilityProducer = createPluginReactNativeArtifactAvailabilityProducer({
     getCache: getInstalledPluginReactNativeBundleCache,
     appExact: createBundledPluginUiAppExactArtifactSource(),
-    fetchDaemonArtifactBytes: fetchPluginArtifactBytesViaMachineRpc,
+    fetchDaemonArtifactBytes: fetchPluginArtifactBytesViaMachineTransfer,
 });
 
 /** Production renderer entry point; hosts receive only an opaque cache capability. */

@@ -1,3 +1,4 @@
+import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
@@ -10,7 +11,8 @@ import { markAccountChanged } from '@/app/changes/markAccountChanged';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerMachineAccessRoutes } from '@/app/api/routes/machines/machineAccessRoutes';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
-import { readMachineRecipientCensusInTx, resolveMachineAdmissionInTx, resolveMachineAdmissionsInTx } from './machineAccess';
+import { acquireMachineAccessPublicationLocksInTx, readMachineRecipientCensusInTx, resolveMachineAdmissionInTx, resolveMachineAdmissionsInTx } from './machineAccess';
+import { observePrismaReads } from '@/testkit/observePrismaReads';
 import { readArtifactRecipientCensusInTx, commitArtifactRecipientKeyEnvelopesInTx, readArtifactHeaderForCallerInTx } from '@/app/artifacts/artifactAccessService';
 import { removeTeamMemberForActorInTx } from '@/app/teams/memberships/memberAdministration';
 
@@ -24,7 +26,7 @@ async function fixture() {
         daemonState: encodePlainMachineStoredContent({ status: 'offline' }),
         dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
     } });
-    await db.machineAccountGrant.create({ data: { machineId: machine.id, accountId: recipient.id,
+    await db.machineGrant.create({ data: { principalKind: 'account', machineId: machine.id, accountId: recipient.id,
         accessLevel: 'view', createdByAccountId: owner.id } });
     return { owner, recipient, machine };
 }
@@ -71,6 +73,32 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
     });
     afterAll(async () => { await db.$disconnect(); });
 
+    it('acquires its audience once at admission and reuses it for canonical publication', async () => {
+        const f = await fixture();
+        let reads: readonly string[] = [];
+        let audienceQueries = 0;
+        await inTx(async tx => {
+            const observed = observePrismaReads(tx, ['machine']);
+            reads = observed.reads;
+            // Count the same audience acquisition before and after the canonical
+            // narrow membership projection replaces the full model read.
+            const traced = new Proxy(observed.tx, { get(target, property, receiver) {
+                const value = Reflect.get(target, property, receiver);
+                if (property !== '$queryRawUnsafe') return typeof value === 'function' ? value.bind(target) : value;
+                return async (...args: unknown[]) => {
+                    if (typeof args[0] === 'string' && /WITH(?: RECURSIVE)? selected AS/u.test(args[0])) audienceQueries++;
+                    return Reflect.apply(value, target, args);
+                };
+            } });
+            await acquireMachineAccessPublicationLocksInTx(traced, f.machine.id);
+            await markAccountChanged(traced, { accountId: f.owner.id, kind: 'machine', entityId: f.machine.id });
+        });
+        expect(reads.length + audienceQueries).toBe(1);
+        expect(await db.accountChange.findFirst({ where: {
+            accountId: f.owner.id, kind: 'machine', entityId: f.machine.id,
+        } })).toMatchObject({ entityId: f.machine.id });
+    });
+
     it('skips a Resource recipient whose Team removal committed between census and PATCH', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
         const recipient = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
@@ -79,12 +107,14 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
         const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: recipient.id, role: 'member' } });
         const key = tweetnacl.randomBytes(32);
         const wrap = (publicKey: Uint8Array) => sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'machine',
+            suite: 'legacy',
             dataKey: key, recipientPublicKey: publicKey, randomBytes: tweetnacl.randomBytes,
         });
         const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: owner.id,
             header: new TextEncoder().encode('opaque header'), body: new TextEncoder().encode('opaque body'),
             dataEncryptionKey: new Uint8Array(wrap(owner.contentPublicKey!)) } });
-        await db.artifactTeamGrant.create({ data: { artifactId: artifact.id, teamId: team.id,
+        await db.artifactGrant.create({ data: { principalKind: 'team' as const, artifactId: artifact.id, teamId: team.id,
             accessLevel: 'view', createdByAccountId: owner.id } });
         const actor = { actorAccountId: owner.id, artifactId: artifact.id };
         const census = await inTx(tx => readArtifactRecipientCensusInTx(tx, actor));
@@ -114,7 +144,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
             // A real database boundary makes an unnecessary grant read observable
             // without an elapsed-time threshold or an internal policy mock.
             await db.$transaction(async holder => {
-                await holder.$executeRawUnsafe('LOCK TABLE "MachineAccountGrant" IN ACCESS EXCLUSIVE MODE');
+                await holder.$executeRawUnsafe('LOCK TABLE "MachineGrant" IN ACCESS EXCLUSIVE MODE');
                 const [{ pid }] = await holder.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;
                 admissions = Promise.all([
                     inTx(tx => resolveMachineAdmissionInTx(tx, { actorAccountId: f.owner.id, machineId: f.machine.id })),
@@ -180,9 +210,9 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
                 expect(MachineAccessMutationResultV1Schema.parse(response.json())).toMatchObject(
                     phase === 'upgrade' ? { kind: 'saved', grant: { level: 'admin' } } : { kind: 'removed', effectiveAccess: 'none' });
             });
-            expect(await db.machineAccountGrant.findUnique({ where: { machineId_accountId: { machineId: f.machine.id, accountId: f.recipient.id } } }))
+            expect(await db.machineGrant.findUnique({ where: { principalKind: 'account', machineId_accountId: { machineId: f.machine.id, accountId: f.recipient.id } } }))
                 .toEqual(phase === 'upgrade' ? expect.objectContaining({ accessLevel: 'admin' }) : null);
-            expect(await db.accountChange.findMany({ where: { kind: 'machine', entityId: f.machine.id },
+            expect(await db.accountChange.findMany({ where: { kind: 'machineRecipientAccess', entityId: f.machine.id },
                 select: { accountId: true }, orderBy: { accountId: 'asc' } }))
                 .toEqual([f.owner.id, f.recipient.id].sort().map(accountId => ({ accountId })));
         } finally {
@@ -199,7 +229,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
         const restore = beforeAdmissionFence(async () => {
             if (change === 'authority') await db.account.update({ where: { id: f.owner.id }, data: { status: 'suspended' } });
             else if (change === 'currentness') await db.machine.update({ where: { id: f.machine.id }, data: { revokedAt: new Date() } });
-            else await db.machineAccountGrant.create({ data: { machineId: f.machine.id, accountId: manager.id,
+            else await db.machineGrant.create({ data: { principalKind: 'account', machineId: f.machine.id, accountId: manager.id,
                 accessLevel: 'admin', createdByAccountId: f.owner.id } });
         });
         try {
@@ -211,9 +241,9 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
                 expect(MachineAccessMutationResultV1Schema.parse(response.json())).toMatchObject(
                     change === 'audience' ? { kind: 'saved' } : { kind: 'refused', code: 'access_denied' });
             });
-            expect(await db.machineAccountGrant.findUniqueOrThrow({ where: { machineId_accountId: { machineId: f.machine.id, accountId: f.recipient.id } } }))
+            expect(await db.machineGrant.findUniqueOrThrow({ where: { principalKind: 'account', machineId_accountId: { machineId: f.machine.id, accountId: f.recipient.id } } }))
                 .toMatchObject({ accessLevel: change === 'audience' ? 'admin' : 'view' });
-            expect(await db.accountChange.count({ where: { kind: 'machine', entityId: f.machine.id, accountId: manager.id } }))
+            expect(await db.accountChange.count({ where: { kind: 'machineRecipientAccess', entityId: f.machine.id, accountId: manager.id } }))
                 .toBe(change === 'audience' ? 1 : 0);
         } finally { restore(); }
     });
@@ -225,7 +255,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
         const f = await fixture();
         const member = await db.account.create({ data: { id: `a-${randomUUID()}`, encryptionMode: 'plain' } });
         const team = await db.team.create({ data: { name: 'Prospective audience' } });
-        const group = await db.teamGroup.create({ data: { teamId: team.id, name: 'Prospective group', nameKey: randomUUID() } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: f.owner.id, role: 'member' } });
+        const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel('Prospective group') } });
         vi.stubEnv('HAPPIER_DB_TX_MAX_RETRIES', retries);
         const restore = beforeAdmissionFence(async () => {
             const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: member.id, role: 'member' } });
@@ -242,9 +273,9 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
                     ? { error: 'database_transaction_conflict_exhausted' } : { kind: 'saved' });
             });
             const where = { machineId: f.machine.id };
-            expect(kind === 'team' ? await db.machineTeamGrant.count({ where }) : await db.machineGroupGrant.count({ where }))
+            expect(kind === 'team' ? await db.machineGrant.count({ where: { ...where, principalKind: 'team' } }) : await db.machineGrant.count({ where: { ...where, principalKind: 'group' } }))
                 .toBe(retries === '0' ? 0 : 1);
-            expect(await db.accountChange.count({ where: { accountId: member.id, kind: 'machine', entityId: f.machine.id } }))
+            expect(await db.accountChange.count({ where: { accountId: member.id, kind: 'machineRecipientAccess', entityId: f.machine.id } }))
                 .toBe(retries === '0' ? 0 : 1);
         } finally { restore(); vi.unstubAllEnvs(); }
     });
@@ -259,11 +290,11 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
             ...createSignedAccountContentBinding(earlierKeys.publicKey) } });
         const dataKey = tweetnacl.randomBytes(32);
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, installationId: randomUUID(),
-            metadata: 'opaque', dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey,
+            metadata: 'opaque', dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey,
                 recipientPublicKey: ownerKeys.publicKey, randomBytes: tweetnacl.randomBytes })) } });
-        await db.machineAccountGrant.create({ data: { machineId: machine.id, accountId: recipient.id,
+        await db.machineGrant.create({ data: { principalKind: 'account', machineId: machine.id, accountId: recipient.id,
             accessLevel: 'view', createdByAccountId: owner.id } });
-        await db.machineAccountGrant.create({ data: { machineId: machine.id, accountId: earlier.id,
+        await db.machineGrant.create({ data: { principalKind: 'account', machineId: machine.id, accountId: earlier.id,
             accessLevel: 'view', createdByAccountId: owner.id } });
         const census = await inTx(tx => readMachineRecipientCensusInTx(tx, { machineId: machine.id, actorAccountId: owner.id }));
         if ('kind' in census) throw new Error(census.code);
@@ -271,7 +302,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
         const restore = beforeAdmissionFence(async () => {
             if (change === 'content') await db.machine.update({ where: { id: machine.id }, data: { metadataVersion: { increment: 1 } } });
             else if (change === 'recipient') await db.account.update({ where: { id: recipient.id }, data: createSignedAccountContentBinding() });
-            else await db.machineAccountGrant.delete({ where: { machineId_accountId: { machineId: machine.id, accountId: recipient.id } } });
+            else await db.machineGrant.delete({ where: { principalKind: 'account', machineId_accountId: { machineId: machine.id, accountId: recipient.id } } });
         });
         try {
             await withAuthenticatedTestApp(registerMachineAccessRoutes, async app => {
@@ -281,11 +312,11 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
                         expectedCallerDataEncryptionKey: census.callerDataEncryptionKey,
                         expectedMetadataVersion: census.content.metadataVersion, expectedDaemonStateVersion: census.content.daemonStateVersion,
                         recipientKeyEnvelopes: [{ recipientAccountId: earlier.id,
-                            encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey,
+                            encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey,
                                 recipientPublicKey: earlierKeys.publicKey, randomBytes: tweetnacl.randomBytes })),
                             recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(earlierKeys.publicKey) },
                         { recipientAccountId: recipient.id,
-                            encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey,
+                            encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey,
                                 recipientPublicKey: recipientKeys.publicKey, randomBytes: tweetnacl.randomBytes })),
                             recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipientKeys.publicKey) }],
                     } });

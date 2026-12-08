@@ -1,9 +1,11 @@
 import * as React from 'react';
-import { HappierPageRowFieldLayoutContext, resolveHappierSegmentedChoiceRow } from '@happier-dev/plugin-ui/presentation';
+import { HappierField, HappierPageRowFieldLayoutContext, resolveHappierSegmentedChoiceRow } from '@happier-dev/plugin-ui/presentation';
+import { useUnistyles } from 'react-native-unistyles';
 
+import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { SegmentedTabBar, type SegmentedTabBarProps } from '@/components/ui/navigation/SegmentedTabBar';
 
-import { t } from '@/text';
+import { t, usePreferredLanguage } from '@/text';
 
 import { Item, type ItemProps } from './Item';
 
@@ -28,15 +30,37 @@ export type SegmentedChoiceOption<T extends string> = Readonly<{
 
 export type SegmentedChoiceItemProps<T extends string> = Omit<ItemProps, 'rightElement' | 'onPress' | 'accessoryLayout'> & Readonly<{
     options: ReadonlyArray<SegmentedChoiceOption<T>>;
-    value: T;
+    /**
+     * `null`: nothing chosen yet, for a choice the person must make explicitly (no option is preselected).
+     * No segment is selected and the row keeps its own description until they pick one.
+     */
+    value: T | null;
     onChange: (next: T) => void;
     /** Prefix for per-option test ids (`${testIDPrefix}:${id}`). */
     testIDPrefix?: string;
     accessoryLayout?: ItemProps['accessoryLayout'];
     labelSize?: 'default' | 'field';
+    /** The shared compact segmented size, for a dense list whose control stays on its label's line. */
+    compact?: boolean;
     /** `inherited`: the value follows a default and draws as an outlined thumb (R8). Default `set`. */
     valueSource?: 'set' | 'inherited';
+    /**
+     * `false` when the page says each unavailable option's prerequisite where it is fixed (its own section's
+     * line beside that section's "+"): the row's line is then the chosen option's description alone, and each
+     * unavailable segment still announces its reason after its name. Default `true`.
+     */
+    reasonsInRow?: boolean;
+    /** `item` (default): configuration page row. `flow`: HappierField with 14/20 medium label for flow sheets. */
+    presentation?: 'item' | 'flow';
 }>;
+
+/**
+ * Whether a choice is a segmented row (DESIGN: two to four short options, all visible) rather than a
+ * field select. Labels too long for the row fold into "More" by the row's own rule, so count decides.
+ */
+export function isSegmentedChoiceOptionCount(optionCount: number): boolean {
+    return optionCount >= 2 && optionCount <= 4;
+}
 
 /**
  * A row choosing between two to four short, always-visible options. On a configuration page the
@@ -47,7 +71,9 @@ export type SegmentedChoiceItemProps<T extends string> = Omit<ItemProps, 'rightE
  * the one segmented control, whose default tab semantics belong to view switches.
  */
 export function SegmentedChoiceItem<T extends string>(props: SegmentedChoiceItemProps<T>) {
-    const { options, value, onChange, testIDPrefix, disabled, accessoryLayout = 'adaptive', labelSize, valueSource, ...itemProps } = props;
+    const { options, value, onChange, testIDPrefix, disabled, accessoryLayout = 'adaptive', labelSize, compact, valueSource, reasonsInRow = true, presentation = 'item', ...itemProps } = props;
+    const { theme } = useUnistyles();
+    const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
     // The shared row rule (plugin-ui): which segments are unavailable and what the row says about them.
     // Core keeps its own hosts (the page/menu `Item` and the sliding-thumb bar) over that one rule.
     const row = React.useMemo(() => resolveHappierSegmentedChoiceRow({ options, value }), [options, value]);
@@ -58,14 +84,45 @@ export function SegmentedChoiceItem<T extends string>(props: SegmentedChoiceItem
         disabled: segment.disabled,
         unavailableReason: segment.unavailableReason,
     })), [options, row.segments]);
-    const title = typeof itemProps.title === 'string' ? itemProps.title : undefined;
+    // A composed title (a label node) names the group through the row's accessible name.
+    const title = typeof itemProps.title === 'string' ? itemProps.title : itemProps.accessibilityLabel;
     const description = row.description ?? itemProps.subtitle;
-    const unavailableReasons = row.unavailableReasons;
+    const unavailableReasons = reasonsInRow ? row.unavailableReasons : [];
     const subtitle = unavailableReasons.length === 0
         ? description
         : typeof description === 'string' || description == null
             ? [description, ...unavailableReasons].filter(Boolean).join(' ')
             : <>{description}{` ${unavailableReasons.join(' ')}`}</>;
+    const bar = (
+        <SegmentedChoiceBar<T>
+            tabs={tabs}
+            activeTabId={value}
+            onSelectTab={onChange}
+            labelSize={labelSize}
+            compact={compact}
+            // In a flow field pair (deploy-flow-final f-d1 "Build with"), fill the column with equal halves.
+            // On configuration pages, content width keeps a short choice from reading as a tab bar (lab tsAuth-A, R-TH-5).
+            segmentSizing={presentation === 'flow' ? 'equal' : 'content'}
+            disabled={disabled}
+            accessibilityLabel={title}
+            role="radiogroup"
+            valueSource={valueSource}
+            testIDPrefix={testIDPrefix}
+        />
+    );
+    if (presentation === 'flow') {
+        return (
+            <HappierField
+                testID={itemProps.testID}
+                label={title ?? ''}
+                hint={typeof subtitle === 'string' ? subtitle : undefined}
+                disabled={disabled}
+                theme={pluginTheme}
+            >
+                {bar}
+            </HappierField>
+        );
+    }
     return (
         <Item
             {...itemProps}
@@ -73,29 +130,15 @@ export function SegmentedChoiceItem<T extends string>(props: SegmentedChoiceItem
             disabled={disabled}
             showChevron={false}
             accessoryLayout={accessoryLayout}
-            rightElement={
-                <SegmentedChoiceBar<T>
-                    tabs={tabs}
-                    activeTabId={value}
-                    onSelectTab={onChange}
-                    labelSize={labelSize}
-                    // Content width in every placement: under its label too, equal segments across the row
-                    // read as a tab bar, not a value choice (lab tsAuth-A, R-TH-5).
-                    segmentSizing="content"
-                    disabled={disabled}
-                    accessibilityLabel={title}
-                    role="radiogroup"
-                    valueSource={valueSource}
-                    testIDPrefix={testIDPrefix}
-                />
-            }
+            rightElement={bar}
         />
     );
 }
 
 /** The bar fits its row once the row has moved it beneath the label (see the tab bar's `overflow`). */
 function SegmentedChoiceBar<T extends string>(props: SegmentedTabBarProps<T>) {
+    const language = usePreferredLanguage();
     const stacked = React.useContext(HappierPageRowFieldLayoutContext)?.stacked === true;
-    const overflow = React.useMemo(() => (stacked ? { label: t('common.more') } : undefined), [stacked]);
+    const overflow = React.useMemo(() => (stacked ? { label: t('common.more') } : undefined), [stacked, language]);
     return <SegmentedTabBar<T> {...props} overflow={overflow} />;
 }

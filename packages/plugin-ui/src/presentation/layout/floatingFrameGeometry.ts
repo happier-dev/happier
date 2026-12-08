@@ -37,6 +37,42 @@ function clamp(value: number, minimum: number, maximum: number): number {
     return Math.min(maximum, Math.max(minimum, value));
 }
 
+/**
+ * Move or resize a freeform window in its container's coordinate space. During a gesture, pass the
+ * painted starting rect and the pointer's total translation. The caller measures the header and
+ * the layout's minimum size. Only the header is kept in view so the body can extend past the edge, and the height is
+ * capped at the available height so a window moved to the top always shows its bottom edge.
+ */
+export function resolveFloatingWindowRect(input: Readonly<{
+    rect: FrameRect;
+    availableRect: FrameRect;
+    minWidth: number;
+    minHeight: number;
+    headerHeight: number;
+    gesture?: Readonly<{ kind: 'move' | 'resize'; deltaX: number; deltaY: number }>;
+}>): FrameRect {
+    const { rect, availableRect: bounds, gesture } = input;
+    const move = gesture?.kind === 'move' ? gesture : undefined;
+    const resize = gesture?.kind === 'resize' ? gesture : undefined;
+    const width = Math.max(input.minWidth, rect.width + (resize?.deltaX ?? 0));
+    // Never taller than the space it floats in: with the header moved to the top, the bottom resize control is on
+    // screen. A space shorter than the layout floor wins over the floor for the same reason.
+    const height = Math.min(Math.max(0, bounds.height), Math.max(input.minHeight, rect.height + (resize?.deltaY ?? 0)));
+    const rightAlignedX = bounds.x + bounds.width - width;
+
+    // An oversized header can slide between its two edges so both ends remain reachable.
+    return {
+        x: clamp(
+            rect.x + (move?.deltaX ?? 0),
+            Math.min(bounds.x, rightAlignedX),
+            Math.max(bounds.x, rightAlignedX),
+        ),
+        y: clamp(rect.y + (move?.deltaY ?? 0), bounds.y, bounds.y + Math.max(0, bounds.height - input.headerHeight)),
+        width,
+        height,
+    };
+}
+
 export function frameRectsOverlap(a: FrameRect, b: FrameRect): boolean {
     'worklet';
     return a.width > 0 && a.height > 0 && b.width > 0 && b.height > 0

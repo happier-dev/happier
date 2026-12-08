@@ -1,0 +1,55 @@
+import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { z } from '../../zodRuntimePolicy.js';
+import { ManagedMachinePresetIdentityV1Schema } from '../../machines/managed/managedMachinePresetIdentityV1.js';
+import { MachineIsolationConfiguredSandboxV1Schema, MachineIsolationSandboxWorkChoiceV1Schema, SessionProjectFilesV1Schema } from '../../machines/machineIsolationV1.js';
+export { SessionProjectFilesV1Schema, type SessionProjectFilesV1 } from '../../machines/machineIsolationV1.js';
+import { SessionExecutionTargetV1Schema } from './sessionExecutionTargetV1.js';
+import { SessionProjectFilesSourceV1Schema } from './sessionProjectFilesSourceV1.js';
+import { ManagedWorkspaceAddressV2Schema } from '../../workspaces/workspaceRefV1.js';
+import type { SessionProjectFilesV1 } from '../../machines/machineIsolationV1.js';
+export { SessionProjectFilesSourceV1Schema, type SessionProjectFilesSourceV1 } from './sessionProjectFilesSourceV1.js';
+
+export const SessionMachinePlacementV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('machine'), target: SessionExecutionTargetV1Schema,
+  projectFiles: z.optional(SessionProjectFilesV1Schema),
+  projectFilesSource: z.optional(SessionProjectFilesSourceV1Schema),
+}));
+export const SessionPresetPlacementV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('preset'), homeId: ManagedMachinePresetIdentityV1Schema.shape.homeId, presetId: ManagedMachinePresetIdentityV1Schema.shape.id,
+  projectFiles: z.optional(SessionProjectFilesV1Schema),
+  projectFilesSource: z.optional(SessionProjectFilesSourceV1Schema),
+}));
+
+/** Files for the managed creation selected in this same authoring submission, without a second target. */
+export const SessionManagedPlacementV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('managed'),
+  projectFiles: z.optional(SessionProjectFilesV1Schema),
+  projectFilesSource: z.optional(SessionProjectFilesSourceV1Schema),
+}));
+
+/** Keep the exact accepted Project checkout, without materializing a second copy. */
+export const SessionInPlaceWorkspaceSelectionV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('in_place'),
+  workspace: ManagedWorkspaceAddressV2Schema,
+}));
+
+/** The saved selection retains the owning Machine's qualified configured entry. */
+export const SessionConfiguredSandboxSelectionV1Schema = lazyZodSchema(() => z.extend(
+  MachineIsolationSandboxWorkChoiceV1Schema, MachineIsolationConfiguredSandboxV1Schema.shape,
+));
+
+/** Shared by Session authoring and admitted Workflow host placement; absent means Machine policy. */
+export const SessionPlacementSelectionV1Schema = lazyZodSchema(() => z.union([
+  z.extend(SessionMachinePlacementV1Schema, { configuredSandbox: z.optional(SessionConfiguredSandboxSelectionV1Schema) }),
+  SessionPresetPlacementV1Schema,
+  SessionManagedPlacementV1Schema,
+  SessionInPlaceWorkspaceSelectionV1Schema,
+]));
+export type SessionPlacementSelectionV1 = z.infer<typeof SessionPlacementSelectionV1Schema>;
+
+/** An in-place Session has no transfer, including one inherited from birth defaults. */
+export function readSessionPlacementProjectFilesV1(placement?: SessionPlacementSelectionV1, inherited?: SessionProjectFilesV1) {
+  if (placement?.kind === 'in_place') return {};
+  const projectFiles = placement?.projectFiles ?? inherited;
+  return { projectFiles, projectFilesSource: projectFiles?.kind === 'none' ? undefined : placement?.projectFilesSource };
+}

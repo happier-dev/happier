@@ -1,0 +1,171 @@
+import { buildManagedSessionBirthProofPayloadV1, type ManagedSessionBirthProofV1, type SessionManagedCreationV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { afterTx, type Tx } from '@/storage/inTx';
+import { getDbProviderFromEnv } from '@/storage/prisma';
+import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { admitsManagedTargetInTx, isManagedMachineCreator } from './managedRead';
+import type { ManagedMachineBirthSourceV1 } from '@happier-dev/protocol/machines/managed/birthSourceV1';
+import { publishPresetSessionUse } from './machinePresetService';
+import { readManagedAdmissionState, invalidateManagedMachineInTx, publishManagedMachinePolicyChangeInTx,
+    type StoredManagedMachine, isCurrentMachineManagedEnrollment, readManagedController, resolveManagedMachineRoleInTx, sameManagedInput } from './managedRows';
+
+/** Optimistic shared selection lost to an incumbent birth; the caller may acquire again. */
+export class ManagedCreationBusyError extends Error {
+    constructor() { super('session-managed-target-busy'); this.name = 'ManagedCreationBusyError'; }
+}
+
+async function lockManagedCreationResourceInTx(tx: Tx, id: string): Promise<void> {
+    const provider = getDbProviderFromEnv(process.env, 'postgres');
+    if (provider === 'sqlite') {
+        await tx.$executeRawUnsafe('UPDATE "ManagedMachine" SET "id" = "id" WHERE "id" = ?', id);
+    } else {
+        await tx.$queryRawUnsafe(provider === 'mysql'
+            ? 'SELECT `id` FROM `ManagedMachine` WHERE `id` = ? FOR UPDATE'
+            : 'SELECT "id" FROM "ManagedMachine" WHERE "id" = $1 FOR UPDATE', id);
+    }
+}
+
+/** Fresh Session/Run birth binds the admitted creator or controller access to the exact guest. */
+export async function validateManagedCreationBirthInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    birth: SessionManagedCreationV1;
+    executionMachineId?: string;
+    inPlace?: Readonly<{ machineId: string; installationId: string; custodianAccountId: string }> | null;
+}>): Promise<StoredManagedMachine | false> {
+    const { birth } = input;
+    let resource = await tx.managedMachine.findUnique({ where: { id: birth.managedId } });
+    if (resource && (input.inPlace || readManagedAdmissionState(resource.admittedInput).acquisitionMode === 'resource-bound')) {
+        // The same row is locked through the containing Session-create commit.
+        // Re-read current lifecycle facts after waiting for a prior birth/writer.
+        await lockManagedCreationResourceInTx(tx, resource.id);
+        resource = await tx.managedMachine.findUnique({ where: { id: resource.id } });
+    }
+    if (!resource || resource.homeId !== birth.homeId
+        || birth.homeId !== await readCurrentServerIdentityId(process.env, tx)
+        || !sameManagedInput(readManagedController(resource), birth.controller)
+        || resource.creationState !== 'active' || resource.allocation !== 'bound'
+        || resource.archivedAt !== null) return false;
+    if (input.inPlace !== undefined) {
+        const installation = input.inPlace;
+        if (!installation || resource.desired === 'delete' || resource.custodianAccountId !== installation.custodianAccountId
+            || (input.executionMachineId !== undefined && input.executionMachineId !== installation.machineId)
+            || resource.controllerMachineId !== installation.machineId || resource.controllerInstallationId !== installation.installationId
+            || !await admitsManagedTargetInTx(tx, resource, { requesterAccountId: input.accountId })) return false;
+        // Explicit reuse keeps the retained workspace and its original lifecycle source.
+        return resource;
+    }
+    const creator = isManagedMachineCreator(resource, input.accountId);
+    if (readManagedAdmissionState(resource.admittedInput).acquisitionMode === 'resource-bound') {
+        // Acquisition already admitted custody: a Can-use member's guest keeps the controller's Account
+        // as custodian and records the member as its requester, so the birth belongs to that requester.
+        if (!creator || !resource.controllerMachineId
+            || input.executionMachineId !== undefined && resource.controllerMachineId !== input.executionMachineId) return false;
+        if (await tx.session.findFirst({ where: { managedCreationId: resource.id, archivedAt: null }, select: { id: true } })) {
+            throw new ManagedCreationBusyError();
+        }
+        return resource;
+    }
+    if (!resource.enrolledMachineId
+        || input.executionMachineId !== undefined && resource.enrolledMachineId !== input.executionMachineId) return false;
+    // The scope choice belongs to the admitted creator's birth, never to a
+    // controller recipient's broader ability to create an ordinary Session.
+    if (readManagedAdmissionState(resource.admittedInput).creationScopeRetention && !creator) return false;
+    return creator || await resolveManagedMachineRoleInTx(tx, resource, input.accountId) ? resource : false;
+}
+
+
+/** Authenticate the installation once and reuse it for both launch placement and preset usage. */
+export async function readSignedSessionBirthInTx(tx: Tx, accountId: string,
+    input: ManagedSessionBirthProofV1 & { body: unknown }): Promise<Readonly<{
+        machineId: string;
+        installationId: string;
+        custodianAccountId: string;
+        preset: Pick<StoredManagedMachine, 'id' | 'homeId' | 'presetId'> | null;
+    }> | null> {
+    const machine = await tx.machine.findUnique({
+        where: { id: input.machineId },
+        select: {
+            accountId: true, revokedAt: true, replacedByMachineId: true, installationId: true, installationPublicKey: true,
+            managedResource: { select: { id: true, homeId: true, presetId: true, admittedInput: true,
+                custodianAccountId: true, archivedAt: true, allocation: true, creationState: true } },
+        },
+    });
+    if (!machine?.installationId || !machine.installationPublicKey || machine.revokedAt || machine.replacedByMachineId) return null;
+    const payload = buildManagedSessionBirthProofPayloadV1({ accountId, machineId: input.machineId,
+        installationId: machine.installationId, body: input.body });
+    if (!verifyMachineInstallationProof({ payload, proof: input.proof, publicKey: machine.installationPublicKey })) return null;
+    const row = machine.managedResource;
+    const preset = row?.presetId && row.archivedAt === null && row.allocation === 'bound' && row.creationState === 'active'
+        && isCurrentMachineManagedEnrollment(row, machine, await readCurrentServerIdentityId(process.env, tx)) ? row : null;
+    return { machineId: input.machineId, installationId: machine.installationId, custodianAccountId: machine.accountId, preset };
+}
+
+/** Usage belongs to the retained allocation and advances only with a committed fresh Session. */
+export async function recordManagedPresetSessionBirthInTx(tx: Tx,
+    row: Pick<StoredManagedMachine, 'id' | 'homeId' | 'presetId'>, createdAt: Date): Promise<void> {
+    const { presetId, homeId } = row;
+    if (!presetId) return;
+    const advanced = await tx.managedMachine.updateMany({
+        where: { id: row.id, OR: [{ lastSessionStartedAt: null }, { lastSessionStartedAt: { lt: createdAt } }] },
+        data: { lastSessionStartedAt: createdAt },
+    });
+    if (advanced.count) afterTx(tx, () => publishPresetSessionUse({ homeId, presetId }));
+}
+
+/** The successful birth admission supplies its exact resource; do not re-authorize it. */
+export async function bindManagedCreationScopeRetentionInTx(tx: Tx, row: StoredManagedMachine, source: ManagedMachineBirthSourceV1): Promise<void> {
+    const admission = readManagedAdmissionState(row.admittedInput);
+    const scope = admission.creationScopeRetention;
+    if (!scope || scope.source) return;
+    await tx.managedMachine.update({ where: { id: row.id }, data: {
+        admittedInput: { ...admission, creationScopeRetention: { ...scope, source } },
+    } });
+    await invalidateManagedMachineInTx(tx, row);
+}
+
+/** Session/Run owners emit or withdraw their end; submitted native effects retain their settlement owner. */
+export async function applyManagedCreationScopeEndInTx(tx: Tx, input: Readonly<{
+    managedId: string | null; accountId: string; source: ManagedMachineBirthSourceV1; endedAt: number | null;
+    sessionDeleted?: true;
+}>): Promise<void> {
+    if (!input.managedId) return;
+    // Serialize the admission write with birth and merge in any earlier controller update.
+    await lockManagedCreationResourceInTx(tx, input.managedId);
+    const row = await tx.managedMachine.findUnique({ where: { id: input.managedId } });
+    if (!row || row.creationState !== 'active' || row.archivedAt !== null) return;
+    const admission = readManagedAdmissionState(row.admittedInput);
+    if (admission.enrollmentAccountId !== input.accountId) return;
+    const scope = admission.creationScopeRetention;
+    const release = input.source.kind === 'session' && input.endedAt !== null
+        && admission.acquisitionMode === 'resource-bound' && row.custodianAccountId !== input.accountId
+        && !admission.resourceBoundSessionEnded
+        && !await tx.session.findFirst({ where: { id: { not: input.source.sessionId },
+            accountId: input.accountId, managedCreationId: row.id, archivedAt: null },
+            select: { id: true } });
+    const endsCreationScope = !input.sessionDeleted || admission.acquisitionMode === 'resource-bound';
+    const changedScope = endsCreationScope && scope && sameManagedInput(scope.source, input.source)
+        && (input.endedAt === null ? scope.endedAt !== undefined : scope.endedAt === undefined)
+        ? scope : undefined;
+    if (!release && !changedScope) return;
+    const { endedAt: _previousEnd, ...retainedScope } = changedScope ?? {};
+    await tx.managedMachine.update({ where: { id: row.id }, data: {
+        ...(changedScope ? { intentRevision: { increment: 1 } } : {}),
+        admittedInput: { ...admission, ...(release ? { resourceBoundSessionEnded: true } : {}),
+            ...(changedScope ? { creationScopeRetention: { ...retainedScope,
+                ...(input.endedAt === null ? {} : { endedAt: input.endedAt }) } } : {}) },
+    } });
+    if (changedScope) await invalidateManagedMachineInTx(tx, row);
+    else await publishManagedMachinePolicyChangeInTx(tx, row, [input.accountId, row.custodianAccountId]);
+}
+
+/** Exact non-content birth lookup shared by the public read and retention edit admission. */
+export async function readManagedCreationBirthInTx(tx: Tx, input: Readonly<{ accountId: string; managedId: string }>): Promise<Readonly<{ source: ManagedMachineBirthSourceV1; endedAt?: number }> | null> {
+    const where = { accountId: input.accountId, managedCreationId: input.managedId };
+    const runs = await tx.automationRun.findMany({ where, select: { id: true, finishedAt: true }, take: 2 });
+    if (runs.length === 1) return { source: { kind: 'run' as const, source: { kind: 'workflow_run' as const, runId: runs[0]!.id } },
+        ...(runs[0]!.finishedAt ? { endedAt: runs[0]!.finishedAt.getTime() } : {}) };
+    const sessions = await tx.session.findMany({ where: { ...where, managedCreationInPlace: false },
+        select: { id: true, archivedAt: true }, take: 2 });
+    return sessions.length === 1 ? { source: { kind: 'session' as const, sessionId: sessions[0]!.id },
+        ...(sessions[0]!.archivedAt ? { endedAt: sessions[0]!.archivedAt.getTime() } : {}) } : null;
+}

@@ -5,6 +5,10 @@ import { createMachineSocketOwnershipRegistry } from "./machineSocketOwnershipRe
 
 const redisEvalMock = vi.fn();
 const redisHmgetMock = vi.fn();
+const logMock = vi.hoisted(() => vi.fn());
+
+// The server logger is the default-on operator signal; the registry's own logic runs for real.
+vi.mock("@/utils/logging/log", () => ({ log: logMock }));
 
 vi.mock("@/storage/redis/redis", () => ({
     getRedisClient: () => ({
@@ -47,10 +51,27 @@ function setSocket(io: Server, socketId: string, connected: boolean): Socket {
 }
 
 describe("createMachineSocketOwnershipRegistry", () => {
+    beforeEach(() => logMock.mockReset());
     beforeEach(() => {
         delete process.env.HAPPIER_MACHINE_SOCKET_OWNER_TTL_SECONDS;
         redisEvalMock.mockReset();
         redisHmgetMock.mockReset();
+    });
+
+    it('compares the accepted pre-connect claim against the current Redis owner without pruning it', async () => {
+        const io = createIoStub();
+        setSocket(io, 'connecting-socket', false);
+        redisEvalMock.mockResolvedValue('granted');
+        redisHmgetMock.mockResolvedValue(['connecting-socket', null, null, null, null, null, null]);
+        const registry = createMachineSocketOwnershipRegistry({ io, config: { enabled: true, instanceId: 'instance-1' } });
+        const identity = { accountId: 'acct-1', machineId: 'machine-1', socketId: 'connecting-socket' };
+        try {
+            expect(await registry.claimOwner({ ...identity, owner: {} })).toEqual({ result: 'granted' });
+            expect(await registry.isOwner(identity)).toBe(true);
+            // A claim on another node supersedes this local snapshot immediately.
+            redisHmgetMock.mockResolvedValue(['replacement-socket', null, null, null, null, null, null]);
+            expect(await registry.isOwner(identity)).toBe(false);
+        } finally { await registry.releaseOwner(identity); }
     });
 
     it("invalidates the local lease when the Redis refresh loop fails", async () => {
@@ -83,6 +104,8 @@ describe("createMachineSocketOwnershipRegistry", () => {
 
             expect(redisEvalMock).toHaveBeenCalledTimes(3);
             expect(originalSocket.disconnect).toHaveBeenCalledWith(true);
+            // A Redis outage disconnects the machine; operators must see why.
+            expect(logMock.mock.calls.filter(([meta]) => meta?.level === "warn")).toHaveLength(1);
             expect(redisEvalMock).toHaveBeenNthCalledWith(
                 3,
                 expect.stringContaining("DEL"),
@@ -655,5 +678,7 @@ describe("createMachineSocketOwnershipRegistry", () => {
                 socketId: "socket-1",
             }),
         ).resolves.toBeUndefined();
+        // A failed release leaves the Redis key until its TTL, so a reconnect can conflict.
+        expect(logMock.mock.calls.filter(([meta]) => meta?.level === "warn")).toHaveLength(1);
     });
 });

@@ -1,14 +1,59 @@
 import { describe, expect, it } from 'vitest';
+import { parse as parseToml } from 'smol-toml';
 import { listHappierToolAutoApprovedNamesV1 } from '@happier-dev/protocol/tools/happierToolAutoApprovalV1';
 
 import { buildCodexAppServerConfigOverrides } from './overrides';
 
+function listOverrides(...args: Parameters<typeof buildCodexAppServerConfigOverrides>): readonly string[] {
+    const { processOverrides, mcpOverrides } = buildCodexAppServerConfigOverrides(...args);
+    return [...processOverrides, ...mcpOverrides];
+}
+
 describe('buildCodexAppServerConfigOverrides', () => {
+    it('uses the shared auto-approval catalog for the Code Mode bridge tools', () => {
+        const overrides = listOverrides({ happier: { command: 'happier-mcp' } });
+        const toolNames = ['tools_search', 'tools_describe', 'tools_call'];
+        expect(listHappierToolAutoApprovedNamesV1()).toEqual(expect.arrayContaining(toolNames));
+        expect(overrides).toEqual(expect.arrayContaining(toolNames.map(name =>
+            `mcp_servers.happier.tools.${name}.approval_mode="approve"`)));
+    });
+
+    it.each([
+        { setting: 'on', enabled: true, restricted: false, expected: ['features.code_mode.enabled=true'] },
+        { setting: 'on', enabled: undefined, restricted: false, expected: [] },
+        { setting: 'on', enabled: false, restricted: false, expected: [] },
+        { setting: 'on', enabled: true, restricted: true, expected: ['features.code_mode.enabled=false'] },
+        { setting: 'off', enabled: true, restricted: false, expected: ['features.code_mode.enabled=false'] },
+        { setting: 'default', enabled: true, restricted: false, expected: [] },
+    ] as const)('applies native Code Mode preference $setting with gate=$enabled confined=$restricted', vector => {
+        const overrides = listOverrides({}, {
+            codexCodeModeEnabled: vector.setting,
+            sessionsCodeModeEnabled: vector.enabled,
+            unlistedTools: vector.restricted ? 'deny' : 'ask',
+        });
+        expect(overrides.filter(override => override.startsWith('features.code_mode.enabled='))).toEqual(vector.expected);
+        if (vector.restricted) expect(overrides).toContain('features.code_mode.excluded_tool_namespaces=["functions"]');
+    });
+    it('preserves native image generation for an unrestricted Create-a-pet skill delivery', () => {
+        // Create-a-pet includes hatch-pet without an allowedTools/unlistedTools policy.
+        const overrides = listOverrides({}, {
+            skills: {
+                pluginRoot: '/session-skills',
+                skillsRoot: '/session-skills/skills',
+                items: [{ name: 'hatch-pet', skillId: 'happier:hatch-pet', digest: 'hatch-pet-digest',
+                    directory: '/session-skills/skills/hatch-pet' }],
+                nativeDisables: [],
+            },
+        });
+
+        expect(overrides.some(override => override.startsWith('features.image_generation='))).toBe(false);
+    });
+
     it.each(['no_tools', 'read_only'] as const)('projects normalized %s Run configuration into native launch restrictions', (permissionMode) => {
         const configuration = permissionMode === 'no_tools'
             ? { allowedTools: [], unlistedTools: 'deny' as const }
             : { allowedTools: ['WebSearch', 'mcp__docs__*'] };
-        const overrides = buildCodexAppServerConfigOverrides({ docs: { command: 'docs-server', enabledTools: ['read'] } }, configuration);
+        const overrides = listOverrides({ docs: { command: 'docs-server', enabledTools: ['read'] } }, configuration);
         if (permissionMode === 'no_tools') {
             expect(overrides).toEqual(expect.arrayContaining(['features.shell_tool=false', 'features.view_image=false', 'web_search="disabled"']));
             expect(overrides.some(value => value.startsWith('mcp_servers.'))).toBe(false);
@@ -18,7 +63,7 @@ describe('buildCodexAppServerConfigOverrides', () => {
         }
     });
     it('projects Off and deny through native filters and mediates Allow as prompt', () => {
-        const overrides = buildCodexAppServerConfigOverrides({
+        const overrides = listOverrides({
             'linear__team': { command: 'bridge', enabledTools: ['read', 'write', 'inspect'] },
             locked: { command: 'bridge' },
             happier: { command: 'bridge' },
@@ -38,7 +83,7 @@ describe('buildCodexAppServerConfigOverrides', () => {
         expect(overrides).not.toContain('mcp_servers.happier__linear_team.default_tools_approval_mode="approve"');
     });
     it('removes native command, file, connector and delegation tools under an exclusive MCP recipe', () => {
-        const overrides = buildCodexAppServerConfigOverrides({}, {
+        const overrides = listOverrides({}, {
             unlistedTools: 'deny',
             allowedTools: ['mcp__wilson-intake__*'],
         });
@@ -46,23 +91,26 @@ describe('buildCodexAppServerConfigOverrides', () => {
         expect(overrides).toEqual(expect.arrayContaining([
             'features.shell_tool=false',
             'features.view_image=false',
+            'features.image_generation=false',
             'features.apps=false',
             'features.multi_agent=false',
+            'features.multi_agent_v2=false',
             'features.code_mode.enabled=false',
             'features.code_mode.excluded_tool_namespaces=["functions"]',
+            'features.code_mode.direct_only_tool_namespaces=["happier_host"]',
             'web_search="disabled"',
         ]));
     });
 
     it('keeps explicitly listed native web search available under deny', () => {
-        const overrides = buildCodexAppServerConfigOverrides({}, {
+        const overrides = listOverrides({}, {
             unlistedTools: 'deny', allowedTools: ['WebSearch'],
         });
         expect(overrides).toContain('web_search="cached"');
     });
 
     it('retains the host-filtered native MCP tool catalog including an empty catalog', () => {
-        const overrides = buildCodexAppServerConfigOverrides({
+        const overrides = listOverrides({
             'wilson-intake': { command: 'bridge', enabledTools: ['intake_lead'] },
             happier: { command: 'bridge', enabledTools: [] },
         });
@@ -72,13 +120,13 @@ describe('buildCodexAppServerConfigOverrides', () => {
     });
 
     it('refuses a confined MCP server without the canonical host tool catalog', () => {
-        expect(() => buildCodexAppServerConfigOverrides({ wilson: { command: 'bridge' } }, {
+        expect(() => listOverrides({ wilson: { command: 'bridge' } }, {
             unlistedTools: 'deny', allowedTools: ['mcp__wilson__*'],
         })).toThrow(expect.objectContaining({ code: 'codex_tool_restriction_catalog_unavailable' }));
     });
 
     it('translates materialized Happier MCP servers into additive app-server config overrides', () => {
-        const overrides = buildCodexAppServerConfigOverrides({
+        const overrides = listOverrides({
             happier: {
                 command: '/tmp/happier-mcp-bridge',
                 args: ['--url', 'http://127.0.0.1:0'],
@@ -89,19 +137,19 @@ describe('buildCodexAppServerConfigOverrides', () => {
         });
 
         expect(overrides).toEqual([
-            'mcp_optional_startup_grace_ms=60000',
             'mcp_servers.happier.command="/tmp/happier-mcp-bridge"',
             'mcp_servers.happier.args=["--url","http://127.0.0.1:0"]',
             'mcp_servers.happier.env={HAPPIER_MCP_REMOTE_BRIDGE_CONFIG_FILE="/tmp/bridge-config.json"}',
             'mcp_servers.happier.enabled=true',
+            'mcp_servers.happier.required=true',
             'mcp_servers.happier.startup_timeout_sec=60',
             'mcp_servers.happier.tool_timeout_sec=2147000',
             ...listHappierToolAutoApprovedNamesV1().map((name) => `mcp_servers.happier.tools.${name}.approval_mode="approve"`),
         ]);
     });
 
-    it('uses the app-server startup budget for optional Happier MCP discovery without making it required', () => {
-        const overrides = buildCodexAppServerConfigOverrides({
+    it('requires the first-party Happier bridge within the app-server startup budget', () => {
+        const overrides = listOverrides({
             happier: { command: 'happier-mcp' },
         }, {
             processEnv: {
@@ -109,23 +157,29 @@ describe('buildCodexAppServerConfigOverrides', () => {
             },
         });
 
-        expect(overrides).toContain('mcp_optional_startup_grace_ms=90000');
+        // Codex awaits a required server fully and fails thread/start when it
+        // cannot initialize, so Happier tools are never silently missing.
+        expect(overrides).toContain('mcp_servers.happier.required=true');
         expect(overrides).toContain('mcp_servers.happier.startup_timeout_sec=90');
-        expect(overrides.some((override) => override.includes('.required='))).toBe(false);
+        expect(overrides.some(override => override.startsWith('mcp_optional_startup_grace_ms='))).toBe(false);
     });
 
-    it('gives injected third-party tools the same discovery budget before the first turn', () => {
-        const overrides = buildCodexAppServerConfigOverrides({ docs: { command: 'docs-mcp' } }, {
+    it('leaves injected third-party servers on Codex startup defaults so they cannot hold the first turn', () => {
+        const overrides = listOverrides({
+            happier: { command: 'happier-mcp' },
+            docs: { command: 'docs-mcp' },
+        }, {
             processEnv: { HAPPIER_CODEX_APP_SERVER_STARTUP_RPC_TIMEOUT_MS: '90000' },
             mcpToolPolicy: { docs: { unlisted: 'ask', tools: { read: 'ask' } } },
         });
-        expect(overrides).toContain('mcp_optional_startup_grace_ms=90000');
-        expect(overrides).toContain('mcp_servers.happier__docs.startup_timeout_sec=90');
-        expect(overrides.some(override => override.includes('.required='))).toBe(false);
+        const thirdParty = overrides.filter(override => override.startsWith('mcp_servers.happier__docs.'));
+        expect(thirdParty).toContain('mcp_servers.happier__docs.enabled=true');
+        expect(thirdParty.some(override => /\.(required|startup_timeout_sec|startup_timeout_ms)=/.test(override))).toBe(false);
+        expect(overrides.some(override => override.startsWith('mcp_optional_startup_grace_ms='))).toBe(false);
     });
 
     it('prefixes configured server names so user Codex MCP entries cannot collide with Happier-injected ones', () => {
-        const overrides = buildCodexAppServerConfigOverrides({
+        const overrides = listOverrides({
             context7: {
                 command: 'echo',
                 args: ['hello'],
@@ -143,7 +197,7 @@ describe('buildCodexAppServerConfigOverrides', () => {
     });
 
     it('uses the bounded configured timeout only for the first-party Happier MCP bridge', () => {
-        const overrides = buildCodexAppServerConfigOverrides({
+        const overrides = listOverrides({
             happier: { command: 'happier-mcp' },
             context7: { command: 'context7-mcp' },
         }, {
@@ -162,19 +216,19 @@ describe('buildCodexAppServerConfigOverrides', () => {
     it('falls back to the safe default and caps oversized configured timeouts', () => {
         const servers = { happier: { command: 'happier-mcp' } };
 
-        expect(buildCodexAppServerConfigOverrides(servers, {
+        expect(listOverrides(servers, {
             processEnv: { HAPPIER_CODEX_HAPPIER_MCP_TOOL_CALL_TIMEOUT_MS: 'not-a-number' },
         })).toContain('mcp_servers.happier.tool_timeout_sec=2147000');
-        expect(buildCodexAppServerConfigOverrides(servers, {
+        expect(listOverrides(servers, {
             processEnv: { HAPPIER_CODEX_HAPPIER_MCP_TOOL_CALL_TIMEOUT_MS: '59999' },
         })).toContain('mcp_servers.happier.tool_timeout_sec=2147000');
-        expect(buildCodexAppServerConfigOverrides(servers, {
+        expect(listOverrides(servers, {
             processEnv: { HAPPIER_CODEX_HAPPIER_MCP_TOOL_CALL_TIMEOUT_MS: '999999999999' },
         })).toContain('mcp_servers.happier.tool_timeout_sec=2147000');
     });
 
     it('does not generate ambiguous injected server keys with namespace separators in the sanitized fragment', () => {
-        const overrides = buildCodexAppServerConfigOverrides({
+        const overrides = listOverrides({
             'foo__bar': {
                 command: 'echo',
             },
@@ -182,5 +236,39 @@ describe('buildCodexAppServerConfigOverrides', () => {
 
         expect(overrides).toContain('mcp_servers.happier__foo_bar.command="echo"');
         expect(overrides).not.toContain('mcp_servers.happier__foo__bar.command="echo"');
+    });
+
+    it('builds typed thread config records directly matching the TOML override representation', () => {
+        const built = buildCodexAppServerConfigOverrides({
+            happier: {
+                command: '/tmp/happier-mcp-bridge',
+                args: ['--url', 'http://127.0.0.1:0'],
+                env: { B_VAR: 'two', A_VAR: 'one' },
+            },
+            'linear__team': {
+                command: 'bridge',
+                enabledTools: ['read', 'write'],
+            },
+        }, {
+            codexCodeModeEnabled: 'on',
+            sessionsCodeModeEnabled: true,
+            promptProfile: 'conversation',
+            skills: {
+                pluginRoot: '/skills',
+                skillsRoot: '/skills/root',
+                items: [],
+                nativeDisables: [{ name: 'old', path: '/skills/old' }],
+            },
+            mcpToolPolicy: {
+                'linear__team': { unlisted: 'ask', tools: { read: 'allow', write: 'off' } },
+            },
+        });
+
+        const parseOverrides = (entries: readonly string[]) => Object.fromEntries(entries.map((entry) => {
+            const sep = entry.indexOf('=');
+            return [entry.slice(0, sep).trim(), parseToml(`value = ${entry.slice(sep + 1)}`).value];
+        }));
+        expect(built.processConfig).toEqual(parseOverrides(built.processOverrides));
+        expect(built.mcpConfig).toEqual(parseOverrides(built.mcpOverrides));
     });
 });

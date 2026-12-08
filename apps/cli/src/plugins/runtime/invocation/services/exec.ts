@@ -1,14 +1,19 @@
+import { managedServiceUnavailable } from './managedServiceUnavailable';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { PluginAgentCliReadinessServiceForHost } from '../../context/agents';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { realpath } from 'node:fs/promises';
 import { createConnection } from 'node:net';
-import { isAbsolute } from 'node:path';
+import { isAbsolute, join } from 'node:path';
+import { createSessionNativeDirectory } from '@/utils/fs/unixPathAccess';
+import { transformAgentLaunchFrameEnvironment, type AgentLaunchNativeSocketDirectory } from '@/daemon/agentIsolation/agentLaunchFrame';
 import { configuration } from '@/configuration';
+import { readHostedSessionScope, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import type { ManagedExecutableRef } from '@happier-dev/plugin-sdk/managed-services';
-import type { AgentCliReadinessService as PluginAgentCliReadinessService, ExecService, PluginProcessHandle, SystemToolsService as PluginSystemToolsService } from '@happier-dev/plugin-sdk/exec';
+import type { AgentCliReadinessService as PluginAgentCliReadinessService, ExecService, PluginProcessHandle, PluginProcessResult, SystemToolsService as PluginSystemToolsService } from '@happier-dev/plugin-sdk/exec';
 import type { PluginFramedBytesClient, PluginJsonRpcClient, PluginJsonRpcConnection, PluginJsonRpcConnectionSpec, PluginJsonStreamClient, PluginLoopbackWebSocketJsonClient, PluginProtocolClientHandle, PluginProtocolClientSpec, PluginProtocolClientSpecByKind, ProtocolClientsService } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 import type { PluginPath } from '@happier-dev/plugin-sdk';
-import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { resolveWindowsCommandInvocation } from '@happier-dev/cli-common/process';
 import type {
     ExecProcessHandleV1,
@@ -24,33 +29,56 @@ import {
     createLoopbackWebSocketHandshakeClient,
 } from '../../exec/loopbackWebSocket';
 import {
+    associateSupervisedPluginProcessHandleForHost,
     spawnSupervisedPluginProcess,
     type SupervisedPluginProcess,
     type SupervisedPluginGracefulStop,
 } from '../../exec/processSupervisor';
-import type { ProcessCustodySpawnSpec } from '@/subprocess/supervision/processCustody';
+import { prepareWindowsProcessLaunchCustody, resolveProcessCustodySupportExecutable, type ProcessCustodySpawnSpec } from '@/subprocess/supervision/processCustody';
+import { resolveSessionProcessHolderLaunch, trackSessionManagedProcess, type SessionHolderRole } from '@/subprocess/supervision/sessionHolder';
+import { readSessionTargetPlacement, resolveSessionHostCwd } from '@/subprocess/supervision/sessionTargetRelay';
+import { createSessionHolderAdoption, JSON_RPC_INITIALIZE_HANDSHAKE, JSON_STREAM_ADOPT_HANDSHAKES } from '@/subprocess/supervision/sessionHolderAdoption';
 import {
     PluginExecClientError,
     createPluginExecClientExitError,
     createPluginExecClientAbortError,
+    execWorkingDirectoryRefusalMessage,
+    projectPluginExecSpawnFailure,
     sanitizeExecDiagnosticText,
 } from '../../exec/errors';
-import {
-    isPluginPathCoveredByDisclosure,
-    type PluginFileSystemScope,
-} from './filesystem';
 import type { HostRuntimeLimitMeasurementRecorder } from '@/agent/runtime/state/runtimeLimitMeasurement';
-import { classifySpawnFailure, spawnFailureMessage, type SpawnFailureLimitsReader } from '@/processes/spawnFailure/classifySpawnFailure';
+import type { SpawnFailureLimitsReader } from '@/processes/spawnFailure/classifySpawnFailure';
 import { validateEnvVarRecordStrict } from '@/terminal/runtime/envVarSanitization';
-import type { ProjectNativeEnvironmentInput, ProjectNativeEnvironmentIo, ProjectNativePluginAdapterInput } from '@/workspaces/environment/produceProjectNativeEnvironment';
+import type { ProjectNativeToolchainInput, ProjectNativeToolchainIo, ProjectNativePluginAdapterInput } from '@/workspaces/toolchain/prepareProjectNativeToolchain';
 import type { ProjectSecretReferenceEnvironmentInput } from '@/settings/secrets/secretReferenceOverlay';
-import { formatProcessOwnerTag, readHostProcessOwnerTag, withHostProcessOwnerEnvironment, withProcessOwnerEnvironment, type ProcessOwnerRef } from '@/processes/ownerTag';
+import { PROCESS_OWNER_ENV_KEY, formatProcessOwnerTag, parseProcessOwnerTag, readHostProcessOwnerTag, withHostProcessOwnerEnvironment, withProcessOwnerEnvironment, type ProcessOwnerRef } from '@/processes/ownerTag';
 import { buildCgroupProcessLaunchSpec, prepareCgroupProcessLaunchScope, type LinuxProcessLaunchScope } from '@/daemon/platform/linux/buildCgroupSelfMigratingHappyCliLaunchSpec';
 import { createHappierLinuxScopeName } from '@/daemon/platform/linux/systemdUserResourceGovernor';
 import type { OwnerRemainderPort } from '@/daemon/processes/endOwnerRemainder';
 import { logger } from '@/ui/logger';
+import { admitAgentIsolationLaunchForHost, createMemberProjectAccess, assertHostRequesterExecutionAdmissionForHost, resolveHostRequesterExecutionIdentityForLaunch, resolveHostRequesterAgentExecutionIdentity, resolveHostRequesterAgentPlacementForHost, type HostAgentIsolationLaunchContext, type HostAgentIsolationLaunchKind, type HostRequesterExecutionIdentity, type HostRequesterLaunchAdmission } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { createUnixAgentIdentityLaunch } from '@/daemon/agentIsolation/unixAgentIdentityAdapter';
+import { selectRequiredAgentLaunchFiles } from '@/daemon/agentIsolation/requiredLaunchFiles';
+import type { SessionMcpLocalContext } from '@/mcp/runtime/sessionMcpLocalTransport';
+import type { consumeDeploymentExecEnvForHost, HostDeploymentRuntimeProjectionV1,
+    HostRuntimeDockerTuple, HostRuntimeProjectedDockerInput } from '@/deployments/secrets/deploymentExecEnvPort';
+import { carryNativeDockerContextSelectionForHost } from '@/deployments/secrets/environmentRegistryConfig';
+import { createProviderRedactionLease, type ProviderRedactionLease } from '@/providers/spawn/redaction';
+import { registerSessionTranscriptSecret } from '@/api/session/client/transport/transcriptSecretRedaction';
+import { buildScopedProcessEnv } from '@/utils/processEnv/buildScopedProcessEnv';
+import { resolveGitIdentityProcessEnvironment, type resolveGitIdentity } from '@/scm/gitIdentity';
+import { createHostScmCommandRunner } from '@/scm/runtime';
+import { awaitExecLaunchPreparation } from './execLaunchPreparation';
 
 type AgentNativeLaunchQualifier = NonNullable<NonNullable<Parameters<ExecService['spawn']>[1]>['nativeLaunch']>;
+type McpLaunchMaterial = (NonNullable<Parameters<NonNullable<HostAgentIsolationLaunchContext['prepareLaunch']>>[0]['mcpLaunchMaterial']>
+    & Readonly<{ nativeSocketDirectory?: AgentLaunchNativeSocketDirectory }>) | undefined;
+type HostExecOptions = NonNullable<Parameters<ExecService['run']>[1]> & {
+    beforeSpawn?: (signal: AbortSignal) => Promise<void>;
+};
+
+/** Host invocation authority, never an SDK request or launch option. */
+export type HostPluginExecExecutionKind = 'person_break_glass' | 'machine_native';
 
 const INTERNAL_PROTOCOL_GRACEFUL_DISPOSERS = new WeakMap<PluginProtocolClientHandle<'jsonRpc'>,
     (beforeTerminate: SupervisedPluginGracefulStop) => Promise<void>>();
@@ -64,6 +92,12 @@ function withExecLaunchNotStarted(error: unknown): unknown {
         value: Object.freeze({ ...refusal.data, execLaunch: 'notStarted' as const }), enumerable: true,
     });
     return refusal;
+}
+
+/** Register a host-owned protocol handle that is not spawned by this Exec service (a workspace-source process). */
+export function registerPluginProtocolClientGracefulDisposerForHost(handle: PluginProtocolClientHandle<'jsonRpc'>,
+    dispose: (beforeTerminate: SupervisedPluginGracefulStop) => Promise<void>): void {
+    INTERNAL_PROTOCOL_GRACEFUL_DISPOSERS.set(handle, dispose);
 }
 
 /** The supervisor's existing termination grace contains the entire protocol stop. */
@@ -81,8 +115,12 @@ export type HostProjectNativeLaunchAdmission =
     | Readonly<{
         status: 'ready';
         reviewedEffectDigest: string;
+        /** Complete private input from the Project composition owner, before native replacement. */
+        launchEnvironment?: Readonly<Record<string, string>>;
+        /** Captured finite/Session purpose admission; invoked once at the actual process boundary. */
+        produceProcessEnvironment?: import('@/daemon/connectedServices/materialize/processConnectedAccountEnvironment').ConnectedAccountProcessEnvironmentProducer;
         verifyCurrent?: () => Promise<void>;
-        environment: Omit<ProjectNativeEnvironmentInput, 'cwd' | 'env' | 'signal' | 'pluginAdapter'>;
+        toolchain: Omit<ProjectNativeToolchainInput, 'cwd' | 'env' | 'signal' | 'pluginAdapter'>;
         nativeAdapter?: Omit<ProjectNativePluginAdapterInput, 'launch'>;
         secretReferences?: ProjectSecretReferenceEnvironmentInput;
     }>
@@ -101,24 +139,96 @@ export type HostPluginExecLaunchOptions = Readonly<{
     /** The selected native adapter's invocation, not the original Agent's. */
     nativeExecutableOwner?: ExecService;
     prepareAgentNativeLaunch?: HostAgentNativeLaunchPreparation;
+    /** Held invocation context, or null to use the Exec service's own host identity; never SDK data. */
+    agentIsolation: HostAgentIsolationLaunchContext | null;
+    /** Actual target-daemon P41 candidate capture; never public Exec data. */
+    deploymentRuntimeProjection?: HostDeploymentRuntimeProjectionV1;
 }>;
 
 export type HostAgentNativeLaunchPreparation = (
     signal: AbortSignal,
     cwd?: string,
     environment?: Readonly<Record<string, string>>,
+    prepareMemberProjectAccess?: ReturnType<typeof createMemberProjectAccess>,
 ) => Promise<Readonly<{
-    projectLaunch: HostProjectNativeLaunchAdmission;
+    projectLaunch?: HostProjectNativeLaunchAdmission;
     nativeExecutableOwner?: ExecService;
+    gitIdentity?: Pick<Parameters<typeof resolveGitIdentity>[0], 'person' | 'isCustodian'>;
 }> | undefined>;
+
+/** Placement selected by native admission; callers cannot manufacture an identity. */
+export type HostAgentNativeMcpPlacement =
+    | Readonly<{ kind: 'direct'; nativeAdmission: HostAgentIsolationLaunchContext }>
+    | Readonly<{
+        kind: 'prepared';
+        nativeAdmission: HostAgentIsolationLaunchContext;
+        localTransport: NonNullable<NonNullable<ReturnType<HostAgentIsolationLaunchContext['read']>>['localTransport']>;
+        managedHappierBinaryPath: string;
+        runtimeHome: string;
+    }>;
 
 type NativeLaunchQualifiers = WeakSet<object>;
 const INTERNAL_NATIVE_LAUNCH_QUALIFIERS = new WeakMap<ExecService, NativeLaunchQualifiers>();
-const INTERNAL_RESOLVED_AGENT_LAUNCH_AUTHORIZERS = new WeakMap<ExecService, (
+const INTERNAL_NATIVE_SESSION_CONTEXTS = new WeakMap<object, () => SessionMcpLocalContext | undefined>();
+const INTERNAL_NATIVE_MCP_MATERIAL = new WeakMap<object, () => McpLaunchMaterial>();
+// Captured admission and prepared material belong to the exact native launch
+// qualifier, never to another launch using the same Exec service.
+const INTERNAL_NATIVE_OPERATIONS = new WeakMap<object, Readonly<{
+    operation?: HostAgentIsolationLaunchContext;
+    admission?: HostAgentIsolationLaunchContext;
+}>>();
+type HostResolvedAgentLaunchAuthorizer = (
     launch: ResolvedHostExecLaunch,
     signal?: AbortSignal,
     nativeLaunch?: AgentNativeLaunchQualifier,
-) => Promise<HostAuthorizedPluginExecLaunch>>();
+    agentLaunchKind?: HostAgentIsolationLaunchKind,
+    mcpLaunchMaterial?: McpLaunchMaterial,
+) => Promise<HostAuthorizedPluginExecLaunch>;
+const INTERNAL_RESOLVED_AGENT_LAUNCH_AUTHORIZERS = new WeakMap<ExecService, Readonly<{
+    signal: AbortSignal;
+    nativeMcpPlacement?: true;
+    admit(kind: HostAgentIsolationLaunchKind, signal?: AbortSignal): Promise<HostAgentNativeMcpPlacement | null | undefined>;
+    authorize: HostResolvedAgentLaunchAuthorizer;
+}>>();
+
+/** A captured incarnation's host-only native authority, never an SDK grant. */
+export type HostAgentNativeLaunchAuthority = Readonly<{
+    signal: AbortSignal;
+    admit(signal?: AbortSignal): Promise<void>;
+    authorize(launch: ResolvedHostExecLaunch, signal?: AbortSignal): Promise<HostAuthorizedPluginExecLaunch>;
+}>;
+
+export function requireAgentNativeLaunchAuthorityForHost(authority: HostAgentNativeLaunchAuthority | null | undefined,
+    kind: HostAgentIsolationLaunchKind = 'attach'): HostAgentNativeLaunchAuthority {
+    if (!authority) assertHostRequesterExecutionAdmissionForHost({
+        identity: { kind: 'unknown', reason: 'requester_authority_unavailable' }, agentLaunchKind: kind,
+    });
+    // The canonical unknown admission above always throws.
+    return authority!;
+}
+
+export function captureAgentNativeLaunchAuthorityForHost(service: ExecService,
+    kind: HostAgentIsolationLaunchKind, lifetime?: AbortSignal,
+    readMcpLaunchMaterial?: () => McpLaunchMaterial,
+    nativeLaunch?: AgentNativeLaunchQualifier): HostAgentNativeLaunchAuthority | null {
+    const authority = INTERNAL_RESOLVED_AGENT_LAUNCH_AUTHORIZERS.get(service);
+    if (!authority) return null;
+    const capturedSignal = lifetime && lifetime !== authority.signal ? AbortSignal.any([authority.signal, lifetime]) : authority.signal;
+    const combined = (signal?: AbortSignal) => signal ? AbortSignal.any([capturedSignal, signal]) : capturedSignal;
+    return Object.freeze({ signal: capturedSignal,
+        admit: async signal => { await authority.admit(kind, combined(signal)); },
+        authorize: (launch, signal) => authorizeResolvedAgentNativeExecLaunchForHost(service, launch, combined(signal), nativeLaunch, kind,
+            readMcpLaunchMaterial?.()),
+    });
+}
+
+/** Project an existing invocation's admitted placement without selecting another requester. */
+export async function admitAgentNativeMcpPlacementForHost(service: ExecService, signal?: AbortSignal): Promise<HostAgentNativeMcpPlacement | null> {
+    const authority = INTERNAL_RESOLVED_AGENT_LAUNCH_AUTHORIZERS.get(service);
+    if (!authority?.nativeMcpPlacement) return null;
+    const placement = await authority.admit('exec', signal);
+    return placement === undefined ? fail('agent_isolation_unavailable', 'Admitted native transport is unavailable') : placement;
+}
 
 function assertNativeLaunchQualifier(qualifiers: NativeLaunchQualifiers, nativeLaunch?: AgentNativeLaunchQualifier): void {
     if (nativeLaunch === undefined) return;
@@ -127,15 +237,64 @@ function assertNativeLaunchQualifier(qualifiers: NativeLaunchQualifiers, nativeL
     }
 }
 
+type NativeHolderLaunch = Readonly<{ role: SessionHolderRole; providerEnvironmentKeys?: readonly string[] }>;
+const INTERNAL_NATIVE_HOLDER_LAUNCHES = new WeakMap<object, NativeHolderLaunch>();
+const INTERNAL_NATIVE_LAUNCH_CUSTODY = new WeakMap<AgentNativeLaunchQualifier, ReturnType<typeof createNativeProcessCustodyForHost>>();
+const AUXILIARY_HOLDER_LAUNCH: NativeHolderLaunch = Object.freeze({ role: 'auxiliary' });
+
+/** Placement inputs for the exact native launch this host qualified. */
+export function readAgentNativeHolderLaunchForHost(nativeLaunch: unknown): NativeHolderLaunch {
+    return typeof nativeLaunch === 'object' && nativeLaunch !== null
+        ? INTERNAL_NATIVE_HOLDER_LAUNCHES.get(nativeLaunch) ?? AUXILIARY_HOLDER_LAUNCH : AUXILIARY_HOLDER_LAUNCH;
+}
+
+/** The Run host retains only processes started under its exact launch qualifier. */
+export function bindAgentNativeProcessCustodyForHost(
+    nativeLaunch: AgentNativeLaunchQualifier,
+    owner: ReturnType<typeof createNativeProcessCustodyForHost>,
+): void {
+    INTERNAL_NATIVE_LAUNCH_CUSTODY.set(nativeLaunch, owner);
+}
+
+export function spawnAgentNativeProcessForHost(
+    nativeLaunch: AgentNativeLaunchQualifier | undefined,
+    spawn: () => SupervisedPluginProcess,
+): SupervisedPluginProcess {
+    const owner = nativeLaunch ? INTERNAL_NATIVE_LAUNCH_CUSTODY.get(nativeLaunch) : undefined;
+    owner?.assertOpen();
+    const process = spawn();
+    owner?.retain(process);
+    return process;
+}
+
 /** Only host composition qualifies cold native launch intent; ordinary admission still applies. */
-export function issueAgentNativeLaunchQualifierForHost(service: ExecService): AgentNativeLaunchQualifier {
+export function issueAgentNativeLaunchQualifierForHost(service: ExecService,
+    readSessionMcpContext?: () => SessionMcpLocalContext | undefined,
+    readMcpLaunchMaterial?: () => McpLaunchMaterial,
+    nativeOperation?: HostAgentIsolationLaunchContext,
+    holderRole: SessionHolderRole = 'auxiliary',
+    nativeAdmission?: HostAgentIsolationLaunchContext,
+    providerEnvironmentKeys?: readonly string[]): AgentNativeLaunchQualifier {
     let qualifiers = INTERNAL_NATIVE_LAUNCH_QUALIFIERS.get(service);
     if (!qualifiers) {
         qualifiers = new WeakSet();
         INTERNAL_NATIVE_LAUNCH_QUALIFIERS.set(service, qualifiers);
     }
-    const qualifier = Object.freeze({});
+    const material = readMcpLaunchMaterial?.();
+    const hostUid = process.getuid?.();
+    const separateNativeIdentity = material && hostUid !== undefined && material.nativeIdentity.agentUid !== hostUid;
+    const qualifier = Object.freeze(separateNativeIdentity ? { separateNativeIdentity: true as const } : {});
     qualifiers.add(qualifier);
+    INTERNAL_NATIVE_HOLDER_LAUNCHES.set(qualifier, { role: holderRole,
+        ...(providerEnvironmentKeys?.length ? { providerEnvironmentKeys } : {}) });
+    if (nativeOperation || nativeAdmission) INTERNAL_NATIVE_OPERATIONS.set(qualifier, {
+        ...(nativeOperation ? { operation: nativeOperation } : {}),
+        ...(nativeAdmission ? { admission: nativeAdmission } : {}),
+    });
+    if (readSessionMcpContext) INTERNAL_NATIVE_SESSION_CONTEXTS.set(qualifier, readSessionMcpContext);
+    // Classify ordinary versus held native material once when the qualifier is issued.
+    // A held provider stays live so withdrawal cannot become a daemon-UID fallback.
+    if (material && readMcpLaunchMaterial) INTERNAL_NATIVE_MCP_MATERIAL.set(qualifier, readMcpLaunchMaterial);
     return qualifier as AgentNativeLaunchQualifier;
 }
 
@@ -145,6 +304,8 @@ export async function authorizeResolvedAgentNativeExecLaunchForHost(
     launch: ResolvedHostExecLaunch,
     signal?: AbortSignal,
     nativeLaunch?: AgentNativeLaunchQualifier,
+    agentLaunchKind: HostAgentIsolationLaunchKind = 'exec',
+    mcpLaunchMaterial?: McpLaunchMaterial,
 ): Promise<HostAuthorizedPluginExecLaunch> {
     try {
         const authorize = INTERNAL_RESOLVED_AGENT_LAUNCH_AUTHORIZERS.get(service);
@@ -152,7 +313,7 @@ export async function authorizeResolvedAgentNativeExecLaunchForHost(
             launch.release?.();
             return fail('plugin_exec_native_launch_unavailable', 'Native Agent launch authority is unavailable');
         }
-        return await authorize(launch, signal, nativeLaunch);
+        return await authorize.authorize(launch, signal, nativeLaunch, agentLaunchKind, mcpLaunchMaterial);
     } catch (error) { throw withExecLaunchNotStarted(error); }
 }
 
@@ -164,9 +325,21 @@ export type ResolvedPluginExecutable = Readonly<{
     release?: () => void;
 }>;
 
+/** Original host authority finalizes a tuple only after local declaration checks. */
+export type HostPreparedPluginExecLaunchAuthorizer = (
+    launch: HostAuthorizedPluginExecLaunch & Pick<ResolvedHostExecLaunch, 'launchEnvironmentKeys'>,
+    signal: AbortSignal,
+    nativeLaunch?: AgentNativeLaunchQualifier,
+) => Promise<HostAuthorizedPluginExecLaunch>;
+
+type PreauthorizedPluginExecSpawn = Readonly<{
+    launch: ResolvedPluginExecutable;
+    authorizePreparedLaunch?: HostPreparedPluginExecLaunchAuthorizer;
+}>;
+
 const INTERNAL_PREAUTHORIZED_SPAWNS = new WeakMap<
     object,
-    WeakMap<object, ResolvedPluginExecutable>
+    WeakMap<object, PreauthorizedPluginExecSpawn>
 >();
 
 /**
@@ -189,7 +362,10 @@ type ManagedPluginExecLifetimeForHost = Readonly<{
 type ManagedPluginExecCustodyForHost = Readonly<{
     processCustody: ProcessCustodySpawnSpec | null;
     lifetime?: ManagedPluginExecLifetimeForHost;
+    executionKind?: 'machine_native';
     processOwnerTag?: string;
+    /** The custody owner names a Session: the process roots part of that Session's Agent tree. */
+    sessionOwned?: true;
 }>;
 
 const INTERNAL_MANAGED_PROCESS_CUSTODY = new WeakMap<
@@ -212,6 +388,7 @@ export function installManagedProcessCustodyForHost(
     processCustody: ProcessCustodySpawnSpec | null,
     lifetime?: ManagedPluginExecLifetimeForHost,
     processOwner?: ProcessOwnerRef,
+    executionKind?: 'machine_native',
 ): Readonly<{ dispose(): void }> {
     let authorizations = INTERNAL_MANAGED_PROCESS_CUSTODY.get(service);
     if (!authorizations) {
@@ -227,7 +404,9 @@ export function installManagedProcessCustodyForHost(
     const custody: ManagedPluginExecCustodyForHost = Object.freeze({
         processCustody,
         ...(lifetime ? { lifetime } : {}),
+        ...(executionKind ? { executionKind } : {}),
         ...(processOwner ? { processOwnerTag: formatProcessOwnerTag({ happierHomeDir: configuration.happyHomeDir, owner: processOwner }) } : {}),
+        ...(processOwner && 'sessionId' in processOwner && processOwner.sessionId ? { sessionOwned: true as const } : {}),
     });
     authorizations.set(request, custody);
     return Object.freeze({
@@ -255,6 +434,7 @@ export function installPreauthorizedPluginExecSpawnForHost(
     service: Pick<ExecService, 'spawn' | 'run'>,
     request: Parameters<ExecService['spawn']>[0],
     launch: ResolvedPluginExecutable,
+    authorizePreparedLaunch?: HostPreparedPluginExecLaunchAuthorizer,
 ): Readonly<{ dispose(): void }> {
     const authorizations = INTERNAL_PREAUTHORIZED_SPAWNS.get(service);
     if (!authorizations || authorizations.has(request)) {
@@ -263,10 +443,12 @@ export function installPreauthorizedPluginExecSpawnForHost(
             'Exact process launch preauthorization is unavailable',
         );
     }
-    authorizations.set(request, launch);
+    const authorization: PreauthorizedPluginExecSpawn = Object.freeze({ launch,
+        ...(authorizePreparedLaunch ? { authorizePreparedLaunch } : {}) });
+    authorizations.set(request, authorization);
     return Object.freeze({
         dispose() {
-            if (authorizations.get(request) === launch) {
+            if (authorizations.get(request) === authorization) {
                 authorizations.delete(request);
             }
         },
@@ -280,8 +462,7 @@ export type HostResolvedManagedDependencyExecutable = Readonly<{
     release(): void;
 }>;
 
-export type HostResolvedSystemToolExecutable = Readonly<{
-    executable: ManagedExecutableRef;
+export type HostResolvedSystemToolExecutable = Awaited<ReturnType<PluginSystemToolsService['resolve']>> & Readonly<{
     command: string;
     args?: readonly string[];
     env?: Readonly<Record<string, string>>;
@@ -290,9 +471,14 @@ export type HostResolvedSystemToolExecutable = Readonly<{
 export type HostAuthorizedPluginExecLaunch = Readonly<{
     command: string;
     args: readonly string[];
+    requiredFiles?: readonly string[];
     env: Readonly<Record<string, string>>;
     cwd?: string;
+    /** Host-finalized RunAs wrapper directory; cwd remains the logical payload directory. */
+    launcherCwd?: string;
     stdin?: Uint8Array;
+    /** Host launch frame; provider stdin remains a separate stream. */
+    stdinPreamble?: Uint8Array;
     timeoutMs?: number;
     maxStdoutBytes?: number;
     maxStderrBytes?: number;
@@ -301,6 +487,24 @@ export type HostAuthorizedPluginExecLaunch = Readonly<{
     waitForGracefulRootExitBeforeTreeStop?: true;
     /** Host-private ownership, retained across all native and provider env layers. */
     processOwnerTag?: string;
+    /** Secret-only host custody; the existing generation owner retains release. */
+    secretRedactionLease?: ProviderRedactionLease;
+    /** Exact value-free generation inputs, captured before finite input retirement. */
+    deploymentSecretRefs?: readonly Readonly<{ resourceId: string; resourceRevision: number }>[];
+    deploymentReferenceAddresses?: import('@/deployments/secrets/deploymentExecEnvPort').DeploymentExecEnvironmentMaterialForHost['referenceAddresses'];
+    /** Actual finalized direct-native prefix, captured by the private P41 projection. */
+    nativeExecutablePrefix?: readonly string[];
+    /** Marks that a single-command operation launch retired its ephemeral runtimeHome on clean exit. */
+    onOperationRuntimeSelfRetired?: () => void;
+    /** Helper-only AM-9 files are no native mount: retire after actual CLI settlement,
+     * even while the existing native effect retains uncertain-command custody. */
+    retireDeploymentRuntimeFiles?(): Promise<void>;
+    /** Host-only, single-use handoff after activation; never an SDK exec capability. */
+    detachDeploymentEnvironmentForObservation?(): HostAuthorizedPluginExecLaunch;
+    /** Recheck opaque input custody after asynchronous admission, before spawn. */
+    recheckInputs?(): Promise<void>;
+    /** Host-only failed native launch recovery and its typed refusal. */
+    onNativeLaunchFailure?: HostAgentIsolationLaunchContext['onNativeLaunchFailure'];
     release(): void | Promise<void>;
 }>;
 
@@ -309,51 +513,109 @@ export function spawnAuthorizedHostExecLaunchForHost(
     launch: HostAuthorizedPluginExecLaunch,
     options: Readonly<{
         signal?: AbortSignal;
+        /** Host-only binary pipeline: stdout belongs to the raw pipe, not diagnostics. */
+        pipeStdout?: true;
+        /** Project Services retain their pipe writers across daemon replacement. */
+        serviceOutputLifetime?: Readonly<{ serviceId: string }>;
         processCustody?: ProcessCustodySpawnSpec;
         /** Host-owned worker containment; ordinary Exec retains its dedicated group. */
         posixProcessGroup?: 'inherit';
         processTreeSystemBoundary?: Parameters<typeof spawnSupervisedPluginProcess>[0]['processTreeSystemBoundary'];
         descendantDisposition?: NonNullable<Parameters<ExecService['spawn']>[1]>['descendantDisposition'];
         linuxProcessLaunchScope?: LinuxProcessLaunchScope | null;
+        /** Native environment helpers retain their existing Happier remainder custody. */
+        ownerRemainder?: OwnerRemainderPort;
+        providerEnvironmentKeys?: readonly string[];
         recordRuntimeLimitMeasurement?: HostRuntimeLimitMeasurementRecorder;
         readSpawnFailureLimits?: SpawnFailureLimitsReader;
         /** Transfer the final capture to the existing service's physical-settlement cleanup. */
         retainLaunch?: (release: HostAuthorizedPluginExecLaunch['release']) => void;
+        /** Agent launch: the per-Session holder owns the Agent's pipes and process group. */
+        sessionHolder?: SessionHolderRole;
     }> = {},
 ): SupervisedPluginProcess {
-    const custody = options.processCustody;
-    const environment = withHostProcessOwnerEnvironment(launch.env, launch.processOwnerTag ?? readHostProcessOwnerTag());
+    const processOwnerTag = launch.processOwnerTag ?? readHostProcessOwnerTag(sessionProcessEnvironment());
+    const environment = withHostProcessOwnerEnvironment(launch.env, processOwnerTag);
+    if (options.descendantDisposition === 'preserve-on-success') {
+        // Stack lifecycle markers describe the daemon, not the native supervisor
+        // that takes ownership after this launch succeeds.
+        for (const key of Object.keys(environment)) {
+            if (key.startsWith('HAPPIER_STACK_')) delete environment[key];
+        }
+    }
     let supervised: SupervisedPluginProcess;
+    let spawnAttempted = false;
     // The service cleanup must retain even a no-launch capture: native
     // preparation may already own resources when the final spawn fails.
     options.retainLaunch?.(launch.release);
     try {
-        const unit = createHappierLinuxScopeName(launch.processOwnerTag ?? readHostProcessOwnerTag());
-        const scopedLaunch = options.linuxProcessLaunchScope && unit
+        const holder = resolveSessionProcessHolderLaunch({ role: options.sessionHolder });
+        // Target custody is owned by the target holder, never a host job/cgroup wrapper.
+        const placed = holder?.target !== undefined;
+        if (placed && options.processCustody) {
+            // The managed owner requires this host job's handshake before it can expose the service.
+            // A target process cannot establish that host-owned custody contract.
+            throw new PluginError({ code: 'agent_cli_target_unavailable', retryable: false,
+                message: 'The Session target cannot establish the required host process custody' });
+        }
+        // The shared host itself cannot join a Session Job. Give unheld
+        // Session-owned children their own Job before their first instruction.
+        const ownWindowsJob = process.platform === 'win32' && readHostedSessionScope()?.end
+            && !holder && !options.processCustody && options.descendantDisposition !== 'preserve-on-success'
+            && parseProcessOwnerTag(environment[PROCESS_OWNER_ENV_KEY])?.kind === 'session';
+        const custody = ownWindowsJob ? prepareWindowsProcessLaunchCustody() : options.processCustody;
+        if (ownWindowsJob && !custody) {
+            throw new PluginError({ code: 'plugin_exec_spawn_failed', retryable: false,
+                message: 'Windows Session process custody helper is unavailable' });
+        }
+        const unit = createHappierLinuxScopeName(processOwnerTag);
+        const scopedLaunch = !placed && options.linuxProcessLaunchScope && unit
             ? buildCgroupProcessLaunchSpec({ scope: options.linuxProcessLaunchScope, unit,
                 launchSpec: { filePath: launch.command, args: [...launch.args], env: { ...environment } } })
             : null;
+        let command = custody ? custody.executablePath : scopedLaunch?.filePath ?? launch.command;
+        let args = custody ? [
+            'run', `--job=${custody.jobName}`, `--handshake=${custody.handshakePath}`,
+            ...(launch.windowsVerbatimArguments ? ['--target-windows-verbatim'] : []),
+            '--', launch.command, ...launch.args,
+        ] : scopedLaunch?.args ?? launch.args;
+        if (options.serviceOutputLifetime && !placed) {
+            const executable = resolveProcessCustodySupportExecutable();
+            if (!executable) {
+                throw managedServiceUnavailable('service_output_support_executable_missing', 'Service output runtime is unavailable',
+                    options.serviceOutputLifetime);
+            }
+            args = ['service-io', '--', command, ...args];
+            command = executable;
+        }
+        spawnAttempted = true;
         supervised = spawnSupervisedPluginProcess({
-            command: custody ? custody.executablePath : scopedLaunch?.filePath ?? launch.command,
-            args: custody ? [
-                'run', `--job=${custody.jobName}`, `--handshake=${custody.handshakePath}`,
-                ...(launch.windowsVerbatimArguments ? ['--target-windows-verbatim'] : []),
-                '--', launch.command, ...launch.args,
-            ] : scopedLaunch?.args ?? launch.args,
-            ...(launch.cwd ? { cwd: launch.cwd } : {}),
+            sessionHolder: holder && (placed || (!custody && !scopedLaunch)) ? holder : null,
+            command,
+            args,
+            ...((launch.launcherCwd ?? launch.cwd) ? { cwd: launch.launcherCwd ?? launch.cwd } : {}),
             env: scopedLaunch?.env ?? environment,
             ...(launch.stdin ? { stdin: launch.stdin } : {}),
+            ...(launch.requiredFiles ? { requiredFiles: launch.requiredFiles } : {}),
+            ...(options.providerEnvironmentKeys ? { providerEnvironmentKeys: options.providerEnvironmentKeys } : {}),
+            ...(launch.stdinPreamble ? { stdinPreamble: launch.stdinPreamble } : {}),
             ...(launch.timeoutMs === undefined ? {} : { timeoutMs: launch.timeoutMs }),
             ...(launch.maxStdoutBytes === undefined ? {} : { maxStdoutBytes: launch.maxStdoutBytes }),
             ...(launch.maxStderrBytes === undefined ? {} : { maxStderrBytes: launch.maxStderrBytes }),
+            ...(launch.secretRedactionLease ? { secretRedactionLease: launch.secretRedactionLease } : {}),
+            ...(options.ownerRemainder ? { rootExitObservation: {
+                ownerRemainder: options.ownerRemainder, owner: { kind: 'happier' as const },
+            } } : {}),
             ...(options.descendantDisposition ? { descendantDisposition: options.descendantDisposition } : {}),
             ...(launch.waitForGracefulRootExitBeforeTreeStop ? { waitForGracefulRootExitBeforeTreeStop: true } : {}),
             signals: options.signal ? [options.signal] : [],
+            ...(options.pipeStdout ? { pipeStdout: true } : {}),
             ...(custody ? { processCustody: custody } : {}),
+            ...(ownWindowsJob ? { verifyProcessCustodyOnStop: true } : {}),
             ...(options.processTreeSystemBoundary ? { processTreeSystemBoundary: options.processTreeSystemBoundary } : {}),
             spawnOptions: {
                 detached: process.platform !== 'win32' && options.posixProcessGroup !== 'inherit',
-                ...(custody ? {} : { windowsVerbatimArguments: launch.windowsVerbatimArguments }),
+                ...(custody || options.serviceOutputLifetime ? {} : { windowsVerbatimArguments: launch.windowsVerbatimArguments }),
             },
             ...(options.recordRuntimeLimitMeasurement
                 ? { recordRuntimeLimitMeasurement: options.recordRuntimeLimitMeasurement }
@@ -361,18 +623,44 @@ export function spawnAuthorizedHostExecLaunchForHost(
             readSpawnFailureLimits: options.readSpawnFailureLimits,
         });
     } catch (error) {
+        if (spawnAttempted && !options.signal?.aborted && launch.onNativeLaunchFailure) {
+            // This API is synchronous. Preserve its original spawn error while
+            // the existing setup owner repairs for an explicit later retry.
+            void launch.onNativeLaunchFailure().catch(() => undefined);
+        }
         if (!options.retainLaunch) void launch.release();
-        const spawnFailure = classifySpawnFailure(error, { syscall: 'spawn', limits: options.readSpawnFailureLimits?.() });
-        throw new PluginError({ code: 'plugin_exec_spawn_failed', message: spawnFailureMessage(spawnFailure, 'Process could not be started'), details: { spawnFailure } }, { cause: error });
+        // The holder decision refuses before any process starts; keep its typed code.
+        if (!spawnAttempted && isPluginError(error)) throw error;
+        const failure = projectPluginExecSpawnFailure(error, {
+            cwd: launch.launcherCwd ?? launch.cwd, limits: options.readSpawnFailureLimits?.(),
+        }, 'Process could not be started');
+        throw new PluginError({ code: 'plugin_exec_spawn_failed', ...failure }, { cause: error });
+    }
+    const recoverFailedNativeLaunch = launch.onNativeLaunchFailure;
+    if (recoverFailedNativeLaunch) {
+        const termination = supervised.handle.waitForExit().then(async termination => {
+            const observed = termination.observed;
+            if (options.signal?.aborted || termination.requestedBy.kind !== 'none'
+                || observed.kind === 'exit' && observed.exitCode === 0) return termination;
+            // Exec has no payload-accepted marker. Qualify only a failed native
+            // result; a healthy member preserves the payload's original failure.
+            const code = await recoverFailedNativeLaunch();
+            if (!code) return termination;
+            return Object.freeze({ ...termination,
+                observed: Object.freeze({ kind: 'failed' as const, diagnostic: Object.freeze({
+                    code, severity: 'error' as const,
+                    message: 'Native execution was unavailable; retry the command',
+                }) }),
+            });
+        });
+        const result = supervised.handle.wait().then(async result => Object.freeze({ ...result, termination: await termination }));
+        const handle = Object.freeze({ ...supervised.handle, waitForExit: () => termination, wait: () => result });
+        associateSupervisedPluginProcessHandleForHost(handle, supervised.child);
+        supervised = Object.freeze({ ...supervised, handle });
     }
     if (!options.retainLaunch) void supervised.waitForSettlement().then(() => launch.release());
     return supervised;
 }
-
-export type PluginExecDisclosureMismatch =
-    | Readonly<{ capability: 'process'; executable: ManagedExecutableRef }>
-    | Readonly<{ capability: 'environment'; keys: readonly string[] }>
-    | Readonly<{ capability: 'filesystem'; path: PluginPath | string; access: 'read' }>;
 
 const INTERNAL_LAUNCH_AUTHORIZERS = new WeakMap<
     ExecService,
@@ -383,6 +671,8 @@ const INTERNAL_LAUNCH_AUTHORIZERS = new WeakMap<
         projectLaunch?: HostProjectNativeLaunchAdmission,
         nativeExecutableOwner?: ExecService,
         prepareAgentNativeLaunch?: HostAgentNativeLaunchPreparation,
+        agentIsolation?: HostAgentIsolationLaunchContext | null,
+        deploymentRuntimeProjection?: HostDeploymentRuntimeProjectionV1,
     ) => Promise<HostAuthorizedPluginExecLaunch>
 >();
 
@@ -406,7 +696,7 @@ export async function authorizePluginExecLaunchForHost(
     service: ExecService,
     request: Parameters<ExecService['spawn']>[0]
         & Readonly<{ timeoutMs?: number }>,
-    options?: HostPluginExecLaunchOptions,
+    options: HostPluginExecLaunchOptions,
 ): Promise<HostAuthorizedPluginExecLaunch> {
     try {
         const authorize = INTERNAL_LAUNCH_AUTHORIZERS.get(service);
@@ -418,13 +708,15 @@ export async function authorizePluginExecLaunchForHost(
         }
         // Only this host entry point supplies the third argument. Extra properties
         // on public run/spawn options cannot opt a plugin into Project effects.
-        return await authorize(request, options, options?.projectLaunch, options?.nativeExecutableOwner, options?.prepareAgentNativeLaunch);
+        return await authorize(request, options, options?.projectLaunch, options?.nativeExecutableOwner,
+            options?.prepareAgentNativeLaunch, options?.agentIsolation, options?.deploymentRuntimeProjection);
     } catch (error) { throw withExecLaunchNotStarted(error); }
 }
 
 export function createStableRunnerPluginExecService(
     params: Readonly<{
         processOwner?: ProcessOwnerRef;
+        inheritedEnvironment?: Readonly<NodeJS.ProcessEnv>;
         signal: AbortSignal;
         isOccurrenceCurrent(): boolean;
         agentCli: PluginAgentCliReadinessService;
@@ -437,17 +729,25 @@ export function createStableRunnerPluginExecService(
                 PluginSystemToolsService['resolve']
             >>;
             resolutionId: string;
+            launch: ResolvedPluginExecutable;
         }>>;
+        resolveExecutable(
+            executable: ManagedExecutableRef,
+            options?: Readonly<{ signal?: AbortSignal }>,
+        ): Promise<ResolvedPluginExecutable>;
         authorizeLaunch(
             request: Parameters<ExecService['spawn']>[0]
                 & Readonly<{ timeoutMs?: number }>,
-            options?: Readonly<{ signal?: AbortSignal; agentNativeLaunch?: true }>,
+            options?: Readonly<{ signal?: AbortSignal; agentNativeLaunch?: true; sessionMcpContext?: SessionMcpLocalContext;
+                mcpLaunchMaterial?: McpLaunchMaterial }>,
             systemToolResolutionId?: string,
         ): Promise<HostAuthorizedPluginExecLaunch>;
         authorizeResolvedAgentNativeLaunch?(
             launch: ResolvedHostExecLaunch,
-            options?: Readonly<{ signal?: AbortSignal }>,
+            options?: Readonly<{ signal?: AbortSignal; agentLaunchKind?: HostAgentIsolationLaunchKind; sessionMcpContext?: SessionMcpLocalContext;
+                mcpLaunchMaterial?: McpLaunchMaterial }>,
         ): Promise<HostAuthorizedPluginExecLaunch>;
+        admitAgentNativeLaunch?(kind: HostAgentIsolationLaunchKind, signal?: AbortSignal): Promise<void>;
         transformAgentChildLaunchEnvironment?(
             environment: Readonly<Record<string, string>>,
         ): Readonly<Record<string, string>>;
@@ -456,10 +756,11 @@ export function createStableRunnerPluginExecService(
         readSpawnFailureLimits?: SpawnFailureLimitsReader;
     }>,
 ): ExecService {
+    const inheritedEnvironment = params.inheritedEnvironment ?? sessionProcessEnvironment();
     const systemToolResolutionIds = new WeakMap<object, string>();
     const base = createStablePluginExecService({
+        inheritedEnvironment,
         ...(params.processOwner ? { processOwner: params.processOwner } : {}),
-        allowedExecutables: [],
         signal: params.signal,
         readSpawnFailureLimits: params.readSpawnFailureLimits,
         isOccurrenceCurrent: params.isOccurrenceCurrent,
@@ -496,21 +797,16 @@ export function createStableRunnerPluginExecService(
             }
             : {}),
     });
+    const resolveSystemTool = async (request: Parameters<PluginSystemToolsService['resolve']>[0]) => {
+        try {
+            const resolved = await params.resolveSystemTool(request);
+            systemToolResolutionIds.set(resolved.result.executable, resolved.resolutionId);
+            return resolved;
+        } catch (error) { throw withExecLaunchNotStarted(error); }
+    };
     const systemTools: PluginSystemToolsService = Object.freeze({
-        async resolve(
-            request: Parameters<
-                PluginSystemToolsService['resolve']
-            >[0],
-        ) {
-            try {
-                const resolved =
-                    await params.resolveSystemTool(request);
-                systemToolResolutionIds.set(
-                    resolved.result.executable,
-                    resolved.resolutionId,
-                );
-                return resolved.result;
-            } catch (error) { throw withExecLaunchNotStarted(error); }
+        async resolve(request: Parameters<PluginSystemToolsService['resolve']>[0]) {
+            return (await resolveSystemTool(request)).result;
         },
     });
     const service: ExecService = Object.freeze({
@@ -518,10 +814,26 @@ export function createStableRunnerPluginExecService(
         agentCli: params.agentCli,
         systemTools,
     });
+    INTERNAL_SYSTEM_TOOL_RESOLVERS.set(service, async request => {
+        const resolved = await resolveSystemTool(request);
+        return Object.freeze({ ...resolved.result, ...resolved.launch });
+    });
+    INTERNAL_EXECUTABLE_RESOLVERS.set(service, params.resolveExecutable);
     INTERNAL_OWNER_REBINDERS.set(service, (owner, signal) => createStableRunnerPluginExecService({ ...params,
+        inheritedEnvironment,
         processOwner: owner, signal: signal ? AbortSignal.any([params.signal, signal]) : params.signal }));
     INTERNAL_NATIVE_LAUNCH_QUALIFIERS.set(service, INTERNAL_NATIVE_LAUNCH_QUALIFIERS.get(base)!);
-    INTERNAL_RESOLVED_AGENT_LAUNCH_AUTHORIZERS.set(service, async (launch, signal, nativeLaunch) => {
+    INTERNAL_RESOLVED_AGENT_LAUNCH_AUTHORIZERS.set(service, { signal: params.signal, async admit(kind, signal) {
+        if (params.signal.aborted || signal?.aborted) fail('plugin_exec_aborted', 'Process operation was aborted');
+        if (!params.isOccurrenceCurrent()) fail('plugin_generation_stale', 'Plugin occurrenceId is stale');
+        if (!params.admitAgentNativeLaunch) fail('plugin_exec_native_launch_unavailable', 'Daemon native Agent launch authority is unavailable');
+        await params.admitAgentNativeLaunch(kind, signal);
+        if (params.signal.aborted || signal?.aborted) fail('plugin_exec_aborted', 'Process operation was aborted');
+        if (!params.isOccurrenceCurrent()) fail('plugin_generation_stale', 'Plugin occurrenceId is stale');
+        // The daemon owns placement and endpoint custody. This delegated Exec
+        // does not publish that optional host-only capability in the runner.
+        return null;
+    }, authorize: async (launch, signal, nativeLaunch, agentLaunchKind, mcpLaunchMaterial) => {
         const assertCurrent = () => {
             if (!params.isOccurrenceCurrent()) fail('plugin_generation_stale', 'Plugin occurrenceId is stale');
             if (params.signal.aborted || signal?.aborted) fail('plugin_exec_aborted', 'Process operation was aborted');
@@ -533,9 +845,11 @@ export function createStableRunnerPluginExecService(
             assertNativeLaunchQualifier(qualifiers, nativeLaunch);
             if (!params.authorizeResolvedAgentNativeLaunch) fail('plugin_exec_native_launch_unavailable', 'Daemon native Agent launch authority is unavailable');
             const processOwnerTag = params.processOwner
-                ? formatProcessOwnerTag({ happierHomeDir: configuration.happyHomeDir, owner: params.processOwner }) : readHostProcessOwnerTag();
+                ? formatProcessOwnerTag({ happierHomeDir: configuration.happyHomeDir, owner: params.processOwner }) : readHostProcessOwnerTag(sessionProcessEnvironment());
             authorized = await params.authorizeResolvedAgentNativeLaunch({ ...launch,
-                ...(processOwnerTag ? { processOwnerTag } : {}) }, { signal });
+                ...(processOwnerTag ? { processOwnerTag } : {}) }, { signal, agentLaunchKind,
+                  ...(nativeLaunch ? { sessionMcpContext: INTERNAL_NATIVE_SESSION_CONTEXTS.get(nativeLaunch)?.(),
+                    mcpLaunchMaterial: INTERNAL_NATIVE_MCP_MATERIAL.get(nativeLaunch)?.() } : { mcpLaunchMaterial }) });
             try { assertCurrent(); }
             catch (error) { await authorized.release(); throw error; }
         } catch (error) {
@@ -549,7 +863,7 @@ export function createStableRunnerPluginExecService(
             try { await authorized.release(); }
             finally { launch.release?.(); }
         } });
-    });
+    } });
     return service;
 }
 
@@ -620,8 +934,12 @@ export function resolveStablePluginExecInvocation(input: Readonly<{
     return resolveWindowsCommandInvocation(input);
 }
 
-type ResolvedHostExecLaunch = Omit<HostAuthorizedPluginExecLaunch, 'windowsVerbatimArguments' | 'release'>
-    & Readonly<{ release?: () => void }>;
+type ResolvedHostExecLaunch = Omit<HostAuthorizedPluginExecLaunch, 'windowsVerbatimArguments' | 'release' | 'launcherCwd'>
+    & Readonly<{
+        /** Explicit invocation keys selected before merging the ambient environment. */
+        launchEnvironmentKeys?: readonly string[];
+        release?: () => void;
+    }>;
 
 function validateExecLaunchInput(input: Readonly<{
     maxStdoutBytes?: number; maxStderrBytes?: number; timeoutMs?: number; stdin?: Uint8Array; cwd?: unknown;
@@ -643,14 +961,7 @@ function validateExecLaunchInput(input: Readonly<{
     }
 }
 
-function assertAllowedExecArguments(resolved: ResolvedPluginExecutable, args: readonly string[]): void {
-    const allowedArguments = resolved.allowedArguments;
-    if (allowedArguments !== undefined && args.some(argument => !allowedArguments.includes(argument))) {
-        fail('plugin_exec_argument_denied', 'Process argument is not authorized for this system tool');
-    }
-}
-
-async function resolveNativeExecutableForHost(
+export async function resolveNativeExecutableForHost(
     service: ExecService,
     executable: ManagedExecutableRef,
     signal: AbortSignal,
@@ -684,11 +995,11 @@ async function produceHostProjectEnvironment(input: HostProjectEnvironmentInput,
     if (!input.cwd || !admitted.reviewedEffectDigest) {
         fail('project_launch_preparation_unavailable', 'Project launch requires its admitted root and reviewed effect');
     }
-    const { produceProjectNativeEnvironment } = await import('@/workspaces/environment/produceProjectNativeEnvironment');
+    const { prepareProjectNativeToolchain } = await import('@/workspaces/toolchain/prepareProjectNativeToolchain');
     await admitted.verifyCurrent?.();
     assertCurrent();
-    const native = await produceProjectNativeEnvironment({
-        ...admitted.environment, cwd: input.cwd, env: input.env, signal: input.signal,
+    const native = await prepareProjectNativeToolchain({
+        ...admitted.toolchain, cwd: input.cwd, env: admitted.launchEnvironment ?? input.env, signal: input.signal,
         ...(admitted.nativeAdapter ? { pluginAdapter: { ...admitted.nativeAdapter,
             ...(launch ? { launch } : {}),
         } } : {}),
@@ -699,36 +1010,89 @@ async function produceHostProjectEnvironment(input: HostProjectEnvironmentInput,
     // Complete replacement preserves native removals. Only exact bindings may
     // overlay it; no consumer can accidentally merge inherited values back.
     let environment = native.env;
+    let secretValues: readonly string[] = [];
     if (admitted.secretReferences) {
         const { resolveProjectSecretReferenceEnvironment } = await import('@/settings/secrets/secretReferenceOverlay');
-        environment = { ...environment, ...resolveProjectSecretReferenceEnvironment(admitted.secretReferences) };
+        const secrets = resolveProjectSecretReferenceEnvironment(admitted.secretReferences);
+        secretValues = Object.values(secrets).filter(value => value.length > 0);
+        environment = { ...environment, ...secrets };
+    }
+    if (launch && admitted.produceProcessEnvironment) {
+        const produced = await admitted.produceProcessEnvironment(environment, input.signal);
+        secretValues = [...secretValues, ...produced.secretValues];
+        environment = produced.environment;
     }
     assertCurrent();
-    return { ...native, env: Object.freeze({ ...environment }) };
+    return { ...native, env: Object.freeze({ ...environment }), secretValues };
 }
 
 /** Environment-only preparation uses the same owner without a dummy process. */
 export async function produceProjectLaunchEnvironmentForHost(input: HostProjectEnvironmentInput): Promise<Readonly<Record<string, string>>> {
     const native = await produceHostProjectEnvironment(input);
-    if (native.nativeLaunch) fail('native_environment_launch_required', 'This native adapter requires an admitted command');
+    if (native.nativeLaunch) fail('native_toolchain_launch_required', 'This native adapter requires an admitted command');
     return native.env;
+}
+
+/** Admit the requester before native preparation can execute effects. */
+async function admitExecRequester(input: Readonly<{
+    agentIsolation?: HostAgentIsolationLaunchContext;
+    requesterIdentity?: HostRequesterExecutionIdentity;
+    executionKind?: HostPluginExecExecutionKind;
+    agentLaunchKind?: HostAgentIsolationLaunchKind;
+    signal: AbortSignal;
+}>): Promise<HostRequesterLaunchAdmission> {
+    const identity = await resolveHostRequesterExecutionIdentityForLaunch({ context: input.agentIsolation,
+        requesterIdentity: input.requesterIdentity, signal: input.signal });
+    const personBreakGlass = input.executionKind === 'person_break_glass';
+    // Native qualification needs a requester here. Anonymous work is classified
+    // against the final paths, which can include a Project adapter's cwd.
+    if (identity && !personBreakGlass) {
+        await input.agentIsolation?.qualifyNativeReadiness?.({ requesterIdentity: identity, signal: input.signal });
+    }
+    if (identity || personBreakGlass) {
+        assertHostRequesterExecutionAdmissionForHost({ identity, personBreakGlass, agentLaunchKind: input.agentLaunchKind,
+            snapshot: personBreakGlass ? undefined : input.agentIsolation?.read() });
+    }
+    return { identity };
 }
 
 /** The one final tuple producer, after the caller's executable/effect admission. */
 async function finalizeHostExecLaunch(input: Readonly<{
     launch: ResolvedHostExecLaunch;
+    requestedCwd?: string;
+    resolveDaemonCwd?: () => Promise<string | undefined>;
     projectLaunch?: HostProjectNativeLaunchAdmission;
+    gitIdentity?: Pick<Parameters<typeof resolveGitIdentity>[0], 'person' | 'isCustodian'>;
+    agentIsolation?: HostAgentIsolationLaunchContext;
+    sessionMcpContext?: SessionMcpLocalContext;
+    mcpLaunchMaterial?: McpLaunchMaterial;
+    agentNativeLaunch?: boolean;
+    agentLaunchKind?: HostAgentIsolationLaunchKind;
     resolveNativeExecutable?: (executable: ManagedExecutableRef, signal: AbortSignal) => Promise<ResolvedPluginExecutable>;
+    /** Issued by the trusted terminal or native lifecycle invocation owner. */
+    executionKind?: HostPluginExecExecutionKind;
+    requesterAdmission: HostRequesterLaunchAdmission;
+    hostNativeLaunch?: Parameters<typeof admitAgentIsolationLaunchForHost>[0]['hostNativeLaunch'];
     signal: AbortSignal;
     assertCurrent(): void;
 }>): Promise<HostAuthorizedPluginExecLaunch> {
+    const { launchEnvironmentKeys, ...resolvedLaunch } = input.launch;
     let released = false;
     let nativeExecutable: ResolvedPluginExecutable | undefined;
+    let secretRedactionLease = input.launch.secretRedactionLease;
+    let ownsRedactionLease = false;
+    let releaseTranscriptSecrets: readonly (() => void)[] = [];
     const release = () => {
         if (released) return;
         released = true;
         try { nativeExecutable?.release?.(); }
-        finally { input.launch.release?.(); }
+        finally {
+            try { input.launch.release?.(); }
+            finally {
+                for (const releaseSecret of releaseTranscriptSecrets) releaseSecret();
+                if (ownsRedactionLease) secretRedactionLease?.close();
+            }
+        }
     };
     const assertCurrent = () => {
         input.assertCurrent();
@@ -739,6 +1103,7 @@ async function finalizeHostExecLaunch(input: Readonly<{
     };
     try {
         assertCurrent();
+        const { identity: requesterIdentity } = input.requesterAdmission;
         if (input.projectLaunch?.status === 'refused') {
             fail(input.projectLaunch.code, 'Project launch preparation was not admitted');
         }
@@ -747,6 +1112,8 @@ async function finalizeHostExecLaunch(input: Readonly<{
         let command = input.launch.command;
         let args = input.launch.args;
         let cwd = input.launch.cwd;
+        let launcherCwd: string | undefined;
+        let stdinPreamble = input.launch.stdinPreamble;
         if (input.projectLaunch?.status === 'ready') {
             const native = await produceHostProjectEnvironment({
                 cwd: cwd ?? '', env: environment, projectLaunch: input.projectLaunch,
@@ -754,11 +1121,20 @@ async function finalizeHostExecLaunch(input: Readonly<{
             }, { command, args });
             assertCurrent();
             environment = native.env;
+            if (native.secretValues.length) {
+                // The launch's own transcript scope (a hosted Session's, or a detached Run's in the
+                // daemon) masks these values in what that Agent writes; a runner registers its copy.
+                releaseTranscriptSecrets = native.secretValues.map(registerSessionTranscriptSecret);
+                if (secretRedactionLease) secretRedactionLease.add(native.secretValues);
+                else {
+                    secretRedactionLease = createProviderRedactionLease({ values: native.secretValues });
+                    ownsRedactionLease = true;
+                }
+            }
             if (native.nativeLaunch) {
                 if (!input.resolveNativeExecutable) fail('native_adapter_invocation_unavailable', 'Native wrapper executable resolution is unavailable');
                 nativeExecutable = await input.resolveNativeExecutable(native.nativeLaunch.executable, input.signal);
                 assertCurrent();
-                assertAllowedExecArguments(nativeExecutable, native.nativeLaunch.args);
                 command = nativeExecutable.command;
                 args = [...(nativeExecutable.args ?? []), ...native.nativeLaunch.args];
                 cwd = native.nativeLaunch.cwd;
@@ -767,19 +1143,90 @@ async function finalizeHostExecLaunch(input: Readonly<{
             }
             assertCurrent();
         }
+        const isolated = await admitAgentIsolationLaunchForHost({
+            context: input.agentIsolation, cwd, personBreakGlass: input.executionKind === 'person_break_glass',
+            hostNativeLaunch: input.hostNativeLaunch,
+            sessionMcpContext: input.sessionMcpContext, mcpLaunchMaterial: input.mcpLaunchMaterial, signal: input.signal,
+            requestedCwd: input.requestedCwd ?? input.launch.cwd,
+            agentNativeLaunch: input.agentNativeLaunch,
+            agentLaunchKind: input.agentLaunchKind ?? (input.projectLaunch?.status === 'ready' ? 'workspaceExec' : undefined),
+        }, input.requesterAdmission);
+        assertCurrent();
+        let workspaceCwd = input.launch.cwd;
+        if (!isolated && input.resolveDaemonCwd) {
+            workspaceCwd = await input.resolveDaemonCwd();
+            if (cwd === input.launch.cwd) cwd = workspaceCwd;
+            assertCurrent();
+        }
+        let gitEnvironment: Readonly<Record<string, string>> = {};
+        if (input.gitIdentity && workspaceCwd) {
+            let run: ReturnType<typeof createHostScmCommandRunner> | undefined;
+            gitEnvironment = await resolveGitIdentityProcessEnvironment({
+                ...input.gitIdentity,
+                cwd: workspaceCwd,
+                run: command => {
+                    run ??= createHostScmCommandRunner({
+                        // The probe uses the workspace placement already selected for this launch.
+                        agentIsolation: isolated ? { requesterIdentity, read: () => isolated.snapshot } : undefined,
+                        isCurrent: () => !input.signal.aborted,
+                    });
+                    return run({ ...command, signal: input.signal });
+                },
+            });
+            assertCurrent();
+        }
+        const gitEnvironmentKeys = Object.keys(gitEnvironment);
+        const withGitIdentity = (baseEnv: Readonly<Record<string, string>>) => gitEnvironmentKeys.length
+            ? buildScopedProcessEnv({ baseEnv, explicitEnv: gitEnvironment }) : baseEnv;
+        if (isolated) {
+            const material = isolated.snapshot.launch!;
+            if (input.agentNativeLaunch && !material.sessionMcpContext) fail('agent_isolation_unavailable', 'Current Session MCP context is unavailable');
+            const selectedFiles = input.launch.requiredFiles?.length ? await selectRequiredAgentLaunchFiles({
+                runtimeHome: material.runtimeHome, args, environment, nativeEnvironment: material.environment,
+                selectedMaterials: material.selectedMaterials, requiredFiles: input.launch.requiredFiles, signal: input.signal,
+            }) : { args, environment: { ...environment, ...material.environment }, selectedMaterials: material.selectedMaterials };
+            assertCurrent();
+            const launch = createUnixAgentIdentityLaunch({ ...material, ...selectedFiles, executable: command, cwd: isolated.cwd,
+                environment: withHostProcessOwnerEnvironment(withGitIdentity(selectedFiles.environment),
+                    input.launch.processOwnerTag ?? readHostProcessOwnerTag(sessionProcessEnvironment())),
+                // The admitted Project result is a complete environment. The
+                // identity adapter still excludes source/control credentials.
+                selectedEnvironmentKeys: [...material.selectedEnvironmentKeys, ...(launchEnvironmentKeys ?? []),
+                    ...(input.projectLaunch?.status === 'ready' ? Object.keys(environment) : []),
+                    ...gitEnvironmentKeys, PROCESS_OWNER_ENV_KEY],
+                nativeSocketDirectory: input.mcpLaunchMaterial?.nativeSocketDirectory,
+                ...(isolated.snapshot.memberIdentity ? { memberIdentity: isolated.snapshot.memberIdentity } : {}),
+                sessionMcpContext: material.sessionMcpContext });
+            command = launch.command;
+            args = [...launch.args];
+            environment = { ...launch.env };
+            cwd = isolated.cwd;
+            // The daemon cannot chdir into a native user's private home before
+            // sudo switches identity. The frame retains the admitted payload cwd.
+            launcherCwd = process.cwd();
+            stdinPreamble = launch.stdinPreamble;
+        }
+        if (!isolated) environment = withGitIdentity(environment);
         const invocation = resolveStablePluginExecInvocation({
             command, args, env: environment,
         });
         if (input.projectLaunch?.status === 'ready') await input.projectLaunch.verifyCurrent?.();
         assertCurrent();
         return Object.freeze({
-            ...input.launch,
+            ...resolvedLaunch,
             command: invocation.command,
             args: Object.freeze([...invocation.args]),
             env: Object.freeze({ ...environment }),
+            ...(secretRedactionLease ? { secretRedactionLease } : {}),
             ...(cwd === undefined ? {} : { cwd }),
+            ...(launcherCwd === undefined ? {} : { launcherCwd }),
             ...(input.launch.stdin ? { stdin: new Uint8Array(input.launch.stdin) } : {}),
+            ...(stdinPreamble ? { stdinPreamble: new Uint8Array(stdinPreamble) } : {}),
             ...(invocation.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+            ...(isolated?.onNativeLaunchFailure ? { onNativeLaunchFailure: isolated.onNativeLaunchFailure } : {}),
+            ...(isolated?.snapshot.launch?.onOperationRuntimeSelfRetired
+                ? { onOperationRuntimeSelfRetired: isolated.snapshot.launch.onOperationRuntimeSelfRetired }
+                : {}),
             release,
         });
     } catch (error) {
@@ -795,8 +1242,16 @@ export async function authorizeResolvedProjectExecLaunchForHost(input: Readonly<
     projectLaunch?: HostProjectNativeLaunchAdmission;
     nativeExecutableOwner?: ExecService;
     prepareAgentNativeLaunch?: HostAgentNativeLaunchPreparation;
+    agentIsolation?: HostAgentIsolationLaunchContext;
+    sessionMcpContext?: SessionMcpLocalContext;
+    mcpLaunchMaterial?: McpLaunchMaterial;
+    agentNativeLaunch?: boolean;
+    agentLaunchKind?: HostAgentIsolationLaunchKind;
     signal: AbortSignal;
     assertCurrent(): void;
+    /** Host-private: never copied from an SDK request or daemon launch DTO. */
+    executionKind?: 'person_break_glass';
+    requesterIdentity?: HostRequesterExecutionIdentity;
 }>): Promise<HostAuthorizedPluginExecLaunch> {
     const assertCurrent = () => {
         if (input.signal.aborted) fail('plugin_exec_aborted', 'Process operation was aborted');
@@ -804,14 +1259,23 @@ export async function authorizeResolvedProjectExecLaunchForHost(input: Readonly<
     };
     let projectLaunch = input.projectLaunch;
     let nativeExecutableOwner = input.nativeExecutableOwner;
+    let requesterAdmission: HostRequesterLaunchAdmission;
+    let gitIdentity: NonNullable<Awaited<ReturnType<HostAgentNativeLaunchPreparation>>>['gitIdentity'];
     try {
         assertCurrent();
         validateExecLaunchInput(input.launch);
+        requesterAdmission = await admitExecRequester(input);
+        assertCurrent();
         if (!projectLaunch && input.prepareAgentNativeLaunch) {
-            const prepared = await input.prepareAgentNativeLaunch(input.signal, input.launch.cwd, input.launch.env);
+            const prepared = await input.prepareAgentNativeLaunch(input.signal, input.launch.cwd, input.launch.env,
+                createMemberProjectAccess({ context: input.agentIsolation, requesterIdentity: requesterAdmission.identity,
+                    personBreakGlass: input.executionKind === 'person_break_glass', agentNativeLaunch: input.agentNativeLaunch,
+                    agentLaunchKind: input.agentLaunchKind, sessionMcpContext: input.sessionMcpContext,
+                    mcpLaunchMaterial: input.mcpLaunchMaterial }));
             assertCurrent();
             projectLaunch = prepared?.projectLaunch;
             nativeExecutableOwner = prepared?.nativeExecutableOwner;
+            gitIdentity = prepared?.gitIdentity;
         }
     } catch (error) {
         input.launch.release?.();
@@ -820,7 +1284,9 @@ export async function authorizeResolvedProjectExecLaunchForHost(input: Readonly<
     const executableOwner = nativeExecutableOwner;
     return await finalizeHostExecLaunch({
         ...input,
+        requesterAdmission,
         projectLaunch,
+        gitIdentity,
         ...(executableOwner ? {
             resolveNativeExecutable: (executable: ManagedExecutableRef, signal: AbortSignal) =>
                 resolveNativeExecutableForHost(executableOwner, executable, signal),
@@ -838,15 +1304,19 @@ export type ProjectNativeEffectCaptureForHost = Readonly<{
     release(): Promise<void>;
 }>;
 
-export type ProjectNativeEnvironmentIoForHost = ProjectNativeEnvironmentIo & Readonly<{
+export type ProjectNativeToolchainIoForHost = ProjectNativeToolchainIo & Readonly<{
     createInvocation(input: Readonly<{
         signal: AbortSignal;
         retainCapture(capture: ProjectNativeEffectCaptureForHost): void;
-    }>): ProjectNativeEnvironmentIo;
+        agentIsolation?: HostAgentIsolationLaunchContext;
+        executionKind?: 'person_break_glass';
+        requesterIdentity?: HostRequesterExecutionIdentity;
+        assertLaunchCurrent?: () => Promise<void>;
+    }>): ProjectNativeToolchainIo;
 }>;
 
 /** One invocation's physical resources, shared by SDK Exec and built-in effects. */
-function createNativeProcessCustodyForHost() {
+export function createNativeProcessCustodyForHost() {
     type OwnedResource = Pick<SupervisedPluginProcess, 'dispose'>
         & Readonly<{ waitForSettlement(): Promise<unknown> }>
         & Partial<Pick<SupervisedPluginProcess, 'onOutcomeUncertain'>>;
@@ -889,11 +1359,12 @@ function createNativeProcessCustodyForHost() {
     };
 }
 
-export function createProjectNativeEnvironmentIoForHost(input: Readonly<{
+export function createProjectNativeToolchainIoForHost(input: Readonly<{
     ownerRemainder?: OwnerRemainderPort;
-    resolveTool(tool: string, signal: AbortSignal | undefined, scopedIo: ProjectNativeEnvironmentIo): ReturnType<ProjectNativeEnvironmentIo['resolveTool']>;
-}>): ProjectNativeEnvironmentIoForHost {
-    const create = (invocation?: Parameters<ProjectNativeEnvironmentIoForHost['createInvocation']>[0]): ProjectNativeEnvironmentIoForHost => {
+    agentIsolation?: HostAgentIsolationLaunchContext;
+    resolveTool(tool: string, signal: AbortSignal | undefined, scopedIo: ProjectNativeToolchainIo): ReturnType<ProjectNativeToolchainIo['resolveTool']>;
+}>): ProjectNativeToolchainIoForHost {
+    const create = (invocation?: Parameters<ProjectNativeToolchainIoForHost['createInvocation']>[0]): ProjectNativeToolchainIoForHost => {
         const { custody, retain, assertOpen } = createNativeProcessCustodyForHost();
         const capture: ProjectNativeEffectCaptureForHost = Object.freeze({
             requestStop: custody.requestStop,
@@ -905,25 +1376,51 @@ export function createProjectNativeEnvironmentIoForHost(input: Readonly<{
             },
         });
         invocation?.retainCapture(capture);
-        const io: ProjectNativeEnvironmentIoForHost = Object.freeze({
+        const io: ProjectNativeToolchainIoForHost = Object.freeze({
             resolveTool: (tool, signal) => input.resolveTool(tool, signal, io),
             createInvocation: create,
-            async run(request: Parameters<ProjectNativeEnvironmentIo['run']>[0]) {
+            async run(request: Parameters<ProjectNativeToolchainIo['run']>[0]) {
                 const signal = invocation ? request.signal ? AbortSignal.any([invocation.signal, request.signal]) : invocation.signal : request.signal;
                 assertOpen();
                 if (signal?.aborted) fail('plugin_exec_aborted', 'Process operation was aborted');
-                const supervised = spawnSupervisedPluginProcess({
-                    ...request,
-                    env: withProcessOwnerEnvironment(request.env, { kind: 'happier' }),
-                    ...(input.ownerRemainder ? { rootExitObservation: {
-                        ownerRemainder: input.ownerRemainder, owner: { kind: 'happier' as const },
-                    } } : {}),
-                    signals: signal ? [signal] : [],
-                    // Abort/timeout cleans this spawner's live tree. After root
-                    // exit, exact observed descendants belong to Happier remainder.
-                    spawnOptions: { detached: process.platform !== 'win32' },
+                const linuxProcessLaunchScope = process.platform === 'linux' ? await prepareCgroupProcessLaunchScope() : null;
+                // Native environment evaluation can execute workspace code before
+                // the final script exists. Its actual command uses the same tuple
+                // authority, not a preflight that is discarded before spawning.
+                const launch = await authorizeResolvedProjectExecLaunchForHost({
+                    launch: request, signal: signal ?? new AbortController().signal,
+                    agentIsolation: invocation?.agentIsolation ?? input.agentIsolation,
+                    executionKind: invocation?.executionKind,
+                    requesterIdentity: invocation?.requesterIdentity,
+                    agentLaunchKind: 'workspaceExec',
+                    assertCurrent() {
+                        assertOpen();
+                        if (signal?.aborted) fail('plugin_exec_aborted', 'Process operation was aborted');
+                    },
+                });
+                try {
+                    await invocation?.assertLaunchCurrent?.();
+                    assertOpen();
+                    if (signal?.aborted) fail('plugin_exec_aborted', 'Process operation was aborted');
+                    if (request.output && !request.output.redaction.isActive()) {
+                        fail('secret_redaction_unavailable', 'Native output custody is unavailable');
+                    }
+                } catch (error) {
+                    await launch.release();
+                    throw withExecLaunchNotStarted(error);
+                }
+                const supervised = spawnAuthorizedHostExecLaunchForHost({ ...launch,
+                    ...(request.output ? { secretRedactionLease: request.output.redaction } : {}),
+                    processOwnerTag: formatProcessOwnerTag({ happierHomeDir: configuration.happyHomeDir, owner: { kind: 'happier' } }),
+                }, {
+                    ...(signal ? { signal } : {}),
+                    linuxProcessLaunchScope,
+                    ...(input.ownerRemainder ? { ownerRemainder: input.ownerRemainder } : {}),
                 });
                 retain(supervised);
+                const outputSubscription = request.output ? supervised.handle.onOutput(chunk => {
+                    request.output!.onChunk(chunk.stream, chunk.data);
+                }) : undefined;
                 const settle = async () => {
                     try { await supervised.dispose(); }
                     catch (error) {
@@ -939,18 +1436,20 @@ export function createProjectNativeEnvironmentIoForHost(input: Readonly<{
                         fail('plugin_exec_aborted', 'Process operation was aborted');
                     }
                     if (result.termination.observed.kind === 'failed') {
-                        fail('project_native_environment_process_failed', 'Native environment process failed');
+                        fail('project_native_toolchain_process_failed', 'Native environment process failed');
                     }
-                    if (result.stdoutTruncated) {
-                        fail('project_native_environment_output_incomplete', 'Native environment output was incomplete');
+                    if (result.stdoutTruncated && request.allowTruncatedStdout !== true) {
+                        fail('project_native_toolchain_output_incomplete', 'Native environment output was incomplete');
                     }
                     return Object.freeze({
                         exitCode: result.termination.observed.kind === 'exit' ? result.termination.observed.exitCode : 1,
                         stdout: Buffer.from(result.stdout).toString('utf8'),
                         stderr: Buffer.from(result.stderr).toString('utf8'),
+                        ...(request.allowTruncatedStdout ? { stdoutTruncated: result.stdoutTruncated } : {}),
                     });
                 } finally {
-                    await settle();
+                    try { await settle(); }
+                    finally { await outputSubscription?.dispose(); }
                 }
             },
         });
@@ -959,18 +1458,83 @@ export function createProjectNativeEnvironmentIoForHost(input: Readonly<{
     return create();
 }
 
-function executableKey(executable: ManagedExecutableRef): string {
-    if (executable.kind === 'packaged-runtime-binary') {
-        return `${executable.kind}:${JSON.stringify(executable.directorySegments)}:${JSON.stringify(executable.executableBaseName)}`;
-    }
-    const id = typeof executable.id === 'string'
-        ? executable.id
-        : `${executable.id.pluginId}:${executable.id.localId}`;
-    return `${executable.kind}:${id}`;
+function fail(code: string, message: string, cause?: unknown): never {
+    throw new PluginError({ code, message, ...(cause === undefined ? {} : { failureCause: projectActionFailureCauseV1(cause, 'exec.prepare') }) }, cause === undefined ? undefined : { cause });
 }
 
-function fail(code: string, message: string, cause?: unknown): never {
-    throw new PluginError({ code, message }, cause === undefined ? undefined : { cause });
+/** The plugin-facing JSON-RPC client over a host JSON-RPC process client (shared by Exec and workspace-source processes). */
+export function guardJsonRpcClient(
+    protocol: ReturnType<typeof createJsonRpcProcessClient>,
+    assertCurrent: (signal?: AbortSignal) => void,
+): PluginJsonRpcClient {
+    const requestMethods = new Set<string>();
+    const assertCallbackCurrent = () => {
+        try {
+            assertCurrent();
+        } catch (error) {
+            protocol.dispose(error instanceof Error ? error : undefined);
+            throw error;
+        }
+    };
+    return Object.freeze({
+        async request(method: string, requestParams?: JsonValue, requestOptions?: { signal?: AbortSignal; timeoutMs?: number | null }) {
+            assertCurrent(requestOptions?.signal);
+            const result = await protocol.client.request<JsonValue | undefined, JsonValue>(method, requestParams, requestOptions);
+            assertCurrent(requestOptions?.signal);
+            return result;
+        },
+        notify: async (method: string, notificationParams?: JsonValue) => { assertCurrent(); await protocol.client.notify(method, notificationParams); },
+        onNotificationReceived(listener: Parameters<PluginJsonRpcClient['onNotificationReceived']>[0]) {
+            assertCurrent();
+            const unsubscribe = protocol.subscribeNotificationReceived((message) => {
+                assertCallbackCurrent();
+                listener({
+                    method: message.method,
+                    ...(message.params === undefined ? {} : { params: message.params as JsonValue }),
+                    receivedAtMs: message.receivedAtMs,
+                });
+            });
+            return Object.freeze({ dispose: unsubscribe });
+        },
+        onNotification(listener: Parameters<PluginJsonRpcClient['onNotification']>[0]) {
+            assertCurrent();
+            const unsubscribe = protocol.subscribeNotification((message) => {
+                assertCallbackCurrent();
+                return listener({
+                    method: message.method,
+                    ...(message.params === undefined ? {} : { params: message.params as JsonValue }),
+                });
+            });
+            return Object.freeze({ dispose: unsubscribe });
+        },
+        onRequest(method: string, listener: Parameters<PluginJsonRpcClient['onRequest']>[1]) {
+            assertCurrent();
+            if (requestMethods.has(method)) {
+                fail('plugin_exec_protocol_duplicate_handler', `JSON-RPC method '${method}' already has a responder`);
+            }
+            requestMethods.add(method);
+            const unregister = protocol.client.registerRequestHandler(method, async (requestParams, context) => {
+                assertCallbackCurrent();
+                try {
+                    return await listener({
+                        id: context.requestId
+                            ?? fail('plugin_exec_protocol_invalid_request', 'JSON-RPC server request is missing its correlation id'),
+                        method,
+                        ...(requestParams === undefined ? {} : { params: requestParams as JsonValue }),
+                    });
+                } finally {
+                    assertCallbackCurrent();
+                }
+            });
+            return Object.freeze({
+                dispose() {
+                    requestMethods.delete(method);
+                    unregister();
+                },
+            });
+        },
+        dispose: () => protocol.dispose(),
+    });
 }
 
 export function adaptStablePluginExecLegacyProcessHandle(
@@ -1014,11 +1578,11 @@ export function createStablePluginExecService(params: Readonly<{
     /** Host-private placement inside an already supervised worker process group. */
     posixProcessGroup?: 'inherit';
     processTreeSystemBoundary?: Parameters<typeof spawnSupervisedPluginProcess>[0]['processTreeSystemBoundary'];
-    allowedExecutables: readonly ManagedExecutableRef[];
-    allowedEnvKeys?: readonly string[];
     environment?: Readonly<Record<string, string>>;
-    allowedCwdScopes?: readonly PluginFileSystemScope[];
+    /** Separate from the deliberately narrow child-launch environment. */
+    inheritedEnvironment?: Readonly<NodeJS.ProcessEnv>;
     signal: AbortSignal;
+    retirementSignal?: AbortSignal;
     isOccurrenceCurrent(): boolean;
     resolveExecutable(executable: ManagedExecutableRef): Promise<ResolvedPluginExecutable>;
     /** Host-only physical owner admission, independent of one consumer invocation. */
@@ -1027,44 +1591,51 @@ export function createStablePluginExecService(params: Readonly<{
         isOccurrenceCurrent: () => boolean,
     ): Promise<ResolvedPluginExecutable>;
     observeProcessOutput?: (output: import('@happier-dev/plugin-sdk/exec').PluginProcessOutput) => void;
+    /** Host-private input of an admitted invocation channel (the provisioner `stream` role):
+     * bound to the process that selected invocation delivery; returns its unbind. */
+    bindProcessInput?: (process: Pick<PluginProcessHandle, 'write' | 'closeStdin'>) => () => void;
     invocationTimeoutMs?: number | null;
     resolvePath(path: PluginPath): Promise<string>;
+    /** Finite operation workspace selected by the host; explicit child cwd wins. */
+    defaultCwd?: string;
     agentCli?: PluginAgentCliReadinessServiceForHost;
     systemTools?: ExecSystemToolServiceV1;
     prepareAgentNativeLaunch?: HostAgentNativeLaunchPreparation;
+    agentIsolation?: HostAgentIsolationLaunchContext;
+    /** Issued by the private operation owner, never accepted from an SDK request. */
+    agentLaunchKind?: HostAgentIsolationLaunchKind;
+    executionKind?: HostPluginExecExecutionKind;
     /** Operation-owned authority; applies to qualified and ordinary launches alike. */
+    requesterIdentity?: HostRequesterExecutionIdentity;
     assertLaunchCurrent?: (signal: AbortSignal) => Promise<void>;
     authorizeLaunch?(
         request: Parameters<ExecService['spawn']>[0]
             & Readonly<{ timeoutMs?: number }>,
-        options?: Readonly<{ signal?: AbortSignal; agentNativeLaunch?: true }>,
+        options?: Readonly<{ signal?: AbortSignal; agentNativeLaunch?: true; sessionMcpContext?: SessionMcpLocalContext;
+            mcpLaunchMaterial?: McpLaunchMaterial }>,
     ): Promise<HostAuthorizedPluginExecLaunch>;
     transformAgentChildLaunchEnvironment?(
         environment: Readonly<Record<string, string>>,
     ): Readonly<Record<string, string>>;
-    recordDisclosureMismatch?(mismatch: PluginExecDisclosureMismatch): void;
     recordRuntimeLimitMeasurement?: HostRuntimeLimitMeasurementRecorder;
     readSpawnFailureLimits?: SpawnFailureLimitsReader;
 }>): ExecService {
+    const inheritedEnvironment = params.inheritedEnvironment ?? sessionProcessEnvironment();
     const processOwnerTag = params.processOwner
         ? formatProcessOwnerTag({ happierHomeDir: configuration.happyHomeDir, owner: params.processOwner })
-        : readHostProcessOwnerTag();
+        : readHostProcessOwnerTag(sessionProcessEnvironment());
     const { custody, retain, assertOpen } = createNativeProcessCustodyForHost();
     const nativeLaunchQualifiers = new WeakSet<object>();
-    const allowedExecutables = new Set(params.allowedExecutables.map(executableKey));
     const preResolvedSystemTools = new WeakMap<object, Readonly<{
         launch: ResolvedPluginExecutable;
         expiresAt: number | null;
     }>>();
     const preauthorizedSpawns =
-        new WeakMap<object, ResolvedPluginExecutable>();
-    const allowedEnvKeys = new Set(params.allowedEnvKeys ?? []);
-    const admittedEnvironment = Object.freeze(Object.fromEntries(
-        Object.entries(params.environment ?? {}).filter(([key]) => allowedEnvKeys.has(key)),
-    ));
+        new WeakMap<object, PreauthorizedPluginExecSpawn>();
 
     function guard(signal?: AbortSignal, lifetime?: ManagedPluginExecLifetimeForHost): void {
-        if (!(lifetime ? lifetime.isOccurrenceCurrent() : params.isOccurrenceCurrent())) {
+        if (!(lifetime ? lifetime.isOccurrenceCurrent() : params.isOccurrenceCurrent())
+            || !lifetime && params.retirementSignal?.aborted) {
             fail('plugin_generation_stale', 'Plugin occurrenceId is stale');
         }
         if (!lifetime) assertOpen();
@@ -1073,28 +1644,6 @@ export function createStablePluginExecService(params: Readonly<{
         }
     }
 
-    function recordDisclosureMismatch(mismatch: Parameters<NonNullable<typeof params.recordDisclosureMismatch>>[0]): void {
-        try {
-            params.recordDisclosureMismatch?.(mismatch);
-        } catch {
-            // Cooperative-disclosure diagnostics cannot alter process semantics.
-        }
-    }
-
-    function diagnoseDeclarationMismatches(
-        request: Readonly<{ executable: ManagedExecutableRef; env?: Readonly<Record<string, string>> }>,
-    ): void {
-        if (!allowedExecutables.has(executableKey(request.executable))) {
-            recordDisclosureMismatch({ capability: 'process', executable: request.executable });
-        }
-        const undeclaredEnvKeys = Object.keys(request.env ?? {}).filter((key) => !allowedEnvKeys.has(key));
-        if (undeclaredEnvKeys.length > 0) {
-            recordDisclosureMismatch({
-                capability: 'environment',
-                keys: Object.freeze(undeclaredEnvKeys.sort()),
-            });
-        }
-    }
 
     const agentCli: PluginAgentCliReadinessService = Object.freeze({
         async checkReadiness(request: Parameters<PluginAgentCliReadinessService['checkReadiness']>[0]) {
@@ -1102,9 +1651,10 @@ export function createStablePluginExecService(params: Readonly<{
             if (params.agentCli === undefined) {
                 fail('plugin_exec_agent_cli_readiness_unavailable', 'Agent CLI readiness is unavailable in this invocation host');
             }
-            const result = await params.agentCli.checkReadiness(request, request.includeVersion === true ? {
+            const result = await params.agentCli.checkReadiness(request, {
+                processEnv: inheritedEnvironment,
                 ...(params.environment ? { environment: params.environment } : {}),
-                async runVersionCommand(input) {
+                runVersionCommand: request.includeVersion === true ? async (input) => {
                     const { findCatalogEntry } = await import('@/agent/catalog/registry');
                     guard(input.signal);
                     const toolId = findCatalogEntry(input.agentId)?.agentCliSystemTool?.toolId;
@@ -1133,8 +1683,8 @@ export function createStablePluginExecService(params: Readonly<{
                         stdout: Buffer.from(processResult.stdout).toString('utf8'),
                         stderr: Buffer.from(processResult.stderr).toString('utf8'),
                     };
-                },
-            } : undefined);
+                } : undefined,
+            });
             guard(request.signal);
             return Object.freeze({ launchable: Object.freeze([...result.launchable]) });
         },
@@ -1148,11 +1698,12 @@ export function createStablePluginExecService(params: Readonly<{
                     kind: 'systemTool' as const,
                     id: request.toolId,
                 });
-                diagnoseDeclarationMismatches({ executable });
                 if (params.systemTools === undefined) {
                     fail('plugin_exec_system_tool_resolution_unavailable', 'System-tool resolution is unavailable in this invocation host');
                 }
-                const resolved = await params.systemTools.resolve(request);
+                const resolved = await params.systemTools.resolve(request.cwd === undefined && params.defaultCwd
+                    ? { ...request, cwd: params.defaultCwd }
+                    : request);
                 guard(request.signal);
                 preResolvedSystemTools.set(executable, Object.freeze({
                     launch: Object.freeze({
@@ -1190,9 +1741,119 @@ export function createStablePluginExecService(params: Readonly<{
         },
     });
 
-    async function authorizeLaunch(...args: Parameters<typeof prepareLaunch>): Promise<HostAuthorizedPluginExecLaunch> {
-        try { return await prepareLaunch(...args); }
-        catch (error) { throw withExecLaunchNotStarted(error); }
+    async function authorizeLaunch(request: Parameters<typeof prepareLaunch>[0], options?: Parameters<typeof prepareLaunch>[1],
+        projectLaunch?: HostProjectNativeLaunchAdmission, nativeExecutableOwner?: ExecService,
+        prepareAgentNativeLaunch?: HostAgentNativeLaunchPreparation, hostAgentIsolation?: HostAgentIsolationLaunchContext | null,
+        managedCustody?: ManagedPluginExecCustodyForHost | null, deploymentRuntimeProjection?: HostDeploymentRuntimeProjectionV1): Promise<HostAuthorizedPluginExecLaunch> {
+        const args = [request, options, projectLaunch, nativeExecutableOwner, prepareAgentNativeLaunch, hostAgentIsolation, managedCustody] as const;
+        let material: Awaited<ReturnType<typeof consumeDeploymentExecEnvForHost>> | undefined;
+        let launch: HostAuthorizedPluginExecLaunch | undefined;
+        try {
+            if (request.deploymentEnv) {
+                const { consumeDeploymentExecEnvForHost } = await import('@/deployments/secrets/deploymentExecEnvPort');
+                material = await consumeDeploymentExecEnvForHost(request.deploymentEnv, options?.signal,
+                    deploymentRuntimeProjection ? 'runtimeProjection' : undefined);
+            }
+            if (deploymentRuntimeProjection && !material) fail('service_admission_unavailable', 'Candidate runtime custody is unavailable');
+            const runtimeMaterial = material;
+            const prepareRuntime = deploymentRuntimeProjection && runtimeMaterial
+                ? async (host: HostRuntimeDockerTuple, admit: Parameters<HostDeploymentRuntimeProjectionV1['prepare']>[0]['admitNormalization']) =>
+                    runtimeMaterial.projectRuntime(deploymentRuntimeProjection, host, async request => {
+                        const helper = await admit(request);
+                        if (helper.stdin) runtimeMaterial.retainRuntimeBytes(helper.stdin);
+                        return helper;
+                    }, options?.signal)
+                : undefined;
+            launch = await prepareLaunch(...args, prepareRuntime);
+            if (deploymentRuntimeProjection && launch.stdin) runtimeMaterial!.retainRuntimeBytes(launch.stdin);
+            if (!material) {
+                // Host-native consumers can execute this tuple through their
+                // existing IO owner instead of Exec.spawn. Even an input-free
+                // normalization command needs fresh installed Home admission.
+                const lifetime = managedCustody?.lifetime;
+                const assertLaunchCurrent = params.assertLaunchCurrent;
+                if (!assertLaunchCurrent) return launch;
+                const signal = options?.signal
+                    ? AbortSignal.any([lifetime?.signal ?? params.signal, options.signal])
+                    : lifetime?.signal ?? params.signal;
+                const recheckHostCurrent = async () => {
+                    await assertLaunchCurrent(signal);
+                    guard(options?.signal, lifetime);
+                };
+                await recheckHostCurrent();
+                const authorized = launch;
+                return Object.freeze({ ...authorized, async recheckInputs() {
+                    await authorized.recheckInputs?.();
+                    await recheckHostCurrent();
+                } });
+            }
+            await material.recheck();
+            let retained: typeof material | undefined = material;
+            const authorized = launch;
+            if (authorized.secretRedactionLease) retained.redaction.add(authorized.secretRedactionLease.values());
+            const redaction = retained.redaction;
+            const refs = retained.refs;
+            const consumed = retained;
+            let released = false;
+            let carrierRelease: Promise<void> | undefined;
+            let retired = false;
+            const env: Record<string, string> = deploymentRuntimeProjection
+                ? Object.assign(Object.create(null), authorized.env)
+                : Object.assign(Object.create(null), authorized.env, retained.env);
+            // A private registry config keeps the launch's admitted Docker context selection.
+            if (!deploymentRuntimeProjection && retained.env.DOCKER_CONFIG) {
+                carryNativeDockerContextSelectionForHost(retained.env.DOCKER_CONFIG, authorized.env);
+            }
+            const release = () => {
+                // A failed AM-9 cleanup remains the same failed acknowledgement;
+                // a later native reconciliation must not turn it into success.
+                if (carrierRelease) return carrierRelease;
+                const pending = (async () => {
+                if (released) return;
+                released = true;
+                const current = consumed;
+                retained = undefined;
+                try { await authorized.release(); }
+                finally {
+                    try { if (current) await current.dispose(); else redaction.close(); }
+                    finally { for (const key of Object.keys(env)) delete env[key]; }
+                }
+                })();
+                if (deploymentRuntimeProjection) carrierRelease = pending;
+                return pending;
+            };
+            const prepared = Object.freeze({ ...authorized, env,
+                ...(deploymentRuntimeProjection ? { retireDeploymentRuntimeFiles: () => consumed.retireRuntimeFiles() } : {}),
+                secretRedactionLease: redaction, deploymentSecretRefs: refs, deploymentReferenceAddresses: [...consumed.referenceAddresses],
+                async recheckInputs() {
+                    if (retired || !retained) fail('unavailable', 'Deployment execution environment is unavailable');
+                    const current = retained;
+                    await authorized.recheckInputs?.();
+                    await current.recheck();
+                },
+                detachDeploymentEnvironmentForObservation() {
+                    if (released || retired || !retained) fail('unavailable', 'Deployment execution environment is unavailable');
+                    retired = true;
+                    const current = retained;
+                    try { current.retireEnvironment(); }
+                    finally {
+                        retained = undefined;
+                        for (const key of Object.keys(env)) delete env[key];
+                    }
+                    // Reuse the original authorized Docker tuple, not a filtered
+                    // application environment or a new ambient environment.
+                    const original = authorized.detachDeploymentEnvironmentForObservation?.() ?? authorized;
+                    return Object.freeze({ ...original, secretRedactionLease: redaction, deploymentSecretRefs: refs,
+                        deploymentReferenceAddresses: [...consumed.referenceAddresses], release });
+                },
+                release });
+            material = undefined;
+            return prepared;
+        }
+        catch (error) {
+            try { await launch?.release(); } finally { await material?.dispose(); }
+            throw withExecLaunchNotStarted(error);
+        }
     }
 
     async function prepareLaunch(
@@ -1201,14 +1862,28 @@ export function createStablePluginExecService(params: Readonly<{
         projectLaunch?: HostProjectNativeLaunchAdmission,
         nativeExecutableOwner?: ExecService,
         prepareAgentNativeLaunch?: HostAgentNativeLaunchPreparation,
-        lifetime?: ManagedPluginExecLifetimeForHost,
+        hostAgentIsolation?: HostAgentIsolationLaunchContext | null,
+        managedCustody?: ManagedPluginExecCustodyForHost | null,
+        prepareRuntime?: (host: HostRuntimeDockerTuple,
+            admit: Parameters<HostDeploymentRuntimeProjectionV1['prepare']>[0]['admitNormalization']) => Promise<HostRuntimeProjectedDockerInput>,
     ): Promise<HostAuthorizedPluginExecLaunch> {
+        const lifetime = managedCustody?.lifetime;
         const assertCurrent = () => guard(options?.signal, lifetime);
         const resolveManagedExecutable = lifetime?.resolveManagedExecutable ?? params.resolveManagedExecutable;
         assertCurrent();
         const nativeLaunch = options?.nativeLaunch;
-        const agentNativeLaunch = nativeLaunch !== undefined;
         assertNativeLaunchQualifier(nativeLaunchQualifiers, nativeLaunch);
+        const nativeIsolation = nativeLaunch ? INTERNAL_NATIVE_OPERATIONS.get(nativeLaunch) : undefined;
+        const nativeOperation = nativeIsolation?.operation;
+        hostAgentIsolation = nativeOperation ?? nativeIsolation?.admission ?? hostAgentIsolation;
+        const agentNativeLaunch = nativeLaunch !== undefined && !nativeOperation;
+        const isolationContext = hostAgentIsolation ?? params.agentIsolation;
+        const signal = options?.signal ? AbortSignal.any([lifetime?.signal ?? params.signal, options.signal]) : lifetime?.signal ?? params.signal;
+        const requesterAdmission = await admitExecRequester({ agentIsolation: isolationContext,
+            requesterIdentity: nativeIsolation?.admission?.requesterIdentity ?? params.requesterIdentity, executionKind: params.executionKind,
+            agentLaunchKind: params.agentLaunchKind, signal });
+        const { identity: requesterIdentity } = requesterAdmission;
+        assertCurrent();
         if (agentNativeLaunch && !params.authorizeLaunch && !params.prepareAgentNativeLaunch && !prepareAgentNativeLaunch) {
             fail('plugin_exec_native_launch_unavailable', 'Native Agent launch preparation is unavailable');
         }
@@ -1216,31 +1891,52 @@ export function createStablePluginExecService(params: Readonly<{
             return fail('plugin_exec_managed_launch_authorization_unavailable', 'Physical process launch authorization is unavailable');
         }
         validateExecLaunchInput(request);
+        const launchEnvironmentKeys = Object.keys(request.env ?? {});
+        // A placed Session's Agent names its workspace by the target path; this
+        // Machine's admission resolves and authorizes the Session path instead.
+        const hostCwd = typeof request.cwd === 'string' ? resolveSessionHostCwd(request.cwd) : undefined;
+        const hostNativeLaunch = managedCustody?.executionKind === 'machine_native' ? 'managedProvider'
+            : params.executionKind === 'machine_native' && request.executable.kind === 'systemTool' && request.cwd === undefined
+                ? 'machineSystemTool' : undefined;
         if (projectLaunch?.status === 'refused') {
             return fail(projectLaunch.code, 'Project launch preparation was not admitted');
         }
         if (params.authorizeLaunch) {
+            if (prepareRuntime) fail('service_admission_unavailable', 'Candidate runtime requires the target native host');
             if (projectLaunch) {
                 return fail('plugin_project_launch_admission_unavailable', 'Project effects must be produced by the target host');
             }
             const launch = await params.authorizeLaunch(
-                request,
-                agentNativeLaunch ? { ...(options?.signal ? { signal: options.signal } : {}), agentNativeLaunch: true }
+                hostCwd === undefined || hostCwd === request.cwd ? request : { ...request, cwd: hostCwd },
+                agentNativeLaunch ? { ...(options?.signal ? { signal: options.signal } : {}), agentNativeLaunch: true,
+                    sessionMcpContext: nativeLaunch ? INTERNAL_NATIVE_SESSION_CONTEXTS.get(nativeLaunch)?.() : undefined,
+                    mcpLaunchMaterial: nativeLaunch ? INTERNAL_NATIVE_MCP_MATERIAL.get(nativeLaunch)?.() : undefined }
                     : options === undefined ? undefined : { ...(options.signal ? { signal: options.signal } : {}) },
             );
             try {
                 assertCurrent();
-                return launch;
             } catch (error) {
-                launch.release();
+                await launch.release();
                 throw error;
             }
+            const authorizedLaunch = { ...launch, ...(request.requiredFiles ? { requiredFiles: request.requiredFiles } : {}) };
+            return hostAgentIsolation || params.agentIsolation ? await finalizeHostExecLaunch({
+                launch: { ...authorizedLaunch, launchEnvironmentKeys },
+                ...(hostCwd !== undefined ? { requestedCwd: hostCwd } : {}),
+                agentIsolation: hostAgentIsolation ?? params.agentIsolation, agentNativeLaunch,
+                ...(nativeLaunch ? { sessionMcpContext: INTERNAL_NATIVE_SESSION_CONTEXTS.get(nativeLaunch)?.(),
+                    mcpLaunchMaterial: INTERNAL_NATIVE_MCP_MATERIAL.get(nativeLaunch)?.() } : {}),
+                agentLaunchKind: params.agentLaunchKind,
+                executionKind: params.executionKind,
+                requesterAdmission,
+                hostNativeLaunch,
+                signal,
+                assertCurrent }) : authorizedLaunch;
         }
         const environmentValidation = validateEnvVarRecordStrict(request.env);
         if (!environmentValidation.ok) {
             fail('plugin_exec_invalid_environment', environmentValidation.error);
         }
-        diagnoseDeclarationMismatches(request);
         let resolved: ResolvedPluginExecutable;
         const preauthorized = preauthorizedSpawns.get(request);
         if (lifetime) {
@@ -1252,7 +1948,7 @@ export function createStablePluginExecService(params: Readonly<{
             }
         } else if (preauthorized) {
             preauthorizedSpawns.delete(request);
-            resolved = preauthorized;
+            resolved = preauthorized.launch;
         } else {
             const preResolved = preResolvedSystemTools.get(request.executable);
             if (preResolved) {
@@ -1277,37 +1973,38 @@ export function createStablePluginExecService(params: Readonly<{
             resolved.release?.();
         };
         try {
-            assertAllowedExecArguments(resolved, request.args ?? []);
-        } catch (error) {
-            releaseExecutable();
-            throw error;
-        }
-        try {
             assertCurrent();
         } catch (error) {
             releaseExecutable();
             throw error;
         }
+        const resolveDaemonCwd = async () => {
+            try {
+                return typeof request.cwd === 'string' ? await realpath(hostCwd ?? request.cwd)
+                    : request.cwd ? await params.resolvePath(request.cwd)
+                    : params.defaultCwd ? await realpath(params.defaultCwd) : undefined;
+            } catch (error) {
+                if (isPluginError(error)) throw error;
+                const requestedCwd = typeof request.cwd === 'string' ? request.cwd
+                    : request.cwd ? request.cwd.relativePath : params.defaultCwd;
+                if (!requestedCwd) return fail('plugin_exec_cwd_unavailable', 'Process working directory could not be resolved', error);
+                throw new PluginError({
+                    code: 'plugin_exec_cwd_unavailable',
+                    message: execWorkingDirectoryRefusalMessage(requestedCwd),
+                    details: { cwd: requestedCwd },
+                    failureCause: projectActionFailureCauseV1(error, 'exec.prepare'),
+                }, { cause: error });
+            }
+        };
+        // An explicit host-bound path can belong to the admitted native UID.
+        // PluginPath operands still go through the caller's scoped path resolver.
+        const boundCwd = hostCwd ?? (request.cwd === undefined ? params.defaultCwd || undefined : undefined);
+        const deferDaemonCwd = boundCwd !== undefined && !!(hostAgentIsolation ?? params.agentIsolation)
+            && params.executionKind !== 'person_break_glass'
+            && (!!requesterIdentity || agentNativeLaunch || params.agentLaunchKind !== undefined || projectLaunch?.status === 'ready');
         let cwd: string | undefined;
-        try {
-            cwd = typeof request.cwd === 'string' ? await realpath(request.cwd)
-                : request.cwd ? await params.resolvePath(request.cwd) : undefined;
-        } catch (error) {
-            releaseExecutable();
-            if (isPluginError(error)) throw error;
-            return fail('plugin_exec_cwd_unavailable', 'Process working directory could not be resolved', error);
-        }
-        if (
-            request.cwd
-            && (typeof request.cwd === 'string'
-                || !isPluginPathCoveredByDisclosure(request.cwd, params.allowedCwdScopes ?? [], 'read'))
-        ) {
-            recordDisclosureMismatch({
-                capability: 'filesystem',
-                path: request.cwd,
-                access: 'read',
-            });
-        }
+        try { cwd = deferDaemonCwd ? boundCwd : await resolveDaemonCwd(); }
+        catch (error) { releaseExecutable(); throw error; }
         try {
             assertCurrent();
         } catch (error) {
@@ -1315,47 +2012,128 @@ export function createStablePluginExecService(params: Readonly<{
             throw error;
         }
         const environment: Readonly<Record<string, string>> = {
-            ...admittedEnvironment,
+            ...(params.environment ?? {}),
             ...(resolved.env ?? {}),
             ...(request.env ?? {}),
         };
-        const signal = options?.signal ? AbortSignal.any([lifetime?.signal ?? params.signal, options.signal]) : lifetime?.signal ?? params.signal;
+        const readNativeMaterial = () => nativeLaunch ? { sessionMcpContext: INTERNAL_NATIVE_SESSION_CONTEXTS.get(nativeLaunch)?.(),
+            mcpLaunchMaterial: INTERNAL_NATIVE_MCP_MATERIAL.get(nativeLaunch)?.() } : undefined;
+        let gitIdentity: NonNullable<Awaited<ReturnType<HostAgentNativeLaunchPreparation>>>['gitIdentity'];
         try {
             const prepare = prepareAgentNativeLaunch ?? (agentNativeLaunch ? params.prepareAgentNativeLaunch : undefined);
             if (prepare && !projectLaunch) {
-                const prepared = await prepare(signal, cwd, environment);
+                const prepared = await prepare(signal, cwd, environment, createMemberProjectAccess({
+                    context: isolationContext, requesterIdentity, personBreakGlass: params.executionKind === 'person_break_glass',
+                    agentNativeLaunch, agentLaunchKind: params.agentLaunchKind, ...readNativeMaterial(),
+                }));
                 assertCurrent();
                 projectLaunch = prepared?.projectLaunch;
                 nativeExecutableOwner = prepared?.nativeExecutableOwner;
+                gitIdentity = prepared?.gitIdentity;
             }
         } catch (error) {
             releaseExecutable();
             throw error;
         }
-        return await finalizeHostExecLaunch({
+        // A candidate is a target-daemon native tool, never an Agent or a
+        // caller-supplied Project wrapper. Do not reconstruct identity frames.
+        if (prepareRuntime && (agentNativeLaunch || projectLaunch || (hostAgentIsolation ?? params.agentIsolation))) {
+            releaseExecutable();
+            fail('service_admission_unavailable', 'Candidate runtime requires the target native host');
+        }
+        const finalize = (launch: ResolvedHostExecLaunch) => finalizeHostExecLaunch({
             signal,
             assertCurrent,
             projectLaunch,
+            gitIdentity,
+            ...(hostCwd !== undefined ? { requestedCwd: hostCwd } : {}),
+            ...(deferDaemonCwd ? { resolveDaemonCwd } : {}),
+            agentIsolation: isolationContext,
+            agentNativeLaunch,
+            ...readNativeMaterial(),
+            agentLaunchKind: params.agentLaunchKind,
+            executionKind: params.executionKind,
+            requesterAdmission,
+            hostNativeLaunch,
             ...(nativeExecutableOwner ? { resolveNativeExecutable: (executable: ManagedExecutableRef, signal: AbortSignal) =>
                 resolveNativeExecutableForHost(nativeExecutableOwner, executable, signal) } : {}),
-            launch: {
+            launch,
+        });
+        const originalInput: ResolvedHostExecLaunch = {
+                ...(processOwnerTag ? { processOwnerTag } : {}),
                 command: resolved.command,
                 args: [...(resolved.args ?? []), ...(request.args ?? [])],
+                ...(request.requiredFiles ? { requiredFiles: [...request.requiredFiles] } : {}),
                 env: environment,
+                launchEnvironmentKeys,
                 ...(cwd ? { cwd } : {}),
                 ...(request.stdin ? { stdin: new Uint8Array(request.stdin) } : {}),
                 ...(request.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
                 ...(request.maxStdoutBytes === undefined ? {} : { maxStdoutBytes: request.maxStdoutBytes }),
                 ...(request.maxStderrBytes === undefined ? {} : { maxStderrBytes: request.maxStderrBytes }),
                 release: releaseExecutable,
-            },
-        });
+        };
+        const original = await finalize(originalInput);
+        let finalized = original;
+        if (prepareRuntime) {
+            if (!original.cwd || original.command !== resolved.command || original.args.length !== originalInput.args.length
+                || original.args.some((arg, index) => arg !== originalInput.args[index])) {
+                await original.release();
+                fail('service_admission_unavailable', 'Candidate requires the admitted direct-native profile');
+            }
+            const admit = async (projection: HostRuntimeProjectedDockerInput) => {
+                assertCurrent();
+                const prefix = [...(projection.nativePrefix ?? resolved.args ?? []), ...(projection.prefixArguments ?? [])];
+                const prepared = await finalize({ ...originalInput, args: [...prefix, ...projection.args],
+                    env: projection.env, stdin: projection.stdin, release() {} });
+                if (!prepared.cwd) { await prepared.release(); fail('service_admission_unavailable', 'Candidate source is unavailable'); }
+                const expected = [...prefix, ...projection.args];
+                if (prepared.command !== resolved.command || prepared.args.length !== expected.length
+                    || prepared.args.some((arg, index) => arg !== expected[index])) {
+                    await prepared.release();
+                    fail('service_admission_unavailable', 'The native runtime prefix is unavailable');
+                }
+                return Object.freeze({ ...prepared, cwd: prepared.cwd,
+                    nativeExecutablePrefix: Object.freeze([...prefix]) });
+            };
+            try {
+                const projection = await prepareRuntime({ command: original.command, prefix: resolved.args ?? [],
+                    args: request.args ?? [], cwd: original.cwd, env: original.env }, admit);
+                const effect = await admit(projection);
+                let releasePromise: Promise<void> | undefined;
+                const release = () => releasePromise ??= (async () => {
+                    try { await effect.release(); } finally { await original.release(); }
+                })();
+                finalized = Object.freeze({ ...effect, release,
+                    // SAME finalized original host profile/custody, never a
+                    // raw pre-finalizer tuple or projection helper profile.
+                    detachDeploymentEnvironmentForObservation: () => Object.freeze({ ...original, release }) });
+            } catch (error) { await original.release(); throw error; }
+        }
+        if (!preauthorized?.authorizePreparedLaunch) return finalized;
+        try {
+            const authorized = await preauthorized.authorizePreparedLaunch({
+                ...finalized,
+                ...(launchEnvironmentKeys.length ? { launchEnvironmentKeys } : {}),
+            }, signal);
+            try { assertCurrent(); }
+            catch (error) { await authorized.release(); throw error; }
+            return authorized;
+        } catch (error) {
+            await finalized.release();
+            throw error;
+        }
     }
 
     async function launchProcess(
         request: Parameters<ExecService['spawn']>[0] & Readonly<{ timeoutMs?: number }>,
-        options?: Parameters<ExecService['run']>[1],
-        transformProtocolClientEnvironment = false,
+        options?: HostExecOptions,
+        openAccess = false,
+        /**
+         * A protocol client reads the whole stdout itself: the supervisor then retains none
+         * of it (as ACP), so a long-lived Agent's output is not also buffered for a result.
+         */
+        protocolOwnsStdout = false,
     ): Promise<SupervisedPluginProcess> {
         const launchStartedAt = performance.now();
         // Only the supervisor installs this exact host-owned request; public
@@ -1364,49 +2142,100 @@ export function createStablePluginExecService(params: Readonly<{
         if (managedCustody && options?.descendantDisposition === 'preserve-on-success') {
             throw withExecLaunchNotStarted(new PluginError({ code: 'plugin_exec_managed_handoff_forbidden', message: 'Managed process custody cannot be handed to a native tool' }));
         }
+        const holderDecision: Readonly<{ role?: SessionHolderRole; notHeld?: string; providerEnvironmentKeys?: readonly string[] }> = !openAccess ? { notHeld: 'not_open_access' }
+            : options?.nativeLaunch === undefined ? { notHeld: 'no_native_launch' }
+            : managedCustody ? { notHeld: 'managed_custody' }
+            : options.descendantDisposition === 'preserve-on-success' ? { notHeld: 'native_tool_handoff' }
+            : readAgentNativeHolderLaunchForHost(options.nativeLaunch);
         const lifetime = managedCustody?.lifetime;
-        const launch = await authorizeLaunch(request, options, undefined, undefined, undefined, lifetime);
-        const authorizedAt = performance.now();
-        try { guard(options?.signal, lifetime); }
-        catch (error) { await launch.release(); throw withExecLaunchNotStarted(error); }
-        let environment: Readonly<Record<string, string>>;
-        let linuxProcessLaunchScope: LinuxProcessLaunchScope | null;
-        try {
+        const preparationSignal = AbortSignal.any([lifetime?.signal ?? params.signal,
+            ...(options?.signal ? [options.signal] : []),
+            ...(!lifetime && params.retirementSignal ? [params.retirementSignal] : [])]);
+        const preparation = (async () => {
+            const authorized = await authorizeLaunch(request, options, undefined, undefined, undefined, undefined, managedCustody);
+            let launch = authorized;
+            const authorizedAt = performance.now();
+            try { guard(options?.signal, lifetime); }
+            catch (error) { await launch.release(); throw withExecLaunchNotStarted(error); }
+            let environment: Readonly<Record<string, string>>;
+            let linuxProcessLaunchScope: LinuxProcessLaunchScope | null;
             try {
-                environment = transformProtocolClientEnvironment
-                    && params.transformAgentChildLaunchEnvironment
-                    ? params.transformAgentChildLaunchEnvironment(launch.env)
-                    : launch.env;
+                try {
+                    const transform = openAccess ? params.transformAgentChildLaunchEnvironment : undefined;
+                    // A RunAs launch carries the Agent environment in its frame; the
+                    // wrapper's own environment never holds an Agent credential slot.
+                    const framed = transform && authorized.stdinPreamble
+                        ? transformAgentLaunchFrameEnvironment(authorized.stdinPreamble, transform) : null;
+                    if (framed) launch = Object.freeze({ ...authorized, stdinPreamble: new Uint8Array(framed) });
+                    environment = transform && !framed ? transform(authorized.env) : authorized.env;
+                } catch (error) {
+                    fail('plugin_exec_spawn_failed', 'Process could not be started', error);
+                }
+                linuxProcessLaunchScope = process.platform === 'linux' && !holderDecision.role
+                    ? await prepareCgroupProcessLaunchScope() : null;
+                if (params.assertLaunchCurrent) {
+                    await params.assertLaunchCurrent(options?.signal
+                        ? AbortSignal.any([lifetime?.signal ?? params.signal, options.signal])
+                        : lifetime?.signal ?? params.signal);
+                }
+                await launch.recheckInputs?.();
+                await options?.beforeSpawn?.(preparationSignal);
             } catch (error) {
-                fail('plugin_exec_spawn_failed', 'Process could not be started', error);
+                await launch.release();
+                throw withExecLaunchNotStarted(error);
             }
-            linuxProcessLaunchScope = process.platform === 'linux' && managedCustody
-                ? await prepareCgroupProcessLaunchScope() : null;
-            if (params.assertLaunchCurrent) {
-                await params.assertLaunchCurrent(options?.signal
-                    ? AbortSignal.any([lifetime?.signal ?? params.signal, options.signal])
-                    : lifetime?.signal ?? params.signal);
-            }
-            guard(options?.signal, lifetime);
+            return { launch, environment, linuxProcessLaunchScope, authorizedAt };
+        })();
+        let prepared: Awaited<typeof preparation>;
+        try {
+            prepared = await awaitExecLaunchPreparation({ preparation, signal: preparationSignal,
+                release: value => value.launch.release() });
         } catch (error) {
-            await launch.release();
+            try { guard(options?.signal, lifetime); }
+            catch (cancelled) { throw withExecLaunchNotStarted(cancelled); }
+            throw withExecLaunchNotStarted(error);
+        }
+        const { launch, environment, linuxProcessLaunchScope, authorizedAt } = prepared;
+        const nativeOwner = holderDecision.role && options?.nativeLaunch
+            ? INTERNAL_NATIVE_LAUNCH_CUSTODY.get(options.nativeLaunch) : undefined;
+        try {
+            guard(options?.signal, lifetime);
+            nativeOwner?.assertOpen();
+        } catch (error) {
+            void Promise.resolve().then(() => launch.release()).catch(() => {
+                logger.infoFile('[PluginExec] Cancelled launch preparation cleanup failed');
+            });
             throw withExecLaunchNotStarted(error);
         }
         const supervised = spawnAuthorizedHostExecLaunchForHost({ ...launch, env: environment,
             processOwnerTag: managedCustody?.processOwnerTag ?? processOwnerTag }, {
             readSpawnFailureLimits: params.readSpawnFailureLimits,
+            ...(holderDecision.providerEnvironmentKeys ? { providerEnvironmentKeys: holderDecision.providerEnvironmentKeys } : {}),
+            ...(protocolOwnsStdout ? { pipeStdout: true as const } : {}),
             ...(params.posixProcessGroup ? { posixProcessGroup: params.posixProcessGroup } : {}),
             ...(params.processTreeSystemBoundary ? { processTreeSystemBoundary: params.processTreeSystemBoundary } : {}),
             ...(options?.descendantDisposition ? { descendantDisposition: options.descendantDisposition } : {}),
-            ...(lifetime ? { signal: lifetime.signal } : options?.signal ? { signal: options.signal } : {}),
+            signal: lifetime?.signal ?? (options?.signal ? AbortSignal.any([params.signal, options.signal]) : params.signal),
             ...(managedCustody?.processCustody ? { processCustody: managedCustody.processCustody } : {}),
             ...(linuxProcessLaunchScope ? { linuxProcessLaunchScope } : {}),
             ...(params.recordRuntimeLimitMeasurement
                 ? { recordRuntimeLimitMeasurement: params.recordRuntimeLimitMeasurement }
                 : {}),
+            // Long-lived Agent processes (not finite runs, managed services or
+            // native-tool handoffs) are held by the per-Session holder.
+            ...(holderDecision.role ? { sessionHolder: holderDecision.role } : {}),
         });
+        nativeOwner?.retain(supervised);
+        // A Session-owned managed process (an Agent server such as OpenCode's) launches that
+        // Session's MCP relay as its own child; the Session MCP endpoint admits it by peer proof.
+        if (managedCustody?.sessionOwned) trackSessionManagedProcess(supervised.child);
         logger.infoFile('[PluginExec] Launch preparation phase', {
             phase: 'spawn_requested', executableKind: request.executable.kind, pid: supervised.child.pid,
+            ...(request.executable.kind === 'systemTool' ? {
+                toolId: typeof request.executable.id === 'string' ? request.executable.id : request.executable.id.localId,
+            } : {}),
+            // Which holder role the launch asked for, or why it asked for none (never silent).
+            holder: holderDecision.role ?? holderDecision.notHeld,
             authorizationDurationMs: Math.round(authorizedAt - launchStartedAt),
             durationMs: Math.round(performance.now() - authorizedAt),
             elapsedMs: Math.round(performance.now() - launchStartedAt),
@@ -1415,103 +2244,39 @@ export function createStablePluginExecService(params: Readonly<{
         const outputSubscription = !lifetime && options?.outputDelivery === 'invocation' && params.observeProcessOutput
             ? supervised.handle.onOutput(params.observeProcessOutput)
             : null;
+        const unbindChannelInput = !lifetime && options?.outputDelivery === 'invocation' && params.bindProcessInput
+            ? params.bindProcessInput(supervised.handle)
+            : null;
+        let inputBound = unbindChannelInput !== null;
+        const unbindInput = () => { if (inputBound) { inputBound = false; unbindChannelInput?.(); } };
+        // The channel's input ends with the process root, before its pipes settle.
+        if (unbindChannelInput) void supervised.handle.waitForExit().then(unbindInput, unbindInput);
         const retire = () => {
             void supervised.dispose('generationRetired').catch(() => undefined);
         };
 
-        if (!lifetime) params.signal.addEventListener('abort', retire, { once: true });
+        const retirementSignal = !lifetime && openAccess ? params.retirementSignal : undefined;
+        if (retirementSignal?.aborted) retire();
+        else retirementSignal?.addEventListener('abort', retire, { once: true });
         void supervised.waitForSettlement().then(() => {
             outputSubscription?.dispose();
-            if (!lifetime) params.signal.removeEventListener('abort', retire);
+            unbindInput();
+            retirementSignal?.removeEventListener('abort', retire);
         });
         return supervised;
     }
 
     async function spawnProcess(
         request: Parameters<ExecService['spawn']>[0],
-        options?: Parameters<ExecService['spawn']>[1],
+        options?: HostExecOptions,
     ): Promise<PluginProcessHandle> {
         return (await launchProcess(request, options, true)).handle;
     }
-    function guardJsonRpcClient(
-        protocol: ReturnType<typeof createJsonRpcProcessClient>,
-        assertCurrent: (signal?: AbortSignal) => void,
-    ): PluginJsonRpcClient {
-        const requestMethods = new Set<string>();
-        const assertCallbackCurrent = () => {
-            try {
-                assertCurrent();
-            } catch (error) {
-                protocol.dispose(error instanceof Error ? error : undefined);
-                throw error;
-            }
-        };
-        return Object.freeze({
-            async request(method: string, requestParams?: JsonValue, requestOptions?: { signal?: AbortSignal; timeoutMs?: number | null }) {
-                assertCurrent(requestOptions?.signal);
-                const result = await protocol.client.request<JsonValue | undefined, JsonValue>(method, requestParams, requestOptions);
-                assertCurrent(requestOptions?.signal);
-                return result;
-            },
-            notify: async (method: string, notificationParams?: JsonValue) => { assertCurrent(); await protocol.client.notify(method, notificationParams); },
-            onNotificationReceived(listener: Parameters<PluginJsonRpcClient['onNotificationReceived']>[0]) {
-                assertCurrent();
-                const unsubscribe = protocol.subscribeNotificationReceived((message) => {
-                    assertCallbackCurrent();
-                    listener({
-                        method: message.method,
-                        ...(message.params === undefined ? {} : { params: message.params as JsonValue }),
-                        receivedAtMs: message.receivedAtMs,
-                    });
-                });
-                return Object.freeze({ dispose: unsubscribe });
-            },
-            onNotification(listener: Parameters<PluginJsonRpcClient['onNotification']>[0]) {
-                assertCurrent();
-                const unsubscribe = protocol.subscribeNotification((message) => {
-                    assertCallbackCurrent();
-                    return listener({
-                        method: message.method,
-                        ...(message.params === undefined ? {} : { params: message.params as JsonValue }),
-                    });
-                });
-                return Object.freeze({ dispose: unsubscribe });
-            },
-            onRequest(method: string, listener: Parameters<PluginJsonRpcClient['onRequest']>[1]) {
-                assertCurrent();
-                if (requestMethods.has(method)) {
-                    fail('plugin_exec_protocol_duplicate_handler', `JSON-RPC method '${method}' already has a responder`);
-                }
-                requestMethods.add(method);
-                const unregister = protocol.client.registerRequestHandler(method, async (requestParams, context) => {
-                    assertCallbackCurrent();
-                    try {
-                        return await listener({
-                            id: context.requestId
-                                ?? fail('plugin_exec_protocol_invalid_request', 'JSON-RPC server request is missing its correlation id'),
-                            method,
-                            ...(requestParams === undefined ? {} : { params: requestParams as JsonValue }),
-                        });
-                    } finally {
-                        assertCallbackCurrent();
-                    }
-                });
-                return Object.freeze({
-                    dispose() {
-                        requestMethods.delete(method);
-                        unregister();
-                    },
-                });
-            },
-            dispose: () => protocol.dispose(),
-        });
-    }
-
     async function spawnJsonRpcClient(
         spec: Extract<Parameters<ExecService['clients']['spawn']>[0], { kind: 'jsonRpc' }>,
-        options?: { signal?: AbortSignal },
+        options?: HostExecOptions,
     ): Promise<PluginProtocolClientHandle<'jsonRpc'>> {
-        const supervised = await launchProcess(spec.launch, options, true);
+        const supervised = await launchProcess(spec.launch, options, true, true);
         const protocol = createJsonRpcProcessClient({
             stdout: supervised.child.stdout,
             write: async (data) => supervised.handle.write(typeof data === 'string'
@@ -1525,6 +2290,10 @@ export function createStablePluginExecService(params: Readonly<{
             onFailure: () => {
                 void supervised.dispose('runtimeRecovery');
             },
+            // A held primary Agent whose runtime surfaces adopted turns keeps its
+            // handshake and in-flight ids for the next runner.
+            ...(spec.adoptsHeldAgentTurns ? { sessionHolderAdoption: (deliver: (frame: Record<string, unknown>) => void) =>
+                createSessionHolderAdoption({ child: supervised.child, handshake: JSON_RPC_INITIALIZE_HANDSHAKE, deliver }) } : {}),
             ...(params.recordRuntimeLimitMeasurement
                 ? { recordRuntimeLimitMeasurement: params.recordRuntimeLimitMeasurement }
                 : {}),
@@ -1536,11 +2305,18 @@ export function createStablePluginExecService(params: Readonly<{
             // Do not turn its failed observation into a permanent client latch.
             await supervised.dispose('caller');
         };
-        void supervised.handle.wait().then((result) => {
-            protocol.settleExit(new PluginExecClientError(
-                'PLUGIN_EXEC_CLIENT_EXITED',
-                `Plugin process terminated (${result.termination.observed.kind})`,
-            ));
+        void supervised.handle.waitForExit().then(({ observed }) => {
+            protocol.settleExit(createPluginExecClientExitError({
+                exitCode: observed.kind === 'exit' ? observed.exitCode : null,
+                signal: observed.kind === 'signal' ? observed.signal : null,
+                ...(observed.kind === 'failed'
+                    ? { diagnostic: observed.diagnostic.message ?? observed.diagnostic.code }
+                    : {}),
+            }, sanitizeExecDiagnosticText(
+                Buffer.from(supervised.readBufferedStderr()).toString('utf8'),
+                // Exit diagnostics are a preview; wait() owns completed output.
+                -1,
+            )));
         });
         const handle: PluginProtocolClientHandle<'jsonRpc'> = Object.freeze({
             client,
@@ -1549,32 +2325,37 @@ export function createStablePluginExecService(params: Readonly<{
             dispose,
         });
         INTERNAL_PROTOCOL_GRACEFUL_DISPOSERS.set(handle, async beforeTerminate => {
-            await supervised.dispose('caller', { beforeTerminate });
-            protocol.dispose();
+            try { await supervised.dispose('caller', { beforeTerminate }); }
+            finally { protocol.dispose(); }
         });
         return handle;
     }
 
     async function spawnJsonStreamClient(
         spec: Extract<Parameters<ExecService['clients']['spawn']>[0], { kind: 'jsonStream' }>,
-        options?: { signal?: AbortSignal },
+        options?: HostExecOptions,
     ): Promise<PluginProtocolClientHandle<'jsonStream'>> {
-        const supervised = await launchProcess(spec.launch, options, true);
+        const supervised = await launchProcess(spec.launch, options, true, true);
         const readStderrPreview = () => sanitizeExecDiagnosticText(
             Buffer.from(supervised.readBufferedStderr()).toString('utf8'),
             spec.launch.maxStderrBytes ?? 4_096,
         );
+        const adoptHandshake = spec.adoptsHeldAgentTurns ? JSON_STREAM_ADOPT_HANDSHAKES[spec.adoptsHeldAgentTurns] : null;
         const protocol = createJsonStreamProcessClient({
             process: adaptStablePluginExecLegacyProcessHandle(supervised),
             stdout: supervised.child.stdout,
             write: async (data) => supervised.handle.write(new Uint8Array(Buffer.from(data, 'utf8'))),
             maxFrameBytes: spec.maxFrameBytes,
             readStderrPreview,
+            // As for JSON-RPC, with the request shape the plugin declared.
+            ...(adoptHandshake ? { sessionHolderAdoption: (deliver: (record: Record<string, unknown>) => void) =>
+                createSessionHolderAdoption({ child: supervised.child, handshake: adoptHandshake, deliver }) } : {}),
             ...(params.recordRuntimeLimitMeasurement
                 ? { recordRuntimeLimitMeasurement: params.recordRuntimeLimitMeasurement }
                 : {}),
         });
         const client: PluginJsonStreamClient = Object.freeze({
+            ...(adoptHandshake ? { heldAgentTurn: protocol.sessionHolderAdoption?.heldTurn ?? Promise.resolve('none' as const) } : {}),
             async write(value: JsonValue) {
                 const outcome = await protocol.client.writeRecord(value);
                 if (outcome.kind !== 'written') {
@@ -1607,8 +2388,7 @@ export function createStablePluginExecService(params: Readonly<{
             protocol.dispose();
             await supervised.dispose('caller');
         };
-        void supervised.handle.wait().then((result) => {
-            const observed = result.termination.observed;
+        void supervised.handle.waitForExit().then(({ observed }) => {
             protocol.settleExit(createPluginExecClientExitError({
                 exitCode: observed.kind === 'exit' ? observed.exitCode : null,
                 signal: observed.kind === 'signal' ? observed.signal : null,
@@ -1622,9 +2402,9 @@ export function createStablePluginExecService(params: Readonly<{
 
     async function spawnFramedBytesClient(
         spec: Extract<Parameters<ExecService['clients']['spawn']>[0], { kind: 'framedBytes' }>,
-        options?: { signal?: AbortSignal },
+        options?: HostExecOptions,
     ): Promise<PluginProtocolClientHandle<'framedBytes'>> {
-        const supervised = await launchProcess(spec.launch, options, true);
+        const supervised = await launchProcess(spec.launch, options, true, true);
         const protocol = createFramedBytesProcessClient({
             process: adaptStablePluginExecLegacyProcessHandle(supervised),
             stdout: supervised.child.stdout,
@@ -1648,7 +2428,7 @@ export function createStablePluginExecService(params: Readonly<{
             protocol.dispose();
             await supervised.dispose('caller');
         };
-        void supervised.handle.wait().then(() => {
+        void supervised.handle.waitForExit().then(() => {
             protocol.settleExit(new PluginExecClientError('PLUGIN_EXEC_CLIENT_EXITED', 'Plugin process terminated'));
         });
         return Object.freeze({ client, process: supervised.handle, wait: () => supervised.handle.wait(), dispose });
@@ -1656,7 +2436,7 @@ export function createStablePluginExecService(params: Readonly<{
 
     async function spawnLoopbackWebSocketClient(
         spec: Extract<Parameters<ExecService['clients']['spawn']>[0], { kind: 'loopbackWebSocketJson' }>,
-        options?: { signal?: AbortSignal },
+        options?: HostExecOptions,
     ): Promise<PluginProtocolClientHandle<'loopbackWebSocketJson'>> {
         const supervised = await launchProcess(spec.launch, options, true);
         const process = {
@@ -1722,7 +2502,7 @@ export function createStablePluginExecService(params: Readonly<{
             protocol.dispose();
             await supervised.dispose('caller');
         };
-        void supervised.handle.wait().then(() => {
+        void supervised.handle.waitForExit().then(() => {
             protocol.settleExit(new PluginExecClientError('PLUGIN_EXEC_CLIENT_EXITED', 'Plugin process terminated'));
         });
         return Object.freeze({ client, process: supervised.handle, wait: () => supervised.handle.wait(), dispose });
@@ -1741,7 +2521,10 @@ export function createStablePluginExecService(params: Readonly<{
         spec: PluginJsonRpcConnectionSpec,
         options?: { signal?: AbortSignal },
     ): Promise<PluginJsonRpcConnection> {
-        const signal = options?.signal ? AbortSignal.any([params.signal, options.signal]) : params.signal;
+        const signal = options?.signal || params.retirementSignal
+            ? AbortSignal.any([params.signal, ...(params.retirementSignal ? [params.retirementSignal] : []),
+                ...(options?.signal ? [options.signal] : [])])
+            : params.signal;
         guard(signal);
         assertJsonRpcLimits(spec);
         if (spec.endpoint.kind !== 'unixWebSocket' || typeof spec.endpoint.socketPath !== 'string'
@@ -1791,7 +2574,7 @@ export function createStablePluginExecService(params: Readonly<{
 
     async function spawnProtocolClient(
         spec: PluginProtocolClientSpec,
-        options?: { signal?: AbortSignal },
+        options?: HostExecOptions,
     ): Promise<PluginProtocolClientHandle> {
         try {
             if (spec.kind === 'jsonRpc') assertJsonRpcLimits(spec);
@@ -1830,39 +2613,156 @@ export function createStablePluginExecService(params: Readonly<{
         },
     });
 
+    async function runProcess(
+        request: Parameters<ExecService['run']>[0],
+        options?: HostExecOptions,
+    ) {
+        const selectedRequest = options?.outputDelivery === 'invocation' && params.invocationTimeoutMs !== undefined
+            ? { ...request, timeoutMs: params.invocationTimeoutMs ?? undefined }
+            : request;
+        const handle = (await launchProcess(
+            selectedRequest.stdin === undefined
+                ? { ...selectedRequest, stdin: new Uint8Array() }
+                : selectedRequest,
+            options,
+        )).handle;
+        let result: PluginProcessResult | undefined;
+        try {
+            result = await handle.wait();
+            return result;
+        } finally {
+            try { await handle.dispose(); }
+            catch (error) {
+                // A native launcher can report a completed failure while the
+                // supervisor still holds unverified descendant custody.
+                const termination = result?.termination;
+                if (options?.descendantDisposition !== 'preserve-on-success'
+                    || termination?.requestedBy.kind !== 'none' || termination.observed.kind !== 'exit' || termination.observed.exitCode === 0
+                    || !isPluginError(error) || error.code !== 'plugin_exec_termination_incomplete') throw error;
+            }
+        }
+    }
+
+    function withSpawnAdmission<TResult>(
+        source: ExecService,
+        admit: (signal: AbortSignal) => Promise<void>,
+        effect: (exec: ExecService) => Promise<TResult>,
+    ): Promise<TResult> {
+        const scoped: ExecService = Object.freeze({
+            ...source,
+            run: (request: Parameters<ExecService['run']>[0], options?: Parameters<ExecService['run']>[1]) =>
+                runProcess(request, { ...options, beforeSpawn: admit }),
+            spawn: (request: Parameters<ExecService['spawn']>[0], options?: Parameters<ExecService['spawn']>[1]) =>
+                spawnProcess(request, { ...options, beforeSpawn: admit }),
+            clients: Object.freeze({
+                ...source.clients,
+                async spawn<K extends ProtocolClientKind>(spec: PluginProtocolClientSpecByKind<K>, options?: { signal?: AbortSignal }) {
+                    return await spawnProtocolClient(spec, { ...options, beforeSpawn: admit }) as PluginProtocolClientHandle<K>;
+                },
+            }),
+            withSpawnAdmission<TResult>(next: (signal: AbortSignal) => Promise<void>, nextEffect: (exec: ExecService) => Promise<TResult>): Promise<TResult> {
+                return withSpawnAdmission(this, async signal => { await admit(signal); await next(signal); }, nextEffect);
+            },
+        });
+        return effect(scoped);
+    }
+
     const service: ExecService = Object.freeze({
         agentCli,
         systemTools,
-        async run(
-            request: Parameters<ExecService['run']>[0],
-            options?: Parameters<ExecService['run']>[1],
-        ) {
-            const selectedRequest = options?.outputDelivery === 'invocation' && params.invocationTimeoutMs !== undefined
-                ? { ...request, timeoutMs: params.invocationTimeoutMs ?? undefined }
-                : request;
-            const handle = (await launchProcess(
-                selectedRequest.stdin === undefined
-                    ? { ...selectedRequest, stdin: new Uint8Array() }
-                    : selectedRequest,
-                options,
-            )).handle;
-            try {
-                return await handle.wait();
-            } finally {
-                await handle.dispose();
+        readEnvironment(keys: readonly string[]): Readonly<Record<string, string>> {
+            guard();
+            const isWindows = process.platform === 'win32';
+            let environment = inheritedEnvironment;
+            if (isWindows) {
+                const normalized: NodeJS.ProcessEnv = {};
+                for (const [key, value] of Object.entries(inheritedEnvironment)) {
+                    normalized[key.toUpperCase()] = value;
+                }
+                environment = normalized;
             }
+            const selected: Record<string, string> = {};
+            for (const key of keys) {
+                const value = environment[isWindows ? key.toUpperCase() : key];
+                if (typeof value === 'string') selected[key] = value;
+            }
+            return Object.freeze(selected);
         },
+        async prepareNativeSocketDirectory(options?: Parameters<ExecService['prepareNativeSocketDirectory']>[0]) {
+            guard();
+            const nativeLaunch = options?.nativeLaunch;
+            assertNativeLaunchQualifier(nativeLaunchQualifiers, nativeLaunch);
+            const readMaterial = nativeLaunch ? INTERNAL_NATIVE_MCP_MATERIAL.get(nativeLaunch) : undefined;
+            const material = readMaterial?.();
+            if (readMaterial && !material) return fail('agent_isolation_unavailable', 'Held native transport identity is unavailable');
+            // A target's Agent cannot publish a socket into the host's filesystem.
+            if (readSessionTargetPlacement(inheritedEnvironment)) {
+                return fail('plugin_exec_native_socket_unavailable', 'Host native sockets are unavailable for a placed Session');
+            }
+            const uid = material?.nativeIdentity.agentUid ?? process.getuid?.();
+            if (uid === undefined) return fail('agent_isolation_unavailable', 'Native Unix transport is unavailable');
+            const holderLaunch = readAgentNativeHolderLaunchForHost(nativeLaunch);
+            const directory = await createSessionNativeDirectory({ uid, prefix: 'happier-codex-', access: 'rwx', runtimeRoot: '/tmp' })
+                .catch(error => fail('agent_isolation_unavailable', 'Native Unix transport is unavailable', error));
+            try {
+                guard();
+                const nativeProxy = nativeLaunch?.separateNativeIdentity === true;
+                if (!nativeProxy) return Object.freeze({ ...directory, nativeProxy, ...(nativeLaunch ? { nativeLaunch } : {}) });
+                if (!nativeLaunch || !material) return fail('agent_isolation_unavailable', 'Held native transport identity is unavailable');
+                const bound = issueAgentNativeLaunchQualifierForHost(service,
+                    INTERNAL_NATIVE_SESSION_CONTEXTS.get(nativeLaunch), () => ({ ...material,
+                        nativeSocketDirectory: { path: join(directory.path, 'private'), daemonUid: process.getuid!() } }),
+                    INTERNAL_NATIVE_OPERATIONS.get(nativeLaunch)?.operation, holderLaunch.role,
+                    INTERNAL_NATIVE_OPERATIONS.get(nativeLaunch)?.admission, holderLaunch.providerEnvironmentKeys);
+                const owner = INTERNAL_NATIVE_LAUNCH_CUSTODY.get(nativeLaunch);
+                if (owner) bindAgentNativeProcessCustodyForHost(bound, owner);
+                return Object.freeze({ ...directory, nativeProxy, nativeLaunch: bound });
+            } catch (error) { await directory.dispose(); throw error; }
+        },
+        withSpawnAdmission<TResult>(admit: (signal: AbortSignal) => Promise<void>, effect: (exec: ExecService) => Promise<TResult>): Promise<TResult> {
+            return withSpawnAdmission(this, admit, effect);
+        },
+        run: runProcess,
         spawn: spawnProcess,
         clients,
     });
     INTERNAL_PREAUTHORIZED_SPAWNS.set(service, preauthorizedSpawns);
     INTERNAL_NATIVE_LAUNCH_QUALIFIERS.set(service, nativeLaunchQualifiers);
-    INTERNAL_RESOLVED_AGENT_LAUNCH_AUTHORIZERS.set(service, async (launch, signal, nativeLaunch) => {
+    INTERNAL_RESOLVED_AGENT_LAUNCH_AUTHORIZERS.set(service, { signal: params.signal, nativeMcpPlacement: true, async admit(kind, signal) {
         const combinedSignal = signal ? AbortSignal.any([params.signal, signal]) : params.signal;
+        guard(combinedSignal);
+        const identity = await resolveHostRequesterExecutionIdentityForLaunch({ context: params.agentIsolation,
+            requesterIdentity: params.requesterIdentity, signal: combinedSignal });
+        await params.agentIsolation?.qualifyNativeReadiness?.({ requesterIdentity: identity, signal: combinedSignal });
+        guard(combinedSignal);
+        const snapshot = params.agentIsolation?.read();
+        assertHostRequesterExecutionAdmissionForHost({ identity: identity ?? { kind: 'unknown', reason: 'requester_authority_unavailable' },
+            snapshot, agentLaunchKind: kind });
+        if (!identity || identity.kind === 'unknown') return fail('agent_isolation_unavailable', 'Native requester authority is unavailable');
+        const agentIdentity = resolveHostRequesterAgentExecutionIdentity(identity);
+        if (agentIdentity.kind !== 'isolated') return fail('agent_isolation_unavailable', 'Native requester authority is unavailable');
+        const placement = resolveHostRequesterAgentPlacementForHost({ identity: agentIdentity, snapshot });
+        const nativeAdmission: HostAgentIsolationLaunchContext = Object.freeze({
+            ...params.agentIsolation, requesterIdentity: identity,
+            resolveRequesterIdentity: undefined, qualifyNativeReadiness: undefined,
+            // Direct policy is captured at admission. Prepared material retains
+            // its owner's existing lifetime instead of reselecting placement.
+            read: placement === 'daemon' ? () => snapshot : () => params.agentIsolation?.read(),
+        });
+        if (placement === 'daemon') return { kind: 'direct', nativeAdmission };
+        // Only a prepared invocation owns native transport. A Machine preference
+        // cannot confer the selected Agent identity or provision it here.
+        if (!params.agentIsolation || !snapshot?.launch || !snapshot.localTransport) return undefined;
+        return { kind: 'prepared', nativeAdmission, localTransport: snapshot.localTransport,
+            managedHappierBinaryPath: snapshot.launch.managedHappierBinaryPath, runtimeHome: snapshot.launch.runtimeHome };
+    }, authorize: async (launch, signal, nativeLaunch, agentLaunchKind, mcpLaunchMaterial) => {
+        const combinedSignal = signal ? AbortSignal.any([params.signal, signal]) : params.signal;
+        const nativeIsolation = nativeLaunch ? INTERNAL_NATIVE_OPERATIONS.get(nativeLaunch) : undefined;
+        const agentNativeLaunch = nativeLaunch !== undefined && !nativeIsolation?.operation;
         try {
             guard(combinedSignal);
             assertNativeLaunchQualifier(nativeLaunchQualifiers, nativeLaunch);
-            if (nativeLaunch !== undefined && !params.prepareAgentNativeLaunch) {
+            if (agentNativeLaunch && !params.prepareAgentNativeLaunch) {
                 fail('plugin_exec_native_launch_unavailable', 'Native Agent launch preparation is unavailable');
             }
         } catch (error) {
@@ -1872,16 +2772,23 @@ export function createStablePluginExecService(params: Readonly<{
         return await authorizeResolvedProjectExecLaunchForHost({
             launch: { ...launch, ...(processOwnerTag ? { processOwnerTag } : {}) },
             signal: combinedSignal, assertCurrent: () => guard(combinedSignal),
-            prepareAgentNativeLaunch: params.prepareAgentNativeLaunch,
+            ...(!nativeIsolation?.operation && (!mcpLaunchMaterial || nativeLaunch !== undefined)
+                ? { prepareAgentNativeLaunch: params.prepareAgentNativeLaunch } : {}),
+            agentIsolation: nativeIsolation?.operation ?? nativeIsolation?.admission ?? params.agentIsolation,
+            agentNativeLaunch: nativeIsolation?.operation ? false : agentNativeLaunch || !mcpLaunchMaterial, agentLaunchKind,
+            requesterIdentity: nativeIsolation?.admission?.requesterIdentity ?? params.requesterIdentity,
+            ...(nativeLaunch ? { sessionMcpContext: INTERNAL_NATIVE_SESSION_CONTEXTS.get(nativeLaunch)?.(),
+                mcpLaunchMaterial: INTERNAL_NATIVE_MCP_MATERIAL.get(nativeLaunch)?.() } : { mcpLaunchMaterial }),
         });
-    });
+    } });
     INTERNAL_OWNER_REBINDERS.set(service, (owner, signal) => createStablePluginExecService({ ...params,
+        inheritedEnvironment,
         processOwner: owner, signal: signal ? AbortSignal.any([params.signal, signal]) : params.signal }));
-    INTERNAL_LAUNCH_AUTHORIZERS.set(service, authorizeLaunch);
+    INTERNAL_LAUNCH_AUTHORIZERS.set(service, (request, options, project, nativeOwner, prepare, isolation, projection) =>
+        authorizeLaunch(request, options, project, nativeOwner, prepare, isolation, undefined, projection));
     INTERNAL_PROCESS_CUSTODY.set(service, custody);
     INTERNAL_EXECUTABLE_RESOLVERS.set(service, async (executable, options) => {
         guard(options?.signal);
-        diagnoseDeclarationMismatches({ executable });
         const resolved = await params.resolveExecutable(executable);
         try {
             guard(options?.signal);
@@ -1911,7 +2818,7 @@ export function createStablePluginExecService(params: Readonly<{
             );
         }
         return Object.freeze({
-            executable: resolved.executable,
+            ...resolved,
             command: preResolved.launch.command,
             ...(preResolved.launch.args
                 ? { args: preResolved.launch.args }

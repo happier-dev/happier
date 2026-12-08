@@ -4,11 +4,14 @@ import { act, createDeferred, homeAccountPickerRowFixture, renderHook, standardC
 import {
     createHomeGovernanceHarness,
     installHomeGovernanceBoundaries,
+    waitForHomeGovernance,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
 
 // The HTTP and credential-store boundaries are replaced; scoped Action execution and search stay real.
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
+// Load the source executor before the tests start advancing the debounce clock.
+await import('@/sync/ops/actions/defaultActionExecutor');
 const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
 const { useHomeAccountSearch } = await import('./useHomeAccountSearch');
 const SEARCH_PATH = '/v1/home/accounts/search';
@@ -25,6 +28,34 @@ afterEach(() => {
 });
 
 describe('useHomeAccountSearch', () => {
+    it('ends unfinished HTTP searches on query replacement and unmount', async () => {
+        vi.useRealTimers();
+        const home = await harness.addHome({ name: 'Home', serverUrl: 'https://abort-search.example', accountId: 'account-a' });
+        const scope = { serverId: home, accountId: 'account-a' };
+        const held = createDeferred<void>();
+        const signals: (AbortSignal | null | undefined)[] = [];
+        harness.answer(home, SEARCH_PATH, { select: (_input, request) => {
+            signals.push(request.signal);
+            return { body: { accounts: [] }, respondAfter: held.promise };
+        } });
+        const hook = await renderHook(({ query }) => useHomeAccountSearch(scope, query, true), { initialProps: { query: 'Ada' } });
+        const liveRequests = () => signals.filter(signal => !signal?.aborted).length;
+        try {
+            await act(async () => { await waitForHomeGovernance(() => expect(signals).toHaveLength(1)); });
+            expect(liveRequests()).toBe(1);
+            await hook.rerender({ query: 'Grace' });
+            console.info('[THU-18 HTTP]', { cleanup: 'replace', obsoleteRequests: liveRequests() });
+            expect.soft(liveRequests()).toBe(0);
+            await act(async () => { await waitForHomeGovernance(() => expect(signals).toHaveLength(2)); });
+            expect(signals[1]?.aborted).toBe(false);
+            await hook.unmount();
+            console.info('[THU-18 HTTP]', { cleanup: 'unmount', obsoleteRequests: liveRequests() });
+            expect(liveRequests()).toBe(0);
+        } finally {
+            await act(async () => { held.resolve(); });
+        }
+    });
+
     it('withdraws same-scope cached and pending answers on loss of authority and reads afresh when re-enabled', async () => {
         const home = await harness.addHome({ name: 'Home A', serverUrl: 'https://withdraw-search.example', accountId: 'account-a' });
         const scope = { serverId: home, accountId: 'account-a' };

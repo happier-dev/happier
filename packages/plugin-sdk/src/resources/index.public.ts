@@ -1,3 +1,43 @@
+export { openZipEntriesV1, writeZipEntriesV1 } from './zipEntries.js';
+export {
+    ANALYTICS_VIEW_ACTION_IDS,
+    ANALYTICS_VIEW_ARTIFACT_KIND_V1,
+    ANALYTICS_VIEWS_PLUGIN_ID,
+    ArtifactAccessActionOutputSchemasV1,
+    ArtifactActionInputSchemasV1,
+    ArtifactActionOutputSchemasV1,
+    ArtifactBlobReferenceV1Schema,
+    ArtifactDocumentV1Schema,
+    ArtifactRevisionV1Schema,
+    CanvasArtifactRefV1Schema,
+    CanvasDesignIdV1Schema,
+    CanvasEditOperationV1Schema,
+    CanvasInsertLayersV1Schema,
+    CanvasLayerElementV1Schema,
+    CanvasLayerTextV1Schema,
+    CanvasLayerTreeV1Schema,
+    DESIGN_LAYER_EDIT_BATCH_LIMIT_V1,
+    DESIGN_PREVIEW_ARTIFACT_KIND_V1,
+    DESIGN_SYSTEM_ARTIFACT_KIND_V1,
+    DESIGN_WORK_ARTIFACT_KIND_V1,
+} from './artifacts.js';
+export type {
+    ArtifactBodyV1,
+    ArtifactRevisionV1,
+    CanvasEditOperationV1,
+    CanvasNodeRefV1,
+} from './artifacts.js';
+export {
+    DESIGN_MD_REGISTRY_CONTRIBUTIONS_V1,
+    RegistryItemPointerV1Schema,
+    readDesignMdDocumentV1,
+} from './registrySources.js';
+export type {
+    RegistryItemSummaryV1,
+    RegistryListPageV1,
+    RegistrySourceDescriptorV1,
+} from './registrySources.js';
+
 export {
     MAX_PLUGIN_TRANSCRIPT_ACTIVITIES_PER_RESOURCE_V1,
     MAX_PLUGIN_TRANSCRIPT_ACTIVITY_RESOURCE_BYTES_V1,
@@ -15,13 +55,18 @@ export type {
 export type { PluginDynamicResourceContributionV2 } from '../services/resources.js';
 export type { PluginDynamicResourceInvocationOptionsV1 } from '../services/resources.js';
 export type { PluginDynamicResourceRuntime } from '../services/resources.js';
+export type { PluginDynamicResourceProducer } from '../services/resources.js';
 export type { PluginPackagedResourceContributionV2 } from '../services/resources.js';
 export type { PluginPromptAssetDefinition } from '../definePlugin.js';
 export type { PluginResourceContextV1 } from '../services/resources.js';
 export type { PluginResourceDefinition } from '../definePlugin.js';
-export type { PluginResourceKind } from '../resources.js';
+export type { InputTypeOptionsQueryV1, PluginResourceKind } from '../resources.js';
 export type { PromptAssetContribution } from '../resources.js';
 export type { ResourceContribution } from '../resources.js';
 export type { ResourceDescriptor } from '../resources.js';
 export type { ResourcesRegistrationApi } from '../activation.js';
 export type { ResourcesService } from '../resources.js';
+export { PluginSessionInboxResourceBindingV1Schema, PluginSessionInboxRowV1Schema, PluginSessionInboxRowPageV1Schema } from './sessionInbox.js';
+export type { PluginSessionInboxResourceBindingV1, PluginSessionInboxRowV1, PluginSessionInboxRowPageV1 } from './sessionInbox.js';
+
+export { createDeploymentTargetOptionsResource } from '../resources.js';

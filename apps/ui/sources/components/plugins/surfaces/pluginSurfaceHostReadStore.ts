@@ -1,12 +1,13 @@
 import { PluginUiHostReadReferenceV1Schema, type PluginUiHostReadReferenceV1 } from '@happier-dev/protocol/plugins/ui/client';
 import { pluginUiResourceReferenceKey, type PluginUiResourceEntry, type PluginUiResourceStore } from '@happier-dev/plugin-ui/advanced';
-import type { PluginUiResourceProjection, PluginUiResourceProjectionSnapshot } from '@happier-dev/plugin-ui/hostApi';
+import type { PluginUiResourceProjection, PluginUiResourceProjectionSnapshot, PluginUiResourceRefreshOptions } from '@happier-dev/plugin-ui/hostApi';
 
 const UNADMITTED: PluginUiResourceProjectionSnapshot<never> = Object.freeze({ freshness: 'unknown', pending: 'idle', subscription: 'unsupported' });
 const ADMITTING: PluginUiResourceProjectionSnapshot<never> = Object.freeze({ freshness: 'unknown', pending: 'initial', subscription: 'establishing' });
 
 /** Permission-only mount facade. Authorized values and all read/watch work stay in the Account store. */
 export function createPluginSurfaceHostReadStore(input: Readonly<{
+    nativeEntry?(reference: PluginUiHostReadReferenceV1): PluginUiResourceEntry | undefined;
     admit(reference: PluginUiHostReadReferenceV1, signal: AbortSignal): Promise<PluginUiResourceEntry>;
     isCurrent(): boolean;
     lifetimeSignal: AbortSignal;
@@ -29,6 +30,8 @@ export function createPluginSurfaceHostReadStore(input: Readonly<{
             const existing = permissions.get(key);
             if (existing) return existing.entry;
             let source: PluginUiResourceEntry | null = null;
+            let signedSource = false;
+            let observed: ReturnType<PluginUiResourceEntry['getSnapshot']> | undefined;
             let admitted = false;
             let permissionSnapshot = UNADMITTED;
             let admission: Promise<PluginUiResourceEntry | null> | null = null;
@@ -36,7 +39,9 @@ export function createPluginSurfaceHostReadStore(input: Readonly<{
             const notify = () => { for (const subscription of [...subscriptions]) subscription.listener(); };
             const refuse = (code: string) => {
                 admitted = false;
+                signedSource = false;
                 source = null;
+                observed = undefined;
                 if (permissionSnapshot.error?.code !== code) {
                     permissionSnapshot = Object.freeze({ ...UNADMITTED, error: { code, message: code } });
                 }
@@ -45,50 +50,97 @@ export function createPluginSurfaceHostReadStore(input: Readonly<{
             const ensureAdmission = (): Promise<PluginUiResourceEntry | null> => {
                 if (admission) return admission;
                 if (!current()) { refuse('plugin_surface_retired'); return Promise.resolve(null); }
+                if (signedSource) return Promise.resolve(source);
                 admitted = false;
-                permissionSnapshot = ADMITTING;
-                admission = input.admit(parsed.data, input.lifetimeSignal).then(entry => {
+                permissionSnapshot = observed
+                    ? Object.freeze({ ...UNADMITTED, pending: 'refresh', subscription: observed.subscription })
+                    : ADMITTING;
+                const resolveEntry = async () => {
+                    const native = input.nativeEntry?.(parsed.data);
+                    return native ? { entry: native, signed: true }
+                        : { entry: await input.admit(parsed.data, input.lifetimeSignal), signed: false };
+                };
+                admission = resolveEntry().then(({ entry, signed }) => {
                     if (!current()) { refuse('plugin_surface_retired'); return null; }
                     source = entry;
+                    signedSource = signed;
                     for (const subscription of subscriptions) {
-                        // The Account owner can change its snapshot independently of
-                        // this mount's Action settings. Re-admit before disclosure.
-                        subscription.release ??= entry.subscribe(() => { void ensureAdmission(); }, subscription.live);
+                        subscription.release ??= entry.subscribe(() => sourceChanged(), subscription.live);
                     }
+                    observed = entry.getSnapshot();
+                    permissionSnapshot = UNADMITTED;
                     admitted = true;
-                    notify();
                     return entry;
                 }, error => {
                     refuse(error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
                         ? error.code : 'plugin_resource_unavailable');
-                    notify();
                     return null;
-                }).finally(() => { admission = null; });
+                }).finally(() => {
+                    admission = null;
+                    // Read/watch readiness can publish while this admission is
+                    // coalescing callbacks. Expose its final snapshot only after
+                    // clearing that guard so those publications are not lost.
+                    notify();
+                });
                 notify();
                 return admission;
             };
+            const sourceChanged = () => {
+                if (!source || admission) return;
+                if (!current()) { refuse('plugin_surface_retired'); notify(); return; }
+                const next = source.getSnapshot();
+                if (observed === next) return;
+                const previousValue = observed?.value;
+                observed = next;
+                // The signed producer owns live admission. Borrowed Account reads
+                // require a fresh mounted Action admission for changed bytes.
+                if (!signedSource && next.value !== undefined && next.value !== previousValue) {
+                    void ensureAdmission();
+                } else {
+                    notify();
+                }
+            };
+            const readAdmittedSource = () => {
+                if (!current()) refuse('plugin_surface_retired');
+                if (!admitted || !source) return null;
+                if (signedSource) return source;
+                const { value } = source.getSnapshot();
+                // A one-shot consumer has no change callback. A peer must
+                // not disclose its next value through this mount's old proof.
+                return value === undefined || value === observed?.value ? source : null;
+            };
             const entry: PluginUiResourceEntry = Object.freeze({
                 getSnapshot() {
-                    if (!current()) refuse('plugin_surface_retired');
-                    return admitted && source ? source.getSnapshot() : permissionSnapshot;
+                    return readAdmittedSource()?.getSnapshot() ?? permissionSnapshot;
                 },
                 subscribe(listener, live) {
                     const subscription: { listener(): void; live: boolean; release?: () => void } = { listener, live };
                     subscriptions.add(subscription);
-                    // A cached value is not an admission for this new consumer.
-                    void ensureAdmission();
+                    if (signedSource && source && current()) {
+                        subscription.release = source.subscribe(() => sourceChanged(), live);
+                    } else {
+                        // A cached borrowed value is not an admission for this consumer.
+                        void ensureAdmission();
+                    }
                     return () => { subscriptions.delete(subscription); subscription.release?.(); };
                 },
-                async refresh() {
-                    const admitted = await ensureAdmission();
-                    if (admitted && current()) await admitted.refresh();
+                async refresh(options) {
+                    const authorizedSource = await ensureAdmission();
+                    if (authorizedSource && current()) {
+                        const refreshed = await authorizedSource.refresh(options);
+                        if (admission) await admission;
+                        else if (source === authorizedSource && subscriptions.size === 0) {
+                            if (signedSource) return refreshed;
+                            observed = refreshed;
+                        }
+                    }
                     return entry.getSnapshot();
                 },
                 select<T, Selected>(projection: PluginUiResourceProjection<T>,
                     selector: (snapshot: PluginUiResourceProjectionSnapshot<T>) => Selected) {
                     const getSnapshot = () => {
-                        if (!current()) refuse('plugin_surface_retired');
-                        return admitted && source ? source.select(projection, selector).getSnapshot() : selector(permissionSnapshot);
+                        const authorizedSource = readAdmittedSource();
+                        return authorizedSource ? authorizedSource.select(projection, selector).getSnapshot() : selector(permissionSnapshot);
                     };
                     return Object.freeze({
                         getSnapshot,
@@ -101,7 +153,7 @@ export function createPluginSurfaceHostReadStore(input: Readonly<{
                                 listener();
                             }, live);
                         },
-                        async refresh() { await entry.refresh(); },
+                        async refresh(options?: PluginUiResourceRefreshOptions) { await entry.refresh(options); },
                     });
                 },
             });

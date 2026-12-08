@@ -1,35 +1,32 @@
 import * as React from 'react';
-import type { SystemTaskResult } from '@happier-dev/protocol';
+import type { SystemTaskResult } from '@happier-dev/protocol/system/tasks/spec';
 
 import { getSystemTasksRunner as getDefaultSystemTaskRunner } from '@/components/systemTasks/systemTasksRuntime';
 import { useSystemTaskSnapshot } from '@/components/systemTasks/useSystemTaskSnapshot';
-import { waitForSystemTaskResult } from '@/components/systemTasks/createSystemTaskRunner';
 import type { SystemTaskRunState, SystemTaskRunner } from '@/components/systemTasks/types';
 import { isSystemTaskBridgeUnavailableError, readSystemTaskStartErrorMessage } from '@/components/systemTasks/systemTaskStartError';
-import { buildLocalMachineSetupSystemTaskSpec } from '@/components/systemTasks/buildLocalMachineSetupSystemTaskSpec';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { t } from '@/text';
 
-import {
-    buildLocalDaemonServiceSystemTaskSpec,
-    type LocalDaemonServiceScope,
-} from '@/components/systemTasks/specs/localControl/buildLocalDaemonServiceSystemTaskSpec';
+import type { LocalDaemonServiceScope } from '@/components/systemTasks/specs/localControl/buildLocalDaemonServiceSystemTaskSpec';
 import {
     adoptLocalComputerSetup,
     publishLocalDaemonStatus,
     readLocalDaemonSharedState,
-    startLocalCliUpdate,
-    startLocalComputerSetup,
+    startCoalescedLocalDaemonStatusRead,
     subscribeLocalDaemonSharedState,
     type LocalDaemonSharedState,
 } from './localDaemonSharedState';
 import { useThisComputerSetupTask } from '@/components/systemTasks/useThisComputerSetupTask';
 import { matchesThisComputerSetupScope } from '@/components/systemTasks/thisComputerSetup/thisComputerSetupScope';
-import { buildRelayDriftRepairSystemTaskSpec } from '@/sync/domains/server/relayDrift/relayDriftSystemTask';
 import { useAppAccountIdentity } from './useThisComputerConnection';
 import { readThisComputerServiceRows, type ThisComputerServiceRow } from '@/sync/domains/server/relayDrift/thisComputerConnection';
-import { resolveWebappUrlFromServerUrl } from '@/sync/domains/server/url/resolveWebappUrlFromServerUrl';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
+import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { MACHINE_ADD_LOCAL_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { LOCAL_DAEMON_SERVICE_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/localDaemonService';
+import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 
 export type LocalCliUpdateStatus = Readonly<{
     currentVersion: string;
@@ -187,19 +184,39 @@ export async function refreshLocalDaemonStatus(runner: SystemTaskRunner, options
     if (runner.mode === 'unavailable') return;
     throwIfAborted(options.signal);
     if (options.isCurrent?.() === false) return;
-    const taskId = await runner.start(buildLocalDaemonServiceSystemTaskSpec('daemon.service.status.v1', options.scope));
-    const result = await waitForSystemTaskResult(runner, taskId, { signal: options.signal }).catch(async (error: unknown) => {
-        if (options.signal?.aborted) await runner.cancel(taskId);
+    const read = startCoalescedLocalDaemonStatusRead(runner, options.scope);
+    let result: SystemTaskResult;
+    try {
+        if (options.signal) {
+            const signal = options.signal;
+            result = await new Promise<SystemTaskResult>((resolve, reject) => {
+                if (signal.aborted) {
+                    reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+                    return;
+                }
+                const onAbort = () => reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+                signal.addEventListener('abort', onAbort, { once: true });
+                read.resultPromise.then(
+                    (value) => { signal.removeEventListener('abort', onAbort); resolve(value); },
+                    (error) => { signal.removeEventListener('abort', onAbort); reject(error); },
+                );
+            });
+        } else {
+            result = await read.resultPromise;
+        }
+    } catch (error: unknown) {
+        await read.release(options.signal?.aborted === true);
         throw error;
-    });
+    }
+    await read.release(false);
     const status = readLocalDaemonStatusData(result);
     throwIfAborted(options.signal);
     if (options.isCurrent?.() === false) return;
     if (status) publishLocalDaemonStatus(runner, status);
 }
 
-function readErrorMessage(result: SystemTaskResult | null): string | null {
-    if (!result || result.ok) {
+function readErrorMessage(result: SystemTaskResult): string | null {
+    if (result.ok) {
         return null;
     }
     const message = typeof result.error?.message === 'string' ? result.error.message.trim() : '';
@@ -208,6 +225,8 @@ function readErrorMessage(result: SystemTaskResult | null): string | null {
 
 export function useLocalDaemonControl(options: Readonly<{
     runner?: SystemTaskRunner;
+    /** Read status when a surface starts consuming local-computer facts; retained tasks keep running. */
+    enabled?: boolean;
 }> = {}) {
     const runner = options.runner ?? getDefaultSystemTaskRunner();
     const activeServerSnapshot = useActiveServerSnapshot();
@@ -221,18 +240,21 @@ export function useLocalDaemonControl(options: Readonly<{
     const [bridgeUnavailable, setBridgeUnavailable] = React.useState(false);
     const isUnavailable = runner.mode === 'unavailable' || bridgeUnavailable;
     const [statusTaskId, setStatusTaskId] = React.useState<string | null>(null);
-    const [startTaskId, setStartTaskId] = React.useState<string | null>(null);
+    const executeAction = React.useMemo(() => createFrontDoorActionExecute(undefined, { homeRuntimeRunner: runner }), [runner]);
     // One status and one CLI-update run for every surface describing this computer (S-10).
     const subscribeShared = React.useCallback((listener: () => void) => subscribeLocalDaemonSharedState(runner, listener), [runner]);
     const readShared = React.useCallback(() => readLocalDaemonSharedState<LocalDaemonStatusData>(runner), [runner]);
     const shared: LocalDaemonSharedState<LocalDaemonStatusData> = React.useSyncExternalStore(subscribeShared, readShared, readShared);
     const lastStatus = shared.status;
-    const setLastStatus = React.useCallback((status: LocalDaemonStatusData) => publishLocalDaemonStatus(runner, status), [runner]);
     const [lastErrorMessage, setLastErrorMessage] = React.useState<string | null>(null);
     const autoRefreshRequestedRef = React.useRef(false);
-    const handledStartResultTaskIdRef = React.useRef<string | null>(null);
 
     const statusSnapshot = useSystemTaskSnapshot(runner, statusTaskId);
+    const activeScope = getActiveServerAccountScope();
+    const startTaskId = activeScope && shared.serviceStart
+        && activeScope.accountId === shared.serviceStart.scope.accountId
+        && areServerProfileIdentifiersEquivalent(activeScope.serverId, shared.serviceStart.scope.serverId)
+        ? shared.serviceStart.taskId : null;
     const startSnapshot = useSystemTaskSnapshot(runner, startTaskId);
     const setupIsScoped = shared.setup.scope?.serverUrl === activeServerSnapshot.serverUrl
         && shared.setup.scope?.serverId === (activeServerSnapshot.serverId ?? null)
@@ -251,46 +273,25 @@ export function useLocalDaemonControl(options: Readonly<{
         if (taskId && spec) adoptLocalComputerSetup(runner, taskId, spec, setupApproval, readLocalDaemonStatusData);
     }, [runner, setupTask.activeTaskId, setupApproval]);
 
-    const refreshStatus = React.useCallback(async () => {
-        if (isUnavailable) {
-            return null;
-        }
-        try {
-            const taskId = await runner.start(buildLocalDaemonServiceSystemTaskSpec('daemon.service.status.v1'));
-            setBridgeUnavailable(false);
-            setLastErrorMessage(null);
-            setStatusTaskId(taskId);
-            return taskId;
-        } catch (error) {
-            const message = readSystemTaskStartErrorMessage(error);
-            const unavailable = isSystemTaskBridgeUnavailableError(error);
-            setBridgeUnavailable(unavailable);
-            setLastErrorMessage(unavailable
-                ? t('settings.systemTaskBridgeUnavailable')
-                : (message ?? t('settings.systemTaskStartFailed')));
-            return null;
-        }
-    }, [isUnavailable, runner]);
-
     /**
-     * Awaited authoritative status read: canonical parser, updates this hook's status state. The
-     * default scope is the spec builder's one rule (the app's active server); the Personal Home
-     * bootstrap names its own Home. Resolves `null` only when no read could run; a status task that
-     * ran and FAILED rejects with its coded error, so a caller never mistakes it for "no daemon".
+     * Read native status for the caller. Personal Home bootstrap consumes its own result directly.
+     * The active Home's initial read and the scoped Refresh Action publish their own results.
+     * A failed native task rejects with its code so bootstrap can distinguish failure from absence.
      */
     const readStatus = React.useCallback(async (
-        scope: LocalDaemonServiceScope = {},
+        scope?: LocalDaemonServiceScope,
     ): Promise<LocalDaemonStatusData | null> => {
         if (isUnavailable) {
             return null;
         }
         let result: SystemTaskResult;
+        const read = startCoalescedLocalDaemonStatusRead(runner, scope);
         try {
-            const taskId = await runner.start(buildLocalDaemonServiceSystemTaskSpec('daemon.service.status.v1', scope));
+            const taskId = await read.taskIdPromise;
             setBridgeUnavailable(false);
             setLastErrorMessage(null);
             setStatusTaskId(taskId);
-            result = await waitForSystemTaskResult(runner, taskId);
+            result = await read.resultPromise;
         } catch (error) {
             const message = readSystemTaskStartErrorMessage(error);
             const unavailable = isSystemTaskBridgeUnavailableError(error);
@@ -299,10 +300,11 @@ export function useLocalDaemonControl(options: Readonly<{
                 ? t('settings.systemTaskBridgeUnavailable')
                 : (message ?? t('settings.systemTaskStartFailed')));
             return null;
+        } finally {
+            void read.release(false);
         }
         const nextStatus = readLocalDaemonStatusData(result);
         if (nextStatus) {
-            setLastStatus(nextStatus);
             setLastErrorMessage(null);
             return nextStatus;
         }
@@ -311,19 +313,26 @@ export function useLocalDaemonControl(options: Readonly<{
         throw Object.assign(new Error(message), {
             code: !result.ok && typeof result.error?.code === 'string' ? result.error.code : 'daemon_status_failed',
         });
-    }, [isUnavailable, runner, setLastStatus]);
+    }, [isUnavailable, runner]);
 
-    const runAction = React.useCallback(async (kind: 'daemon.service.start.v1') => {
+    const runAction = React.useCallback(async (
+        actionId: 'machines.local.service.status' | 'machines.local.service.start' | 'machines.local.service.update' | 'machines.add.local.start',
+        input: Readonly<{ reconsiderCli?: boolean; purpose?: 'relay_repair' }> = {},
+    ): Promise<string | null> => {
         if (isUnavailable) {
             return null;
         }
         try {
-            const taskId = await runner.start(buildLocalDaemonServiceSystemTaskSpec(kind));
+            const serverId = activeServerSnapshot.serverId;
+            const result = await executeAction(actionId, { serverId, ...input }, {
+                surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId,
+                ...(appAccountId ? { expectedAccountId: appAccountId } : {}),
+            });
+            requireActionSuccess(result);
             setBridgeUnavailable(false);
             setLastErrorMessage(null);
-            setStartTaskId(taskId);
-            handledStartResultTaskIdRef.current = null;
-            return taskId;
+            // Each admitted Action validates its task-bearing output before returning.
+            return (result.result as Readonly<{ taskId: string }>).taskId;
         } catch (error) {
             const message = readSystemTaskStartErrorMessage(error);
             const unavailable = isSystemTaskBridgeUnavailableError(error);
@@ -333,10 +342,12 @@ export function useLocalDaemonControl(options: Readonly<{
                 : (message ?? t('settings.systemTaskStartFailed')));
             return null;
         }
-    }, [isUnavailable, runner]);
+    }, [activeServerSnapshot.serverId, appAccountId, executeAction, isUnavailable]);
+
+    const refreshStatus = React.useCallback(() => runAction('machines.local.service.status'), [runAction]);
 
     const startDaemonService = React.useCallback(async () => {
-        await runAction('daemon.service.start.v1');
+        await runAction('machines.local.service.start');
     }, [runAction]);
 
     /**
@@ -344,36 +355,12 @@ export function useLocalDaemonControl(options: Readonly<{
      * shared by every surface that offers it; the result is re-read and published to all of them.
      */
     const updateCli = React.useCallback(async () => {
-        if (isUnavailable) return;
-        await startLocalCliUpdate(runner, readLocalDaemonStatusData);
-    }, [isUnavailable, runner]);
+        await runAction('machines.local.service.update');
+    }, [runAction]);
 
     const repairBackgroundService = React.useCallback(async () => {
-        if (isUnavailable || !activeServerSnapshot.serverUrl) {
-            return null;
-        }
-        try {
-            const taskId = await startLocalComputerSetup(runner, buildRelayDriftRepairSystemTaskSpec({
-                activeRelayUrl: activeServerSnapshot.serverUrl,
-                activeWebappUrl: resolveWebappUrlFromServerUrl(activeServerSnapshot.serverUrl),
-                activeLocalRelayUrl: activeServerSnapshot.activeLocalRelayUrl ?? null,
-                activeAccountId: appAccountId,
-            }), { expectedRelayUrl: activeServerSnapshot.serverUrl,
-                ...(activeServerSnapshot.serverId ? { serverId: activeServerSnapshot.serverId } : {}),
-            }, readLocalDaemonStatusData);
-            setBridgeUnavailable(false);
-            setLastErrorMessage(null);
-            return taskId;
-        } catch (error) {
-            const message = readSystemTaskStartErrorMessage(error);
-            const unavailable = isSystemTaskBridgeUnavailableError(error);
-            setBridgeUnavailable(unavailable);
-            setLastErrorMessage(unavailable
-                ? t('settings.systemTaskBridgeUnavailable')
-                : (message ?? t('settings.systemTaskStartFailed')));
-            return null;
-        }
-    }, [activeServerSnapshot.activeLocalRelayUrl, activeServerSnapshot.serverId, activeServerSnapshot.serverUrl, appAccountId, isUnavailable, runner]);
+        return runAction('machines.add.local.start', { purpose: 'relay_repair' });
+    }, [runAction]);
 
     /**
      * R12 "Change who manages the command line": the ordinary setup run, asked to put the one-CLI
@@ -381,82 +368,21 @@ export function useLocalDaemonControl(options: Readonly<{
      * pairing); the answer converges the background service onto the chosen CLI.
      */
     const changeCommandLine = React.useCallback(async () => {
-        if (isUnavailable || !activeServerSnapshot.serverUrl) {
-            return null;
-        }
-        try {
-            const taskId = await startLocalComputerSetup(runner, buildLocalMachineSetupSystemTaskSpec({
-                activeRelayUrl: activeServerSnapshot.serverUrl,
-                activeWebappUrl: resolveWebappUrlFromServerUrl(activeServerSnapshot.serverUrl),
-                activeLocalRelayUrl: activeServerSnapshot.activeLocalRelayUrl ?? null,
-                activeAccountId: appAccountId,
-                installService: true,
-                startService: true,
-                verifyService: true,
-                reconsiderCli: true,
-            }), { expectedRelayUrl: activeServerSnapshot.serverUrl,
-                ...(activeServerSnapshot.serverId ? { serverId: activeServerSnapshot.serverId } : {}),
-            }, readLocalDaemonStatusData);
-            setBridgeUnavailable(false);
-            setLastErrorMessage(null);
-            return taskId;
-        } catch (error) {
-            const message = readSystemTaskStartErrorMessage(error);
-            const unavailable = isSystemTaskBridgeUnavailableError(error);
-            setBridgeUnavailable(unavailable);
-            setLastErrorMessage(unavailable
-                ? t('settings.systemTaskBridgeUnavailable')
-                : (message ?? t('settings.systemTaskStartFailed')));
-            return null;
-        }
-    }, [activeServerSnapshot.activeLocalRelayUrl, activeServerSnapshot.serverId, activeServerSnapshot.serverUrl, appAccountId, isUnavailable, runner]);
+        return runAction('machines.add.local.start', { reconsiderCli: true });
+    }, [runAction]);
 
     React.useEffect(() => {
-        if (isUnavailable) {
+        if (options.enabled === false || isUnavailable) {
             return;
         }
         if (autoRefreshRequestedRef.current) {
             return;
         }
         autoRefreshRequestedRef.current = true;
-        void refreshStatus().catch(() => {});
-    }, [isUnavailable, refreshStatus]);
-
-    React.useEffect(() => {
-        const nextStatus = readLocalDaemonStatusData(statusSnapshot?.result ?? null);
-        if (nextStatus) {
-            setLastStatus(nextStatus);
-            setLastErrorMessage(null);
-            return;
-        }
-
-        const errorMessage = readErrorMessage(statusSnapshot?.result ?? null);
-        if (errorMessage) {
-            setLastErrorMessage(errorMessage);
-        }
-    }, [setLastStatus, statusSnapshot]);
-
-    React.useEffect(() => {
-        if (!startSnapshot?.result || handledStartResultTaskIdRef.current === startSnapshot.taskId) {
-            return;
-        }
-
-        handledStartResultTaskIdRef.current = startSnapshot.taskId;
-        if (!startSnapshot.result.ok) {
-            setLastErrorMessage(readErrorMessage(startSnapshot.result));
-            return;
-        }
-
-        // The service start answers with a status; the re-read below confirms it.
-        const inlineStatus = readLocalDaemonStatusData(startSnapshot.result);
-        if (inlineStatus) {
-            setLastStatus(inlineStatus);
-            setLastErrorMessage(null);
-        }
-
-        void refreshStatus().catch(() => {});
-    }, [refreshStatus, setLastStatus, startSnapshot]);
-
+        void readStatus().then((status) => {
+            if (status) publishLocalDaemonStatus(runner, status);
+        }).catch(() => {});
+    }, [options.enabled, isUnavailable, readStatus, runner]);
 
     const cliUpdateRunning = shared.cliUpdate.starting
         || shared.cliUpdate.rereading
@@ -527,19 +453,28 @@ export function useLocalDaemonControl(options: Readonly<{
         isBusy,
         isUnavailable,
         cancel: React.useCallback(() => {
-            const activeTaskId = repairSnapshot && repairSnapshot.result == null
+            const setupTaskId = repairSnapshot && repairSnapshot.result == null
                 ? repairSnapshot.taskId
                 : commandLineSnapshot && commandLineSnapshot.result == null
                     ? commandLineSnapshot.taskId
-                    : startSnapshot && startSnapshot.result == null
-                        ? startTaskId
-                        : cliUpdateSnapshot && cliUpdateSnapshot.result == null
-                            ? cliUpdateSnapshot.taskId
-                            : null;
-            if (!activeTaskId) {
+                    : null;
+            const serviceTaskId = startSnapshot && startSnapshot.result == null
+                ? startSnapshot.taskId
+                : cliUpdateSnapshot && cliUpdateSnapshot.result == null
+                    ? cliUpdateSnapshot.taskId
+                    : null;
+            if (!setupTaskId && !serviceTaskId) {
                 return;
             }
-            void runner.cancel(activeTaskId);
-        }, [cliUpdateSnapshot, commandLineSnapshot, repairSnapshot, runner, startSnapshot, startTaskId]),
+            const serverId = activeServerSnapshot.serverId;
+            const actionId = setupTaskId ? MACHINE_ADD_LOCAL_CANCEL_ACTION_ID_V1 : LOCAL_DAEMON_SERVICE_CANCEL_ACTION_ID_V1;
+            const input = setupTaskId ? { taskId: setupTaskId } : { serverId, taskId: serviceTaskId };
+            void executeAction(actionId, input, {
+                surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId,
+                ...(appAccountId ? { expectedAccountId: appAccountId } : {}),
+            }).then(result => requireActionSuccess(result)).catch((error: unknown) => {
+                setLastErrorMessage(readSystemTaskStartErrorMessage(error) ?? t('settings.systemTaskStartFailed'));
+            });
+        }, [activeServerSnapshot.serverId, appAccountId, cliUpdateSnapshot, commandLineSnapshot, executeAction, repairSnapshot, startSnapshot]),
     };
 }

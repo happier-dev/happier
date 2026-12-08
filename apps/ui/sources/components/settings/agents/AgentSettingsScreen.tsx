@@ -17,7 +17,7 @@ import type { ProviderBoundModelRef } from '@happier-dev/protocol/providers/mode
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
-import { ExpandableItem, ExpandableItemCaret } from '@/components/ui/lists/ExpandableItem';
+import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { AgentDetailHeader, AgentMachineContextBar } from '@/components/settings/agents/detail/AgentDetailHeader';
@@ -28,11 +28,15 @@ import {
     useAgentsMachineScope,
 } from '@/components/settings/agents/collection/useAgentAdministrationCatalog';
 import { AgentMachinesSection } from '@/components/settings/agents/detail/AgentMachinesSection';
+import { AgentIdleCompactionRows, resolveIdleCompactionDeclaration } from '@/components/settings/agents/detail/AgentIdleCompactionRows';
+import type { AgentSessionCompactionCapability } from '@happier-dev/protocol/plugins/agents';
+import type { DaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
+import { AGENT_SCOPED_PLUGIN_SETTINGS_SECTIONS } from '@/agents/registry/agentScopedPluginSettingsDeclarations';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { BadgeGrid, type BadgeGridItem } from '@/components/ui/layout/BadgeGrid';
-import { useSetting, useSettingsSelector } from '@/sync/domains/state/storage';
+import { useSetting } from '@/sync/domains/state/storage';
 import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useProviderSettings } from '@/providers/hooks/useProviderSettings';
@@ -42,7 +46,7 @@ import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { useHomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCredentialModelCatalog';
 import { useConnectedAccountPurposeDefaults } from '@/hooks/server/connectedServices/useConnectedAccountPurposeDefaults';
 import { ConnectedAccountActionApprovalNotice } from '@/components/settings/connectedServices/ConnectedAccountActionApprovalNotice';
-import { Modal } from '@/modal';
+import { alertConnectedServiceSettingsFailure } from '@/components/settings/connectedServices/connectedServiceSettingsErrors';
 import {
     resolveBundledAgentIdFromContributionIdentity,
 } from '@/agents/catalog/catalog';
@@ -67,7 +71,7 @@ import { AgentSignInPaneHost } from '@/components/machines/agents/AgentSignInPan
 import { resolveAgentChannelLabelKey } from '@/components/settings/agents/agentChannelLabel';
 import { getPermissionModeOptionsForAgentType } from '@/sync/domains/permissions/permissionModeOptions';
 import { isPermissionMode, type PermissionMode } from '@/sync/domains/permissions/permissionTypes';
-import { openExternalUrl } from '@/utils/url/openExternalUrl';
+import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { isLegacyCompatAgentType } from '@/agents/backendCatalog/legacyCompatAgents';
@@ -103,7 +107,7 @@ import {
 import { isAdministrationScopedPluginSettingsTargetCurrent } from '@/sync/domains/machines/administration/scopedPluginSettingsTarget';
 import { AgentContributedSettingsSection, areAgentAccountSettingsAvailable } from './AgentContributedSettingsSection';
 import { resolveAgentNativeModels, summarizeAgentModelVisibility } from './agentModelVisibility';
-import { getFavoriteModelRef } from '@/sync/domains/models/favoriteModelSelections';
+import { getV1FavoriteModelRefs } from '@/sync/domains/models/favoriteModelSelections';
 
 export { AgentContributedSettingsSection } from './AgentContributedSettingsSection';
 import { publishMachineContributionRegistryProjectionInvalidation } from '@/sync/ops/machineContributionRegistryProjection';
@@ -171,10 +175,11 @@ function resolveLegacyCompatAgentRouteRedirect(params: Readonly<{
 function describeAgentDetail(params: Readonly<{
     enabled: boolean | null;
     channelLabel: string | null;
+    capabilities: ResolvedAgentCatalogEntry['capabilities'];
 }>): string {
     return [
-        t('settingsAgents.detailPage.kindCodingAgent'),
-        params.enabled ? t('settingsAgents.detailPage.usedByNewSessions') : null,
+        params.capabilities?.sessions ? t('settingsAgents.detailPage.kindCodingAgent') : null,
+        params.enabled && params.capabilities?.sessions ? t('settingsAgents.detailPage.usedByNewSessions') : null,
         params.channelLabel,
     ].filter(Boolean).join(' · ');
 }
@@ -199,7 +204,7 @@ const AgentSettingsNotFound = React.memo(function AgentSettingsNotFound(props: R
             <ItemGroup>
                 <View style={{ alignItems: 'center', paddingVertical: 32, paddingHorizontal: 16 }}>
                     <Icon name="warning" size={48} color={props.theme.colors.state.danger.foreground} style={{ marginBottom: 16 }} />
-                    <Text style={{  ...Typography.variant('heading'), color: props.theme.colors.state.danger.foreground, textAlign: 'center', marginBottom: 8 }}>
+                    <Text style={{  ...Typography.variant('heading'), color: props.theme.colors.state.danger.textForeground, textAlign: 'center', marginBottom: 8 }}>
                         {t('settingsAgents.notFoundTitle')}
                     </Text>
                     <Text style={{ ...Typography.default(), fontSize: 14, color: props.theme.colors.text.secondary, textAlign: 'center', lineHeight: 20 }}>
@@ -244,7 +249,7 @@ const AgentConnectedAccountPurposeRows = React.memo(function AgentConnectedAccou
         machineId?: string;
     }>,
 ) {
-    const { catalog: purposeCatalog, legacySettings, mutateDefaults, execution } = useConnectedAccountPurposeDefaults();
+    const { catalog: purposeCatalog, mutateDefaults, execution } = useConnectedAccountPurposeDefaults();
     const identity = props.projection.identity;
     const declarations = React.useMemo(
         () => props.projection.connectedAccounts ?? [],
@@ -262,20 +267,15 @@ const AgentConnectedAccountPurposeRows = React.memo(function AgentConnectedAccou
         machineId: props.machineId ?? null,
         enabled: teamCredentialResourcesEnabled && declarations.length > 0,
     });
-    // The one Agent default-authentication owner reads and writes these
-    // purpose defaults; a released service-keyed default is shown until the
-    // first write folds it into the purpose-binding store.
     const defaultsByPurposeKey = React.useMemo(() => new Map(
         identity && purposeCatalog.value
             ? resolveAgentConnectedAccountPurposeDefaults({
-                settings: legacySettings,
                 purposeBindings: purposeCatalog.value,
-                agentId: props.projection.agentId,
                 consumer: identity,
                 declarations,
             }).map((entry) => [qualifiedPurposeKey(entry.purpose), entry] as const)
             : [],
-    ), [declarations, legacySettings, purposeCatalog.value, identity, props.projection.agentId]);
+    ), [declarations, purposeCatalog.value, identity]);
     // A Team resource choice is written as the canonical Team selection of its
     // Team (lane 10 child 02 :271, child 06 :506), never as a purpose target.
     const setTarget = React.useCallback((
@@ -296,7 +296,7 @@ const AgentConnectedAccountPurposeRows = React.memo(function AgentConnectedAccou
                     : { source: 'native' }),
             ...(teamResource ? { teamId: teamResource.teamId } : {}),
             ...(props.machineId ? { machineId: props.machineId } : {}),
-        } }).catch(() => Modal.alert(t('common.error'), t('widgetAdd.inputsUnavailable')));
+        } }).catch(alertConnectedServiceSettingsFailure);
     }, [mutateDefaults, purposeCatalog.value, identity, props.accountSettingsAvailable, props.projection.agentId, props.machineId]);
 
     if (!identity || declarations.length === 0) return null;
@@ -312,6 +312,8 @@ const AgentConnectedAccountPurposeRows = React.memo(function AgentConnectedAccou
                         testID={`agent-connected-account-purpose:${declaration.purpose}`}
                         localizedTextPluginId={identity.pluginId}
                         declaration={declaration}
+                        // One sign-in choice is named by what it decides; several keep their purpose names.
+                        {...(declarations.length === 1 ? { title: t('connectedServices.purposeTargets.signInWith') } : {})}
                         value={defaultsByPurposeKey.get(purposeKey)?.target ?? null}
                         teamResourceValue={defaultsByPurposeKey.get(purposeKey)?.teamResource ?? null}
                         teamCredentialCatalog={teamCredentialCatalog}
@@ -346,10 +348,12 @@ export const AgentSessionDefaultsSection = React.memo(function AgentSessionDefau
     /** The popover boundary the dropdown form of the permission choice measures against. */
     popoverBoundaryRef?: React.ComponentProps<typeof DropdownMenu>['popoverBoundaryRef'];
     onOpenModels: (() => void) | null;
+    /** An installed Agent's current compaction declaration; bundled Agents publish theirs per runtime kind. */
+    projectedCompaction?: AgentSessionCompactionCapability | null;
+    /** The daemon projection the Agent's own plugin settings (its runtime choice) are declared in. */
+    projectionInputs?: DaemonMergedProjectionInputs | null;
 }>) {
-    const settings = useSettingsSelector((settings) => ({
-        sessionDefaultPermissionModeByTargetKey: settings.sessionDefaultPermissionModeByTargetKey,
-    }));
+    const sessionDefaultPermissionModeByTargetKey = useSetting('sessionDefaultPermissionModeByTargetKey');
     const writePreference = useAgentPreferenceWriter();
     const [permissionMenuOpen, setPermissionMenuOpen] = React.useState(false);
     const { projection, compatibilityTargetKeys, accountSettingsAvailable } = props;
@@ -361,7 +365,7 @@ export const AgentSessionDefaultsSection = React.memo(function AgentSessionDefau
     // The Models row says what the picker shows; both reads are the Account's, with no machine.
     const summarizeModels = Boolean(providersEnabled && accountSettingsAvailable && props.onOpenModels);
     const favorites = useSetting('currentFavoriteModelSelectionsV1');
-    const favoriteSelections = React.useMemo(() => favorites.map(getFavoriteModelRef)
+    const favoriteSelections = React.useMemo(() => getV1FavoriteModelRefs(favorites)
         .filter(ref => ref.agentTargetKey === providerTargetKey), [favorites, providerTargetKey]);
     const models = useProviderModelProjection({
         enabled: summarizeModels,
@@ -386,6 +390,7 @@ export const AgentSessionDefaultsSection = React.memo(function AgentSessionDefau
     const accountServerId = accountScope?.serverId ?? null;
     const defaultModelTitle = t('agentInput.model.title');
     const defaultModelChoice = useExactModelChoice({
+        purpose: 'preference',
         agentTargetKey: providerTargetKey,
         agentId: nativeAgentId,
         machineId: null,
@@ -447,7 +452,7 @@ export const AgentSessionDefaultsSection = React.memo(function AgentSessionDefau
     const permissionPreference = providerTargetKey
         ? [providerTargetKey, ...compatibilityTargetKeys]
             .map((targetKey) => readAccountSettingValueForBackendTarget(
-                settings,
+                { sessionDefaultPermissionModeByTargetKey },
                 'sessionDefaultPermissionModeByTargetKey',
                 targetKey as BackendTargetRefV2Input,
             ))
@@ -460,7 +465,23 @@ export const AgentSessionDefaultsSection = React.memo(function AgentSessionDefau
     };
     const showPermissionMode = Boolean(providerTargetKey) && permissionModeOptions.length > 0;
     const hasAccountRows = Boolean(projection.identity) && (projection.connectedAccounts?.length ?? 0) > 0;
-    if (!showPermissionMode && !props.onOpenModels && !hasAccountRows) return null;
+    // Shown when the Agent declares idle compaction in any runtime mode; the rows pick the configured one.
+    const idleCompactionRows = providerTargetKey && resolveIdleCompactionDeclaration({
+        bundledAgentId: nativeAgentId, configuredRuntimeKind: null, projectedCompaction: props.projectedCompaction,
+    }) ? (
+        <AgentIdleCompactionRows
+            agentTargetKey={providerTargetKey}
+            compatibilityTargetKeys={compatibilityTargetKeys}
+            bundledAgentId={nativeAgentId}
+            projectedCompaction={props.projectedCompaction}
+            accountSettingsAvailable={accountSettingsAvailable}
+            machineId={props.machineId}
+            accountServerId={accountServerId}
+            projectionInputs={props.projectionInputs}
+            popoverBoundaryRef={props.popoverBoundaryRef}
+        />
+    ) : null;
+    if (!showPermissionMode && !props.onOpenModels && !hasAccountRows && !idleCompactionRows) return null;
     return (
         <ItemGroup
             title={t('settingsAgents.detailPage.sessionDefaultsTitle')}
@@ -529,6 +550,7 @@ export const AgentSessionDefaultsSection = React.memo(function AgentSessionDefau
             {defaultModelError ? (
                 <ProviderErrorItems error={defaultModelError.error} retry={defaultModelError.retry} />
             ) : null}
+            {idleCompactionRows}
             {props.onOpenModels ? (
                 <SettingRow setting={AGENT_SETTINGS.settings.models}
                     testID="settings.agents.detail.models"
@@ -545,6 +567,7 @@ export const AgentSessionDefaultsSection = React.memo(function AgentSessionDefau
 const AgentSettingsFallbackScreenInner = React.memo(function AgentSettingsFallbackScreenInner(props: Readonly<{
     projection: ResolvedAgentCatalogEntry;
     pluginSettingsProjection: PluginProjectionEntry | null;
+    projectionInputs: DaemonMergedProjectionInputs | null;
     targetSelection: MachineAdministrationTargetSelectionV1;
     accountSettingsAvailable: boolean;
     executionTarget: FreshMachineAdministrationExecutionTargetV1 | null;
@@ -573,6 +596,7 @@ const AgentSettingsFallbackScreenInner = React.memo(function AgentSettingsFallba
                 projection={props.projection}
                 description={describeAgentDetail({
                     enabled: backendEnabled,
+                    capabilities: props.projection.capabilities,
                     channelLabel: props.projection.channel === 'stable'
                         ? null
                         : t(resolveAgentChannelLabelKey(props.projection.channel)),
@@ -603,11 +627,12 @@ const AgentSettingsFallbackScreenInner = React.memo(function AgentSettingsFallba
                     targetSelection={props.targetSelection}
                 />
             ) : null}
-            <AgentSessionDefaultsSection
+            {props.projection.capabilities?.sessions ? <AgentSessionDefaultsSection
                 projection={props.projection}
                 compatibilityTargetKeys={props.compatibilityTargetKeys}
                 accountSettingsAvailable={props.accountSettingsAvailable}
                 machineId={props.executionTarget?.machine.id}
+                projectionInputs={props.projectionInputs}
                 onOpenModels={providersEnabled && providerTargetKey ? () => router.push({
                     pathname: '/(app)/settings/agents/[agentId]/models',
                     params: {
@@ -617,7 +642,7 @@ const AgentSettingsFallbackScreenInner = React.memo(function AgentSettingsFallba
                         runtimeAgentId: resolveBundledAgentIdFromContributionIdentity(props.projection.identity) ?? '',
                     },
                 } as never) : null}
-            />
+            /> : null}
             {/*
               * External Sessions reachability belongs to the Agent, not to
               * whether it also carries a bundled runtime or a login screen:
@@ -639,6 +664,7 @@ const AgentSettingsFallbackScreenInner = React.memo(function AgentSettingsFallba
                 accountSettingsAvailable={props.accountSettingsAvailable}
             />
             <AgentContributedSettingsSection
+                agentId={props.projection.agentId}
                 pluginSettingsProjection={props.pluginSettingsProjection}
                 targetSelection={props.targetSelection}
                 executionTarget={props.executionTarget}
@@ -658,6 +684,7 @@ const AgentSettingsScreenInner = React.memo(function AgentSettingsScreenInner(pr
     executionTarget: FreshMachineAdministrationExecutionTargetV1 | null;
     compatibilityTargetKeys: readonly string[];
     pluginSettingsProjection: PluginProjectionEntry | null;
+    projectionInputs: DaemonMergedProjectionInputs | null;
     daemonOperationsAvailable: boolean;
     externalSessionsProjectionPhase: 'idle' | 'loading' | 'ready' | 'unsupported' | 'error';
     externalSessionsAgent: ExternalSessionsQualifiedAgent | null;
@@ -688,10 +715,7 @@ const AgentSettingsScreenInner = React.memo(function AgentSettingsScreenInner(pr
         accountServerId,
         recoveryMachineId,
     } = props;
-    const settings = useSettingsSelector((settings) => ({
-        backendEnabledByTargetKey: settings.backendEnabledByTargetKey,
-        backendCliSourcePreferenceByTargetKey: settings.backendCliSourcePreferenceByTargetKey,
-    }));
+    const backendCliSourcePreferenceByTargetKey = useSetting('backendCliSourcePreferenceByTargetKey');
     const paneScopeId = React.useMemo(
         () => `settings:provider:${agentId}`,
         [agentId],
@@ -711,7 +735,7 @@ const AgentSettingsScreenInner = React.memo(function AgentSettingsScreenInner(pr
     const cliSourcePreference = providerTargetKey && agentCli
         ? [providerTargetKey, ...compatibilityTargetKeys]
             .map((targetKey) => readAccountSettingValueForBackendTarget(
-                settings,
+                { backendCliSourcePreferenceByTargetKey },
                 'backendCliSourcePreferenceByTargetKey',
                 targetKey as BackendTargetRefV2Input,
             ))
@@ -734,6 +758,7 @@ const AgentSettingsScreenInner = React.memo(function AgentSettingsScreenInner(pr
     const capabilityServerId = executionTarget?.serverId ?? null;
     const headerDescription = describeAgentDetail({
         enabled: backendEnabled,
+        capabilities: projection.capabilities,
         channelLabel: projection.channel === 'stable' ? null : t(resolveAgentChannelLabelKey(projection.channel)),
     });
 
@@ -810,12 +835,14 @@ const AgentSettingsScreenInner = React.memo(function AgentSettingsScreenInner(pr
                 />
             ) : null}
 
-            <AgentSessionDefaultsSection
+            {projection.capabilities?.sessions ? <AgentSessionDefaultsSection
                 projection={projection}
                 compatibilityTargetKeys={compatibilityTargetKeys}
                 accountSettingsAvailable={accountSettingsAvailable}
                 machineId={primaryMachine?.id}
                 popoverBoundaryRef={popoverBoundaryRef}
+                projectedCompaction={currentAgentCapabilities?.capabilities.sessions?.compaction ?? null}
+                projectionInputs={props.projectionInputs}
                 onOpenModels={providerTargetKey ? () => router.push({
                     pathname: '/(app)/settings/agents/[agentId]/models',
                     params: {
@@ -825,7 +852,7 @@ const AgentSettingsScreenInner = React.memo(function AgentSettingsScreenInner(pr
                         runtimeAgentId: '',
                     },
                 } as never) : null}
-            />
+            /> : null}
 
 
             <AgentDetailExternalSessionsSection
@@ -844,6 +871,7 @@ const AgentSettingsScreenInner = React.memo(function AgentSettingsScreenInner(pr
             />
 
             <AgentContributedSettingsSection
+                agentId={projection.agentId}
                 pluginSettingsProjection={pluginSettingsProjection}
                 targetSelection={targetSelection}
                 executionTarget={executionTarget}
@@ -878,8 +906,6 @@ const AgentSettingsScreenInner = React.memo(function AgentSettingsScreenInner(pr
                                     testID="settings.agents.detail.capabilities.header"
                                     title={t('settingsAgents.capabilities')}
                                     detail={capabilitySummary}
-                                    showChevron={false}
-                                    rightElement={<ExpandableItemCaret expanded={state.expanded} />}
                                 />
                             )}
                         >
@@ -904,9 +930,7 @@ const AgentSettingsScreenInner = React.memo(function AgentSettingsScreenInner(pr
 export const AgentSettingsScreen = React.memo(function AgentSettingsScreen() {
     const { theme } = useUnistyles();
     const params = useLocalSearchParams();
-    const settings = useSettingsSelector((settings) => ({
-        backendEnabledByTargetKey: settings.backendEnabledByTargetKey,
-    }));
+    const backendEnabledByTargetKey = useSetting('backendEnabledByTargetKey');
     const administrationTargetSelection = useAgentsAdministrationTargetSelection(
         params.machineId !== undefined || params.serverIdentityId !== undefined ? params : undefined,
     );
@@ -947,6 +971,8 @@ export const AgentSettingsScreen = React.memo(function AgentSettingsScreen() {
         machineId: machineScope.projectionScope?.machineId ?? null,
         serverId: machineScope.projectionScope?.serverId ?? null,
         enabled: machineScope.projectionScope !== null,
+        // Agent facts plus the Agent's editable plugin settings (also read by the session defaults rows).
+        sections: AGENT_SCOPED_PLUGIN_SETTINGS_SECTIONS,
     });
     // The hook already fences target and Account scope changes while retaining
     // same-scope LKG inputs through refresh/error. These inputs are inert
@@ -954,7 +980,7 @@ export const AgentSettingsScreen = React.memo(function AgentSettingsScreen() {
     const daemonMergedProjectionInputs = daemonMergedProjection.inputs;
     const retryDaemonProjection = React.useCallback(() => {
         if (!machineScope.projectionScope) return;
-        publishMachineContributionRegistryProjectionInvalidation(machineScope.projectionScope);
+        publishMachineContributionRegistryProjectionInvalidation(machineScope.projectionScope, 'refresh');
     }, [machineScope.projectionScope]);
     const legacyCompatAgentRedirectId = React.useMemo(() => resolveLegacyCompatAgentRouteRedirect({
         agentId: hasQualifiedAgentRoute ? '' : normalizedAgentId,
@@ -968,13 +994,13 @@ export const AgentSettingsScreen = React.memo(function AgentSettingsScreen() {
 
     const agentProjectionParams = React.useMemo(() => ({
         enabledAgentIds: [],
-        backendEnabledByTargetKey: settings.backendEnabledByTargetKey,
+        backendEnabledByTargetKey,
         mergedProviderProjectionById: daemonMergedProjectionInputs?.mergedProviderProjectionById ?? null,
         mergedBackendProjectionById: daemonMergedProjectionInputs?.mergedBackendProjectionById ?? null,
     }), [
         daemonMergedProjectionInputs?.mergedBackendProjectionById,
         daemonMergedProjectionInputs?.mergedProviderProjectionById,
-        settings.backendEnabledByTargetKey,
+        backendEnabledByTargetKey,
     ]);
     const knownProviderIds = React.useMemo(() => {
         return new Set(
@@ -1118,6 +1144,7 @@ export const AgentSettingsScreen = React.memo(function AgentSettingsScreen() {
         return (
             <AgentSettingsFallbackScreenInner
                 accountServerId={activeServer.serverId || null}
+                projectionInputs={daemonMergedProjectionInputs ?? null}
                 compatibilityTargetKeys={compatibilityTargetKeys}
                 projection={projection}
                 pluginSettingsProjection={pluginSettingsProjection}
@@ -1136,6 +1163,7 @@ export const AgentSettingsScreen = React.memo(function AgentSettingsScreen() {
     return (
         <AgentSettingsScreenInner
             agentId={resolvedAgentProjectionId ?? normalizedAgentId}
+            projectionInputs={daemonMergedProjectionInputs ?? null}
             projection={projection}
             currentAgentCapabilities={currentAgentCapabilities}
             authPlugin={projection.authPlugin}

@@ -1,6 +1,5 @@
-import { PrismaClient, type Prisma } from '@prisma/client';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1, HomeAccountListResultV1Schema } from '@happier-dev/protocol/home/governance';
+import { HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1, HomeAccountListResultV1Schema, HomeGovernanceProjectionV1Schema } from '@happier-dev/protocol/home/governance';
 
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
@@ -12,10 +11,13 @@ import { auth } from '@/app/auth/auth';
 import { resolveEffectiveHomeAuthMethodsInTx } from '@/app/auth/methods/effectiveHomeAuthMethods';
 import { db, getDbProviderFromEnv, initDbPostgres, shutdownDbClient } from '@/storage/db';
 import { readHomeGovernanceProjectionInTx } from './homeGovernanceService';
+import { createDbMaintenanceClient, type PrismaClientType } from '@/storage/prisma';
+import { recordDriverStatements, type DriverStatementEvent } from '@/testkit/driverStatements';
+import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
 
 describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('Home administration read SQL cost (PostgreSQL)', () => {
-    const statements: Prisma.QueryEvent[] = [];
-    let client: PrismaClient<Prisma.PrismaClientOptions, 'query'> | undefined;
+    const statements: DriverStatementEvent[] = [];
+    let client: PrismaClientType | undefined;
 
     beforeAll(async () => {
         if (!process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL
@@ -24,8 +26,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('H
         }
         initDbPostgres();
         await db.$connect();
-        client = new PrismaClient({ log: [{ emit: 'event', level: 'query' }] });
-        client.$on('query', event => statements.push(event));
+        client = await createDbMaintenanceClient('postgres', undefined, { onDriverStatement: recordDriverStatements(event => statements.push(event)) });
         await client.$connect();
         vi.stubEnv('HAPPIER_PUBLIC_SERVER_URL', 'https://home-cost.example.test');
         vi.stubEnv('HANDY_MASTER_SECRET', 'home-read-cost-disposable-contract');
@@ -41,7 +42,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('H
 
     it('keeps page-open reads constant as the Home grows from one Account to 201', async () => {
         const owner = await db.account.create({ data: { homeRole: 'owner', encryptionMode: 'plain', name: 'Owner' } });
-        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const headers = { authorization: `Bearer ${token}` };
         const originalTransaction = db.$transaction;
         const tracedClient = client!;
@@ -49,6 +50,14 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('H
         // authentication projections and governance decisions remain real.
         db.$transaction = new Proxy(originalTransaction, { apply(_target, _receiver, args) {
             return Reflect.apply(tracedClient.$transaction, tracedClient, args);
+        } });
+        let directAuthorityReads = 0;
+        const stop = observePrismaRequests(db, { before: ({ model, action, args, transactionId }) => {
+            const select = (args as { select?: Record<string, boolean> }).select;
+            if (transactionId === undefined && model === 'Account' && action === 'findUnique'
+                && select?.id && select.homeRole && select.status && Object.keys(select).length === 3) {
+                directAuthorityReads++;
+            }
         } });
         const accountIds = [owner.id];
         try {
@@ -64,6 +73,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('H
             }, async app => {
                 const reads = [
                     { url: homeDomainActionPathForMethod('home.governance.get', 'POST'), payload: {} },
+                    { url: homeDomainActionPathForMethod('home.governance.get', 'POST'), payload: { projection: 'administration_with_ownership' } },
                     { url: homeDomainActionPathForMethod('home.governance.eligibility.get', 'POST'), payload: {} },
                     { url: homeDomainActionPathForMethod('home.accounts.list', 'POST'), payload: {} },
                     { url: homeDomainActionPathForMethod('home.accounts.get', 'POST'), payload: { accountId: owner.id } },
@@ -75,7 +85,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('H
                     { url: homeDomainActionPathForMethod('home.emptiness.get', 'POST'), payload: {} },
                 ];
                 const measurements: Array<Readonly<{ accounts: number; routes: readonly Readonly<{
-                    url: string; statements: number; selects: number; transactions: number; budgetStatements: number;
+                    url: string; statements: number; selects: number; transactions: number; budgetStatements: number; directAuthorityReads: number;
                 }>[] }>> = [];
                 for (const accounts of [1, 201]) {
                     if (accounts > 1) {
@@ -98,6 +108,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('H
                         const warm = await app.inject({ method: 'POST', ...read, headers });
                         expect(warm.statusCode, `${read.url}: ${warm.body}`).toBe(200);
                         statements.length = 0;
+                        directAuthorityReads = 0;
                         const response = await app.inject({ method: 'POST', ...read, headers });
                         expect(response.statusCode, `${read.url}: ${response.body}`).toBe(200);
                         if (read.url === homeDomainActionPathForMethod('home.accounts.list', 'POST')) {
@@ -105,6 +116,17 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('H
                             expect(body.total).toBe(accounts);
                             expect(body.items).toHaveLength(Math.min(accounts, HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1));
                             expect(body.nextCursor !== null).toBe(accounts > HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1);
+                            expect(statements.filter(({ query }) => /COUNT\(.*FROM\s+"(?:public"\.\s*")?Account"/is.test(query))).toHaveLength(1);
+                        }
+                        if (read.url === homeDomainActionPathForMethod('home.emptiness.get', 'POST')) {
+                            expect(response.json()).toMatchObject({ isEmpty: accounts === 1 });
+                            expect(statements.filter(({ query }) => /SELECT EXISTS.*FROM "Session"/is.test(query))).toHaveLength(1);
+                        }
+                        if ('projection' in read.payload && read.payload.projection === 'administration_with_ownership') {
+                            const body = HomeGovernanceProjectionV1Schema.parse(response.json());
+                            expect(body.totalAccountCount).toBe(accounts);
+                            expect(body.activeOwners?.map(owner => owner.accountId)).toEqual([owner.id]);
+                            expect(statements.some(({ query }) => /BTRIM|SUBSTR/i.test(query))).toBe(false);
                         }
                         measured.push({
                             url: read.url,
@@ -112,21 +134,31 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('H
                             selects: statements.filter(({ query }) => /^\s*SELECT\b/.test(query)).length,
                             transactions: statements.filter(({ query }) => /^BEGIN\b/.test(query)).length,
                             budgetStatements: statements.filter(({ query }) => /^SET LOCAL statement_timeout\b/.test(query)).length,
+                            directAuthorityReads,
                         });
                     }
                     measurements.push({ accounts, routes: measured });
                 }
+                console.info('HOME_ADMINISTRATION_SQL_COST', JSON.stringify(measurements));
                 // Physical query counts include real signed-bearer verification,
                 // current lifecycle/epoch reads and each route's transaction
                 // boundaries and request-scoped Home environment capture.
                 // The transaction owner refreshes statement_timeout when the
                 // remaining millisecond budget changes. Record those SETs,
                 // but gate the SELECT and transaction work the request demands.
-                const work = (measurement: (typeof measurements)[number]) => measurement.routes.map(({ url, selects, transactions }) => ({ url, selects, transactions }));
+                const work = (measurement: (typeof measurements)[number]) => measurement.routes.map(({ url, selects, transactions, directAuthorityReads }) => ({ url, selects, transactions, directAuthorityReads }));
                 expect(work(measurements[1]!)).toEqual(work(measurements[0]!));
-                expect(measurements[0]!.routes.every(route => route.selects > 0)).toBe(true);
+                for (const read of measurements[0]!.routes) {
+                    if (read.url === homeDomainActionPathForMethod('home.mailDelivery.get', 'POST')
+                        || read.url === homeDomainActionPathForMethod('home.reachability.get', 'POST')) {
+                        expect(read).toMatchObject({ directAuthorityReads: 1, transactions: 0 });
+                    } else {
+                        expect(read.selects).toBeGreaterThan(0);
+                    }
+                }
             }, { authentication: 'real' });
         } finally {
+            stop();
             db.$transaction = originalTransaction;
             await db.homeAdministrationEvent.deleteMany({ where: { actorAccountId: owner.id } });
             await db.account.deleteMany({ where: { id: { in: accountIds } } });
@@ -146,6 +178,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('H
         };
         const admitted = await resolve(false);
         expect(admitted.result.status).toBe('ready');
+        console.info('HOME_EFFECTIVE_METHOD_POLICY_SQL_COST', { policies: admitted.policies });
         expect(admitted.policies).toBe(1);
         expect(await resolve(true)).toEqual({ result: { status: 'unavailable' }, policies: 0 });
     });
@@ -171,6 +204,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('H
                 viewer: { accountId: actor.id, homeRole: 'admin', status: 'active' },
                 capabilities: { viewAdministration: true, manageAuthentication: false },
             } });
+            console.info('HOME_GOVERNANCE_ADMISSION_SQL_COST', { accountRows: admitted.accountRows, policies: admitted.policies, selects: admitted.selects });
             expect(admitted.accountRows).toBe(1);
             // The projection, options, and both policy-composed catalog
             // decisions consume the same already-admitted policy row.

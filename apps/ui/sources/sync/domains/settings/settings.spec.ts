@@ -2,10 +2,11 @@ import { authoringMemoryDefaults, projectAuthoringMemory } from '@/sync/store/do
 import { describe, it, expect } from 'vitest';
 import {
     DEFAULT_ACTIONS_SETTINGS_V1,
-    DEFAULT_BUILT_IN_BACKEND_PROFILES,
-    PROVIDER_MIGRATION_SOURCE_PROFILE_IDS,
     deriveAttentionDeliveryPolicyFromLegacySettings,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/account/settings/accountSettings';
+import {
+    DEFAULT_BUILT_IN_BACKEND_PROFILES,
+    PROVIDER_MIGRATION_SOURCE_PROFILE_IDS} from '@happier-dev/protocol/profiles/builtInBackendProfiles';
 import { DEFAULT_AGENT_ID } from '@/agents/registry/registryCore';
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import {
@@ -75,19 +76,16 @@ describe('settings', () => {
             expect(settingsParse({})).toEqual(parsedSettingsDefaults);
         });
 
-        it('defaults session list presentation to narrow agent logos with activity-and-attention active color', () => {
+        it('leaves the Session row preset unset on a fresh Account with automatic marks and mirrored attention', () => {
             const settings = settingsParse({});
-            expect((settings as any).sessionListDensity).toBe('narrow');
-            expect((settings as any).sessionListIdentityDisplay).toBe('agentLogo');
-            expect((settings as any).sessionListOrderingModeV1).toBe('custom');
-            expect((settings as any).sessionListFolderSortModeV1).toBe('foldersFirst');
-            expect((settings as any).sessionListAttentionPromotionModeV1).toBe('off');
-            expect((settings as any).sessionListAttentionStandingDefaultV1).toBe(false);
-            expect((settings as any).sessionListWorkingPlacementModeV1).toBe('off');
-            expect((settings as any).sessionListSeparateBackgroundWorkV1).toBe(false);
+            expect(settings.collectionDisplayPreferencesV1.sessionWork?.rowLayout).toBeUndefined();
+            expect(settings.sessionListIdentityDisplay).toBe('auto');
+            expect(settings.sessionListLayoutV1).toBe('projects');
+            expect(settings.sessionListAttentionPlacementV1).toBe('both');
+            expect(settings.sessionListAttentionStandingDefaultV1).toBe(false);
             expect(settings).not.toHaveProperty('compactSessionView');
             expect(settings).not.toHaveProperty('compactSessionViewMinimal');
-            expect((settings as any).sessionListActiveColorModeV1).toBe('activityAndAttention');
+            expect((settings as any).sessionListActiveColorModeV1).toBe('attentionOnly');
         });
 
         it('accepts session list identity display preferences separately from avatar style', () => {
@@ -126,6 +124,11 @@ describe('settings', () => {
             expect((settings as any).codingPromptBehaviorV1).toEqual({
                 v: 1,
                 sessionTitleUpdates: 'initial',
+                sessionCompactionNudge: false,
+                planStepsGuidance: true,
+                visualSuggestions: true,
+                sessionStatusGuidance: true,
+                decisionRequests: true,
                 responseOptions: 'agent',
             });
         });
@@ -141,7 +144,7 @@ describe('settings', () => {
         it('includes session folder preferences by default without exposing migrated folder definitions', () => {
             const settings = settingsParse({});
             expect(settings).not.toHaveProperty('sessionFoldersV1');
-            expect((settings as any).sessionFolderViewModeV1).toBe('off');
+            expect(settings).not.toHaveProperty('sessionFolderViewModeV1');
         });
 
         it('excludes transferred promptRegistrySourcesV1 from the effective preference facade', () => {
@@ -251,8 +254,8 @@ describe('settings', () => {
                 },
             } as any);
 
-            expect(parsed.commandPaletteEnabled).toBe(false);
-            expect(parsed.keyboardShortcutsV2Enabled).toBe(true);
+            expect(parsed).not.toHaveProperty('commandPaletteEnabled');
+            expect(parsed).not.toHaveProperty('keyboardShortcutsV2Enabled');
             expect(parsed.keyboardSingleKeyShortcutsEnabled).toBe(true);
             expect(parsed.keyboardShortcutDisabledCommandIdsV1).toEqual(['commandPalette.open']);
             expect(parsed.keyboardShortcutOverridesV1).toEqual({
@@ -338,7 +341,7 @@ describe('settings', () => {
             } as any);
 
             expect((parsed as any).featureToggles?.['files.editor']).toBeUndefined();
-            expect((parsed as any).schemaVersion).toBe(7);
+            expect(parsed.schemaVersion).toBe(SUPPORTED_SCHEMA_VERSION);
         });
 
         it('keeps explicit disable for files.editor when schemaVersion matches current (user intent)', () => {
@@ -351,7 +354,7 @@ describe('settings', () => {
             } as any);
 
             expect((parsed as any).featureToggles?.['files.editor']).toBe(false);
-            expect((parsed as any).schemaVersion).toBe(7);
+            expect(parsed.schemaVersion).toBe(SUPPORTED_SCHEMA_VERSION);
         });
 
         it('migrates legacy filesDiffPresentationStyle=split to unified (new default) for old schema versions', () => {
@@ -361,7 +364,7 @@ describe('settings', () => {
             } as any);
 
             expect((parsed as any).filesDiffPresentationStyle).toBe('unified');
-            expect((parsed as any).schemaVersion).toBe(7);
+            expect(parsed.schemaVersion).toBe(SUPPORTED_SCHEMA_VERSION);
         });
 
         it('keeps explicit filesDiffPresentationStyle=split when schemaVersion matches current (user intent)', () => {
@@ -371,53 +374,29 @@ describe('settings', () => {
             } as any);
 
             expect((parsed as any).filesDiffPresentationStyle).toBe('split');
-            expect((parsed as any).schemaVersion).toBe(7);
+            expect(parsed.schemaVersion).toBe(SUPPORTED_SCHEMA_VERSION);
         });
 
-        it('migrates legacy sessionListDensity=compact to cozy', () => {
-            const parsed = settingsParse({
-                sessionListDensity: 'compact',
-            } as any);
-
-            expect((parsed as any).sessionListDensity).toBe('cozy');
-        });
-
-        it('derives sessionListDensity from legacy compact session view flags when the enum is missing', () => {
+        it('defaults a missing identity to Auto independently of density', () => {
             expect(settingsParse({
                 compactSessionView: true,
                 compactSessionViewMinimal: false,
-            } as any).sessionListDensity).toBe('cozy');
-
-            expect(settingsParse({
-                compactSessionView: true,
-                compactSessionViewMinimal: true,
-            } as any).sessionListDensity).toBe('narrow');
+            } as any).sessionListIdentityDisplay).toBe('auto');
 
             expect(settingsParse({
                 compactSessionView: false,
-            } as any).sessionListDensity).toBe('detailed');
-        });
-
-        it('migrates missing session identity display to avatar for non-narrow session lists', () => {
-            expect(settingsParse({
-                compactSessionView: true,
-                compactSessionViewMinimal: false,
-            } as any).sessionListIdentityDisplay).toBe('avatar');
-
-            expect(settingsParse({
-                compactSessionView: false,
-            } as any).sessionListIdentityDisplay).toBe('avatar');
+            } as any).sessionListIdentityDisplay).toBe('auto');
 
             expect(settingsParse({
                 sessionListDensity: 'cozy',
-            } as any).sessionListIdentityDisplay).toBe('avatar');
+            } as any).sessionListIdentityDisplay).toBe('auto');
         });
 
         it('preserves narrow and explicit session identity display during identity migration', () => {
             expect(settingsParse({
                 compactSessionView: true,
                 compactSessionViewMinimal: true,
-            } as any).sessionListIdentityDisplay).toBe('agentLogo');
+            } as any).sessionListIdentityDisplay).toBe('auto');
 
             expect(settingsParse({
                 sessionListDensity: 'detailed',
@@ -669,7 +648,7 @@ describe('settings', () => {
 	            expect(localConversation.handsFree.endpointing.silenceMs).toBe(VOICE_HANDS_FREE_ENDPOINTING_DEFAULTS.silenceMs);
 	            expect(localConversation.handsFree.endpointing.minSpeechMs).toBe(VOICE_HANDS_FREE_ENDPOINTING_DEFAULTS.minSpeechMs);
 	            expect(localConversation.tts.bargeInEnabled).toBe(true);
-	            expect(localConversation.agent.permissionIntent).toBe('read-only');
+	            expect(localConversation.agent.permissionIntent).toBe('default');
 	            expect(localConversation.agent.idleTtlSeconds).toBe(1800);
             expect(localConversation.agent.chatModelSource).toBe('custom');
             expect(localConversation.agent.chatModelId).toBe('default');
@@ -678,6 +657,19 @@ describe('settings', () => {
             expect(localConversation.streaming.ttsEnabled).toBe(true);
             expect(localConversation.streaming.ttsChunkChars).toBe(200);
             expect(localConversation.agent.verbosity).toBe('short');
+        });
+
+        it.each([
+            [{}, 'default'],
+            [{ voiceSettingsV1: { providers: { local_conversation: { schemaVersion: 1, config: { agent: {} } } } } }, 'default'],
+            [{ voice: { adapters: { local_conversation: { agent: {} } } } }, 'default'],
+            [{ voiceSettingsV1: { providers: { local_conversation: { schemaVersion: 1, config: { agent: { permissionIntent: 'read-only' } } } } } }, 'read-only'],
+            [{ voice: { adapters: { local_conversation: { agent: { permissionPolicy: 'read_only' } } } } }, 'read-only'],
+        ] as const)('projects implicit Voice permissions and preserves saved choices through reload (%j)', (input, permissionIntent) => {
+            const parsed = settingsParse(input);
+            expect(readLocalConversationVoiceSettings(parsed.voice).agent.permissionIntent).toBe(permissionIntent);
+            const reloaded = settingsParse(JSON.parse(JSON.stringify(parsed)));
+            expect(readLocalConversationVoiceSettings(reloaded.voice).agent.permissionIntent).toBe(permissionIntent);
         });
 
         it('does not mutate voice defaults while parsing a partial voice config', () => {
@@ -782,35 +774,11 @@ describe('settings', () => {
             expect((parsed as any).sessionBusySteerSendPolicy).toBe('server_pending');
         });
 
-        it('migrates legacy groupInactiveSessionsByProject into sessionListInactiveGroupingV1 when missing', () => {
-            const parsed = settingsParse({
-                groupInactiveSessionsByProject: true,
-            } as any);
-
-            expect((parsed as any).sessionListInactiveGroupingV1).toBe('project');
-        });
-
-        it('keeps the canonical inactive grouping when the legacy Boolean contradicts it', () => {
-            const parsed = settingsParse({
-                groupInactiveSessionsByProject: true,
-                sessionListInactiveGroupingV1: 'date',
-            } as any);
-
-            expect((parsed as any).sessionListInactiveGroupingV1).toBe('date');
-        });
-
-        it('defaults the session list section mode to the single Projects layout', () => {
-            const parsed = settingsParse({});
-
-            expect((parsed as any).sessionListSectionModeV1).toBe('single');
-        });
-
-        it('parses the unified session list section mode', () => {
-            const parsed = settingsParse({
-                sessionListSectionModeV1: 'single',
-            } as any);
-
-            expect((parsed as any).sessionListSectionModeV1).toBe('single');
+        it('translates predecessor layouts at Protocol ingress and removes old runtime keys', () => {
+            const parsed = settingsParse({ sessionListSectionModeV1: 'single', sessionListActiveGroupingV1: 'date', groupInactiveSessionsByProject: true });
+            expect(parsed.sessionListLayoutV1).toBe('recent_activity');
+            expect(parsed).not.toHaveProperty('sessionListSectionModeV1');
+            expect(parsed).not.toHaveProperty('groupInactiveSessionsByProject');
         });
 
         it('parses the session list active color mode setting', () => {
@@ -821,15 +789,9 @@ describe('settings', () => {
             expect((parsed as any).sessionListActiveColorModeV1).toBe('attentionOnly');
         });
 
-        it('parses the session list attention promotion mode setting', () => {
-            const parsed = settingsParse({
-                sessionListAttentionPromotionModeV1: 'withinGroups',
-            } as any);
-
-            expect((parsed as any).sessionListAttentionPromotionModeV1).toBe('withinGroups');
-            expect((settingsParse({
-                sessionListAttentionPromotionModeV1: 'invalid',
-            } as any) as any).sessionListAttentionPromotionModeV1).toBe('off');
+        it('preserves canonical placement over authored predecessor pairs', () => {
+            expect(settingsParse({ sessionListAttentionPlacementV1: 'inPlace', sessionListAttentionPromotionModeV1: 'global', sessionListWorkingPlacementModeV1: 'global' }).sessionListAttentionPlacementV1).toBe('inPlace');
+            expect(settingsParse({ sessionListAttentionPromotionModeV1: 'global', sessionListWorkingPlacementModeV1: 'global' }).sessionListAttentionPlacementV1).toBe('top');
         });
 
         it('parses the session list attention standing default setting', () => {
@@ -841,25 +803,6 @@ describe('settings', () => {
             } as any) as any).sessionListAttentionStandingDefaultV1).toBe(false);
         });
 
-        it('parses the session list working placement mode setting', () => {
-            const parsed = settingsParse({
-                sessionListWorkingPlacementModeV1: 'global',
-            } as any);
-
-            expect((parsed as any).sessionListWorkingPlacementModeV1).toBe('global');
-            expect((settingsParse({
-                sessionListWorkingPlacementModeV1: 'invalid',
-            } as any) as any).sessionListWorkingPlacementModeV1).toBe('off');
-        });
-
-        it('parses the session list separate background work setting', () => {
-            expect((settingsParse({
-                sessionListSeparateBackgroundWorkV1: true,
-            } as any) as any).sessionListSeparateBackgroundWorkV1).toBe(true);
-            expect((settingsParse({
-                sessionListSeparateBackgroundWorkV1: 'true',
-            } as any) as any).sessionListSeparateBackgroundWorkV1).toBe(false);
-        });
 
         it('parses new-session persistence defaults', () => {
             const codexTargetKey = resolveBackendTargetKeyV2({ kind: 'backend', backendId: 'codex' });
@@ -959,7 +902,8 @@ describe('settings', () => {
             expect((parsed as any).transcriptGroupToolCalls).toBe(true);
             expect((parsed as any).transcriptTurnToolCallsGroupStrategy).toBe('consecutive_tools');
             expect((parsed as any).transcriptToolCallsCollapsedPreviewCount).toBe(3);
-            expect((parsed as any).transcriptToolCallsGroupShowBackground).toBe(true);
+            expect((parsed as any).transcriptToolCallsGroupShowBackground).toBe(false);
+            expect((settingsParse({ transcriptToolCallsGroupShowBackground: true }) as any).transcriptToolCallsGroupShowBackground).toBe(true);
             expect((parsed as any).transcriptMessageTimestampDisplayMode).toBe('hover_web_hidden_mobile');
             expect((parsed as any).transcriptMessageTimestampsEnabled).toBeUndefined();
             expect((parsed as any).transcriptTurnGroupToolCalls).toBeUndefined();
@@ -981,6 +925,13 @@ describe('settings', () => {
                 schemaVersion: 7,
                 transcriptTurnToolCallsGroupStrategy: 'consecutive_tools',
             }) as any).transcriptTurnToolCallsGroupStrategy).toBe('consecutive_tools');
+        });
+
+        it('accepts plan-step grouping as a third tool-call grouping strategy without changing the default', () => {
+            expect((settingsParse({
+                transcriptTurnToolCallsGroupStrategy: 'by_plan_step',
+            }) as any).transcriptTurnToolCallsGroupStrategy).toBe('by_plan_step');
+            expect((settingsParse({}) as any).transcriptTurnToolCallsGroupStrategy).toBe('consecutive_tools');
         });
 
         it('migrates the legacy transcript timestamp toggle to the display mode setting', () => {
@@ -1061,7 +1012,7 @@ describe('settings', () => {
             expect((parsed as any).permissionPromptSurface).toBe('composer');
         });
 
-        it('parses favorite backend targets and the last new-session picker view', () => {
+        it('parses favorite backend targets without projecting retired picker memory', () => {
             const codexTargetKey = resolveBackendTargetKeyV2({ kind: 'backend', backendId: 'codex' });
             const claudeTargetKey = resolveBackendTargetKeyV2({ kind: 'backend', backendId: 'claude' });
             const parsed = settingsParse({
@@ -1079,14 +1030,10 @@ describe('settings', () => {
                 codexTargetKey,
                 claudeTargetKey,
             ]);
-            expect((parsed as any).lastNewSessionAgentPickerViewV1).toEqual({
-                kind: 'backend',
-                backendTargetKey: codexTargetKey,
-            });
-
+            expect(parsed).not.toHaveProperty('lastNewSessionAgentPickerViewV1');
             expect(settingsParse({
                 lastNewSessionAgentPickerViewV1: { kind: 'favoriteModels' },
-            } as any).lastNewSessionAgentPickerViewV1).toEqual({ kind: 'favoriteModels' });
+            })).not.toHaveProperty('lastNewSessionAgentPickerViewV1');
         });
 
         it('falls back to no favorite backend targets when the collection is malformed', () => {
@@ -1327,8 +1274,9 @@ describe('settings', () => {
             expect(settingsDefaults).not.toHaveProperty('pinnedSessionKeysV1');
             expect(settingsDefaults).not.toHaveProperty('sessionFoldersV1');
             expect(settingsDefaults).not.toHaveProperty('sessionListGroupOrderV1');
-            expect((settingsDefaults as any).sessionListOrderingModeV1).toBe('custom');
-            expect((settingsDefaults as any).sessionListFolderSortModeV1).toBe('foldersFirst');
+            expect(settingsDefaults.sessionListLayoutV1).toBe('projects');
+            expect(settingsDefaults).not.toHaveProperty('sessionListOrderingModeV1');
+            expect(settingsDefaults).not.toHaveProperty('sessionListFolderSortModeV1');
             expect((settingsDefaults as any).notificationsSettingsV1).toEqual({
                 v: 1,
                 pushEnabled: true,
@@ -1423,7 +1371,7 @@ describe('settings', () => {
 
         it('opaque-preserves legacy plugin settings when upgrading a pre-v6 payload', () => {
             const parsed = settingsParse({ schemaVersion: 5, codexBackendMode: 'mcp' } as any);
-            expect(parsed.schemaVersion).toBe(7);
+            expect(parsed.schemaVersion).toBe(SUPPORTED_SCHEMA_VERSION);
             expect((parsed as any).codexBackendMode).toBe('mcp');
         });
 

@@ -1,10 +1,10 @@
 import { t } from '@/text';
 import { config } from '@/config';
-import { callDaemonWorkspaceStatFileRpc } from '@/sync/domains/transfers/runtime/transferRuntime';
-import { workspaceReadFile } from '@/sync/ops/workspaceFileSystem/fileReadWrite';
-import { isBinaryContent, resolveFileViewerKind } from '@/scm/utils/filePresentation';
+import { workspaceReadFile, workspaceStatFile } from '@/sync/ops/workspaceFileSystem/fileReadWrite';
+import { workspaceFileSystemTargetFromScope } from '@/sync/ops/workspaceFileSystem/workspaceTarget';
+import { isBinaryContent, isTextReadableFileViewerKind, resolveFileViewerKind } from '@/scm/utils/filePresentation';
 import { decodeBase64 } from '@/encryption/base64';
-import type { ScmDiffArea } from '@happier-dev/protocol';
+import type { ScmDiffArea } from '@happier-dev/protocol/scm/workingSnapshot';
 import type { FileDiffMode } from '@/components/workspaces/files/file/filePageModel';
 import type { ScmEntryKind } from '@/sync/domains/state/storageTypes';
 import { decodeWorkspaceFileText } from '@/sync/ops/workspaceFileSystem/workspaceFileTextDecoding';
@@ -29,6 +29,7 @@ export type WorkspaceFileDetailsFileContent = Readonly<{
 export type WorkspaceFileDetailsRefreshResult = Readonly<{
     status: 'ready';
     error: string | null;
+    errorCode?: string;
     diffContent: string | null;
     fileContent: WorkspaceFileDetailsFileContent | null;
     fileWriteSupported: boolean;
@@ -61,6 +62,7 @@ export async function refreshWorkspaceFileDetails(input: Readonly<{
     filePath: string;
     diffMode: FileDiffMode;
     fileEntryKind?: ScmEntryKind | null;
+    filePreviousPath?: string | null;
     isBinaryContent?: boolean;
     /** Explicit built-in alternative; display bytes without making them an editable buffer. */
     readAsText?: boolean;
@@ -76,7 +78,7 @@ export async function refreshWorkspaceFileDetails(input: Readonly<{
     signal?: AbortSignal;
 }>): Promise<WorkspaceFileDetailsRefreshResult> {
     const viewer = resolveFileViewerKind({ path: input.filePath, isBinaryContent: input.isBinaryContent });
-    const textReadable = input.readAsText === true || viewer.kind === 'code' || viewer.kind === 'markdown' || viewer.kind === 'svg';
+    const textReadable = input.readAsText === true || isTextReadableFileViewerKind(viewer.kind);
     const includeDiff = input.readAsText !== true && input.includeDiff !== false && textReadable && !input.previewSlice && !input.reuseFile?.fileContent.partial;
     // A saved file can be refreshed before the next SCM snapshot advances.
     if (input.forceRefresh && !includeDiff) {
@@ -85,7 +87,9 @@ export async function refreshWorkspaceFileDetails(input: Readonly<{
 
     let diffContent: string | null = null;
     let fileContent: WorkspaceFileDetailsFileContent | null = null;
-    let error: string | null = null;
+    const fileFailure = (error: string, errorCode?: string, fileWriteSupported = true): WorkspaceFileDetailsRefreshResult => ({
+        status: 'ready', error, ...(errorCode ? { errorCode } : {}), diffContent, fileContent: null, fileWriteSupported,
+    });
 
     let fileTask: Promise<WorkspaceFileDetailsRefreshResult> | null = null;
     const loadFile = (): Promise<WorkspaceFileDetailsRefreshResult> => {
@@ -97,20 +101,17 @@ export async function refreshWorkspaceFileDetails(input: Readonly<{
         fileTask = (async (): Promise<WorkspaceFileDetailsRefreshResult> => {
             try {
                 if (input.signal?.aborted) throw new Error(t('files.fileReadFailed'));
+                const target = workspaceFileSystemTargetFromScope(input.scope);
                 const videoPreview = input.readAsText !== true && viewer.kind === 'video';
                 const wantsBinaryPreview = input.readAsText !== true && viewer.previewable && viewer.kind !== 'svg';
-                // Opaque binary classification performs no inline read and consumes no text budget; one stat names its
-                // size on the identity card (lab FV2b), and a stat that cannot answer only leaves the size out.
+                // Opaque binary classification performs no inline read and consumes no text budget; one stat verifies
+                // that the identity card names an existing file and exposes metadata-access failures.
                 if (viewer.kind === 'binary' && !input.readAsText) {
-                    const stat = await callDaemonWorkspaceStatFileRpc({
-                        machineId: input.scope.machineId,
-                        serverId: input.scope.serverId,
-                        rootPath: input.scope.rootPath,
-                        request: { path: input.filePath },
-                        signal: input.signal,
-                    }).catch(() => null);
+                    const stat = await workspaceStatFile(target, input.filePath, { signal: input.signal });
                     if (input.signal?.aborted) throw new Error(t('files.fileReadFailed'));
-                    const binarySizeBytes = stat?.success && stat.exists === true && typeof stat.sizeBytes === 'number'
+                    if (!stat.success) return fileFailure(stat.error, stat.errorCode);
+                    if (stat.exists !== true) return fileFailure(t('files.fileReadFailed'));
+                    const binarySizeBytes = typeof stat.sizeBytes === 'number'
                         && Number.isFinite(stat.sizeBytes) && stat.sizeBytes >= 0 ? Math.floor(stat.sizeBytes) : null;
                     return {
                         status: 'ready', error: null, diffContent,
@@ -126,19 +127,14 @@ export async function refreshWorkspaceFileDetails(input: Readonly<{
                 let binaryPreviewRevision: string | null = null;
 
                 if (maxPreviewBytes != null || viewer.previewable) {
-                    const stat = await callDaemonWorkspaceStatFileRpc({
-                        machineId: input.scope.machineId,
-                        serverId: input.scope.serverId,
-                        rootPath: input.scope.rootPath,
-                        request: { path: input.filePath },
-                        signal: input.signal,
-                    });
+                    const stat = await workspaceStatFile(target, input.filePath, { signal: input.signal });
                     if (input.signal?.aborted) throw new Error(t('files.fileReadFailed'));
-                    // Retain the last good player and expose the ordinary retry error when its revision cannot be refreshed.
-                    if (videoPreview && (!stat.success || !stat.exists
-                        || typeof stat.sizeBytes !== 'number' || !Number.isFinite(stat.sizeBytes) || stat.sizeBytes < 0
-                        || typeof stat.modifiedMs !== 'number' || !Number.isFinite(stat.modifiedMs))) {
-                        throw new Error(!stat.success ? stat.error : t('files.fileReadFailed'));
+                    // Binary viewers need successful target metadata; video additionally needs a stable player revision.
+                    if (!stat.success && (target.kind === 'managed' || wantsBinaryPreview)) return fileFailure(stat.error, stat.errorCode);
+                    if (stat.success && wantsBinaryPreview && (stat.exists !== true
+                        || (videoPreview && (typeof stat.sizeBytes !== 'number' || !Number.isFinite(stat.sizeBytes) || stat.sizeBytes < 0
+                            || typeof stat.modifiedMs !== 'number' || !Number.isFinite(stat.modifiedMs))))) {
+                        return fileFailure(t('files.fileReadFailed'));
                     }
                     if (
                         stat.success
@@ -171,22 +167,14 @@ export async function refreshWorkspaceFileDetails(input: Readonly<{
                     };
                 }
 
-                const readResponse = await workspaceReadFile(input.scope, input.filePath, {
+                const readResponse = await workspaceReadFile(target, input.filePath, {
                     maxBytes: maxPreviewBytes ?? 256 * 1024,
                     knownSizeBytes: statSizeBytes,
                     signal: input.signal,
                     ...(previewRead.kind === 'partial' ? { range: previewRead.range } : {}),
                 });
                 if (!readResponse.success) {
-                    error = readResponse.error || t('files.fileReadFailed');
-                    fileContent = null;
-                    return {
-                        status: 'ready',
-                        error,
-                        diffContent,
-                        fileContent,
-                        fileWriteSupported: previewRead.kind !== 'partial',
-                    };
+                    return fileFailure(readResponse.error || t('files.fileReadFailed'), readResponse.errorCode, previewRead.kind !== 'partial');
                 }
 
                 const encodedContent = readResponse.content || '';
@@ -240,15 +228,7 @@ export async function refreshWorkspaceFileDetails(input: Readonly<{
                     fileWriteSupported: true,
                 };
             } catch (err) {
-                const message = err instanceof Error ? err.message : t('files.fileReadFailed');
-                error = message;
-                return {
-                    status: 'ready',
-                    error,
-                    diffContent,
-                    fileContent,
-                    fileWriteSupported: true,
-                };
+                return fileFailure(err instanceof Error ? err.message : t('files.fileReadFailed'));
             }
         })();
         return fileTask;
@@ -267,7 +247,7 @@ export async function refreshWorkspaceFileDetails(input: Readonly<{
                 scope: input.scope,
                 path: input.filePath,
                 diffArea: toScmDiffArea(input.diffMode),
-                file: input.fileEntryKind ? { status: input.fileEntryKind, hasIncludedDelta: input.fileHasIncludedDelta, isBinary: input.isBinaryContent } : null,
+                file: input.fileEntryKind ? { status: input.fileEntryKind, oldPath: input.filePreviousPath ?? undefined, hasIncludedDelta: input.fileHasIncludedDelta, isBinary: input.isBinaryContent } : null,
                 snapshotSignature: input.snapshotSignature,
                 forceRefresh: input.forceRefresh,
                 normalizeError: (value) => value instanceof Error ? value.message : String(value),

@@ -1,4 +1,6 @@
+// @happier-test-preparation source-condition
 import test from 'node:test';
+import { sanitizeStackTestRunnerEnv } from './utils/test/test_env.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
@@ -102,7 +104,7 @@ await startDaemonPostAuth({
     );
 
     const env = {
-      ...process.env,
+      ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: tmp }),
       HAPPIER_STACK_STORAGE_DIR: storageDir,
       HAPPIER_STACK_STACK: stackName,
       HAPPIER_STACK_ENV_FILE: envPath,
@@ -173,7 +175,7 @@ process.stdout.write(JSON.stringify(result));
     const res = await runNode(['--import', registerPath, runnerPath], {
       cwd: rootDir,
       env: {
-        ...process.env,
+        ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: tmp }),
         HAPPIER_STACK_STORAGE_DIR: storageDir,
         HAPPIER_STACK_STACK: stackName,
         HAPPIER_STACK_ENV_FILE: envPath,
@@ -286,7 +288,7 @@ await startDaemonPostAuth({
     );
 
     const env = {
-      ...process.env,
+      ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: tmp }),
       HAPPIER_STACK_STORAGE_DIR: storageDir,
       HAPPIER_STACK_STACK: stackName,
       HAPPIER_STACK_ENV_FILE: envPath,

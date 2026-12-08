@@ -46,6 +46,31 @@ function findFirstNode(root: ASTNode, type: ASTNode['type']): ASTNode | null {
 }
 
 describe('MarkdownView (enriched renderer)', () => {
+    it('emits user text on the actual selectable Find fallback leaves', async () => {
+        const { MarkdownView } = await import('./MarkdownView');
+        const screen = await renderScreen(<MarkdownView markdown={'# Heading\n\nA searchable prompt\n\n- one\n\n1. two'} profile="user" findActive />);
+        const text = screen.tree.root.findAll(node => typeof node.type === 'string' && node.props.dataSet?.surface === 'user-bubble');
+        expect(text).toHaveLength(4);
+        for (const node of text) {
+            expect(node.props.dataSet).toEqual({ surface: 'user-bubble', part: 'text', state: 'default' });
+            expect(node.props.selectable).toBe(true);
+        }
+    });
+
+    it('emits isolated assistant and user surfaces from explicit transcript roles', async () => {
+        const { MarkdownView } = await import('./MarkdownView');
+        const user = await renderScreen(<MarkdownView markdown="A person’s prompt" profile="user" />);
+        expect(user.findByType('EnrichedMarkdownText').props).toMatchObject({
+            'data-surface': 'user-bubble', 'data-part': 'text', 'data-state': 'default',
+        });
+        expect(user.tree.root.findAll(node => typeof node.type === 'string' && node.props.dataSet?.surface === 'assistant-text')).toHaveLength(0);
+        const assistant = await renderScreen(<MarkdownView markdown="An assistant reply" profile="assistant" />);
+        const root = assistant.tree.root.findAll(node => typeof node.type === 'string' && node.props.dataSet?.surface === 'assistant-text');
+        expect(root.map(node => node.props.dataSet)).toEqual([{ surface: 'assistant-text', part: 'root', state: 'default' }]);
+        const document = await renderScreen(<MarkdownView markdown="A settings document" profile="document" />);
+        expect(document.tree.root.findAll(node => typeof node.type === 'string' && node.props.dataSet?.surface === 'assistant-text')).toHaveLength(0);
+    });
+
     it('resolves themed web stylesheet text metrics and ink before flattening style arrays', async () => {
         const { MarkdownView } = await import('./MarkdownView');
         const { useUnistyles } = await import('react-native-unistyles');
@@ -171,20 +196,32 @@ describe('MarkdownView (enriched renderer)', () => {
     it('lets callers handle enriched markdown links before opening externally', async () => {
         const { MarkdownView } = await import('./MarkdownView');
         const onLinkPress = vi.fn(() => true);
+        const external = await import('@/utils/url/requestOpenExternalUrl');
+        // Observe the real front door without substituting its admission or OS behavior.
+        const openExternal = vi.spyOn(external, 'requestOpenExternalUrl');
+        try {
+            const screen = await renderScreen(
+                React.createElement(MarkdownView as any, {
+                    markdown: '[src](http://localhost:18829/repo/src/index.ts:8)',
+                    selectable: true,
+                    profile: 'transcript',
+                    onLinkPress,
+                }),
+            );
 
-        const screen = await renderScreen(
-            React.createElement(MarkdownView as any, {
-                markdown: '[src](http://localhost:18829/repo/src/index.ts:8)',
-                selectable: true,
-                profile: 'transcript',
-                onLinkPress,
-            }),
-        );
+            const enrichedRun = screen.findByType('EnrichedMarkdownText');
+            const event = { url: 'http://localhost:18829/repo/src/index.ts:8' };
+            await act(async () => { enrichedRun.props.onLinkPress(event); });
+            expect(onLinkPress).toHaveBeenCalledWith(event.url);
+            expect(openExternal).not.toHaveBeenCalled();
 
-        const enrichedRun = screen.findByType('EnrichedMarkdownText');
-        enrichedRun.props.onLinkPress({ url: 'http://localhost:18829/repo/src/index.ts:8' });
-
-        expect(onLinkPress).toHaveBeenCalledWith('http://localhost:18829/repo/src/index.ts:8');
+            onLinkPress.mockReturnValue(false);
+            await act(async () => { enrichedRun.props.onLinkPress(event); });
+            expect(openExternal).toHaveBeenCalledOnce();
+            expect(openExternal).toHaveBeenCalledWith(event.url);
+        } finally {
+            openExternal.mockRestore();
+        }
     });
 
     it.each([

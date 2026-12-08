@@ -4,22 +4,23 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Settings } from '@/sync/domains/settings/settings';
 import type { UniversalSearchRuntime } from '@/components/appShell/search/UniversalSearchRuntimeContext';
 import type { WorkspaceSymbolSearchInput } from '@/components/appShell/search/workspaceSymbolSearchSource';
+import type { NativeHardwareKeyboardEvent } from '@/components/sessions/agentInput/subscribeToIosHardwareShiftEnter';
 import { act } from 'react-test-renderer';
+import { Platform } from 'react-native';
 
 const buildCommandPaletteCommands = vi.hoisted(() => vi.fn(() => []));
 
 const routerPushSpy = vi.hoisted(() => vi.fn());
 const capturedNative = vi.hoisted(() => ({
-    handlers: null as Record<string, (() => void) | undefined> | null,
-    enabledWhenDisabledCommandIds: [] as readonly string[],
+    listeners: new Set<(event: NativeHardwareKeyboardEvent) => void>(),
+    presenceListeners: new Set<() => void>(),
+    keyboardPresent: null as boolean | null,
 }));
 
 const testState = vi.hoisted(() => ({
     segments: [] as string[],
     routeParams: {} as Record<string, string>,
     settings: {
-        commandPaletteEnabled: true,
-        keyboardShortcutsV2Enabled: true,
         keyboardSingleKeyShortcutsEnabled: false,
         keyboardShortcutOverridesV1: {},
         keyboardShortcutDisabledCommandIdsV1: [],
@@ -62,17 +63,25 @@ vi.mock('@/sync/domains/state/storage', async () => {
     return createStorageModuleStub({ storage });
 });
 
-vi.mock('@/keyboard', () => ({
-    KeyboardShortcutProvider: ({ children, handlers, enabledWhenDisabledCommandIds }: React.PropsWithChildren<{
-        handlers: Record<string, (() => void) | undefined>;
-        enabledWhenDisabledCommandIds?: readonly string[];
-    }>) => {
-        capturedNative.handlers = handlers;
-        capturedNative.enabledWhenDisabledCommandIds = enabledWhenDisabledCommandIds ?? [];
-        return React.createElement('KeyboardShortcutProvider', null, children);
-    },
-    buildKeyboardShortcutLabels: vi.fn(() => ({})),
-    resolveKeyboardPlatform: vi.fn(() => 'mac'),
+// Replace only OS delivery; the real keyboard provider and bridge own dispatch and lifetime.
+vi.mock('expo-modules-core', async (importOriginal) => ({
+    ...await importOriginal<typeof import('expo-modules-core')>(),
+    requireOptionalNativeModule: (name: string) => name === 'HappierHardwareKeyboardShortcuts' ? {
+        ...(capturedNative.keyboardPresent === null ? {} : {
+            hasPhysicalKeyboard: () => capturedNative.keyboardPresent,
+        }),
+        addListener: (...[event, listener]: ['hardwareKey', (event: NativeHardwareKeyboardEvent) => void]
+            | ['hardwareKeyboardPresenceChanged', () => void]) => {
+            if (event === 'hardwareKey') {
+                capturedNative.listeners.add(listener);
+                return { remove: () => capturedNative.listeners.delete(listener) };
+            }
+            capturedNative.presenceListeners.add(listener);
+            return { remove: () => capturedNative.presenceListeners.delete(listener) };
+        },
+        setHardwareKeyEventsEnabled: () => {},
+        setHardwareKeyConsumableEventSignatures: () => {},
+    } : null,
 }));
 
 vi.mock('./buildCommandPaletteCommands', async () => {
@@ -109,7 +118,8 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/resolvePreferredServerIdFo
     resolvePreferredServerIdForSessionId: () => null,
 }));
 
-vi.mock('@/utils/platform/desktopHost', () => ({
+vi.mock('@/utils/platform/desktopHost', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/utils/platform/desktopHost')>()),
     isDesktopHost: () => false,
 }));
 
@@ -122,16 +132,13 @@ vi.mock('@/components/settings/pets/petSettingsCommandEvents', () => ({
 }));
 
 describe('CommandPaletteProvider native', () => {
-    // Every case re-imports the provider after `vi.resetModules()`, and the provider's import graph
-    // is one of the largest in the app. Warming the transform cache once here keeps that cost out
-    // of whichever case happens to run first, which is what pushed it past the suite timeout on a
-    // loaded machine.
+    // Warm this large import graph outside the first case. Keep module identity stable so the
+    // testkit's afterEach cleanup unmounts every real keyboard provider and its native listener.
     beforeAll(async () => {
         await import('./CommandPaletteProvider');
     }, 180_000);
 
     beforeEach(() => {
-        vi.resetModules();
         vi.clearAllMocks();
         testState.segments.splice(0);
         testState.routeParams = {};
@@ -149,9 +156,53 @@ describe('CommandPaletteProvider native', () => {
 
         // Same persisted command identity as web — no `search.open` id, no migration, and no
         // empty handler that silently swallows a hardware keyboard shortcut.
-        capturedNative.handlers?.['commandPalette.open']?.();
+        await openFromNativeKeyboard();
         expect(routerPushSpy).toHaveBeenCalledWith({ pathname: '/search', params: {} });
-        expect(capturedNative.enabledWhenDisabledCommandIds).toContain('commandPalette.open');
+    });
+
+    it('only registers Android shortcut delivery while a physical keyboard is present and preserves touch Search', async () => {
+        const { renderScreen } = await import('@/dev/testkit');
+        const { CommandPaletteProvider } = await import('./CommandPaletteProvider');
+        const { useUniversalSearchRuntime } = await import('@/components/appShell/search/UniversalSearchRuntimeContext');
+        let childMounts = 0;
+        function SearchButton() {
+            const search = useUniversalSearchRuntime();
+            React.useEffect(() => { childMounts += 1; }, []);
+            return React.createElement('SearchButton', { onPress: () => search.open() });
+        }
+        const originalPlatform = Platform.OS;
+        Platform.OS = 'android';
+        capturedNative.keyboardPresent = false;
+        try {
+            const screen = await renderScreen(<CommandPaletteProvider><SearchButton /></CommandPaletteProvider>);
+            expect(capturedNative.listeners.size).toBe(0);
+            expect(capturedNative.presenceListeners.size).toBe(1);
+
+            await act(async () => {
+                capturedNative.keyboardPresent = true;
+                for (const listener of capturedNative.presenceListeners) listener();
+            });
+            await openFromNativeKeyboard('ctrl');
+            expect(routerPushSpy).toHaveBeenCalledWith({ pathname: '/search', params: {} });
+
+            await act(async () => {
+                capturedNative.keyboardPresent = false;
+                for (const listener of capturedNative.presenceListeners) listener();
+            });
+            expect(capturedNative.listeners.size).toBe(0);
+            expect(childMounts).toBe(1);
+            await screen.unmount();
+            expect(capturedNative.presenceListeners.size).toBe(0);
+
+            routerPushSpy.mockClear();
+            const touchScreen = await renderScreen(<CommandPaletteProvider><SearchButton /></CommandPaletteProvider>);
+            await act(async () => touchScreen.findByType('SearchButton')?.props.onPress());
+            expect(routerPushSpy).toHaveBeenCalledWith({ pathname: '/search', params: {} });
+            await touchScreen.unmount();
+        } finally {
+            Platform.OS = originalPlatform;
+            capturedNative.keyboardPresent = null;
+        }
     });
 
     it('coalesces repeated native Search opens until the route lifecycle catches up', async () => {
@@ -164,8 +215,8 @@ describe('CommandPaletteProvider native', () => {
             </CommandPaletteProvider>,
         );
 
-        capturedNative.handlers?.['commandPalette.open']?.();
-        capturedNative.handlers?.['commandPalette.open']?.();
+        await openFromNativeKeyboard();
+        await openFromNativeKeyboard();
 
         expect(routerPushSpy).toHaveBeenCalledTimes(1);
     });
@@ -205,12 +256,14 @@ describe('CommandPaletteProvider native', () => {
         expect(readRuntime().routeSymbols).toBeUndefined();
     });
 
-    it('serializes an explicit requested Session scope instead of the ambient active Session', async () => {
+    it.each(['machine', 'managed'] as const)('serializes an explicit %s scope instead of the ambient active Session', async (kind) => {
         testState.segments.push('(app)', 'session', '[id]');
         testState.routeParams = { id: 'ambient-session' };
         const { renderScreen } = await import('@/dev/testkit');
         const { useUniversalSearchRuntime } = await import('@/components/appShell/search/UniversalSearchRuntimeContext');
         const { CommandPaletteProvider } = await import('./CommandPaletteProvider');
+        const workspace = { v: 2 as const, kind: 'managed' as const, serverId: 'home-b', workspaceId: 'checkout', managedId: 'guest',
+            controller: { machineId: 'machine-b', installationId: 'installation' }, rootPath: '/repo/b' };
 
         function ExplicitScopeOpener(): React.ReactElement {
             const search = useUniversalSearchRuntime();
@@ -221,6 +274,7 @@ describe('CommandPaletteProvider native', () => {
                     sessionId: 'requested-session',
                     machineId: 'machine-b',
                     rootPath: '/repo/b',
+                    ...(kind === 'managed' ? { workspace } : {}),
                 }),
             });
         }
@@ -239,7 +293,13 @@ describe('CommandPaletteProvider native', () => {
                 sessionId: 'requested-session',
                 machineId: 'machine-b',
                 rootPath: '/repo/b',
+                ...(kind === 'managed' ? { workspace: JSON.stringify(workspace) } : {}),
             },
+        });
+        const { resolveUniversalSearchRouteInitialScope } = await import('@/components/appShell/search/universalSearchScope');
+        expect(resolveUniversalSearchRouteInitialScope(routerPushSpy.mock.lastCall?.[0].params)).toMatchObject({
+            accountId: 'account-b', serverId: 'home-b', machineId: 'machine-b', rootPath: '/repo/b',
+            ...(kind === 'managed' ? { workspace } : {}),
         });
     });
 
@@ -289,13 +349,13 @@ describe('CommandPaletteProvider native', () => {
             </CommandPaletteProvider>,
         );
 
-        capturedNative.handlers?.['commandPalette.open']?.();
+        await openFromNativeKeyboard();
 
         expect(routerPushSpy).not.toHaveBeenCalled();
     });
 
-    it('leaves the shortcut uninstalled when the command palette setting is off', async () => {
-        testState.settings = { ...testState.settings, commandPaletteEnabled: false };
+    it('opens Search when the retired command palette setting is off', async () => {
+        testState.settings = { ...testState.settings, ...{ commandPaletteEnabled: false } };
         const { renderScreen } = await import('@/dev/testkit');
         const { CommandPaletteProvider } = await import('./CommandPaletteProvider');
 
@@ -305,8 +365,8 @@ describe('CommandPaletteProvider native', () => {
             </CommandPaletteProvider>,
         );
 
-        expect(capturedNative.handlers?.['commandPalette.open']).toBeUndefined();
-        testState.settings = { ...testState.settings, commandPaletteEnabled: true };
+        await openFromNativeKeyboard();
+        expect(routerPushSpy).toHaveBeenCalledWith({ pathname: '/search', params: {} });
     });
 
     it('defers command construction to the native Universal Search route', async () => {
@@ -325,4 +385,18 @@ describe('CommandPaletteProvider native', () => {
 
 function Child() {
     return React.createElement('Child');
+}
+
+async function openFromNativeKeyboard(modifier: 'meta' | 'ctrl' = 'meta'): Promise<void> {
+    expect(capturedNative.listeners.size).toBe(1);
+    await act(async () => {
+        for (const listener of capturedNative.listeners) listener({
+            key: 'k',
+            code: 'KeyK',
+            modifiers: { shift: false, ctrl: modifier === 'ctrl', meta: modifier === 'meta', alt: false },
+            repeat: false,
+            target: 'native-search',
+            isEditableTarget: false,
+        });
+    });
 }

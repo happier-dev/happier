@@ -7,8 +7,14 @@ export function withExecutionRunHostRuntimeCleanup(
 ): ExecutionRunHostRuntime {
     return wrapExecutionRunHostRuntime({
         readPermissionCapability: () => runtime.permissionCapability,
+        readPendingPermissionRequests: () => runtime.readPendingPermissionRequests?.bind(runtime),
         readInteraction: () => runtime.interaction,
+        readDirectVoiceTurn: () => runtime.streamDirectVoiceTurn,
+        readExecuteAction: () => runtime.executeAction?.bind(runtime),
+        readToolNormalizationSource: () => runtime.toolNormalizationSource,
         readResumeSupport: (opts) => runtime.readResumeSupport(opts),
+        readPrepareInputBudget: () => runtime.prepareInputBudget?.bind(runtime),
+        readModelContextWindowTokens: () => runtime.readModelContextWindowTokens?.bind(runtime),
         readProviderSessionId: () => runtime.readProviderSessionId?.bind(runtime),
         readCanContinueAfterCancellation: () => runtime.canContinueAfterCancellation?.bind(runtime),
         provisionRuntime: (opts) => runtime.provisionRuntime(opts),
@@ -19,6 +25,7 @@ export function withExecutionRunHostRuntimeCleanup(
         readSubscribeRuntimeEvents: () => runtime.subscribeRuntimeEvents?.bind(runtime),
         readActiveTurnAdmissionWitness: () => runtime.readActiveTurnAdmissionWitness?.bind(runtime),
         cancel: (runtimeId) => runtime.cancel(runtimeId),
+        readStopOwnedProcesses: () => runtime.stopOwnedProcesses?.bind(runtime),
         subscribeMessages: (handler) => runtime.subscribeMessages(handler),
         readRespondToPermission: () => runtime.permissionCapability === 'responds'
             ? runtime.respondToPermission

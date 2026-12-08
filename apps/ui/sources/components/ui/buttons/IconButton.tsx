@@ -2,11 +2,15 @@ import {
     HappierPressable,
     HAPPIER_ICON_BUTTON_SIZE,
     resolveHappierIconButtonChrome,
+    resolveHappierIconButtonFrame,
+    resolveThemeSurfaceState,
+    useHappierThemeSurfaceOverridesEnabled,
     type HappierPressableProps,
     type HappierPressableRole,
     useHappierMaterialColorResolver,
 } from '@happier-dev/plugin-ui/presentation';
 import { HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE } from '@happier-dev/plugin-ui/environment';
+import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
 import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -15,10 +19,17 @@ import { ActivitySpinner, iconMatchedSpinnerSize } from '@/components/ui/feedbac
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
-import { resolveIconButtonGlyphSize } from '@/components/ui/icons/iconButtonGlyphSize';
+import { ChromeGlyphEmphasisContext } from '@/components/ui/icons/chromeGlyphInk';
+import { IconButtonRowControlContext, resolveIconButtonGlyphSize } from '@/components/ui/icons/iconButtonGlyphSize';
 import { visuallyHiddenStyle } from '@/components/ui/accessibility/visuallyHiddenStyle';
+import { useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
+import type { KeyboardCommandId } from '@/keyboard/types';
+import { withShortcut } from '@/keyboard/withShortcut';
 
-import { DeferredAnchoredTooltip } from '@/components/ui/overlays/DeferredAnchoredTooltip';
+import { useActionTooltip, WebActionTooltip } from './ActionTooltip';
+import { HeldKeyboardCommandHint } from '@/components/ui/keyboard/KeyHint';
+import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
+import { readReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 
 const DEFAULT_SIZE = HAPPIER_ICON_BUTTON_SIZE;
 
@@ -26,10 +37,11 @@ export type IconButtonTone = 'default' | 'primary' | 'danger';
 export type IconButtonVariant = 'outlined' | 'plain';
 /**
  * A borderless resting fill, for a compact transport where the buttons themselves are the
- * object (a call's Mute · End): `neutral` is a quiet well, `danger` the tinted terminal action.
+ * object (a call's Mute · End): `neutral` is a quiet well, `danger` the tinted terminal action,
+ * `primary` the one filled control of a transport (a recording's Stop).
  * Hover deepens the fill; the shape never gains a border.
  */
-export type IconButtonFill = 'neutral' | 'danger';
+export type IconButtonFill = 'neutral' | 'danger' | 'primary';
 
 const stylesheet = StyleSheet.create((theme) => ({
     pressFrame: {
@@ -110,12 +122,14 @@ export type IconButtonGlyph =
 
 export function IconButton(props: Readonly<{
     testID?: string;
+    nativeID?: string;
     /** Required: icon-only controls must always announce their action. */
     accessibilityLabel: string;
     /** What the press will do beyond its name ("Coding work already started keeps running"). */
     accessibilityHint?: string;
     /** Short helper shown on hover/focus (desktop pointer/keyboard users). */
     tooltip?: string;
+    shortcutCommandId?: KeyboardCommandId;
     tooltipContent?: React.ReactNode;
     tooltipPlacement?: 'top' | 'bottom' | 'left' | 'right';
     /**
@@ -140,11 +154,11 @@ export function IconButton(props: Readonly<{
     /**
      * The free space on each side the hit area may take (half of each neighbour gap, or the
      * container's padding at its ends), so a row of controls tiles its container with targets and
-     * none overlap. Overrides `interactiveTargetGapPx`. `top` and `bottom` bound the vertical reach
-     * where a clipping edge sits closer than the target (a control in a clipped block); omitted, the
-     * hit area reaches the whole target above and below.
+     * none overlap. Overrides `interactiveTargetGapPx`. Each side is bounded only when given: `top` and
+     * `bottom` where a clipping edge or a neighbour sits closer than the target (a control in a clipped
+     * block, a header over its first row); an omitted side reaches the whole target.
      */
-    interactiveTargetEdgesPx?: Readonly<{ leading: number; trailing: number; top?: number; bottom?: number }>;
+    interactiveTargetEdgesPx?: Readonly<{ leading?: number; trailing?: number; top?: number; bottom?: number }>;
     /**
      * Vertical gap this control's column leaves to the neighbours above and below, in px. The hit area
      * reaches at most half of it up and down (a stacked rail of controls); omitted, it reaches the
@@ -152,6 +166,8 @@ export function IconButton(props: Readonly<{
      */
     interactiveTargetVerticalGapPx?: number;
     iconSize?: number;
+    /** Match the drawn chrome to a surrounding material's corner. */
+    surfaceRadius?: number;
     tone?: IconButtonTone;
     variant?: IconButtonVariant;
     /** Borderless resting fill; overrides `variant`. See {@link IconButtonFill}. */
@@ -164,6 +180,8 @@ export function IconButton(props: Readonly<{
     busy?: boolean;
     /** Whether this toggle-style action is currently selected. */
     selected?: boolean;
+    /** The destination this link currently presents, using the shared pressable semantic. */
+    current?: HappierPressableProps['current'];
     /** Disable the resting selection fill when the caller supplies another selection marker. */
     selectedBackground?: boolean;
     /** Opt into a concrete toggle semantic such as checkbox or switch. */
@@ -181,53 +199,64 @@ export function IconButton(props: Readonly<{
     tabIndex?: HappierPressableProps['tabIndex'];
     /** Human copy for WHY the button is disabled — tooltip + a11y hint. */
     disabledReason?: string;
+    /** A named recovery may handle a disabled press; otherwise touch reveals its reason. */
+    onDisabledPress?: HappierPressableProps['onDisabledPress'];
     animationEnabled?: boolean;
     /** Receives the gesture event so a row-nested action can stop propagation to its row. */
     onPress: HappierPressableProps['onPress'];
     /** A secondary invocation (press and hold); when it fires, `onPress` does not. */
     onLongPress?: HappierPressableProps['onLongPress'];
     onPressIn?: HappierPressableProps['onPressIn'];
+    preserveFocusOnPress?: HappierPressableProps['preserveFocusOnPress'];
     onPressOut?: HappierPressableProps['onPressOut'];
     onFocusChange?: HappierPressableProps['onFocusChange'];
     /** The pointer's secondary click on the web, for the same secondary invocation as a long press. */
     onContextMenu?: HappierPressableProps['onContextMenu'];
 }> & IconButtonGlyph): React.ReactElement {
+    const shortcut = useKeyboardShortcutLabel(props.shortcutCommandId);
     const styles = stylesheet;
     const { theme } = useUnistyles();
     const paintColor = useHappierMaterialColorResolver();
+    const surfaceOverridesEnabled = useHappierThemeSurfaceOverridesEnabled();
 
     const tone = props.tone ?? 'default';
-    const tint = tone === 'danger'
+    const tint = props.fill === 'primary'
+        ? theme.colors.button.primary.tint
+        : tone === 'danger'
         ? theme.colors.state.danger.foreground
         : tone === 'primary'
             ? theme.colors.text.primary
             : theme.colors.button.secondary.tint;
 
-    const size = props.size ?? DEFAULT_SIZE;
-    const iconSize = props.iconSize ?? resolveIconButtonGlyphSize(size);
+    // A button in a row of one control size (a column header) takes that row's square and glyph unless it names its own.
+    const rowControl = React.useContext(IconButtonRowControlContext);
+    const size = props.size ?? rowControl?.sizePx ?? DEFAULT_SIZE;
+    const iconSize = props.iconSize ?? (props.size === undefined && rowControl ? rowControl.glyphPx : resolveIconButtonGlyphSize(size));
     const variant = props.fill ? 'well' : props.variant ?? 'outlined';
     const fillColor = props.fill === 'danger'
         ? theme.colors.state.danger.background
+        : props.fill === 'primary'
+            ? theme.colors.button.primary.background
         : props.fill === 'neutral'
             ? theme.colors.state.neutral.background
             : null;
     const chrome = (state: Readonly<{
         selected: boolean; hovered: boolean; pressed: boolean; focused: boolean; disabled: boolean;
     }>) => resolveHappierIconButtonChrome({
-        ...state, size, variant, selectedBackground: props.selectedBackground,
+        ...state, size, variant, selectedBackground: props.selectedBackground, reducedMotion: readReducedMotionPreference(),
         colors: fillColor === null ? {
             background: paintColor(theme.colors.surface.inset),
             border: theme.colors.border.default,
             hover: paintColor(theme.colors.surface.selected),
             pressed: paintColor(theme.colors.surface.pressed),
-            selected: paintColor(theme.colors.surface.pressed),
+            selected: paintColor(theme.colors.surface.selected),
             focus: theme.colors.border.focus,
         } : {
             // The fill is its own edge: a `well` draws no outline.
             background: paintColor(fillColor, undefined, 'solidControl'),
             border: fillColor,
-            hover: paintColor(props.fill === 'danger' ? fillColor : theme.colors.state.neutral.border, undefined, 'solidControl'),
-            pressed: paintColor(props.fill === 'danger' ? fillColor : theme.colors.state.neutral.border, undefined, 'solidControl'),
+            hover: paintColor(props.fill !== 'neutral' ? fillColor : theme.colors.state.neutral.border, undefined, 'solidControl'),
+            pressed: paintColor(props.fill !== 'neutral' ? fillColor : theme.colors.state.neutral.border, undefined, 'solidControl'),
             selected: paintColor(theme.colors.state.neutral.border, undefined, 'solidControl'),
             focus: theme.colors.border.focus,
         },
@@ -246,8 +275,8 @@ export function IconButton(props: Readonly<{
         : undefined;
     const horizontalReach = edges
         ? {
-            left: Math.max(0, edges.leading),
-            right: Math.max(0, edges.trailing),
+            ...(edges.leading === undefined ? null : { left: Math.max(0, edges.leading) }),
+            ...(edges.trailing === undefined ? null : { right: Math.max(0, edges.trailing) }),
             ...(edges.top === undefined ? null : { top: Math.max(0, edges.top) }),
             ...(edges.bottom === undefined ? null : { bottom: Math.max(0, edges.bottom) }),
         }
@@ -259,25 +288,23 @@ export function IconButton(props: Readonly<{
 
     const tooltipContent = props.disabled === true && props.disabledReason
         ? props.disabledReason
-        : props.tooltip;
+        : props.tooltip ? withShortcut(props.tooltip, shortcut) : props.tooltip;
     const richTooltipContent = props.disabled === true && props.disabledReason ? undefined : props.tooltipContent;
     const hasTooltip = richTooltipContent != null || (tooltipContent != null && tooltipContent.length > 0);
-    const tooltipAnchorRef = React.useRef<View | null>(null);
-    // A press answers the pointer: its tooltip steps aside until the pointer leaves, and stays away
-    // while the menu or popover the button opened is showing.
-    const [pressedSinceHover, setPressedSinceHover] = React.useState(false);
+    // Held-modifier key hints are a hardware-keyboard affordance; touch platforms never show them.
+    const heldHintCommandId = Platform.OS === 'web' ? props.shortcutCommandId : undefined;
+    const { isVisible: isTooltipVisible, onPressIn: suppressTooltip, onHoverOut: resetTooltip } = useActionTooltip(props.expanded, props.tooltipHidden);
     const onPressIn = props.onPressIn;
     const handlePressIn = React.useCallback((event: Parameters<NonNullable<typeof onPressIn>>[0]) => {
-        setPressedSinceHover(true);
+        suppressTooltip();
         onPressIn?.(event);
-    }, [onPressIn]);
+    }, [onPressIn, suppressTooltip]);
     const onHoverChange = React.useCallback((hovered: boolean) => {
         if (!hovered) {
-            setPressedSinceHover(false);
+            resetTooltip();
             setReasonRevealed(false);
         }
-    }, []);
-    const tooltipQuiet = props.tooltipHidden === true || props.expanded === true || pressedSinceHover;
+    }, [resetTooltip]);
     const descriptionId = React.useId();
     const disabledReason = props.disabled === true ? props.disabledReason : undefined;
     // A disabled button with a reason stays reachable. A pointer already gets the reason on hover and
@@ -302,26 +329,28 @@ export function IconButton(props: Readonly<{
     return (
         <HappierPressable
             testID={props.testID}
+            nativeID={props.nativeID}
             accessibilityRole={props.accessibilityRole}
             accessibilityLabel={props.accessibilityLabel}
             accessibilityHint={props.disabled === true && props.disabledReason ? props.disabledReason : props.accessibilityHint}
             describedById={disabledReason ? descriptionId : undefined}
             disabled={props.disabled}
-            onDisabledPress={disabledReason ? revealReason : undefined}
+            onDisabledPress={props.onDisabledPress ?? (disabledReason ? revealReason : undefined)}
             busy={props.busy}
             selected={props.selected}
+            current={props.current}
             checked={props.checked}
             expanded={props.expanded}
             hasPopup={props.hasPopup}
             controlRef={props.controlRef}
             onKeyDown={props.onKeyDown}
             tabIndex={props.tabIndex}
-            hitSlop={8}
             hitTarget={hitTarget}
             hitReach={hitReach}
             onPress={props.onPress}
             onLongPress={props.onLongPress}
             onPressIn={handlePressIn}
+            preserveFocusOnPress={props.preserveFocusOnPress}
             onHoverChange={onHoverChange}
             onPressOut={props.onPressOut}
             onFocusChange={handleFocusChange}
@@ -329,40 +358,48 @@ export function IconButton(props: Readonly<{
             style={(state) => [
                 styles.pressFrame,
                 pressFrame,
-                chrome(state).frame,
+                // The press host never paints: it reads the shared frame, not the drawn square's whole chrome.
+                resolveHappierIconButtonFrame(state.disabled),
             ]}
-            overlay={hasTooltip ? (state) => (
-                showReason || ((state.hovered || state.focused) && !tooltipQuiet) ? (Platform.OS === 'web' ? (
-                    <>
-                        <View ref={tooltipAnchorRef} style={{ pointerEvents: 'none', position: 'absolute', top: 0, left: 0, width: size, height: size }} />
-                        <DeferredAnchoredTooltip activationKey={`${state.hovered}:${state.focused}:${showReason}`} anchorRef={tooltipAnchorRef} placement={props.tooltipPlacement} label={tooltipContent ?? props.accessibilityLabel} content={richTooltipContent} testID={props.testID ? `${props.testID}-tooltip` : undefined} />
-                    </>
+            overlay={hasTooltip || heldHintCommandId ? (state) => (<>
+                {heldHintCommandId ? <HeldKeyboardCommandHint commandId={heldHintCommandId} testID={props.testID ? `${props.testID}-key-hint` : undefined} /> : null}
+                {hasTooltip && (showReason || isTooltipVisible(state)) ? (Platform.OS === 'web' ? (
+                    <WebActionTooltip hovered={state.hovered} focused={state.focused} immediate={showReason} size={size} activationKey={`${state.hovered}:${state.focused}:${showReason}`} placement={props.tooltipPlacement} label={tooltipContent ?? props.accessibilityLabel} content={richTooltipContent} testID={props.testID ? `${props.testID}-tooltip` : undefined} />
                 ) : (
                     <View style={styles.tooltipWrap}>
-                        <View testID={props.testID ? `${props.testID}-tooltip` : undefined} style={styles.tooltip}>
-                            {richTooltipContent ?? <Text style={styles.tooltipText} numberOfLines={3}>
+                        <View {...{ dataSet: themeSurfaceDataSet('tooltip', 'root') }} testID={props.testID ? `${props.testID}-tooltip` : undefined} style={[styles.tooltip, themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'tooltip', part: 'root' } : undefined)]}>
+                            {richTooltipContent ?? <Text {...{ dataSet: themeSurfaceDataSet('tooltip', 'text') }} style={[styles.tooltipText, themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'tooltip', part: 'text' } : undefined)]} numberOfLines={3}>
                                 {tooltipContent}
                             </Text>}
                         </View>
                     </View>
-                )) : null
-            ) : undefined}
+                )) : null}
+            </>) : undefined}
         >
-            {(state) => (
+            {(state) => {
+                const surfaceState = resolveThemeSurfaceState('button', state);
+                return (
                 <View
+                    {...{ dataSet: themeSurfaceDataSet('button', 'root', surfaceState) }}
                     testID={props.testID ? `${props.testID}-surface` : undefined}
                     style={[
                         chrome(state).surface,
+                        props.surfaceRadius == null ? null : { borderRadius: props.surfaceRadius },
+                        themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'button', part: 'root', state: surfaceState } : undefined),
                     ]}
                 >
                     {disabledReason ? <Text nativeID={descriptionId} style={visuallyHiddenStyle}
                         accessibilityElementsHidden importantForAccessibility="no-hide-descendants">{disabledReason}</Text> : null}
                     <View
+                        {...{ dataSet: themeSurfaceDataSet('button', 'icon', surfaceState) }}
                         testID={props.testID ? `${props.testID}-icon` : undefined}
                         accessibilityElementsHidden
                         importantForAccessibility="no-hide-descendants"
-                        style={styles.iconWrap}
+                        style={[styles.iconWrap, themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'button', part: 'icon', state: surfaceState } : undefined)]}
                     >
+                        {/* A chrome glyph (`useChromeGlyphInk`) comes up to full ink while its control is engaged. A toggle
+                            that is on says so with its selection, not with a glyph left bright (owner, 2026-11-11). */}
+                        <ChromeGlyphEmphasisContext.Provider value={state.hovered || state.pressed || state.focused}>
                         {state.busy ? (
                             <ActivitySpinner
                                 testID={props.testID ? `${props.testID}-spinner` : undefined}
@@ -373,9 +410,11 @@ export function IconButton(props: Readonly<{
                         ) : (
                             props.icon ?? <Icon name={props.iconName!} size={iconSize} color={tint} />
                         )}
+                        </ChromeGlyphEmphasisContext.Provider>
                     </View>
                 </View>
-            )}
+                );
+            }}
         </HappierPressable>
     );
 }

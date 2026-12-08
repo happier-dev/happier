@@ -14,6 +14,7 @@ import {
   type ClaudeJsonlSessionScanPosition,
   type DiscoveredClaudeJsonlSession,
   resolveClaudeJsonlSessionFile,
+  resolveClaudeLogCompanionPath,
   isSafeClaudeJsonlPathSegment,
 } from './files.js';
 import {
@@ -37,6 +38,7 @@ export type ClaudeExternalSessionCandidate = Readonly<{
   activity?: ReturnType<typeof deriveExternalSessionActivity>;
   archived?: boolean;
   details: Readonly<{ projectId: string }>;
+  logFacts?: Readonly<{ sizeBytes: number | null; primaryPath: string; relatedPaths: readonly string[] }>;
   candidateIndexState?: ClaudeTitleIndexState;
   match?: { snippet: string; sourceItemId: string; messageIndex: number };
 }>;
@@ -47,23 +49,26 @@ type ClaudeCandidateSearchContext = Readonly<{
   searchTarget: 'metadata' | 'content';
 }>;
 
-type ClaudeCandidateCursorV5 =
+type ClaudeCandidateMetadataCursor =
   | Readonly<{
-      v: 5;
-      kind: 'claudeCandidateIndexScan';
+      kind: 'claudeCandidateMetadataScan';
       sourceGeneration: string;
       scanPosition: ClaudeJsonlSessionScanPosition;
       scanned: number;
       search: ClaudeCandidateSearchContext;
     }>
   | Readonly<{
-      v: 5;
       kind: 'claudeCandidateExactId';
       sourceGeneration: string;
       remoteSessionId: string;
       offset: number;
       search: ClaudeCandidateSearchContext;
     }>;
+
+type ClaudeCandidateBrowseCursor = Readonly<{
+  kind: 'claudeCandidateBrowse';
+  scanPosition: ClaudeJsonlSessionScanPosition;
+}>;
 
 type ClaudeCandidateContentCursor = Readonly<{
   v: 7;
@@ -76,6 +81,8 @@ type ClaudeCandidateContentCursor = Readonly<{
   contentProgress?: ClaudeContentSearchProgress;
 }>;
 
+type ClaudeCandidateCursor = ClaudeCandidateMetadataCursor | ClaudeCandidateBrowseCursor | ClaudeCandidateContentCursor;
+
 function encodeRecentPosition(position: ClaudeJsonlSessionScanPosition | null): unknown {
   return position?.recent ? [position.recent.updatedAtMs, position.projectId, position.recent.remoteSessionId] : null;
 }
@@ -87,18 +94,12 @@ function decodeRecentPosition(value: unknown): ClaudeJsonlSessionScanPosition | 
   return { projectId: value[1], sessionEntryOffset: 0, recent: { updatedAtMs: value[0], remoteSessionId: value[2] } };
 }
 
-export type ClaudeCandidatePreparation = Readonly<{
-  kind: 'building_candidate_index';
-  scanned: number;
-  total?: number;
-}>;
-
 export type ClaudeCandidateResultBudget = Readonly<{
   fits(
     candidates: readonly ClaudeExternalSessionCandidate[],
     nextCursor: string | null,
     searchIncomplete: boolean | undefined,
-    preparation: ClaudeCandidatePreparation | undefined,
+    proposedCandidate?: ClaudeExternalSessionCandidate,
   ): boolean;
 }>;
 
@@ -112,7 +113,10 @@ export class ClaudeCandidateInvalidCursorError extends Error {
   readonly name = 'ClaudeCandidateInvalidCursorError';
 }
 
-function encodeCandidateCursor(cursor: ClaudeCandidateCursorV5 | ClaudeCandidateContentCursor): string {
+function encodeCandidateCursor(cursor: ClaudeCandidateCursor): string {
+  if (cursor.kind === 'claudeCandidateBrowse') {
+    return Buffer.from(JSON.stringify([8, encodeRecentPosition(cursor.scanPosition)]), 'utf8').toString('base64url');
+  }
   const searchMode = cursor.search.searchMode === 'fast' ? 'f' : 'l';
   if (cursor.kind === 'claudeCandidateContentScan') {
     return Buffer.from(JSON.stringify([7, cursor.search.searchTerm, searchMode, cursor.startedAtMs,
@@ -121,7 +125,7 @@ function encodeCandidateCursor(cursor: ClaudeCandidateCursorV5 | ClaudeCandidate
     ]), 'utf8').toString('base64url');
   }
   const value =
-    cursor.kind === 'claudeCandidateIndexScan'
+    cursor.kind === 'claudeCandidateMetadataScan'
       ? [
           5,
           cursor.sourceGeneration,
@@ -145,9 +149,7 @@ function encodeCandidateCursor(cursor: ClaudeCandidateCursorV5 | ClaudeCandidate
   return Buffer.from(JSON.stringify(value), 'utf8').toString('base64url');
 }
 
-function decodeCandidateCursor(
-  raw: string | undefined,
-): ClaudeCandidateCursorV5 | ClaudeCandidateContentCursor | null {
+function decodeCandidateCursor(raw: string | null | undefined): ClaudeCandidateCursor | null {
   if (typeof raw !== 'string' || raw.trim().length === 0) return null;
   try {
     const parsed = JSON.parse(
@@ -166,6 +168,10 @@ function decodeCandidateCursor(
         search: { searchTerm: parsed[1], searchMode, searchTarget: 'content' },
         ...(unfinished && contentProgress ? { unfinished, contentProgress } : {}),
       };
+    }
+    if (Array.isArray(parsed) && parsed[0] === 8 && parsed.length === 2) {
+      const scanPosition = decodeRecentPosition(parsed[1]);
+      return scanPosition ? { kind: 'claudeCandidateBrowse', scanPosition } : null;
     }
     // Intermediate development content cursors have no compatibility obligation.
     if (!Array.isArray(parsed) || parsed.length !== 8 || parsed[0] !== 5 || parsed[7] !== 'metadata') return null;
@@ -191,7 +197,6 @@ function decodeCandidateCursor(
       (parsed[4] as number) >= 0
     ) {
       return {
-        v: 5,
         kind: 'claudeCandidateExactId',
         sourceGeneration: parsed[2],
         remoteSessionId: parsed[3],
@@ -209,8 +214,7 @@ function decodeCandidateCursor(
       Number.isSafeInteger(parsed[4]) &&
       (parsed[4] as number) >= 0
       ? {
-          v: 5,
-          kind: 'claudeCandidateIndexScan',
+          kind: 'claudeCandidateMetadataScan',
           sourceGeneration: parsed[1],
           scanPosition: {
             projectId: parsed[2],
@@ -290,6 +294,8 @@ async function buildCandidate(
   return {
     remoteSessionId: params.session.remoteSessionId,
     ...(indexedTitle?.title ? { title: indexedTitle.title } : {}),
+    ...(indexedTitle?.cwd ? { cwd: indexedTitle.cwd } : {}),
+    ...(indexedTitle?.createdAtMs != null ? { createdAtMs: indexedTitle.createdAtMs } : {}),
     updatedAtMs: params.session.updatedAtMs,
     activity: deriveExternalSessionActivity({
       updatedAtMs: params.session.updatedAtMs,
@@ -319,6 +325,43 @@ function buildMetadataCandidate(
   };
 }
 
+const METADATA_HYDRATION_CONCURRENCY = 16;
+
+async function prehydrateCandidates(params: Readonly<{
+  sessions: readonly DiscoveredClaudeJsonlSession[];
+  env: NodeJS.ProcessEnv;
+  readCandidateIndexState?: (
+    candidate: Readonly<{
+      remoteSessionId: string;
+      projectId: string;
+    }>,
+  ) => unknown;
+  signal?: AbortSignal;
+}>): Promise<ReadonlyMap<DiscoveredClaudeJsonlSession, ClaudeExternalSessionCandidate>> {
+  const hydrated = new Map<DiscoveredClaudeJsonlSession, ClaudeExternalSessionCandidate>();
+  if (params.sessions.length === 0) return hydrated;
+  let nextIndex = 0;
+  const workerCount = Math.min(METADATA_HYDRATION_CONCURRENCY, params.sessions.length);
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    while (nextIndex < params.sessions.length) {
+      throwIfAborted(params.signal);
+      const session = params.sessions[nextIndex]!;
+      nextIndex += 1;
+      const candidate = await buildCandidate({
+        session,
+        env: params.env,
+        includeTitle: true,
+        ...(params.readCandidateIndexState
+          ? { readCandidateIndexState: params.readCandidateIndexState }
+          : {}),
+        ...(params.signal ? { signal: params.signal } : {}),
+      });
+      hydrated.set(session, candidate);
+    }
+  }));
+  return hydrated;
+}
+
 /**
  * A title is optional enrichment of a row the current source chunk already
  * selected. Admit the identifier-only row against the real response budget
@@ -332,8 +375,8 @@ async function buildCandidateForSelectedRow(
     page: readonly ClaudeExternalSessionCandidate[];
     nextCursor: string | null;
     searchIncomplete?: boolean;
-    preparation?: ClaudeCandidatePreparation;
     resultBudget?: ClaudeCandidateResultBudget;
+    prehydrated?: ClaudeExternalSessionCandidate;
     readCandidateIndexState?: (
       candidate: Readonly<{
         remoteSessionId: string;
@@ -355,15 +398,15 @@ async function buildCandidateForSelectedRow(
   if (
     params.resultBudget &&
     !params.resultBudget.fits(
-      [...params.page, identifierOnly],
+      params.page,
       params.nextCursor,
       params.searchIncomplete,
-      params.preparation,
+      identifierOnly,
     )
   ) {
     return { candidate: identifierOnly, fits: false };
   }
-  const enriched = await buildCandidate({
+  const enriched = params.prehydrated ?? await buildCandidate({
     session: params.session,
     env: params.env,
     includeTitle: true,
@@ -375,10 +418,10 @@ async function buildCandidateForSelectedRow(
   if (
     !params.resultBudget ||
     params.resultBudget.fits(
-      [...params.page, enriched],
+      params.page,
       params.nextCursor,
       params.searchIncomplete,
-      params.preparation,
+      enriched,
     )
   ) {
     return { candidate: enriched, fits: true };
@@ -397,6 +440,7 @@ export async function listClaudeExternalSessionCandidates(
     searchTarget?: 'metadata' | 'content';
     updatedAfterMs?: number;
     includeTitles?: boolean;
+    logFacts?: true;
     ripgrep?: AgentExternalSessionsInvocation['ripgrep'];
     logger?: AgentExternalSessionsInvocation['logger'];
     signal?: AbortSignal;
@@ -414,7 +458,6 @@ export async function listClaudeExternalSessionCandidates(
     candidates: ClaudeExternalSessionCandidate[];
     nextCursor: string | null;
     searchIncomplete?: boolean;
-    preparation?: ClaudeCandidatePreparation;
     contentCoverage?: 'complete' | 'partial' | 'unsupported';
   }>
 > {
@@ -424,6 +467,7 @@ export async function listClaudeExternalSessionCandidates(
     typeof params.searchTerm === 'string' ? params.searchTerm.trim() : '';
   const search = normalizeCandidateSearchContext(params);
   const searchTerm = search.searchTerm;
+  const browse = search.searchTarget === 'metadata' && !searchTerm && !params.logFacts;
   const contentFileSystem =
     search.searchTarget === 'content'
       ? createExternalSessionContentSearchControl(params)
@@ -437,12 +481,12 @@ export async function listClaudeExternalSessionCandidates(
     }
     throw new ClaudeCandidateInvalidCursorError('Claude candidate cursor is invalid.');
   }
-  if (
-    suppliedCursor &&
-    (suppliedCursor.search.searchTerm !== search.searchTerm ||
-      suppliedCursor.search.searchMode !== search.searchMode ||
-      suppliedCursor.search.searchTarget !== search.searchTarget)
-  ) {
+  const cursorMatchesSearch = !suppliedCursor || (suppliedCursor.kind === 'claudeCandidateBrowse'
+    ? browse
+    : !browse && suppliedCursor.search.searchTerm === search.searchTerm &&
+      suppliedCursor.search.searchMode === search.searchMode &&
+      suppliedCursor.search.searchTarget === search.searchTarget);
+  if (!cursorMatchesSearch) {
     throw new ClaudeCandidateInvalidCursorError(
       'Claude candidate cursor does not match the current search.',
     );
@@ -492,6 +536,16 @@ export async function listClaudeExternalSessionCandidates(
         );
       }
       const pageSessions = exactFilenameMatches.slice(offset, offset + limit);
+      const exactPrehydrated = pageSessions.length > 1
+        ? await prehydrateCandidates({
+            sessions: pageSessions,
+            env: params.env,
+            ...(params.readCandidateIndexState
+              ? { readCandidateIndexState: params.readCandidateIndexState }
+              : {}),
+            ...(params.signal ? { signal: params.signal } : {}),
+          })
+        : null;
       const page: ClaudeExternalSessionCandidate[] = [];
       for (let index = 0; index < pageSessions.length; index += 1) {
         const session = pageSessions[index];
@@ -500,7 +554,6 @@ export async function listClaudeExternalSessionCandidates(
         const candidateCursor =
           nextOffset < exactFilenameMatches.length
             ? encodeCandidateCursor({
-                v: 5,
                 kind: 'claudeCandidateExactId',
                 sourceGeneration: exactFilenameSnapshot.sourceGeneration,
                 remoteSessionId: rawSearchTerm,
@@ -508,12 +561,14 @@ export async function listClaudeExternalSessionCandidates(
                 search,
               })
             : null;
+        const prehydrated = exactPrehydrated?.get(session);
         const selected = await buildCandidateForSelectedRow({
           session,
           env: params.env,
           page,
           nextCursor: candidateCursor,
           ...(params.resultBudget ? { resultBudget: params.resultBudget } : {}),
+          ...(prehydrated ? { prehydrated } : {}),
           ...(params.readCandidateIndexState
             ? { readCandidateIndexState: params.readCandidateIndexState }
             : {}),
@@ -524,7 +579,6 @@ export async function listClaudeExternalSessionCandidates(
           continue;
         }
         const continuation = encodeCandidateCursor({
-          v: 5,
           kind: 'claudeCandidateExactId',
           sourceGeneration: exactFilenameSnapshot.sourceGeneration,
           remoteSessionId: rawSearchTerm,
@@ -533,7 +587,7 @@ export async function listClaudeExternalSessionCandidates(
         });
         if (
           page.length === 0 &&
-          !params.resultBudget?.fits([], continuation, undefined, undefined)
+          !params.resultBudget?.fits([], continuation, undefined)
         ) {
           throw new ClaudeCandidateResultBudgetTooSmallError(
             'Claude candidate result byte budget cannot fit the continuation envelope.',
@@ -547,7 +601,6 @@ export async function listClaudeExternalSessionCandidates(
         nextCursor:
           nextOffset < exactFilenameMatches.length
             ? encodeCandidateCursor({
-                v: 5,
                 kind: 'claudeCandidateExactId',
                 sourceGeneration: exactFilenameSnapshot.sourceGeneration,
                 remoteSessionId: rawSearchTerm,
@@ -567,10 +620,7 @@ export async function listClaudeExternalSessionCandidates(
   if (search.searchTarget === 'content' && !params.ripgrep) {
     return { candidates: [], nextCursor: null, contentCoverage: 'unsupported' };
   }
-  const scanPosition =
-    decodedCursor?.kind === 'claudeCandidateIndexScan'
-      ? decodedCursor.scanPosition
-      : contentCursor?.scanPosition ?? null;
+  const scanPosition = decodedCursor?.scanPosition ?? contentCursor?.scanPosition ?? null;
   // Recency needs the native file metadata set, never its transcript bodies.
   // Reuse that one listing for this content page instead of restatting it
   // for each hit-sized chunk. Returned hits keep the existing page budget.
@@ -582,18 +632,31 @@ export async function listClaudeExternalSessionCandidates(
     ...(search.searchTarget === 'content' ? { order: 'recent' as const,
       recentWindow: { startedAtMs, changedBeforeMs: contentCursor?.changedBeforeMs },
       unfinished: contentCursor?.unfinished,
+    } : browse ? {
+      // Unsearched Browse: one stat pass orders every transcript by mtime and
+      // the page reads titles only for the rows it shows.
+      order: 'recent' as const,
     } : {}),
     signal: params.signal,
   });
-  const encodeScanCursor = (resume: Extract<ClaudeCandidateCursorV5, { kind: 'claudeCandidateIndexScan' }>
-    & { contentProgress?: ClaudeContentSearchProgress; unfinished?: ClaudeJsonlSessionScanPosition }) =>
-    encodeCandidateCursor(search.searchTarget === 'content'
-      ? { v: 7, kind: 'claudeCandidateContentScan', search, startedAtMs,
+  const encodeScanCursor = (
+    scanPosition: ClaudeJsonlSessionScanPosition,
+    sourceGeneration: string,
+    scanned: number,
+    pending?: Pick<ClaudeCandidateContentCursor, 'contentProgress' | 'unfinished'>,
+  ): string | null => {
+    if (browse) {
+      return scanPosition.recent ? encodeCandidateCursor({ kind: 'claudeCandidateBrowse', scanPosition }) : null;
+    }
+    if (search.searchTarget === 'content') {
+      return encodeCandidateCursor({ v: 7, kind: 'claudeCandidateContentScan', search, startedAtMs,
           changedBeforeMs: contentCursor?.changedBeforeMs,
-          scanPosition: resume.scanPosition.recent ? resume.scanPosition : null,
-          ...(resume.contentProgress && resume.unfinished ? { contentProgress: resume.contentProgress, unfinished: resume.unfinished } : {}),
-        }
-      : resume);
+          scanPosition: scanPosition.recent ? scanPosition : null,
+          ...(pending?.contentProgress && pending.unfinished ? { contentProgress: pending.contentProgress, unfinished: pending.unfinished } : {}),
+      });
+    }
+    return encodeCandidateCursor({ kind: 'claudeCandidateMetadataScan', sourceGeneration, scanPosition, scanned, search });
+  };
   // Capture T1 only after finishing the main pass. No later write can move a
   // file back into this final pass; the next fresh search covers writes after T1.
   let endContentCursor: Promise<string | null> | undefined;
@@ -607,7 +670,7 @@ export async function listClaudeExternalSessionCandidates(
   })();
   let contentPartial = false;
   if (
-    decodedCursor?.kind === 'claudeCandidateIndexScan' &&
+    decodedCursor?.kind === 'claudeCandidateMetadataScan' &&
     decodedCursor.sourceGeneration !== traversed.sourceGeneration
   ) {
     throw new ClaudeCandidateSourceChangedError(
@@ -615,16 +678,10 @@ export async function listClaudeExternalSessionCandidates(
     );
   }
   const scannedBefore =
-    decodedCursor?.kind === 'claudeCandidateIndexScan'
+    decodedCursor?.kind === 'claudeCandidateMetadataScan'
       ? decodedCursor.scanned
       : 0;
   const scanned = scannedBefore + traversed.scanned;
-  const preparation: ClaudeCandidatePreparation | undefined = searchTerm
-    ? undefined
-    : {
-        kind: 'building_candidate_index',
-        scanned,
-      };
   const searchIncomplete = searchTerm
     ? (search.searchTarget === 'metadata' && search.searchMode === 'fast') ||
       traversed.hasMore
@@ -638,9 +695,11 @@ export async function listClaudeExternalSessionCandidates(
   const linePatterns = search.searchTarget === 'content'
     ? claudeContentSearchLinePatterns(searchTerm, text => findExternalSessionContentMatchRange(text, searchTerm) ? text : null) : null;
   const prefilterBatch = async (startIndex: number) => {
+    throwIfAborted(params.signal);
     const entries = traversed.entries.slice(startIndex, startIndex + limit);
     const metadata = new Map(await Promise.all(entries.map(async entry =>
       [entry.filePath, await stat(entry.filePath, { bigint: true })] as const)));
+    throwIfAborted(params.signal);
     const offsets = linePatterns === null ? null : await prefilterExternalSessionContentPaths({
       query: searchTerm, paths: entries.map(entry => entry.filePath),
       ripgrep: params.ripgrep!, signal: params.signal, logger: params.logger,
@@ -648,40 +707,48 @@ export async function listClaudeExternalSessionCandidates(
     });
     return { metadata, offsets };
   };
-  let remainingPrefilters: Map<number, Awaited<ReturnType<typeof prefilterBatch>>> | undefined;
+  // Observe a speculative failure immediately, even if the current batch fills
+  // the page. The host cancels invocation-owned native work on settlement.
+  const admitPrefilter = (startIndex: number) => prefilterBatch(startIndex).then(
+    value => ({ status: 'fulfilled' as const, value }),
+    (reason: unknown) => ({ status: 'rejected' as const, reason }),
+  );
+  let lookahead: { startIndex: number; result: ReturnType<typeof admitPrefilter> } | undefined;
   let prefilteredThroughIndex = 0;
   let previousScanPosition = scanPosition;
   let previousSourceGeneration = traversed.sourceGeneration;
   let fileStartedAtMs: number | undefined;
   let longestFileDurationMs = 0;
+  const sessionsToHydrate = search.searchTarget === 'content'
+    ? []
+    : !searchTerm
+      ? (!params.logFacts && params.includeTitles !== false ? traversed.entries : [])
+      : search.searchMode === 'fast'
+        ? traversed.entries.filter((session) =>
+            `${session.remoteSessionId} ${session.projectId}`.toLowerCase().includes(searchTerm),
+          )
+        : traversed.entries;
+  const prehydratedCandidates = sessionsToHydrate.length > 1
+    ? await prehydrateCandidates({
+        sessions: sessionsToHydrate,
+        env: params.env,
+        ...(params.readCandidateIndexState
+          ? { readCandidateIndexState: params.readCandidateIndexState }
+          : {}),
+        ...(params.signal ? { signal: params.signal } : {}),
+      })
+    : null;
 
   for (let traversalIndex = 0; traversalIndex < traversed.entries.length; traversalIndex += 1) {
     const session = traversed.entries[traversalIndex];
     if (!session) continue;
     throwIfAborted(params.signal);
-    const cursorBefore = previousScanPosition
-      ? encodeScanCursor({
-          v: 5,
-          kind: 'claudeCandidateIndexScan',
-          sourceGeneration: previousSourceGeneration,
-          scanPosition: previousScanPosition,
-          scanned: scannedBefore + traversalIndex,
-          search,
-          ...(traversalIndex === 0 && contentCursor?.contentProgress ? {
-            contentProgress: contentCursor.contentProgress, unfinished: contentCursor.unfinished,
-          } : {}),
-        })
-      : encodeScanCursor({
-          v: 5,
-          kind: 'claudeCandidateIndexScan',
-          sourceGeneration: traversed.sourceGeneration,
-          scanPosition: { projectId: session.projectId, sessionEntryOffset: 0 },
-          scanned: scannedBefore + traversalIndex,
-          search,
-          ...(traversalIndex === 0 && contentCursor?.contentProgress ? {
-            contentProgress: contentCursor.contentProgress, unfinished: contentCursor.unfinished,
-          } : {}),
-        });
+    const cursorBefore = encodeScanCursor(
+      previousScanPosition ?? { projectId: session.projectId, sessionEntryOffset: 0 },
+      previousSourceGeneration,
+      scannedBefore + traversalIndex,
+      traversalIndex === 0 ? contentCursor ?? undefined : undefined,
+    );
     if (
       search.searchTarget === 'content' &&
       params.deadlineAtMs !== undefined
@@ -706,7 +773,6 @@ export async function listClaudeExternalSessionCandidates(
             page,
             cursorBefore,
             searchIncomplete,
-            preparation,
           )
         ) {
           throw new ClaudeCandidateResultBudgetTooSmallError(
@@ -726,25 +792,21 @@ export async function listClaudeExternalSessionCandidates(
     previousSourceGeneration = session.sourceGeneration;
     if (search.searchTarget === 'content' && !(traversalIndex === 0 && contentCursor?.contentProgress)) {
       if (traversalIndex >= prefilteredThroughIndex) {
-        // Let an immediately full hit page publish after its first batch. Once
-        // that batch cannot fill the page, scan the remaining admitted frontier
-        // concurrently instead of paying each rg startup/read in sequence.
-        // Keep the existing per-batch output budget and ordered native decoder;
-        // no source cursor advances merely because its prefilter has completed.
-        if (prefilteredThroughIndex > 0 && linePatterns !== null && !remainingPrefilters) {
-          const starts = Array.from({ length: Math.ceil((traversed.entries.length - traversalIndex) / limit) },
-            (_, index) => traversalIndex + index * limit);
-          const outcomes = await Promise.allSettled(starts.map(prefilterBatch));
-          // Observe every batch outcome even on failure/cancellation. Process
-          // teardown remains with the host's shared invocation signal.
-          remainingPrefilters = new Map(outcomes.map((outcome, index) => {
-            if (outcome.status === 'rejected') throw outcome.reason;
-            return [starts[index]!, outcome.value];
-          }));
+        const current = lookahead?.startIndex === traversalIndex
+          ? lookahead.result : admitPrefilter(traversalIndex);
+        lookahead = undefined;
+        const nextIndex = traversalIndex + limit;
+        // Keep the first batch serial for an immediately full page. Once it
+        // needs more results, pipeline the current batch with just its successor;
+        // ordered decoding alone advances the frontier. Reuse the containing
+        // deadline and measured file cost for this admission too.
+        if (traversalIndex > 0 && nextIndex < traversed.entries.length &&
+          (params.deadlineAtMs === undefined || params.deadlineAtMs - Date.now() > longestFileDurationMs)) {
+          lookahead = { startIndex: nextIndex, result: admitPrefilter(nextIndex) };
         }
-        const prefilter = remainingPrefilters
-          ? remainingPrefilters.get(traversalIndex)! : await prefilterBatch(traversalIndex);
-        remainingPrefilters?.delete(traversalIndex);
+        const outcome = await current;
+        if (outcome.status === 'rejected') throw outcome.reason;
+        const prefilter = outcome.value;
         prefilteredThroughIndex = traversalIndex + limit;
         prefilterMetadata = prefilter.metadata;
         prefilteredLineOffsets = prefilter.offsets;
@@ -812,7 +874,7 @@ export async function listClaudeExternalSessionCandidates(
           ? encodeCandidateCursor({ ...before, unfinished: session.scanPosition, contentProgress: error.progress }) : cursorBefore;
         if (
           params.resultBudget &&
-          !params.resultBudget.fits(page, continuation, true, undefined)
+          !params.resultBudget.fits(page, continuation, true)
         ) {
           throw new ClaudeCandidateResultBudgetTooSmallError(
             'Claude candidate result byte budget cannot fit the continuation envelope.',
@@ -827,7 +889,15 @@ export async function listClaudeExternalSessionCandidates(
       }
     } else if (!searchTerm) {
       candidate = buildMetadataCandidate({ session, env: params.env });
-      needsSelectedRowTitle = params.includeTitles !== false;
+      if (params.logFacts) {
+        candidate = { ...candidate, logFacts: {
+          sizeBytes: session.sizeBytes,
+          primaryPath: session.filePath,
+          relatedPaths: [resolveClaudeLogCompanionPath(session.filePath, session.remoteSessionId)],
+        } };
+      } else {
+        needsSelectedRowTitle = params.includeTitles !== false;
+      }
     } else if (search.searchMode === 'fast') {
       const haystack =
         `${session.remoteSessionId} ${session.projectId}`.toLowerCase();
@@ -835,7 +905,7 @@ export async function listClaudeExternalSessionCandidates(
       candidate = buildMetadataCandidate({ session, env: params.env });
       needsSelectedRowTitle = true;
     } else {
-      candidate = await buildCandidate({
+      candidate = prehydratedCandidates?.get(session) ?? await buildCandidate({
         session,
         env: params.env,
         includeTitle: true,
@@ -860,14 +930,7 @@ export async function listClaudeExternalSessionCandidates(
 
     const cursorAfter =
       traversalIndex < traversed.entries.length - 1 || traversed.hasMore
-        ? encodeScanCursor({
-            v: 5,
-            kind: 'claudeCandidateIndexScan',
-            sourceGeneration: session.sourceGeneration,
-            scanPosition: session.scanPosition,
-            scanned: scannedBefore + traversalIndex + 1,
-            search,
-          })
+        ? encodeScanCursor(session.scanPosition, session.sourceGeneration, scannedBefore + traversalIndex + 1)
         : await finishContentPass();
     if (candidate.match && params.resultBudget) {
       const original = candidate;
@@ -881,16 +944,16 @@ export async function listClaudeExternalSessionCandidates(
         const { title: _title, ...withoutTitle } = withSnippet;
         return (
           params.resultBudget!.fits(
-            [...page, withSnippet],
+            page,
             cursorAfter,
             searchIncomplete,
-            preparation,
+            withSnippet,
           ) ||
           params.resultBudget!.fits(
-            [...page, withoutTitle],
+            page,
             cursorAfter,
             searchIncomplete,
-            preparation,
+            withoutTitle,
           )
         );
       };
@@ -922,14 +985,15 @@ export async function listClaudeExternalSessionCandidates(
     }
 
     if (needsSelectedRowTitle) {
+      const prehydrated = prehydratedCandidates?.get(session);
       const selected = await buildCandidateForSelectedRow({
         session,
         env: params.env,
         page,
         nextCursor: cursorAfter,
         ...(searchIncomplete !== undefined ? { searchIncomplete } : {}),
-        ...(preparation !== undefined ? { preparation } : {}),
         ...(params.resultBudget ? { resultBudget: params.resultBudget } : {}),
+        ...(prehydrated ? { prehydrated } : {}),
         ...(params.readCandidateIndexState
           ? { readCandidateIndexState: params.readCandidateIndexState }
           : {}),
@@ -956,30 +1020,27 @@ export async function listClaudeExternalSessionCandidates(
             ? { contentCoverage: 'partial' as const }
             : {}),
           ...(searchIncomplete !== undefined ? { searchIncomplete } : {}),
-          ...(preparation !== undefined ? { preparation } : {}),
         };
       }
     } else {
-      const withTitle = [...page, candidate];
       if (
         !params.resultBudget ||
         params.resultBudget.fits(
-          withTitle,
+          page,
           cursorAfter,
           searchIncomplete,
-          preparation,
+          candidate,
         )
       ) {
         page.push(candidate);
       } else {
         const { title: _discardedTitle, ...candidateWithoutTitle } = candidate;
-        const withoutTitle = [...page, candidateWithoutTitle];
         if (
           params.resultBudget.fits(
-            withoutTitle,
+            page,
             cursorAfter,
             searchIncomplete,
-            preparation,
+            candidateWithoutTitle,
           )
         ) {
           page.push(candidateWithoutTitle);
@@ -1002,7 +1063,6 @@ export async function listClaudeExternalSessionCandidates(
               ? { contentCoverage: 'partial' as const }
               : {}),
             ...(searchIncomplete !== undefined ? { searchIncomplete } : {}),
-            ...(preparation !== undefined ? { preparation } : {}),
           };
         }
       }
@@ -1021,25 +1081,17 @@ export async function listClaudeExternalSessionCandidates(
             }
           : {}),
         ...(searchIncomplete !== undefined ? { searchIncomplete } : {}),
-        ...(preparation !== undefined ? { preparation } : {}),
       };
     }
   }
 
   const nextCursor =
     traversed.hasMore && traversed.nextScanPoint
-      ? encodeScanCursor({
-          v: 5,
-          kind: 'claudeCandidateIndexScan',
-          sourceGeneration: traversed.nextScanPoint.sourceGeneration,
-          scanPosition: traversed.nextScanPoint.scanPosition,
-          scanned,
-          search,
-        })
+      ? encodeScanCursor(traversed.nextScanPoint.scanPosition, traversed.nextScanPoint.sourceGeneration, scanned)
       : await finishContentPass();
   if (
     params.resultBudget &&
-    !params.resultBudget.fits(page, nextCursor, searchIncomplete, preparation)
+    !params.resultBudget.fits(page, nextCursor, searchIncomplete)
   ) {
     throw new ClaudeCandidateResultBudgetTooSmallError(
       'Claude candidate result byte budget cannot fit the requested page envelope.',
@@ -1057,6 +1109,5 @@ export async function listClaudeExternalSessionCandidates(
         }
       : {}),
     ...(searchIncomplete !== undefined ? { searchIncomplete } : {}),
-    ...(preparation !== undefined ? { preparation } : {}),
   };
 }

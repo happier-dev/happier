@@ -104,7 +104,7 @@ export function createSessionFixture(
 
 /** A Home's current plaintext owner row, projected through the real metadata/access owners. */
 export function createPlainV2SessionRecordFixture(overrides: Partial<Pick<V2SessionRecord,
-    'id' | 'seq' | 'createdAt' | 'updatedAt' | 'active' | 'activeAt' | 'archivedAt' | 'metadataVersion' | 'agentStateVersion' | 'manager' | 'managedSessions'
+    'id' | 'seq' | 'createdAt' | 'updatedAt' | 'active' | 'activeAt' | 'archivedAt' | 'metadataVersion' | 'agentStateVersion' | 'manager' | 'managedSessions' | 'projectKey'
 >> & { metadata?: Session['metadata'] } = {}): V2SessionRecord {
     const base = createSessionFixture({ id: overrides.id ?? 'session-1' });
     const { metadata = base.metadata, ...facts } = overrides;
@@ -158,7 +158,9 @@ export function createPlainSessionByIdResponseFixture(session: Session): V2Sessi
     }
     const record = createPlainSessionCurrentProjectionRecordFixture({
         id: session.id, seq: session.seq, createdAt: session.createdAt, updatedAt: session.updatedAt,
-        active: session.active, activeAt: session.activeAt, metadata: readSessionOwnerMetadataView(session),
+        projectKey: session.projectKey,
+        active: session.active, activeAt: session.activeAt, archivedAt: session.archivedAt,
+        metadata: readSessionOwnerMetadataView(session),
         metadataVersion: session.metadataVersion, agentStateVersion: session.agentStateVersion,
         manager: session.manager ?? undefined, managedSessions: session.managedSessions ?? undefined,
         responsibleAccountId: session.responsibleAccountId ?? null,
@@ -173,6 +175,8 @@ export function createPlainSessionByIdResponseFixture(session: Session): V2Sessi
         latestTurnStatus: session.latestTurnStatus,
         latestTurnStatusObservedAt: session.latestTurnStatusObservedAt,
         lastRuntimeIssue: session.lastRuntimeIssue,
+        lastViewedSessionSeq: session.lastViewedSessionSeq,
+        unreadSince: session.unreadSince,
         ...(access ? {
             effectiveAccess: { v: 1, level: access.level,
                 capabilities: access.capabilities, sources: access.sources ?? [] },
@@ -180,6 +184,9 @@ export function createPlainSessionByIdResponseFixture(session: Session): V2Sessi
                 canApprovePermissions: access.capabilities.approveRuntimePermissions } } : {}),
         } : {}),
         pendingVersion: session.pendingVersion, pendingCount: session.pendingCount,
+        pendingPermissionRequestCount: session.pendingPermissionRequestCount,
+        pendingUserActionRequestCount: session.pendingUserActionRequestCount,
+        pendingRequestObservedAt: session.pendingRequestObservedAt,
         pendingActivationAuthorization: session.pendingActivationAuthorization ?? undefined,
     } });
 }
@@ -277,7 +284,6 @@ export function createSessionListRenderableSessionFixture(
         thinkingAt: 0,
         presence: 'online',
         optimisticThinkingAt: null,
-        thinkingGraceUntil: null,
         hasPendingPermissionRequests: false,
         hasPendingUserActionRequests: false,
         pendingRequestObservedAt: null,

@@ -1,0 +1,225 @@
+import { redactPublicShareCapabilityUrl } from '@happier-dev/protocol/crypto/publicShareCapabilityUrl';
+
+const REDACTED = '[redacted]';
+const CREDENTIAL_KEY_VARIANTS = [
+    'authorization',
+    'cookie',
+    'set-cookie',
+    'password',
+    'passwd',
+    'token',
+    'secret',
+    'apikey',
+    'api_key',
+    'api-key',
+    'privatekey',
+    'private_key',
+    'private-key',
+    'accesstoken',
+    'access_token',
+    'access-token',
+    'refreshtoken',
+    'refresh_token',
+    'refresh-token',
+    'refreshcredential',
+    'refresh_credential',
+    'refresh-credential',
+    'bottoken',
+    'bot_token',
+    'bot-token',
+    'clientsecret',
+    'client_secret',
+    'client-secret',
+    'x-public-share-messages-access-token',
+] as const;
+const CREDENTIAL_KEY_LOWERCASE_SET: ReadonlySet<string> = new Set(CREDENTIAL_KEY_VARIANTS);
+const CREDENTIAL_KEY = new RegExp(`^(?:${CREDENTIAL_KEY_VARIANTS.join('|')})$`, 'iu');
+
+function isCredentialKey(key: string): boolean {
+    const len = key.length;
+    if (len < 5 || len > 36) return false;
+    if (CREDENTIAL_KEY_LOWERCASE_SET.has(key)) return true;
+    for (let i = 0; i < len; i += 1) {
+        if (key.charCodeAt(i) >= 128) {
+            return CREDENTIAL_KEY.test(key);
+        }
+    }
+    return CREDENTIAL_KEY_LOWERCASE_SET.has(key.toLowerCase());
+}
+
+export function redactServerLogText(text: string): string {
+    return text.includes('/') ? redactPublicShareCapabilityUrl(text) : text;
+}
+
+export function isPlainLogRecord(value: unknown): value is Record<string, unknown> {
+    if (!value || typeof value !== 'object') return false;
+    const prototype = Object.getPrototypeOf(value);
+    return prototype === Object.prototype || prototype === null;
+}
+
+function errorFields(error: Error): Record<string, unknown> {
+    return {
+        ...error,
+        type: error.name,
+        message: error.message,
+        stack: error.stack,
+        cause: error.cause,
+        ...(error instanceof AggregateError ? { errors: error.errors } : {}),
+    };
+}
+
+function readErrorCredentials(error: Error): string[] {
+    const credentials = new Set<string>();
+    const visited = new WeakSet<object>();
+
+    function collect(value: unknown): void {
+        if (!(value instanceof Error || isPlainLogRecord(value) || Array.isArray(value)) || visited.has(value)) return;
+        visited.add(value);
+        const fields = value instanceof Error ? errorFields(value) : value;
+        for (const [key, field] of Object.entries(fields)) {
+            if (isCredentialKey(key) && typeof field === 'string' && field.length > 0) {
+                credentials.add(field);
+            } else {
+                collect(field);
+            }
+        }
+    }
+
+    collect(error);
+    return [...credentials].sort((a, b) => b.length - a.length);
+}
+
+function redactString(input: string, credentials?: readonly string[]): string {
+    let text = input;
+    if (credentials !== undefined && credentials.length > 0) {
+        for (let i = 0; i < credentials.length; i += 1) {
+            text = text.replaceAll(credentials[i]!, REDACTED);
+        }
+    }
+    return redactServerLogText(text);
+}
+
+function redactContainer(
+    input: unknown,
+    credentials: readonly string[] | undefined,
+    active: WeakSet<object> | null,
+    singleAncestor: object | null,
+): unknown {
+    if (typeof input === 'string') {
+        return redactString(input, credentials);
+    }
+    if (input === null || typeof input !== 'object') {
+        return input;
+    }
+    const isArray = Array.isArray(input);
+    const isError = !isArray && input instanceof Error;
+    if (!isArray && !isError && !isPlainLogRecord(input)) {
+        return input;
+    }
+
+    if (active !== null) {
+        if (active.has(input)) return '[Circular]';
+    } else if (singleAncestor === input) {
+        return '[Circular]';
+    }
+
+    // Lazily allocate a WeakSet only when nesting deeper than a single container.
+    let nextActive = active;
+    let nextSingleAncestor = singleAncestor;
+    if (nextActive === null) {
+        if (singleAncestor === null) {
+            nextSingleAncestor = input;
+        } else {
+            nextActive = new WeakSet<object>();
+            nextActive.add(singleAncestor);
+            nextActive.add(input);
+            nextSingleAncestor = null;
+        }
+    } else {
+        nextActive.add(input);
+    }
+
+    try {
+        if (isArray) {
+            let clone: unknown[] | null = null;
+            for (let i = 0; i < input.length; i += 1) {
+                const item = input[i];
+                const redactedItem = redactContainer(item, credentials, nextActive, nextSingleAncestor);
+                if (clone !== null) {
+                    clone.push(redactedItem);
+                } else if (!Object.is(redactedItem, item)) {
+                    clone = input.slice(0, i);
+                    clone.push(redactedItem);
+                }
+            }
+            return clone ?? input;
+        }
+
+        if (isError) {
+            const fields = errorFields(input);
+            const knownCredentials = credentials ?? readErrorCredentials(input);
+            const out: Record<string, unknown> = {};
+            for (const key of Object.keys(fields)) {
+                const field = fields[key];
+                if (key === 'toJSON' && typeof field === 'function') continue;
+                out[key] = isCredentialKey(key)
+                    ? REDACTED
+                    : redactContainer(field, knownCredentials, nextActive, nextSingleAncestor);
+            }
+            return out;
+        }
+
+        const record = input as Record<string, unknown>;
+        const keys = Object.keys(record);
+        let clone: Record<string, unknown> | null = null;
+        for (let i = 0; i < keys.length; i += 1) {
+            const key = keys[i]!;
+            const field = record[key];
+            if (key === 'toJSON' && typeof field === 'function') {
+                if (clone === null) {
+                    clone = {};
+                    for (let j = 0; j < i; j += 1) {
+                        const prevKey = keys[j]!;
+                        clone[prevKey] = record[prevKey];
+                    }
+                }
+                continue;
+            }
+            const redactedField = isCredentialKey(key)
+                ? REDACTED
+                : redactContainer(field, credentials, nextActive, nextSingleAncestor);
+            if (clone !== null) {
+                clone[key] = redactedField;
+            } else if (!Object.is(redactedField, field)) {
+                clone = {};
+                for (let j = 0; j < i; j += 1) {
+                    const prevKey = keys[j]!;
+                    clone[prevKey] = record[prevKey];
+                }
+                clone[key] = redactedField;
+            }
+        }
+        return clone ?? record;
+    } finally {
+        if (nextActive !== null) {
+            nextActive.delete(input);
+        }
+    }
+}
+
+/**
+ * Projects structured diagnostics for server sinks. For errors, redact known
+ * credential values from their text as well as removing their structured
+ * values. The SDK's original exception supplies that context after projection.
+ */
+export function redactServerLogValue(value: unknown, originalError?: unknown): unknown {
+    if (value === null || value === undefined) return value;
+    const type = typeof value;
+    if (type !== 'object') {
+        if (type !== 'string') return value;
+        const credentials = originalError instanceof Error ? readErrorCredentials(originalError) : undefined;
+        return redactString(value as string, credentials);
+    }
+    const credentials = originalError instanceof Error ? readErrorCredentials(originalError) : undefined;
+    return redactContainer(value, credentials, null, null);
+}

@@ -47,9 +47,11 @@ vi.mock('react-native', async () => {
 import { mountThroughReactNativeWeb } from '../rnwMount.testSupport.js';
 import { createHostApiStub, createSurfaceContext } from '../surfaceFixture.testSupport.js';
 import { List } from './List.js';
-import { useListMultiSelectionController, type ListMultiSelectionStore } from './ListMultiSelection.js';
+import { useListMultiSelectionController, type ListBulkAction, type ListMultiSelectionStore } from './ListMultiSelection.js';
 import { PluginUiProvider } from './PluginUiProvider.js';
+import { ListCollectionControlContext, type ListCollectionControl } from './listCollectionControl.js';
 import { PluginUiPresentationHostProviderInternal, type PluginUiPresentationHost } from '../presentationHost/context.js';
+import { HappierPageBarFrameProvider, useHappierPageBarFrame } from '../presentation/layout/pageBarFrame.js';
 
 // The native overlay host is the boundary; Menu content and selection logic stay real.
 const presentationHost: PluginUiPresentationHost = {
@@ -78,12 +80,12 @@ type Mounted = Readonly<{
   unmount: () => void;
 }>;
 
-function mount(node: React.ReactNode): Mounted {
+function mount(node: React.ReactNode, host: PluginUiPresentationHost = presentationHost): Mounted {
   const context = createSurfaceContext();
   const hostApi = createHostApiStub(context);
   const wrap = (child: React.ReactNode) => (
     <PluginUiProvider hostApi={hostApi} context={context}>
-      <PluginUiPresentationHostProviderInternal host={presentationHost}>{child}</PluginUiPresentationHostProviderInternal>
+      <PluginUiPresentationHostProviderInternal host={host}>{child}</PluginUiPresentationHostProviderInternal>
     </PluginUiProvider>
   );
   const mounted = mountThroughReactNativeWeb(wrap(node));
@@ -100,6 +102,8 @@ type HarnessProps = Readonly<{
   onSelectedKeyChange?: (key: string) => void;
   onStore?: (store: ListMultiSelectionStore) => void;
   withActionBar?: boolean;
+  bulkActions?: readonly ListBulkAction[];
+  status?: string | null;
   dismissLabel?: string;
   onDismiss?: () => void;
   onAction?: (actionId: string, keys: readonly string[]) => void;
@@ -143,7 +147,8 @@ function Harness(props: HarnessProps): React.ReactElement {
       }}
       footer={props.withActionBar ? (
         <List.SelectionActionBar
-          actions={[{ id: 'attach', label: 'Attach all' }]}
+          actions={props.bulkActions ?? [{ id: 'attach', label: 'Attach all', glyph: 'add' }]}
+          status={props.status}
           onAction={props.onAction ?? (() => undefined)}
           dismissLabel={props.dismissLabel}
           onDismiss={props.onDismiss}
@@ -179,7 +184,7 @@ async function pressRow(
 
 async function chooseRow(container: HTMLElement, label: string): Promise<void> {
   const control = container.querySelector('[data-testid="happier-list-selection-mode"]');
-  await pressRow(container, label, { shiftKey: !control?.textContent?.includes('Done selecting') });
+  await pressRow(container, label, { shiftKey: control?.textContent !== 'Done' });
 }
 
 async function pressKey(
@@ -254,8 +259,10 @@ describe('List multi-selection capability', () => {
     await pressRow(mounted.container, 'Delta');
     expect(selectedLabels(mounted.container)).toEqual(['Bravo', 'Delta']);
     expect(mounted.container.querySelector('[data-testid="bulk-bar"]')).not.toBeNull();
-    const done = mounted.container.querySelector<HTMLElement>('[data-testid="happier-list-selection-mode"]');
-    await act(async () => { done?.click(); });
+    expect(mounted.container.querySelector('[data-testid="happier-list-selection-mode"]')).toBeNull();
+    const dismiss = mounted.container.querySelector<HTMLElement>('[aria-label="Clear selection"]');
+    expect(dismiss).not.toBeNull();
+    await act(async () => { dismiss?.click(); });
     expect(selectedLabels(mounted.container)).toEqual([]);
     await act(async () => {
       optionNamed(mounted.container, 'Bravo')?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
@@ -288,6 +295,10 @@ describe('List multi-selection capability', () => {
     expect(opened).toEqual([]);
     expect(mounted.container.querySelector('[data-testid="bulk-bar"]')).toBeNull();
 
+    // A focus/data refresh may publish the same inventory between Select and the first row press.
+    await mounted.rerender(<Harness withActionBar
+      onSelectedKeyChange={(key) => opened.push(key)} onItemPress={(key) => itemActions.push(key)}
+      items={[...entries]} />);
     await pressRow(mounted.container, 'Bravo');
     await pressRow(mounted.container, 'Delta');
 
@@ -323,6 +334,50 @@ describe('List multi-selection capability', () => {
     mounted.unmount();
   });
 
+  it('keeps Done for an empty touch selection, then gives the authored bar the only exit', async () => {
+    let store: ListMultiSelectionStore | undefined;
+    const mounted = mount(<Harness withActionBar onStore={value => { store = value; }} />);
+    const mode = () => mounted.container.querySelector<HTMLElement>('[data-testid="happier-list-selection-mode"]');
+    try {
+      await act(async () => { mode()?.click(); });
+      expect(mode()?.getAttribute('aria-label')).toBe('Done');
+      await pressRow(mounted.container, 'Bravo');
+      expect(mode()).toBeNull();
+      expect(mounted.container.querySelectorAll('[aria-label="Clear selection"]')).toHaveLength(1);
+      await act(async () => { store?.clear(); });
+      expect(mode()?.getAttribute('aria-label')).toBe('Select');
+      expect(store?.getSnapshot().isSelectionMode).toBe(false);
+    } finally { mounted.unmount(); }
+  });
+
+  it('always offers a way out of a live selection: its own bar when the author mounted none, one bar when they did', async () => {
+    const matchMedia = (globalThis as { matchMedia?: unknown }).matchMedia;
+    // A precise pointer draws no Select/Done control, so the bar is the visible exit there.
+    (globalThis as { matchMedia?: unknown }).matchMedia = (query: string) => ({
+      matches: query === '(pointer: fine)' || query === '(hover: hover)',
+    });
+    const dismissals = (container: HTMLElement) => container.querySelectorAll('[aria-label="Clear selection"]');
+    try {
+      const bare = mount(<Harness />);
+      expect(dismissals(bare.container)).toHaveLength(0);
+      await pressRow(bare.container, 'Bravo', { shiftKey: true });
+      expect(selectedLabels(bare.container)).toEqual(['Bravo']);
+      expect(bare.container.querySelector('[data-testid="happier-list-selection-mode"]')).toBeNull();
+      expect(dismissals(bare.container)).toHaveLength(1);
+      await act(async () => { (dismissals(bare.container)[0] as HTMLElement).click(); });
+      expect(selectedLabels(bare.container)).toEqual([]);
+      bare.unmount();
+
+      const authored = mount(<Harness withActionBar />);
+      await pressRow(authored.container, 'Bravo', { shiftKey: true });
+      expect(dismissals(authored.container)).toHaveLength(1);
+      expect(authored.container.querySelector('[data-testid="bulk-bar"]')).not.toBeNull();
+      authored.unmount();
+    } finally {
+      (globalThis as { matchMedia?: unknown }).matchMedia = matchMedia;
+    }
+  });
+
   it('extends a shift range over the collection and skips unselectable rows', async () => {
     const mounted = mount(<Harness />);
 
@@ -353,14 +408,27 @@ describe('List multi-selection capability', () => {
     mounted.unmount();
   });
 
+  it('extends from the focused row to each end while preserving its anchor and skipping ineligible rows', async () => {
+    const mounted = mount(<Harness />);
+    await pressKey(mounted.container, 'Bravo', 'End', { shiftKey: true });
+    expect(selectedLabels(mounted.container)).toEqual(['Bravo', 'Delta', 'Echo']);
+    expect(document.activeElement?.textContent).toContain('Echo');
+    await pressKey(mounted.container, 'Echo', 'Home', { shiftKey: true });
+    expect(selectedLabels(mounted.container)).toEqual(['Alpha', 'Bravo']);
+    expect(document.activeElement?.textContent).toContain('Alpha');
+    mounted.unmount();
+  });
+
   it('selects every visible eligible row with the command modifier and clears with Escape', async () => {
     const mounted = mount(<Harness />);
 
     await pressKey(mounted.container, 'Alpha', 'a', { ctrlKey: true });
     expect(selectedLabels(mounted.container)).toEqual(['Alpha', 'Bravo', 'Delta', 'Echo']);
+    expect(mounted.container.querySelector('[data-happier-selection-mode="true"]')).not.toBeNull();
 
     await pressKey(mounted.container, 'Alpha', 'Escape');
     expect(selectedLabels(mounted.container)).toEqual([]);
+    expect(mounted.container.querySelector('[data-happier-selection-mode="true"]')).toBeNull();
     mounted.unmount();
   });
 
@@ -476,6 +544,82 @@ describe('List multi-selection capability', () => {
     mounted.unmount();
   });
 
+  // One bar, one material: a plugin's bar floats on the host's selection-bar material (the edge and lift the core
+  // bar wears), not on a fill of its own that vanishes on a light page.
+  it('draws the bulk action bar on the host selection-bar material, with no fill of its own', async () => {
+    const materialStyles: unknown[] = [];
+    const mounted = mount(<Harness withActionBar />, {
+      ...presentationHost,
+      renderSelectionBarMaterialSurface: (input) => {
+        materialStyles.push(input.style);
+        return <div data-testid="host-selection-bar-material">{input.children}</div>;
+      },
+    });
+    await chooseRow(mounted.container, 'Bravo');
+    const material = mounted.container.querySelector('[data-testid="host-selection-bar-material"]');
+    expect(material?.textContent).toContain('1 selected');
+    expect(material?.textContent).toContain('Attach all');
+    const flattened = Object.assign({}, ...[materialStyles.at(-1)].flat(Infinity).filter(Boolean)) as Record<string, unknown>;
+    expect(flattened.backgroundColor).toBeUndefined();
+    mounted.unmount();
+  });
+
+  // A list that scrolls its own rows keeps its footer outside the scroller: the bar seated there already stands at the
+  // list's bottom, so it keeps its seat (and the footer content after it) even inside a page bar frame.
+  it('keeps the bar in a self-scrolling list footer seat inside a page bar frame', async () => {
+    function HostBarFrame(props: Readonly<{ active: boolean; shown: boolean; testID?: string; children: React.ReactNode }>) {
+      return <div data-testid="host-bar-frame" data-placement={useHappierPageBarFrame() === null ? 'seat' : 'frame'}>{props.children}</div>;
+    }
+    const mounted = mount(<HappierPageBarFrameProvider><Harness withActionBar /></HappierPageBarFrameProvider>, {
+      ...presentationHost,
+      selectionBarHost: { BarFrame: HostBarFrame },
+    });
+    try {
+      await chooseRow(mounted.container, 'Bravo');
+      expect(mounted.container.querySelector('[data-testid="host-bar-frame"]')?.getAttribute('data-placement')).toBe('seat');
+    } finally { mounted.unmount(); }
+  });
+
+  it('uses the app host overflow rows and hints with glyphs and shortcuts', async () => {
+    const mounted = mount(<Harness withActionBar bulkActions={[
+      { id: 'copy', label: 'Copy', glyph: 'copy', placement: 'menu', shortcutCommandId: 'transcript.copy' },
+    ]} />, {
+      ...presentationHost,
+      selectionBarHost: {
+        OverflowMenu: props => <div data-testid="app-overflow">{props.renderTrigger(() => {})}{props.items.map(item =>
+          <button key={item.id}>{item.renderIcon?.('black', 16)}{item.shortcutCommandId}</button>)}</div>,
+        ActionHint: props => <div data-testid="app-hint">{props.children}</div>,
+      },
+      renderIcon: input => <span data-glyph={input.name} />,
+    });
+    try {
+      await chooseRow(mounted.container, 'Bravo');
+      const overflow = mounted.container.querySelector('[data-testid="app-overflow"]');
+      expect(overflow?.textContent).toContain('transcript.copy');
+      expect(overflow?.querySelector('[data-glyph="copy"]')).not.toBeNull();
+      expect(mounted.container.querySelector('[data-testid="app-hint"]')).not.toBeNull();
+    } finally { mounted.unmount(); }
+  });
+
+  it('refuses a busy bulk action until its owner settles and shows the owner status', async () => {
+    const onAction = vi.fn();
+    const mounted = mount(<Harness withActionBar onAction={onAction} status="Attaching…"
+      bulkActions={[{ id: 'attach', label: 'Attach all', glyph: 'add', emphasis: 'primary', busy: true }]} />);
+    await chooseRow(mounted.container, 'Bravo');
+    const attach = () => mounted.container.querySelector<HTMLElement>('[aria-label="Attach all"]');
+    expect(mounted.container.textContent).toContain('Attaching…');
+    expect(attach()?.getAttribute('aria-disabled')).toBe('true');
+    await act(async () => { attach()?.click(); });
+    expect(onAction).not.toHaveBeenCalled();
+
+    await mounted.rerender(<Harness withActionBar onAction={onAction} status="Attached"
+      bulkActions={[{ id: 'attach', label: 'Attach all', glyph: 'add', emphasis: 'primary' }]} />);
+    expect(mounted.container.textContent).toContain('Attached');
+    await act(async () => { attach()?.click(); });
+    expect(onAction).toHaveBeenCalledWith('attach', ['b']);
+    mounted.unmount();
+  });
+
   it('keeps one dismiss control while letting a live operation name that control truthfully', async () => {
     let dismisses = 0;
     const mounted = mount(
@@ -510,5 +654,65 @@ describe('List multi-selection capability', () => {
     expect(tabStops).toHaveLength(1);
     expect(tabStops[0]?.textContent).toContain('Delta');
     mounted.unmount();
+  });
+
+  it('projects the ordered row keys once per rows change and publishes that order to selection (ui-refinements r12 P2 #2)', async () => {
+    // Bulk selection and geometry/traversal read the same ordered keys; a second `rows.map` over the same rows
+    // allocated an N-slot copy on every inventory change.
+    const original = Array.prototype.map;
+    let projections = 0;
+    const spy = vi.spyOn(Array.prototype, 'map').mockImplementation(function (this: unknown[], ...args: Parameters<typeof original>) {
+      const result = original.apply(this, args);
+      if (this.length > 0 && result.every((value: unknown) => typeof value === 'string')
+        && this.every((row, index) => typeof row === 'object' && row !== null && (row as { key?: unknown }).key === result[index])
+        && (new Error().stack ?? '').includes('components/List.tsx')) projections += 1;
+      return result;
+    });
+    let store: ListMultiSelectionStore | null = null;
+    try {
+      const mounted = mount(<Harness onStore={(next) => { store = next; }} />);
+      await act(async () => {});
+      expect(projections).toBe(1);
+      const narrowed = [entries[3]!, entries[0]!, entries[4]!];
+      projections = 0;
+      await mounted.rerender(<Harness items={narrowed} onStore={(next) => { store = next; }} />);
+      await act(async () => {});
+      expect(projections).toBe(1);
+      expect(store!.getSnapshot().visibleOrderedKeys).toEqual(['d', 'a', 'e']);
+      mounted.unmount();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('leaves bulk eligibility to a Collection that owns selection: one selectability read per row, none for an inventory (ui-refinements r13 P2 #1)', async () => {
+    // Collection (table, list, Board) publishes visible order and eligibility itself and hides the List's header, so the
+    // child's own eligibility inventory had no reader yet still read every authored row.
+    let reads = 0;
+    const isItemSelectable = (item: Entry) => { reads += 1; return item.selectable; };
+    const keyOf = (item: Entry) => item.id;
+    const renderEntry = (item: Entry) => <List.Item title={item.label} />;
+    const owned: ListCollectionControl = { ownsSelectionRows: true, hideChrome: true };
+    let store: ListMultiSelectionStore | null = null;
+    function Child(props: Readonly<{ owns: boolean }>) {
+      const controller = useListMultiSelectionController({ scopeKey: props.owns ? 'owned' : 'standalone', rows: 'collection' });
+      store = controller;
+      const list = <List accessibilityLabel="Entries" items={entries} keyForItem={keyOf} renderItem={renderEntry}
+        selection={{ multiple: { store: controller, isItemSelectable } }} />;
+      return props.owns ? <ListCollectionControlContext.Provider value={owned}>{list}</ListCollectionControlContext.Provider> : list;
+    }
+    const delegated = mount(<Child owns />);
+    await act(async () => {});
+    // The per-row read is the rows' own multi-selectability; there is no second walk for an eligibility inventory.
+    expect(reads).toBe(entries.length);
+    expect(store!.getSnapshot().visibleOrderedKeys).toEqual([]);
+    delegated.unmount();
+    reads = 0;
+    // A standalone List still owns its inventory and publishes it.
+    const standalone = mount(<Child owns={false} />);
+    await act(async () => {});
+    expect(reads).toBe(2 * entries.length);
+    expect(store!.getSnapshot().visibleOrderedKeys).toEqual(['a', 'b', 'c', 'd', 'e']);
+    standalone.unmount();
   });
 });

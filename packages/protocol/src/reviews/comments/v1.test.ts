@@ -16,6 +16,15 @@ import {
 } from './v1.js';
 
 describe('ReviewCommentV1Schema', () => {
+  it('accepts JSON event payloads and rejects values that cannot cross JSON transport', () => {
+    const event = { eventId: 'event', commentId: 'comment', accountId: 'account', reviewId: 'review',
+      eventKind: 'created', actor: { kind: 'user', userId: 'account' }, createdAt: 1, serverRevision: 1,
+      event: { nested: { values: ['finding', 1, true, null] } } };
+    expect(ReviewCommentEventV1Schema.safeParse(event).success).toBe(true);
+    for (const invalid of [undefined, BigInt(1), new Date(1), () => 'secret']) {
+      expect(ReviewCommentEventV1Schema.safeParse({ ...event, event: { invalid } }).success).toBe(false);
+    }
+  });
   it('retains classic nested JSON projection and refinement error identity', () => {
     for (const target of ['draft-7', 'draft-2020-12'] as const) {
       expect(zodSchemaToJsonSchemaObject(ReviewCommentCreateRequestV1Schema, { target })).toMatchObject({
@@ -150,6 +159,13 @@ describe('ReviewCommentV1Schema', () => {
       updatedAt: 1,
       serverRevision: 1,
     })).toThrow();
+  });
+
+  it('requires the owning Review for a direct round attachment', () => {
+    const input = { reviewId: 'review', roundOrdinal: 2, anchor: { kind: 'file', filePath: 'a.ts' },
+      snapshot: { kind: 'none', capturedAt: 1 }, body: 'A human comment', clientMutationId: 'human-round' };
+    expect(ReviewCommentCreateRequestV1Schema.safeParse(input).success).toBe(true);
+    expect(ReviewCommentCreateRequestV1Schema.safeParse({ ...input, reviewId: undefined, projectId: 'project' }).success).toBe(false);
   });
 
   it('authors issue-linked proposals as a first-class exact entry ref', () => {
@@ -386,6 +402,15 @@ describe('review comment mutation schemas', () => {
       });
       expect(derived.records[0]?.structural).toMatchObject({ state: expectedState, author: actor });
     }
+  });
+
+  it('resolves a comment with the exact commit that fixed it', () => {
+    const sha = 'a'.repeat(40);
+    const resolve = (evidence: unknown) => ReviewCommentTransitionRequestV1Schema.safeParse({ commentId: 'comment-1',
+      projectId: 'project-1', toState: 'resolved', expectedState: 'open', expectedServerRevision: 1, evidence,
+      clientMutationId: 'mutation-commit' });
+    expect(resolve([{ kind: 'commit', sha }])).toMatchObject({ success: true, data: { evidence: [{ kind: 'commit', sha }] } });
+    expect(resolve([{ kind: 'commit', sha: 'abc1234' }]).success).toBe(false);
   });
 
   it('requires evidence for resolving comments and emits append-only event rows', () => {

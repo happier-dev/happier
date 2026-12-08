@@ -3,17 +3,15 @@ import type { RecipientContractV1 } from '@happier-dev/protocol/plugins/recipien
 import type { PluginContributionClientPlatform } from '@happier-dev/protocol/plugins/contributions/catalog';
 import type { VoiceProviderContribution } from '@happier-dev/protocol/plugins/contributions/voice';
 import type { PluginSettingsActionInput } from '@happier-dev/plugin-sdk/settings';
-import type { PluginAccountApi, PluginClientApi } from '@happier-dev/plugin-sdk';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import {
   type PluginUiClientExecutableDerivedScopeFactory,
 } from '@/components/plugins/reactNative/clientExecutableActivation';
-import type { PluginUiClientExecutableRegistrationScope } from '@/components/plugins/reactNative/clientExecutableContributions';
 import {
   getInstalledPluginUiExecutableModuleHost,
   type PluginUiExecutableModuleHost,
 } from '@/components/plugins/reactNative/executableModuleHost';
-import type { PluginUiProjectedClientExecutableTarget } from '@/components/plugins/reactNative/clientExecutableProjection';
 import type { PluginSurfaceDestinationNavigationBinding } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
 import {
   createAppShellPluginUiInvocationHost,
@@ -24,18 +22,20 @@ import {
   type PluginUiProjectionModel,
 } from '@/sync/domains/plugins/ui/projection';
 
-import {
+import type {
   createExternalVoiceProviderActivationScope,
-  type VoiceConversationProviderContribution,
+  VoiceConversationProviderContribution,
 } from './externalVoiceProviderActivation';
 import {
-  commitExternalVoiceProviderRegistration,
+  getExternalVoiceProviderRegistration,
   removeExternalVoiceProviderRegistration,
   replaceExternalVoiceProviderProjectionAuthority,
+  type ExternalVoiceProviderRegistration,
 } from './externalVoiceProviderRegistrations';
 import {
   projectVoiceProviderAccountCredentialSlot,
   projectVoiceProviderDeclarationRegistryBase,
+  projectExternalConversationVoiceDescriptor,
   type VoiceProviderRegistryEntry,
 } from './providerRegistry';
 import {
@@ -44,7 +44,23 @@ import {
 import { bundledSpeechDaemonClient } from '@/voice/credentials/bundledSpeechClient';
 import type { VoiceProviderPresentation, VoiceSpeechSettingsPresentation } from './voiceProviderPresentation';
 
-const projectedVoiceProjectionTokens = new WeakMap<PluginUiExecutableModuleHost, object>();
+type ProjectedSpeechProvider = Readonly<{
+  pluginId: string;
+  occurrenceId: string;
+  declaration: Extract<VoiceProviderContribution, Readonly<{ kind: 'speech' }>>;
+  recipientContract: RecipientContractV1 | null;
+  registration: ExternalVoiceProviderRegistration;
+}>;
+type ProjectedConversationDescriptor = Readonly<{
+  declaration: Extract<VoiceProviderContribution, Readonly<{ kind: 'conversation' }>>;
+  recipientContract: RecipientContractV1 | null;
+  descriptor: VoiceProviderRegistryEntry;
+}>;
+const projectedVoiceProjections = new WeakMap<PluginUiExecutableModuleHost, Readonly<{
+  token: object;
+  speechByProviderId: ReadonlyMap<string, ProjectedSpeechProvider>;
+  conversationByProviderId: ReadonlyMap<string, ProjectedConversationDescriptor>;
+}>>();
 
 function localizedText(
   value: string | Readonly<{ key: string; fallback: string }> | undefined,
@@ -80,7 +96,7 @@ function projectExternalSpeechDescriptor(input: Readonly<{
     // A speech contribution declares no description; its raw plugin id is never shown in its place.
     subtitleKey: '',
     detailKey: title,
-    iconName: 'extension',
+    iconName: 'puzzle-piece',
     ...(declaration.credentials
       ? {
           credential: Object.freeze({
@@ -138,51 +154,73 @@ function readCurrent(input: Readonly<{ isCurrent?: () => boolean }>): boolean {
 }
 
 /**
- * Speech has no client executable target. Its existing registry projection is
- * synchronous and token-owned; the generic activation owner never observes
- * or reconstructs these settings descriptors.
+ * Declarations remain selectable before a conversation executable is demanded.
+ * Speech has no client executable target. Both use the existing synchronous,
+ * token-owned projection lifetime rather than executable activation lifetime.
  */
-function reconcileProjectedExternalSpeechProviders(input: Readonly<{
+function reconcileProjectedVoiceProviderDescriptors(input: Readonly<{
   projection: PluginUiProjectionModel | null;
   hostPlatform: PluginContributionClientPlatform;
   executableHost: PluginUiExecutableModuleHost;
   isCurrent?: () => boolean;
 }>): void {
   if (!readCurrent(input)) return;
-  const previousToken = projectedVoiceProjectionTokens.get(input.executableHost);
+  const previous = projectedVoiceProjections.get(input.executableHost);
   const projection = input.projection;
   if (!projection || projection.generation === null || !readCurrent(input)) {
-    if (previousToken) {
-      removeExternalVoiceProviderRegistration(previousToken);
-      projectedVoiceProjectionTokens.delete(input.executableHost);
+    if (previous) {
+      removeExternalVoiceProviderRegistration(previous.token);
+      projectedVoiceProjections.delete(input.executableHost);
     }
     return;
   }
 
-  const token = Object.freeze({});
+  const token = previous?.token ?? Object.freeze({});
+  const speechByProviderId = new Map<string, ProjectedSpeechProvider>();
+  const conversationByProviderId = new Map<string, ProjectedConversationDescriptor>();
+  const next = Object.freeze({ token, speechByProviderId, conversationByProviderId });
   try {
-    replaceExternalVoiceProviderProjectionAuthority(
-      previousToken ?? null,
-      token,
-      new Map(Object.values(projection.voiceProvidersById).map((entry) => (
-        [entry.id, entry.occurrenceId] as const
-      ))),
-    );
-    projectedVoiceProjectionTokens.set(input.executableHost, token);
     for (const entry of Object.values(projection.voiceProvidersById)) {
       const declaration = entry.definition;
+      if (declaration.kind === 'conversation') {
+        if (!declaration.platforms.includes(input.hostPlatform)) continue;
+        const recipientContract = entry.recipientContract ?? null;
+        const admitted = previous?.conversationByProviderId.get(entry.id);
+        if (admitted && admitted.descriptor.pluginId === entry.pluginId
+          && sameStrictJsonValue(admitted.declaration, declaration)
+          && sameStrictJsonValue(admitted.recipientContract, recipientContract)) {
+          conversationByProviderId.set(entry.id, admitted);
+        } else {
+          conversationByProviderId.set(entry.id, Object.freeze({ declaration, recipientContract,
+            descriptor: projectExternalConversationVoiceDescriptor({ pluginId: entry.pluginId,
+              declaration, recipientContract }),
+          }));
+        }
+        continue;
+      }
       if (
         declaration.kind !== 'speech'
       ) {
         continue;
       }
+      const recipientContract = entry.recipientContract ?? null;
+      const admitted = previous?.speechByProviderId.get(entry.id);
+      if (admitted
+        && admitted.pluginId === entry.pluginId
+        && admitted.occurrenceId === entry.occurrenceId
+        && sameStrictJsonValue(admitted.declaration, declaration)
+        && sameStrictJsonValue(admitted.recipientContract, recipientContract)
+        && getExternalVoiceProviderRegistration(entry.id) === admitted.registration) {
+        speechByProviderId.set(entry.id, admitted);
+        continue;
+      }
       const descriptor = projectExternalSpeechDescriptor({
         pluginId: entry.pluginId,
         declaration,
-        recipientContract: entry.recipientContract ?? null,
+        recipientContract,
       });
       if (descriptor.providerId !== entry.id) continue;
-      commitExternalVoiceProviderRegistration(Object.freeze({
+      const registration: ExternalVoiceProviderRegistration = Object.freeze({
         token,
         pluginId: entry.pluginId,
         localId: declaration.id,
@@ -205,8 +243,20 @@ function reconcileProjectedExternalSpeechProviders(input: Readonly<{
               }),
             }
           : {}),
+      });
+      speechByProviderId.set(entry.id, Object.freeze({
+        pluginId: entry.pluginId, occurrenceId: entry.occurrenceId, declaration, recipientContract, registration,
       }));
     }
+    if (!readCurrent(input)) return;
+    projectedVoiceProjections.set(input.executableHost, next);
+    replaceExternalVoiceProviderProjectionAuthority(
+      previous?.token ?? null,
+      token,
+      new Map(Object.values(projection.voiceProvidersById).map(entry => [entry.id, entry.occurrenceId])),
+      [...speechByProviderId.values()].map(entry => entry.registration),
+      [...conversationByProviderId.values()].map(entry => entry.descriptor),
+    );
   } catch (error) {
     try {
       removeExternalVoiceProviderRegistration(token);
@@ -214,12 +264,12 @@ function reconcileProjectedExternalSpeechProviders(input: Readonly<{
       // The registration/authority bytes are removed before listeners run;
       // a failing observer cannot retain them or replace the original failure.
     }
-    projectedVoiceProjectionTokens.delete(input.executableHost);
+    projectedVoiceProjections.delete(input.executableHost);
     throw error;
   }
-  if (!readCurrent(input)) {
+  if (!readCurrent(input) && projectedVoiceProjections.get(input.executableHost) === next) {
     removeExternalVoiceProviderRegistration(token);
-    projectedVoiceProjectionTokens.delete(input.executableHost);
+    projectedVoiceProjections.delete(input.executableHost);
   }
 }
 
@@ -227,15 +277,35 @@ function reconcileProjectedExternalSpeechProviders(input: Readonly<{
 export async function withdrawProjectedExternalVoiceProviders(
   executableHost: PluginUiExecutableModuleHost = getInstalledPluginUiExecutableModuleHost(),
 ): Promise<void> {
-  const projectionToken = projectedVoiceProjectionTokens.get(executableHost);
-  if (!projectionToken) return;
-  removeExternalVoiceProviderRegistration(projectionToken);
-  projectedVoiceProjectionTokens.delete(executableHost);
+  const projection = projectedVoiceProjections.get(executableHost);
+  if (!projection) return;
+  removeExternalVoiceProviderRegistration(projection.token);
+  projectedVoiceProjections.delete(executableHost);
 }
 
-function createVoiceDerivedScope(input: Readonly<{
-  target: PluginUiProjectedClientExecutableTarget;
-  registrationScope: PluginUiClientExecutableRegistrationScope<PluginClientApi | PluginAccountApi>;
+type CreateExternalVoiceProviderActivationScope = typeof createExternalVoiceProviderActivationScope;
+let cachedExternalVoiceProviderActivationScope: CreateExternalVoiceProviderActivationScope | null = null;
+let loadingExternalVoiceProviderActivationScope: Promise<CreateExternalVoiceProviderActivationScope> | null = null;
+
+function preloadExternalVoiceProviderActivationScope(): Promise<CreateExternalVoiceProviderActivationScope> {
+  if (cachedExternalVoiceProviderActivationScope) {
+    return Promise.resolve(cachedExternalVoiceProviderActivationScope);
+  }
+  if (!loadingExternalVoiceProviderActivationScope) {
+    loadingExternalVoiceProviderActivationScope = import('./externalVoiceProviderActivation')
+      .then((module) => {
+        cachedExternalVoiceProviderActivationScope = module.createExternalVoiceProviderActivationScope;
+        return module.createExternalVoiceProviderActivationScope;
+      })
+      .catch((error) => {
+        loadingExternalVoiceProviderActivationScope = null;
+        throw error;
+      });
+  }
+  return loadingExternalVoiceProviderActivationScope;
+}
+
+function createVoiceDerivedScope(input: Parameters<PluginUiClientExecutableDerivedScopeFactory>[0] & Readonly<{
   resolveContributedAction: PluginUiProjectedActionResolver;
   readNavigationBinding?: () => PluginSurfaceDestinationNavigationBinding | null | undefined;
   createInvocationUi?: typeof createAppShellPluginUiInvocationHost;
@@ -244,10 +314,15 @@ function createVoiceDerivedScope(input: Readonly<{
 }>): ReturnType<PluginUiClientExecutableDerivedScopeFactory> {
   if (input.target.voiceProviders.length === 0) return null;
   if ('kind' in input.target.authority || !('voiceProviders' in input.registrationScope.api)) return null;
+  const createScope = cachedExternalVoiceProviderActivationScope;
+  if (!createScope) {
+    throw new Error('external_voice_provider_activation_not_preloaded');
+  }
   const authority = input.target.authority;
   const declarations: readonly VoiceConversationProviderContribution[] = input.target.voiceProviders
     .map((provider) => provider.declaration);
-  const scope = createExternalVoiceProviderActivationScope({
+  const { platform } = input.target.target;
+  const scope = createScope({
     pluginId: input.target.pluginId,
     occurrenceId: input.target.occurrenceId,
     declarations,
@@ -260,7 +335,7 @@ function createVoiceDerivedScope(input: Readonly<{
         ? [[provider.declaration.id, provider.entry.recipientContract] as const]
         : []
     )))),
-    hostPlatform: input.target.target.platform,
+    hostPlatform: platform,
     createInvocationUi: (operation) => (input.createInvocationUi ?? createAppShellPluginUiInvocationHost)({
       ...operation,
       machineId: authority.machineId,
@@ -275,7 +350,7 @@ function createVoiceDerivedScope(input: Readonly<{
 
 /**
  * Voice receives raw targets after generic projection and Artifact admission.
- * It only projects speech descriptors and layers the Voice runtime scope onto
+ * It projects declaration descriptors and layers the Voice runtime scope onto
  * the generic registration transaction; it owns no lease, currentness token,
  * target grouping, loader, or activation call.
  */
@@ -290,7 +365,7 @@ export function createProjectedExternalVoiceProviderDerivedScopeFactory(input: R
   isCurrent?: () => boolean;
 }>): PluginUiClientExecutableDerivedScopeFactory {
   const executableHost = input.executableHost ?? getInstalledPluginUiExecutableModuleHost();
-  reconcileProjectedExternalSpeechProviders({
+  reconcileProjectedVoiceProviderDescriptors({
     projection: input.projection,
     hostPlatform: input.hostPlatform,
     executableHost,
@@ -298,17 +373,28 @@ export function createProjectedExternalVoiceProviderDerivedScopeFactory(input: R
   });
   const resolveContributedAction = input.resolveContributedAction
     ?? createPluginUiProjectedActionResolver(input.actionProjection?.actionsById);
-  return ({ target, registrationScope }) => {
-    if (!readCurrent(input)) {
-      throw new Error('projected_external_voice_provider_scope_stale');
-    }
-    return createVoiceDerivedScope({
-      target,
-      registrationScope,
-      resolveContributedAction,
-      readNavigationBinding: input.readNavigationBinding,
-      createInvocationUi: input.createInvocationUi,
-      pluginUiProjection: input.actionProjection,
-    });
-  };
+  const factory: PluginUiClientExecutableDerivedScopeFactory = Object.assign(
+    (activation: Parameters<PluginUiClientExecutableDerivedScopeFactory>[0]) => {
+      // The complete-set composition can retain this exact registration
+      // while AppShell replaces its catalog publication. The registration
+      // owns the activation lifetime once claimed.
+      if (!activation.registrationScope.isCurrent()) {
+        throw new Error('projected_external_voice_provider_scope_stale');
+      }
+      return createVoiceDerivedScope({
+        ...activation,
+        resolveContributedAction,
+        readNavigationBinding: input.readNavigationBinding,
+        createInvocationUi: input.createInvocationUi,
+        pluginUiProjection: input.actionProjection,
+      });
+    },
+    {
+      preload: async (target: Parameters<NonNullable<PluginUiClientExecutableDerivedScopeFactory['preload']>>[0]) => {
+        if (target.voiceProviders.length === 0 || 'kind' in target.authority) return;
+        await preloadExternalVoiceProviderActivationScope();
+      },
+    },
+  );
+  return factory;
 }

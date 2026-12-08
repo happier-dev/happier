@@ -33,13 +33,6 @@ vi.mock("@/app/monitoring/metrics/index", () => ({
 
 vi.mock("@/utils/logging/log", () => ({ log: vi.fn() }));
 
-vi.mock("@/app/presence/sessionCache", () => ({
-    activityCache: {
-        isMachineValid: vi.fn(async () => true),
-        queueMachineUpdate: vi.fn(),
-    },
-}));
-
 let machineRevokedAt: Date | null = null;
 let accountMode: 'plain' | 'e2ee' = 'e2ee';
 let tokenEpoch = 0;
@@ -58,7 +51,8 @@ installDbModuleMock(() => ({ db: txDbMocks.db }));
 
 vi.mock("@/storage/inTx", () => {
     const { inTx, afterTx } = createInTxHarness(() => ({
-            machine: txDbMocks.db.machine,
+        account: txDbMocks.db.account,
+        machine: txDbMocks.db.machine,
     }));
 
     return { afterTx, inTx };
@@ -89,7 +83,7 @@ describe("machineUpdateHandler (AccountChange integration)", () => {
         vi.stubEnv('HANDY_MASTER_SECRET', 'operation-publication-signed-test-secret');
         const { auth } = await import('@/app/auth/auth');
         await auth.init();
-        signedToken = await auth.createToken('u1', undefined, { kind: 'account', authority: 'present_user' });
+        signedToken = await auth.createToken('u1', undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         txDbMocks.db.machine.findFirst.mockImplementation(async (args: any) => {
             if (args?.select?.metadataVersion) {
                 return { metadataVersion: 1, metadata: "old-meta", revokedAt: machineRevokedAt };
@@ -136,6 +130,7 @@ describe("machineUpdateHandler (AccountChange integration)", () => {
     it("accepts and rebroadcasts the immutable released 0.2.11 Action operation envelope", async () => {
         const { machineUpdateHandler } = await import("./machineUpdateHandler");
         const ciphertext = sealAccountScopedBlobCiphertext({
+            writeRule: 'predecessor',
             kind: "action_operation_snapshot",
             material: { type: "legacy", secret: new Uint8Array(32).fill(7) },
             payload: { operationId: "operation-1" },
@@ -166,6 +161,7 @@ describe("machineUpdateHandler (AccountChange integration)", () => {
     it("drains pre-release current-dev Action operation ingress into only the released 0.2.11 broadcast", async () => {
         const { machineUpdateHandler } = await import("./machineUpdateHandler");
         const ciphertext = sealAccountScopedBlobCiphertext({
+            writeRule: 'predecessor',
             kind: "action_operation_snapshot",
             material: { type: "legacy", secret: new Uint8Array(32).fill(7) },
             payload: { operationId: "operation-1" },
@@ -202,7 +198,7 @@ describe("machineUpdateHandler (AccountChange integration)", () => {
             daemonState: "old-state", daemonStateVersion: 0, dataEncryptionKey: null,
             installationId: "installation-1", active: false, revokedAt: null, replacedByMachineId: null,
             account: { status: "active", encryptionMode: "e2ee" },
-            accountGrants: [], teamGrants: [], groupGrants: [],
+            grants: [],  
         });
         txDbMocks.db.machine.findFirst
             .mockResolvedValueOnce({

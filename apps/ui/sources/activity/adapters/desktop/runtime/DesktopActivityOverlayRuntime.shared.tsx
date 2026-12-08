@@ -1,4 +1,10 @@
+import { buildSharedActivityProjection } from '@/activity/delivery/sharedActivityProjection';
+import { createDesktopActivityOverlayActionHandler } from './desktopActivityOverlayActions';
+import { DesktopActivityOverlayMcpPermission } from './DesktopActivityOverlayMcpPermission';
 import * as React from 'react';
+import { useShallow } from 'zustand/react/shallow';
+import { useConnectedServiceQuotaSummaries, type ConnectedServiceQuotaSummary } from '@/hooks/server/connectedServices/useConnectedServiceQuotaSummaries';
+import { areSessionAddressesEqual, sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { router } from 'expo-router';
 import { admitInternalRouteHref } from '@/utils/path/routeUtils';
 
@@ -9,13 +15,17 @@ import {
     type ActivityInteractionIdentity,
     type ActivityInteractionTargetContext,
 } from '@/activity/actions/resolveActivityInteractionCommand';
-import { resolveActivitySurfacePolicy } from '@/activity/attention/resolveActivitySurfacePolicy';
-import type { SessionActivityAttention } from '@/activity/attention/activityAttentionTypes';
+import { resolveActivitySurfacePolicy, type ActivitySurfacePrivacyMode } from '@/activity/attention/resolveActivitySurfacePolicy';
+import type { ActivityAttentionItem, SessionActivityAttention } from '@/activity/attention/activityAttentionTypes';
+import { ACTIVITY_ITEM_OPEN_TARGET_PREFIX, resolveActivityItemOpenRoute } from '@/activity/actions/resolveActivityItemOpenRoute';
+import { useActivityDeliveryScopes } from '@/activity/delivery/useActivityDeliveryScopes';
+import { buildSessionActivityAttention } from '@/activity/attention/buildSessionActivityAttention';
 import {
     resolveActivitySurfaceDeliveryAdmission,
 } from '@/activity/delivery/resolveActivitySurfaceDeliveryAdmission';
 import { resolveStricterActivitySurfacePrivacyMode } from '@/activity/delivery/resolveActivityAttentionDeliveryPlan';
-import { useExactHomeAccountSettings } from '@/activity/delivery/useExactHomeAccountSettings';
+import { DESKTOP_ACTIVITY_DELIVERY_SETTING_KEYS, useExactHomeAccountSettings } from '@/activity/delivery/useExactHomeAccountSettings';
+import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { buildDesktopActivityOverlayModel } from '@/activity/adapters/desktop/presentation/buildDesktopActivityOverlayModel';
 import {
     buildDesktopActivityOverlaySnapshot,
@@ -23,28 +33,39 @@ import {
 } from '@/activity/adapters/desktop/presentation/buildDesktopActivityOverlaySnapshot';
 import {
     buildActivityOverviewFromCandidates,
-    buildStableActivityOverviewFingerprint,
 } from '@/activity/attention/buildActivityOverviewSnapshot';
 import { isUnsafeNotificationServerUrl } from '@/activity/notifications/notificationRouting';
-import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
+import { createLazyDefaultActionExecutor as createDefaultActionExecutor } from '@/sync/ops/actions/lazyDefaultActionExecutor';
 import { resolveServerIdForSessionIdFromLocalState } from '@/sync/domains/session/resolveSessionAddressFromLocalState';
-import type { ActionId } from '@happier-dev/protocol';
-import { useLocalSettings } from '@/sync/domains/state/storage';
-import { isDesktopHost } from '@/utils/platform/desktopHost';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { storage, useStorage, useLocalSetting } from '@/sync/domains/state/storage';
+import { isDesktopHost, useDesktopHostRoleAvailability } from '@/utils/platform/desktopHost';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { registerMountedDesktopOverlayPresentation, type DesktopOverlayPresentationTarget } from '@/components/appShell/workspace/desktopOverlayPresentationRuntime';
 
 import {
     emitDesktopActivityOverlayInteractionResult,
-    listenDesktopActivityOverlayInteraction,
-    setDesktopActivityOverlayExpanded,
     showDesktopMainWindow,
+    acknowledgeDesktopActivityOverlayInteraction,
     syncDesktopActivityOverlay,
+    type DesktopActivityOverlaySyncPayload,
 } from './desktopActivityOverlayBridge';
-import { readDesktopActivityOverlayQaSyncOverride } from './desktopActivityOverlayQaSyncOverride';
+import { isCaptureWindowLabel, listenDesktopWindowAction } from '@/utils/platform/desktopWindowActionBridge';
+import { dispatchDesktopCaptureWindowAction } from '@/utils/platform/desktopWindowActionDispatch';
+import { reconcileDesktopActivityOverlayState } from './useDesktopActivityOverlayState';
 import { isDesktopActivityOverlayWindowContext } from './isDesktopActivityOverlayWindowContext';
 import { resolveDesktopOverlayPolicy } from './resolveDesktopOverlayPolicy';
 import { buildDesktopActivityOverlayOverviewFromSource } from '../presentation/snapshot/buildDesktopActivityOverlayOverviewFromSource';
 import { useDesktopActivityOverlaySource } from './useDesktopActivityOverlaySource';
+import { useBotsHomeServerIds, useOrderedBots } from '@/components/sessions/bots/botsSummary';
+import { useMachineDisplaysByServerId, useSession, useSessionOrganizationProjections } from '@/sync/store/hooks';
+import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
+import type { Session } from '@/sync/domains/state/storageTypes';
+import { buildNotchBotFaces } from '../presentation/buildNotchBotFaces';
+import type { NotchBotFaces, PinnedDesktopOverlayConversation } from '../presentation/notchBotTypes';
+import { usePinnedDesktopOverlayConversation } from './usePinnedDesktopOverlayConversation';
+import { registerDesktopActivityOverlayQaFixtureProducer } from './desktopActivityOverlayQaFixtureSelection';
+import type { DesktopActivityOverlayQaModel } from './desktopActivityOverlayQaFixtures.mjs';
 
 type InteractionPayload = Readonly<{
     requestId?: string;
@@ -53,6 +74,7 @@ type InteractionPayload = Readonly<{
 }>;
 
 const DESKTOP_OVERLAY_DIRECT_ACTION_IDS = new Set([
+    'session.open',
     'session.message.send',
     'session.permission.respond',
     'session.user_action.answer',
@@ -64,22 +86,6 @@ function readExpandedFromInteraction(payload: InteractionPayload): boolean | nul
         return null;
     }
     return typeof data.expanded === 'boolean' ? data.expanded : null;
-}
-
-function readLockedFromInteraction(payload: InteractionPayload): boolean | null {
-    const data = payload.data;
-    if (!data || typeof data !== 'object') {
-        return null;
-    }
-    return typeof data.locked === 'boolean' ? data.locked : null;
-}
-
-function readEngagedFromInteraction(payload: InteractionPayload): boolean | null {
-    const data = payload.data;
-    if (!data || typeof data !== 'object') {
-        return null;
-    }
-    return typeof data.engaged === 'boolean' ? data.engaged : null;
 }
 
 function readSessionIdFromInteraction(payload: InteractionPayload): string | null {
@@ -105,6 +111,7 @@ function emitDirectActionInteractionResult(
     requestId: string | null,
     result: Readonly<{
         ok: boolean;
+        result?: unknown;
         errorCode?: unknown;
         error?: unknown;
     }>,
@@ -116,7 +123,8 @@ function emitDirectActionInteractionResult(
     fireAndForget(emitDesktopActivityOverlayInteractionResult({
         requestId,
         ok,
-        ...(ok ? {} : {
+        // The Action's typed output (e.g. `session.open`'s window outcome), so the island acts on what happened.
+        ...(ok ? (result.result === undefined ? {} : { result: result.result }) : {
             errorCode: readResultString(result.errorCode) ?? 'action_failed',
             error: readResultString(result.error) ?? 'action_failed',
         }),
@@ -182,6 +190,10 @@ function collectKnownServerIdsForSession(
     sessionId: string,
 ): ReadonlySet<string> {
     const serverIds = new Set<string>();
+    for (const face of snapshot.bots.faces) {
+        addKnownServerIdForSession(serverIds, sessionId, face.sessionId, face.serverId);
+    }
+    if (snapshot.conversation) addKnownServerIdForSession(serverIds, sessionId, snapshot.conversation.sessionId, snapshot.conversation.serverId);
     for (const session of snapshot.sessions) {
         addKnownServerIdForSession(serverIds, sessionId, session.sessionId, session.serverId);
     }
@@ -206,6 +218,8 @@ function collectKnownInteractionIdentities(
     snapshot: DesktopActivityOverlaySnapshot,
 ): readonly ActivityInteractionIdentity[] {
     const identities: ActivityInteractionIdentity[] = [];
+    for (const face of snapshot.bots.faces) addKnownInteractionIdentity(identities, face.sessionId, face.serverId);
+    if (snapshot.conversation) addKnownInteractionIdentity(identities, snapshot.conversation.sessionId, snapshot.conversation.serverId);
     for (const session of snapshot.sessions) {
         addKnownInteractionIdentity(identities, session.sessionId, session.serverId);
     }
@@ -277,38 +291,6 @@ function buildVerifiedDesktopDirectActionCommand(params: Readonly<{
     };
 }
 
-function hasBlockingAutoCollapseCard(model: ReturnType<typeof buildDesktopActivityOverlayModel>): boolean {
-    return (model.expanded.cards ?? []).some((card) => (
-        card.kind === 'permission_request' || card.kind === 'user_question'
-    ));
-}
-
-function buildDesktopOverlaySyncFingerprint(params: Readonly<{
-    sourceFingerprint: string;
-    visible: boolean;
-    expanded: boolean;
-    snapshot: DesktopActivityOverlaySnapshot;
-    policy: ReturnType<typeof resolveDesktopOverlayPolicy>;
-    window: ReturnType<typeof buildDesktopActivityOverlayModel>['window'];
-    qaSyncOverride: unknown;
-}>): string {
-    if (params.qaSyncOverride) {
-        return JSON.stringify({
-            qaSyncOverride: params.qaSyncOverride,
-        });
-    }
-
-    const { generatedAt: _generatedAt, ...stableSnapshot } = params.snapshot;
-    return JSON.stringify({
-        source: params.sourceFingerprint,
-        visible: params.visible,
-        expanded: params.expanded,
-        snapshot: stableSnapshot,
-        policy: params.policy,
-        window: params.window,
-    });
-}
-
 function isRouteCommand(command: ActivityInteractionCommand): command is Extract<
     ActivityInteractionCommand,
     { kind: 'openSession' | 'openInbox' | 'focusComposer' | 'openSettings' }
@@ -319,14 +301,72 @@ function isRouteCommand(command: ActivityInteractionCommand): command is Extract
         || command.kind === 'openSettings';
 }
 
-export function DesktopActivityOverlayRuntimeShared(): React.ReactElement | null {
-    const source = useDesktopActivityOverlaySource();
-    const resolveAccountSettings = useExactHomeAccountSettings(source.audienceScopes);
-    const localSettings = useLocalSettings();
-    const [isExpanded, setIsExpanded] = React.useState(false);
-    const [inputLocked, setInputLocked] = React.useState(false);
-    const [surfaceEngaged, setSurfaceEngaged] = React.useState(false);
-    const actionExecutor = React.useMemo(() => createDefaultActionExecutor(), []);
+// This producer reads only the preferences used by its desktop policy and delivery admission.
+// Other device preferences must not rebuild activity or publish native content.
+const DESKTOP_OVERLAY_SETTING_KEYS = [
+    'activitySurfacesEnabled', 'activitySurfaceTapTarget', 'activitySurfacePrivacyMode',
+    'attentionDeviceOverridesV1', 'desktopOverlayEnabled', 'desktopOverlayVisibilityMode',
+    'desktopOverlayAlwaysOnTop', 'desktopOverlayDisplayMode',
+    'desktopOverlayDock', 'desktopOverlayIdle', 'desktopNotchConversationPresentation',
+] as const;
+
+type ProducerContext = Readonly<{
+    snapshot: DesktopActivityOverlaySnapshot;
+    admittedItems?: readonly ActivityAttentionItem[];
+    source: ReturnType<typeof useDesktopActivityOverlaySource>;
+    admitPinnedTarget: (target: DesktopOverlayPresentationTarget, session: Session | null) => PinnedTargetAdmission | null;
+}>;
+
+type PinnedTargetAdmission = Readonly<{
+    candidate: SessionActivityAttention;
+    homePrivacyMode: ActivitySurfacePrivacyMode;
+}>;
+
+type ProducerProps = Readonly<{
+    detailAddresses: readonly SessionAddress[] | null;
+    contextRef: React.MutableRefObject<ProducerContext | null>;
+    publishedRef: React.MutableRefObject<DesktopActivityOverlaySyncPayload | null>;
+    pinnedTarget: DesktopOverlayPresentationTarget | null;
+    setPinnedTarget: React.Dispatch<React.SetStateAction<DesktopOverlayPresentationTarget | null>>;
+}>;
+
+function DesktopActivityOverlayPinnedConversation({ target, hidden, reachable, onChange }: Readonly<{
+    target: Pick<PinnedDesktopOverlayConversation, 'serverId' | 'accountId' | 'sessionId'>;
+    hidden: boolean;
+    reachable: boolean;
+    onChange: (conversation: PinnedDesktopOverlayConversation) => void;
+}>): null {
+    const conversation = usePinnedDesktopOverlayConversation({ target, hidden, reachable });
+    React.useEffect(() => { onChange(conversation); }, [conversation, onChange]);
+    return null;
+}
+
+function DesktopActivityOverlayQuotaDemand({ onChange }: Readonly<{
+    onChange: (summaries: readonly ConnectedServiceQuotaSummary[]) => void;
+}>): null {
+    const { summaries } = useConnectedServiceQuotaSummaries();
+    React.useEffect(() => { onChange(summaries); }, [onChange, summaries]);
+    return null;
+}
+
+function DesktopActivityOverlayProducer({ detailAddresses, contextRef, publishedRef, pinnedTarget, setPinnedTarget }: ProducerProps): React.ReactElement | null {
+    const [qaModel, setQaModel] = React.useState<DesktopActivityOverlayQaModel | null>(null);
+    React.useEffect(() => {
+        if (__DEV__) return registerDesktopActivityOverlayQaFixtureProducer(setQaModel);
+    }, []);
+    const [pinnedConversation, setPinnedConversation] = React.useState<PinnedDesktopOverlayConversation | null>(null);
+    const orderedBots = useOrderedBots();
+    const botHomeIds = useBotsHomeServerIds();
+    const organizations = useSessionOrganizationProjections(botHomeIds);
+    const machineDisplaysByServerId = useMachineDisplaysByServerId(botHomeIds);
+    const previousFaces = React.useRef<NotchBotFaces | undefined>(undefined);
+    const detailDemanded = detailAddresses !== null;
+    const [quotaSummaries, setQuotaSummaries] = React.useState<readonly ConnectedServiceQuotaSummary[]>([]);
+    const source = useDesktopActivityOverlaySource({ detailDemanded, detailAddresses: detailAddresses ?? undefined, quotaSummaries });
+    const isSessionVisible = useSessionRecordingVisibility();
+    const localSettings = useStorage(useShallow(state => Object.fromEntries(
+        DESKTOP_OVERLAY_SETTING_KEYS.map(key => [key, (state.localSettings as Readonly<Record<string, unknown>>)[key]]),
+    )), { localSettings: DESKTOP_OVERLAY_SETTING_KEYS });
     const previousPrimaryRef = React.useRef<{
         serverId: string | null;
         sessionId: string | null;
@@ -336,10 +376,6 @@ export function DesktopActivityOverlayRuntimeShared(): React.ReactElement | null
         sessionId: null,
         changedAtMs: null,
     });
-    const lastSyncFingerprintRef = React.useRef<string | null>(null);
-
-    const isDesktop = isDesktopHost();
-    const isOverlayWindow = isDesktopActivityOverlayWindowContext();
     const desktopPolicy = React.useMemo(
         () => resolveDesktopOverlayPolicy((localSettings ?? {}) as Record<string, unknown>),
         [localSettings],
@@ -355,37 +391,90 @@ export function DesktopActivityOverlayRuntimeShared(): React.ReactElement | null
         }),
         [source],
     );
+    const deliveryScopes = useActivityDeliveryScopes(source.audienceScopes, unfilteredOverview.items, source.accountDeliveryMutesByServerId);
+    const resolveAccountSettings = useExactHomeAccountSettings(deliveryScopes, DESKTOP_ACTIVITY_DELIVERY_SETTING_KEYS);
     // The overlay is an Account-policy delivery channel like any other: each exact
     // Home decides whether its Sessions appear here and how much they may say. The
     // device visibility preference below remains an additional device-global gate.
     const deliveryAdmission = React.useMemo(() => resolveActivitySurfaceDeliveryAdmission({
         candidates: unfilteredOverview.candidates,
+        items: unfilteredOverview.items,
         surface: 'desktop_overlay',
         resolveAccountSettings,
         accountDeliveryMutesByServerId: source.accountDeliveryMutesByServerId,
-        audienceScopes: source.audienceScopes,
+        audienceScopes: deliveryScopes,
         localSettings: (localSettings ?? {}) as Record<string, unknown>,
         now: new Date(),
-    }), [localSettings, resolveAccountSettings, source.accountDeliveryMutesByServerId, source.audienceScopes, unfilteredOverview]);
+    }), [deliveryScopes, localSettings, resolveAccountSettings, source.accountDeliveryMutesByServerId, unfilteredOverview]);
+    // Recording privacy may withhold an ambient identity while preserving an explicitly opened conversation.
+    const ambientAdmission = React.useMemo(() => ({
+        ...deliveryAdmission,
+        candidates: deliveryAdmission.candidates.filter(candidate => isSessionVisible(candidate.address ?? candidate)),
+    }), [deliveryAdmission, isSessionVisible]);
     const sourceOverview = React.useMemo(
-        () => buildActivityOverviewFromCandidates(deliveryAdmission.candidates),
-        [deliveryAdmission],
+        () => buildActivityOverviewFromCandidates(ambientAdmission.candidates, ambientAdmission.items),
+        [ambientAdmission],
     );
+    const admitPinnedTarget = React.useCallback((target: DesktopOverlayPresentationTarget, session: Session | null): PinnedTargetAdmission | null => {
+        // The Action hydrated an accessible Session even when it is outside personal Activity.
+        const candidate = unfilteredOverview.candidates.find(value => areSessionAddressesEqual(value.address, target))
+            ?? (session ? { ...buildSessionActivityAttention({ session }),
+                address: { serverId: target.serverId, sessionId: target.sessionId } } : null);
+        if (!candidate) return null;
+        const admission = resolveActivitySurfaceDeliveryAdmission({
+            candidates: [candidate],
+            intent: { kind: 'explicit_open', scope: target },
+            surface: 'desktop_overlay',
+            resolveAccountSettings,
+            audienceScopes: source.audienceScopes,
+            localSettings,
+            now: new Date(),
+        });
+        const homePrivacyMode = admission.privacyModeFor(candidate);
+        return homePrivacyMode ? { candidate, homePrivacyMode } : null;
+    }, [localSettings, resolveAccountSettings, source.audienceScopes, unfilteredOverview]);
+    const pinnedSession = useSession(pinnedTarget?.sessionId ?? '', pinnedTarget?.serverId);
+    const pinnedAdmission = React.useMemo(() => pinnedTarget ? admitPinnedTarget(pinnedTarget, pinnedSession) : null,
+        [admitPinnedTarget, pinnedSession, pinnedTarget]);
+    const pinnedCandidate = pinnedAdmission?.candidate;
     // The device-global overlay privacy preference and the exact Home's plan are two
     // gates; the overlay shows only what both allow.
     const resolveCandidatePrivacyMode = React.useCallback(
         (candidate: SessionActivityAttention) => {
-            const homePrivacyMode = deliveryAdmission.privacyModeFor(candidate);
+            const homePrivacyMode = pinnedAdmission?.candidate === candidate
+                ? pinnedAdmission.homePrivacyMode : deliveryAdmission.privacyModeFor(candidate);
             return homePrivacyMode
                 ? resolveStricterActivitySurfacePrivacyMode(homePrivacyMode, activityPolicy.privacyMode)
                 : null;
         },
-        [activityPolicy.privacyMode, deliveryAdmission],
+        [activityPolicy.privacyMode, deliveryAdmission, pinnedAdmission],
     );
-    const sourceOverviewFingerprint = React.useMemo(
-        () => buildStableActivityOverviewFingerprint(sourceOverview),
-        [sourceOverview],
-    );
+    const resolveItemPrivacyMode = React.useCallback((item: ActivityAttentionItem) => {
+        const homePrivacyMode = deliveryAdmission.privacyModeFor(item);
+        return homePrivacyMode ? resolveStricterActivitySurfacePrivacyMode(homePrivacyMode, activityPolicy.privacyMode) : null;
+    }, [activityPolicy.privacyMode, deliveryAdmission]);
+    const pinnedHidden = pinnedCandidate ? resolveCandidatePrivacyMode(pinnedCandidate) === 'status_only' : false;
+    // A child effect may still hold the previous slice during a retarget/privacy change.
+    // Consume the already-decided privacy mode before any content crosses the bridge.
+    const conversation = React.useMemo(() => pinnedAdmission && pinnedTarget && pinnedConversation?.accountId === pinnedTarget.accountId
+        && areSessionAddressesEqual(pinnedConversation, pinnedTarget)
+        ? pinnedHidden && pinnedConversation ? { ...pinnedConversation, reply: { state: 'hidden' as const, messages: [] } }
+            : pinnedConversation
+        : null, [pinnedAdmission, pinnedTarget, pinnedConversation, pinnedHidden]);
+    React.useEffect(() => {
+        if (pinnedTarget && !pinnedCandidate) setPinnedTarget(null);
+    }, [pinnedCandidate, pinnedTarget, setPinnedTarget]);
+    const bots = React.useMemo(() => buildNotchBotFaces({
+        orderedBots, admission: ambientAdmission,
+        railPinnedByServerId: Object.fromEntries(botHomeIds.map(serverId =>
+            [serverId, organizations[serverId]?.railPinnedSessionIds ?? []])),
+        mode: desktopPolicy.visibilityMode, activityPolicy, resolveCandidatePrivacyMode, audienceScopes: source.audienceScopes,
+    }, previousFaces.current), [orderedBots, ambientAdmission, botHomeIds, organizations, desktopPolicy.visibilityMode, activityPolicy, resolveCandidatePrivacyMode, source.audienceScopes]);
+    previousFaces.current = bots;
+    const sharedActivity = React.useMemo(() => buildSharedActivityProjection({
+        admission: ambientAdmission, policy: activityPolicy, selectedFaces: bots.faces,
+    }), [ambientAdmission, activityPolicy, bots]);
+    const visiblePinnedCandidate = pinnedCandidate && pinnedTarget && isSessionVisible(pinnedTarget) ? pinnedCandidate : undefined;
     const snapshot = React.useMemo(
         () => buildDesktopActivityOverlaySnapshot({
             source,
@@ -393,6 +482,11 @@ export function DesktopActivityOverlayRuntimeShared(): React.ReactElement | null
             activityPolicy,
             desktopPolicy,
             resolveCandidatePrivacyMode,
+            resolveItemPrivacyMode,
+            bots,
+            conversation,
+            pinnedCandidate: visiblePinnedCandidate,
+            machineDisplaysByServerId,
             previousPrimaryAddress: previousPrimaryRef.current.serverId && previousPrimaryRef.current.sessionId
                 ? {
                     serverId: previousPrimaryRef.current.serverId,
@@ -401,7 +495,7 @@ export function DesktopActivityOverlayRuntimeShared(): React.ReactElement | null
                 : null,
             previousPrimaryChangedAtMs: previousPrimaryRef.current.changedAtMs,
         }),
-        [activityPolicy, desktopPolicy, resolveCandidatePrivacyMode, source, sourceOverview],
+        [activityPolicy, desktopPolicy, resolveCandidatePrivacyMode, resolveItemPrivacyMode, source, sourceOverview, bots, conversation, visiblePinnedCandidate, machineDisplaysByServerId],
     );
     const snapshotPrimarySessionId = snapshot.primary?.sessionId ?? null;
     const snapshotPrimaryServerId = snapshot.primary?.serverId ?? null;
@@ -415,97 +509,92 @@ export function DesktopActivityOverlayRuntimeShared(): React.ReactElement | null
             changedAtMs: snapshotPrimarySessionId ? snapshot.generatedAt : null,
         };
     }
-    const snapshotRef = React.useRef(snapshot);
-    snapshotRef.current = snapshot;
-    const sourceRef = React.useRef(source);
-    sourceRef.current = source;
+    contextRef.current = { snapshot, source, admitPinnedTarget, admittedItems: ambientAdmission.items };
     const model = React.useMemo(
-        () => buildDesktopActivityOverlayModel({
+        () => qaModel ? { ...qaModel, generatedAt: snapshot.generatedAt } : buildDesktopActivityOverlayModel({
             snapshot,
+            sharedActivity,
             policy: desktopPolicy,
-            isExpanded,
         }),
-        [desktopPolicy, isExpanded, snapshot],
+        [desktopPolicy, snapshot, sharedActivity, qaModel],
     );
 
     React.useEffect(() => {
-        if (!isDesktop || isOverlayWindow) {
-            return;
-        }
-
-        const qaSyncOverride = readDesktopActivityOverlayQaSyncOverride();
-        const payload = qaSyncOverride ?? {
+        const previous = publishedRef.current;
+        const payload = reconcileDesktopActivityOverlayState(previous, {
             visible: model.visible,
-            expanded: isExpanded,
             model,
             policy: desktopPolicy,
-            window: model.window,
-        };
-        const nextSyncFingerprint = buildDesktopOverlaySyncFingerprint({
-            sourceFingerprint: sourceOverviewFingerprint,
-            visible: model.visible,
-            expanded: isExpanded,
-            snapshot,
-            policy: desktopPolicy,
-            window: model.window,
-            qaSyncOverride,
         });
-        if (lastSyncFingerprintRef.current === nextSyncFingerprint) {
-            return;
-        }
-        lastSyncFingerprintRef.current = nextSyncFingerprint;
-
+        if (previous === payload) return;
+        publishedRef.current = payload;
         fireAndForget(syncDesktopActivityOverlay(payload), {
             tag: 'DesktopActivityOverlayRuntime.syncDesktopActivityOverlay',
         });
-    }, [
-        desktopPolicy,
-        isDesktop,
-        isExpanded,
-        isOverlayWindow,
-        model,
-        snapshot,
-        sourceOverviewFingerprint,
-    ]);
+    }, [desktopPolicy, model, publishedRef]);
+    React.useEffect(() => () => {
+        const previous = publishedRef.current;
+        publishedRef.current = null;
+        if (!previous) return;
+        // The producer owns its final publication before subscriptions are released.
+        fireAndForget(syncDesktopActivityOverlay({
+            visible: false,
+            model: { ...previous.model, visible: false },
+            policy: { ...previous.policy, enabled: false },
+        }), { tag: 'DesktopActivityOverlayRuntime.suspend' });
+    }, [publishedRef]);
+    return <>
+        {snapshot.permissionRequests.flatMap(request => {
+            const choice = request.permissionChoices?.find(choice => choice.catalog);
+            const scope = request.serverId ? source.audienceScopes?.get(request.serverId) : undefined;
+            return choice?.catalog && scope ? [<DesktopActivityOverlayMcpPermission key={request.activityInstanceId}
+                sessionId={request.sessionId} requestId={request.requestId} turnId={request.turnId} scope={scope}
+                choice={{ ...choice, catalog: choice.catalog }} />] : [];
+        })}
+        {pinnedCandidate && pinnedTarget ? <DesktopActivityOverlayPinnedConversation key={JSON.stringify([pinnedTarget.accountId, sessionAddressKey(pinnedTarget)])}
+            target={pinnedTarget} hidden={pinnedHidden} reachable={pinnedCandidate.awareness.runtime !== 'offline'}
+            onChange={setPinnedConversation} /> : null}
+        {detailDemanded ? <DesktopActivityOverlayQuotaDemand onChange={setQuotaSummaries} /> : null}
+    </>;
+}
+
+export function DesktopActivityOverlayRuntimeShared(): React.ReactElement | null {
+    const availability = useDesktopHostRoleAvailability('activity');
+    const enabled = useLocalSetting('desktopOverlayEnabled');
+    const isDesktop = isDesktopHost();
+    const isOverlayWindow = isDesktopActivityOverlayWindowContext();
+    const [detailAddresses, setDetailAddresses] = React.useState<readonly SessionAddress[] | null>(null);
+    const [pinnedTarget, setPinnedTarget] = React.useState<DesktopOverlayPresentationTarget | null>(null);
+    const contextRef = React.useRef<ProducerContext | null>(null);
+    const publishedRef = React.useRef<DesktopActivityOverlaySyncPayload | null>(null);
+    const actionExecutor = React.useMemo(() => createDefaultActionExecutor(), []);
+    const producing = availability?.kind === 'available' && enabled && !isOverlayWindow;
 
     React.useEffect(() => {
-        if (!isDesktop || isOverlayWindow) {
-            return;
-        }
-        if (!isExpanded || !model.visible) {
-            return;
-        }
-        if (inputLocked) {
-            return;
-        }
-        if (surfaceEngaged || hasBlockingAutoCollapseCard(model)) {
-            return;
-        }
-        if (!desktopPolicy.autoHideEnabled) {
-            return;
-        }
+        if (producing) return;
+        contextRef.current = null;
+        setDetailAddresses(null);
+        setPinnedTarget(null);
+    }, [producing]);
 
-        const timeoutId = setTimeout(() => {
-            setIsExpanded(false);
-            fireAndForget(setDesktopActivityOverlayExpanded(false), {
-                tag: 'DesktopActivityOverlayRuntime.autoHideCollapse',
-            });
-        }, desktopPolicy.autoHideDelayMs);
-
-        return () => {
-            clearTimeout(timeoutId);
-        };
-    }, [
-        desktopPolicy.autoHideDelayMs,
-        desktopPolicy.autoHideEnabled,
-        inputLocked,
-        isDesktop,
-        isExpanded,
-        isOverlayWindow,
-        model.visible,
-        model,
-        surfaceEngaged,
-    ]);
+    React.useEffect(() => {
+        if (!producing) return;
+        return registerMountedDesktopOverlayPresentation(async target => {
+            const context = contextRef.current;
+            const session = selectHomeQualifiedSession(storage.getState(), target.sessionId, target.serverId, context?.source.activeServerId);
+            if (!context?.admitPinnedTarget(target, session)) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+            setDetailAddresses(null);
+            setPinnedTarget(previous => previous?.accountId === target.accountId && areSessionAddressesEqual(previous, target) ? previous : target);
+            let applied = false;
+            try {
+                const result = await actionExecutor.execute('desktop.notch.set', { state: 'pinned' }, { surface: 'ui', serverId: target.serverId });
+                applied = result.ok;
+                return result.ok ? { ok: true } : result;
+            } finally {
+                if (!applied) setPinnedTarget(current => current?.accountId === target.accountId && areSessionAddressesEqual(current, target) ? null : current);
+            }
+        });
+    }, [actionExecutor, producing]);
 
     React.useEffect(() => {
         if (!isDesktop || isOverlayWindow) {
@@ -514,38 +603,58 @@ export function DesktopActivityOverlayRuntimeShared(): React.ReactElement | null
 
         let disposed = false;
         let unlisten: (() => void) | null = null;
-        void listenDesktopActivityOverlayInteraction((payload) => {
+        const overlayActions = createDesktopActivityOverlayActionHandler(actionExecutor);
+        void listenDesktopWindowAction((payload) => {
             if (disposed) {
                 return;
             }
 
-            const actionIdentifier = payload.actionIdentifier.trim();
-            if (actionIdentifier === 'overlay-set-expanded') {
-                const expanded = readExpandedFromInteraction(payload);
-                if (expanded == null) return;
-                setIsExpanded(expanded);
-                if (!expanded) {
-                    setInputLocked(false);
-                    setSurfaceEngaged(false);
-                }
-                fireAndForget(setDesktopActivityOverlayExpanded(expanded), {
-                    tag: 'DesktopActivityOverlayRuntime.setExpanded.explicit',
+            if (isCaptureWindowLabel(payload.windowLabel)) {
+                const executor = createDefaultActionExecutor({
+                    screenCaptureWindowPress: true,
+                    // The Capture UI sends this only after its existing Undo outcome.
+                    screenCaptureDiscard: async captureRef => {
+                        await (await import('@/desktop/capture/nativeCapture')).discardCapture(captureRef);
+                    },
+                    ...(payload.intent === 'retry' ? { screenCaptureSendDraftOnly: true } : {}),
+                });
+                fireAndForget(dispatchDesktopCaptureWindowAction(payload, executor), {
+                    tag: 'DesktopWindowAction.capture',
                 });
                 return;
             }
-            if (actionIdentifier === 'overlay-input-locked') {
-                const locked = readLockedFromInteraction(payload);
-                if (locked == null) return;
-                setInputLocked(locked);
+            if (payload.windowLabel !== 'activity_overlay') return;
+
+            if (overlayActions.handle(payload)) return;
+
+            const actionIdentifier = payload.actionIdentifier.trim();
+            if (actionIdentifier === 'overlay-set-expanded') {
+                if (payload.data?.target === null) setPinnedTarget(null);
+                const expanded = readExpandedFromInteraction(payload);
+                if (expanded == null) return;
+                if (expanded) {
+                    const current = contextRef.current;
+                    if (!current) return;
+                    const serverId = readServerIdFromInteraction(payload);
+                    const sessionId = readSessionIdFromInteraction(payload);
+                    setDetailAddresses(serverId && sessionId ? [{ serverId, sessionId }]
+                        : current.snapshot.sessions.flatMap(session => session.serverId
+                            ? [{ serverId: session.serverId, sessionId: session.sessionId }] : []));
+                } else {
+                    setDetailAddresses(null);
+                }
                 return;
             }
-            if (actionIdentifier === 'overlay-surface-engaged') {
-                const engaged = readEngagedFromInteraction(payload);
-                if (engaged == null) return;
-                setSurfaceEngaged(engaged);
+            if (actionIdentifier === 'overlay-input-locked' || actionIdentifier === 'overlay-surface-engaged') return;
+            const context = contextRef.current;
+            if (!context) return;
+            const currentSnapshot = context.snapshot;
+            if (actionIdentifier.startsWith(ACTIVITY_ITEM_OPEN_TARGET_PREFIX)) {
+                if (!currentSnapshot.items?.some(item => item.interactionTarget === actionIdentifier)) return;
+                const route = resolveActivityItemOpenRoute(actionIdentifier, context.admittedItems);
+                if (route) router.push(route);
                 return;
             }
-            const currentSnapshot = snapshotRef.current;
             const sharedCommand = resolveActivityInteractionCommand({
                 actionIdentifier,
                 defaultActionIdentifier: currentSnapshot.defaultTarget,
@@ -557,6 +666,7 @@ export function DesktopActivityOverlayRuntimeShared(): React.ReactElement | null
                 surfaceName: 'desktop_overlay',
             });
             let command = sharedCommand;
+            let requestId = readRequestIdFromInteraction(payload);
             const directActionCommand = buildVerifiedDesktopDirectActionCommand({
                 actionIdentifier,
                 payload,
@@ -565,15 +675,15 @@ export function DesktopActivityOverlayRuntimeShared(): React.ReactElement | null
             if (directActionCommand) {
                 command = directActionCommand;
             } else if (DESKTOP_OVERLAY_DIRECT_ACTION_IDS.has(actionIdentifier)) {
-                const requestId = readRequestIdFromInteraction(payload);
                 const serverUrl = readServerUrlFromInteraction(payload);
                 emitDirectActionInteractionResult(requestId, {
                     ok: false,
                     errorCode: 'unsafe_server_scope',
                     error: 'unsafe_server_scope',
                 });
+                requestId = null;
                 const fallbackSessionId = readSessionIdFromInteraction(payload) ?? currentSnapshot.primary?.sessionId ?? '';
-                const currentSource = sourceRef.current;
+                const currentSource = context.source;
                 const fallbackServerId = resolveServerIdForSessionIdFromLocalState({
                     sessions: currentSource.sessionsById,
                     sessionListRowsByServerId: currentSource.sessionListRowsByServerId,
@@ -596,7 +706,7 @@ export function DesktopActivityOverlayRuntimeShared(): React.ReactElement | null
                     : sharedCommand;
             }
             if (command.kind === 'executeAction') {
-                const requestId = readRequestIdFromInteraction(payload);
+                acknowledgeDesktopActivityOverlayInteraction(requestId);
                 fireAndForget((async () => {
                     try {
                         const serverId = resolveActionContextServerId(command.identity?.serverId ?? command.target.serverId);
@@ -621,15 +731,19 @@ export function DesktopActivityOverlayRuntimeShared(): React.ReactElement | null
                 return;
             }
 
-            fireAndForget(showDesktopMainWindow(), {
+            const routeRequestId = command.kind === 'openSession' ? requestId : null;
+            acknowledgeDesktopActivityOverlayInteraction(routeRequestId);
+            fireAndForget((async () => {
+                try {
+                    await showDesktopMainWindow();
+                    router.push(admitInternalRouteHref(command.route));
+                    setDetailAddresses(null);
+                    emitDirectActionInteractionResult(routeRequestId, { ok: true });
+                } catch (error) {
+                    emitDirectActionInteractionError(routeRequestId, error);
+                }
+            })(), {
                 tag: 'DesktopActivityOverlayRuntime.showMainWindow.beforeRoute',
-            });
-            router.push(admitInternalRouteHref(command.route));
-            setIsExpanded(false);
-            setInputLocked(false);
-            setSurfaceEngaged(false);
-            fireAndForget(setDesktopActivityOverlayExpanded(false), {
-                tag: 'DesktopActivityOverlayRuntime.setExpanded.afterOpen',
             });
         }).then((dispose) => {
             if (disposed) {
@@ -641,11 +755,13 @@ export function DesktopActivityOverlayRuntimeShared(): React.ReactElement | null
 
         return () => {
             disposed = true;
+            overlayActions.dispose();
             unlisten?.();
         };
     }, [actionExecutor, isDesktop, isOverlayWindow]);
 
-    return null;
+    return producing ? <DesktopActivityOverlayProducer detailAddresses={detailAddresses}
+        contextRef={contextRef} publishedRef={publishedRef} pinnedTarget={pinnedTarget} setPinnedTarget={setPinnedTarget} /> : null;
 }
 
 export default DesktopActivityOverlayRuntimeShared;

@@ -1,8 +1,9 @@
+import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import fastify from 'fastify';
 import tweetnacl from 'tweetnacl';
-import { API_TOKEN_FULL_GRANT_V1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol';
+import { API_TOKEN_FULL_GRANT_V1, ARTIFACT_PLAIN_DATA_KEY_MARKER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import type { ApprovalRequest } from '@happier-dev/protocol';
 import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams';
 
@@ -14,6 +15,8 @@ import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approva
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { isActionDirectToolExposedOn } from '@happier-dev/protocol/actions/actionToolExposure';
+import { SessionOrganizationFolderSchema, SessionSectionV1Schema } from '@happier-dev/protocol/sessions/organization/folders';
+import { CreateOrUpdateSessionOrganizationFolderRequestSchema } from '@happier-dev/protocol/sessions/organization/mutations';
 
 /**
  * The CLI reaches the Home it is already bound to. It never chooses a Home from
@@ -30,6 +33,78 @@ describe('Home family CLI adapter', () => {
     restore = installAxiosFastifyAdapter({ app, origin: 'http://home.test' });
   });
   afterEach(async () => { restore(); await app.close(); });
+
+  it('composes semantic section Actions over one captured Home and its retained folder transport', async () => {
+    app.get('/v1/account/encryption', async () => ({ mode: 'plain', updatedAt: 0 }));
+    const definitions = new Map<string, ReturnType<typeof SessionOrganizationFolderSchema.parse>>();
+    const assignments = new Map<string, string>();
+    const requests: { method: string; path: string }[] = [];
+    app.addHook('onRequest', async request => {
+      expect(request.headers.authorization).toBe('Bearer bound');
+      requests.push({ method: request.method, path: request.url });
+    });
+    app.get('/v2/session-organization', async request => {
+      const query = request.query as Record<string, string>;
+      const folderIds = (query.folderIds ?? '').split(',').filter(Boolean);
+      const sessionIds = (query.assignmentSessionIds ?? '').split(',').filter(Boolean);
+      return { snapshot: { schemaVersion: 1, version: 1, pins: [],
+        folders: query.includeFolders === 'false' ? [] : [...definitions.values()].filter(row => !folderIds.length || folderIds.includes(row.folderId)),
+        folderAssignments: [...assignments].filter(([sessionId, folderId]) => folderIds.includes(folderId) || sessionIds.includes(sessionId))
+          .map(([sessionId, folderId]) => ({ sessionId, folderId })),
+        tags: [], tagAssignments: [], orderEntries: [], labels: [],
+      } };
+    });
+    app.post('/v2/session-organization/folders', async request => {
+      const body = CreateOrUpdateSessionOrganizationFolderRequestSchema.parse(request.body);
+      expect(body.display?.t).toBe('plain');
+      const folder = SessionOrganizationFolderSchema.parse({ ...body, folderId: body.folderId ?? body.folderKey,
+        archivedAt: null, createdAt: 1, updatedAt: 1 });
+      definitions.set(folder.folderId, folder);
+      return { folder };
+    });
+    let assignmentAcknowledged = true;
+    app.put('/v2/session-organization/folder-assignments/:sessionId', async request => {
+      const { sessionId } = request.params as { sessionId: string };
+      const { folderId } = request.body as { folderId: string | null };
+      if (folderId) assignments.set(sessionId, folderId); else assignments.delete(sessionId);
+      return assignmentAcknowledged ? { sessionId, folderId } : { uncertain: true };
+    });
+    app.delete('/v2/session-organization/folders/:folderId', async request => {
+      const { folderId } = request.params as { folderId: string };
+      expect(request.body).toEqual({ folderId, assignmentBehavior: 'moveAssignmentsToParent' });
+      const removed = definitions.delete(folderId);
+      return { deletedFolderIds: removed ? [folderId] : [], assignmentTargetFolderId: null, affectedAssignmentCount: 0 };
+    });
+    const accountDeps = createAccountServerActionDeps({ token: 'bound', serverId: 'home', serverHttpBaseUrl: 'http://home.test' });
+    const { executor } = createCliActionExecutorHarness({ token: 'bound', sessionId: 'cli-global', serverId: 'home',
+      serverHttpBaseUrl: 'http://home.test', mode: 'plain', ctx: null },
+    accountDeps);
+    const context = { surface: 'agent', authority: 'account_automation', serverId: 'home', runtimeAccountId: 'account-1', actionCaller: { kind: 'host' } } as const;
+    const created = await executor.execute('session.sections.create', { name: 'Launch', icon: 'rocket-outline' }, context);
+    expect(created.ok).toBe(true);
+    if (!created.ok) throw new Error(created.errorCode);
+    const { sectionId } = SessionSectionV1Schema.parse((created.result as { section: unknown }).section);
+    expect(definitions.get(sectionId)).toMatchObject({ parentFolderId: null, parentFolderKey: null,
+      display: { t: 'plain', v: { name: 'Launch', icon: 'rocket-outline' } } });
+    expect(await executor.execute('session.sections.update', { sectionId, name: 'Release' }, context)).toMatchObject({ ok: true,
+      result: { section: { sectionId, displayState: { status: 'available', value: { name: 'Release', icon: 'rocket-outline' } } } } });
+    expect(await executor.execute('session.sections.list', {}, context)).toMatchObject({ ok: true, result: { sections: [{ sectionId }] } });
+    const displayReadsBeforeAssignment = requests.filter(request => request.path === '/v1/account/encryption').length;
+    expect(await executor.execute('session.section.set', { sessionId: 'unloaded', sectionId }, context)).toMatchObject({ ok: true,
+      result: { sessionId: 'unloaded', sectionId, previousSectionId: null } });
+    expect(await executor.execute('session.section.set', { sessionId: 'unloaded', sectionId: null }, context)).toMatchObject({ ok: true,
+      result: { sessionId: 'unloaded', sectionId: null, previousSectionId: sectionId } });
+    expect(requests.filter(request => request.path === '/v1/account/encryption')).toHaveLength(displayReadsBeforeAssignment);
+    assignmentAcknowledged = false;
+    expect(await executor.execute('session.section.set', { sessionId: 'unloaded', sectionId }, context)).toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
+    expect(await executor.execute('session.sections.reorder', { sectionId, beforeSectionId: null }, context)).toMatchObject({ ok: true, result: { sectionId } });
+    expect(await executor.execute('session.sections.delete', { sectionId }, context)).toMatchObject({ ok: true,
+      result: { sectionId, removed: true, affectedAssignmentCount: 0 } });
+    const beforeForeign = requests.length;
+    expect(await accountDeps.homeDomainAction!({ actionId: 'session.sections.list', input: {}, context: { ...context, serverId: 'foreign-home' } })).toMatchObject({ ok: false, errorCode: 'server_target_mismatch' });
+    expect(requests).toHaveLength(beforeForeign);
+    expect(requests.some(request => request.path.startsWith('/v1/sessions'))).toBe(false);
+  });
 
   it.each([
     { payload: { error: 'credential_scope_denied' }, denied: true },
@@ -208,6 +283,98 @@ describe('Home family CLI adapter', () => {
     expect(rebuilt).toBe(false);
   });
 
+  it('discloses shared Environment access loss to the requesting agent before approval', async () => {
+    const accountId = 'impact-owner';
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+    const binding = { token, serverId: 'home', serverHttpBaseUrl: 'http://home.test' };
+    const sharedEnvironments = [{ environmentId: 'shared', memberCount: 2, name: 'Shared staging' }];
+    const preflight = vi.fn();
+    const readHeaders = vi.fn();
+    const deleteAccount = vi.fn();
+    app.get('/v1/account/encryption', async () => ({ mode: 'plain', updatedAt: 0 }));
+    app.get('/v1/auth/account/delete/preview', async request => {
+      preflight(request.headers.authorization);
+      return { sharedEnvironments: [{ environmentId: 'shared', memberCount: 2, contentArtifactId: 'shared-content',
+        contentHeaderVersion: 1, contentBodyVersion: 1 }] };
+    });
+    app.post('/v1/artifacts/read', async request => {
+      readHeaders(request.body);
+      return { projection: 'headers', items: [{ artifactId: 'shared-content', ok: true, artifact: {
+        id: 'shared-content', ownerAccountId: accountId, access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
+        header: encodePlainArtifactStoredContent({ kind: 'deployment-environment.v1', title: 'Shared staging' }),
+        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+      } }] };
+    });
+    app.post('/v1/home/accounts/delete', async () => { deleteAccount(); return { status: 'deleted' }; });
+    const { executor } = createCliActionExecutorHarness({ ...binding, sessionId: 'cli-global', mode: 'plain', ctx: null }, {
+      ...createAccountServerActionDeps(binding), approvalsCreate: async () => ({ artifactId: 'impact-approval' }),
+    });
+    expect(await executor.execute('home.accounts.delete', { accountId }, { surface: 'agent', authority: 'account_automation',
+      serverId: 'home', runtimeAccountId: accountId, actionRequestId: 'agent-erasure-impact', actionCaller: { kind: 'host' },
+    })).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'impact-approval',
+      accountErasure: { sharedEnvironments } } });
+    expect(preflight).toHaveBeenCalledExactlyOnceWith(`Bearer ${token}`);
+    expect(readHeaders).toHaveBeenCalledExactlyOnceWith({ artifactIds: ['shared-content'], projection: 'headers' });
+    expect(deleteAccount).not.toHaveBeenCalled();
+  });
+
+  it('returns the deployment blocker and its recovery from Home Account erasure', async () => {
+    const accountId = 'account-1';
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+    const blocker = { reason: 'provider_resource', environmentId: 'env-1',
+      targetLinkId: 'link-1', targetKind: 'cloudflare-workers' };
+    let deletes = 0;
+    app.get('/v1/auth/account/delete/preview', async () => ({ sharedEnvironments: [] }));
+    app.post('/v1/home/accounts/delete', async (request, reply) => {
+      deletes += 1;
+      expect(request.body).toEqual({ accountId });
+      return reply.code(409).send({ error: 'account_erasure_deployment_cleanup_required', blocker });
+    });
+    const binding = { token, serverId: 'home', serverHttpBaseUrl: 'http://home.test' };
+    let stored: ApprovalRequest | null = null;
+    const { executor } = createCliActionExecutorHarness({ ...binding, sessionId: 'cli-global', mode: 'plain', ctx: null }, {
+      ...createAccountServerActionDeps(binding),
+      approvalsCreate: async ({ request }) => {
+        stored = ApprovalRequestV2Schema.parse(request);
+        return { artifactId: 'account-erasure-approval' };
+      },
+      approvalsGet: async () => stored,
+      approvalsUpdate: async ({ request }) => {
+        if (!stored) return { ok: false, errorCode: 'not_found', error: 'not_found' };
+        const transition = decideApprovalRequestTransition(stored, request);
+        if (!transition.ok) return transition;
+        stored = ApprovalRequestV2Schema.parse(request);
+        return { ok: true };
+      },
+      isApprovalExecutionOriginCurrent: async () => true,
+    });
+    const failure = {
+      ok: false, errorCode: 'account_erasure_deployment_cleanup_required',
+      details: { blocker, nextAction: 'detach_keep_running' },
+    };
+    const request = { accountId: 'account-1' };
+    await expect(executor.execute('home.accounts.delete', request, {
+      surface: 'cli', authority: 'present_user', serverId: 'home',
+      presentUserConfirmation: { actionId: 'home.accounts.delete' },
+    })).resolves.toMatchObject(failure);
+    expect(await executor.execute('home.accounts.delete', request, {
+      surface: 'agent', authority: 'account_automation', serverId: 'home', runtimeAccountId: 'account-1',
+      actionRequestId: 'agent-erasure-request', actionCaller: { kind: 'host' },
+    })).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'account-erasure-approval' } });
+    expect(deletes).toBe(1);
+    await expect(executor.execute('approval.request.decide', {
+      artifactId: 'account-erasure-approval', decision: 'approve',
+    }, { surface: 'ui', authority: 'present_user', serverId: 'home', runtimeAccountId: 'account-1',
+      actionCaller: { kind: 'host' },
+    })).resolves.toMatchObject({ ok: true, result: { status: 'failed', execution: failure } });
+    expect(stored).toMatchObject({ status: 'failed', execution: failure });
+    await expect(executor.execute('approval.request.get', { artifactId: 'account-erasure-approval' }, {
+      surface: 'rpc', authority: 'account_automation', serverId: 'home', runtimeAccountId: 'account-1',
+      actionCaller: { kind: 'host' },
+    })).resolves.toMatchObject({ ok: true, result: { request: { status: 'failed', execution: failure } } });
+    expect(deletes).toBe(2);
+  });
+
   const summary = {
     id: 'team-1',
     name: 'Platform',
@@ -346,7 +513,7 @@ describe('Home family CLI adapter', () => {
       ctx: null,
     }, {
       ...accountServerActionDeps,
-      isActionApprovalRequired: (actionId) => actionId === 'teams.invitations.accept',
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, actions: { ['teams.invitations.accept']: { approvalRequiredSurfaces: Object.keys(ActionSurfaceSchema.shape) } } }),
       approvalsCreate: async ({ request }) => {
         storedRequest = request;
         return { artifactId: 'approval-team-invitation' };

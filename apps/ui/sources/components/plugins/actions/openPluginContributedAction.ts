@@ -1,5 +1,12 @@
 import { Modal } from '@/modal';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import type { PopoverAnchor } from '@/components/ui/popover';
+
 import { t } from '@/text';
+import { resolveReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { alertActionFailure } from '@/utils/errors/alertActionFailure';
+import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { projectPluginActionFailure, type PluginSurfaceActionDispatchOutcome } from '../surfaces/actionFailure';
 
 import { presentActionInputForm } from './presentActionInputForm';
 import type {
@@ -8,11 +15,27 @@ import type {
     PluginContributedActionOpenOutcome,
 } from './pluginContributedActionController';
 
-function presentPluginActionFailure(kind: 'failed' | 'stale' | 'unavailable' | 'thrown'): void {
-    const message = kind === 'failed' ? t('pluginRuntime.actionFailed')
+function presentPluginActionFailure(kind: 'failed' | 'stale' | 'unavailable' | 'thrown', reasonCode?: string,
+    failure?: Extract<PluginSurfaceActionDispatchOutcome, { ok: false }>,
+    executionTarget?: PluginContributedActionDescriptor['executionTarget']): void {
+    const message = reasonCode ? resolveReasonCopy({ kind: 'pluginRuntime', reasonCode, executionTarget }).body
+        : kind === 'failed' ? t('pluginRuntime.actionFailed')
         : kind === 'stale' ? t('pluginRuntime.actionStale')
             : kind === 'unavailable' ? t('pluginRuntime.actionUnavailable')
                 : t('pluginRuntime.actionOpenFailed');
+    if (failure) {
+        const details = typeof failure.details === 'object' && failure.details !== null
+            ? failure.details as Readonly<Record<string, unknown>> : null;
+        const presentation = presentActionExecutionFailure({ ...failure, errorCode: failure.code }, message);
+        alertActionFailure({
+            reason: presentation.reason,
+            code: failure.code,
+            requestId: failure.requestId ?? (typeof details?.requestId === 'string' ? details.requestId : undefined),
+            context: Object.fromEntries(presentation.technicalDetails.filter(line => line.key !== 'code' && line.key !== 'requestId')
+                .map(line => [line.key, line.value])),
+        });
+        return;
+    }
     Modal.alert(t('common.error'), message);
 }
 
@@ -20,6 +43,7 @@ async function presentPluginContributedActionOpen(
     open: () => Promise<PluginContributedActionOpenOutcome>,
     signal: AbortSignal | undefined,
     showUnavailableFeedback = true,
+    anchor?: PopoverAnchor,
 ): Promise<PluginContributedActionOpenOutcome> {
     if (signal?.aborted) return { kind: 'stale', reason: 'host_retired' };
     try {
@@ -29,21 +53,24 @@ async function presentPluginContributedActionOpen(
         // known effect as stale, because consumers can otherwise retry it.
         if (opened.kind === 'direct') {
             if (showUnavailableFeedback && !opened.outcome.ok && !signal?.aborted) {
-                presentPluginActionFailure('failed');
+                presentPluginActionFailure('failed', opened.outcome.layer ? opened.outcome.code : undefined, opened.outcome,
+                    opened.action.executionTarget);
             }
             return opened;
         }
         if (signal?.aborted) return { kind: 'stale', reason: 'host_retired' };
         if (opened.kind === 'form') {
             presentActionInputForm({ form: opened.form, signal, pickerContext: opened.form.pickerContext,
-                actionId: opened.form.action.qualifiedActionId });
+                actionId: formatQualifiedPluginActionId(opened.form.action.identity), anchor });
             return opened;
         }
         if (showUnavailableFeedback && (
             opened.kind === 'stale'
             || opened.kind === 'unavailable'
         )) {
-            presentPluginActionFailure(opened.kind);
+            const failure = opened.kind === 'unavailable' && opened.failure
+                ? opened.failure : projectPluginActionFailure({ code: opened.reason });
+            presentPluginActionFailure(opened.kind, failure.layer ? failure.code : undefined, failure);
         }
         return opened;
     } catch {
@@ -64,10 +91,13 @@ export async function openPluginContributedAction(params: Readonly<{
     controller: PluginContributedActionController;
     action: PluginContributedActionDescriptor;
     signal?: AbortSignal;
+    anchor?: PopoverAnchor;
 }>): Promise<PluginContributedActionOpenOutcome> {
     return await presentPluginContributedActionOpen(
-        () => params.controller.open(params.action),
+        () => params.controller.open(params.action, params.anchor),
         params.signal,
+        true,
+        params.anchor,
     );
 }
 
@@ -84,11 +114,13 @@ export async function openPluginContributedActionSessionReference(params: Readon
     signal?: AbortSignal;
     /** Callers with their own unavailable state can suppress generic feedback. */
     showUnavailableFeedback?: boolean;
+    anchor?: PopoverAnchor;
 }>): Promise<PluginContributedActionOpenOutcome> {
     return await presentPluginContributedActionOpen(
-        () => params.controller.openSessionReference(params.action, params.input),
+        () => params.controller.openSessionReference(params.action, params.input, params.anchor),
         params.signal,
         params.showUnavailableFeedback !== false,
+        params.anchor,
     );
 }
 
@@ -110,7 +142,7 @@ export async function openPluginContributedActionReference(params: Readonly<{
         const outcome = await params.controller.invokeReference(params.action, params.input);
         if (params.signal?.aborted) return;
         if (outcome.kind === 'settled' && !outcome.outcome.ok) {
-            presentPluginActionFailure('failed');
+            presentPluginActionFailure('failed', outcome.outcome.layer ? outcome.outcome.code : undefined, outcome.outcome);
         }
     } catch {
         if (!params.signal?.aborted) {

@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
 import { buildUsageAnalyticsViewModel } from '@/sync/api/account/usageAnalytics';
-import { UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol';
+import { formatUsageWeekdayHourLabel } from '@/sync/api/account/formatUsageRhythmLabel';
+import { UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 
 import { buildUsageRecapCardModels } from './buildUsageRecapCardModels';
+import { buildRecapStorySlides } from './buildRecapStorySlides';
+import { formatTokenCount } from '@/utils/format/usageNumbers';
 import { t } from '@/text';
 import { usageAgentTitle, usageDimensionLabel } from '../usageLabels';
 
@@ -87,13 +90,80 @@ const response = UsageAnalyticsQueryResponseSchema.parse({
 });
 
 describe('buildUsageRecapCardModels', () => {
-    it('keeps an unavailable day summary out of numeric streak copy', () => {
+    it('carries the same lower bounds into recap cards, redacted shares and story', () => {
+        const filters = { period: '7days', metric: 'tokens', focus: null, costMode: 'auto' } as const;
+        const viewModel = buildUsageAnalyticsViewModel({ ...response,
+            coverage: { status: 'partial', reasons: ['incomplete_history'], sources: [], missingDimensions: [],
+                range: { complete: false }, ranked: [] },
+            totals: { ...response.totals,
+                tokens: { input: 1710, output: 3, reasoning: null, cacheRead: null, cacheWrite: null, total: null } } }, filters);
+        const qualifier = t('usage.board.page.atLeast');
+        const tokens = `${qualifier} ${formatTokenCount(1713)}`;
+        // The figure stands alone and "at least" travels beside it, so a display-size figure is the number only (R2).
+        const card = buildUsageRecapCardModels({ viewModel, filters }).find(card => card.id === 'usage');
+        expect(card).toMatchObject({ qualifier, value: formatTokenCount(1713) });
+        expect(card?.subtitle).toContain(qualifier);
+        expect(card?.subtitle).not.toContain(t('usage.board.page.tokensFromParts'));
+        const cost = buildUsageRecapCardModels({ viewModel, filters: { ...filters, metric: 'cost' } }).find(card => card.id === 'usage');
+        expect(cost?.qualifier).toBe(qualifier);
+        expect(cost?.value).not.toContain(qualifier);
+        expect(cost?.subtitle).toContain(tokens);
+        const share = buildUsageRecapCardModels({ viewModel, filters, shareFields: { names: false, dollars: false } }).find(card => card.id === 'usage');
+        expect(share).toMatchObject({ qualifier, value: formatTokenCount(1713) });
+        expect(share?.subtitle).toBe(t('usage.tokens'));
+        expect(buildRecapStorySlides({ viewModel, filters, cacheSavings: null }).find(slide => slide.id === 'usage'))
+            .toMatchObject({ qualifier, value: formatTokenCount(1713), unit: t('usage.board.recap.tokensUnit'), numericValue: 1713 });
+    });
+    it('qualifies the observed streak in Recap and story under incomplete history', () => {
+        const filters = { period: '7days', metric: 'tokens', focus: null, costMode: 'auto' } as const;
+        const viewModel = buildUsageAnalyticsViewModel({ ...response,
+            activity: undefined,
+            coverage: { status: 'partial', reasons: ['incomplete_history'], sources: [], missingDimensions: [],
+                range: { complete: false }, ranked: [] },
+        }, filters);
+        const qualified = { numericValue: 6, qualifier: t('usage.board.page.atLeast') };
+        expect(buildUsageRecapCardModels({ viewModel, filters }).find(card => card.id === 'streak')).toMatchObject(qualified);
+        expect(buildRecapStorySlides({ viewModel, filters, cacheSavings: null }).find(slide => slide.id === 'streak')).toMatchObject(qualified);
+    });
+
+    it('uses observed All calendar days and keeps an empty All recap empty', () => {
+        const filters = { period: 'all', metric: 'tokens', focus: null, costMode: 'auto' } as const;
+        const query = normalizeUsageQuery({ period: { relative: 'all' }, timeZoneOffsetMinutes: 0 });
+        const viewModel = buildUsageAnalyticsViewModel(UsageAnalyticsQueryResponseSchema.parse({ ...response, insights: undefined,
+            activity: { calendarDays: [
+                { date: '2026-11-01', eventCount: 2 },
+                { date: '2026-11-02', eventCount: 0 },
+                { date: '2026-11-03', eventCount: 2 },
+            ] } }), filters, 0);
+        const cards = buildUsageRecapCardModels({ viewModel, filters, query });
+        expect(cards.find(card => card.id === 'usage')).toMatchObject({
+            label: t('usage.allTime'), visual: { kind: 'progress', ratio: 2 / 3 },
+        });
+        const empty = buildUsageAnalyticsViewModel(UsageAnalyticsQueryResponseSchema.parse({ v: 1,
+            totals: { eventCount: 0, tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+                cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } }, activity: { calendarDays: [] } }), filters, 0);
+        expect(buildUsageRecapCardModels({ viewModel: empty, filters, query })).toEqual([]);
+    });
+    it('discloses unavailable streak and rhythm measurements while retaining known zero and a witnessed window', () => {
         const filters = { period: '7days', metric: 'tokens', focus: null, costMode: 'auto' } as const;
         const viewModel = buildUsageAnalyticsViewModel({ ...response, activity: undefined, insights: undefined }, filters);
         const cards = buildUsageRecapCardModels({ viewModel, filters });
         const card = cards.find(value => value.id === 'streak');
-        expect(card).toMatchObject({ value: '—', subtitle: t('common.unavailable') });
+        expect(card).toMatchObject({ value: '—', subtitle: t('usage.board.recap.fieldUnavailable') });
+        expect(cards.find(value => value.id === 'rhythm')?.value).toBe('—');
         expect(cards.find(value => value.id === 'usage')?.visual).toBeNull();
+        const known = buildUsageAnalyticsViewModel({ ...response,
+            insights: { ...response.insights!, currentStreakDays: 0, longestStreakDays: 1 },
+            coverage: { status: 'complete', reasons: [], sources: [], missingDimensions: [], range: { complete: true }, ranked: [] },
+            activity: {
+            calendarDays: [{ date: '2026-04-01', eventCount: 4 }, { date: '2026-04-02', eventCount: 0 }],
+            weekdayHourBuckets: [{ weekday: 6, hour: 8, eventCount: 4 }],
+        } }, filters);
+        const knownCards = buildUsageRecapCardModels({ viewModel: known, filters });
+        expect(knownCards.find(value => value.id === 'streak')).toMatchObject({ value: '1d', numericValue: 1 });
+        expect(buildRecapStorySlides({ viewModel: known, filters, cacheSavings: null }).find(slide => slide.id === 'streak')?.numericValue).toBe(1);
+        expect(knownCards.find(value => value.id === 'rhythm')?.value)
+            .toBe(formatUsageWeekdayHourLabel(6, 8));
     });
 
     it('uses the witnessed favorite model even when unattributed usage leads the ranking', () => {
@@ -125,7 +195,8 @@ describe('buildUsageRecapCardModels', () => {
         const cards = buildUsageRecapCardModels({ viewModel, filters });
         expect(cards.find(card => card.id === 'model')?.value).toBe(usageDimensionLabel('model', 'gpt-5.4', 'GPT-5.4'));
         expect(cards.find(card => card.id === 'model')?.subtitle).not.toContain(t('usage.noData.title'));
-        expect(cards.find(card => card.id === 'usage')?.subtitle).toBe(t('common.unavailable'));
+        // Under a token total, missing money says what is missing, never a bare "Unavailable".
+        expect(cards.find(card => card.id === 'usage')?.subtitle).toBe(t('usage.board.recap.costNotPriced'));
         const costCard = buildUsageRecapCardModels({ viewModel, filters: { ...filters, metric: 'cost' } }).find(card => card.id === 'usage');
         expect(costCard?.value).toBe(t('common.unavailable'));
     });
@@ -137,7 +208,7 @@ describe('buildUsageRecapCardModels', () => {
             costPresentation: undefined,
         }, filters);
         expect(buildUsageRecapCardModels({ viewModel, filters }).find(card => card.id === 'usage')?.subtitle)
-            .toBe(`$0.00 · ${t('usage.board.page.kindReported')}`);
+            .toBe(`$0.00 · ${t('usage.reported')}`);
     });
 
     it('shows busiest-window evidence rather than repeating its hour label', () => {
@@ -149,7 +220,9 @@ describe('buildUsageRecapCardModels', () => {
 
     it('labels a custom historical query with its exact offset calendar rather than the legacy preset', () => {
         const filters = { period: '7days', metric: 'tokens', focus: null, costMode: 'auto' } as const;
-        const viewModel = buildUsageAnalyticsViewModel({ ...response, activity: { ...response.activity,
+        const viewModel = buildUsageAnalyticsViewModel({ ...response,
+            coverage: { status: 'complete', reasons: [], sources: [], missingDimensions: [], range: { complete: true }, ranked: [] },
+            activity: { ...response.activity,
             calendarDays: Array.from({ length: 10 }, (_, index) => ({
                 date: new Date(Date.UTC(2024, 3, 22 + index)).toISOString().slice(0, 10), eventCount: 1,
             })) } }, filters, 120);
@@ -283,4 +356,22 @@ describe('buildUsageRecapCardModels', () => {
         expect(modelCard?.subtitle).toContain(usageAgentTitle('opencode'));
         expect(modelCard?.subtitle).not.toContain('unknown');
     });
+
+    it('names an engine that is an Agent by its display name, never its raw id', () => {
+        const filters = { period: '30days', metric: 'tokens', focus: null, costMode: 'auto' } as const;
+        const viewModel = buildUsageAnalyticsViewModel({ ...response,
+            leaders: { ...response.leaders, engines: [{ key: 'codex', label: 'codex', eventCount: 4 }] },
+        }, filters);
+        const subtitle = buildUsageRecapCardModels({ viewModel, filters }).find(card => card.id === 'model')?.subtitle;
+        expect(subtitle).toContain(` · ${usageAgentTitle('codex')}`);
+        expect(subtitle).not.toMatch(/ · codex$/);
+    });
+    it('uses the same short selected cost basis on Recap and its story', () => {
+        const filters = { period: '7days', metric: 'tokens', focus: null, costMode: 'estimated' } as const;
+        const viewModel = buildUsageAnalyticsViewModel(response, filters);
+        const basis = t('usage.estimated');
+        expect(buildUsageRecapCardModels({ viewModel, filters }).find(card => card.id === 'usage')?.subtitle).toContain(basis);
+        expect(buildRecapStorySlides({ viewModel, filters, cacheSavings: null }).find(slide => slide.id === 'usage')?.subtitle).toContain(basis);
+    });
+
 });

@@ -40,6 +40,8 @@ import { normalizeFileSystemPath } from '@/sync/domains/fileSystem/normalizeFile
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { isMachineVisibleForLaunchSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
+import { useMachineActivity } from '@/hooks/machine/useMachineActivity';
+import { readMachineActivity, type MachineActivityFacts } from '@/sync/domains/machines/machineActivity';
 import { resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
 import { Typography } from '@/constants/Typography';
 import { StyleSheet } from 'react-native-unistyles';
@@ -77,9 +79,15 @@ import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDispla
 import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { resolveThisComputerConnection } from '@/sync/domains/server/relayDrift/thisComputerConnection';
 import { machinePageHref } from '@/components/settings/machines/collection/machineCollectionModel';
+import { resolveServerScopedMachineInventory } from '@/sync/domains/machines/resolveServerScopedMachines';
 
 function resolveServerProfileLabel(profile: ServerProfile): string {
   return resolveHomeDisplayLabel(profile, profile.id);
+}
+
+function MachineStatusItem({ machine, ...props }: Omit<React.ComponentProps<typeof Item>, 'detail'> & Readonly<{ machine: MachineActivityFacts }>) {
+  const activity = useMachineActivity(machine);
+  return <Item {...props} detail={activity?.activeAt ? formatRelativeTimeShort(activity.activeAt, Date.now()) : UNKNOWN_VALUE} />;
 }
 
 export const SystemStatusView = React.memo(function SystemStatusView() {
@@ -115,7 +123,7 @@ export const SystemStatusView = React.memo(function SystemStatusView() {
   const machineHomeIds = React.useMemo(() => Object.keys(machineListByServerId), [machineListByServerId]);
   const machineScopeBindings = useServerCredentialAccountScopeBindings(machineHomeIds);
   // The Overview's machine rules: the same reachability decision (a failed request overrides pushed presence) and the same list.
-  const reachabilityRevision = useMachineReachabilityRevision();
+  useMachineReachabilityRevision();
   const presenceNowMs = useMachinePresenceNowMs(React.useMemo(() => Object.values(machineListByServerId).flatMap((list) => (Array.isArray(list) ? list : [])), [machineListByServerId]));
   const machineListStatusByServerId = useMachineListStatusByServerId();
 
@@ -127,24 +135,7 @@ export const SystemStatusView = React.memo(function SystemStatusView() {
     }
   }, [activeServerSnapshot.generation]);
 
-  const activeServerOnlineMachineTargets = React.useMemo(() => {
-    const serverMachines = Array.isArray(machineListByServerId[activeServerSnapshot.serverId])
-      ? (machineListByServerId[activeServerSnapshot.serverId] ?? [])
-      : [];
-    return serverMachines
-      .filter((machine) => isMachineVisibleForLaunchSelection(machine) && machine.availability?.kind !== 'locked' && isMachineReachable(execution.isCurrent() ? execution.binding?.scope : null, machine, presenceNowMs))
-      .slice(0, 3)
-      .map((machine) => ({
-        serverId: activeServerSnapshot.serverId,
-        machineId: machine.id,
-      }));
-  }, [activeServerSnapshot.serverId, execution.binding, execution.isCurrent, machineListByServerId, presenceNowMs, reachabilityRevision]);
-
-  const activeServerOnlineMachineTargetKeys = React.useMemo(() => (
-    activeServerOnlineMachineTargets.map((target) => buildMachineDoctorSnapshotTargetKey(target))
-  ), [activeServerOnlineMachineTargets]);
-  // Check daemons is an explicit read. Its own request can restore reachability;
-  // passive prefetch above still requires the canonical admission decision.
+  // An explicit check can also restore reachability.
   const activeServerMachineCheckTargets = React.useMemo(() => (
     (machineListByServerId[activeServerSnapshot.serverId] ?? [])
       .filter(machine => isMachineVisibleForLaunchSelection(machine) && machine.availability?.kind !== 'locked')
@@ -168,11 +159,10 @@ export const SystemStatusView = React.memo(function SystemStatusView() {
 
   const {
     machineDoctorSnapshotByTargetKey,
+    fetchMachineDoctorSnapshotForTarget,
     fetchMachineDoctorSnapshots,
   } = useMachineDoctorSnapshotCollection({
     machineDoctorTargetsByKey,
-    prefetchMachineTargetKeys: activeServerOnlineMachineTargetKeys,
-    enabled: true,
   });
 
   const refreshMachineAttribution = React.useCallback(async (invocation: DiagnosticInvocation) => {
@@ -250,11 +240,12 @@ export const SystemStatusView = React.memo(function SystemStatusView() {
             machineId: machine.id,
           });
           const entry = machineDoctorSnapshotByTargetKey[snapshotKey];
+          const activity = readMachineActivity(machine);
           return {
             id: machine.id,
             serverId,
-            active: machine.active,
-            activeAt: machine.activeAt,
+            active: activity.active,
+            activeAt: activity.activeAt,
             updatedAt: machine.updatedAt,
             metadata: machine.metadata
               ? {
@@ -360,7 +351,6 @@ export const SystemStatusView = React.memo(function SystemStatusView() {
             <SettingAnchor setting={SYSTEM_STATUS_SETTINGS.settings.copyJson}>
               <RoundButton
                 testID="system-status-copy-json"
-                size="small"
                 display="inverted"
                 title={t(SYSTEM_STATUS_SETTINGS.settings.copyJson.titleKey)}
                 accessibilityHint={t('systemStatus.actions.copyJsonSubtitle')}
@@ -371,7 +361,6 @@ export const SystemStatusView = React.memo(function SystemStatusView() {
             </SettingAnchor>
             <RoundButton
               testID="system-status-run-diagnosis"
-              size="small"
               display="secondary"
               title={t('systemStatus.actions.runDiagnosis')}
               accessibilityHint={t('systemStatus.actions.runDiagnosisSubtitle')}
@@ -517,7 +506,9 @@ export const SystemStatusView = React.memo(function SystemStatusView() {
 
         <View style={{ maxWidth: layout.maxWidth, alignSelf: 'center', width: '100%' }}>
           {machineGroups.map((serverId, groupIndex) => {
-            const rawList = machineListByServerId[serverId];
+            const inventory = resolveServerScopedMachineInventory({ serverId,
+              activeServerId: '', activeMachines: [], machineListByServerId, machineListStatusByServerId });
+            const rawList = inventory.machines;
             const list = Array.isArray(rawList) ? rawList.filter(isMachineVisibleForLaunchSelection) : rawList;
             const binding = machineScopeBindings.get(resolveServerProfileScopeIdForIdentifier(serverId));
             const isOnline = (machine: NonNullable<typeof list>[number]) => isMachineReachable(binding?.isCurrent() ? binding.scope : null, machine, presenceNowMs);
@@ -542,7 +533,7 @@ export const SystemStatusView = React.memo(function SystemStatusView() {
               ? t('systemStatus.sections.machinesActiveServer')
               : t('systemStatus.sections.machinesOtherServer', { server: resolveHomeDisplayLabel(serverProfile, serverId) });
 
-            const status = machineListStatusByServerId[serverId];
+            const status = inventory.status;
             const showStatusSubtitle = typeof status === 'string' && status !== 'idle';
             const statusSubtitle = showStatusSubtitle ? t('systemStatus.machines.status', { status }) : undefined;
 
@@ -555,7 +546,9 @@ export const SystemStatusView = React.memo(function SystemStatusView() {
                   action={refreshAction}
                 >
                   <Item
-                    title={t('systemStatus.machines.none')}
+                    title={status === 'idle' && Array.isArray(list) ? t('systemStatus.machines.none')
+                      : status === 'loading' ? t('common.loading')
+                        : status === 'error' ? t('systemStatus.machines.checkFailed') : t('common.notChecked')}
                     mode="info"
                   />
                 </ItemGroup>
@@ -589,7 +582,7 @@ export const SystemStatusView = React.memo(function SystemStatusView() {
                   const daemonAccountId = fetchEntry.snapshot.accountId ?? UNKNOWN_VALUE;
                   const mismatchLabel = attention === 'mismatch' ? ` • ${t('systemStatus.mismatch')}` : '';
                   return (
-                    <Text style={{ color: attention === 'mismatch' ? theme.colors.state.danger.foreground : theme.colors.text.secondary }}>
+                    <Text style={{ color: attention === 'mismatch' ? theme.colors.state.danger.textForeground : theme.colors.text.secondary }}>
                       {t('systemStatus.machine.daemonAttribution', { home: daemonServerUrl, account: daemonAccountId })}
                       {mismatchLabel}
                       {'\n'}
@@ -604,7 +597,7 @@ export const SystemStatusView = React.memo(function SystemStatusView() {
               const subtitle = (
                 <View>
                   <Text style={{ color: theme.colors.text.secondary }}>
-                    {online ? t('systemStatus.machine.online') : reachability(machine) === 'unknown' ? t('common.unknown') : t('systemStatus.machine.offline')}
+                    {online ? t('systemStatus.machine.online') : reachability(machine) === 'unknown' ? t('common.notChecked') : t('systemStatus.machine.offline')}
                     {meta?.platform ? ` • ${meta.platform}` : ''}
                     {meta?.arch ? ` • ${meta.arch}` : ''}
                     {meta?.happyCliVersion ? t('systemStatus.machine.cliVersionBullet', { version: meta.happyCliVersion }) : ''}
@@ -615,7 +608,8 @@ export const SystemStatusView = React.memo(function SystemStatusView() {
 
               return (
                 <React.Fragment key={snapshotKey}>
-                  <Item
+                  <MachineStatusItem
+                    machine={machine}
                     title={displayName}
                     subtitle={subtitle}
                     icon={<Icon name="laptop" size={24} color={theme.colors.text.secondary} />}
@@ -624,12 +618,11 @@ export const SystemStatusView = React.memo(function SystemStatusView() {
                     }}
                     onLongPress={() => {
                       if (!binding?.isCurrent()) return;
-                      fireAndForget(fetchMachineDoctorSnapshots([{
+                      fireAndForget(fetchMachineDoctorSnapshotForTarget({
                         serverId,
                         machineId: machine.id,
-                      }]), { tag: 'SystemStatusView.fetchDoctorSnapshotForMachine' });
+                      }), { tag: 'SystemStatusView.fetchDoctorSnapshotForMachine' });
                     }}
-                    detail={machine.activeAt ? formatRelativeTimeShort(machine.activeAt, Date.now()) : UNKNOWN_VALUE}
                   />
                   {fetchEntry.status === 'ready' ? (
                     <MachineDoctorRuntimeInventorySection snapshotState={fetchEntry} mode="summary" />

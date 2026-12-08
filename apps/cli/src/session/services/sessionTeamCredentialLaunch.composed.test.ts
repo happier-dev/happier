@@ -1,0 +1,891 @@
+import { composeConnectedServiceTeamCredentialBindingIntents } from '../../../../ui/sources/components/sessions/new/modules/connectedServicesNewSessionBindings';
+import { TeamCredentialSourceBindingV1Schema } from '@happier-dev/protocol/teams';
+import { projectTeamCredentialCatalogModels } from '../../../../server/sources/app/teams/credentials/catalogModels';
+import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
+import { resolveQualifiedPurposeBindingSnapshotForAgentSpawn, resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn } from '@/daemon/connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
+import { createRequesterTeamCredentialDirectMaterialClient } from '@/daemon/connectedServices/directMaterial/teamCredentialDirectMaterialClient';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import tweetnacl from 'tweetnacl';
+import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { ApiClient } from '@/api/api';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from '@/daemon/connectedServices/qualifiedConnectedAccountEstablishedRuntimeOwner';
+import { createDaemonConnectedAccountPurposeBindingRuntime } from '@/daemon/connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime';
+import { prepareDaemonConnectedServices } from '@/daemon/spawn/prepareDaemonConnectedServices';
+import { generateConnectedServiceMaterializationIdentityV1 } from '@/daemon/connectedServices/materialization/identity';
+import { createConnectedAccountTeamCredentialSourceSnapshot } from '@/providers/broker/teamCredentialSourceSnapshot';
+import { prepareTeamCredentialDirectMaterial } from '@/daemon/connectedServices/directMaterial/teamCredentialDirectMaterialProducer';
+import { describe, expect, it, vi } from 'vitest';
+import axios from 'axios';
+import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
+import { SessionModelSelectionV2Schema } from '@happier-dev/protocol/providers/selection/v2';
+import { TeamCredentialResourceCatalogEntryV1Schema, TeamCredentialResourceDiscoverInputV1Schema, TeamCredentialResourceReadInputV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { SessionTeamCredentialBindingIntentsV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
+import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
+import { normalizeSessionTeamCredentialLaunch, readSessionTeamCredentialResourceCatalog, SessionTeamCredentialLaunchUnavailableError } from './sessionTeamCredentialLaunch';
+import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
+import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
+import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { ManagedCredentialDeliveryResultV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { projectTeamCredentialLaunchFailure } from './sessionTeamCredentialLaunchError';
+import { teamCredentialDisplayNamePrivateLabelBindingV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
+import { projectAgentProviderBrokerApplications, resolveManagedProviderBrokerPurpose } from '@/providers/broker/applicationProjection';
+
+const target = buildBackendTargetKeyV2({ kind: 'backend', backendId: 'codex', sourceKind: 'built_in' });
+const selection = { source: 'team_resource', resourceId: 'resource-a', deliveryMode: 'brokered' } as const;
+const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
+  id: 'resource-a', teamId: 'team-a', displayName: projectPrivateLabelForRecipientV1({
+    stored: sealPrivateLabelV1({ mode: 'plain', binding: teamCredentialDisplayNamePrivateLabelBindingV1('resource-a'), value: 'Shared Pool' }),
+    recipientAccountId: 'recipient',
+  }), resourceRevision: 7,
+  readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
+  directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed',
+  connectedServiceSelections: [selection],
+  sourcePresentation: { kind: 'connected_service', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } },
+  providerModels: [{
+    selection: { kind: 'team_credential_provider_model', resourceId: 'resource-a', teamId: 'team-a',
+      expectedResourceRevision: 7, deliveryMode: 'brokered', agentTargetKey: target, modelId: 'gpt-6-luna' },
+    descriptor: { id: 'gpt-6-luna', name: 'GPT-6 Luna' }, sourceRevision: 'source-7', availability: 'available',
+    application: { agentTargetKey: target, implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
+      endpointTemplateId: 'cliproxyapi-openai-responses', protocol: 'openai-responses' },
+  }],
+});
+const options = {
+  directory: '/tmp/team-launch',
+  modelSelection: { v: 1, ref: { agentTargetKey: target, providerConnectionId: null, modelId: 'gpt-6-luna' }, updatedAt: 1 },
+  connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': selection } },
+} satisfies SpawnSessionOptions;
+const applications = resource.providerModels.map(entry => entry.application);
+
+describe('Session Team launch composition', () => {
+  it.each([
+    ['pi', 'service'],
+    ['pi', 'qualified'],
+    ['opencode', 'service'],
+    ['opencode', 'qualified'],
+  ] as const)('admits a recipient %s launch from the brokered Muse %s input', async (agentId, inputKind) => {
+    const contributions = readCurrentContributionRegistry();
+    const agent = contributions.agentDefinitionsById.get(agentId);
+    if (!agent?.definition.providerRequirements) throw new Error('Agent has no Provider requirements');
+    const agentTargetKey = buildBackendTargetKeyV2({ kind: 'agent', identity: agent.identity });
+    const service = { pluginId: 'happier.agent.muse', localId: 'muse-account' };
+    const application = projectAgentProviderBrokerApplications({ registry: contributions, agentTargetKey,
+      acceptedProtocols: agent.definition.providerRequirements.acceptsProtocols }).find(candidate =>
+      resolveManagedProviderBrokerPurpose({ registry: contributions, application: candidate, service })?.purpose === 'meta-upstream');
+    if (!application) throw new Error('Agent has no Meta broker application');
+    const modelId = 'muse-spark-1.2';
+    const offer = TeamCredentialResourceCatalogEntryV1Schema.parse({
+      ...resource, sourcePresentation: { kind: 'connected_service', service },
+      providerModels: [{ ...resource.providerModels[0], application, descriptor: { id: modelId, name: modelId },
+        selection: { ...resource.providerModels[0]!.selection, agentTargetKey, modelId } }],
+    });
+    const modelSelection = { v: 1 as const, updatedAt: 1, ref: { agentTargetKey, modelId, providerConnectionId: null } };
+    const intent = { v: 1 as const, teamId: offer.teamId, resourceId: offer.id,
+      expectedResourceRevision: offer.resourceRevision, deliveryMode: 'brokered' as const };
+    const normalize = (options: SpawnSessionOptions, visible = true) => normalizeSessionTeamCredentialLaunch({
+      options, agentId, agentTargetKey, executionMachineId: 'recipient-machine', contributions, applications: [application],
+      readCatalog: scope => readSessionTeamCredentialResourceCatalog({ ...scope,
+        homeDomainAction: async request => ({
+          resources: visible ? [offer] : [], nextCursor: null,
+          ...(TeamCredentialResourceDiscoverInputV1Schema.safeParse(request.input).success ? { failures: [] } : {}),
+        }),
+      }),
+    });
+    const base = { directory: '/tmp/team-muse-broker', modelSelection };
+    const control = await normalize({ ...base, teamCredentialBindings: [{ ...intent, slot: { kind: 'provider_model' },
+      providerModelSelection: { agentTargetKey, modelId } }] });
+    expect(control.teamModelRow).toEqual(offer.providerModels[0]);
+    const requested: SpawnSessionOptions = inputKind === 'service'
+      ? { ...base, connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.muse/muse-account': selection } } }
+      : { ...base, teamCredentialBindings: [{ ...intent,
+        slot: { kind: 'connected_service_purpose', purpose: { consumer: agent.identity, purpose: 'meta-inference' } } }] };
+    const admitted = await normalize(requested);
+    expect(admitted.teamModelRow).toEqual(control.teamModelRow);
+    expect(admitted.options.modelSelection).toEqual(control.options.modelSelection);
+    expect(admitted.options.teamCredentialBindings).toEqual(control.options.teamCredentialBindings);
+    await expect(normalize(requested, false)).rejects.toMatchObject({ code: 'resource_unavailable' });
+  });
+
+  it.each(['pi', 'codex', 'opencode'])('refuses a completed empty broker catalog through %s spawn admission', async agentId => {
+    const agentTargetKey = buildBackendTargetKeyV2({ kind: 'agent', identity: { pluginId: 'happier.agent.' + agentId, localId: agentId } });
+    const empty = TeamCredentialResourceCatalogEntryV1Schema.parse({ ...resource, providerModels: [],
+      ...(agentId === 'pi' ? { sourcePresentation: { kind: 'connected_service',
+        service: { pluginId: 'happier.agent.muse', localId: 'muse-account' } } } : {}),
+    });
+    const agentApplications = applications.map(application => ({ ...application, agentTargetKey }));
+    const launchOptions: SpawnSessionOptions = { directory: '/tmp/empty-broker',
+      modelSelection: { v: 1, updatedAt: 1, ref: { agentTargetKey, providerConnectionId: null, modelId: 'muse-spark-1.2' } },
+      ...(agentId === 'pi'
+        ? { connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.muse/muse-account': selection } } }
+        : { teamCredentialBindings: [{ v: 1, slot: { kind: 'provider_model' }, resourceId: resource.id,
+          teamId: resource.teamId, expectedResourceRevision: resource.resourceRevision, deliveryMode: 'brokered' }] }),
+    };
+    // Home Action is the transport boundary; catalog decoding, merging, admission
+    // and strict public spawn failure projection all run unchanged.
+    const error: unknown = await normalizeSessionTeamCredentialLaunch({ options: launchOptions, agentId, agentTargetKey,
+      contributions: readCurrentContributionRegistry(), applications: agentApplications,
+      readCatalog: () => readSessionTeamCredentialResourceCatalog({ applications: agentApplications, teamIds: [resource.teamId],
+        homeDomainAction: async () => ({ resources: [empty], nextCursor: null }),
+      }),
+    }).catch(failure => failure);
+    expect(error).toMatchObject({ code: 'broker_unavailable' });
+    if (!(error instanceof SessionTeamCredentialLaunchUnavailableError)) throw new Error('Expected typed broker refusal');
+    expect(SessionSpawnNewResultV1Schema.parse(projectSessionSpawnFailure({
+      errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED, errorMessage: error.code,
+    }))).toMatchObject({ launchError: { code: 'broker_unavailable' } });
+  });
+
+  it.each([undefined, 'native-model'])('refuses a shared native source without a delivery application before model selection (%s)', async modelId => {
+    const museTarget = buildBackendTargetKeyV2({ kind: 'backend', backendId: 'muse', sourceKind: 'built_in' });
+    const failure = await normalizeSessionTeamCredentialLaunch({
+      options: { directory: '/tmp/team-muse', connectedServices: { v: 2, bindingsByServiceId: {
+        'happier.agent.muse/muse-account': selection,
+      } }, ...(modelId ? { modelSelection: { v: 1, updatedAt: 1,
+        ref: { agentTargetKey: museTarget, providerConnectionId: null, modelId } } } : {}) },
+      agentId: 'muse', agentTargetKey: museTarget, contributions: readCurrentContributionRegistry(),
+      applications: [], readCatalog: async () => [{ ...resource, providerModels: [],
+        sourcePresentation: { kind: 'connected_service', service: { pluginId: 'happier.agent.muse', localId: 'muse-account' } },
+      }],
+    }).catch(error => error);
+    expect(failure).toMatchObject({ code: 'provider_incompatible_with_agent', phase: 'agent_requirements' });
+  });
+  it.each([undefined, 'native-model'])('admits direct Muse purpose material without a Provider application (%s)', async modelId => {
+    const museTarget = buildBackendTargetKeyV2({ kind: 'backend', backendId: 'muse', sourceKind: 'built_in' });
+    const directSelection = { ...selection, deliveryMode: 'direct' as const, disclosedMember: {
+      service: { pluginId: 'happier.agent.muse', localId: 'muse-account' }, accountId: 'source-muse-account',
+    } };
+    const directResource = TeamCredentialResourceCatalogEntryV1Schema.parse({ ...resource,
+      mayReceiveDirect: true, directMaterialState: 'current', connectedServiceSelections: [directSelection],
+      providerModels: [], sourcePresentation: { kind: 'connected_service',
+        service: { pluginId: 'happier.agent.muse', localId: 'muse-account' } },
+    });
+    const launch = await normalizeSessionTeamCredentialLaunch({
+      options: { directory: '/tmp/team-muse', connectedServices: { v: 2, bindingsByServiceId: {
+        'happier.agent.muse/muse-account': directSelection,
+      } }, ...(modelId ? { modelSelection: { v: 1, updatedAt: 1,
+        ref: { agentTargetKey: museTarget, providerConnectionId: null, modelId } } } : {}) },
+      agentId: 'muse', agentTargetKey: museTarget, contributions: readCurrentContributionRegistry(),
+      applications: [], readCatalog: async () => [directResource],
+    });
+    expect(launch.teamModelRow).toBeNull();
+    expect(launch.options.teamCredentialBindings).toEqual([expect.objectContaining({
+      slot: { kind: 'connected_service_purpose', purpose: {
+        consumer: { pluginId: 'happier.agent.muse', localId: 'muse' }, purpose: 'muse-native',
+      } }, resourceId: resource.id, teamId: resource.teamId, deliveryMode: 'direct',
+    })]);
+  });
+  it('preserves a typed Team source without requiring a second binding carrier', async () => {
+    const selected = { v: 2, updatedAt: 1, ref: { source: 'team_resource',
+      ...resource.providerModels[0]!.selection } } as const;
+    const { kind: _kind, ...ref } = selected.ref;
+    const selectionV2 = { ...selected, ref };
+    const launch = await normalizeSessionTeamCredentialLaunch({
+      options: { directory: options.directory,
+        modelSelection: selectionV2,
+        sessionConfigOptionOverrides: { v: 1, updatedAt: 1,
+          overrides: { reasoning_effort: { value: 'low', updatedAt: 1 } } } },
+      agentId: 'codex', agentTargetKey: target, executionMachineId: 'worker',
+      contributions: readCurrentContributionRegistry(), applications, readCatalog: async () => [resource],
+    });
+    expect(launch.teamModelRow).toEqual(resource.providerModels[0]);
+    expect(launch.options).toMatchObject({
+      modelSelection: selectionV2,
+      teamCredentialBindings: [{ resourceId: resource.id, providerModelSelection: { modelId: selectionV2.ref.modelId } }],
+      sessionConfigOptionOverrides: { overrides: { reasoning_effort: { value: 'low' } } },
+    });
+  });
+  it.each([
+    { source: 'native', agentTargetKey: target, modelId: 'native-model' },
+    { source: 'account_provider_connection', agentTargetKey: target, modelId: 'personal-model', providerConnectionId: 'pc_personal' },
+  ] as const)('preserves an explicit typed $source model against a stale Team binding', async ref => {
+    const modelSelection = SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 10, ref });
+    const launch = await normalizeSessionTeamCredentialLaunch({ options: { ...options, modelSelection,
+      teamCredentialBindings: [{ v: 1, slot: { kind: 'provider_model' }, resourceId: resource.id,
+        teamId: resource.teamId, expectedResourceRevision: resource.resourceRevision, deliveryMode: 'brokered' }] },
+      agentId: 'codex', agentTargetKey: target, contributions: readCurrentContributionRegistry(),
+      applications, readCatalog: async () => [resource],
+    });
+    expect(launch.options.modelSelection).toEqual(modelSelection);
+    expect(launch.teamModelRow).toBeNull();
+    expect(launch.options.teamCredentialBindings).toContainEqual({ v: 1, slot: { kind: 'provider_model' }, resourceId: null });
+  });
+  it.each([
+    { kind: 'unknown', code: 'action_outcome_unknown' },
+    { kind: 'refused', code: 'credential_unavailable' },
+  ])('preserves an unknown native delivery outcome or definite refusal $code through runtime and strict spawn failures', ({ kind, code }) => {
+    const outcome = ManagedCredentialDeliveryResultV1Schema.parse({ kind, code });
+    const error = projectTeamCredentialLaunchFailure(outcome, 'binding', 'team_credential_provider_selection_not_current');
+    expect(error.code).toBe(code);
+    expect(classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error }))
+      .toMatchObject({ code });
+    expect(SessionSpawnNewResultV1Schema.parse(projectSessionSpawnFailure({
+      errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED, errorMessage: error.code,
+    }))).toMatchObject({ launchError: { code } });
+  });
+  it('keeps a storage-backed Home 500 retryable through the real HTTP catalog and public spawn projection', async () => {
+    // HTTP is the boundary. The Home adapter, catalog parsing, launch owner
+    // and public result projection stay real; no database is opened.
+    const http = vi.spyOn(axios, 'request').mockResolvedValue({ status: 500,
+      data: { statusCode: 500, error: 'Internal Server Error', message: 'Internal Server Error' } });
+    try {
+      const home = createAccountServerActionDeps({ token: 'synthetic-recipient-token',
+        serverId: 'home', serverHttpBaseUrl: 'https://home.test' }).homeDomainAction;
+      if (!home) throw new Error('Expected Home action transport');
+      const error: unknown = await normalizeSessionTeamCredentialLaunch({ options,
+        agentId: 'codex', agentTargetKey: target, contributions: readCurrentContributionRegistry(), applications,
+        readCatalog: () => readSessionTeamCredentialResourceCatalog({ applications, teamIds: [resource.teamId], homeDomainAction: home }),
+      }).catch(failure => failure);
+      expect(error).toMatchObject({ code: 'provider_catalog_unavailable', phase: 'resource_catalog' });
+      if (!(error instanceof SessionTeamCredentialLaunchUnavailableError)) throw new Error('Expected Home catalog failure');
+      expect(SessionSpawnNewResultV1Schema.parse(projectSessionSpawnFailure({
+        errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED, errorMessage: error.message,
+        errorDetail: { kind: 'launch_error', code: error.code, message: error.message, failureCause: error.failureCause },
+      }))).toMatchObject({ retryable: true, launchError: { code: 'provider_catalog_unavailable',
+        failureCause: { actionCause: { phase: 'providers.team_credential.resource_catalog', httpStatus: 500 } },
+      } });
+      expect(http).toHaveBeenCalledTimes(1);
+    } finally { http.mockRestore(); }
+  });
+
+  it('chooses the custodian ordered usable Provider delivery for a fresh implicit model source', async () => {
+    const brokered = resource.providerModels[0]!;
+    const direct = { ...brokered, selection: { ...brokered.selection, deliveryMode: 'direct' as const },
+      direct: { sourceMemberKey: 'source-member', sourceVersion: brokered.sourceRevision } };
+    const allowedRoutes: Array<'direct' | 'brokered'> = ['direct', 'brokered'];
+    const ordered = Object.assign({}, resource, { mayReceiveDirect: true,
+      deliveryPolicy: { preferredAllowedModes: allowedRoutes }, allowedRoutes, providerModels: [brokered, direct] });
+    const result = await normalizeSessionTeamCredentialLaunch({ options, agentId: 'codex', agentTargetKey: target,
+      executionMachineId: 'worker', contributions: readCurrentContributionRegistry(), applications, readCatalog: async () => [ordered] });
+    expect(result.teamModelRow?.selection.deliveryMode).toBe('direct');
+    expect(result.options.teamCredentialBindings?.find(binding => binding.slot.kind === 'provider_model'))
+      .toMatchObject({ resourceId: resource.id, deliveryMode: 'direct', providerModelSelection: {
+        agentTargetKey: target, modelId: direct.selection.modelId, application: direct.application, executionMachineId: 'worker',
+      } });
+    await expect(normalizeSessionTeamCredentialLaunch({ options, agentId: 'codex', agentTargetKey: target,
+      executionMachineId: 'worker', contributions: readCurrentContributionRegistry(), applications,
+      readCatalog: async () => [{ ...resource, providerModels: [direct] }],
+    })).rejects.toMatchObject({ code: 'provider_model_not_found' });
+  });
+
+  it('preserves the exact Machine native unavailability when Home cannot admit any model row', async () => {
+    const unavailable = TeamCredentialResourceCatalogEntryV1Schema.parse({ ...resource,
+      deliveryPolicy: { preferredAllowedModes: ['vendor-native'] }, allowedRoutes: ['vendor-native'],
+      providerModels: [], readiness: { kind: 'source_unavailable' }, deliveryUnavailableReason: 'provider_credential_transport_unavailable',
+    });
+    await expect(normalizeSessionTeamCredentialLaunch({ options, agentId: 'codex', agentTargetKey: target,
+      executionMachineId: 'worker', contributions: readCurrentContributionRegistry(), applications,
+      readCatalog: async () => [unavailable],
+    })).rejects.toMatchObject({ code: 'provider_credential_transport_unavailable' });
+  });
+
+  it('preserves Home source-owner readiness through the public Session launch failure', async () => {
+    const unavailable = TeamCredentialResourceCatalogEntryV1Schema.parse({ ...resource, providerModels: [],
+      readiness: { kind: 'source_unavailable' }, recoveryAction: 'source_owner_action',
+    });
+    const error: unknown = await normalizeSessionTeamCredentialLaunch({ options, agentId: 'codex', agentTargetKey: target,
+      contributions: readCurrentContributionRegistry(), applications,
+      readCatalog: () => readSessionTeamCredentialResourceCatalog({ applications, teamIds: [resource.teamId],
+        homeDomainAction: async () => ({ resources: [unavailable], nextCursor: null }),
+      }),
+    }).catch(failure => failure);
+    expect(error).toMatchObject({ code: 'source_unavailable' });
+    if (!(error instanceof SessionTeamCredentialLaunchUnavailableError)) throw new Error('Expected typed source refusal');
+    expect(SessionSpawnNewResultV1Schema.parse(projectSessionSpawnFailure({
+      errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED, errorMessage: error.code,
+    }))).toMatchObject({ launchError: { code: 'source_unavailable' } });
+  });
+
+  it('retains the exact canonical native row rather than reselecting an unusable row of the same mode', async () => {
+    const native = { ...resource.providerModels[0]!,
+      selection: { ...resource.providerModels[0]!.selection, deliveryMode: 'vendor-native' as const },
+      nativeSource: { providerTicket: 't'.repeat(43) },
+      compatibility: { confirmed: true, compatibilityFingerprint: `compatibility:v1:${'a'.repeat(64)}`,
+        result: { status: 'verified' as const, selectedProtocol: 'openai-responses' as const,
+          evidence: { sourceUrls: ['https://example.test'], verifiedAt: '2026-10-20' } } } };
+    const { nativeSource: _missingTicket, ...unusable } = native;
+    const ordered = { ...resource, deliveryPolicy: { preferredAllowedModes: ['vendor-native' as const, 'brokered' as const] },
+      allowedRoutes: ['vendor-native' as const, 'brokered' as const], providerModels: [unusable, native, ...resource.providerModels] };
+    const result = await normalizeSessionTeamCredentialLaunch({ options, agentId: 'codex', agentTargetKey: target,
+      executionMachineId: 'worker', contributions: readCurrentContributionRegistry(), applications, readCatalog: async () => [ordered] });
+    expect(result.teamModelRow).toEqual(native);
+    expect(result.options.teamCredentialBindings?.find(binding => binding.slot.kind === 'provider_model'))
+      .toMatchObject({ deliveryMode: 'vendor-native', providerModelSelection: { application: native.application,
+        executionMachineId: 'worker', nativeSource: { sourceRevision: native.sourceRevision, providerTicket: native.nativeSource.providerTicket } } });
+  });
+
+  it('retains update-required readiness through an explicit launch and its strict Action outcome', async () => {
+    const unavailable = TeamCredentialResourceCatalogEntryV1Schema.parse({ ...resource,
+      readiness: { kind: 'update_required' }, providerModels: [], connectedServiceSelections: [],
+    });
+    let reads = 0;
+    const error = await normalizeSessionTeamCredentialLaunch({ options: { ...options, connectedServices: undefined,
+      teamCredentialBindings: [{ v: 1, slot: { kind: 'provider_model' }, resourceId: resource.id,
+        teamId: resource.teamId, expectedResourceRevision: resource.resourceRevision, deliveryMode: 'brokered' }],
+    }, agentId: 'codex', agentTargetKey: target, contributions: readCurrentContributionRegistry(), applications,
+      readCatalog: () => readSessionTeamCredentialResourceCatalog({ applications, teamIds: [resource.teamId],
+        homeDomainAction: async () => { reads++; return { resources: [unavailable], nextCursor: null }; },
+      }),
+    }).catch((failure: unknown) => failure);
+    expect(error).toMatchObject({ code: 'update_required', phase: 'readiness' });
+    expect(reads).toBe(1);
+    if (!(error instanceof SessionTeamCredentialLaunchUnavailableError)) throw new Error('Expected readiness refusal');
+    expect(SessionSpawnNewResultV1Schema.parse(projectSessionSpawnFailure({
+      errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED, errorMessage: error.code,
+    }))).toMatchObject({ launchError: { code: 'update_required' } });
+  });
+  it('asks for a Team model instead of reporting an unavailable provider when no model was selected', async () => {
+    let reads = 0;
+    const error = await normalizeSessionTeamCredentialLaunch({
+      options: { ...options, modelSelection: undefined }, agentId: 'codex', agentTargetKey: target,
+      contributions: readCurrentContributionRegistry(), applications,
+      readCatalog: async () => { reads++; return [resource]; },
+    }).catch((failure: unknown) => failure);
+    expect(error).toMatchObject({ code: 'team_credential_model_selection_required', phase: 'model_selection' });
+    expect(reads).toBe(1);
+    if (!(error instanceof SessionTeamCredentialLaunchUnavailableError)) throw new Error('Expected Team launch refusal');
+    expect(projectSessionSpawnFailure({ errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+      errorMessage: error.code,
+    })).toMatchObject({ retryable: false, launchError: { code: 'team_credential_model_selection_required' } });
+    const selected = await normalizeSessionTeamCredentialLaunch({ options, agentId: 'codex', agentTargetKey: target,
+      contributions: readCurrentContributionRegistry(), applications, readCatalog: async () => [resource] });
+    expect(selected.teamModelRow?.selection.modelId).toBe(options.modelSelection?.ref.modelId);
+  });
+
+  it.each(['resource_forbidden', 'provider_catalog_unavailable', 'connected_service_credential_reconnect_required'])(
+    'preserves the Home %s refusal through catalog and strict spawn projection', async code => {
+      let reads = 0;
+      const error = await normalizeSessionTeamCredentialLaunch({ options, agentId: 'codex', agentTargetKey: target,
+        contributions: readCurrentContributionRegistry(), applications,
+        readCatalog: () => readSessionTeamCredentialResourceCatalog({ applications, teamIds: [resource.teamId],
+          homeDomainAction: async () => { reads++; return { ok: false, error: { code } }; },
+        }),
+      }).catch((failure: unknown) => failure);
+      expect(error).toMatchObject({ code, phase: 'resource_catalog' });
+      expect(reads).toBe(1);
+      if (!(error instanceof SessionTeamCredentialLaunchUnavailableError)) throw new Error('Expected Team launch refusal');
+      expect(projectSessionSpawnFailure({ errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+        errorMessage: error.code,
+      })).toMatchObject({ launchError: { code } });
+    },
+  );
+
+  it('preserves withdrawal of an exact Team selection as a typed spawn refusal', async () => {
+    const refused = await normalizeSessionTeamCredentialLaunch({
+      options: { ...options, connectedServices: undefined, teamCredentialBindings: [{
+        v: 1, slot: { kind: 'provider_model' }, teamId: resource.teamId, resourceId: resource.id,
+        expectedResourceRevision: resource.resourceRevision, deliveryMode: 'brokered',
+      }] },
+      agentId: 'codex', agentTargetKey: target, contributions: readCurrentContributionRegistry(), applications,
+      readCatalog: scope => readSessionTeamCredentialResourceCatalog({ ...scope, homeDomainAction: async request => {
+        expect(TeamCredentialResourceReadInputV1Schema.parse(request.input)).toMatchObject({
+          teamId: resource.teamId, resourceId: resource.id,
+        });
+        return { ok: false, errorCode: 'not_found_or_not_visible', error: 'not_found_or_not_visible',
+          details: { error: 'not_found_or_not_visible' } };
+      } }),
+    }).catch((error: unknown) => error);
+    const { readSessionCreationTerminalSpawnErrorDetail } = await import('@/api/session/sessionCreationTerminalSpawnErrorDetail');
+    const result = projectSessionSpawnFailure({ errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+      errorMessage: 'The selected Team credential is unavailable', errorDetail: readSessionCreationTerminalSpawnErrorDetail(refused) });
+    expect(SessionSpawnNewResultV1Schema.parse(result)).toMatchObject({
+      type: 'error', code: 'session_team_credential_binding_rejected', reason: 'access_removed',
+    });
+  });
+
+  it('distinguishes an invalid catalog page from a resource revision changing between applications', async () => {
+    await expect(readSessionTeamCredentialResourceCatalog({ applications, teamIds: [resource.teamId],
+      homeDomainAction: async () => ({ resources: 'invalid' }),
+    })).rejects.toMatchObject({ code: 'provider_rpc_response_invalid', phase: 'resource_catalog' });
+    let reads = 0;
+    await expect(readSessionTeamCredentialResourceCatalog({ applications: [...applications, ...applications], teamIds: [resource.teamId],
+      homeDomainAction: async () => ({ resources: [{ ...resource, resourceRevision: ++reads }], nextCursor: null }),
+    })).rejects.toMatchObject({ code: 'resource_changed', phase: 'catalog_revision' });
+  });
+
+  it('reads applications for the same exact offer concurrently and merges them in declaration order', async () => {
+    const [firstApplication] = applications;
+    const secondApplication = { ...firstApplication!, endpointTemplateId: 'other-responses' };
+    const secondRow = { ...resource.providerModels[0]!, application: secondApplication };
+    let finishFirst!: () => void;
+    const holdFirst = new Promise<void>(resolve => { finishFirst = resolve; });
+    const started: string[] = [];
+
+    const result = readSessionTeamCredentialResourceCatalog({
+      applications: [firstApplication!, secondApplication],
+      teamIds: [resource.teamId],
+      resourceId: resource.id,
+      homeDomainAction: async request => {
+        const { application, resourceId, teamId } = TeamCredentialResourceReadInputV1Schema.parse(request.input);
+        expect({ resourceId, teamId }).toEqual({ resourceId: resource.id, teamId: resource.teamId });
+        started.push(application!.endpointTemplateId);
+        if (application?.endpointTemplateId === firstApplication!.endpointTemplateId) {
+          await holdFirst;
+          return { resources: [resource], nextCursor: null };
+        }
+        return { resources: [{ ...resource, providerModels: [secondRow] }], nextCursor: null };
+      },
+    });
+    try {
+      expect(started).toEqual([firstApplication!.endpointTemplateId, secondApplication.endpointTemplateId]);
+    } finally {
+      finishFirst();
+      await result;
+    }
+    expect((await result).flatMap(entry => entry.providerModels)).toEqual([...resource.providerModels, secondRow]);
+  });
+
+  it('refuses malformed supplied Connected Account bindings through the typed launch refusal', async () => {
+    await expect(normalizeSessionTeamCredentialLaunch({ options: { ...options, connectedServices: { v: 99 } },
+      agentId: 'codex', agentTargetKey: target, contributions: readCurrentContributionRegistry(), applications,
+      readCatalog: async () => { throw new Error('Unexpected Team catalog read'); },
+    })).rejects.toBeInstanceOf(SessionTeamCredentialLaunchUnavailableError);
+  });
+
+  it('starts independent Team catalog reads together and preserves Team and cursor order', async () => {
+    const firstStarted = Promise.withResolvers<void>();
+    const firstPage = Promise.withResolvers<void>();
+    const requests: Array<{ teamId: string; cursor: string | null }> = [];
+    const result = readSessionTeamCredentialResourceCatalog({
+      applications: [], teamIds: ['team-a', 'team-b'],
+      homeDomainAction: async request => {
+        const { teamId, cursor } = TeamCredentialResourceReadInputV1Schema.parse(request.input);
+        requests.push({ teamId, cursor: cursor ?? null });
+        if (teamId === 'team-a' && !cursor) {
+          firstStarted.resolve();
+          await firstPage.promise;
+        }
+        return {
+          resources: [{ ...resource, teamId, id: `${teamId}-${cursor ? 'second' : 'first'}` }],
+          nextCursor: cursor ? null : `${teamId}-next`,
+        };
+      },
+    });
+    try {
+      await firstStarted.promise;
+      expect([...requests]).toEqual([{ teamId: 'team-a', cursor: null }, { teamId: 'team-b', cursor: null }]);
+    } finally {
+      firstPage.resolve();
+      await result;
+    }
+    expect(await result).toMatchObject([
+      { teamId: 'team-a', id: 'team-a-first' }, { teamId: 'team-a', id: 'team-a-second' },
+      { teamId: 'team-b', id: 'team-b-first' }, { teamId: 'team-b', id: 'team-b-second' },
+    ]);
+    expect(requests).toHaveLength(4);
+  });
+
+  it('sends the exact application through the shared strict catalog transport and refuses failed reads', async () => {
+    const application = resource.providerModels[0]!.application;
+    const resources = await readSessionTeamCredentialResourceCatalog({ applications: [application], teamIds: ['team-a'],
+      homeDomainAction: async request => {
+        const consumed = TeamCredentialResourceReadInputV1Schema.parse(request.input);
+        expect(consumed).toMatchObject({ teamId: 'team-a', application });
+        return { resources: [resource], nextCursor: null };
+      } });
+    expect(resources.flatMap(entry => entry.providerModels)).toEqual(resource.providerModels);
+    await expect(readSessionTeamCredentialResourceCatalog({ applications: [application], teamIds: ['team-a'],
+      homeDomainAction: async () => ({ error: 'resource_forbidden' }),
+    })).rejects.toMatchObject({ code: 'resource_forbidden', phase: 'resource_catalog' });
+  });
+
+  it('normalizes service-only Team intent and the effective model before strict binding admission', async () => {
+    const result = await normalizeSessionTeamCredentialLaunch({ options, agentId: 'codex', agentTargetKey: target,
+      contributions: readCurrentContributionRegistry(), applications, readCatalog: async () => [resource] });
+    const bindings = SessionTeamCredentialBindingIntentsV1Schema.parse(result.options.teamCredentialBindings);
+    expect(bindings).toEqual(expect.arrayContaining([
+      expect.objectContaining({ slot: { kind: 'provider_model' }, resourceId: 'resource-a', teamId: 'team-a',
+        expectedResourceRevision: 7, deliveryMode: 'brokered' }),
+      expect.objectContaining({ slot: expect.objectContaining({ kind: 'connected_service_purpose' }),
+        resourceId: 'resource-a', expectedResourceRevision: 7 }),
+    ]));
+    expect(result.options.modelSelection).toMatchObject({ v: 2, updatedAt: 1,
+      ref: { source: 'team_resource', resourceId: resource.id, teamId: resource.teamId,
+        expectedResourceRevision: resource.resourceRevision, agentTargetKey: target, modelId: 'gpt-6-luna' } });
+    expect(result.teamModelRow).toEqual(resource.providerModels[0]);
+  });
+
+  it('refuses an unavailable model instead of using native or personal authentication', async () => {
+    await expect(normalizeSessionTeamCredentialLaunch({ options, agentId: 'codex', agentTargetKey: target,
+      contributions: readCurrentContributionRegistry(), applications,
+      readCatalog: async () => [{ ...resource, providerModels: [] }] })).rejects.toMatchObject({ code: 'provider_model_not_found' });
+  });
+
+  it('distinguishes a present refused row without a reason from a genuinely absent model', async () => {
+    const refused = { ...resource.providerModels[0]!, availability: 'policy_denied' as const };
+    await expect(normalizeSessionTeamCredentialLaunch({ options, agentId: 'codex', agentTargetKey: target,
+      contributions: readCurrentContributionRegistry(), applications,
+      readCatalog: async () => [{ ...resource, providerModels: [refused] }],
+    })).rejects.toMatchObject({ code: 'team_credential_provider_selection_not_current', phase: 'model_catalog' });
+    await expect(normalizeSessionTeamCredentialLaunch({ options, agentId: 'codex', agentTargetKey: target,
+      contributions: readCurrentContributionRegistry(), applications,
+      readCatalog: async () => [{ ...resource, providerModels: [{ ...refused,
+        deliveryUnavailableReason: 'provider_compatibility_unverified',
+        selection: { ...refused.selection, modelId: 'another-model' },
+        descriptor: { id: 'another-model', name: 'Another model' },
+      }] }],
+    })).rejects.toMatchObject({ code: 'provider_model_not_found', phase: 'model_catalog' });
+  });
+
+  it.each([false, true])('names an exhausted allowance for an exact Team selection (explicit=%s)', async explicit => {
+    const exhausted = TeamCredentialResourceCatalogEntryV1Schema.parse({ ...resource,
+      readiness: { kind: 'limit_reached', metric: 'inference_requests', resetsAtUtc: '2026-10-26T00:00:00.000Z' },
+      usageLimit: { metric: 'inference_requests', remaining: '0', resetsAtUtc: '2026-10-26T00:00:00.000Z' },
+      recoveryAction: 'retry', providerModels: [],
+    });
+    let reads = 0;
+    await expect(normalizeSessionTeamCredentialLaunch({ options: { ...options,
+      ...(explicit ? { connectedServices: undefined, teamCredentialBindings: [{ v: 1 as const,
+        slot: { kind: 'provider_model' as const }, resourceId: resource.id, teamId: resource.teamId,
+        expectedResourceRevision: resource.resourceRevision, deliveryMode: 'brokered' as const }] } : {}),
+    }, agentId: 'codex', agentTargetKey: target, contributions: readCurrentContributionRegistry(), applications,
+      readCatalog: async () => { reads++; return [exhausted]; },
+    })).rejects.toMatchObject({ code: 'team_credential_usage_limit', details: { v: 1, source: 'team_credential' } });
+    expect(reads).toBe(1);
+  });
+
+  it.each([false, true])('preserves an unavailable source through catalog transport and launch (explicit=%s)', async explicit => {
+    const unavailable = TeamCredentialResourceCatalogEntryV1Schema.parse({ ...resource,
+      readiness: { kind: 'broker_unavailable', reason: 'projection_unavailable' },
+      recoveryAction: 'retry', providerModels: [], connectedServiceSelections: [],
+    });
+    let reads = 0;
+    const error = await normalizeSessionTeamCredentialLaunch({ options: { ...options,
+      ...(explicit ? { connectedServices: undefined, teamCredentialBindings: [{ v: 1 as const,
+        slot: { kind: 'provider_model' as const }, resourceId: resource.id, teamId: resource.teamId,
+        expectedResourceRevision: resource.resourceRevision, deliveryMode: 'brokered' as const }] } : {}),
+    }, agentId: 'codex', agentTargetKey: target, contributions: readCurrentContributionRegistry(), applications,
+      readCatalog: () => readSessionTeamCredentialResourceCatalog({ applications, teamIds: [resource.teamId],
+        homeDomainAction: async () => { reads++; return { resources: [unavailable], nextCursor: null }; },
+      }),
+    }).catch((error: unknown) => error);
+    expect(error).toMatchObject({ code: 'broker_unavailable', details: { v: 1, source: 'team_credential' } });
+    expect(classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error }))
+      .toMatchObject({ source: 'team_credential', code: 'broker_unavailable' });
+    if (!(error instanceof SessionTeamCredentialLaunchUnavailableError)) throw new Error('Missing launch refusal');
+    expect(projectSessionSpawnFailure({ errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+      errorMessage: error.code,
+    })).toMatchObject({ type: 'error', retryable: true, launchError: { message: 'broker_unavailable' } });
+    expect(reads).toBe(1);
+  });
+
+  it('refuses a stale brokered selection when the current source cannot project its models', async () => {
+    await expect(normalizeSessionTeamCredentialLaunch({ options: { ...options, connectedServices: undefined,
+      teamCredentialBindings: [{ v: 1, slot: { kind: 'provider_model' }, resourceId: resource.id,
+        teamId: resource.teamId, expectedResourceRevision: 6, deliveryMode: 'brokered' }],
+    }, agentId: 'codex', agentTargetKey: target, contributions: readCurrentContributionRegistry(), applications,
+      readCatalog: async () => [{ ...resource, providerModels: [],
+        readiness: { kind: 'broker_unavailable', reason: 'projection_unavailable' }, recoveryAction: 'retry',
+      }],
+    })).rejects.toMatchObject({ code: 'broker_unavailable', phase: 'readiness', failureCause: {
+      actionCause: { phase: 'providers.team_credential.readiness', errorCode: 'broker_unavailable',
+        nativeErrorReason: 'projection_unavailable', httpStatus: null },
+    } });
+  });
+
+  it('enforces the current brokered allowance when the chosen revision is stale', async () => {
+    await expect(normalizeSessionTeamCredentialLaunch({ options: { ...options, connectedServices: undefined,
+      teamCredentialBindings: [{ v: 1, slot: { kind: 'provider_model' }, resourceId: resource.id,
+        teamId: resource.teamId, expectedResourceRevision: 6, deliveryMode: 'brokered' }],
+    }, agentId: 'codex', agentTargetKey: target, contributions: readCurrentContributionRegistry(), applications,
+      readCatalog: async () => [{ ...resource,
+        readiness: { kind: 'limit_reached', metric: 'inference_requests', resetsAtUtc: '2026-10-26T00:00:00.000Z' },
+      }],
+    })).rejects.toMatchObject({ code: 'team_credential_usage_limit', phase: 'readiness' });
+  });
+
+  it('does not apply a brokered allowance to an offered direct model route', async () => {
+    const directResource = TeamCredentialResourceCatalogEntryV1Schema.parse({ ...resource,
+      mayReceiveDirect: true, directMaterialState: 'current',
+      readiness: { kind: 'limit_reached' as const, metric: 'inference_requests' as const, resetsAtUtc: '2026-10-26T00:00:00.000Z' },
+      providerModels: resource.providerModels.map(row => ({ ...row,
+        selection: { ...row.selection, deliveryMode: 'direct' as const },
+      })),
+    });
+    const result = await normalizeSessionTeamCredentialLaunch({ options: { ...options, connectedServices: undefined,
+      teamCredentialBindings: [{ v: 1, slot: { kind: 'provider_model' }, resourceId: resource.id,
+        teamId: resource.teamId, expectedResourceRevision: resource.resourceRevision, deliveryMode: 'direct' }],
+    }, agentId: 'codex', agentTargetKey: target, contributions: readCurrentContributionRegistry(), applications,
+      readCatalog: async () => [directResource],
+    });
+    expect(result.teamModelRow?.selection.deliveryMode).toBe('direct');
+  });
+
+  it.each([true, false])('preserves an explicit Provider-model route and carries its admitted Team (Team supplied: %s)', async includesTeam => {
+    const explicit = { ...options, teamCredentialBindings: [{ v: 1 as const, slot: { kind: 'provider_model' as const },
+      resourceId: 'explicit-resource', ...(includesTeam ? { teamId: 'team-b' } : {}), expectedResourceRevision: 2, deliveryMode: 'brokered' as const }] };
+    const explicitResource = { ...resource, id: 'explicit-resource', teamId: 'team-b', resourceRevision: 2,
+      providerModels: resource.providerModels.map(row => ({ ...row, selection: { ...row.selection,
+        resourceId: 'explicit-resource', teamId: 'team-b', expectedResourceRevision: 2 } })) };
+    const result = await normalizeSessionTeamCredentialLaunch({ options: explicit, agentId: 'codex', agentTargetKey: target,
+      contributions: readCurrentContributionRegistry(), applications, readCatalog: async () => [resource, explicitResource] });
+    expect(result.options.teamCredentialBindings?.find(entry => entry.slot.kind === 'provider_model'))
+      .toEqual({ ...explicit.teamCredentialBindings[0], teamId: 'team-b', providerModelSelection: {
+        agentTargetKey: target, modelId: explicitResource.providerModels[0]!.selection.modelId,
+      } });
+    expect(result.teamModelRow?.selection.resourceId).toBe('explicit-resource');
+  });
+
+  it.each([
+    { teamId: 'team-other', expectedResourceRevision: 7, deliveryMode: 'brokered' },
+    { teamId: 'team-a', expectedResourceRevision: 8, deliveryMode: 'brokered' },
+    { teamId: 'team-a', expectedResourceRevision: 6, deliveryMode: 'direct' },
+    { teamId: 'team-a', expectedResourceRevision: 6, deliveryMode: 'vendor-native' },
+  ] as const)('refuses a fresh explicit model binding with an invalid currentness witness (%j)', async witness => {
+      await expect(normalizeSessionTeamCredentialLaunch({ options: { ...options, teamCredentialBindings: [{ v: 1,
+        slot: { kind: 'provider_model' }, resourceId: resource.id, ...witness }] },
+        agentId: 'codex', agentTargetKey: target, contributions: readCurrentContributionRegistry(), applications,
+        readCatalog: async () => [resource] })).rejects.toMatchObject({ code: 'resource_changed', phase: 'resource_selection' });
+    },
+  );
+
+  it('uses current offered model facts on resume without treating an old binding revision as a new intent', async () => {
+    const result = await normalizeSessionTeamCredentialLaunch({ options: { ...options, existingSessionId: 'session-a',
+      teamCredentialBindings: [{ v: 1, slot: { kind: 'provider_model' }, resourceId: resource.id,
+        teamId: resource.teamId, expectedResourceRevision: 6, deliveryMode: 'brokered' }] }, agentId: 'codex',
+      agentTargetKey: target, contributions: readCurrentContributionRegistry(), applications, readCatalog: async () => [resource] });
+    expect(result.teamModelRow).toEqual(resource.providerModels[0]);
+    expect(result.options.teamCredentialBindings).toMatchObject([{ expectedResourceRevision: 7 }]);
+  });
+
+  it('refuses another Agent target before reading a Team source', async () => {
+    await expect(normalizeSessionTeamCredentialLaunch({ options, agentId: 'codex',
+      agentTargetKey: buildBackendTargetKeyV2({ kind: 'backend', backendId: 'acme.worker/assistant', sourceKind: 'built_in' }),
+      contributions: readCurrentContributionRegistry(), applications,
+      readCatalog: async () => { throw new Error('unexpected Team source read'); },
+    })).rejects.toMatchObject({ code: 'provider_incompatible_with_agent', phase: 'agent_target' });
+  });
+
+  it('uses qualified external-Agent declarations and ignores an unrelated tool service for model routing', async () => {
+    const agentId = 'acme.worker/assistant';
+    const externalTarget = buildBackendTargetKeyV2({ kind: 'backend', backendId: agentId, sourceKind: 'built_in' });
+    const contributions = { providersByContributionKey: readCurrentContributionRegistry().providersByContributionKey,
+      agentDefinitionsById: new Map([[agentId, { identity: { pluginId: 'acme.worker', localId: 'assistant' },
+        richDefinition: { definition: { connectedAccounts: [
+          { purpose: 'inference', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, materializationKinds: ['files'] },
+          { purpose: 'repository', service: { pluginId: 'acme.integration', localId: 'github' }, materializationKinds: ['httpHeaders'] },
+        ] } } }]]) };
+    const externalResource = { ...resource, providerModels: resource.providerModels.map(row => ({ ...row,
+      selection: { ...row.selection, agentTargetKey: externalTarget },
+      application: { ...row.application, agentTargetKey: externalTarget } })) };
+    const externalOptions = { ...options, modelSelection: { ...options.modelSelection!,
+      ref: { ...options.modelSelection!.ref, agentTargetKey: externalTarget } } };
+    const result = await normalizeSessionTeamCredentialLaunch({ agentId, agentTargetKey: externalTarget, options: externalOptions, contributions,
+      applications: externalResource.providerModels.map(row => row.application), readCatalog: async () => [externalResource] });
+    expect(result.teamModelRow?.selection.agentTargetKey).toBe(externalTarget);
+    expect(result.options.teamCredentialBindings).toContainEqual(expect.objectContaining({
+      slot: { kind: 'connected_service_purpose', purpose: { consumer: { pluginId: 'acme.worker', localId: 'assistant' }, purpose: 'inference' } },
+    }));
+
+    const toolSelection = { ...selection, resourceId: 'github-resource' };
+    const toolResource = { ...resource, id: 'github-resource', providerModels: [], connectedServiceSelections: [toolSelection],
+      sourcePresentation: { kind: 'connected_service' as const, service: { pluginId: 'acme.integration', localId: 'github' } } };
+    const tool = await normalizeSessionTeamCredentialLaunch({ agentId, agentTargetKey: externalTarget, contributions,
+      options: { ...externalOptions, connectedServices: { v: 2, bindingsByServiceId: { 'acme.integration/github': toolSelection } } },
+      applications: externalResource.providerModels.map(row => row.application), readCatalog: async () => [toolResource] });
+    expect(tool.teamModelRow).toBeNull();
+    expect(tool.options.teamCredentialBindings?.some(binding => binding.slot.kind === 'provider_model')).toBe(false);
+    expect(tool.options.teamCredentialBindings).toContainEqual(expect.objectContaining({
+      resourceId: 'github-resource', slot: expect.objectContaining({ kind: 'connected_service_purpose' }),
+    }));
+  });
+
+  it.each(['native', 'personal', 'personal_with_stale_team_binding'] as const)('preserves an explicit %s model source over a service-derived route', async source => {
+    const explicit: SpawnSessionOptions = { ...options,
+      ...(source === 'native' ? { teamCredentialBindings: [{ v: 1, slot: { kind: 'provider_model' }, resourceId: null }] }
+        : { modelSelection: { ...options.modelSelection!, ref: { ...options.modelSelection!.ref, providerConnectionId: ProviderConnectionIdSchema.parse('pc_personal') } } }),
+      ...(source === 'personal_with_stale_team_binding' ? { teamCredentialBindings: [{ v: 1, slot: { kind: 'provider_model' },
+        resourceId: 'previous-resource', teamId: 'previous-team', expectedResourceRevision: 1, deliveryMode: 'brokered' }] } : {}),
+    };
+    const result = await normalizeSessionTeamCredentialLaunch({ options: explicit, agentId: 'codex', agentTargetKey: target,
+      contributions: readCurrentContributionRegistry(), applications, readCatalog: async () => [resource] });
+    expect(result.teamModelRow).toBeNull();
+    expect(result.options.teamCredentialBindings?.find(entry => entry.slot.kind === 'provider_model'))
+      .toEqual(source === 'personal' ? undefined : explicit.teamCredentialBindings?.[0]);
+    expect(result.options.modelSelection).toEqual(explicit.modelSelection);
+  });
+});
+
+// r1113d request shape: explicit Team purpose intent with no provider_model
+// slot. Home catalog and daemon RPC are network boundaries; both internal
+// catalog projectors, launch normalization and native preflight stay real.
+describe('Direct Team purpose selection through Agent preflight', () => {
+  // Fixture publication changes the active view; retain the admitted declaration
+  // universe used to author all seven selections before publishing any fixture.
+  const contributions = readCurrentContributionRegistry();
+  it.each([
+    ['copilot', 'happier.scm.forge.github', 'github-account', 'gpt-6-luna'],
+    ['gemini', 'happier.agent.gemini', 'gemini-account', 'gemini-2.5-flash'],
+    ['opencode', 'happier.agent.gemini', 'gemini-account', 'google/gemini-2.5-flash'],
+    ['pi', 'happier.agent.gemini', 'gemini-account', 'google/gemini-2.5-flash'],
+    ['opencode', 'happier.voice.openai', 'openai', 'openai/gpt-4.1-mini'],
+    ['pi', 'happier.voice.openai', 'openai', 'openai/gpt-4.1-mini'],
+    ['qwen', 'happier.voice.openai', 'openai', undefined],
+  ] as const)('keeps %s %s/%s on direct purpose preflight (%s)', async (agentId, pluginId, localId, modelId) => {
+    const declarations = resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({ agentId, contributions });
+    const scope = declarations?.authorizedPurposes.find(scope => scope.serviceRefs.some(ref => ref.pluginId === pluginId && ref.localId === localId));
+    if (!scope) throw new Error('Fixture service must be declared by the real Agent: ' + agentId + '/' + pluginId + '/' + localId);
+    const service = { pluginId, localId };
+    const directSelection = { source: 'team_resource' as const, resourceId: 'direct-resource', deliveryMode: 'direct' as const,
+      disclosedMember: { service, accountId: 'source-account' } };
+    const directResource = TeamCredentialResourceCatalogEntryV1Schema.parse({ ...resource, id: 'direct-resource',
+      mayBroker: false, mayReceiveDirect: true, directMaterialState: 'current', providerModels: [],
+      connectedServiceSelections: [directSelection], sourcePresentation: { kind: 'connected_service', service } });
+    const teamCredentialBindings = composeConnectedServiceTeamCredentialBindingIntents({
+      consumer: scope.purpose.consumer,
+      declarations: [{ purpose: scope.purpose.purpose, service }],
+      bindings: { v: 2, bindingsByServiceId: { [pluginId + '/' + localId]: directSelection } },
+      resources: [directResource],
+    });
+    // Launch can infer omitted intents; require the UI's authored intent so that
+    // inference cannot conceal a broken selection producer in this journey.
+    expect(teamCredentialBindings).toEqual([expect.objectContaining({
+      teamId: directResource.teamId, resourceId: directResource.id, deliveryMode: 'direct',
+      slot: { kind: 'connected_service_purpose', purpose: scope.purpose },
+    })]);
+    const agentTargetKey = buildBackendTargetKeyV2({ kind: 'agent', identity: scope.purpose.consumer });
+    const launch = await normalizeSessionTeamCredentialLaunch({ agentId, agentTargetKey, contributions,
+      applications: applications.map(application => ({ ...application, agentTargetKey })),
+      options: { directory: '/tmp/direct-team-preflight',
+        ...(modelId ? { modelSelection: { v: 1, updatedAt: 1, ref: { agentTargetKey, providerConnectionId: null, modelId } } } : {}),
+        connectedServices: { v: 2, bindingsByServiceId: { [pluginId + '/' + localId]: directSelection } },
+        teamCredentialBindings },
+      readCatalog: () => readSessionTeamCredentialResourceCatalog({
+        applications: applications.map(application => ({ ...application, agentTargetKey })), teamIds: [directResource.teamId],
+        homeDomainAction: async request => {
+          const application = TeamCredentialResourceReadInputV1Schema.parse(request.input).application;
+          if (!application) throw new Error('Application catalog required to reproduce the direct-purpose refusal');
+          return await projectTeamCredentialCatalogModels({
+            forwardRpcForUser: async () => ({ ok: false, error: 'projection_unavailable' }),
+          }, { ok: true, page: { resources: [TeamCredentialResourceCatalogEntryV1Schema.parse(directResource)], nextCursor: null },
+            brokerReadinessRequests: [], projectionRequests: [{ resourceId: directResource.id, teamId: directResource.teamId,
+              resourceRevision: directResource.resourceRevision, custodianAccountId: 'custodian',
+              brokerMachineId: null, brokerPoolId: null, source: TeamCredentialSourceBindingV1Schema.parse({ v: 1,
+                kind: 'connected_account', credentialIncarnation: 'incarnation',
+                target: { kind: 'account', account: { service, accountId: 'source-account' } } }),
+              allowedModelIds: null, deliveryMode: 'direct', directMaterialReferences: [] }],
+            brokerReadiness: { unavailable: new Map(), poolSnapshots: new Map(),
+              presenceByAccount: new Map([['custodian', { state: 'known', machineIds: new Set(['machine']) }]]) },
+          }, application);
+        },
+      }) });
+    expect(launch.teamModelRow).toBeNull();
+    expect(launch.options.teamCredentialBindings).toEqual([expect.objectContaining({ teamId: resource.teamId,
+      slot: { kind: 'connected_service_purpose', purpose: scope.purpose }, deliveryMode: 'direct' })]);
+    const snapshot = resolveQualifiedPurposeBindingSnapshotForAgentSpawn({ agentId, contributions,
+      bindings: ConnectedServiceBindingsV2IngressSchema.parse(launch.options.connectedServices), teamCredentialBindings: launch.options.teamCredentialBindings });
+    const origin = snapshot?.directMaterialOrigins?.find(origin => origin.purpose.purpose === scope.purpose.purpose);
+    expect(origin).toMatchObject({ teamId: resource.teamId, resourceId: directResource.id });
+    if (!origin) throw new Error('Direct origin required');
+    const token = pluginId === 'happier.scm.forge.github' ? 'github_pat_synthetic-key' : 'synthetic-key';
+    const authenticationModeId = pluginId === 'happier.scm.forge.github' ? 'fine-grained-pat' : 'api-key';
+    const expectedEnvironmentKey = pluginId === 'happier.scm.forge.github' ? 'COPILOT_GITHUB_TOKEN'
+      : pluginId === 'happier.agent.gemini' ? 'GEMINI_API_KEY' : 'OPENAI_API_KEY';
+    const credentialValues: Readonly<Record<string, string>> = pluginId === 'happier.agent.gemini' ? { apiKey: token } : { token };
+    const source = TeamCredentialSourceBindingV1Schema.parse({ v: 1, kind: 'connected_account',
+      credentialIncarnation: 'incarnation', target: { kind: 'account', account: directSelection.disclosedMember } });
+    if (source.kind !== 'connected_account') throw new Error('Connected Account source required');
+    const sourceSnapshot = createConnectedAccountTeamCredentialSourceSnapshot({ source, authenticationKind: 'manual',
+      material: { credential: { v: 1, values: credentialValues }, configuration: null, authenticationModeId,
+        credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationRevision: null,
+        contributionContractVersion: 'fixture-service-contract',
+        directExport: { contractVersion: 'happier.team-credential-manual-connected-account-direct.v1' },
+        isCurrent: async () => true }, isPersistedSourceCurrent: () => true });
+    if (!sourceSnapshot) throw new Error('Declared manual export required');
+    const recoverySecret = new Uint8Array(32).fill(29);
+    const recipientContentPublicKey = tweetnacl.box.keyPair.fromSecretKey(
+      deriveAccountMachineKeyFromRecoverySecret(recoverySecret)).publicKey;
+    const preparation = { sourceMember: sourceSnapshot.currentness.sourceMember, publishedSourceVersion: null,
+      expectedResourceRevision: resource.resourceRevision, expectedStoredSourceVersion: null,
+      recipientMode: 'e2ee' as const, recipientContentPublicKeyFingerprint: 'recipient-content-key', recipientContentPublicKey };
+    const publication = prepareTeamCredentialDirectMaterial({ sourceSnapshot, expected: preparation,
+      homeServerIdentityId: 'home', teamId: resource.teamId,
+      resourceId: directResource.id, recipientAccountId: 'recipient' });
+    if (!publication.ok) throw new Error('Producer publication required');
+    const published = publication.item;
+    let revoked = false;
+    // Only Home HTTP is substituted: the real producer's bytes enter the real recipient opener.
+    const http = vi.spyOn(axios, 'post').mockImplementation(async url => {
+      if (!String(url).endsWith('/direct-material')) throw new Error('Unexpected Home request in direct preflight');
+      return { status: 200, data: revoked ? { status: 'unavailable', reason: 'access_removed' } : {
+        status: 'ready', recipientMode: 'e2ee', stored: published.stored,
+        admittedResource: { teamId: directResource.teamId },
+        expected: { homeServerIdentityId: 'home', teamId: resource.teamId, resourceId: directResource.id,
+          resourceRevision: resource.resourceRevision, recipientAccountId: 'recipient',
+          sourceVersion: published.sourceVersion, sourceMemberKey: published.sourceMemberKey },
+      } };
+    });
+    const directory = await mkdtemp(join(tmpdir(), 'team-native-preflight-'));
+    const controller = pluginReloadController;
+    const credentials = { token: 'synthetic-token', encryption: { type: 'legacy' as const, secret: recoverySecret } };
+    const client = createRequesterTeamCredentialDirectMaterialClient({ credentials, serverHttpBaseUrl: 'https://home.test',
+      readAccountEncryptionMode: async () => 'e2ee' });
+    const established = createQualifiedConnectedAccountEstablishedRuntimeOwner({ credentials, reloadController: controller,
+      getAccountEncryptionMode: async () => 'e2ee',
+      configuration: { read: async () => null,
+        secrets: { admit: async () => undefined, has: async () => false, read: async () => null } } });
+    const purposes = createDaemonConnectedAccountPurposeBindingRuntime({ reloadController: controller,
+      establishedRuntimeOwner: established, resolveQualifiedConnectedAccountV4Support: () => 'advertised',
+      openTeamDirect: client.open });
+    let runtime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
+    let cleanup: (() => void | Promise<void>) | null | undefined;
+    try {
+      runtime = await createAdmittedPluginRuntimeFixture({ happyHomeDir: directory, controller,
+        runtimeOptions: { contributes: contributions,
+          pluginIds: [...new Set([pluginId, scope.purpose.consumer.pluginId])], connectedAccounts: purposes.owner } });
+      const prepared = await prepareDaemonConnectedServices({
+        options: { ...launch.options, directory,
+          connectedServiceMaterializationIdentityV1: generateConnectedServiceMaterializationIdentityV1() },
+        normalizedExistingSessionId: 'admitted-session', requestedSessionId: 'admitted-session', effectiveResume: '',
+        catalogAgentId: agentId, credentials, api: await ApiClient.create(credentials),
+        connectedAccountsOwner: purposes.owner, activatePurposeBindings: purposes.activatePurposeBindings,
+        activeServerDir: join(directory, 'server'), connectedServicesMaterializationBaseDir: join(directory, 'materialized'),
+        connectedServiceRefreshCoordinator: null, processEnv: {}, pluginRuntimeRegistry: runtime.registry,
+      });
+      expect(prepared).toMatchObject({ ok: true });
+      if (!prepared.ok) throw new Error('Direct Team native preflight refused');
+      cleanup = prepared.auth?.cleanupOnExit;
+      if (agentId !== 'qwen') expect(prepared.auth?.env).toMatchObject({ [expectedEnvironmentKey]: token });
+      // Qwen's later no-model Agent hook is outside this daemon preparation test.
+      // No model or environment-use declaration is manufactured here.
+      const request = { teamId: origin.teamId, resourceId: origin.resourceId,
+        consumer: { kind: 'session' as const, sessionId: 'admitted-session' },
+        slot: { kind: 'connected_service_purpose' as const, purpose: origin.purpose }, disclosedMember: origin.disclosedMember };
+      expect(await client.open(request)).toMatchObject({ ok: true });
+      revoked = true;
+      expect(await client.open(request)).toEqual({ ok: false, reason: 'access_removed' });
+      expect(http.mock.calls[0]?.[0]).toContain('/teams/' + resource.teamId + '/');
+    } finally {
+      await cleanup?.(); await runtime?.dispose();
+      await rm(directory, { recursive: true, force: true }); http.mockRestore();
+    }
+  }, 60_000);
+});
+
+it.each(['coded', 'uncoded'] as const)('retains the original %s cause through Team launch projection', kind => {
+  const source = Object.assign(new TypeError('Authorization: Bearer fixture-private'),
+    kind === 'coded' ? { code: 'ECONNREFUSED' } : {});
+  const error = projectTeamCredentialLaunchFailure(source, 'purpose_binding', 'broker_unavailable');
+  expect(error.failureCause).toMatchObject({ code: 'broker_unavailable', phase: 'authentication',
+    actionCause: { errorClass: 'TypeError', errorCode: kind === 'coded' ? 'ECONNREFUSED' : null } });
+  expect(classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error })).toMatchObject({ code: 'broker_unavailable',
+    failureCause: { actionCause: { errorClass: 'TypeError', errorCode: kind === 'coded' ? 'ECONNREFUSED' : null } } });
+  expect(JSON.stringify(error.failureCause)).not.toContain('fixture-private');
+});
+
+
+it('retains the canonical runtime cause when a Team launch refusal is reclassified', () => {
+  const original = new SessionTeamCredentialLaunchUnavailableError('broker_unavailable', 'binding',
+    Object.assign(new TypeError('Bearer private-reclassification-fixture'), { code: 'ECONNREFUSED' }));
+  const reclassified = new SessionTeamCredentialLaunchUnavailableError('resource_unavailable', 'binding', original);
+  expect(reclassified.code).toBe('resource_unavailable');
+  expect(reclassified.failureCause).toEqual(original.failureCause);
+  expect(reclassified.failureCause).toMatchObject({ actionCause: { errorClass: 'TypeError', errorCode: 'ECONNREFUSED' } });
+});

@@ -1,11 +1,12 @@
 import * as React from 'react';
-import { Pressable, View } from 'react-native';
+import { View } from 'react-native';
 
 import type {
     AgentInputExtraActionChip,
     AgentInputExtraActionChipRenderContext,
 } from '@/components/sessions/agentInput/agentInputContracts';
 import type { AgentInputContentPopoverConfig } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
+import type { AgentInputControlId, AgentInputControlPlacement } from '@/components/sessions/agentInput/controls/agentInputControlTypes';
 import {
     AGENT_INPUT_CHIP_ICON_SIZE_PX,
     AGENT_INPUT_CHIP_ICON_STYLE,
@@ -17,6 +18,9 @@ import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { normalizeNodeForView } from '@/components/ui/rendering/normalizeNodeForView';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
+import { EXECUTION_RUN_REPORT_CHIP_KEY, getExecutionRunReportChipPlacement, getExecutionRunStartChipDefinition } from './executionRunStartChipPlacements';
+import { AgentInputRailChip } from '@/components/sessions/agentInput/definitions/agentInputChipRowReach';
+export { EXECUTION_RUN_REPORT_CHIP_KEY, getExecutionRunReportChipPlacement } from './executionRunStartChipPlacements';
 
 /**
  * The start's own chips (lab `convo-S1`): each decision of a start — who reviews, permissions,
@@ -27,6 +31,11 @@ import { t } from '@/text';
 
 export function createExecutionRunStartContentChip(params: Readonly<{
     key: string;
+    controlId: AgentInputControlId;
+    placementId?: string;
+    placementTitle?: string;
+    placement?: AgentInputControlPlacement;
+    pending?: boolean;
     icon: IconName;
     label: string;
     title: string;
@@ -44,6 +53,8 @@ export function createExecutionRunStartContentChip(params: Readonly<{
     return {
         key: params.key,
         requirement: params.requirement,
+        controlId: params.controlId,
+        placement: { ...(params.placement ?? { id: params.placementId ?? `${params.controlId}:${params.key}`, title: params.placementTitle ?? params.title, icon: params.icon, defaultPlacement: 'overflow' } satisfies AgentInputControlPlacement), pending: params.pending === true },
         onIntent: params.onIntent,
         stabilityKey: `${params.label}:${params.disabled === true}:${params.requirement?.code ?? ''}:${params.requirement?.fieldPath ?? ''}:${params.revision ?? ''}`,
         collapsedContentPopover: {
@@ -54,14 +65,12 @@ export function createExecutionRunStartContentChip(params: Readonly<{
             maxWidthCap: 460,
             maxHeightCap: 560,
             keyboardShouldPersistTaps: 'handled',
-            // A phone gets the shared sheet, named in its band, rather than a card over the form's own
-            // fields (a Run now form is itself a sheet there); the anchored popover leads with its content.
-            phonePresentation: 'sheet',
-            header: { title: params.title, placement: 'sheet' },
+            // The anchored popover leads with its content; the title names it.
+            header: { title: params.title, placement: 'label' },
             renderContent: params.renderContent,
         },
         render: (ctx: AgentInputExtraActionChipRenderContext) => (
-            <Pressable
+            <AgentInputRailChip
                 ref={ctx.chipAnchorRef}
                 testID={params.testID}
                 accessibilityRole="button"
@@ -75,17 +84,18 @@ export function createExecutionRunStartContentChip(params: Readonly<{
                     params.onIntent?.();
                     ctx.toggleCollapsedPopover?.(params.key);
                 }}
-                hitSlop={{ top: 8, bottom: 10, left: 4, right: 4 }}
-                style={(state) => ctx.chipStyle(state.pressed)}
+                style={ctx.chipStyle}
             >
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                     {normalizeNodeForView(<Icon name={params.icon} size={AGENT_INPUT_CHIP_ICON_SIZE_PX} color={ctx.iconColor} style={AGENT_INPUT_CHIP_ICON_STYLE} />)}
                     {ctx.showLabel && !params.iconOnly ? <Text numberOfLines={1} style={ctx.textStyle}>{params.label}</Text> : null}
                 </View>
-            </Pressable>
+            </AgentInputRailChip>
         ),
     };
 }
+
+const REMOVE_TARGET_STYLE = () => ({ width: AGENT_INPUT_CHIP_REMOVE_TARGET_WIDTH_PX, alignItems: 'center', justifyContent: 'center', alignSelf: 'stretch' }) as const;
 
 /**
  * One chosen reviewer (lab `convo-S1`): its mark and name, and × to take it off the review. The
@@ -102,6 +112,8 @@ export function createExecutionRunReviewerChip(params: Readonly<{
     const removeLabel = t('agentStart.chips.removeReviewer', { name: params.label });
     return {
         key,
+        controlId: 'reviewComments',
+        placement: { id: `reviewComments:${key}`, title: getExecutionRunStartChipDefinition('reviewersAdd').placement.title, defaultPlacement: 'overflow', pending: true },
         stabilityKey: `${params.label}:${params.disabled === true}`,
         collapsedAction: ({ tint }) => ({
             id: key,
@@ -119,38 +131,38 @@ export function createExecutionRunReviewerChip(params: Readonly<{
             >
                 {normalizeNodeForView(params.mark)}
                 <Text numberOfLines={1} style={ctx.textStyle}>{params.label}</Text>
-                <Pressable
+                <AgentInputRailChip
                     testID={`${key}:remove`}
                     accessibilityRole="button"
                     accessibilityLabel={removeLabel}
                     accessibilityState={{ disabled: params.disabled === true }}
                     disabled={params.disabled}
                     onPress={params.onRemove}
-                    hitSlop={{ top: 8, bottom: 10, left: 2, right: 4 }}
-                    style={{ width: AGENT_INPUT_CHIP_REMOVE_TARGET_WIDTH_PX, alignItems: 'center', justifyContent: 'center', alignSelf: 'stretch' }}
+                    // Inside the chip: the target reaches only the room beside the glyph that the chip's padding leaves.
+                    hitReach={{ left: 2, right: 4 }}
+                    style={REMOVE_TARGET_STYLE}
                 >
                     {normalizeNodeForView(<Icon name="x" size={AGENT_INPUT_CHIP_ICON_SIZE_PX - 2} color={ctx.iconColor} />)}
-                </Pressable>
+                </AgentInputRailChip>
             </View>
         ),
     };
 }
 
-export const EXECUTION_RUN_REPORT_CHIP_KEY = 'execution-run-start-report';
-
 /**
- * "Report to this session": when on, the finished run wakes this session with its result
- * (`notifyParentOnCompletion` on the start). The chip holds the switch; the collapsed menu offers
- * the same toggle as a row.
+ * Report the settled Run to this Session. Its Follow policy decides when the report wakes it.
  */
 export function createExecutionRunReportChip(params: Readonly<{
     value: boolean;
+    pending?: boolean;
     disabled?: boolean;
     onChange: (next: boolean) => void;
 }>): AgentInputExtraActionChip {
     const label = t('agentStart.reportToSession');
     return {
         key: EXECUTION_RUN_REPORT_CHIP_KEY,
+        controlId: 'delivery',
+        placement: { ...getExecutionRunReportChipPlacement(), pending: params.pending === true },
         stabilityKey: `${params.value}:${params.disabled === true}`,
         collapsedAction: ({ tint }) => ({
             id: EXECUTION_RUN_REPORT_CHIP_KEY,

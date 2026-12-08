@@ -111,8 +111,9 @@ export async function runCliJson(params: Readonly<{
   env: NodeJS.ProcessEnv;
   label: string;
   args: string[];
-  timeoutMs?: number;
+  timeoutMs?: number | null;
   acceptedExitCodes?: readonly number[];
+  echoStderrLine?: (line: string) => boolean;
   cliLaunchSpec?: CliTestLaunchSpec;
   launchOptions?: Readonly<{
     preferSourceEntrypoint?: boolean;
@@ -133,7 +134,6 @@ export async function runCliJson(params: Readonly<{
     () => resolveCliTestLaunchSpec(
       { testDir: params.testDir, env: launchEnv },
       {
-        snapshotDir: resolvePath(join(params.testDir, 'cli-dist')),
         preferSourceEntrypoint: params.launchOptions?.preferSourceEntrypoint,
         skipSourceFreshnessCheck: params.launchOptions?.skipSourceFreshnessCheck,
       },
@@ -165,6 +165,7 @@ export async function runCliJson(params: Readonly<{
       stdoutPath,
       stderrPath,
       timeoutMs: params.timeoutMs,
+      echoStderrLine: params.echoStderrLine,
     });
   } catch (error) {
     const failedProcessOutcome = readLoggedCommandProcessOutcome(error);

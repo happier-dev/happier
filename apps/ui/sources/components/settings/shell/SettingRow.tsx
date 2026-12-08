@@ -4,14 +4,15 @@ import { useIsFocused, useLocalSearchParams } from '@/components/appShell/worksp
 import { useDestinationInstanceKey } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import { t } from '@/text';
+import { t, usePreferredLanguage } from '@/text';
 import { Item, type ItemProps } from '@/components/ui/lists/Item';
 import { usePopoverScrollSourceRef } from '@/components/ui/popover';
+import { findVerticalScroller } from '@/components/ui/code/view/readCodeViewReadingLine';
 import { useLayoutMaxWidth } from '@/components/ui/layout/layout';
 import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
 import { GROUPED_SURFACE_RADIUS_PX, PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { ItemRevealContext } from '@/components/ui/lists/ItemRevealContext';
-import { useItemGroupRowPosition } from '@/components/ui/lists/ItemGroupRowPosition';
+import { ItemGroupRowPositionProvider, useItemGroupRowPosition } from '@/components/ui/lists/ItemGroupRowPosition';
 import { getItemGroupRowCornerRadii } from '@/components/ui/lists/itemGroupRowCorners';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { SETTING_ANCHOR_QUERY_PARAM, type SettingRef, type SettingsSectionRef } from '@/components/settings/catalog/settingDeclarations';
@@ -19,7 +20,7 @@ import { SETTING_ANCHOR_QUERY_PARAM, type SettingRef, type SettingsSectionRef } 
 /** How long the row stays marked after search opens it (two gentle pulses). */
 const REVEAL_PULSE_MS = 650;
 /** Lets the page lay out before the reveal scrolls to it. */
-const REVEAL_DELAY_MS = 250;
+export const REVEAL_DELAY_MS = 250;
 
 /**
  * Requested anchors whose row is mounted right now. A `SettingSection` holding the requested setting
@@ -69,10 +70,25 @@ function useRegisterRequestedAnchor(anchor: string, isTarget: boolean) {
 }
 
 /**
+ * Centres a host that fits the visible page; a taller one (a whole section on a phone) lands at the
+ * top of its scroller, so its heading sits just under the page header instead of above the screen.
+ */
+function revealWebBlock(host: unknown): 'center' | 'start' {
+    if (typeof HTMLElement === 'undefined' || !(host instanceof HTMLElement)) return 'center';
+    const scroller = findVerticalScroller(host);
+    return scroller && host.getBoundingClientRect().height > scroller.clientHeight ? 'start' : 'center';
+}
+
+/**
  * Scrolls the host into view and pulses its overlay twice once `active` turns on (after `delayMs`);
  * under reduced motion it marks it briefly without animation.
  */
-function useSettingReveal(active: boolean, delayMs: number) {
+/** Scrolls the host into view and pulses it once while `active`: settings search anchors and in-page section links. */
+export function useSettingReveal(
+    /** On, or the id of the target to reveal: a new id reveals again while the page stays mounted. */
+    active: boolean | string | null,
+    delayMs: number,
+) {
     const focused = useIsFocused();
     const reducedMotion = useReducedMotionPreference();
     const scrollSourceRef = usePopoverScrollSourceRef();
@@ -85,11 +101,12 @@ function useSettingReveal(active: boolean, delayMs: number) {
         if (!active || !focused) return;
         const timer = setTimeout(() => {
             const node = hostRef.current as unknown as {
-                scrollIntoView?: (options: Readonly<{ block: 'center'; behavior: 'auto' | 'smooth' }>) => void;
+                scrollIntoView?: (options: Readonly<{ block: 'center' | 'start'; behavior: 'instant' }>) => void;
                 measureLayout?: (relativeTo: unknown, onSuccess: (x: number, y: number) => void, onFail: () => void) => void;
             } | null;
             if (Platform.OS === 'web') {
-                node?.scrollIntoView?.({ block: 'center', behavior: reducedMotion ? 'auto' : 'smooth' });
+                // Land before pulsing: a long smooth scroll can outlast the entire highlight.
+                node?.scrollIntoView?.({ block: revealWebBlock(hostRef.current), behavior: 'instant' });
             } else {
                 const scroll = scrollSourceRef?.current as { scrollTo?: (options: Readonly<{ y: number; animated: boolean }>) => void; getInnerViewNode?: () => unknown } | null | undefined;
                 node?.measureLayout?.(scroll?.getInnerViewNode?.() ?? scroll, (_x, y) => {
@@ -152,6 +169,7 @@ export type SettingRowProps = Omit<ItemProps, 'title' | 'subtitle'> & Readonly<{
  * shows. Revealing it from search is `SettingAnchor`'s job.
  */
 export const SettingRow = React.memo(function SettingRow(props: SettingRowProps) {
+    usePreferredLanguage();
     const { setting, subtitle, showDivider, ...itemProps } = props;
     return (
         <SettingAnchor setting={setting} showDivider={showDivider}>
@@ -170,7 +188,7 @@ export const SettingRow = React.memo(function SettingRow(props: SettingRowProps)
  * rows and sections expose their reveal scope to disclosures. Route/virtualized owners may ask
  * through `useSettingRevealRequested` when they must first bring an anchor into the rendered tree.
  */
-function useRequestedSettingAnchor(): string | null {
+export function useRequestedSettingAnchor(): string | null {
     const params: Readonly<Record<string, string | string[] | undefined>> = useLocalSearchParams();
     const requested = params[SETTING_ANCHOR_QUERY_PARAM];
     return (Array.isArray(requested) ? requested[0] : requested) ?? null;
@@ -209,9 +227,11 @@ type SettingAnchorProps = Readonly<{
 export const SettingAnchor = React.memo(function SettingAnchor(props: SettingAnchorProps) {
     const requested = useRequestedSettingAnchor();
     // A fragment of rows has no divider of its own; only a single row takes the section's divider.
-    const child = props.showDivider === undefined || props.children.type === React.Fragment
-        ? props.children
-        : React.cloneElement(props.children as React.ReactElement<{ showDivider?: boolean }>, { showDivider: props.showDivider });
+    const child = props.children.type === React.Fragment
+        ? <AnchoredRows>{(props.children as React.ReactElement<{ children?: React.ReactNode }>).props.children}</AnchoredRows>
+        : props.showDivider === undefined
+            ? props.children
+            : React.cloneElement(props.children as React.ReactElement<{ showDivider?: boolean }>, { showDivider: props.showDivider });
     const isTarget = requested !== null && (props.setting
         ? props.setting.anchor === requested
         : props.settings.some((setting) => setting.anchor === requested));
@@ -219,6 +239,24 @@ export const SettingAnchor = React.memo(function SettingAnchor(props: SettingAnc
         {props.setting ? <SettingAnchorHost setting={props.setting} isTarget={isTarget}>{child}</SettingAnchorHost> : child}
     </ItemRevealContext.Provider>;
 });
+
+/**
+ * The rows of an anchored fragment. The section sees the anchor as one row, so each row inside gets its own
+ * place from the anchor's: only the anchor's first row can be first and only its last row can be last.
+ */
+function AnchoredRows(props: Readonly<{ children?: React.ReactNode }>) {
+    const position = useItemGroupRowPosition();
+    const rows = React.Children.toArray(props.children);
+    if (position === null) return <>{rows}</>;
+    return <>{rows.map((row, index) => (
+        <ItemGroupRowPositionProvider
+            key={React.isValidElement(row) && row.key !== null ? row.key : index}
+            value={{ isFirst: position.isFirst && index === 0, isLast: position.isLast && index === rows.length - 1 }}
+        >
+            {row}
+        </ItemGroupRowPositionProvider>
+    ))}</>;
+}
 
 function SettingAnchorHost(props: Readonly<{
     setting: SettingRef;
@@ -233,6 +271,25 @@ function SettingAnchorHost(props: Readonly<{
         <View ref={hostRef} nativeID={`setting-${setting.anchor}`} style={styles.host}>
             {props.children}
             {isTarget ? <RevealOverlay highlight={highlight} testID={`setting-reveal.${setting.anchor}`} /> : null}
+        </View>
+    );
+}
+
+/**
+ * The same reveal for a row that just arrived (a gateway family that was connected moves into its
+ * section): it scrolls into view and pulses once when `active` turns on. The host is always rendered so
+ * the row keeps its mount when the pulse starts.
+ */
+export function RowArrivalReveal(props: Readonly<{ active: boolean; testID: string; children: React.ReactElement; showDivider?: boolean }>) {
+    const { hostRef, highlight } = useSettingReveal(props.active, 0);
+    // Like SettingAnchor: the row draws the divider its section gives this wrapper.
+    const child = props.showDivider === undefined
+        ? props.children
+        : React.cloneElement(props.children as React.ReactElement<{ showDivider?: boolean }>, { showDivider: props.showDivider });
+    return (
+        <View ref={hostRef} style={styles.host}>
+            {child}
+            {props.active ? <RevealOverlay highlight={highlight} testID={props.testID} /> : null}
         </View>
     );
 }

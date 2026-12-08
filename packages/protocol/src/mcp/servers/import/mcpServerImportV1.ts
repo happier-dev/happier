@@ -1,7 +1,8 @@
-import { z } from 'zod/mini';
+import { z } from '../../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { ValueRefV1Schema, type ValueRefV1 } from '../../../valueRefs/valueRefV1.js';
-import { PERSONAL_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1, PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '../../../account/settings/personalSavedSecretActionsV1.js';
+import { PERSONAL_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1, PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1,
+    PersonalSavedSecretCreateInputObjectV1Schema } from '../../../account/settings/personalSavedSecretActionsV1.js';
 import { McpServerCatalogEntryV1Schema, type McpServerCatalogEntryV1 } from '../settingsV1.js';
 import type { DetectedMcpServerV1 } from '../daemonRpcV1.js';
 import { isMcpImportSecretNameV1, mcpImportValueInputIdV1,
@@ -10,8 +11,8 @@ import { isMcpImportSecretNameV1, mcpImportValueInputIdV1,
 
 export const McpImportValueChoiceV1Schema = lazyZodSchema(() => z.union([
     ValueRefV1Schema,
-    (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(PERSONAL_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1['secrets.create'], { t: z.literal('createSecret') })),
-    (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(PERSONAL_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1['secrets.create'], { value: true }), { t: z.literal('saveSecret') })),
+    z.extend(PersonalSavedSecretCreateInputObjectV1Schema, { t: z.literal('createSecret') }),
+    z.extend(z.omit(PersonalSavedSecretCreateInputObjectV1Schema, { value: true }), { t: z.literal('saveSecret') }),
 ]));
 export type McpImportValueChoiceV1 = z.infer<typeof McpImportValueChoiceV1Schema>;
 export const McpImportValuesV1Schema = lazyZodSchema(() => z.record(z.string(), McpImportValueChoiceV1Schema));
@@ -24,6 +25,7 @@ export const McpImportMovedSecretV1Schema = lazyZodSchema(() => z.strictObject({
 export type McpImportMovedSecretV1 = z.infer<typeof McpImportMovedSecretV1Schema>;
 export const McpImportPreviewV1Schema = lazyZodSchema(() => z.strictObject({
     servers: z.array(z.strictObject({ name: z.string(), title: z.optional(z.string()), transport: z.enum(['stdio', 'http', 'sse']),
+        auth: McpServerCatalogEntryV1Schema.shape.remote._zod.def.innerType.shape.auth,
         envNames: z.array(z.string()), headerNames: z.array(z.string()) })),
     inputs: z.array((<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(importInputMetadata, { suggestedValue: z.optional(z.string()), literalSecret: z.optional(z.literal(true)) }))),
     missingValues: z.array(importInputMetadata), duplicates: z.array(duplicate),
@@ -79,17 +81,23 @@ function admissibleChoice(choice: unknown, input: ImportedMcpInputDefinitionV1):
 }
 
 /** Preview never discloses a literal secret; every named value needs explicit caller admission. */
-export function prepareMcpServerImportV1(params: Readonly<{ parsed: ParseMcpServerImportV1Result; catalog: Catalog; values?: McpImportValuesV1 }>): McpImportPreviewV1 {
+function prepareMcpServerImportWithDraftsV1(params: Readonly<{ parsed: ParseMcpServerImportV1Result; catalog: Catalog; values?: McpImportValuesV1 }>) {
     const { drafts, duplicates } = selectDrafts(params.parsed, params.catalog);
     const required = new Set(drafts.flatMap(draftInputs));
     const inputs = params.parsed.inputs.filter(input => required.has(input.inputId));
     const missingValues = inputs.filter(input => !Object.hasOwn(params.values ?? {}, input.inputId)
         || !admissibleChoice(params.values![input.inputId], input)).map(withoutValue);
-    return { servers: drafts.map(draft => ({ name: draft.name, ...(draft.title ? { title: draft.title } : {}), transport: draft.transport,
+    const preview: McpImportPreviewV1 = { servers: drafts.map(draft => ({ name: draft.name, ...(draft.title ? { title: draft.title } : {}), transport: draft.transport,
+        ...(draft.remote?.auth ? { auth: draft.remote.auth } : {}),
         envNames: Object.keys(draft.env), headerNames: Object.keys(draft.remote?.headers ?? {}) })),
         inputs: inputs.map(input => input.secret ? { ...withoutValue(input), ...(input.suggestedValue !== undefined ? { literalSecret: true as const } : {}) } : input),
         missingValues, duplicates, movedSecrets: inputs.filter(input => input.secret && input.suggestedValue !== undefined).map(input => ({ inputId: input.inputId })),
         warnings: params.parsed.warnings, errors: params.parsed.errors };
+    return { preview, drafts, duplicates };
+}
+
+export function prepareMcpServerImportV1(params: Readonly<{ parsed: ParseMcpServerImportV1Result; catalog: Catalog; values?: McpImportValuesV1 }>): McpImportPreviewV1 {
+    return prepareMcpServerImportWithDraftsV1(params).preview;
 }
 
 export function prepareDetectedMcpServerImportV1(items: readonly DetectedMcpServerV1[], machineId: string): ParseMcpServerImportV1Result {
@@ -116,10 +124,9 @@ export async function materializeMcpServerImportV1(params: Readonly<{
     parsed: ParseMcpServerImportV1Result; catalog: Catalog; values?: McpImportValuesV1; nowMs: number; newId: () => string;
     createSecret: (input: z.infer<typeof PERSONAL_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1['secrets.create']>) => Promise<z.infer<typeof PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.create']>>;
 }>): Promise<McpServerImportPreparationV1> {
-    const preview = prepareMcpServerImportV1(params);
+    const { preview, drafts, duplicates } = prepareMcpServerImportWithDraftsV1(params);
     if (preview.errors.length || preview.missingValues.length) return { ok: false,
         code: preview.errors.length ? 'invalid_import' : 'missing_values', ...preview, movedSecrets: [] };
-    const { drafts, duplicates } = selectDrafts(params.parsed, params.catalog);
     const resolved = new Map<string, ValueRefV1>();
     const metadata = new Map(params.parsed.inputs.map(input => [input.inputId, input]));
     const resolve = (value: ImportedMcpDraftValueV1): ValueRefV1 => {
@@ -139,7 +146,8 @@ export async function materializeMcpServerImportV1(params: Readonly<{
         names.add(name);
         return { id: params.newId(), name, ...(draft.title ? { title: draft.title } : name !== draft.name ? { title: draft.name } : {}),
             ...(draft.description ? { description: draft.description } : {}), transport: draft.transport,
-            ...(draft.stdio ? { stdio: draft.stdio } : {}), ...(draft.remote ? { remote: { url: draft.remote.url, headers: {} } } : {}),
+            ...(draft.stdio ? { stdio: draft.stdio } : {}), ...(draft.remote ? { remote: { url: draft.remote.url, headers: {},
+                ...(draft.remote.auth ? { auth: draft.remote.auth } : {}) } } : {}),
             env: {}, ...(draft.origin ? { origin: draft.origin } : {}), createdAt: params.nowMs, updatedAt: params.nowMs } satisfies McpServerCatalogEntryV1;
     });
     // Validate commands, URLs, keys and template choices before persistent secret creation.
@@ -148,12 +156,13 @@ export async function materializeMcpServerImportV1(params: Readonly<{
         resolved.set(input.inputId, choice.t === 'createSecret' || choice.t === 'saveSecret'
             ? { t: 'savedSecret', secretId: 'pending-secret' } : choice);
     }
+    let validatedEntries: McpServerCatalogEntryV1[];
     try {
-        entries.forEach((entry, index) => {
+        validatedEntries = entries.map((entry, index) => {
             const draft = drafts[index]!;
             const env = Object.fromEntries(Object.entries(draft.env).map(([key, value]) => [key, resolve(value)]));
             const headers = Object.fromEntries(Object.entries(draft.remote?.headers ?? {}).map(([key, value]) => [key, resolve(value)]));
-            McpServerCatalogEntryV1Schema.parse({ ...entry, env, ...(entry.remote ? { remote: { ...entry.remote, headers,
+            return McpServerCatalogEntryV1Schema.parse({ ...entry, env, ...(entry.remote ? { remote: { ...entry.remote, headers,
                 ...(draft.remote?.urlTemplate ? { urlTemplate: resolve(draft.remote.urlTemplate) } : {}) } } : {}) });
         });
     } catch { return { ok: false, code: 'invalid_import', ...preview, errors: ['invalid-server-configuration'], movedSecrets: [] }; }
@@ -168,6 +177,7 @@ export async function materializeMcpServerImportV1(params: Readonly<{
             resolved.set(input.inputId, { t: 'savedSecret', secretId: secretRef });
         } catch (cause) { return { ok: false, code: 'secret_creation_failed', ...preview, movedSecrets, cause }; }
     }
+    if (movedSecrets.length === 0) return { ok: true, entries: validatedEntries, duplicates, movedSecrets };
     return { ok: true, entries: entries.map((entry, index) => {
         const draft = drafts[index]!;
         return McpServerCatalogEntryV1Schema.parse({ ...entry,

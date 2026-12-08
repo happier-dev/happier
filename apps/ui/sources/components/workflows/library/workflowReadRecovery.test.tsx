@@ -1,6 +1,8 @@
+import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { createDeferred, renderHook, standardCleanup } from '@/dev/testkit';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createDeferred, flushHookEffects, renderHook, renderScreen, standardCleanup, withPopoverWebGlobals } from '@/dev/testkit';
+import { reportPopoverContentLayout } from '@/dev/testkit/harness/popoverHarness';
 import { createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -13,6 +15,8 @@ import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/act
 import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
+import type { WorkflowDebugOccurrence } from '@/sync/domains/workflows/workflowDebugRunSeed';
+import { WORKFLOW_CONDITION_UNSET } from '../presentation/workflowConditionRules';
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
 installDisconnectedServerSocketBoundary();
@@ -23,6 +27,9 @@ const { useWorkflowReferenceDefinition } = await import('../presentation/useWork
 const { useWorkflowRunRolePrefill } = await import('../run/useWorkflowRunRolePrefill');
 const { useWorkflowRunVisibility } = await import('../run/useWorkflowRunVisibility');
 const { useWorkflowTestRunPresentation } = await import('../editor/useWorkflowTestRunPresentation');
+const { useWorkflowRunInvocationHistory } = await import('../run/useWorkflowRunInvocationHistory');
+const { useActiveServerAccountScopeLifetime } = await import('@/sync/domains/state/storage');
+const { useWorkflowInlineRunInvocations } = await import('../run/useWorkflowInlineRunControls');
 const { createWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
 const route = '/v3/automations/runs/workflow-storage';
 let serverId: string;
@@ -65,6 +72,81 @@ function invocationPage(index: ReturnType<typeof createWorkflowInvocationIndexFi
 }
 
 describe('Workflow sibling read recovery', () => {
+    it.each(['editor', 'inline', 'conditional'] as const)('%s reads only changed invocation facts on a wake and preserves complete demanded outputs', async surface => {
+        const step = { kind: 'step' as const, id: 'analyze',
+            document: { text: 'Analyze', references: [], attachments: [] }, input: [], result: { kind: 'text' as const } };
+        const definition = createWorkflowDefinitionFixture({ blocks: surface === 'conditional'
+            ? [{ kind: 'if', id: 'choice', when: WORKFLOW_CONDITION_UNSET, then: [step],
+                otherwise: [{ ...step, id: 'other' }] }] : [step] });
+        let indices = Array.from({ length: 24 }, (_, index) => createWorkflowInvocationIndexFixture({ runId,
+            id: `invocation-${index}`, sequence: String(index), parentRecordId: index === 0 ? null
+                : surface === 'conditional' && index > 1 ? 'invocation-1' : 'invocation-0',
+            attempt: String(Math.max(0, index - (surface === 'conditional' ? 2 : 1))),
+            lifecycle: index === 0 || surface === 'conditional' && index === 1 || index === 23 ? 'completed' : 'superseded', contentRevision: '1' }));
+        const output = 'Complete, untruncated output. '.repeat(800).trim();
+        const keyCensus = invocationPage(indices[0]!, 2).keyCensus;
+        const reads: { indices: number; bodies: number }[] = [];
+        home.answer(serverId, route, { select: raw => {
+            const input = raw as { cursor?: string; invocationId?: string; knownContentRevisions?: Record<string, string>; progressEnvelopes?: boolean };
+            const matches = indices.filter(index => input.invocationId ? index.id === input.invocationId
+                : input.knownContentRevisions?.[index.id] !== index.contentRevision);
+            const offset = Number(input.cursor ?? 0);
+            const selected = matches.slice(offset, offset + 8);
+            reads.push({ indices: selected.length, bodies: input.progressEnvelopes ? selected.length : 0 });
+            const bodies = !input.progressEnvelopes ? [] : selected.map(index => {
+                const conditional = surface === 'conditional' && index.id === 'invocation-1';
+                const root = index.parentRecordId === null;
+                const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: root ? 'root' : conditional ? 'if' : 'step',
+                    invocationPath: { blockId: root ? '$root' : conditional ? 'choice' : 'analyze', scope: [] }, attempt: index.attempt,
+                    logicalInvocationRecordId: root || conditional ? index.id : surface === 'conditional' ? 'invocation-2' : 'invocation-1', result: output,
+                    ...(index.attempt === '0' ? {} : { previousAttemptRecordId: `invocation-${Number(index.sequence) - 1}` }),
+                    ...(conditional ? { container: { kind: 'if', selected: 'then', nextBlockOrdinal: '1' } } : {}) });
+                return [index.id, serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
+                    binding: { v: 1, purpose: 'invocation_progress', accountId: 'recovery-account', runId,
+                        recordId: index.id, sequence: index.sequence, parentRecordId: index.parentRecordId,
+                        memberOrdinal: index.memberOrdinal, attempt: index.attempt }, progress }))] as const;
+            });
+            return { body: { invocations: selected, parentRevision: 2,
+                ...(offset + selected.length < matches.length ? { nextCursor: String(offset + selected.length) } : {}),
+                ...(input.progressEnvelopes ? { keyCensus,
+                    progressEnvelopesByInvocationId: Object.fromEntries(bodies.map(([id, envelope]) => [id, envelope])) } : {}) } };
+        } });
+        const lifetime = { scope: { serverId, accountId: 'recovery-account' }, isCurrent: () => true,
+            onRetire: () => ({ dispose() {} }) };
+        function Reader(props: Readonly<{ opened: boolean }>) {
+            const inspectedRunId = surface === 'inline' ? null : runId;
+            const history = useWorkflowRunInvocationHistory(inspectedRunId);
+            const presentation = useWorkflowTestRunPresentation({ runId: inspectedRunId, definition, editable: true,
+                history, lifetime: useActiveServerAccountScopeLifetime() });
+            const inline = useWorkflowInlineRunInvocations({ runIds: surface === 'inline' ? [runId] : [], accountLifetime: lifetime, enabled: props.opened });
+            return surface !== 'inline' ? <>{props.opened ? presentation.step?.('analyze')?.footer : null}</>
+                : <>{inline.byRunId.get(runId)?.at(-1)?.progress.result as string | undefined}</>;
+        }
+        const screen = await renderScreen(<Reader opened={false} />);
+        if (surface !== 'inline') {
+            await waitForHomeGovernance(() => expect(storage.getState().workflowRunInvocationsByRunId[workflowRunStoreKey(runId)]?.history.invocationIds).toHaveLength(indices.length));
+            expect(reads.reduce((total, read) => total + read.bodies, 0)).toBe(0);
+        } else expect(reads).toEqual([]);
+        await act(async () => screen.update(<Reader opened />));
+        await waitForHomeGovernance(() => expect(screen.getTextContent().includes(output)).toBe(true));
+        expect(reads.reduce((total, read) => total + read.bodies, 0)).toBe(surface === 'inline' ? indices.length : surface === 'conditional' ? 2 : 1);
+        const before = reads.length;
+        indices = indices.map((index, position) => position === indices.length - 1 ? { ...index, contentRevision: '2' } : index);
+        await act(async () => publishHomeAccountChange(serverId, [`workflow-run:${runId}`]));
+        await waitForHomeGovernance(() => expect(storage.getState().workflowRunInvocationsByRunId[workflowRunStoreKey(runId)]
+            ?.factsById[indices.at(-1)!.id]?.opened?.index.contentRevision).toBe('2'));
+        expect(reads.slice(before).reduce((total, read) => total + read.bodies, 0)).toBe(1);
+        expect(reads.slice(before).filter(read => read.bodies === 0).reduce((total, read) => total + read.indices, 0))
+            .toBe(surface === 'inline' ? 0 : 1);
+        expect(screen.getTextContent().includes(output)).toBe(true);
+        expect(storage.getState().workflowRunInvocationsByRunId[workflowRunStoreKey(runId)]?.history.invocationIds).toHaveLength(indices.length);
+        expect(storage.getState().workflowRunInvocationsByRunId[workflowRunStoreKey(runId)]?.history.nextCursor).toBeNull();
+        const unchanged = reads.length;
+        await act(async () => publishHomeAccountChange(serverId, [`workflow-run:${runId}`]));
+        await waitForHomeGovernance(() => expect(reads.length).toBeGreaterThan(unchanged));
+        expect(reads.slice(unchanged).reduce((total, read) => total + read.indices + read.bodies, 0)).toBe(0);
+    });
+
     it('replaces a retired Role-prefill read without waiting for its old response', async () => {
         const retired = createDeferred<void>();
         home.answer(serverId, route, { respondAfter: retired.promise, body: { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} } });
@@ -101,7 +183,7 @@ describe('Workflow sibling read recovery', () => {
         const invocation = createWorkflowInvocationIndexFixture({ runId, id: '00000000-0000-4000-8000-000000000003', lifecycle: 'running', sequence: '1' });
         const retired = createDeferred<void>();
         home.answer(serverId, route, { respondAfter: retired.promise, body: invocationPage(invocation, 1) });
-        await renderHook(() => useWorkflowTestRunPresentation({ runId, definition: createWorkflowDefinitionFixture(), editable: true }));
+        await renderHook(() => useWorkflowRunInvocationHistory(runId));
         await waitForHomeGovernance(() => expect(home.requestsFor(route)).toHaveLength(1));
         home.answer(serverId, route, { body: invocationPage(invocation, 1) });
         await act(async () => retireActiveServerAccountScopeLifetime());
@@ -112,5 +194,94 @@ describe('Workflow sibling read recovery', () => {
         await waitForHomeGovernance(() => expect(storage.getState().workflowRunInvocationsByRunId[workflowRunStoreKey(runId)]?.factsById[invocation.id]?.lifecycle).toBe('completed'));
         await act(async () => retired.resolve());
         expect(storage.getState().workflowRunInvocationsByRunId[workflowRunStoreKey(runId)]?.factsById[invocation.id]?.lifecycle).toBe('completed');
+    });
+
+    it.each([false, true])('opens, pins and tests the same selected loop item from the inspected Run (debug: %s)', async (debug) => {
+        const { WorkflowStepIoOverlay } = await import('../editor/stepIo/WorkflowStepIoOverlay');
+        const { createWorkflowEditorReadable } = await import('../editor/workflowEditorDraftStore');
+        const { buildWorkflowEditorDraftFromDefinition } = await import('@/sync/domains/workflows/workflowAuthoring');
+        const { readWorkflowPinnedOutputs, unpinWorkflowOutput } = await import('@/sync/domains/workflows/workflowPinnedOutputs');
+        const scope = { serverId, accountId: 'recovery-account' };
+        const definition = createWorkflowDefinitionFixture({ blocks: [{
+            kind: 'loop', id: 'files', repetition: { kind: 'items', items: { kind: 'literal', value: ['Alpha', 'Beta'] },
+                execution: 'parallel', failurePolicy: 'collect_outcomes' },
+            body: [{ kind: 'step', id: 'analyze', document: { text: 'Analyze', references: [], attachments: [] }, input: [], result: { kind: 'text' } }],
+        }] });
+        const draftStore = createWorkflowEditorReadable(buildWorkflowEditorDraftFromDefinition({
+            draftId: sourceArtifactId, name: 'Files', definition,
+        }));
+        const root = createWorkflowInvocationIndexFixture({ id: 'root', runId, sequence: '0' });
+        const loop = createWorkflowInvocationIndexFixture({ id: 'loop', runId, parentRecordId: root.id, sequence: '1' });
+        const occurrences = [0, 1].map(item => {
+            const frame = createWorkflowInvocationIndexFixture({ id: `item-${item}`, runId, parentRecordId: loop.id,
+                memberOrdinal: String(item), sequence: String(2 + item * 2) });
+            const index = createWorkflowInvocationIndexFixture({ id: `analyze-${item}`, runId, parentRecordId: frame.id,
+                sequence: String(3 + item * 2), lifecycle: 'completed' });
+            const invocationPath = { blockId: 'analyze', scope: [{ kind: 'iteration' as const, blockId: 'files', index: item }] };
+            const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: 'step',
+                attempt: index.attempt, logicalInvocationRecordId: index.id, invocationPath,
+                result: item === 0 ? 'First item output' : 'Second item output' });
+            const envelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
+                binding: { v: 1, purpose: 'invocation_progress', accountId: scope.accountId, runId, recordId: index.id,
+                    sequence: index.sequence, parentRecordId: index.parentRecordId, memberOrdinal: index.memberOrdinal,
+                    attempt: index.attempt }, progress }));
+            return { frame, index, envelope, invocationPath };
+        });
+        const opened: string[] = [];
+        home.answer(serverId, route, { select: raw => {
+            const input = raw as { invocationId?: string; progressEnvelopes?: boolean };
+            if (!input.invocationId) return { body: { invocations: [root, loop, ...occurrences.flatMap(item => [item.frame, item.index])], parentRevision: 2 } };
+            const occurrence = occurrences.find(item => item.index.id === input.invocationId);
+            if (!occurrence || !input.progressEnvelopes) throw new Error('Expected an exact invocation body read');
+            opened.push(occurrence.index.id);
+            return { body: { invocations: [occurrence.index], parentRevision: 2, keyCensus: invocationPage(root, 2).keyCensus,
+                progressEnvelopesByInvocationId: { [occurrence.index.id]: occurrence.envelope } } };
+        } });
+        const onTestStep = vi.fn();
+        const onSelectDebugOccurrence = vi.fn();
+        function Overlay() {
+            const lifetime = useActiveServerAccountScopeLifetime();
+            const history = useWorkflowRunInvocationHistory(runId, lifetime);
+            const [cut, setCut] = React.useState<WorkflowDebugOccurrence | null>(debug ? {
+                fromOccurrencePath: occurrences[1]!.invocationPath, sourceAttemptId: occurrences[1]!.index.id,
+            } : null);
+            return <WorkflowStepIoOverlay draftStore={draftStore} blockId="analyze" editable compact initialTab="settings"
+                anchorRef={React.useRef(null)} onChange={() => {}} onClose={() => {}} renderStepTab={null} settings={null}
+                runId={runId} runChoices={[]} onSelectRun={() => {}} runDefinition={definition} runHistory={history} runLifetime={lifetime}
+                debugCut={cut} onSelectDebugOccurrence={occurrence => { onSelectDebugOccurrence(occurrence); setCut(occurrence); }}
+                canSeedRun pinScope={{ scope, workflowId: sourceArtifactId }} onTestStep={onTestStep} testIDPrefix="editor" />;
+        }
+        const restorePopoverGlobals = withPopoverWebGlobals();
+        const screen = await renderScreen(<Overlay />, {
+            createNodeMock: element => element.type === 'View' ? {
+                measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) => receive(24, 40, 160, 32),
+            } : null,
+        });
+        try {
+            await screen.pressByTestIdAsync('editor-step-io-tabs:output');
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Second item output'));
+            // The Run and loop-item choice belongs to Output, beside what it selects (Lab 3 `2 › Step overlay`).
+            expect(screen.findByTestId('editor-step-io-output')
+                ?.findAll(node => node.props.testID === 'editor-step-io-select-occurrence').length).toBeGreaterThan(0);
+            await screen.pressByTestIdAsync('editor-step-io-select-occurrence');
+            await flushHookEffects({ frames: 1 });
+            await act(async () => { reportPopoverContentLayout(screen, { width: 260, height: 240 }); });
+            await flushHookEffects({ cycles: 2, frames: 1 });
+            await screen.pressByTestIdAsync('editor-step-io-occurrence-analyze-0');
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('First item output'));
+            await screen.pressByTestIdAsync('editor-step-io-output-pin');
+            await screen.pressByTestIdAsync('editor-step-io-test-step');
+            const first = occurrences[0]!;
+            const pin = { occurrencePath: first.invocationPath, output: 'First item output' };
+            expect(readWorkflowPinnedOutputs(scope, sourceArtifactId)).toEqual([pin]);
+            expect(onTestStep).toHaveBeenLastCalledWith({ fromOccurrencePath: first.invocationPath, mockOutputs: [pin],
+                seed: { seededFromRunId: runId, sourceAttemptId: first.index.id } });
+            if (debug) expect(onSelectDebugOccurrence).toHaveBeenCalledWith({ fromOccurrencePath: first.invocationPath, sourceAttemptId: first.index.id });
+            expect(opened).toEqual(['analyze-1', 'analyze-0']);
+        } finally {
+            await screen.unmount();
+            restorePopoverGlobals();
+            unpinWorkflowOutput(scope, sourceArtifactId, occurrences[0]!.invocationPath);
+        }
     });
 });

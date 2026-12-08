@@ -1,5 +1,6 @@
+import { normalizeRecognizedTranscriptText } from '@/voice/transcript/normalizeRecognizedTranscriptText';
 import { VoiceProviderOperationErrorCodeSchema } from '@happier-dev/protocol/voice/providerOperations';
-import { DaemonVoiceInferenceErrorCodeSchema } from '@happier-dev/protocol/daemon/voiceInference';
+import { DAEMON_VOICE_INFERENCE_CLIENT_ERROR_CODES } from '@/voice/runtime/daemonInference/daemonVoiceInferenceErrors';
 import { prepareDaemonVoiceInferenceSttSource } from '@/voice/input/prepareDaemonVoiceInferenceSttSource';
 import {
   parseLocalVoiceSttSettings,
@@ -25,7 +26,7 @@ export class MissingBundledSpeechCredentialError extends Error {
 
 const RECORDED_AUDIO_STT_FAILURE_CODES: ReadonlySet<string> = new Set([
   ...VoiceProviderOperationErrorCodeSchema.options,
-  ...DaemonVoiceInferenceErrorCodeSchema.options,
+  ...DAEMON_VOICE_INFERENCE_CLIENT_ERROR_CODES,
   'machine_unavailable',
   'invalid_response',
   'transfer_failed',
@@ -166,13 +167,13 @@ export function createRecordedAudioTranscriptionController(options?: Readonly<{
         adapter,
         stt,
       };
-      if (controller) return await controller.transcribe(context);
-      return await transcribeWithRegisteredSpeechProvider({
+      const text = controller ? await controller.transcribe(context) : await transcribeWithRegisteredSpeechProvider({
         params: context,
         providerId: provider,
         registry,
         runtime: speechRuntime,
       });
+      return normalizeRecognizedTranscriptText(text);
     },
   };
 }

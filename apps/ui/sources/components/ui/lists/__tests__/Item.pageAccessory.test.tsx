@@ -1,5 +1,6 @@
 import React from 'react';
 import type { ReactTestInstance } from 'react-test-renderer';
+import { Dimensions } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flattenTestStyle, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installUiListsCommonModuleMocks } from '../uiListsTestHelpers';
@@ -107,6 +108,52 @@ describe('Item adaptive accessory', () => {
         return { nativeEvent: { layout: { x: 0, y: 0, width, height: 48 } } };
     }
 
+    it.each([
+        { viewportWidth: 390, contentWidth: null },
+        { viewportWidth: 1440, contentWidth: 390 },
+    ])('stacks a $viewportWidth px page control before layout when its column is narrow', async ({ viewportWidth, contentWidth }) => {
+        const { Item } = await import('../Item');
+        const { ItemGroup } = await import('../ItemGroup');
+        const { PageFrame } = await import('@/components/ui/layout/PageFrame');
+        const { ListPresentationProvider } = await import('../listPresentation');
+        const { View } = await import('react-native');
+        const { act } = await import('react-test-renderer');
+        const { AppShellTailContext } = await import('@/components/navigation/shell/appShellTail');
+        const viewport = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: viewportWidth, height: 844, scale: 1, fontScale: 1 });
+        try {
+            const screen = await renderScreen(
+                <AppShellTailContext.Provider value={contentWidth === null ? null : {
+                    placement: 'sheet', divider: 'line', railOnCanvas: true, railHost: null, rightHost: null,
+                    railMoreHost: null, containerWidthPx: contentWidth,
+                }}>
+                    <ListPresentationProvider value="page">
+                        <PageFrame content="sections">
+                            <ItemGroup title="Retention">
+                                <Item title="Provider usage history" accessoryLayout="adaptive"
+                                    rightElement={<View testID="retention-control" />} />
+                            </ItemGroup>
+                        </PageFrame>
+                    </ListPresentationProvider>
+                </AppShellTailContext.Provider>,
+            );
+            const control = hostByTestID(screen, 'retention-control');
+            const placement = () => flattenTestStyle(accessorySection(hostByTestID(screen, 'retention-control')).props.style);
+            const first = placement();
+            const measurements: ReactTestInstance[] = [];
+            for (let node: ReactTestInstance | null = control; node; node = node.parent) {
+                if (typeof node.type === 'string' && typeof node.props.onLayout === 'function') measurements.push(node);
+            }
+            const row = measurements.at(-1)!;
+            await act(async () => row.props.onLayout(layoutEvent(358)));
+            expect(first).toMatchObject({ flexDirection: 'column', alignSelf: 'stretch' });
+            expect(layoutOf(placement())).toEqual(layoutOf(first));
+            await act(async () => row.props.onLayout(layoutEvent(700)));
+            expect(placement()).toMatchObject({ flexDirection: 'row' });
+        } finally {
+            viewport.mockRestore();
+        }
+    });
+
     it('recomposes a page operation below its label on phones while keeping the action reachable', async () => {
         const { Item } = await import('../Item');
         const { ListPresentationProvider } = await import('../listPresentation');
@@ -199,6 +246,41 @@ describe('Item adaptive accessory', () => {
         expect(flattenTestStyle(section.props.style).maxWidth).toBe('100%');
         screen.pressByTestId(`choice:${last}`);
         expect(onChange).toHaveBeenCalledWith(last);
+    });
+});
+
+describe('Item page detail on a phone', () => {
+    it('measures the label with its qualifier, so a detail beside a Machine name moves beneath instead of cutting it', async () => {
+        const { Item } = await import('../Item');
+        const { ListPresentationProvider } = await import('../listPresentation');
+        const { View } = await import('react-native');
+        const { act } = await import('react-test-renderer');
+        const screen = await renderScreen(<ListPresentationProvider value="page">
+            <Item testID="machine" title="NLDW3-5-36-33" titleQualifier="3ca2" detail="Not shared with you"
+                icon={<View />} onPress={() => {}} />
+        </ListPresentationProvider>);
+        const text = (node: ReactTestInstance): string => node.children
+            .map(child => typeof child === 'string' ? child : text(child)).join(' ');
+        const hidden = (node: ReactTestInstance) => {
+            for (let current: ReactTestInstance | null = node; current; current = current.parent) {
+                if (current.props['aria-hidden']) return true;
+            }
+            return false;
+        };
+        const measured = () => screen.findAll(node => typeof node.type === 'string' && typeof node.props.onLayout === 'function');
+        const event = (width: number) => ({ nativeEvent: { layout: { x: 0, y: 0, width, height: 52 } } });
+        // The outermost measured host is the row, at a phone's width.
+        await act(async () => { measured()[0]!.props.onLayout(event(358)); });
+        // Natural widths: the name alone is 105, the name with its qualifier 150, the detail 125.
+        for (const node of measured().filter(hidden)) {
+            const content = text(node);
+            const width = content.includes('Not shared') ? 125 : content.includes('3ca2') ? 150 : content.includes('NLDW3') ? 105 : null;
+            if (width !== null) await act(async () => { node.props.onLayout(event(width)); });
+        }
+        const visibleDetail = screen.findAll(node => typeof node.type === 'string' && !hidden(node)
+            && node.children.includes('Not shared with you'))[0]!;
+        // Inline, the detail is the right-aligned meta column beside the name; beneath, it reads as the subtitle.
+        expect(flattenTestStyle(visibleDetail.props.style).textAlign, 'detail moved beneath the whole name').not.toBe('right');
     });
 });
 

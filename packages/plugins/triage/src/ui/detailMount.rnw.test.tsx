@@ -1,17 +1,27 @@
 // @vitest-environment jsdom
 import * as React from 'react';
 import { act } from 'react';
+import { executeSentryScanPage } from '../../../sentry/src/scan/scanIssuesPage.js';
+import { matchWorkspaceRoutePatterns } from '../../../../../apps/ui/sources/components/appShell/workspace/workspaceRouteMatch.js';
 import { definePlugin, PluginError } from '@happier-dev/plugin-sdk';
-import { createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
-import type { PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
-import { Button, Text, defineUiSurface } from '@happier-dev/plugin-ui';
+import { createPluginClientTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
+import { createTaskActionControlTestkit as createPluginUiTestkit } from './detail/taskActionControl.test-support.js';
+import { invokeSourcePanelFixtureAction } from './sourcePanelActions.test-support.js';
+import type { PluginUiTestkit, PluginUiTestkitExecuteActionInput } from '@happier-dev/plugin-sdk/testing';
+import type { PluginClientActionUi } from '@happier-dev/plugin-sdk/actions';
+import { SessionIdSchema } from '@happier-dev/plugin-sdk/sessions';
+import { PluginActionContributionV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
+import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
+import { Button, Text, defineUiSurface, usePluginTranslation } from '@happier-dev/plugin-ui';
 import type { PluginUiDataClient, PluginUiAccountCollectionForDefinition } from '@happier-dev/plugin-ui/data';
 import type { PluginAccountCollectionDefinition } from '@happier-dev/plugin-sdk/collections';
 import { useTriageEntryDetail, type TriageEntryDetailInputSourceV1 } from './detail/useTriageEntryDetail.js';
+import { filterMenuItem, pressToolbarMenuItem, toolbarMenuItem } from './shell/toolbarMenus.test-support.js';
 import { useTriageFixPullRequests } from './detail/useTriageFixPullRequests.js';
 import { useTriageActions } from './actions/useTriageActions.js';
 import { useTriageSavedViews } from './views/useTriageSavedViews.js';
 import { useTriagePinnedEntries } from './marks/useTriagePinnedEntries.js';
+import { useTriageConfiguredSources } from './configuration/useTriageConfiguredSources.js';
 import { createTestkitAccountKv } from '../settings/testkit/accountKv.test-support.js';
 import { TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1 } from '../settings/actions.js';
 import { TRIAGE_SAVED_VIEWS_ACCOUNT_KV_KEY_V1 } from '../settings/savedViews.js';
@@ -20,7 +30,8 @@ import { readTriageSavedViewsForSurface } from '../actions/savedViews.js';
 import { TriageReadActionsInputV1Schema } from '../actions/actionsCatalogProtocol.js';
 import { TriageReadSavedViewsInputV1Schema } from '../actions/savedViewsProtocol.js';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
-import { useTriagePostMutationCompletion, useTriageEvidenceDisclosure, type TriageDetailPrimaryWriteV1 } from '@happier-dev/triage-sources/ui';
+import { TriageDetailInstance, useTriagePostMutationCompletion, useTriageEvidenceDisclosure, type TriageDetailPrimaryWriteV1 } from '@happier-dev/triage-sources/ui';
+import { triageSourcePanelIntentKeyV1 } from '@happier-dev/triage-sources/runtime';
 import { PLUGIN_UI_SUB_PATH_MAX_UTF8_BYTES_V1 } from '@happier-dev/plugin-sdk/ui';
 import {
     formatTriageTimestampV1,
@@ -32,18 +43,24 @@ import {
     MAX_TRIAGE_LINKED_SESSIONS_PAGE_SIZE_V1,
     TriageConfiguredSourceInstanceV1Schema,
     TriageDetailSurfaceInputV1JsonSchema,
+    TriageDetailSurfaceInputV1Schema,
     TriageEntryRefV1Schema,
     admitTriageSourceDescriptorV1,
     type TriageConfiguredSourceInstanceV1,
     type TriageScanResultV1,
+    type TriageSourceFailureV1,
 } from '@happier-dev/triage-protocol/v1';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { PluginUiContextEnrichmentV1 } from '@happier-dev/plugin-sdk/ui';
+import type { PluginUiContextEnrichmentV1, PluginUiPageNavigationV1 } from '@happier-dev/plugin-sdk/ui';
 import { TriageMountedUiInputV1Schema } from '../actions/mountedUiProtocol.js';
-import { TriageEditTaskActionInputV1Schema } from '../actions/tasksProtocol.js';
+import { TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1 } from '../actions/resolveResourceProtocol.js';
+import { TriageEditTaskActionInputV1Schema, TriageTaskDraftV1Schema } from '../actions/tasksProtocol.js';
+import { TRIAGE_TASK_ORIGIN_RESOURCE_LOCAL_ID_V1, type TriageTaskOriginErrorV1Schema } from '../actions/taskOriginProtocol.js';
 import { unlinkEntryFromSession } from '../sessions/entrySessionLinks.js';
 import { TriageUnlinkEntryFromSessionActionInputV1Schema, TriageUnlinkEntryFromSessionActionResultV1Schema } from '../actions/entrySessionProtocol.js';
 import { invokeTriageMountedUiAction } from './mountedActions.js';
+import { activate as activateMountedUi } from '../actions/mountedUi.js';
+import { PLUGIN_MANIFEST } from '../manifest.js';
 
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 
@@ -60,12 +77,19 @@ import {
     TriageReobserveEntryInputV1Schema,
 } from '../actions/reobserveEntryProtocol.js';
 import { readTriageEntryDetail } from '../actions/readEntryDetail.js';
-import { listTriagePinnedEntries } from '../actions/userMarks.js';
+import { createTestkitSourceSessionRelations, readTestkitSourceSessionLinks } from '../sessions/testkit/entrySessionTestkit.test-support.js';
+import { listTriagePinnedEntries, setTriageEntryPinned } from '../actions/userMarks.js';
+import { reobserveTriageEntry } from '../actions/reobserveEntry.js';
+import { findConfiguredSourceInstanceRow, readExactConfiguredSourceInstanceRow } from '../corpus/configuration/administerConfiguredSourceInstance.js';
+import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../internalTasks/configuration.js';
+import { toTriageWireObservation } from '../projection/listWindowWire.js';
 import {
     TRIAGE_LIST_PINNED_ENTRIES_ACTION_LOCAL_ID_V1,
     TriageListPinnedEntriesInputV1Schema,
+    TRIAGE_SET_ENTRY_PINNED_ACTION_LOCAL_ID_V1,
+    TriageSetEntryPinnedInputV1Schema,
 } from '../actions/userMarksProtocol.js';
-import { CORPUS_SOURCE_INSTANCE_LIFECYCLE } from '../corpus/collections/ids.js';
+import { CORPUS_SESSION_LINKS_INDEX_ID, CORPUS_SOURCE_INSTANCE_LIFECYCLE } from '../corpus/collections/ids.js';
 import { fromCorpusStoredRow, toCorpusStoredValue } from '../corpus/collections/rowCodec.js';
 import type { CorpusSessionLinkRowV1, CorpusSourceInstanceRowV1 } from '../corpus/collections/rows.js';
 import { deriveSessionLinkEntryTag, deriveSessionLinkTag } from '../corpus/identity/tags.js';
@@ -81,16 +105,22 @@ import {
     buildTriageRouteSubPathV1,
 } from './navigation/location.js';
 import { TRIAGE_SHELL_FILL_TEST_ID_V1, TRIAGE_SHELL_DETAIL_REGION_TEST_ID_V1 } from './shell/root.js';
-import { TRIAGE_DETAIL_TASK_EDITOR_TEST_ID_V1 } from './detail/region.js';
+import { TRIAGE_TASK_PROPERTIES_TEST_ID_V1, TRIAGE_TASK_TEXT_EDITOR_TEST_ID_V1 } from './detail/taskFields.js';
+import { TRIAGE_TASK_STORY_TEST_ID_V1 } from './detail/taskStory.js';
 import { readTriageListWindowSnapshot, refreshTriageListWindow } from './window/mountedWindow.js';
 import { renderSurface as renderShellSurface } from './surface.js';
-import { renderSurface as renderTasksSurface } from './tasksSurface.js';
+import { TriageResourceSurface } from './resourceSurface.js';
+import { renderSurface as renderEntrySessionCompanion } from './detail/sessionCompanion.js';
 import { MAX_TRIAGE_LIST_WINDOW_ROWS_V1 } from '../projection/listWindow.js';
-import { TRIAGE_VIEW_REFRESH_MIN_INTERVAL_MS } from '../refresh/refreshEligibility.js';
-import { createTriageEphemeralSharedScopeFixture } from './window/ephemeralSharedScope.test-support.js';
+import { createTriageEphemeralSharedScopeFixture, createTriageEphemeralSharedScopeOriginFixture } from './window/ephemeralSharedScope.test-support.js';
 import { useTriageListWindow } from './window/useTriageListWindow.js';
 import { useTriageListWindowViewDemand } from './window/useTriageListWindowViewDemand.js';
 import { usePersonalTaskOrder } from './list/usePersonalTaskOrder.js';
+import { useGithubOverview } from '../../../scm-github/src/ui/detail/panelReaders.js';
+import { GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1 } from '../../../scm-github/src/triage/contribution.js';
+import { GithubOverviewResultV1Schema } from '../../../scm-github/src/triage/detail/contracts.js';
+import { GithubSecurityAlertBody } from '../../../scm-github/src/ui/securityAlerts/detail.js';
+import { GITHUB_SECURITY_ALERT_ACTION_IDS_V1, GithubSecurityAlertReadResultV1Schema } from '../../../scm-github/src/triage/securityAlerts/actionContracts.js';
 
 /**
  * Opening a row all the way into the source's own detail body.
@@ -130,6 +160,7 @@ const CONTRIBUTOR_GENERATION = 'contributor-generation-a';
 const TARGET_GENERATION = 'target-generation-a';
 const DETAIL_RENDERER_ID = 'example-detail';
 const DETAIL_BODY_TEXT = 'The example forge detail body';
+const DETAIL_READ_FAILURE_DETAIL = 'The configured source account could not be reached.';
 /**
  * One entry whose canonical reference is as large as the contract allows.
  *
@@ -162,7 +193,7 @@ const DESCRIPTOR = Object.freeze({
     }],
 });
 const TASK_DESCRIPTOR = { ...DESCRIPTOR, kinds: DESCRIPTOR.kinds.map(kind => ({ ...kind, task: true,
-    taskCapabilities: { editFields: ['title', 'body'] } })) };
+    taskCapabilities: { editFields: ['title', 'body', 'dueDate'] } })) };
 
 /** The contributor's real public manifest, as the host reads it at admission. */
 const CONTRIBUTOR_MANIFEST = definePlugin({
@@ -344,14 +375,14 @@ const OTHER_ADMITTED_MOUNT = Object.freeze({
     },
 });
 
-function surfaceContext(options: Readonly<{ contributesDetail?: boolean; tabbedDetail?: boolean; sourceSessionTab?: boolean;
+function surfaceContext(options: Readonly<{ contributesDetail?: boolean; tabbedDetail?: boolean; sourceSessionTab?: boolean; securityAlert?: boolean; localNavigation?: boolean;
     fixPullRequestState?: 'unprojected' | 'unreachable'; taskEdit?: boolean }> = {}) {
     const contributesDetail = options.contributesDetail !== false;
     return createSurfaceContextFixture({
         mount: {
             kind: 'destination',
             destination: { pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: options.taskEdit ? 'tasks' : 'triage' },
-            container: 'appPage',
+            container: options.localNavigation ? 'detailsTab' : 'appPage',
         },
         targetedContributions: {
             target: {
@@ -377,13 +408,18 @@ function surfaceContext(options: Readonly<{ contributesDetail?: boolean; tabbedD
                     }, {
                         contributor: CONTRIBUTOR,
                         protocol: PROTOCOL,
-                        descriptor: options.taskEdit ? TASK_DESCRIPTOR : options.sourceSessionTab ? (() => {
+                        descriptor: options.securityAlert ? {
+                            ...DESCRIPTOR, kinds: [{ id: 'dependabot-alert', workflowSubject: 'errorIssue', displayName: 'Dependabot alert', pluralDisplayName: 'Dependabot alerts',
+                                detailActions: true, detailTabs: [{ kind: 'shared', id: 'overview' }] }],
+                        } : options.taskEdit ? { ...TASK_DESCRIPTOR, kinds: TASK_DESCRIPTOR.kinds.map(kind => ({ ...kind,
+                            ...(options.tabbedDetail ? { detailTabs: [{ kind: 'shared', id: 'overview' }] } : {}),
+                        })) } : options.sourceSessionTab ? (() => {
                             const admitted = admitTriageSourceDescriptorV1({ ...DESCRIPTOR, kinds: [{ ...DESCRIPTOR.kinds[0], detailTabs: [
                                 { kind: 'shared', id: 'overview' }, { kind: 'shared', id: 'files' },
                                 { kind: 'source', id: 'session', title: 'Session history' },
                             ] }] });
                             if (!admitted.ok) throw new Error(`Public descriptor refused: ${admitted.reason}`);
-                            return admitted.descriptor;
+                            return PluginJsonValueV2Schema.parse(admitted.descriptor);
                         })() : options.fixPullRequestState !== undefined ? {
                             ...DESCRIPTOR, kinds: [{ ...DESCRIPTOR.kinds[0], workflowSubject: 'issue', detailTabs: [
                                 { kind: 'shared', id: 'overview' }, { kind: 'shared', id: 'activity' },
@@ -483,15 +519,33 @@ function PostMutationProbe(): React.ReactElement {
 }
 
 function createHarness(options: Readonly<{
+    securityAlert?: boolean;
+    nativeRoutingToken?: string;
     secondInstance?: boolean;
     secondInstanceObservesEntry?: boolean;
+    firstInstanceObservesEntry?: boolean;
+    secondInitialScan?: Promise<void>;
+    firstInitialScan?: Promise<void>;
+    /** The second connection's reads fail (a transient provider error), so it is the one Manage sources flags. */
+    firstInstanceFails?: boolean;
+    firstScanFailure?: () => Promise<TriageSourceFailureV1>;
+    secondInstanceFails?: boolean;
     otherSourceEntry?: boolean;
     deferLinkedEntry?: boolean;
     taskEdit?: boolean;
     uninstalledSource?: boolean;
+    noActiveSource?: boolean;
+    unavailableSourceCode?: string;
+    absentEntryIds?: readonly string[];
+    exactReadFailure?: TriageSourceFailureV1;
+    partialScan?: boolean;
+    revokedEntryIds?: readonly string[];
 }> = {}) {
     const { collections, control } = createTestkitCorpusCollections({ accountEncryptionMode: 'e2ee' });
-    control.sourceInstances.seed(toCorpusStoredValue(instanceRow()));
+    const accountKv = createTestkitAccountKv();
+    control.sourceInstances.seed(toCorpusStoredValue({ ...instanceRow(),
+        ...(options.noActiveSource ? { lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE.retired, retiredReason: 'userRemoved' as const } : {}),
+    }));
     if (options.secondInstance === true) {
         control.sourceInstances.seed(toCorpusStoredValue(instanceRow(SECOND_INSTANCE)));
     }
@@ -500,8 +554,14 @@ function createHarness(options: Readonly<{
     }
     /** Every connection the mounted detail actually ran a read under. */
     const readDetailInstanceIds: string[] = [];
+    const readDetailInputs: Array<ReturnType<typeof TriageReadEntryDetailInputV1Schema.parse>> = [];
+    const exactReads: Array<ReturnType<typeof TriageReobserveEntryInputV1Schema.parse>> = [];
+    const getEntryIds: string[] = [];
+    const continuedScanPages: string[] = [];
+    const initialScanInstanceIds: string[] = [];
     /** Flipped to make the next pass observe nothing, so the row leaves. */
     const observes = { current: true };
+    const deferLinkedEntry = { current: options.deferLinkedEntry === true };
     /** Makes one same-entry pass publish a genuinely newer observation. */
     const observationRevision = { current: 3_000 };
     let blockedDetailRead: Readonly<{
@@ -523,7 +583,7 @@ function createHarness(options: Readonly<{
     const admitted = [{
         contributor: CONTRIBUTOR,
         protocol: PROTOCOL,
-        descriptor: options.taskEdit ? TASK_DESCRIPTOR : DESCRIPTOR,
+        descriptor: options.securityAlert ? { ...DESCRIPTOR, kinds: [{ id: 'dependabot-alert', workflowSubject: 'errorIssue', displayName: 'Dependabot alert', pluralDisplayName: 'Dependabot alerts' }] } : options.taskEdit ? TASK_DESCRIPTOR : DESCRIPTOR,
         operations: { listInstances: {}, scan: { role: 'scan' }, get: {} },
         surfaces: { detail: {} },
     } as unknown as TriageAdmittedSourceV1, ...(options.otherSourceEntry === true ? [{
@@ -535,16 +595,31 @@ function createHarness(options: Readonly<{
     } as unknown as TriageAdmittedSourceV1] : [])];
 
     const executeScan: TriageAdmittedOperationExecutorV1 = async (operation, input) => {
-        if (options.deferLinkedEntry && input.page.kind === 'initial') {
+        if (input.page.kind === 'initial') initialScanInstanceIds.push(input.instance.instance.sourceInstanceId);
+        if (input.instance.instance.sourceInstanceId === INSTANCE && input.page.kind === 'initial') {
+            await options.firstInitialScan;
+            if (options.firstScanFailure !== undefined) return { kind: 'failed', failure: await options.firstScanFailure() };
+        }
+        if (input.instance.instance.sourceInstanceId === SECOND_INSTANCE && input.page.kind === 'initial'
+            && options.secondInitialScan !== undefined) {
+            await options.secondInitialScan;
+        }
+        if ((options.firstInstanceFails === true && input.instance.instance.sourceInstanceId === INSTANCE)
+            || (options.secondInstanceFails === true && input.instance.instance.sourceInstanceId === SECOND_INSTANCE)) {
+            return { kind: 'failed', failure: { class: 'transient', code: 'provider-busy' } } satisfies TriageScanResultV1;
+        }
+        if (input.page.kind !== 'initial') continuedScanPages.push(input.page.kind);
+        if (deferLinkedEntry.current && input.page.kind === 'initial') {
             return {
                 kind: 'page',
                 observations: Array.from({ length: MAX_TRIAGE_LIST_WINDOW_ROWS_V1 }, (_, index) => ({
                     kind: 'present' as const,
-                    localRef: { kindId: 'pull-request', collisionScope: 'example/repository', entryId: `preceding-${index}` },
+                    localRef: { kindId: options.securityAlert ? 'dependabot-alert' : 'pull-request',
+                        collisionScope: 'example/repository', entryId: `preceding-${index}` },
                     locator: testkitLocator(),
                     snapshot: testkitSnapshot({ title: `Earlier change ${index}` }),
                     viewer: testkitViewer(),
-                    sourceUpdatedAtMs: observationRevision.current,
+                    sourceUpdatedAtMs: observationRevision.current + 1,
                 })),
                 evidence: { kind: 'partial', reason: 'more-pages' },
                 continuation: { v: 1, token: 'linked-entry' },
@@ -553,11 +628,13 @@ function createHarness(options: Readonly<{
         return {
         kind: 'complete',
         observations: observes.current
+            && (options.firstInstanceObservesEntry !== false
+                || input.instance.instance.sourceInstanceId !== INSTANCE)
             && (options.secondInstanceObservesEntry !== false
                 || input.instance.instance.sourceInstanceId !== SECOND_INSTANCE) ? [{
             kind: 'present',
-            localRef: { kindId: 'pull-request', collisionScope: 'example/repository', entryId: '17' },
-            locator: testkitLocator(),
+            localRef: { kindId: options.securityAlert ? 'dependabot-alert' : 'pull-request', collisionScope: 'example/repository', entryId: '17' },
+            locator: testkitLocator(options.nativeRoutingToken === undefined ? {} : { routingToken: options.nativeRoutingToken }),
             snapshot: testkitSnapshot({
                 title: Reflect.get(operation as object, 'source') === 'other'
                     ? 'Another source matching entry'
@@ -568,7 +645,7 @@ function createHarness(options: Readonly<{
         }, {
             kind: 'present',
             localRef: {
-                kindId: 'pull-request',
+                kindId: options.securityAlert ? 'dependabot-alert' : 'pull-request',
                 collisionScope: LONG_SCOPE,
                 entryId: LONG_ENTRY_ID,
             },
@@ -583,15 +660,31 @@ function createHarness(options: Readonly<{
             viewer: testkitViewer(),
             sourceUpdatedAtMs: 2_000,
         }] : [],
-        evidence: options.uninstalledSource === true ? { kind: 'partial', reason: 'projection-budget' } : { kind: 'walkFinished' },
+        evidence: options.uninstalledSource === true || options.partialScan === true
+            ? { kind: 'partial', reason: 'projection-budget' } : { kind: 'walkFinished' },
         } satisfies TriageScanResultV1;
     };
 
-    async function executeAction(request: Readonly<{ action: unknown; input: unknown }>) {
+    async function executeAction(request: PluginUiTestkitExecuteActionInput): Promise<JsonValue> {
         const action = String(request.action);
+        if (action === 'actions/read-v1') return await readTriageActionsForSurface(TriageReadActionsInputV1Schema.parse(request.input), {
+            catalog: accountKv.catalog(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1), signal: request.signal,
+        });
+        if (action === 'views/read-v1') return await readTriageSavedViewsForSurface(TriageReadSavedViewsInputV1Schema.parse(request.input), {
+            catalog: accountKv.catalog(TRIAGE_SAVED_VIEWS_ACCOUNT_KV_KEY_V1), mintViewId: () => 'unused', signal: request.signal,
+        });
+        if (action === TRIAGE_SET_ENTRY_PINNED_ACTION_LOCAL_ID_V1) {
+            return await setTriageEntryPinned(TriageSetEntryPinnedInputV1Schema.parse(request.input), {
+                collections, nowMs: () => 2_000,
+            });
+        }
+        if (action === 'sessions/read-source-links-v1') {
+            return await readTestkitSourceSessionLinks(request.input, { collections, contributions: admitted });
+        }
         if (action === 'sessions/unlink-entry-v1') {
+            const input = TriageUnlinkEntryFromSessionActionInputV1Schema.parse(request.input);
             const unlinked = await unlinkEntryFromSession({
-                ...TriageUnlinkEntryFromSessionActionInputV1Schema.parse(request.input), collections,
+                ...input, sessionId: SessionIdSchema.parse(input.sessionId), collections,
             });
             return TriageUnlinkEntryFromSessionActionResultV1Schema.parse({ v: 1, status: unlinked.status });
         }
@@ -608,13 +701,14 @@ function createHarness(options: Readonly<{
             // Selection re-observation can replace an in-flight detail read. An
             // Account outage affects that replacement too, until the test restores it.
             if (detailInput.linkedSessionsCursor === undefined && detailReadsUnavailable) {
-                throw new Error('account read unavailable');
+                throw new PluginError({ code: 'unavailable', message: DETAIL_READ_FAILURE_DETAIL, retryable: true });
             }
             if (detailInput.linkedSessionsCursor !== undefined && failNextLinkedSessionPage) {
                 failNextLinkedSessionPage = false;
                 throw new Error('linked Session page unavailable');
             }
             readDetailInstanceIds.push(detailInput.sourceInstanceId);
+            readDetailInputs.push(detailInput);
             const blocked = blockedDetailRead;
             if (blocked !== null
                 && (blocked.entryId === undefined || blocked.entryId === detailInput.entryRef.entryId)) {
@@ -623,13 +717,7 @@ function createHarness(options: Readonly<{
             const result = await readTriageEntryDetail(
                 detailInput,
                 {
-                    sourceInstances: collections.sourceInstances,
-                    sessionLinks: collections.sessionLinks,
-                    readSessionSummary: async (sessionId) => ({
-                        title: sessionId === finalLinkedSessionId
-                            ? 'Linked Session 201'
-                            : `Linked ${sessionId}`,
-                    }),
+                    sourceRelations: createTestkitSourceSessionRelations({ collections, contributions: admitted }),
                 },
             );
             if (detailInput.linkedSessionsCursor !== undefined && repeatNextLinkedSessionCursor) {
@@ -642,6 +730,7 @@ function createHarness(options: Readonly<{
         }
         if (action === TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1) {
             const input = TriageReobserveEntryInputV1Schema.parse(request.input);
+            exactReads.push(input);
             // A selection now performs an authoritative get before any mutation.
             // Capture provider state when the request starts, including for late replies.
             const mutated = sourceEntryMutated;
@@ -653,15 +742,33 @@ function createHarness(options: Readonly<{
             }
             const isLongEntry = input.entryRef.entryId === LONG_ENTRY_ID;
             const isOtherSource = input.entryRef.source.pluginId === OTHER_SOURCE.pluginId;
-            return {
-                kind: 'observed',
-                entryRef: input.entryRef,
-                observation: {
-                    sourceInstanceId: input.sourceInstanceId,
-                    observedAtMs: observationRevision.current,
-                    outcome: {
+            const result = await reobserveTriageEntry(input, {
+                readConfiguredInstance: async (id, cancellation) => {
+                    const row = input.sourceInstanceRowId === undefined
+                        ? await findConfiguredSourceInstanceRow(collections.sourceInstances, id, cancellation)
+                        : await readExactConfiguredSourceInstanceRow(collections.sourceInstances, {
+                            sourceInstanceId: id, configurationRowId: input.sourceInstanceRowId,
+                        }, cancellation);
+                    return row?.value.lifecycle === CORPUS_SOURCE_INSTANCE_LIFECYCLE.active ? row.value.configured : null;
+                },
+                readSourceSnapshot: async () => ({ contributions: admitted }),
+                nowMs: () => observationRevision.current,
+                // The fixture source is the external provider boundary; admission and qualification stay real.
+                executeGet: async (_operation, request) => {
+                    getEntryIds.push(request.localRef.entryId);
+                    if (options.exactReadFailure !== undefined) {
+                        return { kind: 'unresolved', localRef: request.localRef, failure: options.exactReadFailure };
+                    }
+                    if (options.revokedEntryIds?.includes(request.localRef.entryId)) {
+                        return { kind: 'unresolved', localRef: request.localRef, failure: { class: 'permission', code: 'task_not_found' } };
+                    }
+                    if (options.absentEntryIds?.includes(request.localRef.entryId)) {
+                        return { kind: 'absent', localRef: request.localRef };
+                    }
+                    return {
                         kind: 'present',
-                        locator: testkitLocator(),
+                        localRef: request.localRef,
+                        locator: testkitLocator(options.nativeRoutingToken === undefined ? {} : { routingToken: options.nativeRoutingToken }),
                         snapshot: testkitSnapshot({
                             ...(options.taskEdit ? { projectionTruncated: true } : {}),
                             title: isLongEntry
@@ -674,23 +781,46 @@ function createHarness(options: Readonly<{
                         }),
                         viewer: testkitViewer({ involvement: options.taskEdit ? ['assignee'] : [] }),
                         sourceUpdatedAtMs: observationRevision.current,
-                    },
+                        ...(options.taskEdit ? { taskFields: {
+                            title: mutated ? 'Replace the duplicated normalizer after mutation' : 'Replace the duplicated normalizer',
+                            body: 'Complete source notes\n\nPreserve Markdown.  \n', dueDate: '2026-11-20',
+                        } } : {}),
+                    };
                 },
-            };
+            });
+            if (result.kind !== 'observed') return result;
+            const { entryRef, ...observation } = result.observation;
+            return { ...result, entryRef, observation: toTriageWireObservation(observation) };
         }
         return await listTriageEntries(TriageListEntriesInputV1Schema.parse(request.input), {
+            requestId: 'disabled-source-invocation',
             sourceInstances: collections.sourceInstances,
-            readAdmittedSources: async () => admitted,
+            readSourceSnapshot: async () => options.unavailableSourceCode === undefined
+                ? { contributions: admitted }
+                : { contributions: [], unavailablePlugins: [{ pluginId: SOURCE.pluginId, code: options.unavailableSourceCode }] },
             executeScan,
             nowMs: () => Date.now(),
         });
     }
 
     return {
+        accountKv,
         collections,
         executeAction,
         observes,
+        deferLinkedEntry,
         readDetailInstanceIds,
+        readDetailInputs,
+        exactReads,
+        getEntryIds,
+        continuedScanPages,
+        initialScanInstanceIds,
+        async seedPins(ids: readonly string[]) {
+            for (const entryId of ids) await setTriageEntryPinned({ v: 1, pinned: true,
+                entryRef: { source: SOURCE, kindId: 'pull-request', collisionScope: 'example/repository', entryId },
+                displayAtMark: { title: `Pinned change ${entryId}`, scopeLabel: 'example/repository' },
+            }, { collections, nowMs: () => 2_000 });
+        },
         ephemeralSharedScope: createTriageEphemeralSharedScopeFixture(),
         readSessionTitle(sessionId: string): string {
             return sessionId === finalLinkedSessionId ? 'Linked Session 201' : `Linked ${sessionId}`;
@@ -698,7 +828,7 @@ function createHarness(options: Readonly<{
         async seedLinkedSessions(count: number): Promise<void> {
             const entryRef = TriageEntryRefV1Schema.parse({
                 source: SOURCE,
-                kindId: 'pull-request',
+                kindId: options.securityAlert ? 'dependabot-alert' : 'pull-request',
                 collisionScope: 'example/repository',
                 entryId: '17',
             });
@@ -774,6 +904,8 @@ function createHarness(options: Readonly<{
 }
 
 const mounted: PluginUiTestkit[] = [];
+const securityAlertActivity = { active: true, activeSignal: new AbortController().signal };
+const securityAlertRenderers = { renderMarkdown: () => null, renderOutcome: () => null };
 const FIXTURE_PRIMARY_WRITE: TriageDetailPrimaryWriteV1 = {
     title: 'Fixture primary write', pending: false, disabledReason: null, execute: async () => {},
 };
@@ -796,60 +928,132 @@ let currentHarness: ReturnType<typeof createHarness> | null = null;
  * differently than it parses it.
  */
 let lastPageLocation: Readonly<{ subPath: string; backLocation: string | undefined }> | null = null;
+let lastPageNavigation: PluginUiPageNavigationV1 | null = null;
 
 async function mountShell(
     options: Readonly<{
         contributesDetail?: boolean;
+        resource?: boolean;
+        localNavigation?: boolean;
+        sourcePanelProbe?: boolean;
         subPath?: string;
         launchInput?: JsonValue;
+        deliveredLaunch?: { current: JsonValue | undefined };
+        explicitOpen?: boolean;
+        deferSourceDescriptor?: boolean;
+        absentEntryIds?: readonly string[];
+        exactReadFailure?: TriageSourceFailureV1;
+        partialScan?: boolean;
+    revokedEntryIds?: readonly string[];
         secondInstance?: boolean;
         secondInstanceObservesEntry?: boolean;
+        firstInstanceObservesEntry?: boolean;
+        secondInitialScan?: Promise<void>;
+        firstInitialScan?: Promise<void>;
+        firstInstanceFails?: boolean;
+        firstScanFailure?: () => Promise<TriageSourceFailureV1>;
+        secondInstanceFails?: boolean;
+        /** Read configured sources from the harness's Account Collections, as a live Account-backed mount does. */
+        accountData?: boolean;
+        pinnedEntryIds?: readonly string[];
+        noScannedEntries?: boolean;
+        noActiveSource?: boolean;
+    unavailableSourceCode?: string;
         otherSourceEntry?: boolean;
         deferLinkedEntry?: boolean;
         linkedSessionCount?: number;
+        linkedSessionsAttention?: true;
         sessionTitle?: string;
+        archivedSessionId?: string;
         hostedDetail?: boolean;
         offerPrimaryWrite?: boolean;
         tabbedDetail?: boolean;
+        sourceOverviewProbe?: boolean;
+        securityAlert?: boolean;
+        onSecurityAlertWrite?: (request: PluginUiTestkitExecuteActionInput) => void;
+        onOverviewRead?: () => void;
         sourceSessionTab?: boolean;
         activeSurface?: boolean;
         hostTarget?: { ready: boolean; pending?: boolean; executionReady?: boolean };
         automaticDemandOnly?: boolean;
         onAggregateRead?: () => void;
+        rosterFailure?: () => PluginError | undefined;
         refusedHostReads?: Set<string>;
+        detailFailure?: PluginError;
         mountedActionFailure?: 'reject' | 'unavailable';
+        onMountedOperation?: (operation: ReturnType<typeof TriageMountedUiInputV1Schema.parse>['operation']) => void;
         onNotification?: (notification: Readonly<{ message: string; severity?: string }>) => void;
         onDiagnostic?: (data: Readonly<{ code: string }>) => void;
         fixPullRequestState?: 'unprojected' | 'unreachable';
         taskEdit?: boolean;
         uninstalledSource?: boolean;
         onTaskEdit?: (input: unknown) => void;
+        onTaskDraft?: (input: unknown) => void;
+        taskOrigin?: ReturnType<typeof TriageTaskOriginErrorV1Schema.parse>;
         publishCurrentUiContext?: (context: PluginUiContextEnrichmentV1 | null) => void;
+        onPageNavigation?: (navigation: PluginUiPageNavigationV1 | null) => void;
+        onPageLocationRequest?: (subPath: string) => void;
         replacePageLocation?: (request: Readonly<{
             subPath: string;
             backLocation: string | undefined;
             signal: AbortSignal;
         }>) => string | Promise<string>;
+        onHarness?: (harness: ReturnType<typeof createHarness>) => void;
     }> = {},
 ): Promise<PluginUiTestkit> {
     const harness = createHarness({
+        ...(options.securityAlert ? { securityAlert: true, nativeRoutingToken: 'example/repository' } : {}),
+        ...(options.sourceOverviewProbe ? { nativeRoutingToken: 'example/repository' } : {}),
         ...(options.secondInstance === undefined ? {} : { secondInstance: options.secondInstance }),
+        ...(options.firstInstanceFails === undefined ? {} : { firstInstanceFails: options.firstInstanceFails }),
+        ...(options.firstScanFailure === undefined ? {} : { firstScanFailure: options.firstScanFailure }),
+        ...(options.secondInstanceFails === undefined ? {} : { secondInstanceFails: options.secondInstanceFails }),
         ...(options.secondInstanceObservesEntry === undefined
             ? {}
             : { secondInstanceObservesEntry: options.secondInstanceObservesEntry }),
+        ...(options.firstInstanceObservesEntry === undefined
+            ? {}
+            : { firstInstanceObservesEntry: options.firstInstanceObservesEntry }),
+        ...(options.firstInitialScan === undefined ? {} : { firstInitialScan: options.firstInitialScan }),
+        ...(options.secondInitialScan === undefined ? {} : { secondInitialScan: options.secondInitialScan }),
         ...(options.otherSourceEntry === undefined ? {} : { otherSourceEntry: options.otherSourceEntry }),
         ...(options.deferLinkedEntry === undefined ? {} : { deferLinkedEntry: options.deferLinkedEntry }),
         ...(options.taskEdit === undefined ? {} : { taskEdit: options.taskEdit }),
         ...(options.uninstalledSource === undefined ? {} : { uninstalledSource: options.uninstalledSource }),
+        ...(options.noActiveSource === undefined ? {} : { noActiveSource: options.noActiveSource }),
+        ...(options.unavailableSourceCode === undefined ? {} : { unavailableSourceCode: options.unavailableSourceCode }),
+        ...(options.absentEntryIds === undefined ? {} : { absentEntryIds: options.absentEntryIds }),
+        ...(options.exactReadFailure === undefined ? {} : { exactReadFailure: options.exactReadFailure }),
+        ...(options.partialScan === undefined ? {} : { partialScan: options.partialScan }),
+        ...(options.revokedEntryIds === undefined ? {} : { revokedEntryIds: options.revokedEntryIds }),
     });
     currentHarness = harness;
+    options.onHarness?.(harness);
+    let hostSubPath = options.subPath ?? '';
+    if (options.pinnedEntryIds) await harness.seedPins(options.pinnedEntryIds);
+    if (options.noScannedEntries) harness.observes.current = false;
     if (options.linkedSessionCount !== undefined) {
         await harness.seedLinkedSessions(options.linkedSessionCount);
     }
     lastPageLocation = null;
+    lastPageNavigation = null;
     let fixture!: PluginUiTestkit;
     let failFixRead = options.fixPullRequestState === 'unreachable';
+    // The real host records the declaration before publishing its async context
+    // projection. A press can arrive before that projection finishes rendering.
+    let pageNavigation: PluginUiPageNavigationV1 | null = null;
+    const projectPage = (request?: string) => ({ columnVisible: true,
+        ...(pageNavigation === null ? {} : { navigation: {
+            pageKind: pageNavigation.pageKind, items: pageNavigation.items,
+            tabIds: pageNavigation.items.map(item => item.value), presentation: 'local' as const,
+            ...(request === undefined ? {} : { request }),
+        } }),
+    });
     const admittedSurface = surfaceContext(options);
+    // The host retains one delivered launch object until navigation retires it.
+    const pageLaunch = options.explicitOpen ? { kind: 'explicit' as const } : undefined;
+    const resource = { kind: 'pullRequest' as const, url: 'https://example.test/pull/17' };
+    const resourceSurface = defineUiSurface(() => <TriageResourceSurface resource={resource} />);
     const { targetedContributions: _targetedContributions, ...accountSurface } = admittedSurface;
     await act(async () => {
         fixture = await createPluginUiTestkit({
@@ -857,13 +1061,25 @@ async function mountShell(
             authorPlugin: { id: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, version: '0.0.0' },
             ...(options.subPath === undefined ? {} : { subPath: options.subPath }),
             ...(options.launchInput === undefined ? {} : { launchInput: options.launchInput }),
-            // The semantic host's RenderContext omits its activity snapshot;
-            // supply this genuine host boundary fact for mounted-action cases.
-            surface: (context) => (options.taskEdit ? renderTasksSurface : renderShellSurface)(
-                { ...context, activity: { active: options.activeSurface === true } }),
+            // The semantic host omits activity. This page is presented unless
+            // a test explicitly marks its surface hidden.
+            surface: (context) => {
+                const entry = (options.resource ? resourceSurface : renderShellSurface)(
+                    { ...context,
+                        ...(options.deliveredLaunch === undefined ? {} : { launchInput: options.deliveredLaunch.current }),
+                        ...(pageLaunch === undefined ? {} : { launch: pageLaunch }),
+                        activity: { active: options.activeSurface ?? true } });
+                return options.accountData === true
+                    ? React.cloneElement(entry as unknown as React.ReactElement<{ dataClient?: PluginUiDataClient }>,
+                        { dataClient: harnessDataClient(harness) })
+                    : entry;
+            },
             surfaceContext: options.hostTarget?.ready === false
                 ? { ...accountSurface, machineConnectionPending: options.hostTarget.pending ?? true,
-                    ...(options.hostTarget.executionReady === undefined ? {} : { machineExecutionReady: options.hostTarget.executionReady }) } : admittedSurface,
+                    ...(options.hostTarget.executionReady === undefined ? {} : { machineExecutionReady: options.hostTarget.executionReady }) }
+                : options.deferSourceDescriptor ? { ...admittedSurface, targetedContributions: {
+                    ...admittedSurface.targetedContributions!, points: [],
+                } } : admittedSurface,
             adapter: createPluginUiRnwSemanticSurfaceAdapter({
                 ephemeralSharedScope: harness.ephemeralSharedScope,
                 sessions: true,
@@ -876,25 +1092,84 @@ async function mountShell(
                             ? OTHER_CONTRIBUTOR_MANIFEST
                             : CONTRIBUTOR_MANIFEST
                     ),
-                    renderAdmittedContent: ({ content }) => (
-                        <>{content}<PostMutationProbe />{options.offerPrimaryWrite ? <PrimaryWriteProbe /> : null}</>
+                    renderAdmittedContent: ({ content, launchInput }) => options.securityAlert ? (
+                        <TriageDetailInstance><GithubSecurityAlertBody input={TriageDetailSurfaceInputV1Schema.parse(launchInput)}
+                            detailActivity={securityAlertActivity}
+                            renderers={securityAlertRenderers} /></TriageDetailInstance>
+                    ) : (
+                        <>{content}<PostMutationProbe />{options.offerPrimaryWrite ? <PrimaryWriteProbe /> : null}
+                          {options.sourcePanelProbe ? <ResourceSourcePanelProbe /> : null}
+                          {options.sourceOverviewProbe ? <MountedOverviewProbe input={launchInput} /> : null}</>
                     ),
                 },
             }),
             handlers: {
+                ...(options.localNavigation ? {} : { setPageNavigation: async ({ navigation }: { navigation: PluginUiPageNavigationV1 | null }) => {
+                    pageNavigation = navigation;
+                    lastPageNavigation = navigation;
+                    options.onPageNavigation?.(navigation);
+                    if (!fixture) return;
+                    const current = await fixture.context.hostApi.context();
+                    await fixture.updateSurface({ ...current, page: projectPage() });
+                } }),
                 readSession: ({ sessionId }) => ({
                     sessionId, title: options.sessionTitle ?? harness.readSessionTitle(sessionId),
-                    lifecycle: 'active', runtime: 'waiting', operational: 'ready',
+                    lifecycle: sessionId === options.archivedSessionId ? 'archived' : 'active',
+                    runtime: 'waiting', operational: 'ready',
                     workStatus: { state: 'ready', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Ready' }, pendingPermissions: [],
                 }),
                 notify: async (notification) => { options.onNotification?.(notification); },
                 diagnostic: ({ data }) => { options.onDiagnostic?.(data); },
                 publishCurrentUiContext: ({ enrichment }) => options.publishCurrentUiContext?.(enrichment),
-                executeAction: async ({ action, input }) => {
-                    if (options.taskEdit && typeof action !== 'string' && action.localId === 'get') {
-                        return { kind: 'present', localRef: { kindId: 'pull-request', collisionScope: 'example/repository', entryId: '17' },
-                            locator: testkitLocator(), snapshot: testkitSnapshot({ projectionTruncated: true }), viewer: testkitViewer(),
-                            taskFields: { title: 'Replace the duplicated normalizer', body: 'Complete source notes\n\nPreserve Markdown.  \n' } };
+                readResource: async ({ resource }) => {
+                    if (resource !== TRIAGE_TASK_ORIGIN_RESOURCE_LOCAL_ID_V1) throw new Error(`Unexpected Resource ${resource}`);
+                    // The host Resource transport is the boundary; corpus-backed origin coverage lives in taskOrigin.rnw.
+                    return { contentType: 'application/json', digest: `sha256:${'1'.repeat(64)}`,
+                        bytes: new TextEncoder().encode(JSON.stringify({ v: 1, originError: options.taskOrigin ?? null, originReview: null })) };
+                },
+                executeAction: async (request): Promise<JsonValue> => {
+                    const { action, input } = request;
+                    if (action === 'tasks/open-create-v1' && options.onTaskDraft !== undefined) {
+                        options.onTaskDraft(input);
+                        return { status: 'applied' };
+                    }
+                    if (options.sourceOverviewProbe && typeof action !== 'string' && action.localId === GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readOverview) {
+                        options.onOverviewRead?.();
+                        // The host Action transport is the genuine boundary here;
+                        // registered GitHub producer coverage lives in readDispatch.
+                        return GithubOverviewResultV1Schema.parse({ kind: 'overview', kindId: 'pull-request',
+                            observedAtMs: 3_000, body: 'Settled source body', branchUpdateEligibility: 'unknown' });
+                    }
+                    if (typeof action === 'object' && action !== null && action.pluginId === 'happier.scm.forge.github') {
+                        if (action.localId === GITHUB_SECURITY_ALERT_ACTION_IDS_V1.read) return GithubSecurityAlertReadResultV1Schema.parse({
+                            kind: 'alert', kindId: 'dependabot-alert', detail: {
+                                nativeState: 'open', severity: 'high', projectionTruncated: false,
+                                url: 'https://github.com/example/repository/security/dependabot/17',
+                                dismissedReason: null, dismissedComment: null, dismissedBy: null, dismissedAt: null,
+                                summary: 'Prototype pollution in lodash', advisory: '', advisoryId: 'GHSA-xxxx-yyyy-zzzz',
+                                packageName: 'lodash', ecosystem: 'npm', manifestPath: 'package.json', dependencyScope: 'runtime',
+                                relationship: 'direct', affectedRange: '< 4.17.21', patchedVersion: '4.17.21',
+                            },
+                            observation: { kind: 'present',
+                                localRef: { kindId: 'dependabot-alert', collisionScope: 'example/repository', entryId: '17' },
+                                locator: testkitLocator({ routingToken: 'example/repository' }),
+                                snapshot: testkitSnapshot(), viewer: testkitViewer(),
+                            },
+                        });
+                        options.onSecurityAlertWrite?.(request);
+                        throw new Error('No GitHub writes in the mounted dismissal test');
+                    }
+                    if (action === TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1) return { kind: 'resolved',
+                        sourceInstance: { source: SOURCE, sourceInstanceId: INSTANCE },
+                        entryRef: { source: SOURCE, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '17' },
+                        locator: testkitLocator() };
+                    if (action === 'shell.column.set' && typeof input === 'object' && input !== null && 'tab' in input && typeof input.tab === 'string') {
+                        const current = await fixture.context.hostApi.context();
+                        if (pageNavigation !== null) await fixture.updateSurface({ ...current, page: projectPage(input.tab) });
+                        return { ok: true };
+                    }
+                    if (action === TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1 && options.detailFailure !== undefined) {
+                        throw options.detailFailure;
                     }
                     if (options.taskEdit && action === 'tasks/edit-v1') {
                         options.onTaskEdit?.(input);
@@ -909,19 +1184,24 @@ async function mountShell(
                     });
                     if (action === TRIAGE_LIST_ENTRIES_ACTION_LOCAL_ID_V1) {
                         options.onAggregateRead?.();
+                        if (TriageListEntriesInputV1Schema.parse(input).limit === 0) {
+                            const failure = options.rosterFailure?.();
+                            if (failure !== undefined) throw failure;
+                        }
                         if (options.hostTarget?.ready === false) throw new PluginError({
                             code: 'unavailable', retryable: true,
                             diagnostics: [{ code: 'plugin_mounted_caller_unavailable', severity: 'error' }],
                         });
                     }
                     if (action === 'ui/mounted-v1') {
-                        if (options.mountedActionFailure === 'reject') throw new PluginError({
+                        const parsed = TriageMountedUiInputV1Schema.parse(input);
+                        options.onMountedOperation?.(parsed.operation);
+                        if (parsed.operation.kind === 'selectLinkedSession' && options.mountedActionFailure === 'reject') throw new PluginError({
                             code: 'unavailable', diagnostics: [{ code: 'plugin_surface_client_action_unavailable', severity: 'error' }],
                         });
-                        if (options.mountedActionFailure === 'unavailable') return { status: 'unavailable' };
-                        const parsed = TriageMountedUiInputV1Schema.parse(input);
-                        return await invokeTriageMountedUiAction(harness.ephemeralSharedScope, parsed.mountId,
-                            parsed.operation, new AbortController().signal);
+                        if (parsed.operation.kind === 'selectLinkedSession' && options.mountedActionFailure === 'unavailable') return { status: 'unavailable' };
+                        return await invokeSourcePanelFixtureAction(harness.ephemeralSharedScope, action,
+                            input, fixture.context, request.signal);
                     }
                     if (action === 'marks/read-fix-pull-requests-v1' && options.fixPullRequestState !== undefined) {
                         if (failFixRead) { failFixRead = false; throw new Error('Account transport unavailable'); }
@@ -929,13 +1209,25 @@ async function mountShell(
                             origins: ['user'], status: 'unknown', display: { title: 'Unprojected fix' } };
                         return { v: 1, candidates: [primary], primary, incomplete: false };
                     }
-                    return await harness.executeAction({ action, input });
+                    const result = await harness.executeAction(request);
+                    if (action === TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1 && options.linkedSessionsAttention
+                        && result !== null && typeof result === 'object' && 'kind' in result && result.kind === 'read') {
+                        return { ...result, linkedSessionsAttention: true };
+                    }
+                    return result;
                 },
                 replacePageLocation: async ({ subPath, backLocation, signal }) => {
+                    options.onPageLocationRequest?.(subPath);
+                    // The real host settles view/Back metadata at the same
+                    // location without invoking its navigation adapter.
+                    if (subPath === hostSubPath) return subPath;
+                    hostSubPath = subPath;
                     lastPageLocation = { subPath, backLocation };
-                    return options.replacePageLocation === undefined
+                    const settled = options.replacePageLocation === undefined
                         ? subPath
                         : await options.replacePageLocation({ subPath, backLocation, signal });
+                    hostSubPath = settled;
+                    return settled;
                 },
             },
         });
@@ -945,6 +1237,27 @@ async function mountShell(
         await refreshTriageListWindow('view', fixture.context.hostApi, harness.ephemeralSharedScope);
     });
     return fixture;
+}
+
+function clientActionUi(shell: PluginUiTestkit): PluginClientActionUi {
+    const host = shell.context.hostApi;
+    return {
+        ...host,
+        context: async (options) => {
+            const context = await host.context(options);
+            return { accountScope: context.accountScope, targetedContributions: context.targetedContributions ?? null };
+        },
+    };
+}
+
+async function refreshMountedShell(shell: PluginUiTestkit, context: PluginUiContextEnrichmentV1 | null): Promise<void> {
+    const command = context?.commands?.find(entry => {
+        if (entry.command.kind !== 'executeAction') return false;
+        const parsed = TriageMountedUiInputV1Schema.safeParse(entry.command.input);
+        return parsed.success && parsed.data.operation.kind === 'refresh';
+    });
+    if (command?.command.kind !== 'executeAction') throw new Error('Missing mounted Refresh command');
+    await shell.context.hostApi.executeAction(command.command.action, command.command.input);
 }
 
 async function openTheRow(shell: PluginUiTestkit): Promise<void> {
@@ -958,27 +1271,216 @@ async function openTheRow(shell: PluginUiTestkit): Promise<void> {
     await act(async () => { await Promise.resolve(); });
 }
 
+/**
+ * The detail Session item's companion, mounted the way the host opens it: an App side view beside the
+ * page, joining the same Account-shared window and Action seam, told only what the opening page holds.
+ */
+/** The Account Collections a host-cloned surface entry reads its configured sources and links through. */
+function harnessDataClient(harness: NonNullable<typeof currentHarness>): PluginUiDataClient {
+    return {
+        collection<TDefinition extends PluginAccountCollectionDefinition>(definition: TDefinition) {
+            const collection = definition.id === 'source-instances' ? harness.collections.sourceInstances
+                : definition.id === 'session-links' ? harness.collections.sessionLinks
+                : definition.id === 'user-marks' ? harness.collections.userMarks : null;
+            if (collection === null) throw new Error(`Undeclared test Collection: ${definition.id}`);
+            return collection as unknown as PluginUiAccountCollectionForDefinition<TDefinition>;
+        },
+        async watchAccountData() { return { dispose() {} }; },
+        accountKv: harness.accountKv.kv,
+        openCollectionQuery: async () => { throw new Error('This mount opens no UI query'); },
+    };
+}
+
+function readMountedCompanionOpener() {
+    const subPath = lastPageLocation?.subPath;
+    const launchInput = lastPageNavigation?.companionInput;
+    if (subPath === undefined || launchInput === undefined) throw new Error('The mounted detail did not publish a companion opener');
+    return { subPath, launchInput };
+}
+
+async function mountEntrySessionCompanion(openedFrom: Readonly<{ subPath: string | null; launchInput?: JsonValue }> | undefined,
+    options: Readonly<{ ownScope?: boolean; paneHeader?: boolean }> = {}): Promise<PluginUiTestkit> {
+    const harness = currentHarness;
+    if (harness === null) throw new Error('Mount the shell first');
+    let fixture!: PluginUiTestkit;
+    await act(async () => {
+        fixture = await createPluginUiTestkit({
+            identity: { instanceId: 'fixture-instance-companion', mountNonce: 'fixture-mount-companion' },
+            authorPlugin: { id: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, version: '0.0.0' },
+            // The side pane is an Account-backed plugin mount, as live: its configured sources come from the
+            // Account Collection through the host-cloned surface entry's Data client.
+            surface: renderContext => {
+                const entry = renderEntrySessionCompanion(renderContext);
+                return React.cloneElement(entry as unknown as React.ReactElement<{ dataClient?: PluginUiDataClient }>,
+                    { dataClient: harnessDataClient(harness) });
+            },
+            surfaceContext: createSurfaceContextFixture({
+                mount: { kind: 'destination', destination: { pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: 'entry-linked-session' },
+                    container: 'rightSidebarTab' },
+                ...(openedFrom === undefined ? {} : { openedFrom: {
+                    pageKind: { pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: 'entry' }, ...openedFrom,
+                } }),
+            }),
+            // `ownScope`: the side pane's own mount, which shares nothing with the page (the live host case).
+            adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope: options.ownScope
+                ? createTriageEphemeralSharedScopeFixture() : harness.ephemeralSharedScope, sessions: true, overlays: true,
+                ...(options.paneHeader === true ? { paneHeader: true } : {}) }),
+            handlers: {
+                readSession: ({ sessionId }) => ({
+                    sessionId, title: harness.readSessionTitle(sessionId),
+                    lifecycle: 'active', runtime: 'waiting', operational: 'ready',
+                    workStatus: { state: 'ready', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Ready' }, pendingPermissions: [],
+                }),
+                executeAction: async (request): Promise<JsonValue> => await harness.executeAction(request),
+            },
+        });
+    });
+    mounted.push(fixture);
+    return fixture;
+}
+
+function MountedOverviewProbe({ input }: Readonly<{ input: unknown }>) {
+    const overview = useGithubOverview(TriageDetailSurfaceInputV1Schema.parse(input), { readWhenActive: true });
+    return <Text testID="mounted-source-overview" value={overview.value?.body ?? 'Reading source body'} />;
+}
+
+/** A fixture source publishes through its public panel API, just as packaged contributors do. */
+function ResourceSourcePanelProbe() {
+    const { panelActions } = useTriageEvidenceDisclosure();
+    const [loaded, setLoaded] = React.useState(false);
+    React.useLayoutEffect(() => panelActions?.bind(triageSourcePanelIntentKeyV1({ kind: 'loadMoreSourceItems', list: 'resource-fixture' }), async (operation) => {
+        if (operation.kind !== 'loadMoreSourceItems' || operation.list !== 'resource-fixture') return { status: 'unavailable' };
+        setLoaded(true);
+        return { status: 'applied' };
+    }, [{ title: 'Load resource source page', operation: { kind: 'loadMoreSourceItems', list: 'resource-fixture' } }]), [panelActions]);
+    return <Text value={loaded ? 'Resource source page loaded' : 'Resource source first page'} />;
+}
+
+it.each([false, true])('publishes and dispatches real detail controls from a resource preview (local navigation: %s)', async localNavigation => {
+    const published: (PluginUiContextEnrichmentV1 | null)[] = [];
+    let aggregateReads = 0;
+    const page = await mountShell({ resource: true, localNavigation, automaticDemandOnly: true, tabbedDetail: true,
+        sourcePanelProbe: true, linkedSessionCount: MAX_TRIAGE_LINKED_SESSIONS_PAGE_SIZE_V1 + 1, activeSurface: true,
+        onAggregateRead: () => { aggregateReads += 1; },
+        publishCurrentUiContext: context => { published.push(context); } });
+    // The kind's tab row stands while the entry reads (F10); the source body mounts once its read lands.
+    await vi.waitFor(async () => { await expect(page.getByText(DETAIL_BODY_TEXT)).resolves.toBeDefined(); });
+    const commands = published.at(-1)?.commands;
+    expect(commands?.length).toBeGreaterThan(0);
+    const find = (kind: string) => commands?.find(command => command.command.kind === 'executeAction'
+        && TriageMountedUiInputV1Schema.safeParse(command.command.input).success
+        && TriageMountedUiInputV1Schema.parse(command.command.input).operation.kind === kind);
+    const tab = find('selectDetailTab');
+    const session = find('selectLinkedSession');
+    const source = find('loadMoreSourceItems');
+    const moreSessions = find('loadMore');
+    expect(tab).toBeDefined();
+    expect(session).toBeDefined();
+    expect(source).toBeDefined();
+    expect(moreSessions).toBeDefined();
+    const invoke = async (command: typeof tab) => {
+        if (command?.command.kind !== 'executeAction') throw new Error('Missing resource command');
+        const action = command.command;
+        await act(async () => { expect(await page.context.hostApi.executeAction(action.action, action.input)).toEqual({ status: 'applied' }); });
+    };
+    await invoke(source);
+    await expect(page.getByText('Resource source page loaded')).resolves.toBeDefined();
+    const files = commands?.find(command => {
+        if (command.command.kind !== 'executeAction') return false;
+        const parsed = TriageMountedUiInputV1Schema.safeParse(command.command.input);
+        return parsed.success && parsed.data.operation.kind === 'selectDetailTab' && parsed.data.operation.tab === 'files';
+    });
+    await invoke(files);
+    await expect(page.getByRole('tab', { name: 'Files', state: { selected: true } })).resolves.toBeDefined();
+    await invoke(session);
+    await expect(page.getByRole('tab', { name: 'Session', state: { selected: true } })).resolves.toBeDefined();
+    await invoke(moreSessions);
+    expect(published.at(-1)?.detail).toMatchObject({ linkedSessionIds: expect.arrayContaining(['session-linked-201']) });
+    expect(aggregateReads).toBe(0);
+});
+
+it.each([false, true])('switches rendered resource tabs without an app-page navigation host (source tabs: %s)', async tabbedDetail => {
+    const page = await mountShell({ resource: true, localNavigation: true, automaticDemandOnly: true, tabbedDetail,
+        linkedSessionCount: 1, activeSurface: true });
+    await expect(page.getByText(DETAIL_BODY_TEXT)).resolves.toBeDefined();
+    const nextTab = tabbedDetail ? 'Files' : 'Session';
+    await page.press(await page.getByRole('tab', { name: nextTab }));
+    await expect(page.getByRole('tab', { name: nextTab, state: { selected: true } })).resolves.toBeDefined();
+    await page.press(await page.getByRole('tab', { name: 'Overview' }));
+    await expect(page.getByRole('tab', { name: 'Overview', state: { selected: true } })).resolves.toBeDefined();
+});
+
+it('recovers failed fix PR links in a resource preview through its mounted Retry', async () => {
+    const published: (PluginUiContextEnrichmentV1 | null)[] = [];
+    const page = await mountShell({ resource: true, automaticDemandOnly: true, activeSurface: true,
+        fixPullRequestState: 'unreachable', publishCurrentUiContext: context => { published.push(context); } });
+    // A host context publication renders the context; the source's read settles separately.
+    await vi.waitFor(async () => {
+        await expect(page.getByText('Fix pull request links could not be read.')).resolves.toBeDefined();
+    });
+    const retry = published.at(-1)?.commands?.find(command => {
+        if (command.command.kind !== 'executeAction') return false;
+        const parsed = TriageMountedUiInputV1Schema.safeParse(command.command.input);
+        return parsed.success && parsed.data.operation.kind === 'retryFixPullRequests';
+    });
+    expect(retry).toBeDefined();
+    if (retry?.command.kind !== 'executeAction') throw new Error('Missing resource fix PR Retry');
+    const action = retry.command;
+    await act(async () => {
+        expect(await page.context.hostApi.executeAction(action.action, action.input)).toEqual({ status: 'applied' });
+    });
+    await expect(page.queryByText('Fix pull request links could not be read.')).resolves.toBeUndefined();
+});
+
+it('re-enters the same settled entry through the real shell without another Overview read', async () => {
+    let overviewReads = 0;
+    const shell = await mountShell({ activeSurface: true, tabbedDetail: true, sourceOverviewProbe: true,
+        onOverviewRead: () => { overviewReads += 1; } });
+    await openTheRow(shell);
+    await vi.waitFor(async () => { expect(await shell.getByText('Settled source body')).toBeDefined(); });
+    expect(overviewReads).toBe(1);
+    await act(async () => { await shell.press(await shell.getByRole('button', { name: 'PRs & Issues' })); });
+    expect(await shell.queryByText('Settled source body')).toBeUndefined();
+    await openTheRow(shell);
+    await vi.waitFor(async () => { expect(await shell.getByText('Settled source body')).toBeDefined(); });
+    expect(overviewReads).toBe(1);
+    await act(async () => { await shell.press(await shell.getByRole('button', { name: 'PRs & Issues' })); });
+    currentHarness!.publishNewerObservation();
+    await openTheRow(shell);
+    await vi.waitFor(() => { expect(overviewReads).toBe(2); });
+    await act(async () => { await shell.press(await shell.getByRole('button', { name: 'PRs & Issues' })); });
+    await openTheRow(shell);
+    await vi.waitFor(async () => { expect(await shell.getByText('Settled source body')).toBeDefined(); });
+    expect(overviewReads).toBe(2);
+});
+
 it.each(['current', 'uninstalled', 'aged'] as const)('edits the selected task despite truncated row facts and list freshness: %s', async (state) => {
     const edits: ReturnType<typeof TriageEditTaskActionInputV1Schema.parse>[] = [];
     const shell = await mountShell({ taskEdit: true, uninstalledSource: state === 'uninstalled',
         onTaskEdit: input => edits.push(TriageEditTaskActionInputV1Schema.parse(input)) });
     if (state === 'aged') {
-        vi.spyOn(Date, 'now').mockReturnValue(Date.now() + TRIAGE_VIEW_REFRESH_MIN_INTERVAL_MS);
+        vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 1);
         await act(async () => { await shell.updateSurface(surfaceContext({ taskEdit: true })); });
-        expect(readTriageListWindowSnapshot(shell.context.hostApi, currentHarness!.ephemeralSharedScope).freshness).toBe('stale');
+        expect(readTriageListWindowSnapshot(shell.context.hostApi, currentHarness!.ephemeralSharedScope).freshness).toBe('fresh');
     }
     if (state === 'uninstalled') {
         const snapshot = readTriageListWindowSnapshot(shell.context.hostApi, currentHarness!.ephemeralSharedScope);
-        expect(snapshot).toMatchObject({ pending: 'idle', freshness: 'stale' });
-        expect(snapshot.configuredSources).toHaveLength(2);
+        // The available lane completed a current read. An unavailable contributor
+        // keeps its own health/coverage without aging that successful answer.
+        expect(snapshot).toMatchObject({ pending: 'idle', freshness: 'fresh' });
+        // TASK-NOSRC's catalog always includes the built-in Account task source beside these two external sources.
+        expect(snapshot.configuredSources.map(source => source.sourceInstanceId).sort()).toEqual([
+            INSTANCE, OTHER_INSTANCE, INTERNAL_TASK_SOURCE_RECORD_V1.value.configured.instance.sourceInstanceId,
+        ].sort());
         expect(snapshot.window?.lanes).toEqual(expect.arrayContaining([
             expect.objectContaining({ sourceInstanceId: OTHER_INSTANCE, health: { kind: 'unavailable' } }),
         ]));
     }
     await openTheRow(shell);
-    await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Edit task' })); });
-    // The open editor takes the story's place instead of squeezing into the header's share of the pane.
-    const notes = document.querySelector<HTMLTextAreaElement>(`[data-testid="${TRIAGE_DETAIL_TASK_EDITOR_TEST_ID_V1}"] textarea[aria-label="Notes"]`);
+    // A whole-body task opens its title-and-notes editor from its Notes chapter, in that chapter's place (lab t1).
+    const edit = await shell.findByRole('button', { name: 'Edit title and notes' });
+    await act(async () => { await shell.press(edit); });
+    const notes = document.querySelector<HTMLTextAreaElement>(`[data-testid="${TRIAGE_TASK_STORY_TEST_ID_V1}"] [data-testid="${TRIAGE_TASK_TEXT_EDITOR_TEST_ID_V1}"] textarea[aria-label="Notes"]`);
     expect(notes?.value).toBe('Complete source notes\n\nPreserve Markdown.  \n');
     await act(async () => {
         Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(notes, 'Updated source notes\n');
@@ -1058,11 +1560,346 @@ function openedFixtureEntry(): string {
 }
 
 describe('opening a row into the source detail', () => {
+    it.each(['click', 'Enter', 'Peek', 'agent'] as const)('opens an unsynchronized pin through one exact read: %s', async (gesture) => {
+        let published: PluginUiContextEnrichmentV1 | null = null;
+        const shell = await mountShell({ pinnedEntryIds: ['657'], noScannedEntries: true, secondInstance: true,
+            activeSurface: true, publishCurrentUiContext: context => { published = context; } });
+        await measureFillRegion(1440);
+        const harness = currentHarness!;
+        const pin = await shell.getByRole('button', { name: 'Pinned change 657' });
+        expect(harness.exactReads).toHaveLength(0);
+        if (gesture === 'Peek' || gesture === 'agent') {
+            // Use the public Collection's row disclosure, then its existing Open action.
+            const command = (published as PluginUiContextEnrichmentV1 | null)?.commands?.find(entry => entry.title === 'Switch to Board');
+            if (command?.command.kind !== 'executeAction') throw new Error('Expected the mounted Action');
+            const address = TriageMountedUiInputV1Schema.parse(command.command.input);
+            await act(async () => { expect(await invokeTriageMountedUiAction(harness.ephemeralSharedScope,
+                address.mountId, { kind: gesture === 'Peek' ? 'peekRow' : 'openDetail', entryRef: { source: SOURCE, kindId: 'pull-request',
+                    collisionScope: 'example/repository', entryId: '657' } }, new AbortController().signal))
+                .toEqual({ status: 'applied' }); });
+            if (gesture === 'Peek') {
+                const open = await shell.queryByRole('button', { name: 'Open' });
+                expect(open, 'An unsynchronized pin must expose the ordinary Peek Open action').toBeDefined();
+                await act(async () => { await shell.press(open!); });
+            }
+        } else if (gesture === 'Enter') {
+            const row = document.querySelector<HTMLElement>('[aria-label="Pinned change 657"]');
+            expect(row).not.toBeNull();
+            await act(async () => { row!.focus(); });
+            await act(async () => {
+                row!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+                row!.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true, cancelable: true }));
+                // jsdom does not synthesize the native button's browser-default keyboard click.
+                if (row!.tagName === 'BUTTON') row!.click();
+            });
+        } else {
+            await act(async () => { await shell.press(pin); });
+        }
+        await vi.waitFor(() => { expect(harness.exactReads).toHaveLength(1); });
+        await expect(shell.getByText(DETAIL_BODY_TEXT)).resolves.toBeDefined();
+        expect(harness.exactReads).toEqual([{ v: 1, entryRef: { source: SOURCE, kindId: 'pull-request',
+            collisionScope: 'example/repository', entryId: '657' }, sourceInstanceId: INSTANCE, sourceInstanceRowId: instanceRow().instanceTag, includeTaskFields: true }]);
+        expect(harness.readDetailInstanceIds).toEqual([INSTANCE]);
+        expect(harness.getEntryIds).toEqual(['657']);
+    });
+
+    it('opens a cold location for an unsynchronized pin through the configured connection', async () => {
+        const entryRef = { source: SOURCE, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '657' };
+        const subPath = buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1, selection: entryRef });
+        let releaseScan!: () => void;
+        const secondInitialScan = new Promise<void>(resolve => { releaseScan = resolve; });
+        const shell = await mountShell({ subPath, pinnedEntryIds: ['657'], noScannedEntries: true,
+            activeSurface: true, automaticDemandOnly: true, secondInstance: true, secondInitialScan });
+        const findDetailRegion = () => document.querySelector(`[data-testid="${TRIAGE_SHELL_DETAIL_REGION_TEST_ID_V1}"]`);
+        let pendingDetail: Element | null = null;
+        try {
+            // The route opens its detail before the first pass qualifies a connection (acceptance 252 N1).
+            await measureFillRegion(1440);
+            pendingDetail = findDetailRegion();
+            expect(pendingDetail).not.toBeNull();
+            expect(currentHarness?.exactReads).toEqual([]);
+        } finally {
+            await act(async () => { releaseScan(); });
+        }
+
+        await vi.waitFor(() => { expect(currentHarness?.exactReads).toHaveLength(1); });
+        await expect(shell.getByText(DETAIL_BODY_TEXT)).resolves.toBeDefined();
+        expect(findDetailRegion()).toBe(pendingDetail);
+        const binding = { entryRef, sourceInstanceId: INSTANCE, sourceInstanceRowId: instanceRow().instanceTag };
+        expect(currentHarness?.exactReads).toEqual([{ v: 1, ...binding, includeTaskFields: true }]);
+        expect(currentHarness?.readDetailInputs).toEqual([{ v: 1, ...binding }]);
+    });
+
+    it.each([false, true])('opens Manage sources on a cold scope refusal, one message whatever the roster holds (retired connection=%s)', async retired => {
+        const entryRef = { source: SOURCE, kindId: 'pull-request', collisionScope: 'historical/repository', entryId: '657' };
+        const subPath = buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1, selection: entryRef });
+        const requestId = 'scope-outside-binding-request';
+        const shell = await mountShell({ subPath, noScannedEntries: true, activeSurface: true, automaticDemandOnly: true,
+            accountData: true, noActiveSource: retired, secondInstance: retired,
+            exactReadFailure: { class: 'unsupportedContract', code: 'scope-outside-binding', requestId } });
+
+        await vi.waitFor(() => expect(currentHarness?.exactReads).toMatchObject(
+            [{ entryRef, sourceInstanceId: retired ? SECOND_INSTANCE : INSTANCE }]));
+        await expect(shell.getByText('No configured connection currently observes this entry, so there is nothing to read it with.')).resolves.toBeDefined();
+        const state = document.querySelector('[data-testid="triage-detail-read-failure"]');
+        expect(state?.textContent).toContain('Details');
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Details' })); });
+        expect(state?.textContent).toContain('scope-outside-binding');
+        expect(document.body.textContent).toContain(requestId);
+        // One failure code, one message (N29): a retired connection in the roster never rewords it later.
+        await vi.waitFor(async () => expect(await shell.getByText('This entry’s source is no longer connected')).toBeDefined());
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+        expect(document.body.textContent).not.toContain('This connection is no longer configured');
+        await expect(shell.queryByRole('button', { name: 'Retry' })).resolves.toBeUndefined();
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Manage sources' })); });
+        await expect(shell.getByText('Configured sources')).resolves.toBeDefined();
+    });
+
+    it('keeps a cold pin in its routed detail when no connection can qualify it', async () => {
+        const entryRef = { source: SOURCE, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '657' };
+        const subPath = buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1, selection: entryRef });
+        const requestedLocations: string[] = [];
+        const shell = await mountShell({ subPath, pinnedEntryIds: ['657'], activeSurface: true, hostedDetail: true,
+            noActiveSource: true, otherSourceEntry: true,
+            onPageLocationRequest: location => { requestedLocations.push(location); } });
+        await expect(shell.getByText('These details are not loaded')).resolves.toBeDefined();
+        await act(async () => { await shell.updateSurface(surfaceContext()); });
+        await expect(shell.getByRole('heading', { name: 'Pinned change 657' })).resolves.toBeDefined();
+        expect(currentHarness?.exactReads).toEqual([]);
+        expect(currentHarness?.readDetailInstanceIds).toEqual([]);
+        expect(requestedLocations).toEqual([subPath]);
+    });
+
+    it('keeps an unsynchronized pin open when the host publishes its location before acknowledging the write', async () => {
+        const routes: string[] = [];
+        let acknowledge!: (subPath: string) => void;
+        const routeWritten = new Promise<string>(resolve => {
+            acknowledge = resolve;
+        });
+        const shell = await mountShell({ pinnedEntryIds: ['657'], noScannedEntries: true,
+            replacePageLocation: ({ subPath }) => { routes.push(subPath); return routeWritten; } });
+        const harness = currentHarness!;
+        const releaseRead = harness.blockNextReobservation('657');
+        try {
+            await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Pinned change 657' })); });
+            await vi.waitFor(() => { expect(harness.exactReads).toHaveLength(1); expect(routes).toHaveLength(1); });
+            const openedPath = routes[0]!;
+            // Host location publication and the async write result are independent deliveries.
+            await act(async () => { await shell.updatePageLocation(openedPath); });
+            await act(async () => { acknowledge(openedPath); releaseRead(); });
+            await expect(shell.getByText(DETAIL_BODY_TEXT)).resolves.toBeDefined();
+            expect(routes).toEqual([openedPath]);
+            expect(harness.exactReads).toHaveLength(1);
+            expect(harness.getEntryIds).toEqual(['657']);
+
+            // A genuine host Back still retires the detail rather than retaining the pin.
+            await act(async () => { await shell.updatePageLocation(''); });
+            await expect(shell.queryByText(DETAIL_BODY_TEXT)).resolves.toBeUndefined();
+            expect(harness.exactReads).toHaveLength(1);
+        } finally { acknowledge(routes[0] ?? ''); releaseRead(); }
+    });
+
+    it('renders many unsynchronized pins without exact per-row reads', async () => {
+        const ids = Array.from({ length: 30 }, (_, index) => String(600 + index));
+        const shell = await mountShell({ pinnedEntryIds: ids, noScannedEntries: true });
+        await expect(shell.getByRole('button', { name: 'Pinned change 600' })).resolves.toBeDefined();
+        await act(async () => { await shell.updateSurface(surfaceContext()); });
+        expect(currentHarness!.exactReads).toEqual([]);
+        expect(currentHarness!.getEntryIds).toEqual([]);
+        expect(currentHarness!.readDetailInstanceIds).toEqual([]);
+    });
+
+    it('retires a pending unsynchronized pin open when another pin is opened', async () => {
+        const shell = await mountShell({ pinnedEntryIds: ['657', '658'], noScannedEntries: true });
+        await measureFillRegion(1440);
+        const harness = currentHarness!;
+        const releaseFirst = harness.blockNextReobservation('657');
+        try {
+            await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Pinned change 657' })); });
+            await vi.waitFor(() => { expect(harness.exactReads).toHaveLength(1); });
+            expect(harness.readDetailInstanceIds).toEqual([]);
+            await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Pinned change 658' })); });
+            await expect(shell.getByText(DETAIL_BODY_TEXT)).resolves.toBeDefined();
+            expect(harness.exactReads.map(read => read.entryRef.entryId)).toEqual(['657', '658']);
+            await act(async () => { releaseFirst(); });
+            await expect(shell.getByText(DETAIL_BODY_TEXT)).resolves.toBeDefined();
+            expect(harness.readDetailInstanceIds).toEqual([INSTANCE]);
+            expect(harness.exactReads).toHaveLength(2);
+        } finally { releaseFirst(); }
+    });
+
+    it('titles a refused unsynchronized pin with its pinned title, not the failure', async () => {
+        // Live READY142: the hosted header said "These details could not be read" above the same failure body.
+        const shell = await mountShell({ pinnedEntryIds: ['657'], noScannedEntries: true, hostedDetail: true,
+            refusedHostReads: new Set([TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1]) });
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Pinned change 657' })); });
+        await vi.waitFor(() => { expect(document.body.textContent).toContain('These details could not be read'); });
+        await expect(shell.getByRole('heading', { name: 'Pinned change 657' })).resolves.toBeDefined();
+        await expect(shell.queryByRole('heading', { name: 'These details could not be read' })).resolves.toBeUndefined();
+    });
+
+    it.each(['plugin_manifest_invalid', 'plugin_disabled'])(
+        'discloses %s when an unavailable source cannot open a pin', async (code) => {
+            const shell = await mountShell({ pinnedEntryIds: ['657'], noScannedEntries: true, unavailableSourceCode: code });
+            await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Pinned change 657' })); });
+            await expect(shell.getByText('No connection to open this through')).resolves.toBeDefined();
+            await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Details' })); });
+            await expect(shell.getByText(code)).resolves.toBeDefined();
+            await expect(shell.getByText(SOURCE.pluginId)).resolves.toBeDefined();
+            await expect(shell.getByText('Request ID')).resolves.toBeDefined();
+            await expect(shell.getByText('disabled-source-invocation')).resolves.toBeDefined();
+            expect(currentHarness!.exactReads).toEqual([]);
+        },
+    );
+
+    it('explains unavailable source admission without reading an unsynchronized pin', async () => {
+        const shell = await mountShell({ pinnedEntryIds: ['657'], noScannedEntries: true, noActiveSource: true });
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Pinned change 657' })); });
+        await expect(shell.getByText('No connection to open this through')).resolves.toBeDefined();
+        expect(currentHarness!.exactReads).toEqual([]);
+        expect(currentHarness!.readDetailInstanceIds).toEqual([]);
+    });
+
+    it('keeps the opened pin detail authoritative after unpinning it', async () => {
+        const shell = await mountShell({ pinnedEntryIds: ['657'], noScannedEntries: true });
+        const harness = currentHarness!;
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Pinned change 657' })); });
+        await expect(shell.getByText(DETAIL_BODY_TEXT)).resolves.toBeDefined();
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Unpin Replace the duplicated normalizer' })); });
+        await vi.waitFor(async () => {
+            await expect(shell.getByRole('button', { name: 'Pin Replace the duplicated normalizer' })).resolves.toBeDefined();
+        });
+        await expect(shell.getByText(DETAIL_BODY_TEXT)).resolves.toBeDefined();
+        harness.mutateSourceEntry();
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Complete source mutation' })); });
+        await expect(shell.getByRole('heading', { name: 'Replace the duplicated normalizer after mutation' })).resolves.toBeDefined();
+        expect(harness.exactReads).toHaveLength(2);
+    });
+
+    it('makes an error task draft with the real detail title and complete error origin', async () => {
+        const drafts: unknown[] = [];
+        const entryRef = { source: SOURCE, kindId: 'dependabot-alert', collisionScope: 'example/repository', entryId: '17' };
+        const shell = await mountShell({ activeSurface: true, securityAlert: true,
+            onTaskDraft: draft => drafts.push(draft),
+            subPath: buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1, selection: entryRef }),
+        });
+        await act(async () => { await shell.press(await vi.waitFor(() => shell.getByRole('button', { name: 'More actions' }))); });
+        await act(async () => { await shell.press(await vi.waitFor(() => shell.getByRole('menuitem', { name: 'Make task' }))); });
+        expect(drafts).toHaveLength(1);
+        expect(TriageTaskDraftV1Schema.parse(drafts[0])).toMatchObject({
+            title: testkitSnapshot().title,
+            originError: { entryRef, display: { title: testkitSnapshot().title, scopeLabel: testkitSnapshot().scopeLabel } },
+        });
+    });
+
+    it.each([false, true])('shows the saved error origin on task detail (tabbed source: %s)', async tabbedDetail => {
+        const originError = { entryRef: { source: SOURCE, kindId: 'dependabot-alert', collisionScope: 'example/repository', entryId: '17' },
+            display: { title: 'Original production error', scopeLabel: 'Production' } };
+        const shell = await mountShell({ activeSurface: true, taskEdit: true, tabbedDetail, taskOrigin: originError,
+            subPath: buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1, selection: {
+                source: SOURCE, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '657',
+            } }),
+        });
+        await vi.waitFor(async () => {
+            await expect(shell.getByRole('button', { name: 'From error: Original production error' })).resolves.toBeDefined();
+        });
+    });
+
+    it.each([false, true])('opens and cancels dismissal inline in the mounted Triage detail and writes only on Submit (hosted: %s)', async (hostedDetail) => {
+        const writes: PluginUiTestkitExecuteActionInput[] = [];
+        const shell = await mountShell({ activeSurface: true, securityAlert: true, hostedDetail,
+            onSecurityAlertWrite: request => { writes.push(request); },
+            subPath: buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1, selection: {
+                source: SOURCE, kindId: 'dependabot-alert', collisionScope: 'example/repository', entryId: '17',
+            } }),
+        });
+        await measureFillRegion(1440);
+        await act(async () => { await vi.waitFor(async () => {
+            expect(document.body.textContent).toContain('What’s exposed');
+            expect((await shell.getByRole('button', { name: 'Dismiss…' })).state?.disabled).not.toBe(true);
+        }); });
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Dismiss…' })); });
+        await act(async () => { await shell.press(await vi.waitFor(() => shell.getByRole('radio', { name: 'The alert is inaccurate' }))); });
+        expect(writes).toEqual([]);
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Cancel' })); });
+        expect(writes).toEqual([]);
+        await expect(shell.queryByRole('radio', { name: 'The alert is inaccurate' })).resolves.toBeUndefined();
+        // The generic source-actions entry reaches the same inline form and cancellation owner.
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'More actions' })); });
+        await act(async () => { await shell.press(await shell.getByRole('menuitem', { name: 'Change on Example forge' })); });
+        await act(async () => { await shell.press(await vi.waitFor(() => shell.getByRole('radio', { name: 'Risk is tolerable for this project' }))); });
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Cancel' })); });
+        expect(writes).toEqual([]);
+        await expect(shell.queryByRole('radio', { name: 'Risk is tolerable for this project' })).resolves.toBeUndefined();
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Dismiss…' })); });
+        expect((await vi.waitFor(() => shell.getByRole('button', { name: 'Dismiss alert' }))).state?.disabled).toBe(true);
+        await act(async () => { await shell.press(await shell.getByRole('radio', { name: 'The alert is inaccurate' })); });
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Dismiss alert' })); });
+        expect(writes).toHaveLength(1);
+        expect(writes[0]).toMatchObject({ action: { localId: GITHUB_SECURITY_ALERT_ACTION_IDS_V1.dismissDependabot },
+            input: { reason: 'inaccurate' } });
+    });
+
+    it('gives an open source-changes section the story’s place and returns the same story on Cancel', async () => {
+        const shell = await mountShell({ activeSurface: true, securityAlert: true, linkedSessionCount: 1, linkedSessionsAttention: true,
+            subPath: buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1, selection: {
+                source: SOURCE, kindId: 'dependabot-alert', collisionScope: 'example/repository', entryId: '17',
+            } }),
+        });
+        await measureFillRegion(1440);
+        await act(async () => { await vi.waitFor(() => { expect(document.body.textContent).toContain('What’s exposed'); }); });
+        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        let storyText: Node | null = null;
+        while (storyText === null && walker.nextNode() !== null) {
+            if (walker.currentNode.textContent?.includes('What’s exposed') === true) storyText = walker.currentNode;
+        }
+        const story = storyText?.parentElement ?? null;
+        expect(story).not.toBeNull();
+        const shown = (node: Element) => {
+            for (let at: Element | null = node; at !== null; at = at.parentElement) {
+                if (getComputedStyle(at).display === 'none') return false;
+            }
+            return true;
+        };
+        await expect(shell.getByText('Some linked Sessions are unavailable.')).resolves.toBeDefined();
+        const notice = [...document.querySelectorAll('[role="status"]')].find(node => node.textContent === 'Some linked Sessions are unavailable.');
+        expect(notice).toBeDefined();
+        expect(shown(story!)).toBe(true);
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'More actions' })); });
+        await act(async () => { await shell.press(await shell.getByRole('menuitem', { name: 'Change on Example forge' })); });
+        await vi.waitFor(() => shell.getByRole('radio', { name: 'Risk is tolerable for this project' }));
+        // The open section is the page's body: the story steps aside, kept mounted with its tab and scroll.
+        expect(shown(story!)).toBe(false);
+        expect(notice!.isConnected && shown(notice!)).toBe(false);
+        expect(story!.isConnected).toBe(true);
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Cancel' })); });
+        await expect(shell.queryByRole('radio', { name: 'Risk is tolerable for this project' })).resolves.toBeUndefined();
+        expect(story!.isConnected).toBe(true);
+        expect(shown(story!)).toBe(true);
+    });
+
+    it('shows the open source-changes section its own way out, whatever the source draws (CONFIRM-274-A)', async () => {
+        const shell = await mountShell({ activeSurface: true, securityAlert: true,
+            subPath: buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1, selection: {
+                source: SOURCE, kindId: 'dependabot-alert', collisionScope: 'example/repository', entryId: '17',
+            } }),
+        });
+        await measureFillRegion(1440);
+        await act(async () => { await vi.waitFor(() => { expect(document.body.textContent).toContain('What’s exposed'); }); });
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'More actions' })); });
+        await act(async () => { await shell.press(await shell.getByRole('menuitem', { name: 'Change on Example forge' })); });
+        await vi.waitFor(() => shell.getByRole('radio', { name: 'Risk is tolerable for this project' }));
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Done' })); });
+        await expect(shell.queryByRole('radio', { name: 'Risk is tolerable for this project' })).resolves.toBeUndefined();
+        expect(document.body.textContent).toContain('What’s exposed');
+    });
+
     it('round-trips an external source primary write through the real detail bridge without another detail read', async () => {
         const subPath = buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1, selection: {
             source: SOURCE, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '17',
         } });
         const shell = await mountShell({ subPath, tabbedDetail: true, offerPrimaryWrite: true, activeSurface: true });
+        await measureFillRegion(1440);
         await act(async () => { await vi.waitFor(async () => {
             await expect(shell.getByText(DETAIL_BODY_TEXT)).resolves.toBeDefined();
             // The header places the source's offer as its own control; the probe still reads the same offer back.
@@ -1073,7 +1910,7 @@ describe('opening a row into the source detail', () => {
         await expect(shell.getByRole('button', { name: 'Fixture primary write' })).resolves.toBeDefined();
         expect(currentHarness?.readDetailInstanceIds.length).toBe(reads);
     });
-    it('defers Account detail, fix links and personal task acquisition until requester admission', async () => {
+    it('defers Account detail and fix links until requester admission without a second task inventory read', async () => {
         const harness = createHarness();
         const calls: string[] = [];
         const entryRef = TriageEntryRefV1Schema.parse({ source: SOURCE, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '17' });
@@ -1085,7 +1922,9 @@ describe('opening a row into the source detail', () => {
         const surface = defineUiSurface(() => {
             const detail = useTriageEntryDetail(input);
             const fix = useTriageFixPullRequests(fixInput);
-            usePersonalTaskOrder(true, 0);
+            // Personal order consumes the list owner's projection (TRIAGE-TASKS-READS,
+            // ORCH16:14 consolidation); it must not acquire another TaskList here.
+            usePersonalTaskOrder(true, undefined, () => {});
             return <Text value={`${detail?.kind}:${fix?.kind}`} />;
         });
         const context = { ...surfaceContext(), requesterExecutionReady: false,
@@ -1093,7 +1932,7 @@ describe('opening a row into the source detail', () => {
         const shell = await createPluginUiTestkit({ identity: { instanceId: 'detail-admission', mountNonce: 'detail-admission' },
             authorPlugin: { id: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, version: '0.0.0' }, surface, surfaceContext: context,
             adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope: harness.ephemeralSharedScope }),
-            handlers: { executeAction: request => {
+            handlers: { executeAction: (request): JsonValue | Promise<JsonValue> => {
                 calls.push(String(request.action));
                 if (request.action === 'marks/read-fix-pull-requests-v1') return { v: 1, candidates: [], primary: null, incomplete: false };
                 if (request.action === 'tasks.internal.list') return { status: 'unavailable' };
@@ -1102,20 +1941,133 @@ describe('opening a row into the source detail', () => {
         });
         mounted.push(shell);
         expect(calls).toEqual([]);
+        await expect(shell.getByText('unreachable:unreachable')).resolves.toBeDefined();
         await act(async () => { await shell.updateSurface({ ...context, requesterExecutionReady: true }); });
         await vi.waitFor(() => expect(document.body.textContent).toContain('ready:ready'));
-        expect(calls).toHaveLength(3);
+        expect([...calls].sort()).toEqual([TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1, 'marks/read-fix-pull-requests-v1'].sort());
         await act(async () => { await shell.updateSurface(context); });
-        expect(calls).toHaveLength(3);
+        expect(calls).toHaveLength(2);
     });
 
-    it('defers manual Account list refresh while requester admission is false', async () => {
+    it('settles an execution-origin change with refused requester admission and recovers without a loading loop', async () => {
+        const harness = createHarness();
+        const shared = createTriageEphemeralSharedScopeOriginFixture();
+        let scope = shared.forExecutionOrigin('machine-first');
+        const entryRef = TriageEntryRefV1Schema.parse({ source: SOURCE, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '17' });
+        const source = { selection: { entryRef, sourceInstanceId: INSTANCE }, observation: {
+            entryRef, observedAtMs: 4_000, locator: testkitLocator(), snapshot: testkitSnapshot(), viewer: testkitViewer(),
+        } } satisfies TriageEntryDetailInputSourceV1;
+        const calls: string[] = [];
+        const surface = defineUiSurface(() => {
+            const detail = useTriageEntryDetail(source);
+            return <Text value={detail?.kind ?? 'none'} />;
+        });
+        const initial = surfaceContext();
+        const shell = await createPluginUiTestkit({ identity: { instanceId: 'detail-origin', mountNonce: 'detail-origin' },
+            authorPlugin: { id: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, version: '0.0.0' }, surface, surfaceContext: initial,
+            adapter: createPluginUiRnwSemanticSurfaceAdapter({ get ephemeralSharedScope() { return scope; } }),
+            handlers: { executeAction: request => { calls.push(String(request.action)); return harness.executeAction(request); } },
+        });
+        mounted.push(shell);
+        await vi.waitFor(() => expect(document.body.textContent).toBe('ready'));
+        scope = shared.forExecutionOrigin('machine-second');
+        const refused = { ...initial, requesterExecutionReady: false };
+        await act(async () => { await shell.updateSurface(refused); });
+        await expect(shell.getByText('unreachable')).resolves.toBeDefined();
+        for (const machineConnectionPending of [true, false, true]) {
+            await act(async () => { await shell.updateSurface({ ...refused, machineConnectionPending }); });
+            await expect(shell.getByText('unreachable')).resolves.toBeDefined();
+        }
+        expect(calls).toHaveLength(1);
+        await act(async () => { await shell.updateSurface(initial); });
+        await vi.waitFor(() => expect(document.body.textContent).toBe('ready'));
+        expect(calls).toHaveLength(2);
+    });
+
+    it('lets an admitted Account detail read settle across requester refusal and keeps the populated entry on readmission', async () => {
+        const harness = createHarness();
+        const entryRef = TriageEntryRefV1Schema.parse({ source: SOURCE, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '17' });
+        const source = { selection: { entryRef, sourceInstanceId: INSTANCE }, observation: {
+            entryRef, observedAtMs: 4_000, locator: testkitLocator(), snapshot: testkitSnapshot(), viewer: testkitViewer(),
+        } } satisfies TriageEntryDetailInputSourceV1;
+        let releaseRead!: () => void;
+        const gate = new Promise<void>(resolve => { releaseRead = resolve; });
+        const calls: AbortSignal[] = [];
+        const surface = defineUiSurface(() => {
+            const detail = useTriageEntryDetail(source);
+            return <Text value={detail?.kind ?? 'none'} />;
+        });
+        const context = { ...surfaceContext(), requesterExecutionReady: true };
+        const shell = await createPluginUiTestkit({ identity: { instanceId: 'detail-refusal', mountNonce: 'detail-refusal' },
+            authorPlugin: { id: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, version: '0.0.0' }, surface, surfaceContext: context,
+            adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope: harness.ephemeralSharedScope }),
+            handlers: { executeAction: async request => {
+                if (!request.signal) throw new Error('Detail reads must carry cancellation');
+                calls.push(request.signal);
+                await gate;
+                return harness.executeAction(request);
+            } },
+        });
+        mounted.push(shell);
+        try {
+            await vi.waitFor(() => expect(calls).toHaveLength(1));
+            await act(async () => { await shell.updateSurface({ ...context, requesterExecutionReady: false }); });
+            expect(calls[0]!.aborted).toBe(false);
+            await act(async () => { await shell.updateSurface(context); });
+            expect(calls[0]!.aborted).toBe(false);
+            expect(calls).toHaveLength(1);
+            await act(async () => { await shell.updateSurface({ ...context, requesterExecutionReady: false }); });
+            await act(async () => { releaseRead(); });
+            await expect(shell.getByText('ready')).resolves.toBeDefined();
+            expect(calls).toHaveLength(1);
+            await act(async () => { await shell.updateSurface(context); });
+            await expect(shell.getByText('ready')).resolves.toBeDefined();
+            expect(calls).toHaveLength(2);
+            await act(async () => { await shell.updateSurface({ ...context, requesterExecutionReady: false }); });
+            await expect(shell.getByText('ready')).resolves.toBeDefined();
+            expect(calls).toHaveLength(2);
+        } finally { releaseRead(); }
+    });
+
+    it('replaces an open detail with the retired binding refusal on refresh', async () => {
+        const harness = createHarness();
+        let retired = false;
+        const entryRef = TriageEntryRefV1Schema.parse({ source: SOURCE, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '17' });
+        const source = { selection: { entryRef, sourceInstanceId: INSTANCE }, observation: {
+            entryRef, observedAtMs: 4_000, locator: testkitLocator(), snapshot: testkitSnapshot(), viewer: testkitViewer(),
+        } } satisfies TriageEntryDetailInputSourceV1;
+        const surface = defineUiSurface(() => {
+            const detail = useTriageEntryDetail(source);
+            if (detail?.kind === 'ready') return <Button title="Refresh detail" onPress={detail.refreshLinkedSessions} />;
+            if (detail?.kind === 'unreachable') return <Text value={detail.failure?.code ?? 'unreachable'} />;
+            return null;
+        });
+        const shell = await createPluginUiTestkit({ identity: { instanceId: 'detail-retirement', mountNonce: 'detail-retirement' },
+            authorPlugin: { id: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, version: '0.0.0' }, surface, surfaceContext: surfaceContext(),
+            adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope: harness.ephemeralSharedScope }),
+            handlers: { executeAction: request => {
+                if (retired) throw new PluginError({ code: 'triage_source_retired', retryable: false });
+                return harness.executeAction(request);
+            } },
+        });
+        mounted.push(shell);
+        await vi.waitFor(() => expect(document.body.textContent).toContain('Refresh detail'));
+        retired = true;
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Refresh detail' })); });
+        await expect(shell.getByText('triage_source_retired')).resolves.toBeDefined();
+        await expect(shell.queryByRole('button', { name: 'Refresh detail' })).resolves.toBeUndefined();
+    });
+
+    it('settles a non-admissible Account list and preserves pending reads, retained rows and manual recovery', async () => {
         const harness = createHarness();
         const calls: string[] = [];
+        let releaseRead!: () => void;
+        const readGate = new Promise<void>(resolve => { releaseRead = resolve; });
         const surface = defineUiSurface(() => {
             const window = useTriageListWindow();
             useTriageListWindowViewDemand(true, window.refresh, window.readiness, window.readOwner);
-            return <><Text value={window.snapshot.window?.rows[0]?.content?.outcome.snapshot.title ?? 'reading'} />
+            return <><Text value={window.snapshot.window?.rows[0]?.content?.outcome.snapshot.title
+                ?? (window.snapshot.error === undefined ? 'reading' : 'unavailable')} />
                 <Button title="manual-window-refresh" onPress={() => window.refresh('manual')} /></>;
         });
         const context = { ...surfaceContext(), requesterExecutionReady: false,
@@ -1123,38 +2075,76 @@ describe('opening a row into the source detail', () => {
         const shell = await createPluginUiTestkit({ identity: { instanceId: 'account-list-admission', mountNonce: 'account-list-admission' },
             authorPlugin: { id: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, version: '0.0.0' }, surface,
             surfaceContext: context, adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope: harness.ephemeralSharedScope }),
-            handlers: { executeAction: request => { calls.push(String(request.action)); return harness.executeAction(request); } },
+            handlers: { executeAction: async request => {
+                calls.push(String(request.action));
+                await readGate;
+                return harness.executeAction(request);
+            } },
         });
         mounted.push(shell);
+        await expect(shell.getByText('unavailable')).resolves.toBeDefined();
         expect(calls).toEqual([]);
         await act(async () => { await shell.press(await shell.getByRole('button', { name: 'manual-window-refresh' })); });
         expect(calls).toEqual([]);
         await act(async () => { await shell.updateSurface({ ...context, requesterExecutionReady: true }); });
+        await vi.waitFor(() => expect(calls.length).toBeGreaterThan(0));
+        await expect(shell.getByText('reading')).resolves.toBeDefined();
+        await act(async () => { await shell.updateSurface(context); });
+        await expect(shell.getByText('reading')).resolves.toBeDefined();
+        await act(async () => { releaseRead(); });
         await vi.waitFor(() => expect(document.body.textContent).toContain('Replace the duplicated normalizer'));
         const reads = calls.length;
         await act(async () => { await shell.updateSurface(context); });
+        await expect(shell.getByText('Replace the duplicated normalizer')).resolves.toBeDefined();
         await act(async () => { await shell.press(await shell.getByRole('button', { name: 'manual-window-refresh' })); });
         expect(calls).toHaveLength(reads);
+        await act(async () => { await shell.updateSurface({ ...context, requesterExecutionReady: true }); });
+        const readmitted = calls.length;
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'manual-window-refresh' })); });
+        expect(calls.length).toBeGreaterThan(readmitted);
     });
 
     it('demands the Account aggregate list while no Machine is reachable', async () => {
-        const harness = createHarness();
-        const surface = defineUiSurface(() => {
-            const window = useTriageListWindow();
-            useTriageListWindowViewDemand(true, window.refresh, window.readiness, window.readOwner);
-            return <Text value={window.snapshot.window?.rows[0]?.content?.outcome.snapshot.title ?? 'reading'} />;
-        });
-        const shell = await createPluginUiTestkit({ identity: { instanceId: 'account-list-read', mountNonce: 'account-list-read' },
-            authorPlugin: { id: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, version: '0.0.0' }, surface,
-            surfaceContext: { ...surfaceContext(), machineConnectionPending: true, machineExecutionReady: false },
-            adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope: harness.ephemeralSharedScope }),
-            handlers: { executeAction: request => harness.executeAction(request) },
-        });
-        mounted.push(shell);
-        await vi.waitFor(() => { expect(document.body.textContent).toBe('Replace the duplicated normalizer'); });
-        await act(async () => { await shell.updateSurface({ ...surfaceContext(),
-            machineConnectionPending: false, machineExecutionReady: true }); });
-        await vi.waitFor(() => { expect(document.body.textContent).toBe('Replace the duplicated normalizer'); });
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(0);
+        try {
+            const harness = createHarness();
+            const dispatches: number[] = [];
+            let rowRenders = 0;
+            const Row = React.memo(({ row }: { row: NonNullable<ReturnType<typeof useTriageListWindow>['snapshot']['window']>['rows'][number] }) => {
+                rowRenders += 1;
+                return <Text value={row.content?.outcome.snapshot.title ?? 'reading'} />;
+            });
+            const surface = defineUiSurface(() => {
+                const window = useTriageListWindow();
+                useTriageListWindowViewDemand(true, window.refresh, window.readiness, window.readOwner);
+                const row = window.snapshot.window?.rows[0];
+                return row ? <Row row={row} /> : <Text value="reading" />;
+            });
+            const shell = await createPluginUiTestkit({ identity: { instanceId: 'account-list-read', mountNonce: 'account-list-read' },
+                authorPlugin: { id: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, version: '0.0.0' }, surface,
+                surfaceContext: { ...surfaceContext(), machineConnectionPending: true, machineExecutionReady: false },
+                adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope: harness.ephemeralSharedScope }),
+                handlers: { executeAction: request => {
+                    if (String(request.action) === TRIAGE_LIST_ENTRIES_ACTION_LOCAL_ID_V1
+                        && TriageListEntriesInputV1Schema.parse(request.input).limit === 0) {
+                        // One configured-source enumeration per refresh; subsequent reads scale with sources.
+                        dispatches.push(Date.now());
+                    }
+                    return harness.executeAction(request);
+                } },
+            });
+            mounted.push(shell);
+            await vi.waitFor(() => { expect(document.body.textContent).toBe('Replace the duplicated normalizer'); });
+            expect(dispatches[0]).toBe(0);
+            expect(dispatches.every(elapsed => elapsed === 0)).toBe(true);
+            const readsBeforeMachine = dispatches.length;
+            const renderedBeforeMachine = rowRenders;
+            await act(async () => { await shell.updateSurface({ ...surfaceContext(),
+                machineConnectionPending: false, machineExecutionReady: true }); });
+            await vi.waitFor(() => { expect(document.body.textContent).toBe('Replace the duplicated normalizer'); });
+            expect(dispatches).toHaveLength(readsBeforeMachine);
+            expect(rowRenders - renderedBeforeMachine).toBe(0);
+        } finally { clock.mockRestore(); }
     });
 
     it('keeps a same-entry detail acquisition while re-observation updates its current input', async () => {
@@ -1187,12 +2177,12 @@ describe('opening a row into the source detail', () => {
             handlers: { executeAction: async ({ action, input, signal }) => {
                 if (action !== TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1) throw new Error('Unexpected detail Action');
                 readSignals.push(signal);
-                const result = await harness.executeAction({ action, input });
+                const result = await harness.executeAction({ action, input, signal });
                 if (readSignals.length === 1) {
                     firstReadCaptured = true;
                     await pendingRead;
                 }
-                if (readSignals.length === 5) await withdrawnRead;
+                if (readSignals.length === 4) await withdrawnRead;
                 return result;
             } },
         });
@@ -1236,31 +2226,32 @@ describe('opening a row into the source detail', () => {
 
             await act(async () => {
                 if (!updateSource) throw new Error('Detail source setter was not mounted');
-                updateSource({ ...reobserved, observation: { ...reobserved.observation, observedAtMs: 6_000 } });
+                updateSource({ ...reobserved, observation: { ...reobserved.observation, observedAtMs: 6_000, sourceUpdatedAtMs: 3_500 } });
             });
             expect(currentObservation?.observedAtMs).toBe(6_000);
-            await vi.waitFor(() => expect(readSignals).toHaveLength(3));
+            // Pattern 21: observedAtMs-only tick with unchanged sourceUpdatedAtMs/version triggers 0 redundant reads.
+            expect(readSignals).toHaveLength(2);
 
             await act(async () => {
                 if (!updateSource) throw new Error('Detail source setter was not mounted');
                 updateSource({ ...reobserved, observation: { ...reobserved.observation, sourceUpdatedAtMs: 7_000 } });
             });
-            await vi.waitFor(() => expect(readSignals).toHaveLength(4));
+            await vi.waitFor(() => expect(readSignals).toHaveLength(3));
             await vi.waitFor(() => expect(currentObservation?.sourceUpdatedAtMs).toBe(7_000));
             await act(async () => {
                 if (!updateSource) throw new Error('Detail source setter was not mounted');
                 updateSource({ ...reobserved, observation: { ...reobserved.observation, sourceUpdatedAtMs: 8_000 } });
             });
-            await vi.waitFor(() => expect(readSignals).toHaveLength(5));
+            await vi.waitFor(() => expect(readSignals).toHaveLength(4));
             await act(async () => {
                 if (!updateSource) throw new Error('Detail source setter was not mounted');
                 updateSource(null);
             });
-            expect(readSignals[4]?.aborted).toBe(true);
+            expect(readSignals[3]?.aborted).toBe(true);
             expect(document.body.textContent).toBe('none');
             await act(async () => { releaseWithdrawnRead(); await withdrawnRead; });
             expect(document.body.textContent).toBe('none');
-            expect(readSignals).toHaveLength(5);
+            expect(readSignals).toHaveLength(4);
         } finally {
             releaseRead();
             releaseWithdrawnRead();
@@ -1278,7 +2269,7 @@ describe('opening a row into the source detail', () => {
         let currentInstance: TriageConfiguredSourceInstanceV1 | undefined;
         const surface = defineUiSurface(() => {
             const [source, setSource] = React.useState<TriageEntryDetailInputSourceV1>(initial);
-            reobserve = () => setSource({ ...initial, observation: { ...initial.observation, observedAtMs: 5_000 } });
+            reobserve = () => setSource({ ...initial, observation: { ...initial.observation, observedAtMs: 5_000, sourceUpdatedAtMs: 4_000 } });
             const detail = useTriageEntryDetail(source);
             currentInstance = detail?.kind === 'ready' ? detail.input.instance : undefined;
             return <Text value={detail?.kind ?? 'none'} />;
@@ -1322,7 +2313,7 @@ describe('opening a row into the source detail', () => {
         };
         const surface = defineUiSurface(() => {
             const [source, setSource] = React.useState<TriageEntryDetailInputSourceV1>(initial);
-            reobserve = () => setSource({ ...initial, observation: { ...initial.observation, observedAtMs: 5_000 } });
+            reobserve = () => setSource({ ...initial, observation: { ...initial.observation, observedAtMs: 5_000, sourceUpdatedAtMs: 4_000 } });
             detail.current = useTriageEntryDetail(source);
             return <Text value={detail.current?.kind ?? 'none'} />;
         });
@@ -1343,7 +2334,8 @@ describe('opening a row into the source detail', () => {
         await vi.waitFor(() => expect(ready().linkedSessions).toHaveLength(MAX_TRIAGE_LINKED_SESSIONS_PAGE_SIZE_V1 + 1));
         const removed = ready().linkedSessions.at(-1);
         if (!removed) throw new Error('Expected the additional linked Session');
-        await harness.executeAction({ action: 'sessions/unlink-entry-v1', input: { v: 1, entryRef, sessionId: removed.sessionId } });
+        await harness.executeAction({ action: 'sessions/unlink-entry-v1', input: { v: 1, entryRef, sessionId: removed.sessionId },
+            signal: new AbortController().signal });
         harness.setDetailReadsUnavailable(true);
         await act(async () => { ready().refreshLinkedSessions(); });
         await vi.waitFor(() => expect(ready().linkedSessionsPageState).toBe('failed'));
@@ -1389,6 +2381,7 @@ describe('opening a row into the source detail', () => {
                 // Real Collection boundary fixtures share one codec; the generic definition selects its handle.
                 return collection as unknown as PluginUiAccountCollectionForDefinition<TDefinition>;
             },
+            async watchAccountData() { return { dispose() {} }; },
             accountKv: createTestkitAccountKv().kv,
             openCollectionQuery: async () => { throw new Error('This detail does not open a UI query'); },
         };
@@ -1434,7 +2427,7 @@ describe('opening a row into the source detail', () => {
             handlers: { executeAction: async ({ action, input }) => {
                 calls.push(String(action));
                 if (action === 'actions/read-v1') return await readTriageActionsForSurface(TriageReadActionsInputV1Schema.parse(input), {
-                    catalog: kv.catalog(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1), mintActionId: () => 'unused',
+                    catalog: kv.catalog(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1),
                 });
                 if (action === TRIAGE_LIST_PINNED_ENTRIES_ACTION_LOCAL_ID_V1) return { v: 1, pins: [] };
                 return await readTriageSavedViewsForSurface(TriageReadSavedViewsInputV1Schema.parse(input), {
@@ -1456,6 +2449,64 @@ describe('opening a row into the source detail', () => {
         expect(calls).toHaveLength(3);
     });
 
+    it('keeps mounted Account reads stable across presentation changes and reacts to a real Account change', async () => {
+        const harness = createHarness();
+        const initial = { ...surfaceContext(), translations: { 'fixture.caption': 'Before' } };
+        const sourceQuery = vi.spyOn(harness.collections.sourceInstances, 'query');
+        const marksQuery = vi.spyOn(harness.collections.userMarks, 'query');
+        const kvKeys: string[] = [];
+        const data = harnessDataClient(harness);
+        const observers = new Map<string, Parameters<PluginUiDataClient['watchAccountData']>[1]>();
+        const dataClient: PluginUiDataClient = {
+            ...data,
+            async watchAccountData(selection, listener) {
+                const key = selection.kind === 'collection' ? selection.collectionId : selection.kind === 'kv' ? selection.key : selection.kind;
+                observers.set(key, listener);
+                return { dispose() { if (observers.get(key) === listener) observers.delete(key); } };
+            },
+            accountKv: { ...data.accountKv, get: <TValue extends JsonValue = JsonValue>(key: string, options?: { signal?: AbortSignal }) => {
+                kvKeys.push(key);
+                return data.accountKv.get<TValue>(key, options);
+            } },
+        };
+        const readCounts = () => ({
+            sources: sourceQuery.mock.calls.length,
+            marks: marksQuery.mock.calls.length,
+            actions: kvKeys.filter(key => key === TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1).length,
+            views: kvKeys.filter(key => key === TRIAGE_SAVED_VIEWS_ACCOUNT_KV_KEY_V1).length,
+        });
+        const surface = defineUiSurface(() => {
+            const text = usePluginTranslation();
+            const sources = useTriageConfiguredSources();
+            const marks = useTriagePinnedEntries();
+            const actions = useTriageActions();
+            const views = useTriageSavedViews();
+            return <Text value={sources.loaded && marks.loadMore.kind !== 'loading' && actions.loaded && views.saved !== null
+                ? text('fixture.caption') : 'reading'} />;
+        });
+        const shell = await createPluginUiTestkit({ identity: { instanceId: 'stable-account-reads', mountNonce: 'stable-account-reads' },
+            authorPlugin: { id: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, version: '0.0.0' },
+            surface: renderContext => React.cloneElement(surface(renderContext) as React.ReactElement<{ dataClient?: PluginUiDataClient }>, { dataClient }),
+            surfaceContext: initial, adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+        });
+        mounted.push(shell);
+        await shell.getByText('Before');
+        const acquired = { sources: 1, marks: 1, actions: 1, views: 1 };
+        expect(readCounts()).toEqual(acquired);
+        await act(async () => { await shell.updateSurface({ ...initial, translations: { 'fixture.caption': 'After' } }); });
+        await shell.getByText('After');
+        expect(readCounts()).toEqual(acquired);
+
+        await act(async () => {
+            for (const key of ['source-instances', 'user-marks', TRIAGE_SAVED_VIEWS_ACCOUNT_KV_KEY_V1]) {
+                const notify = observers.get(key);
+                if (notify === undefined) throw new Error('Expected Account watch for ' + key);
+                notify();
+            }
+        });
+        expect(readCounts()).toEqual({ sources: 2, marks: 2, actions: 1, views: 2 });
+    });
+
     it.each([false, true])('reads Account catalogs without a Machine and recovers an actual host refusal (withdrawn: %s)', async (initiallyWithdrawn) => {
         let withdrawn = initiallyWithdrawn;
         const kv = createTestkitAccountKv();
@@ -1474,7 +2525,7 @@ describe('opening a row into the source detail', () => {
                 if (withdrawn) throw new PluginError({ code: 'unavailable', retryable: true,
                     diagnostics: [{ code: 'plugin_mounted_caller_unavailable', severity: 'error' }] });
                 if (action === 'actions/read-v1') return await readTriageActionsForSurface(TriageReadActionsInputV1Schema.parse(input), {
-                    catalog: kv.catalog(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1), mintActionId: () => 'unused',
+                    catalog: kv.catalog(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1),
                 });
                 if (action === TRIAGE_LIST_PINNED_ENTRIES_ACTION_LOCAL_ID_V1) return { v: 1, pins: [] };
                 return await readTriageSavedViewsForSurface(TriageReadSavedViewsInputV1Schema.parse(input), {
@@ -1535,30 +2586,156 @@ describe('opening a row into the source detail', () => {
     it('reacquires a refused cold read when exact requester execution is re-admitted after loading settled', async () => {
         const hostTarget = { ready: false, pending: false, executionReady: false };
         const shell = await mountShell({ hostTarget, activeSurface: true, automaticDemandOnly: true });
-        await expect(shell.getByText('Your sources could not be reached')).resolves.toBeDefined();
+        await expect(shell.getByText('The list could not be read')).resolves.toBeDefined();
         hostTarget.ready = true;
         await act(async () => { await shell.updateSurface({ ...surfaceContext(), requesterExecutionReady: false }); });
         await act(async () => { await shell.updateSurface({ ...surfaceContext(), requesterExecutionReady: true }); });
         await vi.waitFor(async () => {
             await expect(shell.getByRole('button', { name: 'Replace the duplicated normalizer' })).resolves.toBeDefined();
         });
-        await expect(shell.queryByText('Your sources could not be reached')).resolves.toBeUndefined();
+        await expect(shell.queryByText('The list could not be read')).resolves.toBeUndefined();
     });
 
-    it('offers Retry beside a source outage and reacquires through the mounted window', async () => {
+    it('shows the source outage over retained rows when the mounted Machine goes offline', async () => {
+        const hostTarget = { ready: true, pending: false, executionReady: true };
+        const shell = await mountShell({ hostTarget, activeSurface: true });
+        const row = { name: 'Replace the duplicated normalizer' };
+        await expect(shell.getByRole('button', row)).resolves.toBeDefined();
+        await act(async () => { await shell.updateSurface({
+            ...surfaceContext(), machineExecutionReady: true, machineConnectionPending: false,
+        }); });
+        await expect(shell.queryByText('Your sources could not be reached')).resolves.toBeUndefined();
+
+        hostTarget.ready = false;
+        await act(async () => { await shell.updateSurface({
+            ...surfaceContext(), machineExecutionReady: false, machineConnectionPending: false,
+        }); });
+        await expect(shell.getByRole('button', row)).resolves.toBeDefined();
+        // The mounted host owns the outage band. The plugin keeps its retained rows
+        // and their age while the host reports that the Machine is unreachable.
+        await expect(shell.queryByText('Your sources could not be reached')).resolves.toBeUndefined();
+        await expect(shell.queryByText('Showing the last known list')).resolves.toBeUndefined();
+        expect(document.body.textContent).toMatch(/Updated (just now|.+ ago)/);
+
+        hostTarget.ready = true;
+        await act(async () => { await shell.updateSurface({ ...surfaceContext(), machineExecutionReady: true }); });
+        await vi.waitFor(async () => {
+            await expect(shell.queryByText('Your sources could not be reached')).resolves.toBeUndefined();
+        });
+        await expect(shell.getByRole('button', row)).resolves.toBeDefined();
+    });
+
+    it('offers Retry beside an Account aggregate refusal and reacquires through the mounted window', async () => {
         const hostTarget = { ready: false, pending: false };
-        const shell = await mountShell({ hostTarget });
-        await expect(shell.getByText('Your sources could not be reached')).resolves.toBeDefined();
-        await expect(shell.getByRole('button', { name: 'Try again' })).resolves.toBeDefined();
+        const shell = await mountShell({ hostTarget, accountData: true });
+        await expect(shell.getByText('The list could not be read')).resolves.toBeDefined();
+        await expect(shell.getByRole('button', { name: 'Retry' })).resolves.toBeDefined();
         hostTarget.ready = true;
         await act(async () => { await shell.updateSurface(surfaceContext()); });
-        await expect(shell.getByText('Your sources could not be reached')).resolves.toBeDefined();
-        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Try again' })); });
+        await expect(shell.getByText('The list could not be read')).resolves.toBeDefined();
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Retry' })); });
         await vi.waitFor(async () => {
             await expect(shell.getByRole('button', { name: 'Replace the duplicated normalizer' })).resolves.toBeDefined();
         });
-        await expect(shell.queryByText('Your sources could not be reached')).resolves.toBeUndefined();
+        await expect(shell.queryByText('The list could not be read')).resolves.toBeUndefined();
     });
+    it('keeps settled source attention with retained results and reports a refused Retry from Review', async () => {
+        let release!: () => void;
+        const secondInitialScan = new Promise<void>(resolve => { release = resolve; });
+        const refusedHostReads = new Set<string>();
+        const onNotification = vi.fn();
+        const shell = await mountShell({ activeSurface: true, automaticDemandOnly: true, otherSourceEntry: true,
+            accountData: true, firstInstanceFails: true, secondInstance: true, secondInstanceFails: true, secondInitialScan,
+            refusedHostReads, onNotification });
+        try {
+            await vi.waitFor(() => expect(document.body.textContent).toContain('Reading your sources'));
+            await expect(shell.getByRole('button', { name: 'Another source matching entry' })).resolves.toBeDefined();
+            expect(document.body.textContent).not.toMatch(/could not be (read|reached)/);
+            await expect(shell.queryByRole('button', { name: '3 sources need attention' })).resolves.toBeUndefined();
+        } finally {
+            await act(async () => { release(); });
+        }
+        const review = await shell.findByRole('button', { name: '3 sources need attention' });
+        await expect(shell.getByRole('button', { name: 'Another source matching entry' })).resolves.toBeDefined();
+        expect(document.querySelector('[data-testid="triage-toolbar"] [aria-label="3 sources need attention"]')).not.toBeNull();
+        expect(document.body.textContent).not.toMatch(/could not be (read|reached)|Reading your sources/);
+
+        await act(async () => { await shell.press(review); });
+        const retry = await shell.findByRole('button', { name: 'Retry Example account' });
+        // A host refusal of the mounted Action must reach the person retrying a connection.
+        refusedHostReads.add('ui/mounted-v1');
+        await act(async () => { await shell.press(retry); });
+        await vi.waitFor(() => expect(onNotification).toHaveBeenCalledWith(expect.objectContaining({ severity: 'error' })));
+    });
+
+    it('shows a provider 429 reset while a sibling source is still reading', async () => {
+        const delayed = Promise.withResolvers<void>();
+        const nowMs = Date.now();
+        const resetSeconds = Math.ceil(nowMs / 1_000) + 120;
+        const shell = await mountShell({ activeSurface: true, automaticDemandOnly: true, otherSourceEntry: true,
+            accountData: true, secondInstance: true, secondInitialScan: delayed.promise, firstScanFailure: async () => {
+                const result = await executeSentryScanPage({ nowMs, organizationSlug: 'example-org',
+                    configured: { deploymentOrigin: 'https://us.sentry.io', organizationId: '7701' },
+                    page: { kind: 'initial', scanLimit: 10 },
+                    client: {
+                        request: async () => ({ kind: 'response', response: {
+                            status: 429, headers: { 'x-sentry-rate-limit-reset': String(resetSeconds) }, bodyText: '{}',
+                        } }),
+                        updateIssue: async () => { throw new Error('unexpected Sentry write'); },
+                    },
+                });
+                if (result.kind !== 'failed') throw new Error('Expected Sentry to stop on HTTP 429');
+                return result.failure;
+            } });
+        try {
+            await expect(shell.findByRole('button', { name: 'Another source matching entry' })).resolves.toBeDefined();
+            const review = await shell.findByRole('button', { name: '1 source needs attention' });
+            expect(document.body.textContent).toContain('Reading your sources');
+            await expect(shell.queryByRole('button', { name: 'Retry' })).resolves.toBeUndefined();
+            await act(async () => { await shell.press(review); });
+            await vi.waitFor(() => expect(document.body.textContent).toContain('Try again at'));
+            await expect(shell.queryByRole('button', { name: 'Retry Example account' })).resolves.toBeUndefined();
+        } finally {
+            await act(async () => { delayed.resolve(); });
+        }
+    });
+
+    it('says each connection’s own health on its Manage sources row, with its fix at the row’s end', async () => {
+        // UI4 D16: a failing connection must not look healthy beside a detached failure line, and no bare Details
+        // control leads the panel; the healthy connection stays quiet.
+        const shell = await mountShell({ secondInstance: true, secondInstanceFails: true, accountData: true, activeSurface: true });
+        const review = await shell.findByRole('button', { name: '2 sources need attention' });
+        await act(async () => { await shell.press(review); });
+        await vi.waitFor(async () => expect(await shell.getByRole('button', { name: 'Retry Second account' })).toBeDefined());
+        await expect(shell.queryByRole('button', { name: 'Retry Example account' })).resolves.toBeUndefined();
+        await expect(shell.queryByRole('button', { name: 'Details' })).resolves.toBeUndefined();
+        expect(document.body.textContent).toContain('Not read');
+    });
+
+    it('shows the detail refusal code and request ID without offering Retry for a permanent refusal', async () => {
+        const shell = await mountShell({ detailFailure: new PluginError({ code: 'machine_not_found', retryable: false,
+            details: { requestId: 'detail-request-51' }, diagnostics: [{ code: 'target_machine_required', severity: 'error' }] }) });
+        await openTheRow(shell);
+        await expect(shell.getByText('These details could not be read')).resolves.toBeDefined();
+        await expect(shell.queryByText('This connection is no longer configured')).resolves.toBeUndefined();
+        await expect(shell.queryByRole('button', { name: 'Retry' })).resolves.toBeUndefined();
+        // No retry control, so no invitation to try again either (UI4 D8): the words and the controls agree.
+        expect(document.body.textContent).not.toMatch(/try again|Reading…/i);
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Details' })); });
+        expect(document.body.textContent).toContain('machine_not_found');
+        expect(document.body.textContent).toContain('target_machine_required');
+        expect(document.body.textContent).toContain('detail-request-51');
+    });
+
+    it('opens Manage sources from a retired entry binding', async () => {
+        const shell = await mountShell({ detailFailure: new PluginError({ code: 'triage_source_retired', retryable: false }) });
+        await openTheRow(shell);
+        await expect(shell.getByText('This connection is no longer configured')).resolves.toBeDefined();
+        await expect(shell.queryByRole('button', { name: 'Retry' })).resolves.toBeUndefined();
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Manage sources' })); });
+        await expect(shell.getByText('Configured sources')).resolves.toBeDefined();
+    });
+
     it('publishes linked Session selection commands with current public titles', async () => {
         let published: PluginUiContextEnrichmentV1 | null = null;
         const shell = await mountShell({ linkedSessionCount: 1, activeSurface: true,
@@ -1566,23 +2743,20 @@ describe('opening a row into the source detail', () => {
         await openTheRow(shell);
         await vi.waitFor(() => expect(published?.commands?.some((command) => command.title === 'Select session Current investigation')).toBe(true));
     });
-    it('retains an actual Account read failure while Machine loading changes without another read', async () => {
+    it('retains an Account read failure through Machine loading and re-admission', async () => {
         const hostTarget = { ready: false, pending: false };
         let reads = 0;
         const shell = await mountShell({ activeSurface: true, hostTarget, automaticDemandOnly: true,
             onAggregateRead: () => { reads += 1; } });
-        await expect(shell.getByText('Your sources could not be reached')).resolves.toBeDefined();
+        await expect(shell.getByText('The list could not be read')).resolves.toBeDefined();
         const previousReads = reads;
         await act(async () => { await shell.updateSurface({ ...surfaceContext(), machineConnectionPending: true }); });
-        await expect(shell.getByText('Your sources could not be reached')).resolves.toBeDefined();
+        await expect(shell.getByText('The list could not be read')).resolves.toBeDefined();
         expect(reads).toBe(previousReads);
         hostTarget.ready = true;
         await act(async () => { await shell.updateSurface(surfaceContext()); });
-        await expect(shell.getByText('Your sources could not be reached')).resolves.toBeDefined();
+        await expect(shell.getByText('The list could not be read')).resolves.toBeDefined();
         expect(reads).toBe(previousReads);
-        await act(async () => { await shell.updateSurface({ ...surfaceContext(), requesterExecutionReady: false }); });
-        await act(async () => { await shell.updateSurface({ ...surfaceContext(), requesterExecutionReady: true }); });
-        await expect(shell.getByRole('button', { name: 'Replace the duplicated normalizer' })).resolves.toBeDefined();
     });
 
     it('attempts the Account aggregate during Machine loading and keeps Account controls available after refusal', async () => {
@@ -1592,9 +2766,9 @@ describe('opening a row into the source detail', () => {
             onAggregateRead: () => { reads += 1; } });
         await act(async () => { await Promise.resolve(); });
         expect(reads).toBeGreaterThan(0);
-        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Views: No saved view' })); });
-        await expect(shell.getByRole('menuitemradio', { name: 'No saved view' })).resolves.toBeDefined();
-        await expect(shell.getByText('Your sources could not be reached')).resolves.toBeDefined();
+        // The saved views stay reachable as the filter menu's last section.
+        await expect(filterMenuItem(shell, 'menuitemradio', { name: 'No saved view' })).resolves.toBeDefined();
+        await expect(shell.getByText('The list could not be read')).resolves.toBeDefined();
 
         hostTarget.ready = true;
         await act(async () => { await shell.updateSurface({ ...surfaceContext(), requesterExecutionReady: false }); });
@@ -1611,13 +2785,44 @@ describe('opening a row into the source detail', () => {
     });
 
     it('shows a fix-PR relationship read failure and retries within the selected detail', async () => {
-        const shell = await mountShell({ fixPullRequestState: 'unreachable' });
+        const shell = await mountShell({ fixPullRequestState: 'unreachable', activeSurface: true });
         await openTheRow(shell);
         await expect(shell.getByText('Fix pull request links could not be read.')).resolves.toBeDefined();
+        await expect(shell.getByText(DETAIL_BODY_TEXT)).resolves.toBeDefined();
         await act(async () => { await shell.press(await shell.findByRole('button', { name: 'Retry: Fix pull request' })); });
         // The retried read lands as the fix step, named after the pull request.
-        expect(document.querySelector('[data-testid="triage-story-fix-pr"]')?.textContent).toContain('Unprojected fix');
+        await vi.waitFor(() => expect(document.querySelector('[data-testid="triage-story-fix-pr"]')?.textContent).toContain('Unprojected fix'));
     });
+
+    it('keeps the PR story open without a linked Sessions notice when the list is empty', async () => {
+        const shell = await mountShell({ activeSurface: true });
+        const links = currentHarness!.collections.sessionLinks;
+        const query = links.query.bind(links);
+        vi.spyOn(links, 'query').mockImplementation(async (input, options) => {
+            if (input.index === CORPUS_SESSION_LINKS_INDEX_ID.byEntry && input.prefix !== undefined) {
+                throw new PluginError({ code: 'account_storage_unavailable' });
+            }
+            return await query(input, options);
+        });
+
+        await openTheRow(shell);
+
+        await expect(shell.getByText(DETAIL_BODY_TEXT)).resolves.toBeDefined();
+        const detailRegion = document.querySelector(`[data-testid="${TRIAGE_SHELL_DETAIL_REGION_TEST_ID_V1}"]`);
+        expect(detailRegion?.textContent).not.toContain('Some linked Sessions are unavailable.');
+    });
+
+    it.each([false, true])('puts one notice inside the linked Sessions list (tabbed: %s)', async tabbedDetail => {
+        const shell = await mountShell({ activeSurface: true, tabbedDetail, linkedSessionCount: 1, linkedSessionsAttention: true });
+        await openTheRow(shell);
+        await expect(shell.getByRole('button', { name: 'Linked session-linked-001' })).resolves.toBeDefined();
+        const card = document.querySelector('[data-testid="triage-session-card-session-linked-001"]');
+        const list = card?.parentElement?.parentElement?.parentElement;
+        expect(list?.textContent).toContain('Some linked Sessions are unavailable.');
+        const detailRegion = document.querySelector(`[data-testid="${TRIAGE_SHELL_DETAIL_REGION_TEST_ID_V1}"]`);
+        expect(detailRegion?.textContent?.split('Some linked Sessions are unavailable.')).toHaveLength(2);
+    });
+
     it('lets an agent switch the mounted Collection to Board through the UI owner', async () => {
         let published: PluginUiContextEnrichmentV1 | null = null;
         const shell = await mountShell({ activeSurface: true, publishCurrentUiContext: (context) => { published = context; } });
@@ -1630,23 +2835,57 @@ describe('opening a row into the source detail', () => {
             plugin: { id: 'happier.triage', version: '0.0.0' },
             contribution: { id: 'ui/mounted-v1', qualifiedId: 'happier.triage/actions/ui/mounted-v1' },
             invocationSurface: 'agent', signal: new AbortController().signal,
-            ui: shell.context.hostApi, ephemeralSharedScope: currentHarness!.ephemeralSharedScope,
+            ui: clientActionUi(shell), ephemeralSharedScope: currentHarness!.ephemeralSharedScope,
         });
         await act(async () => {
             expect(await invoke()).toEqual({ status: 'applied' });
         });
-        expect(document.querySelector('[role="radio"][aria-label="Board"][aria-checked="true"]')).not.toBeNull();
-        await act(async () => { await shell.press(await shell.getByRole('radio', { name: 'List' })); });
-        expect(document.querySelector('[role="radio"][aria-label="List"][aria-checked="true"]')).not.toBeNull();
+        expect((await toolbarMenuItem(shell, 'View', 'menuitemradio', { name: 'Board' })).state?.checked).toBe(true);
+        await pressToolbarMenuItem(shell, 'View', 'menuitemradio', 'List');
+        expect((await toolbarMenuItem(shell, 'View', 'menuitemradio', { name: 'List' })).state?.checked).toBe(true);
         await act(async () => { await shell.dispose(); });
         await expect(invoke()).resolves.toEqual({ status: 'unavailable' });
     });
 
-    it('rereads the relationship after unlink and stops presenting the removed Session', async () => {
-        const shell = await mountShell({ linkedSessionCount: 2, activeSurface: true });
-        await openTheRow(shell);
+    // Start on the selected detail. The row-opening suite covers the full list route;
+    // these cases exercise the mounted detail's Session controls.
+    const linkedSessionDetailSubPath = buildTriageRouteSubPathV1({
+        ...TRIAGE_ROUTE_DEFAULT_LENS_V1,
+        selection: { source: SOURCE, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '17' },
+    });
+
+    it('gives the Session tab the pushed page: the task properties step aside while it is open', async () => {
+        const shell = await mountShell({
+            subPath: linkedSessionDetailSubPath, noScannedEntries: true,
+            linkedSessionCount: 1, activeSurface: true, taskEdit: true,
+        });
+        const properties = () => document.querySelector(`[data-testid="${TRIAGE_TASK_PROPERTIES_TEST_ID_V1}"]`);
+        await vi.waitFor(() => expect(properties()).not.toBeNull());
         await act(async () => { await shell.press(await shell.getByRole('tab', { name: 'Session' })); });
-        const picker = (await shell.getAllByRole('button')).find(button => button.name.startsWith('Linked session:'));
+        expect(properties()).toBeNull();
+        await act(async () => { await shell.press(await shell.getByRole('tab', { name: 'Overview' })); });
+        await vi.waitFor(() => expect(properties()).not.toBeNull());
+    });
+
+    it('selects an archived linked Session from its card with a query in the selected detail route', async () => {
+        const sessionId = 'session-linked-002';
+        const shell = await mountShell({ subPath: buildTriageRouteSubPathV1({
+            ...TRIAGE_ROUTE_DEFAULT_LENS_V1, query: '56',
+            selection: { source: SOURCE, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '17' },
+        }), noScannedEntries: true, linkedSessionCount: 2, activeSurface: true, archivedSessionId: sessionId });
+        const card = await shell.findByRole('button', { name: `Linked ${sessionId}` });
+        await act(async () => { await shell.press(card); });
+        await expect(shell.getByRole('group', { name: `Session ${sessionId}` })).resolves.toBeDefined();
+    });
+
+    it('rereads the relationship after unlink and stops presenting the removed Session', async () => {
+        const shell = await mountShell({
+            subPath: linkedSessionDetailSubPath, noScannedEntries: true,
+            linkedSessionCount: 2, activeSurface: true,
+        });
+        const sessionTab = await shell.findByRole('tab', { name: 'Session' });
+        await act(async () => { await shell.press(sessionTab); });
+        const picker = (await shell.getAllByRole('button')).find(button => button.name?.startsWith('Linked session:'));
         if (!picker) throw new Error('Missing linked Session picker');
         await act(async () => { await shell.press(picker); });
         await act(async () => { await shell.press(await shell.getByRole('menuitemradio', { name: 'Linked session-linked-002' })); });
@@ -1662,16 +2901,20 @@ describe('opening a row into the source detail', () => {
     it.each(['reject', 'unavailable'] as const)('reports a typed failure when the linked Session picker cannot apply: %s', async (mountedActionFailure) => {
         const notices: Readonly<{ message: string; severity?: string }>[] = [];
         const diagnostics: Readonly<{ code: string }>[] = [];
+        const operations: ReturnType<typeof TriageMountedUiInputV1Schema.parse>['operation'][] = [];
         const shell = await mountShell({ linkedSessionCount: 2, activeSurface: true, mountedActionFailure,
+            onMountedOperation: operation => { operations.push(operation); },
             onNotification: (notice) => { notices.push(notice); }, onDiagnostic: (data) => { diagnostics.push(data); } });
         await openTheRow(shell);
         await act(async () => { await shell.press(await shell.getByRole('tab', { name: 'Session' })); });
-        const picker = (await shell.getAllByRole('button')).find(button => button.name.startsWith('Linked session:'));
+        expect(notices).toEqual([]);
+        const picker = (await shell.getAllByRole('button')).find(button => button.name?.startsWith('Linked session:'));
         if (!picker) throw new Error('Missing linked Session picker');
         await act(async () => { await shell.press(picker); });
         const choices = await shell.getAllByRole('menuitemradio');
         expect(choices).toHaveLength(2);
         await act(async () => { await shell.press(await shell.getByRole('menuitemradio', { name: 'Linked session-linked-002' })); });
+        expect(operations).toEqual([{ kind: 'selectLinkedSession', sessionId: 'session-linked-002' }]);
         await vi.waitFor(() => expect(notices).toEqual([expect.objectContaining({ severity: 'error' })]));
         expect(diagnostics).toContainEqual(expect.objectContaining({ code: mountedActionFailure === 'reject'
             ? 'plugin_surface_client_action_unavailable' : 'triage_mounted_ui_unavailable' }));
@@ -1694,7 +2937,7 @@ describe('opening a row into the source detail', () => {
                 plugin: { id: 'happier.triage', version: '0.0.0' },
                 contribution: { id: 'ui/mounted-v1', qualifiedId: 'happier.triage/actions/ui/mounted-v1' },
                 invocationSurface: 'agent', signal: new AbortController().signal,
-                ui: shell.context.hostApi, ephemeralSharedScope: currentHarness!.ephemeralSharedScope,
+                ui: clientActionUi(shell), ephemeralSharedScope: currentHarness!.ephemeralSharedScope,
             });
         await act(async () => { expect(await invoke('session-linked-002')).toEqual({ status: 'applied' }); });
         await expect(shell.getByRole('group', { name: 'Session session-linked-002' })).resolves.toBeDefined();
@@ -1710,27 +2953,180 @@ describe('opening a row into the source detail', () => {
         expect(await invoke('session-linked-002')).toEqual({ status: 'unavailable' });
     });
 
+    it('publishes the detail Items through the installed page navigation host operation', async () => {
+        const descriptors: (PluginUiPageNavigationV1 | null)[] = [];
+        const shell = await mountShell({ activeSurface: true, tabbedDetail: true,
+            onPageNavigation: navigation => { descriptors.push(navigation); } });
+        await openTheRow(shell);
+        expect(descriptors.at(-1)).toMatchObject({ pageKind: { pluginId: 'happier.triage', localId: 'entry' },
+            value: 'overview', items: expect.arrayContaining([{ value: 'overview', title: 'Overview', kind: 'page', glyph: 'info', phonePlacement: 'bar' }]) });
+        await act(async () => { await shell.press(await shell.getByRole('tab', { name: 'Files' })); });
+        expect(descriptors.at(-1)).toMatchObject({ value: 'files' });
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'PRs & Issues' })); });
+        await vi.waitFor(() => expect(descriptors.at(-1)).toBeNull());
+    });
+
+    it.each([['tabbed', true], ['whole', false]] as const)('publishes the %s detail Session item as a page tab and its companion', async (_body, tabbedDetail) => {
+        const descriptors: (PluginUiPageNavigationV1 | null)[] = [];
+        const shell = await mountShell({ activeSurface: true, tabbedDetail, linkedSessionCount: 1,
+            onPageNavigation: navigation => { descriptors.push(navigation); } });
+        await openTheRow(shell);
+        await vi.waitFor(() => expect(descriptors.at(-1)?.items).toContainEqual(expect.objectContaining({
+            value: 'session', kind: 'both', companion: { pluginId: 'happier.triage', localId: 'entry-linked-session' },
+        })));
+        expect(descriptors.at(-1)?.companionInput).toMatchObject({ sourceInstance: { source: SOURCE, sourceInstanceId: INSTANCE } });
+    });
+
+    it('keeps the opening detail connection private and follows a same-entry connection change', async () => {
+        const entryRef = { source: SOURCE, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '17' };
+        const launch = (sourceInstanceId: string) =>
+            buildTriageEntryDetailLaunchInput({ entryRef, sourceInstance: { source: SOURCE, sourceInstanceId } }) as unknown as JsonValue;
+        const deliveredLaunch = { current: launch(SECOND_INSTANCE) };
+        const pageLocationRequests: string[] = [];
+        const shell = await mountShell({ activeSurface: true, secondInstance: true, linkedSessionCount: 1, deliveredLaunch,
+            onPageLocationRequest: subPath => pageLocationRequests.push(subPath) });
+        await vi.waitFor(() => expect(currentHarness?.readDetailInstanceIds).toContain(SECOND_INSTANCE));
+        await vi.waitFor(() => expect(lastPageNavigation?.companionInput).toEqual(deliveredLaunch.current));
+        const subPath = buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1, selection: entryRef });
+        expect(lastPageLocation?.subPath).toBe(subPath);
+        const before = currentHarness!.readDetailInstanceIds.length;
+        const companion = await mountEntrySessionCompanion(readMountedCompanionOpener(), { ownScope: true });
+        await vi.waitFor(async () => {
+            await expect(companion.getByRole('group', { name: 'Session session-linked-001' })).resolves.toBeDefined();
+        });
+        expect(currentHarness!.readDetailInstanceIds.slice(before)).toEqual([SECOND_INSTANCE]);
+
+        const companionContext = await companion.context.hostApi.context();
+        const openedFrom = companionContext.openedFrom!;
+        const exactReadsBeforeMismatch = currentHarness!.exactReads.length;
+        const otherSubPath = buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1, selection: { ...entryRef, entryId: '18' } });
+        await act(async () => { await companion.updateSurface({ ...companionContext, openedFrom: { ...openedFrom, subPath: otherSubPath } }); });
+        expect(currentHarness!.exactReads).toHaveLength(exactReadsBeforeMismatch);
+        await expect(companion.queryByRole('group', { name: 'Session session-linked-001' })).resolves.toBeUndefined();
+
+        await act(async () => { await shell.updatePageLocation(subPath); });
+        const priorRequests = pageLocationRequests.slice();
+        deliveredLaunch.current = launch(INSTANCE);
+        await act(async () => { await shell.updateSurface(surfaceContext()); });
+        await vi.waitFor(() => expect(lastPageNavigation?.companionInput).toEqual(deliveredLaunch.current));
+        expect(pageLocationRequests).toEqual(priorRequests);
+        const afterPageRead = currentHarness!.readDetailInstanceIds.length;
+        await act(async () => { await companion.updateSurface({ ...companionContext,
+            openedFrom: { ...openedFrom, ...readMountedCompanionOpener() } }); });
+        await vi.waitFor(async () => {
+            await expect(companion.getByRole('group', { name: 'Session session-linked-001' })).resolves.toBeDefined();
+        });
+        expect(currentHarness!.readDetailInstanceIds.slice(afterPageRead)).toEqual([INSTANCE]);
+    });
+
+    it('continues linked Sessions in the companion and selects one beyond the first page', async () => {
+        const shell = await mountShell({ activeSurface: true, linkedSessionCount: MAX_TRIAGE_LINKED_SESSIONS_PAGE_SIZE_V1 + 1 });
+        await openTheRow(shell);
+        const companion = await mountEntrySessionCompanion(readMountedCompanionOpener(), { ownScope: true, paneHeader: true });
+        await vi.waitFor(async () => {
+            await expect(companion.getByRole('button', { name: 'Load more' })).resolves.toBeDefined();
+        });
+        currentHarness!.failNextLinkedSessionPage();
+        await act(async () => { await companion.press(await companion.getByRole('button', { name: 'Load more' })); });
+        await expect(companion.getByText('More linked Sessions could not be loaded.')).resolves.toBeDefined();
+        await act(async () => { await companion.press(await companion.getByRole('button', { name: 'Retry' })); });
+        await vi.waitFor(async () => expect((await companion.getAllByRole('button'))
+            .some(button => button.name?.startsWith('Linked session:'))).toBe(true));
+        const picker = (await companion.getAllByRole('button')).find(button => button.name?.startsWith('Linked session:'));
+        if (picker === undefined) throw new Error('Missing linked Session picker');
+        await act(async () => { await companion.press(picker); });
+        await act(async () => { await companion.press(await companion.getByRole('menuitemradio', { name: 'Linked Session 201' })); });
+        await expect(companion.getByRole('button', { name: 'Linked session: Linked Session 201' })).resolves.toBeDefined();
+        await expect(companion.queryByRole('button', { name: 'Load more' })).resolves.toBeUndefined();
+    });
+
+    it('shows the opening page’s selected entry’s linked Session in the companion', async () => {
+        const shell = await mountShell({ activeSurface: true, linkedSessionCount: 1 });
+        await openTheRow(shell);
+        const subPath = lastPageLocation?.subPath ?? null;
+        expect(subPath).not.toBeNull();
+        await expect(shell.queryByRole('group', { name: 'Session session-linked-001' })).resolves.toBeUndefined();
+        const companion = await mountEntrySessionCompanion(readMountedCompanionOpener());
+        await vi.waitFor(async () => {
+            await expect(companion.getByRole('group', { name: 'Session session-linked-001' })).resolves.toBeDefined();
+        });
+    });
+
+    it('names the companion’s Session in its pane header, with Open session and Unlink beside it', async () => {
+        const shell = await mountShell({ activeSurface: true, linkedSessionCount: 1 });
+        await openTheRow(shell);
+        const companion = await mountEntrySessionCompanion(readMountedCompanionOpener(), { paneHeader: true });
+        await vi.waitFor(async () => {
+            await expect(companion.getByRole('group', { name: 'Session session-linked-001' })).resolves.toBeDefined();
+        });
+        // The header the host draws carries the Session's name and its two quiet actions; the body is the Session.
+        await expect(companion.getByRole('group', { name: 'Pane header' })).resolves.toBeDefined();
+        await expect(companion.getByText('Linked session-linked-001')).resolves.toBeDefined();
+        await expect(companion.getByRole('button', { name: 'Open session' })).resolves.toBeDefined();
+        await expect(companion.getByRole('button', { name: 'Unlink' })).resolves.toBeDefined();
+    });
+
+    it('finds the opening page’s entry by itself, without the page’s list window', async () => {
+        const shell = await mountShell({ activeSurface: true, linkedSessionCount: 1 });
+        await openTheRow(shell);
+        const subPath = lastPageLocation?.subPath ?? null;
+        expect(subPath).not.toBeNull();
+        const companion = await mountEntrySessionCompanion(readMountedCompanionOpener(), { ownScope: true });
+        await vi.waitFor(async () => {
+            await expect(companion.getByRole('group', { name: 'Session session-linked-001' })).resolves.toBeDefined();
+        });
+    });
+
+    it('shows an empty companion after unlinking the entry’s last Session', async () => {
+        const shell = await mountShell({ activeSurface: true, linkedSessionCount: 1 });
+        await openTheRow(shell);
+        const companion = await mountEntrySessionCompanion(readMountedCompanionOpener(), { paneHeader: true });
+        await vi.waitFor(async () => expect(await companion.getByRole('button', { name: 'Unlink' })).toBeDefined());
+        await act(async () => { await companion.press(await companion.getByRole('button', { name: 'Unlink' })); });
+        await vi.waitFor(async () => {
+            await expect(companion.getByText('No Session is linked to this entry.')).resolves.toBeDefined();
+        });
+    });
+
+    it.each([['no opener', undefined], ['no selection', { subPath: null }]] as const)('keeps the companion quiet with %s', async (_case, openedFrom) => {
+        await mountShell({ activeSurface: true, linkedSessionCount: 1 });
+        const companion = await mountEntrySessionCompanion(openedFrom);
+        await expect(companion.getByText('Open an entry to follow its Session here.')).resolves.toBeDefined();
+        await expect(companion.queryByRole('group', { name: 'Session session-linked-001' })).resolves.toBeUndefined();
+    });
+
     it('lets an agent focus and peek a row without selecting its detail', async () => {
         let published: PluginUiContextEnrichmentV1 | null = null;
-        const shell = await mountShell({ activeSurface: true, publishCurrentUiContext: (context) => { published = context; } });
+        const publications: (PluginUiContextEnrichmentV1 | null)[] = [];
+        const shell = await mountShell({ activeSurface: true, publishCurrentUiContext: (context) => {
+            published = context;
+            publications.push(context);
+        } });
         await measureFillRegion(1440);
         const command = (published as PluginUiContextEnrichmentV1 | null)?.commands?.find((entry) => entry.title === 'Switch to Board');
         if (command?.command.kind !== 'executeAction') throw new Error('Expected the mounted action');
         const address = TriageMountedUiInputV1Schema.parse(command.command.input);
         const { createTriageMountedUiActionHandler } = await import('../actions/mountedUi.js');
         const invoke = async (kind: 'focusRow' | 'peekRow', options: { entryId?: string; expanded?: boolean } = {}) => await createTriageMountedUiActionHandler()(
-            { mountId: address.mountId, operation: { kind, entryRef: { source: SOURCE, kindId: 'pull-request', collisionScope: 'example/repository', entryId: options.entryId ?? '17' },
-                ...(options.expanded === undefined ? {} : { expanded: options.expanded }) } },
+            TriageMountedUiInputV1Schema.parse({ mountId: address.mountId, operation: { kind, entryRef: { source: SOURCE, kindId: 'pull-request', collisionScope: 'example/repository', entryId: options.entryId ?? '17' },
+                ...(options.expanded === undefined ? {} : { expanded: options.expanded }) } }),
             {
                 plugin: { id: 'happier.triage', version: '0.0.0' },
                 contribution: { id: 'ui/mounted-v1', qualifiedId: 'happier.triage/actions/ui/mounted-v1' },
                 invocationSurface: 'agent', signal: new AbortController().signal,
-                ui: shell.context.hostApi, ephemeralSharedScope: currentHarness!.ephemeralSharedScope,
+                ui: clientActionUi(shell), ephemeralSharedScope: currentHarness!.ephemeralSharedScope,
             },
         );
+        const beforeFocus = published;
+        const publicationsBeforeFocus = publications.length;
         await act(async () => { expect(await invoke('focusRow')).toEqual({ status: 'applied' }); });
         expect(activeElementName()).toContain('Replace the duplicated normalizer');
         expect(queryDetailBodyNode()).toBeNull();
+        // Focus is not an Action target or a route change. Publishing the same
+        // context again retires/recreates the host's opaque command addresses.
+        expect(published).toEqual(beforeFocus);
+        expect(publications).toHaveLength(publicationsBeforeFocus);
+        expect(published).toBe(beforeFocus);
         await act(async () => { expect(await invoke('focusRow', { entryId: 'missing' })).toEqual({ status: 'unavailable' }); });
         expect(activeElementName()).toContain('Replace the duplicated normalizer');
         await act(async () => { expect(await invoke('peekRow')).toEqual({ status: 'applied' }); });
@@ -1744,6 +3140,8 @@ describe('opening a row into the source detail', () => {
         await act(async () => { expect(await invoke('peekRow')).toEqual({ status: 'applied' }); });
         await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Open' })); });
         await expect(shell.getByText(DETAIL_BODY_TEXT)).resolves.toBeDefined();
+        expect(publications.length).toBeGreaterThan(publicationsBeforeFocus);
+        expect(published).not.toBe(beforeFocus);
     });
 
     it.each([0, 1])('keeps source session and host Session destinations distinct through mounted Actions (%s linked)', async (linkedSessionCount) => {
@@ -1761,7 +3159,7 @@ describe('opening a row into the source detail', () => {
                 plugin: { id: 'happier.triage', version: '0.0.0' },
                 contribution: { id: 'ui/mounted-v1', qualifiedId: 'happier.triage/actions/ui/mounted-v1' },
                 invocationSurface: 'agent', signal: new AbortController().signal,
-                ui: shell.context.hostApi, ephemeralSharedScope: currentHarness!.ephemeralSharedScope,
+                ui: clientActionUi(shell), ephemeralSharedScope: currentHarness!.ephemeralSharedScope,
             });
         await act(async () => { expect(await invoke(address.operation)).toEqual({ status: 'applied' }); });
         await expect(shell.getByRole('tab', { name: 'Session history', state: { selected: true } })).resolves.toBeDefined();
@@ -1800,12 +3198,15 @@ describe('opening a row into the source detail', () => {
                 plugin: { id: 'happier.triage', version: '0.0.0' },
                 contribution: { id: 'ui/mounted-v1', qualifiedId: 'happier.triage/actions/ui/mounted-v1' },
                 invocationSurface: 'agent', signal: new AbortController().signal,
-                ui: shell.context.hostApi, ephemeralSharedScope: currentHarness!.ephemeralSharedScope,
+                ui: clientActionUi(shell), ephemeralSharedScope: currentHarness!.ephemeralSharedScope,
             })).toEqual({ status: 'applied' });
         });
         expect(document.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain('Checks');
         await act(async () => { await shell.press(await shell.getByRole('tab', { name: 'Activity' })); });
         expect(document.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain('Activity');
+        await expect(shell.getByRole('tab', { name: 'Activity', state: { selected: true } })).resolves.toBeDefined();
+        await act(async () => { await shell.press(await shell.getByRole('tab', { name: 'Checks' })); });
+        await expect(shell.getByRole('tab', { name: 'Checks', state: { selected: true } })).resolves.toBeDefined();
     });
 
     it('retries a detail-read failure without closing the selected entry', async () => {
@@ -1819,6 +3220,8 @@ describe('opening a row into the source detail', () => {
         await expect(shell.getByText('These details could not be read')).resolves.toBeDefined();
         await expect(shell.getByRole('heading', { name: 'Replace the duplicated normalizer' }))
             .resolves.toBeDefined();
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Details' })); });
+        await expect(shell.getByText(DETAIL_READ_FAILURE_DETAIL)).resolves.toBeDefined();
         harness.setDetailReadsUnavailable(false);
         await act(async () => {
             pressDetailButton('Retry');
@@ -1844,7 +3247,7 @@ describe('opening a row into the source detail', () => {
         await expect(shell.getByText('This page could not be updated')).resolves.toBeDefined();
     });
 
-    it('adopts only the newest host-canonical location when an earlier acknowledgement is delayed', async () => {
+    it.each([false, true])('adopts only the newest host-canonical location when an earlier acknowledgement is delayed (successor refused: %s)', async (refuseSuccessor) => {
         let settleFirst!: (subPath: string) => void;
         const first = new Promise<string>((resolve) => { settleFirst = resolve; });
         let calls = 0;
@@ -1863,7 +3266,9 @@ describe('opening a row into the source detail', () => {
         const shell = await mountShell({
             replacePageLocation: async () => {
                 calls += 1;
-                return calls === 1 ? await first : canonicalSecond;
+                if (calls === 1) return await first;
+                if (refuseSuccessor) throw new Error('host rejected successor');
+                return canonicalSecond;
             },
         });
         await measureFillRegion(900);
@@ -1875,9 +3280,26 @@ describe('opening a row into the source detail', () => {
         await act(async () => { await Promise.resolve(); });
         await expect(shell.getByRole('heading', { name: LONG_REF_ROW_TITLE })).resolves.toBeDefined();
 
+        // The host publishes A before acknowledging its in-flight replacement.
+        // That is this queue's own older write, not an external Back step.
+        await act(async () => {
+            await shell.updatePageLocation(buildTriageRouteSubPathV1({
+                ...TRIAGE_ROUTE_DEFAULT_LENS_V1,
+                selection: {
+                    source: SOURCE,
+                    kindId: 'pull-request',
+                    collisionScope: 'example/repository',
+                    entryId: '17',
+                },
+            }));
+        });
+        await expect(shell.getByRole('heading', { name: LONG_REF_ROW_TITLE })).resolves.toBeDefined();
+
         // A's returned location is deliberately stale and canonicalized. It is
         // now the host's temporary base for B, but it must never repaint A over
         // the newer optimistic B selection.
+        await act(async () => { await shell.updateSurface({ ...surfaceContext(), textScale: 1.25 }); });
+        await expect(shell.getByRole('heading', { name: LONG_REF_ROW_TITLE })).resolves.toBeDefined();
         await act(async () => {
             settleFirst(buildTriageRouteSubPathV1({
                 ...TRIAGE_ROUTE_DEFAULT_LENS_V1,
@@ -1893,9 +3315,67 @@ describe('opening a row into the source detail', () => {
         });
         expect(calls).toBe(2);
 
+        if (refuseSuccessor) {
+            // A became the rollback base without repainting over B. Only B's
+            // later refusal makes that base visible, including its host lens.
+            await expect(shell.getByRole('heading', { name: 'Replace the duplicated normalizer' })).resolves.toBeDefined();
+            expect((await shell.getByRole('textbox')).value).toBe('stale');
+            await expect(shell.getByText('This page could not be updated')).resolves.toBeDefined();
+            return;
+        }
         await expect(shell.getByRole('heading', { name: LONG_REF_ROW_TITLE })).resolves.toBeDefined();
         expect((await shell.getByRole('textbox')).value).toBe(canonicalQuery);
         await expect(shell.queryByText('This page could not be updated')).resolves.toBeUndefined();
+    });
+
+    it('adopts a genuine external Back while an older route write and its successor are outstanding', async () => {
+        let settleFirst!: (subPath: string) => void;
+        const first = new Promise<string>((resolve) => { settleFirst = resolve; });
+        let firstPath = '';
+        let calls = 0;
+        let rejectNext = false;
+        const shell = await mountShell({
+            replacePageLocation: async ({ subPath }) => {
+                calls += 1;
+                if (calls !== 1) {
+                    if (rejectNext) throw new Error('host rejected new selection');
+                    await shell.updatePageLocation(subPath);
+                    return subPath;
+                }
+                firstPath = subPath;
+                return await first;
+            },
+        });
+        await measureFillRegion(900);
+        await openTheRow(shell);
+        await act(async () => { await shell.updatePageLocation(firstPath); });
+        await act(async () => {
+            await shell.press(await shell.getByRole('button', { name: LONG_REF_ROW_TITLE }));
+        });
+        await expect(shell.getByRole('heading', { name: LONG_REF_ROW_TITLE })).resolves.toBeDefined();
+
+        // Back from the published A to the original list is neither the issued
+        // A nor the pending B, even though both writes are still outstanding.
+        await act(async () => { await shell.updatePageLocation(''); });
+        await expect(shell.queryByRole('heading', { name: LONG_REF_ROW_TITLE })).resolves.toBeUndefined();
+        await expect(shell.getByRole('button', { name: 'Replace the duplicated normalizer' })).resolves.toBeDefined();
+        expect((await shell.getByRole('textbox')).value).toBe('');
+        await act(async () => {
+            settleFirst(firstPath);
+            for (let turn = 0; turn < 6; turn += 1) await Promise.resolve();
+        });
+        await expect(shell.queryByRole('heading', { name: LONG_REF_ROW_TITLE })).resolves.toBeUndefined();
+        expect((await shell.getByRole('textbox')).value).toBe('');
+        expect(calls).toBe(1);
+        rejectNext = true;
+        await act(async () => {
+            await shell.press(await shell.getByRole('button', { name: LONG_REF_ROW_TITLE }));
+        });
+        // The old acknowledgement cannot replace Back's rollback base either.
+        await expect(shell.getByText('This page could not be updated')).resolves.toBeDefined();
+        await expect(shell.queryByRole('heading', { name: LONG_REF_ROW_TITLE })).resolves.toBeUndefined();
+        await expect(shell.queryByRole('heading', { name: 'Replace the duplicated normalizer' })).resolves.toBeUndefined();
+        await expect(shell.getByRole('button', { name: 'Replace the duplicated normalizer' })).resolves.toBeDefined();
     });
 
     it('pages linked Sessions through the same mounted detail controller as the UI and retries its failed page', async () => {
@@ -1913,7 +3393,7 @@ describe('opening a row into the source detail', () => {
             plugin: { id: 'happier.triage', version: '0.0.0' },
             contribution: { id: 'ui/mounted-v1', qualifiedId: 'happier.triage/actions/ui/mounted-v1' },
             invocationSurface: 'agent', signal: new AbortController().signal,
-            ui: shell.context.hostApi, ephemeralSharedScope: currentHarness!.ephemeralSharedScope,
+            ui: clientActionUi(shell), ephemeralSharedScope: currentHarness!.ephemeralSharedScope,
         });
         currentHarness!.failNextLinkedSessionPage();
         await act(async () => { expect(await invoke()).toEqual({ status: 'applied' }); });
@@ -1921,7 +3401,7 @@ describe('opening a row into the source detail', () => {
         await act(async () => { expect(await invoke()).toEqual({ status: 'applied' }); });
         await expect(shell.getByRole('button', { name: 'Linked Session 201' })).resolves.toBeDefined();
         const linkedNames = async (page: PluginUiTestkit) => (await page.getAllByRole('button'))
-            .map((button) => button.name).filter((name) => name === 'Linked Session 201' || name.startsWith('Linked session-linked-'));
+            .map((button) => button.name).filter((name) => name === 'Linked Session 201' || name?.startsWith('Linked session-linked-'));
         const agentRows = await linkedNames(shell);
         expect(agentRows).toHaveLength(MAX_TRIAGE_LINKED_SESSIONS_PAGE_SIZE_V1 + 1);
         expect(await invoke()).toEqual({ status: 'unavailable' });
@@ -1942,7 +3422,7 @@ describe('opening a row into the source detail', () => {
 
         const initialLinkedSessionNames = (await shell.getAllByRole('button'))
             .map((button) => button.name)
-            .filter((name) => name.startsWith('Linked session-linked-'));
+            .filter((name) => name?.startsWith('Linked session-linked-'));
         expect(initialLinkedSessionNames).toHaveLength(MAX_TRIAGE_LINKED_SESSIONS_PAGE_SIZE_V1);
         const firstLinkedSessionName = initialLinkedSessionNames[0];
         if (firstLinkedSessionName === undefined) throw new Error('The first linked Session page was empty.');
@@ -1974,7 +3454,7 @@ describe('opening a row into the source detail', () => {
         expect(retainedFirstLinkedSessionNode).toBe(firstLinkedSessionNode);
         const loadedLinkedSessionNames = (await shell.getAllByRole('button'))
             .map((button) => button.name)
-            .filter((name) => name === 'Linked Session 201' || name.startsWith('Linked session-linked-'));
+            .filter((name) => name === 'Linked Session 201' || name?.startsWith('Linked session-linked-'));
         expect(loadedLinkedSessionNames).toHaveLength(MAX_TRIAGE_LINKED_SESSIONS_PAGE_SIZE_V1 + 1);
         expect(new Set(loadedLinkedSessionNames).size)
             .toBe(MAX_TRIAGE_LINKED_SESSIONS_PAGE_SIZE_V1 + 1);
@@ -2059,7 +3539,7 @@ describe('opening a row into the source detail', () => {
         // A background reread may update the mounted input when it settles, but
         // it must not replace useful detail with a loading screen in between.
         const bodyWhilePending = queryDetailBodyNode();
-        const loadingWhilePending = document.body.textContent?.includes('Reading this entry') === true;
+        const loadingWhilePending = document.body.textContent?.includes('Reading this pull request') === true;
 
         releaseDetailRead();
         await act(async () => { await Promise.resolve(); });
@@ -2087,11 +3567,39 @@ describe('opening a row into the source detail', () => {
         // beneath the newly selected entry's aggregate header.
         await expect(shell.getByRole('heading', { name: LONG_REF_ROW_TITLE })).resolves.toBeDefined();
         expect(queryDetailBodyNode()).toBeNull();
-        await expect(shell.getByText('Reading this entry')).resolves.toBeDefined();
+        expect(document.body.textContent).toContain('Reading this pull request from Example forge');
 
         releaseDetailRead();
         await act(async () => { await Promise.resolve(); });
         await act(async () => { await Promise.resolve(); });
+    });
+
+    it('draws the tab row the entry kind declares while its first read settles (F10)', async () => {
+        const shell = await mountShell({ tabbedDetail: true });
+        await measureFillRegion(900);
+        await openTheRow(shell);
+        const harness = currentHarness;
+        if (harness === null) throw new Error('the shell was not mounted');
+        const tabNames = () => Array.from(document.querySelectorAll('[role="tab"]')).map((tab) => tab.textContent?.trim() ?? '');
+        const settledTabs = tabNames();
+        expect(settledTabs).toContain('Files');
+        const releaseDetailRead = harness.blockNextDetailRead(LONG_ENTRY_ID);
+        await act(async () => {
+            await shell.press(await shell.getByRole('button', { name: LONG_REF_ROW_TITLE }));
+        });
+        await act(async () => { await Promise.resolve(); });
+        // The kind already says which tabs it has: the row stands from first paint over the reading lines, so the
+        // story never moves under a row inserted when the read lands.
+        expect(queryDetailBodyNode()).toBeNull();
+        expect(document.body.textContent).toContain('Reading this pull request from Example forge');
+        expect(tabNames()).toEqual(settledTabs);
+        await expect(shell.getByRole('tab', { name: 'Overview', state: { selected: true } })).resolves.toBeDefined();
+        releaseDetailRead();
+        await act(async () => { await Promise.resolve(); });
+        await act(async () => { await Promise.resolve(); });
+        await vi.waitFor(() => expect(queryDetailBodyNode()).not.toBeNull());
+        expect(tabNames()).toEqual(settledTabs);
+        await expect(shell.getByRole('tab', { name: 'Overview', state: { selected: true } })).resolves.toBeDefined();
     });
 
     it('updates the host detail identity after a source mutation', async () => {
@@ -2129,24 +3637,26 @@ describe('opening a row into the source detail', () => {
             await shell.press(await shell.getByRole('button', { name: LONG_REF_ROW_TITLE }));
         });
         await expect(shell.getByRole('heading', { name: LONG_REF_ROW_TITLE })).resolves.toBeDefined();
-        await expect(shell.queryByText('Replace the duplicated normalizer after mutation'))
+        await expect(shell.queryByRole('heading', { name: 'Replace the duplicated normalizer after mutation' }))
             .resolves.toBeUndefined();
-        await expect(shell.getByText('Reading this entry')).resolves.toBeDefined();
+        await expect(shell.getByRole('button', { name: 'Replace the duplicated normalizer after mutation' }))
+            .resolves.toBeDefined();
+        await expect(shell.getByRole('progressbar', { name: 'Reading this pull request from Example forge' })).resolves.toBeDefined();
         releaseB();
         await act(async () => { await Promise.resolve(); });
 
         const releaseA = harness.blockNextDetailRead('17');
-        // The provider has returned to the window's snapshot. A fresh selection
-        // must not resurrect the prior mount's post-mutation projection.
+        // The provider has returned to its original facts. Open the current retained
+        // row; the fresh selection's exact read must publish the restored facts.
         harness.restoreSourceEntry();
         await act(async () => {
-            await shell.press(await shell.getByRole('button', { name: 'Replace the duplicated normalizer' }));
+            await shell.press(await shell.getByRole('button', { name: 'Replace the duplicated normalizer after mutation' }));
         });
         await expect(shell.getByRole('heading', { name: 'Replace the duplicated normalizer' }))
             .resolves.toBeDefined();
         await expect(shell.queryByText('Replace the duplicated normalizer after mutation'))
             .resolves.toBeUndefined();
-        await expect(shell.getByText('Reading this entry')).resolves.toBeDefined();
+        await expect(shell.getByRole('progressbar', { name: 'Reading this pull request from Example forge' })).resolves.toBeDefined();
         releaseA();
         await act(async () => { await Promise.resolve(); });
 
@@ -2191,13 +3701,334 @@ describe('opening a row into the source detail', () => {
 
         await expect(shell.getByRole('heading', { name: 'Another source matching entry' }))
             .resolves.toBeDefined();
-        await expect(shell.queryByText('Replace the duplicated normalizer after mutation'))
+        // A's updated list row remains valid; its detail heading and body must retire.
+        await expect(shell.getByRole('button', { name: 'Replace the duplicated normalizer after mutation' }))
+            .resolves.toBeDefined();
+        await expect(shell.queryByRole('heading', { name: 'Replace the duplicated normalizer after mutation' }))
             .resolves.toBeUndefined();
-        await expect(shell.getByText('Reading this entry')).resolves.toBeDefined();
+        expect(queryDetailBodyNode()).toBeNull();
+        await expect(shell.getByRole('progressbar', { name: 'Reading this pull request from Another source' })).resolves.toBeDefined();
         releaseOther();
     });
 
-    it('opens a deep-linked entry beyond the first source window through the existing continuation', async () => {
+    it('discloses the READY180 Sentry exact-read request through shared failure details', async () => {
+        const entryRef = { source: SOURCE, kindId: 'dependabot-alert', collisionScope: 'example/repository', entryId: '4' };
+        const subPath = buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1, selection: entryRef });
+        const failure = { class: 'transient' as const, code: 'sentry-upstream-unavailable',
+            requestId: '25bc3cf6-b2b6-49b3-a01e-2b6927276834' };
+        const shell = await mountShell({ subPath, securityAlert: true, activeSurface: true,
+            deferLinkedEntry: true, exactReadFailure: failure });
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Details' })); });
+        await expect(shell.getByText(failure.code)).resolves.toBeDefined();
+        await expect(shell.getByText('Request ID')).resolves.toBeDefined();
+        await expect(shell.getByText(failure.requestId)).resolves.toBeDefined();
+        expect(currentHarness?.exactReads).toHaveLength(1);
+    });
+
+    it.each([
+        [404, 'github_not_found', false],
+        [410, 'github_gone', true],
+    ] as const)('settles restored alert HTTP %s through one exact read (%s; unresumable: %s)', async (_status, code, partialScan) => {
+        const entryId = '4';
+        const entryRef = { source: SOURCE, kindId: 'dependabot-alert', collisionScope: 'example/repository', entryId };
+        const subPath = buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1, selection: entryRef });
+        const requestId = 'A89C:E6813:2EE25D2:4481C49:6AEB94CC';
+        // The native GitHub get reports HTTP404/410 as unresolved, preserving
+        // its bounded provider detail rather than asserting source absence.
+        const detail = `GitHub request ID: ${requestId}`;
+        const shell = await mountShell({ subPath, securityAlert: true, activeSurface: true,
+            ...(partialScan ? { partialScan: true } : { deferLinkedEntry: true }),
+            exactReadFailure: { class: 'unknown', code, detail } });
+        expect(readTriageListWindowSnapshot(shell.context.hostApi, currentHarness!.ephemeralSharedScope).loadMore?.kind)
+            .toBe(partialScan ? 'unresumable' : 'available');
+        await vi.waitFor(() => { expect(currentHarness?.getEntryIds).toEqual([entryId]); });
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Details' })); });
+        await expect(shell.getByText(code)).resolves.toBeDefined();
+        await expect(shell.getByText(detail)).resolves.toBeDefined();
+        await expect(shell.queryByText('No connection to open this through')).resolves.toBeUndefined();
+        await expect(shell.queryByText('These details are not loaded')).resolves.toBeUndefined();
+        expect(currentHarness?.exactReads).toHaveLength(1);
+        expect(currentHarness?.readDetailInstanceIds).toEqual([]);
+        expect(currentHarness?.continuedScanPages).toEqual([]);
+        expect(lastPageLocation?.subPath ?? subPath).toEqual(subPath);
+        // A context publication cannot retire the route or repeat the settled read.
+        await act(async () => { await shell.updateSurface(surfaceContext({ securityAlert: true })); });
+        expect(currentHarness?.getEntryIds).toEqual([entryId]);
+        expect(lastPageLocation?.subPath ?? subPath).toEqual(subPath);
+        await expect(shell.getByText(detail)).resolves.toBeDefined();
+    });
+
+    it.each(['4', '1'])('retains a host-parsed restored alert %s after closing a previous detail', async (entryId) => {
+        // The live AppShell decodes the host segment before publishing subPath.
+        // Exercise that boundary rather than feeding the plugin its own builder output.
+        const route = matchWorkspaceRoutePatterns(['plugins/[pluginId]/[localId]/[...subPath]'],
+            `/plugins/happier.triage/triage/e,${SOURCE.pluginId},${SOURCE.localId},dependabot-alert,github%3A1424792902,${entryId}`);
+        const subPath = route?.params.subPath;
+        if (subPath === undefined) throw new Error('The host did not match the restored entry route');
+        expect(subPath).toContain('github:1424792902');
+        const code = 'github_gone';
+        const detail = 'GitHub request ID: restored-route-request';
+        const requestedLocations: string[] = [];
+        const shell = await mountShell({ subPath, securityAlert: true, activeSurface: true, partialScan: true,
+            onPageLocationRequest: location => { requestedLocations.push(location); },
+            exactReadFailure: { class: 'unknown', code, detail } });
+        await expect(shell.getByRole('button', { name: 'Details' })).resolves.toBeDefined();
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'PRs & Issues' })); });
+        await act(async () => { await shell.updatePageLocation(''); });
+        requestedLocations.length = 0;
+        await act(async () => { await shell.updatePageLocation(subPath); });
+        // The reopened route draws its reading frame first (its tab row publishes through the host), then the exact
+        // read's settled failure replaces it.
+        await vi.waitFor(async () => { await expect(shell.getByRole('button', { name: 'Details' })).resolves.toBeDefined(); });
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Details' })); });
+        await expect(shell.getByText(code)).resolves.toBeDefined();
+        await expect(shell.getByText(detail)).resolves.toBeDefined();
+        expect(requestedLocations).not.toContain('');
+        expect(currentHarness?.continuedScanPages).toEqual([]);
+    });
+
+    it('keeps a warm restored alert pending until its exact read settles and preserves it on Refresh', async () => {
+        let published: PluginUiContextEnrichmentV1 | null = null;
+        const requestedLocations: string[] = [];
+        const alertPath = (entryId: string) => `e,${SOURCE.pluginId},${SOURCE.localId},dependabot-alert,example%2Frepository,${entryId}`;
+        const shell = await mountShell({ subPath: alertPath('4'), securityAlert: true, activeSurface: true,
+            partialScan: true, publishCurrentUiContext: context => { published = context; },
+            onPageLocationRequest: location => { requestedLocations.push(location); } });
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'PRs & Issues' })); });
+        await act(async () => { await shell.updatePageLocation(''); });
+        requestedLocations.length = 0;
+        const release = currentHarness!.blockNextReobservation('1');
+        await act(async () => { await shell.updatePageLocation(alertPath('1')); });
+        await expect(shell.queryByText('This entry is outside the current filter')).resolves.toBeUndefined();
+        expect(document.body.textContent).toContain('Reading this dependabot alert from Example forge');
+        await expect(shell.getByRole('heading', { name: 'Dependabot alert' })).resolves.toBeDefined();
+        await act(async () => { await refreshMountedShell(shell, published); });
+        expect(requestedLocations).not.toContain('');
+        await act(async () => { release(); });
+        await expect(shell.getByRole('heading', { name: 'Replace the duplicated normalizer' })).resolves.toBeDefined();
+        expect(currentHarness?.continuedScanPages).toEqual([]);
+    });
+
+    it('keeps a restored alert selected after an exact transport failure and Refresh retries that entry', async () => {
+        let published: PluginUiContextEnrichmentV1 | null = null;
+        const refused = new Set([TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1]);
+        const subPath = `e,${SOURCE.pluginId},${SOURCE.localId},dependabot-alert,example%2Frepository,1`;
+        const shell = await mountShell({ subPath, securityAlert: true, activeSurface: true, partialScan: true,
+            hostedDetail: true, refusedHostReads: refused, publishCurrentUiContext: context => { published = context; } });
+        await expect(shell.queryByText('This entry is outside the current filter')).resolves.toBeUndefined();
+        await expect(shell.getByRole('heading', { name: 'Dependabot alert' })).resolves.toBeDefined();
+        const detail = document.querySelector<HTMLElement>('[role="group"][aria-label="Details pane"]');
+        await vi.waitFor(() => expect(detail?.textContent).toContain('These details could not be read'));
+        expect(detail?.textContent).toContain('Example forge');
+        expect(detail?.textContent?.split('These details could not be read')).toHaveLength(2);
+        await expect(shell.getByRole('button', { name: 'Retry' })).resolves.toBeDefined();
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Details' })); });
+        await expect(shell.getByText('unavailable plugin_mounted_caller_unavailable')).resolves.toBeDefined();
+        refused.clear();
+        // The entry retry must not depend on a list refresh supplying a new row.
+        refused.add(TRIAGE_LIST_ENTRIES_ACTION_LOCAL_ID_V1);
+        await act(async () => { await refreshMountedShell(shell, published); });
+        await expect(shell.getByRole('heading', { name: 'Replace the duplicated normalizer' })).resolves.toBeDefined();
+        await expect(shell.queryByText('These details could not be read')).resolves.toBeUndefined();
+        expect(lastPageLocation?.subPath ?? subPath).not.toBe('');
+    });
+
+    it('keeps an unobservable routed entry and its valid source facet', async () => {
+        const filters = { ...TRIAGE_ROUTE_DEFAULT_LENS_V1.filters, sources: [{ source: SOURCE }] };
+        const subPath = buildTriageRouteSubPathV1({
+            ...TRIAGE_ROUTE_DEFAULT_LENS_V1,
+            filters,
+            selection: { source: { pluginId: 'qa.unconfigured', localId: 'source' },
+                kindId: 'change', collisionScope: 'qa/absent', entryId: 'ghost' },
+        });
+        const hostTarget = { ready: false, pending: true, executionReady: false };
+        const shell = await mountShell({ subPath, hostTarget, activeSurface: true, automaticDemandOnly: true, hostedDetail: true });
+        // Missing admission is still pending, not a settled noActiveInstance.
+        expect(lastPageLocation).toBeNull();
+        expect(currentHarness?.getEntryIds).toEqual([]);
+        hostTarget.ready = true;
+        await act(async () => { await shell.updateSurface({ ...surfaceContext(), requesterExecutionReady: false }); });
+        await act(async () => { await shell.updateSurface({ ...surfaceContext(), requesterExecutionReady: true }); });
+        await expect(shell.getByText('These details are not loaded')).resolves.toBeDefined();
+        await expect(shell.getByRole('group', { name: 'Details pane' })).resolves.toBeDefined();
+        expect(lastPageLocation).toBeNull();
+        expect(currentHarness?.getEntryIds).toEqual([]);
+    });
+
+    it('settles a routed entry whose configured source is unavailable on this machine once', async () => {
+        // Live READY240: a source that is configured but not installed on the
+        // selected Machine looped the route settlement to "Maximum update depth".
+        const consoleError = vi.spyOn(console, 'error');
+        try {
+            const subPath = buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1,
+                selection: { source: SOURCE, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '17' } });
+            const shell = await mountShell({ subPath, activeSurface: true, unavailableSourceCode: 'plugin_disabled', explicitOpen: true });
+            await expect(shell.getByText('These details are not loaded')).resolves.toBeDefined();
+            expect(lastPageLocation).toBeNull();
+            expect(consoleError.mock.calls.map(call => String(call[0])).filter(text => text.includes('Maximum update depth')))
+                .toEqual([]);
+            expect(currentHarness?.exactReads).toEqual([]);
+        } finally {
+            consoleError.mockRestore();
+        }
+    });
+
+    it('waits for initial source answers before qualifying a restored link through an unobserved connection', async () => {
+        let release!: () => void;
+        const secondInitialScan = new Promise<void>(resolve => { release = resolve; });
+        const subPath = buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1,
+            selection: { source: SOURCE, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '17' } });
+        const shell = await mountShell({ subPath, activeSurface: true, automaticDemandOnly: true,
+            secondInstance: true, firstInstanceObservesEntry: false, secondInitialScan });
+        try {
+            await act(async () => {
+                await vi.waitFor(() => { expect(currentHarness?.initialScanInstanceIds).toContain(SECOND_INSTANCE); });
+            });
+            expect(currentHarness?.exactReads).toEqual([]);
+        } finally {
+            await act(async () => { release(); });
+        }
+        await expect.poll(() => currentHarness?.readDetailInstanceIds).toEqual([SECOND_INSTANCE]);
+        await expect(shell.getByText(DETAIL_BODY_TEXT)).resolves.toBeDefined();
+        expect(currentHarness?.exactReads.every(read => read.sourceInstanceId === SECOND_INSTANCE)).toBe(true);
+    });
+
+    it('keeps a readable route identity through a terminal exact-read failure', async () => {
+        const subPath = buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1,
+            selection: { source: SOURCE, kindId: 'pull-request', collisionScope: 'github:1424792902', entryId: '54' } });
+        let release!: () => void;
+        const secondInitialScan = new Promise<void>(resolve => { release = resolve; });
+        const shell = await mountShell({ subPath, activeSurface: true, hostedDetail: true, automaticDemandOnly: true,
+            secondInstance: true, secondInitialScan, exactReadFailure: { class: 'transient', code: 'provider-busy' } });
+        try {
+            await expect(shell.getByRole('heading', { name: 'Pull request #54' })).resolves.toBeDefined();
+            await expect(shell.getByText('Reading this pull request from Example forge')).resolves.toBeDefined();
+        } finally {
+            await act(async () => { release(); });
+        }
+        await expect(shell.getByText('These details could not be read')).resolves.toBeDefined();
+        const detail = document.querySelector('[role="group"][aria-label="Details pane"]');
+        expect(detail?.textContent).toContain('Pull request #54');
+        expect(detail?.textContent).not.toMatch(/github:1424792902|Reading/);
+        expect(detail?.textContent?.split('These details could not be read')).toHaveLength(2);
+    });
+
+    it('shows reading feedback on a cold deep link before selecting the entry', async () => {
+        let release!: () => void;
+        const secondInitialScan = new Promise<void>(resolve => { release = resolve; });
+        const subPath = buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1,
+            selection: { source: SOURCE, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '17' } });
+        const shell = await mountShell({ subPath, activeSurface: true, automaticDemandOnly: true,
+            secondInstance: true, firstInstanceObservesEntry: false, secondInitialScan });
+        try {
+            await act(async () => {
+                await vi.waitFor(() => { expect(currentHarness?.initialScanInstanceIds).toContain(SECOND_INSTANCE); });
+            });
+            await expect(shell.getByText('Reading this pull request from Example forge')).resolves.toBeDefined();
+            await expect(shell.queryByRole('heading', { name: 'Replace the duplicated normalizer' })).resolves.toBeUndefined();
+        } finally {
+            await act(async () => { release(); });
+        }
+        await vi.waitFor(async () => {
+            await expect(shell.getByRole('heading', { name: 'Replace the duplicated normalizer' })).resolves.toBeDefined();
+        });
+        await expect(shell.queryByText('Reading this pull request from Example forge')).resolves.toBeUndefined();
+    });
+
+    it.each([
+        { layout: 'the wide details pane', hostedDetail: true },
+        { layout: 'the pushed phone page', hostedDetail: false },
+    ])('draws a cold deep link\'s facts and tab row from its route before the entry is listed, in $layout (F10)', async ({ hostedDetail }) => {
+        let release!: () => void;
+        const secondInitialScan = new Promise<void>(resolve => { release = resolve; });
+        const subPath = buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1,
+            selection: { source: SOURCE, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '17' } });
+        const shell = await mountShell({ subPath, activeSurface: true, automaticDemandOnly: true, tabbedDetail: true,
+            hostedDetail, secondInstance: true, firstInstanceObservesEntry: false, secondInitialScan });
+        const tabNames = () => Array.from(document.querySelectorAll('[role="tab"]')).map((tab) => tab.textContent?.trim() ?? '');
+        const facts = () => document.querySelector('[data-testid="triage-detail-facts"]');
+        let readingTabs: string[] = [];
+        try {
+            await act(async () => {
+                await vi.waitFor(() => { expect(currentHarness?.initialScanInstanceIds).toContain(SECOND_INSTANCE); });
+            });
+            await expect(shell.getByText('Reading this pull request from Example forge')).resolves.toBeDefined();
+            // The route already names the entry's kind: its facts strip and tab row stand while the list still reads,
+            // so neither is inserted above the story when the entry arrives.
+            readingTabs = tabNames();
+            expect(readingTabs).toContain('Files');
+            expect(facts()).not.toBeNull();
+        } finally {
+            await act(async () => { release(); });
+        }
+        await vi.waitFor(async () => {
+            await expect(shell.getByRole('heading', { name: 'Replace the duplicated normalizer' })).resolves.toBeDefined();
+        });
+        expect(tabNames()).toEqual(readingTabs);
+        expect(facts()).not.toBeNull();
+    });
+
+    it('keeps the wide routed detail region mounted through the first list pass', async () => {
+        let release!: () => void;
+        const secondInitialScan = new Promise<void>(resolve => { release = resolve; });
+        const subPath = buildTriageRouteSubPathV1({
+            ...TRIAGE_ROUTE_DEFAULT_LENS_V1,
+            selection: { source: SOURCE, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '17' },
+        });
+        const shell = await mountShell({ subPath, activeSurface: true, automaticDemandOnly: true,
+            secondInstance: true, firstInstanceObservesEntry: false, secondInitialScan });
+        await measureFillRegion(1440);
+        const findRegion = () => document.querySelector(`[data-testid="${TRIAGE_SHELL_DETAIL_REGION_TEST_ID_V1}"]`);
+        let initialRegion: Element | null = null;
+        try {
+            initialRegion = findRegion();
+            expect(initialRegion).not.toBeNull();
+            expect(initialRegion?.textContent).toContain('Reading this pull request from Example forge');
+            expect(initialRegion?.querySelector('[role="heading"]')?.textContent).toBe('Pull request #17');
+        } finally {
+            await act(async () => { release(); });
+        }
+        await vi.waitFor(async () => {
+            await expect(shell.getByRole('heading', { name: 'Replace the duplicated normalizer' })).resolves.toBeDefined();
+        });
+        expect(findRegion()).toBe(initialRegion);
+        expect(lastPageLocation).toBeNull();
+        expect(currentHarness?.readDetailInstanceIds).toEqual([SECOND_INSTANCE]);
+    });
+
+    it.each([
+        { placement: 'beside', hostedDetail: true, scansAfterDetail: [INSTANCE], closeLabel: 'Close details' },
+        { placement: 'pushed', hostedDetail: false, scansAfterDetail: [], closeLabel: 'PRs & Issues' },
+    ])('defers the parent list scan while a cold direct detail loads, then populates a visible beside list once the detail arrives ($placement)', async ({ hostedDetail, scansAfterDetail, closeLabel }) => {
+        const subPath = buildTriageRouteSubPathV1({
+            ...TRIAGE_ROUTE_DEFAULT_LENS_V1,
+            selection: { source: SOURCE, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '17' },
+        });
+        let releaseDetail!: () => void;
+        const shell = await mountShell({ subPath, activeSurface: true, automaticDemandOnly: true,
+            accountData: true, deferLinkedEntry: true, hostedDetail,
+            onHarness: (harness) => { releaseDetail = harness.blockNextReobservation('17'); } });
+        // While the cold direct detail is still in flight (detailRow === null), 0 competing list scans fire in either placement.
+        await vi.waitFor(() => expect(currentHarness?.exactReads).toHaveLength(1));
+        expect(currentHarness?.initialScanInstanceIds).toEqual([]);
+
+        // Once the direct detail arrives, desktop `beside` immediately runs 1 clean list pass to populate the visible
+        // side list (R5), while narrow `pushed` keeps list scans deferred until detail dismissal.
+        await act(async () => { releaseDetail(); });
+        await expect(shell.getByText(DETAIL_BODY_TEXT)).resolves.toBeDefined();
+        const expectPopulatedList = () => expect(
+            document.querySelector('[data-testid="triage-shell-list-region"]')?.textContent,
+        ).toContain('Earlier change');
+        if (hostedDetail) await vi.waitFor(expectPopulatedList);
+        expect(currentHarness?.initialScanInstanceIds).toEqual(scansAfterDetail);
+        expect(currentHarness?.exactReads).toHaveLength(1);
+
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: closeLabel })); });
+        await vi.waitFor(expectPopulatedList);
+        expect(currentHarness?.initialScanInstanceIds).toEqual([INSTANCE]);
+    });
+
+    it('opens an unloaded restored link exactly and leaves further pages to visible Load more', async () => {
         const subPath = buildTriageRouteSubPathV1({
             ...TRIAGE_ROUTE_DEFAULT_LENS_V1,
             selection: {
@@ -2208,20 +4039,25 @@ describe('opening a row into the source detail', () => {
             },
         });
         const shell = await mountShell({ subPath, deferLinkedEntry: true, activeSurface: true });
+        await expect(shell.getByText(DETAIL_BODY_TEXT)).resolves.toBeDefined();
+        expect(currentHarness?.continuedScanPages).toEqual([]);
+        expect(currentHarness?.getEntryIds).toEqual(['17']);
+        expect(currentHarness?.exactReads).toHaveLength(1);
+        expect(currentHarness?.readDetailInstanceIds).toEqual([INSTANCE]);
         await act(async () => {
-            await vi.waitFor(async () => {
-                await expect(shell.getByText(DETAIL_BODY_TEXT)).resolves.toBeDefined();
-            });
+            await shell.press(await shell.getByRole('button', { name: 'PRs & Issues' }));
         });
-        expect(currentHarness?.readDetailInstanceIds).toContain(INSTANCE);
+        await act(async () => {
+            await shell.press(await shell.getByRole('button', { name: 'Load more' }));
+        });
+        expect(currentHarness?.continuedScanPages).toHaveLength(1);
+        await expect(shell.queryByText(DETAIL_BODY_TEXT)).resolves.toBeUndefined();
+        await expect(shell.queryByText('These details are not loaded')).resolves.toBeUndefined();
     });
 
-    it.each(['', 'missing-entry-532'])('says an identity-only link names no reachable entry after continuation exhaustion (query: %s)', async (query) => {
-        // `core/SURFACE.md` §3.1: a location naming an entry NO window holds,
-        // with nothing left to continue, used to render the bare list — the link
-        // looked like it did nothing. The terminal state says what happened,
-        // keeps the requested ref visible, and offers a re-read; it never
-        // invents a connection or issues a detail read for an entry no row held.
+    it.each([
+        ['', true], ['missing-entry-532', true], ['', false], ['missing-entry-532', false],
+    ] as const)('opens an identity-only link through one exact source read (query: %s; explicit: %s)', async (query, explicitOpen) => {
         const subPath = buildTriageRouteSubPathV1({
             ...TRIAGE_ROUTE_DEFAULT_LENS_V1,
             query,
@@ -2232,27 +4068,179 @@ describe('opening a row into the source detail', () => {
                 entryId: '532',
             },
         });
-        const shell = await mountShell({ subPath, deferLinkedEntry: true, activeSurface: true });
+        const shell = await mountShell({ subPath, explicitOpen, deferLinkedEntry: true, activeSurface: true,
+            secondInstance: true });
         await act(async () => {
             await vi.waitFor(async () => {
-                await expect(shell.getByText('That entry could not be found')).resolves.toBeDefined();
+                await expect(shell.getByText(DETAIL_BODY_TEXT)).resolves.toBeDefined();
             });
         });
-
-        await expect(shell.getByText('That entry could not be found')).resolves.toBeDefined();
-        await expect(shell.getByText(
-            'None of the entries this page lists is example/repository · 532. It may have been removed, or belong to a connection that is not set up here.',
-        )).resolves.toBeDefined();
-        await expect(shell.getByRole('button', { name: 'Check again' })).resolves.toBeDefined();
-        // Continuation reached its terminal page even when local search hides all rows.
-        if (query === '') await expect(shell.getByText('Replace the duplicated normalizer')).resolves.toBeDefined();
-        else await expect(shell.queryByText('Replace the duplicated normalizer')).resolves.toBeUndefined();
-        expect(currentHarness?.readDetailInstanceIds).toEqual([]);
-        // The requested ref stays the page's location: nothing was rewritten.
-        expect(lastPageLocation).toBeNull();
+        expect(currentHarness?.getEntryIds).toEqual(['532']);
+        expect(currentHarness?.continuedScanPages).toEqual([]);
+        expect(currentHarness?.exactReads).toEqual([{ v: 1, entryRef: { source: SOURCE, kindId: 'pull-request',
+            collisionScope: 'example/repository', entryId: '532' }, sourceInstanceId: INSTANCE, sourceInstanceRowId: instanceRow().instanceTag, includeTaskFields: true }]);
+        expect(currentHarness?.readDetailInstanceIds).toEqual([INSTANCE]);
+        await expect(shell.queryByText('These details are not loaded')).resolves.toBeUndefined();
+        await expect(shell.getByText('Checks')).resolves.toBeDefined();
+        await expect(shell.getByText('Reviewers')).resolves.toBeDefined();
+        expect(document.body.textContent).not.toContain('Reading…');
     });
 
-    it('does not announce an absent entry while the walk can still reach it', async () => {
+    it.each([true, false])('uses list-owned source availability for a fresh off-window link (explicit: %s)', async (explicitOpen) => {
+        const subPath = buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1,
+            selection: { source: SOURCE, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '710' } });
+        const shell = await mountShell({ subPath, explicitOpen, deferSourceDescriptor: true, activeSurface: true, secondInstance: true });
+        await act(async () => {
+            await vi.waitFor(() => { expect(currentHarness?.getEntryIds).toEqual(['710']); });
+        });
+        expect(currentHarness?.getEntryIds).toEqual(['710']);
+        expect(currentHarness?.continuedScanPages).toEqual([]);
+        expect(currentHarness?.exactReads).toEqual([{ v: 1, entryRef: { source: SOURCE, kindId: 'pull-request',
+            collisionScope: 'example/repository', entryId: '710' }, sourceInstanceId: INSTANCE, sourceInstanceRowId: instanceRow().instanceTag, includeTaskFields: true }]);
+        expect(currentHarness?.readDetailInstanceIds).toEqual([INSTANCE]);
+        await expect(shell.queryByText('No connection to open this through')).resolves.toBeUndefined();
+        await act(async () => { await shell.updateSurface(surfaceContext()); });
+        await act(async () => {
+            await vi.waitFor(async () => { await expect(shell.getByText(DETAIL_BODY_TEXT)).resolves.toBeDefined(); });
+        });
+        await expect(shell.queryByText('These details are not loaded')).resolves.toBeUndefined();
+        await act(async () => { await shell.updateSurface({ ...surfaceContext(), textScale: 1.25 }); });
+        expect(currentHarness?.getEntryIds).toEqual(['710']);
+        expect(currentHarness?.readDetailInstanceIds).toEqual([INSTANCE]);
+    });
+
+    it.each([false, true])('opens an unloaded identity when the host publishes before acknowledging (pinned: %s)', async (pinned) => {
+        let published: PluginUiContextEnrichmentV1 | null = null;
+        let requested!: (subPath: string) => void;
+        const request = new Promise<string>(resolve => { requested = resolve; });
+        let acknowledge!: () => void;
+        const acknowledgement = new Promise<void>(resolve => { acknowledge = resolve; });
+        const routes: string[] = [];
+        const shell = await mountShell({ activeSurface: true, secondInstance: true, tabbedDetail: true,
+            ...(pinned ? { pinnedEntryIds: ['532'] } : {}),
+            replacePageLocation: async ({ subPath }) => {
+                routes.push(subPath);
+                if (routes.length === 1) { requested(subPath); await acknowledgement; }
+                return subPath;
+            },
+            publishCurrentUiContext: context => { published = context; } });
+        const command = (published as PluginUiContextEnrichmentV1 | null)?.commands?.find(entry => entry.title === 'Switch to Board');
+        if (command?.command.kind !== 'executeAction') throw new Error('Expected the mounted Action');
+        const address = TriageMountedUiInputV1Schema.parse(command.command.input);
+        const declaration = PluginActionContributionV2Schema.parse(
+            PLUGIN_MANIFEST.contributes.actions?.find(action => action.id === 'ui/mounted-v1'));
+        if (declaration.execution.target !== 'client') throw new Error('Missing mounted client Action');
+        const client = await createPluginClientTestkit({ manifest: PLUGIN_MANIFEST,
+            target: { ...declaration.execution.client, platform: 'web' }, activate: activateMountedUi });
+        try {
+            const handler = client.registration('actions', declaration.id);
+            if (!handler) throw new Error('Mounted client Action did not activate');
+            let result!: Promise<unknown>;
+            await act(async () => {
+                result = Promise.resolve(handler({ mountId: address.mountId,
+                    operation: { kind: 'openDetail', entryRef: { source: SOURCE, kindId: 'pull-request',
+                        collisionScope: 'example/repository', entryId: '532' } } }, {
+                    plugin: { id: PLUGIN_MANIFEST.id, version: PLUGIN_MANIFEST.version },
+                    contribution: { id: declaration.id, qualifiedId: `${PLUGIN_MANIFEST.id}/actions/${declaration.id}` },
+                    invocationSurface: 'agent', signal: new AbortController().signal,
+                    ui: clientActionUi(shell), ephemeralSharedScope: currentHarness!.ephemeralSharedScope,
+                }));
+            });
+            const subPath = await request;
+            await act(async () => { await shell.updatePageLocation(subPath); });
+            await act(async () => { acknowledge(); await result; });
+            expect(await result).toEqual({ status: 'applied' });
+            expect(routes).toEqual([subPath]);
+            await act(async () => {
+                await vi.waitFor(async () => { await expect(shell.getByText(DETAIL_BODY_TEXT)).resolves.toBeDefined(); });
+            });
+            await act(async () => {
+                expect(await handler({ mountId: address.mountId, operation: { kind: 'selectDetailTab', tab: 'overview' } }, {
+                    plugin: { id: PLUGIN_MANIFEST.id, version: PLUGIN_MANIFEST.version },
+                    contribution: { id: declaration.id, qualifiedId: `${PLUGIN_MANIFEST.id}/actions/${declaration.id}` },
+                    invocationSurface: 'agent', signal: new AbortController().signal,
+                    ui: clientActionUi(shell), ephemeralSharedScope: currentHarness!.ephemeralSharedScope,
+                })).toEqual({ status: 'applied' });
+            });
+        } finally { await client.dispose(); }
+        await expect(shell.getByText(DETAIL_BODY_TEXT)).resolves.toBeDefined();
+        expect(currentHarness?.getEntryIds).toEqual(['532']);
+        expect(currentHarness?.exactReads).toHaveLength(1);
+        expect(currentHarness?.readDetailInstanceIds).toEqual([INSTANCE]);
+    });
+
+    it.each([true, false])('shows source absence after one exact read of an identity-only link (explicit: %s)', async (explicitOpen) => {
+        const subPath = buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1,
+            selection: { source: SOURCE, kindId: 'pull-request', collisionScope: 'github:1424792902', entryId: '532' } });
+        const shell = await mountShell({ subPath, explicitOpen, absentEntryIds: ['532'], activeSurface: true, secondInstance: true });
+        await act(async () => {
+            await vi.waitFor(async () => {
+                await expect(shell.getByText('This entry is no longer at the source.')).resolves.toBeDefined();
+            });
+        });
+        expect(currentHarness?.getEntryIds).toEqual(['532']);
+        expect(currentHarness?.exactReads).toHaveLength(1);
+        expect(currentHarness?.readDetailInstanceIds).toEqual([]);
+        expect(lastPageLocation).toBeNull();
+        await expect(shell.getByRole('heading', { name: 'Pull request #532' })).resolves.toBeDefined();
+        expect(document.body.textContent).not.toMatch(/github:1424792902|Reading…/);
+        await expect(shell.queryByText(DETAIL_BODY_TEXT)).resolves.toBeUndefined();
+        await expect(shell.queryByText('No connection to open this through')).resolves.toBeUndefined();
+    });
+
+    it('presents an exact revoked task refusal without blaming its available connection', async () => {
+        const entryId = '532';
+        const subPath = buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1,
+            selection: { source: SOURCE, kindId: 'pull-request', collisionScope: 'example/repository', entryId } });
+        const shell = await mountShell({ subPath, explicitOpen: true, revokedEntryIds: [entryId], activeSurface: true });
+        await vi.waitFor(async () => {
+            await expect(shell.getByText('This task isn’t shared with you anymore')).resolves.toBeDefined();
+        });
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Details' })); });
+        await expect(shell.getByText('task_not_found')).resolves.toBeDefined();
+        await expect(shell.queryByText("This entry's details are unavailable right now. Try again when the connection is available.")).resolves.toBeUndefined();
+        await expect(shell.queryByText('No connection to open this through')).resolves.toBeUndefined();
+        expect(currentHarness?.getEntryIds).toEqual([entryId]);
+        expect(currentHarness?.exactReads).toHaveLength(1);
+        expect(currentHarness?.readDetailInstanceIds).toEqual([]);
+    });
+
+    it('settles a cold routed detail when its roster fails and opens it after Retry', async () => {
+        const entryRef = { source: SOURCE, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '17' };
+        const subPath = buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1, selection: entryRef });
+        let failed = true;
+        const shell = await mountShell({ subPath, activeSurface: true, automaticDemandOnly: true,
+            noScannedEntries: true, rosterFailure: () => failed
+                ? new PluginError({ code: 'unavailable', retryable: true }) : undefined });
+
+        await expect(shell.getByText('These details could not be read')).resolves.toBeDefined();
+        expect(currentHarness?.exactReads).toEqual([]);
+        failed = false;
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Retry' })); });
+        await expect(shell.getByText(DETAIL_BODY_TEXT)).resolves.toBeDefined();
+        expect(currentHarness?.exactReads).toEqual([{ v: 1, entryRef, sourceInstanceId: INSTANCE,
+            sourceInstanceRowId: instanceRow().instanceTag, includeTaskFields: true }]);
+    });
+
+    it('reads a cold route through its admitted connection before list scans settle', async () => {
+        const entryRef = { source: SOURCE, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '17' };
+        const subPath = buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1, selection: entryRef });
+        const scan = Promise.withResolvers<void>();
+        const shell = await mountShell({ subPath, activeSurface: true, automaticDemandOnly: true,
+            firstInitialScan: scan.promise, noScannedEntries: true });
+        try {
+            await expect(shell.getByText(DETAIL_BODY_TEXT)).resolves.toBeDefined();
+            expect(currentHarness?.initialScanInstanceIds).toEqual([INSTANCE]);
+            expect(currentHarness?.exactReads).toEqual([{ v: 1, entryRef, sourceInstanceId: INSTANCE,
+                sourceInstanceRowId: instanceRow().instanceTag, includeTaskFields: true }]);
+        } finally {
+            await act(async () => { scan.resolve(); });
+        }
+        expect(currentHarness?.getEntryIds).toEqual(['17']);
+        expect(currentHarness?.continuedScanPages).toEqual([]);
+    });
+
+    it('keeps an explicit exact open independent of the remaining list continuation', async () => {
         const subPath = buildTriageRouteSubPathV1({
             ...TRIAGE_ROUTE_DEFAULT_LENS_V1,
             selection: {
@@ -2262,27 +4250,62 @@ describe('opening a row into the source detail', () => {
                 entryId: '17',
             },
         });
-        const shell = await mountShell({ subPath, deferLinkedEntry: true, activeSurface: true });
+        const shell = await mountShell({ subPath, explicitOpen: true, deferLinkedEntry: true, activeSurface: true });
         await act(async () => {
             await vi.waitFor(async () => {
                 await expect(shell.getByText(DETAIL_BODY_TEXT)).resolves.toBeDefined();
             });
         });
-        await expect(shell.queryByText('That entry could not be found')).resolves.toBeUndefined();
+        await expect(shell.queryByText('These details are not loaded')).resolves.toBeUndefined();
+        expect(currentHarness?.continuedScanPages).toEqual([]);
+        expect(currentHarness?.getEntryIds).toEqual(['17']);
     });
 
     it('keeps one source detail mount while the open shell crosses split and stacked layouts', async () => {
-        const shell = await mountShell();
+        let published: PluginUiContextEnrichmentV1 | null = null;
+        let aggregateReads = 0;
+        const shell = await mountShell({ activeSurface: true, secondInstance: true,
+            onAggregateRead: () => { aggregateReads += 1; },
+            publishCurrentUiContext: context => { published = context; } });
         await measureFillRegion(900);
         await openTheRow(shell);
+        const readLens = () => {
+            for (const entry of (published as PluginUiContextEnrichmentV1 | null)?.commands ?? []) {
+                if (entry.command.kind !== 'executeAction') continue;
+                const parsed = TriageMountedUiInputV1Schema.safeParse(entry.command.input);
+                if (parsed.success && parsed.data.operation.kind === 'setLens'
+                    && parsed.data.operation.filters.tasks === undefined) return parsed.data;
+            }
+            throw new Error('The shell published no PRs & Issues lens');
+        };
+        const address = readLens();
+        if (address.operation.kind !== 'setLens') throw new Error('Expected a lens operation');
+        const filters = { ...address.operation.filters, sources: [{ source: SOURCE, sourceInstanceId: INSTANCE }] };
+        await act(async () => {
+            expect(await shell.context.hostApi.executeAction('ui/mounted-v1', {
+                mountId: address.mountId, operation: { ...address.operation, filters },
+            })).toEqual({ status: 'applied' });
+        });
         const mountedBody = detailBodyNode();
+        const readsBeforeResize = aggregateReads;
+        expect(currentHarness?.readDetailInstanceIds).toEqual([INSTANCE]);
+        const exactReadsBeforeResize = currentHarness?.exactReads.length;
 
-        await measureFillRegion(420);
+        for (const width of [1280, 1920, 390, 1440]) {
+            await measureFillRegion(width);
+            const lens = readLens();
+            expect(lens.operation).toMatchObject({ kind: 'setLens', filters });
+            expect(lens.mountId).toBe(address.mountId);
+            expect(detailBodyNode()).toBe(mountedBody);
+        }
 
         // Responsive composition changes the detail container's layout, not
         // the detail's parent identity. Tabs, scroll and parser state therefore
         // remain owned by the same mounted source subtree.
         expect(detailBodyNode()).toBe(mountedBody);
+        expect(aggregateReads).toBe(readsBeforeResize);
+        expect(currentHarness?.exactReads.length).toBe(exactReadsBeforeResize);
+        expect(currentHarness?.readDetailInstanceIds).toEqual([INSTANCE]);
     });
 
     it('renders the aggregate-owned header beside it', async () => {
@@ -2291,10 +4314,9 @@ describe('opening a row into the source detail', () => {
         await openTheRow(shell);
 
         await expect(shell.getByText('Replace the duplicated normalizer')).resolves.toBeDefined();
-        // Where it lives and when it was opened are one context line, not independently labelled header fields;
-        // the source mark and the kind glyph say the source and the state, and one connection is not named.
-        await expect(shell.getByText(`example/repository #17 · ${openedFixtureEntry()}`))
-            .resolves.toBeDefined();
+        // The header keeps the address and opening time as separate facts so it can wrap between them.
+        await expect(shell.getByText('example/repository #17')).resolves.toBeDefined();
+        await expect(shell.getByText(openedFixtureEntry())).resolves.toBeDefined();
     });
 
     it('returns to the list when the detail is closed', async () => {
@@ -2302,9 +4324,9 @@ describe('opening a row into the source detail', () => {
 
         await openTheRow(shell);
         // Pushed (no pane beside the page): the platform's Back is the detail's one way back.
-        await act(async () => { focusButton('Back'); });
+        await act(async () => { focusButton('PRs & Issues'); });
         await act(async () => {
-            await shell.press(await shell.getByRole('button', { name: 'Back' }));
+            await shell.press(await shell.getByRole('button', { name: 'PRs & Issues' }));
         });
         await act(async () => { await Promise.resolve(); });
 
@@ -2336,7 +4358,7 @@ describe('opening a row into the source detail', () => {
         // render after every press.
         await act(async () => { await shell.updatePageLocation(declared.subPath); });
         await expect(shell.getByText(DETAIL_BODY_TEXT)).resolves.toBeDefined();
-        await act(async () => { focusButton('Back'); });
+        await act(async () => { focusButton('PRs & Issues'); });
 
         // Now the host walks the declared step. The location names no entry.
         await act(async () => { await shell.updatePageLocation(backLocation as string); });
@@ -2349,25 +4371,44 @@ describe('opening a row into the source detail', () => {
         expect(activeElementName()).toContain('Replace the duplicated normalizer');
     });
 
-    it('says the selected entry left the list rather than closing the detail by itself', async () => {
-        const shell = await mountShell();
+    it.each([false, true])('re-observes a selected entry excluded by a partial window before deciding absence (absent: %s)', async (absent) => {
+        let published: PluginUiContextEnrichmentV1 | null = null;
+        const absentEntryIds: string[] = [];
+        const shell = await mountShell({ absentEntryIds, activeSurface: true,
+            publishCurrentUiContext: context => { published = context; } });
         await openTheRow(shell);
-
-        // The next pass observes nothing, so the selected row leaves the window
-        // while the selection — which is the reader's, not the window's —
-        // stays. `core/SURFACE.md` §3.1 keeps it for exactly this.
+        await act(async () => { await shell.updatePageLocation(lastPageLocation!.subPath); });
         const harness = currentHarness;
         if (harness === null) throw new Error('the shell was not mounted');
-        harness.observes.current = false;
-        await act(async () => {
-            await refreshTriageListWindow('manual', shell.context.hostApi, harness.ephemeralSharedScope);
+        expect(harness.getEntryIds).toEqual(['17']);
+        const release = harness.blockNextReobservation('17');
+        if (absent) absentEntryIds.push('17');
+        harness.deferLinkedEntry.current = true;
+        try {
+            await act(async () => {
+                // The page's Refresh owns both list demand and the selected entry's fresh exact read.
+                await refreshMountedShell(shell, published);
+            });
+            await vi.waitFor(() => {
+                const snapshot = readTriageListWindowSnapshot(shell.context.hostApi, harness.ephemeralSharedScope);
+                expect(snapshot.window?.rows.some(row => row.entryRef.entryId === '17')).toBe(false);
+                expect(snapshot.window?.lanes.find(lane => lane.sourceInstanceId === INSTANCE)?.health)
+                    .toEqual({ kind: 'partial', reason: 'more-pages' });
+            });
+            await vi.waitFor(() => { expect(harness.exactReads).toHaveLength(2); });
+            // An incomplete list cannot settle the exact entry's existence.
+            await expect(shell.queryByText('This entry is no longer in the list')).resolves.toBeUndefined();
+            await expect(shell.queryByText('This entry is no longer at the source.')).resolves.toBeUndefined();
+        } finally {
+            await act(async () => { release(); });
+        }
+        await vi.waitFor(async () => {
+            if (absent) await expect(shell.getByText('This entry is no longer at the source.')).resolves.toBeDefined();
+            else await expect(shell.getByText(DETAIL_BODY_TEXT)).resolves.toBeDefined();
         });
-        await act(async () => { await Promise.resolve(); });
-
-        await expect(shell.getByText('This entry is no longer in the list')).resolves.toBeDefined();
-        // Silently falling back to the list would read as the surface closing
-        // the detail on its own, with no account of where the entry went.
-        await expect(shell.queryByText(DETAIL_BODY_TEXT)).resolves.toBeUndefined();
+        expect(harness.getEntryIds).toEqual(['17', '17']);
+        expect(harness.exactReads.map(read => read.sourceInstanceId)).toEqual([INSTANCE, INSTANCE]);
+        expect(harness.continuedScanPages).toEqual([]);
     });
 
     it('refuses a selection whose route would not fit instead of dropping it silently', async () => {
@@ -2482,6 +4523,65 @@ describe('opening a row into the source detail', () => {
         })).resolves.toBeDefined();
     });
 
+    it.each([false, true])('adopts a replacement launch on the same mounted page (Composer origin: %s)', async (composerOrigin) => {
+        const entryA = { source: SOURCE, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '17' };
+        const entryB = { source: SOURCE, kindId: 'pull-request', collisionScope: LONG_SCOPE, entryId: LONG_ENTRY_ID };
+        // Delivered launch input is a host boundary fact, replaced without
+        // changing the semantic mount or its host API.
+        const deliveredLaunch = { current: buildTriageEntryDetailLaunchInput({
+            entryRef: entryA,
+            sourceInstance: { source: SOURCE, sourceInstanceId: INSTANCE },
+        }) as unknown as JsonValue | undefined };
+        const shell = await mountShell({ deliveredLaunch });
+        await expect(shell.getByText('Replace the duplicated normalizer')).resolves.toBeDefined();
+        // The host retires a consumed handoff when its location settles.
+        deliveredLaunch.current = undefined;
+        await act(async () => { await shell.updatePageLocation(lastPageLocation!.subPath); });
+
+        deliveredLaunch.current = buildTriageEntryDetailLaunchInput({
+            entryRef: entryB,
+            sourceInstance: { source: SOURCE, sourceInstanceId: INSTANCE },
+            ...(composerOrigin ? { originComposer: { kind: 'newSession' as const, instanceId: '44444444-4444-4444-8444-444444444444' } } : {}),
+        }) as unknown as JsonValue;
+        await act(async () => { await shell.updatePageLocation(''); });
+        await expect(shell.getByText(LONG_REF_ROW_TITLE)).resolves.toBeDefined();
+        await expect(shell.queryByText('Replace the duplicated normalizer')).resolves.toBeUndefined();
+        expect(lastPageLocation?.subPath).toBe(buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1, selection: entryB }));
+        if (composerOrigin) {
+            expect(lastPageLocation?.backLocation).toBeUndefined();
+        } else {
+            expect(lastPageLocation?.backLocation).toBe(buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1, selection: null }));
+        }
+    });
+
+    it('omits backLocation on Composer-origin View details launch so first Back returns to the originating Composer', async () => {
+        const entryB = {
+            source: SOURCE,
+            kindId: 'pull-request',
+            collisionScope: 'example/repository',
+            entryId: '17',
+        } as const;
+        const shell = await mountShell({
+            subPath: '',
+            launchInput: buildTriageEntryDetailLaunchInput({
+                entryRef: entryB,
+                sourceInstance: { source: SOURCE, sourceInstanceId: INSTANCE },
+                originComposer: { kind: 'session', sessionId: 'session-origin-1' },
+            }) as unknown as JsonValue,
+        });
+        await act(async () => { await Promise.resolve(); });
+        await act(async () => { await Promise.resolve(); });
+
+        await expect(shell.getByText('Replace the duplicated normalizer')).resolves.toBeDefined();
+        const settled = lastPageLocation;
+        if (settled === null) throw new Error('the Composer-origin launch wrote no page location');
+        expect(settled.subPath).toBe(buildTriageRouteSubPathV1({
+            ...TRIAGE_ROUTE_DEFAULT_LENS_V1,
+            selection: entryB,
+        }));
+        expect(settled.backLocation).toBeUndefined();
+    });
+
     it('never substitutes the window connection for a launched connection whose full observation is absent', async () => {
         // The authority half of the same rule `openEntryDetails` enforces on the
         // way out: a launch names ONE exact connection, and the page that
@@ -2519,14 +4619,21 @@ describe('opening a row into the source detail', () => {
         // This page can name the launched connection from configured-source
         // facts, but it must not hand the first connection's observation to
         // the second connection's detail renderer.
-        await expect(shell.getByText(`example/repository #17 · ${openedFixtureEntry()} · via Second account`))
-            .resolves.toBeDefined();
+        const configured = readTriageListWindowSnapshot(shell.context.hostApi, harness.ephemeralSharedScope).configuredSources;
+        const secondLabel = configured.find(source => source.sourceInstanceId === SECOND_INSTANCE)?.displayLabel;
+        const firstLabel = configured.find(source => source.sourceInstanceId === INSTANCE)?.displayLabel;
+        expect(secondLabel).toContain('Second account');
+        expect(firstLabel).toContain('Example account');
+        await expect(shell.getByText('example/repository #17')).resolves.toBeDefined();
+        await expect(shell.getByText(openedFixtureEntry())).resolves.toBeDefined();
+        // The line names the connection by its own name: the source's mark leads the line already (H4).
+        await expect(shell.getByText('via Second account')).resolves.toBeDefined();
         await expect(shell.getByText('No connection to open this through')).resolves.toBeDefined();
-        expect(harness.readDetailInstanceIds).toEqual([]);
+        // Exact-only opens may prepare the launched connection, but never the window's tie-break connection.
+        expect(harness.readDetailInstanceIds).toEqual([SECOND_INSTANCE]);
         // The header and refusal both stay on the launched connection; neither
         // silently falls through to the window's qualified account.
-        await expect(shell.queryByText(`example/repository #17 · ${openedFixtureEntry()} · via Example account`))
-            .resolves.toBeUndefined();
+        await expect(shell.queryByText(`via ${firstLabel}`)).resolves.toBeUndefined();
     });
 
     it('falls through to the page location when the launch input is not admitted', async () => {
@@ -2620,7 +4727,7 @@ describe('opening a row into the source detail', () => {
         expect(lastPageLocation).toBeNull();
     });
 
-    it('selects an entry the page lens excludes and says so rather than doing nothing', async () => {
+    it('opens an explicitly launched entry the page lens excludes through its exact source read', async () => {
         // `core/SURFACE.md` §3.2 and `core/COMPOSER.md` §7: a ref the current
         // projection has not materialized STILL selects, and the header says so
         // rather than refusing. The adoption used to scan only the mounted
@@ -2649,12 +4756,11 @@ describe('opening a row into the source detail', () => {
         await act(async () => { await Promise.resolve(); });
         await act(async () => { await Promise.resolve(); });
 
-        // The selection is real, and the header names THIS cause. The entry did
-        // not leave a window — this page's own query never listed it — so the
-        // "no longer in the list / may return on the next refresh" sentence
-        // would be false twice over: refreshing forever would not bring it back,
-        // clearing the query would.
-        await expect(shell.getByText('This entry is outside the current filter')).resolves.toBeDefined();
+        // Explicit launch and pin opens now share the one exact-read owner;
+        // a filtered-out row is not evidence that the source lacks the entry.
+        await expect(shell.getByText(DETAIL_BODY_TEXT)).resolves.toBeDefined();
+        expect(currentHarness?.getEntryIds).toEqual(['17']);
+        expect(currentHarness?.readDetailInstanceIds).toEqual([INSTANCE]);
         await expect(shell.getByRole('group', { name: 'Details pane' })).resolves.toBeDefined();
         await expect(shell.queryByRole('button', { name: 'Close' })).resolves.toBeUndefined();
         await expect(shell.queryByText('This entry is no longer in the list')).resolves.toBeUndefined();

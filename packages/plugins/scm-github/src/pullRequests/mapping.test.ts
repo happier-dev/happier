@@ -25,6 +25,7 @@ describe('GitHub pull request mapping', () => {
       draft: true,
       created_at: '2026-10-01T12:00:00Z',
       merged_at: '2026-10-02T12:00:00Z',
+      merge_commit_sha: 'a'.repeat(40),
       closed_at: '2026-10-02T12:00:00Z',
       user: {
         login: 'octocat',
@@ -54,6 +55,7 @@ describe('GitHub pull request mapping', () => {
       isCrossRepository: false,
       baseSha: 'base-sha',
       headSha: 'head-sha',
+      mergeCommitSha: 'a'.repeat(40),
       state: 'merged',
       createdAtMs: Date.parse('2026-10-01T12:00:00Z'),
       mergedAtMs: Date.parse('2026-10-02T12:00:00Z'),
@@ -79,6 +81,7 @@ describe('GitHub pull request mapping', () => {
       isDraft: false,
       createdAt: 'invalid',
       mergedAt: '2026-10-02T12:00:00Z',
+      mergeCommit: { oid: 'b'.repeat(40) },
       author: {
         login: 'monalisa',
         name: 'Mona Lisa',
@@ -92,7 +95,7 @@ describe('GitHub pull request mapping', () => {
       baseRefOid: 'cli-base-sha',
       headRefOid: 'cli-head-sha',
       statusCheckRollup: [
-        { conclusion: 'SUCCESS' },
+        { status: 'COMPLETED', conclusion: 'SUCCESS' },
       ],
     });
     expect(mapped).toMatchObject({
@@ -104,6 +107,7 @@ describe('GitHub pull request mapping', () => {
       isCrossRepository: false,
       baseSha: 'cli-base-sha',
       headSha: 'cli-head-sha',
+      mergeCommitSha: 'b'.repeat(40),
       state: 'merged',
       mergedAtMs: Date.parse('2026-10-02T12:00:00Z'),
       isDraft: false,
@@ -119,6 +123,31 @@ describe('GitHub pull request mapping', () => {
     expect(mapped).not.toHaveProperty('closedAtMs');
   });
 
+  it.each([
+    { entries: [{ status: 'COMPLETED', conclusion: 'SUCCESS' }, { status: 'IN_PROGRESS', conclusion: null }], state: 'pending' },
+    { entries: [{ status: 'COMPLETED', conclusion: 'ACTION_REQUIRED' }], state: 'failure' },
+    { entries: [{ status: 'COMPLETED', conclusion: 'STARTUP_FAILURE' }], state: 'failure' },
+    { entries: [{ status: 'COMPLETED', conclusion: 'CANCELLED' }], state: 'success' },
+    { entries: [{ status: 'COMPLETED', conclusion: null }], state: 'unknown' },
+    { entries: [{ status: 'COMPLETED', conclusion: 'SUCCESS' }, { status: 'COMPLETED', conclusion: 'FUTURE' }], state: 'unknown' },
+    { entries: [{ __typename: 'StatusContext', state: 'ERROR' }], state: 'failure' },
+    { entries: [{ __typename: 'StatusContext', state: 'PENDING' }], state: 'pending' },
+  ])('uses native outcome policy for rollup $state', async ({ entries, state }) => {
+    const { mapGithubPullRequest } = await import('./mapping.js');
+    expect(mapGithubPullRequest(provider, {
+      number: 1, title: 'Checks', url: 'https://github.com/o/r/pull/1',
+      baseRefName: 'main', headRefName: 'branch', statusCheckRollup: entries,
+    })?.checks?.state).toBe(state);
+  });
+
+  it('leaves merge evidence absent when a merged payload only supplies its source head', async () => {
+    const { mapGithubPullRequest } = await import('./mapping.js');
+    expect(mapGithubPullRequest(provider, {
+      number: 8, title: 'Missing merge evidence', url: 'https://github.com/happier-dev/happier/pull/8',
+      baseRefName: 'main', headRefName: 'feature', state: 'MERGED', headRefOid: 'c'.repeat(40),
+    })).not.toHaveProperty('mergeCommitSha');
+  });
+
   it('keeps native close time separate from absent merge time and omits invalid dates', async () => {
     const { mapGithubPullRequest } = await import('./mapping.js');
     const mapped = mapGithubPullRequest(provider, {
@@ -131,10 +160,12 @@ describe('GitHub pull request mapping', () => {
       created_at: 'invalid',
       closed_at: '2026-10-02T12:00:00Z',
       merged_at: null,
+      merge_commit_sha: 'c'.repeat(40),
     });
     expect(mapped).toMatchObject({ state: 'closed', closedAtMs: Date.parse('2026-10-02T12:00:00Z') });
     expect(mapped).not.toHaveProperty('createdAtMs');
     expect(mapped).not.toHaveProperty('mergedAtMs');
+    expect(mapped).not.toHaveProperty('mergeCommitSha');
   });
 
   it.each([

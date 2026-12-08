@@ -1,7 +1,7 @@
 import { asRecord, normalizeNonNegativeInteger, normalizeString } from './openCodeParsing.js';
 
 export type OpenCodeRetryStatusError = Error & Readonly<{
-  code: 'opencode_session_retry';
+  code: 'opencode_session_retry' | 'provider_endpoint_unreachable';
   type: 'opencode_session_retry';
   headers?: Readonly<Record<string, string>>;
   retryAfterMs?: number;
@@ -22,16 +22,18 @@ export function buildOpenCodeRetryStatusError(status: unknown): OpenCodeRetrySta
   if (!record || normalizeString(record.type) !== 'retry') return null;
 
   const message = normalizeString(record.message) || 'OpenCode session is waiting before retrying';
+  // OpenCode 1.19.0 exposes this pre-response transport error in V1 retry status as a message.
+  const endpointUnreachable = message === 'Cannot connect to API: Unable to connect. Is the computer able to access the url?';
   const nextRetryAtMs = normalizeNonNegativeInteger(record.next);
   const attempt = normalizeNonNegativeInteger(record.attempt);
-  const error = new Error(message) as OpenCodeRetryStatusError;
+  const error = new Error(endpointUnreachable ? 'The Provider endpoint is unreachable.' : message) as OpenCodeRetryStatusError;
   error.name = openCodeRetryStatusLooksLikeRateLimit(message)
     ? 'GoUsageLimitError'
     : openCodeRetryStatusLooksLikeUsageLimit(message)
       ? 'FreeUsageLimitError'
       : 'OpenCodeRetryStatusError';
   Object.defineProperties(error, {
-    code: { value: 'opencode_session_retry', enumerable: true },
+    code: { value: endpointUnreachable ? 'provider_endpoint_unreachable' : 'opencode_session_retry', enumerable: true },
     type: { value: 'opencode_session_retry', enumerable: true },
   });
   if (nextRetryAtMs !== null) {

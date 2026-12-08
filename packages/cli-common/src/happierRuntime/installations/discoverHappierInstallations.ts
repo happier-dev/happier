@@ -6,6 +6,8 @@ import { spawnSync } from 'node:child_process';
 import {
   getReleaseRingCatalogEntry,
   PUBLIC_RELEASE_RING_IDS,
+  normalizePublicReleaseRingId,
+  resolveCliInvokerNameForPublicRing,
   resolvePublicReleaseRingIdForCliInvokerName,
   type PublicReleaseRingId,
   type PublicReleaseRingLabel,
@@ -182,10 +184,7 @@ async function readSelfHostRuntimeState(params: Readonly<{
       mode?: unknown;
       version?: unknown;
     };
-    const rawChannel = String(parsed.channel ?? '').trim();
-    const channel = rawChannel === 'stable' || rawChannel === 'preview' || rawChannel === 'publicdev'
-      ? rawChannel
-      : null;
+    const channel = normalizePublicReleaseRingId(parsed.channel) || null;
     const rawMode = String(parsed.mode ?? '').trim();
     const mode = rawMode === 'user' || rawMode === 'system' ? rawMode : null;
     const version = typeof parsed.version === 'string' && parsed.version.trim()
@@ -399,6 +398,8 @@ function classifyPathInstallation(params: Readonly<{
   managedMatch: HappierInstallation | null;
 }> {
   const resolvedPath = params.realPath ?? params.commandPath;
+  const ringId = resolvePublicReleaseRingIdForCliInvokerName(params.commandName);
+  const ring = ringId ? getReleaseRingCatalogEntry(ringId).publicLabel : null;
   const managedMatch = params.managedInstallations.find((entry) => {
     const candidates = [entry.path, entry.realPath].filter((value): value is string => Boolean(value));
     return candidates.some((candidate) => resolvedPath === candidate || resolvedPath.startsWith(`${candidate}/`));
@@ -412,7 +413,7 @@ function classifyPathInstallation(params: Readonly<{
     };
   }
   if (resolvedPath.includes('/node_modules/@happier-dev/cli/') || resolvedPath.includes('\\node_modules\\@happier-dev\\cli\\')) {
-    return { source: 'npmGlobal', ring: params.commandName === 'hprev' ? 'preview' : params.commandName === 'hdev' ? 'dev' : 'stable', components: ['happier-cli', 'happier-daemon'], managedMatch: null };
+    return { source: 'npmGlobal', ring: ring ?? 'stable', components: ['happier-cli', 'happier-daemon'], managedMatch: null };
   }
   if (resolvedPath.includes('/node_modules/@happier-dev/stack/') || resolvedPath.includes('\\node_modules\\@happier-dev\\stack\\')) {
     return { source: 'npmGlobal', ring: null, components: ['hstack'], managedMatch: null };
@@ -441,7 +442,7 @@ function classifyPathInstallation(params: Readonly<{
   }
   return {
     source: 'pathBinary',
-    ring: params.commandName === 'hprev' ? 'preview' : params.commandName === 'hdev' ? 'dev' : params.commandName === 'happier' ? 'stable' : null,
+    ring,
     components: params.commandName === 'hstack' ? ['hstack'] : params.commandName === 'happier-server' ? ['happier-server'] : ['happier-cli', 'happier-daemon'],
     managedMatch: null,
   };
@@ -452,7 +453,7 @@ async function discoverPathInstallationEntries(params: Readonly<{
   fsApi: DiscoverFs;
   managedInstallations: readonly HappierInstallation[];
 }>): Promise<HappierInstallation[]> {
-  const commandNames = ['happier', 'hprev', 'hdev', 'hstack', 'happier-server'] as const;
+  const commandNames = [...PUBLIC_RELEASE_RING_IDS.map(resolveCliInvokerNameForPublicRing), 'hstack', 'happier-server'];
   const results: HappierInstallation[] = [];
   for (const commandName of commandNames) {
     const commandPaths = resolveCommandPathsOnPath(commandName, params.processEnv);

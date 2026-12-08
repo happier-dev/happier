@@ -6,6 +6,24 @@ export {
     type TransferRouteViabilityRecord,
 } from './cache/createTransferRouteViabilityCache.js';
 export { uploadInChunks, type ChunkUploadProgress } from './uploadInChunks.js';
+export {
+    bindPreparedUploadEnvelope,
+    bindTransferEnvelope,
+    predecessorTransferEnvelope,
+    selectTransferEnvelopeFormat,
+    type TransferEnvelope,
+    type TransferEnvelopeFormat,
+} from './policy/transferEnvelope.js';
+export {
+    createFiniteTransferEncryption,
+    FINITE_TRANSFER_KEY_ENVELOPE_BASE64_LENGTH,
+    FINITE_TRANSFER_RECIPIENT_PUBLIC_KEY_BASE64_LENGTH,
+    isFiniteTransferRecipientPublicKeyBase64,
+    type EncryptedFiniteTransferManifestV1,
+    type FiniteCarrierAdmission,
+    type FiniteTransferContextV1,
+    type FiniteTransferRecipient,
+} from './finiteTransferEncryption.js';
 export { encodeBinaryUploadMetadataV1, decodeBinaryUploadMetadataV1, iterateBinaryUploadFrameV1, readBinaryUploadFrameV1, BinaryUploadFrameErrorV1,
     type BinaryUploadSegmentV1, type BinaryUploadFrameReaderOptionsV1 } from './binaryUploadFrame.js';
 export { DISCUSSION_UPLOAD_CONTENT_TYPE_V1, DISCUSSION_UPLOAD_PATH_V1, decodeDiscussionUploadMetadataV1,

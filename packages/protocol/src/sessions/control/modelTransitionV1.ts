@@ -1,8 +1,9 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
-import { ProviderBoundModelRefSchema } from '../../providers/selection/v1.js';
-import { SessionModelSelectionV2Schema } from '../../providers/selection/v2.js';
+import { ProviderBoundModelRefSchema, type ProviderBoundModelRef } from '../../providers/selection/v1.js';
+import { PersonalSessionModelRefSchema, SessionModelSelectionV2Schema, readSessionModelRefProviderConnectionId, type SessionModelRef } from '../../providers/selection/v2.js';
+import { SessionRuntimeFailureCauseV1Schema } from './runtimeIssueV1.js';
 
 const intentOrder = lazyZodSchema(() => z.number().check(z.nonnegative()));
 export const SessionModelMutationScopeV1Schema = lazyZodSchema(() => z.strictObject({
@@ -25,14 +26,21 @@ export type SessionModelMutationReversalV1 = z.infer<typeof SessionModelMutation
 
 export const SessionModelTransitionRequestV1Schema = lazyZodSchema(() => z.union([z.strictObject({
   v: z.literal(1),
-  selection: ProviderBoundModelRefSchema,
+  selection: PersonalSessionModelRefSchema,
   applyTiming: z.optional(z.enum(['immediate', 'next_prompt'])),
   captureBefore: z.optional(z.boolean()),
   expected: z.optional(SessionModelMutationExpectedV1Schema),
-}), z.strictObject({ v: z.literal(1), unarm: z.literal(true) })]));
+}).check(z.refine(request => !('source' in request.selection) || (!request.captureBefore && !request.expected))),
+z.strictObject({ v: z.literal(1), unarm: z.literal(true) })]));
 export type SessionModelTransitionRequestV1 = z.infer<
   typeof SessionModelTransitionRequestV1Schema
 >;
+
+/** The V1 transition result reports the model tuple. Admission uses the authored ref. */
+export function projectSessionModelTransitionRequestedSelectionV1(ref: SessionModelRef): ProviderBoundModelRef {
+  return { agentTargetKey: ref.agentTargetKey, modelId: ref.modelId,
+    providerConnectionId: readSessionModelRefProviderConnectionId(ref) };
+}
 
 const SessionModelTransitionSuccessV1Schema = lazyZodSchema(() => z.strictObject({
   ok: z.literal(true),
@@ -45,18 +53,21 @@ const SessionModelTransitionArmedV1Schema = lazyZodSchema(() => z.strictObject({
   requestedSelection: ProviderBoundModelRefSchema,
 }));
 
+const SESSION_MODEL_TRANSITION_KNOWN_ACTIVE_FAILURE_STATUSES = [
+  'restart_required',
+  'unsupported',
+  'superseded',
+  'apply_failed',
+  'publication_failed_rolled_back',
+] as const;
+
 const SessionModelTransitionKnownActiveFailureV1Schema = lazyZodSchema(() => z.strictObject({
   ok: z.literal(false),
-  status: z.enum([
-    'restart_required',
-    'unsupported',
-    'superseded',
-    'apply_failed',
-    'publication_failed_rolled_back',
-  ]),
+  status: z.enum(SESSION_MODEL_TRANSITION_KNOWN_ACTIVE_FAILURE_STATUSES),
   activeSelection: ProviderBoundModelRefSchema,
   requestedSelection: ProviderBoundModelRefSchema,
   reason: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  failureCause: z.optional(SessionRuntimeFailureCauseV1Schema),
 }));
 
 const SessionModelTransitionReconciliationRequiredV1Schema = lazyZodSchema(() => z.strictObject({
@@ -65,6 +76,7 @@ const SessionModelTransitionReconciliationRequiredV1Schema = lazyZodSchema(() =>
   activeSelection: z.nullable(ProviderBoundModelRefSchema),
   requestedSelection: ProviderBoundModelRefSchema,
   reason: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  failureCause: z.optional(SessionRuntimeFailureCauseV1Schema),
 }));
 
 const SessionModelTransitionOwnerUnavailableV1Schema = lazyZodSchema(() => z.strictObject({
@@ -73,6 +85,7 @@ const SessionModelTransitionOwnerUnavailableV1Schema = lazyZodSchema(() => z.str
   activeSelection: z.nullable(ProviderBoundModelRefSchema),
   requestedSelection: ProviderBoundModelRefSchema,
   reason: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  failureCause: z.optional(SessionRuntimeFailureCauseV1Schema),
 }));
 
 export const SessionModelTransitionResultV1Schema = lazyZodSchema(() => z.union([
@@ -85,6 +98,28 @@ export const SessionModelTransitionResultV1Schema = lazyZodSchema(() => z.union(
 export type SessionModelTransitionResultV1 = z.infer<
   typeof SessionModelTransitionResultV1Schema
 >;
+
+/** Every way a structured model transition can refuse, in one closed list. */
+export const SESSION_MODEL_TRANSITION_FAILURE_STATUSES = [
+  ...SESSION_MODEL_TRANSITION_KNOWN_ACTIVE_FAILURE_STATUSES,
+  'reconciliation_required',
+  'owner_unavailable',
+] as const satisfies readonly Extract<SessionModelTransitionResultV1, { ok: false }>['status'][];
+export type SessionModelTransitionFailureStatusV1 = (typeof SESSION_MODEL_TRANSITION_FAILURE_STATUSES)[number];
+
+const SESSION_MODEL_TRANSITION_FAILURE_CODE_PREFIX = 'session_model_transition_';
+
+/** The runtime-issue code a refused transition carries when no closed Provider code names it. */
+export function formatSessionModelTransitionFailureCode(status: SessionModelTransitionFailureStatusV1): string {
+  return `${SESSION_MODEL_TRANSITION_FAILURE_CODE_PREFIX}${status}`;
+}
+
+/** The refused transition's status named by a runtime-issue code, or null for any other code. */
+export function readSessionModelTransitionFailureStatus(code: unknown): SessionModelTransitionFailureStatusV1 | null {
+  if (typeof code !== 'string' || !code.startsWith(SESSION_MODEL_TRANSITION_FAILURE_CODE_PREFIX)) return null;
+  const status = code.slice(SESSION_MODEL_TRANSITION_FAILURE_CODE_PREFIX.length);
+  return SESSION_MODEL_TRANSITION_FAILURE_STATUSES.find((candidate) => candidate === status) ?? null;
+}
 
 /** Public Action successes include the addressed Session and inactive intent writes.
  * Failures use the canonical Action failure envelope rather than this result payload.

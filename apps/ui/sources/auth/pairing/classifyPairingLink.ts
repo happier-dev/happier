@@ -1,16 +1,19 @@
-import type { HomeQrInviteV2 } from '@happier-dev/protocol';
+import type { HomeQrInviteV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
 
 import { parseAccountConnectDeepLink } from '@/auth/pairing/accountConnectUrl';
-import { classifyLegacyPairingDeepLink, parseHomeQrInviteDeepLink } from '@/auth/pairing/pairingUrl';
+import { classifyLegacyPairingDeepLink, inspectHomeQrInviteDeepLink } from '@/auth/pairing/pairingUrl';
 import { parseTerminalConnectUrl, type ParsedTerminalConnectUrl } from '@/utils/path/terminalConnectUrl';
+import { parseProjectSourceSetupLink, type ProjectSourceSetupLink } from '@/components/projects/sources/projectSourceNavigation';
 
 export type ClassifiedPairingLink =
     | Readonly<{ kind: 'home_qr_invite'; rawLink: string; invite: HomeQrInviteV2 }>
+    | Readonly<{ kind: 'expired_home_qr_invite' }>
     | Readonly<{ kind: 'legacy_pairing' }>
     | Readonly<{ kind: 'account_connect'; publicKeyB64Url: string }>
     | Readonly<{ kind: 'terminal_connect'; terminal: ParsedTerminalConnectUrl }>
     /** A Team join link: `path` is its in-app join destination, carrying the bearer and Home target verbatim. */
     | Readonly<{ kind: 'team_join'; path: `/join/${string}` }>
+    | (Readonly<{ kind: 'source_setup' }> & ProjectSourceSetupLink)
     | Readonly<{ kind: 'unknown' }>;
 
 const UNKNOWN: ClassifiedPairingLink = Object.freeze({ kind: 'unknown' });
@@ -19,7 +22,7 @@ const UNKNOWN: ClassifiedPairingLink = Object.freeze({ kind: 'unknown' });
  * The one classifier for a scanned, pasted or deep-linked pairing link.
  *
  * Precedence: a canonical Home QR invite, then a legacy V1 pairing link, then a
- * legacy account-connect link, then a terminal-connect link, then a Team join link. The formats do not
+ * legacy account-connect link, then a terminal-connect link, then a Team join or Source setup link. The formats do not
  * overlap today; the fixed order keeps every entry point deciding identically
  * if one ever does. Consumers own only their policy for each kind (which kinds
  * they admit, where they route); they never re-parse the link.
@@ -36,8 +39,9 @@ export function classifyPairingLink(
     const rawLink = String(raw ?? '').trim();
     if (!rawLink) return UNKNOWN;
 
-    const invite = parseHomeQrInviteDeepLink(rawLink, options?.expectedInvite);
-    if (invite) return { kind: 'home_qr_invite', rawLink, invite: invite.invite };
+    const invite = inspectHomeQrInviteDeepLink(rawLink, options?.expectedInvite);
+    if (invite?.kind === 'expired') return { kind: 'expired_home_qr_invite' };
+    if (invite?.kind === 'valid') return { kind: 'home_qr_invite', rawLink, invite: invite.invite };
     if (options?.expectedInvite) return UNKNOWN;
 
     if (classifyLegacyPairingDeepLink(rawLink)) return { kind: 'legacy_pairing' };
@@ -50,6 +54,9 @@ export function classifyPairingLink(
 
     const teamJoinPath = readTeamJoinPath(rawLink);
     if (teamJoinPath) return { kind: 'team_join', path: teamJoinPath };
+
+    const sourceSetup = parseProjectSourceSetupLink(rawLink);
+    if (sourceSetup) return { kind: 'source_setup', ...sourceSetup };
 
     return UNKNOWN;
 }

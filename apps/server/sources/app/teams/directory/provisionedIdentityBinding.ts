@@ -216,7 +216,7 @@ export async function bindDirectoryProvisionedIdentitiesInTx(
             teamId: input.teamId,
             accountId: input.accountId,
         });
-        nativeFactsApplied = nativeFactsApplied || applied;
+        nativeFactsApplied = nativeFactsApplied || applied.applied;
     }
     return { boundIdentityIds, nativeFactsApplied };
 }

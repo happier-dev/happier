@@ -1,26 +1,38 @@
 import type {
     WorkflowAuthoredInputV1,
-    WorkflowDefinitionV1,
     WorkflowInvocationRecoveryV1,
     WorkflowProgressEnvelopeV1,
     WorkflowInvocationLifecycleV1,
     WorkflowInvocationRecoveryAvailabilityV1,
     WorkflowRunInvocationIndexV1,
-    WorkflowRunStateV1,
     WorkflowRunSummaryV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { walkWorkflowBlocks, type WorkflowBlock, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import type {
+    WorkflowRunStateV1} from '@happier-dev/protocol/workflows';
 
 import type { TranslationKeyNoParams } from '@/text/i18n';
 import { t } from '@/text';
-import { formatWorkflowConversationProblem } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { formatAutomationRunCauseLabel } from '@/components/automations/list/automationListFormatting';
+import { describeWorkflowOperationProblem, describeWorkflowTargetUnavailableProblem, formatWorkflowConversationProblem } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1, WORKFLOW_STEP_PREPARATION_FAILED } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 import type { WorkflowInvocationStructureEntry } from './workflowInvocationStructure';
 import { findWorkflowBlock, findWorkflowBlockListRef, getWorkflowBlockList } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import type { WorkStatusPresentation } from '@/components/work/status/resolveWorkStatusTone';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
-import { presentSessionRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { presentSessionRuntimeIssue, presentSessionStartupFailureCause, presentSessionStartupFailureRecovery, readSessionAgentAvailabilityFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { hasSessionUsageLimitResetElapsed } from '@/components/sessions/usageLimitRecovery/sessionUsageLimitRecoveryPresentation';
+import { isMachineUnreachableFailureCode, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { WorkflowFlowProjection } from '../flow/workflowFlowProjection';
+import type { WorkflowRunPublicationRequest } from './useWorkflowRunPublicationRequests';
+import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import type { WorkflowFailureRemedy } from '@/components/workflows/presentation/workflowLifecyclePresentation';
+import { readWorkflowSetupInstallPackagesV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
+import { WORKFLOW_SESSION_REPLY_SECRET_MASKED_CODE } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 import {
     describeWorkflowRunState,
     isTerminalWorkflowRunState,
@@ -39,11 +51,36 @@ import {
  */
 
 /**
- * Whether Run detail may expose the exact-input Reattach operation.
- *
- * The authorized Action already opened the private row and owns this decision;
- * presentation consumes its typed answer and never re-derives eligibility.
+ * One surface per open approval. The invocation's retained Action result owns the
+ * exact approval id, including plugin Actions and native participant invitations.
+ * Both inputs are already opened by the existing Run/approval demand owners.
+ * Unmatched requests retain F2, including publication custody after terminal.
  */
+export function selectWorkflowRunApprovalPresentation(params: Readonly<{
+    requests: readonly WorkflowRunPublicationRequest[];
+    waitingInvocations: readonly WorkflowRunInvocationIndexV1[];
+    progressByInvocationId?: ReadonlyMap<string, WorkflowProgressEnvelopeV1>;
+}>): Readonly<{
+    byInvocationId: ReadonlyMap<string, WorkflowRunPublicationRequest>;
+    unassigned: readonly WorkflowRunPublicationRequest[];
+}> {
+    const remaining = new Map(params.requests.map(request => [request.artifactId, request]));
+    const byInvocationId = new Map<string, WorkflowRunPublicationRequest>();
+    for (const invocation of params.waitingInvocations) {
+        if (invocation.lifecycle !== 'waiting_for_approval') continue;
+        const execution = params.progressByInvocationId?.get(invocation.id)?.execution;
+        if (execution?.kind !== 'action') continue;
+        const approval = ActionApprovalRequestCreatedResultSchema.safeParse(execution.output);
+        if (!approval.success) continue;
+        const request = remaining.get(approval.data.artifactId);
+        if (!request) continue;
+        byInvocationId.set(invocation.id, request);
+        remaining.delete(request.artifactId);
+    }
+    return { byInvocationId, unassigned: [...remaining.values()] };
+}
+
+/** The authorized Action owns exact-input Reattach eligibility; presentation consumes its answer. */
 export function canOfferWorkflowInvocationReattach(params: Readonly<{
     run: WorkflowRunSummaryV1;
     invocation: WorkflowRunInvocationIndexV1 | null;
@@ -119,6 +156,17 @@ export type WorkflowInvocationWorkspacePresentation = Readonly<{
     sourceInvocationRecordId: string | null;
 }>;
 
+/** The elevation owner's typed refusal when Machine administrator access is off (`MachineElevatedNotAppliedResultV1`). */
+const ADMIN_ACCESS_DISABLED_REASON_CODE = 'mode_none';
+/**
+ * Typed setup refusals that fail the same way when run again unchanged, by the Machine setting that changes the
+ * outcome. A native prerequisite this Machine can't support (`MachineElevationFailureV1`) needs a different setup.
+ */
+const FAILURE_REMEDY_BY_REASON_CODE: ReadonlyMap<string, WorkflowFailureRemedy> = new Map([
+    [ADMIN_ACCESS_DISABLED_REASON_CODE, 'configure_admin_access'],
+    ['native_check_unsupported', 'review_machine_setup'],
+]);
+
 export type WorkflowInvocationRecoveryPresentation = Readonly<{
     /** Opened owner evidence, without attributing a workspace/admission refusal to the Agent. */
     failureCause?: Readonly<{
@@ -127,13 +175,22 @@ export type WorkflowInvocationRecoveryPresentation = Readonly<{
         code: string;
         /** The message as its producer recorded it; step detail keeps it under Technical details. */
         message: string | null;
-        /** What the cause line and the recovery card say: a known transport code in words, else the message. */
+        /** The shared cause in words, else its retained message or recorded code. */
         headline: string | null;
         /** Source-owned sanitized issue, including the reported usage-limit resetAtMs. */
         runtimeIssue?: SessionRuntimeIssueV1 | null;
+        /** Producer-owned code-only diagnostics, retained for Technical details. */
+        diagnostics?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['failureCause'] | null;
         reset?: string | null;
         at: string | null;
     }> | Readonly<{ kind: 'cause_not_recorded' }> | null;
+    /**
+     * A failure only a Machine setting can fix: running again unchanged would fail the same way, so the way
+     * forward is that setting. Read from the typed refusal the step recorded, never from its words.
+     */
+    remedy?: WorkflowFailureRemedy | null;
+    /** A required manual repair the person completes before starting another attempt. */
+    repairGuidance?: string | null;
     /** Connectivity is separate from the recorded failure and exact recovery eligibility. */
     unavailableMachine?: Readonly<{ name: string; lastSeenAt: number | null }> | null;
     canInspectExecution: boolean;
@@ -156,6 +213,8 @@ export type WorkflowInvocationRecoveryPresentation = Readonly<{
     }>;
     /** The execution owner prepared a continuation this attempt can accept. */
     canContinuePrepared: boolean;
+    /** The retained provider quota still calls for waiting before another Agent attempt. */
+    usageLimitWait?: string | null;
     canRestoreWorkspace: boolean;
     /**
      * D4's second arm, and only its second arm.
@@ -190,9 +249,9 @@ export function formatWorkflowWorkspaceSourceLabel(
 /**
  * Fail-closed Run-detail recovery projection for one exact selected row.
  *
- * The exact Action response is the only availability decision. This projector
- * formats its answer with workspace/custody evidence but does not override it;
- * mutations still revalidate on submission.
+ * The exact Action response owns admission. This projector formats its answer
+ * with workspace/custody evidence and withholds quota-bound offers while the
+ * retained provider limit calls for waiting; mutations still authorize submission.
  */
 export function projectWorkflowInvocationRecovery(params: Readonly<{
     run: WorkflowRunSummaryV1;
@@ -203,6 +262,7 @@ export function projectWorkflowInvocationRecovery(params: Readonly<{
     invocationHistoryComplete?: boolean;
     recoveryAvailability?: WorkflowInvocationRecoveryAvailabilityV1 | null;
     machine?: Readonly<{ name: string; reachable: boolean; lastSeenAt?: number | null }>;
+    nowMs?: number;
 }>): WorkflowInvocationRecoveryPresentation {
     const workspaceUnavailable = params.progress?.reason?.code !== undefined
         && WORKSPACE_UNAVAILABLE_REASON_CODES.has(params.progress.reason.code);
@@ -246,27 +306,71 @@ export function projectWorkflowInvocationRecovery(params: Readonly<{
             && (candidate.lifecycle === 'pending' || candidate.lifecycle === 'waiting_for_capacity')
         )).length;
 
+    const failed = invocation?.lifecycle === 'failed' || invocation?.lifecycle === 'needs_attention'
+        || invocation?.lifecycle === 'outcome_uncertain';
+    const runtimeIssue = failed ? params.progress?.reason?.runtimeIssueV1 : undefined;
+    const usageLimit = runtimeIssue?.source === 'usage_limit' ? runtimeIssue.usageLimit : undefined;
+    // A failed attempt retains historical evidence. The Session owner already treats its reported
+    // elapsed reset as ready; no reset remains waiting until newer owner evidence arrives.
+    const usageLimitWaiting = usageLimit?.recoverability === 'wait'
+        && !hasSessionUsageLimitResetElapsed(usageLimit.resetAtMs, params.nowMs ?? Date.now());
     const preparedConversation = params.progress?.recovery?.conversation;
-    const canContinuePrepared = preparedConversation === 'same_conversation'
+    const canContinuePrepared = !usageLimitWaiting && (preparedConversation === 'same_conversation'
         ? params.recoveryAvailability?.continueSameConversation.kind === 'available'
         : preparedConversation === 'fresh_agent'
-            && params.recoveryAvailability?.continueFreshAgent.kind === 'available';
+            && params.recoveryAvailability?.continueFreshAgent.kind === 'available');
 
     const canRestoreWorkspace = params.recoveryAvailability?.restoreWorkspace.kind === 'available';
     const lastSeenAt = params.machine?.lastSeenAt;
     const unavailableMachine = params.machine?.reachable === false
         ? { name: params.machine.name, lastSeenAt: typeof lastSeenAt === 'number' && Number.isFinite(lastSeenAt) && lastSeenAt > 0
             ? lastSeenAt : null } : null;
-    const failed = invocation?.lifecycle === 'failed' || invocation?.lifecycle === 'needs_attention'
-        || invocation?.lifecycle === 'outcome_uncertain';
-    const issue = presentSessionRuntimeIssue(failed ? params.progress?.reason?.runtimeIssueV1 : undefined);
+    const issue = presentSessionRuntimeIssue(runtimeIssue);
     const reportedMessage = issue.message ?? params.progress?.reason?.message ?? null;
+    const preparationFailure = params.progress?.reason?.code === WORKFLOW_STEP_PREPARATION_FAILED
+        ? describeWorkflowOperationProblem(WORKFLOW_STEP_PREPARATION_FAILED).message : null;
+    const execution = params.progress?.execution;
+    const reason = params.progress?.reason;
+    // Contributed Actions own the remedy that accompanies their typed refusal.
+    const contributedRemedy = execution?.kind === 'action' && parseQualifiedPluginActionId(execution.actionId)
+        ? reason?.code === 'observedHeadMoved' ? t('workflows.recovery.pullRequestHeadChanged')
+            : reason?.message !== reason?.code ? reason?.message : undefined
+        : undefined;
+    // A contributed Action with its own message already provides the recovery guidance.
+    // Older launch failures may instead carry only a known startup code.
+    const startupRecovery = contributedRemedy === undefined
+        ? presentSessionStartupFailureRecovery([runtimeIssue?.code, reason?.failureCause?.errorCode, reason?.code, reason?.message])
+        : null;
+    const headline = failed && params.progress?.reason
+        ? preparationFailure ?? describeRecordedTransportFailure(params.progress.reason.code)
+            // A classified cause keeps the transport failure under its outer disposition (for example a reset Start).
+            ?? describeRecordedTransportFailure(params.progress.reason.failureCause?.errorCode ?? '')
+            ?? contributedRemedy
+            ?? startupRecovery?.cause
+            ?? issue.summary
+            ?? presentSessionStartupFailureCause(params.progress.reason.failureCause?.errorCode)
+            ?? presentSessionStartupFailureCause(params.progress.reason.code)
+            ?? (params.progress.blockKind === 'root' ? describeRunPublicationFailure(params.progress.reason.code) : null)
+            // The recorded code says the Machine didn't answer; its known name says which one, offline or back since.
+            ?? (params.machine !== undefined && isMachineUnreachableFailureCode(params.progress.reason.code)
+                ? t('workflows.recovery.machineUnreachable', { machine: params.machine.name }) : null)
+            ?? (resolveActionExecutionErrorMessage({ code: params.progress.reason.code }, '')
+                || presentActionFailureOutcome({
+                    error: reportedMessage ?? undefined,
+                    errorCode: params.progress.reason.failureCause?.errorCode ?? params.progress.reason.code,
+                    failureCause: params.progress.reason.failureCause,
+                    details: params.progress.reason.details,
+                }, 'workflowCheck').reason
+                || reportedMessage || params.progress.reason.code)
+        : null;
     const failureCause: WorkflowInvocationRecoveryPresentation['failureCause'] = failed && params.progress?.reason
         ? { kind: 'reported_failure', blockKind: params.progress.blockKind, code: params.progress.reason.code,
             message: reportedMessage,
-            headline: issue.message ?? describeRecordedTransportFailure(params.progress.reason.code) ?? reportedMessage,
+            // Unmapped codes remain technical facts; the page and pane already own generic outcomes.
+            headline: headline === params.progress.reason.code || headline === runtimeIssue?.code ? null : headline,
             reset: issue.reset,
             runtimeIssue: params.progress.reason.runtimeIssueV1 ?? null,
+            diagnostics: params.progress.reason.failureCause ?? null,
             at: params.progress.timing?.finishedAt ?? null }
         : invocation?.lifecycle === 'failed'
             ? { kind: 'cause_not_recorded' }
@@ -274,15 +378,19 @@ export function projectWorkflowInvocationRecovery(params: Readonly<{
 
     return {
         failureCause,
+        usageLimitWait: usageLimitWaiting ? t('workflows.recovery.usageLimitWait') : null,
+        remedy: failureCause?.kind === 'reported_failure'
+            ? FAILURE_REMEDY_BY_REASON_CODE.get(failureCause.code) ?? null : null,
+        repairGuidance: failureCause?.kind === 'reported_failure' ? startupRecovery?.repairGuidance ?? null : null,
         unavailableMachine,
         canInspectExecution: params.run.availability.inspectExecution
             && params.progress?.execution !== undefined,
         canReattach: canOfferWorkflowInvocationReattach(params),
         // Retry and the selected conversation must both be eligible. The
         // authoring composer consumes these same exact choices for replacement input.
-        canRetrySameConversation: retryable
+        canRetrySameConversation: retryable && !usageLimitWaiting
             && params.recoveryAvailability?.continueSameConversation.kind === 'available',
-        canRetryFreshAgent: retryable
+        canRetryFreshAgent: retryable && !usageLimitWaiting
             && params.recoveryAvailability?.continueFreshAgent.kind === 'available',
         canRetry: retryable && params.progress != null && params.progress.blockKind !== 'step',
         retryCausalInvocationIds,
@@ -304,8 +412,10 @@ export function projectWorkflowInvocationRecovery(params: Readonly<{
         // input may still be running — no acknowledgement starts replacement
         // work while `workflow_outcome_unresolved` stands.
         canStartReviewedNewRun: workspaceUnavailable && !canRestoreWorkspace && !waitingForStop,
-        canRunWithAnotherAgent: params.progress?.reason?.code === 'target_unavailable'
-            && params.progress.blockKind === 'step'
+        canRunWithAnotherAgent: (params.progress?.reason?.code === 'target_unavailable'
+            || readSessionAgentAvailabilityFailure(params.progress?.reason?.failureCause?.errorCode
+                ?? params.progress?.reason?.code) !== null)
+            && params.progress?.blockKind === 'step'
             && invocation?.lifecycle === 'failed'
             && params.run.workflowCustodyState === 'settled',
         preparedRecovery: params.progress?.recovery ?? null,
@@ -323,6 +433,7 @@ export function projectWorkflowInvocationRecovery(params: Readonly<{
  * reads what happened between the step and its Agent; the raw text stays in Technical details.
  */
 const RECORDED_TRANSPORT_FAILURE_KEYS = {
+    storage_unavailable: 'workflows.readState.storageTitle',
     ECONNABORTED: 'workflows.recovery.agentTimedOut',
     ETIMEDOUT: 'workflows.recovery.agentTimedOut',
     ECONNREFUSED: 'workflows.recovery.agentUnreachable',
@@ -331,7 +442,14 @@ const RECORDED_TRANSPORT_FAILURE_KEYS = {
     EHOSTUNREACH: 'workflows.recovery.agentUnreachable',
     ECONNRESET: 'workflows.recovery.agentConnectionLost',
     EPIPE: 'workflows.recovery.agentConnectionLost',
+    // The stored Session reply was altered by secret masking; the decode reason stays in Technical details.
+    [WORKFLOW_SESSION_REPLY_SECRET_MASKED_CODE]: 'workflows.recovery.replySecretMasked',
 } as const satisfies Readonly<Record<string, TranslationKeyNoParams>>;
+
+export function formatWorkflowPreExecutionFailure(cause: import('@happier-dev/protocol/actions/actionExecutionResult').ActionFailureCauseV1 | undefined): string | null {
+    if (cause?.errorCode !== 'target_unavailable') return null;
+    return describeWorkflowTargetUnavailableProblem('diagnostic' in cause ? cause.diagnostic : undefined).message;
+}
 
 function describeRecordedTransportFailure(code: string): string | null {
     const key = Object.hasOwn(RECORDED_TRANSPORT_FAILURE_KEYS, code)
@@ -339,17 +457,79 @@ function describeRecordedTransportFailure(code: string): string | null {
     return key === undefined ? null : t(key);
 }
 
+/**
+ * The Run's own Discussion publication (its answer posted back where it was asked) failed. Its producer
+ * records technical prose; the page says what happened to the answer, in the person's words.
+ */
+const RUN_PUBLICATION_FAILURE_KEYS = {
+    approval_rejected: 'workflows.recovery.publicationDeclined',
+    approval_canceled: 'workflows.recovery.publicationWithdrawn',
+    discussion_post_denied: 'workflows.recovery.publicationRefused',
+    workflow_discussion_publication_unavailable: 'workflows.recovery.publicationUnavailable',
+} as const satisfies Readonly<Record<string, TranslationKeyNoParams>>;
+
+function describeRunPublicationFailure(code: string): string | null {
+    const key = Object.hasOwn(RUN_PUBLICATION_FAILURE_KEYS, code)
+        ? RUN_PUBLICATION_FAILURE_KEYS[code as keyof typeof RUN_PUBLICATION_FAILURE_KEYS] : undefined;
+    return key === undefined ? null : t(key);
+}
+
 /** The page and its exact failure inspector consume one cause/recovery projection. */
+/** The actions a host connects to the recovery choices; a choice exists only where its action does. */
+export type WorkflowRecoveryChoiceHandlers = Readonly<Partial<Record<'onContinuePrepared' | 'onReattach' | 'onRetrySameConversation'
+    | 'onRetryFreshAgent' | 'onRetry' | 'onRetryWithReplacement' | 'onRestoreWorkspace' | 'onStartReviewedNewRun' | 'onRunWithAnotherAgent', unknown>>>;
+
+/** The choices this attempt really has: the recovery projection's answer, joined with the host's wiring. */
+export function resolveWorkflowRecoveryChoices(recovery: WorkflowInvocationRecoveryPresentation, handlers: WorkflowRecoveryChoiceHandlers) {
+    const prepared = recovery.canContinuePrepared && recovery.preparedRecovery !== null && handlers.onContinuePrepared !== undefined;
+    const reattach = recovery.canReattach && handlers.onReattach !== undefined;
+    const retrySame = recovery.canRetrySameConversation && handlers.onRetrySameConversation !== undefined;
+    const retryFresh = recovery.canRetryFreshAgent && handlers.onRetryFreshAgent !== undefined;
+    const retry = recovery.canRetry && handlers.onRetry !== undefined;
+    const replacement = (recovery.canRetrySameConversation || recovery.canRetryFreshAgent) && handlers.onRetryWithReplacement !== undefined;
+    const restore = recovery.workspaceUnavailable && recovery.canRestoreWorkspace && handlers.onRestoreWorkspace !== undefined;
+    const reviewed = recovery.workspaceUnavailable && recovery.canStartReviewedNewRun && handlers.onStartReviewedNewRun !== undefined;
+    const another = recovery.canRunWithAnotherAgent && handlers.onRunWithAnotherAgent !== undefined;
+    // One primary: the first offered choice, in the order the lab ranks them; the rest stay secondary.
+    const offered = ([
+        ['prepared', prepared], ['reattach', reattach], ['same', retrySame], ['fresh', retryFresh], ['retry', retry],
+        ['restore', restore], ['reviewed', reviewed], ['another', another],
+    ] as const).filter(([, isOffered]) => isOffered).map(([choice]) => choice);
+    const choiceOffered = offered.length > 0 || replacement;
+    const noChoices = !(choiceOffered || recovery.workspaceUnavailable || recovery.waitingForStop
+        || (recovery.remainingNotStartedSiblingCount ?? 0) > 0);
+    // With nothing to choose yet, the one line saying when choices appear: a usage limit's reset, else the Machine's
+    // return. The step's recovery card and the Run page (a phone, or no step open beside it) both read it.
+    const waitLine = !noChoices ? null : recovery.usageLimitWait ?? (recovery.unavailableMachine
+        ? t('workflows.recovery.choicesOnReconnect', { machine: recovery.unavailableMachine.name }) : null);
+    return { prepared, reattach, retrySame, retryFresh, retry, replacement, restore, reviewed, another, offered, choiceOffered,
+        noChoices, waitLine };
+}
+
 export type WorkflowRunFailurePresentation = Readonly<{
     invocationId: string;
+    invocationLifecycle: WorkflowRunInvocationIndexV1['lifecycle'];
     /** A structural Run failure does not turn a completed child into a failed step. */
     step: Readonly<{ name: string; ordinal: string | null }> | null;
     recovery: WorkflowInvocationRecoveryPresentation;
 }>;
 
 /**
- * Why a Run failed, as the one quiet line under its outcome: the failed step's ordinal (the number
- * its Map row carries), the recorded failure and any reported usage-limit reset.
+ * How a Run's outcome names its failed step: by the number its Map row carries, with the step's title kept for a
+ * line of its own, so a long or truncated title never runs into the sentence ("Step 1 didn't finish."). A step
+ * the Map does not number is named by its title, with no second line repeating it.
+ */
+export function describeWorkflowRunFailedStep(
+    step: WorkflowRunFailurePresentation['step'],
+): Readonly<{ reference: string; title: string | null }> | null {
+    if (step === null) return null;
+    return step.ordinal === null ? { reference: step.name, title: null }
+        : { reference: t('workflows.run.stepNumber', { ordinal: step.ordinal }), title: step.name };
+}
+
+/**
+ * Why a Run failed, as the one quiet line under its outcome: the recorded failure and any reported usage-limit
+ * reset. The outcome above it already names the step, so the line does not.
  * Current connectivity never supplies historical cause, even when its timestamp precedes failure.
  */
 export function formatWorkflowRunFailureCauseLine(
@@ -360,21 +540,22 @@ export function formatWorkflowRunFailureCauseLine(
         : cause?.kind === 'cause_not_recorded' ? t('workflows.recovery.causeNotRecorded') : null;
     if (headline === null || headline === undefined || headline === '') return null;
     const reset = cause?.kind === 'reported_failure' ? cause.reset ?? null : null;
-    const ordinal = failure.step?.ordinal ?? null;
-    return [ordinal === null ? null : t('workflows.run.stepNumber', { ordinal }), headline, reset]
-        .filter((part): part is string => part !== null && part !== '')
-        .join(' · ');
+    const causeLine = [headline, reset].filter((part): part is string => part !== null && part !== '').join(' · ');
+    return [causeLine, failure.recovery.repairGuidance].filter(Boolean).join(' ');
 }
 
-/** Prefer the known failed work to its aggregate frame; never blame a completed child. */
+/** Prefer known failed work; interrupted structural attention still explains and recovers the Run. */
 export function selectWorkflowRunFailureInvocation(params: Readonly<{
     invocations: readonly WorkflowRunInvocationIndexV1[];
     firstFailedInvocationId: string | null;
     structure: ReadonlyMap<string, WorkflowInvocationStructureEntry>;
+    runState?: WorkflowRunStateV1;
 }>): WorkflowRunInvocationIndexV1 | null {
     const first = params.invocations.find(row => row.id === params.firstFailedInvocationId && row.lifecycle === 'failed');
     // Empty or off-page discovery is not permission to substitute an unrelated loaded failure.
-    if (!first) return null;
+    if (!first) return params.runState === 'interrupted'
+        ? params.invocations.find(row => row.lifecycle === 'needs_attention' || row.lifecycle === 'outcome_uncertain') ?? null
+        : null;
     if (params.structure.get(first.id)?.isFrame !== true) return first;
     return params.invocations.find(row => row.lifecycle === 'failed' && params.structure.get(row.id)?.coverageKind === 'executable')
         ?? first;
@@ -389,13 +570,27 @@ export function projectWorkflowRunFailure(params: Parameters<typeof projectWorkf
         || (invocation.lifecycle !== 'failed' && invocation.lifecycle !== 'needs_attention'
             && invocation.lifecycle !== 'outcome_uncertain' && invocation.lifecycle !== 'waiting_for_review'
             && invocation.lifecycle !== 'waiting_for_approval')) return null;
-    const entry = params.structure.get(invocation.id);
-    const node = entry?.nodeId == null ? null : params.projection?.nodesById.get(entry.nodeId);
     return {
         invocationId: invocation.id,
-        step: !entry?.isFrame && node ? { name: node.label, ordinal: node.stepOrdinal ?? null } : null,
+        invocationLifecycle: invocation.lifecycle,
+        step: projectWorkflowRunFailedStep({ invocation, structure: params.structure, projection: params.projection }),
         recovery: projectWorkflowInvocationRecovery(params),
     };
+}
+
+/**
+ * The authored step a failure row belongs to, with the number its Map row carries. The Run's failure and, while that
+ * failure is still being looked up, the Run's headline both read it, so the headline names the step the Map marks.
+ * A structural Run failure does not turn a completed child into a failed step.
+ */
+export function projectWorkflowRunFailedStep(params: Readonly<{
+    invocation: WorkflowRunInvocationIndexV1;
+    structure: ReadonlyMap<string, WorkflowInvocationStructureEntry>;
+    projection: WorkflowFlowProjection | null;
+}>): WorkflowRunFailurePresentation['step'] {
+    const entry = params.structure.get(params.invocation.id);
+    const node = entry?.nodeId == null ? null : params.projection?.nodesById.get(entry.nodeId);
+    return !entry?.isFrame && node ? { name: node.label, ordinal: node.stepOrdinal ?? null } : null;
 }
 
 export function formatWorkflowRunStateLabel(state: WorkflowRunStateV1): string {
@@ -407,7 +602,9 @@ export function formatWorkflowRunStateLabel(state: WorkflowRunStateV1): string {
  * its absence never makes the Run unavailable.
  */
 export function formatWorkflowRunOriginLabel(origin: WorkflowRunSummaryV1['origin']): string {
-    if (origin.kind === 'automation') return t('workflows.run.origin.automation');
+    if (origin.kind === 'automation') {
+        return origin.cause ? formatAutomationRunCauseLabel(origin.cause) : t('workflows.run.origin.automation');
+    }
     return origin.originSessionId
         ? t('workflows.run.origin.fromSession')
         : t('workflows.run.origin.direct');
@@ -426,7 +623,32 @@ export function formatWorkflowRunOriginLabel(origin: WorkflowRunSummaryV1['origi
  * Wait-for-you step is waiting for *you*; every other hold is waiting for your
  * review (07 §6.1, §6.2).
  */
-export type WorkflowRunAttentionLead = Readonly<{ step: string; waitForYou: boolean }>;
+/** `waitsForApproval`: the step waits on a request the person decides (an invitation, an Action), not a result to review. */
+export type WorkflowRunAttentionLead = Readonly<{
+    step: string;
+    waitForYou: boolean;
+    waitsForApproval?: boolean;
+    /** Complete loaded result-review holds; absent while history is partial. */
+    reviewCount?: number;
+}>;
+
+function compareDecimalAttempts(left: string, right: string): number {
+    if (left.length !== right.length) return left.length - right.length;
+    return left < right ? -1 : left > right ? 1 : 0;
+}
+
+const definitionBlocksByIdCache = new WeakMap<WorkflowDefinitionV1, ReadonlyMap<string, WorkflowBlock>>();
+
+function indexWorkflowDefinitionBlocks(definition: WorkflowDefinitionV1): ReadonlyMap<string, WorkflowBlock> {
+    let cached = definitionBlocksByIdCache.get(definition);
+    if (cached) return cached;
+    const byId = new Map<string, WorkflowBlock>();
+    for (const block of walkWorkflowBlocks(definition.blocks)) {
+        byId.set(block.id, block);
+    }
+    definitionBlocksByIdCache.set(definition, byId);
+    return byId;
+}
 
 /** The quiet second outcome line, derived from frozen structure and exact live rows. */
 export function formatWorkflowRunConsequenceSentence(params: Readonly<{
@@ -446,7 +668,7 @@ export function formatWorkflowRunConsequenceSentence(params: Readonly<{
     for (const row of params.invocations) {
         const slot = `${row.parentRecordId}:${row.memberOrdinal}`;
         const prior = currentBySlot.get(slot);
-        if (!prior || BigInt(row.attempt) > BigInt(prior.attempt)) currentBySlot.set(slot, row);
+        if (!prior || compareDecimalAttempts(row.attempt, prior.attempt) > 0) currentBySlot.set(slot, row);
     }
     const rows = [...currentBySlot.values()].filter(row => row.lifecycle !== 'superseded');
     const children = new Map<string, WorkflowRunInvocationIndexV1[]>();
@@ -462,20 +684,23 @@ export function formatWorkflowRunConsequenceSentence(params: Readonly<{
         let definition: WorkflowDefinitionV1 | undefined = params.definition;
         for (const coordinate of entry.occurrence) {
             if (coordinate.kind !== 'workflow' || !definition) continue;
-            const call = findWorkflowBlock({ ...definition, name: '' }, coordinate.blockId);
+            const call = indexWorkflowDefinitionBlocks(definition).get(coordinate.blockId);
             definition = call?.kind === 'workflow' ? params.frozenChildren?.[call.workflowRef] : undefined;
         }
         if (!definition) continue;
-        const draft = { ...definition, name: '' };
-        const block = findWorkflowBlock(draft, entry.blockId);
+        const block = indexWorkflowDefinitionBlocks(definition).get(entry.blockId);
         if (block?.kind !== 'parallel') continue;
         const branchFrames = children.get(row.id) ?? [];
+        const branchFrameByOrdinal = new Map<string, WorkflowRunInvocationIndexV1>();
+        for (const candidate of branchFrames) {
+            if (candidate.memberOrdinal !== null) branchFrameByOrdinal.set(candidate.memberOrdinal, candidate);
+        }
         const runningLanes: string[] = [];
         let intervention = false;
         let failure = false;
         let unresolved = false;
         for (const [ordinal, branch] of block.branches.entries()) {
-            const frame = branchFrames.find(candidate => candidate.memberOrdinal === String(ordinal));
+            const frame = branchFrameByOrdinal.get(String(ordinal));
             if (!frame) continue;
             const descendants = [frame];
             let live = false;
@@ -495,6 +720,7 @@ export function formatWorkflowRunConsequenceSentence(params: Readonly<{
         // stop requests also do not support a promise about what will run next.
         if (!runningLanes.length || (!intervention && !failure) || unresolved
             || (failure && block.failurePolicy === 'fail_stop')) continue;
+        const draft = { ...definition, name: '' };
         const listRef = findWorkflowBlockListRef(draft, block.id);
         const siblings = listRef ? getWorkflowBlockList(draft, listRef) : null;
         const next = siblings?.[siblings.findIndex(candidate => candidate.id === block.id) + 1];
@@ -509,32 +735,94 @@ export function formatWorkflowRunConsequenceSentence(params: Readonly<{
     return null;
 }
 
+/** What a finished Machine setup installed: the summary line, and each package it names. */
+export type WorkflowSetupOutcome = Readonly<{ label: string; packages: readonly string[] }>;
+
+/**
+ * Names what finished Setup steps installed ("Installed sl on NLDW3", "Installed 3 packages"), from the
+ * Setup input the Run froze when it started; the step's own result carries only its operation. The frozen
+ * leaf's reader (the same one that titles the Run) says nothing unless every change is a package install,
+ * so anything else keeps the Run's ordinary wording.
+ */
+export function describeWorkflowSetupOutcome(params: Readonly<{
+    blocks: readonly WorkflowBlock[];
+    machine: Readonly<{ id: string; name: string }> | null;
+}>): WorkflowSetupOutcome | null {
+    if (params.blocks.length === 0) return null;
+    const packages: string[] = [];
+    let onMachine = params.machine !== null;
+    for (const block of params.blocks) {
+        const installed = readWorkflowSetupInstallPackagesV1(block)?.installs;
+        if (installed === undefined) return null;
+        for (const name of installed) if (!packages.includes(name)) packages.push(name);
+        const machineId = block.kind === 'action' && block.input.machineId?.kind === 'literal' ? block.input.machineId.value : null;
+        if (machineId !== params.machine?.id) onMachine = false;
+    }
+    // Nothing was missing, so nothing was installed: the Run keeps its ordinary wording.
+    if (packages.length === 0) return null;
+    const machine = onMachine ? params.machine?.name : undefined;
+    return {
+        label: packages.length === 1
+            ? t('workflows.run.setupInstalledOne', { name: packages[0]!, machine })
+            : t('workflows.run.setupInstalledMany', { count: packages.length, machine }),
+        packages,
+    };
+}
+
 export function formatWorkflowRunOutcomeSentence(params: Readonly<{
     run: WorkflowRunSummaryV1;
     coverage: WorkflowRunCoverage;
     historyComplete?: boolean;
     attention?: WorkflowRunAttentionLead | null;
+    /** A loaded running leaf, including its exact occurrence when repeated. */
+    runningStep?: string | null;
     cancelRequested?: boolean;
     /** Exact failed occurrence, named from the frozen definition rather than selection. */
-    failure?: Readonly<{ step: string }> | null;
+    failure?: Readonly<{ step: string; lifecycle?: WorkflowRunInvocationIndexV1['lifecycle'] }> | null;
     /**
      * The exact Machine observation qualifies pending Stop custody only.
      * Contact and recovery details never replace the persisted Run outcome.
      */
     machine?: Readonly<{ name: string; reachable: boolean; status?: WorkStatusPresentation }>;
+    /** What the Run's Setup steps installed, when the Run is a Machine setup. */
+    setup?: WorkflowSetupOutcome | null;
 }>): string {
     const { run, coverage } = params;
+    if (run.state === 'cancelled' && run.errorCode === WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1) {
+        return t('workflows.run.stoppedByMachineOwner');
+    }
     if (isWorkflowRunStopPending({ ...run, cancelRequested: params.cancelRequested })) {
         return describeWorkflowRunState(run.state, { workflowCustodyState: run.workflowCustodyState,
             cancelRequested: params.cancelRequested, machineReachable: params.machine?.reachable,
             machineName: params.machine?.name }).label;
     }
+    // "Completed work is kept" only when a step finished: complete history with nothing finished says so instead.
+    const nothingFinished = params.historyComplete !== false && coverage.coverage === 'complete'
+        && coverage.observedLeafCounts.completed === 0;
     // The accepted Run and its opened result own outcomes. A live Machine
     // observation owns contact/recovery, never a replacement outcome sentence.
     if (run.state === 'failed') {
+        if (nothingFinished) {
+            return params.failure ? t('workflows.run.failedStepOnlySentence', { step: params.failure.step })
+                : t('workflows.run.nothingFinishedSentence');
+        }
         return params.failure
             ? t('workflows.run.failedStepSentence', { step: params.failure.step })
             : t('workflows.run.failedSentence');
+    }
+    // An interrupted Run says what stopped and that finished work is kept (07 §6.1), never the bare word.
+    if (run.state === 'interrupted') {
+        if (params.failure?.lifecycle === 'failed') {
+            return nothingFinished ? t('workflows.run.failedStepOnlySentence', { step: params.failure.step })
+                : t('workflows.run.failedStepSentence', { step: params.failure.step });
+        }
+        if (nothingFinished) {
+            return params.failure ? t('workflows.run.interruptedStepOnlySentence', { step: params.failure.step })
+                : t('workflows.run.nothingFinishedSentence');
+        }
+        return params.failure
+            ? t('workflows.run.interruptedStepSentence', { step: params.failure.step })
+            : t('workflows.run.interruptedSentence');
     }
     if (run.state === 'succeeded') {
         // A loaded page is not necessarily complete history. Until the cursor is
@@ -546,34 +834,61 @@ export function formatWorkflowRunOutcomeSentence(params: Readonly<{
         if (coverage.knownFailure) return t('workflows.runState.completed_with_failures');
         // Runtime rows count occurrences (including repeated steps). The root's
         // authored progress is the same projection read by the Run row and map.
+        // Retained counters can include untaken stages; omitted skipped is unknown.
         const progress = run.stepProgress;
+        // A settled Run's skipped steps are the paths it did not need (the map folds them under "Not taken"), so
+        // the outcome counts what finished and says the rest were not needed, never "13 finished; 44 skipped".
         return progress
-            ? progress.completed === progress.total
-                ? t('workflows.run.completedCount', { count: progress.total })
-                : t('workflows.list.stepsProgress', progress)
+            ? progress.skipped !== undefined && progress.skipped > 0
+                ? t('workflows.run.completedRestNotNeeded', { completed: progress.completed })
+                : progress.skipped === 0 && progress.completed === progress.total
+                    ? params.setup ? t('workflows.run.setupInstalledSentence', { summary: params.setup.label })
+                        : t('workflows.run.completedCount', { count: progress.total })
+                    : formatWorkflowRunStateLabel(run.state)
             : formatWorkflowRunStateLabel(run.state);
     }
-    // A parked Run whose held step is not known yet says only that it waits; the word already says it.
+    // Without the held step, name neither an occurrence nor a kind of decision.
     if (!params.attention && (run.state === 'waiting_for_review'
         || run.attentionRequired === true && (run.state === 'queued' || run.state === 'claimed'))) {
-        return t('workflows.review.waitTitle');
+        return t('workflows.run.waitingSentence');
     }
     if (params.attention && (run.state === 'queued' || run.state === 'claimed' || run.state === 'running' || run.state === 'waiting_for_review')) {
+        if (params.attention.waitsForApproval === true) {
+            return t('workflows.run.attentionApprovalSentence', { step: params.attention.step });
+        }
+        if (run.state === 'waiting_for_review' && !params.attention.waitForYou) {
+            const sentence = t('workflows.run.parkedReviewSentence');
+            return params.attention.reviewCount === undefined ? sentence
+                : `${sentence} ${t('workflows.run.parkedReviewCount', { count: params.attention.reviewCount })}`;
+        }
         if (params.attention.waitForYou && params.attention.step === t('workflows.page.blocks.waitTitle')) {
             return t('workflows.review.waitBody');
-        }
-        // A parked Run leads with the word that already says it waits; the sentence then only names the step.
-        if (run.state === 'waiting_for_review' || run.state === 'queued' || run.state === 'claimed') {
-            return t('workflows.run.attentionParkedSentence', { step: params.attention.step });
         }
         return params.attention.waitForYou
             ? t('workflows.run.attentionWaitSentence', { step: params.attention.step })
             : t('workflows.run.attentionReviewSentence', { step: params.attention.step });
     }
+    // With no known step the status word says it all: the line reads "Running" alone (owner R2, 2026-11-15).
+    if (run.state === 'running') return params.runningStep
+        ? t('workflows.run.runningStepSentence', { step: params.runningStep })
+        : formatWorkflowRunStateLabel('running');
     // A stopped Run says how far it got, from the server's authored progress the Run row also reads
     // (DESIGN-15 R9); unlike a success count it does not depend on the loaded history pages.
     if (run.state === 'cancelled' && run.stepProgress) {
-        return t('workflows.run.stoppedCount', run.stepProgress);
+        // A stopped Run whose steps failed says that, from the same coverage the step rows read, rather than only how
+        // few finished beside a step marked Failed (FIN-DESIGN-ACCEPT-9 X4). A partly loaded history cannot count them.
+        if (params.historyComplete !== false && coverage.coverage === 'complete' && coverage.observedLeafCounts.failed > 0) {
+            return t('workflows.run.stoppedFailedCount', { count: coverage.observedLeafCounts.failed });
+        }
+        // A loop stopped part-way still says which of its items finished, so an answer that arrived
+        // never reads as "nothing finished".
+        const loop = run.stepProgress.currentLoop;
+        return loop && loop.completed > 0
+            ? t('workflows.run.stoppedCountWithItems', {
+                completed: run.stepProgress.completed, total: run.stepProgress.total,
+                itemsCompleted: loop.completed, itemsTotal: loop.total,
+            })
+            : t('workflows.run.stoppedCount', run.stepProgress);
     }
     if (run.state === 'pause_requested') return t('workflows.run.pausePending');
     if (run.state === 'paused') return t('workflows.run.paused');
@@ -614,14 +929,29 @@ export function describeWorkflowInvocationCause(params: Readonly<{
  * The label shown on the Run's status pill: the terminal composition when the
  * children warrant it, otherwise the canonical state label.
  */
+/** Whether a Run's outcome is its hold, rather than something of its own such as stopping. */
+export function workflowRunOutcomeIsAttention(params: Readonly<{
+    state: WorkflowRunStateV1;
+    cancelRequested?: boolean;
+    workflowCustodyState?: WorkflowRunSummaryV1['workflowCustodyState'];
+    inAttentionWindow?: boolean;
+}>): boolean {
+    if (isWorkflowRunStopPending(params)) return false;
+    return params.state === 'waiting_for_review'
+        || ((params.state === 'queued' || params.state === 'claimed') && params.inAttentionWindow === true);
+}
+
 export function formatWorkflowRunOutcomeLabel(params: Readonly<{
     state: WorkflowRunStateV1;
+    startWaitReason?: WorkflowRunSummaryV1['startWaitReason'];
     coverage: WorkflowRunCoverage;
     historyComplete?: boolean;
     cancelRequested?: boolean;
     workflowCustodyState?: WorkflowRunSummaryV1['workflowCustodyState'];
     machineReachable?: boolean;
     machineName?: string | null;
+    machineNamePending?: boolean;
+    machineStatus?: WorkStatusPresentation | null;
     /** Membership in the canonical attention window, independent of its step kinds. */
     inAttentionWindow?: boolean;
     /**
@@ -634,8 +964,7 @@ export function formatWorkflowRunOutcomeLabel(params: Readonly<{
     if (params.state === 'succeeded' && params.coverage.knownFailure) {
         return t('workflows.runState.completed_with_failures');
     }
-    if (params.state === 'waiting_for_review'
-        || ((params.state === 'queued' || params.state === 'claimed') && params.inAttentionWindow === true)) {
+    if (workflowRunOutcomeIsAttention(params)) {
         return describeWorkflowRunState(params.state, {
             // Until the held items are known, the Run only waits; "your review" would name a kind of hold
             // nothing has read yet (DESIGN-16 D10).
@@ -645,8 +974,13 @@ export function formatWorkflowRunOutcomeLabel(params: Readonly<{
             inAttentionWindow: params.inAttentionWindow,
         }).label;
     }
-    return formatWorkflowRunStateLabel(params.state === 'claimed' && params.coverage.observedLeafCounts.completed > 0
-        ? 'running' : params.state);
+    const state = params.state === 'claimed' && params.coverage.observedLeafCounts.completed > 0 ? 'running' : params.state;
+    const startWaitReason = params.state === 'running' ? params.startWaitReason : undefined;
+    return describeWorkflowRunState({ state, startWaitReason }, {
+        machineStatus: params.machineStatus, machineName: params.machineName,
+        machineNamePending: params.machineNamePending,
+        ...(params.state === 'queued' ? { machineReachable: params.machineReachable } : {}),
+    }).label;
 }
 
 /**

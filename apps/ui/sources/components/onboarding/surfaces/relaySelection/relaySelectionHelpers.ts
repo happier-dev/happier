@@ -46,7 +46,7 @@ type CanonicalCloudRelayProfile = Readonly<{ serverId: string | null; serverUrl:
 
 export function resolveCanonicalCloudRelayProfile(): CanonicalCloudRelayProfile | null {
     const setupPolicy = resolveSetupSurfacePolicy();
-    if (!setupPolicy.relay.allowHappierCloud) return null;
+    if (!setupPolicy.relay.allowHappierCloud || !HAPPIER_CLOUD_SERVER_URL) return null;
     const serverUrl = normalizeServerUrl(HAPPIER_CLOUD_SERVER_URL) ?? HAPPIER_CLOUD_SERVER_URL;
     const existing = listServerProfiles().find((profile) => {
         const profileUrl = profile?.serverUrl ? normalizeServerUrl(profile.serverUrl) : '';
@@ -66,7 +66,12 @@ export async function ensureCanonicalCloudRelayProfile(): Promise<Readonly<{ ser
     return { serverId: profile.id, serverUrl };
 }
 
-export function buildDefaultRelaySelection(): WizardRelaySelection {
+/**
+ * The wizard's default Home selection. The Home already in use is preselected for the welcome's
+ * sign-in; "Where should your Home live?" passes `preselectCurrentHome: false` because that Home is
+ * not one of its places (plan 03 U6), so Cloud (or the existing-Home address) is preselected there.
+ */
+export function buildDefaultRelaySelection(options: Readonly<{ preselectCurrentHome?: boolean }> = {}): WizardRelaySelection {
     const snapshot = getActiveServerSnapshot();
     const serverUrlRaw = snapshot.serverUrl ? String(snapshot.serverUrl).trim() : '';
     const serverUrl = serverUrlRaw ? (normalizeServerUrl(serverUrlRaw) ?? serverUrlRaw) : '';
@@ -101,7 +106,7 @@ export function buildDefaultRelaySelection(): WizardRelaySelection {
         };
     }
 
-    if (serverUrl) {
+    if (serverUrl && options.preselectCurrentHome !== false) {
         const matchingProfile = savedProfiles.find((profile) => isSameServerUrl(profile.serverUrl, serverUrl));
         if (matchingProfile) {
             return {
@@ -113,7 +118,7 @@ export function buildDefaultRelaySelection(): WizardRelaySelection {
         }
     }
 
-    if (serverUrl) {
+    if (serverUrl && options.preselectCurrentHome !== false) {
         const matchesCloud = canonicalCloudUrl ? isSameServerUrl(serverUrl, canonicalCloudUrl) : false;
         return {
             choiceId: matchesCloud ? 'cloud' : 'customUrl',
@@ -131,23 +136,6 @@ export function buildDefaultRelaySelection(): WizardRelaySelection {
         relayProfileId: null,
         locked: false,
     };
-}
-
-export function resolveRelayProfileIdForServerUrl(params: Readonly<{
-    serverUrl: string | null;
-    canonicalCloudUrl: string;
-}>): string | null {
-    const raw = typeof params.serverUrl === 'string' ? params.serverUrl.trim() : '';
-    const normalized = raw ? (normalizeServerUrl(raw) ?? raw) : '';
-    if (!normalized) return null;
-    if (params.canonicalCloudUrl && isSameServerUrl(normalized, params.canonicalCloudUrl)) return null;
-
-    const match = listServerProfiles().find((profile) => {
-        const profileUrl = profile?.serverUrl ? normalizeServerUrl(profile.serverUrl) : '';
-        return Boolean(profileUrl) && isSameServerUrl(profileUrl, normalized);
-    });
-
-    return match?.id ?? 'active';
 }
 
 export function resolveRelaySwitchUrl(params: Readonly<{

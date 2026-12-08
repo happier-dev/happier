@@ -1,8 +1,9 @@
-import { containsProviderRegisteredSensitiveValue } from '@happier-dev/protocol/providers/sensitive-value-redaction';
 import { deriveVoiceCredentialBindingIdentityV1, resolveVoiceCredentialOperationAuthorization } from '@happier-dev/protocol/plugins/contributions/voice';
-import { materializeRecipientOperationRequestV1FromOperation, resolveRequiredRecipientContractApprovalDigestV1 } from '@happier-dev/protocol/plugins/recipientContractV1';
+import { materializeRecipientOperationRequestV1FromOperation } from '@happier-dev/protocol/plugins/recipientContractV1';
 import type { RecipientOperationV1, VoiceCredentialAccessPhase, VoiceCredentialBindingIdentityV1, VoiceCredentialOperationAuthorization, VoiceCredentialOperationSelectedSource, VoiceProviderContribution } from '@happier-dev/protocol';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
+import { CredentialRequestRedirectError } from '@happier-dev/cli-common/homeTarget';
+import { acceptsRecipientOperationResponseContentType, hasExactPluginHttpCredentialScope, projectRecipientOperationResponseBody } from '@happier-dev/cli-common/plugins/http';
 import type {
     PluginContributionRef } from '@happier-dev/plugin-sdk';
 import type {
@@ -16,7 +17,6 @@ import type { ConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServ
 import type {
     StablePluginHttpCredentialBindingHost,
 } from './service';
-import { createVoiceProviderRecipientContract } from '@/plugins/voiceProviderRecipientContract';
 
 type VoiceProviderDeclaration = Readonly<{
     pluginId: string;
@@ -124,6 +124,10 @@ function retired(): PluginError {
 
 function assertCurrent(authority: VoiceAccountOperationAuthority): void {
     if (!authority.isCurrent()) throw retired();
+    assertActive(authority);
+}
+
+function assertActive(authority: VoiceAccountOperationAuthority): void {
     if (authority.isCancelled()) throw cancelled();
     if (!authority.isCredentialCurrent()) throw credentialUnavailable();
 }
@@ -184,24 +188,6 @@ function selectedOperationSource(
     });
 }
 
-function hasExactNetworkScope(input: Readonly<{
-    serviceBinding: Parameters<StablePluginHttpCredentialBindingHost['request']>[0]['serviceBinding'];
-    url: string;
-    method: string;
-}>): boolean {
-    let origin: string;
-    try {
-        origin = new URL(input.url).origin;
-    } catch {
-        return false;
-    }
-    return input.serviceBinding.availability.http === 'available'
-        && (input.serviceBinding.networkScopes ?? []).some((scope) => (
-            scope.origins.includes(origin)
-            && (scope.methods === undefined || scope.methods.includes(input.method as never))
-        ));
-}
-
 function hasHeader(
     headers: Readonly<Record<string, string>> | undefined,
     name: string,
@@ -226,14 +212,6 @@ function hasExactBody(actual: Uint8Array | undefined, expected: Uint8Array | nul
     return expected.every((byte, index) => actual[index] === byte);
 }
 
-function hasExactDeclaredOrigin(url: string, declaredOrigin: string): boolean {
-    try {
-        return new URL(url).origin === declaredOrigin;
-    } catch {
-        return false;
-    }
-}
-
 function normalizedContentType(headers: Readonly<Record<string, string>>): string | null {
     const value = Object.entries(headers).find(([name]) => name.toLowerCase() === 'content-type')?.[1];
     return typeof value === 'string' ? value.split(';', 1)[0]!.trim().toLowerCase() : null;
@@ -256,7 +234,7 @@ type VoiceAccountResponseDiagnosticRecorder = (
 
 function responseContractDiagnostic(input: Readonly<{
     operationPurpose: string;
-    declaredContentTypes: readonly string[];
+    responseContract: RecipientOperationV1['response'];
     expectedFinalUrl: string;
     response: VoiceAccountOperationResponse;
     bodyPolicyAccepted: boolean | null;
@@ -264,7 +242,7 @@ function responseContractDiagnostic(input: Readonly<{
     const contentType = normalizedContentType(input.response.headers);
     const contentTypeClassification = contentType === null
         ? 'missing'
-        : input.declaredContentTypes.includes(contentType)
+        : input.responseContract.contentTypes.includes(contentType)
             ? 'declared'
             : 'undeclared';
     const finalUrlMatches = input.response.finalUrl === input.expectedFinalUrl;
@@ -277,7 +255,7 @@ function responseContractDiagnostic(input: Readonly<{
         responseContractMatches: input.response.status >= 200
             && input.response.status < 300
             && finalUrlMatches
-            && contentTypeClassification === 'declared',
+            && acceptsRecipientOperationResponseContentType(input.responseContract, contentType),
         bodyPolicyAccepted: input.bodyPolicyAccepted,
     });
 }
@@ -294,32 +272,13 @@ function recordResponseDiagnosticBestEffort(
     }
 }
 
-function projectJsonResponseMaterial(
-    body: Uint8Array,
-    maxBytes: number,
-    sourceCredentials: readonly string[],
-): Uint8Array | null {
-    if (body.byteLength > maxBytes) return null;
-    try {
-        const text = new TextDecoder('utf-8', { fatal: true }).decode(body);
-        const parsed: unknown = JSON.parse(text);
-        const projectedText = JSON.stringify(parsed);
-        if (
-            projectedText === undefined
-            || containsProviderRegisteredSensitiveValue(projectedText, sourceCredentials)
-        ) return null;
-        const projected = new TextEncoder().encode(projectedText);
-        return projected.byteLength <= maxBytes ? projected : null;
-    } catch {
-        return null;
-    }
-}
-
-function sanitizeFailure(error: unknown, authority: VoiceAccountOperationAuthority): PluginError {
+function sanitizeFailure(error: unknown, authority: VoiceAccountOperationAuthority): PluginError | CredentialRequestRedirectError {
     if (!authority.isCurrent()) return retired();
     if (authority.isCancelled()) return cancelled();
     if (!authority.isCredentialCurrent()) return credentialUnavailable();
+    if (error instanceof CredentialRequestRedirectError) return error;
     const code = error instanceof Error ? (error as Error & { code?: unknown }).code : null;
+    if (isPluginError(error) && error.code === 'plugin_voice_credential_access_unavailable') return error;
     if (code === 'credential_unavailable'
         || code === 'plugin_voice_credential_unavailable'
         || code === 'plugin_host_access_resource_not_selected'
@@ -339,12 +298,7 @@ type AuthorizedVoiceAccountOperation = Readonly<{
     credentialIdentity: VoiceCredentialBindingIdentityV1;
     selectedSource: ReturnType<typeof selectedOperationSource>;
     credentialAuthorization: VoiceCredentialOperationAuthorization;
-    /**
-     * The stored approval this call must still match, or `null` when the
-     * recipient carries no re-approval fence (a first-party bundled
-     * publisher — see the protocol owner).
-     */
-    requiredRecipientApprovalDigest: string | null;
+    phase: VoiceCredentialAccessPhase;
 }>;
 
 /**
@@ -352,7 +306,7 @@ type AuthorizedVoiceAccountOperation = Readonly<{
  *
  * It resolves the exact declaration, the declared operation, the phase that
  * contribution kind may use it in, the declared origin, the persisted
- * selection identity and the approved recipient contract digest. Both the
+ * selection identity. Both the
  * plugin-fetch seam and the daemon speech seam consume this decision; neither
  * re-derives any part of it.
  */
@@ -381,11 +335,8 @@ function authorizeVoiceAccountOperation(input: Readonly<{
     } catch {
         throw unauthorized();
     }
-    if (!hasExactDeclaredOrigin(materialized.url, operation.request.origin)) throw unauthorized();
-    const recipientContract = createVoiceProviderRecipientContract(declaration);
-    if (!recipientContract) throw unauthorized();
-    const requiredRecipientApprovalDigest =
-        resolveRequiredRecipientContractApprovalDigestV1(recipientContract);
+    if (!hasExactPluginHttpCredentialScope({ url: materialized.url, method: materialized.method,
+        issued: operation.request })) throw unauthorized();
     // The persisted selection identity (contribution, slot and purpose)
     // is projected from manifest truth so the credential resolver can
     // consult the Account-owned source selection for this exact target.
@@ -418,7 +369,7 @@ function authorizeVoiceAccountOperation(input: Readonly<{
         credentialIdentity,
         selectedSource,
         credentialAuthorization,
-        requiredRecipientApprovalDigest,
+        phase: input.phase,
     });
 }
 
@@ -434,6 +385,7 @@ async function executeVoiceAccountOperation(input: Readonly<{
     credentialResolver: VoiceCredentialResolver;
     connectedAccounts?: Pick<ConnectedAccountPurposeBindingOwner, 'materialize'>;
     signal: AbortSignal;
+    realm?: 'web' | 'ios' | 'android' | 'daemon';
     execute: VoiceAccountOperationExecute;
     recordResponseDiagnostic?: (diagnostic: VoiceAccountOperationResponseDiagnostic) => void;
 }>): Promise<VoiceAccountOperationResponse> {
@@ -443,7 +395,6 @@ async function executeVoiceAccountOperation(input: Readonly<{
         credentialIdentity,
         selectedSource,
         credentialAuthorization,
-        requiredRecipientApprovalDigest,
     } = input.authorized;
     try {
         const executeWithCredentialHeaders = async (
@@ -451,17 +402,16 @@ async function executeVoiceAccountOperation(input: Readonly<{
             sourceCredentials: readonly string[],
         ): Promise<VoiceAccountOperationResponse> => {
                 assertCurrent(input.authority);
-                if (!hasExactDeclaredOrigin(materialized.url, operation.request.origin)) {
-                    throw unauthorized();
-                }
                 const response = await input.execute(Object.freeze({
                     headers,
                     secretHeaderNames: Object.freeze(Object.keys(headers)),
                 }));
-                assertCurrent(input.authority);
+                // Finite admitted HTTP completes; Account lifetime is enforced
+                // by the credential resolver or the host publishing its result.
+                if (input.authority.isCancelled()) throw cancelled();
                 const responseDiagnostic = responseContractDiagnostic({
                     operationPurpose: operation.purpose,
-                    declaredContentTypes: operation.response.contentTypes,
+                    responseContract: operation.response,
                     expectedFinalUrl: materialized.url,
                     response,
                     bodyPolicyAccepted: null,
@@ -476,9 +426,9 @@ async function executeVoiceAccountOperation(input: Readonly<{
                         message: 'The Voice account operation failed',
                     });
                 }
-                const projectedBody = projectJsonResponseMaterial(
+                const projectedBody = projectRecipientOperationResponseBody(
+                    operation.response,
                     response.body,
-                    operation.response.maxBytes,
                     sourceCredentials,
                 );
                 if (!projectedBody) {
@@ -500,9 +450,9 @@ async function executeVoiceAccountOperation(input: Readonly<{
                     });
                 }
                 return Object.freeze({
-                    status: 200,
+                    status: operation.response.maxBytes === 0 ? response.status : 200,
                     finalUrl: materialized.url,
-                    headers: Object.freeze({
+                    headers: Object.freeze<Record<string, string>>(operation.response.maxBytes === 0 ? {} : {
                         'content-type': 'application/json',
                     }),
                     body: projectedBody,
@@ -512,9 +462,13 @@ async function executeVoiceAccountOperation(input: Readonly<{
             if (selectedSource.selection.kind !== 'savedSecret') throw unauthorized();
             return await input.credentialResolver.withSecret({
                 identity: credentialIdentity,
-                ...(requiredRecipientApprovalDigest
-                    ? { recipientContractDigest: requiredRecipientApprovalDigest }
-                    : {}),
+                operationPurpose: operation.purpose,
+                admission: { contribution: input.authorized.declaration.definition,
+                    // CLI-hosted speech executes in the daemon. Client RPCs
+                    // supply their admitted platform explicitly.
+                    operation, phase: input.authorized.phase,
+                    realm: input.realm ?? (input.authorized.declaration.definition.kind === 'speech' ? 'daemon' : undefined),
+                    signal: input.signal },
                 use: async (sourceCredential) => {
                     const credentialValue = operation.request.credential.format === 'bearer'
                         ? `Bearer ${sourceCredential}`
@@ -569,6 +523,7 @@ async function executeVoiceAccountOperation(input: Readonly<{
             || error.code === 'plugin_fetch_voice_client_auth_artifact_invalid'
             || error.code === 'plugin_fetch_voice_catalog_artifact_invalid'
             || error.code === 'plugin_fetch_voice_account_operation_failed'
+            || error.code === 'plugin_fetch_redirect_refused'
         )) {
             throw error;
         }
@@ -584,6 +539,7 @@ export function createVoiceAccountPluginHttpCredentialBindingHost(params: Readon
      * have no truthful phase and therefore fail closed below.
      */
     phase?: Exclude<VoiceCredentialAccessPhase, 'speech'>;
+    realm?: 'web' | 'ios' | 'android' | 'daemon';
     recordResponseDiagnostic?: VoiceAccountResponseDiagnosticRecorder;
 }>): StablePluginHttpCredentialBindingHost {
     return Object.freeze({
@@ -618,16 +574,11 @@ export function createVoiceAccountPluginHttpCredentialBindingHost(params: Readon
             if (
                 input.seed.surface !== 'ui'
                 || materialized.url !== input.request.url
-                || materialized.method !== method
+                || !hasExactPluginHttpCredentialScope({ url: input.request.url, method, issued: operation.request })
                 || materialized.redirect !== input.request.redirect
                 || !hasExactHeaders(input.request.headers, materialized.headers)
                 || !hasExactBody(input.request.body, materialized.body)
                 || hasHeader(input.request.headers, operation.request.credential.name)
-                || !hasExactNetworkScope({
-                    serviceBinding: input.serviceBinding,
-                    url: materialized.url,
-                    method: materialized.method,
-                })
             ) {
                 throw unauthorized();
             }
@@ -636,6 +587,7 @@ export function createVoiceAccountPluginHttpCredentialBindingHost(params: Readon
                 authority,
                 credentialResolver: params.credentialResolver,
                 signal: input.seed.signal,
+                realm: params.realm,
                 execute: input.execute,
                 ...(params.recordResponseDiagnostic
                     ? {
@@ -665,6 +617,7 @@ export function createVoiceAccountOperationService(params: Readonly<{
     kind: VoiceProviderContribution['kind'];
     /** Exact lifecycle phase owned by the host calling this operation service. */
     phase: VoiceCredentialAccessPhase;
+    realm?: 'web' | 'ios' | 'android' | 'daemon';
     credentialResolver: VoiceCredentialResolver;
     connectedAccounts?: Pick<ConnectedAccountPurposeBindingOwner, 'materialize'>;
     isCurrent(): boolean;
@@ -707,6 +660,7 @@ export function createVoiceAccountOperationService(params: Readonly<{
                 credentialResolver: params.credentialResolver,
                 ...(params.connectedAccounts ? { connectedAccounts: params.connectedAccounts } : {}),
                 signal: request.signal,
+                realm: params.realm,
                 execute: async (injection) => await params.transport.request(
                     Object.freeze({
                         url: materialized.url,

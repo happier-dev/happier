@@ -5,6 +5,7 @@ import {
   createGithubRepositoryEventsBaseline,
   parseGithubRepositoryEventsCursor,
   reuseGithubRepositoryEventsCheckpointOnNotModified,
+  withGithubRepositoryEventsPreviewSyncIds,
 } from './githubRepositoryEventsCursor.js';
 
 describe('GitHub repository-events checkpoint', () => {
@@ -35,7 +36,8 @@ describe('GitHub repository-events checkpoint', () => {
       observedAtMs: 2_000,
       etag: 'current-page-set',
       maxEntries: 10,
-      events: [{ eventId: '4', createdAtMs: 1_900, observation: { kind: 'push', id: '4' } }, {
+      events: [{ eventId: '5', createdAtMs: 1_950, observation: { kind: 'push', id: '5' } }, {
+        eventId: '4', createdAtMs: 1_900, observation: { kind: 'push', id: '4' } }, {
         eventId: '3', createdAtMs: 1_800, observation: null,
       }, {
         eventId: '2', createdAtMs: 900, observation: { kind: 'push', id: '2' } }, {
@@ -45,12 +47,12 @@ describe('GitHub repository-events checkpoint', () => {
 
     expect(result).toEqual({
       kind: 'observations',
-      observations: [{ kind: 'push', id: '4' }],
+      observations: [{ kind: 'push', id: '4' }, { kind: 'push', id: '5' }],
       checkpoint: {
         v: 1,
         observationStartsAtMs: 1_000,
         observedAtMs: 2_000,
-        seenEventIds: ['1', '2', '3', '4'],
+        seenEventIds: ['1', '2', '3', '4', '5'],
         etag: 'current-page-set',
       },
     });
@@ -323,5 +325,31 @@ describe('GitHub repository-events checkpoint', () => {
       maxEntries: 10,
       events: [],
     })).toThrow('cannot move backwards');
+  });
+
+  it('tracks seenPreviewSyncIds when non-empty, preserves them across 304 reuse, and omits the field when cleared', () => {
+    const base = createGithubRepositoryEventsBaseline({
+      observationStartsAtMs: 1_000,
+      observedAtMs: 1_000,
+      events: [],
+      etag: 'etag-1',
+    });
+    expect('seenPreviewSyncIds' in base).toBe(false);
+
+    const withSync = withGithubRepositoryEventsPreviewSyncIds(base, ['occ-1', 'occ-2', 'occ-1']);
+    expect(withSync.seenPreviewSyncIds).toEqual(['occ-1', 'occ-2']);
+    expect(Object.isFrozen(withSync.seenPreviewSyncIds)).toBe(true);
+    expect(parseGithubRepositoryEventsCursor(withSync)).toEqual(withSync);
+
+    const reused = reuseGithubRepositoryEventsCheckpointOnNotModified(withSync, 2_000);
+    expect(reused.observedAtMs).toBe(2_000);
+    expect(reused.seenPreviewSyncIds).toEqual(['occ-1', 'occ-2']);
+
+    const cleared = withGithubRepositoryEventsPreviewSyncIds(reused, []);
+    expect('seenPreviewSyncIds' in cleared).toBe(false);
+    expect(cleared.seenPreviewSyncIds).toBeUndefined();
+
+    expect(() => parseGithubRepositoryEventsCursor({ ...base, seenPreviewSyncIds: [''] })).toThrow(RangeError);
+    expect(() => parseGithubRepositoryEventsCursor({ ...base, seenPreviewSyncIds: ['dup', 'dup'] })).toThrow(RangeError);
   });
 });

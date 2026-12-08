@@ -2,14 +2,15 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createMachineFixture, createRenderCommitCounter, renderScreen, standardCleanup, useRenderCommitCounter } from '@/dev/testkit';
 import { SelectionList } from '@/components/ui/selectionList';
 import { storage } from '@/sync/domains/state/storage';
 import { authoringMemoryDefaults } from '@/sync/store/domains/authoringMemory';
 import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installNewSessionComponentsCommonModuleMocks } from '@/components/sessions/new/components/newSessionComponentsTestHelpers';
 
-installNewSessionComponentsCommonModuleMocks();
+installNewSessionComponentsCommonModuleMocks({ text: async () => vi.importActual<typeof import('@/text')>('@/text') });
+const { t } = await vi.importActual<typeof import('@/text')>('@/text');
 // Only the portal/window measurement is replaced; Machine inventory, selection and path policy stay real.
 vi.mock('@/components/ui/popover', async (importOriginal) =>
     (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal));
@@ -21,11 +22,14 @@ const machines = ['studio', 'linux'].map((id) => createMachineFixture({ id, acti
 beforeEach(async () => {
     home = await createPlainArtifactHomeFixture('https://triggers.test');
     storage.setState({
-        machines: Object.fromEntries(machines.map((machine) => [machine.id, machine])),
-        machineListByServerId: { [home.home.id]: machines },
+        machines: {},
+        machineListByServerId: { [home.home.id]: [] },
         machineListStatusByServerId: { [home.home.id]: 'idle' },
         authoringMemory: { ...authoringMemoryDefaults, recentMachinePaths: [{ machineId: 'linux', path: '/repo/service' }] },
     });
+    // Full Machine ingress admits the presence answer before picker subscriptions observe these rows.
+    storage.getState().applyMachines(machines.map(machine => ({ ...machine, activeAt: Date.now() })), true,
+        { sourceServerId: home.home.id, sourceAccountId: 'artifact-account' });
 });
 afterEach(async () => {
     await standardCleanup();
@@ -34,12 +38,27 @@ afterEach(async () => {
 });
 
 describe('trigger Runs on', () => {
-    it('offers the Home Machine choices on opening Where and chooses their canonical starting project', async () => {
+    it('discloses trigger credential retention at the shared placement review used by Workflow and guided saves', async () => {
+        const machine = createMachineFixture({ id: 'studio', access: {
+            custodian: { accountId: 'machine-owner', displayName: 'Machine owner' },
+            role: 'use', resourceMode: 'plain', accessState: 'ready',
+        } });
+        if (!home) throw new Error('Expected a bound Home');
+        storage.getState().applyMachines([machine], true,
+            { sourceServerId: home.home.id, sourceAccountId: 'artifact-account' });
+        const screen = await renderScreen(<TriggerRunsOnRow testID="shared-runs-on" target={{ machineId: machine.id, directory: '/repo' }}
+            onChange={vi.fn()} description="Where this trigger runs" />);
+        expect(screen.getTextContent()).toContain(t('machineRequester.fullSignIn', { machine: 'tester.local', retention: 'trigger' }));
+        expect(screen.getTextContent()).toContain(t('machineRequester.osVisibility', { owner: 'Machine owner', machine: 'tester.local' }));
+    });
+    it('offers the Home Machine choices from New Session\'s Machine chip and chooses their canonical starting project', async () => {
         const onChange = vi.fn();
         const screen = await renderScreen(<TriggerRunsOnRow testID="trigger-runs-on" target={null}
             onChange={onChange} description="Where this trigger runs" />);
         expect(screen.findAllByType(SelectionList)).toHaveLength(0);
-        await screen.pressByTestIdAsync('trigger-runs-on-machine-row');
+        // Machine and folder are two chips everywhere (owner 2026-11-12); no combined Where row opens a popover.
+        expect(screen.findAllByTestId('trigger-runs-on-where-popover')).toHaveLength(0);
+        await screen.pressByTestIdAsync('agent-input-machine-chip');
         const lists = screen.findAllByType(SelectionList);
         expect(lists).toHaveLength(1);
         const options = lists[0].props.rootStep.sections.flatMap((section: import('@/components/ui/selectionList').SelectionListSection) =>
@@ -49,5 +68,36 @@ describe('trigger Runs on', () => {
         expect(linux?.disabled).not.toBe(true);
         await act(async () => linux?.onSelect?.());
         expect(onChange).toHaveBeenCalledWith({ machineId: 'linux', directory: '/repo/service' });
+    });
+
+    it('does not re-render while closed when unrelated fleet Machines update', async () => {
+        if (!home) throw new Error('Expected a bound Home');
+        const counter = createRenderCommitCounter();
+        const target = { machineId: 'studio', directory: '/repo' };
+        const onChange = vi.fn();
+        function Harness() {
+            useRenderCommitCounter(counter);
+            return <TriggerRunsOnRow testID="closed-runs-on" target={target} onChange={onChange} description="Where this trigger runs" />;
+        }
+        const screen = await renderScreen(<Harness />);
+        try {
+            counter.reset();
+            let other = machines[1]!;
+            for (let index = 1; index <= 10; index += 1) {
+                other = {
+                    ...other,
+                    metadataVersion: other.metadataVersion + 1,
+                    updatedAt: other.updatedAt + 1,
+                    metadata: { ...other.metadata!, displayName: `Renamed Linux ${index}`, happyCliVersion: `0.3.${index}` },
+                };
+                await act(async () => storage.getState().applyMachines([other], false, {
+                    sourceServerId: home!.home.id,
+                    sourceAccountId: 'artifact-account',
+                }));
+            }
+            expect(counter.read()).toEqual({ renders: 0, commits: 0 });
+        } finally {
+            await screen.unmount();
+        }
     });
 });

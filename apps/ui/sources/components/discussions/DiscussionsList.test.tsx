@@ -1,16 +1,27 @@
 import * as React from 'react';
-import { act } from 'react-test-renderer';
+import { StyleSheet, type PressableProps, type View as NativeView } from 'react-native';
+import { act, type ReactTestInstance } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { presentCollectionFilterValues, readMountedCollectionFilter } from '@/dev/testkit/harness/collectionFilterDriver';
 
-import { tryWriteServerEnabledBitInPlace, type DiscussionOpenedSummaryV1 } from '@happier-dev/protocol';
+import { tryWriteServerEnabledBitInPlace} from '@happier-dev/protocol/features/serverEnabledBit';
+import { type DiscussionOpenedSummaryV1 } from '@happier-dev/protocol/discussions/actions';
+import { definePlugin } from '@happier-dev/plugin-sdk';
+import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/ui/declarationProjection';
+import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
+import { AppShellPluginUiProjectionValueProvider } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { DiscussionsList } from '@/components/discussions/DiscussionsList';
 import { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { setActiveServerId, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { storage } from '@/sync/domains/state/storage';
+import { normalizePluginInstalledUiDeclarations, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { clearDiscussionRepositoryRegistryForTests } from '@/sync/ops/discussions/discussionRepositoryRegistry';
+import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { t } from '@/text';
 import type { DiscussionListFilterV1 } from '@happier-dev/protocol/discussions/listing/discussionListFilterV1';
 
@@ -18,22 +29,44 @@ import type { DiscussionActivityItem } from '@/components/discussions/discussion
 import { SessionConversationsBody } from '@/components/sessions/conversations/SessionConversationsBody';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
+import { createRenderCommitCounter } from '@/dev/testkit/performance/counts';
+import { readRegisteredDiscussionRepository } from '@/sync/ops/discussions/discussionRepositoryRegistry';
 
 const credentials = vi.hoisted(() => ({ serverId: '', accountId: 'conversations-account' }));
-const discussionApi = vi.hoisted(() => ({ list: vi.fn() }));
-const navigation = vi.hoisted(() => ({ push: vi.fn() }));
+const discussionApi = vi.hoisted(() => ({ list: vi.fn(), archive: vi.fn(), restore: vi.fn() }));
+const navigation = vi.hoisted(() => ({ push: vi.fn(), pathname: '/discussions', params: {} as Record<string, string> }));
+const rowCounters = vi.hoisted(() => new Map<string, ReturnType<typeof createRenderCommitCounter>>());
+const listViewport = vi.hoisted(() => ({ renderItemLimit: undefined as number | undefined }));
+let restoreAppliedHome: (() => void) | undefined;
 
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-    return createExpoRouterMock({ router: { push: navigation.push } }).module;
+    return createExpoRouterMock({ router: { push: navigation.push }, pathname: () => navigation.pathname, params: () => navigation.params }).module;
 });
 
 vi.mock('react-native', async () => {
+    const React = await import('react');
+    const { createRenderCommitCounter, useRenderCommitCounter } = await import('@/dev/testkit/performance/counts');
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
     const { createCapturingFlatListMock } = await import('@/dev/testkit/mocks/virtualizedList');
+    const native = await createReactNativeWebMock();
+    // Count the real row at its native presentation boundary; no row or domain logic is mocked.
+    const Pressable = React.forwardRef<NativeView, PressableProps>((props, ref) => {
+        const id = props.testID ?? '';
+        const counter = React.useMemo(() => {
+            const existing = rowCounters.get(id);
+            if (existing) return existing;
+            const counter = createRenderCommitCounter();
+            if (/^session-discussion-row-(?:active|archived)-\d+$/.test(id)) rowCounters.set(id, counter);
+            return counter;
+        }, [id]);
+        useRenderCommitCounter(counter);
+        return React.createElement(native.Pressable, { ...props, ref });
+    });
     return createReactNativeWebMock({
+        Pressable,
         useWindowDimensions: () => ({ width: 1440, height: 900, scale: 1, fontScale: 1 }),
-        ...createCapturingFlatListMock({ renderItems: true }).module,
+        ...createCapturingFlatListMock(listViewport).module,
     });
 });
 
@@ -48,8 +81,8 @@ vi.mock('@/sync/api/discussions/discussionActions', async (importOriginal) => ({
         create: vi.fn(),
         post: vi.fn(),
         rename: vi.fn(),
-        archive: vi.fn(),
-        restore: vi.fn(),
+        archive: discussionApi.archive,
+        restore: discussionApi.restore,
         readState: vi.fn(),
     }),
 }));
@@ -70,11 +103,17 @@ vi.mock('@/auth/storage/tokenStorage', async (importOriginal) => {
 
 afterEach(() => {
     standardCleanup();
+    restoreAppliedHome?.();
+    restoreAppliedHome = undefined;
     clearDiscussionRepositoryRegistryForTests();
     storage.setState(storage.getInitialState(), true);
     resetServerFeaturesClientForTests();
     vi.clearAllMocks();
     vi.restoreAllMocks();
+    rowCounters.clear();
+    listViewport.renderItemLimit = undefined;
+    navigation.pathname = '/discussions';
+    navigation.params = {};
 });
 
 async function renderConversations(options: Readonly<{
@@ -85,6 +124,7 @@ async function renderConversations(options: Readonly<{
     homeList?: boolean;
     column?: boolean;
     savedFilter?: DiscussionListFilterV1;
+    pluginUiProjection?: PluginUiProjectionModel;
 }> = {}) {
     await loadSyncSingletonForTests();
     const activeProfile = options.activeDifferentHome
@@ -105,24 +145,48 @@ async function renderConversations(options: Readonly<{
     const settingsScope = { serverId: activeServerId, accountId: activeProfile ? 'active-account' : credentials.accountId };
     storage.setState(() => ({ profileScope: settingsScope, settingsScope, settingsVersion: 1 }));
     if (options.savedFilter) {
-        const { CollectionSpacesV1Schema, CollectionSpaceSelectionV1Schema, selectCollectionSpaceV1 } = await import('@happier-dev/protocol/collections/spaces/collectionSpacesV1');
-        const { accountSettingsScopeKeySuffix } = await import('@/sync/domains/settings/scope/accountSettingsScope');
+        const { CollectionSpacesV1Schema } = await import('@happier-dev/protocol/collections/spaces/collectionSpacesV1');
+        const { selectCollectionSpace } = await import('@/sync/domains/session/listing/sessionListSpaces');
         storage.setState(current => ({ settings: { ...current.settings,
             collectionSpacesV1: CollectionSpacesV1Schema.parse({ v: 1, spaces: [{ entityKind: 'discussion', id: 'review', name: 'Review',
                 icon: { kind: 'icon', name: 'list' }, filter: options.savedFilter, includeNeedsYouEverywhere: false }] }),
-        }, localSettings: { ...current.localSettings, collectionSpaceV1: CollectionSpaceSelectionV1Schema.parse(
-            selectCollectionSpaceV1(current.localSettings.collectionSpaceV1, accountSettingsScopeKeySuffix(settingsScope), 'discussion', 'review')) } }));
+        } }));
+        expect(await selectCollectionSpace(settingsScope, 'discussion', 'review')).toBeUndefined();
     }
 
-    const screen = await renderScreen(
-        options.homeList ? <DiscussionsList
+    const list = options.homeList ? <DiscussionsList
             address={{ serverId: profile.id }}
             scope={{ serverId: profile.id, accountId: options.requestedAccountId ?? credentials.accountId }}
             presentation={options.column ? 'column' : 'pane'}
         /> : <SessionConversationsBody
                 address={{ serverId: profile.id, sessionId: 'conversation-session' }}
                 scope={{ serverId: profile.id, accountId: options.requestedAccountId ?? credentials.accountId }}
-            />,
+            />;
+    if (!options.pluginUiProjection) return { profile, screen: await renderScreen(list) };
+
+    const previousHome = getAppliedActiveServerSnapshot();
+    const wasAvailable = isAppliedActiveServerRuntimeAvailable();
+    restoreAppliedHome = () => publishAppliedActiveServerSnapshot(previousHome, wasAvailable);
+    publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+    const accountLifetime = captureActiveServerAccountScopeLifetime();
+    expect(accountLifetime?.scope).toEqual(settingsScope);
+    expect(accountLifetime?.isCurrent()).toBe(true);
+    const screen = await renderScreen(
+        <AppShellPluginUiProjectionValueProvider value={{
+            pluginUiProjection: options.pluginUiProjection,
+            pluginBrowserProjection: null,
+            phase: 'current',
+            interactionEnabled: true,
+            machineId: null,
+            serverId: activeServerId,
+            platform: 'web',
+            accountLifetime,
+            reloadConnectedAccountProjection() {},
+            clientExecutableActivation: { status: 'ready' },
+            reloadClientExecutables() {},
+        }}>
+            {list}
+        </AppShellPluginUiProjectionValueProvider>
     );
     return { profile, screen };
 }
@@ -200,6 +264,218 @@ function readListItems(screen: Awaited<ReturnType<typeof renderConversations>>['
 }
 
 describe('DiscussionsList and its Session anchor consumer', () => {
+    it('shares pointer and keyboard selection, selects loaded records only, and clears with Escape', async () => {
+        discussionApi.list.mockImplementation(async input => succeededList(input.state === 'active'
+            ? [summary('pick-a', { title: 'A' }), summary('pick-b', { title: 'B' })] : [], null));
+        const { screen } = await renderConversations({ homeList: true, column: true });
+        await flushHookEffects();
+        const row = () => screen.findByTestId('session-discussion-row-pick-a')!;
+        await act(async () => row().props.onKeyDown({ key: 'x', preventDefault() {} }));
+        expect(screen.getTextContent()).toContain(t('sessionsList.selectionSelectedCount', { count: 1 }));
+        await act(async () => row().props.onKeyDown({ key: 'ArrowDown', shiftKey: true, preventDefault() {} }));
+        expect(screen.getTextContent()).toContain(t('sessionsList.selectionSelectedCount', { count: 2 }));
+        await act(async () => screen.findByTestId('session-discussion-row-pick-b')!.props.onPress({}));
+        expect(screen.getTextContent()).toContain(t('sessionsList.selectionSelectedCount', { count: 1 }));
+        await act(async () => row().props.onKeyDown({ key: 'a', ctrlKey: true, preventDefault() {} }));
+        expect(screen.getTextContent()).toContain(t('sessionsList.selectionSelectedCount', { count: 2 }));
+        await act(async () => row().props.onKeyDown({ key: 'Escape', preventDefault() {} }));
+        expect(screen.findByTestId('discussion-list-selection-bar')?.props.visible).toBe(false);
+    });
+
+    it.each(['archive', 'restore'] as const)('runs selected %s through the repository and retains typed partial failures', async verb => {
+        const archivedAt = verb === 'restore' ? 2 : null;
+        discussionApi.list.mockImplementation(async input => succeededList(input.state === (verb === 'restore' ? 'archived' : 'active')
+            ? [summary('bulk-a', { title: 'A', archivedAt }), summary('bulk-b', { title: 'B', archivedAt })] : [], null));
+        discussionApi[verb].mockImplementation(async (id: string) => id === 'bulk-a'
+            ? { kind: 'succeeded', value: { v: 1, serverId: credentials.serverId,
+                discussion: summary(id, { title: 'A', archivedAt: verb === 'archive' ? 3 : null }) } }
+            : { kind: 'failed', errorCode: 'discussion_manage_denied' });
+        const { screen } = await renderConversations({ homeList: true, column: true,
+            ...(verb === 'restore' ? { savedFilter: { state: 'archived', attention: 'any', unreadOnly: false, commentsOnItems: false } } : {}) });
+        await flushHookEffects();
+        await act(async () => screen.findByTestId('session-discussion-row-bulk-a')!.props.onKeyDown({ key: 'a', ctrlKey: true, preventDefault() {} }));
+        await act(async () => screen.findByTestId(`discussion-list-selection-${verb}`)!.props.onPress());
+        expect(discussionApi[verb]).toHaveBeenCalledWith('bulk-a', undefined);
+        expect(discussionApi[verb]).toHaveBeenCalledWith('bulk-b', undefined);
+        expect(screen.getTextContent()).toContain(t('errors.permissionDenied'));
+        expect(screen.getTextContent()).toContain(t('sessionsList.selectionSelectedCount', { count: 1 }));
+        expect(screen.findByTestId('discussion-list-selection-failure-bulk-a')).toBeNull();
+        expect(screen.findByTestId('discussion-list-selection-failure-bulk-b')).not.toBeNull();
+    });
+
+    it('keeps eligible hidden picks when narrowed and selects only loaded filtered pages', async () => {
+        discussionApi.list.mockImplementation(async input => succeededList(input.state === 'active'
+            ? [{ ...summary('hidden-pick', { title: 'Read' }), unreadCount: 0 },
+                { ...summary('visible-pick', { title: 'Unread' }), unreadCount: 2 }] : [], input.state === 'active' ? 'next-page' : null));
+        const { profile, screen } = await renderConversations({ homeList: true, column: true });
+        await flushHookEffects();
+        await act(async () => screen.findByTestId('session-discussion-row-hidden-pick')!.props.onKeyDown({ key: 'x', preventDefault() {} }));
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        await act(async () => {
+            await createDefaultActionExecutor().execute('discussion.list.view.set', {
+                serverId: profile.id, accountId: credentials.accountId,
+                filters: { state: 'active', attention: 'any', unreadOnly: true },
+            }, { surface: 'agent', serverId: profile.id, runtimeAccountId: credentials.accountId });
+        });
+        expect(screen.findByTestId('session-discussion-row-hidden-pick')).toBeNull();
+        expect(screen.getTextContent()).toContain(t('sessionsList.selectionSelectedCount', { count: 1 }));
+        await act(async () => screen.findByTestId('session-discussion-row-visible-pick')!.props.onKeyDown({ key: 'a', ctrlKey: true, preventDefault() {} }));
+        expect(screen.findByTestId('session-discussion-row-visible-pick')!.props.accessibilityState.checked).toBe(true);
+        expect(screen.getTextContent()).toContain(t('sessionsList.selectionSelectedCount', { count: 1 }));
+    });
+
+    it('clears picks when changing the collection space', async () => {
+        const outcome = createDeferred<{ kind: 'failed'; errorCode: string }>();
+        discussionApi.archive.mockReturnValue(outcome.promise);
+        discussionApi.list.mockImplementation(async input => succeededList(input.state === 'active'
+            ? [summary('space-pick', { title: 'A' })] : [], null));
+        const { profile, screen } = await renderConversations({ homeList: true, column: true,
+            savedFilter: { state: 'active', attention: 'any', unreadOnly: false, commentsOnItems: false } });
+        await flushHookEffects();
+        const space = { key: ' ', defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+        await act(async () => screen.findByTestId('session-discussion-row-space-pick')!.props.onKeyDown(space));
+        expect(screen.getTextContent()).toContain(t('sessionsList.selectionSelectedCount', { count: 1 }));
+        let mutation: Promise<unknown> | undefined;
+        await act(async () => { mutation = screen.findByTestId('discussion-list-selection-archive')!.props.onPress(); });
+        const { selectCollectionSpace } = await import('@/sync/domains/session/listing/sessionListSpaces');
+        await act(async () => { await selectCollectionSpace({ serverId: profile.id, accountId: credentials.accountId }, 'discussion', 'all-discussions'); });
+        await act(async () => { outcome.resolve({ kind: 'failed', errorCode: 'discussion_manage_denied' }); await mutation; });
+        expect(screen.findByTestId('discussion-list-selection-bar')?.props.visible).toBe(false);
+        expect(screen.findByTestId('discussion-list-selection-failure-space-pick')).toBeNull();
+    });
+
+    it('does not rerender an unrelated row when toggling another pick', async () => {
+        discussionApi.list.mockImplementation(async input => succeededList(input.state === 'active'
+            ? [0, 1, 2].map(index => summary(`active-${index}`, { title: `Discussion ${index}` })) : [], null));
+        const { screen } = await renderConversations({ homeList: true, column: true });
+        await flushHookEffects();
+        await act(async () => screen.findByTestId('session-discussion-row-active-0')!.props.onLongPress());
+        for (const counter of rowCounters.values()) counter.reset();
+        await act(async () => screen.findByTestId('session-discussion-row-active-1')!.props.onPress({}));
+        expect(screen.findByTestId('session-discussion-row-active-1')!.props.accessibilityState.checked).toBe(true);
+        expect(rowCounters.get('session-discussion-row-active-2')?.read().commits).toBe(0);
+    });
+    it.each([false, true])('shows a declared Discussion detail only in its own Home (different Home: %s)', async activeDifferentHome => {
+        const plugin = definePlugin({
+            id: 'com.acme.discussions',
+            version: '1.0.0',
+            ui: { listExtensions: { 'discussion-messages': {
+                entity: 'discussion',
+                filterFields: [{ id: 'messages', title: 'Conversation length', source: { factKey: 'messageSeq' },
+                    value: { kind: 'number', unit: 'messages' } }],
+                rowMark: { fieldId: 'messages', slot: 'context' },
+            } } },
+        });
+        const manifest = PluginManifestV2Schema.parse(plugin.manifest);
+        const pluginUiProjection = normalizePluginInstalledUiDeclarations(
+            projectPluginPortableUiDeclarationsV1(manifest), undefined, {
+                id: manifest.id, displayName: manifest.displayName, version: manifest.version,
+                enabled: true, source: { kind: 'bundled', locator: manifest.id },
+            },
+        );
+        discussionApi.list.mockImplementation(async input => input.state === 'archived'
+            ? succeededList([], null)
+            : succeededList([summary('plugin-detail', { title: 'Release review', messageSeq: 17 })], null));
+        const { screen } = await renderConversations({ homeList: !activeDifferentHome, column: true, pluginUiProjection, activeDifferentHome });
+        await flushHookEffects();
+        await vi.waitFor(() => expect(screen.findByTestId('session-discussion-row-plugin-detail')).not.toBeNull());
+        const row = screen.findByTestId('session-discussion-row-plugin-detail');
+        expect(row?.props.accessibilityLabel).toContain('Release review');
+        if (activeDifferentHome) {
+            expect(screen.getTextContent()).not.toContain('Conversation length: 17 messages');
+            expect(row?.props.accessibilityLabel).not.toContain('Conversation length: 17 messages');
+        } else {
+            expect(screen.getTextContent()).toContain('Conversation length: 17 messages');
+            expect(row?.props.accessibilityLabel).toContain('Conversation length: 17 messages');
+        }
+    });
+
+    it.each(['active', 'archived'] as const)('renders only the changed %s Discussion among hundreds of retained summaries', async state => {
+        listViewport.renderItemLimit = 8;
+        let rows = Array.from({ length: 256 }, (_, index) => summary(`${state}-${index}`, {
+            title: `Review ${index}`, anchorSessionId: null, archivedAt: state === 'archived' ? 1 : null,
+        }));
+        discussionApi.list.mockImplementation((input: { state: string }) => succeededList(input.state === state ? rows : [], null));
+        const { profile, screen } = await renderConversations({ homeList: true, column: true,
+            ...(state === 'archived' ? { savedFilter: { state: 'archived', attention: 'any', unreadOnly: false } satisfies DiscussionListFilterV1 } : {}) });
+        await vi.waitFor(() => expect(rowCounters.size).toBeGreaterThan(1));
+        const repository = readRegisteredDiscussionRepository({ serverId: profile.id, accountId: credentials.accountId }, { serverId: profile.id });
+        if (!repository) throw new Error('Expected mounted canonical Discussion repository');
+        expect(repository.getListSnapshot().lists[state].items).toHaveLength(256);
+        await flushHookEffects();
+        const mounted = [...rowCounters.entries()];
+        expect(mounted.length).toBeLessThanOrEqual(8);
+        const changedId = mounted[0]![0];
+        const discussionId = changedId.slice('session-discussion-row-'.length);
+        for (const [, counter] of mounted) counter.reset();
+        rows = rows.map(row => row.id === discussionId ? { ...row, title: 'Updated review', messageSeq: 2,
+            latestMessage: { ...row.latestMessage, id: `${row.id}-message-2`, seq: 2, createdAt: 2 } } : row);
+        await act(async () => { await repository.refreshList(state); });
+        const counts = Object.fromEntries(mounted.map(([id, counter]) => [id, counter.read()]));
+        console.info('Discussion list changed-summary cost', { state, retained: rows.length, mounted: mounted.length, counts });
+        expect(screen.findHostByTestId(`session-discussion-row-title-${discussionId}`)?.findAll(node => node.children.includes('Updated review')).length).toBeGreaterThan(0);
+        expect(counts[changedId]!.renders).toBeGreaterThan(0);
+        expect(mounted.filter(([id]) => id !== changedId).map(([, counter]) => counter.read()))
+            .toEqual(mounted.filter(([id]) => id !== changedId).map(() => ({ renders: 0, commits: 0 })));
+        await screen.pressByTestIdAsync(changedId);
+        expect(navigation.push).toHaveBeenLastCalledWith(expect.stringContaining(`/discussions/${discussionId}?`));
+        for (const [, counter] of mounted) counter.reset();
+        // An equal refresh publishes nothing. Route selection must be driven by
+        // the router's notification boundary, just as a real navigation is.
+        await act(async () => {
+            navigation.pathname = `/discussions/${discussionId}`;
+            navigation.params = { serverId: profile.id, discussionId };
+            const { router } = await import('expo-router');
+            router.setParams(navigation.params);
+        });
+        const selectionCounts = Object.fromEntries(mounted.map(([id, counter]) => [id, counter.read()]));
+        console.info('Discussion list selection cost', { state, retained: rows.length, mounted: mounted.length, counts: selectionCounts });
+        expect(selectionCounts[changedId]!.renders).toBeGreaterThan(0);
+        expect(mounted.filter(([id]) => id !== changedId).map(([, counter]) => counter.read()))
+            .toEqual(mounted.filter(([id]) => id !== changedId).map(() => ({ renders: 0, commits: 0 })));
+        const { ApprovalRequestV2Schema } = await import('@happier-dev/protocol/approvals/approvalRequestV1');
+        const { buildApprovalRequestArtifactHeaderV1 } = await import('@happier-dev/protocol/approvals/approvalArtifactHeaderV1');
+        const { buildApprovalExecutionOriginV1 } = await import('@happier-dev/protocol/actions/actionExecutor');
+        const actionArgs = { discussionId, localId: 'row-cost-draft', content: { v: 1 as const,
+            parts: [{ t: 'text' as const, text: 'A private answer' }] }, replyTarget: { kind: 'message' as const, messageId: `${discussionId}-message-2` } };
+        const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+            createdBy: { surface: 'agent', sessionId: 'reviewer' }, requestedSurface: 'agent', actionId: 'discussion.reply',
+            actionArgs, discussionDraftReview: true, summary: 'Review the answer',
+            executionOriginV1: buildApprovalExecutionOriginV1({ actionId: 'discussion.reply', input: actionArgs,
+                targetSessionId: null, context: { surface: 'agent', authority: 'account_automation',
+                    serverId: profile.id, serverIdentityId: profile.id, runtimeAccountId: credentials.accountId,
+                    actionCaller: { kind: 'host' }, defaultSessionId: 'reviewer', defaultSessionMachineId: 'machine',
+                    actionRequestId: actionArgs.localId,
+                    discussionReplyReturn: { serverId: profile.id, requestLocalId: 'original-input', acceptedTurnId: 'turn' } } }) });
+        const approval = { id: 'row-cost-approval', title: request.summary ?? null,
+            header: buildApprovalRequestArtifactHeaderV1(request), body: JSON.stringify(request), isDecrypted: true as const,
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+        for (const [phase, artifact] of [
+            ['unrelated', { ...approval, id: 'row-cost-note', header: { kind: 'memory_doc.v1', title: 'Unrelated note' }, body: 'Unrelated note' }],
+            ['draft-arrival', approval],
+            ['draft-settlement', { ...approval, headerVersion: 2, bodyVersion: 2, seq: 2, updatedAt: 2,
+                header: buildApprovalRequestArtifactHeaderV1(ApprovalRequestV2Schema.parse({ ...request, status: 'rejected', updatedAtMs: 2,
+                    decision: { kind: 'reject', decidedAtMs: 2 } })),
+                body: JSON.stringify({ ...request, status: 'rejected', updatedAtMs: 2, decision: { kind: 'reject', decidedAtMs: 2 } }) }],
+        ] as const) {
+            for (const [, counter] of mounted) counter.reset();
+            // An added/removed group label changes the viewport. Count retained
+            // rows separately from rows that become newly visible and must mount.
+            const retained = mounted.filter(([id]) => screen.findHostByTestId(id) !== null);
+            await act(async () => { storage.getState().applyArtifacts([artifact]); });
+            await flushHookEffects();
+            const phaseCounts = Object.fromEntries(retained.map(([id, counter]) => [id, counter.read()]));
+            const newlyVisible = mounted.filter(([id]) => !retained.some(([retainedId]) => retainedId === id)
+                && screen.findHostByTestId(id) !== null).map(([id]) => id);
+            console.info('Discussion list approval cost', { state, phase, retained: rows.length, mounted: retained.length, newlyVisible, counts: phaseCounts });
+            expect(retained.filter(([id]) => phase === 'unrelated' || id !== changedId).map(([, counter]) => counter.read()))
+                .toEqual(retained.filter(([id]) => phase === 'unrelated' || id !== changedId).map(() => ({ renders: 0, commits: 0 })));
+            if (phase !== 'unrelated') {
+                expect(phaseCounts[changedId]!.renders).toBeGreaterThan(0);
+                expect(screen.findHostByTestId(`discussion-request-peek:${discussionId}`) !== null).toBe(phase === 'draft-arrival');
+            }
+        }
+    });
     it('updates mounted column Status words from the Account scalar without hiding its spoken state', async () => {
         const discussion = { ...summary('mentioned', { title: 'Review the release' }), unreadCount: 1, unreadMentionCount: 1 };
         discussionApi.list.mockImplementation(() => succeededList([discussion], null));
@@ -214,7 +490,7 @@ describe('DiscussionsList and its Session anchor consumer', () => {
         await act(async () => storage.getState().applySettingsLocal({ sessionListStatusWords: false }));
         expect(screen.findHostByTestId(wordId)).toBeNull();
     });
-    it('names the Session whose draft waits in the row\u2019s attention line, and keeps the generic line until it is known', async () => {
+    it('presents a waiting draft through row status while retaining the conversation subtitle', async () => {
         const { ApprovalRequestV2Schema } = await import('@happier-dev/protocol/approvals/approvalRequestV1');
         const { buildApprovalRequestArtifactHeaderV1 } = await import('@happier-dev/protocol/approvals/approvalArtifactHeaderV1');
         const { buildApprovalExecutionOriginV1 } = await import('@happier-dev/protocol/actions/actionExecutor');
@@ -222,6 +498,7 @@ describe('DiscussionsList and its Session anchor consumer', () => {
         const { profile, screen } = await renderConversations({ homeList: true, column: true });
         const rowSubtitle = () => JSON.stringify(screen.findHostByTestId('session-discussion-row-subtitle-draft-waits')?.props.children ?? null);
         await vi.waitFor(() => expect(screen.findByTestId('session-discussion-row-draft-waits')).not.toBeNull());
+        const conversation = rowSubtitle();
         const sessionId = 'release-bot-session';
         const actionArgs = { discussionId: 'draft-waits', localId: 'draft-local',
             content: { v: 1 as const, parts: [{ t: 'text' as const, text: 'A private answer' }] },
@@ -239,11 +516,8 @@ describe('DiscussionsList and its Session anchor consumer', () => {
             header: buildApprovalRequestArtifactHeaderV1(request), body: JSON.stringify(request), isDecrypted: true,
             headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } as never]));
         const generic = resolveWorkStatusTone({ kind: 'discussion', facts: { attentionReason: 'draft_waiting', attentionType: 'approval' } }).word!;
-        await vi.waitFor(() => expect(rowSubtitle()).toContain(generic));
-        await act(async () => storage.getState().applySessions([createSessionFixture({ id: sessionId, serverId: profile.id,
-            metadata: { path: '/repo', host: 'box', machineId: 'machine', flavor: 'codex', homeDir: '/home/a',
-                summary: { text: 'Release bot', updatedAt: 1 } } })]));
-        await vi.waitFor(() => expect(rowSubtitle()).toContain('Release bot'));
+        await vi.waitFor(() => expect(screen.findHostByTestId('session-discussion-row-draft-waits')?.props.accessibilityLabel).toContain(generic));
+        expect(rowSubtitle()).toBe(conversation);
         expect(rowSubtitle()).not.toContain(generic);
     });
     it('counts the held ordinary Discussion corpus on value demand without reading or inventing attention facts', async () => {
@@ -266,22 +540,67 @@ describe('DiscussionsList and its Session anchor consumer', () => {
         const reads = discussionApi.list.mock.calls.length;
         vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn() });
         try {
-            await screen.pressByTestIdAsync('discussions-column-space-filter-open');
-            const editor = () => screen.findAll(node => node.props.testID === 'discussions-column-space-editor' && node.props.model)[0]!;
-            await screen.pressByTestIdAsync('collection-filter-add');
-            await screen.pressByTestIdAsync('collection-filter-field:state');
-            const options = () => editor().props.model.availableFields.find((field: { id: string }) => field.id === 'state').valueOptions;
+            const filterTrigger = 'discussions-column-space-filter-open';
+            const filterVisible = () => {
+                const trigger = screen.findHostByTestId(filterTrigger);
+                if (!trigger) return false;
+                for (let node: ReactTestInstance | null = trigger; node; node = node.parent) {
+                    if (StyleSheet.flatten(node.props.style)?.display === 'none') return false;
+                }
+                return true;
+            };
+            // A main screen's filter button ends its search field (as Sessions' funnel does), not the title row;
+            // the title row keeps the magnifier and the "+".
+            expect(filterVisible()).toBe(false);
+            expect(screen.findByTestId('session-discussion-new:header')).not.toBeNull();
+            await screen.pressByTestIdAsync('discussions-column-search:toggle');
+            expect(filterVisible()).toBe(true);
+            const editor = () => readMountedCollectionFilter(screen.root, filterTrigger);
+            await presentCollectionFilterValues(screen.root, filterTrigger, 'state');
+            const options = () => editor().model.availableFields.find((field: { id: string }) => field.id === 'state').valueOptions;
             expect(options()).toEqual(expect.arrayContaining([
                 expect.objectContaining({ value: 'active', count: 2 }), expect.objectContaining({ value: 'archived', count: 1 }),
             ]));
-            await screen.pressByTestIdAsync('collection-filter-back');
-            await screen.pressByTestIdAsync('collection-filter-add');
-            await screen.pressByTestIdAsync('collection-filter-field:attention');
-            const attention = editor().props.model.availableFields.find((field: { id: string }) => field.id === 'attention');
+            const attention = editor().model.availableFields.find((field: { id: string }) => field.id === 'attention');
             expect(attention.valueOptions[0].count).toBeUndefined();
             expect(discussionApi.list.mock.calls.length).toBe(reads);
         } finally { vi.unstubAllGlobals(); }
     });
+    it('loads and pages item comments independently of the ordinary Discussions view', async () => {
+        const ordinary = summary('ordinary', { title: 'Work thread', anchorSessionId: null });
+        const docComment = { ...summary('doc-comment', { title: 'Doc comment' }), anchor: { kind: 'doc' as const,
+            doc: { ref: { kind: 'doc' as const, artifactId: 'doc', serverId: 'home' }, revision: { headerVersion: 1, bodyVersion: 1 } } } };
+        const taskComment = { ...summary('task-comment', { title: 'Task comment' }), anchor: { kind: 'task' as const,
+            entry: { source: { pluginId: 'test.tasks', localId: 'source' }, kindId: 'task', collisionScope: 'project', entryId: 'task' } } };
+        discussionApi.list.mockImplementation((input: { anchorKinds?: string[]; cursor?: string }) => input.anchorKinds
+            ? input.cursor === 'item-page-2' ? succeededList([docComment], null) : succeededList([taskComment], 'item-page-2')
+            : succeededList([ordinary], null));
+        const { profile, screen } = await renderConversations({ homeList: true, column: true });
+        const row = (key: string) => screen.findByTestId(`session-discussion-row-${key}`);
+        await vi.waitFor(() => expect(row('ordinary')).not.toBeNull());
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const executor = createDefaultActionExecutor();
+        const context = { surface: 'agent' as const, serverId: profile.id, runtimeAccountId: credentials.accountId };
+        const set = async (commentsOnItems: boolean) => act(async () => {
+            const result = await executor.execute('discussion.list.view.set', { serverId: profile.id,
+                accountId: credentials.accountId,
+                filters: { state: 'active', attention: 'any', unreadOnly: false, commentsOnItems } }, context);
+            expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+        });
+        await set(true);
+        await vi.waitFor(() => expect(row('task-comment')).not.toBeNull());
+        expect(row('ordinary')).toBeNull();
+        await act(async () => {
+            const list = screen.root.findByType('FlatList' as never);
+            await (list.props as Readonly<{ onEndReached?: () => void }>).onEndReached?.();
+        });
+        await vi.waitFor(() => expect(row('doc-comment')).not.toBeNull());
+        expect(discussionApi.list).toHaveBeenCalledWith({ state: 'active', anchorKinds: ['doc', 'task'], cursor: 'item-page-2' }, undefined);
+        await set(false);
+        await vi.waitFor(() => expect(row('ordinary')).not.toBeNull());
+        expect(row('task-comment')).toBeNull();
+    });
+
     it('binds saved Discussion selection and preserves a draft while settings reload without another read', async () => {
         const rows = [summary('read', { title: 'Read', anchorSessionId: null }),
             { ...summary('unread', { title: 'Unread', anchorSessionId: null }), unreadCount: 2 }];
@@ -313,7 +632,7 @@ describe('DiscussionsList and its Session anchor consumer', () => {
         expect(screen.findByTestId('session-discussion-row-unread')).not.toBeNull();
         expect(discussionApi.list.mock.calls.length).toBe(readCount);
     });
-    it('titles the column with its saved space and shows a narrowing as a token that returns to the space (R9)', async () => {
+    it('titles the column with its saved space, says a narrowing as a token, and offers it in the title menu (R9)', async () => {
         discussionApi.list.mockImplementation(() => succeededList([
             summary('read', { title: 'Read', anchorSessionId: null }),
             { ...summary('unread', { title: 'Unread', anchorSessionId: null }), unreadCount: 2 },
@@ -332,8 +651,14 @@ describe('DiscussionsList and its Session anchor consumer', () => {
                 filters: { state: 'active', attention: 'any', unreadOnly: true } }, context);
         });
         expect(screen.findByTestId('session-discussion-row-read')).toBeNull();
+        // The narrowing is said once, as a token on the line under the strip; no chip stands there at rest.
         expect(screen.findByTestId('discussions-column-space-filter-token:unreadOnly')).not.toBeNull();
-        await screen.pressByTestIdAsync('discussions-column-space-filter-token:unreadOnly');
+        expect(screen.findByTestId('discussions-column-space-quick-filter:unreadOnly:true')).toBeNull();
+        // The title menu offers it in place, checked, and one press there returns to the space.
+        const menu = () => screen.find(node => Array.isArray(node.props.items) && typeof node.props.onSelect === 'function'
+            && node.props.items.some((item: { testID?: string }) => item.testID === 'discussions-column-space-menu-facet:unreadOnly:true'));
+        expect(menu().props.items.find((item: { testID?: string }) => item.testID === 'discussions-column-space-menu-facet:unreadOnly:true').checked).toBe(true);
+        await act(async () => { menu().props.onSelect('facet:unreadOnly:true'); });
         expect(screen.findByTestId('session-discussion-row-read')).not.toBeNull();
         expect(screen.findByTestId('discussions-column-space-filter-token:unreadOnly')).toBeNull();
     });
@@ -347,6 +672,69 @@ describe('DiscussionsList and its Session anchor consumer', () => {
         await act(async () => { menu.props.onSelect('manage'); });
         expect(navigation.push).toHaveBeenCalledWith('/settings/session/spaces?entity=discussion');
     });
+    it.each(['', '   '])('does no source-label projections for an empty search %j', async query => {
+        const { createDiscussionRepository } = await import('@/sync/ops/discussions/discussionRepository');
+        const { address, scope, client, listResult } = await import('@/sync/ops/discussions/discussionRepository.testkit');
+        const { useDiscussionListSearch } = await import('@/sync/ops/discussions/useDiscussionListSearch');
+        const { renderHook } = await import('@/dev/testkit');
+        const rows = Array.from({ length: 20 }, (_, index) => summary(`search-${index}`, { title: `Row ${index}` }));
+        const list = vi.fn(async () => ({ kind: 'succeeded' as const, value: listResult(rows, 'older') }));
+        const repository = createDiscussionRepository({ scope, address, client: client({ list }) });
+        await repository.refreshList('active');
+        const retained = repository.getSnapshot().lists.active.items;
+        const project = vi.spyOn(retained, 'map');
+        const getListSnapshot = vi.spyOn(repository, 'getListSnapshot');
+        const retirement = vi.fn(() => ({ dispose() {} }));
+        const state = await renderHook(() => useDiscussionListSearch({ repository, scope, query, state: 'active',
+            list: repository.getSnapshot().lists.active,
+            accountLifetime: { scope, isCurrent: () => true, onRetire: retirement },
+        }));
+        try {
+            expect(state.getCurrent().items).toBe(retained);
+            expect(state.getCurrent().sourceLabelsUnavailable).toBe(false);
+            expect(list).toHaveBeenCalledTimes(1);
+            expect(project.mock.calls.length * retained.length).toBe(0);
+            const counts = { reads: getListSnapshot.mock.calls.length, retirementSubscriptions: retirement.mock.calls.length,
+                requests: list.mock.calls.length - 1 };
+            console.info('DISCUSSION_IDLE_SEARCH_COST', JSON.stringify(counts));
+            expect(counts).toEqual({ reads: 0, retirementSubscriptions: 0, requests: 0 });
+        } finally {
+            project.mockRestore();
+            getListSnapshot.mockRestore();
+            await state.unmount();
+            repository.clear();
+        }
+    });
+
+    it('pages only on active search and restores the loaded list on clear', async () => {
+        const first = summary('search-first', { title: 'Planning', anchorSessionId: null });
+        const second = summary('search-match', { title: 'Release notes', anchorSessionId: null });
+        discussionApi.list.mockImplementation(async input => input.state === 'archived' ? succeededList([], null)
+            : input.cursor ? succeededList([second], null) : succeededList([first], 'search-page-2'));
+        const { profile, screen } = await renderConversations({ homeList: true, column: true });
+        const row = (id: string) => screen.findByTestId(`session-discussion-row-${id}`);
+        await vi.waitFor(() => expect(row(first.id)).not.toBeNull());
+        const pages = () => discussionApi.list.mock.calls.filter(([input]) => input.cursor === 'search-page-2').length;
+        const idle = pages();
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const executor = createDefaultActionExecutor();
+        const context = { surface: 'agent' as const, serverId: profile.id, runtimeAccountId: credentials.accountId };
+        const search = (searchQuery: string) => act(async () => {
+            expect(await executor.execute('discussion.list.view.set', { serverId: profile.id, accountId: credentials.accountId,
+                filters: { state: 'active', attention: 'any', unreadOnly: false }, searchQuery }, context)).toMatchObject({ ok: true });
+        });
+        await search('release');
+        await vi.waitFor(() => expect(row(second.id)).not.toBeNull());
+        expect(row(first.id)).toBeNull();
+        const active = pages();
+        await search('');
+        await vi.waitFor(() => expect(row(first.id)).not.toBeNull());
+        expect(row(second.id)).not.toBeNull();
+        const cleared = pages();
+        console.info('DISCUSSION_SEARCH_PAGE_COST', JSON.stringify({ idle, active, cleared }));
+        expect({ idle, active, cleared }).toEqual({ idle: 0, active: 1, cleared: 1 });
+    });
+
     it('changes real loaded membership through typed Discussion Actions without another list read', async () => {
         discussionApi.list.mockImplementation(() => succeededList([
             summary('read', { title: 'Read', anchorSessionId: null }),
@@ -361,7 +749,7 @@ describe('DiscussionsList and its Session anchor consumer', () => {
         const filters = { state: 'active' as const, attention: 'any' as const, unreadOnly: true };
         const requests = discussionApi.list.mock.calls.length;
         await act(async () => {
-            expect(await executor.execute('discussion.list.view.set', { ...target, filters }, context)).toEqual({ ok: true, result: { ok: true } });
+            expect(await executor.execute('discussion.list.view.set', { ...target, filters }, context)).toMatchObject({ ok: true, result: { ok: true } });
         });
         expect(screen.findByTestId('session-discussion-row-read')).toBeNull();
         expect(screen.findByTestId('session-discussion-row-unread')).not.toBeNull();
@@ -378,7 +766,7 @@ describe('DiscussionsList and its Session anchor consumer', () => {
         expect(await invokeScopeAction('discussion.list.view.set', { ...target, filters: { ...filters, unreadOnly: false } }, { ...context, runtimeAccountId: 'another-account' }))
             .toMatchObject({ ok: false, errorCode: 'client_surface_unavailable' });
         expect(screen.findByTestId('session-discussion-row-read')).toBeNull();
-        await act(async () => { expect(await executor.execute('discussion.list.view.reset', target, context)).toEqual({ ok: true, result: { ok: true } }); });
+        await act(async () => { expect(await executor.execute('discussion.list.view.reset', target, context)).toMatchObject({ ok: true, result: { ok: true } }); });
         expect(screen.findByTestId('session-discussion-row-read')).not.toBeNull();
         await screen.unmount();
         expect(await executor.execute('discussion.list.view.get', target, context)).toMatchObject({ ok: false, errorCode: 'client_surface_unavailable' });
@@ -406,10 +794,23 @@ describe('DiscussionsList and its Session anchor consumer', () => {
             resetServerFeaturesClientForTests();
             const { screen } = await renderConversations(options);
             await vi.waitFor(() => expect(screen.findByTestId('session-conversations-unavailable')).not.toBeNull(), { timeout: 1000 });
-            expect(screen.getTextContent(), name).toContain(t('session.collaboration.discussion.unavailable'));
+            // The list says the list is unavailable, never one conversation's state.
+            expect(screen.getTextContent(), name).toContain(t('session.collaboration.discussion.listUnavailable'));
+            expect(screen.getTextContent(), name).not.toContain(t('session.collaboration.discussion.unavailable'));
             expect(screen.getTextContent(), name).toContain(t(expectedReason));
             expect(screen.findByTestId('session-discussion-activity-list'), name).toBeNull();
         }
+    });
+
+    it('keeps the main screen\'s title row over the unavailable list and leads a signed-out Home to sign in again', async () => {
+        const { screen } = await renderConversations({ homeList: true, column: true, credentialAvailable: false });
+        await vi.waitFor(() => expect(screen.findByTestId('session-conversations-unavailable')).not.toBeNull(), { timeout: 1000 });
+        // The same column and title as the ready list; nothing can be created while the list cannot be read.
+        expect(screen.findByTestId('discussions-column')).not.toBeNull();
+        expect(screen.getTextContent()).toContain(t('session.collaboration.discussion.title'));
+        expect(screen.findByTestId('session-discussion-new:header')).toBeNull();
+        await screen.pressByTestIdAsync('session-conversations-unavailable-action');
+        expect(navigation.push).toHaveBeenCalled();
     });
 
     it('explains an encryption-mode mismatch as a pane state with a read retry, never an endless preparation', async () => {
@@ -586,7 +987,7 @@ describe('DiscussionsList and its Session anchor consumer', () => {
         expect(navigation.push).toHaveBeenLastCalledWith(expect.stringContaining(`serverId=${encodeURIComponent(credentials.serverId)}`));
     });
 
-    it('renders the bounded recent-author projection as a compact accessible avatar stack', async () => {
+    it('leads a pane row with its latest author only, so its title keeps the pane text edge', async () => {
         const discussion = summary('discussion-authors', {
             title: 'Review authors',
             recentAuthorAccountIds: [credentials.accountId, 'account-b', 'account-c'],
@@ -598,8 +999,8 @@ describe('DiscussionsList and its Session anchor consumer', () => {
         // The row's one accessible name carries the facts; the avatars are decoration.
         expect(screen.findByTestId('session-discussion-row-discussion-authors')?.props.accessibilityLabel).toContain('Review authors');
         expect(screen.findByTestId(`session-discussion-row-recent-author-discussion-authors-${credentials.accountId}`)).not.toBeNull();
-        expect(screen.findByTestId('session-discussion-row-recent-author-discussion-authors-account-b')).not.toBeNull();
-        expect(screen.findByTestId('session-discussion-row-recent-author-discussion-authors-account-c')).not.toBeNull();
+        expect(screen.findByTestId('session-discussion-row-recent-author-discussion-authors-account-b')).toBeNull();
+        expect(screen.findByTestId('session-discussion-row-recent-author-discussion-authors-account-c')).toBeNull();
     });
 
 
@@ -676,6 +1077,26 @@ describe('DiscussionsList and its Session anchor consumer', () => {
         ).toBe(true));
         // An unanswered probe must never read as "nothing archived".
         expect(readListItems(screen).map((item) => item.kind)).toContain('archived_disclosure');
+    });
+
+    // QA-RERUN-1113 F3: an open Archived group whose list settles empty (the last one was restored) goes away.
+    it('withdraws an open archived group once its list is proven empty', async () => {
+        discussionApi.list.mockImplementation((input?: Readonly<{ state?: 'active' | 'archived'; limit?: number }>) => (
+            input?.state === 'archived' && input.limit === 1
+                ? Promise.resolve({ kind: 'failed' as const, errorCode: 'offline' })
+                : succeededList([], null)
+        ));
+        const { screen } = await renderConversations();
+
+        await vi.waitFor(() => expect(readListItems(screen).map((item) => item.kind)).toContain('archived_disclosure'));
+        await screen.pressByTestIdAsync('session-discussion-archived-disclosure');
+        await vi.waitFor(() => expect(discussionApi.list.mock.calls.some(([input]) => input?.state === 'archived'
+            && (input as Readonly<{ limit?: number }>).limit === undefined)).toBe(true));
+        await vi.waitFor(() => {
+            const kinds = readListItems(screen).map((item) => item.kind);
+            expect(kinds).not.toContain('archived_disclosure');
+            expect(kinds).not.toContain('archived_empty');
+        });
     });
 
     it('does not own a second repository decision apart from the shared Lane 05 registry', async () => {

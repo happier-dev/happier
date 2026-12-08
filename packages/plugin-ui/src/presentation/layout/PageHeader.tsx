@@ -1,15 +1,25 @@
 import { createContext, isValidElement, useCallback, useContext, useRef, useState, type ReactNode } from 'react';
-import { View } from 'react-native';
+import { themeSurfaceDataSet } from '@happier-dev/plugin-sdk/ui/theme-surfaces';
+import { Dimensions, Platform, Text, View } from 'react-native';
 
-import { useOptionalHappierUiTheme, useOptionalHappierUiTypography } from '../../environment/context.js';
+import { useOptionalHappierUiPalette, useOptionalHappierUiTheme, useOptionalHappierUiTypography } from '../../environment/context.js';
+import { HAPPIER_SKELETON_BAR, HappierSkeletonBlock } from '../feedback/Skeleton.js';
 import type { HappierFocusable, HappierLayoutChangeEvent, HappierStyleProp } from '../portableTypes.js';
+import { HappierMiddleEllipsisText, HappierPageHeaderMetaId, HappierPageHeaderMetaIdAnchor, type HappierPageHeaderMetaIdCopy } from './PageHeaderMetaId.js';
 import { HappierText, useHappierTextPresentation } from '../text/Text.js';
+import { useHappierLayoutTextAlign } from '../text/layoutTextAlign.js';
 import { useHappierCollectionDetailWidth, useHappierCollectionLayout } from '../collection/collectionLayout.js';
-import { HAPPIER_PAGE_METRICS, resolveHappierPageBackMeasuringLine, resolveHappierPageBackPlacement } from './pageMetrics.js';
+import { HAPPIER_PAGE_METRICS, isHappierPageRowNarrow, resolveHappierPageBackMeasuringLine, resolveHappierPageBackPlacement } from './pageMetrics.js';
+import { HappierPageHeaderFlushTopContext, HappierShellTitleRowContext, resolveHappierTitleRowInsetPx } from './shellTitleRow.js';
 import { HAPPIER_PAGE_TEXT, resolveHappierPageTextStyle, type HappierPageTextRole } from './pageText.js';
+import { HAPPIER_SPACE_STEPS } from '../../environment/spacing.js';
 import { useHappierColumnEdgeRemainder } from './columnEdge.js';
+import { formatHappierPageCount, HappierPageCountLine, type HappierPageCountPart } from './PageCountLine.js';
 import { HappierPressable } from '../interaction/Pressable.js';
 import { happierFocusRingStyle } from '../interaction/focusVisible.js';
+import { HappierStatusDot } from '../status/StatusDot.js';
+import { HAPPIER_TONE_COLOR_TOKEN, resolveHappierToneTextColor } from '../semantics.js';
+import { HAPPIER_COLLECTION_LIST_METRICS } from '../collection/CollectionList.js';
 
 /** One fact on a page header's meta line: "@handle", "Personal Home", "End-to-end encrypted". */
 export type HappierPageHeaderMetaFact = Readonly<{
@@ -17,8 +27,18 @@ export type HappierPageHeaderMetaFact = Readonly<{
   text: string;
   /** A small glyph before the text, already themed by the caller (a lock for encryption). */
   icon?: ReactNode;
+  /**
+   * The fact needs the reader (`attention`) or says something failed (`danger`): its words in that ink after the
+   * tone's dot ("● Review requested"). Every other fact stays quiet.
+   */
+  tone?: 'attention' | 'danger';
   /** The fact is an address, path or id: drawn in the mono face. */
   mono?: boolean;
+  /**
+   * The fact is still being read: a quiet bar as wide as `text` (a representative value, such as a role's name) holds
+   * its place, so the facts after it stand where they will stand when it arrives.
+   */
+  pending?: boolean;
   testID?: string;
   /**
    * The fact leads to the thing it names (the session a Run came from): the fact itself is the
@@ -26,6 +46,11 @@ export type HappierPageHeaderMetaFact = Readonly<{
    */
   onPress?: () => void;
   accessibilityLabel?: string;
+  /**
+   * Plain words before a link fact's link ("Server:" before "vps-1 · looked after by Happier Cloud"): they name the
+   * fact and stay outside the link, so only the thing it leads to is underlined.
+   */
+  prefix?: string;
 }>;
 
 /**
@@ -43,8 +68,18 @@ export type HappierPageHeaderProps = Readonly<{
   title: ReactNode;
   /** Whether the title is drawn. `false` when navigation chrome already shows it (the purpose line stays). */
   showTitle?: boolean;
-  /** A surface's one greeting or display heading, above the regular page-title step. */
-  titleProminence?: 'page' | 'hero';
+  /**
+   * Where the thing sits among its siblings, on one quiet line over the title ("High · 3 of 6" over a pushed
+   * finding). Drawn only with the title.
+   */
+  kicker?: string;
+  /**
+   * Navigation leaves the page's name to the page (a phone tab's top level, or a pushed phone page whose bar holds
+   * only Back and the page's controls, as a Project's): it draws the large title. Every other
+   * page, and any entity with a `leading` mark, draws the page title. This is the whole rule (DESIGN.md "One title
+   * rule"); hosts state this fact and pages never choose a title size.
+   */
+  largeTitle?: boolean;
   /** An inline mark after the title, such as a release-channel badge. */
   titleAccessory?: ReactNode;
   /** One sentence saying what the page is for (string or element, as for `title`). */
@@ -61,39 +96,70 @@ export type HappierPageHeaderProps = Readonly<{
    * place while the facts load.
    */
   meta?: readonly HappierPageHeaderMetaFact[];
+  /** The minimum number of fact lines to keep in a narrow column while values open. */
+  reserveNarrowMetaLines?: number;
   /** A leading identity mark (entity logo, avatar). */
   leading?: ReactNode;
+  /**
+   * `identity` (default): the mark leads the whole identity block. `title`: only the mark and the title form the
+   * icon row, the mark on the title's line; the description, details and facts start on the column's text edge
+   * under them (a catalog listing, owner 2026-11-11).
+   */
+  markSpan?: 'identity' | 'title';
   /** At most one primary page action plus context controls (e.g. a machine chip). */
   actions?: ReactNode;
   /**
-   * `wrap` (default): prefer the title row, but wrap controls beneath rather than squeeze the title.
+   * `wrap` (default): stack under the identity in a narrow column. In a wider column, prefer the
+   * title row and wrap controls beneath if they would squeeze the title.
    * `inline`: controls stay on the title row, pushed to its end, and the description sits under the
    * title beside them (an editor header with a status line under the actions).
    * `hang`: `inline`, with the mark and the controls hanging from the title's line, and the
    * description, details and facts running beneath both at the identity's full width (an entity page
-   * whose sentence is long).
+   * whose sentence is long). With a title-only mark, controls stack below the full-width identity
+   * on narrow columns.
+   * `shrink`: `hang`'s geometry for a collection page whose controls are a chooser and a few icons (R8): the
+   * title keeps its own width and the controls stay on its line at any width, giving up width themselves (a
+   * chooser truncates its name) rather than wrapping beneath it.
    */
-  actionsLayout?: 'wrap' | 'inline' | 'hang';
+  actionsLayout?: 'wrap' | 'inline' | 'hang' | 'shrink';
   /**
-   * The title line keeps a control's height even while it has no controls, for a page whose controls
-   * arrive after its title (a plugin page's Run on chip), so their arrival never moves the title.
+   * The actions are only the page's overflow "⋯". Where Back takes its own line above the title (a narrow page), "⋯"
+   * ends that line, as a phone's navigation bar draws it, instead of standing on a row of its own under the title.
    */
-  reserveControlLine?: boolean;
+  overflowOnly?: boolean;
+  /** How the default text owner copies a mono meta fact; without it the fact is plain mono text. */
+  metaIdCopy?: HappierPageHeaderMetaIdCopy;
   /**
    * A status line under the actions ("Unsaved changes · Save · Ready"). It is the actions' own row:
    * as wide as the actions above it, wrapping within them and ending on their edge, so its changing
-   * words never take width from the title. The slot reserves two normal text
-   * lines so a one-to-two-line readout does not move the document beneath it.
+   * words never take width from the title. Without actions (a phone's navigation bar took them) it has
+   * no row to hang from and takes its own line under the summary, so it stands in one place whatever the
+   * title's width. The slot reserves two normal text lines so a one-to-two-line readout does not move
+   * the document beneath it.
    */
   status?: ReactNode;
+  /**
+   * The page's count line from its owner's reported counts ("12 apps · 3 failing"), last in the header: each
+   * part already says its number in words; absent or empty parts drop out, and no part means no line.
+   */
+  count?: readonly HappierPageCountPart[];
+  /** The counts are still being read: the line keeps its place, empty, so nothing moves when they arrive. */
+  countPending?: boolean;
   /** The surrounding navigation's back control, when there is one. */
   renderBack?: HappierPageHeaderBackRender | null;
+  /**
+   * Added to the page's text inset on the leading side only: the title, its lines and the controls start this much
+   * further in, on the edge of content that hangs beside a mark column (a workflow's steps on a phone). Absent: 0.
+   */
+  contentInsetPx?: number;
   /**
    * The page's content column width. The header centres itself in it, and the
    * back control sits in the gutter left of it when the pane leaves room.
    * Absent, the column is the pane.
    */
   columnMaxWidthPx?: number;
+  /** The containing page frame's outer width, including its inset, for header and Back placement. */
+  initialFrameWidthPx?: number;
   /**
    * How a string slot is drawn. Happier core supplies its own text owner (its
    * font families and text scaling); absent, the shared text owner draws each
@@ -117,19 +183,42 @@ export type HappierPageHeaderTextRender = (input: Readonly<{
   header: boolean;
   /** A meta fact that is an address, path or id: the host's mono face. */
   mono?: boolean;
+  /** A meta fact that needs the reader or failed: its words in that tone's ink. */
+  tone?: 'attention' | 'danger';
+  /** A link fact's words: underlined in their own ink. */
+  link?: boolean;
 }>) => ReactNode;
+
+/** The app text host renders the accessory in the same text flow as the heading. */
+export const HappierPageHeaderInlineTitleContext = createContext<
+  ((input: Parameters<HappierPageHeaderTextRender>[0], inlineEnd: ReactNode) => ReactNode) | null
+>(null);
+
+const inlineTitleAccessoryStyle = { marginStart: 8, verticalAlign: 'middle' } as const;
 
 /** Package-private binding from the public PageHeader adapter; not an author physical-ref prop. */
 export const HappierPageHeadingBindingContext = createContext<((target: HappierFocusable | null) => void) | undefined>(undefined);
 
-function useDefaultPageTextRender(): HappierPageHeaderTextRender {
+function useDefaultPageTextRender(metaIdCopy: HappierPageHeaderMetaIdCopy | undefined): HappierPageHeaderTextRender {
   const headingRef = useContext(HappierPageHeadingBindingContext);
   const theme = useOptionalHappierUiTheme();
   const typography = useOptionalHappierUiTypography();
+  // The header's words start on the page's edge, beside their mark (`useHappierLayoutTextAlign`).
+  const align = useHappierLayoutTextAlign();
   return useCallback((input) => {
     const color = theme === null
       ? undefined
+      : input.tone !== undefined ? resolveHappierToneTextColor(theme, input.tone)
       : input.header ? theme.colors.text : theme.colors.secondaryText;
+    if (input.mono && metaIdCopy) {
+      const words = [resolveHappierPageTextStyle('meta', typography), color === undefined ? null : { color }];
+      const mono = theme?.typography.code.fontFamily ? { fontFamily: theme.typography.code.fontFamily } : null;
+      return <HappierPageHeaderMetaId value={input.text} {...metaIdCopy} host={{
+        renderValue: (value) => <HappierMiddleEllipsisText value={value} style={[...words, mono]} />,
+        renderCopied: (label) => <HappierText style={words}>{label}</HappierText>,
+        renderAnchor: (anchor) => <HappierPageHeaderMetaIdAnchor {...anchor} />,
+      }} />;
+    }
     return (
       <HappierText
         ref={input.header ? headingRef : undefined}
@@ -137,6 +226,8 @@ function useDefaultPageTextRender(): HappierPageHeaderTextRender {
         accessibilityRole={input.header ? 'header' : undefined}
         style={[
           resolveHappierPageTextStyle(input.role, typography),
+          align,
+          input.link ? { textDecorationLine: 'underline' } : null,
           input.mono && theme?.typography.code.fontFamily ? { fontFamily: theme.typography.code.fontFamily } : null,
           color === undefined ? null : { color },
         ]}
@@ -144,7 +235,7 @@ function useDefaultPageTextRender(): HappierPageHeaderTextRender {
         {input.text}
       </HappierText>
     );
-  }, [headingRef, theme, typography]);
+  }, [align, headingRef, metaIdCopy, theme, typography]);
 }
 
 function renderPageText(
@@ -168,24 +259,30 @@ function renderPageText(
  * width beside the actions, the actions wrap beneath it.
  */
 export function HappierPageHeader(props: HappierPageHeaderProps) {
-  const defaultRenderText = useDefaultPageTextRender();
+  const defaultRenderText = useDefaultPageTextRender(props.metaIdCopy);
   const { metricScale } = useHappierTextPresentation({});
   const renderText = props.renderText ?? defaultRenderText;
+  const renderInlineTitle = useContext(HappierPageHeaderInlineTitleContext);
   const showTitle = props.showTitle !== false;
+  // An empty list of facts is no facts: the header draws no meta line and keeps no gap for one.
+  const meta = props.meta !== undefined && props.meta.length > 0 ? props.meta : undefined;
   // Inside a column that already draws part of the edge (a detail's body), the title keeps the text edge.
   const textInsetPx = useHappierColumnEdgeRemainder(HAPPIER_PAGE_METRICS.pageTextInsetPx);
+  const contentInsetPx = props.contentInsetPx ?? 0;
   const renderBack = props.renderBack ?? null;
   const showsBack = showTitle && renderBack !== null;
-  const collectionMode = useHappierCollectionLayout()?.mode ?? null;
+  const collectionLayout = useHappierCollectionLayout();
+  const onShellTitleRow = useContext(HappierShellTitleRowContext);
+  const flushTop = useContext(HappierPageHeaderFlushTopContext);
+  const collectionMode = collectionLayout?.mode ?? null;
   const detailWidthPx = useHappierCollectionDetailWidth();
-  // The pane's width decides whether back fits in the gutter left of the
-  // column. Every header measures it: a back control often arrives after the
-  // pane's one mount layout (it follows the route), and a handler attached
-  // late never hears that layout, which left back hidden while "measuring".
-  const [paneWidthPx, setPaneWidthPx] = useState<number | null>(null);
+  // The header's own width decides compact identity layout. For an unframed
+  // header outside a split, the box also spans the available pane. Measure it
+  // even before a route supplies its Back control.
+  const [measuredWidthPx, setMeasuredWidthPx] = useState<number | null>(null);
   const handleLayout = useCallback((event: HappierLayoutChangeEvent) => {
     const widthPx = event.nativeEvent.layout.width;
-    setPaneWidthPx((current) => (current === widthPx ? current : widthPx));
+    setMeasuredWidthPx((current) => (current === widthPx ? current : widthPx));
   }, []);
 
   // An entity header whose actions cannot share the title's line moves them, as one group, after the
@@ -193,9 +290,16 @@ export function HappierPageHeader(props: HappierPageHeaderProps) {
   // split column's width at which they wrapped is remembered; only a wider column tries the line again.
   const [splitWidthPx, setSplitWidthPx] = useState<number | null>(null);
   const [identityHeightPx, setIdentityHeightPx] = useState(0);
+  // A title-only mark row puts the purpose and facts under the whole row; wrapped controls start beneath them.
+  const [textBelowRowHeightPx, setTextBelowRowHeightPx] = useState(0);
+  const handleTextBelowRowLayout = useCallback((event: HappierLayoutChangeEvent) => {
+    const { height } = event.nativeEvent.layout;
+    setTextBelowRowHeightPx(current => current === height ? current : height);
+  }, []);
   const [leadingHeightPx, setLeadingHeightPx] = useState(0);
   const [actionsHeightPx, setActionsHeightPx] = useState(0);
   const [actionsWrapWidthPx, setActionsWrapWidthPx] = useState<number | null>(null);
+  const [actionsNaturalWidthPx, setActionsNaturalWidthPx] = useState(0);
   const splitWidthRef = useRef<number | null>(null);
   // Sizes, not positions: a web layout event reports a box that resized, never one that only moved, so
   // the wrap is read from the shared line growing taller than its tallest item.
@@ -237,6 +341,9 @@ export function HappierPageHeader(props: HappierPageHeaderProps) {
     const { height } = event.nativeEvent.layout;
     setActionsHeightPx(current => current === height ? current : height);
     naturalWidthsRef.current.actions = Math.max(naturalWidthsRef.current.actions, event.nativeEvent.layout.width);
+    // Hanging is decided by the actions drawn now: controls that left (a phone bar took Deploy) free the name's line.
+    const currentWidthPx = event.nativeEvent.layout.width;
+    setActionsNaturalWidthPx(current => current === currentWidthPx ? current : currentWidthPx);
     if (splitWidthRef.current !== null) predictActionsWrap(splitWidthRef.current);
   }, [predictActionsWrap]);
   // Layout events arrive in no fixed order: whichever of the column, title and actions lands last decides.
@@ -265,14 +372,36 @@ export function HappierPageHeader(props: HappierPageHeaderProps) {
     setLeadingHeightPx(current => current === height ? current : height);
   }, []);
 
-  if (!showTitle && !props.description && !props.actions && !props.status && !props.details && !props.meta) return null;
+  const hasCount = props.countPending === true || (props.count !== undefined && formatHappierPageCount(props.count) !== null);
+  if (!showTitle && !props.description && !props.actions && !props.status && !props.details && !meta && !hasCount) return null;
 
   const columnMaxWidthPx = props.columnMaxWidthPx ?? Number.POSITIVE_INFINITY;
-  const centered = props.compactPresentation === 'centered' && paneWidthPx !== null && paneWidthPx < HAPPIER_PAGE_METRICS.rowStackBelowWidthPx;
-  const hangsFromTitle = !centered && props.actionsLayout === 'hang';
+  const frameWidthPx = props.initialFrameWidthPx ?? detailWidthPx;
+  const centeredWidthPx = frameWidthPx ?? measuredWidthPx;
+  const centered = props.compactPresentation === 'centered' && centeredWidthPx !== null
+    && centeredWidthPx < HAPPIER_PAGE_METRICS.rowStackBelowWidthPx;
+  const knownContentWidthPx = Math.min(frameWidthPx ?? Dimensions.get('window').width, columnMaxWidthPx)
+    - textInsetPx * 2 - contentInsetPx;
+  const narrowColumn = isHappierPageRowNarrow(knownContentWidthPx);
+  const wrapActions = props.actionsLayout === undefined || props.actionsLayout === 'wrap';
+  // A hanging title-only mark has full-width supporting lines. On a narrow column its actions
+  // follow those lines from the start. Other hanging layouts keep their title-line controls.
+  const stackActions = showTitle && !centered && narrowColumn
+    && (wrapActions || (props.actionsLayout === 'hang' && props.markSpan === 'title'));
+  // Hanging keeps the controls on the name's line only while the name keeps its column; past that they
+  // take the wrap rule's place after the whole identity, because a controls-only line loses the page's name.
+  const hangLeavesNoName = splitWidthPx !== null && actionsNaturalWidthPx > 0
+    && splitWidthPx - HAPPIER_PAGE_METRICS.pageHeaderColumnGapPx - actionsNaturalWidthPx < HAPPIER_PAGE_METRICS.sectionTextMinWidthPx;
+  const shrinkActions = !centered && props.actionsLayout === 'shrink';
+  const hangIdentity = !centered && (props.actionsLayout === 'hang' || shrinkActions);
+  // Shrinking controls never leave the name's line: they give up their own width instead.
+  const hangsFromTitle = hangIdentity && !stackActions && (shrinkActions || !hangLeavesNoName);
   const inlineActions = hangsFromTitle || (!centered && props.actionsLayout === 'inline');
-  // The header's own measurement wins; until it arrives, the split's detail width places back.
-  const backPlacement = resolveHappierPageBackPlacement({ paneWidthPx: paneWidthPx ?? detailWidthPx, columnMaxWidthPx, backShown: showsBack });
+  // The mark keeps to the title's row; what supports the title runs under both, from the column's edge.
+  const markOnTitleRow = props.markSpan === 'title' && Boolean(props.leading) && showTitle && !centered;
+  const backPlacement = resolveHappierPageBackPlacement({
+    paneWidthPx: props.initialFrameWidthPx ?? detailWidthPx ?? measuredWidthPx, columnMaxWidthPx, backShown: showsBack,
+  });
 
   // In the gutter the arrow is outside the flow, anchored to what sits on the
   // content's left edge (the mark, else the text), so that keeps its place and
@@ -282,9 +411,12 @@ export function HappierPageHeader(props: HappierPageHeaderProps) {
   // gutter elsewhere), so nothing moves on arrival.
   const measuring = showsBack && backPlacement === null;
   const measuringOnLine = measuring && resolveHappierPageBackMeasuringLine({ backShown: showsBack, collectionMode, detailWidthPx });
-  const titleRole = props.titleProminence === 'hero' ? 'heroTitle' : 'pageTitle';
+  const titleRole = props.largeTitle === true && !props.leading ? 'heroTitle' : 'pageTitle';
   const titleLineHeight = HAPPIER_PAGE_TEXT[titleRole].lineHeight;
-  const backLine = renderBack && !centered && (backPlacement === 'above-title' || measuringOnLine) ? (
+  const backOnLine = Boolean(renderBack) && !centered && (backPlacement === 'above-title' || measuringOnLine);
+  const actionsOnBackLine = props.overflowOnly === true && Boolean(props.actions) && backOnLine;
+  const actions = actionsOnBackLine ? undefined : props.actions;
+  const backLine = renderBack && backOnLine ? (
     <View
       testID={props.testID ? `${props.testID}-back-line` : undefined}
       style={[
@@ -293,6 +425,7 @@ export function HappierPageHeader(props: HappierPageHeaderProps) {
       ]}
     >
       {renderBack({})}
+      {actionsOnBackLine ? <View style={{ marginLeft: 'auto' }}>{props.actions}</View> : null}
     </View>
   ) : null;
   const gutterBack = renderBack && (backPlacement === 'gutter' || (measuring && !measuringOnLine)) ? (
@@ -314,76 +447,118 @@ export function HappierPageHeader(props: HappierPageHeaderProps) {
   ) : null;
 
   const wrapPart = props.wrapPart ?? null;
-  const renderedTitle = showTitle ? renderPageText(props.title, titleRole, renderText, true) : null;
+  // Web can put the accessory in the title's text flow and center each line independently.
+  // Native paragraphs group their descendants for accessibility, so the native accessory stays a sibling.
+  const inlineTitle = showTitle && Platform.OS === 'web' && centered && renderInlineTitle &&
+    props.titleAccessory && typeof props.title === 'string' && props.title
+    ? renderInlineTitle({ role: titleRole, text: props.title, header: true }, <>
+      {/* The word joiner keeps the action beside the last word. */}
+      <Text>{'\u2060'}</Text>
+      <View style={inlineTitleAccessoryStyle}>{props.titleAccessory}</View>
+    </>)
+    : null;
+  const renderedTitle = showTitle ? inlineTitle ?? renderPageText(props.title, titleRole, renderText, true) : null;
   const title = renderedTitle && wrapPart ? wrapPart('title', renderedTitle) : renderedTitle;
-  const titleLine = title && props.titleAccessory ? (
+  const titleLine = title && props.titleAccessory && !inlineTitle ? (
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
       <View style={{ flexShrink: 1, minWidth: 0 }}>{title}</View>
       {props.titleAccessory}
     </View>
   ) : title;
+  // The purpose sits directly under the title: the title's own line box is the air between them, so title and
+  // purpose read as one block and whatever comes after (tabs, chips, the count) starts a group of its own
+  // (OWNER-UI-1115B A1: a line gap here read as more space than the step to the controls).
+  const titleToDescriptionGapPx = 0;
+  // Reserve the normal two-line readout before its words change. Longer/scaled content can still grow instead of being clipped.
+  const statusReserveStyle = { minHeight: HAPPIER_PAGE_TEXT.meta.lineHeight * metricScale * 2 + HAPPIER_PAGE_METRICS.pageHeaderLineGapPx };
+  // A status with no actions has no actions row to sit under: it closes the identity's text instead (FIN-DESIGN-ACCEPT-4 A).
+  const statusUnderIdentity = Boolean(props.status) && !actions && !centered;
   const textBelowTitleContent = (
     <>
       {props.description ? (
-        <View style={showTitle ? { marginTop: HAPPIER_PAGE_METRICS.pageHeaderLineGapPx } : undefined}>
+        <View style={showTitle ? { marginTop: titleToDescriptionGapPx } : undefined}>
           {renderPageText(props.description, 'pageDescription', renderText)}
         </View>
       ) : null}
       {props.details && props.detailsPlacement !== 'column' ? (
-        <View style={{ marginTop: HAPPIER_PAGE_METRICS.pageHeaderLineGapPx }}>{props.details}</View>
+        // The first line under the title takes the title's rhythm; a line under the purpose takes the line gap.
+        <View style={{ marginTop: props.description ? HAPPIER_PAGE_METRICS.pageHeaderLineGapPx : titleToDescriptionGapPx }}>{props.details}</View>
       ) : null}
-      {props.meta ? (
+      {meta ? (
         <PageHeaderMetaLine
           testID={props.testID ? `${props.testID}-meta` : undefined}
-          facts={props.meta}
+          facts={meta}
           renderText={renderText}
           centered={centered}
-          spaced={!props.details && (showTitle || Boolean(props.description))}
+          minHeight={narrowColumn && props.reserveNarrowMetaLines !== undefined
+            ? HAPPIER_PAGE_TEXT.meta.lineHeight * metricScale * props.reserveNarrowMetaLines
+            : undefined}
+          // An entity's facts directly under its name read as its subtitle (OWNER-UI round 2, item 4): only a line
+          // already under a purpose keeps the line gap.
+          spaced={!props.details && Boolean(props.description)}
         />
+      ) : null}
+      {statusUnderIdentity ? (
+        <View style={[{ marginTop: HAPPIER_PAGE_METRICS.pageHeaderLineGapPx, alignItems: 'flex-start' }, statusReserveStyle]}>
+          {props.status}
+        </View>
       ) : null}
     </>
   );
   const textBelowTitle = wrapPart ? wrapPart('supporting', textBelowTitleContent) : textBelowTitleContent;
-  const splitTitleLine = showTitle && !centered && !inlineActions && Boolean(props.actions || props.status || props.reserveControlLine);
-  const actionsBelowIdentity = splitTitleLine
+  // Every title line is the same line, with controls or without, so a header's actions (however late they arrive)
+  // never move the title or what sits under it.
+  const splitTitleLine = showTitle && !centered && !inlineActions;
+  // Hanging controls hang from that same line: the title is centred on their control-height line, so it sits on the
+  // shell title row with them instead of at its own line's top (SHELL-ACCEPT-1117 #7).
+  const titleOnControlLine = splitTitleLine || (showTitle && hangsFromTitle);
+  const measureSplit = splitTitleLine && !stackActions;
+  const stackInTitleColumn = stackActions && !markOnTitleRow;
+  // Hanging controls hang from the name's line; where the column is too narrow for that, they take the line right under
+  // it, and the purpose and facts run beneath them as they run beneath both on a wide column. Those lines are the ones
+  // whose words arrive late (a Machine's health and roles), so nothing that lands later ever sits above the controls.
+  const actionsLeadSupporting = stackActions && props.actionsLayout === 'hang';
+  const hasSupporting = Boolean(props.description) || Boolean(props.details && props.detailsPlacement !== 'column') || meta !== undefined;
+  // Only actions still drawn wrap beneath: a remembered wrap never reserves room for actions that left
+  // (a phone's navigation chrome takes Save and Cancel when the window narrows).
+  const actionsBelowIdentity = measureSplit && Boolean(actions)
     && actionsWrapWidthPx !== null && splitWidthPx !== null && splitWidthPx <= actionsWrapWidthPx;
-  const columnContentWidthPx = paneWidthPx === null ? splitWidthPx
-    : Math.max(0, Math.min(paneWidthPx, columnMaxWidthPx) - textInsetPx * 2);
+  const columnContentWidthPx = measuredWidthPx === null ? splitWidthPx
+    : Math.max(0, Math.min(measuredWidthPx, columnMaxWidthPx) - textInsetPx * 2 - contentInsetPx);
   // A mark sharing the identity's row consumes this part of the column. If it wraps onto its own
   // row, the identity already spans the column and the wrapped actions need no horizontal escape.
   const leadingInsetPx = props.leading && columnContentWidthPx !== null && splitWidthPx !== null
     ? Math.max(0, columnContentWidthPx - splitWidthPx) : 0;
   const sharedLeadingHeightPx = leadingInsetPx > 0 ? leadingHeightPx : 0;
   const identityOffsetTopPx = Math.max(0, sharedLeadingHeightPx - identityHeightPx) / 2;
-  const wrappedActionsTopPx = Math.max(sharedLeadingHeightPx, identityHeightPx) - identityOffsetTopPx + 12;
+  const wrappedActionsTopPx = Math.max(sharedLeadingHeightPx, identityHeightPx) - identityOffsetTopPx + 12
+    + (markOnTitleRow ? textBelowRowHeightPx : 0);
   const wrappedActionsWidthPx = splitWidthPx === null ? undefined : splitWidthPx + leadingInsetPx;
-  const actionsContent = props.actions || props.status ? (
+  const actionsContent = actions ? (
             <View
-              onLayout={splitTitleLine ? (event: HappierLayoutChangeEvent) => {
+              onLayout={measureSplit || hangsFromTitle ? (event: HappierLayoutChangeEvent) => {
                 handleActionsNaturalLayout(event);
-                if (!actionsBelowIdentity) handleLineActionsLayout(event);
+                if (measureSplit && !actionsBelowIdentity) handleLineActionsLayout(event);
               } : undefined}
               style={{
-                flexShrink: inlineActions ? 0 : 1,
+                flexShrink: inlineActions && !shrinkActions ? 0 : 1,
                 maxWidth: '100%',
+                ...(shrinkActions ? { minWidth: 0 } : null),
                 alignItems: centered ? 'center' : inlineActions ? 'flex-end' : 'stretch',
                 rowGap: HAPPIER_PAGE_METRICS.pageHeaderLineGapPx,
               }}
             >
-              {props.actions ? (
-                <View style={{ flexDirection: 'row', flexWrap: inlineActions ? 'nowrap' : 'wrap', alignItems: 'center', justifyContent: centered ? 'center' : 'flex-start', gap: 8, maxWidth: '100%' }}>
-                  {props.actions}
+              {actions ? (
+                // Controls wider than the whole column (large text in a narrow document) wrap within it, ending on
+                // the actions' edge, rather than drawing past it; shrinking controls give up width instead.
+                <View style={{ flexDirection: 'row', flexWrap: shrinkActions ? 'nowrap' : 'wrap', alignItems: 'center', justifyContent: centered ? 'center' : inlineActions ? 'flex-end' : 'flex-start', gap: 8, maxWidth: '100%', ...(shrinkActions ? { flexShrink: 1, minWidth: 0 } : null) }}>
+                  {actions}
                 </View>
               ) : null}
-              {props.status ? (
+              {props.status && !statusUnderIdentity ? (
                 // Zero intrinsic width, then the actions' width: the status wraps under them and never
                 // widens the group the title shares its row with.
-                <View style={[
-                  props.actions ? { width: 0, minWidth: '100%', alignItems: 'flex-end' } : { alignItems: 'flex-end' },
-                  // Reserve the normal two-line readout before its words change.
-                  // Longer/scaled content can still grow instead of being clipped.
-                  { minHeight: HAPPIER_PAGE_TEXT.meta.lineHeight * metricScale * 2 + HAPPIER_PAGE_METRICS.pageHeaderLineGapPx },
-                ]}>
+                <View style={[{ width: 0, minWidth: '100%', alignItems: 'flex-end' }, statusReserveStyle]}>
                   {props.status}
                 </View>
               ) : null}
@@ -391,9 +566,18 @@ export function HappierPageHeader(props: HappierPageHeaderProps) {
           ) : null;
   const actionsBlock = actionsContent && wrapPart ? wrapPart('supporting', actionsContent) : actionsContent;
 
+  // The kicker names what the page is over its title. Beside a mark it leads the title's own column, so the mark
+  // stands level with the kicker, title and facts as one identity (lab session-orchestration G2: "Bot template").
+  const kickerInColumn = Boolean(props.leading) && !centered;
+  const kicker = props.kicker && showTitle ? (
+    <View testID={props.testID ? `${props.testID}-kicker` : undefined}>
+      {renderText({ role: 'meta', text: props.kicker, header: false })}
+    </View>
+  ) : null;
   return (
     <View
       testID={props.testID}
+      {...{ dataSet: themeSurfaceDataSet('page-header', 'root', 'default') }}
       onLayout={handleLayout}
       style={{ alignItems: 'center' }}
     >
@@ -402,18 +586,29 @@ export function HappierPageHeader(props: HappierPageHeaderProps) {
           width: '100%',
           maxWidth: props.columnMaxWidthPx,
           paddingHorizontal: textInsetPx,
+          ...(contentInsetPx > 0 ? { paddingLeft: textInsetPx + contentInsetPx } : null),
           // When navigation chrome already shows the title, the purpose line takes the title's place
-          // right under that chrome instead of leaving the title's room empty above it.
-          paddingTop: showTitle ? HAPPIER_PAGE_METRICS.pageHeaderPaddingTopPx : HAPPIER_PAGE_METRICS.pageHeaderUnderChromePaddingTopPx,
+          // right under that chrome instead of leaving the title's room empty above it. A page heading a desktop
+          // shell pane, or a detail beside a collection's list, puts its title line (a control's height) on the
+          // shell's one title row, level with the rail's first icon and every column title (owner 2026-11-10).
+          // Elsewhere (a phone's body title, a window without the shell) the page keeps the page's top.
+          // A large title hangs from the phone bar that left it the name, as close as the purpose line would.
+          paddingTop: flushTop && showTitle ? 0 : !showTitle || props.largeTitle === true
+            ? HAPPIER_PAGE_METRICS.pageHeaderUnderChromePaddingTopPx
+            : onShellTitleRow || collectionLayout?.detailBeside === true
+              ? resolveHappierTitleRowInsetPx(HAPPIER_PAGE_METRICS.controlHeightPx)
+              : HAPPIER_PAGE_METRICS.pageHeaderPaddingTopPx,
           paddingBottom: HAPPIER_PAGE_METRICS.pageHeaderPaddingBottomPx,
         }}
       >
         {backLine}
+        {kicker && !kickerInColumn ? kicker : null}
         <View
           testID={props.testID ? `${props.testID}-title-row` : undefined}
+          {...{ dataSet: themeSurfaceDataSet('page-header', 'title-row', 'default') }}
           // Inline actions (and the status line under them) hang from the title's top edge, so a status
           // that wraps to another line never re-centres, and so moves, the identity beside it.
-          style={{ position: 'relative', flexDirection: centered ? 'column' : 'row', flexWrap: centered ? 'nowrap' : 'wrap', alignItems: inlineActions ? 'flex-start' : 'center', columnGap: HAPPIER_PAGE_METRICS.pageHeaderColumnGapPx, rowGap: 12 }}
+          style={{ position: 'relative', flexDirection: centered ? 'column' : 'row', flexWrap: centered ? 'nowrap' : 'wrap', alignItems: inlineActions || hangIdentity ? 'flex-start' : 'center', columnGap: HAPPIER_PAGE_METRICS.pageHeaderMarkGapPx, rowGap: 12 }}
         >
           {renderBack && centered && backPlacement === 'above-title'
             // A compact centred identity keeps back at the pane's top-left corner.
@@ -421,39 +616,52 @@ export function HappierPageHeader(props: HappierPageHeaderProps) {
             : null}
           {props.leading ? (
             <View
-              onLayout={handleLeadingLayout}
+              onLayout={stackActions ? undefined : handleLeadingLayout}
               // Hanging, the mark hangs from the title's line: centred on it, its overflow inside the header's padding.
-              style={[{ flexShrink: 0, position: 'relative' }, hangsFromTitle && showTitle ? { height: titleLineHeight, justifyContent: 'center' } : null]}
+              style={[{ flexShrink: 0, position: 'relative' }, hangIdentity && showTitle ? { height: hangsFromTitle ? Math.max(titleLineHeight, HAPPIER_PAGE_METRICS.controlHeightPx) : titleLineHeight, justifyContent: 'center' } : null]}
             >
               {wrapPart ? wrapPart('mark', props.leading) : props.leading}
               {gutterBack}
             </View>
           ) : null}
           <View
-            onLayout={splitTitleLine ? handleSplitLayout : undefined}
+            onLayout={measureSplit || hangsFromTitle ? handleSplitLayout : undefined}
             style={{ flexGrow: centered ? 0 : 1, flexShrink: 1, flexBasis: centered ? 'auto' : HAPPIER_PAGE_METRICS.sectionTextMinWidthPx, minWidth: 0, ...(centered ? { width: '100%', alignItems: 'center' } : {}) }}
           >
+              {kicker && kickerInColumn ? kicker : null}
               <View
-                onLayout={splitTitleLine && !actionsBelowIdentity ? handleTitleLineLayout : undefined}
-                style={{ position: 'relative', flexDirection: centered ? 'column' : 'row', flexWrap: centered ? 'nowrap' : 'wrap', alignItems: inlineActions ? 'flex-start' : 'center', columnGap: HAPPIER_PAGE_METRICS.pageHeaderColumnGapPx, rowGap: 12, ...(centered ? { width: '100%' } : {}) }}
+                onLayout={measureSplit && !actionsBelowIdentity ? handleTitleLineLayout : undefined}
+                // Hanging, the controls stay on the title's line at any width and the title wraps beside them, so
+                // they never land between the title and its facts (a narrow column beside a companion).
+                style={{ position: 'relative', flexDirection: centered || stackInTitleColumn ? 'column' : 'row',
+                  flexWrap: centered || hangsFromTitle || stackInTitleColumn ? 'nowrap' : 'wrap',
+                  alignItems: stackInTitleColumn ? 'stretch' : inlineActions && !shrinkActions ? 'flex-start' : 'center',
+                  columnGap: HAPPIER_PAGE_METRICS.pageHeaderColumnGapPx, rowGap: stackInTitleColumn ? 0 : 12,
+                  ...(centered ? { width: '100%' } : {}) }}
               >
                 {/* The title's own measured width decides the line: when it and the actions don't fit
                     side by side, the actions wrap beneath it instead of squeezing a short name onto two
                     lines (DESIGN-14 D5). A title wider than the row still wraps within it. */}
                 <View
-                  onLayout={splitTitleLine && !actionsBelowIdentity ? handleTitleBoxLayout : undefined}
-                  style={{ position: 'relative', flexGrow: centered ? 0 : 1, flexShrink: 1, flexBasis: splitTitleLine || centered ? 'auto' : HAPPIER_PAGE_METRICS.sectionTextMinWidthPx, minWidth: 0, ...(centered ? { width: '100%', alignItems: 'center' } : {}), ...(props.reserveControlLine && splitTitleLine ? { minHeight: HAPPIER_PAGE_METRICS.controlHeightPx, justifyContent: 'center' } : {}) }}
+                  onLayout={measureSplit && !actionsBelowIdentity ? handleTitleBoxLayout : undefined}
+                  style={{ position: 'relative', flexGrow: centered ? 0 : 1, flexShrink: shrinkActions ? 0 : 1, flexBasis: splitTitleLine || centered || shrinkActions ? 'auto' : hangsFromTitle ? 0 : HAPPIER_PAGE_METRICS.sectionTextMinWidthPx, minWidth: 0, ...(centered ? { width: '100%', alignItems: 'center' } : {}), ...(titleOnControlLine ? { minHeight: HAPPIER_PAGE_METRICS.controlHeightPx, justifyContent: 'center' } : {}) }}
                 >
                   {props.leading ? null : gutterBack}
-                  {splitTitleLine ? <View onLayout={handleTitleNaturalLayout} style={{ alignSelf: 'flex-start', maxWidth: '100%' }}>{titleLine}</View> : titleLine}
-                  {splitTitleLine || hangsFromTitle ? null : textBelowTitle}
+                  {/* One wrapper at every layout: switching between inline and wrapped controls (a phone
+                      recomposing) keeps the title's element, so an editable name keeps focus and caret. */}
+                  <View onLayout={measureSplit ? handleTitleNaturalLayout : undefined}
+                    style={splitTitleLine ? { alignSelf: 'flex-start', maxWidth: '100%' } : undefined}>{titleLine}</View>
+                  {splitTitleLine || hangsFromTitle || markOnTitleRow ? null : textBelowTitle}
                 </View>
-                {actionsBlock ? (
+                {stackInTitleColumn && !actionsLeadSupporting ? <View key="supporting">{textBelowTitle}</View> : null}
+                {actionsBlock && !(stackActions && markOnTitleRow) ? (
                   <View
                     key="actions"
-                    testID={actionsBelowIdentity && props.testID ? `${props.testID}-actions-below` : undefined}
+                    testID={(actionsBelowIdentity || stackActions) && props.testID ? `${props.testID}-actions-below` : undefined}
                     style={[
-                      { flexShrink: inlineActions ? 0 : 1, maxWidth: '100%' },
+                      { flexShrink: inlineActions && !shrinkActions ? 0 : 1, maxWidth: '100%', ...(shrinkActions ? { minWidth: 0 } : null) },
+                      // The title keeps the text edge; its controls end on the sheets' and fields' edge under them.
+                      centered || actionsBelowIdentity || stackActions ? null : { marginRight: -Math.max(0, textInsetPx - HAPPIER_PAGE_METRICS.sheetInsetPx) },
                       actionsBelowIdentity ? {
                         position: 'absolute',
                         left: -leadingInsetPx,
@@ -461,20 +669,41 @@ export function HappierPageHeader(props: HappierPageHeaderProps) {
                         width: wrappedActionsWidthPx,
                         maxWidth: wrappedActionsWidthPx ?? '100%',
                         flexDirection: 'row',
-                      } : inlineActions ? { marginLeft: 'auto' } : null,
+                      } : stackInTitleColumn ? { marginTop: 12, alignSelf: 'flex-start' } : inlineActions ? { marginLeft: 'auto' } : null,
                     ]}
                   >
                     {actionsBlock}
                   </View>
                 ) : null}
+                {stackInTitleColumn && actionsLeadSupporting ? <View key="supporting" style={actionsBlock && hasSupporting ? { marginTop: 12 } : null}>{textBelowTitle}</View> : null}
               </View>
-              {splitTitleLine || hangsFromTitle ? textBelowTitle : null}
+              {(splitTitleLine || hangsFromTitle) && !markOnTitleRow && !stackInTitleColumn ? textBelowTitle : null}
           </View>
         </View>
+        {stackActions && markOnTitleRow && actionsBlock && actionsLeadSupporting ? (
+          <View key="actions-below" testID={props.testID ? `${props.testID}-actions-below` : undefined} style={{ marginTop: 12, alignSelf: 'flex-start', maxWidth: '100%' }}>
+            {actionsBlock}
+          </View>
+        ) : null}
+        {markOnTitleRow ? (
+          <View key="supporting" testID={props.testID ? `${props.testID}-supporting` : undefined} onLayout={stackActions ? undefined : handleTextBelowRowLayout}
+            style={actionsLeadSupporting && actionsBlock && hasSupporting ? { marginTop: 12 } : undefined}>{textBelowTitle}</View>
+        ) : null}
+        {stackActions && markOnTitleRow && actionsBlock && !actionsLeadSupporting ? (
+          <View key="actions-below" testID={props.testID ? `${props.testID}-actions-below` : undefined} style={{ marginTop: 12, alignSelf: 'flex-start', maxWidth: '100%' }}>
+            {actionsBlock}
+          </View>
+        ) : null}
         {/* The controls keep their title-line parent even while drawn below the whole identity row.
             This empty row reserves exactly their measured height without mounting a second control. */}
-        {actionsBelowIdentity ? <View pointerEvents="none" style={{ height: actionsHeightPx, marginTop: 12 }} /> : null}
+        {actionsBelowIdentity ? <View testID={props.testID ? `${props.testID}-actions-reserve` : undefined} pointerEvents="none" style={{ height: actionsHeightPx, marginTop: 12 }} /> : null}
         {props.details && props.detailsPlacement === 'column' ? <View style={{ marginTop: HAPPIER_PAGE_METRICS.pageHeaderLineGapPx }}>{props.details}</View> : null}
+        {hasCount ? (
+          <View style={{ marginTop: HAPPIER_PAGE_METRICS.pageHeaderLineGapPx }}>
+            <HappierPageCountLine parts={props.count ?? []} {...(props.countPending === true ? { pending: true } : {})}
+              {...(props.testID === undefined ? {} : { testID: `${props.testID}:count` })} />
+          </View>
+        ) : null}
       </View>
     </View>
   );
@@ -490,21 +719,34 @@ function PageHeaderMetaLine(props: Readonly<{
   facts: readonly HappierPageHeaderMetaFact[];
   renderText: HappierPageHeaderTextRender;
   centered: boolean;
+  minHeight?: number;
   /** Directly under the description or title; an identifier row above is already padded by its button. */
   spaced: boolean;
 }>) {
-  const focusColor = useOptionalHappierUiTheme()?.colors.focus;
+  const theme = useOptionalHappierUiTheme();
+  const focusColor = theme?.colors.focus;
+  const palette = useOptionalHappierUiPalette();
+  const skeletonColor = palette?.skeleton ?? theme?.colors.control ?? 'transparent';
   // Each fact's vertical centre in the line; facts on one wrapped row share it.
   const [centres, setCentres] = useState<Readonly<Record<string, number>>>({});
-  // A fact reports its layout when its own size changes, not when a narrower line only moves it to
-  // the next row (web measures size). The line's width keys the facts, so a new width measures them
-  // again and a separator that now ends a line is hidden.
+  // A fact reports its layout when its own size changes, not when a narrower line or a grown neighbour
+  // only moves it to the next row (web measures size). The line's width and its facts' words key the
+  // facts, so a new width or a fact that arrives or changes measures them all again and a separator
+  // that now ends a line is hidden.
   const [lineWidth, setLineWidth] = useState(0);
+  const factsSignature = props.facts.map((fact) => `${fact.key}:${fact.text}`).join('|');
   const measureFact = (key: string) => (event: HappierLayoutChangeEvent) => {
     const { y, height } = event.nativeEvent.layout;
     const centre = y + height / 2;
     setCentres((current) => (current[key] === centre ? current : { ...current, [key]: centre }));
   };
+  // Facts that each carry their own glyph (a machine's presence, OS, cores, memory, uptime) read as a row of
+  // instruments (machine-surfaces-1204 header): the glyph parts them, so no "·" is drawn and the gap is wider. A wrapped
+  // line starts on the first glyph's edge.
+  const glyphed = props.facts.length > 1 && props.facts.every((fact) => fact.icon != null);
+  // Only a drawn separator needs the line's geometry; without one, flex wrap alone places the facts.
+  const separated = props.facts.length > 1 && !glyphed;
+  const textRole = 'meta';
   const endsLine = (index: number) => {
     const here = centres[props.facts[index]!.key];
     const next = centres[props.facts[index + 1]!.key];
@@ -513,23 +755,42 @@ function PageHeaderMetaLine(props: Readonly<{
   return (
     <View
       testID={props.testID}
-      onLayout={(event: HappierLayoutChangeEvent) => {
+      onLayout={separated ? (event: HappierLayoutChangeEvent) => {
         const width = Math.round(event.nativeEvent.layout.width);
         setLineWidth((current) => (current === width ? current : width));
-      }}
+      } : undefined}
       style={[
-        { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: props.centered ? 'center' : 'flex-start', columnGap: 6, minHeight: 18 },
+        { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: props.centered ? 'center' : 'flex-start',
+          columnGap: glyphed ? HAPPIER_SPACE_STEPS.s16 : 6, ...(glyphed ? { rowGap: HAPPIER_SPACE_STEPS.s4 } : null),
+          minHeight: props.minHeight ?? HAPPIER_PAGE_TEXT[textRole].lineHeight,
+          ...(props.minHeight === undefined ? null : { alignContent: 'flex-start' }) },
         props.spaced ? { marginTop: HAPPIER_PAGE_METRICS.pageHeaderLineGapPx } : null,
       ]}
     >
       {props.facts.map((fact, index) => (
         // A fact and the separator that closes it wrap as one group: the fact's words never break
         // across lines, so a line never ends on a lone "·" after half a fact.
-        <View key={`${fact.key}@${lineWidth}`} testID={fact.testID} onLayout={measureFact(fact.key)} style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0, maxWidth: '100%' }}>
-          {fact.onPress === undefined ? <>
+        <View key={separated ? `${fact.key}@${lineWidth}@${factsSignature}` : fact.key} testID={fact.testID}
+          onLayout={separated ? measureFact(fact.key) : undefined} style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0, maxWidth: '100%' }}>
+          {fact.pending === true ? (
+            <View aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={{ position: 'relative', flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              {glyphed ? fact.icon : null}
+              <View style={{ opacity: 0 }}>
+                {props.renderText({ role: textRole, text: fact.text, header: false, ...(fact.mono ? { mono: true } : {}) })}
+              </View>
+              <View style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, justifyContent: 'center' }}>
+                <HappierSkeletonBlock color={skeletonColor} width="100%" height={HAPPIER_SKELETON_BAR.height} radius={HAPPIER_SKELETON_BAR.radius} />
+              </View>
+            </View>
+          ) : fact.onPress === undefined ? <>
+            {fact.tone === undefined || theme === null ? null
+              : <HappierStatusDot color={theme.colors[HAPPIER_TONE_COLOR_TOKEN[fact.tone]]} size={HAPPIER_COLLECTION_LIST_METRICS.troubleDotSize} />}
             {fact.icon ?? null}
-            {props.renderText({ role: 'meta', text: fact.text, header: false, ...(fact.mono ? { mono: true } : {}) })}
+            {props.renderText({ role: textRole, text: fact.text, header: false, ...(fact.mono ? { mono: true } : {}),
+              ...(fact.tone === undefined ? {} : { tone: fact.tone }) })}
           </> : (
+            <>
+            {fact.prefix ? props.renderText({ role: textRole, text: fact.prefix, header: false }) : null}
             <HappierPressable
               accessibilityRole="link"
               {...(fact.accessibilityLabel === undefined ? {} : { accessibilityLabel: fact.accessibilityLabel })}
@@ -541,10 +802,11 @@ function PageHeaderMetaLine(props: Readonly<{
               ]}
             >
               {fact.icon ?? null}
-              {props.renderText({ role: 'meta', text: fact.text, header: false, ...(fact.mono ? { mono: true } : {}) })}
+              {props.renderText({ role: textRole, text: fact.text, header: false, link: true, ...(fact.mono ? { mono: true } : {}) })}
             </HappierPressable>
+            </>
           )}
-          {index < props.facts.length - 1 ? (
+          {separated && index < props.facts.length - 1 ? (
             <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" aria-hidden style={endsLine(index) ? { opacity: 0 } : undefined}>
               {props.renderText({ role: 'meta', text: '·', header: false })}
             </View>

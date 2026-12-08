@@ -75,6 +75,7 @@ describe('resolveMachineRegistrationIdentity', () => {
             expect(identity).toEqual(expect.objectContaining({
                 installationId: expect.any(String),
                 installationPublicKey: expect.any(String),
+                installationXWingPublicKey: expect.stringMatching(/^[A-Za-z0-9_-]{1622}$/u),
                 installationProof: expect.objectContaining({
                     version: 1,
                     algorithm: 'ed25519',
@@ -85,6 +86,11 @@ describe('resolveMachineRegistrationIdentity', () => {
                 replacementCandidateAccountId: 'account-1',
                 contentPublicKeyFingerprint: expect.stringMatching(/^content-public-key-sha256:[a-f0-9]{64}$/u),
             }));
+            expect(identity.payload).toHaveProperty('installationXWingPublicKey', identity.installationXWingPublicKey);
+            expect(await resolveMachineRegistrationIdentity({
+                machineId: 'machine-new', token: createJwt('account-1'),
+                contentPublicKey: new Uint8Array([1, 2, 3]),
+            })).toEqual(identity);
             expect(verifyMachineInstallationProof({
                 payload: identity.payload,
                 proof: identity.installationProof,

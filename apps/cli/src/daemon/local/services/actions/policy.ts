@@ -78,9 +78,13 @@ export function resolveLocalServiceActionEligibility(
     input: ResolveLocalServiceActionEligibilityInput,
 ): LocalServiceActionDecisionV1 {
     if (input.target.kind === 'managed_service') {
+        if (input.target.handle.kind === 'environment'
+            && (input.action === 'stop_managed' || input.action === 'restart_managed')) {
+            return deniedDecision(input.action, 'use_machines_services_control');
+        }
         const snapshot = input.target.handle.snapshot();
         if (input.action === 'stop_managed') return snapshot.state === 'stopped'
-            ? deniedDecision(input.action, 'managed_service_stopped')
+            ? enabledDecision(input.action)
             : enabledDecision(input.action, { requiresConfirmation: true, auditRequired: true });
         // Exact retained resource cleanup is independent of serving/new-effect authority.
         if (!input.target.handle.isCurrent()) return deniedDecision(input.action, 'managed_service_not_current');

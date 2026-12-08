@@ -8,6 +8,7 @@ import type {
 } from './sessionClientDurableMutationTypes';
 import { createRegisteredSessionStateFieldMutation } from './sessionClientDurableMutationTypes';
 import {
+    SESSION_TRANSCRIPT_OBSERVATION_BATCH_EVENT_V1,
     SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_EVENT_V1,
     SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1,
     SessionTranscriptObservationInputSchema,
@@ -184,11 +185,39 @@ function createDeferred(): Readonly<{
     return { promise, resolve };
 }
 
+/**
+ * Home's batch event observes each member through the single-observation path in order and stops
+ * at the first refusal. Boundary fakes answer it the same way from their own single answer.
+ */
+function answeringTranscriptBatches(
+    emitWithAck: (event: string, payload: unknown) => Promise<unknown>,
+): (event: string, payload: unknown) => Promise<unknown> {
+    return async (event, payload) => {
+        if (event !== SESSION_TRANSCRIPT_OBSERVATION_BATCH_EVENT_V1) return await emitWithAck(event, payload);
+        const acks: unknown[] = [];
+        for (const observation of (payload as { observations: unknown[] }).observations) {
+            const ack = await emitWithAck(SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1, observation);
+            acks.push(ack);
+            if ((ack as { ok?: unknown } | null)?.ok !== true) break;
+        }
+        return { ok: true, acks };
+    };
+}
+
+/** Transcript rows Home observed through either the single or the batch event. */
+function readObservedTranscriptLocalIds(calls: ReadonlyArray<readonly unknown[]>): string[] {
+    return calls.flatMap(([event, payload]) => event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1
+        ? [String((payload as { localId: string }).localId)]
+        : event === SESSION_TRANSCRIPT_OBSERVATION_BATCH_EVENT_V1
+            ? (payload as { observations: Array<{ localId: string }> }).observations.map(observation => observation.localId)
+            : []);
+}
+
 function createConnectedSocket() {
     return {
         connected: true,
         emit: () => undefined,
-        emitWithAck: async (event: string, payload: unknown) => {
+        emitWithAck: answeringTranscriptBatches(async (event: string, payload: unknown) => {
             if (event === SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_EVENT_V1) {
                 return { ok: true, capability: 'session-transcript-observation-v1' };
             }
@@ -204,7 +233,7 @@ function createConnectedSocket() {
                 didWrite: true,
                 ingestedAt: 200,
             };
-        },
+        }),
     };
 }
 
@@ -219,12 +248,47 @@ function createStorageExhaustedError(): NodeJS.ErrnoException {
 }
 
 describe('createRuntimeSessionClientDurableMutationOutbox', () => {
+    it('holds accepted Turn publication until the matching Home acknowledgement', async () => {
+        const started = createDeferred();
+        const release = createDeferred();
+        const socket = { connected: true, emit: () => undefined, async emitWithAck(_event: string, payload: unknown) {
+            started.resolve();
+            await release.promise;
+            return { ok: true, receipt: { ...(payload as object), decision: 'applied', appliedAt: 101 } };
+        } };
+        const outbox = createRuntimeSessionClientDurableMutationOutbox({ token: 'token', sessionId: 'session-1',
+            flushOnReady: false, getSocket: () => socket, requestReconnect: () => undefined });
+        let published = false;
+        try {
+            await outbox.awaitReady();
+            const publication = outbox.enqueueSessionTurnMutation({ v: 1, sessionId: 'session-1', mutationId: 'accepted-begin',
+                action: 'begin', turnId: 'turn-1', observedAt: 100 }, { awaitDelivery: true }).then(() => { published = true; });
+            await started.promise;
+            await drainAsyncWork();
+            expect(published).toBe(false);
+            release.resolve();
+            await publication;
+            expect(published).toBe(true);
+        } finally { release.resolve(); await outbox.close(); }
+    });
+    it.each(['missing-turn', 'stale-in-progress', 'duplicate-mutation'] as const)('refuses a brokered effect after Home settles begin as %s', async decision => {
+        const socket = { connected: true, emit: () => undefined, async emitWithAck(_event: string, payload: unknown) {
+            return { ok: true, receipt: { ...(payload as object), decision, appliedAt: 101 } };
+        } };
+        const outbox = createRuntimeSessionClientDurableMutationOutbox({ token: 'token', sessionId: 'session-1',
+            flushOnReady: false, getSocket: () => socket, requestReconnect: () => undefined });
+        try {
+            await outbox.awaitReady();
+            await expect(outbox.enqueueSessionTurnMutation({ v: 1, sessionId: 'session-1', mutationId: 'rejected-begin',
+                action: 'begin', turnId: 'turn-1', observedAt: 100 }, { awaitDelivery: true })).rejects.toThrow();
+        } finally { await outbox.close(); }
+    });
     it('shares flush preparation across concurrent transcript posts and preserves ordered exact acknowledgements', async () => {
         const firstStarted = createDeferred();
         const releaseFirst = createDeferred();
         const normal = createConnectedSocket();
         const sent: string[] = [];
-        const socket = { ...normal, emitWithAck: async (event: string, payload: unknown) => {
+        const socket = { ...normal, emitWithAck: answeringTranscriptBatches(async (event: string, payload: unknown) => {
             if (event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1 && payload && typeof payload === 'object' && 'localId' in payload) {
                 const localId = String(payload.localId);
                 sent.push(localId);
@@ -234,7 +298,7 @@ describe('createRuntimeSessionClientDurableMutationOutbox', () => {
                 }
             }
             return normal.emitWithAck(event, payload);
-        } };
+        }) };
         const outbox = createRuntimeSessionClientDurableMutationOutbox({ token: 'token', sessionId: 'session-1',
             flushOnReady: false, getSocket: () => socket, requestReconnect: () => undefined });
         await outbox.setSessionSyncPendingInputServerContract(serverContract('session_sync_v2_pending_input_v1'));
@@ -258,25 +322,77 @@ describe('createRuntimeSessionClientDurableMutationOutbox', () => {
             await outbox.close();
         }
     });
-    it('returns each acknowledged transcript without waiting for later publications in the shared flush', async () => {
+    it('drains lines queued behind an in-flight line in one ordered round trip, not one per line', async () => {
         const firstStarted = createDeferred();
         const releaseFirst = createDeferred();
+        const observed: string[] = [];
+        let roundTrips = 0;
+        // Home's socket boundary: one ack per observation, in order, for the single and batch events.
+        const ackFor = (payload: unknown) => {
+            const localId = String((payload as { localId: string }).localId);
+            observed.push(localId);
+            return { ok: true, status: 'observed', id: `id-${localId}`, seq: observed.length, localId, didWrite: true, ingestedAt: 200 };
+        };
+        const socket = { connected: true, emit: () => undefined, emitWithAck: async (event: string, payload: unknown) => {
+            if (event === SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_EVENT_V1) return { ok: true, capability: 'session-transcript-observation-v1' };
+            if (event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1) {
+                roundTrips += 1;
+                if ((payload as { localId: string }).localId === 'line-0') { firstStarted.resolve(); await releaseFirst.promise; }
+                return ackFor(payload);
+            }
+            if (event === SESSION_TRANSCRIPT_OBSERVATION_BATCH_EVENT_V1) {
+                roundTrips += 1;
+                return { ok: true, acks: (payload as { observations: unknown[] }).observations.map(ackFor) };
+            }
+            return { ok: false };
+        } };
+        const outbox = createRuntimeSessionClientDurableMutationOutbox({ token: 'token', sessionId: 'session-1',
+            flushOnReady: false, getSocket: () => socket, requestReconnect: () => undefined });
+        await outbox.setSessionSyncPendingInputServerContract(serverContract('session_sync_v2_pending_input_v1'));
+        const publish = (index: number) => outbox.enqueueTranscriptMessage(createTranscriptMutation({
+            localId: `line-${index}`, sidechainId: null, text: `Tool line ${index}`,
+        }));
+        const first = publish(0);
+        await firstStarted.promise;
+        const later = Array.from({ length: 20 }, (_, index) => publish(index + 1));
+        await drainAsyncWork();
+        releaseFirst.resolve();
+        try {
+            const results = await Promise.all([first, ...later]);
+            expect({
+                delivered: results.filter(result => result.delivered).length,
+                roundTrips,
+                inOrder: observed.join() === Array.from({ length: 21 }, (_, index) => `line-${index}`).join(),
+            }).toEqual({ delivered: 21, roundTrips: 2, inOrder: true });
+        } finally {
+            await outbox.close();
+        }
+    });
+    it('returns each acknowledged transcript with its own frame without waiting for later frames of the shared flush', async () => {
+        const firstStarted = createDeferred();
+        const releaseFirst = createDeferred();
+        const frameStarted = createDeferred();
+        const releaseFrame = createDeferred();
         const laterStarted = createDeferred();
         const releaseLater = createDeferred();
         const ordinarySocket = createConnectedSocket();
-        const socket = { ...ordinarySocket, emitWithAck: async (event: string, payload: unknown) => {
+        const socket = { ...ordinarySocket, emitWithAck: answeringTranscriptBatches(async (event: string, payload: unknown) => {
             if (event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1 && payload && typeof payload === 'object' && 'localId' in payload) {
                 if (payload.localId === 'report-1') {
                     firstStarted.resolve();
                     await releaseFirst.promise;
                 }
-                if (payload.localId === 'report-3') {
+                if (payload.localId === 'report-2') {
+                    frameStarted.resolve();
+                    await releaseFrame.promise;
+                }
+                if (payload.localId === 'report-4') {
                     laterStarted.resolve();
                     await releaseLater.promise;
                 }
             }
             return ordinarySocket.emitWithAck(event, payload);
-        } };
+        }) };
         const outbox = createRuntimeSessionClientDurableMutationOutbox({
             token: 'token', sessionId: 'session-1', flushOnReady: false,
             getSocket: () => socket, requestReconnect: () => undefined,
@@ -289,16 +405,21 @@ describe('createRuntimeSessionClientDurableMutationOutbox', () => {
         await firstStarted.promise;
         let secondAcknowledged = false;
         const second = publish(2).then(result => { secondAcknowledged = result.delivered; return result; });
-        const later = [publish(3), publish(4), publish(5)];
+        const third = publish(3);
         await drainAsyncWork();
         releaseFirst.resolve();
+        await frameStarted.promise;
+        // Published while the 2-3 frame is in flight: they belong to a later frame of the shared flush.
+        const later = [publish(4), publish(5)];
+        await drainAsyncWork();
+        releaseFrame.resolve();
         try {
             await laterStarted.promise;
             await drainAsyncWork();
             expect(secondAcknowledged).toBe(true);
         } finally {
             releaseLater.resolve();
-            await Promise.all([first, second, ...later]);
+            await Promise.all([first, second, third, ...later]);
             await outbox.close();
         }
     });
@@ -662,7 +783,7 @@ describe('createRuntimeSessionClientDurableMutationOutbox', () => {
         const socket = {
             connected: true,
             emit: vi.fn(),
-            emitWithAck: vi.fn(async (event: string, payload: unknown) => {
+            emitWithAck: vi.fn(answeringTranscriptBatches(async (event: string, payload: unknown) => {
                 if (event === SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_EVENT_V1) {
                     return { ok: true, capability: 'session-transcript-observation-v1' };
                 }
@@ -678,7 +799,7 @@ describe('createRuntimeSessionClientDurableMutationOutbox', () => {
                     didWrite: true,
                     ingestedAt: 200,
                 };
-            }),
+            })),
         };
         const { createRuntimeSessionClientDurableMutationOutbox } = await import(
             './createRuntimeSessionClientDurableMutationOutbox'
@@ -712,14 +833,28 @@ describe('createRuntimeSessionClientDurableMutationOutbox', () => {
             socket,
         });
         await outbox.setSessionSyncPendingInputServerContract(connectionContract);
+        const recoveriesBeforeActivation = persistenceMocks.recover.mock.calls.length;
         await outbox.activateDelivery();
 
+        expect(persistenceMocks.recover.mock.calls.length - recoveriesBeforeActivation).toBe(1);
         expect(socket.emitWithAck.mock.calls.filter(([event]) => (
             event === SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_EVENT_V1
         ))).toHaveLength(1);
+        expect(readObservedTranscriptLocalIds(socket.emitWithAck.mock.calls)).toHaveLength(3);
+        expect(persistenceMocks.save.mock.calls.at(-1)?.[1]).toEqual([]);
+
+        outbox.deactivateDelivery();
+        await expect(outbox.enqueueTranscriptMessage(createTranscriptMutation({
+            localId: 'queued-4', sidechainId: null, text: 'retained after deactivation',
+        }))).resolves.toEqual({ persisted: true, delivered: false, localId: 'queued-4' });
+        await outbox.setSessionSyncPendingInputServerContract(connectionContract);
+        const recoveriesBeforeReactivation = persistenceMocks.recover.mock.calls.length;
+        await outbox.activateDelivery();
+        expect(persistenceMocks.recover.mock.calls.length - recoveriesBeforeReactivation).toBe(1);
         expect(socket.emitWithAck.mock.calls.filter(([event]) => (
-            event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1
-        ))).toHaveLength(3);
+            event === SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_EVENT_V1
+        ))).toHaveLength(1);
+        expect(readObservedTranscriptLocalIds(socket.emitWithAck.mock.calls)).toHaveLength(4);
         expect(persistenceMocks.save.mock.calls.at(-1)?.[1]).toEqual([]);
         await outbox.close();
     });
@@ -758,6 +893,69 @@ describe('createRuntimeSessionClientDurableMutationOutbox', () => {
                 ]);
             }
         } finally { controller.abort(); await outbox.close(); }
+    });
+
+    it('[p03redesign.T4] asks Home for the terminal follow facts only for an observed commit and hands them to the observer', async () => {
+        persistenceMocks.save.mockResolvedValue(undefined);
+        const followRoutes = { edges: 'none', originalCreatedAt: 200, currentAccountFacts: {
+            defaultRelationships: { assigned: true, direct: false, team: false, group: false },
+            personalFollowSuppressed: false, hasPersistentFollow: false } } as const;
+        const sent: Record<string, unknown>[] = [];
+        const socket = { connected: true, emit: () => undefined,
+            emitWithAck: answeringTranscriptBatches(async (event: string, payload: unknown) => {
+                if (event === SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_EVENT_V1) return { ok: true, capability: 'session-transcript-observation-v1' };
+                const observation = payload as Record<string, unknown>;
+                sent.push(observation);
+                return { ok: true, status: 'observed', id: 'message-id', seq: sent.length, localId: String(observation.localId),
+                    didWrite: true, ingestedAt: 200, ...(observation.followFacts === true ? { followRoutes } : {}) };
+            }) };
+        const outbox = createRuntimeSessionClientDurableMutationOutbox({
+            token: 'token', sessionId: 'session-1', getSocket: () => socket, requestReconnect: () => undefined,
+        });
+        const controller = new AbortController();
+        try {
+            await outbox.setSessionSyncPendingInputServerContract(serverContract('session_sync_v2_pending_input_v1'));
+            await outbox.enqueueTranscriptMessage(createTranscriptMutation({ localId: 'streamed', sidechainId: null, text: 'chunk' }));
+            const terminal = await outbox.enqueueTranscriptMessage(createTranscriptMutation({
+                localId: 'terminal', sidechainId: null, text: 'done' }), { observeCommitSignal: controller.signal });
+            await expect(terminal.whenCommitted).resolves.toEqual({ localId: 'terminal', committedSequence: 2, followRoutes });
+            expect(sent.map(observation => [observation.localId, observation.followFacts ?? null]))
+                .toEqual([['streamed', null], ['terminal', true]]);
+            // The request is per attempt, never part of the retained journal.
+            expect(JSON.stringify(persistenceMocks.save.mock.calls)).not.toContain('followFacts');
+        } finally { controller.abort(); await outbox.close(); }
+    });
+
+    it('records each failed transcript delivery attempt in the Session runner log', async () => {
+        persistenceMocks.save.mockResolvedValue(undefined);
+        const { logger } = await import('@/ui/logger');
+        const infoFile = vi.spyOn(logger, 'infoFile');
+        const socket = createConnectedSocket();
+        const acknowledge = socket.emitWithAck;
+        let fail = true;
+        socket.emitWithAck = async (event, payload) => {
+            if (event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1 && fail) throw new Error('transport disconnected');
+            return await acknowledge(event, payload);
+        };
+        const outbox = createRuntimeSessionClientDurableMutationOutbox({
+            token: 'token', sessionId: 'session-1', flushOnReady: false,
+            getSocket: () => socket, requestReconnect: () => undefined,
+        });
+        const failures = () => infoFile.mock.calls.filter(([message]) => message === '[API] Durable session mutation delivery failed').length;
+        try {
+            await outbox.setSessionSyncPendingInputServerContract(serverContract('session_sync_v2_pending_input_v1'));
+            const pending = outbox.enqueueTranscriptMessage(createTranscriptMutation({
+                localId: 'logged-output', sidechainId: null, text: 'retained',
+            }), { awaitDelivery: false });
+            await pending;
+            await vi.waitFor(() => expect(failures()).toBe(1));
+            fail = false;
+            await outbox.flush('flush');
+            expect(failures()).toBe(1);
+        } finally {
+            infoFile.mockRestore();
+            await outbox.close();
+        }
     });
 
     it('waits for exact transcript delivery through a failed flush before allowing ordered input acceptance', async () => {
@@ -2861,74 +3059,6 @@ describe('createRuntimeSessionClientDurableMutationOutbox', () => {
         }
     });
 
-    it('keeps Activity custody and exact waiters pending when unsupported retirement persistence rejects', async () => {
-        const retirementRetry = createDeferred();
-        persistenceMocks.save
-            .mockResolvedValueOnce(undefined)
-            .mockRejectedValueOnce(new Error('retirement save rejected'))
-            .mockImplementationOnce(async () => await retirementRetry.promise)
-            .mockResolvedValue(undefined);
-        const { createRuntimeSessionClientDurableMutationOutbox } = await import(
-            './createRuntimeSessionClientDurableMutationOutbox'
-        );
-        const outbox = createRuntimeSessionClientDurableMutationOutbox({
-            token: 'token',
-            sessionId: 'session-1',
-            getSocket: () => null,
-            requestReconnect: () => undefined,
-        });
-        const activityMutation: RegisteredSessionStateFieldMutationV1 = {
-            v: 1,
-            sessionId: 'session-1',
-            mutationId: 'unsupported-runtime-activity-session-1',
-            fieldId: 'runtime.activity',
-            deliveryClass: 'durable_best_effort',
-            op: {
-                kind: 'set',
-                value: { state: 'idle', activeCount: 0 },
-            },
-            source: 'runtime',
-            observedAt: 100,
-        };
-
-        const waiter = outbox.enqueueRegisteredSessionStateFieldMutationAndWaitForDelivery(activityMutation);
-        await vi.waitFor(() => expect(persistenceMocks.save).toHaveBeenCalledTimes(1));
-        expect(outbox.readRuntimeActivitySnapshotTail()).toMatchObject({
-            sequence: 1,
-            custody: {
-                identity: { admissionOrder: 1 },
-                value: { state: 'idle', activeCount: 0 },
-            },
-            settlement: null,
-        });
-        await expect(outbox.setSessionSyncPendingInputServerContract(serverContract('released_server_v0_2_1')))
-            .rejects.toThrow('retirement save rejected');
-        const prematureSettlement = await Promise.race([
-            waiter.then(() => 'settled' as const),
-            new Promise<'pending'>((resolve) => setTimeout(() => resolve('pending'), 50)),
-        ]);
-
-        expect(prematureSettlement).toBe('pending');
-        expect(outbox.readRuntimeActivitySnapshotTail()).toMatchObject({
-            sequence: 1,
-            custody: { identity: { admissionOrder: 1 } },
-            settlement: null,
-        });
-        retirementRetry.resolve();
-        await expect(waiter).resolves.toEqual({ status: 'failed' });
-        expect(outbox.readRuntimeActivitySnapshotTail()).toEqual({
-            sequence: 2,
-            custody: null,
-            settlement: null,
-        });
-        expect(persistenceMocks.save).toHaveBeenCalledTimes(3);
-        expect(persistenceMocks.save).toHaveBeenLastCalledWith(
-            'session-1',
-            [],
-            expect.objectContaining({ custody: 'runtime', sessionId: 'session-1' }),
-        );
-    });
-
     it('routes retry-timer flush rejection without an unhandled promise rejection', async () => {
         const previousBaseRetryMs = process.env.HAPPIER_SESSION_MUTATION_OUTBOX_BASE_RETRY_MS;
         const previousMaxRetryMs = process.env.HAPPIER_SESSION_MUTATION_OUTBOX_MAX_RETRY_MS;
@@ -2974,6 +3104,41 @@ describe('createRuntimeSessionClientDurableMutationOutbox', () => {
             else process.env.HAPPIER_SESSION_MUTATION_OUTBOX_MAX_RETRY_MS = previousMaxRetryMs;
             if (previousJitterMs === undefined) delete process.env.HAPPIER_SESSION_MUTATION_OUTBOX_JITTER_MS;
             else process.env.HAPPIER_SESSION_MUTATION_OUTBOX_JITTER_MS = previousJitterMs;
+        }
+    });
+
+    it('sends a transcript append only on the first attempt, so a refused oversized frame retries as the plain full body', async () => {
+        const keys = ['HAPPIER_SESSION_MUTATION_OUTBOX_BASE_RETRY_MS', 'HAPPIER_SESSION_MUTATION_OUTBOX_MAX_RETRY_MS', 'HAPPIER_SESSION_MUTATION_OUTBOX_JITTER_MS'];
+        const saved = keys.map((key) => [key, process.env[key]] as const);
+        process.env.HAPPIER_SESSION_MUTATION_OUTBOX_BASE_RETRY_MS = '1';
+        process.env.HAPPIER_SESSION_MUTATION_OUTBOX_MAX_RETRY_MS = '1';
+        process.env.HAPPIER_SESSION_MUTATION_OUTBOX_JITTER_MS = '0';
+        const normal = createConnectedSocket();
+        const attempts: boolean[] = [];
+        const socket = { ...normal, emitWithAck: async (event: string, payload: unknown) => {
+            if (event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1 && payload && typeof payload === 'object') {
+                attempts.push('append' in payload);
+                // The first frame is refused the way an over-budget socket frame is (transport error).
+                if (attempts.length === 1) throw new Error('socket closed: max buffer size exceeded');
+            }
+            return normal.emitWithAck(event, payload);
+        } };
+        const outbox = createRuntimeSessionClientDurableMutationOutbox({ token: 'token', sessionId: 'session-1',
+            flushOnReady: false, getSocket: () => socket, requestReconnect: () => undefined });
+        try {
+            await outbox.setSessionSyncPendingInputServerContract(serverContract('session_sync_v2_pending_input_v1'));
+            const mutation = { ...createTranscriptMutation({ localId: 'append-retry', sidechainId: null, text: 'Hello world' }),
+                append: { content: { t: 'plain' as const, v: { role: 'agent', content: { type: 'text', text: ' world' } } }, baseLength: 5, baseUpdatedAt: 1 } };
+            // The first attempt settles as not delivered (kept for retry); the retry carries no append.
+            await outbox.enqueueTranscriptMessage(mutation);
+            await vi.waitFor(() => expect(attempts.length).toBeGreaterThanOrEqual(2), { timeout: 10_000 });
+            expect(attempts.slice(0, 2)).toEqual([true, false]);
+        } finally {
+            await outbox.close().catch(() => undefined);
+            for (const [key, value] of saved) {
+                if (value === undefined) delete process.env[key];
+                else process.env[key] = value;
+            }
         }
     });
 });

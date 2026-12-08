@@ -13,6 +13,7 @@ import {
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { resolveRunnerMcpMaterialV1 } from '@happier-dev/protocol/ephemeralRunner/runnerMcpMaterial';
 import { runnerArtifactTargetForPlatform } from '@happier-dev/protocol/ephemeralRunner/runnerArtifact';
+import { ProviderModelBindingSourceV1Schema } from '@happier-dev/protocol/providers/binding-compatibility';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import tweetnacl from 'tweetnacl';
@@ -41,6 +42,10 @@ import { ApiSessionClient } from '@/api/session/sessionClient';
 import { createReadyNotificationDispatcher } from '@/agent/runtime/notifications/createReadyNotificationDispatcher';
 import { decodeBase64, decrypt, encrypt } from '@/api/encryption';
 import { openSessionStoredContent } from '@/session/transport/encryption/sessionStoredContentCodec';
+import {
+  PROVIDER_BROKER_ENDPOINT_PATH_HEADER,
+  PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH,
+} from '@/providers/broker/providerBrokerPrivateProtocol';
 import type { StrictSessionStoredMessageContentEnvelope } from '@happier-dev/protocol';
 
 const boundary = vi.hoisted(() => ({
@@ -157,7 +162,7 @@ async function installProviderAwareSamplePlugin(input: Readonly<{
       supportsNoAuth: false,
       apiKeyTransports: [{
         protocol: 'openai-responses',
-        destination: { kind: 'httpHeader', names: 'anyValidated', formats: ['bearer'] },
+        destination: { kind: 'httpHeader', names: 'anyValidated', formats: ['raw', 'bearer'] },
       }],
     },
     authIsolation: {
@@ -420,21 +425,29 @@ describe('production Ephemeral Runner composition', () => {
     boundary.io.mockImplementation((_serverUrl: string, options: Readonly<{
       auth?: Readonly<{ clientType?: string }>;
     }>) => options.auth?.clientType === 'session-scoped' ? sessionSocket : machineSocket);
+    const featureReads = { authenticated: 0, public: 0 };
     vi.stubGlobal('fetch', vi.fn(async (request: string | URL | Request, init?: RequestInit) => {
       const url = typeof request === 'string'
         ? request
         : request instanceof URL
           ? request.toString()
           : request.url;
-      // The managed connection supervisor probes the Home's public projection
-      // before it dials the Session socket, so both projections must answer or
-      // the composition never reaches its Provider broker.
+      if (url === `http://127.0.0.1:43123${PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH}`) {
+        return new Response(null, {
+          status: 204,
+          headers: { [PROVIDER_BROKER_ENDPOINT_PATH_HEADER]: '/v1' },
+        });
+      }
+      // The public projection remains available to connection recovery.
       if (url.endsWith('/v1/features/authenticated') || url.endsWith('/v1/features')) {
         if (url.endsWith('/v1/features/authenticated')) {
+          featureReads.authenticated += 1;
           const headers = new Headers(
             init?.headers ?? (request instanceof Request ? request.headers : undefined),
           );
           expect(headers.get('authorization')).toBe('Bearer runner-token');
+        } else {
+          featureReads.public += 1;
         }
         const features = FeaturesResponseSchema.parse({
           features: {
@@ -635,6 +648,23 @@ describe('production Ephemeral Runner composition', () => {
               modelId: 'gpt-5',
             },
             descriptor: { id: 'gpt-5', name: 'GPT-5' },
+            sourceFacts: ProviderModelBindingSourceV1Schema.parse({
+              endpoint: {
+                id: 'responses',
+                protocol: 'openai-responses',
+                capabilities: {
+                  streaming: 'supported', toolRoundTrips: 'supported',
+                  statefulResponses: 'unknown', reasoningControls: 'unknown',
+                },
+              },
+              credential: {
+                kind: 'apiKey', required: true, slotId: 'apiKey',
+                transports: [{
+                  id: 'bearer', protocols: ['openai-responses'], uses: ['runtime'],
+                  destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' },
+                }],
+              },
+            }),
             application: applicationBinding,
             sourceRevision: 'source-3',
             availability: 'available',
@@ -718,7 +748,7 @@ describe('production Ephemeral Runner composition', () => {
           machineId: 'machine-1',
           capabilities: expect.objectContaining({
             finiteTransferRpc: { protocolVersions: [1] },
-            sessionInputAdmission: { protocolVersions: [1, 2] },
+            sessionInputAdmission: { protocolVersions: [1, 2, PENDING_INPUT_PROTOCOL_VERSION_V3] },
             sessionFollow: { contextV1: true },
             // Published only because the composition installed the real
             // dispatch receiver; the Home dispatcher gates on exactly this.
@@ -726,6 +756,8 @@ describe('production Ephemeral Runner composition', () => {
           }),
         }),
       ));
+
+      expect(featureReads).toEqual({ authenticated: 1, public: 0 });
 
       const followParams = {
         v: 1,
@@ -782,8 +814,10 @@ describe('production Ephemeral Runner composition', () => {
         }, null, 2));
       });
 
-      await vi.waitFor(() => expect(didAttachProviderInputConsumer).toBe(true), { timeout: 20_000 });
-      expect(agentEvents).toContain('open');
+      await vi.waitFor(() => {
+        expect(didAttachProviderInputConsumer).toBe(true);
+        expect(agentEvents).toContain('open');
+      }, { timeout: 20_000 });
       // The endpoint review chose an ordinary path, not a private managed
       // allocation. Observe the real native Agent request after preparation.
       expect([...new Set(agentWorkingDirectories)]).toEqual([root]);

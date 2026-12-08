@@ -1,4 +1,8 @@
+import { projectSessionRuntimeFailureCause } from '@happier-dev/plugin-sdk/sessions';
+import { AGENT_UNSUPPORTED_CONTENT_TEXT } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { createHash, randomUUID } from 'node:crypto';
+import { createCodexCompactionOperation, type CodexCompactionOperation } from './compaction.js';
+import { resolveCodexPromptCacheTtlMs } from './promptCache.js';
 import type {
   AgentSessionConversationRollbackRequest,
   AgentSessionConversationRollbackResult,
@@ -17,10 +21,12 @@ import type {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { SessionAuthService } from '@happier-dev/plugin-sdk/sessions';
 import { readProviderReasoningEffortOption } from '@happier-dev/plugin-sdk/providers';
+import { readJsonRpcApplicationRejection } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 import {
   AgentRuntimeJsonValueSchema,
   canPublishSessionResumeIdentity,
   buildAgentAccountUsageRecordId,
+  resolvePromptCacheLastUseAtMs,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { isPluginError, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import { isChangeTitleToolNameAlias, readPendingLocalId } from '@happier-dev/plugin-sdk/sessions';
@@ -45,6 +51,7 @@ import {
   type CodexConnectedServiceRefreshSelection,
 } from '../../auth/services/runtime/auth/application.js';
 import {
+  isCodexConnectedServiceId,
   normalizeCodexConnectedServiceAuthGenerationRequest,
   resolveCodexAppliedGeneration,
   resolveCodexAppliedGroupId,
@@ -58,19 +65,22 @@ import {
   type CodexActiveProviderAccount,
 } from '../../auth/services/runtime/auth/accountId.js';
 import { readCodexAuthTokensFromNativeHome } from '../../cli/auth/environment.js';
+import { readAgentStartupFailureDetails } from '@happier-dev/plugin-sdk/sessions';
+import type { SessionTaskSnapshotEntry } from '@happier-dev/plugin-sdk/sessions/work-state';
+import { ConnectedServiceLimitCategoryV1Schema } from '@happier-dev/plugin-sdk/connected-accounts';
 import { readCodexRuntimeRateLimitsSnapshot } from '../../auth/services/quota/runtimeRateLimits.js';
 import { readCodexSessionCatalog, type CodexSessionCatalogReader } from './catalog/index.js';
-import { createCodexGoalControl, createCodexUsageLimitRecoveryControl } from '../controls.js';
-import { createCodexGoalProjection, readCodexGoalPayload, type CodexGoalProjection } from './work/goalProjection.js';
+import { createCodexGoalControl, createCodexUsageLimitRecoveryControl, setCodexGoal } from '../controls.js';
+import { createCodexGoalProjection, readCodexGoalPayload, type CodexGoalProjection, type CodexGoalPayload } from './work/goalProjection.js';
 import { CODEX_ACCOUNT_USAGE_PROVIDER_ID, resolveCodexUsageSubjectRef } from '../../auth/services/usage/identity.js';
 import {
   mapCodexRateLimitSnapshotToProviderAccountUsageSnapshot,
 } from '../../auth/services/usage/snapshot.js';
 import {
-  buildCodexAgentRuntimeDescriptorV1,
   readExactCodexProviderSessionId,
 } from '../../../protocol/runtimeDescriptorV1.js';
 import {
+  assertCodexToolRestrictionAccountSupported,
   assertCodexToolRestrictionModelSupported,
   isCodexAppServerOversizedJsonFrameError,
   resolveCodexHome,
@@ -80,15 +90,16 @@ import {
 import {
   isCodexAppServerDefinitiveMethodNotFoundError,
   isCodexAppServerApplicationRejectionForMethod,
-  isCodexAppServerInvalidParamsError,
-  isCodexAppServerNoActiveTurnToInterruptError,
 } from './compatibility.js';
 import {
   readCodexAppServerRealtimeStartTimeoutMs,
   readCodexAppServerResumeRecoveryTimeoutMs,
   readCodexAppServerRpcTimeoutMs,
 } from './client/timeout.js';
-import { assignInjectedServerKeys, buildCodexAppServerConfigOverrides, listCodexAppServerMcpServerNames } from './config/overrides.js';
+import { assignInjectedServerKeys, buildCodexAppServerConfigOverrides, buildCodexPromptProfileConfig, buildCodexUserMcpServerDisableConfig, resolveCodexHostFunctionNamespace, listCodexAppServerMcpServerNames } from './config/overrides.js';
+import type { CodexCodeModePreference } from './config/overrides.js';
+import { isFirstPartyHappierMcpBridgeServerName } from '../../mcp/serverKeys.js';
+import { CODEX_SUPPORTED_RUNTIME_VERSION } from '../../cli/supportedRuntime.js';
 import {
   CODEX_APP_SERVER_REASONING_EFFORT_CONFIG_OPTION_ID,
   CODEX_APP_SERVER_SERVICE_TIER_CONFIG_OPTION_ID,
@@ -115,9 +126,16 @@ import {
 } from './connectedServiceRuntimeIdentity.js';
 import {
   createCodexAppServerTurnFailure,
+  readCodexAppServerRefusedModelId,
   readCodexAppServerTurnFailureDiagnostic,
+  readCodexAppServerRetryReason,
+  readCodexAppServerFailureCause,
+  readCodexAppServerProviderError,
+  readCodexAppServerRuntimeIssueSource,
+  readCodexAppServerStartupFailure,
+  readCodexAppServerSafeErrorCode,
+  readCodexAppServerStartRejection,
   sanitizeCodexAppServerRuntimeAuthClassification,
-  isCodexAppServerRejectedStartModelEntitlementError,
   isCodexAppServerContextWindowExhaustedError,
   isCodexAppServerWorkspaceRoutingUnauthorizedError,
 } from './turns/failure.js';
@@ -140,7 +158,8 @@ import {
   readProviderEventItemId,
   readProviderEventItemRecord,
   readProviderEventText,
-  readProviderUserMessageText,
+  readProviderUserMessageContent,
+  readProviderUserMessageClientId,
   readCodexTerminalOutcome,
   readModelId,
   readProviderEventTurnId,
@@ -154,6 +173,7 @@ import { handleTokenUsageNotification, type CodexTokenUsageRuntimeObservation } 
 import { buildCodexAppServerTokenCountObservationInput } from '../../usage/tokenCountMessage.js';
 import { isCodexRequestUsageIdentityContradicted, resolveCodexRequestUsageAttribution } from './requestUsageAttribution.js';
 import type { CodexProviderBindingEngineConfigV1 } from '../../providerBinding/runtimeConfig.js';
+import { buildCodexNativeUpstreamConfig, CODEX_NATIVE_UPSTREAM_CONFIG_ENV } from '../../providerBinding/runtimeConfig.js';
 import { createCodexAppServerRealtimeConversation } from './realtime.js';
 import { registerCodexAppServerInteractionHandlers } from './interactions.js';
 
@@ -260,6 +280,8 @@ type CodexAppServerAccountUsageService =
   AgentSessionRuntimeContext['session']['services']['accountUsage'];
 
 type PendingTurn = {
+  compaction?: CodexCompactionOperation;
+  promptCache?: Parameters<typeof resolvePromptCacheLastUseAtMs>[0];
   threadId: string;
   sessionTurnId: string;
   agentTurnId: string | null;
@@ -281,6 +303,9 @@ type PendingTurn = {
   providerOperationIdentity: CodexConnectedServiceRuntimeIdentity | null;
   providerAccountScope: CodexActiveProviderAccount['accountScope'];
   failureSettling?: boolean;
+  retryAttempt?: number;
+  retrying?: boolean;
+  endpointFailureOnRetry?: Error;
   promise: Promise<void>;
   resolve: () => void;
   reject: (error: Error) => void;
@@ -310,29 +335,36 @@ type BufferedTranscriptSegment = {
 };
 
 type CodexAppServerRuntimeTarget =
-  | Readonly<{ happierSessionId: string; executionRunId?: never }>
+  | Readonly<{ happierSessionId: string; executionRunId?: string }>
   | Readonly<{ happierSessionId?: never; executionRunId: string }>;
 
 type CodexAppServerRuntimeParams = CodexAppServerRuntimeTarget & Readonly<{
   host: CodexAppServerRuntimeHost;
   directory: string;
   initialProviderSessionId?: string | null;
+  activeInput?: AgentSessionRuntimeContext['session']['services']['activeInput'];
   appServerEndpoint?: string | null;
   appServerTransport?: 'daemonProxy' | null;
   initialModelId?: string | null;
   initialCollaborationModeId?: string | null;
   initialWorkspaceWrites?: 'allow' | 'deny';
+  initialNativeSandbox?: 'on' | 'off';
   initialPermissionMode?: string;
   initialProviderBinding?: CodexProviderBindingEngineConfigV1 | null;
+  initialProviderConnectionId?: string | null;
   initialProviderModel?: NonNullable<AgentSessionOpenRequest['providerBinding']>['model'];
   connectedAccountService?: Readonly<{ pluginId: string; localId: string }>;
   processEnv?: Readonly<Record<string, string | undefined>>;
   mcpServers?: unknown;
   mcpToolPolicy?: AgentSessionOpenRequest['mcpToolPolicy'];
+  functionTools?: AgentSessionOpenRequest['functionTools'];
+  promptProfile?: AgentSessionOpenRequest['promptProfile'];
   skills?: AgentSessionSkillDelivery;
   toolRestriction?: Pick<AgentSessionConfigurationSnapshot, 'allowedTools' | 'unlistedTools'>;
+  codeModePreference?: CodexCodeModePreference;
   resolveCurrentPolicy?: () => CodexAppServerPolicy | null;
   observeGoal?: (payload: Readonly<{ kind: 'present'; goal: Readonly<Record<string, unknown>> }> | Readonly<{ kind: 'absent' }>) => void | Promise<void>;
+  observePlan?: (entries: readonly SessionTaskSnapshotEntry[]) => Promise<void>;
   goalProjection?: CodexGoalProjection;
 }>;
 
@@ -352,6 +384,7 @@ export type CodexAppServerRuntimeHost = Readonly<{
     disableUserMcpServers: boolean;
     toolRestrictionRequired?: boolean;
     toolRestrictionAllowedMcpServerKeys?: readonly string[];
+    nativeHome?: CodexAppServerRuntimeHost['nativeHome'];
   }>): Promise<DisposableCodexAppServerClient>;
   fetchRateLimitResetCredits?(params: Readonly<{
     accessToken: string;
@@ -371,15 +404,10 @@ export type CodexAppServerRuntimeHost = Readonly<{
   dispose?(): Promise<void>;
 }>;
 
-const CODEX_APP_SERVER_TURN_COMPLETION_SETTLE_MS_ENV_KEY = 'HAPPIER_CODEX_APP_SERVER_TURN_COMPLETION_SETTLE_MS';
-const DEFAULT_CODEX_APP_SERVER_TURN_COMPLETION_SETTLE_MS = 25;
-const MAX_CODEX_APP_SERVER_TURN_COMPLETION_SETTLE_MS = 5_000;
 const CODEX_APP_SERVER_TURN_FAILURE_CODE = 'codex_app_server_turn_failed';
 const CODEX_APP_SERVER_TURN_FAILURE_PREVIEW = 'Codex app-server turn failed.';
 const CODEX_APP_SERVER_WORKSPACE_ROUTING_AUTH_PREVIEW = 'Codex authentication failed (HTTP 401).';
 const CODEX_APP_SERVER_WORKSPACE_ROUTING_ERROR_SUMMARY = 'Codex workspace routing unauthorized (HTTP 401)';
-const CODEX_APP_SERVER_CANCEL_STARTUP_RETRY_WINDOW_MS = 1_000;
-const CODEX_APP_SERVER_CANCEL_STARTUP_RETRY_INTERVAL_MS = 50;
 const CODEX_APP_SERVER_STATE_RUNTIME_RETRY_INITIAL_DELAY_MS = 250;
 const CODEX_APP_SERVER_STATE_RUNTIME_RETRY_MAX_DELAY_MS = 10_000;
 
@@ -430,34 +458,23 @@ async function waitForPromiseSettlementWithin(
   });
 }
 
-async function requestCodexTurnInterruptWithStartupRetry(params: Readonly<{
+async function requestCodexTurnInterrupt(params: Readonly<{
   client: DisposableCodexAppServerClient;
   threadId: string;
   turnId: string;
-  waitForProviderTerminal?: (waitKind: 'startup_gap' | 'ambiguous_request') => Promise<boolean>;
+  waitForProviderTerminal?: () => Promise<boolean>;
 }>): Promise<'requested' | 'providerTerminal'> {
-  const startedAtMs = Date.now();
-  for (;;) {
-    try {
-      await params.client.request('turn/interrupt', {
-        threadId: params.threadId,
-        turnId: params.turnId,
-      });
-      return 'requested';
-    } catch (error) {
-      const startupGap = isCodexAppServerNoActiveTurnToInterruptError(error);
-      const providerTerminalObserved = params.waitForProviderTerminal
-        ? await params.waitForProviderTerminal(startupGap ? 'startup_gap' : 'ambiguous_request')
-        : false;
-      if (providerTerminalObserved) return 'providerTerminal';
-      if (!startupGap) throw error;
-      if (!params.waitForProviderTerminal) {
-        await delay(CODEX_APP_SERVER_CANCEL_STARTUP_RETRY_INTERVAL_MS);
-      }
-      if (Date.now() - startedAtMs >= CODEX_APP_SERVER_CANCEL_STARTUP_RETRY_WINDOW_MS) {
-        throw error;
-      }
-    }
+  try {
+    await params.client.request('turn/interrupt', {
+      threadId: params.threadId,
+      turnId: params.turnId,
+    });
+    return 'requested';
+  } catch (error) {
+    // Native start acknowledges an installed task. A refused interrupt may
+    // race its terminal receipt, but does not authorize replaying the request.
+    if (await params.waitForProviderTerminal?.()) return 'providerTerminal';
+    throw error;
   }
 }
 
@@ -532,14 +549,6 @@ function didHappierTitleToolSucceed(output: unknown, depth = 0): boolean {
   if ('Err' in record) return false;
   if ('Ok' in record) return didHappierTitleToolSucceed(record.Ok, depth + 1);
   return readMcpContentTextPayloads(record).some((payload) => didHappierTitleToolSucceed(payload, depth + 1));
-}
-
-function readCodexAppServerTurnCompletionSettleMs(
-  env: Readonly<Record<string, string | undefined>>,
-): number {
-  const raw = Number.parseInt(String(env[CODEX_APP_SERVER_TURN_COMPLETION_SETTLE_MS_ENV_KEY] ?? ''), 10);
-  if (!Number.isFinite(raw)) return DEFAULT_CODEX_APP_SERVER_TURN_COMPLETION_SETTLE_MS;
-  return Math.max(0, Math.min(MAX_CODEX_APP_SERVER_TURN_COMPLETION_SETTLE_MS, Math.trunc(raw)));
 }
 
 function readRuntimeInputText(input: CodexAppServerInput): string | null {
@@ -664,25 +673,6 @@ function isCodexRuntimeAuthQuotaFailure(error: Error): boolean {
   return kind === 'usage_limit' || kind === 'rate_limit';
 }
 
-function resolveCodexRuntimeIssueSource(error: Error): CodexAppServerRuntimeIssue['source'] {
-  const classification = readRecord((error as { runtimeAuthClassification?: unknown }).runtimeAuthClassification);
-  const kind = trimStringValue(classification?.kind);
-  switch (kind) {
-    case 'usage_limit':
-    case 'rate_limit':
-      return 'usage_limit';
-    case 'auth_expired':
-    case 'account_changed':
-    case 'refresh_failed':
-      return 'auth_error';
-    case 'temporary_throttle':
-    case 'permission_denied':
-      return 'agent_status_error';
-    default:
-      return 'agent_session_error';
-  }
-}
-
 function buildCodexAppServerBackgroundCompletionFailureDiagnostics(
   error: unknown,
 ): Record<string, unknown> {
@@ -703,7 +693,7 @@ function buildCodexAppServerBackgroundCompletionFailureDiagnostics(
     : null;
   return {
     ...buildCodexAppServerSafeErrorIdentity(error),
-    runtimeIssueSource: resolveCodexRuntimeIssueSource(error),
+    runtimeIssueSource: readCodexAppServerRuntimeIssueSource(error),
     ...(runtimeAuthKind ? { runtimeAuthKind } : {}),
     ...(runtimeAuthSource ? { runtimeAuthSource } : {}),
     ...(runtimeAuthLimitCategory ? { runtimeAuthLimitCategory } : {}),
@@ -719,45 +709,69 @@ export function buildCodexAppServerSafeErrorIdentity(error: unknown): Record<str
   const safeName = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/u.test(error.name)
     ? error.name
     : 'Error';
-  const errorRecord = readRecord(error);
-  const rawCode = trimStringValue(errorRecord?.code);
-  const safeCode = rawCode && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/u.test(rawCode)
-    ? rawCode
-    : null;
-  const safeReason = safeCode === 'codex_refresh_free_auth_unsupported'
-    && (errorRecord?.reason === 'refresh_bridge_unavailable'
-      || errorRecord?.reason === 'provider_account_identity_unavailable'
-      || errorRecord?.reason === 'experimental_api_unavailable'
-      || errorRecord?.reason === 'workspace_incompatible'
-      || errorRecord?.reason === 'credential_family_mismatch'
-      || errorRecord?.reason === 'live_hot_auth_failed')
-    ? errorRecord.reason
-    : null;
+  const safeCode = readCodexAppServerSafeErrorCode(error);
+  const safeReason = readAgentStartupFailureDetails(error)?.reason;
+  const startupFailure = readCodexAppServerStartupFailure(error);
   return {
     errorName: safeName,
     ...(safeCode ? { errorCode: safeCode } : {}),
     ...(safeReason ? { errorReason: safeReason } : {}),
+    ...(startupFailure ? { startupFailure } : {}),
   };
+}
+
+function isExecLaunchRefusal(error: unknown): error is PluginError {
+  return isPluginError(error) && error.execLaunch === 'notStarted' && error.data.execLaunch === 'notStarted';
+}
+
+function readCodexAppServerUsageLimitQuotaScope(value: unknown) {
+  return value === 'account' || value === 'workspace' || value === 'organization' || value === 'model' || value === 'provider'
+    ? value : 'unknown';
 }
 
 function buildCodexAppServerTurnFailureIssue(
   error: Error,
-  activeTurn: PendingTurn,
+  activeTurn?: PendingTurn,
 ): CodexAppServerRuntimeIssue {
-  const modelUnavailable = readCodexAppServerTurnFailureDiagnostic(error).providerErrorCode === 'model_not_found';
+  const failureDiagnostic = readCodexAppServerTurnFailureDiagnostic(error);
+  const modelUnavailable = failureDiagnostic.providerErrorCode === 'model_not_found';
+  const refusedModelId = modelUnavailable ? readCodexAppServerRefusedModelId(error) : null;
+  const authenticationRequired = failureDiagnostic.failureReason === 'authentication_required';
+  const usageLimit = failureDiagnostic.failureReason === 'usage_limit';
+  const causeCode = readRecord(error)?.code;
+  // The provider's typed limit facts (reset, retry, category) travel with the issue; no prose.
+  const limitClassification = usageLimit
+    ? sanitizeCodexAppServerRuntimeAuthClassification((error as { runtimeAuthClassification?: unknown }).runtimeAuthClassification) : null;
+  const limitCategory = ConnectedServiceLimitCategoryV1Schema.safeParse(limitClassification?.limitCategory);
   return {
     v: 1,
     scope: 'primary_session',
     status: 'failed',
-    code: modelUnavailable ? 'provider_model_not_found'
+    code: authenticationRequired ? 'provider_endpoint_auth_required'
+      : usageLimit ? 'usage_limit'
+      : modelUnavailable ? 'provider_model_not_found'
       : isCodexAppServerContextWindowExhaustedError(error, { structuredOnly: true })
       ? 'agent_context_window_exceeded'
-      : CODEX_APP_SERVER_TURN_FAILURE_CODE,
-    source: resolveCodexRuntimeIssueSource(error),
+      : typeof causeCode === 'string' ? causeCode : CODEX_APP_SERVER_TURN_FAILURE_CODE,
+    source: readCodexAppServerRuntimeIssueSource(error),
     occurredAt: Date.now(),
     agentId: 'codex',
-    ...(activeTurn.agentTurnId ? { agentTurnId: activeTurn.agentTurnId } : {}),
-    sanitizedPreview: modelUnavailable ? 'The selected model is unavailable. Choose another model.'
+    failureCause: readCodexAppServerFailureCause(error),
+    ...(limitClassification ? { usageLimit: {
+      v: 1,
+      resetAtMs: typeof limitClassification.resetsAtMs === 'number' ? limitClassification.resetsAtMs : null,
+      retryAfterMs: typeof limitClassification.retryAfterMs === 'number' ? limitClassification.retryAfterMs : null,
+      // The classification's own evidenced scope; absent evidence is unknown, never assumed account.
+      quotaScope: readCodexAppServerUsageLimitQuotaScope(limitClassification.quotaScope),
+      recoverability: 'wait',
+      ...(limitCategory.success ? { limitCategory: limitCategory.data } : {}),
+    } } : {}),
+    ...(activeTurn?.agentTurnId ? { agentTurnId: activeTurn.agentTurnId } : {}),
+    sanitizedPreview: authenticationRequired ? error.message
+      : usageLimit ? 'Codex usage limit reached. Try another connected account or try again after your limit resets.'
+      : modelUnavailable ? (refusedModelId
+        ? `The connected account cannot use model '${refusedModelId}'. Choose another model.`
+        : 'The selected model is unavailable. Choose another model.')
       : isCodexAppServerWorkspaceRoutingUnauthorizedError(error)
       ? CODEX_APP_SERVER_WORKSPACE_ROUTING_AUTH_PREVIEW
       : CODEX_APP_SERVER_TURN_FAILURE_PREVIEW,
@@ -867,9 +881,11 @@ function pendingProviderPromptHasDeliveryIdentity(
 function createErrorFromAppServerNotification(
   value: unknown,
   sourceAccountIdentity: CodexConnectedServiceRuntimeIdentity | null,
+  providerConnectionId?: string | null,
 ): Error {
   return createCodexAppServerTurnFailure({
     value,
+    providerConnectionId,
     sourceAccountIdentity: sourceAccountIdentity
       ? {
           providerAccountId: sourceAccountIdentity.providerAccountId,
@@ -887,13 +903,14 @@ function createErrorFromAppServerNotification(
 function createCodexRuntimeEvent(
   target: CodexAppServerRuntimeTarget,
   event: CodexAppServerEventInput,
+  emittedAtMs = Date.now(),
 ): CodexAppServerEvent {
   return {
     ...event,
     ...(target.happierSessionId !== undefined
       ? { sessionId: target.happierSessionId }
       : { executionRunId: target.executionRunId }),
-    emittedAtMs: Date.now(),
+    emittedAtMs,
   } as CodexAppServerEvent;
 }
 
@@ -906,6 +923,37 @@ export function createCodexAppServerRuntime(
   }
   const mcpServers = normalizeMcpServers(params.mcpServers);
   const mcpServerKeys = assignInjectedServerKeys(listCodexAppServerMcpServerNames(mcpServers, params.toolRestriction));
+  const captureMcpDiscovery = (appServerClient: DisposableCodexAppServerClient, threadId: string): void => {
+    if (params.happierSessionId === undefined) return;
+    const managedServers = [...mcpServerKeys].filter(([wireName]) => !isFirstPartyHappierMcpBridgeServerName(wireName));
+    if (managedServers.length === 0) return;
+    // A thread ID plus the injected server key reuses Codex's current MCP connection.
+    // Earlier servers can ignore those fields and enumerate ambient MCP inventory.
+    const canReadScopedStatus = params.appServerTransport !== 'daemonProxy'
+      && appServerClient.launchFeatures.nativeVersion === CODEX_SUPPORTED_RUNTIME_VERSION;
+    // Discovery may await optional startup, so keep it off the Session open path.
+    void Promise.all(managedServers.map(async ([wireName, injectedKey]) => {
+      const identity = { wireName, injectedKey };
+      if (!canReadScopedStatus) return { ...identity, refusalCode: 'codex_mcp_scoped_status_unavailable' };
+      const response = await appServerClient.request('mcpServerStatus/list', {
+        threadId, serverName: injectedKey, detail: 'toolsAndAuthOnly',
+      }).catch(() => null);
+      const data = readRecord(response)?.data;
+      if (!Array.isArray(data)) return { ...identity, refusalCode: 'codex_mcp_status_unavailable' };
+      const status = data.map(readRecord).find(row => row?.name === injectedKey);
+      if (!status) return { ...identity, refusalCode: 'codex_mcp_server_not_reported' };
+      const tools = readRecord(status.tools);
+      if (status.runtimeStatus !== 'connected' || status.toolsError || !tools) {
+        return { ...identity, refusalCode: 'codex_mcp_tools_unavailable' };
+      }
+      return { ...identity, stage: 'discovered', toolCount: Object.keys(tools).length };
+    })).then(servers => {
+      params.host.logger.debug('Codex startup phase', {
+        phase: 'mcp_discovery', sessionId: params.happierSessionId, servers,
+      });
+    });
+  };
+  const hostFunctionNamespace = resolveCodexHostFunctionNamespace(params.toolRestriction);
   const runtimeTargetId = params.happierSessionId !== undefined
     ? params.happierSessionId
     : params.executionRunId;
@@ -914,11 +962,38 @@ export function createCodexAppServerRuntime(
     params.processEnv ?? params.host.baseProcessEnv;
   let clientPromise: Promise<DisposableCodexAppServerClient> | null = null;
   let client: DisposableCodexAppServerClient | null = null;
+  let codeModeOnlyModelIds: ReadonlySet<string> | undefined;
+  /** The current client's Session config overrides, bound on every thread/start and thread/resume. */
+  let clientThreadConfig: Record<string, JsonValue> = {};
   let currentSkills = params.skills;
   let skillsDelivered = params.appServerTransport === 'daemonProxy' || params.skills ? false : undefined;
   let handleAsyncQuestionNotification: ((raw: unknown) => boolean) | null = null;
   let threadId: string | null = readExactCodexProviderSessionId(params.initialProviderSessionId);
   let goalObservationState: 'reading' | 'unobserved' | 'observed' = 'reading';
+  let nativeGoalStatus: string | null = null;
+  const observeGoal = async (goal: CodexGoalPayload): Promise<void> => {
+    if (goal.kind === 'malformed') return;
+    nativeGoalStatus = goal.kind === 'present' && typeof goal.goal.status === 'string' ? goal.goal.status : null;
+    await params.observeGoal?.(goal);
+  };
+  const reactivateUsageLimitedGoalAfterSuccessfulTurn = async (completedThreadId: string): Promise<void> => {
+    if (nativeGoalStatus !== 'usageLimited' || disposed || threadId !== completedThreadId) return;
+    try {
+      const goalClient = await ensureClient();
+      const goal = readCodexGoalPayload(await goalClient.request('thread/goal/get', { threadId: completedThreadId }));
+      if (disposed || threadId !== completedThreadId) return;
+      await observeGoal(goal);
+      // A fresh provider read preserves an intervening Pause, Complete or Clear.
+      if (goal.kind !== 'present' || goal.goal.status !== 'usageLimited'
+        || nativeGoalStatus !== 'usageLimited' || disposed || threadId !== completedThreadId) return;
+      const updated = await setCodexGoal(goalClient, completedThreadId, { status: 'active' });
+      if (!disposed && threadId === completedThreadId) await observeGoal(readCodexGoalPayload(updated));
+    } catch (error) {
+      params.host.logger.warn('Codex usage-limit Goal reactivation failed', {
+        errorName: error instanceof Error ? error.name : typeof error,
+      });
+    }
+  };
   const readAndPublishGoalSnapshot = async (goalClient: DisposableCodexAppServerClient, observedThreadId: string): Promise<void> => {
     goalObservationState = 'reading';
     // Requested launch scope is distinct from this plugin process's scope; the host
@@ -939,7 +1014,7 @@ export function createCodexAppServerRuntime(
       goalObservationState = goal.kind === 'malformed' ? 'unobserved' : 'observed';
       params.host.logger.debug('Codex app-server initial goal read', { ...goalReadScope, kind: goal.kind,
         goalThreadId: goal.kind === 'present' ? readExactCodexProviderSessionId(goal.goal.threadId) : null });
-      if (goal.kind !== 'malformed') await params.observeGoal?.(goal);
+      if (goal.kind !== 'malformed') await observeGoal(goal);
     } catch (error) {
       goalObservationState = 'unobserved';
       params.host.logger.debug('Codex app-server initial goal read failed', {
@@ -949,6 +1024,10 @@ export function createCodexAppServerRuntime(
     }
   };
   let currentModelId: string | null = trimStringValue(params.initialModelId);
+  // Native thread readback can supply a model without a Happier selection.
+  let hasExplicitModelSelection = currentModelId !== null && currentModelId !== 'default';
+  let currentNativeModelProvider: string | null = null;
+  let currentNativeAuthType: CodexActiveProviderAccount['authType'];
   let currentCollaborationModeId: string | null = trimStringValue(params.initialCollaborationModeId);
   let currentCollaborationModePayload: Readonly<{
     mode: string;
@@ -969,23 +1048,24 @@ export function createCodexAppServerRuntime(
   const providerReasoningEffortOption = params.initialProviderModel
     ? readProviderReasoningEffortOption(params.initialProviderModel)
     : null;
-  const requiresConfinedMcp = params.toolRestriction?.unlistedTools === 'deny'
-    && mcpServerKeys.size > 0;
+  const requiresConfinedTools = params.toolRestriction?.unlistedTools === 'deny'
+    && (mcpServerKeys.size > 0 || Boolean(params.functionTools?.length));
   let currentReasoningEffort: string | null = null;
   let currentServiceTier: string | null = null;
-  let modelsSnapshot: AgentSessionModelsSnapshot = { models: null };
+  let modelsSnapshot: AgentSessionModelsSnapshot = { models: null,
+    ...(readRuntimeProcessEnv()[CODEX_NATIVE_UPSTREAM_CONFIG_ENV] ? { catalogConfidence: 'account_unverified' as const } : {}) };
   const modelListeners = new Set<(snapshot: AgentSessionModelsSnapshot) => void>();
-  // External Provider catalogs retain their existing authorized publisher.
-  // Native discovery belongs only to the plain native route.
-  const modelsBinding = !params.initialProviderBinding ? params.host.models?.bind({
+  // Every route reports native model readback. Provider catalog membership
+  // stays with its authorized owner; native discovery runs only on native routes.
+  const modelsBinding = params.host.models?.bind({
     read: () => modelsSnapshot,
     subscribe(listener) {
       modelListeners.add(listener);
       return { dispose: () => { modelListeners.delete(listener); } };
     },
-  }) : undefined;
+  });
   const publishCurrentModel = (modelId: string | null): void => {
-    if (!modelsSnapshot.models || !modelId || modelsSnapshot.currentModelId === modelId) return;
+    if (!modelId || modelsSnapshot.currentModelId === modelId) return;
     modelsSnapshot = { ...modelsSnapshot, currentModelId: modelId };
     for (const listener of modelListeners) listener(modelsSnapshot);
   };
@@ -999,17 +1079,12 @@ export function createCodexAppServerRuntime(
   let nativeReadyThreadId: string | null = null;
   let turnSeq = 0;
   let pendingTurn: PendingTurn | null = null;
+  let settledPromptCache: Readonly<{ threadId: string; nativeTurnId: string; lastUseAtMs: number }> | null = null;
   let connectedServiceAuthApplyTail: Promise<void> = Promise.resolve();
   let connectedServiceAuthApplyCount = 0;
   // Keep the existing terminal fence's original host correlation for late native tool results.
   const terminatedProviderTurnIds = new Map<string, string>();
   const preAckCancelledTurns = new Set<PendingTurn>();
-  let turnCompletionSettling = false;
-  let pendingTurnCompletionTimer: ReturnType<typeof setTimeout> | null = null;
-  let scheduledPendingTurnCompletion: Readonly<{
-    status: 'completed' | 'interrupted';
-    notificationParams: unknown;
-  }> | null = null;
   let terminalPendingTurnFailure: Error | null = null;
   let active = false;
   let lastActivityAtMs: number | null = null;
@@ -1021,15 +1096,31 @@ export function createCodexAppServerRuntime(
   let backgroundCompletion: Promise<void> | null = null;
   let activeChatGptAuthTokensRefreshSelection: CodexConnectedServiceRefreshSelection | null =
     resolveCodexConnectedServiceRefreshSelectionFromEnv(readRuntimeProcessEnv());
-  const assertToolRestrictionAuthSupported = (externalAuthRequested = false): void => {
-    if (requiresConfinedMcp && (externalAuthRequested || params.initialProviderBinding || activeChatGptAuthTokensRefreshSelection)) {
-      throw new PluginError({ code: 'codex_tool_restriction_unsupported_auth', message: 'Codex MCP confinement cannot establish native tool-mode support after an external account or provider binding.' });
+  const assertToolRestrictionProviderSupported = (): void => {
+    if (requiresConfinedTools && params.initialProviderBinding) {
+      throw new PluginError({ code: 'codex_tool_restriction_unsupported_auth', message: 'Codex MCP confinement requires native tool-mode evidence unavailable from this Provider binding.' });
     }
   };
   let activeChatGptAccessTokenFingerprint: string | null = null;
   let appliedChatGptAccessTokens: Readonly<{ accessToken: string; accountId: string }> | null = null;
   let clientHasExternalAuthTokens = false;
   let latestConnectedServiceRuntimeIdentity: CodexConnectedServiceRuntimeIdentity | null = null;
+  const assertConnectedAccountModelSelection = (
+    explicit: boolean,
+    phase: 'client_start' | 'turn_start',
+  ): void => {
+    if (explicit || (!params.connectedAccountService && !activeChatGptAuthTokensRefreshSelection
+      && !clientHasExternalAuthTokens && !latestConnectedServiceRuntimeIdentity)) return;
+    // App-server model/list can return the startup provider's cached models.
+    // This route has no exact account catalog observation for a CLI default.
+    const code = phase === 'client_start' ? 'agent_startup_model_reconciliation_failed' : 'model_selection_required';
+    throw new PluginError({
+      code,
+      message: 'Choose a model for the selected ChatGPT account.',
+      retryable: false,
+      details: { failureCause: { code, phase, failureReason: 'model_selection_required', retryable: false } },
+    });
+  };
   let publishedProvisionalProviderAccountUsageRecordId: string | null = null;
   const pendingProviderPrompts = new Set<PendingProviderPrompt>();
   const runtimeSubscribers = new Set<(event: CodexAppServerEvent) => void>();
@@ -1070,13 +1161,13 @@ export function createCodexAppServerRuntime(
       return { status: 'missing' } as const;
     }
   };
-  const toolEventProjector = createCodexAppServerToolEventProjector();
+  const toolEventProjector = createCodexAppServerToolEventProjector({ mcpServerKeys });
   const pendingHappierTitleToolNamesByCallId = new Map<string, string>();
   const publishedGeneratedMediaItemIds = new Set<string>();
   const publishedProviderUserMessageIds = new Set<string>();
 
-  const publishRuntimeEvent = (event: CodexAppServerEventInput): void => {
-    const payload = createCodexRuntimeEvent(params, event);
+  const publishRuntimeEvent = (event: CodexAppServerEventInput, emittedAtMs?: number): void => {
+    const payload = createCodexRuntimeEvent(params, event, emittedAtMs);
     for (const subscriber of runtimeSubscribers) subscriber(payload);
   };
 
@@ -1159,7 +1250,7 @@ export function createCodexAppServerRuntime(
 
   const assistantReasoningProjector = createCodexAppServerAssistantReasoningProjector({
     bridge: {
-      appendAssistantDelta({ deltaText, streamKey, sidechainId }) {
+      appendAssistantDelta({ deltaText, streamKey, sidechainId, phase }) {
         updateBufferedTranscriptSegment(streamKey, 'assistant', sidechainId, deltaText, 'append');
         const activeTurn = pendingTurn;
         if (activeTurn) publishRuntimeEvent({
@@ -1167,6 +1258,7 @@ export function createCodexAppServerRuntime(
           turnId: activeTurn.sessionTurnId,
           messageId: `codex:${streamKey}`,
           delta: { text: deltaText, thinking: false },
+          ...(phase ? { phase } : {}),
           ...(sidechainId ? { sidechainId } : {}),
         });
       },
@@ -1264,7 +1356,14 @@ export function createCodexAppServerRuntime(
     }
   };
 
+  const invalidatePromptCacheEvidence = (): void => {
+    settledPromptCache = null;
+    if (pendingTurn) pendingTurn.promptCache = undefined;
+  };
+
   const invalidatePendingProviderOperationIdentity = (): void => {
+    invalidatePromptCacheEvidence();
+    currentNativeAuthType = undefined;
     if (!pendingTurn) return;
     pendingTurn.providerOperationIdentity = null;
     pendingTurn.providerAccountScope = undefined;
@@ -1278,6 +1377,10 @@ export function createCodexAppServerRuntime(
         undefined,
         { timeoutMs: null },
       ));
+      if (latestConnectedServiceRuntimeIdentity === identityBeforeRead) {
+        if (currentNativeAuthType !== undefined && currentNativeAuthType !== liveAccount.authType) invalidatePromptCacheEvidence();
+        currentNativeAuthType = liveAccount.authType;
+      }
       if (latestConnectedServiceRuntimeIdentity === identityBeforeRead
         && isCodexRequestUsageIdentityContradicted(identityBeforeRead, liveAccount)) {
         // Negative native evidence withdraws both the current attempt and future
@@ -1484,7 +1587,7 @@ export function createCodexAppServerRuntime(
     refreshAttemptId: string;
   }> | null = null;
 
-  const refreshChatGptAuthTokens = async (requestParams: unknown): Promise<unknown> => {
+  const refreshChatGptAuthTokens = async (requestParams: unknown, nativeClient: DisposableCodexAppServerClient): Promise<unknown> => {
     // An auth transition inside one native attempt can combine accounts.
     // No end-state comparison (including A -> B -> A) restores that proof.
     invalidatePendingProviderOperationIdentity();
@@ -1528,6 +1631,7 @@ export function createCodexAppServerRuntime(
       throw new Error('connected_service_chatgpt_refresh_invalid_result');
     }
     pendingChatGptRefreshAttempt = null;
+    if (requiresConfinedTools) assertCodexToolRestrictionAccountSupported(nativeClient, refreshed.chatgptAccountId);
     recordAppliedChatGptAccessTokens(refreshed.accessToken, refreshed.chatgptAccountId);
     if (
       latestConnectedServiceRuntimeIdentity
@@ -1562,21 +1666,38 @@ export function createCodexAppServerRuntime(
       publishedSessionId: exactThreadId,
       source: 'codex-app-server',
     });
-    publishRuntimeEvent({
-      kind: 'descriptor-update',
-      descriptor: buildCodexAgentRuntimeDescriptorV1({
-        backendMode: 'appServer',
-        providerSessionId: exactThreadId,
-        appServerEndpoint: params.appServerEndpoint,
-        appServerTransport: params.appServerTransport,
-        homePath: resolveCodexHome(readRuntimeProcessEnv()),
-      }),
-    });
+  };
+
+  const { activeInput } = params;
+  const canSteerPrompt = (): boolean => !disposed && pendingTurn !== null
+    && !pendingTurn.compaction && !pendingTurn.failureSettling;
+  let lastPublishedSteerAvailable: boolean | undefined;
+  const publishSteerAvailability = (): void => {
+    if (!activeInput) return;
+    const steerAvailable = canSteerPrompt();
+    if (lastPublishedSteerAvailable === steerAvailable) return;
+    lastPublishedSteerAvailable = steerAvailable;
+    try {
+      activeInput.publishStatus({
+        steerAvailable,
+        steerUnavailableReason: steerAvailable ? null : 'turn_settling',
+        stateUpdatedAtMs: Date.now(),
+        terminalComposerDraftPresent: false,
+        terminalComposerClearSupported: false,
+        inFlightConfigurationApplySupported: false,
+        pendingInputInterruptAndRunLocalId: null,
+        pendingInputInterruptAndRunStateAt: null,
+      });
+    } catch {
+      // The host can retire the Session publication scope before native cleanup.
+      params.host.logger.debug('Codex active-input status publication unavailable');
+    }
   };
 
   const setActive = (nextActive: boolean): void => {
     active = nextActive;
     lastActivityAtMs = Date.now();
+    publishSteerAvailability();
   };
 
   const notificationMatchesPendingTurn = (notificationParams: unknown): boolean => {
@@ -1593,12 +1714,6 @@ export function createCodexAppServerRuntime(
     const item = readProviderEventItemRecord(notificationParams);
     const role = trimStringValue(item?.role);
     return role ? role.toLowerCase() : null;
-  };
-
-  const readProviderUserMessageClientId = (notificationParams: unknown): string | null => {
-    if (readNormalizedProviderEventItemType(notificationParams) !== 'usermessage') return null;
-    const item = readProviderEventItemRecord(notificationParams);
-    return trimStringValue(item?.clientId) ?? trimStringValue(item?.client_id);
   };
 
   const markCorrelatedProviderUserMessageAccepted = (notificationParams: unknown): void => {
@@ -1619,15 +1734,19 @@ export function createCodexAppServerRuntime(
     if (readProviderUserMessageClientId(notificationParams)) return;
     const activeTurn = pendingTurn;
     const itemId = readProviderEventItemId(notificationParams);
-    const text = readProviderUserMessageText(notificationParams);
-    if (!activeTurn || !itemId || !text) return;
+    const content = readProviderUserMessageContent(notificationParams);
+    if (!activeTurn || !itemId) return;
     const localId = `codex-app-server-user:${activeTurn.sessionTurnId}:${itemId}`;
     if (publishedProviderUserMessageIds.has(localId)) return;
     publishedProviderUserMessageIds.add(localId);
+    if (!content) params.host.logger.warn('Codex native user content could not be projected', {
+      code: 'codex_native_user_content_unsupported',
+    });
     publishRuntimeEvent({
       kind: 'transcript-user-message-committed',
       localId,
-      text,
+      text: content?.text ?? AGENT_UNSUPPORTED_CONTENT_TEXT,
+      ...(content?.nativeContent ? { nativeContent: content.nativeContent } : {}),
       turnId: activeTurn.sessionTurnId,
     });
   };
@@ -1662,6 +1781,24 @@ export function createCodexAppServerRuntime(
     const context = childContext ?? (activeTurn ? { sidechainId: null, streamScopeId: activeTurn.sessionTurnId } : null);
     if (!context) return false;
     const projector = childContext?.projector ?? assistantReasoningProjector;
+    if ((method === 'item/started' || method === 'item/completed')
+      && readNormalizedProviderEventItemType(notificationParams) === 'contextcompaction') {
+      return projector.observeStreamUpdate({
+        type: method === 'item/started' ? 'context-compaction-started' : 'context-compaction-completed',
+      }, context);
+    }
+    const item = method === 'item/started' || method === 'item/completed'
+      ? readRecord(readRecord(notificationParams)?.item) : null;
+    const rawPhase = item?.type === 'agentMessage' ? item.phase : undefined;
+    const phase = rawPhase === 'commentary' || rawPhase === 'partial_answer' || rawPhase === 'final_answer'
+      ? rawPhase : undefined;
+    if (method === 'item/started' && phase) {
+      return projector.observeStreamUpdate({
+        type: 'assistant-text-started',
+        itemId: readProviderEventItemId(notificationParams),
+        phase,
+      }, context);
+    }
     const itemId = readProviderEventItemId(notificationParams)
       ?? `${method}:${context.streamScopeId}`;
     if (method === 'item/agentMessage/delta') {
@@ -1718,6 +1855,7 @@ export function createCodexAppServerRuntime(
         type: 'assistant-text-final',
         itemId,
         text,
+        ...(phase ? { phase } : {}),
       }, context);
     }
     return false;
@@ -1743,13 +1881,21 @@ export function createCodexAppServerRuntime(
     const hostTurnId = activeMatch?.sessionTurnId ?? settledHostTurnId;
     if (!hostTurnId) return false;
     const publishable = toolEventProjector.project({ method, notificationParams,
-      mcpServerKeys, scopeId: hostTurnId, ...(!activeMatch ? { lateResultOnly: true } : {}) });
+      mcpServerKeys, scopeId: hostTurnId, ...(!activeMatch ? { lateResultOnly: true } : {}),
+      codeModeOnly: currentModelId !== null && codeModeOnlyModelIds?.has(currentModelId) === true });
+    if (activeMatch?.promptCache && method === 'item/completed'
+      && publishable.some(event => event.type === 'tool-result')) {
+      const completedAtMs = readRecord(notificationParams)?.completedAtMs;
+      if (typeof completedAtMs === 'number' && Number.isSafeInteger(completedAtMs) && completedAtMs >= 0) {
+        activeMatch.promptCache = { ...activeMatch.promptCache, lastNonModelItemCompletedAtMs: completedAtMs };
+      }
+    }
     if (publishable.length === 0) return false;
     if (activeMatch) flushBufferedTranscriptSegments({ reason: 'tool-call-boundary' });
     let published = false;
     for (const event of publishable) {
       if (event.type === 'tool-call') {
-        if (!event.sidechainId && isChangeTitleToolNameAlias(event.name)) {
+        if (isChangeTitleToolNameAlias(event.name)) {
           const title = readHappierTitleToolTitle(event.input);
           if (title) {
             pendingHappierTitleToolNamesByCallId.set(buildTurnToolCallKey(hostTurnId, event.callId), title);
@@ -1770,7 +1916,7 @@ export function createCodexAppServerRuntime(
         buildTurnToolCallKey(hostTurnId, event.callId),
       ) ?? null;
       pendingHappierTitleToolNamesByCallId.delete(buildTurnToolCallKey(hostTurnId, event.callId));
-      if (activeMatch && completedTitleName && !event.sidechainId && didHappierTitleToolSucceed(event.output)) {
+      if (activeMatch && completedTitleName && didHappierTitleToolSucceed(event.output)) {
         const activeClient = client;
         if (activeClient) {
           void activeClient.request('thread/name/set', {
@@ -1813,15 +1959,6 @@ export function createCodexAppServerRuntime(
     });
   };
 
-  const clearPendingTurnCompletionTimer = (): void => {
-    if (pendingTurnCompletionTimer) {
-      clearTimeout(pendingTurnCompletionTimer);
-      pendingTurnCompletionTimer = null;
-    }
-    scheduledPendingTurnCompletion = null;
-    turnCompletionSettling = false;
-  };
-
   const publishRollbackBoundaryForSettledTurn = (
     activeTurn: PendingTurn,
     agentTurnId: string | null,
@@ -1851,16 +1988,25 @@ export function createCodexAppServerRuntime(
 
   const finishPendingTurn = (status: 'completed' | 'interrupted', notificationParams: unknown): void => {
     const activeTurn = pendingTurn;
-    if (!activeTurn) {
-      clearPendingTurnCompletionTimer();
-      return;
-    }
+    if (!activeTurn) return;
     const notificationThreadId = readThreadId(notificationParams) ?? activeTurn.threadId;
     if (notificationThreadId !== activeTurn.threadId) return;
     const agentTurnId = readProviderEventTurnId(notificationParams, { allowTopLevelId: true })
       ?? readTurnId(notificationParams)
       ?? activeTurn.agentTurnId;
     if (agentTurnId && activeTurn.agentTurnId && agentTurnId !== activeTurn.agentTurnId) return;
+    if (activeTurn.compaction) {
+      if (agentTurnId) terminatedProviderTurnIds.set(agentTurnId, activeTurn.sessionTurnId);
+      activeTurn.compaction.finish(status === 'completed' ? 'completed' : 'cancelled');
+      settlePendingTurnAgentTurnIdObservation(activeTurn);
+      pendingTurn = null;
+      activeTurn.resolve();
+      return;
+    }
+    const lastUseAtMs = resolvePromptCacheLastUseAtMs(activeTurn.promptCache ?? {});
+    settledPromptCache = agentTurnId && lastUseAtMs !== undefined
+      ? { threadId: activeTurn.threadId, nativeTurnId: agentTurnId, lastUseAtMs }
+      : null;
     if (agentTurnId && recordPendingTurnAgentTurnId(activeTurn, agentTurnId)) {
       publishRuntimeEvent({
         kind: 'turn-agent-id-observed',
@@ -1871,7 +2017,6 @@ export function createCodexAppServerRuntime(
     if (agentTurnId) terminatedProviderTurnIds.set(agentTurnId, activeTurn.sessionTurnId);
     publishToolEventsFromNotification('turn/completed', notificationParams);
     settlePendingTurnAgentTurnIdObservation(activeTurn);
-    clearPendingTurnCompletionTimer();
     flushAssistantReasoningProjection(
       status === 'interrupted' || readCodexTerminalOutcome('turn/completed', notificationParams) === 'interrupted'
         ? 'abort'
@@ -1897,6 +2042,7 @@ export function createCodexAppServerRuntime(
         turnId: activeTurn.sessionTurnId,
         ...(agentTurnId ? { agentTurnId } : {}),
       });
+      void reactivateUsageLimitedGoalAfterSuccessfulTurn(activeTurn.threadId);
     }
     publishRollbackBoundaryForSettledTurn(activeTurn, agentTurnId ?? null);
     activeTurn.resolve();
@@ -1931,7 +2077,7 @@ export function createCodexAppServerRuntime(
       if (!activeTurn.agentTurnId) {
         observePendingTurnAgentTurnId(activeTurn, agentTurnId);
         activeTurn.providerStartAcknowledged = true;
-        publishRuntimeEvent({
+        if (!activeTurn.compaction) publishRuntimeEvent({
           kind: 'turn-agent-id-observed',
           turnId: activeTurn.sessionTurnId,
           agentTurnId,
@@ -1940,20 +2086,7 @@ export function createCodexAppServerRuntime(
       }
       if (activeTurn.agentTurnId === agentTurnId) return activeTurn;
 
-      const predecessorCompletion = scheduledPendingTurnCompletion;
-      if (
-        !turnCompletionSettling
-        || !predecessorCompletion
-        || explicitNotificationThreadId !== activeTurn.threadId
-      ) return null;
-      const predecessorAgentTurnId = activeTurn.agentTurnId;
-      finishPendingTurn(predecessorCompletion.status, predecessorCompletion.notificationParams);
-      if (pendingTurn) return null;
-      params.host.logger.debug('Codex app-server handed off an immediate provider-started successor turn', {
-        threadId: notificationThreadId,
-        predecessorAgentTurnId,
-        successorAgentTurnId: agentTurnId,
-      });
+      return null;
     } else if (!options.allowUnownedAdoption) {
       return null;
     } else if (!explicitNotificationThreadId || explicitNotificationThreadId !== threadId) {
@@ -1969,6 +2102,12 @@ export function createCodexAppServerRuntime(
       null,
       null,
     );
+    const startedAt = readRecord(readRecord(notificationParams)?.turn)?.startedAt;
+    providerTurn.promptCache = {};
+    if (typeof startedAt === 'number' && Number.isFinite(startedAt) && startedAt >= 0) {
+      providerTurn.promptCache = { turnStartedAtMs: startedAt * 1000 };
+    }
+    settledPromptCache = null;
     observePendingTurnAgentTurnId(providerTurn, agentTurnId);
     providerTurn.providerStartAcknowledged = true;
     pendingTurn = providerTurn;
@@ -1984,37 +2123,27 @@ export function createCodexAppServerRuntime(
     return providerTurn;
   };
 
-  const canSettleTerminalPendingTurn = (notificationParams: unknown): boolean => {
+  const terminalNotificationMatchesPendingTurn = (notificationParams: unknown): boolean => {
     const activeTurn = pendingTurn;
-    if (!activeTurn) return false;
-    const notificationThreadId = readThreadId(notificationParams);
-    // A child-thread completion is owned by that subagent, never by the primary turn.
-    if (notificationThreadId && notificationThreadId !== activeTurn.threadId) return false;
+    if (!activeTurn || !notificationMatchesPendingTurn(notificationParams)) return false;
     const terminalTurnId = readProviderEventTurnId(notificationParams, { allowTopLevelId: true })
       ?? readTurnId(notificationParams);
-    // Resume can replay an already terminated provider turn while a new primary turn is active.
     if (terminalTurnId && terminatedProviderTurnIds.has(terminalTurnId)) return false;
-    if (terminalTurnId && activeTurn.agentTurnId && activeTurn.agentTurnId !== terminalTurnId) {
-      params.host.logger.debug('Codex app-server ignored an unknown mismatched terminal turn', {
-        threadId: activeTurn.threadId,
-        activeAgentTurnId: activeTurn.agentTurnId,
-        terminalTurnId,
-      });
-      return false;
-    }
-    if (terminalTurnId && !activeTurn.agentTurnId && !activeTurn.providerStartAcknowledged) {
-      params.host.logger.debug('Codex app-server ignored a terminal id before provider turn start was acknowledged', {
-        threadId: activeTurn.threadId,
-        terminalTurnId,
-      });
-      return false;
-    }
+    return !terminalTurnId || activeTurn.agentTurnId === terminalTurnId
+      || (!activeTurn.agentTurnId && activeTurn.providerStartAcknowledged);
+  };
+
+  const canSettleTerminalPendingTurn = (notificationParams: unknown): boolean => {
+    const activeTurn = pendingTurn;
+    if (!activeTurn || !terminalNotificationMatchesPendingTurn(notificationParams)) return false;
+    const terminalTurnId = readProviderEventTurnId(notificationParams, { allowTopLevelId: true })
+      ?? readTurnId(notificationParams);
     if (
       terminalTurnId
       && !activeTurn.agentTurnId
       && recordPendingTurnAgentTurnId(activeTurn, terminalTurnId)
     ) {
-      publishRuntimeEvent({ kind: 'turn-agent-id-observed', turnId: activeTurn.sessionTurnId, agentTurnId: terminalTurnId });
+      if (!activeTurn.compaction) publishRuntimeEvent({ kind: 'turn-agent-id-observed', turnId: activeTurn.sessionTurnId, agentTurnId: terminalTurnId });
     }
     return true;
   };
@@ -2022,40 +2151,36 @@ export function createCodexAppServerRuntime(
   const completePendingTurn = (status: 'completed' | 'interrupted', notificationParams: unknown): void => {
     if (!pendingTurn) return;
     if (!canSettleTerminalPendingTurn(notificationParams)) return;
-    if (status === 'interrupted' || readCodexTerminalOutcome('turn/completed', notificationParams) === 'interrupted') {
-      finishPendingTurn(status, notificationParams);
-      return;
-    }
-    const settleMs = readCodexAppServerTurnCompletionSettleMs(readRuntimeProcessEnv());
-    if (settleMs <= 0) {
-      finishPendingTurn(status, notificationParams);
-      return;
-    }
-    scheduledPendingTurnCompletion = { status, notificationParams };
-    turnCompletionSettling = true;
-    if (pendingTurnCompletionTimer) return;
-    pendingTurnCompletionTimer = setTimeout(() => {
-      pendingTurnCompletionTimer = null;
-      const completion = scheduledPendingTurnCompletion;
-      scheduledPendingTurnCompletion = null;
-      if (!completion) return;
-      finishPendingTurn(completion.status, completion.notificationParams);
-    }, settleMs);
+    // Native turn completion follows the thread's ordered item notifications.
+    // Exact late tool results retain their original correlation independently.
+    finishPendingTurn(status, notificationParams);
   };
 
-  const failPendingTurn = (error: Error, diagnostic = readCodexAppServerTurnFailureDiagnostic(error)): void => {
+  const failPendingTurn = (error: Error, failure = createCodexAppServerTurnFailure({ value: error, providerConnectionId: params.initialProviderConnectionId })): void => {
     const activeTurn = pendingTurn;
     if (!activeTurn || activeTurn.failureSettling) return;
+    if (activeTurn.compaction) {
+      activeTurn.compaction.finish('failed');
+      if (activeTurn.agentTurnId) terminatedProviderTurnIds.set(activeTurn.agentTurnId, activeTurn.sessionTurnId);
+      settlePendingTurnAgentTurnIdObservation(activeTurn);
+      pendingTurn = null;
+      activeTurn.resolve();
+      return;
+    }
+    const diagnostic = readCodexAppServerFailureCause(failure);
+    const issue = buildCodexAppServerTurnFailureIssue(failure, activeTurn);
+    Object.assign(error, { runtimeIssueV1: issue });
     activeTurn.failureSettling = true;
+    publishSteerAvailability();
     publishToolEventsFromNotification('turn/interrupted', { threadId: activeTurn.threadId, turnId: activeTurn.agentTurnId });
     if (activeTurn.agentTurnId) terminatedProviderTurnIds.set(activeTurn.agentTurnId, activeTurn.sessionTurnId);
-    clearPendingTurnCompletionTimer();
     flushAssistantReasoningProjection('abort');
     settlePendingTurnAgentTurnIdObservation(activeTurn);
     clearPendingHappierTitleToolNamesForTurn(activeTurn.sessionTurnId);
     clearPendingProviderPrompt(activeTurn.providerPrompt);
     rejectPendingProviderAcceptancesForHostTurn(activeTurn.sessionTurnId, error);
     params.host.logger.warn('Codex app-server turn failed', {
+      causeCode: issue.code,
       ...diagnostic,
       providerStartAcknowledged: activeTurn.providerStartAcknowledged,
     });
@@ -2066,13 +2191,15 @@ export function createCodexAppServerRuntime(
       setActive(false);
       terminalPendingTurnFailure = error;
       const runtimeAuthClassification = sanitizeCodexAppServerRuntimeAuthClassification(
-        (error as { runtimeAuthClassification?: unknown }).runtimeAuthClassification,
+        (failure as { runtimeAuthClassification?: unknown }).runtimeAuthClassification,
       );
+      const providerError = readCodexAppServerProviderError(failure);
       publishRuntimeEvent({
         kind: 'turn-failed',
         turnId: activeTurn.sessionTurnId,
         ...(agentTurnId ? { agentTurnId } : {}),
-        issue: buildCodexAppServerTurnFailureIssue(terminalPendingTurnFailure, activeTurn),
+        issue,
+        ...(providerError ? { providerError } : {}),
         ...(runtimeAuthClassification ? { runtimeAuthClassification } : {}),
       });
       activeTurn.reject(error);
@@ -2080,8 +2207,8 @@ export function createCodexAppServerRuntime(
     // The host's accepted-turn lifecycle owns recovery. Retain the failed native
     // turn until its quota evidence settles, before either native failure surface
     // can let that host dispose the provider or adopt another account.
-    if (isCodexRuntimeAuthQuotaFailure(error)) {
-      void publishImmediateProviderAccountUsageSnapshotForQuotaFailure(error).then(settleFailure);
+    if (isCodexRuntimeAuthQuotaFailure(failure)) {
+      void publishImmediateProviderAccountUsageSnapshotForQuotaFailure(failure).then(settleFailure);
     } else {
       settleFailure();
     }
@@ -2094,8 +2221,15 @@ export function createCodexAppServerRuntime(
       const failure = createErrorFromAppServerNotification(
         notificationParams,
         pendingTurn?.providerOperationIdentity ?? null,
+        params.initialProviderConnectionId,
       );
-      failPendingTurn(failure);
+      const cause = readCodexAppServerFailureCause(failure);
+      // Native retry exhaustion can replace a structured disconnect with Other.
+      // An explicit terminal cause still takes precedence.
+      const endpointFailure = pendingTurn?.endpointFailureOnRetry;
+      failPendingTurn(endpointFailure && !cause?.code && cause?.providerErrorCode === 'Other'
+        && cause.failureReason === 'unclassified_provider_error' && cause.httpStatus === undefined
+        ? endpointFailure : failure);
       return;
     }
     completePendingTurn(outcome === 'interrupted' ? 'interrupted' : 'completed', notificationParams);
@@ -2135,6 +2269,10 @@ export function createCodexAppServerRuntime(
   };
 
   const attachClientHandlers = (nextClient: DisposableCodexAppServerClient): void => {
+    nextClient.registerNotificationHandler('account/updated', () => {
+      currentNativeAuthType = undefined;
+      invalidatePromptCacheEvidence();
+    });
     nextClient.onNativeEvent((method, notificationParams) => {
       // Admit an owned native start before later receipts arrive, while projection remains ordered.
       if (!disposed && method === 'turn/started' && pendingTurn && !pendingTurn.agentTurnId
@@ -2148,14 +2286,32 @@ export function createCodexAppServerRuntime(
       const exitDescription = result.signal
         ? `signal ${result.signal}`
         : `exit code ${result.exitCode ?? 'unknown'}`;
-      failPendingTurn(new Error(`Codex app-server exited unexpectedly (${exitDescription}).`));
+      failPendingTurn(Object.assign(new Error(`Codex app-server exited unexpectedly (${exitDescription}).`), {
+        code: 'codex_app_server_unexpected_exit',
+      }));
       publishRuntimeEvent({
         kind: 'session-ended',
         reason: 'codex_app_server_unexpected_exit',
       });
     });
     if (params.host.refreshRuntimeAuth) {
-      nextClient.registerRequestHandler('account/chatgptAuthTokens/refresh', refreshChatGptAuthTokens);
+      nextClient.registerRequestHandler('account/chatgptAuthTokens/refresh', request => refreshChatGptAuthTokens(request, nextClient));
+    }
+    if (params.functionTools?.length) {
+      nextClient.registerRequestHandler('item/tool/call', async request => {
+        const call = readRecord(request);
+        const tool = params.functionTools?.find(candidate => candidate.name === call?.tool);
+        const input = AgentRuntimeJsonValueSchema.safeParse(call?.arguments);
+        if (disposed || !threadId || call?.threadId !== threadId || (call.namespace ?? null) !== hostFunctionNamespace || typeof call.callId !== 'string' || !call.callId.trim() || !tool || !input.success) {
+          return { contentItems: [{ type: 'inputText', text: 'Host function is unavailable for this call.' }], success: false };
+        }
+        try {
+          const result = await tool.call(input.data, { callId: call.callId });
+          return { contentItems: [{ type: 'inputText', text: JSON.stringify(result) }], success: true };
+        } catch {
+          return { contentItems: [{ type: 'inputText', text: 'Host function failed.' }], success: false };
+        }
+      });
     }
     handleAsyncQuestionNotification = registerCodexAppServerInteractionHandlers({
       client: nextClient,
@@ -2189,7 +2345,19 @@ export function createCodexAppServerRuntime(
       const usageAttribution = attribution ?? (hostTurnId ? {
         v: 1 as const, turnId: hostTurnId, source: { kind: 'native' as const, connectedAccount: null },
       } : undefined);
-      publishRuntimeEvent({ ...sessionObservation, ...(hostTurnId ? { turnId: hostTurnId } : {}), ...(usageAttribution ? { attribution: usageAttribution } : {}) });
+      const usageThreadId = readThreadId(notificationParams);
+      const ownedTurn = pendingTurn?.promptCache && !pendingTurn.compaction && usageThreadId === pendingTurn.threadId
+        && nativeTurnId === pendingTurn.agentTurnId ? pendingTurn : null;
+      const lastUseAtMs = ownedTurn ? resolvePromptCacheLastUseAtMs(ownedTurn.promptCache ?? {})
+        : settledPromptCache?.threadId === usageThreadId && settledPromptCache.nativeTurnId === nativeTurnId
+          ? settledPromptCache.lastUseAtMs : undefined;
+      const ttlMs = lastUseAtMs === undefined ? undefined : resolveCodexPromptCacheTtlMs({
+        authType: currentNativeAuthType, modelProvider: currentNativeModelProvider, modelId: currentModelId,
+      });
+      publishRuntimeEvent({ ...sessionObservation, ...(hostTurnId ? { turnId: hostTurnId } : {}),
+        ...(usageAttribution ? { attribution: usageAttribution } : {}),
+        ...(lastUseAtMs === undefined ? {} : { promptCache: { lastUseAtMs, ...(ttlMs === undefined ? {} : { ttlMs }) } }),
+      });
     };
     if (params.happierSessionId !== undefined) nextClient.registerNotificationHandler('rawResponse/completed', (notificationParams) => {
       const record = readRecord(notificationParams);
@@ -2208,10 +2376,13 @@ export function createCodexAppServerRuntime(
       });
       if (!input?.runtimeObservation?.tokens) return;
       const { context: _context, ...observation } = input.runtimeObservation;
+      const observationId = `codex-response:${createHash('sha256').update(JSON.stringify([runtimeTargetId, threadId, responseId])).digest('hex')}`;
       publishUsageObservation({ ...observation, source: 'codex-app-server-response-usage',
-        observationId: `codex-response:${createHash('sha256').update(JSON.stringify([runtimeTargetId, threadId, responseId])).digest('hex')}`,
+        observationId,
         turnId: nativeTurnId,
-        accounting: { ...observation.accounting, nativeSessionId: nativeThreadId, inferenceId: responseId, historyComplete: false },
+        // The cumulative TokenCount re-presents this measurement after custody recovers.
+        accounting: { ...observation.accounting, nativeSessionId: nativeThreadId, inferenceId: responseId,
+          replayObservationId: observationId, historyComplete: false },
       }, notificationParams, true);
     });
     if (params.happierSessionId !== undefined) nextClient.registerNotificationHandler('thread/tokenUsage/updated', (notificationParams) => {
@@ -2241,12 +2412,30 @@ export function createCodexAppServerRuntime(
     nextClient.registerNotificationHandler('thread/name/updated', (notificationParams) => {
       applyThreadNameUpdate(notificationParams);
     });
+    if (params.observePlan) {
+      const observePlan = params.observePlan;
+      nextClient.registerNotificationHandler('turn/plan/updated', (notificationParams) => {
+        if (!threadId || readThreadId(notificationParams) !== threadId) return;
+        const plan = readRecord(notificationParams)?.plan;
+        if (!Array.isArray(plan)) return;
+        const entries = plan.flatMap((value: unknown): SessionTaskSnapshotEntry[] => {
+          const step = readRecord(value);
+          const title = trimStringValue(step?.step);
+          if (!title) return [];
+          if (step?.status === 'completed') return [{ title, status: 'complete' }];
+          if (step?.status === 'inProgress') return [{ title, status: 'active' }];
+          return step?.status === 'pending' ? [{ title, status: 'pending' }] : [];
+        });
+        if (entries.length === 0 && plan.length > 0) return;
+        void observePlan(entries).catch(() => params.host.logger.debug('Codex app-server plan publication failed'));
+      });
+    }
     nextClient.registerNotificationHandler('thread/goal/updated', (notificationParams) => {
       const record = readRecord(notificationParams);
       const notificationThreadId = readThreadId(notificationParams);
       const goal = readRecord(record?.goal);
       if (!params.observeGoal || !threadId || notificationThreadId !== threadId || !goal) return;
-      void Promise.resolve(params.observeGoal({ kind: 'present', goal })).catch((error: unknown) => {
+      void observeGoal({ kind: 'present', goal }).catch((error: unknown) => {
         params.host.logger.debug('Codex app-server goal update publication failed', {
           errorName: error instanceof Error ? error.name : typeof error,
         });
@@ -2267,7 +2456,7 @@ export function createCodexAppServerRuntime(
         void readAndPublishGoalSnapshot(nextClient, threadId);
         return;
       }
-      void Promise.resolve(params.observeGoal({ kind: 'absent' })).catch((error: unknown) => {
+      void observeGoal({ kind: 'absent' }).catch((error: unknown) => {
         params.host.logger.debug('Codex app-server goal clear publication failed', {
           errorName: error instanceof Error ? error.name : typeof error,
         });
@@ -2305,8 +2494,23 @@ export function createCodexAppServerRuntime(
       const providerError = createErrorFromAppServerNotification(
         notificationParams,
         pendingTurn?.providerOperationIdentity ?? null,
+        params.initialProviderConnectionId,
       );
       if (record?.willRetry === true && pendingTurn) {
+        if (pendingTurn.agentTurnId === errorTurnId && !pendingTurn.failureSettling) {
+          pendingTurn.endpointFailureOnRetry = readCodexAppServerProviderError(providerError)?.code === 'provider_endpoint_unreachable'
+            ? providerError : undefined;
+          // Count accepted, correlated native retry notifications for this turn;
+          // app-server does not expose its lower-level HTTP attempt counter.
+          pendingTurn.retryAttempt = (pendingTurn.retryAttempt ?? 0) + 1;
+          pendingTurn.retrying = true;
+          publishRuntimeEvent({
+            kind: 'turn-progress',
+            turnId: pendingTurn.sessionTurnId,
+            agentTurnId: errorTurnId,
+            retry: { attempt: pendingTurn.retryAttempt, reason: readCodexAppServerRetryReason(notificationParams) },
+          });
+        }
         assistantReasoningProjector.supersedeUnfinishedAssistantMessages({
           sidechainId: null,
           streamScopeId: pendingTurn.sessionTurnId,
@@ -2320,7 +2524,7 @@ export function createCodexAppServerRuntime(
         threadId: errorThreadId,
         turnId: errorTurnId,
         willRetry: record?.willRetry === true,
-        runtimeIssueSource: resolveCodexRuntimeIssueSource(providerError),
+        runtimeIssueSource: readCodexAppServerRuntimeIssueSource(providerError),
         ...readCodexAppServerTurnFailureDiagnostic(providerError),
         providerErrorSummary: isCodexAppServerWorkspaceRoutingUnauthorizedError(providerError)
           ? CODEX_APP_SERVER_WORKSPACE_ROUTING_ERROR_SUMMARY
@@ -2352,6 +2556,25 @@ export function createCodexAppServerRuntime(
             || method === 'item/reasoning/textDelta'
             || method === 'item/started',
         })) return;
+        if (pendingTurn?.compaction) {
+          if (method === 'item/started' || method === 'item/completed') {
+            const item = readRecord(readRecord(notificationParams)?.item);
+            const itemId = trimStringValue(item?.id);
+            if (item?.type === 'contextCompaction' && itemId) {
+              pendingTurn.compaction.observeItem(itemId, method === 'item/completed');
+            }
+          }
+          return;
+        }
+        if (pendingTurn?.retrying) {
+          pendingTurn.retrying = false;
+          pendingTurn.endpointFailureOnRetry = undefined;
+          publishRuntimeEvent({
+            kind: 'turn-progress',
+            turnId: pendingTurn.sessionTurnId,
+            ...(pendingTurn.agentTurnId ? { agentTurnId: pendingTurn.agentTurnId } : {}),
+          });
+        }
         if (method === 'item/started' || method === 'item/completed') {
           const item = readRecord(readRecord(notificationParams)?.item);
           const compactionId = trimStringValue(item?.id);
@@ -2375,23 +2598,39 @@ export function createCodexAppServerRuntime(
 
   const ensureClient = async (): Promise<DisposableCodexAppServerClient> => {
     if (disposed) throw new Error('Codex app-server runtime has been disposed.');
-    assertToolRestrictionAuthSupported();
+    assertToolRestrictionProviderSupported();
     if (client) return client;
     if (!clientPromise) {
+      const clientStartedAt = Date.now();
       const processEnv = readRuntimeProcessEnv();
+      const { processOverrides, processConfig, mcpConfig } = buildCodexAppServerConfigOverrides(mcpServers, {
+        processEnv,
+        ...params.toolRestriction,
+        ...params.codeModePreference,
+        functionTools: params.functionTools,
+        promptProfile: params.promptProfile,
+        mcpToolPolicy: params.mcpToolPolicy,
+        ...(params.appServerTransport !== 'daemonProxy' ? { skills: params.skills } : {}),
+      });
+      // The restricted server and its model probe need process-level confinement.
+      // MCP values are thread-scoped even for that process. An existing daemon
+      // proxy retains its own configuration.
+      const bindsOverridesPerThread = params.toolRestriction?.unlistedTools !== 'deny'
+        && params.appServerTransport !== 'daemonProxy';
+      clientThreadConfig = params.appServerTransport === 'daemonProxy' ? {} : {
+        ...(bindsOverridesPerThread ? { ...buildCodexUserMcpServerDisableConfig(processEnv), ...processConfig } : {}),
+        ...mcpConfig,
+      };
       clientPromise = params.host.createClient({
         cwd: params.directory,
         processEnv,
-        configOverrides: buildCodexAppServerConfigOverrides(mcpServers, {
-          processEnv,
-          ...params.toolRestriction,
-          mcpToolPolicy: params.mcpToolPolicy,
-          ...(params.appServerTransport !== 'daemonProxy' ? { skills: params.skills } : {}),
-        }),
-        disableUserMcpServers: true,
+        configOverrides: bindsOverridesPerThread ? [] : processOverrides,
+        disableUserMcpServers: !bindsOverridesPerThread,
         toolRestrictionRequired: params.toolRestriction?.unlistedTools === 'deny',
         toolRestrictionAllowedMcpServerKeys: [...mcpServerKeys.values()],
+        nativeHome: requiresConfinedTools ? params.host.nativeHome : undefined,
       }).then(async (createdClient) => {
+        params.host.logger.debug('Codex startup phase', { phase: 'configured_client_ready', elapsedMs: Date.now() - clientStartedAt });
         if (disposed) {
           void createdClient.dispose().catch(() => undefined);
           throw new Error('Codex app-server runtime has been disposed.');
@@ -2399,7 +2638,8 @@ export function createCodexAppServerRuntime(
         collaborationModeSelectionCache.clear();
         clientHasExternalAuthTokens = false;
         attachClientHandlers(createdClient);
-        if (currentSkills && params.appServerTransport !== 'daemonProxy') {
+        const deliverSkills = async (): Promise<void> => {
+          if (!currentSkills || params.appServerTransport === 'daemonProxy') return;
           try {
             await createdClient.request('skills/extraRoots/set', { extraRoots: [currentSkills.skillsRoot] });
             skillsDelivered = true;
@@ -2407,38 +2647,46 @@ export function createCodexAppServerRuntime(
             skillsDelivered = false;
             params.host.logger.warn('Codex session-private skills were not delivered', buildCodexAppServerSafeErrorIdentity(error));
           }
-        }
+        };
+        const authStartedAt = Date.now();
         try {
-          if (activeChatGptAuthTokensRefreshSelection && params.host.refreshRuntimeAuth) {
-            const authTokens = await readHostOwnedAuthTokens();
-            if (authTokens.accessToken && authTokens.accountId) {
-              const result = await applyCodexExternalAuthTokens({
-                client: createdClient,
-                accessToken: authTokens.accessToken,
-                accountId: authTokens.accountId,
+          const [, authTokens] = await Promise.all([
+            deliverSkills(),
+            activeChatGptAuthTokensRefreshSelection && params.host.refreshRuntimeAuth
+              ? readHostOwnedAuthTokens()
+              : Promise.resolve(null),
+          ]);
+          if (authTokens && authTokens.accessToken && authTokens.accountId) {
+            if (requiresConfinedTools) assertCodexToolRestrictionAccountSupported(createdClient, authTokens.accountId);
+            const result = await applyCodexExternalAuthTokens({
+              client: createdClient,
+              accessToken: authTokens.accessToken,
+              accountId: authTokens.accountId,
+            });
+            if (!result.applied) {
+              throw Object.assign(new Error('Codex refresh-free Connected Account authentication failed.'), {
+                code: 'codex_refresh_free_auth_unsupported',
+                reason: result.reason,
               });
-              if (!result.applied) {
-                throw Object.assign(new Error('Codex refresh-free Connected Account authentication failed.'), {
-                  code: 'codex_refresh_free_auth_unsupported',
-                  reason: result.reason,
-                });
-              }
-              recordAppliedChatGptAccessTokens(authTokens.accessToken, authTokens.accountId);
-              latestConnectedServiceRuntimeIdentity = resolveCodexInitialConnectedServiceRuntimeIdentity(
-                processEnv, authTokens,
-              );
-              clientHasExternalAuthTokens = true;
             }
+            recordAppliedChatGptAccessTokens(authTokens.accessToken, authTokens.accountId);
+            latestConnectedServiceRuntimeIdentity = resolveCodexInitialConnectedServiceRuntimeIdentity(
+              processEnv, authTokens,
+            );
+            clientHasExternalAuthTokens = true;
           }
+          params.host.logger.debug('Codex startup phase', { phase: 'connected_auth_apply', elapsedMs: Date.now() - authStartedAt });
         } catch (error) {
           await createdClient.dispose().catch(() => undefined);
-          throw error;
+          throw createCodexAppServerTurnFailure({ value: error, phase: 'authentication' });
         }
         if (disposed) {
           await createdClient.dispose().catch(() => undefined);
           throw new Error('Codex app-server runtime has been disposed.');
         }
         client = createdClient;
+        const supportedModels = createdClient.launchFeatures.toolRestrictionSupportedModelIds;
+        codeModeOnlyModelIds = supportedModels ? new Set(supportedModels) : undefined;
         const operationIdentity = latestConnectedServiceRuntimeIdentity;
         void readCodexRuntimeRateLimitsSnapshot(createdClient)
           .then((result) => recordProviderAccountUsageSnapshot(result.rawSnapshot, { operationIdentity }))
@@ -2446,7 +2694,14 @@ export function createCodexAppServerRuntime(
         return createdClient;
       }).catch((error: unknown) => {
         clientPromise = null;
-        throw error;
+        const failure = createCodexAppServerTurnFailure({ value: error, phase: 'client_start' });
+        // The enclosing startup owner must see the native error before deciding
+        // recovery (including Codex's transient SQLite initialization failure).
+        if (error instanceof Error) {
+          Object.assign(error, { runtimeIssueV1: buildCodexAppServerTurnFailureIssue(failure) });
+          throw error;
+        }
+        throw failure;
       });
     }
     return clientPromise;
@@ -2535,15 +2790,16 @@ export function createCodexAppServerRuntime(
 
   const openSessionOnce = async (options?: Readonly<Record<string, unknown>>): Promise<string> => {
     goalObservationState = 'reading';
-    assertToolRestrictionAuthSupported();
+    nativeGoalStatus = null;
+    assertToolRestrictionProviderSupported();
     const authTokens = await readHostOwnedAuthTokens();
     const hasLiveExternalAuth = client !== null && clientHasExternalAuthTokens;
     if (activeChatGptAuthTokensRefreshSelection
       && (!params.host.refreshRuntimeAuth || (!hasLiveExternalAuth && (!authTokens.accessToken || !authTokens.accountId)))) {
-      throw Object.assign(new Error('Codex refresh-free Connected Account authentication is unavailable.'), {
+      throw createCodexAppServerTurnFailure({ phase: 'authentication', value: Object.assign(new Error('Codex refresh-free Connected Account authentication is unavailable.'), {
         code: 'codex_refresh_free_auth_unsupported',
         reason: !params.host.refreshRuntimeAuth ? 'refresh_bridge_unavailable' : 'provider_account_identity_unavailable',
-      });
+      }) });
     }
     if (!hasLiveExternalAuth) {
       activeChatGptAccessTokenFingerprint = computeCodexAccessTokenFingerprint(
@@ -2575,8 +2831,17 @@ export function createCodexAppServerRuntime(
     });
     const effectiveReasoningEffort = providerDisablesReasoning ? 'none' : currentReasoningEffort;
     const reasoningConfig = buildThreadConfigOverrideParams(effectiveReasoningEffort).config ?? {};
-    const providerConfig = params.initialProviderBinding?.config ?? {};
-    const threadConfig = { ...reasoningConfig, ...providerConfig };
+    const providerConfig = buildCodexNativeUpstreamConfig(params.initialProviderBinding ?? null);
+    const threadConfig = {
+      ...clientThreadConfig,
+      ...reasoningConfig,
+      ...providerConfig,
+      ...buildCodexPromptProfileConfig(params.promptProfile),
+      // Codex 0.162.1/0.163.0 bypasses its stream retry budget for connection
+      // failures by default (responses_retry.rs). Finite Runs use that native
+      // budget and still retain the turn until Codex emits its terminal event.
+      ...(params.executionRunId !== undefined ? { 'features.unbounded_connection_retries': false } : {}),
+    };
     const commonFields = {
       ...(currentModelId ? { model: currentModelId } : {}),
       ...(params.initialProviderBinding
@@ -2585,7 +2850,7 @@ export function createCodexAppServerRuntime(
       ...buildThreadServiceTierParams(currentServiceTier, hasServiceTierOverride),
       ...(Object.keys(threadConfig).length > 0 ? { config: threadConfig } : {}),
       ...permissionFields,
-      ...(options?.developerInstructions
+      ...(typeof options?.developerInstructions === 'string'
         ? { developerInstructions: options.developerInstructions }
         : {}),
     };
@@ -2595,8 +2860,26 @@ export function createCodexAppServerRuntime(
       target: CodexAppServerPermissionTarget,
       requestOptions?: CodexAppServerRequestOptions,
     ): Promise<unknown> => {
+      const requestThread = async (effectiveParams: Record<string, unknown>) => {
+        const config = effectiveParams.config;
+        const unboundedConnectionRetries = config && typeof config === 'object'
+          && 'features.unbounded_connection_retries' in config
+          ? config['features.unbounded_connection_retries'] : undefined;
+        params.host.logger.debug('Codex app-server thread retry policy', {
+          method,
+          isExecutionRun: params.executionRunId !== undefined,
+          hasUnboundedConnectionRetriesOverride: typeof unboundedConnectionRetries === 'boolean',
+          ...(typeof unboundedConnectionRetries === 'boolean' ? { unboundedConnectionRetries } : {}),
+        });
+        const startedAt = Date.now();
+        try {
+          return await appServerClient.request(method, effectiveParams, requestOptions);
+        } finally {
+          params.host.logger.debug('Codex startup phase', { phase: method, elapsedMs: Date.now() - startedAt });
+        }
+      };
       try {
-        const result = await appServerClient.request(method, requestParams, requestOptions);
+        const result = await requestThread(requestParams);
         if (Object.prototype.hasOwnProperty.call(requestParams, 'permissions')) {
           permissionSupport = 'supported';
         }
@@ -2608,10 +2891,10 @@ export function createCodexAppServerRuntime(
         permissionSupport = 'legacy';
         const retryParams = { ...requestParams };
         delete retryParams.permissions;
-        return await appServerClient.request(method, {
+        return await requestThread({
           ...retryParams,
           ...buildCodexAppServerLegacyPermissionParams({ policy, target }),
-        }, requestOptions);
+        });
       }
     };
     const readResumedThreadMetadata = async (
@@ -2658,8 +2941,9 @@ export function createCodexAppServerRuntime(
       } catch (error) {
         if (isCodexAppServerApplicationRejectionForMethod(error, 'thread/resume')
           && error instanceof Error && /\bno rollout found\b/i.test(error.message)) {
-          throw Object.assign(new Error('Provider session state is missing; the original thread cannot be resumed.'), {
+          throw Object.assign(new Error('Provider session state is missing; the original thread cannot be resumed.', { cause: error }), {
             code: 'AGENT_RESUME_PROVIDER_STATE_MISSING' as const,
+            failureCause: projectSessionRuntimeFailureCause(error, 'thread_open', 'agent.launch'),
           });
         }
         if (options?.importHistory === true || !isCodexAppServerOversizedJsonFrameError(error)) {
@@ -2668,21 +2952,30 @@ export function createCodexAppServerRuntime(
         return await readResumedThreadMetadata(nextThreadId, recoveryReadRequestOptions);
       }
     };
+    const hostFunctionTools = params.functionTools?.map(tool => ({
+      type: 'function', name: tool.name, description: tool.description, inputSchema: tool.inputSchema,
+    }));
     const response = requestedThreadId
       ? await resumeThread(requestedThreadId)
       : await requestWithPermissionFallback('thread/start', {
         cwd: params.directory,
         ...commonFields,
         experimentalRawEvents: true,
+        ...(hostFunctionTools?.length ? { dynamicTools: hostFunctionNamespace ? [{
+          type: 'namespace', name: hostFunctionNamespace,
+          description: 'Host functions supplied for this conversation.',
+          tools: hostFunctionTools,
+        }] : hostFunctionTools } : {}),
         persistExtendedHistory: true,
         }, 'thread').catch((error: unknown) => {
           if (!isCodexAppServerApplicationRejectionForMethod(error, 'thread/start')) throw error;
           const failure = createCodexAppServerTurnFailure({
             value: error,
+            phase: 'thread_open',
             sourceAccountIdentity: latestConnectedServiceRuntimeIdentity,
-            providerStartRejected: turnSeq === 0 && pendingTurn === null,
+            providerStartRejected: turnSeq === 0 && pendingTurn === null ? 'thread/start' : undefined,
           });
-          throw isCodexAppServerRejectedStartModelEntitlementError(failure) ? failure : error;
+          throw readCodexAppServerStartRejection(failure) ? failure : error;
         });
     const observedThreadId = readThreadId(response);
     if (
@@ -2702,20 +2995,36 @@ export function createCodexAppServerRuntime(
       throw new Error('Codex app-server thread/start returned no thread id');
     }
     threadId = nextThreadId;
+    if (requestedThreadId && typeof options?.developerInstructions === 'string') {
+      // Codex 0.162.1 replays the old initial developer context even on cold resume.
+      // Native injection appends the current plan at developer priority on both transports.
+      await appServerClient.request('thread/inject_items', {
+        threadId: nextThreadId,
+        items: [{ type: 'message', role: 'developer', content: [{ type: 'input_text', text: [
+          'This is the complete current Happier session plan. It supersedes all earlier Happier startup instructions and session plans, including instructions removed from this version.',
+          options.developerInstructions || 'The current plan is empty.',
+        ].join('\n\n') }] }],
+      }, { timeoutMs: null });
+    }
     startedEmptyThreadWithoutExplicitModel = !requestedThreadId && !Object.prototype.hasOwnProperty.call(commonFields, 'model');
     startedEmptyThreadPolicyKey = requestedThreadId ? null : policyKey;
     currentModelId = readModelId(response) ?? currentModelId;
-    if (requiresConfinedMcp) {
+    const nextNativeModelProvider = trimStringValue(readRecord(response)?.modelProvider);
+    if (currentNativeModelProvider !== nextNativeModelProvider) invalidatePromptCacheEvidence();
+    currentNativeModelProvider = nextNativeModelProvider;
+    if (requiresConfinedTools) {
       assertCodexToolRestrictionModelSupported(await ensureClient(), currentModelId);
     }
     currentServiceTier = readServiceTier(response) ?? (hasServiceTierOverride ? currentServiceTier : null);
-    if (modelsBinding) {
+    if (params.initialProviderBinding) {
+      publishCurrentModel(readModelId(response));
+    } else if (modelsBinding) {
       const observedModelId = readModelId(response) ?? trimStringValue(commonFields.model);
       const controls = await readCodexAppServerSessionControls({ client: appServerClient,
         currentModelId: observedModelId, currentModeId: currentCollaborationModeId,
         currentReasoningEffort, currentServiceTier });
       if (!disposed && client === appServerClient && controls.modelsObserved) {
-        modelsSnapshot = { models: controls.availableModels, observedAt: Date.now(), currentModelId: observedModelId ?? controls.currentModelId };
+        modelsSnapshot = { ...modelsSnapshot, models: controls.availableModels, observedAt: Date.now(), currentModelId: observedModelId ?? controls.currentModelId };
         for (const listener of modelListeners) listener(modelsSnapshot);
       }
     }
@@ -2728,6 +3037,7 @@ export function createCodexAppServerRuntime(
     } else {
       goalObservationState = 'observed';
     }
+    captureMcpDiscovery(appServerClient, nextThreadId);
     return nextThreadId;
   };
 
@@ -2757,7 +3067,7 @@ export function createCodexAppServerRuntime(
     const readyThreadId = threadId && (!requested || requested === threadId)
       ? threadId
       : await openSession(requested ? { existingSessionId: requested, importHistory: false } : undefined);
-    if (requiresConfinedMcp) {
+    if (requiresConfinedTools) {
       assertCodexToolRestrictionModelSupported(await ensureClient(), currentModelId);
     }
     return readyThreadId;
@@ -2804,20 +3114,31 @@ export function createCodexAppServerRuntime(
     let appServerClient: DisposableCodexAppServerClient;
     try {
       await waitForConnectedServiceAuthApply();
-      activeThreadId = await ensureThreadId();
+      activeThreadId = await ensureThreadId().catch(error => {
+        if (isExecLaunchRefusal(error)) throw error;
+        throw createCodexAppServerTurnFailure({ value: error, phase: 'thread_open' });
+      });
       await waitForConnectedServiceAuthApply();
-      if (pendingTurn) throw new Error('Codex app-server already has a turn in flight');
+      if (pendingTurn) throw Object.assign(new Error('Codex app-server already has a turn in flight'), { code: 'codex_app_server_turn_in_flight' });
       appServerClient = await ensureClient();
       await waitForConnectedServiceAuthApply();
-      if (pendingTurn) throw new Error('Codex app-server already has a turn in flight');
+      if (pendingTurn) throw Object.assign(new Error('Codex app-server already has a turn in flight'), { code: 'codex_app_server_turn_in_flight' });
     } catch (error) {
+      const execNotStarted = isExecLaunchRefusal(error);
+      const failure = createCodexAppServerTurnFailure({ value: error,
+        phase: execNotStarted ? 'client_start' : 'thread_open', inputNotDispatched: true });
+      Object.assign(failure, { runtimeIssueV1: buildCodexAppServerTurnFailureIssue(failure) });
+      params.host.logger.warn('Codex app-server turn preparation failed', {
+        ...buildCodexAppServerSafeErrorIdentity(execNotStarted ? error : failure), ...readCodexAppServerFailureCause(failure),
+      });
       // Host Exec evidence describes this launch only. This preparation boundary
       // additionally proves that this input has not reached turn/start.
-      if (isPluginError(error) && error.execLaunch === 'notStarted' && error.data.execLaunch === 'notStarted') {
+      if (isExecLaunchRefusal(error)) {
         return { status: 'rejected', diagnosticCode: error.code, retryable: error.retryable,
+          failureCause: readCodexAppServerFailureCause(failure),
           diagnostic: 'Native process launch was refused before input dispatch.' };
       }
-      throw error;
+      throw failure;
     }
     const pendingProviderPrompt = trackPendingProviderPrompt(prompt, options);
     turnSeq += 1;
@@ -2827,6 +3148,8 @@ export function createCodexAppServerRuntime(
       pendingProviderPrompt,
       null,
     );
+    activeTurn.promptCache = { turnStartedAtMs: Date.now() };
+    settledPromptCache = null;
     pendingTurn = activeTurn;
     terminalPendingTurnFailure = null;
     void activeTurn.promise.catch(() => undefined);
@@ -2836,6 +3159,7 @@ export function createCodexAppServerRuntime(
       turnId: activeTurn.sessionTurnId,
       startedBy: 'user',
     });
+    let turnStartDispatched = false;
     try {
       if (currentCollaborationModeId && !currentCollaborationModePayload) {
         await resolveCollaborationMode(currentCollaborationModeId);
@@ -2846,6 +3170,7 @@ export function createCodexAppServerRuntime(
         text: prompt,
         ...(input.structuredInput === undefined ? {} : { structuredInput: input.structuredInput }),
       });
+      const explicitModel = hasExplicitModelSelection;
       const requestParams: Record<string, unknown> = {
         ...buildCodexAppServerPermissionParams({
           policy,
@@ -2854,6 +3179,7 @@ export function createCodexAppServerRuntime(
         }),
         threadId: activeThreadId,
         input: turnInput,
+        ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
         ...(pendingProviderPrompt.localInputIds[0]
           ? { clientUserMessageId: pendingProviderPrompt.localInputIds[0] }
           : {}),
@@ -2894,10 +3220,25 @@ export function createCodexAppServerRuntime(
         }
         activeTurn.providerAccountScope = liveAccount?.accountScope;
       };
-      const requestTurnStart = async (params: Record<string, unknown>): Promise<unknown> => {
+      const dispatchTurnStart = async (params: Record<string, unknown>) => {
         await captureRequestAccount();
+        assertConnectedAccountModelSelection(explicitModel, 'turn_start');
         activeTurn.nativePermissionPolicyKey = serializeCodexAppServerPolicy(policy);
-        return await appServerClient.request('turn/start', params)
+        turnStartDispatched = true;
+        const responseWait = new AbortController();
+        const response = appServerClient.request('turn/start', params, { signal: responseWait.signal })
+          .then(value => ({ value, agentTurnId: readTurnId(value) }));
+        // An owned native turn is acceptance evidence when the start response is lost.
+        // A terminal receipt alone cannot claim the turn.
+        const started = await Promise.race([
+          response,
+          activeTurn.agentTurnIdObservation.promise.then(async (agentTurnId) => agentTurnId ? { agentTurnId } : await response),
+        ]);
+        if (!('value' in started)) responseWait.abort();
+        return started;
+      };
+      const requestTurnStart = async (params: Record<string, unknown>) => {
+        return await dispatchTurnStart(params)
           .then((result) => {
             if (Object.prototype.hasOwnProperty.call(params, 'permissions')) {
               permissionSupport = 'supported';
@@ -2911,23 +3252,23 @@ export function createCodexAppServerRuntime(
             permissionSupport = 'legacy';
             const retryParams = { ...params };
             delete retryParams.permissions;
-            await captureRequestAccount();
-            return await appServerClient.request('turn/start', {
+            turnStartDispatched = false;
+            return await dispatchTurnStart({
               ...retryParams,
               ...buildCodexAppServerLegacyPermissionParams({ policy, target: 'turn' }),
             });
           });
       };
-      const response = await requestTurnStart(requestParams);
-      publishCurrentModel(readModelId(response) ?? trimStringValue(requestParams.model));
-      const agentTurnId = readTurnId(response);
+      const started = await requestTurnStart(requestParams);
+      if ('value' in started) publishCurrentModel(readModelId(started.value) ?? trimStringValue(requestParams.model));
+      const { agentTurnId } = started;
       nativeReadyThreadId = activeTurn.threadId;
       publishThreadIdentity(activeTurn.threadId);
       activeTurn.providerStartAcknowledged = true;
       if (activeTurn.interruptWhenProviderTurnIdArrives) {
         if (agentTurnId) {
           terminatedProviderTurnIds.set(agentTurnId, activeTurn.sessionTurnId);
-          await requestCodexTurnInterruptWithStartupRetry({
+          await requestCodexTurnInterrupt({
             client: appServerClient,
             threadId: activeTurn.threadId,
             turnId: agentTurnId,
@@ -2952,20 +3293,30 @@ export function createCodexAppServerRuntime(
       clearPendingProviderPrompt(pendingProviderPrompt);
     } catch (error) {
       preAckCancelledTurns.delete(activeTurn);
-      const classifiedFailure = isCodexAppServerApplicationRejectionForMethod(error, 'turn/start')
-        ? createCodexAppServerTurnFailure({
+      const classifiedFailure = createCodexAppServerTurnFailure({
             value: error,
+            providerConnectionId: params.initialProviderConnectionId,
+            phase: 'turn_start',
+            inputNotDispatched: !turnStartDispatched,
             sourceAccountIdentity: activeTurn.providerOperationIdentity,
             providerStartRejected: pendingTurn === activeTurn
               && !activeTurn.providerStartAcknowledged
               && activeTurn.agentTurnId === null
-              && activeTurn.deferredTerminalNotification === null,
-          })
-        : null;
-      const failure = isCodexAppServerRejectedStartModelEntitlementError(classifiedFailure)
-        ? classifiedFailure
-        : error instanceof Error ? error : new Error(String(error));
-      failPendingTurn(failure, readCodexAppServerTurnFailureDiagnostic(classifiedFailure ?? failure));
+              && activeTurn.deferredTerminalNotification === null
+              && isCodexAppServerApplicationRejectionForMethod(error, 'turn/start') ? 'turn/start' : undefined,
+          });
+      const failure = !turnStartDispatched || readCodexAppServerStartRejection(classifiedFailure)
+        ? classifiedFailure : error instanceof Error ? error : new Error(String(error));
+      failPendingTurn(failure, classifiedFailure);
+      if (!turnStartDispatched && isPluginError(error) && error.code === 'model_selection_required') {
+        return { status: 'rejected', diagnosticCode: error.code, diagnostic: error.message,
+          retryable: false, failureCause: readCodexAppServerFailureCause(classifiedFailure) };
+      }
+      if (readCodexAppServerStartRejection(failure)) {
+        // Quota evidence can defer settlement. Finish attempted lifecycle while
+        // native admission still buffers it, before the host can dispose us.
+        await activeTurn.promise.catch(() => undefined);
+      }
       throw failure;
     }
   };
@@ -3013,7 +3364,7 @@ export function createCodexAppServerRuntime(
     const activeTurn = pendingTurn;
     if (!activeTurn) throw new Error('Codex app-server steer requires an active turn');
     const assertActiveTurnSteerable = (): void => {
-      if (pendingTurn !== activeTurn || turnCompletionSettling) {
+      if (pendingTurn !== activeTurn || !canSteerPrompt()) {
         throw new Error('Codex app-server steer requires an active provider turn');
       }
     };
@@ -3029,23 +3380,26 @@ export function createCodexAppServerRuntime(
       text: message,
       ...(input.structuredInput === undefined ? {} : { structuredInput: input.structuredInput }),
     });
-    const requestSteer = async (turnInput: CodexAppServerTurnInputItem[]): Promise<void> => {
-      assertActiveTurnSteerable();
-      await appServerClient.request('turn/steer', {
-        threadId: activeTurn.threadId,
-        input: turnInput,
-        expectedTurnId: agentTurnId,
-        ...(clientUserMessageId ? { clientUserMessageId } : {}),
-      });
-    };
+    const acceptance = pendingProviderPrompt.providerAcceptance;
+    const responseWait = acceptance ? new AbortController() : null;
     try {
-      await requestSteer(steerInput);
+      assertActiveTurnSteerable();
+      // The exact turn can end while the lifecycle-owned RPC still awaits a reply.
+      await Promise.all([
+        appServerClient.request('turn/steer', {
+          threadId: activeTurn.threadId,
+          input: steerInput,
+          expectedTurnId: agentTurnId,
+          ...(clientUserMessageId ? { clientUserMessageId } : {}),
+        }, responseWait ? { signal: responseWait.signal } : undefined),
+        acceptance?.promise,
+      ]);
     } catch (error) {
+      responseWait?.abort();
       const steerError = error instanceof Error ? error : new Error(String(error));
       clearPendingProviderPrompt(pendingProviderPrompt, steerError);
       throw error;
     }
-    await pendingProviderPrompt.providerAcceptance?.promise;
     publishSkillMentions(activeTurn, steerInput);
     clearPendingProviderPrompt(pendingProviderPrompt);
     for (const seq of pendingProviderPrompt.userMessageSeqs) {
@@ -3069,7 +3423,6 @@ export function createCodexAppServerRuntime(
     if (!agentTurnId) {
       activeTurn.interruptWhenProviderTurnIdArrives = true;
       preAckCancelledTurns.add(activeTurn);
-      clearPendingTurnCompletionTimer();
       flushAssistantReasoningProjection('abort');
       settlePendingTurnAgentTurnIdObservation(activeTurn);
       pendingTurn = null;
@@ -3079,10 +3432,8 @@ export function createCodexAppServerRuntime(
         activeTurn.sessionTurnId,
         new Error('Codex provider turn was cancelled before correlated user-message acceptance was observed'),
       );
-      publishRuntimeEvent({
-        kind: 'turn-cancelled',
-        turnId: activeTurn.sessionTurnId,
-      });
+      if (activeTurn.compaction) activeTurn.compaction.finish('cancelled');
+      else publishRuntimeEvent({ kind: 'turn-cancelled', turnId: activeTurn.sessionTurnId });
       activeTurn.resolve();
       setActive(false);
       return;
@@ -3093,24 +3444,14 @@ export function createCodexAppServerRuntime(
       threadId: activeTurn.threadId,
       agentTurnId,
     });
-    const interrupt = await requestCodexTurnInterruptWithStartupRetry({
+    const interrupt = await requestCodexTurnInterrupt({
       client: appServerClient,
       threadId: activeTurn.threadId,
       turnId: agentTurnId,
-      waitForProviderTerminal: async (waitKind) => {
-        if (
-          pendingTurn === activeTurn
-          && turnCompletionSettling
-          && scheduledPendingTurnCompletion !== null
-        ) {
-          await activeTurn.promise.catch(() => undefined);
-          return true;
-        }
+      waitForProviderTerminal: async () => {
         return await waitForPromiseSettlementWithin(
           activeTurn.promise,
-          waitKind === 'startup_gap'
-            ? CODEX_APP_SERVER_CANCEL_STARTUP_RETRY_INTERVAL_MS
-            : readCodexAppServerRpcTimeoutMs(readRuntimeProcessEnv()),
+          readCodexAppServerRpcTimeoutMs(readRuntimeProcessEnv()),
         );
       },
     });
@@ -3130,7 +3471,7 @@ export function createCodexAppServerRuntime(
   const rollbackNativeConversation = async (
     request: AgentSessionConversationRollbackRequest,
   ): Promise<AgentSessionConversationRollbackResult> => {
-    if (!threadId || threadId !== request.providerSessionId || pendingTurn || turnCompletionSettling) {
+    if (!threadId || threadId !== request.providerSessionId || pendingTurn) {
       return {
         status: 'unavailable',
         retryable: false,
@@ -3216,13 +3557,15 @@ export function createCodexAppServerRuntime(
 
   const resetOrDisposeRuntime = async (): Promise<void> => {
     disposed = true;
+    publishSteerAvailability();
+    activeInputBinding?.dispose();
     modelsBinding?.dispose();
     modelListeners.clear();
     await realtimeConversation.dispose();
     clearAllPendingProviderPrompts(new Error('Codex runtime disposed before provider input acceptance was observed'));
     const activeTurn = pendingTurn;
-    clearPendingTurnCompletionTimer();
     flushAssistantReasoningProjection('abort');
+    activeTurn?.compaction?.finish('cancelled');
     if (activeTurn) settlePendingTurnAgentTurnIdObservation(activeTurn);
     pendingTurn = null;
     if (activeTurn) clearPendingHappierTitleToolNamesForTurn(activeTurn.sessionTurnId);
@@ -3230,11 +3573,13 @@ export function createCodexAppServerRuntime(
     terminalPendingTurnFailure = null;
     toolEventProjector.clear();
     terminatedProviderTurnIds.clear();
+    settledPromptCache = null;
     preAckCancelledTurns.clear();
     pendingHappierTitleToolNamesByCallId.clear();
     publishedGeneratedMediaItemIds.clear();
     runtimeSubscribers.clear();
     threadId = null;
+    nativeGoalStatus = null;
     active = false;
     lastActivityAtMs = null;
     backgroundCompletion = null;
@@ -3243,6 +3588,7 @@ export function createCodexAppServerRuntime(
     latestConnectedServiceRuntimeIdentity = null;
     const currentClient = client;
     client = null;
+    codeModeOnlyModelIds = undefined;
     clientPromise = null;
     collaborationModeSelectionCache.clear();
     publishedThreadId = null;
@@ -3324,6 +3670,9 @@ export function createCodexAppServerRuntime(
       return { ok: false, errorCode: 'codex_refresh_free_auth_unsupported', error: 'refresh_bridge_unavailable' };
     }
     const appServerClient = await ensureClient();
+    if (requiresConfinedTools) {
+      assertCodexToolRestrictionAccountSupported(appServerClient, request.credential.oauth.providerAccountId ?? null);
+    }
     const applied = await applyCodexConnectedServiceAuthGeneration({
       client: appServerClient,
       candidate: request.credential,
@@ -3404,7 +3753,7 @@ export function createCodexAppServerRuntime(
     request: AgentSessionRuntimeAuthIdentityRequest,
   ): Promise<AgentSessionRuntimeAuthIdentityResult> => {
     const record = readRecord(request);
-    if (record?.serviceId !== 'openai-codex') {
+    if (!isCodexConnectedServiceId(record?.serviceId)) {
       return {
         ok: false,
         errorCode: 'runtime_identity_probe_unavailable',
@@ -3454,9 +3803,15 @@ export function createCodexAppServerRuntime(
       context.signal.throwIfAborted();
       return await run(await ensureClient());
     }),
-    usageLimitRecovery: createCodexUsageLimitRecoveryControl(async (context, run) => {
+    usageLimitRecovery: createCodexUsageLimitRecoveryControl(async (context) => {
       context.signal.throwIfAborted();
-      return await run(await ensureClient());
+      const appServerClient = await ensureClient();
+      const operationIdentity = latestConnectedServiceRuntimeIdentity;
+      const { rawSnapshot } = await readCodexRuntimeRateLimitsSnapshot({
+        request: (method, requestParams) => appServerClient.request(method, requestParams, { signal: context.signal }),
+      });
+      void recordProviderAccountUsageSnapshot(rawSnapshot, { operationIdentity });
+      return rawSnapshot;
     }),
     realtimeConversation,
     prepareProviderCliAttach,
@@ -3518,22 +3873,33 @@ export function createCodexAppServerRuntime(
       const turnInput: CodexAppServerInput = {
         text,
         ...(structuredInput === undefined ? {} : { structuredInput }),
+        ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
       };
       const resolveStructuredInputRefusal = (error: unknown, method: 'turn/start' | 'turn/steer') => {
-        if (!isCodexAppServerInvalidParamsError(error)) return null;
+        const startRejection = readCodexAppServerStartRejection(error);
+        const rejection = startRejection
+          ?? (method === 'turn/steer' ? readJsonRpcApplicationRejection(error) : null);
+        // New turns require the request owner's pre-effect proof. Provider size
+        // evidence takes precedence over this existing unsupported-input projection.
+        if (!rejection || rejection.method !== method || rejection.providerErrorCode !== -32602
+          || startRejection?.inputTooLarge) return null;
         const rejectedInput = buildCodexAppServerTurnInput(turnInput);
         if (!rejectedInput.some((item) => item.type !== 'text')) return null;
-        const errorCode = readRecord(error)?.code;
         params.host.logger.warn('Codex app-server rejected structured input', {
           method,
           ...buildCodexAppServerSafeErrorIdentity(error),
-          ...(typeof errorCode === 'number' && Number.isFinite(errorCode) ? { errorCode } : {}),
+          errorCode: rejection.providerErrorCode,
         });
         return {
           status: 'unsupported' as const,
           diagnostic: rejectedInput.some((item) => item.type === 'image' || item.type === 'localImage')
             ? 'codex_image_input_unsupported'
             : 'codex_structured_input_rejected',
+          rejection: {
+            providerErrorCode: rejection.providerErrorCode,
+            method: rejection.method,
+            messageClass: rejection.messageClass,
+          },
         };
       };
       if (options?.deliverAs === 'steer') {
@@ -3558,6 +3924,45 @@ export function createCodexAppServerRuntime(
       }
       return acceptedSendResult();
     },
+    async compact(request) {
+      if (request.instructions !== undefined) return {
+        status: 'unsupported', retryable: false,
+        diagnostic: { code: 'codex_compaction_instructions_unsupported', severity: 'warning' },
+      };
+      if (disposed) return {
+        status: 'unavailable', retryable: false,
+        diagnostic: { code: 'codex_runtime_disposed', severity: 'warning' },
+      };
+      const appServerClient = await ensureClient();
+      if (pendingTurn) return {
+        status: 'unavailable', retryable: false,
+        diagnostic: { code: 'codex_app_server_turn_in_flight', severity: 'warning' },
+      };
+      const currentThreadId = threadId;
+      if (!currentThreadId) return {
+        status: 'unavailable', retryable: false,
+        diagnostic: { code: 'codex_compaction_thread_unavailable', severity: 'warning' },
+      };
+      // Reserve the existing native operation before request notifications can arrive.
+      invalidatePromptCacheEvidence();
+      const operation = createPendingTurn(currentThreadId, request.compactionId, null, null);
+      operation.compaction = createCodexCompactionOperation(request, publishRuntimeEvent);
+      pendingTurn = operation;
+      try {
+        await appServerClient.request('thread/compact/start', { threadId: currentThreadId });
+        if (operation.compaction.phase === 'failed') throw new Error('Native compaction failed before acknowledgement');
+        operation.providerStartAcknowledged = true;
+        replayDeferredTerminalNotification(operation);
+        return { status: 'admitted' };
+      } catch {
+        if (operation.compaction.phase === 'started') operation.compaction.finish('failed');
+        if (pendingTurn === operation) pendingTurn = null;
+        settlePendingTurnAgentTurnIdObservation(operation);
+        operation.resolve();
+        return { status: 'rejected', retryable: false,
+          diagnostic: { code: 'codex_compaction_request_rejected', severity: 'error' } };
+      }
+    },
     async cancel(expectedTurnId?: string) {
       if (expectedTurnId !== undefined && pendingTurn?.sessionTurnId !== expectedTurnId) {
         return cancelledResult('not_running');
@@ -3570,7 +3975,6 @@ export function createCodexAppServerRuntime(
     reconcileNativeConversationRollback,
     runtimeAuth: {
       apply: async (request: AgentSessionRuntimeAuthApplyRequest) => {
-        assertToolRestrictionAuthSupported(true);
         return await applyRuntimeAuth(request);
       },
       readIdentity: readRuntimeAuthIdentity,
@@ -3579,7 +3983,7 @@ export function createCodexAppServerRuntime(
     async updateConfig(update) {
       const updateRecord = readRecord(update);
       const nextModelId = trimStringValue(update.modelId);
-      if (nextModelId && requiresConfinedMcp) {
+      if (nextModelId && requiresConfinedTools) {
         assertCodexToolRestrictionModelSupported(await ensureClient(), nextModelId);
       }
       const collaborationModeId = trimStringValue(updateRecord?.collaborationModeId);
@@ -3587,7 +3991,7 @@ export function createCodexAppServerRuntime(
       const nextWorkspaceWrites = updateRecord?.workspaceWrites === 'allow' || updateRecord?.workspaceWrites === 'deny'
         ? updateRecord.workspaceWrites : currentWorkspaceWrites;
       const nextPermissionPolicy = nextPermissionMode
-        ? resolveCodexTerminalPermissionPolicy(nextPermissionMode, nextWorkspaceWrites, params.toolRestriction?.unlistedTools)
+        ? resolveCodexTerminalPermissionPolicy(nextPermissionMode, nextWorkspaceWrites, params.toolRestriction?.unlistedTools, params.initialNativeSandbox)
         : null;
       if (nextWorkspaceWrites !== currentWorkspaceWrites && (pendingTurn !== null || realtimeConversation.isActive())) {
         const nextPolicyKey = serializeCodexAppServerPolicy(resolveCurrentPolicy(nextPermissionPolicy));
@@ -3620,6 +4024,7 @@ export function createCodexAppServerRuntime(
         }
       }
       if (nextModelId) {
+        if (nextModelId !== currentModelId) invalidatePromptCacheEvidence();
         if (
           threadId
           && publishedThreadId !== threadId
@@ -3636,6 +4041,7 @@ export function createCodexAppServerRuntime(
           startedEmptyThreadWithoutExplicitModel = false;
         }
         currentModelId = nextModelId;
+        hasExplicitModelSelection = nextModelId !== 'default';
       }
       const configOption = readRecord(update.configOption);
       const configOptionId = normalizeCodexAppServerConfigOptionId(configOption?.id);
@@ -3667,9 +4073,7 @@ export function createCodexAppServerRuntime(
     isTurnInFlight() {
       return pendingTurn !== null;
     },
-    canSteerPrompt() {
-      return !turnCompletionSettling && pendingTurn !== null;
-    },
+    canSteerPrompt,
     async steerPrompt(prompt, options) {
       const localInputId = readPendingLocalId(options?.localId);
       const localInputIds = [
@@ -3705,7 +4109,20 @@ export function createCodexAppServerRuntime(
     },
   };
 
-  codexAppServerRuntimeStarters.set(runtime, openSession);
+  const activeInputBinding = activeInput?.bind({
+    isTurnInFlight: runtime.isTurnInFlight,
+    canSteer: canSteerPrompt,
+    onPromptQueued() {},
+    applyPermissionIntentDuringTurn: () => ({ status: 'unsupported' }),
+    clearTerminalComposer: () => ({ ok: false, status: 'unsupported' }),
+    interruptPendingInputAndRun: () => ({ ok: false, status: 'unsupported' }),
+  });
+  publishSteerAvailability();
+
+  codexAppServerRuntimeStarters.set(runtime, async (options) => {
+    assertConnectedAccountModelSelection(hasExplicitModelSelection, 'client_start');
+    return await openSession(options);
+  });
   codexAppServerRuntimeCompletionWaiters.set(runtime, () => backgroundCompletion ?? waitForTurnCompletion());
   return runtime;
 }

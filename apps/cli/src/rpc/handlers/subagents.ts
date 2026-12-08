@@ -1,5 +1,5 @@
 import { readStoredCredentials } from '@/persistence';
-import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
+import { createRegisteredStoredAccountActionExecutor } from './storedAccountActionExecutor';
 
 import type { RpcActionExecutor } from './_actionDispatchAdapter';
 import { SUBAGENT_RPC_SCOPES } from './actionSpecRpcRegistration';
@@ -9,24 +9,19 @@ type RpcRegistrar = Readonly<{
     registerHandler(method: string, handler: (input: unknown) => Promise<unknown>): void;
 }>;
 
-async function resolveProductionActionExecutor(): Promise<RpcActionExecutor> {
-    const credentials = await readStoredCredentials().catch(() => null);
-    if (!credentials) {
-        return {
-            execute: async () => ({
-                ok: false,
-                errorCode: 'not_authenticated',
-                error: 'not_authenticated',
-            }),
-        };
-    }
-    return createCliActionExecutorFromCredentials({ credentials });
-}
-
 export function registerSubagentRpcHandlers(params: Readonly<{
     rpcHandlerManager: RpcRegistrar;
     actionExecutor?: RpcActionExecutor;
 }>): void {
+    const storedExecutor = createRegisteredStoredAccountActionExecutor();
+    const resolveProductionActionExecutor = async (): Promise<RpcActionExecutor> => {
+        const credentials = await readStoredCredentials().catch(() => null);
+        if (credentials) return await storedExecutor.read(credentials);
+        storedExecutor.clear();
+        return {
+            execute: async () => ({ ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' }),
+        };
+    };
     registerActionSpecRpcHandlers({
         rpcHandlerManager: params.rpcHandlerManager,
         actionExecutor: params.actionExecutor,

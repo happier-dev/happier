@@ -1,6 +1,11 @@
+import { artifactMimeAllowsTextV1 } from '@happier-dev/protocol/artifacts/artifactWorkspaceFileV1';
+import { compareArtifactStoredSizeV1, compareArtifactTitlesV1, type ArtifactListSortV1 } from '@happier-dev/protocol/artifacts/artifactListPageV1';
+import { resolveFileViewerKind } from '@/scm/utils/filePresentation';
 import { deriveArtifactExcerptV1 } from '@happier-dev/protocol/artifacts/artifactExcerptV1';
-import { getArtifactKindPolicyV1, getArtifactUseTargetV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
+import { artifactKindIsTextDocumentV1, getArtifactKindPolicyV1, getArtifactUseTargetV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
+import { WIDGET_SURFACE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/widgets';
+import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { ArtifactWorkspaceSourceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { WorkflowDefinitionArtifactBodyV1ReadSchema, WorkflowDefinitionArtifactHeaderV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { workflowDefinitionPreviewStepsV1 } from '@happier-dev/protocol/workflows';
@@ -20,10 +25,14 @@ import { readBoardArtifactRoute } from '@/components/boards/boardsRoutes';
 import { memoryDocumentHref } from '@/components/memory/memoryDocumentRoutes';
 import { promptCollectionItemHref } from '@/components/settings/prompts/collection/promptCollectionRoutes';
 import { profileRoute } from '@/components/settings/profiles/profileCollectionRoutes';
+import { buildApprovalProfileSettingsRoute } from '@/components/settings/actions/approvalProfileSettingsRoute';
 import { roleRoute } from '@/components/settings/roles/roleCollectionRoutes';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { createWorkflowDefinitionRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { createInboxItemRoute, readInboxApprovalServerId } from '@/components/inbox/inboxItemFocus';
+import { buildBotTemplateRecipientRoute } from '@/components/sessions/bots/templates/botTemplateRecipientDestination';
+import { artifactViewRoute } from './artifactViewRoute';
+export { artifactViewRoute } from './artifactViewRoute';
 
 /**
  * The Artifacts browser's one reading of an Account Artifact: which kind it is, where it came from,
@@ -32,21 +41,34 @@ import { createInboxItemRoute, readInboxApprovalServerId } from '@/components/in
  */
 
 /** The browser's kinds. Documents are untyped and published text; the rest open in their own owner. */
-export type ArtifactBrowserKind = 'document' | 'prompt' | 'memory' | 'board' | 'widget' | 'workflow' | 'role' | 'launchProfile';
+export type ArtifactBrowserKind = 'document' | 'prompt' | 'memory' | 'board' | 'widget' | 'workflow' | 'role' | 'launchProfile' | 'pdf' | 'image' | 'file';
 
-export const ARTIFACT_BROWSER_KINDS: readonly ArtifactBrowserKind[] = ['document', 'prompt', 'memory', 'board', 'widget', 'workflow', 'role', 'launchProfile'];
+export const ARTIFACT_BROWSER_KINDS: readonly ArtifactBrowserKind[] = ['document', 'prompt', 'memory', 'board', 'widget', 'workflow', 'role', 'launchProfile', 'pdf', 'image', 'file'];
 
 const USE_TARGET_TO_BROWSER_KIND = {
     open: 'document', prompt_doc: 'prompt', prompt_bundle: 'prompt', memory: 'memory', board: 'board', widget: 'widget',
-    workflow: 'workflow', role: 'role', launch_profile: 'launchProfile', approval: 'document',
-} as const satisfies Readonly<Record<ReturnType<typeof getArtifactUseTargetV1>['kind'], ArtifactBrowserKind>>;
+    workflow: 'workflow', role: 'role', launch_profile: 'launchProfile', approval: 'document', bot_template: 'document', approval_profile: null,
+} as const satisfies Readonly<Record<ReturnType<typeof getArtifactUseTargetV1>['kind'], ArtifactBrowserKind | null>>;
 
 /** The browser kind, or `null` for a row the browser does not list. Unresolved locked rows remain visible. */
 export type ArtifactBrowserArtifact = Readonly<{
     id: string; title?: string | null; header?: Readonly<Record<string, unknown>> | null;
     rawHeader?: Readonly<Record<string, unknown>> | null; kindHint?: string | null; draft?: boolean;
     access?: DecryptedArtifact['access']; ownerAccountId?: string; createdAt?: number; updatedAt?: number;
+    body?: DecryptedArtifact['body'];
+    storedSizeBytes?: number;
 }>;
+
+/** Binary bodies and unopened binary MIME headers share the File viewer's existing presentation policy. */
+function readArtifactBinaryKind(artifact: Pick<ArtifactBrowserArtifact, 'header' | 'rawHeader' | 'title' | 'body'>): 'pdf' | 'image' | 'file' | null {
+    const header = artifact.rawHeader ?? artifact.header;
+    if (isArtifactHtmlHeaderV1(header) || typeof artifact.body === 'string') return null;
+    const reference = artifact.body !== null && typeof artifact.body === 'object' ? artifact.body : null;
+    const mime = reference?.mime ?? (typeof header?.mime === 'string' ? header.mime : undefined);
+    if (!reference && artifactMimeAllowsTextV1(mime)) return null;
+    const viewer = resolveFileViewerKind({ path: artifact.title ?? '', mimeType: mime, isBinaryContent: true });
+    return viewer.kind === 'pdf' ? 'pdf' : viewer.kind === 'image' || viewer.kind === 'svg' ? 'image' : 'file';
+}
 
 export function classifyArtifactBrowserKind(artifact: ArtifactBrowserArtifact): ArtifactBrowserKind | null {
     if (artifact.draft === true) return null;
@@ -56,14 +78,35 @@ export function classifyArtifactBrowserKind(artifact: ArtifactBrowserArtifact): 
     if (!header && !getArtifactKindPolicyV1(artifact.kindHint).browserListed) return null;
     const target = getArtifactUseTargetV1({ artifactId: artifact.id,
         header: header ?? {}, body: null });
-    return target.browserListed ? USE_TARGET_TO_BROWSER_KIND[target.kind] : null;
+    return target.browserListed ? (target.kind === 'open' ? readArtifactBinaryKind(artifact) : null)
+        ?? USE_TARGET_TO_BROWSER_KIND[target.kind] : null;
+}
+
+/** What the Artifact view names an artifact: its browser kind, or a kind the browser never lists. */
+export type ArtifactViewKind = ArtifactBrowserKind | 'dashboard' | 'review';
+
+/** Kinds that open only in the Artifact view, by header kind. */
+const VIEW_ONLY_KINDS: ReadonlyMap<unknown, Exclude<ArtifactViewKind, ArtifactBrowserKind>> = new Map([
+    [WIDGET_SURFACE_ARTIFACT_KIND_V1, 'dashboard'],
+    [REVIEW_ARTIFACT_KIND_V1, 'review'],
+]);
+
+export function classifyArtifactViewKind(artifact: ArtifactBrowserArtifact): ArtifactViewKind {
+    return classifyArtifactBrowserKind(artifact)
+        ?? VIEW_ONLY_KINDS.get((artifact.rawHeader ?? artifact.header)?.kind)
+        ?? 'document';
 }
 
 /** Where opening an artifact goes: its kind's own page, else the Artifacts view. */
-export function resolveArtifactOpenRoute(artifact: Pick<DecryptedArtifact, 'id' | 'header' | 'rawHeader'>): string {
+export function resolveArtifactOpenRoute(artifact: Pick<ArtifactBrowserArtifact, 'id' | 'header' | 'rawHeader'> & Pick<DecryptedArtifact, 'sourceServerId'>): string {
     const header = artifact.rawHeader ?? artifact.header ?? {};
     const target = getArtifactUseTargetV1({ artifactId: artifact.id, header, body: null });
     switch (target.kind) {
+        case 'bot_template': {
+            if (!artifact.sourceServerId) return artifactViewRoute(artifact.id);
+            const route = buildBotTemplateRecipientRoute({ kind: 'artifact', serverId: artifact.sourceServerId, artifactId: artifact.id }, artifact.sourceServerId);
+            return `${route.pathname}?${new URLSearchParams(route.params)}`;
+        }
         case 'approval': {
             const route = createInboxItemRoute({ kind: 'approval', id: artifact.id, serverId: readInboxApprovalServerId(header) });
             return `${route.pathname}?${new URLSearchParams(route.params)}`;
@@ -75,6 +118,7 @@ export function resolveArtifactOpenRoute(artifact: Pick<DecryptedArtifact, 'id' 
         case 'board': return readBoardArtifactRoute(artifact) ?? artifactViewRoute(artifact.id);
         case 'workflow': return createWorkflowDefinitionRoute(artifact.id);
         case 'role': return roleRoute(artifact.id);
+        case 'approval_profile': return buildApprovalProfileSettingsRoute(artifact.id);
         case 'launch_profile': {
             const profileId = artifact.header?.profileId;
             return typeof profileId === 'string' && profileId.length > 0 ? profileRoute(profileId) : artifactViewRoute(artifact.id);
@@ -83,13 +127,37 @@ export function resolveArtifactOpenRoute(artifact: Pick<DecryptedArtifact, 'id' 
     }
 }
 
-export function artifactViewRoute(artifactId: string): string {
-    return `/artifacts/${encodeURIComponent(artifactId)}`;
+/**
+ * Whether this artifact is a text document: offered to the text editor and open to passage comments.
+ * Its kind's policy decides; a structured kind (a dashboard layout) is changed only by its own owner.
+ */
+export function isArtifactTextDocument(artifact: Pick<ArtifactBrowserArtifact, 'header' | 'rawHeader' | 'title' | 'body'>): boolean {
+    return readArtifactBinaryKind(artifact) === null && artifactKindIsTextDocumentV1((artifact.rawHeader ?? artifact.header)?.kind);
+}
+
+/**
+ * Where an edit link goes instead of the text editor: the kind's own destination, or its view when its
+ * policy says it is not a text document. `null` when the text editor may open it.
+ */
+export function resolveArtifactEditRedirect(artifact: Pick<DecryptedArtifact, 'id' | 'header' | 'rawHeader' | 'sourceServerId'>): string | null {
+    if (!opensInArtifactView(artifact)) return resolveArtifactOpenRoute(artifact);
+    return isArtifactTextDocument(artifact) ? null : artifactViewRoute(artifact.id);
 }
 
 /** Whether the browser opens this artifact in its own view (beside the list, or as the page). */
-export function opensInArtifactView(artifact: Pick<DecryptedArtifact, 'id' | 'header' | 'rawHeader'>): boolean {
+export function opensInArtifactView(artifact: Pick<DecryptedArtifact, 'id' | 'header' | 'rawHeader' | 'sourceServerId'>): boolean {
     return resolveArtifactOpenRoute(artifact) === artifactViewRoute(artifact.id);
+}
+
+/**
+ * Whether Artifacts is where this artifact lives (owner 11-16): it opens in the Artifacts view. A kind whose open route
+ * is its own page lives there instead, so a new kind with its own page leaves the default list by itself. Memory opens
+ * as its own page but nothing lists memories, so Artifacts stays the place they are found.
+ */
+export function artifactLivesInArtifacts(artifact: Pick<ArtifactBrowserArtifact, 'id' | 'header' | 'rawHeader'> & Pick<DecryptedArtifact, 'sourceServerId'>): boolean {
+    const header = artifact.rawHeader ?? artifact.header ?? {};
+    return getArtifactUseTargetV1({ artifactId: artifact.id, header, body: null }).kind === 'memory'
+        || resolveArtifactOpenRoute(artifact) === artifactViewRoute(artifact.id);
 }
 
 /** Opened private source metadata, never public preview content or caller authority. */
@@ -127,58 +195,134 @@ export function readArtifactCodeLanguage(artifact: Pick<DecryptedArtifact, 'head
     return null;
 }
 
-/** The always-remembered facts, one per line, as the memory page lists them first. */
-function readMemoryPreviewText(content: unknown): string | undefined {
-    const parsed = MemoryDocBodyV1StoredSchema.safeParse(content);
-    if (!parsed.success || parsed.data.index.length === 0) return undefined;
-    return parsed.data.index.map((fact) => `- ${fact.text}`).join('\n');
+/**
+ * One string field of a stored JSON envelope a header excerpt may have clipped. JSON escapes every quote inside a
+ * string, so the key's exact bytes can only be a key; a clip inside an escape drops that partial escape.
+ */
+function readClippedEnvelopeStrings(stored: string, key: string): readonly string[] {
+    const marker = `"${key}":"`;
+    const values: string[] = [];
+    for (let at = stored.indexOf(marker); at >= 0; at = stored.indexOf(marker, at + marker.length)) {
+        const start = at + marker.length;
+        let end = start;
+        while (end < stored.length && stored[end] !== '"') {
+            const width = stored[end] !== '\\' ? 1 : stored[end + 1] === 'u' ? 6 : 2;
+            if (end + width > stored.length) break;
+            end += width;
+        }
+        try {
+            const value: unknown = JSON.parse(`"${stored.slice(start, end)}"`);
+            if (typeof value === 'string' && value.length > 0) values.push(value);
+        } catch {
+            // A value this reader cannot read previews as nothing.
+        }
+    }
+    return values;
 }
 
-/** A skill's own SKILL.md, without its front matter. */
-function readSkillPreviewText(content: unknown): string | undefined {
-    const parsed = PromptBundleBodyV1Schema.safeParse(content);
-    const entry = parsed.success
-        ? parsed.data.entries.find((candidate) => candidate.path === 'SKILL.md' && candidate.contentKind === 'utf8')
-        : undefined;
-    if (!entry) return undefined;
-    const text = new TextDecoder('utf-8', { fatal: false }).decode(decodeBase64(entry.contentBase64, 'base64'));
-    return text.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '').trim() || undefined;
+function readFactLines(facts: readonly string[]): string | undefined {
+    return facts.length > 0 ? facts.map((fact) => `- ${fact}`).join('\n') : undefined;
+}
+
+/** A skill's own text without its front matter; a skill that is only front matter so far previews its description. */
+function readSkillMarkdown(text: string): string | undefined {
+    const frontMatter = /^---\r?\n([\s\S]*?)(?:\r?\n---\r?\n?|$)/.exec(text);
+    const rest = frontMatter ? text.slice(frontMatter[0].length).trim() : text.trim();
+    return rest || (frontMatter ? /^description:\s*(.+)$/m.exec(frontMatter[1]!)?.[1]?.trim() : undefined);
+}
+
+function decodeSkillBase64(contentBase64: string): string {
+    return new TextDecoder('utf-8', { fatal: false }).decode(decodeBase64(contentBase64, 'base64'));
+}
+
+/** The authored text inside a kind's stored envelope; a list read only has the excerpt, so a long one arrives clipped. */
+function readClippedEnvelopeText(kind: string, stored: string): string | undefined {
+    switch (kind) {
+        case 'prompt_doc.v2': return readClippedEnvelopeStrings(stored, 'markdown')[0];
+        case 'role.v1': return readClippedEnvelopeStrings(stored, 'instructions')[0];
+        case 'memory_doc.v1': return readFactLines(readClippedEnvelopeStrings(stored, 'text'));
+        case 'prompt_bundle.v2': {
+            const entry = stored.indexOf('"path":"SKILL.md"');
+            const content = entry < 0 ? undefined : readClippedEnvelopeStrings(stored.slice(entry), 'contentBase64')[0];
+            if (content === undefined) return undefined;
+            // Whole base64 quads only, and no replacement mark for a character the clip cut in half.
+            return readSkillMarkdown(decodeSkillBase64(content.slice(0, content.length - content.length % 4)).replace(/\uFFFD+$/, ''));
+        }
+        default: return readClippedEnvelopeStrings(stored, 'description')[0];
+    }
+}
+
+function readEnvelopeText(kind: string, stored: string): string | undefined {
+    let content: unknown;
+    try {
+        content = JSON.parse(stored);
+    } catch {
+        return readClippedEnvelopeText(kind, stored);
+    }
+    switch (kind) {
+        case 'prompt_doc.v2': {
+            const parsed = PromptDocBodyV1Schema.safeParse(content);
+            return parsed.success ? parsed.data.markdown : undefined;
+        }
+        case 'role.v1': {
+            const parsed = createStoredReadSchema(RoleArtifactV1Schema).safeParse(content);
+            return parsed.success ? parsed.data.instructions : undefined;
+        }
+        case 'memory_doc.v1': {
+            const parsed = MemoryDocBodyV1StoredSchema.safeParse(content);
+            return parsed.success ? readFactLines(parsed.data.index.map((fact) => fact.text)) : undefined;
+        }
+        case 'prompt_bundle.v2': {
+            const parsed = PromptBundleBodyV1Schema.safeParse(content);
+            const entry = parsed.success
+                ? parsed.data.entries.find((candidate) => candidate.path === 'SKILL.md' && candidate.contentKind === 'utf8')
+                : undefined;
+            return entry ? readSkillMarkdown(decodeSkillBase64(entry.contentBase64)) : undefined;
+        }
+        default: {
+            // Configuration is not prose: all it says about itself is what it is for.
+            const record = readRecord(content);
+            return nonEmptyString(readRecord(kind === 'launch-profile.v1' ? record?.profile : content)?.description) ?? undefined;
+        }
+    }
+}
+
+function readRecord(value: unknown): Readonly<Record<string, unknown>> | null {
+    return typeof value === 'object' && value !== null ? value as Readonly<Record<string, unknown>> : null;
+}
+
+/** The kinds whose stored body is an envelope around what the card should show. */
+const ENVELOPE_KINDS: ReadonlySet<unknown> = new Set(['prompt_doc.v2', 'role.v1', 'memory_doc.v1', 'prompt_bundle.v2', 'launch-profile.v1', 'widget-definition.v1']);
+
+/** JSON, not prose: a bracket opening an object or array, not one opening a sentence or a link. */
+const STORED_JSON_TEXT = /^\s*(?:\{\s*"|\[\s*["{[])/;
+const EMPTY_JSON_TEXT = /^\s*(?:\{\s*\}|\[\s*\])\s*$/;
+
+/**
+ * A document that opens on its own title (a Prompt's "# Happier guide") would show that title twice on its card: in
+ * the band and under it. The card's title is the one that stays; the band starts with what follows.
+ */
+function withoutTitleHeading(text: string, title: string | null | undefined): string {
+    const wanted = title?.trim().replace(/\s+/g, ' ').toLocaleLowerCase();
+    if (!wanted) return text;
+    const match = /^\s*#{1,6}[ \t]+([^\n]*)(?:\n|$)/.exec(text);
+    if (!match || match[1]!.trim().replace(/\s+/g, ' ').toLocaleLowerCase() !== wanted) return text;
+    return text.slice(match[0].length).replace(/^\s*\n/, '');
+}
+
+function markdownPreview(text: string, title: string | null | undefined): ArtifactPreview {
+    const shown = withoutTitleHeading(text, title);
+    return shown.trim() ? { kind: 'markdown', text: shown } : { kind: 'none' };
 }
 
 export function readArtifactPreview(artifact: Pick<DecryptedArtifact, 'id' | 'header' | 'rawHeader' | 'title' | 'body' | 'provenance'>): ArtifactPreview {
     const header = artifact.rawHeader ?? artifact.header;
     if (getArtifactUseTargetV1({ artifactId: artifact.id, header: header ?? {}, body: null }).kind === 'approval') return { kind: 'none' };
-    if (header?.kind === 'prompt_doc.v2' || header?.kind === 'role.v1') {
-        const stored = artifact.body === undefined ? header.excerpt : artifact.body;
+    if (ENVELOPE_KINDS.has(header?.kind)) {
+        const stored = artifact.body === undefined ? header?.excerpt : artifact.body;
         if (typeof stored !== 'string') return { kind: 'none' };
-        try {
-            const content: unknown = JSON.parse(stored);
-            let text: string | undefined;
-            if (header.kind === 'prompt_doc.v2') {
-                const parsed = PromptDocBodyV1Schema.safeParse(content);
-                if (parsed.success) text = parsed.data.markdown;
-            } else {
-                const parsed = createStoredReadSchema(RoleArtifactV1Schema).safeParse(content);
-                if (parsed.success) text = parsed.data.instructions;
-            }
-            const clipped = deriveArtifactExcerptV1(text ?? null);
-            return clipped ? { kind: 'markdown', text: clipped } : { kind: 'none' };
-        } catch {
-            return { kind: 'none' };
-        }
-    }
-    if (header?.kind === 'memory_doc.v1' || header?.kind === 'prompt_bundle.v2') {
-        // What a memory remembers and what a skill says, never the stored envelope around them.
-        const stored = artifact.body === undefined ? header.excerpt : artifact.body;
-        if (typeof stored !== 'string') return { kind: 'none' };
-        try {
-            const content: unknown = JSON.parse(stored);
-            const text = header.kind === 'memory_doc.v1' ? readMemoryPreviewText(content) : readSkillPreviewText(content);
-            const clipped = deriveArtifactExcerptV1(text ?? null);
-            return clipped ? { kind: 'markdown', text: clipped } : { kind: 'none' };
-        } catch {
-            return { kind: 'none' };
-        }
+        const clipped = deriveArtifactExcerptV1(readEnvelopeText(String(header?.kind), stored) ?? null);
+        return clipped ? markdownPreview(clipped, artifact.title) : { kind: 'none' };
     }
     if (header?.kind === 'work-board.v1' && header.v === 1) {
         if (artifact.body !== undefined) {
@@ -204,8 +348,6 @@ export function readArtifactPreview(artifact: Pick<DecryptedArtifact, 'id' | 'he
         }
         return labels ? { kind: 'workflow', steps: labels.map((title) => ({ title })) } : { kind: 'none' };
     }
-    // A launch profile or a saved widget is configuration, not prose: its card shows the kind's mark, never the stored envelope.
-    if (header?.kind === 'launch-profile.v1' || header?.kind === 'widget-definition.v1') return { kind: 'none' };
     if (isArtifactHtmlHeaderV1(artifact.rawHeader ?? artifact.header)) return { kind: 'html', name: artifact.title ?? '' };
     if (artifact.body !== null && typeof artifact.body === 'object') {
         const reference = artifact.body;
@@ -221,11 +363,17 @@ export function readArtifactPreview(artifact: Pick<DecryptedArtifact, 'id' | 'he
     const clipped = deriveArtifactExcerptV1(text);
     if (clipped === undefined) return { kind: 'none' };
     const language = readArtifactCodeLanguage(artifact);
-    return language ? { kind: 'code', text: clipped, language } : { kind: 'markdown', text: clipped };
+    if (language) return { kind: 'code', text: clipped, language };
+    if (EMPTY_JSON_TEXT.test(clipped)) return { kind: 'none' };
+    if (!STORED_JSON_TEXT.test(clipped)) return markdownPreview(clipped, artifact.title);
+    // A kind this client has no reader for keeps its record to itself; an ordinary document of JSON is code.
+    return typeof header?.kind === 'string' ? { kind: 'none' } : { kind: 'code', text: clipped, language: 'JSON' };
 }
 
-export type ArtifactBrowserSort = 'updated_desc' | 'created_desc' | 'title_asc';
-export type ArtifactBrowserFilter = Readonly<{ query: string; kind: ArtifactBrowserKind | 'all'; sort: ArtifactBrowserSort }>;
+export type ArtifactBrowserSort = ArtifactListSortV1;
+/** `home` (the default) lists what lives in Artifacts; `all` the whole library; a kind only that kind. */
+export type ArtifactBrowserKindFilter = ArtifactBrowserKind | 'all' | 'home';
+export type ArtifactBrowserFilter = Readonly<{ query: string; kind: ArtifactBrowserKindFilter; sort: ArtifactBrowserSort }>;
 
 export type ArtifactBrowserRow<T extends ArtifactBrowserArtifact = DecryptedArtifact> = Readonly<{
     key: string;
@@ -241,49 +389,129 @@ export type ArtifactBrowserOrganization = Readonly<{
     collapsedFolderIds?: ReadonlySet<string>;
 }>;
 
-/** Listed kinds in the chosen order, searched through title and private organization. */
+/** Whether a classified artifact is listed under the chosen kind. The rows and the tree share this one rule. */
+function artifactMatchesBrowserKind(filterKind: ArtifactBrowserFilter['kind'], kind: ArtifactBrowserRow['kind'],
+    artifact: Parameters<typeof artifactLivesInArtifacts>[0]): boolean {
+    return filterKind === 'home' ? artifactLivesInArtifacts(artifact) : filterKind === 'all' || kind === filterKind;
+}
+
+export type ClassifiedArtifactBrowserBaseline<T extends ArtifactBrowserArtifact = DecryptedArtifact> = Readonly<{
+    allRows: readonly ArtifactBrowserRow<T>[];
+    counts: ReadonlyMap<ArtifactBrowserKind, number>;
+    total: number;
+    eligibleKeys: readonly string[];
+    eligibleArtifacts: readonly T[];
+    byId: ReadonlyMap<string, T>;
+}>;
+
+/** Classify and resolve personal folder organization for a single artifact without building collection-wide Maps or sorting. */
+export function projectArtifactBrowserRow<T extends ArtifactBrowserArtifact>(
+    artifact: T,
+    folders?: PromptFoldersV1 | null,
+): ArtifactBrowserRow<T> | null {
+    const kind = classifyArtifactBrowserKind(artifact);
+    if (kind === null) return null;
+    let placement: ReturnType<typeof resolveArtifactOrganizationHeaderV1> = {};
+    let organizationError: ArtifactBrowserRow<T>['organizationError'];
+    if (folders) {
+        try {
+            placement = resolveArtifactOrganizationHeaderV1({
+                artifactId: artifact.id,
+                organization: folders,
+                header: artifact.rawHeader ?? artifact.header ?? {},
+                owned: artifact.access === 'owner',
+            });
+        } catch { organizationError = 'invalid-stored-content'; }
+    }
+    return {
+        key: artifact.id,
+        kind,
+        artifact,
+        folderId: placement.folderId ?? null,
+        tags: placement.tags ?? [],
+        ...(organizationError ? { organizationError } : {}),
+    };
+}
+
+/** Single-pass baseline: classifies every listed artifact and resolves its organization once for rows, counts, selection, and tree views. */
+export function classifyAndOrganizeArtifacts<T extends ArtifactBrowserArtifact>(
+    artifacts: readonly T[],
+    folders?: PromptFoldersV1 | null,
+): ClassifiedArtifactBrowserBaseline<T> {
+    const allRows: ArtifactBrowserRow<T>[] = [];
+    const counts = new Map<ArtifactBrowserKind, number>();
+    const eligibleKeys: string[] = [];
+    const eligibleArtifacts: T[] = [];
+    const byId = new Map<string, T>();
+    for (const artifact of artifacts) {
+        byId.set(artifact.id, artifact);
+        const row = projectArtifactBrowserRow(artifact, folders);
+        if (row === null) continue;
+        allRows.push(row);
+        counts.set(row.kind, (counts.get(row.kind) ?? 0) + 1);
+        eligibleKeys.push(row.key);
+        eligibleArtifacts.push(row.artifact);
+    }
+    return { allRows, counts, total: allRows.length, eligibleKeys, eligibleArtifacts, byId };
+}
+
+/** Filter and sort already-classified rows without re-classifying or re-parsing folder organization headers. */
+export function filterAndSortArtifactBrowserRows<T extends ArtifactBrowserArtifact>(
+    allRows: readonly ArtifactBrowserRow<T>[],
+    filter: ArtifactBrowserFilter,
+    folders?: PromptFoldersV1 | null,
+): readonly ArtifactBrowserRow<T>[] {
+    const needle = filter.query.trim().toLocaleLowerCase();
+    const folderNames = needle
+        ? new Map((folders?.folders ?? []).map(folder => [folder.id, folder.name]))
+        : null;
+    const rows: ArtifactBrowserRow<T>[] = [];
+    for (const row of allRows) {
+        // A search under Home spans every kind; any other chosen kind still narrows it.
+        if (!(filter.kind === 'home' && needle) && !artifactMatchesBrowserKind(filter.kind, row.kind, row.artifact)) continue;
+        if (needle && ![row.artifact.title ?? '', folderNames?.get(row.folderId ?? '') ?? '', ...row.tags].join('\n').toLocaleLowerCase().includes(needle)) continue;
+        rows.push(row);
+    }
+    const byTitle = (a: ArtifactBrowserRow<T>, b: ArtifactBrowserRow<T>) =>
+        compareArtifactTitlesV1(a.artifact.title, b.artifact.title);
+    rows.sort(filter.sort === 'title_asc' ? byTitle
+        : filter.sort === 'size_desc' ? (a, b) => compareArtifactStoredSizeV1(
+            a.artifact.storedSizeBytes, b.artifact.storedSizeBytes, a.artifact.title, b.artifact.title)
+        : filter.sort === 'created_desc' ? (a, b) => (b.artifact.createdAt ?? 0) - (a.artifact.createdAt ?? 0) || byTitle(a, b)
+            : (a, b) => (b.artifact.updatedAt ?? 0) - (a.artifact.updatedAt ?? 0) || byTitle(a, b));
+    return rows;
+}
+
+/** Listed kinds in the chosen order, searched through title and private organization; a search spans every kind but a chosen one. */
 export function projectArtifactBrowserRows<T extends ArtifactBrowserArtifact>(
     artifacts: readonly T[],
     filter: ArtifactBrowserFilter,
     organization: ArtifactBrowserOrganization = {},
 ): readonly ArtifactBrowserRow<T>[] {
-    const needle = filter.query.trim().toLocaleLowerCase();
-    const rows: ArtifactBrowserRow<T>[] = [];
-    const folders = new Map((organization.folders?.folders ?? []).map(folder => [folder.id, folder]));
-    for (const artifact of artifacts) {
-        const kind = classifyArtifactBrowserKind(artifact);
-        if (kind === null) continue;
-        if (filter.kind !== 'all' && kind !== filter.kind) continue;
-        let placement: ReturnType<typeof resolveArtifactOrganizationHeaderV1> = {};
-        let organizationError: ArtifactBrowserRow<T>['organizationError'];
-        if (organization.folders) {
-            try {
-                placement = resolveArtifactOrganizationHeaderV1({ artifactId: artifact.id,
-                    artifactHeadersById: organization.folders.artifactHeadersById, header: artifact.rawHeader ?? artifact.header ?? {},
-                    owned: artifact.access === 'owner' });
-            } catch { organizationError = 'invalid-stored-content'; }
-        }
-        const folderId = placement.folderId ?? null;
-        const tags = placement.tags ?? [];
-        if (needle && ![artifact.title ?? '', folders.get(folderId ?? '')?.name ?? '', ...tags].join('\n').toLocaleLowerCase().includes(needle)) continue;
-        rows.push({ key: artifact.id, kind, artifact, folderId, tags, ...(organizationError ? { organizationError } : {}) });
-    }
-    const byTitle = (a: ArtifactBrowserRow<T>, b: ArtifactBrowserRow<T>) =>
-        (a.artifact.title ?? '').localeCompare(b.artifact.title ?? '', undefined, { sensitivity: 'base' });
-    rows.sort(filter.sort === 'title_asc' ? byTitle
-        : filter.sort === 'created_desc' ? (a, b) => (b.artifact.createdAt ?? 0) - (a.artifact.createdAt ?? 0) || byTitle(a, b)
-            : (a, b) => (b.artifact.updatedAt ?? 0) - (a.artifact.updatedAt ?? 0) || byTitle(a, b));
-    return rows;
+    return filterAndSortArtifactBrowserRows(
+        classifyAndOrganizeArtifacts(artifacts, organization.folders).allRows,
+        filter,
+        organization.folders,
+    );
 }
 
 export type ArtifactBrowserTreeNode<T extends ArtifactBrowserArtifact = DecryptedArtifact> = HappierTreeNode & Readonly<{
     title: string;
 }> & (Readonly<{ kind: 'branch'; folder: PromptFolderEntryV1 }> | Readonly<{ kind: 'leaf'; row: ArtifactBrowserRow<T> }>);
 
-/** Visible rows for the shared Tree. Filtering keeps the ancestors of matching leaves. */
-export function projectArtifactBrowserTree<T extends ArtifactBrowserArtifact>(artifacts: readonly T[], filter: ArtifactBrowserFilter,
-    organization: ArtifactBrowserOrganization = {}): readonly ArtifactBrowserTreeNode<T>[] {
-    const rows = projectArtifactBrowserRows(artifacts, filter, organization);
+/** Visible rows for the shared Tree from an already-classified baseline. */
+export function projectArtifactBrowserTreeFromClassifiedRows<T extends ArtifactBrowserArtifact>(
+    classifiedRows: readonly ArtifactBrowserRow<T>[],
+    filter: ArtifactBrowserFilter,
+    organization: ArtifactBrowserOrganization = {},
+): readonly ArtifactBrowserTreeNode<T>[] {
+    const searching = filter.query.trim().length > 0;
+    const allRows = !searching && filter.kind !== 'all'
+        ? filterAndSortArtifactBrowserRows(classifiedRows, { ...filter, kind: 'all' }, organization.folders)
+        : filterAndSortArtifactBrowserRows(classifiedRows, filter, organization.folders);
+    const rows = !searching && filter.kind !== 'all'
+        ? allRows.filter(row => artifactMatchesBrowserKind(filter.kind, row.kind, row.artifact))
+        : allRows;
     const folders = new Map((organization.folders?.folders ?? []).map(folder => [folder.id, folder]));
     const parentById = new Map<string, string | null>();
     for (const folder of folders.values()) {
@@ -295,7 +523,6 @@ export function projectArtifactBrowserTree<T extends ArtifactBrowserArtifact>(ar
         // Retained malformed topology remains visible; display never repairs persisted data.
         parentById.set(folder.id, parent && (seen.has(parent) || !folders.has(parent)) ? null : folder.parentId ?? null);
     }
-    const searching = filter.query.trim().length > 0;
     const included = new Set<string>();
     const include = (folderId: string | null) => {
         let id = folderId;
@@ -306,7 +533,7 @@ export function projectArtifactBrowserTree<T extends ArtifactBrowserArtifact>(ar
         // A kind narrows what is listed, not where it can be filed: a folder holding nothing stays a place to file into
         // (a folder just made under a kind would otherwise vanish); one holding only other kinds is left out.
         const occupied = new Set<string>();
-        for (const row of projectArtifactBrowserRows(artifacts, { ...filter, kind: 'all' }, organization)) {
+        for (const row of allRows) {
             let id = row.folderId;
             while (id && folders.has(id) && !occupied.has(id)) { occupied.add(id); id = parentById.get(id) ?? null; }
         }
@@ -319,7 +546,7 @@ export function projectArtifactBrowserTree<T extends ArtifactBrowserArtifact>(ar
         const parent = parentById.get(folder.id) ?? null;
         const siblings = children.get(parent) ?? []; siblings.push(folder); children.set(parent, siblings);
     }
-    for (const siblings of children.values()) siblings.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+    for (const siblings of children.values()) siblings.sort((a, b) => compareArtifactTitlesV1(a.name, b.name));
     const leaves = new Map<string | null, ArtifactBrowserRow<T>[]>();
     for (const row of rows) {
         const parent = row.folderId && folders.has(row.folderId) ? row.folderId : null;
@@ -338,6 +565,16 @@ export function projectArtifactBrowserTree<T extends ArtifactBrowserArtifact>(ar
     };
     append(null, 0);
     return nodes;
+}
+
+/** Visible rows for the shared Tree. Filtering keeps the ancestors of matching leaves. */
+export function projectArtifactBrowserTree<T extends ArtifactBrowserArtifact>(artifacts: readonly T[], filter: ArtifactBrowserFilter,
+    organization: ArtifactBrowserOrganization = {}): readonly ArtifactBrowserTreeNode<T>[] {
+    return projectArtifactBrowserTreeFromClassifiedRows(
+        classifyAndOrganizeArtifacts(artifacts, organization.folders).allRows,
+        filter,
+        organization,
+    );
 }
 
 /** How many listed artifacts were saved at or after `sinceMs`: the same rows the total counts, never more. */

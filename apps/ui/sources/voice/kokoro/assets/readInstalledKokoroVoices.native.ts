@@ -1,5 +1,5 @@
 import { uriToFilePath } from '@/platform/fileUri';
-import { getKokoroVoiceCatalog, resolveKokoroModelConfig } from '@happier-dev/protocol/voice/modelPacks/kokoro';
+import { getKokoroVoiceCatalog, resolveKokoroModelConfig } from '@happier-dev/protocol/modelPacks/kokoro';
 import { getOptionalHappierSherpaNativeModule } from '@happier-dev/sherpa-native';
 import { getModelPackInstallSummary } from '@/voice/modelPacks/installer.native';
 

@@ -1,13 +1,14 @@
-import * as zMini from 'zod/mini';
+import * as zMini from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import {
   NonBlankOpaqueIdentifierSchema,
   readNonBlankOpaqueIdentifier,
 } from '../../strings/opaqueIdentifier.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
 import {
   BackendTargetRefV2Schema,
+  BackendTargetKeyV2InputSchema,
   BackendTargetKeyV2Schema,
   PersistedAgentTargetRefV1Schema,
   PersistedBackendTargetRefV2Schema,
@@ -15,7 +16,8 @@ import {
   normalizeBackendTargetRefV2InputToV2,
   parseBackendTargetKeyV2,
 } from '../../backends/targets/backendTargetRefV2.js';
-import { ProviderBoundModelRefSchema } from '../../providers/selection/v1.js';
+import { PersonalSessionModelRefSchema } from '../../providers/selection/v2.js';
+import { AgentExecutionTargetV1Schema } from '../../agents/executionTargetV1.js';
 import { ConnectedServiceBindingsV2IngressSchema } from '../../connect/connectedServiceBindings.js';
 import { AcpConfigOptionOverridesV1Schema } from '../../sessions/metadata/metadataOverridesV1.js';
 import { SessionCapabilitySelectionAuthoringV1Schema } from '../../reach/sessionCapabilitySelectionV1.js';
@@ -25,7 +27,8 @@ import {
   HappierReplayRecentMessagesCountSchema,
   HappierReplayWireMaxSeedCharsSchema,
 } from '../../sessions/replaySeedBudget.js';
-import { LlmTaskRunnerConfigV1Schema } from '../../llm/tasks/llmTaskRunnerConfigV1.js';
+import { LlmTaskRunnerChoiceV1Schema } from '../../llm/tasks/llmTaskRunnerConfigV1.js';
+import { BackgroundExecutionRunTaskIdV1Schema } from '../../llm/tasks/llmTaskRunnerSelection.js';
 import {
   ScmDiffSummaryGenerateInputSchema,
   ScmDiffSummaryGenerateOutputSchema,
@@ -43,11 +46,15 @@ import {
   type ExecutionRunIntent,
 } from './runPrimitives.js';
 import { ExecutionRunResultContractV1Schema } from './resultContractV1.js';
-import { TeamCredentialProviderModelSelectionV1Schema } from '../../teams/credentials/resourceV1.js';
+import { TeamCredentialProviderModelSelectionV1Schema } from '../../teams/credentials/providerModelCatalogV1.js';
 import { SecretReferenceOverlayV1Schema } from '../../profiles/secretReferenceOverlayV1.js';
 import { HappierStructuredInputV1Schema } from '../../runtime/input/structuredInputV1.js';
 import { PluginSourceCustodyV1Schema } from '../../plugins/runtime/sourceCustody.js';
 import { AgentSessionToolPolicyShapeV1 } from '../../runtime/permissionIntentV1.js';
+import { AgentNativeSandboxChoiceV1Schema } from '../../runtime/agentSessionConfigurationV1.js';
+import { ApprovalProfileIdV1Schema } from '../../actions/approvalProfileIdV1.js';
+import { ProjectSessionDefaultsContextSelectionV1Schema } from '../../projects/projectSessionDefaultsSelectionV1.js';
+import { ReviewOutputSelectionSchema } from '../../reviews/reviewNarration.js';
 
 export const ExecutionRunTeamCredentialSessionBindingConsentV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
@@ -59,6 +66,11 @@ export const ExecutionRunTeamCredentialSessionBindingConsentV1Schema = lazyZodSc
 export type ExecutionRunTeamCredentialSessionBindingConsentV1 = z.infer<
   typeof ExecutionRunTeamCredentialSessionBindingConsentV1Schema
 >;
+
+/** Existing Run control's attach/detach operand; selection is a reference only. */
+export const ExecutionRunApprovalProfileSetInputSchema = lazyZodSchema(() => z.strictObject({
+  approvalProfileId: z.nullable(ApprovalProfileIdV1Schema),
+}));
 
 /** Select the safe start operation; admission remains the model/source resolver. */
 export function requiresProviderSafeExecutionRunStartRpc(
@@ -273,7 +285,15 @@ export const ExecutionRunLaunchOriginSchema = lazyZodSchema(() => z.discriminate
 ]));
 export type ExecutionRunLaunchOrigin = z.infer<typeof ExecutionRunLaunchOriginSchema>;
 
+export const ExecutionRunSideQuestionReplayRequestSchema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('side_question.v1'),
+  strategy: HappierReplayStrategySchema,
+  maxSeedChars: HappierReplayWireMaxSeedCharsSchema,
+  transcriptAccess: z.boolean(),
+}));
+
 export const ExecutionRunReplaySeedRequestSchema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  ExecutionRunSideQuestionReplayRequestSchema,
   z.looseObject({
     kind: z.literal('voice_session.v1'),
     previousSessionId: z.string().check(z.minLength(1)),
@@ -281,7 +301,7 @@ export const ExecutionRunReplaySeedRequestSchema = lazyZodSchema(() => z.discrim
     strategy: zMini.optional(HappierReplayStrategySchema),
     recentMessagesCount: zMini.optional(HappierReplayRecentMessagesCountSchema),
     maxSeedChars: zMini.optional(HappierReplayWireMaxSeedCharsSchema),
-    summaryRunner: zMini.optional(LlmTaskRunnerConfigV1Schema),
+    summaryRunner: zMini.optional(LlmTaskRunnerChoiceV1Schema),
   }),
 ]));
 export type ExecutionRunReplaySeedRequest = z.infer<typeof ExecutionRunReplaySeedRequestSchema>;
@@ -292,7 +312,8 @@ export type ExecutionRunReplaySeedRequest = z.infer<typeof ExecutionRunReplaySee
  * composition stays in the Voice intent input because it creates a second runtime.
  */
 export const ExecutionRunVoiceAgentIntentInputV1Schema = lazyZodSchema(() => z.strictObject({
-  commitModelSelection: zMini.optional(ProviderBoundModelRefSchema),
+  commitModelSelection: zMini.optional(PersonalSessionModelRefSchema),
+  commitTeamCredentialModel: zMini.optional(TeamCredentialProviderModelSelectionV1Schema),
   voicePolicy: z.optional(z.strictObject({
     assistantLanguage: z.nullable(z.string().check(z.trim(), z.minLength(1))),
     welcome: z.strictObject({
@@ -313,10 +334,35 @@ export type ExecutionRunVoiceAgentIntentInputV1 = z.infer<typeof ExecutionRunVoi
 export const EXECUTION_RUN_TASK_INSTRUCTIONS_MAX_CHARS = 200_000;
 
 export const ExecutionRunTaskIntentInputV1Schema = lazyZodSchema(() => z.strictObject({
+  taskId: zMini.optional(BackgroundExecutionRunTaskIdV1Schema),
   input: zMini.optional(StrictJsonValueSchema),
   resultSchema: zMini.optional(PluginJsonSchemaV2Schema),
 }));
 export type ExecutionRunTaskIntentInputV1 = z.infer<typeof ExecutionRunTaskIntentInputV1Schema>;
+
+export const VoiceCleanupTaskInputV1Schema = lazyZodSchema(() => z.strictObject({
+  transcript: z.string().check(z.minLength(1)),
+}));
+
+export const SessionTitleTaskInputV1Schema = lazyZodSchema(() => z.strictObject({
+  userText: z.string().check(z.minLength(1)),
+  currentTitle: z.nullable(z.string()),
+  sessionAgentTargetKey: z.optional(BackendTargetKeyV2InputSchema),
+}));
+
+/** Background task identity, including SCM's existing intent and its Action alias. */
+export function readExecutionRunBackgroundTaskIdV1(value: Readonly<{
+  intent?: unknown; intentInput?: unknown; runClass?: unknown; ioMode?: unknown;
+}>): 'scm_commit_message' | 'memory_hints' | ExecutionRunTaskIntentInputV1['taskId'] {
+  if ((value.runClass !== undefined && value.runClass !== 'bounded')
+    || (value.ioMode !== undefined && value.ioMode !== 'request_response')) return undefined;
+  if (value.intent === 'scm_commit_message' || value.intent === 'memory_hints') return value.intent;
+  if (value.intent !== 'task' || !value.intentInput || typeof value.intentInput !== 'object'
+    || !('taskId' in value.intentInput)) return undefined;
+  const taskId = value.intentInput.taskId;
+  if (taskId === 'scm_commit_message') return taskId;
+  return BackgroundExecutionRunTaskIdV1Schema.safeParse(taskId).data;
+}
 
 export const ExecutionRunAgentIntentInputV1Schema = lazyZodSchema(() => z.strictObject({
   input: zMini.optional(StrictJsonValueSchema),
@@ -371,7 +417,7 @@ export const ExecutionRunScmDiffSummaryInputV1Schema = lazyZodSchema(() => (<T e
 })).check(z.refine(input => input.outputs?.length !== 0 || Boolean(input.resultId), 'Discussion requires a saved result')));
 export type ExecutionRunScmDiffSummaryInputV1 = z.infer<typeof ExecutionRunScmDiffSummaryInputV1Schema>;
 
-export const ExecutionRunScmDiffSummaryResultV1Schema = ScmDiffSummaryGenerateOutputSchema;
+export const ExecutionRunScmDiffSummaryResultV1Schema: typeof ScmDiffSummaryGenerateOutputSchema = lazyZodSchema(() => ScmDiffSummaryGenerateOutputSchema);
 export type ExecutionRunScmDiffSummaryResultV1 = z.infer<typeof ExecutionRunScmDiffSummaryResultV1Schema>;
 
 /**
@@ -399,12 +445,18 @@ export const ExecutionRunStartRequestBaseSchema = lazyZodSchema(() => z.looseObj
   /** Launch Profile selection; profileId remains the plugin execution Profile. */
   launchProfileId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   intent: ExecutionRunIntentSchema,
+  runnerAgentTarget: z.optional(AgentExecutionTargetV1Schema),
   backendTarget: (<I extends zMini.core.$ZodType, O extends zMini.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as zMini.ZodMiniPipe<I, O>)(z.transform(normalizeExecutionRunStartBackendTargetInput), PersistedBackendTargetRefV2Schema),
   instructions: z.optional(z.string()),
   initialInput: z.optional(ExecutionRunInitialInputV1Schema),
   display: z.optional(ExecutionRunDisplaySchema),
   launchOrigin: z.optional(ExecutionRunLaunchOriginSchema),
   permissionMode: z.string().check(z.minLength(1)),
+  /** Reference only; null explicitly opts out of inherited selection. */
+  approvalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
+  /** Explicit Agent-native sandbox choice for a detached Run. */
+  nativeSandbox: z.optional(AgentNativeSandboxChoiceV1Schema),
+  projectContext: z.optional(ProjectSessionDefaultsContextSelectionV1Schema),
   retentionPolicy: ExecutionRunRetentionPolicySchema,
   runClass: ExecutionRunClassSchema,
   ioMode: ExecutionRunIoModeSchema,
@@ -418,6 +470,8 @@ export const ExecutionRunStartRequestBaseSchema = lazyZodSchema(() => z.looseObj
   resumeHandle: z.optional(z.nullable(ExecutionRunResumeHandleSchema)),
   replay: z.optional(ExecutionRunReplaySeedRequestSchema),
   intentInput: z.optional(z.unknown()),
+  /** Nonsecret original Review output choice; separate from the reviewer's turn input. */
+  reviewOutputSelection: z.optional(z.nullable(ReviewOutputSelectionSchema)),
   /** Canonical host-owned structured input for the initial native turn. */
   structuredInput: zMini.optional(HappierStructuredInputV1Schema),
   /** Stable host-authored identity for the initial native input. */
@@ -442,7 +496,7 @@ export const ExecutionRunStartRequestBaseSchema = lazyZodSchema(() => z.looseObj
    * authorization/materialization state for every start or resume.
    * Explicit null requests native settings; omission permits attached inheritance.
    */
-  modelSelection: zMini.optional(zMini.nullable(ProviderBoundModelRefSchema)),
+  modelSelection: zMini.optional(zMini.nullable(PersonalSessionModelRefSchema)),
   /** Explicit Account-default choice after attached inheritance requires a decision. */
   childSelection: z.optional(z.literal('agentDefault')),
   /** Account snapshots are supplied by host admission, never authored Run input. */
@@ -492,13 +546,14 @@ export const ExecutionRunStartRequestBaseSchema = lazyZodSchema(() => z.looseObj
 
 type ExecutionRunStartRequestRefinementValue = Pick<
   z.output<typeof ExecutionRunStartRequestBaseSchema>,
-  | 'backendTarget'
+  | 'runnerAgentTarget'
   | 'intent'
   | 'intentInput'
   | 'localInputId'
   | 'resultContract'
   | 'structuredInput'
   | 'instructions'
+  | 'launchOrigin'
   | 'initialInput'
   | 'ioMode'
   | 'kind'
@@ -513,12 +568,48 @@ type ExecutionRunStartRequestRefinementValue = Pick<
   | 'profileId'
   | 'retentionPolicy'
   | 'runClass'
-> & Readonly<Record<string, unknown>>;
+> & Readonly<{ backendTarget?: z.output<typeof ExecutionRunStartRequestBaseSchema>['backendTarget'] }>
+  & Readonly<Record<string, unknown>>;
 
 export function refineExecutionRunStartRequest(
   value: ExecutionRunStartRequestRefinementValue,
   ctx: z.core.$RefinementCtx,
 ): void {
+  if (Object.prototype.hasOwnProperty.call(value, 'prompt')) {
+    ctx.addIssue({
+      code: "custom",
+      message: 'Use instructions to pass execution run start text',
+      path: ['prompt'],
+    });
+  }
+  const origin = value.launchOrigin;
+  // A Session Run draft starts its recipient before Pending admits the first turn.
+  const awaitsComposerInput = value.intent === 'delegate'
+    && value.instructions === undefined
+    && value.sessionId !== null
+    && value.runClass === 'long_lived'
+    && value.retentionPolicy === 'resumable'
+    && value.ioMode === 'streaming'
+    && ((origin?.kind === 'session' && origin.draftCorrelationId !== undefined
+        && (value.sessionId === undefined || value.sessionId === origin.sessionId))
+      || (origin?.kind === 'discussion' && origin.draftCorrelationId !== undefined));
+  if ((value.intent === 'delegate' || value.intent === 'plan') && !value.instructions?.trim() && !awaitsComposerInput) {
+    ctx.addIssue({
+      code: "custom",
+      message: 'Delegate and plan runs require non-empty instructions',
+      path: ['instructions'],
+    });
+  }
+  const modelTarget = value.runnerAgentTarget ?? value.backendTarget;
+  const modelTargetKey = modelTarget ? buildBackendTargetKeyV2(modelTarget) : undefined;
+  const task = readExecutionRunBackgroundTaskIdV1(value);
+  const taskSelectsRunner = task !== undefined && task !== 'memory_hints';
+  if (!value.backendTarget && (
+    (!taskSelectsRunner && (value.intent !== 'side_question' || value.sessionId === null)) || value.runnerAgentTarget !== undefined
+    || value.modelId !== undefined || value.modelSelection !== undefined || value.teamCredentialModel !== undefined
+  )) {
+    ctx.addIssue({ code: 'custom', message: 'Backend target is required', path: ['backendTarget'] });
+  }
   if (value.resultContract && !value.localInputId) {
     ctx.addIssue({
       code: "custom",
@@ -529,22 +620,22 @@ export function refineExecutionRunStartRequest(
   if (
     value.modelSelection
     && value.modelSelection.agentTargetKey
-      !== buildBackendTargetKeyV2(value.backendTarget)
+      !== modelTargetKey
   ) {
     ctx.addIssue({
       code: "custom",
-      message: 'modelSelection must target the execution-run backend',
+      message: 'modelSelection must target the execution-run model Agent',
       path: ['modelSelection', 'agentTargetKey'],
     });
   }
   if (
     value.teamCredentialModel
     && value.teamCredentialModel.agentTargetKey
-      !== buildBackendTargetKeyV2(value.backendTarget)
+      !== modelTargetKey
   ) {
     ctx.addIssue({
       code: "custom",
-      message: 'teamCredentialModel must target the execution-run backend',
+      message: 'teamCredentialModel must target the execution-run model Agent',
       path: ['teamCredentialModel', 'agentTargetKey'],
     });
   }
@@ -571,18 +662,11 @@ export function refineExecutionRunStartRequest(
       });
     }
   }
-  if (value.intent === 'voice_agent' && value.teamCredentialModel) {
-    ctx.addIssue({
-      code: "custom",
-      message: 'voice_agent does not use the Agent execution-run Provider launch path',
-      path: ['teamCredentialModel'],
-    });
-  }
   if (
     value.intent === 'voice_agent'
-    && value.modelSelection
+    && (value.modelSelection || value.teamCredentialModel)
     && value.chatModelId !== undefined
-    && value.modelSelection.modelId !== value.chatModelId
+    && (value.modelSelection ?? value.teamCredentialModel)?.modelId !== value.chatModelId
   ) {
     ctx.addIssue({
       code: "custom",
@@ -598,32 +682,38 @@ export function refineExecutionRunStartRequest(
         message: 'Invalid voice_agent intentInput',
         path: ['intentInput'],
       });
-    } else if (parsedInput.data.commitModelSelection) {
+    } else {
+      const commitSelection = parsedInput.data.commitModelSelection ?? parsedInput.data.commitTeamCredentialModel;
+      const commitSelectionKey = parsedInput.data.commitTeamCredentialModel ? 'commitTeamCredentialModel' : 'commitModelSelection';
+      if (parsedInput.data.commitModelSelection && parsedInput.data.commitTeamCredentialModel) {
+        ctx.addIssue({ code: 'custom', message: 'Select exactly one commit Provider model source',
+          path: ['intentInput', 'commitTeamCredentialModel'] });
+      }
       if (
-        parsedInput.data.commitModelSelection.agentTargetKey
-          !== buildBackendTargetKeyV2(value.backendTarget)
+        commitSelection && (!value.backendTarget || commitSelection.agentTargetKey
+          !== buildBackendTargetKeyV2(value.backendTarget))
       ) {
         ctx.addIssue({
           code: "custom",
           message: 'Voice commit model selection must target the execution-run backend',
-          path: ['intentInput', 'commitModelSelection', 'agentTargetKey'],
+          path: ['intentInput', commitSelectionKey, 'agentTargetKey'],
         });
       }
       if (
-        value.commitModelId === undefined
-        || parsedInput.data.commitModelSelection.modelId !== value.commitModelId
+        commitSelection && (value.commitModelId === undefined
+        || commitSelection.modelId !== value.commitModelId)
       ) {
         ctx.addIssue({
           code: "custom",
           message: 'Voice commit model selection modelId must match commitModelId',
-          path: ['intentInput', 'commitModelSelection', 'modelId'],
+          path: ['intentInput', commitSelectionKey, 'modelId'],
         });
       }
     }
   }
   if (value.intent === 'task') {
     const instructions = typeof value.instructions === 'string' ? value.instructions.trim() : '';
-    if (!instructions || instructions.length > EXECUTION_RUN_TASK_INSTRUCTIONS_MAX_CHARS) {
+    if ((!taskSelectsRunner && !instructions) || instructions.length > EXECUTION_RUN_TASK_INSTRUCTIONS_MAX_CHARS) {
       ctx.addIssue({
         code: "custom",
         message: `task instructions must be between 1 and ${EXECUTION_RUN_TASK_INSTRUCTIONS_MAX_CHARS} characters`,
@@ -637,6 +727,9 @@ export function refineExecutionRunStartRequest(
         message: 'Invalid task intentInput',
         path: ['intentInput'],
       });
+    } else if ((task === 'voice_cleanup' && !VoiceCleanupTaskInputV1Schema.safeParse(parsedInput.data.input).success)
+      || (task === 'session_title' && !SessionTitleTaskInputV1Schema.safeParse(parsedInput.data.input).success)) {
+      ctx.addIssue({ code: 'custom', message: 'Invalid declared task input', path: ['intentInput', 'input'] });
     }
     if (value.permissionMode !== 'no_tools' && value.permissionMode !== 'read_only') {
       ctx.addIssue({
@@ -781,7 +874,7 @@ export function refineExecutionRunStartRequest(
     });
   }
   if (
-    value.backendTarget.kind === 'backend'
+    value.backendTarget?.kind === 'backend'
     && hasLegacyCustomAcpConcreteBackendId({
       backendId: value.backendTarget.backendId,
       configuredBackendId: value.backendTarget.configuredBackendId,
@@ -901,8 +994,13 @@ export function refineExecutionRunStartRequest(
   }
 }
 
-export const ExecutionRunStartRequestSchema = lazyZodSchema(() => ExecutionRunStartRequestBaseSchema.check(z.superRefine(refineExecutionRunStartRequest)));
+export const ExecutionRunStartRequestSchema: typeof ExecutionRunStartRequestBaseSchema = lazyZodSchema(() => ExecutionRunStartRequestBaseSchema.check(z.superRefine(refineExecutionRunStartRequest)));
 export type ExecutionRunStartRequest = z.infer<typeof ExecutionRunStartRequestSchema>;
+
+/** Live ingress may leave selection to the task owner. Stored Run recipes retain their concrete target. */
+export const ExecutionRunStartAdmissionRequestSchema = lazyZodSchema(() => z.extend(ExecutionRunStartRequestBaseSchema, {
+  backendTarget: z.optional(ExecutionRunStartRequestBaseSchema.shape.backendTarget),
+}).check(z.superRefine(refineExecutionRunStartRequest)));
 
 /**
  * Provider-visible prompt carriers are deliberately absent from durable

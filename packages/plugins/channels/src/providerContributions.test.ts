@@ -1,9 +1,9 @@
 import {
   PluginError,
-  type TargetedContributionPointRef,
   type TargetedContributionSnapshot,
   type TargetedContributionsService,
 } from '@happier-dev/plugin-sdk';
+import type { TargetedContributionPointRef } from '@happier-dev/plugin-sdk/contributions';
 import type { PluginTargetedContributionSelectionV1 } from '@happier-dev/plugin-sdk/contributions';
 import { describe, expect, it } from 'vitest';
 
@@ -12,8 +12,9 @@ import {
   type ChannelsProviderContributionV1,
 } from './manifest.js';
 import {
-  readCurrentProviderContributionWitnessForPersistedSelection,
+  readCurrentProviderContributionForPersistedSelection,
   readSelectedCurrentProviderContribution,
+  readSessionPullRequestProvider,
 } from './providerContributions.js';
 
 const selection = {
@@ -88,6 +89,17 @@ function context(input: Parameters<typeof targetedContributionsFixture>[0]) {
 }
 
 describe('Channels provider contribution resolution', () => {
+  it('selects PR support from the admitted contribution rather than its plugin brand', async () => {
+    const capable = { ...contribution(), descriptor: { v: 1, displayName: 'Forge', pullRequests: {
+      repositoryKind: 'github', deployment: 'https://github.com', urlTemplate: 'https://github.com/{repository}/pull/{number}',
+      repositoryConnectionKeyPrefix: 'github:repository:', publicationInstructions: 'Use the admitted native reply Action.',
+    } } } as const satisfies ChannelsProviderContributionV1;
+    const branded = { ...contribution(), contributor: { ...contribution().contributor, pluginId: 'happier.scm.forge.github' },
+      descriptor: { v: 1, displayName: 'GitHub' } } as const satisfies ChannelsProviderContributionV1;
+    const { selection: selected } = await readSessionPullRequestProvider(context({ occurrenceId: 'channels-a', contributions: [capable, branded] }));
+    expect(selected.contributor.pluginId).toBe(selection.contributor.pluginId);
+  });
+
   it('returns the exact currently admitted caller selection', async () => {
     const current = contribution();
 
@@ -109,7 +121,6 @@ describe('Channels provider contribution resolution', () => {
         packagedRuntime: { kind: 'cli_version_root' as const, versionRootId: 'cli-version-b' },
       },
       contribution(),
-      'targetSourceChanged',
     ],
     [
       'contributor custody',
@@ -126,26 +137,21 @@ describe('Channels provider contribution resolution', () => {
           },
         }),
       }),
-      'selectedContributorMissing',
     ],
-  ] as const)('rejects a stale %s before an admitted provider handle can be used', async (
+  ] as const)('re-resolves the same selected contributor after %s replacement', async (
     _case,
     occurrenceId,
     sourceCustody,
     current,
-    reason,
   ) => {
     await expect(readSelectedCurrentProviderContribution({
       context: context({ occurrenceId, sourceCustody, contributions: [current] }),
       selection,
-    })).rejects.toMatchObject({
-      code: 'channels_provider_contribution_unavailable',
-      details: { reason },
-    } satisfies Partial<PluginError>);
+    })).resolves.toBe(current);
   });
 
   it('rejects ambiguous persisted contributor rows without treating them as a current caller selection', async () => {
-    await expect(readCurrentProviderContributionWitnessForPersistedSelection({
+    await expect(readCurrentProviderContributionForPersistedSelection({
       context: context({
         occurrenceId: 'channels-occurrence-a',
         contributions: [contribution(), contribution()],
@@ -163,7 +169,7 @@ describe('Channels provider contribution resolution', () => {
   it('re-admits a persisted stable contribution identity through the current provider generation', async () => {
     const current = contribution('provider-generation-b');
 
-    await expect(readCurrentProviderContributionWitnessForPersistedSelection({
+    await expect(readCurrentProviderContributionForPersistedSelection({
       context: context({
         occurrenceId: 'channels-occurrence-b',
         contributions: [current],
@@ -172,9 +178,6 @@ describe('Channels provider contribution resolution', () => {
       providerContributionSelection: {
         contributionId: selection.contributor.contributionId,
       },
-    })).resolves.toEqual({
-      targetOccurrenceId: 'channels-occurrence-b',
-      contribution: current,
-    });
+    })).resolves.toEqual(current);
   });
 });

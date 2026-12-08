@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
+import { SessionDetailInvalidResponseError } from '@/session/transport/http/sessionDetailInvalidResponse';
+// Collect the real Session resolver graph before timing individual admission cases.
+import '@/daemon/workflows/invocationRecoveryObserver';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema, resolveRoleSelectionV1, materializeWorkflowAcceptedSnapshotV1, admitAgentStartV1, DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, WorkflowActionFailureV1Schema } from '@happier-dev/protocol';
 import { createCredentialedWorkflowMaterializationHostV1, createWorkflowMaterializationHostV1, projectWorkflowConversationRoleSelection, type WorkflowMaterializationHostDeps } from './workflowMaterializationHost';
 import { resolveWorkflowStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
@@ -60,6 +64,57 @@ function sessionAdmissionHost(machineId: string, readHostActionContract?: Workfl
 }
 
 describe('exact-machine workflow materialization effects', () => {
+  it('preserves an exact Session read refusal rather than reporting an absent Session', async () => {
+    const { createServer } = await import('node:http');
+    const server = createServer((_request, response) => {
+      response.writeHead(401, { 'Content-Type': 'application/json' }).end('{"error":"not_authenticated"}');
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Expected loopback server');
+    try {
+      const host = createWorkflowMaterializationHostV1({ credentials, serverId: 'workflow-home',
+        serverHttpBaseUrl: `http://127.0.0.1:${address.port}`,
+        readRoleSelection: async () => ({}), readLaunchProfile: async () => null,
+        readWorkflowDefinition: async () => null, callMachineAction: async () => null,
+      });
+      const admission = await host({ machineId: 'run-machine', directory: '/repo' });
+      await expect(admission.effects.resolveSessionTarget?.(sessionId)).rejects.toMatchObject({ code: 'not_authenticated' });
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    }
+  });
+
+  it.each(['roster', 'capabilities', 'action-schema'] as const)(
+    'preserves a failed %s transport observation rather than inventing target absence', async boundary => {
+      const refused = new RpcError('Machine read refused', RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE);
+      const host = createWorkflowMaterializationHostV1({
+        credentials, readRoleSelection: async () => ({}), readLaunchProfile: async () => null,
+        readWorkflowDefinition: async () => null,
+        callMachineAction: async ({ method }) => {
+          if (boundary === 'roster') throw refused;
+          if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return {
+            protocolVersion: 1, projection: { v: 2, generation: 1, agentsById: {},
+              actionsById: { 'test.action/invoke': { id: 'test.action/invoke', pluginId: 'test.action', occurrenceId: 'test-occurrence',
+                title: 'Invoke', scopes: ['machine'], surfaces: ['cli'], execution: { target: 'daemon' }, dangerLevel: 'safe' } } },
+          };
+          throw refused;
+        },
+      });
+      const admission = await host({ machineId: 'run-machine', directory: '/repo' });
+      if (boundary === 'action-schema' || boundary === 'roster') {
+        await expect(admission.effects.readActionContract?.('test.action/actions/invoke')).rejects.toBe(refused);
+      } else {
+        await expect(admission.effects.resolveTargetAvailability({
+          blockId: 'writer', kind: 'step', selection: {
+            agentTarget: { kind: 'agent', identity: { pluginId: 'test.agent', localId: 'agent' } },
+          }, executionTarget: { kind: 'session' },
+        }, { sessionIds: [] })).rejects.toBe(refused);
+      }
+    },
+  );
+
   it('carries Session baseline selections into same-Machine Workflow leaves through the shared selection owner', () => {
     const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'test.agent', localId: 'agent' } };
     const connectedServices = { v: 2 as const, bindingsByServiceId: {
@@ -67,7 +122,7 @@ describe('exact-machine workflow materialization effects', () => {
     } };
     const origin = { sessionId, machineId: 'origin-machine', directory: '/repo', agentTarget,
       runtimeSelection: { agentTarget, profileId: 'parent-launch', connectedServices } };
-    const selection = (machineId: string) => resolveWorkflowStepSelectionV1({ defaults: { engine: { agentTarget } },
+    const selection = (machineId: string) => resolveWorkflowStepSelectionV1({ defaults: { agentTarget },
       roleSelection: projectWorkflowConversationRoleSelection(origin, machineId) }).selection;
     expect(selection('origin-machine')).toMatchObject({ profileId: 'parent-launch', connectedServices });
     expect(selection('other-machine').profileId).toBeUndefined();
@@ -167,7 +222,7 @@ describe('exact-machine workflow materialization effects', () => {
     const host = await resolve(target);
     expect(artifactReads).toEqual([]);
     instructions = 'Freshly updated before first use';
-    const withRole = { ...authored, blocks: [{ ...authored.blocks[0], execution: { engine: { role: roleId } } }] };
+    const withRole = { ...authored, blocks: [{ ...authored.blocks[0], execution: { roleId: roleId } }] };
     const accepted = await materializeWorkflowAcceptedSnapshotV1({ ...host, definition: withRole, context, admission: { kind: 'user' } });
     expect(accepted).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{ role: { roleId, instructions } }] } });
     expect(artifactReads.filter(path => path === `/v1/artifacts/${roleId}`)).toHaveLength(1);
@@ -217,7 +272,8 @@ describe('exact-machine workflow materialization effects', () => {
     const read = vi.mocked(axios.get).getMockImplementation()!;
     const prefix = 'c123456789012345';
     vi.mocked(axios.get).mockImplementation((url, config) => read(String(url).replace(prefix, sessionId), config));
-    expect(await admission.effects.resolveSessionTarget?.({ serverId: 'srv_workflow_home', sessionId: prefix })).toBeNull();
+    await expect(admission.effects.resolveSessionTarget?.({ serverId: 'srv_workflow_home', sessionId: prefix }))
+      .rejects.toBeInstanceOf(SessionDetailInvalidResponseError);
   });
 
   it('admits the full accepted model target on its Run Machine and refuses a foreign Home or Machine', async () => {
@@ -467,12 +523,14 @@ describe('exact-machine workflow materialization effects', () => {
         throw new Error('unexpected_machine_method');
       },
     });
-    const context = await resolve({ machineId: 'run-machine', directory: '/repo', roleSelection: {
-      defaultEngine: { agentTargetKey: 'agent:native.agent/agent' },
-    } });
+    const context = await resolve({ machineId: 'run-machine', directory: '/repo', roleSelection: async () => ({
+      defaultEngine: { agentTargetKey: 'agent:native.agent/agent', modelId: 'caller-model' },
+    }) });
     // Catalog effects occur in the materializer's availability phase, after policy.
-    const secondOpinion = resolveRoleSelectionV1({ ...context.roleSelection, roleId: 'second_opinion' });
+    const ambient = await context.effects.readRoleSelection?.();
+    const secondOpinion = resolveRoleSelectionV1({ ...ambient, roleId: 'second_opinion' });
     expect(secondOpinion).toMatchObject({ ok: true, selection: { engine: { agentTargetKey: 'agent:test.agent/agent' } } });
+    if (secondOpinion.ok) expect(secondOpinion.selection.engine?.modelId).toBeUndefined();
     const leaf = { blockId: 'work', selection: { agentTarget: { kind: 'agent' as const, identity: { pluginId: 'test.agent', localId: 'agent' } } } };
     await expect(context.effects.resolveTargetAvailability({ ...leaf, executionTarget: { kind: 'session' } }, { sessionIds: [] })).resolves.toBe(true);
     expect(await context.effects.resolveTargetAvailability({ ...leaf, executionTarget: { kind: 'detached_run' } }, { sessionIds: [] }))
@@ -549,26 +607,50 @@ describe('exact-machine workflow materialization effects', () => {
         if (failure === 'reader_aborted') throw aborted;
         return { status: 'unavailable', reason: 'cancelled' };
       });
-      await expect(host({ machineId: 'run-machine', directory: '/repo', signal: controller.signal,
+      const context = await host({ machineId: 'run-machine', directory: '/repo', signal: controller.signal,
         roleSelection: { defaultEngine: { agentTargetKey: 'agent:test.agent/agent' } },
-      })).rejects.toBe(failure === 'source_retired' ? retired : aborted);
+      });
+      await expect(context.effects.readRoleSelection?.()).rejects.toBe(failure === 'source_retired' ? retired : aborted);
     });
 
-  it('fails unavailable machine observations closed at the leaf boundary', async () => {
+  it('preserves a failed Machine observation at the leaf boundary', async () => {
     const resolve = createWorkflowMaterializationHostV1({
       credentials,
       readRoleSelection: async () => ({}), readLaunchProfile: async () => null, readWorkflowDefinition: async () => null,
       callMachineAction: async () => { throw new Error('machine_offline'); },
     });
     const context = await resolve({ machineId: 'offline-machine', directory: '/repo' });
-    await expect(context.effects.resolveTargetAvailability({ blockId: 'work', selection: { agentTarget: { kind: 'agent', identity: { pluginId: 'test.agent', localId: 'agent' } } }, executionTarget: { kind: 'session' } }, { sessionIds: [] })).resolves.toMatchObject({ reason: 'machine_check_failed' });
+    await expect(context.effects.resolveTargetAvailability({ blockId: 'work', selection: { agentTarget: { kind: 'agent', identity: { pluginId: 'test.agent', localId: 'agent' } } }, executionTarget: { kind: 'session' } }, { sessionIds: [] })).rejects.toThrow('machine_offline');
+  });
+
+  it('freezes the requester Home’s Account Action schema even when the Machine lists it as unavailable', async () => {
+    const actionId = 'test.action/actions/check';
+    const contract = { inputSchema: { type: 'object', required: ['starterInput'] }, outputSchema: {} };
+    const resolve = createWorkflowMaterializationHostV1({
+      credentials,
+      readRoleSelection: async () => ({}), readLaunchProfile: async () => null, readWorkflowDefinition: async () => null,
+      readHostActionContract: async id => id === actionId ? contract : null,
+      callMachineAction: async ({ method }) => {
+        if (method !== RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+          throw new Error('Account contracts do not use a Machine schema RPC');
+        }
+        return { protocolVersion: 1, projection: { v: 2, generation: 1, actionsById: {
+          'test.action/check': { id: 'test.action/check', pluginId: 'test.action', occurrenceId: 'action-occurrence',
+            title: 'Check', scopes: ['agent'], surfaces: ['agent'], execution: { target: 'account',
+              account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
+            dangerLevel: 'safe', available: false },
+        } } };
+      },
+    });
+    const context = await resolve({ machineId: 'shared-machine', directory: '/repo' });
+    await expect(context.effects.readActionContract!(actionId)).resolves.toEqual(contract);
   });
 
   it.each(['schema_rejected', 'schema_malformed', 'core_rejected', 'schema_aborted', 'core_aborted'])
-    ('returns unavailable for a missing Action contract but preserves cancellation: %s', async (failure) => {
+    ('distinguishes a malformed Action contract from failed or cancelled reads: %s', async (failure) => {
       const controller = new AbortController();
       const aborted = new Error('caller_aborted_action_schema_read');
-      const actionId = failure.startsWith('core_') ? 'session.inspect' : 'test.action/check';
+      const actionId = failure.startsWith('core_') ? 'session.inspect' : 'test.action/actions/check';
       const roster = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
         protocolVersion: 1, projection: { v: 2, generation: 1, actionsById: {
           'test.action/check': { id: 'test.action/check', pluginId: 'test.action', occurrenceId: 'action-occurrence',
@@ -595,6 +677,69 @@ describe('exact-machine workflow materialization effects', () => {
       const context = await resolve({ machineId: 'run-machine', directory: '/repo', signal: controller.signal });
       const result = context.effects.readActionContract!(actionId);
       if (failure.endsWith('aborted')) await expect(result).rejects.toBe(aborted);
-      else await expect(result).resolves.toBeNull();
+      else if (failure === 'schema_malformed') await expect(result).resolves.toBeNull();
+      else await expect(result).rejects.toThrow('action_contract_transport_unavailable');
     });
+
+  it('W3B-02c: reuses warm pushed active settings without HTTP refreshes and forces refresh only for a newer minSettingsVersion', async () => {
+    const accountId = 'workflow-settings-warm';
+    const scopedCredentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null };
+    const { bootstrapAccountSettingsContext } = await import('@/settings/accountSettings/bootstrapAccountSettingsContext');
+    const { getActiveAccountSettingsSnapshot } = await import('@/settings/accountSettings/activeAccountSettingsSnapshot');
+    let serverVersion = 1;
+    let workDepthLimit = 3;
+    const settingsReads: string[] = [];
+    vi.spyOn(axios, 'get').mockImplementation(async input => {
+      const url = new URL(String(input));
+      if (url.pathname === '/v2/account/settings') {
+        settingsReads.push(url.pathname);
+        return { status: 200, data: { version: serverVersion, content: { t: 'plain', v: { workDepthLimit } } } };
+      }
+      if (url.pathname === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      if (url.pathname === '/v1/account/encryption/currentness') return { status: 200, data: {
+        mode: 'plain', version: 1, settingsVersion: serverVersion, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+      } };
+      if (url.pathname === '/v1/account/entity-rows/prompt-library') return { status: 200, data: { status: 'listed',
+        rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1,
+          content: { t: 'plain', v: emptyPromptLibraryRecordV1(key, 1) } })) } };
+      if (url.pathname === '/v1/account/entity-rows/profiles/transfer') return { status: 200, data: { status: 'absent' } };
+      if (url.pathname === '/v2/account/settings/history') return { status: 200, data: { snapshots: [] } };
+      throw new Error(`Unexpected HTTP boundary: ${url.pathname}`);
+    });
+    await bootstrapAccountSettingsContext({ credentials: scopedCredentials, mode: 'blocking', refresh: 'force',
+      honorAccountSettingsModeEnv: false });
+    expect(getActiveAccountSettingsSnapshot()?.settingsVersion).toBe(1);
+    settingsReads.length = 0;
+
+    const resolve = createCredentialedWorkflowMaterializationHostV1({
+      credentials: scopedCredentials, accountId,
+      serverHttpBaseUrl: 'http://127.0.0.1:41371',
+      readWorkflowDefinition: async () => null,
+      callMachineAction: async ({ method }) => {
+        if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+          return { protocolVersion: 1, projection: { v: 2, generation: 1, agentsById: {} } };
+        }
+        if (method === RPC_METHODS.CAPABILITIES_DETECT) return { protocolVersion: 1, results: {} };
+        throw new Error(`Unexpected machine RPC: ${method}`);
+      },
+    });
+
+    for (let step = 0; step < 4; step++) {
+      const resolved = await resolve({ machineId: 'run-machine', directory: '/repo' });
+      expect(resolved.agentStartPolicySnapshot.workDepthLimit).toBe(3);
+    }
+    expect(settingsReads).toHaveLength(0);
+
+    serverVersion = 2;
+    workDepthLimit = 5;
+    const upgraded = await (resolve as (target: { machineId: string; directory: string; minSettingsVersion?: number }) => ReturnType<typeof resolve>)({
+      machineId: 'run-machine', directory: '/repo', minSettingsVersion: 2,
+    });
+    expect(upgraded.agentStartPolicySnapshot.workDepthLimit).toBe(5);
+    expect(settingsReads).toHaveLength(1);
+
+    const reusedAfter = await resolve({ machineId: 'run-machine', directory: '/repo' });
+    expect(reusedAfter.agentStartPolicySnapshot.workDepthLimit).toBe(5);
+    expect(settingsReads).toHaveLength(1);
+  });
 });

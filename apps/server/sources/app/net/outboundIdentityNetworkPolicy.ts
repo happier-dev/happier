@@ -34,8 +34,10 @@ export type OutboundNetworkPolicy = Readonly<{
     address: OutboundAddressPolicy;
     /** `any` preserves released deployment behavior; managed policies name exact ports. */
     allowedPorts: "any" | readonly number[];
-    /** Explicit local-development authority. Plaintext HTTP is never allowed off loopback. */
+    /** Explicit local-development authority for loopback HTTP. */
     allowLoopbackHttp: boolean;
+    /** Public reachability checks may use HTTP after the public-only address check. */
+    allowPublicHttp?: true;
     /** Decoded response bound, applied while reading, before any JSON parse. */
     maxResponseBytes?: number;
     maxHeaderBytes?: number;
@@ -48,6 +50,40 @@ export type OutboundIdentityNetworkPolicy = OutboundNetworkPolicy & Readonly<{
     maxHeaderBytes: number;
     timeoutMs: number;
 }>;
+
+/** Cloud database egress admits only the protocol's public default port. */
+export function hostedDatabaseOutboundNetworkPolicy(engine: 'postgresql' | 'mysql'):
+    OutboundNetworkPolicy & Readonly<{ allowedPorts: readonly number[] }> {
+    return { address: { kind: 'publicOnly' }, allowedPorts: [engine === 'postgresql' ? 5432 : 3306],
+        allowLoopbackHttp: false };
+}
+
+/**
+ * Shared identity-endpoint bounds (OIDC discovery/JWKS/token/UserInfo, GitHub token/user/app).
+ * These documents are small; the response bound only has to stop an unbounded body.
+ */
+export const IDENTITY_ENDPOINT_MAX_RESPONSE_BYTES = 1024 * 1024;
+export const IDENTITY_ENDPOINT_MAX_HEADER_BYTES = 32 * 1024;
+
+/**
+ * A vendor identity endpoint whose host the deployment operator may replace (GitHub
+ * Enterprise, connected-service OAuth token overrides, local fakes). The vendor default
+ * is public unicast on 443; an operator override keeps addresses unfiltered because the
+ * operator chose the host. Peer pinning, redirect rejection, loopback-only plaintext and
+ * the identity bounds apply to both. The consumer adds its own timeout when it has one.
+ */
+export function vendorIdentityEndpointNetworkPolicy(operatorConfigured: boolean): OutboundNetworkPolicy & Readonly<{
+    maxResponseBytes: number;
+    maxHeaderBytes: number;
+}> {
+    return Object.freeze({
+        address: Object.freeze(operatorConfigured ? { kind: "deploymentConfigured" as const } : { kind: "publicOnly" as const }),
+        allowedPorts: operatorConfigured ? ("any" as const) : Object.freeze([443]),
+        allowLoopbackHttp: operatorConfigured,
+        maxResponseBytes: IDENTITY_ENDPOINT_MAX_RESPONSE_BYTES,
+        maxHeaderBytes: IDENTITY_ENDPOINT_MAX_HEADER_BYTES,
+    });
+}
 
 export type OutboundIdentityDenialCode =
     | "outbound_scheme_forbidden"
@@ -116,10 +152,11 @@ export function evaluateOutboundUrl(policy: OutboundNetworkPolicy, url: URL): Ou
 
     let requiresLoopbackAddresses = false;
     if (protocol === "http:") {
-        if (!policy.allowLoopbackHttp || !isLoopbackHostname(url.hostname)) {
+        if (policy.allowLoopbackHttp && isLoopbackHostname(url.hostname)) {
+            requiresLoopbackAddresses = true;
+        } else if (policy.address.kind !== "publicOnly" || !policy.allowPublicHttp) {
             return { allowed: false, code: "outbound_scheme_forbidden", reason: "http is allowed only for loopback development endpoints" };
         }
-        requiresLoopbackAddresses = true;
     }
 
     if (policy.allowedPorts !== "any") {
@@ -137,6 +174,26 @@ export function evaluateOutboundUrl(policy: OutboundNetworkPolicy, url: URL): Ou
     }
 
     return { allowed: true, hostname, requiresLoopbackAddresses };
+}
+
+/** Host and port admission for non-HTTP transports; address admission remains shared. */
+export function evaluateOutboundTcpTarget(
+    policy: OutboundNetworkPolicy & Readonly<{ allowedPorts: readonly number[] }>,
+    host: string,
+    port: number,
+): OutboundUrlDecision {
+    const hostname = normalizeOutboundHostname(host);
+    if (!hostname || !/^[a-z0-9.:-]+$/u.test(hostname)) {
+        return { allowed: false, code: 'outbound_host_forbidden', reason: 'invalid hostname' };
+    }
+    if (!Number.isInteger(port) || port < 1 || port > 65535 || !policy.allowedPorts.includes(port)) {
+        return { allowed: false, code: 'outbound_port_forbidden', reason: 'port is not allowed by policy' };
+    }
+    if (policy.address.kind === 'privateAllowlist'
+        && !policy.address.hostnames.some(candidate => normalizeOutboundHostname(candidate) === hostname)) {
+        return { allowed: false, code: 'outbound_host_forbidden', reason: 'hostname is not in the Home allowlist' };
+    }
+    return { allowed: true, hostname, requiresLoopbackAddresses: false };
 }
 
 export type OutboundAddressDecision =

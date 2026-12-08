@@ -1,9 +1,9 @@
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { artifactViewRoute } from '@/components/artifacts/artifactBrowserModel';
-import { Modal } from '@/modal';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { artifactPublicationWorkspaceFromScope } from '@/sync/ops/actions/artifactWorkspaceSource';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
-import { SaveFileAsArtifactDialog } from './SaveFileAsArtifactDialog';
+import { useOpenSaveFileAsArtifactDialog } from './SaveFileAsArtifactDialog';
 import { useFilePageShareContext } from './useFilePageShareContext';
 import { useWorkspaceFileShareActions, type WorkspaceFileShareActionsInput } from './useWorkspaceFileShareActions';
 
@@ -15,23 +15,25 @@ export function useFilePageSharing(input: Parameters<typeof useFilePageShareCont
     sourceFacts: string;
 }>) {
     const router = useRouter();
+    const openSaveFileAsArtifactDialog = useOpenSaveFileAsArtifactDialog();
     const context = useFilePageShareContext(input);
+    const publicationWorkspace = artifactPublicationWorkspaceFromScope(input.scope);
     return useWorkspaceFileShareActions({
         workspaceScope: input.scope, path: input.filePath, actionScope: input.accountScope,
         linkInput: context.linkInput, composer: context.composer, homeDir: context.homeDir,
         machineReachable: input.machineReachable, unavailableReason: input.unavailableReason, cachedContent: input.cachedContent,
-        onSaveAsArtifact: input.accountScope ? () => {
+        onSaveAsArtifact: input.accountScope && publicationWorkspace ? () => {
             const sourceScope = input.accountScope;
             if (!sourceScope || !areServerAccountScopesEqual(sourceScope, getActiveServerAccountScope())) return;
-            Modal.show({ component: SaveFileAsArtifactDialog, props: {
+            openSaveFileAsArtifactDialog({
                 source: { scope: sourceScope, sourceSessionId: context.sourceSessionId,
-                    sourceWorkspace: context.sourceSessionId ? null : { machineId: input.scope.machineId, rootPath: input.scope.rootPath },
+                    sourceWorkspace: context.sourceSessionId ? null : publicationWorkspace,
                     sourceProject: context.sourceProject, filePath: input.filePath },
                 sourceFacts: input.sourceFacts,
                 onOpenArtifact: (artifactId: string) => {
                     if (areServerAccountScopesEqual(sourceScope, getActiveServerAccountScope())) router.push(artifactViewRoute(artifactId) as never);
                 },
-            } });
+            });
         } : undefined,
     });
 }

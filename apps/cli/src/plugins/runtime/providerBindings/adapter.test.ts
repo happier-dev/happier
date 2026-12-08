@@ -123,14 +123,14 @@ it('materializes admitted Claude helper pins through the real adapter and closed
             ...binding,
             endpoint: { ...binding.endpoint, protocol: 'anthropic' },
             runtimeCredentialTransport: null,
-            claudeHelperModels: { fast: 'gateway-fast', default: 'gateway-default', strongest: 'gateway-strongest' },
+            roleModels: { fast: 'gateway-fast', default: 'gateway-default', strongest: 'gateway-strongest' },
         },
         prepared: CLAUDE_PROVIDER_BINDING_ADAPTER_V1.prepare({
             v: 1,
             agentTargetKey: binding.agentTargetKey,
             connectionId: binding.selection.connectionId,
             model: binding.selection.model,
-            claudeHelperModels: { fast: 'gateway-fast', default: 'gateway-default', strongest: 'gateway-strongest' },
+            roleModels: { fast: 'gateway-fast', default: 'gateway-default', strongest: 'gateway-strongest' },
         }),
         credential: { kind: 'none' },
     });
@@ -358,6 +358,28 @@ describe('leased provider-binding adapter ABI', () => {
             binding,
             prepared,
             credential: { kind: 'apiKey', transport: apiKeyTransport, value: 'raw-secret' },
+        })).rejects.toThrow(/credential/i);
+    });
+
+    it.each(['engineConfig', 'configFile'] as const)('keeps companion credentials out of %s output', async (kind) => {
+        const transport = ProviderCredentialTransportV1Schema.parse({
+            ...apiKeyTransport,
+            additionalCredentials: [{ slotId: 'companion', destination: { kind: 'httpHeader', name: 'X-Companion', format: 'bearer' } }],
+        });
+        const support = { ...staticSupport, materialization: kind };
+        const { lease } = leaseWithAdapter({
+            v: 1,
+            adapterVersion: 1,
+            prepare: () => ({ v: 1, materialization: kind }),
+            materialize: async () => kind === 'engineConfig'
+                ? { v: 1, kind, env: [{ name: 'GATEWAY_KEY', value: 'raw-secret', source: 'provider' }], engineConfig: { key: 'Bearer companion-secret' } }
+                : { v: 1, kind, env: [{ name: 'GATEWAY_KEY', value: 'raw-secret', source: 'provider' }], files: [{ relativePath: 'config/companion-secret.json', utf8: '{}' }] },
+        }, support);
+        const prepared = prepareLeasedAgentProviderBinding({ lease, agentId: 'codex', input: prepareInput });
+
+        await expect(materializeLeasedAgentProviderBinding({
+            lease, agentId: 'codex', binding: { ...binding, runtimeCredentialTransport: transport }, prepared,
+            credential: { kind: 'apiKey', transport, value: 'raw-secret', additionalCredentials: [{ slotId: 'companion', value: 'companion-secret' }] },
         })).rejects.toThrow(/credential/i);
     });
 });

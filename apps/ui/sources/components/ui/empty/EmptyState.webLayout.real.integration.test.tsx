@@ -111,13 +111,13 @@ it('keeps the naked add invitation inside a measured settings collection detail 
     }
 });
 
-it('puts a list line\'s links under its sentence on the sentence\'s edge, not beside it', async () => {
+it('keeps a list line\'s action beside its wrapping sentence when the column has room', async () => {
     const host = document.createElement('div');
     document.body.appendChild(host);
     const root = createRoot(host);
     try {
         await act(async () => root.render(
-            <View style={{ width: 360 }}>
+            <View style={{ width: 560 }}>
                 <ItemList>
                     <EmptyState
                         layout="line"
@@ -137,10 +137,46 @@ it('puts a list line\'s links under its sentence on the sentence\'s edge, not be
         const sentence = layout.rect('line-sentence');
         const link = layout.rect('line-link');
         const row = layout.rect('line');
-        expect(link.top).toBeGreaterThanOrEqual(sentence.bottom - 1);
+        expect(link.top).toBeLessThan(sentence.bottom);
+        expect(link.left).toBeGreaterThanOrEqual(sentence.right);
         expect(link.left).toBeGreaterThanOrEqual(row.left);
-        expect(Math.abs(link.left - sentence.left)).toBeLessThanOrEqual(8);
         expect(link.right).toBeLessThanOrEqual(row.right);
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});
+
+it('starts a wrapped line link\'s words on the line\'s text edge in a narrow sidebar column', async () => {
+    // Coordination visual acceptance 11-07: "Search older sessions" stood 4 px in from "No matches in loaded sessions".
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    try {
+        await act(async () => root.render(
+            <View style={{ width: 236 }}>
+                <EmptyState
+                    layout="line"
+                    testID="line"
+                    title="No matches in loaded sessions"
+                    titleTestID="line-title"
+                    primaryAction={{ label: 'Search older sessions', onPress: () => {}, testID: 'line-link' }}
+                />
+            </View>,
+        ));
+        const layout = await measureWebLayout(host, {
+            viewport: { width: 1200, height: 900 },
+            settle: async replay => { await act(replay); },
+        });
+        const words = layout.rect('line-title');
+        const label = layout.rect('line-link:label');
+        const link = layout.rect('line-link');
+        const row = layout.rect('line');
+        // Wrapped beneath the words, the link's own words start where the line's words start.
+        expect(label.top).toBeGreaterThanOrEqual(words.bottom - 1);
+        expect(Math.abs(label.left - words.left)).toBeLessThanOrEqual(0.5);
+        expect(link.right).toBeLessThanOrEqual(row.right);
+        expect(link.clipped).toBe(false);
     } finally {
         await act(async () => root.unmount());
         host.remove();

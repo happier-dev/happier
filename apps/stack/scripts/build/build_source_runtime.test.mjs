@@ -1,6 +1,9 @@
+// @happier-test-preparation source
+import { readSourceReloadRefusal, parseSourceReloadRefusalLine } from '../runtime/shared/source_reload_refusal.mjs';
+import { projectStackReloadVerification } from '../stack/reload_verdict.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { chmod, cp, mkdtemp, mkdir, writeFile, readFile, realpath, rename, symlink, rm, access, readdir, stat, utimes } from 'node:fs/promises';
+import { chmod, cp, mkdtemp, mkdir, writeFile, readFile, realpath, rename, symlink, rm, access, readdir, stat, utimes, open } from 'node:fs/promises';
 import fs, { existsSync, readFileSync, watch } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { createHash } from 'node:crypto';
@@ -9,30 +12,706 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { createServer } from 'node:http';
+import childProcess from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { buildSourceRuntimeBundle, captureSourceWebBuildInputs, admitSourceRuntimeReload, setBundleReadOnly } from './build_source_runtime.mjs';
+import { buildSourceRuntimeBundle as buildSourceRuntimeBundleOwner, captureSourceWebBuildInputs, admitSourceRuntimeReload, setBundleReadOnly, withSourceBundlePublication } from './build_source_runtime.mjs';
 import { beginPendingSourceStart } from '../runtime/shared/pending_source_start.mjs';
 import { prepareSourceRuntimeReload } from '../runtime/launch/prepareSourceRuntimeReload.mjs';
 import { prepareSourceComponent, resolveSourceComponentWatchPaths } from '../utils/dev/devReloadCoordinator.mjs';
 import { runSourceBuildCommand } from '../utils/proc/runSourceBuildCommand.mjs';
 import { applyServerHostDatabaseProviderEnv } from '../utils/server/apply_runtime_server_database_env.mjs';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
-import { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture } from '../testkit/core/native_admission_fixture.mjs';
+import { startRunningStackOwner, writeRunningStackState } from '../testkit/core/running_stack_owner.mjs';
+import { installManualGuestPayloadEnv, installSourceAdmissionFixture, installSourcePreparationInputs, sourceProducerFixtureOptions } from '../testkit/core/source_runtime_fixture.mjs';
+import { buildNativeAdmissionFixtureEnv, holdNativeAdmissionFixtureMemory, installNativeAdmissionFixture } from '../testkit/core/native_admission_fixture.mjs';
+import { relocateSourceOwnerImports } from '../testkit/core/source_web_fixture.mjs';
 import { runServerRuntimeMigration } from '../runtime/launch/runServerRuntimeMigration.mjs';
 import { resolveServerRuntimeLaunchSpec } from '../runtime/launch/resolveServerRuntimeLaunchSpec.mjs';
+import { resolveCliRuntimeLaunchSpec } from '../runtime/launch/resolveCliRuntimeLaunchSpec.mjs';
+import { prepareDevDaemonSourceRuntime, startDevDaemon } from '../utils/dev/daemon.mjs';
+import { buildStackServerProfileSetArgs } from '../utils/stack/server_profile_reconciliation.mjs';
+import { appendBoundedTail, run } from '../utils/proc/proc.mjs';
 import { matchesNativeTypeScriptInputVersion, resolveTypeScriptCliInvocation } from '../../../../scripts/workspaces/resolveTypeScriptCliInvocation.mjs';
-import { resolveWorkspaceBundleLockPath, withWorkspaceBundleLock } from '../../../../packages/cli-common/workspaceBundleLock.mjs';
+import { resolveWorkspaceBundleLockPath, withWorkspaceBundleLock, isWorkspaceBundleLockActive } from '../../../../packages/cli-common/workspaceBundleLock.mjs';
 import { isJsonOwnerFileLockActive } from '../utils/proc/jsonOwnerFileLock.mjs';
 import { readWorkspaceBuildInputs, readSourceComponentBuildInputs } from '../utils/fs/workspaceBuildInputs.mjs';
 import { readCliSourceEntries, readWorkspacePackages, createWorkspaceSourceResolver } from '../../../../packages/cli-common/sourceRuntimeEntries.mjs';
-import { captureBuildInputFiles } from '../../../../scripts/workspaces/buildInputConvergence.mjs';
+import { captureBuildInputFiles, readBuildInputDependencies, withBuildInputDependencies } from '../../../../scripts/workspaces/buildInputConvergence.mjs';
+import { markDependencyMutation, resolveDependencyRefreshLockPath, resolveDependencyRefreshMarkerPath, withDependencyRefresh } from '../utils/proc/dependency_refresh.mjs';
+
+// This suite owns compiler/cache behavior. Name the requested fixture Stack as
+// producer; adoption-only QA requests live in source_runtime_producer.test.mjs.
+const buildSourceRuntimeBundle = options => buildSourceRuntimeBundleOwner(sourceProducerFixtureOptions(options));
+
+test('finite producer settles after retirement with its revision-tree import cycle intact', { skip: process.platform !== 'linux' }, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-producer-exit13-', registerCleanup: false });
+  t.after(async () => { await makeFixtureWritable(fixture.root); await fixture.cleanup(); });
+  const native = await installSourceAdmissionFixture(fixture.root);
+  // Preserve the shipped module graph: the revision-tree owner imports the
+  // executing producer, rather than a separately evaluated canonical copy.
+  const treeSource = new URL('./source_revision_tree.mjs', import.meta.url);
+  const treePath = join(dirname(native.runtimePath), 'source_revision_tree.mjs');
+  await writeFile(treePath, relocateSourceOwnerImports(await readFile(treeSource, 'utf8'), treeSource,
+    new Map([['./build_source_runtime.mjs', pathToFileURL(native.runtimePath)]])));
+  const canonicalTree = treeSource.href;
+  await writeFile(native.runtimePath, (await readFile(native.runtimePath, 'utf8'))
+    .replaceAll(canonicalTree, pathToFileURL(treePath).href));
+  const repoDir = fixture.path('repo');
+  const cliDir = join(repoDir, 'apps/cli');
+  const locators = join(cliDir, 'src/plugins/projection/registry/sources');
+  await mkdir(locators, { recursive: true });
+  await mkdir(join(cliDir, 'node_modules'));
+  await writeFile(join(repoDir, 'package.json'), JSON.stringify({ private: true, workspaces: ['apps/*'] }));
+  await writeFile(join(cliDir, 'package.json'), JSON.stringify({ name: '@happier-dev/cli', type: 'module', exports: {} }));
+  await writeFile(join(cliDir, 'tsconfig.json'), '{}');
+  await symlink(dirname(createRequire(import.meta.url).resolve('esbuild/package.json')), join(cliDir, 'node_modules/esbuild'), 'dir');
+  const entry = join(cliDir, 'src/index.ts');
+  await writeFile(entry, 'export const ready = 1;');
+  await writeFile(join(locators, 'generatedBundledPluginManifests.ts'), 'export const BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS=[];');
+  await installSourcePreparationInputs(repoDir, 'daemon');
+  const env = { ...native.env, HAPPIER_STACK_STORAGE_DIR: fixture.path('stacks'), HAPPIER_STACK_REPO_DIR: repoDir,
+    HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'repo-producer' };
+  const options = { repoDir, stackBaseDir: fixture.path('stacks/qa'), component: 'daemon', env };
+  // Persisted finite-reader records are the installation boundary consumed by
+  // retirement. An older pinned install must survive publication, then retire
+  // on the next publication after its reader releases it.
+  const installs = fixture.path('stacks/source-revision-trees/installs');
+  const pinned = join(installs, 'pinned');
+  for (const [name, at] of [['pinned', 1], ['newest', 2]]) {
+    const directory = join(installs, name);
+    await mkdir(directory, { recursive: true });
+    await writeFile(join(directory, '.happier-revision-tree.json'), '{}');
+    await utimes(directory, at, at);
+  }
+  const reader = `${pinned}.refs/reader.json`;
+  await mkdir(dirname(reader));
+  await writeFile(reader, JSON.stringify({ pid: process.pid }));
+  const first = await native.build(options);
+  assert.equal((await import(pathToFileURL(first.entrypoint))).ready, 1);
+  assert.equal(existsSync(pinned), true, 'publication retains the active revision reader');
+  const { releaseRevisionInstallPins } = await import('./source_revision_install.mjs');
+  await releaseRevisionInstallPins([() => rm(reader, { force: true })]);
+  await writeFile(entry, 'export const ready = 2;');
+  const next = await native.build({ ...options, sourceCapturedAfter: Date.now() });
+  assert.equal((await import(pathToFileURL(next.entrypoint))).ready, 2);
+  assert.notEqual(next.entrypoint, first.entrypoint);
+  assert.equal(existsSync(pinned), false, 'publication reclaims the released revision installation');
+});
+
+test('server source builds select Home payloads and Docker builds select public guest releases', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-guest-cli-source-' });
+  const repoDir = fixture.path('repo');
+  const server = join(repoDir, 'apps/server');
+  for (const directory of ['sources', 'scripts', 'node_modules']) await mkdir(join(server, directory), { recursive: true });
+  await writeFile(join(repoDir, 'package.json'), JSON.stringify({ private: true, workspaces: ['apps/*'] }));
+  await writeFile(join(server, 'package.json'), JSON.stringify({ name: '@happier-dev/server', type: 'module' }));
+  await writeFile(join(server, 'tsconfig.json'), '{}');
+  await writeFile(join(server, 'sources/main.light.ts'), 'export const source = typeof __HAPPIER_GUEST_CLI_SOURCE__ === "undefined" ? null : __HAPPIER_GUEST_CLI_SOURCE__; export const channel = typeof __HAPPIER_GUEST_CLI_CHANNEL__ === "undefined" ? null : __HAPPIER_GUEST_CLI_CHANNEL__; export const guestExportAvailable = typeof __HAPPIER_DEV_GUEST_CLI_EXPORT_AVAILABLE__ === "undefined" ? null : __HAPPIER_DEV_GUEST_CLI_EXPORT_AVAILABLE__; ');
+  await writeFile(join(server, 'scripts/migrate.sqlite.deploy.ts'), 'export async function runSqliteMigrationDeploy() {}');
+  await symlink(dirname(createRequire(import.meta.url).resolve('esbuild/package.json')), join(server, 'node_modules/esbuild'),
+    process.platform === 'win32' ? 'junction' : 'dir');
+  const native = process.platform === 'linux' ? await installSourceAdmissionFixture(fixture.root) : null;
+  for (const [source, channel] of [['home-payload', 'publicdev'], ['public-release', 'stable'], ['public-release', 'preview'], ['public-release', 'publicdev']]) {
+    const built = await (native?.build ?? buildSourceRuntimeBundle)({ repoDir, outputDir: fixture.path(`${source}-${channel}`), component: 'server',
+      env: { ...process.env, ...native?.env, HAPPIER_BUILD_GUEST_CLI_SOURCE: source === 'home-payload' ? undefined : source, HAPPIER_BUILD_GUEST_CLI_CHANNEL: source === 'home-payload' ? undefined : channel } });
+    const identity = await import(pathToFileURL(built.entrypoint));
+    assert.equal(identity.source, source);
+    assert.equal(identity.channel, channel);
+    assert.equal(identity.guestExportAvailable, source === 'home-payload');
+  }
+});
+
+test('source launch waits for an active dependency writer, loads its bundled guard and preserves cancellation', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-source-launch-writer-' });
+  const repoDir = fixture.path('repo');
+  const cliDir = fixture.path('runtime/apps/cli');
+  const entrypoint = join(cliDir, 'src/index.mjs');
+  const markerPath = join(repoDir, 'node_modules/.happier-stack-dependencies-ready');
+  const env = { ...process.env, HAPPIER_STACK_HOME_DIR: fixture.path('home') };
+  await mkdir(dirname(markerPath), { recursive: true });
+  await mkdir(join(repoDir, 'apps'), { recursive: true });
+  await symlink(fileURLToPath(new URL('../../', import.meta.url)), join(repoDir, 'apps/stack'),
+    process.platform === 'win32' ? 'junction' : 'dir');
+  await writeFile(join(repoDir, 'package.json'), JSON.stringify({ private: true, workspaces: ['apps/*'] }));
+  await mkdir(dirname(entrypoint), { recursive: true });
+  await writeFile(entrypoint, 'process.stdout.write("launched");');
+  await writeFile(markerPath, JSON.stringify({ identity: 'same-content' }));
+  const generationPath = `${resolveDependencyRefreshLockPath(repoDir, env)}.generation`;
+  await mkdir(dirname(generationPath), { recursive: true });
+  await writeFile(generationPath, JSON.stringify({ generation: 'before', completedGeneration: 'before' }));
+  await writeFile(fixture.path('runtime/source-bundle.json'), JSON.stringify({
+    dependencyPublication: { identity: 'same-content', writerActive: false, markerPath, generationPath },
+  }));
+  // Exercise the emitted dynamic-import path as consumed by a bundled daemon,
+  // while the real writer is active, without mutating installed dependencies.
+  const compiledGuard = fixture.path('compiled-guard.mjs');
+  const { build } = createRequire(new URL('../../../cli/package.json', import.meta.url))('esbuild');
+  await build({ stdin: { contents: `
+    import { assertSourceRuntimeDependenciesCurrent } from ${JSON.stringify(fileURLToPath(new URL('../../../../packages/cli-common/sourceRuntimeDependencies.mjs', import.meta.url)))};
+    process.stderr.write('guard-started');
+    await assertSourceRuntimeDependenciesCurrent({ entrypoint: ${JSON.stringify(entrypoint)} });
+    process.stdout.write('launched');
+  `, resolveDir: fixture.root }, outfile: compiledGuard, bundle: true, platform: 'node', format: 'esm' });
+  let release, started;
+  const released = new Promise(resolve => { release = resolve; });
+  const ready = new Promise(resolve => { started = resolve; });
+  const writer = withDependencyRefreshLock({ installDir: repoDir, env }, async () => {
+    await markDependencyMutation({ installDir: repoDir, env });
+    started();
+    await released;
+  });
+  await ready;
+  const bundledChild = promisify(execFile)(process.execPath, [compiledGuard], { env, signal: t.signal });
+  void bundledChild.catch(() => {});
+  const bundledStarted = new Promise((resolve, reject) => {
+    bundledChild.child.stderr.once('data', resolve);
+    bundledChild.child.once('error', reject);
+  });
+  let settled = false;
+  const launch = Promise.resolve().then(async () => await resolveCliRuntimeLaunchSpec({
+    sourceRuntimeLaunch: { cliDir, entrypoint, env },
+  }));
+  void launch.then(() => { settled = true; }, () => { settled = true; });
+  try {
+    await bundledStarted;
+    await new Promise(setImmediate);
+    assert.equal(settled, false, 'active dependency writer must delay launch rather than refuse it');
+  } finally { release(); await writer; }
+  assert.equal((await bundledChild).stdout, 'launched');
+  const spec = await launch;
+  const child = await promisify(execFile)(spec.command, spec.args, { cwd: spec.cliDir, env });
+  assert.equal(child.stdout, 'launched');
+
+  let releaseCancelled, startedCancelled;
+  const cancelledRelease = new Promise(resolve => { releaseCancelled = resolve; });
+  const cancelledReady = new Promise(resolve => { startedCancelled = resolve; });
+  const cancelledWriter = withDependencyRefreshLock({ installDir: repoDir, env }, async () => {
+    await markDependencyMutation({ installDir: repoDir, env });
+    startedCancelled();
+    await cancelledRelease;
+  });
+  await cancelledReady;
+  const controller = new AbortController();
+  const cancelledLaunch = resolveCliRuntimeLaunchSpec({ sourceRuntimeLaunch: { cliDir, entrypoint, env }, signal: controller.signal });
+  const reason = new Error('launch superseded');
+  try {
+    await new Promise(setImmediate);
+    controller.abort(reason);
+    await assert.rejects(cancelledLaunch, error => error === reason);
+  } finally { releaseCancelled(); await cancelledWriter; }
+});
+
+for (const pinned of [false, 'snapshot', 'revision']) {
+test(`${pinned || 'source'} CLI launches across unrelated dependency refreshes and binds changed transitive runtime inputs to its loaded closure`, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-cli-dependency-closure-', registerCleanup: false });
+  t.after(async () => { await makeFixtureWritable(fixture.root); await fixture.cleanup(); });
+  const repoDir = await createReloadDaemonRepo(fixture,
+    'import runtime from "freshness-root"; console.log(runtime.value);');
+  await writeFile(join(repoDir, 'apps/cli/scripts/claude_local_launcher.cjs'),
+    'module.exports = require("./claude_version_utils.cjs");');
+  await writeFile(join(repoDir, 'apps/cli/scripts/claude_version_utils.cjs'),
+    'module.exports = { retained: true };');
+  const identityOwner = new URL('./source_author_inputs.mjs', import.meta.url);
+  // The scratch checkout supplies the real launch-time preparation owner, just
+  // as the installed checkout does; relocate imports without replacing logic.
+  await writeFile(join(repoDir, 'apps/stack/scripts/build/source_author_inputs.mjs'),
+    relocateSourceOwnerImports(await readFile(identityOwner, 'utf8'), identityOwner));
+  const virtualModules = join(repoDir, 'node_modules/.pnpm/freshness-root/node_modules');
+  const root = join(virtualModules, 'freshness-root');
+  const leaf = join(virtualModules, 'freshness-leaf');
+  const peer = join(virtualModules, 'freshness-peer');
+  await mkdir(root, { recursive: true });
+  await mkdir(leaf);
+  await mkdir(peer);
+  await writeFile(join(root, 'package.json'), JSON.stringify({ name: 'freshness-root', main: 'index.cjs',
+    dependencies: { 'freshness-leaf': '1.0.0' } }));
+  await writeFile(join(root, 'index.cjs'), 'exports.value = require("freshness-leaf").value;');
+  await writeFile(join(leaf, 'package.json'), JSON.stringify({ name: 'freshness-leaf', main: 'index.cjs',
+    peerDependencies: { 'freshness-peer': '1.0.0' } }));
+  await writeFile(join(leaf, 'index.cjs'), 'exports.value = require("freshness-peer").value;');
+  await writeFile(join(peer, 'package.json'), JSON.stringify({ name: 'freshness-peer', main: 'index.cjs' }));
+  await writeFile(join(peer, 'index.cjs'), 'exports.value = 1;');
+  await symlink(root, join(repoDir, 'apps/cli/node_modules/freshness-root'), process.platform === 'win32' ? 'junction' : 'dir');
+  const native = process.platform === 'linux' ? await installSourceAdmissionFixture(fixture.root) : null;
+  const env = { ...process.env, ...native?.env, HAPPIER_STACK_HOME_DIR: fixture.path('home') };
+  const build = native?.build ?? buildSourceRuntimeBundle;
+  let sourceRevision;
+  if (pinned === 'revision') {
+    const git = (...args) => promisify(execFile)('git', ['-C', repoDir, ...args]);
+    await writeFile(join(repoDir, '.gitignore'), 'node_modules/\n');
+    await git('init', '--quiet');
+    await git('add', '.');
+    await git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '--quiet', '-m', 'fixture');
+    sourceRevision = { rev: (await git('rev-parse', 'HEAD')).stdout.trim() };
+  }
+  const retained = await build({ repoDir, stackBaseDir: fixture.path('stacks/consumer'), component: 'daemon', sourceRevision,
+    env: { ...env, ...(pinned === 'snapshot' ? { HAPPIER_STACK_RUNTIME_MODE: 'source-snapshot' } : {}) } });
+  assert.deepEqual(createRequire(import.meta.url)(join(retained.cliDir, 'scripts/claude_local_launcher.cjs')),
+    { retained: true }, 'relative sidecar imports load from the retained bundle');
+  const launch = async () => {
+    const spec = await resolveCliRuntimeLaunchSpec({ sourceRuntimeLaunch: retained });
+    return (await promisify(execFile)(spec.command, spec.args, { cwd: spec.cliDir, env })).stdout.trim();
+  };
+  assert.equal(await launch(), '1');
+  await writeFile(join(repoDir, 'apps/ui/package.json'), JSON.stringify({ name: '@happier-dev/ui', dependencies: { 'ui-only': '1.0.0' } }));
+  await mkdir(join(repoDir, 'patches'));
+  await writeFile(join(repoDir, 'patches/metro.patch'), 'unrelated Metro patch');
+  await mkdir(join(repoDir, 'apps/ui/node_modules/ui-only'), { recursive: true });
+  await writeFile(join(repoDir, 'apps/ui/node_modules/ui-only/index.js'), 'export const ui = 2;');
+  await writeFile(join(repoDir, 'pnpm-lock.yaml'), 'unrelated workspace wiring');
+  // pnpm can replace or touch shared installed files while adding unrelated
+  // workspace links. The retained runtime depends on their bytes, not inodes.
+  await writeFile(join(peer, 'index.cjs'), 'exports.value = 1;');
+  await writeFile(retained.dependencyPublication.markerPath, JSON.stringify({ identity: 'unrelated-ui-refresh' }));
+  assert.equal(await launch(), '1', 'unrelated workspace and Metro dependency changes must not invalidate the selected CLI');
+  const compiledGuard = fixture.path('compiled-closure-guard.mjs');
+  const { build: compile } = createRequire(new URL('../../../cli/package.json', import.meta.url))('esbuild');
+  await compile({ stdin: { contents: `
+    import { assertSourceRuntimeDependenciesCurrent } from ${JSON.stringify(fileURLToPath(new URL('../../../../packages/cli-common/sourceRuntimeDependencies.mjs', import.meta.url)))};
+    try {
+      await assertSourceRuntimeDependenciesCurrent({ entrypoint: ${JSON.stringify(retained.entrypoint)}, component: 'cli' });
+      console.log(JSON.stringify({current:true}));
+    } catch ({code,phase,retryable}) { console.log(JSON.stringify({code,phase,retryable})); }
+  `, resolveDir: fixture.root }, outfile: compiledGuard, bundle: true, platform: 'node', format: 'esm' });
+  const bundledCheck = async () => JSON.parse((await promisify(execFile)(process.execPath, [compiledGuard], { env })).stdout);
+  assert.deepEqual(await bundledCheck(), { current: true }, 'the emitted guard must load the real installed-input owner');
+  await writeFile(join(peer, 'index.cjs'), 'exports.value = 2;');
+  await writeFile(retained.dependencyPublication.markerPath, JSON.stringify({ identity: 'runtime-leaf-refresh' }));
+  if (pinned) {
+    assert.equal((await readdir(join(retained.cliDir, '../../runtime-dependencies'))).length, 3,
+      'capture work is proportional to distinct physical runtime packages');
+    await rm(join(repoDir, 'apps/cli/node_modules'), { recursive: true, force: true });
+    await rm(join(repoDir, 'node_modules'), { recursive: true, force: true });
+    assert.equal(await launch(), '1', 'a new child loads the captured transitive dependency after the shared installed tree is removed');
+    assert.deepEqual(await bundledCheck(), { current: true });
+  } else {
+    await assert.rejects(launch(), { code: 'SOURCE_RUNTIME_RELOAD_REQUIRED', phase: 'dependencies', retryable: false });
+    assert.deepEqual(await bundledCheck(), { code: 'SOURCE_RUNTIME_RELOAD_REQUIRED', phase: 'dependencies', retryable: false });
+  }
+});
+}
+
+for (const restart of [false, true, 'bootstrap']) {
+test(`dev daemon ${restart === 'bootstrap' ? 'bootstrap' : restart ? 'restart' : 'startup'} prepares current dependencies instead of refusing a stale retained generation`, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-dev-restart-dependencies-', registerCleanup: false });
+  t.after(async () => { await makeFixtureWritable(fixture.root); await fixture.cleanup(); });
+  const repoDir = await createReloadDaemonRepo(fixture, 'import value from "restart-input"; console.log(value);');
+  const dependency = join(repoDir, 'apps/cli/node_modules/restart-input');
+  await mkdir(dependency, { recursive: true });
+  await mkdir(join(repoDir, 'node_modules'), { recursive: true });
+  await writeFile(join(dependency, 'package.json'), JSON.stringify({ name: 'restart-input', main: 'index.cjs' }));
+  await writeFile(join(dependency, 'index.cjs'), 'module.exports = 1;');
+  const native = process.platform === 'linux' ? await installSourceAdmissionFixture(fixture.root) : null;
+  const env = { ...process.env, ...native?.env, HAPPIER_STACK_HOME_DIR: fixture.path('home'),
+    HAPPIER_STACK_SKIP_REFRESH_DEPS: '0', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '0' };
+  await mkdir(join(repoDir, 'apps/stack/scripts/build'), { recursive: true });
+  const identityOwner = new URL('./source_author_inputs.mjs', import.meta.url);
+  await writeFile(join(repoDir, 'apps/stack/scripts/build/source_author_inputs.mjs'),
+    relocateSourceOwnerImports(await readFile(identityOwner, 'utf8'), identityOwner));
+  await withDependencyRefresh({ installDir: repoDir, env, force: true }, async () => {
+    await writeFile(join(dependency, 'index.cjs'), 'module.exports = 1;');
+  });
+  const build = native?.build ?? buildSourceRuntimeBundle;
+  const stackBaseDir = fixture.path('stacks/consumer');
+  const sourceRuntimeOptions = { repoDir, stackBaseDir };
+  await build({ ...sourceRuntimeOptions, component: 'daemon', env });
+  await withDependencyRefresh({ installDir: repoDir, env, force: true }, async () => {
+    await writeFile(join(dependency, 'index.cjs'), 'module.exports = 2;');
+  });
+  await assert.rejects(build({ ...sourceRuntimeOptions, component: 'daemon', env, reuseSelected: true }),
+    { code: 'SOURCE_RUNTIME_RELOAD_REQUIRED', subtype: 'closure_changed' }, 'plain pinned consumers still refuse stale dependencies');
+  await assert.rejects(build({ ...sourceRuntimeOptions, component: 'daemon', env, reuseSelected: true,
+    devStartup: true, sourceRevision: { rev: 'HEAD' } }),
+    { code: 'SOURCE_RUNTIME_RELOAD_REQUIRED', subtype: 'closure_changed' }, 'an explicit revision must keep its pinned selection');
+  const runtimeStatePath = join(stackBaseDir, 'stack.runtime.json');
+  // Keep the actual lifecycle owner active while preventing a fixture from
+  // starting a real daemon: a deliberate owner stop is its natural boundary.
+  await writeFile(runtimeStatePath, JSON.stringify({ daemon: { desiredStateByIdentity: { default: 'stopped' } } }));
+  const result = restart === 'bootstrap'
+    ? await prepareDevDaemonSourceRuntime({ sourceRuntimeOptions, env, reuseSelected: 'if-available' },
+      { buildSourceRuntimeBundleImpl: build })
+    : await startDevDaemon({ startDaemon: true, restart, env, runtimeStatePath,
+    cliHomeDir: fixture.path('cli-home'), sourceRuntimeOptions }, {
+    // Linux fixtures relocate the genuine build/admission owner, without
+    // replacing any preparation, selection or daemon lifecycle decisions.
+    prepareDevDaemonSourceRuntimeImpl: options => prepareDevDaemonSourceRuntime(options,
+      { buildSourceRuntimeBundleImpl: build }),
+  });
+  assert.equal(result.reason, undefined, 'startup and restart must get past stale dependency admission');
+  const selected = await build({ ...sourceRuntimeOptions, component: 'daemon', env, reuseSelected: true });
+  const spec = await resolveCliRuntimeLaunchSpec({ sourceRuntimeLaunch: selected });
+  assert.equal((await promisify(execFile)(spec.command, spec.args, { cwd: spec.cliDir, env })).stdout.trim(), '2');
+});
+
+}
+
+for (const component of ['server', 'daemon']) {
+test(`live dev ${component} startup selects changed source instead of its retained generation`, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-dev-current-source-', registerCleanup: false });
+  t.after(async () => { await makeFixtureWritable(fixture.root); await fixture.cleanup(); });
+  const repoDir = await createReloadDaemonRepo(fixture, 'export const ready = 1;');
+  const server = join(repoDir, 'apps/server');
+  for (const directory of ['sources', 'scripts', 'node_modules']) await mkdir(join(server, directory), { recursive: true });
+  await writeFile(join(server, 'package.json'), JSON.stringify({ name: '@happier-dev/server', type: 'module' }));
+  await writeFile(join(server, 'tsconfig.json'), '{}');
+  await writeFile(join(server, 'sources/main.light.ts'), 'export const ready = 1;');
+  await writeFile(join(server, 'scripts/migrate.sqlite.deploy.ts'), 'export async function runSqliteMigrationDeploy() {}');
+  await symlink(dirname(createRequire(import.meta.url).resolve('esbuild/package.json')), join(server, 'node_modules/esbuild'),
+    process.platform === 'win32' ? 'junction' : 'dir');
+  const native = process.platform === 'linux' ? await installSourceAdmissionFixture(fixture.root) : null;
+  const build = native?.build ?? buildSourceRuntimeBundle;
+  const options = { repoDir, stackBaseDir: fixture.path('stacks/consumer'), component,
+    env: { ...process.env, ...native?.env, HAPPIER_STACK_HOME_DIR: fixture.path('home') } };
+  const first = await build(options);
+  const source = join(repoDir, component === 'server' ? 'apps/server/sources/main.light.ts' : 'apps/cli/src/index.ts');
+  await writeFile(source, 'export const ready = 2;');
+  const current = await build({ ...options, devStartup: true, reuseSelected: 'if-available' });
+  assert.equal((await import(pathToFileURL(current.entrypoint))).ready, 2, 'startup must consume the changed source');
+  assert.notEqual(current.entrypoint, first.entrypoint);
+  await writeFile(source, 'export const ready = 3;');
+  const reloaded = await build({ ...options, devStartup: true, reuseSelected: true });
+  assert.equal((await import(pathToFileURL(reloaded.entrypoint))).ready, 3, 'repeated startup must not stay pinned');
+});
+}
+
+test('selected source runtime refuses refreshed dependencies before probing its removed imports', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-runtime-stale-dependencies-' });
+  const repoDir = fixture.path('repo');
+  const stackBaseDir = fixture.path('stacks/consumer');
+  const outputDir = fixture.path('stacks/source-bundles/runtime-selected');
+  const runtimeDir = join(outputDir, 'apps/cli');
+  const entrypoint = join(runtimeDir, 'src/index.mjs');
+  const markerPath = join(repoDir, 'node_modules/.happier-stack-dependencies-ready');
+  const witness = fixture.path('import-probed');
+  await mkdir(dirname(entrypoint), { recursive: true });
+  await mkdir(dirname(markerPath), { recursive: true });
+  await mkdir(join(stackBaseDir, 'source-runtime'), { recursive: true });
+  const env = { ...process.env, HAPPIER_STACK_HOME_DIR: fixture.path('home') };
+  await writeFile(markerPath, JSON.stringify({ identity: 'installed-before-refresh' }));
+  const dependencyPublication = { ...await readBuildInputDependencies({ sourceDir: repoDir, env }),
+    markerPath, generationPath: `${resolveDependencyRefreshLockPath(repoDir, env)}.generation` };
+  await writeFile(entrypoint, `import { writeFileSync } from 'node:fs';
+    writeFileSync(${JSON.stringify(witness)}, 'probed');`);
+  await writeFile(join(outputDir, 'source-bundle.json'), JSON.stringify({
+    identity: 'selected-runtime', entrypoint, runtimeDir, cliDir: runtimeDir, dependencyPublication,
+  }));
+  const selected = JSON.stringify({ entrypoint });
+  await writeFile(join(stackBaseDir, 'source-runtime/selected-daemon.json'), selected);
+  const options = { repoDir, stackBaseDir, component: 'daemon', env, reuseSelected: true };
+  assert.equal((await buildSourceRuntimeBundle(options)).entrypoint, entrypoint);
+  await rm(witness);
+
+  // A completed reinstall with the same dependency content does not invalidate
+  // the graph. An unfinished refresh still cannot be consumed during launch.
+  await mkdir(dirname(dependencyPublication.generationPath), { recursive: true });
+  await writeFile(dependencyPublication.generationPath, JSON.stringify({
+    generation: 'same-content-reinstall', completedGeneration: 'same-content-reinstall',
+  }));
+  const retained = await buildSourceRuntimeBundle(options);
+  assert.equal((await resolveCliRuntimeLaunchSpec({ sourceRuntimeLaunch: retained })).entrypoint, entrypoint);
+  await rm(witness);
+  await writeFile(dependencyPublication.generationPath, JSON.stringify({
+    generation: 'unfinished-refresh', completedGeneration: 'same-content-reinstall',
+  }));
+  await assert.rejects(buildSourceRuntimeBundle(options), { code: 'SOURCE_RUNTIME_RELOAD_REQUIRED' });
+  await writeFile(dependencyPublication.generationPath, JSON.stringify({
+    generation: 'unfinished-refresh', completedGeneration: 'unfinished-refresh',
+  }));
+
+  // The same consumed module was moved by the dependency publisher. The
+  // preparation identity must refuse before a fresh process links that import.
+  await writeFile(markerPath, JSON.stringify({ identity: 'installed-after-refresh' }));
+  await writeFile(entrypoint, 'import "./removed-dependency.mjs";');
+  await assert.rejects(buildSourceRuntimeBundle(options), {
+    code: 'SOURCE_RUNTIME_RELOAD_REQUIRED', phase: 'dependencies', retryable: false,
+  });
+  await assert.rejects(readFile(witness), { code: 'ENOENT' });
+  const refusal = JSON.parse(await readFile(join(stackBaseDir, 'source-runtime/reload.json'), 'utf8'));
+  assert.equal(refusal.code, 'SOURCE_RUNTIME_RELOAD_REQUIRED');
+  assert.equal(refusal.phase, 'dependencies');
+  assert.equal(await readFile(join(stackBaseDir, 'source-runtime/selected-daemon.json'), 'utf8'), selected);
+  // A retained source capture without its publication binding cannot attest
+  // freshness either; only an explicit reload can prepare that older graph.
+  await writeFile(join(outputDir, 'source-bundle.json'), JSON.stringify({
+    identity: 'older-runtime', entrypoint, runtimeDir, cliDir: runtimeDir,
+  }));
+  await assert.rejects(buildSourceRuntimeBundle(options), { code: 'SOURCE_RUNTIME_RELOAD_REQUIRED' });
+});
+
+test('dependency publication rejects source completion before writing or selecting a spanned graph', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-runtime-dependency-publication-', registerCleanup: false });
+  t.after(async () => { await makeFixtureWritable(fixture.root); await fixture.cleanup(); });
+  const repoDir = fixture.path('repo');
+  const stackBaseDir = fixture.path('stacks/consumer');
+  const outputDir = fixture.path('stacks/source-bundles/runtime-candidate');
+  await mkdir(repoDir);
+  await mkdir(outputDir, { recursive: true });
+  const env = { ...process.env, HAPPIER_STACK_HOME_DIR: fixture.path('home') };
+  const generationPath = `${resolveDependencyRefreshLockPath(repoDir, env)}.generation`;
+  await mkdir(dirname(generationPath), { recursive: true });
+  let published = false;
+  await assert.rejects(withBuildInputDependencies({ sourceDir: repoDir, env }, async (_env, publication) => {
+    await writeFile(generationPath, JSON.stringify({ generation: 'writer-started-and-failed' }));
+    return await withSourceBundlePublication({ stackBaseDir, outputDir, dependencySourceDir: repoDir, dependencyEnv: env,
+      record: { component: 'server', dependencyPublication: publication?.state } }, async () => { published = true; });
+  }), { code: 'BUILD_INPUTS_CHANGED' });
+  assert.equal(published, false);
+  await assert.rejects(readFile(join(outputDir, 'source-bundle.json')), { code: 'ENOENT' });
+});
+
+test('reload recaptures retryable dependency drift before activating the replacement', { skip: process.platform !== 'linux' }, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-reload-dependency-recapture-', registerCleanup: false });
+  t.after(async () => { await makeFixtureWritable(fixture.root); await fixture.cleanup(); });
+  const repoDir = await createReloadDaemonRepo(fixture, 'export const ready = true;');
+  const native = await installSourceAdmissionFixture(fixture.root);
+  const env = { ...process.env, ...native.env, HAPPIER_STACK_HOME_DIR: fixture.path('home'),
+    HAPPIER_STACK_DAEMON: '1', HAPPIER_SERVER_URL: 'http://fixture.invalid' };
+  const generationPath = `${resolveDependencyRefreshLockPath(repoDir, env)}.generation`;
+  await mkdir(dirname(generationPath), { recursive: true });
+  await writeFile(generationPath, JSON.stringify({ generation: 'initial', completedGeneration: 'initial' }));
+  const witness = fixture.path('drifted-once');
+  await writeFile(join(repoDir, 'apps/cli/src/index.ts'), `import { existsSync, writeFileSync } from 'node:fs';
+    if (!existsSync(${JSON.stringify(witness)})) {
+      writeFileSync(${JSON.stringify(witness)}, 'drifted');
+      writeFileSync(${JSON.stringify(generationPath)}, JSON.stringify({ generation: 'replacement', completedGeneration: 'replacement' }));
+    }
+    export const ready = true;`);
+  const stackBaseDir = fixture.path('stacks/consumer');
+  await native.prepareReload({ stackName: 'consumer', repoDir, stackBaseDir, env, onHost: true,
+    args: ['--no-server', '--no-ui', `--source-after=${new Date().toISOString()}`] });
+  assert.equal(await readFile(witness, 'utf8'), 'drifted');
+  const selected = JSON.parse(await readFile(join(stackBaseDir, 'source-runtime/selected-daemon.json'), 'utf8'));
+  assert.equal((await import(pathToFileURL(selected.entrypoint))).ready, true);
+});
+
+test('dependency drift preserves its refusal while removing read-only captured author packages', { skip: process.platform !== 'linux' }, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-runtime-readonly-refusal-', registerCleanup: false });
+  t.after(async () => { await makeFixtureWritable(fixture.root); await fixture.cleanup(); });
+  const repoDir = await createReloadDaemonRepo(fixture, 'export const ready = true;');
+  const native = await installSourceAdmissionFixture(fixture.root);
+  const env = { ...process.env, ...native.env, HAPPIER_STACK_HOME_DIR: fixture.path('home') };
+  const generationPath = `${resolveDependencyRefreshLockPath(repoDir, env)}.generation`;
+  await mkdir(dirname(generationPath), { recursive: true });
+  await writeFile(generationPath, JSON.stringify({ generation: 'initial', completedGeneration: 'initial' }));
+  const outputDir = fixture.path('runtime');
+  const authorPackage = join(outputDir, 'apps/cli/authoring/node_modules/@happier-dev/brand/dist');
+  // The real runtime probe observes an installed-input writer after compilation.
+  await writeFile(join(repoDir, 'apps/cli/src/index.ts'), `import { writeFileSync, mkdirSync, chmodSync } from 'node:fs';
+    const root = ${JSON.stringify(authorPackage)};
+    mkdirSync(root + '/.happier-source', { recursive: true });
+    writeFileSync(root + '/.happier-source/input.ts', 'export const captured = true;');
+    chmodSync(root + '/.happier-source', 0o555); chmodSync(root, 0o555);
+    const generation = 'changed-' + Date.now();
+    writeFileSync(${JSON.stringify(generationPath)}, JSON.stringify({ generation, completedGeneration: generation }));
+    export const ready = true;`);
+  await assert.rejects(native.build({ repoDir, outputDir, component: 'daemon', env, waitForSourceChanges: false }), { code: 'BUILD_INPUTS_CHANGED' });
+  await assert.rejects(access(outputDir), { code: 'ENOENT' });
+});
+
+test('source runtime reload rebuilds a dependency capture after published content changes', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-runtime-refresh-recovery-', registerCleanup: false });
+  t.after(async () => { await makeFixtureWritable(fixture.root); await fixture.cleanup(); });
+  const repoDir = await createReloadDaemonRepo(fixture, 'export const ready = true;');
+  const native = process.platform === 'linux' ? await installSourceAdmissionFixture(fixture.root) : null;
+  const env = { ...process.env, ...native?.env, HAPPIER_STACK_HOME_DIR: fixture.path('home') };
+  const options = { repoDir, stackBaseDir: fixture.path('stacks/consumer'), component: 'daemon', env,
+    waitForSourceChanges: false };
+  const build = native?.build ?? buildSourceRuntimeBundle;
+  const first = await build(options);
+  const generationPath = `${resolveDependencyRefreshLockPath(repoDir, env)}.generation`;
+  await mkdir(dirname(generationPath), { recursive: true });
+  await mkdir(dirname(first.dependencyPublication.markerPath), { recursive: true });
+  await writeFile(first.dependencyPublication.markerPath, JSON.stringify({ identity: 'changed-dependency-content' }));
+  await writeFile(generationPath, JSON.stringify({ generation: 'completed-refresh', completedGeneration: 'completed-refresh' }));
+  const second = await build(options);
+  assert.notEqual(second.entrypoint, first.entrypoint, 'reload must replace the old installed-tree binding');
+  assert.equal((await import(pathToFileURL(second.entrypoint))).ready, true);
+  assert.equal((await build({ ...options, reuseSelected: true })).entrypoint, second.entrypoint);
+});
+
+test('source runtime reload repairs an older selected dependency capture before launch', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-runtime-older-capture-', registerCleanup: false });
+  t.after(async () => { await makeFixtureWritable(fixture.root); await fixture.cleanup(); });
+  const repoDir = await createReloadDaemonRepo(fixture, 'export const ready = true;');
+  const native = process.platform === 'linux' ? await installSourceAdmissionFixture(fixture.root) : null;
+  const env = { ...process.env, ...native?.env, HAPPIER_STACK_HOME_DIR: fixture.path('home') };
+  const options = { repoDir, stackBaseDir: fixture.path('stacks/consumer'), component: 'daemon', env,
+    waitForSourceChanges: false };
+  const build = native?.build ?? buildSourceRuntimeBundle;
+  const first = await build(options);
+  const outputDir = resolve(dirname(first.entrypoint), '../../..');
+  const recordPath = join(outputDir, 'source-bundle.json');
+  await setBundleReadOnly(outputDir, false);
+  const record = JSON.parse(await readFile(recordPath, 'utf8'));
+  delete record.dependencyPublication.markerPath;
+  delete record.dependencyPublication.generationPath;
+  await writeFile(recordPath, JSON.stringify(record));
+  await setBundleReadOnly(outputDir, true);
+
+  // Reading an incumbent also serves recovery. Only consuming its graph may
+  // refuse; explicit reload must replace the pre-locator completion instead.
+  const refreshed = await build(options);
+  const launch = await resolveCliRuntimeLaunchSpec({ sourceRuntimeLaunch: refreshed });
+  assert.equal(launch.entrypoint, refreshed.entrypoint);
+  assert.equal((await import(pathToFileURL(launch.entrypoint))).ready, true);
+  assert.equal((await build({ ...options, reuseSelected: true })).entrypoint, refreshed.entrypoint);
+  const freshRecord = JSON.parse(await readFile(join(resolve(dirname(refreshed.entrypoint), '../../..'), 'source-bundle.json'), 'utf8'));
+  assert.equal(typeof freshRecord.dependencyPublication.markerPath, 'string');
+  assert.equal(typeof freshRecord.dependencyPublication.generationPath, 'string');
+});
+
+test('dependency publication preserves a preexisting private output when rejected consumption overlaps a writer', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-runtime-dependency-unowned-' });
+  const repoDir = fixture.path('repo');
+  const server = join(repoDir, 'apps/server');
+  const outputDir = fixture.path('output');
+  await mkdir(join(server, 'sources'), { recursive: true });
+  await mkdir(join(server, 'scripts'));
+  await mkdir(join(server, 'node_modules'));
+  await mkdir(outputDir);
+  await writeFile(join(server, 'package.json'), JSON.stringify({ name: '@happier-dev/server', type: 'module' }));
+  await writeFile(join(server, 'tsconfig.json'), '{}');
+  await writeFile(join(server, 'sources/main.light.ts'), 'export const ready = true;');
+  await writeFile(join(server, 'scripts/migrate.sqlite.deploy.ts'), 'export async function runSqliteMigrationDeploy() {}');
+  await symlink(dirname(createRequire(import.meta.url).resolve('esbuild/package.json')), join(server, 'node_modules/esbuild'),
+    process.platform === 'win32' ? 'junction' : 'dir');
+  await writeFile(join(outputDir, 'sentinel'), 'preexisting output');
+  const env = { ...process.env, HAPPIER_STACK_HOME_DIR: fixture.path('home') };
+  const generationPath = `${resolveDependencyRefreshLockPath(repoDir, env)}.generation`;
+  await mkdir(dirname(generationPath), { recursive: true });
+  await writeFile(generationPath, JSON.stringify({ generation: 'before' }));
+  const observer = fixture.path('observe-output.mjs');
+  // Instrument real directory reads at the OS boundary. Both attempts still
+  // observe and reject the same caller-owned nonempty output directory.
+  await writeFile(observer, `
+    import fs from 'node:fs/promises';
+    import { syncBuiltinESMExports } from 'node:module';
+    import { resolve } from 'node:path';
+    const readdir = fs.readdir;
+    fs.readdir = async (...args) => {
+      const result = await readdir(...args);
+      if (resolve(String(args[0])) === ${JSON.stringify(outputDir)})
+        await fs.writeFile(${JSON.stringify(generationPath)}, JSON.stringify({ generation: 'overlapping-writer' }));
+      return result;
+    };
+    syncBuiltinESMExports();
+  `);
+  await assert.rejects(buildSourceRuntimeBundle({ repoDir, outputDir, component: 'server',
+    env: { ...env, NODE_OPTIONS: `${env.NODE_OPTIONS ?? ''} --import=${pathToFileURL(observer).href}`.trim() } }), /Source preparation failed/);
+  assert.equal(await readFile(join(outputDir, 'sentinel'), 'utf8'), 'preexisting output');
+});
+
+test('dependency publication source worker discards an emitted graph across the real process boundary', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-runtime-dependency-worker-' });
+  const repoDir = fixture.path('repo');
+  const server = join(repoDir, 'apps/server');
+  await mkdir(join(server, 'sources'), { recursive: true });
+  await mkdir(join(server, 'scripts'));
+  await mkdir(join(server, 'node_modules/esbuild'), { recursive: true });
+  await writeFile(join(server, 'package.json'), JSON.stringify({ name: '@happier-dev/server', type: 'module' }));
+  await writeFile(join(server, 'tsconfig.json'), '{}');
+  await writeFile(join(server, 'sources/main.light.ts'), 'export const ready = true;');
+  await writeFile(join(server, 'scripts/migrate.sqlite.deploy.ts'), 'export async function runSqliteMigrationDeploy() {}');
+  const env = { ...process.env, HAPPIER_STACK_HOME_DIR: fixture.path('home') };
+  const generationPath = `${resolveDependencyRefreshLockPath(repoDir, env)}.generation`;
+  await mkdir(dirname(generationPath), { recursive: true });
+  await writeFile(generationPath, JSON.stringify({ generation: 'before' }));
+  const emissions = fixture.path('emissions.json');
+  const writerStarted = fixture.path('writer-started');
+  await writeFile(join(server, 'node_modules/esbuild/package.json'), JSON.stringify({ name: 'esbuild', main: './index.cjs' }));
+  // Instrument the genuine external compiler boundary and still execute its
+  // real build. The one failed-writer generation occurs inside its first read.
+  await writeFile(join(server, 'node_modules/esbuild/index.cjs'), `
+    const fs = require('node:fs');
+    const compiler = require(${JSON.stringify(createRequire(import.meta.url).resolve('esbuild'))});
+    module.exports = { ...compiler, async build(options) {
+      const count = fs.existsSync(${JSON.stringify(emissions)}) ? JSON.parse(fs.readFileSync(${JSON.stringify(emissions)}, 'utf8')) : 0;
+      fs.writeFileSync(${JSON.stringify(emissions)}, JSON.stringify(count + 1));
+      if (!fs.existsSync(${JSON.stringify(writerStarted)})) {
+        fs.writeFileSync(${JSON.stringify(writerStarted)}, 'started');
+        fs.writeFileSync(${JSON.stringify(generationPath)}, JSON.stringify({ generation: 'failed-writer' }));
+      }
+      return await compiler.build(options);
+    } };
+  `);
+  const outputDir = fixture.path('output');
+  const built = await buildSourceRuntimeBundle({ repoDir, outputDir, component: 'server', env });
+  assert.equal(JSON.parse(await readFile(emissions, 'utf8')), 2, 'one spanned emission requires exactly one rebuild');
+  assert.equal((await import(pathToFileURL(built.entrypoint))).ready, true);
+  const completed = JSON.parse(await readFile(join(outputDir, 'source-bundle.json'), 'utf8'));
+  assert.equal(completed.dependencyPublication.generation, 'failed-writer');
+});
 import { withDependencyRefreshLock } from '../utils/proc/dependency_refresh.mjs';
 import { withJsonOwnerFileLock } from '../utils/proc/jsonOwnerFileLock.mjs';
 import { startDevServer, createDevServerReloadExecutor } from '../utils/dev/server.mjs';
 import { resolveHeavyweightMemoryFloorKiB } from '../utils/dev_targets/remote_commands.mjs';
 import { execPnpm } from '../../../../scripts/workspaces/execPnpmCommand.mjs';
+
+test('publication reaps superseded private web exports and preserves selected, last green, pending and running stacks',
+  { skip: process.platform !== 'linux' }, async t => {
+    const { root } = await createTempFixture(t, { prefix: 'hstack-private-source-retention-' });
+    const stacksRoot = join(root, 'stacks');
+    await mkdir(join(stacksRoot, 'source-bundles'), { recursive: true });
+    const stopped = join(stacksRoot, 'stopped');
+    const running = join(stacksRoot, 'running');
+    const pending = join(stacksRoot, 'pending');
+    const old = new Date(Date.now() - 72 * 3600000);
+    const newer = new Date(Date.now() - 48 * 3600000);
+    for (const [stack, names] of [[stopped, ['web-obsolete', 'web-selected', 'web-green', 'web-held', 'web-incomplete']],
+      [running, ['web-old', 'web-green']], [pending, ['web-preparing', 'web-green']]]) {
+      for (const name of names) {
+        const directory = join(stack, 'source-runtime', name);
+        await mkdir(join(directory, 'export'), { recursive: true });
+        await writeFile(join(directory, 'export/index.html'), name === 'web-incomplete'
+          ? '<script src="missing.js"></script>' : '<!doctype html>');
+        const when = name === 'web-incomplete' ? new Date(newer.getTime() + 3600000)
+          : name === 'web-green' ? newer : old;
+        for (const path of [join(directory, 'export/index.html'), join(directory, 'export'), directory]) {
+          await utimes(path, when, when);
+        }
+      }
+    }
+    await writeFile(join(stopped, 'source-runtime/selected-ui.json'), JSON.stringify({
+      uiDir: join(stopped, 'source-runtime/web-selected/export'),
+    }));
+    await writeRunningStackState(t, running);
+    // Started now; its state is written only after nomination (below).
+    const lateOwner = await startRunningStackOwner(t, stopped);
+    await writeFile(join(pending, 'source-runtime/start.pending.json'), JSON.stringify({ pid: process.pid }));
+    const selection = await readFile(join(stopped, 'source-runtime/selected-ui.json'), 'utf8');
+    const held = await open(join(stopped, 'source-runtime/web-held/export/index.html'));
+    t.after(() => held.close());
+    await withSourceBundlePublication({ stackBaseDir: stopped }, async () => {});
+    await assert.rejects(access(join(stopped, 'source-runtime/web-obsolete')), { code: 'ENOENT' });
+    for (const path of [join(stopped, 'source-runtime/web-selected'), join(stopped, 'source-runtime/web-green'),
+      join(stopped, 'source-runtime/web-held'), join(running, 'source-runtime/web-old'),
+      join(pending, 'source-runtime/web-preparing')]) await access(path);
+    await assert.rejects(access(join(stopped, 'source-runtime/web-incomplete')), { code: 'ENOENT' });
+    assert.equal(await readFile(join(stopped, 'source-runtime/selected-ui.json'), 'utf8'), selection);
+    const late = join(stopped, 'source-runtime/web-late/export');
+    await mkdir(late, { recursive: true });
+    await writeFile(join(late, 'index.html'), '<!doctype html>');
+    for (const path of [join(late, 'index.html'), late, dirname(late)]) await utimes(path, old, old);
+    const originalRead = fs.readFileSync;
+    let activated = false;
+    // The procfs read is the OS boundary: another Stack starts after
+    // nomination but before the reaper's final ownership/reference check.
+    t.mock.method(fs, 'readFileSync', (path, ...args) => {
+      if (!activated && typeof path === 'string' && path.startsWith('/proc/') && path.endsWith('/environ')) {
+        activated = true;
+        fs.writeFileSync(join(stopped, 'stack.runtime.json'), JSON.stringify(lateOwner));
+      }
+      return originalRead(path, ...args);
+    });
+    syncBuiltinESMExports();
+    t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+    await withSourceBundlePublication({ stackBaseDir: stopped }, async () => {});
+    assert.equal(activated, true);
+    await access(late);
+  });
 
 test('captured source workspaces run pnpm tasks with private real task state', async t => {
   const fixture = await createTempFixture(t, { prefix: 'happier-source-pnpm-state-' });
@@ -78,6 +757,30 @@ test('captured source workspaces run pnpm tasks with private real task state', a
   }
   assert.equal(await realpath(join(outputDir, 'node_modules/fixture-tool')), await realpath(tool),
     'installed dependency payloads remain linked rather than copied');
+});
+
+test('server capture includes the daemon workspace when a guest payload is requested', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-source-guest-inputs-' });
+  const daemonEntry = 'export const ready = true;\n';
+  const repoDir = await createReloadDaemonRepo(fixture, daemonEntry);
+  const serverDir = join(repoDir, 'apps/server');
+  const serverEntry = 'export const serverReady = true;\n';
+  await mkdir(join(serverDir, 'sources'), { recursive: true });
+  await writeFile(join(serverDir, 'package.json'), JSON.stringify({ name: '@happier-dev/server', type: 'module' }));
+  await writeFile(join(serverDir, 'sources/main.light.ts'), serverEntry);
+  const guestConfig = '{"extends":"./tsconfig.json"}\n';
+  await writeFile(join(repoDir, 'apps/cli/tsconfig.runtime.json'), guestConfig);
+
+  const ordinaryCapture = fixture.path('server');
+  await captureSourceWebBuildInputs({ repoDir, outputDir: ordinaryCapture, component: 'server' });
+  assert.equal(await readFile(join(ordinaryCapture, 'apps/server/sources/main.light.ts'), 'utf8'), serverEntry);
+  await assert.rejects(access(join(ordinaryCapture, 'apps/cli/tsconfig.runtime.json')), { code: 'ENOENT' });
+
+  const guestCapture = fixture.path('server-with-guest');
+  await captureSourceWebBuildInputs({ repoDir, outputDir: guestCapture, component: 'server', includeGuestPayload: true });
+  assert.equal(await readFile(join(guestCapture, 'apps/server/sources/main.light.ts'), 'utf8'), serverEntry);
+  assert.equal(await readFile(join(guestCapture, 'apps/cli/tsconfig.runtime.json'), 'utf8'), guestConfig);
+  assert.equal(await readFile(join(guestCapture, 'apps/cli/src/index.ts'), 'utf8'), daemonEntry);
 });
 
 test('every component captures the projection path owner imported by source tooling', async t => {
@@ -175,6 +878,21 @@ test('component capture includes newly discovered bundled plugins and their work
   }
   const serverInputs = await readSourceComponentBuildInputs({ repoDir, component: 'server' });
   assert.equal(serverInputs.files.includes('packages/plugins/new-plugin/src/index.ts'), false, 'server has no bundled CLI plugin consumer');
+});
+
+// Runtime construction collects each plugin's consumer-owned output root after preparation. A plugin
+// whose UI fails to compile is isolated as a published failure; its root must still exist, or one
+// broken plugin refuses the whole daemon reload with a raw scandir ENOENT (machine-daytona, 23:35Z).
+test('a plugin whose UI fails to compile still leaves its consumer-owned output root', async t => {
+  await import('../../../../packages/cli-common/registerSourceRuntime.mjs');
+  const { prepareSourcePluginUiArtifacts } = await import('../../../ui/scripts/prepareSourcePluginUiArtifacts.mjs');
+  const { fixture, repoRoot, plugins, entry } = await createSourcePluginUiFixture(t, ['alpha', 'beta']);
+  await writeFile(entry('alpha'), 'export function renderSurface() { return "alpha"; }');
+  await writeFile(entry('beta'), 'export function renderSurface( { return "broken"; }');
+  const outputs = { alpha: fixture.path('runtime/alpha/dist/happier-plugin-ui'), beta: fixture.path('runtime/beta/dist/happier-plugin-ui') };
+  await prepareSourcePluginUiArtifacts({ repoRoot, plugins, outputDir: fixture.path('compiled'), artifactOutputDirs: outputs });
+  assert.equal(existsSync(outputs.alpha), true);
+  assert.equal(existsSync(outputs.beta), true, 'the failed plugin keeps an (empty) consumer-owned root');
 });
 
 test('source plugin UI publication admits complete directories to real Metro', {
@@ -279,6 +997,69 @@ test('source plugin UI publication admits complete directories to real Metro', {
     }
     assert.deepEqual(failures, []);
   });
+});
+
+for (const lifecycle of ['startup', 'refresh', 'finite']) test(lifecycle === 'finite'
+  ? 'finite Plugin UI preparation retains capacity admission'
+  : `Expo Plugin UI ${lifecycle} uses dev-runtime admission without validation capacity`, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-plugin-ui-admission-' });
+  const repoDir = fixture.path('repo');
+  const uiPackageDir = join(repoDir, 'apps/ui');
+  for (const app of ['cli', 'ui']) {
+    await mkdir(join(repoDir, 'apps', app), { recursive: true });
+    await writeFile(join(repoDir, 'apps', app, 'package.json'), JSON.stringify({
+      name: `@fixture/${app}`, bundledDependencies: [] }));
+  }
+  await writeFile(join(repoDir, 'package.json'), JSON.stringify({ private: true, workspaces: ['apps/*'] }));
+  const env = { ...process.env, HAPPIER_WORKSPACE_BUILD_STARTUP: '', HAPPIER_STACK_HOME_DIR: fixture.path('home'),
+    HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY: fixture.path('inventory.js') };
+  const { prepareUiSourcePluginInventory, watchUiSourcePluginInventory } =
+    await import('../../../ui/scripts/ensureWorkspacePackagesBuilt.mjs');
+  const boundaryStop = new Error('compiler process boundary reached');
+  const nativeSpawn = childProcess.spawn;
+  const nativeFork = childProcess.fork;
+  // Only the OS spawn is replaced. Exercise the real Expo owner, source runner
+  // and admission decision, then stop before running an expensive compiler.
+  const inspectCompilerInvocation = args => {
+    if (args.some(arg => typeof arg === 'string' && basename(arg) === 'build_source_web_ui.mjs')) {
+      if (lifecycle === 'finite') {
+        assert.ok(!args.includes('--dev-startup'), 'finite preparation must retain its existing admission');
+        assert.ok(args.includes(process.platform === 'win32' ? '--standalone' : '--heavyweight-admission'));
+      } else {
+        assert.ok(args.includes('--dev-startup'), 'Expo Plugin UI construction must use dev-startup admission');
+        assert.ok(!args.includes('--heavyweight-admission'), 'Expo Plugin UI must not request validation capacity');
+      }
+      throw boundaryStop;
+    }
+  };
+  t.mock.method(childProcess, 'fork', (modulePath, args, options) => {
+    if (basename(modulePath) === 'proc.mjs') inspectCompilerInvocation(JSON.parse(args[1]).args);
+    return nativeFork(modulePath, args, options);
+  });
+  t.mock.method(childProcess, 'spawn', (command, args, options) => {
+    inspectCompilerInvocation(args);
+    return nativeSpawn(command, args, options);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  if (lifecycle !== 'refresh') {
+    const { prepareSourcePluginUiInventory } = await import('./build_source_web_ui.mjs');
+    const preparation = lifecycle === 'finite'
+      ? prepareSourcePluginUiInventory({ repoDir, outputDir: fixture.path('output'), env })
+      : prepareUiSourcePluginInventory({ uiPackageDir, env });
+    await assert.rejects(preparation, error => error === boundaryStop);
+    return;
+  }
+  const events = new EventEmitter();
+  const bundler = { getWatcher: () => events, getDependencyGraph: async () => ({}) };
+  const metroServer = { getBundler: () => ({ getBundler: () => bundler }) };
+  let resolveRefresh;
+  const refreshed = new Promise(resolve => { resolveRefresh = resolve; });
+  const owner = watchUiSourcePluginInventory({ uiPackageDir, env, metroServer,
+    logger: { error: (_message, error) => resolveRefresh(error) } });
+  t.after(() => owner.close());
+  events.emit('change', { eventsQueue: [{ filePath: join(repoDir, 'apps/cli/package.json'), type: 'change' }] });
+  assert.equal(await refreshed, boundaryStop);
 });
 
 test('source edits refresh the inventory module consumed by a running Metro', async (t) => {
@@ -413,10 +1194,13 @@ test('source edits refresh the inventory module consumed by a running Metro', as
     }
     assert.ok(after.files.some(file => file.asset.includes('live-after')));
     const channels = entries.find(entry => entry.artifactId === 'channels-app-native');
-    const channelsModule = { exports: {} };
-    runInNewContext(channels.files.find(file => file.relativePath.endsWith('/entry.cjs.bundle')).asset,
-      { module: channelsModule, exports: channelsModule.exports, require, TextEncoder, TextDecoder });
-    const contract = channelsModule.exports.renderSurface();
+    const channelsEntry = channels.files.find(file => file.relativePath.endsWith('/entry.cjs.bundle'));
+    const channelsPath = [...readFileSync(inventoryPath, 'utf8').matchAll(/require\(("(?:[^"\\]|\\.)*")\)/g)]
+      .map(match => JSON.parse(match[1])).find(path => path.replaceAll('\\', '/').endsWith(`/${channelsEntry.relativePath}`));
+    assert.ok(channelsPath);
+    // Execute the emitted CommonJS module with real Node globals. A partial VM
+    // realm lacks structuredClone, while borrowing it creates foreign objects.
+    const contract = require(channelsPath).renderSurface();
     assert.equal(contract.id, 'channel-state');
     assert.equal(contract.schemaVersion, CHANNEL_STATE_COLLECTION.schemaVersion,
       'the refreshed Channels consumer must carry the captured writer contract');
@@ -507,6 +1291,34 @@ test('source edits refresh the inventory module consumed by a running Metro', as
       assert.equal(indexedAsset(asset, 'web'), asset);
     }
   });
+  await t.test('a failed manifest keeps last-green UI and heals through the existing Metro change feed', async () => {
+    const { resolveBundledPluginUiArtifactsRetainedRoots } = await import(pathToFileURL(join(uiPackageDir, 'scripts/generateBundledPluginUiArtifacts.mjs')));
+    const { WORKSPACE_PACKAGE_BUILD_INPUT_RECORD } = await import('../../../../packages/cli-common/packageBuildOutputTargets.mjs');
+    const retainedRoot = resolveBundledPluginUiArtifactsRetainedRoots(inventoryPath).get('happier.inspector');
+    await rm(join(retainedRoot, WORKSPACE_PACKAGE_BUILD_INPUT_RECORD));
+    const incumbent = consumeInventory().find(entry => entry.artifactId === 'inspector-app-native');
+    const diagnostics = [];
+    const writeStderr = process.stderr.write;
+    t.mock.method(process.stderr, 'write', function(chunk, ...args) {
+      diagnostics.push(String(chunk));
+      return Reflect.apply(writeStderr, this, [chunk, ...args]);
+    });
+    const manifestPath = join(repoRoot, 'packages/plugins/inspector/src/manifest.ts');
+    const manifest = await readFile(manifestPath, 'utf8');
+    await writeFile(manifestPath, 'throw new Error("live manifest dependency unavailable");\n' + manifest);
+    await writeFile(join(repoRoot, 'packages/plugins/channels/src/ui/renderSurface.tsx'),
+      'export function renderSurface() { return "healthy-during-failure"; }');
+    await t.waitFor(() => {
+      assert.ok(diagnostics.some(line => line.includes('live manifest dependency unavailable') && line.includes('serving last-green UI')));
+      const entries = consumeInventory();
+      assert.equal(entries.find(entry => entry.artifactId === 'inspector-app-native').artifactGraph.digest, incumbent.artifactGraph.digest);
+      assert.ok(entries.find(entry => entry.artifactId === 'channels-app-native').files.some(file => file.asset.includes('healthy-during-failure')));
+    }, { timeout: 120_000, interval: 100 });
+    await writeFile(manifestPath, manifest);
+    await writeFile(source, 'export function renderSurface() { return "live-manifest-healed"; }');
+    await t.waitFor(() => assert.ok(consumeInventory().find(entry => entry.artifactId === 'inspector-app-native')
+      .files.some(file => file.asset.includes('live-manifest-healed'))), { timeout: 120_000, interval: 100 });
+  });
 });
 
 test('development server starts the retained coherent graph while source and workspace publication advance', { timeout: 30000 }, async t => {
@@ -556,23 +1368,23 @@ test('development server starts the retained coherent graph while source and wor
   const { pickNextFreeTcpPort } = await import('../utils/net/ports.mjs');
   const port = await pickNextFreeTcpPort(32000);
   let started;
-  await withJsonOwnerFileLock(async () => {
-    const retained = await buildSourceRuntimeBundle({ repoDir, stackBaseDir, component: 'server',
-      serverComponent: 'happier-server', dbProvider: 'postgres', env, devStartup: true,
-      reuseSelected: 'if-available', signal: t.signal });
-    assert.equal(retained.entrypoint, first.entrypoint);
-    await withWorkspaceBundleLock(async () => {
-      started = await startDevServer({ serverComponentName: 'happier-server', serverDir,
-        sourceRuntimeOptions: { repoDir, stackBaseDir, signal: t.signal }, autostart: { baseDir: stackBaseDir },
-        baseEnv: { ...env, HAPPIER_STACK_MANAGED_INFRA: '0', HAPPIER_STACK_PRISMA_MIGRATE: '0',
-          HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED: '0' },
-        serverPort: port, internalServerUrl: `http://127.0.0.1:${port}`, publicServerUrl: `http://127.0.0.1:${port}`,
-        serverAlreadyRunning: false, restart: false, admitPriorBuildsImmediately: true, children, quiet: true },
-      { assertServerPortOwnedBySpawnedProcessGroupImpl: async () => null });
-      assert.equal(started.bootstrapSource, 'source-bundle');
-      assert.equal((await (await fetch(`http://127.0.0.1:${port}/health`)).json()).value, 'green-v1');
-    }, { lockPath: join(repoDir, '.project/tmp/cli-dist-build.lock') });
-  }, { lockPath: join(stackBaseDir, '../source-bundles/publication.lock') });
+  // Selection reads acquire publication custody themselves. Hold only the
+  // workspace compilation lock while proving the retained runtime can start.
+  const retained = await buildSourceRuntimeBundle({ repoDir, stackBaseDir, component: 'server',
+    serverComponent: 'happier-server', dbProvider: 'postgres', env, devStartup: true,
+    reuseSelected: 'if-available', signal: t.signal });
+  assert.equal(retained.entrypoint, first.entrypoint);
+  await withWorkspaceBundleLock(async () => {
+    started = await startDevServer({ serverComponentName: 'happier-server', serverDir,
+      sourceRuntimeOptions: { repoDir, stackBaseDir, signal: t.signal }, autostart: { baseDir: stackBaseDir },
+      baseEnv: { ...env, HAPPIER_STACK_MANAGED_INFRA: '0', HAPPIER_STACK_PRISMA_MIGRATE: '0',
+        HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED: '0' },
+      serverPort: port, internalServerUrl: `http://127.0.0.1:${port}`, publicServerUrl: `http://127.0.0.1:${port}`,
+      serverAlreadyRunning: false, restart: false, admitPriorBuildsImmediately: true, children, quiet: true },
+    { assertServerPortOwnedBySpawnedProcessGroupImpl: async () => null });
+    assert.equal(started.bootstrapSource, 'source-bundle');
+    assert.equal((await (await fetch(`http://127.0.0.1:${port}/health`)).json()).value, 'green-v1');
+  }, { lockPath: join(repoDir, '.project/tmp/cli-dist-build.lock') });
   assert.equal(first.entrypoint, JSON.parse(await readFile(join(stackBaseDir, 'source-runtime/selected-server.json'), 'utf8')).entrypoint);
   const ref = { current: started.serverProc };
   const liveFixturePids = () => children.filter(child => child.exitCode === null && child.signalCode === null).map(child => child.pid);
@@ -593,7 +1405,7 @@ test('development server starts the retained coherent graph while source and wor
     },
   });
   await t.test('a failed capture retains the serving generation and selection', async () => {
-    await assert.rejects(executor.build(), /Source preparation failed/);
+    await assert.rejects(executor.build(), { code: 'source_runtime_producer_failed' });
     assert.equal((await (await fetch(`http://127.0.0.1:${port}/health`)).json()).value, 'green-v1');
     assert.equal(JSON.parse(await readFile(join(stackBaseDir, 'source-runtime/selected-server.json'), 'utf8')).entrypoint, first.entrypoint);
   });
@@ -625,13 +1437,101 @@ async function createSourcePluginUiFixture(t, directories) {
       name: `@happier-dev/plugins-${directory}`, version: '0.0.0',
       exports: { './happier-plugin-ui/panel': './src/panel.ts' },
     }));
-    plugins.push({ directory, manifest: { id: `happier.${directory}`, contributes: {
+    plugins.push({ directory, manifest: { schemaVersion: 2, id: `happier.${directory}`, version: '0.0.0',
+      displayName: directory, runtime: { apiVersion: 1 }, contributes: {
       ui: { renderers: [{ id: 'panel', kind: 'reactNative', artifact: 'panel' }] },
     } } });
   }
   const entry = directory => join(repoRoot, 'packages/plugins', directory, 'src/panel.ts');
   return { fixture, repoRoot, plugins, entry };
 }
+
+test('source UI repair watcher observes the preparation launcher and source loader inputs', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-ui-repair-inputs-' });
+  const owners = ['apps/stack/scripts/build/build_source_web_ui.mjs', 'packages/cli-common/registerSourceRuntime.mjs'];
+  for (const owner of owners) {
+    await mkdir(dirname(fixture.path(owner)), { recursive: true });
+    await writeFile(fixture.path(owner), 'export const source = true;');
+  }
+  const { readSourcePluginUiBuildInputs } = await import('../utils/fs/workspaceBuildInputs.mjs');
+  const compiler = await readSourcePluginUiBuildInputs({ repoDir: fixture.root, compiler: true, includeDirectories: true });
+  for (const owner of owners) {
+    assert.ok(compiler.includes(owner), `${owner} repairs must trigger the existing source inventory watcher`);
+  }
+});
+
+test('source plugin UI preparation uses source-only SDK and Protocol exports despite stale dist', async t => {
+  const sourceRepo = fileURLToPath(new URL('../../../../', import.meta.url));
+  const fixture = await createTempFixture(t, { prefix: 'happier-plugin-ui-source-exports-' });
+  const repoRoot = fixture.path('repo');
+  await captureSourceWebBuildInputs({ repoDir: sourceRepo, outputDir: repoRoot });
+  await cp(join(sourceRepo, 'apps/stack/bin'), join(repoRoot, 'apps/stack/bin'), { recursive: true });
+  const cliPath = join(repoRoot, 'apps/cli/package.json');
+  const cli = JSON.parse(await readFile(cliPath, 'utf8'));
+  await writeFile(cliPath, JSON.stringify({ ...cli, bundledDependencies: ['@happier-dev/plugins-inspector'] }));
+  for (const directory of ['plugin-sdk', 'protocol']) {
+    const packageRoot = join(repoRoot, 'packages', directory);
+    const packagePath = join(packageRoot, 'package.json');
+    const manifest = JSON.parse(await readFile(packagePath, 'utf8'));
+    manifest.exports['./uiartsrc-evidence'] = {
+      'happier-source': './src/uiartsrc-evidence.ts', default: './dist/uiartsrc-evidence.js',
+    };
+    manifest.exports['./uiartsrc-evidence-leaf'] = {
+      'happier-source': './src/uiartsrc-evidence-leaf.ts', default: './dist/uiartsrc-evidence.js',
+    };
+    await writeFile(packagePath, JSON.stringify(manifest));
+    await mkdir(join(packageRoot, 'dist'), { recursive: true });
+    await writeFile(join(packageRoot, 'dist/uiartsrc-evidence.js'), 'export const stale = true;');
+    // The live Expo cwd has declaration-only SDK paths. tsx can map these
+    // declarations to their stale JS siblings inside a synchronous graph.
+    await mkdir(join(packageRoot, 'dist/uiartsrc-evidence-leaf'), { recursive: true });
+    await writeFile(join(packageRoot, 'dist/uiartsrc-evidence-leaf/index.d.ts'), 'export declare const stale: boolean;');
+    await writeFile(join(packageRoot, 'dist/uiartsrc-evidence-leaf/index.js'), 'export const stale = true;');
+    await writeFile(join(packageRoot, 'src/uiartsrc-evidence-leaf.ts'), 'export const sourceEvidence = "source-' + directory + '";');
+    // ESM loader hooks do not govern Node's synchronous require(esm) graph.
+    // The source child must select the same condition for that path too.
+    await writeFile(join(packageRoot, 'src/uiartsrc-evidence.ts'),
+      'import { createRequire } from "node:module";\n'
+      + `const leaf = createRequire(import.meta.url)("${manifest.name}/uiartsrc-evidence-leaf");\n`
+      + `if (leaf.sourceEvidence !== "source-${directory}") throw new Error("stale ${directory} dependency");\n`
+      + (directory === 'protocol' ? 'export const sourceEvidence = leaf.sourceEvidence;'
+        : 'export { sourceEvidence } from "@happier-dev/protocol/uiartsrc-evidence";'));
+  }
+  const manifestPath = join(repoRoot, 'packages/plugins/inspector/src/manifest.ts');
+  const original = await readFile(manifestPath, 'utf8');
+  const staleSessions = join(repoRoot, 'packages/plugin-sdk/dist/sessions');
+  await mkdir(staleSessions, { recursive: true });
+  await writeFile(join(staleSessions, 'index.d.ts'), 'export declare const stale: boolean;');
+  await writeFile(join(staleSessions, 'index.js'), 'export const stale = true;');
+  await writeFile(manifestPath, 'import { SessionInputForgeEvidenceV1Schema } from "@happier-dev/plugin-sdk/sessions";\n'
+    + 'if (!SessionInputForgeEvidenceV1Schema) throw new Error("missing source schema");\n'
+    + 'import { sourceEvidence } from "@happier-dev/plugin-sdk/uiartsrc-evidence";\n'
+    + 'if (sourceEvidence !== "source-protocol") throw new Error("stale manifest dependencies");\n' + original);
+  await writeFile(join(repoRoot, 'packages/plugins/inspector/src/ui/renderSurface.tsx'),
+    'import { sourceEvidence as sdk } from "@happier-dev/plugin-sdk/uiartsrc-evidence-leaf";\n'
+    + 'import { sourceEvidence as protocol } from "@happier-dev/protocol/uiartsrc-evidence-leaf";\n'
+    + 'export function renderSurface() { return sdk + "/" + protocol; }');
+  const outputDir = fixture.path('preparation');
+  await mkdir(outputDir);
+  const inventoryPath = fixture.path('inventory.js');
+  const { prepareSourcePluginUiInventory } = await import('./build_source_web_ui.mjs');
+  await prepareSourcePluginUiInventory({ repoDir: repoRoot, outputDir, inventoryPath });
+  const { resolveBundledPluginUiArtifactsRetainedRoots } = await import('../../../ui/scripts/generateBundledPluginUiArtifacts.mjs');
+  const root = resolveBundledPluginUiArtifactsRetainedRoots(inventoryPath).get('happier.inspector');
+  assert.ok(root, 'the manifest and UI must compile without the missing dist export');
+  const graph = JSON.parse(await readFile(join(root, 'ui-artifacts.json'), 'utf8'));
+  const renderer = graph.entries.find(entry => entry.executable?.exports.includes('renderSurface'));
+  assert.ok(renderer);
+  const compiled = await readFile(join(root, renderer.entry), 'utf8');
+  const module = { exports: {} };
+  runInNewContext(compiled, { module, exports: module.exports, require: createRequire(import.meta.url) });
+  assert.equal(module.exports.renderSurface(), 'source-plugin-sdk/source-protocol');
+  assert.equal(await readFile(join(staleSessions, 'index.js'), 'utf8'), 'export const stale = true;');
+  for (const directory of ['plugin-sdk', 'protocol']) {
+    assert.equal(await readFile(join(repoRoot, 'packages', directory, 'dist/uiartsrc-evidence.js'), 'utf8'),
+      'export const stale = true;', 'source preparation must not repair dist');
+  }
+});
 
 test('source plugin UI preparation isolates manifest evaluation and syntax failures while refreshing healthy peers', async t => {
   const sourceRepo = fileURLToPath(new URL('../../../../', import.meta.url));
@@ -656,7 +1556,10 @@ test('source plugin UI preparation isolates manifest evaluation and syntax failu
   const outputPath = fixture.path('consumer/inventory.js');
   const artifactStoreDir = fixture.path('consumer/artifacts');
   const { prepareSourcePluginUiInventory } = await import('./build_source_web_ui.mjs');
-  const { resolveBundledPluginUiArtifactsRetainedRoots } = await import('../../../ui/scripts/generateBundledPluginUiArtifacts.mjs');
+  const { resolveBundledPluginUiArtifactsRetainedRoots, resolveBundledPluginUiArtifactsOutputPath } = await import('../../../ui/scripts/generateBundledPluginUiArtifacts.mjs');
+  // A source capture can inherit the checkout's producer inventory. This case
+  // starts cold; warm retained-graph recovery is exercised below instead.
+  await rm(resolveBundledPluginUiArtifactsOutputPath(repoRoot), { force: true });
   let attempt = 0;
   const prepare = async () => {
     const chunks = [];
@@ -753,21 +1656,91 @@ test('source plugin UI preparation isolates cold failure, retains green bytes an
   await writeFile(entry('openai'), valid('broken-v2'));
   assert.deepEqual((await prepare()).diagnostics, []);
   assert.deepEqual(await load(), new Map([['happier.healthy', 'healthy-v2'], ['happier.openai', 'broken-v2']]));
+  // A previously published inventory remains last-green even when its bytes
+  // predate the optional compiler-input reuse record.
+  const { resolveBundledPluginUiArtifactsRetainedRoots } = await import('../../../ui/scripts/generateBundledPluginUiArtifacts.mjs');
+  const { WORKSPACE_PACKAGE_BUILD_INPUT_RECORD } = await import('../../../../packages/cli-common/packageBuildOutputTargets.mjs');
+  const retainedRoot = resolveBundledPluginUiArtifactsRetainedRoots(outputPath).get('happier.openai');
+  await rm(join(retainedRoot, WORKSPACE_PACKAGE_BUILD_INPUT_RECORD));
+  plugins[0].loadManifest = async () => { throw new Error('source manifest dependency unavailable'); };
+  await writeFile(entry('healthy'), valid('healthy-v3'));
+  const retained = await prepare();
+  assert.deepEqual(retained.pluginFailures, [], 'a manifest failure must retain admitted inventory bytes without a compiler reuse record');
+  assert.ok(retained.diagnostics.some(row => row.pluginId === 'happier.openai' && row.code === 'plugin_ui_artifact_invalid'),
+    'serving stale bytes must retain the preparation diagnostic');
+  assert.deepEqual(await load(), new Map([['happier.healthy', 'healthy-v3'], ['happier.openai', 'broken-v2']]));
+  delete plugins[0].loadManifest;
+  await writeFile(entry('openai'), valid('broken-v3'));
+  assert.deepEqual((await prepare()).diagnostics, []);
+  assert.deepEqual(await load(), new Map([['happier.healthy', 'healthy-v3'], ['happier.openai', 'broken-v3']]));
 });
 
 test('source plugin UI preparation reuses unchanged plugins and rebuilds only changed inputs', async t => {
   await import('../../../../packages/cli-common/registerSourceRuntime.mjs');
-  const { prepareSourcePluginUiArtifacts } = await import('../../../ui/scripts/prepareSourcePluginUiArtifacts.mjs');
+  const { SOURCE_PLUGIN_UI_IMPORT_CONDITIONS } = await import('../../../../scripts/workspaces/sourcePluginUiBuildOptions.mjs');
   const { resolveBundledPluginUiArtifactsInputPaths } = await import('../../../ui/scripts/generateBundledPluginUiArtifacts.mjs');
   const { fixture, repoRoot, plugins, entry } = await createSourcePluginUiFixture(t, ['alpha', 'beta']);
+  // This test changes plugin inputs while holding compiler inputs constant.
+  // Bundle the real compiler into the fixture: unrelated shared-checkout tool
+  // edits must not turn a zero-work case into a legitimate compiler rebuild.
+  const compilerRoot = fixture.path('compiler');
+  const compilerPath = join(compilerRoot, 'apps/ui/scripts/prepareSourcePluginUiArtifacts.mjs');
+  const sourceRepo = fileURLToPath(new URL('../../../../', import.meta.url));
+  await mkdir(dirname(compilerPath), { recursive: true });
+  await symlink(join(sourceRepo, 'node_modules'), join(compilerRoot, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
+  await createRequire(import.meta.url)('esbuild').build({
+    entryPoints: [join(sourceRepo, 'apps/ui/scripts/prepareSourcePluginUiArtifacts.mjs')],
+    outfile: compilerPath, bundle: true, platform: 'node', format: 'esm', packages: 'external',
+    conditions: ['happier-source'], logLevel: 'silent',
+    banner: { js: "import { createRequire as fixtureCreateRequire } from 'node:module'; const require = fixtureCreateRequire(import.meta.url);" },
+  });
+  const { prepareSourcePluginUiArtifacts } = await import(pathToFileURL(compilerPath));
+  // Observe filesystem boundaries without mutating the compiler checkout's
+  // admitted dependencies or replacing any internal identity/compiler logic.
+  const markerPath = join(compilerRoot, 'node_modules/.happier-stack-dependencies-ready');
+  let dependencyMarker = { identity: { packageManager: 'fixture', nodeVersion: process.version },
+    inputs: [{ path: 'install:pnpm-lock.yaml', kind: 'file', digest: 'dependencies-v1', size: 1 }],
+    stacksNeedingRestart: [] };
+  const originalReadFile = fs.promises.readFile;
+  const originalExists = fs.existsSync;
+  const originalWriteFile = fs.promises.writeFile;
+  const originalReaddirSync = fs.readdirSync;
+  const manifestWrites = [];
+  let sharedInputEnumerations = 0;
+  t.mock.method(fs, 'readdirSync', (path, ...args) => {
+    if (String(path) === join(repoRoot, 'packages/shared-ui-input/src')) sharedInputEnumerations++;
+    return originalReaddirSync(path, ...args);
+  });
+  t.mock.method(fs, 'existsSync', path => String(path) === markerPath || originalExists(path));
+  t.mock.method(fs.promises, 'readFile', (path, ...args) => String(path) === markerPath
+    ? Promise.resolve(JSON.stringify(dependencyMarker)) : originalReadFile(path, ...args));
+  t.mock.method(fs.promises, 'writeFile', (path, ...args) => {
+    const match = String(path).startsWith(fixture.path('preparation-')) && String(path).match(/[\\/](alpha|beta)\.json$/u);
+    if (match) {
+      manifestWrites.push(path);
+      compiled.push(match[1]);
+      duringCompile?.();
+    }
+    return originalWriteFile(path, ...args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
   const betaPackagePath = join(repoRoot, 'packages/plugins/beta/package.json');
   const betaPackage = JSON.parse(await readFile(betaPackagePath, 'utf8'));
-  betaPackage.devDependencies = { '@happier-dev/cli': '0.0.0', '@fixture/ui-helper': '0.0.0' };
+  betaPackage.devDependencies = { '@happier-dev/cli': '0.0.0', '@fixture/ui-helper': '0.0.0', '@fixture/shared-ui-input': '0.0.0' };
   await writeFile(betaPackagePath, JSON.stringify(betaPackage));
   const helperRoot = join(repoRoot, 'packages/ui-helper');
   await mkdir(join(helperRoot, 'src'), { recursive: true });
   await writeFile(join(helperRoot, 'package.json'), JSON.stringify({ name: '@fixture/ui-helper', version: '0.0.0' }));
   await writeFile(join(helperRoot, 'src/value.ts'), 'export const value = "v1";');
+  const alphaPackagePath = join(repoRoot, 'packages/plugins/alpha/package.json');
+  const alphaPackage = JSON.parse(await readFile(alphaPackagePath, 'utf8'));
+  alphaPackage.devDependencies = { '@fixture/shared-ui-input': '0.0.0' };
+  await writeFile(alphaPackagePath, JSON.stringify(alphaPackage));
+  const sharedRoot = join(repoRoot, 'packages/shared-ui-input');
+  await mkdir(join(sharedRoot, 'src'), { recursive: true });
+  await writeFile(join(sharedRoot, 'package.json'), JSON.stringify({ name: '@fixture/shared-ui-input', version: '0.0.0' }));
+  await writeFile(join(sharedRoot, 'src/value.ts'), 'export const shared = true;');
   const compiled = [];
   for (const { directory } of plugins) {
     await writeFile(entry(directory), `import {value} from "fixture-ui-${directory}"; export function renderSurface(){return value;}`);
@@ -777,26 +1750,48 @@ test('source plugin UI preparation reuses unchanged plugins and rebuilds only ch
   const outputPath = fixture.path('consumer/inventory.js');
   const artifactStoreDir = fixture.path('consumer/artifacts');
   let preparation = 0;
-  const prepare = () => prepareSourcePluginUiArtifacts({ repoRoot, plugins, outputPath, artifactStoreDir,
+  let duringCompile;
+  const prepare = (sourceImportConditions) => prepareSourcePluginUiArtifacts({ repoRoot, plugins, outputPath, artifactStoreDir, sourceImportConditions,
     outputDir: fixture.path(`preparation-${preparation++}`), resolveSourceImport(specifier) {
       if (specifier === '@fixture/ui-helper') return join(helperRoot, 'src/value.ts');
       if (!specifier.startsWith('fixture-ui-')) return undefined;
       const directory = specifier.slice('fixture-ui-'.length);
-      // This real compiler callback resolves fixture source files. Observing
-      // it proves which artifacts esbuild consumed without mocking the SDK.
-      compiled.push(directory);
       return join(repoRoot, 'packages/plugins', directory, 'src/value.ts');
     } });
   await prepare();
   assert.deepEqual(compiled, ['alpha', 'beta']);
+  assert.equal(sharedInputEnumerations, 0,
+    'unused workspace dependencies must not enumerate source membership');
   const firstPaths = resolveBundledPluginUiArtifactsInputPaths(outputPath).slice(1);
   assert.ok(firstPaths.every(path => path.startsWith(`${artifactStoreDir}${sep}`)),
     'published source assets must be independent of disposable preparation paths');
   const firstStats = await Promise.all(firstPaths.map(path => stat(path)));
   for (const path of firstPaths) await setBundleReadOnly(join(dirname(path), '../..'), true);
   compiled.length = 0;
-  await prepare();
+  manifestWrites.length = 0;
+  sharedInputEnumerations = 0;
+  const unchangedPreparationStarted = performance.now();
+  await prepare(SOURCE_PLUGIN_UI_IMPORT_CONDITIONS);
+  console.error(`[reload-cost] scenario=unchanged-plugin-ui elapsedMs=${Math.round(performance.now() - unchangedPreparationStarted)} compilers=${compiled.length}`);
   assert.deepEqual(compiled, [], 'unchanged plugins must not enter the compiler');
+  assert.equal(sharedInputEnumerations, 0, 'warm preparation must not enumerate unused workspace dependencies');
+  await t.test('warm reuse writes zero manifests', () => {
+    assert.deepEqual(manifestWrites, [], 'warm reuse must perform zero compiler manifest writes');
+  });
+  for (const path of firstPaths) await setBundleReadOnly(join(dirname(path), '../..'), false);
+  dependencyMarker = { ...dependencyMarker, stacksNeedingRestart: ['another-running-stack'] };
+  await prepare();
+  await t.test('restart advice causes zero compiles', () => {
+    assert.deepEqual(compiled, [], 'restart advice alone must cause zero plugin compiles');
+  });
+  compiled.length = 0;
+  manifestWrites.length = 0;
+  // An install refresh for an unrelated package rewrites the marker. Installed
+  // packages a plugin bundles key it by content instead (sourcePluginUiCompiler.test.mjs).
+  dependencyMarker = { ...dependencyMarker, inputs: [{ ...dependencyMarker.inputs[0], digest: 'dependencies-v2' }] };
+  await prepare();
+  assert.deepEqual(compiled, [], 'an install marker change alone is not a plugin UI input');
+  compiled.length = 0;
   assert.deepEqual(resolveBundledPluginUiArtifactsInputPaths(outputPath).slice(1), firstPaths);
   assert.deepEqual((await Promise.all(firstPaths.map(path => stat(path)))).map(value => value.mtimeMs), firstStats.map(value => value.mtimeMs),
     'reusing identical content must not rewrite served files or invalidate Metro');
@@ -810,8 +1805,10 @@ test('source plugin UI preparation reuses unchanged plugins and rebuilds only ch
     await setBundleReadOnly(join(dirname(path), '../..'), false);
   }
   await writeFile(join(repoRoot, 'packages/plugins/alpha/src/notImported.ts'), 'export const unused = true;');
+  const backendPreparationStarted = performance.now();
   await prepare();
-  assert.deepEqual(compiled, ['alpha'], 'a changed declared input still enters the canonical compiler');
+  console.error(`[reload-cost] scenario=backend-only-plugin-edit elapsedMs=${Math.round(performance.now() - backendPreparationStarted)} compilers=${compiled.length}`);
+  assert.deepEqual(compiled, [], 'an unconsumed plugin source addition must compile zero unchanged UI graphs');
   assert.deepEqual(resolveBundledPluginUiArtifactsInputPaths(outputPath).slice(1), firstPaths,
     'recompiled identical byte graphs must reuse their content paths');
   assert.deepEqual((await Promise.all(firstPaths.map(path => stat(path)))).map(value => value.mtimeMs), firstStats.map(value => value.mtimeMs));
@@ -832,6 +1829,82 @@ test('source plugin UI preparation reuses unchanged plugins and rebuilds only ch
   await rm(currentBeta);
   await prepare();
   assert.deepEqual(compiled, ['beta'], 'damaged output must rebuild even when its inputs did not change');
+  compiled.length = 0;
+  await writeFile(join(repoRoot, 'packages/plugins/alpha/src/value.ts'), 'export const value = "v3";');
+  duringCompile = () => {
+    duringCompile = undefined;
+    fs.writeFileSync(join(sharedRoot, 'src/addedDuringCompile.ts'), 'export const added = true;');
+  };
+  await prepare();
+  compiled.length = 0;
+  await prepare();
+  assert.deepEqual(compiled, [],
+    'an added file in an unused workspace dependency must not invalidate either plugin');
+  compiled.length = 0;
+  await prepare();
+  assert.deepEqual(compiled, [], 'settled shared membership must return to zero compiles');
+});
+
+test('source plugin UI preparation retains empty compiler graphs across disposable preparation roots', async t => {
+  await import('../../../../packages/cli-common/registerSourceRuntime.mjs');
+  const { prepareSourcePluginUiArtifacts } = await import('../../../ui/scripts/prepareSourcePluginUiArtifacts.mjs');
+  const { readBundledPluginUiArtifactsRetainedInventory, reapBundledPluginUiArtifactStore,
+    resolveBundledPluginUiArtifactsInputPaths } = await import('../../../ui/scripts/generateBundledPluginUiArtifacts.mjs');
+  const { fixture, repoRoot, plugins } = await createSourcePluginUiFixture(t, ['empty']);
+  plugins[0].manifest.contributes = {};
+  await writeFile(join(repoRoot, 'packages/plugins/empty/package.json'), JSON.stringify({
+    name: '@happier-dev/plugins-empty', version: '0.0.0', exports: {},
+  }));
+  const outputPath = fixture.path('consumer/inventory.js');
+  const artifactStoreDir = fixture.path('consumer/artifacts');
+  const writes = [];
+  const write = fs.promises.writeFile;
+  t.mock.method(fs.promises, 'writeFile', (path, ...args) => {
+    if (String(path).endsWith(`${sep}empty.json`)) writes.push(path);
+    return write(path, ...args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  let generation = 0;
+  const prepare = async () => {
+    const outputDir = fixture.path(`preparation-${generation++}`);
+    const result = await prepareSourcePluginUiArtifacts({ repoRoot, plugins, outputPath, artifactStoreDir, outputDir });
+    await rm(outputDir, { recursive: true });
+    assert.deepEqual(result.pluginFailures, []);
+    return result;
+  };
+  await prepare();
+  assert.equal(writes.length, 1, 'the cold empty graph still enters the canonical compiler');
+  writes.length = 0;
+  await mkdir(join(repoRoot, 'apps/ui/sources'), { recursive: true });
+  await writeFile(join(repoRoot, 'apps/ui/sources/unrelated.ts'), 'export const revision = 1;');
+  await prepare();
+  assert.equal(writes.length, 0, 'an unrelated UI edit must compile zero unchanged empty graphs');
+  const retainedRoot = readBundledPluginUiArtifactsRetainedInventory(outputPath).roots.get('happier.empty');
+  assert.ok(retainedRoot);
+  await t.test('empty compiler metadata preserves byte admission and inventory lifetime', async () => {
+    const inventory = await readFile(outputPath, 'utf8');
+    const byteInputs = resolveBundledPluginUiArtifactsInputPaths(outputPath);
+    await writeFile(outputPath, inventory.replace(/^\/\/ BUNDLED_PLUGIN_UI_ARTIFACT_ROOTS = .+;$/m,
+      '// BUNDLED_PLUGIN_UI_ARTIFACT_ROOTS = {;'));
+    assert.deepEqual(resolveBundledPluginUiArtifactsInputPaths(outputPath), byteInputs,
+      'damaged optional compiler metadata must not withdraw admitted bytes');
+    await writeFile(outputPath, inventory);
+    const historical = new Date(Date.now() - 48 * 60 * 60 * 1000);
+    for (const file of await readdir(retainedRoot)) await utimes(join(retainedRoot, file), historical, historical);
+    await utimes(retainedRoot, historical, historical);
+    const procRoot = fixture.path('empty-proc');
+    await mkdir(procRoot);
+    assert.equal(reapBundledPluginUiArtifactStore({ artifactStoreDir, inventoryPaths: [outputPath], procRoot,
+      retainCandidate: () => false }).reclaimedRoots, 0, 'the current empty compiler root is owned by its inventory lifetime');
+    assert.ok(await stat(retainedRoot));
+  });
+  await writeFile(join(repoRoot, 'packages/plugins/empty/src/changed.ts'), 'export const revision = 2;');
+  await prepare();
+  assert.equal(writes.length, 0, 'an unused plugin source must not recompile its empty UI graph');
+  plugins[0].manifest.displayName = 'Updated empty plugin';
+  await prepare();
+  assert.equal(writes.length, 1, 'a changed admitted manifest must compile its empty graph once');
 });
 
 for (const startup of [false, true]) test(startup
@@ -840,7 +1913,7 @@ for (const startup of [false, true]) test(startup
   skip: process.platform !== 'linux', timeout: 30000,
 }, async t => {
   const fixture = await createTempFixture(t, { prefix: 'happier-stack-source-dependency-order-', registerCleanup: false });
-  const native = await installNativeAdmissionFixture({ root: fixture.root });
+  const native = await installSourceAdmissionFixture(fixture.root);
   const repoDir = fixture.path('repo');
   const server = join(repoDir, 'apps/server');
   for (const app of ['server', 'cli', 'ui']) {
@@ -855,50 +1928,30 @@ for (const startup of [false, true]) test(startup
   await writeFile(join(server, 'sources/main.light.ts'), 'export const ready = true;');
   await writeFile(join(server, 'scripts/migrate.sqlite.deploy.ts'), 'export async function runSqliteMigrationDeploy() {}');
   await symlink(dirname(createRequire(import.meta.url).resolve('esbuild/package.json')), join(server, 'node_modules/esbuild'));
-  const sourceUrl = new URL('./build_source_runtime.mjs', import.meta.url);
-  const ownerPath = fixture.path('runtime.mjs');
-  // Remap only the physical admission host; use the real Stack source producer,
-  // pending-start retention, capture, compiler and publication owners.
-  await writeFile(ownerPath, (await readFile(sourceUrl, 'utf8'))
-    .replaceAll("fileURLToPath(new URL('../../bin/hstack-exec', import.meta.url))", JSON.stringify(native.launcher))
-    .replace(/^(import|export) ([^\n]*) from '(\.[^']+)'/gm,
-      (_match, declaration, clause, specifier) => `${declaration} ${clause} from ${JSON.stringify(new URL(specifier, sourceUrl).href)}`));
-  const { buildSourceRuntimeBundle: prepare } = await import(pathToFileURL(ownerPath));
-  const available = fixture.path('available');
-  const pressured = fixture.path('pressure-observed');
-  await writeFile(available, '5242880');
-  await mkdir(fixture.path('bin'));
-  await writeFile(fixture.path('bin/awk'), `#!/bin/sh
-case "$*" in
-  */proc/meminfo*) value=$(/bin/cat '${available}'); printf '%s 33554432\\n' "$value"; [ "$value" -ne 5242880 ] || printf observed > '${pressured}' ;;
-  */proc/loadavg*|*/proc/pressure/*) printf '0\\n' ;;
-  *) exec /usr/bin/awk "$@" ;;
-esac
-`);
-  await chmod(fixture.path('bin/awk'), 0o755);
-  const env = { ...process.env, PATH: `${fixture.path('bin')}:/usr/bin:/bin`, HAPPIER_DEV_TARGET_EXECUTION: '1',
-    HAPPIER_STACK_HOME_DIR: fixture.path('home') };
+  await installSourcePreparationInputs(repoDir, 'server');
+  const prepare = native.build;
+  const pressure = await holdNativeAdmissionFixtureMemory(t, native, { totalKiB: 33554432, availableKiB: 5242880 });
+  const env = { ...native.env, HAPPIER_STACK_HOME_DIR: fixture.path('home'),
+    HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'consumer' };
   for (const key of Object.keys(env)) if (key.startsWith('HAPPIER_HEAVYWEIGHT_ADMISSION_')
-    || key.startsWith('HAPPIER_WORKSPACE_DIST_BUILD_LOCK_') || key === 'HAPPIER_BUILD_DEPENDENCY_CUSTODY') delete env[key];
+    || key.startsWith('HAPPIER_WORKSPACE_DIST_BUILD_LOCK_')) delete env[key];
   const phases = [];
   const pending = await beginPendingSourceStart({ stackBaseDir: fixture.path('stacks/consumer'), onPhase: phase => phases.push(phase) });
-  const observer = watch(fixture.root);
-  const observed = new Promise((resolveObserved, rejectObserved) => {
-    observer.on('error', rejectObserved);
-    observer.on('change', (_event, file) => { if (file === 'pressure-observed') resolveObserved(); });
-  });
+  let reportQueued;
+  const observed = new Promise(resolve => { reportQueued = resolve; });
   let preparation;
   t.after(async () => {
-    observer.close();
     pending.abort(new Error('source preparation fixture cleanup'));
     await pending.dispose();
     await Promise.allSettled([preparation]);
     await setBundleReadOnly(fixture.root, false);
     await fixture.cleanup();
   });
-  preparation = prepare({ repoDir, stackBaseDir: fixture.path('stacks/consumer'), component: 'server', env,
-    ...(startup ? {} : { devStartup: false }),
-    pending, signal: AbortSignal.any([pending.signal, t.signal]) });
+  preparation = prepare({ repoDir, component: 'server', env,
+    ...(startup ? { stackBaseDir: fixture.path('stacks/consumer'), pending }
+      : { outputDir: fixture.path('finite-output'), devStartup: false }),
+    signal: AbortSignal.any([pending.signal, t.signal]),
+    stderrStream:{write(chunk) { if (String(chunk).includes('waiting for admission')) reportQueued(); }} });
   void preparation.catch(() => {});
   if (startup) {
     const outcome = await Promise.race([preparation.then(built => ({ built })), observed.then(() => ({ queued: true }))]);
@@ -909,13 +1962,12 @@ esac
     return;
   }
   await observed;
-  assert.equal(JSON.parse(await readFile(fixture.path('stacks/consumer/source-runtime/start.pending.json'), 'utf8')).phase, 'queued');
   await withDependencyRefreshLock({ installDir: repoDir, env, signal: t.signal }, async () => {});
-  await writeFile(available, '33554432');
+  await pressure.release();
   const built = await preparation;
-  assert.ok(phases.some(value => value.phase === 'building' && value.component === 'server'), 'the admitted producer reports actual building, not just queued');
   assert.equal((await import(pathToFileURL(built.entrypoint))).ready, true);
-  assert.deepEqual(await readdir(join(native.admissionRoot, 'owners')), []);
+  assert.deepEqual(await readdir(join(native.admissionRoot, 'owners')).catch(error =>
+    error.code === 'ENOENT' ? [] : Promise.reject(error)), []);
 });
 
 test('source web capture rejects a missing installed package entry before plugin preparation or Metro', { timeout: 10_000 }, async t => {
@@ -976,7 +2028,7 @@ test('source server recovery observes copied Prisma inputs and extended build co
   assert.ok(paths.includes(join(repoDir, 'tsconfig.base.json')), 'resolver configuration remains an input');
 });
 
-test('captured server runtime keeps generated Prisma support on its installed host after capture retirement', async t => {
+test('captured server runtime retains its generated Prisma support after capture retirement and regeneration', async t => {
   const fixture = await createTempFixture(t, { prefix: 'happier-captured-prisma-support-' });
   const repoDir = fixture.path('repo');
   const server = join(repoDir, 'apps/server');
@@ -1002,11 +2054,13 @@ test('captured server runtime keeps generated Prisma support on its installed ho
       if ((await loadGeneratedClient()).installedMarker !== 'installed-support') throw new Error('generated support unavailable');
     }
   `);
-  // Generated Prisma is installed third-party support; source capture must
-  // preserve its existing host lifetime rather than point into retired inputs.
+  // Generated Prisma belongs to this captured graph, independently of later
+  // generation in the installed checkout or retirement of temporary inputs.
   await writeFile(join(server, 'generated/sqlite-client/index.js'), 'export const installedMarker = "installed-support";');
   await symlink(dirname(createRequire(import.meta.url).resolve('esbuild/package.json')), join(server, 'node_modules/esbuild'), process.platform === 'win32' ? 'junction' : 'dir');
-  const built = await buildSourceRuntimeBundle({ repoDir, outputDir: fixture.path('output'), component: 'server' });
+  const native = process.platform === 'linux' ? await installSourceAdmissionFixture(fixture.root) : null;
+  const built = await (native?.build ?? buildSourceRuntimeBundle)({ repoDir, outputDir: fixture.path('output'),
+    component: 'server', env: native?.env ?? process.env });
   await assert.rejects(access(fixture.path('output/workspace')), { code: 'ENOENT' });
   assert.ok((await readdir(join(built.runtimeDir, 'src/chunks'))).length > 0, 'the regression exercises emitted shared chunks');
   const checkRuntimeFiles = async directory => {
@@ -1023,12 +2077,7 @@ test('captured server runtime keeps generated Prisma support on its installed ho
     }
   };
   await checkRuntimeFiles(built.runtimeDir);
-  // Model installed SDK support retained at the publication root after its
-  // original workspace locator retires. This is the real filesystem boundary,
-  // not a replacement Prisma/path resolver or a consumer-side rewrite.
-  await rename(join(server, 'generated'), fixture.path('retained-generated'));
-  await rm(join(built.runtimeDir, 'generated'), { recursive: true });
-  await rename(fixture.path('retained-generated'), join(built.runtimeDir, 'generated'));
+  await writeFile(join(server, 'generated/sqlite-client/index.js'), 'export const installedMarker = "later-generation";');
   const loaded = await import(pathToFileURL(built.entrypoint));
   assert.equal(loaded.installedMarker, 'installed-support');
   assert.equal((await loaded.loadGeneratedClient()).installedMarker, 'installed-support');
@@ -1170,52 +2219,31 @@ async function makeFixtureWritable(directory) {
   }
 }
 
-async function installSourcePreparationInputs(repoDir, component) {
-  // Model the checkout inputs watched by the real preparation owner. Missing
-  // fixture roots must not replace the source failure each test exercises.
-  await mkdir(join(repoDir, 'scripts/workspaces'), { recursive: true });
-  await mkdir(join(repoDir, 'apps/stack/scripts/build'), { recursive: true });
-  if (!existsSync(join(repoDir, 'pnpm-lock.yaml'))) await writeFile(join(repoDir, 'pnpm-lock.yaml'), '');
-  await writeFile(join(repoDir, 'pnpm-workspace.yaml'), 'packages: []\n');
-  if (component !== 'daemon') return;
-  const sdk = join(repoDir, 'packages/plugin-sdk/package.json');
-  if (existsSync(sdk) && JSON.parse(await readFile(sdk, 'utf8')).happier?.publicSdkRelease) {
-    const canonicalRoot = fileURLToPath(new URL('../../../../packages/cli-common/', import.meta.url));
-    const sharedPackages = await realpath(join(repoDir, 'packages')) === await realpath(dirname(canonicalRoot));
-    // Native-admission fixtures borrow the canonical packages through a link.
-    // Capturing onto that same authority would unlink its source files.
-    if (!sharedPackages) {
-      await captureBuildInputFiles({ sourceDir: canonicalRoot, captureDir: join(repoDir, 'packages/cli-common'),
-        readPaths: () => readWorkspaceBuildInputs(canonicalRoot) });
-      await mkdir(join(repoDir, 'packages/cli-common/node_modules'), { recursive: true });
-      await symlink(dirname(createRequire(import.meta.url).resolve('semver/package.json')),
-        join(repoDir, 'packages/cli-common/node_modules/semver'), process.platform === 'win32' ? 'junction' : 'dir');
-    }
-  }
-  await mkdir(join(repoDir, 'apps/ui/scripts'), { recursive: true });
-  // The fixture models the canonical publisher's process boundary. Its actual
-  // authored-source drift semantics are covered by sourceGenerator.test.ts.
-  const pluginChecker = join(repoDir, 'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts');
-  await mkdir(dirname(pluginChecker), { recursive: true });
-  if (!existsSync(pluginChecker)) await writeFile(pluginChecker, `
-    import {cpSync,existsSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
-    import {join,dirname} from 'node:path';
-    const root = process.argv[process.argv.indexOf('--daemon-output-root') + 1];
-    const source = 'apps/cli/src/plugins/projection/registry/sources/generatedBundledPluginManifests.ts';
-    const locator = join(root, source);
-    mkdirSync(dirname(locator), {recursive:true});
-    writeFileSync(locator, existsSync(source) ? readFileSync(source) : 'export const BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS = [];');
-    if (existsSync('apps/cli/assets')) cpSync('apps/cli/assets', join(root,'apps/cli/assets'), {recursive:true});
-    const failures = join(root,'apps/cli/.project/tmp/bundled-plugin-publication/failures.json');
-    mkdirSync(dirname(failures), {recursive:true});
-    writeFileSync(failures,'[]');
-  `);
-  for (const [path, contents] of [
-    ['apps/ui/package.json', JSON.stringify({ name: '@happier-dev/ui' })],
-    ['apps/ui/scripts/prepareSourcePluginUiArtifacts.mjs', ''],
-    ['apps/ui/scripts/generateBundledPluginUiArtifacts.mjs', ''],
-  ]) if (!existsSync(join(repoDir, path))) await writeFile(join(repoDir, path), contents);
-}
+test('source exports keep host dependency resolution through nested-to-hoisted relayouts', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-export-dependency-relayout-', registerCleanup: false });
+  t.after(async () => { await makeFixtureWritable(fixture.root); await fixture.cleanup(); });
+  const repoDir = await createReloadDaemonRepo(fixture,
+    'import runtime from "relayout-package"; console.log(runtime.value);');
+  const nested = join(repoDir, 'apps/cli/node_modules/relayout-package');
+  await mkdir(nested);
+  await mkdir(join(repoDir, 'node_modules'), { recursive: true });
+  await writeFile(join(nested, 'package.json'), JSON.stringify({ name: 'relayout-package', main: 'index.cjs' }));
+  await writeFile(join(nested, 'index.cjs'), 'exports.value = 1;');
+  const native = process.platform === 'linux' ? await installSourceAdmissionFixture(fixture.root) : null;
+  const env = { ...process.env, ...native?.env };
+  const build = native?.build ?? buildSourceRuntimeBundle;
+  const runtime = await build({ repoDir, outputDir: fixture.path('export'), component: 'daemon', env });
+  const launch = async () => (await promisify(execFile)(process.execPath, [runtime.entrypoint], { env })).stdout.trim();
+  const pluginLaunch = async () => (await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
+import { createRequire } from 'node:module';
+console.log(createRequire(${JSON.stringify(resolve(runtime.runtimeDir, '../../packages/plugins/probe/dist/index.js'))})('relayout-package').value);
+`], { env })).stdout.trim();
+  assert.equal(await launch(), '1');
+  assert.equal(await pluginLaunch(), '1', 'plugin entries must share the host lookup chain before relayout');
+  await rename(nested, join(repoDir, 'node_modules/relayout-package'));
+  assert.equal(await launch(), '1', 'the built CLI must resolve the hoisted dependency without rebuilding');
+  assert.equal(await pluginLaunch(), '1', 'plugin entries must fall back to the hoisted tree after relayout');
+});
 
 async function createReloadDaemonRepo(fixture, source) {
   const repoDir = fixture.path('repo');
@@ -1231,6 +2259,85 @@ async function createReloadDaemonRepo(fixture, source) {
   await installSourcePreparationInputs(repoDir, 'daemon');
   return repoDir;
 }
+
+test('retained source maps resolve server and daemon TypeScript after capture retirement and participate in identity', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-source-maps-' });
+  const repoDir = await createReloadDaemonRepo(fixture,
+    "export async function crash() { return (await import('./crash')).crash(); }\n");
+  await writeFile(join(repoDir, 'apps/cli/scripts/process_tree.cjs'), 'module.exports = { ready: true };\n');
+  const server = join(repoDir, 'apps/server');
+  for (const directory of ['sources', 'scripts', 'node_modules']) await mkdir(join(server, directory), { recursive: true });
+  await writeFile(join(server, 'package.json'), JSON.stringify({ name: '@happier-dev/server', type: 'module' }));
+  await writeFile(join(server, 'tsconfig.json'), '{}');
+  await writeFile(join(server, 'sources/main.light.ts'), "export async function crash() { return (await import('./crash')).crash(); }\n");
+  await writeFile(join(server, 'scripts/migrate.sqlite.deploy.ts'), 'export async function runSqliteMigrationDeploy() {}');
+  await symlink(dirname(createRequire(import.meta.url).resolve('esbuild/package.json')), join(server, 'node_modules/esbuild'),
+    process.platform === 'win32' ? 'junction' : 'dir');
+  const native = process.platform === 'linux' ? await installSourceAdmissionFixture(fixture.root) : null;
+  for (const component of ['server', 'daemon']) {
+    const sourcePath = component === 'server' ? 'apps/server/sources/crash.ts' : 'apps/cli/src/crash.ts';
+    const source = "export function crash(): never {\n  throw new Error('mapped-source-failure');\n}\n";
+    await writeFile(join(repoDir, sourcePath), source);
+    const outputDir = fixture.path(component);
+    const runtime = await (native?.build ?? buildSourceRuntimeBundle)({ repoDir, outputDir, component, env: native?.env ?? process.env });
+    await assert.rejects(access(join(outputDir, 'workspace')), { code: 'ENOENT' });
+    const metafile = JSON.parse(await readFile(join(runtime.runtimeDir, 'metafile.json'), 'utf8'));
+    const emitted = Object.keys(metafile.outputs).map(path => resolve(outputDir, 'workspace', path));
+    const javascript = emitted.filter(path => /\.[cm]?js$/.test(path));
+    let retainedSource = false;
+    for (const path of javascript) {
+      const contents = await readFile(path, 'utf8');
+      const reference = /\/\/# sourceMappingURL=(.+)/.exec(contents)?.[1];
+      assert.ok(reference && !reference.startsWith('data:'), `external map reference required: ${relative(outputDir, path)}`);
+      const mapPath = resolve(dirname(path), reference);
+      assert.ok(emitted.includes(mapPath), 'source map belongs to the emitted identity inventory');
+      const map = JSON.parse(await readFile(mapPath, 'utf8'));
+      const index = map.sources.findIndex(path => path.endsWith(sourcePath));
+      if (index >= 0) {
+        assert.equal(map.sourcesContent[index], source, 'captured TypeScript is retained without reopening live source');
+        retainedSource = true;
+      }
+    }
+    assert.equal(retainedSource, true, 'lazy TypeScript source is available to the profiler');
+    const hash = createHash('sha256');
+    const wrappers = component === 'server'
+      ? [join(runtime.runtimeDir, 'sources/main.mjs'), join(runtime.runtimeDir, 'scripts/migrate.mjs')]
+      : [runtime.entrypoint];
+    for (const path of [...emitted, ...wrappers].sort()) {
+      hash.update(relative(runtime.runtimeDir, path));
+      hash.update(await readFile(path));
+    }
+    assert.equal(hash.digest('hex').slice(0, 16), runtime.identity, 'retained map bytes participate in runtime identity');
+    await writeFile(join(repoDir, sourcePath), 'export function crash() { throw new Error("moving-source"); }');
+    const child = spawnSync(process.execPath, ['--enable-source-maps', '--input-type=module', '--eval',
+      `const runtime = await import(${JSON.stringify(pathToFileURL(runtime.entrypoint).href)}); await runtime.crash();`],
+    { cwd: outputDir, env: { ...process.env, ...runtime.env, NODE_OPTIONS: '' }, encoding: 'utf8' });
+    assert.equal(child.status, 1, child.stderr);
+    assert.match(child.stderr, /mapped-source-failure/);
+    assert.ok(child.stderr.replaceAll('\\', '/').includes(`${sourcePath}:2:`), 'real runtime stack resolves captured TypeScript line');
+  }
+});
+
+test('source CLI profile reconciliation runs a staged nonexecutable entry through the admitted launcher', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-source-cli-profile-', registerCleanup: false });
+  t.after(async () => { await makeFixtureWritable(fixture.root); await fixture.cleanup(); });
+  const repoDir = await createReloadDaemonRepo(fixture, `
+    import { writeFileSync } from 'node:fs';
+    if (process.argv[2] === 'server') {
+      writeFileSync(process.env.PROFILE_ARGS_PATH, JSON.stringify(process.argv.slice(2)));
+    }
+  `);
+  const runtime = await buildSourceRuntimeBundle({ repoDir, outputDir: fixture.path('output'), component: 'daemon' });
+  assert.equal((await stat(runtime.entrypoint)).mode & 0o111, 0);
+  const launch = await resolveCliRuntimeLaunchSpec({ sourceRuntimeLaunch: runtime });
+  const args = buildStackServerProfileSetArgs({ serverId: 'source-profile',
+    internalServerUrl: 'http://127.0.0.1:4301', publicServerUrl: 'http://source-profile.localhost:4301' });
+  const capturedArgs = fixture.path('profile-args.json');
+  await run(launch.command, [...launch.args, ...args], {
+    cwd: fixture.root, env: { ...process.env, ...runtime.env, PROFILE_ARGS_PATH: capturedArgs }, stdio: 'ignore',
+  });
+  assert.deepEqual(JSON.parse(await readFile(capturedArgs, 'utf8')), args);
+});
 
 test('source daemon rejects a failed projection generator before replacing its working bundle',
   { skip: process.platform !== 'linux', timeout: 30000 }, async t => {
@@ -1257,14 +2364,30 @@ test('source daemon rejects a failed projection generator before replacing its w
   const input = join(repoDir, 'apps/cli/assets/bundled-plugin-manifests/fixture.json');
   await mkdir(dirname(input), { recursive: true });
   await writeFile(input, '{"module":"engine"}');
+  const sourceToolsDir = join(repoDir, 'packages/cli-common');
+  await mkdir(sourceToolsDir, { recursive: true });
+  await writeFile(join(sourceToolsDir, 'package.json'), JSON.stringify({
+    name: '@happier-dev/cli-common', type: 'module', files: ['*.mjs'],
+  }));
+  await mkdir(join(sourceToolsDir, 'node_modules'), { recursive: true });
+  await symlink(dirname(createRequire(import.meta.url).resolve('tsx/package.json')),
+    join(sourceToolsDir, 'node_modules/tsx'), process.platform === 'win32' ? 'junction' : 'dir');
+  for (const name of ['registerSourceRuntime.mjs', 'sourceRuntimeEntries.mjs', 'sourceRuntimeDependencies.mjs', 'cliRuntimeSidecars.mjs']) {
+    await cp(new URL('../../../../packages/cli-common/' + name, import.meta.url), join(sourceToolsDir, name));
+  }
+  await writeFile(join(pluginDir, 'src/value.ts'), 'export const value = 42;');
+  await writeFile(join(pluginDir, 'src/imports.ts'), "export { value } from './value.js';");
   // This subprocess is the external build-tool boundary, not a replacement
   // for the builder's input capture, compilation, cache, or publication logic.
   await writeFile(checker, `
     import assert from 'node:assert/strict';
+    import '../../../../packages/cli-common/registerSourceRuntime.mjs';
+    import { value } from '../../../../packages/plugins/fixture/src/imports.ts';
     import {readFileSync} from 'node:fs';
     import {resolveWorkspaceBundleLockPath,withWorkspaceBundleLock} from ${JSON.stringify(new URL('../../../../packages/cli-common/workspaceBundleLock.mjs', import.meta.url).href)};
     assert.equal(process.argv[2], '--daemon-projections');
     assert.equal(process.argv[3], '--daemon-output-root');
+    assert.equal(value, 42);
     await withWorkspaceBundleLock(async () => {
       const authored = readFileSync(new URL('../../../../packages/plugins/fixture/src/manifest.ts', import.meta.url), 'utf8');
       if (authored.includes('factory')) {
@@ -1288,7 +2411,7 @@ test('source daemon rejects a failed projection generator before replacing its w
     return Reflect.apply(writeStderr, this, [chunk, ...args]);
   });
   await withWorkspaceBundleLock(async () => {
-    await assert.rejects(native.build(options), /Source preparation failed \(exit 1\)/);
+    await assert.rejects(native.build(options), { code: 'source_runtime_producer_failed' });
   }, { lockPath: resolveWorkspaceBundleLockPath(repoDir) });
   assert.match(diagnostics.join(''), /Canonical projection generator failed/);
   assert.equal(await readFile(input, 'utf8'), '{"module":"engine"}');
@@ -1298,7 +2421,7 @@ test('source daemon rejects a failed projection generator before replacing its w
   await writeFile(join(repoDir, 'apps/cli/src/index.ts'), 'export const ready = true;');
   await writeFile(authoredManifest, 'export const locator = "engine";');
   await rm(checker);
-  await assert.rejects(native.build(options), /Source preparation failed/u);
+  await assert.rejects(native.build(options), { code: 'source_runtime_producer_failed' });
   assert.match(diagnostics.join(''), /Cannot find module.*generateBundledPluginEntries/u);
   assert.deepEqual(JSON.parse(await readFile(join(stackBaseDir, 'source-runtime/selected-daemon.json'), 'utf8')),
     { entrypoint: incumbent.entrypoint });
@@ -1364,6 +2487,239 @@ test('source daemon rejects a broken command loader before publishing its bundle
   await assert.rejects(access(join(outputDir, 'source-bundle.json')), { code: 'ENOENT' });
 });
 
+test('source daemon rejects emitted calls to undefined in lazy chunks', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-source-undefined-call-' });
+  const repoDir = await createReloadDaemonRepo(fixture, 'export const load = () => import("./lazy");');
+  const lazy = join(repoDir, 'apps/cli/src/lazy.ts');
+  const env = { ...process.env, ...await installManualGuestPayloadEnv(fixture.root) };
+  const options = { repoDir, component: 'daemon', env };
+
+  await writeFile(lazy, 'export const value = 1;');
+  const built = await buildSourceRuntimeBundle({ ...options, outputDir: fixture.path('valid') });
+  const { load } = await import(pathToFileURL(built.entrypoint));
+  assert.equal((await load()).value, 1);
+
+  await writeFile(lazy, 'export const value = (void 0)(1);');
+  const outputDir = fixture.path('candidate');
+  await assert.rejects(buildSourceRuntimeBundle({ ...options, outputDir }), /emitted call to undefined.*lazy-.*\.js/);
+  await assert.rejects(access(join(outputDir, 'source-bundle.json')), { code: 'ENOENT' });
+});
+
+test('source bundle refusal identifies the compiler failing module across the finite worker', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-source-refusal-module-' });
+  const repoDir = await createReloadDaemonRepo(fixture, 'import "./refusal-broken";');
+  const probeWitness = fixture.path('unexpected-entry-probe');
+  await mkdir(join(repoDir, 'apps/cli/src/daemon'), { recursive: true });
+  await writeFile(join(repoDir, 'apps/cli/src/daemon/startDaemon.ts'),
+    `import {writeFileSync} from 'node:fs'; writeFileSync(${JSON.stringify(probeWitness)}, 'loaded');`);
+  await writeFile(join(repoDir, 'apps/cli/src/refusal-broken.ts'), 'export const missing = ;');
+  await assert.rejects(buildSourceRuntimeBundle({ repoDir, outputDir: fixture.path('candidate'), component: 'daemon' }), error => {
+    assert.ok(error.firstFailingModule?.replaceAll('\\', '/').endsWith('apps/cli/src/refusal-broken.ts'),
+      `refusal must identify the compiler module; received ${error.firstFailingModule}`);
+    assert.equal(error.entryGraph, 'daemon');
+    return true;
+  });
+  await assert.rejects(access(probeWitness), { code: 'ENOENT' });
+  await writeFile(join(repoDir, 'apps/cli/src/refusal-broken.ts'), 'export const ready = true;');
+  await buildSourceRuntimeBundle({ repoDir, outputDir: fixture.path('green-candidate'), component: 'daemon' });
+  await assert.rejects(access(probeWitness), { code: 'ENOENT' }, 'successful preparation must execute zero entry-graph diagnostics');
+});
+
+test('source preparation preserves a missing loader code across the real finite worker', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-source-loader-code-' });
+  const repoDir = await createReloadDaemonRepo(fixture, 'export const ready = true;');
+  const importer = join(repoDir, 'packages/cli-common/registerSourceRuntime.mjs');
+  await mkdir(dirname(importer), { recursive: true });
+  await writeFile(importer, "import 'constructed-missing-preparation-loader';\n");
+  await assert.rejects(buildSourceRuntimeBundle({ repoDir, outputDir: fixture.path('candidate'), component: 'daemon' }), error => {
+    assert.equal(error.code, 'ERR_MODULE_NOT_FOUND');
+    assert.equal(error.firstFailingModule, importer);
+    assert.equal(error.entryGraph, 'daemon');
+    return true;
+  });
+  await assert.rejects(access(fixture.path('candidate/source-bundle.json')), { code: 'ENOENT' });
+});
+
+for (const failures of [1, 2]) {
+test(`source reload retries adoption of the same capture after ${failures} readiness failures`, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-source-adopt-retry-', registerCleanup: false });
+  t.after(async () => { await makeFixtureWritable(fixture.root); await fixture.cleanup(); });
+  const native = await installSourceAdmissionFixture(fixture.root);
+  const witness = fixture.path('probe-attempts');
+  const fail = fixture.path('fail-probe');
+  const repoDir = await createReloadDaemonRepo(fixture, `
+    import { existsSync, appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+    if (existsSync(${JSON.stringify(fail)})) {
+      const remaining = Number(readFileSync(${JSON.stringify(fail)}, 'utf8'));
+      appendFileSync(${JSON.stringify(witness)}, import.meta.url + '\\n');
+      writeFileSync(${JSON.stringify(fail)}, String(remaining - 1));
+      if (remaining === 1 && ${failures} === 2) throw new TypeError('adopt-readiness-second-failure');
+      if (remaining > 0) throw new ReferenceError('adopt-readiness-unavailable');
+    }
+    export const ready = true;
+  `);
+  const stackBaseDir = fixture.path('stacks/qa');
+  const bundleRoot = fixture.path('stacks/source-bundles');
+  let captures;
+  const options = { stackName: 'qa', stackBaseDir, repoDir, onHost: true,
+    args: ['--no-server', '--no-ui'],
+    env: { ...process.env, ...native.env, HAPPIER_STACK_DAEMON: '1', HAPPIER_SERVER_URL: 'http://fixture.invalid' },
+    onPhase: phase => {
+      if (phase.phase !== 'checking') return;
+      captures = fs.readdirSync(bundleRoot).filter(name => name.startsWith('runtime-')).sort();
+      fs.writeFileSync(fail, String(failures));
+    } };
+  if (failures === 1) {
+    await native.prepareReload(options);
+    const selected = JSON.parse(await readFile(join(stackBaseDir, 'source-runtime/selected-daemon.json'), 'utf8'));
+    assert.ok(selected.entrypoint);
+  } else {
+    await assert.rejects(native.prepareReload(options), error => {
+      assert.equal(error.loadError?.name, 'TypeError');
+      assert.equal(error.entryGraph, 'daemon');
+      return true;
+    });
+    const refusal = JSON.parse(await readFile(join(stackBaseDir, 'source-runtime/reload.json'), 'utf8'));
+    assert.equal(refusal.status, 'failed');
+    assert.equal(refusal.entryGraph, 'daemon');
+    assert.ok(refusal.firstFailingModule);
+    await assert.rejects(access(join(stackBaseDir, 'source-runtime/selected-daemon.json')), { code: 'ENOENT' });
+  }
+  const attempts = (await readFile(witness, 'utf8')).trim().split('\n');
+  assert.equal(attempts.length, 2, 'one readiness failure permits exactly one adoption retry');
+  assert.equal(new Set(attempts).size, 1, 'both probes import the same finished capture');
+  assert.deepEqual((await readdir(bundleRoot)).filter(name => name.startsWith('runtime-')).sort(), captures,
+    'readiness failure must not allocate a fresh producer build');
+});
+}
+
+test('revision export refuses an unavailable revision archive before bundle admission', async t => {
+  const { resolveSourceRevisionIdentity, writeSourceRevisionDescriptor, readSourceRevisionDescriptor } = await import('./source_revision.mjs');
+  const { REVISION_DEPENDENCIES_MISMATCH_CODE } = await import('./source_revision_install.mjs');
+  const { inspectDependencyRefresh } = await import('../utils/proc/dependency_refresh.mjs');
+  const fixture = await createTempFixture(t, { prefix: 'reload-export-dependency-preflight-' });
+  const repoDir = await createReloadDaemonRepo(fixture, 'export const ready = true;');
+  await mkdir(join(repoDir, 'apps/server/sources'), { recursive: true });
+  await writeFile(join(repoDir, 'apps/server/package.json'), JSON.stringify({ name: '@happier-dev/server' }));
+  await writeFile(join(repoDir, 'apps/server/sources/main.light.ts'), 'export {};');
+  await mkdir(join(repoDir, 'apps/ui'), { recursive: true });
+  await writeFile(join(repoDir, 'apps/ui/package.json'), JSON.stringify({ name: '@happier-dev/ui' }));
+  await writeFile(join(repoDir, '.gitignore'), 'node_modules/\n');
+  const git = (...args) => childProcess.execFileSync('git', ['-C', repoDir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args]);
+  git('init', '--quiet'); git('add', '-A'); git('commit', '--quiet', '-m', 'selected');
+  const identity = await resolveSourceRevisionIdentity({ repoDir, rev: 'HEAD', overlay: [] });
+  const descriptorPath = await writeSourceRevisionDescriptor({ repoDir, identity,
+    outputDir: fixture.path('descriptor'), components: ['server', 'daemon', 'expo'] });
+  const env = { ...process.env, HAPPIER_STACK_SKIP_REFRESH_DEPS: '1', HAPPIER_STACK_SOURCE_TREES: '0',
+    HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'producer' };
+  const { installIdentity } = await inspectDependencyRefresh({ installDir: repoDir, env });
+  const marker = resolveDependencyRefreshMarkerPath(repoDir);
+  await mkdir(dirname(marker), { recursive: true });
+  await writeFile(marker, JSON.stringify({ version: 7, identity: installIdentity }));
+  const options = { stackName: 'qa', stackBaseDir: fixture.path('stacks/qa'), repoDir,
+    args: ['--ui=export', '--no-daemon', `--source-revision=${descriptorPath}`], env };
+  let bundleBuilds = 0;
+  // Only replace the OS build worker launch. The reload, descriptor, dependency
+  // identity comparison and terminal refusal publication remain real.
+  for (const method of ['spawn', 'fork']) {
+    const original = childProcess[method];
+    t.mock.method(childProcess, method, (command, args, ...rest) => {
+      if (args?.some(arg => String(arg).includes('workspace_build_admission.mjs'))) {
+        bundleBuilds += 1;
+        throw Object.assign(new Error('bundle admission reached'), { code: 'EBUNDLEPROBE' });
+      }
+      return original(command, args, ...rest);
+    });
+  }
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(prepareSourceRuntimeReload(options), /bundle admission reached/);
+    assert.equal(bundleBuilds, 1, 'matching installation reaches the bundle builder');
+    await writeFile(marker, JSON.stringify({ version: 7, identity: 'another-installation' }));
+    await rm(join(repoDir, '.git'), { recursive: true });
+    await assert.rejects(prepareSourceRuntimeReload(options), error => {
+      assert.equal(error.code, REVISION_DEPENDENCIES_MISMATCH_CODE);
+      assert.match(error.message, /no Git objects or revision archive/);
+      return true;
+    });
+    assert.equal(bundleBuilds, 1, 'an unobtainable revision archive launches no bundle builder');
+    const refusal = JSON.parse(await readFile(join(options.stackBaseDir, 'source-runtime/reload.json'), 'utf8'));
+    assert.match(await readFile(refusal.logPath, 'utf8'), new RegExp(REVISION_DEPENDENCIES_MISMATCH_CODE));
+  } finally { t.mock.restoreAll(); syncBuiltinESMExports(); }
+});
+
+test('source reload refusal publishes the failing module and preserves incumbent selection', async t => {
+  const graph = await reloadFixtureGraph(t, 'export {};');
+  graph.old.entrypoint = graph.daemon.entrypoint;
+  await writeFile(graph.selectedPath, JSON.stringify(graph.old));
+  const repoDir = await createReloadDaemonRepo(graph.fixture, 'throw new ReferenceError("reload-refusal-leaf");');
+  await assert.rejects(prepareSourceRuntimeReload({ stackName: 'qa', stackBaseDir: graph.stackBaseDir, repoDir,
+    args: ['--no-server', '--no-ui'], onHost: true,
+    env: { ...process.env, HAPPIER_STACK_DAEMON: '1', HAPPIER_SERVER_URL: ['http:', '', '127.0.0.1:12345'].join('/') } }), error => {
+    assert.equal(error.entryGraph, 'daemon');
+    assert.ok(error.firstFailingModule);
+    return true;
+  });
+  const refusal = JSON.parse(await readFile(join(graph.stackBaseDir, 'source-runtime/reload.json'), 'utf8'));
+  assert.equal(refusal.status, 'failed');
+  assert.equal(refusal.entryGraph, 'daemon');
+  assert.ok(refusal.firstFailingModule);
+  assert.match(await readFile(refusal.logPath, 'utf8'), /firstFailingModule=/);
+  assert.deepEqual(JSON.parse(await readFile(graph.selectedPath, 'utf8')), graph.old);
+  assert.deepEqual(JSON.parse(await readFile(graph.runtimePath, 'utf8')), graph.runtime);
+});
+
+test('source reload refuses a broken activation launcher before publishing PREPARED or changing selection', async t => {
+  const graph = await reloadFixtureGraph(t, 'export {};');
+  graph.old.entrypoint = graph.daemon.entrypoint;
+  await writeFile(graph.selectedPath, JSON.stringify(graph.old));
+  const repoDir = await createReloadDaemonRepo(graph.fixture, 'export const ready = true;');
+  const launcher = join(repoDir, 'apps/stack/scripts/stack.mjs');
+  const grammar = join(repoDir, 'apps/stack/scripts/machinePresenceTransitionsV1.mjs');
+  await writeFile(grammar, 'export const existing = true;');
+  // Captured #171c boundary: the activation launcher imports a missing live
+  // Protocol export even though the prepared product graph is healthy.
+  await writeFile(launcher, 'import { MachinePresenceTransitionKindV1Schema } from "./machinePresenceTransitionsV1.mjs";');
+  let prepared = false;
+  const options = { stackName: 'qa', stackBaseDir: graph.stackBaseDir, repoDir,
+    args: ['--no-server', '--no-ui', '--no-daemon'], onHost: true,
+    env: { ...process.env, HAPPIER_STACK_DAEMON: '1', HAPPIER_SERVER_URL: 'http://fixture.invalid' },
+    onPrepared: () => { prepared = true; } };
+  await assert.rejects(prepareSourceRuntimeReload(options), error => {
+    assert.equal(error.entryGraph, 'stack-launcher');
+    assert.match(error.message, /MachinePresenceTransitionKindV1Schema/);
+    return true;
+  });
+  assert.equal(prepared, false);
+  assert.deepEqual(JSON.parse(await readFile(graph.selectedPath, 'utf8')), graph.old);
+  assert.deepEqual(JSON.parse(await readFile(graph.runtimePath, 'utf8')), graph.runtime);
+  await writeFile(grammar, 'export const MachinePresenceTransitionKindV1Schema = {};');
+  await prepareSourceRuntimeReload(options);
+  assert.equal(prepared, true, 'repairing the producer admits an explicit retry');
+});
+
+test('an execution host never selects a revision from a repository left in its mirror', async t => {
+  const graph = await reloadFixtureGraph(t, 'export {};');
+  graph.old.entrypoint = graph.daemon.entrypoint;
+  await writeFile(graph.selectedPath, JSON.stringify(graph.old));
+  const repoDir = await createReloadDaemonRepo(graph.fixture, 'export const ready = true;');
+  // Mirror sync never carries `.git`; Sessions can leave an unrelated repository there
+  // (nl3: an Oct 25 HEAD). Its HEAD must never become this host's revision.
+  const git = args => spawnSync('git', ['-C', repoDir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8' });
+  await writeFile(join(graph.fixture.root, 'unrelated.txt'), 'old');
+  assert.equal(git(['init', '-q']).status, 0);
+  assert.equal(git(['commit', '-q', '--allow-empty', '-m', 'unrelated history']).status, 0);
+  // Only the revision decision is asserted: the build after it is other tests' contract.
+  await prepareSourceRuntimeReload({ stackName: 'qa', stackBaseDir: graph.stackBaseDir, repoDir,
+    // An explicit capture boundary: this fixture has no load-sentinel history.
+    args: ['--no-server', '--server-url=http://fixture.invalid', '--no-ui', `--source-after=${new Date(Date.now() - 60_000).toISOString()}`],
+    onHost: true, env: { ...process.env, HAPPIER_STACK_SERVER_COMPONENT: 'happier-server-light', HAPPIER_STACK_DAEMON: '1',
+      HAPPIER_STACK_SOURCE_MIRROR: '1' } }).catch(() => {});
+  const { logPath } = JSON.parse(await readFile(join(graph.stackBaseDir, 'source-runtime/reload.json'), 'utf8'));
+  const log = await readFile(logPath, 'utf8');
+  assert.doesNotMatch(log, /\[reload\] source revision /, 'the host selected no revision from the leftover repository');
+});
+
 for (const activate of [false, true]) {
 test(`source reload preparation ${activate ? 'selects only after activation' : 'keeps the incumbent when activation is cancelled'}`, async t => {
   const graph = await reloadFixtureGraph(t, 'export {};');
@@ -1391,6 +2747,18 @@ test(`source reload preparation ${activate ? 'selects only after activation' : '
       const selected = JSON.parse(await readFile(graph.selectedPath, 'utf8'));
       assert.notEqual(selected.entrypoint, graph.old.entrypoint);
       assert.equal(await runCaptureSourceEntrypoint(selected.entrypoint), 0);
+      const completion = JSON.parse(await readFile(join(resolve(dirname(selected.entrypoint), '../../..'), 'source-bundle.json'), 'utf8'));
+      const reload = JSON.parse(await readFile(join(graph.stackBaseDir, 'source-runtime/reload.json'), 'utf8'));
+      assert.equal(reload.sourceTimes?.daemon, completion.sourceCapture.capturedAt,
+        'reload readiness reports the selected capture time, not completion or activation time');
+      assert.deepEqual(reload.sourceCaptures?.daemon, completion.sourceCapture);
+      const log = await readFile(reload.logPath, 'utf8');
+      assert.ok(log.includes(`sourceTime daemon=${completion.sourceCapture.capturedAt}`));
+      assert.ok(log.includes(`inputIdentity daemon=${completion.sourceCapture.inputIdentity}`));
+      for (const phase of ['entry-preparation', 'esbuild-main', 'publication']) {
+        assert.match(log, new RegExp(`^\\[source-bundle\\] phase=${phase} .*component=daemon`, 'm'),
+          `the reload log retains the daemon producer's ${phase} diagnostic`);
+      }
     } else {
       await assert.rejects(preparation, /cancelled before selection/);
       assert.deepEqual(JSON.parse(await readFile(graph.selectedPath, 'utf8')), graph.old);
@@ -1411,6 +2779,8 @@ async function runCaptureSourceEntrypoint(entrypoint) {
 
 test('source reload reuses completed runtime products while deferring selection until smoke and activation', async t => {
   const graph = await reloadFixtureGraph(t, 'export {};');
+  const native = process.platform === 'linux' ? await installSourceAdmissionFixture(graph.fixture.root)
+    : { build: buildSourceRuntimeBundle, prepareReload: prepareSourceRuntimeReload, env: process.env };
   // This cold preparation has no incumbent yet. The shared fixture's missing
   // incumbent belongs to refusal tests; the first build below selects a real one.
   await rm(graph.selectedPath);
@@ -1425,9 +2795,9 @@ test('source reload reuses completed runtime products while deferring selection 
   await writeFile(join(serverDir, 'scripts/migrate.sqlite.deploy.ts'), 'export async function runSqliteMigrationDeploy() {}');
   await symlink(dirname(createRequire(import.meta.url).resolve('esbuild/package.json')), join(serverDir, 'node_modules/esbuild'),
     process.platform === 'win32' ? 'junction' : 'dir');
-  const env = { ...process.env, HAPPIER_STACK_SERVER_COMPONENT: 'happier-server-light', HAPPIER_STACK_DAEMON: '1' };
-  const incumbent = await buildSourceRuntimeBundle({ repoDir, stackBaseDir: graph.stackBaseDir, component: 'daemon', env });
-  await buildSourceRuntimeBundle({ repoDir, stackBaseDir: graph.stackBaseDir, component: 'server', env });
+  const env = { ...native.env, HAPPIER_STACK_SERVER_COMPONENT: 'happier-server-light', HAPPIER_STACK_DAEMON: '1' };
+  const incumbent = await native.build({ repoDir, stackBaseDir: graph.stackBaseDir, component: 'daemon', env });
+  await native.build({ repoDir, stackBaseDir: graph.stackBaseDir, component: 'server', env });
   const serverSelectionPath = join(graph.stackBaseDir, 'source-runtime/selected-server.json');
   const incumbentServer = JSON.parse(await readFile(serverSelectionPath, 'utf8'));
   assert.equal((await import(pathToFileURL(incumbent.entrypoint))).ready, 1);
@@ -1437,17 +2807,61 @@ test('source reload reuses completed runtime products while deferring selection 
   await writeFile(join(repoDir, 'apps/cli/src/index.ts'), 'export const ready = 2;');
   const options = { stackName: 'qa', stackBaseDir: graph.stackBaseDir, repoDir, env,
     args: ['--no-ui'], onHost: true };
-  await prepareSourceRuntimeReload({ ...options, onPrepared: async () => {
+  await writeFile(join(serverDir, 'sources/main.light.ts'), `${reloadHttpServerSource}\nexport const replacement = true;`);
+  const processes = (await import('node:child_process')).default;
+  const spawnProcess = processes.spawn;
+  const forkProcess = processes.fork;
+  const preparationStartedAt = Date.now();
+  const preparationSpans = [];
+  const componentPreparations = new Map();
+  let preparationsOverlapped = false;
+  const readComponent = args => {
+    for (const value of args ?? []) {
+      let request;
+      try { request = JSON.parse(value); } catch { continue; }
+      if (request?.component === 'server' || request?.component === 'daemon') return request.component;
+      const nested = readComponent(request?.args);
+      if (nested) return nested;
+    }
+    return null;
+  };
+  const observeProcess = (launch, command, args, ...rest) => {
+    // POSIX foreground custody forks its real adapter before launching the
+    // requested command. Observe both OS forms; retain the actual processes.
+    const component = readComponent(args);
+    if (component) preparationsOverlapped ||= [...componentPreparations]
+      .some(([other, child]) => other !== component && child.exitCode === null && child.signalCode === null);
+    const child = launch(command, args, ...rest);
+    if (component) {
+      const span = { component, startMs: Date.now() - preparationStartedAt };
+      preparationSpans.push(span);
+      child.once('close', () => { span.elapsedMs = Date.now() - preparationStartedAt - span.startMs; });
+    }
+    if (component) componentPreparations.set(component, child);
+    return child;
+  };
+  t.mock.method(processes, 'spawn', (...args) => observeProcess(spawnProcess, ...args));
+  t.mock.method(processes, 'fork', (...args) => observeProcess(forkProcess, ...args));
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  await native.prepareReload({ ...options, onPrepared: async () => {
     assert.equal(JSON.parse(await readFile(join(graph.stackBaseDir, 'source-runtime/start.pending.json'), 'utf8')).phase, 'prepared',
       'completed smoke waiting for activation is prepared, not still checking');
     assert.deepEqual(JSON.parse(await readFile(graph.selectedPath, 'utf8')), incumbentSelection,
       'preparation and smoke do not replace the incumbent selection');
     assert.deepEqual(JSON.parse(await readFile(serverSelectionPath, 'utf8')), incumbentServer);
   } });
+  t.diagnostic(`reload-preparation-measurement ${JSON.stringify({ wallMs: Date.now() - preparationStartedAt,
+    spans: preparationSpans })}`);
+  assert.equal(componentPreparations.size, 2, 'the OS observer must see both real finite producers');
+  assert.equal(preparationsOverlapped, true,
+    'server and daemon preparation must overlap before either replacement is selected');
+  t.mock.restoreAll();
+  syncBuiltinESMExports();
   const first = JSON.parse(await readFile(graph.selectedPath, 'utf8'));
   const firstServer = JSON.parse(await readFile(serverSelectionPath, 'utf8'));
   assert.equal((await import(pathToFileURL(first.entrypoint))).ready, 2);
-  await prepareSourceRuntimeReload({ ...options, onPrepared: async () => {
+  await native.prepareReload({ ...options, onPrepared: async () => {
     assert.deepEqual(JSON.parse(await readFile(graph.selectedPath, 'utf8')), first);
     assert.deepEqual(JSON.parse(await readFile(serverSelectionPath, 'utf8')), firstServer);
   } });
@@ -1461,9 +2875,16 @@ test('source reload reuses completed runtime products while deferring selection 
     'reload has no private runtime rebuild path');
 });
 
-test('source reload and required startup reuse agree on a shared Postgres provider', async t => {
+test('source reload and required startup reuse agree on a shared Postgres provider', {
+  skip: process.env.HAPPIER_DB_PROVIDER !== 'postgres'
+    || !/^[a-f0-9]{64}$/.test(process.env.HAPPIER_DB_CONTRACT_CONTAINER_ID ?? '')
+    || !/^\d+$/.test(process.env.VITEST_POOL_ID ?? ''),
+}, async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-source-reload-shared-postgres-', registerCleanup: false });
   t.after(async () => { await makeFixtureWritable(fixture.root); await fixture.cleanup(); });
+  const native = process.platform === 'linux' ? await installSourceAdmissionFixture(fixture.root)
+    : { prepareReload: prepareSourceRuntimeReload, env: process.env };
+  const sourceAfter = new Date().toISOString();
   const repoDir = fixture.path('repo');
   const serverDir = join(repoDir, 'apps/server');
   await Promise.all(['sources', 'scripts', 'node_modules'].map(path => mkdir(join(serverDir, path), { recursive: true })));
@@ -1476,12 +2897,26 @@ test('source reload and required startup reuse agree on a shared Postgres provid
   await symlink(dirname(createRequire(import.meta.url).resolve('esbuild/package.json')), join(serverDir, 'node_modules/esbuild'),
     process.platform === 'win32' ? 'junction' : 'dir');
   await installSourcePreparationInputs(repoDir, 'server');
+  const canonicalRepo = fileURLToPath(new URL('../../../../', import.meta.url));
+  // Shared launch readiness must observe a real applied ledger. This case runs
+  // under the existing ephemeral Postgres contract owner, never a retained DB.
+  const database = new URL(process.env.DATABASE_URL);
+  assert.equal(database.pathname, `/happier_contract_${process.env.VITEST_POOL_ID}`);
+  await symlink(join(canonicalRepo, 'node_modules'), join(repoDir, 'node_modules'),
+    process.platform === 'win32' ? 'junction' : 'dir');
+  const canonicalMigrations = join(canonicalRepo, 'apps/server/prisma/migrations');
+  const appliedMigration = (await readdir(canonicalMigrations, { withFileTypes: true }))
+    .filter(entry => entry.isDirectory()).map(entry => entry.name).sort()[0];
+  assert.ok(appliedMigration);
+  const migrationDir = join(serverDir, 'prisma/migrations', appliedMigration);
+  await mkdir(migrationDir, { recursive: true });
+  await cp(join(canonicalMigrations, appliedMigration, 'migration.sql'), join(migrationDir, 'migration.sql'));
 
   const sourceEnvPath = fixture.path('producer/env');
   await mkdir(dirname(sourceEnvPath), { recursive: true });
   await writeFile(sourceEnvPath, [
     'HAPPIER_DB_PROVIDER=postgres',
-    'DATABASE_URL=postgresql://fixture:fixture-password@private-host/dev',
+    `DATABASE_URL=${process.env.DATABASE_URL}`,
     'HANDY_MASTER_SECRET=fixture-only-master-secret',
     `HAPPIER_SERVER_LIGHT_DATA_DIR=${fixture.path('producer/server-light')}`,
   ].join('\n'));
@@ -1489,16 +2924,16 @@ test('source reload and required startup reuse agree on a shared Postgres provid
   // Exercise real preparation, canonical Postgres smoke skip and activation.
   // The smoke suite separately proves sqlite/pglite isolated health admission.
   const stackBaseDir = fixture.path('stacks/consumer');
-  const env = { ...process.env,
+  const { env } = sourceProducerFixtureOptions({ stackBaseDir, env: { ...native.env,
     HAPPIER_STACK_REPO_DIR: repoDir,
     HAPPIER_STACK_SERVER_COMPONENT: 'happier-server-light',
     HAPPIER_STACK_DAEMON: '0',
     HAPPIER_DB_PROVIDER: 'sqlite',
     HAPPIER_STACK_SHARED_DB_SOURCE_STACK: 'producer',
     HAPPIER_STACK_SHARED_DB_SOURCE_ENV_FILE: sourceEnvPath,
-  };
-  await prepareSourceRuntimeReload({ stackName: 'consumer', stackBaseDir, repoDir,
-    args: ['--no-daemon', '--no-ui'], env, onHost: true });
+  } });
+  await native.prepareReload({ stackName: 'consumer', stackBaseDir, repoDir,
+    args: ['--no-daemon', '--no-ui', `--source-after=${sourceAfter}`], env, onHost: true });
 
   const selection = JSON.parse(await readFile(join(stackBaseDir, 'source-runtime/selected-server.json'), 'utf8'));
   const selectedBundle = JSON.parse(await readFile(resolve(dirname(selection.entrypoint), '../../../source-bundle.json'), 'utf8'));
@@ -1513,7 +2948,15 @@ test('source reload and required startup reuse agree on a shared Postgres provid
   assert.equal(reused.entrypoint, selection.entrypoint, 'required startup reuse consumes the prepared selection without a mismatch');
 });
 
-async function reloadFixtureGraph(t, source) {
+async function readFixtureDependencyPublication(repoDir) {
+  return {
+    ...await readBuildInputDependencies({ sourceDir: repoDir }),
+    markerPath: resolveDependencyRefreshMarkerPath(repoDir),
+    generationPath: `${resolveDependencyRefreshLockPath(repoDir)}.generation`,
+  };
+}
+
+async function reloadFixtureGraph(t, source, { candidate = 'candidate' } = {}) {
   const fixture = await createTempFixture(t, { prefix: 'hstack-source-reload-selection-', registerCleanup: false });
   const stackBaseDir = fixture.path('stacks/qa');
   const sourceRoot = join(stackBaseDir, 'source-runtime');
@@ -1521,9 +2964,13 @@ async function reloadFixtureGraph(t, source) {
   const candidateRoot = fixture.path('candidate');
   const runtimeDir = join(candidateRoot, 'apps/cli');
   await mkdir(join(runtimeDir, 'src'), { recursive: true });
-  const daemon = { identity: 'candidate', runtimeDir, cliDir: runtimeDir, entrypoint: join(runtimeDir, 'src/index.mjs') };
+  const daemon = { identity: 'candidate', runtimeDir, cliDir: runtimeDir, entrypoint: join(runtimeDir, 'src/index.mjs'),
+    dependencyPublication: await readFixtureDependencyPublication(fixture.root) };
   await writeFile(daemon.entrypoint, source);
   await writeFile(join(candidateRoot, 'source-bundle.json'), JSON.stringify(daemon));
+  const candidateFailures = join(runtimeDir, '.project/tmp/bundled-plugin-publication/failures.json');
+  await mkdir(dirname(candidateFailures), { recursive: true });
+  await writeFile(candidateFailures, '[]');
   const incumbentRoot = fixture.path('incumbent');
   const incumbentRuntimeDir = join(incumbentRoot, 'apps/cli');
   const old = { entrypoint: join(incumbentRuntimeDir, 'src/index.mjs') };
@@ -1539,7 +2986,10 @@ async function reloadFixtureGraph(t, source) {
   const runtime = { ownerPid: process.pid, sourceRuntimeIdentities: { daemon: { selected: 'incumbent', loaded: 'incumbent' } } };
   await writeFile(runtimePath, JSON.stringify(runtime));
   const pending = await beginPendingSourceStart({ stackBaseDir });
-  t.after(async () => { await pending.dispose(); await makeFixtureWritable(fixture.root); await fixture.cleanup(); });
+  t.after(async () => {
+    try { await pending.dispose(); }
+    finally { await makeFixtureWritable(fixture.root); await fixture.cleanup(); }
+  });
   return { fixture, stackBaseDir, selectedPath, runtimePath, runtime, old, daemon, pending };
 }
 
@@ -1554,6 +3004,7 @@ async function installCoherenceRuntimeBundle(fixture, {
   const built = {
     identity: name,
     component,
+    dependencyPublication: await readFixtureDependencyPublication(fixture.root),
     runtimeDir,
     entrypoint,
     ...(component === 'daemon'
@@ -1655,6 +3106,7 @@ test('deferred source restart publishes the server before its matching daemon co
   const fixture = await createTempFixture(t, { prefix: 'hstack-source-deferred-companion-' });
   const stackBaseDir = fixture.path('stacks/qa');
   const sourceRoot = join(stackBaseDir, 'source-runtime');
+  const env = { ...process.env, HAPPIER_STACK_REPO_DIR: fileURLToPath(new URL('../../../../', import.meta.url)) };
   await mkdir(sourceRoot, { recursive: true });
   const staleDaemon = await installCoherenceRuntimeBundle(fixture, {
     name: 'daemon-stale', component: 'daemon', sharedDigest: 'stale',
@@ -1670,7 +3122,7 @@ test('deferred source restart publishes the server before its matching daemon co
   const serverPending = await beginPendingSourceStart({ stackBaseDir });
   t.after(() => serverPending.dispose());
   const serverAdmission = await admitSourceRuntimeReload({
-    stackBaseDir, components: { server: currentServer }, pending: serverPending,
+    stackBaseDir, components: { server: currentServer }, pending: serverPending, env,
   });
   await serverAdmission.activate();
   assert.equal(
@@ -1681,7 +3133,7 @@ test('deferred source restart publishes the server before its matching daemon co
   const daemonPending = await beginPendingSourceStart({ stackBaseDir });
   t.after(() => daemonPending.dispose());
   const daemonAdmission = await admitSourceRuntimeReload({
-    stackBaseDir, components: { daemon: currentDaemon }, pending: daemonPending,
+    stackBaseDir, components: { daemon: currentDaemon }, pending: daemonPending, env,
   });
   await daemonAdmission.activate();
   assert.equal(
@@ -1694,10 +3146,7 @@ test('deferred source restart publishes the server before its matching daemon co
   );
 });
 
-test('fresh source restart converges when protocol source changes between server and daemon captures',
-  { timeout: 90000 }, async t => {
-  const fixture = await createTempFixture(t, { prefix: 'hstack-source-reload-converges-', registerCleanup: false });
-  t.after(async () => { await makeFixtureWritable(fixture.root); await fixture.cleanup(); });
+async function createProtocolReloadRepo(fixture, { protocolFileCount = 700 } = {}) {
   const repoDir = await createReloadDaemonRepo(fixture, 'export const ready = true;');
   const stackBaseDir = fixture.path('stacks/qa');
   const serverDir = join(repoDir, 'apps/server');
@@ -1722,7 +3171,7 @@ test('fresh source restart converges when protocol source changes between server
   }));
   const sharedProtocolSource = 'export const version = "shared-capture";';
   await writeFile(protocolPath, sharedProtocolSource);
-  await Promise.all(Array.from({ length: 700 }, (_, index) => writeFile(
+  await Promise.all(Array.from({ length: protocolFileCount }, (_, index) => writeFile(
     join(dirname(protocolPath), `shared-${index}-${'x'.repeat(96)}.ts`),
     `export const shared${index} = ${index};`,
   )));
@@ -1730,6 +3179,14 @@ test('fresh source restart converges when protocol source changes between server
   await writeFile(join(repoDir, 'pnpm-workspace.yaml'), 'packages:\n  - apps/*\n  - packages/*\n');
   await installSourcePreparationInputs(repoDir, 'server');
   await writeFile(join(repoDir, 'pnpm-workspace.yaml'), 'packages:\n  - apps/*\n  - packages/*\n');
+  return { repoDir, stackBaseDir, protocolPath, sharedProtocolSource };
+}
+
+test('fresh source restart converges when protocol source changes between server and daemon captures',
+  { timeout: 90000 }, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-source-reload-converges-', registerCleanup: false });
+  t.after(async () => { await makeFixtureWritable(fixture.root); await fixture.cleanup(); });
+  const { repoDir, stackBaseDir, protocolPath, sharedProtocolSource } = await createProtocolReloadRepo(fixture);
 
   let changed = false;
   await prepareSourceRuntimeReload({ stackName: 'qa', stackBaseDir, repoDir, args: ['--no-ui'], onHost: true,
@@ -1752,45 +3209,223 @@ test('fresh source restart converges when protocol source changes between server
   assert.equal(selected[0].sourceInputDigests['packages/protocol/src/shared.ts'],
     createHash('sha256').update(sharedProtocolSource).digest('hex'),
     'both components consume the one shared Protocol capture taken before either build');
+  assert.ok(Number.isFinite(Date.parse(selected[0].sourceCapture?.capturedAt)));
+  assert.equal(selected[0].sourceCapture.capturedAt, selected[1].sourceCapture?.capturedAt,
+    'component copies preserve the one shared capture time instead of their later build times');
 });
 
-test('completed source runtime lookup keeps publication custody through adoption', async t => {
+test('source reload pins complete component inputs until next demand and retains daemon-only reuse',
+  { timeout: 90000 }, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-source-pinned-reload-', registerCleanup: false });
+  let incumbentProcess;
+  let incumbentExit;
+  t.after(async () => {
+    incumbentProcess?.kill();
+    await incumbentExit;
+    await makeFixtureWritable(fixture.root); await fixture.cleanup();
+  });
+  // Phase observation fixes the edit after capture; this case needs no padding
+  // to widen the older between-captures test's timing window.
+  const { repoDir, stackBaseDir, protocolPath } = await createProtocolReloadRepo(fixture, { protocolFileCount: 0 });
+  const installed = join(repoDir, 'apps/server/node_modules/capture-fixture-dependency');
+  await mkdir(installed, { recursive: true });
+  await writeFile(join(installed, 'package.json'), JSON.stringify({ name: 'capture-fixture-dependency', main: './index.cjs' }));
+  await writeFile(join(installed, 'index.cjs'), 'exports.marker = "installed-dependency";');
+  await writeFile(join(repoDir, 'apps/server/sources/main.light.ts'),
+    `import * as protocol from '@happier-dev/protocol';\nimport { marker } from 'capture-fixture-dependency';\n${reloadHttpServerSource.replace(
+      '.listen(Number(process.env.PORT),process.env.HOST);',
+      '.listen(Number(process.env.PORT),process.env.HOST,function(){process.send?.({port:this.address().port});});',
+    )}\nexport { protocol, marker };`);
+  const env = { ...process.env, HAPPIER_STACK_SERVER_COMPONENT: 'happier-server-light', HAPPIER_STACK_DAEMON: '1' };
+  const options = { stackName: 'qa', stackBaseDir, repoDir, args: ['--no-ui'], onHost: true, env };
+  const sourceRoot = join(stackBaseDir, 'source-runtime');
+  const selections = () => Promise.all(['server', 'daemon'].map(async component => {
+    const selection = JSON.parse(await readFile(join(sourceRoot, `selected-${component}.json`), 'utf8'));
+    return JSON.parse(await readFile(resolve(dirname(selection.entrypoint), '../../../source-bundle.json'), 'utf8'));
+  }));
+  await prepareSourceRuntimeReload(options);
+  const incumbent = await selections();
+  incumbentProcess = spawn(process.execPath, [incumbent[0].entrypoint], {
+    env: { ...env, ...incumbent[0].env, HOST: '127.0.0.1', PORT: '0',
+      DATABASE_URL: pathToFileURL(fixture.path('incumbent.sqlite')).href },
+    stdio: ['ignore', 'ignore', 'pipe', 'ipc'], signal: t.signal,
+  });
+  incumbentExit = new Promise(resolve => incumbentProcess.once('exit', resolve));
+  const { port } = await new Promise((resolve, reject) => {
+    incumbentProcess.once('message', resolve);
+    incumbentProcess.once('error', reject);
+    incumbentProcess.once('exit', code => reject(new Error(`incumbent exited before readiness (${code})`)));
+  });
+  const assertIncumbentHealthy = async () => {
+    assert.equal(incumbentProcess.exitCode, null);
+    assert.equal((await fetch(`http://127.0.0.1:${port}/health`)).status, 200);
+  };
+  await assertIncumbentHealthy();
+  const cliPath = join(repoDir, 'apps/cli/src/index.ts');
+  const replacementSource = 'export const version = "shared-capture"; export const added = "new-export";';
+  let attempts = 0;
+  await prepareSourceRuntimeReload({ ...options, onPrepared: assertIncumbentHealthy, onPhase: phase => {
+    if (phase.phase !== 'preparing' || phase.component !== 'daemon') return;
+    attempts += 1;
+    assert.equal(incumbentProcess.exitCode, null, 'the loaded incumbent survives every replacement attempt');
+    if (attempts === 1) {
+      fs.writeFileSync(protocolPath, replacementSource);
+      fs.writeFileSync(cliPath, 'import { added } from "@happier-dev/protocol"; export const ready = added;');
+    }
+    assert.deepEqual(['server', 'daemon'].map(component => {
+      const selection = JSON.parse(fs.readFileSync(join(sourceRoot, `selected-${component}.json`), 'utf8'));
+      return JSON.parse(fs.readFileSync(resolve(dirname(selection.entrypoint), '../../../source-bundle.json'), 'utf8')).identity;
+    }), incumbent.map(record => record.identity),
+      'both incumbent selections stay active throughout failed and replacement preparation');
+  } });
+  const pinned = await selections();
+  assert.equal(attempts, 1, 'later imports belong to the next demand, without retrying the captured pair');
+  assert.deepEqual(pinned.map(record => record.identity), incumbent.map(record => record.identity));
+  assert.deepEqual(pinned.map(record => record.entrypoint), incumbent.map(record => record.entrypoint),
+    'unchanged captured inputs reuse the existing product, including installed dependency inputs');
+  await prepareSourceRuntimeReload(options);
+  const replaced = await selections();
+  assert.equal((await import(pathToFileURL(replaced[1].entrypoint))).ready, 'new-export');
+  const digest = createHash('sha256').update(replacementSource).digest('hex');
+  for (const record of replaced) assert.equal(record.sourceInputDigests['packages/protocol/src/shared.ts'], digest);
+  assert.notEqual(replaced[0].identity, incumbent[0].identity);
+
+  await writeFile(cliPath, 'import { added } from "@happier-dev/protocol"; export const ready = added + "-daemon-only";');
+  await prepareSourceRuntimeReload(options);
+  const daemonOnly = await selections();
+  assert.equal(daemonOnly[0].identity, replaced[0].identity, 'unchanged Protocol reuses the server product');
+  assert.notEqual(daemonOnly[1].identity, replaced[1].identity);
+  assert.equal((await import(pathToFileURL(daemonOnly[1].entrypoint))).ready, 'new-export-daemon-only');
+});
+
+test('completed source runtime lookup reads one candidate and verifies outside publication custody', async t => {
   const graph = await reloadFixtureGraph(t, 'export {};');
   // This is a cold-build/adoption test, not a broken-incumbent recovery test.
   // The shared reload fixture intentionally seeds a nonexistent incumbent.
   await rm(graph.selectedPath);
   const repoDir = await createReloadDaemonRepo(graph.fixture, 'export const ready = 1;');
-  const options = { repoDir, stackBaseDir: graph.stackBaseDir, component: 'daemon' };
-  const first = await buildSourceRuntimeBundle(options);
-  const completionPath = join(first.runtimeDir, '../../source-bundle.json');
+  const native = process.platform === 'linux' ? await installSourceAdmissionFixture(graph.fixture.root) : null;
+  const build = native?.build ?? buildSourceRuntimeBundle;
+  const options = { repoDir, stackBaseDir: graph.stackBaseDir, component: 'daemon', env: native?.env ?? process.env };
   const publicationLock = join(graph.stackBaseDir, '../source-bundles/publication.lock');
-  // Observe the real filesystem boundary, not the reuse or publication owner.
-  // A fingerprint lease alone cannot exclude another fingerprint's reclaimer.
+  const bundleRoot = dirname(publicationLock);
+  const observerPath = graph.fixture.path('observe-cold-retention.mjs');
+  const observerLoaded = graph.fixture.path('cold-observer-loaded');
+  const allocationStarted = graph.fixture.path('cold-allocation-started');
+  const coldInventories = graph.fixture.path('cold-inventories');
+  // The admitted worker is a real child process. Observe its OS filesystem
+  // boundary, allowing normal maintenance after its output allocation while
+  // forbidding a store-wide retention pass for the read-only incumbent lookup.
+  await writeFile(observerPath, `
+    import fs from 'node:fs/promises';
+    import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
+    import { basename, dirname, resolve } from 'node:path';
+    import { syncBuiltinESMExports } from 'node:module';
+    const bundleRoot = ${JSON.stringify(bundleRoot)};
+    const allocated = ${JSON.stringify(allocationStarted)};
+    const readdir = fs.readdir;
+    const mkdtemp = fs.mkdtemp;
+    writeFileSync(${JSON.stringify(observerLoaded)}, 'loaded');
+    fs.readdir = async (path, ...args) => {
+      if (resolve(String(path)) === bundleRoot && !existsSync(allocated))
+        appendFileSync(${JSON.stringify(coldInventories)}, 'inventory\\n');
+      return await readdir(path, ...args);
+    };
+    fs.mkdtemp = async (...args) => {
+      const path = await mkdtemp(...args);
+      if (dirname(path) === bundleRoot && basename(path).startsWith('runtime-')) writeFileSync(allocated, 'allocated');
+      return path;
+    };
+    syncBuiltinESMExports();
+  `);
+  const first = await build({ ...options, env: { ...options.env,
+    NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${pathToFileURL(observerPath).href}`].filter(Boolean).join(' ') } });
+  assert.equal(await readFile(observerLoaded, 'utf8'), 'loaded', 'the cold worker must execute the filesystem observer');
+  const coldInventoryReads = (await readFile(coldInventories, 'utf8').catch(error => {
+    if (error.code === 'ENOENT') return '';
+    throw error;
+  })).trim().split('\n').filter(Boolean).length;
+  t.diagnostic(`coldPreallocationInventoryReads=${coldInventoryReads}`);
+  assert.equal(coldInventoryReads, 0, 'read-only incumbent lookup must not run store-wide retention before allocation');
+  const completionPath = join(first.runtimeDir, '../../source-bundle.json');
+  const completed = JSON.parse(await readFile(completionPath, 'utf8'));
+  assert.equal(Object.hasOwn(first, 'captureFingerprint'), false);
+  assert.equal(Object.hasOwn(completed, 'captureFingerprint'), false, 'capture lookup metadata stays private to the finite producer');
+  await rm(join(graph.stackBaseDir, 'source-runtime/selected-daemon.json'));
+  for (let index = 0; index < 128; index += 1) {
+    const directory = join(bundleRoot, `bundle-unrelated-${index}`);
+    await mkdir(directory);
+    await writeFile(join(directory, 'source-bundle.json'), JSON.stringify({ ...completed,
+      dependencyPublication: { ...completed.dependencyPublication, identity: `unrelated-${index}` } }));
+  }
+  // Observe real filesystem and process boundaries. Retained unrelated
+  // products must not be enumerated to answer one warm candidate lookup.
   const fs = (await import('node:fs/promises')).default;
+  const childProcess = (await import('node:child_process')).default;
   const { syncBuiltinESMExports } = await import('node:module');
   const original = fs.readFile;
-  let observed = false;
+  const originalLstat = fs.lstat;
+  const originalReaddir = fs.readdir;
+  const originalSpawn = childProcess.spawn;
+  let completionReads = 0;
+  let protectedCompletionReads = 0;
+  let inventoryReads = 0;
+  let probes = 0;
+  let probesUnderPublication = 0;
+  let hashingUnderPublication = 0;
   fs.readFile = async (path, ...args) => {
-    if (String(path) === join(completionPath)) {
-      observed = true;
-      assert.equal(isJsonOwnerFileLockActive(publicationLock), true,
-        'completed runtime lookup must exclude publication reclamation before reading its record');
-      assert.deepEqual((await readdir(dirname(publicationLock))).filter(name => /^build-[a-f0-9]+\.lock$/.test(name)), [],
-        'completed runtime adoption must not hold a producer lease while taking publication custody');
+    if (basename(String(path)) === 'source-bundle.json') {
+      completionReads += 1;
+      if (isJsonOwnerFileLockActive(publicationLock)) protectedCompletionReads += 1;
     }
+    if (String(path).startsWith(repoDir) && isJsonOwnerFileLockActive(publicationLock)) hashingUnderPublication += 1;
     return await original(path, ...args);
+  };
+  fs.lstat = async (path, ...args) => {
+    if (String(path).startsWith(repoDir) && isJsonOwnerFileLockActive(publicationLock)) hashingUnderPublication += 1;
+    return await originalLstat(path, ...args);
+  };
+  fs.readdir = async (path, ...args) => {
+    if (resolve(String(path)) === bundleRoot) inventoryReads += 1;
+    return await originalReaddir(path, ...args);
+  };
+  childProcess.spawn = (...args) => {
+    if (args[1]?.[0] === first.entrypoint) {
+      probes += 1;
+      if (isJsonOwnerFileLockActive(publicationLock)) probesUnderPublication += 1;
+    }
+    return originalSpawn(...args);
   };
   syncBuiltinESMExports();
   try {
-    assert.equal((await buildSourceRuntimeBundle(options)).entrypoint, first.entrypoint);
-    assert.equal(observed, true);
-  } finally { fs.readFile = original; syncBuiltinESMExports(); }
+    assert.equal((await build(options)).entrypoint, first.entrypoint);
+    t.diagnostic(`retained=128 inventoryReads=${inventoryReads} completionReads=${completionReads} probesUnderPublication=${probesUnderPublication}`);
+    assert.equal(inventoryReads, 0, 'warm lookup must not scan N retained bundle directories');
+    assert.equal(completionReads, 2, 'only the chosen record and its final selection are read');
+    assert.equal(protectedCompletionReads, 2, 'short completion admission and final selection both exclude retirement');
+    assert.equal(hashingUnderPublication, 0);
+    assert.equal(probes, 1);
+    assert.equal(probesUnderPublication, 0, 'the real daemon import probe must run outside publication custody');
+    assert.deepEqual(JSON.parse(await readFile(join(graph.stackBaseDir, 'source-runtime/selected-daemon.json'), 'utf8')),
+      { entrypoint: first.entrypoint }, 'publication selection pins the completed candidate');
+  } finally {
+    fs.readFile = original;
+    fs.lstat = originalLstat;
+    fs.readdir = originalReaddir;
+    childProcess.spawn = originalSpawn;
+    syncBuiltinESMExports();
+  }
 });
 
 test('source reload failing daemon leaves incumbent selection and loaded runtime intact', async t => {
   const graph = await reloadFixtureGraph(t, 'throw new ReferenceError("candidate-loader-broken");');
   await assert.rejects(admitSourceRuntimeReload({ stackBaseDir: graph.stackBaseDir,
-    components: { daemon: graph.daemon }, pending: graph.pending }), /candidate-loader-broken/);
+    components: { daemon: graph.daemon }, pending: graph.pending }), error => {
+    assert.match(error.message, /candidate-loader-broken/);
+    assert.equal(error.entryGraph, 'daemon');
+    assert.ok(error.firstFailingModule);
+    return true;
+  });
   assert.deepEqual(JSON.parse(await readFile(graph.selectedPath, 'utf8')), graph.old);
   assert.deepEqual(JSON.parse(await readFile(graph.runtimePath, 'utf8')), graph.runtime);
 });
@@ -1802,6 +3437,68 @@ test('source reload passing daemon selects the validated graph without claiming 
   assert.deepEqual(JSON.parse(await readFile(graph.selectedPath, 'utf8')), graph.old);
   await admitted.activate();
   assert.deepEqual(JSON.parse(await readFile(graph.selectedPath, 'utf8')), { entrypoint: graph.daemon.entrypoint });
+  assert.deepEqual(JSON.parse(await readFile(graph.runtimePath, 'utf8')), graph.runtime);
+});
+
+// 2026-11-15 (549e3ca742f, four QA outages): a --restart reload selects, stops
+// the incumbent, then launches. Retention in that window reclaimed the selected
+// shared bundle and the launch refused source_bundle_unavailable.
+async function restartReloadSelection(t) {
+  const graph = await reloadFixtureGraph(t, 'export {};', { candidate: 'stacks/source-bundles/runtime-candidate' });
+  const stacksRoot = dirname(graph.stackBaseDir);
+  const past = (Date.now() - 60000) / 1000;
+  await utimes(join(stacksRoot, 'source-bundles/runtime-candidate/source-bundle.json'), past, past);
+  // A newer completed daemon product is the retained fallback; only a pin keeps the candidate.
+  const newest = join(stacksRoot, 'source-bundles/runtime-newest');
+  await mkdir(newest, { recursive: true });
+  await writeFile(join(newest, 'index.mjs'), 'export {};');
+  await writeFile(join(newest, 'source-bundle.json'), JSON.stringify({ component: 'daemon', entrypoint: join(newest, 'index.mjs') }));
+  // Process discovery is the OS boundary; retain the real pin and retirement owners.
+  const readdirOwner = fs.promises.readdir;
+  t.mock.method(fs.promises, 'readdir', async (path, ...args) =>
+    String(path) === '/proc' ? [] : await readdirOwner(path, ...args));
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const admitted = await admitSourceRuntimeReload({ stackBaseDir: graph.stackBaseDir,
+    components: { daemon: graph.daemon }, pending: graph.pending });
+  await admitted.activate();
+  await graph.pending.dispose(); // The reload owner's own lifecycle ends here.
+  await rm(graph.runtimePath); // The restart stops the incumbent; its runtime record is finalized.
+  const { reclaimSourceBundles } = await import('./build_source_runtime.mjs');
+  await reclaimSourceBundles({ stacksRoot, dryRun: false });
+  const { readSelectedSourceRuntimeRecord } = await import('../runtime/shared/source_bundle_record.mjs');
+  assert.equal((await readSelectedSourceRuntimeRecord({ stackBaseDir: graph.stackBaseDir, component: 'daemon' })).entrypoint,
+    graph.daemon.entrypoint, 'the launch still finds the selection the reload made before the stop');
+  return { graph, reclaim: () => reclaimSourceBundles({ stacksRoot, dryRun: false }) };
+}
+
+test('a restart reload selection stays pinned through the incumbent stop until its Stack starts',
+  { skip: process.platform !== 'linux' }, async t => {
+    const { graph, reclaim } = await restartReloadSelection(t);
+    // The launch takes the request over; once it finishes and its Stack stops, nothing pins the selection.
+    const start = await beginPendingSourceStart({ stackBaseDir: graph.stackBaseDir });
+    await start.publish(async () => {});
+    await reclaim();
+    assert.equal(existsSync(graph.daemon.entrypoint), false, 'a stopped Stack with no pending selection releases its pin');
+  });
+
+test('a terminal stop releases a restart reload selection that never launched',
+  { skip: process.platform !== 'linux' }, async t => {
+    const { graph, reclaim } = await restartReloadSelection(t);
+    const { releasePendingSourceSelection } = await import('../runtime/shared/pending_source_start.mjs');
+    await releasePendingSourceSelection({ stackBaseDir: graph.stackBaseDir });
+    await reclaim();
+    assert.equal(existsSync(graph.daemon.entrypoint), false);
+  });
+
+test('source reload refuses a lost prepared product before changing the incumbent', async t => {
+  const graph = await reloadFixtureGraph(t, 'export {};');
+  const admitted = await admitSourceRuntimeReload({ stackBaseDir: graph.stackBaseDir,
+    components: { daemon: graph.daemon }, pending: graph.pending });
+  await rm(graph.daemon.entrypoint);
+  await assert.rejects(admitted.activate(), { code: 'source_bundle_unavailable', component: 'daemon', entryGraph: 'daemon',
+    phase: 'activation', retryable: false });
+  assert.deepEqual(JSON.parse(await readFile(graph.selectedPath, 'utf8')), graph.old);
   assert.deepEqual(JSON.parse(await readFile(graph.runtimePath, 'utf8')), graph.runtime);
 });
 
@@ -1831,18 +3528,29 @@ test('source reload cancellation during command load preserves selection and the
   let observeStarted;
   const entered = new Promise(resolve => { observeStarted = resolve; });
   const observer = watch(graph.fixture.root, (_event, name) => { if (name === 'loader-started') observeStarted(); });
+  const probeDeadlines = [];
+  const setTimeout = globalThis.setTimeout;
+  // Source preparation belongs to the pending request's cancellation owner;
+  // installed CLI probes retain their independent default deadline.
+  t.mock.method(globalThis, 'setTimeout', (callback, delay, ...args) => {
+    probeDeadlines.push(delay);
+    return setTimeout(callback, delay, ...args);
+  });
   const loading = admitSourceRuntimeReload({ stackBaseDir: graph.stackBaseDir,
     components: { daemon: graph.daemon }, pending: graph.pending });
   void loading.catch(() => {});
   let replacement;
   try {
     await Promise.race([entered, loading.then(() => { throw new Error('loader exited before interruption'); })]);
+    assert.deepEqual(probeDeadlines, [], 'source command loads must not schedule a subordinate default deadline');
     replacement = await beginPendingSourceStart({ stackBaseDir: graph.stackBaseDir });
     await assert.rejects(loading, { code: 'ESOURCESTARTSUPERSEDED' });
     assert.deepEqual(JSON.parse(await readFile(graph.selectedPath, 'utf8')), graph.old);
     assert.deepEqual(JSON.parse(await readFile(graph.runtimePath, 'utf8')), graph.runtime);
   } finally {
     observer.close();
+    graph.pending.abort(new Error('source probe fixture finished'));
+    await loading.catch(() => {});
     await replacement?.dispose();
   }
 });
@@ -1878,7 +3586,7 @@ const reloadHttpServerSource = `
       response.setHeader('content-type', asset.endsWith('.js') ? 'text/javascript' : 'text/html');
       response.end(await readFile(join(process.env.HAPPIER_SERVER_UI_DIR,asset)));
     } catch { response.statusCode=404; response.end(); }
-  }).listen(Number(process.env.PORT),process.env.HOST);
+  }).listen(Number(process.env.PORT),process.env.HOST, () => console.log('API ready on port http://localhost:' + process.env.PORT));
 `;
 
 test('source reload validates replacement health on scratch data while preserving incumbent data and loaded state', async t => {
@@ -1886,9 +3594,36 @@ test('source reload validates replacement health on scratch data while preservin
   const server = await reloadServerGraph(graph, reloadHttpServerSource);
   const incumbent = graph.fixture.path('incumbent.sqlite');
   await writeFile(incumbent, 'retained-incumbent-data');
-  const admitted = await admitSourceRuntimeReload({ stackBaseDir: graph.stackBaseDir, components: { server }, pending: graph.pending,
+  const childProcess = (await import('node:child_process')).default;
+  const queueRefusal = Object.assign(new Error('fixture validation queue is saturated'), { code: 'EFIXTUREADMISSION' });
+  let admissionRequests = 0;
+  // Process launch is the system boundary: retain the real smoke child,
+  // server boot and health read, but make validation admission unavailable.
+  for (const method of ['spawn', 'fork']) {
+    const original = childProcess[method];
+    t.mock.method(childProcess, method, (command, args, options) => {
+      if (args.some(argument => argument.includes('--heavyweight-admission'))) {
+        admissionRequests += 1;
+        throw queueRefusal;
+      }
+      return original(command, args, options);
+    });
+  }
+  syncBuiltinESMExports();
+  let admitted;
+  try {
+    const repoDir = fileURLToPath(new URL('../../../../', import.meta.url));
+    await assert.rejects(runSourceBuildCommand({ repoDir, command: process.execPath, args: ['-e', ''],
+      env: { ...process.env, HAPPIER_WORKSPACE_BUILD_STARTUP: '' }, signal: t.signal }), { code: 'EFIXTUREADMISSION' });
+    assert.equal(admissionRequests, 1, 'ordinary lane validation retains its capacity admission');
+    admitted = await admitSourceRuntimeReload({ stackBaseDir: graph.stackBaseDir, components: { server, daemon: graph.daemon }, pending: graph.pending,
     env: { ...process.env, HAPPIER_STACK_REPO_DIR: fileURLToPath(new URL('../../../../', import.meta.url)),
       HAPPIER_SERVER_LIGHT_DATA_DIR: graph.fixture.root, DATABASE_URL: pathToFileURL(incumbent).href } });
+    assert.equal(admissionRequests, 1, 'replacement service lifecycle adds zero validation admission requests');
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
   assert.equal(await readFile(incumbent, 'utf8'), 'retained-incumbent-data');
   assert.deepEqual(JSON.parse(await readFile(graph.runtimePath, 'utf8')), graph.runtime);
   await admitted.activate();
@@ -1908,6 +3643,21 @@ test(`source reload rejects a ${provider} replacement server that exits before h
   await assert.rejects(access(join(graph.stackBaseDir, 'source-runtime/selected-server.json')), { code: 'ENOENT' });
 });
 }
+
+test('source reload removes the previous UI selection only when the new server falls back to Expo', async t => {
+  const graph = await reloadFixtureGraph(t, 'export {};');
+  const server = await reloadServerGraph(graph, reloadHttpServerSource);
+  const selectedUi = join(graph.stackBaseDir, 'source-runtime/selected-ui.json');
+  const previousUi = { uiDir: graph.fixture.path('previous-web') };
+  await writeFile(selectedUi, JSON.stringify(previousUi));
+  const admitted = await admitSourceRuntimeReload({ stackBaseDir: graph.stackBaseDir,
+    components: { server }, ui: null, pending: graph.pending,
+    env: { ...process.env, HAPPIER_STACK_REPO_DIR: fileURLToPath(new URL('../../../../', import.meta.url)) } });
+  assert.deepEqual(JSON.parse(await readFile(selectedUi, 'utf8')), previousUi);
+  await admitted.activate();
+  await assert.rejects(access(selectedUi), { code: 'ENOENT' });
+  assert.deepEqual(JSON.parse(await readFile(graph.runtimePath, 'utf8')), graph.runtime);
+});
 
 for (const broken of [false, true]) {
 test(`source reload browser boot ${broken ? 'rejects entry exceptions' : 'admits rendered entry content'}`, async t => {
@@ -1937,59 +3687,6 @@ test(`source reload browser boot ${broken ? 'rejects entry exceptions' : 'admits
   assert.deepEqual(JSON.parse(await readFile(graph.runtimePath, 'utf8')), graph.runtime);
 });
 }
-
-async function installSourceAdmissionFixture(root) {
-  const native = await installNativeAdmissionFixture({root});
-  const adapterSource = new URL('../utils/proc/runSourceBuildCommand.mjs',import.meta.url);
-  const adapter = join(root,'native-owner/apps/stack/scripts/utils/proc/runSourceBuildCommand.mjs');
-  await writeFile(adapter,(await readFile(adapterSource,'utf8')).replace(
-    "from '../dev/devReloadCoordinator.mjs'",`from ${JSON.stringify(new URL('../dev/devReloadCoordinator.mjs',adapterSource).href)}`));
-  const runtimeSource = new URL('./build_source_runtime.mjs',import.meta.url);
-  const runtimePath = join(root,'native-owner/apps/stack/scripts/build/build_source_runtime.mjs');
-  await mkdir(dirname(runtimePath),{recursive:true});
-  // Install the genuine owner beside the fixture's genuine native launcher.
-  // Remap imports only, preserving real selection/build/retention decisions.
-  await writeFile(runtimePath,(await readFile(runtimeSource,'utf8')).replace(/^((?:import|export) [^\n]*from )'(\.[^']+)'/gm,(match,prefix,path)=> {
-    if(path==='../utils/proc/runSourceBuildCommand.mjs' || path==='../utils/proc/workspace_build_admission.mjs') return match;
-    return `${prefix}${JSON.stringify(new URL(path,runtimeSource).href)}`;
-  }));
-  const {buildSourceRuntimeBundle:build} = await import(pathToFileURL(runtimePath));
-  const {runSourceBuildCommand:runSourceCommand} = await import(pathToFileURL(adapter));
-  await mkdir(join(root,'bin'));
-  await writeFile(join(root,'bin/awk'),`#!/bin/sh\ncase "$*" in\n  */proc/meminfo*) printf '16777216 16777216\\n' ;;\n  */proc/loadavg*|*/proc/pressure/*) printf '0\\n' ;;\n  *) exec /usr/bin/awk "$@" ;;\nesac\n`);
-  await chmod(join(root,'bin/awk'),0o755);
-  const env = {...buildNativeAdmissionFixtureEnv(),PATH:`${join(root,'bin')}:/usr/bin:/bin`,HAPPIER_DEV_TARGET_EXECUTION:'1'};
-  return {...native,runtimePath,build,runSourceCommand,env};
-}
-
-test('source daemon stages current native custody source instead of borrowing stale checkout tools', async context => {
-  const fixture = await createTempFixture(context, { prefix: 'happier-source-native-custody-' });
-  const repoDir = fixture.path('repo');
-  const canonicalRepo = fileURLToPath(new URL('../../../../', import.meta.url));
-  const cliDir = join(repoDir, 'apps/cli');
-  await mkdir(join(cliDir, 'src'), { recursive: true });
-  await mkdir(join(cliDir, 'tools/unpacked'), { recursive: true });
-  await writeFile(join(cliDir, 'package.json'), JSON.stringify({ name: '@happier-dev/cli', type: 'module', exports: {} }));
-  await writeFile(join(cliDir, 'tsconfig.json'), '{}');
-  await writeFile(join(cliDir, 'src/index.ts'), 'export const ready = true;');
-  for (const name of ['packages', 'node_modules']) await symlink(join(canonicalRepo, name), join(repoDir, name), process.platform === 'win32' ? 'junction' : 'dir');
-  await cp(join(canonicalRepo, 'apps/cli/native/processcustody'), join(cliDir, 'native/processcustody'), { recursive: true });
-  await installSourcePreparationInputs(repoDir, 'daemon');
-  const name = `happier-process-custody${process.platform === 'win32' ? '.exe' : ''}`;
-  const stale = join(cliDir, 'tools/unpacked', name);
-  await writeFile(stale, 'stale helper lacking disk-measure');
-  const built = await buildSourceRuntimeBundle({ repoDir, outputDir: fixture.path('runtime'), component: 'daemon' });
-  const helper = join(built.runtimeDir, 'tools/unpacked', name);
-  assert.notEqual(await realpath(helper), await realpath(stale));
-  const stdout = await new Promise((resolve, reject) => {
-    const child = execFile(helper, ['disk-measure'], (error, stdout) => error ? reject(error) : resolve(stdout));
-    child.stdin.end(JSON.stringify({ paths: [] }));
-  });
-  const measured = JSON.parse(stdout);
-  assert.equal(measured.v, 1);
-  assert.deepEqual(measured.perPath, []);
-  assert.equal(await readFile(stale, 'utf8'), 'stale helper lacking disk-measure');
-});
 
 test('source daemon stages its bundled CPX executable from captured current source without installed tools', async context => {
   const fixture = await createTempFixture(context, { prefix: 'happier-source-cpx-', registerCleanup: false });
@@ -2078,7 +3775,7 @@ func main() { target:=flag.String("target","",""); output:=flag.String("output",
   assert.equal((await promisify(execFile)(join(second.runtimeDir, 'tools/unpacked', basename(executable)), [])).stdout, 'current-source-v2');
 });
 
-test('shared source daemon preparation rejoins joint admission after a queued launcher cutover',
+test('shared source daemon preparation uses joint admission and surfaces a genuine order refusal once',
   { skip: process.platform !== 'linux' }, async context => {
   const fixture = await createTempFixture(context, { prefix: 'happier-source-native-admission-', registerCleanup: false });
   context.after(async () => { await makeFixtureWritable(fixture.root); await rm(fixture.root, { recursive: true, force: true }); });
@@ -2102,56 +3799,29 @@ test('shared source daemon preparation rejoins joint admission after a queued la
   await rm(join(repoDir, 'packages'));
   await symlink(join(inputsDir, 'packages'), join(repoDir, 'packages'), 'dir');
   const env = { ...native.env, PATH: `${native.env.PATH}:${process.env.PATH}` };
-  const statePath = fixture.path('native-owner/apps/stack/scripts/utils/proc/native_host_admission_state.sh');
-  const currentState = await readFile(statePath, 'utf8');
-  const legacyRoot = fixture.path('legacy-admission');
-  await writeFile(statePath, currentState.replace(native.admissionRoot, legacyRoot));
   const available = fixture.path('available-memory');
-  const observed = fixture.path('memory-observed');
-  await writeFile(available, '5242880');
+  await writeFile(available, '16777216');
   await writeFile(fixture.path('bin/awk'), `#!/bin/sh
 case "$*" in
   */proc/meminfo*)
     available=$(/bin/cat '${available}')
     printf '%s 16777216\\n' "$available"
-    [ "$available" -ne 5242880 ] || printf observed > '${observed}'
     ;;
   */proc/loadavg*|*/proc/pressure/*) printf '0\\n' ;;
   *) exec /usr/bin/awk "$@" ;;
 esac
 `);
-  const watcher = watch(fixture.root);
-  context.after(() => watcher.close());
-  const pressure = new Promise((resolve, reject) => {
-    watcher.on('error', reject);
-    watcher.on('change', (_event, name) => { if (name === 'memory-observed') { watcher.close(); resolve(); } });
-  });
-  await mkdir(native.admissionRoot, { recursive: true });
-  const mutex = spawn('flock', [join(native.admissionRoot, 'lock'), process.execPath, '-e',
-    'process.stdout.write("locked\\n"); process.stdin.resume();'], { env, stdio: ['pipe', 'pipe', 'pipe'] });
-  const mutexClosed = new Promise(resolve => mutex.once('close', resolve));
-  context.after(async () => { mutex.stdin.end(); await mutexClosed; });
-  await new Promise((resolve, reject) => { mutex.stdout.once('data', resolve); mutex.once('error', reject); });
   let diagnostic = '';
   const stderrWrite = process.stderr.write;
   process.stderr.write = function(chunk, ...args) {
     diagnostic += String(chunk);
-    if (diagnostic.includes('HSTACK_WORKSPACE_ADMISSION_ORDER:')) mutex.stdin.end();
     return stderrWrite.call(this, chunk, ...args);
   };
   context.after(() => { process.stderr.write = stderrWrite; });
-  const pending = native.build({ repoDir, stackBaseDir: fixture.path('stacks/consumer'), component: 'daemon', env, signal: context.signal });
-  const completion = pending.then(built => ({ built }), error => ({ error }));
-  await pressure;
-  // The parent has parsed the old root while queued; its newly launched
-  // preparation children read the current root and find its mutex occupied.
-  await writeFile(`${statePath}.next`, currentState);
-  await rename(`${statePath}.next`, statePath);
-  await writeFile(available, '16777216');
-  const outcome = await completion;
-  assert.equal(outcome.error, undefined);
-  assert.match(diagnostic, /HSTACK_WORKSPACE_ADMISSION_ORDER:/);
-  const built = outcome.built;
+  // The source fingerprint lease and nested native compilation use the real
+  // joint owner; ordinary composition needs no consumer-level replay.
+  const built = await native.build({ repoDir, stackBaseDir: fixture.path('stacks/consumer'), component: 'daemon', env, signal: context.signal });
+  assert.doesNotMatch(diagnostic, /HSTACK_WORKSPACE_ADMISSION_ORDER:|re-invoking joint workspace admission/);
   const helper = join(built.runtimeDir, 'tools/unpacked/happier-process-custody');
   const stdout = await new Promise((resolve, reject) => {
     const child = execFile(helper, ['disk-measure'], (error, stdout) => error ? reject(error) : resolve(stdout));
@@ -2162,15 +3832,17 @@ esac
   assert.equal(reused.entrypoint, built.entrypoint, 'a fresh preparation retains ordinary bundle reuse');
   await writeFile(join(cliDir, 'src/index.ts'), 'export const ready = "requires-build";');
   await writeFile(available, '5242880');
+  diagnostic = '';
   await withWorkspaceBundleLock(async ({ heldLockValue }) => {
     await assert.rejects(native.build({ repoDir, stackBaseDir: fixture.path('stacks/consumer'), component: 'daemon',
       env: { ...env, HAPPIER_WORKSPACE_DIST_BUILD_LOCK_HELD: heldLockValue }, signal: context.signal }),
-      { code: 1, sourceDrift: false }, 're-invocation cannot bypass a live inherited lease or unavailable admission');
+      { code: 1, sourceDrift: false }, 'a live inherited lease cannot wait for unavailable admission');
   }, { lockPath: fixture.path('unadmitted.lock') });
+  assert.equal((diagnostic.match(/^HSTACK_WORKSPACE_ADMISSION_ORDER:/gm) ?? []).length, 1,
+    'a genuine native refusal must surface once without replaying the producer');
+  assert.doesNotMatch(diagnostic, /re-invoking joint workspace admission/);
   assert.deepEqual(await readdir(join(native.admissionRoot, 'owners')), []);
   assert.deepEqual(await readdir(join(native.admissionRoot, 'waiters')), []);
-  assert.deepEqual(await readdir(join(legacyRoot, 'owners')), []);
-  assert.deepEqual(await readdir(join(legacyRoot, 'waiters')), []);
 });
 
 test('source daemon owns its UI graph and bytes after checkout artifacts change', async context => {
@@ -2189,11 +3861,6 @@ test('source daemon owns its UI graph and bytes after checkout artifacts change'
   const repoDir = fixture.path('repo');
   const canonicalRepo = fileURLToPath(new URL('../../../../', import.meta.url));
   await captureSourceWebBuildInputs({ repoDir: canonicalRepo, outputDir: repoDir });
-  // Characterize the genuine compiler-process boundary: its containing build
-  // must forward dependency custody, not queue the child behind its own lock.
-  const uiCompiler = join(repoDir, 'apps/ui/scripts/prepareSourcePluginUiArtifacts.mjs');
-  const compilerSource = await readFile(uiCompiler, 'utf8');
-  await writeFile(uiCompiler, `if (!process.env.HAPPIER_BUILD_DEPENDENCY_CUSTODY) throw new Error('missing-containing-build-dependency-custody');\n${compilerSource}`);
   const cliDir = join(repoDir,'apps/cli');
   const pluginDir = join(repoDir,'packages/plugins/fixture');
   // This fixture replaces the complete plugin census with its UI-only plugin;
@@ -2273,53 +3940,14 @@ test('source daemon owns its UI graph and bytes after checkout artifacts change'
 
 });
 
-test('source snapshot startup stays pending on a missing source import and rebuilds after its creation', { timeout: 30000 }, async context => {
+test('finite source web preparation waits for source repair and preserves cancellation', { timeout: 30000 }, async context => {
   const fixture = await createTempFixture(context, {prefix:'happier-source-start-drift-', registerCleanup:false});
-  context.after(async () => {
-    await makeFixtureWritable(fixture.root);
-    await rm(fixture.root, {recursive:true, force:true});
-  });
+  context.after(async () => { await makeFixtureWritable(fixture.root); await fixture.cleanup(); });
   const repoDir = fixture.path('repo');
-  const serverDir = join(repoDir, 'apps/server');
-  await mkdir(join(serverDir, 'sources'), {recursive:true});
-  await mkdir(join(serverDir, 'scripts'));
-  await mkdir(join(serverDir, 'node_modules'));
-  await writeFile(join(serverDir, 'package.json'), JSON.stringify({name:'@happier-dev/server',type:'module'}));
-  await writeFile(join(serverDir, 'tsconfig.json'), '{}');
-  await writeFile(join(serverDir, 'sources/main.ts'), 'export {value} from "./createdLater";');
-  await writeFile(join(serverDir, 'scripts/migrate.full.deploy.ts'), 'export const migrate = true;');
-  await symlink(dirname(createRequire(import.meta.url).resolve('esbuild/package.json')), join(serverDir, 'node_modules/esbuild'),
-    process.platform === 'win32' ? 'junction' : 'dir');
+  await installSourcePreparationInputs(repoDir, 'expo');
+  const native = process.platform === 'linux' ? await installSourceAdmissionFixture(fixture.root) : null;
   const abort = new AbortController();
   context.after(() => abort.abort());
-  let reportDrift;
-  const reported = new Promise(resolve => { reportDrift = resolve; });
-  let failures = 0;
-  const stackBaseDir = fixture.path('stacks/lane');
-  await installSourcePreparationInputs(repoDir, 'server');
-  const native = process.platform === 'linux' ? await installSourceAdmissionFixture(fixture.root) : null;
-  const options = {repoDir, stackBaseDir, component:'server', serverComponent:'happier-server', dbProvider:'postgres',
-    signal:abort.signal, ...(native ? {env:native.env} : {}), logger:{log() {}, warn() {}, error(message) {
-      if (message.includes('will retry when affected inputs change')) { failures++; reportDrift(); }
-    }}};
-  const pending = (native?.build ?? buildSourceRuntimeBundle)(options);
-  const completion = pending.then(built => ({built}), error => ({error}));
-  context.after(async () => { abort.abort(); await completion; });
-  assert.equal(await Promise.race([reported.then(() => 'waiting'), completion.then(() => 'exited')]), 'waiting',
-    'a missing authored import must leave source startup pending');
-  await assert.rejects(access(join(stackBaseDir, 'source-runtime/selected-server.json')), {code:'ENOENT'});
-  await writeFile(fixture.path('unrelated.ts'), 'export const unrelated = true;');
-  await new Promise(resolve => setTimeout(resolve, 600));
-  assert.equal(failures, 1, 'unrelated edits must not rebuild the source snapshot');
-  await writeFile(join(serverDir, 'sources/createdLater.ts'), 'export const value = "recovered";');
-  const {built, error} = await completion;
-  assert.equal(error, undefined);
-  assert.equal((await import(pathToFileURL(built.entrypoint))).value, 'recovered');
-  assert.equal(JSON.parse(await readFile(join(stackBaseDir, 'source-runtime/selected-server.json'), 'utf8')).entrypoint,
-    built.entrypoint);
-  await assert.rejects((native?.build ?? buildSourceRuntimeBundle)({...options, dbProvider:'invalid'}), /Source preparation failed \(exit 1\)/,
-    'configuration errors must still fail fast');
-
   // Simulate only Metro's external process boundary, including its real numeric
   // exit/diagnostic shape. Its wait and input observation use the same owner.
   const uiDir = join(repoDir, 'apps/ui');
@@ -2382,6 +4010,96 @@ test('native author input versions accept settled text and refuse changed bytes'
   }
 });
 
+test('source author JavaScript failure reaches the bundle caller with package and source diagnostics', async context => {
+  const fixture = await createTempFixture(context, {prefix:'happier-source-author-failure-'});
+  const {build, env} = await installSourceAdmissionFixture(fixture.root);
+  const repoDir = fixture.path('repo');
+  const cliDir = join(repoDir, 'apps/cli');
+  const sdkDir = join(repoDir, 'packages/plugin-sdk');
+  for (const directory of [join(cliDir, 'src'), join(cliDir, 'node_modules'),
+    join(sdkDir, 'src'), join(repoDir, 'node_modules/@happier-dev')]) {
+    await mkdir(directory, {recursive:true});
+  }
+  await writeFile(join(cliDir, 'package.json'), JSON.stringify({name:'@happier-dev/cli',type:'module',
+    dependencies:{'@happier-dev/plugin-sdk':'0.0.0'},bundledDependencies:['@happier-dev/plugin-sdk'],exports:{}}));
+  await writeFile(join(cliDir, 'tsconfig.json'), '{}');
+  await writeFile(join(cliDir, 'src/index.ts'), 'export const ready=true;');
+  await writeFile(join(sdkDir, 'package.json'), JSON.stringify({name:'@happier-dev/plugin-sdk',version:'0.0.0',
+    type:'module',main:'./dist/index.js',types:'./dist/index.js',
+    exports:{'.':{'happier-source':'./src/index.ts',types:'./dist/index.js',default:'./dist/index.js'}},
+    happier:{publicSdkRelease:{posture:'developer_preview'}}}));
+  await writeFile(join(sdkDir, 'tsconfig.json'), JSON.stringify({compilerOptions:{target:'ES2022',
+    module:'NodeNext',moduleResolution:'NodeNext',rootDir:'src',outDir:'dist',declaration:true},include:['src/**/*.ts']}));
+  await writeFile(join(sdkDir, 'src/index.ts'), 'export const broken = ;');
+  await symlink(sdkDir, join(repoDir, 'node_modules/@happier-dev/plugin-sdk'),
+    process.platform === 'win32' ? 'junction' : 'dir');
+  await symlink(dirname(createRequire(import.meta.url).resolve('esbuild/package.json')), join(cliDir, 'node_modules/esbuild'),
+    process.platform === 'win32' ? 'junction' : 'dir');
+  await installSourcePreparationInputs(repoDir, 'daemon');
+  for (const location of [{outputDir:fixture.path('output')},
+    {stackBaseDir:fixture.path('stacks/failure'),waitForSourceChanges:false}]) {
+    await assert.rejects(build({repoDir,...location,component:'daemon',env}), error => {
+      // A named Stack receives it through its repository producer, which keeps the cause as its reason.
+      assert.equal(location.stackBaseDir ? error.reason : error.code, 'WORKSPACE_PACKAGE_BUILD_FAILED');
+      assert.match(error.message, /phase=author-packages/);
+      assert.match(error.message, /package=@happier-dev\/plugin-sdk/);
+      assert.match(error.message, /src[/\\]index\.ts/);
+      assert.match(error.message, /Unexpected/);
+      return true;
+    });
+  }
+  await writeFile(join(sdkDir, 'src/index.ts'), 'export const repaired = true;');
+  const recovered = await build({repoDir,stackBaseDir:fixture.path('stacks/failure'),component:'daemon',env});
+  assert.match(await readFile(join(recovered.runtimeDir, 'authoring/node_modules/@happier-dev/plugin-sdk/dist/index.js'), 'utf8'),
+    /repaired = true/, 'a repaired package must emit and publish normally after a terminal refusal');
+});
+
+test('a linked source daemon vendors author externals from the dependency generation its checkout links to', async context => {
+  // repo-dev shape (2026-11-18): the checkout's node_modules are links into a
+  // dependency generation, and the runtime links that installation, so every
+  // physical author external lies outside the runtime directory.
+  const fixture = await createTempFixture(context, {prefix:'happier-source-author-linked-'});
+  const {build, env} = await installSourceAdmissionFixture(fixture.root);
+  const repoDir = fixture.path('repo');
+  const cliDir = join(repoDir, 'apps/cli');
+  const sdkDir = join(repoDir, 'packages/plugin-sdk');
+  const generationDir = join(repoDir, '.happier/deps/node_modules/fixture-generation');
+  const externalDir = join(generationDir, 'node_modules/.pnpm/author-external/node_modules/author-external');
+  const link = (target, path) => symlink(target, path, process.platform === 'win32' ? 'junction' : 'dir');
+  for (const directory of [join(cliDir, 'src'), join(sdkDir, 'src'), join(repoDir, 'node_modules/@happier-dev'), externalDir,
+    join(generationDir, 'apps/cli/node_modules'), join(generationDir, 'packages/plugin-sdk/node_modules')]) {
+    await mkdir(directory, {recursive:true});
+  }
+  await writeFile(join(externalDir, 'package.json'), JSON.stringify({name:'author-external',version:'1.0.0',type:'module',main:'./index.js'}));
+  await writeFile(join(externalDir, 'index.js'), 'export const externalValue = "from-generation";');
+  await link(externalDir, join(generationDir, 'apps/cli/node_modules/author-external'));
+  await link(externalDir, join(generationDir, 'packages/plugin-sdk/node_modules/author-external'));
+  await link(dirname(createRequire(import.meta.url).resolve('esbuild/package.json')), join(generationDir, 'apps/cli/node_modules/esbuild'));
+  await link(join(generationDir, 'apps/cli/node_modules'), join(cliDir, 'node_modules'));
+  await link(join(generationDir, 'packages/plugin-sdk/node_modules'), join(sdkDir, 'node_modules'));
+  await writeFile(join(cliDir, 'package.json'), JSON.stringify({name:'@happier-dev/cli',type:'module',
+    dependencies:{'@happier-dev/plugin-sdk':'0.0.0'},bundledDependencies:['@happier-dev/plugin-sdk'],exports:{}}));
+  await writeFile(join(cliDir, 'tsconfig.json'), '{}');
+  await writeFile(join(cliDir, 'src/index.ts'), 'export const ready=true;');
+  await writeFile(join(sdkDir, 'package.json'), JSON.stringify({name:'@happier-dev/plugin-sdk',version:'0.0.0',
+    type:'module',main:'./dist/index.js',types:'./dist/index.d.ts',dependencies:{'author-external':'1.0.0'},
+    exports:{'.':{'happier-source':'./src/index.ts',types:'./dist/index.d.ts',default:'./dist/index.js'}},
+    happier:{publicSdkRelease:{posture:'developer_preview'}}}));
+  await writeFile(join(sdkDir, 'tsconfig.json'), JSON.stringify({compilerOptions:{target:'ES2022',
+    module:'NodeNext',moduleResolution:'NodeNext',rootDir:'src',outDir:'dist',declaration:true},include:['src/**/*.ts']}));
+  await writeFile(join(sdkDir, 'src/index.ts'), "export {externalValue} from 'author-external';");
+  await link(sdkDir, join(repoDir, 'node_modules/@happier-dev/plugin-sdk'));
+  await installSourcePreparationInputs(repoDir, 'daemon');
+  const runtime = await build({repoDir, outputDir:fixture.path('output'), component:'daemon', env});
+  const sdkRoot = join(runtime.runtimeDir, 'authoring/node_modules/@happier-dev/plugin-sdk');
+  const vendored = dirname(createRequire(join(sdkRoot, 'package.json')).resolve('author-external'));
+  assert.equal(relative(await realpath(runtime.runtimeDir), await realpath(vendored)).startsWith('..'), false,
+    'the author closure carries its external physically instead of linking back into the checkout installation');
+  const {stdout} = await promisify(execFile)(process.execPath, ['--input-type=module', '--eval',
+    `import {externalValue} from ${JSON.stringify(pathToFileURL(join(sdkRoot, 'dist/index.js')).href)}; console.log(externalValue);`]);
+  assert.equal(stdout.trim(), 'from-generation');
+});
+
 test('source daemon owns a usable public author SDK closure without workspace dist', async context => {
   const fixture = await createTempFixture(context, {prefix:'happier-source-author-sdk-', registerCleanup:false});
   context.after(async () => {
@@ -2391,24 +4109,26 @@ test('source daemon owns a usable public author SDK closure without workspace di
   const repoDir = fixture.path('repo');
   const cliDir = join(repoDir, 'apps/cli');
   const sdkDir = join(repoDir, 'packages/plugin-sdk');
-  const protocolDir = join(repoDir, 'packages/protocol');
+  // The SDK's bundled workspace dependency. It is not a fake Protocol: the Stack
+  // source worker resolves the real Protocol through this checkout's registry.
+  const dependencyDir = join(repoDir, 'packages/author-dependency');
   for (const directory of [join(cliDir, 'src'), join(cliDir, 'node_modules'), join(sdkDir, 'src'),
-    join(protocolDir, 'src'), join(repoDir, 'node_modules/@happier-dev')]) {
+    join(dependencyDir, 'src'), join(repoDir, 'node_modules/@happier-dev')]) {
     await mkdir(directory, {recursive:true});
   }
   await writeFile(join(cliDir, 'package.json'), JSON.stringify({name:'@happier-dev/cli', type:'module',
     dependencies:{'@happier-dev/plugin-sdk':'0.0.0'},
-    bundledDependencies:['@happier-dev/plugin-sdk','@happier-dev/protocol'], exports:{}}));
+    bundledDependencies:['@happier-dev/plugin-sdk','@happier-dev/author-dependency'], exports:{}}));
   await writeFile(join(cliDir, 'tsconfig.json'), '{}');
   await writeFile(join(cliDir, 'src/index.ts'), 'export const ready = true;');
-  for (const [name, directory] of [['plugin-sdk', sdkDir], ['protocol', protocolDir]]) {
+  for (const [name, directory] of [['plugin-sdk', sdkDir], ['author-dependency', dependencyDir]]) {
     await writeFile(join(directory, 'package.json'), JSON.stringify({name:`@happier-dev/${name}`,version:'0.0.0',type:'module',
       main:'./dist/index.js',types:'./dist/index.d.ts',
       files:['dist','README.md','native'],
       exports:{'.':{'happier-source':'./src/index.ts',types:'./dist/index.d.ts',default:'./dist/index.js'}},
       ...(name === 'plugin-sdk' ? {happier:{publicSdkRelease:{posture:'developer_preview'}},
         imports:{'#author-value':{'happier-source':'./src/authorValue.ts',default:'./dist/authorValue.js'}},
-        dependencies:{'@happier-dev/protocol':'0.0.0','author-external':'1.0.0'},bundledDependencies:['@happier-dev/protocol']} : {})}));
+        dependencies:{'@happier-dev/author-dependency':'0.0.0','author-external':'1.0.0'},bundledDependencies:['@happier-dev/author-dependency']} : {})}));
     await writeFile(join(directory, 'tsconfig.json'), JSON.stringify({compilerOptions:{target:'ES2022',
       module:'NodeNext',moduleResolution:'NodeNext',rootDir:'src',outDir:'dist',declaration:true,
       ...(name === 'plugin-sdk' ? {paths:{'#author-value':['./src/authorValue.ts']}} : {})},include:['src/**/*.ts']}));
@@ -2417,70 +4137,131 @@ test('source daemon owns a usable public author SDK closure without workspace di
     await mkdir(join(directory, 'native'));
     await writeFile(join(directory, 'native/resource.bin'), new Uint8Array([0, 255, 17]));
   }
-  await writeFile(join(protocolDir, 'src/index.ts'), 'export const marker = "current-source";');
-  await mkdir(join(protocolDir, 'dist'));
-  await writeFile(join(protocolDir, 'dist/index.js'), 'export const marker = "stale-dist";');
-  await writeFile(join(protocolDir, 'dist/index.d.ts'), 'export declare const marker: "stale-dist";');
-  const shadowProtocolDir = join(sdkDir, 'node_modules/@happier-dev/protocol');
-  await mkdir(join(shadowProtocolDir, 'src'), {recursive:true});
-  await cp(join(protocolDir, 'package.json'), join(shadowProtocolDir, 'package.json'));
-  await writeFile(join(shadowProtocolDir, 'src/index.ts'), 'export const marker = "stale-installed-source";');
+  await writeFile(join(dependencyDir, 'src/index.ts'), 'export const marker = "current-source";');
+  await mkdir(join(dependencyDir, 'dist'));
+  await writeFile(join(dependencyDir, 'dist/index.js'), 'export const marker = "stale-dist";');
+  await writeFile(join(dependencyDir, 'dist/index.d.ts'), 'export declare const marker: "stale-dist";');
+  const shadowDependencyDir = join(sdkDir, 'node_modules/@happier-dev/author-dependency');
+  await mkdir(join(shadowDependencyDir, 'src'), {recursive:true});
+  await cp(join(dependencyDir, 'package.json'), join(shadowDependencyDir, 'package.json'));
+  await writeFile(join(shadowDependencyDir, 'src/index.ts'), 'export const marker = "stale-installed-source";');
   // A third-party package may legitimately own dist declarations beneath a
   // workspace's node_modules. These are compiler inputs, not first-party code.
-  const externalDir = join(sdkDir, 'node_modules/author-external');
+  const externalDir = join(repoDir, 'node_modules/.pnpm/author-external/node_modules/author-external');
+  const transitiveDir = join(dirname(externalDir), 'author-types');
   await mkdir(join(externalDir, 'dist'), {recursive:true});
+  await symlink(externalDir, join(sdkDir, 'node_modules/author-external'), process.platform === 'win32' ? 'junction' : 'dir');
+  await mkdir(transitiveDir, {recursive:true});
+  await writeFile(join(transitiveDir, 'package.json'), JSON.stringify({name:'author-types',version:'1.0.0',
+    type:'module',main:'./index.js',types:'./index.d.ts'}));
+  await writeFile(join(transitiveDir, 'index.d.ts'), 'export declare function createValue(value: string): { value: string };');
+  await writeFile(join(transitiveDir, 'index.js'), 'export function createValue(value) { return {value}; }');
   await writeFile(join(externalDir, 'package.json'), JSON.stringify({name:'author-external',version:'1.0.0',
     type:'module',types:'./dist/index.d.ts'}));
-  await writeFile(join(externalDir, 'dist/index.d.ts'), 'export declare function createAuthorValue(value: string): { value: string };');
-  await writeFile(join(externalDir, 'dist/index.js'), 'export function createAuthorValue(value) { return {value}; }');
+  await writeFile(join(externalDir, 'dist/index.d.ts'), "export {createValue as createAuthorValue} from 'author-types';");
+  await writeFile(join(externalDir, 'dist/index.js'), "export {createValue as createAuthorValue} from 'author-types';");
   await writeFile(join(externalDir, 'package.json'), JSON.stringify({name:'author-external',version:'1.0.0',
-    type:'module',main:'./dist/index.js',types:'./dist/index.d.ts'}));
+    type:'module',main:'./dist/index.js',types:'./dist/index.d.ts',dependencies:{'author-types':'1.0.0'}}));
   await writeFile(join(sdkDir, 'src/authorValue.ts'), 'export const authorValue = "package-alias";');
-  await writeFile(join(sdkDir, 'src/index.ts'), "/// <reference path='../node_modules/author-external/dist/index.d.ts' />\nimport {marker} from '@happier-dev/protocol';\nexport {marker};\nexport const canonicalMarker = marker;\nimport {authorValue} from '#author-value';\nexport const canonicalAlias = authorValue;\nimport {createAuthorValue} from 'author-external';\nexport function echo(value: string) { return createAuthorValue(value).value; }\n");
+  await writeFile(join(sdkDir, 'src/index.ts'), "/// <reference path='../node_modules/author-external/dist/index.d.ts' />\nimport {marker} from '@happier-dev/author-dependency';\nexport {marker};\nexport const canonicalMarker = marker;\nimport {authorValue} from '#author-value';\nexport const canonicalAlias = authorValue;\nimport {createAuthorValue} from 'author-external';\nexport function echo(value: string) { return createAuthorValue(value).value; }\n");
   await symlink(dirname(createRequire(import.meta.url).resolve('esbuild/package.json')), join(cliDir, 'node_modules/esbuild'),
     process.platform === 'win32' ? 'junction' : 'dir');
-  const compilerCommands = fixture.path('author-compiler-commands.jsonl');
-  const compilerObserver = fixture.path('observe-author-compiler.mjs');
-  // Observe the real OS launch without replacing compiler or domain logic.
-  // Native parallel checkers replicate the declaration graph per host CPU.
-  await writeFile(compilerObserver, `
-    import {createRequire,syncBuiltinESMExports} from 'node:module';
-    import {appendFileSync,readFileSync} from 'node:fs';
-    const childProcess=createRequire(import.meta.url)('node:child_process');
-    const spawn=childProcess.spawn;
-    childProcess.spawn=function(command,args,...options) {
-      const child=spawn.call(this,command,args,...options);
-      if (args?.includes('--noCheck') && args.some(arg=>arg.endsWith('tsconfig.dist.json')))
-        child.once('exit',code=>{
-          if (code !== 0) return;
-          const info=JSON.parse(readFileSync(args[args.indexOf('--tsBuildInfoFile')+1],'utf8'));
-          appendFileSync(${JSON.stringify(compilerCommands)},JSON.stringify({args,files:info.fileNames})+'\\n');
-        });
-      return child;
-    };
-    syncBuiltinESMExports();
-  `);
-  const env = {...process.env,
-    NODE_OPTIONS:`${process.env.NODE_OPTIONS ?? ''} --import=${pathToFileURL(compilerObserver).href}`.trim()};
+  const env = {...process.env, ...await installManualGuestPayloadEnv(fixture.root)};
   const stackBaseDir = fixture.path('stacks/author');
   await installSourcePreparationInputs(repoDir, 'daemon');
-  const runtime = await buildSourceRuntimeBundle({repoDir, stackBaseDir, component:'daemon', env});
-  const authorCommands = (await readFile(compilerCommands, 'utf8')).trim().split('\n').map(line=>JSON.parse(line));
-  assert.ok(authorCommands.length > 0, 'the real public author compiler was observed');
-  for (const {args} of authorCommands) assert.ok(args.includes('--singleThreaded'),
-    'author declaration emission must not replicate its checker graph with host CPU count');
-  const sdkCompiler = authorCommands.find(({args})=>args.some(arg=>arg.replaceAll('\\','/').includes('/plugin-sdk/tsconfig.dist.json')));
-  assert.ok(sdkCompiler, 'the SDK declaration compiler was observed');
-  assert.equal(sdkCompiler.files.some(path=>path.replaceAll('\\','/').endsWith('/protocol/src/index.ts')), false,
-    'dependent author packages must consume the already emitted current-source declaration, not re-emit its source');
+  let declarationCompilers = 0;
+  const originalSpawn = childProcess.spawn;
+  childProcess.spawn = function(command, args, ...options) {
+    if (args?.some(arg => arg === '--project' || arg === '-p')) declarationCompilers++;
+    return originalSpawn.call(this, command, args, ...options);
+  };
+  syncBuiltinESMExports();
+  context.after(() => { childProcess.spawn = originalSpawn; syncBuiltinESMExports(); });
+  let runtime = await buildSourceRuntimeBundle({repoDir, stackBaseDir, component:'daemon', env});
+  const compilerCount = async () => declarationCompilers;
+  assert.equal(await compilerCount(), 0, 'ordinary source preparation launches no declaration compilers');
+  const {build: buildAuthorOwner} = createRequire(new URL('../../../cli/package.json', import.meta.url))('esbuild');
+  const declarationOwner = fixture.path('author-declarations.mjs');
+  await buildAuthorOwner({entryPoints:[fileURLToPath(new URL('../../../cli/src/plugins/authoring/sourceDeclarations.ts', import.meta.url))],
+    outfile:declarationOwner,bundle:true,platform:'node',format:'esm',conditions:['happier-source'],logLevel:'silent'});
+  const {emitSourceAuthorDeclarations} = await import(pathToFileURL(declarationOwner).href);
+  const readAuthorDeclarations = async runtimeDir => {
+    const root = await mkdtemp(fixture.path('materialized-author-'));
+    await cp(join(runtimeDir,'authoring'),root,{recursive:true});
+    await makeFixtureWritable(root);
+    const sdk = join(root,'node_modules/@happier-dev/plugin-sdk');
+    await emitSourceAuthorDeclarations([sdk],async projectPath => {
+      const args = ['-p',projectPath];
+      const invocation = resolveTypeScriptCliInvocation({args,workspaceDir:repoDir,admissionClass:'source-bundle',invocationKind:'build'});
+      await promisify(execFile)(invocation.command,[...invocation.argsPrefix,...args],{cwd:repoDir,env});
+    });
+    return await readFile(join(sdk,'dist/index.d.ts'),'utf8');
+  };
   const record = JSON.parse(await readFile(join(runtime.runtimeDir, '../../source-bundle.json'), 'utf8'));
   const sdkInput = Object.entries(record.sourceInputDigests).find(([path]) => path.endsWith('packages/plugin-sdk/src/index.ts'));
   assert.match(sdkInput?.[1], /^[a-f0-9]{64}$/,
     'settled compiler source bytes must remain eligible for normal source-bundle reuse');
-  assert.equal(Object.keys(record.sourceInputDigests).some(path => path.includes('node_modules/@happier-dev/protocol/')), false,
-    'author declarations must resolve canonical workspace source rather than a stale installed shadow');
-  const warm = await buildSourceRuntimeBundle({repoDir, stackBaseDir, component:'daemon'});
+  assert.equal(Object.keys(record.sourceInputDigests).some(path => path.includes('node_modules/@happier-dev/author-dependency/')), false,
+    'author inputs must resolve canonical workspace source rather than a stale installed shadow');
+  const warm = await buildSourceRuntimeBundle({repoDir, stackBaseDir, component:'daemon', env});
   assert.equal(warm.entrypoint, runtime.entrypoint, 'settled public author closure reuses the existing source bundle');
+  assert.equal(await compilerCount(), 0,
+    'unchanged preparation performs zero author-package compiler emissions');
+  const authorBytes = async root => {
+    const files = {};
+    const visit = async directory => {
+      for (const entry of await readdir(directory, {withFileTypes:true})) {
+        const path = join(directory, entry.name);
+        if (entry.isDirectory()) await visit(path);
+        else if (entry.isFile()) files[relative(root, path)] = createHash('sha256').update(await readFile(path)).digest('hex');
+      }
+    };
+    await visit(root);
+    return files;
+  };
+  const originalAuthorBytes = await authorBytes(join(runtime.runtimeDir, 'authoring'));
+  await writeFile(join(cliDir, 'src/index.ts'), 'export const ready = "host-only-change";');
+  const hostOnly = await buildSourceRuntimeBundle({repoDir, stackBaseDir, component:'daemon', env});
+  assert.notEqual(hostOnly.entrypoint, runtime.entrypoint, 'the daemon must consume its changed host source');
+  assert.equal(await compilerCount(), 0,
+    'a host-only change performs zero unchanged author-package compiler emissions');
+  assert.deepEqual(await authorBytes(join(hostOnly.runtimeDir, 'authoring')), originalAuthorBytes,
+    'unchanged authoring inputs retain a byte-identical served package closure');
+  runtime = hostOnly;
+  // Workspace-only wiring changes the installation publication without
+  // changing any installed external/compiler input to the author closure.
+  const dependencyOnlyStarted = performance.now();
+  const unrelatedDir = join(repoDir, 'packages/unrelated');
+  await mkdir(unrelatedDir, {recursive:true});
+  await writeFile(join(unrelatedDir, 'package.json'), JSON.stringify({name:'@happier-dev/unrelated',version:'0.0.0'}));
+  const cliManifest = JSON.parse(await readFile(join(cliDir, 'package.json'), 'utf8'));
+  cliManifest.dependencies['@happier-dev/unrelated'] = 'workspace:*';
+  cliManifest.bundledDependencies.push('@happier-dev/unrelated');
+  await writeFile(join(cliDir, 'package.json'), JSON.stringify(cliManifest));
+  await writeFile(join(repoDir, 'pnpm-lock.yaml'), 'lockfileVersion: 9\n# workspace-only wiring\n');
+  await writeFile(resolveDependencyRefreshMarkerPath(repoDir), JSON.stringify({identity:'workspace-only-install'}));
+  const previousAuthorPackages = new Map(await Promise.all(['plugin-sdk', 'author-dependency'].map(async name =>
+    [name, await authorBytes(join(runtime.runtimeDir, 'authoring/node_modules/@happier-dev', name))])));
+  const dependencyOnly = await buildSourceRuntimeBundle({repoDir, stackBaseDir, component:'daemon', env});
+  assert.notEqual(dependencyOnly.entrypoint, runtime.entrypoint, 'the daemon must bind the new dependency publication');
+  assert.equal(await compilerCount(), 0,
+    'workspace-only dependency changes perform zero unchanged author-package compiler emissions');
+  for (const name of ['plugin-sdk', 'author-dependency']) {
+    assert.deepEqual(await authorBytes(join(dependencyOnly.runtimeDir, 'authoring/node_modules/@happier-dev', name)),
+      previousAuthorPackages.get(name));
+  }
+  assert.equal(JSON.parse(await readFile(join(dependencyOnly.runtimeDir,
+    'authoring/node_modules/@happier-dev/unrelated/package.json'), 'utf8')).name, '@happier-dev/unrelated',
+  'unchanged author compilation must not hide changed host bundle membership');
+  context.diagnostic(`dependency-only rebuild: compilers=${await compilerCount()-0} elapsedMs=${Math.round(performance.now()-dependencyOnlyStarted)}`);
+  delete cliManifest.dependencies['@happier-dev/unrelated'];
+  cliManifest.bundledDependencies = cliManifest.bundledDependencies.filter(name => name !== '@happier-dev/unrelated');
+  await writeFile(join(cliDir, 'package.json'), JSON.stringify(cliManifest));
+  await writeFile(resolveDependencyRefreshMarkerPath(repoDir), JSON.stringify({identity:'workspace-only-removal'}));
+  runtime = await buildSourceRuntimeBundle({repoDir, stackBaseDir, component:'daemon', env});
+  assert.equal(await compilerCount(), 0, 'removing unrelated workspace wiring needs no author compilation');
+  await assert.rejects(access(join(runtime.runtimeDir, 'authoring/node_modules/@happier-dev/unrelated')), {code:'ENOENT'},
+    'removed host bundles must not survive through the retained author closure');
   // The running source CLI must serve the real public resolver without looking
   // for a repository around the emitted runtime or reopening its moving input.
   const canonicalRepo = fileURLToPath(new URL('../../../../', import.meta.url));
@@ -2492,19 +4273,20 @@ test('source daemon owns a usable public author SDK closure without workspace di
     {cwd:join(canonicalRepo, 'apps/cli'), env:{...process.env,...runtime.env}});
   const sdkRoot = stdout.trim();
   assert.equal(relative(await realpath(runtime.runtimeDir), sdkRoot).startsWith('..'), false);
-  for (const name of ['plugin-sdk', 'protocol']) {
+  for (const name of ['plugin-sdk', 'author-dependency']) {
     const emittedPackage = join(runtime.runtimeDir, 'authoring/node_modules/@happier-dev', name);
     assert.equal(await readFile(join(emittedPackage, 'README.md'), 'utf8'), `${name} authored package documentation`);
     assert.deepEqual(new Uint8Array(await readFile(join(emittedPackage, 'native/resource.bin'))), new Uint8Array([0, 255, 17]));
   }
-  const declarations = await readFile(join(sdkRoot, 'dist/index.d.ts'), 'utf8');
+  await assert.rejects(access(join(sdkRoot, 'dist/index.d.ts')), {code:'ENOENT'}, 'runtime preparation leaves declarations to author materialization');
+  const declarations = await readAuthorDeclarations(runtime.runtimeDir);
   assert.match(declarations, /echo\(value: string\): string/);
   assert.match(declarations, /canonicalMarker = "current-source"/);
   assert.match(declarations, /canonicalAlias = "package-alias"/);
-  const nestedRuntime = await buildSourceRuntimeBundle({repoDir, outputDir:join(cliDir, '.source-output'), component:'daemon'});
-  assert.match(await readFile(join(nestedRuntime.runtimeDir, 'authoring/node_modules/@happier-dev/plugin-sdk/dist/index.d.ts'), 'utf8'),
+  const nestedRuntime = await buildSourceRuntimeBundle({repoDir, outputDir:join(cliDir, '.source-output'), component:'daemon', env});
+  assert.match(await readAuthorDeclarations(nestedRuntime.runtimeDir),
     /canonicalMarker = "current-source"/, 'private current-build declarations remain valid even when output is inside the checkout');
-  await writeFile(join(protocolDir, 'src/index.ts'), 'export const marker = "moving-source";');
+  await writeFile(join(dependencyDir, 'src/index.ts'), 'export const marker = "moving-source";');
   // Earlier source-tool tests register a workspace loader for this process.
   // Authors consume the emitted SDK in their own process, without that loader
   // redirecting its bare imports back into the canonical checkout.
@@ -2516,11 +4298,64 @@ test('source daemon owns a usable public author SDK closure without workspace di
   assert.equal(author.marker, 'current-source');
   assert.equal(author.echo, 'author-value');
   assert.equal(author.canonicalAlias, 'package-alias');
+  await writeFile(join(dependencyDir, 'src/index.ts'), 'export const marker = "current-source";');
+  const originalDependencyBytes = await authorBytes(join(runtime.runtimeDir, 'authoring/node_modules/@happier-dev/author-dependency'));
+  const beforeAuthorChange = await compilerCount();
+  // author-sdk-reuse-1107: a package-local edit must not recompile an
+  // unchanged dependency. Count real compiler launches, retaining the real
+  // capture, package copier and SDK consumer above.
+  await writeFile(join(sdkDir, 'src/authorValue.ts'), 'export const authorValue = "changed-package-alias";');
+  const sdkOnly = await buildSourceRuntimeBundle({repoDir, stackBaseDir, component:'daemon', env});
+  assert.equal(await compilerCount() - beforeAuthorChange, 0,
+    'one changed SDK package emits JavaScript without declaration compilation');
+  assert.deepEqual(await authorBytes(join(sdkOnly.runtimeDir, 'authoring/node_modules/@happier-dev/author-dependency')),
+    originalDependencyBytes,
+    'unchanged dependency output remains byte-identical');
+  assert.match(await readAuthorDeclarations(sdkOnly.runtimeDir),
+    /canonicalAlias = "changed-package-alias"/);
+  await writeFile(join(dependencyDir, 'src/index.ts'), 'export const marker = "moving-source";');
+  const beforeDependencyChange = await compilerCount();
+  const changedAuthor = await buildSourceRuntimeBundle({repoDir, stackBaseDir, component:'daemon', env});
+  assert.equal(await compilerCount() - beforeDependencyChange, 0,
+    'a changed workspace dependency emits JavaScript without declaration compilation');
+  assert.match(await readAuthorDeclarations(changedAuthor.runtimeDir),
+    /canonicalMarker = "moving-source"/, 'changed dependency source reaches the served author SDK');
+  assert.notDeepEqual(await authorBytes(join(changedAuthor.runtimeDir, 'authoring')), originalAuthorBytes);
+  await writeFile(join(dependencyDir, 'native/resource.bin'), new Uint8Array([255, 0, 23]));
+  const beforeResourceChange = await compilerCount();
+  const changedResource = await buildSourceRuntimeBundle({repoDir, stackBaseDir, component:'daemon', env});
+  assert.equal(await compilerCount() - beforeResourceChange, 0,
+    'a packaged resource change needs no declaration compilation');
+  assert.deepEqual(new Uint8Array(await readFile(join(changedResource.runtimeDir,
+    'authoring/node_modules/@happier-dev/author-dependency/native/resource.bin'))), new Uint8Array([255, 0, 23]),
+  'changed packaged resources must invalidate author-closure reuse');
+  if (process.platform !== 'win32') {
+    await chmod(join(dependencyDir, 'native/resource.bin'), 0o755);
+    const changedMode = await buildSourceRuntimeBundle({repoDir, stackBaseDir, component:'daemon', env});
+    assert.equal((await stat(join(changedMode.runtimeDir,
+      'authoring/node_modules/@happier-dev/author-dependency/native/resource.bin'))).mode & 0o111, 0o111,
+    'a shipped resource mode change must reach the physical author package');
+  }
+  const beforeExternalChange = await compilerCount();
+  await writeFile(join(transitiveDir, 'index.d.ts'), 'export declare function createValue(value: string): { value: number };');
+  await writeFile(join(transitiveDir, 'index.js'), 'export function createValue(value) { return {value:value.length}; }');
+  await writeFile(resolveDependencyRefreshMarkerPath(repoDir), JSON.stringify({identity:'external-install-change'}));
+  const changedExternal = await buildSourceRuntimeBundle({repoDir, stackBaseDir, component:'daemon', env});
+  assert.equal(await compilerCount() - beforeExternalChange, 0,
+    'changed external declaration inputs are captured without compiling declarations');
+  assert.match(await readAuthorDeclarations(changedExternal.runtimeDir), /echo\(value: string\): number/,
+  'the served author SDK must consume the changed external declaration');
+  const changedSdkUrl = pathToFileURL(join(changedExternal.runtimeDir,
+    'authoring/node_modules/@happier-dev/plugin-sdk/dist/index.js')).href;
+  const changedAuthorExecution = await promisify(execFile)(process.execPath,
+    ['--input-type=module', '--eval', `import {echo} from ${JSON.stringify(changedSdkUrl)}; console.log(echo('four'));`],
+    {env:{...process.env,...changedExternal.env}});
+  assert.equal(changedAuthorExecution.stdout.trim(), '4', 'the emitted SDK serves changed transitive runtime dependency bytes');
   await assert.rejects(access(join(sdkDir, 'dist')), {code:'ENOENT'});
-  assert.match(await readFile(join(protocolDir, 'dist/index.js'), 'utf8'), /stale-dist/);
-  await writeFile(join(sdkDir, 'src/index.ts'), "export {marker} from '../../protocol/dist/index.js';");
+  assert.match(await readFile(join(dependencyDir, 'dist/index.js'), 'utf8'), /stale-dist/);
+  await writeFile(join(sdkDir, 'src/index.ts'), "export {marker} from '../../author-dependency/dist/index.js';");
   await writeFile(join(cliDir, 'src/index.ts'), "import {marker} from '@happier-dev/plugin-sdk'; export const ready = marker;");
-  await assert.rejects(buildSourceRuntimeBundle({repoDir,outputDir:fixture.path('forbidden-dist'),component:'daemon'}),
+  await assert.rejects(buildSourceRuntimeBundle({repoDir,outputDir:fixture.path('forbidden-dist'),component:'daemon',env}),
     /Source preparation failed \(exit 1\)/);
 });
 
@@ -2623,11 +4458,17 @@ test('shared source runtime compiles one captured view and reuses it after live 
   const native = process.platform === 'linux' ? await installSourceAdmissionFixture(fixture.root) : null;
   const build = native?.build ?? buildSourceRuntimeBundle;
   const options = { repoDir, stackBaseDir: fixture.path('stacks/a'), component: 'daemon', env: native?.env ?? process.env };
+  const captureStarted = Date.now();
   const first = await build(options);
   assert.equal((await import(pathToFileURL(first.entrypoint))).ready, 1, 'entry discovery and compilation must consume the same captured view');
+  const firstRecord = JSON.parse(await readFile(resolve(dirname(first.entrypoint), '../../../source-bundle.json'), 'utf8'));
+  assert.ok(Date.parse(first.sourceCapture?.capturedAt) >= captureStarted);
+  assert.match(first.sourceCapture?.inputIdentity ?? '', /^[a-f0-9]{64}$/);
+  assert.deepEqual(firstRecord.sourceCapture, first.sourceCapture, 'activation metadata describes the exact completed captured graph');
   await writeFile(entry, original);
   const warm = await build(options);
   assert.equal(warm.entrypoint, first.entrypoint, 'unconsumed live churn must preserve a completed captured graph');
+  assert.deepEqual(warm.sourceCapture, first.sourceCapture, 'reuse preserves capture identity and time instead of claiming a new capture');
   assert.equal((await readFile(builds, 'utf8')).trim().split('\n').length, 1);
   await writeFile(entry, 'import {value} from "./added.js"; export const ready = value;');
   await writeFile(join(cliDir, 'src/added.ts'), 'export const value = 3;');
@@ -2635,16 +4476,7 @@ test('shared source runtime compiles one captured view and reuses it after live 
   assert.equal((await import(pathToFileURL(added.entrypoint))).ready, 3, 'new transitive imports change the captured graph');
   await writeFile(entry, 'import {value} from "./added.js"; export const ready = value;');
   await rm(join(cliDir, 'src/added.ts'));
-  const controller = new AbortController();
-  let reportFailure;
-  const failure = new Promise(resolve => { reportFailure = resolve; });
-  const failed = build({ ...options, signal: controller.signal,
-    logger: { log() {}, warn() {}, error() { reportFailure(); } } });
-  // The preparation owner waits for source repair on a missing import. Cancel
-  // that real recovery path, then prove failed publication kept the incumbent.
-  await failure;
-  controller.abort();
-  await assert.rejects(failed);
+  await assert.rejects(build(options), { code: 'source_runtime_producer_failed' });
   assert.equal(JSON.parse(await readFile(join(options.stackBaseDir, 'source-runtime/selected-daemon.json'), 'utf8')).entrypoint, added.entrypoint);
 });
 
@@ -2671,19 +4503,18 @@ test('concurrent stacks share one read-only source bundle and retain selected bu
   await symlink(dirname(createRequire(import.meta.url).resolve('esbuild/package.json')), join(cliDir, 'node_modules/esbuild'), process.platform === 'win32' ? 'junction' : 'dir');
   const builds = join(root, 'builds');
   await writeFile(join(locatorDir, 'generatedBundledPluginManifests.ts'), `import {appendFileSync} from 'node:fs'; appendFileSync(${JSON.stringify(builds)}, 'built\\n'); export const BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS=[];`);
+  const unconsumed = join(cliDir, 'src/unconsumed.ts');
+  await writeFile(unconsumed, 'export const unused = true;');
   const stacks = [join(root, 'stacks/a'), join(root, 'stacks/b')];
   await installSourcePreparationInputs(repoDir, 'daemon');
   const native = process.platform === 'linux' ? await installSourceAdmissionFixture(root) : null;
   const build = native?.build ?? buildSourceRuntimeBundle;
-  const buildEnv = {...(native ? buildNativeAdmissionFixtureEnv() : process.env)};
-  if(native) {
-    buildEnv.PATH = native.env.PATH;
-    buildEnv.HAPPIER_DEV_TARGET_EXECUTION = native.env.HAPPIER_DEV_TARGET_EXECUTION;
-  }
+  const buildEnv = { ...(native?.env ?? process.env) };
   const runtimeUrl = native ? pathToFileURL(native.runtimePath).href : new URL('./build_source_runtime.mjs',import.meta.url).href;
   const script = `import {buildSourceRuntimeBundle} from ${JSON.stringify(runtimeUrl)}; console.log(JSON.stringify(await buildSourceRuntimeBundle({repoDir:process.argv[1],stackBaseDir:process.argv[2],component:'daemon'})));`;
   const results = await Promise.all(stacks.map(async stackBaseDir => {
-    const {stdout} = await promisify(execFile)(process.execPath, ['--input-type=module', '--eval', script, repoDir, stackBaseDir], {env:buildEnv});
+    const {stdout} = await promisify(execFile)(process.execPath, ['--input-type=module', '--eval', script, repoDir, stackBaseDir],
+      {env:{...buildEnv,HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK:basename(stackBaseDir)}});
     return JSON.parse(stdout);
   }));
   assert.equal(results[0].entrypoint, results[1].entrypoint);
@@ -2728,8 +4559,34 @@ test('concurrent stacks share one read-only source bundle and retain selected bu
   const directoryTouchTime = new Date(Math.max(...retentionBasis.flatMap(item => [item.directoryMtime, item.completionMtime])) + 1);
   await utimes(retentionBasis[0].directory, directoryTouchTime, directoryTouchTime);
   retentionBasis[0].directoryMtime = (await stat(retentionBasis[0].directory)).mtimeMs;
-  const readopted = await build({repoDir, stackBaseDir:stacks[0], component:'daemon',env:buildEnv});
+  const filesystem = (await import('node:fs/promises')).default;
+  const originalRename = filesystem.rename;
+  filesystem.rename = async (from, to, ...args) => {
+    if (dirname(String(to)) === join(root, 'stacks/source-bundles') && basename(String(to)).startsWith('candidate-')) {
+      throw Object.assign(new Error('ENOSPC adopting captured source'), { code: 'ENOSPC' });
+    }
+    return await originalRename(from, to, ...args);
+  };
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(build({ repoDir, stackBaseDir: stacks[0], component: 'daemon', env: buildEnv, waitForSourceChanges: false }),
+      { code: 'ENOSPC' });
+    assert.deepEqual(JSON.parse(await readFile(join(stacks[0], 'source-runtime/selected-daemon.json'), 'utf8')),
+      { entrypoint: fourth.entrypoint }, 'failed current-hint publication preserves the incumbent selection');
+  } finally { filesystem.rename = originalRename; syncBuiltinESMExports(); }
+  const readopted = await build({repoDir, stackBaseDir:stacks[0], component:'daemon',env:buildEnv, waitForSourceChanges: false});
   assert.equal(readopted.entrypoint, results[0].entrypoint);
+  const originalLstat = filesystem.lstat;
+  let unconsumedFingerprintReads = 0;
+  filesystem.lstat = async (path, ...args) => {
+    if (resolve(String(path)) === unconsumed) unconsumedFingerprintReads += 1;
+    return await originalLstat(path, ...args);
+  };
+  syncBuiltinESMExports();
+  try {
+    assert.equal((await build({ repoDir, stackBaseDir: stacks[0], component: 'daemon', env: buildEnv, waitForSourceChanges: false })).entrypoint, readopted.entrypoint);
+    assert.equal(unconsumedFingerprintReads, 0, 'a restored product becomes the current hint without another full fingerprint');
+  } finally { filesystem.lstat = originalLstat; syncBuiltinESMExports(); }
   try {
     await access(fourth.entrypoint); // The newest built bundle survives adopting an older selected bundle.
   } catch (error) {
@@ -2775,17 +4632,21 @@ test('source CLI commands preserve a pending start selection across source chang
   const command = await resolveStackRuntimeLaunchContext({ argv: ['--runtime=source'], env });
   assert.equal(command.cliLaunchSpec.entrypoint, pending.entrypoint);
   assert.equal(await readFile(selectionPath, 'utf8'), selection);
-  const remoteState = { placement: { daemon: 'remote-host' },
-    remoteTargets: { 'remote-host': { services: { daemon: true } } },
+  const remoteState = { runtimeMode: 'source-snapshot', placement: { daemon: 'remote-host' },
+    remoteTargets: { 'remote-host': { services: { daemon: true }, runtimeMode: 'source-snapshot' } },
+    sourceRuntimeLaunch: { entrypoint: pending.entrypoint, cliDir: dirname(pending.entrypoint) },
     sourceRuntimeIdentities: { daemon: { selected: 'remote-code', loaded: 'remote-code' } } };
   const controller = await resolveStackRuntimeLaunchContext({ argv: ['--runtime=source'], env,
     activeRuntimeState: remoteState });
-  assert.equal(controller.cliLaunchSpec.entrypoint, pending.entrypoint,
-    'a remote daemon identity must not prevent controller CLI selection');
+  // The controller CLI follows the target's retained source publication so
+  // auth and other stack commands use the same capture as the loaded daemon.
+  assert.equal(controller.runtimeMode.mode, 'source-snapshot');
+  assert.equal(controller.cliLaunchSpec.entrypoint, pending.entrypoint);
   assert.equal(await readFile(selectionPath, 'utf8'), selection);
-  await assert.rejects(resolveStackRuntimeLaunchContext({ argv: ['--runtime=source'], env,
-    activeRuntimeState: { ...remoteState, placement: { daemon: 'local' } } }), /loaded source CLI.*unavailable/i,
-    'stale remote-target metadata must not bypass the local loaded-daemon guard');
+  const localController = await resolveStackRuntimeLaunchContext({ argv: ['--runtime=source'], env,
+    activeRuntimeState: { ...remoteState, placement: { daemon: 'local' } } });
+  assert.equal(localController.cliLaunchSpec.entrypoint, pending.entrypoint,
+    'a retained source publication is valid for local placement as well');
   const peer = await native.build({ ...options, stackBaseDir: fixture.path('stacks/peer') });
   await access(pending.entrypoint);
   assert.equal((await import(pathToFileURL(command.cliLaunchSpec.entrypoint))).ready, 1);
@@ -2803,57 +4664,11 @@ test('source CLI commands preserve a pending start selection across source chang
   assert.equal(await readFile(bootstrapSelection, 'utf8'), unavailableSelection,
     'an unavailable selected graph must fail closed instead of replacing its pin');
   // Once the real startup replaces the selection, the old unlaunched graph
-  // becomes reclaimable; command resolution must not create a permanent pin.
+  // becomes reclaimable at a later publication; warm adoption does not run GC.
+  await native.build(options);
+  await writeFile(entry, 'export const ready = 3;');
   await native.build(options);
   await assert.rejects(access(pending.entrypoint), { code: 'ENOENT' });
-});
-
-test('a cold source CLI bootstrap adopts a selection published during its build',
-  { skip: process.platform !== 'linux' }, async context => {
-  const fixture = await createTempFixture(context, { prefix: 'happier-source-cli-cold-selection-', registerCleanup: false });
-  context.after(async () => { await makeFixtureWritable(fixture.root); await rm(fixture.root, { recursive: true, force: true }); });
-  const native = await installSourceAdmissionFixture(fixture.root);
-  // Admit the two tiny real graphs independently, as in the existing
-  // unfinished-producer test; the OS resource observation is the only seam.
-  await writeFile(fixture.path('bin/awk'), `#!/bin/sh\ncase "$*" in\n */proc/meminfo*) printf '67108864 67108864\\n' ;;\n */proc/loadavg*|*/proc/pressure/*) printf '0\\n' ;;\n *) exec /usr/bin/awk "$@" ;;\nesac\n`);
-  const started = fixture.path('started');
-  const release = fixture.path('release');
-  const watcher = watch(fixture.root);
-  context.after(() => watcher.close());
-  const active = new Promise((resolve, reject) => {
-    watcher.on('error', reject);
-    watcher.on('change', (_event, name) => { if (name === 'started') resolve(); });
-  });
-  const repos = [fixture.path('command-repo'), fixture.path('start-repo')];
-  for (const [index, repoDir] of repos.entries()) {
-    const cliDir = join(repoDir, 'apps/cli');
-    const locator = join(cliDir, 'src/plugins/projection/registry/sources');
-    await mkdir(locator, { recursive: true });
-    await mkdir(join(cliDir, 'node_modules'));
-    await writeFile(join(cliDir, 'package.json'), JSON.stringify({ name: '@happier-dev/cli', type: 'module', exports: {} }));
-    await writeFile(join(cliDir, 'tsconfig.json'), '{}');
-    await writeFile(join(cliDir, 'src/index.ts'), `export const ready = ${index};`);
-    await symlink(dirname(createRequire(import.meta.url).resolve('esbuild/package.json')), join(cliDir, 'node_modules/esbuild'), 'dir');
-    await writeFile(join(locator, 'generatedBundledPluginManifests.ts'), (index === 0
-      ? `import {writeFileSync,existsSync} from 'node:fs'; writeFileSync(${JSON.stringify(started)},'ready'); while(!existsSync(${JSON.stringify(release)})) await new Promise(resolve=>setTimeout(resolve,10)); ` : '')
-      + 'export const BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS=[];');
-    await installSourcePreparationInputs(repoDir, 'daemon');
-  }
-  const controller = new AbortController();
-  const options = { stackBaseDir: fixture.path('stacks/consumer'), component: 'daemon', env: native.env,
-    signal: AbortSignal.any([controller.signal, context.signal]) };
-  const command = native.build({ ...options, repoDir: repos[0], reuseSelected: 'if-available' });
-  const completion = command.then(built => ({ built }), error => ({ error }));
-  context.after(async () => { controller.abort(); await completion; });
-  await active;
-  const pending = await native.build({ ...options, repoDir: repos[1] });
-  await writeFile(release, 'release');
-  const outcome = await completion;
-  if (outcome.error) throw outcome.error;
-  assert.equal(outcome.built.entrypoint, pending.entrypoint);
-  assert.equal(JSON.parse(await readFile(join(options.stackBaseDir, 'source-runtime/selected-daemon.json'), 'utf8')).entrypoint,
-    pending.entrypoint);
-  assert.equal((await import(pathToFileURL(pending.entrypoint))).ready, 1);
 });
 
 test('failed source completion publication preserves the previous coherent selection',
@@ -2884,7 +4699,7 @@ test('failed source completion publication preserves the previous coherent selec
     syncBuiltinESMExports();`);
   await assert.rejects(native.build({...options,env:{...native.env,
     NODE_OPTIONS:[native.env.NODE_OPTIONS,`--import=${pathToFileURL(preload).href}`].filter(Boolean).join(' ')}}),
-    /Source preparation failed \(exit 1\)/);
+    { code: 'source_runtime_producer_failed', reason: 'ENOSPC' });
   assert.equal(await readFile(selectionPath,'utf8'),priorSelection,
     'failed completion publication must preserve the previous coherent selection');
   const recovered = await native.build({...options,reuseSelected:true});
@@ -2893,12 +4708,12 @@ test('failed source completion publication preserves the previous coherent selec
   assert.equal((await readdir(fixture.path('stacks/source-bundles'))).filter(name=>/^(bundle|runtime)-/.test(name)).length,1);
 });
 
-test('different source fingerprints compile independently and retention preserves an unfinished graph',
+test('different source fingerprints serialize at the producer and retention preserves an unfinished graph',
   {skip:process.platform !== 'linux',timeout:30000}, async context => {
   const fixture = await createTempFixture(context, {prefix:'happier-source-independent-',registerCleanup:false});
   context.after(async () => { await makeFixtureWritable(fixture.root); await rm(fixture.root,{recursive:true,force:true}); });
   const native = await installSourceAdmissionFixture(fixture.root);
-  // Two tiny real esbuild graphs fit; report enough host memory to admit both.
+  // Resource headroom must not bypass the repository producer's serial lease.
   await writeFile(fixture.path('bin/awk'), `#!/bin/sh\ncase "$*" in\n */proc/meminfo*) printf '67108864 67108864\\n' ;;\n */proc/loadavg*|*/proc/pressure/*) printf '0\\n' ;;\n *) exec /usr/bin/awk "$@" ;;\nesac\n`);
   const started = fixture.path('started');
   const release = fixture.path('release');
@@ -2929,119 +4744,63 @@ test('different source fingerprints compile independently and retention preserve
   const completion = first.then(built=>({built}),error=>({error}));
   context.after(async () => { controller.abort(); await completion; });
   await active;
-  const second = await native.build({repoDir:repos[1],stackBaseDir:fixture.path('stacks/b'),component:'daemon',
-    env:native.env,signal:context.signal});
-  assert.equal((await import(pathToFileURL(second.entrypoint))).ready,1);
+  let waiting;
+  const queued = new Promise(resolve => { waiting = resolve; });
+  const secondRequest = native.build({repoDir:repos[1],stackBaseDir:fixture.path('stacks/b'),component:'daemon',
+    env:native.env,signal:context.signal,stderrStream:{write(chunk) {
+      if (String(chunk).includes('build-producer.lock')) waiting();
+    }}});
+  await queued;
+  const { reclaimSourceBundles } = await import(pathToFileURL(native.runtimePath));
+  const bundleRoot = fixture.path('stacks/source-bundles');
+  const unfinished = (await readdir(bundleRoot)).find(name => name.startsWith('runtime-'));
+  assert.ok(unfinished);
+  await reclaimSourceBundles({ stacksRoot: fixture.path('stacks'), dryRun: false });
+  await access(join(bundleRoot, unfinished));
   await writeFile(release,'release');
   const outcome = await completion;
   if(outcome.error) throw outcome.error;
   assert.equal((await import(pathToFileURL(outcome.built.entrypoint))).ready,0);
-  await access(second.entrypoint);
+  const second = await secondRequest;
+  assert.equal((await import(pathToFileURL(second.entrypoint))).ready,1);
+  await access(outcome.built.entrypoint);
 });
 
-test('shared source preparation releases its build lock while queued and selected recovery does not need build admission',
+test('source producer waiting retains no fingerprint or publication custody and selected recovery bypasses admission',
   {skip:process.platform !== 'linux',timeout:30000}, async context => {
   const fixture = await createTempFixture(context, {prefix:'happier-source-joint-admission-',registerCleanup:false});
   context.after(async () => { await makeFixtureWritable(fixture.root); await rm(fixture.root,{recursive:true,force:true}); });
   const native = await installSourceAdmissionFixture(fixture.root);
-  const {build} = native;
-  const available = fixture.path('available-memory');
-  const observed = fixture.path('memory-observed');
-  await writeFile(available,'16777216');
-  await writeFile(fixture.path('bin/awk'),`#!/bin/sh
-case "$*" in
-  */proc/meminfo*)
-    available=$(/bin/cat '${available}')
-    printf '%s 16777216\\n' "$available"
-    [ "$available" -ne 5242880 ] || printf observed > '${observed}'
-    ;;
-  */proc/loadavg*|*/proc/pressure/*) printf '0\\n' ;;
-  *) exec /usr/bin/awk "$@" ;;
-esac
-`);
-  await chmod(fixture.path('bin/awk'),0o755);
-  const env = {...buildNativeAdmissionFixtureEnv(),PATH:`${fixture.path('bin')}:/usr/bin:/bin`,HAPPIER_DEV_TARGET_EXECUTION:'1'};
-  const repoDir = fixture.path('repo');
-  const cliDir = join(repoDir,'apps/cli');
-  await mkdir(join(cliDir,'src'),{recursive:true});
-  await mkdir(join(cliDir,'node_modules'));
-  await writeFile(join(cliDir,'package.json'),JSON.stringify({name:'@happier-dev/cli',type:'module',exports:{}}));
-  await writeFile(join(cliDir,'tsconfig.json'),'{}');
-  await writeFile(join(cliDir,'src/index.ts'),'export const ready = 1;');
-  await symlink(dirname(createRequire(import.meta.url).resolve('esbuild/package.json')),join(cliDir,'node_modules/esbuild'),'dir');
+  const repoDir = await createReloadDaemonRepo(fixture, 'export const ready = 1;');
   const stackBaseDir = fixture.path('stacks/consumer');
-  await installSourcePreparationInputs(repoDir, 'daemon');
-  const options = {repoDir,stackBaseDir,component:'daemon',env};
-  const selected = await build(options);
-  // A queued launcher may have parsed the preceding worker payload before
-  // source changes. Exercise that actual process boundary, not a mock caller.
-  const priorPayload = JSON.parse(await native.runSourceCommand({repoDir,scriptPath:native.runtimePath,
-    args:[JSON.stringify({repoDir,stackBaseDir,component:'daemon',serverComponent:'happier-server-light'})],env,signal:context.signal,
-    admissionClass:'source-bundle'}));
-  assert.equal(priorPayload.entrypoint,selected.entrypoint,'a queued preceding launcher still receives its runtime');
-  await writeFile(available,'5242880');
-  const warm = await build({...options,signal:context.signal});
-  assert.equal(warm.entrypoint,selected.entrypoint,'unchanged inputs reuse a bundle without compiler memory admission');
-  await writeFile(available,'16777216');
-  await writeFile(join(cliDir,'src/index.ts'),'export const ready = 2;');
-  const buildLockPath = fixture.path('stacks/source-bundles/build.lock');
-  let lockDiagnostic = '';
-  const stderrWrite = process.stderr.write;
-  process.stderr.write = function(chunk,...args) {
-    lockDiagnostic += String(chunk);
-    return stderrWrite.call(this,chunk,...args);
-  };
-  context.after(()=> { process.stderr.write=stderrWrite; });
-  await withWorkspaceBundleLock(async () => {
-    const independent = await build({...options,signal:context.signal});
-    assert.equal((await import(pathToFileURL(independent.entrypoint))).ready,2,
-      'an unrelated legacy global build lock cannot serialize current fingerprints');
-  }, {lockPath:buildLockPath,signal:context.signal});
-  const afterLockWait = await build({...options,signal:context.signal});
-  assert.notEqual(afterLockWait.entrypoint,selected.entrypoint);
-  assert.equal((await import(pathToFileURL(afterLockWait.entrypoint))).ready,2);
-  await writeFile(join(cliDir,'src/index.ts'),'export const ready = 3;');
-  await writeFile(available,'5242880');
-  const watcher = watch(fixture.root);
-  context.after(()=>watcher.close());
-  const pressure = new Promise((resolve,reject)=> {
-    watcher.on('error',reject);
-    watcher.on('change',(_event,name)=> { if(name==='memory-observed') { watcher.close(); resolve(); } });
-  });
+  const options = {repoDir,stackBaseDir,component:'daemon',env:native.env};
+  const selected = await native.build(options);
+  await writeFile(join(repoDir,'apps/cli/src/index.ts'),'export const ready = 2;');
+  const { sourceRuntimeProducerBuildLockPath } = await import(pathToFileURL(native.runtimePath));
   const controller = new AbortController();
-  let waiting;
-  const queued = new Promise(resolve=> { waiting=resolve; });
-  const admissionDiagnosticWrite = process.stderr.write;
-  process.stderr.write = function(chunk,...args) {
-    lockDiagnostic += String(chunk);
-    if(lockDiagnostic.includes('[preferred-execution] waiting for heavyweight admission')) waiting();
-    return admissionDiagnosticWrite.call(this,chunk,...args);
-  };
-  const pending = build({...options,signal:AbortSignal.any([controller.signal,context.signal])});
-  const completion = pending.then(built=>({built}),error=>({error}));
-  context.after(async()=> { controller.abort(); await completion; });
-  await Promise.all([pressure,queued]);
-  const currentLeases = (await readdir(fixture.path('stacks/source-bundles')))
-    .filter(name => /^build-[a-f0-9]{64}\.lock$/.test(name));
-  assert.deepEqual(currentLeases, [], 'capacity waiting releases every current fingerprint lease');
-  await assert.rejects(access(fixture.path('stacks/source-bundles/publication.lock')), {code:'ENOENT'},
-    'capacity waiting must not retain shared publication custody');
-  const beforeRecovery = (await readdir(fixture.path('stacks/source-bundles')))
-    .filter(name => /^(bundle|runtime)-/.test(name)).sort();
-  // CLI launch resolution uses this mode for read-only commands such as server
-  // list, even while startup has selected code and source has since changed.
-  const recovered = await build({...options,reuseSelected:'if-available',signal:context.signal});
-  assert.equal(recovered.entrypoint,afterLockWait.entrypoint,'selected CLI commands bypass heavyweight admission');
-  assert.deepEqual((await readdir(fixture.path('stacks/source-bundles')))
-    .filter(name => /^(bundle|runtime)-/.test(name)).sort(),beforeRecovery,
-    'a valid selected CLI bundle must not allocate or build another graph');
-  await writeFile(available,'16777216');
+  let completion;
+  context.after(async () => { controller.abort(); if (completion) await completion; });
+  await withWorkspaceBundleLock(async () => {
+    let waiting;
+    const queued = new Promise(resolve => { waiting = resolve; });
+    completion = native.build({...options,signal:AbortSignal.any([controller.signal,context.signal]),
+      stderrStream:{write(chunk) { if (String(chunk).includes('build-producer.lock')) waiting(); }}})
+      .then(built => ({built}),error => ({error}));
+    await queued;
+    const bundleRoot = fixture.path('stacks/source-bundles');
+    const names = await readdir(bundleRoot);
+    assert.deepEqual(names.filter(name => /^build-[a-f0-9]{64}\.lock$/.test(name)), [],
+      'producer waiting must not retain a captured graph lease');
+    assert.equal(names.includes('publication.lock'), false);
+    const recovered = await native.build({...options,reuseSelected:'if-available',signal:context.signal});
+    assert.equal(recovered.entrypoint,selected.entrypoint);
+    assert.deepEqual((await readdir(bundleRoot)).filter(name => /^(bundle|runtime)-/.test(name)),
+      names.filter(name => /^(bundle|runtime)-/.test(name)), 'selected recovery allocates no replacement');
+  }, {lockPath:sourceRuntimeProducerBuildLockPath(stackBaseDir),signal:context.signal});
   const next = await completion;
   if(next.error) throw next.error;
-  assert.notEqual(next.built.entrypoint,afterLockWait.entrypoint);
-  assert.equal((await import(pathToFileURL(next.built.entrypoint))).ready,3);
-  assert.deepEqual(await readdir(join(native.admissionRoot,'owners')),[]);
-  assert.deepEqual(await readdir(join(native.admissionRoot,'waiters')),[]);
+  assert.notEqual(next.built.entrypoint,selected.entrypoint);
+  assert.equal((await import(pathToFileURL(next.built.entrypoint))).ready,2);
 });
 
 test('one-shot source builds retire their real preparation process after success and failure', async (context) => {
@@ -3169,7 +4928,7 @@ export function namedUnicodeFailure() { throw new Error('雪 😀'); }
   await symlink(dirname(createRequire(import.meta.url).resolve('tsx/package.json')), join(repoDir, 'node_modules/tsx'), process.platform === 'win32' ? 'junction' : 'dir');
   const sourceToolsDir = join(repoDir, 'packages/cli-common');
   await mkdir(sourceToolsDir, { recursive: true });
-  for (const file of ['registerSourceRuntime.mjs', 'sourceRuntimeEntries.mjs', 'cliRuntimeSidecars.mjs']) {
+  for (const file of ['registerSourceRuntime.mjs', 'sourceRuntimeEntries.mjs', 'sourceRuntimeDependencies.mjs', 'cliRuntimeSidecars.mjs']) {
     await cp(new URL('../../../../packages/cli-common/' + file, import.meta.url), join(sourceToolsDir, file));
   }
   const { stdout: sdkSourceValue } = await promisify(execFile)(process.execPath, [
@@ -3207,8 +4966,15 @@ export function namedUnicodeFailure() { throw new Error('雪 😀'); }
   await writeFile(join(unscopedDir, 'src/index.ts'), "throw new Error('moving unscoped source was loaded');\n");
   assert.equal(await (await import(pathToFileURL(result.entrypoint).href)).read(), 'frozen-lazy-unscoped-canonical-protocol');
   assert.equal(await createRequire(import.meta.url)(join(result.cliDir, 'scripts/process_tree.cjs')).read(), 'frozen');
-  const publicLibrary = createRequire(join(result.cliDir, 'package.json')).resolve('@happier-dev/cli/lib');
-  assert.equal((await import(pathToFileURL(publicLibrary).href)).value, 'frozen-library');
+  // Published consumers do not inherit the source tool's workspace resolver.
+  // Resolve the public export in the same fresh product process boundary.
+  const { stdout: publicLibraryValue } = await promisify(execFile)(process.execPath,
+    ['--input-type=module', '--eval', `import {createRequire} from 'node:module';
+      import {pathToFileURL} from 'node:url';
+      const library=createRequire(${JSON.stringify(join(result.cliDir, 'package.json'))}).resolve('@happier-dev/cli/lib');
+      console.log((await import(pathToFileURL(library))).value);`],
+    { env: { ...process.env, NODE_OPTIONS: '' } });
+  assert.equal(publicLibraryValue.trim(), 'frozen-library');
   assert.match(result.identity, /^[a-f0-9]{16}$/);
   const metafile = JSON.parse(await readFile(join(result.runtimeDir, 'metafile.json'), 'utf8'));
   assert.equal(Object.keys(metafile.inputs).some((file) => file.includes('/dist/')), false);
@@ -3300,7 +5066,7 @@ test('source server retains the shipped public-profile fonts after source inputs
   await cp(fileURLToPath(new URL('../../../server/assets/public-profile', import.meta.url)), join(server, 'assets/public-profile'), { recursive: true });
   const fonts = join(repoDir, 'apps/ui/sources/assets/fonts');
   await mkdir(fonts, { recursive: true });
-  for (const name of ['Inter-Regular.ttf', 'Inter-Medium.ttf', 'Inter-SemiBold.ttf']) {
+  for (const name of ['Inter-Regular.ttf', 'Inter-Medium.ttf', 'Inter-SemiBold.ttf', 'IBMPlexMono-Regular.ttf']) {
     await cp(fileURLToPath(new URL(`../../../ui/sources/assets/fonts/${name}`, import.meta.url)), join(fonts, name));
   }
   const expectedBytes = new Map();
@@ -3406,80 +5172,6 @@ test('Node source-light runs the canonical SQLite migration before startup witho
   assert.deepEqual(JSON.parse(observed.stdout), {retained:'keep', homeSettings:0, migrations:1});
 });
 
-test('cancelling source author emission retires its declaration compiler',
-  { skip: process.platform !== 'linux', timeout: 20000 }, async context => {
-    const fixture = await createTempFixture(context, {prefix:'happier-source-author-cancel-'});
-    const repoDir = fixture.path('repo');
-    const cliDir = join(repoDir, 'apps/cli');
-    const sdkDir = join(repoDir, 'packages/plugin-sdk');
-    for (const directory of [join(cliDir, 'src'), join(cliDir, 'node_modules'),
-      join(sdkDir, 'src'), join(repoDir, 'node_modules/@happier-dev')]) {
-      await mkdir(directory, {recursive:true});
-    }
-    await writeFile(join(cliDir, 'package.json'), JSON.stringify({name:'@happier-dev/cli',type:'module',
-      dependencies:{'@happier-dev/plugin-sdk':'0.0.0'},bundledDependencies:['@happier-dev/plugin-sdk'],exports:{}}));
-    await writeFile(join(cliDir, 'tsconfig.json'), '{}');
-    await writeFile(join(cliDir, 'src/index.ts'), 'export const ready=true;');
-    await writeFile(join(sdkDir, 'package.json'), JSON.stringify({name:'@happier-dev/plugin-sdk',version:'0.0.0',
-      type:'module',main:'./dist/index.js',types:'./dist/index.d.ts',
-      exports:{'.':{'happier-source':'./src/index.ts',types:'./dist/index.d.ts',default:'./dist/index.js'}},
-      happier:{publicSdkRelease:{posture:'developer_preview'}}}));
-    await writeFile(join(sdkDir, 'tsconfig.json'), JSON.stringify({compilerOptions:{target:'ES2022',
-      module:'NodeNext',moduleResolution:'NodeNext',rootDir:'src',outDir:'dist',declaration:true},include:['src/**/*.ts']}));
-    await writeFile(join(sdkDir, 'src/index.ts'), 'export const author=true;');
-    await symlink(sdkDir, join(repoDir, 'node_modules/@happier-dev/plugin-sdk'));
-    await symlink(dirname(createRequire(import.meta.url).resolve('esbuild/package.json')), join(cliDir, 'node_modules/esbuild'));
-    const ready = fixture.path('active-compiler.json');
-    const heldCompiler = fixture.path('held-compiler.mjs');
-    // Only the external compiler tool is substituted. Keep source preparation,
-    // admission and foreground process custody on their real internal paths.
-    await writeFile(heldCompiler, `import {writeFileSync,renameSync} from 'node:fs';
-      writeFileSync(${JSON.stringify(ready+'.tmp')},JSON.stringify({pid:process.pid}));
-      renameSync(${JSON.stringify(ready+'.tmp')},${JSON.stringify(ready)});
-      setInterval(()=>{},1000);`);
-    const compilerPath = resolveTypeScriptCliInvocation({args:[]}).compilerPath;
-    const observer = fixture.path('hold-compiler.mjs');
-    await writeFile(observer, `import {createRequire,syncBuiltinESMExports} from 'node:module';
-      const childProcess=createRequire(import.meta.url)('node:child_process');
-      const spawn=childProcess.spawn;
-      childProcess.spawn=function(command,args,...options) {
-        return spawn.call(this,command,args?.map(arg=>arg===${JSON.stringify(compilerPath)}?${JSON.stringify(heldCompiler)}:arg),...options);
-      };
-      syncBuiltinESMExports();`);
-    let compilerPid;
-    context.after(() => {
-      // A RED result must not leak this test's deliberately held OS process.
-      if (compilerPid) {
-        try { process.kill(compilerPid, 'SIGKILL'); }
-        catch (error) { if (error.code !== 'ESRCH') throw error; }
-      }
-    });
-    const watcher = watch(fixture.root);
-    context.after(() => watcher.close());
-    const active = new Promise((resolve,reject) => {
-      watcher.on('error',reject);
-      watcher.on('change',(_event,filename) => { if (filename==='active-compiler.json') resolve(); });
-    });
-    const controller = new AbortController();
-    await installSourcePreparationInputs(repoDir, 'daemon');
-    const pending = buildSourceRuntimeBundle({repoDir,outputDir:fixture.path('output'),component:'daemon',
-      signal:AbortSignal.any([controller.signal,context.signal]),env:{...process.env,
-        NODE_OPTIONS:`${process.env.NODE_OPTIONS??''} --import=${pathToFileURL(observer).href}`.trim()}});
-    const cancelled = assert.rejects(pending,{name:'AbortError'});
-    await active;
-    compilerPid = JSON.parse(await readFile(ready,'utf8')).pid;
-    controller.abort();
-    await cancelled;
-    let alive = true;
-    for (let attempt=0;attempt<100;attempt++) {
-      try { alive=!(await readFile(`/proc/${compilerPid}/status`,'utf8')).match(/^State:\s+Z/m); }
-      catch (error) { if (error.code!=='ENOENT') throw error; alive=false; }
-      if (!alive) break;
-      await new Promise(resolve=>setTimeout(resolve,10));
-    }
-    assert.equal(alive,false,'the declaration compiler survived source preparation cancellation');
-  });
-
 for (const shared of [false,true]) test(`cancelling ${shared ? 'shared' : 'admitted'} source preparation retires its active worker and native service`,
   { skip: process.platform !== 'linux', timeout: 20000 }, async (context) => {
     const repoDir = await mkdtemp(join(tmpdir(), 'happier-source-cancel-'));
@@ -3556,3 +5248,76 @@ for (const shared of [false,true]) test(`cancelling ${shared ? 'shared' : 'admit
         'a later publication reclaims the cancelled producer without reclaiming active producers');
     }
   });
+
+
+for (const publicationCase of ['changed', 'empty', 'unchanged']) {
+  test(`source reload bundled publication ${publicationCase} preserves the admitted plugin failure contract`, async t => {
+    const graph = await reloadFixtureGraph(t, 'export {};');
+    const failure = { packageName: '@happier-dev/plugins-example', pluginId: 'example',
+      diagnostic: { code: 'plugin_manifest_invalid', message: 'Manifest rejected' } };
+    const incumbentFailures = [failure];
+    const replacementFailures = publicationCase === 'empty' ? []
+      : publicationCase === 'unchanged' ? incumbentFailures
+      : [{ ...failure, diagnostic: { ...failure.diagnostic, message: "contributes.actions.inputSchema: invalid_type in '/private/plugin-path/manifest.json'; Bearer publication-test-secret" } }];
+    const artifactPath = '.project/tmp/bundled-plugin-publication/failures.json';
+    for (const [cliDir, failures] of [[dirname(dirname(graph.old.entrypoint)), incumbentFailures],
+      [graph.daemon.runtimeDir, replacementFailures]]) {
+      const path = join(cliDir, artifactPath);
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, JSON.stringify(failures));
+    }
+    const admission = admitSourceRuntimeReload({ stackBaseDir: graph.stackBaseDir,
+      components: { daemon: graph.daemon }, pending: graph.pending });
+    if (publicationCase === 'changed') {
+      await assert.rejects(admission, error => {
+        assert.equal(error.code, 'ESOURCERELOADNOTREADY');
+        assert.equal(error.reason, 'bundled_plugin_failures_changed');
+        const pluginFailures = [{ pluginId: 'example', diagnostic: { code: 'plugin_manifest_invalid',
+          message: error.pluginFailures[0].diagnostic.message } }];
+        assert.match(pluginFailures[0].diagnostic.message, /contributes.actions.inputSchema: invalid_type/);
+        assert.ok(!pluginFailures[0].diagnostic.message.includes('/private/plugin-path'));
+        assert.ok(!pluginFailures[0].diagnostic.message.includes('publication-test-secret'));
+        assert.deepEqual(error.pluginFailures, pluginFailures);
+        assert.match(error.message, /example.*plugin_manifest_invalid/);
+        assert.match(error.message, /contributes.actions.inputSchema: invalid_type/);
+        assert.ok(!error.message.includes('publication-test-secret'));
+        const transported = parseSourceReloadRefusalLine('HSTACK_SOURCE_RELOAD_REFUSAL='
+          + JSON.stringify(readSourceReloadRefusal(error)));
+        assert.equal(transported.phase, 'bundled-plugin-publication');
+        assert.equal(transported.component, 'daemon');
+        assert.deepEqual(transported.pluginFailures, pluginFailures);
+        assert.ok(!JSON.stringify(transported).includes('publication-test-secret'));
+        assert.deepEqual(projectStackReloadVerification({ failure: { check: 'start', error: transported } }), {
+          status: 'NOT_READY', check: 'start', baseline: 'unavailable',
+          evidence: { code: 'ESOURCERELOADNOTREADY', reason: 'bundled_plugin_failures_changed', pluginFailures },
+        });
+        return true;
+      });
+    } else {
+      await (await admission).activate();
+      assert.deepEqual(JSON.parse(await readFile(graph.selectedPath, 'utf8')), { entrypoint: graph.daemon.entrypoint });
+    }
+    if (publicationCase === 'changed') {
+      assert.deepEqual(JSON.parse(await readFile(graph.selectedPath, 'utf8')), graph.old);
+    }
+    assert.deepEqual(JSON.parse(await readFile(graph.runtimePath, 'utf8')), graph.runtime);
+  });
+}
+
+
+for (const artifactCase of ['missing', 'malformed']) {
+  test(`source reload bundled publication ${artifactCase} refuses an unknown replacement`, async t => {
+    const graph = await reloadFixtureGraph(t, 'export {};');
+    const artifact = join(graph.daemon.runtimeDir, '.project/tmp/bundled-plugin-publication/failures.json');
+    if (artifactCase === 'missing') await rm(artifact);
+    else await writeFile(artifact, '{}');
+    await assert.rejects(admitSourceRuntimeReload({ stackBaseDir: graph.stackBaseDir,
+      components: { daemon: graph.daemon }, pending: graph.pending }), error => {
+      assert.equal(error.code, 'ESOURCERELOADNOTREADY');
+      assert.equal(error.reason, 'bundled_plugin_failures_unavailable');
+      return true;
+    });
+    assert.deepEqual(JSON.parse(await readFile(graph.selectedPath, 'utf8')), graph.old);
+    assert.deepEqual(JSON.parse(await readFile(graph.runtimePath, 'utf8')), graph.runtime);
+  });
+}

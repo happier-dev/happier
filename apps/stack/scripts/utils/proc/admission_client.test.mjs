@@ -1,0 +1,917 @@
+// @happier-test-preparation source
+import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import fs from 'node:fs';
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { createServer, Socket } from 'node:net';
+import { syncBuiltinESMExports } from 'node:module';
+import { dirname, join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import test from 'node:test';
+import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
+import { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture } from '../../testkit/core/native_admission_fixture.mjs';
+import { writeFakeBin } from '../../testkit/core/fake_bin_harness.mjs';
+import { brokerAddress } from './admission_socket.mjs';
+import { createAdmissionBroker, readAdmissionMemorySample } from './admission_broker.mjs';
+import { DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-common/fileChangeObserver.mjs';
+import { requestAdmissionSample, runAdmissionCommand } from './admission_client.mjs';
+import * as admissionClient from './admission_client.mjs';
+
+// Finite cutover coverage consumes an explicitly selected pre-broker producer.
+// Remove with the old admitted cohort; never reinterpret the current checkout
+// as historical input after the canonical producer has changed.
+const oldSourceRoot = process.env.HAPPIER_TEST_PRE_BROKER_REPO;
+const legacy = { skip: process.platform !== 'linux' || !oldSourceRoot };
+const clientPath = fileURLToPath(new URL('./admission_client.mjs', import.meta.url));
+
+async function restartFixture(t) {
+  const children = new Map();
+  const fixture = await createTempFixture(t, { prefix: 'hstack-client-restart-', beforeCleanup: async () => {
+    for (const [child, closed] of children) {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+      await closed;
+    }
+  } });
+  const native = await installNativeAdmissionFixture({ root: fixture.root });
+  await native.setMemoryObservation({ availableMemoryKiB: 100, totalMemoryKiB: 100 });
+  const own = child => {
+    const closed = once(child, 'close');
+    children.set(child, closed);
+    return { child, closed };
+  };
+  const start = (payload, options = [], { className = 'validation' } = {}) => {
+    const client = own(spawn(process.execPath, [native.admissionClientPath, '--run',
+      `--root=${native.admissionRoot}`, `--class=${className}`, '--floor-kib=1', '--machine=fixture',
+      `--repo=${fixture.root}`, '--failure-id=restart-client', ...options, '--', process.execPath, '-e', payload],
+    { env: { ...buildNativeAdmissionFixtureEnv(), HAPPIER_STACK_PM_CACHE_BASE_DIR: '' }, stdio: ['pipe', 'pipe', 'pipe'] }));
+    let stdout = '', stderr = '';
+    client.child.stdout.on('data', value => { stdout += value; });
+    client.child.stderr.on('data', value => { stderr += value; });
+    return { ...client, stdout: () => stdout, stderr: () => stderr };
+  };
+  return { ...fixture, native, own, start };
+}
+
+async function resetFirstBrokerRequest(fixture) {
+  // Closing a real Unix socket with an unread request produces a kernel
+  // reset, unlike clean EOF (which command admission already reconnects).
+  const resetting = fixture.own(spawn('/usr/bin/python3', ['-c', `
+import os, socket, sys
+address = sys.argv[1]
+listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+listener.bind(address)
+listener.listen()
+print('ready', flush=True)
+peer, _ = listener.accept()
+peer.recv(1, socket.MSG_PEEK)
+listener.close()
+os.unlink(address)
+peer.close()
+`, brokerAddress(fixture.native.admissionRoot)], { stdio: ['ignore', 'pipe', 'ignore'] }));
+  const ready = createInterface({ input: resetting.child.stdout });
+  assert.equal((await once(ready, 'line'))[0], 'ready');
+  ready.close();
+  return resetting;
+}
+
+test('a waiting client carries its original arrival through a broker reconnect',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await restartFixture(t);
+    const requests = [];
+    let firstSocket;
+    let firstArrival;
+    const arrived = new Promise(resolve => { firstArrival = resolve; });
+    const server = createServer(socket => {
+      const lines = createInterface({ input: socket });
+      lines.once('line', line => {
+        requests.push(JSON.parse(line));
+        if (requests.length === 1) { firstSocket = socket; firstArrival(); }
+        else socket.end(JSON.stringify({ kind: 'refused', reason: 'HSTACK_MEMORY_BUSY' }) + '\n');
+      });
+    });
+    server.listen(brokerAddress(fixture.native.admissionRoot));
+    await once(server, 'listening');
+    t.after(() => new Promise(resolve => server.close(resolve)));
+    const client = fixture.start('process.stdout.write("unexpected");');
+    await arrived;
+    assert.ok(Number.isSafeInteger(requests[0].arrivedAt), 'the admission request carries its original arrival time');
+    // Cross the real clock boundary so recomputing the timestamp on reconnect
+    // cannot accidentally pass when both requests fall in one millisecond.
+    while (Date.now() === requests[0].arrivedAt) await new Promise(setImmediate);
+    firstSocket.destroy();
+    assert.deepEqual(await client.closed, [75, null]);
+    assert.equal(requests.length, 2);
+    assert.equal(requests[1].arrivedAt, requests[0].arrivedAt);
+    assert.equal(client.stdout(), '');
+  });
+
+test('admitted callbacks preserve their result and failure, and refusal never runs their work',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await restartFixture(t);
+    let availableMemoryKiB = 100;
+    const broker = createAdmissionBroker({ root: fixture.native.admissionRoot,
+      oldLockPath: join(fixture.root, 'old-admission.lock'),
+      sampleResources: async () => ({ availableMemoryKiB, totalMemoryKiB: 100 }) });
+    await broker.start();
+    t.after(() => broker.close());
+    const options = { root: fixture.native.admissionRoot, className: 'validation', floorKiB: 1,
+      machine: 'fixture', env: buildNativeAdmissionFixtureEnv(), repoDir: fixture.root };
+    const value = { refreshed: true };
+    assert.equal(await admissionClient.runAdmittedTask(options, async env => {
+      assert.ok(env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT);
+      assert.equal((await requestAdmissionSample(fixture.native.admissionRoot)).activeCount, 1);
+      return value;
+    }), value);
+    const expectedFailure = new Error('fixture installer failed');
+    await assert.rejects(admissionClient.runAdmittedTask(options, async () => { throw expectedFailure; }),
+      error => error === expectedFailure);
+    availableMemoryKiB = 0;
+    await assert.rejects(admissionClient.runAdmittedTask({ ...options, noWait: true },
+      async () => assert.fail('a refused callback ran')), { code: 'HSTACK_MEMORY_BUSY' });
+    assert.equal((await requestAdmissionSample(fixture.native.admissionRoot)).activeCount, 0);
+  });
+
+test('compile-bearing gate preparation admits its nested coherence phase with one reservation',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await restartFixture(t);
+    const broker = createAdmissionBroker({ root: fixture.native.admissionRoot,
+      oldLockPath: join(fixture.root, 'old-admission.lock'),
+      sampleResources: async () => ({ availableMemoryKiB: 128 * 1024 * 1024, totalMemoryKiB: 128 * 1024 * 1024 }) });
+    await broker.start();
+    t.after(() => broker.close());
+    const options = { root: fixture.native.admissionRoot, className: 'gate-entry-loads', floorKiB: 1,
+      machine: 'fixture', env: { ...buildNativeAdmissionFixtureEnv(), HAPPIER_COMMIT_GATE_COMPILE: '1' },
+      repoDir: fixture.root };
+    await admissionClient.runAdmittedTask(options, async env => {
+      const slot = env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT;
+      assert.equal(await admissionClient.runAdmittedTask({ ...options, className: 'gate-type-coherence',
+        requireInherited: true, env }, async nestedEnv => {
+        assert.equal(nestedEnv.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT, slot);
+        assert.equal((await requestAdmissionSample(fixture.native.admissionRoot)).activeCount, 1);
+        return 'compiled';
+      }), 'compiled');
+    });
+    assert.equal((await requestAdmissionSample(fixture.native.admissionRoot)).activeCount, 0);
+  });
+
+test('non-compiling gate preparation holds no coherence lease and cannot admit a nested compiler',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await restartFixture(t);
+    const broker = createAdmissionBroker({ root: fixture.native.admissionRoot,
+      oldLockPath: join(fixture.root, 'old-admission.lock'),
+      sampleResources: async () => ({ availableMemoryKiB: 128 * 1024 * 1024, totalMemoryKiB: 128 * 1024 * 1024 }) });
+    await broker.start();
+    t.after(() => broker.close());
+    const options = { root: fixture.native.admissionRoot, className: 'gate-entry-loads', floorKiB: 1,
+      machine: 'fixture', env: { ...buildNativeAdmissionFixtureEnv(), HAPPIER_COMMIT_GATE_COMPILE: '' },
+      repoDir: fixture.root };
+    await admissionClient.runAdmittedTask(options, async env => {
+      await assert.rejects(admissionClient.runAdmittedTask({ ...options, className: 'gate-type-coherence',
+        requireInherited: true, env }, async () => assert.fail('unadmitted compiler ran')),
+      { code: 'HSTACK_WORKSPACE_BUILD_RESOURCES_CHANGED' });
+      // A separate cold coherence admission must remain possible while the light gate runs.
+      assert.equal(await admissionClient.runAdmittedTask({ ...options, className: 'gate-type-coherence',
+        noWait: true }, async () => 'lease available'), 'lease available');
+    });
+    await assert.rejects(admissionClient.runAdmittedTask({ ...options, className: 'gate-type-coherence',
+      requireInherited: true }, async () => assert.fail('unadmitted compiler ran')),
+    { code: 'HSTACK_ADMISSION_INHERITANCE_REQUIRED' });
+  });
+
+test('a Node payload in the jobs slice skips the launcher reentry while retaining process custody',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await restartFixture(t);
+    const broker = createAdmissionBroker({ root: fixture.native.admissionRoot,
+      oldLockPath: join(fixture.root, 'old-admission.lock'),
+      sampleResources: async () => ({ availableMemoryKiB: 8 * 1024 * 1024, totalMemoryKiB: 16 * 1024 * 1024 }) });
+    await broker.start();
+    t.after(() => broker.close());
+    const launcher = fileURLToPath(new URL('../../../bin/hstack-exec', import.meta.url));
+    const currentCgroup = `/proc/${process.pid}/cgroup`;
+    const uid = process.getuid();
+    let cgroup = `0::/user.slice/user-${uid}.slice/user@${uid}.service/happier.slice/happier-jobs.slice/happier-jobs-${process.pid}-fixture.scope\n`;
+    const readFileSync = fs.readFileSync;
+    const fork = childProcess.fork;
+    const commands = [];
+    t.mock.method(fs, 'readFileSync', (path, ...args) => path === currentCgroup ? cgroup : readFileSync(path, ...args));
+    t.mock.method(childProcess, 'fork', (path, args, options) => {
+      if (path.endsWith('/proc.mjs')) commands.push(JSON.parse(args[1]).command);
+      return fork(path, args, options);
+    });
+    syncBuiltinESMExports();
+    try {
+      const options = { root: fixture.native.admissionRoot, className: 'validation', floorKiB: 1,
+        machine: 'fixture', env: buildNativeAdmissionFixtureEnv(), repoDir: fixture.root,
+        command: launcher, args: ['--heavyweight-admitted-exec', '--', process.execPath, '-e', 'process.exit(7)'] };
+      assert.equal(await runAdmissionCommand(options), 7);
+      cgroup = '0::/outside-jobs.slice\n';
+      assert.equal(await runAdmissionCommand(options), 7);
+      assert.deepEqual(commands, [process.execPath, launcher]);
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+  });
+
+test('a queued admission client spawns no processes and schedules no recurring work',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await restartFixture(t);
+    let connection;
+    let enqueue;
+    const queued = new Promise(resolve => { enqueue = resolve; });
+    const server = createServer(socket => {
+      connection = socket;
+      const lines = createInterface({ input: socket });
+      lines.once('line', () => {
+        socket.write(JSON.stringify({ kind: 'queued', waitingCount: 1 }) + '\n');
+      });
+    });
+    server.listen(brokerAddress(fixture.native.admissionRoot));
+    await once(server, 'listening');
+    t.after(() => new Promise(resolve => server.close(resolve)));
+    t.mock.method(console, 'error', () => enqueue());
+    t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+    let timerFires = 0;
+    for (const name of ['setTimeout', 'setInterval']) {
+      const schedule = globalThis[name];
+      t.mock.method(globalThis, name, (callback, ...args) => schedule((...values) => {
+        timerFires++;
+        return callback(...values);
+      }, ...args));
+    }
+    const processCalls = [];
+    for (const name of ['spawn', 'spawnSync', 'execFile', 'execFileSync']) {
+      const original = childProcess[name];
+      t.mock.method(childProcess, name, (...args) => {
+        processCalls.push(name);
+        return original(...args);
+      });
+    }
+    syncBuiltinESMExports();
+    try {
+      const completion = runAdmissionCommand({ root: fixture.native.admissionRoot,
+        className: 'validation', floorKiB: 1, machine: 'fixture',
+        command: process.execPath, args: ['-e', 'process.exit(0)'],
+        locks: [{ path: join(fixture.root, 'publication.lock') }],
+        env: buildNativeAdmissionFixtureEnv(), repoDir: fixture.root });
+      await queued;
+      processCalls.length = 0;
+      t.mock.timers.tick(60_000);
+      await new Promise(setImmediate);
+      assert.deepEqual(processCalls, [], 'idle capacity waiters must not launch ps or other helper processes');
+      assert.equal(timerFires, 0, 'idle capacity waiters must not run timed checks');
+      connection.end(JSON.stringify({ kind: 'refused', reason: 'HSTACK_MEMORY_BUSY' }) + '\n');
+      assert.equal(await completion, 75);
+    } finally {
+      for (const name of ['spawn', 'spawnSync', 'execFile', 'execFileSync']) childProcess[name].mock.restore();
+      syncBuiltinESMExports();
+      connection?.destroy();
+    }
+  });
+
+test('admission reports one waiting line with enqueue facts only when capacity queues the command',
+  { skip: process.platform !== 'linux' }, async t => {
+    for (const mode of ['queued', 'immediate', 'older-broker']) await t.test(mode, async t => {
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      const queued = mode !== 'immediate';
+      const fixture = await restartFixture(t);
+      if (mode === 'older-broker') {
+        // The pre-position producer at 6ef4c629e8 has no per-request queue fields.
+        // Adapt only the network boundary; admission and payload remain real.
+        const nativeWrite = Socket.prototype.write;
+        t.mock.method(Socket.prototype, 'write', function (chunk, ...args) {
+          if (typeof chunk === 'string' && chunk.startsWith('{')) {
+            const response = JSON.parse(chunk);
+            if (response.kind === 'queued') {
+              delete response.queuePosition;
+              delete response.countAhead;
+              chunk = JSON.stringify(response) + '\n';
+            }
+          }
+          return nativeWrite.call(this, chunk, ...args);
+        });
+      }
+      let availableMemoryKiB = queued ? 0 : 100;
+      let observed;
+      const broker = createAdmissionBroker({ root: fixture.native.admissionRoot,
+        oldLockPath: join(fixture.root, 'old-admission.lock'),
+        sampleResources: async () => {
+          observed?.();
+          return { availableMemoryKiB, totalMemoryKiB: 100 };
+        } });
+      await broker.start();
+      t.after(() => broker.close());
+      const arrival = new Promise(resolve => { observed = resolve; });
+      const client = fixture.start('process.stdout.write("entered");');
+      await arrival;
+      // A status request on the real broker serializes after the arrival's
+      // first admission attempt; no polling or diagnostic timer is needed.
+      const sample = await requestAdmissionSample(fixture.native.admissionRoot);
+      if (queued) {
+        assert.equal(sample.waitingCount, 1);
+        const busy = fixture.start('process.stdout.write("unexpected");', ['--no-wait']);
+        assert.deepEqual(await busy.closed, [75, null]);
+        assert.equal(busy.stdout(), '');
+        assert.equal(busy.stderr().split('\n').filter(line => line.includes('waiting for admission')).length, 0);
+        availableMemoryKiB = 100;
+        // Reconnecting demand shares the sample; external memory recovery is
+        // observed by the broker's existing shared catch-up, not a new arrival.
+        t.mock.timers.tick(DEFAULT_FILE_CHANGE_CATCH_UP_MS);
+        await requestAdmissionSample(fixture.native.admissionRoot);
+        const next = fixture.start('process.stdout.write("next");', ['--no-wait']);
+        assert.deepEqual(await next.closed, [0, null], next.stderr());
+        assert.equal(next.stderr().split('\n').filter(line => line.includes('waiting for admission')).length, 0);
+      }
+      assert.deepEqual(await client.closed, [0, null], client.stderr());
+      assert.equal(client.stdout(), 'entered');
+      const waiting = client.stderr().split('\n').filter(line => line.includes('waiting for admission'));
+      assert.equal(waiting.length, queued ? 1 : 0);
+      if (queued) {
+        assert.match(waiting[0], /\bclass=validation\b/);
+        assert.match(waiting[0], /\bfloorKiB=1\b/);
+        assert.match(waiting[0], /\bwaiting=1\b/);
+        if (mode === 'older-broker') assert.doesNotMatch(waiting[0], /\bposition=/);
+        else assert.match(waiting[0], /\bposition=1, ahead=0\b/);
+      }
+    });
+  });
+
+test('the broker snapshot identifies waiting and recently finished judgments without exposing argv',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await restartFixture(t);
+    let availableMemoryKiB = 100;
+    let observed;
+    const broker = createAdmissionBroker({ root: fixture.native.admissionRoot,
+      oldLockPath: join(fixture.root, 'old-admission.lock'),
+      sampleResources: async () => {
+        observed?.();
+        observed = undefined;
+        return { availableMemoryKiB, totalMemoryKiB: 100 };
+      } });
+    await broker.start();
+    t.after(() => broker.close());
+    const root = fixture.native.admissionRoot;
+    const snapshot = () => requestAdmissionSample(root, { kind: 'sample', includeQueue: true });
+    const tree = 'a'.repeat(40);
+    const anotherTree = 'b'.repeat(40);
+    const command = (file, trees = tree, files = ['private/a.ts', 'private/b.ts']) => [`--judged-trees=${trees}`,
+      '--identity-arg=node', '--identity-arg=--test', `--identity-arg=${file}`,
+      ...files.map(selected => `--judged-file=${selected}`)];
+    const completed = fixture.start('process.exit(1)', command('private/customer-a.test.mjs'));
+    assert.deepEqual(await completed.closed, [1, null], completed.stderr());
+    const initial = await snapshot();
+    assert.equal(initial.queue.recentlyFinished.length, 1);
+    assert.deepEqual(initial.queue.recentlyFinished[0].treeIds, [tree]);
+    assert.match(initial.queue.recentlyFinished[0].commandDigest, /^[0-9a-f]{64}$/);
+    assert.equal(initial.queue.recentlyFinished[0].finishedAt <= initial.queue.sampledAt, true);
+
+    const selection = join(fixture.root, 'selection.json');
+    await writeFile(selection, JSON.stringify(['private/b.ts', 'private/a.ts']));
+    availableMemoryKiB = 0;
+    for (const args of [[...command('private/customer-a.test.mjs', `${tree},${anotherTree}`, []), `--judged-files-file=${selection}`],
+      command('private/customer-b.test.mjs'), command('private/customer-a.test.mjs', 'private/source'),
+      command('private/customer-a.test.mjs', tree, ['private/a.ts']),
+      [...command(join(fixture.root, 'private/customer-a.test.mjs')), '--identity-cwd=apps/stack'],
+      [...command('private/customer-a.test.mjs'), '--identity-cwd=apps/stack']]) {
+      const arrival = new Promise(resolve => { observed = resolve; });
+      fixture.start('process.exit(0)', args);
+      await arrival;
+    }
+    const queued = await snapshot();
+    assert.equal(queued.waitingCount, 6);
+    assert.equal(queued.queue.waiting.length, 6);
+    assert.deepEqual(queued.queue.waiting[0].treeIds, [tree, anotherTree]);
+    assert.equal(queued.queue.waiting[0].commandDigest, initial.queue.recentlyFinished[0].commandDigest);
+    assert.notEqual(queued.queue.waiting[1].commandDigest, queued.queue.waiting[0].commandDigest);
+    assert.deepEqual(queued.queue.waiting[2].treeIds, []);
+    assert.notEqual(queued.queue.waiting[3].commandDigest, queued.queue.waiting[0].commandDigest);
+    assert.notEqual(queued.queue.waiting[4].commandDigest, queued.queue.waiting[5].commandDigest);
+    assert.doesNotMatch(JSON.stringify(queued.queue), /private|customer|node --test/);
+    assert.equal((await requestAdmissionSample(root)).queue, undefined);
+    t.mock.timers.enable({ apis: ['Date'], now: queued.queue.sampledAt });
+    t.mock.timers.tick(900_001);
+    assert.deepEqual((await snapshot()).queue.recentlyFinished, []);
+  });
+
+test('ordinary admission records the checkout tree and command selection without caller flags',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await restartFixture(t);
+    const git = (...args) => childProcess.execFileSync('git', args, { cwd: fixture.root, encoding: 'utf8' }).trim();
+    git('init', '--quiet');
+    git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '--quiet', '--allow-empty', '-m', 'Fixture');
+    const tree = git('rev-parse', 'HEAD^{tree}');
+    const root = fixture.native.admissionRoot;
+    const broker = createAdmissionBroker({ root, oldLockPath: join(fixture.root, 'old-admission.lock'),
+      sampleResources: async () => ({ availableMemoryKiB: 100, totalMemoryKiB: 100 }) });
+    await broker.start();
+    t.after(() => broker.close());
+
+    for (const file of ['private/first.test.mjs', 'private/first.test.mjs', 'private/second.test.mjs']) {
+      const client = fixture.start('process.exit(0)', ['--identity-arg=node', '--identity-arg=--test', `--identity-arg=${file}`]);
+      assert.deepEqual(await client.closed, [0, null], client.stderr());
+    }
+    const { queue } = await requestAdmissionSample(root, { kind: 'sample', includeQueue: true });
+    assert.equal(queue.recentlyFinished.length, 3);
+    for (const row of queue.recentlyFinished) {
+      assert.deepEqual(row.treeIds, [tree]);
+      assert.match(row.commandDigest, /^[0-9a-f]{64}$/);
+    }
+    const [first, repeated, different] = queue.recentlyFinished;
+    assert.equal(first.commandDigest, repeated.commandDigest);
+    assert.notEqual(first.commandDigest, different.commandDigest);
+    assert.doesNotMatch(JSON.stringify(queue), /private|first[.]test|second[.]test/);
+  });
+
+test('a broker started before a newer admission class admits it through the client-resolved disk class',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await restartFixture(t);
+    // A long-lived worker broker keeps the catalog it loaded at startup; this
+    // one knows only disk shapes, as any broker predating a new class does.
+    const broker = createAdmissionBroker({ root: fixture.native.admissionRoot,
+      oldLockPath: join(fixture.root, 'old-admission.lock'),
+      sampleResources: async () => ({ availableMemoryKiB: 100, totalMemoryKiB: 100 }),
+      admitDisk: request => {
+        if (!['compilation', 'validation'].includes(request.className)) {
+          throw new Error(`unknown worker disk class: ${request.className}`);
+        }
+        return { admitted: true };
+      } });
+    await broker.start();
+    t.after(() => broker.close());
+    const client = fixture.start('process.stdout.write("compiled");', [], { className: 'compilation-ui-tsrs' });
+    assert.deepEqual(await client.closed, [0, null], client.stderr());
+    assert.equal(client.stdout(), 'compiled');
+  });
+
+test('a transient admission observation failure retains the client until the next successful pass',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await restartFixture(t);
+    let failObservation = false;
+    let observed;
+    const broker = createAdmissionBroker({ root: fixture.native.admissionRoot,
+      oldLockPath: join(fixture.root, 'old-admission.lock'),
+      sampleResources: ({ slots }) => readAdmissionMemorySample({ slots, readProcesses: () => new Map(), readMemory: async () => {
+        if (failObservation) {
+          observed?.();
+          throw Object.assign(new Error('OS memory observation failed'), { code: 'EIO' });
+        }
+        return { availableMemoryKiB: 100, totalMemoryKiB: 100 };
+      } }) });
+    await broker.start();
+    t.after(() => broker.close());
+    failObservation = true;
+    const failed = new Promise(resolve => { observed = resolve; });
+    const client = fixture.start('process.stdout.write("entered");');
+    await failed;
+    const sample = await requestAdmissionSample(fixture.native.admissionRoot);
+    assert.equal(sample.waitingCount, 1);
+    assert.equal(client.stdout(), '');
+    // The brief replaces the old terminal-refusal contract: a fresh arrival
+    // is another natural pass, and must recover the original client once.
+    failObservation = false;
+    const next = fixture.start('process.stdout.write("next");');
+    assert.deepEqual(await client.closed, [0, null], client.stderr());
+    assert.deepEqual(await next.closed, [0, null], next.stderr());
+    assert.equal(client.stdout(), 'entered');
+    assert.doesNotMatch(client.stderr(), /admission refused/);
+  });
+
+test('a pre-admission real socket reset reconnects through broker startup and launches the payload once',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await restartFixture(t);
+    const resetting = await resetFirstBrokerRequest(fixture);
+    const client = fixture.start('process.stdout.write("entered");');
+    const [status, signal] = await client.closed;
+    assert.equal((await resetting.closed)[0], 0);
+    assert.equal(status, 0, client.stderr());
+    assert.equal(signal, null);
+    assert.equal(client.stdout(), 'entered', 'reconnecting admission must launch the payload exactly once');
+    assert.equal((await fixture.native.brokerStatus()).activeCount, 0);
+  });
+
+test('pre-admission EOF waits for a broker socket change instead of polling its listener',
+  { skip: process.platform !== 'linux', timeout: 15_000 }, async t => {
+    const fixture = await restartFixture(t);
+    const root = fixture.native.admissionRoot;
+    const firstClose = Promise.withResolvers();
+    let requests = 0;
+    const listener = createServer(socket => {
+      socket.once('data', () => { requests++; socket.end(firstClose.resolve); });
+    });
+    const closeListener = () => new Promise(resolve => listener.close(resolve));
+    t.after(closeListener);
+    listener.listen(brokerAddress(root));
+    await once(listener, 'listening');
+    const client = fixture.start('process.stdout.write("entered");');
+    await Promise.race([firstClose.promise, client.closed.then(result => {
+      assert.fail(`client exited before its first acquisition: ${result}: ${client.stderr()}`);
+    })]);
+    // Let the client process the EOF while the old endpoint is still present.
+    await new Promise(resolve => setTimeout(resolve, 150));
+    assert.equal(requests, 2, 'one attempt can retry a transient disconnect, then it must wait');
+    assert.equal(client.child.exitCode, null, 'the original request must survive to the successor');
+
+    // Removing the endpoint wakes the original client. Its existing startup
+    // path brings up the real successor.
+    await closeListener();
+    assert.deepEqual(await client.closed, [0, null], client.stderr());
+    assert.equal(client.stdout(), 'entered');
+  });
+
+test('a real socket reset retries a finite broker sample while a typed check refusal stays terminal',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await restartFixture(t);
+    const resetting = await resetFirstBrokerRequest(fixture);
+    const { requestAdmissionSample } = await import(pathToFileURL(fixture.native.admissionClientPath));
+    const sample = await requestAdmissionSample(fixture.native.admissionRoot);
+    assert.equal((await resetting.closed)[0], 0);
+    assert.equal(sample.kind, 'sample');
+    assert.equal(sample.activeCount, 0);
+    const refused = await requestAdmissionSample(fixture.native.admissionRoot, { kind: 'check', floorKiB: 101 });
+    assert.equal(refused.kind, 'refused');
+    assert.equal(refused.reason, 'HSTACK_MEMORY_CAPACITY');
+  });
+
+test('an admitted payload survives a real broker replacement without another payload or slot',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await restartFixture(t);
+    const startBroker = async () => {
+      const broker = fixture.own(spawn(process.execPath,
+        [join(dirname(fixture.native.admissionClientPath), 'admission_broker.mjs'), '--serve', fixture.native.admissionRoot],
+        { env: buildNativeAdmissionFixtureEnv(), stdio: ['ignore', 'pipe', 'ignore'] }));
+      const lines = createInterface({ input: broker.child.stdout });
+      assert.equal((await once(lines, 'line'))[0], 'ready');
+      lines.close();
+      return broker;
+    };
+    const original = await startBroker();
+    const client = fixture.start('process.stdout.write("entered"); process.stdin.once("data", () => process.exit(0));');
+    await once(client.child.stdout, 'data');
+    assert.equal((await fixture.native.brokerStatus()).activeCount, 1);
+    original.child.kill('SIGKILL');
+    await original.closed;
+    await startBroker();
+    assert.equal((await fixture.native.brokerStatus()).activeCount, 1, 'replacement must recover the same client listener');
+    client.child.stdin.end('finish\n');
+    assert.deepEqual(await client.closed, [0, null], client.stderr());
+    assert.equal(client.stdout(), 'entered', 'broker replacement must not replay admitted work');
+    assert.equal((await fixture.native.brokerStatus()).activeCount, 0);
+  });
+
+test('intentional cancellation of a queued admission settles instead of reconnecting',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await restartFixture(t);
+    const server = createServer();
+    server.listen(brokerAddress(fixture.native.admissionRoot));
+    await once(server, 'listening');
+    const connected = once(server, 'connection');
+    const client = fixture.start('process.stdout.write("unexpected");');
+    const [peer] = await connected;
+    peer.on('error', () => {});
+    t.after(async () => { peer.destroy(); await new Promise(done => server.close(done)); });
+    const lines = createInterface({ input: peer });
+    assert.equal(JSON.parse((await once(lines, 'line'))[0]).kind, 'acquire');
+    lines.close();
+    client.child.kill('SIGTERM');
+    assert.deepEqual(await client.closed, [130, null], client.stderr());
+    assert.equal(client.stdout(), '');
+    // A `timeout` around a queued typecheck lands here; its log must never read as a clean run.
+    assert.match(client.stderr(), /interrupted by SIGTERM while queued for admission; the command was not run/);
+  });
+
+test('a genuine broker startup failure remains a typed terminal refusal',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await restartFixture(t);
+    // Child-process startup is the external boundary. The client must retain
+    // this failed producer result instead of treating every failure as restart.
+    await writeFile(join(dirname(fixture.native.admissionClientPath), 'admission_broker.mjs'), 'process.exitCode = 76;\n');
+    const client = fixture.start('process.stdout.write("unexpected");');
+    assert.deepEqual(await client.closed, [75, null]);
+    assert.match(client.stderr(), /HSTACK_ADMISSION_UNAVAILABLE:restart-client/);
+    assert.equal(client.stdout(), '');
+  });
+
+test('a live broker refusal stays terminal instead of requeueing the command',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await restartFixture(t);
+    await fixture.native.setMemoryObservation({ availableMemoryKiB: 0, totalMemoryKiB: 100 });
+    const client = fixture.start('process.stdout.write("unexpected");', ['--no-wait']);
+    assert.deepEqual(await client.closed, [75, null]);
+    assert.match(client.stderr(), /HSTACK_ADMISSION_BUSY:restart-client/);
+    assert.equal(client.stdout(), '');
+    const status = await fixture.native.brokerStatus();
+    assert.equal(status.activeCount, 0);
+    assert.equal(status.waitingCount, 0);
+  });
+
+test('an admitted parent reuses its reservation for its own nested compiler despite a larger leaf class',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await restartFixture(t);
+    await fixture.native.setMemoryObservation({ availableMemoryKiB: 1, totalMemoryKiB: 1 });
+    const parent = fixture.start(`(async () => {
+      const { spawnSync } = await import('node:child_process');
+      const result = spawnSync(process.execPath, [${JSON.stringify(fixture.native.admissionClientPath)}, '--run',
+        '--root=' + process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT,
+        '--class=compilation', '--floor-kib=2', '--machine=fixture', '--', process.execPath,
+        '--input-type=module', '-e', ${JSON.stringify(`
+          const { requestAdmissionSample } = await import(${JSON.stringify(pathToFileURL(fixture.native.admissionClientPath).href)});
+          const sample = await requestAdmissionSample(process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT);
+          process.stdout.write(JSON.stringify({ active: sample.activeCount, waiting: sample.waitingCount,
+            floor: process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_FLOOR_KIB }));
+        `)}], { env: process.env, encoding: 'utf8' });
+      process.stdout.write(result.stdout);
+      process.stderr.write(result.stderr);
+      process.exitCode = result.status;
+    })().catch(error => { console.error(error); process.exitCode = 1; });`);
+    assert.deepEqual(await parent.closed, [0, null], parent.stderr());
+    assert.deepEqual(JSON.parse(parent.stdout()), { active: 1, waiting: 0, floor: '1' });
+    assert.equal((await fixture.native.brokerStatus()).activeCount, 0);
+  });
+
+test('failed modern inheritance diagnoses missing and mismatched fields without their values', async t => {
+  for (const identity of [{}, {
+    HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT: '/private-parent-root',
+    HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE: 'private-parent-machine',
+    HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT: 'private-parent-slot',
+  }]) {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', `
+      import { runAdmittedTask } from ${JSON.stringify(pathToFileURL(clientPath).href)};
+      try {
+        await runAdmittedTask({ root: '/private-child-root', machine: 'private-child-machine',
+          requireInherited: true, env: ${JSON.stringify(identity)} }, () => { throw new Error('unexpected payload'); });
+      } catch (error) { process.stdout.write(error.code ?? error.message); }
+    `], { env: buildNativeAdmissionFixtureEnv(), stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '', stderr = '';
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    assert.deepEqual(await once(child, 'close'), [0, null]);
+    assert.equal(stdout, 'HSTACK_ADMISSION_INHERITANCE_REQUIRED');
+    assert.match(stderr, /ROOT=(?:absent|mismatched)/);
+    assert.match(stderr, /MACHINE=(?:absent|mismatched)/);
+    assert.match(stderr, identity.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT ? /SLOT=present/ : /SLOT=absent/);
+    assert.equal(stderr.trim().split('\n').length, 1);
+    assert.doesNotMatch(stderr, /private-/);
+  }
+});
+
+test('an admitted worker runs nested public scripts inline and refuses a routing request',
+  { skip: process.platform !== 'linux', timeout: 30_000 }, async t => {
+    const fixture = await restartFixture(t);
+    const trace = fixture.path('acquisitions');
+    const preload = fixture.path('observe-socket.mjs');
+    // Observe only the OS socket write boundary; the real broker and launcher run unchanged.
+    await writeFile(preload, `import { Socket } from 'node:net';
+import { appendFileSync } from 'node:fs';
+const write = Socket.prototype.write;
+Socket.prototype.write = function (chunk, ...args) {
+  if (typeof chunk === 'string' && chunk.startsWith('{"kind":"acquire"')) {
+    appendFileSync(${JSON.stringify(trace)}, chunk);
+  }
+  return write.call(this, chunk, ...args);
+};
+`);
+    await writeFile(trace, '');
+    await fixture.native.setMemoryObservation({ availableMemoryKiB: 64 * 1024 * 1024, totalMemoryKiB: 64 * 1024 * 1024 });
+    const bin = fixture.path('bin');
+    const { NODE_TEST_CONTEXT, ...env } = buildNativeAdmissionFixtureEnv();
+    writeFakeBin({ root: fixture.root, name: 'systemctl', content: '#!/bin/sh\nexit 1\n' });
+    const component = join(dirname(fixture.native.launcher), '../../server');
+    const manifest = JSON.parse(await readFile(new URL('../../../../server/package.json', import.meta.url), 'utf8'));
+    await mkdir(component, { recursive: true });
+    const smoke = join(component, 'nested.test.mjs');
+    await writeFile(smoke, `
+      import assert from 'node:assert/strict';
+      assert.equal(process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT, process.env.TEST_PARENT_SLOT);
+      console.log(process.argv.at(-1) === 'public-operand' ? 'public-script' : 'nested');
+    `);
+    // Keep both repository script definitions. The database test process is the leaf boundary.
+    writeFakeBin({ root: fixture.root, name: 'vitest', content: '#!/bin/sh\nexec "$TEST_NODE" "$TEST_DB_LEAF" "$@"\n' });
+    await writeFile(join(component, 'package.json'), JSON.stringify({
+      name: '@happier-dev/server',
+      scripts: {
+        'test:db-contract': manifest.scripts['test:db-contract'],
+        'test:db-contract:local': manifest.scripts['test:db-contract:local'],
+      },
+    }));
+    const parent = fixture.own(spawn('/bin/sh', [fixture.native.launcher,
+      '--heavyweight-admission', '--class=focused-validation', '--machine=worker', '--',
+      '/bin/bash', '-c', [
+        'set -eu',
+        'export TEST_PARENT_SLOT="$HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT"',
+        '/bin/sh "$1" --heavyweight-admission --class=focused-validation --require-inherited -- /usr/bin/printf inherited',
+        'status=0; /bin/sh "$1" --target=other-worker -- /usr/bin/printf bad-dispatch || status=$?',
+        'printf " target=%s\\n" "$status"',
+        'local_status=0; /bin/sh "$1" --local -- "$2" --test "$3" || local_status=$?',
+        'public_status=0; pnpm --dir "$4" run --silent test:db-contract public-operand || public_status=$?',
+        'printf "local=%s public=%s\\n" "$local_status" "$public_status"',
+      ].join('\n'), 'nested-admission', fixture.native.launcher, process.execPath, smoke, component],
+    { env: { ...env, PATH: `${bin}:${process.env.PATH}`, npm_config_manage_package_manager_versions: 'false',
+      TEST_NODE: process.execPath, TEST_DB_LEAF: smoke,
+      NODE_OPTIONS: `${env.NODE_OPTIONS} --import=${pathToFileURL(preload).href}`,
+      HAPPIER_STACK_PM_CACHE_BASE_DIR: '', HAPPIER_DEV_TARGET_EXECUTION: '1' }, stdio: ['ignore', 'pipe', 'pipe'] }));
+    let stdout = '', stderr = '';
+    parent.child.stdout.on('data', value => { stdout += value; });
+    parent.child.stderr.on('data', value => { stderr += value; });
+    assert.deepEqual(await parent.closed, [0, null], stderr);
+    assert.match(stdout, /inherited/);
+    assert.match(stdout, /target=64[\s\S]*local=0 public=0/u, `${stdout}\n${stderr}`);
+    assert.doesNotMatch(stdout, /bad-dispatch/u);
+    assert.equal((stderr.match(/HSTACK_NESTED_WORKER_DISPATCH/g) ?? []).length, 1, stderr);
+    assert.match(stdout, /public-script/u);
+    assert.match(stdout, /nested/, stderr);
+    assert.equal((await readFile(trace, 'utf8')).trim().split('\n').length, 1,
+      'one outer acquisition and zero nested acquisitions');
+    assert.equal((await fixture.native.brokerStatus()).activeCount, 0, 'payload exit releases the reservation');
+  });
+
+test('a malformed broker response fails instead of reconnecting a finite read',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await restartFixture(t);
+    const server = createServer(peer => {
+      peer.on('error', () => {});
+      peer.once('data', () => peer.end('{malformed\n'));
+    });
+    server.listen(brokerAddress(fixture.native.admissionRoot));
+    await once(server, 'listening');
+    t.after(() => new Promise(done => server.close(done)));
+    const { requestAdmissionSample } = await import(pathToFileURL(fixture.native.admissionClientPath));
+    await assert.rejects(requestAdmissionSample(fixture.native.admissionRoot), SyntaxError);
+  });
+
+async function oldParent(t) {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-old-parent-', registerCleanup: false });
+  let newAdmission, trap, parent, exited;
+  const peers = new Set();
+  t.after(async () => {
+    try {
+      if (parent) {
+        parent.stdin.end();
+        if (parent.exitCode === null && parent.signalCode === null) parent.kill('SIGTERM');
+        await exited;
+      }
+    } finally {
+      for (const peer of peers) peer.destroy();
+      if (trap?.listening) await new Promise(resolveClosed => trap.close(resolveClosed));
+      await newAdmission?.cleanup();
+      await fixture.cleanup();
+    }
+  });
+  const { installNativeAdmissionFixture: installOldFixture } = await import(pathToFileURL(
+    join(oldSourceRoot, 'apps/stack/scripts/testkit/core/native_admission_fixture.mjs')));
+  // The canonical old fixture preserves its producer/helper closure and real
+  // observer arithmetic. Null selects an empty OS snapshot, never host owners.
+  const { launcher, admissionRoot } = await installOldFixture({ root: fixture.root, observedPidsPath: null });
+  assert.ok(admissionRoot.startsWith(fixture.root + '/'), 'old records must remain in the private fixture');
+  const { binDir } = writeFakeBin({ root: fixture.root, name: 'awk', content: `#!/bin/sh
+case "$*" in */proc/meminfo*) printf '134217728 134217728\\n' ;; *) exec /usr/bin/awk "$@" ;; esac
+` });
+  await mkdir(admissionRoot, { recursive: true, mode: 0o700 });
+  // Numeric-UID root activation renames the new authority. The old admitted
+  // parent keeps its original root and identity; the new client requests the
+  // different canonical root and must authenticate inheritance read-only.
+  newAdmission = await createTempFixture(t, { parentDir: '/tmp', prefix: 'ha-client-', registerCleanup: false });
+  const clientAdmissionRoot = newAdmission.root;
+  let brokerConnections = 0;
+  trap = createServer(socket => {
+    brokerConnections++;
+    peers.add(socket);
+    socket.once('close', () => peers.delete(socket));
+    socket.on('error', () => socket.destroy());
+    socket.resume();
+    socket.end(JSON.stringify({ kind: 'refused', reason: 'HSTACK_MEMORY_BUSY' }) + '\n');
+  });
+  trap.listen(brokerAddress(clientAdmissionRoot));
+  await once(trap, 'listening');
+  const driver = fixture.path('old-parent.mjs');
+  await writeFile(driver, `
+import { spawnSync } from 'node:child_process';
+import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+const identityKey = 'HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN';
+const root = process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT;
+const [pid, birth] = process.env[identityKey].split(':');
+const original = join(root, 'owners', pid + '-' + birth);
+process.stdout.write('ready\\n');
+for await (const mode of createInterface({ input: process.stdin })) {
+  const env = { ...process.env };
+  let forged;
+  if (mode === 'stale') {
+    env[identityKey] = pid + ':0';
+    forged = join(root, 'owners', pid + '-0');
+    mkdirSync(forged);
+    writeFileSync(join(forged, 'process'), pid + ' 0\\n');
+    for (const field of ['machine', 'class']) copyFileSync(join(original, field), join(forged, field));
+  }
+  if (mode === 'machine') env.HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE = 'wrong-machine';
+  if (mode === 'mixed') env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT = pid;
+  const result = spawnSync(process.execPath, [${JSON.stringify(clientPath)}, '--run',
+    '--root=' + ${JSON.stringify(clientAdmissionRoot)}, '--class=native-source-test', '--floor-kib=1048576',
+    '--machine=' + env.HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE,
+    ...(mode === 'ordinary' ? [] : ['--require-inherited']), '--', process.execPath,
+    '-e', 'process.stdout.write("nested");'], { env, encoding: 'utf8' });
+  if (forged) rmSync(forged, { recursive: true });
+  process.stdout.write(JSON.stringify({ status: result.status, stdout: result.stdout }) + '\\n');
+}
+`);
+  const env = { ...buildNativeAdmissionFixtureEnv(), PATH: `${binDir}:${process.env.PATH}`,
+    HAPPIER_DEV_TARGET_EXECUTION: '1', HAPPIER_STACK_PM_CACHE_BASE_DIR: '',
+    HAPPIER_STACK_SKIP_REFRESH_DEPS: '1', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '1' };
+  parent = spawn('/bin/sh', [launcher, '--heavyweight-admission', '--class=native-source-test',
+    '--machine=worker', '--', process.execPath, driver], { env, stdio: ['pipe', 'pipe', 'ignore'] });
+  exited = once(parent, 'close');
+  const exitFailure = ([code, signal]) => new Error('private old parent closed before response: '
+    + JSON.stringify({ code, signal }));
+  const lines = createInterface({ input: parent.stdout })[Symbol.asyncIterator]();
+  const next = async () => {
+    const result = await Promise.race([lines.next(), exited.then(status => {
+      throw exitFailure(status);
+    })]);
+    if (result.done) throw exitFailure(await exited);
+    return result.value;
+  };
+  assert.equal(await next(), 'ready', 'the original launcher must admit the private old parent');
+  const ownerNames = await readdir(join(admissionRoot, 'owners'));
+  assert.equal(ownerNames.length, 1);
+  const owner = join(admissionRoot, 'owners', ownerNames[0]);
+  const fields = ['process', 'class', 'machine'];
+  const before = await Promise.all(fields.map(field => readFile(join(owner, field))));
+  return { fixture, parent, run: async mode => {
+    parent.stdin.write(mode + '\n');
+    return JSON.parse(await next());
+  }, connections: () => brokerConnections,
+  unchanged: async () => (await Promise.all(fields.map(field => readFile(join(owner, field)))))
+    .every((value, index) => value.equals(before[index])) };
+}
+
+test('a live old-format admitted parent passes required and ordinary nested children without another admission',
+  legacy, async t => {
+    const owner = await oldParent(t);
+    const required = await owner.run('required');
+    const ordinary = await owner.run('ordinary');
+    assert.equal(required.status, 0, 'the admitted old parent must satisfy inherited admission');
+    assert.equal(ordinary.status, 0, 'an ordinary nested child must reuse the same admitted parent');
+    assert.equal(required.stdout, 'nested');
+    assert.equal(ordinary.stdout, 'nested');
+    assert.equal(owner.connections(), 0, 'old-parent inheritance must never request a broker slot');
+    assert.equal(await owner.unchanged(), true, 'the adapter must preserve the original owner record');
+  });
+
+test('old-format inheritance refuses a forged incarnation, mismatched machine and mixed modern slot',
+  legacy, async t => {
+    const owner = await oldParent(t);
+    for (const mode of ['stale', 'machine', 'mixed']) {
+      const result = await owner.run(mode);
+      assert.equal(result.status, 1, 'unproven old admission must be refused');
+      assert.equal(result.stdout, '');
+    }
+    assert.equal(owner.connections(), 0);
+    assert.equal(await owner.unchanged(), true);
+  });
+
+test('a command identity names the program it runs, not its env prefix or package-manager launcher', () => {
+  // P03-INFRA-SWEEP-5 (2026-11-18): `env HAPPIER_E2E_…=1 pnpm run …` became the identity
+  // `env HAPPIER_E2E_…=1` and `pnpm exec node <script>` became `pnpm exec node`, so a core
+  // e2e run (recorded peak 4.2 GiB as `node <script>`) missed its record and reserved 33 GiB
+  // as the controller head, while unrelated `pnpm exec node` scripts shared one peak.
+  const identity = (...argv) => admissionClient.admissionCommandIdentity({ repoDir: '/r', cwd: '/r', command: argv[0], args: argv.slice(1) }).entry;
+  const script = 'packages/tests/scripts/run-extended-db-docker.mjs';
+  const direct = identity('node', script, '--db', 'postgres');
+  assert.equal(direct, `node ${script}`);
+  assert.equal(identity('pnpm', 'exec', 'node', script, '--mode', 'e2e'), direct);
+  assert.equal(identity('env', 'A=1', 'B=2', 'node', script), direct);
+  assert.equal(identity('/usr/bin/env', 'A=1', 'pnpm', 'run', 'test:e2e:core:postgres:docker', '--e2e-file', 'x.ts'),
+    identity('pnpm', 'run', 'test:e2e:core:postgres:docker', '--e2e-file', 'y.ts'));
+  assert.notEqual(identity('pnpm', 'exec', 'node', 'scripts/a.mjs'), identity('pnpm', 'exec', 'node', 'scripts/b.mjs'));
+  // Unchanged forms keep their recorded keys.
+  assert.equal(identity('pnpm', 'run', 'test:local', '--run', 'x.test.tsx'), 'pnpm run test:local');
+  assert.equal(identity('node', '--test', 'a.test.mjs'), 'node --test');
+  // A tool is its own identity: its arguments (subcommands, file lists) never split it.
+  // b50ffd2d5eb peeled `pnpm exec vitest run <files>` to `vitest run <file>`, a new identity
+  // per test file that took the class's related maximum (9 GiB instead of 1.5 GiB).
+  assert.equal(identity('pnpm', 'exec', 'vitest', 'run', 'sources/a.test.ts'), 'vitest');
+  assert.equal(identity('npx', 'vitest', 'run', 'sources/b.test.ts'), 'vitest');
+  assert.equal(identity('vitest', 'sources/c.test.ts'), 'vitest');
+});
+
+test('pinned heavyweight admission refuses below the target host memory floor',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await restartFixture(t);
+    const broker = createAdmissionBroker({ root: fixture.native.admissionRoot,
+      oldLockPath: join(fixture.root, 'old-admission.lock'),
+      sampleResources: async () => ({ availableMemoryKiB: 100, totalMemoryKiB: 100 }) });
+    await broker.start();
+    t.after(() => broker.close());
+    const messages = t.mock.method(console, 'error', () => {});
+    const options = { root: fixture.native.admissionRoot, className: 'compilation', floorKiB: 1,
+      machine: 'fixture', repoDir: fixture.root, failureId: 'pinned-floor',
+      command: process.execPath, args: ['-e', 'process.exit(42)'] };
+    const withHostFloor = floor => ({ ...buildNativeAdmissionFixtureEnv(),
+      HAPPIER_ADMISSION_PINNED_HOST_MEMORY_FLOOR_KIB: String(floor) });
+    assert.equal(await runAdmissionCommand({ ...options, env: withHostFloor(Number.MAX_SAFE_INTEGER) }), 75);
+    assert.ok(messages.mock.calls.some(call => /host below memory floor.*retry or pick another host/.test(call.arguments[0])));
+    assert.equal(await runAdmissionCommand({ ...options, env: withHostFloor(1) }), 42);
+  });

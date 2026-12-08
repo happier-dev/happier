@@ -27,7 +27,7 @@ describe('resolveDaemonExecutionRunBrokerAuthority', () => {
 
   it('returns only the exact current Session-owned occurrence and active-turn state', async () => {
     await expect(resolveDaemonExecutionRunBrokerAuthority(request, {
-      currentIdentity: { serverIdentityId: 'srv_home_one', accountId: 'account-one', machineId: 'machine-one' },
+      currentIdentity: { serverIdentityId: 'srv_home_one', machineId: 'machine-one' },
       listMarkers: async () => [{
         runId: 'run-one', happySessionId: 'session-one', intent: 'voice_agent', status: 'running', pid: 41,
         executionRunBrokerAuthorityV1: { occurrenceId: 'occurrence-one', turnState: 'active_turn' },
@@ -53,8 +53,9 @@ describe('resolveDaemonExecutionRunBrokerAuthority', () => {
 
   it('routes a detached Run to the daemon-owned live controller without fabricating a Session', async () => {
     const detachedRequest = { ...request, expectedIntent: 'agent' as const };
+    const projectSourceRef = { serverId: request.serverIdentityId, sourceId: 'team-project' };
     await expect(resolveDaemonExecutionRunBrokerAuthority(detachedRequest, {
-      currentIdentity: { serverIdentityId: 'srv_home_one', accountId: 'account-one', machineId: 'machine-one' },
+      currentIdentity: { serverIdentityId: 'srv_home_one', machineId: 'machine-one' },
       listMarkers: async () => [{
         runId: 'run-one', happySessionId: null, intent: 'agent', status: 'running', pid: 41,
       }],
@@ -64,6 +65,7 @@ describe('resolveDaemonExecutionRunBrokerAuthority', () => {
         executionRunId: 'run-one',
         occurrenceId: 'occurrence-one',
         parentSessionId: sessionId,
+        projectSourceRef,
         intent: 'agent',
         runtimeState: 'idle',
         teamCredentialProviderModel: null,
@@ -77,6 +79,7 @@ describe('resolveDaemonExecutionRunBrokerAuthority', () => {
       executionRunId: request.executionRunId,
       occurrenceId: 'occurrence-one',
       parentSessionId: null,
+      projectSourceRef,
       intent: 'agent',
       runtimeState: 'idle',
       activeTurnId: null,
@@ -84,14 +87,53 @@ describe('resolveDaemonExecutionRunBrokerAuthority', () => {
     });
   });
 
+  it('routes a foreign recipient attached Run to its exact Session authority without using custodian identity as recipient identity', async () => {
+    const result = await resolveDaemonExecutionRunBrokerAuthority(request, {
+      currentIdentity: { serverIdentityId: 'srv_home_one', machineId: 'machine-one' },
+      listMarkers: async () => [{ runId: 'run-one', happySessionId: 'session-one', intent: 'voice_agent', status: 'running', pid: 41 }],
+      isPidAlive: async () => true,
+      resolveLiveAuthority: async input => {
+        expect(input).toMatchObject({ sessionId: 'session-one', requestingAccountId: 'account-one' });
+        return liveCurrent();
+      },
+    });
+    expect(result).toMatchObject({ status: 'current', requestingAccountId: 'account-one', parentSessionId: 'session-one' });
+  });
+
+  it('attests a Workflow reviewer under its admitted guest Account', async () => {
+    await expect(resolveDaemonExecutionRunBrokerAuthority(request, {
+      currentIdentity: { serverIdentityId: 'srv_home_one', machineId: 'machine-one' },
+      listMarkers: async () => [{ runId: 'run-one', happySessionId: null, intent: 'voice_agent', status: 'running', pid: 41 }],
+      isPidAlive: async () => true,
+      resolveLiveAuthority: async ({ requestingAccountId }) => {
+        expect(requestingAccountId).toBe(request.requestingAccountId);
+        return { ...await liveCurrent(), parentSessionId: null, workflowRunId: 'review-workflow' };
+      },
+    })).resolves.toMatchObject({
+      status: 'current', parentSessionId: null, requestingAccountId: request.requestingAccountId,
+      workflowRunId: 'review-workflow',
+    });
+  });
+
+  it('preserves the detached Run owner’s refusal of a foreign requester', async () => {
+    await expect(resolveDaemonExecutionRunBrokerAuthority(request, {
+      currentIdentity: { serverIdentityId: 'srv_home_one', machineId: 'machine-one' },
+      listMarkers: async () => [{ runId: 'run-one', happySessionId: null, intent: 'voice_agent', status: 'running', pid: 41 }],
+      isPidAlive: async () => true,
+      resolveLiveAuthority: async ({ requestingAccountId }) => {
+        expect(requestingAccountId).toBe(request.requestingAccountId);
+        return { status: 'not_current', reason: 'identity_mismatch' };
+      },
+    })).resolves.toMatchObject({ status: 'not_current', reason: 'identity_mismatch' });
+  });
+
   it.each([
     ['wrong Home', { ...request, serverIdentityId: 'srv_other' }, 'identity_mismatch'],
-    ['wrong Account', { ...request, requestingAccountId: 'account-other' }, 'identity_mismatch'],
     ['wrong Machine', { ...request, workerMachineId: 'machine-other' }, 'identity_mismatch'],
     ['wrong occurrence', { ...request, expectedOccurrenceId: 'occurrence-old' }, 'occurrence_mismatch'],
   ] as const)('rejects %s', async (_label, candidate, reason) => {
     await expect(resolveDaemonExecutionRunBrokerAuthority(candidate, {
-      currentIdentity: { serverIdentityId: 'srv_home_one', accountId: 'account-one', machineId: 'machine-one' },
+      currentIdentity: { serverIdentityId: 'srv_home_one', machineId: 'machine-one' },
       listMarkers: async () => [{
         runId: 'run-one', happySessionId: 'session-one', intent: 'voice_agent', status: 'running', pid: 41,
         executionRunBrokerAuthorityV1: { occurrenceId: 'occurrence-one', turnState: 'idle' },
@@ -103,7 +145,7 @@ describe('resolveDaemonExecutionRunBrokerAuthority', () => {
 
   it('rejects a current Run of the wrong runtime intent', async () => {
     await expect(resolveDaemonExecutionRunBrokerAuthority(request, {
-      currentIdentity: { serverIdentityId: 'srv_home_one', accountId: 'account-one', machineId: 'machine-one' },
+      currentIdentity: { serverIdentityId: 'srv_home_one', machineId: 'machine-one' },
       listMarkers: async () => [{
         runId: 'run-one', happySessionId: 'session-one', intent: 'agent', status: 'running', pid: 41,
         executionRunBrokerAuthorityV1: { occurrenceId: 'occurrence-one', turnState: 'active_turn' },
@@ -123,7 +165,7 @@ describe('resolveDaemonExecutionRunBrokerAuthority', () => {
     ['unwitnessed', [{ runId: 'run-one', happySessionId: 'session-one', intent: 'voice_agent', status: 'running', pid: 41 }], null],
   ] as const)('handles a %s Run through marker routing plus live authority', async (_label, markers, reason) => {
     await expect(resolveDaemonExecutionRunBrokerAuthority(request, {
-      currentIdentity: { serverIdentityId: 'srv_home_one', accountId: 'account-one', machineId: 'machine-one' },
+      currentIdentity: { serverIdentityId: 'srv_home_one', machineId: 'machine-one' },
       listMarkers: async () => markers,
       isPidAlive: async () => true,
       resolveLiveAuthority: reason === null
@@ -136,7 +178,7 @@ describe('resolveDaemonExecutionRunBrokerAuthority', () => {
 
   it('fails closed when the owning runtime process is gone', async () => {
     await expect(resolveDaemonExecutionRunBrokerAuthority(request, {
-      currentIdentity: { serverIdentityId: 'srv_home_one', accountId: 'account-one', machineId: 'machine-one' },
+      currentIdentity: { serverIdentityId: 'srv_home_one', machineId: 'machine-one' },
       listMarkers: async () => [{
         runId: 'run-one', happySessionId: 'session-one', intent: 'voice_agent', status: 'running', pid: 41,
         executionRunBrokerAuthorityV1: { occurrenceId: 'occurrence-one', turnState: 'idle' },
@@ -148,7 +190,7 @@ describe('resolveDaemonExecutionRunBrokerAuthority', () => {
 
   it('denies stale active marker authority after the live owner settled while its PID remains alive', async () => {
     await expect(resolveDaemonExecutionRunBrokerAuthority(request, {
-      currentIdentity: { serverIdentityId: 'srv_home_one', accountId: 'account-one', machineId: 'machine-one' },
+      currentIdentity: { serverIdentityId: 'srv_home_one', machineId: 'machine-one' },
       listMarkers: async () => [{
         runId: 'run-one', happySessionId: 'session-one', intent: 'voice_agent', status: 'running', pid: 41,
         executionRunBrokerAuthorityV1: { occurrenceId: 'occurrence-one', turnState: 'active_turn' },
@@ -158,9 +200,26 @@ describe('resolveDaemonExecutionRunBrokerAuthority', () => {
     })).resolves.toEqual({ status: 'not_current', requestNonce: request.requestNonce, reason: 'terminal' });
   });
 
+  it('uses the resumed Review owner while the persisted marker still describes the finished occurrence', async () => {
+    const reviewRequest = { ...request, expectedIntent: 'review' as const, expectedOccurrenceId: 'resumed-occurrence' };
+    await expect(resolveDaemonExecutionRunBrokerAuthority(reviewRequest, {
+      currentIdentity: { serverIdentityId: 'srv_home_one', machineId: 'machine-one' },
+      listMarkers: async () => [{
+        runId: 'run-one', happySessionId: 'session-one', intent: 'review', status: 'succeeded', pid: 41,
+        executionRunBrokerAuthorityV1: { occurrenceId: 'finished-occurrence', turnState: 'idle' },
+      }],
+      isPidAlive: async () => true,
+      // Session RPC boundary: provisioning already published this admitted resume;
+      // the activity marker is written after the credential-backed provision.
+      resolveLiveAuthority: async () => ({
+        ...await liveCurrent(), intent: 'review', occurrenceId: 'resumed-occurrence', runtimeState: 'idle', activeTurnId: null,
+      }),
+    })).resolves.toMatchObject({ status: 'current', intent: 'review', occurrenceId: 'resumed-occurrence' });
+  });
+
   it('denies an old occurrence after the live owner replaced it even when the marker write failed', async () => {
     await expect(resolveDaemonExecutionRunBrokerAuthority(request, {
-      currentIdentity: { serverIdentityId: 'srv_home_one', accountId: 'account-one', machineId: 'machine-one' },
+      currentIdentity: { serverIdentityId: 'srv_home_one', machineId: 'machine-one' },
       listMarkers: async () => [{
         runId: 'run-one', happySessionId: 'session-one', intent: 'voice_agent', status: 'running', pid: 41,
         executionRunBrokerAuthorityV1: { occurrenceId: 'occurrence-one', turnState: 'active_turn' },
@@ -172,7 +231,7 @@ describe('resolveDaemonExecutionRunBrokerAuthority', () => {
 
   it('fails closed when the live Session owner cannot be reached', async () => {
     await expect(resolveDaemonExecutionRunBrokerAuthority(request, {
-      currentIdentity: { serverIdentityId: 'srv_home_one', accountId: 'account-one', machineId: 'machine-one' },
+      currentIdentity: { serverIdentityId: 'srv_home_one', machineId: 'machine-one' },
       listMarkers: async () => [{
         runId: 'run-one', happySessionId: 'session-one', intent: 'voice_agent', status: 'running', pid: 41,
       }],

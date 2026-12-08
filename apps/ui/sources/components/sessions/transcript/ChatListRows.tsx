@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View, type LayoutChangeEvent } from 'react-native';
+import { View, type LayoutChangeEvent, type StyleProp, type ViewStyle } from 'react-native';
 
 import { TranscriptOriginSourceProvider, useTranscriptMessage } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
 import type { Metadata } from '@happier-dev/session-core/state';
@@ -7,6 +7,7 @@ import type { Message } from "@happier-dev/session-core/messages";
 import type { OpenApprovalArtifactForSession } from '@/sync/domains/artifacts/approvalArtifacts';
 import type { PersistedSessionMessagePinV1 } from "@happier-dev/session-core/pins";
 import { MessageView, MessageViewWithSessionCommon } from './MessageView';
+import { STREAMED_AGENT_TEXT_ROW_SELECTION } from './streaming/streamedAgentText';
 import { deriveReadOnlyTranscriptInteraction } from '@/components/sessions/transcript/forkContext/deriveReadOnlyTranscriptInteraction';
 import {
     hasTranscriptSessionCommonProps,
@@ -30,6 +31,7 @@ import {
     type TranscriptRowLayoutMutation,
 } from '@/components/sessions/transcript/measurement/TranscriptRowLayoutMutationContext';
 import { resolveTranscriptRowShellHeight } from '@/components/sessions/transcript/measurement/resolveTranscriptRowShellHeight';
+import { TranscriptFoldBody } from '@/components/sessions/transcript/fold/TranscriptFoldHeader';
 import {
     TRANSCRIPT_WEB_MESSAGE_PREPEND_ANCHOR_TEST_ID_PREFIX,
     TRANSCRIPT_WEB_PREPEND_ANCHOR_TEST_ID_PREFIX,
@@ -37,6 +39,7 @@ import {
 import type { TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
 import type { TranscriptEventEmphasisByMessageId } from '@/components/sessions/transcript/events/transcriptEventEmphasis';
 import type { SessionForkVisualContextV1 } from '@happier-dev/protocol/sessions/board/forkVisualCopies';
+import { MessageSelectionLeadAboveProvider, MessageSelectionTintLead } from '@/components/sessions/transcript/messageSelection/MessageSelectionCheckbox';
 
 export const ChatListMessageRow = React.memo(function ChatListMessageRow(props: {
     sessionId: string;
@@ -63,10 +66,19 @@ export const ChatListMessageRow = React.memo(function ChatListMessageRow(props: 
     approvalRequests?: readonly OpenApprovalArtifactForSession[];
     messagePins: readonly PersistedSessionMessagePinV1[];
     onToggleMessagePin: (pin: PersistedSessionMessagePinV1) => void;
+    /** The row host's spacing adjustment, applied to the row's own outer box instead of a wrapper. */
+    style?: StyleProp<ViewStyle>;
 } & Partial<TranscriptSessionCommonProps>) {
     const originSessionId = props.originSessionId ?? props.sessionId;
-    const committedMessage = useTranscriptMessage(props.messageId, originSessionId);
+    // A streamed text delta reaches only the row's text leaf; the row and its chrome keep the held message.
+    const committedMessage = useTranscriptMessage(props.messageId, originSessionId, STREAMED_AGENT_TEXT_ROW_SELECTION);
     const message = props.messageOverride ?? committedMessage;
+    const resolvedMessageId = message?.id ?? props.messageId;
+    const setThinkingExpanded = props.setThinkingExpanded;
+    const handleThinkingExpandedChange = React.useCallback(
+        (next: boolean) => setThinkingExpanded(resolvedMessageId, next),
+        [resolvedMessageId, setThinkingExpanded],
+    );
     const messageRevision = props.getMessageRevisionById?.(props.messageId) ?? null;
     if (!message) return null;
 
@@ -83,7 +95,7 @@ export const ChatListMessageRow = React.memo(function ChatListMessageRow(props: 
             serverId={props.toolChromeCommon?.serverId}
             activeThinkingMessageId={props.activeThinkingMessageId}
             thinkingExpanded={isThinking ? props.resolveThinkingExpanded(message.id) : undefined}
-            onThinkingExpandedChange={isThinking ? (next) => props.setThinkingExpanded(message.id, next) : undefined}
+            onThinkingExpandedChange={isThinking ? handleThinkingExpandedChange : undefined}
             interaction={readOnlyInteraction}
             rollbackAction={props.rollbackAction ?? null}
             historical={historical}
@@ -107,7 +119,7 @@ export const ChatListMessageRow = React.memo(function ChatListMessageRow(props: 
             serverId={props.toolChromeCommon?.serverId}
             activeThinkingMessageId={props.activeThinkingMessageId}
             thinkingExpanded={isThinking ? props.resolveThinkingExpanded(message.id) : undefined}
-            onThinkingExpandedChange={isThinking ? (next) => props.setThinkingExpanded(message.id, next) : undefined}
+            onThinkingExpandedChange={isThinking ? handleThinkingExpandedChange : undefined}
             interaction={readOnlyInteraction}
             rollbackAction={props.rollbackAction ?? null}
             historical={historical}
@@ -120,7 +132,7 @@ export const ChatListMessageRow = React.memo(function ChatListMessageRow(props: 
         />
     );
     return (
-        <View testID={`${TRANSCRIPT_WEB_MESSAGE_PREPEND_ANCHOR_TEST_ID_PREFIX}${props.messageId}`}>
+        <View testID={`${TRANSCRIPT_WEB_MESSAGE_PREPEND_ANCHOR_TEST_ID_PREFIX}${props.messageId}`} style={props.style}>
             <View testID={`transcript-message-${props.messageId}`}>
                 <TranscriptOriginSourceProvider originSessionId={originSessionId} readOnly={props.isReadOnlyContext === true} visualContext={props.visualContext}>
                     {messageView}
@@ -141,6 +153,14 @@ export const TranscriptRowShell = React.memo(function TranscriptRowShell(props: 
     }>) => void;
     onRowMeasured?: (params: Readonly<{ itemId: string; rowKind: string; heightPx: number }>) => void;
     signature: TranscriptItemHeightValiditySignature;
+    /** Drawn inside the measured content: the space a run row leaves before its neighbour (`transcriptRowRhythm.ts`). */
+    contentStyle?: StyleProp<ViewStyle>;
+    /** The row sits in an open plan step's body (`buildTranscriptFoldBodyRowIds`). */
+    foldBody?: boolean;
+    /** The message in the row below this one: when it is selected, this row draws the top of its tint (`MessageSelectionTintLead`). */
+    selectionLeadMessageId?: string;
+    /** The row above draws the top of this row's message selection tint (it has `selectionLeadMessageId` for it). */
+    selectionLeadAbove?: boolean;
 }>) {
     const signatureKey = React.useMemo(
         () => buildTranscriptItemHeightSignatureKey(props.signature),
@@ -175,10 +195,30 @@ export const TranscriptRowShell = React.memo(function TranscriptRowShell(props: 
     // The shell's `minHeight` is applied to the very node this layout would measure, so the shell can
     // only read its own reservation back: recording it would make a stale cached height permanent. The
     // row's measurement is its natural content, taken from the child wrapper below.
-    const [naturalLayout, setNaturalLayout] = React.useState<Readonly<{ heightPx: number }> | null>(null);
+    // A layout that repeats the recorded height, width and signature (a sub-pixel or position-only
+    // re-layout while neighbours stream) keeps the same state object, so it commits nothing.
+    const [naturalLayout, setNaturalLayout] = React.useState<Readonly<{
+        heightPx: number;
+        widthPx: number | null;
+        signatureKey: string;
+    }> | null>(null);
     const handleContentLayout = React.useCallback((event: LayoutChangeEvent) => {
-        const height = event?.nativeEvent?.layout?.height;
-        if (typeof height === 'number' && Number.isFinite(height)) setNaturalLayout({ heightPx: Math.max(1, Math.trunc(height)) });
+        const layout = event?.nativeEvent?.layout;
+        const height = layout?.height;
+        if (typeof height !== 'number' || !Number.isFinite(height)) return;
+        const next = {
+            heightPx: Math.max(1, Math.trunc(height)),
+            widthPx: typeof layout.width === 'number' && Number.isFinite(layout.width) ? Math.trunc(layout.width) : null,
+            signatureKey: lastSignatureKeyRef.current,
+        };
+        setNaturalLayout((previous) => (
+            previous !== null
+            && previous.heightPx === next.heightPx
+            && previous.widthPx === next.widthPx
+            && previous.signatureKey === next.signatureKey
+                ? previous
+                : next
+        ));
     }, []);
 
     const handleLayout = React.useCallback((event: LayoutChangeEvent) => {
@@ -261,9 +301,22 @@ export const TranscriptRowShell = React.memo(function TranscriptRowShell(props: 
                 style={shellStyle}
                 onLayout={handleLayout}
             >
-                <View testID={`transcript-row-content-${props.itemId}`} onLayout={handleContentLayout}>
-                    {props.children}
-                </View>
+                {props.selectionLeadMessageId === undefined ? null : (
+                    <MessageSelectionTintLead messageId={props.selectionLeadMessageId} testID={`transcript-message-select-lead:${props.selectionLeadMessageId}`} />
+                )}
+                <MessageSelectionLeadAboveProvider value={props.selectionLeadAbove === true}>
+                {props.foldBody === true ? (
+                    <TranscriptFoldBody>
+                        <View testID={`transcript-row-content-${props.itemId}`} style={props.contentStyle} onLayout={handleContentLayout}>
+                            {props.children}
+                        </View>
+                    </TranscriptFoldBody>
+                ) : (
+                    <View testID={`transcript-row-content-${props.itemId}`} style={props.contentStyle} onLayout={handleContentLayout}>
+                        {props.children}
+                    </View>
+                )}
+                </MessageSelectionLeadAboveProvider>
             </View>
         </TranscriptRowLayoutMutationProvider>
     );

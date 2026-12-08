@@ -1,3 +1,5 @@
+import { tmpdir } from 'node:os';
+
 import { describe, expect, it, vi } from 'vitest';
 
 import type {
@@ -114,6 +116,7 @@ function runtime(nowMs: number) {
                 source,
                 remoteSessionId: 'native-session-1',
                 linkData: { scope: 'workspace-1' },
+                transcriptMediaReadRoots: [tmpdir()],
             },
         })),
         resolveLinkedIdentity: vi.fn(),
@@ -193,7 +196,7 @@ function setup(resolveDurableCurrentLink: ReturnType<typeof vi.fn>) {
 }
 
 describe('qualified External Session hook daemon ingress', () => {
-    it('publishes an already-linked hook fact with no observation or transcript demand', async () => {
+    it('publishes an already-linked hook fact with source-owned media roots and no observation or transcript demand', async () => {
         const resolveDurableCurrentLink = vi.fn<ResolveDurableCurrentLink>(
             async () => durableLink(),
         );

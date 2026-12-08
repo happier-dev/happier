@@ -30,6 +30,7 @@ it("exports native profiles and redacted telemetry through the configured SDK", 
         // Runtime values distinguish submitted secrets from the SDK's source-code context lines.
         const password = randomUUID();
         const token = randomUUID();
+        const causeToken = randomUUID();
         const pinoMarker = randomUUID();
         prepareServerSentryInstrumentation();
         initializeServerSentry({
@@ -40,7 +41,8 @@ it("exports native profiles and redacted telemetry through the configured SDK", 
         });
         Sentry.withScope((scope) => {
             scope.setContext("fixture", { password, safe: "retained-context-577" });
-            Sentry.captureException(new Error("runtime-error-577"));
+            const cause = Object.assign(new Error("runtime-cause-577"), { botToken: causeToken });
+            Sentry.captureException(new Error(`runtime-error-577 ${causeToken}`, { cause }));
         });
         Sentry.logger.error("runtime-log-577", { token });
         const pino: typeof import("pino") = createRequire(import.meta.url)("pino");
@@ -58,12 +60,14 @@ it("exports native profiles and redacted telemetry through the configured SDK", 
 
         const sent = envelopes.join("\n");
         expect(sent).toContain("runtime-error-577");
+        expect(sent).toContain("runtime-cause-577");
         expect(sent).toContain("runtime-log-577");
         expect(sent).toContain(pinoMarker);
         expect(sent).toContain("runtime-transaction-577");
         expect(sent).toContain("retained-context-577");
         expect(sent).not.toContain(password);
         expect(sent).not.toContain(token);
+        expect(sent).not.toContain(causeToken);
         expect(sent).toContain('"type":"profile_chunk"');
     } finally {
         await Sentry.close();

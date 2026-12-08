@@ -1,4 +1,11 @@
 {
   "managedPurpose.openai.title": "Compte ou groupe ChatGPT",
-  "managedPurpose.anthropic.title": "Compte ou groupe Claude"
+  "managedPurpose.anthropic.title": "Compte ou groupe Claude",
+  "managedPurpose.meta.title": "Compte Muse ou pool",
+  "managedPurpose.gemini.title": "Compte ou pool avec clé API Gemini",
+  "managedPurpose.antigravity.title": "Compte ou groupe Antigravity",
+  "managedPurpose.kimi.title": "Compte ou groupe Kimi Code",
+  "managedPurpose.xai.title": "Compte ou groupe xAI",
+  "managedPurpose.devin.title": "Compte ou groupe Devin",
+  "managedPurpose.unavailable.sdkRegistration": "La passerelle ne peut pas encore utiliser ces comptes. Utilise-les plutôt avec leur propre agent."
 }

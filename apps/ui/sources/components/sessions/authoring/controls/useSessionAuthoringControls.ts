@@ -1,11 +1,12 @@
 import * as React from 'react';
+import type { AgentSessionModeDescriptor } from '@happier-dev/agents';
 
-import type { AcpConfigOptionOverridesV1 } from '@happier-dev/protocol';
+import type { AcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/overrides';
 import type { ComposerOptionsInputV1 } from '@happier-dev/protocol/embed';
+import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 
 import type { AgentInputChipPickerOption } from '@/components/sessions/agentInput/components/AgentInputChipPickerTypes';
 import {
-    DEFAULT_OPTION_CHIP_CYCLE_MAX_OPTIONS,
     resolveChipOptionInteraction,
     shouldRenderChipForOptions,
     type ChipOptionInteraction,
@@ -16,10 +17,10 @@ import {
 } from '@/components/sessions/agentInput/controls/resolveSessionModeChipPresentation';
 import {
     reportedModelSummary,
-    resolveReportedModelStatus,
     type ReportedModelStatus,
 } from '@/components/sessions/modelPicker/reportedModelPresentation';
 import { describeEffectiveModelMode } from '@/sync/domains/models/describeEffectiveModelMode';
+import type { CurrentSessionRunnerProcessIdentity } from '@/sync/domains/models/resolveSessionModelSelectionDisposition';
 import { buildExtendedContextModelControl } from '@/sync/domains/models/extendedContextModelControl';
 import {
     findModelOptionForEffectiveModelId,
@@ -28,6 +29,7 @@ import {
     supportsFreeformModelSelectionForSession,
     type ModelOption,
 } from '@/sync/domains/models/modelOptions';
+import type { ModelCatalogNames } from '@/sync/domains/models/modelOptions';
 import { describeEffectivePermissionMode } from '@/sync/domains/permissions/describeEffectivePermissionMode';
 import {
     getPermissionModeBadgeLabelForAgentType,
@@ -43,7 +45,7 @@ import {
     type AcpConfigOptionControl,
     type SessionConfigOptionInput,
 } from '@/sync/domains/sessionControl/configOptionsControl';
-import { computeSessionModePickerControl, getSessionModePickerOptions, resolveRequestedSessionModeIdForMetadata } from '@/sync/domains/sessionControl/sessionModeControl';
+import { computeSessionModePickerControl, getSessionModePickerOptions, resolveRequestedSessionModeIdForMetadata, resolveSessionModeSelectionId } from '@/sync/domains/sessionControl/sessionModeControl';
 import { useSetting } from '@/sync/domains/state/storage';
 import type { Metadata } from '@happier-dev/session-core/state';
 import { t } from '@/text';
@@ -83,11 +85,14 @@ export type SessionAuthoringControlsInput = Readonly<{
     agentId: string;
     /** Present when Session safety intent is previewed for an armed continuation. */
     permissionTargetAgentId?: string | null;
+    sessionModeDescriptor?: AgentSessionModeDescriptor | null;
     metadata?: Metadata | null;
     composerOptionsInput?: ComposerOptionsInputV1 | null;
     sessionId?: string;
     sessionActive?: boolean;
+    currentRunnerProcessIdentity?: CurrentSessionRunnerProcessIdentity | null;
     permissionMode?: PermissionMode | null;
+    nativeSandbox?: Parameters<typeof describeEffectivePermissionMode>[0]['nativeSandbox'];
     /** An embed's allowed modes (`grant.permissionModes`); the options narrow to them. `null` = all. */
     allowedPermissionModes?: readonly PermissionMode[] | null;
     modelMode?: ModelMode | null;
@@ -99,7 +104,9 @@ export type SessionAuthoringControlsInput = Readonly<{
     acpSessionModeOptionsOverride?: ReadonlyArray<SessionModeOptionOverride> | null;
     acpSessionModeSelectedIdOverride?: string | null;
     acpConfigOptionsOverride?: ReadonlyArray<SessionConfigOptionInput> | null;
+    acpModelConfigOptionIdOverride?: string | null;
     acpConfigOptionOverridesOverride?: AcpConfigOptionOverridesV1 | null;
+    modelCatalogNames?: ModelCatalogNames | null;
 }>;
 
 export type SessionAuthoringControls = Readonly<{
@@ -110,7 +117,8 @@ export type SessionAuthoringControls = Readonly<{
     effectivePermissionLabel: string;
     permissionChipLabel: string;
     effectiveModelPolicy: ReturnType<typeof describeEffectiveModelMode>;
-    selectedModelLabel: string;
+    /** Null while the catalog has not answered and nothing retained names the model. */
+    selectedModelLabel: string | null;
     appliedModelPresentation: SessionAuthoringAppliedModelPresentation | null;
     modelApplyTiming: string;
     modelNotes: readonly string[];
@@ -118,6 +126,8 @@ export type SessionAuthoringControls = Readonly<{
     shouldShowModelOptionDescriptions: boolean;
     selectedModelForControls: ModelOption | null;
     selectedModelOptionControls: readonly AcpConfigOptionControl[] | null;
+    /** The selected model's effort step, named ("High"), so the composer chip reads "model · effort" (D23). */
+    selectedEffortLabel: string | null;
     acpConfigOptionControls: readonly AcpConfigOptionControl[] | null;
     sessionModeChipControl: SessionAuthoringSessionModeChipControl | null;
     sessionModePickerOptions: ReadonlyArray<AgentInputChipPickerOption>;
@@ -161,11 +171,13 @@ export function useSessionAuthoringControls(
     const effectivePermissionPolicy = React.useMemo(() => {
         return describeEffectivePermissionMode({
             agentType: permissionAgentId,
+            sessionModeDescriptor: input.sessionModeDescriptor,
             selectedMode: input.permissionMode ?? 'default',
+            nativeSandbox: input.nativeSandbox,
             metadata: permissionMetadata,
             applyTiming: sessionPermissionModeApplyTiming ?? 'immediate',
         });
-    }, [permissionAgentId, input.permissionMode, permissionMetadata, sessionPermissionModeApplyTiming]);
+    }, [permissionAgentId, input.permissionMode, input.nativeSandbox, input.sessionModeDescriptor, permissionMetadata, sessionPermissionModeApplyTiming]);
 
     const effectivePermissionLabel = React.useMemo(() => {
         return effectivePermissionPolicy.nativeModeLabel ?? getPermissionModeLabelForAgentType(permissionAgentId, effectivePermissionPolicy.effectiveMode);
@@ -181,48 +193,49 @@ export function useSessionAuthoringControls(
             selectedModelId: input.modelMode ?? 'default',
             metadata,
             composerOptionsInput,
+            sessionActive: input.sessionActive,
+            currentRunnerProcessIdentity: input.currentRunnerProcessIdentity,
         });
-    }, [agentId, input.modelMode, metadata, composerOptionsInput]);
+    }, [agentId, input.modelMode, metadata, composerOptionsInput, input.sessionActive, input.currentRunnerProcessIdentity]);
 
     const selectedModelLabel = React.useMemo(() => {
         const found = findModelOptionForEffectiveModelId(modelOptions, effectiveModelPolicy.selectedModelId);
         if (found && found.label !== found.value) return found.label;
         const label = resolveSessionModelLabel(agentId, composerOptionsInput, effectiveModelPolicy.selectedModelId);
         if (label) return label;
-        return effectiveModelPolicy.selectedModelId === 'default'
-            ? t('agentInput.model.useCliSettings')
-            : effectiveModelPolicy.selectedModelId;
-    }, [agentId, composerOptionsInput, effectiveModelPolicy.selectedModelId, modelOptions]);
+        if (effectiveModelPolicy.selectedModelId === 'default') return t('agentInput.model.useCliSettings');
+        const retained = input.modelCatalogNames?.retainedModelName?.(effectiveModelPolicy.selectedModelId);
+        if (retained) return retained;
+        return input.modelCatalogNames?.namesPending ? null : effectiveModelPolicy.selectedModelId;
+    }, [agentId, composerOptionsInput, effectiveModelPolicy.selectedModelId, input.modelCatalogNames, modelOptions]);
 
     const appliedModelPresentation = React.useMemo<SessionAuthoringAppliedModelPresentation | null>(() => {
         const appliedModelId = effectiveModelPolicy.appliedModelId;
-        if (!appliedModelId) return null;
+        const status = effectiveModelPolicy.appliedModelStatus;
+        if (!appliedModelId || !status) return null;
         const found = findModelOptionForEffectiveModelId(modelOptions, appliedModelId);
         const label = found && found.label !== found.value ? found.label
             : resolveSessionModelLabel(agentId, composerOptionsInput, appliedModelId) ?? appliedModelId;
-        const status: ReportedModelStatus = resolveReportedModelStatus(input.sessionActive);
         return {
             optionValue: found?.value ?? appliedModelId,
             status,
             summary: reportedModelSummary(status, label),
         };
-    }, [agentId, composerOptionsInput, effectiveModelPolicy.appliedModelId, input.sessionActive, modelOptions]);
+    }, [agentId, composerOptionsInput, effectiveModelPolicy.appliedModelId, effectiveModelPolicy.appliedModelStatus, modelOptions]);
 
     // One line under the section label: what is running, and when a change to it
     // takes effect. Anything a provider adds beyond that stays a note, so the
     // ordinary case is a label, a line and the models — never a paragraph.
+    // A stopped session applies the change when it resumes; that is said here, once, never again as a note.
     const modelApplyTiming = React.useMemo(() => (
         effectiveModelPolicy.applyScope === 'spawn_only'
             ? t('agentInput.model.applyTimingNewSession')
-            : t('agentInput.model.applyTimingNextMessage')
-    ), [effectiveModelPolicy.applyScope]);
+            : input.sessionActive === false
+                ? t('agentInput.model.selectedForResume')
+                : t('agentInput.model.applyTimingNextMessage')
+    ), [effectiveModelPolicy.applyScope, input.sessionActive]);
 
-    const modelNotes = React.useMemo(() => {
-        if (input.sessionActive === false) {
-            return [t('agentInput.model.selectedForResume')];
-        }
-        return effectiveModelPolicy.notes;
-    }, [effectiveModelPolicy.notes, input.sessionActive]);
+    const modelNotes = effectiveModelPolicy.notes;
 
     const canEnterCustomModel = React.useMemo(() => {
         return supportsFreeformModelSelectionForSession(agentId, composerOptionsInput);
@@ -259,7 +272,7 @@ export function useSessionAuthoringControls(
 
     const preflightAcpSessionModeEffective = React.useMemo(() => {
         const selected = typeof input.acpSessionModeSelectedIdOverride === 'string'
-            ? input.acpSessionModeSelectedIdOverride.trim()
+            ? resolveSessionModeSelectionId(agentId, input.acpSessionModeSelectedIdOverride.trim())
             : '';
         const pickerOptions = preflightAcpSessionModeOptions
             ? getSessionModePickerOptions(preflightAcpSessionModeOptions, agentId)
@@ -334,7 +347,6 @@ export function useSessionAuthoringControls(
         return resolveChipOptionInteraction({
             currentOptionId: sessionModeChipControl.selectedId,
             selectableOptionIds,
-            cycleMaxOptions: DEFAULT_OPTION_CHIP_CYCLE_MAX_OPTIONS,
         });
     }, [sessionModeChipControl, sessionModePickerOptions]);
 
@@ -345,14 +357,20 @@ export function useSessionAuthoringControls(
                 agentId,
                 configOptions: acpConfigOptionsOverride,
                 overrides: acpConfigOptionOverridesOverride?.overrides ?? null,
+                hideModelOption: canChangeModel && modelOptions.length > 0,
+                modelConfigOptionId: input.acpModelConfigOptionIdOverride,
+                modelDescriptors: modelOptions,
             });
         }
-        return computeAcpConfigOptionControls({ agentId, metadata });
+        return computeAcpConfigOptionControls({ agentId, metadata, modelDescriptors: modelOptions });
     }, [
         acpConfigOptionOverridesOverride,
         acpConfigOptionsOverride,
         agentId,
         canChangeConfigOption,
+        canChangeModel,
+        input.acpModelConfigOptionIdOverride,
+        modelOptions,
         metadata,
     ]);
 
@@ -388,6 +406,14 @@ export function useSessionAuthoringControls(
         composerOptionsInput,
     ]);
 
+    const selectedEffortLabel = React.useMemo(() => {
+        const control = [...(selectedModelOptionControls ?? []), ...(acpConfigOptionControls ?? [])]
+            .find(candidate => candidate.option.id === PROVIDER_REASONING_EFFORT_OPTION_ID);
+        if (!control || control.disabled === true) return null;
+        const choices = control.option.groups?.flatMap(group => group.options) ?? control.option.options ?? [];
+        return choices.find(choice => choice.value === control.effectiveValue)?.name ?? null;
+    }, [acpConfigOptionControls, selectedModelOptionControls]);
+
     return {
         modelOptions,
         permissionModeOptions,
@@ -404,6 +430,7 @@ export function useSessionAuthoringControls(
         shouldShowModelOptionDescriptions,
         selectedModelForControls,
         selectedModelOptionControls,
+        selectedEffortLabel,
         acpConfigOptionControls,
         sessionModeChipControl,
         sessionModePickerOptions,

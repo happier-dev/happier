@@ -1,0 +1,47 @@
+import { z } from '../zodRuntimePolicy.js';
+import { lazyZodSchema } from '../lazyZodSchema.js';
+import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
+import { projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
+
+const PeriodExtentSchema = z.strictObject({
+  from: z.number().check(z.int(), z.nonnegative()),
+  to: z.number().check(z.int(), z.nonnegative()),
+}).check(z.refine(period => period.to > period.from, { message: 'A period must end after it starts' }));
+
+const CompletePeriodsSchema = z.array(z.strictObject({
+  period: PeriodExtentSchema,
+  value: z.number(),
+})).check(z.superRefine((periods, context) => {
+  for (let index = 1; index < periods.length; index += 1) {
+    if (periods[index]!.period.from < periods[index - 1]!.period.to) context.addIssue({
+      code: 'custom', path: [index], message: 'Measured periods must be ordered and nonoverlapping',
+    });
+  }
+}));
+
+/** Values are complete UTC periods; source Action composes its provenance and completeness. */
+export const WorkflowMetricSeriesV1Schema = lazyZodSchema(() => z.looseObject({
+  periods: CompletePeriodsSchema,
+  missingPeriods: z.optional(z.array(PeriodExtentSchema)),
+  incompleteCurrentPeriod: z.optional(PeriodExtentSchema),
+  truncatedTail: z.optional(PeriodExtentSchema),
+  provenance: z.looseObject({ queryRef: StrictJsonValueSchema,
+    completeness: z.looseObject({ complete: z.boolean() }) }),
+}));
+export type WorkflowMetricSeriesV1 = z.infer<typeof WorkflowMetricSeriesV1Schema>;
+
+export const WorkflowMetricSeriesUnavailableReasonV1Schema = z.enum([
+  'range_out_of_bounds', 'range_parameters_not_declared', 'period_measure_mapping_required',
+  'mapped_columns_missing', 'measure_not_numeric', 'period_start_unaligned', 'series_unavailable',
+]);
+export const WorkflowMetricSeriesUnavailableV1Schema = lazyZodSchema(() => z.looseObject({
+  unavailable: WorkflowMetricSeriesUnavailableReasonV1Schema,
+  provenance: z.looseObject({ queryRef: StrictJsonValueSchema,
+    completeness: z.optional(z.looseObject({ complete: z.boolean() })) }),
+}));
+export type WorkflowMetricSeriesUnavailableV1 = z.infer<typeof WorkflowMetricSeriesUnavailableV1Schema>;
+
+/** Project the same result grammar for contributed Actions and their manifests. */
+export const WorkflowMetricSeriesResultV1ProtocolSchema = projectZodProtocolSchema(lazyZodSchema(() =>
+  z.union([WorkflowMetricSeriesV1Schema, WorkflowMetricSeriesUnavailableV1Schema]),
+));

@@ -1,7 +1,7 @@
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol';
+import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import { VOICE_CONVERSATION_SYSTEM_SESSION_KEY } from '@happier-dev/protocol/voice/sessionBinding';
 import { buildSystemSessionMetadataV1 } from '@happier-dev/protocol/sessions/control/contract';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -20,18 +20,18 @@ const { sync } = await import('@/sync/sync');
 const { settingsParse } = await import('@/sync/domains/settings/settings');
 const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
 const { createVoiceSettingsAccountTestHarness } = await import('@/voice/settings/panels/voiceSettingsAccountTestHarness');
-const { createVoiceSessionBindingStore } = await import('./voiceConversationBindingStore');
+const { createVoiceSessionBindingStore, syncPersistedVoiceConversationBindings } = await import('./voiceConversationBindingStore');
 const { createVoiceConversationBindingResolver } = await import('./VoiceConversationBindingResolver');
 const { createVoiceSessionBindingManager } = await import('./voiceConversationBindingManager');
 const { writeVoiceConversationBindingMetadata, readVoiceConversationBindingMetadata } = await import('./voiceConversationBindingMetadata');
 const { appendVoiceTargetSessionSwitchNote } = await import('./appendVoiceTargetSessionSwitchNote');
 const { selectVoiceTranscriptEntriesForConversationSession } = await import('@/voice/transcript/voiceTranscriptSelectors');
-const { createBuiltinVoiceAdapterAssembly } = await import('@/voice/adapters/registerBuiltinVoiceAdapters');
+const { createBuiltinVoiceAdapterAssembly } = await import('@/dev/testkit/harness/builtinVoiceAdapters');
 const { registerVoiceAdapters, resetVoiceAdapterRegistryForTests, getVoiceAdapterRegistry } = await import('@/voice/session/voiceAdapterRegistry');
 
 let account: Awaited<ReturnType<typeof createVoiceSettingsAccountTestHarness>>;
 let http: ReturnType<typeof createSessionMetadataHttpBoundary>;
-let assembly: ReturnType<typeof createBuiltinVoiceAdapterAssembly>;
+let assembly: Awaited<ReturnType<typeof createBuiltinVoiceAdapterAssembly>>;
 let store: ReturnType<typeof createVoiceSessionBindingStore>;
 let manager: ReturnType<typeof createVoiceSessionBindingManager>;
 let now = 123;
@@ -79,15 +79,17 @@ beforeEach(async () => {
     account.request.mockImplementation(createSessionReadBatchFetchBoundary(async (url, init) => http.handle(url, init) ?? request(url, init)));
     store = createVoiceSessionBindingStore();
     // Real persisted-binding policy and Sync persistence; only Home HTTP and the clock are controlled.
-    const resolver = createVoiceConversationBindingResolver({ store: createVoiceSessionBindingStore() });
+    const resolverStore = createVoiceSessionBindingStore();
+    const resolver = createVoiceConversationBindingResolver({ store: resolverStore });
+    const ingest = () => syncPersistedVoiceConversationBindings({ store: resolverStore, state: storage.getState() });
     resetVoiceAdapterRegistryForTests();
-    assembly = createBuiltinVoiceAdapterAssembly();
+    assembly = (await createBuiltinVoiceAdapterAssembly());
     registerVoiceAdapters(assembly.adapters);
     now = 123;
     manager = createVoiceSessionBindingManager({
         store, nowMs: () => now,
-        resolveBinding: async params => resolver.resolveByControlSessionId(params),
-        resolveExistingBindingByConversationSessionId: conversationSessionId => resolver.resolveByConversationSessionId({ conversationSessionId }),
+        resolveBinding: async params => { ingest(); return resolver.resolveByControlSessionId(params); },
+        resolveExistingBindingByConversationSessionId: conversationSessionId => { ingest(); return resolver.resolveByConversationSessionId({ conversationSessionId }); },
         resolveConversationTargeting: adapterId => getVoiceAdapterRegistry().get(adapterId)?.conversationTargeting ?? 'route_target',
         persistBinding: async binding => { await sync.patchSessionMetadataWithRetry(binding.conversationSessionId,
             metadata => writeVoiceConversationBindingMetadata(metadata, binding)); },
@@ -102,6 +104,13 @@ afterEach(async () => {
 });
 
 describe('binding manager with real binding and persistence owners', () => {
+    it('admits an unchanged persisted binding without a metadata PATCH', async () => {
+        seedBinding();
+        const binding = await manager.ensureBound(input);
+        expect(binding?.targetSessionAddress).toEqual(address('s1'));
+        expect(http.writes).toHaveLength(0);
+    });
+
     it('admits an exact synced binding locally before another client changes its target', async () => {
         const previous = seedBinding();
         store.getState().replacePersistedBindings([previous]);
@@ -127,8 +136,19 @@ describe('binding manager with real binding and persistence owners', () => {
         await manager.ensureBound({ ...input, requestedTargetSessionId: 's2' });
         expect(await persistedBinding()).toMatchObject({ targetSessionAddress: address('s2') });
         expect(notes()).toHaveLength(1);
-        expect(notes()[0]?.text).toContain('Previous project');
         expect(notes()[0]?.text).toContain('Next project');
+        expect(notes()[0]?.text).not.toContain('Previous project');
+    });
+
+    it.each(['carrier-s1', 'other-carrier'])('ignores carrier target %s without persistence or notes', async target => {
+        seedBinding();
+        const initial = await manager.ensureBound(input);
+        if (target === 'other-carrier') seedBinding({ conversationSessionId: target, conversationSessionAddress: address(target) });
+        const writes = http.writes.length;
+        expect(await manager.syncTargetSession({ controlSessionId: 'voice-global', targetSessionAddress: address(target) })).toEqual(initial);
+        expect(store.getState().getByControlSessionId('voice-global')?.targetSessionAddress).toEqual(address('s1'));
+        expect(http.writes.length - writes).toBe(0);
+        expect(notes()).toHaveLength(0);
     });
 
     it('updates tracked target while preserving the same conversation', async () => {
@@ -209,7 +229,8 @@ describe('binding manager with real binding and persistence owners', () => {
         seedBinding({ conversationSessionId: 'carrier-root', conversationSessionAddress: address('carrier-root'), transcriptMode: 'synthetic', targetSessionAddress: null, updatedAt: 1000 });
         now = 790;
         const rebound = await manager.ensureBound({ ...input, requestedTargetSessionId: null });
-        expect(rebound).toMatchObject({ conversationSessionId: 'carrier-root', transcriptMode: 'synthetic', updatedAt: 790 });
+        // W4A-01: an equivalent persisted binding keeps its authored timestamp.
+        expect(rebound).toMatchObject({ conversationSessionId: 'carrier-root', transcriptMode: 'synthetic', updatedAt: 1000 });
         expect(store.getState().getByControlSessionId('voice-global')).toEqual(rebound);
         expect(await persistedBinding('carrier-root')).toMatchObject(rebound!);
     });

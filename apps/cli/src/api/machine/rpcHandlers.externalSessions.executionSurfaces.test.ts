@@ -11,14 +11,13 @@ import {
   ExternalSessionOperationActionResponseV1Schema,
   ExternalSessionOperationTransportReferenceV1Schema,
   ExternalSessionStatusGetResponseSchema,
-  ExternalSessionTakeoverPersistResponseSchema,
-  ExternalSessionTakeoverResponseSchema,
   ExternalSessionsCandidatesListResponseSchema,
   ExternalSessionTranscriptPageResponseSchema,
   ExternalSessionTranscriptReadAfterResponseSchema,
 } from '@happier-dev/protocol';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
@@ -171,6 +170,58 @@ describe('registerMachineExternalSessionsRpcHandlers execution-surface seam', ()
     writeFollowStatusMock.mockResolvedValue(undefined);
   });
 
+  it.each([
+    { sessionId: 'session-follow-admission', enabled: false },
+    { sessionId: 'session-follow-admission', enabled: false, machineId: 'machine-1', agentId: 'codex',
+      remoteSessionId: 'native-session', source: { kind: 'codexHome', home: '/tmp/follow-home' } },
+    // Constructed from cli-v0.2.17 (a2c45c86804b24e60ac0b76146a3ef36dfcaa15b),
+    // packages/protocol/src/directSessions/daemonRpcV1.ts: DirectSessionFollowPolicySetRequestSchema.
+    { sessionId: 'session-follow-admission', enabled: false, machineId: 'machine-1', providerId: 'codex',
+      remoteSessionId: 'native-session', source: { kind: 'codexHome', home: '/tmp/follow-home' } },
+  ])('admits follow intent through real Machine registration before credential refusal: %j', async (request) => {
+    const rpcHandlerManager = createRpcHandlerManager();
+    const registration = registerMachineExternalSessionsRpcHandlers({
+      // The transport boundary records callbacks; registration and admission stay real.
+      rpcHandlerManager: rpcHandlerManager as never,
+      machineId: 'machine-1',
+    });
+    try {
+      readStoredCredentialsMock.mockClear();
+      await expect(rpcHandlerManager.handlers.get(
+        RPC_METHODS.DAEMON_EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET,
+      )?.(request)).resolves.toMatchObject({
+        ok: false, errorCode: 'agent_unavailable', error: 'not_authenticated',
+      });
+      expect(readStoredCredentialsMock).toHaveBeenCalledOnce();
+    } finally {
+      await registration.dispose();
+    }
+  });
+
+  it.each([
+    { enabled: false },
+    { sessionId: 'session-follow-admission', enabled: false, agentId: 'codex' },
+    { sessionId: 'session-follow-admission', enabled: false, machineId: 'other-machine' },
+  ])('refuses missing or partial captured identity before follow admission: %j', async (request) => {
+    const rpcHandlerManager = createRpcHandlerManager();
+    const registration = registerMachineExternalSessionsRpcHandlers({
+      // The transport boundary records callbacks; registration and admission stay real.
+      rpcHandlerManager: rpcHandlerManager as never,
+      machineId: 'machine-1',
+    });
+    try {
+      readStoredCredentialsMock.mockClear();
+      await expect(rpcHandlerManager.handlers.get(
+        RPC_METHODS.DAEMON_EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET,
+      )?.(request)).resolves.toMatchObject({
+        ok: false, errorCode: 'invalid_action_transport_input',
+      });
+      expect(readStoredCredentialsMock).not.toHaveBeenCalled();
+    } finally {
+      await registration.dispose();
+    }
+  });
+
   it('injects daemon device-local custody into secure transcript read-after validation', async () => {
     const deviceLocalSecretStorage = {
       sealJson: vi.fn(() => 'sealed'),
@@ -208,6 +259,7 @@ describe('registerMachineExternalSessionsRpcHandlers execution-surface seam', ()
       rpcHandlerManager: rpcHandlerManager as never,
       deviceLocalSecretStorage,
     });
+    readStoredCredentialsMock.mockClear();
 
     const handler = rpcHandlerManager.handlers.get(
       RPC_METHODS.DAEMON_EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER,
@@ -226,6 +278,7 @@ describe('registerMachineExternalSessionsRpcHandlers execution-surface seam', ()
     readStoredCredentialsMock.mockClear();
     const noCustodyRpc = createRpcHandlerManager();
     registerMachineExternalSessionsRpcHandlers({ rpcHandlerManager: noCustodyRpc as never });
+    readStoredCredentialsMock.mockClear();
     await expect(noCustodyRpc.handlers.get(RPC_METHODS.DAEMON_EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER)?.({
       v: 1,
       binding,
@@ -974,7 +1027,7 @@ describe('registerMachineExternalSessionsRpcHandlers execution-surface seam', ()
     },
   );
 
-  it('routes canonical and safe legacy RPCs while retiring both unphased legacy takeovers before domain execution', async () => {
+  it('routes canonical external-session requests with the retired direct-session aliases absent', async () => {
     const calls: Array<Readonly<{ actionId: string; input: unknown }>> = [];
     const actionExecutor: RpcActionExecutor = {
       execute: async (actionId, input) => {
@@ -1007,28 +1060,9 @@ describe('registerMachineExternalSessionsRpcHandlers execution-surface seam', ()
       limit: 10,
     })).resolves.toEqual({ ok: true, candidates: [], nextCursor: null });
 
-    const takeoverHandler = rpcHandlerManager.handlers.get(RPC_METHODS.DAEMON_DIRECT_SESSION_TAKEOVER_LEGACY);
-    const takeoverPersistHandler = rpcHandlerManager.handlers.get(RPC_METHODS.DAEMON_DIRECT_SESSION_TAKEOVER_PERSIST_LEGACY);
-    expect(takeoverHandler).toBeDefined();
-    expect(takeoverPersistHandler).toBeDefined();
-
-    await expect(takeoverHandler!({
-      machineId: 'machine-1',
-      sessionId: 'linked-session-1',
-      forceStop: true,
-    })).resolves.toEqual({
-      ok: false,
-      errorCode: 'invalid_request',
-      error: 'upgrade_required',
-    });
-    await expect(takeoverPersistHandler!({
-      machineId: 'machine-1',
-      sessionId: 'linked-session-2',
-    })).resolves.toEqual({
-      ok: false,
-      errorCode: 'invalid_request',
-      error: 'upgrade_required',
-    });
+    expect(rpcHandlerManager.handlers.has(RPC_METHODS.DAEMON_DIRECT_SESSION_LINK_ENSURE_LEGACY)).toBe(false);
+    expect(rpcHandlerManager.handlers.has(RPC_METHODS.DAEMON_DIRECT_SESSION_TAKEOVER_LEGACY)).toBe(false);
+    expect(rpcHandlerManager.handlers.has(RPC_METHODS.DAEMON_DIRECT_SESSION_TAKEOVER_PERSIST_LEGACY)).toBe(false);
 
     expect(calls).toEqual([
       {
@@ -1152,14 +1186,15 @@ describe('registerMachineExternalSessionsRpcHandlers execution-surface seam', ()
     expect(calls).toEqual(['sessions.external.backgroundFollow.set']);
   });
 
-  it('maps generic external-session ActionExecuteResult failures to direct-session response envelopes', async () => {
-    const actionExecutor: RpcActionExecutor = {
-      execute: async () => ({
-        ok: false,
-        errorCode: 'unexpected_action_failure',
-        error: 'unexpected_action_failure',
-      }),
+  it('keeps canonical candidate Action refusals and answers the released alias with its legacy envelope', async () => {
+    const refusal = {
+      ok: false as const,
+      errorCode: 'action_disabled',
+      error: 'action_disabled',
+      failureCause: { phase: 'execution_authorization', errorClass: 'RpcError' as const, errorCode: 'action_disabled', httpStatus: null },
+      effectAttempted: false,
     };
+    const actionExecutor: RpcActionExecutor = { execute: async () => refusal };
 
     const rpcHandlerManager = createRpcHandlerManager();
     registerMachineExternalSessionsRpcHandlers({
@@ -1179,12 +1214,14 @@ describe('registerMachineExternalSessionsRpcHandlers execution-surface seam', ()
       limit: 10,
     });
 
-    expect(response).toEqual({
-      ok: false,
-      errorCode: 'internal_error',
-      error: 'internal_error',
-    });
-    expect(ExternalSessionsCandidatesListResponseSchema.safeParse(response).success).toBe(true);
+    expect(response).toEqual(refusal);
+    const releasedHandler = rpcHandlerManager.handlers.get(RPC_METHODS.DAEMON_DIRECT_SESSIONS_CANDIDATES_LIST_LEGACY);
+    await expect(releasedHandler!({
+      machineId: 'machine-1',
+      providerId: 'codex',
+      source: { kind: 'codexHome', home: 'user' },
+      limit: 10,
+    })).resolves.toEqual({ ok: false, errorCode: 'internal_error', error: 'internal_error' });
   });
 
   it.each([
@@ -1245,13 +1282,13 @@ describe('registerMachineExternalSessionsRpcHandlers execution-surface seam', ()
     },
   );
 
-  it('maps an Action-domain durable failure through the same strict operation response binding', async () => {
+  it.each(['returned', 'thrown'] as const)('preserves a %s durable Action refusal outside the operation response', async (delivery) => {
+    const refusal = { ok: false as const, errorCode: 'action_disabled', error: 'action_disabled', effectAttempted: false };
     const actionExecutor: RpcActionExecutor = {
-      execute: async () => ({
-        ok: false,
-        errorCode: 'external_session_action_failed',
-        error: 'external_session_action_failed',
-      }),
+      execute: async () => {
+        if (delivery === 'thrown') throw createActionExecuteFailureError(refusal);
+        return refusal;
+      },
     };
     const rpcHandlerManager = createRpcHandlerManager();
     registerMachineExternalSessionsRpcHandlers({
@@ -1266,94 +1303,6 @@ describe('registerMachineExternalSessionsRpcHandlers execution-surface seam', ()
     const response = await rpcHandlerManager.handlers.get(
       RPC_METHODS.DAEMON_EXTERNAL_SESSION_MATERIALIZE_START,
     )!(MATERIALIZE_START_TRANSPORT_INPUT);
-    expect(response).toMatchObject({
-      ok: false,
-      error: { code: 'internal_error' },
-    });
-    expect(
-      ExternalSessionOperationActionResponseV1Schema.safeParse(response).success,
-    ).toBe(true);
-  });
-
-  it(
-    'retires legacy direct takeover before a throwing action executor can run',
-    async () => {
-      const actionExecutor: RpcActionExecutor = {
-        execute: vi.fn(async () => {
-          throw new Error('resolver exploded');
-        }),
-      };
-
-      const rpcHandlerManager = createRpcHandlerManager();
-      registerMachineExternalSessionsRpcHandlers({
-        rpcHandlerManager: rpcHandlerManager as never,
-        actionExecutor,
-        getServerFeaturesSnapshot: () => createServerFeaturesSnapshot(1),
-      } as Parameters<typeof registerMachineExternalSessionsRpcHandlers>[0] & {
-        actionExecutor: RpcActionExecutor;
-      });
-
-      const handler = rpcHandlerManager.handlers.get(
-        RPC_METHODS.DAEMON_DIRECT_SESSION_TAKEOVER_LEGACY,
-      );
-      expect(handler).toBeDefined();
-
-      await expect(handler!({
-        machineId: 'machine-1',
-        sessionId: '',
-      })).resolves.toEqual({
-        ok: false,
-        errorCode: 'invalid_request',
-        error: 'invalid_request',
-      });
-
-      const response = await handler!({
-        machineId: 'machine-1',
-        sessionId: 'linked-session-1',
-      });
-
-      expect(response).toEqual({
-        ok: false,
-        errorCode: 'invalid_request',
-        error: 'upgrade_required',
-      });
-      expect(ExternalSessionTakeoverResponseSchema.safeParse(response).success).toBe(true);
-      expect(actionExecutor.execute).not.toHaveBeenCalled();
-    },
-  );
-
-  it('retires legacy persisted takeover before a throwing action executor can run', async () => {
-    const actionExecutor: RpcActionExecutor = {
-      execute: vi.fn(async () => {
-        throw new Error('resolver exploded');
-      }),
-    };
-
-    const rpcHandlerManager = createRpcHandlerManager();
-    registerMachineExternalSessionsRpcHandlers({
-      rpcHandlerManager: rpcHandlerManager as never,
-      actionExecutor,
-      getServerFeaturesSnapshot: () => createServerFeaturesSnapshot(1),
-    } as Parameters<typeof registerMachineExternalSessionsRpcHandlers>[0] & {
-      actionExecutor: RpcActionExecutor;
-    });
-
-    const handler = rpcHandlerManager.handlers.get(
-      RPC_METHODS.DAEMON_DIRECT_SESSION_TAKEOVER_PERSIST_LEGACY,
-    );
-    expect(handler).toBeDefined();
-
-    const response = await handler!({
-      machineId: 'machine-1',
-      sessionId: 'linked-session-1',
-    });
-
-    expect(response).toEqual({
-      ok: false,
-      errorCode: 'invalid_request',
-      error: 'upgrade_required',
-    });
-    expect(ExternalSessionTakeoverPersistResponseSchema.safeParse(response).success).toBe(true);
-    expect(actionExecutor.execute).not.toHaveBeenCalled();
+    expect(response).toEqual(refusal);
   });
 });

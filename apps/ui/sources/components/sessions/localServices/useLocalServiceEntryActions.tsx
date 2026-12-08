@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import type { FrontDoorRuntimeActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import type { FrontDoorRuntimeActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -22,19 +22,24 @@ import type {
   LocalServiceSetupConsentReview,
 } from './localServiceActionAdmission';
 import type { LocalServiceEntryHandlers } from './localServiceEntryActions';
+import type { LocalServiceLogOccurrence } from './localServiceOccurrenceActions';
 import { LocalServiceEffectReviewCard } from './LocalServiceEffectReviewCard';
 import { LocalServiceSetupConsentContinuation } from './LocalServiceSetupConsentContinuation';
 import { useLocalServicePublicPreviewActions } from './publicPreviewActions';
 import type { LocalServiceLiveFeeds } from './useLocalServiceLiveFeeds';
+import { useSessionTerminalActionExecute } from '@/components/sessions/terminal/useSessionTerminalWorkspace';
+import { openLocalServiceTerminal } from './localServiceOccurrenceActions';
 
 export type LocalServiceEntryActionsInput = Readonly<{
   machineId: string | null;
   serverId: string | null;
   sessionId?: string;
+  /** The mounted terminal presentation scope; Show attaches an existing occurrence only. */
+  terminalScopeId?: string;
   workspaceRoot?: string | null;
   scope: 'workspace' | 'machine';
   /** Defaults to the single front door, so ActionsSettings enablement and approval routing apply. */
-  runtimeActionExecute?: FrontDoorRuntimeActionExecute;
+  runtimeActionExecute?: FrontDoorRuntimeActionExecutor;
   /** The surface's feeds: an approved Action re-reads them, and Start/Clear apply their snapshot. */
   onRefresh?: LocalServiceLiveFeeds['refresh'];
   applyLauncherSnapshot?: LocalServiceLiveFeeds['applyLauncherSnapshot'];
@@ -53,6 +58,9 @@ export type LocalServiceEntryActionsWiring = Readonly<{
   review: React.ReactElement;
   /** The Account the surface acts as: its own services carry no "Started by". */
   viewerAccountId: string | null;
+  /** The selected retained occurrence; the surface mounts the canonical service log viewer. */
+  logOccurrence: LocalServiceLogOccurrence | null;
+  dismissServiceLogs: () => void;
 }>;
 
 /**
@@ -67,6 +75,9 @@ export function useLocalServiceEntryActions(
 ): LocalServiceEntryActionsWiring {
   const { machineId, serverId, sessionId, scope } = input;
   const workspaceRoot = input.workspaceRoot ?? null;
+  const terminalExecute = useSessionTerminalActionExecute(input.terminalScopeId ?? '');
+  const onShowServiceTerminal = React.useCallback<NonNullable<LocalServiceEntryHandlers['onShowServiceTerminal']>>(
+    target => openLocalServiceTerminal(target, terminalExecute), [terminalExecute]);
   const onRefresh = input.onRefresh;
   // Single front door (FINALIZATION-PLAN §3.1/§12.6): local-service runtime actions dispatch
   // through ActionExecutor.execute via the canonical bridge, so ActionsSettings enablement and
@@ -107,13 +118,20 @@ export function useLocalServiceEntryActions(
     scopeKey: actionScopeKey,
     serverId: serverId ?? '',
     onExecuted: refreshAfterApproval,
-    openOnRequest: true,
   });
   const isActionScopeCurrent = React.useCallback(
     () =>
       Boolean(credentialBinding?.isCurrent()) && !cancellation.signal.aborted,
     [credentialBinding, cancellation],
   );
+  const [selectedLogs, setSelectedLogs] = React.useState<Readonly<{
+    scope: AbortController; occurrence: LocalServiceLogOccurrence;
+  }> | null>(null);
+  const onShowServiceLogs = React.useCallback<NonNullable<LocalServiceEntryHandlers['onShowServiceLogs']>>(
+    occurrence => {
+      if (isActionScopeCurrent()) setSelectedLogs({ scope: cancellation, occurrence });
+    }, [cancellation, isActionScopeCurrent]);
+  const dismissServiceLogs = React.useCallback(() => setSelectedLogs(null), []);
   const effectReview = useLocalServiceReview<LocalServiceEffectReview>();
   const setupReview = useLocalServiceReview<LocalServiceSetupConsentReview>();
   const actionAdmission: LocalServiceActionAdmission = {
@@ -173,10 +191,16 @@ export function useLocalServiceEntryActions(
       onRestartManagedService,
       onStartLauncherTarget,
       onClearLauncherHistory,
+      ...(input.terminalScopeId ? { onShowServiceTerminal } : {}),
+      ...(credentialBinding ? { onShowServiceLogs } : {}),
       publicPreviewActions,
     }),
     [
       onClearLauncherHistory,
+      credentialBinding,
+      input.terminalScopeId,
+      onShowServiceTerminal,
+      onShowServiceLogs,
       onCopyServiceUrl,
       onForgetDetectedService,
       onRestartManagedService,
@@ -218,6 +242,8 @@ export function useLocalServiceEntryActions(
     handlers,
     review,
     viewerAccountId: credentialBinding?.accountId ?? null,
+    logOccurrence: selectedLogs?.scope === cancellation && isActionScopeCurrent() ? selectedLogs.occurrence : null,
+    dismissServiceLogs,
   };
 }
 

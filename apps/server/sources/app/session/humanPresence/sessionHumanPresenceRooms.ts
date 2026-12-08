@@ -2,9 +2,12 @@ import type { SessionHumanPresenceLocationV1 } from "@happier-dev/protocol/sessi
 
 const PREFIX = "session-human-presence:";
 const DISCUSSION_PREFIX = "session-human-presence-discussion:";
+const ARTIFACT_PREFIX = "session-human-presence-artifact:";
 
 export type HumanPresenceLocation = Readonly<
-    { sessionId: string; discussionId?: never } | { sessionId?: never; discussionId: string }
+    { sessionId: string; discussionId?: never; artifactId?: never }
+    | { sessionId?: never; discussionId: string; artifactId?: never }
+    | { sessionId?: never; discussionId?: never; artifactId: string }
 >;
 
 export function sessionHumanPresenceRoom(sessionId: string): string {
@@ -16,12 +19,19 @@ export function discussionHumanPresenceRoom(location: SessionHumanPresenceLocati
 }
 
 export function sessionHumanPresenceLocationRoom(location: HumanPresenceLocation): string {
+    if (location.artifactId !== undefined) return `${ARTIFACT_PREFIX}${encodeURIComponent(location.artifactId)}`;
     return location.discussionId === undefined
         ? sessionHumanPresenceRoom(location.sessionId)
         : discussionHumanPresenceRoom({ discussionId: location.discussionId });
 }
 
 export function sessionHumanPresenceLocationFromRoom(room: string): HumanPresenceLocation | null {
+    if (room.startsWith(ARTIFACT_PREFIX)) {
+        try {
+            const artifactId = decodeURIComponent(room.slice(ARTIFACT_PREFIX.length));
+            return artifactId ? { artifactId } : null;
+        } catch { return null; }
+    }
     if (room.startsWith(DISCUSSION_PREFIX)) {
         try {
             const discussionId = decodeURIComponent(room.slice(DISCUSSION_PREFIX.length));

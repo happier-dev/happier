@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { MachineSummaryStrip } from '@/components/machines/summary/MachineSummaryStrip';
 import { useMachineResourceSummary } from '@/sync/domains/machines/resources/useMachineResourceSummary';
-import { Platform, Pressable, View, type GestureResponderEvent } from 'react-native';
+import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { StatusDot } from '@/components/ui/status/StatusDot';
@@ -12,17 +12,18 @@ import type { MachineDisplayRenderable } from '@/sync/domains/machines/machineDi
 
 import { resolveMachinePickerPresence } from '../resolveMachinePickerPresence';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { SelectionListOptionStateContext } from '@/components/ui/selectionList/SelectionListOptionStateContext';
+import { SelectionListExplicitRowFocusContext, SelectionListOptionStateContext, isSelectionListRowReached } from '@/components/ui/selectionList/SelectionListOptionStateContext';
+import { useHoverCapablePrimaryPointer } from '@/utils/platform/webMobileHeuristics';
 import { Icon } from '@/components/ui/icons/Icon';
+import { Text } from '@/components/ui/text/Text';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { useManagedProvisionerPresentation } from '@/components/settings/machines/managed/useManagedProvisionerPresentation';
 import { useThisComputerMachineId } from '@/components/machines/add/useMachineAddPaths';
+import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { resolveMachineKindGlyph } from '@/components/machines/machineKindGlyph';
+import { MachineSelectionRowColumns } from './MachineSelectionRowColumns';
 
-type AccessoryPressEvent = Partial<GestureResponderEvent> & {
-    nativeEvent?: GestureResponderEvent['nativeEvent'] & {
-        stopImmediatePropagation?: () => void;
-    };
-};
+type AccessoryPressEvent = Readonly<{ stopPropagation?: () => void; nativeEvent?: unknown }>;
 
 /**
  * The presence dot leading a machine row's status line ("● Online · …"). It carries the row's
@@ -53,19 +54,40 @@ export function MachinePresenceDot(props: Readonly<{
     );
 }
 
+/**
+ * A machine that is not online says so beside its name (machine-pick-1204 p-cols): its quiet presence dot (which keeps
+ * the row's readiness state) and the word, "Asleep" or "Offline", in the quiet meta ink.
+ */
+export function MachineStateTag(props: Readonly<{
+    machine: MachineDisplayRenderable;
+    serverId?: string | null;
+    word: string;
+    readinessTestID?: string;
+}>): React.ReactElement {
+    const { theme } = useUnistyles();
+    return (
+        <View style={stylesheet.stateTag}>
+            <MachinePresenceDot machine={props.machine} serverId={props.serverId} readinessTestID={props.readinessTestID} />
+            <Text variant="meta" numberOfLines={1} style={[stylesheet.stateWord, { color: theme.colors.text.tertiary }]}>{props.word}</Text>
+        </View>
+    );
+}
+
 /** The provider's own mark for a machine Happier created, read like its page header reads it. */
 function ManagedMachineRowMark(props: Readonly<{ machine: ManagedMachineV1; serverId: string; size: number }>): React.ReactElement {
     const presentation = useManagedProvisionerPresentation({ serverId: props.serverId, controller: props.machine.controller,
-        provider: props.machine.launch.provider, schemaVersion: props.machine.launch.schemaVersion });
+        provider: props.machine.launch?.provider, schemaVersion: props.machine.launch?.schemaVersion, purpose: 'mark' });
     return <>{presentation.markAt(props.size)}</>;
 }
 
 /**
- * A machine row's leading mark (lab m-pick): the provider's mark for a machine Happier created, a
- * laptop for this computer, and the device glyph for every other machine.
+ * A machine row's leading mark (lab m-pick): the provider's mark for a machine Happier created, else the
+ * glyph for the machine's kind.
  */
 export function MachineRowMark(props: Readonly<{
     machineId: string;
+    /** The machine's published OS platform (`metadata.platform`); unknown keeps the desktop glyph. */
+    platform?: string | null;
     serverId: string;
     managedMachine?: ManagedMachineV1;
     size: number;
@@ -78,7 +100,7 @@ export function MachineRowMark(props: Readonly<{
     }
     return (
         <Icon
-            name={props.machineId === thisComputerMachineId ? 'laptop' : 'desktop'}
+            name={resolveMachineKindGlyph({ isThisComputer: props.machineId === thisComputerMachineId, platform: props.platform })}
             size={props.size}
             color={props.color ?? theme.colors.text.secondary}
         />
@@ -93,6 +115,11 @@ export type MachineSelectionRowAccessoryProps<TMachine extends MachineDisplayRen
     showFavoriteToggle: boolean;
     isFavorite: boolean;
     onToggleFavorite?: (machine: TMachine) => void;
+    /**
+     * The composer picker's CPU · Memory · Disk free columns (machine-pick-1204 p-cols), or on a phone its one trailing
+     * fact; other lists keep the held memory fact.
+     */
+    columns?: Readonly<{ phone: boolean }>;
 }>;
 
 const stylesheet = StyleSheet.create((theme) => ({
@@ -100,6 +127,20 @@ const stylesheet = StyleSheet.create((theme) => ({
         flexDirection: 'row',
         alignItems: 'center',
         gap: theme.space.s8,
+    },
+    // The word gives way before the name does (a long name beside columns): the name is how a machine is chosen.
+    // The factor is large enough that the name's share of a squeeze stays under a layout unit, so it never ellipsizes
+    // while any of the word is left.
+    stateTag: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: theme.space.s4,
+        flexShrink: 100000,
+        minWidth: 0,
+    },
+    stateWord: {
+        flexShrink: 1,
+        minWidth: 0,
     },
     favoriteButton: {
         alignItems: 'center',
@@ -121,28 +162,23 @@ const MEMORY_ONLY = ['memory'] as const;
 export function MachineSelectionRowAccessory<TMachine extends MachineDisplayRenderable = Machine>(
     props: MachineSelectionRowAccessoryProps<TMachine>,
 ): React.ReactElement | null {
-    const { theme } = useUnistyles();
     const styles = stylesheet;
-    const selectedColor = theme.dark ? theme.colors.text.primary : theme.colors.button.primary.background;
 
-    const handleToggleFavorite = React.useCallback((event?: AccessoryPressEvent) => {
-        event?.stopPropagation?.();
-        event?.nativeEvent?.stopImmediatePropagation?.();
-        props.onToggleFavorite?.(props.machine);
-    }, [props]);
-
-    // On web the star stays out of the way until the person reaches the row (lab m-pick: no per-row star
-    // noise); a favorite keeps its filled star. Touch has no pointer to reach a row with, so it keeps the star.
-    const rowState = React.useContext(SelectionListOptionStateContext);
-    const reached = Platform.OS !== 'web' || props.isFavorite || rowState === null || rowState.hovered || rowState.focused;
-    const showFavoriteToggle = props.showFavoriteToggle && props.onToggleFavorite !== undefined && reached;
+    // The star stays out of the way until the person reaches the row (machine-pick-1204 p-cols: a row at rest, a favorite
+    // or the chosen one, is its status, columns and check). In the composer picker's roster it is the row's
+    // `rosterMark`, in the check's slot; other lists draw it here.
+    const reached = isSelectionListRowReached(React.useContext(SelectionListOptionStateContext),
+        React.useContext(SelectionListExplicitRowFocusContext), useHoverCapablePrimaryPointer());
+    const showFavoriteToggle = !props.columns && props.showFavoriteToggle && props.onToggleFavorite !== undefined && reached;
     const { binding } = useServerCredentialAccountScopeBinding(props.serverId);
     const online = resolveMachinePickerPresence(props.machine, undefined, binding?.isCurrent() ? binding.scope : null).selectable;
 
     return (
         <View style={styles.container}>
             {/* MPG-35: the memory a reporting machine has free (or its pressure word in tone), from the held summary. */}
-            {online ? <MachineMemoryFact machineId={props.machine.id} serverId={props.serverId ?? null} /> : null}
+            {props.columns ? (
+                <MachineSelectionRowColumns machineId={props.machine.id} serverId={props.serverId ?? null} online={online} phone={props.columns.phone} />
+            ) : online ? <MachineMemoryFact machineId={props.machine.id} serverId={props.serverId ?? null} /> : null}
             {props.showCliGlyphs ? (
                 <MachineCliGlyphs
                     machineId={props.machine.id}
@@ -152,23 +188,42 @@ export function MachineSelectionRowAccessory<TMachine extends MachineDisplayRend
                 />
             ) : null}
             {showFavoriteToggle ? (
-                <Pressable
-                    hitSlop={{ top: 10, right: 10, bottom: 10, left: 10 }}
-                    onPress={handleToggleFavorite}
-                    style={styles.favoriteButton}
-                    accessibilityRole="button"
-                    accessibilityLabel={props.isFavorite
-                        ? t('newSession.pathPicker.favoriteRemove')
-                        : t('newSession.pathPicker.favoriteAdd')}
-                >
-                    <Icon
-                        name="star"
-                        size={20}
-                        color={props.isFavorite ? selectedColor : theme.colors.text.secondary}
-                        weight={props.isFavorite ? 'fill' : 'regular'}
-                    />
-                </Pressable>
+                <MachineFavoriteStar machine={props.machine} isFavorite={props.isFavorite} onToggleFavorite={props.onToggleFavorite!} />
             ) : null}
         </View>
+    );
+}
+
+/** A machine row's favourite star: adds or removes the machine from Favorites without choosing the row. */
+export function MachineFavoriteStar<TMachine extends MachineDisplayRenderable = Machine>(props: Readonly<{
+    machine: TMachine;
+    isFavorite: boolean;
+    onToggleFavorite: (machine: TMachine) => void;
+}>): React.ReactElement {
+    const { theme } = useUnistyles();
+    const selectedColor = theme.dark ? theme.colors.text.primary : theme.colors.button.primary.background;
+    const { machine, onToggleFavorite } = props;
+    const handleToggleFavorite = React.useCallback((event?: AccessoryPressEvent) => {
+        event?.stopPropagation?.();
+        (event?.nativeEvent as { stopImmediatePropagation?: () => void } | undefined)?.stopImmediatePropagation?.();
+        onToggleFavorite(machine);
+    }, [machine, onToggleFavorite]);
+    return (
+        <HappierPressable
+            hitReach={0}
+            onPress={handleToggleFavorite}
+            style={stylesheet.favoriteButton}
+            accessibilityRole="button"
+            accessibilityLabel={props.isFavorite
+                ? t('newSession.pathPicker.favoriteRemove')
+                : t('newSession.pathPicker.favoriteAdd')}
+        >
+            <Icon
+                name="star"
+                size={20}
+                color={props.isFavorite ? selectedColor : theme.colors.text.secondary}
+                weight={props.isFavorite ? 'fill' : 'regular'}
+            />
+        </HappierPressable>
     );
 }

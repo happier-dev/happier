@@ -29,6 +29,7 @@ export type SyncReliabilityTelemetry = Readonly<{
     recordCritical: (name: string, fields?: SyncReliabilityEventFields) => void;
     reset: () => void;
     snapshot: () => SyncReliabilityTelemetrySnapshot;
+    recentEvents: () => readonly PersistedSyncReliabilityEvent[];
 }>;
 
 function createDefaultStorage(): SyncReliabilityEventStorage {
@@ -83,6 +84,7 @@ export function createSyncReliabilityTelemetry(
         reset: () => {
             events = [];
         },
+        recentEvents: () => events,
         snapshot: () => ({
             events,
             persistedEvents: storage.loadEvents(),
@@ -94,9 +96,10 @@ export const syncReliabilityTelemetry = createSyncReliabilityTelemetry();
 
 export function installSyncReliabilityTelemetryGlobal(telemetry: SyncReliabilityTelemetry = syncReliabilityTelemetry): void {
     (globalThis as typeof globalThis & {
-        __HAPPIER_SYNC_RELIABILITY__?: { snapshot: () => SyncReliabilityTelemetrySnapshot; reset: () => void };
+        __HAPPIER_SYNC_RELIABILITY__?: Pick<SyncReliabilityTelemetry, 'snapshot' | 'recentEvents' | 'reset'>;
     }).__HAPPIER_SYNC_RELIABILITY__ = {
         snapshot: () => telemetry.snapshot(),
+        recentEvents: () => telemetry.recentEvents(),
         reset: () => telemetry.reset(),
     };
 }

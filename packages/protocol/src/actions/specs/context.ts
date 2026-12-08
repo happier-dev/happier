@@ -1,11 +1,11 @@
-import { type ActionId } from '../actionIds.js';
+import { z } from '../../zodRuntimePolicy.js';
+import { SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_TARGET_PRIMARY_SET_ACTION_ID_V1, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1, SIDE_QUESTION_START_ACTION_ID, type ActionId } from '../actionIds.js';
 import { type ActionContextualDefaults } from '../contextualDefaults.js';
 
 
 export const CURRENT_SESSION_CONTEXT_ACTION_IDS = new Set<ActionId>([
   'session.needs_you.raise',
   'reviews.comments.create',
-  'reviews.comments.list',
   'browser.recording.attachToComposer',
   'localServices.inventory.list',
   'localServices.inventory.refresh',
@@ -32,6 +32,7 @@ export const CURRENT_SESSION_CONTEXT_ACTION_IDS = new Set<ActionId>([
   'review.explain_findings',
   'subagents.plan.start',
   'subagents.delegate.start',
+  SIDE_QUESTION_START_ACTION_ID,
   'voice_agent.start',
   'execution.run.start',
   'execution.run.list',
@@ -57,6 +58,7 @@ export const CURRENT_SESSION_CONTEXT_ACTION_IDS = new Set<ActionId>([
   'review.engines.list',
   'session.message.send',
   'session.turn.cancel',
+  'session.compact',
   'session.stop',
   'session.runtime.refresh',
   'session.control.switch',
@@ -65,6 +67,7 @@ export const CURRENT_SESSION_CONTEXT_ACTION_IDS = new Set<ActionId>([
   'session.pending.edit',
   'session.title.set',
   'session.bot.set',
+  'session.bot.face.set',
   'session.organization.pin.set',
   'session.view.toolCalls.set',
   'session.memory.set',
@@ -82,10 +85,7 @@ export const CURRENT_SESSION_CONTEXT_ACTION_IDS = new Set<ActionId>([
   'session.goal.get',
   'session.goal.set',
   'session.goal.clear',
-  'session.usageLimit.waitResume.enable',
-  'session.usageLimit.waitResume.cancel',
-  'session.usageLimit.checkNow',
-  'session.usageLimit.consumeResetCredit',
+  ...Object.values(SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1),
   'session.vendor_plugin_catalog.list',
   'session.skill_catalog.list',
   'session.history.get',
@@ -104,9 +104,9 @@ export const CURRENT_SESSION_CONTEXT_ACTION_IDS = new Set<ActionId>([
   'session.permission.remote.grants.revoke',
   'session.user_action.answer',
   'session.mode.set',
-  'session.config_option.set',
-  'session.connected_services_auth.set',
-  'session.target.primary.set',
+  SESSION_CONFIG_OPTION_SET_ACTION_ID_V1,
+  SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1,
+  SESSION_TARGET_PRIMARY_SET_ACTION_ID_V1,
   'session.activity.get',
   'session.messages.recent.get',
   'ui.voice_agent.teleport',
@@ -123,11 +123,28 @@ export const CURRENT_SESSION_CONTEXT_ACTION_IDS = new Set<ActionId>([
   'sessions.external.status.get',
 ]);
 
-export function resolveBuiltInActionContextualDefaults(actionId: ActionId): ActionContextualDefaults | undefined {
-  if (actionId === 'memory.search' || actionId === 'memory.get_window') {
-    return { machineId: 'current_session_machine' };
+/** Only required top-level targets default; optional filters and nested destinations keep their owner's semantics. */
+function requiresMachineTarget(schema: z.core.$ZodType): boolean {
+  if (schema instanceof z.core.$ZodObject) {
+    const machineId = schema._zod.def.shape.machineId;
+    return machineId !== undefined && !z.safeParse(machineId, undefined).success;
   }
-  return CURRENT_SESSION_CONTEXT_ACTION_IDS.has(actionId)
-    ? { sessionId: 'current_session' }
-    : undefined;
+  if (schema instanceof z.core.$ZodIntersection) {
+    return requiresMachineTarget(schema._zod.def.left) || requiresMachineTarget(schema._zod.def.right);
+  }
+  if (schema instanceof z.core.$ZodPipe) {
+    // A preprocessing transform delegates the accepted shape to its output parser.
+    return requiresMachineTarget(schema._zod.def.in instanceof z.core.$ZodTransform
+      ? schema._zod.def.out : schema._zod.def.in);
+  }
+  if (schema instanceof z.core.$ZodUnion) return schema._zod.def.options.every(requiresMachineTarget);
+  return false;
+}
+
+export function resolveBuiltInActionContextualDefaults(actionId: ActionId, inputSchema: z.core.$ZodType): ActionContextualDefaults | undefined {
+  const sessionId = CURRENT_SESSION_CONTEXT_ACTION_IDS.has(actionId) ? 'current_session' as const : undefined;
+  // get_window intentionally defaults its optional Machine operand as well.
+  const machineId = requiresMachineTarget(inputSchema) || actionId === 'memory.get_window'
+    ? 'current_session_machine' as const : undefined;
+  return sessionId || machineId ? { ...(sessionId ? { sessionId } : {}), ...(machineId ? { machineId } : {}) } : undefined;
 }

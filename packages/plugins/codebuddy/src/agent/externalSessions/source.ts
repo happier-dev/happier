@@ -1,8 +1,24 @@
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { realpath, stat } from 'node:fs/promises';
+import { readdir, realpath, stat } from 'node:fs/promises';
 import { canonicalizePath, resolveConfiguredNativeHomePath, resolveConfiguredPath, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
-import { discoverAgentAccountingJsonlSource } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import type { AgentExternalSessionSource } from '@happier-dev/plugin-sdk/sessions/external';
+
+const DISCOVERY_CONCURRENCY = 16;
+
+async function mapWithConcurrency<T, R>(items: readonly T[], concurrency: number, worker: (item: T) => Promise<R>): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  const workerCount = Math.min(concurrency, items.length);
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    while (true) {
+      const index = nextIndex++;
+      if (index >= items.length) return;
+      results[index] = await worker(items[index]!);
+    }
+  }));
+  return results;
+}
 
 export class CodeBuddySourceError extends Error {
   constructor(readonly code: 'source_invalid' | 'source_unavailable' | 'source_discontinuity' | 'invalid_request', message: string) { super(message); }
@@ -27,10 +43,35 @@ export async function resolveCodeBuddySource(source: AgentExternalSessionSource,
   return { homeDir, root, source: { kind: 'codebuddyHome', homeDir, ...(source.sessionFile ? { sessionFile: source.sessionFile } : {}) } satisfies AgentExternalSessionSource };
 }
 export async function discoverCodeBuddyFiles(root: string, signal: AbortSignal) {
-  const found = await discoverAgentAccountingJsonlSource([root], signal);
+  signal.throwIfAborted();
+  const rootInfo = await stat(root).catch((error: unknown) => {
+    if (isRecord(error) && error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (!rootInfo) return { files: [] as readonly string[], topologyDirectories: [root] as readonly string[], available: false };
+  if (!rootInfo.isDirectory()) return { files: [] as readonly string[], topologyDirectories: [root] as readonly string[], available: true };
   // Native main sessions are projects/<compressed-cwd>/<id>.jsonl. Subagent,
   // tool-result and stdio trees are separate native stores, not main sessions.
-  return { ...found, files: found.files.filter(file => relative(root, file).split(sep).length === 2) };
+  const projectEntries = await readdir(root, { withFileTypes: true });
+  signal.throwIfAborted();
+  const projectDirs = projectEntries.filter(entry => entry.isDirectory());
+  const topologyDirectories = [root, ...projectDirs.map(entry => join(root, entry.name))].sort();
+  const nested = await mapWithConcurrency(projectDirs, DISCOVERY_CONCURRENCY, async project => {
+    signal.throwIfAborted();
+    const projectPath = join(root, project.name);
+    const entries = await readdir(projectPath, { withFileTypes: true }).catch((error: unknown) => {
+      if (isRecord(error) && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) return [];
+      throw error;
+    });
+    signal.throwIfAborted();
+    const matched: string[] = [];
+    for (const entry of entries) {
+      if (entry.isFile() && entry.name.endsWith('.jsonl')) matched.push(join(projectPath, entry.name));
+    }
+    return matched;
+  });
+  const files = nested.flat().sort();
+  return { files, topologyDirectories, available: true };
 }
 export async function resolveCodeBuddyFile(root: string, source: AgentExternalSessionSource, id: string, signal: AbortSignal): Promise<string> {
   signal.throwIfAborted();

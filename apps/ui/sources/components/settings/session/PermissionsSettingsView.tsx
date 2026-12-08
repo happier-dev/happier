@@ -1,3 +1,4 @@
+import { formatAgentLikeIdForDisplay } from '@/agents/catalog/formatAgentLikeIdForDisplay';
 import * as React from 'react';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
@@ -6,7 +7,8 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { t } from '@/text';
-import { useSetting, useSettingMutable, useSettingsSelector } from '@/sync/domains/state/storage';
+import { useSetting, useSettingMutable } from '@/sync/domains/state/storage';
+import { useSettingsValues } from '@/sync/store/settingsReadHooks';
 import { useEnabledAgentIds } from '@/agents/hooks/useEnabledAgentIds';
 import { getAgentCore, type AgentId } from '@/agents/catalog/catalog';
 import { getPermissionModeOptionsForAgentType } from '@/sync/domains/permissions/permissionModeOptions';
@@ -37,9 +39,7 @@ export const PermissionsSettingsView = React.memo(function PermissionsSettingsVi
     const popoverBoundaryRef = React.useRef<any>(null);
 
     const enabledAgentIds = useEnabledAgentIds();
-    const settings = useSettingsSelector((settings) => ({
-        opencodeBackendMode: (settings as Record<string, unknown>).opencodeBackendMode,
-    }));
+    const settings = useSettingsValues(['opencodeBackendMode']);
     const externalSessionsEnabled = useFeatureEnabled('sessions.direct');
     const transcriptStorageSettings = React.useMemo(() => ({
         opencodeBackendMode: (settings as Record<string, unknown>).opencodeBackendMode,
@@ -130,7 +130,7 @@ export const PermissionsSettingsView = React.memo(function PermissionsSettingsVi
                                 rowKind="item"
                                 popoverBoundaryRef={popoverBoundaryRef}
                                 itemTrigger={{
-                                    title: t(core.displayNameKey),
+                                    title: formatAgentLikeIdForDisplay(core.id),
                                     icon: <AgentIcon agentId={agentId} size={22} />,
                                     // The field shows the mode; a subtitle repeating it adds nothing.
                                     showSelectedSubtitle: false,
@@ -219,7 +219,7 @@ export const PermissionsSettingsView = React.memo(function PermissionsSettingsVi
                                             key={`storage-${agentId}`}
                                             testID={`settings-permissions-storage-${agentId}`}
                                             testIDPrefix={`settings-permissions-storage-${agentId}`}
-                                            title={t(core.displayNameKey)}
+                                            title={formatAgentLikeIdForDisplay(core.id)}
                                             icon={<AgentIcon agentId={agentId} size={22} />}
                                             options={[
                                                 {

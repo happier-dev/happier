@@ -8,7 +8,6 @@ import { openAcpCatalogContentV1, listAcpCatalogSavedSecretRefsV1 } from '@happi
 import { openProviderConnectionsContentV1, listProviderConnectionsCatalogSavedSecretRefsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { openConnectedAccountCatalogContentV1, listConnectedConfigurationCatalogSavedSecretRefsV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { openNotificationChannelCatalogContentV1, listNotificationChannelSavedSecretRefsV1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
-import { resolveAccountStorageContext } from '@/sync/encryption/accountStorageContext';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import type { ProfileAccountContext } from '@/sync/api/account/apiProfileCatalog';
 import { readMcpServerCatalogRowInContext, prepareMcpServerCatalogMutationInContext } from '@/sync/api/account/apiMcpServerCatalog';
@@ -30,6 +29,7 @@ import { openPromptLibraryContentV1 } from '@happier-dev/protocol/prompts/librar
 import { readPromptLibraryRowInContext, preparePromptLibraryRecordMutationInContext } from '@/sync/api/account/apiPromptLibraryCatalog';
 import { applyPromptLibraryCatalogAcknowledgedRecord } from '@/sync/store/settings/promptLibraryCatalogSnapshot';
 import { listSavedSecretReferenceCatalogRefsV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
+import type { SharedSavedSecretReferenceSelectionV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 
 export type SavedSecretReferenceCatalogKey = keyof SavedSecretCatalogRevisionsV1;
 export type SavedSecretReferenceCatalogFacets = Pick<SavedSecretReferenceCatalogsV1, SavedSecretReferenceCatalogKey>;
@@ -48,7 +48,7 @@ type CompleteCapturedCatalogs = Readonly<{ catalogs: SavedSecretReferenceCatalog
     storedContents: CapturedCatalogStoredContents }>;
 const catalogKeys = ['mcp', 'acp', 'providerConnections', 'connectedConfigurations', 'connectedPurposes', 'registrySources'] as const;
 
-/** Publish only explicit receipt revisions; revalidate the exact submitted mutation intent. */
+/** Publish the submitted rows at their receipt revisions. Re-read only when a receipt cannot establish the row. */
 export function publishAcknowledgedSavedSecretReferenceCatalogsInContext(context: ProfileAccountContext, input: Readonly<{
     catalogs: SavedSecretReferenceCatalogFacets & Pick<SavedSecretReferenceCatalogsV1, 'notificationChannels' | 'remoteHostRecords'>;
     accountMode: 'plain' | 'e2ee';
@@ -59,72 +59,87 @@ export function publishAcknowledgedSavedSecretReferenceCatalogsInContext(context
     if (!context.accountLifetime.isCurrent()) return;
     const scope = context.accountLifetime.scope;
     const revisions = input.receipt.catalogRevisions;
-    const refresh = (promise: Promise<unknown>) => fireAndForget(promise, { tag: 'savedSecretCatalog.afterAcknowledgedReferenceMutation' });
+    const settle = <Engine>(engine: Promise<Engine>, acknowledged: boolean,
+        retain: (engine: Engine) => void, invalidate: (engine: Engine) => Promise<void>) =>
+        fireAndForget(engine.then(loaded => {
+            if (!context.accountLifetime.isCurrent()) return;
+            return acknowledged ? retain(loaded) : invalidate(loaded);
+        }), { tag: 'savedSecretCatalog.afterAcknowledgedReferenceMutation' });
     try {
         if (input.mutation.catalogMutations?.registrySources) {
-            if (typeof revisions?.registrySources === 'number' && input.catalogs.registrySources)
+            const acknowledged = typeof revisions?.registrySources === 'number' && input.catalogs.registrySources;
+            if (acknowledged)
                 applyPromptLibraryCatalogAcknowledgedRecord(scope, { key: 'registry-sources', value: input.catalogs.registrySources }, revisions.registrySources, true);
-            refresh(import('@/sync/engine/settings/promptLibraryCatalogEngine').then(engine =>
-                engine.invalidatePromptLibraryCatalogAfterAcknowledgedMutation(scope, context.assertAccountCurrent)));
+            settle(import('@/sync/engine/settings/promptLibraryCatalogEngine'), Boolean(acknowledged),
+                engine => engine.retainAcknowledgedPromptLibraryCatalog(scope, 'registry-sources'),
+                engine => engine.invalidatePromptLibraryCatalogAfterAcknowledgedMutation(scope, context.assertAccountCurrent));
         }
         if (input.mutation.catalogMutations?.mcp) {
-            if (typeof revisions?.mcp === 'number' && input.catalogs.mcp)
+            const acknowledged = typeof revisions?.mcp === 'number' && input.catalogs.mcp;
+            if (acknowledged)
                 applyAcknowledgedMcpServerCatalog(scope, input.catalogs.mcp, revisions.mcp, true);
-            refresh(import('@/sync/engine/settings/mcpServerCatalogEngine').then(engine =>
-                engine.invalidateMcpServerCatalogAfterAcknowledgedMutation(scope, context.assertAccountCurrent)));
+            settle(import('@/sync/engine/settings/mcpServerCatalogEngine'), Boolean(acknowledged),
+                engine => engine.retainAcknowledgedMcpServerCatalog(scope),
+                engine => engine.invalidateMcpServerCatalogAfterAcknowledgedMutation(scope, context.assertAccountCurrent));
         }
         if (input.mutation.catalogMutations?.acp) {
-            if (typeof revisions?.acp === 'number' && input.catalogs.acp)
+            const acknowledged = typeof revisions?.acp === 'number' && input.catalogs.acp;
+            if (acknowledged)
                 applyAcknowledgedAcpCatalog(scope, input.catalogs.acp, revisions.acp, true);
-            refresh(import('@/sync/engine/settings/acpCatalogEngine').then(engine =>
-                engine.invalidateAcpCatalogAfterAcknowledgedMutation(scope, context.assertAccountCurrent)));
+            settle(import('@/sync/engine/settings/acpCatalogEngine'), Boolean(acknowledged),
+                engine => engine.retainAcknowledgedAcpCatalog(scope),
+                engine => engine.invalidateAcpCatalogAfterAcknowledgedMutation(scope, context.assertAccountCurrent));
         }
         if (input.mutation.catalogMutations?.providerConnections) {
-            if (typeof revisions?.providerConnections === 'number' && input.catalogs.providerConnections) {
+            const acknowledged = typeof revisions?.providerConnections === 'number' && input.catalogs.providerConnections;
+            if (acknowledged) {
                 const admission = input.accountMode === 'e2ee' ? createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
                     material: resolveAccountScopedCryptoMaterialFromCredentials(context.credentials) }) : null;
                 applyAcknowledgedProviderCatalog(scope, input.catalogs.providerConnections, revisions.providerConnections, true,
                     admission?.contentPublicKeyFingerprint ? { contentPublicKeyFingerprint: admission.contentPublicKeyFingerprint } : null);
             }
-            refresh(import('@/sync/engine/settings/providerCatalogEngine').then(engine =>
-                engine.invalidateProviderCatalogAfterAcknowledgedMutation(scope, context.assertAccountCurrent)));
+            settle(import('@/sync/engine/settings/providerCatalogEngine'), Boolean(acknowledged),
+                engine => engine.retainAcknowledgedProviderCatalog(scope),
+                engine => engine.invalidateProviderCatalogAfterAcknowledgedMutation(scope, context.assertAccountCurrent));
         }
         if (input.mutation.catalogMutations?.connectedConfigurations) {
-            if (typeof revisions?.connectedConfigurations === 'number' && input.catalogs.connectedConfigurations)
+            const acknowledged = typeof revisions?.connectedConfigurations === 'number' && input.catalogs.connectedConfigurations;
+            if (acknowledged)
                 applyAcknowledgedConnectedAccountCatalog(scope, { key: 'configurations', value: input.catalogs.connectedConfigurations },
                     revisions.connectedConfigurations, true);
-            refresh(import('@/sync/engine/settings/connectedAccountCatalogEngine').then(engine =>
-                engine.invalidateConnectedAccountCatalogAfterAcknowledgedMutation(scope, 'configurations', context.assertAccountCurrent)));
+            settle(import('@/sync/engine/settings/connectedAccountCatalogEngine'), Boolean(acknowledged),
+                engine => engine.retainAcknowledgedConnectedAccountCatalog(scope, 'configurations'),
+                engine => engine.invalidateConnectedAccountCatalogAfterAcknowledgedMutation(scope, 'configurations', context.assertAccountCurrent));
         }
         if (input.mutation.catalogMutations?.connectedPurposes) {
-            if (typeof revisions?.connectedPurposes === 'number' && input.catalogs.connectedPurposes)
+            const acknowledged = typeof revisions?.connectedPurposes === 'number' && input.catalogs.connectedPurposes;
+            if (acknowledged)
                 applyAcknowledgedConnectedAccountCatalog(scope, { key: 'purposes', value: input.catalogs.connectedPurposes }, revisions.connectedPurposes, true);
-            refresh(import('@/sync/engine/settings/connectedAccountCatalogEngine').then(engine =>
-                engine.invalidateConnectedAccountCatalogAfterAcknowledgedMutation(scope, 'purposes', context.assertAccountCurrent)));
+            settle(import('@/sync/engine/settings/connectedAccountCatalogEngine'), Boolean(acknowledged),
+                engine => engine.retainAcknowledgedConnectedAccountCatalog(scope, 'purposes'),
+                engine => engine.invalidateConnectedAccountCatalogAfterAcknowledgedMutation(scope, 'purposes', context.assertAccountCurrent));
         }
         if (input.mutation.notificationChannelMutation) {
-            if (input.receipt.notificationChannelRevision !== undefined && input.catalogs.notificationChannels)
+            const acknowledged = input.receipt.notificationChannelRevision !== undefined && input.catalogs.notificationChannels;
+            if (acknowledged)
                 applyAcknowledgedNotificationChannelCatalog(scope, input.catalogs.notificationChannels.channels, input.receipt.notificationChannelRevision, true);
-            refresh(import('@/sync/engine/settings/notificationChannelCatalogEngine').then(engine =>
-                engine.invalidateNotificationChannelCatalogAfterAcknowledgedMutation(scope, context.assertAccountCurrent)));
+            settle(import('@/sync/engine/settings/notificationChannelCatalogEngine'), Boolean(acknowledged),
+                engine => engine.retainAcknowledgedNotificationChannelCatalog(scope),
+                engine => engine.invalidateNotificationChannelCatalogAfterAcknowledgedMutation(scope, context.assertAccountCurrent));
         }
         if (input.mutation.remoteHostMutation) {
-            if (input.receipt.remoteHostRevision !== undefined && input.catalogs.remoteHostRecords)
+            const acknowledged = input.receipt.remoteHostRevision !== undefined && input.catalogs.remoteHostRecords;
+            if (acknowledged)
                 applyAcknowledgedRemoteHostCatalog(scope, input.catalogs.remoteHostRecords, input.receipt.remoteHostRevision, true);
-            refresh(import('@/sync/engine/settings/remoteHostCatalogEngine').then(engine => context.accountLifetime.isCurrent()
-                ? engine.invalidateRemoteHostCatalogProjection(scope) : undefined));
+            settle(import('@/sync/engine/settings/remoteHostCatalogEngine'), Boolean(acknowledged),
+                engine => engine.retainAcknowledgedRemoteHostCatalog(scope),
+                engine => engine.invalidateRemoteHostCatalogProjection(scope));
         }
     } catch { /* Display publication cannot retract an acknowledged atomic transaction. */ }
 }
 
-async function assertAccountMode(context: ProfileAccountContext, mode: 'plain' | 'e2ee') {
-    context.assertCurrent();
-    const { encryption } = await context.resolveAccountEncryption();
-    const storage = await resolveAccountStorageContext(context.credentials, { encryption, request: context.request });
-    context.assertCurrent();
-    if (storage.mode !== mode) throw new Error('saved_secret_account_mode_changed');
-}
-
+// The caller's admission proved `mode` once (fresh authority). Reads and preparation here consume it;
+// Home's Account encryption-transition fence decides it again for every census and catalog write.
 /** Notification authority belongs to the full census, not the numeric catalog batch. */
 export async function captureSavedSecretNotificationChannelsInContext(context: ProfileAccountContext,
     mode: 'plain' | 'e2ee'): Promise<Readonly<{
@@ -132,7 +147,7 @@ export async function captureSavedSecretNotificationChannelsInContext(context: P
         census: NonNullable<SavedSecretReferenceCensusV1['notificationChannels']>;
     }> | null> {
     try {
-        await assertAccountMode(context, mode);
+        context.assertCurrent();
         const row = await readNotificationChannelCatalogRowInContext({
             request: (path, init) => context.request(path, init, { retry: 'none' }),
             isCurrent: context.accountLifetime.isCurrent,
@@ -143,7 +158,7 @@ export async function captureSavedSecretNotificationChannelsInContext(context: P
         const material = mode === 'plain' ? null : resolveAccountScopedCryptoMaterialFromCredentials(context.credentials);
         const opened = openNotificationChannelCatalogContentV1({ content: row.content, mode, material });
         if (opened.status !== 'opened') return null;
-        await assertAccountMode(context, mode);
+        context.assertCurrent();
         return { catalog: opened.record, census: { revision: row.revision,
             resourceRefs: listNotificationChannelSavedSecretRefsV1(opened.record) } };
     } catch { return null; }
@@ -157,7 +172,7 @@ export function captureSavedSecretReferenceCatalogsInContext(context: ProfileAcc
 export async function captureSavedSecretReferenceCatalogsInContext(context: ProfileAccountContext,
     mode: 'plain' | 'e2ee', keys?: readonly SavedSecretReferenceCatalogKey[]): Promise<CapturedCatalogs | null> {
     try {
-        await assertAccountMode(context, mode);
+        context.assertCurrent();
         const material = mode === 'plain' ? null : resolveAccountScopedCryptoMaterialFromCredentials(context.credentials);
         const catalogs: { -readonly [K in keyof SavedSecretReferenceCatalogFacets]: SavedSecretReferenceCatalogFacets[K] } = {};
         const revisions: Partial<SavedSecretCatalogRevisionsV1> = {};
@@ -221,7 +236,7 @@ export async function captureSavedSecretReferenceCatalogsInContext(context: Prof
                 }
             }
         }));
-        await assertAccountMode(context, mode);
+        context.assertCurrent();
         return { catalogs, storedContents, revisions: keys === undefined ? SavedSecretCatalogRevisionsV1Schema.parse(revisions) : revisions };
     } catch { return null; }
 }
@@ -234,9 +249,10 @@ export async function prepareSavedSecretReferenceCatalogMutationsInContext(conte
     accountMode: 'plain' | 'e2ee';
     sourceSettingsVersion?: number;
     savedSecretRevisions?: readonly SavedSecretReferenceRevisionProof[];
+    selectedSecrets?: readonly SharedSavedSecretReferenceSelectionV1[];
     pendingResourceIds?: readonly string[];
 }>): Promise<SavedSecretCatalogMutationsV1> {
-    await assertAccountMode(context, input.accountMode);
+    context.assertCurrent();
     const changed = (key: SavedSecretReferenceCatalogKey) => input.catalogs[key] !== undefined
         && !sameStrictJsonValue(input.catalogs[key], input.previousCatalogs[key]);
     for (const key of catalogKeys) if (changed(key) && input.catalogs[key] === null) {
@@ -258,7 +274,7 @@ export async function prepareSavedSecretReferenceCatalogMutationsInContext(conte
     const pendingResourceIds = input.pendingResourceIds?.filter(id => references.includes(
         formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id })));
     const proofs = await captureSavedSecretReferenceRevisionsInContext(context, { references,
-        savedSecretRevisions: input.savedSecretRevisions, pendingResourceIds });
+        savedSecretRevisions: input.savedSecretRevisions, selectedSecrets: input.selectedSecrets, pendingResourceIds });
     const common = (key: SavedSecretReferenceCatalogKey) => {
         const expectedRevision = input.revisions[key];
         if (expectedRevision === undefined) throw new Error('saved_secret_reference_catalog_currentness_unavailable');
@@ -277,6 +293,6 @@ export async function prepareSavedSecretReferenceCatalogMutationsInContext(conte
         ...(registrySources ? { registrySources: await preparePromptLibraryRecordMutationInContext(context,
             { record: { key: 'registry-sources', value: registrySources }, ...common('registrySources'), pendingResourceIds }) } : {}),
     };
-    await assertAccountMode(context, input.accountMode);
+    context.assertCurrent();
     return SavedSecretCatalogMutationsV1Schema.parse(mutations);
 }

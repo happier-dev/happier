@@ -20,6 +20,7 @@ let observeMachineUpdateRun: typeof import('./machineUpdateRuns').observeMachine
 // the same transport delegates instead of reloading them under a fake clock.
 const network = await installSessionOpsNetworkBoundary();
 await loadSyncSingletonForTests();
+const { MACHINE_UPDATE_FACTS_CACHE_SALT } = await import('./machineUpdateFacts');
 afterAll(async () => { await network.dispose(); });
 
 // Validate the untyped daemon-network payload without replacing the capability or scope owners.
@@ -82,10 +83,10 @@ describe('machine update account scope at the real RPC credential boundary', () 
         });
         refreshMachineUpdateFacts(scope.serverId, 'studio', { accountScope: scope });
         await vi.waitFor(() => expect(network.requests.some(request => request.method === RPC_METHODS.CAPABILITIES_DETECT)).toBe(true));
-        expect(getMachineCapabilitiesCacheState('studio', scope.serverId, null, scope.accountId)?.status).toBe('loading');
+        expect(getMachineCapabilitiesCacheState('studio', scope.serverId, MACHINE_UPDATE_FACTS_CACHE_SALT, scope.accountId)?.status).toBe('loading');
         const { disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
         await disconnectActiveServerConnection();
-        await vi.waitFor(() => expect(getMachineCapabilitiesCacheState('studio', scope.serverId, null, scope.accountId)?.status).toBe('idle'));
+        await vi.waitFor(() => expect(getMachineCapabilitiesCacheState('studio', scope.serverId, MACHINE_UPDATE_FACTS_CACHE_SALT, scope.accountId)?.status).toBe('idle'));
     });
 
     it('re-reads fresh latest-version facts through the capability cache after an agent update on the initiating Account', async () => {
@@ -102,7 +103,7 @@ describe('machine update account scope at the real RPC credential boundary', () 
         });
         await runMachineItemUpdate(item('agent-fresh-facts', { kind: 'agent-cli', agentId: 'claude' }), { scope });
 
-        await vi.waitFor(() => expect(getMachineCapabilitiesCacheState('studio', scope.serverId, null, scope.accountId)?.status).toBe('loaded'));
+        await vi.waitFor(() => expect(getMachineCapabilitiesCacheState('studio', scope.serverId, MACHINE_UPDATE_FACTS_CACHE_SALT, scope.accountId)?.status).toBe('loaded'));
         const refreshes = network.requests.filter(request => request.method === RPC_METHODS.CAPABILITIES_DETECT);
         expect(refreshes).toEqual([expect.objectContaining({ serverUrl: homeUrl, targetId: 'studio', payload: expect.objectContaining({
             bypassCache: true,
@@ -123,7 +124,7 @@ describe('machine update account scope at the real RPC credential boundary', () 
             await pending;
             return request.method === 'start'
                 ? { ok: true, result: { taskId: 'task-queued' } }
-                : { ok: true, result: request.method === 'poll' ? { result: { ok: true } } : {} };
+                : { ok: true, result: { protocolVersion: 1, taskId: 'task-queued', ok: true } };
         });
         const running = runUpdateBatch(scope, [first, second], (update) => runMachineItemUpdate(update, { scope }));
         await firstIssued;
@@ -137,26 +138,30 @@ describe('machine update account scope at the real RPC credential boundary', () 
         });
     });
 
-    it('admits the remote CLI update when start and poll retain the initiating account', async () => {
+    it('admits the remote CLI update when start and wait retain the initiating account', async () => {
         const cli = item('cli-retained-account', { kind: 'happier-cli' });
         boundary.invoke.mockImplementation(async (_accountId, request) => ({
-            ok: true, result: request.method === 'poll' ? { result: { ok: true } } : { taskId: 'task-retained' },
+            ok: true, result: request.method === 'wait'
+                ? { protocolVersion: 1, taskId: 'task-retained', ok: true }
+                : { taskId: 'task-retained' },
         }));
         await runUpdateBatch(scope, [cli], (update) => runMachineItemUpdate(update, { scope }));
 
         expect(boundary.invoke.mock.calls.map(([accountId, request]) => [accountId, request.method])).toEqual([
-            ['account-a', 'start'], ['account-a', 'poll'],
+            ['account-a', 'start'], ['account-a', 'wait'],
         ]);
         expect(observeMachineUpdateRun(readMachineUpdateRuns(scope.serverId), cli.id)).toMatchObject({
             running: true, errorMessage: null,
         });
     });
 
-    it('reports an unknown outcome without polling through replacement-account credentials', async () => {
-        const cli = item('cli-start-poll-account', { kind: 'happier-cli' });
+    it('reports an unknown outcome without waiting through replacement-account credentials', async () => {
+        const cli = item('cli-start-wait-account', { kind: 'happier-cli' });
         boundary.invoke.mockImplementation(async (_accountId, request) => {
             await network.setAccount(homeUrl, 'account-b');
-            return { ok: true, result: request.method === 'poll' ? { result: { ok: true } } : { taskId: 'task-started' } };
+            return { ok: true, result: request.method === 'wait'
+                ? { protocolVersion: 1, taskId: 'task-started', ok: true }
+                : { taskId: 'task-started' } };
         });
         await runUpdateBatch(scope, [cli], (update) => runMachineItemUpdate(update, { scope }));
 

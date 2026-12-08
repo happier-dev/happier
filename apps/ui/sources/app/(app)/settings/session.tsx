@@ -1,14 +1,15 @@
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { SettingAnchor, SettingSection } from '@/components/settings/shell/SettingRow';
 import { SESSION_SETTINGS } from '@/components/settings/session/sessionSettings';
+import { CollectionSpacesSettingsSection } from '@/components/settings/session/CollectionSpacesSettingsView';
+import { SessionSectionsSettingsSection } from '@/components/settings/session/SessionSectionsSettingsView';
 import { SelectionTiles } from '@/components/ui/forms/SelectionTiles';
-import { SessionListDensityPreview, SessionListLayoutPreview } from '@/components/settings/session/SessionListPreview';
+import { SessionListLayoutPreview } from '@/components/settings/session/SessionListPreview';
 import React from 'react';
 import { Platform } from 'react-native';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import {
-    DEFAULT_CODING_PROMPT_BEHAVIOR_V1,
-    type CodingPromptBehaviorV1,
+    CodingPromptBehaviorV1Schema,
     type CodingPromptSessionTitleUpdatesModeV1,
 } from '@happier-dev/protocol/prompts/codingPromptBehaviorV1';
 
@@ -17,8 +18,8 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { Switch } from '@/components/ui/forms/Switch';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
-import { getPreferredLanguage, t } from '@/text';
-import { useLocalSettingMutable, useSettingMutable, useSettingsSelector } from '@/sync/domains/state/storage';
+import { usePreferredLanguage, t } from '@/text';
+import { useLocalSettingMutable, useSettingMutable } from '@/sync/domains/state/storage';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { SessionGestureSettingsRows } from '@/components/settings/session/SessionGestureSettingsRows';
@@ -28,12 +29,16 @@ import {
 import { useSessionListViewOptionWriter } from '@/components/sessions/shell/useSessionListViewOptionWriter';
 import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
 import { normalizeSessionListBackgroundWorkAttentionMode } from '@/sync/domains/session/listing/sessionListBackgroundWorkAttention';
-import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useSessionListLayoutChoice } from '@/hooks/session/sessionListLayoutIntent';
 import { Icon } from '@/components/ui/icons/Icon';
+import { normalizeSessionListActiveColorMode } from '@/components/sessions/shell/row/sessionRowTitleColorRole';
+
+// View tiles are half the sheet and show a readable list; placement and density tiles are a third of it.
+const LAYOUT_PREVIEW_ASPECT_RATIO = 1.7;
+const ATTENTION_PREVIEW_ASPECT_RATIO = 1.5;
 
 export const WorkspaceRouteBody = React.memo(function SessionSettingsScreen() {
-    const preferredLanguage = useSettingsSelector(getPreferredLanguage);
+    const preferredLanguage = usePreferredLanguage();
     const router = useRouter();
     const popoverBoundaryRef = React.useRef<any>(null);
     const [codingPromptBehavior] = useSettingMutable('codingPromptBehaviorV1');
@@ -47,63 +52,29 @@ export const WorkspaceRouteBody = React.memo(function SessionSettingsScreen() {
     // Session list settings (moved from Appearance)
     const deviceType = useDeviceType();
     const panelsSupported = Platform.OS === 'web' || deviceType === 'tablet';
-    const [sessionListDensity, setSessionListDensity] = useSettingMutable('sessionListDensity');
-    const [sessionListIdentityDisplay, setSessionListIdentityDisplay] = useSettingMutable('sessionListIdentityDisplay');
     const [sessionHeaderIdentityDisplay, setSessionHeaderIdentityDisplay] = useSettingMutable('sessionHeaderIdentityDisplay');
     const [sessionListActiveColorMode, setSessionListActiveColorMode] = useSettingMutable('sessionListActiveColorModeV1');
-    const [sessionListAttentionPromotionMode] = useSettingMutable('sessionListAttentionPromotionModeV1');
+    const [sessionListAttentionPlacement] = useSettingMutable('sessionListAttentionPlacementV1');
     const [sessionListBackgroundWorkAttentionMode] = useSettingMutable('sessionListBackgroundWorkAttentionModeV1');
     const [sessionReminderAutoClearOnOpen, setSessionReminderAutoClearOnOpen] = useSettingMutable('sessionReminderAutoClearOnOpen');
     const [sessionListAttentionStandingDefault, setSessionListAttentionStandingDefault] = useSettingMutable('sessionListAttentionStandingDefaultV1');
-    const [sessionListWorkingPlacementMode] = useSettingMutable('sessionListWorkingPlacementModeV1');
-    const [sessionListOrderingModeV1] = useSettingMutable('sessionListOrderingModeV1');
-    const [sessionListFolderSortModeV1] = useSettingMutable('sessionListFolderSortModeV1');
-    const [sessionFolderViewModeV1] = useSettingMutable('sessionFolderViewModeV1');
-    const [sessionListNarrowWorkingIndicatorStyle, setSessionListNarrowWorkingIndicatorStyle] = useSettingMutable('sessionListNarrowWorkingIndicatorStyle');
-    const [sessionListWorkingStatusAnimatedTextEnabled, setSessionListWorkingStatusAnimatedTextEnabled] = useSettingMutable('sessionListWorkingStatusAnimatedTextEnabled');
-    const [workspacePathDisplayModeV1, setWorkspacePathDisplayModeV1] = useSettingMutable('workspacePathDisplayModeV1');
     const [workspaceFaviconsEnabled, setWorkspaceFaviconsEnabled] = useSettingMutable('workspaceFaviconsEnabled');
-    const [workspaceMachineSubtitlesEnabled, setWorkspaceMachineSubtitlesEnabled] = useSettingMutable('workspaceMachineSubtitlesEnabled');
     const [hideInactiveSessions, setHideInactiveSessions] = useSettingMutable('hideInactiveSessions');
-    const [sessionListActiveGroupingV1] = useSettingMutable('sessionListActiveGroupingV1');
-    const [sessionListInactiveGroupingV1] = useSettingMutable('sessionListInactiveGroupingV1');
-    const [sessionListSectionModeV1] = useSettingMutable('sessionListSectionModeV1');
     const applySessionListViewOption = useSessionListViewOptionWriter();
     // Account settings intentionally describe the currently selected Home set;
     // exact Session/Team/list-row surfaces scope their own admission separately.
-    const sessionFoldersFeatureEnabled = useFeatureEnabled('sessions.folders', { scopeKind: 'main_selection' });
     const [mobileWorkspaceExperience, setMobileWorkspaceExperience] = useSettingMutable('mobileWorkspaceExperienceV1');
     const [workspaceTabsSyncEnabled, setWorkspaceTabsSyncEnabled] = useSettingMutable('workspaceTabsSyncEnabled');
     const [sessionsRightPaneDefaultOpen, setSessionsRightPaneDefaultOpen] = useLocalSettingMutable('sessionsRightPaneDefaultOpen');
     const [uiMultiPanePanelsEnabled] = useLocalSettingMutable('uiMultiPanePanelsEnabled');
 
-    const [openGroupingMenu, setOpenGroupingMenu] = React.useState<null | 'active' | 'inactive'>(null);
-    const [openSessionListIdentityDisplayMenu, setOpenSessionListIdentityDisplayMenu] = React.useState(false);
     const [openSessionHeaderIdentityDisplayMenu, setOpenSessionHeaderIdentityDisplayMenu] = React.useState(false);
     const [openSessionListActiveColorModeMenu, setOpenSessionListActiveColorModeMenu] = React.useState(false);
-    const [openSessionListAttentionPromotionModeMenu, setOpenSessionListAttentionPromotionModeMenu] = React.useState(false);
     const [openSessionListBackgroundWorkAttentionModeMenu, setOpenSessionListBackgroundWorkAttentionModeMenu] = React.useState(false);
-    const [openSessionListWorkingPlacementModeMenu, setOpenSessionListWorkingPlacementModeMenu] = React.useState(false);
-    const [openSessionListOrderingModeMenu, setOpenSessionListOrderingModeMenu] = React.useState(false);
-    const [openSessionFolderDisplayMenu, setOpenSessionFolderDisplayMenu] = React.useState(false);
-    const [openSessionListFolderSortModeMenu, setOpenSessionListFolderSortModeMenu] = React.useState(false);
-    const [openWorkspacePathDisplayMenu, setOpenWorkspacePathDisplayMenu] = React.useState(false);
-    const [openWorkingIndicatorMenu, setOpenWorkingIndicatorMenu] = React.useState(false);
     const [openTitleUpdatesModeMenu, setOpenTitleUpdatesModeMenu] = React.useState(false);
     const rememberProjectSelectionsEnabled = rememberLastProjectSessionSelections !== false;
     const rememberEngineSelectionsEnabled = rememberLastEngineSelections !== false;
-    const normalizedCodingPromptBehavior = React.useMemo<CodingPromptBehaviorV1>(() => {
-        const raw = codingPromptBehavior && typeof codingPromptBehavior === 'object' && !Array.isArray(codingPromptBehavior)
-            ? codingPromptBehavior as Partial<CodingPromptBehaviorV1>
-            : {};
-        return {
-            ...DEFAULT_CODING_PROMPT_BEHAVIOR_V1,
-            ...(raw.sessionTitleUpdates === 'disabled' || raw.sessionTitleUpdates === 'initial' || raw.sessionTitleUpdates === 'ongoing'
-                ? { sessionTitleUpdates: raw.sessionTitleUpdates }
-                : {}),
-            ...(raw.responseOptions === 'disabled' ? { responseOptions: 'disabled' as const } : {}),
-        };
-    }, [codingPromptBehavior]);
+    const normalizedCodingPromptBehavior = React.useMemo(() => CodingPromptBehaviorV1Schema.parse(codingPromptBehavior), [codingPromptBehavior]);
     const titleUpdatesModeItems = React.useMemo(() => [
         {
             id: 'disabled',
@@ -142,61 +113,8 @@ export const WorkspaceRouteBody = React.memo(function SessionSettingsScreen() {
     // goes through the one effective-layout reader rather than re-deriving it.
     const sessionListLayoutChoice = useSessionListLayoutChoice();
     const sessionListViewOptions = resolveSessionListViewOptionsPresentation({
-        sessionListSectionModeV1,
-        sessionListActiveGroupingV1,
-        sessionListInactiveGroupingV1,
-        sessionListOrderingModeV1,
-        sessionListAttentionPromotionModeV1: sessionListAttentionPromotionMode,
-        sessionListWorkingPlacementModeV1: sessionListWorkingPlacementMode,
-        sessionFolderViewModeV1,
-        sessionListFolderSortModeV1,
-        foldersFeatureEnabled: sessionFoldersFeatureEnabled,
+        sessionListAttentionPlacementV1: sessionListAttentionPlacement,
     }, sessionListLayoutChoice);
-    const sessionListDensityItems = React.useMemo(() => [
-        {
-            id: 'detailed' as const,
-            title: t('settingsAppearance.sessionListDensity.detailed'),
-            subtitle: t('settingsAppearance.sessionListDensity.detailedDescription'),
-        },
-        {
-            id: 'cozy' as const,
-            title: t('settingsAppearance.sessionListDensity.cozy'),
-            subtitle: t('settingsAppearance.sessionListDensity.cozyDescription'),
-        },
-        {
-            id: 'narrow' as const,
-            title: t('settingsAppearance.sessionListDensity.narrow'),
-            subtitle: t('settingsAppearance.sessionListDensity.narrowDescription'),
-        },
-    ], [preferredLanguage]);
-
-    const handleSessionListDensitySelect = React.useCallback((itemId: string) => {
-        if (itemId !== 'detailed' && itemId !== 'cozy' && itemId !== 'narrow') return;
-        setSessionListDensity(itemId);
-    }, [setSessionListDensity]);
-
-    const sessionListIdentityDisplayItems = React.useMemo(() => [
-        {
-            id: 'avatar',
-            title: t('settingsSession.sessionList.identityDisplayAvatarTitle'),
-            subtitle: t('settingsSession.sessionList.identityDisplayAvatarSubtitle'),
-        },
-        {
-            id: 'agentLogo',
-            title: t('settingsSession.sessionList.identityDisplayAgentLogoTitle'),
-            subtitle: t('settingsSession.sessionList.identityDisplayAgentLogoSubtitle'),
-        },
-        {
-            id: 'none',
-            title: t('settingsSession.sessionList.identityDisplayNoneTitle'),
-            subtitle: t('settingsSession.sessionList.identityDisplayNoneSubtitle'),
-        },
-    ], [preferredLanguage]);
-
-    const normalizedSessionListIdentityDisplay =
-        sessionListIdentityDisplay === 'agentLogo' || sessionListIdentityDisplay === 'none'
-            ? sessionListIdentityDisplay
-            : 'avatar';
     const sessionHeaderIdentityDisplayItems = React.useMemo(() => [
         {
             id: 'avatar',
@@ -224,11 +142,6 @@ export const WorkspaceRouteBody = React.memo(function SessionSettingsScreen() {
         setSessionHeaderIdentityDisplay(itemId);
     }, [setSessionHeaderIdentityDisplay]);
 
-    const handleSessionListIdentityDisplaySelect = React.useCallback((itemId: string) => {
-        if (itemId !== 'avatar' && itemId !== 'agentLogo' && itemId !== 'none') return;
-        setSessionListIdentityDisplay(itemId);
-    }, [setSessionListIdentityDisplay]);
-
     const sessionListActiveColorModeItems = React.useMemo(() => [
         {
             id: 'activityAndAttention',
@@ -246,10 +159,7 @@ export const WorkspaceRouteBody = React.memo(function SessionSettingsScreen() {
             subtitle: t('settingsSession.sessionList.activeColorAllActiveSubtitle'),
         },
     ], [preferredLanguage]);
-    const normalizedSessionListActiveColorMode =
-        sessionListActiveColorMode === 'attentionOnly' || sessionListActiveColorMode === 'allActive'
-            ? sessionListActiveColorMode
-            : 'activityAndAttention';
+    const normalizedSessionListActiveColorMode = normalizeSessionListActiveColorMode(sessionListActiveColorMode);
     const handleSessionListActiveColorModeSelect = React.useCallback((itemId: string) => {
         if (itemId !== 'activityAndAttention' && itemId !== 'attentionOnly' && itemId !== 'allActive') return;
         setSessionListActiveColorMode(itemId);
@@ -260,10 +170,7 @@ export const WorkspaceRouteBody = React.memo(function SessionSettingsScreen() {
     // Standing only reaches the list through the attention placement lane, so with
     // "Sessions needing attention" left in normal position this switch would change
     // nothing. Lock it and name the prerequisite instead of letting it lie.
-    const sessionListAttentionStandingUnavailable = normalizedSessionListAttentionPromotionMode === 'off';
-    const handleSessionListAttentionPromotionModeSelect = React.useCallback((itemId: string) => {
-        applySessionListViewOption(itemId);
-    }, [applySessionListViewOption]);
+    const sessionListAttentionStandingUnavailable = normalizedSessionListAttentionPromotionMode === 'inPlace';
 
     const normalizedSessionListBackgroundWorkAttentionMode = normalizeSessionListBackgroundWorkAttentionMode(sessionListBackgroundWorkAttentionMode);
     const sessionListBackgroundWorkAttentionModeItems = React.useMemo(() => [
@@ -287,67 +194,148 @@ export const WorkspaceRouteBody = React.memo(function SessionSettingsScreen() {
         void setSetting(SESSION_SETTINGS.settings.backgroundWorkAttention, normalizeSessionListBackgroundWorkAttentionMode(itemId));
     }, [setSetting]);
 
-    const sessionListWorkingPlacementModeItems = sessionListViewOptions.workingItems;
-    const normalizedSessionListWorkingPlacementMode = sessionListViewOptions.selectedWorkingPlacement;
-    const handleSessionListWorkingPlacementModeSelect = React.useCallback((itemId: string) => {
-        applySessionListViewOption(itemId);
-    }, [applySessionListViewOption]);
-
-    const normalizedSessionListOrderingMode = sessionListViewOptions.selectedOrdering;
-    const sessionListOrderingModeItems = sessionListViewOptions.orderingItems;
-
-    const handleSessionListOrderingModeSelect = React.useCallback((itemId: string) => {
-        applySessionListViewOption(itemId);
-    }, [applySessionListViewOption]);
-
-    const effectiveSessionListFolderSortMode = sessionListViewOptions.selectedFolderSort;
-    const sessionListFolderSortModeItems = sessionListViewOptions.folderSortItems;
-
-    const handleSessionListFolderSortModeSelect = React.useCallback((itemId: string) => {
-        applySessionListViewOption(itemId);
-    }, [applySessionListViewOption]);
-
-    const workspacePathDisplayMode = workspacePathDisplayModeV1 === 'path' ? 'path' : 'name';
-    const workspacePathDisplayItems = React.useMemo(() => [
-        {
-            id: 'name',
-            title: t('settingsSession.sessionList.workspacePathDisplayName'),
-            subtitle: t('settingsSession.sessionList.workspacePathDisplayNameDescription'),
-        },
-        {
-            id: 'path',
-            title: t('settingsSession.sessionList.workspacePathDisplayPath'),
-            subtitle: t('settingsSession.sessionList.workspacePathDisplayPathDescription'),
-        },
-    ], [preferredLanguage]);
-
-    const handleWorkspacePathDisplaySelect = React.useCallback((itemId: string) => {
-        if (itemId !== 'name' && itemId !== 'path') return;
-        setWorkspacePathDisplayModeV1(itemId);
-    }, [setWorkspacePathDisplayModeV1]);
-
-    const workingIndicatorStyle = sessionListNarrowWorkingIndicatorStyle === 'pulse' ? 'pulse' : 'spinner';
-    const workingIndicatorItems = React.useMemo(() => [
-        {
-            id: 'spinner',
-            title: t('settingsSession.sessionList.workingIndicatorSpinnerTitle'),
-            subtitle: t('settingsSession.sessionList.workingIndicatorSpinnerSubtitle'),
-        },
-        {
-            id: 'pulse',
-            title: t('settingsSession.sessionList.workingIndicatorPulseTitle'),
-            subtitle: t('settingsSession.sessionList.workingIndicatorPulseSubtitle'),
-        },
-    ], [preferredLanguage]);
-
-    const handleWorkingIndicatorSelect = React.useCallback((itemId: string) => {
-        if (itemId !== 'spinner' && itemId !== 'pulse') return;
-        setSessionListNarrowWorkingIndicatorStyle(itemId);
-    }, [setSessionListNarrowWorkingIndicatorStyle]);
-
     return (
         <ItemList ref={popoverBoundaryRef} style={{ paddingTop: 0 }}>
             <SettingsPageHeader description={t('settingsSession.pageDescription')} />
+            {/* The list's own arrangement leads (lab cllayout/clctx): view and density, row details, spaces; new-session defaults follow. */}
+            <SettingSection section={SESSION_SETTINGS.sectionRefs.listOrganization}>
+                <ItemGroup
+                    title={t('settingsSession.rootGroups.listOrganization.title')}
+                    description={t('settingsSession.rootGroups.listOrganization.footer')}
+                >
+                    <SettingAnchor setting={SESSION_SETTINGS.settings.layout}>
+                        <Item
+                            testID="settings-session-sessionListLayout"
+                            title={t(SESSION_SETTINGS.settings.layout.titleKey)}
+                            accessoryLayout="stacked"
+                            showChevron={false}
+                            rightElement={<SelectionTiles
+                                variant="visual"
+                                tileSizing="fill"
+                                previewAspectRatio={LAYOUT_PREVIEW_ASPECT_RATIO}
+                                accessibilityLabel={t(SESSION_SETTINGS.settings.layout.titleKey)}
+                                testIdPrefix="settings-session-sessionListLayout"
+                                value={`layout:${sessionListViewOptions.selectedLayout}`}
+                                onChange={(next) => { if (next) applySessionListViewOption(next); }}
+                                options={sessionListViewOptions.layoutItems.map((item) => ({
+                                    id: item.id,
+                                    title: item.title,
+                                    subtitle: t(item.id === 'layout:recent_activity' ? 'settingsSession.sessionList.layoutRecentActivitySubtitle' : 'settingsSession.sessionList.layoutProjectsSubtitle'),
+                                    preview: <SessionListLayoutPreview layout={item.id} attention={normalizedSessionListAttentionPromotionMode} />,
+                                }))}
+                            />}
+                        />
+                    </SettingAnchor>
+                    <Item title={t('sessionRowLayout.title')} onPress={async () => {
+                        const { showSessionRowLayoutEditor } = await import('@/components/sessions/shell/row/SessionRowLayoutEditor');
+                        showSessionRowLayoutEditor();
+                    }} />
+                    <SettingAnchor setting={SESSION_SETTINGS.settings.hideInactive}>
+                        <Item
+                            title={t(SESSION_SETTINGS.settings.hideInactive.titleKey)}
+                            subtitle={t('settingsFeatures.hideInactiveSessionsSubtitle')}
+                            rightElement={<Switch value={hideInactiveSessions} onValueChange={setHideInactiveSessions} />}
+                            showChevron={false}
+                        />
+                    </SettingAnchor>
+                    {panelsSupported ? <SettingAnchor setting={SESSION_SETTINGS.settings.rightPaneDefaultOpen}>
+                        <Item
+                            title={t(SESSION_SETTINGS.settings.rightPaneDefaultOpen.titleKey)}
+                            subtitle={t('settingsAppearance.sessionsRightPaneDefaultOpenDescription')}
+                            rightElement={
+                                <Switch
+                                    value={sessionsRightPaneDefaultOpen}
+                                    onValueChange={setSessionsRightPaneDefaultOpen}
+                                    disabled={!uiMultiPanePanelsEnabled}
+                                />
+                            }
+                            disabled={!uiMultiPanePanelsEnabled}
+                            showChevron={false}
+                        />
+                    </SettingAnchor> : null}
+                </ItemGroup>
+            </SettingSection>
+
+            <ItemGroup
+                title={t('settingsSession.rootGroups.rowDetails.title')}
+                description={t('settingsSession.rootGroups.rowDetails.footer')}
+            >
+                <SettingAnchor setting={SESSION_SETTINGS.settings.tags}>
+                    <Item
+                        title={t(SESSION_SETTINGS.settings.tags.titleKey)}
+                        subtitle={sessionTagsEnabled ? t('settingsSession.sessionList.tagsEnabledSubtitle') : t('settingsSession.sessionList.tagsDisabledSubtitle')}
+                        rightElement={<Switch value={Boolean(sessionTagsEnabled)} onValueChange={setSessionTagsEnabled} />}
+                        showChevron={false}
+                        onPress={() => setSessionTagsEnabled(!sessionTagsEnabled)}
+                    />
+                </SettingAnchor>
+                <SettingAnchor setting={SESSION_SETTINGS.settings.headerIdentityDisplay}>
+                    <DropdownMenu
+                        open={openSessionHeaderIdentityDisplayMenu}
+                        onOpenChange={setOpenSessionHeaderIdentityDisplayMenu}
+                        variant="selectable"
+                        search={false}
+                        selectedId={normalizedSessionHeaderIdentityDisplay}
+                        showCategoryTitles={false}
+                        matchTriggerWidth={true}
+                        connectToTrigger={true}
+                        rowKind="item"
+                        popoverBoundaryRef={popoverBoundaryRef}
+                        itemTrigger={{
+                            title: t(SESSION_SETTINGS.settings.headerIdentityDisplay.titleKey),
+                            subtitle: t('settingsSession.sessionList.headerIdentityDisplaySubtitle'),
+                            showSelectedSubtitle: false,
+                            itemProps: { testID: 'settings-session-sessionHeaderIdentityDisplay-trigger' },
+                        }}
+                        items={sessionHeaderIdentityDisplayItems}
+                        onSelect={handleSessionHeaderIdentityDisplaySelect}
+                    />
+                </SettingAnchor>
+                <SettingAnchor setting={SESSION_SETTINGS.settings.activeColor}>
+                    <DropdownMenu
+                        open={openSessionListActiveColorModeMenu}
+                        onOpenChange={setOpenSessionListActiveColorModeMenu}
+                        variant="selectable"
+                        search={false}
+                        selectedId={normalizedSessionListActiveColorMode}
+                        showCategoryTitles={false}
+                        matchTriggerWidth={true}
+                        connectToTrigger={true}
+                        rowKind="item"
+                        popoverBoundaryRef={popoverBoundaryRef}
+                        itemTrigger={{
+                            title: t(SESSION_SETTINGS.settings.activeColor.titleKey),
+                            subtitle: t('settingsSession.sessionList.activeColorSubtitle'),
+                            showSelectedSubtitle: false,
+                            itemProps: { testID: 'settings-session-sessionListActiveColorMode-trigger' },
+                        }}
+                        items={sessionListActiveColorModeItems}
+                        onSelect={handleSessionListActiveColorModeSelect}
+                    />
+                </SettingAnchor>
+                <SettingAnchor setting={SESSION_SETTINGS.settings.workspaceFavicons}>
+                    <Item
+                        testID="settings-session-workspaceFavicons-item"
+                        title={t(SESSION_SETTINGS.settings.workspaceFavicons.titleKey)}
+                        subtitle={workspaceFaviconsEnabled !== false
+                            ? t('settingsSession.sessionList.workspaceFaviconsEnabledSubtitle')
+                            : t('settingsSession.sessionList.workspaceFaviconsDisabledSubtitle')}
+                        rightElement={
+                            <Switch
+                                testID="settings-session-workspaceFavicons-toggle"
+                                value={workspaceFaviconsEnabled !== false}
+                                onValueChange={(next) => setWorkspaceFaviconsEnabled(Boolean(next))}
+                            />
+                        }
+                        showChevron={false}
+                        onPress={() => setWorkspaceFaviconsEnabled(workspaceFaviconsEnabled === false)}
+                    />
+                </SettingAnchor>
+            </ItemGroup>
+
+            <CollectionSpacesSettingsSection entityKind="sessionWork" />
+            <SessionSectionsSettingsSection />
+
             <SettingSection section={SESSION_SETTINGS.sectionRefs.launchDefaults}>
                 <ItemGroup
                     title={t('settingsSession.rootGroups.launchDefaults.title')}
@@ -417,381 +405,35 @@ export const WorkspaceRouteBody = React.memo(function SessionSettingsScreen() {
                 </ItemGroup>
             </SettingSection>
 
-            <SettingSection section={SESSION_SETTINGS.sectionRefs.listOrganization}>
-                <ItemGroup
-                    title={t('settingsSession.rootGroups.listOrganization.title')}
-                    description={t('settingsSession.rootGroups.listOrganization.footer')}
-                >
-                    <SettingAnchor setting={SESSION_SETTINGS.settings.listDensity}>
-                        <Item
-                            testID="settings-session-sessionListDensity"
-                            title={t(SESSION_SETTINGS.settings.listDensity.titleKey)}
-                            subtitle={t('settingsAppearance.sessionListDensity.subtitle')}
-                            accessoryLayout="stacked"
-                            showChevron={false}
-                            rightElement={
-                                <SelectionTiles
-                                    variant="visual"
-                                    accessibilityLabel={t('settingsAppearance.sessionListDensity.title')}
-                                    testIdPrefix="settings-session-sessionListDensity"
-                                    value={sessionListDensity}
-                                    onChange={(next) => { if (next) handleSessionListDensitySelect(next); }}
-                                    options={sessionListDensityItems.map((item) => ({
-                                        id: item.id,
-                                        title: item.title,
-                                        preview: <SessionListDensityPreview density={item.id} />,
-                                    }))}
-                                />
-                            }
-                        />
-                    </SettingAnchor>
-                    {sessionListViewOptions.showProjectOrdering ? (
-                        <SettingAnchor setting={SESSION_SETTINGS.settings.ordering}>
-                            <DropdownMenu
-                                open={openSessionListOrderingModeMenu}
-                                onOpenChange={setOpenSessionListOrderingModeMenu}
-                                variant="selectable"
-                                search={false}
-                                selectedId={`ordering:${normalizedSessionListOrderingMode}`}
-                                showCategoryTitles={false}
-                                matchTriggerWidth={true}
-                                connectToTrigger={true}
-                                rowKind="item"
-                                popoverBoundaryRef={popoverBoundaryRef}
-                                itemTrigger={{
-                                    title: t(SESSION_SETTINGS.settings.ordering.titleKey),
-                                    subtitle: t('settingsSession.sessionList.orderingSubtitle'),
-                                    showSelectedSubtitle: false,
-                                    itemProps: { testID: 'settings-session-sessionListOrderingMode-trigger' },
-                                }}
-                                items={sessionListOrderingModeItems}
-                                onSelect={handleSessionListOrderingModeSelect}
-                            />
-                        </SettingAnchor>
-                    ) : null}
-                    {sessionListViewOptions.showFolderOptions ? (
-                        <SettingAnchor setting={SESSION_SETTINGS.settings.folderView}>
-                            <DropdownMenu
-                                open={openSessionFolderDisplayMenu}
-                                onOpenChange={setOpenSessionFolderDisplayMenu}
-                                variant="selectable"
-                                search={false}
-                                selectedId={`folderDisplay:${sessionListViewOptions.selectedFolderDisplay}`}
-                                showCategoryTitles={false}
-                                matchTriggerWidth={true}
-                                connectToTrigger={true}
-                                rowKind="item"
-                                popoverBoundaryRef={popoverBoundaryRef}
-                                itemTrigger={{
-                                    title: t(SESSION_SETTINGS.settings.folderView.titleKey),
-                                    showSelectedSubtitle: false,
-                                    itemProps: { testID: 'settings-session-sessionFolderViewMode-trigger' },
-                                }}
-                                items={sessionListViewOptions.folderDisplayItems}
-                                onSelect={applySessionListViewOption}
-                            />
-                        </SettingAnchor>
-                    ) : null}
-                    {sessionListViewOptions.showFolderOptions ? (
-                        <SettingAnchor setting={SESSION_SETTINGS.settings.folderSort}>
-                            <DropdownMenu
-                                open={openSessionListFolderSortModeMenu}
-                                onOpenChange={setOpenSessionListFolderSortModeMenu}
-                                variant="selectable"
-                                search={false}
-                                selectedId={`folderSort:${effectiveSessionListFolderSortMode}`}
-                                showCategoryTitles={false}
-                                matchTriggerWidth={true}
-                                connectToTrigger={true}
-                                rowKind="item"
-                                popoverBoundaryRef={popoverBoundaryRef}
-                                itemTrigger={{
-                                    title: t(SESSION_SETTINGS.settings.folderSort.titleKey),
-                                    subtitle: t('settingsSession.sessionList.folderSortModeSubtitle'),
-                                    showSelectedSubtitle: false,
-                                    itemProps: { testID: 'settings-session-sessionListFolderSortMode-trigger' },
-                                }}
-                                items={sessionListFolderSortModeItems}
-                                onSelect={handleSessionListFolderSortModeSelect}
-                            />
-                        </SettingAnchor>
-                    ) : null}
-                    <SettingAnchor setting={SESSION_SETTINGS.settings.layout}>
-                        <Item
-                            testID="settings-session-sessionListLayout"
-                            title={t(SESSION_SETTINGS.settings.layout.titleKey)}
-                            subtitle={t('settingsSession.sessionList.layoutSubtitle')}
-                            accessoryLayout="stacked"
-                            showChevron={false}
-                            rightElement={<SelectionTiles
-                                variant="visual"
-                                accessibilityLabel={t(SESSION_SETTINGS.settings.layout.titleKey)}
-                                testIdPrefix="settings-session-sessionListLayout"
-                                value={`layout:${sessionListViewOptions.selectedLayout}`}
-                                onChange={(next) => { if (next) applySessionListViewOption(next); }}
-                                options={sessionListViewOptions.layoutItems.map((item) => ({
-                                    id: item.id,
-                                    title: item.title,
-                                    preview: <SessionListLayoutPreview layout={item.id} />,
-                                }))}
-                            />}
-                        />
-                    </SettingAnchor>
-                    {sessionListViewOptions.showSectionGrouping ? (
-                        <SettingAnchor setting={SESSION_SETTINGS.settings.activeGrouping}>
-                            <DropdownMenu
-                                open={openGroupingMenu === 'active'}
-                                onOpenChange={(next) => setOpenGroupingMenu(next ? 'active' : null)}
-                                variant="selectable"
-                                search={false}
-                                selectedId={sessionListViewOptions.selectedActiveGroupingId}
-                                showCategoryTitles={false}
-                                matchTriggerWidth={true}
-                                connectToTrigger={true}
-                                rowKind="item"
-                                popoverBoundaryRef={popoverBoundaryRef}
-                                itemTrigger={{
-                                    title: t(SESSION_SETTINGS.settings.activeGrouping.titleKey),
-                                    subtitle: t('settingsFeatures.sessionListActiveGroupingSubtitle'),
-                                    showSelectedSubtitle: false,
-                                }}
-                                items={sessionListViewOptions.activeGroupingItems}
-                                onSelect={applySessionListViewOption}
-                            />
-                        </SettingAnchor>
-                    ) : null}
-                    {sessionListViewOptions.showSectionGrouping ? (
-                        <SettingAnchor setting={SESSION_SETTINGS.settings.inactiveGrouping}>
-                            <DropdownMenu
-                                open={openGroupingMenu === 'inactive'}
-                                onOpenChange={(next) => setOpenGroupingMenu(next ? 'inactive' : null)}
-                                variant="selectable"
-                                search={false}
-                                selectedId={sessionListViewOptions.selectedInactiveGroupingId}
-                                showCategoryTitles={false}
-                                matchTriggerWidth={true}
-                                connectToTrigger={true}
-                                rowKind="item"
-                                popoverBoundaryRef={popoverBoundaryRef}
-                                itemTrigger={{
-                                    title: t(SESSION_SETTINGS.settings.inactiveGrouping.titleKey),
-                                    subtitle: t('settingsFeatures.sessionListInactiveGroupingSubtitle'),
-                                    showSelectedSubtitle: false,
-                                }}
-                                items={sessionListViewOptions.inactiveGroupingItems}
-                                onSelect={applySessionListViewOption}
-                            />
-                        </SettingAnchor>
-                    ) : null}
-                    <SettingAnchor setting={SESSION_SETTINGS.settings.hideInactive}>
-                        <Item
-                            title={t(SESSION_SETTINGS.settings.hideInactive.titleKey)}
-                            subtitle={t('settingsFeatures.hideInactiveSessionsSubtitle')}
-                            rightElement={<Switch value={hideInactiveSessions} onValueChange={setHideInactiveSessions} />}
-                            showChevron={false}
-                        />
-                    </SettingAnchor>
-                    <SettingAnchor setting={SESSION_SETTINGS.settings.rightPaneDefaultOpen}>
-                        <Item
-                            title={t(SESSION_SETTINGS.settings.rightPaneDefaultOpen.titleKey)}
-                            subtitle={t('settingsAppearance.sessionsRightPaneDefaultOpenDescription')}
-                            rightElement={
-                                <Switch
-                                    value={sessionsRightPaneDefaultOpen}
-                                    onValueChange={setSessionsRightPaneDefaultOpen}
-                                    disabled={!panelsSupported || !uiMultiPanePanelsEnabled}
-                                />
-                            }
-                            disabled={!panelsSupported || !uiMultiPanePanelsEnabled}
-                            showChevron={false}
-                        />
-                    </SettingAnchor>
-                </ItemGroup>
-            </SettingSection>
-
-            <ItemGroup
-                title={t('settingsSession.rootGroups.rowDetails.title')}
-                description={t('settingsSession.rootGroups.rowDetails.footer')}
-            >
-                <SettingAnchor setting={SESSION_SETTINGS.settings.tags}>
-                    <Item
-                        title={t(SESSION_SETTINGS.settings.tags.titleKey)}
-                        subtitle={sessionTagsEnabled ? t('settingsSession.sessionList.tagsEnabledSubtitle') : t('settingsSession.sessionList.tagsDisabledSubtitle')}
-                        rightElement={<Switch value={Boolean(sessionTagsEnabled)} onValueChange={setSessionTagsEnabled} />}
-                        showChevron={false}
-                        onPress={() => setSessionTagsEnabled(!sessionTagsEnabled)}
-                    />
-                </SettingAnchor>
-                <SettingAnchor setting={SESSION_SETTINGS.settings.identityDisplay}>
-                    <DropdownMenu
-                        open={openSessionListIdentityDisplayMenu}
-                        onOpenChange={setOpenSessionListIdentityDisplayMenu}
-                        variant="selectable"
-                        search={false}
-                        selectedId={normalizedSessionListIdentityDisplay}
-                        showCategoryTitles={false}
-                        matchTriggerWidth={true}
-                        connectToTrigger={true}
-                        rowKind="item"
-                        popoverBoundaryRef={popoverBoundaryRef}
-                        itemTrigger={{
-                            title: t(SESSION_SETTINGS.settings.identityDisplay.titleKey),
-                            subtitle: t('settingsSession.sessionList.identityDisplaySubtitle'),
-                            showSelectedSubtitle: false,
-                            itemProps: { testID: 'settings-session-sessionListIdentityDisplay-trigger' },
-                        }}
-                        items={sessionListIdentityDisplayItems}
-                        onSelect={handleSessionListIdentityDisplaySelect}
-                    />
-                </SettingAnchor>
-                <SettingAnchor setting={SESSION_SETTINGS.settings.headerIdentityDisplay}>
-                    <DropdownMenu
-                        open={openSessionHeaderIdentityDisplayMenu}
-                        onOpenChange={setOpenSessionHeaderIdentityDisplayMenu}
-                        variant="selectable"
-                        search={false}
-                        selectedId={normalizedSessionHeaderIdentityDisplay}
-                        showCategoryTitles={false}
-                        matchTriggerWidth={true}
-                        connectToTrigger={true}
-                        rowKind="item"
-                        popoverBoundaryRef={popoverBoundaryRef}
-                        itemTrigger={{
-                            title: t(SESSION_SETTINGS.settings.headerIdentityDisplay.titleKey),
-                            subtitle: t('settingsSession.sessionList.headerIdentityDisplaySubtitle'),
-                            showSelectedSubtitle: false,
-                            itemProps: { testID: 'settings-session-sessionHeaderIdentityDisplay-trigger' },
-                        }}
-                        items={sessionHeaderIdentityDisplayItems}
-                        onSelect={handleSessionHeaderIdentityDisplaySelect}
-                    />
-                </SettingAnchor>
-                <SettingAnchor setting={SESSION_SETTINGS.settings.activeColor}>
-                    <DropdownMenu
-                        open={openSessionListActiveColorModeMenu}
-                        onOpenChange={setOpenSessionListActiveColorModeMenu}
-                        variant="selectable"
-                        search={false}
-                        selectedId={normalizedSessionListActiveColorMode}
-                        showCategoryTitles={false}
-                        matchTriggerWidth={true}
-                        connectToTrigger={true}
-                        rowKind="item"
-                        popoverBoundaryRef={popoverBoundaryRef}
-                        itemTrigger={{
-                            title: t(SESSION_SETTINGS.settings.activeColor.titleKey),
-                            subtitle: t('settingsSession.sessionList.activeColorSubtitle'),
-                            showSelectedSubtitle: false,
-                            itemProps: { testID: 'settings-session-sessionListActiveColorMode-trigger' },
-                        }}
-                        items={sessionListActiveColorModeItems}
-                        onSelect={handleSessionListActiveColorModeSelect}
-                    />
-                </SettingAnchor>
-                <SettingAnchor setting={SESSION_SETTINGS.settings.workspacePathDisplay}>
-                    <DropdownMenu
-                        open={openWorkspacePathDisplayMenu}
-                        onOpenChange={setOpenWorkspacePathDisplayMenu}
-                        variant="selectable"
-                        search={false}
-                        selectedId={workspacePathDisplayMode}
-                        showCategoryTitles={false}
-                        matchTriggerWidth={true}
-                        connectToTrigger={true}
-                        rowKind="item"
-                        popoverBoundaryRef={popoverBoundaryRef}
-                        itemTrigger={{
-                            title: t(SESSION_SETTINGS.settings.workspacePathDisplay.titleKey),
-                            subtitle: workspacePathDisplayMode === 'path'
-                                ? t('settingsSession.sessionList.workspacePathDisplayPathSelectedSubtitle')
-                                : t('settingsSession.sessionList.workspacePathDisplayNameSelectedSubtitle'),
-                            showSelectedSubtitle: false,
-                            itemProps: { testID: 'settings-session-workspacePathDisplay-trigger' },
-                        }}
-                        items={workspacePathDisplayItems}
-                        onSelect={handleWorkspacePathDisplaySelect}
-                    />
-                </SettingAnchor>
-                <SettingAnchor setting={SESSION_SETTINGS.settings.workspaceFavicons}>
-                    <Item
-                        testID="settings-session-workspaceFavicons-item"
-                        title={t(SESSION_SETTINGS.settings.workspaceFavicons.titleKey)}
-                        subtitle={workspaceFaviconsEnabled !== false
-                            ? t('settingsSession.sessionList.workspaceFaviconsEnabledSubtitle')
-                            : t('settingsSession.sessionList.workspaceFaviconsDisabledSubtitle')}
-                        rightElement={
-                            <Switch
-                                testID="settings-session-workspaceFavicons-toggle"
-                                value={workspaceFaviconsEnabled !== false}
-                                onValueChange={(next) => setWorkspaceFaviconsEnabled(Boolean(next))}
-                            />
-                        }
-                        showChevron={false}
-                        onPress={() => setWorkspaceFaviconsEnabled(workspaceFaviconsEnabled === false)}
-                    />
-                </SettingAnchor>
-                <SettingAnchor setting={SESSION_SETTINGS.settings.workspaceMachineSubtitles}>
-                    <Item
-                        testID="settings-session-workspaceMachineSubtitles-item"
-                        title={t(SESSION_SETTINGS.settings.workspaceMachineSubtitles.titleKey)}
-                        subtitle={workspaceMachineSubtitlesEnabled !== false
-                            ? t('settingsSession.sessionList.workspaceMachineSubtitlesEnabledSubtitle')
-                            : t('settingsSession.sessionList.workspaceMachineSubtitlesDisabledSubtitle')}
-                        rightElement={
-                            <Switch
-                                testID="settings-session-workspaceMachineSubtitles-toggle"
-                                value={workspaceMachineSubtitlesEnabled !== false}
-                                onValueChange={(next) => setWorkspaceMachineSubtitlesEnabled(Boolean(next))}
-                            />
-                        }
-                        showChevron={false}
-                        onPress={() => setWorkspaceMachineSubtitlesEnabled(workspaceMachineSubtitlesEnabled === false)}
-                    />
-                </SettingAnchor>
-            </ItemGroup>
 
             <ItemGroup
                 title={t('settingsSession.rootGroups.activitySignals.title')}
                 description={t('settingsSession.rootGroups.activitySignals.footer')}
             >
-                <SettingAnchor setting={SESSION_SETTINGS.settings.workingStatusAnimatedText}>
-                    <Item
-                        testID="settings-session-workingStatusAnimatedText-item"
-                        title={t(SESSION_SETTINGS.settings.workingStatusAnimatedText.titleKey)}
-                        subtitle={sessionListWorkingStatusAnimatedTextEnabled !== false
-                            ? t('settingsSession.sessionList.workingStatusAnimatedTextEnabledSubtitle')
-                            : t('settingsSession.sessionList.workingStatusAnimatedTextDisabledSubtitle')}
-                        rightElement={
-                            <Switch
-                                testID="settings-session-workingStatusAnimatedText-toggle"
-                                value={sessionListWorkingStatusAnimatedTextEnabled !== false}
-                                onValueChange={(next) => setSessionListWorkingStatusAnimatedTextEnabled(Boolean(next))}
-                            />
-                        }
-                        showChevron={false}
-                        onPress={() => setSessionListWorkingStatusAnimatedTextEnabled(sessionListWorkingStatusAnimatedTextEnabled === false)}
-                    />
-                </SettingAnchor>
                 <SettingAnchor setting={SESSION_SETTINGS.settings.attentionPromotion}>
-                    <DropdownMenu
-                        open={openSessionListAttentionPromotionModeMenu}
-                        onOpenChange={setOpenSessionListAttentionPromotionModeMenu}
-                        variant="selectable"
-                        search={false}
-                        selectedId={`attention:${normalizedSessionListAttentionPromotionMode}`}
-                        showCategoryTitles={false}
-                        matchTriggerWidth={true}
-                        connectToTrigger={true}
-                        rowKind="item"
-                        popoverBoundaryRef={popoverBoundaryRef}
-                        itemTrigger={{
-                            title: t(SESSION_SETTINGS.settings.attentionPromotion.titleKey),
-                            subtitle: t('settingsSession.sessionList.attentionPromotionModeSubtitle'),
-                            showSelectedSubtitle: false,
-                            itemProps: { testID: 'settings-session-attentionPromotionMode-trigger' },
-                        }}
-                        items={sessionListAttentionPromotionModeItems}
-                        onSelect={handleSessionListAttentionPromotionModeSelect}
+                    <Item
+                        testID="settings-session-attentionPromotionMode"
+                        title={t('settingsSession.sessionList.attentionPlacementTitle')}
+                        subtitle={t('settingsSession.sessionList.attentionPromotionModeSubtitle')}
+                        accessoryLayout="stacked"
+                        showChevron={false}
+                        rightElement={<SelectionTiles
+                            variant="visual"
+                            tileSizing="fill"
+                            previewAspectRatio={ATTENTION_PREVIEW_ASPECT_RATIO}
+                            accessibilityLabel={t('settingsSession.sessionList.attentionPlacementTitle')}
+                            testIdPrefix="settings-session-attentionPromotionMode"
+                            value={`attention:${normalizedSessionListAttentionPromotionMode}`}
+                            onChange={(next) => { if (next) applySessionListViewOption(next); }}
+                            options={sessionListAttentionPromotionModeItems.map((item) => ({
+                                id: item.id,
+                                title: item.title,
+                                preview: <SessionListLayoutPreview
+                                    layout={sessionListViewOptions.selectedLayout}
+                                    attention={item.id === 'attention:top' ? 'top' : item.id === 'attention:inPlace' ? 'inPlace' : 'both'}
+                                />,
+                            }))}
+                        />}
                     />
                 </SettingAnchor>
                 <SettingAnchor setting={SESSION_SETTINGS.settings.backgroundWorkAttention}>
@@ -852,52 +494,6 @@ export const WorkspaceRouteBody = React.memo(function SessionSettingsScreen() {
                         disabled={sessionListAttentionStandingUnavailable}
                         showChevron={false}
                         onPress={() => setSessionListAttentionStandingDefault(sessionListAttentionStandingDefault !== true)}
-                    />
-                </SettingAnchor>
-                <SettingAnchor setting={SESSION_SETTINGS.settings.workingPlacement}>
-                    <DropdownMenu
-                        open={openSessionListWorkingPlacementModeMenu}
-                        onOpenChange={setOpenSessionListWorkingPlacementModeMenu}
-                        variant="selectable"
-                        search={false}
-                        selectedId={`working:${normalizedSessionListWorkingPlacementMode}`}
-                        showCategoryTitles={false}
-                        matchTriggerWidth={true}
-                        connectToTrigger={true}
-                        rowKind="item"
-                        popoverBoundaryRef={popoverBoundaryRef}
-                        itemTrigger={{
-                            title: t(SESSION_SETTINGS.settings.workingPlacement.titleKey),
-                            subtitle: t('settingsSession.sessionList.workingPlacementModeSubtitle'),
-                            showSelectedSubtitle: false,
-                            itemProps: { testID: 'settings-session-workingPlacementMode-trigger' },
-                        }}
-                        items={sessionListWorkingPlacementModeItems}
-                        onSelect={handleSessionListWorkingPlacementModeSelect}
-                    />
-                </SettingAnchor>
-                <SettingAnchor setting={SESSION_SETTINGS.settings.workingIndicator}>
-                    <DropdownMenu
-                        open={openWorkingIndicatorMenu}
-                        onOpenChange={setOpenWorkingIndicatorMenu}
-                        variant="selectable"
-                        search={false}
-                        selectedId={workingIndicatorStyle}
-                        showCategoryTitles={false}
-                        matchTriggerWidth={true}
-                        connectToTrigger={true}
-                        rowKind="item"
-                        popoverBoundaryRef={popoverBoundaryRef}
-                        itemTrigger={{
-                            title: t(SESSION_SETTINGS.settings.workingIndicator.titleKey),
-                            subtitle: workingIndicatorStyle === 'pulse'
-                                ? t('settingsSession.sessionList.workingIndicatorPulseSelectedSubtitle')
-                                : t('settingsSession.sessionList.workingIndicatorSpinnerSelectedSubtitle'),
-                            showSelectedSubtitle: false,
-                            itemProps: { testID: 'settings-session-workingIndicator-trigger' },
-                        }}
-                        items={workingIndicatorItems}
-                        onSelect={handleWorkingIndicatorSelect}
                     />
                 </SettingAnchor>
             </ItemGroup>
@@ -968,6 +564,76 @@ export const WorkspaceRouteBody = React.memo(function SessionSettingsScreen() {
                         }}
                         items={titleUpdatesModeItems}
                         onSelect={handleSessionTitleUpdatesModeSelect}
+                    />
+                </SettingAnchor>
+                <SettingAnchor setting={SESSION_SETTINGS.settings.suggestCompaction}>
+                    <Item
+                        testID="settings-session-compaction-nudge"
+                        title={t(SESSION_SETTINGS.settings.suggestCompaction.titleKey)}
+                        subtitle={t('settingsSession.promptPersonalization.sessionCompactionNudgeDescription')}
+                        rightElement={<Switch
+                            testID="settings-session-compaction-nudge-switch"
+                            value={normalizedCodingPromptBehavior.sessionCompactionNudge}
+                            onValueChange={(next) => { void setSetting(SESSION_SETTINGS.settings.suggestCompaction, Boolean(next)); }}
+                        />}
+                        showChevron={false}
+                        onPress={() => { void setSetting(SESSION_SETTINGS.settings.suggestCompaction, !normalizedCodingPromptBehavior.sessionCompactionNudge); }}
+                    />
+                </SettingAnchor>
+                <SettingAnchor setting={SESSION_SETTINGS.settings.planStepsGuidance}>
+                    <Item
+                        testID="settings-session-plan-steps-guidance"
+                        title={t(SESSION_SETTINGS.settings.planStepsGuidance.titleKey)}
+                        subtitle={t('settingsSession.promptPersonalization.planStepsGuidanceDescription')}
+                        rightElement={<Switch
+                            testID="settings-session-plan-steps-guidance-switch"
+                            value={normalizedCodingPromptBehavior.planStepsGuidance}
+                            onValueChange={(next) => { void setSetting(SESSION_SETTINGS.settings.planStepsGuidance, Boolean(next)); }}
+                        />}
+                        showChevron={false}
+                        onPress={() => { void setSetting(SESSION_SETTINGS.settings.planStepsGuidance, !normalizedCodingPromptBehavior.planStepsGuidance); }}
+                    />
+                </SettingAnchor>
+                <SettingAnchor setting={SESSION_SETTINGS.settings.visualSuggestions}>
+                    <Item
+                        testID="settings-session-visual-suggestions"
+                        title={t(SESSION_SETTINGS.settings.visualSuggestions.titleKey)}
+                        subtitle={t('settingsSession.promptPersonalization.visualSuggestionsDescription')}
+                        rightElement={<Switch
+                            testID="settings-session-visual-suggestions-switch"
+                            value={normalizedCodingPromptBehavior.visualSuggestions}
+                            onValueChange={(next) => { void setSetting(SESSION_SETTINGS.settings.visualSuggestions, Boolean(next)); }}
+                        />}
+                        showChevron={false}
+                        onPress={() => { void setSetting(SESSION_SETTINGS.settings.visualSuggestions, !normalizedCodingPromptBehavior.visualSuggestions); }}
+                    />
+                </SettingAnchor>
+                <SettingAnchor setting={SESSION_SETTINGS.settings.sessionStatusGuidance}>
+                    <Item
+                        testID="settings-session-status-guidance"
+                        title={t(SESSION_SETTINGS.settings.sessionStatusGuidance.titleKey)}
+                        subtitle={t('settingsSession.promptPersonalization.sessionStatusGuidanceDescription')}
+                        rightElement={<Switch
+                            testID="settings-session-status-guidance-switch"
+                            value={normalizedCodingPromptBehavior.sessionStatusGuidance}
+                            onValueChange={(next) => { void setSetting(SESSION_SETTINGS.settings.sessionStatusGuidance, Boolean(next)); }}
+                        />}
+                        showChevron={false}
+                        onPress={() => { void setSetting(SESSION_SETTINGS.settings.sessionStatusGuidance, !normalizedCodingPromptBehavior.sessionStatusGuidance); }}
+                    />
+                </SettingAnchor>
+                <SettingAnchor setting={SESSION_SETTINGS.settings.decisionRequests}>
+                    <Item
+                        testID="settings-session-decision-requests"
+                        title={t(SESSION_SETTINGS.settings.decisionRequests.titleKey)}
+                        subtitle={t('settingsSession.promptPersonalization.decisionRequestsDescription')}
+                        rightElement={<Switch
+                            testID="settings-session-decision-requests-switch"
+                            value={normalizedCodingPromptBehavior.decisionRequests}
+                            onValueChange={(next) => { void setSetting(SESSION_SETTINGS.settings.decisionRequests, Boolean(next)); }}
+                        />}
+                        showChevron={false}
+                        onPress={() => { void setSetting(SESSION_SETTINGS.settings.decisionRequests, !normalizedCodingPromptBehavior.decisionRequests); }}
                     />
                 </SettingAnchor>
                 <SettingAnchor setting={SESSION_SETTINGS.settings.suggestReplyOptions}>

@@ -3,12 +3,9 @@ import { Platform } from 'react-native';
 
 import { parseThemeColor } from '@/theme/parseThemeColor';
 import { picturePrefersPageInk } from '@happier-dev/brand/atmosphere-haze';
-
-/**
- * Faint ink (secondary and tertiary alike) on backed glass is primary ink at this share; the web
- * stylesheet tokens use the same mix. Over a picture a quieter meta step falls below 2:1.
- */
-export const GLASS_BACKED_FAINT_INK_SHARE = 0.7;
+import { retainIfEqual } from '@/sync/domains/state/structuralSharing';
+import { GLASS_BACKED_FAINT_INK_SHARE } from './glassMaterial';
+export { GLASS_BACKED_FAINT_INK_SHARE } from './glassMaterial';
 
 export type GlassBackedInk = Readonly<{
   themeSecondary: string;
@@ -127,4 +124,15 @@ export function glassThemeInkWebStyle(text: Readonly<{ primary: string; secondar
  */
 export function useGlassOwnFillOnPicture(paintsFill: boolean): boolean {
   return React.useContext(GlassBackedInkContext)?.picture !== undefined && paintsFill;
+}
+
+/**
+ * The ink a surface publishes to its text and icons. A surface rebuilds its ink whenever any theme or
+ * environment input it lists moves, though most moves leave the ink's members equal; every Text and
+ * Icon below re-renders on a new identity, so an equal ink keeps the one already published.
+ */
+export function useRetainedGlassBackedInk(ink: GlassBackedInk | null): GlassBackedInk | null {
+  const published = React.useRef<GlassBackedInk | null>(null);
+  published.current = ink === null ? null : retainIfEqual(published.current ?? undefined, ink);
+  return published.current;
 }

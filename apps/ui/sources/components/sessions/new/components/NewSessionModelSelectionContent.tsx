@@ -1,7 +1,11 @@
+import type { FavoriteModelRef } from '@happier-dev/protocol/providers/modelFavoritesV1';
+import type { TeamCredentialResourceStatusByKey } from '@/sync/domains/teams/teamCredentialResourceStatus';
 import * as React from 'react';
 import { useRouter } from 'expo-router';
 import { View, type View as RNView } from 'react-native';
-import type { ProviderErrorV1, SessionModelSelectionV1 } from '@happier-dev/protocol';
+import type { ProviderErrorV1} from '@happier-dev/protocol/providers/errors';
+import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
+import type { ProviderPendingApproval } from '@/providers/actions/useProviderActionClient';
 import type {
     DaemonProviderCurrentSelectionRecoveryV1,
     DaemonProviderModelProjectionRefreshFailureV1,
@@ -21,26 +25,25 @@ import {
 import {
     SessionModelPicker,
     type SessionModelPickerExperimentalConfirmationController,
-    type SessionModelPickerFavoriteEntry,
 } from '@/components/sessions/modelPicker/SessionModelPicker';
 import {
     sessionModelSelectionKey,
-    type SessionModelPickerValue,
+    sessionModelPickerValueFromRef,
+    isTeamCredentialProviderModelPickerValue,
+    type SessionModelPickerOptionValue,
 } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
 import { Item } from '@/components/ui/lists/Item';
-import { resolvePopoverSelectionListHeightBehavior } from '@/components/ui/selectionList';
+import { resolvePopoverSelectionListHeightBehavior } from '@/components/ui/selectionList/resolvePopoverSelectionListHeightBehavior';
 import { buildFavoriteBackendIdentity } from '@/sync/domains/models/favoriteModelBackendIdentity';
 import {
     resolveCanonicalModelOptionId,
     resolveCanonicalNativeModelSelectionRef,
 } from '@/sync/domains/models/modelOptions';
 import {
-    favoriteModelSelectionMatchesBackend,
-    getFavoriteModelRef,
-    isFavoriteModelRefSelectable,
     toggleFavoriteModelSelection,
     type FavoriteModelSelectionV1,
 } from '@/sync/domains/models/favoriteModelSelections';
+import { favoriteModelPickerKey, projectFavoriteModelEntries } from '@/components/sessions/modelPicker/favoriteModelEntries';
 import type { ModelMode } from '@/sync/domains/permissions/permissionTypes';
 import { t } from '@/text';
 import { teamCredentialDetailPath } from '@/components/settings/teams/teamsRoutes';
@@ -56,38 +59,49 @@ const EMPTY_HIDDEN_NATIVE_MODEL_KEYS: ReadonlySet<string> = new Set();
 
 export type NewSessionModelSelectionContentProps = Readonly<{
     presentation?: 'expanded' | 'compact';
-    modelDiscoveryFailed?: boolean;
+    onOpenChange?: (open: boolean) => void;
+    modelOptionsProbe?: React.ComponentProps<typeof SessionModelPicker>['probe'];
     modelOptions: readonly NewSessionModelOption[];
     selectedModelId: ModelMode | undefined;
-    selectedModelSelection?: SessionModelSelectionV1 | null;
+    selectedModelSelection?: SessionModelSelection | null;
     selectedIndicatorColor: string;
     selectedBackendEntry?: ResolvedBackendCatalogEntry | null;
     popoverBoundaryRef?: React.RefObject<any> | null;
     favoriteModelSelections?: readonly FavoriteModelSelectionV1[];
     providerGroups?: readonly SessionModelProjectionGroup[];
     declarationContext?: React.ComponentProps<typeof SessionModelPicker>['declarationContext'];
+    sourceBrowse?: React.ComponentProps<typeof SessionModelPicker>['sourceBrowse'];
+    connectedServices?: React.ComponentProps<typeof SessionModelPicker>['connectedServices'];
+    selectedProviderGroups?: readonly SessionModelProjectionGroup[];
     teamCredentialResources?: readonly TeamCredentialResourceCatalogEntryV1[];
+    teamCredentialDisplayNames?: Readonly<Record<string, string | null>>;
     teamNameById?: Readonly<Record<string, string>>;
     homeNameByTeamId?: Readonly<Record<string, string>>;
-    currentTeamCredentialResourceKeys?: ReadonlySet<string>;
+    teamCredentialResourceStatusByKey?: TeamCredentialResourceStatusByKey;
+    teamCredentialCatalogCondition?: React.ComponentProps<typeof SessionModelPicker>['teamCredentialCatalogCondition'];
     teamCredentialServerId?: string | null;
     selectedTeamCredentialModel?: TeamCredentialProviderModelSelectionV1 | null;
     providerProjectionAuthoritative: boolean;
+    providerProjectionResolving?: boolean;
     providerProjectionError?: ProviderErrorV1 | null;
     providerProjectionFailures?: readonly DaemonProviderModelProjectionRefreshFailureV1[];
     retryProviderProjection?: (() => Promise<void> | void) | null;
+    providerProjectionApproval?: ProviderPendingApproval | null;
     currentSelectionRecovery?: DaemonProviderCurrentSelectionRecoveryV1 | null;
     hiddenNativeModelKeys?: ReadonlySet<string>;
     experimentalConfirmation?: SessionModelPickerExperimentalConfirmationController;
     onSelectModel: (modelId: ModelMode) => void;
-    onSelectSelection?: (selection: SessionModelPickerValue) => void;
+    onSelectSelection?: React.ComponentProps<typeof SessionModelPicker>['onSelect'];
     onSelectTeamCredentialModel?: (selection: TeamCredentialProviderModelSelectionV1) => void;
     onFavoriteModelSelectionsChange?: (favorites: FavoriteModelSelectionV1[]) => void;
 }>;
 
-function selectedModelRef(props: NewSessionModelSelectionContentProps): SessionModelPickerValue {
+function selectedModelRef(props: NewSessionModelSelectionContentProps): SessionModelPickerOptionValue {
     if (props.selectedModelSelection) {
-        return resolveCanonicalNativeModelSelectionRef(props.modelOptions, props.selectedModelSelection.ref);
+        const ref = sessionModelPickerValueFromRef(props.selectedModelSelection.ref);
+        return isTeamCredentialProviderModelPickerValue(ref)
+            ? ref
+            : resolveCanonicalNativeModelSelectionRef(props.modelOptions, ref);
     }
     const modelId = String(props.selectedModelId ?? '').trim();
     if (!modelId || modelId === 'default') return null;
@@ -102,9 +116,18 @@ function selectedModelRef(props: NewSessionModelSelectionContentProps): SessionM
 export function NewSessionModelSelectionContent(props: NewSessionModelSelectionContentProps) {
     const router = useRouter();
     const [popoverOpen, setPopoverOpen] = React.useState(false);
+    const { onOpenChange } = props;
+    const pickerOpen = props.presentation !== 'compact' || popoverOpen;
+    React.useEffect(() => {
+        if (!pickerOpen) return;
+        onOpenChange?.(true);
+        return () => onOpenChange?.(false);
+    }, [onOpenChange, pickerOpen]);
     const anchorRef = React.useRef<RNView>(null);
     const providerGroups = props.providerGroups ?? [];
     const selected = selectedModelRef(props);
+    const selectedTeamCredentialModel = props.selectedTeamCredentialModel
+        ?? (isTeamCredentialProviderModelPickerValue(selected) ? selected : null);
     const agentTargetKey = props.selectedBackendEntry?.backendTargetKey
         ?? props.selectedModelSelection?.ref.agentTargetKey
         ?? providerGroups[0]?.rows[0]?.ref.agentTargetKey
@@ -114,31 +137,13 @@ export function NewSessionModelSelectionContent(props: NewSessionModelSelectionC
         && props.onFavoriteModelSelectionsChange,
     );
 
-    const favoriteEntries = React.useMemo<readonly SessionModelPickerFavoriteEntry[]>(() => {
-        if (!props.selectedBackendEntry) return [];
-        const backend = buildFavoriteBackendIdentity(props.selectedBackendEntry);
-        const seen = new Set<string>();
-        return (props.favoriteModelSelections ?? []).flatMap((favorite) => {
-            if (!favoriteModelSelectionMatchesBackend(favorite, backend)) return [];
-            const ref = getFavoriteModelRef(favorite);
-            const key = sessionModelSelectionKey(ref);
-            if (!isFavoriteModelRefSelectable(ref) || seen.has(key)) return [];
-            seen.add(key);
-            const providerSnapshot = favorite.providerDisplaySnapshot;
-            return [{
-                ref,
-                label: favorite.modelLabel || ref.modelId,
-                description: favorite.backendLabel || t('agentInput.model.configureInCli'),
-                accessibilityLabel: [
-                    providerSnapshot?.providerName,
-                    providerSnapshot?.connectionName,
-                    favorite.modelLabel || ref.modelId,
-                ].filter(Boolean).join(', ') || favorite.modelLabel || ref.modelId,
-            }];
-        });
-    }, [props.favoriteModelSelections, props.selectedBackendEntry]);
+    const favoriteEntries = React.useMemo(() => (
+        props.selectedBackendEntry
+            ? projectFavoriteModelEntries(props.favoriteModelSelections ?? [], buildFavoriteBackendIdentity(props.selectedBackendEntry))
+            : []
+    ), [props.favoriteModelSelections, props.selectedBackendEntry]);
     const favoriteKeys = React.useMemo(
-        () => new Set(favoriteEntries.map((entry) => sessionModelSelectionKey(entry.ref))),
+        () => new Set(favoriteEntries.map((entry) => entry.key)),
         [favoriteEntries],
     );
     const modelFieldLabel = t('newSession.selectModelTitle');
@@ -147,25 +152,25 @@ export function NewSessionModelSelectionContent(props: NewSessionModelSelectionC
             return props.modelOptions.find((option) => option.value === 'default')?.label
                 ?? t('newSession.selectModelDescription');
         }
-        return favoriteEntries.find((entry) => sessionModelSelectionKey(entry.ref) === sessionModelSelectionKey(selected))?.label
+        return favoriteEntries.find((entry) => entry.key === favoriteModelPickerKey(selected))?.label
             || selected.modelId;
     }, [favoriteEntries, props.modelOptions, selected]);
     const selectedPresentation = React.useMemo(() => (
-        props.selectedTeamCredentialModel
+        selectedTeamCredentialModel
             ? (() => {
                 const resource = props.teamCredentialResources?.find((entry) => (
-                    entry.id === props.selectedTeamCredentialModel?.resourceId
-                    && entry.teamId === props.selectedTeamCredentialModel.teamId
+                    entry.id === selectedTeamCredentialModel?.resourceId
+                    && entry.teamId === selectedTeamCredentialModel.teamId
                 ));
                 const model = resource?.providerModels.find((entry) => (
-                    entry.selection.modelId === props.selectedTeamCredentialModel?.modelId
+                    entry.selection.modelId === selectedTeamCredentialModel?.modelId
                 ));
                 const teamName = resource ? props.teamNameById?.[resource.teamId] : null;
-                const modelName = model?.descriptor.name || props.selectedTeamCredentialModel.modelId;
+                const modelName = model?.descriptor.name || selectedTeamCredentialModel.modelId;
                 return {
                     subtitle: modelName,
-                    detail: [teamName, resource?.displayName].filter(Boolean).join(' · ') || undefined,
-                    accessibilityLabel: [modelFieldLabel, modelName, teamName, resource?.displayName]
+                    detail: [teamName, resource ? props.teamCredentialDisplayNames?.[resource.id] : null].filter(Boolean).join(' · ') || undefined,
+                    accessibilityLabel: [modelFieldLabel, modelName, teamName, resource ? props.teamCredentialDisplayNames?.[resource.id] : null]
                         .filter(Boolean).join(', '),
                 };
             })()
@@ -173,10 +178,10 @@ export function NewSessionModelSelectionContent(props: NewSessionModelSelectionC
             agentTargetKey: agentTargetKey ?? '',
             declarationContext: props.declarationContext ?? { kind: 'account' },
             nativeModels: agentTargetKey ? props.modelOptions : [],
-            providerGroups,
+            providerGroups: props.selectedProviderGroups ?? providerGroups,
             hiddenNativeModelKeys: props.hiddenNativeModelKeys ?? EMPTY_HIDDEN_NATIVE_MODEL_KEYS,
             providerProjectionAuthoritative: props.providerProjectionAuthoritative,
-            selected,
+            selected: isTeamCredentialProviderModelPickerValue(selected) ? null : selected,
             currentSelectionRecovery: props.currentSelectionRecovery,
             fallbackLabel: selectedFallbackLabel,
             fieldLabel: modelFieldLabel,
@@ -188,39 +193,41 @@ export function NewSessionModelSelectionContent(props: NewSessionModelSelectionC
         props.hiddenNativeModelKeys,
         props.modelOptions,
         props.providerProjectionAuthoritative,
+        props.selectedProviderGroups,
         providerGroups,
         selected,
         selectedFallbackLabel,
         modelFieldLabel,
-        props.selectedTeamCredentialModel,
+        selectedTeamCredentialModel,
         props.teamCredentialResources,
+        props.teamCredentialDisplayNames,
         props.teamNameById,
     ]);
 
-    const commitSelection = React.useCallback((ref: SessionModelPickerValue) => {
+    const commitSelection = React.useCallback<React.ComponentProps<typeof SessionModelPicker>['onSelect']>((ref, connectedAccountBinding) => {
         const canonicalRef = resolveCanonicalNativeModelSelectionRef(props.modelOptions, ref);
         if (props.onSelectSelection) {
-            props.onSelectSelection(canonicalRef);
+            if (connectedAccountBinding) props.onSelectSelection(canonicalRef, connectedAccountBinding);
+            else props.onSelectSelection(canonicalRef);
             return;
         }
         props.onSelectModel((canonicalRef?.modelId ?? 'default') as ModelMode);
     }, [props.modelOptions, props.onSelectModel, props.onSelectSelection]);
-    const toggleFavorite = React.useCallback((ref: NonNullable<SessionModelPickerValue>) => {
+    const toggleFavorite = React.useCallback((ref: FavoriteModelRef, _reasoningEffort?: string, savedModelLabel?: string) => {
         if (!props.selectedBackendEntry || !props.onFavoriteModelSelectionsChange) return;
-        const providerGroup = ref.providerConnectionId
-            ? providerGroups.find((group) => group.connectionId === ref.providerConnectionId)
-            : null;
+        const key = favoriteModelPickerKey(sessionModelPickerValueFromRef(ref));
+        const providerGroup = providerGroups.find(group => group.rows.some(row => sessionModelSelectionKey(row.ref) === key));
         const providerRow = providerGroup?.rows.find((row) => (
-            sessionModelSelectionKey(row.ref) === sessionModelSelectionKey(ref)
+            sessionModelSelectionKey(row.ref) === key
         ));
         const storedFavorite = favoriteEntries.find((entry) => (
-            sessionModelSelectionKey(entry.ref) === sessionModelSelectionKey(ref)
+            entry.key === key
         ));
         props.onFavoriteModelSelectionsChange(toggleFavoriteModelSelection({
             favorites: props.favoriteModelSelections ?? [],
             backend: buildFavoriteBackendIdentity(props.selectedBackendEntry),
             modelRef: ref,
-            modelLabel: providerRow?.descriptor.name
+            modelLabel: savedModelLabel || providerRow?.descriptor.name
                 || props.modelOptions.find((option) => option.value === ref.modelId)?.label
                 || storedFavorite?.label
                 || ref.modelId,
@@ -249,24 +256,30 @@ export function NewSessionModelSelectionContent(props: NewSessionModelSelectionC
     }>) => (
         // The wizard section header owns refresh and activity; the shared picker owns failure copy.
         <SessionModelPicker
-            probe={props.modelDiscoveryFailed ? { phase: 'idle', failed: true } : undefined}
+            probe={props.modelOptionsProbe}
             agentTargetKey={agentTargetKey ?? ''}
             declarationContext={props.declarationContext}
+            sourceBrowse={props.sourceBrowse}
+            connectedServices={props.connectedServices}
+            includeProviderConnectedAccounts={props.onSelectSelection !== undefined}
             nativeModels={agentTargetKey ? props.modelOptions : []}
             providerGroups={providerGroups}
             teamCredentialResources={props.teamCredentialResources}
+            teamCredentialDisplayNames={props.teamCredentialDisplayNames}
             teamNameById={props.teamNameById}
             homeNameByTeamId={props.homeNameByTeamId}
-            currentTeamCredentialResourceKeys={props.currentTeamCredentialResourceKeys}
-            selectedTeamCredentialModel={props.selectedTeamCredentialModel}
+            teamCredentialResourceStatusByKey={props.teamCredentialResourceStatusByKey}
+            teamCredentialCatalogCondition={props.teamCredentialCatalogCondition}
+            selectedTeamCredentialModel={selectedTeamCredentialModel}
             providerProjectionAuthoritative={props.providerProjectionAuthoritative}
+            providerProjectionResolving={props.providerProjectionResolving}
             projectionError={props.providerProjectionError}
             projectionFailures={props.providerProjectionFailures}
             retryProjection={props.retryProviderProjection}
+            projectionApproval={props.providerProjectionApproval}
             currentSelectionRecovery={props.currentSelectionRecovery}
             hiddenNativeModelKeys={props.hiddenNativeModelKeys}
             selected={selected}
-            effectiveLabel=""
             favoriteEntries={favoriteEntries}
             favoriteKeys={favoriteKeys}
             onToggleFavorite={favoritesEnabled ? toggleFavorite : undefined}
@@ -279,8 +292,8 @@ export function NewSessionModelSelectionContent(props: NewSessionModelSelectionC
                 : undefined}
             autoFocusInputOnWeb={options.maxHeight !== undefined}
             onRequestClose={options.onRequestClose}
-            onSelect={(ref) => {
-                commitSelection(ref);
+            onSelect={(ref, connectedAccountBinding) => {
+                commitSelection(ref, connectedAccountBinding);
                 if (options.closeAfterSelect && options.onRequestClose) {
                     deferAgentInputPopoverClose(options.onRequestClose);
                 }

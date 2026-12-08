@@ -6,6 +6,7 @@ import { SocketAckError } from '@/session/transport/shared/socketAck';
 import {
     blockPendingQueueV2Delivery,
     blockPendingExecutionRunDelivery,
+    discardPendingQueueV2Messages,
     enqueuePendingQueueV2MessageViaHttp,
     PendingQueueAcceptedSettlementError,
     isAcceptedPendingQueueV2DeliveryAckResponseLoss,
@@ -17,7 +18,7 @@ import {
     materializeNextPendingQueueV2MessageViaReleasedServerSocket,
     markPendingQueueV2DeliveryHandled,
     readAcceptedPendingQueueV2DeliveryRetryDirective,
-    readPendingQueueV2DeliveryFailureByLocalIdFromServer,
+    readPendingQueueV2DeliveryStatusByLocalIdFromServer,
     readPendingQueueV2MessageContentByLocalIdFromServer,
     readPendingQueueV2ActivationEligibilityFromServer,
     resolveAcceptedPendingQueueV2Delivery,
@@ -85,6 +86,25 @@ describe('pendingQueueV2Transport', () => {
         vi.spyOn(axios, 'patch').mockImplementation(mockPatch);
     });
     afterEach(() => vi.restoreAllMocks());
+
+    it('settles a refused resume using exact scoped authorization and cancellation', async () => {
+        const signal = new AbortController().signal;
+        const authorize = vi.fn(() => ({ 'x-execution-proof': 'signed-refusal' }));
+        mockPost.mockResolvedValueOnce({ data: { ok: true } });
+        await expect(discardPendingQueueV2Messages({ token: 'must-not-cross', sessionId: 'session',
+            localIds: ['input/one'], reason: 'resume_failed', signal, resolveAuthorizationHeaders: authorize })).resolves.toBe(1);
+        const path = '/v2/sessions/session/pending/input%2Fone/discard';
+        expect(authorize).toHaveBeenCalledWith({ method: 'POST', path, body: { reason: 'resume_failed' } });
+        expect(mockPost).toHaveBeenCalledWith(expect.stringContaining(path), { reason: 'resume_failed' },
+            expect.objectContaining({ signal, headers: expect.objectContaining({ 'x-execution-proof': 'signed-refusal' }) }));
+        expect(mockPost.mock.calls[0]?.[2]?.headers).not.toHaveProperty('Authorization');
+    });
+
+    it('does not borrow the daemon bearer when refusal settlement authorization is unavailable', async () => {
+        await expect(discardPendingQueueV2Messages({ token: 'must-not-cross', sessionId: 'session',
+            localIds: ['input'], reason: 'resume_failed', resolveAuthorizationHeaders: () => null })).rejects.toThrow();
+        expect(mockPost).not.toHaveBeenCalled();
+    });
 
     it('marks delivery handled with the exact signed request and cancellation, without borrowing the daemon bearer', async () => {
         const signal = new AbortController().signal;
@@ -1248,6 +1268,7 @@ describe('pendingQueueV2Transport', () => {
         };
         const decision = {
             kind: 'admit' as const,
+            usageTimingV1: { v: 1, minMs: null, maxMs: null } as const,
             finalContent: {
                 t: 'plain' as const,
                 v: { role: 'user', content: { type: 'text', text: 'settled' } },
@@ -1278,10 +1299,11 @@ describe('pendingQueueV2Transport', () => {
             })),
         };
         const acceptedDelivery = { t: 'encrypted', c: 'sealed-exact-acceptance' } as const;
-        const request = { socket: socket as never, sessionId: 'session-1', localId: 'accepted-local', acceptedDelivery };
+        const usageTimingV1 = { v: 1, minMs: 123, maxMs: 123 } as const;
+        const request = { socket: socket as never, sessionId: 'session-1', localId: 'accepted-local', acceptedDelivery, usageTimingV1 };
         await resolveAcceptedPendingQueueV2Delivery(request);
         expect(socket.emitWithAck).toHaveBeenCalledWith('pending-delivery-accepted-v1', {
-            v: 1, sessionId: 'session-1', localId: 'accepted-local', acceptedDelivery,
+            v: 1, sessionId: 'session-1', localId: 'accepted-local', acceptedDelivery, usageTimingV1,
         });
     });
 
@@ -1488,12 +1510,12 @@ describe('pendingQueueV2Transport', () => {
             },
         });
 
-        await expect(readPendingQueueV2DeliveryFailureByLocalIdFromServer({
+        await expect(readPendingQueueV2DeliveryStatusByLocalIdFromServer({
             token: 'token',
             sessionId: 'session/with spaces',
             localId: 'blocked-local',
         })).resolves.toEqual({
-            localId: 'blocked-local',
+            status: 'blocked',
             reason: 'runtime_disposed_before_delivery',
         });
 
@@ -1521,12 +1543,12 @@ describe('pendingQueueV2Transport', () => {
             },
         });
 
-        await expect(readPendingQueueV2DeliveryFailureByLocalIdFromServer({
+        await expect(readPendingQueueV2DeliveryStatusByLocalIdFromServer({
             token: 'token',
             sessionId: 'session/with spaces',
             localId: 'blocked-local',
         })).resolves.toEqual({
-            localId: 'blocked-local',
+            status: 'blocked',
             reason: 'payload_too_large',
         });
     });
@@ -1566,5 +1588,21 @@ describe('pendingQueueV2Transport', () => {
         await expect(readPendingQueueV2ActivationEligibilityFromServer({
             token: 'token', sessionId: 'session-1', requestId: 'resolved',
         })).resolves.toBe('missing');
+    });
+
+    it('reports a user row already in a consumer custody as claimed, never as ineligible for activation', async () => {
+        // The hosting runtime claimed the row between the activation owner's Session read and this read.
+        for (const deliveryStatus of [{ status: 'delivering', detail: 'awaiting_acceptance' }, { status: 'external_handoff' }]) {
+            mockGet.mockResolvedValueOnce({ data: { pending: [{ localId: 'claimed', messageRole: 'user',
+                requestedAction: { v: 1, kind: 'send_now' }, deliveryStatus }] } });
+            await expect(readPendingQueueV2ActivationEligibilityFromServer({
+                token: 'token', sessionId: 'session-1', requestId: 'claimed',
+            })).resolves.toBe('claimed');
+        }
+        mockGet.mockResolvedValueOnce({ data: { pending: [{ localId: 'blocked', messageRole: 'user',
+            requestedAction: { v: 1, kind: 'send_now' }, deliveryStatus: { status: 'blocked', reason: 'payload_too_large' } }] } });
+        await expect(readPendingQueueV2ActivationEligibilityFromServer({
+            token: 'token', sessionId: 'session-1', requestId: 'blocked',
+        })).resolves.toBe('ineligible');
     });
 });

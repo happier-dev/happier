@@ -1,23 +1,18 @@
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../../zodRuntimePolicy.js';
 
 import {
   TEAM_CREDENTIAL_EXTERNAL_PROVIDER_API_BASE_PATH_V1,
   TEAM_CREDENTIAL_EXTERNAL_PROVIDER_PROTOCOLS_V1,
-} from '../../../teams/credentials/externalProviderApiV1.js';
-import { TeamCredentialRequestProtocolKindV1Schema } from '../../../teams/credentials/resourceV1.js';
+  TeamCredentialExternalApiUnavailableReasonV1Schema,
+  TeamCredentialRequestProtocolKindV1Schema,
+  type TeamCredentialExternalApiUnavailableReasonV1,
+} from '../../../teams/credentials/externalApiCapabilityKindsV1.js';
 import { readServerEnabledBit } from '../../serverEnabledBit.js';
 import type { FeatureId } from '../../catalog.js';
 import type { FeaturesResponse } from '../../../features.js';
 
-export const TeamCredentialExternalApiUnavailableReasonV1Schema = lazyZodSchema(() => z.enum([
-  'feature_disabled',
-  'home_not_public_https',
-  'deployment_readiness_unavailable',
-]));
-export type TeamCredentialExternalApiUnavailableReasonV1 = z.infer<
-  typeof TeamCredentialExternalApiUnavailableReasonV1Schema
->;
+export { TeamCredentialExternalApiUnavailableReasonV1Schema, type TeamCredentialExternalApiUnavailableReasonV1 };
 
 const ExternalProviderApiBaseUrlV1Schema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.superRefine((value, context) => {
   let parsed: URL;
@@ -36,7 +31,7 @@ const ExternalProviderApiBaseUrlV1Schema = lazyZodSchema(() => z.string().check(
 })));
 
 export const TeamCredentialExternalApiAvailabilityV1Schema = lazyZodSchema(() => z.discriminatedUnion('available', [
-  z.strictObject({
+  z.object({
     available: z.literal(true),
     baseUrl: ExternalProviderApiBaseUrlV1Schema,
     protocols: z.array(TeamCredentialRequestProtocolKindV1Schema).check(z.length(TEAM_CREDENTIAL_EXTERNAL_PROVIDER_PROTOCOLS_V1.length), z.superRefine((protocols, context) => {
@@ -45,7 +40,7 @@ export const TeamCredentialExternalApiAvailabilityV1Schema = lazyZodSchema(() =>
         }
       })),
   }),
-  z.strictObject({
+  z.object({
     available: z.literal(false),
     reason: TeamCredentialExternalApiUnavailableReasonV1Schema,
   }),
@@ -54,8 +49,10 @@ export type TeamCredentialExternalApiAvailabilityV1 = z.infer<
   typeof TeamCredentialExternalApiAvailabilityV1Schema
 >;
 
-export const TeamCredentialCapabilitiesSchema = lazyZodSchema(() => z.strictObject({
-  credentialResources: z.strictObject({
+export const TeamCredentialCapabilitiesSchema = lazyZodSchema(() => z.object({
+  summariesReadBatchVersion: z.catch(z.optional(z.literal(1)), undefined),
+  groupsListBatchVersion: z.catch(z.optional(z.literal(1)), undefined),
+  credentialResources: z.object({
     externalApi: TeamCredentialExternalApiAvailabilityV1Schema,
   }),
 }));

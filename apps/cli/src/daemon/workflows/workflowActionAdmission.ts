@@ -1,0 +1,208 @@
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
+import type { WorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { WorkflowRunSummaryV1Schema, WorkflowRunInvocationIndexV1Schema,
+  type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import type { WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
+import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
+import { resolveWorkflowRunDataKeyV1, type WorkflowRunReadEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
+import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1,
+  parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { createWorkflowRunStorageClient } from './workflowRunStorageClient';
+import type { StoredCredentials } from '@/persistence';
+import { createAutomationAccountEncryptionMaterialSnapshotV1,
+  resolveValidatedAutomationAccountEncryptionV1 } from '@/plugins/runtime/automations/automationAccountCurrentness';
+import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { readRequesterAccountActionContext } from '../sessionEncryption/requesterAccountActionContext';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import type { resolveWorkflowInvocationStructureV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
+
+const workflowStepAdmissionWitness = Symbol('workflowStepAdmissionWitness');
+
+/** Host-private witness shared only in-process for one exact admitted Run/step; never serialized or reused across requests. */
+export type WorkflowStepAdmissionWitness =
+  | Readonly<{ kind: 'absent_approved_operation'; runId: string }>
+  | Readonly<{ kind: 'unpersisted_prepare'; runId: string }>
+  | Readonly<{
+    kind: 'step_witness';
+    runId: string;
+    actionRequestId: string;
+    nativeAccountId?: string;
+    externalAuthorization: ActionExecutorContext['externalActionExecutionAuthorization'];
+    actionCaller: ActionExecutorContext['actionCaller'];
+    admission: WorkflowActionAdmission;
+    actionInvocation: WorkflowInvocationBindingRowV1;
+    structure?: NonNullable<Awaited<ReturnType<typeof resolveWorkflowInvocationStructureV1>>> | null;
+    ancestorRowsById?: ReadonlyMap<string, WorkflowInvocationBindingRowV1 | undefined>;
+  }>;
+
+export function withWorkflowStepAdmissionWitness<T extends ActionExecutorContext>(
+  context: T,
+  witness: WorkflowStepAdmissionWitness,
+): T {
+  return { ...context, [workflowStepAdmissionWitness]: witness };
+}
+
+export function readWorkflowStepAdmissionWitness(
+  context: ActionExecutorContext | undefined,
+): WorkflowStepAdmissionWitness | undefined {
+  if (!context || typeof context !== 'object') return undefined;
+  return (context as ActionExecutorContext & { [workflowStepAdmissionWitness]?: WorkflowStepAdmissionWitness })[workflowStepAdmissionWitness];
+}
+
+/** A qualified leaf and action.invoke retain the same contributed effect. */
+export function readWorkflowActionInvocationEffect(execution: Pick<NonNullable<WorkflowInvocationBindingRowV1['progress']['execution']>, 'kind'> &
+  Readonly<{ actionId?: string; input?: unknown }> | undefined):
+  Readonly<{ actionId: string; input: unknown }> | null {
+  if (execution?.kind !== 'action' || !execution.actionId) return null;
+  if (execution.actionId !== 'action.invoke') return { actionId: execution.actionId, input: execution.input };
+  const contributed = ActionInvokeInputSchema.safeParse(execution.input);
+  return contributed.success ? { actionId: formatQualifiedPluginActionId(contributed.data.action), input: contributed.data.input } : null;
+}
+
+function record(value: unknown): Readonly<Record<string, unknown>> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Readonly<Record<string, unknown>> : {};
+}
+
+export type WorkflowActionAdmissionReaderParams = Readonly<{
+  /** Credentialed native Account scope, never supplied by approval content. */
+  nativeAccountId?: string;
+  storage: Pick<ReturnType<typeof createWorkflowRunStorageClient>, 'execute'>;
+  resolveEncryption: (context: ActionExecutorContext) => Promise<WorkflowRunReadEncryptionV1 | null>;
+}>;
+
+export type WorkflowActionAdmission = Readonly<{
+  run: WorkflowRunSummaryV1;
+  accepted: WorkflowAcceptedSnapshotV1;
+  logicalInvocationId: string;
+  attempt: string;
+  openInvocation(value: unknown): WorkflowInvocationBindingRowV1 | undefined;
+  readInvocation(id: string): Promise<WorkflowInvocationBindingRowV1 | undefined>;
+  readActionInvocation(phase: 'prepare' | 'dispatch' | 'approval_replay'): Promise<WorkflowInvocationBindingRowV1 | undefined>;
+}>;
+
+/** Credentialed ingress and approval replay share the Account mode/material owner. */
+export function createCredentialedWorkflowActionAdmissionReader(params: Readonly<{
+  credentials: StoredCredentials;
+  serverHttpBaseUrl: string;
+}>): ReturnType<typeof createWorkflowActionAdmissionReader> {
+  return createWorkflowActionAdmissionReader({
+    nativeAccountId: readAccountIdFromToken(params.credentials.token) ?? undefined,
+    storage: createWorkflowRunStorageClient({ token: params.credentials.token, serverHttpBaseUrl: params.serverHttpBaseUrl }),
+    resolveEncryption: createCredentialedWorkflowRunEncryptionResolver(params),
+  });
+}
+
+/** Crypto for the existing Run-bound reader, never an API root's content fallback. */
+export function createCredentialedWorkflowRunEncryptionResolver(params: Readonly<{
+  credentials: StoredCredentials;
+  serverHttpBaseUrl: string;
+}>): WorkflowActionAdmissionReaderParams['resolveEncryption'] {
+  return async context => {
+    const requester = readRequesterAccountActionContext(context.externalActionExecutionAuthorization);
+    const signal = context.signal ?? new AbortController().signal;
+    const resolved = await resolveValidatedAutomationAccountEncryptionV1({ signal,
+      resolveAccountEncryptionCurrentness: async currentnessSignal => requester?.accountEncryptionCurrentness
+        ?? readAccountEncryptionCurrentnessForRead({ token: params.credentials.token, credentials: params.credentials,
+          serverBaseUrl: params.serverHttpBaseUrl, signal: currentnessSignal }),
+      resolveAccountEncryptionMaterial: async () => createAutomationAccountEncryptionMaterialSnapshotV1(params.credentials),
+    });
+    return resolved.kind === 'available' ? resolved : null;
+  };
+}
+
+/** One exact accepted Run and its sealed invocation rows, shared by policy and reviewed consent. */
+export function createWorkflowActionAdmissionReader(params: WorkflowActionAdmissionReaderParams):
+  (request: Readonly<{ runId: string; context: ActionExecutorContext; phase?: 'approval_replay' }>) => Promise<WorkflowActionAdmission | null> {
+  return async ({ runId, context, phase }) => {
+    const requestId = context.actionRequestId;
+    const externalOrigin = context.externalActionExecutionAuthorization?.binding.workflowActionOrigin;
+    const externalRun = externalOrigin?.runId === runId && externalOrigin.requestId === requestId;
+    const localCaller = context.actionCaller;
+    const localRun = localCaller?.kind === 'workflowRun' && localCaller.runId === runId
+      && context.executionRunWorkflowRunId === runId;
+    // Signed replay retains its Run-start root. Native replay uses the
+    // credentialed Account and sealed authorization below, never Artifact policy.
+    if (phase === 'approval_replay' && !externalRun
+      && (!localRun || !context.externalActionExecutionAuthorization && !params.nativeAccountId)) return null;
+    if (!requestId || !(externalRun
+      || localRun)) return null;
+    if (!requestId.startsWith(`${runId}/`)) return null;
+    const identity = requestId.slice(runId.length + 1);
+    const separator = identity.lastIndexOf('/');
+    const logicalInvocationId = identity.slice(0, separator);
+    const attempt = identity.slice(separator + 1);
+    if (separator <= 0 || !/^(0|[1-9][0-9]*)$/.test(attempt)) return null;
+    context.signal?.throwIfAborted();
+    const options = context.signal ? { signal: context.signal } : {};
+    const [rawStored, material] = await Promise.all([
+      params.storage.execute({ operation: 'get', runId }, options),
+      params.resolveEncryption(context),
+    ]);
+    const stored = record(rawStored);
+    const run = WorkflowRunSummaryV1Schema.safeParse(stored.run);
+    const census = WorkflowRunRecipientCensusResponseV1Schema.safeParse(stored.keyCensus);
+    if (!run.success || run.data.id !== runId
+      || !(run.data.state === 'claimed' || run.data.state === 'running' || phase === 'approval_replay' && run.data.state === 'paused')
+      || run.data.workflowCustodyState !== 'pending' || !census.success || census.data.runId !== runId
+      || census.data.ownerAccountId !== run.data.ownerAccountId || typeof stored.acceptedEnvelope !== 'string') return null;
+    if (!material) return null;
+    const key = resolveWorkflowRunDataKeyV1({ encryption: material, census: census.data });
+    if (key.kind !== 'available') return null;
+    const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ ...key.encryption.runCrypto,
+      binding: { v: 1, purpose: 'accepted_snapshot', accountId: census.data.ownerAccountId, runId },
+      envelope: parseWorkflowStoredContentEnvelopeV1(stored.acceptedEnvelope) });
+    if (opened.kind !== 'available') return null;
+    if (phase === 'approval_replay' && !externalRun && !context.externalActionExecutionAuthorization
+      && (params.nativeAccountId !== run.data.ownerAccountId || context.runtimeAccountId !== params.nativeAccountId
+        || opened.content.authorization.externalActionExecutionAuthorization
+        || localCaller?.kind !== 'workflowRun'
+        || !sameStrictJsonValue(localCaller.authorization, opened.content.authorization))) return null;
+    if (!externalRun && context.externalActionExecutionAuthorization
+      && (!localRun || !sameStrictJsonValue(opened.content.authorization.externalActionExecutionAuthorization,
+        { v: context.externalActionExecutionAuthorization.v, token: context.externalActionExecutionAuthorization.token,
+          binding: context.externalActionExecutionAuthorization.binding }))) return null;
+    const openInvocationWithRow = (detail: Readonly<Record<string, unknown>>, row: WorkflowInvocationBindingRowV1['index']): WorkflowInvocationBindingRowV1 | undefined => {
+      if (row.runId !== runId || typeof detail.contentEnvelope !== 'string') return undefined;
+      const progress = openWorkflowProgressStoredEnvelopeV1({ ...key.encryption.runCrypto,
+        binding: { v: 1, purpose: 'invocation_progress', accountId: census.data.ownerAccountId, runId,
+          recordId: row.id, sequence: row.sequence, parentRecordId: row.parentRecordId,
+          memberOrdinal: row.memberOrdinal, attempt: row.attempt },
+        envelope: parseWorkflowStoredContentEnvelopeV1(detail.contentEnvelope) });
+      return progress.kind === 'available' && progress.content.attempt === row.attempt
+        ? { index: row, progress: progress.content } : undefined;
+    };
+    const openInvocation = (value: unknown): WorkflowInvocationBindingRowV1 | undefined => {
+      const detail = record(value);
+      const index = WorkflowRunInvocationIndexV1Schema.safeParse(detail.index);
+      if (!index.success) return undefined;
+      return openInvocationWithRow(detail, index.data);
+    };
+    const readInvocation = async (id: string) => {
+      const row = openInvocation(record(await params.storage.execute({ operation: 'invocations.get', runId,
+        invocationId: id }, options)).invocation);
+      return row?.index.id === id ? row : undefined;
+    };
+    const readActionInvocation = async (invocationPhase: 'prepare' | 'dispatch' | 'approval_replay') => {
+      if ((invocationPhase === 'approval_replay') !== (phase === 'approval_replay')) return undefined;
+      let detail = record(record(await params.storage.execute({ operation: 'invocations.get', runId,
+        invocationId: logicalInvocationId }, options)).invocation);
+      let index = WorkflowRunInvocationIndexV1Schema.safeParse(detail.index);
+      // Recovery keeps the logical request while the slot owner selects its physical attempt.
+      if (index.success && index.data.attempt !== attempt && index.data.parentRecordId) {
+        detail = record(record(await params.storage.execute({ operation: 'invocations.current', runId,
+          parentRecordId: index.data.parentRecordId, memberOrdinal: index.data.memberOrdinal }, options)).invocation);
+        index = WorkflowRunInvocationIndexV1Schema.safeParse(detail.index);
+      }
+      if (!index.success || index.data.runId !== runId || index.data.attempt !== attempt
+        || !(invocationPhase === 'approval_replay' ? index.data.lifecycle === 'waiting_for_approval'
+          : index.data.lifecycle === 'admitting' || invocationPhase === 'prepare' && index.data.lifecycle === 'pending')) return undefined;
+      const row = openInvocationWithRow(detail, index.data);
+      return row?.progress.logicalInvocationRecordId === logicalInvocationId && row.progress.blockKind === 'action' ? row : undefined;
+    };
+    return { run: run.data, accepted: opened.content, logicalInvocationId, attempt,
+      openInvocation, readInvocation, readActionInvocation };
+  };
+}

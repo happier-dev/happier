@@ -1,40 +1,40 @@
 import * as React from 'react';
-import { ScrollView, View } from 'react-native';
+import { HAPPIER_ICON_BUTTON_SIZE } from '@happier-dev/plugin-ui/presentation';
+import { ScrollView, View, useWindowDimensions } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { resolveDesktopActivityOverlayPanelInsets } from './desktopActivityOverlayPanelInsets';
 
+import { DesktopActivityOverlayPanelRoomContext, type DesktopActivityOverlayPanelRoom } from './panelRoom';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { resolveVerticalScrollEdgeMaskStyle } from '@/components/ui/scroll/resolveScrollEdgeMaskStyle';
 import { useScrollEdgeFades } from '@/components/ui/scroll/useScrollEdgeFades';
 
 import {
-    DesktopActivityOverlayChromeBackdrop,
-    createDesktopActivityOverlayChromeStyle,
-    DesktopActivityOverlayChromeHighlights,
-} from './DesktopActivityOverlayChrome';
-import { desktopActivityOverlayChromeMetrics } from './DesktopActivityOverlayChromeMetrics';
-import {
     resolveDesktopActivityOverlaySurfaceTestID,
-    type DesktopActivityOverlayVisualMode,
-} from './DesktopActivityOverlayVisualMode';
-import { useDesktopActivityOverlayMotionProgress } from './DesktopActivityOverlayMotionFrame';
+} from './shared/desktopActivityOverlaySelectors.mjs';
+import { DesktopActivityOverlayPinButton } from './DesktopActivityOverlayPinButton';
+import type { DesktopActivityOverlayVisualModeForTestID as DesktopActivityOverlayVisualMode } from './shared/desktopActivityOverlaySelectors';
 import { DesktopActivityOverlayExpandedCards } from './cards/DesktopActivityOverlayExpandedCards';
 import {
     isDesktopActivityOverlayDismissKey,
     readDesktopActivityOverlayEventKey,
     type DesktopActivityOverlayKeyEvent,
 } from './desktopActivityOverlayKeyboard';
-import {
-    resolveDesktopActivityOverlayInitialFocusTarget,
-    type DesktopActivityOverlayFocusTargetRef,
-} from './resolveDesktopActivityOverlayInitialFocusTarget';
+import type { DesktopActivityOverlayFocusTargetRef } from './resolveDesktopActivityOverlayInitialFocusTarget';
 import type {
-    DesktopActivityOverlayActionDescriptor,
+    DesktopActivityOverlayActionHandler,
     DesktopActivityOverlayUiModel,
 } from './shared/desktopActivityOverlayUiModel';
-import { DesktopActivityOverlayQuickReplyComposer } from './quickReply/DesktopActivityOverlayQuickReplyComposer';
 
 export function DesktopActivityOverlayExpanded(props: Readonly<{
-    model: DesktopActivityOverlayUiModel;
+    model: Pick<DesktopActivityOverlayUiModel, 'expanded'>;
     visualMode: DesktopActivityOverlayVisualMode;
+    /** The status row stands just above the panel (Top, Floating opening down): the panel tucks under it. */
+    underStatusRow?: boolean;
+    /** The tallest the panel may be: the window native clamped to the visible frame. */
+    maxHeight?: number;
+    /** The panel's natural height, insets included, for the extent native frames. */
+    onNaturalHeight?: (height: number) => void;
     surfaceRef?: React.Ref<View>;
     initialFocusRef?: DesktopActivityOverlayFocusTargetRef;
     onHoverIn?: () => void;
@@ -42,20 +42,21 @@ export function DesktopActivityOverlayExpanded(props: Readonly<{
     onFocusWithinChange?: (focusWithin: boolean) => void;
     onDismissKey?: () => void;
     onOpenSession: (sessionId: string, serverId?: string | null) => void;
-    onAction?: (action: DesktopActivityOverlayActionDescriptor) => void;
-    quickReplyDraft?: string;
-    onQuickReplyDraftChange?: (draft: string) => void;
-    onQuickReplySend?: (params: { sessionId: string; serverId?: string | null; message: string }) => boolean | Promise<boolean>;
-    onQuickReplyInputLockChange?: (locked: boolean) => void;
+    conversationHandlers?: React.ComponentProps<typeof DesktopActivityOverlayExpandedCards>['conversationHandlers'];
+    onAction?: DesktopActivityOverlayActionHandler;
+    /** The opened list's Bot section (faces' members, each with its ask). */
+    bots?: React.ComponentProps<typeof DesktopActivityOverlayExpandedCards>['bots'];
+    /** A pinned Bot conversation in place of the list; the shell (insets, scroll, keys) is the same. */
+    content?: React.ReactNode;
+    /**
+     * The list's pin: keeps the island open until Esc, the pin or a click outside. It sits at the end of a status
+     * row standing above the panel, and otherwise stands over the panel's top-right corner (lab `ntshape` O).
+     */
+    pin?: Readonly<{ pinned: boolean; onToggle: () => void }> | null;
 }>): React.ReactElement {
     const { theme } = useUnistyles();
-    const openProgress = useDesktopActivityOverlayMotionProgress();
+    const viewport = useWindowDimensions();
     const surfaceTestID = resolveDesktopActivityOverlaySurfaceTestID('desktop-activity-overlay-expanded', props.visualMode);
-    const quickReply = props.model.expanded.quickReply;
-    const quickReplyDraft = props.quickReplyDraft ?? '';
-    const shouldRenderQuickReply = Boolean(quickReply || quickReplyDraft.length > 0);
-    const quickReplyServerId = typeof quickReply?.serverId === 'string' ? quickReply.serverId.trim() : '';
-    const quickReplyTargetAvailable = Boolean(quickReply && quickReplyServerId.length > 0);
     const [completionAutoDismissPaused, setCompletionAutoDismissPaused] = React.useState(false);
     const scrollFades = useScrollEdgeFades({
         enabledEdges: { top: true, bottom: true },
@@ -63,9 +64,32 @@ export function DesktopActivityOverlayExpanded(props: Readonly<{
         edgeThreshold: 2,
     });
     const scrollMaskStyle = React.useMemo(
-        () => resolveVerticalScrollEdgeMaskStyle(scrollFades.visibility, { fadeSize: 14 }),
-        [scrollFades.visibility],
+        () => resolveVerticalScrollEdgeMaskStyle(scrollFades.visibility, { fadeSize: theme.space.s16 }),
+        [scrollFades.visibility, theme.space.s16],
     );
+    const insetTop = props.underStatusRow ? theme.space.s8 : theme.space.s12;
+    const insetBottom = theme.space.s12;
+    const contentHeightRef = React.useRef(0);
+    const overflowRef = React.useRef(0);
+    const { onNaturalHeight } = props;
+    const reportNaturalHeight = React.useCallback(() => {
+        onNaturalHeight?.(insetTop + contentHeightRef.current + overflowRef.current + insetBottom);
+    }, [insetBottom, insetTop, onNaturalHeight]);
+    const reportOverflow = React.useCallback((overflow: number) => {
+        if (overflowRef.current === overflow) return;
+        overflowRef.current = overflow;
+        reportNaturalHeight();
+    }, [reportNaturalHeight]);
+    const room = React.useMemo<DesktopActivityOverlayPanelRoom>(() => ({
+        available: props.maxHeight === undefined ? null : Math.max(0, props.maxHeight - insetTop - insetBottom),
+        reportOverflow,
+    }), [insetBottom, insetTop, props.maxHeight, reportOverflow]);
+    const onScrollContentSizeChange = scrollFades.onContentSizeChange;
+    const handleContentSizeChange = React.useCallback((width: number, height: number) => {
+        contentHeightRef.current = height;
+        reportNaturalHeight();
+        onScrollContentSizeChange(width, height);
+    }, [onScrollContentSizeChange, reportNaturalHeight]);
     const handleHoverIn = React.useCallback(() => {
         setCompletionAutoDismissPaused(true);
         props.onHoverIn?.();
@@ -83,12 +107,16 @@ export function DesktopActivityOverlayExpanded(props: Readonly<{
         }
         onDismissKey?.();
     }, [onDismissKey]);
-    const initialFocusTarget = React.useMemo(
-        () => resolveDesktopActivityOverlayInitialFocusTarget(props.model, {
-            quickReplyVisible: shouldRenderQuickReply,
-        }),
-        [props.model, shouldRenderQuickReply],
-    );
+    const pinButton = props.pin && !props.content ? (
+        <DesktopActivityOverlayPinButton
+            testID="desktop-activity-overlay-pin"
+            pinned={props.pin.pinned}
+            onPress={props.pin.onToggle}
+        />
+    ) : null;
+
+    // The first row's trailing end clears the corner pin by a step: the pin's inset and width, less the panel's own inset.
+    const cornerPinClearance = theme.space.s8 + HAPPIER_ICON_BUTTON_SIZE + theme.space.s4 - resolveDesktopActivityOverlayPanelInsets(theme).panel;
 
     return (
         // The shell only tracks hover to pause completion auto-dismiss. A `Pressable` would make it
@@ -108,105 +136,66 @@ export function DesktopActivityOverlayExpanded(props: Readonly<{
             {...({ onKeyDown: handleKeyDown } as Record<string, unknown>)}
             style={[
                 styles.container,
-                props.visualMode === 'notch_integrated'
-                    ? styles.containerNotchIntegrated
-                    : styles.containerFloating,
-                createDesktopActivityOverlayChromeStyle(theme, {
-                    visualMode: props.visualMode,
-                    tone: 'expanded',
-                    openProgress,
-                }),
+                { paddingTop: insetTop, paddingBottom: insetBottom, maxHeight: props.maxHeight },
             ]}
         >
-            <View
-                pointerEvents="none"
-                testID={surfaceTestID}
-                style={StyleSheet.absoluteFill}
-            >
-                <DesktopActivityOverlayChromeBackdrop
-                    theme={theme}
-                    tone="expanded"
-                    visualMode={props.visualMode}
-                    width={props.model.window.expanded.width}
-                    height={props.model.window.expanded.height}
-                    openProgress={openProgress}
-                />
-                <DesktopActivityOverlayChromeHighlights
-                    theme={theme}
-                    tone="expanded"
-                    visualMode={props.visualMode}
-                />
-            </View>
-            <ScrollView
-                testID="desktop-activity-overlay-expanded-scroll"
-                style={[styles.scroll, scrollMaskStyle]}
-                contentContainerStyle={styles.scrollContent}
-                showsVerticalScrollIndicator={false}
-                scrollEventThrottle={16}
-                onLayout={scrollFades.onViewportLayout}
-                onContentSizeChange={scrollFades.onContentSizeChange}
-                onScroll={scrollFades.onScroll}
-                onMomentumScrollEnd={scrollFades.onMomentumScrollEnd}
-            >
-                <DesktopActivityOverlayExpandedCards
-                    model={props.model}
-                    visualMode={props.visualMode}
-                    onOpenSession={props.onOpenSession}
-                    onAction={props.onAction}
+            <View pointerEvents="none" testID={surfaceTestID} style={StyleSheet.absoluteFill} />
+            {pinButton ? (
+                // Under a status row standing on its edge, the pin sits at that row's trailing end; with no row
+                // above, it stands over the panel's top-right corner and the content starts at the top inset.
+                <View style={props.underStatusRow ? styles.pinInStatusRow : styles.pinInCorner}>{pinButton}</View>
+            ) : null}
+            {props.content != null ? (
+                <ScrollView testID="desktop-activity-overlay-expanded-scroll" style={[styles.scroll, scrollMaskStyle]}
+                    contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false} scrollEventThrottle={16}
+                    onLayout={scrollFades.onViewportLayout} onContentSizeChange={handleContentSizeChange}
+                    onScroll={scrollFades.onScroll} onMomentumScrollEnd={scrollFades.onMomentumScrollEnd}>
+                    <DesktopActivityOverlayPanelRoomContext.Provider value={room}>{props.content}</DesktopActivityOverlayPanelRoomContext.Provider>
+                </ScrollView>
+            ) : (
+                <DesktopActivityOverlayExpandedCards bots={props.bots} model={props.model} visualMode={props.visualMode}
+                    onOpenSession={props.onOpenSession} conversationHandlers={props.conversationHandlers} onAction={props.onAction}
                     completionAutoDismissPaused={completionAutoDismissPaused}
-                    initialFocusTarget={initialFocusTarget}
-                    initialFocusRef={props.initialFocusRef}
-                    onDismissKey={props.onDismissKey}
-                />
-                {shouldRenderQuickReply ? (
-                    <DesktopActivityOverlayQuickReplyComposer
-                        visualMode={props.visualMode}
-                        phrases={quickReply?.phrases ?? []}
-                        draft={quickReplyDraft}
-                        targetAvailable={quickReplyTargetAvailable}
-                        inputRef={initialFocusTarget.kind === 'quick_reply_input' ? props.initialFocusRef : undefined}
-                        onDraftChange={props.onQuickReplyDraftChange}
-                        onSend={(message) => {
-                            if (!quickReply || quickReplyServerId.length === 0) {
-                                return false;
-                            }
-                            return props.onQuickReplySend?.({
-                                sessionId: quickReply.targetSessionId,
-                                serverId: quickReplyServerId,
-                                message,
-                            }) ?? false;
-                        }}
-                        onInputLockChange={props.onQuickReplyInputLockChange}
-                        onDismissKey={props.onDismissKey}
-                    />
-                ) : null}
-            </ScrollView>
+                    initialFocusRef={props.initialFocusRef} onDismissKey={props.onDismissKey}
+                    leadRowClearance={pinButton && !props.underStatusRow ? cornerPinClearance : 0}
+                    scroll={{
+                        testID: 'desktop-activity-overlay-expanded-scroll',
+                        maxHeight: Math.max(0, (props.maxHeight ?? viewport.height) - insetTop - insetBottom),
+                        style: [styles.scroll, scrollMaskStyle], showsVerticalScrollIndicator: false, scrollEventThrottle: 16,
+                        onLayout: scrollFades.onViewportLayout, onContentSizeChange: handleContentSizeChange,
+                        onScroll: scrollFades.onScroll, onMomentumScrollEnd: scrollFades.onMomentumScrollEnd,
+                    }} />
+            )}
         </View>
     );
 }
 
-const styles = StyleSheet.create({
+const styles = StyleSheet.create((theme) => ({
+    // The panel content inside the island: lab `.nt-p` (s12 inset; s8 under a status row on its edge).
     container: {
         width: '100%',
-        height: '100%',
         position: 'relative',
-        overflow: 'hidden',
+        // The panel's own inset: rows' hover plates start here, everything else one content step in.
+        paddingHorizontal: resolveDesktopActivityOverlayPanelInsets(theme).panel,
     },
-    containerFloating: {
-        paddingHorizontal: desktopActivityOverlayChromeMetrics.expanded.paddingHorizontal,
-        paddingTop: desktopActivityOverlayChromeMetrics.expanded.paddingTop,
-        paddingBottom: desktopActivityOverlayChromeMetrics.expanded.paddingBottom,
+    pinInStatusRow: {
+        position: 'absolute',
+        top: -PAGE_LIST_METRICS.controlHeightPx,
+        right: theme.space.s8,
+        height: PAGE_LIST_METRICS.controlHeightPx,
+        justifyContent: 'center',
     },
-    containerNotchIntegrated: {
-        paddingHorizontal: desktopActivityOverlayChromeMetrics.expanded.notchPaddingHorizontal,
-        paddingTop: desktopActivityOverlayChromeMetrics.expanded.paddingTop,
-        paddingBottom: desktopActivityOverlayChromeMetrics.expanded.paddingBottom,
+    pinInCorner: {
+        position: 'absolute',
+        top: theme.space.s12,
+        right: theme.space.s8,
+        zIndex: 1,
     },
     scroll: {
-        flex: 1,
+        flexGrow: 0,
+        flexShrink: 1,
     },
     scrollContent: {
-        gap: 6,
-        paddingBottom: 0,
+        gap: theme.space.s12,
     },
-});
+}));

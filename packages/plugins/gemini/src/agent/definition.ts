@@ -1,6 +1,6 @@
 const GEMINI_AGENT_ID = 'gemini';
 
-const GEMINI_STATIC_MODELS = [
+const GEMINI_STATIC_MODELS = ([
   {
     id: 'gemini-2.5-pro',
     name: 'Gemini 2.5 Pro',
@@ -31,7 +31,10 @@ const GEMINI_STATIC_MODELS = [
     name: 'Gemini 3.1 Pro Preview',
     description: 'Latest Gemini 3.1 preview with the strongest reasoning in this static list.',
   },
-] as const;
+] as const).map(model => ({
+  ...model,
+  upstreamRef: { vendor: 'google', vendorModelId: model.id },
+}));
 
 // IMPORTANT: this must stay JSON-serializable (data-only).
 export const AGENT_DEFINITION = Object.freeze({
@@ -48,6 +51,7 @@ export const AGENT_DEFINITION = Object.freeze({
     },
     resume: { vendorResume: 'supported' as const, vendorResumeIdField: 'geminiSessionId' },
     sessionStorage: { direct: false, persisted: true },
+    nativeSandbox: { off: true as const },
     sessionCapabilities: {
       sessionListing: 'unsupported',
       sessionFork: { conversation: 'unsupported', fromMessage: 'unsupported' },
@@ -55,10 +59,10 @@ export const AGENT_DEFINITION = Object.freeze({
       usageLimitRecovery: { checkNow: 'unsupported' },
     },
     handoff: { vendorStateTransfer: 'unsupported' },
-    tools: { delivery: 'native_mcp', support: 'supported',
+    tools: { delivery: 'native_mcp', support: 'supported', noTools: true,
       mcpToolControl: { off: 'blocked' as const, approval: 'host' as const } },
   },
-  sessionModeDescriptor: { source: 'none', semantics: 'none', runtimeSwitch: 'none' },
+  sessionModeDescriptor: { source: 'none', semantics: 'none', runtimeSwitch: 'none' } as const,
   sessionModesKind: 'none',
   modelConfig: {
     supportsSelection: true,

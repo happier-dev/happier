@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
+import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
+import { TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1, TRIAGE_SOURCES_READ_CONFIGURED_ACTION_REF_V1 } from '@happier-dev/triage-protocol/v1';
+import { createTriageIssueEventSourceSetupV1, createTriageIssueWatchOptionsV1, triageIssueWatchOptionIdsV1 } from '@happier-dev/triage-sources/runtime';
 
 import { createTestkitAccountKv } from '../settings/testkit/accountKv.test-support.js';
 import {
+    readTriageActionLaunchModeV1,
     TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1,
     TRIAGE_DEFAULT_ACTIONS_V1,
 } from '../settings/actions.js';
@@ -9,8 +14,10 @@ import {
     TriageAdministerActionInputV1Schema,
     TriageAdministerActionResultV1Schema,
     TriageReadActionsResultV1Schema,
+    TriageReadActionsActionInputV1Schema,
 } from './actionsCatalogProtocol.js';
-import { administerTriageAction, readTriageActionsForSurface } from './actionsCatalog.js';
+import { administerTriageAction, readTriageActionsForSurface, createTriageReadActionsActionHandler } from './actionsCatalog.js';
+import type { TriageDataActionContext } from './dataContext.js';
 
 /**
  * The two catalog Actions, exercised through their own published schemas.
@@ -22,7 +29,148 @@ import { administerTriageAction, readTriageActionsForSurface } from './actionsCa
  * reject cannot be recorded as one that answered.
  */
 
+/** The host's admitted-contribution service is a genuine boundary; no plugin contributes agent actions here. */
+const NO_AGENT_ACTIONS = { observeForSelf: () => ({ readCurrent: async () => ({ contributions: [] }), dispose: () => {} }) };
+
 describe('the configured-action Actions', () => {
+    it('offers an issue source only Actions startable for its declared subject', async () => {
+        const source = { pluginId: 'acme.errors', localId: 'incidents' };
+        const sourceInstanceId = '00000001-1111-4111-8111-111111111111';
+        const testkit = createTestkitAccountKv();
+        const context = { surface: 'plugin', signal: new AbortController().signal,
+            services: { storage: { account: { kv: testkit.kv } }, targetedContributions: {
+                observeForSelf: (point: { id: string }) => ({
+                    readCurrent: async () => ({ contributions: point.id === TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1 ? [{
+                        contributor: { pluginId: source.pluginId, contributionId: source.localId },
+                        descriptor: { purpose: 'triage-source', kinds: [{ workflowSubject: 'errorIssue' }] },
+                    }] : [] }),
+                    dispose() {},
+                }),
+            } } } as unknown as TriageDataActionContext;
+        const handler = createTriageReadActionsActionHandler();
+        const readCatalog = (input: unknown) => handler(TriageReadActionsActionInputV1Schema.parse(input), context);
+        const setup = createTriageIssueEventSourceSetupV1({ pluginId: source.pluginId, sourceLocalId: source.localId, displayName: 'Sentry' });
+        const setupContext = {
+            signal: context.signal,
+            services: { actions: { execute: async (ref: { localId: string }, input: unknown) =>
+                ref.localId === TRIAGE_SOURCES_READ_CONFIGURED_ACTION_REF_V1.localId
+                    ? { kind: 'read', status: 'complete', instances: [{ v: 1, lifecycle: 'active', configured: {
+                        v: 1, instance: { source, sourceInstanceId },
+                        binding: { purpose: 'triage-source', account: {
+                            service: { pluginId: source.pluginId, localId: 'accounts' }, accountId: 'account-a',
+                        } },
+                        localInstanceKey: 'sentry/project', configuration: { v: 1, token: 'routing-token' },
+                    } }] }
+                    : readCatalog(input),
+            } },
+        } as unknown as PluginInvocationContext;
+        await expect(setup({ sourceInstanceId }, setupContext)).resolves.toMatchObject({
+            sourceInstanceId, sourceConfig: { investigation: { mode: 'inbox' } },
+        });
+        await expect(setup({
+            sourceInstanceId, investigation: { mode: 'auto_start', configuredActionId: 'investigate' },
+        }, setupContext)).rejects.toThrow();
+    });
+
+    it('keeps the explicit code review target and pull-request workspace when renamed', async () => {
+        const testkit = createTestkitAccountKv();
+        const deps = { catalog: testkit.catalog(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1), mintActionId: () => 'inspect-pr' };
+        const configured = {
+            enabled: true, appliesTo: ['pullRequest'], profileId: null, workspaceMode: 'pull_request',
+            target: { kind: 'reviewStart', promptInvocationId: 'pr-review-prompt' },
+        };
+        const write = (input: unknown) => administerTriageAction(TriageAdministerActionInputV1Schema.parse(input), deps);
+        const created = await write({ v: 1, kind: 'create', expectedRevision: 'absent', label: 'Run a code review', ...configured });
+        if (created.status !== 'applied' || created.revision === undefined) throw new Error('Review configuration was not saved');
+        expect(await write({ v: 1, kind: 'update', actionId: 'inspect-pr', expectedRevision: created.revision,
+            label: 'Inspect this change', ...configured })).toMatchObject({ status: 'applied' });
+
+        const catalog = TriageReadActionsResultV1Schema.parse(await readTriageActionsForSurface({ v: 1 }, deps));
+        const explicitReview = catalog.actions.find(action => action.actionId === 'inspect-pr');
+        const defaultReview = catalog.actions.find(action => action.actionId === 'review');
+        expect(explicitReview).toMatchObject({ label: 'Inspect this change', ...configured });
+        expect(defaultReview).toMatchObject({ label: 'Review', workspaceMode: 'pull_request', target: { kind: 'reviewStart' } });
+        if (!explicitReview || !defaultReview) throw new Error('Expected both saved and default actions');
+        expect(readTriageActionLaunchModeV1(explicitReview)).toBe('start');
+        expect(readTriageActionLaunchModeV1(defaultReview)).toBe('start');
+    });
+
+    it('offers the Workflows owner record only for Workflow Runs through the shared catalog', async () => {
+        const testkit = createTestkitAccountKv();
+        const context = { signal: new AbortController().signal,
+            services: { storage: { account: { kv: testkit.kv } }, targetedContributions: NO_AGENT_ACTIONS } } as unknown as TriageDataActionContext;
+        const read = await createTriageReadActionsActionHandler()(TriageReadActionsActionInputV1Schema.parse({
+            v: 1, projection: 'sessionHandoff', task: 'investigate', subject: 'workflowRun' }), context);
+        expect(read).toMatchObject({ kind: 'choices', actions: expect.arrayContaining([
+            expect.objectContaining({ forSubject: true, selection: expect.objectContaining({ configuredActionId: 'workflows.investigate-run' }) }),
+        ]) });
+        const other = await createTriageReadActionsActionHandler()(TriageReadActionsActionInputV1Schema.parse({
+            v: 1, projection: 'sessionHandoff', task: 'investigate', subject: 'deploymentEnvironment' }), context);
+        if (!('kind' in other) || other.kind !== 'choices') throw new Error('Expected handoff choices');
+        expect(other.actions.some(action => action.selection.configuredActionId === 'workflows.investigate-run')).toBe(false);
+        expect(testkit.setCallCount()).toBe(0);
+    });
+    it('chooses the configured investigation default and preserves its disabled choice through the same catalog read', async () => {
+        const testkit = createTestkitAccountKv();
+        // Account storage is the genuine host boundary; catalog policy and CAS remain real.
+        const context = { signal: new AbortController().signal,
+            services: { storage: { account: { kv: testkit.kv } }, targetedContributions: NO_AGENT_ACTIONS } } as unknown as TriageDataActionContext;
+        const input = TriageReadActionsActionInputV1Schema.parse({ v: 1, projection: 'sessionHandoff', task: 'investigate' });
+        const read = () => createTriageReadActionsActionHandler()(input, context);
+        expect(await read()).toMatchObject({ kind: 'choices', defaultActionId: 'investigate',
+            actions: expect.arrayContaining([expect.objectContaining({ selection: expect.objectContaining({ configuredActionId: 'investigate' }) })]) });
+        await administerTriageAction({ v: 1, kind: 'delete', actionId: 'investigate', expectedRevision: 'absent' },
+            { catalog: testkit.catalog(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1), mintActionId: () => 'unused' });
+        expect(await read()).toMatchObject({ kind: 'choices', defaultActionId: null });
+        expect(testkit.setCallCount()).toBe(1);
+    });
+    it('offers a non-entry handoff only actions that apply to native subjects', async () => {
+        const testkit = createTestkitAccountKv();
+        const deps = { catalog: testkit.catalog(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1), mintActionId: () => 'deploy-only' };
+        // A subject-owned record targets one native subject; the shared failure menus must not offer it elsewhere.
+        expect(await administerTriageAction(TriageAdministerActionInputV1Schema.parse({ v: 1, kind: 'create',
+            expectedRevision: 'absent', label: 'Set it up', enabled: true, appliesTo: ['deploymentEnvironment'],
+            profileId: null, workspaceMode: 'repository',
+            target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' } }), deps)).toMatchObject({ status: 'applied' });
+        const context = { signal: new AbortController().signal,
+            services: { storage: { account: { kv: testkit.kv } }, targetedContributions: NO_AGENT_ACTIONS } } as unknown as TriageDataActionContext;
+        const input = TriageReadActionsActionInputV1Schema.parse({ v: 1, projection: 'sessionHandoff', task: 'investigate' });
+        const read = await createTriageReadActionsActionHandler()(input, context);
+        if (!('kind' in read) || read.kind !== 'choices') throw new Error('Expected handoff choices');
+        expect(read.actions.map(action => action.selection.configuredActionId)).toEqual(['ask', 'fix', 'investigate']);
+        expect(read.defaultActionId).toBe('investigate');
+    });
+    it('reads a native subject\'s own records with the launch mode and start availability the catalog owner decides', async () => {
+        const testkit = createTestkitAccountKv();
+        const deps = { catalog: testkit.catalog(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1), mintActionId: () => 'set-up' };
+        expect(await administerTriageAction(TriageAdministerActionInputV1Schema.parse({ v: 1, kind: 'create',
+            expectedRevision: 'absent', label: 'Set it up', enabled: true, appliesTo: ['deploymentEnvironment'],
+            profileId: null, workspaceMode: 'repository',
+            target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' } }), deps)).toMatchObject({ status: 'applied' });
+        const context = { signal: new AbortController().signal,
+            services: { storage: { account: { kv: testkit.kv } }, targetedContributions: NO_AGENT_ACTIONS } } as unknown as TriageDataActionContext;
+        const read = await createTriageReadActionsActionHandler()(TriageReadActionsActionInputV1Schema.parse({
+            v: 1, projection: 'sessionHandoff', task: 'investigate', subject: 'deploymentEnvironment' }), context);
+        if (!('kind' in read) || read.kind !== 'choices') throw new Error('Expected handoff choices');
+        const selection = (configuredActionId: string) => ({ configuredActionId,
+            sessionChoice: { kind: 'configured' }, agentChoice: { kind: 'configured' }, delivery: 'configured' });
+        const byId = new Map(read.actions.map(action => [action.selection.configuredActionId, action]));
+        expect(byId.get('ask')).toEqual({ label: 'Ask', selection: selection('ask'), launchMode: 'review', startable: false,
+            titleKey: 'plugins.triage.surface.session.ask' });
+        expect(byId.get('fix')).toEqual({ label: 'Fix', selection: selection('fix'), launchMode: 'review', startable: true,
+            titleKey: 'plugins.triage.surface.session.fix' });
+        expect(byId.get('investigate')).toEqual({ label: 'Investigate', selection: selection('investigate'),
+            launchMode: 'start', startable: true, titleKey: 'plugins.triage.surface.session.investigate' });
+        // Only the Environment's own records are marked for the page; the failure menus never offer them.
+        expect(byId.get('set-up')).toEqual({ label: 'Set it up', selection: selection('set-up'), launchMode: 'review',
+            startable: false, forSubject: true });
+        const environmentOwn = [...TRIAGE_DEFAULT_ACTIONS_V1.filter(action => action.appliesTo.includes('deploymentEnvironment'))
+            .map(action => action.actionId), 'set-up'];
+        expect(read.actions.filter(action => action.forSubject === true).map(action => action.selection.configuredActionId))
+            .toEqual(environmentOwn);
+        expect(read.actions.map(action => action.selection.configuredActionId))
+            .toEqual(['ask', 'fix', 'investigate', ...environmentOwn]);
+    });
     it('resets stored opt-outs to absent through the administer contract and preserves a newer catalog', async () => {
         const testkit = createTestkitAccountKv();
         const deps = { catalog: testkit.catalog(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1), mintActionId: () => 'unused' };
@@ -111,15 +259,14 @@ describe('the configured-action Actions', () => {
         // both: absent is showing the seed and the first write stores it.
         expect(result.availability).toBe('absent');
         expect(result.actions.map((action) => action.label))
-            .toEqual(['Ask', 'Fix', 'Review', 'Explain this PR in chat']);
+            .toEqual(TRIAGE_DEFAULT_ACTIONS_V1.map(action => action.label));
         // The runnable Review arm is explicit on the wire, so nothing
         // downstream infers it from a label.
         expect(result.actions[2]?.target)
             .toEqual({
-                kind: 'agent',
+                kind: 'reviewStart',
                 promptInvocationId: null,
                 seededFallbackInstruction: 'Review this change.',
-                delivery: 'compose',
             });
     });
 
@@ -149,7 +296,7 @@ describe('the configured-action Actions', () => {
 
         expect(applied.status).toBe('applied');
         expect(applied.actions?.map((action) => action.label))
-            .toEqual(['Ask', 'Fix', 'Review', 'Explain this PR in chat', 'Explain']);
+            .toEqual([...TRIAGE_DEFAULT_ACTIONS_V1.map(action => action.label), 'Explain']);
 
         // The seed became stored bytes on that first write, which is also the
         // moment the person first expressed an opinion about it.
@@ -177,18 +324,19 @@ describe('the configured-action Actions', () => {
     it('reorders as an exact permutation and refuses anything else', async () => {
         const testkit = createTestkitAccountKv();
         const deps = { catalog: testkit.catalog(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1), mintActionId: () => 'unused' };
+        const reorderedIds = ['review', 'ask', 'fix', ...TRIAGE_DEFAULT_ACTIONS_V1.slice(3).map(action => action.actionId)];
 
         const reordered = TriageAdministerActionResultV1Schema.parse(await administerTriageAction(
             TriageAdministerActionInputV1Schema.parse({
                 v: 1,
                 kind: 'reorder',
                 expectedRevision: testkit.revision(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1),
-                actionIds: ['review', 'ask', 'fix', 'explain-pr'],
+                actionIds: reorderedIds,
             }),
             deps,
         ));
         expect(reordered.actions?.map((action) => action.actionId))
-            .toEqual(['review', 'ask', 'fix', 'explain-pr']);
+            .toEqual(reorderedIds);
 
         // A shorter list would delete an action under the guise of reordering.
         const dropped = TriageAdministerActionResultV1Schema.parse(await administerTriageAction(

@@ -1,14 +1,16 @@
+import { SHARE_SHEET_HOST } from '@/components/sharing/shareSheetHost';
+import type { DiscussionParticipantRoster } from './useDiscussionParticipantManagement';
 import * as React from 'react';
-import { Platform, View } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
-import type { DiscussionAccessGrantsListResponseV1 } from '@happier-dev/protocol/discussions/access';
-import type { DiscussionParticipantsListResponseV1 } from '@happier-dev/protocol/discussions/participants';
 import type { ExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
+import type { SessionMessageAccountActorV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
+import { classifyAccountActorLabelV1 } from '@happier-dev/protocol/account/accountDisplayProfileV1';
 
 import { sessionAccessSubjectKey } from '@/components/sessions/access/projectSessionAccessEditorSnapshot';
 import { useSessionAccessDirectory } from '@/components/sessions/access/useSessionAccessDirectory';
-import { ShareSheet } from '@/components/sharing/ShareSheet';
+import { ShareSheet } from '@happier-dev/plugin-ui/components';
 import { presentSharePrincipal } from '@/components/sharing/sharePrincipalPresentation';
 import { useShareViewerProfile } from '@/components/sharing/useShareViewerProfile';
 import type {
@@ -23,7 +25,6 @@ import type {
 } from '@/components/sharing/shareSheetTypes';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
-import { resolveMinimumInteractiveTargetSize } from '@/components/ui/interactiveTargetSize';
 import { useSurfaceStateSize } from '@/components/ui/surfaces/surfaceStateSize';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
@@ -47,6 +48,8 @@ import { Typography } from '@/constants/Typography';
 import type { IconName } from '@/components/ui/icons/Icon';
 import { useExecutableParticipantSections } from './useExecutableParticipantSections';
 import { t } from '@/text';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { resolveAccountActorAvatar, resolveAccountActorPresentation } from '@/sync/domains/account/accountActorPresentation';
 
 type Mutation =
   | Readonly<{
@@ -56,19 +59,48 @@ type Mutation =
     }>
   | Readonly<{ kind: 'remove'; principal: PrincipalRefV1 }>;
 
+type DiscussionAccessRoster = Omit<DiscussionParticipantRoster, 'participants'>;
+
 type State = Readonly<{
   phase: 'initial' | 'ready' | 'error';
-  response: DiscussionAccessGrantsListResponseV1 | null;
+  response: DiscussionAccessRoster | null;
   issue?: ShareUiError;
   operations: Readonly<Record<string, ShareOperationModel>>;
 }>;
 
-const minimumInteractiveTargetSize = resolveMinimumInteractiveTargetSize(Platform.OS);
 const IDLE: ShareOperationModel = { kind: 'idle' };
 const NO_TEAM_CONTEXTS: readonly [] = [];
 
+/** Discussion relationship facts outrank retained grant display facts. */
+export function presentDiscussionAccessPrincipal(input: Readonly<{
+  ref: PrincipalRefV1;
+  actor?: SessionMessageAccountActorV1 | null;
+  display?: Readonly<{ name: string | null; username?: string | null }>;
+  scope: ServerAccountScope;
+  viewerProfile: ReturnType<typeof useShareViewerProfile>;
+}>): SharePrincipalPresentation {
+  if (input.ref.kind !== 'account') {
+    return presentSharePrincipal({ ref: input.ref, name: input.display?.name, username: input.display?.username });
+  }
+  if (!input.actor) {
+    const principal = presentSharePrincipal({ ref: input.ref, name: input.display?.name, username: input.display?.username,
+      viewerAccountId: input.scope.accountId,
+      ...(input.ref.accountId === input.scope.accountId ? { profile: input.viewerProfile } : {}) });
+    const { id } = resolveAccountActorAvatar({ serverId: input.scope.serverId, accountId: input.ref.accountId }, null, input.scope);
+    return { ...principal, avatar: { ...principal.avatar, id } };
+  }
+  const actor = { ...input.actor, serverId: input.scope.serverId };
+  const classification = classifyAccountActorLabelV1(actor, actor.accountId === input.scope.accountId);
+  const presentation = resolveAccountActorPresentation(actor, input.scope);
+  const profile = classification.kind === 'former' || classification.kind === 'unnamed' ? null : actor.profile;
+  const principal = presentSharePrincipal({ ref: input.ref, name: presentation.name,
+    username: classification.kind === 'profile' ? actor.profile?.username ?? null : null,
+    profile, avatarUrl: presentation.avatar.imageUrl, viewerAccountId: input.scope.accountId });
+  return { ...principal, avatar: { ...principal.avatar, id: presentation.avatar.id } };
+}
+
 /** One message per Discussion grant refusal; codes stay the Action host's, words stay here. */
-function presentDiscussionInviteFailure(code: string): ShareUiError {
+function presentDiscussionInviteFailure(code: string, failure?: unknown): ShareUiError {
   switch (code) {
     case 'discussion_manage_denied':
       return {
@@ -85,7 +117,7 @@ function presentDiscussionInviteFailure(code: string): ShareUiError {
     default:
       return {
         code,
-        message: t('session.collaboration.discussion.invite.failed'),
+        message: resolveActionExecutionErrorMessage(failure ?? { code }, t('session.collaboration.discussion.invite.failed'), { safeToRetry: true }),
         retryable: true,
       };
   }
@@ -105,12 +137,12 @@ function useDiscussionInviteController(
      * The Discussion's roster when the page already holds it: it is a superset of the grant list, so
      * the sheet opens on it at once instead of a second read, and follows each roster refresh.
      */
-    roster?: DiscussionParticipantsListResponseV1 | null;
+    roster?: DiscussionParticipantRoster | null;
     onChanged?: () => void;
   }>,
 ) {
   const { scope, discussionId } = input;
-  const seed = React.useMemo<DiscussionAccessGrantsListResponseV1 | null>(() => {
+  const seed = React.useMemo<DiscussionAccessRoster | null>(() => {
     if (!input.roster || input.roster.discussionId !== discussionId) return null;
     const { participants: _participants, ...grants } = input.roster;
     return grants;
@@ -155,6 +187,7 @@ function useDiscussionInviteController(
             phase: 'error',
             issue: presentDiscussionInviteFailure(
               outcome?.kind === 'failed' ? outcome.errorCode : 'failed',
+              outcome,
             ),
           },
     );
@@ -213,6 +246,7 @@ function useDiscussionInviteController(
               kind: 'error',
               error: presentDiscussionInviteFailure(
                 outcome?.kind === 'failed' ? outcome.errorCode : 'failed',
+                outcome,
               ),
             },
           },
@@ -225,22 +259,14 @@ function useDiscussionInviteController(
   );
 
   const response = state.response;
+  const accountActors = React.useMemo(() => new Map((response?.accountActors ?? []).map(actor => [actor.accountId, actor])), [response?.accountActors]);
   const isOwner = response?.access === 'owner';
   const editable = isOwner || response?.access === 'admin';
   const grants = React.useMemo<readonly ShareGrantRowModel[]>(
     () =>
       (response?.grants ?? []).map((row) => {
-        const principal = presentSharePrincipal({
-          ref: row.principal,
-          name: row.display.name,
-          username: row.display.username,
-          viewerAccountId: scope.accountId,
-          profile:
-            row.principal.kind === 'account' &&
-            row.principal.accountId === scope.accountId
-              ? viewerProfile
-              : null,
-        });
+        const principal = presentDiscussionAccessPrincipal({ ref: row.principal, display: row.display, scope, viewerProfile,
+          actor: row.principal.kind === 'account' ? accountActors.get(row.principal.accountId) : null });
         return {
           grant: row.principal,
           principal,
@@ -255,6 +281,7 @@ function useDiscussionInviteController(
       }),
     [
       isOwner,
+      accountActors,
       response?.grants,
       scope.accountId,
       state.operations,
@@ -263,12 +290,9 @@ function useDiscussionInviteController(
   );
   const owner = response
     ? {
-        principal: presentSharePrincipal({
+        principal: presentDiscussionAccessPrincipal({
           ref: { kind: 'account', accountId: response.ownerAccountId },
-          ...(response.ownerAccountId === scope.accountId
-            ? { profile: viewerProfile }
-            : {}),
-          viewerAccountId: scope.accountId,
+          actor: accountActors.get(response.ownerAccountId), scope, viewerProfile,
         }),
       }
     : null;
@@ -341,6 +365,8 @@ function createDiscussionInviteAdapter(
     retry(): void;
     /** Sessions, bots and models that can join and answer (lab T2-I), after the people. */
     agentSections?: readonly SelectionListSectionDescriptor[];
+    /** False when no Session, Bot or model can be offered (no Machine): the search then promises people only. */
+    offersAgents?: boolean;
     /** Who already answers here (lab T2-S), right under the people who can read it. */
     afterAccess?: readonly SelectionListSectionDescriptor[];
     /** Live words under a person's name ("Here now"). */
@@ -356,9 +382,11 @@ function createDiscussionInviteAdapter(
     ...(input.principalTags ? { principalTags: input.principalTags } : {}),
     // The participants panel's roster is its content; its search is how to add.
     ...(input.namespace ? { browseOnlyWhileAdding: true } : {}),
-    ...(input.agentSections
+    ...(input.agentSections && input.offersAgents !== false
       ? { searchPlaceholder: t('session.collaboration.discussion.manage.invitePlaceholder') }
       : {}),
+    // The rules row says what it explains: who can read it and how an agent comes to answer.
+    ...(input.agentSections ? { helpLabel: t('session.collaboration.discussion.invite.helpTitle') } : {}),
     levels: {
       view: {
         label: t('session.collaboration.discussion.participants.canRead'),
@@ -420,7 +448,7 @@ function DiscussionInviteSheet(
     accountLifetime?: ServerAccountScopeLifetime;
     discussionId: string;
     discussionTitle: string;
-    roster?: DiscussionParticipantsListResponseV1 | null;
+    roster?: DiscussionParticipantRoster | null;
     management?: DiscussionParticipantManagement | null;
     onChanged?: () => void;
     onRequestClose: () => void;
@@ -474,7 +502,7 @@ function DiscussionInviteSheetWithAgents(
   props: DiscussionShareSheetShared & Readonly<{
     accountLifetime: ServerAccountScopeLifetime;
     management: DiscussionParticipantManagement;
-    roster: DiscussionParticipantsListResponseV1 | null;
+    roster: DiscussionParticipantRoster | null;
   }>,
 ) {
   const { inviteExecutable, operation } = props.management;
@@ -483,7 +511,7 @@ function DiscussionInviteSheetWithAgents(
     (selection: ExecutableParticipantSelectionV1) => { void inviteExecutable(selection); },
     [inviteExecutable],
   );
-  const { sections: agentSections } = useExecutableParticipantSections({
+  const { sections: agentSections, recipeEditor, offersAgents } = useExecutableParticipantSections({
     accountLifetime: props.accountLifetime,
     roster: props.roster,
     busy: operation.kind === 'working',
@@ -495,12 +523,13 @@ function DiscussionInviteSheetWithAgents(
     query: props.controller.model.directory.query,
   });
   const { accountLifetime: _lifetime, management: _management, roster: _roster, ...shared } = props;
-  return <DiscussionInviteShareSheet {...shared} agentSections={agentSections} />;
+  return recipeEditor ?? <DiscussionInviteShareSheet {...shared} agentSections={agentSections} offersAgents={offersAgents} />;
 }
 
 function DiscussionInviteShareSheet(
   props: DiscussionShareSheetShared & Readonly<{
     agentSections?: readonly SelectionListSectionDescriptor[];
+    offersAgents?: boolean;
   }>,
 ) {
   const { controller } = props;
@@ -514,13 +543,14 @@ function DiscussionInviteShareSheet(
     ...(controller.notice ? { notice: controller.notice } : {}),
     retry: controller.retry,
     ...(props.agentSections ? { agentSections: props.agentSections } : {}),
+    ...(props.offersAgents === false ? { offersAgents: false } : {}),
     ...(props.composition?.afterAccess ? { afterAccess: props.composition.afterAccess } : {}),
     ...(props.composition?.principalTags ? { principalTags: props.composition.principalTags } : {}),
     ...(props.composition?.notes ? { notes: props.composition.notes } : {}),
     ...(inline ? { namespace: 'discussion-participants' } : {}),
   });
   return (
-    <ShareSheet
+    <ShareSheet host={SHARE_SHEET_HOST}
       model={controller.model}
       actions={controller.actions}
       adapter={adapter}
@@ -539,13 +569,15 @@ export function DiscussionParticipantsSheet(
     accountLifetime?: ServerAccountScopeLifetime;
     discussionId: string;
     discussionTitle: string;
-    roster: DiscussionParticipantsListResponseV1 | null;
+    roster: DiscussionParticipantRoster | null;
     management: DiscussionParticipantManagement | null;
     afterAccess: readonly SelectionListSectionDescriptor[];
     principalTags: (principal: SharePrincipalPresentation) => readonly string[];
     notes: readonly string[];
     onChanged?: () => void;
     onRequestClose: () => void;
+    /** A pane's measured height: the roster list scrolls within it instead of running past the pane's foot. */
+    maxHeight?: number;
   }>,
 ) {
   const noteKey = props.notes.join('\n');
@@ -565,6 +597,7 @@ export function DiscussionParticipantsSheet(
       onRequestClose={props.onRequestClose}
       presentation="inline"
       composition={composition}
+      {...(props.maxHeight === undefined ? {} : { maxHeight: props.maxHeight })}
     />
   );
 }
@@ -673,7 +706,7 @@ type DiscussionInviteButtonProps = Readonly<{
       draft?: undefined;
       discussionId: string;
       discussionTitle: string;
-      roster?: DiscussionParticipantsListResponseV1 | null;
+      roster?: DiscussionParticipantRoster | null;
       management?: DiscussionParticipantManagement | null;
       onChanged?: () => void;
     }>
@@ -702,8 +735,11 @@ function DiscussionDraftInviteList(props: Readonly<{
       ? current.filter(entry => participantKey(entry) !== key)
       : [...current, participant]);
   }, []);
-  const onChoose = React.useCallback((selection: ExecutableParticipantSelectionV1) => {
-    if (selection.kind === 'session') toggle({ kind: 'session', sessionId: selection.session.sessionId });
+  const onChoose = React.useCallback((selection: ExecutableParticipantSelectionV1, facts?: Readonly<{ bot: boolean }>) => {
+    if (selection.kind !== 'session') return;
+    const roomBot = latest.current.participants.find(participant => participant.kind === 'session' && participant.answerPolicy);
+    const answerPolicy = roomBot?.kind === 'session' ? roomBot.answerPolicy : 'when_mentioned';
+    toggle({ kind: 'session', sessionId: selection.session.sessionId, ...(facts?.bot ? { answerPolicy } : {}) });
   }, [toggle]);
   const viewerAccountId = props.accountLifetime.scope.accountId;
   const people = React.useMemo(() => ({
@@ -752,6 +788,8 @@ export const DiscussionInviteButton = React.memo(
     const phone = useSurfaceStateSize() === 'phone';
     const [open, setOpen] = React.useState(false);
     const anchorRef = React.useRef<View>(null);
+    const watchRoster = props.draft ? undefined : props.management?.watchRoster;
+    React.useEffect(() => open ? watchRoster?.() : undefined, [open, watchRoster]);
     const close = React.useCallback(() => setOpen(false), []);
     // The candidate list owns its scroll (SelectionList contract), so the popover's surface does not
     // scroll; the list gets what the pinned header and operation line leave of the popover's height.
@@ -778,7 +816,6 @@ export const DiscussionInviteButton = React.memo(
               accessibilityLabel={t('session.collaboration.discussion.invite.button')}
               expanded={open}
               hasPopup="dialog"
-              minimumInteractiveTargetSize={minimumInteractiveTargetSize}
               onPress={() => setOpen((value) => !value)}
             />
           ) : (
@@ -808,6 +845,12 @@ export const DiscussionInviteButton = React.memo(
             onRequestClose={close}
             backdrop={{ enabled: false }}
             portal={MODAL_AWARE_FLOATING_POPOVER_PORTAL_OPTIONS}
+            // A phone gets the shared bottom sheet (lab T2-Ip); the invite's own header names it there too.
+            phonePresentation="sheet"
+            sheetHeader="none"
+            accessibilityLabel={props.draft
+              ? t('session.collaboration.discussion.newPage.inviteTitle')
+              : t('session.collaboration.discussion.invite.title', { title: props.discussionTitle })}
           >
             {({ maxHeight }) => {
               const listMaxHeight = Math.max(0, maxHeight - chromeHeights.header - chromeHeights.footer);

@@ -1,19 +1,19 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import type { ManagedControllerV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import type { MachineProvisionerCheckResultV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import type { MachineProvisionersListResultV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import { readMachineProvisionerCredentialPurposeSelectorPathsV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useListPresentation } from '@/components/ui/lists/listPresentation';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { listServerProfiles } from '@/sync/domains/server/serverProfiles';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
-import { resolveMachinePickerPresence } from '@/sync/domains/machines/identity/resolveMachinePickerPresence';
-import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
-import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
 import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
@@ -23,191 +23,416 @@ import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { t } from '@/text';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { useManagedProvisioners } from './useManagedProvisioners';
-import { useManagedProvisionerPresentation } from './useManagedProvisionerPresentation';
-import { MachineProvisionerSections } from './MachineProvisionerSections';
-import type { ManagedProvisionerCard } from './managedMachineDisplay';
-import { useManagedControllerScope, type ManagedControllerScope } from './useManagedControllerScope';
-import type { MachinePresetCollectionSettledResult } from './machinePresetCollectionClient';
+import { readManagedProvisionerAvailabilities } from './managedProvisionerAvailability';
+import { describeManagedProvisionerReadiness } from './managedProvisionerReadiness';
+import { describeManagedProvisionerFailure, useManagedProvisionerPresentation, useManagedProvisionerRuntimeHost } from './useManagedProvisionerPresentation';
+import { MachineProvisionerFlowTiles, MachineProvisionerSections, MachineProvisionerSectionsSkeleton } from './MachineProvisionerSections';
+import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { machinePageHref } from '@/components/machines/page/machinePageHref';
+import { ManagedScopeRow } from './ManagedScopeRow';
+import { managedProvisionerStatusHint, type ManagedProvisionerCard } from './managedMachineDisplay';
+import { useManagedControllerScope, type ManagedControllerDraftSelection } from './useManagedControllerScope';
+import { buildManagedMachineConfigurationRoute } from './managedMachineConfigurationRoute';
+import { readMachineProvisionerHostAvailability } from '@happier-dev/cli-common/machines/managed/provisioners';
+import { showManagedGetTheAppModal } from './ManagedGetTheAppModal';
+import { homeAdministrationReachPath } from '@/components/settings/home/governance/homeAdministrationRoutes';
+import { createPluginSurfaceActionFailure } from '@/components/plugins/surfaces/actionFailure';
+import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 
-export type ManagedProvisionerSelection = Readonly<{ serverId: string; provisioner: string; controller: ManagedControllerV1; connectPurpose?: string }>;
-type MachineProvisionerPickerProps = Readonly<{
+/** The cloud group's one hand-off names no single provider (R8-8). */
+const showCloudHandoff = () => showManagedGetTheAppModal();
+
+/** Host discovery is needed before placing Account roles or any recipe without a controller. */
+function needsRuntimeHost(provisioner: MachineProvisionersListResultV1['provisioners'][number], controller: ManagedControllerV1 | undefined): boolean {
+    return !controller || provisioner.acquireExecutionTarget === 'account';
+}
+
+export type ManagedProvisionerSelection = Readonly<{ serverId: string; provisioner: string; controller?: ManagedControllerV1; connectPurpose?: string }>;
+export type MachineProvisionerPickerProps = Readonly<{
     serverId: string; presetOnly?: boolean;
+    /** Machine Security configures sandboxes on its named controller. */
+    controller?: ManagedControllerV1;
+    draftControllerSelection?: ManagedControllerDraftSelection;
+    sessionPlacement?: 'controller-local';
     /** Where "Set up this computer" leads when no machine here can manage yet (the Add form switches its own path). */
     onSetUpThisComputer?: () => void;
     /** Local presentation handoff to the same configurator, without navigation or acquisition. */
     onSelectProvisioner?: (selection: ManagedProvisionerSelection) => void;
     /**
-     * The "Managed from" scope of a page that shows its chip itself (beside the Add page's ways in). The
-     * picker then reads that controller and draws no chip of its own; without it, the picker owns one.
+     * The one-off flow's first step (lab machine-pick-1204 o-1): the cards become choice tiles, and the flow sheet's
+     * footer ("Nothing is created until you start" · Continue) is published here; Continue takes the chosen card's step.
      */
-    scope?: ManagedControllerScope;
+    flow?: Readonly<{
+        setFooter: (footer: React.ReactNode | null) => void;
+        /** The flow leaves for a page (the Machine's Isolation): the host closes first. */
+        onLeave: () => void;
+        /** The kind chosen before the person came Back from step two: it stays chosen. */
+        chosen?: string;
+    }>;
 }>;
+type ProvisionerCardDemand = 'all' | Readonly<{ id: string; title: string }> | null;
+const NO_PROVISIONERS: MachineProvisionersListResultV1['provisioners'] = [];
+
+// Discovery presents the declared offer. The configurator qualifies the actual launch choices.
+function isControllerLocalOffer({ descriptor }: MachineProvisionersListResultV1['provisioners'][number]): boolean {
+    return descriptor.sessionPlacement?.kind === 'controller-local';
+}
 
 export function MachineProvisionerPicker(props: MachineProvisionerPickerProps) {
     useServerProfilesGeneration();
-    const [selectedHome, setSelectedHome] = React.useState(props.serverId);
+    const [chosenHome, setChosenHome] = React.useState('');
+    const selectedHome = props.serverId || chosenHome;
     if (!selectedHome) return <View testID="managed-picker"><ItemGroup title={t('managedMachines.receipt.joins')}>
-        {listServerProfiles().map(home => <Item key={home.id} testID={`managed-picker.home:${home.id}`} title={resolveHomeDisplayLabel(home, home.id)} onPress={() => setSelectedHome(home.id)} />)}
+        {listServerProfiles().map(home => <Item key={home.id} testID={`managed-picker.home:${home.id}`} title={resolveHomeDisplayLabel(home, home.id)} onPress={() => setChosenHome(home.id)} />)}
     </ItemGroup></View>;
-    const shared = { serverId: selectedHome, presetOnly: props.presetOnly, onSelectProvisioner: props.onSelectProvisioner,
-        onSetUpThisComputer: props.onSetUpThisComputer };
-    // A page's scope speaks only for the Home it was made for.
-    return props.scope && selectedHome === props.serverId
-        ? <MachineProvisionerCatalog key={selectedHome} {...shared} scope={props.scope} pageOwnsChip />
-        : <MachineProvisionerOwnScopeCatalog key={selectedHome} {...shared} />;
+    return <MachineProvisionerCatalog key={selectedHome} {...props} serverId={selectedHome} />;
 }
 
-function MachineProvisionerOwnScopeCatalog(props: Omit<MachineProvisionerPickerProps, 'scope'>) {
-    const scope = useManagedControllerScope({ serverId: props.serverId, testIDPrefix: 'managed-picker.controller' });
-    return <MachineProvisionerCatalog {...props} scope={scope} pageOwnsChip={false} />;
-}
-
-function MachineProvisionerCatalog(props: Omit<MachineProvisionerPickerProps, 'scope'> & Readonly<{ scope: ManagedControllerScope; pageOwnsChip: boolean }>) {
-    useMachineReachabilityRevision();
+/**
+ * The provider catalog's one reading for a Home and a controller: its offers as cards (status, repair, the next
+ * step), what waits for a computer, and the page-level line. The Add-a-machine picker paints it as sections; a
+ * Machine's Add a sandbox sheet paints the same cards as its kind list.
+ */
+export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProps, cardDemand: ProvisionerCardDemand = 'all') {
     const handler = React.useRef<(registration: ActionApprovalRegistration) => void>(() => {});
     const onApprovalPending = React.useCallback((registration: ActionApprovalRegistration) => handler.current(registration), []);
-    const [checks, setChecks] = React.useState<Readonly<Record<string, MachinePresetCollectionSettledResult<MachineProvisionerCheckResultV1>>>>({});
-    const checksAccount = React.useRef<string | null>(null);
-    const scope = props.scope;
-    const controller = scope.controller;
+    // "Managed from": the Machine that runs the offers placed on a Machine. The invoking host can also place
+    // an Account role on it when the browser cannot run that role.
+    const scope = useManagedControllerScope({ serverId: props.serverId, preferred: props.controller,
+        delegatedPreset: props.controller !== undefined, observeThisComputer: !props.presetOnly && !props.controller,
+        draftSelection: props.draftControllerSelection,
+        testIDPrefix: 'managed-picker.controller' });
+    const controller = props.presetOnly ? undefined : scope.controller;
+    // The chosen machine's pushed presence: while it is offline, what it runs is said offline, never "Ready" from its last check.
+    const controllerOffline = controller !== undefined && scope.controllerOffline;
     const catalog = useManagedProvisioners(props.serverId, onApprovalPending, controller);
+    const readsCards = cardDemand !== null;
+    const allCards = cardDemand === 'all';
+    const selectedCard = cardDemand && cardDemand !== 'all' ? catalog.provisionersByKey.get(cardDemand.id) : undefined;
+    const provisioners = React.useMemo(() => {
+        if (!readsCards) return NO_PROVISIONERS;
+        const source = allCards ? catalog.provisioners : selectedCard ? [selectedCard] : NO_PROVISIONERS;
+        return props.sessionPlacement === 'controller-local'
+            ? source.filter(isControllerLocalOffer) : source;
+    }, [readsCards, allCards, selectedCard, catalog.provisioners, props.sessionPlacement]);
+    const { checks, setChecks, isCurrentFor } = catalog;
     const approval = useActionApprovalContinuation({ serverId: props.serverId, scopeKey: JSON.stringify([props.serverId, catalog.binding?.accountId]), onExecuted: () => {} });
     handler.current = approval.requestApproval;
     const router = useRouter();
     const [error, setError] = React.useState<string | null>(null);
+    const [repairOperation, setRepairOperation] = React.useState<Readonly<{
+        id: string; binding: ServerCredentialAccountScopeBinding; controller: ManagedControllerV1 | undefined;
+    } & ({ kind: 'pending' } | { kind: 'opened' }
+        | { kind: 'failed'; outcome: NonNullable<ManagedProvisionerCard['repairFailure']> })> | null>(null);
     const compact = useViewportClass() === 'compact';
-    const presentation = useManagedProvisionerPresentation({ serverId: props.serverId, controller });
+    const presentation = useManagedProvisionerPresentation({ serverId: props.serverId, controller: readsCards ? controller : undefined,
+        accountScope: readsCards ? catalog.binding?.scope : undefined,
+        purpose: props.presetOnly ? 'presentation' : 'picker', declarationsOnly: props.presetOnly, onApprovalPending });
     const { localized, markFor } = presentation;
+    const accountHost = useManagedProvisionerRuntimeHost({ serverId: props.serverId, accountScope: !readsCards || props.presetOnly ? undefined : catalog.binding?.scope });
     const repairAbort = React.useRef<AbortController | null>(null);
     React.useEffect(() => () => repairAbort.current?.abort(), [catalog.binding, controller]);
     React.useEffect(() => {
         const binding = catalog.binding;
-        if (!binding || !catalog.homeId || !catalog.client || !controller) return;
+        if (!readsCards || props.presetOnly || !binding || !catalog.homeId || !catalog.client || catalog.reading) return;
+        const needsAccountHost = provisioners.some(provisioner => needsRuntimeHost(provisioner, controller));
+        if (needsAccountHost && accountHost === null) return;
+        if (needsAccountHost && accountHost === 'unavailable') { setError('unavailable'); return; }
         const abort = new AbortController();
         const retirement = binding.onRetire(() => abort.abort());
         // The last answers stay while this read runs, even across a refreshed binding of the same Account;
         // a settled read replaces them, and another Account never sees them.
-        if (checksAccount.current !== binding.accountId) { checksAccount.current = binding.accountId; setChecks({}); }
-        // Each provisioner settles on its own: a slow or failed check never holds back the others' answers.
+        // The controller returns one group of answers. Account-hosted checks can settle independently.
         const current = () => !abort.signal.aborted && binding.isCurrent();
-        void Promise.all(catalog.provisioners.map(async provisioner => {
-            const id = buildQualifiedPluginContributionKey(provisioner.contribution);
-            const result = await catalog.client!.read('machines.provisioners.check', { homeId: catalog.homeId!, controller, contribution: provisioner.contribution }, { signal: abort.signal, onApprovalPending });
-            if (current()) setChecks(previous => ({ ...previous, [id]: result }));
-        })).then(() => { if (current()) setError(null); })
+        type Availability = Awaited<ReturnType<typeof readManagedProvisionerAvailabilities>[number]>;
+        let pendingChecks: Record<string, Availability> | null = null;
+        let flushHandle: number | null = null;
+        let microtaskScheduled = false;
+        const flushChecks = () => {
+            flushHandle = null;
+            microtaskScheduled = false;
+            const batch = pendingChecks;
+            pendingChecks = null;
+            if (batch && current()) setChecks(previous => ({ ...previous, ...batch }));
+        };
+        const enqueueCheck = (id: string, result: Availability) => {
+            pendingChecks ??= {};
+            pendingChecks[id] = result;
+            if (flushHandle !== null || microtaskScheduled) return;
+            if (typeof requestAnimationFrame === 'function') {
+                flushHandle = requestAnimationFrame(flushChecks);
+            } else {
+                microtaskScheduled = true;
+                queueMicrotask(flushChecks);
+            }
+        };
+        const readChecks = async () => {
+          try {
+            const requests = provisioners.flatMap(provisioner => {
+              const id = buildQualifiedPluginContributionKey(provisioner.contribution);
+              if (!isCurrentFor(id)) return [];
+              const placement = readMachineProvisionerHostAvailability({ ...(accountHost && accountHost !== 'unavailable' ? accountHost : { host: 'native' as const }),
+                  provisioner: provisioner.descriptor, acquireExecutionTarget: provisioner.acquireExecutionTarget, controller });
+              if (!placement.available || placement.requiresController) return [];
+              const checkController = placement.controller;
+              return [{ id, occurrenceId: provisioner.occurrenceId,
+                  nativeInput: { homeId: catalog.homeId!, ...(checkController ? { controller: checkController } : {}), contribution: provisioner.contribution } }];
+            });
+            await Promise.all(readManagedProvisionerAvailabilities({ binding, client: catalog.client!, signal: abort.signal, onApprovalPending }, requests)
+                .map(async (read, index) => {
+                    const result = await read;
+                    if (current()) enqueueCheck(requests[index]!.id, result);
+                }));
+          } finally {
+            if (flushHandle !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(flushHandle);
+            flushChecks();
+          }
+        };
+        void readChecks().then(() => { if (current()) setError(null); })
             .catch(() => { if (current()) setError('unavailable'); });
-        return () => { abort.abort(); retirement.dispose(); };
-    }, [catalog.binding, catalog.homeId, catalog.client, catalog.provisioners, controller, onApprovalPending]);
-    const open = (contribution: string, connectPurpose?: string) => {
-        if (catalog.error || !catalog.binding?.isCurrent()) return;
+        return () => {
+            if (flushHandle !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(flushHandle);
+            pendingChecks = null;
+            abort.abort();
+            retirement.dispose();
+        };
+    }, [readsCards, props.presetOnly, catalog.binding, catalog.homeId, catalog.client, provisioners, catalog.reading, controller, onApprovalPending, accountHost, setChecks, isCurrentFor]);
+    const open = (contribution: string, placedController: ManagedControllerV1 | undefined, connectPurpose?: string) => {
+        if (!catalog.isCurrentFor(contribution)) return;
+        const handoff = placedController ? { controller: placedController } : {};
         if (props.onSelectProvisioner) {
-            if (controller && catalog.binding?.isCurrent()) props.onSelectProvisioner({ serverId: props.serverId, provisioner: contribution, controller,
+            if (catalog.binding?.isCurrent()) props.onSelectProvisioner({ serverId: props.serverId, provisioner: contribution, ...handoff,
                 ...(connectPurpose ? { connectPurpose } : {}) });
             return;
         }
-        const params = new URLSearchParams({ serverId: props.serverId });
-        if (connectPurpose) params.set('connectPurpose', connectPurpose);
-        if (props.presetOnly) params.set('presetOnly', 'true');
-        if (controller) { params.set('machineId', controller.machineId); params.set('installationId', controller.installationId); }
-        router.push(`/settings/machines/add/${encodeURIComponent(contribution)}?${params.toString()}` as never);
+        router.push(buildManagedMachineConfigurationRoute({ serverId: props.serverId, provisioner: contribution,
+            ...handoff, ...(props.presetOnly ? { presetOnly: true } : {}),
+            ...(connectPurpose ? { connectPurpose } : {}) }) as never);
     };
-    const cards: ManagedProvisionerCard[] = catalog.provisioners.flatMap(provisioner => {
-        const location = provisioner.descriptor.billing.location;
-        const id = buildQualifiedPluginContributionKey(provisioner.contribution);
-        const outcome = checks[id];
-        const check = outcome?.kind === 'succeeded' ? outcome.value : undefined;
-        const repairAction = check?.prerequisites?.find(prerequisite => prerequisite.status !== 'available' && prerequisite.repairAction)?.repairAction;
-        const missingExecutable = check?.prerequisites?.some(prerequisite => prerequisite.status !== 'available');
-        const noAccount = check?.code === 'credential_unavailable' || outcome?.kind === 'failed' && outcome.code === 'credential_unavailable';
-        // A check that failed or never ran says nothing about this provisioner: it stays neutral and the catalog's one line owns the cause.
-        const unreadable = outcome?.kind === 'failed' && !noAccount;
-        const statusLabel = check?.status ? localized(provisioner.contribution.pluginId, check.status)
-            : noAccount ? t('managedMachines.add.status.noAccount')
-            : check ? t(check.available ? 'managedMachines.add.status.ready'
-                : missingExecutable ? 'managedMachines.add.status.notInstalled' : 'managedMachines.add.status.needsSetup')
-                : unreadable ? '' : t('managedMachines.add.status.checking');
-        const title = localized(provisioner.contribution.pluginId, provisioner.descriptor.title);
+    // Home reachability belongs to the page (one line with its fix); native readiness facts stay on their cards.
+    let homeUnreachable = false;
+    const waiting: string[] = [];
+    // Two provisioners of one product ("Cua") are told apart by what each creates, from their own declarations;
+    // a card and the list of what waits for a computer name them the same way.
+    const titleCounts = new Map<string, number>();
+    const titledProvisioners = provisioners.map(provisioner => {
+        const title = cardDemand && cardDemand !== 'all' ? cardDemand.title : localized(provisioner.contribution.pluginId, provisioner.descriptor.title);
+        if (allCards) titleCounts.set(title, (titleCounts.get(title) ?? 0) + 1);
+        return { provisioner, title };
+    });
+    const titleOf = (title: string, kind: string | undefined) => (titleCounts.get(title) ?? 0) > 1 && kind
+        ? `${title} ${kind}` : title;
+    const cards: ManagedProvisionerCard[] = titledProvisioners.flatMap<ManagedProvisionerCard>(({ provisioner, title: baseTitle }) => {
         const kind = provisioner.descriptor.kindTitle ? localized(provisioner.contribution.pluginId, provisioner.descriptor.kindTitle) : undefined;
-        // Two provisioners of one product ("Cua") are told apart by what each creates, from their own declarations.
-        const sharesTitle = catalog.provisioners.some(other => other !== provisioner
-            && localized(other.contribution.pluginId, other.descriptor.title) === title);
-        // A kind reads inside a title ("Cua sandbox"); shown on its own, as a badge or row subtitle, it starts a label.
-        return [{ id, title: sharesTitle && kind ? `${title} ${kind}` : title,
-            kind: kind ? kind.charAt(0).toLocaleUpperCase() + kind.slice(1) : undefined,
+        const title = titleOf(baseTitle, kind);
+        const id = buildQualifiedPluginContributionKey(provisioner.contribution);
+        const isCurrent = isCurrentFor(id);
+        const local = isControllerLocalOffer(provisioner);
+        if (props.presetOnly) return [{ id, title,
             description: provisioner.descriptor.description ? localized(provisioner.contribution.pluginId, provisioner.descriptor.description) : '',
-            location: location === 'local' ? 'local' : 'cloud', mark: (size: number) => markFor(provisioner, size),
-            status: { tone: check ? check.available && location !== 'unknown' ? 'ready' : 'attention' : noAccount ? 'attention' : 'none',
-                label: [statusLabel, location === 'unknown' ? t('managedMachines.add.status.billingUnknown') : null].filter(Boolean).join(' · ') },
-            action: repairAction ? { kind: 'repair', label: t(noAccount ? 'managedMachines.add.action.connect'
-                : missingExecutable ? 'managedMachines.add.action.getApp' : 'managedMachines.add.action.setUp'), onPress: () => {
+            location: local ? 'local' : 'cloud', billing: provisioner.descriptor.billing.location, enrollmentRole: provisioner.descriptor.enrollmentRole,
+            acquire: provisioner.acquireExecutionTarget === 'daemon' ? 'daemon' : 'account', canSetUpHere: true,
+            mark: (size: number) => markFor(provisioner, size),
+            status: { tone: 'none', label: '' }, action: { kind: 'choose', label: t('managedMachines.add.action.choose'),
+                onPress: () => open(id, undefined), disabled: !isCurrent } }];
+        const location = provisioner.descriptor.billing.location;
+        const currentRepair = repairOperation?.id === id && repairOperation.binding === catalog.binding
+            && repairOperation.controller?.machineId === controller?.machineId
+            && repairOperation.controller?.installationId === controller?.installationId ? repairOperation : null;
+        const outcome = checks[id];
+        // The provisioner's own browser-reachability fact, read by the same owner that refuses its acquire.
+        const placement = readMachineProvisionerHostAvailability({ ...(accountHost && accountHost !== 'unavailable' ? accountHost : { host: 'native' as const }),
+            provisioner: provisioner.descriptor, acquireExecutionTarget: provisioner.acquireExecutionTarget, controller });
+        if (placement.requiresController && local) { waiting.push(title); return []; }
+        // A card the offline controller runs keeps its place and says so; its retained check returns when it is back.
+        const offline = local && controllerOffline;
+        const hostPending = needsRuntimeHost(provisioner, controller) && (accountHost === null || accountHost === 'unavailable');
+        const needsApp = !hostPending && !placement.available && !placement.requiresController;
+        const readiness = describeManagedProvisionerReadiness({ check: outcome?.kind === 'succeeded' ? outcome.value : undefined,
+            failure: outcome?.kind === 'failed' ? outcome.code : null });
+        const repairAction = readiness.repair?.action;
+        // Conditionally credentialed providers enter their selector form before offering account setup.
+        const connectPurpose = readiness.kind === 'needsAccount' ? provisioner.credentialPurposes?.find(({ purpose }) =>
+            readMachineProvisionerCredentialPurposeSelectorPathsV1(provisioner.descriptor, purpose.purpose).length === 0)?.purpose.purpose : undefined;
+        // A failed read keeps the offer with a reason and an explicit retry, never an empty disabled card.
+        if (readiness.homeUnreachable) homeUnreachable = true;
+        // The floor says the state in a word (lab m-add); the provider's own words, or why a check failed, are the hint.
+        const statusLabel = placement.requiresController ? '' : offline ? t('status.offline') : needsApp ? t('managedMachines.add.status.needsApp')
+            : readiness.homeUnreachable ? t('managedMachines.add.status.needsSetup')
+            : readiness.kind === 'needsAccount' ? t('managedMachines.add.status.noAccount')
+            : readiness.kind === 'ready' ? t('managedMachines.add.status.ready')
+            : readiness.kind === 'needsInstall' ? t('managedMachines.add.status.notInstalled')
+            : readiness.kind === 'needsSetup' ? t('managedMachines.add.status.needsSetup')
+            : readiness.kind === 'unavailable' ? t('managedMachines.add.status.unavailable')
+            : t('managedMachines.add.status.checking');
+        const hint = offline || placement.requiresController || needsApp || readiness.homeUnreachable || readiness.kind === 'ready' ? undefined
+            : readiness.status ? managedProvisionerStatusHint(localized(provisioner.contribution.pluginId, readiness.status), statusLabel)
+            : readiness.failure && readiness.kind === 'unavailable' ? describeManagedProvisionerFailure(readiness.failure) : undefined;
+        return [{ id, title,
+            description: provisioner.descriptor.description ? localized(provisioner.contribution.pluginId, provisioner.descriptor.description) : '',
+            ...(hint ? { hint } : {}),
+            ...(kind !== undefined ? { kind } : {}),
+            location: local ? 'local' : 'cloud', billing: location, enrollmentRole: provisioner.descriptor.enrollmentRole,
+            acquire: placement.executionTarget,
+            canSetUpHere: placement.available && !placement.requiresController
+                && (readiness.canConfigure || readiness.kind === 'unavailable' || repairAction !== undefined),
+            ...(readiness.kind !== 'ready' ? { needsSetup: true as const } : {}),
+            ...(readiness.homeUnreachable ? { homeUnreachable: true as const } : {}),
+            ...(readiness.repair ? { repairAction: readiness.repair.action,
+                ...(readiness.repair.setupSources ? { setupSources: readiness.repair.setupSources } : {}) } : {}),
+            mark: (size: number) => markFor(provisioner, size),
+            repairFailure: currentRepair?.kind === 'failed' ? currentRepair.outcome : undefined,
+            ...(currentRepair?.kind === 'pending' ? { repairPending: true as const } : {}),
+            // Amber means "needs you": a service nobody connected or a tool not yet installed is an offer, so it stays quiet.
+            // Unknown billing is not a state: the slot says the next step, or nothing beyond the readiness word.
+            status: { tone: offline ? 'none' : readiness.tone, label: statusLabel },
+            // Its configurator picks the Machine that runs it: the card offers the same Choose as a ready one.
+            action: placement.requiresController ? { kind: 'choose', label: t('managedMachines.add.action.choose'),
+                onPress: () => open(id, undefined), disabled: !isCurrent || hostPending }
+            : offline ? { kind: 'choose', label: t('managedMachines.add.action.choose'), onPress: () => {}, disabled: true }
+            : needsApp ? { kind: 'handoff', label: t('managedMachines.add.action.getTheApp'),
+                onPress: () => showManagedGetTheAppModal(title) }
+            : readiness.homeUnreachable ? { kind: 'repair', label: t('homeGovernance.reach.setAddress'),
+                onPress: () => router.push(homeAdministrationReachPath(props.serverId) as never) }
+            // Only the card's own failed check offers Retry here; a failed controller catalog is said once, by the
+            // page line and its Retry, while each card keeps the step its own answer gives (Connect pairs with No account).
+            : readiness.kind === 'unavailable' ? { kind: 'retry', label: t('common.retry'), onPress: catalog.refresh }
+            // Opening an install guide cannot tell us the install completed: offer its existing check again.
+            : repairAction && currentRepair?.kind === 'opened'
+                ? { kind: 'retry', label: t('machinePresets.setup.tab.checkAgain'), onPress: () => { setRepairOperation(null); catalog.refresh(); } }
+            : repairAction ? { kind: 'repair', repair: readiness.repair?.kind === 'connect' ? 'connect' : readiness.repair?.kind === 'install' ? 'install' : 'setUp',
+                label: t(readiness.repair?.kind === 'connect' ? 'managedMachines.add.action.connect'
+                : readiness.repair?.kind === 'install' ? 'managedMachines.add.action.getApp' : 'managedMachines.add.action.setUp'),
+                disabled: currentRepair?.kind === 'pending', onPress: () => {
                 const binding = catalog.binding;
                 if (!binding?.isCurrent()) return;
                 repairAbort.current?.abort();
                 const abort = new AbortController(); repairAbort.current = abort;
+                const pending = { kind: 'pending' as const, id, binding, controller };
+                setRepairOperation(pending);
                 void presentation.repair(repairAction, binding, abort.signal).then(outcome => {
                     if (abort.signal.aborted || !binding.isCurrent()) return;
-                    if (outcome.ok) catalog.refresh(); else setError(outcome.reason);
-                }).catch(() => { if (!abort.signal.aborted && binding.isCurrent()) setError('unavailable'); });
-            } } : { kind: 'choose', label: t(noAccount ? 'managedMachines.add.action.connect' : 'managedMachines.add.action.choose'),
-                onPress: () => open(id, noAccount ? provisioner.credentialPurposes?.[0]?.purpose.purpose : undefined),
-                // Retained checks describe the card; the current controller catalog admits the handoff.
-                ...(catalog.error || !catalog.binding?.isCurrent() || unreadable ? { disabled: true } : {}) } }];
+                    if (outcome.ok) { setRepairOperation({ kind: 'opened', id, binding, controller }); catalog.refresh(); }
+                    else setRepairOperation({ kind: 'failed', id, binding, controller, outcome });
+                }).catch(() => { if (!abort.signal.aborted && binding.isCurrent()) setRepairOperation({ kind: 'failed', id, binding, controller,
+                    outcome: createPluginSurfaceActionFailure('unavailable', 'unavailable') }); })
+                    .finally(() => setRepairOperation(previous => previous === pending ? null : previous));
+            } } : { kind: 'choose', label: t(connectPurpose ? 'managedMachines.add.action.connect' : 'managedMachines.add.action.choose'),
+                onPress: () => open(id, placement.controller, connectPurpose),
+                // Retained checks describe the card; its answering catalog owns whether the handoff is current.
+                ...(!isCurrent || hostPending || !readiness.canConfigure
+                    ? { disabled: true } : {}) } }];
     });
     const controllerName = scope.machine ? getMachineSentenceName(scope.machine) : '';
-    const observedMachines = React.useMemo(() => scope.machine ? [scope.machine] : [], [scope.machine]);
-    const presenceNowMs = useMachinePresenceNowMs(observedMachines);
-    const controllerPresence = scope.machine ? resolveMachinePickerPresence(scope.machine, presenceNowMs,
-        catalog.binding?.isCurrent() ? catalog.binding.scope : null).status : 'unknown';
-    const checkFailed = Object.values(checks).some(result => result.kind === 'failed' && result.code !== 'credential_unavailable');
-    const failure = catalog.error ?? error ?? (checkFailed ? 'unavailable' : null);
-    // The controller's own state, said once under the chip that changes it.
-    // A catalog that answered speaks for itself; presence only explains an empty or failed one.
-    const scopeState = !controller ? null
-        : (failure || cards.length === 0) && controllerPresence === 'offline' ? <SurfaceStateCard testID="managed-picker.offline" kind="unavailable" size="line"
-            title={t('managedMachines.add.controllerOffline', { controller: controllerName })} action={{ label: t('common.retry'), onPress: catalog.refresh }} />
-        : failure || cards.length === 0 && controllerPresence === 'unknown' ? <SurfaceStateCard testID="managed-picker.unavailable" kind={controllerPresence === 'unknown' ? 'unavailable' : 'error'} size="line" diagnosticCode={failure ?? undefined}
-            title={t('managedMachines.add.controllerUnreadable', { controller: controllerName })} action={{ label: t('common.retry'), onPress: catalog.refresh }} />
-        : catalog.loading && cards.length === 0 ? <SurfaceStateCard kind="loading" size="line" title={t('managedMachines.providers.loading')} />
-        : !catalog.loading && cards.length === 0 ? <SurfaceStateCard kind="empty" size="line" title={t('managedMachines.providers.empty')} />
+    const failedCheck = allCards ? Object.values(checks).find(result => result.kind === 'failed' && result.code !== 'credential_unavailable') : undefined;
+    const checkFailed = failedCheck?.kind === 'failed';
+    const failure = catalog.error ?? error ?? (failedCheck?.kind === 'failed' ? failedCheck.code : null);
+    // A list that loaded with some checks failed is a partial read: its cards stay, and the line says only that.
+    const partialRead = !catalog.error && !error && checkFailed && cards.length > 0;
+    // The controller's own state, said once, and only about a catalog that answered: while the first read
+    // runs, the skeleton holds the page and nothing asks for a Machine yet.
+    // Account providers need no Machine (plan 58): "none online" is said only once the catalog has nothing else to offer.
+    const scopeState = !allCards || props.presetOnly || catalog.loading ? null : !controller ? (scope.hasCandidates && (scope.hasOnlineCandidate || cards.length === 0)
+            ? <SurfaceStateCard testID="managed-picker.no-online-controller" kind="unavailable" size="line"
+            title={t(scope.hasOnlineCandidate ? 'managedMachines.add.chooseController' : 'managedMachines.add.noOnlineController')} />
+            : null)
+        // Offline is said once, on the page, from the controller's presence; a check failing because of it adds nothing.
+        : controllerOffline ? <SurfaceStateCard testID="managed-picker.controller-offline" kind="unavailable" size="line"
+            title={t('managedMachines.add.controllerOffline', { controller: controllerName })} />
+        : failure ? <SurfaceStateCard testID="managed-picker.unavailable" kind="error" size="line" diagnosticCode={failure}
+            diagnosticDetail={failure ? describeManagedProvisionerFailure(failure) : undefined}
+            title={t(partialRead ? 'managedMachines.add.checksUnreadable' : 'managedMachines.add.controllerUnreadable', { controller: controllerName })}
+            action={{ label: t('common.retry'), onPress: catalog.refresh }} />
+        // A Machine's sandbox catalog has nothing to make here; "create a machine" is the Add-a-machine picker's line.
+        : cards.length === 0 ? <SurfaceStateCard testID="managed-picker.empty" kind="empty" size="line"
+            title={props.sessionPlacement === 'controller-local'
+                ? t('machineDetailPage.isolation.add.noKinds', { machine: controllerName })
+                : t('managedMachines.providers.empty')} />
         : null;
-    const localResources = Object.values(checks).flatMap(result => result.kind === 'succeeded' && result.value.localResources
-        ? [result.value.localResources] : [])[0];
-    const localDescription = !compact && localResources?.availableCpuCores !== undefined && localResources.availableMemoryBytes !== undefined
+    const localResourceCheck = allCards ? Object.values(checks).find(result => result.kind === 'succeeded' && result.value.localResources) : undefined;
+    const localResources = localResourceCheck?.kind === 'succeeded' ? localResourceCheck.value.localResources : undefined;
+    const localDescription = !allCards || props.presetOnly ? '' : !compact && localResources?.availableCpuCores !== undefined && localResources.availableMemoryBytes !== undefined
         && localResources.availableDiskBytes !== undefined
         ? t('managedMachines.add.localDescription', { computer: controllerName, cores: String(localResources.availableCpuCores),
             memory: formatHappierDataBytes(localResources.availableMemoryBytes, { kind: 'memory' }), disk: formatHappierDataBytes(localResources.availableDiskBytes, { kind: 'storage' }) })
         : t('managedMachines.add.localDescriptionShort', { computer: controllerName });
-    // A page sets the chip on its first section's header; a grouped surface (the composer's modal) has no
-    // section header actions, so the same chip leads the picker as its own "Managed from" row.
-    // On a phone the chip is wider than a header action may be, so it also leads as its own row there.
     const pageSections = useListPresentation() === 'page' && !compact;
-    const chip = props.pageOwnsChip ? null : scope.chip;
-    const scopeRow = !pageSections && chip ? <ItemGroup>
-        {/* The chip is wider than a short value beside a label, so it sits beneath "Managed from". */}
-        <Item testID="managed-picker.scope" title={t('managedMachines.config.managedFrom')} mode="info" showChevron={false} rightElement={chip}
-            accessoryLayout="stacked" />
-    </ItemGroup> : null;
+    // "Managed from" sits where it applies: on the section of offers a Machine runs (MachineProvisionerSections).
+    const sectionScope = !props.presetOnly && scope.chip ? { chip: scope.chip, placement: pageSections ? 'header' as const : 'row' as const } : undefined;
+    const shown = cards.length > 0 || waiting.length > 0;
     const retryMachineList = () => { void getSyncSingleton().refreshMachines({ serverId: props.serverId }).catch(() => {}); };
     const setUpThisComputer = props.onSetUpThisComputer ?? (() => router.push('/settings/machines/add?path=thisComputer' as never));
+    // The first read reserves the catalog's own layout (its cards' skeletons), not a lone loading line.
+    const reading = !shown && (catalog.loading || !props.presetOnly && !scope.hasCandidates && scope.machineList === 'loading');
+    // What the folded computer-run kinds wait for: a computer added at all, one online, or a choice among online ones.
+    const waitingFor: 'computer' | 'online' | 'choice' = !scope.hasCandidates ? 'computer' : scope.hasOnlineCandidate ? 'choice' : 'online';
+    return { approval, router, cards, waiting, waitingFor, scope, scopeState, homeUnreachable, catalog, compact, localDescription,
+        sectionScope, shown, reading, pageSections, retryMachineList, setUpThisComputer, controllerName, controller };
+}
+
+function MachineProvisionerCatalog(props: MachineProvisionerPickerProps) {
+    const { approval, router, cards, waiting, waitingFor, scope, scopeState, homeUnreachable, catalog, compact, localDescription,
+        sectionScope, shown, reading, pageSections, retryMachineList, setUpThisComputer, controllerName, controller } = useMachineProvisionerCatalog(props);
+    const flow = props.flow;
+    const [chosenId, setChosenId] = React.useState<string | null>(flow?.chosen ?? null);
+    const chosen = chosenId === null ? undefined : cards.find(card => card.id === chosenId);
+    // Cards are rebuilt each render: the footer depends on whether Continue can be pressed, and presses through one stable handler.
+    const canContinue = chosen !== undefined && !chosen.action.disabled;
+    const continueWithChosen = useEventCallback(() => { if (chosen && !chosen.action.disabled) chosen.action.onPress(); });
+    const setFlowFooter = flow?.setFooter;
+    React.useEffect(() => {
+        if (!setFlowFooter) return;
+        setFlowFooter(<ModalCardFooterActions note={t('managedOneOff.nothingCreated')} noteTestID="managed-picker.flow.note">
+            <RoundButton testID="managed-picker.flow.continue" title={t('common.continue')} disabled={!canContinue}
+                onPress={continueWithChosen} />
+        </ModalCardFooterActions>);
+    }, [setFlowFooter, canContinue, continueWithChosen]);
+    React.useEffect(() => setFlowFooter ? () => setFlowFooter(null) : undefined, [setFlowFooter]);
+    const openIsolation = flow && controller ? () => {
+        flow.onLeave();
+        router.push(machinePageHref({ door: 'rail', target: { machineId: controller.machineId, serverId: props.serverId },
+            tab: { id: 'security', page: 'isolation' } }) as never);
+    } : undefined;
+    // Several Machines can run the local kinds: which one stays a choice, drawn as the flow's field, not a card;
+    // one Machine needs none, and the "On <machine>" group names it (lab o-1). The first read draws it too.
+    const flowManagedFrom = flow && scope.chip && (!controller || (scope.selection?.candidates.length ?? 0) > 1) ? scope.chip : undefined;
+    const openApproval = () => router.push(buildApprovalHref(approval.approvalId!, props.serverId) as never);
+    const homeCaveat = homeUnreachable ? <SurfaceStateCard testID="managed-picker.caveat" kind="warning" size="line" title={t('managedMachines.add.homeUnreachable')}
+        action={{ label: t('homeGovernance.reach.setAddress'), onPress: () => router.push(homeAdministrationReachPath(props.serverId) as never) }} /> : null;
+    useCurrentUiContextLocalCommands(approval.approvalId ? [{
+        key: 'approval.open', title: t('approvals.details'), invoke: openApproval,
+    }] : []);
     return <View testID="managed-picker">
         {approval.approvalId ? <AttentionBanner testID="managed-picker.approval" title={t('approvals.title')} description={t('approvals.status.open')}
-            action={{ label: t('approvals.details'), onPress: () => router.push(`/inbox/approvals/${encodeURIComponent(approval.approvalId!)}?serverId=${encodeURIComponent(props.serverId)}` as never) }} /> : null}
-        {!scope.hasCandidates && catalog.error ? <SurfaceStateCard testID="managed-picker.unavailable" kind="error"
-            title={t('managedMachines.providers.unavailable')} diagnosticCode={catalog.error} action={{ label: t('common.retry'), onPress: catalog.refresh }} />
-            : !scope.hasCandidates && scope.machineList === 'loading' ? <SurfaceStateCard testID="managed-picker.machines-loading" kind="loading" size="line"
-            title={t('managedMachines.providers.loading')} />
-            : !scope.hasCandidates && scope.machineList === 'unavailable' ? <SurfaceStateCard testID="managed-picker.machines-unavailable" kind="error"
+            action={{ label: t('approvals.details'), onPress: openApproval }} /> : null}
+        {(props.presetOnly || !scope.hasCandidates) && !shown && catalog.error ? <SurfaceStateCard testID="managed-picker.unavailable" kind="error"
+            title={t('managedMachines.providers.unavailable')} diagnosticCode={catalog.error}
+            diagnosticDetail={describeManagedProvisionerFailure(catalog.error)} action={{ label: t('common.retry'), onPress: catalog.refresh }} />
+            : reading ? <MachineProvisionerSectionsSkeleton compact={compact} flow={flow !== undefined} managedFrom={flowManagedFrom}
+                testID="managed-picker.loading" />
+            : props.presetOnly && !shown ? <SurfaceStateCard testID="managed-picker.empty" kind="empty" size="line" title={t('managedMachines.providers.empty')} />
+            : !scope.hasCandidates && !shown && scope.machineList === 'unavailable' ? <SurfaceStateCard testID="managed-picker.machines-unavailable" kind="error"
             title={t('managedMachines.providers.unavailable')} action={{ label: t('common.retry'), onPress: retryMachineList }} />
-            : !scope.hasCandidates ? <SurfaceStateCard testID="managed-picker.no-controller" kind="empty"
+            : !scope.hasCandidates && !shown ? <SurfaceStateCard testID="managed-picker.no-controller" kind="empty"
             title={t('managedMachines.add.noControllerTitle')} reason={t('managedMachines.add.noControllerReason')}
             action={{ label: t('managedMachines.add.setUpThisComputer'), onPress: setUpThisComputer }} />
-            : cards.length > 0 ? <>
-                {scopeRow}
-                {/* The line is page content like the sections beneath it: an edge-only section gives it the page column. */}
-                {scopeState ? <ItemGroup surface="none">{scopeState}</ItemGroup> : null}
-                <MachineProvisionerSections cards={cards} compact={compact} testID="managed-picker.provisioners" scope={pageSections && chip ? chip : undefined}
-                    localTitle={t('managedMachines.add.onThisComputer')} localDescription={localDescription} />
-            </> : pageSections ? <ItemGroup title={chip ? t('managedMachines.config.managedFrom') : undefined} action={chip ?? undefined} surface="none">{scopeState}</ItemGroup>
-            : <>{scopeRow}{scopeState}</>}
+            : shown ? <>
+                {/* The line is page content like the sections beneath it: an edge-only section gives it the page column.
+                    In the flow it leads the tile groups on the flow's own edge and rhythm instead. */}
+                {!flow && (scopeState || homeUnreachable) ? <ItemGroup surface="none">{scopeState}{homeCaveat}</ItemGroup> : null}
+                {flow ? <MachineProvisionerFlowTiles cards={cards} controllerName={controllerName} selectedId={chosenId} onSelect={setChosenId}
+                    compact={compact} onOpenIsolation={openIsolation} testID="managed-picker.provisioners"
+                    managedFrom={flowManagedFrom}
+                    lead={scopeState || homeUnreachable ? <>{scopeState}{homeCaveat}</> : undefined} />
+                : <MachineProvisionerSections cards={cards} compact={compact} testID="managed-picker.provisioners" scope={sectionScope}
+                    localCollapsed={waiting.length > 0 ? { names: waiting, waitingFor, onAddComputer: setUpThisComputer } : undefined}
+                    localTitle={t('managedMachines.add.onThisComputer')} localDescription={localDescription}
+                    onHandoff={showCloudHandoff} />}
+            </>
+            // Nothing to offer yet: the Machine choice is the only step, so its chip stays with the line that asks for it.
+            : pageSections ? <ItemGroup title={scope.chip ? t('managedMachines.config.managedFrom') : undefined} action={scope.chip ?? undefined} surface="none">{scopeState}</ItemGroup>
+            : <>{scope.chip ? <ManagedScopeRow testID="managed-picker.scope" chip={scope.chip} /> : null}{scopeState}</>}
     </View>;
 }

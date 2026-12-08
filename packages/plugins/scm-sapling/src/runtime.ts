@@ -1,4 +1,3 @@
-import { realpathSync } from 'node:fs';
 import path, { relative, sep } from 'node:path';
 
 import { ScmSelectedMutationPathSchema } from '@happier-dev/plugin-sdk/scm';
@@ -26,6 +25,7 @@ function resolveMaxOutputBytes(inputMaxOutputBytes: number | undefined): number 
 export function runSaplingCommand(input: Readonly<{
     cwd: string;
     args: readonly string[];
+    env?: Readonly<Record<string, string | undefined>>;
     timeoutMs?: number;
     stdin?: string;
     maxOutputBytes?: number;
@@ -37,6 +37,7 @@ export function runSaplingCommand(input: Readonly<{
     }, {
         cwd: input.cwd,
         args: input.args,
+        env: input.env,
         timeoutMs: input.timeoutMs,
         stdin: input.stdin,
         maxOutputBytes: resolveMaxOutputBytes(input.maxOutputBytes),
@@ -49,13 +50,7 @@ export function normalizePathspec(rawPath: string, cwd: string): { ok: true; pat
     if (!selectedPath.success) {
         return { ok: false, error: 'Path must identify a file or subdirectory' };
     }
-    const canonicalCwd = (() => {
-        try {
-            return realpathSync(path.resolve(cwd));
-        } catch {
-            return path.resolve(cwd);
-        }
-    })();
+    const canonicalCwd = path.resolve(cwd);
     const resolvedPath = path.resolve(canonicalCwd, rawPath);
     const rel = relative(canonicalCwd, resolvedPath);
     if (rel === '' || rel === '.') {

@@ -1,14 +1,149 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/mini';
-import { getUsageQueryKey, normalizeUsageQuery, usageAnalyticsRequestToQuery, usageQueryToAnalyticsRequest, UsageQuerySchema, USAGE_QUERY_INPUT_FIELDS, readUsagePeriodOptions } from './usageQuery.js';
-import { UsageAnalyticsQueryRequestSchema } from '../usage/usageAnalyticsContracts.js';
+import { UsageSessionEvidenceRequestSchema } from '../usage/usageSessionEvidence.js';
+import { getUsageQueryBatchKey, getUsageQueryKey, normalizeUsageQuery, normalizeUsageQueryBatchInput, usageAnalyticsRequestToQuery, usageQueryToAnalyticsRequest, usageQueryNeedsContributionRows, UsageQuerySchema, USAGE_QUERY_INPUT_FIELDS, readUsagePeriodOptions } from './usageQuery.js';
+import { getUsageAnalyticsQueryRequestKey, UsageAnalyticsQueryRequestSchema } from '../usage/usageAnalyticsContracts.js';
 import { InputFieldHintSchema } from './inputFields.js';
 import { resolveEffectiveInputFields } from './inputFieldRuntime.js';
 import { projectInputOptionsDependencies } from './inputOptionsDependencies.js';
 import * as usageQuery from './usageQuery.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
+import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
+import { projectNativeJsonValueForTransport } from '../json/strictJsonValue.js';
+
+it('keeps host projection demand out of accounting and Session evidence transports', () => {
+  const base = normalizeUsageQuery({ includeSessionEvidence: true });
+  const coach = normalizeUsageQuery({ ...base, includeCoach: true, includeQuota: true });
+  const chart = normalizeUsageQuery({ ...base, includeCoach: false, includeQuota: false });
+  expect(getUsageQueryKey(chart)).not.toBe(getUsageQueryKey(coach));
+  expect(usageQueryToAnalyticsRequest(chart)).toEqual(usageQueryToAnalyticsRequest(base));
+  const project = (query: typeof base) => UsageSessionEvidenceRequestSchema.parse({ nowMs: 1000, requests: [{ query }] });
+  expect(project(chart)).toEqual(project(base));
+  expect(project(coach)).toEqual(project(base));
+  expect(JSON.stringify(project(chart))).not.toContain('includeCoach');
+  expect(JSON.stringify(project(chart))).not.toContain('includeQuota"');
+  const daily = normalizeUsageQuery({ ...base, includeQuotaExactHistory: false });
+  const earlierCurves = normalizeUsageQuery({ ...base, includeQuotaExactHistory: true });
+  expect(getUsageQueryKey(daily)).not.toBe(getUsageQueryKey(earlierCurves));
+  expect(getUsageQueryKey(daily)).not.toBe(getUsageQueryKey(base));
+  for (const query of [daily, earlierCurves]) {
+    expect(usageQueryToAnalyticsRequest(query)).toEqual(usageQueryToAnalyticsRequest(base));
+    expect(project(query)).toEqual(project(base));
+  }
+});
 
 describe('shared UsageQuery', () => {
+  it.each([false, true])('shares timeline queries when explicit engine demand equals the model default (%s)', includeModelTimeline => {
+    const implicit = { includeModelTimeline };
+    const same = { ...implicit, includeEngineTimeline: includeModelTimeline };
+    const different = { ...implicit, includeEngineTimeline: !includeModelTimeline };
+    const action = normalizeUsageQueryBatchInput({ queries: [implicit, same, different] });
+    expect(action.queries).toHaveLength(2);
+    const analyticsKeys = [implicit, same, different]
+      .map(query => getUsageAnalyticsQueryRequestKey(UsageAnalyticsQueryRequestSchema.parse(query)));
+    expect(new Set(analyticsKeys).size).toBe(2);
+    expect(analyticsKeys[0]).toBe(analyticsKeys[1]);
+  });
+
+  it('serializes admitted query identities once and composes batch keys without reflective JSON walks', () => {
+    const queries = [
+      normalizeUsageQuery({ period: { endMs: 200, startMs: 0 }, session: Array.from({ length: 3800 }, (_, index) => `session-${index}`) }),
+      normalizeUsageQuery({ period: { relative: '7days' }, agents: ['codex', 'claude'], includeWorkEvidence: false }),
+      normalizeUsageQuery({ period: {}, metric: 'cost', projects: ['project-\"quoted\"', 'project-雪'] }),
+    ];
+    const expected = queries.map(query => createCanonicalJsonSigningInput(projectNativeJsonValueForTransport(query)));
+    // Call-through instrumentation counts allocations made by reflective JSON admission;
+    // the schema-normalized inputs are real, immutable owner values.
+    const descriptors = vi.spyOn(Object, 'getOwnPropertyDescriptors');
+    const stringify = vi.spyOn(JSON, 'stringify');
+    try {
+      const keys = queries.map(getUsageQueryKey);
+      for (let publication = 0; publication < 20; publication++) {
+        for (let index = 0; index < queries.length; index++) if (getUsageQueryKey(queries[index]) !== keys[index]) throw new Error('Query identity changed');
+      }
+      const queryWork = { descriptors: descriptors.mock.calls.length, serializations: stringify.mock.calls.length };
+      expect(keys).toEqual(expected);
+      expect(queryWork).toEqual({ descriptors: 0, serializations: queries.length });
+
+      const batch = normalizeUsageQueryBatchInput({ queries });
+      const batchExpected = createCanonicalJsonSigningInput(projectNativeJsonValueForTransport(batch));
+      descriptors.mockClear();
+      stringify.mockClear();
+      const batchKeys = Array.from({ length: 20 }, () => getUsageQueryBatchKey(batch));
+      const batchWork = { descriptors: descriptors.mock.calls.length, serializations: stringify.mock.calls.length };
+      expect(batchKeys.every(key => key === batchExpected)).toBe(true);
+      expect(batchWork).toEqual({ descriptors: 0, serializations: 0 });
+    } finally {
+      descriptors.mockRestore();
+      stringify.mockRestore();
+    }
+  });
+
+  it('asks for every key a selected Project\'s usage may carry when given its scope (owner 11-08)', () => {
+    const query = normalizeUsageQuery({ period: { startMs: 100, endMs: 200 }, projects: ['payments'] });
+    const scope = (projectKey: string) => projectKey === 'payments' ? ['payments', 'nldw6'] : [projectKey];
+    expect(usageQueryToAnalyticsRequest(query, 0, scope).filters?.projectKeys).toEqual(['payments', 'nldw6']);
+    expect(usageQueryToAnalyticsRequest(query, 0).filters?.projectKeys).toEqual(['payments']);
+  });
+
+  it('keeps omitted periods unbounded for equivalent Session selections', () => {
+    const single = normalizeUsageQuery({ session: 'session' });
+    const repeated = normalizeUsageQuery({ session: ['session', 'session'] });
+    expect(usageQueryToAnalyticsRequest(repeated, 123)).toEqual(usageQueryToAnalyticsRequest(single, 123));
+    expect(usageQueryToAnalyticsRequest(repeated, 123).dateRange).toEqual({});
+    expect(getUsageQueryKey(repeated)).toEqual(getUsageQueryKey(single));
+  });
+
+  it('reuses only owner-normalized immutable identities while mutable caller values remain live', () => {
+    const raw = { period: { startMs: 100, endMs: 200 }, agents: ['b', 'a'] };
+    const query = normalizeUsageQuery(raw);
+    const first = getUsageQueryKey(query);
+    expect(normalizeUsageQuery(query)).toBe(query);
+    expect(Object.isFrozen(query)).toBe(true);
+    expect(Object.isFrozen(query.period)).toBe(true);
+    expect(Object.isFrozen(query.agents)).toBe(true);
+    expect(getUsageQueryKey(query)).toBe(first);
+    raw.period.endMs = 300;
+    raw.agents.push('c');
+    expect(getUsageQueryKey(raw)).not.toBe(first);
+
+    const batch = normalizeUsageQueryBatchInput({ queries: [query, raw] });
+    const batchKey = getUsageQueryBatchKey(batch);
+    expect(normalizeUsageQueryBatchInput(batch)).toBe(batch);
+    expect(Object.isFrozen(batch.queries)).toBe(true);
+    expect(getUsageQueryBatchKey(batch)).toBe(batchKey);
+    raw.period.endMs = 400;
+    expect(getUsageQueryBatchKey({ queries: [query, raw] })).not.toBe(batchKey);
+  });
+  it('keeps comparison demand on the host while preserving default comparison reads', () => {
+    const full = normalizeUsageQuery({ period: { startMs: 100, endMs: 200 } });
+    const currentOnly = normalizeUsageQuery({ ...full, includeComparison: false });
+    expect(getUsageQueryKey(currentOnly)).not.toBe(getUsageQueryKey(full));
+    expect(usageQueryToAnalyticsRequest(currentOnly)).toEqual(usageQueryToAnalyticsRequest(full));
+    expect(usageQueryToAnalyticsRequest(currentOnly)).not.toHaveProperty('includeComparison');
+  });
+  it('requests private Coach accounting rows even without Work, but keeps public and non-Coach summaries compact', () => {
+    const coach = normalizeUsageQuery({ includeCoach: true, includeSessionEvidence: true, includeWorkEvidence: false });
+    expect(usageQueryNeedsContributionRows(coach)).toBe(true);
+    expect(usageQueryNeedsContributionRows(normalizeUsageQuery({ ...coach, includeCoach: false }))).toBe(false);
+    expect(usageQueryNeedsContributionRows(normalizeUsageQuery({ ...coach, population: 'public_eligible_personal' }))).toBe(false);
+  });
+  it('demands explicit contribution delivery without changing the accounting wire query', () => {
+    const summary = normalizeUsageQuery({ period: { startMs: 100, endMs: 200 } });
+    const detail = normalizeUsageQuery({ ...summary, includeContributions: true });
+    expect(getUsageQueryKey(detail)).not.toBe(getUsageQueryKey(summary));
+    expect(usageQueryToAnalyticsRequest(detail)).toEqual(usageQueryToAnalyticsRequest(summary));
+    expect(usageQueryToAnalyticsRequest(detail)).not.toHaveProperty('includeContributions');
+  });
+  it('keeps summary Work demand distinct while using the same accounting request', () => {
+    const detail = normalizeUsageQuery({});
+    const summary = normalizeUsageQuery({ workProjection: 'summary' });
+    expect(detail.workProjection).toBe('detail');
+    expect(summary.workProjection).toBe('summary');
+    expect(getUsageQueryKey(summary)).not.toBe(getUsageQueryKey(detail));
+    expect(usageQueryToAnalyticsRequest(summary)).toEqual(usageQueryToAnalyticsRequest(detail));
+    expect(usageQueryToAnalyticsRequest(summary)).not.toHaveProperty('workProjection');
+  });
   it('preserves witnessed execution selection separately from producer sources', () => {
     const query = normalizeUsageQuery({ execution: 'happier', sources: ['native'] });
     const request = usageQueryToAnalyticsRequest(query);
@@ -102,7 +237,10 @@ describe('shared UsageQuery', () => {
     expect(UsageQuerySchema.safeParse({ period: { relative: '7days', startMs: 100 } }).success).toBe(false);
     expect(usageQueryToAnalyticsRequest(normalizeUsageQuery({ period: { relative: 'today' }, timeZoneOffsetMinutes: 120 }),
       Date.parse('2026-10-11T00:30:00Z')).dateRange).toEqual({ startMs: Date.parse('2026-10-10T22:00:00Z'), endMs: Date.parse('2026-10-11T00:30:00Z') });
-    expect(usageQueryToAnalyticsRequest(normalizeUsageQuery({ period: { relative: 'all' } }), now).dateRange).toEqual({ startMs: 0, endMs: now });
+    expect(usageQueryToAnalyticsRequest(normalizeUsageQuery({ period: { relative: 'all' } }), now).dateRange).toEqual({ endMs: now });
+    const epoch = normalizeUsageQuery({ period: { startMs: 0, endMs: now } });
+    expect(usageQueryToAnalyticsRequest(epoch, now).dateRange).toEqual({ startMs: 0, endMs: now });
+    expect(getUsageQueryKey(epoch)).not.toBe(getUsageQueryKey({ period: { relative: 'all' } }));
     const absolute = normalizeUsageQuery({ period: { startMs: 100, endMs: 200 } });
     expect(usageQueryToAnalyticsRequest(absolute, now).dateRange).toEqual(absolute.period);
   });
@@ -129,9 +267,10 @@ describe('shared UsageQuery', () => {
   it('round-trips canonical range, bucket, multiple Session filters and all admitted output flags', () => {
     const request = UsageAnalyticsQueryRequestSchema.parse({ dateRange: { startMs: 100, endMs: 200 }, granularity: 'hour', timeZoneOffsetMinutes: 60,
       filters: { sessionIds: ['two', 'one'], machineIds: ['machine'], modelIds: ['model'], workspaceIds: ['workspace'], backendModes: ['remote'] },
-      breakdowns: ['model'], includeSeries: false, includeInsights: true, includeActivity: true, activityResolution: 'weekdayHour', topLimit: 3 });
+      breakdowns: ['model'], includeSeries: false, includeInsights: true, includeActivity: true, activityResolution: 'weekdayHour', topLimit: 101 });
     const roundTrip = usageQueryToAnalyticsRequest(usageAnalyticsRequestToQuery(request));
     expect(roundTrip).toMatchObject({ ...request, filters: { ...request.filters, sessionIds: ['one', 'two'] } });
+    expect(roundTrip.topLimit).toBe(101);
     expect(UsageQuerySchema.safeParse({ accountId: 'other' }).success).toBe(false);
   });
   it('declares scope and cost basis independently followable, with own presentation paths', () => {
@@ -178,4 +317,11 @@ describe('shared UsageQuery', () => {
     expect(normalizeUsageQuery({ breakdown: ['session', 'workspace', 'backendMode'] }).breakdown)
       .toEqual(['backendMode', 'session', 'workspace']);
   });
+});
+
+it('declares the tariff demand for shared UI, CLI and agent accounting reads without leaking it into UsageQuery', () => {
+  const query = normalizeUsageQuery({ period: { startMs: 0, endMs: 1000 } });
+  const request = usageQueryToAnalyticsRequest(query, 1000);
+  expect(request.includePriceCatalog).toBe(true);
+  expect(usageAnalyticsRequestToQuery(request)).toEqual(query);
 });

@@ -11,14 +11,14 @@ const BUILTIN_PROMPT_KEYS = {
   'Which workspace?': 'widgetAdd.prompts.workspace',
   'Which checkout?': 'widgetAdd.prompts.checkout',
   'Which machine?': 'widgetAdd.prompts.machine',
+  'Which check?': 'projects.deployments.monitoring.widgetWhichCheck',
 } as const satisfies Record<string, TranslationKeyNoParams>;
 
 /**
- * The host's own input words (the Usage query inputs, `@happier-dev/protocol/inputs/usageQuery`):
- * their titles and static choice labels, in the words the Usage page already uses where it names the
- * same thing.
+ * The host's own input labels, in the words the product already uses for the same thing.
  */
 const BUILTIN_LABEL_KEYS = {
+  'Your delivery default': 'workflows.triggers.then.deliveryDefault',
   Period: 'usage.board.page.periodLabel',
   Agents: 'usage.board.page.filterAgents',
   Machines: 'usage.board.page.filterMachines',
@@ -33,6 +33,7 @@ const BUILTIN_LABEL_KEYS = {
   'Peak parallel': 'usage.board.charts.metric_peakParallel',
   Day: 'usage.board.charts.inputDay',
   'Colour by': 'usage.board.charts.inputColourBy',
+  Accent: 'settingsAppearance.themeProfiles.seedAccent',
   Intensity: 'usage.board.charts.inputIntensity',
   'Leading Agent': 'usage.board.charts.inputLeadingAgent',
   Calendar: 'usage.board.charts.inputCalendar',
@@ -80,6 +81,7 @@ const BUILTIN_LABEL_KEYS = {
   Source: 'widgetAdd.inputLabels.source',
   Machine: 'widgetAdd.inputLabels.machine',
   Volume: 'machines.widgets.inputs.volume',
+  Check: 'projects.deployments.monitoring.widgetTitle',
   Range: 'machines.widgets.inputs.range',
   Scope: 'machines.widgets.inputs.scope',
   Style: 'machines.widgets.inputs.style',
@@ -129,6 +131,7 @@ export function localizeBuiltinInputHints(hints: InputHints): InputHints {
     fields: hints.fields.map((field) => ({
       ...field,
       title: localized(BUILTIN_LABEL_KEYS, field.title),
+      ...(field.unsetLabel === undefined ? {} : { unsetLabel: localized(BUILTIN_LABEL_KEYS, field.unsetLabel) }),
       ...(field.placeholder !== undefined && field.placeholder === `All ${field.title.toLowerCase()}`
         ? { placeholder: t('usage.board.page.filterAllOf', { what: localized(BUILTIN_LABEL_KEYS, field.title).toLocaleLowerCase() }) }
         : {}),

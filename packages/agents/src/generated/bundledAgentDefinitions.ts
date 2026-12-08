@@ -33,12 +33,15 @@ export const BUNDLED_AGENT_DEFINITION_IDS: readonly string[] = Object.freeze([
   "kilo",
   "kimi",
   "kiro",
+  "muse",
   "ohMyPi",
   "opencode",
   "pi",
   "qwen",
   "coderabbit",
   "deepsec",
+  "roborev",
+  "clawpatch",
 ]);
 
 const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
@@ -50,9 +53,12 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
     "auth": {
       "loginLaunches": [
         {
-          "args": [],
+          "args": [
+            "acp",
+            "--login"
+          ],
           "kind": "primary",
-          "target": "agent_acp"
+          "target": "provider_cli"
         }
       ],
       "machineLoginKey": "antigravity-cli",
@@ -182,6 +188,9 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
     "antigravity"
   ],
   "sessionModeDescriptor": {
+    "agentModeIds": [
+      "plan"
+    ],
     "runtimeSwitch": "acp-setSessionMode",
     "semantics": "agent-modes",
     "source": "acp"
@@ -437,6 +446,9 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       "supported": true,
       "topology": "exclusive"
     },
+    "nativeSandbox": {
+      "off": true
+    },
     "resume": {
       "vendorResume": "supported",
       "vendorResumeContinuityProofField": "claudeTranscriptPath",
@@ -446,9 +458,64 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       "inFlightSteerSupported": true,
       "terminalPromptInjectionSupported": true
     },
+    "runtimeKinds": {
+      "byKind": {
+        "agentSdk": {
+          "kind": "agentSdk",
+          "overrides": {
+            "sessionCapabilities": {
+              "compaction": {
+                "events": true,
+                "idle": {
+                  "defaultEnabled": true,
+                  "defaultMinContextTokens": 200000,
+                  "mode": "host"
+                },
+                "manual": true
+              }
+            }
+          }
+        },
+        "unifiedTerminal": {
+          "kind": "unifiedTerminal",
+          "overrides": {
+            "sessionCapabilities": {
+              "compaction": {
+                "events": true,
+                "idle": {
+                  "defaultEnabled": true,
+                  "defaultMinContextTokens": 200000,
+                  "mode": "native",
+                  "nativeHonorsMinimum": true
+                },
+                "manual": true
+              },
+              "sessionFork": {
+                "conversation": "unsupported",
+                "fromMessage": "unsupported"
+              }
+            },
+            "tools": {
+              "nativeCodeMode": true
+            }
+          }
+        }
+      },
+      "defaultKind": "agentSdk"
+    },
     "sessionCapabilities": {
+      "compaction": {
+        "events": true,
+        "idle": {
+          "defaultEnabled": true,
+          "defaultMinContextTokens": 200000,
+          "mode": "native",
+          "nativeHonorsMinimum": true
+        },
+        "manual": true
+      },
       "sessionFork": {
-        "conversation": "unsupported",
+        "conversation": "supported",
         "fromMessage": "unsupported"
       },
       "sessionListing": "supported",
@@ -496,6 +563,8 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
         "approval": "host",
         "off": "hidden"
       },
+      "nativeCodeMode": false,
+      "noTools": true,
       "support": "supported"
     }
   },
@@ -505,6 +574,7 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       "claude-fable-5-1",
       "claude-opus-5-5",
       "claude-opus-5",
+      "claude-sonnet-5-5",
       "claude-sonnet-5",
       "claude-fable-5",
       "claude-mythos-5",
@@ -525,12 +595,111 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
     },
     "nativeCatalogObservation": {
       "connectedServiceId": "claude-subscription",
-      "nativeBearer": {
-        "fileId": ".credentials.json",
-        "jsonPath": [
-          "claudeAiOauth",
-          "accessToken"
-        ]
+      "nativeTarget": {
+        "credentialSources": [
+          {
+            "headers": [
+              {
+                "format": "bearer",
+                "name": "authorization"
+              }
+            ],
+            "kind": "environment",
+            "variable": "ANTHROPIC_AUTH_TOKEN"
+          },
+          {
+            "headers": [
+              {
+                "format": "bearer",
+                "name": "authorization"
+              }
+            ],
+            "kind": "environment",
+            "variable": "ANTHROPIC_OAUTH_TOKEN"
+          },
+          {
+            "headers": [
+              {
+                "format": "raw",
+                "name": "x-api-key"
+              }
+            ],
+            "kind": "environment",
+            "variable": "ANTHROPIC_API_KEY"
+          },
+          {
+            "fileId": "settings.json",
+            "headers": [
+              {
+                "format": "raw",
+                "name": "x-api-key"
+              },
+              {
+                "format": "bearer",
+                "name": "authorization"
+              }
+            ],
+            "jsonPath": [
+              "apiKeyHelper"
+            ],
+            "kind": "jsonCommand",
+            "maxCredentialLength": 16384,
+            "requiredSettingSource": "user"
+          },
+          {
+            "headers": [
+              {
+                "format": "bearer",
+                "name": "authorization"
+              }
+            ],
+            "kind": "environment",
+            "variable": "CLAUDE_CODE_OAUTH_TOKEN"
+          },
+          {
+            "fileId": ".credentials.json",
+            "headers": [
+              {
+                "format": "bearer",
+                "name": "authorization"
+              }
+            ],
+            "jsonPath": [
+              "jwt"
+            ],
+            "kind": "jsonFile",
+            "pinnedEndpoint": {
+              "certificatePinsPath": [
+                "gatewayTrust"
+              ],
+              "expiresAtPath": [
+                "expiresAt"
+              ],
+              "signInPath": [
+                "enterpriseGateway"
+              ],
+              "urlPath": [
+                "url"
+              ]
+            }
+          },
+          {
+            "defaultEndpointOnly": true,
+            "fileId": ".credentials.json",
+            "headers": [
+              {
+                "format": "bearer",
+                "name": "authorization"
+              }
+            ],
+            "jsonPath": [
+              "claudeAiOauth",
+              "accessToken"
+            ],
+            "kind": "jsonFile"
+          }
+        ],
+        "endpointEnvironmentVariable": "ANTHROPIC_BASE_URL"
       },
       "providerLocalId": "anthropic",
       "purpose": "model_upstream"
@@ -584,7 +753,11 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
             "type": "boolean"
           }
         ],
-        "name": "Fable 5.1"
+        "name": "Fable 5.1",
+        "upstreamRef": {
+          "vendor": "anthropic",
+          "vendorModelId": "claude-fable-5-1"
+        }
       },
       {
         "contextWindowTokens": 1000000,
@@ -633,7 +806,11 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
             "type": "boolean"
           }
         ],
-        "name": "Opus 5.5"
+        "name": "Opus 5.5",
+        "upstreamRef": {
+          "vendor": "anthropic",
+          "vendorModelId": "claude-opus-5-5"
+        }
       },
       {
         "contextWindowTokens": 1000000,
@@ -682,7 +859,19 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
             "type": "boolean"
           }
         ],
-        "name": "Opus 5"
+        "name": "Opus 5",
+        "upstreamRef": {
+          "vendor": "anthropic",
+          "vendorModelId": "claude-opus-5"
+        }
+      },
+      {
+        "id": "claude-sonnet-5-5",
+        "name": "Sonnet 5.5",
+        "upstreamRef": {
+          "vendor": "anthropic",
+          "vendorModelId": "claude-sonnet-5-5"
+        }
       },
       {
         "contextWindowTokens": 1000000,
@@ -731,7 +920,11 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
             "type": "boolean"
           }
         ],
-        "name": "Sonnet 5"
+        "name": "Sonnet 5",
+        "upstreamRef": {
+          "vendor": "anthropic",
+          "vendorModelId": "claude-sonnet-5"
+        }
       },
       {
         "contextWindowTokens": 1000000,
@@ -780,7 +973,11 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
             "type": "boolean"
           }
         ],
-        "name": "Fable 5"
+        "name": "Fable 5",
+        "upstreamRef": {
+          "vendor": "anthropic",
+          "vendorModelId": "claude-fable-5"
+        }
       },
       {
         "contextWindowTokens": 1000000,
@@ -829,7 +1026,11 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
             "type": "boolean"
           }
         ],
-        "name": "Mythos 5"
+        "name": "Mythos 5",
+        "upstreamRef": {
+          "vendor": "anthropic",
+          "vendorModelId": "claude-mythos-5"
+        }
       },
       {
         "contextWindowTokens": 1000000,
@@ -878,7 +1079,11 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
             "type": "boolean"
           }
         ],
-        "name": "Opus 4.8"
+        "name": "Opus 4.8",
+        "upstreamRef": {
+          "vendor": "anthropic",
+          "vendorModelId": "claude-opus-4-8"
+        }
       },
       {
         "contextWindowTokens": 1000000,
@@ -927,9 +1132,14 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
             "type": "boolean"
           }
         ],
-        "name": "Opus 4.7"
+        "name": "Opus 4.7",
+        "upstreamRef": {
+          "vendor": "anthropic",
+          "vendorModelId": "claude-opus-4-7"
+        }
       },
       {
+        "contextWindowTokens": 200000,
         "description": "Highest-capability Claude model for the hardest coding and reasoning tasks.",
         "extendedContextModelId": "claude-opus-4-6[1m]",
         "id": "claude-opus-4-6",
@@ -959,9 +1169,14 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
             "type": "select"
           }
         ],
-        "name": "Opus 4.6"
+        "name": "Opus 4.6",
+        "upstreamRef": {
+          "vendor": "anthropic",
+          "vendorModelId": "claude-opus-4-6"
+        }
       },
       {
+        "contextWindowTokens": 200000,
         "description": "Balanced Claude model for everyday coding, editing, and analysis.",
         "extendedContextModelId": "claude-sonnet-4-6[1m]",
         "id": "claude-sonnet-4-6",
@@ -991,13 +1206,21 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
             "type": "select"
           }
         ],
-        "name": "Sonnet 4.6"
+        "name": "Sonnet 4.6",
+        "upstreamRef": {
+          "vendor": "anthropic",
+          "vendorModelId": "claude-sonnet-4-6"
+        }
       },
       {
         "costTier": "low",
         "description": "Claude Haiku model for lighter tasks and lower-latency replies.",
         "id": "claude-haiku-5-5",
-        "name": "Haiku 5.5"
+        "name": "Haiku 5.5",
+        "upstreamRef": {
+          "vendor": "anthropic",
+          "vendorModelId": "claude-haiku-5-5"
+        }
       },
       {
         "aliases": [
@@ -1006,7 +1229,11 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
         "costTier": "low",
         "description": "Fastest Claude option for lighter tasks and lower-latency replies.",
         "id": "claude-haiku-4-5",
-        "name": "Haiku 4.5"
+        "name": "Haiku 4.5",
+        "upstreamRef": {
+          "vendor": "anthropic",
+          "vendorModelId": "claude-haiku-4-5"
+        }
       },
       {
         "description": "Prior Opus generation alias for compatibility with existing Claude setups.",
@@ -1033,12 +1260,20 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
             "type": "select"
           }
         ],
-        "name": "Opus 4.5"
+        "name": "Opus 4.5",
+        "upstreamRef": {
+          "vendor": "anthropic",
+          "vendorModelId": "claude-opus-4-5"
+        }
       },
       {
         "description": "Prior Sonnet generation alias for compatibility with existing Claude setups.",
         "id": "claude-sonnet-4-5",
-        "name": "Sonnet 4.5"
+        "name": "Sonnet 4.5",
+        "upstreamRef": {
+          "vendor": "anthropic",
+          "vendorModelId": "claude-sonnet-4-5"
+        }
       }
     ],
     "supportsFreeform": true,
@@ -1069,7 +1304,19 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       "command_lifecycle"
     ]
   },
+  "requestCoverage": {
+    "equivalentCompletedReasons": [
+      "Local permission bridge stopped"
+    ],
+    "equivalentCompletedStatuses": [
+      "canceled"
+    ],
+    "equivalentSources": [
+      "claude_local_permission_bridge"
+    ]
+  },
   "sessionModeDescriptor": {
+    "planModeId": "plan",
     "runtimeSwitch": "provider-native",
     "semantics": "agent-modes",
     "source": "provider-native"
@@ -1136,6 +1383,9 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       "emitsSessionMedia": "supported",
       "nativeImageGeneration": "unsupported"
     },
+    "nativeSandbox": {
+      "off": true
+    },
     "resume": {
       "vendorResume": "supported",
       "vendorResumeIdField": "codebuddySessionId"
@@ -1193,7 +1443,7 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
     "defaultMode": "default",
     "dynamicProbe": "auto",
     "nonAcpApplyScope": "next_prompt",
-    "supportsFreeform": false,
+    "supportsFreeform": true,
     "supportsSelection": true
   },
   "sessionModeDescriptor": {
@@ -1370,6 +1620,9 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       "supported": true,
       "topology": "shared"
     },
+    "nativeSandbox": {
+      "off": true
+    },
     "resume": {
       "vendorResume": "experimental",
       "vendorResumeIdField": "codexSessionId"
@@ -1381,6 +1634,7 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
           "overrides": {
             "localControl": null,
             "sessionCapabilities": {
+              "compaction": null,
               "sessionFork": {
                 "conversation": "unsupported"
               },
@@ -1391,6 +1645,9 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
                 "checkNow": "unsupported"
               },
               "usageReporting": "unsupported"
+            },
+            "tools": {
+              "nativeCodeMode": false
             }
           }
         },
@@ -1408,6 +1665,7 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
               "vendorResume": "unsupported"
             },
             "sessionCapabilities": {
+              "compaction": null,
               "sessionFork": {
                 "conversation": "unsupported"
               },
@@ -1418,6 +1676,9 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
                 "checkNow": "unsupported"
               },
               "usageReporting": "unsupported"
+            },
+            "tools": {
+              "nativeCodeMode": false
             }
           }
         }
@@ -1425,6 +1686,15 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       "defaultKind": "appServer"
     },
     "sessionCapabilities": {
+      "compaction": {
+        "events": true,
+        "idle": {
+          "defaultEnabled": false,
+          "defaultMinContextTokens": 180000,
+          "mode": "host"
+        },
+        "manual": true
+      },
       "sessionFork": {
         "conversation": "supported",
         "fromMessage": "unsupported"
@@ -1489,6 +1759,8 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
         "approval": "host",
         "off": "hidden"
       },
+      "nativeCodeMode": true,
+      "noTools": true,
       "support": "supported"
     }
   },
@@ -1631,6 +1903,7 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
     "providerId": "codex"
   },
   "sessionModeDescriptor": {
+    "planModeId": "plan",
     "runtimeSwitch": "metadata-gating",
     "semantics": "policy-presets",
     "source": "acp"
@@ -1694,6 +1967,9 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       "vendorStateTransfer": "unsupported"
     },
     "id": "copilot",
+    "nativeSandbox": {
+      "off": true
+    },
     "resume": {
       "vendorResume": "supported",
       "vendorResumeIdField": "copilotSessionId"
@@ -1756,6 +2032,7 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
     ],
     "defaultMode": "default",
     "nonAcpApplyScope": "next_prompt",
+    "supportsFreeform": true,
     "supportsSelection": true
   },
   "sessionModeDescriptor": {
@@ -1856,6 +2133,9 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       "supported": true,
       "topology": "exclusive"
     },
+    "nativeSandbox": {
+      "off": true
+    },
     "resume": {
       "experimentalResumePolicy": "runtime_checked",
       "vendorResume": "experimental",
@@ -1937,7 +2217,11 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       {
         "description": "Cursor Composer 2.5 fast model, discovered dynamically when the Cursor CLI is available.",
         "id": "composer-2.5-fast",
-        "name": "Composer 2.5 Fast"
+        "name": "Composer 2.5 Fast",
+        "upstreamRef": {
+          "vendor": "cursor",
+          "vendorModelId": "composer-2.5"
+        }
       }
     ],
     "supportsFreeform": true,
@@ -2305,7 +2589,7 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
     "defaultMode": "default",
     "dynamicProbe": "auto",
     "nonAcpApplyScope": "next_prompt",
-    "supportsFreeform": false,
+    "supportsFreeform": true,
     "supportsSelection": true
   },
   "sessionModeDescriptor": {
@@ -2326,6 +2610,7 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
           "kind": "primary"
         }
       ],
+      "nonInteractiveStatusProbe": true,
       "support": "login_terminal"
     },
     "displayName": "FX CLI",
@@ -2388,7 +2673,7 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       "vendorResumeIdField": "fxSessionId"
     },
     "runtimeInput": {
-      "inFlightSteerSupported": false,
+      "inFlightSteerSupported": true,
       "terminalPromptInjectionSupported": false
     },
     "sessionCapabilities": {
@@ -2475,7 +2760,6 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
   },
   "id": "fx",
   "modelConfig": {
-    "acpApplyBehavior": "set_model",
     "acpModelConfigOptionId": "model",
     "allowedModes": [
       "default"
@@ -2546,6 +2830,9 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       "vendorStateTransfer": "unsupported"
     },
     "id": "gemini",
+    "nativeSandbox": {
+      "off": true
+    },
     "resume": {
       "vendorResume": "supported",
       "vendorResumeIdField": "geminiSessionId"
@@ -2600,6 +2887,7 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
         "approval": "host",
         "off": "blocked"
       },
+      "noTools": true,
       "support": "supported"
     }
   },
@@ -2627,32 +2915,56 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       {
         "description": "Best for complex reasoning, coding, and longer-running tasks.",
         "id": "gemini-2.5-pro",
-        "name": "Gemini 2.5 Pro"
+        "name": "Gemini 2.5 Pro",
+        "upstreamRef": {
+          "vendor": "google",
+          "vendorModelId": "gemini-2.5-pro"
+        }
       },
       {
         "description": "Fast, balanced Gemini model for general-purpose work.",
         "id": "gemini-2.5-flash",
-        "name": "Gemini 2.5 Flash"
+        "name": "Gemini 2.5 Flash",
+        "upstreamRef": {
+          "vendor": "google",
+          "vendorModelId": "gemini-2.5-flash"
+        }
       },
       {
         "description": "Lowest-latency Gemini 2.5 option for lightweight prompts.",
         "id": "gemini-2.5-flash-lite",
-        "name": "Gemini 2.5 Flash Lite"
+        "name": "Gemini 2.5 Flash Lite",
+        "upstreamRef": {
+          "vendor": "google",
+          "vendorModelId": "gemini-2.5-flash-lite"
+        }
       },
       {
         "description": "Preview flash model from the Gemini 3 generation.",
         "id": "gemini-3-flash-preview",
-        "name": "Gemini 3 Flash Preview"
+        "name": "Gemini 3 Flash Preview",
+        "upstreamRef": {
+          "vendor": "google",
+          "vendorModelId": "gemini-3-flash-preview"
+        }
       },
       {
         "description": "Preview pro model with stronger reasoning and coding depth.",
         "id": "gemini-3-pro-preview",
-        "name": "Gemini 3 Pro Preview"
+        "name": "Gemini 3 Pro Preview",
+        "upstreamRef": {
+          "vendor": "google",
+          "vendorModelId": "gemini-3-pro-preview"
+        }
       },
       {
         "description": "Latest Gemini 3.1 preview with the strongest reasoning in this static list.",
         "id": "gemini-3.1-pro-preview",
-        "name": "Gemini 3.1 Pro Preview"
+        "name": "Gemini 3.1 Pro Preview",
+        "upstreamRef": {
+          "vendor": "google",
+          "vendorModelId": "gemini-3.1-pro-preview"
+        }
       }
     ],
     "supportsFreeform": true,
@@ -3033,7 +3345,29 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
   "core": {
     "cliSubcommand": "kimi",
     "cloudConnect": null,
-    "connectedServices": null,
+    "connectedServices": {
+      "providerStateSharing": {
+        "config": {
+          "modes": [
+            "linked",
+            "copied",
+            "isolated"
+          ],
+          "supported": true
+        },
+        "state": {
+          "modes": [
+            "isolated",
+            "shared"
+          ],
+          "sharedStatePrivacyRiskAcknowledgementRequired": true,
+          "supported": true
+        }
+      },
+      "supportedServiceIds": [
+        "kimi-code"
+      ]
+    },
     "detectKey": "kimi",
     "flavorAliases": [
       "kimi-cli"
@@ -3132,6 +3466,10 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
     "supportsSelection": true
   },
   "sessionModeDescriptor": {
+    "agentModeIds": [
+      "plan"
+    ],
+    "planModeId": "plan",
     "runtimeSwitch": "acp-setSessionMode",
     "semantics": "agent-modes",
     "source": "acp"
@@ -3245,6 +3583,150 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
   },
   "sessionModesKind": "acpAgentModes"
 }) as const),
+  "muse": Object.freeze(({
+  "cli": {
+    "auth": {
+      "credentialPaths": [
+        "~/.config/muse/auth.json"
+      ],
+      "environmentVariables": [
+        "META_API_KEY"
+      ],
+      "loginLaunches": [
+        {
+          "args": [
+            "login"
+          ],
+          "kind": "primary"
+        }
+      ],
+      "support": "login_terminal"
+    },
+    "displayName": "Muse CLI",
+    "executable": {
+      "binaryName": "muse",
+      "knownEnvironmentBinDirs": [
+        {
+          "envVar": "MUSE_INSTALL_DIR",
+          "relativeDir": "."
+        },
+        {
+          "envVar": "LOCALAPPDATA",
+          "relativeDir": "Programs/muse"
+        }
+      ],
+      "knownUserBinDirSuffixes": [
+        ".local/bin",
+        "AppData/Local/Programs/muse"
+      ],
+      "sourcePreference": "system-first"
+    },
+    "install": {
+      "docsUrl": null,
+      "guideUrl": "https://dev.meta.ai/",
+      "manual": {
+        "kind": "vendor_recipe",
+        "recipes": {
+          "darwin": [
+            {
+              "args": [
+                "-c",
+                "curl -fsSL https://dev.meta.ai/install.sh | bash"
+              ],
+              "cmd": "bash"
+            }
+          ],
+          "linux": [
+            {
+              "args": [
+                "-c",
+                "curl -fsSL https://dev.meta.ai/install.sh | bash"
+              ],
+              "cmd": "bash"
+            }
+          ],
+          "win32": [
+            {
+              "args": [
+                "-NoProfile",
+                "-Command",
+                "irm https://dev.meta.ai/install.ps1 | iex"
+              ],
+              "cmd": "powershell.exe"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "core": {
+    "cliSubcommand": "muse",
+    "cloudConnect": null,
+    "connectedServices": {
+      "supportedServiceIds": [
+        "muse-account"
+      ]
+    },
+    "detectKey": "muse",
+    "flavorAliases": [],
+    "handoff": {
+      "vendorStateTransfer": "unsupported"
+    },
+    "id": "muse",
+    "nativeSandbox": {
+      "off": true
+    },
+    "resume": {
+      "vendorResume": "supported"
+    },
+    "runtimeInput": {
+      "inFlightSteerSupported": true,
+      "terminalPromptInjectionSupported": false
+    },
+    "sessionCapabilities": {
+      "compaction": {
+        "events": true,
+        "manual": true
+      },
+      "sessionFork": {
+        "conversation": "supported",
+        "fromMessage": "supported"
+      },
+      "sessionListing": "unsupported",
+      "sessionRollback": {
+        "conversation": "unsupported"
+      },
+      "usageReporting": "supported"
+    },
+    "sessionStorage": {
+      "direct": true,
+      "persisted": true
+    },
+    "tools": {
+      "delivery": "native_mcp",
+      "noTools": false,
+      "support": "supported"
+    }
+  },
+  "id": "muse",
+  "modelConfig": {
+    "acpModelConfigOptionId": "model",
+    "allowedModes": [
+      "default"
+    ],
+    "defaultMode": "default",
+    "dynamicProbe": "auto",
+    "nonAcpApplyScope": "next_prompt",
+    "supportsFreeform": false,
+    "supportsSelection": true
+  },
+  "sessionModeDescriptor": {
+    "runtimeSwitch": "none",
+    "semantics": "none",
+    "source": "none"
+  },
+  "sessionModesKind": "none"
+}) as const),
   "ohMyPi": Object.freeze(({
   "cli": {
     "auth": {
@@ -3253,7 +3735,13 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
         "OPENAI_API_KEY",
         "ANTHROPIC_OAUTH_TOKEN",
         "ANTHROPIC_API_KEY",
-        "GEMINI_API_KEY"
+        "GEMINI_API_KEY",
+        "KIMI_API_KEY",
+        "XAI_OAUTH_TOKEN",
+        "XAI_API_KEY",
+        "MUSE_CODE_CREDENTIAL",
+        "META_API_KEY",
+        "COPILOT_GITHUB_TOKEN"
       ],
       "loginLaunches": [],
       "machineLoginKey": "oh-my-pi",
@@ -3322,7 +3810,11 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
         "openai",
         "claude-subscription",
         "anthropic",
-        "gemini"
+        "gemini-account",
+        "kimi-code",
+        "xai",
+        "muse-account",
+        "github-account"
       ]
     },
     "detectKey": "omp",
@@ -3407,14 +3899,12 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
     },
     "install": {
       "docsUrl": "https://opencode.ai",
-      "guideUrl": "https://opencode.ai/docs",
+      "guideUrl": "https://dev.opencode.ai/v2/docs/",
       "managed": {
+        "allowBuild": true,
         "binaryName": "opencode",
         "kind": "managed_package",
-        "packageBinarySetup": {
-          "kind": "opencode_platform_binary"
-        },
-        "packageName": "opencode-ai"
+        "packageName": "@opencode/cli"
       },
       "manual": {
         "kind": "command"
@@ -3427,6 +3917,7 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
           ".opencode/bin"
         ]
       },
+      "npmPackageName": "opencode-ai",
       "recommendationOrder": 40
     }
   },
@@ -3440,10 +3931,14 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
     "cloudConnect": null,
     "connectedServices": {
       "supportedServiceIds": [
-        "openai-codex",
-        "openai",
-        "claude-subscription",
-        "anthropic"
+        "happier.agent.claude/claude-subscription",
+        "happier.agent.codex/openai-codex",
+        "happier.voice.openai/openai",
+        "happier.agent.claude/anthropic",
+        "happier.agent.kimi/kimi-code",
+        "happier.agent.grok/xai",
+        "happier.agent.gemini/gemini-account",
+        "happier.scm.forge.github/github-account"
       ]
     },
     "detectKey": "opencode",
@@ -3471,6 +3966,7 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
           "overrides": {
             "localControl": null,
             "sessionCapabilities": {
+              "compaction": null,
               "usageLimitRecovery": {
                 "checkNow": "unsupported"
               }
@@ -3487,6 +3983,15 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       "defaultKind": "server"
     },
     "sessionCapabilities": {
+      "compaction": {
+        "events": true,
+        "idle": {
+          "defaultEnabled": false,
+          "defaultMinContextTokens": 100000,
+          "mode": "host"
+        },
+        "manual": true
+      },
       "sessionFork": {
         "conversation": "supported",
         "fromMessage": "unsupported"
@@ -3545,6 +4050,7 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
     },
     "tools": {
       "delivery": "native_mcp",
+      "noTools": true,
       "support": "supported"
     }
   },
@@ -3634,6 +4140,7 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
     "providerId": "opencode"
   },
   "sessionModeDescriptor": {
+    "planModeId": "plan",
     "runtimeSwitch": "acp-setSessionMode",
     "semantics": "agent-modes",
     "source": "acp"
@@ -3649,9 +4156,18 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       "environmentVariables": [
         "OPENAI_API_KEY",
         "ANTHROPIC_API_KEY",
+        "KIMI_API_KEY",
+        "KIMI_CODE_BASE_URL",
+        "XAI_API_KEY",
         "GEMINI_API_KEY",
-        "OPENROUTER_API_KEY",
-        "KIMI_API_KEY"
+        "GOOGLE_API_KEY",
+        "GOOGLE_GENAI_USE_VERTEXAI",
+        "GOOGLE_CLOUD_PROJECT",
+        "GOOGLE_CLOUD_LOCATION",
+        "COPILOT_GITHUB_TOKEN",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "META_API_KEY",
+        "OPENROUTER_API_KEY"
       ],
       "loginLaunches": [],
       "support": "status_only"
@@ -3705,10 +4221,14 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
         }
       },
       "supportedServiceIds": [
+        "claude-subscription",
         "openai-codex",
         "openai",
-        "claude-subscription",
-        "anthropic"
+        "anthropic",
+        "kimi-code",
+        "xai",
+        "gemini-account",
+        "github-account"
       ]
     },
     "detectKey": "pi",
@@ -3728,6 +4248,15 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       "terminalPromptInjectionSupported": false
     },
     "sessionCapabilities": {
+      "compaction": {
+        "events": true,
+        "idle": {
+          "defaultEnabled": false,
+          "defaultMinContextTokens": 100000,
+          "mode": "host"
+        },
+        "manual": true
+      },
       "sessionFork": {
         "conversation": "unsupported",
         "fromMessage": "unsupported"
@@ -3779,6 +4308,7 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
         "approval": "host",
         "off": "hidden"
       },
+      "noTools": false,
       "support": "experimental"
     }
   },
@@ -3847,6 +4377,9 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       "vendorStateTransfer": "unsupported"
     },
     "id": "qwen",
+    "nativeSandbox": {
+      "off": true
+    },
     "resume": {
       "vendorResume": "supported",
       "vendorResumeIdField": "qwenSessionId"
@@ -3904,8 +4437,9 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       "default"
     ],
     "defaultMode": "default",
-    "dynamicProbe": "static-only",
+    "dynamicProbe": "auto",
     "nonAcpApplyScope": "next_prompt",
+    "supportsFreeform": true,
     "supportsSelection": true
   },
   "sessionModeDescriptor": {
@@ -3918,32 +4452,82 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
   "coderabbit": Object.freeze(({
   "cli": {
     "auth": {
-      "environmentVariables": [
-        "CODERABBIT_API_KEY"
+      "loginLaunches": [
+        {
+          "args": [
+            "auth",
+            "login"
+          ],
+          "kind": "primary"
+        }
       ],
-      "loginLaunches": [],
       "missingCredentialState": "unknown",
-      "support": "status_only"
+      "nonInteractiveStatusProbe": true,
+      "support": "login_terminal"
     },
     "displayName": "CodeRabbit",
     "executable": {
       "binaryName": "coderabbit",
-      "knownUserBinDirSuffixes": null,
+      "knownEnvironmentBinDirs": [
+        {
+          "envVar": "LOCALAPPDATA",
+          "relativeDir": "Programs/coderabbit"
+        }
+      ],
+      "knownUserBinDirSuffixes": [
+        ".local/bin"
+      ],
       "sourcePreference": "system-first"
     },
     "install": {
-      "docsUrl": null,
-      "guideUrl": null,
+      "docsUrl": "https://docs.coderabbit.ai/cli",
+      "guideUrl": "https://docs.coderabbit.ai/cli",
       "managed": null,
       "manual": {
-        "kind": "command"
+        "kind": "vendor_recipe",
+        "recipes": {
+          "darwin": [
+            {
+              "args": [
+                "-c",
+                "installer=$(curl -fsSL https://cli.coderabbit.ai/install.sh) && printf \"%s\\n\" \"$installer\" | CR_CLI_SKIP_LOGIN=1 sh"
+              ],
+              "cmd": "sh"
+            }
+          ],
+          "linux": [
+            {
+              "args": [
+                "-c",
+                "installer=$(curl -fsSL https://cli.coderabbit.ai/install.sh) && printf \"%s\\n\" \"$installer\" | CR_CLI_SKIP_LOGIN=1 sh"
+              ],
+              "cmd": "sh"
+            }
+          ],
+          "win32": [
+            {
+              "args": [
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                "$env:CR_CLI_SKIP_LOGIN = '1'; irm https://cli.coderabbit.ai/install.ps1 | iex"
+              ],
+              "cmd": "powershell.exe"
+            }
+          ]
+        }
       }
     }
   },
   "core": {
     "cliSubcommand": "coderabbit",
     "cloudConnect": null,
-    "connectedServices": null,
+    "connectedServices": {
+      "supportedServiceIds": [
+        "coderabbit-account"
+      ]
+    },
     "detectKey": "coderabbit",
     "flavorAliases": [],
     "handoff": {
@@ -4012,8 +4596,12 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
     },
     "install": {
       "docsUrl": null,
-      "guideUrl": null,
-      "managed": null,
+      "guideUrl": "https://github.com/vercel-labs/deepsec",
+      "managed": {
+        "binaryName": "deepsec",
+        "kind": "managed_package",
+        "packageName": "deepsec"
+      },
       "manual": {
         "kind": "command"
       }
@@ -4066,6 +4654,117 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
     "dynamicProbe": "static-only",
     "nonAcpApplyScope": "next_prompt",
     "supportsSelection": false
+  },
+  "sessionModeDescriptor": {
+    "runtimeSwitch": "none",
+    "semantics": "none",
+    "source": "none"
+  },
+  "sessionModesKind": "none"
+}) as const),
+  "roborev": Object.freeze(({
+  "core": {
+    "cliSubcommand": "roborev",
+    "cloudConnect": null,
+    "connectedServices": null,
+    "detectKey": "roborev",
+    "flavorAliases": [],
+    "handoff": {
+      "vendorStateTransfer": "unsupported"
+    },
+    "id": "roborev",
+    "resume": {
+      "vendorResume": "unsupported"
+    },
+    "sessionCapabilities": {
+      "sessionFork": {
+        "conversation": "unsupported",
+        "fromMessage": "unsupported"
+      },
+      "sessionListing": "unsupported",
+      "sessionRollback": {
+        "conversation": "unsupported"
+      }
+    },
+    "sessionStorage": {
+      "direct": false,
+      "persisted": false
+    },
+    "skills": {
+      "delivery": "none",
+      "liveReload": "unsupported",
+      "nativeDisable": "unsupported"
+    },
+    "tools": {
+      "delivery": "unsupported",
+      "support": "unsupported"
+    }
+  },
+  "id": "roborev",
+  "modelConfig": {
+    "allowedModes": [
+      "review"
+    ],
+    "defaultMode": "review",
+    "dynamicProbe": "static-only",
+    "nonAcpApplyScope": "next_prompt",
+    "supportsFreeform": true,
+    "supportsSelection": true
+  },
+  "sessionModeDescriptor": {
+    "runtimeSwitch": "none",
+    "semantics": "none",
+    "source": "none"
+  },
+  "sessionModesKind": "none"
+}) as const),
+  "clawpatch": Object.freeze(({
+  "core": {
+    "cliSubcommand": "clawpatch",
+    "cloudConnect": null,
+    "connectedServices": null,
+    "detectKey": "clawpatch",
+    "flavorAliases": [],
+    "handoff": {
+      "vendorStateTransfer": "unsupported"
+    },
+    "id": "clawpatch",
+    "resume": {
+      "vendorResume": "unsupported"
+    },
+    "sessionCapabilities": {
+      "sessionFork": {
+        "conversation": "unsupported",
+        "fromMessage": "unsupported"
+      },
+      "sessionListing": "unsupported",
+      "sessionRollback": {
+        "conversation": "unsupported"
+      }
+    },
+    "sessionStorage": {
+      "direct": false,
+      "persisted": false
+    },
+    "skills": {
+      "delivery": "none",
+      "liveReload": "unsupported",
+      "nativeDisable": "unsupported"
+    },
+    "tools": {
+      "delivery": "unsupported",
+      "support": "unsupported"
+    }
+  },
+  "id": "clawpatch",
+  "modelConfig": {
+    "allowedModes": [
+      "review"
+    ],
+    "defaultMode": "review",
+    "dynamicProbe": "static-only",
+    "nonAcpApplyScope": "next_prompt",
+    "supportsSelection": true
   },
   "sessionModeDescriptor": {
     "runtimeSwitch": "none",

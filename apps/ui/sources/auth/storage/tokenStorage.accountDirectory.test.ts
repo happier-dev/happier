@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installTokenStorageTestIsolation, installTokenStorageWebPlatformMocks } from './tokenStorage.testHelpers';
+import { createDirectoryHttpFixture } from '@/sync/ops/accountDirectory/accountDirectoryTestFixtures';
+import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
+import { encodeBase64 } from '@/encryption/base64';
 import {
     installLocalStorageMock,
     installWebLockManagerMock,
@@ -69,6 +72,108 @@ describe('TokenStorage Account Directory namespaces', () => {
         restoreWebLocks = null;
         webLocks = null;
         vi.restoreAllMocks();
+        vi.unstubAllGlobals();
+    });
+
+    it.each(['direct', 'oauth'] as const)('keeps Home windows when only Directory credentials are replaced (%s)', async (entry) => {
+        const target = { endpoint: 'https://desktop-directory.example.test', serverIdentityId: 'desktop-directory' };
+        const token = (sub: string, signature = 'sig') => `hdr.${Buffer.from(JSON.stringify({ sub })).toString('base64')}.${signature}`;
+        const previous = { token: token('outgoing-directory-account') };
+        const nativeValues = new Map<string, string>();
+        const invoke = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+            const key = String(args?.key ?? '');
+            if (command === 'desktop_secure_storage_read') return nativeValues.get(key) ?? null;
+            if (command === 'desktop_secure_storage_write') { nativeValues.set(key, String(args?.value)); return null; }
+            if (command === 'desktop_secure_storage_remove') { nativeValues.delete(key); return null; }
+        });
+        vi.stubGlobal('__TAURI_INTERNALS__', { invoke, metadata: { currentWindow: { label: 'main' } } });
+        await expect(TokenStorage.accountDirectoryAuthCredentials.set(target, previous)).resolves.toBe(true);
+        if (entry === 'direct') {
+            await expect(TokenStorage.accountDirectoryAuthCredentials.set(target, { token: token('incoming-directory-account') })).resolves.toBe(true);
+        } else {
+            await expect(TokenStorage.setPendingAccountDirectoryAuth(bindCanonicalServerUrl({
+                ...target, credentialTarget: 'account_directory', purpose: 'account_directory', provider: 'github',
+                pending: 'desktop-oauth-return', createdAt: Date.now(), expiresAt: Date.now() + 60_000,
+            }))).resolves.toBe(true);
+            const expectedPending = await TokenStorage.getPendingAccountDirectoryAuth(target);
+            expect(expectedPending).not.toBeNull();
+            await expect(TokenStorage.commitAccountDirectoryOAuthCredential({
+                expectedPending: expectedPending!, credentials: { token: token('incoming-directory-account') },
+            })).resolves.toEqual({ kind: 'committed' });
+        }
+        expect(await TokenStorage.accountDirectoryAuthCredentials.get(target)).toEqual({ token: token('incoming-directory-account') });
+        expect(invoke.mock.calls.filter(([command]) => command === 'desktop_app_windows_teardown')).toHaveLength(0);
+        invoke.mockClear();
+        await expect(TokenStorage.accountDirectoryAuthCredentials.set(target, { token: token('incoming-directory-account', 'refresh') })).resolves.toBe(true);
+        expect(invoke.mock.calls.filter(([command]) => command === 'desktop_app_windows_teardown')).toHaveLength(0);
+    });
+
+    it.each(['direct', 'oauth'] as const)('keeps outgoing desktop Account windows when replacement storage fails (%s)', async (entry) => {
+        const target = { endpoint: 'https://desktop-failed-directory.example.test', serverIdentityId: 'desktop-failed-directory' };
+        const token = (sub: string) => `hdr.${Buffer.from(JSON.stringify({ sub })).toString('base64')}.sig`;
+        const previous = { token: token('outgoing-failed-account') };
+        const nativeValues = new Map<string, string>();
+        let rejectCredentialWrite = false;
+        const invoke = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+            const key = String(args?.key ?? '');
+            if (command === 'desktop_secure_storage_read') return nativeValues.get(key) ?? null;
+            if (command === 'desktop_secure_storage_write') {
+                if (rejectCredentialWrite && key.includes(ACCOUNT_DIRECTORY_AUTH_CREDENTIALS_STORAGE_KEY)) throw new Error('OS storage unavailable');
+                nativeValues.set(key, String(args?.value));
+            }
+            if (command === 'desktop_secure_storage_remove') nativeValues.delete(key);
+        });
+        vi.stubGlobal('__TAURI_INTERNALS__', { invoke, metadata: { currentWindow: { label: 'main' } } });
+        expect(await TokenStorage.accountDirectoryAuthCredentials.set(target, previous)).toBe(true);
+        if (entry === 'oauth') expect(await TokenStorage.setPendingAccountDirectoryAuth(bindCanonicalServerUrl({
+            ...target, credentialTarget: 'account_directory', purpose: 'account_directory', provider: 'github',
+            pending: 'failed-oauth-return', createdAt: Date.now(), expiresAt: Date.now() + 60_000,
+        }))).toBe(true);
+        const pending = entry === 'oauth' ? await TokenStorage.getPendingAccountDirectoryAuth(target) : null;
+        rejectCredentialWrite = true;
+        if (entry === 'direct') {
+            expect(await TokenStorage.accountDirectoryAuthCredentials.set(target, { token: token('incoming-failed-account') })).toBe(false);
+        } else {
+            expect(await TokenStorage.commitAccountDirectoryOAuthCredential({ expectedPending: pending!, credentials: { token: token('incoming-failed-account') } }))
+                .toEqual({ kind: 'storage_failed', accountCredentialCommitted: false });
+        }
+        expect(invoke.mock.calls.filter(([command]) => command === 'desktop_app_windows_teardown')).toEqual([]);
+    });
+
+    it.each(['success', 'cancel'] as const)('closes outgoing windows only after credentialed Home adoption succeeds (%s)', async outcome => {
+        const { adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');
+        const { adoptHomeProfileWithCredentials } = await import('@/sync/domains/server/adoptHomeProfile');
+        const descriptor = { ...createDirectoryHttpFixture().home.connectionDescriptor,
+            homeServerIdentityId: 'srv_desktop_adoption_home', canonicalServerUrl: 'https://desktop-adoption-home.test',
+            endpoints: [{ kind: 'https' as const, url: 'https://desktop-adoption-home.test' }] };
+        const profile = await adoptHomeProfile({ descriptor, source: 'account-directory', descriptorAuthority: 'current_connection_observation' });
+        const token = (sub: string) => `hdr.${Buffer.from(JSON.stringify({ sub })).toString('base64')}.sig`;
+        const previous = { token: token('outgoing-adoption-account') };
+        const incoming = { token: token('incoming-adoption-account') };
+        const values = new Map<string, string>();
+        const invoke = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+            const key = String(args?.key ?? '');
+            if (command === 'desktop_secure_storage_read') return values.get(key) ?? null;
+            if (command === 'desktop_secure_storage_write') values.set(key, String(args?.value));
+            if (command === 'desktop_secure_storage_remove') values.delete(key);
+        });
+        vi.stubGlobal('__TAURI_INTERNALS__', { invoke, metadata: { currentWindow: { label: 'main' } } });
+        expect(await TokenStorage.setCredentialsForServerUrl(profile.serverUrl, { serverId: profile.id }, previous)).toBe(true);
+        let cancellations = 0;
+        const adopting = adoptHomeProfileWithCredentials({ descriptor, source: 'account-directory',
+            descriptorAuthority: 'current_connection_observation', credentials: incoming,
+            shouldCancel: () => outcome === 'cancel' && ++cancellations === 2 });
+        if (outcome === 'cancel') {
+            await expect(adopting).rejects.toThrow(/cancelled/i);
+            expect(await TokenStorage.getCredentialsForServerUrl(profile.serverUrl, { serverId: profile.id })).toEqual(previous);
+            expect(invoke.mock.calls.filter(([command]) => command === 'desktop_app_windows_teardown')).toEqual([]);
+        } else {
+            await expect(adopting).resolves.toMatchObject({ id: profile.id });
+            expect(await TokenStorage.getCredentialsForServerUrl(profile.serverUrl, { serverId: profile.id })).toEqual(incoming);
+            expect(invoke.mock.calls.filter(([command]) => command === 'desktop_app_windows_teardown')).toEqual([
+                ['desktop_app_windows_teardown', { scopes: [{ serverId: profile.serverIdentityId ?? profile.id, accountId: 'outgoing-adoption-account' }] }],
+            ]);
+        }
     });
 
     it('serializes disjoint Account Service credential writes across fresh browser module instances', async () => {
@@ -146,6 +251,125 @@ describe('TokenStorage Account Directory namespaces', () => {
             return new Response(null, { status: 200 });
         })).rejects.toThrow(/superseded/i);
         expect(issued).toBe(false);
+    });
+
+    it('retains a Directory content key across restart while public reads remain token-only', async () => {
+        const target = { endpoint: 'https://directory.example.test', serverIdentityId: 'directory-a' };
+        const secret = new Uint8Array(32).fill(17);
+        const source = await createEncryptionFromAuthCredentials({
+            token: 'source-account-token', secret: encodeBase64(secret, 'base64url'),
+        });
+        const dataKey = new Uint8Array(32).fill(61);
+        const encryptedDataKey = encodeBase64(await source.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' }), 'base64');
+        const retainedContentKey = {
+            publicKey: encodeBase64(source.contentDataKey, 'base64'),
+            machineKey: encodeBase64(source.getContentPrivateKey(), 'base64'),
+        };
+
+        await expect(TokenStorage.accountDirectoryAuthCredentials.set(
+            target,
+            { token: 'directory-token' },
+            { retainedContentKey },
+        )).resolves.toBe(true);
+        await expect(TokenStorage.accountDirectoryAuthCredentials.get(target)).resolves.toEqual({ token: 'directory-token' });
+
+        const captured = captureAccountDirectoryCredentialCustody(target);
+        expect(captured.decryptEncryptionKey).toBeTypeOf('function');
+        await expect(captured.decryptEncryptionKey!(encryptedDataKey)).resolves.toEqual(dataKey);
+
+        vi.resetModules();
+        const restarted = await import('./tokenStorage');
+        const afterRestart = restarted.captureAccountDirectoryCredentialCustody(target);
+        expect(afterRestart.decryptEncryptionKey).toBeTypeOf('function');
+        await expect(afterRestart.decryptEncryptionKey!(encryptedDataKey)).resolves.toEqual(dataKey);
+    });
+
+    it('keeps token-only Directory custody unavailable for encrypted material', async () => {
+        const target = { endpoint: 'https://directory.example.test', serverIdentityId: 'directory-a' };
+        const source = await createEncryptionFromAuthCredentials({
+            token: 'source-account-token', secret: encodeBase64(new Uint8Array(32).fill(18), 'base64url'),
+        });
+        const encryptedDataKey = encodeBase64(await source.encryptEncryptionKey(new Uint8Array(32).fill(62), { suite: 'legacy', purpose: 'session' }), 'base64');
+
+        await expect(TokenStorage.accountDirectoryAuthCredentials.set(target, { token: 'directory-token' })).resolves.toBe(true);
+        const captured = captureAccountDirectoryCredentialCustody(target);
+
+        expect(captured.decryptEncryptionKey).toBeTypeOf('function');
+        await expect(captured.decryptEncryptionKey!(encryptedDataKey)).resolves.toBeNull();
+    });
+
+    it('admits a reported Directory mode through captured key custody rather than key presence', async () => {
+        const target = { endpoint: 'https://directory.example.test', serverIdentityId: 'directory-a' };
+        const source = await createEncryptionFromAuthCredentials({
+            token: 'source-account-token', secret: encodeBase64(new Uint8Array(32).fill(21), 'base64url'),
+        });
+        const retainedContentKey = {
+            publicKey: encodeBase64(source.contentDataKey, 'base64'),
+            machineKey: encodeBase64(source.getContentPrivateKey(), 'base64'),
+        };
+        await TokenStorage.accountDirectoryAuthCredentials.set(target, { token: 'directory-token' }, { retainedContentKey });
+        const active = captureAccountDirectoryCredentialCustody(target);
+
+        await expect(active.resolveContentEncryptionMode(async () => 'e2ee')).resolves.toBe('e2ee');
+        await expect(active.resolveContentEncryptionMode(async () => 'plain'))
+            .rejects.toMatchObject({ code: 'account_mode_downgrade_unverified' });
+
+        await TokenStorage.accountDirectoryAuthCredentials.set(target, { token: 'directory-token' }, {
+            retainedContentKey: { ...retainedContentKey, custody: 'historical' },
+        });
+        const historical = captureAccountDirectoryCredentialCustody(target);
+        await expect(historical.resolveContentEncryptionMode(async () => 'plain')).resolves.toBe('plain');
+
+        await TokenStorage.accountDirectoryAuthCredentials.set(target, { token: 'directory-token' });
+        const keyless = captureAccountDirectoryCredentialCustody(target);
+        await expect(keyless.resolveContentEncryptionMode(async () => 'plain')).resolves.toBe('plain');
+        await expect(keyless.resolveContentEncryptionMode(async () => 'e2ee')).resolves.toBe('e2ee');
+    });
+
+    it('cancels and supersedes captured Directory key and mode custody when its key custody changes', async () => {
+        const target = { endpoint: 'https://directory.example.test', serverIdentityId: 'directory-a' };
+        const first = await createEncryptionFromAuthCredentials({
+            token: 'source-account-token', secret: encodeBase64(new Uint8Array(32).fill(19), 'base64url'),
+        });
+        const encryptedDataKey = encodeBase64(await first.encryptEncryptionKey(new Uint8Array(32).fill(63), { suite: 'legacy', purpose: 'session' }), 'base64');
+        const firstContentKey = {
+            publicKey: encodeBase64(first.contentDataKey, 'base64'),
+            machineKey: encodeBase64(first.getContentPrivateKey(), 'base64'),
+        };
+        await TokenStorage.accountDirectoryAuthCredentials.set(target, { token: 'directory-token' }, { retainedContentKey: firstContentKey });
+        const captured = captureAccountDirectoryCredentialCustody(target);
+
+        const controller = new AbortController();
+        controller.abort();
+        await expect(captured.decryptEncryptionKey!(encryptedDataKey, controller.signal)).rejects.toBeDefined();
+        const cancelledModeReader = vi.fn(async () => 'e2ee' as const);
+        await expect(captured.resolveContentEncryptionMode(cancelledModeReader, controller.signal)).rejects.toBeDefined();
+        expect(cancelledModeReader).not.toHaveBeenCalled();
+
+        let markModeReadStarted!: () => void;
+        const modeReadStarted = new Promise<void>((resolve) => { markModeReadStarted = resolve; });
+        let resolveReportedMode!: (mode: 'e2ee') => void;
+        const reportedMode = new Promise<'e2ee'>((resolve) => { resolveReportedMode = resolve; });
+        const modeResolution = captured.resolveContentEncryptionMode(async () => {
+            markModeReadStarted();
+            return await reportedMode;
+        });
+        await modeReadStarted;
+
+        const replacement = await createEncryptionFromAuthCredentials({
+            token: 'replacement-account-token', secret: encodeBase64(new Uint8Array(32).fill(20), 'base64url'),
+        });
+        await TokenStorage.accountDirectoryAuthCredentials.set(target, { token: 'directory-token' }, {
+            retainedContentKey: {
+                publicKey: encodeBase64(replacement.contentDataKey, 'base64'),
+                machineKey: encodeBase64(replacement.getContentPrivateKey(), 'base64'),
+            },
+        });
+        resolveReportedMode('e2ee');
+
+        expect(captured.isCurrent()).toBe(false);
+        await expect(modeResolution).rejects.toThrow(/superseded/i);
+        await expect(captured.decryptEncryptionKey!(encryptedDataKey)).rejects.toThrow(/superseded/i);
     });
 
     it('claims OAuth return custody only for its exact committed credential across browser module instances', async () => {

@@ -1,8 +1,10 @@
+import { LegacyInlineContentDigestV1Schema } from '../messages/sessionToolOutputBindingV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { sha256 } from '@noble/hashes/sha256';
 import { asProtocolZod } from "../../plugins/actions/internalProtocolZodAdapter.js";
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
+import { UsageTimingBoundsV1Schema } from '../../usage/usageTimingV1.js';
 
 import { SessionIdSchema, SidechainIdSchema } from '../idsV1.js';
 import {
@@ -15,6 +17,7 @@ import {
   SessionMetadataPublisherPreconditionV1Schema,
 } from '../metadata/sessionMetadataSchemasV1.js';
 import {
+  ExternalSessionOperationSocketResponseErrorCodeV1Schema,
   ExternalSessionMaterializationPublicationV1Schema,
   ExternalSessionPriorStableStorageV1Schema,
 } from './operationV1.js';
@@ -114,9 +117,15 @@ export const ExternalSessionOperationSocketBatchItemV1Schema = lazyZodSchema(() 
   sidechainId: z.nullable(SidechainIdSchema),
   messageRole: z.nullable(SessionMessageRoleSchema),
   content: StrictSessionStoredMessageContentEnvelopeSchema,
+  toolOutputPart: z.optional(StrictSessionStoredMessageContentEnvelopeSchema),
+  legacyInlineContentDigest: z.optional(LegacyInlineContentDigestV1Schema),
+  usageTimingV1: z.optional(z.nullable(UsageTimingBoundsV1Schema)),
   sourceCreatedAtMs: z.optional(SessionTranscriptSourceTimestampMsSchema),
   sourceUpdatedAtMs: z.optional(SessionTranscriptSourceTimestampMsSchema),
 }).check(z.superRefine((item, context) => {
+  if (item.legacyInlineContentDigest !== undefined && item.toolOutputPart === undefined) {
+    context.addIssue({ code: 'custom', path: ['legacyInlineContentDigest'], message: 'Legacy comparison requires a detached part.' });
+  }
   if (
     item.sourceCreatedAtMs !== undefined
     && item.sourceUpdatedAtMs !== undefined
@@ -198,24 +207,8 @@ export type ExternalSessionOperationSocketBatchLimitsV1 = z.infer<
   typeof ExternalSessionOperationSocketBatchLimitsV1Schema
 >;
 
-export const ExternalSessionOperationSocketResponseErrorCodeV1Schema = lazyZodSchema(() => z.enum([
-  'upgrade_required',
-  'wrong_machine_socket',
-  'wrong_session',
-  'wrong_operation',
-  'wrong_operation_claim',
-  'stale_revision',
-  'invalid_state',
-  'socket_capacity_insufficient',
-  'too_many_items',
-  'serialized_bytes_exceeded',
-  'batch_conflict',
-  'storage_mode_conflict',
-  'internal_error',
-]));
-export type ExternalSessionOperationSocketResponseErrorCodeV1 = z.infer<
-  typeof ExternalSessionOperationSocketResponseErrorCodeV1Schema
->;
+export { ExternalSessionOperationSocketResponseErrorCodeV1Schema } from './operationV1.js';
+export type { ExternalSessionOperationSocketResponseErrorCodeV1 } from './operationV1.js';
 
 const ExternalSessionOperationSocketResponseBaseV1Schema = lazyZodSchema(() => z.object({
   v: z.literal(1),

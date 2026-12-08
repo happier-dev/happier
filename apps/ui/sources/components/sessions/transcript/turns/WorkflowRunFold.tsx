@@ -1,14 +1,48 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import {
+  HAPPIER_WORK_UPDATE_CARD_FACT_ICON_SIZE_PX,
+  HAPPIER_WORK_UPDATE_CARD_MARK_SIZE_PX,
+  HappierWorkUpdateCard,
+  joinHappierFacts,
+  type HappierWorkUpdateCardFact,
+} from '@happier-dev/plugin-ui/presentation';
 
+import { describeWorkKind } from '@/components/sessions/work/workerKindGlyphs';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { Icon } from '@/components/ui/icons/Icon';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
+import { renderWorkUpdateCardSurface, useWorkTheme, WORK_HOST } from '@/components/work/workTheme';
+import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
+import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
+import { WorkflowFlowView } from '@/components/workflows/flow/WorkflowFlowView';
+import { WorkflowBuiltinMark } from '@/components/workflows/presentation/WorkflowBuiltinMark';
+import { useWorkflowInlineRunControls } from '@/components/workflows/run/useWorkflowInlineRunControls';
+import { useWorkflowRunProducedReview, WorkflowRunReview } from '@/components/workflows/run/WorkflowRunReview';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { t } from '@/text';
+import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
 import { useLayoutMaxWidthStyle } from '@/components/ui/layout/layout';
 import { useWorkflowsAvailability } from '@/components/workflows/gating/workflowsAvailability';
 import { WorkflowRunFoldHeader } from '@/components/workflows/presentation/WorkflowRunFoldHeader';
-import { describeWorkflowTriggerRunFold } from '@/components/workflows/presentation/workflowTriggerRunFoldPresentation';
+import {
+  describeReviewAndConvergeRound,
+  describeWorkflowTriggerRunFold,
+  REVIEW_AND_CONVERGE_CATALOG_REF,
+  type WorkflowTriggerRunFoldPresentation,
+} from '@/components/workflows/presentation/workflowTriggerRunFoldPresentation';
 import { isTerminalWorkflowRunState } from '@/components/workflows/presentation/workflowLifecyclePresentation';
-import { useSessionManagedWorkflowRunFlow } from '@/components/workflows/run/useContextManagedWorkflowRuns';
+import {
+  useSessionManagedWorkflowRunFlow,
+  useSessionManagedWorkflowRunFlowRead,
+  type SessionManagedWorkflowRunFlow,
+} from '@/components/workflows/run/useContextManagedWorkflowRuns';
+import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { workflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
@@ -16,6 +50,7 @@ import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRout
 import { publishOpenedWorkflowRunDetail } from '@/sync/engine/workflows/refreshWorkflowRun';
 import {
   useActiveServerAccountScope,
+  useActiveServerAccountScopeLifetime,
   useWorkflowRun,
 } from '@/sync/store/hooks';
 import { navigateWithBlurOnWeb } from '@/utils/platform/navigateWithBlurOnWeb';
@@ -36,7 +71,7 @@ type RunRow = ReturnType<typeof useWorkflowRun>;
 function useTriggerRunRow(
   runId: string,
   serverId: string | null | undefined,
-): RunRow {
+): Readonly<{ row: RunRow; scope: ServerAccountScope | null; loading: boolean }> {
   const source = useSessionTranscriptSource();
   const activeScope = useActiveServerAccountScope();
   const workflowsAvailable = useWorkflowsAvailability().available;
@@ -47,6 +82,7 @@ function useTriggerRunRow(
     typeof serverId === 'string' &&
     areServerProfileIdentifiersEquivalent(activeScope.serverId, serverId);
   const row = useWorkflowRun(readable ? runId : null);
+  const [unreadable, setUnreadable] = React.useState<Readonly<{ runId: string; scope: ServerAccountScope }> | null>(null);
   const summaryTerminal = row?.summary
     ? isTerminalWorkflowRunState(row.summary.state)
     : false;
@@ -64,14 +100,18 @@ function useTriggerRunRow(
         if (controller.signal.aborted || !lifetime.isCurrent()) return;
         publishOpenedWorkflowRunDetail(detail, lifetime.scope);
       },
-      () => undefined,
+      () => {
+        if (!controller.signal.aborted && lifetime.isCurrent()) setUnreadable({ runId, scope: activeScope });
+      },
     );
     return () => {
       retirement.dispose();
       controller.abort();
     };
-  }, [detailCurrent, readable, runId, summaryTerminal]);
-  return readable ? row : null;
+  }, [activeScope, detailCurrent, readable, runId, summaryTerminal]);
+  const loading = readable && row?.detail === undefined
+    && (unreadable?.runId !== runId || unreadable.scope !== activeScope);
+  return { row: readable ? row : null, scope: readable ? activeScope : null, loading };
 }
 
 /** Keep going's second opinion settles a Notify me node only when it disagreed (08 §3.1). */
@@ -102,7 +142,7 @@ export const WorkflowRunFold = React.memo(function WorkflowRunFold(
   const [expanded, setExpanded] = React.useState(false);
   const notifyLayoutMutation = useTranscriptRowLayoutMutation();
   const maxWidthStyle = useLayoutMaxWidthStyle();
-  const row = useTriggerRunRow(props.run.runId, props.serverId);
+  const { row, scope, loading } = useTriggerRunRow(props.run.runId, props.serverId);
   const changeExpanded = React.useCallback(
     (next: boolean) => {
       notifyLayoutMutation({
@@ -127,6 +167,9 @@ export const WorkflowRunFold = React.memo(function WorkflowRunFold(
     | Readonly<Record<string, unknown>>
     | undefined;
   const summary = row?.summary ?? null;
+  const placeholder = <WorkflowRunFoldHeader runId={runId} disclosure={null} onOpen={null}
+    presentation={{ verb: t('common.loading'), details: [], meta: null, icon: null,
+      workflowName: null, trigger: null, runState: null }} />;
   const probeSecondOpinion =
     catalogRef === 'builtin:keep-going' &&
     inputs?.secondOpinion === true &&
@@ -152,56 +195,205 @@ export const WorkflowRunFold = React.memo(function WorkflowRunFold(
       trigger:
         summary?.origin.kind === 'automation' ? summary.origin.cause : null,
     });
-    // A run that wrote no turn here has nothing to expand: the row only names its outcome and opens the run.
+    // A Review & converge that is still running is its round card (cards-T3); once it settles it folds.
+    if (catalogRef === REVIEW_AND_CONVERGE_CATALOG_REF && detail && summary
+      && !isTerminalWorkflowRunState(detail.run.state)) {
+      return (
+          <ReviewRoundFlow
+            runId={props.run.runId}
+            serverId={props.serverId ?? source.serverId}
+            definition={detail.definition}
+            placeholder={placeholder}
+            scope={scope}
+            summary={summary}
+            inputs={inputs ?? null}
+            presentation={presentation}
+            canEdit={detail?.callerAccess.canEdit === true}
+            onOpen={open}
+          >
+            {props.run.turnCount > 0 ? <View style={styles.body}>{props.children}</View> : null}
+          </ReviewRoundFlow>
+      );
+    }
+    // A zero-turn Run's linked Review is the existing Session summary; other Runs keep their ordinary fold.
     if (props.run.turnCount === 0) {
       return (
-        <View style={styles.container}>
-          <WorkflowRunFoldHeader
-            runId={props.run.runId}
-            disclosure={null}
-            presentation={presentation}
-            onOpen={open}
-          />
-        </View>
+        <WorkflowRunReview runId={props.run.runId} scope={scope} enabled={scope !== null}
+          workflowFailureCode={summary?.errorCode} workflowTranscript transcriptPlaceholder={placeholder}
+          fallback={<WorkflowRunFoldHeader runId={props.run.runId} disclosure={null}
+            presentation={presentation} onOpen={open} />}
+          footerAction={open ? <TextLinkButton testID="workflow-run-review:open-run" size="meta"
+            label={t('workflows.run.open')} onPress={open} /> : null} />
       );
     }
     return (
-      <View style={styles.container}>
-        <ExpandableItem
-          expanded={expanded}
-          onExpandedChange={changeExpanded}
-          showDivider={false}
-          reducedMotion={props.reducedMotion}
-          testID={`workflow-run-fold:${props.run.runId}`}
-          header={({ expanded: isExpanded, headerProps }) => (
-            <WorkflowRunFoldHeader
-              runId={props.run.runId}
-              disclosure={{ expanded: isExpanded, headerProps }}
-              presentation={presentation}
-              onOpen={open}
-            />
-          )}
-        >
-          <View style={styles.body}>{props.children}</View>
-        </ExpandableItem>
-      </View>
+      <ExpandableItem
+        expanded={expanded}
+        onExpandedChange={changeExpanded}
+        showDivider={false}
+        reducedMotion={props.reducedMotion}
+        testID={`workflow-run-fold:${props.run.runId}`}
+        header={({ expanded: isExpanded, headerProps }) => (
+          <WorkflowRunFoldHeader
+            runId={props.run.runId}
+            disclosure={{ expanded: isExpanded, headerProps }}
+            presentation={presentation}
+            onOpen={open}
+          />
+        )}
+      >
+        <View style={styles.body}>{props.children}</View>
+      </ExpandableItem>
     );
   };
   return (
     <View style={[styles.outer, maxWidthStyle]}>
-      {probeSecondOpinion ? (
-        <SecondOpinionOutcome
-          runId={props.run.runId}
-          serverId={props.serverId ?? null}
-        >
-          {renderHeader}
-        </SecondOpinionOutcome>
-      ) : (
-        renderHeader(false)
-      )}
+      <View style={styles.container}>
+        {loading ? placeholder : probeSecondOpinion ? (
+          <SecondOpinionOutcome
+            runId={props.run.runId}
+            serverId={props.serverId ?? null}
+          >
+            {renderHeader}
+          </SecondOpinionOutcome>
+        ) : (
+          renderHeader(false)
+        )}
+      </View>
     </View>
   );
 });
+
+/**
+ * A running Review & converge in the session it reviews (07 S15, lab cards-T3): the Work update card
+ * with the round it is on, its live map, the Findings its linked Review already holds (the same summary
+ * the settled fold shows), what started it, and Stop reviewing / Open run.
+ */
+type ReviewRoundCardProps = Readonly<{
+  runId: string;
+  scope: ServerAccountScope | null;
+  summary: WorkflowRunSummaryV1;
+  inputs: Readonly<Record<string, unknown>> | null;
+  presentation: WorkflowTriggerRunFoldPresentation;
+  canEdit: boolean;
+  onOpen: (() => void) | null;
+}>;
+
+function ReviewRoundFlow(props: ReviewRoundCardProps & Readonly<{
+  serverId: string | null;
+  definition: WorkflowDefinitionV1;
+  placeholder: React.ReactElement;
+  children: React.ReactNode;
+}>) {
+  const { children, definition, placeholder, serverId, ...card } = props;
+  const { flow, invocationsLoaded, invocationFailure } = useSessionManagedWorkflowRunFlowRead(card.runId, serverId, definition);
+  if (!invocationsLoaded && invocationFailure === null) return placeholder;
+  return (
+    <>
+      <ReviewRoundCard {...card} flow={invocationsLoaded ? flow : null} failure={invocationsLoaded ? null : invocationFailure} />
+      {children}
+    </>
+  );
+}
+
+const ReviewRoundCard = React.memo(function ReviewRoundCard(props: ReviewRoundCardProps & Readonly<{
+  flow: SessionManagedWorkflowRunFlow | null;
+  failure: { error: unknown } | null;
+}>) {
+  const { theme } = useUnistyles();
+  const workTheme = useWorkTheme();
+  const accountLifetime = useActiveServerAccountScopeLifetime();
+  const { flow } = props;
+  const flowProblem = props.failure === null ? null : resolveWorkflowProblemPresentation(props.failure.error, 'run');
+  // The linked Review's Findings so far, through the one list key the settled fold and Run page read.
+  const reviewReadable = props.scope !== null;
+  const shownReview = useWorkflowRunProducedReview(props.runId, props.scope, reviewReadable, true);
+  // Every round records its first step (skipped on round one) and its panel.
+  const roundsStarted = Math.max(flow?.runStates.get('verify')?.length ?? 0, flow?.runStates.get('panel')?.length ?? 0);
+  const round = describeReviewAndConvergeRound(props.inputs, roundsStarted);
+  const status = resolveWorkStatusTone({ kind: 'workflow_run', facts: readWorkflowRunWorkStatusFacts(props.summary) });
+  const facts: HappierWorkUpdateCardFact[] = props.presentation.trigger === null ? [] : [{
+    id: 'trigger',
+    icon: <Icon name="repeat" size={HAPPIER_WORK_UPDATE_CARD_FACT_ICON_SIZE_PX} color={theme.colors.text.tertiary} />,
+    label: props.presentation.trigger,
+  }];
+  const testID = `workflow-review-round:${props.runId}`;
+  return (
+    <HappierWorkUpdateCard
+      testID={testID}
+      tone={status.tone}
+      theme={workTheme}
+      host={WORK_HOST}
+      renderSurface={renderWorkUpdateCardSurface}
+      mark={props.presentation.icon
+        ? <WorkflowBuiltinMark icon={props.presentation.icon} size={HAPPIER_WORK_UPDATE_CARD_MARK_SIZE_PX} color={theme.colors.text.secondary} />
+        : <Icon name="tree-structure" size={HAPPIER_WORK_UPDATE_CARD_MARK_SIZE_PX} color={theme.colors.text.secondary} />}
+      title={props.presentation.workflowName ?? t('workflows.run.untitled')}
+      state={round ?? status.word}
+      meta={joinHappierFacts(describeWorkKind('workflow_run'), formatShortRelativeTime(Date.parse(props.summary.createdAt)))}
+      facts={facts}
+      actions={(
+        <>
+          {accountLifetime !== null && props.canEdit && props.summary.availability.cancel ? (
+            <StopReviewingAction run={props.summary} accountLifetime={accountLifetime} testID={`${testID}-stop`} />
+          ) : null}
+          {props.onOpen ? (
+            <RoundButton testID={`${testID}-open`} size="small" display="secondary" title={t('workflows.run.open')} onPress={props.onOpen} />
+          ) : null}
+        </>
+      )}
+    >
+      {flow === null && shownReview === null && flowProblem === null ? null : (
+        <>
+          {flowProblem === null ? null : (
+            <SurfaceStateCard testID={`${testID}-map-unavailable`} kind="error" size="line"
+              title={flowProblem.message} detail={flowProblem.code ?? undefined}
+              accessibilitySemantics={flowProblem.accessibilitySemantics} />
+          )}
+          {flow === null ? null : (
+            <WorkflowFlowView
+              projection={flow.projection}
+              runStates={flow.runStates}
+              selectedNodeId={null}
+              onSelectNode={props.onOpen ?? undefined}
+              density="compact"
+              runStateInHeader
+              testIDPrefix={`${testID}-map`}
+            />
+          )}
+          {shownReview === null ? null : (
+            <WorkflowRunReview runId={props.runId} scope={props.scope} enabled={reviewReadable}
+              workflowFailureCode={props.summary.errorCode} workflowTranscript testID={`${testID}-review`} />
+          )}
+        </>
+      )}
+    </HappierWorkUpdateCard>
+  );
+});
+
+/** Stop reviewing is the Run's own Stop, through the inline Run controls owner; the run then folds. */
+function StopReviewingAction(props: Readonly<{
+  run: WorkflowRunSummaryV1;
+  accountLifetime: ServerAccountScopeLifetime;
+  testID: string;
+}>) {
+  const controls = useWorkflowInlineRunControls({
+    run: props.run,
+    definition: null,
+    acceptedContext: null,
+    accountLifetime: props.accountLifetime,
+    canEdit: true,
+    onStarted: noop,
+  });
+  if (controls.cancelRequested) return null;
+  return (
+    <RoundButton testID={props.testID} size="small" display="inverted" title={t('workflows.transcriptCard.stopReviewing')}
+      loading={controls.pendingControl === 'cancel'} disabled={controls.pendingControl !== null}
+      onPress={() => void controls.submitControl('cancel')} />
+  );
+}
+
+function noop(): void {}
 
 const styles = StyleSheet.create((theme) => ({
   // The row sits in the transcript column exactly like a message: centered, at most the column's width.
@@ -211,5 +403,12 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.space.s16,
     paddingBottom: theme.space.s12,
   },
-  body: { paddingTop: theme.space.s8 },
+  // The run's turns hang from the fold on a thread rail under its glyph, so they read as the
+  // run's own and a following transcript row reads as outside it (the transcript's rail, as in SessionAskRecord).
+  body: {
+    marginTop: theme.space.s8,
+    marginLeft: theme.space.s10,
+    borderLeftWidth: 1,
+    borderLeftColor: theme.colors.border.subtle,
+  },
 }));

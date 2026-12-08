@@ -1,6 +1,6 @@
 import {
   getBuiltinWorkflowCatalogV1,
-  type BuiltinWorkflowPurposeV1,
+  type BuiltinWorkflowIconV1,
 } from '@happier-dev/protocol/workflows/builtins/catalog';
 import type {
   WorkflowRunStateV1,
@@ -9,7 +9,8 @@ import type {
 
 import { t, tLoose } from '@/text';
 
-import { describeWorkflowRunState } from './workflowLifecyclePresentation';
+import { describeWorkflowRunState, type WorkflowRunStatePresentation } from './workflowLifecyclePresentation';
+import { formatTriggerSummary } from '../triggers/formatTriggerSummary';
 
 type AutomationRunCause = NonNullable<
   Extract<WorkflowRunSummaryV1['origin'], { kind: 'automation' }>['cause']
@@ -40,7 +41,14 @@ export type WorkflowTriggerRunFoldPresentation = Readonly<{
   details: readonly string[];
   /** The trailing fact: the workflow and its trigger ("Keep going until done · on turn end"). */
   meta: string | null;
-  purpose: BuiltinWorkflowPurposeV1 | null;
+  /** The built-in's own mark; `null` for the person's own workflows. */
+  icon: BuiltinWorkflowIconV1 | null;
+  /** The workflow's own name ("Review & converge"), when known. */
+  workflowName: string | null;
+  /** What started the run ("on turn end"), when it was a trigger. */
+  trigger: string | null;
+  /** The run's state from the one run-state presenter; the header draws its mark when the run failed. */
+  runState: WorkflowRunStatePresentation | null;
 }>;
 
 type LoopOutcome =
@@ -68,25 +76,15 @@ function readCount(
     : fallback;
 }
 
+/** What started the run, in the words Session Automations use for the same trigger ("When a turn ends"). */
 function describeTrigger(
   cause: WorkflowTriggerRunFoldInput['trigger'],
 ): string | null {
   if (cause?.kind !== 'trigger') return null;
   if (cause.triggerKind === 'schedule')
-    return t('workflows.triggerRunFold.trigger.schedule');
+    return t('workflows.triggers.summary.schedule');
   if (cause.triggerKind !== 'sessionLifecycle') return null;
-  switch (cause.evidence.event) {
-    case 'parentTurnCompleted':
-      return t('workflows.triggerRunFold.trigger.turnEnds');
-    case 'sessionStarted':
-      return t('workflows.triggerRunFold.trigger.sessionStarts');
-    case 'userActionRequired':
-      return t('workflows.triggerRunFold.trigger.needsYou');
-    case 'sessionArchived':
-      return t('workflows.triggerRunFold.trigger.sessionArchived');
-    default:
-      return null;
-  }
+  return formatTriggerSummary({ kind: 'sessionLifecycle', events: [cause.evidence.event] });
 }
 
 /**
@@ -113,15 +111,20 @@ export function describeWorkflowTriggerRunFold(
       : workflowName;
   const outcome =
     input.run?.state === 'succeeded' ? readLoopOutcome(input.result) : null;
-  const stateWord = input.run
+  const runState = input.run
     ? describeWorkflowRunState(input.run.state, {
         workflowCustodyState: input.run.workflowCustodyState,
-      }).label
+      })
     : null;
-  const turns = t('workflows.triggerRunFold.turns', { count: input.turnCount });
+  const stateWord = runState?.label ?? null;
+  // One anatomy for every fold: "{n} turns · {outcome}". No turns yet is not a fact worth saying.
+  const turns = input.turnCount > 0 ? t('workflows.triggerRunFold.turns', { count: input.turnCount }) : null;
+  const line = (...parts: readonly (string | null)[]) => parts.filter((part): part is string => part !== null && part !== '');
 
-  if (entry?.id === 'builtin:keep-going') {
-    const said =
+  // A built-in's own verb claims work that happened ("Kept going", "Reviewed"): it is said only when the run
+  // recorded that work. A run that ended before any of it reads as its name and state, like any workflow.
+  if (entry?.id === 'builtin:keep-going' && (outcome !== null || turns !== null)) {
+    const said: string | null =
       outcome === null
         ? stateWord
         : outcome.kind === 'exhausted'
@@ -143,38 +146,64 @@ export function describeWorkflowTriggerRunFold(
                 : stateWord;
     return {
       verb: t('workflows.triggerRunFold.keptGoing'),
-      details: said ? [turns, said] : [turns],
+      // A round limit is counted in rounds alone; turns beside it read as a second, disagreeing count.
+      details: outcome?.kind === 'exhausted' ? line(said) : line(turns, said),
       meta,
-      purpose: entry.purpose,
+      icon: entry.icon,
+      workflowName,
+      trigger,
+      runState,
     };
   }
-  if (entry?.id === 'builtin:review-and-converge') {
+  if (entry?.id === 'builtin:review-and-converge' && outcome !== null) {
     // Its origin-session turns are the "Verify in this session" steps, which run before every round but the first.
     const said =
-      outcome === null
-        ? stateWord
-        : outcome.kind === 'exhausted'
-          ? t('workflows.triggerRunFold.reviewDidNotConverge', {
-              count: outcome.rounds,
+      outcome.kind === 'exhausted'
+        ? t('workflows.triggerRunFold.reviewDidNotConverge', {
+            count: outcome.rounds,
+          })
+        : outcome.arm === 0
+          ? t('workflows.triggerRunFold.convergedInRounds', {
+              count: input.turnCount + 1,
             })
-          : outcome.arm === 0
-            ? t('workflows.triggerRunFold.convergedInRounds', {
-                count: input.turnCount + 1,
-              })
-            : outcome.arm === 1
-              ? t('workflows.triggerRunFold.findingsReported')
-              : stateWord;
+          : outcome.arm === 1
+            ? t('workflows.triggerRunFold.findingsReported')
+            : stateWord;
     return {
       verb: t('workflows.triggerRunFold.reviewed'),
       details: said ? [said] : [],
       meta,
-      purpose: entry.purpose,
+      icon: entry.icon,
+      workflowName,
+      trigger,
+      runState,
     };
   }
   return {
     verb: workflowName ?? t('workflows.run.untitled'),
-    details: stateWord ? [turns, stateWord] : [turns],
+    details: line(turns, stateWord),
     meta: trigger,
-    purpose: entry?.purpose ?? null,
+    icon: entry?.icon ?? null,
+    workflowName,
+    trigger,
+    runState,
   };
+}
+
+/** The Review & converge catalog source: while it runs, the transcript shows its round card (cards-T3). */
+export const REVIEW_AND_CONVERGE_CATALOG_REF = 'builtin:review-and-converge';
+
+/**
+ * A running Review & converge's round (07 S15, lab cards-T3): "round {n} of up to {max}".
+ *
+ * `roundsStarted` counts the rounds the run recorded; the limit is the run's own Stop after input
+ * (prefilled 3), and Verify only runs one round. Before the first round starts there is no round.
+ */
+export function describeReviewAndConvergeRound(
+  inputs: WorkflowTriggerRunFoldInput['inputs'],
+  roundsStarted: number,
+): string | null {
+  if (roundsStarted < 1) return null;
+  const max = inputs?.apply === 'report' ? 1 : readCount(inputs, 'maxRounds', 3);
+  return t('workflows.transcriptCard.reviewRound', { round: Math.min(roundsStarted, max), max });
 }

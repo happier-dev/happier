@@ -1,5 +1,6 @@
 import { z } from 'zod/mini';
 import { CONNECTED_ACCOUNT_REQUEST_AUTH_MATERIALIZATION_ID_MAX_LENGTH } from '@happier-dev/protocol/connect/connected-account-request-auth';
+import { QualifiedConnectedAccountMaterialError } from '@/daemon/connectedServices/qualifiedConnectedAccountMaterialError';
 
 // Opaque host-native purpose address, not an executable plugin declaration,
 // source-custody identity, or HostAccess grant. The purpose owner admits its host
@@ -16,6 +17,7 @@ export const McpRequestAuthOpenV1Schema = z.strictObject({
   serverId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
   resource: z.string().check(z.url()),
   materializationId: MaterializationId,
+  pluginPreparationId: z.optional(z.uuid()),
   executionRun: z.optional(z.strictObject({ runId: z.string().check(z.trim(), z.minLength(1), z.maxLength(512)), occurrenceId: z.string().check(z.trim(), z.minLength(1), z.maxLength(512)) })),
 });
 export const McpRequestAuthCloseV1Schema = z.strictObject({
@@ -32,6 +34,9 @@ export type McpRequestAuthFailureCode = z.infer<typeof McpRequestAuthFailureCode
 
 /** Private refusal codes may cross diagnostics; arbitrary exception text may not. */
 export function readMcpRequestAuthFailureCode(error: unknown): McpRequestAuthFailureCode {
+  if (error instanceof QualifiedConnectedAccountMaterialError && error.code === 'credential_snapshot_unavailable') {
+    return 'mcp_sign_in_required';
+  }
   const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
   const parsed = McpRequestAuthFailureCodeSchema.safeParse(code ?? (error instanceof Error ? error.message : undefined));
   return parsed.success ? parsed.data : 'mcp_request_auth_unavailable';

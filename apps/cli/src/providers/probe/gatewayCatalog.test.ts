@@ -1,11 +1,13 @@
+import { withSavedSecretMaterializer } from '@/settings/secrets/savedSecretCatalog.testkit';
 import axios from 'axios';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
-import { PROVIDER_ENDPOINT_SAFETY_LIMITS, ProviderConnectionIdSchema, ProviderSettingsV1Schema, SessionModelSelectionV1Schema, splitProviderSettingsV1 } from '@happier-dev/protocol';
+import { ProviderConnectionIdSchema, ProviderSettingsV1Schema, SessionModelSelectionV1Schema, splitProviderSettingsV1 } from '@happier-dev/protocol';
 import { ProviderConnectionsRowMutationV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { DaemonProviderBindingStatusResponseV1Schema, DaemonProviderModelProjectionRequestV1Schema, DaemonProviderModelProjectionResponseV1Schema, DaemonProviderModelsResponseV1Schema, DaemonProviderProbeResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1, SessionPendingAdmissionSettlementRequestV1Schema, SessionPendingAdmissionSettlementResponseV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingAdmissionSettlementV1';
 import { createProviderManagedProbeRequestFingerprintV1, createProviderProbeRequestFingerprintV1 } from '@happier-dev/protocol/providers/securityFingerprintsV1';
 import * as persistence from '@/persistence';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
@@ -31,15 +33,16 @@ import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
 import { ApiSessionClient } from '@/api/session/sessionClient';
 import { createTestApiSessionClient } from '@/testkit/backends/createTestApiSessionClient';
-import { createMockSession } from '@/testkit/backends/sessionFixtures';
+import { createMockSession, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { bindApiSessionSocketPairMock, createApiSessionSocketStub, createSessionRuntimeActivityHomeStub, createSessionTranscriptHomeStub, resolveApiSessionSocketDefaultAck } from '@/testkit/backends/apiSessionSocketHarness';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { createSessionProviderInputConsumer } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
 import { registerMachineProviderRpcHandlers } from '@/api/machine/rpcHandlers.providers';
 import { createLegacyProfileMigrationRpcServices } from '@/providers/migrations/rpc';
 import type { RpcOperationDiagnostics } from '@/api/rpc/types';
+import { MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
 import { createDaemonConnectedAccountPurposeBindingRuntime } from '@/daemon/connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime';
-import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V1 } from '@/daemon/connectedServices/accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
+import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2 } from '@/daemon/connectedServices/accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
 import type { QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol';
 import { createRuntimeProviderProbeAuthorizationPort } from '@/providers/spawn/probePort';
 import { createProviderOperationLifetime } from '@/providers/operationLifetime';
@@ -53,7 +56,38 @@ vi.mock('socket.io-client', () => ({ io: socketBoundary.io }));
 vi.mock('@/session/transport/rpc/machineRpc', () => ({ callExactMachineRpc: transport.call }));
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); resetActiveAccountSettingsSnapshotForTests(); transport.call.mockReset(); });
 
-it.each(['deadline', 'cancelled'] as const)('settles Gateway binding status during a pending purpose Home read on %s', reason =>
+it('retains the managed runtime startup cause through the real catalog probe', async () => {
+  await withConfiguredDaemonTestHome({ prefix: 'managed-probe-start-cause-' }, async ({ homeDir }) => {
+    const controller = createPluginReloadController();
+    const fixture = await createManagedRunLaunchFixture({ directory: join(homeDir, 'fixture'), happyHomeDir: homeDir,
+      controller, probeCatalog: true });
+    try {
+      const unavailable = async (): Promise<never> => { throw new Error('Startup fixture must not acquire Account material'); };
+      const purposeRuntime = createDaemonConnectedAccountPurposeBindingRuntime({ reloadController: controller,
+        resolveQualifiedConnectedAccountV4Support: () => 'advertised',
+        establishedRuntimeOwner: { invokeWithReceipt: unavailable, invokeDirectMaterial: unavailable },
+      });
+      const services = createRuntimeProviderServices({ machineId: fixture.machineId, happyHomeDir: homeDir,
+        registry: fixture.contributes, featureGate: { isEnabled: () => true }, getAccountSettingsSnapshot: () => fixture.snapshot,
+        resolveManagedPurposeBindingIntent: purposeRuntime.resolveBindingIntent,
+        managedCatalogRuntime: createProviderManagedCatalogRuntimePort({ happyHomeDir: homeDir, acquireRegistryLease: async () => {
+          const lease = controller.tryAcquireRuntimeRegistry();
+          if (!lease) throw new Error('Expected installed Provider registry');
+          return lease;
+        } }),
+      });
+      const result = DaemonProviderProbeResponseV1Schema.parse(await services.probe({
+        connectionId: fixture.record.connectionId, machineId: fixture.machineId,
+      }));
+      expect(result).toMatchObject({ status: 'error', error: { code: 'provider_endpoint_unavailable', failureCause: {
+        phase: 'providers.runtime_start', errorClass: 'Error', errorCode: null, httpStatus: null,
+      } } });
+      expect(JSON.stringify(result)).not.toContain('Worker must not start');
+    } finally { await fixture.cleanup(); }
+  });
+});
+
+it.each(['cancelled'] as const)('settles Gateway binding status during a pending purpose Home read on %s', reason =>
   withConfiguredDaemonTestHome({ prefix: 'gateway-binding-status-lifetime-' }, async ({ homeDir }) => {
     let entered = () => {};
     let release = () => {};
@@ -75,13 +109,13 @@ it.each(['deadline', 'cancelled'] as const)('settles Gateway binding status duri
         ref: { agentTargetKey: fixture.agentTargetKey, providerConnectionId: 'run-gateway', modelId: 'example' } });
       if (fixture.record.deployment.kind !== 'managedLocal') throw new Error('Expected managed Gateway');
       const managedProviderRuntime = await fixture.lease.registry.acquireManagedProviderRuntime?.(fixture.record.deployment.implementationIdentity);
-      const authorization = resolveProviderSpawnAuthorization({ selection, machineId: fixture.machineId,
+      const authorization = resolveProviderSpawnAuthorization(withSavedSecretMaterializer({ selection, machineId: fixture.machineId,
         agentTargetKey: fixture.agentTargetKey, agentId: fixture.agentId,
         accountSettings: fixture.snapshot.settings, providerSettings: fixture.providerSettings,
         registry: fixture.contributes, dnsEvidenceByEndpointUrl: new Map(), lease: fixture.lease,
         managedPurposeBindingSnapshot: gateway.purposeBindings,
         ...(managedProviderRuntime ? { managedProviderRuntime } : {}),
-      });
+      }));
       if (!authorization.ok) throw new Error(`Expected launch binding: ${JSON.stringify(authorization)}`);
       const services = createRuntimeProviderModelManagementServices({ machineId: fixture.machineId, happyHomeDir: homeDir,
         featureGate: { isEnabled: () => true }, getAccountSettingsSnapshot: () => fixture.snapshot,
@@ -109,20 +143,15 @@ it.each(['deadline', 'cancelled'] as const)('settles Gateway binding status duri
       const controller = new AbortController();
       const request = { machineId: fixture.machineId, agentTargetKey: fixture.agentTargetKey, selection,
         launchBinding: authorization.authorization.sessionBindingMetadata };
-      if (reason === 'deadline') vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
       let settled = false;
       pending = rpc.invokeLocal(RPC_METHODS.DAEMON_PROVIDERS_BINDING_STATUS, request, { signal: controller.signal })
-        .then(result => { settled = true; return result; });
+        .finally(() => { settled = true; });
+      void pending.catch(() => {});
       await Promise.race([homeEntered, pending.then(result => { throw new Error(`Settled before Home read: ${JSON.stringify(result)}`); })]);
-      if (reason === 'deadline') {
-        await vi.advanceTimersByTimeAsync(PROVIDER_ENDPOINT_SAFETY_LIMITS.maxWallTimeMs + 1);
-        expect(settled).toBe(true);
-      } else {
-        controller.abort();
-        await vi.waitFor(() => expect(settled).toBe(true));
-      }
-      expect(DaemonProviderBindingStatusResponseV1Schema.parse(await pending)).toMatchObject({ status: 'incompatible',
-        error: { code: 'provider_catalog_unavailable', retryable: true, action: 'retry' } });
+      const cancelled = expect(pending).rejects.toMatchObject({ reason: 'cancelled' });
+      controller.abort();
+      await vi.waitFor(() => expect(settled).toBe(true));
+      await cancelled;
       expect(homeSignal?.aborted).toBe(true);
       expect(logs).toHaveBeenCalledWith('[RPC] Request completed', expect.objectContaining({
         method: RPC_METHODS.DAEMON_PROVIDERS_BINDING_STATUS, failedPhase: 'purpose_bindings', causeCode: reason,
@@ -132,7 +161,7 @@ it.each(['deadline', 'cancelled'] as const)('settles Gateway binding status duri
       release(); holdHome = false; vi.useRealTimers();
       expect(DaemonProviderBindingStatusResponseV1Schema.parse(await rpc.invokeLocal(
         RPC_METHODS.DAEMON_PROVIDERS_BINDING_STATUS, request))).toEqual({ status: 'current' });
-    } finally { release(); vi.useRealTimers(); await pending; await fixture.cleanup(); }
+    } finally { release(); vi.useRealTimers(); await pending?.catch(() => {}); await fixture.cleanup(); }
   }));
 
 it.each(['admission', 'pre-launch'] as const)('keeps a requester Home outage retryable at %s instead of reporting changed authorization', phase =>
@@ -165,9 +194,11 @@ it.each(['admission', 'pre-launch'] as const)('keeps a requester Home outage ret
         } }),
       });
       const request = { connectionId: 'run-gateway', machineId: fixture.machineId };
-      expect(DaemonProviderProbeResponseV1Schema.parse(await services.probe(request))).toMatchObject({ status: 'error', error: {
-        code: 'provider_catalog_unavailable', retryable: true, action: 'retry',
-      } });
+      const admitted = DaemonProviderProbeResponseV1Schema.parse(await services.probe(request));
+      expect(admitted).toMatchObject(phase === 'admission'
+        ? { status: 'error', error: { code: 'provider_catalog_unavailable', retryable: true, action: 'retry' } }
+        : { status: 'error', error: { code: 'provider_endpoint_unavailable', retryable: true, action: 'retry',
+          failureCause: { phase: 'providers.runtime_start', errorCode: 'project_requester_home_unavailable' } } });
       injectOutage = false;
       unavailable = false;
       const diagnostics = vi.fn<(value: RpcOperationDiagnostics) => void>();
@@ -194,7 +225,7 @@ it.each([
   { phase: 'managed_runtime', local: false },
   { phase: 'purpose_bindings', local: true },
 ] as const)(
-  'identifies $phase when the saved probe deadline expires on the existing RPC completion line (local=$local)', ({ phase, local }) =>
+  'identifies $phase when the saved probe is cancelled on the existing RPC completion line (local=$local)', ({ phase, local }) =>
   withConfiguredDaemonTestHome({ prefix: 'gateway-catalog-deadline-' }, async ({ homeDir }) => {
     let entered = () => {};
     let release = () => {};
@@ -250,23 +281,27 @@ it.each([
         } });
       vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
       const request = { connectionId: 'run-gateway', machineId: fixture.machineId };
-      pending = local ? rpc.invokeLocal(RPC_METHODS.DAEMON_PROVIDERS_PROBE, request)
-        : rpc.handleRequest({ method: `${fixture.machineId}:${RPC_METHODS.DAEMON_PROVIDERS_PROBE}`, params: request });
+      const caller = new AbortController();
+      pending = local ? rpc.invokeLocal(RPC_METHODS.DAEMON_PROVIDERS_PROBE, request, { signal: caller.signal })
+        : rpc.handleRequest({ method: `${fixture.machineId}:${RPC_METHODS.DAEMON_PROVIDERS_PROBE}`, params: request, timeoutMs: 100 });
+      void pending.catch(() => {});
       await Promise.race([targetEntered, pending.then(result => { throw new Error(`Probe settled before the boundary: ${JSON.stringify(result)}`); })]);
-      await vi.advanceTimersByTimeAsync(PROVIDER_ENDPOINT_SAFETY_LIMITS.maxWallTimeMs + 1);
-      expect(await pending).toMatchObject({ status: 'error', error: {
-        code: 'provider_catalog_unavailable', retryable: true, action: 'retry',
-      } });
+      const cancelled = local ? expect(pending).rejects.toMatchObject({ reason: 'cancelled' }) : null;
+      if (local) caller.abort();
+      else await vi.advanceTimersByTimeAsync(101);
+      if (cancelled) await cancelled;
+      else if (phase === 'purpose_bindings') expect(await pending).toMatchObject({ errorCode: MACHINE_RPC_TIMEOUT_ERROR_CODE });
+      else expect(await pending).toMatchObject({ status: 'error', error: { code: 'provider_endpoint_unavailable' } });
       if (phase !== 'managed_runtime') expect(homeSignal?.aborted).toBe(true);
       expect(logs).toHaveBeenCalledWith('[RPC] Request completed', expect.objectContaining({
-        method: RPC_METHODS.DAEMON_PROVIDERS_PROBE, failedPhase: phase, causeCode: 'deadline',
+        method: RPC_METHODS.DAEMON_PROVIDERS_PROBE, failedPhase: phase, causeCode: 'cancelled',
         phaseDurationsMs: expect.objectContaining({ [phase]: expect.any(Number) }),
         phaseTimingsMs: expect.arrayContaining([expect.objectContaining({ phase,
           startedAtMs: expect.any(Number), finishedAtMs: expect.any(Number), durationMs: expect.any(Number) })]),
       }));
       expect(JSON.stringify(logs.mock.calls)).not.toMatch(/fixture-token|upstream-account|run-gateway/);
     } finally {
-      release(); vi.useRealTimers(); await pending; await fixture.cleanup();
+      release(); vi.useRealTimers(); await pending?.catch(() => {}); await fixture.cleanup();
     }
   }));
 
@@ -288,7 +323,7 @@ it.each(['deadline', 'caller cancellation'] as const)('aborts the pre-effect Hom
       if (account.kind !== 'account') throw new Error('Expected fixture Account');
       const service = account.account.service;
       const group: QualifiedConnectedAccountGroupV4 = { v: 1, ref: { service, groupId: 'pool' }, incarnation: 'group-pool',
-        displayName: 'Pool', policy: DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V1, activeConnectedAccountId: account.account.accountId,
+        displayName: 'Pool', policy: DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, activeConnectedAccountId: account.account.accountId,
         generation: 1, runtimeStateRevision: 0, state: {}, createdAt: 1, updatedAt: 1,
         members: [{ v: 1, connectedAccountId: account.account.accountId, priority: 1, enabled: true, state: {}, createdAt: 1, updatedAt: 1 }] };
       const profile: QualifiedConnectedAccountProfileV4 = { ref: account.account, status: 'connected', authenticationModeId: 'manual',
@@ -300,7 +335,8 @@ it.each(['deadline', 'caller cancellation'] as const)('aborts the pre-effect Hom
         resolveQualifiedConnectedAccountV4Support: () => 'advertised',
         establishedRuntimeOwner: { invokeWithReceipt: unavailable, invokeDirectMaterial: unavailable },
         store: { read: async () => ({ v: 1, bindings: [] }), update: unavailable, subscribe: () => ({ dispose() {} }) },
-        qualifiedApi: { listAccounts, listGroups: unavailable, readGroup: async (_group, signal) => {
+        qualifiedApi: { listAccountsForServices: async services => ({ services, accounts: (await listAccounts()).accounts }),
+          listAccounts, listGroups: unavailable, readGroup: async (_group, signal) => {
           groupReads += 1;
           if (groupReads > 1) { homeSignal = signal; enter(); await released; }
           return group;
@@ -337,17 +373,19 @@ it.each(['deadline', 'caller cancellation'] as const)('aborts the pre-effect Hom
       // Cancel the containing authorization operation. A public probe waiter
       // can detach without cancelling already-admitted shared scheduler work.
       pending = authorization.authorize(request, { lifetime: createProviderOperationLifetime({ signal: caller.signal,
-        wallTimeMs: PROVIDER_ENDPOINT_SAFETY_LIMITS.maxWallTimeMs }) });
+        wallTimeMs: 100 }) });
+      void pending.catch(() => {});
       await Promise.race([entered, pending.then(result => { throw new Error(`Probe settled before the Home read: ${JSON.stringify(result)}`); })]);
-      if (abandonment === 'deadline') await vi.advanceTimersByTimeAsync(PROVIDER_ENDPOINT_SAFETY_LIMITS.maxWallTimeMs + 1);
+      const cancelled = expect(pending).rejects.toMatchObject({ reason: abandonment === 'deadline' ? 'deadline' : 'cancelled' });
+      if (abandonment === 'deadline') await vi.advanceTimersByTimeAsync(101);
       else caller.abort();
-      expect(await pending).toMatchObject({ ok: false, error: { code: 'provider_catalog_unavailable' } });
+      await cancelled;
       expect(homeSignal?.aborted).toBe(true);
       expect(listAccounts).toHaveBeenCalledTimes(1);
       release();
       await vi.advanceTimersByTimeAsync(0);
       expect(listAccounts).toHaveBeenCalledTimes(1);
-    } finally { release(); vi.useRealTimers(); await pending; await fixture.cleanup(); }
+    } finally { release(); vi.useRealTimers(); await pending?.catch(() => {}); await fixture.cleanup(); }
   }));
 
 it('composes G1 Gateway setup, hub and peer tool turns, isolation, outage, Pending, slow auth and grant recovery', () =>
@@ -404,7 +442,10 @@ it('composes G1 Gateway setup, hub and peer tool turns, isolation, outage, Pendi
           status: 'present', revision, content: { t: 'plain', v: catalog } } };
         if (path === '/v2/account/settings') return { status: 200, data: { version: settingsVersion, content: { t: 'plain', v: {} } } };
         if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [] } };
-        if (path === '/v2/sessions/main-two') return { status: 404, data: { error: 'Session not found' } };
+        if (path === '/v2/sessions/main-two') return { status: 200, data: {
+          session: createSessionRecordFixture({ id: 'main-two', encryptionMode: 'plain', metadata: '{}',
+            active: true, latestTurnStatus: 'completed', pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 1 }),
+        } };
         // The real Session transport checks its Machine binding before connect.
         if (path === `/v1/access-keys/main-two/${encodeURIComponent(fixture.machineId)}`) {
           return { status: 200, data: { accessKey: 'journey-session-access-key' } };
@@ -496,9 +537,17 @@ it('composes G1 Gateway setup, hub and peer tool turns, isolation, outage, Pendi
       const grant = await setEnabled(true);
       expect(grant, JSON.stringify(grant)).toMatchObject({ status: 'success' });
       expect(catalog.machineGrants.some(grant => grant.machineId === peerId)).toBe(true);
+      expect(grant).toMatchObject({ status: 'success', connection: {
+        authorized: true, grants: { machineState: 'valid' },
+        runtime: { health: 'not_checked', modelCount: null },
+      } });
+      expect(transport.call).not.toHaveBeenCalled();
       expect(await peer.probe(request)).toMatchObject({ status: 'success', models: [{ id: 'gateway-model' }] });
       expect(await peer.models(request)).toMatchObject({ status: 'success', connectionId: request.connectionId,
         models: expect.arrayContaining([expect.objectContaining({ id: 'gateway-model' })]) });
+      expect(await peer.models(request, undefined, { forceRefresh: true })).toMatchObject({ status: 'success',
+        connectionId: request.connectionId,
+        models: expect.arrayContaining([expect.objectContaining({ id: 'gateway-model', stale: false })]) });
       const experimental = await projectPeerModels();
       if (experimental.status !== 'success') throw new Error('Expected experimental source projection');
       const row = experimental.groups[0]!.rows.find(row => row.ref.modelId === 'gateway-model')!;
@@ -565,13 +614,12 @@ it('composes G1 Gateway setup, hub and peer tool turns, isolation, outage, Pendi
         await Promise.race([answered, admission.then(result => {
           if (!result.ok) throw new Error(`Peer admission refused before its hub read: ${result.error.code}`);
         })]);
-        await vi.advanceTimersByTimeAsync(PROVIDER_ENDPOINT_SAFETY_LIMITS.maxWallTimeMs + 5_000);
+        await vi.advanceTimersByTimeAsync(35_000);
         releaseReply();
         const admitted = await admission;
         expect(admitted, JSON.stringify(admitted)).toMatchObject({ ok: true });
         expect(transport.call).toHaveBeenCalledTimes(1);
         if (admitted.ok) {
-          expect(admitted.attempt.isAuthorizationCurrent()).toBe(true);
           const authorization = admitted.attempt.authorization;
           // Runner preparation reauthorizes the admitted selection through the
           // same owner as a live same-binding model change. It must reach the
@@ -614,7 +662,7 @@ it('composes G1 Gateway setup, hub and peer tool turns, isolation, outage, Pendi
         expect(await setEnabled(false)).toMatchObject({ status: 'success' });
         return reply;
       });
-      expect(await peer.probe(request)).toMatchObject({ status: 'error', error: { code: 'provider_authorization_changed' } });
+      expect(await peer.probe(request)).toMatchObject({ status: 'success', models: [{ id: 'gateway-model' }] });
       transport.call.mockClear();
       expect(await peer.probe(request)).toMatchObject({ status: 'error', error: { code: 'provider_not_enabled_on_machine' } });
       expect(transport.call).not.toHaveBeenCalled();
@@ -645,8 +693,8 @@ it('composes G1 Gateway setup, hub and peer tool turns, isolation, outage, Pendi
         expect(await setEnabled(false)).toMatchObject({ status: 'success' });
         return reply;
       });
-      expect(await projectPeerModels()).toMatchObject({ status: 'success', groups: [],
-        refreshFailures: [{ error: { code: 'provider_authorization_changed' } }] });
+      expect(await projectPeerModels()).toMatchObject({ status: 'success',
+        groups: [{ connectionId: 'run-gateway', authorization: { authorized: true } }] });
       transport.call.mockClear();
       expect(await projectPeerModels()).toMatchObject({ status: 'success', groups: [],
         refreshFailures: [{ error: { code: 'provider_not_enabled_on_machine' } }] });
@@ -654,7 +702,10 @@ it('composes G1 Gateway setup, hub and peer tool turns, isolation, outage, Pendi
       expect(await setEnabled(true)).toMatchObject({ status: 'success' });
       expect(await projectPeerModels()).toMatchObject({ status: 'success',
         groups: [{ connectionId: 'run-gateway', authorization: { authorized: true } }] });
-      await exerciseGatewayStreamJourney({ fixture, upstream, snapshot: () => {
+      const admitted = await admission;
+      const bindingBasis = admitted.ok ? admitted.attempt.authorization.sessionBindingMetadata.runtimeBindingBasis : undefined;
+      if (!bindingBasis) throw new Error('Expected admitted Gateway binding');
+      await exerciseGatewayStreamJourney({ fixture, upstream, bindingBasis, snapshot: () => {
         const active = getActiveAccountSettingsSnapshot();
         if (!active) throw new Error('Expected current Account owner snapshot');
         return active;
@@ -667,16 +718,22 @@ it('composes G1 Gateway setup, hub and peer tool turns, isolation, outage, Pendi
             ? Promise.resolve(new Response(JSON.stringify({ features: {}, capabilities: { session: {
               runtimeActivity: { protocolVersion: 2 }, pendingInput: { protocolVersion: 1 }, publisherAuthority: { protocolVersion: 1 },
             } } }), { status: 200, headers: { 'content-type': 'application/json' } })) : nativeFetch(url, init)) satisfies typeof fetch);
+          const localId = 'fresh-original';
           let claims = 0;
           const activityHome = createSessionRuntimeActivityHomeStub({ machineId: fixture.machineId });
           const transcriptHome = createSessionTranscriptHomeStub();
           const socket = createApiSessionSocketStub({ emitWithAck: async (event, payload) => {
             const homeAnswer = activityHome.answer(event, payload) ?? transcriptHome.answer(event, payload);
             if (homeAnswer !== null) return homeAnswer;
+            if (event === SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1) {
+              const settlement = SessionPendingAdmissionSettlementRequestV1Schema.parse(payload);
+              expect(settlement).toMatchObject({ sessionId: 'main-two', localId, decision: { kind: 'admit' } });
+              return SessionPendingAdmissionSettlementResponseV1Schema.parse({ v: 1, result: { status: 'accepted', localId } });
+            }
             if (event !== 'pending-materialize-next') return resolveApiSessionSocketDefaultAck(event, payload);
             claims += 1;
             return { ok: true, didMaterialize: true, didWrite: false, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 2,
-              deliveryState: { mode: 'provider', unresolved: true }, message: { id: null, seq: null, localId: 'fresh-original',
+              deliveryState: { mode: 'provider', unresolved: true }, message: { id: null, seq: null, localId,
                 messageRole: 'user', providerAction: 'send', content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'pending-fresh' },
                   meta: { source: 'ui' } } }, createdAt: 1, updatedAt: 1 } };
           } });
@@ -689,8 +746,8 @@ it('composes G1 Gateway setup, hub and peer tool turns, isolation, outage, Pendi
           const consumer = createSessionProviderInputConsumer({ messageQueue: queue, refreshBeforeQueuedBatch: false, reconcileWhenEmpty: 'skip',
             session: { waitForMetadataUpdate: signal => client.waitForMetadataUpdate(signal), getMetadataSnapshot: () => client.getMetadataSnapshot(),
               materializeNextPendingMessageSafely: options => client.materializeNextPendingMessageSafely(options),
-              hasPendingProviderInput: () => client.hasPendingProviderInput('fresh-original'),
-              reconcilePendingProviderInputCustodyBeforeMaterialization: () => client.reconcilePendingProviderInputCustodyBeforeMaterialization() } });
+              hasPendingProviderInput: () => client.hasPendingProviderInput(localId),
+              reconcilePendingProviderInputCustodyBeforeMaterialization: options => client.reconcilePendingProviderInputCustodyBeforeMaterialization(options) } });
           const stop = new AbortController();
           try {
             if (!Reflect.get(client, 'sessionSyncPendingInputServerContractResult')) {
@@ -702,7 +759,7 @@ it('composes G1 Gateway setup, hub and peer tool turns, isolation, outage, Pendi
             if (!batch) throw new Error('Expected retained Pending input');
             await send(batch.message);
             expect(claims).toBe(1); expect(queue.size()).toBe(0);
-            expect(client.hasPendingProviderInput('fresh-original')).toBe(true);
+            expect(client.hasPendingProviderInput(localId)).toBe(true);
           } finally { stop.abort(); await client.close(); vi.unstubAllGlobals(); }
         } });
       const ownedSnapshot = getActiveAccountSettingsSnapshot();

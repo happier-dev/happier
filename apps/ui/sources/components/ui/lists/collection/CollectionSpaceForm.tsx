@@ -2,29 +2,29 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
-import type { CollectionSpaceIconV1 } from '@happier-dev/protocol/collections/spaces/collectionSpacesV1';
-import type { PluginUiIconTokenV1 } from '@happier-dev/protocol/plugins/ui';
+import type { CollectionSpaceIconV1, SessionSpaceMembershipV1 } from '@happier-dev/protocol/collections/spaces/collectionSpacesV1';
 
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Switch } from '@/components/ui/forms/Switch';
-import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
+import { ICON_SIZE } from '@/components/ui/icons/Icon';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 
-import { resolveCollectionSpaceIconName } from './CollectionSpacesStrip';
+import { COLLECTION_SPACE_GLYPHS } from './collectionSpaceGlyphs';
+import { CollectionSpaceIcon } from './CollectionSpaceIcon';
 
 /** Glyphs a space can wear, from the shared icon vocabulary (lab `clfilter:save`). */
-const SPACE_GLYPHS: readonly PluginUiIconTokenV1[] = [
-  'list', 'attention', 'review', 'pin', 'new', 'change-open', 'bug', 'terminal', 'desktop',
-];
 
 export type CollectionSpaceFormValue = Readonly<{
   name: string;
   icon: CollectionSpaceIconV1;
   includeNeedsYouEverywhere: boolean;
+  /** Present only for spaces that take members; the catalog owner retains the qualified associations. */
+  membershipMode?: SessionSpaceMembershipV1['mode'];
 }>;
 
 export type CollectionSpaceFormProps = Readonly<{
@@ -38,8 +38,12 @@ export type CollectionSpaceFormProps = Readonly<{
   suggestedIcons: readonly CollectionSpaceIconV1[];
   /** What the space keeps, one short phrase per condition. */
   summary: readonly string[];
+  /** What each membership mode keeps, in the list's own noun (the kind presentation owner); with `membershipMode`. */
+  membershipDescriptions?: Readonly<{ smart: string; manual: string }>;
   busy?: boolean;
   error?: string | null;
+  /** Why nothing can be saved here (no Account to hold the space); the form stays readable and submits nothing. */
+  disabledReason?: string | null;
   /** The default space can be reset but never deleted. */
   deletion?: 'delete' | 'reset';
   onSubmit: (value: CollectionSpaceFormValue) => void;
@@ -156,12 +160,13 @@ export const CollectionSpaceForm = React.memo(function CollectionSpaceForm(
   const [everywhere, setEverywhere] = React.useState(
     props.initial.includeNeedsYouEverywhere,
   );
+  const [membershipMode, setMembershipMode] = React.useState(props.initial.membershipMode);
   const icons = React.useMemo(() => {
     const seen = new Set<string>();
     return [
       ...props.suggestedIcons,
       props.initial.icon,
-      ...SPACE_GLYPHS.map((name): CollectionSpaceIconV1 => ({
+      ...COLLECTION_SPACE_GLYPHS.map((name): CollectionSpaceIconV1 => ({
         kind: 'icon',
         name,
       })),
@@ -173,21 +178,23 @@ export const CollectionSpaceForm = React.memo(function CollectionSpaceForm(
     });
   }, [props.initial.icon, props.suggestedIcons]);
   const trimmed = name.trim();
+  const blocked = trimmed.length === 0 || props.busy === true || Boolean(props.disabledReason);
   const submit = React.useCallback(() => {
-    if (trimmed.length === 0 || props.busy) return;
+    if (blocked) return;
     props.onSubmit({
       name: trimmed,
       icon,
       includeNeedsYouEverywhere: everywhere,
+      ...(membershipMode ? { membershipMode } : {}),
     });
-  }, [everywhere, icon, props, trimmed]);
+  }, [blocked, everywhere, icon, membershipMode, props, trimmed]);
   const selectedKey = iconKey(icon);
   return (
     <View testID={`${props.testIDPrefix}-form`} style={styles.root}>
       <View style={styles.nameRow}>
         <View style={styles.nameIcon}>
-          <Icon
-            name={resolveCollectionSpaceIconName(icon)}
+          <CollectionSpaceIcon
+            icon={icon}
             size={ICON_SIZE.md}
             color={theme.colors.text.primary}
           />
@@ -237,8 +244,8 @@ export const CollectionSpaceForm = React.memo(function CollectionSpaceForm(
                 }),
               ]}
             >
-              <Icon
-                name={resolveCollectionSpaceIconName(candidate)}
+              <CollectionSpaceIcon
+                icon={candidate}
                 size={ICON_SIZE.sm}
                 color={theme.colors.text.secondary}
               />
@@ -246,7 +253,29 @@ export const CollectionSpaceForm = React.memo(function CollectionSpaceForm(
           );
         })}
       </View>
-      {props.summary.length > 0 ? (
+      {membershipMode && props.membershipDescriptions ? (
+        <View style={styles.switchText}>
+          <Text style={styles.switchTitle}>{t('sessionsList.spacesMembershipTitle')}</Text>
+          <SegmentedTabBar
+            role="radiogroup"
+            accessibilityLabel={t('sessionsList.spacesMembershipTitle')}
+            testIDPrefix={`${props.testIDPrefix}-membership`}
+            activeTabId={membershipMode}
+            onSelectTab={setMembershipMode}
+            disabled={props.busy}
+            tabs={[
+              { id: 'filter_or_manual', label: t('sessionsList.spacesMembershipSmart') },
+              { id: 'manual_only', label: t('sessionsList.spacesMembershipManual') },
+            ]}
+          />
+          <Text style={styles.switchDescription}>
+            {membershipMode === 'manual_only'
+              ? props.membershipDescriptions.manual
+              : props.membershipDescriptions.smart}
+          </Text>
+        </View>
+      ) : null}
+      {membershipMode !== 'manual_only' && props.summary.length > 0 ? (
         <View style={styles.summary}>
           {props.summary.map((phrase, index) => (
             <View key={`${index}:${phrase}`} style={styles.summaryChip}>
@@ -275,7 +304,11 @@ export const CollectionSpaceForm = React.memo(function CollectionSpaceForm(
           />
         </View>
       ) : null}
-      {props.error ? (
+      {props.disabledReason ? (
+        <Text testID={`${props.testIDPrefix}-disabled-reason`} style={styles.switchDescription}>
+          {props.disabledReason}
+        </Text>
+      ) : props.error ? (
         <Text style={styles.error} accessibilityLiveRegion="polite">
           {props.error}
         </Text>
@@ -302,12 +335,15 @@ export const CollectionSpaceForm = React.memo(function CollectionSpaceForm(
         <ToolbarButton
           testID={`${props.testIDPrefix}-submit`}
           label={
-            props.mode === 'create'
-              ? t('sessionsList.spacesAdd')
-              : t('sessionsList.spacesSaveChanges')
+            // A refused save keeps the form and its values; the same press tries again (P6 §7.2 Offline).
+            props.error
+              ? t('common.retry')
+              : props.mode === 'create'
+                ? t('sessionsList.spacesAdd')
+                : t('sessionsList.spacesSaveChanges')
           }
           tone="primary"
-          disabled={trimmed.length === 0 || props.busy === true}
+          disabled={blocked}
           onPress={submit}
         />
       </View>

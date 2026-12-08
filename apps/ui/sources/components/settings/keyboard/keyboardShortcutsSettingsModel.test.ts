@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import type { Settings } from '@/sync/domains/settings/settings';
+import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { SESSION_ACTION_MARK_UNREAD_ID } from '@happier-dev/protocol/sessions/actions/sessionActionIds';
 
 import {
     buildKeyboardShortcutResetDelta,
@@ -10,15 +12,11 @@ import {
 } from './keyboardShortcutsSettingsModel';
 
 const baseSettings = {
-    commandPaletteEnabled: true,
-    keyboardShortcutsV2Enabled: false,
     keyboardSingleKeyShortcutsEnabled: false,
     keyboardShortcutDisabledCommandIdsV1: [],
     keyboardShortcutOverridesV1: {},
 } as Pick<
     Settings,
-    | 'commandPaletteEnabled'
-    | 'keyboardShortcutsV2Enabled'
     | 'keyboardSingleKeyShortcutsEnabled'
     | 'keyboardShortcutDisabledCommandIdsV1'
     | 'keyboardShortcutOverridesV1'
@@ -32,6 +30,60 @@ const isolatedOverrideSettings = {
 };
 
 describe('keyboardShortcutsSettingsModel', () => {
+    it('warns about Linux workspace and window-manager overrides while keeping destination defaults clear', () => {
+        for (const binding of ['Alt+F6', 'Ctrl+Alt+ArrowLeft', 'Ctrl+F1']) {
+            const model = buildKeyboardShortcutSettingsModel({ settings: { ...baseSettings,
+                keyboardShortcutOverridesV1: { 'settings.open': [{ binding }] } },
+                platform: 'linux', surface: 'web', webHost: 'browser' });
+            expect(model.conflicts.some(conflict => conflict.commandIds.includes('settings.open'))).toBe(true);
+        }
+        const defaults = buildKeyboardShortcutSettingsModel({ settings: baseSettings, platform: 'linux', surface: 'web', webHost: 'browser' });
+        expect(defaults.conflicts.filter(conflict => conflict.commandIds.some(id => id.startsWith('app.destination:')))).toEqual([]);
+    });
+
+    it('projects every effective alternative with its source and actual context metadata', () => {
+        const model = buildKeyboardShortcutSettingsModel({
+            settings: { ...baseSettings, keyboardShortcutOverridesV1: { 'action:review.start': [{ binding: 'Mod+9' }, { binding: 'Alt+9', webHost: 'desktop' }] } },
+            platform: 'macos', surface: 'web', webHost: 'browser',
+        });
+        expect(model.commandRows.find(row => row.commandId === 'action:review.start')).toMatchObject({ source: 'custom', bindings: [
+            { rule: { binding: 'Mod+9', allowInEditable: true, nativeConsumable: true }, label: 'Cmd+9', available: true, context: { allowInEditable: true } },
+            { rule: { binding: 'Alt+9', webHost: 'desktop' }, label: 'Option+9', available: false, context: { webHost: 'desktop', allowInEditable: false } },
+        ] });
+    });
+
+    it('keeps browser-reserved warnings out of desktop webviews and honors focused single keys', () => {
+        const model = buildKeyboardShortcutSettingsModel({
+            settings: { ...baseSettings, keyboardShortcutOverridesV1: { 'settings.open': [{ binding: 'Mod+N' }] } },
+            platform: 'macos', surface: 'web', webHost: 'desktop',
+        });
+        expect(model.conflicts.filter(conflict => conflict.kind === 'browser-reserved')).toEqual([]);
+        expect(model.commandRows.find(row => row.commandId === 'media.annotate')?.bindings[0]?.available).toBe(true);
+    });
+    it('keeps the Session action title when a shortcut has custom keys', () => {
+        const commandId = `session.action:${SESSION_ACTION_MARK_UNREAD_ID}`;
+        const model = buildKeyboardShortcutSettingsModel({
+            settings: { ...baseSettings, keyboardShortcutOverridesV1: { [commandId]: [{ binding: 'Mod+Shift+U' }] } },
+            platform: 'macos', surface: 'web',
+        });
+        expect(model.commandRows.find(row => row.commandId === commandId)).toMatchObject({
+            titleKey: 'sessionInfo.markSessionUnread', hasOverride: true,
+        });
+    });
+    it('keeps predecessor override rules readable when a catalog shortcut is added', () => {
+        // 0.2 4df6e9e1: registry/keyboardShortcutSettingSchemas.ts accepts this persisted rule shape.
+        const overrides = { 'settings.open': [{ binding: 'Mod+,', platforms: ['macos'] as const, blockedSurfaces: ['native'] as const, allowInEditable: true }] };
+        const delta = buildKeyboardShortcutSetDelta({ commandId: 'action:review.start', binding: 'Mod+Shift+9', disabledCommandIds: [], overrides });
+        expect(accountSettingsParse(delta).keyboardShortcutOverridesV1).toEqual({ ...overrides, 'action:review.start': [{ binding: 'Mod+Shift+9' }] });
+    });
+    it('lists catalog Actions without defaults and persists their ordinary shortcut overrides', () => {
+        const commandId = 'action:review.start';
+        const initial = buildKeyboardShortcutSettingsModel({ settings: baseSettings, platform: 'macos', surface: 'web' });
+        expect(initial.commandRows.find(row => row.commandId === commandId)).toMatchObject({ bindingValue: null, registryDefaultLabel: null });
+        const delta = buildKeyboardShortcutSetDelta({ commandId, binding: 'Mod+Shift+9', disabledCommandIds: [], overrides: {} });
+        const configured = buildKeyboardShortcutSettingsModel({ settings: { ...baseSettings, ...delta }, platform: 'macos', surface: 'web' });
+        expect(configured.commandRows.find(row => row.commandId === commandId)).toMatchObject({ bindingValue: 'Mod+Shift+9', hasOverride: true });
+    });
     it('does not report a command’s host-specific alternative defaults as a conflict with itself', () => {
         const model = buildKeyboardShortcutSettingsModel({
             settings: baseSettings,
@@ -122,34 +174,31 @@ describe('keyboardShortcutsSettingsModel', () => {
         expect(model.commandRows.find((row) => row.commandId === 'shortcutsHelp.open')?.defaultLabel).toBe('?');
     });
 
-    it('keeps web-safe defaults and reports browser conflicts for the workspace tab chords', () => {
+    it('keeps browser defaults usable without workspace tab conflicts', () => {
         const model = buildKeyboardShortcutSettingsModel({
             settings: {
                 ...baseSettings,
                 keyboardSingleKeyShortcutsEnabled: true,
             },
             platform: 'macos',
-            surface: 'web',
+            surface: 'web', webHost: 'browser',
         });
 
-        expect(model.commandRows.find((row) => row.commandId === 'commandPalette.open')?.defaultLabel).toBe('Option+K');
+        expect(model.commandRows.find((row) => row.commandId === 'commandPalette.open')?.defaultLabel).toBe('Cmd+K');
         expect(model.commandRows.find((row) => row.commandId === 'session.new')?.defaultLabel).toBe('Option+N');
-        expect(model.commandRows.find((row) => row.commandId === 'session.mru.next')?.defaultLabel).toBe('Option+PageDown');
-        expect(model.commandRows.find((row) => row.commandId === 'mode.cycle')?.defaultLabel).toBe('Option+Shift+M');
+        expect(model.commandRows.find((row) => row.commandId === 'workspace.recent.next')?.defaultLabel).toBe('Option+PageDown');
+        expect(model.commandRows.find((row) => row.commandId === 'mode.cycle')?.defaultLabel).toBe('Shift+Tab');
         expect(model.commandRows.find((row) => row.commandId === 'composer.abortConfirm')?.defaultLabel).toBe('Cmd+.');
-        expect(model.commandRows.find((row) => row.commandId === 'workspace.tab.new')?.defaultLabel).toBe('Cmd+T');
-        expect(model.commandRows.find((row) => row.commandId === 'workspace.tab.close')?.defaultLabel).toBe('Cmd+W');
-        expect(model.conflicts.filter(conflict => conflict.commandIds.some(id => id.startsWith('workspace.tab.')))).toEqual([
-            { id: 'browser-reserved:workspace.tab.new', kind: 'browser-reserved', commandIds: ['workspace.tab.new'] },
-            { id: 'browser-reserved:workspace.tab.close', kind: 'browser-reserved', commandIds: ['workspace.tab.close'] },
-        ]);
+        expect(model.commandRows.find((row) => row.commandId === 'workspace.tab.new')?.defaultLabel).toBe('Cmd+Option+Y');
+        expect(model.commandRows.find((row) => row.commandId === 'workspace.tab.close')?.defaultLabel).toBe('Cmd+Option+W');
+        expect(model.conflicts.filter(conflict => conflict.commandIds.some(id => id.startsWith('workspace.tab.')))).toEqual([]);
     });
 
-    it('uses the legacy command palette setting as the command palette shortcut enable state', () => {
+    it('uses the disabled-command preference for the command palette shortcut enable state', () => {
         const model = buildKeyboardShortcutSettingsModel({
             settings: {
                 ...baseSettings,
-                commandPaletteEnabled: false,
+                keyboardShortcutDisabledCommandIdsV1: ['commandPalette.open'],
             },
             platform: 'macos',
             surface: 'native',
@@ -224,7 +273,8 @@ describe('keyboardShortcutsSettingsModel', () => {
             settings: {
                 ...baseSettings,
                 keyboardShortcutOverridesV1: {
-                    'commandPalette.open': [{ binding: 'Command+K' }],
+                    // Browsers let a page take Cmd+K (Search's default); Cmd+S stays the browser's.
+                    'commandPalette.open': [{ binding: 'Command+S' }],
                     'session.new': [{ binding: 'Command+Shift+N' }],
                 },
             },
@@ -243,8 +293,6 @@ describe('keyboardShortcutsSettingsModel', () => {
                 kind: 'browser-reserved',
                 commandIds: ['session.new'],
             },
-            { id: 'browser-reserved:workspace.tab.new', kind: 'browser-reserved', commandIds: ['workspace.tab.new'] },
-            { id: 'browser-reserved:workspace.tab.close', kind: 'browser-reserved', commandIds: ['workspace.tab.close'] },
         ]);
     });
 
@@ -254,7 +302,6 @@ describe('keyboardShortcutsSettingsModel', () => {
         });
         expect(buildKeyboardShortcutToggleDelta(['commandPalette.open', 'session.new'], 'commandPalette.open', false)).toEqual({
             keyboardShortcutDisabledCommandIdsV1: ['session.new'],
-            commandPaletteEnabled: true,
         });
 
         expect(buildKeyboardShortcutResetDelta({
@@ -266,7 +313,6 @@ describe('keyboardShortcutsSettingsModel', () => {
             commandId: 'commandPalette.open',
         })).toEqual({
             keyboardShortcutDisabledCommandIdsV1: ['session.new'],
-            commandPaletteEnabled: true,
             keyboardShortcutOverridesV1: {
                 'session.new': [{ binding: 'Mod+Shift+N' }],
             },

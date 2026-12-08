@@ -2,9 +2,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import {
     AIBackendProfileSchema,
+    ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES,
     DEFAULT_PROVIDER_SETTINGS_V1,
-    type FeaturesResponse,
-    FeaturesResponseSchema,
     formatSharedSavedSecretRefV1,
     promotePersonalSavedSecretReference,
     sealEncryptedDataKeyEnvelopeV1,
@@ -18,25 +17,31 @@ import {
     VoiceCredentialBindingIdentityV1Schema,
 } from "@happier-dev/protocol";
 import tweetnacl from "tweetnacl";
+import { savedSecretDisclosureActivityEntityIdV1 } from "@happier-dev/protocol/account/settings/savedSecretReferenceV1";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { homeDomainActionPathForMethod } from "@/app/api/routes/actions/homeDomainActionRoute";
 import { hashPasswordMaterial } from "@/app/auth/password/passwordMaterialVerifier";
 import {
     createSavedSecretResourceInTx,
     promoteSavedSecretResourceInTx,
+    setSavedSecretResourceGrantsInTx,
 } from "@/app/account/savedSecrets/savedSecretResourceService";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { registerSavedSecretResourceRoutes } from "./registerSavedSecretResourceRoutes";
 import { registerAccountEncryptionRoutes } from "./registerAccountEncryptionRoutes";
 import { registerAccountSettingsRoutes } from "./registerAccountSettingsRoutes";
 import { registerAccountSettingsHistoryRoutes } from "./registerAccountSettingsHistoryRoutes";
 import { registerConnectedAccountConfigurationRowsRoutes } from "@/app/account/connectedAccounts/registerConfigurationRowsRoutes";
+import { registerPromptLibraryRoutes } from "@/app/account/prompts/registerPromptLibraryRoutes";
+import { accountSettingsSnapshotToContent } from "@/app/accountSettings/accountSettingsHistoryContent";
+import type { PromptLibraryCatalogSnapshotV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { readProfileReferenceGuardInTx } from '@/app/account/profiles/profileRows';
 import type { FastifyRequest } from "fastify";
 import { sealPromptLibraryContentV1, PromptLibraryRowReadResponseV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
-import { RegistrySourcesRecordV1Schema } from '@happier-dev/protocol/registries/registrySourcesV1';
+import { RegistrySourcesRecordV1Schema } from '@happier-dev/protocol/registries';
 import { deriveSavedSecretImportResourceIdV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { mutatePromptLibraryRowInTx, readPromptLibraryRowInTx } from '@/app/account/prompts/promptLibraryRows';
 
@@ -73,6 +78,8 @@ function createE2eeAccountMaterial() {
 
 function sealTestDataKey(recipientPublicKey: Uint8Array): Uint8Array {
     return sealEncryptedDataKeyEnvelopeV1({
+        purpose: 'saved-secret',
+        suite: 'legacy',
         dataKey: new Uint8Array(32).fill(7),
         recipientPublicKey,
         randomBytes: (length) => new Uint8Array(length).fill(9),
@@ -104,6 +111,7 @@ describe("Saved Secret material route (SQLite integration)", () => {
         harness.resetEnv();
         await harness.resetDbTables([
             () => db.accountChange.deleteMany(),
+            () => db.teamCredentialActivityEvent.deleteMany(),
             () => db.savedSecretResourceKeyEnvelope.deleteMany(),
             () => db.savedSecretGroupGrant.deleteMany(),
             () => db.savedSecretTeamGrant.deleteMany(),
@@ -123,6 +131,326 @@ describe("Saved Secret material route (SQLite integration)", () => {
     });
 
     afterAll(async () => harness.close());
+
+    it('lets a grantee Reveal and Copy at the exact revision without management, and refuses the next read after withdrawal', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const recipient = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await db.userRelationship.create({ data: { fromUserId: owner.id, toUserId: recipient.id, status: 'friend' } });
+        const resourceId = 'give-value-disclosure';
+        expect(await inTx(tx => createSavedSecretResourceInTx(tx, {
+            accountId: owner.id, resourceId, displayName: 'Shared login', kind: 'password', encryptionMode: 'plain',
+            accountGrants: [recipient.id],
+            storedContent: { t: 'plain', v: { v: 1, name: 'Shared login', kind: 'password', value: 'give-value-fixture-sentinel' } },
+        }))).toMatchObject({ ok: true });
+        let accountId = recipient.id;
+        const app = createAuthenticatedTestApp();
+        app.addHook('onRequest', async request => { request.headers['x-test-user-id'] = accountId; });
+        registerSavedSecretResourceRoutes(app);
+        const input = { ref: formatSharedSavedSecretRefV1(resourceId), expectedRevision: 1, deviceId: 'recipient-device' };
+        const materialPath = `/v1/account/saved-secrets/resources/materials?resourceId=${resourceId}&expectedRevision=1`;
+        const record = (outcome: string, historyEntryId?: string) => app.inject({ method: 'POST',
+            url: '/v1/account/saved-secrets/resources/activity', payload: { ...input, outcome, ...(historyEntryId ? { historyEntryId } : {}) } });
+        try {
+            const requested = await record('requested');
+            expect(requested.statusCode).toBe(200);
+            expect(requested.body).not.toContain('give-value-fixture-sentinel');
+            const historyEntryId = requested.json().historyEntryId;
+            const material = await app.inject({ method: 'GET', url: materialPath });
+            expect(material.statusCode).toBe(200);
+            expect(material.json().resources[0]).toMatchObject({
+                storedContent: { t: 'plain', v: { value: 'give-value-fixture-sentinel' } },
+                entry: { capabilities: { reveal: true, manageAccess: false, rename: false, rotate: false, delete: false } },
+            });
+            expect((await record('displayed', historyEntryId)).statusCode).toBe(200);
+            const copied = await app.inject({ method: 'POST', url: '/v1/account/saved-secrets/resources/activity/copy',
+                payload: { ...input, historyEntryId, outcome: 'succeeded' } });
+            expect(copied.statusCode).toBe(200);
+            expect(copied.body).not.toContain('give-value-fixture-sentinel');
+            const historyChanges = await db.accountChange.findMany({ where: { kind: 'account',
+                entityId: savedSecretDisclosureActivityEntityIdV1(resourceId) }, select: { accountId: true } });
+            expect(new Set(historyChanges.map(change => change.accountId))).toEqual(new Set([owner.id]));
+            const managed = await app.inject({ method: 'GET', url: `${materialPath}&requireManage=true` });
+            expect(managed.statusCode).toBe(403);
+            expect((await app.inject({ method: 'POST', url: '/v1/account/saved-secrets/resources/activity/read', payload: { resourceId } })).statusCode).toBe(403);
+            expect((await record('requested')).statusCode).toBe(200);
+            const stale = await app.inject({ method: 'POST', url: '/v1/account/saved-secrets/resources/activity',
+                payload: { ...input, expectedRevision: 2, outcome: 'requested' } });
+            expect(stale.statusCode).toBe(409);
+            accountId = outsider.id;
+            expect((await record('requested')).statusCode).toBe(404);
+            expect((await app.inject({ method: 'GET', url: materialPath })).body).not.toContain('give-value-fixture-sentinel');
+            expect(await inTx(tx => setSavedSecretResourceGrantsInTx(tx, { accountId: owner.id, resourceId,
+                expectedRevision: 1, accountGrants: [], teamGrants: [], groupGrants: [] }))).toMatchObject({ ok: true });
+            accountId = recipient.id;
+            expect((await record('requested')).statusCode).toBe(404);
+            const withdrawn = await app.inject({ method: 'GET', url: materialPath });
+            expect(withdrawn.body).not.toContain('give-value-fixture-sentinel');
+        } finally { await app.close(); }
+    });
+
+    it('returns only the selected reference batch while the unselected inventory stays complete, and drops a withdrawn grant at the next read', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const recipient = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await db.userRelationship.create({ data: { fromUserId: owner.id, toUserId: recipient.id, status: 'friend' } });
+        const unrelated = Array.from({ length: 6 }, (_, index) => `batch-unrelated-${index}`);
+        for (const resourceId of ['batch-a', 'batch-b', ...unrelated]) {
+            expect(await inTx(tx => createSavedSecretResourceInTx(tx, {
+                accountId: owner.id, resourceId, displayName: resourceId, kind: 'token', encryptionMode: 'plain',
+                accountGrants: [recipient.id],
+                storedContent: { t: 'plain', v: { v: 1, name: resourceId, kind: 'token', value: `${resourceId}-sentinel` } },
+            }))).toMatchObject({ ok: true });
+        }
+        const app = createAuthenticatedTestApp();
+        app.addHook('onRequest', async request => { request.headers['x-test-user-id'] = recipient.id; });
+        registerSavedSecretResourceRoutes(app);
+        const read = async (query: string) => {
+            const response = await app.inject({ method: 'GET', url: `/v1/account/saved-secrets/resources/materials${query}` });
+            expect(response.statusCode, response.body).toBe(200);
+            return SavedSecretResourceMaterialsResponseV1Schema.parse(response.json()).resources
+                .map(row => ('resourceId' in row ? row.resourceId : null)).sort();
+        };
+        try {
+            expect(await read('?resourceIds=batch-a&resourceIds=batch-b')).toEqual(['batch-a', 'batch-b']);
+            expect(await read('?resourceIds=batch-b')).toEqual(['batch-b']);
+            expect(await read('')).toEqual(['batch-a', 'batch-b', ...unrelated].sort());
+            expect(await inTx(tx => setSavedSecretResourceGrantsInTx(tx, { accountId: owner.id, resourceId: 'batch-a',
+                expectedRevision: 1, accountGrants: [], teamGrants: [], groupGrants: [] }))).toMatchObject({ ok: true });
+            expect(await read('?resourceIds=batch-a&resourceIds=batch-b')).toEqual(['batch-b']);
+        } finally { await app.close(); }
+    });
+
+    it('selects one exact managed revision and refuses grantees without management', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const recipient = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await db.userRelationship.create({ data: { fromUserId: owner.id, toUserId: recipient.id, status: 'friend' } });
+        for (const resourceId of ['managed-reveal', 'unrelated-reveal']) {
+            expect(await inTx(tx => createSavedSecretResourceInTx(tx, {
+                accountId: owner.id, resourceId, displayName: resourceId, kind: 'password', encryptionMode: 'plain',
+                accountGrants: [recipient.id],
+                storedContent: { t: 'plain', v: { v: 1, name: resourceId, kind: 'password', value: `${resourceId}-sentinel` } },
+            }))).toMatchObject({ ok: true });
+        }
+        let accountId = owner.id;
+        const app = createAuthenticatedTestApp();
+        app.addHook('onRequest', async request => { request.headers['x-test-user-id'] = accountId; });
+        registerSavedSecretResourceRoutes(app);
+        try {
+            const path = '/v1/account/saved-secrets/resources/materials?resourceId=managed-reveal&expectedRevision=1&requireManage=true';
+            // R8: the qualified loader is the one resource decision for management and currentness.
+            const resourceReads: string[] = [];
+            const stopObserving = observeSqliteRequests({ before: request => {
+                if (request.model === 'SavedSecretResource' && request.action.startsWith('find')) resourceReads.push(request.action);
+            } });
+            let current: Awaited<ReturnType<typeof app.inject>>;
+            try {
+                current = await app.inject({ method: 'GET', url: path });
+                expect(current.statusCode).toBe(200);
+                expect(resourceReads).toHaveLength(1);
+                resourceReads.length = 0;
+                accountId = recipient.id;
+                const useCurrent = await app.inject({ method: 'GET', url: path.replace('&requireManage=true', '') });
+                expect(useCurrent.statusCode).toBe(200);
+                expect(resourceReads).toHaveLength(1);
+                accountId = owner.id;
+            } finally { stopObserving(); }
+            expect(current.json().resources.map((row: { resourceId: string }) => row.resourceId)).toEqual(['managed-reveal']);
+            expect(current.body).not.toContain('unrelated-reveal-sentinel');
+            const stale = await app.inject({ method: 'GET', url: path.replace('expectedRevision=1', 'expectedRevision=2') });
+            expect(stale.statusCode).toBe(409);
+            expect(stale.json()).toEqual({ error: 'resource_changed' });
+            accountId = recipient.id;
+            const useOnly = await app.inject({ method: 'GET', url: path });
+            expect(useOnly.statusCode).toBe(403);
+            expect(useOnly.body).not.toContain('managed-reveal-sentinel');
+        } finally { await app.close(); }
+    });
+
+    it('answers an unauthorized revision probe exactly like a nonexistent resource while owners keep currentness', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const stranger = await db.account.create({ data: { encryptionMode: 'plain' } });
+        expect(await inTx(tx => createSavedSecretResourceInTx(tx, {
+            accountId: owner.id, resourceId: 'probe-target', displayName: 'probe-target', kind: 'password', encryptionMode: 'plain',
+            storedContent: { t: 'plain', v: { v: 1, name: 'probe-target', kind: 'password', value: 'probe-target-sentinel' } },
+        }))).toMatchObject({ ok: true, value: { revision: 1 } });
+        let accountId = stranger.id;
+        const app = createAuthenticatedTestApp();
+        app.addHook('onRequest', async request => { request.headers['x-test-user-id'] = accountId; });
+        registerSavedSecretResourceRoutes(app);
+        const probe = (resourceId: string, revision: number) => app.inject({ method: 'GET',
+            url: `/v1/account/saved-secrets/resources/materials?resourceId=${resourceId}&expectedRevision=${revision}` });
+        try {
+            const probes = await Promise.all([probe('probe-target', 1), probe('probe-target', 2), probe('probe-missing', 1)]);
+            const observed = probes.map(response => ({ status: response.statusCode, body: response.body }));
+            expect(observed[0]).toEqual(observed[2]);
+            expect(observed[1]).toEqual(observed[2]);
+            expect(observed[2]).toEqual({ status: 404, body: JSON.stringify({ error: 'resource_not_found' }) });
+            accountId = owner.id;
+            const current = await probe('probe-target', 1);
+            expect(current.statusCode).toBe(200);
+            expect(current.json().resources.map((row: { resourceId: string }) => row.resourceId)).toEqual(['probe-target']);
+            const stale = await probe('probe-target', 2);
+            expect(stale.statusCode).toBe(409);
+            expect(stale.json()).toEqual({ error: 'resource_changed' });
+            expect((await probe('probe-missing', 1)).json()).toEqual({ error: 'resource_not_found' });
+        } finally { await app.close(); }
+    });
+
+    it('answers no-access management probes like a missing resource and keeps forbidden for use-only recipients', async () => {
+        Object.assign(process.env, { HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED: '1',
+            HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: '1', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' });
+        const emailPassword = { kind: 'home_method' as const, methodId: 'email_password' };
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const stranger = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const recipient = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const member = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await db.userRelationship.create({ data: { fromUserId: owner.id, toUserId: recipient.id, status: 'friend' } });
+        const team = await db.team.create({ data: { name: 'Restricted audience',
+            authenticationPolicy: { v: 1, mode: 'restricted', accepted: [emailPassword] } } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: owner.id, role: 'owner' },
+            { teamId: team.id, accountId: member.id, role: 'member' },
+        ] });
+        for (const accountId of [owner.id, member.id]) {
+            await db.accountIdentity.create({ data: { accountId, provider: 'email', providerUserId: `${accountId}@example.test`, profile: {} } });
+            await db.accountPasswordCredential.create({ data: { accountId, credential: { v: 1, kind: 'plain_password_hash',
+                hash: await hashPasswordMaterial(new TextEncoder().encode(`${accountId} password factor`)) } } });
+        }
+        expect(await inTx(tx => createSavedSecretResourceInTx(tx, {
+            accountId: owner.id, resourceId: 'managed-target', displayName: 'managed-target', kind: 'password', encryptionMode: 'plain',
+            authentication: { env: process.env, authenticationAuthority: 'present_user', authenticationEvidence: [emailPassword] },
+            accountGrants: [recipient.id], teamGrants: [team.id],
+            storedContent: { t: 'plain', v: { v: 1, name: 'managed-target', kind: 'password', value: 'managed-target-sentinel' } },
+        }))).toMatchObject({ ok: true, value: { revision: 1 } });
+        let headers: Record<string, string> = {};
+        const app = createAuthenticatedTestApp();
+        app.addHook('onRequest', async request => { Object.assign(request.headers, headers); });
+        registerSavedSecretResourceRoutes(app);
+        const as = (accountId: string, evidence?: readonly unknown[]) => {
+            headers = { 'x-test-user-id': accountId, ...(evidence ? { 'x-test-authentication-evidence': JSON.stringify(evidence) } : {}) };
+        };
+        const ask = async (resourceId: string) => {
+            const responses = await Promise.all([
+                app.inject({ method: 'GET', url: `/v1/account/saved-secrets/resources/envelope-census?resourceId=${resourceId}` }),
+                app.inject({ method: 'GET', url: `/v1/account/saved-secrets/resources/materials?resourceId=${resourceId}&expectedRevision=1&requireManage=true` }),
+                app.inject({ method: 'GET', url: `/v1/account/saved-secrets/resources/materials?resourceId=${resourceId}&expectedRevision=1` }),
+            ]);
+            return responses.map(response => ({ status: response.statusCode, body: response.body }));
+        };
+        try {
+            as(stranger.id);
+            const missing = await ask('managed-missing');
+            expect(missing.map(row => row.status)).toEqual([404, 404, 404]);
+            expect(await ask('managed-target')).toEqual(missing);
+            // A Team member whose credential does not qualify for the restricted Team grant has no access.
+            as(member.id);
+            expect(await ask('managed-target')).toEqual(missing);
+            // Callers with use access already know the resource exists; they lack only management.
+            as(member.id, [emailPassword]);
+            expect((await ask('managed-target')).map(row => row.status)).toEqual([403, 403, 200]);
+            as(recipient.id);
+            expect((await ask('managed-target')).map(row => row.status)).toEqual([403, 403, 200]);
+            as(owner.id, [emailPassword]);
+            expect((await ask('managed-target')).map(row => row.status)).toEqual([400, 200, 200]);
+        } finally { await app.close(); }
+    });
+
+    it('answers no-access owner mutations like a missing resource and keeps forbidden for recipients', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const stranger = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const recipient = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await db.userRelationship.create({ data: { fromUserId: owner.id, toUserId: recipient.id, status: 'friend' } });
+        expect(await inTx(tx => createSavedSecretResourceInTx(tx, {
+            accountId: owner.id, resourceId: 'mutation-target', displayName: 'mutation-target', kind: 'password', encryptionMode: 'plain',
+            accountGrants: [recipient.id],
+            storedContent: { t: 'plain', v: { v: 1, name: 'mutation-target', kind: 'password', value: 'mutation-target-sentinel' } },
+        }))).toMatchObject({ ok: true, value: { revision: 1 } });
+        let accountId = stranger.id;
+        const app = createAuthenticatedTestApp();
+        app.addHook('onRequest', async request => { request.headers['x-test-user-id'] = accountId; });
+        registerSavedSecretResourceRoutes(app);
+        const envelope = { recipientAccountId: owner.id, encryptedDataKey: Buffer.alloc(ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES, 1).toString('base64'),
+            recipientContentPublicKeyFingerprint: 'probe-fingerprint' };
+        const attempt = async (resourceId: string) => {
+            const responses = await Promise.all([
+                app.inject({ method: 'POST', url: homeDomainActionPathForMethod('secrets.shared.grants.set', 'POST'),
+                    payload: { resourceId, expectedRevision: 1, accountGrants: [], teamGrants: [], groupGrants: [] } }),
+                app.inject({ method: 'POST', url: '/v1/account/saved-secrets/resources/envelopes/repair',
+                    payload: { resourceId, expectedRevision: 1, keyEnvelopes: [envelope] } }),
+                app.inject({ method: 'POST', url: homeDomainActionPathForMethod('secrets.shared.update', 'POST'),
+                    payload: { resourceId, expectedRevision: 1, displayName: 'renamed', kind: 'password',
+                        storedContent: { t: 'plain', v: { v: 1, name: 'renamed', kind: 'password', value: 'probe-value' } } } }),
+                app.inject({ method: 'POST', url: homeDomainActionPathForMethod('secrets.shared.delete', 'POST'),
+                    payload: { resourceId, expectedRevision: 1, expectedSettingsVersion: 0,
+                        referenceCensus: { accountMode: 'plain', profiles: { referenceGuardRevision: 'absent', rows: [] } } } }),
+            ]);
+            return responses.map(response => ({ status: response.statusCode, body: response.body }));
+        };
+        try {
+            const missing = await attempt('mutation-missing');
+            expect(missing.map(row => row.body)).toEqual(Array(4).fill(JSON.stringify({ error: 'resource_not_found' })));
+            expect(await attempt('mutation-target')).toEqual(missing);
+            accountId = recipient.id;
+            expect((await attempt('mutation-target')).map(row => row.status)).toEqual([403, 403, 403, 403]);
+            expect(await db.savedSecretResource.findUnique({ where: { id: 'mutation-target' }, select: { revision: true, displayName: true } }))
+                .toEqual({ revision: 1, displayName: 'mutation-target' });
+        } finally { await app.close(); }
+    });
+
+    it('keeps unresolved predecessor registry configuration and history through the real CLI loader and HTTP rows', async () => {
+        const retained = { v: 1, sources: [{ id: 'custom', adapterId: 'custom-adapter', title: 'Custom', enabled: true,
+            config: { endpoint: 'https://registry.example', customOption: 'retain' } }] };
+        const raw = { promptRegistrySourcesV1: retained, promptFoldersV1: { v: 1, folders: [{ id: 'retained', name: 'Retained' }] } };
+        const owner = await db.account.create({ data: { encryptionMode: 'plain', settings: JSON.stringify({ t: 'plain', v: raw }) } });
+        const token = `e30.${Buffer.from(JSON.stringify({ sub: owner.id })).toString('base64url')}.signature`;
+        const app = createAuthenticatedTestApp();
+        app.addHook('onRequest', async (request: FastifyRequest) => { request.headers['x-test-user-id'] = owner.id; });
+        registerAccountEncryptionRoutes(app);
+        registerAccountSettingsRoutes(app);
+        registerAccountSettingsHistoryRoutes(app);
+        registerPromptLibraryRoutes(app);
+        await app.listen({ host: '127.0.0.1', port: 0 });
+        const activeSnapshot = await importCliTestModule<{
+            setActiveAccountSettingsSnapshot(input: unknown): void;
+            resetActiveAccountSettingsSnapshotForTests(): void;
+        }>('../../../../../../cli/src/settings/accountSettings/activeAccountSettingsSnapshot');
+        try {
+            const address = app.server.address();
+            if (!address || typeof address === 'string') throw new Error('Expected TCP test address');
+            const { runWithServerHttpBaseUrl } = await importCliTestModule<{
+                runWithServerHttpBaseUrl<T>(baseUrl: string, operation: () => Promise<T>): Promise<T>;
+            }>('../../../../../../cli/src/api/client/serverHttpBaseUrl');
+            const { resolveAccountSettingsScopeKeyForToken } = await importCliTestModule<{
+                resolveAccountSettingsScopeKeyForToken(token: string): string;
+            }>('../../../../../../cli/src/settings/accountSettings/accountSettingsScopeKey');
+            const { createCliPromptLibraryStore } = await importCliTestModule<{
+                createCliPromptLibraryStore(input: { credentials: { token: string; encryption: null } }): {
+                    readPromptLibraryCatalog(): Promise<PromptLibraryCatalogSnapshotV1>;
+                };
+            }>('../../../../../../cli/src/settings/prompts/promptLibraryStore');
+            await runWithServerHttpBaseUrl(`http://127.0.0.1:${address.port}`, async () => {
+                activeSnapshot.setActiveAccountSettingsSnapshot({ source: 'network',
+                    scopeKey: resolveAccountSettingsScopeKeyForToken(token), settingsVersion: 0, loadedAtMs: 1,
+                    settingsSecretsReadKeys: [], settings: {}, rawSettings: raw });
+                for (let attempt = 0; attempt < 2; attempt++) {
+                    const catalog = await createCliPromptLibraryStore({ credentials: { token, encryption: null } }).readPromptLibraryCatalog();
+                    expect(catalog).toMatchObject({ status: 'partial', diagnostics: expect.arrayContaining([
+                        { key: 'registry-sources', revision: 'absent', reason: 'invalid-stored-content' },
+                    ]), cleanup: { status: 'cleanup-pending' }, rows: expect.arrayContaining([
+                        expect.objectContaining({ record: { key: 'folders', value: raw.promptFoldersV1 } }),
+                    ]) });
+                }
+            });
+            expect(await inTx(tx => readPromptLibraryRowInTx(tx, { accountId: owner.id, key: 'registry-sources' })))
+                .toEqual({ status: 'absent' });
+            const current = (await app.inject({ method: 'GET', url: '/v2/account/settings' })).json();
+            expect(current.content).toEqual({ t: 'plain', v: { promptRegistrySourcesV1: retained } });
+            const history = await db.accountSettingsSnapshot.findMany({ where: { accountId: owner.id } });
+            expect(history.length).toBeGreaterThan(0);
+            for (const snapshot of history) expect(accountSettingsSnapshotToContent(snapshot))
+                .toMatchObject({ t: 'plain', v: { promptRegistrySourcesV1: retained } });
+        } finally { activeSnapshot.resetActiveAccountSettingsSnapshotForTests(); await app.close(); }
+    });
 
     it.each([true, false])('promotes a personal registry token through the real Action route and refuses its deletion (explicit mapping: %s)', async explicitMapping => {
         const personal = { id: 'registry-personal', name: 'Registry token', kind: 'token' as const,
@@ -144,7 +472,11 @@ describe("Saved Secret material route (SQLite integration)", () => {
         const input = SharedSavedSecretPromoteInputV1Schema.parse({ resourceId, displayName: personal.name, kind: personal.kind,
             encryptionMode: 'plain', storedContent: { t: 'plain', v: { v: 1, name: personal.name, kind: personal.kind, value: personal.encryptedValue.value } },
             expectedSettingsVersion: 0, nextSettings: { t: 'plain', v: promoted.settings }, profileMutations: [],
-            ...(explicitMapping ? { personalSecretPromotions: [{ personalSecretId: personal.id, resourceId }] } : {}),
+            ...(explicitMapping ? {
+                personalSecretPromotions: [{ personalSecretId: personal.id, resourceId }],
+                // This keyholder has opened every visible Preset/managed snapshot and found none to rewrite.
+                opaquePresetRewrites: { presets: [], snapshots: [] },
+            } : {}),
             referenceCensus: { accountMode: 'plain', profiles: { referenceGuardRevision: 'absent', rows: [] },
                 catalogs: { mcp: 'absent', acp: 'absent', providerConnections: 'absent', connectedConfigurations: 'absent',
                     connectedPurposes: 'absent', registrySources: 0 } },
@@ -163,7 +495,8 @@ describe("Saved Secret material route (SQLite integration)", () => {
             expect(await db.savedSecretResource.count()).toBe(0);
             const uncaptured = await app.inject({ method: 'POST', url: '/v1/account/saved-secrets/resources/promote',
                 headers: { 'x-test-user-id': owner.id }, payload: { ...input, nextSettings: null,
-                    personalSecretPromotions: undefined, referenceCensus: { scope: 'catalogs', accountMode: 'plain', catalogs: { registrySources: 0 } },
+                    personalSecretPromotions: undefined, opaquePresetRewrites: undefined,
+                    referenceCensus: { scope: 'catalogs', accountMode: 'plain', catalogs: { registrySources: 0 } },
                     catalogMutations: { registrySources: { expectedRevision: 0, content: input.catalogMutations?.registrySources?.content } } } });
             expect(uncaptured.statusCode).toBe(400);
             expect(uncaptured.json()).toMatchObject({ error: 'references_invalid' });
@@ -177,12 +510,13 @@ describe("Saved Secret material route (SQLite integration)", () => {
             expect(read).toMatchObject({ status: 'present', revision: 1, content: { t: 'plain', v: { key: 'registry-sources',
                 value: { sources: [{ token: { secretRef: ref } }] } } } });
             const guard = await inTx(tx => readProfileReferenceGuardInTx(tx, { accountId: owner.id }));
-            if (guard.status !== 'present') throw new Error('Committed promotion must advance the guard');
+            if (guard.status !== 'ready') throw new Error('Committed promotion must leave the guard readable');
+            expect(guard.revision).toBe(0);
             const deleted = await app.inject({ method: 'POST', url: '/v1/account/saved-secrets/resources/delete',
                 headers: { 'x-test-user-id': owner.id }, payload: { resourceId, expectedRevision: 1, expectedSettingsVersion: 1,
                     referenceCensus: { ...input.referenceCensus, catalogs: { ...input.referenceCensus.catalogs, registrySources: 1 },
                         profiles: { referenceGuardRevision: guard.revision, rows: [] } } } });
-            expect(deleted.statusCode).toBe(409);
+            expect(deleted.statusCode, deleted.body).toBe(400);
             expect(deleted.json()).toMatchObject({ error: 'resource_in_use' });
             expect(await db.savedSecretResource.count()).toBe(1);
         } finally { await app.close(); }
@@ -536,7 +870,6 @@ describe("Saved Secret material route (SQLite integration)", () => {
             const { hydrateSavedSecretCatalog } = await importCliTestModule<{
                 hydrateSavedSecretCatalog(input: Readonly<{
                     token: string;
-                    serverFeatures: FeaturesResponse | null;
                 }>): Promise<void>;
             }>("../../../../../../cli/src/settings/secrets/hydrateSavedSecretCatalog");
             const { refreshActiveConnectedAccountCatalog } = await importCliTestModule<{
@@ -568,30 +901,18 @@ describe("Saved Secret material route (SQLite integration)", () => {
                 });
                 await hydrateSavedSecretCatalog({
                     token,
-                    // The catalog is Teams-gated at its own owner; the harness runs
-                    // with HAPPIER_FEATURE_TEAMS__ENABLED so the Home answers the same bit.
-                    serverFeatures: FeaturesResponseSchema.parse({
-                        features: { teams: { enabled: true } },
-                        capabilities: {},
-                    }),
                 });
             });
             const snapshot = activeSnapshot.getActiveAccountSettingsSnapshot();
             expect(snapshot?.savedSecretResources).toHaveLength(1);
             if (!snapshot) throw new Error("expected hydrated Account snapshot");
 
-            const { createSavedSecretMaterializerV1 } = await importCliTestModule<{
-                createSavedSecretMaterializerV1(input: Readonly<{
-                    accountSettings: unknown;
-                    settingsSecretsReadKeys: readonly Uint8Array[];
-                }>): Readonly<{
+            const { createSavedSecretMaterializerFromSnapshotV1 } = await importCliTestModule<{
+                createSavedSecretMaterializerFromSnapshotV1(input: NonNullable<typeof snapshot>): Readonly<{
                     inspect(ref: string): Readonly<{ status: string; fingerprint?: string }>;
                 }>;
             }>("../../../../../../cli/src/settings/secrets/savedSecretCatalog");
-            const materializer = createSavedSecretMaterializerV1({
-                accountSettings: snapshot.settings,
-                settingsSecretsReadKeys: [],
-            });
+            const materializer = createSavedSecretMaterializerFromSnapshotV1(snapshot);
             const inspected = materializer.inspect(sharedRef);
             expect(inspected.status).toBe("ready");
             if (!inspected.fingerprint) throw new Error("expected hydrated material fingerprint");
@@ -614,6 +935,7 @@ describe("Saved Secret material route (SQLite integration)", () => {
             expect(resolveForegroundProfileSavedSecretEnvironment({
                 profile,
                 accountSettings: snapshot.settings,
+                savedSecretMaterializer: materializer,
                 settingsSecretsReadKeys: [],
                 foregroundSatisfiedSecretRequirementNames: [],
             })).toEqual({ SHARED_API_KEY: "shared-provider-secret" });
@@ -633,6 +955,7 @@ describe("Saved Secret material route (SQLite integration)", () => {
             expect(materializeConfiguredAcpEnvironment({
                 backend: { env: { ACP_TOKEN: { t: "savedSecret", secretId: sharedRef } } },
                 accountSettings: snapshot.settings,
+                savedSecretMaterializer: materializer,
                 credentials: { token, encryption: null },
                 processEnv: {},
             })).toEqual({ ACP_TOKEN: "shared-provider-secret" });
@@ -647,6 +970,7 @@ describe("Saved Secret material route (SQLite integration)", () => {
             const providerReference = provider.resolveProviderCredentialReference({
                 providerSettings: snapshot.settings.providerSettingsV1,
                 accountSettings: snapshot.settings,
+                savedSecretMaterializer: materializer,
                 connectionId: "pc_shared",
                 machineId: "machine",
                 credentialSlotId: "apiKey",
@@ -660,6 +984,7 @@ describe("Saved Secret material route (SQLite integration)", () => {
             expect(provider.resolveProviderCredentialPlaintext({
                 reference: providerReference.reference,
                 accountSettings: snapshot.settings,
+                savedSecretMaterializer: materializer,
                 settingsSecretsReadKeys: [],
                 connectionId: "connection",
                 machineId: "machine",
@@ -705,10 +1030,6 @@ describe("Saved Secret material route (SQLite integration)", () => {
                     await runWithServerHttpBaseUrl(`http://127.0.0.1:${address.port}`, async () => {
                         await hydrateSavedSecretCatalog({
                             token,
-                            serverFeatures: FeaturesResponseSchema.parse({
-                                features: { teams: { enabled: true } },
-                                capabilities: {},
-                            }),
                         });
                     });
                     return activeSnapshot.getActiveAccountSettingsSnapshot();

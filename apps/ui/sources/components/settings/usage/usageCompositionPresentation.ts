@@ -1,10 +1,10 @@
-import type { CompositionSegment } from '@happier-dev/plugin-ui/presentation';
+import { formatHappierDataShare, type CompositionSegment } from '@happier-dev/plugin-ui/presentation';
 
 import type { UsageComposition } from '@/sync/api/account/usageAnalytics';
-import { t } from '@/text';
+import { getPreferredLanguage, t } from '@/text';
 
 export function usageCompositionShareLabel(share: number): string {
-    return share > 0 && share < 0.01 ? '<1%' : `${Math.round(share * 100)}%`;
+    return formatHappierDataShare(share, getPreferredLanguage());
 }
 
 /** Translate domain facts without recomputing their supplied whole or shares. */
@@ -14,5 +14,5 @@ export function usageCompositionSegments(composition: UsageComposition, color: (
         label: t(`usage.tokenMix.${segment.key}`),
         value: segment.tokens,
         color: color(index),
-    })).filter(segment => segment.value > 0);
+    })).filter(segment => segment.value !== null && segment.value > 0);
 }

@@ -18,7 +18,11 @@ export type PendingNotificationNav = Readonly<{
 
 const isWebRuntime = typeof window !== 'undefined' && typeof document !== 'undefined';
 const scope = isWebRuntime ? null : readStorageScopeFromEnv();
-const storage = new MMKV({ id: scopedStorageId('pending-notification-nav', scope) });
+const storageId = scopedStorageId('pending-notification-nav', scope);
+let storage: MMKV | null = null;
+function getStorage(): MMKV {
+    return (storage ??= new MMKV({ id: storageId }));
+}
 
 const KEY_RECORD_PREFIX = 'record:v2';
 const KEY_SERVER_RECORD_PREFIX = 'record:server:v1';
@@ -30,19 +34,22 @@ function normalizeUrl(raw: string): string {
 }
 
 function readLegacyPendingNotificationNav(): PendingNotificationNav | null {
-    const serverUrl = storage.getString(KEY_SERVER_URL);
-    const route = storage.getString(KEY_ROUTE);
+    const store = getStorage();
+    const serverUrl = store.getString(KEY_SERVER_URL);
+    const route = store.getString(KEY_ROUTE);
     if (!serverUrl || !route) return null;
     return { serverUrl, route };
 }
 
 function clearLegacyPendingNotificationNav(): void {
-    storage.delete(KEY_SERVER_URL);
-    storage.delete(KEY_ROUTE);
+    const store = getStorage();
+    store.delete(KEY_SERVER_URL);
+    store.delete(KEY_ROUTE);
 }
 
 function readScopedPendingNotificationNav(key: string): PendingNotificationNav | null {
-    const raw = storage.getString(key);
+    const store = getStorage();
+    const raw = store.getString(key);
     if (!raw) return null;
     try {
         const parsed = JSON.parse(raw) as Partial<PendingNotificationNav>;
@@ -51,7 +58,7 @@ function readScopedPendingNotificationNav(key: string): PendingNotificationNav |
         const route = String(parsed.route ?? '').trim();
         const accountId = typeof parsed.accountId === 'string' ? parsed.accountId.trim() : '';
         if (parsed.accountId !== undefined && !accountId) {
-            storage.delete(key);
+            store.delete(key);
             return null;
         }
         if (serverUrl && route) {
@@ -60,7 +67,7 @@ function readScopedPendingNotificationNav(key: string): PendingNotificationNav |
     } catch {
         // ignore corrupt scoped payload
     }
-    storage.delete(key);
+    store.delete(key);
     return null;
 }
 
@@ -83,13 +90,14 @@ export function setPendingNotificationNav(value: PendingNotificationNav): void {
         route,
         ...(accountId ? { accountId } : {}),
     } satisfies PendingNotificationNav);
+    const store = getStorage();
     if (activeScope && isPendingServerUrlActive(serverUrl)) {
-        storage.set(serverAccountScopedStorageKey(KEY_RECORD_PREFIX, activeScope), record);
+        store.set(serverAccountScopedStorageKey(KEY_RECORD_PREFIX, activeScope), record);
         const serverScopedKey = resolveActiveServerScopedKey();
-        if (serverScopedKey) storage.delete(serverScopedKey);
+        if (serverScopedKey) store.delete(serverScopedKey);
         return;
     }
-    storage.set(pendingServerScopedKey(KEY_SERVER_RECORD_PREFIX, serverUrl), record);
+    store.set(pendingServerScopedKey(KEY_SERVER_RECORD_PREFIX, serverUrl), record);
 }
 
 export function getPendingNotificationNav(): PendingNotificationNav | null {
@@ -113,13 +121,14 @@ export function getPendingNotificationNav(): PendingNotificationNav | null {
 }
 
 export function clearPendingNotificationNav(): void {
+    const store = getStorage();
     const activeScope = getActiveServerAccountScope();
     if (activeScope) {
-        storage.delete(serverAccountScopedStorageKey(KEY_RECORD_PREFIX, activeScope));
+        store.delete(serverAccountScopedStorageKey(KEY_RECORD_PREFIX, activeScope));
     }
     const serverScopedKey = resolveActiveServerScopedKey();
     if (serverScopedKey) {
-        storage.delete(serverScopedKey);
+        store.delete(serverScopedKey);
     }
     const legacy = readLegacyPendingNotificationNav();
     if (!legacy || isPendingServerUrlActive(legacy.serverUrl)) {
@@ -131,6 +140,7 @@ export function migratePendingNotificationNavScopes(
     scope: ServerAccountScope,
     legacyScopes: readonly ServerAccountScope[],
 ): void {
+    const store = getStorage();
     const canonicalKey = serverAccountScopedStorageKey(KEY_RECORD_PREFIX, scope);
     let hasCanonicalRecord = readScopedPendingNotificationNav(canonicalKey) !== null;
     for (const legacyScope of legacyScopes) {
@@ -138,9 +148,9 @@ export function migratePendingNotificationNavScopes(
         const legacyKey = serverAccountScopedStorageKey(KEY_RECORD_PREFIX, legacyScope);
         const legacyRecord = readScopedPendingNotificationNav(legacyKey);
         if (!hasCanonicalRecord && legacyRecord) {
-            storage.set(canonicalKey, JSON.stringify(legacyRecord));
+            store.set(canonicalKey, JSON.stringify(legacyRecord));
             hasCanonicalRecord = true;
         }
-        storage.delete(legacyKey);
+        store.delete(legacyKey);
     }
 }

@@ -13,9 +13,12 @@ import {
     Step,
     Tabs,
     Text,
+    useCollectionConditionEditorLabels,
     useHappierCollection,
     usePluginTheme,
     type CollectionAnatomy,
+    type CollectionConditionField,
+    type CollectionFilter,
     type IconName,
     type TextTone,
 } from '@happier-dev/plugin-ui';
@@ -139,10 +142,14 @@ function useAnatomy(open: (key: string) => void): CollectionAnatomy<PreviewEntry
 }
 
 const NO_ENTRIES: readonly PreviewEntry[] = [];
-const SAMPLE_TOKENS = [
-    { key: 'view', qualifier: 'view', label: 'My work' },
-    { key: 'state', qualifier: 'is', label: 'open' },
-] as const;
+/** The lab's conditions in force: a view and a state, each one field of the sample's filter. */
+const SAMPLE_FIELDS: readonly CollectionConditionField[] = [
+    { id: 'view', label: 'View', icon: 'view', kind: 'set', operators: ['is'], valueOptions: [{ value: 'my-work', label: 'My work' }] },
+    { id: 'state', label: 'State', icon: 'neutral', kind: 'set', operators: ['is', 'is_not'], valueOptions: [{ value: 'open', label: 'open' }, { value: 'closed', label: 'closed' }] },
+];
+const SAMPLE_ROWS = SAMPLE_FIELDS.map((field) => ({
+    id: `${field.id}:is`, fieldId: field.id, field, operator: 'is' as const, values: [field.valueOptions[0]!.value], available: true,
+}));
 
 export function CollectionPreviewSample(): React.ReactElement {
     const [openKey, setOpenKey] = React.useState<string | null>(null);
@@ -162,13 +169,16 @@ export function CollectionPreviewSample(): React.ReactElement {
         window: { kind: 'partial', continuations: [{ key: 'ado', label: 'Load more from Azure DevOps', load: () => undefined }] },
     });
     const anatomy = useAnatomy(setOpenKey);
-    // The lab's toolbar field: the narrowings in force as tokens (this sample narrows nothing; removing one drops it).
+    // The lab's toolbar field: the conditions in force as tokens (this sample narrows nothing; removing one drops it).
     const [query, setQuery] = React.useState('');
-    const [tokens, setTokens] = React.useState<readonly Readonly<{ key: string; qualifier: string; label: string }>[]>(SAMPLE_TOKENS);
-    const searchTokens = React.useMemo(() => tokens.map((token) => ({
-        ...token,
-        onRemove: () => { setTokens((current) => current.filter((candidate) => candidate.key !== token.key)); },
-    })), [tokens]);
+    const [rows, setRows] = React.useState(SAMPLE_ROWS);
+    const filterWords = useCollectionConditionEditorLabels();
+    const filter = React.useMemo((): CollectionFilter => ({
+        model: { rows, availableFields: SAMPLE_FIELDS }, labels: filterWords,
+        onChange: (edit) => {
+            if (edit.type === 'remove') setRows((current) => current.filter((row) => row.id !== edit.rowId));
+        },
+    }), [filterWords, rows]);
     const opened = ENTRIES.find((entry) => entry.id === openKey) ?? null;
     return (
         <View testID="dev-collection-preview" style={{ height: 760 }}>
@@ -197,7 +207,7 @@ export function CollectionPreviewSample(): React.ReactElement {
                 minDetailWidth={520}
                 preferredListRatio={0.37}
                 windowStatement={['12 loaded', 'complete for GitHub, GitLab, Sentry, PostHog', 'Azure DevOps has more']}
-                search={{ label: 'Search PRs & Issues', value: query, onValueChange: setQuery, tokens: searchTokens, testID: 'dev-collection-search' }}
+                search={{ label: 'Search PRs & Issues', value: query, onValueChange: setQuery, conditions: filter, testID: 'dev-collection-search' }}
                 testID="dev-collection"
                 // The shared toolbar, as a plugin page composes it: one row on a wide page, folded on a phone.
                 header={(slots) => (
@@ -214,7 +224,9 @@ export function CollectionPreviewSample(): React.ReactElement {
                         )}
                         refine={{
                             label: 'Filters',
-                            activeCount: tokens.length,
+                            activeCount: rows.length,
+                            // Order is all this sample narrows by: it stands in the wide row, and folds behind the funnel.
+                            inline: true,
                             render: () => (
                                 <Select
                                     label="Order"
@@ -224,18 +236,17 @@ export function CollectionPreviewSample(): React.ReactElement {
                                     onChange={(value) => { if (typeof value === 'string') setOrder(value); }}
                                 />
                             ),
+                            // Folded, the same Order picker opens in the shared sheet.
                             sheet: {
-                                groups: [{
-                                    id: 'order',
-                                    accessibilityLabel: 'Order',
-                                    items: [
-                                        { id: 'newest', label: 'Newest', kind: 'radio', radioGroupId: 'order' },
-                                        { id: 'oldest', label: 'Oldest', kind: 'radio', radioGroupId: 'order' },
-                                    ],
-                                }],
-                                radioGroups: [{ id: 'order', accessibilityLabel: 'Order', selectedId: order }],
-                                onSelect: setOrder,
-                                showResultsLabel: 'Show results',
+                                render: () => (
+                                    <Select
+                                        label="Order"
+                                        presentation="segmented"
+                                        value={order}
+                                        options={[{ value: 'newest', label: 'Newest' }, { value: 'oldest', label: 'Oldest' }]}
+                                        onChange={(value) => { if (typeof value === 'string') setOrder(value); }}
+                                    />
+                                ),
                             },
                         }}
                         freshness={stale
@@ -296,5 +307,37 @@ function PreviewDetailTabs(props: Readonly<{ entry: PreviewEntry }>): React.Reac
             <Tabs.Item value="files" title="Files" badge="17" />
             <Tabs.Item value="checks" title="Checks" />
         </Tabs>
+    );
+}
+
+type SingleLineEntry = Readonly<{ id: string; icon: IconName; title: string; status: string | null; memory: string }>;
+const SINGLE_LINE_ENTRIES: readonly SingleLineEntry[] = [
+    { id: 'refactor', icon: 'terminal', title: 'Refactor glass pipeline', status: 'Working', memory: '4.1 GB' },
+    { id: 'browser', icon: 'globe', title: 'Browser sidecar', status: '2 tabs', memory: '2.3 GB' },
+    { id: 'relay', icon: 'conversations', title: 'Fix relay retry budget', status: 'Needs you', memory: '1.8 GB' },
+    { id: 'daemon', icon: 'desktop', title: 'Happier daemon', status: null, memory: '0.2 GB' },
+];
+const singleLineKeyOf = (entry: SingleLineEntry) => entry.id;
+
+/**
+ * A single-line list (lab `rw` C, a widget's "Using the most"): an anatomy with no byline, where, reason or
+ * description draws one-line rows, the title suffix inline after the title and the meta at the end.
+ */
+export function CollectionSingleLineSample(): React.ReactElement {
+    const model = useHappierCollection({ items: SINGLE_LINE_ENTRIES, keyOf: singleLineKeyOf, openKey: null, onOpenChange: () => undefined, expandable: false });
+    const anatomy = React.useMemo((): CollectionAnatomy<SingleLineEntry> => ({
+        glyph: (entry) => <Icon name={entry.icon} size="small" tone="secondary" />,
+        title: (entry) => entry.title,
+        titleSuffix: (entry) => entry.status,
+        titleMeta: (entry) => <Text variant="meta" tone="neutral" value={entry.memory} numberOfLines={1} />,
+        accessibilityLabel: (entry) => `${entry.title}, ${entry.memory}`,
+        testID: (entry) => `dev-collection-single-${entry.id}`,
+        columnTitles: { title: 'Started by Happier' },
+    }), []);
+    return (
+        <View testID="dev-collection-single-line" style={{ width: 340, height: 180 }}>
+            <Collection model={model} anatomy={anatomy} accessibilityLabel="Using the most" presentation="list" detail="none"
+                minListWidth={0} minDetailWidth={0} preferredListRatio={1} />
+        </View>
     );
 }

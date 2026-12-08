@@ -1,4 +1,4 @@
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
 import {
   defineProtocolLiteral,
@@ -14,6 +14,7 @@ const InstallSource = defineProtocolUnion([
   defineProtocolLiteral('npm'),
   defineProtocolLiteral('archive'),
   defineProtocolLiteral('localPath'),
+  defineProtocolLiteral('git'),
 ]);
 
 export const ManagedPluginSourceCustodyV1ProtocolSchema = defineProtocolObject({

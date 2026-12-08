@@ -1,10 +1,9 @@
-import { randomUUID } from 'node:crypto';
 
 import { configuration } from '@/configuration';
 import {
   readLiveRunnerAgentDaemonServiceAuthorityRetainedGenerationIds,
 } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
-import { verifySessionMarkerProcessLiveness } from '@/daemon/processLivenessVerifier';
+import { verifySessionMarkerProcessLiveness } from '@/daemon/processIdentity';
 import { listSessionMarkers } from '@/daemon/sessionRegistry';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { retireSessionSubagentCustodySource } from '@/session/transport/http/sessionSubagentCustodyHttp';
@@ -42,11 +41,6 @@ export type PluginGenerationCustodyRetirementRemoteDependencies = Readonly<{
   readRunnerRetainedGenerationIds?: () => Promise<ReadonlySet<string>>;
 }>;
 
-const generationCustodyFenceOwner = Object.freeze({
-  pid: process.pid,
-  instanceId: `generation-custody-${randomUUID()}`,
-});
-
 export async function attachExactRunnerRetainedPluginGenerations(
   params: Readonly<{
     paths: PluginStorePaths;
@@ -58,11 +52,13 @@ export async function attachExactRunnerRetainedPluginGenerations(
   const immutableGenerationIds = [...new Set(
     params.immutableGenerationIds,
   )].sort();
+  // The registry fence prevents retirement of the named generation bytes.
+  // Empty retention still checks runner ownership at the attachment owner.
+  if (immutableGenerationIds.length === 0) return await params.attach();
   const withCommitFence = params.withCommitFence
     ?? (async <T>(operation: () => Promise<T>) =>
       await withPluginRegistryCommitFence({
         paths: params.paths,
-        owner: generationCustodyFenceOwner,
         operation,
       }));
   return await withCommitFence(async () => {
@@ -188,7 +184,6 @@ export async function reconcilePluginGenerationCustodyRetirement(params: Readonl
     ...(params.flushDirectory ? { flushDirectory: params.flushDirectory } : {}),
     withCommitFence: params.withCommitFence ?? (async (operation) => await withPluginRegistryCommitFence({
       paths: params.paths,
-      owner: generationCustodyFenceOwner,
       operation,
     })),
     retireGeneration: async ({

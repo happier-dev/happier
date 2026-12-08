@@ -9,30 +9,36 @@ import {
 import { copyFile, cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import type {
   build as EsbuildBuild,
   transform as EsbuildTransform,
 } from 'esbuild';
 import {
   SOURCE_CONDITION,
+  SOURCE_RUNTIME_COMMONJS_BANNER,
+  SOURCE_RUNTIME_COMMONJS_DEFINE,
   SOURCE_RUNTIME_OUTPUT_OPTIONS,
+  assertSourceRuntimeCode,
   bundleCliSourceSidecars,
   createCliSourceProjectionResolver,
   createWorkspaceSourceResolver,
   readCliSourceEntries,
   readWorkspacePackages,
   runtimePackageExports,
+  dropRedundantSourceRuntimeChunkImports,
+  stripUnusedSourceRuntimeBanners,
 } from '../../sourceRuntimeEntries.mjs';
 
 import cliDistBuildManifest from '../../cliDistBuildManifest.cjs';
 import { getCliBinaryArtifactSupportTargetUnavailableReason } from '../../componentArtifactTarget.mjs';
 import {
   BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH as BUNDLED_PLUGIN_FAILURES_RELATIVE_PATH,
-  parseBundledPluginPublicationFailures,
 } from '../../bundledPluginPublicationPolicy.mjs';
 import {
   assertResolvedRuntimeDependencyMatchesDeclaration,
   collectExternalRuntimeDependencies,
+  projectCliRuntimeDependencyManifest,
   resolveInstalledRuntimePackage,
 } from '../../workspaceRuntimeDependencies.mjs';
 import {
@@ -44,13 +50,12 @@ import {
 } from './targets.js';
 import {
   commandExists,
-  compileBunBinary,
   ensureFileExists,
   execOrThrow,
-  resolveBunCommand,
   resolvePnpmCommand,
   type RunCommand,
 } from './commands.js';
+import { compileNodeSingleExecutable } from './nodeSingleExecutable.js';
 import {
   resolveWorkspaceBundlesFromPackageJson,
   resolveWorkspacePackageDeclaredFileEntries,
@@ -59,9 +64,11 @@ import {
 import { readCliNodeWorkspaceRuntimeIdentityFromRuntimeRoot } from './copyCliNodeRuntimePayload.js';
 import { finalizeRuntimeArtifactPayload } from './finalizeRuntimeArtifactPayload.js';
 import { stageCliProxyApiManagedRuntime } from './stageCliProxyApiManagedRuntime.js';
-import { stageProcessCustodyRuntime } from './stageProcessCustodyRuntime.js';
+import { stageProcessCustodyRuntime, stageProcessCustodyTargetRuntimes } from './stageProcessCustodyRuntime.js';
+import { readValidatedWindowsServiceLauncher, WINDOWS_SERVICE_LAUNCHER_FILE_NAME } from '../service/windowsLauncher.js';
 import { writeCliBinaryArtifactRuntimeAssetBuildManifest } from './refreshCliBinaryArtifactRuntimeAssetBuildManifest.js';
 import { stageIrohNativeReleaseEvidence } from './stageIrohNativeReleaseEvidence.js';
+import { IROH_NATIVE_PACKAGE_NAME, readIrohNativeRuntimeInputPaths, stageIrohNativeRuntime } from './stageIrohNativeRuntime.js';
 import { stageCliTargetRuntimeDependencies } from './stageCliTargetRuntimeDependencies.js';
 
 export { getCliBinaryArtifactSupportTargetUnavailableReason } from '../../componentArtifactTarget.mjs';
@@ -90,6 +97,16 @@ const CLI_OPTIONAL_RUNTIME_PACKAGES: readonly string[] = [
 // packages. Keep that package-owned worker layout in the runtime payload rather
 // than inlining it into the shared authored graph.
 const CLI_BUN_COMPILE_EXTERNAL_PACKAGES = ['pino', 'thread-stream'] as const;
+const CLI_NATIVE_CHUNK_DIR = 'package-dist/chunks';
+
+function assertNativeCliAuthoredInputs(inputs: readonly string[]): void {
+  const distInputs = inputs.map((path) => path.replaceAll('\\', '/')).filter((path) =>
+    /^(?:packages|apps)\/.*\/(?:dist|package-dist|\.happier-plugin|\.happier-plugin-build)\//.test(path),
+  );
+  if (distInputs.length) {
+    throw new Error(`[component-artifacts] native CLI consumed first-party built code: ${distInputs.join(', ')}`);
+  }
+}
 
 const DAEMON_SUPPORT_ENTRYPOINT = '.happier-daemon-support.json';
 const CLIPROXYAPI_MANAGED_RUNTIME_RELATIVE_PATH = join(
@@ -248,7 +265,7 @@ function readRequiredCliRuntimePackageSpecs(repoRoot: string): ReadonlyArray<
     declaredSpec: string;
   }>
 > {
-  const cliPackageJson = readCliPackageJson(repoRoot);
+  const cliPackageJson = projectCliRuntimeDependencyManifest(readCliPackageJson(repoRoot));
   return CLI_RUNTIME_EXTERNAL_PACKAGES.map((packageName) => {
     const declaredSpec =
       cliPackageJson.dependencies?.[packageName] ??
@@ -353,12 +370,15 @@ export function readCliBinaryArtifactSupportIdentity({
   goVersion,
   cliProxyApiManagedRuntimeExecutablePath,
   processCustodyRuntimeExecutablePath,
+  dependencyRootDir = repoRoot,
 }: Readonly<{
   repoRoot: string;
   target?: BinaryTarget;
   goVersion: string;
   cliProxyApiManagedRuntimeExecutablePath?: string;
   processCustodyRuntimeExecutablePath?: string;
+  /** Installed packages resolve under this root (default: repoRoot). */
+  dependencyRootDir?: string;
 }>): CliBinaryArtifactSupportIdentity {
   const normalizedGoVersion = String(goVersion ?? '').trim();
   if (!normalizedGoVersion) {
@@ -384,7 +404,7 @@ export function readCliBinaryArtifactSupportIdentity({
     hash.update(`workspace-package\0${packageName}\0`);
     hashRuntimeDependencyTree({
       hash,
-      repoRoot,
+      repoRoot: dependencyRootDir,
       packageJsonPath,
       destinationNodeModulesPath: join(
         'node_modules',
@@ -392,6 +412,13 @@ export function readCliBinaryArtifactSupportIdentity({
         'node_modules',
       ),
     });
+    if (packageName === IROH_NATIVE_PACKAGE_NAME) {
+      // Staging builds these outputs from the Rust inputs; checkout outputs are not inputs.
+      for (const sourcePath of readIrohNativeRuntimeInputPaths(dirname(packageJsonPath)))
+        hashRequiredSupportInputPath({ hash, repoRoot, sourcePath,
+          label: `workspace-support:${packageName}/${relative(dirname(packageJsonPath), sourcePath).replaceAll('\\', '/')}` });
+      continue;
+    }
     for (const name of resolveWorkspacePackageDeclaredFileEntries(dirname(packageJsonPath), 'native')) {
       const sourcePath = join(dirname(packageJsonPath), name);
       if (existsSync(sourcePath))
@@ -407,7 +434,7 @@ export function readCliBinaryArtifactSupportIdentity({
   const cliPackageJsonPath = join(cliDir, 'package.json');
   hashRuntimeDependencyTree({
     hash,
-    repoRoot,
+    repoRoot: dependencyRootDir,
     packageJsonPath: cliPackageJsonPath,
     destinationNodeModulesPath: 'node_modules',
   });
@@ -491,10 +518,13 @@ export function readCliBinaryArtifactSupportIdentity({
     'packages/cli-common/src/componentArtifacts/buildCliBinaryArtifactPayload.ts',
     'packages/cli-common/src/componentArtifacts/stageCliTargetRuntimeDependencies.ts',
     'packages/cli-common/src/componentArtifacts/finalizeRuntimeArtifactPayload.ts',
+    'packages/cli-common/src/componentArtifacts/projectDuplicateRuntimePackages.ts',
     'packages/cli-common/src/componentArtifacts/targets.ts',
     'packages/cli-common/nodePtySpawnHelperPermissions.cjs',
     'packages/cli-common/src/componentArtifacts/stageCliProxyApiManagedRuntime.ts',
     'packages/cli-common/src/componentArtifacts/stageProcessCustodyRuntime.ts',
+    'packages/cli-common/src/componentArtifacts/stageIrohNativeRuntime.ts',
+    'packages/cli-common/src/service/windowsLauncher.ts',
     'packages/cli-common/src/componentArtifacts/cliRuntimeSidecars.ts',
     'packages/cli-common/src/workspaces/index.ts',
     'packages/cli-common/workspaceRuntimeDependencies.mjs',
@@ -559,8 +589,7 @@ export async function buildCliBinaryArtifactCodePayload({
   target = resolveCurrentBinaryTarget({ availableTargets: CLI_BINARY_TARGETS }),
   externals = [],
   runCommand = execOrThrow,
-  commandProbe = commandExists,
-  compileBinary = compileBunBinary,
+  compileBinary = compileNodeSingleExecutable,
 }: {
   repoRoot: string;
   payloadDir: string;
@@ -568,13 +597,8 @@ export async function buildCliBinaryArtifactCodePayload({
   externals?: string[];
   runCommand?: RunCommand;
   commandProbe?: (cmd: string) => boolean;
-  compileBinary?: typeof compileBunBinary;
+  compileBinary?: typeof compileNodeSingleExecutable;
 }): Promise<CliBinaryArtifactCodePayload> {
-  const bunCommand = resolveBunCommand({ commandProbe });
-  if (!bunCommand)
-    throw new Error(
-      '[component-artifacts] bun is required to build CLI binary artifacts',
-    );
   const cliDir = join(repoRoot, 'apps', 'cli');
   const requireFromProject = createRequire(join(cliDir, 'package.json'));
   const esbuild = requireFromProject('esbuild') as Readonly<{
@@ -591,6 +615,7 @@ export async function buildCliBinaryArtifactCodePayload({
   // Native code payloads also serve local source builds. Derive their locator,
   // manifest assets and failures together without publishing into the checkout.
   const generatorPath = join(cliDir, 'scripts/build-owned/generateBundledPluginEntries.ts');
+  const sourceRegistrationUrl = pathToFileURL(join(repoRoot, 'packages/cli-common/registerSourceRuntime.mjs')).href;
   const derivesDaemonProjections = existsSync(generatorPath) || existsSync(join(repoRoot, 'packages/plugins'));
   await mkdir(payloadDir, { recursive: true });
   const daemonProjectionRoot = derivesDaemonProjections
@@ -598,14 +623,18 @@ export async function buildCliBinaryArtifactCodePayload({
     : undefined;
   try {
     if (daemonProjectionRoot) {
+      // The publisher's required-package policy refuses missing host code here,
+      // before bundling or native compilation. Optional failures stay with the
+      // payload's projections and diagnostics for runtime exclusion.
       await runCommand(process.execPath, [
-        '--conditions=happier-source', '--experimental-strip-types', generatorPath,
+        '--conditions=happier-source', '--experimental-strip-types',
+        '--import', sourceRegistrationUrl, generatorPath,
         '--daemon-projections', '--daemon-output-root', daemonProjectionRoot,
       ], { cwd: repoRoot });
       await ensureFileExists(join(daemonProjectionRoot,
         'apps/cli/src/plugins/projection/registry/sources/generatedBundledPluginManifests.ts'));
     }
-    const { entries, pluginMetadata } = await readCliSourceEntries({
+    const { entries, pluginMetadata, privatePluginEntryResolver } = await readCliSourceEntries({
       repoDir: repoRoot,
       projectionRoot: daemonProjectionRoot ?? repoRoot,
       manifest,
@@ -622,7 +651,7 @@ export async function buildCliBinaryArtifactCodePayload({
         ...externals.map((value) => value.trim()).filter(Boolean),
       ]),
     ];
-    const result = await esbuild.build({
+    await esbuild.build({
       absWorkingDir: repoRoot,
       entryPoints: entries,
       outdir: payloadDir,
@@ -635,23 +664,28 @@ export async function buildCliBinaryArtifactCodePayload({
       // Each authored entry keeps its own tsconfig. Forcing the CLI tsconfig on
       // third-party JavaScript wrongly parses legacy CommonJS as strict modules.
       conditions: [SOURCE_CONDITION],
-      chunkNames: 'package-dist/chunks/[name]-[hash]',
-      metafile: true,
+      // The full split graph can exceed the Node esbuild service string limit.
+      // Its entry paths and chunk directory already identify every emitted script.
+      chunkNames: `${CLI_NATIVE_CHUNK_DIR}/[name]-[hash]`,
       logLevel: 'silent',
-      banner: {
-        js: "import {createRequire as __artifactCreateRequire} from 'node:module'; import {fileURLToPath as __artifactFileURLToPath} from 'node:url'; import {dirname as __artifactDirname} from 'node:path'; const require=__artifactCreateRequire(import.meta.url); const __artifactFilename=__artifactFileURLToPath(import.meta.url); const __artifactDirectory=__artifactDirname(__artifactFilename);",
-      },
-      define: {
-        __dirname: '__artifactDirectory',
-        __filename: '__artifactFilename',
-      },
+      banner: { js: SOURCE_RUNTIME_COMMONJS_BANNER },
+      define: SOURCE_RUNTIME_COMMONJS_DEFINE,
       plugins: [
         ...(daemonProjectionRoot ? [createCliSourceProjectionResolver({ projectionRoot: daemonProjectionRoot })] : []),
+        privatePluginEntryResolver,
         createWorkspaceSourceResolver({
           workspacePackages,
           requireFromProject,
           externalPackages: mergedExternals,
         }),
+        {
+          name: 'native-cli-authored-inputs',
+          setup(builder) {
+            builder.onLoad({ filter: /[/\\](dist|package-dist|\.happier-plugin|\.happier-plugin-build)[/\\]/, namespace: 'file' }, ({ path }) => {
+              assertNativeCliAuthoredInputs([relative(repoRoot, path)]);
+            });
+          },
+        },
       ],
     });
     const sidecars = await bundleCliSourceSidecars({
@@ -661,8 +695,16 @@ export async function buildCliBinaryArtifactCodePayload({
       workspacePackages,
       requireFromProject,
     });
-    Object.assign(result.metafile!.inputs, sidecars.metafile.inputs);
-    Object.assign(result.metafile!.outputs, sidecars.metafile.outputs);
+    assertNativeCliAuthoredInputs(Object.keys(sidecars.metafile.inputs));
+    const chunkDir = join(payloadDir, CLI_NATIVE_CHUNK_DIR);
+    const emitted = [
+      ...Object.keys(entries).map((name) => join(payloadDir, `${name}.js`)),
+      ...(existsSync(chunkDir) ? readdirSync(chunkDir).map((name) => join(chunkDir, name)) : []),
+      ...sidecars.codeFiles,
+    ];
+    await stripUnusedSourceRuntimeBanners(emitted);
+    await dropRedundantSourceRuntimeChunkImports(emitted);
+    await assertSourceRuntimeCode(emitted);
     const assets = join(cliDir, 'assets');
     if (existsSync(assets))
       await cp(assets, join(payloadDir, 'assets'), {
@@ -678,15 +720,6 @@ export async function buildCliBinaryArtifactCodePayload({
       await mkdir(dirname(failuresTarget), { recursive: true });
       await copyFile(join(projectedCliDir, BUNDLED_PLUGIN_FAILURES_RELATIVE_PATH), failuresTarget);
     }
-    const distInputs = Object.keys(result.metafile!.inputs).filter((file) =>
-      /^(?:packages|apps)\/.*\/(?:dist|package-dist|\.happier-plugin)\//.test(
-        file.replaceAll('\\', '/'),
-      ),
-    );
-    if (distInputs.length)
-      throw new Error(
-        `[component-artifacts] native CLI consumed first-party built code: ${distInputs.join(', ')}`,
-      );
     for (const key of Object.keys(entries).filter((key) =>
       key.startsWith('package-dist/'),
     )) {
@@ -732,6 +765,7 @@ export async function buildCliBinaryArtifactCodePayload({
           ...item.package,
           type: 'module',
           exports: runtimePackageExports(item.package.exports),
+          imports: runtimePackageExports(item.package.imports),
         }),
       );
       for (const path of (item.package.files as string[] | undefined) ?? []) {
@@ -742,7 +776,9 @@ export async function buildCliBinaryArtifactCodePayload({
           path.includes('*')
         )
           continue;
-        if (path.startsWith('.happier-plugin')) continue;
+        // Source binary payloads build executable leaves from source above; never copy stale generated bytes.
+        if (path === '.happier-plugin' || path.startsWith('.happier-plugin/')
+          || path === '.happier-plugin-build' || path.startsWith('.happier-plugin-build/')) continue;
         const source = join(item.sourceDir, path);
         if (existsSync(source))
           await cp(source, join(pluginDir, path), { recursive: true });
@@ -762,7 +798,7 @@ export async function buildCliBinaryArtifactCodePayload({
           [
             '--conditions=happier-source',
             '--import',
-            join(repoRoot, 'packages/cli-common/registerSourceRuntime.mjs'),
+            sourceRegistrationUrl,
             join(repoRoot, 'apps/ui/scripts/prepareSourcePluginUiArtifacts.mjs'),
           ],
           {
@@ -810,10 +846,6 @@ export async function buildCliBinaryArtifactCodePayload({
         runtimeRoot: payloadDir,
         packageNames: workspaceRuntimePackages,
       }).fingerprint;
-    await writeFile(
-      join(payloadDir, 'package-dist/metafile.json'),
-      JSON.stringify(result.metafile),
-    );
     cliDistBuildManifest.writeCliDistBuildManifest(
       join(payloadDir, 'package-dist/index.mjs'),
       {
@@ -822,35 +854,15 @@ export async function buildCliBinaryArtifactCodePayload({
       },
     );
     const executableName = resolveExecutableName({ baseName: 'happier', target });
-    // Bun's embedded module graph and physical plugin entries have separate
-    // module caches. The native engine loads the same executable-relative ESM
-    // graph as plugins and child entries, preserving shared SDK/Zod identities.
-    const nativeEntryDir = await mkdtemp(join(payloadDir, '.native-entry-'));
-    try {
-      const nativeEntry = join(nativeEntryDir, 'index.mjs');
-      await writeFile(
-        nativeEntry,
-        "import { dirname, join } from 'node:path';\n" +
-          "import { pathToFileURL } from 'node:url';\n" +
-          "await import(pathToFileURL(join(dirname(process.execPath), 'package-dist', 'index.mjs')).href);\n",
-      );
-      await compileBinary({
-        repoRoot,
-        entrypoint: nativeEntry,
-        bunTarget: target.bunTarget,
-        outfile: join(payloadDir, executableName),
-        cwd: repoRoot,
-        externals: mergedExternals,
-        bunCommand,
-        autoloadDotenv: false,
-        // The physical graph resolves exports-only native packages beside itself.
-        // Ambient project configuration must not preload code into the CLI.
-        autoloadPackageJson: true,
-        runCommand,
-      });
-    } finally {
-      await rm(nativeEntryDir, { recursive: true, force: true });
-    }
+    // The executable is the pinned Node runtime with a small embedded main that
+    // loads the same executable-relative ESM graph as plugins and child entries,
+    // preserving shared SDK/Zod identities.
+    await compileBinary({
+      repoRoot,
+      target,
+      outfile: join(payloadDir, executableName),
+      runCommand,
+    });
     return {
       executableName,
       entrypoint: executableName,
@@ -878,6 +890,7 @@ async function stageCliBinaryArtifactSupportPayload({
   goVersion,
   preserveCompilePayloadAssets = false,
   includeIrohNativeReleaseEvidence = false,
+  dependencyRootDir = repoRoot,
 }: {
   repoRoot: string;
   payloadDir: string;
@@ -890,6 +903,8 @@ async function stageCliBinaryArtifactSupportPayload({
   goVersion?: string;
   preserveCompilePayloadAssets?: boolean;
   includeIrohNativeReleaseEvidence?: boolean;
+  /** Installed packages resolve under this root (default: repoRoot); a source revision tree mounts its checkout's installation. */
+  dependencyRootDir?: string;
 }): Promise<
   Readonly<{
     entrypoint: string;
@@ -914,6 +929,7 @@ async function stageCliBinaryArtifactSupportPayload({
       goVersion: normalizedGoVersion,
       cliProxyApiManagedRuntimeExecutablePath,
       processCustodyRuntimeExecutablePath,
+      dependencyRootDir,
     });
     if (before.fingerprint !== expectedSupportFingerprint) {
       throw new Error(
@@ -936,7 +952,7 @@ async function stageCliBinaryArtifactSupportPayload({
   vendorBundledPackageRuntimeDependencies({
     srcPackageJsonPath: join(repoRoot, 'apps/cli/package.json'),
     destPackageDir: payloadDir,
-    dereferenceRootDir: repoRoot,
+    dereferenceRootDir: dependencyRootDir,
     excludeRootDependencies: CLI_OPTIONAL_RUNTIME_PACKAGES,
   });
   const workspaceBundles = resolveWorkspaceBundlesFromPackageJson({
@@ -952,11 +968,13 @@ async function stageCliBinaryArtifactSupportPayload({
     vendorBundledPackageRuntimeDependencies({
       srcPackageJsonPath: join(srcDir, 'package.json'),
       destPackageDir: destination,
-      dereferenceRootDir: repoRoot,
+      dereferenceRootDir: dependencyRootDir,
     });
     // Native/static support is consumed beside the source-bundled graph.
     // Authored TypeScript and private package dist never enter this tree.
-    for (const name of resolveWorkspacePackageDeclaredFileEntries(srcDir, 'native')) {
+    if (packageName === IROH_NATIVE_PACKAGE_NAME)
+      await stageIrohNativeRuntime({ packageDir: srcDir, nativeDir: join(destination, 'native'), target, runCommand });
+    else for (const name of resolveWorkspacePackageDeclaredFileEntries(srcDir, 'native')) {
       const source = join(srcDir, name);
       if (existsSync(source)) {
         await mkdir(dirname(join(destination, name)), { recursive: true });
@@ -992,6 +1010,12 @@ async function stageCliBinaryArtifactSupportPayload({
     runCommand,
     prebuiltExecutablePath: processCustodyRuntimeExecutablePath,
   });
+  // Static Linux helpers the Session holder bootstrap places in container targets.
+  await stageProcessCustodyTargetRuntimes({ repoRoot, payloadDir, runCommand });
+  if (target.os === 'windows' && target.arch === 'x64') {
+    const launcher = join(repoRoot, 'packages', 'cli-common', 'native', 'windows', 'bin', 'windows-x64', WINDOWS_SERVICE_LAUNCHER_FILE_NAME);
+    await writeFile(join(payloadDir, WINDOWS_SERVICE_LAUNCHER_FILE_NAME), await readValidatedWindowsServiceLauncher(launcher));
+  }
   await stageIrohNativeReleaseEvidence({
     repoRoot,
     payloadDir,
@@ -1023,6 +1047,7 @@ async function stageCliBinaryArtifactSupportPayload({
       goVersion: normalizedGoVersion,
       cliProxyApiManagedRuntimeExecutablePath,
       processCustodyRuntimeExecutablePath,
+      dependencyRootDir,
     });
     if (after.fingerprint !== expectedSupportFingerprint) {
       throw new Error(
@@ -1057,6 +1082,7 @@ export async function buildCliBinaryArtifactSupportPayload({
   goVersion,
   preserveCompilePayloadAssets = false,
   includeIrohNativeReleaseEvidence = false,
+  dependencyRootDir = repoRoot,
 }: {
   repoRoot: string;
   payloadDir: string;
@@ -1069,6 +1095,8 @@ export async function buildCliBinaryArtifactSupportPayload({
   goVersion?: string;
   preserveCompilePayloadAssets?: boolean;
   includeIrohNativeReleaseEvidence?: boolean;
+  /** Installed packages resolve under this root (default: repoRoot); a source revision tree mounts its checkout's installation. */
+  dependencyRootDir?: string;
 }): Promise<
   Readonly<{
     entrypoint: string;
@@ -1088,12 +1116,13 @@ export async function buildCliBinaryArtifactSupportPayload({
     goVersion,
     preserveCompilePayloadAssets,
     includeIrohNativeReleaseEvidence,
+    dependencyRootDir,
   });
 }
 
 /**
- * Legacy/self-contained payload builder retained for release packaging and old
- * artifacts. Managed daemon artifacts call the two owner-local functions
+ * Self-contained payload builder for release packaging and explicit guest
+ * payloads. Managed daemon artifacts call the two owner-local functions
  * above, then reference the immutable support payload instead.
  */
 export async function buildCliBinaryArtifactPayload({
@@ -1103,10 +1132,11 @@ export async function buildCliBinaryArtifactPayload({
   externals = [],
   runCommand = execOrThrow,
   commandProbe = commandExists,
-  compileBinary = compileBunBinary,
+  compileBinary = compileNodeSingleExecutable,
   cliProxyApiManagedRuntimeExecutablePath,
   processCustodyRuntimeExecutablePath,
   includeIrohNativeReleaseEvidence = false,
+  dependencyRootDir = repoRoot,
 }: {
   repoRoot: string;
   payloadDir: string;
@@ -1114,28 +1144,14 @@ export async function buildCliBinaryArtifactPayload({
   externals?: string[];
   runCommand?: RunCommand;
   commandProbe?: (cmd: string) => boolean;
-  compileBinary?: typeof compileBunBinary;
+  compileBinary?: typeof compileNodeSingleExecutable;
   cliProxyApiManagedRuntimeExecutablePath?: string;
   processCustodyRuntimeExecutablePath?: string;
   includeIrohNativeReleaseEvidence?: boolean;
-}): Promise<{ executableName: string; entrypoint: string }> {
+  /** Installed packages resolve under this root (default: repoRoot). */
+  dependencyRootDir?: string;
+}): Promise<{ executableName: string; entrypoint: string; identity: string }> {
   assertCliNativeRuntimeTargetMatchesHost(target, commandProbe);
-  const publicationFailuresPath = join(
-    repoRoot,
-    'apps',
-    'cli',
-    BUNDLED_PLUGIN_FAILURES_RELATIVE_PATH,
-  );
-  if (
-    existsSync(publicationFailuresPath) &&
-    parseBundledPluginPublicationFailures(
-      readFileSync(publicationFailuresPath, 'utf8'),
-    ).length > 0
-  ) {
-    throw new Error(
-      '[component-artifacts] release payload requires a complete bundled-plugin publication',
-    );
-  }
   await rm(payloadDir, { recursive: true, force: true });
   await mkdir(payloadDir, { recursive: true });
   const code = await buildCliBinaryArtifactCodePayload({
@@ -1155,19 +1171,29 @@ export async function buildCliBinaryArtifactPayload({
     commandProbe,
     cliProxyApiManagedRuntimeExecutablePath,
     processCustodyRuntimeExecutablePath,
-    // The release payload preserves legitimate assets emitted alongside the
-    // Bun executable (for example its managed JS runtime). New immutable
-    // daemon support artifacts stage into an empty payload instead.
+    // The release payload keeps everything the code payload already wrote
+    // beside the executable. New immutable daemon support artifacts stage
+    // into an empty payload instead.
     preserveCompilePayloadAssets: true,
     includeIrohNativeReleaseEvidence,
+    dependencyRootDir,
   });
   writeCliBinaryArtifactRuntimeAssetBuildManifest({
     payloadDir,
     relativePath: support.runtimeAssetRelativePath,
     workspaceRuntimeIdentity: code.workspaceRuntimeIdentity,
   });
+  if (target.os === 'windows' && target.arch === 'x64') {
+    writeCliBinaryArtifactRuntimeAssetBuildManifest({ payloadDir, relativePath: WINDOWS_SERVICE_LAUNCHER_FILE_NAME });
+  }
+  // Hash the complete finalized output after runtime-asset manifests are written.
+  // This does not promise deterministic compiler output from identical source.
+  const identityHash = createHash('sha256');
+  hashSupportInputTree({ hash: identityHash, repoRoot: payloadDir,
+    sourcePath: payloadDir, label: 'payload' });
   return {
     executableName: code.executableName,
     entrypoint: code.entrypoint,
+    identity: identityHash.digest('hex'),
   };
 }

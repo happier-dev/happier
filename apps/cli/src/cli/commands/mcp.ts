@@ -1,15 +1,9 @@
 
-import { printMcpUsage, printMcpServersUsage, printMcpServeUsage } from './mcp/help';
 import type { CommandContext } from '@/cli/commandRegistry';
-import { mapUnknownErrorToControlError } from '@/cli/control/controlErrorMapping';
 import { wantsJson, printJsonEnvelope } from '@/cli/output/jsonEnvelope';
 import type { EphemeralResolvedServerSelection } from '@/server/serverSelection';
 
-import { resolveMcpCommandDeps, type McpCommandDeps } from './mcp/deps';
-import { tryHandleMcpServerCliCommand } from '@/cli/actions/adapters/mcpServersArgv';
-import { findCompiledActionCliCommand, listCompiledActionCliCommands } from '@/cli/actions/compiledCommands';
-import { runCompiledActionCliCommand } from '@/cli/actions/executeCommand';
-import { renderActionCliRootHelp } from '@/cli/actions/rootCommand';
+import type { McpCommandDeps } from './mcp/deps';
 import { fail } from '@happier-dev/cli-common/output';
 
 function isHelpToken(value: string): boolean {
@@ -45,16 +39,21 @@ export async function handleMcpCommand(
 
   try {
     if (!group || isHelpToken(group)) {
-      printMcpUsage();
+      const { printMcpUsage } = await import('./mcp/help');
+      await printMcpUsage();
       return;
     }
 
     if (group === 'serve' || group === 'start') {
       if (isHelpToken(subcommand)) {
+        const { printMcpServeUsage } = await import('./mcp/help');
         printMcpServeUsage();
         return;
       }
-      const { runMcpServeCommand } = await import('./mcp/serve');
+      const [{ runMcpServeCommand }, { resolveMcpCommandDeps }] = await Promise.all([
+        import('./mcp/serve'),
+        import('./mcp/deps'),
+      ]);
       await runMcpServeCommand(args, resolveMcpCommandDeps(deps), explicitServerSelection);
       return;
     }
@@ -64,15 +63,19 @@ export async function handleMcpCommand(
     }
 
     if (!subcommand || isHelpToken(subcommand)) {
-      printMcpServersUsage();
+      const { printMcpServersUsage } = await import('./mcp/help');
+      await printMcpServersUsage();
       return;
     }
 
     const argv = ['mcp', ...args];
     const actionExecutionDeps = deps?.readStoredCredentials ? { readCredentialsFn: deps.readStoredCredentials } : undefined;
+    const { tryHandleMcpServerCliCommand } = await import('@/cli/actions/adapters/mcpServersArgv');
     if (await tryHandleMcpServerCliCommand({ argv, actionExecutionDeps })) return;
-    const command = findCompiledActionCliCommand(argv, listCompiledActionCliCommands());
+    const { resolveAdmittedActionCliCommand } = await import('@/cli/commandRegistry');
+    const command = await resolveAdmittedActionCliCommand(argv);
     if (command) {
+      const { runCompiledActionCliCommand } = await import('@/cli/actions/executeCommand');
       await runCompiledActionCliCommand({ command, argv, deps: actionExecutionDeps });
       return;
     }
@@ -80,6 +83,7 @@ export async function handleMcpCommand(
     throw Object.assign(new Error(`Unknown mcp servers subcommand: ${subcommand ?? ''}`), { code: 'unknown_subcommand' });
   } catch (error) {
     if (!json) throw error;
+    const { mapUnknownErrorToControlError } = await import('@/cli/control/controlErrorMapping');
     const mapped = mapUnknownErrorToControlError(error);
     await printJsonEnvelope(
       {
@@ -101,6 +105,7 @@ export async function handleMcpCliCommand(context: CommandContext): Promise<void
     await handleMcpCommand(args, undefined, context.explicitServerSelection);
   } catch (error) {
     if (json) {
+      const { mapUnknownErrorToControlError } = await import('@/cli/control/controlErrorMapping');
       const mapped = mapUnknownErrorToControlError(error);
       await printJsonEnvelope(
         {

@@ -1,0 +1,41 @@
+{
+  "basis": "Functional bb1df7dde7a, one owned Machine and one exact brokered Claude offer in the New Session chooser. The request arm reached the enabled offer. Limits use request and decoded response bytes observed on that arm, with no count margin. RPC bytes cover the captured outbound payload.",
+  "responseBytes": "decodedBytes",
+  "operations": [
+    {
+      "id": "machine-choices",
+      "consumer": "New Session Machine chooser",
+      "reason": "feature",
+      "why": "Read the roster once to show the current selectable Machine and bind the chosen execution placement.",
+      "http": [{ "endpoint": "GET /v1/machines", "count": 1, "bytes": 10991 }]
+    },
+    {
+      "id": "selected-agent-inventory",
+      "consumer": "New Session Agent chooser",
+      "reason": "feature",
+      "why": "Read the Agent inventory for the selected Machine once so the chooser can show which Agent is available there.",
+      "rpc": [{ "endpoint": "RPC daemon.agents.install.list", "count": 1, "bytes": 568 }]
+    },
+    {
+      "id": "selected-agent-declarations",
+      "consumer": "useHomeTeamCredentialModelCatalog",
+      "reason": "feature",
+      "why": "Read the selected execution placement's contribution projection once to derive which broker applications are compatible with the Agent.",
+      "rpc": [{ "endpoint": "RPC daemon.extensions.contributionRegistryProjection.describe", "count": 1, "bytes": 1494 }]
+    },
+    {
+      "id": "selected-agent-entitlements",
+      "consumer": "Home Team credential catalog entitlement owner",
+      "reason": "security",
+      "why": "Read the selected application and Machine's entitlement once to show the exact Team, resource revision and broker-only offer.",
+      "http": [{ "endpoint": "POST /v1/teams/credential-resources/entitled/discover", "count": 1, "bytes": 20480 }]
+    },
+    {
+      "id": "selected-agent-model-catalog",
+      "consumer": "New Session Model picker",
+      "reason": "feature",
+      "why": "Project compatible models for the selected Agent and Machine once to render the enabled offer alongside other available models.",
+      "rpc": [{ "endpoint": "RPC daemon.providers.model.projection", "count": 1, "bytes": 5719 }]
+    }
+  ]
+}

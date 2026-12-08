@@ -1,5 +1,4 @@
 import { isDeepStrictEqual } from 'node:util';
-import { FollowPolicyV1Schema, type FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { deriveSessionFollowInputLocalIdV1, deriveSessionFollowOriginalOccurrenceKeyV1, resolveExecutionRunFollowOccurrenceV1, type RunFollowOriginalV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import type { FollowSourceRelationV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
 import type { Fastify } from '@/app/api/types';
@@ -8,6 +7,7 @@ import type { Tx } from '@/storage/inTx';
 import { hasCanonicalFollowProviderInputAcceptanceInTx } from './providerInputAcceptance';
 import { isExecutionRunFollowFrontierWitnessCurrentInTx, readCurrentExecutionRunFollowSource, type ExecutionRunFollowFrontierWitness } from './executionRunFollowSource';
 import { sourceForSessionFollowEdgeV1, sourceKeyForSessionFollowSourceV1 } from './sessionFollowSourceIdentity';
+import { readStoredPolicy } from './storedSessionFollowPolicy';
 
 export interface SessionFollowProjectionEdge {
     readonly sourceKey: string;
@@ -22,13 +22,6 @@ export interface SessionFollowProjectionEdge {
     readonly sourceExecutionRunMachineId?: string | null;
     readonly sourceExecutionRunId: string | null;
     readonly sourceWorkflowRunId: string | null;
-}
-
-export function readStoredPolicy(raw: string): FollowPolicyV1 | null {
-    try {
-        const parsed = FollowPolicyV1Schema.safeParse(JSON.parse(raw));
-        return parsed.success ? parsed.data : null;
-    } catch { return null; }
 }
 
 /** Same original/progress decision for route delivery and the public pending fact. */
@@ -76,6 +69,20 @@ export async function readExecutionRunFollowProjectionFrontiers(input: Readonly<
     return frontiers;
 }
 
+/** Finite reads carry their admitted RPC witness; receipt lookups settle only the exact original. */
+export async function readAdmittedExecutionRunFollowProjectionInTx(tx: Tx, edge: SessionFollowProjectionEdge,
+    frontier: ExecutionRunFollowFrontierWitness | undefined): Promise<Readonly<{
+        sourceAvailability: 'available' | 'unavailable'; hasPendingUpdates: boolean | null;
+    }>> {
+    const source = sourceForSessionFollowEdgeV1(edge);
+    if (!frontier || source?.kind !== 'execution_run' || !isDeepStrictEqual(frontier.source, source))
+        return { sourceAvailability: 'unavailable', hasPendingUpdates: null };
+    const occurrence = resolveExecutionRunFollowOccurrenceV1({ ...frontier, ...source });
+    const pending = occurrence ? await hasPendingRunFollowOccurrenceInTx(tx, edge, occurrence.original)
+        : frontier.status === 'running' && frontier.attention === undefined ? false : null;
+    return { sourceAvailability: 'available', hasPendingUpdates: pending };
+}
+
 /** One content-free projection for public set/get/list and reverse inspection. */
 export async function projectOtherFollowSourceInTx(tx: Tx, edge: SessionFollowProjectionEdge,
     destinationArchived: boolean, executionRunFrontier?: ExecutionRunFollowFrontierWitness): Promise<FollowSourceRelationV1 | null> {
@@ -100,10 +107,9 @@ export async function projectOtherFollowSourceInTx(tx: Tx, edge: SessionFollowPr
             ? row.revision > edge.deliveredWorkflowRunRevision : null;
     } else if (executionRunFrontier && isDeepStrictEqual(executionRunFrontier.source, source)
         && await isExecutionRunFollowFrontierWitnessCurrentInTx(tx, executionRunFrontier)) {
-        available = true;
-        const occurrence = resolveExecutionRunFollowOccurrenceV1({ ...executionRunFrontier, ...source });
-        pending = occurrence ? await hasPendingRunFollowOccurrenceInTx(tx, edge, occurrence.original)
-            : executionRunFrontier.status === 'running' && executionRunFrontier.attention === undefined ? false : null;
+        const projection = await readAdmittedExecutionRunFollowProjectionInTx(tx, edge, executionRunFrontier);
+        available = projection.sourceAvailability === 'available';
+        pending = projection.hasPendingUpdates;
     }
     return { source, destinationSessionId: edge.destinationSessionId, policy,
         relation: 'follower', deliveryState: destinationArchived || archived ? 'paused_archived' : 'eligible',

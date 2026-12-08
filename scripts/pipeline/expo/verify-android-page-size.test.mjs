@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { execFileSync } from 'node:child_process';
 import { androidElfFixture } from './fixtures/android-elf.mjs';
+import { writeZipFixture } from './fixtures/zip.mjs';
 import { verifyAndroidPageSize } from './verify-android-page-size.mjs';
 
 function bundle(t, { alignment = '16k', packaging = 2, extraModule = false, bytes } = {}) {
@@ -18,7 +18,11 @@ function bundle(t, { alignment = '16k', packaging = 2, extraModule = false, byte
     fs.writeFileSync(path.join(dir, 'voice/lib/arm64-v8a/libvoice.so'), androidElfFixture('4k'));
   }
   const aabPath = path.join(dir, 'fixture.aab');
-  execFileSync('zip', ['-qr', aabPath, 'base', 'BundleConfig.pb', ...(extraModule ? ['voice'] : [])], { cwd: dir });
+  writeZipFixture(aabPath, dir, [
+    'base/lib/arm64-v8a/libfixture.so',
+    'BundleConfig.pb',
+    ...(extraModule ? ['voice/lib/arm64-v8a/libvoice.so'] : []),
+  ]);
   return aabPath;
 }
 

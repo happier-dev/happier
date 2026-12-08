@@ -1,7 +1,8 @@
-import type { AcpConfigOptionOverridesV1, ConnectedServiceBindingsV2, ProviderBoundModelRef, SecretReferenceOverlayV1, TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol';
+import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
+import type { AcpConfigOptionOverridesV1, ConnectedServiceBindingsV2, SecretReferenceOverlayV1, TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol';
 
 import type { ExecutionRunBackendStartContext } from '@/agent/executionRuns/registry/executionRunBackendTypes';
-import type { ExecutionRunState } from './executionRunTypes';
+import type { ExecutionRunManagerStartParams, ExecutionRunState } from './executionRunTypes';
 
 /**
  * ONE backend rehydration owner for execution-run resume (LC-F2).
@@ -20,15 +21,18 @@ import type { ExecutionRunState } from './executionRunTypes';
  * on ambient/native auth. Passing `null` preserves an explicit native (opt-out) selection.
  */
 export type ExecutionRunResumeBackendOptions = Readonly<{
+  nativeSandbox?: NonNullable<ExecutionRunState['launch']>['nativeSandbox'];
   workspaceWrites?: 'allow' | 'deny';
   modelId?: string;
-  modelSelection?: ProviderBoundModelRef;
+  runnerAgentTarget?: NonNullable<ExecutionRunState['launch']>['runnerAgentTarget'];
+  modelSelectionSource?: 'explicit' | 'inherited';
+  modelSelection?: PersonalSessionModelRef;
   teamCredentialModel?: TeamCredentialProviderModelSelectionV1;
   sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
   connectedServices?: ConnectedServiceBindingsV2 | null;
   secretReferenceOverlay?: SecretReferenceOverlayV1;
   /** The run's immutable admitted start intent, rebuilt so a recreated backend is the SAME kind of backend. */
-  start?: ExecutionRunBackendStartContext;
+  start?: ExecutionRunBackendStartContext & Pick<ExecutionRunManagerStartParams, 'reviewOutputSelection'>;
 }>;
 
 export function resolveExecutionRunResumeBackendOptions(args: Readonly<{
@@ -38,7 +42,11 @@ export function resolveExecutionRunResumeBackendOptions(args: Readonly<{
   if (!run) return {};
   const launch = run.launch ?? null;
   return {
+    ...(launch?.runnerAgentTarget ? { runnerAgentTarget: launch.runnerAgentTarget } : {}),
+    ...(launch?.nativeSandbox !== undefined ? { nativeSandbox: launch.nativeSandbox } : {}),
     ...(run.workspaceWrites !== undefined ? { workspaceWrites: run.workspaceWrites === 'allow' ? 'allow' : 'deny' } : {}),
+    // Historical lifecycle labels do not prove an explicit model operand.
+    modelSelectionSource: launch?.selectionSource === 'explicit' ? 'explicit' : 'inherited',
     ...(launch?.modelId ? { modelId: launch.modelId } : {}),
     ...(launch?.modelSelection ? { modelSelection: launch.modelSelection } : {}),
     ...(launch?.teamCredentialModel ? { teamCredentialModel: launch.teamCredentialModel } : {}),
@@ -52,6 +60,8 @@ export function resolveExecutionRunResumeBackendOptions(args: Readonly<{
       ? { secretReferenceOverlay: launch.secretReferenceOverlay }
       : {}),
     start: {
+      ...(launch?.reviewOutputSelection !== undefined
+        ? { reviewOutputSelection: launch.reviewOutputSelection } : {}),
       ...(launch?.cwd ? { cwd: launch.cwd } : {}),
       ...(launch?.capabilitySelection ? { capabilitySelection: launch.capabilitySelection } : {}),
       ...(launch?.allowedTools !== undefined ? { allowedTools: launch.allowedTools } : {}),

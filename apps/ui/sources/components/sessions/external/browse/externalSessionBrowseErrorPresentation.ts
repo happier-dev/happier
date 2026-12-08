@@ -24,7 +24,7 @@ function fallbackMessage(operation: ExternalSessionBrowseOperation): string {
 export function resolveExternalSessionBrowseRpcErrorMessage(
     errorCode: ExternalSessionsRpcErrorCode,
     operation: ExternalSessionBrowseOperation,
-    options?: Readonly<{ retryable?: boolean }>,
+    options?: Readonly<{ retryable?: boolean; agentName?: string | null; agentError?: string }>,
 ): string {
     const agentFailed = () => t(options?.retryable === false
         ? 'externalSessions.browseAgentFailedNoRetry'
@@ -33,11 +33,19 @@ export function resolveExternalSessionBrowseRpcErrorMessage(
         case 'machine_offline':
             return t('newSession.machineOfflineInlineBody');
         case 'agent_unavailable':
+            if (operation === 'delete') {
+                if (options?.agentError === 'local_history_session_in_use') return t('machineStorage.localHistory.databaseDeleteInUse');
+                if (options?.agentError === 'local_history_session_activity_unavailable') return t('machineStorage.localHistory.databaseDeleteActivityUnavailable');
+            }
             return t('externalSessions.browseAgentUnavailable');
         case 'agent_timeout':
             return t('externalSessions.browseAgentTimedOut');
         case 'agent_error':
+        case 'JSONL_RECORD_TOO_LARGE':
             return agentFailed();
+        case 'agent_format_unsupported':
+            // Any Agent can answer this; the catalog name says which one needs a newer Happier.
+            return t('externalSessions.browseAgentFormatUnsupported', { agent: options?.agentName?.trim() || t('externalSessions.browseThisAgent') });
         case 'internal_error':
             // A host fault while reading an Agent's sessions has the same next step as the Agent's own fault.
             return operation === 'list' ? agentFailed() : fallbackMessage(operation);

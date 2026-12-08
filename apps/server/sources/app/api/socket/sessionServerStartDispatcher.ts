@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { SESSION_SERVER_START_DAEMON_RPC_METHOD_V1, SessionServerStartIngressRequestV1Schema, SessionServerStartDispatchRequestV1Schema, SessionServerStartDispatchResultV1Schema, type SessionServerStartDispatchRequestV1, type SessionServerStartDispatchResultV1, type SessionServerStartIngressResponseV1 } from '@happier-dev/protocol/sessions/creation/sessionServerStartV1';
 import { parseAutomationRunExecutionRecipeV1, validateAutomationRunExecutionRecipeOuterV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
-import { sameAutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
+import { sameAutomationAccountContentIdentityV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { supportsMachineOperationProtocolCapabilityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { validateAutomationSessionStartRequestEnvelopeOuterForModeV1 } from '@happier-dev/protocol/automations/automationSessionStartRequestEnvelopeV1';
 import { SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS } from '@happier-dev/protocol/socketRpc';
@@ -19,11 +19,13 @@ import {
 } from "@/app/automations/automationRunCauseCodec";
 import { retainAutomationRunProducedSession } from "@/app/automations/automationRunService";
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
+import { publishManagedSessionStartWakeInTx } from "@/app/machines/managed/managedWake";
+import { workerLeaseActiveWhere } from "@/app/workers/workerLeaseContract";
 import { inTx } from "@/storage/inTx";
 
 import { forwardRpcCall, type RpcForwardResult } from "./rpc/forwardRpcCall";
-import { readVerifiedMachineSocketInstallationIdFromSocketData } from "./machineSocketInstallationProof";
-import type { RpcAckResponseEmitter, RpcForwardTargetGuard } from "./rpc/_types";
+import { createExactMachineInstallationTargetGuard } from "./rpc/exactMachineTargetGuard";
+import type { RpcAckResponseEmitter } from "./rpc/_types";
 
 export type SessionServerStartForwardRpcCall = typeof forwardRpcCall;
 
@@ -39,8 +41,6 @@ type SessionServerStartCurrentness = Readonly<{
     /** Canonical Run state, claim, attempt, and lease correspondence. */
     runClaim: boolean;
 }>;
-
-const NOT_CURRENT: SessionServerStartCurrentness = { target: false, runClaim: false };
 
 type ResolveCurrentTarget = (
     request: SessionServerStartDispatchRequestV1,
@@ -63,7 +63,7 @@ function currentAutomationRunClaimWhere(params: Readonly<{
         claimedByMachineId: params.claimedByMachineId,
         attempt: params.attempt,
         state: "running",
-        leaseExpiresAt: { gt: params.now },
+        leaseExpiresAt: workerLeaseActiveWhere(params.now),
     } as const;
 }
 
@@ -77,18 +77,6 @@ function cancelled(): SessionServerStartDispatchResultV1 {
 
 function pendingUnknown(): SessionServerStartDispatchResultV1 {
     return { type: "pending", retryWithSameCreationKey: true, outcome: "unknown" };
-}
-
-function isExactMachineDaemonTarget(
-    target: Pick<RpcAckResponseEmitter, "data">,
-    machineId: string,
-    machineInstallationId: string,
-): boolean {
-    const data = target.data;
-    return data?.clientType === "machine-scoped"
-        && typeof data.machineId === "string"
-        && data.machineId.trim() === machineId
-        && readVerifiedMachineSocketInstallationIdFromSocketData(data) === machineInstallationId;
 }
 
 async function resolveCurrentTargetFromServer(
@@ -132,54 +120,13 @@ async function resolveCurrentTargetFromServer(
                     "sessionSpawn",
                 )
                 && currentness !== null
-                && sameAutomationAccountCurrentnessWitnessV1(
+                && sameAutomationAccountContentIdentityV1(
                     request.start.accountCurrentness,
                     currentness,
                 ),
             runClaim: runClaim !== null,
         };
     });
-}
-
-function createExactMachineDaemonGuard(params: Readonly<{
-    request: SessionServerStartDispatchRequestV1;
-    /** Every decision that can still prevent target submission. */
-    currentForSubmission: () => Promise<boolean>;
-    /**
-     * The post-response recheck. It deliberately stays target-only: a Run
-     * cancelled or reclaimed after the target committed a Session must still
-     * surrender that Session identity to its canonical Run owner.
-     */
-    currentTarget: () => Promise<boolean>;
-}>): RpcForwardTargetGuard {
-    const isExact = (target: Pick<RpcAckResponseEmitter, "data">): boolean =>
-        isExactMachineDaemonTarget(
-            target,
-            params.request.target.machineId,
-            params.request.target.machineInstallationId,
-        );
-
-    return {
-        filterTargets: async (targets) => {
-            if (!await params.currentForSubmission()) return [];
-            return targets.filter(isExact);
-        },
-        runOperation: async ({ target, operation, readLatestTarget }) => {
-            if (!isExact(target) || !await params.currentForSubmission()) {
-                return { status: "unavailable" };
-            }
-            const latestTarget = await readLatestTarget();
-            if (!latestTarget || !isExact(latestTarget) || !await params.currentForSubmission()) {
-                return { status: "unavailable" };
-            }
-            const value = await operation();
-            const latestTargetAfterResponse = await readLatestTarget();
-            if (!latestTargetAfterResponse || !isExact(latestTargetAfterResponse) || !await params.currentTarget()) {
-                return { status: "unavailable" };
-            }
-            return { status: "current", value };
-        },
-    };
 }
 
 /**
@@ -192,12 +139,25 @@ export function createSessionServerStartDaemonDispatcher(params: Readonly<{
     forwardRpc?: SessionServerStartForwardRpcCall;
     /** Test boundary; production reads the canonical Account and Machine owners. */
     resolveCurrentTarget?: ResolveCurrentTarget;
+    /** Test boundary; production wakes parked managed targets through managedWake. */
+    wakeManagedTarget?: (request: SessionServerStartDispatchRequestV1) => Promise<void>;
 }>): (
     raw: unknown,
     options?: Readonly<{ signal?: AbortSignal }>,
 ) => Promise<SessionServerStartDispatchResultV1> {
     const forwardRpc = params.forwardRpc ?? forwardRpcCall;
     const resolveCurrentTarget = params.resolveCurrentTarget ?? resolveCurrentTargetFromServer;
+    const wakeManagedTarget = params.wakeManagedTarget ?? (async (req: SessionServerStartDispatchRequestV1) => {
+        try {
+            await inTx((tx) => publishManagedSessionStartWakeInTx(tx, {
+                accountId: req.target.accountId,
+                machineId: req.target.machineId,
+                runId: req.start.runId,
+            }));
+        } catch {
+            // Wake publication is best-effort and must never mask the typed dispatch result.
+        }
+    });
 
     return async (raw, options = {}): Promise<SessionServerStartDispatchResultV1> => {
         const parsed = SessionServerStartDispatchRequestV1Schema.safeParse(raw);
@@ -207,25 +167,18 @@ export function createSessionServerStartDaemonDispatcher(params: Readonly<{
         if (options.signal?.aborted) return cancelled();
 
         const request = parsed.data;
-        const readCurrentness = async (): Promise<SessionServerStartCurrentness> => {
+        const currentForSubmission = async (): Promise<boolean> => {
             try {
-                return await resolveCurrentTarget(request);
+                const currentness = await resolveCurrentTarget(request);
+                return currentness.target && currentness.runClaim;
             } catch {
-                return NOT_CURRENT;
+                return false;
             }
         };
-        const currentForSubmission = async (): Promise<boolean> => {
-            const currentness = await readCurrentness();
-            return currentness.target && currentness.runClaim;
-        };
-        const currentTarget = async (): Promise<boolean> => (await readCurrentness()).target;
-        if (!await currentForSubmission()) return unavailable();
-        if (options.signal?.aborted) return cancelled();
-
-        const targetGuard = createExactMachineDaemonGuard({
-            request,
-            currentForSubmission,
-            currentTarget,
+        const targetGuard = createExactMachineInstallationTargetGuard({
+            machineId: request.target.machineId,
+            installationId: request.target.machineInstallationId,
+            beforeSubmit: currentForSubmission,
         });
         const requestId = options.signal ? randomUUID() : null;
         let targetSocketId: string | null = null;
@@ -267,15 +220,17 @@ export function createSessionServerStartDaemonDispatcher(params: Readonly<{
                 ...(forwardCancellation ? { cancellation: forwardCancellation } : {}),
             });
         } catch {
-            return options.signal?.aborted
-                ? cancelled()
-                : { type: "error", code: "machine_offline", retryable: true };
+            if (options.signal?.aborted) return cancelled();
+            await wakeManagedTarget(request);
+            return { type: "error", code: "machine_offline", retryable: true };
         } finally {
             options.signal?.removeEventListener("abort", cancelTarget);
         }
         if (!forwarded.ok) {
             if (submittedUnknown) return pendingUnknown();
-            return options.signal?.aborted ? cancelled() : unavailable();
+            if (options.signal?.aborted) return cancelled();
+            await wakeManagedTarget(request);
+            return unavailable();
         }
 
         const result = SessionServerStartDispatchResultV1Schema.safeParse(forwarded.result);
@@ -505,8 +460,10 @@ async function resolveSessionServerStartDispatchFromServer(params: Readonly<{
 /**
  * The one server ingress for Automation Session starts. It receives no caller
  * authority beyond the machine-authenticated socket, derives a stamped request
- * from durable state, then chooses local direct dispatch or the pre-existing
- * exact-machine closed Socket bridge.
+ * from durable state, then uses the pre-existing exact-machine closed Socket
+ * bridge for every target, including the source machine. Keeping one bridge
+ * path ensures the canonical Run owner observes every committed Session
+ * identity before acknowledging the start.
  */
 export function createSessionServerStartAutomationIngress(params: Readonly<{
     forward?: (
@@ -562,9 +519,6 @@ export function createSessionServerStartAutomationIngress(params: Readonly<{
         const dispatch = resolution.dispatch;
         if (input.signal?.aborted) {
             return { v: 1, kind: "result", result: cancelled() };
-        }
-        if (dispatch.target.machineId === input.sourceMachineId) {
-            return { v: 1, kind: "local", dispatch };
         }
         if (!forward) {
             return { v: 1, kind: "result", result: unavailable() };

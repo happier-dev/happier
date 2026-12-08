@@ -1,4 +1,5 @@
-import type { SessionForkPoint } from '@happier-dev/protocol';
+import type { SessionSpawnSourceContextV1 } from '@happier-dev/protocol';
+import type { SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/spawnSession';
 
 import { configuration } from '@/configuration';
 import type { StoredCredentials } from '@/persistence';
@@ -22,10 +23,9 @@ import type { LlmTaskRunnerConfigV1 } from '@happier-dev/protocol';
  * This owner deliberately does NOT create a Session row, choose a creation
  * identity, or settle a spawn outcome. Those belong to the canonical creator.
  */
-export type ReplaySeededSpawnRecipeSource = Readonly<{
-  sourceSessionId: string;
-  forkPoint: SessionForkPoint;
-}>;
+export type ReplaySeededSpawnRecipeSource = Readonly<Pick<
+  SessionSpawnSourceContextV1, 'sourceSessionId' | 'forkPoint' | 'continuation'
+>>;
 
 export type ReplaySeededSpawnRecipe = Readonly<{
   /** Resolved exact cutoff; this becomes immutable child lineage. */
@@ -43,7 +43,12 @@ export type ReplaySeededSpawnRecipe = Readonly<{
 
 export type BuildReplaySeededSpawnRecipeResult =
   | Readonly<{ ok: true; recipe: ReplaySeededSpawnRecipe }>
-  | Readonly<{ ok: false; errorCode: SpawnSessionErrorCode; errorMessage: string }>;
+  | Readonly<{
+    ok: false;
+    errorCode: SpawnSessionErrorCode;
+    errorMessage: string;
+    errorDetail?: SessionSpawnLaunchErrorV1;
+  }>;
 
 export type BuildReplaySeededSpawnRecipeParams = Readonly<{
   credentials: StoredCredentials;
@@ -118,6 +123,14 @@ export async function buildReplaySeededSpawnRecipe(
       ? { deps: { runReplaySummaryForDialog: params.deps.runReplaySummaryForDialog } }
       : {}),
   });
+  if (resolvedSeed.status === 'summary_refused') {
+    return {
+      ok: false,
+      errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
+      errorMessage: resolvedSeed.message,
+      errorDetail: { kind: 'launch_error', code: resolvedSeed.code, message: resolvedSeed.message },
+    };
+  }
   if (resolvedSeed.status === 'unavailable') {
     return {
       ok: false,
@@ -165,6 +178,7 @@ export async function buildReplaySeededSpawnRecipe(
           parentCutoffSeqInclusive: cutoffSeqInclusive,
           createdAtMs: nowMs,
           strategy: 'replay',
+          ...(params.source.continuation ? { continuation: params.source.continuation } : {}),
           ...(requestId ? { requestId } : {}),
           agentHint: { agentId: params.agentHintAgentId },
         },

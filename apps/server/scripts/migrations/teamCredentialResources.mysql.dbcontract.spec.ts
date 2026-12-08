@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { encodeSessionTeamCredentialSlotKeyV1 } from '@happier-dev/protocol';
-import { PrismaClient } from '../../generated/mysql-client/index.js';
-import { runPrismaCli } from '../prismaCli';
+import { runPrismaMigrateCli } from '../prismaMigrateCli';
+import { createDbMaintenanceClient } from '../../sources/storage/prisma';
 
 const databaseUrl = process.env.HAPPIER_TEST_MYSQL_DATABASE_URL
     ?? (process.env.HAPPIER_DB_PROVIDER === 'mysql' ? process.env.DATABASE_URL : undefined);
@@ -17,13 +17,13 @@ describe('Team credential MySQL migration', () => {
         const databaseName = `team_credentials_${randomUUID().replaceAll('-', '')}`;
         const isolatedUrl = new URL(databaseUrl!);
         isolatedUrl.pathname = `/${databaseName}`;
-        const admin = new PrismaClient({ datasourceUrl: databaseUrl });
-        const db = new PrismaClient({ datasourceUrl: isolatedUrl.toString() });
+        const admin = await createDbMaintenanceClient('mysql', databaseUrl);
+        const db = await createDbMaintenanceClient('mysql', isolatedUrl.toString());
         const stage = await mkdtemp(join(tmpdir(), 'happier-team-credentials-mysql-'));
         let created = false;
-        const deploy = () => runPrismaCli({
+        const deploy = () => runPrismaMigrateCli({
             serverRoot,
-            args: ['migrate', 'deploy', '--schema', join(stage, 'schema.prisma')],
+            schemaPath: join(stage, 'schema.prisma'), args: ['deploy'],
             env: { ...process.env, DATABASE_URL: isolatedUrl.toString() },
             quiet: true,
         });
@@ -111,10 +111,12 @@ describe('Team credential MySQL migration', () => {
             );
             expect(await db.$queryRawUnsafe(
                 "SELECT CHAR_LENGTH(`resourceId`) AS resourceIdLength,CHAR_LENGTH(`maximum`) AS maximumLength FROM `TeamCredentialUsageLimit` WHERE `id`='maximum-width-limit'",
-            )).toEqual([{ resourceIdLength: 256, maximumLength: 256 }]);
+            )).toEqual([{ resourceIdLength: 256n, maximumLength: 256n }]);
             await db.$executeRawUnsafe("INSERT INTO `TeamCredentialActivityEvent` (`id`,`teamId`,`resourceId`,`kind`,`actorAccountId`,`subjectDisplayName`) VALUES ('activity','team','resource','resource_created','account','Shared')");
             await db.$executeRawUnsafe("DELETE FROM `TeamCredentialResource` WHERE `id`='resource'");
             expect(await db.$queryRawUnsafe('SELECT resourceId FROM SessionTeamCredentialBinding')).toEqual([]);
+            // Session ownership is RESTRICT; remove the fixture after its retention assertions.
+            await db.$executeRawUnsafe("DELETE FROM `Session` WHERE `id`='session'");
             await db.$executeRawUnsafe("DELETE FROM `Account` WHERE `id`='account'");
             expect(await db.$queryRawUnsafe('SELECT resourceId,actorAccountId,subjectDisplayName FROM TeamCredentialActivityEvent'))
                 .toEqual([{ resourceId: 'resource', actorAccountId: null, subjectDisplayName: 'Shared' }]);

@@ -1,28 +1,43 @@
+import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
-import { ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { PluginDevelopmentStatusV1Schema } from '@happier-dev/protocol/capabilities';
+import { buildDeferredDaemonProjectionSections, DaemonContributionRegistryProjectionDescribeRequestSchema, PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { CapabilitiesInvokeRequest } from '@/sync/api/capabilities/capabilitiesProtocol';
 import type { IModal } from '@/modal';
 
-import { renderHook, standardCleanup } from '@/dev/testkit';
+import { renderHook } from '@/dev/testkit/hooks/renderHook';
+import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createManagedResourceDependencyFixture } from '@/dev/testkit/fixtures/managedResourceDependencyFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
+import { PluginAccountAvailabilityIntentReadResponseV1Schema } from '@happier-dev/protocol/plugins/availability';
+import { createRegistryPluginCatalogFixture } from '@/dev/testkit/fixtures/registryPluginCatalog';
+import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
+import { DEFAULT_CURATED_MARKETPLACE_SOURCE_URL } from '@happier-dev/protocol/marketplace';
+import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+
+import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
+import { createPluginInstallationReviewFixture } from '@happier-dev/protocol/testing/pluginInstallationReviewFixture';
 
 const boundary = vi.hoisted(() => ({
     rpc: vi.fn<(request: Readonly<{ machineId: string; serverId?: string | null; method: string; payload: unknown }>) => Promise<unknown>>(),
     confirm: vi.fn<IModal['confirm']>(),
     alert: vi.fn<IModal['alert']>(),
+    push: vi.fn(),
 }));
+vi.mock('@/components/ui/popover', async (importOriginal) =>
+    (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal));
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 // This is the machine network boundary; capability parsing, selection, caches and the hook stay real.
@@ -30,14 +45,63 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', (
     machineRpcWithServerScope: boundary.rpc,
 }));
 installApprovalCommonModuleMocks({
+    reactNative: async () => {
+        const [{ createReactNativeWebMock }, { createCapturingFlatListMock }] = await Promise.all([
+            import('@/dev/testkit/mocks/reactNative'), import('@/dev/testkit/mocks/virtualizedList'),
+        ]);
+        // Host strings do not invoke RN's virtualized cell renderers. Preserve
+        // the platform boundary while rendering the real Collection row props.
+        return createReactNativeWebMock({ ...createCapturingFlatListMock().module, SectionList: renderNativeSectionList });
+    },
+    router: async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
+        pathname: '/settings/plugins', router: { push: boundary.push },
+    }).module,
     // Keep translation parameters visible so the test can see which reason reached the user.
     text: async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock(),
     modal: async () =>
-        (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ spies: {
+        (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ renderCustomModals: true, settleTransientConfirmations: false, spies: {
             confirm: boundary.confirm, alert: boundary.alert,
         } }).module,
 });
+
+// Configure the native presentation boundary before runtime-bearing harnesses
+// can import Modal; otherwise the helper's default inert provider is cached.
+const [
+    { createAccountTokenForTests },
+    { installDisconnectedServerSocketBoundary, restoreServerAccountForTest },
+    { loadSyncSingletonForTests },
+    { replacePluginAccountAvailabilityProjection },
+    { createArtifactStoreBoundary },
+] = await Promise.all([
+    import('@/dev/testkit/harness/homeGovernanceHarness'),
+    import('@/dev/testkit/harness/serverAccountConnectionHarness'),
+    import('@/dev/testkit/harness/syncSingletonLoader'),
+    import('@/sync/domains/plugins/availability/projection'),
+    import('@/dev/testkit/harness/artifactStoreBoundary'),
+]);
+
+type NativeSection = Readonly<{ key: string; data: readonly unknown[] }>;
+function renderNativeSectionList(props: Readonly<{
+    sections: readonly NativeSection[];
+    renderItem?: (info: Readonly<{ item: unknown; index: number; section: NativeSection }>) => React.ReactNode;
+    renderSectionHeader?: (info: Readonly<{ section: NativeSection }>) => React.ReactNode;
+    ListFooterComponent?: React.ReactNode;
+}>) {
+    return React.createElement('SectionList', props, props.sections.map(section => React.createElement(React.Fragment,
+        { key: section.key }, props.renderSectionHeader?.({ section }), section.data.map((item, index) =>
+            React.createElement(React.Fragment, { key: index }, props.renderItem?.({ item, index, section }))))), props.ListFooterComponent);
+}
 installDisconnectedServerSocketBoundary();
+// Install native/modal boundary options before collecting the app-shell/runtime graph.
+const { renderSettingsView } = await import('@/dev/testkit/harness/settingsViewHarness');
+const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+const { HappierUiEnvironmentProvider, projectHappierUiEnvironment } = await import('@happier-dev/plugin-ui/environment');
+const { createPluginSurfaceContextFixture } = await import('@/dev/testkit/fixtures/pluginSurfaceContextFixture');
+const addPresentation = projectHappierUiEnvironment(createPluginSurfaceContextFixture());
+
+function CatalogPresentation({ children }: React.PropsWithChildren) {
+    return React.createElement(HappierUiEnvironmentProvider, { environment: addPresentation }, children);
+}
 beforeAll(loadSyncSingletonForTests);
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
 let scenario = 0;
@@ -49,12 +113,22 @@ async function renderRemovalOwner(
     options: Readonly<{ initiallyEnabled?: boolean; readbackEnabled?: boolean; development?: boolean;
         developmentRoot?: string; actionFailure?: boolean;
         beforeActionResponse?: (signal: AbortSignal | null | undefined) => Promise<void>;
-        actionError?: string }> = {},
+        actionError?: string; catalog?: boolean; browse?: boolean; management?: boolean; focused?: boolean; installOutcomeUnknown?: boolean; declineInstall?: boolean; noTarget?: boolean;
+        deferredInstall?: boolean; installErrorsByMachine?: Readonly<Record<string, string>>;
+        installRegistryRequirement?: Readonly<{ registryOrigin: string; packageName: string; registryProfileId: string | null }>;
+        /** A second online Machine beside the selected one. */
+        secondMachine?: boolean; bundled?: boolean; bundledAccountEnabled?: boolean;
+    }> = {},
 ) {
+    const twoMachines = options.noTarget || options.secondMachine;
+    const usesNativeInstall = options.catalog || options.deferredInstall;
     boundary.rpc.mockReset();
     boundary.confirm.mockReset().mockResolvedValue(true);
     boundary.alert.mockReset();
+    boundary.push.mockReset();
     const { Modal } = await import('@/modal');
+    // Each scenario owns a fresh native presentation surface as well as its Home.
+    Modal.hideAll();
     vi.mocked(Modal.confirm).mockImplementation(boundary.confirm);
     vi.mocked(Modal.alert).mockImplementation(boundary.alert);
     // Each scenario supplies a different daemon census. Give it its own Home so the real
@@ -65,11 +139,11 @@ async function renderRemovalOwner(
         // These cases isolate retained-resource consent from the ordinary
         // uninstall Action prompt, which is covered by the policy suites.
         'plugins.uninstall': ['ui'],
-        'plugins.install': ['ui'],
+        ...(options.declineInstall || options.deferredInstall ? {} : { 'plugins.install': ['ui' as const] }),
         'plugins.dev.submit': ['ui'], 'plugins.dev.unregister': ['ui'], 'plugins.dev.test': ['ui'], 'plugins.pack': ['ui'],
     } });
     let serverContent: unknown = { t: 'plain', v: {
-        machineAdministrationTargetsLocalV1: { 'plugins.home': selectedTarget },
+        machineAdministrationTargetsLocalV1: options.noTarget ? {} : { 'plugins.home': selectedTarget },
         actionsSettingsV1: developmentActionsSettings,
     } };
     let serverVersion = 1;
@@ -77,30 +151,155 @@ async function renderRemovalOwner(
     const sourceRootPath = options.developmentRoot ?? '/plugins/example.compute';
     const installed = {
         pluginId, title: 'Example compute', description: null, version: '1.0.0', enabled: options.initiallyEnabled ?? true,
-        source: { kind: 'localPath', locator: sourceRootPath, trustPolicy: 'trusted' },
+        source: { kind: options.bundled ? 'bundled' : 'localPath', locator: sourceRootPath, trustPolicy: 'trusted' },
+        ...(options.bundled ? { accountEnabled: options.bundledAccountEnabled ?? false, machineEnabled: true,
+            enabled: options.bundledAccountEnabled ?? false } : {}),
         install: { mode: 'managed', manifestVersion: '2' },
         compatibility: { status: 'compatible', diagnostics: [] }, diagnostics: [],
     };
+    const catalog = createRegistryPluginCatalogFixture({ sourceUrl: `https://plugin-removal-${scenario}.test/catalog.json`,
+        entries: [{ pluginId, title: 'Example compute', version: '1.2.3' }] });
+    const catalogRows = createPromptLibraryCatalogBoundary({ records: [{ key: 'registry-sources', value: {
+        v: 2, disabledSourceIds: [], sources: [{ id: catalog.source.id, title: 'Catalog',
+            format: 'happier-catalog', kinds: ['plugin', 'agent'], url: catalog.source.sourceUrl, enabled: true, addedAt: 1 }],
+    } }], settingsVersion: 1 });
     const requests: Array<Readonly<{ machineId: string; serverId?: string | null; payload: CapabilitiesInvokeRequest }>> = [];
+    const censusReads: Array<Readonly<{ machineId: string; installed: readonly Readonly<{ pluginId: string; version: string }>[] }>> = [];
     const actionRequests: Array<Readonly<{ actionId: string; envelope: ReturnType<typeof ExternalActionRequestEnvelopeV1Schema.parse> }>> = [];
+    let catalogInstalled = false;
+    let nativeInstallCommits = 0;
+    const nativeExecutions: unknown[] = [];
+    const nativeInvocations: Array<ExternalActionRequesterInvocationV1 | undefined> = [];
+    const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-owner', encryptionMode: 'plain' });
+    // This is the receiving daemon behind the HTTP boundary. Policy, approval
+    // creation/CAS, decision and mounted observation all use their real owners.
+    const nativeApprovalProofs: unknown[] = [];
+    const nativeExecutor = createActionExecutor(createActionExecutorBoundaryFixture({
+        readActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }),
+        buildApprovalPreview: async ({ defaultPreview, input }) => ({ ...defaultPreview, pluginInstall: {
+            permissionsDisclosure: 'daemonEvaluated',
+            pendingReview: { kind: 'reviewRequired', reviewKind: 'installation', pendingChangeId: `candidate-${scenario}-${
+                input && typeof input === 'object' && 'machineId' in input ? String(input.machineId) : 'controller-1'}`,
+                reason: options.catalog ? 'firstInstall' : 'authorityExpansion',
+                currentVersion: options.catalog ? null : '1.0.0',
+                authorityExpansion: options.catalog ? [] : ['requiredHostAccess'],
+                review: createPluginInstallationReviewFixture({ pluginId, version: '1.2.3',
+                    requiredHostAccess: [{ id: 'account-storage', capability: 'storage.account', reason: 'Plugin data',
+                        authorizationClass: 'cooperativeDisclosure', normalizedScope: { enabled: true } }],
+                }),
+            },
+        } }),
+        approvalsCreate: async ({ request }) => {
+            const [{ captureActionAccountContext }, { createApprovalArtifact }] = await Promise.all([
+                import('@/sync/ops/actions/actionAccountContext'), import('@/sync/ops/actions/approvalArtifactWriter'),
+            ]);
+            const account = await captureActionAccountContext(serverIdentityId);
+            try {
+                return await createApprovalArtifact({ request, accountId: account.accountId,
+                    read: artifactId => account.readArtifact(artifactId, { fresh: true, ownerOnly: true }),
+                    create: async (artifactId, header, body, idScope) =>
+                        (await account.createArtifactDocument({ artifactId, header, body, idScope })).artifact });
+            } finally { account.dispose(); }
+        },
+        approvalsGet: async ({ artifactId }) => {
+            const body = artifacts.readPlainBody(artifactId);
+            return body ? ApprovalRequestV2Schema.parse(JSON.parse(body)) : null;
+        },
+        approvalsUpdate: async ({ artifactId, request, expectedStatus }) => {
+            const [{ captureActionAccountContext }, { writeApprovalRequestArtifact }] = await Promise.all([
+                import('@/sync/ops/actions/actionAccountContext'), import('@/sync/ops/actions/approvalArtifactWriter'),
+            ]);
+            const account = await captureActionAccountContext(serverIdentityId);
+            try {
+                return await writeApprovalRequestArtifact({ artifactId, request, expectedStatus,
+                    read: artifactId => account.readArtifact(artifactId, { fresh: true, ownerOnly: true }),
+                    write: (basis, header, body) => account.updateArtifact(artifactId, header, body, basis) });
+            } finally { account.dispose(); }
+        },
+        isApprovalExecutionOriginCurrent: async ({ origin }) => {
+            const [{ captureActionAccountContext }, { isApprovalExecutionOriginCurrentForAccountContext }] = await Promise.all([
+                import('@/sync/ops/actions/actionAccountContext'), import('@/sync/ops/actions/defaultActionExecutor'),
+            ]);
+            const account = await captureActionAccountContext(serverIdentityId);
+            try { return isApprovalExecutionOriginCurrentForAccountContext({ origin,
+                accountServerId: account.serverId, accountId: account.accountId }); }
+            finally { account.dispose(); }
+        },
+        // Plugin application runs in the other process, beyond this UI test.
+        pluginsDevLoopAction: async ({ context }) => {
+            nativeApprovalProofs.push(context.presentUserApproval);
+            catalogInstalled = true;
+            nativeInstallCommits += 1;
+            return options.installOutcomeUnknown
+                ? { ok: false, kind: 'plugins_install', outcome: 'failed', change: { kind: 'outcomeUnknown', pluginId } }
+                : { ok: true, kind: 'plugins_install', outcome: 'applied', change: committed };
+        },
+    }));
     const developmentStatus = PluginDevelopmentStatusV1Schema.parse({
         roots: [{ kind: 'explicit', rootPath: sourceRootPath, trusted: true, persisted: true }],
         plugins: [{ pluginId, sourceRootPath, phase: 'active' }],
     });
+    const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+    const nativeInstallBoundaries = usesNativeInstall ? await Promise.all(
+        (twoMachines ? ['controller-1', 'controller-2'] : ['controller-1']).map(machineId => createExternalActionAccountHttpBoundary({
+            serverUrl: `https://plugin-removal-${scenario}.test`, serverIdentityId, accountId: 'account-owner',
+            machineId, installationId: machineId === 'controller-1' ? 'installation-1' : 'installation-2',
+            actionId: 'plugins.install', tokenEpoch: 0, requesterInvocation: 'optional',
+            failure: result => {
+                const failure = ActionExecuteFailureSchema.safeParse(result);
+                return failure.success ? failure.data : null;
+            },
+            execute: async (input, context) => {
+                actionRequests.push({ actionId: 'plugins.install', envelope: ExternalActionRequestEnvelopeV1Schema.parse(context.envelope) });
+                await options.beforeActionResponse?.(context.signal);
+                if (options.installRegistryRequirement) {
+                    return ActionExecuteFailureSchema.parse({
+                        ok: false, errorCode: 'plugin_registry_profile_required', error: 'plugin_registry_profile_required',
+                        details: options.installRegistryRequirement,
+                    });
+                }
+                const installError = options.installErrorsByMachine?.[machineId] ?? options.actionError;
+                if (installError) return { ok: false, errorCode: installError, error: installError };
+                if (options.declineInstall && actionRequests.length === 1) {
+                    return { ok: false, errorCode: 'approval_rejected', error: 'approval_rejected' };
+                }
+                nativeInvocations.push(context.invocation);
+                const execution = await nativeExecutor.execute('plugins.install', input, {
+                    surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                    serverId: serverIdentityId, serverIdentityId, runtimeAccountId: 'account-owner',
+                    actionRequestId: context.requestId, externalActionTarget: context.target,
+                    ...(context.invocation?.presentUserConfirmation
+                        ? { presentUserConfirmation: context.invocation.presentUserConfirmation } : {}),
+                });
+                nativeExecutions.push(execution);
+                return execution.ok ? execution.result : execution;
+            },
+        })),
+    ) : [];
     let machineCensus = {
         ...createPlainMachineRowFixture({ id: 'controller-1', accountId: 'account-owner' }),
-        installationId: 'installation-1', runnerContentKeyBinding: null,
+        ...nativeInstallBoundaries[0]?.machine,
+        installationId: 'installation-1', runnerContentKeyBinding: null, presenceProtocolVersion: 1 as const,
+    };
+    const secondMachineCensus = {
+        ...machineCensus, ...nativeInstallBoundaries[1]?.machine,
+        id: 'controller-2', installationId: 'installation-2',
     };
     boundary.rpc.mockImplementation(async request => {
-        if (request.method === RPC_METHODS.CAPABILITIES_DETECT) return {
-            protocolVersion: 1, results: { 'tool.plugins': { ok: true, checkedAt: 1, data: { installedPlugins: [{
+        if (request.method === RPC_METHODS.CAPABILITIES_DETECT) {
+            const installedPlugins = options.catalog
+                ? catalogInstalled ? [{ ...installed, version: '1.2.3' }] : [] : [{
                 ...installed, enabled: requests.length + actionRequests.length > 0 ? options.readbackEnabled ?? installed.enabled : installed.enabled,
-            }], ...(options.development ? { developmentActions: { create: true }, developmentStatus } : {}) } } },
-        };
+            }];
+            censusReads.push({ machineId: request.machineId, installed: installedPlugins });
+            return { protocolVersion: 1, results: { 'tool.plugins': { ok: true, checkedAt: 1, data: {
+                installedPlugins, ...(options.development ? { developmentActions: { create: true }, developmentStatus } : {}),
+            } } } };
+        }
         if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return {
             protocolVersion: 1,
-            projection: { v: 2, generation: 1, installedPackagesById: {}, agentsById: {}, actionsById: {}, toolsById: {},
-                commandsById: {}, resourcesById: {}, settingsById: {}, familiesById: {}, diagnostics: [] },
+            projection: { v: 2, generation: 1, installedPackagesById: {}, agentsById: {}, actionsById: {}, 
+                resourcesById: {}, settingsById: {}, familiesById: {}, diagnostics: [] },
         };
         if (request.method === RPC_METHODS.CAPABILITIES_INVOKE) {
             const payload = request.payload as CapabilitiesInvokeRequest;
@@ -113,10 +312,12 @@ async function renderRemovalOwner(
     });
     connection = await restoreServerAccountForTest({
         serverUrl: `https://plugin-removal-${scenario}.test`, serverIdentityId, accountId: 'account-owner',
+        additionalRequestOrigins: [new URL(DEFAULT_CURATED_MARKETPLACE_SOURCE_URL).origin, 'https://registry.npmjs.org'],
         credentials: { token: createAccountTokenForTests('account-owner', { currentAccount: true }) },
         request: async (rawUrl, init) => {
             const path = new URL(String(rawUrl)).pathname;
             if (path === '/health') return Response.json({});
+            if (path === '/v1/account/profile') return Response.json(AccountProfileSchema.parse({ id: 'account-owner' }));
             if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse({
                 capabilities: { serverIdentity: { serverIdentityId } },
             }));
@@ -131,18 +332,50 @@ async function renderRemovalOwner(
                 }
                 return Response.json({ content: serverContent, version: serverVersion });
             }
+            if (options.deferredInstall) {
+                const artifactResponse = artifacts.handle(`${path}${new URL(String(rawUrl)).search}`, init);
+                if (artifactResponse) return await artifactResponse;
+            }
             if (path === '/v1/artifacts') return Response.json([]);
-            if (path === '/v1/machines') return Response.json([machineCensus]);
+            if (options.catalog && path.startsWith('/v1/account/entity-rows/prompt-library')) return catalogRows.handle(path, init);
+            if (options.catalog && String(rawUrl) === catalog.source.sourceUrl) return Response.json(catalog);
+            if (String(rawUrl) === DEFAULT_CURATED_MARKETPLACE_SOURCE_URL) return Response.json(createRegistryPluginCatalogFixture({
+                sourceUrl: DEFAULT_CURATED_MARKETPLACE_SOURCE_URL, kind: 'curated', entries: [],
+            }));
+            if (String(rawUrl).startsWith('https://registry.npmjs.org/-/v1/search')) return Response.json({ total: 0, objects: [] });
+            if (path === '/v1/machines') return Response.json(twoMachines ? [machineCensus, secondMachineCensus] : [machineCensus]);
             if (path === '/v1/machines/read-batch' && init?.method === 'POST') return createMachineReadBatchResponseFixture(init.body,
-                id => id === machineCensus.id ? machineCensus : null);
+                id => id === machineCensus.id ? machineCensus
+                    : twoMachines && id === 'controller-2' ? secondMachineCensus : null);
+            if (usesNativeInstall) {
+                const raw = init?.body ? JSON.parse(String(init.body)) : undefined;
+                const authorized = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(raw);
+                const envelope = ExternalActionRequestEnvelopeV1Schema.safeParse(authorized.success ? authorized.data.envelope : raw);
+                const target = envelope.success ? envelope.data.target : null;
+                const native = target?.kind === 'machine'
+                    ? nativeInstallBoundaries.find(item => item.machine.id === target.machineId)
+                    : nativeInstallBoundaries.find(item => path === `/v1/machines/${item.machine.id}`);
+                const response = await native?.handle(new URL(String(rawUrl)), init);
+                if (response) return response;
+            }
             if (path.startsWith('/v1/actions/')) {
                 const actionId = path.slice('/v1/actions/'.length);
                 const envelope = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(String(init?.body)));
                 actionRequests.push({ actionId, envelope });
                 await options.beforeActionResponse?.(init?.signal);
+                if (options.deferredInstall && (actionId === 'plugins.install' || actionId === 'approval.request.create')) {
+                    const execution = await nativeExecutor.execute(actionId, envelope.input,
+                    { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                        serverId: serverIdentityId, serverIdentityId, runtimeAccountId: 'account-owner',
+                        actionRequestId: envelope.requestId, externalActionTarget: envelope.target });
+                    nativeExecutions.push(execution);
+                    return Response.json(ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId,
+                        requestId: envelope.requestId, execution }));
+                }
                 const lifecycleChange = actionId === `plugins.${method}` ? changes[actionRequests.filter(request => request.actionId === actionId).length - 1] : undefined;
                 return Response.json(ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId, requestId: envelope.requestId,
-                    execution: options.actionError ? { ok: false, errorCode: options.actionError, error: options.actionError } : { ok: true, result: { ok: options.actionFailure !== true, kind: actionId.replaceAll('.', '_'),
+                    execution: options.actionError ? { ok: false, errorCode: options.actionError, error: options.actionError }
+                    : { ok: true, result: { ok: options.actionFailure !== true, kind: actionId.replaceAll('.', '_'),
                         ...(actionId === `plugins.${method}` ? { action: method, pluginId, change: lifecycleChange ?? committed } : {}),
                         ...(options.actionFailure ? { diagnostics: [{ code: 'plugin_author_test_failed', message: 'Plugin tests failed' }] } : {}),
                         ...(actionId === 'plugins.dev.submit' || actionId === 'plugins.dev.unregister' ? { status: developmentStatus } : {}) } },
@@ -151,34 +384,605 @@ async function renderRemovalOwner(
             return Response.json({ error: 'not_found' }, { status: 404 });
         },
     });
+    // Finish the restored Home's initial settings response before installing
+    // scenario facts, as in the canonical Settings boundary harness.
+    const { sync } = await import('@/sync/sync');
+    const settingsQueue = Reflect.get(sync, 'settingsSync') as import('@/utils/sessions/sync').InvalidateSync;
+    await settingsQueue.awaitQueue();
     const { storage } = await import('@/sync/domains/state/storage');
-    const scope = { serverId: connection.home.id, accountId: 'account-owner' };
+    // Content and credential bindings share the portable Home identity. home.id is
+    // only this device's profile lookup alias and would retire scoped registry reads.
+    const scope = { serverId: connection.home.serverIdentityId!, accountId: 'account-owner' };
     storage.getState().activateProfileScope(scope);
     await storage.getState().activateSettingsScope(scope);
     storage.getState().applySettings({ ...storage.getState().settings,
-        machineAdministrationTargetsLocalV1: { 'plugins.home': selectedTarget },
+        machineAdministrationTargetsLocalV1: options.noTarget ? {} : { 'plugins.home': selectedTarget },
         actionsSettingsV1: developmentActionsSettings,
     }, serverVersion);
-    const machine = createMachineFixture({ id: 'controller-1', installationId: 'installation-1', activeAt: Date.now() });
-    storage.getState().applyMachines([machine], true, { sourceServerId: scope.serverId });
+    const machine = createMachineFixture({ id: 'controller-1', installationId: 'installation-1', activeAt: Date.now(),
+        presenceProtocolVersion: 1 });
+    storage.getState().applyMachines(twoMachines ? [machine, { ...machine, id: 'controller-2', installationId: 'installation-2' }] : [machine], true, { sourceServerId: scope.serverId });
     storage.setState({ isDataReady: true,
-        machineListStatusByServerId: { [connection.home.id]: 'idle' },
+        machineListStatusByServerId: { [scope.serverId]: 'idle' },
     });
+    let availabilityCursor = 1;
+    const publishAccountEnabled = (enabled: boolean) => {
+        replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor: ++availabilityCursor,
+            materializations: [], snapshots: [], intentReads: [{ pluginId,
+                response: PluginAccountAvailabilityIntentReadResponseV1Schema.parse({ availabilityCursor,
+                    hostingCapability: { enabled: false }, release: null, uiArtifacts: [], packageAssets: [],
+                    intent: { pluginId, enabled, desiredVersion: null, offlineUiHosting: 'disabled',
+                        writableCollections: [], revision: String(availabilityCursor) } }),
+            }] } });
+    };
+    if (options.bundled) publishAccountEnabled(options.bundledAccountEnabled ?? false);
     const { clearDaemonMergedProjectionCacheForTests } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
     clearDaemonMergedProjectionCacheForTests();
     const { usePluginSettingsScreenState } = await import('./usePluginSettingsScreenState');
-    const hook = await renderHook(() => usePluginSettingsScreenState());
-    await vi.waitFor(() => expect(hook.getCurrent().daemonOperationsAvailable).toBe(true));
+    const hook = await renderHook(({ focused }: { focused: boolean }) => usePluginSettingsScreenState({ focused,
+        ...(options.browse ? { initialView: 'discover', management: options.management ?? true } : {}) }),
+        { initialProps: { focused: options.focused ?? true } });
+    if (options.focused !== false && !options.noTarget && options.management !== false) await vi.waitFor(() => expect(hook.getCurrent().daemonOperationsAvailable).toBe(true));
     if (options.development) await vi.waitFor(() => expect(hook.getCurrent().developmentPlugins.map(plugin => plugin.sourceRootPath)).toEqual([sourceRootPath]));
     const publishMachine = (changes: Partial<typeof machine>) => {
         const next = { ...machine, seq: machine.seq + 1, updatedAt: Date.now(), ...changes };
-        machineCensus = { ...machineCensus, seq: next.seq, updatedAt: next.updatedAt,
+        machineCensus = { ...machineCensus, seq: next.seq, updatedAt: next.updatedAt, active: next.active, activeAt: next.activeAt,
             installationId: next.installationId ?? machineCensus.installationId,
             daemonStateVersion: next.daemonStateVersion,
         };
         storage.getState().applyMachines([next], true, { sourceServerId: scope.serverId });
+        if (changes.active !== undefined) storage.getState().applyMachineActivityUpdates(
+            [{ id: next.id, active: next.active, activeAt: next.updatedAt }], { sourceServerId: scope.serverId },
+        );
     };
-    return { hook, requests, actionRequests, storage, scope, machine, publishMachine };
+    const decideInstall = async (artifactId: string, decision: 'approve' | 'reject' | 'cancel',
+        authority: 'present_user' | 'account_automation' = 'present_user') => {
+        const result = await nativeExecutor.execute('approval.request.decide', { artifactId, decision }, {
+            surface: authority === 'present_user' ? 'ui' : 'agent', authority,
+            actionCaller: authority === 'present_user' ? { kind: 'host' } : { kind: 'session', sessionId: 'requesting-agent', starterDepth: 0, turnDepth: 0 },
+            serverId: scope.serverId, serverIdentityId, runtimeAccountId: 'account-owner',
+        });
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        publishHomeAccountChange(scope.serverId, [artifactId], { changeKinds: ['artifact'] });
+        return result;
+    };
+    return { hook, requests, actionRequests, storage, scope, machine, publishMachine, publishAccountEnabled, catalog, censusReads, artifacts, decideInstall, nativeExecutions, nativeInvocations,
+        nativeApprovalProofs, nativeInstallCommitCount: () => nativeInstallCommits };
+}
+
+async function renderMountedPluginListing(sourceId: string) {
+    const { ModalProvider } = await import('@/modal');
+    const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+    const { PluginSettingsHomeScreen } = await import('../PluginSettingsHomeScreen');
+    return renderSettingsView(React.createElement(DestinationInstanceHost, {
+        tabId: 'store', ref: { kind: 'plugins', params: { view: 'browse', source: sourceId,
+            plugin: 'example.compute', itemId: 'example.compute', version: '1.2.3' } },
+        pathname: '/plugins', focused: true, visible: true,
+        navigation: { push: boundary.push, pushRetainingCurrent: boundary.push, replace: boundary.push,
+            back: () => {}, setParams: () => {} },
+        children: React.createElement(ModalProvider, null,
+            React.createElement(AppPaneProvider, null, React.createElement(PluginSettingsHomeScreen))),
+    }), { wrapper: CatalogPresentation });
+}
+
+describe('Plugin install/update originating approval state', () => {
+    it.each(['update', 'uninstall'] as const)('returns the typed %s settlement after the existing controller finishes', async method => {
+        const { hook, actionRequests } = await renderRemovalOwner('uninstall', [], { actionError: 'machine_unavailable' });
+        let result: unknown;
+        await act(async () => { result = await hook.getCurrent().runInstalledPluginAction(method, 'example.compute'); });
+        await vi.waitFor(() => expect(actionRequests).toHaveLength(1));
+        expect(result).toMatchObject({ scope: 'installed', pluginId: 'example.compute', outcome: 'failed', errorCode: 'machine_unavailable' });
+        expect(hook.getCurrent().isPluginActionInFlight('example.compute')).toBe(false);
+    });
+
+    it('keeps Browse search editable alongside catalog installs without a contribution projection', async () => {
+        const { censusReads } = await renderRemovalOwner('disable', [], {
+            catalog: true, browse: true, management: false,
+        });
+        const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+        const { PluginSettingsHomeScreen } = await import('../PluginSettingsHomeScreen');
+        const screen = await renderSettingsView(React.createElement(DestinationInstanceHost, {
+            tabId: 'store', ref: { kind: 'plugins', params: { view: 'browse' } }, pathname: '/plugins', focused: true, visible: true,
+            navigation: { push: boundary.push, pushRetainingCurrent: boundary.push, replace: boundary.push,
+                back: () => {}, setParams: () => {} },
+            children: React.createElement(AppPaneProvider, null, React.createElement(PluginSettingsHomeScreen)),
+        }));
+        await vi.waitFor(() => expect(screen.findByTestId('settings.plugins.marketplace.search')).not.toBeNull());
+        await vi.waitFor(() => expect(screen.findByTestId('settings.plugins.marketplace.search')?.props.editable).toBe(true));
+        await act(async () => {
+            screen.findByTestId('settings.plugins.marketplace.search')?.props.onChangeText('Example compute');
+        });
+        expect(screen.findByTestId('settings.plugins.marketplace.search')?.props.value).toBe('Example compute');
+        expect(censusReads).toHaveLength(0);
+    });
+
+    it('admits an exact listing opened from passive Browse without demanding installed contribution details', async () => {
+        const { hook, catalog, actionRequests, censusReads } = await renderRemovalOwner('disable', [], {
+            catalog: true, browse: true, management: false,
+        });
+        await act(async () => hook.getCurrent().openDiscoverListing({
+            sourceId: catalog.source.id, pluginId: 'example.compute', itemId: 'example.compute', version: '1.2.3',
+        }));
+        await vi.waitFor(() => expect(hook.getCurrent().discoverEntries.some(entry => entry.sourceId === catalog.source.id)).toBe(true));
+        expect(hook.getCurrent().canRunDiscoverActions).toBe(true);
+        expect(censusReads).toHaveLength(0);
+        await act(async () => hook.getCurrent().runCatalogAction({ method: 'install', pluginId: 'example.compute', sourceId: catalog.source.id }));
+        await vi.waitFor(() => expect(actionRequests).toHaveLength(1));
+        expect(actionRequests[0]).toMatchObject({ actionId: 'plugins.install', envelope: {
+            target: { kind: 'machine', machineId: 'controller-1' },
+            input: { source: { kind: 'marketplace', sourceId: catalog.source.id, pluginId: 'example.compute', version: '1.2.3' } },
+        } });
+        await vi.waitFor(() => expect(hook.getCurrent().installedPluginById.get('example.compute')?.version).toBe('1.2.3'));
+        expect(censusReads).toHaveLength(1);
+        expect(boundary.rpc.mock.calls.some(([request]) =>
+            request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE)).toBe(false);
+    });
+
+    it('installs the pinned Browse release once and settles the same mounted row from Machine inventory', async () => {
+        const { storage, catalog, actionRequests, censusReads } = await renderRemovalOwner('disable', [], {
+            catalog: true, browse: true, management: false,
+        });
+        storage.setState({ localSettings: { ...storage.getState().localSettings,
+            pluginsCollectionViewV1: { installed: 'list', discover: 'list' } } });
+        const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+        const { PluginSettingsHomeScreen } = await import('../PluginSettingsHomeScreen');
+        const screen = await renderSettingsView(React.createElement(DestinationInstanceHost, {
+            tabId: 'store', ref: { kind: 'plugins', params: { view: 'browse', source: catalog.source.id } },
+            pathname: '/plugins', focused: true, visible: true,
+            navigation: { push: boundary.push, pushRetainingCurrent: boundary.push, replace: boundary.push,
+                back: () => {}, setParams: () => {} },
+            children: React.createElement(AppPaneProvider, null, React.createElement(PluginSettingsHomeScreen)),
+        }));
+        const plus = `settings.plugins.marketplace.action.install.${catalog.source.id}.example.compute`;
+        await waitForControl(screen, plus);
+        await vi.waitFor(() => expect(screen.findByTestId(plus)?.props.disabled).toBe(false));
+        expect(censusReads).toHaveLength(0);
+        await screen.pressByTestIdAsync(plus);
+        await vi.waitFor(() => expect(actionRequests).toHaveLength(1));
+        expect(screen.findByTestId(`${plus}.confirm`)).toBeNull();
+        expect(actionRequests[0]).toMatchObject({ actionId: 'plugins.install', envelope: {
+            target: { kind: 'machine', machineId: 'controller-1' },
+            input: { source: { kind: 'marketplace', sourceId: catalog.source.id, pluginId: 'example.compute', version: '1.2.3' } },
+        } });
+        await waitForControl(screen, `settings.plugins.marketplace.installedStatus.${catalog.source.id}.example.compute`);
+        expect(screen.findByTestId(plus)).toBeNull();
+        expect(censusReads).toEqual([{ machineId: 'controller-1', installed: [expect.objectContaining({
+            pluginId: 'example.compute', version: '1.2.3',
+        })] }]);
+    });
+
+    it('projects Browse install progress only for the selected source while retaining the plugin guard', async () => {
+        let releaseResponse!: () => void;
+        const response = new Promise<void>(resolve => { releaseResponse = resolve; });
+        const { hook, catalog, actionRequests } = await renderRemovalOwner('disable', [], {
+            catalog: true, browse: true, beforeActionResponse: async () => { await response; },
+        });
+        const pluginId = 'example.compute';
+        const sourceId = catalog.source.id;
+        await act(async () => { hook.getCurrent().openDiscoverListing({ sourceId, pluginId, itemId: pluginId, version: '1.2.3' }); });
+        await vi.waitFor(() => expect(hook.getCurrent().discoverEntries.some(entry => entry.sourceId === sourceId)).toBe(true));
+        try {
+            await act(async () => { hook.getCurrent().installFromBrowse({ pluginId, sourceId }); });
+            await vi.waitFor(() => expect(actionRequests).toHaveLength(1));
+            const isPending: (pluginId: string, sourceId?: string) => boolean = hook.getCurrent().isPluginActionInFlight;
+            expect(isPending(pluginId)).toBe(true);
+            expect(isPending(pluginId, sourceId)).toBe(true);
+            expect(isPending(pluginId, 'alternate-source')).toBe(false);
+        } finally {
+            await act(async () => { releaseResponse(); });
+            await vi.waitFor(() => expect(hook.getCurrent().isPluginActionInFlight(pluginId)).toBe(false));
+        }
+    });
+
+    it('opens registry selection when the receiving daemon requires a profile before catalog install', async () => {
+        const requirement = { registryOrigin: 'https://nldw4-5-40-40.tailfce179.ts.net:39178',
+            packageName: '@qa-l12/dash104-provider', registryProfileId: null };
+        const { hook, catalog, actionRequests, nativeInstallCommitCount } = await renderRemovalOwner('disable', [], {
+            catalog: true, browse: true, installRegistryRequirement: requirement,
+        });
+        const { ModalProvider } = await import('@/modal');
+        const screen = await renderSettingsView(React.createElement(ModalProvider));
+        await act(async () => hook.getCurrent().openDiscoverListing({
+            sourceId: catalog.source.id, pluginId: 'example.compute', itemId: 'example.compute', version: '1.2.3',
+        }));
+        await vi.waitFor(() => expect(hook.getCurrent().discoverEntries.some(entry => entry.sourceId === catalog.source.id)).toBe(true));
+        await act(async () => {
+            hook.getCurrent().runCatalogAction({ method: 'install', pluginId: 'example.compute', sourceId: catalog.source.id });
+        });
+        await vi.waitFor(() => expect(actionRequests).toHaveLength(1));
+        await vi.waitFor(() => expect(screen.findByTestId('settings.plugins.registrySelection.body')).not.toBeNull());
+        expect(boundary.alert).not.toHaveBeenCalled();
+        expect(nativeInstallCommitCount()).toBe(0);
+        await act(async () => { screen.pressByTestId('settings.plugins.registrySelection.cancel'); });
+        await vi.waitFor(() => expect(hook.getCurrent().isPluginActionInFlight('example.compute')).toBe(false));
+        expect(actionRequests).toHaveLength(1);
+        expect(nativeInstallCommitCount()).toBe(0);
+    });
+
+    it('binds a bulk Install press to the original Machines after the selection changes', async () => {
+        const { hook, catalog, artifacts, nativeInstallCommitCount, actionRequests, scope, nativeInvocations } =
+            await renderRemovalOwner('disable', [], { catalog: true, browse: true, noTarget: true, deferredInstall: true });
+        await act(async () => hook.getCurrent().openDiscoverListing({ sourceId: catalog.source.id, pluginId: 'example.compute',
+            itemId: 'example.compute', version: '1.2.3' }));
+        await vi.waitFor(() => expect(hook.getCurrent().discoverEntries.some(entry => entry.id === 'example.compute')).toBe(true));
+        const expectedTargets = ['controller-1', 'controller-2'].map(machineId => ({ serverIdentityId: scope.serverId, machineId }));
+        const targets = expectedTargets.map(target => ({ ...target }));
+        await act(async () => {
+            const pending = hook.getCurrent().runCatalogInstallOnMachines({ pluginId: 'example.compute', sourceId: catalog.source.id }, targets);
+            targets[0]!.machineId = 'different-machine';
+            await pending;
+        });
+        expect(hook.getCurrent().pluginInstallReview).toMatchObject({ pluginId: 'example.compute', rows: expectedTargets.map(target =>
+            ({ kind: 'settled', target, result: { ok: true } })) });
+        const expectedMachineTargets = expectedTargets.map(target => ({ kind: 'machine', machineId: target.machineId }));
+        expect(nativeInvocations.map(invocation => invocation?.presentUserConfirmation?.target))
+            .toEqual(expect.arrayContaining(expectedMachineTargets));
+        expect(actionRequests.map(request => request.envelope.target)).toEqual(expect.arrayContaining(expectedMachineTargets));
+        expect(actionRequests).toHaveLength(2);
+        expect(nativeInstallCommitCount()).toBe(2);
+        expect(artifacts.list()).toHaveLength(0);
+    });
+
+    it('does not dispatch a retained batch install callback after its catalog Account retires', async () => {
+        const { hook, catalog, storage, actionRequests, scope } =
+            await renderRemovalOwner('disable', [], { catalog: true, browse: true, noTarget: true, deferredInstall: true });
+        await act(async () => hook.getCurrent().openDiscoverListing({ sourceId: catalog.source.id, pluginId: 'example.compute',
+            itemId: 'example.compute', version: '1.2.3' }));
+        await vi.waitFor(() => expect(hook.getCurrent().discoverEntries.some(entry => entry.id === 'example.compute')).toBe(true));
+        const retainedRun = hook.getCurrent().runCatalogInstallOnMachines;
+        await act(async () => storage.getState().activateProfileScope({ ...scope, accountId: 'another-account' }));
+        await act(async () => retainedRun({ pluginId: 'example.compute', sourceId: catalog.source.id },
+            [{ serverIdentityId: scope.serverId, machineId: 'controller-1' }]));
+        expect(actionRequests.filter(request => request.actionId === 'plugins.install')).toHaveLength(0);
+        expect(hook.getCurrent().pluginInstallReview).toBeNull();
+    });
+
+    it.each(['approve', 'reject', 'cancel'] as const)('holds a scope-widening update until the $decision decision', async decision => {
+        const { hook, artifacts, nativeInstallCommitCount, actionRequests, nativeExecutions, nativeInvocations } =
+            await renderRemovalOwner('disable', [], { deferredInstall: true });
+        const { Modal } = await import('@/modal');
+        // Dispatch now returns settlement; the approval must be decided before awaiting completion.
+        await act(async () => { void hook.getCurrent().runInstalledPluginAction('update', 'example.compute'); });
+        await vi.waitFor(() => expect(vi.mocked(Modal.show).mock.calls.filter(([config]) =>
+            config.chrome?.testID === 'actions.confirmation-review.modal')).toHaveLength(1));
+        const review = vi.mocked(Modal.show).mock.calls.find(([config]) =>
+            config.chrome?.testID === 'actions.confirmation-review.modal')![0];
+        const props = review.props;
+        if (typeof props?.onAnswer !== 'function') throw new Error('Expected the carried review decision');
+        const answer = props.onAnswer;
+        expect(nativeExecutions[0]).toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
+        expect(props.actionArgs).toEqual(actionRequests[0]!.envelope.input);
+        expect(props.preview).toMatchObject({ pluginInstall: { pendingReview: {
+            reason: 'authorityExpansion',
+            authorityExpansion: ['requiredHostAccess'],
+            review: { requiredHostAccess: [{ capability: 'storage.account', normalizedScope: { enabled: true } }] },
+        } } });
+        expect(artifacts.list()).toHaveLength(0);
+        expect(actionRequests.some(request => request.actionId === 'approval.request.create')).toBe(false);
+        expect(nativeInvocations[0]?.presentUserConfirmation).toBeUndefined();
+        expect(hook.getCurrent().isPluginActionInFlight('example.compute')).toBe(true);
+        expect(nativeInstallCommitCount()).toBe(0);
+        await act(async () => {
+            if (decision === 'cancel') review.onRequestClose?.();
+            else answer(decision === 'approve');
+        });
+        await vi.waitFor(() => expect(hook.getCurrent().isPluginActionInFlight('example.compute')).toBe(false));
+        expect(hook.getCurrent().pluginActionApproval.approvalId).toBeNull();
+        expect(hook.getCurrent().routineOperationSettlement).toMatchObject({ scope: 'installed',
+            message: decision === 'approve' ? 'common.done' : 'settingsPlugins.updateCanceled' });
+        expect(nativeInstallCommitCount()).toBe(decision === 'approve' ? 1 : 0);
+        expect(artifacts.list()).toHaveLength(0);
+        expect(actionRequests.filter(request => request.actionId === 'plugins.install')).toHaveLength(decision === 'approve' ? 2 : 1);
+        if (decision === 'approve') {
+            const refusal = ActionExecuteFailureSchema.parse(nativeExecutions[0]);
+            if (!refusal.details || typeof refusal.details !== 'object' || !('reviewDigest' in refusal.details)) {
+                throw new Error('Expected the receiving Machine review digest');
+            }
+            expect(nativeInvocations[1]?.presentUserConfirmation).toMatchObject({ actionId: 'plugins.install',
+                reviewDigest: refusal.details.reviewDigest, target: { kind: 'machine', machineId: 'controller-1' } });
+        }
+    });
+
+    it('installs directly from the listing and carries consent for that exact Machine and release', async () => {
+        const { catalog, artifacts, actionRequests, nativeInstallCommitCount, nativeInvocations, nativeApprovalProofs } =
+            await renderRemovalOwner('disable', [], { catalog: true, deferredInstall: true });
+        const { Modal } = await import('@/modal');
+        const screen = await renderMountedPluginListing(catalog.source.id);
+        await vi.waitFor(() => expect(screen.findByTestId('settings.plugins.listing.install')?.props.disabled).toBe(false));
+        await act(async () => { screen.pressByTestId('settings.plugins.listing.install'); });
+        await vi.waitFor(() => {
+            expect(vi.mocked(Modal.show).mock.calls.filter(([config]) =>
+                config.chrome?.testID === 'actions.confirmation-review.modal')).toHaveLength(0);
+            expect(nativeInstallCommitCount()).toBe(1);
+        });
+        expect(actionRequests[0]?.envelope.input).toMatchObject({ machineId: 'controller-1', source: {
+            kind: 'marketplace', sourceId: catalog.source.id, pluginId: 'example.compute',
+            packageName: 'example-compute', version: '1.2.3',
+        } });
+        await waitForControl(screen, 'settings.plugins.listing.manage');
+        expect(nativeInvocations[0]?.presentUserConfirmation).toMatchObject({
+            actionId: 'plugins.install', target: { kind: 'machine', machineId: 'controller-1' },
+        });
+        expect(nativeApprovalProofs).toEqual([expect.objectContaining({
+            actionId: 'plugins.install', decidingAccountId: 'account-owner',
+            inputDigest: nativeInvocations[0]?.presentUserConfirmation?.inputDigest,
+        })]);
+        expect(actionRequests.filter(request => request.actionId === 'plugins.install')).toHaveLength(1);
+        expect(artifacts.list()).toHaveLength(0);
+        expect(boundary.push).not.toHaveBeenCalled();
+    });
+
+    it('uses the chooser’s Install press and shows a Machine refusal beside the successful install', async () => {
+        const owner = await renderRemovalOwner('disable', [], { catalog: true, deferredInstall: true, secondMachine: true,
+            installErrorsByMachine: { 'controller-2': 'plugin_change_daemon_unavailable' } });
+        const { Modal } = await import('@/modal');
+        const screen = await renderMountedPluginListing(owner.catalog.source.id);
+        await vi.waitFor(() => {
+            const install = screen.findByTestId('settings.plugins.listing.installOnMachines');
+            expect(install).not.toBeNull();
+            expect(install?.props.disabled).not.toBe(true);
+        });
+        await act(async () => { screen.pressByTestId('settings.plugins.listing.installOnMachines'); });
+        await waitForControl(screen, 'settings.plugins.installOnMachines.target.controller-2');
+        await act(async () => { screen.findByTestId('settings.plugins.installOnMachines.target.controller-2.switch')!
+            .props.onValueChange(true); });
+        expect(owner.nativeInstallCommitCount()).toBe(0);
+        await act(async () => { screen.pressByTestId('settings.plugins.installOnMachines.submit'); });
+        await waitForControl(screen, 'settings.plugins.installOnMachines.outcome.controller-1');
+        await waitForControl(screen, 'settings.plugins.installOnMachines.outcome.controller-2');
+        await waitForControl(screen, 'settings.plugins.installOnMachines.close');
+        expect(screen.findByTestId('settings.plugins.installOnMachines.install')).toBeNull();
+        expect(vi.mocked(Modal.show).mock.calls.filter(([config]) =>
+            config.chrome?.testID === 'actions.confirmation-review.modal')).toHaveLength(0);
+        expect(owner.artifacts.list()).toHaveLength(0);
+        expect(owner.nativeInstallCommitCount()).toBe(1);
+        expect(owner.actionRequests.filter(request => request.actionId === 'plugins.install')).toHaveLength(2);
+    });
+
+    it('reads a row whose Home this device cannot name to one sign-in as unavailable, with nothing to confirm', async () => {
+        // The review set keeps the portable identity when no single profile here names that Home (missing, or
+        // several sign-ins on it); the row's review must then read as unavailable and never count toward the press.
+        await renderRemovalOwner('disable', [], { catalog: true });
+        const { ModalProvider } = await import('@/modal');
+        const { PluginInstallOnMachinesSheet } = await import('../listing/PluginInstallOnMachines');
+        const target = { serverIdentityId: 'srv_not_on_this_device', machineId: 'studio-mac' };
+        const label = { machine: 'Studio Mac', server: 'Other Home' };
+        function Host() {
+            const [review, setReview] = React.useState<import('./usePluginInstallReviewSet').PluginInstallReviewSet | null>(null);
+            return React.createElement(PluginInstallOnMachinesSheet, { name: 'Example compute', initialTarget: target,
+                candidates: [{ target, displayName: label.machine, serverLabel: label.server, availability: 'online', observation: 'live', observedAt: 1 }],
+                review, onClosed: () => {}, onClose: () => {},
+                run: async () => { setReview({ pluginId: 'example.compute', rows: [{ kind: 'approval', target, targetLabel: label,
+                    artifactId: 'approval-other-home', serverId: target.serverIdentityId }] }); } });
+        }
+        const screen = await renderSettingsView(React.createElement(ModalProvider, null, React.createElement(Host)));
+        await waitForControl(screen, 'settings.plugins.installOnMachines.submit');
+        await act(async () => { screen.pressByTestId('settings.plugins.installOnMachines.submit'); });
+        await waitForControl(screen, 'settings.plugins.installOnMachines.machine.studio-mac');
+        await vi.waitFor(() => expect(textWithin(screen.findByTestId('settings.plugins.installOnMachines.machine.studio-mac')))
+            .toContain('actionConfirmations.homeUnavailable'));
+        // Nothing here waits on this person: no Install control is offered, only Close.
+        expect(screen.findByTestId('settings.plugins.installOnMachines.install')).toBeNull();
+        await waitForControl(screen, 'settings.plugins.installOnMachines.close');
+        expect(boundary.rpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED
+            || request.method === RPC_METHODS.APPROVAL_REQUEST_DECIDE)).toEqual([]);
+    });
+
+});
+
+function textWithin(node: import('react-test-renderer').ReactTestInstance | null | undefined): string {
+    if (!node) return '';
+    return node.children.map(child => typeof child === 'string' ? child : textWithin(child)).join(' ');
+}
+
+describe('My plugins presented demand and shared Add continuation', () => {
+    it('loads the Installed inventory without downloading contribution bodies', async () => {
+        await renderRemovalOwner('disable', [], { focused: false });
+        const pluginId = 'example.compute';
+        const projection = buildDeferredDaemonProjectionSections({
+            protocolVersion: 1, projectionDigest: 'a'.repeat(64),
+            projection: PluginProjectionV2Schema.parse({ v: 2, generation: 1,
+                installedPackagesById: { [pluginId]: {
+                    id: pluginId, displayName: 'Example compute', enabled: true,
+                    source: { kind: 'local', locator: '/plugins/example.compute' },
+                } },
+                actionsById: { [pluginId + '/run']: {
+                    id: 'run', pluginId, occurrenceId: 'ex:1', title: 'Run example',
+                    scopes: ['global'], surfaces: ['ui'], execution: { target: 'daemon' },
+                    dangerLevel: 'safe', available: true,
+                } },
+            }),
+        });
+        const rpc = boundary.rpc.getMockImplementation()!;
+        const bodies = new Set<string>();
+        boundary.rpc.mockImplementation(async request => {
+            if (request.method !== RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return rpc(request);
+            const { sectionRead } = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(request.payload);
+            if (!sectionRead) return projection.manifest;
+            bodies.add(sectionRead.digest);
+            for (const digest of sectionRead.includeDigests ?? []) bodies.add(digest);
+            return projection.read(sectionRead.digest, sectionRead.offset, sectionRead.includeDigests);
+        });
+        const { PluginSettingsHomeScreen } = await import('../PluginSettingsHomeScreen');
+        const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+        const renderPlugins = (selected?: string) => React.createElement(DestinationInstanceHost, {
+            tabId: 'store', ref: { kind: 'plugins', params: selected ? { plugin: selected } : {} },
+            pathname: '/plugins', focused: true, visible: true,
+            navigation: { push: boundary.push, pushRetainingCurrent: boundary.push, replace: boundary.push,
+                back: () => {}, setParams: () => {} },
+            children: React.createElement(AppPaneProvider, null, React.createElement(PluginSettingsHomeScreen)),
+        });
+        const screen = await renderSettingsView(renderPlugins(), { wrapper: CatalogPresentation });
+        await waitForControl(screen, 'settings.plugins.page');
+        await vi.waitFor(() => expect(bodies.has(projection.manifest.sections.installedPackagesById!)).toBe(true));
+        await act(async () => {});
+        const actionDigests = Object.entries(projection.manifest.sections)
+            .filter(([section]) => section.startsWith('actionsById'))
+            .map(([, digest]) => digest);
+        expect(actionDigests.length).toBeGreaterThan(0);
+        expect(actionDigests.filter(digest => bodies.has(digest))).toHaveLength(0);
+
+        await screen.update(renderPlugins(pluginId));
+        await vi.waitFor(() => expect(actionDigests.every(digest => bodies.has(digest))).toBe(true));
+    });
+
+    it('keeps no selected Machine distinct from disconnected through the real settings hook', async () => {
+        const { hook, storage, scope } = await renderRemovalOwner('disable', [], { noTarget: true });
+        await vi.waitFor(() => expect(hook.getCurrent().administrationTargetSelection.state.kind).toBe('unselected'));
+        expect(hook.getCurrent().readOnlySnapshotNotice).toEqual({ reason: 'noTarget' });
+        expect(boundary.rpc.mock.calls).toHaveLength(0);
+        await act(async () => { storage.getState().applySettings({ ...storage.getState().settings,
+            machineAdministrationTargetsLocalV1: { 'plugins.home': { serverIdentityId: scope.serverId, machineId: 'controller-1' } },
+        }, 2); });
+        await vi.waitFor(() => expect(hook.getCurrent().daemonOperationsAvailable).toBe(true));
+        expect(hook.getCurrent().readOnlySnapshotNotice).toBeNull();
+    });
+
+    it('renders the Store column without native management acquisition for its badge', async () => {
+        const { requests } = await renderRemovalOwner('disable', [], { focused: false });
+        const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+        const { PluginsNavigationColumn } = await import('../PluginsNavigationColumn');
+        const screen = await renderSettingsView(React.createElement(DestinationInstanceHost, {
+            tabId: 'store', ref: { kind: 'plugins', params: {} }, pathname: '/plugins', focused: true, visible: true,
+            navigation: { push: boundary.push, pushRetainingCurrent: boundary.push, replace: boundary.push,
+                back: () => {}, setParams: () => {} },
+            children: React.createElement(PluginsNavigationColumn),
+        }));
+        expect(screen.findByTestId('plugins-column')).not.toBeNull();
+        await act(async () => { await Promise.resolve(); });
+        expect(requests).toEqual([]);
+        expect(boundary.rpc.mock.calls).toEqual([]);
+    });
+    it('keeps an admitted mutation alive on blur and reports an honest unknown without replay', async () => {
+        let release!: () => void;
+        const pending = new Promise<void>(resolve => { release = resolve; });
+        let issuedSignal: AbortSignal | null | undefined;
+        const { hook, actionRequests } = await renderRemovalOwner('disable', [{ kind: 'outcomeUnknown', pluginId: 'example.compute' }], {
+            readbackEnabled: false, beforeActionResponse: async signal => { issuedSignal = signal; await pending; },
+        });
+        try {
+            await act(async () => { hook.getCurrent().runInstalledPluginAction('disable', 'example.compute'); });
+            await vi.waitFor(() => expect(actionRequests).toHaveLength(1));
+            await hook.rerender({ focused: false });
+            expect(issuedSignal?.aborted).toBe(false);
+        } finally { release(); }
+        await vi.waitFor(() => expect(hook.getCurrent().isPluginActionInFlight('example.compute')).toBe(false));
+        expect(hook.getCurrent().routineOperationSettlement).toMatchObject({ outcome: 'unknown', errorCode: 'outcomeUnknown' });
+        expect(boundary.alert).toHaveBeenCalledWith('settingsPlugins.pluginChangeOutcomeUnknownTitle',
+            expect.stringContaining('settingsPlugins.pluginChangeOutcomeUnknownBody'));
+        await hook.rerender({ focused: true });
+        await vi.waitFor(() => expect(hook.getCurrent().installedPlugins[0]?.enabled).toBe(false));
+        expect(actionRequests).toHaveLength(1);
+    });
+
+    it('hands an Agent plugin payload to the same exact listing continuation without installing from the Agent picker', async () => {
+        const { actionRequests, catalog } = await renderRemovalOwner('disable', [], { catalog: true });
+        const { AgentAddModal } = await import('../../agents/add/agentAddModalConfig');
+        const screen = await renderSettingsView(React.createElement(AgentAddModal, { onClose: () => {}, onAddedStay: () => {},
+            params: { sourceId: catalog.source.id, onOpenDefinition: () => {}, onOpenAgent: () => {} } }),
+        { wrapper: CatalogPresentation });
+        await measureAddCollection(screen, 'agents.add');
+        await waitForControl(screen, 'agents.add.row.example.compute');
+        await act(async () => { screen.pressByTestId('agents.add.row.example.compute'); });
+        await waitForControl(screen, 'agents.add:primary');
+        await vi.waitFor(() => expect(screen.findByTestId('agents.add:primary')?.props.disabled).toBe(false));
+        await act(async () => { screen.pressByTestId('agents.add:primary'); });
+        await vi.waitFor(() => expect(boundary.push).toHaveBeenCalledWith(expect.objectContaining({ params: {
+            sourceId: catalog.source.id, pluginId: 'example.compute', itemId: 'example.compute', version: '1.2.3',
+        } })));
+        expect(actionRequests).toEqual([]);
+    });
+
+    it('withdraws capability, projection and source acquisition while hidden, retaining the exact selection', async () => {
+        const { hook } = await renderRemovalOwner('disable', [], { focused: false });
+        expect(hook.getCurrent().executionMachineId).toBe('controller-1');
+        await act(async () => {});
+        expect(boundary.rpc.mock.calls).toHaveLength(0);
+        await hook.rerender({ focused: true });
+        await vi.waitFor(() => expect(hook.getCurrent().daemonOperationsAvailable).toBe(true));
+        expect(boundary.rpc.mock.calls.every(([request]) => request.machineId === 'controller-1')).toBe(true);
+        const held = hook.getCurrent().installedPlugins;
+        await hook.rerender({ focused: false });
+        boundary.rpc.mockClear();
+        await act(async () => { hook.getCurrent().refreshPluginTruth(); });
+        expect(boundary.rpc.mock.calls).toHaveLength(0);
+        expect(hook.getCurrent().installedPlugins).toBe(held);
+    });
+
+    it.each(['committed', 'unknown', 'declined'] as const)('My plugins Add preserves the selected native pin through daemon consent (%s)', async outcome => {
+        const { actionRequests, catalog, requests, censusReads, nativeInstallCommitCount } = await renderRemovalOwner('disable', [], {
+            catalog: true, installOutcomeUnknown: outcome === 'unknown', declineInstall: outcome === 'declined',
+        });
+        const { ModalProvider } = await import('@/modal');
+        const { PluginSettingsHomeScreen } = await import('../PluginSettingsHomeScreen');
+        const screen = await renderSettingsView(React.createElement(ModalProvider, null,
+            React.createElement(AppPaneProvider, null, React.createElement(PluginSettingsHomeScreen))),
+        { wrapper: CatalogPresentation });
+        await act(async () => { screen.pressByTestId('settings.plugins.add'); });
+        await waitForControl(screen, 'plugins.add:collection');
+        await vi.waitFor(() => {
+            const sourceSelect = screen.findAll(node => node.props.filter?.testID === 'plugins.add.registries.select')[0];
+            const picker = sourceSelect?.props.filter.renderPopoverContent({ close() {}, maxHeight: 400 });
+            expect(picker?.props.rootStep.sections[0].options.map((option: { id: string }) => option.id)).toContain(catalog.source.id);
+        });
+        const sourceSelect = screen.findAll(node => node.props.filter?.testID === 'plugins.add.registries.select')[0]!;
+        await act(async () => sourceSelect.props.filter.renderPopoverContent({ close() {}, maxHeight: 400 }).props.onSelect(catalog.source.id));
+        await measureAddCollection(screen, 'plugins.add');
+        await waitForControl(screen, `plugins.add.row.${catalog.source.id}.example.compute`);
+        await act(async () => { screen.pressByTestId(`plugins.add.row.${catalog.source.id}.example.compute`); });
+        await vi.waitFor(() => expect(screen.findByTestId('plugins.add:primary')).not.toBeNull());
+        await vi.waitFor(() => expect(screen.findByTestId('plugins.add:primary')?.props.disabled).toBe(false));
+        await act(async () => { screen.pressByTestId('plugins.add:primary'); });
+        await vi.waitFor(() => expect(boundary.push).toHaveBeenCalledWith(expect.objectContaining({ params: {
+            sourceId: catalog.source.id, pluginId: 'example.compute', itemId: 'example.compute', version: '1.2.3',
+        } })));
+        const { PluginListingScreen } = await import('../listing/PluginListingScreen');
+        await screen.update(React.createElement(AppPaneProvider, null, React.createElement(PluginListingScreen, {
+            sourceId: catalog.source.id, pluginId: 'example.compute', itemId: 'example.compute', version: '1.2.3',
+        })));
+        await vi.waitFor(() => expect(screen.findByTestId('settings.plugins.listing.install')?.props.disabled).toBe(false));
+        await act(async () => { screen.pressByTestId('settings.plugins.listing.install'); });
+        await vi.waitFor(() => expect(actionRequests).toHaveLength(1));
+        if (outcome === 'declined') {
+            await vi.waitFor(() => expect(screen.findByTestId('settings.plugins.listing.install')?.props.disabled).toBe(false));
+            expect(screen.findByTestId('settings.plugins.listing.manage')).toBeNull();
+            expect(boundary.alert).not.toHaveBeenCalled();
+            expect(boundary.confirm).not.toHaveBeenCalled();
+            expect(requests).toEqual([]);
+            expect(censusReads.every(read => read.installed.length === 0)).toBe(true);
+            expect(nativeInstallCommitCount()).toBe(0);
+            const readsAfterDecline = censusReads.length;
+            await act(async () => {});
+            expect(actionRequests).toHaveLength(1);
+            expect(censusReads).toHaveLength(readsAfterDecline);
+            // Only a new deliberate Install intent may request another change.
+            await act(async () => { screen.pressByTestId('settings.plugins.listing.install'); });
+            await vi.waitFor(() => expect(actionRequests).toHaveLength(2));
+        }
+        expect(actionRequests[0]).toMatchObject({ actionId: 'plugins.install', envelope: {
+            target: { kind: 'machine', machineId: 'controller-1' }, input: { machineId: 'controller-1',
+                source: { kind: 'marketplace', sourceId: catalog.source.id, pluginId: 'example.compute',
+                    packageName: 'example-compute', version: '1.2.3' } },
+        } });
+        await waitForControl(screen, 'settings.plugins.listing.manage');
+        expect(censusReads.every(read => read.machineId === 'controller-1')).toBe(true);
+        expect(censusReads.at(-1)?.installed).toContainEqual(expect.objectContaining({ pluginId: 'example.compute', version: '1.2.3' }));
+        expect(nativeInstallCommitCount()).toBe(1);
+        expect(actionRequests).toHaveLength(outcome === 'declined' ? 2 : 1);
+        if (outcome === 'declined') expect(actionRequests[1]?.envelope.input).toEqual(actionRequests[0]?.envelope.input);
+        expect(requests).toEqual([]);
+    });
+});
+
+async function waitForControl(screen: Awaited<ReturnType<typeof renderSettingsView>>, testID: string) {
+    await vi.waitFor(() => expect(screen.findByTestId(testID), `Missing control: ${testID}`).not.toBeNull());
+}
+
+async function measureAddCollection(screen: Awaited<ReturnType<typeof renderSettingsView>>, testID: string) {
+    const stage = screen.findAll(node => node.props.testID === `${testID}:collection:stage`
+        && typeof node.props.onLayout === 'function')[0];
+    expect(stage, `Missing measured stage: ${testID}`).toBeDefined();
+    await act(async () => stage!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 1080, height: 600 } } }));
 }
 
 describe('development Settings through the real UI Action wiring', () => {
@@ -207,26 +1011,60 @@ describe('development Settings through the real UI Action wiring', () => {
         await vi.waitFor(() => expect(actionRequests).toHaveLength(1));
         await vi.waitFor(() => expect(hook.getCurrent().isPluginActionInFlight('example.compute')).toBe(false));
         expect(boundary.alert).toHaveBeenCalledWith('common.error', 'approval_context_unavailable');
-        expect(hook.getCurrent().routineOperationSettlement).toBeNull();
+        expect(hook.getCurrent().routineOperationSettlement).toMatchObject({ outcome: 'failed', errorCode: 'approval_context_unavailable' });
     });
 
-    it.each(['daemon generation', 'installation', 'unmount'] as const)('retires an issued install on real authority retirement (%s)', async retirement => {
+    it.each(['daemon generation', 'installation', 'reconnect'] as const)('settles an admitted exact install once across %s', async change => {
         let releaseResponse!: () => void;
         const response = new Promise<void>(resolve => { releaseResponse = resolve; });
         let actionSignal: AbortSignal | null | undefined;
-        const { hook, actionRequests, publishMachine } = await renderRemovalOwner('disable', [], {
+        const { hook, actionRequests, publishMachine, catalog, nativeInstallCommitCount } = await renderRemovalOwner('disable', [], {
+            catalog: true, browse: true,
             beforeActionResponse: async signal => { actionSignal = signal; await response; },
+        });
+        await act(async () => hook.getCurrent().openDiscoverListing({
+            sourceId: catalog.source.id, pluginId: 'example.compute', itemId: 'example.compute', version: '1.2.3',
+        }));
+        await vi.waitFor(() => expect(hook.getCurrent().discoverEntries.some(entry => entry.sourceId === catalog.source.id)).toBe(true));
+        try {
+            await act(async () => { hook.getCurrent().runCatalogAction({ method: 'install', pluginId: 'example.compute', sourceId: catalog.source.id }); });
+            await vi.waitFor(() => expect(actionRequests).toHaveLength(1));
+            if (change === 'reconnect') {
+                await act(async () => { publishMachine({ active: false }); });
+                await vi.waitFor(() => expect(hook.getCurrent().daemonOperationsAvailable).toBe(false));
+                expect(hook.getCurrent().isPluginActionInFlight('example.compute')).toBe(true);
+                await act(async () => { publishMachine({ active: true }); });
+            } else await act(async () => { publishMachine(change === 'installation'
+                ? { installationId: 'installation-next' } : { daemonStateVersion: 2 }); });
+            expect(actionSignal?.aborted).toBe(false);
+            expect(hook.getCurrent().isPluginActionInFlight('example.compute')).toBe(true);
+            expect(boundary.alert).not.toHaveBeenCalled();
+            expect(hook.getCurrent().routineOperationSettlement).toBeNull();
+        } finally { releaseResponse(); }
+        await vi.waitFor(() => expect(hook.getCurrent().routineOperationSettlement?.message).toBe('common.done'));
+        expect(hook.getCurrent().isPluginActionInFlight('example.compute')).toBe(false);
+        expect(actionRequests).toHaveLength(1);
+        expect(nativeInstallCommitCount()).toBe(1);
+        await vi.waitFor(() => expect(hook.getCurrent().installedPlugins[0]?.version).toBe('1.2.3'));
+        expect(actionRequests[0]?.envelope.input).toMatchObject({ machineId: 'controller-1',
+            source: { sourceId: catalog.source.id, pluginId: 'example.compute', version: '1.2.3' } });
+    });
+
+    it.each(['account', 'unmount'] as const)('withdraws admitted install feedback on %s retirement', async retirement => {
+        let releaseResponse!: () => void;
+        const response = new Promise<void>(resolve => { releaseResponse = resolve; });
+        const { hook, actionRequests, storage, scope } = await renderRemovalOwner('disable', [], {
+            beforeActionResponse: async () => { await response; },
         });
         try {
             await act(async () => { hook.getCurrent().runCatalogAction({ method: 'update', pluginId: 'example.compute' }); });
             await vi.waitFor(() => expect(actionRequests).toHaveLength(1));
             if (retirement === 'unmount') await hook.unmount();
-            else await act(async () => { publishMachine(retirement === 'installation'
-                ? { installationId: 'installation-next' } : { daemonStateVersion: 2 }); });
-            await vi.waitFor(() => expect(actionSignal?.aborted).toBe(true));
-            expect(boundary.alert).not.toHaveBeenCalled();
-            expect(hook.getCurrent().routineOperationSettlement).toBeNull();
-        } finally { releaseResponse(); }
+            else await act(async () => { storage.getState().activateProfileScope({ ...scope, accountId: 'account-next' }); });
+        } finally { await act(async () => { releaseResponse(); }); }
+        expect(boundary.alert).not.toHaveBeenCalled();
+        expect(hook.getCurrent().routineOperationSettlement).toBeNull();
+        expect(actionRequests).toHaveLength(1);
     });
 
     it('keeps an issued install pending across a projection refresh on the same daemon', async () => {
@@ -258,6 +1096,22 @@ describe('development Settings through the real UI Action wiring', () => {
         expect(actionRequests).toHaveLength(1);
     });
 
+    it.each(['approval_rejected', 'machine_unavailable'])('retains the installed revision and trust when native update returns %s', async actionError => {
+        const { hook, actionRequests } = await renderRemovalOwner('disable', [], { actionError });
+        const before = structuredClone(hook.getCurrent().installedPlugins);
+        expect(before).toMatchObject([{ pluginId: 'example.compute', version: '1.0.0',
+            source: { kind: 'localPath', trustPolicy: 'trusted' } }]);
+        await act(async () => { hook.getCurrent().runCatalogAction({ method: 'update', pluginId: 'example.compute' }); });
+        await vi.waitFor(() => expect(actionRequests).toHaveLength(1));
+        await vi.waitFor(() => expect(hook.getCurrent().isPluginActionInFlight('example.compute')).toBe(false));
+        expect(hook.getCurrent().installedPlugins).toEqual(before);
+        if (actionError === 'approval_rejected') {
+            expect(hook.getCurrent().routineOperationSettlement).toMatchObject({ outcome: 'withdrawn' });
+        } else {
+            expect(boundary.alert).toHaveBeenCalledWith('common.error', 'machine_unavailable');
+        }
+    });
+
     it('updates the selected installed channel without reconstructing its distribution in the UI', async () => {
         const { hook, requests, actionRequests } = await renderRemovalOwner('disable', []);
         await act(async () => { hook.getCurrent().runCatalogAction({ method: 'update', pluginId: 'example.compute' }); });
@@ -268,6 +1122,32 @@ describe('development Settings through the real UI Action wiring', () => {
         } });
         expect(requests).toEqual([]);
     });
+    it('presents the daemon development install review and applies nothing when canceled', async () => {
+        const sourceRootPath = '/plugins/example.compute';
+        const { hook, nativeInstallCommitCount, actionRequests } = await renderRemovalOwner('disable', [], {
+            development: true, developmentRoot: sourceRootPath, deferredInstall: true,
+        });
+        const { Modal } = await import('@/modal');
+        await act(async () => { hook.getCurrent().runDevelopmentSourceInstall(sourceRootPath); });
+        await vi.waitFor(() => expect(vi.mocked(Modal.show).mock.calls).toHaveLength(1));
+        const review = vi.mocked(Modal.show).mock.calls[0]![0].props as {
+            actionArgs: unknown; preview: unknown; onAnswer(confirmed: boolean): void;
+        };
+        expect(review.actionArgs).toEqual({ machineId: 'controller-1', path: sourceRootPath, dev: true });
+        expect(review.preview).toMatchObject({ pluginInstall: { pendingReview: { review: {
+            requiredHostAccess: [{ capability: 'storage.account', normalizedScope: { enabled: true } }],
+        } } } });
+        expect(nativeInstallCommitCount()).toBe(0);
+        expect(hook.getCurrent().isPluginActionInFlight(sourceRootPath)).toBe(true);
+        expect(boundary.alert).not.toHaveBeenCalled();
+        await act(async () => { review.onAnswer(false); });
+        await vi.waitFor(() => expect(hook.getCurrent().isPluginActionInFlight(sourceRootPath)).toBe(false));
+        expect(nativeInstallCommitCount()).toBe(0);
+        expect(actionRequests.filter(request => request.actionId === 'plugins.install')).toHaveLength(1);
+        expect(hook.getCurrent().routineOperationSettlement).toBeNull();
+        expect(boundary.alert).not.toHaveBeenCalled();
+    });
+
     it.each(['/plugins/example.compute', '/plugins/example.compute.mjs'])('submits, tests, packs, and unregisters %s only on the selected machine through Actions', async (sourceRootPath) => {
         const { hook, requests, actionRequests } = await renderRemovalOwner('disable', [], {
             development: true, developmentRoot: sourceRootPath,
@@ -280,13 +1160,13 @@ describe('development Settings through the real UI Action wiring', () => {
             await vi.waitFor(() => expect(hook.getCurrent().isPluginActionInFlight(sourceRootPath)).toBe(false));
         }
         expect(actionRequests.map(({ actionId, envelope }) => ({ actionId, target: envelope.target, input: envelope.input }))).toEqual([
-            { actionId: 'plugins.dev.submit', target: { kind: 'machine', machineId: 'controller-1' }, input: { projectRoot: sourceRootPath } },
+            { actionId: 'plugins.install', target: { kind: 'machine', machineId: 'controller-1' }, input: { machineId: 'controller-1', path: sourceRootPath, dev: true } },
             { actionId: 'plugins.dev.test', target: { kind: 'machine', machineId: 'controller-1' }, input: { projectRoot: sourceRootPath } },
             { actionId: 'plugins.pack', target: { kind: 'machine', machineId: 'controller-1' }, input: { locator: sourceRootPath } },
             { actionId: 'plugins.dev.unregister', target: { kind: 'machine', machineId: 'controller-1' }, input: { projectRoot: sourceRootPath } },
         ]);
         expect(requests).toEqual([]);
-        expect(hook.getCurrent().routineOperationSettlement?.message).toBe('common.done');
+        await vi.waitFor(() => expect(hook.getCurrent().routineOperationSettlement?.message).toBe('common.done'));
     });
 
     it('settles a failed development Action without publishing success', async () => {
@@ -308,6 +1188,33 @@ describe('development Settings through the real UI Action wiring', () => {
 const committed = { kind: 'committed', pluginId: 'example.compute', desiredGeneration: null, appliedGeneration: null, pendingSurfaces: [] };
 
 describe('local plugin removal at the actual settings hook and machine RPC boundary', () => {
+    it('updates the first Account switch change from Account push while the Machine catalog retains its initial snapshot', async () => {
+        const { hook, publishAccountEnabled, actionRequests, requests } = await renderRemovalOwner('disable', [committed], {
+            bundled: true, bundledAccountEnabled: true,
+        });
+        expect(hook.getCurrent().installedPlugins[0]).toMatchObject({ accountEnabled: true, machineEnabled: true });
+        const initialCatalogReads = requests.length;
+        await act(async () => { publishAccountEnabled(false); });
+        await vi.waitFor(() => expect(hook.getCurrent().installedPlugins[0])
+            .toMatchObject({ accountEnabled: false, machineEnabled: true }));
+        expect(requests).toHaveLength(initialCatalogReads);
+        await act(async () => { hook.getCurrent().runInstalledPluginAction('enable', 'example.compute', 'account'); });
+        await vi.waitFor(() => expect(actionRequests).toHaveLength(1));
+        expect(actionRequests[0]?.actionId).toBe('plugins.enable');
+    });
+
+    it.each(['account', 'machine'] as const)('dispatches bundled %s enablement through its semantic Action', async scope => {
+        const { hook, requests, actionRequests } = await renderRemovalOwner('disable', [committed], { bundled: true });
+        const action = scope === 'account' ? 'enable' : 'disable';
+        await act(async () => { hook.getCurrent().runInstalledPluginAction(action, 'example.compute', scope); });
+        await vi.waitFor(() => expect(hook.getCurrent().isPluginActionInFlight('example.compute')).toBe(false));
+        expect(actionRequests.map(request => ({ actionId: request.actionId, input: request.envelope.input }))).toEqual([
+            { actionId: `plugins.${action}`, input: { pluginId: 'example.compute', machineId: 'controller-1', scope } },
+        ]);
+        expect(requests).toEqual([]);
+        expect(boundary.confirm).not.toHaveBeenCalled();
+    });
+
     it('dispatches disable through the semantic Action with no default confirmation', async () => {
         const { hook, requests, actionRequests } = await renderRemovalOwner('disable', [committed]);
         await act(async () => { hook.getCurrent().runInstalledPluginAction('disable', 'example.compute'); });
@@ -317,7 +1224,7 @@ describe('local plugin removal at the actual settings hook and machine RPC bound
         ]);
         expect(requests).toEqual([]);
         expect(boundary.confirm).not.toHaveBeenCalled();
-        expect(hook.getCurrent().routineOperationSettlement?.message).toBe('common.done');
+        await vi.waitFor(() => expect(hook.getCurrent().routineOperationSettlement?.message).toBe('common.done'));
     });
 
     it.each(['disable', 'uninstall'] as const)('reviews exact native responsibility and a renewed census before %s can commit', async method => {
@@ -332,7 +1239,7 @@ describe('local plugin removal at the actual settings hook and machine RPC bound
         await vi.waitFor(() => expect(boundary.confirm).toHaveBeenCalledTimes(2));
         await vi.waitFor(() => expect(hook.getCurrent().isPluginActionInFlight('example.compute')).toBe(false));
         expect(boundary.confirm, JSON.stringify({ requests, alerts: boundary.alert.mock.calls })).toHaveBeenCalledTimes(2);
-        expect(boundary.confirm.mock.calls[0]?.[1]).toContain('native-1');
+        expect(boundary.confirm.mock.calls[0]?.[2]?.messageParagraphs?.map(paragraph => paragraph.text).join('\n')).toContain('native-1');
         const disposition = (resource: typeof first) => ({
             managedId: resource.managedId, expectedIntentRevision: resource.intentRevision,
             expectedAllocation: resource.allocation, expectedResource: resource.resource,
@@ -345,16 +1252,14 @@ describe('local plugin removal at the actual settings hook and machine RPC bound
         ]);
         expect(actionRequests.every(request => request.envelope.target?.kind === 'machine' && request.envelope.target.machineId === 'controller-1')).toBe(true);
         expect(requests).toEqual([]);
-        expect(hook.getCurrent().routineOperationSettlement?.message).toBe('common.done');
+        await vi.waitFor(() => expect(hook.getCurrent().routineOperationSettlement?.message).toBe('common.done'));
     });
 
-    it.each(['cancel', 'daemon generation', 'installation', 'account'] as const)('does not retry or report success after consent retires (%s)', async retirement => {
-        const { hook, requests, actionRequests, storage, scope, publishMachine } = await renderRemovalOwner('disable', [
+    it.each(['cancel', 'account'] as const)('does not retry or report success after consent retires (%s)', async retirement => {
+        const { hook, requests, actionRequests, storage, scope } = await renderRemovalOwner('disable', [
             { kind: 'managedResourcesReviewRequired', pluginId: 'example.compute', resources: [createManagedResourceDependencyFixture()] }, committed,
         ]);
         boundary.confirm.mockImplementation(async () => {
-            if (retirement === 'daemon generation') publishMachine({ daemonStateVersion: 2 });
-            if (retirement === 'installation') publishMachine({ installationId: 'installation-2' });
             if (retirement === 'account') storage.getState().activateProfileScope({ ...scope, accountId: 'account-next' });
             return retirement !== 'cancel';
         });
@@ -385,22 +1290,21 @@ describe('local plugin removal at the actual settings hook and machine RPC bound
         expect(hook.getCurrent().routineOperationSettlement?.message).not.toBe('common.done');
     });
 
-    it('tells the author which plugin field a refused change names, and keeps the generic outcome when the daemon gave no reason', async () => {
-        const reason = 'Plugin example.compute Settings group "general" field "enabled" declares a default that is not a boolean.';
-        const refused = await renderRemovalOwner('disable', [{ kind: 'failed', code: 'PLUGIN_SETTINGS_DEFAULT_INVALID', message: reason }]);
-        await act(async () => { refused.hook.getCurrent().runCatalogAction({ method: 'disable', pluginId: 'example.compute' }); });
-        await vi.waitFor(() => expect(refused.hook.getCurrent().isPluginActionInFlight('example.compute')).toBe(false));
-        expect(boundary.alert).toHaveBeenCalledWith('common.error', expect.stringContaining(reason));
-        expect(refused.hook.getCurrent().routineOperationSettlement?.message).not.toBe('common.done');
-        await refused.hook.unmount();
-
-        const generic = await renderRemovalOwner('disable', [{ kind: 'failed', code: 'plugin_change_failed' }]);
-        await act(async () => { generic.hook.getCurrent().runCatalogAction({ method: 'disable', pluginId: 'example.compute' }); });
-        await vi.waitFor(() => expect(generic.hook.getCurrent().isPluginActionInFlight('example.compute')).toBe(false));
-        expect(boundary.alert).toHaveBeenCalledWith('common.error', expect.stringContaining('settingsPlugins.marketplaceChangeDecisionFailed'));
+    it.each([
+        { detail: 'named field', change: { kind: 'failed', code: 'PLUGIN_SETTINGS_DEFAULT_INVALID',
+            message: 'Plugin example.compute Settings group "general" field "enabled" declares a default that is not a boolean.' },
+            expected: 'Plugin example.compute Settings group "general" field "enabled" declares a default that is not a boolean.' },
+        { detail: 'generic refusal', change: { kind: 'failed', code: 'plugin_change_failed' },
+            expected: 'settingsPlugins.marketplaceChangeDecisionFailed' },
+    ])('tells the author why a change was refused without inventing a daemon reason ($detail)', async ({ change, expected }) => {
+        const { hook } = await renderRemovalOwner('disable', [change]);
+        await act(async () => { hook.getCurrent().runCatalogAction({ method: 'disable', pluginId: 'example.compute' }); });
+        await vi.waitFor(() => expect(hook.getCurrent().isPluginActionInFlight('example.compute')).toBe(false));
+        expect(boundary.alert).toHaveBeenCalledWith('common.error', expect.stringContaining(expected));
+        expect(hook.getCurrent().routineOperationSettlement?.message).not.toBe('common.done');
     });
 
-    it('reconciles an actual unknown disable from the original daemon readback and preserves disabled inventory', async () => {
+    it('refreshes unknown disable inventory without promoting readback to a confirmed outcome or replaying', async () => {
         const { hook, requests, actionRequests } = await renderRemovalOwner('disable', [
             { kind: 'outcomeUnknown', pluginId: 'example.compute' },
         ], { readbackEnabled: false });
@@ -409,9 +1313,10 @@ describe('local plugin removal at the actual settings hook and machine RPC bound
         expect(actionRequests).toHaveLength(1);
         expect(requests).toEqual([]);
         expect(boundary.confirm).not.toHaveBeenCalled();
-        expect(boundary.alert).not.toHaveBeenCalled();
-        expect(hook.getCurrent().routineOperationSettlement?.message).toBe('common.done');
-        expect(hook.getCurrent().installedPlugins.find(entry => entry.pluginId === 'example.compute')?.enabled).toBe(false);
+        expect(boundary.alert).toHaveBeenCalledWith('settingsPlugins.pluginChangeOutcomeUnknownTitle',
+            expect.stringContaining('settingsPlugins.pluginChangeOutcomeUnknownBody'));
+        expect(hook.getCurrent().routineOperationSettlement).toMatchObject({ outcome: 'unknown', errorCode: 'outcomeUnknown' });
+        await vi.waitFor(() => expect(hook.getCurrent().installedPlugins.find(entry => entry.pluginId === 'example.compute')?.enabled).toBe(false));
     });
 
     it('preserves the daemon confirmed disabled no-op without a native responsibility review', async () => {
@@ -421,6 +1326,6 @@ describe('local plugin removal at the actual settings hook and machine RPC bound
         expect(actionRequests).toHaveLength(1);
         expect(requests).toEqual([]);
         expect(boundary.confirm).not.toHaveBeenCalled();
-        expect(hook.getCurrent().routineOperationSettlement?.message).toBe('common.done');
+        await vi.waitFor(() => expect(hook.getCurrent().routineOperationSettlement?.message).toBe('common.done'));
     });
 });

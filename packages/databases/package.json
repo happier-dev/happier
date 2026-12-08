@@ -1,0 +1,91 @@
+{
+  "name": "@happier-dev/databases",
+  "version": "0.0.0",
+  "private": false,
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    "./access": {
+      "happier-source": "./src/access.ts",
+      "types": "./dist/access.d.ts",
+      "default": "./dist/access.js"
+    },
+    "./stats-comparisons": {
+      "happier-source": "./src/statsComparisons.ts",
+      "types": "./dist/statsComparisons.d.ts",
+      "default": "./dist/statsComparisons.js"
+    },
+    "./connection/postgresql": {
+      "happier-source": "./src/connection/postgresql.ts",
+      "types": "./dist/connection/postgresql.d.ts",
+      "default": "./dist/connection/postgresql.js"
+    },
+    "./connection/mysql": {
+      "happier-source": "./src/connection/mysql.ts",
+      "types": "./dist/connection/mysql.d.ts",
+      "default": "./dist/connection/mysql.js"
+    },
+    "./capabilities": {
+      "happier-source": "./src/capabilities.ts",
+      "types": "./dist/capabilities.d.ts",
+      "default": "./dist/capabilities.js"
+    },
+    ".": {
+      "happier-source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./statements": {
+      "happier-source": "./src/statements.ts",
+      "types": "./dist/statements.d.ts",
+      "default": "./dist/statements.js"
+    },
+    "./connection": {
+      "happier-source": "./src/connection.ts",
+      "types": "./dist/connection.d.ts",
+      "default": "./dist/connection.js"
+    },
+    "./postgresql": {
+      "happier-source": "./src/postgresql/index.ts",
+      "types": "./dist/postgresql/index.d.ts",
+      "default": "./dist/postgresql/index.js"
+    },
+    "./mysql": {
+      "happier-source": "./src/mysql/index.ts",
+      "types": "./dist/mysql/index.d.ts",
+      "default": "./dist/mysql/index.js"
+    },
+    "./sqlite": {
+      "happier-source": "./src/sqlite/index.ts",
+      "types": "./dist/sqlite/index.d.ts",
+      "default": "./dist/sqlite/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "package.json"
+  ],
+  "scripts": {
+    "tsc": "node ../../scripts/workspaces/runTypeScriptCli.mjs",
+    "build": "node ../../scripts/workspaces/buildTypeScriptPackageDist.mjs -p tsconfig.json",
+    "test": "../../apps/stack/bin/hstack-exec --script=test:local",
+    "test:local": "vitest run",
+    "typecheck": "../../apps/stack/bin/hstack-exec --script=typecheck:local",
+    "typecheck:local": "node ../../scripts/workspaces/runTypeScriptCli.mjs --noEmit -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@happier-dev/protocol": "0.0.0",
+    "@types/pg": "8.23.1",
+    "@types/node": ">=20",
+    "typescript": "^5.9.2",
+    "vitest": "^3.2.4"
+  },
+  "dependencies": {
+    "pg": "8.23.1",
+    "mysql2": "3.24.6",
+    "@happier-dev/plugin-sdk": "0.0.0"
+  }
+}

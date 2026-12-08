@@ -1,5 +1,7 @@
-import type { z } from 'zod/mini';
+import type { z } from '../../zodRuntimePolicy.js';
 import type { SessionBotV1 } from '../identity/sessionBotV1.js';
+import type { SessionBotFaceV1 } from '../identity/sessionBotFaceV1.js';
+import type { BotTemplateDraftRefV1Schema } from '../../bots/templates/botTemplateV1.js';
 
 import type { ModelOverrideV1 } from '../metadata/metadataOverridesV1.js';
 import type { SessionRoleConfigurationV1 } from '../../prompts/roles/sessionRolesSnapshot.js';
@@ -9,6 +11,7 @@ import type { SessionModelSelectionIntentV1 } from '../../providers/selection/v1
 import type { RuntimeDescriptorV1 } from '../metadata/runtimeDescriptorV1.js';
 import type { SessionPermissionMode } from '../metadata/sessionPermissionModes.js';
 import type { SessionWorkStateV1 } from '../work/state/sessionWorkStateV1.js';
+import type { SessionStatusProgressV1 } from '../work/state/sessionWorkStatePrimary.js';
 import type { ExternalSessionAttentionV1 } from '../external/linkedSessionMetadata.js';
 import type { ExternalAgentObservationSnapshotV1 } from '../external/externalAgentObservationV1.js';
 import type { ExternalSessionOperationStateV1 } from '../external/operationV1.js';
@@ -17,6 +20,8 @@ import type { SessionStateCapabilitiesV1Schema } from './capabilitySchema.js';
 import type { SessionUsageLimitRecoveryV1 } from './valueSchemas/usageLimitRecovery.js';
 import type { SessionRunnerRuntimeStateV1 } from '../control/sessionRunnerRuntimeV1.js';
 import type { SessionRuntimeActivitySnapshot } from '../runtime/activity/sessionRuntimeActivity.js';
+import type { SessionTurnProgressV1 } from './valueSchemas/turnProgress.js';
+import type { BotTemplateInstanceV1 } from '../../bots/templates/templateInstanceV1.js';
 
 export type SessionStateFieldId = (typeof SESSION_STATE_FIELD_IDS)[number];
 export type SessionStateFieldClass = (typeof SESSION_STATE_FIELD_CLASSES)[number];
@@ -62,15 +67,21 @@ export interface SessionStateFieldRegistry {
   'intent.role': { value: string };
   'intent.sessionRoles': { value: SessionRoleConfigurationV1 };
   'intent.memoryEnabled': { value: boolean };
+  'intent.approvalProfileId': { value: string | null };
   'intent.voicePreference': { value: SessionVoicePreferenceV1 | null };
+  'intent.templateDraftRef': { value: z.infer<typeof BotTemplateDraftRefV1Schema> | null };
+  'intent.templateInstance': { value: BotTemplateInstanceV1 | null };
   'intent.context': { value: SessionContextIntentV1 };
   'intent.permissionMode': { value: PermissionModeIntentV1 };
   'intent.acpSessionMode': { value: AcpSessionModeIntentV1 };
   'intent.acpConfigOption': { value: AcpConfigOptionIntentV1 };
   'display.title': { value: string };
   'display.statusReason': { value: string | null };
+  'display.statusProgress': { value: SessionStatusProgressV1 | null };
   'display.bot': { value: SessionBotV1 | null };
+  'display.botFace': { value: SessionBotFaceV1 | null };
   'runtime.workState': { value: SessionWorkStateV1 };
+  'runtime.turnProgress': { value: SessionTurnProgressV1 };
   'runtime.activity': { value: SessionRuntimeActivitySnapshot };
   'runtime.externalAgent': { value: ExternalAgentObservationSnapshotV1 };
   'runtime.externalSessionOperation': { value: ExternalSessionOperationStateV1 };

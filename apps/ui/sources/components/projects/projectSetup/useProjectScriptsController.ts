@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { t } from '@/text';
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import {
   ProjectWorkerNoAcceptanceFailureDetailsV1Schema,
@@ -19,11 +20,12 @@ import {
 } from './projectManifestActionClient';
 import {
   editProjectManifestDocument,
-  type ProjectManifestFileSnapshot,
+  ProjectManifestFileSnapshotSchema,
 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestDocument';
 import type { ProjectExecutionChoiceV1 } from '@happier-dev/protocol/workspaces/projectWorkerPreferencesV1';
 import type { ProjectNativeRefV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
-import { decideProjectSetupConsent, type ProjectSetupDecision } from './projectSetupConsentDecision';
+import { decideProjectSetupConsent, decideProjectSharedSetupUpdate, type ProjectSetupDecision,
+  type ProjectSharedSetupUpdateDecision, type ProjectSharedSetupUpdateRequest } from './projectSetupConsentDecision';
 import { useProjectHeldSetupReview, useProjectSetupRun } from './projectScriptRuns';
 import { useActionOperationStopControl } from '@/components/inbox/actionOperations/useActionOperationStopControl';
 import { useActionOperation } from '@/sync/domains/actionOperations/useActionOperations';
@@ -32,9 +34,10 @@ import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntim
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { randomUUID } from '@/platform/randomUUID';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { managedMachineCreationIntent, type ManagedMachineSelectionDraft, type ManagedMachineAcquisitionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
+import { managedMachineCreationIntent, readManagedMachineSelectionName, type ManagedMachineSelectionDraft, type ManagedMachineAcquisitionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { runManagedMachineCreation, type ManagedMachineCreationProgress } from '@/components/settings/machines/managed/managedMachineCreation';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
+import { useProjectEnvironmentBindings } from './useProjectEnvironmentBindings';
 
 /** The setup review a preparation or run asked for: its digest, the safe resolved effect and any requested scope. */
 export type ProjectSetupConsent = Pick<ProjectSetupConsentRequiredV1, 'code' | 'reviewedEffectDigest'>
@@ -82,13 +85,14 @@ export function useProjectScriptsController(
   onChanged: () => void,
   binding: ServerCredentialAccountScopeBinding | null,
   options?: Readonly<{
-    execute?: (...args: Parameters<ReturnType<typeof createFrontDoorActionExecute>>) => ReturnType<ReturnType<typeof createFrontDoorActionExecute>>;
+    execute?: ReturnType<typeof createFrontDoorActionExecute>;
     /** Current portable Script rows; absent while their inspection is unavailable. */
     runChoiceKeys?: readonly string[];
+    environmentBindingsEnabled?: boolean;
   }>,
 ) {
   const accountId = binding?.isCurrent() ? binding.accountId : null;
-  const setupOperation = useProjectSetupRun(workspace, accountId);
+  const setupOperation = useProjectSetupRun(workspace, accountId, binding);
   const setupStop = useActionOperationStopControl(setupOperation);
   const scopeKey = JSON.stringify([
     workspace.serverId,
@@ -110,7 +114,6 @@ export function useProjectScriptsController(
     scopeKey,
     serverId: workspace.serverId,
     onExecuted: onChanged,
-    openOnRequest: true,
   });
   const requestApprovalRef = React.useRef<
     (registration: ActionApprovalRegistration) => void
@@ -142,6 +145,11 @@ export function useProjectScriptsController(
   const [consent, setConsent] = React.useState<
     (ProjectSetupConsent & Readonly<{ scopeKey: string }>) | null
   >(null);
+  // The person's one update choice follows only the preparation it just admitted.
+  const [sharedUpdate, setSharedUpdate] = React.useState<Readonly<{
+    scopeKey: string; operationId: string; reviewedEffectDigest: string;
+    decision: Exclude<ProjectSharedSetupUpdateDecision, 'keep'>;
+  }> | null>(null);
   const [reviewOpenScope, setReviewOpenScope] = React.useState<string | null>(null);
   // A held review opens the card; its decision, made here, on another device or on an approval, closes it
   // again (the card must not stay open on a review that no longer exists).
@@ -157,7 +165,7 @@ export function useProjectScriptsController(
   const openSetupReview = React.useCallback(() => setReviewOpenScope(scopeKey), [scopeKey]);
   const dismissConsent = React.useCallback(() => { setConsent(null); setReviewOpenScope(null); setReviewScope(null); }, []);
   const lifetime = React.useMemo(() => new AbortController(), [binding, scopeKey]);
-  const execute = React.useMemo(() => createFrontDoorActionExecute(options?.execute ? { execute: options.execute } : undefined), [options?.execute]);
+  const execute = React.useMemo(() => options?.execute ?? createFrontDoorActionExecute(), [options?.execute]);
   // Local continuation identity, never a worker preference or a second resource store.
   const managedRuns = React.useMemo(() => new Map<string, { draft: ManagedMachineSelectionDraft;
     selection: ProjectScriptSelection; acquisition: ManagedMachineAcquisitionDraft }>(), [lifetime]);
@@ -198,7 +206,7 @@ export function useProjectScriptsController(
         return entries.length === Object.keys(previous.values).length ? previous
           : { scopeKey, values: Object.fromEntries(entries) };
       });
-      setCreations(null); setPending(null); setFailure(null); setConsent(null); setReviewOpenScope(null); setChoiceRequest(null); setRetained(null);
+      setCreations(null); setPending(null); setFailure(null); setConsent(null); setSharedUpdate(null); setReviewOpenScope(null); setChoiceRequest(null); setRetained(null);
     });
     return () => { retirement?.dispose(); lifetime.abort(); runAborts.forEach(cancellation => cancellation.abort()); runAborts.clear(); };
   }, [binding, lifetime, runAborts, scopeKey]);
@@ -217,6 +225,8 @@ export function useProjectScriptsController(
         : null,
     [accountId, lifetime, options?.execute, workspace],
   );
+
+  const environmentBindings = useProjectEnvironmentBindings(workspace, binding, client, lifetime.signal, options?.environmentBindingsEnabled);
 
   const dispatch = React.useCallback(
     async <T>(key: string, call: () => Promise<T>, runSelection?: ProjectScriptSelection, signal = lifetime.signal): Promise<T | null> => {
@@ -278,7 +288,7 @@ export function useProjectScriptsController(
             onProgress: progress => { if (current()) setCreations(previous => ({ scopeKey,
               values: { ...(previous?.scopeKey === scopeKey ? previous.values : {}),
                 [key]: { scopeKey, key, acquisition: continuation.acquisition, progress,
-                  machineName: continuation.draft.receipt.launch.name } } })); },
+                  machineName: readManagedMachineSelectionName(continuation.draft) ?? t('managedMachines.picker.newMachine') } } })); },
           });
           if (!current() || acquired.kind === 'pending' || acquired.kind === 'delete_requested') return null;
           if (acquired.kind === 'failed') throw Object.assign(new Error(acquired.code), { code: acquired.code });
@@ -319,7 +329,7 @@ export function useProjectScriptsController(
         && creation.progress.kind !== 'setup_pending') continue;
       if (enrollment.machines.some(machine => machine.id === creation.acquisition.managedId
         && machine.enrolledMachineId && machine.creationState === 'active'
-        && machine.environmentSetup?.state !== 'pending' && machine.environmentSetup?.state !== 'running')) void resumeManagedRun(creation.key);
+        && machine.machineSetup?.state !== 'pending' && machine.machineSetup?.state !== 'running')) void resumeManagedRun(creation.key);
     }
   }, [binding, managedCreations, enrollment, lifetime, pendingKeys, resumeManagedRun]);
 
@@ -380,22 +390,85 @@ export function useProjectScriptsController(
     [binding, client, dispatch, execute, heldOperation, lifetime, onChanged, scopeKey, workspace],
   );
 
+  const decideSharedSetupUpdate = React.useCallback(async (request: ProjectSharedSetupUpdateRequest,
+    decision: ProjectSharedSetupUpdateDecision) => {
+    if (!binding?.isCurrent()) return null;
+    const result = await dispatch('sharedSetupUpdate', () => decideProjectSharedSetupUpdate({ ...request,
+      scope: { serverId: binding.serverId, accountId: binding.accountId }, workspace, decision,
+      signal: lifetime.signal, execute, onApprovalPending: registration => requestApprovalRef.current(registration),
+    }));
+    if (!result || result.kind === 'kept') return result;
+    if (result.kind === 'unavailable' || result.kind === 'acceptedConsentUnavailable') {
+      setFailure({ key: 'sharedSetupUpdate', code: result.code });
+      if (result.kind === 'acceptedConsentUnavailable') onChanged();
+      return result;
+    }
+    onChanged(); // The copy is accepted even if subsequent consent or native preparation refuses.
+    if ('operation' in result.preparation) {
+      const operation = result.preparation.operation;
+      publishAcceptedOperation(binding, operation);
+      setRetained({ scopeKey, address: { serverId: workspace.serverId, operationId: operation.operationId } });
+      if (decision !== 'keep' && request.review.setupReview) setSharedUpdate({ scopeKey,
+        operationId: operation.operationId, reviewedEffectDigest: request.review.setupReview.reviewedEffectDigest, decision });
+    } else if (result.preparation.kind === 'pendingApproval') {
+      // Released standalone review shapes cannot establish retained invocation custody.
+      setFailure({ key: 'sharedSetupUpdate', code: 'project_setup_requester_review_unavailable' });
+    }
+    return result;
+  }, [binding, dispatch, execute, lifetime, onChanged, scopeKey, workspace]);
+
+  React.useEffect(() => {
+    const choice = sharedUpdate?.scopeKey === scopeKey ? sharedUpdate : null;
+    if (!choice || !binding?.isCurrent() || lifetime.signal.aborted
+      || retainedOperation?.snapshot.operationId !== choice.operationId) return;
+    const operation = retainedOperation.snapshot;
+    if (!operation.setupReview) {
+      if (operation.state === 'succeeded') setSharedUpdate(null);
+      else if (operation.state === 'failed' || operation.state === 'cancelled') {
+        setSharedUpdate(null);
+        setFailure({ key: 'sharedSetupUpdate', code: operation.error?.errorCode ?? 'cancelled' });
+      }
+      return;
+    }
+    setSharedUpdate(null);
+    void dispatch('sharedSetupUpdate', async () => {
+      const result = await decideProjectSetupConsent({ scope: { serverId: binding.serverId, accountId: binding.accountId },
+        workspace, reviewedEffectDigest: choice.reviewedEffectDigest, decision: choice.decision,
+        operation: retainedOperation, signal: lifetime.signal, execute,
+        onApprovalPending: registration => requestApprovalRef.current(registration) });
+      if (result.kind === 'unavailable' || result.kind === 'changed') {
+        const code = result.kind === 'changed' ? 'project_setup_effect_changed' : result.code;
+        throw Object.assign(new Error(code), { code });
+      }
+      if (result.kind === 'remembered') publishAcceptedOperation(binding, result.operation);
+      onChanged();
+      return result;
+    });
+  }, [binding, dispatch, execute, lifetime, onChanged, retainedOperation, scopeKey, sharedUpdate, workspace]);
+
   // Add to project file: one structured edit of the canonical document, one guarded write.
   const add = React.useCallback(
-    async (key: string, definition: ProjectManifestFileSnapshot, source: ProjectNativeRefV1) => {
-      const document = definition.document;
-      if (!client || document?.status !== 'valid' || Object.hasOwn(document.manifest.scripts ?? {}, source.target)) return;
-      const next = editProjectManifestDocument(document, [{ kind: 'set', path: ['scripts', source.target], value: { source } }]);
-      const result = await dispatch(key, () => client.update({ expectedBasis: definition.basis, bytes: next.bytes }));
+    async (key: string, source: ProjectNativeRefV1) => {
+      if (!client) return;
+      const result = await dispatch(key, async () => {
+        const inspection = await client.inspect({ kind: 'editor' });
+        if (!binding?.isCurrent() || lifetime.signal.aborted) return null;
+        const definition = ProjectManifestFileSnapshotSchema.parse(inspection.definition);
+        const document = definition.document;
+        if (document?.status !== 'valid' || Object.hasOwn(document.manifest.scripts ?? {}, source.target)) return null;
+        const next = editProjectManifestDocument(document, [{ kind: 'set', path: ['scripts', source.target], value: { source } }]);
+        return client.update({ expectedBasis: definition.basis, bytes: next.bytes });
+      });
       if (!result) return;
       if (result.status === 'refused') setFailure({ key, code: result.code });
       onChanged();
     },
-    [client, dispatch, onChanged],
+    [binding, client, dispatch, lifetime, onChanged],
   );
 
   return {
     accountId,
+    operationLifetime: binding,
     setupOperation,
     retainedOperation,
     setupStop,
@@ -405,6 +478,7 @@ export function useProjectScriptsController(
     setReviewScope,
     ready: client !== null,
     client,
+    environmentBindings,
     add,
     run,
     managedCreations,
@@ -416,6 +490,8 @@ export function useProjectScriptsController(
     dismissChoice,
     chooseForRun,
     prepare,
+    decideSharedSetupUpdate,
+    sharedSetupUpdatePending: sharedUpdate?.scopeKey === scopeKey || Boolean(pendingKeys.sharedSetupUpdate),
     pendingKeys,
     failure,
     consent: heldReview && heldOperation ? { ...heldReview, operation: heldOperation }

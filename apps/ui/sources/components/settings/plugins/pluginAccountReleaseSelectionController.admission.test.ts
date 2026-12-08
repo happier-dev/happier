@@ -5,14 +5,13 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentSetActionInputV1Schema,
     PluginAvailabilityIntentSetActionOutputV1Schema, PluginAvailabilityReleaseReadActionOutputV1Schema,
     PluginAvailabilityIntentReadActionOutputV1Schema, PluginAvailabilityIntentsListActionOutputV1Schema,
-    PluginAvailabilityMaterializationsReadActionOutputV1Schema,
+    PluginAvailabilityMaterializationsReadActionOutputV1Schema, PluginMachineMaterializationV1Schema,
     type PackageAssetArchiveDescriptorV1 } from '@happier-dev/protocol/plugins/availability';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { renderScreen } from '@/dev/testkit';
 import { createElement } from 'react';
 import { act } from 'react-test-renderer';
-import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { ApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 
 // HTTP/credentials/socket and the native modal host are system boundaries.
@@ -76,6 +75,20 @@ const operations = [
 ] as const;
 
 describe('Account plugin administration admission through the production UI front door', () => {
+    it('explains a machine-local install without offering an impossible Account selection before the census loads', async () => {
+        const screen = await renderScreen(createElement(PluginAccountReleaseSelectionSection, {
+            pluginId: 'example.tasks', version: '2.0.0', reader: null, projection: null,
+            installedDistribution: { kind: 'localPath', canonicalPath: '/tmp/own-plugin' },
+            daemon: { serverId, serverIdentityId: 'srv_plugin_admission', machineId: 'machine-a' },
+            testID: 'release',
+        }));
+        expect(screen.findAllByTestId('release').filter(node => node.type !== PluginAccountReleaseSelectionSection)).toHaveLength(0);
+        const row = screen.findAllByTestId('release.machineLocal').find(node => typeof node.props.subtitle === 'string');
+        expect(row).not.toBeNull();
+        expect(row?.props.onPress).toBeUndefined();
+        expect(row?.props.subtitle).toBeTruthy();
+        expect(homes.requestsFor(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.release.read'])).toHaveLength(0);
+    });
     it('opens the exact Account approval and keeps hosted-removal rejection quiet without an Availability mutation', async () => {
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (!lifetime) throw new Error('Expected active Account');
@@ -121,7 +134,13 @@ describe('Account plugin administration admission through the production UI fron
             const request = ApprovalRequestSchema.parse(JSON.parse(homes.artifacts(serverId).readPlainBody(artifactId) ?? 'null'));
             expect(request).toMatchObject({ actionId: 'plugins.account.hosting.remove',
                 executionOriginV1: { serverId: lifetime.scope.serverId, accountId: lifetime.scope.accountId } });
-            expect(navigation.push).toHaveBeenCalledWith(buildApprovalHref(artifactId, lifetime.scope.serverId));
+            await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledWith(expect.objectContaining({
+                props: expect.objectContaining({ artifactId, serverId }),
+                chrome: expect.objectContaining({ testID: 'approvals.in-place.modal' }),
+            })));
+            await vi.waitFor(() => expect(homes.requestsFor(`/v1/artifacts/${artifactId}`))
+                .toContainEqual(expect.objectContaining({ serverUrl: 'https://plugin-admission.test' })));
+            expect(navigation.push).not.toHaveBeenCalled();
             await act(async () => {
                 expect(await createDefaultActionExecutor().execute('approval.request.decide', { artifactId, decision: 'reject' }, {
                     serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId,
@@ -218,4 +237,29 @@ describe('Account plugin administration admission through the production UI fron
             await pending;
         }
     });
+    it.each(['localPath', 'bundledFirstParty'] as const)('does not offer an immutable Account release for a %s declaration', async (sourceClass) => {
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected active Account');
+        const materialization = PluginMachineMaterializationV1Schema.parse({
+            serverIdentityId: 'srv_plugin_admission', machineId: 'machine-local',
+            materializationId: 'local-install', pluginId: 'store.fixtures125', version: '1.0.0',
+            sourceClass, portableRelease: false, uiArtifacts: [], enabled: true,
+            trustState: 'trusted', observedAt: 1,
+        });
+        const reader = createPluginAccountAvailabilityReader({ scope: lifetime.scope, snapshot: {
+            availabilityCursor: 2, intentReads: [], snapshots: [], materializations: [materialization],
+        } });
+        expect(reader.classifyRelease(materialization).validation).toEqual({ kind: 'rejected', reason: 'non_portable' });
+        const screen = await renderScreen(createElement(PluginAccountReleaseSelectionSection, {
+            pluginId: materialization.pluginId, version: materialization.version, reader, projection: null,
+            daemon: { serverId: null, serverIdentityId: null, machineId: null }, testID: 'plugin.release',
+        }));
+        try {
+            expect(screen.findAllByTestId('plugin.release')
+                .filter(node => typeof node.props.onPress === 'function')).toHaveLength(0);
+            expect(screen.findAllByTestId('plugin.release.machineLocal').length).toBeGreaterThan(0);
+            expect(homes.requestsFor(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.release.read'])).toHaveLength(0);
+        } finally { await screen.unmount(); }
+    });
+
 });

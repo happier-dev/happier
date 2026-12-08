@@ -29,17 +29,14 @@ export function createCliSessionCatalogActionDeps(
     operation: 'vendorPlugins' | 'skills',
     request: Readonly<{ cwd?: string }>,
   ): Promise<unknown> => {
+    const { unavailableSessionCatalog } = await import('@happier-dev/session-core/state');
     if (!params.credentials) {
-      return operation === 'vendorPlugins'
-        ? { unsupported: true, vendorPlugins: [], diagnostic: 'not_authenticated' }
-        : { unsupported: true, skills: [], diagnostic: 'not_authenticated' };
+      return unavailableSessionCatalog(operation, 'not_authenticated');
     }
 
     const transport = await resolveTransportForSession(sessionId);
     if (!transport.ok) {
-      return operation === 'vendorPlugins'
-        ? { unsupported: true, vendorPlugins: [], diagnostic: transport.code }
-        : { unsupported: true, skills: [], diagnostic: transport.code };
+      return unavailableSessionCatalog(operation, transport.code);
     }
 
     const metadata = readTransportSessionOwnerMetadata(transport);

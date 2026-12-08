@@ -1,3 +1,4 @@
+import { compareCodeUnits } from '@/utils/strings/compareCodeUnits';
 import type {
     PluginUiDestinationContainerV1,
     PluginUiDestinationReferenceV1,
@@ -5,10 +6,11 @@ import type {
     PluginUiTargetKindV1,
 } from '@happier-dev/protocol/plugins/ui';
 import { PluginUiDestinationReferenceV1Schema, isPluginUiInlineSurfaceBindingForSurfaceV1 } from '@happier-dev/protocol/plugins/ui';
-import type { PluginContributionIdentityV1 } from '@happier-dev/protocol';
+import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 
 import type {
     PluginUiProjectionModel,
+    PluginUiPhysicalSurfacePlacementProjection,
     PluginUiInlineSurfacePlacementProjection,
     PluginUiSurfacePlacementProjection,
 } from './projection';
@@ -32,7 +34,7 @@ function sortedPlacements<TPlacement extends Readonly<{ id: string }>>(
     // V2 projections have no contributor-controlled placement rank. Keep the
     // host-owned registry selection stable by its generated qualified id rather
     // than reviving a raw `order` field from a stale projection row.
-    return Object.freeze([...placements].sort((left, right) => left.id.localeCompare(right.id)));
+    return Object.freeze([...placements].sort((left, right) => compareCodeUnits(left.id, right.id)));
 }
 
 /** The destination-only view of the one physical placement projection. */
@@ -42,6 +44,18 @@ export function selectPluginDestinationSurfacePlacements(
     return sortedPlacements(Object.values(model.surfacePlacementsById).filter(
         isPluginUiDestinationSurfacePlacementProjection,
     ));
+}
+
+/** Resource recognition belongs to the declaring view, independently of its host slot. */
+export function selectRenderablePluginResourceLinkPlacements(
+    model: PluginUiProjectionModel,
+    policyContext?: PluginUiPolicyEvaluationContext,
+): readonly PluginUiPhysicalSurfacePlacementProjection[] {
+    return sortedPlacements(Object.values(model.surfacePlacementsById).filter((entry) => (
+        (entry.resourceLinks?.length ?? 0) > 0
+        && entry.availability.state === 'available'
+        && canRenderPluginUiProjectionEntry(entry, policyContext)
+    )));
 }
 
 /**

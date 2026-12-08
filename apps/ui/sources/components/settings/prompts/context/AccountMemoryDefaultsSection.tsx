@@ -6,7 +6,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useSetting } from '@/sync/domains/state/storage';
 import { useSettingActionWriter } from '@/components/settings/catalog/useSettingActionWriter';
 import type { SettingRef } from '@/components/settings/catalog/settingDeclarations';
-import { Modal } from '@/modal';
+import { presentSettingWriteFailure } from '@/components/settings/shell/writeFailure';
 import { t } from '@/text';
 
 import { PROMPTS_CONTEXT_SETTINGS } from './promptsContextSettings';
@@ -28,9 +28,9 @@ export const AccountMemoryDefaultsSection = React.memo(function AccountMemoryDef
         try {
             const result = await writeSetting(setting, value);
             if (!result.ok || result.result && typeof result.result === 'object' && 'ok' in result.result && result.result.ok === false) {
-                Modal.alert(t('common.error'), t('common.saveError'));
+                presentSettingWriteFailure(result);
             }
-        } catch { Modal.alert(t('common.error'), t('common.saveError')); }
+        } catch (error) { presentSettingWriteFailure(error); }
     };
     const settings = PROMPTS_CONTEXT_SETTINGS.settings;
     return (

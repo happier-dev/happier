@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z, type core } from '../../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { areServerProfileIdentifiersEquivalent, type ServerProfileScopeResolver } from '../../features/payload/capabilities/serverIdentityCapabilities.js';
 
@@ -20,10 +20,8 @@ import { SessionBoardTabIdSchema, SessionSurfaceItemIdSchema } from './ids.js';
 import { SessionSurfaceItemV1Schema, SessionSurfaceItemDestinationV1Schema, isSessionSurfaceItemIdentityCorrespondingV1, type SessionSurfaceItemV1 } from './item.js';
 import { readSessionVisualCapabilitiesV1, persistSessionVisualEffectivePolicyV1 } from './visualPolicy.js';
 import { getWidgetSizeFootprintV1, resolveSessionBoardWidgetSizeV1, resolveWidgetSizeChoicesV1, type WidgetSizeV1 } from '../../widgets/widgetPresentationV1.js';
-import { ArtifactWorkspacePublicationSourceV1Schema } from '../../artifacts/artifactWorkspaceFileV1.js';
+import { ArtifactWorkspacePublicationSourceV1Schema } from '../../artifacts/artifactHtmlV1.js';
 import { UiSurfaceCapabilityRequestV1Schema, UiSurfaceNetworkPolicyV1Schema } from '../../plugins/contributions/ui/hostedHtmlCapabilitiesV1.js';
-import { SessionSystemRecordCreatorV1Schema } from '../system/records/sessionSystemRecord.js';
-export { SessionSystemRecordCreatorV1Schema } from '../system/records/sessionSystemRecord.js';
 import { SessionBoardItemWidthSchema, SessionBoardItemFrameStyleSchema, SessionBoardLayoutV1Schema } from './layout.js';
 import {
   SessionBoardMutationResultV1Schema,
@@ -98,7 +96,6 @@ export const SessionBoardGetResultV1Schema = lazyZodSchema(() => z.strictObject(
     revision: SessionSystemRecordRevisionSchema,
     title: z.string(),
     sourceKind: SessionSurfaceItemSourceKindV1Schema,
-    creator: z._default(SessionSystemRecordCreatorV1Schema, { kind: 'unknown' }),
     // Item capability requests reuse canonical Action ids, whose family list
     // includes these Board Actions. Defer the reverse schema edge until parse.
     item: z.optional(z.lazy(() => SessionSurfaceItemV1Schema)),
@@ -122,7 +119,7 @@ export type SessionBoardGetCountResultV1 = z.infer<typeof SessionBoardGetCountRe
 const SessionBoardGetOutputV1Schema = lazyZodSchema(() => z.union([SessionBoardGetResultV1Schema, SessionBoardGetCountResultV1Schema]));
 
 export type SessionBoardReadProjectionEntryV1 =
-  | Readonly<{ status: 'ready'; itemId: unknown; revision: unknown; item: unknown; creator?: unknown }>
+  | Readonly<{ status: 'ready'; itemId: unknown; revision: unknown; item: unknown }>
   | Readonly<{ status: 'unavailable' }>;
 
 /**
@@ -152,7 +149,6 @@ export function projectSessionBoardGetResultV1(input: Readonly<{
     const itemId = SessionSurfaceItemIdSchema.safeParse(entry.itemId);
     const revision = SessionSystemRecordRevisionSchema.safeParse(entry.revision);
     const item = SessionSurfaceItemV1Schema.safeParse(entry.item);
-    const creator = SessionSystemRecordCreatorV1Schema.safeParse(entry.creator);
     if (!itemId.success || !revision.success || !item.success) {
       incomplete = true;
       continue;
@@ -164,7 +160,6 @@ export function projectSessionBoardGetResultV1(input: Readonly<{
       revision: revision.data,
       title: item.data.title,
       sourceKind: item.data.source.kind,
-      creator: creator.success ? creator.data : { kind: 'unknown' },
       ...(requested?.has(itemId.data) ? { item: item.data } : {}),
     });
   }
@@ -198,17 +193,6 @@ export const SessionVisualCopySourceV1Schema = lazyZodSchema(() => z.strictObjec
   expectedItemRevision: SessionSystemRecordRevisionSchema,
 }));
 
-export const SessionVisualReviewedAdmissionV1Schema = lazyZodSchema(() => z.strictObject({
-  networkSetting: z.nullable(z.enum(['allowed', 'ask', 'off'])),
-  recordRevision: z.nullable(SessionSystemRecordRevisionSchema),
-  creator: SessionSystemRecordCreatorV1Schema,
-  previousCapabilitiesDigest: z.nullable(z.string().check(z.minLength(1))),
-  previousExecutableFingerprint: z.nullable(z.string().check(z.minLength(1))),
-  /** Host-proved source of a frozen, independently owned cross-Session copy. */
-  copySource: z.optional(SessionVisualCopySourceV1Schema),
-}));
-export type SessionVisualReviewedAdmissionV1 = z.infer<typeof SessionVisualReviewedAdmissionV1Schema>;
-
 const SessionBoardItemUpsertOperandsV1Schema = lazyZodSchema(() => z.strictObject({
   sessionId: SessionBoardActionSessionIdSchema,
   itemId: SessionSurfaceItemIdSchema,
@@ -218,12 +202,13 @@ const SessionBoardItemUpsertOperandsV1Schema = lazyZodSchema(() => z.strictObjec
   /** Optional captured layout operand for an atomic content+placement edit. */
   expectedLayoutRevision: z.optional(z.nullable(SessionSystemRecordRevisionSchema)),
   placement: z.optional(SessionBoardItemPlacementV1Schema),
-  reviewedVisual: z.optional(SessionVisualReviewedAdmissionV1Schema),
 }));
 
 /** Normalized content consumed by keyholding adapters; acquisition intents never reach storage. */
 export const SessionBoardAuthoredItemUpsertInputV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(SessionBoardItemUpsertOperandsV1Schema, {
   item: z.union([z.lazy(() => SessionSurfaceItemV1Schema), SessionSurfaceWorkspacePublicationItemV1Schema]),
+  /** Host-materialized copies retain exact source scope for approval replay. */
+  copySource: z.optional(SessionVisualCopySourceV1Schema),
 })));
 
 const SessionBoardCopyItemUpsertInputV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(SessionBoardItemUpsertOperandsV1Schema, {
@@ -246,8 +231,11 @@ export const SessionBoardItemUpsertInputV1Schema: z.ZodMiniType<SessionBoardItem
     && !isSessionSurfaceItemIdentityCorrespondingV1(input.itemId, { ...input.item, source: input.item.source })) {
     context.addIssue({ code: 'custom', path: ['item', 'source', 'instance', 'id'], message: 'Widget instance identity must match its Board item identity' });
   }
-  if ('copySource' in input && input.sessionId === input.copySource.sessionId) {
+  if (input.copySource && input.sessionId === input.copySource.sessionId) {
     context.addIssue({ code: 'custom', path: ['copySource', 'sessionId'], message: 'Same-Session visuals use layout Pin instead of a copy' });
+  }
+  if (input.copySource && input.expectedItemRevision !== null) {
+    context.addIssue({ code: 'custom', path: ['expectedItemRevision'], message: 'A copy creates an independently owned item' });
   }
   if (input.destination === 'transcript' && input.placement) {
     context.addIssue({ code: 'custom', path: ['placement'], message: 'Transcript destination does not modify Board layout' });
@@ -263,6 +251,32 @@ export const SessionBoardItemUpsertInputV1Schema: z.ZodMiniType<SessionBoardItem
   ? { ...input, destination: input.destination ?? (input.placement ? 'board' as const : 'transcript' as const) }
   : input)));
 export type SessionBoardItemUpsertInputV1 = z.input<typeof SessionBoardItemUpsertInputV1Schema>;
+
+/** Only the admitted operands the visual acknowledgement must still match. */
+export const SessionBoardUpsertReceiptBindingV1Schema = lazyZodSchema(() => z.strictObject({
+  itemId: SessionSurfaceItemIdSchema,
+  creates: z.boolean(),
+  destination: z.optional(SessionSurfaceItemDestinationV1Schema),
+  placement: z.optional(z.strictObject({
+    tabId: SessionBoardItemPlacementV1Schema.shape.tabId,
+    width: SessionBoardItemPlacementV1Schema.shape.width,
+    frameStyle: SessionBoardItemPlacementV1Schema.shape.frameStyle,
+  })),
+}));
+type SessionBoardUpsertReceiptBindingV1 = z.infer<typeof SessionBoardUpsertReceiptBindingV1Schema>;
+
+export function projectSessionBoardUpsertReceiptBindingV1(input: unknown): SessionBoardUpsertReceiptBindingV1 | undefined {
+  const parsed = SessionBoardItemUpsertInputV1Schema.safeParse(input);
+  if (!parsed.success) return undefined;
+  return boardUpsertReceiptBinding(parsed.data);
+}
+
+function boardUpsertReceiptBinding({ itemId, expectedItemRevision, destination, placement }: SessionBoardItemUpsertInputV1): SessionBoardUpsertReceiptBindingV1 {
+  return {
+    itemId, creates: expectedItemRevision === null, destination,
+    ...(placement ? { placement: { tabId: placement.tabId, width: placement.width, frameStyle: placement.frameStyle } } : {}),
+  };
+}
 
 type SessionBoardAuthoredItemUpsertV1 = z.output<typeof SessionBoardAuthoredItemUpsertInputV1Schema>;
 
@@ -374,7 +388,7 @@ export function sessionBoardActionUsesLayoutV1(actionId: SessionBoardActionIdV1,
 }
 
 /** Lane 05 owns the continuation; Board only narrows its Action id. */
-export const SessionBoardApprovalRequestCreatedResultV1Schema =
+export const SessionBoardApprovalRequestCreatedResultV1Schema: typeof ActionApprovalRequestCreatedResultSchema =
   lazyZodSchema(() => ActionApprovalRequestCreatedResultSchema.check(z.superRefine((value, context) => {
     if (!SessionBoardActionIdV1Schema.safeParse(value.actionId).success) {
       context.addIssue({ code: 'custom', path: ['actionId'], message: 'Approval must reference a Board Action' });
@@ -650,6 +664,7 @@ const SESSION_BOARD_ADAPTER_ERROR_CODE_ALIASES = Object.freeze({
   plugin_session_record_invalid_response: 'invalid_response',
   plugin_session_record_encryption_mismatch: 'mode_mismatch',
   plugin_session_record_encryption_unavailable: 'corrupt_or_unopenable',
+  'account-encryption-currentness-unavailable': 'encryption_material_unavailable',
   // The connection-establishment codes the mutation path already treats as a proven
   // non-dispatch. A read that never reached the Home is `offline`, not an invalid response.
   ECONNREFUSED: 'offline',
@@ -662,7 +677,13 @@ function readSessionBoardAdapterErrorCode(error: unknown, depth = 0): string | n
   if (!error || typeof error !== 'object' || depth > 3) return null;
   const record = error as Readonly<{ errorCode?: unknown; code?: unknown; cause?: unknown; name?: unknown }>;
   for (const candidate of [record.errorCode, record.code]) {
-    if (typeof candidate === 'string' && candidate.trim().length > 0) return candidate.trim();
+    if (typeof candidate !== 'string') continue;
+    const code = candidate.trim();
+    if (BoardDefiniteFailureCodeV1Schema.safeParse(code).success
+      || SessionBoardErrorCodeSchema.safeParse(code).success
+      || code === 'feature_disabled'
+      || code === 'plugin_session_record_feature_disabled'
+      || Object.hasOwn(SESSION_BOARD_ADAPTER_ERROR_CODE_ALIASES, code)) return code;
   }
   if (record.name === 'AbortError') return 'cancelled';
   return readSessionBoardAdapterErrorCode(record.cause, depth + 1);
@@ -681,12 +702,14 @@ export function projectSessionBoardAdapterFailureV1(
   const rawCode = readSessionBoardAdapterErrorCode(error);
   // The feature refusal is the one producer code whose strict envelope carries the
   // operation, so it reuses the same gate projection the mutation settlement already uses.
-  if (rawCode === 'plugin_session_record_feature_disabled' && actionId !== undefined) {
+  if ((rawCode === 'plugin_session_record_feature_disabled' || rawCode === 'feature_disabled') && actionId !== undefined) {
     return projectSessionBoardFeatureGateFailureV1(actionId);
   }
   const direct = BoardDefiniteFailureCodeV1Schema.safeParse(rawCode);
+  const domain = SessionBoardErrorCodeSchema.safeParse(rawCode);
   const errorCode = direct.success
     ? direct.data
+    : domain.success ? domain.data
     : rawCode && Object.hasOwn(SESSION_BOARD_ADAPTER_ERROR_CODE_ALIASES, rawCode)
       ? SESSION_BOARD_ADAPTER_ERROR_CODE_ALIASES[rawCode as keyof typeof SESSION_BOARD_ADAPTER_ERROR_CODE_ALIASES]
       : fallback;
@@ -786,17 +809,13 @@ export function classifySessionBoardMutationTransportResultV1(input: Readonly<{
   if (input.status === 404 && SessionBoardFeatureGateErrorV1Schema.safeParse(input.body).success) {
     return { kind: 'failure', result: projectSessionBoardFeatureGateFailureV1(input.actionId) };
   }
-  if (input.status >= 500 && input.status < 600) {
-    // A server failure is not a malformed Action/MCP response.
-    // Keep private server diagnostics out of the published tool result.
-    return {
-      kind: 'failure',
-      result: { ok: false, errorCode: 'server_error', error: 'server_error' },
-    };
-  }
+  const fallback = input.status === 401 ? 'not_authenticated'
+    : input.status === 403 ? 'forbidden'
+    : input.status >= 500 && input.status < 600 ? 'server_error'
+    : 'invalid_response';
   return {
     kind: 'failure',
-    result: { ok: false, errorCode: 'invalid_response', error: 'invalid_response' },
+    result: projectSessionBoardAdapterFailureV1(input.body, fallback, input.actionId),
   };
 }
 
@@ -821,7 +840,7 @@ export type SessionBoardActionPortResultParseV1 =
       data: SessionBoardGetResultV1 | SessionBoardGetCountResultV1 | SessionBoardMutationActionResultV1;
     }>
   | Readonly<{ success: true; kind: 'failure'; data: SessionBoardActionFailureV1 }>
-  | Readonly<{ success: false }>;
+  | Readonly<{ success: false; error?: core.$ZodError }>;
 
 function recordsEqualAfterSchemaParse(schema: z.ZodMiniType, left: unknown, right: unknown): boolean {
   const parsedLeft = schema.safeParse(left);
@@ -841,19 +860,18 @@ export function isSessionBoardActionInputCorrespondingV1(
     const invoked = SessionBoardItemUpsertInputV1Schema.safeParse(input);
     const admitted = SessionBoardItemUpsertInputV1Schema.safeParse(admittedInput);
     if (!admitted.success) return false;
-    const reviewedVisual = admitted.data.reviewedVisual;
-    // Admission adds review facts, not caller operands. A caller who did not
-    // supply them is compared on the same host-reviewed basis; copied-source
-    // custody and any caller-supplied review facts still require exact equality.
-    if (invoked.success && 'item' in invoked.data && invoked.data.reviewedVisual === undefined
-      && reviewedVisual !== undefined && reviewedVisual.copySource === undefined) {
+    if (invoked.success && 'item' in invoked.data && !invoked.data.copySource && !admitted.data.copySource) {
       const authored = SessionSurfaceItemV1Schema.safeParse(invoked.data.item);
       const capabilities = authored.success ? readSessionVisualCapabilitiesV1(authored.data) : null;
       if (authored.success && capabilities) {
-        const effective = invoked.data.expectedItemRevision === null && reviewedVisual.networkSetting === 'off'
+        const admittedItem = 'item' in admitted.data ? SessionSurfaceItemV1Schema.safeParse(admitted.data.item) : null;
+        const admittedCapabilities = admittedItem?.success ? readSessionVisualCapabilitiesV1(admittedItem.data) : null;
+        // C1 may narrow an initial requested network to none before custody.
+        // All remaining operands and effective content still compare exactly.
+        const effective = invoked.data.expectedItemRevision === null && admittedCapabilities?.network === 'none'
           ? { ...capabilities, network: 'none' as const, networkOrigins: [] } : capabilities;
         let materialized: SessionBoardAuthoredItemUpsertV1 = {
-          ...invoked.data, item: persistSessionVisualEffectivePolicyV1(authored.data, effective), reviewedVisual,
+          ...invoked.data, item: persistSessionVisualEffectivePolicyV1(authored.data, effective),
         };
         if (materialized.expectedItemRevision === null && materialized.item.source.kind === 'widget'
           && materialized.placement && materialized.placement.width === undefined && 'item' in admitted.data
@@ -880,7 +898,7 @@ function parseBoardFailure(
   actionId: SessionBoardActionIdV1,
   input: unknown,
   result: Readonly<Record<string, unknown>>,
-  options: Readonly<{ expectedSessionId?: string; expectedServerId?: string }>,
+  options: Readonly<{ expectedSessionId?: string; expectedServerId?: string; admittedReceipt?: boolean }>,
   storedRead = false,
 ): SessionBoardActionPortResultParseV1 {
   const readSchema = <T extends z.ZodMiniType>(schema: T): T => storedRead ? createStoredReadSchema(schema) : schema;
@@ -957,7 +975,7 @@ function parseBoardFailure(
       || options.expectedSessionId === undefined
       || parsed.data.recovery.sessionId !== options.expectedSessionId
     ) return { success: false };
-    if (!isSessionBoardActionInputCorrespondingV1(actionId, input, parsed.data.recovery.intent)) {
+    if (!options.admittedReceipt && !isSessionBoardActionInputCorrespondingV1(actionId, input, parsed.data.recovery.intent)) {
       return { success: false };
     }
     return { success: true, kind: 'failure', data: { ok: false, errorCode, error: errorCode, details: parsed.data } };
@@ -975,10 +993,12 @@ export function parseStoredSessionBoardActionFailureV1(
   actionId: SessionBoardActionIdV1,
   input: unknown,
   failure: unknown,
-  options: Readonly<{ expectedSessionId?: string; expectedServerId?: string }> = {},
+  options: Readonly<{ expectedSessionId?: string; expectedServerId?: string; admittedReceipt?: boolean }> = {},
 ): SessionBoardActionPortResultParseV1 {
+  if (!failure || typeof failure !== 'object' || Array.isArray(failure)) return { success: false };
+  if (options.admittedReceipt) return parseBoardFailure(actionId, undefined, failure as Readonly<Record<string, unknown>>, options, true);
   const parsedInput = createStoredReadSchema(SESSION_BOARD_ACTION_INPUT_SCHEMAS_V1[actionId]).safeParse(input);
-  if (!parsedInput.success || !failure || typeof failure !== 'object' || Array.isArray(failure)) return { success: false };
+  if (!parsedInput.success) return { success: false };
   return parseBoardFailure(actionId, parsedInput.data, failure as Readonly<Record<string, unknown>>, options, true);
 }
 
@@ -998,7 +1018,7 @@ export function parseSessionBoardActionPortResultV1(
     return parseBoardFailure(actionId, parsedInput.data, resultRecord, options);
   }
   const parsedOutput = SESSION_BOARD_ACTION_OUTPUT_SCHEMAS_V1[actionId].safeParse(result);
-  if (!parsedOutput.success) return { success: false };
+  if (!parsedOutput.success) return { success: false, error: parsedOutput.error };
   const output = parsedOutput.data;
   // A successful Board result is useful for lost-response recovery only when
   // the invoking adapter supplies the exact Home it targeted. Inferring that
@@ -1031,22 +1051,9 @@ export function parseSessionBoardActionPortResultV1(
   const mutationOutput = output as SessionBoardMutationActionResultV1;
   if (actionId === 'session.board.item.upsert') {
     const upsert = parsedInput.data as SessionBoardItemUpsertInputV1;
-    if (
-      mutationOutput.result.operation !== 'upsert_item'
-      || mutationOutput.result.itemId !== upsert.itemId
-      || (upsert.expectedItemRevision === null
-        ? mutationOutput.result.outcome === 'updated'
-        : mutationOutput.result.outcome === 'created')
-      || (upsert.placement !== undefined && mutationOutput.result.layoutRevision === undefined)
-      || (upsert.placement !== undefined && (
-        mutationOutput.destination === null
-        || (upsert.placement.tabId !== undefined && mutationOutput.destination.tabId !== upsert.placement.tabId)
-        || !sessionBoardPlacedDestinationRetainsPlacementV1(mutationOutput.destination, upsert.placement)
-      ))
-      || (upsert.placement === undefined && mutationOutput.destination !== null)
-      || (upsert.expectedItemRevision === null && mutationOutput.itemDestination !== undefined
-        && mutationOutput.itemDestination !== upsert.destination)
-    ) return { success: false };
+    if (!matchesSessionBoardUpsertAcknowledgementV1(boardUpsertReceiptBinding(upsert), mutationOutput)) {
+      return { success: false };
+    }
   } else if (actionId === 'session.board.item.remove') {
     const remove = parsedInput.data as SessionBoardItemRemoveInputV1;
     if (mutationOutput.result.operation !== 'remove_item' || mutationOutput.result.itemId !== remove.itemId
@@ -1063,6 +1070,33 @@ export function parseSessionBoardActionPortResultV1(
     ) return { success: false };
   }
   return { success: true, kind: 'success', data: mutationOutput };
+}
+
+function matchesSessionBoardUpsertAcknowledgementV1(
+  upsert: SessionBoardUpsertReceiptBindingV1,
+  output: SessionBoardMutationActionResultV1,
+): boolean {
+  const { result, destination, itemDestination } = output;
+  if (result.operation !== 'upsert_item' || result.itemId !== upsert.itemId
+    || result.outcome === (upsert.creates ? 'updated' : 'created')
+    || (upsert.creates && itemDestination !== undefined && itemDestination !== upsert.destination)) return false;
+  if (!upsert.placement) return destination === null;
+  return result.layoutRevision !== undefined && destination !== null
+    && (upsert.placement.tabId === undefined || destination.tabId === upsert.placement.tabId)
+    && sessionBoardPlacedDestinationRetainsPlacementV1(destination, upsert.placement);
+}
+
+/** Successful terminal visuals use the same acknowledgement checks as a live upsert. */
+export function parseStoredSessionBoardUpsertAcknowledgementV1(
+  binding: SessionBoardUpsertReceiptBindingV1,
+  result: unknown,
+  options: Readonly<{ expectedSessionId: string; expectedServerId: string; resolveServerScopeId?: ServerProfileScopeResolver }>,
+): SessionBoardMutationActionResultV1 | null {
+  const parsed = SessionBoardMutationActionResultV1Schema.safeParse(result);
+  if (!parsed.success || parsed.data.sessionId !== options.expectedSessionId
+    || !areServerProfileIdentifiersEquivalent(parsed.data.serverId, options.expectedServerId, options.resolveServerScopeId)
+    || !matchesSessionBoardUpsertAcknowledgementV1(binding, parsed.data)) return null;
+  return parsed.data;
 }
 
 export type SessionBoardActionExecuteOutcomeParseV1 =

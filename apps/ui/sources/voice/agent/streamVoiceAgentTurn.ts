@@ -1,4 +1,5 @@
 import { storage } from '@/sync/domains/state/storage';
+import { daemonSpeechStreamDiagnostics } from '@/voice/runtime/daemonInference/daemonSpeechStreamDiagnostics';
 import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError, type RpcErrorCarrier } from '@/sync/runtime/rpcErrors';
 
 import { createAbortRacer } from './voiceAgentAbort';
@@ -48,6 +49,9 @@ export async function streamVoiceAgentTurn(params: Readonly<{
             ...(params.resume === true ? { resume: true } : {}),
             ...(params.options?.userTranscript ? { userTranscript: params.options.userTranscript } : {}),
         });
+        if (daemonSpeechStreamDiagnostics.isLatencyObserved()) {
+            daemonSpeechStreamDiagnostics.recordLatency({ phase: 'agent_stream_join', sessionId: params.sessionId, streamId: started.streamId });
+        }
         await abort.race(Promise.resolve(params.options?.onUserTranscriptAccepted?.()));
         await abort.race(Promise.resolve(params.onStreamStarted?.(started.streamId)));
         abort.throwIfAborted();
@@ -58,14 +62,10 @@ export async function streamVoiceAgentTurn(params: Readonly<{
         let doneAssistantText: string | null = null;
         let doneActions: NonNullable<Awaited<ReturnType<VoiceAgentHandle['client']['sendTurn']>>['actions']> = [];
         let outputTurn = createVoiceAgentOutputTurnV1(started.streamId);
-        const startedAtMs = Date.now();
         let preparedInstructionsPublished = false;
 
         while (true) {
             abort.throwIfAborted();
-            const elapsedMs = Date.now() - startedAtMs;
-            if (streamCfg.streamTimeoutMs !== null && elapsedMs >= streamCfg.streamTimeoutMs) break;
-
             const read = await abort.race(
                 params.handle.client.readTurnStream({
                     sessionId: params.handle.rpcSessionId,
@@ -73,6 +73,7 @@ export async function streamVoiceAgentTurn(params: Readonly<{
                     streamId: started.streamId,
                     cursor,
                     maxEvents: streamCfg.maxEvents,
+                    waitForEvents: true,
                     signal: params.options?.signal,
                 }),
             );
@@ -122,6 +123,9 @@ export async function streamVoiceAgentTurn(params: Readonly<{
                 if (event.t === 'error') {
                     throw Object.assign(new Error(event.error || 'stream_failed'), {
                         rpcErrorCode: event.errorCode,
+                        runtimeIssueV1: event.runtimeIssueV1,
+                        usageLimitRecovery: event.usageLimitRecovery,
+                        usageLimitResetAtMs: event.usageLimitResetAtMs,
                     });
                 }
             }
@@ -130,17 +134,7 @@ export async function streamVoiceAgentTurn(params: Readonly<{
                 return { assistantText: (doneAssistantText ?? mergedDeltaText).trim(), actions: doneActions };
             }
 
-            if (streamCfg.streamTimeoutMs === null) {
-                await abort.race(new Promise((resolve) => setTimeout(resolve, streamCfg.pollIntervalMs)));
-                continue;
-            }
-
-            const remainingMs = streamCfg.streamTimeoutMs - (Date.now() - startedAtMs);
-            if (remainingMs <= 0) break;
-            await abort.race(new Promise((resolve) => setTimeout(resolve, Math.min(streamCfg.pollIntervalMs, remainingMs))));
         }
-
-        throw new Error('stream_timeout');
     } catch (error) {
         if (!started) {
             const carrier: RpcErrorCarrier = error && typeof error === 'object'

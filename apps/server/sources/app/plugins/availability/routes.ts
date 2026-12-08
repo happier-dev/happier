@@ -1,5 +1,14 @@
+import { hash } from "node:crypto";
 import type { Fastify } from "@/app/api/types";
-import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability/actions';
+import { readWebLatencyRequestId } from "@/utils/webLatencyTrace";
+import { PluginAvailabilityActionHttpPathsV1, PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1 } from '@happier-dev/protocol/plugins/availability/actions';
+import {
+    encodePluginAccountAvailabilityMaterializationsReadV1,
+    PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE,
+    PLUGIN_AVAILABILITY_GROUP_REPORT_TIME_QUERY,
+    PLUGIN_AVAILABILITY_INCLUDE_INTENT_CENSUS_QUERY,
+    PLUGIN_AVAILABILITY_OMIT_INTENT_DECLARATIONS_QUERY,
+} from '@happier-dev/protocol/plugins/availability/v1';
 import type { FastifyReply } from "fastify";
 import { EPHEMERAL_HOSTED_WEB_ASSET_DELIVERY_HEADERS_V1 } from '@happier-dev/protocol/plugins/ui/hostedWebAssetPolicy';
 
@@ -62,7 +71,10 @@ async function sendOperationError(
                     dimension: error.dimension,
                     effectiveMaximum: error.effectiveMaximum,
                 }
-                : { error: error.code },
+                : {
+                    error: error.code,
+                    ...(error.collectionId === undefined ? {} : { collectionId: error.collectionId }),
+                },
         );
         return;
     }
@@ -180,7 +192,7 @@ export function registerPluginAvailabilityRoutes(
             });
         } catch (error) {
             await sendOperationError(reply, error);
-            return;
+            return reply;
         }
     });
 
@@ -194,7 +206,7 @@ export function registerPluginAvailabilityRoutes(
             });
         } catch (error) {
             await sendOperationError(reply, error);
-            return;
+            return reply;
         }
     });
 
@@ -208,23 +220,31 @@ export function registerPluginAvailabilityRoutes(
             });
         } catch (error) {
             await sendOperationError(reply, error);
-            return;
+            return reply;
         }
     });
 
-    app.post(collectionWritersClaimPath, {
-        preHandler: app.authenticate,
-    }, async (request, reply) => {
-        try {
-            return await operations.claimCollectionWriters({
-                accountId: requestUserId(request),
-                input: request.body,
-            });
-        } catch (error) {
-            await sendOperationError(reply, error);
-            return;
-        }
-    });
+    for (const [path, claim] of [
+        [collectionWritersClaimPath, operations.claimCollectionWriters],
+        [PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1, operations.claimCollectionWritersBatch],
+    ] as const) {
+        app.post(path, { preHandler: app.authenticate }, async (request, reply) => {
+            try {
+                const accountId = requestUserId(request);
+                const publisher = await verifyPluginInstallationPublisherHeader({
+                    accountId, request, path,
+                    cooperativeBodyBinding: 'decoded-collection-claims',
+                });
+                return await claim({
+                    accountId, input: request.body, ...(publisher ? { publisher } : {}),
+                    decodedJson: true,
+                });
+            } catch (error) {
+                await sendOperationError(reply, error);
+                return reply;
+            }
+        });
+    }
 
     app.post(releaseReadPath, {
         preHandler: app.authenticate,
@@ -236,21 +256,68 @@ export function registerPluginAvailabilityRoutes(
             });
         } catch (error) {
             await sendOperationError(reply, error);
-            return;
+            return reply;
         }
     });
 
-    app.post(materializationsReadPath, {
+    app.post<{ Querystring: {
+        [PLUGIN_AVAILABILITY_GROUP_REPORT_TIME_QUERY]?: string;
+        [PLUGIN_AVAILABILITY_INCLUDE_INTENT_CENSUS_QUERY]?: string;
+        [PLUGIN_AVAILABILITY_OMIT_INTENT_DECLARATIONS_QUERY]?: string;
+    } }>(materializationsReadPath, {
         preHandler: app.authenticate,
     }, async (request, reply) => {
         try {
-            return await operations.readMaterializations({
-                accountId: requestUserId(request),
-                input: request.body,
+            const timings: string[] = [];
+            const record = (phase: string, duration: number) => timings.push(`${phase};dur=${duration.toFixed(3)}`);
+            const accountId = requestUserId(request);
+            const inventoryStarted = performance.now();
+            const materializations = await operations.readMaterializations({ accountId, input: request.body });
+            record('inventory', performance.now() - inventoryStarted);
+            const includeIntents = request.query[PLUGIN_AVAILABILITY_INCLUDE_INTENT_CENSUS_QUERY] === '1';
+            const projectionStarted = performance.now();
+            let body = encodePluginAccountAvailabilityMaterializationsReadV1(materializations, {
+                compactCensus: request.headers.accept === PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE,
+                groupReportTime: request.query[PLUGIN_AVAILABILITY_GROUP_REPORT_TIME_QUERY] === '1',
+                sha256Hex: identity => hash('sha256', identity),
             });
+            record('projection', performance.now() - projectionStarted);
+
+            if (includeIntents) {
+                const intentStarted = performance.now();
+                const knownPluginIds = new Set<string>();
+                for (const snapshot of materializations.snapshots) {
+                    for (const row of snapshot.materializations) knownPluginIds.add(row.pluginId);
+                }
+                try {
+                    const omitDeclarations = request.query[PLUGIN_AVAILABILITY_OMIT_INTENT_DECLARATIONS_QUERY] === '1';
+                    const intentCensus = await operations.listIntentIds({ accountId, input: {
+                        knownPluginIds: [...knownPluginIds], ...(omitDeclarations ? { omitDeclarations: true } : {}),
+                    } });
+                    body = { ...body, intentCensus };
+                } catch (error) {
+                    // Preserve the admitted inventory and let the existing census
+                    // retry classify the failure through the ordinary intent route.
+                    request.log.warn({ code: error instanceof PluginAvailabilityOperationError ? error.code : undefined },
+                        'Combined plugin Availability census could not include its first intent page');
+                }
+                record('intent', performance.now() - intentStarted);
+            }
+
+            // Serialize once before sending the header. Compression and network
+            // delivery happen after these server preparation timings.
+            const serializeStarted = performance.now();
+            const json = reply.serialize(body);
+            record('serialize', performance.now() - serializeStarted);
+            record('total', reply.elapsedTime);
+            // Join this response's inventory timing to the existing driver and application spans.
+            const requestId = readWebLatencyRequestId();
+            if (requestId !== undefined) reply.header('x-request-id', requestId);
+            return reply.header('Server-Timing', timings.join(', '))
+                .type('application/json; charset=utf-8').send(json);
         } catch (error) {
             await sendOperationError(reply, error);
-            return;
+            return reply;
         }
     });
 
@@ -264,7 +331,7 @@ export function registerPluginAvailabilityRoutes(
             });
         } catch (error) {
             await sendOperationError(reply, error);
-            return;
+            return reply;
         }
     });
 
@@ -279,7 +346,7 @@ export function registerPluginAvailabilityRoutes(
             return result;
         } catch (error) {
             await sendOperationError(reply, error);
-            return;
+            return reply;
         }
     });
 
@@ -293,7 +360,7 @@ export function registerPluginAvailabilityRoutes(
             });
         } catch (error) {
             await sendOperationError(reply, error);
-            return;
+            return reply;
         }
     });
 
@@ -308,7 +375,7 @@ export function registerPluginAvailabilityRoutes(
             return result;
         } catch (error) {
             await sendOperationError(reply, error);
-            return;
+            return reply;
         }
     });
 
@@ -322,7 +389,7 @@ export function registerPluginAvailabilityRoutes(
             });
         } catch (error) {
             await sendOperationError(reply, error);
-            return;
+            return reply;
         }
     });
 
@@ -336,7 +403,7 @@ export function registerPluginAvailabilityRoutes(
             });
         } catch (error) {
             await sendOperationError(reply, error);
-            return;
+            return reply;
         }
     });
 
@@ -350,7 +417,7 @@ export function registerPluginAvailabilityRoutes(
             });
         } catch (error) {
             await sendOperationError(reply, error);
-            return;
+            return reply;
         }
     });
 
@@ -371,7 +438,7 @@ export function registerPluginAvailabilityRoutes(
             });
         } catch (error) {
             await sendOperationError(reply, error);
-            return;
+            return reply;
         }
     });
 
@@ -385,6 +452,7 @@ export function registerPluginAvailabilityRoutes(
                 request,
                 path: materializationsReportPath,
                 required: true,
+                cooperativeBodyBinding: true,
             });
             if (!publisher) {
                 throw new PluginAvailabilityOperationError(
@@ -398,7 +466,7 @@ export function registerPluginAvailabilityRoutes(
             });
         } catch (error) {
             await sendOperationError(reply, error);
-            return;
+            return reply;
         }
     });
 }

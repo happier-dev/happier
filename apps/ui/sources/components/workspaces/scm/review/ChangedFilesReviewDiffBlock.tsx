@@ -11,44 +11,53 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { resolveFilePageMediaFacts } from '@/components/workspaces/files/file/filePageMediaFacts';
 import { workspaceStatFile } from '@/sync/ops/workspaceFileSystem';
+import { workspaceFileSystemTargetFromScope } from '@/sync/ops/workspaceFileSystem/workspaceTarget';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { useSetting } from '@/sync/domains/state/storage';
 
 import { DiffViewer } from '@/components/ui/code/diff/DiffViewer';
 import { useDiffHunkTable } from '@/components/ui/code/diff/hunks/useDiffHunkTable';
-import type { DiffHunkInfo, DiffViewerHunks } from '@/components/ui/code/diff/diffViewerTypes';
+import type { DiffHunkInfo, DiffViewerBaseProps, DiffViewerHunks } from '@/components/ui/code/diff/diffViewerTypes';
 import { CODE_LINE_BASE_HEIGHT } from '@/components/ui/code/view/CodeLineRow';
 import { DiffReviewCommentsViewer } from '@/components/ui/code/diff/reviewComments/DiffReviewCommentsViewer';
 import { resolveInlineDiffVirtualization } from '@/components/ui/code/diff/resolveInlineDiffVirtualization';
 import { useInlineDiffVirtualizationThresholds } from '@/components/ui/code/diff/useInlineDiffVirtualizationThresholds';
 import { resolveInlineDiffVirtualizedMaxHeight } from '@/components/ui/code/diff/resolveInlineDiffVirtualizedMaxHeight';
-import { resolveInlineDiffVirtualizedViewportStyle } from '@/components/ui/code/diff/resolveInlineDiffVirtualizedViewportStyle';
+import { useInlineDiffViewportStyle } from '@/components/ui/code/diff/useInlineDiffViewportStyle';
 
-import { resolveFileViewerKind } from '@/scm/utils/filePresentation';
+import { isTextReadableFileViewerKind, resolveFileViewerKind } from '@/scm/utils/filePresentation';
 import { useFilePreviewSource, type UseFilePreviewSourceInput } from '@/components/ui/media/useFilePreviewSource';
 import { ImageCompare } from './imageCompare/ImageCompare';
+import { ReviewPdfChange } from './PdfChange';
 import { useImageCompare, type ImageCompareSource } from './imageCompare/useImageCompare';
 import { useMediaStage } from '@/components/ui/media/stage/useMediaStage';
 import type { FileViewerClass } from '@/scm/utils/filePresentation';
-import { buildWorkspacePreviewIdentity } from '@/components/ui/media/buildWorkspacePreviewIdentity';
 import type { ReviewCommentDraft } from '@/sync/domains/input/reviewComments/reviewCommentTypes';
+import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { toTestIdSafeValue } from '@/utils/ui/toTestIdSafeValue';
 import type { ChangedFilesReviewDiffStateSource } from '@/components/workspaces/scm/review/ChangedFilesReviewDiffStore';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { CheckoutUnreachableState, resolveCheckoutReadPresence, useAnnouncedCheckoutMachine, useCheckoutReachability } from '@/components/workspaces/reachability/checkoutReachability';
+import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import type { ChangedFilesReviewFindModel } from './useChangedFilesReviewFind';
 import type { HunkReviewControllerParams } from './hunkReview/useHunkReviewController';
-import type { ReviewUnit } from '@happier-dev/protocol/scm/comparisonOccurrences';
+import { useChangedFilesReviewPathHunkReview, type ChangedFilesReviewHunkReviewSource } from './changedFilesReviewHunkReviewSource';
+
+/** The code view's leading lane and line tint a file's captions draw through. */
+export type DiffLineCaptionLane = Pick<DiffViewerBaseProps, 'renderLeadingLane' | 'highlightLineIds' | 'scrollToLineId' | 'scrollToLineRequestId'>;
 
 /** Keep / Discard on a Review file's changes (P5): the list's checkout and its one discard owner. */
 export type ReviewBlockHunkReview = Readonly<Pick<HunkReviewControllerParams, 'source' | 'host' | 'serverId' | 'onDiscard'
-    | 'discardDisabledReason' | 'undo' | 'onReviewAction' | 'onAsk' | 'onOutOfDate' | 'marks'>>;
+    | 'discardDisabledReason' | 'writeUnavailableReason' | 'undo' | 'onReviewAction' | 'onAsk' | 'onOutOfDate' | 'marks' | 'fileViewed' | 'active'>>;
 
 export type ReviewDiffState = Readonly<{
     status: 'idle' | 'loading' | 'loaded' | 'error';
     diff: string;
     error: string | null;
+    errorCode?: string;
     /** Loaded: a new file with no bytes. */
     emptyFile?: boolean;
     /** Find-only bytes of this patch's before revision; never working-tree substitution. */
@@ -61,12 +70,15 @@ export type ChangedFilesReviewDiffBlockProps = Readonly<{
     snapshotSignature: string | null;
     workspaceScope?: WorkspaceScopeBase | null;
     filePath: string;
+    previousFilePath?: string;
     isBinaryContent?: boolean;
     estimatedChangedLines?: number | null;
     diffStateSource: ChangedFilesReviewDiffStateSource;
+    onRetryDiff?: (path: string) => void;
     reviewCommentsEnabled: boolean;
     reviewCommentDrafts: readonly ReviewCommentDraft[];
-    onUpsertReviewCommentDraft?: (draft: ReviewCommentDraft) => void;
+    reviewComments?: readonly ReviewCommentV1[];
+    onUpsertReviewCommentDraft?: (draft: ReviewCommentDraft) => void | Promise<void>;
     onDeleteReviewCommentDraft?: (commentId: string) => void;
     onReviewCommentError?: (message: string) => void;
     onScrollToLine?: (windowY: number) => void;
@@ -84,11 +96,17 @@ export type ChangedFilesReviewDiffBlockProps = Readonly<{
     hunkNotes?: Readonly<{
         placement: 'column' | 'inline';
         columnWidth: number;
+        matches?: (path: string, unifiedDiff: string) => boolean;
         render: (path: string, hunkIndex: number, placement: 'column' | 'inline') => React.ReactNode;
+        /**
+         * Explain's line captions for a file (lab ideas-1118-reviews scene 3): null when the file has none, and the
+         * diff draws exactly as without them. Otherwise it wraps the diff, handing it the code view's leading-lane
+         * cells (markers and brackets) and the lines to tint.
+         */
+        lineCaptions?: (path: string, unifiedDiff: string, renderDiff: (lane: DiffLineCaptionLane) => React.ReactNode) => React.ReactNode | null;
     }> | null;
-    /** Hunk rows with Keep / Discard (absent: notes and navigation only). */
-    hunkReview?: DiffViewerHunks | null;
-    reviewUnits?: readonly ReviewUnit[];
+    /** Hunk rows with Keep / Discard, read for this file only (absent: notes and navigation only). */
+    hunkReviewSource?: ChangedFilesReviewHunkReviewSource;
 }>;
 
 function buildDiffDraftsSignature(filePath: string, drafts: readonly ReviewCommentDraft[]): string {
@@ -118,7 +136,10 @@ function areChangedFilesReviewDiffBlockPropsEqual(
         || prev.isBinaryContent !== next.isBinaryContent
         || prev.estimatedChangedLines !== next.estimatedChangedLines
         || prev.diffStateSource !== next.diffStateSource
+        || prev.onRetryDiff !== next.onRetryDiff
         || prev.reviewCommentsEnabled !== next.reviewCommentsEnabled
+        || (prev.reviewComments !== next.reviewComments && (prev.reviewComments?.length !== next.reviewComments?.length
+            || prev.reviewComments?.some((comment, index) => comment !== next.reviewComments?.[index])))
         || prev.onUpsertReviewCommentDraft !== next.onUpsertReviewCommentDraft
         || prev.onDeleteReviewCommentDraft !== next.onDeleteReviewCommentDraft
         || prev.scrollToLineId !== next.scrollToLineId
@@ -132,8 +153,7 @@ function areChangedFilesReviewDiffBlockPropsEqual(
         || prev.imageCompare !== next.imageCompare
         || prev.onOpenFile !== next.onOpenFile
         || prev.hunkNotes !== next.hunkNotes
-        || prev.hunkReview !== next.hunkReview
-        || prev.reviewUnits !== next.reviewUnits
+        || prev.hunkReviewSource !== next.hunkReviewSource
     ) {
         return false;
     }
@@ -225,14 +245,24 @@ export const ChangedFilesReviewDiffBlock = React.memo((props: ChangedFilesReview
         React.useCallback(() => props.diffStateSource.getDiffState(filePath), [filePath, props.diffStateSource]),
         React.useCallback(() => props.diffStateSource.getDiffState(filePath), [filePath, props.diffStateSource]),
     );
+    const { hunks: hunkReview, reviewUnits } = useChangedFilesReviewPathHunkReview(props.hunkReviewSource, filePath);
     const noOverflowAnchor = Platform.OS === 'web' ? ({ overflowAnchor: 'none' } as any) : null;
     const testIdSafePath = React.useMemo(() => toTestIdSafeValue(filePath), [filePath]);
     const blockTestId = `scm-review-diff-${testIdSafePath}`;
+    const retryDiff = React.useCallback(() => props.onRetryDiff?.(filePath), [filePath, props.onRetryDiff]);
+    const retryAction = props.onRetryDiff ? { label: t('common.retry'), onPress: retryDiff } : undefined;
+    const freshness = state.status === 'loaded' && state.error ? <SurfaceFreshnessLine
+        testID={`${blockTestId}-freshness`} tone="warning" reason={state.error} action={retryAction} /> : null;
 
     const diffLoaded = state.status === 'loaded';
     const findContextBaseText = props.findActive && state.context?.status === 'loaded' ? state.context.baseText : undefined;
-    const hunkTable = useDiffHunkTable({ mode: 'unified', filePath, unifiedDiff: state.diff }, Boolean(props.hunkNotes || props.scrollToLineId));
-    const columnNotes = props.hunkNotes?.placement === 'column' ? props.hunkNotes : null;
+    const providedHunkNotes = props.hunkNotes;
+    const matchesHunkEvidence = providedHunkNotes?.matches;
+    const matchingHunkEvidence = React.useMemo(() => matchesHunkEvidence?.(filePath, state.diff) !== false,
+        [filePath, matchesHunkEvidence, state.diff]);
+    const hunkNotes = matchingHunkEvidence ? providedHunkNotes : null;
+    const hunkTable = useDiffHunkTable({ mode: 'unified', filePath, unifiedDiff: state.diff }, Boolean(hunkNotes || props.scrollToLineId));
+    const columnNotes = hunkNotes?.placement === 'column' ? hunkNotes : null;
     const frameRef = React.useRef<View>(null);
     const [noteTops, setNoteTops] = React.useState<ReadonlyMap<number, number>>(() => new Map());
     const [measureGeneration, setMeasureGeneration] = React.useState(0);
@@ -243,33 +273,34 @@ export const ChangedFilesReviewDiffBlock = React.memo((props: ChangedFilesReview
     const renderNote = React.useCallback((hunk: DiffHunkInfo) => {
         const hunkIndex = hunk.hunkIndex;
         // Explain notes describe the captured git hunk, even when it contains several review units.
-        if (!props.hunkNotes || hunkTable.hunks[hunk.index - 1]?.hunkIndex === hunkIndex) return null;
-        if (props.hunkNotes.placement === 'column') {
+        if (!hunkNotes || hunkTable.hunks[hunk.index - 1]?.hunkIndex === hunkIndex) return null;
+        if (hunkNotes.placement === 'column') {
             return <HunkNoteAnchor hunkIndex={hunkIndex} frameRef={frameRef} generation={measureGeneration} onMeasure={onAnchorMeasure} />;
         }
-        return props.hunkNotes.render(filePath, hunkIndex, props.hunkNotes.placement);
-    }, [filePath, measureGeneration, hunkTable.hunks, onAnchorMeasure, props.hunkNotes]);
+        return hunkNotes.render(filePath, hunkIndex, hunkNotes.placement);
+    }, [filePath, measureGeneration, hunkTable.hunks, onAnchorMeasure, hunkNotes]);
     const hunks = React.useMemo<DiffViewerHunks | undefined>(() => {
-        if (!props.hunkNotes && !props.scrollToLineId) return undefined;
+        if (!hunkNotes && !props.scrollToLineId) return undefined;
         const currentIndex = hunkTable.hunks.findIndex((hunk) => hunk.revealLineId === props.scrollToLineId);
-        return { currentIndex: currentIndex < 0 ? null : currentIndex, renderNote: props.hunkNotes ? renderNote : undefined };
-    }, [hunkTable.hunks, props.hunkNotes, props.scrollToLineId, renderNote]);
-    const reviewHunks = React.useMemo(() => props.hunkReview
-        ? props.hunkNotes ? { ...props.hunkReview, renderNote } : props.hunkReview
-        : hunks, [props.hunkReview, props.hunkNotes, renderNote, hunks]);
+        return { currentIndex: currentIndex < 0 ? null : currentIndex, renderNote: hunkNotes ? renderNote : undefined };
+    }, [hunkTable.hunks, hunkNotes, props.scrollToLineId, renderNote]);
+    const reviewHunks = React.useMemo(() => hunkReview
+        ? hunkNotes ? { ...hunkReview, renderNote } : hunkReview
+        : hunks, [hunkReview, hunkNotes, renderNote, hunks]);
     const notesColumn = useHunkNotesColumn({ filePath, hunkNotes: columnNotes ?? EMPTY_COLUMN_NOTES, tops: columnNotes ? noteTops : EMPTY_NOTE_TOPS,
         borderColor: theme.colors.border.default });
     const noteColumnStyle = columnNotes ? { paddingRight: columnNotes.columnWidth, minHeight: notesColumn.minHeight } : null;
     const hasDiff = diffLoaded && Boolean(state.diff);
     const fileViewer = resolveFileViewerKind({ path: filePath, isBinaryContent: props.isBinaryContent });
-    const fileIsBinary = fileViewer.kind !== 'code' && fileViewer.kind !== 'markdown' && fileViewer.kind !== 'svg';
+    const fileIsBinary = !isTextReadableFileViewerKind(fileViewer.kind);
     const fileIsImage = fileViewer.kind === 'image' || fileViewer.kind === 'svg';
 
     const imagePreviewInput: UseFilePreviewSourceInput = {
         source: props.workspaceScope ? { kind: 'workspace', scope: props.workspaceScope, filePath }
             : { kind: 'session', sessionId, filePath },
-        ...(props.workspaceScope ? buildWorkspacePreviewIdentity(props.workspaceScope, filePath, null, snapshotSignature)
-            : { cacheKey: snapshotSignature }),
+        // Workspace pictures use ImageCompare; this legacy Session-only read never needs a
+        // workspace preview key (which can carry the complete repository status signature).
+        cacheKey: !props.workspaceScope && fileIsImage ? snapshotSignature : null,
         mimeType: fileViewer.mimeType,
         // Workspace images read through `ImageCompare`; only a Session-only image needs this preview.
         enabled: props.evidenceOnly !== true && diffLoaded && !state.diff && fileIsImage && !props.workspaceScope,
@@ -308,7 +339,7 @@ export const ChangedFilesReviewDiffBlock = React.memo((props: ChangedFilesReview
         });
     }, [props.reviewCommentsEnabled, state.diff, virtualizationByteThreshold, virtualizationLineThreshold]);
 
-    const diffContainerStyle = virtualized ? resolveInlineDiffVirtualizedViewportStyle(maxVirtualizedHeight) : null;
+    const diffContainerStyle = useInlineDiffViewportStyle(virtualized, maxVirtualizedHeight);
     const shouldReserveVirtualizedHeightWhileLoading = React.useMemo(() => {
         if (props.reviewCommentsEnabled) return false;
         const estimated = estimatedChangedLines;
@@ -346,18 +377,18 @@ export const ChangedFilesReviewDiffBlock = React.memo((props: ChangedFilesReview
     if (state.status === 'error') {
         return (
             <View testID={blockTestId} style={[{ paddingHorizontal: theme.space.s16, paddingVertical: theme.space.s12 }, noOverflowAnchor]}>
-                <Text style={{ ...Typography.variant('meta'), color: theme.colors.text.secondary,  }}>
-                    {state.error ?? t('files.reviewUnableToLoadDiff')}
-                </Text>
+                <ReviewDiffErrorState testID={blockTestId} error={state.error} retryAction={retryAction} />
             </View>
         );
     }
-    if (!state.diff || fileViewer.kind === 'image') {
+    // A captured binary patch names the files only; a picture or a PDF reads as itself, never as that text.
+    if (!state.diff || fileViewer.kind === 'image' || fileViewer.kind === 'pdf') {
         if (fileIsImage) {
             // Workspace images compare as images (one owner: `ImageCompare`, P5 modes).
             if (props.workspaceScope && props.imageCompare) {
                 return (
                     <View testID={blockTestId} style={noOverflowAnchor}>
+                        {freshness}
                         <ReviewBlockImageCompare scope={props.workspaceScope} filePath={filePath} viewer={fileViewer}
                             source={props.imageCompare} signature={snapshotSignature} testID="scm-review-image-preview" />
                     </View>
@@ -367,6 +398,7 @@ export const ChangedFilesReviewDiffBlock = React.memo((props: ChangedFilesReview
             if (imagePreview.status === 'loading') {
                 return (
                     <View testID={blockTestId} style={[{ paddingHorizontal: theme.space.s16, paddingVertical: theme.space.s12 }, noOverflowAnchor]}>
+                        {freshness}
                         <ActivitySpinner size="small" color={theme.colors.text.secondary} />
                     </View>
                 );
@@ -375,6 +407,7 @@ export const ChangedFilesReviewDiffBlock = React.memo((props: ChangedFilesReview
             if (imagePreview.status === 'error') {
                 return (
                     <View testID={blockTestId} style={[{ paddingHorizontal: theme.space.s16, paddingVertical: theme.space.s12 }, noOverflowAnchor]}>
+                        {freshness}
                         <Text style={{ ...Typography.variant('meta'), color: theme.colors.text.secondary,  }}>
                             {imagePreview.error}
                         </Text>
@@ -388,8 +421,19 @@ export const ChangedFilesReviewDiffBlock = React.memo((props: ChangedFilesReview
             // size, and opens the File page that plays it.
             return (
                 <View testID={blockTestId} style={[{ paddingHorizontal: theme.space.s16, paddingVertical: theme.space.s12 }, noOverflowAnchor]}>
+                    {freshness}
                     <ReviewBlockMediaLine filePath={filePath} viewer={fileViewer} scope={props.workspaceScope ?? null}
                         present={props.imageCompare ? !isDeletedSource(props.imageCompare) : true} onOpenFile={props.onOpenFile} />
+                </View>
+            );
+        }
+
+        if (fileViewer.kind === 'pdf' && props.workspaceScope && props.imageCompare) {
+            // A changed PDF reads as its identity and opens either revision; there is no visual PDF diff (P2 §1.4).
+            return (
+                <View testID={blockTestId} style={noOverflowAnchor}>
+                    {freshness}
+                    <ReviewPdfChange scope={props.workspaceScope} filePath={filePath} source={props.imageCompare} testID="scm-review-pdf-change" />
                 </View>
             );
         }
@@ -397,6 +441,7 @@ export const ChangedFilesReviewDiffBlock = React.memo((props: ChangedFilesReview
         if (fileIsBinary) {
             return (
                 <View testID={blockTestId} style={[{ paddingHorizontal: theme.space.s16, paddingVertical: theme.space.s12 }, noOverflowAnchor]}>
+                    {freshness}
                     <Text style={{ ...Typography.variant('meta'), color: theme.colors.text.secondary,  }}>
                         {t('files.binaryFile')}
                     </Text>
@@ -406,6 +451,7 @@ export const ChangedFilesReviewDiffBlock = React.memo((props: ChangedFilesReview
 
         return (
             <View testID={blockTestId} style={[{ paddingHorizontal: theme.space.s16, paddingVertical: theme.space.s12 }, noOverflowAnchor]}>
+                {freshness}
                 <Text style={{ ...Typography.variant('meta'), color: theme.colors.text.secondary,  }}>
                     {state.emptyFile ? t('files.emptyFile') : t('files.noChanges')}
                 </Text>
@@ -413,32 +459,46 @@ export const ChangedFilesReviewDiffBlock = React.memo((props: ChangedFilesReview
         );
     }
 
-    if (props.reviewCommentsEnabled) {
+    // While Find is open its target is the current match, marked only by the match fill; the line ring is for hunk navigation.
+    const reviewHighlightLineId = props.findActive ? undefined : props.scrollToLineId;
+    // A file with captions draws its diff through their lane; every other file draws it alone, with no per-line work.
+    const withLineCaptions = (renderDiff: (lane: DiffLineCaptionLane | null) => React.ReactNode) =>
+        hunkNotes?.lineCaptions?.(filePath, state.diff, renderDiff) ?? renderDiff(null);
+
+    if (props.reviewCommentsEnabled || props.reviewComments?.length) {
         return (
             <View ref={frameRef} collapsable={false} onLayout={columnNotes ? onFrameLayout : undefined} testID={blockTestId} style={[props.flat ? FLAT_BLOCK_STYLE : { paddingHorizontal: theme.space.s16, paddingVertical: theme.space.s8 }, noOverflowAnchor, noteColumnStyle]}>
+            {freshness}
             {svgPictures}
+                {withLineCaptions((lane) => (
                 <DiffReviewCommentsViewer
+                    renderLeadingLane={lane?.renderLeadingLane}
+                    highlightLineIds={lane?.highlightLineIds}
                     findActive={props.findActive}
                     precomputedLines={findLines}
                     contextBaseText={findContextBaseText}
                     registerFindRefold={registerFindRefold}
                     findRangesByLineId={findRangesByLineId}
                     hunks={reviewHunks}
-                    reviewUnits={props.reviewUnits}
-                    scrollToLineId={props.scrollToLineId}
-                    highlightLineId={props.scrollToLineId}
+                    reviewUnits={reviewUnits}
+                    scrollToLineId={lane?.scrollToLineId ?? props.scrollToLineId}
+                    highlightLineId={reviewHighlightLineId}
                     onScrollToLine={props.onScrollToLine}
                     externalScrollView={props.externalScrollView}
                     filePath={filePath}
                     unifiedDiff={state.diff}
-                    reviewCommentsEnabled={true}
+                    reviewCommentsEnabled={props.reviewCommentsEnabled}
                     reviewCommentDrafts={props.reviewCommentDrafts}
+                    reviewComments={props.reviewComments}
+                    previousFilePath={props.previousFilePath}
+                    serverId={props.workspaceScope?.serverId ?? undefined}
                     wrapLines={effectiveWrapLines}
                     showLineNumbers={effectiveShowLineNumbers}
                     onUpsertReviewCommentDraft={props.onUpsertReviewCommentDraft}
                     onDeleteReviewCommentDraft={props.onDeleteReviewCommentDraft}
                     onReviewCommentError={props.onReviewCommentError}
                 />
+                ))}
                 {columnNotes ? notesColumn.column : null}
             </View>
         );
@@ -446,18 +506,23 @@ export const ChangedFilesReviewDiffBlock = React.memo((props: ChangedFilesReview
 
     return (
             <View ref={frameRef} collapsable={false} onLayout={columnNotes ? onFrameLayout : undefined} testID={blockTestId} style={[props.flat ? FLAT_BLOCK_STYLE : { paddingHorizontal: theme.space.s16, paddingVertical: theme.space.s8 }, noOverflowAnchor, noteColumnStyle]}>
+            {freshness}
             {svgPictures}
             <View style={[props.flat ? FLAT_DIFF_FRAME_STYLE : { borderRadius: 12, overflow: 'hidden', borderWidth: 1, borderColor: theme.colors.border.default }, diffContainerStyle]}>
+                {withLineCaptions((lane) => (
                 <DiffViewer
+                    renderLeadingLane={lane?.renderLeadingLane}
+                    highlightLineIds={lane?.highlightLineIds}
                     findActive={props.findActive}
                     precomputedLines={findLines}
                     contextBaseText={findContextBaseText}
                     registerFindRefold={registerFindRefold}
                     findRangesByLineId={findRangesByLineId}
                     hunks={reviewHunks}
-                    reviewUnits={props.reviewUnits}
-                    scrollToLineId={props.scrollToLineId}
-                    highlightLineId={props.scrollToLineId}
+                    reviewUnits={reviewUnits}
+                    scrollToLineId={lane?.scrollToLineId ?? props.scrollToLineId}
+                    scrollToLineRequestId={lane?.scrollToLineId ? lane.scrollToLineRequestId : undefined}
+                    highlightLineId={reviewHighlightLineId}
                     onScrollToLine={props.onScrollToLine}
                     externalScrollView={props.externalScrollView}
                     mode="unified"
@@ -467,11 +532,46 @@ export const ChangedFilesReviewDiffBlock = React.memo((props: ChangedFilesReview
                     showLineNumbers={effectiveShowLineNumbers}
                     virtualized={virtualized}
                 />
+                ))}
             </View>
             {columnNotes ? notesColumn.column : null}
         </View>
     );
 }, areChangedFilesReviewDiffBlockPropsEqual);
+
+/**
+ * A diff that failed to load. Under a page that announces its checkout Machine, the Machine's presence comes first
+ * (`resolveCheckoutReadPresence`, as Files): offline is the page's one line and this row says when it shows, an
+ * unanswered presence still reads as loading, and the read runs again once presence settles. Otherwise the failure,
+ * said once: a reason that only repeats the title is dropped.
+ */
+function ReviewDiffErrorState(props: Readonly<{
+    testID: string;
+    error: string | null;
+    retryAction: Readonly<{ label: string; onPress: () => void }> | undefined;
+}>): React.ReactElement {
+    const announced = useAnnouncedCheckoutMachine();
+    const reachability = useCheckoutReachability(announced);
+    const presence = announced ? resolveCheckoutReadPresence(reachability, true) : null;
+    const waited = React.useRef(presence !== null);
+    const retry = props.retryAction?.onPress;
+    React.useEffect(() => {
+        if (presence !== null) waited.current = true;
+        else if (waited.current) {
+            waited.current = false;
+            retry?.();
+        }
+    }, [presence, retry]);
+    if (presence === 'unreachable') {
+        return <CheckoutUnreachableState reachability={reachability} silent testID={`${props.testID}-unreachable`} />;
+    }
+    if (presence === 'pending') {
+        return <SurfaceStateCard testID={`${props.testID}-loading`} kind="loading" size="line" title={t('common.loading')} />;
+    }
+    const title = t('files.reviewUnableToLoadDiff');
+    return <SurfaceStateCard testID={`${props.testID}-error`} kind="error" size="line" title={title}
+        reason={props.error && props.error !== title ? props.error : undefined} action={props.retryAction} />;
+}
 
 const EMPTY_NOTE_TOPS: ReadonlyMap<number, number> = new Map();
 const EMPTY_COLUMN_NOTES: NonNullable<ChangedFilesReviewDiffBlockProps['hunkNotes']> = { placement: 'column', columnWidth: 0, render: () => null };
@@ -495,14 +595,16 @@ function ReviewBlockMediaLine(props: Readonly<{
     const serverId = scope?.serverId;
     const machineId = scope?.machineId;
     const rootPath = scope?.rootPath;
+    const workspace = scope?.workspace;
     React.useEffect(() => {
         if (!present || !machineId || !rootPath) return;
         const controller = new AbortController();
-        void workspaceStatFile({ serverId, machineId, rootPath }, filePath, { signal: controller.signal }).then((stat) => {
+        const target = workspaceFileSystemTargetFromScope({ serverId, machineId, rootPath, workspace });
+        void workspaceStatFile(target, filePath, { signal: controller.signal }).then((stat) => {
             if (!controller.signal.aborted && stat.success && stat.exists && typeof stat.sizeBytes === 'number') setSizeBytes(stat.sizeBytes);
         }, () => {});
         return () => controller.abort();
-    }, [present, serverId, machineId, rootPath, filePath]);
+    }, [present, serverId, machineId, rootPath, workspace, filePath]);
     const facts = resolveFilePageMediaFacts({ viewer: props.viewer, sizeBytes }).join(' · ');
     const glyph = props.viewer.kind === 'video' ? 'video-camera' : 'waveform';
     const line = (hovered: boolean) => (

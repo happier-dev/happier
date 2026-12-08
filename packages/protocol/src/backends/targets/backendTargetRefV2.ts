@@ -1,5 +1,6 @@
-import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { lazyDefinition, lazyZodSchema } from '../../lazyZodSchema.js';
+import { z } from '../../zodRuntimePolicy.js';
+import { projectZodProtocolSchema } from '../../plugins/actions/internalProtocolZodAdapter.js';
 
 import {
   BackendTargetKeySchema,
@@ -36,7 +37,7 @@ function resolveBundledAgentIdentityV1(backendId: string): PluginContributionIde
 }
 
 /** The bundled routing id a canonical Agent key names, for callers that route by it. */
-function resolveBundledAgentRoutingIdV1(identity: PluginContributionIdentityV1): string | null {
+export function resolveBundledAgentRoutingIdV1(identity: PluginContributionIdentityV1): string | null {
   const persistedAgentId = resolveAgentIdFromPersistedContributionIdentityV1(identity);
   if (persistedAgentId) return persistedAgentId;
   for (const [agentId, candidate] of Object.entries(BUNDLED_AGENT_CONTRIBUTION_IDENTITIES_V1)) {
@@ -138,6 +139,7 @@ function isBackendTargetKeyV2(value: string): boolean {
 export const BackendTargetKeyV2Schema = lazyZodSchema(() => z
   .string().check(z.refine(isBackendTargetKeyV2, 'Invalid V2 backend target key')));
 export type BackendTargetKeyV2 = z.infer<typeof BackendTargetKeyV2Schema>;
+export const BackendTargetKeyV2ProtocolSchema = lazyDefinition(() => projectZodProtocolSchema(BackendTargetKeyV2Schema));
 
 export function buildBackendTargetKeyV2(target: BackendTargetRefV2 | AgentExecutionTargetV1): BackendTargetKeyV2 {
   // Route by the declared discriminant before admission. Probing the Agent
@@ -145,10 +147,8 @@ export function buildBackendTargetKeyV2(target: BackendTargetRefV2 | AgentExecut
   // undefined, constructing discarded strict-JSON and Protocol errors.
   if (target?.kind === 'agent') {
     const parsedAgentTarget = AgentExecutionTargetV1Schema.parse(target);
-    return BackendTargetKeyV2Schema.parse(
-      `agent:${buildQualifiedPluginContributionKey(parsedAgentTarget.identity)}${parsedAgentTarget.definitionId === undefined
-        ? '' : `:definition:${encodeURIComponent(parsedAgentTarget.definitionId)}`}`,
-    );
+    return `agent:${buildQualifiedPluginContributionKey(parsedAgentTarget.identity)}${parsedAgentTarget.definitionId === undefined
+      ? '' : `:definition:${encodeURIComponent(parsedAgentTarget.definitionId)}`}` as BackendTargetKeyV2;
   }
   const parsedTarget = BackendTargetRefV2Schema.parse(target);
   if (parsedTarget.configuredBackendId) {
@@ -159,12 +159,10 @@ export function buildBackendTargetKeyV2(target: BackendTargetRefV2 | AgentExecut
     const identity = resolveBundledAgentIdentityV1(parsedTarget.backendId)
       ?? parseQualifiedPluginContributionKey(parsedTarget.backendId);
     if (identity) {
-      return BackendTargetKeyV2Schema.parse(
-        `agent:${buildQualifiedPluginContributionKey(identity)}`,
-      );
+      return `agent:${buildQualifiedPluginContributionKey(identity)}` as BackendTargetKeyV2;
     }
   }
-  return BackendTargetKeyV2Schema.parse(`backend:${parsedTarget.backendId}`);
+  return `backend:${parsedTarget.backendId}` as BackendTargetKeyV2;
 }
 
 export function parseBackendTargetKeyV2(key: string): PersistedBackendTargetRefV2 {

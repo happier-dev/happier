@@ -1,14 +1,17 @@
+import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
+import { HOME_ORIGIN_PRIVATE_HEADERS, writeHomeRequestOrigin } from './requestOrigin';
 import { mergeAbortSignals, throwIfAborted } from '@/utils/runtime/abortSignals';
-import { Platform } from 'react-native';
 import { log } from '@/log';
 import { readServerReadInactivityTimeoutMs } from '@/sync/runtime/connectivity/serverReachabilityTuning';
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { toServerUrlDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
 import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
 import { redactPublicShareCapabilityUrl } from '@happier-dev/protocol/crypto/publicShareCapabilityUrl';
-import { runtimeFetch } from '@/utils/system/runtimeFetch';
+import { runtimeFetchManualResponse } from '@/utils/system/runtimeFetch';
+import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 import { classifyEndpointResponse } from '@/sync/runtime/connectivity/classifyEndpointResponse';
 import { sanitizeEndpointErrorMessage } from '@/sync/runtime/connectivity/sanitizeEndpointErrorMessage';
 import {
@@ -29,7 +32,8 @@ import { resolveActiveServerRuntimeOrigin } from '@/sync/runtime/nativeLoopbackT
 import { getActiveServerHomeCarrier } from '@/sync/domains/server/serverRuntime';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import { normalizeRequestBodyHeaders } from './requestBodyHeaders';
-import { bindAccountEncryptionObservation, captureAccountEncryptionObservationForHome, matchesAccountEncryptionObservationCredentials, type AccountEncryptionObservationBinding } from './accountEncryptionObservationBinding';
+import { bindAccountEncryptionObservation, bindCurrentAccountEncryptionObservation, captureAccountEncryptionObservationForHome, matchesAccountEncryptionObservationCredentials, type AccountEncryptionObservationBinding } from './accountEncryptionObservationBinding';
+import { bufferReadLifetimeResponse, createReadLifetimeResponse, type ResponseBodyChunk } from './readLifetimeResponse';
 
 export { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 
@@ -67,6 +71,8 @@ export type ServerFetchOptions = Readonly<{
     /** Read-only POSTs opt in. Unpaged native reads remain cancellable without a total deadline. */
     recoveryRead?: 'paged' | 'unbounded' | false;
     includeAuth?: boolean;
+    requestOrigin?: RequestOriginDeclaration;
+    requestTraceId?: string;
     expectedActiveServer?: ExpectedActiveServerFetchBasis;
     /**
      * When `none`, skip reachability gating and endpoint supervision. The canonical
@@ -76,7 +82,7 @@ export type ServerFetchOptions = Readonly<{
     retry?: 'default' | 'none';
     /** Opt into a request bound. Requests are unbounded when omitted; zero also disables it. */
     timeoutMs?: number;
-    /** Called once after pre-dispatch guards pass and before bytes enter the transport. */
+    /** Called once after adapter preparation, immediately before invoking the selected transport. */
     onIssued?: () => void;
 }>;
 
@@ -148,6 +154,8 @@ type EndpointRequestContext = Readonly<{
     isCurrent?: () => boolean;
     /** Lets the caller adopt a recovered target credential before the retry completes. */
     onRecoveredCredentials?: (credentials: AuthCredentials) => boolean;
+    /** Report the exact 401 before credential withdrawal can supersede its read. */
+    onAuthenticationRefusal?: (response: Response) => Promise<void>;
     /** Observes this write's successful conditional removal of its rejected stored token. */
     onRejectedStoredCredentials?: (rejectedToken: string) => void;
     credentials?: AuthCredentials | null;
@@ -219,9 +227,11 @@ export class ServerFetchReadTimeoutError extends Error {
 }
 
 export class ServerFetchReadSupersededError extends Error {
+    // Action adapters preserve this existing cancellation code instead of presenting a failed read.
+    readonly code = 'cancelled';
     readonly retryable = false;
-    constructor() {
-        super('Server recovery read superseded by manual retry');
+    constructor(message = 'Server recovery read superseded by manual retry') {
+        super(message);
         this.name = 'ServerFetchReadSupersededError';
     }
 }
@@ -231,7 +241,7 @@ export async function withServerReadLifetime<T = Response>(
     init: RequestInit | undefined,
     request: (init: RequestInit, consume: (response: Response) => Promise<Response | T>) => Promise<Response | T>,
     consumeResponse?: (response: Response) => Promise<T>,
-    options: Readonly<{ active?: boolean; responseSizeBounded?: boolean }> = {},
+    options: Readonly<{ active?: boolean }> = {},
 ): Promise<Response | T> {
     const controller = new AbortController();
     // React Native's abort-controller discards abort(reason). Preserve the cause
@@ -239,19 +249,26 @@ export async function withServerReadLifetime<T = Response>(
     const cancellation: InFlightFetch = { active: options.active === true, readOnly: true };
     inFlightControllers.set(controller, cancellation);
     const upstream = init?.signal;
+    const startedAt = Date.now();
+    let receivedBytes = 0;
+    let reachedEof = false;
+    const reportReadTermination = (source: string, reason?: unknown) => {
+        // Counts and control flow only: never retain request bodies, URLs or
+        // arbitrary error messages from private response consumers.
+        log.log(`[serverFetch] read termination ${JSON.stringify({ source, startedAt, receivedBytes, reachedEof,
+            elapsedMs: Date.now() - startedAt, upstreamAborted: upstream?.aborted === true,
+            reasonName: reason instanceof Error ? reason.name : typeof reason,
+            caller: new Error().stack?.split('\n').slice(2).join('\n') })}`);
+    };
     const abortFromUpstream = () => {
         cancellation.reason = upstream?.reason;
         controller.abort(upstream?.reason);
     };
     const timeoutMs = readServerReadInactivityTimeoutMs();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
-    // Native fetch resolves after the whole XHR body: a large unpaged response
-    // must not acquire a total deadline until native exposes body progress.
-    let canObserveInactivity = Platform.OS === 'web' || options.responseSizeBounded === true;
+    let reader: ReadableStreamDefaultReader<ResponseBodyChunk> | undefined;
     const resetInactivity = () => {
         clearTimeout(timer);
-        if (!canObserveInactivity) return;
         timer = setTimeout(() => {
             log.log(`[serverFetch] recovery read inactivity timeout (${timeoutMs}ms)`);
             cancellation.reason = new ServerFetchReadTimeoutError();
@@ -261,6 +278,10 @@ export async function withServerReadLifetime<T = Response>(
     const cancelled = new Promise<never>((_resolve, reject) => {
         controller.signal.addEventListener('abort', () => {
             const reason = cancellation.reason ?? controller.signal.reason;
+            reportReadTermination(upstream?.aborted ? 'upstream-abort'
+                : reason instanceof ServerFetchReadTimeoutError ? 'inactivity-abort'
+                : reason === 'manual-retry' ? 'manual-retry-abort'
+                : reason === 'server-switch' ? 'server-switch-abort' : 'owner-abort', reason);
             const error = reason instanceof ServerFetchReadTimeoutError ? reason
                 : reason === 'manual-retry' ? new ServerFetchReadSupersededError()
                 : reason === 'server-switch' ? new ServerFetchAbortedForServerSwitchError()
@@ -272,44 +293,51 @@ export async function withServerReadLifetime<T = Response>(
     });
     if (upstream?.aborted) abortFromUpstream();
     else upstream?.addEventListener('abort', abortFromUpstream, { once: true });
-    resetInactivity();
+    // Before headers, silence may be healthy server computation, not a dead
+    // transport. Only a pending response-body read owns the inactivity window;
+    // caller cancellation still covers the entire request on every platform.
     try {
         if (controller.signal.aborted) return await cancelled;
         return await Promise.race([cancelled, request({ ...init, signal: controller.signal }, async response => {
             if (controller.signal.aborted) return await cancelled;
-            resetInactivity();
+            clearTimeout(timer);
             let ownedResponse = response;
             if (typeof response.body?.getReader === 'function') {
-                canObserveInactivity = true;
-                resetInactivity();
                 reader = response.body.getReader();
                 const bodyReader = reader;
-                ownedResponse = new Response(new ReadableStream<Uint8Array>({
+                ownedResponse = createReadLifetimeResponse(response, new ReadableStream<ResponseBodyChunk>({
                     async pull(body) {
+                        // Time only a pending transport read. Buffered rows and
+                        // post-EOF folding belong to the consumer's lifetime.
+                        resetInactivity();
                         try {
-                            const chunk = await bodyReader.read();
-                            if (chunk.done) body.close();
-                            else {
-                                if (chunk.value.byteLength > 0) resetInactivity();
-                                body.enqueue(chunk.value);
-                            }
-                        } catch (error) { body.error(error); }
+                            let chunk = await bodyReader.read();
+                            while (!chunk.done && chunk.value.byteLength === 0) chunk = await bodyReader.read();
+                            if (chunk.done) { reachedEof = true; body.close(); }
+                            else { receivedBytes += chunk.value.byteLength; body.enqueue(chunk.value); }
+                        } catch (error) { reportReadTermination('transport-read-throw', error); body.error(error); }
+                        finally { clearTimeout(timer); }
                     },
-                    cancel: reason => bodyReader.cancel(reason),
-                }), { status: response.status, statusText: response.statusText, headers: response.headers });
+                    cancel: reason => {
+                        if (!reachedEof) reportReadTermination('consumer-cancel-before-eof', reason);
+                        return bodyReader.cancel(reason);
+                    },
+                }));
             }
             // A raw Response borrower receives complete bytes before cancellation
             // and carrier custody end. Later json()/clone() cannot strand a read.
             const result = consumeResponse ? await consumeResponse(ownedResponse)
-                : reader ? new Response(await ownedResponse.blob(), {
-                    status: response.status, statusText: response.statusText, headers: response.headers,
-                }) : response;
+                : reader ? await bufferReadLifetimeResponse(ownedResponse) : response;
             if (controller.signal.aborted) return await cancelled;
             return result;
         })]);
+    } catch (error) {
+        if (!controller.signal.aborted) reportReadTermination('request-or-consumer-throw', error);
+        throw error;
     } finally {
         clearTimeout(timer);
         upstream?.removeEventListener('abort', abortFromUpstream);
+        if (reader && !reachedEof) reportReadTermination('owner-finally-cancel-before-eof');
         void reader?.cancel().catch(() => {});
         inFlightControllers.delete(controller);
     }
@@ -404,7 +432,7 @@ async function requestAtEndpoint<T>(
         try {
             return await withServerReadLifetime<T>({ ...init, signal: cancellation.signal },
                 (ownedInit, consume) => requestAtEndpoint(context, path, ownedInit, { ...options, recoveryRead: false }, consume),
-                consumeResponse, { active: context.active, responseSizeBounded: readPolicy === 'paged' });
+                consumeResponse, { active: context.active });
         } catch (error) {
             assertRequestContextCurrent(context);
             throw error;
@@ -478,6 +506,7 @@ async function requestAtEndpoint<T>(
     const headers = compatibility?.status === 'available'
         ? compatibility.headers
         : stripAccountStoredContentCompatibilityHeader(init?.headers);
+    writeHomeRequestOrigin(headers, absoluteRequestUrl, activeServerUrl, options.requestOrigin, options.requestTraceId);
     normalizeRequestBodyHeaders(headers, init?.body);
     const rejectedFirstKeyBearerKey =
         resolveRejectedFirstKeyBearerKey({
@@ -683,8 +712,8 @@ async function requestAtEndpoint<T>(
     let issued = false;
     const markIssued = () => {
         if (issued) return;
-        issued = true;
         options.onIssued?.();
+        issued = true;
     };
     try {
         for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -729,14 +758,16 @@ async function requestAtEndpoint<T>(
                 const probeReportScope = isSupervisedOrigin
                     ? peekServerReachabilityScope(context.endpointUrl, usedToken)
                     : null;
-                markIssued();
                 const request = { ...init, headers, signal: requestController.signal };
                 try {
-                    response = homeCarrier
-                        ? await homeCarrier.request(requestUrl, request)
-                        : await runtimeFetch(requestUrl, request);
+                    response = await fetchWithCredentialRedirectRefusal(requestUrl, request,
+                        homeCarrier ? (url, init) => {
+                            markIssued();
+                            return homeCarrier.request(String(url), init ?? {});
+                        } : (url, init) => runtimeFetchManualResponse(url, init, markIssued), HOME_ORIGIN_PRIVATE_HEADERS);
                 } catch (error) {
-                    if (probeReportScope && !requestController.signal.aborted
+                    if (issued && probeReportScope && !requestController.signal.aborted
+                        && !(error instanceof CredentialRequestRedirectError)
                         && !(error instanceof Error && error.name === 'AbortError')) {
                         const errorMessage = sanitizeEndpointErrorMessage(error) ?? 'Network request failed';
                         reportServerReachabilityProbeResult(context.endpointUrl, {
@@ -778,8 +809,13 @@ async function requestAtEndpoint<T>(
 
             assertRequestContextCurrent(context);
 
-            if (!usedToken || response.status !== 401 || !isSupervisedOrigin) {
+            if (!usedToken || response.status !== 401 || !recoversStoredCredentials || isCrossOrigin) {
                 break;
+            }
+
+            if (context.onAuthenticationRefusal) {
+                await context.onAuthenticationRefusal(response);
+                assertRequestContextCurrent(context);
             }
 
             // Classify the rejected active token before deleting it. Marked
@@ -998,6 +1034,7 @@ export function createServerFetchAtEndpoint(
         isCurrent?: () => boolean;
         /** Allows a caller to adopt the replacement target credential before retrying. */
         onRecoveredCredentials?: (credentials: AuthCredentials) => boolean;
+        onAuthenticationRefusal?: (response: Response) => Promise<void>;
         /** Observes this write's successful conditional removal of its rejected stored token. */
         onRejectedStoredCredentials?: (rejectedToken: string) => void;
     }>,
@@ -1014,6 +1051,7 @@ export function createServerFetchAtEndpoint(
         ...(params.recoverStoredCredentials === true ? { recoverStoredCredentials: true } : {}),
         ...(params.isCurrent ? { isCurrent: params.isCurrent } : {}),
         ...(params.onRecoveredCredentials ? { onRecoveredCredentials: params.onRecoveredCredentials } : {}),
+        ...(params.onAuthenticationRefusal ? { onAuthenticationRefusal: params.onAuthenticationRefusal } : {}),
         ...(params.onRejectedStoredCredentials ? { onRejectedStoredCredentials: params.onRejectedStoredCredentials } : {}),
         useStoredCredentials: params.credentials === undefined,
         ...(params.homeCarrier ? { homeCarrier: params.homeCarrier } : {}),
@@ -1029,7 +1067,9 @@ export function createServerFetchAtEndpoint(
     }
     const observation = params.accountEncryptionObservation;
     const matchesObservation = observation && params.credentials && matchesAccountEncryptionObservationCredentials(observation, params.credentials)
-        && observation.serverId === serverId && normalizeEndpointBase(observation.endpointUrl) === endpointUrl
+        && (observation.serverId === serverId
+            || (Boolean(observation.serverId && serverId) && areServerProfileIdentifiersEquivalent(observation.serverId, serverId)))
+        && normalizeEndpointBase(observation.endpointUrl) === endpointUrl
         && normalizeEndpointBase(observation.runtimeOrigin) === normalizeEndpointBase(runtimeOrigin)
         && observation.homeCarrierEndpointId === (params.homeCarrier?.endpointId ?? null);
     if (!matchesObservation) return request;
@@ -1084,16 +1124,26 @@ export function createServerFetchForActiveServer(
     }
     if (!account || !isCurrent()) return request;
     const runtimeOrigin = resolveActiveServerRuntimeOrigin(snapshot);
-    const homeCarrier = getActiveServerHomeCarrier();
-    const observation = captureAccountEncryptionObservationForHome({
-        serverId: captured.serverId, endpointUrl: snapshot.serverUrl, credentials: account.credentials,
-        isCurrent, signals: [account.signal],
+    const normalizedRuntimeOrigin = normalizeEndpointBase(runtimeOrigin);
+    const homeCarrierEndpointId = getActiveServerHomeCarrier()?.endpointId ?? null;
+    // Lend only the socket admitted on this exact active publication, resolved at read time
+    // so requests captured before socket connect still borrow the admitted observation without
+    // crossing Home, runtime origin, carrier, generation, or credential boundaries.
+    return bindCurrentAccountEncryptionObservation(request, (credentials) => {
+        if (!isCurrent()) return null;
+        const observation = captureAccountEncryptionObservationForHome({
+            serverId: captured.serverId,
+            endpointUrl: snapshot.serverUrl,
+            credentials: account.credentials,
+            isCurrent,
+            signals: [account.signal],
+        });
+        if (!observation) return null;
+        if (!matchesAccountEncryptionObservationCredentials(observation, credentials)) return null;
+        if (normalizeEndpointBase(observation.runtimeOrigin) !== normalizedRuntimeOrigin) return null;
+        if (observation.homeCarrierEndpointId !== homeCarrierEndpointId) return null;
+        return observation;
     });
-    // Lend only the socket admitted on this exact active publication. Keep the
-    // focused request's existing generation/abort owner, not an explicit endpoint path.
-    if (!observation || normalizeEndpointBase(observation.runtimeOrigin) !== normalizeEndpointBase(runtimeOrigin)
-        || observation.homeCarrierEndpointId !== (homeCarrier?.endpointId ?? null)) return request;
-    return bindAccountEncryptionObservation(request, observation);
 }
 
 /** Focused-Home compatibility wrapper. All request policy remains in `requestAtEndpoint`. */

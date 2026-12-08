@@ -8,7 +8,7 @@ describe('ElevenLabs settings descriptor', () => {
     const descriptor = ELEVENLABS_SETTINGS_SECTION;
     expect(descriptor).toMatchObject({
       kind: 'voice.provider-settings.v1',
-      modes: ['happier', 'byo'],
+      modes: ['byo'],
       titleKey: 'settingsVoice.byo.title',
       footerKey: 'settingsVoice.realtimeProviders.elevenLabs.accountFooter',
       credential: {

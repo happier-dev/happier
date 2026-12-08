@@ -1,3 +1,4 @@
+import { stat } from 'node:fs/promises';
 import {
   openCodeServerHealthPath,
   readOpenCodeManagedServerDialect,
@@ -37,6 +38,16 @@ export type OpenCodeManagedServerDialectLogger = Readonly<{
   info(message: string, detail?: Readonly<Record<string, unknown>>): void;
   warn(message: string, detail?: Readonly<Record<string, unknown>>): void;
 }>;
+
+type OpenCodeDialectProbeCacheEntry = Readonly<{ binary: string; generation: OpenCodeServerDialect }>;
+const openCodeDialectProbeByExecutablePath = new Map<string, OpenCodeDialectProbeCacheEntry>();
+
+async function statLocalOpenCodeBinary(executablePath: string | undefined): Promise<string | null> {
+  if (!executablePath) return null;
+  return await stat(executablePath)
+    .then((file) => `${file.size}:${file.mtimeMs}:${file.ino}`)
+    .catch(() => null);
+}
 
 /**
  * Which OpenCode generation an *owned* server will be. An explicit user
@@ -82,17 +93,27 @@ export async function resolveOpenCodeManagedServerDialect(params: Readonly<{
       && dialect === 'v1'
       && (params.readVersion || (resolved.executable && params.exec.run))) {
       try {
-        const version = params.readVersion
-          ? await params.readVersion()
-          : await params.exec.run!({
-              executable: resolved.executable!,
-              args: ['--version'],
-              cwd: { root: 'workspace', relativePath: '' },
-            }, params.signal ? { signal: params.signal } : undefined).then((result) => ({
-              ok: result.termination.observed.kind === 'exit' && result.termination.observed.exitCode === 0,
-              stdout: new TextDecoder().decode(result.stdout),
-            }));
-        const generation = version.ok ? readOpenCodeCliVersionDialect(version.stdout) : null;
+        const binaryKey = params.readVersion ? null : await statLocalOpenCodeBinary(resolved.executablePath);
+        const cached = binaryKey !== null ? openCodeDialectProbeByExecutablePath.get(resolved.executablePath) : undefined;
+        let generation: OpenCodeServerDialect | null;
+        if (cached && cached.binary === binaryKey) {
+          generation = cached.generation;
+        } else {
+          const version = params.readVersion
+            ? await params.readVersion()
+            : await params.exec.run!({
+                executable: resolved.executable!,
+                args: ['--version'],
+                cwd: { root: 'workspace', relativePath: '' },
+              }, params.signal ? { signal: params.signal } : undefined).then((result) => ({
+                ok: result.termination.observed.kind === 'exit' && result.termination.observed.exitCode === 0,
+                stdout: new TextDecoder().decode(result.stdout),
+              }));
+          generation = version.ok ? readOpenCodeCliVersionDialect(version.stdout) : null;
+          if (generation !== null && binaryKey !== null) {
+            openCodeDialectProbeByExecutablePath.set(resolved.executablePath, { binary: binaryKey, generation });
+          }
+        }
         if (generation === 'v2') {
           dialect = 'v2';
           knownGeneration = true;

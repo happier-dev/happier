@@ -12,7 +12,8 @@ const requireUi = createRequire(new URL('../ui/package.json', import.meta.url));
 // while each first-party import retains its own package's @/ source authority.
 export default defineConfig({
     ...uiConfig,
-    plugins: [serverWorkspacePackageSourcesPlugin, cliWorkspacePackageSourcesPlugin, ...uiConfig.plugins, tsconfigPaths({ projects: [
+    // Give the UI host's authored exports priority over the server's public-barrel fallback.
+    plugins: [...uiConfig.plugins, serverWorkspacePackageSourcesPlugin, cliWorkspacePackageSourcesPlugin, tsconfigPaths({ projects: [
         fileURLToPath(new URL('./tsconfig.vitest.json', import.meta.url)),
         fileURLToPath(new URL('../ui/tsconfig.json', import.meta.url)),
         fileURLToPath(new URL('../cli/tsconfig.json', import.meta.url)),
@@ -29,12 +30,19 @@ export default defineConfig({
         ...uiConfig.test,
         fileParallelism: false,
         include: [
+            'sources/app/reviews/comments/scopeAttribution.sqlite.composed.integration.spec.ts',
+            'sources/app/api/routes/actions/sessionOrganizationAppearance.sqlite.composed.integration.spec.ts',
+            'sources/app/api/routes/account/accountEncryptionAbsentSettings.sqlite.composed.integration.spec.ts',
+            'sources/app/session/organization/sessionOrganizationReseal.sqlite.composed.integration.spec.ts',
+            'sources/app/session/sessionOwnerOpenAttestationTuple.sqlite.composed.integration.spec.ts',
             'sources/app/artifacts/artifactInventoryPublications.composed.integration.spec.ts',
             'sources/app/api/routes/connect/qualifiedConnectedAccounts/usagePageProjection.composed.integration.spec.ts',
             'sources/app/session/sessionSharedActionConfirmation.sqlite.composed.integration.spec.ts',
+            'sources/app/api/routes/session/sessionReadBatch.sqlite.composed.integration.spec.ts',
             'sources/app/automations/automationCrudService.composed.integration.spec.ts',
             'sources/app/workflows/workflowRunAttention.composed.integration.spec.ts',
             'sources/app/discussions/discussionExternalComposer.sqlite.composed.integration.spec.ts',
+            'sources/app/api/routes/discussions/discussionAttachmentTransport.sqlite.composed.integration.spec.ts',
         ],
         exclude: [],
     },

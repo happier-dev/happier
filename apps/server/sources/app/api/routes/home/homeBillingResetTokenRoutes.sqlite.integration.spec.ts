@@ -1,0 +1,66 @@
+import { randomUUID, createHash } from 'node:crypto';
+import { afterAll, beforeAll, expect, it } from 'vitest';
+import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
+import { db } from '@/storage/db';
+import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { registerAccountPlanRoute } from '@/app/plans/registerAccountPlanRoute';
+import { homeGovernanceRoutes } from './homeGovernanceRoutes';
+
+let harness: LightSqliteHarness;
+beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'home-reset-token-',
+    initAuth: false, initEncrypt: false, initFiles: false }); }, 120_000);
+afterAll(async () => { await harness.close(); });
+
+it('issues one Account-bound reset token to an owner, stores only its hash, and audits without plaintext', async () => {
+    harness.resetEnv();
+    process.env.HAPPIER_PLANS__CONFIG = JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1);
+    const owner = await db.account.create({ data: { publicKey: `reset-owner-${randomUUID()}`, homeRole: 'owner' } });
+    const member = await db.account.create({ data: { publicKey: `reset-member-${randomUUID()}`, homeRole: 'member' } });
+    const target = await db.account.create({ data: { publicKey: `reset-target-${randomUUID()}` } });
+    const unrelated = await db.account.create({ data: { publicKey: `reset-other-${randomUUID()}` } });
+    await withAuthenticatedTestApp(app => {
+        homeGovernanceRoutes(app);
+        registerAccountPlanRoute(app);
+    }, async app => {
+        const payload = { accountId: target.id, meter: 'voice_seconds', amount: 120, reason: 'One-time reset' };
+        const issue = (actorId: string) => app.inject({ method: 'POST', url: '/v1/home/billing/reset/token/issue',
+            headers: { 'x-test-user-id': actorId }, payload });
+        const denied = await issue(member.id);
+        expect(denied.statusCode).toBe(403);
+        expect(denied.json()).toEqual({ error: 'home_governance_forbidden' });
+        expect(await db.usageGrant.count()).toBe(0);
+        const before = Date.now();
+        const response = await issue(owner.id);
+        const after = Date.now();
+        expect(response.statusCode).toBe(200);
+        expect(response.headers['cache-control']).toBe('no-store');
+        const body = response.json() as { token: string; grantId: string; claimExpiresAt: number };
+        expect(body.claimExpiresAt).toBeGreaterThanOrEqual(before + 90 * 86_400_000);
+        expect(body.claimExpiresAt).toBeLessThanOrEqual(after + 90 * 86_400_000);
+        const grant = await db.usageGrant.findUniqueOrThrow({ where: { id: body.grantId } });
+        expect(grant).toMatchObject({ accountId: target.id, ownerId: target.id, ownerKind: 'account',
+            status: 'unredeemed', meter: 'voice_seconds', amount: 120,
+            tokenHash: createHash('sha256').update(body.token).digest('hex') });
+        expect(grant.expiresAt?.getTime()).toBe(body.claimExpiresAt);
+        const audit = await db.homeAdministrationEvent.findMany({ where: { action: 'billing.reset.token.issue' } });
+        expect(audit).toHaveLength(1);
+        expect(audit[0]).toMatchObject({ actorAccountId: owner.id, targetId: target.id,
+            summary: { grantId: body.grantId, meter: 'voice_seconds', amount: 120, reason: 'One-time reset' } });
+        expect(JSON.stringify(grant) + JSON.stringify(audit)).not.toContain(body.token);
+        const redeem = (accountId: string) => app.inject({ method: 'POST', url: '/v1/account/plan/resets/redeem',
+            headers: { 'x-test-user-id': accountId }, payload: { token: body.token } });
+        expect((await redeem(unrelated.id)).statusCode).toBe(404);
+        expect((await redeem(target.id)).statusCode).toBe(200);
+        const withoutNote = await app.inject({ method: 'POST', url: '/v1/home/billing/reset/token/issue',
+            headers: { 'x-test-user-id': owner.id },
+            payload: { accountId: target.id, meter: 'voice_seconds', amount: 60 },
+        });
+        expect(withoutNote.statusCode).toBe(200);
+        expect(await db.homeAdministrationEvent.count({ where: { action: 'billing.reset.token.issue', targetId: target.id } })).toBe(2);
+        delete process.env.HAPPIER_PLANS__CONFIG;
+        const disabled = await issue(owner.id);
+        expect(disabled.statusCode).toBe(404);
+        expect(disabled.json()).toEqual({ error: 'home_plans_unavailable' });
+    });
+});

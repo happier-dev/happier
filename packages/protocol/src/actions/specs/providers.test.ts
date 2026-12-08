@@ -3,12 +3,31 @@ import { PROVIDER_ACTION_SPECS_V1 } from './providers.js';
 import { isProviderActionMachineRequiredV1 } from '../../providers/providerActionsV1.js';
 import { createProviderErrorV1, ProviderErrorV1Schema } from '../../providers/errors.js';
 import { describeApprovalActionFields } from '../actionApprovalPresentation.js';
+import { resolveActionApprovalRouting } from '../actionApprovalPolicy.js';
+import { getActionSpec } from '../actionSpecs.js';
 
 describe('Provider Action placement declarations', () => {
-  it('refreshes usage only as an explicit identity-only external Machine Action', () => {
+  it('requires agent approval for external connection and Agent model refresh', () => {
+    const spec = getActionSpec('providers.models.refresh');
+    const connection = spec.inputSchema.parse({ machineId: 'machine-a', connectionId: 'gateway', forceRefresh: true });
+    const agent = spec.inputSchema.parse({ machineId: 'machine-a', agentTargetKey: 'agent:example.agent/coder', forceRefresh: true });
+    const context = { surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'host' } } as const;
+    expect(resolveActionApprovalRouting({ actionId: spec.id, spec, input: connection, context }).required).toBe(true);
+    expect(spec.safetyForInput?.(connection) ?? spec.safety).toBe('danger');
+    expect(spec.sideEffectClass).toBe('external');
+    expect(resolveActionApprovalRouting({ actionId: spec.id, spec, input: agent, context }).required).toBe(true);
+    expect(spec.safetyForInput?.(agent) ?? spec.safety).toBe('danger');
+    expect(spec.safetyForInput?.({ ...connection, arbitrary: true }) ?? spec.safety).toBe('danger');
+  });
+
+  it('reads Provider usage on the selected Machine without default approval on any surface', () => {
     const spec = PROVIDER_ACTION_SPECS_V1.find(spec => String(spec.id) === 'providers.usage.refresh');
     expect(spec).toBeDefined();
-    expect(spec).toMatchObject({ executionPlacement: 'machine', safety: 'danger', sideEffectClass: 'external' });
+    expect(spec).toMatchObject({ executionPlacement: 'machine', safety: 'safe', sideEffectClass: 'read' });
+    for (const surface of ['ui', 'cli', 'agent', 'mcp'] as const) {
+      expect(resolveActionApprovalRouting({ actionId: spec!.id, spec: spec!,
+        context: { surface, authority: 'account_automation' } })).toMatchObject({ required: false });
+    }
     expect(spec!.inputSchema.parse({ connectionId: 'gateway', machineId: 'hub' }))
       .toEqual({ connectionId: 'gateway', machineId: 'hub' });
     expect(spec!.inputSchema.safeParse({ connectionId: 'gateway', machineId: 'hub', credentialSlotId: 'billing' }).success).toBe(false);
@@ -46,6 +65,21 @@ describe('Provider Action placement declarations', () => {
     ]));
     expect(rows[0]).toMatchObject({ path: 'modelId' });
   });
+  it('rejects the retired Team confirmation subject while retaining personal confirmation', () => {
+    const spec = PROVIDER_ACTION_SPECS_V1.find(spec => spec.id === 'providers.models.experimental.confirm')!;
+    const input = { action: 'confirmExperimental', machineId: 'custodian-machine', connectionId: 'gateway',
+      expectedConnectionRevision: 4, agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'model',
+      compatibilityFingerprint: 'compatibility:v1:reviewed', subject: { kind: 'team_resource',
+        teamId: 'team', resourceId: 'resource', expectedRevision: 2, sourceRevision: 'source-current',
+        deliveryMode: 'vendor-native', application: { agentTargetKey: 'agent:happier.agent.codex/codex',
+          implementationIdentity: { pluginId: 'acme.gateway', localId: 'gateway' },
+          endpointTemplateId: 'responses', protocol: 'openai-responses' } } };
+    expect(spec.inputSchema.safeParse(input).success).toBe(false);
+    expect(spec.inputSchema.safeParse({ ...input, machineId: undefined }).success).toBe(false);
+    expect(spec.inputSchema.safeParse({ ...input, subject: { ...input.subject, arbitrary: true } }).success).toBe(false);
+    const { subject: _subject, machineId: _machine, ...personal } = input;
+    expect(spec.inputSchema.parse(personal)).toEqual(personal);
+  });
   it('retains strict typed refusals in observations without disclosing private Provider payloads', () => {
     const spec = PROVIDER_ACTION_SPECS_V1.find(spec => spec.id === 'providers.probe')!;
     const error = createProviderErrorV1('provider_endpoint_rate_limited', {
@@ -66,7 +100,7 @@ describe('Provider Action placement declarations', () => {
     const spec = PROVIDER_ACTION_SPECS_V1.find(spec => spec.id === 'providers.connections.update')!;
     const rename = { action: 'update', connectionId: 'connection', expectedRevision: 1, displayName: 'Gateway' };
     expect(spec.safetyForInput?.(rename) ?? spec.safety).toBe('safe');
-    for (const input of [undefined, { ...rename, gatewayPlacement: null }, { ...rename, claudeHelperModels: {} },
+    for (const input of [undefined, { ...rename, gatewayPlacement: null }, { ...rename, roleModels: {} },
       { ...rename, template: {} }, { ...rename, unknown: true }]) {
       expect(spec.safetyForInput?.(input) ?? spec.safety).toBe('danger');
     }
@@ -100,7 +134,7 @@ describe('Provider Action placement declarations', () => {
       const spec = PROVIDER_ACTION_SPECS_V1.find(spec => spec.id === id);
       if (!spec) throw new Error(`Missing Provider Action: ${id}`);
       const input = spec.inputSchema.parse(raw);
-      expect(spec.executionPlacementForInput?.(input) ?? spec.executionPlacement, id).toBe(expected);
+      expect(spec.executionPlacementForInput?.(input, undefined, 'ui') ?? spec.executionPlacement, id).toBe(expected);
     }
     expect(PROVIDER_ACTION_SPECS_V1.find(spec => spec.id === 'providers.connections.update')?.executionPlacement).toBe('account');
     expect(PROVIDER_ACTION_SPECS_V1.find(spec => spec.id === 'providers.probe')?.executionPlacement).toBe('machine');

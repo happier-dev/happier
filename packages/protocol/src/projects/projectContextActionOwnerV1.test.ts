@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { readProjectContextEntriesV1, readProjectContextAttachmentTargetV1, updatePersonalProjectContextV1, ProjectContextUpdateInputV1Schema, type ProjectContextActionOwnerDepsV1 } from './projectContextV1.js';
 import type { ProjectAccountOrganizationV1 } from './projectAccountRowsV1.js';
 import type { ProjectSourceV1, ProjectSourcesUpdateInputV1 } from './sources/projectSourceV1.js';
+import { MemoryDocBodyV1Schema } from '../prompts/library/memoryDocV1.js';
 
 function harness() {
   let value: ProjectAccountOrganizationV1 = { hidden: true, pinned: true };
@@ -66,6 +67,24 @@ describe('personal Project context Account Action owner', () => {
     await expect(readProjectContextAttachmentTargetV1({ ...ports,
       readSource: async () => ({ ok: true, source: { ...source, id: 'wrong-source' }, canManage: true }),
     }, target)).rejects.toMatchObject({ code: 'project_context_unavailable' });
+    // HTTP boundaries return either their domain result, an Action failure, or malformed data.
+    // The captured owner must preserve refusals on initial read, attach re-read and write.
+    for (const [raw, code] of [
+      [{ ok: false, errorCode: 'source_backend_unavailable', error: 'Source write refused', effectAttempted: false }, 'source_backend_unavailable'],
+      [{ ok: false, error: 'source_unavailable' }, 'source_unavailable'],
+      [{ unexpected: true }, 'project_context_unavailable'],
+    ] as const) {
+      await expect(readProjectContextAttachmentTargetV1({ ...ports, readSource: async () => raw }, target))
+        .rejects.toMatchObject({ code });
+      let read = 0;
+      const reread = await readProjectContextAttachmentTargetV1({ ...ports,
+        readSource: async () => ++read === 1 ? { ok: true, source, canManage } : raw,
+      }, target);
+      await expect(reread.attach(entry.entry)).rejects.toMatchObject({ code });
+      const write = await readProjectContextAttachmentTargetV1({ ...ports, updateSource: async () => raw }, target);
+      await expect(write.attach(entry.entry)).rejects.toMatchObject({ code,
+        ...('errorCode' in raw ? { errorCode: raw.errorCode, effectAttempted: false } : {}) });
+    }
     await expect(shared.attach({ ...entry.entry, id: 'memory' })).resolves.toBe(true);
     expect(sourceWrites).toMatchObject([{ expectedRevision: 3, sourceId: 'source', patch: { attachment: {
       kind: 'attach', attachment: { purpose: 'context', entry: { id: 'memory' } },
@@ -110,7 +129,7 @@ describe('personal Project context Account Action owner', () => {
     const fixture = harness();
     const result = await updatePersonalProjectContextV1({ ...fixture.deps,
       readArtifact: async () => ({ id: 'doc', revision: { headerVersion: 0, bodyVersion: 0 },
-        header: { kind: 'memory_doc.v1' }, body: JSON.stringify({ v: 1, facts: [], archive: [] }) }),
+        header: { kind: 'memory_doc.v1' }, body: JSON.stringify(MemoryDocBodyV1Schema.parse({ v: 1, index: [], topics: [] })) }),
     }, request());
     expect(result).toMatchObject({ ok: true, revision: 0, row: { promptStack: [{ id: 'entry' }] } });
     expect(fixture.current().writes).toBe(1);

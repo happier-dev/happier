@@ -1,8 +1,12 @@
-import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
+import { SPAWN_SESSION_ERROR_CODES, projectDaemonSpawnUnavailable } from '@/session/shared/spawnSessionContract';
 import { SessionStartupInputRefusalError } from '@/agent/runtime/session/input/sessionStartupInputRefusal';
+import { resolveSessionStartupTimeoutMs } from '@/daemon/spawn/waitForSessionWebhook';
 import type { ProjectSetupOperationContext } from '@/workspaces/projectSetup/projectSetupExecution';
 import { logger } from '@/ui/logger';
-import { readSessionPreparationFailureCode, SESSION_PREPARATION_FAILURE_PREVIEWS } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import type { ExactTrackedRunnerStopWitness } from '@/daemon/sessions/stopSession';
+import { readSessionStartupFailurePreview } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { resolveAgentDisplayTitle } from '@/agent/catalog/agentDisplayTitle';
+import { isSessionSpawnBrokerUnavailable } from '@happier-dev/protocol/spawnSession';
 
 import type { SessionLifecycleActionHandler, SessionLifecycleMachineDeps, SessionLifecycleMachineHandlers } from './sessionLifecycleTypes';
 
@@ -15,60 +19,123 @@ export function createSessionStartupProjectSpawn(input: Readonly<{
 }>): SessionLifecycleMachineHandlers['spawnSession'] {
     const context = input.context;
     const local = context?.localActionContext;
+    const authorization = context?.callerInputAuthorization ?? local?.externalActionExecutionAuthorization;
     const operation: ProjectSetupOperationContext | undefined = context?.signal && local?.operationAcceptance
         && local.operationProgress && local.operationOwnerUpdate && local.operationReview
         ? { signal: context.signal, actionRequestId: local.actionRequestId ?? undefined,
             operationProgress: local.operationProgress, operationOwnerUpdate: local.operationOwnerUpdate,
             operationAcceptance: local.operationAcceptance, operationReview: local.operationReview,
+            ...(local.setupAutostart ? { setupAutostart: local.setupAutostart } : {}),
+            ...(authorization ? { externalActionExecutionAuthorization: authorization,
+                externalActionTarget: authorization.binding.target } : {}),
             ...(local.operationCancellation ? { operationCancellation: local.operationCancellation } : {}),
             ...(local.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: local.requesterWorkAttributionV1 } : {}) }
         : undefined;
-    return async options => {
-        if (operation && (!input.awaitAgentSessionOpen || !input.stopSession)) {
-            return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE,
-                errorMessage: 'Session native startup observation or retirement unavailable' };
+    const retireRefusedRunner = async (sessionId: string, expectedTrackedRunner: ExactTrackedRunnerStopWitness) => {
+        try {
+            const stopped = await input.stopSession!(sessionId, { expectedTrackedRunner });
+            if (stopped !== true && (typeof stopped === 'boolean' || stopped.status !== 'stopped')) {
+                logger.infoFile('[SESSION STARTUP] Refused runner retirement incomplete', { sessionId, stopResult: stopped });
+            }
+        } catch {
+            logger.infoFile('[SESSION STARTUP] Refused runner retirement failed', { sessionId });
         }
-        const result = await input.spawnSession({ ...options, ...(operation ? { projectSetupOperation: operation } : {}) });
-        if (result.type !== 'success' || !result.sessionId || !operation) return result;
+    };
+    return async options => {
+        // Webhook acknowledgement and native open consume one startup budget.
+        // Human setup review retains this original operation and pauses that
+        // budget; it is not evidence that native startup failed.
+        let reviewElapsedMs = 0;
+        let pendingReview: Promise<void> | undefined;
+        const startupOperation: ProjectSetupOperationContext | undefined = operation ? { ...operation, operationReview: {
+            waitForResume: (details, producer) => {
+                const startedAtMs = Date.now();
+                const waiting = operation.operationReview!.waitForResume(details, producer).finally(() => {
+                    reviewElapsedMs += Date.now() - startedAtMs;
+                    if (pendingReview === waiting) pendingReview = undefined;
+                });
+                pendingReview = waiting;
+                return waiting;
+            },
+        } } : undefined;
+        // Resume has no fresh-creation operation, but a webhook still does not
+        // prove that native authentication and Session construction succeeded.
+        const observeNativeOpen = Boolean(operation || (options.existingSessionId && !options.freshSessionCreation));
+        const startupDeadline = observeNativeOpen ? Date.now() + resolveSessionStartupTimeoutMs() : null;
+        if (observeNativeOpen && (!input.awaitAgentSessionOpen || !input.stopSession)) {
+            return projectDaemonSpawnUnavailable('session_startup_observation_unavailable', 'Session native startup observation or retirement unavailable');
+        }
+        const spawnOptions = startupOperation ? { ...options, projectSetupOperation: startupOperation } : options;
+        const result = context?.signal
+            ? await input.spawnSession(spawnOptions, context.signal)
+            : await input.spawnSession(spawnOptions);
+        if (result.type !== 'success' || !result.sessionId || !observeNativeOpen) return result;
         // The native-fork owner awaits this same attestation inside its child
         // cleanup scope. Keep its physical child id available before refusal.
         if (options.nativeForkSource) return result;
-        // The webhook acknowledges physical launch. The original execution
-        // remains active, retaining its setup review and cancellation custody.
-        if (operation.operationAcceptance?.actionId === 'session.spawn_new') {
-            operation.operationAcceptance.accept({ type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' });
+        // Runner-created Sessions first prove their committed id at the webhook.
+        // Daemon-committed launches already offered the same acceptance after attach.
+        // In either case the original operation retains native/input custody.
+        if (operation?.operationAcceptance?.actionId === 'session.spawn_new') {
+            operation.operationAcceptance.accept({ type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted', sessionId: result.sessionId });
         }
-        const opened = await input.awaitAgentSessionOpen!({ sessionId: result.sessionId,
-            timeoutMs: null, signal: operation.signal });
-        operation.signal.throwIfAborted();
-        // Startup has already been admitted. Returning a spawn response would
-        // let creation reconciliation turn the committed row into success.
+        const observe = () => input.awaitAgentSessionOpen!({ sessionId: result.sessionId!,
+            timeoutMs: Math.max(0, startupDeadline! + reviewElapsedMs - Date.now()), signal: context?.signal });
+        let accountedReviewMs = reviewElapsedMs;
+        let opened = await observe();
+        while (opened.status === 'timeout' && (pendingReview || reviewElapsedMs > accountedReviewMs)) {
+            await pendingReview;
+            context?.signal?.throwIfAborted();
+            accountedReviewMs = reviewElapsedMs;
+            opened = await observe();
+        }
+        context?.signal?.throwIfAborted();
+        // A native-mode refusal remains terminal after row commitment;
+        // creation reconciliation must not reinterpret it as success.
         if (opened.status === 'refused') {
             // This operation spawned the refused runner and has not offered its
             // original input. Retire it through the daemon's normal Stop owner,
             // which also suppresses respawn, before releasing startup custody.
             // Native-fork children retain their existing fork cleanup scope above.
-            try {
-                const stopped = await input.stopSession!(result.sessionId, {
-                    expectedTrackedRunner: opened.expectedTrackedRunner,
-                });
-                if (stopped !== true && (typeof stopped === 'boolean' || stopped.status !== 'stopped')) {
-                    logger.infoFile('[SESSION STARTUP] Refused runner retirement incomplete', {
-                        sessionId: result.sessionId, stopResult: stopped,
-                    });
-                }
-            } catch {
-                logger.infoFile('[SESSION STARTUP] Refused runner retirement failed', { sessionId: result.sessionId });
-            }
+            await retireRefusedRunner(result.sessionId, opened.expectedTrackedRunner);
             throw new SessionStartupInputRefusalError({ code: opened.code,
                 message: 'The selected native Agent mode is not available in this Session.' });
         }
-        if (opened.status !== 'opened') {
-            const code = opened.status === 'runner_exited' ? readSessionPreparationFailureCode(opened.code) : null;
-            const message = code ? SESSION_PREPARATION_FAILURE_PREVIEWS[code]
-                : 'Agent runner exited before native Session startup completed';
+        if (opened.status === 'timeout') {
+            const message = 'Agent native Session startup did not complete within the configured startup budget';
             return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED, errorMessage: message,
-                errorDetail: { kind: 'launch_error', code: code ?? SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED, message } };
+                errorDetail: { kind: 'launch_error', code: SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT, message } };
+        }
+        if (opened.status !== 'opened') {
+            const code = opened.status === 'construction_failed' ? opened.failure.code : opened.code;
+            const failureCause = opened.status === 'construction_failed' ? opened.failure.failureCause : opened.failureCause;
+            const agentId = code === 'agent_cli_not_runnable' && options.backendTarget?.kind === 'backend'
+                ? options.backendTarget.backendId : undefined;
+            const message = readSessionStartupFailurePreview(code, agentId ? resolveAgentDisplayTitle(agentId) : null,
+                failureCause)
+                ?? (opened.status === 'construction_failed'
+                    ? 'Agent native Session construction failed'
+                    : 'Agent runner exited before native Session startup completed');
+            const failure = { type: 'error' as const, sessionId: result.sessionId,
+                errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED, errorMessage: message,
+                ...(agentId ? { agentId } : {}),
+                errorDetail: { kind: 'launch_error' as const, code: code ?? SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED, message,
+                    ...(failureCause ? { failureCause } : {}) } };
+            // The committed birth can accept input even though native open is
+            // waiting on its broker. Message admission retains that input;
+            // the existing Pending activation owner owns subsequent launches.
+            const creation = operation?.operationAcceptance?.actionId === 'session.spawn_new';
+            if (creation && isSessionSpawnBrokerUnavailable(failure)) return result;
+            if (opened.status === 'construction_failed') {
+                await retireRefusedRunner(result.sessionId, opened.expectedTrackedRunner);
+            }
+            if (creation && code) {
+                // A definite failure closes this birth. Replaying its key reads
+                // the settled result; opening the retained Session is a new intent.
+                return { ...failure, errorDetail: { ...failure.errorDetail,
+                    failureCause: { phase: 'client_start', failureReason: 'unknown', ...failureCause, retryable: false } } };
+            }
+            return failure;
         }
         return result;
     };

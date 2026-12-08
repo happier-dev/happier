@@ -1,16 +1,18 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { useRouter } from 'expo-router';
-import { useStore } from 'zustand';
 import { PluginUiSurfaceNoticeContext } from '@happier-dev/plugin-ui/advanced';
 
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { useClaimableSurfaceNotice } from '@/components/ui/surfaces/claimableSurfaceNotice';
 import { WidgetFrameBodyNoticeContext, type WidgetFrameBodyNoticeSource } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { buildPluginDetailRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
-import { MACHINES_ADD_ROUTE } from '@/components/settings/machines/collection/machineCollectionModel';
-import { storage } from '@/sync/domains/state/storageStore';
+import { useAddMachineAction } from '@/components/settings/machines/collection/useAddMachineAction';
+import { useStorage } from '@/sync/domains/state/storageStore';
+import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { t } from '@/text';
+import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 
 /**
  * Says once that the Machine a widget runs on cannot be reached — naming it and the way out — once the
@@ -20,50 +22,65 @@ import { t } from '@/text';
  * answers. A plugin's own failure state for that part (plugin-ui `ErrorState`, a failed `SurfaceState`)
  * claims the sentence and says it in its own place with its own action, so only the part that needed
  * the Machine changes; while nothing claims it (an optional part failed quietly), the host says it as
- * one line above the body, with one action, Retry, which asks the body afresh. When no Machine exists at
- * all, retrying cannot help, so the one action is the way forward — adding a machine, or opening the plugin when machines exist but none runs it — in either place.
+ * one line above the body, with one action, Retry, which asks the body afresh. With no Machine, the
+ * replacement body explains the prerequisite and links to Add a machine.
  */
-export function WidgetMachineNoticeBoundary(props: Readonly<{ testID: string; children: React.ReactNode }>): React.ReactElement {
+/** The surrounding surface already presents the Machines card's add recovery. */
+export const WidgetMachineAddRecoveryContext = React.createContext(false);
+
+export function WidgetMachineNoticeBoundary(props: Readonly<{ testID: string; children: React.ReactNode; missingMachineReason?: string }>): React.ReactElement {
+    const surroundingAddRecovery = React.useContext(WidgetMachineAddRecoveryContext);
     const [source, setSource] = React.useState<WidgetFrameBodyNoticeSource | null>(null);
     const [attempt, setAttempt] = React.useState(0);
-    const [claimants, setClaimants] = React.useState<ReadonlySet<string>>(EMPTY_CLAIMANTS);
     const lend = React.useCallback((next: WidgetFrameBodyNoticeSource | null) => setSource(() => next), []);
     const retry = React.useCallback(() => {
         setSource(null);
         setAttempt((current) => current + 1);
     }, []);
-    const claim = React.useCallback((id: string) => {
-        setClaimants((current) => (current.has(id) ? current : new Set(current).add(id)));
-        return () => setClaimants((current) => {
-            if (!current.has(id)) return current;
-            const next = new Set(current);
-            next.delete(id);
-            return next;
-        });
-    }, []);
     const router = useRouter();
+    const addMachineAction = useAddMachineAction(router);
     // Primitive selections keep each snapshot stable by value while the stores change.
-    const sentence = useStore(storage, () => source?.()?.sentence ?? null);
-    const addMachine = useStore(storage, () => source?.()?.addMachine === true);
-    const managePluginId = useStore(storage, () => source?.()?.managePluginId ?? null);
-    const action = React.useMemo(() => addMachine
-        ? { label: t('settings.addMachine'), onPress: () => { runGuardedNavigation(() => router.push(MACHINES_ADD_ROUTE as never)); } }
+    const sentence = useStorage(() => source?.()?.sentence ?? null, MACHINE_NOTICE_INPUTS);
+    const addMachine = useStorage(() => source?.()?.addMachine === true, MACHINE_NOTICE_INPUTS);
+    const managePluginId = useStorage(() => source?.()?.managePluginId ?? null, MACHINE_NOTICE_INPUTS);
+    const suppressedAdd = addMachine && surroundingAddRecovery && props.missingMachineReason === undefined;
+    const action = React.useMemo(() => suppressedAdd ? null : addMachine
+        ? addMachineAction
         : managePluginId
             ? { label: t('settingsPlugins.managePlugin'), onPress: () => { runGuardedNavigation(() => router.push(buildPluginDetailRoute('settings', managePluginId) as never)); } }
-            : undefined, [addMachine, managePluginId, router]);
-    const surfaceNotice = React.useMemo(
-        () => (sentence === null ? null : { sentence, claim, ...(action ? { action } : {}) }),
-        [sentence, claim, action],
-    );
+            : undefined, [suppressedAdd, addMachine, addMachineAction, managePluginId, router]);
+    const needsMachineTitle = t('widgetGlances.needsMachineTitle');
+    const replacement = React.useMemo(() => addMachine && sentence !== null ? (
+        <SurfaceStateCard
+            kind="unavailable"
+            replacesContent
+            scene="noMachines"
+            testID={`${props.testID}-machine-required`}
+            title={needsMachineTitle}
+            reason={props.missingMachineReason ?? sentence}
+            action={action ? { ...action, testID: `${props.testID}-machine-required-action` } : undefined}
+        />
+    ) : null, [action, addMachine, needsMachineTitle, props.missingMachineReason, props.testID, sentence]);
+    // A failure state that claims the notice renders it in its own place.
+    const content = React.useMemo(() => sentence === null ? null : {
+        sentence: replacement ? needsMachineTitle : sentence,
+        ...(action !== undefined ? { action } : {}),
+        ...(replacement ? { replacement } : {}),
+    }, [sentence, action, needsMachineTitle, replacement]);
+    const { notice: surfaceNotice, claimed } = useClaimableSurfaceNotice(content);
+    const recovery = action ?? { label: t('common.retry'), onPress: retry };
+    const commands = useCurrentUiContextLocalCommands(sentence !== null && !claimed && !suppressedAdd
+        ? [{ key: 'recovery', title: recovery.label, invoke: recovery.onPress }] : [],
+    { contextKey: props.testID, unbound: 'local' });
     return (
         <WidgetFrameBodyNoticeContext.Provider value={lend}>
-            {sentence === null || claimants.size > 0 ? null : (
+            {sentence === null || claimed ? null : replacement ?? (
                 <SurfaceStateCard
                     testID={`${props.testID}-machine-notice`}
-                    kind="warning"
+                    kind="unavailable"
                     size="line"
                     title={sentence}
-                    action={action ?? { label: t('common.retry'), onPress: retry }}
+                    action={suppressedAdd ? undefined : { ...recovery, onPress: () => { void commands.invoke('recovery'); } }}
                     accessibilitySemantics="status"
                 />
             )}
@@ -76,5 +93,9 @@ export function WidgetMachineNoticeBoundary(props: Readonly<{ testID: string; ch
     );
 }
 
-const EMPTY_CLAIMANTS: ReadonlySet<string> = new Set();
+// The body lends a live controller query whose inputs can be held in refs.
+const MACHINE_NOTICE_INPUTS = {
+    machines: true, machineListByServerId: true, machineListStatusByServerId: true,
+    settings: ['machineAdministrationTargetsLocalV1'], profileScope: true,
+} satisfies StorageSubscriptionScope;
 const bodyStyle = { flexGrow: 1, minWidth: 0 } as const;

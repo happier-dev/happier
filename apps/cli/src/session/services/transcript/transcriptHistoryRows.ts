@@ -1,6 +1,7 @@
 import { createEmptyCanonicalTurnDiffSuppressionState, rememberSuppressedEmptyCanonicalTurnDiffCallId, shouldSuppressEmptyCanonicalTurnDiffToolResult } from '@happier-dev/protocol/sessions/messages/emptyCanonicalTurnDiffSuppression';
 import type { EmptyCanonicalTurnDiffSuppressionState, ConversationTurnOriginV1 } from '@happier-dev/protocol';
 import { readEmptyCanonicalTurnDiffToolCallId } from '@happier-dev/protocol/sessions/messages/canonicalTurnDiffTool';
+import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 import { decodeBase64, decrypt } from '@/api/encryption';
 import { SessionMessageContentSchema } from '@/api/types';
@@ -240,24 +241,25 @@ function normalizeHistoryItem(
       return null;
     }
 
-    if (format === 'raw') {
-      const rawRow = extractRawRow({
-        decrypted: row.raw,
-        seq: readRowSeq(row),
-        createdAt: readRowCreatedAt(row),
-        fallbackId: readRowId(row),
+    const source = {
+      decrypted: row.raw,
+      seq: readRowSeq(row),
+      createdAt: readRowCreatedAt(row),
+      fallbackId: readRowId(row),
+    };
+    const historyRow = format === 'raw'
+      ? extractRawRow({
+        ...source,
         includeMeta: options.includeMeta,
         includeStructuredPayload: options.includeStructuredPayload,
-      });
-      if (rawRow) return rawRow;
-    } else {
-      const compactRow = extractCompactRow({
-        decrypted: row.raw,
-        seq: readRowSeq(row),
-        createdAt: readRowCreatedAt(row),
-        fallbackId: readRowId(row),
-      });
-      if (compactRow) return applySemanticCompactFallback(row, compactRow);
+      })
+      : applySemanticCompactFallback(row, extractCompactRow(source));
+    if (historyRow) {
+      // The host has already classified and stored the issue. Keep it on the
+      // History row even when other message metadata is omitted.
+      const meta = readObject(readObject(row.raw)?.meta);
+      const issue = meta?.source === 'runtime' ? SessionRuntimeIssueV1Schema.safeParse(meta.runtimeIssueV1) : null;
+      return issue?.success ? { ...historyRow, runtimeIssueV1: issue.data } : historyRow;
     }
   }
 

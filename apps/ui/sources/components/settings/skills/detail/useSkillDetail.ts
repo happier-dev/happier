@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { isActionApprovalDeclinedErrorCode, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
   SKILL_ACTION_OUTPUT_SCHEMAS_V1,
   type SkillLibraryActionInputByIdV1,
@@ -16,8 +16,12 @@ import { useMountedActionExecution } from '@/components/approvals/useMountedActi
 import { saveFileBytes } from '@/sync/runtime/files/saveFileBytes';
 import { useSkillsLibrary } from '@/sync/domains/skills/useSkillsLibrary';
 import { usePromptLibraryCatalogValue } from '@/sync/store/usePromptLibraryCatalog';
+import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
+import { HappyError } from '@/utils/errors/errors';
 
 import { readSkillText } from './skillFileContent';
+import { readSkillActionRefusal } from '../skillActionResult';
+import { acknowledgeSkillActionResult } from '../add/skillInstall';
 
 export type SkillDetailStatus =
   | 'loading'
@@ -31,25 +35,6 @@ export type SkillChange = Omit<
 export type SkillChangeResult =
   | Readonly<{ ok: true; revision: string }>
   | Readonly<{ ok: false; code: string }>;
-
-/** A skill Action's typed refusal, whether the executor returned it as a failed result or as `{ ok: false, code }`. */
-export function readSkillActionRefusal(
-  result: ActionExecuteResult,
-): string | null {
-  if (!result.ok) return result.errorCode ?? result.error ?? 'unknown';
-  const value = result.result;
-  if (
-    value &&
-    typeof value === 'object' &&
-    'ok' in value &&
-    value.ok === false
-  ) {
-    return 'code' in value && typeof value.code === 'string'
-      ? value.code
-      : 'unknown';
-  }
-  return null;
-}
 
 /**
  * One skill as the detail page reads and changes it, entirely through the `skills.*` Actions (C28: no
@@ -167,9 +152,13 @@ export function useSkillDetail(skillId: string | null) {
         const { revision } = SKILL_ACTION_OUTPUT_SCHEMAS_V1[
           'skills.update'
         ].parse(result.ok ? result.result : null);
+        const updated = applyChange(read, change, revision);
+        // Done/blur can be followed by another action before React commits.
+        // The acknowledged revision belongs to this author immediately.
+        if (readRef.current?.skillId === skillId) readRef.current = updated;
         setState((prev) =>
           prev.skillId === skillId && prev.read
-            ? { ...prev, read: applyChange(prev.read, change, revision) }
+            ? { ...prev, read: updated }
             : prev,
         );
         return { ok: true, revision };
@@ -188,7 +177,12 @@ export function useSkillDetail(skillId: string | null) {
         skillId,
         ...(file ? { file } : {}),
       });
-      if (readSkillActionRefusal(result)) return null;
+      const refusal = readSkillActionRefusal(result);
+      if (refusal) {
+        if (!file) return null;
+        requireActionSuccess(result);
+        throw new HappyError(refusal, false, { code: refusal });
+      }
       return SkillReadResultV1Schema.parse(result.ok ? result.result : null);
     },
     [execute, skillId],
@@ -196,32 +190,31 @@ export function useSkillDetail(skillId: string | null) {
 
   /** Adopt a read the page asked for (Take theirs, Keep mine's base). */
   const adopt = React.useCallback((read: SkillReadResultV1) => {
+    // Keep mine can save immediately, before React commits the adopted revision.
+    readRef.current = read;
     setState({ skillId: read.skillId, read, status: 'ready', errorCode: null });
   }, []);
 
   /** The Action owns confirmation; `'cancelled'` when the person declines its policy prompt. */
-  const remove = React.useCallback(async (): Promise<boolean | 'cancelled'> => {
+  const remove = React.useCallback(async (): Promise<true | 'cancelled'> => {
     const read = readRef.current;
-    if (!skillId || !read) return false;
+    if (!skillId || !read) throw new HappyError('not_ready', false, { code: 'not_ready' });
     const result = await execute(
       'skills.delete',
       { skillId, expectedRevision: read.revision },
     );
     if (!result.ok && isActionApprovalDeclinedErrorCode(result.errorCode)) return 'cancelled';
-    if (readSkillActionRefusal(result)) return false;
+    requireActionSuccess(result);
     SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.delete'].parse(
-      result.ok ? result.result : null,
+      result.result,
     );
     return true;
   }, [execute, skillId]);
 
-  const duplicate = React.useCallback(async (): Promise<string | null> => {
+  const duplicate = React.useCallback(async () => {
     if (!skillId) return null;
     const result = await execute('skills.duplicate', { skillId });
-    if (readSkillActionRefusal(result)) return null;
-    return SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.duplicate'].parse(
-      result.ok ? result.result : null,
-    ).skillId;
+    return acknowledgeSkillActionResult('skills.duplicate', result);
   }, [execute, skillId]);
 
   /** "Export as .zip": the Agent Skills archive the one `skills.export` Action builds, handed to the person. */

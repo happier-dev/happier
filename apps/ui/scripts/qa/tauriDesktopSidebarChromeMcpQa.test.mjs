@@ -13,7 +13,8 @@ test('tauri desktop-sidebar-chrome QA exposes a deterministic capture plan', asy
 
     const { stdout } = await execFileAsync(process.execPath, [scriptPath, '--json'], {
         cwd: dirname(dirname(scriptsDir)),
-        env: { ...process.env },
+        // This capture-plan fixture must not inherit the running Stack's driver port.
+        env: { ...process.env, HAPPIER_TAURI_MCP_APP_IDENTIFIER: undefined, HAPPIER_TAURI_MCP_PORT: '9225' },
         encoding: 'utf8',
     });
 
@@ -52,7 +53,7 @@ test('tauri desktop-sidebar-chrome QA exposes a deterministic capture plan', asy
     assert.deepEqual(payload.plan.steps[3].selectors, [
         '[data-testid="desktop-unauth-shell-chrome"]',
         '[data-testid="desktop-window-controls-host"]',
-        '[data-testid="desktop-update-indicator-host"]',
+        '[data-testid="welcome-footer-trailing"]',
     ]);
     assert.deepEqual(payload.plan.steps[4].selectors, [
         '[data-testid="desktop-narrow-shell-chrome"]',

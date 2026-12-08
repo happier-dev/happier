@@ -5,10 +5,25 @@ import {
     createDiscussionSelectionInteractiveExecutionRunDraftDetailsTab,
     resolveExecutionRunLaunchTitle,
     createInteractiveExecutionRunDraftDetailsTab,
+    createComparisonReviewExecutionRunDraftDetailsTab,
     resolveExecutionRunLauncherIntent,
 } from './executionRunLauncherModel';
 
 describe('execution Run conversation details resources', () => {
+    it('preserves a captured comparison and narration choice in the same detached Run start destination', () => {
+        const comparisonReview = { cwd: '/work', comparison: { kind: 'branch' as const, base: 'main', head: 'HEAD' },
+            comparisonId: 'captured-range', scopeLabel: 'main → HEAD', defaultWalkthrough: true,
+            preselectedEngineIds: ['coderabbit'] };
+        expect(createComparisonReviewExecutionRunDraftDetailsTab(comparisonReview, { machineId: 'machine-a', cwd: '/work' }).resource)
+            .toEqual({ kind: 'executionRunLauncher', intent: 'review', sessionId: null,
+                workspace: { machineId: 'machine-a', cwd: '/work' }, comparisonReview });
+    });
+    it('retains the authorized evidence Session when a Workspace starts a private comparison', () => {
+        const comparisonReview = { cwd: '/work', comparison: { kind: 'session' as const },
+            scopeLabel: 'Session changes', defaultWalkthrough: true };
+        expect(createComparisonReviewExecutionRunDraftDetailsTab(comparisonReview, undefined, 'evidence-session').resource)
+            .toMatchObject({ sessionId: 'evidence-session', comparisonReview });
+    });
     it('preserves detached Machine authority when a launcher becomes a known Run with recovery', () => {
         expect(createExecutionRunDetailsTab('run_1', { retryInputLocalId: 'input_1' }, 'Question', {
             machineId: 'machine-a', cwd: '/work',
@@ -53,9 +68,9 @@ describe('execution Run conversation details resources', () => {
             messageIds: ['message_1'],
             draftCorrelationId: 'draft_1',
         };
-        expect(createDiscussionSelectionInteractiveExecutionRunDraftDetailsTab({ source, initialText: 'Investigate this' })).toMatchObject({
+        expect(createDiscussionSelectionInteractiveExecutionRunDraftDetailsTab({ source, sessionId: 'origin-session', initialText: 'Investigate this' })).toMatchObject({
             key: 'execution-run-conversation-draft:discussion:draft_1',
-            resource: { kind: 'executionRunLauncher', mode: 'conversation', source, initialInstructions: 'Investigate this' },
+            resource: { kind: 'executionRunLauncher', mode: 'conversation', sessionId: 'origin-session', source, initialInstructions: 'Investigate this' },
         });
     });
 });

@@ -1,13 +1,16 @@
 import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
+import { createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
 import {
     derivePluginDaemonContributionRegistrationRights,
     PLUGIN_CONTRIBUTION_CATALOG_V2,
-    PluginManifestV2Schema,
-    VoiceProviderContributionSchema,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/plugins/contributions/catalog';
+import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
+import { PluginActionConnectedAccountPurposeBindingV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
+import { VoiceProviderContributionSchema } from '@happier-dev/protocol/plugins/contributions/voice';
 import { prepareDefaultProviderStateSharingChangeV1, readProviderStateSharingRiskAgentIdsV1 } from '@happier-dev/protocol/actions/settings/providerStateSharingMutations';
 import { ConnectedServicesProviderStateSharingSettingsV1Schema } from '@happier-dev/protocol/account/settings/connected-services';
+import { normalizePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 
 import type {
     AgentCliAuthContributionV1,
@@ -31,10 +34,7 @@ import {
     normalizePluginAccountCollectionMigrationRuntimeProjection,
     projectPluginAccountCollectionDeclaration,
 } from './definePlugin.js';
-import {
-    normalizePluginAccountCollectionMigrationRuntimeProjection as normalizePluginAccountCollectionMigrationRuntimeProjectionFromHostRegistration,
-    projectPluginAccountCollectionDeclaration as projectPluginAccountCollectionDeclarationFromHostRegistration,
-} from './host/registration/index.js';
+import { normalizePluginAccountCollectionMigrationRuntimeProjection as normalizePluginAccountCollectionMigrationRuntimeProjectionFromAuthoringProjections } from '@happier-dev/cli-common/plugins/registration/authoringProjections';
 import type {
     DefinePluginInput,
     ComposerControlAuthorInteraction,
@@ -106,15 +106,32 @@ import type {
 } from './storage/database.js';
 import type { AgentExternalSessionsContribution } from './externalSessions.js';
 import type { ManagedProviderRuntime } from './providers/index.js';
-import {
-    readPluginActionInputParser,
-    readPluginActionResultParser,
-} from './host/registration/actionInputParser.js';
-import { createPluginRegistrationScope } from './host/registration/index.js';
+import { readPluginActionInputParser, readPluginActionResultParser } from '@happier-dev/cli-common/plugins/registration/actionInputParser';
+import { createPluginRegistrationScope } from './registration/scope.js';
 import type { VoiceProvidersRegistrationApi } from './voice/projections.js';
 import type { SpeechProviderRuntime, VoiceSpeechSynthesizeRequest } from './voice/speech.js';
 
 describe('declarative plugin workflows', () => {
+    it('projects public UI translation Resource references into an admitted manifest', () => {
+        const plugin = definePlugin({
+            id: 'com.acme.copy', version: '1.0.0',
+            resources: { 'copy-en': { kind: 'asset', path: 'assets/i18n/en.json', contentType: 'application/json' } },
+            ui: { translations: [{ locale: 'en', resourceId: 'copy-en' }] },
+        });
+        const parsed = parsePluginManifest(plugin.manifest);
+        expect(parsed.ok).toBe(true);
+        if (!parsed.ok) throw new Error(JSON.stringify(parsed.diagnostics));
+        expect(parsed.manifest.contributes.ui?.translations).toEqual([{ locale: 'en', resourceId: 'copy-en' }]);
+        const inline = definePlugin({
+            id: 'com.acme.inline-copy', version: '1.0.0',
+            ui: { translations: [{ locale: 'en', messages: { title: 'Title' } }] },
+        });
+        const inlineParsed = parsePluginManifest(inline.manifest);
+        expect(inlineParsed.ok).toBe(true);
+        if (!inlineParsed.ok) throw new Error(JSON.stringify(inlineParsed.diagnostics));
+        expect(inlineParsed.manifest.contributes.ui?.translations).toEqual([{ locale: 'en', messages: { title: 'Title' } }]);
+    });
+
     it('retains static system prompts without granting retired adapter registration', async () => {
         const plugin = definePlugin({
             id: 'com.acme.prompts',
@@ -239,9 +256,30 @@ void undefined; /* @sdk-negative-type-case-end */
 void undefined; /* @sdk-negative-type-case-end */
 
 describe('definePlugin', () => {
+    it('retains canonical native-service companion paths in authored Action purpose bindings', () => {
+        const binding = {
+            path: 'accountRef', purpose: 'forge-read', nativeServicePath: 'nativeServiceId',
+        } as const satisfies NonNullable<PluginActionDeclaration['connectedAccountPurposeBindings']>[number];
+        const plugin = definePlugin({ id: 'acme.native-purpose', version: '1.0.0',
+            actions: { read: { title: 'Read', connectedAccountPurposeBindings: [binding],
+                run: () => ({ read: true }) } },
+        });
+        const projected = plugin.manifest.contributes?.actions?.[0]?.connectedAccountPurposeBindings;
+        expect(projected).toEqual([binding]);
+        if (!Array.isArray(projected)) throw new Error('Expected projected purpose bindings');
+        expect(PluginActionConnectedAccountPurposeBindingV2Schema.parse(projected?.[0])).toEqual(binding);
+    });
+
     it('publishes authored confirmation facts through the canonical manifest parser', () => {
         const declaration = {
             title: 'Delete', confirmVerb: { key: 'actions.delete', fallback: 'Delete' }, irreversible: true,
+            inputSchema: { type: 'object', properties: {
+                entry: { type: 'object', properties: { id: { type: 'string' } } },
+            } },
+            confirmation: {
+                title: 'Delete this entry?',
+                inputFields: [{ path: 'entry.id', title: 'Entry' }],
+            },
         } as const satisfies PluginActionDeclaration;
         const plugin = definePlugin({ id: 'acme.confirmation', version: '1.0.0', displayName: 'Confirmation',
             actions: { remove: { ...declaration, run: () => ({ removed: true }) } },
@@ -499,7 +537,7 @@ describe('definePlugin', () => {
         const register = vi.fn();
         await plugin.activate({ actions: { register } } as never);
         expect(register).toHaveBeenCalledOnce();
-        expect(register).toHaveBeenCalledWith('daemonAction', daemonRun);
+        expect(register).toHaveBeenCalledWith('daemonAction', daemonRun, undefined);
 
         expect(() => definePlugin({
             id: 'acme.client-action-inline-handler',
@@ -519,7 +557,7 @@ describe('definePlugin', () => {
                     run: async () => null,
                 },
             },
-        } as never)).toThrow(/client action.*handler/i);
+        } as never).manifest).toThrow(/client action.*handler/i);
     });
 
     it('infers the daemon execution target from a root handler and projects SDK defaults', async () => {
@@ -543,13 +581,59 @@ describe('definePlugin', () => {
         }]);
         const register = vi.fn();
         await plugin.activate({ actions: { register } } as never);
-        expect(register).toHaveBeenCalledWith('inspect', run);
+        expect(register).toHaveBeenCalledWith('inspect', run, undefined);
 
         expect(() => definePlugin({
             id: 'acme.action-without-target',
             version: '1.0.0',
             actions: { inspect: { title: 'Inspect' } },
-        } as never)).toThrow(/root handler/i);
+        } as never).manifest).toThrow(/root handler/i);
+    });
+
+    it('shares admitted schema graphs across captured Action declarations', () => {
+        const contract = defineComposableProtocolObject({
+            entryId: defineComposableProtocolString({ minLength: 1 }),
+            nested: defineComposableProtocolObject({ enabled: defineComposableProtocolLiteral(true) }, { policy: 'closed' }),
+        }, { policy: 'closed' });
+        const schema = contract.jsonSchema;
+        const plugins = Array.from({ length: 4 }, (_, pluginIndex) => definePlugin({
+            id: `acme.shared-schema-${pluginIndex}`,
+            version: '1.0.0',
+            actions: Object.fromEntries(Array.from({ length: 128 }, (_, index) => [`inspect-${index}`, {
+                title: 'Inspect', surfaces: ['plugin'] as const,
+                inputSchema: schema, resultSchema: schema,
+                run: () => ({ entryId: 'example', nested: { enabled: true } }),
+            }])),
+        }));
+        const retainedSchemas = new Set(plugins.flatMap(plugin => (
+            plugin.manifest.contributes.actions?.flatMap(action => [action.inputSchema, action.resultSchema]) ?? []
+        )));
+        expect(retainedSchemas.size).toBe(1);
+        expect(retainedSchemas.has(schema)).toBe(true);
+        expect(Object.isFrozen(schema)).toBe(true);
+    });
+
+    it('captures shallow-frozen caller schemas without treating them as admitted graphs', () => {
+        const field = { type: 'string' as const, minLength: 1 };
+        const schema = Object.freeze({
+            type: 'object' as const, properties: { value: field },
+            required: ['value'], additionalProperties: false,
+        });
+        // An original input mapped to an admitted snapshot is not itself branded.
+        normalizePluginJsonSchema(schema);
+        field.minLength = 3;
+        const plugin = definePlugin({
+            id: 'acme.caller-schema', version: '1.0.0',
+            actions: { inspect: {
+                title: 'Inspect', surfaces: ['plugin'], inputSchema: schema,
+                run: () => undefined,
+            } },
+        });
+        field.minLength = 9;
+        expect(plugin.manifest.contributes.actions?.[0]?.inputSchema).toEqual({
+            type: 'object', properties: { value: { type: 'string', minLength: 3 } },
+            required: ['value'], additionalProperties: false,
+        });
     });
 
     it('captures the authored definition graph before later caller mutation', async () => {
@@ -598,7 +682,7 @@ describe('definePlugin', () => {
         const [registration] = scope.commit();
         if (registration?.family !== 'resources') throw new Error('Expected Resource registration');
         runtime.read = () => 'replacement';
-        expect(registration.value.read({ signal: new AbortController().signal, context: { kind: 'global' } })).toBe('committed:1');
+        expect(registration.value.read(createTestResourceInvocationContext({ signal: new AbortController().signal, context: { kind: 'global' } }))).toBe('committed:1');
         expect(runtime.reads).toBe(1);
     });
 
@@ -717,7 +801,7 @@ describe('definePlugin', () => {
                     interceptor: async (request) => ({ decision: 'continue', request }),
                 },
             },
-        })).not.toThrow();
+        }).manifest).not.toThrow();
     });
 
     it('closes every catalog family over an adapter or descriptor-only policy', () => {
@@ -734,7 +818,7 @@ describe('definePlugin', () => {
         expect(policyFamilies).toEqual(sourceCatalogFamilies);
         expect(deriveDefinePluginDescriptorOnlyContributionFamilies(
             sourcePluginContributionCatalog,
-        )).toContain('voiceModelPacks');
+        )).toContain('modelPacks');
         expect(DEFINE_PLUGIN_FAMILY_POLICY_V2.composerReferences).toMatchObject({
             classification: 'adapter',
             authorKey: 'composer',
@@ -802,20 +886,18 @@ describe('definePlugin', () => {
             withoutRuntimeAdapter,
         )).toThrow(/missing adapters: actions/iu);
 
-        // `resources` used to be the descriptor-only example here. EU-4b gave
-        // its dynamic arm a runtime producer, so it is now a genuine adapter
-        // family; `commands` is the current runtime-free family.
+        // Roles are cold descriptors with no runtime adapter.
         const withDescriptorAdapter = {
             ...DEFINE_PLUGIN_FAMILY_POLICY_V2,
-            commands: {
-                ...policyRecord.commands,
+            roles: {
+                ...policyRecord.roles,
                 classification: 'adapter' as const,
             },
         };
         expect(() => assertDefinePluginCatalogFamilyPolicyClosure(
             sourcePluginContributionCatalog,
             withDescriptorAdapter,
-        )).toThrow(/extra adapters: commands/iu);
+        )).toThrow(/extra adapters: roles/iu);
 
         const withoutNestedAdapter = {
             ...DEFINE_PLUGIN_FAMILY_POLICY_V2,
@@ -870,7 +952,7 @@ describe('definePlugin', () => {
                 classification: 'adapter',
                 authorKey: 'composer',
             },
-            voiceModelPacks: { classification: 'descriptor-only' },
+            modelPacks: { classification: 'descriptor-only' },
             openableContentViewers: { classification: 'descriptor-only' },
             accountCollections: { classification: 'descriptor-only' },
         });
@@ -1016,7 +1098,7 @@ describe('definePlugin', () => {
     });
 
     it('requires explicit detailed target facts for non-app high-level UI placements', () => {
-        const untypedDefinePlugin = definePlugin as (input: unknown) => unknown;
+        const untypedDefinePlugin = definePlugin as (input: unknown) => { readonly manifest: unknown };
 
         expect(() => untypedDefinePlugin({
             id: 'com.acme.missing-session-target',
@@ -1028,7 +1110,7 @@ describe('definePlugin', () => {
                     renderer: { kind: 'declarative', root: { kind: 'text', text: 'Details' } },
                 }],
             },
-        })).toThrow('ui.surfaces details requires an explicit target');
+        }).manifest).toThrow('ui.surfaces details requires an explicit target');
     });
 
     it('emits raw browser target and action facts through the canonical Action identity', () => {
@@ -1139,7 +1221,7 @@ describe('definePlugin', () => {
 
         expect(() => definePlugin(
             malformedInput as unknown as Parameters<typeof definePlugin>[0],
-        )).toThrow(/Account Collection.*projects.*tasks/iu);
+        ).manifest).toThrow(/Account Collection.*projects.*tasks/iu);
     });
 
     it('accepts a trusted accessor-backed Account Collection id while preserving key identity', () => {
@@ -1336,7 +1418,7 @@ describe('definePlugin', () => {
     });
 
     it('projects every r1.0 Composer family from the grouped author namespace', async () => {
-        /* @sdk-negative-type-case:src-definePlugin-test-ts-composer-icon:Q29tcG9zZXIgYXV0aG9yIGljb25zIG11c3QgbWF0Y2ggdGhlIHJ1bnRpbWUgbWFuaWZlc3QgdG9rZW4gc2V0Lg:ZGVmaW5lQ29tcG9zZXJDb250cm9sKHsgbGFiZWw6ICdJbnZhbGlkIGljb24gY29udHJhY3QnLCBpY29uOiAnZWRpdCcsIGludGVyYWN0aW9uOiB7IGtpbmQ6ICdhY3Rpb24nLCBhY3Rpb246ICdleGFtcGxlLmFjdGlvbicgfSB9KTs */
+        /* @sdk-negative-type-case:src-definePlugin-test-ts-composer-icon:Q29tcG9zZXIgYXV0aG9yIGljb25zIG11c3QgbWF0Y2ggdGhlIHJ1bnRpbWUgbWFuaWZlc3QgdG9rZW4gc2V0Lg:ZGVmaW5lQ29tcG9zZXJDb250cm9sKHsgbGFiZWw6ICdJbnZhbGlkIGljb24gY29udHJhY3QnLCBpY29uOiAnbm90LWEtcGx1Z2luLWljb24nLCBpbnRlcmFjdGlvbjogeyBraW5kOiAnYWN0aW9uJywgYWN0aW9uOiAnZXhhbXBsZS5hY3Rpb24nIH0gfSk7 */
         void undefined; /* @sdk-negative-type-case-end */
         const search = vi.fn(async () => [{
             id: 'issue:42',
@@ -1568,6 +1650,7 @@ describe('definePlugin', () => {
             id: 'index',
             migrations: [{ version: 1, id: 'create-index' }],
             incumbentQueryFixtureId: 'current-index-readable',
+            retention: [{ table: 'records', timeColumn: 'at' }],
         } as const satisfies PluginDaemonDatabaseDeclaration;
         const migration: DaemonDatabaseMigration = {
             version: 1,
@@ -1585,6 +1668,7 @@ describe('definePlugin', () => {
                 index: {
                     migrations: [migration],
                     incumbentQueryFixture,
+                    retention: [{ table: 'records', timeColumn: 'at' }],
                 },
             },
         });
@@ -1601,6 +1685,7 @@ describe('definePlugin', () => {
             index: {
                 migrations: [migration],
                 incumbentQueryFixture,
+                retention: [{ table: 'records', timeColumn: 'at' }],
             },
         });
 
@@ -1685,17 +1770,12 @@ describe('definePlugin', () => {
             ],
         });
         expect(staticTasksDeclaration).not.toHaveProperty('migrations.0.migrate');
-        expect(readFileSync(new URL('./host/registration/index.public.ts', import.meta.url), 'utf8')).toContain(
-            "export { projectPluginAccountCollectionDeclaration } from '../../definePlugin.js';",
-        );
-        expect(projectPluginAccountCollectionDeclarationFromHostRegistration)
-            .toBe(projectPluginAccountCollectionDeclaration);
         expect(plugin.collectionMigrations).toEqual({ tasks: migrations });
         const publicRootProjection: PluginAccountCollectionMigrationRuntimeProjectionFromPublicRoot =
             plugin.collectionMigrations;
-        expect(normalizePluginAccountCollectionMigrationRuntimeProjectionFromHostRegistration)
+        expect(normalizePluginAccountCollectionMigrationRuntimeProjectionFromAuthoringProjections)
             .toBe(normalizePluginAccountCollectionMigrationRuntimeProjection);
-        expect(normalizePluginAccountCollectionMigrationRuntimeProjectionFromHostRegistration(
+        expect(normalizePluginAccountCollectionMigrationRuntimeProjectionFromAuthoringProjections(
             publicRootProjection,
             declarations,
         )).toEqual(plugin.collectionMigrations);
@@ -1764,7 +1844,7 @@ describe('definePlugin', () => {
         } as never);
 
         expect(register).toHaveBeenCalledOnce();
-        expect(register).toHaveBeenCalledWith('inspect', run);
+        expect(register).toHaveBeenCalledWith('inspect', run, undefined);
     });
 
     it('does not manufacture a human placement for a plugin-only Action declaration', () => {
@@ -1832,9 +1912,59 @@ describe('definePlugin', () => {
         expect(plugin.manifest.contributes.actions).toEqual([
             expect.objectContaining({
                 id: 'inspect',
+                // U0 authoring: an explicit surface list is the exposure decision.
                 surfaces: ['ui'],
                 placementBindings: ['commandPalette'],
             }),
+        ]);
+    });
+
+    it('keeps event-source setup Actions out of the default palette while honoring explicit placements', () => {
+        const pluginId = 'example.event-source-actions';
+        const action = {
+            title: 'Choose repository',
+            surfaces: ['plugin', 'ui', 'cli', 'agent', 'mcp'],
+            run: async () => undefined,
+        } as const;
+        const event = (localId: string, sourcePluginId = pluginId) => ({
+            declaration: {
+                kind: 'event' as const,
+                title: 'Repository changed',
+                payloadSchema: { type: 'object' },
+                automation: {
+                    v: 1 as const,
+                    eligible: true as const,
+                    source: {
+                        sourceContractVersion: 1,
+                        supportedObservationTransports: ['checkpointedPull'] as const,
+                        sourceConfigSchema: { type: 'object' },
+                        setupActionRef: { pluginId: sourcePluginId, localId },
+                    },
+                },
+            },
+        });
+        const plugin = definePlugin({
+            id: pluginId,
+            version: '0.1.0',
+            actions: {
+                setup: action,
+                explicit: { ...action, placementBindings: ['commandPalette'] },
+                mounted: { ...action, placementBindings: [] },
+                inspect: action,
+            },
+            events: {
+                changed: event('setup'),
+                published: event('explicit'),
+                mounted: event('mounted'),
+                external: event('inspect', 'example.other-source'),
+            },
+        });
+
+        expect(plugin.manifest.contributes.actions).toEqual([
+            expect.objectContaining({ id: 'setup', placementBindings: [] }),
+            expect.objectContaining({ id: 'explicit', placementBindings: ['commandPalette'] }),
+            expect.objectContaining({ id: 'mounted', placementBindings: [] }),
+            expect.objectContaining({ id: 'inspect', placementBindings: ['commandPalette'] }),
         ]);
     });
 
@@ -2209,7 +2339,7 @@ describe('definePlugin', () => {
                     factory: executionOnlyFactory,
                 },
             },
-        })).toThrow(/distinct named runner leaf/i);
+        }).manifest).toThrow(/distinct named runner leaf/i);
     });
 
     it('requires and registers the exact External Sessions facet declared by an Agent', async () => {
@@ -2255,7 +2385,7 @@ describe('definePlugin', () => {
             agents: {
                 assistant: { declaration, factory: executionOnlyFactory },
             },
-        })).toThrow(/External Sessions.*required|requires.*External Sessions/iu);
+        }).manifest).toThrow(/External Sessions.*required|requires.*External Sessions/iu);
 
         const plugin = definePlugin({
             id: 'example.agent-external',
@@ -2302,7 +2432,7 @@ describe('definePlugin', () => {
             id: 'example.agent-terminal-missing',
             version: '0.1.0',
             agents: { assistant: { declaration } },
-        })).toThrow(/terminal.*requires|requires.*terminal/iu);
+        }).manifest).toThrow(/terminal.*requires|requires.*terminal/iu);
 
         const plugin = definePlugin({
             id: 'example.agent-terminal',
@@ -2348,7 +2478,7 @@ describe('definePlugin', () => {
                     terminal: { resolveLaunch: () => ({ argv: [] }) },
                 } as never,
             },
-        })).toThrow(/owns its terminal surface in the runtime it returns/iu);
+        }).manifest).toThrow(/owns its terminal surface in the runtime it returns/iu);
     });
 
     it('keeps Agent executable-binding construction local to definePlugin', () => {
@@ -2371,7 +2501,7 @@ describe('definePlugin', () => {
                     },
                 },
             },
-        } as unknown as Parameters<typeof definePlugin>[0])).toThrow(
+        } as unknown as Parameters<typeof definePlugin>[0]).manifest).toThrow(
             /requires a runtime factory/iu,
         );
     });
@@ -2379,17 +2509,19 @@ describe('definePlugin', () => {
     it.each([
         ['raw contributes', { contributes: {} }, /raw contributes|host-generated projection output/iu],
         ['unknown field', { surprise: true }, /unknown.*surprise|surprise.*unknown/iu],
+        ['retired commands family', { commands: {} }, /commands/iu],
+        ['retired tools family', { tools: {} }, /tools/iu],
     ] as const)('fails closed for cast/runtime %s input', (_label, extra, expected) => {
         expect(() => definePlugin({
             id: 'example.invalid-runtime-key',
             version: '0.1.0',
             ...extra,
-        } as unknown as Parameters<typeof definePlugin>[0])).toThrow(expected);
+        } as unknown as Parameters<typeof definePlugin>[0]).manifest).toThrow(expected);
     });
 
     it.each([
-        ['descriptor family array', { commands: [] }, /'commands'/u],
-        ['descriptor family null', { tools: null }, /'tools'/u],
+        ['descriptor family array', { roles: [] }, /'roles'/u],
+        ['descriptor family null', { roles: null }, /'roles'/u],
         ['descriptor family scalar', { resources: 'packaged' }, /'resources'/u],
         ['contribution points scalar', { contributionPoints: 7 }, /'contributionPoints'/u],
         ['targeted contributions array', { contributesTo: [] }, /'contributesTo'/u],
@@ -2406,7 +2538,7 @@ describe('definePlugin', () => {
                 id: 'example.malformed-family-container',
                 version: '0.1.0',
                 ...extra,
-            } as unknown as Parameters<typeof definePlugin>[0]);
+            } as unknown as Parameters<typeof definePlugin>[0]).manifest;
             expect(define).toThrow(TypeError);
             expect(define).toThrow(expected);
         },
@@ -2417,16 +2549,16 @@ describe('definePlugin', () => {
             id: 'example.omitted-family',
             version: '0.1.0',
         }).manifest.contributes as Readonly<Record<string, unknown>>;
-        expect(omitted).not.toHaveProperty('commands');
+        expect(omitted).not.toHaveProperty('roles');
         expect(omitted).not.toHaveProperty('targetedPluginContributions');
 
         const declaredEmpty = definePlugin({
             id: 'example.empty-family',
             version: '0.1.0',
-            commands: {},
+            roles: {},
             contributesTo: {},
         }).manifest.contributes as Readonly<Record<string, unknown>>;
-        expect(declaredEmpty.commands).toEqual([]);
+        expect(declaredEmpty.roles).toEqual([]);
         expect(declaredEmpty.targetedPluginContributions).toEqual([]);
     });
 
@@ -2544,6 +2676,7 @@ describe('definePlugin', () => {
             }>) => screenText.includes(promptText),
         }) satisfies AgentTerminalPromptSubmitVerificationPolicyV1;
         const connectedAccountLaunch = Object.freeze({
+            switchContinuity: { continuityMode: 'restart_same_home', supportedTransitions: ['connected_to_connected'] } as const,
             requestAuthUses: Object.freeze([Object.freeze({
                 purpose: 'model_upstream',
                 materialization: Object.freeze({
@@ -2578,6 +2711,7 @@ describe('definePlugin', () => {
         const vendorResumeSupport = Object.freeze({
             supportsVendorResume: () => true,
         }) satisfies AgentExperimentalVendorResumeSupportContributionV1;
+        const accountSettings = { settingLocalIds: ['retention'], apply: async () => ({ applied: true }) };
         const plugin = definePlugin({
             id: 'example.complete-agent-registration',
             version: '0.1.0',
@@ -2609,16 +2743,21 @@ describe('definePlugin', () => {
                     preflightSessionControls,
                     terminalPromptSubmitVerification,
                     connectedAccountLaunch,
+                    accountSettings,
                     sessionStartup,
                     vendorResumeSupport,
                 },
             },
+        });
+        expect(plugin.manifest.contributes.agents?.[0]).toMatchObject({
+            accountSettings: { settingLocalIds: ['retention'] },
         });
         const register = vi.fn();
 
         // Cold catalogs carry the same public capability and consent facts as
         // the executable descriptor, without publishing native-home entries.
         expect(plugin.manifest.contributes.agents?.[0]?.capabilities).toMatchObject({
+            connectedToNativeSwitchUnsupported: true,
             providerStateSharing: {
                 config: { supported: true, modes: ['linked', 'isolated'] },
                 state: { supported: true, modes: ['shared', 'isolated'],
@@ -2652,6 +2791,7 @@ describe('definePlugin', () => {
             preflightSessionControls,
             terminalPromptSubmitVerification,
             connectedAccountLaunch,
+            accountSettings,
             sessionStartup,
             vendorResumeSupport,
         });
@@ -2803,7 +2943,7 @@ describe('definePlugin', () => {
                         platforms: ['web'],
                         capabilities: {
                             turn: { cancelResponse: false, bargeIn: false },
-                            tools: { effectCalls: 'none' },
+
                         },
                         client: {
                             artifactId: 'browser-voice',
@@ -2866,10 +3006,6 @@ describe('definePlugin', () => {
                 'augment-action': {
                     declaration: {
                         on: 'action.execute.before',
-                        hookApiVersion: 1,
-                        category: 'augmentation',
-                        scope: 'tool',
-                        executionKind: 'augment',
                     },
                     handler: beforeHook,
                 },
@@ -2891,10 +3027,12 @@ describe('definePlugin', () => {
             },
         });
 
-        expect(plugin.manifest.contributes.hooks).toContainEqual({
+        const parsedHooks = parsePluginManifest(plugin.manifest);
+        expect(parsedHooks.ok).toBe(true);
+        if (!parsedHooks.ok) throw new Error(JSON.stringify(parsedHooks.diagnostics));
+        expect(parsedHooks.manifest.contributes.hooks).toContainEqual({
             id: 'augment-action',
             on: 'action.execute.before',
-            hookApiVersion: 1,
             category: 'augmentation',
             scope: 'tool',
             executionKind: 'augment',
@@ -3010,15 +3148,9 @@ describe('definePlugin', () => {
             actions: {
                 inspect: {
                     title: 'Inspect',
+                    cli: { path: ['inspect'] },
                     execution: { target: 'daemon' },
                     run: async () => undefined,
-                },
-            },
-            commands: {
-                'inspect-command': {
-                    title: 'Inspect',
-                    path: ['inspect'],
-                    action: 'inspect',
                 },
             },
             resources: {
@@ -3110,12 +3242,9 @@ describe('definePlugin', () => {
             },
         });
 
-        expect(plugin.manifest.contributes.commands ?? []).toContainEqual({
-            id: 'inspect-command',
-            title: 'Inspect',
-            path: ['inspect'],
-            action: 'inspect',
-        });
+        expect(plugin.manifest.contributes.actions).toContainEqual(expect.objectContaining({
+            id: 'inspect', cli: { path: ['inspect'] },
+        }));
         expect(plugin.manifest.contributes.resources ?? []).toContainEqual({
             id: 'readme',
             kind: 'asset',
@@ -3216,6 +3345,14 @@ void 0; /* @sdk-negative-type-case-end */
                     },
                 },
             } satisfies PluginAgentDefinition;
+            type AuthoredAccountPurpose = NonNullable<PluginAgentDefinition['declaration']['connectedAccounts']>[number];
+            const declaredAccountPurpose: AuthoredAccountPurpose = {
+                purpose: 'primary', service: 'account', credentialKinds: ['token'],
+            };
+            // @ts-expect-error Authored purposes can only name known credential kinds.
+            const unknownCredentialKind: AuthoredAccountPurpose = { purpose: 'primary', service: 'account', credentialKinds: ['unknown-kind'] };
+            void declaredAccountPurpose;
+            void unknownCredentialKind;
             const registrationOwnedLocator = {
                 module: './agent/runtime/factory.js',
                 export: 'createAgentRuntime',
@@ -3262,7 +3399,7 @@ void 0; /* @sdk-negative-type-case-end */
                     },
                 },
             },
-        } as unknown as Parameters<typeof definePlugin>[0]);
+        } as unknown as Parameters<typeof definePlugin>[0]).manifest;
 
         expect(defineHostOwnedAgentWithLocator).toThrow(
                 /cannot declare a custom Session runner leaf/iu,
@@ -3306,7 +3443,7 @@ void 0; /* @sdk-negative-type-case-end */
                     },
                 },
             },
-        })).toThrow(/requires an External Sessions contribution/u);
+        }).manifest).toThrow(/requires an External Sessions contribution/u);
 
         const projectedTerminalSurfaces: ('terminal' | 'externalSessions')[] = ['terminal'];
         expect(() => definePlugin({
@@ -3321,7 +3458,7 @@ void 0; /* @sdk-negative-type-case-end */
                     externalSessions: {} as AgentExternalSessionsContribution,
                 },
             },
-        })).toThrow(/without declaring the External Sessions surface/u);
+        }).manifest).toThrow(/without declaring the External Sessions surface/u);
     });
 
     it('reserves declarative ACP resume-only sources for the host contribution', () => {
@@ -3358,7 +3495,7 @@ void 0; /* @sdk-negative-type-case-end */
             },
         };
 
-        expect(() => definePlugin(input)).not.toThrow();
+        expect(() => definePlugin(input).manifest).not.toThrow();
         expect(() => definePlugin({
             ...input,
             agents: {
@@ -3367,7 +3504,7 @@ void 0; /* @sdk-negative-type-case-end */
                     externalSessions: {} as AgentExternalSessionsContribution,
                 },
             },
-        } as unknown as Parameters<typeof definePlugin>[0])).toThrow(/host-owned ACP session-list contribution/);
+        } as unknown as Parameters<typeof definePlugin>[0]).manifest).toThrow(/host-owned ACP session-list contribution/);
     });
 
     it('activates an all-resume-only ACP Agent without a plugin External Sessions runtime', async () => {
@@ -3488,7 +3625,7 @@ void 0; /* @sdk-negative-type-case-end */
             systemTools: {
                 'assistant-cli': { title: 'Assistant CLI', executableNames: ['assistant'] },
             },
-        })).toThrow(
+        }).manifest).toThrow(
             /resume-only External Sessions source requires an ACP Session-primary Agent/u,
         );
     });
@@ -3637,7 +3774,7 @@ void 0; /* @sdk-negative-type-case-end */
         // Not the executable surface, so it is the declared JSON Schema arm.
         // Protocol's normalizer is the one owner that admits or rejects that
         // arm, and executable members are not strict JSON.
-        })).toThrow(/Invalid plugin JSON Schema/i);
+        }).manifest).toThrow(/Invalid plugin JSON Schema/i);
     });
 
     it('rejects malformed contribution protocol ids before authoring projects a manifest', () => {
@@ -4452,6 +4589,29 @@ void 0; /* @sdk-negative-type-case-end */
         expect(() => defineContributionPoint([v1, v2, v3, v4, v5])).toThrow(/at most four protocol epochs/u);
     });
 });
+describe('manifest secret source activation', () => {
+    it('projects only the cold declaration and activates its private acquisition runtime', async () => {
+        const runtime = {
+            async acquire() { return { ok: true as const, value: 'private-acquisition' }; },
+        };
+        const plugin = definePlugin({
+            id: 'example.secrets',
+            version: '0.1.0',
+            secretSources: { keychain: { declaration: { title: 'Local keychain' }, runtime } },
+        });
+        expect(plugin.manifest.contributes?.secretSources).toEqual([
+            { id: 'keychain', title: 'Local keychain' },
+        ]);
+        expect(JSON.stringify(plugin.manifest)).not.toContain('private-acquisition');
+        const testkit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin });
+        try {
+            expect(testkit.registration('secretSources', 'keychain')).toEqual(runtime);
+        } finally {
+            await testkit.dispose();
+        }
+    });
+});
+
 describe('manifest capture source activation', () => {
     it('registers the declared source through public activation and offers frames through the retained runtime', async () => {
         const plugin = definePlugin({ id: 'example.capture', version: '0.1.0', captureSources: {
@@ -4480,7 +4640,7 @@ describe('manifest project native adapter activation', () => {
         const plugin = definePlugin({ id: 'example.native', version: '0.1.0', projectNativeAdapters: {
             tasks: { declaration: { files: ['tasks.toml'], roles: ['detect'] },
                 runtime: { async detect(request) {
-                    return { entries: [{ source: { kind: 'pluginNative', adapter: request.adapter, file: 'tasks.toml', target: 'check' }, usage: 'script' }], environments: [], devcontainers: [], coverage: 'complete', diagnostics: [] };
+                    return { entries: [{ source: { kind: 'pluginNative', adapter: request.adapter, file: 'tasks.toml', target: 'check' }, usage: 'script' }], toolchains: [], devcontainers: [], coverage: 'complete', diagnostics: [] };
                 } },
             },
         } });
@@ -4492,7 +4652,7 @@ describe('manifest project native adapter activation', () => {
         } finally { await testkit.dispose(); }
         const scope = createPluginRegistrationScope({ pluginId: 'example.native', target: { realm: 'daemon' }, rights: [{ family: 'projectNativeAdapters', localId: 'tasks', target: { realm: 'daemon' }, projectNativeAdapterRoles: ['detect'] }] });
         scope.api.projectNativeAdapters.register('tasks', {
-            async detect() { return { entries: [], environments: [], devcontainers: [], coverage: 'complete', diagnostics: [] }; },
+            async detect() { return { entries: [], toolchains: [], devcontainers: [], coverage: 'complete', diagnostics: [] }; },
             async resolveCommand() { return { kind: 'unsupported', code: 'not_admitted' }; },
         });
         expect(() => scope.commit()).toThrow(/runtime roles do not match/u);

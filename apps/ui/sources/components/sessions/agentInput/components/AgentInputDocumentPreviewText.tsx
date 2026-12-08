@@ -8,14 +8,13 @@ import {
   MULTI_TEXT_INPUT_BASE_LINE_HEIGHT,
 } from '@/components/ui/forms/multiTextInputTypography';
 import { Typography } from '@/constants/Typography';
+import { AGENT_INPUT_NATIVE_FIELD_PADDING_Y } from './agentInputChromeStyles';
 
 import {
   splitAgentInputDocumentPreviewText,
+  type AgentInputDocumentPreviewReference,
   type AgentInputDocumentPreviewTextProps,
 } from './agentInputDocumentPreviewTypes';
-
-/** The native field's vertical inset (`MultiTextInput` in `AgentInput`). */
-const FIELD_PADDING_Y = 8;
 
 const styles = StyleSheet.create((theme) => ({
   text: {
@@ -23,7 +22,10 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: MULTI_TEXT_INPUT_BASE_FONT_SIZE,
     lineHeight: MULTI_TEXT_INPUT_BASE_LINE_HEIGHT,
     color: theme.colors.input.text,
-    paddingVertical: FIELD_PADDING_Y,
+    paddingVertical: AGENT_INPUT_NATIVE_FIELD_PADDING_Y,
+  },
+  outsideField: {
+    paddingVertical: 0,
   },
   placeholder: {
     color: theme.colors.composer.chipTint,
@@ -36,6 +38,25 @@ const styles = StyleSheet.create((theme) => ({
   },
 }));
 
+/** One placed reference drawn as the native field's inline chip label, wherever a composer text is read. */
+export function AgentInputInlineReferenceChip(
+  props: Readonly<{ reference: AgentInputDocumentPreviewReference; token: string }>,
+): React.ReactElement {
+  const { theme } = useUnistyles();
+  return (
+    <Text
+      style={[
+        styles.chip,
+        { backgroundColor: referenceChipFill(theme.colors.input.text) },
+        props.reference.unavailable || props.reference.state === 'unavailable' || props.reference.state === 'removed'
+          ? styles.unavailable : null,
+      ]}
+    >
+      {` ${props.reference.label} `}
+    </Text>
+  );
+}
+
 /**
  * A composer document's text as the native field draws it, without the native editor: the written
  * text with each placed reference as its inline chip label on the quiet-ink fill.
@@ -43,30 +64,28 @@ const styles = StyleSheet.create((theme) => ({
 export function AgentInputDocumentPreviewText(
   props: AgentInputDocumentPreviewTextProps,
 ): React.ReactElement {
-  const { theme } = useUnistyles();
   if (props.value.length === 0) {
     return (
-      <Text style={[styles.text, styles.placeholder]}>{props.placeholder}</Text>
+      <Text testID="agent-input-document-preview-text" numberOfLines={props.singleLine ? 1 : undefined}
+        style={[styles.text, styles.placeholder, props.fieldInset === false ? styles.outsideField : null]}>{props.placeholder}</Text>
     );
   }
-  const fill = referenceChipFill(theme.colors.input.text);
   return (
-    <Text testID="agent-input-document-preview-text" style={styles.text}>
+    <Text testID="agent-input-document-preview-text" numberOfLines={props.singleLine ? 1 : undefined}
+      style={[styles.text, props.fieldInset === false ? styles.outsideField : null]}>
       {splitAgentInputDocumentPreviewText(props.value, props.references).map(
         (segment) =>
           segment.kind === 'text' ? (
             segment.text
           ) : (
-            <Text
+            <AgentInputInlineReferenceChip
               key={`r${segment.reference.start}`}
-              style={[
-                styles.chip,
-                { backgroundColor: fill },
-                segment.reference.unavailable ? styles.unavailable : null,
-              ]}
-            >
-              {` ${segment.reference.label} `}
-            </Text>
+              reference={segment.reference}
+              token={props.value.slice(
+                segment.reference.start,
+                segment.reference.end,
+              )}
+            />
           ),
       )}
     </Text>

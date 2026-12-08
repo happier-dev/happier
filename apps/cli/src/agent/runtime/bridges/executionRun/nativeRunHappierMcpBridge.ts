@@ -1,0 +1,130 @@
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { isPluginError, type PluginServices } from '@happier-dev/plugin-sdk';
+import { parsePluginHostActionInvocation } from '@happier-dev/plugin-sdk/actions';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { PluginInvocableActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
+import { actionInputIssueFailure, actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
+import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { z } from 'zod/mini';
+import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
+import { createHappierActionIngressExecutor } from '@/agent/permissions/happierActionPermission';
+import { resolveHappierMcpServerConfig } from '@/agent/runtime/createHappierMcpBridge';
+import { sessionMcpAgentLaunchContextFile } from '@/daemon/agentIsolation/agentLaunchMaterials';
+import { registerHappierMcpBuiltInTools } from '@/mcp/server/registerHappierMcpBuiltInTools';
+import { registerSessionMcpEndpointSession } from '@/mcp/runtime/sessionMcpHostEndpoint';
+import { serveSessionMcpRelayUpgrade } from '@/mcp/runtime/sessionMcpRelayEndpoint';
+import { createManagedMcpNativeRequestServer, type ManagedSessionMcpToolsBridge } from '@/mcp/runtime/sessionMcpToolsBridge';
+import { createStatelessMcpRequestHandler } from '@/mcp/runtime/statelessMcpRequestHandler';
+import type { HostAgentNativeMcpPlacement } from '@/plugins/runtime/invocation/services/exec';
+
+/** Present the Run's existing invocation Actions; the endpoint never grants authority. */
+export async function createNativeRunHappierMcpBridge(input: Readonly<{
+    services: PluginServices;
+    placement: HostAgentNativeMcpPlacement;
+    signal: AbortSignal;
+    directory: string;
+    machineId: string;
+    sessionWorkspace?: WorkspaceAddressV1 | null;
+    mcpToolCallIdMetaKey?: string;
+    readPermission: Parameters<typeof createHappierActionIngressExecutor>[0]['readPermission'];
+}>) {
+    const bridge = createActionToolExecutorBridge({
+        executor: createHappierActionIngressExecutor({
+          readPermission: input.readPermission,
+          executor: {
+            async execute(actionId, rawInput, context) {
+                try {
+                    // Input refusals use the Action executor's content-free repair envelope,
+                    // the answer a Session's Agent gets for the same input; never rejected values.
+                    const contribution = parseQualifiedPluginActionId(actionId);
+                    if (contribution) {
+                        const json = StrictJsonValueSchema.safeParse(rawInput);
+                        if (!json.success) return actionInputValidationFailure(json.error);
+                        return { ok: true, result: await input.services.actions.execute(contribution,
+                            json.data, { signal: context?.signal ?? input.signal }) };
+                    }
+                    if (!PluginInvocableActionIdSchema.safeParse(actionId).success) {
+                        return actionInputIssueFailure({ code: 'unknown_action', path: ['actionId'] });
+                    }
+                    let request: ReturnType<typeof parsePluginHostActionInvocation>;
+                    try {
+                        request = parsePluginHostActionInvocation(actionId, rawInput);
+                    } catch (error) {
+                        if (error instanceof z.core.$ZodError) return actionInputValidationFailure(error);
+                        throw error;
+                    }
+                    return { ok: true, result: await input.services.actions.execute(request.actionId, request.input,
+                        { signal: context?.signal ?? input.signal }) };
+                } catch (error) {
+                    if (!isPluginError(error)) throw error;
+                    return { ok: false, errorCode: error.code, error: error.message, details: error.data.details };
+                }
+            },
+          },
+        }),
+        surface: 'agent', defaultSessionMachineId: input.machineId, defaultSessionRootPath: input.directory,
+        defaultSessionWorkspace: input.sessionWorkspace,
+    });
+    const createServer = (signal: AbortSignal) => {
+        const mcp = new McpServer({ name: 'Happier', version: '1.0.0' });
+        registerHappierMcpBuiltInTools(mcp, {
+            surface: 'agent', workingDirectory: input.directory, sessionMachineId: input.machineId,
+            sessionWorkspace: input.sessionWorkspace,
+            deps: {
+                ...bridge,
+                resolveActionOptions: args => bridge.resolveActionOptions(args, undefined),
+                changeTitle: async () => ({ success: false, errorCode: 'session_not_selected' }),
+                executeActionByToolName: (name, args, sessionId, options) => bridge.executeActionByToolName(name, args, sessionId,
+                    { ...options, signal: options?.signal ? AbortSignal.any([signal, options.signal]) : signal }),
+            },
+        });
+        return mcp;
+    };
+    const requests = createStatelessMcpRequestHandler({ signal: input.signal, createServer });
+    const prepared = input.placement.kind === 'prepared' ? input.placement : undefined;
+    const holderScope = Object.freeze({});
+    const retirements: (() => Promise<void>)[] = [];
+    const registerRelay = async (createRequestServer: () => McpServer, handleRequest?: typeof requests.handleRequest) => {
+        input.signal.throwIfAborted();
+        const registration = await registerSessionMcpEndpointSession(prepared?.localTransport, {
+            // This Run admits by its registration bearer. It has no Session Agent tree.
+            holderScope,
+            handleRequest,
+            handleUpgrade: (request, socket, head) => serveSessionMcpRelayUpgrade(request, socket, head, {
+                // The canonical endpoint already selected this exact registration.
+                admit: async () => !input.signal.aborted,
+                createRequestServer: async () => createRequestServer(),
+                forwardResources: handleRequest ? true : 'read',
+                lifetimeSignal: input.signal,
+            }),
+        });
+        retirements.push(registration.retire);
+        input.signal.throwIfAborted();
+        // A cross-UID endpoint has no daemon context file. Use the context path
+        // published by this Run's native launch. The bearer selects the source.
+        const relay = prepared ? { localContext: registration.localContext,
+            contextFilePath: sessionMcpAgentLaunchContextFile(prepared.runtimeHome) } : registration;
+        return { registration, config: resolveHappierMcpServerConfig(relay, prepared?.managedHappierBinaryPath) };
+    };
+    const dispose = async () => {
+        try { await Promise.all(retirements.map(retire => retire())); }
+        finally { await requests.dispose(); }
+    };
+    try {
+        const { registration, config } = await registerRelay(() => createServer(input.signal), requests.handleRequest);
+        return {
+            readContext: () => registration.localContext,
+            mcpServer: config,
+            async registerManagedRelay(source: string, bridge: ManagedSessionMcpToolsBridge) {
+                const relay = await registerRelay(() => createManagedMcpNativeRequestServer({ source, bridge,
+                    executionSignal: input.signal, toolCallIdMetaKey: input.mcpToolCallIdMetaKey }));
+                return relay.config;
+            },
+            dispose,
+        };
+    } catch (error) {
+        await dispose().catch(() => undefined);
+        throw error;
+    }
+}

@@ -1,20 +1,24 @@
 import * as React from 'react';
 import { View, type LayoutChangeEvent } from 'react-native';
+import { z } from 'zod';
 import { HAPPIER_FIELD_BOX_METRICS, HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { ArtifactHeaderMetadataV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 
 import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
-import type { CodeEditorHandle } from '@/components/ui/code/editor/codeEditorTypes';
+import { usePublishCurrentUiContext } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
+import type { CurrentUiContextMountedEnrichment } from '@/components/appShell/currentUiContext/currentUiContextModel';
+import type { TextEditorHandle } from '@/components/ui/code/editor/codeEditorTypes';
 import { MarkdownCodeEditorField } from '@/components/ui/markdown/editor/MarkdownCodeEditorField';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { ItemList } from '@/components/ui/lists/ItemList';
-import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
 import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { Modal } from '@/modal';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { t } from '@/text';
+import { resolveActionExecutionErrorMessage, resolveActionExecutionFailureTitle } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { useUnsavedChangesBeforeRemoveGuard } from '@/utils/navigation/useUnsavedChangesBeforeRemoveGuard';
 import { runUnsavedChangesGuard, type ActiveUnsavedChangesGuard } from '@/utils/navigation/runGuardedNavigation';
@@ -24,9 +28,13 @@ import { artifactViewRoute } from './artifactBrowserModel';
 import { useArtifactActionsClient, type ArtifactQuota } from './artifactActionsClient';
 import { ArtifactQuotaNotice } from './ArtifactQuotaNotice';
 import { ArtifactView } from './ArtifactView';
+import { presentArtifactActionFailure } from './artifactActionFailure';
+import { alertActionFailure } from '@/utils/errors/alertActionFailure';
+
+const mountedEditInput = z.strictObject({ expectedText: z.string(), replacement: z.string() });
 
 /**
- * Writing a document: its title edited in the page header, its Markdown below, one Save. A save the
+ * Writing a document: its title edited in the page header, its body below, one Save. A save the
  * server refuses for a budget keeps every edit and names the size and the cap (lab A8p).
  */
 export function ArtifactEditor(props: Readonly<{ artifact: DecryptedArtifact | null; mode: 'new' | 'edit' }>): React.ReactElement {
@@ -44,9 +52,60 @@ export function ArtifactEditor(props: Readonly<{ artifact: DecryptedArtifact | n
     const [saving, setSaving] = React.useState(false);
     const [quota, setQuota] = React.useState<ArtifactQuota | null>(null);
     const [conflict, setConflict] = React.useState(false);
-    const editorRef = React.useRef<CodeEditorHandle | null>(null);
-    // A new document starts with the cursor in its source, as the field did.
-    React.useEffect(() => { if (mode === 'new') editorRef.current?.focus?.(); }, [mode]);
+    const editorRef = React.useRef<TextEditorHandle | null>(null);
+    const lastAgentEdit = React.useRef<Readonly<{ before: string; after: string }> | null>(null);
+    const draftId = React.useId();
+    const canEditText = mode === 'new' || (opening?.isDecrypted === true && typeof opening.body === 'string');
+    const mountedContext = React.useMemo<CurrentUiContextMountedEnrichment | null>(() => {
+        if (!scope || !canEditText) return null;
+        const unavailable = () => ({ ok: false as const, code: 'unavailable' as const });
+        return {
+            recordRef: opening ? { kind: 'artifact', id: opening.id } : { kind: 'artifact-draft', id: draftId },
+            entity: { kind: 'artifact', label: t('artifacts.bodyLabel') },
+            commands: [{
+                title: t('common.edit'),
+                description: 'Replace the draft text using expectedText and replacement. The expected text must match the current draft.',
+                command: { kind: 'hostLocal', invoke: async ({ input, signal }) => {
+                    const edit = mountedEditInput.safeParse(input);
+                    if (!edit.success) return { ok: false, code: 'denied', errorCode: 'invalid_parameters' };
+                    const editor = editorRef.current;
+                    if (!editor?.runCommand) return unavailable();
+                    await editor.flushPendingChange();
+                    if (signal.aborted || editorRef.current !== editor) return unavailable();
+                    if (editor.getValue() !== edit.data.expectedText) return { ok: false, code: 'denied', errorCode: 'version_mismatch' };
+                    if (edit.data.expectedText === edit.data.replacement) return { ok: true };
+                    editor.runCommand({ replaceDocument: edit.data.replacement });
+                    await editor.flushPendingChange();
+                    lastAgentEdit.current = { before: edit.data.expectedText, after: edit.data.replacement };
+                    return { ok: true };
+                } },
+            }, {
+                title: t('common.undo'),
+                command: { kind: 'hostLocal', invoke: async ({ signal }) => {
+                    const editor = editorRef.current;
+                    if (!editor?.runCommand) return unavailable();
+                    await editor.flushPendingChange();
+                    if (signal.aborted || editorRef.current !== editor) return unavailable();
+                    const edit = lastAgentEdit.current;
+                    if (!edit) return unavailable();
+                    if (editor.getValue() !== edit.after) return { ok: false, code: 'denied', errorCode: 'version_mismatch' };
+                    editor.runCommand({ replaceDocument: edit.before });
+                    lastAgentEdit.current = null;
+                    await editor.flushPendingChange();
+                    return { ok: true };
+                } },
+            }],
+        };
+    }, [canEditText, draftId, opening, scope]);
+    usePublishCurrentUiContext(mountedContext);
+    const initialFocusRequested = React.useRef(false);
+    // Engines boot after the page mounts. Ask once when the active surface can accept focus;
+    // a mode switch must not take the cursor back from the title or another control.
+    const focusNewDocument = React.useCallback(() => {
+        if (mode !== 'new' || initialFocusRequested.current) return;
+        initialFocusRequested.current = true;
+        editorRef.current?.focus?.();
+    }, [mode]);
     const draftChanged = React.useCallback((title: string, body: string) => mode === 'new'
         ? title.trim().length > 0 || body.trim().length > 0
         : title !== (opening?.title ?? '') || body !== (opening?.body ?? ''), [mode, opening]);
@@ -87,15 +146,17 @@ export function ArtifactEditor(props: Readonly<{ artifact: DecryptedArtifact | n
             if (!outcome.ok) {
                 if (outcome.failure.quota) { setQuota(outcome.failure.quota); return false; }
                 if (outcome.failure.code === 'version_mismatch') { setConflict(true); return false; }
-                throw new Error(outcome.failure.code);
+                alertActionFailure(presentArtifactActionFailure(outcome.failure, mode === 'new' ? t('artifacts.createError') : t('artifacts.updateError')));
+                return false;
             }
             ignoreRef.current = true;
             isDirtyRef.current = false;
             if (mode === 'new') router.replace(artifactViewRoute(outcome.value.artifactId) as never);
             else safeRouterBack({ router, fallbackHref: '/artifacts' });
             return true;
-        } catch {
-            await Modal.alert(t('common.error'), mode === 'new' ? t('artifacts.createError') : t('artifacts.updateError'));
+        } catch (failure) {
+            await Modal.alert(resolveActionExecutionFailureTitle(failure, t('common.error')),
+                resolveActionExecutionErrorMessage(failure, mode === 'new' ? t('artifacts.createError') : t('artifacts.updateError')));
             return false;
         } finally {
             setSaving(false);
@@ -140,7 +201,8 @@ export function ArtifactEditor(props: Readonly<{ artifact: DecryptedArtifact | n
     }
 
     return (
-        <ItemList testID={`artifact-editor:${mode}`} onLayout={measureViewport}>
+        // The source sits in the column the Doc is read in, so editing never shifts the page sideways.
+        <ItemList testID={`artifact-editor:${mode}`} onLayout={measureViewport} pageColumn="wide">
             <PageHeader
                 testID="artifact-editor:header"
                 title={title || t('artifacts.untitled')}
@@ -162,7 +224,6 @@ export function ArtifactEditor(props: Readonly<{ artifact: DecryptedArtifact | n
             ) : null}
             {quota ? <ArtifactQuotaNotice testID="artifact-editor:quota" quota={quota} /> : null}
             {/* The source is the page (lab A8p): on the canvas, unframed, filling the window below the header. */}
-            {/* The app's one Markdown source editor (Prompts, Skills and Board notes use it too). */}
             <View onLayout={measureBodyTop}>
                 <PageContentColumn style={BODY_INSET}>
                     <View style={bodyFrame}>
@@ -170,9 +231,12 @@ export function ArtifactEditor(props: Readonly<{ artifact: DecryptedArtifact | n
                             testID="artifact-editor:body"
                             resetKey={opening?.id ?? 'new'}
                             value={body}
-                            language="markdown"
+                            placeholder={t('artifacts.bodyPlaceholder')}
+                            accessibilityLabel={t('artifacts.bodyLabel')}
+                            language={isArtifactHtmlHeaderV1(opening?.rawHeader ?? opening?.header) ? 'html' : 'markdown'}
                             onChange={setBody}
                             editorRef={editorRef}
+                            onReady={focusNewDocument}
                             presentation="canvas"
                         />
                     </View>
@@ -184,5 +248,5 @@ export function ArtifactEditor(props: Readonly<{ artifact: DecryptedArtifact | n
 
 /** The source never draws shorter than a short note (sixteen field lines), even in a short window. */
 const MIN_BODY_HEIGHT_PX = 16 * HAPPIER_FIELD_BOX_METRICS.lineHeightPx;
-/** On the sections' text edge, like the notices above it. */
-const BODY_INSET = { paddingHorizontal: resolveItemGroupContentHorizontalInsetPx() } as const;
+/** The document starts on its title's edge: the page text inset. */
+const BODY_INSET = { paddingHorizontal: HAPPIER_PAGE_METRICS.pageTextInsetPx } as const;

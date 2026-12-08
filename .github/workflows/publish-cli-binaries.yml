@@ -11,6 +11,7 @@ on:
         options:
           - preview
           - dev
+          - alpha
           - stable
       source_ref:
         description: "Source ref to publish (auto => dev:dev, preview:preview, stable:main)"
@@ -69,6 +70,14 @@ on:
         type: string
   workflow_call:
     inputs:
+      trust_roots_result:
+        required: false
+        default: ""
+        type: string
+      source_contracts_result:
+        required: false
+        default: ""
+        type: string
       channel:
         required: true
         type: string
@@ -115,7 +124,7 @@ on:
     outputs:
       version:
         description: Exact immutable CLI version published by this invocation
-        value: ${{ jobs.publish.outputs.version || jobs.release_actor_guard.outputs.resume_version }}
+        value: ${{ jobs.publish.outputs.version || jobs.prepare.outputs.resume_version }}
 
 permissions:
   contents: read
@@ -124,14 +133,55 @@ concurrency:
   group: publish-cli-binaries-${{ github.repository }}-${{ inputs.channel }}
   cancel-in-progress: false
 
+env:
+  HAPPIER_BUILD_DEFAULT_PROFILE_JSON: '{"accountService":{"url":"https://api.happier.dev"},"home":{"url":"https://api.happier.dev","webappUrl":"https://cloud.happier.dev"},"personalHome":{"value":"offer"}}'
+  HAPPIER_RELEASE_SOURCE_CONTRACTS_RESULT: ${{ inputs.source_contracts_result }}
+  HAPPIER_RELEASE_TRUST_ROOTS_RESULT: ${{ inputs.trust_roots_result }}
+
 jobs:
   trusted_ref_guard:
     name: Trust called workflow repository and ref
-    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     steps:
       - name: Reject cross-repository or untrusted workflow control
+        env:
+          CALLER_REPOSITORY: ${{ github.repository }}
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_REF: ${{ job.workflow_ref }}
+        run: |
+          set -euo pipefail
+          test "$CALLER_REPOSITORY" = "$WORKFLOW_REPOSITORY"
+          case "$WORKFLOW_REF" in
+            "$WORKFLOW_REPOSITORY/.github/workflows/publish-cli-binaries.yml@refs/heads/v0.3"|\
+            "$WORKFLOW_REPOSITORY/.github/workflows/publish-cli-binaries.yml@refs/heads/dev"|\
+            "$WORKFLOW_REPOSITORY/.github/workflows/publish-cli-binaries.yml@refs/heads/preview"|\
+            "$WORKFLOW_REPOSITORY/.github/workflows/publish-cli-binaries.yml@refs/heads/main") ;;
+            *) echo "Untrusted CLI publisher control ref: $WORKFLOW_REF" >&2; exit 1 ;;
+          esac
+    if: ${{ !(github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
+
+  prepare:
+    if: ${{ !cancelled() && true && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) }}
+    name: Prepare authorized publisher source and version
+    needs:
+      - trusted_ref_guard
+    timeout-minutes: 45
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      source_sha: ${{ steps.source.outputs.source_sha }}
+      version: ${{ steps.version.outputs.version }}
+      base_version: ${{ steps.candidate_base.outputs.base_version }}
+      embedded_policy_env: ${{ steps.channel_meta.outputs.embedded_policy_env }}
+      candidate_artifact_id: ${{ steps.candidate_provenance.outputs.artifact_id }}
+      resume_version: ${{ steps.resume.outputs.version }}
+    steps:
+      - name: Validate publisher inputs
         env:
           CHANNEL: ${{ inputs.channel }}
           CANDIDATE_ONLY: ${{ inputs.candidate_only }}
@@ -142,7 +192,6 @@ jobs:
           CANDIDATE_SOURCE_SHA: ${{ inputs.candidate_source_sha }}
           EVENT_NAME: ${{ github.event_name }}
           TOP_LEVEL_WORKFLOW_REF: ${{ github.workflow_ref }}
-          CALLER_REPOSITORY: ${{ github.repository }}
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_REF: ${{ job.workflow_ref }}
         run: |
@@ -195,6 +244,7 @@ jobs:
           fi
           if [ "$CANDIDATE_ONLY" = "true" ]; then
             case "$CHANNEL:$WORKFLOW_REF" in
+              "alpha:$WORKFLOW_REPOSITORY/.github/workflows/publish-cli-binaries.yml@refs/heads/v0.3"|\
               "dev:$WORKFLOW_REPOSITORY/.github/workflows/publish-cli-binaries.yml@refs/heads/dev"|\
               "preview:$WORKFLOW_REPOSITORY/.github/workflows/publish-cli-binaries.yml@refs/heads/preview"|\
               "stable:$WORKFLOW_REPOSITORY/.github/workflows/publish-cli-binaries.yml@refs/heads/main") ;;
@@ -202,28 +252,11 @@ jobs:
             esac
           fi
           case "$CHANNEL" in
-            stable|preview|dev) ;;
+            stable|preview|dev|alpha) ;;
             *) echo "Noncanonical CLI publisher channel: $CHANNEL" >&2; exit 1 ;;
           esac
-          test "$CALLER_REPOSITORY" = "$WORKFLOW_REPOSITORY"
-          case "$WORKFLOW_REF" in
-            "$WORKFLOW_REPOSITORY/.github/workflows/publish-cli-binaries.yml@refs/heads/dev"|\
-            "$WORKFLOW_REPOSITORY/.github/workflows/publish-cli-binaries.yml@refs/heads/preview"|\
-            "$WORKFLOW_REPOSITORY/.github/workflows/publish-cli-binaries.yml@refs/heads/main") ;;
-            *) echo "Untrusted CLI publisher control ref: $WORKFLOW_REF" >&2; exit 1 ;;
-          esac
-
-  release_actor_guard:
-    name: Release actor guard
-    needs: [trusted_ref_guard]
-    permissions:
-      contents: read
-    runs-on: ubuntu-latest
-    outputs:
-      resume_version: ${{ steps.resume.outputs.version }}
-    steps:
       - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
@@ -234,6 +267,11 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
+      - name: Install trusted release tooling dependencies
+        if: ${{ inputs.resume_version != '' }}
+        uses: ./.github/actions/install-pnpm-dependencies
+        with:
+          release-tooling: "true"
       - name: Verify resumed immutable CLI candidate
         id: resume
         if: ${{ inputs.resume_version != '' }}
@@ -252,46 +290,22 @@ jobs:
             --candidate-version "$RESUME_VERSION"
           echo "version=$RESUME_VERSION" >> "$GITHUB_OUTPUT"
       - name: Authorize release actor
+        if: ${{ !(github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
         uses: ./.github/actions/release-actor-guard
         with:
           team_slug: release-admins
           app_id: ${{ secrets.RELEASE_BOT_APP_ID }}
           private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
-
-  prepare:
-    if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
-    name: Freeze source and release version
-    needs: [release_actor_guard]
-    runs-on: ubuntu-24.04
-    permissions:
-      actions: read
-      contents: read
-    outputs:
-      source_sha: ${{ steps.source.outputs.source_sha }}
-      version: ${{ steps.version.outputs.version }}
-      base_version: ${{ steps.candidate_base.outputs.base_version }}
-      embedded_policy_env: ${{ steps.channel_meta.outputs.embedded_policy_env }}
-      candidate_artifact_id: ${{ steps.candidate_provenance.outputs.artifact_id }}
-    steps:
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
       - name: Enforce stable publishing gate
-        if: ${{ inputs.channel == 'stable' && inputs.allow_stable != true }}
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' && (inputs.channel == 'stable' && inputs.allow_stable != true) }}
         run: |
           echo "Stable CLI binary publishing is disabled. Re-run with allow_stable=true if intentional." >&2
           exit 1
-
-      - name: Checkout workflow repo
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          fetch-depth: 1
-          persist-credentials: false
-
-      - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version-file: .node-version
-
       - name: Resolve channel metadata
         id: channel_meta
         env:
@@ -303,10 +317,10 @@ jobs:
             --channel "$RELEASE_CHANNEL" \
             --source-ref "$SOURCE_REF" \
             --github-output "$GITHUB_OUTPUT"
-
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
       - name: Verify exact candidate run provenance
         id: candidate_provenance
-        if: inputs.candidate_run_id != ''
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' && (inputs.candidate_run_id != '') }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
           TARGET_REPOSITORY: ${{ github.repository }}
@@ -324,39 +338,36 @@ jobs:
             --expected-head-sha "$CANDIDATE_SOURCE_SHA" \
             --artifact-name "$CANDIDATE_ARTIFACT_NAME" \
             --github-output "$GITHUB_OUTPUT"
-
       - name: Checkout exact source as inert data
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ inputs.candidate_source_sha != '' && inputs.candidate_source_sha || steps.channel_meta.outputs.source_ref }}
           path: .candidate-source
           fetch-depth: 0
           persist-credentials: false
-
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
       - name: Freeze source SHA
         id: source
         shell: bash
         run: |
           set -euo pipefail
           echo "source_sha=$(git -C .candidate-source rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
       - name: Enforce candidate source equals workflow head
-        if: inputs.candidate_only == true
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' && (inputs.candidate_only == true) }}
         env:
           GITHUB_WORKFLOW_HEAD_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           test "$(git -C .candidate-source rev-parse HEAD)" = "$GITHUB_WORKFLOW_HEAD_SHA"
-
       - name: Enforce caller-authorized source SHA
-        if: ${{ inputs.authorized_sha != '' }}
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' && (inputs.authorized_sha != '') }}
         env:
           AUTHORIZED_SHA: ${{ inputs.authorized_sha }}
         run: |
           set -euo pipefail
           test "$(git -C .candidate-source rev-parse HEAD)" = "$AUTHORIZED_SHA"
-
       - name: Read candidate base version as data
         id: candidate_base
         run: |
@@ -370,7 +381,7 @@ jobs:
             }
             fs.appendFileSync(process.env.GITHUB_OUTPUT, `base_version=${value}\n`);
           '
-
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
       - name: Package exact candidate source as inert transport data
         env:
           SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
@@ -380,21 +391,20 @@ jobs:
             --format=tar.gz \
             --output "${RUNNER_TEMP}/cli-source-${SOURCE_SHA}.tar.gz" \
             HEAD
-
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
       - name: Upload exact candidate source transport
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: cli-source-${{ steps.source.outputs.source_sha }}
           path: ${{ runner.temp }}/cli-source-${{ steps.source.outputs.source_sha }}.tar.gz
           if-no-files-found: error
           retention-days: 2
-
-
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
       - name: Setup Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version-file: apps/stack/scripts/provision/.bun-version
-
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
       - name: Install dependencies
         env:
           npm_config_production: "false"
@@ -403,7 +413,7 @@ jobs:
         uses: ./.github/actions/install-pnpm-dependencies
         with:
           args: --frozen-lockfile
-
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
       - name: Allocate one release version for the native matrix
         id: version
         env:
@@ -425,9 +435,10 @@ jobs:
               --resolve-version-only \
               --github-output "$GITHUB_OUTPUT"
           fi
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
 
   build_native:
-    if: ${{ inputs.retry_version == '' && inputs.resume_version == '' && inputs.candidate_run_id == '' }}
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '' && inputs.candidate_run_id == '') }}
     name: Build and verify CLI (${{ matrix.platform_key }})
     needs: [prepare]
     runs-on: ${{ matrix.runner }}
@@ -471,7 +482,7 @@ jobs:
             go_target: darwin-arm64
             wrapper_name: happier-cliproxyapi-managed
           - platform_key: windows-x64
-            runner: windows-2025
+            runner: windows-2022
             platform_os: windows
             cli_target: windows-x64
             bun_target: bun-windows-x64
@@ -612,8 +623,17 @@ jobs:
           go list -m -f '{{.Path}} {{.Version}}' all | LC_ALL=C sort > \
             "${PROVENANCE_DIR}/${PLATFORM_KEY}.module-list.txt"
           go version -m "${WRAPPER_PATH}" | tail -n +2 > "${PROVENANCE_DIR}/${PLATFORM_KEY}.binary-build-info.txt"
-          grep -F $'\tdep\tgithub.com/router-for-me/CLIProxyAPI/v7\tv7.2.95' \
+          grep -F $'\tdep\tgithub.com/router-for-me/CLIProxyAPI/v8\tv8.0.61' \
             "${PROVENANCE_DIR}/${PLATFORM_KEY}.binary-build-info.txt"
+
+      - name: Compile x64 GUI service launcher with the installed MSVC toolchain
+        if: matrix.platform_key == 'windows-x64'
+        shell: cmd
+        run: call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat" -arch=x64 && node scripts\pipeline\release\build-windows-service-launcher.mjs
+      - name: Test native service launcher lifecycle
+        if: matrix.platform_key == 'windows-x64'
+        shell: pwsh
+        run: powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File packages/cli-common/native/windows/service-launcher.test.ps1
 
       - name: Build exact native CLI archive from the wrapper
         shell: bash
@@ -754,7 +774,7 @@ jobs:
           retention-days: 7
 
   attest_native:
-    if: ${{ inputs.retry_version == '' && inputs.resume_version == '' && inputs.candidate_run_id == '' }}
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '' && inputs.candidate_run_id == '') }}
     name: Attest CLI candidate leaf (${{ matrix.platform_key }})
     needs: [prepare, build_native]
     runs-on: ubuntu-24.04
@@ -821,23 +841,14 @@ jobs:
             dist/attestation-leaf/happier-difftastic-v${{ needs.prepare.outputs.version }}-${{ matrix.cli_target }}.tar.gz
 
   finalize_darwin:
-    if: ${{ inputs.retry_version == '' && inputs.resume_version == '' && inputs.candidate_run_id == '' }}
-    name: Sign and notarize CLI (${{ matrix.platform_key }})
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '' && inputs.candidate_run_id == '') }}
+    name: Sign and notarize CLI (both architectures)
     needs: [prepare, build_native, attest_native]
-    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 240
+    runs-on: macos-15
     environment: release-shared
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform_key: darwin-x64
-            runner: macos-15-intel
-            cli_target: darwin-x64
-          - platform_key: darwin-arm64
-            runner: macos-15
-            cli_target: darwin-arm64
     steps:
       - name: Checkout trusted workflow control bytes
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -853,19 +864,8 @@ jobs:
           node-version-file: .node-version
 
 
-      - name: Install trusted workflow control dependencies
-        env:
-          npm_config_production: "false"
-          HAPPIER_UI_VENDOR_WEB_ASSETS: "0"
-        uses: ./.github/actions/install-pnpm-dependencies
-        with:
-          args: --frozen-lockfile --ignore-scripts
-
-      - name: Build trusted release archive runtime
-        run: |
-          pnpm --filter @happier-dev/release-runtime run build
-          node scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs @happier-dev/cli-common
-
+      - name: Install isolated signing dependencies
+        uses: ./.github/actions/install-signing-dependencies
       - name: Require Apple signing and notarization credentials
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -889,21 +889,23 @@ jobs:
           certificate: ${{ secrets.APPLE_CERTIFICATE }}
           certificate-password: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
 
+      - name: Ensure x64 archive smoke execution through Rosetta
+        run: softwareupdate --install-rosetta --agree-to-license
       - name: Download exact unsigned Darwin leaf
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: cli-native-${{ matrix.platform_key }}-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
-          path: ${{ runner.temp }}/cli-unsigned-${{ matrix.platform_key }}
+          name: cli-native-darwin-arm64-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
+          path: ${{ runner.temp }}/cli-unsigned-darwin-arm64
 
       - name: Sign, notarize, and verify exact native CLI archive
         env:
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
           APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
-          CANDIDATE_DATA_DIR: ${{ runner.temp }}/cli-unsigned-${{ matrix.platform_key }}
+          CANDIDATE_DATA_DIR: ${{ runner.temp }}/cli-unsigned-darwin-arm64
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
-          CLI_TARGET: ${{ matrix.cli_target }}
-          PLATFORM_KEY: ${{ matrix.platform_key }}
+          CLI_TARGET: darwin-arm64
+          PLATFORM_KEY: darwin-arm64
           APPLE_SIGNING_IDENTITY: ${{ steps.apple_id.outputs.identity }}
         run: |
           set -euo pipefail
@@ -925,36 +927,26 @@ jobs:
             if [ "$PRODUCT" = happier ]; then
               NOTARIZE_ARGS+=(--refresh-cli-runtime-asset-manifest)
             fi
-            node scripts/pipeline/release/notarize-standalone-binary.mjs "${NOTARIZE_ARGS[@]}"
+            node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/notarize-standalone-binary.mjs "${NOTARIZE_ARGS[@]}"
             VERIFY_DIR="${RUNNER_TEMP}/${PRODUCT}-verify-${PLATFORM_KEY}"
-            node scripts/pipeline/release/node-archive.mjs \
+            node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/node-archive.mjs \
               --extract-archive-path "$ARCHIVE" \
               --extract-dir "$VERIFY_DIR"
-            node scripts/pipeline/release/notarize-standalone-binary.mjs \
+            node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/notarize-standalone-binary.mjs \
               --verify-evidence \
               --payload "${VERIFY_DIR}/${PAYLOAD}" \
               --evidence "$EVIDENCE"
-            node --input-type=module -e '
+            node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs --input-type=module -e '
               import { smokeTestArchive } from "./scripts/pipeline/release/verify-artifacts.mjs";
               await smokeTestArchive({ archivePath: process.argv[1] });
             ' "$ARCHIVE"
           done
 
-      - name: Clean Apple signing material
-        if: always()
-        env:
-          APPLE_KEYCHAIN_PATH: ${{ steps.apple_id.outputs.keychain-path }}
-          APPLE_CERTIFICATE_PATH: ${{ steps.apple_id.outputs.certificate-path }}
-        run: |
-          set -euo pipefail
-          security delete-keychain "$APPLE_KEYCHAIN_PATH" >/dev/null 2>&1 || true
-          rm -f "$APPLE_CERTIFICATE_PATH"
-
       - name: Assemble exact signed Darwin leaf handoff
         env:
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
-          CLI_TARGET: ${{ matrix.cli_target }}
-          PLATFORM_KEY: ${{ matrix.platform_key }}
+          CLI_TARGET: darwin-arm64
+          PLATFORM_KEY: darwin-arm64
         run: |
           set -euo pipefail
           rm -rf dist/signed-leaf
@@ -971,13 +963,99 @@ jobs:
       - name: Upload exact signed Darwin leaf and evidence
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: cli-signed-${{ matrix.platform_key }}-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
+          name: cli-signed-darwin-arm64-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
           path: dist/signed-leaf
           if-no-files-found: error
           retention-days: 7
+      - name: Download exact unsigned Darwin leaf
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: cli-native-darwin-x64-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
+          path: ${{ runner.temp }}/cli-unsigned-darwin-x64
+
+      - name: Sign, notarize, and verify exact native CLI archive
+        env:
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+          CANDIDATE_DATA_DIR: ${{ runner.temp }}/cli-unsigned-darwin-x64
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          CLI_TARGET: darwin-x64
+          PLATFORM_KEY: darwin-x64
+          APPLE_SIGNING_IDENTITY: ${{ steps.apple_id.outputs.identity }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${GITHUB_WORKSPACE}/dist/release-assets/cli" "${GITHUB_WORKSPACE}/dist/notary"
+          for PRODUCT in happier happier-memory-runtime happier-voice-runtime happier-difftastic; do
+            archive_name="${PRODUCT}-v${RELEASE_VERSION}-${CLI_TARGET}.tar.gz"
+            matches=()
+            while IFS= read -r match; do matches+=("$match"); done < <(
+              find "$CANDIDATE_DATA_DIR" -type f -name "$archive_name" -print
+            )
+            test "${#matches[@]}" = "1"
+            ARCHIVE="${GITHUB_WORKSPACE}/dist/release-assets/cli/${archive_name}"
+            cp "${matches[0]}" "$ARCHIVE"
+            PAYLOAD="${PRODUCT}-v${RELEASE_VERSION}-${CLI_TARGET}"
+            SUFFIX="$PRODUCT"
+            if [ "$PRODUCT" = happier ]; then SUFFIX=cli; fi
+            EVIDENCE="${GITHUB_WORKSPACE}/dist/notary/${PLATFORM_KEY}.${SUFFIX}.json"
+            NOTARIZE_ARGS=(--archive "$ARCHIVE" --expected-payload "$PAYLOAD" --identity "$APPLE_SIGNING_IDENTITY" --out "$EVIDENCE")
+            if [ "$PRODUCT" = happier ]; then
+              NOTARIZE_ARGS+=(--refresh-cli-runtime-asset-manifest)
+            fi
+            node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/notarize-standalone-binary.mjs "${NOTARIZE_ARGS[@]}"
+            VERIFY_DIR="${RUNNER_TEMP}/${PRODUCT}-verify-${PLATFORM_KEY}"
+            node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/node-archive.mjs \
+              --extract-archive-path "$ARCHIVE" \
+              --extract-dir "$VERIFY_DIR"
+            node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/notarize-standalone-binary.mjs \
+              --verify-evidence \
+              --payload "${VERIFY_DIR}/${PAYLOAD}" \
+              --evidence "$EVIDENCE"
+            node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs --input-type=module -e '
+              import { smokeTestArchive } from "./scripts/pipeline/release/verify-artifacts.mjs";
+              await smokeTestArchive({ archivePath: process.argv[1] });
+            ' "$ARCHIVE"
+          done
+
+      - name: Assemble exact signed Darwin leaf handoff
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          CLI_TARGET: darwin-x64
+          PLATFORM_KEY: darwin-x64
+        run: |
+          set -euo pipefail
+          rm -rf dist/signed-leaf
+          mkdir -p dist/signed-leaf
+          for PRODUCT in happier happier-memory-runtime happier-voice-runtime happier-difftastic; do
+            SUFFIX="$PRODUCT"
+            if [ "$PRODUCT" = happier ]; then SUFFIX=cli; fi
+            cp "dist/release-assets/cli/${PRODUCT}-v${RELEASE_VERSION}-${CLI_TARGET}.tar.gz" dist/signed-leaf/
+            cp "dist/notary/${PLATFORM_KEY}.${SUFFIX}.json" dist/signed-leaf/
+            cp "dist/notary/${PLATFORM_KEY}.${SUFFIX}.json.notary-log.json" dist/signed-leaf/
+          done
+          test "$(find dist/signed-leaf -maxdepth 1 -type f | wc -l | tr -d ' ')" = "12"
+
+      - name: Upload exact signed Darwin leaf and evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: cli-signed-darwin-x64-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
+          path: dist/signed-leaf
+          if-no-files-found: error
+          retention-days: 7
+      - name: Clean Apple signing material
+        if: always()
+        env:
+          APPLE_KEYCHAIN_PATH: ${{ steps.apple_id.outputs.keychain-path }}
+          APPLE_CERTIFICATE_PATH: ${{ steps.apple_id.outputs.certificate-path }}
+        run: |
+          set -euo pipefail
+          security delete-keychain "$APPLE_KEYCHAIN_PATH" >/dev/null 2>&1 || true
+          rm -f "$APPLE_CERTIFICATE_PATH"
+
 
   finalize_candidate:
-    if: ${{ inputs.retry_version == '' && inputs.resume_version == '' && inputs.candidate_only == true }}
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '' && inputs.candidate_only == true) }}
     name: Finalize signed CLI candidate matrix
     needs: [prepare, build_native, finalize_darwin]
     runs-on: ubuntu-24.04
@@ -1009,7 +1087,7 @@ jobs:
           HAPPIER_EMBEDDED_POLICY_ENV: ${{ needs.prepare.outputs.embedded_policy_env }}
         uses: ./.github/actions/install-pnpm-dependencies
         with:
-          args: --frozen-lockfile --ignore-scripts
+          release-tooling: 'true'
 
       - name: Download exact unsigned native leaves
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -1120,6 +1198,7 @@ jobs:
           case "$RELEASE_CHANNEL" in
             stable) deploy_environment="production" ;;
             preview|dev) deploy_environment="preview" ;;
+            alpha) deploy_environment="alpha" ;;
             *) echo "Unsupported CLI release channel: $RELEASE_CHANNEL" >&2; exit 1 ;;
           esac
           deploy_branch="deploy/${deploy_environment}/server"
@@ -1183,7 +1262,7 @@ jobs:
           HAPPIER_EMBEDDED_POLICY_ENV: ${{ needs.prepare.outputs.embedded_policy_env }}
         uses: ./.github/actions/install-pnpm-dependencies
         with:
-          args: --frozen-lockfile --ignore-scripts
+          release-tooling: 'true'
 
       - name: Download exact unsigned native matrix
         if: inputs.candidate_run_id == ''
@@ -1316,14 +1395,14 @@ jobs:
           node scripts/pipeline/release/publish-cli-binaries.mjs \
             --channel "$RELEASE_CHANNEL" \
             --allow-stable "$ALLOW_STABLE" \
-            --release-message "$RELEASE_MESSAGE" \
+            --release-message="$RELEASE_MESSAGE" \
             --version "$RELEASE_VERSION" \
             --base-version "$CANDIDATE_BASE_VERSION" \
             --authorized-sha "$AUTHORIZED_SHA" \
             --phase "$PUBLISH_PHASE" \
             --prepared-artifacts \
             --skip-smoke \
-            --run-contracts "true" \
+            --run-contracts auto \
             --check-installers "true"
 
       - name: Publish authenticated exact candidate matrix
@@ -1345,34 +1424,36 @@ jobs:
           node scripts/pipeline/release/publish-cli-binaries.mjs \
             --channel "$RELEASE_CHANNEL" \
             --allow-stable "$ALLOW_STABLE" \
-            --release-message "$RELEASE_MESSAGE" \
+            --release-message="$RELEASE_MESSAGE" \
             --version "$RELEASE_VERSION" \
             --base-version "$CANDIDATE_BASE_VERSION" \
             --authorized-sha "$AUTHORIZED_SHA" \
             --phase "$PUBLISH_PHASE" \
             --finalized-artifacts \
             --skip-smoke \
-            --run-contracts "true" \
+            --run-contracts auto \
             --check-installers "true"
 
   promote_existing:
     name: Recover rolling CLI projection
-    if: ${{ inputs.retry_version != '' && inputs.resume_version == '' && inputs.candidate_only != true }}
-    needs: [release_actor_guard]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version != '' && inputs.resume_version == '' && inputs.candidate_only != true) }}
+    needs:
+      - prepare
+    timeout-minutes: 60
     runs-on: ubuntu-24.04
     environment: release-shared
     permissions:
       contents: write
     steps:
       - name: Checkout trusted workflow control bytes
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           fetch-depth: 1
           persist-credentials: false
       - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
       - name: Install minisign
@@ -1385,7 +1466,7 @@ jobs:
           args: --frozen-lockfile
       - name: Create scoped release token
         id: app_token
-        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547 # v1.12.0
+        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547
         with:
           app-id: ${{ secrets.RELEASE_BOT_APP_ID }}
           private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
@@ -1412,6 +1493,7 @@ jobs:
           case "$RELEASE_CHANNEL" in
             stable) deploy_environment="production" ;;
             preview|dev) deploy_environment="preview" ;;
+            alpha) deploy_environment="alpha" ;;
             *) echo "Unsupported CLI release channel: $RELEASE_CHANNEL" >&2; exit 1 ;;
           esac
           deploy_branch="deploy/${deploy_environment}/server"
@@ -1444,7 +1526,7 @@ jobs:
           node scripts/pipeline/release/publish-cli-binaries.mjs \
             --channel "$RELEASE_CHANNEL" \
             --allow-stable "$ALLOW_STABLE" \
-            --release-message "$RELEASE_MESSAGE" \
+            --release-message="$RELEASE_MESSAGE" \
             --phase promote-rolling \
             --version "$RETRY_VERSION" \
             --authorized-sha "$AUTHORIZED_SHA" \

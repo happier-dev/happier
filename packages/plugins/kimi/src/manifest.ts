@@ -1,18 +1,32 @@
+import { createKimiAgentRuntime } from './agent/runtime/factory.js';
 import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/plugin-sdk/agents';
 import { definePlugin } from '@happier-dev/plugin-sdk';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/plugin-sdk';
 
 import { AGENT_DEFINITION } from './agent/definition.js';
-import { KIMI_ACP_COMMAND } from './agent/acp/preflight.js';
+import { KIMI_ACP_COMMAND, KIMI_PREFLIGHT_SESSION_CONTROLS } from './agent/acp/preflight.js';
+import { KIMI_PERMISSION_MODE_MAPPING } from './agent/acp/permissionModes.js';
 import { KIMI_SYSTEM_TOOL_READINESS } from './agent/readiness/declaration.js';
-import { KIMI_TERMINAL_CONTRIBUTION } from './agent/terminal/contribution.js';
 import { kimiExternalSessionsContribution } from './agent/externalSessions/contribution.js';
-import { KIMI_UI_TRANSLATION_BUNDLES } from './ui/translations.js';
+import { KIMI_CONNECTED_ACCOUNT_LAUNCH } from './agent/connectedAccount.js';
+import { createKimiNativeConnectedAccountRuntime } from './connectedAccounts/nativeRuntime.js';
+import { kimiPortableAccountRuntime } from './connectedAccounts/runtime.js';
+import { KIMI_PROVIDER_BINDING_ADAPTER_V1, KIMI_PROVIDER_OWNED_ENV_KEYS } from './agent/providerBinding.js';
+
+const KIMI_CODE_CONNECTED_SERVICE_ID = buildQualifiedPluginContributionKey({ pluginId: 'happier.agent.kimi', localId: 'kimi-code' });
+
+const regionConfiguration = {
+  scope: 'account', changeBehavior: 'reconnect', fields: [{
+    id: 'region', title: 'Kimi region', secret: false, required: true, default: 'cn',
+    schema: { type: 'string', enum: ['cn', 'global'] },
+  }],
+} as const;
+
 
 export const KIMI_PLUGIN = definePlugin({
   id: 'happier.agent.kimi',
   version: '0.0.0',
-  displayName: 'Kimi',
-  engines: { happier: '^0.0.0' }, runtime: { apiVersion: 1 }, entrypoints: { daemon: './.happier-plugin/daemon.js' },
+  displayName: 'Kimi', entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   hostAccess: {
     required: [{
       id: 'kimi-native-history',
@@ -25,30 +39,71 @@ export const KIMI_PLUGIN = definePlugin({
       reason: 'Run the declared Kimi CLI executable.',
       scope: {
         executables: [{ kind: 'systemTool', id: KIMI_ACP_COMMAND.toolId }],
+        envKeys: [...new Set(['KIMI_CODE_HOME', ...KIMI_PROVIDER_OWNED_ENV_KEYS, ...KIMI_CONNECTED_ACCOUNT_LAUNCH.environmentUnsetUses.map(use => use.environmentKey)])],
       },
+    }, {
+      id: 'kimi-account-network', capability: 'network',
+      reason: 'Connect the selected Kimi account and read its models, identity and usage.',
+      scope: { targets: [
+        { kind: 'fixedOrigin', origin: 'https://auth.kimi.com' },
+        { kind: 'fixedOrigin', origin: 'https://auth.kimi.ai' },
+        { kind: 'fixedOrigin', origin: 'https://api.kimi.com' },
+        { kind: 'fixedOrigin', origin: 'https://api.kimi.ai' },
+        { kind: 'fixedOrigin', origin: 'https://api.moonshot.cn' },
+        { kind: 'fixedOrigin', origin: 'https://api.moonshot.ai' },
+      ], methods: ['GET', 'POST'] },
     }],
-    optional: [],
+  },
+  connectedAccountDescriptors: {
+    'kimi-code': {
+      declaration: {
+        title: 'Kimi Code',
+        capabilities: ['usage'],
+        ui: { iconResourceId: 'agent-mark' },
+        authentication: {
+          account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
+          native: { systemTool: KIMI_ACP_COMMAND.toolId },
+          defaultModeId: 'device',
+          modes: [{
+            id: 'device', kind: 'oauthDeviceCode', title: 'Sign in with Kimi',
+            browserReachability: 'unreachable', outcomeReconciliation: 'none', scopes: [],
+            configuration: regionConfiguration,
+          }, {
+            id: 'api-key', kind: 'manual', apiKey: true, title: 'API key', outcomeReconciliation: 'none',
+            credentialOrigin: 'authentication',
+            fields: [{ id: 'token', title: 'API key', secret: true, schema: { type: 'string', minLength: 1 } }],
+            configuration: { ...regionConfiguration, fields: [...regionConfiguration.fields, {
+              id: 'apiKind', title: 'API', secret: false, required: true, default: 'code',
+              schema: { type: 'string', enum: ['code', 'platform'] },
+            }] },
+          }, {
+            id: 'native-import', kind: 'manual', title: 'Import Kimi login',
+            browserReachability: 'unreachable', credentialOrigin: 'native_import', outcomeReconciliation: 'none',
+            fields: [{ id: 'source', title: 'Source', secret: false, default: 'native', schema: { type: 'string', enum: ['native'] } }],
+          }],
+        },
+      },
+      runtime: createKimiNativeConnectedAccountRuntime(),
+      accountRuntime: kimiPortableAccountRuntime,
+    },
   },
   agents: {
     kimi: {
       declaration: {
         title: { key: 'agentInput.agent.kimi', fallback: 'Kimi' },
         description: { key: 'profiles.aiBackend.kimiSubtitleExperimental', fallback: 'Kimi coding agent (experimental)' },
-        runtime: {
-          kind: 'acp',
-          transport: {
-            kind: 'stdio',
-            executable: { kind: 'systemTool', id: 'kimi-cli' },
-            args: [...KIMI_ACP_COMMAND.args],
-            timeouts: { initializeMs: 90_000, idleMs: 500, toolCallMs: 120_000 },
-          },
-          definition: {
-            modelConfigOptionId: 'model',
-            mcp: { policy: 'pass_through' },
-            stderrRules: {
-              authenticationErrorDetail: 'Authentication error. Run `kimi login` to re-authenticate, then retry.',
-            },
-          },
+        runtime: { kind: 'custom', permissionModeMapping: KIMI_PERMISSION_MODE_MAPPING },
+        providerRequirements: {
+          acceptsProtocols: ['openai-chat', 'openai-responses', 'anthropic'],
+          required: { streaming: true, toolRoundTrips: true },
+          requiresModelContextWindow: true,
+          credentialSupport: { supportsNoAuth: false, apiKeyTransports: [
+            { protocol: 'openai-chat', destination: { kind: 'httpHeader', names: ['authorization'], formats: ['bearer'] } },
+            { protocol: 'openai-responses', destination: { kind: 'httpHeader', names: ['authorization'], formats: ['bearer'] } },
+            { protocol: 'anthropic', destination: { kind: 'httpHeader', names: ['x-api-key'], formats: ['raw'] } },
+          ] },
+          authIsolation: { suppressConnectedServiceIds: [KIMI_CODE_CONNECTED_SERVICE_ID], ownedEnvKeys: [...KIMI_PROVIDER_OWNED_ENV_KEYS] },
+          materialization: 'configFile', applyPolicy: 'restart_session', supportsFreeformModelIds: true,
         },
         cli: {
           displayName: 'Kimi Code CLI',
@@ -85,8 +140,12 @@ export const KIMI_PLUGIN = definePlugin({
             loginLaunches: [{ kind: 'primary', args: ['login'] }],
           },
         },
+        sessionModeDescriptor: AGENT_DEFINITION.sessionModeDescriptor,
         primary: 'sessions',
+        connectedAccounts: [{ purpose: 'primary', service: 'kimi-code', required: false,
+          materializationKinds: ['files', 'environment'], credentialKinds: ['oauth', 'token'] }],
         catalog: {
+          agentCliSystemTool: { toolId: KIMI_ACP_COMMAND.toolId },
           acpRegistryIds: [...AGENT_DEFINITION.acpRegistryIds],
           vendorResume: { support: AGENT_DEFINITION.core.resume.vendorResume },
         },
@@ -118,8 +177,15 @@ export const KIMI_PLUGIN = definePlugin({
           },
         }),
       },
-      terminal: KIMI_TERMINAL_CONTRIBUTION,
+      factory: createKimiAgentRuntime,
+      providerBinding: KIMI_PROVIDER_BINDING_ADAPTER_V1,
+      connectedAccountLaunch: KIMI_CONNECTED_ACCOUNT_LAUNCH,
+      preflightSessionControls: KIMI_PREFLIGHT_SESSION_CONTROLS,
       externalSessions: kimiExternalSessionsContribution,
+      sessionRunnerFactory: {
+        module: './agent/runtime/factory', export: 'createKimiAgentRuntime',
+        externalSessionsExport: 'kimiExternalSessionsContribution', runtimeApiVersion: 1,
+      },
     },
   },
   systemTools: {
@@ -139,13 +205,41 @@ export const KIMI_PLUGIN = definePlugin({
     // provider-owned guidance below. `kimi-cli` names only inform the legacy
     // diagnostic; they are never granted or launched. The declaration lives in
     // `agent/readiness/declaration.ts` so it stays independently testable.
-    'kimi-cli': {
+    [KIMI_ACP_COMMAND.toolId]: {
       title: 'Kimi Code CLI',
       executableNames: ['kimi'],
       readiness: KIMI_SYSTEM_TOOL_READINESS,
     },
   },
-  ui: { translations: KIMI_UI_TRANSLATION_BUNDLES },
+  ui: { translations: [
+    { locale: "en", resourceId: "i18n-en" },
+    { locale: "de", resourceId: "i18n-de" },
+    { locale: "ru", resourceId: "i18n-ru" },
+    { locale: "pl", resourceId: "i18n-pl" },
+    { locale: "es", resourceId: "i18n-es" },
+    { locale: "fr", resourceId: "i18n-fr" },
+    { locale: "it", resourceId: "i18n-it" },
+    { locale: "pt", resourceId: "i18n-pt" },
+    { locale: "ca", resourceId: "i18n-ca" },
+    { locale: "zh-Hans", resourceId: "i18n-zh-hans" },
+    { locale: "zh-Hant", resourceId: "i18n-zh-hant" },
+    { locale: "ja", resourceId: "i18n-ja" },
+  ] },
+  resources: {
+    'agent-mark': { kind: 'asset', path: 'assets/agent-mark.svg', contentType: 'image/svg+xml' },
+    "i18n-en": { kind: 'asset', path: "assets/i18n/en.json", contentType: 'application/json' },
+    "i18n-de": { kind: 'asset', path: "assets/i18n/de.json", contentType: 'application/json' },
+    "i18n-ru": { kind: 'asset', path: "assets/i18n/ru.json", contentType: 'application/json' },
+    "i18n-pl": { kind: 'asset', path: "assets/i18n/pl.json", contentType: 'application/json' },
+    "i18n-es": { kind: 'asset', path: "assets/i18n/es.json", contentType: 'application/json' },
+    "i18n-fr": { kind: 'asset', path: "assets/i18n/fr.json", contentType: 'application/json' },
+    "i18n-it": { kind: 'asset', path: "assets/i18n/it.json", contentType: 'application/json' },
+    "i18n-pt": { kind: 'asset', path: "assets/i18n/pt.json", contentType: 'application/json' },
+    "i18n-ca": { kind: 'asset', path: "assets/i18n/ca.json", contentType: 'application/json' },
+    "i18n-zh-hans": { kind: 'asset', path: "assets/i18n/zh-Hans.json", contentType: 'application/json' },
+    "i18n-zh-hant": { kind: 'asset', path: "assets/i18n/zh-Hant.json", contentType: 'application/json' },
+    "i18n-ja": { kind: 'asset', path: "assets/i18n/ja.json", contentType: 'application/json' },
+  },
 });
 
 export const PLUGIN_MANIFEST = KIMI_PLUGIN.manifest;

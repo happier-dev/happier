@@ -1,3 +1,6 @@
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
+import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -26,6 +29,7 @@ function createExecutorForTest(
     invokeContributedAction: NonNullable<ActionExecutorDeps['invokeContributedAction']>,
 ) {
     const deps = {
+    readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"teams.archive": Object.keys(ActionSurfaceSchema.shape), "action.invoke": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }),
         executionRunStart: unexpectedDependency,
         executionRunList: unexpectedDependency,
         executionRunGet: unexpectedDependency,
@@ -55,7 +59,7 @@ function createExecutorForTest(
         daemonMemoryGetWindow: unexpectedDependency,
         daemonMemoryEnsureUpToDate: unexpectedDependency,
         resetGlobalVoiceAgent: () => {},
-        isActionApprovalRequired: () => false,
+
         invokeContributedAction,
     } as unknown as ActionExecutorDeps;
     return createActionExecutor(deps);
@@ -91,7 +95,7 @@ describe('createHostContributedActionInvoker', () => {
         };
         const executor = createExecutorForTest(createInvokerForTest(invokeContributedAction));
         const owners = createProductionPluginInvocationServiceOwners({ actionExecutor: executor, invokeContributedAction });
-        targets = createTargetActionInvocationRegistry({
+        targets = createTargetActionInvocationRegistry({ readMachineLocalDatabaseAgentLevel: async () => undefined,
             actions: [{ pluginId: 'acme.target', pluginVersion: '1.0.0', occurrenceId,
                 sourceCustody: { kind: 'development', registeredRootId: 'target-root' }, localId: 'write',
                 definition: { id: 'write', dangerLevel: 'safe', scopes: ['global'], surfaces: ['plugin'],
@@ -309,7 +313,7 @@ materialization: {
         expect(invokeContributedAction).not.toHaveBeenCalled();
     });
 
-    it('does not report a target success after the caller retires during dispatch', async () => {
+    it('reports the executed target result when the caller retires during dispatch', async () => {
         const invokeContributedAction = vi.fn<InvokeContributedAction>(async () => Object.freeze({
             status: 'executed' as const,
             value: { completed: true },
@@ -342,14 +346,12 @@ materialization: {
                     materializationId: 'materialization-1',
                 },
             },
-        })).resolves.toEqual({
-            ok: false,
-            errorCode: 'plugin_action_caller_unavailable',
-            error: 'Plugin contributed action caller is no longer current',
-        });
+        })).resolves.toEqual({ ok: true, result: { completed: true } });
 
+        // The caller is admitted once before dispatch; its later retirement
+        // applies at its next call, not to an effect that already ran.
         expect(invokeContributedAction).toHaveBeenCalledOnce();
-        expect(revalidatePluginActionCallerMaterialization).toHaveBeenCalledTimes(2);
-        expect(revalidatePluginActionCallerOccurrence).toHaveBeenCalledTimes(2);
+        expect(revalidatePluginActionCallerMaterialization).toHaveBeenCalledTimes(1);
+        expect(revalidatePluginActionCallerOccurrence).toHaveBeenCalledTimes(1);
     });
 });

@@ -1,36 +1,112 @@
 import * as React from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
-import { USAGE_SOURCE_CONSENT_DISCLOSURE } from '@happier-dev/protocol/usage/usageSources';
+import { withActionAutomationNoticesV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { USAGE_SOURCE_CONSENT_DISCLOSURE, UsageSourcesInvalidationV1Schema } from '@happier-dev/protocol/usage/usageSources';
+import { USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { createUsageSourceActionPort } from '@happier-dev/protocol/actions/executor/usageSourceActions';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
-import { isApprovalRequiredByActionsSettings } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+
 import {
   type UsageSourceV1,
 } from '@happier-dev/protocol/usage/usageSources';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { standardCleanup } from '@/dev/testkit';
+import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { renderMountedCurrentUiContext as renderScreen } from '@/dev/testkit/harness/mountedCurrentUiContext';
+import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
+import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { t } from '@/text';
 import { UsageSourcesMachines, projectUsageSourcesMachines } from './UsageSourcesWidget';
+import { usageAgentTitle } from '@/sync/domains/usage/usageLabels';
+import { UsageBodySettledReportContext } from './usageBodyHeightMemory';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
+import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
 import { act } from 'react-test-renderer';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { applyUsageSocketUpdate } from '@/sync/engine/socket/usageUpdates';
+import { PluginUiScrollActivityProvider } from '@happier-dev/plugin-ui/advanced';
+import { WidgetPresentationProvider } from '@happier-dev/plugin-ui';
+import { createNearViewportTracker } from '@/components/widgets/nearViewport';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { executeCurrentUiContextAction } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
+import { CurrentUiContextSnapshotV1Schema } from '@happier-dev/protocol/plugins/ui/currentUiContext';
+import { getStorage } from '@/sync/domains/state/storage';
+import type { Modal } from '@/modal';
+
+it('does not call a failed Machine census an empty fleet', async () => {
+  getStorage().setState({ machineListStatusByServerId: { home: 'error' } });
+  const screen = await renderScreen(
+    <SurfaceStateSizeProvider size="pane" actions="quiet">
+      <UsageSourcesMachines lifetime={lifetime} serverId="home"
+        testID="sources" input={{ agents: [], machines: [], sources: [] }} machines={[]} />
+    </SurfaceStateSizeProvider>,
+  );
+  expect(screen.getTextContent()).not.toContain('usage.board.sources.noMachinesTitle');
+  expect(screen.findByTestId('sources.unavailable-scene')).toBeTruthy();
+  await act(async () => { getStorage().setState({ machineListStatusByServerId: { home: 'idle' } }); });
+  expect(screen.getTextContent()).toContain('usage.board.sources.noMachinesTitle');
+  expect(screen.findByTestId('sources.empty-scene')).toBeTruthy();
+  expect(screen.findByTestId('sources.unavailable')).toBeFalsy();
+  await screen.unmount();
+});
+it('shows the Machine quota automation warning without hiding healthy Sources', async () => {
+  const machine = createMachineFixture({ id: 'mac', daemonState: { status: 'running' }, daemonStateVersion: 1 });
+  const apply = (record: typeof machine) => getStorage().getState().applyMachines([record], false, { sourceServerId: 'home' });
+  await act(async () => apply(machine));
+  const screen = await mount(machineBoundary().executor);
+  const warningId = 'sources.machine.mac.quotaAutomation';
+  expect(screen.findByTestId(warningId)).toBeFalsy();
+
+  await act(async () => apply({ ...machine, daemonStateVersion: 2, daemonState: {
+    status: 'running', quotaAutomation: { status: 'unavailable', reason: 'usage_hydration_failed' },
+  } }));
+  expect(screen.findByTestId(warningId)).toBeTruthy();
+  expect(screen.getTextContent()).toContain('usage.board.sources.quotaAutomationHydrationFailed');
+  expect(screen.findByTestId('sources.machine.mac.source.claude-default')).toBeTruthy();
+
+  await act(async () => apply({ ...machine, daemonStateVersion: 3, daemonState: {
+    status: 'running', quotaAutomation: { status: 'partial', reason: 'invalid_local_usage_source' },
+  } }));
+  // A plan account it could not read is Limits' to say, never a second warning on Sources (82C Sources #3).
+  expect(screen.findByTestId(warningId)).toBeFalsy();
+  expect(screen.getTextContent()).not.toContain('usage.board.sources.quotaAutomationPartial');
+
+  await act(async () => apply({ ...machine, daemonStateVersion: 4 }));
+  expect(screen.findByTestId(warningId)).toBeFalsy();
+  await screen.unmount();
+});
+
 it('retains source inventory but withdraws execution from machines with locked content', () => {
   const machines = [
     createMachineFixture({ id: 'locked', activeAt: Date.now(), availability: { kind: 'locked', reason: 'encryption_material_unavailable' } }),
     createMachineFixture({ id: 'ready', activeAt: Date.now() }),
   ];
+  // Presence is unknown until answered (canonical presence owner); answer both rows so only availability differs.
+  publishMachineActivityForTest(machines);
   expect(projectUsageSourcesMachines(machines, Date.now(), { serverId: 'home', accountId: 'account' }).map(machine => [machine.id, machine.online]))
     .toEqual([['ready', true], ['locked', false]]);
 });
 
 const confirm = vi.fn<(title: string, message?: string) => Promise<boolean>>();
-const prompt = vi.fn<() => Promise<string | null>>();
-vi.mock('react-native', async () =>
-  (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
-);
+const prompt = vi.fn<(options: Parameters<typeof Modal.prompt>[2]) => Promise<string | null>>();
+const machineHostRenders = vi.hoisted(() => new Map<string, number>());
+vi.mock('react-native', async () => {
+  const React = await import('react');
+  return (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
+    View: React.forwardRef((props: Record<string, unknown>, ref) => {
+      const id = props.testID;
+      if (typeof id === 'string' && /^sources\.machine\.[^.]+$/.test(id)) {
+        machineHostRenders.set(id, (machineHostRenders.get(id) ?? 0) + 1);
+      }
+      return React.createElement('View', { ...props, ref });
+    }),
+  });
+});
 vi.mock('@expo/vector-icons', async () =>
   (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock(),
 );
@@ -39,8 +115,12 @@ vi.mock('react-native-unistyles', async () =>
 );
 vi.mock('@/text', async () =>
   (await import('@/dev/testkit/mocks/text')).createTextModuleMock({
-    translate: (key: string, params?: Record<string, unknown>) => key === 'machines.widgets.body.fleet.offlineGroup' ? `${params?.count} offline`
-      : key === 'projects.identity.machineCount' ? `${params?.count} machines` : key,
+    translate: (key: string, params?: Record<string, unknown>) => key === 'usage.board.sources.countedToggle' || key === 'usage.board.sources.sourceOptions'
+      ? `${key}: ${params?.agent}` : key === 'machines.widgets.body.fleet.offlineGroup' ? `${params?.count} offline`
+      : key === 'projects.identity.machineCount' ? `${params?.count} machines`
+      : key === 'usage.board.sources.importReading' || key === 'usage.board.sources.importComplete'
+        || key === 'usage.board.sources.importedRecords' ? `${key} ${params?.count}`
+      : key === 'usage.board.sources.importRange' ? `${params?.result} ${params?.range}` : key,
   }),
 );
 vi.mock(
@@ -49,7 +129,7 @@ vi.mock(
     (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({
       spies: {
         confirm: (title: string, message?: string) => confirm(title, message),
-        prompt: () => prompt(),
+        prompt: (_title, _message, options) => prompt(options),
       },
     }).module,
 );
@@ -75,11 +155,14 @@ const lifetime: ServerAccountScopeLifetime = {
 };
 
 /** The Machine RPC is the genuine boundary; Action admission, parsing and the controller stay real. */
-function machineBoundary(initial: UsageSourceV1 = found, initialDiscovery?: readonly UsageSourceV1[]) {
+function machineBoundary(initial: UsageSourceV1 = found, initialDiscovery?: readonly UsageSourceV1[], byMachine?: ReadonlyMap<string, readonly UsageSourceV1[]>) {
   const calls: string[] = [];
   let current = initial;
   let discovery = initialDiscovery;
   let discoveryFails = false;
+  let rootWriteFails = false;
+  let deleteRefusedAfterLocalStop = false;
+  let discoveryHeld: Promise<never> | null = null;
   const settings = ActionsSettingsV1Schema.parse({
     v: 1,
     approvalWaivedSurfaces: {
@@ -96,6 +179,7 @@ function machineBoundary(initial: UsageSourceV1 = found, initialDiscovery?: read
       rpc: async (request) => {
         calls.push(request.actionId);
         if (request.actionId === 'usage.sources.discover' && discoveryFails) throw new Error('machine unavailable');
+        if (request.actionId === 'usage.sources.discover' && discoveryHeld) await discoveryHeld;
         if (request.actionId === 'usage.sources.consent.set') {
           current = {
             ...current,
@@ -109,26 +193,35 @@ function machineBoundary(initial: UsageSourceV1 = found, initialDiscovery?: read
           current = { ...current, consent: 'disabled', status: 'stopped' };
           return { source: current };
         }
-        if (request.actionId === 'usage.sources.history.delete') return { success: true, deletedEventCount: 3 };
+        if (request.actionId === 'usage.sources.history.delete') {
+          if (deleteRefusedAfterLocalStop) {
+            current = { ...current, consent: 'disabled', status: 'found', pendingCount: 0 };
+            return { ok: false, errorCode: 'machine-not-found', error: 'machine-not-found',
+              effectAttempted: true, details: { consent: 'disabled', discardedPendingCount: 4 } };
+          }
+          return { success: true, deletedEventCount: 3 };
+        }
         if (request.actionId === 'usage.sources.root.set') {
+          if (rootWriteFails) return { ok: false, errorCode: 'usage_source_unavailable', error: 'usage_source_unavailable' };
           current = { ...current, root: { kind: request.input.root === null ? 'default' : 'override', path: request.input.root ?? found.root.path }, consent: 'disabled', status: 'found' };
           return { source: current };
         }
-        return { sources: discovery ?? [current] };
+        return { sources: byMachine?.get(request.input.machineId) ?? discovery ?? [current] };
       },
-      dismiss: async () => ({ status: 'dismissed' }),
     }),
-    isActionApprovalRequired: (id, context) =>
-      isApprovalRequiredByActionsSettings(id, settings, context),
+    readActionsSettings: () => settings,
   } as Partial<ActionExecutorDeps> as ActionExecutorDeps);
   return { calls, executor, setDiscovery: (sources: readonly UsageSourceV1[]) => { discovery = sources; },
-    failDiscovery: (fails = true) => { discoveryFails = fails; } };
+    failRootWrite: (fails = true) => { rootWriteFails = fails; },
+    refuseDeleteAfterLocalStop: () => { deleteRefusedAfterLocalStop = true; },
+    failDiscovery: (fails = true) => { discoveryFails = fails; },
+    holdDiscovery: () => { discoveryHeld = new Promise<never>(() => {}); } };
 }
 
-async function mount(executor: ReturnType<typeof machineBoundary>['executor'], input = { agents: [] as string[], machines: ['mac'], sources: [] as string[] }, otherMachine = false) {
+async function mount(executor: ReturnType<typeof machineBoundary>['executor'], input = { agents: [] as string[], machines: ['mac'], sources: [] as string[] }, otherMachine = false, scopeLifetime = lifetime) {
   return renderScreen(
     <UsageSourcesMachines
-      lifetime={lifetime}
+      lifetime={scopeLifetime}
       serverId="home"
       executor={executor}
       testID="sources"
@@ -151,13 +244,183 @@ async function chooseOption(screen: Screen, card: string, option: string) {
   await act(async () => { await menu.props.actions.find((action: { id: string }) => action.id === `${card}.${option}`).onPress(); });
 }
 
-afterEach(() => {
+async function invokeMountedCommand(title: string) {
+  const context = { surface: 'agent' } as const;
+  const executor = createActionExecutor({ uiCurrentContextAction: request => executeCurrentUiContextAction(request) });
+  const read = await executor.execute('ui.current_context.read', {}, context);
+  if (!read.ok) throw new Error(read.errorCode);
+  const command = CurrentUiContextSnapshotV1Schema.parse(read.result).commands.find(row => row.title === title);
+  if (!command) throw new Error(`Missing mounted command: ${title}`);
+  let result: Awaited<ReturnType<typeof executor.execute>> | undefined;
+  await act(async () => {
+    result = await executor.execute('ui.current_context.command.invoke', { commandId: command.id }, context);
+  });
+  if (!result) throw new Error('Mounted command did not settle');
+  return result;
+}
+
+let home: Awaited<ReturnType<typeof serveActionHomes>> | undefined;
+beforeEach(async () => {
+  home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://usage-sources-controls.test', accountId: 'account' }], route: () => undefined });
+  const server = home.homes.a!;
+  publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
+});
+afterEach(async () => {
   standardCleanup();
   confirm.mockReset();
   prompt.mockReset();
+  retireActiveServerAccountScopeLifetime();
+  await home?.dispose(); home = undefined;
 });
 
 describe('Usage Sources body', () => {
+  it('names each source control with its Agent, folder and machine across found and counted rows', async () => {
+    const counted = { ...found, sourceId: 'counted', consent: 'enabled', status: 'ready',
+      root: { kind: 'configured', path: '/Users/ada/work/.claude' } } satisfies UsageSourceV1;
+    const other = { ...counted, machineId: 'other' };
+    const boundary = machineBoundary(found, undefined, new Map([
+      ['mac', [found, counted]], ['other', [other]],
+    ]));
+    const screen = await mount(boundary.executor, { agents: [], machines: [], sources: [] }, true);
+    // The Laptop's two Claude roots form one group; the counted one waits behind its Show all.
+    await vi.waitFor(() => expect(screen.findByTestId('sources.machine.mac.agent.claude.more.toggle')).toBeTruthy());
+    await screen.pressByTestIdAsync('sources.machine.mac.agent.claude.more.toggle');
+    const controls = [
+      ['mac', 'claude-default', '~/.claude', 'MacBook Pro', ['add', 'options']],
+      ['mac', 'counted', '~/work/.claude', 'MacBook Pro', ['counted', 'options']],
+      ['other', 'counted', '/Users/ada/work/.claude', 'Other machine', ['counted', 'options']],
+    ] as const;
+    for (const [machine, source, folder, machineName, suffixes] of controls) {
+      for (const suffix of suffixes) {
+        const id = `sources.machine.${machine}.source.${source}.${suffix}`;
+        await vi.waitFor(() => expect(screen.findByTestId(id)).toBeTruthy());
+        const label = screen.findByTestId(id)!.props.accessibilityLabel;
+        expect(label).toContain(usageAgentTitle('claude'));
+        expect(label).toContain(folder);
+        expect(label).toContain(machineName);
+      }
+    }
+    await screen.unmount();
+  });
+
+  it.each(['found', 'missing'] as const)('reports the actual settlement of the mounted %s Source folder prompt', async (kind) => {
+    const initial: UsageSourceV1 = kind === 'found' ? found : {
+      ...found, root: { kind: 'default', path: null }, status: 'unavailable',
+    };
+    const boundary = machineBoundary(initial);
+    const notice = { code: 'action_automations_not_checked', reason: 'matching_unavailable' } as const;
+    // The real admitted root Action answers through the app settlement boundary.
+    const screen = await mount({
+      ...boundary.executor,
+      async execute(...args) {
+        const settled = await boundary.executor.execute(...args);
+        return args[0] === 'usage.sources.root.set' && settled.ok
+          ? withActionAutomationNoticesV1(settled, [notice])
+          : settled;
+      },
+    });
+    const card = 'sources.machine.mac';
+    const initialRow = kind === 'found' ? `${card}.source.claude-default` : `${card}.missing.claude-default`;
+    if (kind === 'missing') {
+      await vi.waitFor(() => expect(screen.findByTestId(`${card}.missing.toggle`)).toBeTruthy());
+      await screen.pressByTestIdAsync(`${card}.missing.toggle`);
+    }
+    await vi.waitFor(() => expect(screen.findByTestId(initialRow)).toBeTruthy());
+    const invoke = () => invokeMountedCommand(t('usage.board.sources.changeFolder'));
+    prompt.mockResolvedValueOnce(null);
+    const cancelled = await invoke();
+    prompt.mockResolvedValueOnce(` ${initial.root.path ?? ''} `);
+    const unchanged = await invoke();
+    expect(boundary.calls).not.toContain('usage.sources.root.set');
+
+    const newRoot = '/Users/ada/work/confirmed';
+    const confirmFolder = () => prompt.mockImplementationOnce(async options => {
+      options?.onConfirmContext?.({ surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
+      return newRoot;
+    });
+    boundary.failRootWrite();
+    confirmFolder();
+    const failed = await invoke();
+    expect(screen.findByTestId(initialRow)).toBeTruthy();
+    expect(screen.findByTestId(`${card}.source.claude-default.add`)?.props.accessibilityLabel ?? '').not.toContain('~/work/confirmed');
+
+    boundary.failRootWrite(false);
+    confirmFolder();
+    const changed = await invoke();
+    expect(screen.findByTestId(`${card}.source.claude-default.add`)?.props.accessibilityLabel).toContain('~/work/confirmed');
+    expect(boundary.calls.filter(id => id === 'usage.sources.root.set')).toHaveLength(2);
+    expect.soft(cancelled).toMatchObject({ ok: false, errorCode: 'cancelled' });
+    expect.soft(unchanged).toMatchObject({ ok: true, result: { value: { status: 'unchanged' } } });
+    expect.soft(failed).toMatchObject({ ok: false, errorCode: 'usage_source_unavailable' });
+    expect.soft(changed).toMatchObject({ ok: true, result: { value: { status: 'changed' } }, automationNotices: [notice] });
+    if (changed.ok) expect.soft(changed.result).toEqual(expect.objectContaining({ value: { status: 'changed' } }));
+    expect.soft(JSON.stringify(changed)).not.toContain(newRoot);
+    await screen.unmount();
+  });
+  it('reports the mounted Retry read failure and recovers after the Machine answers', async () => {
+    const boundary = machineBoundary();
+    boundary.failDiscovery();
+    const screen = await mount(boundary.executor, undefined, false, { ...lifetime });
+    await vi.waitFor(() => expect(screen.findByTestId('sources.unreadableMachines')).toBeTruthy());
+    const invoke = () => invokeMountedCommand(`${t('usage.board.sources.machinesUnreadable')}: ${t('common.retry')}`);
+    const failed = await invoke();
+    expect(failed).toMatchObject({ ok: false, errorCode: 'usage_source_unavailable' });
+    await vi.waitFor(() => expect(screen.findByTestId('sources.unreadableMachines')).toBeTruthy());
+    expect(screen.findByTestId('sources.unreadableMachines')).toBeTruthy();
+    boundary.failDiscovery(false);
+    const retried = await invoke();
+    expect(retried, JSON.stringify({ retried, machineReads: boundary.calls })).toMatchObject({ ok: true, result: { value: { status: 'refreshed' } } });
+    expect(screen.findByTestId('sources.machine.mac.source.claude-default')).toBeTruthy();
+    await screen.unmount();
+  });
+  it('discovers every Machine but mounts source controls only for visible Machine rows', async () => {
+    const machines = Array.from({ length: 8 }, (_, i) => ({ id: `machine-${i}`, name: `Machine ${i}`, online: true }));
+    const sources = new Map(machines.map(machine => [machine.id, [{ ...found, machineId: machine.id },
+      { ...found, machineId: machine.id, sourceId: 'missing', agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
+        root: { kind: 'configured' as const, path: null }, status: 'unavailable' as const }]]));
+    const boundary = machineBoundary(found, undefined, sources);
+    let offset = 0;
+    type Done = (x: number, y: number, width: number, height: number) => void;
+    const contentNode = { measureInWindow: (done: Done) => done(0, -offset, 1000, 6000) };
+    const tracker = createNearViewportTracker({ quantum: 44, initialViewportHeight: 900, overscan: false,
+      readContentNode: () => contentNode });
+    const screen = await renderScreen(<PluginUiScrollActivityProvider tracker={tracker}>
+      <UsageSourcesMachines lifetime={lifetime} serverId="home" executor={boundary.executor}
+        testID="sources" input={{ agents: [], machines: [], sources: [] }} machines={machines} />
+    </PluginUiScrollActivityProvider>, { createNodeMock: node => {
+      const id = node.props.testID;
+      if (typeof id !== 'string' || !/^sources\.machine\.machine-\d+(\.viewport)?$/.test(id)) return null;
+      const index = Number(id.match(/machine-(\d+)/)![1]);
+      return { measureInWindow: (done: Done) => done(0, 400 + index * 400 - offset, 1000, 300) };
+    } });
+    await vi.waitFor(() => expect(boundary.calls.filter(id => id === 'usage.sources.discover')).toHaveLength(8));
+    const visibleRows = () => machines.flatMap(machine => screen.findByTestId(`sources.machine.${machine.id}.source.claude-default.add`) ? [machine.id] : []);
+    await vi.waitFor(() => expect(visibleRows()).toEqual(['machine-0', 'machine-1']));
+    await screen.pressByTestIdAsync('sources.machine.machine-0.missing.toggle');
+    expect(screen.findByTestId('sources.machine.machine-0.missing.missing')).toBeTruthy();
+    await act(async () => {
+      offset = 2400;
+      tracker.onScroll({ nativeEvent: { contentOffset: { x: 0, y: offset } } } as never);
+    });
+    await vi.waitFor(() => expect(visibleRows()).toEqual(['machine-5', 'machine-6', 'machine-7']));
+    await act(async () => { offset = 0; tracker.onScroll({ nativeEvent: { contentOffset: { x: 0, y: offset } } } as never); });
+    await vi.waitFor(() => expect(visibleRows()).toEqual(['machine-0', 'machine-1']));
+    expect(screen.findByTestId('sources.machine.machine-0.missing.missing')).toBeTruthy();
+  });
+  it('keeps another Machine snapshot change local while updating the grouped status', async () => {
+    const machines = Array.from({ length: 8 }, (_, i) => ({ id: `machine-${i}`, name: `Machine ${i}`, online: true }));
+    const sources = new Map(machines.map(machine => [machine.id, [{ ...found, machineId: machine.id }]]));
+    const boundary = machineBoundary(found, undefined, sources);
+    const screen = await renderScreen(<UsageSourcesMachines lifetime={lifetime} serverId="home" executor={boundary.executor}
+      testID="sources" input={{ agents: [], machines: [], sources: [] }} machines={machines} />);
+    await vi.waitFor(() => expect(machines.every(machine => screen.findByTestId(`sources.machine.${machine.id}.source.claude-default.add`))).toBe(true));
+    machineHostRenders.clear();
+    sources.set('machine-0', []);
+    await act(async () => { publishHomeAccountChange('home', [], { usageSourcesMachineIds: ['machine-0'] }); });
+    await vi.waitFor(() => expect(Boolean(screen.findByTestId('sources.machine.machine-0.source.claude-default.add'))).toBe(false));
+    expect(screen.findByTestId('sources.emptyMachines')).toBeTruthy();
+    expect(machines.slice(1).map(machine => machineHostRenders.get(`sources.machine.${machine.id}`) ?? 0)).toEqual(Array(7).fill(0));
+  });
   it('decides missing once per Agent and hides untouched Happier runtime homes without hiding captured history', async () => {
     const codex = { ...found, sourceId: 'codex-user', agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
       root: { kind: 'default', path: '/Users/ada/.codex' } } satisfies UsageSourceV1;
@@ -169,6 +432,8 @@ describe('Usage Sources body', () => {
     const screen = await mount(boundary.executor);
     await vi.waitFor(() => expect(screen.findByTestId('sources.machine.mac.source.codex-user.add')).toBeTruthy());
     expect(Boolean(screen.findByTestId('sources.machine.mac.source.codex-runtime'))).toBe(false);
+    // Captured history stays listed, in its Agent's group behind Show all.
+    await screen.pressByTestIdAsync('sources.machine.mac.agent.codex.more.toggle');
     expect(screen.findByTestId('sources.machine.mac.source.codex-captured')).toBeTruthy();
     expect(Boolean(screen.findByTestId('sources.machine.mac.missing'))).toBe(false);
     await screen.update(<UsageSourcesMachines lifetime={lifetime} serverId="home" executor={boundary.executor}
@@ -200,17 +465,77 @@ describe('Usage Sources body', () => {
     await screen.update(<UsageSourcesMachines {...props} machines={[]} />);
     boundary.failDiscovery();
     await screen.update(<UsageSourcesMachines {...props} machines={[machine]} />);
-    // A machine that can't be read says so once, grouped with its Retry, never also "Looking for files".
+    // A revisit keeps the sources it read a moment ago while its re-read fails (stale-while-revalidate, R139); the
+    // failure is the machine's, said once beside its name, never "Can't read this source" on every row (R140).
+    await vi.waitFor(() => expect(screen.findByTestId('sources.machine.mac.readFailed')).toBeTruthy());
+    expect(screen.findByTestId('sources.machine.mac.source.claude-default')).toBeTruthy();
+    expect(screen.getTextContent()).not.toContain(t('usage.board.sources.unavailable'));
+    expect(screen.findAllHostsByTestId('sources.machine.mac.readFailed')).toHaveLength(1);
+    expect(screen.findByTestId('sources.unreadableMachines')).toBeFalsy();
+    // A machine never read before that can't be read says so once, grouped with its Retry, never also "Looking for files".
+    await screen.update(<UsageSourcesMachines {...props} machines={[{ ...machine, id: 'fresh' }]} />);
     await vi.waitFor(() => expect(screen.findByTestId('sources.unreadableMachines')).toBeTruthy());
     expect(screen.getTextContent()).not.toContain(t('usage.board.sources.machineLooking'));
     expect(screen.findByTestId('sources.emptyMachines')).toBeFalsy();
-    expect(screen.findAllHostsByTestId('sources.machine.mac')).toHaveLength(0);
+    expect(screen.findAllHostsByTestId('sources.machine.fresh')).toHaveLength(0);
     boundary.failDiscovery(false);
     boundary.setDiscovery([]);
     await screen.pressByTestIdAsync('sources.unreadableMachines-action');
     await vi.waitFor(() => expect(screen.findByTestId('sources.emptyMachines')).toBeTruthy());
     expect(screen.findByTestId('sources.emptyMachines')?.props.accessibilityLabel).toContain('1');
     expect(screen.findByTestId('sources.unreadableMachines')).toBeFalsy();
+  });
+  it('holds a still-looking machine\'s room with its header and the shared loading rows (R138 Sources)', async () => {
+    const boundary = machineBoundary(found, [found]);
+    boundary.holdDiscovery();
+    // A machine this Account scope has not read yet (a revisit opens on its last-known sources instead).
+    const screen = await renderScreen(<UsageSourcesMachines lifetime={lifetime} serverId="home" executor={boundary.executor} testID="sources"
+      input={{ agents: [], machines: [], sources: [] }} machines={[{ id: 'unread', name: 'MacBook Pro', online: true }]} />);
+    await vi.waitFor(() => expect(screen.findByTestId('sources.machine.unread.looking')).toBeTruthy());
+    expect(screen.getTextContent()).toContain('MacBook Pro');
+    // The grouped "Looking" line is replaced by the held section, never said twice.
+    expect(screen.findByTestId('sources.lookingMachines')).toBeFalsy();
+    await screen.unmount();
+  });
+  it('reports its height settled only once the machine inventory is read, and draws a machine\'s rows before its place is measured (#6)', async () => {
+    // The dispatch remembers a body's height when it reports settled; a settled report from a loading inventory
+    // recorded a 104 px room, and rows hidden until measured drew the body 536 px short at 390.
+    const reports: { facts: boolean; settled: boolean }[] = [];
+    const report = (state: { facts: boolean; settled: boolean }) => { reports.push(state); };
+    const boundary = machineBoundary(found, [found]);
+    const props = { lifetime, serverId: 'home', executor: boundary.executor, testID: 'sources', input: { agents: [], machines: [], sources: [] } };
+    getStorage().setState({ machineListStatusByServerId: { home: 'loading' } });
+    const screen = await renderScreen(<UsageBodySettledReportContext.Provider value={report}>
+      <UsageSourcesMachines {...props} machines={[]} />
+    </UsageBodySettledReportContext.Provider>);
+    expect(screen.findByTestId('sources.loading')).toBeTruthy();
+    expect(screen.findByTestId('sources.happier')).toBeTruthy();
+    expect(boundary.calls).toEqual([]);
+    expect(reports.some(state => state.settled)).toBe(false);
+    // A machine whose place in the page is not measured yet (no node to measure here) draws its rows.
+    type Done = (x: number, y: number, width: number, height: number) => void;
+    const tracker = createNearViewportTracker({ quantum: 44, initialViewportHeight: 900, overscan: false,
+      readContentNode: () => ({ measureInWindow: (done: Done) => done(0, 0, 1000, 6000) }) });
+    await screen.update(<UsageBodySettledReportContext.Provider value={report}>
+      <PluginUiScrollActivityProvider tracker={tracker}>
+        <UsageSourcesMachines {...props} machines={[{ id: 'mac', name: 'MacBook Pro', online: true, homeDir: '/Users/ada' }]} />
+      </PluginUiScrollActivityProvider>
+    </UsageBodySettledReportContext.Provider>);
+    await vi.waitFor(() => expect(screen.findByTestId('sources.machine.mac.source.claude-default.add')).toBeTruthy());
+    expect(reports.at(-1)?.settled).toBe(true);
+    await screen.unmount();
+  });
+  it('lays a phone-width body out stacked from its first frame, before it measures itself (#6: +536 px at 390)', async () => {
+    const boundary = machineBoundary(found, [found]);
+    const screen = await renderScreen(<WidgetPresentationProvider value={{ size: 'large', footprint: { columns: 2, columnSpan: 2, rowSpan: 1, width: 'full', height: 'regular' },
+      geometry: { width: 358, height: 600 } }}>
+      <UsageSourcesMachines lifetime={lifetime} serverId="home" executor={boundary.executor} testID="sources"
+        input={{ agents: [], machines: [], sources: [] }} machines={[{ id: 'mac', name: 'MacBook Pro', online: true }]} />
+    </WidgetPresentationProvider>);
+    // Stacked: the status sits under the title inside the row's body, so the row has only its mark and its body.
+    const happier = screen.findHostByTestId('sources.happier')!;
+    expect(happier.children.filter(child => typeof child !== 'string')).toHaveLength(2);
+    await screen.unmount();
   });
   it('leads with what is counted: Happier sessions live, then each counted source with the time it was read', async () => {
     const counted = { ...found, consent: 'enabled', status: 'ready', coverage: 'complete', asOfMs: Date.UTC(2026, 9, 16, 12, 0) } as UsageSourceV1;
@@ -248,8 +573,10 @@ describe('Usage Sources body', () => {
     expect(screen.findAllHostsByTestId('sources.machine.mac')).toHaveLength(1);
     expect(screen.findByTestId('sources.machine.other')).toBeTruthy();
     expect(screen.findByTestId('sources.machine.off-a')).toBeFalsy();
-    expect(screen.findByTestId('sources.offline')).toBeTruthy();
-    expect(screen.findByTestId('sources.offline')?.props.accessibilityLabel).toContain('2');
+    // Offline machines are the Happier sessions row's meta, said once (design clarity 1203 #18), not a trailing line.
+    expect(screen.findByTestId('sources.offline')).toBeFalsy();
+    expect(screen.findByTestId('sources.happier.offline')?.props.children)
+      .toBe('usage.board.sources.happierLive · usage.board.sources.machinesOffline');
   });
   it('discovers only resolved machines and hides inventory outside the resolved Agent scope', async () => {
     const codex: UsageSourceV1 = { ...found, sourceId: 'codex-default',
@@ -307,14 +634,33 @@ describe('Usage Sources body', () => {
     expect(boundary.calls).toContain('usage.sources.history.delete');
   });
 
+  it('keeps the partial Delete settlement visible when the source becomes a found row', async () => {
+    const boundary = machineBoundary({ ...found, consent: 'enabled', status: 'ready', pendingCount: 4 });
+    boundary.refuseDeleteAfterLocalStop();
+    const screen = await mount(boundary.executor);
+    const card = 'sources.machine.mac.source.claude-default';
+    await vi.waitFor(() => expect(screen.findByTestId(`${card}.counted`)?.props.value).toBe(true));
+    await chooseOption(screen, card, 'delete');
+    const wake = UsageSourcesInvalidationV1Schema.parse({
+      type: 'usage-sources-invalidated', machineId: 'mac', installationId: 'installation',
+    });
+    await act(async () => { applyUsageSocketUpdate(wake, 'home', 'account'); });
+    await vi.waitFor(() => expect(screen.findByTestId(`${card}.add`)).toBeTruthy());
+    expect(screen.getTextContent()).toContain('usage.board.sources.deleteRefused');
+  });
+
   it('shows the server disclosure only where a source can be enabled, not under a source that cannot be read', async () => {
     const boundary = machineBoundary({ ...found, consent: 'disabled', status: 'unsupported' });
     const screen = await mount(boundary.executor);
     const card = 'sources.machine.mac.source.claude-default';
-    await vi.waitFor(() => expect(screen.findByTestId(card)).toBeTruthy());
-    expect(screen.getTextContent()).not.toContain(USAGE_SOURCE_CONSENT_DISCLOSURE);
+    await vi.waitFor(() => expect(screen.findByTestId('sources.machine.mac.notReadable')).toBeTruthy());
+    expect(screen.getTextContent()).not.toContain('usage.board.sources.privacyShort');
     const readable = await mount(machineBoundary().executor);
     await vi.waitFor(() => expect(readable.findByTestId(`${card}.add`)).toBeTruthy());
+    // One line at rest; the server's exact disclosure is one press away (81 R9).
+    expect(readable.getTextContent()).toContain('usage.board.sources.privacyShort');
+    expect(readable.getTextContent()).not.toContain(USAGE_SOURCE_CONSENT_DISCLOSURE);
+    await readable.pressByTestIdAsync('sources.disclosure.detail');
     expect(readable.getTextContent()).toContain(USAGE_SOURCE_CONSENT_DISCLOSURE);
   });
 
@@ -356,43 +702,143 @@ describe('Usage Sources body', () => {
     expect(confirm).not.toHaveBeenCalled();
   });
 
-  it('keeps one Agent\'s sources together whatever their status', async () => {
+  it('keeps one Agent\'s roots in one group: the roots that need you shown, the rest behind Show all, a shared status said once', async () => {
     const codex = { ...found, sourceId: 'codex-user', agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
       root: { kind: 'default', path: '/Users/ada/.codex' } } satisfies UsageSourceV1;
-    const earlier = { ...codex, sourceId: 'codex-earlier', root: { kind: 'configured', path: '/tmp/codex-earlier' },
-      status: 'stopped', asOfMs: 100 } satisfies UsageSourceV1;
-    const boundary = machineBoundary(found, [earlier, found, codex]);
+    const stopped = (id: string) => ({ ...codex, sourceId: id, root: { kind: 'configured', path: `/tmp/${id}` },
+      consent: 'disabled', status: 'stopped', asOfMs: 100 } satisfies UsageSourceV1);
+    const boundary = machineBoundary(found, [stopped('codex-a'), found, codex, stopped('codex-b')]);
     const screen = await mount(boundary.executor);
-    await vi.waitFor(() => expect(screen.findByTestId('sources.machine.mac.source.codex-user.add')).toBeTruthy());
-    const text = screen.getTextContent();
-    const at = (needle: string) => text.indexOf(needle);
-    expect([at('~/.claude'), at('/tmp/codex-earlier'), at('~/.codex')]).toEqual(
-      [at('~/.claude'), at('/tmp/codex-earlier'), at('~/.codex')].sort((a, b) => a - b));
-    expect(at('~/.claude')).toBeGreaterThan(-1);
-  });
-  it('hides a found card on Not now without consenting or deleting anything', async () => {
-    const boundary = machineBoundary();
-    const screen = await mount(boundary.executor);
-    const card = 'sources.machine.mac.source.claude-default';
-    await vi.waitFor(() =>
-      expect(screen.findByTestId(`${card}.add`)).toBeTruthy(),
-    );
-    // Not now is a quiet option in the row's menu; only Add is drawn on the row.
-    expect(screen.findByTestId(`${card}.notNow`)).toBeFalsy();
-    await chooseOption(screen, card, 'notNow');
-    await vi.waitFor(() => expect(screen.findByTestId(card)).toBeFalsy());
-    expect(boundary.calls).toEqual(['usage.sources.discover']);
+    const group = 'sources.machine.mac.agent.codex';
+    await vi.waitFor(() => expect(screen.findByTestId(`${group}.summary`)).toBeTruthy());
+    // One line counts the Agent's roots by state; the root that needs you (Add) stays out of the fold.
+    expect(screen.findByTestId(`${group}.summary`)?.props.children)
+      .toBe('usage.board.sources.folderCount · usage.board.sources.groupToAdd · usage.board.sources.groupStopped');
+    expect(screen.findByTestId('sources.machine.mac.source.codex-user.add')).toBeTruthy();
+    expect(screen.findByTestId('sources.machine.mac.source.codex-a')).toBeFalsy();
+    // A lone root keeps its own row.
+    expect(screen.findByTestId('sources.machine.mac.agent.claude')).toBeFalsy();
+    expect(screen.findByTestId('sources.machine.mac.source.claude-default.add')).toBeTruthy();
+    await act(async () => { screen.findByTestId(`${group}.more.toggle`)?.props.onPress?.(); });
+    await vi.waitFor(() => expect(screen.findByTestId('sources.machine.mac.source.codex-b')).toBeTruthy());
+    // Both stopped roots share their status: the group says it, no root repeats it.
+    expect(screen.getTextContent().split(t('usage.board.sources.stopped'))).toHaveLength(1);
   });
 
   it('gives a source that cannot be read exactly one status, without an offer to resume it', async () => {
     const boundary = machineBoundary({ ...found, sourceId: 'codex-default', agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
-      root: { kind: 'default', path: '/Users/ada/.codex' }, status: 'unavailable', coverage: 'unsupported', errorCode: 'source_unavailable' });
+      root: { kind: 'default', path: null }, status: 'error', coverage: 'unsupported', errorCode: 'not_authorized' });
     const screen = await mount(boundary.executor);
     const card = 'sources.machine.mac.source.codex-default';
     await vi.waitFor(() => expect(screen.findByTestId(`${card}.failed`)).toBeTruthy());
+    expect(screen.getTextContent()).toContain(t('usage.board.sources.permissionDenied'));
     expect(screen.getTextContent()).not.toContain(t('usage.board.sources.unsupported'));
     expect(screen.findByTestId(`${card}.counted`)?.props.disabled).toBe(true);
     expect(screen.findByTestId(`${card}.add`)).toBeFalsy();
+  });
+
+  it('updates one mounted import line per Agent from Machine pushes across 23 roots and 520 offline Machines', async () => {
+    const roots = Array.from({ length: 23 }, (_, index): UsageSourceV1 => ({
+      ...found, sourceId: `root-${index}`, status: 'stopped', asOfMs: 1800,
+      agent: index < 19 ? { pluginId: 'happier.agent.codex', localId: 'codex' }
+        : index === 21 ? { pluginId: 'happier.agent.pi', localId: 'pi' } : found.agent,
+      root: { kind: 'configured', path: `/tmp/source-${index}` },
+      latestImport: index === 21 ? { status: 'failed', startedAtMs: 21, sessionCount: 0, errorCode: 'not_authorized' }
+        : { status: 'complete', startedAtMs: index, sessionCount: 4812,
+          dateRange: { startMs: Date.UTC(2026, 2, 2, 12), endMs: Date.UTC(2026, 11, 3, 12) } },
+    }));
+    const boundary = machineBoundary(found, roots);
+    const machines = [
+      { id: 'mac', name: 'MacBook Pro', online: true },
+      ...Array.from({ length: 520 }, (_, index) => ({ id: `offline-${index}`, name: `Offline ${index}`, online: false })),
+    ];
+    const screen = await renderScreen(<UsageSourcesMachines lifetime={lifetime} serverId="home" executor={boundary.executor}
+      testID="sources" input={{ agents: [], machines: [], sources: [] }} machines={machines} />);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('usage.board.sources.importComplete 4,812'));
+    expect(screen.getTextContent()).toContain('Mar 2 – Dec 3');
+    const codex = 'sources.machine.mac.agent.codex';
+    const claude = 'sources.machine.mac.agent.claude';
+    const pi = 'sources.machine.mac.source.root-21';
+    const line = (parent: string) => screen.findByTestId(parent)?.findAllByProps({ testID: `${parent}.import` })[0]?.props.children;
+    expect(line(codex)).toBe('usage.board.sources.importComplete 4,812 Mar 2 – Dec 3');
+    expect(line(claude)).toBe('usage.board.sources.importComplete 4,812 Mar 2 – Dec 3');
+    expect(line(pi)).toBe(t('usage.board.sources.permissionDenied'));
+    expect(boundary.calls).toEqual(['usage.sources.discover']);
+
+    const invalidation = UsageSourcesInvalidationV1Schema.parse({
+      type: 'usage-sources-invalidated', machineId: 'mac', installationId: 'installation',
+    });
+    const dateRange = { startMs: Date.UTC(2026, 2, 2, 12), endMs: Date.UTC(2026, 11, 3, 12) };
+    const showPushedImport = async (latestImport: NonNullable<UsageSourceV1['latestImport']>, expected: string) => {
+      // The separate Action caller changed the Machine's RPC response. This view only receives the socket wake.
+      boundary.setDiscovery([...roots.slice(0, -1), { ...roots[22], consent: 'enabled', latestImport }]);
+      await act(async () => { applyUsageSocketUpdate(invalidation, 'home', 'account'); });
+      await vi.waitFor(() => expect(line(claude)).toBe(expected));
+    };
+    await showPushedImport({ status: 'reading', startedAtMs: 23, sessionCount: 0 }, 'usage.board.sources.importReading 0');
+    await showPushedImport({ status: 'reading', startedAtMs: 23, sessionCount: 1204, dateRange }, 'usage.board.sources.importReading 1,204');
+    await showPushedImport({ status: 'complete', startedAtMs: 23, sessionCount: 3200, dateRange }, 'usage.board.sources.importComplete 3,200 Mar 2 – Dec 3');
+    expect(boundary.calls).toEqual(['usage.sources.discover', ...Array(3).fill('usage.sources.get')]);
+
+  });
+
+  it('shows accepted import coverage on a cold mount with the Machine offline', async () => {
+    const dateRange = { startMs: Date.UTC(2026, 2, 2, 12), endMs: Date.UTC(2026, 11, 3, 12) };
+    const homeDomainAction = vi.fn<NonNullable<ActionExecutorDeps['homeDomainAction']>>(async () => ({ imports: [
+      { machineId: 'mac', agentId: 'claude', recordCount: 4000, firstObservedAtMs: dateRange.startMs,
+        lastObservedAtMs: dateRange.endMs, lastReceivedAtMs: dateRange.endMs },
+    ] }));
+    const usageSourceAction = vi.fn<NonNullable<ActionExecutorDeps['usageSourceAction']>>(async () => ({ sources: [] }));
+    const executor = createActionExecutor({ homeDomainAction, usageSourceAction } as ActionExecutorDeps);
+    const disconnected = [{ id: 'mac', name: 'MacBook Pro', online: false },
+      ...Array.from({ length: 520 }, (_, index) => ({ id: `off-${index}`, name: 'Offline', online: false }))];
+    const screen = await renderScreen(<UsageSourcesMachines lifetime={lifetime}
+      serverId="home" executor={executor} testID="offline-imports"
+      input={{ agents: ['claude'], machines: [], sources: [] }} machines={disconnected} />);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('usage.board.sources.importedRecords 4,000 Mar 2 – Dec 3'));
+    expect(screen.getTextContent()).toContain('MacBook Pro');
+    expect(homeDomainAction).toHaveBeenCalledTimes(1);
+    expect(usageSourceAction).not.toHaveBeenCalled();
+  });
+
+  it('issues no Sources reads while retained and hidden, then reads current Machine and offline coverage on return', async () => {
+    let recordCount = 100;
+    const coverage = vi.fn<NonNullable<ActionExecutorDeps['homeDomainAction']>>(async () => ({ imports: [
+      { machineId: 'offline', agentId: 'claude', recordCount, firstObservedAtMs: 1000, lastObservedAtMs: 2000, lastReceivedAtMs: 2000 },
+    ] }));
+    const boundary = machineBoundary();
+    const home = createActionExecutor({ homeDomainAction: coverage } as ActionExecutorDeps);
+    const executor = { execute: (...args: Parameters<typeof home.execute>) =>
+      args[0] === USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1 ? home.execute(...args) : boundary.executor.execute(...args) };
+    const machines = [{ id: 'mac', name: 'MacBook Pro', online: true }, { id: 'offline', name: 'Offline', online: false }];
+    const input = { agents: [], machines: [], sources: [] };
+    const view = (active: boolean) => <PluginSurfaceFocusEligibilityProvider active={active}>
+      <UsageSourcesMachines lifetime={lifetime} serverId="home" executor={executor} testID="sources" input={input} machines={machines} />
+    </PluginSurfaceFocusEligibilityProvider>;
+    const screen = await renderScreen(view(true));
+    try {
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain('usage.board.sources.importedRecords 100'));
+      expect(boundary.calls).toEqual(['usage.sources.discover']);
+      expect(coverage).toHaveBeenCalledTimes(1);
+      await screen.update(view(false));
+      recordCount = 200;
+      boundary.setDiscovery([{ ...found, sourceId: 'found-while-hidden' }]);
+      const notice = UsageSourcesInvalidationV1Schema.parse({
+        type: 'usage-sources-invalidated', machineId: 'mac', installationId: 'installation',
+      });
+      await act(async () => {
+        applyUsageSocketUpdate(notice, 'home', 'account');
+        publishHomeAccountChange('home', undefined, { source: 'snapshot' });
+      });
+      expect([boundary.calls.length - 1, coverage.mock.calls.length - 1], 'hidden Machine and Account reads').toEqual([0, 0]);
+      await screen.update(view(true));
+      await vi.waitFor(() => {
+        expect(screen.findByTestId('sources.machine.mac.source.found-while-hidden')).toBeTruthy();
+        expect(screen.getTextContent()).toContain('usage.board.sources.importedRecords 200');
+      });
+      expect(boundary.calls).toHaveLength(2);
+      expect(coverage).toHaveBeenCalledTimes(2);
+    } finally { await screen.unmount(); }
   });
 
   it('says the server disclosure once for the page however many sources can be added', async () => {
@@ -400,7 +846,26 @@ describe('Usage Sources body', () => {
     const boundary = machineBoundary(found, [found, second]);
     const screen = await mount(boundary.executor);
     await vi.waitFor(() => expect(screen.findByTestId('sources.machine.mac.source.claude-work.add')).toBeTruthy());
-    expect(screen.getTextContent().split(USAGE_SOURCE_CONSENT_DISCLOSURE)).toHaveLength(2);
+    expect(screen.getTextContent().split('usage.board.sources.privacyShort')).toHaveLength(2);
+  });
+
+  it('folds Agents with nothing readable on the machine into one line, each folder one press away (82B Sources #1)', async () => {
+    const unreadable = (localId: string): UsageSourceV1 => ({ ...found, sourceId: `${localId}-default`, agent: { pluginId: `happier.agent.${localId}`, localId },
+      consent: 'disabled', status: 'unsupported' });
+    // An Agent whose outside sessions can be browsed folds too (82C B5: nine such rows stayed on QA A).
+    const browsable: UsageSourceV1 = { ...unreadable('antigravity'), externalSessionSource: { kind: 'archive' } };
+    const boundary = machineBoundary(found, [found, browsable, unreadable('cursor'), unreadable('devin'), unreadable('gemini'), unreadable('kiro')]);
+    const screen = await mount(boundary.executor);
+    await vi.waitFor(() => expect(screen.findByTestId('sources.machine.mac.notReadable')).toBeTruthy());
+    // The readable Agent keeps its row; the unreadable ones are one line, never rows of a disabled switch.
+    expect(screen.findByTestId('sources.machine.mac.source.claude-default')).toBeTruthy();
+    expect(screen.findByTestId('sources.machine.mac.source.cursor-default')).toBeFalsy();
+    expect(screen.findByTestId('sources.machine.mac.source.antigravity-default')).toBeFalsy();
+    expect(screen.getTextContent().split('usage.board.sources.notReadableAgents').length - 1).toBe(1);
+    await screen.pressByTestIdAsync('sources.machine.mac.notReadable.toggle');
+    expect(screen.findByTestId('sources.machine.mac.source.cursor-default')).toBeTruthy();
+    expect(screen.findByTestId('sources.machine.mac.source.kiro-default')).toBeTruthy();
+    expect(screen.findByTestId('sources.machine.mac.source.antigravity-default')).toBeTruthy();
   });
 
   it('groups Agents whose folder was not found into one quiet line with a folder choice on demand', async () => {

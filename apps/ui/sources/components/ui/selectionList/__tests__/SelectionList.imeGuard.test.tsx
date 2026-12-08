@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
 
 import type { SelectionListProps, SelectionListStep } from '../_types';
+import { SelectionList } from '../SelectionList';
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -46,11 +47,11 @@ function defaultProps(overrides: Partial<SelectionListProps> = {}): SelectionLis
 }
 
 describe('SelectionList IME composing dispatch suppression (Phase 2.5)', () => {
-    it('does not activate the focused option when Enter fires while composing', async () => {
+    it.each([false, true])('does not activate while composing and preserves Alt=%s after composition ends', async (altKey) => {
         const onSelect = vi.fn();
+        const onAlternateSelect = vi.fn();
         const { act } = await import('react-test-renderer');
-        const { SelectionList } = await import('../SelectionList');
-        const screen = await renderScreen(<SelectionList {...defaultProps({ onSelect })} />);
+        const screen = await renderScreen(<SelectionList {...defaultProps({ onSelect, onAlternateSelect })} />);
 
         const input = screen.findByTestId('sl:header:input');
         expect(input).not.toBeNull();
@@ -64,6 +65,7 @@ describe('SelectionList IME composing dispatch suppression (Phase 2.5)', () => {
         await act(async () => {
             input!.props.onKeyPress?.({
                 key: 'Enter',
+                altKey,
                 isComposing: true,
                 preventDefault: () => {},
                 stopPropagation: () => {},
@@ -71,24 +73,26 @@ describe('SelectionList IME composing dispatch suppression (Phase 2.5)', () => {
         });
 
         expect(onSelect).not.toHaveBeenCalled();
+        expect(onAlternateSelect).not.toHaveBeenCalled();
 
         // End composition — Enter should now activate.
         await act(async () => {
             input!.props.onCompositionEnd?.();
             input!.props.onKeyPress?.({
                 key: 'Enter',
+                altKey,
                 isComposing: false,
                 preventDefault: () => {},
                 stopPropagation: () => {},
             });
         });
-        expect(onSelect).toHaveBeenCalledTimes(1);
+        expect(altKey ? onAlternateSelect : onSelect).toHaveBeenCalledTimes(1);
+        expect(altKey ? onSelect : onAlternateSelect).not.toHaveBeenCalled();
     });
 
     it('respects nativeEvent.isComposing as the composing flag (RN web fallback)', async () => {
         const onSelect = vi.fn();
         const { act } = await import('react-test-renderer');
-        const { SelectionList } = await import('../SelectionList');
         const screen = await renderScreen(<SelectionList {...defaultProps({ onSelect })} />);
 
         const input = screen.findByTestId('sl:header:input');

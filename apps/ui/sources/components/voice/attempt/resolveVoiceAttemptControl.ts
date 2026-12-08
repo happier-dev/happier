@@ -18,6 +18,12 @@ export type VoiceAttemptPrimaryAction = 'start' | 'end' | 'recover' | 'setup' | 
 export type VoiceAttemptMarkPose = 'mic' | 'light' | 'shadow' | 'blocked';
 export type VoiceAttemptStatusCell = 'thinking' | 'working' | 'needs_you' | null;
 
+/** Voice waits for a decision only for the Session attention owner's real requests. */
+export function resolveVoiceSessionNeedsYou(status: Pick<SessionAwarenessPresentationV1, 'state' | 'actionRequiredReason'> | null | undefined): boolean {
+    return status?.state === 'permission_required' || (status?.state === 'action_required'
+        && status.actionRequiredReason === 'request');
+}
+
 export function resolveVoiceAttemptActionability(input: Readonly<{
     canStart: boolean;
     canStop: boolean;
@@ -65,6 +71,8 @@ export type VoiceAttemptControl = Readonly<{
     canMute: boolean;
     canDismissFailedAttempt?: boolean;
     canCommitInput?: boolean;
+    /** The call is waiting on the person's Send: only then do compact containers carry it and say so. */
+    awaitingSend?: boolean;
     muted: boolean;
     /** The canonical runtime capture fact; distinct from the user's mute preference. */
     capturing: boolean;
@@ -95,6 +103,8 @@ export function resolveVoiceAttemptControl(input: Readonly<{
     canStop: boolean;
     muted: boolean;
     canCommitInput?: boolean;
+    /** The capture ends the turn on silence, so nothing is waiting on Send. */
+    inputEndsOnSilence?: boolean;
     capturing: boolean;
     /**
      * The canonical start-admission answer from `resolveVoiceStartAdmission`.
@@ -114,8 +124,6 @@ export function resolveVoiceAttemptControl(input: Readonly<{
     setupOffered?: boolean;
     /** Already projected by the shared Session awareness owner; never provider-authored copy. */
     sessionStatus?: Pick<SessionAwarenessPresentationV1, 'state' | 'statusText' | 'actionRequiredReason'> | null;
-    /** Hidden operational carrier, as identified by the canonical Voice custody metadata owner. */
-    hiddenSession?: boolean;
 }>): VoiceAttemptControl {
     // Disconnected media can still belong to a failed attempt. Keep its existing recovery
     // presentation until the lifecycle owner clears it; presence never implies an open microphone.
@@ -149,12 +157,16 @@ export function resolveVoiceAttemptControl(input: Readonly<{
         canStart,
         canStop,
         canDismissFailedAttempt,
-        canCommitInput: input.status === 'connected' && Boolean(input.sessionId)
+        canCommitInput: input.status === 'connected' && input.surfaceState !== 'ending' && Boolean(input.sessionId)
             && input.canCommitInput === true,
+        awaitingSend: input.status === 'connected' && Boolean(input.sessionId)
+            && input.canCommitInput === true && input.inputEndsOnSilence !== true
+            && input.surfaceState === 'listening' && !input.muted,
         // Muting is available for a connected attempt even while a half-duplex provider has
         // temporarily closed capture; the preference still governs the next capture window.
         canMute:
             input.status === 'connected'
+            && input.surfaceState !== 'ending'
             && canStop
             && typeof input.sessionId === 'string'
             && input.sessionId.trim().length > 0,
@@ -171,9 +183,8 @@ export function resolveVoiceAttemptControl(input: Readonly<{
             : input.surfaceState === 'connecting' || input.surfaceState === 'reconnecting'
                 ? 'shadow'
                 : input.status === 'disconnected' ? 'mic' : 'light',
-        statusCell: input.status !== 'connected' ? null
-            : input.sessionStatus?.state === 'permission_required' || (input.sessionStatus?.state === 'action_required'
-                && !(input.hiddenSession === true && input.sessionStatus.actionRequiredReason === 'blocked_input'))
+        statusCell: input.status !== 'connected' || input.surfaceState === 'ending' ? null
+            : resolveVoiceSessionNeedsYou(input.sessionStatus)
                 ? 'needs_you'
                 : input.sessionStatus?.state === 'thinking' ? 'working'
                     : input.surfaceState === 'thinking' ? 'thinking' : null,

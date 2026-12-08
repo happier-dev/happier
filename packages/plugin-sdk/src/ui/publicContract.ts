@@ -1,7 +1,14 @@
+import type { PluginUiResourceSubscriptionEventV1 as ProtocolPluginUiResourceSubscriptionEventV1 } from '@happier-dev/protocol/plugins/ui/client';
+import type { PluginHostedWebBridgeMessageKindV1 } from '@happier-dev/protocol/plugins/contributions/ui/hostedWeb';
+import type { PLUGIN_HOSTED_WEB_MOUNTED_RENDER_KIND_V1 } from '@happier-dev/protocol/plugins/ui/mountedRenderBridgeKindV1';
+import type { ResourceContent } from '@happier-dev/cli-common/plugins/ui';
 import type { InboxItemAttentionTypeV1 as DtoInboxItemAttentionTypeV1, PluginUiToneV1 as DtoPluginUiToneV1, PluginUiAttachmentToneV1 as DtoPluginUiAttachmentToneV1, PluginUiIconTokenV1 as DtoPluginUiIconTokenV1 } from '../actions/dtos/actionDeclarativeNodeDto.generated.js';
-import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
-import type { ProjectKeyV1, SessionServerStartSpawnDraftV1 } from '../sessions/authoring.js';
+export type { PluginUiPageNavigationV1, PluginUiPageNavigationItemV1, PluginUiPageNavigationProjectionV1 } from '@happier-dev/protocol/plugins/ui/client';
+import type { ProjectKeyV1, SessionServerStartSpawnDraftV1, SessionSpawnNewInputV2 } from '../sessions/authoring.js';
+import { SessionSpawnNewSelectionV2BaseSchema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewSelectionV2';
+import { readAuthoredSessionModelSelection } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import type { JsonValue } from '../identity.js';
+import type { PluginUiNewSessionActionDefaultV1, PluginUiOpenNewSessionRequestV1 as ProtocolPluginUiOpenNewSessionRequestV1 } from '@happier-dev/protocol/plugins/ui/client';
 import type { ArtifactHtmlBundleV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import type { PluginActionInputById } from '../actions/actionTypeMap.generated.js';
 import type { WorkBoardPreviewLayoutV1 as ProtocolWorkBoardPreviewLayoutV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
@@ -10,10 +17,8 @@ import type {
     PluginUiReadStoredImageResultV1 as ProtocolPluginUiReadStoredImageResultV1,
 } from '@happier-dev/protocol/plugins/ui/client';
 import type { PluginAvailabilityDescriptor } from '../availability.js';
-import type {
-    PluginDeclarativeNodeV2 as PluginManifestDeclarativeNodeV2,
-    PluginLocalizedStringV2,
-} from '../actions/dtos/pluginActionDtoSupport.generated.js';
+import type { PluginLocalizedStringV2 } from '../actions/dtos/pluginActionDtoSupport.generated.js';
+import type { PluginDeclarativeNodeV2 as PluginManifestDeclarativeNodeV2 } from '@happier-dev/protocol/plugins/contributions/ui/v2';
 import type { PluginDeclarativeToneV2 as PluginManifestDeclarativeToneV2 } from '../actions/dtos/actionDeclarativeNodeDto.generated.js';
 import type {
     CurrentUiCommandDeclarationV1 as ProtocolCurrentUiCommandDeclarationV1,
@@ -47,12 +52,16 @@ import type {
     PluginUiTargetedContributionV1 as ProtocolPluginUiTargetedContributionV1,
     PluginUiTargetedContributionsV1 as ProtocolPluginUiTargetedContributionsV1,
     PluginUiHostMethodV1 as ProtocolPluginUiHostMethodV1,
+    PluginUiOpenAutomationEventRequestV1 as ProtocolPluginUiOpenAutomationEventRequestV1,
     PluginUiSessionStateV1 as ProtocolPluginUiSessionStateV1,
     PluginUiSessionPendingPermissionV1 as ProtocolPluginUiSessionPendingPermissionV1,
     PluginUiSessionPermissionAnswerV1 as ProtocolPluginUiSessionPermissionAnswerV1,
     PluginUiRespondToSessionPermissionRequestV1 as ProtocolPluginUiRespondToSessionPermissionRequestV1,
     PluginUiRespondToSessionPermissionResultV1 as ProtocolPluginUiRespondToSessionPermissionResultV1,
     PluginUiPreparedReviewWorkspaceResultV1 as ProtocolPluginUiPreparedReviewWorkspaceResultV1,
+    PluginUiSelectActionInputHostRequestV1 as ProtocolPluginUiSelectActionInputHostRequestV1,
+    PluginUiSelectActionInputResultV1 as ProtocolPluginUiSelectActionInputResultV1,
+    PluginUiSelectActionInputTargetedSubmittedV1 as ProtocolPluginUiSelectActionInputTargetedSubmittedV1,
     PluginHostedWebAccountDataBridgeOperationV1 as ProtocolPluginHostedWebAccountDataBridgeOperationV1,
     PluginHostedWebAccountDataBridgeResponseV1 as ProtocolPluginHostedWebAccountDataBridgeResponseV1,
     PluginHostedWebAccountDataBridgeChangeV1 as ProtocolPluginHostedWebAccountDataBridgeChangeV1,
@@ -61,20 +70,40 @@ import type {
     PluginUiAppPageColumnV1 as ProtocolPluginUiAppPageColumnV1,
     PluginRightSidebarDefaultPlacement as ProtocolPluginRightSidebarDefaultPlacement,
     PluginRightSidebarCountV1 as ProtocolPluginRightSidebarCountV1,
+    PluginUiCountsBindingV1 as ProtocolPluginUiCountsBindingV1,
     PluginDefaultPlacement as ProtocolPluginDefaultPlacement,
     PluginUiWidgetAreaDeclarationV1 as ProtocolPluginUiWidgetAreaDeclarationV1,
     PluginUiDestinationPlacementV1 as ProtocolPluginUiDestinationPlacementV1,
     PluginUiViewInlineBindingInputV2 as ProtocolPluginUiViewInlineBindingInputV2,
+    PluginUiViewDestinationBindingInputV2 as ProtocolPluginUiViewDestinationBindingInputV2,
+    PluginUiViewV2Input as ProtocolPluginUiViewV2Input,
+    PluginUiViewV2 as ProtocolPluginUiViewV2,
+    PluginCollectionListExtensionV1 as ProtocolPluginCollectionListExtensionV1,
     PluginUiContainerV1 as ProtocolPluginUiContainerV1,
     PluginUiDestinationContainerV1 as ProtocolPluginUiDestinationContainerV1,
+    PluginSurfaceTargetV1 as ProtocolPluginSurfaceTargetV1,
 } from '@happier-dev/protocol/plugins/contributions/ui';
 
 /** Type-only public projection; Host API payloads remain ordinary JSON values. */
+export type {
+    PluginUiActionControlEventV1,
+    PluginUiActionControlRequestV1,
+    PluginUiActionControlExecutionV1,
+    PluginUiActionControlPreparationV1,
+    PluginUiActionControlPresentationV1,
+} from '@happier-dev/protocol/plugins/ui/client';
+
 type DeepReadonly<T> = T extends readonly (infer TItem)[]
     ? readonly DeepReadonly<TItem>[]
     : T extends object
         ? { readonly [TKey in keyof T]: DeepReadonly<T[TKey]> }
         : T;
+
+/** Canonical data-only manifest constituent, accepting readonly author declarations. */
+export type PluginCollectionListExtensionV1 = DeepReadonly<ProtocolPluginCollectionListExtensionV1>;
+
+/** Canonical Protocol projection; no independent author wire shape. */
+export type PluginUiOpenAutomationEventRequestV1 = DeepReadonly<ProtocolPluginUiOpenAutomationEventRequestV1>;
 
 export type {
     ComposerContentHandleV1,
@@ -117,6 +146,7 @@ export type PluginUiSchema<T> = Readonly<{
 }>;
 export type PluginRightSidebarDefaultPlacement = ProtocolPluginRightSidebarDefaultPlacement;
 export type PluginRightSidebarCountV1 = ProtocolPluginRightSidebarCountV1;
+export type PluginUiCountsBindingV1 = DeepReadonly<ProtocolPluginUiCountsBindingV1>;
 export type PluginDefaultPlacement = ProtocolPluginDefaultPlacement;
 
 export type PluginUiJsonValueV1 = JsonValue;
@@ -181,111 +211,24 @@ export type PluginUiMountContextV1 =
         kind: 'destination';
         destination: PluginUiContributionIdentityV1;
         container: PluginUiDestinationContainerV1;
+        /** Retained opaque destination identity; launch input can be absent after restoration. */
+        instanceKey?: string;
+        /** Demanded Review content, supplied by the host; never an authority grant. */
+        review?: ProtocolPluginUiHostApiSurfaceContextV1['mount']['review'];
     }>
     | Readonly<{
         kind: 'embedded';
         role: string;
         presentation: 'content' | 'fill';
+        /** The same contextual input is available to a surface-scoped Resource. */
+        review?: ProtocolPluginUiHostApiSurfaceContextV1['mount']['review'];
     }>;
 
-/** SDK-local declaration projection of the Protocol-owned mounted target. */
-export type PluginUiHostApiSurfaceTargetV1 =
-    | { kind: 'app' }
-    | { kind: 'session'; sessionId: string; agentId?: string }
-    | { kind: 'project'; projectId: string }
-    | { kind: 'browser'; targetId: string; origin?: string }
-    | { kind: 'services' };
+/** Canonical mounted target; the SDK carries every admitted discriminated arm. */
+export type PluginUiHostApiSurfaceTargetV1 = Readonly<ProtocolPluginUiHostApiSurfaceContextV1['target']>;
 
-type PluginUiHostApiSurfaceTypographyMetricV1 = {
-    fontSize: number;
-    lineHeight: number;
-    fontWeight: string;
-};
-
-/** SDK-local declaration projection of the Protocol-owned semantic theme. */
-export type PluginUiHostApiSurfaceThemeV1 = {
-    version: 1;
-    /** Optional host presentation choices; an unknown id renders the shared default. */
-    spinner?: {
-        style: string;
-        speed: string;
-        pause: string;
-    };
-    /** Optional, safely ignorable presentation overlays; absence renders the existing flat finish. */
-    surfaceFinish?: Partial<Record<'card' | 'floating' | 'composer' | 'primaryButton' | 'secondaryButton', {
-        colors: [string, string, ...string[]];
-        locations?: [number, number, ...number[]];
-        start?: { x: number; y: number };
-        end?: { x: number; y: number };
-        band?: { edge: 'top' | 'bottom'; height: number };
-    } | null>>;
-    colors: {
-        canvas: string;
-        surface: string;
-        elevatedSurface: string;
-        text: string;
-        secondaryText: string;
-        mutedText: string;
-        border: string;
-        divider: string;
-        focus: string;
-        accent: string;
-        onAccent: string;
-        /** The one accent data marks are drawn in (series, meters); older snapshots omit it. */
-        dataAccent?: string;
-        success: string;
-        warning: string;
-        attention: string;
-        danger: string;
-        info: string;
-        control: string;
-        controlDisabled: string;
-        overlay: string;
-    };
-    /** Text on tinted status surfaces; marker/icon colours remain in `colors`. Older snapshots omit it. */
-    statusText?: {
-        success: string;
-        warning: string;
-        attention: string;
-        danger: string;
-        info: string;
-        neutral: string;
-    };
-    /** Faint tints behind status words (a composer status item's capsule). Older snapshots omit it. */
-    statusTint?: {
-        success: string;
-        warning: string;
-        attention: string;
-        danger: string;
-        info: string;
-        neutral: string;
-    };
-    spacing: {
-        xsmall: number;
-        small: number;
-        medium: number;
-        large: number;
-        xlarge: number;
-    };
-    radii: {
-        small: number;
-        control: number;
-        panel: number;
-        pill: number;
-    };
-    typography: {
-        body: PluginUiHostApiSurfaceTypographyMetricV1;
-        reading: PluginUiHostApiSurfaceTypographyMetricV1;
-        label: PluginUiHostApiSurfaceTypographyMetricV1;
-        title: PluginUiHostApiSurfaceTypographyMetricV1;
-        caption: PluginUiHostApiSurfaceTypographyMetricV1;
-        code: {
-            fontSize: number;
-            lineHeight: number;
-            fontFamily?: string;
-        };
-    };
-};
+/** The host snapshot owns every semantic theme field; the SDK carries it unchanged. */
+export type PluginUiHostApiSurfaceThemeV1 = ProtocolPluginUiHostApiSurfaceContextV1['theme'];
 
 /** Protocol owns the targeted-contribution grammar; SDK only names its author-facing aliases. */
 export type PluginUiTargetedContributionProtocolV1 = ProtocolPluginUiTargetedContributionProtocolV1;
@@ -306,10 +249,16 @@ export type PluginUiTargetedContributionSelectorV1 = ProtocolPluginUiTargetedCon
  * Protocol type, while Protocol remains the sole runtime parser.
  */
 export type PluginUiHostApiSurfaceContextV1 = {
+    /** Exact host-issued physical renderer identity; absent on unsupported hosts, never fabricated by an author. */
+    readonly mountId?: ProtocolPluginUiHostApiSurfaceContextV1['mountId'];
+    /** Read-only identity from the mounted host's admitted Account lifetime; never a grant. */
+    readonly accountScope?: Readonly<NonNullable<ProtocolPluginUiHostApiSurfaceContextV1['accountScope']>>;
     mount: PluginUiMountContextV1;
     target: PluginUiHostApiSurfaceTargetV1;
     /** Host page chrome for app pages; absent on other surface placements. */
-    page?: { columnVisible: boolean };
+    page?: ProtocolPluginUiHostApiSurfaceContextV1['page'];
+    /** Read-only context of the page that opened this companion. */
+    readonly openedFrom?: ProtocolPluginUiHostApiSurfaceContextV1['openedFrom'];
     /** Read-only pending review from the mounted host's canonical approval presenter. */
     pendingApproval?: ProtocolPluginUiHostApiSurfaceContextV1['pendingApproval'];
     /** The mounted host is loading Machine prerequisites; Account/local work remains available. */
@@ -318,6 +267,8 @@ export type PluginUiHostApiSurfaceContextV1 = {
     machineExecutionReady?: boolean;
     /** The mounted requester's origin is admitted. Observation only; invocations still revalidate authority. */
     requesterExecutionReady?: boolean;
+    /** Host-selected default Agent for presentation, scoped to this Account. */
+    readonly preferredAgent?: ProtocolPluginUiHostApiSurfaceContextV1['preferredAgent'];
     accountEncryptionMode: 'plain' | 'e2ee';
     platform: PluginUiPlatform;
     locale: string;
@@ -340,25 +291,10 @@ export type PluginUiHostApiSurfaceContextV1 = {
 };
 
 export type PluginUiResourceSubscriptionEventV1 =
-    | {
-        version: 1;
-        subscriptionId: string;
-        kind: 'invalidated';
-        digest: string;
-    }
-    | {
-        version: 1;
-        subscriptionId: string;
-        kind: 'complete';
-        diagnostics: string[];
-    }
-    | {
-        version: 1;
-        subscriptionId: string;
-        kind: 'error';
-        code: 'unavailable' | 'denied' | 'stale_surface' | 'expired_resource';
-        diagnostics: string[];
-    };
+    | Exclude<ProtocolPluginUiResourceSubscriptionEventV1, { kind: 'pages' }>
+    | (Omit<Extract<ProtocolPluginUiResourceSubscriptionEventV1, { kind: 'pages' }>, 'pages'> & {
+        pages: ResourceContent[];
+    });
 
 export type OpenableContentRefV1 = {
     kind: 'workspaceFile';
@@ -375,21 +311,10 @@ export type OpenableContentReadRequestInputV1 = {
     maxBytes?: number;
 };
 
-export type OpenableContentStatResultV1 =
-    | {
-        status: 'ready';
-        mimeType: string;
-        contentClass: 'text' | 'image' | 'audio' | 'video' | 'pdf' | 'binary';
-        extension?: string;
-        sizeBytes: number;
-        revision: string;
-    }
-    | { status: 'unavailable' | 'unsupported' | 'cancelled' };
-
-export type OpenableContentReadResultV1 =
-    | { status: 'ready'; content: OpenableContentBodyV1; revision: string }
-    | { status: 'tooLarge'; sizeBytes: number }
-    | { status: 'unavailable' | 'changed' | 'unsupported' | 'cancelled' };
+export type {
+    OpenableContentReadResultV1,
+    OpenableContentStatResultV1,
+} from '@happier-dev/protocol/plugins/openableContent';
 
 export type PluginUiTargetedContributionSelectionV1 = ProtocolPluginUiTargetedContributionSelectionV1;
 
@@ -398,17 +323,7 @@ export type PluginUiSelectActionInputTargetedRequestV1 = {
     draft?: PluginUiJsonObjectV1;
 };
 
-export type PluginUiSelectActionInputHostRequestV1 =
-    | {
-        hostAction: { action: 'session.spawn_new'; projection: 'serverStartDraft' };
-        draft?: PluginUiJsonObjectV1;
-    }
-    | {
-        hostAction: { action: 'review.start'; projection: 'executionRunLaunch' };
-        sessionId: string;
-        serverId?: string;
-        draft: { engineIds: string[]; instructions: string };
-    };
+export type PluginUiSelectActionInputHostRequestV1 = ProtocolPluginUiSelectActionInputHostRequestV1;
 
 /**
  * What the host writes into its own New Session screen before opening it.
@@ -417,44 +332,37 @@ export type PluginUiSelectActionInputHostRequestV1 =
  * "seeded empty" — a caller carrying only a prompt does not clear a directory
  * the reader already chose.
  */
-export type PluginUiNewSessionSeedV1 = {
+export type PluginUiNewSessionSeedV1 = DeepReadonly<{
+    /** The host invokes this Action after the person creates the seeded Session. */
+    postCreateAction?: import('@happier-dev/protocol/plugins/ui').PluginUiNewSessionSeedV1['postCreateAction'];
+    actionDefault?: PluginUiNewSessionActionDefaultV1;
+    /** Press-specific copy shown if the host asks the person to confirm Session creation. */
+    creationReview?: ProtocolPluginUiOpenNewSessionRequestV1['creationReview'];
+    sessionName?: string;
+    initialSessionFacts?: SessionServerStartSpawnDraftV1['identity'];
+    promptStack?: SessionServerStartSpawnDraftV1['promptStack'];
     prompt?: string;
+    currentUiContext?: CurrentUiContextSnapshotV1;
+    forgeEvidence?: import('../sessions/forgeEvidence.js').SessionInputForgeEvidenceV1;
+    permissionMode?: SessionServerStartSpawnDraftV1['permissionMode'];
     profileId?: string;
-    /**
-     * The resolved checkout question. It carries no worktree identity: the
-     * host's New Session screen still owns the actual worktree selection and
-     * any persisted checkout draft.
-     */
+    agentTarget?: SessionServerStartSpawnDraftV1['agentTarget'];
+    origin?: SessionSpawnNewInputV2['authoringOrigin'];
     checkoutIntent?: PluginUiSessionCheckoutIntentV1;
     placement?:
         | { kind: 'exactTarget'; serverId: string; machineId: string; directory?: string }
         | { kind: 'currentTarget'; directory: string };
-    /**
-     * Exact placement candidates in the same grammar as the existing
-     * `serverStartDraft` projection. This is deliberately not a singular
-     * placement: callers with an ambiguous repository join cannot turn the
-     * first candidate into an unattended launch.
-     *
-     * Readonly by contract: a seed is a caller-authored request, so a plugin
-     * hands over its own frozen candidate answers and keeps array ownership.
-     */
-    candidates?: readonly PluginUiSessionPlacementCandidateV1[];
-    /**
-     * Composer attachments, as the AUTHOR half only — the same
-     * `{ attachmentLocalId, value }` a live `attachment.add` carries. The host
-     * qualifies the identity, resolves the type label and mints the instance id
-     * when its New Session composer mounts, so a seed never holds an attachment
-     * record and never becomes a second attachment owner.
-     *
-     * Readonly by contract: callers build these from their own readonly
-     * delivery plans and must not need a defensive array copy to seed the
-     * host's New Session screen.
-     */
-    attachments?: readonly { attachmentLocalId: string; value: ComposerAttachmentAuthorValueV1 }[];
-};
+    directoryIntent?: SessionServerStartSpawnDraftV1['directory'];
+    projectQuery?: ProtocolPluginUiOpenNewSessionRequestV1['projectQuery'];
+    attachments?: readonly {
+        attachmentLocalId: string;
+        value: ComposerAttachmentAuthorValueV1;
+    }[];
+}>;
 
 /** Input for the dedicated, navigation-owning `openNewSession` Host method. */
-export type PluginUiOpenNewSessionRequestV1 = PluginUiNewSessionSeedV1;
+export type PluginUiOpenNewSessionRequestV1 = PluginUiNewSessionSeedV1
+    & Pick<ProtocolPluginUiOpenNewSessionRequestV1, 'teamModelFromSessionId'>;
 export type PluginUiPreparedReviewWorkspaceResultV1 =
     DeepReadonly<ProtocolPluginUiPreparedReviewWorkspaceResultV1>;
 
@@ -495,14 +403,22 @@ export type PluginUiSelectActionInputRequestV1 =
  */
 export type PluginUiSessionServerStartDraftV1 = SessionServerStartSpawnDraftV1;
 
+/** Read the model label of a captured Session recipe, including a separately carried Team binding. */
+export function readSessionRecipeModelId(recipe: Readonly<Record<string, unknown>>): string | undefined {
+    const shape = SessionSpawnNewSelectionV2BaseSchema.shape;
+    return readAuthoredSessionModelSelection({
+        agentTarget: shape.agentTarget.safeParse(recipe.agentTarget).data,
+        modelSelection: shape.modelSelection.safeParse(recipe.modelSelection).data,
+        teamCredentialBindings: shape.teamCredentialBindings.safeParse(recipe.teamCredentialBindings).data,
+    })?.ref.modelId;
+}
+
 export type PluginUiSelectActionInputTargetedSubmittedV1 = {
     kind: 'submitted';
     action: PluginUiContributionIdentityV1;
     input: PluginUiJsonObjectV1;
     selection: PluginUiTargetedContributionSelectionV1;
-    connectedAccount:
-        | { kind: 'none' }
-        | { kind: 'selected'; fieldPath: string; ref: QualifiedConnectedAccountRef };
+    connectedAccount: ProtocolPluginUiSelectActionInputTargetedSubmittedV1['connectedAccount'];
     /** Host-resolved, non-secret labels for confirmation UI. IDs are never substituted. */
     presentation: {
         connectedAccountLabel: string | null;
@@ -511,17 +427,7 @@ export type PluginUiSelectActionInputTargetedSubmittedV1 = {
 };
 
 /** Exact result arms: targeted submitted, host-owned no-invoke inputs, or cancellation. */
-export type PluginUiSelectActionInputResultV1 =
-    | PluginUiSelectActionInputTargetedSubmittedV1
-    | { kind: 'serverStartDraft'; draft: PluginUiSessionServerStartDraftV1 }
-    | {
-        kind: 'executionRunLaunch';
-        input: Pick<
-            PluginActionInputById['execution.run.start'],
-            'secretReferenceOverlay' | 'teamCredentialModel' | 'teamCredentialSessionBindingConsent'
-        >;
-    }
-    | { kind: 'cancelled' };
+export type PluginUiSelectActionInputResultV1 = ProtocolPluginUiSelectActionInputResultV1;
 
 /** Mount-scoped, non-durable input completion exposed only when the host installs it. */
 export type PluginUiEphemeralInputSettlementV1 =
@@ -613,7 +519,7 @@ export type PluginHostedWebBridgeEnvelopeV1 = {
     version: 1;
     identity: PluginUiHostApiWireIdentityV1;
     sequence: number;
-    kind: 'ready' | 'error' | 'heightChanged' | 'hostApi' | 'openExternal' | 'accountData';
+    kind: Exclude<PluginHostedWebBridgeMessageKindV1, typeof PLUGIN_HOSTED_WEB_MOUNTED_RENDER_KIND_V1>;
     payload: PluginUiJsonValueV1;
 };
 
@@ -637,7 +543,7 @@ export type PluginHostedWebContributionV1 = {
         routeMode: 'hostOrigin' | 'pathFallback';
     };
     bridge: {
-        allowedMessages: Array<'ready' | 'error' | 'heightChanged' | 'hostApi' | 'accountData'>;
+        allowedMessages: Array<Exclude<PluginHostedWebBridgeEnvelopeV1['kind'], 'openExternal'>>;
     };
     display: {
         titleKey: string;
@@ -716,6 +622,7 @@ export type PluginUiRendererV2 =
         kind: 'hostedWeb';
         source: { kind: 'artifact'; artifact: string };
         requiredHostMethods?: PluginUiHostMethodV1[];
+        mountedRender?: true;
     }
     | {
         id: string;
@@ -724,24 +631,8 @@ export type PluginUiRendererV2 =
         documentSource?: { kind: 'resource'; resourceId: string };
     };
 
-export type PluginUiViewTargetV2 =
-    | { kind: 'app' }
-    | { kind: 'session'; sessionIdPath?: string }
-    | {
-        kind: 'project';
-        workspaceRefIdPath?: string;
-        serverIdPath?: string;
-        machineIdPath?: string;
-        rootPathPath?: string;
-        projectIdPath?: string;
-    }
-    | {
-        kind: 'browser';
-        browserViewIdPath: string;
-        sessionIdPath?: string;
-        profileIdPath?: string;
-    }
-    | { kind: 'services'; sessionIdPath?: string; serverIdPath?: string; machineIdPath?: string };
+export type PluginUiViewTargetV2 = DeepReadonly<ProtocolPluginSurfaceTargetV1>;
+export type { PluginSurfaceTargetV1 as ProtocolPluginSurfaceTargetV1 } from '@happier-dev/protocol/plugins/contributions/ui';
 
 export type PluginUiDestinationPlacementV1 = ProtocolPluginUiDestinationPlacementV1;
 export type PluginUiAppPageColumnV1 = ProtocolPluginUiAppPageColumnV1;
@@ -754,58 +645,7 @@ export type PluginUiAppPageColumnV1 = ProtocolPluginUiAppPageColumnV1;
  * shape here let an editor accept `headerActions` on a pane and `multiple` on
  * a right-sidebar tab, both of which the host refuses at install time.
  */
-export type PluginUiViewDestinationBindingInputV2 =
-    | {
-        container: 'appPage';
-        target: { kind: 'app' };
-        /** Page purpose available to the host before the executable surface loads. */
-        description?: PluginLocalizedStringV2;
-        /**
-         * What the page draws as its own header once loaded: `'page'` (default) a page header, `'toolbar'` a
-         * Collection toolbar that leads with the page's name. The host says the loading identity the same way.
-         */
-        headerStyle?: 'page' | 'toolbar';
-        instancePolicy?: 'singleton';
-        headerActions?: PluginUiPageHeaderActionV1[];
-        placement?: PluginUiDestinationPlacementV1;
-        column?: PluginUiAppPageColumnV1;
-        widgetAreas?: PluginUiWidgetAreaDeclarationV1[];
-    }
-    | {
-        container: 'rightSidebarTab';
-        target: { kind: 'app' };
-        defaultPlacement?: PluginRightSidebarDefaultPlacement;
-        countResourceId?: string;
-        instancePolicy?: 'singleton';
-        headerActions?: [];
-        placement?: PluginUiDestinationPlacementV1;
-    }
-    | {
-        container: 'rightSidebarTab';
-        target: { kind: 'session'; sessionIdPath?: string } | PluginUiViewTargetV2 & { kind: 'project' };
-        defaultPlacement?: PluginRightSidebarDefaultPlacement;
-        countResourceId?: string;
-        instancePolicy?: 'singleton';
-        headerActions?: [];
-    }
-    | {
-        container: 'rightPane' | 'detailsTab' | 'detailsPane' | 'bottomPane';
-        target: { kind: 'session'; sessionIdPath?: string } | PluginUiViewTargetV2 & { kind: 'project' };
-        instancePolicy?: 'singleton' | 'multiple';
-        headerActions?: [];
-    }
-    | {
-        container: 'browserPanel';
-        target: PluginUiViewTargetV2 & { kind: 'browser' };
-        instancePolicy?: 'singleton';
-        headerActions?: [];
-    }
-    | {
-        container: 'servicesPanel';
-        target: PluginUiViewTargetV2 & { kind: 'services' };
-        instancePolicy?: 'singleton';
-        headerActions?: [];
-    };
+export type PluginUiViewDestinationBindingInputV2 = ProtocolPluginUiViewDestinationBindingInputV2;
 
 export type PluginUiWidgetAreaDeclarationV1 = ProtocolPluginUiWidgetAreaDeclarationV1;
 
@@ -826,29 +666,13 @@ export type PluginUiPageHeaderActionV1 = {
     command: string | PluginUiSemanticCommandV1;
 };
 
-export type PluginUiViewV2Input = {
-    id: string;
-    renderer: string;
-    fallbackRenderers?: string[];
-    title?: PluginLocalizedStringV2;
-    icon?: PluginUiIconTokenV1;
-} & (
-    | (PluginUiViewDestinationBindingInputV2 & {
-        badge?: { label: PluginLocalizedStringV2; tone?: PluginUiToneV1 };
-        rankHint?: number;
-    })
-    | PluginUiViewInlineBindingInputV2
-);
+export type PluginUiViewV2Input = ProtocolPluginUiViewV2Input;
 
 /**
  * The parsed view: the host resolves `instancePolicy` and `headerActions`
  * defaults, so both are present — still on their own correlated arm.
  */
-export type PluginUiViewV2 = PluginUiViewV2Input extends infer TInput
-    ? TInput extends PluginUiViewDestinationBindingInputV2
-        ? TInput & Required<Pick<TInput, 'instancePolicy' | 'headerActions'>>
-        : TInput
-    : never;
+export type PluginUiViewV2 = ProtocolPluginUiViewV2;
 
 export type PluginUiTranslationBundleV2 = {
     locale: string;
@@ -905,3 +729,5 @@ export type PublicToolchainCompatibilityV1 = {
 export type PluginLiveStreamReferenceV1 =
     | Readonly<{ kind: 'plugin'; source: Readonly<{ pluginId: string; localId: string }> }>
     | Readonly<{ kind: 'host'; sourceId: string }>;
+export type { FailureActionPlacement, FailureAgentAction, FailureActionOutcome } from '@happier-dev/protocol/plugins/contributions/ui/failureActionPresentation';
+export { FailureAgentActionV1Schema, FailureActionOutcomeV1Schema, FailureActionPlacementV1Schema, FailureActionPlacementReasonV1Schema } from '@happier-dev/protocol/plugins/contributions/ui/failureActionPresentation';

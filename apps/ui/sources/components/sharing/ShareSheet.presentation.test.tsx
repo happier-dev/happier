@@ -10,7 +10,7 @@ import type { LayoutChangeEvent, ViewStyle } from 'react-native';
 import type { CustomModalChromeConfig } from '@/modal/types';
 import { act } from 'react-test-renderer';
 import type { ShareSheetModel, ShareSheetActions } from './shareSheetTypes';
-import type { SavedSecretCatalogEntryV1 } from '@happier-dev/protocol';
+import type { SavedSecretCatalogEntryV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import type { SessionAccessEditorModel, SessionAccessEditorActions } from '@/components/sessions/access/sessionAccessEditorTypes';
 import { installMessageViewCommonModuleMocks } from '@/components/sessions/transcript/messageViewTestHelpers';
 
@@ -139,6 +139,7 @@ vi.mock('@legendapp/list/react-native', async importOriginal => {
     return createCapturingLegendListMock({ original: await importOriginal<Record<string, unknown>>(), renderItems: true }).module;
 });
 
+const { SHARE_SHEET_HOST } = await import('./shareSheetHost');
 const { storage } = await import('@/sync/domains/state/storage');
 const { renderScreen, standardCleanup } = await import('@/dev/testkit');
 const { applyProfileCatalogSnapshot, resetProfileCatalogSnapshotsForTests } = await import('@/sync/store/settings/profileCatalogSnapshot');
@@ -147,7 +148,7 @@ const { ProfileDetailScreen } = await import('@/components/settings/profiles/Pro
 const { NavigationTitleChromeProvider } = await import('@/components/ui/layout/PageHeader');
 const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
 const { lightTheme, darkTheme } = await import('@/theme');
-const { ShareSheet } = await import('./ShareSheet');
+const { ShareSheet } = await import('@happier-dev/plugin-ui/components');
 const { createDocumentShareAdapter } = await import('./documents/documentShareAdapter');
 const { ModalCardFrame } = await import('@/modal/components/card/ModalCardFrame');
 const { resolveGlassPresentationVariables } = await import('@/components/ui/glass/glassDocumentPresentation');
@@ -169,7 +170,7 @@ const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { serveActionHomes } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
 const { createPlainAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
 const { createWorkBoardArtifactBoundary } = await import('@/dev/testkit/harness/workBoardArtifactBoundary');
-const { ARTIFACT_PLAIN_DATA_KEY_MARKER, createWorkBoardV1, encodePlainArtifactStoredContent } = await import('@happier-dev/protocol');
+const [{ ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent}, { createWorkBoardV1}] = await Promise.all([import('@happier-dev/protocol/storage/artifactStoredContent'), import('@happier-dev/protocol/boards/workBoardV1')]);
 const { buildRoleArtifactHeaderV1 } = await import('@happier-dev/protocol/prompts/roles/roleArtifactV1');
 const { getActiveServerSnapshot, setActiveServer } = await import('@/sync/domains/server/serverRuntime');
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
@@ -181,7 +182,7 @@ const { createSessionListRenderableSessionFixture } = await import('@/dev/testki
 const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
 const { getEnabledAgentIds } = await import('@/agents/catalog/enabled');
 const { getProfileSubtitle, getDefaultProfileListStrings } = await import('@/components/profiles/profileListModel');
-const { normalizeSessionListFilterV1 } = await import('@happier-dev/protocol');
+const { normalizeSessionListFilterV1} = await import('@happier-dev/protocol/sessions/listFilter/sessionListFilterV1');
 const { buildSessionListFilterQueryHomes } = await import('@/components/sessions/shell/search/sessionListViewFilters');
 const { fromStoredSessionListFilter } = await import('@/components/sessions/shell/search/storedSessionListFilter');
 const { useDocumentPublicLinkController } = await import('./documents/useDocumentPublicLinkController');
@@ -212,7 +213,7 @@ function PublicLinkCapture() {
     return <ModalCardFrame title="Share Code reviewer" subtitle="Role · Default agent · Session"
         presentation={capture.width < 600 ? 'sheet' : 'card'} sheetBottomInset={capture.width < 600 ? 24 : 0}
         dimensions={{ width: 560, maxHeightRatio: 0.92 }} onClose={noop} testID="public-link-modal">
-        <ShareSheet model={model} actions={actions} adapter={adapter} presentation="full" onRequestClose={noop} testID="public-link-share" />
+        <ShareSheet host={SHARE_SHEET_HOST} model={model} actions={actions} adapter={adapter} presentation="full" onRequestClose={noop} testID="public-link-share" />
     </ModalCardFrame>;
 }
 const actions: ShareSheetActions = { setQuery: noop, retryDirectory: noop, loadMore: noop, addPrincipal: noop,
@@ -432,7 +433,7 @@ it.each(variants)('captures SHARE source owners ($dark / $width)', async variant
         const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><ModalCardFrame title={chrome.title} subtitle={chrome.subtitle}
             presentation={capture.width < 600 ? 'sheet' : 'card'} sheetBottomInset={capture.width < 600 ? 24 : 0}
             dimensions={{ width: 560, maxHeightRatio: 0.92 }} onClose={noop} testID={`${document.id}-modal`}>
-            <ShareSheet model={model} actions={actions} adapter={adapter} presentation="full" onRequestClose={noop} testID={`${document.id}-share`} />
+            <ShareSheet host={SHARE_SHEET_HOST} model={model} actions={actions} adapter={adapter} presentation="full" onRequestClose={noop} testID={`${document.id}-share`} />
         </ModalCardFrame>{document.id === 'board' ? <BoardReadProbe /> : null}</InjectedAuthProvider>);
         if (document.id === 'board') {
             try { await vi.waitFor(() => expect(sourceText(screen.tree.toJSON())).toContain(t('boards.meta.items', { count: 11 }))); }
@@ -464,12 +465,12 @@ it.each(variants)('captures SHARE source owners ($dark / $width)', async variant
     const sessionActions: SessionAccessEditorActions = { ...actions, retryContent: noop, setPermissionDelegation: noop,
         setContext: noop, confirmContext: noop, cancelContext: noop, clearAccess: noop, prepareAccess: noop,
         toggleAllRecipients: noop, loadMoreRecipients: noop };
-    const sessionAdapter = { ...createSessionShareSheetAdapter({ model: sessionModel, actions: sessionActions, linkPath: '/session/release-review' }),
+    const sessionAdapter = { ...createSessionShareSheetAdapter({ model: sessionModel, actions: sessionActions, readQuery: () => '', linkPath: '/session/release-review' }),
         publicLink: { stateLabel: t('common.off'), onOpen: noop } };
     const session = await renderScreen(<ModalCardFrame title="Share Release workspace" subtitle="Session · Claude · MacBook Pro"
         presentation={capture.width < 600 ? 'sheet' : 'card'} sheetBottomInset={capture.width < 600 ? 24 : 0}
         dimensions={{ width: 560, maxHeightRatio: 0.92 }} onClose={noop} testID="session-modal">
-        <ShareSheet model={{ ...model, grants: sessionModel.grants }} actions={sessionActions} adapter={sessionAdapter}
+        <ShareSheet host={SHARE_SHEET_HOST} model={{ ...model, grants: sessionModel.grants }} actions={sessionActions} adapter={sessionAdapter}
             presentation="full" onRequestClose={noop} testID="session-share" />
     </ModalCardFrame>);
     await settle(session);

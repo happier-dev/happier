@@ -1,6 +1,6 @@
 import type { ServerFetch } from '@/sync/http/client';
 import type { HomeQrEnrollmentTarget } from '@/auth/flows/qrStart';
-import { parseHomeQrPairingStatusV2, type HomeQrPairingStatusV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
+import { parseHomeQrPairingStatusV2, type HomeQrPairingStatusV2, type HomeQrConsumeIntent } from '@happier-dev/protocol/crypto/qrProvisioningV2';
 
 export type PairingStartResponse = Readonly<{
     pairId: string;
@@ -215,7 +215,7 @@ export async function pairingRequest(params: {
 }
 
 export async function pairingConsume(
-    params: { pairId: string; intent?: 'reject' | 'cancel' },
+    params: { pairId: string; intent?: HomeQrConsumeIntent },
     target: PairingCallTarget,
     options: Readonly<{ signal?: AbortSignal }> = {},
 ): Promise<PairingConsumeResult> {

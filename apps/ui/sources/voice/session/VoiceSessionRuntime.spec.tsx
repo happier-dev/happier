@@ -1,13 +1,18 @@
+// Install native SDK ports before UI imports perform process-lifetime discovery.
+import { createVoiceSpeechOutputBoundary } from '@/dev/testkit/harness/voiceSpeechOutputBoundary';
 import React from 'react';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 // Genuine browser persistence SDK; Sync/outbox admission and codecs stay real.
 import 'fake-indexeddb/auto';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol';
-import { createDeferred, renderScreen as renderRuntimeScreen, waitForTestEvent } from '@/dev/testkit';
+import { readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol/connect/connected-service-bindings';
+import { createDeferred, createRootLayoutFeaturesResponse, renderScreen as renderRuntimeScreen, waitForTestEvent } from '@/dev/testkit';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { loadVitestModuleForNodeRequire } from '@/dev/vitestRnShim';
+import { useVoiceProviderRuntimeDemand } from './useVoiceProviderRuntimeDemand';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import type { z } from 'zod/mini';
 import { SavedSecretResourceMaterialsResponseV1Schema, type SavedSecretResourceMaterialV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
@@ -16,12 +21,12 @@ import { refreshSavedSecretCatalog } from '@/sync/engine/settings/savedSecretCat
 import { voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
 import { profileDefaults } from '@/sync/domains/profiles/profile';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
-import { createExistingSessionDirectoryPreflightResult, createSessionFixture } from '@/dev/testkit';
+import { createExistingSessionDirectoryPreflightResult, createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit';
 import { answerVoiceRealtimePreparationHttpRequest } from '@/dev/testkit/harness/voiceRealtimePreparationHttpBoundary';
 import { writeVoiceProviderSettingsConfig } from '@/sync/domains/settings/voiceSettings';
 import { ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS } from '../../../../../packages/plugins/elevenlabs/src/protocol/voice/index';
+import { ELEVENLABS_AGENT_CLIENT_EVENTS } from '../../../../../packages/plugins/elevenlabs/src/ui/voice/operations';
 import type { PartialOptions as ElevenLabsStartOptions } from '@elevenlabs/client';
-import { createVoiceSpeechOutputBoundary } from '@/dev/testkit/harness/voiceSpeechOutputBoundary';
 import { VoiceLocalDirectSchema } from '@happier-dev/protocol/voice/settings/localDirect';
 import { VoiceLocalConversationSchema } from '@happier-dev/protocol/voice/settings/localConversation';
 import { SessionLookupByTagsRequestV2Schema, SessionLookupByTagsResponseV2Schema } from '@happier-dev/protocol/sessions/control/contract';
@@ -31,12 +36,15 @@ import type { VoiceAttemptControlProjection } from '@/components/voice/attempt/u
 import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createAccountSettingsHttpBoundary } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
+import { SESSION_CONSUMPTION_REPLACE_EVENT, SessionConsumptionReplaceV1Schema,
+  SessionConsumptionReplaceAckV1Schema } from '@happier-dev/protocol/sessions/sessionConsumptionV1';
 
 const nativeSpeech = createVoiceSpeechOutputBoundary({ getAccount: () => {
   if (!accountConnection) throw new Error('Mounted native Voice Account unavailable');
   return accountConnection;
 } });
 const platformOsMock = nativeSpeech.platform;
+const browserStorageBoundaries: Array<{ restore(): void }> = [];
 let nativeAudio = nativeSpeech.reset().audioSession;
 const recognizer = vi.hoisted(() => ({
   listeners: new Map<string, Set<() => void>>(),
@@ -80,7 +88,8 @@ vi.mock('expo-audio', () => ({ AudioModule: {
   requestRecordingPermissionsAsync: async () => ({ granted: true, canAskAgain: true }),
 } }));
 vi.mock('socket.io-client', async original => (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
-vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ pathname: '/settings/voice', segments: ['(app)', 'settings', 'voice'] }).module);
+const runtimeRoute = vi.hoisted(() => ({ pathname: '/settings/voice', segments: ['(app)', 'settings', 'voice'] }));
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ pathname: () => runtimeRoute.pathname, segments: () => runtimeRoute.segments }).module);
 // The incumbent Vitest platform resolver selects complete actual .web modules
 // for the explicit browser invocation. Do not use an async mock import here:
 // LiveMic's UI dependency graph re-enters that same mock factory during load.
@@ -174,7 +183,8 @@ async function applyAccountScope(scope: AccountScope | null, retiringSession?: R
           // The bound daemon Stop's real scoped crypto admission rereads this
           // exact old-Account Session before issuing RPC. Preserve only that
           // original authenticated record, not an arbitrary retired Home read.
-          expect(retiringSession.address.serverId).toBe(previousConnection.home.id);
+          const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+          expect(retiringSession.address.serverId).toBe(resolveServerProfileScopeIdForIdentifier(previousConnection.home.id));
           const response = retiringSession.boundary.handle(url, init);
           if (!response) throw new Error('Retiring bound Session HTTP record unavailable');
           expect(response.status).toBe(200);
@@ -235,26 +245,41 @@ function LayoutCommitBoundary({
   return <>{children}</>;
 }
 
+function RuntimeDemandCommitBoundary({ onCommit }: Readonly<{ onCommit: () => void }>): null {
+  const demanded = useVoiceProviderRuntimeDemand().size > 0;
+  React.useLayoutEffect(() => {
+    if (demanded) onCommit();
+  });
+  return null;
+}
+
 // Load the shared graph once, outside per-case hooks; cold module transformation
 // is not part of the mounted runtime's lifecycle operation budget.
 await loadSyncSingletonForTests();
+await import('@/sync/ops/actions/defaultActionExecutor');
 
 async function prepareGeneratedVoiceRuntime(input: Readonly<{ currentUi?: boolean; startGate?: Promise<void>; selectedProviderId?: string; local?: boolean; localPlatform?: 'ios' | 'web'; codex?: boolean;
+  nativeAgent?: boolean;
+  coldShell?: boolean;
+  coldSavedCredential?: boolean;
   transcriptResponse?: (body: Readonly<{ localId: string }>) => Promise<Response | null>;
 }> = {}) {
   platformOsMock.value = input.local ? input.localPlatform ?? 'ios' : 'web';
+  if (input.coldShell) Object.assign(runtimeRoute, { pathname: '/', segments: ['(app)'] });
   if (input.local && platformOsMock.value !== 'web') {
     // The actual web live producer's no-browser capability branch delegates
     // to NativeMic; recognizer/coordinator assertions prove that real path.
     expect(globalThis.navigator?.mediaDevices?.getUserMedia).toBeUndefined();
   }
   const { storage } = await import('@/sync/domains/state/storage');
-  const { AccountProfileSchema, PluginProjectionV2Schema } = await import('@happier-dev/protocol');
+  const [{ AccountProfileSchema}, { PluginProjectionV2Schema}] = await Promise.all([import('@happier-dev/protocol/account/profile'), import('@happier-dev/protocol/daemon/contributionRegistryProjection')]);
   const { RPC_METHODS, SESSION_RPC_METHODS } = await import('@happier-dev/protocol/rpc');
   const { SOCKET_RPC_EVENTS } = await import('@happier-dev/protocol/socketRpc');
   const agentProtocol = await import('@happier-dev/protocol/voice/realtime/agentSession');
   const { SessionSpawnNewInputV2Schema } = await import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2');
   const { SessionSpawnNewResultV1Schema } = await import('@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1');
+  const { projectSessionSpawnNewActionResultV1 } = await import('@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1');
+  const { admitSessionSpawnNewActionInputV2, SessionSpawnNewActionInputV2Schema } = await import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2');
   const machineId = 'mounted-codex-machine';
   let profile = AccountProfileSchema.parse({ id: 'account-a', ...(input.codex ? {
     connectedServicesV2: [{ serviceId: 'openai-codex', profiles: ['work', 'primary', 'backup'].map(profileId => ({ profileId, status: 'connected', kind: 'oauth' })),
@@ -264,6 +289,9 @@ async function prepareGeneratedVoiceRuntime(input: Readonly<{ currentUi?: boolea
   } : {}) });
   const agentRequests: Array<Readonly<{ method: string; targetId: string; params: unknown; timeoutMs: number | null }>> = [];
   const agentRequestListeners = new Set<() => void>();
+  const { createRetainedVoiceAgentRpcBoundary, createRetainedVoiceAgentActionHttpBoundaries } = await import('@/dev/testkit/harness/voiceAgentRpcBoundary');
+  const nativeAgentRpc = input.nativeAgent ? await createRetainedVoiceAgentRpcBoundary() : null;
+  const deletedServerSessionIds = new Set<string>();
   const watches = new Map<string, ReturnType<typeof createDeferred<ReturnType<typeof agentProtocol.AgentSessionRealtimeWatchResultV1Schema.parse>>>>();
   const daemonSessions: Record<string, ReturnType<typeof createSessionFixture>> = {};
   const { buildVoiceTranscriptHistorySessionMetadata, VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG } = await import('@/voice/persistence/voiceTranscriptHistorySession');
@@ -274,7 +302,10 @@ async function prepareGeneratedVoiceRuntime(input: Readonly<{ currentUi?: boolea
     ...(input.codex ? { metadata: { machineId, path: '/voice', host: 'test', flavor: 'codex' } } : {}),
   });
   const sessionHttp = createSessionMetadataHttpBoundary(() => ({ [history.id]: history, [nativeSession.id]: nativeSession, ...daemonSessions }));
-  const { createSessionOwnerMetadataV1, createPlainSessionOwnerMetadataEnvelopeV1, projectSessionSharedMetadataV1 } = await import('@happier-dev/protocol');
+  sessionHttp.replaceSession(nativeSession.id, createPlainSessionCurrentProjectionRecordFixture({
+    id: nativeSession.id, active: nativeSession.active, activeAt: nativeSession.activeAt, metadata: nativeSession.metadata,
+  }));
+  const { createSessionOwnerMetadataV1, createPlainSessionOwnerMetadataEnvelopeV1, projectSessionSharedMetadataV1} = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1');
   const historyOwner = createSessionOwnerMetadataV1({ metadata: history.metadata });
   if (!historyOwner.ok) throw new Error('Voice history fixture metadata owner unavailable');
   // Persist an actual current owner tuple at the Home HTTP boundary before
@@ -287,10 +318,48 @@ async function prepareGeneratedVoiceRuntime(input: Readonly<{ currentUi?: boolea
   }) });
   const httpRequests: Array<Readonly<{ path: string; method: string; settingsPost?: Readonly<{ expectedVersion: unknown; contentType: unknown; responseValid: boolean; status: number }> }>> = [];
   const transcriptSequences = new Map<string, number>();
+  let hostedLeaseIndex = 0;
   const serverUrl = 'https://voice-mounted-runtime.example.test';
+  const coldCredentialRef = 'happier:shared-secret:v1:cold-elevenlabs-key';
+  const coldCredentialMaterials = SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: [{
+    resourceId: 'cold-elevenlabs-key', encryptionMode: 'plain', recipientEnvelope: null,
+    storedContent: { t: 'plain', v: { v: 1, name: 'Voice', kind: 'apiKey', value: 'cold-saved-key' } },
+    entry: { ref: coldCredentialRef, source: 'shared_resource', relationship: 'owner', name: 'Voice', kind: 'apiKey',
+      encryptionMode: 'plain', owner: null, accessSources: [{ kind: 'account' }], audience: null, ownerAccountId: null,
+      revision: 1, materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+  }] });
+  const spawnSession = (raw: unknown) => {
+    const request = SessionSpawnNewInputV2Schema.parse(raw);
+    // The daemon resolves managed placement; this HTTP fixture supplies its
+    // resulting directory without requiring a user-authored absolute path.
+    const path = request.directory.kind === 'path' ? request.directory.path : '/managed/voice';
+    const sessionId = `mounted-codex-global-${Object.keys(daemonSessions).length + 1}`;
+    daemonSessions[sessionId] = createSessionFixture({ id: sessionId, serverId: request.executionTarget.serverId, active: true, encryptionMode: 'plain',
+      metadata: { machineId, path, host: 'test', flavor: 'codex', connectedServices: request.connectedServices },
+      permissionMode: request.permissionMode,
+    });
+    sessionHttp.replaceSession(sessionId, createPlainSessionCurrentProjectionRecordFixture({
+      id: sessionId, active: true, metadata: daemonSessions[sessionId]!.metadata,
+    }));
+    expect(storage.getState().sessions[sessionId]).toBeUndefined();
+    return SessionSpawnNewResultV1Schema.parse({ type: 'success', disposition: 'created', sessionId,
+      executionTarget: request.executionTarget, organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' } });
+  };
+  const { createServedHomeAccountToken } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
+  const actionHttp = input.codex ? await (await import('@/dev/testkit/harness/externalActionAccountHttpBoundary'))
+    .createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId: 'srv_voice-mounted-runtime',
+      accountId: 'account-a', machineId, actionId: 'session.spawn_new', tokenEpoch: 0,
+      // Native setup may carry the present person's reviewed invocation.
+      requesterInvocation: 'optional',
+      execute: raw => projectSessionSpawnNewActionResultV1(spawnSession(admitSessionSpawnNewActionInputV2(SessionSpawnNewActionInputV2Schema.parse(raw)))),
+    }) : null;
   const settingsHttp = createAccountSettingsHttpBoundary({ serverUrl, initialAccounts: [{ accountId: 'account-a',
     snapshot: AccountSettingsV2GetResponseSchema.parse({ content: { t: 'plain', v: {} }, version: 1 }),
   }] });
+  const nativeAgentActions = nativeAgentRpc ? await createRetainedVoiceAgentActionHttpBoundaries({ serverUrl,
+    serverIdentityId: 'srv_voice-mounted-runtime', accountId: 'account-a', machineId,
+    dispatch: (method, request) => nativeAgentRpc.dispatch(method, request),
+  }) : [];
   const configureSocket: NonNullable<Parameters<typeof restoreServerAccountForTest>[0]['configureSocket']> = (socket, capturedServerUrl) => {
     if (!capturedServerUrl) throw new Error('Captured daemon Home unavailable');
     expect(new URL(capturedServerUrl).origin).toBe(new URL(serverUrl).origin);
@@ -303,6 +372,9 @@ async function prepareGeneratedVoiceRuntime(input: Readonly<{ currentUi?: boolea
     });
     socket.timeout = vi.fn<typeof socket.timeout>(value => { timeoutMs = value ?? null; return socket; });
     socket.emitWithAck = vi.fn<typeof socket.emitWithAck>(async (event, raw: unknown) => {
+      if (event === SESSION_CONSUMPTION_REPLACE_EVENT) return SessionConsumptionReplaceAckV1Schema.parse({
+        ok: true, ...SessionConsumptionReplaceV1Schema.parse(raw),
+      });
       if (event !== SOCKET_RPC_EVENTS.CALL) return { v: 1, ok: true, admittedSessionIds: [] };
       // Socket.IO's payload is untyped; the framed DTO is narrowed here and each
       // provider/spawn payload is parsed by its actual strict Protocol schema.
@@ -318,6 +390,10 @@ async function prepareGeneratedVoiceRuntime(input: Readonly<{ currentUi?: boolea
       expect(typeof token).toBe('string');
       if (typeof token !== 'string') throw new Error('Captured daemon Account credential unavailable');
       expect(parseToken(token)).toBe('account-a');
+      if (nativeAgentRpc && method.startsWith('execution.run.')) {
+        if (deletedServerSessionIds.has(targetId)) return { ok: false, error: 'Session was deleted', errorCode: 'session_not_found' };
+        return { ok: true, result: await nativeAgentRpc.dispatch(method, raw.params) };
+      }
       if (method === SESSION_RPC_METHODS.SESSION_AGENT_REALTIME_INSPECT) {
         agentProtocol.AgentSessionRealtimeInspectRequestV1Schema.parse(raw.params);
         return { ok: true, result: agentProtocol.AgentSessionRealtimeInspectResultV1Schema.parse({ ok: true, status: 'available', transport: 'webrtc' }) };
@@ -352,18 +428,7 @@ async function prepareGeneratedVoiceRuntime(input: Readonly<{ currentUi?: boolea
         return { ok: true, result: createExistingSessionDirectoryPreflightResult(raw.params) };
       }
       if (method === RPC_METHODS.SESSION_SPAWN_NEW) {
-        const request = SessionSpawnNewInputV2Schema.parse(raw.params);
-        if (!('path' in request.directory)) throw new Error('Expected actual Global absolute directory');
-        const sessionId = `mounted-codex-global-${Object.keys(daemonSessions).length + 1}`;
-        daemonSessions[sessionId] = createSessionFixture({ id: sessionId, serverId: request.executionTarget.serverId, active: true, encryptionMode: 'plain',
-          metadata: { machineId: targetId, path: request.directory.path, host: 'test', flavor: 'codex', connectedServices: request.connectedServices },
-          permissionMode: request.permissionMode,
-        });
-        sessionHttp.replaceSession(sessionId);
-        expect(storage.getState().sessions[sessionId]).toBeUndefined();
-        return { ok: true, result: SessionSpawnNewResultV1Schema.parse({ type: 'success', disposition: 'created', sessionId,
-          executionTarget: request.executionTarget, organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' },
-        }) };
+        return { ok: true, result: spawnSession(raw.params) };
       }
       throw new Error(`Unexpected daemon RPC: ${method}`);
     });
@@ -371,9 +436,17 @@ async function prepareGeneratedVoiceRuntime(input: Readonly<{ currentUi?: boolea
   accountConnection = await restoreServerAccountForTest({
     serverUrl, accountId: 'account-a', credentialScope: 'restored-home',
     activation: 'switch',
-    ...(input.codex ? { configureSocket } : {}),
+    ...(input.coldSavedCredential ? { additionalRequestOrigins: ['https://api.elevenlabs.io'] } : {}),
+    ...(input.codex || input.coldShell ? { ...(input.codex ? { configureSocket } : {}), serverIdentityId: 'srv_voice-mounted-runtime',
+      credentials: { token: createServedHomeAccountToken('account-a', true) } } : {}),
     request: createSessionReadBatchFetchBoundary(async (url, init) => {
       const path = new URL(String(url)).pathname;
+      if (input.nativeAgent && (path === '/v1/features' || path === '/v1/features/authenticated')) {
+        return Response.json(createRootLayoutFeaturesResponse({ features: { voice: { enabled: true } } }));
+      }
+      if (input.coldShell && path === '/v1/features') {
+        return Response.json(createRootLayoutFeaturesResponse({ features: { voice: { enabled: true } } }));
+      }
       const preparation = settingsHttp.handle(url, init) ?? answerVoiceRealtimePreparationHttpRequest(url, {});
       let settingsPost: typeof httpRequests[number]['settingsPost'];
       if (path === '/v2/account/settings' && init?.method === 'POST' && preparation) {
@@ -387,19 +460,49 @@ async function prepareGeneratedVoiceRuntime(input: Readonly<{ currentUi?: boolea
         };
       }
       httpRequests.push({ path, method: init?.method ?? 'GET', ...(settingsPost ? { settingsPost } : {}) });
+      const exactSession = /^\/v2\/sessions\/([^/]+)(?:\/|$)/.exec(path);
+      if (exactSession && deletedServerSessionIds.has(decodeURIComponent(exactSession[1]!))) return Response.json({ error: 'Session not found' }, { status: 404 });
+      if (input.coldSavedCredential && path === '/v1/account/saved-secrets/resources') return Response.json({
+        resources: coldCredentialMaterials.resources.map(resource => resource.entry),
+      });
+      if (input.coldSavedCredential && path === '/v1/account/saved-secrets/resources/materials') return Response.json(coldCredentialMaterials);
+      if (input.coldSavedCredential && path === '/v1/convai/agents/agent-cold-start') return Response.json({
+        agent_id: 'agent-cold-start', tags: ['happier_voice_config_v2'],
+        conversation_config: { conversation: { client_events: ELEVENLABS_AGENT_CLIENT_EVENTS } },
+        platform_settings: {
+          auth: { enable_auth: true }, overrides: { conversation_config_override: {
+            agent: { first_message: true, language: true, prompt: { prompt: true } },
+            conversation: { text_only: true }, tts: { voice_id: true },
+          } },
+        },
+      });
+      if (input.coldSavedCredential && path === '/v1/convai/conversation/token') return Response.json({ token: 'mounted-token' });
+      if (input.coldShell && path === '/v1/account/entity-rows/connected-accounts/purposes') return Response.json({
+        status: 'present', revision: 1, content: { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: [] } } },
+      });
+      const actionResponse = await actionHttp?.handle(new URL(String(url)), init);
+      if (actionResponse) return actionResponse;
+      for (const boundary of nativeAgentActions) {
+        const response = await boundary.handle(new URL(String(url)), init);
+        if (response) return response;
+      }
       if (preparation) return preparation;
       if (path === '/v1/account/profile') return Response.json(profile);
-      if (input.codex && path === '/v1/machines') return Response.json([createPlainMachineRowFixture({ id: machineId, accountId: 'account-a' })]);
-      if (input.codex && path === '/v1/machines/read-batch' && init?.method === 'POST') return createMachineReadBatchResponseFixture(init.body,
+      if (path === '/v1/machines') return Response.json([createPlainMachineRowFixture({ id: machineId, accountId: 'account-a' })]);
+      if (path === '/v1/machines/read-batch' && init?.method === 'POST') return createMachineReadBatchResponseFixture(init.body,
         id => id === machineId ? createPlainMachineRowFixture({ id, accountId: 'account-a' }) : null);
-      if (input.codex && path === `/v1/machines/${machineId}`) return Response.json({ machine: createPlainMachineRowFixture({ id: machineId, accountId: 'account-a' }) });
-      if (input.codex && path === `/v1/machines/${machineId}/access`) {
+      if (path === `/v1/machines/${machineId}`) return Response.json({ machine: createPlainMachineRowFixture({ id: machineId, accountId: 'account-a' }) });
+      if (path === `/v1/machines/${machineId}/access`) {
         const row = createPlainMachineRowFixture({ id: machineId, accountId: 'account-a' });
         return Response.json({ machineId, custodian: row.access!.custodian, access: row.access, canManage: true, grants: [], ownDirectGrant: false, ownAccessSources: [] });
       }
       if (path === '/health') return Response.json({ status: 'ok' });
-      if (path === '/v1/voice/token') return Response.json({ allowed: true, token: 'mounted-token', leaseId: 'mounted-lease', bindingNonce: 'mounted-nonce', expiresAtMs: Date.now() + 60_000 });
+      if (path === '/v1/voice/token') return Response.json({ allowed: true, token: 'mounted-token', leaseId: `mounted-lease-${++hostedLeaseIndex}`, bindingNonce: 'mounted-nonce', expiresAtMs: Date.now() + 60_000 });
       if (path === '/v1/voice/session/complete' || path === '/v1/voice/session/release') return Response.json({ ok: true });
+      if (input.nativeAgent && /^\/v[12]\/sessions\/[^/]+\/messages$/.test(path) && (!init?.method || init.method === 'GET')) {
+        const { SessionMessagesPageV1Schema } = await import('@happier-dev/protocol/sessions/messages/sessionMessagesPageV1');
+        return Response.json(SessionMessagesPageV1Schema.parse({ messages: [], hasMore: false }));
+      }
       const transcriptWrite = /^\/v2\/sessions\/([^/]+)\/messages$/.exec(path);
       if (transcriptWrite && init?.method === 'POST') {
         const { z } = await import('zod/mini');
@@ -410,10 +513,18 @@ async function prepareGeneratedVoiceRuntime(input: Readonly<{ currentUi?: boolea
         const override = await input.transcriptResponse?.(body);
         if (override) return override;
         const sessionId = decodeURIComponent(transcriptWrite[1]!);
-        const seq = Math.max(transcriptSequences.get(sessionId) ?? 0, storage.getState().sessions[sessionId]?.seq ?? 0) + 1;
+        const storedResponse = sessionHttp.handle(`https://voice-mounted-runtime.example.test/v2/sessions/${sessionId}`);
+        if (!storedResponse) throw new Error('Transcript fixture Session unavailable');
+        const { SessionCurrentProjectionRecordV1Schema } = await import('@happier-dev/protocol/sessions/listing/response');
+        const stored = SessionCurrentProjectionRecordV1Schema.parse((await storedResponse.json()).session);
+        const seq = Math.max(stored.seq, transcriptSequences.get(sessionId) ?? 0, storage.getState().sessions[sessionId]?.seq ?? 0) + 1;
+        const createdAt = Date.now();
         transcriptSequences.set(sessionId, seq);
+        sessionHttp.replaceSession(sessionId, SessionCurrentProjectionRecordV1Schema.parse({
+          ...stored, seq, updatedAt: Math.max(stored.updatedAt, createdAt),
+        }));
         return Response.json({ didWrite: true, message: { id: `ack:${body.localId}`,
-          localId: body.localId, seq, createdAt: Date.now() } });
+          localId: body.localId, seq, createdAt } });
       }
       if (path === '/v2/sessions/lookup-by-tags') {
         const request = SessionLookupByTagsRequestV2Schema.parse(JSON.parse(String(init?.body)));
@@ -425,35 +536,61 @@ async function prepareGeneratedVoiceRuntime(input: Readonly<{ currentUi?: boolea
       if (path === '/v1/sessions' && init?.method === 'POST') return sessionHttp.createSessionFromPost(history.id, init);
       const sessionResponse = sessionHttp.handle(url, init);
       if (sessionResponse) return sessionResponse;
-      return Response.json({}, { status: 404 });
+      return createEmptyAccountBootstrapHttpResponse(path, init) ?? Response.json({}, { status: 404 });
     }),
   });
   const account = accountConnection;
-  if (input.codex) {
+  const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+  const accountServerId = resolveServerProfileScopeIdForIdentifier(account.home.id);
+  if (input.codex || input.coldShell) {
     const { installRealActionExecutorModuleLoader } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
     actionLoaderDisposals.push(await installRealActionExecutorModuleLoader());
   }
   const { sync } = await import('@/sync/sync');
   await sync.resumeSync('manual');
   await waitForTestEvent(storage.subscribe, storage.getState, state => state.isDataReady
-    && state.profileScope?.serverId === account.home.id && state.profileScope.accountId === 'account-a');
-  expect(storage.getState().profileScope).toEqual({ serverId: account.home.id, accountId: 'account-a' });
+    && state.profileScope?.serverId === accountServerId && state.profileScope.accountId === 'account-a'
+    && state.machines[machineId] !== undefined);
+  expect(storage.getState().profileScope).toEqual({ serverId: accountServerId, accountId: 'account-a' });
   expect(storage.getState().isDataReady).toBe(true);
+  const { createDefaultVoiceProviderRegistry } = await import('@/voice/registry/defaultRegistry');
+  const elevenLabsEntry = createDefaultVoiceProviderRegistry().get(ELEVENLABS_PROVIDER_ID);
   const localProviderId = input.selectedProviderId === 'local_conversation' ? 'local_conversation' : 'local_direct';
   const voice = input.local
     ? writeVoiceProviderSettingsConfig(voiceSettingsParse({ providerId: localProviderId }), localProviderId,
       localProviderId === 'local_conversation'
-        ? VoiceLocalConversationSchema.parse({ tts: { autoSpeakReplies: false } })
+        ? VoiceLocalConversationSchema.parse({ tts: { autoSpeakReplies: false }, ...(input.nativeAgent ? {
+          conversationMode: 'agent', agent: { agentSource: 'agent', agentId: 'codex',
+            agentTargetKey: 'agent:happier.agent.codex/codex', agentIdentity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        } : {}) })
         : VoiceLocalDirectSchema.parse({ tts: { autoSpeakReplies: false } }))
     : input.codex
       ? writeVoiceProviderSettingsConfig(voiceSettingsParse({ providerId: CODEX_PROVIDER_ID, executionMachine: { mode: 'fixed', machineId } }), CODEX_PROVIDER_ID,
         { globalConnectedServices: { v: 1, bindingsByServiceId: { [CODEX_CONNECTED_SERVICE_KEY]: { source: 'connected', selection: 'profile', profileId: 'work' } } } })
-      : writeVoiceProviderSettingsConfig(voiceSettingsParse({ providerId: ELEVENLABS_PROVIDER_ID }), ELEVENLABS_PROVIDER_ID, ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS);
+      : writeVoiceProviderSettingsConfig(voiceSettingsParse({ providerId: ELEVENLABS_PROVIDER_ID,
+        executionMachine: { mode: 'fixed', machineId } }), ELEVENLABS_PROVIDER_ID,
+        input.coldSavedCredential ? { ...elevenLabsEntry?.providerSettings?.defaultConfig, billingMode: 'byo', agentId: 'agent-cold-start' } : ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS);
   const { normalizeVoiceSettingsLocalDelta } = await import('@/sync/domains/settings/voiceSettingsPersistence');
   storage.getState().applySettingsLocal({
-    ...normalizeVoiceSettingsLocalDelta({ voice: { ...voice, providerId: input.selectedProviderId ?? (input.local ? 'local_direct' : ELEVENLABS_PROVIDER_ID) } }, storage.getState().settings),
-    ...(input.currentUi ? { featureToggles: { ...storage.getState().settings.featureToggles, voice: true } } : {}),
+    ...normalizeVoiceSettingsLocalDelta({ voice: { ...voice, ...(input.nativeAgent ? { executionMachine: { mode: 'fixed', machineId } } : {}), providerId: input.selectedProviderId ?? (input.local ? 'local_direct' : ELEVENLABS_PROVIDER_ID) } }, storage.getState().settings),
+    ...(input.currentUi || input.coldShell || input.nativeAgent ? { featureToggles: { ...storage.getState().settings.featureToggles, voice: true,
+      ...(input.nativeAgent ? { 'voice.agent': true, 'execution.runs': true } : {}),
+    } } : {}),
   });
+  if (input.coldSavedCredential) {
+    const { saveAndUseAccountVoiceCredential } = await import('@/voice/credentials/accountVoiceCredential');
+    const entry = elevenLabsEntry;
+    if (entry?.kind !== 'voice.conversation-provider.v1' || !entry.declaration?.credentials) throw new Error('ElevenLabs credential declaration unavailable');
+    const configured = saveAndUseAccountVoiceCredential({ settings: storage.getState().settings,
+      contribution: { pluginId: entry.pluginId, localId: entry.declaration.id },
+      credentialSlotId: entry.declaration.credentials.slot.id, currentDeclaration: entry.declaration,
+      expectedSettingsVersion: 0, expectedSecretId: null, expectedSecretUpdatedAt: null,
+      value: 'cold-saved-key', generateId: () => coldCredentialRef, now: 1,
+    }).settings;
+    // Material is absent from restored Settings and must be acquired through
+    // the actual Account catalog owner after explicit Start.
+    storage.getState().applySettingsLocal({ voiceSettingsV1: configured.voiceSettingsV1, secrets: [] });
+  }
   sdk.endSession.mockReset().mockResolvedValue(undefined);
   const conversation = {
     getId: () => 'mounted-provider-conversation', endSession: (...args: unknown[]) => {
@@ -463,12 +600,28 @@ async function prepareGeneratedVoiceRuntime(input: Readonly<{ currentUi?: boolea
     },
     setMicMuted() {}, setVolume() {}, sendUserMessage() {}, sendContextualUpdate() {},
   };
+  const coldStart = input.coldShell ? createDeferred<void>() : null;
   sdk.startSession.mockReset().mockImplementation(async () => {
+    await coldStart?.promise;
     await input.startGate;
     return conversation;
   });
   const { VoiceSessionRuntime } = await import('./VoiceSessionRuntime');
+  const { getVoiceSessionLifecycleController } = await import('./voiceSessionLifecycleControllerStore');
+  const demandCommitControllers: Array<ReturnType<typeof getVoiceSessionLifecycleController>> = [];
   let runtime: React.ReactElement = React.createElement(VoiceSessionRuntime);
+  if (input.coldShell) {
+    // Adapt Metro's call-time require to the actual, successfully evaluated
+    // Vitest namespace; no runtime or lifecycle implementation is substituted.
+    const bridge = await loadVitestModuleForNodeRequire(new URL('./VoiceSessionRuntime.tsx', import.meta.url),
+      () => import('./VoiceSessionRuntime'));
+    actionLoaderDisposals.push(bridge.dispose);
+    const { RealtimeProvider } = await import('@/realtime/RealtimeProvider');
+    runtime = <RealtimeProvider>
+      {React.createElement('ShellContent')}
+      <RuntimeDemandCommitBoundary onCommit={() => demandCommitControllers.push(getVoiceSessionLifecycleController())} />
+    </RealtimeProvider>;
+  }
   if (input.currentUi) {
     const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
     const { MainAppTabStateProvider } = await import('@/components/navigation/mobile/chrome/MainAppTabStateProvider');
@@ -485,11 +638,48 @@ async function prepareGeneratedVoiceRuntime(input: Readonly<{ currentUi?: boolea
   }
   const screen = await renderRuntimeScreen(runtime);
   generatedRuntimeScreens.push(screen);
-  const { getVoiceSessionLifecycleController } = await import('./voiceSessionLifecycleControllerStore');
+  if (input.coldShell) {
+    const { getVoiceAdapterRegistry } = await import('./voiceAdapterRegistry');
+    expect(getVoiceSessionLifecycleController()).toBeNull();
+    expect(getVoiceAdapterRegistry().list()).toHaveLength(0);
+    expect(sdk.startSession).not.toHaveBeenCalled();
+    expect(demandCommitControllers).toEqual([]);
+    expect(nativeSpeech.getAudioSessionCoordinator().getSnapshot().leaseCount).toBe(0);
+    expect(screen.findAllByType('ShellContent')).toHaveLength(1);
+    const { getConnectedAccountCatalogValue } = await import('@/sync/store/settings/connectedAccountCatalogSnapshot');
+    expect(getConnectedAccountCatalogValue(storage.getState().settingsScope, 'purposes').value).toBeNull();
+    const { voiceSessionManager } = await import('./voiceSession');
+    const { createFrontDoorUiActionExecutor } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+    const execute = createFrontDoorUiActionExecutor(undefined, { serverId: accountServerId, expectedAccountId: 'account-a' });
+    const idle = await execute('ui.voice_global.get', {});
+    expect(idle).toMatchObject({ voice: { status: 'disconnected', canStart: true, canStop: false } });
+    expect(getVoiceSessionLifecycleController()).toBeNull();
+    let starting!: ReturnType<typeof execute>;
+    await act(async () => { starting = execute('ui.voice_global.start', { target: { kind: 'global' }, expectedAttempt: null }); });
+    const { getVoiceSessionPresentedAttemptId } = await import('./voiceSessionStore');
+    let attemptId: string | null = null;
+    try {
+      await vi.waitFor(() => expect(voiceSessionManager.getSnapshot()).toMatchObject({ status: 'connecting', canStop: true }));
+      attemptId = getVoiceSessionPresentedAttemptId();
+      expect(attemptId).not.toBeNull();
+      await vi.waitFor(() => expect(getVoiceSessionLifecycleController()).not.toBeNull());
+      // A lazy/Suspense retry can eventually connect while leaving this first
+      // admitted commit without the owner that Start is waiting for.
+      expect(demandCommitControllers[0]).toBe(getVoiceSessionLifecycleController());
+    } finally {
+      coldStart?.resolve();
+    }
+    await act(async () => { expect(await starting).toMatchObject({ status: 'completed' }); });
+    expect(getVoiceSessionPresentedAttemptId()).toBe(attemptId);
+    // First Start owns executable demand and waits for the real registration.
+    const registry = getVoiceAdapterRegistry();
+    await waitForTestEvent(listener => registry.subscribe!(listener),
+      () => registry.get(ELEVENLABS_PROVIDER_ID), adapter => adapter !== null);
+  }
   const lifecycle = getVoiceSessionLifecycleController();
   if (!lifecycle) throw new Error('Mounted Voice lifecycle unavailable');
-  expect(lifecycle.getConfiguredProviderId()).toBe(input.codex ? CODEX_PROVIDER_ID : input.local ? localProviderId : ELEVENLABS_PROVIDER_ID);
-  return { screen, lifecycle, runtime, httpRequests, agentRequests, sessionHttp,
+  expect(lifecycle.getConfiguredProviderId()).toBe(input.local ? localProviderId : input.codex ? CODEX_PROVIDER_ID : ELEVENLABS_PROVIDER_ID);
+  return { screen, lifecycle, runtime, httpRequests, agentRequests, sessionHttp, machineId, nativeAgentRpc, deletedServerSessionIds,
     waitForAgentRequests(predicate: (requests: typeof agentRequests) => boolean) {
       return waitForTestEvent(notify => {
         agentRequestListeners.add(notify);
@@ -508,7 +698,7 @@ async function prepareGeneratedVoiceRuntime(input: Readonly<{ currentUi?: boolea
 async function mountGeneratedElevenLabsRuntime(input: Readonly<{ currentUi?: boolean; selectedProviderId?: string }> = {}) {
   const mounted = await prepareGeneratedVoiceRuntime(input);
   const { lifecycle } = mounted;
-  await act(async () => { await lifecycle.toggle(null); });
+  await act(async () => { await (await import('./voiceSession')).voiceSessionManager.toggle(null); });
   expect(lifecycle.getSnapshot(), JSON.stringify({ snapshot: lifecycle.getSnapshot(), sdkStarts: sdk.startSession.mock.calls.length, requests: mounted.httpRequests })).toMatchObject({ adapterId: ELEVENLABS_PROVIDER_ID, status: 'connected' });
   await waitForSdkCall('startSession', 1);
   expect(sdk.startSession).toHaveBeenCalledOnce();
@@ -519,13 +709,16 @@ async function mountGeneratedElevenLabsRuntime(input: Readonly<{ currentUi?: boo
 async function mountGeneratedLocalRuntime(selectedProviderId: 'local_direct' | 'local_conversation' = 'local_direct', localPlatform: 'ios' | 'web' = 'ios') {
   const mounted = await prepareGeneratedVoiceRuntime({ local: true, selectedProviderId, localPlatform });
   if (!accountConnection) throw new Error('Native Voice Account unavailable');
-  const target = { serverId: accountConnection.home.id, sessionId: 'mounted-native-session' };
-  await act(async () => { await mounted.lifecycle.toggle(target); });
-  await waitForRecognizerCall('start', 1);
-  expect(recognizer.start, JSON.stringify(mounted.lifecycle.getSnapshot())).toHaveBeenCalledOnce();
+  const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+  const target = { serverId: resolveServerProfileScopeIdForIdentifier(accountConnection.home.id), sessionId: 'mounted-native-session' };
+  const { sync } = await import('@/sync/sync');
+  await sync.ensureSessionVisibleForMessageRoute(target.sessionId, { serverId: target.serverId });
+  await act(async () => { await (await import('./voiceSession')).voiceSessionManager.toggle(target); });
   expect(mounted.lifecycle.getSnapshot()).toMatchObject({ adapterId: selectedProviderId,
     sessionId: target.sessionId, status: 'connected', canStop: true,
   });
+  await waitForRecognizerCall('start', 1);
+  expect(recognizer.start, JSON.stringify(mounted.lifecycle.getSnapshot())).toHaveBeenCalledOnce();
   if (localPlatform !== 'web') expect(nativeSpeech.getAudioSessionCoordinator().getSnapshot().leaseCount).toBeGreaterThan(0);
   return { ...mounted, target };
 }
@@ -550,6 +743,7 @@ async function mountGeneratedCodexRuntime(input: Readonly<{ global?: boolean; gr
   browserBoundaries.push(browser);
   vi.stubGlobal('window', new EventTarget());
   vi.stubGlobal('document', createMountedBrowserDocument());
+  browserStorageBoundaries.push((await import('@/auth/storage/tokenStorage.web.testHelpers')).installLocalStorageMock());
   const mounted = await prepareGeneratedVoiceRuntime({ codex: true, selectedProviderId: CODEX_PROVIDER_ID });
   const { storage } = await import('@/sync/domains/state/storage');
   const { normalizeVoiceSettingsLocalDelta } = await import('@/sync/domains/settings/voiceSettingsPersistence');
@@ -561,7 +755,11 @@ async function mountGeneratedCodexRuntime(input: Readonly<{ global?: boolean; gr
     await mounted.screen.update(mounted.runtime);
   }
   if (!accountConnection) throw new Error('Codex mounted Account unavailable');
-  const target = { serverId: accountConnection.home.id, sessionId: 'mounted-native-session' };
+  const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+  const target = {
+    serverId: resolveServerProfileScopeIdForIdentifier(accountConnection.home.id),
+    sessionId: 'mounted-native-session',
+  };
   if (!input.global) {
     const { sync } = await import('@/sync/sync');
     await sync.ensureSessionVisibleForMessageRoute(target.sessionId, { serverId: target.serverId });
@@ -569,7 +767,7 @@ async function mountGeneratedCodexRuntime(input: Readonly<{ global?: boolean; gr
   }
   let start: Promise<void> | undefined;
   try {
-    await act(async () => { start = mounted.lifecycle.toggle(input.global ? null : target); void start.catch(() => {}); });
+    await act(async () => { start = (await import('./voiceSession')).voiceSessionManager.toggle(input.global ? null : target); void start.catch(() => {}); });
     if (!start) throw new Error('Mounted Voice start was not admitted');
     const peer = await Promise.race([browser.peerCreated(), start.then(() => browser.peer)]);
     expect(browser.peers, JSON.stringify(mounted.lifecycle.getSnapshot())).toHaveLength(1);
@@ -596,9 +794,11 @@ async function prepareMountedOpenAiRuntime(input: Readonly<{ credentialSource?: 
   const { storage } = await import('@/sync/domains/state/storage');
   await sync.resumeSync('manual');
   await waitForTestEvent(storage.subscribe, storage.getState, state => state.isDataReady
-    && state.profileScope?.serverId === environment.accountConnection.home.id && state.profileScope.accountId === 'openai-composed-account');
+    && state.profileScope?.serverId === environment.accountConnection.home.id && state.profileScope?.accountId === 'openai-composed-account');
   expect(storage.getState().profileScope).toEqual({ serverId: environment.accountConnection.home.id, accountId: 'openai-composed-account' });
   expect(storage.getState().isDataReady).toBe(true);
+  await environment.configureVoice({ ...storage.getState().settings.voice,
+    executionMachine: { mode: 'fixed', machineId: environment.credentialMachineId } });
   const audioContext = new TestVoiceAudioContext();
   // The browser SDK fixture exposes only the Web Audio leaves capture consumes.
   const browser = installVoiceWebRtcBrowserBoundary({ createAudioContext: () => audioContext as unknown as AudioContext });
@@ -627,6 +827,7 @@ async function prepareMountedOpenAiRuntime(input: Readonly<{ credentialSource?: 
 
 describe('VoiceSessionRuntime', () => {
   beforeEach(async () => {
+    Object.assign(runtimeRoute, { pathname: '/settings/voice', segments: ['(app)', 'settings', 'voice'] });
     resetConnectedAccountCatalogSnapshotsForTests();
     installDisconnectedServerSocketBoundary();
     resourceMaterials = [];
@@ -677,6 +878,7 @@ describe('VoiceSessionRuntime', () => {
     await accountConnection?.dispose();
     accountConnection = null;
     for (const connection of retiredAccountConnections.splice(0).reverse()) await connection.dispose();
+    for (const boundary of browserStorageBoundaries.splice(0).reverse()) boundary.restore();
     retireActiveServerAccountScopeLifetime();
     const { resetVoiceSessionRuntimeStateForTests } = await import('./voiceSessionStore');
     await resetVoiceSessionRuntimeStateForTests();
@@ -696,6 +898,95 @@ describe('VoiceSessionRuntime', () => {
     nativeSpeech.disposeNativeSdkBridge();
   });
 
+  it.each([false, true])('keeps a configured Home shell cold until public Start with shared saved credential=%s, then owns the first demand commit and supports Stop', async coldSavedCredential => {
+    // A browser shell needs its physical media ports, as in the Codex recipe.
+    browserBoundaries.push(installVoiceWebRtcBrowserBoundary());
+    vi.stubGlobal('window', new EventTarget());
+    vi.stubGlobal('document', createMountedBrowserDocument());
+    const { lifecycle, httpRequests } = await prepareGeneratedVoiceRuntime({ coldShell: true, coldSavedCredential });
+    expect(lifecycle.getSnapshot()).toMatchObject({ adapterId: ELEVENLABS_PROVIDER_ID, status: 'connected', canStop: true });
+    expect(sdk.startSession).toHaveBeenCalledOnce();
+    if (coldSavedCredential) expect(httpRequests).toContainEqual(expect.objectContaining({
+      path: '/v1/account/saved-secrets/resources/materials',
+    }));
+    const { voiceSessionManager } = await import('./voiceSession');
+    await act(async () => { await voiceSessionManager.stop(VOICE_AGENT_GLOBAL_SESSION_ID); });
+    expect(voiceSessionManager.getSnapshot()).toMatchObject({ adapterId: null, status: 'disconnected', canStop: false });
+    await act(async () => { await voiceSessionManager.toggle(null); });
+    expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', canStop: true });
+    expect(sdk.startSession).toHaveBeenCalledTimes(2);
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { normalizeVoiceSettingsLocalDelta } = await import('@/sync/domains/settings/voiceSettingsPersistence');
+    await act(async () => {
+      storage.getState().applySettingsLocal(normalizeVoiceSettingsLocalDelta({ voice: voiceSettingsParse({ providerId: 'off' }) }, storage.getState().settings));
+      await lifecycle.stop(VOICE_AGENT_GLOBAL_SESSION_ID);
+    });
+    const { getVoiceSessionLifecycleController } = await import('./voiceSessionLifecycleControllerStore');
+    expect(getVoiceSessionLifecycleController()).toBe(lifecycle);
+    expect(lifecycle.getSnapshot().canStop).toBe(false);
+    expect(sdk.endSession).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not activate a source provider while declaration admission is establishing', async () => {
+    const { storage } = await import('@/sync/domains/state/storage');
+    const originalSettings = storage.getState().settings;
+    storage.setState(state => ({ settings: { ...state.settings, voiceSettingsV1: {
+      ...state.settings.voiceSettingsV1, providerId: ELEVENLABS_PROVIDER_ID,
+    } } }));
+    const { AppShellPluginUiProjectionValueProvider, useAppShellPluginUiProjection } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+    const { VoiceSessionRuntime } = await import('./VoiceSessionRuntime');
+    function EstablishingDeclarations() {
+      const value = useAppShellPluginUiProjection(value => value);
+      return <AppShellPluginUiProjectionValueProvider value={value} declarationReady={false}><VoiceSessionRuntime /></AppShellPluginUiProjectionValueProvider>;
+    }
+    const screen = await renderRuntimeScreen(<EstablishingDeclarations />);
+    generatedRuntimeScreens.push(screen);
+    // Settle the real plugin-module boundary before checking host publication;
+    // the compiled graph test separately counts module evaluation.
+    await act(async () => { await import('@happier-dev/plugins-elevenlabs/happier-plugin-ui/voice-runtime'); });
+    const { getExternalVoiceProviderRegistration } = await import('@/voice/registry/externalVoiceProviderRegistrations');
+    try {
+      expect(getExternalVoiceProviderRegistration(ELEVENLABS_PROVIDER_ID)).toBeNull();
+      expect(sdk.startSession).not.toHaveBeenCalled();
+    } finally {
+      storage.setState({ settings: originalSettings });
+    }
+  });
+
+  it('releases the host demand subscription after permanent activation', async () => {
+    const demand = await import('./voiceProviderRuntimeDemand');
+    const subscribe = demand.subscribeVoiceProviderSettingsRuntimeDemand;
+    let active = 0;
+    const subscription = vi.spyOn(demand, 'subscribeVoiceProviderSettingsRuntimeDemand').mockImplementation(listener => {
+      active++;
+      const unsubscribe = subscribe(listener);
+      return () => { active--; unsubscribe(); };
+    });
+    try {
+      await prepareGeneratedVoiceRuntime({ coldShell: true });
+      // The test's RuntimeDemandCommitBoundary remains mounted; the host retires its own observer.
+      expect(active).toBe(1);
+    } finally { subscription.mockRestore(); }
+  });
+
+  it('does not wake the Voice profile selector for unrelated storage updates', async () => {
+    await prepareGeneratedVoiceRuntime();
+    const { storage } = await import('@/sync/domains/state/storage');
+    const current = storage.getState().profile;
+    let reads = 0;
+    const descriptor = Object.getOwnPropertyDescriptor(current, 'connectedServicesV2');
+    const value = current.connectedServicesV2;
+    Object.defineProperty(current, 'connectedServicesV2', { configurable: true, enumerable: true,
+      get() { reads++; return value; } });
+    try {
+      await act(async () => { storage.setState({ sessionMessages: { ...storage.getState().sessionMessages } }); });
+      expect(reads).toBe(0);
+    } finally {
+      if (descriptor) Object.defineProperty(current, 'connectedServicesV2', descriptor);
+      else Reflect.deleteProperty(current, 'connectedServicesV2');
+    }
+  });
+
   it.each(['live', 'ended'] as const)('keeps direct-session pending requests reachable through the %s glance without a hidden binding', async (phase) => {
     const mounted = await mountGeneratedLocalRuntime('local_conversation');
     const { storage } = await import('@/sync/domains/state/storage');
@@ -705,7 +996,8 @@ describe('VoiceSessionRuntime', () => {
     const { useVoiceSurfaceModel } = await import('@/components/voice/surface/useVoiceSurfaceModel');
     const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
     const { Text } = await import('@/components/ui/text/Text');
-    const { createSessionMessagesFixture } = await import('@/dev/testkit');
+    const { createSessionMessagesFixture, createPlainSessionByIdResponseFixture } = await import('@/dev/testkit');
+    const { SessionCurrentProjectionRecordV1Schema } = await import('@happier-dev/protocol/sessions/listing/response');
     const now = Date.now();
     const request = { tool: 'Bash', kind: 'permission' as const, arguments: { command: 'git status' }, createdAt: now };
     const session = createSessionFixture({ id: mounted.target.sessionId, serverId: mounted.target.serverId,
@@ -713,6 +1005,10 @@ describe('VoiceSessionRuntime', () => {
       pendingPermissionRequestCount: 1, pendingRequestObservedAt: now,
       agentState: { requests: { 'direct-request': request } },
     });
+    // The Home and client projection describe the same pending approval. A
+    // subsequent exact read must not replace it with the fixture's empty seed.
+    mounted.sessionHttp.replaceSession(session.id,
+      SessionCurrentProjectionRecordV1Schema.parse(createPlainSessionByIdResponseFixture(session).session));
     await act(async () => {
       storage.getState().applySessions([session]);
       storage.setState({ sessionMessages: { ...storage.getState().sessionMessages,
@@ -742,11 +1038,14 @@ describe('VoiceSessionRuntime', () => {
       expect(glance.findByTestId('permission-prompt-card')).not.toBeNull();
       expect(glance.getTextContent()).toContain(request.arguments.command);
     } else {
-      await glance.pressByTestIdAsync('voice-glance-end');
-      await waitForTestEvent(mounted.lifecycle.subscribe, () => mounted.lifecycle.getSnapshot(), snapshot => snapshot.status === 'disconnected');
+      await act(async () => {
+        await glance.pressByTestIdAsync('voice-glance-transport-end');
+        await waitForTestEvent(mounted.lifecycle.subscribe, () => mounted.lifecycle.getSnapshot(), snapshot => snapshot.status === 'disconnected');
+      });
       expect(mounted.lifecycle.getSnapshot().status).toBe('disconnected');
       expect(getVoiceSessionEndedAttempt()).toMatchObject({ targetSessionAddress: mounted.target,
         accountScope: { serverId: mounted.target.serverId, accountId: 'account-a' }, conversationSessionAddress: null });
+      expect(storage.getState().sessions[session.id]?.agentState?.requests?.['direct-request']).toEqual(request);
       await waitForTestEvent(glance.subscribe, () => expect(glance.findByTestId('voice-glance-ended-pending.review')).not.toBeNull());
       await glance.pressByTestIdAsync('voice-glance-ended-pending.review');
       expect(glance.findByTestId('direct-review-destination')?.props.children)
@@ -762,21 +1061,25 @@ describe('VoiceSessionRuntime', () => {
     const { voiceSessionBindingStore } = await import('@/voice/binding/voiceConversationBindingStore');
     const { getVoiceSessionPresentedBinding, getVoiceSessionEndedAttempt } = await import('./voiceSessionStore');
     const { readVoiceConversationScopeMetadata, writeVoiceConversationScopeMetadata } = await import('@/voice/persistence/voiceConversationScopeMetadata');
+    const { readSessionOwnerMetadataView } = await import('@/sync/domains/session/readSessionOwnerMetadataView');
     const binding = getVoiceSessionPresentedBinding();
     if (!binding) throw new Error('Expected the admitted local binding');
     const carrier = storage.getState().sessions[binding.conversationSessionId];
-    const carrierMetadata = carrier?.metadata;
+    const carrierMetadata = readSessionOwnerMetadataView(carrier);
     if (!carrier || !carrierMetadata) throw new Error('Expected the admitted conversation carrier metadata');
     const admittedBindings = voiceSessionBindingStore.getState();
     await act(async () => {
       storage.getState().applySessions([{
         ...carrier,
-        metadata: writeVoiceConversationScopeMetadata(carrierMetadata, {
+        metadataLayoutVersion: 1,
+        seq: carrier.seq + 1,
+        updatedAt: carrier.updatedAt + 1,
+        ownerMetadataView: writeVoiceConversationScopeMetadata(carrierMetadata, {
           kind: 'session_root', sessionRootId: 'updated-conversation-root',
         }),
       }]);
     });
-    expect(readVoiceConversationScopeMetadata(storage.getState().sessions[carrier.id]?.metadata)).toEqual({
+    expect(readVoiceConversationScopeMetadata(readSessionOwnerMetadataView(storage.getState().sessions[carrier.id]))).toEqual({
       kind: 'session_root', sessionRootId: 'updated-conversation-root',
     });
     expect(voiceSessionBindingStore.getState()).toBe(admittedBindings);
@@ -830,7 +1133,7 @@ describe('VoiceSessionRuntime', () => {
     const { voiceHooks } = await import('@/voice/context/voiceHooks');
     const { getDeviceAnalyticsId } = await import('@/track/settingsAnalytics/deviceAnalyticsIdentity');
     const { syncPersistedVoiceConversationBindings, voiceSessionBindingStore } = await import('@/voice/binding/voiceConversationBindingStore');
-    const { setVoiceSessionLifecycleController } = await import('./voiceSessionLifecycleControllerStore');
+    const { acknowledgeVoiceSessionRuntimeReady, setVoiceSessionLifecycleController } = await import('./voiceSessionLifecycleControllerStore');
     const binding = getVoiceSessionPresentedBinding();
     if (!binding) throw new Error('Expected the admitted local binding');
     const attemptId = getVoiceSessionAttemptId();
@@ -861,16 +1164,25 @@ describe('VoiceSessionRuntime', () => {
       .toMatchObject({ conversationSessionAddress: foreignBinding.conversationSessionAddress });
     expect(getVoiceSessionPresentedBinding()).toMatchObject(binding);
     expect(getVoiceSessionAttemptId()).toBe(attemptId);
-    expect(mounted.lifecycle.getSnapshot().status).toBe('connected');
+    expect(mounted.lifecycle.getSnapshot().status, JSON.stringify({ snapshot: mounted.lifecycle.getSnapshot(), sdkStarts: sdk.startSession.mock.calls.length,
+      requests: mounted.httpRequests.map(({ path, method }) => ({ path, method })) })).toBe('connected');
 
     // Only Home's acknowledgement is substituted. The note writer, strict codec,
     // normalized message and mounted Sync→continuation→local End path stay real.
     let persistence: ReturnType<typeof persistSessionTranscriptMessage> | undefined;
     const projector = createVoiceTranscriptProjector({ getState: storage.getState,
       persistFinal: input => {
-        persistence = persistSessionTranscriptMessage({ sessionEncryptionMode: 'plain', request: async () =>
-          Response.json({ didWrite: true, message: { id: 'remote-continuation', localId: input.localId,
-            seq: boundary + 1, createdAt: Date.now() } }) }, input);
+        persistence = persistSessionTranscriptMessage({ sessionEncryptionMode: 'plain', request: async () => {
+          const response = mounted.sessionHttp.handle(`https://voice-mounted-runtime.example.test/v2/sessions/${conversation.sessionId}`);
+          if (!response) throw new Error('Remote continuation Session unavailable');
+          const { SessionCurrentProjectionRecordV1Schema } = await import('@happier-dev/protocol/sessions/listing/response');
+          const current = SessionCurrentProjectionRecordV1Schema.parse((await response.json()).session);
+          const createdAt = Date.now();
+          const seq = Math.max(current.seq, boundary) + 1;
+          mounted.sessionHttp.replaceSession(conversation.sessionId,
+            SessionCurrentProjectionRecordV1Schema.parse({ ...current, seq, updatedAt: Math.max(current.updatedAt, createdAt) }));
+          return Response.json({ didWrite: true, message: { id: 'remote-continuation', localId: input.localId, seq, createdAt } });
+        } }, input);
         return persistence;
       } });
     await projector.projectNoteText({ conversationSessionId: conversation.sessionId, text: 'Voice continued.', ...note });
@@ -884,6 +1196,9 @@ describe('VoiceSessionRuntime', () => {
     await act(async () => { voiceHooks.onMessages(conversation, received); });
     expect(mounted.lifecycle.getSnapshot().status).toBe('connected');
     setVoiceSessionLifecycleController(mounted.lifecycle);
+    // Restoring the test's removed runtime registration also restores the
+    // readiness admission that registration withdrawal cleared.
+    acknowledgeVoiceSessionRuntimeReady(true);
     await act(async () => { voiceHooks.onMessages(conversation, received); });
     await waitForTestEvent(mounted.lifecycle.subscribe, () => mounted.lifecycle.getSnapshot(), snapshot => snapshot.status === 'disconnected');
     expect(mounted.lifecycle.getSnapshot().status).toBe('disconnected');
@@ -898,10 +1213,21 @@ describe('VoiceSessionRuntime', () => {
       storage.getState().applyMessages(conversation.sessionId, [persisted.message]);
       const session = storage.getState().sessions[conversation.sessionId];
       if (!session) throw new Error('Expected the retained synced conversation');
-      storage.getState().applySessions([{ ...session, seq: boundary + 1 }]);
-      await mounted.lifecycle.toggle(null);
+      const response = mounted.sessionHttp.handle(`https://voice-mounted-runtime.example.test/v2/sessions/${conversation.sessionId}`);
+      if (!response) throw new Error('Acknowledged continuation Session unavailable');
+      const { SessionCurrentProjectionRecordV1Schema } = await import('@happier-dev/protocol/sessions/listing/response');
+      const current = SessionCurrentProjectionRecordV1Schema.parse((await response.json()).session);
+      // Local End can acknowledge its own final note after the other client's
+      // continuation. Receiving that earlier note cannot roll Home's head back.
+      const acknowledgedSeq = Math.max(current.seq, boundary + 1);
+      const updatedAt = Math.max(current.updatedAt, session.updatedAt);
+      storage.getState().applySessions([{ ...session, seq: acknowledgedSeq, updatedAt }]);
+      mounted.sessionHttp.replaceSession(conversation.sessionId,
+        SessionCurrentProjectionRecordV1Schema.parse({ ...current, seq: acknowledgedSeq, updatedAt }));
+      await (await import('./voiceSession')).voiceSessionManager.toggle(null);
     });
-    expect(mounted.lifecycle.getSnapshot().status).toBe('connected');
+    expect(mounted.lifecycle.getSnapshot().status, JSON.stringify({ snapshot: mounted.lifecycle.getSnapshot(), sdkStarts: sdk.startSession.mock.calls.length,
+      requests: mounted.httpRequests.map(({ path, method }) => ({ path, method })) })).toBe('connected');
     expect(getVoiceSessionPresentedBinding()?.conversationSessionAddress).toEqual(conversation);
     const arrivingAttemptId = getVoiceSessionAttemptId();
     expect(arrivingAttemptId).not.toBeNull();
@@ -919,7 +1245,7 @@ describe('VoiceSessionRuntime', () => {
     const { readStoredSessionMessages } = await import('@happier-dev/session-core/messages');
     const { getDeviceAnalyticsId } = await import('@/track/settingsAnalytics/deviceAnalyticsIdentity');
     let start: Promise<void> | undefined;
-    await act(async () => { start = mounted.lifecycle.toggle(null); });
+    await act(async () => { start = (await import('./voiceSession')).voiceSessionManager.toggle(null); });
     try {
       await waitForSdkCall('startSession', 1);
       expect(sdk.startSession).toHaveBeenCalledOnce();
@@ -954,7 +1280,7 @@ describe('VoiceSessionRuntime', () => {
     const { getVoiceSessionPresentedBinding } = await import('./voiceSessionStore');
     const { readStoredSessionMessages } = await import('@happier-dev/session-core/messages');
     const { readVoiceContinuationProvenance } = await import('@/voice/transcript/voiceTranscriptNoteMeta');
-    await act(async () => { await mounted.lifecycle.toggle(null); });
+    await act(async () => { await (await import('./voiceSession')).voiceSessionManager.toggle(null); });
     await firstWrite.promise;
     expect(writes).toHaveLength(1);
     const binding = getVoiceSessionPresentedBinding();
@@ -1046,6 +1372,38 @@ describe('VoiceSessionRuntime', () => {
     } finally {
       Object.defineProperty(canonicalVoice, 'dictation', dictationDescriptor);
     }
+  });
+
+  it('clears an unavailable Agent attempt after re-enable without starting capture', async () => {
+    const mounted = await prepareGeneratedVoiceRuntime({ local: true, selectedProviderId: 'local_conversation', localPlatform: 'web' });
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { normalizeVoiceSettingsLocalDelta } = await import('@/sync/domains/settings/voiceSettingsPersistence');
+    const { getVoiceSessionSnapshot } = await import('./voiceSessionStore');
+    const key = 'agent:happier.agent.codex/codex';
+    await act(async () => {
+      const voice = writeVoiceProviderSettingsConfig(storage.getState().settings.voice, 'local_conversation',
+        VoiceLocalConversationSchema.parse({ conversationMode: 'agent', agent: { agentSource: 'agent', agentId: 'codex',
+          agentTargetKey: key, agentIdentity: { pluginId: 'happier.agent.codex', localId: 'codex' } } }));
+      storage.getState().applySettingsLocal({ ...normalizeVoiceSettingsLocalDelta({ voice }, storage.getState().settings),
+        backendEnabledByTargetKey: { ...storage.getState().settings.backendEnabledByTargetKey, [key]: false } });
+      await mounted.screen.update(mounted.runtime);
+    });
+    await act(async () => { await expect(mounted.lifecycle.toggle(null)).rejects.toMatchObject({ code: 'VOICE_AGENT_SELECTION_UNAVAILABLE' }); });
+    expect(getVoiceSessionSnapshot()).toMatchObject({ errorCode: 'provider_setup_required', errorMessage: 'VOICE_AGENT_SELECTION_UNAVAILABLE' });
+    const requestsAfterFailure = mounted.httpRequests.length;
+    // An unrelated settings edit cannot acknowledge the failed attempt.
+    await act(async () => { storage.getState().applySettingsLocal({ preferredLanguage: 'fr',
+      backendEnabledByTargetKey: { ...storage.getState().settings.backendEnabledByTargetKey, 'agent:happier.agent.claude/claude': true },
+    }); });
+    expect(getVoiceSessionSnapshot().errorCode).toBe('provider_setup_required');
+    await act(async () => {
+      storage.getState().applySettingsLocal({ backendEnabledByTargetKey: { ...storage.getState().settings.backendEnabledByTargetKey, [key]: true } });
+      await mounted.screen.update(mounted.runtime);
+    });
+    expect(getVoiceSessionSnapshot().errorCode).toBeUndefined();
+    expect(getVoiceSessionSnapshot()).toMatchObject({ status: 'disconnected', canStop: false });
+    expect(recognizer.start).not.toHaveBeenCalled();
+    expect(mounted.httpRequests).toHaveLength(requestsAfterFailure);
   });
 
   it('publishes the active adapter snapshot into the voice session store', async () => {
@@ -1147,7 +1505,7 @@ describe('VoiceSessionRuntime', () => {
         headers: Object.freeze({}), body: new TextEncoder().encode('{}'),
       });
     };
-    await act(async () => { await lifecycle.toggle(null); });
+    await act(async () => { await (await import('./voiceSession')).voiceSessionManager.toggle(null); });
     expect(getVoiceSessionSnapshot()).toMatchObject({
       status: 'error', errorCode: 'provider_auth_invalid', errorRecoveryAction: 'review_credentials',
     });
@@ -1192,7 +1550,7 @@ describe('VoiceSessionRuntime', () => {
     };
     let retry: Promise<void> | undefined;
     try {
-      await act(async () => { retry = lifecycle.toggle(null); void retry.catch(() => {}); });
+      await act(async () => { retry = (await import('./voiceSession')).voiceSessionManager.toggle(null); void retry.catch(() => {}); });
       if (!retry) throw new Error('Mounted Voice retry was not admitted');
       const peer = await Promise.race([browser.peerCreated(), retry.then(() => browser.peer)]);
       expect(browser.peers).toHaveLength(1);
@@ -1269,7 +1627,7 @@ describe('VoiceSessionRuntime', () => {
     const { storage } = await import('@/sync/domains/state/storage');
     const { applyAccountSettingsSavedSecretMutation } = await import('@happier-dev/protocol/account/settings/savedSecretMutationOwner');
     const { OpenAiRealtimeSettingsV1Schema } = await import('../../../../../packages/plugins/openai/src/protocol/voice/settings');
-    const start = lifecycle.toggle(null);
+    const start = (await import('./voiceSession')).voiceSessionManager.toggle(null);
     void start.catch(() => undefined);
     const peer = await Promise.race([browser.peerCreated(), start.then(() => browser.peer)]);
     expect(browser.peers, JSON.stringify(lifecycle.getSnapshot())).toHaveLength(1);
@@ -1344,14 +1702,6 @@ describe('VoiceSessionRuntime', () => {
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (!lifetime || !environment.entry.declaration.credentials) throw new Error('Actual selected credential authority unavailable');
-    const selectedAuthority = createAccountVoiceCredentialAuthorityLease({
-      contribution: { pluginId: environment.entry.pluginId, localId: environment.entry.declaration.id },
-      providerId: environment.entry.providerId,
-      credentialSlotId: environment.entry.declaration.credentials.slot.id,
-      purpose: { consumer: { pluginId: environment.entry.pluginId, localId: environment.entry.declaration.id }, purpose: environment.entry.declaration.credentials.slot.purpose },
-      isCurrent: lifetime.isCurrent,
-    });
-    expect(selectedAuthority.isCurrent()).toBe(true);
     const mintGate = createDeferred<void>();
     const mintStarted = createDeferred<void>();
     const providerResponse = environment.providerFetch.getMockImplementation();
@@ -1362,13 +1712,22 @@ describe('VoiceSessionRuntime', () => {
       await mintGate.promise;
       return providerResponse(...args);
     });
-    const start = lifecycle.toggle(null);
+    const start = (await import('./voiceSession')).voiceSessionManager.toggle(null);
     // The held SDK operation may reject if an assertion fails and cleanup wins.
     void start.catch(() => undefined);
     try {
       await Promise.race([mintStarted.promise, start]);
       expect(environment.providerFetch, JSON.stringify(lifecycle.getSnapshot())).toHaveBeenCalledOnce();
       expect(lifecycle.getSnapshot()).toMatchObject({ adapterId: OPENAI_PROVIDER_ID, status: 'connecting' });
+      // Start has now joined the real catalog producers and selected its source.
+      const selectedAuthority = createAccountVoiceCredentialAuthorityLease({
+        contribution: { pluginId: environment.entry.pluginId, localId: environment.entry.declaration.id },
+        providerId: environment.entry.providerId,
+        credentialSlotId: environment.entry.declaration.credentials.slot.id,
+        purpose: { consumer: { pluginId: environment.entry.pluginId, localId: environment.entry.declaration.id }, purpose: environment.entry.declaration.credentials.slot.purpose },
+        isCurrent: lifetime.isCurrent,
+      });
+      expect(selectedAuthority.isCurrent()).toBe(true);
       const added = applyAccountSettingsSavedSecretMutation(storage.getState().settings, {
         kind: 'add',
         secret: SavedSecretSchema.parse({ id: 'unrelated-secret', name: 'Unrelated', kind: 'token',
@@ -1566,7 +1925,7 @@ describe('VoiceSessionRuntime', () => {
 
   it('synchronously retires an ordinary realtime attempt before a retained current-UI handler can reach either Account port', async () => {
     const { options, screen, runtime } = await mountGeneratedElevenLabsRuntime({ currentUi: true });
-    const { getActionSpec } = await import('@happier-dev/protocol');
+    const { getActionSpec} = await import('@happier-dev/protocol/actions/actionSpecs');
     const { VOICE_ACTION_EXECUTE_TOOL_NAME, VoiceActionExecuteInputSchema } = await import('@/voice/tools/voiceActionExecution');
     const { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
     const lifetime = captureActiveServerAccountScopeLifetime();
@@ -1659,7 +2018,7 @@ describe('VoiceSessionRuntime', () => {
     generatedRuntimeScreens.push(screen);
     const lifecycle = getVoiceSessionLifecycleController();
     if (!lifecycle) throw new Error('Actual no-Account lifecycle unavailable');
-    await act(async () => { await lifecycle.toggle(null); });
+    await act(async () => { await (await import('./voiceSession')).voiceSessionManager.toggle(null); });
     expect(getActiveServerAccountScope()).toBeNull();
     expect(lifecycle.getSnapshot()).toMatchObject({ status: 'error', canStop: false });
     expect(sdk.startSession).not.toHaveBeenCalled();
@@ -1677,7 +2036,9 @@ describe('VoiceSessionRuntime', () => {
     });
     expect(layoutScopes[0]).toBeNull();
     expect(layoutScopes.at(-1)).toEqual({ serverId: accountConnection!.home.id, accountId: 'account-b' });
-    expect(lifecycle.getSnapshot()).toMatchObject({ status: 'disconnected', canStop: false });
+    const committedLifecycle = getVoiceSessionLifecycleController();
+    expect(committedLifecycle).not.toBeNull();
+    expect(committedLifecycle?.getSnapshot()).toMatchObject({ status: 'disconnected', canStop: false });
     expect(sdk.startSession).not.toHaveBeenCalled();
     expect(sdk.endSession).not.toHaveBeenCalled();
     expect(browser.peers).toEqual([]);
@@ -1698,7 +2059,7 @@ describe('VoiceSessionRuntime', () => {
     let start: Promise<void> | undefined;
     let switching: Promise<AccountScope> | undefined;
     await act(async () => {
-      start = lifecycle.toggle(null);
+      start = (await import('./voiceSession')).voiceSessionManager.toggle(null);
       void start.catch(() => undefined);
     });
     try {
@@ -1734,6 +2095,72 @@ describe('VoiceSessionRuntime', () => {
       await Promise.all([start, switching]);
       unsubscribe();
     }
+  });
+
+  it('ends the admitted Voice call when its carrier receives an explicit Stop, leaving siblings alone', async () => {
+    const mounted = await prepareGeneratedVoiceRuntime({ local: true, codex: true, nativeAgent: true, selectedProviderId: 'local_conversation' });
+    const { voiceSessionManager } = await import('./voiceSession');
+    const { getVoiceSessionPresentedBinding } = await import('./voiceSessionStore');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { readSessionOwnerMetadataView } = await import('@/sync/domains/session/readSessionOwnerMetadataView');
+    const { writeSessionExplicitStopV1ToMetadata } = await import('@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1');
+    await act(async () => { await voiceSessionManager.toggle(null); });
+    await vi.waitFor(() => expect(mounted.lifecycle.getSnapshot().agentRuntime?.ready).toBe(true));
+    const binding = getVoiceSessionPresentedBinding();
+    if (!binding) throw new Error('Native conversation binding unavailable');
+    const sibling = createSessionFixture({ id: 'unrelated-stop-sibling', serverId: binding.conversationSessionAddress.serverId,
+      active: true, metadataLayoutVersion: 1, ownerMetadataView: { path: '/project', host: 'test-host' } });
+    await act(async () => { storage.getState().applySessions([sibling]); });
+    expect(mounted.lifecycle.getSnapshot().status).toBe('connected');
+    const carrier = storage.getState().sessions[binding.conversationSessionId]!;
+    const metadata = readSessionOwnerMetadataView(carrier);
+    if (!metadata) throw new Error('Carrier owner view unavailable');
+    // Exact captured live Stop shape; layout-v1 metadata arrives in ownerMetadataView.
+    const ownerMetadataView = writeSessionExplicitStopV1ToMetadata(metadata, {
+      v: 1, cause: 'explicit_stop', requestId: 'e4904e4c-7847-406d-8a82-985810ac8c0a', requestedAtMs: 1795077392426,
+    });
+    await act(async () => { storage.getState().applySessions([{ ...carrier,
+      metadataLayoutVersion: 1, ownerMetadataView, active: false,
+      updatedAt: carrier.updatedAt + 1, seq: carrier.seq + 1,
+    }]); });
+    await vi.waitFor(() => expect(mounted.lifecycle.getSnapshot().status).toBe('disconnected'));
+    expect(mounted.nativeAgentRpc?.readRetainedRun()).toBeNull();
+    expect(storage.getState().sessions[sibling.id]?.active).toBe(true);
+  });
+
+  it('retires a failed native conversation after its exact Home deletes the carrier and permits normal Start', async () => {
+    const mounted = await prepareGeneratedVoiceRuntime({ local: true, codex: true, nativeAgent: true, selectedProviderId: 'local_conversation' });
+    const { voiceSessionManager } = await import('./voiceSession');
+    const { getVoiceSessionPresentedBinding } = await import('./voiceSessionStore');
+    const { getVoiceAdapterRegistry } = await import('./voiceAdapterRegistry');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { sync } = await import('@/sync/sync');
+    await act(async () => { await voiceSessionManager.toggle(null); });
+    await vi.waitFor(() => expect(mounted.nativeAgentRpc?.readRetainedRun(), JSON.stringify({ snapshot: mounted.lifecycle.getSnapshot(), requests: mounted.httpRequests, rpc: mounted.nativeAgentRpc?.requests })).not.toBeNull());
+    await vi.waitFor(() => expect(mounted.lifecycle.getSnapshot().agentRuntime?.ready).toBe(true));
+    const binding = getVoiceSessionPresentedBinding();
+    expect(binding).toMatchObject({ adapterId: 'local_conversation', transcriptMode: 'native_session' });
+    if (!binding) throw new Error('Native conversation binding unavailable');
+    // The native SDK can end capture while its real adapter still owns the Run.
+    await act(async () => {
+      for (const listener of recognizer.listeners.get('error') ?? []) {
+        Reflect.apply(listener, undefined, [{ error: 'network', message: 'Capture ended' }]);
+      }
+    });
+    expect(mounted.lifecycle.getSnapshot()).toMatchObject({ status: 'disconnected', canStop: false });
+    expect(mounted.nativeAgentRpc?.readRetainedRun()).not.toBeNull();
+    // A same-id deletion on a different Home cannot retire this attempt.
+    await act(async () => { storage.getState().deleteSession(binding.conversationSessionId, 'another-home'); });
+    expect(getVoiceAdapterRegistry().get('local_conversation')?.getSnapshot().sessionId).toBe(binding.controlSessionId);
+    expect(mounted.nativeAgentRpc?.readRetainedRun()).not.toBeNull();
+    // Model Home's successful Session deletion, then consume Sync's existing
+    // authoritative local-retirement signal, exactly as History Clear does.
+    mounted.deletedServerSessionIds.add(binding.conversationSessionId);
+    await act(async () => { sync.retireLocalSession(binding.conversationSessionId, binding.conversationSessionAddress.serverId); });
+    await act(async () => { await voiceSessionManager.toggle(null); });
+    await vi.waitFor(() => expect(mounted.nativeAgentRpc?.readRetainedRun(), JSON.stringify({ snapshot: mounted.lifecycle.getSnapshot(), binding: getVoiceSessionPresentedBinding(), requests: mounted.httpRequests, rpc: mounted.nativeAgentRpc?.requests })).not.toBeNull());
+    expect(mounted.lifecycle.getSnapshot().adapterId).toBe('local_conversation');
+    expect(getVoiceSessionPresentedBinding()?.conversationSessionId).not.toBe(binding.conversationSessionId);
   });
 
   it('prefers the selected provider adapter snapshot when multiple adapters are active', async () => {
@@ -1817,6 +2244,26 @@ describe('VoiceSessionRuntime', () => {
     }
   });
 
+  it('hands an active Local attempt to an unloaded realtime provider through the existing lifecycle', async () => {
+    const { screen, lifecycle, runtime, machineId } = await mountGeneratedLocalRuntime();
+    const { getVoiceAdapterRegistry } = await import('./voiceAdapterRegistry');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { normalizeVoiceSettingsLocalDelta } = await import('@/sync/domains/settings/voiceSettingsPersistence');
+    expect(getVoiceAdapterRegistry().get(ELEVENLABS_PROVIDER_ID)).toBeNull();
+    await act(async () => {
+      const voice = writeVoiceProviderSettingsConfig({ ...storage.getState().settings.voice,
+        providerId: ELEVENLABS_PROVIDER_ID, executionMachine: { mode: 'fixed', machineId },
+      }, ELEVENLABS_PROVIDER_ID, ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS);
+      storage.getState().applySettingsLocal(normalizeVoiceSettingsLocalDelta({ voice }, storage.getState().settings));
+      await screen.update(runtime);
+    });
+    await vi.waitFor(() => expect(lifecycle.getSnapshot()).toMatchObject({
+      adapterId: ELEVENLABS_PROVIDER_ID, status: 'connected', canStop: true,
+    }));
+    expect(recognizer.stop).toHaveBeenCalledOnce();
+    expect(sdk.startSession).toHaveBeenCalledOnce();
+  });
+
   it('stops the current owner and settles to off after a real disconnect snapshot', async () => {
     const stopped = createDeferred<void>();
     const { screen, lifecycle, runtime } = await mountGeneratedElevenLabsRuntime();
@@ -1835,8 +2282,8 @@ describe('VoiceSessionRuntime', () => {
       await waitForSdkCall('endSession', 1);
       expect(sdk.endSession).toHaveBeenCalledOnce();
       expect(sdk.startSession).toHaveBeenCalledOnce();
-      // Teardown keeps Stop and does not announce a new connection (`ending` projects as connected).
-      expect(getVoiceSessionSnapshot()).toEqual(active);
+      // Teardown keeps Stop while the canonical owner publishes Ending.
+      expect(getVoiceSessionSnapshot()).toEqual({ ...active, presentationState: 'ending' });
       await act(async () => {
         stopped.resolve();
         await stopped.promise;
@@ -1847,7 +2294,7 @@ describe('VoiceSessionRuntime', () => {
         adapterId: null, sessionId: null, status: 'disconnected', mode: 'idle', canStop: false,
       });
       expect(lifecycle.getConfiguredProviderId()).toBeNull();
-      await act(async () => { await lifecycle.toggle(null); });
+      await act(async () => { await (await import('./voiceSession')).voiceSessionManager.toggle(null); });
       expect(sdk.startSession).toHaveBeenCalledOnce();
     } finally {
       stopped.resolve();
@@ -1877,7 +2324,7 @@ describe('VoiceSessionRuntime', () => {
     expect(getVoiceAdapterRegistry().get('local_direct')?.getSnapshot()).toMatchObject({
       adapterId: 'local_direct', sessionId: target.sessionId, status: 'connected',
     });
-    expect(getVoiceAdapterRegistry().get(ELEVENLABS_PROVIDER_ID)?.getSnapshot().status).toBe('disconnected');
+    expect(getVoiceAdapterRegistry().get(ELEVENLABS_PROVIDER_ID)).toBeNull();
     expect(getVoiceSessionSnapshot()).toEqual(lifecycle.getSnapshot());
     expect(getVoiceSessionSnapshot()).toMatchObject({
       adapterId: 'local_conversation', sessionId: target.sessionId, status: 'connected', canStop: true,
@@ -1901,7 +2348,7 @@ describe('VoiceSessionRuntime', () => {
     const lifecycle = getVoiceSessionLifecycleController();
     if (!lifecycle) throw new Error('Mounted lifecycle unavailable');
     expect(lifecycle.getConfiguredProviderId()).toBeNull();
-    await act(async () => { await lifecycle.toggle(null); });
+    await act(async () => { await (await import('./voiceSession')).voiceSessionManager.toggle(null); });
     expect(sdk.startSession).not.toHaveBeenCalled();
 
     expect(getVoiceSessionSnapshot()).toEqual({

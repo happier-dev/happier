@@ -1,0 +1,277 @@
+import * as React from 'react';
+import { act } from 'react-test-renderer';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { accountDisplayProfileFixture, homeGovernanceProjectionFixture, homePlansFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
+import {
+    createHomeGovernanceHarness,
+    installHomeGovernanceBoundaries,
+    waitForHomeGovernance,
+} from '@/dev/testkit/harness/homeGovernanceHarness';
+import { collectRenderedTestIds } from '@/dev/testkit/render/collectRenderedTestIds';
+import { renderScreen } from '@/dev/testkit/render/renderScreen';
+
+import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelpers';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const routerBoundary = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), back: vi.fn() }));
+
+installSettingsViewCommonModuleMocks({
+    storage: 'real',
+    router: async () => ({
+        useRouter: () => routerBoundary,
+        useNavigation: () => ({ setOptions: vi.fn() }),
+        useLocalSearchParams: () => ({}),
+    }),
+});
+
+const harness = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(harness);
+const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
+const { createServerAccountScope } = await import('@/sync/domains/scope/serverAccountScope');
+
+// Import the real screens at collection, after the boundaries: a cold import inside a test body can outlast it.
+const { HomeAdministrationBillingScreen } = await import('./HomeAdministrationBillingScreen');
+const { HomeBillingDistributeResetsSheet } = await import('./HomeBillingDistributeResetsSheet');
+const { resetHomeGovernanceEngineForTests } = await import('@/sync/engine/home/governance/homeGovernanceEngine');
+
+const GOVERNANCE_PATH = '/v1/home/governance/get';
+const QUEUE_PATH = '/v1/home/billing/queue/list';
+/** The Home's public plans: how the queue's plans are named. */
+const PLANS_PATH = '/v1/plans';
+const RESYNC_PATH = '/v1/home/billing/resync';
+const PREVIEW_PATH = '/v1/home/billing/bulk/preview';
+const APPLY_PATH = '/v1/home/billing/bulk/apply';
+
+type Reason = 'provider_recovery' | 'duplicate_subscriptions' | 'past_due' | 'cancelling' | 'vault_lapsed' | 'grace' | 'near_limit';
+
+const health = (overrides: Record<string, unknown> = {}) => ({
+    lastVerifiedAt: '2026-12-05T09:10:00.000Z', statuses: ['active'], livePlanSubscriptionCount: 1,
+    pastDue: false, cancelling: false, cancelAt: null, ...overrides,
+});
+const queueRow = (accountId: string, name: string, issueReasons: Reason[], overrides: Record<string, unknown> = {}) => ({
+    accountId, homeRole: 'member', status: 'active', profile: accountDisplayProfileFixture(name),
+    planId: 'pro', source: 'polar',
+    provider: { state: 'verified', polar: health(), revenueCat: null },
+    vault: { state: 'none', lapsedAt: null },
+    graceEndsAt: null,
+    issueReasons,
+    ...overrides,
+});
+
+async function addHome(options: Readonly<{ plans: boolean; paid?: boolean; owner?: boolean }>): Promise<string> {
+    const home = await harness.addHome({
+        name: 'Happier Cloud', serverUrl: 'https://cloud.example', accountId: 'account-ada', plansEnabled: options.plans,
+        // A Home that sells plans unless the case says it only has limits to show.
+        paidPlansEnabled: options.paid ?? options.plans,
+    });
+    const projection = homeGovernanceProjectionFixture();
+    harness.answer(home, GOVERNANCE_PATH, {
+        body: options.owner === false
+            ? { ...projection, viewer: { ...projection.viewer, homeRole: 'admin' },
+                capabilities: { ...projection.capabilities, manageHomeSettings: false } }
+            : projection,
+    });
+    harness.answer(home, PLANS_PATH, { body: homePlansFixture() });
+    return home;
+}
+
+async function renderBilling(serverId: string) {
+    resetHomeGovernanceEngineForTests();
+    return renderScreen(<HomeAdministrationBillingScreen serverId={serverId} />);
+}
+
+const ids = (screen: Awaited<ReturnType<typeof renderScreen>>) => collectRenderedTestIds(screen.tree.toJSON());
+
+beforeEach(async () => {
+    const { resetHomeGovernanceSnapshotsForTests } = await import('@/sync/store/home/governance/homeGovernanceSnapshots');
+    resetHomeGovernanceSnapshotsForTests();
+    resetServerFeaturesClientForTests();
+    await harness.reset();
+    routerBoundary.push.mockReset();
+});
+
+afterEach(() => {
+    standardCleanup();
+    vi.restoreAllMocks();
+});
+
+describe('HomeAdministrationBillingScreen', () => {
+    it('puts each account in the section of its most urgent reason, most urgent section first', async () => {
+        const home = await addHome({ plans: true });
+        harness.answer(home, QUEUE_PATH, { body: { items: [
+            queueRow('gia', 'Gia Moretti', ['grace'], { graceEndsAt: Date.parse('2027-03-03T00:00:00Z') }),
+            queueRow('dan', 'Dan Reyes', ['past_due', 'duplicate_subscriptions'], { provider: { state: 'verified', polar: health({ livePlanSubscriptionCount: 2 }), revenueCat: null } }),
+            queueRow('pia', 'Pia Lund', ['past_due']),
+        ], nextCursor: null } });
+
+        const screen = await renderBilling(home);
+        await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-billing-row:dan'));
+
+        expect(harness.requestsFor(QUEUE_PATH).map((request) => request.input)).toEqual([{ issuesOnly: true }]);
+        const sections = ids(screen).filter((id) => id.startsWith('home-billing-section:'));
+        expect(sections).toEqual([
+            'home-billing-section:duplicate_subscriptions',
+            'home-billing-section:past_due',
+            'home-billing-section:grace',
+        ]);
+        const order = ids(screen).filter((id) => id.startsWith('home-billing-row:'));
+        expect(order).toEqual(['home-billing-row:dan', 'home-billing-row:pia', 'home-billing-row:gia']);
+        expect(screen.getTextContent()).toContain('homeGovernance.billing.queue.liveSubscriptions(count=2)');
+        expect(ids(screen)).toContain('home-billing-resync:pia');
+        expect(ids(screen)).not.toContain('home-billing-resync:gia');
+    });
+
+    it('reads the queue once when the page opens again for the same Account', async () => {
+        const home = await addHome({ plans: true });
+        harness.answer(home, QUEUE_PATH, { body: { items: [queueRow('pia', 'Pia Lund', ['past_due'])], nextCursor: null } });
+        const screen = await renderBilling(home);
+        await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-billing-row:pia'));
+        expect(harness.requestsFor(QUEUE_PATH)).toHaveLength(1);
+        await act(async () => screen.tree.unmount());
+
+        // The return visit shows the Home's last answer under the Account's own lifetime before this reader binds.
+        const reopened = await renderScreen(<HomeAdministrationBillingScreen serverId={home} />);
+        await waitForHomeGovernance(() => expect(ids(reopened)).toContain('home-billing-row:pia'));
+        await act(async () => { await Promise.resolve(); });
+        expect(harness.requestsFor(QUEUE_PATH)).toHaveLength(2);
+    });
+
+    it('resyncs one account and reads the queue again', async () => {
+        const home = await addHome({ plans: true });
+        harness.answer(home, QUEUE_PATH, { body: { items: [queueRow('pia', 'Pia Lund', ['past_due'])], nextCursor: null } });
+        harness.answer(home, RESYNC_PATH, { body: { changed: true } });
+        const screen = await renderBilling(home);
+        await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-billing-resync:pia'));
+
+        harness.answer(home, QUEUE_PATH, { body: { items: [], nextCursor: null } });
+        await act(async () => { screen.pressByTestId('home-billing-resync:pia'); });
+
+        await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-billing-empty'));
+        expect(harness.requestsFor(RESYNC_PATH).map((request) => request.input)).toEqual([{ accountId: 'pia' }]);
+        expect(harness.requestsFor(QUEUE_PATH)).toHaveLength(2);
+    });
+
+    it('marks rows the providers could not confirm with when they last did', async () => {
+        const home = await addHome({ plans: true });
+        harness.answer(home, QUEUE_PATH, { body: { items: [
+            queueRow('rui', 'Rui Costa', ['provider_recovery'], { provider: { state: 'recovery_needed', polar: health(), revenueCat: null } }),
+        ], nextCursor: null } });
+        const screen = await renderBilling(home);
+        await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-billing-row:rui'));
+
+        expect(ids(screen)).toContain('home-billing-stale');
+        // The banner owns the cause; the row says only when the provider last answered, once.
+        const text = screen.getTextContent();
+        expect(text.match(/homeGovernance\.billing\.queue\.asOf\(time=/g)).toHaveLength(1);
+        const state = screen.tree.root.findAll((node) => node.props.testID === 'home-billing-state:rui'
+            && typeof node.props.children === 'string')[0]!;
+        expect(state.props.children).toMatch(/asOf\(time=/);
+    });
+
+    it('prints no state for a row the provider has never confirmed: its section says the cause, and Resync stays', async () => {
+        const home = await addHome({ plans: true });
+        harness.answer(home, QUEUE_PATH, { body: { items: [
+            queueRow('rui', 'Rui Costa', ['provider_recovery'], { provider: { state: 'recovery_needed', polar: null, revenueCat: null } }),
+        ], nextCursor: null } });
+        const screen = await renderBilling(home);
+        await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-billing-row:rui'));
+
+        expect(ids(screen)).toContain('home-billing-section:provider_recovery');
+        expect(ids(screen)).not.toContain('home-billing-state:rui');
+        expect(screen.getTextContent()).not.toMatch(/homeGovernance\.billing\.queue\.asOf\(/);
+        expect(ids(screen)).toContain('home-billing-resync:rui');
+    });
+
+    it('keeps the queue it last read, with when, while the Home cannot answer', async () => {
+        const home = await addHome({ plans: true });
+        harness.answer(home, QUEUE_PATH, { body: { items: [
+            queueRow('rui', 'Rui Costa', ['provider_recovery'], { provider: { state: 'recovery_needed', polar: health(), revenueCat: null } }),
+        ], nextCursor: null } });
+        const screen = await renderBilling(home);
+        await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-billing-stale-retry'));
+
+        harness.answer(home, QUEUE_PATH, { status: 502, body: { error: 'bad gateway' } });
+        await act(async () => { screen.pressByTestId('home-billing-stale-retry'); });
+
+        await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-billing-offline'));
+        expect(ids(screen)).toContain('home-billing-row:rui');
+        expect(screen.getTextContent()).toMatch(/homeGovernance\.billing\.queue\.asOfTitle\(time=/);
+    });
+
+    it('withdraws the queue it last read when the Home refuses this Account', async () => {
+        const home = await addHome({ plans: true });
+        harness.answer(home, QUEUE_PATH, { body: { items: [
+            queueRow('rui', 'Rui Costa', ['provider_recovery'], { provider: { state: 'recovery_needed', polar: health(), revenueCat: null } }),
+        ], nextCursor: null } });
+        const screen = await renderBilling(home);
+        await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-billing-stale-retry'));
+
+        harness.answer(home, QUEUE_PATH, { status: 403, body: { error: 'home_governance_forbidden' } });
+        await act(async () => { screen.pressByTestId('home-billing-stale-retry'); });
+
+        await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-billing-failed'));
+        expect(ids(screen)).not.toContain('home-billing-row:rui');
+        expect(ids(screen)).not.toContain('home-billing-offline');
+    });
+
+    it.each([
+        ['an admin who does not own the Home', { plans: true, owner: false }, 'home-billing-forbidden'],
+        ['a Home that sells no plans', { plans: false }, 'home-billing-unavailable'],
+        ['a Self-Hosted Home with limits to show and nothing to sell', { plans: true, paid: false }, 'home-billing-unavailable'],
+    ] as const)('asks nothing about billing for %s', async (_label, options, state) => {
+        const home = await addHome(options);
+        const screen = await renderBilling(home);
+        await waitForHomeGovernance(() => expect(ids(screen)).toContain(state));
+        expect(harness.requestsFor(QUEUE_PATH)).toHaveLength(0);
+        expect(harness.requestsFor(PLANS_PATH)).toHaveLength(0);
+    });
+});
+
+describe('Distribute resets', () => {
+    it('counts who the filter matches, then applies once per reset with one batch id across a retry', async () => {
+        const home = await addHome({ plans: true });
+        const scope = createServerAccountScope(home, 'account-ada')!;
+        harness.answer(home, PREVIEW_PATH, { body: { matchCount: 312 } });
+        let applies = 0;
+        harness.answer(home, APPLY_PATH, { select: (input) => {
+            applies += 1;
+            return applies === 1
+                ? { status: 503, body: { error: 'unavailable' } }
+                : { body: { batchId: (input as { batchId: string }).batchId, affectedCount: 312 } };
+        } });
+        const setChrome = vi.fn();
+        const screen = await renderScreen(
+            <HomeBillingDistributeResetsSheet scope={scope} filter={{ planId: 'pro', nearLimit: true }} onViewActivity={vi.fn()}
+                onClose={vi.fn()} setChrome={setChrome} />,
+        );
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('homeGovernance.billing.bulk.matchCount(count=312)'));
+        expect(harness.requestsFor(PREVIEW_PATH).at(-1)?.input).toMatchObject({ filter: { planId: 'pro', nearLimit: true } });
+
+        // The amount field as a person types into it (the shared field's own text callback).
+        const amountField = screen.tree.findAll((node) => node.props?.testID === 'home-billing-bulk-amount'
+            && typeof node.props?.onChangeText === 'function')[0]!;
+        await act(async () => { amountField.props.onChangeText('2'); });
+        const pressApply = async () => {
+            const footer = setChrome.mock.calls.at(-1)?.[0]?.footer as React.ReactElement;
+            const footerScreen = await renderScreen(footer);
+            await act(async () => { footerScreen.findByTestId('home-billing-bulk-apply')?.props.onPress(); });
+            await footerScreen.unmount();
+        };
+        await pressApply();
+        await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-billing-bulk-message'));
+        await pressApply();
+        await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-billing-bulk-result'));
+        // The result is a receipt of what everyone got, in the sheet.
+        expect(ids(screen)).toContain('home-billing-bulk-result-facts');
+        expect(screen.getTextContent()).toContain('+2');
+
+        const sent = harness.requestsFor(APPLY_PATH).map((request) => request.input as { batchId: string; filter: unknown; grant: unknown });
+        expect(sent).toHaveLength(2);
+        expect(sent[0]).toMatchObject({ filter: { planId: 'pro', nearLimit: true }, grant: { meter: expect.any(String), amount: expect.any(Number) } });
+        expect(sent[1]!.batchId).toBe(sent[0]!.batchId);
+        await screen.unmount();
+    });
+});

@@ -33,3 +33,27 @@ export const SelectionListOptionPresentationContext =
  */
 export type SelectionListRowMark = 'check' | 'enter' | null;
 export const SelectionListSelectedMarkContext = React.createContext<SelectionListRowMark>(null);
+
+/**
+ * Whether a current choice also takes the selected fill, published beside the mark by `SelectionListBody`. The one
+ * choice of a single-choice list is filled (picker anatomy: fill + check). A multiple-choice list marks its choices
+ * with the check alone, so the fill stays the list's ONE highlight (the focused or pointed row) and two or three
+ * chosen rows never read as several highlights at once. A row outside a body keeps the fill.
+ */
+export const SelectionListSelectedFillContext = React.createContext(true);
+
+/**
+ * Whether a menu row (⌘K, command menus) keeps a described name to one line, published beside the presentation by
+ * `SelectionListBody` from one device read. On a phone a menu name wraps rather than cut the word that names it; on
+ * a wider screen a row with a description truncates its name, as Search's palette draws it (KIT-PALETTE-ACCEPT 5).
+ */
+export const SelectionListMenuTitleOneLineContext = React.createContext(false);
+
+/**
+ * A roster of records with trailing columns (machine-pick-1204 p-cols): each section after the first, titled or not,
+ * opens with one hairline, and every row and header keeps the selected check's slot so the columns stand on one
+ * edge. Off by default: a command-bar list groups by type and rhythm (R13) and its trailing facts end at the edge.
+ */
+export const SelectionListRosterContext = React.createContext(false);
+/** The selected check's slot: its glyph and the gap before it (`SelectionListOptionRow`'s accessory with mark). */
+export const SELECTION_LIST_SELECTED_MARK_GAP_PX = 8;

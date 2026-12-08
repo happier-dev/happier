@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 
 import { SessionIdSchema, TurnIdSchema } from '../idsV1.js';
@@ -109,12 +109,12 @@ export function normalizeSessionFollowFrontierV1(input: SessionFollowFrontierInp
 }
 
 export type SessionFollowSourceFrontierFactsV1 = Readonly<{
-  seq: number | null | undefined;
-  latestReadyEventSeq: number | null | undefined;
-  agentStateVersion: number | null | undefined;
-  latestTurnId: string | null | undefined;
-  latestTurnStatus: string | null | undefined;
-  /** Supplied only by the reports-to presence observation, never by ordinary Follow. */
+  seq?: number | null;
+  latestReadyEventSeq?: number | null;
+  agentStateVersion?: number | null;
+  latestTurnId?: string | null;
+  latestTurnStatus?: string | null;
+  /** Canonical publisher presence for every Session Follow route. */
   active?: boolean | null;
 }>;
 

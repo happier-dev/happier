@@ -24,6 +24,7 @@ export async function createConnectedAccountSocketHome({ encryptionMode = 'plain
     const harness = await createLightSqliteHarness({
         tempDirPrefix: 'happier-connected-account-socket-home-', initAuth: true, initEncrypt: true,
         env: {
+            HAPPIER_SERVER_IDENTITY_ID: `srv_${randomUUID().replaceAll('-', '')}`,
             AUTH_REQUIRED_LOGIN_PROVIDERS: '',
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
             HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_CREDENTIALS_AT_REST: 'none',
@@ -44,7 +45,7 @@ export async function createConnectedAccountSocketHome({ encryptionMode = 'plain
         const contentKeys = encryptionMode === 'e2ee' ? nacl.box.keyPair() : null;
         const account = await db.account.create({ data: { encryptionMode,
             ...(contentKeys ? createSignedAccountContentBinding(contentKeys.publicKey) : {}) } });
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const keys = nacl.sign.keyPair();
         const installationId = randomUUID();
         const machineEncryptionKey = contentKeys ? nacl.randomBytes(32) : null;
@@ -57,7 +58,7 @@ export async function createConnectedAccountSocketHome({ encryptionMode = 'plain
             metadata: machineCodec.encodeStored({ host: 'OAuth fixture', platform: 'linux', happyCliVersion: 'test',
                 homeDir: harness.baseDir, happyHomeDir: harness.baseDir }),
             dataEncryptionKey: contentKeys && machineEncryptionKey
-                ? sealEncryptedDataKeyEnvelopeV1({ dataKey: machineEncryptionKey, recipientPublicKey: contentKeys.publicKey,
+                ? sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: machineEncryptionKey, recipientPublicKey: contentKeys.publicKey,
                     randomBytes: nacl.randomBytes })
                 : new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
         } });

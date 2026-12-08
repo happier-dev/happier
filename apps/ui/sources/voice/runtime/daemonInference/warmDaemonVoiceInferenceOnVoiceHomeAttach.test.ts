@@ -1,16 +1,18 @@
-import { MachineLiveStreamRelayCapsV1Schema } from '@happier-dev/protocol';
+import { MachineLiveStreamRelayCapsV1Schema } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
 import { createPlainMachineReadHttpResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
+import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 
 const network = await installSessionOpsNetworkBoundary();
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as featureDecisionInputs from '@/sync/domains/features/featureDecisionInputs';
 const { createMachineFixture } = await import("@/dev/testkit");
 const { createPlainArtifactHomeFixture } = await import('@/dev/testkit/harness/artifactStoreBoundary');
 const { storage } = await import("@/sync/domains/state/storage");
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 const { getActiveServerSnapshot } = await import("@/sync/domains/server/serverRuntime");
 const { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } = await import("@/sync/api/capabilities/serverFeaturesClient");
-import { VOICE_RUNTIME_WARM_DEFAULTS } from '@happier-dev/protocol';
+import { VOICE_RUNTIME_WARM_DEFAULTS } from '@happier-dev/protocol/voice/runtimeConfig';
 import { DaemonVoiceInferenceModelStatusSchema, DaemonVoiceInferenceModelsStatusResponseSchema, DaemonVoiceInferenceModelsWarmResponseSchema } from '@happier-dev/protocol/daemon/voiceInference';
 const { captureDaemonVoiceModelCatalogObservation } = await import('@/voice/settings/panels/modelCatalog/daemonVoiceModelCatalogObservation');
 
@@ -40,6 +42,7 @@ describe('warmDaemonVoiceInferenceOnVoiceHomeAttach', () => {
     });
     network.setRpcResponder(async request => await machineRpcWithServerScopeMock(request));
     const machine = createMachineFixture({ id: 'machine-selected', activeAt: Date.now() });
+        publishMachineActivityForTest([machine]);
         storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: { [account.home.id]: [machine] } });
         storage.getState().applySettingsLocal({ experiments: true, featureToggles: {
             voice: true, 'execution.runs': true, 'voice.agent': true, 'voice.daemonInference': true,
@@ -62,6 +65,28 @@ describe('warmDaemonVoiceInferenceOnVoiceHomeAttach', () => {
         await account?.dispose();
         storage.setState({ settings: initialSettings, machines: initialMachines, machineListByServerId: initialLists });
         resetServerFeaturesClientForTests();
+    });
+
+    it('admits both warm packs with one feature probe and keeps a later attempt fail closed', async () => {
+        const probe = vi.spyOn(featureDecisionInputs, 'isRuntimeFeatureEnabled');
+        try {
+            const { warmDaemonVoiceInferenceOnVoiceHomeAttach } = await import('./warmDaemonVoiceInferenceOnVoiceHomeAttach');
+            const settings = { voice: { providerId: 'local_conversation', providers: {
+                local_conversation: { schemaVersion: 1, config: {
+                    stt: { provider: 'local_neural', localNeural: { execution: 'daemon', assetId: 'stt-pack' } },
+                    tts: { provider: 'local_neural', localNeural: { execution: 'daemon', model: 'kokoro' } },
+                } },
+            } } };
+            const warmModels = vi.fn(async (_packIds: readonly string[]) => {});
+            await warmDaemonVoiceInferenceOnVoiceHomeAttach({ settings, warmModels });
+            expect(warmModels).toHaveBeenCalledWith(expect.arrayContaining(['stt-pack']), undefined);
+            expect(warmModels.mock.calls[0]?.[0]).toHaveLength(2);
+            expect(probe).toHaveBeenCalledTimes(1);
+            storage.getState().applySettingsLocal({ featureToggles: { 'voice.daemonInference': false } });
+            await expect(warmDaemonVoiceInferenceOnVoiceHomeAttach({ settings, warmModels }))
+                .rejects.toMatchObject({ code: 'feature_disabled' });
+            expect(warmModels).toHaveBeenCalledTimes(1);
+        } finally { probe.mockRestore(); }
     });
 
     it('warms local Voice models on the selected daemon without spawning an unrelated agent session', async () => {
@@ -96,13 +121,13 @@ describe('warmDaemonVoiceInferenceOnVoiceHomeAttach', () => {
         expect(machineRpcWithServerScopeMock).toHaveBeenCalledWith(expect.objectContaining({
             targetId: 'machine-selected',
             serverUrl: account.home.serverUrl,
-            method: 'daemon.voiceInference.models.warm',
+            method: 'daemon.inference.models.warm',
             payload: {
                 packIds: ['sherpa-onnx-streaming-zipformer-en-20M-2023-02-17'],
             },
             timeoutMs: expect.any(Number),
         }));
-        const warmRequest = network.requests.find(request => request.method === 'daemon.voiceInference.models.warm');
+        const warmRequest = network.requests.find(request => request.method === 'daemon.inference.models.warm');
         expect(warmRequest?.timeoutMs).toBeGreaterThan(30_000);
         expect(warmRequest?.timeoutMs).toBeLessThanOrEqual(VOICE_RUNTIME_WARM_DEFAULTS.warmRequestTimeoutMs);
     });
@@ -160,14 +185,14 @@ describe('warmDaemonVoiceInferenceOnVoiceHomeAttach', () => {
         const warmed = DaemonVoiceInferenceModelStatusSchema.parse({ ...cold, runtimeState: 'ready', loadedArtifactBytes: 1024 });
         const { createDeferred } = await import('@/dev/testkit');
         const oldRead = createDeferred<unknown>();
-        machineRpcWithServerScopeMock.mockImplementation(async request => request.method === 'daemon.voiceInference.models.status'
+        machineRpcWithServerScopeMock.mockImplementation(async request => request.method === 'daemon.inference.models.status'
             ? await oldRead.promise
             : DaemonVoiceInferenceModelsWarmResponseSchema.parse({ ok: true, models: [warmed] }));
         const { DaemonVoiceInferenceClient } = await import('./DaemonVoiceInferenceClient');
         const reading = pendingRead ? observation.read({ client: new DaemonVoiceInferenceClient(), packIds: [packId] }) : null;
         if (pendingRead) {
-            await network.waitForRpcRequest(request => request.method === 'daemon.voiceInference.models.status');
-            expect(network.requests.some(request => request.method === 'daemon.voiceInference.models.status')).toBe(true);
+            await network.waitForRpcRequest(request => request.method === 'daemon.inference.models.status');
+            expect(network.requests.some(request => request.method === 'daemon.inference.models.status')).toBe(true);
         }
         const { warmDaemonVoiceInferenceOnVoiceHomeAttach } = await import('./warmDaemonVoiceInferenceOnVoiceHomeAttach');
         await warmDaemonVoiceInferenceOnVoiceHomeAttach({ settings: { voice: {
@@ -180,7 +205,7 @@ describe('warmDaemonVoiceInferenceOnVoiceHomeAttach', () => {
         if (reading) await expect(reading).resolves.toBeNull();
         expect(observation.getSnapshot()).toMatchObject({ statuses: [warmed], errorCode: null, loading: false });
         expect(network.requests.map(request => request.method)).toEqual([
-            ...(pendingRead ? ['daemon.voiceInference.models.status'] : []), 'daemon.voiceInference.models.warm',
+            ...(pendingRead ? ['daemon.inference.models.status'] : []), 'daemon.inference.models.warm',
         ]);
     });
 });

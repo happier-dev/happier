@@ -1,8 +1,10 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { installBrowserClipboardBoundary } from '@/dev/testkit';
 import { LocalServiceLaunchTargetV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import { Text } from '@/components/ui/text/Text';
@@ -14,6 +16,11 @@ import {
     applyLocalServicePublicPreviewSnapshot,
     createLocalServicePublicPreviewState,
 } from '@/sync/domains/local/services/publicPreview/store';
+import {
+    createLocalServicePreviewState,
+    type LocalServicePreviewRow,
+    type LocalServicePreviewState,
+} from '@/sync/domains/local/services/preview/store';
 
 const modalSpies = vi.hoisted(() => ({
     confirm: vi.fn<IModal['confirm']>(async () => true),
@@ -24,13 +31,15 @@ const clipboardSpies = vi.hoisted(() => ({
     setClipboardStringSafe: vi.fn(async (_value: string) => true),
 }));
 
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
     return createModalModuleMock({ spies: { confirm: modalSpies.confirm, alert: modalSpies.alert } }).module;
 });
 
-vi.mock('@/utils/ui/clipboard', () => ({
-    setClipboardStringSafe: clipboardSpies.setClipboardStringSafe,
+vi.mock('expo-clipboard', () => ({
+    setStringAsync: clipboardSpies.setClipboardStringSafe,
 }));
 
 import { ServiceRowView } from './ServiceRowView';
@@ -107,23 +116,28 @@ describe('ServiceRowView', () => {
         expect(screen.findByTestId('row-dot-halo')).toBeNull();
     });
 
-    it('dispatches a qualified declaration Start from the actual row model without fabricating an executable feed action', async () => {
+    it('dispatches a qualified declaration Start only when the feed offers it', async () => {
         const target = launchTarget({ source: 'managed_service', sourceClass: { kind: 'managed_service', managedServiceId: 'project-service:selected' },
             workspace: { serverId: 'home-a', machineId: 'machine-a', workspaceId: 'accepted', rootPath: '/accepted' },
             declaration: { workspaceRefId: 'accepted', selection: { kind: 'manifest', name: 'docs' } },
+            state: 'available', serviceState: 'stopped', unavailableReason: undefined,
             commandPreview: 'current declaration command' });
-        const [row] = buildLocalServiceRows({ inventoryRows: [], launchTargets: [target], sessionId: null, scope: 'workspace' });
-        // Start dispatch is the outer consumer port; the current row model and
-        // actual rendered control remain real.
+        const rowsFor = (published: LocalServiceLaunchTarget) => buildLocalServiceRows({
+            inventoryRows: [], launchTargets: [published], sessionId: null, scope: 'workspace',
+        });
+        // 079d1506819: declaration metadata never substitutes for the feed's Start decision.
         const start = vi.fn(async () => undefined);
-        const screen = await renderScreen(<ServiceRowView row={row!} onStartLauncherTarget={start} testID="row" />);
+        const screen = await renderScreen(<ServiceRowView row={rowsFor(target)[0]!} onStartLauncherTarget={start} testID="row" />);
+        expect(screen.findByTestId('row-start')).toBeNull();
+        expect(start).not.toHaveBeenCalled();
+        const admitted = { ...target, actions: ['start' as const] };
+        await screen.update(<ServiceRowView row={rowsFor(admitted)[0]!} onStartLauncherTarget={start} testID="row" />);
         await pressTestInstanceAsync(screen.findByTestId('row-start'), 'row-start');
-        expect(start).toHaveBeenCalledExactlyOnceWith(target);
-        expect(target.actions).toEqual([]);
+        expect(start).toHaveBeenCalledExactlyOnceWith(admitted);
     });
 
     function declaredStartRow(title = 'web') {
-        const target = launchTarget({ source: 'managed_service', title, sourceClass: { kind: 'managed_service', managedServiceId: 'project-service:selected' },
+        const target = launchTarget({ source: 'managed_service', title, actions: ['start'], sourceClass: { kind: 'managed_service', managedServiceId: 'project-service:selected' },
             workspace: { serverId: 'home-a', machineId: 'machine-a', workspaceId: 'accepted', rootPath: '/accepted' },
             declaration: { workspaceRefId: 'accepted', selection: { kind: 'manifest', name: title } }, commandPreview: 'vite' });
         const [row] = buildLocalServiceRows({ inventoryRows: [], launchTargets: [target], sessionId: null, scope: 'workspace' });
@@ -137,7 +151,8 @@ describe('ServiceRowView', () => {
         const start = vi.fn(async () => ({ ok: false, errorCode: 'action_outcome_unknown', error: 'action_outcome_unknown' }));
         const screen = await renderScreen(<ServiceRowView row={row} onStartLauncherTarget={start} testID="row" />);
         await pressTestInstanceAsync(screen.findByTestId('row-start'), 'row-start');
-        expect(screen.getTextContent()).toContain('outcome is unknown');
+        const { t } = await import('@/text');
+        expect(screen.getTextContent()).toContain(t('errors.scmOutcomeUnknown'));
         expect(screen.getTextContent()).not.toContain('Could not start');
         expect(screen.findByTestId('row-failure.action')).toBeNull();
         expect(screen.findByTestId('row-start')).toBeNull();
@@ -186,7 +201,7 @@ describe('ServiceRowView', () => {
         expect(details).toContain('1');
     });
 
-    it('reads as Starting on its machine while its own Start is in flight, then returns to Ready to start', async () => {
+    it('keeps the published lifecycle while the Start front door is pending', async () => {
         const { row } = declaredStartRow();
         let settle!: (result: unknown) => void;
         const start = vi.fn(() => new Promise<unknown>((resolve) => { settle = resolve; }));
@@ -194,14 +209,13 @@ describe('ServiceRowView', () => {
         expect(screen.getTextContent()).not.toContain('Starting');
         const idleMeta = collectMetaText(screen.findByTestId('row-meta')!).replace(/\s+/g, ' ');
         await act(async () => { void pressTestInstanceAsync(screen.findByTestId('row-start'), 'row-start'); });
-        expect(screen.getTextContent()).toContain('Starting');
-        expect(screen.getTextContent()).toContain('Starting on devbox');
+        expect(screen.getTextContent()).not.toContain('Starting');
         expect(collectMetaText(screen.findByTestId('row-meta')!).replace(/\s+/g, ' ')).toBe(idleMeta);
         expect(screen.findByTestId('row-source')).toBeTruthy();
         await screen.update(<ServiceRowView row={{ ...row, status: 'unavailable', primaryAction: null,
             reasonCode: 'project_service_binding_unavailable' }} machineName="devbox" onStartLauncherTarget={start} testID="row" />);
-        expect(screen.findByTestId('row-status-starting')).toBeTruthy();
-        expect(screen.findByTestId('row-status-unavailable')).toBeNull();
+        expect(screen.findByTestId('row-status-starting')).toBeNull();
+        expect(screen.findByTestId('row-status-unavailable')).toBeTruthy();
         await act(async () => { settle({ status: 'succeeded' }); await Promise.resolve(); });
         expect(screen.getTextContent()).not.toContain('Starting');
     });
@@ -238,6 +252,14 @@ describe('ServiceRowView', () => {
         expect(start).toHaveBeenLastCalledWith(target);
     });
 
+    it('offers no address for a stopped Service: nothing answers there until it starts again', async () => {
+        const target = launchTarget({ source: 'managed_service', sourceClass: { kind: 'managed_service', managedServiceId: 'stopped-instance' },
+            state: 'available', serviceState: 'stopped', actions: ['manage'], endpointUrl: 'http://localhost:5173/' });
+        const screen = await renderScreen(<ServiceRowView row={serviceRow({ target, scope: 'workspace', status: 'stopped',
+            reasonCode: null, portLabel: ':5173', host: 'localhost', scheme: 'http' })} expanded onExpandedChange={vi.fn()} testID="row" />);
+        expect(screen.findAllByTestId('row-copy-address')).toHaveLength(0);
+    });
+
     it('does not copy a managed address through the renderer when its canonical Action port is absent', async () => {
         const target = launchTarget({ source: 'managed_service', sourceClass: { kind: 'managed_service', managedServiceId: 'actual-instance' },
             state: 'available', serviceState: 'running', actions: ['manage'], endpointUrl: 'http://localhost:5173/' });
@@ -247,12 +269,25 @@ describe('ServiceRowView', () => {
         expect(clipboardSpies.setClipboardStringSafe).not.toHaveBeenCalled();
     });
 
+    it('shows a capture warning on the running Service and clears it when the feed recovers', async () => {
+        const message = "Capture isn't available: the listener port is already in use.";
+        const target = launchTarget({ source: 'managed_service', sourceClass: { kind: 'managed_service', managedServiceId: 'capture-instance' },
+            state: 'available', serviceState: 'running', actions: ['manage'],
+            diagnostics: [{ severity: 'warning', code: 'telemetry_capture_unavailable', message }] });
+        const row = serviceRow({ target, scope: 'workspace', status: 'running', reasonCode: null });
+        const screen = await renderScreen(<ServiceRowView row={row} testID="row" />);
+        expect(screen.getTextContent()).toContain(message);
+        await screen.update(<ServiceRowView row={{ ...row, target: { ...target, diagnostics: [] } }} testID="row" />);
+        expect(screen.getTextContent()).not.toContain(message);
+    });
+
     beforeEach(() => {
         modalSpies.alert.mockReset();
         modalSpies.confirm.mockReset();
         modalSpies.confirm.mockResolvedValue(true);
         clipboardSpies.setClipboardStringSafe.mockClear();
         clipboardSpies.setClipboardStringSafe.mockResolvedValue(true);
+        installBrowserClipboardBoundary(async text => { await clipboardSpies.setClipboardStringSafe(text); });
     });
 
     /**
@@ -325,11 +360,18 @@ describe('ServiceRowView', () => {
     });
 
     it('pulses the dot only while a service is starting', async () => {
-        const screen = await renderScreen(
-            <ServiceRowView row={serviceRow({ status: 'starting', reasonCode: null })} testID="row" />,
-        );
-
-        expect(dotStyle(screen).opacity).toBeDefined();
+        const { Platform } = await import('react-native');
+        const { createReactNativeNativeMock } = await import('@/dev/testkit/mocks/reactNative');
+        const previousPlatform = { ...Platform };
+        // This assertion observes native Animated opacity, not the web CSS pulse.
+        Object.assign(Platform, (await createReactNativeNativeMock({ platformOS: 'ios' })).Platform);
+        try {
+            const screen = await renderScreen(
+                <ServiceRowView row={serviceRow({ status: 'starting', reasonCode: null })} testID="row" />,
+            );
+            expect(dotStyle(screen).opacity).toBeDefined();
+            await screen.unmount();
+        } finally { Object.assign(Platform, previousPlatform); }
     });
 
     it('announces the status once: the dot is hidden because the row says it in words', async () => {
@@ -443,6 +485,8 @@ describe('ServiceRowView', () => {
         expect(screen.findAllByTestId('row-open')).toHaveLength(0);
         expect(screen.findByTestId('placement-probe')).toBeTruthy();
         expect(screen.getTextContent()).toContain('Address');
+        // The Address row names the address the facts line shows, never a bare port.
+        expect(screen.findAllByType(Item).find((item) => item.props.testID === 'row-address')?.props.detail).toBe('localhost:5173');
         await pressTestInstanceAsync(screen.findByTestId('row-address'), 'row-address');
         expect(onOpen).toHaveBeenCalledExactlyOnceWith(row.primaryAction?.kind === 'open' ? row.primaryAction.openTarget : undefined);
         const copy = rowOverflowActions(screen).find((action) => action.id === 'copy-address');
@@ -463,6 +507,35 @@ describe('ServiceRowView', () => {
         expect(stop?.props.destructive).toBe(true);
         await pressTestInstanceAsync(screen.findByTestId('row-stop'), 'row-stop');
         expect(onStop).toHaveBeenCalledExactlyOnceWith(target);
+    });
+
+    it('keeps the phone detail\'s public-preview reason inside its sheet as a dimmed Share a link row', async () => {
+        const state = applyLocalServicePublicPreviewSnapshot(createLocalServicePublicPreviewState(), {
+            v: 1, machineId: 'machine-a', sessionId: 'session-a', generatedAt: 4_000, refreshState: 'idle',
+            policy: { enabled: false, allowedModes: [], maxTtlMs: 0, maxConcurrentExposures: 0, dnsTlsRequired: true, auditRequired: true, rateLimitProfileIds: [] },
+            exposures: [], diagnostics: [],
+        });
+        const screen = await renderScreen(
+            <ServiceRowView row={openableRow()} presentation="detail" onOpenServiceInBrowser={vi.fn()}
+                publicPreviewState={state} publicPreviewActions={{ create: vi.fn(), copyUrl: vi.fn(async () => true), revoke: vi.fn() }} testID="row" />,
+        );
+        const share = screen.findAllByType(Item).find((item) => item.props.testID === 'row-share');
+        expect(share?.props.disabled).toBe(true);
+        expect(share?.props.subtitle).toBeTruthy();
+        // The reason is that row's, not a second note drawn under the sheet.
+        expect(screen.getTextContent().split(String(share?.props.subtitle)).length - 1).toBe(1);
+    });
+
+    it('ends a stopped phone detail with its own Start sheet, matching the running detail\'s Stop', async () => {
+        const { row } = declaredStartRow();
+        const onStart = vi.fn(async () => ({ status: 'succeeded' }));
+        const screen = await renderScreen(
+            <ServiceRowView row={row} presentation="detail" machineName="devbox" onStartLauncherTarget={onStart}
+                placement={<PlacementProbe />} testID="row" />,
+        );
+        expect(screen.findAllByTestId('row-start')).toHaveLength(0);
+        await pressTestInstanceAsync(screen.findByTestId('row-start-row'), 'row-start-row');
+        expect(onStart).toHaveBeenCalledOnce();
     });
 
     it('shows and copies a wildcard-bound service as localhost, never as its bind address', async () => {
@@ -553,6 +626,31 @@ describe('ServiceRowView', () => {
         expect(action).toBeTruthy();
         expect(action?.destructive).toBe(true);
         expect(String(action?.subtitle ?? '')).not.toHaveLength(0);
+    });
+
+    it('offers Show terminal for a service with retained output and attaches it without starting anything', async () => {
+        const terminalView = { kind: 'terminal_view' as const, machineId: 'machine-a', terminalId: 'term-1',
+            terminalKey: 'service:web', cwd: '/repo/web', interactive: true as const };
+        const target = launchTarget({ id: 'declaration:web', source: 'managed_service', state: 'available',
+            unavailableReason: undefined, actions: ['manage'], terminalView });
+        const show = vi.fn(async () => null);
+        const start = vi.fn();
+        const screen = await renderScreen(
+            <ServiceRowView row={serviceRow({ id: 'declaration:web', title: 'web', status: 'running', reasonCode: null, target })}
+                onShowServiceTerminal={show} onStartLauncherTarget={start} expanded onExpandedChange={vi.fn()} testID="row" />,
+        );
+        const action = rowOverflowActions(screen).find((entry) => entry.id === 'show-terminal');
+        expect(action).toBeTruthy();
+        await act(async () => { (action!.onPress as () => void)(); });
+        expect(show).toHaveBeenCalledExactlyOnceWith(target);
+        expect(start).not.toHaveBeenCalled();
+    });
+
+    it('offers no Show terminal where the service has no retained terminal or the surface has no terminal', async () => {
+        const withoutHost = await renderScreen(<ServiceRowView row={serviceRow()} testID="row" />);
+        expect(rowOverflowActions(withoutHost).some((entry) => entry.id === 'show-terminal')).toBe(false);
+        const withoutView = await renderScreen(<ServiceRowView row={serviceRow()} onShowServiceTerminal={vi.fn()} testID="row2" />);
+        expect(rowOverflowActions(withoutView).some((entry) => entry.id === 'show-terminal')).toBe(false);
     });
 
     it('offers no terminate action when the row cannot be terminated', async () => {
@@ -700,6 +798,48 @@ describe('ServiceRowView', () => {
         expect(expanded.findByTestId('row-copy-address')).toBeTruthy();
     });
 
+    it('offers Share a link in the collapsed row\'s menu, and only in the action line once expanded (RU2 J3)', async () => {
+        const row = projectRow(projectTarget({ state: 'available', serviceState: 'running', actions: ['manage'],
+            endpointUrl: 'http://localhost:5173/',
+            browserTarget: { kind: 'localServicePreview', targetId: 'preview_1', sessionId: 'session-a', machineId: 'machine-a' } }));
+        const publicPreviewState = applyLocalServicePublicPreviewSnapshot(createLocalServicePublicPreviewState(), {
+            v: 1, machineId: 'machine-a', sessionId: 'session-a', generatedAt: 4_000, refreshState: 'idle',
+            policy: { enabled: true, allowedModes: ['secret_link'], maxTtlMs: 3_600_000, maxConcurrentExposures: 2,
+                dnsTlsRequired: true, auditRequired: true, rateLimitProfileIds: ['default'] },
+            exposures: [], diagnostics: [],
+        });
+        const props = { row, machineName: 'devbox', onOpenServiceInBrowser: vi.fn(), onStopManagedService: vi.fn(),
+            publicPreviewState, publicPreviewActions: { create: vi.fn(), copyUrl: vi.fn(async () => true), revoke: vi.fn() },
+            onExpandedChange: vi.fn(), testID: 'row' };
+        const collapsed = await renderScreen(<ServiceRowView {...props} expanded={false} />);
+        const share = rowOverflowActions(collapsed).find((action) => action.id === 'share');
+        expect(share?.title).toBe('Share a link');
+        expect(typeof share?.onPress).toBe('function');
+        await collapsed.unmount();
+
+        const expanded = await renderScreen(<ServiceRowView {...props} expanded />);
+        expect(rowOverflowActions(expanded).map((action) => action.id)).not.toContain('share');
+        expect(expanded.findAllByType(RoundButton).filter((button) => button.props.testID === 'row-share')).toHaveLength(1);
+    });
+
+    it('keeps Share a link in the collapsed row\'s menu when sharing is off, dimmed with its one cause', async () => {
+        const row = projectRow(projectTarget({ state: 'available', serviceState: 'running', actions: ['manage'],
+            endpointUrl: 'http://localhost:5173/',
+            browserTarget: { kind: 'localServicePreview', targetId: 'preview_1', sessionId: 'session-a', machineId: 'machine-a' } }));
+        const publicPreviewState = applyLocalServicePublicPreviewSnapshot(createLocalServicePublicPreviewState(), {
+            v: 1, machineId: 'machine-a', sessionId: 'session-a', generatedAt: 4_000, refreshState: 'idle',
+            policy: { enabled: false, allowedModes: [], maxTtlMs: 0, maxConcurrentExposures: 0, dnsTlsRequired: true, auditRequired: true, rateLimitProfileIds: [] },
+            exposures: [], diagnostics: [],
+        });
+        const collapsed = await renderScreen(<ServiceRowView row={row} machineName="devbox" onOpenServiceInBrowser={vi.fn()}
+            onStopManagedService={vi.fn()} publicPreviewState={publicPreviewState}
+            publicPreviewActions={{ create: vi.fn(), copyUrl: vi.fn(async () => true), revoke: vi.fn() }}
+            expanded={false} onExpandedChange={vi.fn()} testID="row" />);
+        const share = rowOverflowActions(collapsed).find((action) => action.id === 'share');
+        expect(share?.disabled).toBe(true);
+        expect(share?.subtitle).toBeTruthy();
+    });
+
     it('keeps one Open when the row is expanded: the expansion does not repeat it', async () => {
         const screen = await renderScreen(
             <ServiceRowView
@@ -748,7 +888,8 @@ describe('ServiceRowView', () => {
         );
         expect(expanded.findByTestId('row-copy-address')).toBeTruthy();
         expect(expanded.findByTestId('row-public-preview-exposure:public_preview_1-countdown')).toBeTruthy();
-        expect(expanded.getTextContent()).toContain('Public link');
+        const { t } = await import('@/text');
+        expect(expanded.getTextContent()).toContain(t('localServices.publicPreview.secretLinkMode'));
         // The secret link stays masked until the user reveals it, and so does its QR code.
         expect(expanded.findAllByTestId('row-public-preview-exposure:public_preview_1-qr')).toHaveLength(0);
         await pressTestInstanceAsync(
@@ -779,7 +920,7 @@ describe('ServiceRowView', () => {
             workspace: { serverId: 'home-a', machineId: 'machine-a', workspaceId: 'accepted', rootPath: '/repo' },
             declaration: { workspaceRefId: 'accepted', selection: { kind: 'native',
                 source: { kind: 'native', tool: 'procfile', file: 'Procfile', target: 'jobs' } } },
-            title: 'jobs', unavailableReason: undefined, ...overrides });
+            title: 'jobs', actions: ['start'], unavailableReason: undefined, ...overrides });
     }
     function projectRow(target: LocalServiceLaunchTarget) {
         return buildLocalServiceRows({ inventoryRows: [], launchTargets: [target], sessionId: null, scope: 'workspace' })[0]!;
@@ -801,6 +942,17 @@ describe('ServiceRowView', () => {
         expect(text).not.toContain("can't be started");
         expect(screen.findAllByTestId('row-dot')).toHaveLength(0);
         expect(screen.findByTestId('row-start')).toBeTruthy();
+    });
+
+    it('says a not-started service in a checkout with its own ports gets its port when it starts (lab L8)', async () => {
+        const row = projectRow(projectTarget({ commandPreview: 'yarn storybook', declaration: { workspaceRefId: 'accepted',
+            selection: { kind: 'native', source: { kind: 'native', tool: 'package_script', file: 'apps/ui/package.json', target: 'storybook' } } } }));
+        const { t } = await import('@/text');
+        const screen = await renderScreen(<ServiceRowView row={row} portsAssignedAtStart onStartLauncherTarget={vi.fn()} machineName="devbox" testID="row" />);
+        const text = screen.getTextContent();
+        expect(text).toContain(t('localServices.row.portWhenStarts'));
+        expect(text).not.toContain('yarn storybook');
+        expect(screen.findByTestId('row-source')).toBeTruthy();
     });
 
     it('says a live service with no endpoint has no address and keeps Restart, Stop and Hide on the row', async () => {
@@ -886,16 +1038,16 @@ describe('ServiceRowView', () => {
         expect(screen.getTextContent()).not.toContain('Review output');
     });
 
-    it('drops the failed attempt\'s output the moment Retry is pressed, before the feed reports Starting', async () => {
+    it('retains the published failure until the daemon admits the retry', async () => {
         const diagnostics = [{ code: 'native_service_output', severity: 'info', message: 'EADDRINUSE: address already in use :::3005' }] as const;
-        const failed = projectRow(projectTarget({ state: 'available', serviceState: 'failed', actions: ['manage'], diagnostics: [...diagnostics] }));
+        const failed = projectRow(projectTarget({ state: 'available', serviceState: 'failed', actions: ['start', 'manage'], diagnostics: [...diagnostics] }));
         const start = vi.fn(() => new Promise<unknown>(() => {}));
         const screen = await renderScreen(<ServiceRowView row={failed} onStartLauncherTarget={start} testID="row" />);
         expect(screen.findByTestId('row-output-toggle')).toBeTruthy();
         await act(async () => { void pressTestInstanceAsync(screen.findByTestId('row-start'), 'row-start'); });
-        expect(screen.findByTestId('row-status-starting')).toBeTruthy();
-        expect(screen.findByTestId('row-output-toggle')).toBeNull();
-        expect(screen.getTextContent()).not.toContain('Review output');
+        expect(screen.findByTestId('row-status-starting')).toBeNull();
+        expect(screen.findByTestId('row-status-failed')).toBeTruthy();
+        expect(screen.findByTestId('row-output-toggle')).toBeTruthy();
     });
 
     /**
@@ -953,6 +1105,15 @@ describe('ServiceRowView', () => {
         expect(unnamed.getTextContent()).toContain('on build-01');
     });
 
+    it('does not repeat a detected process\'s name in its facts line', async () => {
+        // Owner screenshot 2026-10-30 16:53: "node ● Running" over "localhost:35681 · node · on NLDW6".
+        const row = serviceRow({ scope: 'machine', title: 'node', processLabel: 'node', serviceLabel: 'node',
+            addressLabel: 'localhost:35681', status: 'running', reasonCode: null,
+            target: launchTarget({ state: 'available', unavailableReason: undefined }) });
+        const screen = await renderScreen(<ServiceRowView row={row} machineName="NLDW6" testID="row" />);
+        expect(collectMetaText(screen.findByTestId('row-meta')!).replace(/\s+/g, ' ').trim()).toBe('localhost:35681 · on NLDW6');
+    });
+
     it('labels every status as last known while the machine is offline', async () => {
         const row = projectRow(projectTarget({ state: 'available', serviceState: 'running', actions: ['manage'], endpointUrl: 'http://127.0.0.1:3005/' }));
         const screen = await renderScreen(<ServiceRowView row={row} offline machineName="devbox" testID="row" />);
@@ -960,5 +1121,85 @@ describe('ServiceRowView', () => {
         expect(text).toContain('Last known');
         expect(text).not.toContain('Running');
         expect(text).toContain('localhost:3005');
+    });
+
+    /**
+     * Services lab R: a Service seen from another device. Whether this device can open the private
+     * preview is the preview access owner's answer (`accessUnavailableReasonCode`); the row consumes
+     * it, so a control that cannot succeed is never shown and the way that works leads instead.
+     */
+    describe('seen from a device that cannot open it', () => {
+        function unreachablePreviews(): LocalServicePreviewState {
+            const resource = { previewId: 'preview_1' } as LocalServicePreviewRow['resource'];
+            return {
+                ...createLocalServicePreviewState(),
+                generatedAt: 4_000,
+                previewIds: ['preview_1'],
+                previewsById: new Map([['preview_1', {
+                    previewId: 'preview_1', resource, accessUrl: null, expiresAt: null,
+                    accessUnavailableReasonCode: 'preview_private_route_unavailable', diagnostics: [],
+                }]]),
+            };
+        }
+        function shareablePublicPreviewState() {
+            return applyLocalServicePublicPreviewSnapshot(createLocalServicePublicPreviewState(), {
+                v: 1, machineId: 'machine-a', sessionId: 'session-a', generatedAt: 4_000, refreshState: 'idle',
+                policy: { enabled: true, allowedModes: ['secret_link'], maxTtlMs: 3_600_000, maxConcurrentExposures: 2,
+                    dnsTlsRequired: true, auditRequired: true, rateLimitProfileIds: ['default'] },
+                exposures: [], diagnostics: [],
+            });
+        }
+        const publicActions = () => ({ create: vi.fn(), copyUrl: vi.fn(async () => true), revoke: vi.fn() });
+
+        it('offers no Open or Copy address, says where it runs, and leads with Share a link', async () => {
+            const screen = await renderScreen(
+                <ServiceRowView row={openableRow()} machineName="MacBook Pro" previews={unreachablePreviews()}
+                    onOpenServiceInBrowser={vi.fn()} publicPreviewState={shareablePublicPreviewState()}
+                    publicPreviewActions={publicActions()} expanded onExpandedChange={vi.fn()} testID="row" />,
+            );
+            expect(screen.findAllByTestId('row-open')).toHaveLength(0);
+            expect(screen.findAllByTestId('row-copy-address')).toHaveLength(0);
+            expect(collectMetaText(screen.findByTestId('row-elsewhere')!)).toContain('MacBook Pro');
+            // The way that works from here is the expansion's one primary, not a secondary beside Copy address.
+            const share = screen.findAllByType(RoundButton).find((button) => button.props.testID === 'row-share');
+            expect(share?.props.display).toBe('default');
+        });
+
+        it('still expands when the only thing to show is where it runs and that links are off', async () => {
+            const onExpandedChange = vi.fn();
+            const screen = await renderScreen(
+                <ServiceRowView row={{ ...openableRow(), host: null, portLabel: null }} machineName="MacBook Pro"
+                    previews={unreachablePreviews()} onOpenServiceInBrowser={vi.fn()} expanded
+                    onExpandedChange={onExpandedChange} testID="row" />,
+            );
+            expect(screen.findAllByTestId('row-open')).toHaveLength(0);
+            expect(screen.findAllByTestId('row-share')).toHaveLength(0);
+            expect(screen.findByTestId('row-elsewhere')).toBeTruthy();
+        });
+
+        it('keeps Open while the preview answer is not in yet', async () => {
+            const screen = await renderScreen(
+                <ServiceRowView row={openableRow()} previews={createLocalServicePreviewState()}
+                    onOpenServiceInBrowser={vi.fn()} expanded={false} onExpandedChange={vi.fn()} testID="row" />,
+            );
+            expect(screen.findByTestId('row-open')).not.toBeNull();
+        });
+
+        it('on the phone detail, Address copies and Share a link is the pinned primary, drawn once', async () => {
+            const onOpen = vi.fn();
+            const screen = await renderScreen(
+                <ServiceRowView row={{ ...openableRow(), scheme: 'http' as const }} presentation="detail" machineName="MacBook Pro"
+                    previews={unreachablePreviews()} onOpenServiceInBrowser={onOpen}
+                    publicPreviewState={shareablePublicPreviewState()} publicPreviewActions={publicActions()} testID="row" />,
+            );
+            const address = screen.findAllByType(Item).find((item) => item.props.testID === 'row-address');
+            expect(address?.props.showChevron).toBe(false);
+            expect(String(address?.props.subtitle)).toContain('MacBook Pro');
+            await pressTestInstanceAsync(screen.findByTestId('row-address'), 'row-address');
+            expect(onOpen).not.toHaveBeenCalled();
+            expect(clipboardSpies.setClipboardStringSafe).toHaveBeenCalledWith('http://127.0.0.1:5173');
+            expect(screen.findByTestId('row-pinned')?.findAll((node) => node.props?.testID === 'row-share').length).toBeGreaterThan(0);
+            expect(screen.findAllByType(Item).filter((item) => item.props.testID === 'row-share')).toHaveLength(0);
+        });
     });
 });

@@ -38,7 +38,9 @@ import {
   VitalsEmphasis,
   VitalsSubLine,
   VitalsTile,
+  VitalsTileSecondary,
   VitalsValue,
+  useVitalsHeld,
 } from './VitalsSheet';
 import {
   formatVitalsPercent,
@@ -89,7 +91,9 @@ export const MemoryTile = React.memo(function MemoryTile(
   const reason = selectMemoryReason(props.attention);
   const tone = resolveMemoryTone(props.attention);
   const noPressure = memory?.pressure.level === 'not_reported';
-  const pressured = reason !== null;
+  // Pressure is a running machine's present; held figures keep only what it had free (VitalsSheet `held`).
+  const held = useVitalsHeld();
+  const pressured = reason !== null && !held;
   const accent = usageSignatureAccent(theme);
   const levelInk = React.useCallback(
     (level: string) =>
@@ -199,7 +203,9 @@ export const MemoryTile = React.memo(function MemoryTile(
     );
   }
   const free = machineBytesParts(memory.availableBytes, 'memory');
-  const sourceLabel = formatMachineMemoryPressureSource(memory.pressure.source);
+  const sourceLabel = pressured && memory.pressure.level === 'calm'
+    ? null
+    : formatMachineMemoryPressureSource(memory.pressure.source);
   const since = reason ? formatHeld(props.nowMs - reason.since) : null;
   const value = pressured ? (
     <MachinePressureIndicator
@@ -260,6 +266,7 @@ export const MemoryTile = React.memo(function MemoryTile(
       testID="machine-vitals-memory"
       label={t('machineVitals.memory.title')}
       labelAccessory={
+        !held &&
         !pressured &&
         !noPressure &&
         memory.pressure.level !== 'not_reported' ? (
@@ -295,7 +302,10 @@ export const MemoryTile = React.memo(function MemoryTile(
           {...(threshold ? { threshold } : {})}
         />
       ) : null}
-      <MemoryComposition memory={memory} />
+      <VitalsTileSecondary>
+        <MemoryComposition memory={memory} />
+      </VitalsTileSecondary>
+      <VitalsTileSecondary tier="tertiary">
       {memory.swap ? (
         <SwapMeter
           swap={memory.swap}
@@ -304,6 +314,7 @@ export const MemoryTile = React.memo(function MemoryTile(
           }
         />
       ) : null}
+      </VitalsTileSecondary>
       {noPressure ? (
         <Text style={styles.note}>
           {t('machineVitals.memory.noPressureNote')}

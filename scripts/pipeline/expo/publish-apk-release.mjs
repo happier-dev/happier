@@ -8,6 +8,7 @@ import {
   MOBILE_STORE_SUBMIT_ENVIRONMENT_CHOICES,
   formatMobileReleaseEnvironment,
   normalizeMobileReleaseEnvironment,
+  assertMobileReleaseEnvironmentActive,
   resolveMobileImmutableReleaseMetadata,
   resolveMobileReleaseMetadata,
   supportsMobileApkReleasePublishing,
@@ -160,8 +161,7 @@ function publishGitHubRelease(input) {
       clobber,
       '--prune-assets',
       pruneAssets,
-      '--release-message',
-      input.releaseMessage,
+      `--release-message=${input.releaseMessage}`,
       ...(input.opts.dryRun ? ['--dry-run'] : []),
     ],
     { cwd: input.repoRoot },
@@ -202,8 +202,7 @@ function promoteRollingRelease(input) {
       input.rollingMeta.prerelease ? 'true' : 'false',
       '--notes',
       input.rollingMeta.notes,
-      '--release-message',
-      input.releaseMessage,
+      `--release-message=${input.releaseMessage}`,
       ...(repo ? ['--repo', repo] : []),
       '--public-key',
       'scripts/release/installers/happier-release.pub',
@@ -235,6 +234,7 @@ async function main() {
     fail(`--environment must be ${JSON.stringify(MOBILE_STORE_SUBMIT_ENVIRONMENT_CHOICES)} (got: ${requestedEnvironment || '<empty>'})`);
   }
 
+  assertMobileReleaseEnvironmentActive(environment);
   const targetSha = String(values['target-sha'] ?? '').trim();
   if (!targetSha) fail('--target-sha is required');
 

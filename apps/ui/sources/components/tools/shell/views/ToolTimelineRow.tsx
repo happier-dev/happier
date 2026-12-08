@@ -1,6 +1,8 @@
-import { useSessionTranscriptSource, useTranscriptVisualContext } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
+import { TranscriptToolResultCard } from '@/components/sessions/transcript/references/TranscriptToolResultCard';
+import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { useTranscriptRowContentDemand } from '@/components/sessions/transcript/viewport/visibility/TranscriptRowContentDemand';
 import * as React from 'react';
+import { useOpenSubAgentRun } from '@/components/tools/renderers/workflow/useOpenSubAgentRun';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
@@ -40,37 +42,39 @@ import {
 import { isGenericSubAgentToolName, isSubAgentTranscriptToolName } from '@happier-dev/protocol/tools/v2';
 import { buildToolCallMessageRouteId } from "@happier-dev/session-core/messages";
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
-import { PermissionFooter } from '../permissions/PermissionFooter';
+import { renderToolPermissionFooter } from '../permissions/renderToolPermissionFooter';
+import { McpAlwaysAllowSettledLineReporter } from '../permissions/McpAlwaysAllowDecision';
 import { usePendingPromptLanding } from '../permissions/usePendingPromptPrimaryFocus';
 import { resolvePermissionRequestId } from '@/components/tools/renderers/core/resolvePermissionRequestId';
 import { ApprovalPromptCard } from '../approvals/ApprovalPromptCard';
+import { ScriptChildPrompt } from './ScriptChildPrompt';
 import { resolveInactiveSessionToolCallFailure } from '../permissions/resolveInactiveSessionToolCallFailure';
 import { navigateWithBlurOnWeb } from '@/utils/platform/navigateWithBlurOnWeb';
 import { resolveToolErrorSummary } from '@/components/tools/shell/presentation/resolveToolErrorSummary';
-import { ToolOutcomeStatus } from '@/components/tools/shell/presentation/ToolOutcomeStatus';
+import { PermissionAnswerOutcomeStatus, ToolOutcomeStatus } from '@/components/tools/shell/presentation/ToolOutcomeStatus';
 import { readHappierActionCallId } from '@/components/sessions/transcript/references/happierActionToolResult';
-import { resolveToolActionFailure, toolActionOutcomeLabel } from '@/components/tools/shell/presentation/resolveToolActionFailure';
+import { resolveToolActionFailure } from '@/components/tools/shell/presentation/resolveToolActionFailure';
+import { formatApprovalStatusLabel, formatToolPermissionDecisionLabel, resolveNativePermissionAnswer } from '@/components/approvals/approvalStatusLabel';
 import { ActivitySpinner, iconMatchedSpinnerSize } from '@/components/ui/feedback/ActivitySpinner';
-import { buildApprovalToolCallLocation, selectMatchingToolApprovalRequests, readDeclinedApprovalAtCall, readToolOutputText } from './toolApprovalPromptMatching';
+import { buildApprovalToolCallLocation, selectScriptChildApprovalRequest, selectMatchingToolApprovalRequests, readDeclinedApprovalAtCall, readToolOutputText } from './toolApprovalPromptMatching';
 import { isAskUserQuestionToolName } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { resolveToolPermissionTerminalErrorMessage } from '@/components/tools/shell/permissions/resolveToolPermissionTerminalErrorMessage';
 import {
     TranscriptRowSeqProvider,
     useHistoricalTranscriptAgentId,
 } from '@/components/sessions/transcript/attribution/SessionTranscriptAgentAttributionContext';
-import { SessionBoardActionResultReference } from '@/components/sessions/transcript/references/SessionBoardActionResultReference';
-import { WorkflowRunActionResultReference } from '@/components/sessions/transcript/references/WorkflowRunActionResultReference';
 import { readTranscriptProjectCommandCall } from '@/components/sessions/transcript/references/transcriptProjectCommandReference';
 import { ProjectCommandToolTimelineRowHeader } from './timeline/ProjectCommandToolTimelineRowHeader';
-import { WorkflowDefinitionActionResultReference } from '@/components/sessions/transcript/references/WorkflowDefinitionActionResultReference';
-import { BrowserActionResultReference } from '@/components/sessions/transcript/references/BrowserActionResultReference';
-import { ComputerActionResultReference } from '@/components/sessions/transcript/references/ComputerActionResultReference';
 import type { TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
 import { useTranscriptFindRow } from '@/components/sessions/transcript/find/TranscriptFindContext';
 
 const TOOL_TIMELINE_ROW_HIGHLIGHT_RADIUS = 10;
+const EMPTY_MESSAGES: Message[] = [];
+const EMPTY_SIDECHAIN_IDS: readonly string[] = Object.freeze([]);
 
 type ToolTimelineRowProps = {
+    /** Result content mounted only while this tool's existing disclosure is expanded. */
+    children?: React.ReactNode;
     tool: ToolCall;
     metadata: Metadata | null;
     messages?: Message[];
@@ -107,7 +111,6 @@ const ToolTimelineRowWithStoreSettings = React.memo((props: ToolTimelineRowProps
 
 const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displaySettings: ToolViewDisplaySettings }) => {
     const contentDemand = useTranscriptRowContentDemand();
-    const visualContext = useTranscriptVisualContext();
     const { theme } = useUnistyles();
     const transcriptSource = useSessionTranscriptSource();
     const sourceInteraction = transcriptSource.useInteraction();
@@ -135,8 +138,9 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
             iconColorPrimary: theme.colors.text.primary,
             iconColorSecondary: theme.colors.text.secondary,
             historicalAgentId,
+            messages: props.messages,
         });
-    }, [historicalAgentId, props.metadata, theme.colors.text.primary, theme.colors.text.secondary, toolForSession]);
+    }, [historicalAgentId, props.messages, props.metadata, theme.colors.text.primary, theme.colors.text.secondary, toolForSession]);
     const toolForRendering = headerModel.toolForRendering;
     const pendingLanding = usePendingPromptLanding(resolvePermissionRequestId(toolForRendering), props.messageId);
     const pendingLandingToken = props.messageId ? pendingLanding?.token : undefined;
@@ -185,7 +189,9 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
         });
     }, [props.messageId, toolForRendering.id]);
 
+    const openRun = useOpenSubAgentRun({ tool: toolForRendering, sessionId: props.sessionId, serverId: props.serverId, navigate: transcriptSource.navigate });
     const handleOpen = React.useCallback(() => {
+        if (openRun) { openRun(); return; }
         const sessionId = props.sessionId;
         if (!sessionId || !routeMessageId) return;
         navigateWithBlurOnWeb(() => {
@@ -195,9 +201,9 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
                 suffix: `/message/${encodeURIComponent(routeMessageId)}`,
             }));
         });
-    }, [props.serverId, props.sessionId, routeMessageId, transcriptSource]);
+    }, [openRun, props.serverId, props.sessionId, routeMessageId, transcriptSource]);
 
-    const canOpen = transcriptSource.navigate !== null && !!(props.sessionId && routeMessageId);
+    const canOpen = transcriptSource.navigate !== null && !!(openRun || (props.sessionId && routeMessageId));
     const primaryTapAction: 'expand' | 'open' =
         toolViewTapAction === 'open' && canOpen ? 'open' : 'expand';
 
@@ -253,10 +259,12 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
     const resolvedDetailLevelDefault = resolveToolViewDetailLevelDefaultForChromeMode({
         chromeMode: 'activity_feed',
         setting: normalizedToolViewDetailLevelDefaultSetting,
+        toolName: normalizedToolName,
     });
     const resolvedExpandedDetailLevelDefault = resolveToolViewExpandedDetailLevelDefaultForChromeMode({
         chromeMode: 'activity_feed',
         setting: normalizedToolViewExpandedDetailLevelDefaultSetting,
+        toolName: normalizedToolName,
     });
 
     const collapsedDetailLevel =
@@ -278,6 +286,10 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
     const transcriptSidechainId = React.useMemo(() => {
         return resolveToolTranscriptSidechainId({ tool: toolForRendering, normalizedToolName });
     }, [normalizedToolName, toolForRendering]);
+    const sidechainIds = React.useMemo(
+        () => (transcriptSidechainId ? [transcriptSidechainId] : EMPTY_SIDECHAIN_IDS),
+        [transcriptSidechainId],
+    );
     const isSubAgentTranscriptTool = isSubAgentTranscriptToolName(normalizedToolName);
 
     const sidechainHydration = useEnsureSidechainsLoaded({
@@ -287,9 +299,9 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
             isSubAgentTranscriptTool,
         sessionId: props.sessionId,
         loadSidechain: transcriptSource.loadSidechain,
-        sidechainIds: [transcriptSidechainId],
+        sidechainIds,
     });
-    const toolMessages = props.messages ?? [];
+    const toolMessages = props.messages ?? EMPTY_MESSAGES;
     const sidechainHydrationStatus = transcriptSidechainId
         ? sidechainHydration.bySidechainId[transcriptSidechainId]?.status ?? sidechainHydration.status
         : sidechainHydration.status;
@@ -313,30 +325,25 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
     const { density, iconSize } = deriveToolTimelineDensity(headerDensityDetailLevel);
     const icon = React.useMemo(() => {
         if (iconSize === 18) return headerModel.icon;
-        return buildToolHeaderModel({
-            tool: toolForSession,
-            metadata: props.metadata,
-            iconSize,
-            iconColorPrimary: theme.colors.text.primary,
-            iconColorSecondary: theme.colors.text.secondary,
-            historicalAgentId,
-        }).icon;
-    }, [headerModel.icon, historicalAgentId, iconSize, props.metadata, theme.colors.text.primary, theme.colors.text.secondary, toolForSession]);
+        return React.isValidElement<{ size?: number }>(headerModel.icon)
+            ? React.cloneElement(headerModel.icon, { size: iconSize })
+            : headerModel.icon;
+    }, [headerModel.icon, iconSize]);
 
     const [headerActions, setHeaderActions] = React.useState<React.ReactNode | null>(null);
     const showTaskRunningIndicator = isSubAgentTranscriptTool;
     const statusKind = resolveToolStatusIndicatorKind(toolForRendering, declinedApproval);
     const actionFailure = statusKind === 'error' ? resolveToolActionFailure(toolForRendering) : null;
     // A refusal is the product working as designed: its mark stays in the quiet ink, never the failure rose.
-    const isRefusal = actionFailure?.outcome === 'refused';
+    const isRefusal = actionFailure?.outcome === 'refused'
+        || formatToolPermissionDecisionLabel(toolForRendering.permission) !== null;
     const terminalStatusSummary =
         statusKind === 'error'
             ? (resolveToolErrorSummary(toolForRendering) ?? t('common.error'))
             : statusKind === 'permission_blocked'
                 ? (
-                    // A declined Action approval has no permission request: the call was refused, in the group's
-                    // word; its card says how the person answered.
-                    (!toolForRendering.permission && declinedApproval ? toolActionOutcomeLabel('refused') : null)
+                    // Linked decisions use the request's vocabulary, like its card and detail page.
+                    (!toolForRendering.permission && declinedApproval ? formatApprovalStatusLabel(declinedApproval) : null)
                     ?? resolveToolPermissionTerminalErrorMessage({
                         tool: toolForRendering,
                         metadata: props.metadata,
@@ -344,13 +351,22 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
                         historicalAgentId,
                     }) ?? t('errors.permissionDenied')
                 )
-                : null;
-    const headerTerminalStatus = terminalStatusSummary ? (
+                : statusKind === 'stopped' ? t('machineGuard.session.stopped') : null;
+    // A native decision collapses to the exact label that was applied, who answered and when (lab mb B), unless the
+    // settled catalog line below is saying it with its save state (one message per decision).
+    const [catalogSettledLineShown, setCatalogSettledLineShown] = React.useState(false);
+    const nativeAnswerPermission = statusKind !== 'error' && statusKind !== 'stopped' && !catalogSettledLineShown
+        && resolveNativePermissionAnswer(toolForRendering.permission)
+        ? toolForRendering.permission : undefined;
+    const headerTerminalStatus = nativeAnswerPermission ? (
+        <PermissionAnswerOutcomeStatus permission={nativeAnswerPermission} serverId={props.serverId} />
+    ) : terminalStatusSummary ? (
         <ToolOutcomeStatus
-            testID={statusKind === 'permission_blocked' ? 'tool-timeline-row-permission-blocked' : 'tool-timeline-row-error'}
+            testID={statusKind === 'stopped' ? 'tool-timeline-row-stopped'
+                : statusKind === 'permission_blocked' ? 'tool-timeline-row-permission-blocked' : 'tool-timeline-row-error'}
             label={terminalStatusSummary}
-            glyph={statusKind === 'permission_blocked' || isRefusal ? 'minus-circle' : 'warning-circle'}
-            tone={isRefusal ? 'quiet' : 'danger'}
+            glyph={statusKind === 'stopped' || statusKind === 'permission_blocked' || isRefusal ? 'minus-circle' : 'warning-circle'}
+            tone={statusKind === 'stopped' || isRefusal || (statusKind === 'permission_blocked' && declinedApproval !== null) ? 'quiet' : 'danger'}
         />
     ) : null;
     const headerRunningIndicator = !headerTerminalStatus && showTaskRunningIndicator && toolForRendering.state === 'running'
@@ -367,6 +383,10 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
         ) : (headerRightElements[0] ?? null);
 
     const isBodyVisible = inlineDetailLevel !== 'title' && inlineDetailLevel !== 'compact';
+    const scriptChildApproval = normalizedToolName === 'Script' ? selectScriptChildApprovalRequest({
+        requests: props.approvalRequests, sessionId: props.sessionId, messageId: props.messageId,
+        parentToolCallId: toolForRendering.id,
+    }) : undefined;
     const bodyDetailLevel: 'summary' | 'full' = inlineDetailLevel === 'full' ? 'full' : 'summary';
     const lastVisibleBodyDetailLevelRef = React.useRef<'summary' | 'full'>(bodyDetailLevel);
     if (isBodyVisible) {
@@ -399,32 +419,29 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
         ? 'transcript'
         : resolvePermissionPromptSurface(permissionPromptSurface);
     const showPermissionPromptsInTranscript = resolvedPermissionPromptSurface === 'transcript';
-    const permissionFooter =
-        showPermissionPromptsInTranscript &&
-        toolForRendering.permission &&
-        props.sessionId &&
-        isWaitingForPermission &&
-        shouldShowGenericPermissionPromptForRequest({
-            toolName: toolForRendering.name,
-            requestKind: toolForRendering.permission.kind,
-        }) ? (
-            <PermissionFooter
-                permission={toolForRendering.permission}
-                messageId={props.messageId}
-                sessionId={props.sessionId}
-                toolName={normalizedToolName}
-                toolInput={toolForRendering.input}
-                metadata={props.metadata}
-                canApprovePermissions={interaction.canApprovePermissions && sourceInteraction.canApprovePermissions && transcriptSource.actions !== null}
-                disabledReason={interaction.permissionDisabledReason}
-            />
-        ) : null;
+    const permissionFooter = renderToolPermissionFooter({
+        tool: toolForRendering, toolName: normalizedToolName, sessionId: props.sessionId,
+        serverId: props.serverId, messageId: props.messageId, metadata: props.metadata,
+        canApprovePermissions: interaction.canApprovePermissions && sourceInteraction.canApprovePermissions && transcriptSource.actions !== null,
+        disabledReason: interaction.permissionDisabledReason,
+        showPrompt: showPermissionPromptsInTranscript && isWaitingForPermission,
+    });
 
     const approvalCards = React.useMemo(() => {
         if (matchingApprovalRequests.length === 0) return null;
         const location = buildApprovalToolCallLocation({ messageId: props.messageId });
         const toolOutput = declinedApprovalShown ? readToolOutputText(toolForRendering) : null;
-        return matchingApprovalRequests.map((request) => (
+        return matchingApprovalRequests.map((request) => request.approval.status === 'open' && !showPermissionPromptsInTranscript ? (
+            // While it waits, the one full card lives in the composer; the call's row only points to it.
+            <View key={request.artifact.id} style={styles.approvalPointer}>
+                <ToolOutcomeStatus
+                    testID="approval-pending-pointer"
+                    label={t('status.waitingForYourResponse')}
+                    glyph="clock"
+                    tone="quiet"
+                />
+            </View>
+        ) : (
             <ApprovalPromptCard
                 key={request.artifact.id}
                 chrome="inline"
@@ -432,6 +449,7 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
                 approval={request.approval}
                 location={location}
                 toolOutput={toolOutput}
+                contentDemand={contentDemand}
                 sessionId={props.sessionId!}
                 metadata={props.metadata}
                 canApprovePermissions={interaction.canApprovePermissions && sourceInteraction.canApprovePermissions && transcriptSource.actions !== null}
@@ -439,6 +457,7 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
             />
         ));
     }, [
+        contentDemand,
         declinedApprovalShown,
         matchingApprovalRequests,
         interaction.canApprovePermissions,
@@ -446,6 +465,7 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
         props.messageId,
         props.metadata,
         props.sessionId,
+        showPermissionPromptsInTranscript,
         sourceInteraction.canApprovePermissions,
         toolForRendering,
         transcriptSource.actions,
@@ -510,7 +530,7 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
                             tool={toolForRendering}
                             normalizedToolName={normalizedToolName}
                             metadata={props.metadata}
-                            messages={toolMessages}
+                            messages={normalizedToolName === 'Script' && !isBodyVisible ? EMPTY_SCRIPT_MESSAGES : toolMessages}
                             sessionId={props.sessionId}
                             serverId={props.serverId}
                             messageId={props.messageId}
@@ -519,46 +539,31 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
                             setHeaderActions={setHeaderActions}
                             declinedApprovalShown={declinedApprovalShown}
                         />
+                        {effectiveIsExpanded ? props.children : null}
                     </View>
                 </TranscriptCollapsible>
             )}
 
-            {/*
-              * The same row-level outcome the card chrome renders: the Board item
-              * this call created, mirrored beside the row rather than inside its
-              * collapsible body.
-              */}
-            <SessionBoardActionResultReference
-                tool={toolForRendering}
-                sessionId={props.sessionId}
-                serverId={props.serverId}
-                contentDemand={contentDemand}
-                visualContext={visualContext}
-            />
-            <WorkflowRunActionResultReference
-                tool={toolForRendering}
-                serverId={props.serverId}
-            />
-            <WorkflowDefinitionActionResultReference tool={toolForRendering} serverId={props.serverId} />
-            <BrowserActionResultReference
-                tool={toolForRendering}
-                sessionId={props.sessionId}
-                serverId={props.serverId}
-                mediaPreviewEnabled={'canPreviewMedia' in interaction && interaction.canPreviewMedia === true}
-            />
-            <ComputerActionResultReference
-                tool={toolForRendering}
-                sessionId={props.sessionId}
-                serverId={props.serverId}
-                mediaPreviewEnabled={'canPreviewMedia' in interaction && interaction.canPreviewMedia === true}
-            />
+            <TranscriptToolResultCard tool={toolForRendering} sessionId={props.sessionId} serverId={props.serverId}
+                approvalRequests={matchingApprovalRequests}
+                mediaPreviewEnabled={'canPreviewMedia' in interaction && interaction.canPreviewMedia === true} />
 
-            {permissionFooter}
+            <McpAlwaysAllowSettledLineReporter.Provider value={setCatalogSettledLineShown}>
+                {permissionFooter}
+            </McpAlwaysAllowSettledLineReporter.Provider>
+            {normalizedToolName === 'Script' && props.sessionId ? (
+                <ScriptChildPrompt sessionId={props.sessionId} serverId={props.serverId} metadata={props.metadata}
+                    sidechainId={toolForRendering.id} approval={scriptChildApproval} showPermission={showPermissionPromptsInTranscript}
+                    canApprovePermissions={interaction.canApprovePermissions && sourceInteraction.canApprovePermissions && transcriptSource.actions !== null}
+                    disabledReason={interaction.permissionDisabledReason} />
+            ) : null}
             {approvalCards}
         </TranscriptJumpAttention>
         </TranscriptRowSeqProvider>
     );
 });
+
+const EMPTY_SCRIPT_MESSAGES: Message[] = [];
 
 const styles = StyleSheet.create((theme) => ({
     container: {
@@ -569,6 +574,12 @@ const styles = StyleSheet.create((theme) => ({
         paddingRight: theme.space.s10,
         paddingBottom: theme.space.s12,
         paddingTop: theme.space.s2,
+    },
+    approvalPointer: {
+        paddingLeft: theme.space.s24,
+        paddingRight: theme.space.s10,
+        paddingBottom: theme.space.s8,
+        alignItems: 'flex-start',
     },
     headerRightContent: {
         flexDirection: 'row',

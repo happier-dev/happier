@@ -11,6 +11,8 @@ import type {
   LinkedExternalSessionQualifiedIdentityV1,
 } from '@happier-dev/protocol';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { createAgentExternalSessionsExecutionSurface } from '@/agent/runtime/registry/agentExternalSessionsExecutionSurface';
+import { createBoundedAgentExternalSessionsContribution } from '@/session/external/agentExternalSessionsInvocation';
 import type {
   AgentExternalSessionsContribution,
   AgentExternalSessionsManagedEndpointRead,
@@ -76,6 +78,7 @@ vi.mock('@/api/session/external/import/importExternalSessionTranscript', () => (
   ExternalSessionHistoricalImportRequiredItemError:
     MockExternalSessionHistoricalImportRequiredItemError,
   prepareExternalSessionHistoricalImportItem: (...args: unknown[]) => prepareItemMock(...args),
+  resolveExternalSessionHistoricalImportCryptoContext: () => ({ mode: 'plain' as const, ctx: null }),
   stageExternalSessionHistoricalImportItem: (input: { item: unknown } & Record<string, unknown>) =>
     stageItemMock(input),
   readExternalSessionHistoricalImportStagedItem: (value: unknown) => value,
@@ -149,6 +152,7 @@ function inspectAuthorityResponse(
 
 function createRealContributionProviderOps(input: Readonly<{
   contribution: AgentExternalSessionsContribution;
+  omitContinuationTail?: boolean;
   managedEndpointRead?: AgentExternalSessionsManagedEndpointRead;
   source: AgentExternalSessionSource;
   remoteSessionId: string;
@@ -180,7 +184,7 @@ function createRealContributionProviderOps(input: Readonly<{
     return {
       ...result.value,
       items: [...result.value.items],
-      tailCursor: result.value.tailCursor ?? null,
+      tailCursor: input.omitContinuationTail && request.cursor ? null : result.value.tailCursor ?? null,
       hasMore: result.value.hasMore ?? false,
       truncated: result.value.truncated ?? false,
     };
@@ -208,6 +212,7 @@ async function runRealContributionMaterialization(input: Readonly<{
   activeServerDir: string;
   agentId: string;
   contribution: AgentExternalSessionsContribution;
+  omitContinuationTail?: boolean;
   id: string;
   managedEndpointRead?: AgentExternalSessionsManagedEndpointRead;
   onFirstBatch?: () => Promise<void>;
@@ -401,7 +406,63 @@ afterEach(async () => {
 });
 
 describe('default external session materialize capture', () => {
-  it('continues materialization when the real Claude leaf skips a progress record', async () => {
+  it('refuses a confirmed link replacement when admitting an import', async () => {
+    const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-materialize-link-replaced-'));
+    roots.push(activeServerDir);
+    loadLinkedExternalSessionMock.mockResolvedValue({
+      ok: true,
+      session: {
+        metadata: { externalSessionV1: {
+          v: 1,
+          agentId: 'codex',
+          machineId: 'machine-1',
+          remoteSessionId: 'remote-1',
+          linkedAtMs: 2,
+          source,
+          qualifiedIdentity,
+        } },
+        remoteSessionId: 'remote-1',
+        linkGeneration: '2',
+      },
+    });
+    const sendHistoricalCommand = vi.fn();
+    const executor = createDefaultExternalSessionMaterializeActionExecutor({
+      activeServerDir,
+      operationExclusion: createExternalSessionOperationExclusion({
+        activeServerDir,
+        ownerId: 'materialize-link-replaced-test',
+      }),
+      sendHistoricalCommand,
+      publishProgress: async () => undefined,
+    });
+
+    await expect(executor.start({
+      request: {
+        v: 1,
+        idempotencyKey: 'materialize-replaced-link',
+        sessionId: 'session-1',
+        source: {
+          machineId: 'machine-1',
+          remoteSessionId: 'remote-1',
+          qualifiedIdentity,
+          linkGeneration: '1',
+          sourceGeneration: 'source-1',
+          sourceCustody: { kind: 'development', registeredRootId: 'contribution-1' },
+        },
+        plan: 'materialize',
+        targetStorageMode: 'external-linked',
+        targetRuntimeMode: null,
+      },
+    }, {
+      accountAdmission: {
+        credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array([1]) } },
+      },
+    })).resolves.toMatchObject({ ok: false, error: { code: 'source_changed' } });
+    expect(await listExternalSessionOperationRecords(activeServerDir)).toEqual([]);
+    expect(sendHistoricalCommand).not.toHaveBeenCalled();
+  });
+
+  it.each(['skipped progress', 'repaired UTF-8', 'repaired JSON', 'oversize'] as const)('materializes the real Claude leaf after %s', async (path) => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-materialize-claude-progress-'));
     roots.push(activeServerDir);
     const configDir = join(activeServerDir, '.claude');
@@ -410,12 +471,20 @@ describe('default external session materialize capture', () => {
     const transcriptDir = join(configDir, 'projects', projectId);
     const transcriptPath = join(transcriptDir, `${remoteSessionId}.jsonl`);
     await mkdir(transcriptDir, { recursive: true });
-    await writeFile(transcriptPath, `${JSON.stringify({
+    const initialTranscript = `${JSON.stringify({
       type: 'user',
       uuid: 'initial-user',
       timestamp: '2026-07-28T00:00:00.000Z',
       message: { content: 'initial message' },
-    })}\n`, 'utf8');
+    })}\n`;
+    await writeFile(transcriptPath, initialTranscript, 'utf8');
+    if (path === 'repaired UTF-8') {
+      await appendFile(transcriptPath, Buffer.from([0xff, 0x0a]));
+    } else if (path === 'repaired JSON') {
+      await appendFile(transcriptPath, '{"type":"user","message":{"content":}}\n');
+    } else if (path === 'oversize') {
+      await appendFile(transcriptPath, `${JSON.stringify({ type: 'user', message: { content: 'x'.repeat(8 * 1024 * 1024) } })}\n`);
+    }
 
     vi.stubEnv('HAPPIER_CLAUDE_CONFIG_DIR', configDir);
     const activation = await createPluginTestkit({
@@ -459,61 +528,27 @@ describe('default external session materialize capture', () => {
     });
     loadLinkedExternalSessionMock.mockResolvedValue({ ok: true, session: linked });
 
-    const invocation = () => ({
-      signal: new AbortController().signal,
-      deadlineAtMs: Date.now() + 30_000,
-      maxSerializedBytes: 512 * 1024,
-      managedEndpointRead: unavailableManagedEndpointRead,
-      exec: unavailableInvocationExec,
-      ripgrep: unavailableInvocationRipgrep,
-    });
-    const pageTranscript = vi.fn(async (request: Readonly<{
-      cursor?: string;
-      direction: 'older' | 'newer';
-      maxItems: number;
-    }>) => {
-      const result = await contribution.pageTranscript({
-        ...invocation(),
-        source: claudeSource,
-        remoteSessionId,
-        direction: request.direction,
-        ...(request.cursor ? { cursor: request.cursor } : {}),
-        maxItems: request.maxItems,
-      });
-      if (!result.ok) throw new Error(result.message);
-      return {
-        ...result.value,
-        items: [...result.value.items],
-        tailCursor: result.value.tailCursor ?? null,
-        hasMore: result.value.hasMore ?? false,
-        truncated: result.value.truncated ?? false,
-      };
-    });
-    const readAfterTranscript = vi.fn(async (request: Readonly<{
-      cursor: string;
-      maxItems: number;
-    }>) => {
-      const result = await contribution.readAfterTranscript({
-        ...invocation(),
-        source: claudeSource,
-        remoteSessionId,
-        cursor: request.cursor,
-        maxItems: request.maxItems,
-      });
-      if (!result.ok) throw new Error(result.message);
-      return result.value;
-    });
+    const retirementSignal = new AbortController().signal;
+    const sourceCustody = { kind: 'development', registeredRootId: 'contribution-1' } as const;
+    const providerOps = createAgentExternalSessionsExecutionSurface(createBoundedAgentExternalSessionsContribution({
+      contribution,
+      identity: {
+        pluginId: 'happier.agent.claude',
+        agentId: 'claude',
+        contributionQualifiedId: 'happier.agent.claude:claude',
+        occurrenceId: 'plugin-occurrence-1',
+        sourceCustody,
+      },
+      isCurrent: () => true,
+      retirementSignal,
+      createInvocationExec: async () => unavailableInvocationExec,
+    }));
+    const readAfterTranscript = vi.fn(providerOps.readAfterTranscript!);
     resolveSurfaceMock.mockResolvedValue({
-      sourceCustody: { kind: 'development', registeredRootId: 'contribution-1' },
+      sourceCustody,
       occurrenceId: 'plugin-occurrence-1',
-      resource: {
-        pluginOccurrenceId: 'contribution-1',
-        retirementSignal: new AbortController().signal,
-      },
-      providerOps: {
-        pageTranscript,
-        readAfterTranscript,
-      },
+      resource: { pluginOccurrenceId: 'contribution-1', retirementSignal },
+      providerOps: { ...providerOps, readAfterTranscript },
     });
     prepareItemMock.mockImplementation(async ({ item }: {
       item: { id: string };
@@ -597,7 +632,7 @@ describe('default external session materialize capture', () => {
       publishProgress: async () => undefined,
     });
 
-    const result = await executor.start({
+    let result = await executor.start({
       request: {
         v: 1,
         idempotencyKey: 'default-claude-progress',
@@ -616,7 +651,41 @@ describe('default external session materialize capture', () => {
       },
     });
 
-    expect(result).toMatchObject({
+    if (path === 'oversize') {
+      expect(result).toMatchObject({
+        ok: false,
+        error: { code: 'JSONL_RECORD_TOO_LARGE', message: expect.stringContaining('offset') },
+      });
+      expect(commandKinds).toEqual([]);
+      return;
+    }
+
+    if (path === 'repaired UTF-8' || path === 'repaired JSON') {
+      expect(result).toMatchObject({
+        ok: true,
+        progress: {
+          status: 'awaiting_user_resume',
+          error: { code: 'required_items_failed' },
+          checkpoint: {
+            importedItemCount: 0,
+            requiredItemFailures: {
+              total: 1,
+              record: 1,
+            },
+          },
+        },
+      });
+      expect(commandKinds).toEqual([]);
+      if (!result.ok) throw new Error('Expected the resumable materialization record.');
+      await writeFile(transcriptPath, initialTranscript, 'utf8');
+      result = await executor.resume({
+        sessionId: 'session-claude-progress',
+        operationId: result.progress.operationId,
+        revision: result.progress.revision,
+      });
+    }
+
+    expect(result, JSON.stringify(result.ok ? result.progress.error : result.error)).toMatchObject({
       ok: true,
       progress: {
         status: 'completed',
@@ -1218,7 +1287,7 @@ describe('default external session materialize capture', () => {
     expect(materialized.providerOps.readAfterTranscript).toHaveBeenCalled();
   });
 
-  it('imports more than 1,000 real Codex rollout messages exactly once in source order', async () => {
+  it.each([false, true])('imports 1,001 real Codex messages exactly once in source order (omitted continuation tail: %s)', async (omitContinuationTail) => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-materialize-codex-large-'));
     roots.push(activeServerDir);
     const codexHome = join(activeServerDir, 'codex-home');
@@ -1275,6 +1344,7 @@ describe('default external session materialize capture', () => {
       agentId: 'codex',
       contribution,
       id: 'codex-large-import',
+      omitContinuationTail,
       qualifiedIdentity: {
         v: 1,
         agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
@@ -1422,7 +1492,7 @@ describe('default external session materialize capture', () => {
     expect(unknown.providerOps.readAfterTranscript).toHaveBeenCalled();
   });
 
-  it('feeds each empty-source final catch-up page through staging before reading the next page and preserves chronological replay', async () => {
+  it.each([false, true])('streams empty-source catch-up chronologically (omitted continuation tail: %s)', async (omitContinuationTail) => {
     const activeServerDir = await mkdtemp(join(
       tmpdir(),
       'happier-materialize-empty-final-catch-up-streaming-',
@@ -1458,10 +1528,6 @@ describe('default external session materialize capture', () => {
     loadLinkedExternalSessionMock.mockResolvedValue({ ok: true, session: linked });
     const stagingObserver = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 100_000, maxBytes: 512 * 1024 * 1024 },
-        aggregate: { maxItems: 500_000, maxBytes: 2 * 1024 * 1024 * 1024 },
-      },
     });
     let uncursoredPageReads = 0;
     let stagedPagesBeforeSecondSourceRead: number | null = null;
@@ -1484,7 +1550,7 @@ describe('default external session materialize capture', () => {
         return {
           items: [{ id: 'older-final-item' }],
           nextCursor: null,
-          tailCursor: 'tail-final-1',
+          tailCursor: omitContinuationTail ? null : 'tail-final-1',
           hasMore: false,
           truncated: false,
         };
@@ -1838,12 +1904,12 @@ describe('default external session materialize capture', () => {
     ['plain-many', 20, 'plain'],
     ['e2ee-keyed', 1, 'e2ee'],
   ] as const)(
-    'bounds current-link reads per replay phase and group for %s',
+    'finishes admitted %s replay after ambient credentials disappear without re-admission',
     async (caseLabel, itemCount, encryptionMode) => {
     const activeServerDir = await mkdtemp(join(tmpdir(), `happier-materialize-bounded-currentness-${itemCount}-`));
     roots.push(activeServerDir);
-    readCredentialsMock.mockImplementation(async () => ({
-      token: 'token',
+    const admittedCredentials = {
+      token: `header.${Buffer.from(JSON.stringify({ sub: 'materialize-account' })).toString('base64url')}.signature`,
       encryption: encryptionMode === 'plain'
         ? null
         : {
@@ -1851,7 +1917,9 @@ describe('default external session materialize capture', () => {
           publicKey: new Uint8Array([1, 2]),
           machineKey: new Uint8Array([3, 4]),
         },
-    }));
+    };
+    let credentialsAvailable = true;
+    readCredentialsMock.mockImplementation(async () => credentialsAvailable ? admittedCredentials : null);
     const linked = {
       rawSession: {
         currentStorageState: 'machine_only',
@@ -1940,6 +2008,7 @@ describe('default external session materialize capture', () => {
       if (command.kind === 'begin') {
         linkReadsAtImportBegin = loadLinkedExternalSessionMock.mock.calls.length;
         credentialReadsAtImportBegin = readCredentialsMock.mock.calls.length;
+        credentialsAvailable = false;
         return {
           v: 1,
           kind: 'ready',
@@ -2014,12 +2083,14 @@ describe('default external session materialize capture', () => {
 
     expect(result).toMatchObject({ ok: true, progress: { status: 'completed' } });
     expect(linkReadsAtImportBegin).toBeGreaterThanOrEqual(0);
-    expect(linkReadsAtFirstBatch - linkReadsAtImportBegin).toBe(3);
-    expect(credentialReadsAtFirstBatch - credentialReadsAtImportBegin).toBe(4);
+    expect(linkReadsAtFirstBatch - linkReadsAtImportBegin).toBe(0);
+    expect(credentialReadsAtFirstBatch - credentialReadsAtImportBegin).toBe(0);
     },
   );
 
-  it('fences malformed-source UTF-8 diagnostics before any historical write, finalize, or publication', async () => {
+  it.each(['initial backward capture', 'forward catch-up', 'unreadable tail'] as const)(
+    'fences malformed-source UTF-8 from %s before historical writes, finalize, or publication',
+    async (path) => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-materialize-malformed-utf8-'));
     roots.push(activeServerDir);
     readCredentialsMock.mockResolvedValue({
@@ -2050,30 +2121,39 @@ describe('default external session materialize capture', () => {
       },
     });
     let malformedAdvanceObserved = false;
+    const diagnostics = [{
+      code: 'unsupported_record_skipped',
+      severity: 'required' as const,
+      count: 1,
+      positions: [416],
+    }, {
+      code: 'malformed_source_utf8',
+      severity: 'required' as const,
+      count: 1,
+      positions: [417],
+    }];
     const pageTranscript = vi.fn(async () => ({
       items: [],
       nextCursor: null,
       tailCursor: malformedAdvanceObserved ? 'tail-after-malformed' : 'tail-before-malformed',
       hasMore: false,
-      truncated: false,
+      truncated: path === 'initial backward capture',
+      ...(path === 'initial backward capture'
+        ? { diagnostics: [{ ...diagnostics[1]!, severity: 'required' as const }] }
+        : {}),
     }));
     const readAfterTranscript = vi.fn()
       .mockImplementationOnce(async () => {
+        if (path === 'unreadable tail') {
+          return { outcome: 'read_failed' as const, diagnostics };
+        }
         malformedAdvanceObserved = true;
         return {
           outcome: 'advanced' as const,
           items: [],
           nextCursor: 'tail-after-malformed',
           boundary: 'tail-after-malformed',
-          diagnostics: [{
-            code: 'unsupported_record_skipped',
-            count: 1,
-            positions: [416],
-          }, {
-            code: 'malformed_source_utf8',
-            count: 1,
-            positions: [417],
-          }],
+          diagnostics,
         };
       })
       .mockResolvedValue({ outcome: 'already_current' });
@@ -2086,7 +2166,9 @@ describe('default external session materialize capture', () => {
       },
       providerOps: {
         pageTranscript,
-        readAfterTranscript,
+        readAfterTranscript: path !== 'initial backward capture'
+          ? readAfterTranscript
+          : async () => ({ outcome: 'already_current' }),
       },
     });
     const sendHistoricalCommand = vi.fn(async (
@@ -2134,8 +2216,8 @@ describe('default external session materialize capture', () => {
           stagedItemCount: 0,
           importedItemCount: 0,
           requiredItemFailures: {
-            total: 2,
-            record: 2,
+            total: path === 'initial backward capture' ? 1 : 2,
+            record: path === 'initial backward capture' ? 1 : 2,
             media: 0,
             conversion: 0,
           },
@@ -2149,7 +2231,7 @@ describe('default external session materialize capture', () => {
     expect(prepareItemMock).not.toHaveBeenCalled();
   });
 
-  it('uses the Agent tail boundary, catches up appends, and revalidates the final tail before publication', async () => {
+  it.each([false, true])('revalidates the final tail before publication (malformed: %s)', async (malformedFinalTail) => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-materialize-default-'));
     roots.push(activeServerDir);
     readCredentialsMock.mockResolvedValue({
@@ -2204,7 +2286,10 @@ describe('default external session materialize capture', () => {
           nextCursor: null,
           tailCursor: 'tail-2',
           hasMore: true,
-          truncated: false,
+          truncated: malformedFinalTail,
+          ...(malformedFinalTail ? {
+            diagnostics: [{ code: 'malformed_source_utf8', severity: 'required' as const, count: 1, positions: [1258] }],
+          } : {}),
         };
       }
       return {
@@ -2334,6 +2419,14 @@ describe('default external session materialize capture', () => {
       },
     });
 
+    if (malformedFinalTail) {
+      expect(result).toMatchObject({
+        ok: true,
+        progress: { error: { code: 'required_items_failed' }, checkpoint: { requiredItemFailures: { total: 1 } } },
+      });
+      expect(sendHistoricalCommand.mock.calls.some(([command]) => command.kind === 'finalize')).toBe(false);
+      return;
+    }
     expect(result).toMatchObject({
       ok: true,
       progress: {
@@ -2357,7 +2450,7 @@ describe('default external session materialize capture', () => {
       'history:newest',
       'history:appended',
     ]);
-    expect(validateSource).toHaveBeenCalledTimes(2);
+    expect(validateSource).toHaveBeenCalledTimes(1);
     expect(stageItemMock).toHaveBeenCalledWith(expect.objectContaining({
       sourceReadRoots: transcriptMediaReadRoots,
     }));
@@ -2533,7 +2626,7 @@ describe('default external session materialize capture', () => {
     ['source_replaced', 'source_changed'],
     ['gap_or_cursor_expired', 'source_changed'],
     ['source_unavailable', 'source_unavailable'],
-    ['read_failed', 'source_unavailable'],
+    ['read_failed', 'read_failed'],
   ] as const)(
     'preserves the E9 %s outcome as %s during capture and explicit Resume revalidation',
     async (outcome, expectedCode) => {
@@ -2569,31 +2662,37 @@ describe('default external session materialize capture', () => {
       let serverPriorStableStorage: ExternalSessionPriorStableStorageV1 =
         machineOnlyPriorStableStorage;
       loadLinkedExternalSessionMock.mockResolvedValue({ ok: true, session: linked });
-      const pageTranscript = vi.fn(async () => ({
-        items: [{ id: 'initial' }],
-        nextCursor: null,
-        tailCursor: 'tail-1',
-        hasMore: false,
-        truncated: false,
-      }));
       let exposeSourceOutcome = true;
+      let occurrenceRetirement = new AbortController();
+      const pageTranscript = vi.fn(async () => {
+        // A completed page stays usable. The next native call owns the typed
+        // refusal when its exact Agent occurrence has actually disappeared.
+        if (outcome === 'source_unavailable' && exposeSourceOutcome) occurrenceRetirement.abort();
+        return {
+          items: [{ id: 'initial' }],
+          nextCursor: null,
+          tailCursor: 'tail-1',
+          hasMore: false,
+          truncated: false,
+        };
+      });
       const readAfterTranscript = vi.fn(async () => (
         exposeSourceOutcome
           ? { outcome }
           : { outcome: 'already_current' as const }
       ));
-      resolveSurfaceMock.mockResolvedValue({
+      resolveSurfaceMock.mockImplementation(async () => ({
         sourceCustody: { kind: 'development', registeredRootId: 'contribution-1' },
         occurrenceId: 'plugin-occurrence-1',
         resource: {
           pluginOccurrenceId: 'contribution-1',
-          retirementSignal: new AbortController().signal,
+          retirementSignal: occurrenceRetirement.signal,
         },
         providerOps: {
           pageTranscript,
           readAfterTranscript,
         },
-      });
+      }));
       prepareItemMock.mockImplementation(async ({ item }: { item: { id: string } }) => ({
         localId: `history:${item.id}`,
         sidechainId: null,
@@ -2678,6 +2777,7 @@ describe('default external session materialize capture', () => {
         .toEqual([]);
 
       exposeSourceOutcome = false;
+      occurrenceRetirement = new AbortController();
       serverPriorStableStorage = {
         state: 'snapshot_complete',
         publication: {

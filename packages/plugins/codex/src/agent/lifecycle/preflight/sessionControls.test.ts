@@ -8,6 +8,7 @@ import type {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { CODEX_PREFLIGHT_SESSION_CONTROLS } from './sessionControls.js';
+import { AgentPassiveRealtimeSetupResultV1Schema, AgentProbeModelSchema } from '@happier-dev/protocol/capabilities';
 
 function createPreflightContext(params: Readonly<{
   accountSettings?: Readonly<Record<string, JsonValue>> | null;
@@ -63,6 +64,54 @@ function createPreflightContext(params: Readonly<{
 }
 
 describe('CODEX_PREFLIGHT_SESSION_CONTROLS', () => {
+  it('reports runtime input capacity without probing native offered models and leaves ACP unknown', () => {
+    const contribution: AgentPreflightSessionControlsContributionV1 = CODEX_PREFLIGHT_SESSION_CONTROLS;
+    expect(contribution.resolveMaxInputUnicodeCharacters?.({ accountSettings: null })).toBe(1 << 20);
+    expect(contribution.resolveMaxInputUnicodeCharacters?.({ accountSettings: { codexBackendMode: 'acp' } })).toBeNull();
+    expect(contribution.resolveMaxInputUnicodeCharacters?.({
+      accountSettings: { codexBackendMode: 'acp' },
+      runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: { backendMode: 'appServer' } },
+    })).toBe(1 << 20);
+    expect(contribution.resolveMaxInputUnicodeCharacters?.({
+      accountSettings: null,
+      runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: { backendMode: 'acp' } },
+    })).toBeNull();
+  });
+  it('keeps runtime input capacity out of offered model facts', async () => {
+    const fixture = createPreflightContext({ request: async method => method === 'initialize' ? {}
+      : method === 'model/list' ? { data: [{ id: 'gpt-6-luna', model: 'gpt-6-luna', displayName: 'Luna' }] } : [] });
+    const models = await CODEX_PREFLIGHT_SESSION_CONTROLS.probeModels(fixture.context);
+    expect(models).toHaveLength(2);
+    for (const model of models!) expect(AgentProbeModelSchema.parse(model)).not.toHaveProperty('maxInputUnicodeCharacters');
+    expect(models![0]).toMatchObject({ id: 'default' });
+  });
+  it.each([
+    { catalog: { data: [] }, expectedModel: 'configured-model' },
+    { catalog: { data: [], nextCursor: 'remaining-models' }, expectedModel: undefined },
+  ])('reports the configured model only alongside a complete native catalog $catalog', async ({ catalog, expectedModel }) => {
+    const fixture = createPreflightContext({
+      request: async method => method === 'initialize' ? {}
+        : method === 'model/list' ? catalog
+          : method === 'config/read' ? { config: { model: 'configured-model', privateSetting: 'private' } } : [],
+    });
+    const result = await CODEX_PREFLIGHT_SESSION_CONTROLS.probeModels({
+      ...fixture.context,
+      includeConfiguredDefaultModel: true,
+    });
+
+    expect(fixture.requests).toContainEqual({
+      method: 'config/read', params: { cwd: process.cwd(), includeLayers: false },
+    });
+    if (expectedModel) {
+      expect(result).toEqual({
+        availableModels: [],
+        configuredDefaultModel: { cwd: process.cwd(), modelId: expectedModel },
+      });
+    } else {
+      expect(result).toEqual([]);
+    }
+  });
+
   it('reads native skills before a first turn through the declared app-server scope', async () => {
     const fixture = createPreflightContext({
       request: async (method) => {
@@ -165,17 +214,31 @@ describe('CODEX_PREFLIGHT_SESSION_CONTROLS', () => {
     expect(fixture.commands).toEqual([]);
   });
 
-  it.each(['rejected', 'malformed', 'empty'] as const)('preserves %s model discovery at the host probe boundary', async (outcome) => {
+  it.each([
+    { outcome: 'rejected', status: 429 },
+    { outcome: 'rejected', status: 503 },
+    { outcome: 'malformed', status: null },
+    { outcome: 'empty', status: null },
+  ] as const)('preserves $outcome model discovery at the host probe boundary ($status)', async ({ outcome, status }) => {
     const fixture = createPreflightContext({
       request: async (method) => {
         if (method === 'initialize') return {};
         if (method !== 'model/list') return [];
-        if (outcome === 'rejected') throw new Error('provider unavailable');
+        if (outcome === 'rejected') throw Object.assign(new TypeError('private provider unavailable'), { status, code: 'private_customer_token' });
         return outcome === 'malformed' ? { unexpected: [] } : [];
       },
     });
-    await expect(CODEX_PREFLIGHT_SESSION_CONTROLS.probeModels(fixture.context))
-      .resolves.toEqual(outcome === 'empty' ? [] : null);
+    const result = await CODEX_PREFLIGHT_SESSION_CONTROLS.probeModels(fixture.context);
+    if (outcome === 'rejected') {
+      expect(result).toMatchObject({ availableModels: [], source: 'unavailable', refreshError: true, failureCause: {
+        phase: 'codex.models.list', errorClass: 'TypeError', errorCode: null, httpStatus: status,
+      } });
+      expect(JSON.stringify(result)).not.toMatch(/private provider|private_customer_token/);
+    } else if (outcome === 'malformed') {
+      expect(result).toMatchObject({ availableModels: [], source: 'unavailable', refreshError: true, failureCause: {
+        phase: 'codex.models.list', errorClass: 'TypeError', errorCode: null, httpStatus: null,
+      } });
+    } else expect(result).toEqual([]);
   });
 
   it('declares exact app-server probes with host-owned diagnostics and cache policy', () => {
@@ -229,7 +292,8 @@ describe('CODEX_PREFLIGHT_SESSION_CONTROLS', () => {
     });
 
     await expect(CODEX_PREFLIGHT_SESSION_CONTROLS.probeModels(fixture.context))
-      .resolves.toEqual([expect.objectContaining({ id: 'gpt-5.5', name: 'GPT-5.5' })]);
+      .resolves.toEqual([expect.objectContaining({ id: 'default' }),
+        expect.objectContaining({ id: 'gpt-5.5', name: 'GPT-5.5' })]);
     expect(fixture.commands).toEqual([{
       toolId: 'codex-cli',
       args: ['app-server', '--listen', 'stdio://'],
@@ -272,6 +336,25 @@ describe('CODEX_PREFLIGHT_SESSION_CONTROLS', () => {
       args: ['app-server', '--listen', 'stdio://', '--enable', 'realtime_conversation'],
     })]);
     expect(fixture.notifications).toEqual([{ method: 'initialized', params: undefined }]);
+  });
+
+  it.each((['account/read', 'experimentalFeature/list'] as const).flatMap(failedMethod =>
+    [false, true].map(authentication => ({ failedMethod, authentication })),
+  ))('retains passive native failures from $failedMethod (authentication: $authentication)', async ({ failedMethod, authentication }) => {
+    const fixture = createPreflightContext({ request: async method => {
+      if (method === failedMethod) throw Object.assign(new TypeError('credential-bearing native failure'),
+        authentication ? { code: 'unauthorized' } : {});
+      if (method === 'initialize') return {};
+      if (method === 'account/read') return { requiresOpenaiAuth: true, account: { type: 'apiKey' } };
+      throw new Error(`Unexpected request: ${method}`);
+    } });
+    const result = await CODEX_PREFLIGHT_SESSION_CONTROLS.probePassiveRealtimeSetup(fixture.context);
+    expect(result).toMatchObject({ v: 1, status: authentication ? 'authentication_required' : 'unavailable', failureCause: {
+      phase: failedMethod === 'experimentalFeature/list' ? 'codex.realtime.feature_inspection' : 'capabilities.preflight.passive_realtime_setup',
+      errorClass: 'TypeError', errorCode: null, httpStatus: null,
+    } });
+    expect(AgentPassiveRealtimeSetupResultV1Schema.parse(result)).toEqual(result);
+    expect(JSON.stringify(result)).not.toContain('credential-bearing');
   });
 
   it('fails closed without opening an app-server scope when settings select ACP', async () => {

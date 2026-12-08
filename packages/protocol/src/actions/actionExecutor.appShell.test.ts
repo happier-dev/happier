@@ -2,13 +2,68 @@ import { describe, expect, it } from 'vitest';
 
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
 import { getActionSpec } from './actionSpecs.js';
-import { AppShellActionOutputSchemas, readNoticeInboxAccountIdV1 } from './appShellActionFamily.js';
+import { AppShellActionOutputSchemas, NewSessionDraftModelIntentSchema, readNoticeInboxAccountIdV1 } from './appShellActionFamily.js';
 import { ExternalActionExecutionAuthorizationV1Schema } from './externalActionApi.js';
 import { API_TOKEN_FULL_GRANT_V1 } from '../auth/apiTokenGrant.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
-import { isApprovalRequiredByActionsSettings } from './actionApprovalPolicy.js';
+import { ActionIdSchema } from './actionIds.js';
 
 describe('app shell Actions', () => {
+  it('retains source-qualified model refs in the existing draft model Action intent', async () => {
+    const { SessionModelSelectionV2Schema } = await import('../providers/selection/v2.js');
+    const { ProviderConnectionIdSchema } = await import('../providers/ids.js');
+    const agentTargetKey = 'agent:happier.agent.codex/codex';
+    const refs = [
+      { source: 'native', agentTargetKey, modelId: 'native-model' },
+      { source: 'account_provider_connection', agentTargetKey, modelId: 'account-model',
+        providerConnectionId: ProviderConnectionIdSchema.parse('pc-account') },
+    ];
+    for (const ref of refs) {
+      const selection = SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 1, ref });
+      const intent = { kind: 'selection', ref: selection.ref };
+      expect(NewSessionDraftModelIntentSchema.parse(intent)).toEqual(intent);
+    }
+    const retained = { kind: 'selection', ref: { agentTargetKey, modelId: 'native-model', providerConnectionId: null } };
+    expect(NewSessionDraftModelIntentSchema.parse(retained)).toEqual(retained);
+  });
+  it('admits an exact New Session Agent edit with closed selection inputs', () => {
+    const spec = getActionSpec(ActionIdSchema.parse('session.draft.agent.set'));
+    const input = { ref: { kind: 'newSession', instanceId: 'mounted-draft' }, agent: { kind: 'picker',
+      backendTarget: { kind: 'backend', backendId: 'codex' },
+      selection: { modelId: 'custom-model', sessionModeId: 'plan', configOverrides: { reasoning_effort: 'high' } },
+    } };
+    expect(spec.inputSchema.safeParse(input).success).toBe(true);
+    expect(spec.inputSchema.safeParse({ ...input, agent: { kind: 'mode', sessionModeId: null } }).success).toBe(true);
+    expect(spec.inputSchema.safeParse({ ...input, agent: { kind: 'config', configId: 'reasoning_effort', value: 'high' } }).success).toBe(true);
+    expect(spec.inputSchema.safeParse({ ...input, ref: { kind: 'session', sessionId: 'running-session' } }).success).toBe(true);
+    expect(spec.inputSchema.safeParse({ ...input, ref: { kind: 'pendingMessage', sessionId: 'running-session', localId: 'pending-1' } }).success).toBe(false);
+    expect(spec.inputSchema.safeParse({ ...input, agent: { ...input.agent,
+      selection: { ...input.agent.selection, arbitrary: true } } }).success).toBe(false);
+    expect(spec.inputSchema.safeParse({ ...input, agent: { ...input.agent,
+      selection: { ...input.agent.selection, configOverrides: { reasoning_effort: true } } } }).success).toBe(false);
+  });
+  it('admits an exact Session draft model edit while keeping directory edits New Session only', () => {
+    const ref = { kind: 'session', sessionId: 'running-session' };
+    expect(getActionSpec('session.draft.model.set').inputSchema.safeParse({ ref,
+      model: { kind: 'mode', modelId: 'chosen-model' } }).success).toBe(true);
+    expect(getActionSpec('session.draft.directory.set').inputSchema.safeParse({ ref,
+      directory: { kind: 'path', path: '/repo' } }).success).toBe(false);
+  });
+  it.each(['account_automation', 'present_user'] as const)(
+    'admits the own-Account Voice host with %s authority while refusing foreign and external callers', authority => {
+      const context = { surface: 'voice', authority, runtimeAccountId: 'owner', expectedAccountId: 'owner',
+        actionCaller: { kind: 'host' } } as const;
+      expect(readNoticeInboxAccountIdV1(context)).toBe('owner');
+      expect(readNoticeInboxAccountIdV1(context, 'read')).toBe('owner');
+      expect(readNoticeInboxAccountIdV1({ ...context, expectedAccountId: 'foreign' })).toBeNull();
+      expect(readNoticeInboxAccountIdV1({ ...context, actionCaller: {
+        kind: 'session', sessionId: 'worker', starterDepth: 0, turnDepth: 0,
+      } })).toBeNull();
+      expect(readNoticeInboxAccountIdV1({ ...context, externalActionCredential: {
+        accountId: 'owner', principalId: 'api', credentialId: 'token', grant: API_TOKEN_FULL_GRANT_V1,
+      } })).toBeNull();
+    },
+  );
   it('owns notice admission for native and signed own-Account agents while excluding foreign and external credentials', () => {
     const native = { surface: 'agent', authority: 'account_automation', runtimeAccountId: 'owner', expectedAccountId: 'owner',
       actionCaller: { kind: 'session', sessionId: 'worker', starterDepth: 0, turnDepth: 0 } } as const;
@@ -53,6 +108,20 @@ describe('app shell Actions', () => {
     expect(spec.outputSchema?.safeParse({ status: 'unavailable' }).success).toBe(true);
     expect(spec.outputSchema?.safeParse({ status: 'ready', rawStore: {} }).success).toBe(false);
   });
+  it('lets an own-Account agent request the Inbox Automation attention page without a mounted client', async () => {
+    const input = { projection: 'automation_attention', cursor: 'next-occurrence-page' };
+    const page = { status: 'automation_attention', runs: [], nextCursor: null };
+    const executor = createActionExecutor({
+      appShellAction: async (args: Parameters<NonNullable<ActionExecutorDeps['appShellAction']>>[0]) => {
+        expect(args.input).toEqual(input);
+        expect(args.context.expectedAccountId).toBe('owner');
+        return page;
+      },
+    } as unknown as ActionExecutorDeps);
+    await expect(executor.execute('inbox.get', input, { surface: 'agent', authority: 'account_automation',
+      runtimeAccountId: 'owner', actionCaller: { kind: 'session', sessionId: 'lead', starterDepth: 0, turnDepth: 0 },
+    })).resolves.toEqual({ ok: true, result: page });
+  });
   it('registers ordinary automated Inbox acknowledgement over exact Home addresses', () => {
     const spec = getActionSpec('inbox.mark_all_read');
     expect(spec.requiredAuthority).toBe('account_automation');
@@ -78,9 +147,7 @@ describe('app shell Actions', () => {
       let ownerRead = false;
       const settings = ActionsSettingsV1Schema.parse({ v: 1,
         actions: { [actionId]: { approvalRequiredSurfaces: ['voice'] } } });
-      const isActionApprovalRequired: NonNullable<ActionExecutorDeps['isActionApprovalRequired']> = (id, context) =>
-        isApprovalRequiredByActionsSettings(id, settings, context);
-      const executor = createActionExecutor({ isActionApprovalRequired,
+      const executor = createActionExecutor({ readActionsSettings: () => settings,
         appShellAction: async () => { ownerRead = true; throw new Error('Owner must not execute before approval'); },
       } as unknown as ActionExecutorDeps);
       const input = actionId === 'session.work.get' ? { sessionId: 'lead' }
@@ -101,7 +168,6 @@ describe('app shell Actions', () => {
           { serverId: 'home-b', sessionId: 'same-id', status: 'failed' },
         ] };
       },
-      isActionApprovalRequired: () => false,
     } as unknown as ActionExecutorDeps);
     const input = { targets: [
       { serverId: 'home-a', sessionId: 'same-id' },
@@ -115,11 +181,13 @@ describe('app shell Actions', () => {
         { serverId: 'home-b', sessionId: 'same-id', status: 'failed' },
       ] },
     });
-    expect(calls).toEqual([{ actionId: 'inbox.mark_all_read', input, context }]);
+    // The owner receives the exact addressed operands once; its executor context is internal.
+    expect(calls).toEqual([expect.objectContaining({ actionId: 'inbox.mark_all_read', input })]);
   });
 
   it('refuses draft deletion when its client owner is unavailable', async () => {
-    const executor = createActionExecutor({ isActionApprovalRequired: () => false } as unknown as ActionExecutorDeps);
+    const executor = createActionExecutor({
+      presentUserActionConfirmation: async () => true } as unknown as ActionExecutorDeps);
     await expect(executor.execute('session.draft.delete', { draftId: '00000000-0000-4000-8000-000000000001' }, {
       surface: 'ui', authority: 'present_user',
     })).resolves.toMatchObject({ ok: false, errorCode: 'unsupported_action' });

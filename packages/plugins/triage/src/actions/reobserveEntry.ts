@@ -1,13 +1,17 @@
+import { indexTriageAdmittedSourcesV1, readAccountDataSourceRecordsV1, type AccountDataSourceReadOptionsV1 } from '../corpus/configuration/accountDataSources.js';
+import { admitSourceFacts } from '@happier-dev/triage-protocol/v1';
 import type { TriageDataActionContext, TriageDataActionHandler } from './dataContext.js';
-import type { PluginCancellationOptions, } from '@happier-dev/plugin-sdk';
-import {
-  raceWithTimeout,
-  throwIfAborted,
-} from '@happier-dev/plugin-sdk/async';
+import { PluginError, type PluginCancellationOptions, type JsonValue } from '@happier-dev/plugin-sdk';
+import { throwIfAborted } from '@happier-dev/plugin-sdk/async';
+import type { ScmComparisonSource } from '@happier-dev/plugin-sdk/scm';
 import type {
   TriageConfiguredSourceInstanceV1,
   TriageEntryLocatorV1,
   TriageEntryRefV1,
+  TriageTaskFieldChoicesV1,
+  TriageTaskFieldsV1,
+  TriageSourceFailureV1,
+  TriageInvestigationDefaultsV1,
 } from '@happier-dev/triage-protocol/v1';
 
 import {
@@ -16,17 +20,16 @@ import {
   type CorpusQualificationRejectionV1,
 } from '../corpus/fold/qualify.js';
 import { bindCorpusCollections } from '../corpus/collections/bindCorpusCollections.js';
-import { CORPUS_SOURCE_INSTANCE_LIFECYCLE } from '../corpus/collections/ids.js';
-import { findConfiguredSourceInstanceRow } from '../corpus/configuration/administerConfiguredSourceInstance.js';
+import { admitConfiguredEntrySourceRow, readConfiguredEntrySourceRow } from '../corpus/configuration/readConfiguredSourceRows.js';
+import { disconnectedSourceError, sourceResourceReadError } from './resolveResource.js';
 import { renderSourceQualifiedId } from '../corpus/identity/components.js';
 import type { TriageAdmittedGetExecutorV1 } from '../composer/resolveForDispatch.js';
-import { TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1 } from '../manifest.js';
+import { TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1 } from '../targetedContributions.js';
 import { requireTriageAccountStorage } from '../requiredAccountStorage.js';
 import { toTriageWireObservation } from '../projection/listWindowWire.js';
-import { isTriageAccountCaller } from './callerSource.js';
 import {
-  indexTriageAdmittedSourcesV1,
-  type TriageAdmittedSourceV1,
+  indexTriageSourceAvailabilityFailuresV1,
+  type TriageSourceSnapshotV1,
 } from './listEntries.js';
 import type {
   TriageReobserveEntryActionInputV1,
@@ -37,25 +40,27 @@ export type TriageReobserveEntryInputV1 = Readonly<{
   entryRef: TriageEntryRefV1;
   sourceInstanceId: string;
   lastKnownLocator?: TriageEntryLocatorV1;
+  includeTaskFields?: true;
+  includeTaskFieldChoices?: true;
+  includeComparisonSource?: true;
 }>;
 
 export type TriageReobserveEntryResultV1 =
-  | Readonly<{ kind: 'observed'; observation: CorpusQualifiedObservationV1 }>
-  | Readonly<{ kind: 'unavailable' }>
+  | Readonly<{ kind: 'observed'; observation: CorpusQualifiedObservationV1; taskFields?: TriageTaskFieldsV1; taskFieldChoices?: TriageTaskFieldChoicesV1; detailData?: JsonValue; investigationDefaults?: TriageInvestigationDefaultsV1; comparisonSource?: ScmComparisonSource }>
+  | Readonly<{ kind: 'unavailable'; failure?: TriageSourceFailureV1 }>
   | Readonly<{ kind: 'rejected'; reason: CorpusQualificationRejectionV1 }>;
 
 export type TriageReobserveEntryDepsV1 = Readonly<{
+  requestId?: string;
   /** Exact active configured-instance storage read. */
   readConfiguredInstance(
     sourceInstanceId: string,
-    options?: PluginCancellationOptions,
+    options?: AccountDataSourceReadOptionsV1,
   ): Promise<TriageConfiguredSourceInstanceV1 | null>;
-  readAdmittedSources(options?: PluginCancellationOptions): Promise<readonly TriageAdmittedSourceV1[]>;
+  readSourceSnapshot(options?: PluginCancellationOptions): Promise<TriageSourceSnapshotV1>;
   executeGet: TriageAdmittedGetExecutorV1;
   nowMs(): number;
   signal?: AbortSignal;
-  /** Owner-private test injection; never a source-facing deadline override. */
-  getDeadlineMs?: number;
 }>;
 
 function sameSource(
@@ -79,26 +84,30 @@ export async function reobserveTriageEntry(
   deps: TriageReobserveEntryDepsV1,
 ): Promise<TriageReobserveEntryResultV1> {
   throwIfAborted(deps.signal);
-  const deadline = new AbortController();
+  const invocationController = new AbortController();
   const invocationSignal = deps.signal === undefined
-    ? deadline.signal
-    : AbortSignal.any([deps.signal, deadline.signal]);
+    ? invocationController.signal
+    : AbortSignal.any([deps.signal, invocationController.signal]);
   const options: PluginCancellationOptions = {
     signal: invocationSignal,
   };
   const invocation = (async (): Promise<TriageReobserveEntryResultV1> => {
-    const [configured, admitted] = await Promise.all([
-      deps.readConfiguredInstance(input.sourceInstanceId, options),
-      deps.readAdmittedSources(options),
-    ]);
+    const sourceSnapshot = await deps.readSourceSnapshot(options);
+    throwIfAborted(invocationSignal);
+    const sources = indexTriageAdmittedSourcesV1(sourceSnapshot.contributions);
+    const configured = await deps.readConfiguredInstance(input.sourceInstanceId, {
+      ...options, accountDataSources: readAccountDataSourceRecordsV1(sources),
+    });
     throwIfAborted(invocationSignal);
     if (configured === null || !sameSource(configured, input.entryRef)) {
       return { kind: 'unavailable' };
     }
 
-    const contribution = indexTriageAdmittedSourcesV1(admitted)
-      .get(renderSourceQualifiedId(input.entryRef.source));
-    if (contribution === undefined) return { kind: 'unavailable' };
+    const contribution = sources.get(renderSourceQualifiedId(input.entryRef.source));
+    if (contribution === undefined) {
+      const failure = indexTriageSourceAvailabilityFailuresV1(sourceSnapshot, deps.requestId).get(input.entryRef.source.pluginId);
+      return { kind: 'unavailable', ...(failure === undefined ? {} : { failure }) };
+    }
 
     const observed = await deps.executeGet(contribution.operations.get, {
       v: 1,
@@ -111,6 +120,7 @@ export async function reobserveTriageEntry(
       ...(input.lastKnownLocator === undefined
         ? {}
         : { lastKnownLocator: input.lastKnownLocator }),
+      ...(input.includeTaskFieldChoices === true ? { includeTaskFieldChoices: true as const } : {}),
     }, options);
     const qualified = qualifySourceObservation({
       source: input.entryRef.source,
@@ -121,22 +131,23 @@ export async function reobserveTriageEntry(
       requestedEntryRef: input.entryRef,
     });
     return qualified.status === 'qualified'
-      ? { kind: 'observed', observation: qualified.observation }
+      ? { kind: 'observed', observation: qualified.observation,
+          ...(input.includeTaskFields === true && observed.kind === 'present' && observed.taskFields !== undefined
+            ? { taskFields: observed.taskFields } : {}),
+          ...(input.includeTaskFieldChoices === true && observed.kind === 'present' && observed.taskFieldChoices !== undefined
+            ? { taskFieldChoices: observed.taskFieldChoices } : {}),
+          ...(input.includeComparisonSource === true && observed.kind === 'present' && observed.comparisonSource !== undefined
+            ? { comparisonSource: observed.comparisonSource } : {}),
+          ...(observed.kind === 'present' && observed.detailData !== undefined ? { detailData: observed.detailData } : {}),
+          ...(observed.kind === 'present' && observed.investigationDefaults !== undefined
+            ? { investigationDefaults: observed.investigationDefaults } : {}) }
       : { kind: 'rejected', reason: qualified.reason };
   })();
-  if (deps.getDeadlineMs === undefined) {
-    try {
-      return await invocation;
-    } finally {
-      deadline.abort();
-    }
+  try {
+    return await invocation;
+  } finally {
+    invocationController.abort();
   }
-  const settled = await raceWithTimeout(invocation, deps.getDeadlineMs);
-  deadline.abort();
-  throwIfAborted(deps.signal);
-  if (settled.type === 'timeout') return { kind: 'unavailable' };
-  if (settled.type === 'rejected') throw settled.error;
-  return settled.value;
 }
 
 export function createTriageReobserveEntryActionHandler(): TriageDataActionHandler<
@@ -144,37 +155,51 @@ export function createTriageReobserveEntryActionHandler(): TriageDataActionHandl
   TriageReobserveEntryActionResultV1
 > {
   return async (input, context: TriageDataActionContext) => {
-    if (!isTriageAccountCaller(context)) return { kind: 'invalidCaller' };
     const { sourceInstances } = bindCorpusCollections(requireTriageAccountStorage(context));
     const result = await reobserveTriageEntry(input, {
-      readConfiguredInstance: async (sourceInstanceId, options) => {
-        const row = await findConfiguredSourceInstanceRow(sourceInstances, sourceInstanceId, options);
-        return row?.value.lifecycle === CORPUS_SOURCE_INSTANCE_LIFECYCLE.active
-          ? row.value.configured
-          : null;
+      requestId: context.requestId,
+      readConfiguredInstance: async (_sourceInstanceId, options) => {
+        const row = await readConfiguredEntrySourceRow(sourceInstances, input, options);
+        return admitConfiguredEntrySourceRow(row, input.entryRef.source, input.forSessionPullRequest)?.value.configured ?? null;
       },
-      readAdmittedSources: async (options) => {
+      readSourceSnapshot: async (options) => {
         const observation = context.services.targetedContributions.observeForSelf(
           TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1,
           { onInvalidated: () => {} },
         );
         try {
-          return (await observation.readCurrent(options)).contributions;
+          return await observation.readCurrent(options);
         } finally {
           observation.dispose();
         }
       },
-      executeGet: async (operation, getInput, options) => await context.services.actions
-        .executeAdmittedTargetedOperation(operation, getInput, options ?? {}),
+      executeGet: async (operation, getInput, options) => admitSourceFacts(await context.services.actions
+        .executeAdmittedTargetedOperation(operation, getInput, options ?? {})),
       nowMs: () => Date.now(),
       ...(context.signal ? { signal: context.signal } : {}),
     });
+    if (input.forSessionPullRequest) {
+      const failure = result.kind === 'unavailable' ? result.failure
+        : result.kind === 'observed' && result.observation.outcome.kind === 'unresolved'
+          ? result.observation.outcome.failure : undefined;
+      if (failure) throw sourceResourceReadError(failure);
+      if (result.kind === 'unavailable') throw disconnectedSourceError();
+      if (result.kind !== 'observed' || !result.comparisonSource) throw new PluginError({
+        code: 'sourceUnavailable', effectAttempted: false,
+        message: 'The pull request could not be read from its connected source.',
+      });
+    }
     if (result.kind === 'observed') {
       const { entryRef, ...observation } = result.observation;
-      return { kind: 'observed', entryRef, observation: toTriageWireObservation(observation) };
+      return { kind: 'observed', entryRef, observation: toTriageWireObservation(observation),
+        ...(result.taskFields === undefined ? {} : { taskFields: result.taskFields }),
+        ...(result.taskFieldChoices === undefined ? {} : { taskFieldChoices: result.taskFieldChoices }),
+        ...(result.investigationDefaults === undefined ? {} : { investigationDefaults: result.investigationDefaults }),
+        ...(result.comparisonSource === undefined ? {} : { comparisonSource: result.comparisonSource }),
+        ...(result.detailData === undefined ? {} : { detailData: result.detailData }) };
     }
     return result.kind === 'unavailable'
-      ? { kind: 'unavailable' }
+      ? result
       : { kind: 'rejected' };
   };
 }

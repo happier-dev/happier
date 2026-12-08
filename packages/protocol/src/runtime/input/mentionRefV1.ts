@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
 /**
  * `MentionRefV1` is the one-way persisted, transmitted and publicly exported shape
@@ -48,9 +48,6 @@ export const MENTION_BOUNDS = {
   maxRefChars: MAX_MENTION_REF_CHARS,
   maxTokenChars: 2 * MAX_MENTION_LABEL_CHARS + MAX_MENTION_REF_CHARS + 16,
   maxLabelChars: MAX_MENTION_LABEL_CHARS,
-  maxReferenceBlockChars: 2_000,
-  /** Bounds the sum of all resolved reference context in one message (D-27). */
-  maxResolvedContextChars: 2_000,
 } as const;
 
 /**
@@ -68,7 +65,7 @@ const MENTION_REF_SCHEME_PATTERN = /^[A-Za-z][A-Za-z0-9+.-]*$/;
 const MENTION_REF_PERCENT_ESCAPE = /^%[0-9A-Fa-f]{2}/;
 
 /** One encoder for every call: refs are parsed on each composer keystroke, once per reference. */
-let utf8Encoder: TextEncoder | null = null;
+let utf8Encoder: InstanceType<typeof TextEncoder> | null = null;
 const encodeUtf8 = (value: string): Uint8Array => (utf8Encoder ??= new TextEncoder()).encode(value);
 
 export function encodeMentionRefComponent(value: string): string {

@@ -1,0 +1,114 @@
+import { COMMUNITY_INDEX_ACTION_IDS_V1 as ids } from '../actionIds.js';
+import { homeDomainActionRow } from './homeDomainRow.js';
+import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
+import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { z } from '../../zodRuntimePolicy.js';
+import {
+  COMMUNITY_INDEX_HTTP_PATH_V1,
+  CommunityIndexAdoptionReceiptV1Schema,
+  CommunityIndexCreatorParamsV1Schema,
+  CommunityIndexFollowInputV1Schema,
+  CommunityIndexFollowingV1Schema,
+  CommunityIndexLikeInputV1Schema,
+  CommunityIndexListingUpdateReceiptV1Schema,
+  CommunityIndexMetadataPatchV1Schema,
+  CommunityIndexModerateInputV1Schema,
+  CommunityIndexModerationReceiptV1Schema,
+  CommunityIndexPresentUserReportInputV1Schema,
+  CommunityIndexReportDetailsInputV1Schema,
+  CommunityIndexReportParamsV1Schema,
+  CommunityIndexReportReceiptV1Schema,
+  CommunityIndexReportsV1Schema,
+  CommunityIndexPublishInputV1Schema,
+  CommunityIndexPublishReceiptV1Schema,
+  CommunityIndexSlugParamsV1Schema,
+  CommunityIndexVersionInputV1Schema,
+} from '../../registries/communityIndexV1.js';
+
+const root = COMMUNITY_INDEX_HTTP_PATH_V1;
+const listing = `${root}/listings/:slug`;
+const operator = `${root}/operator`;
+const listingModerationInput = lazyZodSchema(() => z.strictObject({ ...CommunityIndexSlugParamsV1Schema.shape, ...CommunityIndexModerateInputV1Schema.shape }));
+const reportModerationInput = lazyZodSchema(() => z.strictObject({ ...CommunityIndexReportParamsV1Schema.shape, ...CommunityIndexModerateInputV1Schema.shape }));
+const adoption = {
+  approval: { result: 'required' }, safety: 'safe', sideEffectClass: 'write',
+  outputSchema: CommunityIndexAdoptionReceiptV1Schema,
+} as const;
+const moderation = {
+  approval: { result: 'required' }, safety: 'danger', sideEffectClass: 'danger', agent: false,
+  outputSchema: CommunityIndexModerationReceiptV1Schema,
+} as const;
+const publication = {
+  approval: { result: 'required' },
+  approvalPolicy: { uiConfirmation: 'policy' },
+  safety: 'danger', sideEffectClass: 'danger', mcp: true,
+} as const;
+
+const presentUserReport = {
+  approval: { result: 'required' },
+  approvalPolicy: { uiConfirmation: 'policy' },
+  safety: 'safe', sideEffectClass: 'write', agent: false,
+  outputSchema: CommunityIndexReportReceiptV1Schema,
+} as const;
+
+export const COMMUNITY_INDEX_ACTION_SPECS_V1 = lazyActionSpecArray(() => Object.freeze([
+  homeDomainActionRow({ ...publication, id: ids.publish, title: 'Publish to Store',
+    description: 'Publish the reviewed plaintext payload and public byline to the selected Community Index.',
+    cliPath: ['store', 'publish'], path: `${root}/listings`,
+    inputSchema: CommunityIndexPublishInputV1Schema, outputSchema: CommunityIndexPublishReceiptV1Schema }),
+  homeDomainActionRow({ ...publication, id: ids.publishVersion, title: 'Publish Store listing version',
+    description: 'Publish new reviewed plaintext for an existing Community listing.',
+    cliPath: ['store', 'listing', 'publish-version'], path: `${listing}/versions`,
+    inputSchema: lazyZodSchema(() => z.strictObject({
+      ...CommunityIndexSlugParamsV1Schema.shape, ...CommunityIndexVersionInputV1Schema.shape,
+    })), outputSchema: CommunityIndexPublishReceiptV1Schema }),
+  homeDomainActionRow({ ...publication, id: ids.updateMetadata, title: 'Edit Store listing',
+    description: 'Update the public metadata of an existing listing.',
+    cliPath: ['store', 'listing', 'update-metadata'], path: listing, method: 'PATCH',
+    inputSchema: lazyZodSchema(() => z.strictObject({
+      ...CommunityIndexSlugParamsV1Schema.shape, ...CommunityIndexMetadataPatchV1Schema.shape,
+    }).check(z.refine(({ slug: _slug, ...patch }) => CommunityIndexMetadataPatchV1Schema.safeParse(patch).success))),
+    outputSchema: CommunityIndexListingUpdateReceiptV1Schema }),
+  homeDomainActionRow({ ...publication, id: ids.withdraw, title: 'Withdraw Store listing',
+    description: 'Withdraw an existing Community listing from discovery.', cliPath: ['store', 'withdraw'],
+    path: `${listing}/withdraw`, method: 'DELETE', inputSchema: CommunityIndexSlugParamsV1Schema,
+    outputSchema: CommunityIndexListingUpdateReceiptV1Schema }),
+  homeDomainActionRow({ ...adoption, id: ids.use, title: 'Record Store use',
+    description: 'Record adoption of a Community listing after the copy succeeds.', cliPath: ['store', 'use'],
+    path: `${listing}/use`, inputSchema: CommunityIndexSlugParamsV1Schema }),
+  homeDomainActionRow({ ...adoption, id: ids.like, title: 'Set Store listing like',
+    description: 'Like a Community listing or remove your like.', cliPath: ['store', 'listing', 'like'], path: `${listing}/like`,
+    inputSchema: lazyZodSchema(() => z.strictObject({ ...CommunityIndexSlugParamsV1Schema.shape, ...CommunityIndexLikeInputV1Schema.shape })) }),
+  homeDomainActionRow({ ...adoption, id: ids.follow, title: 'Set Store creator follow',
+    description: 'Follow or unfollow a Community creator.', cliPath: ['store', 'creator', 'follow'], path: `${root}/creators/:accountId/follow`,
+    inputSchema: lazyZodSchema(() => z.strictObject({ ...CommunityIndexCreatorParamsV1Schema.shape, ...CommunityIndexFollowInputV1Schema.shape })) }),
+  homeDomainActionRow({ id: ids.following, title: 'List followed Store creators',
+    description: 'Read live Community listings from creators you follow.', cliPath: ['store', 'following', 'list'],
+    approval: { result: 'none' }, safety: 'safe', sideEffectClass: 'read',
+    method: 'GET', path: `${root}/following`, inputSchema: z.strictObject({}), outputSchema: CommunityIndexFollowingV1Schema }),
+  { ...homeDomainActionRow({ ...presentUserReport, id: ids.report, title: 'Report Store listing',
+    description: 'Send a report or copyright notice to the Community Index operator.',
+    cliPath: ['store', 'listing', 'report'], path: `${listing}/reports`,
+    inputSchema: lazyZodSchema(() => z.strictObject({
+      ...CommunityIndexSlugParamsV1Schema.shape, ...CommunityIndexPresentUserReportInputV1Schema.shape,
+    })) }), requiredAuthority: 'present_user' as const },
+  { ...homeDomainActionRow({ ...presentUserReport, id: ids.appeal, title: 'Appeal Store listing restriction',
+    description: 'Send the publisher’s appeal or counter-notice to the Community Index operator.',
+    cliPath: ['store', 'listing', 'appeal'], path: `${listing}/appeal`,
+    inputSchema: lazyZodSchema(() => z.strictObject({
+      ...CommunityIndexSlugParamsV1Schema.shape, ...CommunityIndexReportDetailsInputV1Schema.shape,
+    })) }), requiredAuthority: 'present_user' as const },
+  homeDomainActionRow({ id: ids.reports, title: 'List Community Index reports',
+    description: 'Read open Community Index reports as a Home operator.', cliPath: ['operator', 'community-index', 'reports', 'list'],
+    approval: { result: 'required' }, safety: 'safe', sideEffectClass: 'read', agent: false,
+    method: 'GET', path: `${operator}/reports`, inputSchema: z.strictObject({}), outputSchema: CommunityIndexReportsV1Schema }),
+  homeDomainActionRow({ ...moderation, id: ids.restrict, title: 'Restrict Store listing',
+    description: 'Remove a Community listing from discovery and direct reads with an audited reason.',
+    cliPath: ['operator', 'community-index', 'listing', 'restrict'], path: `${operator}/listings/:slug/restrict`, inputSchema: listingModerationInput }),
+  homeDomainActionRow({ ...moderation, id: ids.restore, title: 'Restore Store listing',
+    description: 'Restore a restricted Community listing with an audited reason.',
+    cliPath: ['operator', 'community-index', 'listing', 'restore'], path: `${operator}/listings/:slug/restore`, inputSchema: listingModerationInput }),
+  homeDomainActionRow({ ...moderation, id: ids.dismiss, title: 'Dismiss Community Index report',
+    description: 'Dismiss a Community Index report with an audited reason.',
+    cliPath: ['operator', 'community-index', 'report', 'dismiss'], path: `${operator}/reports/:reportId/dismiss`, inputSchema: reportModerationInput }),
+] as const));

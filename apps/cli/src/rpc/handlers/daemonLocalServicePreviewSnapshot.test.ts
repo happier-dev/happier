@@ -10,7 +10,6 @@ import {
 import type { RpcHandlerRegistrar } from '@/api/rpc/types';
 
 import {
-    isDaemonLocalServicePreviewLifecycleError,
     registerDaemonLocalServicePreviewSnapshotHandler,
 } from './daemonLocalServicePreviewSnapshot';
 import { createLocalServicePreviewRoutes } from '@/daemon/local/services/preview/routes';
@@ -116,7 +115,7 @@ describe('daemon local service preview snapshot rpc handler', () => {
                     rootPath: homeDir, createdAtMs: 1 };
                 const declaration = { workspaceRefId: workspace.id, selection: { kind: 'manifest' as const, name: 'web' } };
                 let stopped = false;
-                const handle = await owner.superviseProject({ workspace, declaration, cwd: homeDir,
+                const handle = await owner.superviseProject({ kind: 'workspace', workspace, declaration, cwd: homeDir,
                     serviceId: 'declared-web', specIdentity: 'declared-web', isCurrent: () => true,
                     requester: { serverId: homeId, accountId: 'starter', machineId: workspace.machineId, installationId: 'installation' },
                     // Only the external native process lifecycle is substituted.
@@ -126,10 +125,11 @@ describe('daemon local service preview snapshot rpc handler', () => {
                             stop: async () => { stopped = true; return { status: 'stopped' }; } } } },
                     authorizeLaunch: async () => ({ command: process.execPath, args: ['-e', ''], env: {}, release: async () => undefined }),
                 });
+                let verifications = 0;
                 const rpc = new RpcHandlerManager({ scopePrefix: workspace.machineId, localMachineId: workspace.machineId,
                     encryptionMode: 'plain', logger() {}, authorizeRequest: request => authorizeMachineRpcRequest(request, {
                         machineId: workspace.machineId, resolveCustodianAccountId: async () => 'starter',
-                        resolveInstallationId: () => 'installation', verifyMachineAdmission: async () => true,
+                        resolveInstallationId: () => 'installation', verifyMachineAdmission: async () => { verifications++; return true; },
                     }) });
                 registerDaemonLocalServicePreviewSnapshotHandler(rpc, { projectManagedServices: owner,
                     machineId: workspace.machineId, serverId: profile.id });
@@ -140,18 +140,14 @@ describe('daemon local service preview snapshot rpc handler', () => {
                     machineAdmission: { actorAccountId: 'starter', custodianAccountId: 'starter', machineId: workspace.machineId,
                         installationId: 'installation', role: 'manage', encryptionMode: 'plain' } });
                 expect(await read()).toMatchObject({ kind: 'refused', reasonCode: 'service_unavailable' });
-                const accessLoss = { serverId: profile.id, accountId: 'starter',
-                    machineId: workspace.machineId, installationId: 'installation' };
-                const currentLoss = { verifyCurrentMachineAdmission: async () => true };
-                expect(await owner.stopForAccessLoss(accessLoss, currentLoss)).toEqual([]);
                 await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: profile.id, observation: 'exact',
                     descriptor: { v: 1, homeServerIdentityId: homeId, canonicalServerUrl: profile.serverUrl,
                         revision: 1, endpoints: [{ kind: 'https', url: profile.serverUrl }] } });
+                const beforeRead = verifications;
                 expect(await read()).toMatchObject({ v: 1, kind: 'admitted', instanceId: handle.instanceId,
                     serviceTarget: target, starterAccountId: 'starter', endpoint: { scheme: 'http', host: '127.0.0.1', port: 4312 } });
-                expect(await owner.stopForAccessLoss({ ...accessLoss, serverId: 'srv_foreign_home' }, currentLoss)).toEqual([]);
-                expect(await owner.stopForAccessLoss(accessLoss, currentLoss))
-                    .toMatchObject([{ status: 'stopped', instanceId: handle.instanceId }]);
+                expect(verifications - beforeRead).toBe(1);
+                await handle.stop();
                 expect(stopped).toBe(true);
                 expect(await read()).toMatchObject({ kind: 'refused', reasonCode: 'service_unavailable' });
             } finally {
@@ -276,7 +272,7 @@ describe('daemon local service preview snapshot rpc handler', () => {
         expect(response.snapshot.previews).toHaveLength(0);
     });
 
-    it('maps a daemon route refusal to a lifecycle error carrying the reason code', async () => {
+    it('returns a typed daemon refusal while preserving the legacy raw RPC message', async () => {
         const { handlers, registrar } = createRegistrar();
         registerDaemonLocalServicePreviewSnapshotHandler(registrar, {
             localServicesPreview: createLifecycleRoutes(),
@@ -286,9 +282,7 @@ describe('daemon local service preview snapshot rpc handler', () => {
         await expect(dispatch?.({
             machineId: 'a-different-machine',
             inventoryEntryId: 'entry-vite',
-        })).rejects.toSatisfy((error: unknown) => (
-            isDaemonLocalServicePreviewLifecycleError(error)
-            && error.reasonCode === 'wrong_machine'
-        ));
+        })).resolves.toMatchObject({ ok: false, errorCode: 'wrong_machine',
+            error: 'local_service_preview_lifecycle_refused:wrong_machine' });
     });
 });

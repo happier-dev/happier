@@ -3,7 +3,7 @@ import { View } from 'react-native';
 
 import type { HappierUiTheme } from '../../environment/types.js';
 import { useOptionalHappierUiTypography } from '../../environment/context.js';
-import { HAPPIER_TONE_COLOR_TOKEN, type HappierTone } from '../semantics.js';
+import { HAPPIER_TONE_COLOR_TOKEN, resolveHappierToneTextColor, type HappierTone } from '../semantics.js';
 import { HappierText } from '../text/Text.js';
 import { resolveHappierTypeRoleStyle } from '../text/typeRole.js';
 
@@ -53,6 +53,8 @@ export const HAPPIER_REVIEW_SEVERITY_METRICS = Object.freeze({
   labelDotPx: 6,
   railDotPx: 7,
   gapPx: 6,
+  /** A finding line's severity column: wide enough for "● Medium", so titles share one left edge. */
+  columnPx: 72,
 });
 
 export type HappierReviewSeveritySignProps = Readonly<{
@@ -96,9 +98,10 @@ export function HappierReviewSeveritySign(
       />
     );
   }
+  const labelColor = resolveHappierToneTextColor(props.theme, HAPPIER_REVIEW_SEVERITY_TONE[props.severity]);
   const textStyle = {
     ...resolveHappierTypeRoleStyle('body', props.theme, typography, 'semiBold'),
-    color,
+    color: labelColor,
   };
   return (
     <View
@@ -115,7 +118,7 @@ export function HappierReviewSeveritySign(
       />
       {isValidElement<{ style?: unknown }>(props.label) ? (
         cloneElement(props.label, {
-          style: [props.label.props.style, { color }],
+          style: [props.label.props.style, { color: labelColor }],
         })
       ) : (
         <HappierText style={textStyle}>{props.label}</HappierText>

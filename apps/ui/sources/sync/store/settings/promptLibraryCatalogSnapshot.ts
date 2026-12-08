@@ -1,6 +1,7 @@
 import type { PromptLibraryCatalogSnapshotV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { readPromptLibraryCatalogRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PromptLibraryCatalogKeyV1Schema, type PromptLibraryCatalogKeyV1, type PromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { createRowInventoryReceiptOrdering } from './rowInventoryReceiptOrdering';
 import type { ReachRulesV1 } from '@happier-dev/protocol/reach/reachRuleV1';
@@ -20,11 +21,63 @@ type StoredSnapshot = Readonly<{ scope: ServerAccountScope; projection: PromptLi
 const snapshots = new Map<string, StoredSnapshot>();
 const receiptOrdering = createRowInventoryReceiptOrdering();
 const listeners = new Set<() => void>();
+const rowListeners = new Map<string, Set<() => void>>();
 const admissionLossReasons = ['account-mode-mismatch', 'encryption-material-unavailable', 'unauthorized', 'forbidden',
     'account-not-found', 'account-inconsistent', 'invalid-stored-content'];
 const loading = Object.freeze({ status: 'loading', value: null, revision: 'absent', sourceSettingsVersion: null, stale: true } as const);
+
+function rowListenerKey(scopeKey: string, key: PromptLibraryCatalogKeyV1): string {
+    return `${scopeKey}\0${key}`;
+}
+
+function sameValueSnapshot<K extends PromptLibraryCatalogKeyV1>(
+    left: PromptLibraryCatalogValueSnapshot<K> | undefined,
+    right: PromptLibraryCatalogValueSnapshot<K>,
+): boolean {
+    return left !== undefined
+        && left.status === right.status
+        && left.value === right.value
+        && left.revision === right.revision
+        && left.sourceSettingsVersion === right.sourceSettingsVersion
+        && left.stale === right.stale
+        && left.reason === right.reason;
+}
+
+function notifyCatalogListeners(scopeKey: string, changedKeys?: Iterable<PromptLibraryCatalogKeyV1>): void {
+    for (const listener of [...listeners]) listener();
+    const keys = changedKeys ?? PromptLibraryCatalogKeyV1Schema.options;
+    for (const key of keys) {
+        const bucket = rowListeners.get(rowListenerKey(scopeKey, key));
+        if (!bucket) continue;
+        for (const listener of [...bucket]) listener();
+    }
+}
+
 export function subscribePromptLibraryCatalogSnapshots(listener: () => void): () => void {
     listeners.add(listener); return () => { listeners.delete(listener); };
+}
+export function subscribePromptLibraryCatalogRow(scope: ServerAccountScope, key: PromptLibraryCatalogKeyV1, listener: () => void): () => void {
+    const scopeKey = serverAccountScopeKeySuffix(scope);
+    const bucketKey = rowListenerKey(scopeKey, key);
+    let previous = getPromptLibraryCatalogValue(scope, key);
+    const wrapped = () => {
+        const next = getPromptLibraryCatalogValue(scope, key);
+        if (previous === next) return;
+        previous = next;
+        listener();
+    };
+    let bucket = rowListeners.get(bucketKey);
+    if (!bucket) {
+        bucket = new Set();
+        rowListeners.set(bucketKey, bucket);
+    }
+    bucket.add(wrapped);
+    return () => {
+        const current = rowListeners.get(bucketKey);
+        if (!current) return;
+        current.delete(wrapped);
+        if (current.size === 0) rowListeners.delete(bucketKey);
+    };
 }
 export function getPromptLibraryCatalogValue<K extends PromptLibraryCatalogKeyV1>(scope: ServerAccountScope | null | undefined, key: K): PromptLibraryCatalogValueSnapshot<K> {
     const snapshot = scope ? snapshots.get(serverAccountScopeKeySuffix(scope)) : undefined;
@@ -43,8 +96,9 @@ function withSkillRuleDrafts(snapshot: StoredSnapshot, drafts = snapshot.skillRu
         ...[...drafts].flatMap(([skillId, rules]) => rules.map(rule => ({ ...rule, skillId })))];
     const value = { ...base.value, rules };
     const previousValue = snapshot.skillRulesView?.value;
-    const next = { ...base, value: previousValue && JSON.stringify(previousValue) === JSON.stringify(value) ? previousValue : value };
-    const view = snapshot.skillRulesView && JSON.stringify(snapshot.skillRulesView) === JSON.stringify(next) ? snapshot.skillRulesView : next;
+    const nextValue = previousValue && sameStrictJsonValue(previousValue, value) ? previousValue : value;
+    const next: PromptLibraryCatalogValueSnapshot<'skill-rules'> = { ...base, value: nextValue };
+    const view = sameValueSnapshot(snapshot.skillRulesView, next) ? snapshot.skillRulesView! : next;
     return { ...snapshot, skillRuleDrafts: drafts, skillRulesView: view };
 }
 /** The existing catalog publishes one item's pending reach to every mounted consumer. */
@@ -57,7 +111,7 @@ export function publishPromptLibrarySkillRulesDraft(scope: ServerAccountScope, s
     const next = withSkillRuleDrafts(previous, drafts);
     snapshots.set(key, next);
     if (next.skillRulesView === previous.skillRulesView) return;
-    for (const listener of [...listeners]) listener();
+    notifyCatalogListeners(key, ['skill-rules']);
 }
 export function getPromptLibraryCatalogSnapshot(scope: ServerAccountScope): PromptLibraryCatalogProjection | null {
     return snapshots.get(serverAccountScopeKeySuffix(scope))?.projection ?? null;
@@ -81,10 +135,11 @@ export function applyPromptLibraryCatalogAcknowledgedRecord(scope: ServerAccount
     snapshots.set(scopeKey, withSkillRuleDrafts({ scope, values, skillRuleDrafts: previous?.skillRuleDrafts,
         skillRulesView: previous?.skillRulesView, projection: { catalog: nextCatalog,
         rawSettings: previous?.projection.rawSettings ?? {}, sourceSettingsVersion: previous?.projection.sourceSettingsVersion ?? 0 } }));
-    for (const listener of [...listeners]) listener();
+    notifyCatalogListeners(scopeKey, [record.key]);
 }
+/** Account admission and read freshness are separate: stale data can display, but grants no row write authority. */
 export function applyPromptLibraryCatalogSnapshot(scope: ServerAccountScope, projection: PromptLibraryCatalogProjection, current: boolean,
-    changedKeys?: readonly PromptLibraryCatalogKeyV1[]): void {
+    changedKeys?: readonly PromptLibraryCatalogKeyV1[], stale = false): void {
     if (!current) return;
     const scopeKey = serverAccountScopeKeySuffix(scope);
     const previous = snapshots.get(scopeKey);
@@ -121,6 +176,7 @@ export function applyPromptLibraryCatalogSnapshot(scope: ServerAccountScope, pro
         }
     }
     const values = new Map<PromptLibraryCatalogKeyV1, PromptLibraryCatalogValueSnapshot<PromptLibraryCatalogKeyV1>>();
+    const actualChangedKeys: PromptLibraryCatalogKeyV1[] = [];
     let changed = !previous;
     for (const key of PromptLibraryCatalogKeyV1Schema.options) {
         const old = previous?.values.get(key);
@@ -135,23 +191,32 @@ export function applyPromptLibraryCatalogSnapshot(scope: ServerAccountScope, pro
                 values.set(key, old);
                 continue;
             }
-            const value = old?.value && JSON.stringify(old.value) === JSON.stringify(read.record.value) ? old.value : read.record.value;
-            next = { status: 'ready', value, revision: read.revision,
-                sourceSettingsVersion: read.authority === 'inactive' ? projection.sourceSettingsVersion : null, stale: false };
+            const value = old?.value && sameStrictJsonValue(old.value, read.record.value) ? old.value : read.record.value;
+            next = { status: stale ? 'loading' : 'ready', value, revision: read.revision,
+                sourceSettingsVersion: read.authority === 'inactive' ? projection.sourceSettingsVersion : null, stale,
+                ...(stale ? { reason: 'loading' } : {}) };
         } else {
             const withdraw = admissionLossReasons.includes(read.reason);
             next = { status: read.reason === 'loading' ? 'loading' : 'unavailable', value: withdraw ? null : old?.value ?? null,
                 revision: old?.revision ?? 'absent', sourceSettingsVersion: old?.sourceSettingsVersion ?? null,
                 stale: true, reason: read.reason };
         }
-        if (old && JSON.stringify(old) === JSON.stringify(next)) next = old;
-        changed ||= next !== old;
+        if (sameValueSnapshot(old, next)) next = old!;
+        if (next !== old) {
+            changed = true;
+            actualChangedKeys.push(key);
+        }
         values.set(key, next);
     }
-    snapshots.set(scopeKey, withSkillRuleDrafts({ scope, projection, values, skillRuleDrafts: values.get('skill-rules')?.value ? previous?.skillRuleDrafts : undefined,
-        skillRulesView: previous?.skillRulesView }));
+    const nextSnapshot = withSkillRuleDrafts({ scope, projection, values, skillRuleDrafts: values.get('skill-rules')?.value ? previous?.skillRuleDrafts : undefined,
+        skillRulesView: previous?.skillRulesView });
+    snapshots.set(scopeKey, nextSnapshot);
+    if (nextSnapshot.skillRulesView !== previous?.skillRulesView && !actualChangedKeys.includes('skill-rules')) {
+        changed = true;
+        actualChangedKeys.push('skill-rules');
+    }
     if (!changed) return;
-    for (const listener of [...listeners]) listener();
+    notifyCatalogListeners(scopeKey, !previous ? undefined : actualChangedKeys);
 }
 /** Targeted refreshes retain sibling authority and never start catalog maintenance. */
 export function beginPromptLibraryCatalogRowsLoad(scope: ServerAccountScope, keys: readonly PromptLibraryCatalogKeyV1[]): void {
@@ -159,19 +224,19 @@ export function beginPromptLibraryCatalogRowsLoad(scope: ServerAccountScope, key
     const previous = snapshots.get(scopeKey);
     if (!previous) return;
     const values = new Map(previous.values);
-    let changed = false;
+    const actualChangedKeys: PromptLibraryCatalogKeyV1[] = [];
     for (const key of keys) {
         const old = values.get(key);
         if (!old || old.status === 'loading' && old.stale && old.reason === 'loading') continue;
         values.set(key, { ...old, status: 'loading', stale: true, reason: 'loading' });
-        changed = true;
+        actualChangedKeys.push(key);
     }
-    if (!changed) return;
+    if (actualChangedKeys.length === 0) return;
     snapshots.set(scopeKey, withSkillRuleDrafts({ ...previous, values }));
-    for (const listener of [...listeners]) listener();
+    notifyCatalogListeners(scopeKey, actualChangedKeys);
 }
 export function applyPromptLibraryCatalogRowsSnapshot(scope: ServerAccountScope, keys: readonly PromptLibraryCatalogKeyV1[],
-    projection: PromptLibraryCatalogProjection, current: boolean): void {
+    projection: PromptLibraryCatalogProjection, current: boolean, stale = false): void {
     if (!current) return;
     const previous = getPromptLibraryCatalogSnapshot(scope);
     const base = previous?.catalog.status === 'ready' || previous?.catalog.status === 'partial' ? previous.catalog : null;
@@ -183,7 +248,7 @@ export function applyPromptLibraryCatalogRowsSnapshot(scope: ServerAccountScope,
     }
     if (incoming.status !== 'ready' && incoming.status !== 'partial') {
         applyPromptLibraryCatalogSnapshot(scope, { ...projection, rawSettings: previous?.rawSettings ?? {},
-            sourceSettingsVersion: previous?.sourceSettingsVersion ?? 0 }, current, keys);
+            sourceSettingsVersion: previous?.sourceSettingsVersion ?? 0 }, current, keys, stale);
         return;
     }
     const rows = [...(base?.rows ?? []).filter(row => !keys.includes(row.record.key)),
@@ -194,7 +259,7 @@ export function applyPromptLibraryCatalogRowsSnapshot(scope: ServerAccountScope,
         ...incoming.diagnostics.filter(row => keys.includes(row.key))];
     // A demanded row cannot establish the exhaustive base or its retained Settings authority.
     applyPromptLibraryCatalogSnapshot(scope, { rawSettings: previous?.rawSettings ?? {}, sourceSettingsVersion: previous?.sourceSettingsVersion ?? 0, catalog: { ...base,
-        status: !base || diagnostics.length ? 'partial' : base.status, rows, tombstones, diagnostics } }, current, keys);
+        status: !base || diagnostics.length ? 'partial' : base.status, rows, tombstones, diagnostics } }, current, keys, stale);
 }
 export function beginPromptLibraryCatalogLoad(scope: ServerAccountScope): void {
     const previous = getPromptLibraryCatalogSnapshot(scope);
@@ -204,4 +269,4 @@ export function beginPromptLibraryCatalogLoad(scope: ServerAccountScope): void {
 export function invalidatePromptLibraryCatalogsForServer(serverId: string): void {
     for (const snapshot of snapshots.values()) if (snapshot.scope.serverId === serverId) beginPromptLibraryCatalogLoad(snapshot.scope);
 }
-export function resetPromptLibraryCatalogSnapshotsForTests(): void { snapshots.clear(); receiptOrdering.reset(); listeners.clear(); }
+export function resetPromptLibraryCatalogSnapshotsForTests(): void { snapshots.clear(); receiptOrdering.reset(); listeners.clear(); rowListeners.clear(); }

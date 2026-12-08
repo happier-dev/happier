@@ -30,7 +30,8 @@ function seeded(seed: number) {
   };
 }
 
-export function createUsageChartHarnessSlice(days = 90): Readonly<{ slice: UsageQueryResultSlice; query: UsageQuery }> {
+/** `activeWeekdays` (UTC, 0 = Sunday) keeps work on those weekdays only, for a sparse week such as 89b N8's Thursday and Friday. */
+export function createUsageChartHarnessSlice(days = 90, activeWeekdays?: readonly number[]): Readonly<{ slice: UsageQueryResultSlice; query: UsageQuery }> {
   const random = seeded(20261021);
   const today = Math.floor(Date.now() / DAY) * DAY;
   const period = { startMs: today - (days - 1) * DAY, endMs: today + DAY };
@@ -43,6 +44,7 @@ export function createUsageChartHarnessSlice(days = 90): Readonly<{ slice: Usage
   for (let day = 0; day < days; day++) {
     const dayStart = period.startMs + day * DAY;
     if (random() < 0.08) continue; // a few quiet days
+    if (activeWeekdays && !activeWeekdays.includes(new Date(dayStart).getUTCDay())) continue;
     const intensity = 0.5 + random() * 1.1;
     for (const agentId of AGENTS) {
       const count = Math.round(TURNS_PER_DAY[agentId] * intensity * (0.4 + random()));

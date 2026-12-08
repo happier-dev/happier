@@ -1,10 +1,14 @@
+import { ProviderBrokerQuotaRouteV4Schema, type SignedProviderBrokerQuotaRouteGrantV4 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { ProviderBrokerActionOpenResponseV3Schema, SignedProviderBrokerActionRouteGrantV3Schema, type ProviderBrokerActionOpenResponseV3, type SignedProviderBrokerActionRouteGrantV3 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { providerBrokerActionRouteGrantExpectedBindingV3, verifyProviderBrokerActionRouteGrantV3, verifyProviderBrokerQuotaRouteGrantV4 } from '../mediation/verifyProviderBrokerRouteGrantV1';
 import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
+import { fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 import { z } from 'zod/mini';
 
-import { encodeProviderBrokerAuthorityV1, encodeProviderBrokerAuthorityV2, IrohProviderBrokerHandshakeSchema, ProviderBrokerAdmissionFailureCodeV1Schema, ProviderBrokerOpenResponseV1Schema, ProviderBrokerAccountOpenResponseV2Schema, SignedProviderBrokerRouteGrantV1Schema, SignedProviderBrokerRouteGrantV2Schema, type SignedProviderBrokerRouteGrantV2, type ProviderBrokerAccountOpenResponseV2 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
-import { PROVIDER_ENDPOINT_SAFETY_LIMITS } from '@happier-dev/protocol/providers/safety/limits';
+import { encodeProviderBrokerAuthorityV1, encodeProviderBrokerAuthorityV2, IrohProviderBrokerHandshakeSchema, ProviderBrokerAdmissionFailureCodeV1Schema, ProviderBrokerOpenResponseV1Schema, ProviderBrokerAccountOpenResponseV2Schema, ProviderBrokerWatcherOpenResponseV1Schema, SignedProviderBrokerRouteGrantV1Schema, SignedProviderBrokerRouteGrantV2Schema, type SignedProviderBrokerRouteGrantV1, type SignedProviderBrokerRouteGrantV2, type ProviderBrokerAccountOpenResponseV2, type ProviderBrokerWatcherOpenResponseV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import type { ProviderBrokerOpenResponseV1 } from '@happier-dev/protocol';
+import { SignedProviderBrokerModelRouteGrantV1Schema, type SignedProviderBrokerModelRouteGrantV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 
 import {
   MACHINE_ALPN,
@@ -23,17 +27,25 @@ import {
   awaitMachineCarrierTunnelOpen,
   MachineCarrierError,
   type ProviderBrokerMachineCarrierTransportOpenInput,
+  type MachineCarrierFailureDiagnostic,
 } from './machineCarrier';
 import { PROVIDER_BROKER_PRIVATE_CLOSE_PATH, PROVIDER_BROKER_CLOSE_REQUEST_ID_HEADER } from '@/providers/broker/providerBrokerPrivateProtocol';
 import { logger } from '@/ui/logger';
-import { providerBrokerApplicationFailureBody, type SessionBrokerApplicationOutcomeRecorder } from '@/providers/broker/providerBrokerApplicationFailure';
+import {
+  MACHINE_HTTP_LOCAL_REFUSAL_STATUS_HEADER,
+  providerBrokerApplicationFailureBody,
+  providerBrokerApplicationFailureHeaders,
+  providerBrokerResponsesAccessRemovedStatus,
+  type SessionBrokerApplicationOutcomeRecorder,
+} from '@/providers/broker/providerBrokerApplicationFailure';
 import { SessionRuntimeTeamCredentialDenialDetailsV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { createSessionBrokerHttpObserver, SESSION_BROKER_OBSERVED_RESPONSE_HEADERS } from '@/providers/broker/sessionBrokerHttpObservation';
 
 type BrokerReleasePhase = 'public_listener_withdrawal' | 'private_control_dial'
   | 'delete_dispatched' | 'response_received' | 'private_control_close';
 type BrokerReleaseOutcome = 'released' | 'target_gone' | 'abandoned';
 type BrokerReleaseReason = 'acknowledged' | 'target_endpoint_changed' | 'control_dial_failed'
-  | 'release_budget_expired' | 'delete_failed' | 'delete_rejected';
+  | 'delete_failed' | 'delete_rejected';
 const diagnosticIdSchema = z.uuid();
 const carrierAdmissionDiagnosticCodeSchema = z.union([
   ProviderBrokerAdmissionFailureCodeV1Schema,
@@ -51,17 +63,24 @@ class ProviderBrokerReleaseError extends Error {
   }
 }
 
-type BrokerTunnel = Readonly<{
+export type ProviderBrokerMachineCarrierTunnel = Readonly<{
   localPort: number;
   localCapability: string;
   observedPath: 'direct' | 'relay' | 'unknown';
   retire(): Promise<void>;
   close(): Promise<void>;
+  readFailureDiagnostic?(): Promise<MachineCarrierFailureDiagnostic | undefined>;
 }>;
-type BrokerOpenResponse = ProviderBrokerOpenResponseV1 | ProviderBrokerAccountOpenResponseV2;
-const BrokerOpenResponseSchema = z.union([ProviderBrokerOpenResponseV1Schema, ProviderBrokerAccountOpenResponseV2Schema]);
-type BrokerAuthority = Extract<ProviderBrokerOpenResponseV1, { ok: true }>['authority'] | SignedProviderBrokerRouteGrantV2;
+type BrokerRefreshOpenResponse = ProviderBrokerOpenResponseV1 | ProviderBrokerWatcherOpenResponseV1 | ProviderBrokerAccountOpenResponseV2;
+type BrokerOpenResponse = BrokerRefreshOpenResponse | ProviderBrokerActionOpenResponseV3
+  | z.infer<typeof QuotaBrokerOpenResponseSchema>;
+const BrokerRefreshOpenResponseSchema = z.union([ProviderBrokerOpenResponseV1Schema, ProviderBrokerWatcherOpenResponseV1Schema, ProviderBrokerAccountOpenResponseV2Schema]);
+const QuotaBrokerOpenResponseSchema = z.extend(ProviderBrokerQuotaRouteV4Schema, { ok: z.literal(true) });
+const BrokerOpenResponseSchema = z.union([BrokerRefreshOpenResponseSchema, ProviderBrokerActionOpenResponseV3Schema, QuotaBrokerOpenResponseSchema]);
+type BrokerAuthority = SignedProviderBrokerRouteGrantV1 | SignedProviderBrokerRouteGrantV2 | SignedProviderBrokerActionRouteGrantV3 | SignedProviderBrokerQuotaRouteGrantV4;
 function brokerAuthorityBinding(authority: BrokerAuthority) {
+  if (authority.payload.v === 4) return authority.payload; // Quota reads do not refresh.
+  if (authority.payload.v === 3) return providerBrokerActionRouteGrantExpectedBindingV3(SignedProviderBrokerActionRouteGrantV3Schema.parse(authority));
   return authority.payload.v === 2
     ? providerBrokerRouteGrantExpectedBindingV2(SignedProviderBrokerRouteGrantV2Schema.parse(authority))
     : authorityBinding(SignedProviderBrokerRouteGrantV1Schema.parse(authority));
@@ -86,12 +105,16 @@ export function createProviderBrokerMachineCarrierTunnelOpen(input: Readonly<{
   nowMs?: () => number;
   fetchImpl?: typeof fetch;
   beginSessionApplicationRequest?: (sessionId: string) => SessionBrokerApplicationOutcomeRecorder | undefined;
+  /** Hands a Session's evidence its carrier's native failure stage, for a
+   * request refused before stream admission and so before any outcome record. */
+  observeSessionCarrierFailure?: (sessionId: string, read: () => Promise<MachineCarrierFailureDiagnostic | undefined>) => void;
 }>): (request: Readonly<{
   brokerOpen: Extract<BrokerOpenResponse, { ok: true }>;
-  refreshBrokerOpen?: (signal?: AbortSignal) => Promise<BrokerOpenResponse>;
+  refreshBrokerOpen?: (signal?: AbortSignal, priorSessionAuthority?: SignedProviderBrokerModelRouteGrantV1) => Promise<BrokerRefreshOpenResponse>;
+  openedForThisDial?: true;
   signal?: AbortSignal;
-}>) => Promise<BrokerTunnel> {
-  return async ({ brokerOpen: brokerOpenInput, refreshBrokerOpen, signal }) => {
+}>) => Promise<ProviderBrokerMachineCarrierTunnel> {
+  return async ({ brokerOpen: brokerOpenInput, refreshBrokerOpen, openedForThisDial, signal }) => {
     signal?.throwIfAborted();
     const brokerOpen = BrokerOpenResponseSchema.parse(brokerOpenInput);
     if (!brokerOpen.ok) {
@@ -100,6 +123,7 @@ export function createProviderBrokerMachineCarrierTunnelOpen(input: Readonly<{
     const authority = brokerOpen.authority;
     const nowMs = (input.nowMs ?? Date.now)();
     const payload = authority.payload;
+    const watcher = 'scope' in payload;
     if (
       payload.initiator.accountId !== input.accountId
       || payload.initiator.machineId !== input.localMachineId
@@ -109,6 +133,15 @@ export function createProviderBrokerMachineCarrierTunnelOpen(input: Readonly<{
       throw new MachineCarrierError('broker_initiator_mismatch', 'Provider broker authority is not bound to this Machine.');
     }
     const verifyAuthority = (value: BrokerAuthority, now: number, expectedAuthority = authority) => {
+      if (value.payload.v === 4) return verifyProviderBrokerQuotaRouteGrantV4({
+        authority: value, trustRoots: input.resolveTrustRoots(), nowMs: now,
+        authenticatedRemoteEndpointId: input.runtime.endpoint.endpointId,
+      });
+      if (value.payload.v === 3) return verifyProviderBrokerActionRouteGrantV3({
+        authority: value, trustRoots: input.resolveTrustRoots(), nowMs: now,
+        expected: providerBrokerActionRouteGrantExpectedBindingV3(SignedProviderBrokerActionRouteGrantV3Schema.parse(expectedAuthority)),
+        authenticatedRemoteEndpointId: input.runtime.endpoint.endpointId,
+      });
       const personal = SignedProviderBrokerRouteGrantV2Schema.safeParse(value);
       return personal.success ? verifyProviderBrokerRouteGrantV2({
         authority: personal.data, trustRoots: input.resolveTrustRoots(), nowMs: now,
@@ -133,15 +166,15 @@ export function createProviderBrokerMachineCarrierTunnelOpen(input: Readonly<{
       );
     }
 
-    const currentAuthority = verifyAuthority(authority, (input.nowMs ?? Date.now)());
-    if (!currentAuthority.valid) {
-      throw new MachineCarrierError(currentAuthority.reasonCode, 'Provider broker authority is no longer current.');
-    }
     const endpoint = brokerOpen.target.endpoint;
     /** Withdrawal stops ordinary streams before any remote retirement work. */
     let releasing = false;
 
     const handshake = IrohProviderBrokerHandshakeSchema.parse({ v: payload.v, kind: 'provider_broker', authority });
+    // Only Home's refusal recorded by this refresh path is superseded by a later
+    // accepted refresh; a target application refusal is never erased by one.
+    let homeRefreshRefusalRecorded = false;
+    let priorSessionAuthority: SignedProviderBrokerModelRouteGrantV1 | undefined;
     const readFreshHandshake = async () => {
         if (releasing) {
           throw new MachineCarrierError('broker_consumer_closed', 'Provider broker consumer has been withdrawn.');
@@ -150,43 +183,67 @@ export function createProviderBrokerMachineCarrierTunnelOpen(input: Readonly<{
         if (!refreshBrokerOpen) {
           throw new MachineCarrierError('broker_fresh_handshake_unavailable', 'Fresh Provider broker admission is unavailable.');
         }
-        const recordOutcome = payload.v === 1 && payload.consumer.kind === 'session'
+        const recordOutcome = !watcher && payload.v === 1 && payload.consumer.kind === 'session'
           ? input.beginSessionApplicationRequest?.(payload.consumer.sessionId) : undefined;
-        const freshOpen = BrokerOpenResponseSchema.parse(await refreshBrokerOpen(signal));
+        const freshOpen = BrokerRefreshOpenResponseSchema.parse(await refreshBrokerOpen(signal, priorSessionAuthority));
         if (!freshOpen.ok) {
           signal?.throwIfAborted();
           const body = providerBrokerApplicationFailureBody(freshOpen, payload.v === 1 ? payload.resourceId : undefined);
-          if (recordOutcome && payload.v === 1) recordOutcome(SessionRuntimeTeamCredentialDenialDetailsV1Schema.parse({
-            v: 1, resourceId: payload.resourceId, reasonCode: body.error.code,
-            ...(body.error.usageLimit ? { usageLimit: body.error.usageLimit } : {}),
-          }));
-          else if (payload.v === 1 && payload.consumer.kind === 'session') {
+          if (recordOutcome && payload.v === 1) {
+            recordOutcome(SessionRuntimeTeamCredentialDenialDetailsV1Schema.parse({
+              v: 1, resourceId: payload.resourceId, reasonCode: body.error.code,
+              ...(body.error.usageLimit ? { usageLimit: body.error.usageLimit } : {}),
+            }));
+            homeRefreshRefusalRecorded = true;
+          }
+          else if (!watcher && payload.v === 1 && payload.consumer.kind === 'session') {
             try {
               logger.infoFile('[provider-broker-application]', { stage: 'evidence_capture',
                 sessionId: payload.consumer.sessionId, turnId: null, pid: process.pid,
                 outcome: 'skipped', reason: 'session_not_bound' });
             } catch { /* Diagnostics cannot change the carrier refusal. */ }
           }
+          const terminalStatus = providerBrokerResponsesAccessRemovedStatus(freshOpen,
+            !watcher && payload.v === 1 ? payload.application.protocol : undefined);
           throw new MachineCarrierError(freshOpen.reasonCode, 'Provider broker authority refresh was rejected.', {
             kind: 'http_refusal',
             responseBody: JSON.stringify(body),
+            responseHeaders: {
+              ...providerBrokerApplicationFailureHeaders(freshOpen),
+              ...(terminalStatus === undefined ? {} : { [MACHINE_HTTP_LOCAL_REFUSAL_STATUS_HEADER]: String(terminalStatus) }),
+            },
           });
         }
         const freshAuthority = freshOpen.authority;
+        const originalBinding = brokerAuthorityBinding(authority);
+        const freshBinding = brokerAuthorityBinding(freshAuthority);
+        const readmittedSession = !watcher && payload.v === 1 && payload.consumer.kind === 'session'
+          && !payload.poolRequest && 'brokerPlacementFingerprint' in originalBinding && 'brokerPlacementFingerprint' in freshBinding;
+        // Home can sign a new job at a newer resource revision for the same
+        // Session. The job fingerprint moves, while the actual route stays pinned.
+        const expectedBinding = readmittedSession
+          ? { ...originalBinding, brokerPlacementFingerprint: freshBinding.brokerPlacementFingerprint }
+          : originalBinding;
         if (
-          !isDeepStrictEqual(brokerAuthorityBinding(freshAuthority), brokerAuthorityBinding(authority))
+          !isDeepStrictEqual(freshBinding, expectedBinding)
           || freshOpen.target.custodianAccountId !== brokerOpen.target.custodianAccountId
           || freshOpen.target.brokerMachineId !== brokerOpen.target.brokerMachineId
           || freshOpen.target.endpointId !== brokerOpen.target.endpointId
         ) {
           throw new MachineCarrierError('broker_binding_changed', 'Provider broker binding changed while opening a new stream.');
         }
-        const verified = verifyAuthority(freshAuthority, (input.nowMs ?? Date.now)());
+        const verified = verifyAuthority(freshAuthority, (input.nowMs ?? Date.now)(), freshAuthority);
         if (!verified.valid) {
           throw new MachineCarrierError(verified.reasonCode, 'Fresh Provider broker authority was rejected.');
         }
         signal?.throwIfAborted();
-        recordOutcome?.(null);
+        if (readmittedSession) priorSessionAuthority = SignedProviderBrokerModelRouteGrantV1Schema.parse(freshAuthority);
+        // Home admitted this turn's stream again: its own earlier refusal of
+        // the same turn no longer describes the binding.
+        if (homeRefreshRefusalRecorded) {
+          homeRefreshRefusalRecorded = false;
+          recordOutcome?.(null);
+        }
         return IrohProviderBrokerHandshakeSchema.parse({
           v: payload.v,
           kind: 'provider_broker',
@@ -195,7 +252,7 @@ export function createProviderBrokerMachineCarrierTunnelOpen(input: Readonly<{
     };
     const refreshHandshake = async () => {
       const requestId = randomUUID();
-      const consumerId = payload.consumer.kind === 'session' ? payload.consumer.sessionId : payload.consumer.executionRunId;
+      const consumerId = payload.v === 4 ? payload.grantId : watcher ? payload.consumer.occurrenceId : payload.consumer.kind === 'session' ? payload.consumer.sessionId : payload.consumer.kind === 'execution_run' ? payload.consumer.executionRunId : payload.consumer.operationId;
       const record = (details: Readonly<{
         outcome: 'started' | 'accepted' | 'refused' | 'failed';
         grantId?: string;
@@ -219,23 +276,47 @@ export function createProviderBrokerMachineCarrierTunnelOpen(input: Readonly<{
         throw error;
       }
     };
-    // Home work can outlive native's first-stream custody window. Complete
-    // the first refresh before dial, then consume that exact witness once.
-    // Later streams still acquire their own fresh authority.
-    let firstHandshake = refreshBrokerOpen ? await refreshHandshake() : null;
+    const fixedAdmission = watcher || payload.v === 4 || payload.v === 3 || payload.v === 2 && payload.consumer.kind === 'execution_run';
+    const sessionConsumerId = !watcher && payload.v === 1 && payload.consumer.kind === 'session' ? payload.consumer.sessionId : undefined;
+    // A new dial can spend the grant it just opened on its first stream.
+    // Pre-opened grants and later streams still refresh through Home.
+    let firstHandshake = fixedAdmission || openedForThisDial
+      ? handshake
+      : refreshBrokerOpen ? await refreshHandshake() : null;
     const transportInput: ProviderBrokerMachineCarrierTransportOpenInput = {
       alpn: MACHINE_ALPN,
       remoteEndpointId: payload.target.endpointId,
       flow: 'provider_broker',
       handshake: firstHandshake ?? handshake,
+      ...(payload.v === 1 && 'sourceRevision' in payload && !payload.connectedPool && !payload.poolRequest
+        && sessionConsumerId && input.beginSessionApplicationRequest ? {
+        observedResponseHeaders: SESSION_BROKER_OBSERVED_RESPONSE_HEADERS,
+        httpObserver: createSessionBrokerHttpObserver({ resourceId: payload.resourceId, sessionId: sessionConsumerId,
+          beginRequest: () => input.beginSessionApplicationRequest?.(sessionConsumerId),
+        }),
+      } : {}),
       handshakeProvider: async () => {
+        // Watcher reads and new streams share the same cached authority. Only
+        // the watcher owner decides when that authority needs a Home refresh.
+        if (watcher && refreshBrokerOpen) return readFreshHandshake();
+        if (fixedAdmission && firstHandshake) {
+          if (releasing) throw new MachineCarrierError('broker_consumer_closed', 'Provider broker consumer has been withdrawn.');
+          signal?.throwIfAborted();
+          const verified = verifyAuthority(firstHandshake.authority, (input.nowMs ?? Date.now)());
+          if (verified.valid) return firstHandshake;
+          if (watcher || payload.v === 4 || payload.v === 3 || verified.reasonCode !== 'grant_expired') {
+            throw new MachineCarrierError(verified.reasonCode, 'Provider broker authority is no longer current.');
+          }
+          firstHandshake = await refreshHandshake();
+          return firstHandshake;
+        }
         if (!firstHandshake) return refreshHandshake();
         const first = firstHandshake;
         firstHandshake = null;
         if (releasing) throw new MachineCarrierError('broker_consumer_closed', 'Provider broker consumer has been withdrawn.');
         signal?.throwIfAborted();
         // Dial may have waited. A cached witness never bypasses expiry.
-        const verified = verifyAuthority(first.authority, (input.nowMs ?? Date.now)());
+        const verified = verifyAuthority(first.authority, (input.nowMs ?? Date.now)(), first.authority);
         if (!verified.valid) throw new MachineCarrierError(verified.reasonCode, 'Provider broker authority is no longer current.');
         return first;
       },
@@ -254,6 +335,11 @@ export function createProviderBrokerMachineCarrierTunnelOpen(input: Readonly<{
       await tunnel.close().catch(() => undefined);
       throw error;
     }
+    const readFailureDiagnostic = tunnel.readFailureDiagnostic;
+    if (readFailureDiagnostic && !watcher && payload.consumer.kind === 'session'
+      && !('poolRequest' in payload && payload.poolRequest)) {
+      input.observeSessionCarrierFailure?.(payload.consumer.sessionId, readFailureDiagnostic);
+    }
     let releaseSettled = false;
     let retireInFlight: Promise<void> | null = null;
     let closeInFlight: Promise<void> | null = null;
@@ -265,11 +351,21 @@ export function createProviderBrokerMachineCarrierTunnelOpen(input: Readonly<{
       });
       return closeInFlight;
     };
-    const retire = (): Promise<void> => {
-      if (releaseSettled) return Promise.resolve();
+    const retire = async (): Promise<void> => {
+      if (releaseSettled) return;
+      if (watcher || payload.v === 4 || payload.v === 3) { await close(); releaseSettled = true; return; }
       releasing = true;
+      const requestId = randomUUID();
+      // This is the only release condition that must precede runner Stop.
+      // Failed withdrawal retains the same closer for an explicit retry.
+      try {
+        await close();
+      } catch (error) {
+        throw new ProviderBrokerReleaseError({ phase: 'public_listener_withdrawal',
+          targetMachineId: payload.target.machineId, requestId, error });
+      }
+      if (releaseSettled) return;
       retireInFlight ??= (async () => {
-        const requestId = randomUUID();
         let phase: BrokerReleasePhase = 'public_listener_withdrawal';
         const recordPhase = (next: BrokerReleasePhase): void => {
           phase = next;
@@ -286,22 +382,13 @@ export function createProviderBrokerMachineCarrierTunnelOpen(input: Readonly<{
             }));
           } catch { /* Diagnostics cannot change retirement or resource custody. */ }
         };
-        // Withdrawing the only published listener is mandatory. A failed local
-        // withdrawal remains retryable and must still refuse runner shutdown.
         recordPhase('public_listener_withdrawal');
-        try {
-          await close();
-        } catch (error) {
-          throw new ProviderBrokerReleaseError({ phase, targetMachineId: payload.target.machineId, requestId, error });
-        }
         let outcome: BrokerReleaseOutcome = 'abandoned';
         let reasonCode: BrokerReleaseReason = 'control_dial_failed';
         let control: Awaited<ReturnType<DaemonMachineIrohRuntime['openHttpTunnel']>> | null = null;
-        // The broker release lifecycle (docs/providers.md) deliberately reuses
-        // the Provider endpoint wall budget: after listener withdrawal, remote
-        // cleanup gets one finite attempt before terminal abandonment. Dial and
-        // DELETE share it rather than starting separate phase budgets.
-        const releaseSignal = AbortSignal.timeout(PROVIDER_ENDPOINT_SAFETY_LIMITS.maxWallTimeMs);
+        // The existing native runtime owns this private control attempt and its
+        // closer, including cancellation during endpoint shutdown. Remote cleanup
+        // cannot keep a withdrawn consumer's runner alive.
         try {
           // Never reuse the published bearer listener for control work. The
           // retained signed authority identifies only the existing claim; V2
@@ -312,11 +399,11 @@ export function createProviderBrokerMachineCarrierTunnelOpen(input: Readonly<{
             ...(payload.v === 2 ? { intent: 'release' } : {}),
           });
           recordPhase('private_control_dial');
-          control = await awaitMachineCarrierTunnelOpen(input.runtime.openHttpTunnel({
+          control = await input.runtime.openHttpTunnel({
             alpn: MACHINE_ALPN, remoteEndpointId: payload.target.endpointId,
             flow: 'provider_broker', handshake: releaseHandshake,
             handshakeProvider: async () => releaseHandshake,
-          }, endpoint), releaseSignal);
+          }, endpoint);
           if (control.remoteEndpointId !== payload.target.endpointId) {
             outcome = 'target_gone';
             reasonCode = 'target_endpoint_changed';
@@ -324,7 +411,7 @@ export function createProviderBrokerMachineCarrierTunnelOpen(input: Readonly<{
           }
           recordPhase('delete_dispatched');
           reasonCode = 'delete_failed';
-          const response = await (input.fetchImpl ?? fetch)(
+          const response = await fetchWithCredentialRedirectRefusal(
             `http://127.0.0.1:${control.localPort}${PROVIDER_BROKER_PRIVATE_CLOSE_PATH}`,
             {
               method: 'DELETE',
@@ -336,9 +423,9 @@ export function createProviderBrokerMachineCarrierTunnelOpen(input: Readonly<{
                 [PROVIDER_BROKER_CLOSE_REQUEST_ID_HEADER]: requestId,
                 connection: 'close',
               },
-              redirect: 'error',
-              signal: releaseSignal,
             },
+            input.fetchImpl,
+            new Set([MACHINE_HTTP_LOCAL_CAPABILITY_HEADER]),
           );
           recordPhase('response_received');
           if (response.status !== 204) {
@@ -357,7 +444,6 @@ export function createProviderBrokerMachineCarrierTunnelOpen(input: Readonly<{
             outcome = 'target_gone';
             reasonCode = 'target_endpoint_changed';
           }
-          if (releaseSignal.aborted || error instanceof Error && error.name === 'TimeoutError') reasonCode = 'release_budget_expired';
           recordFailure(error);
         } finally {
           if (control) {
@@ -381,12 +467,12 @@ export function createProviderBrokerMachineCarrierTunnelOpen(input: Readonly<{
       })().finally(() => {
         retireInFlight = null;
       });
-      return retireInFlight;
     };
     return {
       localPort: tunnel.localPort,
       localCapability: tunnel.localCapability,
       observedPath: tunnel.observedPath,
+      readFailureDiagnostic: tunnel.readFailureDiagnostic,
       retire,
       close,
     };

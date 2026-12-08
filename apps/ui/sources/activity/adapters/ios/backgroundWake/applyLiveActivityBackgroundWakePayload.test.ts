@@ -100,6 +100,18 @@ describe('applyLiveActivityBackgroundWakePayload', () => {
         });
     });
 
+    it('refuses to replace an activity with a different Session’s snapshot', async () => {
+        const mod = await loadModule();
+        expect(mod).not.toBeNull();
+        if (!mod) return;
+        const payload = createWakePayload();
+        const result = mod.resolveLiveActivityBackgroundWakePayloadApplication({
+            payload: { ...payload, activityKey: { ...payload.activityKey, sessionId: 'another-session' } },
+            current: null,
+        });
+        expect(result).toEqual({ action: 'ignore', reason: 'invalid_payload' });
+    });
+
     it('ignores old background wake payloads so they cannot regress newer local state', async () => {
         const mod = await loadModule();
         expect(mod).not.toBeNull();

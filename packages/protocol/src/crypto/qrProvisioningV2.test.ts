@@ -1,11 +1,14 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import tweetnacl from 'tweetnacl';
+import xWingFixture from './fixtures/xWingDraft11Vectors.json';
 import { decodeBase64, encodeBase64 } from './base64.js';
+import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from './encryptedDataKeyEnvelopeFormatV1.js';
 import {
   HOME_QR_INVITE_V2_MAX_FUTURE_ISSUANCE_SKEW_MS,
   HOME_QR_INVITE_V2_MAX_PAYLOAD_UTF8_BYTES,
   HOME_QR_INVITE_V2_MAX_TTL_MS,
   HOME_QR_SECRET_V2_BYTES,
+  HOME_QR_REQUESTER_PUBLIC_KEY_V2_BYTES,
   HomeQrInviteV2Schema,
   type HomeQrInviteV2,
   computeHomeQrBindingProofV2,
@@ -29,31 +32,28 @@ import {
 // functions under test.
 const GOLDEN = {
   qrSecretBase64Url: 'BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc',
-  requesterPublicKeyHex: '0808080808080808080808080808080808080808080808080808080808080808',
-  requesterPublicKeyBase64Url: 'CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg',
+  requesterKeyCommitmentBase64Url: 'LoFt7rzXbFyA0M0tF0R4hxZY6OL_QrydSm5IY3LoVrs',
   // Same 32 decoded bytes as the canonical encoding, non-canonical final symbol.
-  requesterPublicKeyNonCanonicalBase64Url: 'CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAh',
+  requesterKeyCommitmentNonCanonicalBase64Url: 'LoFt7rzXbFyA0M0tF0R4hxZY6OL_QrydSm5IY3LoVrt',
   rendezvousSecretHex: 'dbd6b46487a573a1503b9e8f78276affbff593eb8a59fdfb951d485632b0bdcd',
   bindingKeyHex: 'b3909cede7dedd5a049d93565f9fd1ea8420fefd06e9c1bafe7e7ed3cc2b099c',
-  bindingInputHex:
-    '0000000276320000000b686f6d655f64657669636500000015747275737465645f686f6d655f646973706c61797300000006706169722d31000000087372765f686f6d650000002008080808080808080808080808080808080808080808080808080808080808080000000432303030',
-  bindingProofBase64Url: 'Zk-z42UJNUN9nlBi67QxyYywsYnV2f6eQVvrZZuVWD8',
-  bindingInputReverseHex:
-    '0000000276320000000b686f6d655f646576696365000000127265717565737465725f646973706c61797300000006706169722d31000000087372765f686f6d650000002008080808080808080808080808080808080808080808080808080808080808080000000432303030',
-  bindingProofReverseBase64Url: 'nqBbeNiB0vCPAgOqtVX8cOcOXbU0nt1jeuZ_0KgA5u0',
+  bindingInputSha256: '78797cf7c31bc30423cb41d39d7008d4bb82ac3a14bdd7f77007c436ae6681aa',
+  bindingProofBase64Url: '_IgBitMROS-QEfsMU9ym3JKp9LVxrMbSYZOPa4u2VCU',
+  bindingInputReverseSha256: '1e9b0e98ede333025dbc1d13d11db9c397cd9073433ff04ad8ba2fb4d15652ff',
+  bindingProofReverseBase64Url: 'blgez2qYh8CQDC3YxGithqWqty1dZtQWsQ1Up-G567M',
   rendezvousVerifierHex: '7564512c23402e8ad27d0b19a06264fbc9095273b1bc5824395cb9736a3b1349',
   invitePayloadForward:
     'eyJkaXJlY3Rpb24iOiJ0cnVzdGVkX2hvbWVfZGlzcGxheXMiLCJleHBpcmVzQXRNcyI6NjEwMDAsImhvbWUiOnsiY2Fub25pY2FsU2VydmVyVXJsIjoiaHR0cHM6Ly9ob21lLmV4YW1wbGUiLCJlbmRwb2ludHMiOlt7ImtpbmQiOiJodHRwcyIsInVybCI6Imh0dHBzOi8vaG9tZS5leGFtcGxlIn1dLCJob21lU2VydmVySWRlbnRpdHlJZCI6InNydl9ob21lIiwicmV2aXNpb24iOjEsInYiOjF9LCJpbnRlbnQiOiJob21lX2RldmljZSIsImlzc3VlZEF0TXMiOjEwMDAsInBhaXJJZCI6InBhaXItMSIsInFyU2VjcmV0QmFzZTY0VXJsIjoiQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3YyIsInYiOjJ9',
   invitePayloadForwardWithLabel:
     'eyJkaXJlY3Rpb24iOiJ0cnVzdGVkX2hvbWVfZGlzcGxheXMiLCJleHBpcmVzQXRNcyI6NjEwMDAsImhvbWUiOnsiY2Fub25pY2FsU2VydmVyVXJsIjoiaHR0cHM6Ly9ob21lLmV4YW1wbGUiLCJlbmRwb2ludHMiOlt7ImtpbmQiOiJodHRwcyIsInVybCI6Imh0dHBzOi8vaG9tZS5leGFtcGxlIn1dLCJob21lU2VydmVySWRlbnRpdHlJZCI6InNydl9ob21lIiwicmV2aXNpb24iOjEsInYiOjF9LCJpbnRlbnQiOiJob21lX2RldmljZSIsImlzc3VlZEF0TXMiOjEwMDAsInBhaXJJZCI6InBhaXItMSIsInFyU2VjcmV0QmFzZTY0VXJsIjoiQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3YyIsInJlcXVlc3RlZERldmljZUxhYmVsIjoiRGVzayBwaG9uZSIsInYiOjJ9',
   invitePayloadReverseNoLabel:
-    'eyJkaXJlY3Rpb24iOiJyZXF1ZXN0ZXJfZGlzcGxheXMiLCJleHBpcmVzQXRNcyI6NjEwMDAsImhvbWUiOnsiY2Fub25pY2FsU2VydmVyVXJsIjoiaHR0cHM6Ly9ob21lLmV4YW1wbGUiLCJlbmRwb2ludHMiOlt7ImtpbmQiOiJodHRwcyIsInVybCI6Imh0dHBzOi8vaG9tZS5leGFtcGxlIn1dLCJob21lU2VydmVySWRlbnRpdHlJZCI6InNydl9ob21lIiwicmV2aXNpb24iOjEsInYiOjF9LCJpbnRlbnQiOiJob21lX2RldmljZSIsImlzc3VlZEF0TXMiOjEwMDAsInBhaXJJZCI6InBhaXItMSIsInFyU2VjcmV0QmFzZTY0VXJsIjoiQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3YyIsInJlcXVlc3RlclB1YmxpY0tleUJhc2U2NFVybCI6IkNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWciLCJ2IjoyfQ',
+    'eyJkaXJlY3Rpb24iOiJyZXF1ZXN0ZXJfZGlzcGxheXMiLCJleHBpcmVzQXRNcyI6NjEwMDAsImhvbWUiOnsiY2Fub25pY2FsU2VydmVyVXJsIjoiaHR0cHM6Ly9ob21lLmV4YW1wbGUiLCJlbmRwb2ludHMiOlt7ImtpbmQiOiJodHRwcyIsInVybCI6Imh0dHBzOi8vaG9tZS5leGFtcGxlIn1dLCJob21lU2VydmVySWRlbnRpdHlJZCI6InNydl9ob21lIiwicmV2aXNpb24iOjEsInYiOjF9LCJpbnRlbnQiOiJob21lX2RldmljZSIsImlzc3VlZEF0TXMiOjEwMDAsInBhaXJJZCI6InBhaXItMSIsInFyU2VjcmV0QmFzZTY0VXJsIjoiQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3YyIsInJlcXVlc3RlcktleUNvbW1pdG1lbnRCYXNlNjRVcmwiOiJMb0Z0N3J6WGJGeUEwTTB0RjBSNGh4Wlk2T0xfUXJ5ZFNtNUlZM0xvVnJzIiwidiI6Mn0',
   invitePayloadReverseWithLabel:
-    'eyJkaXJlY3Rpb24iOiJyZXF1ZXN0ZXJfZGlzcGxheXMiLCJleHBpcmVzQXRNcyI6NjEwMDAsImhvbWUiOnsiY2Fub25pY2FsU2VydmVyVXJsIjoiaHR0cHM6Ly9ob21lLmV4YW1wbGUiLCJlbmRwb2ludHMiOlt7ImtpbmQiOiJodHRwcyIsInVybCI6Imh0dHBzOi8vaG9tZS5leGFtcGxlIn1dLCJob21lU2VydmVySWRlbnRpdHlJZCI6InNydl9ob21lIiwicmV2aXNpb24iOjEsInYiOjF9LCJpbnRlbnQiOiJob21lX2RldmljZSIsImlzc3VlZEF0TXMiOjEwMDAsInBhaXJJZCI6InBhaXItMSIsInFyU2VjcmV0QmFzZTY0VXJsIjoiQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3YyIsInJlcXVlc3RlZERldmljZUxhYmVsIjoiRGVzayBwaG9uZSIsInJlcXVlc3RlclB1YmxpY0tleUJhc2U2NFVybCI6IkNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWciLCJ2IjoyfQ',
+    'eyJkaXJlY3Rpb24iOiJyZXF1ZXN0ZXJfZGlzcGxheXMiLCJleHBpcmVzQXRNcyI6NjEwMDAsImhvbWUiOnsiY2Fub25pY2FsU2VydmVyVXJsIjoiaHR0cHM6Ly9ob21lLmV4YW1wbGUiLCJlbmRwb2ludHMiOlt7ImtpbmQiOiJodHRwcyIsInVybCI6Imh0dHBzOi8vaG9tZS5leGFtcGxlIn1dLCJob21lU2VydmVySWRlbnRpdHlJZCI6InNydl9ob21lIiwicmV2aXNpb24iOjEsInYiOjF9LCJpbnRlbnQiOiJob21lX2RldmljZSIsImlzc3VlZEF0TXMiOjEwMDAsInBhaXJJZCI6InBhaXItMSIsInFyU2VjcmV0QmFzZTY0VXJsIjoiQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3YyIsInJlcXVlc3RlZERldmljZUxhYmVsIjoiRGVzayBwaG9uZSIsInJlcXVlc3RlcktleUNvbW1pdG1lbnRCYXNlNjRVcmwiOiJMb0Z0N3J6WGJGeUEwTTB0RjBSNGh4Wlk2T0xfUXJ5ZFNtNUlZM0xvVnJzIiwidiI6Mn0',
 } as const;
 
 const QR_SECRET = new Uint8Array(32).fill(7);
-const REQUESTER_PUBLIC_KEY = new Uint8Array(32).fill(8);
+const REQUESTER_PUBLIC_KEY = new Uint8Array(Buffer.from(xWingFixture.kem[0].pk, 'hex'));
 
 const BINDING_CONTEXT = {
   pairId: 'pair-1',
@@ -93,7 +93,7 @@ const INVITE_REVERSE_NO_LABEL: HomeQrInviteV2 = {
   pairId: 'pair-1',
   home: HOME,
   qrSecretBase64Url: GOLDEN.qrSecretBase64Url,
-  requesterPublicKeyBase64Url: GOLDEN.requesterPublicKeyBase64Url,
+  requesterKeyCommitmentBase64Url: GOLDEN.requesterKeyCommitmentBase64Url,
   issuedAtMs: 1_000,
   expiresAtMs: 61_000,
 };
@@ -133,13 +133,13 @@ describe('Home QR v2 domain derivation (golden vectors)', () => {
   });
 
   it('builds the canonical length-delimited binding input for each required direction', () => {
-    expect(bytesToHex(createHomeQrBindingInputV2(BINDING_CONTEXT))).toBe(GOLDEN.bindingInputHex);
-    expect(bytesToHex(createHomeQrBindingInputV2({ ...BINDING_CONTEXT, direction: 'requester_displays' }))).toBe(GOLDEN.bindingInputReverseHex);
+    expect(createHash('sha256').update(createHomeQrBindingInputV2(BINDING_CONTEXT)).digest('hex')).toBe(GOLDEN.bindingInputSha256);
+    expect(createHash('sha256').update(createHomeQrBindingInputV2({ ...BINDING_CONTEXT, direction: 'requester_displays' })).digest('hex')).toBe(GOLDEN.bindingInputReverseSha256);
   });
 
-  it('requires an exactly 32-byte requester public key in the binding input for both directions', () => {
+  it('requires an exactly 1216-byte requester public key in the binding input for both directions', () => {
     for (const direction of ['trusted_home_displays', 'requester_displays'] as const) {
-      for (const length of [0, 31, 33]) {
+      for (const length of [0, 32, 1215, 1217]) {
         expect(() => createHomeQrBindingInputV2({ ...BINDING_CONTEXT, direction, requesterPublicKey: new Uint8Array(length) })).toThrow();
         expect(() => computeHomeQrBindingProofV2({ ...BINDING_PARAMS, direction, requesterPublicKey: new Uint8Array(length) })).toThrow();
       }
@@ -185,7 +185,7 @@ describe('Home QR v2 binding proof verification', () => {
     expect(verifyHomeQrBindingProofV2({ ...BINDING_PARAMS, pairId: 'pair-2' }, GOLDEN.bindingProofBase64Url)).toBe(false);
     expect(verifyHomeQrBindingProofV2({ ...BINDING_PARAMS, direction: 'requester_displays' }, GOLDEN.bindingProofBase64Url)).toBe(false);
     expect(verifyHomeQrBindingProofV2({ ...BINDING_PARAMS, homeServerIdentityId: 'srv_other' }, GOLDEN.bindingProofBase64Url)).toBe(false);
-    expect(verifyHomeQrBindingProofV2({ ...BINDING_PARAMS, requesterPublicKey: new Uint8Array(32).fill(9) }, GOLDEN.bindingProofBase64Url)).toBe(false);
+    expect(verifyHomeQrBindingProofV2({ ...BINDING_PARAMS, requesterPublicKey: new Uint8Array(HOME_QR_REQUESTER_PUBLIC_KEY_V2_BYTES).fill(9) }, GOLDEN.bindingProofBase64Url)).toBe(false);
     expect(verifyHomeQrBindingProofV2({ ...BINDING_PARAMS, expiresAtMs: 2_001 }, GOLDEN.bindingProofBase64Url)).toBe(false);
     expect(verifyHomeQrBindingProofV2({ ...BINDING_PARAMS, qrSecret: new Uint8Array(32).fill(9) }, GOLDEN.bindingProofBase64Url)).toBe(false);
   });
@@ -195,7 +195,7 @@ describe('Home QR v2 binding proof verification', () => {
     expect(computeHomeQrBindingProofV2({ ...BINDING_PARAMS, pairId: 'pair-2' })).not.toBe(golden);
     expect(computeHomeQrBindingProofV2({ ...BINDING_PARAMS, direction: 'requester_displays' })).not.toBe(golden);
     expect(computeHomeQrBindingProofV2({ ...BINDING_PARAMS, homeServerIdentityId: 'srv_other' })).not.toBe(golden);
-    expect(computeHomeQrBindingProofV2({ ...BINDING_PARAMS, requesterPublicKey: new Uint8Array(32).fill(9) })).not.toBe(golden);
+    expect(computeHomeQrBindingProofV2({ ...BINDING_PARAMS, requesterPublicKey: new Uint8Array(HOME_QR_REQUESTER_PUBLIC_KEY_V2_BYTES).fill(9) })).not.toBe(golden);
     expect(computeHomeQrBindingProofV2({ ...BINDING_PARAMS, expiresAtMs: 2_001 })).not.toBe(golden);
     expect(computeHomeQrBindingProofV2({ ...BINDING_PARAMS, qrSecret: new Uint8Array(32).fill(9) })).not.toBe(golden);
   });
@@ -211,7 +211,7 @@ describe('Home QR v2 binding proof verification', () => {
   });
 
   it('a substituted requester key cannot produce a verifiable proof', () => {
-    const attackerProof = computeHomeQrBindingProofV2({ ...BINDING_PARAMS, requesterPublicKey: new Uint8Array(32).fill(1) });
+    const attackerProof = computeHomeQrBindingProofV2({ ...BINDING_PARAMS, requesterPublicKey: new Uint8Array(HOME_QR_REQUESTER_PUBLIC_KEY_V2_BYTES).fill(1) });
     expect(attackerProof).not.toBe(GOLDEN.bindingProofBase64Url);
     expect(verifyHomeQrBindingProofV2(BINDING_PARAMS, attackerProof)).toBe(false);
   });
@@ -254,7 +254,7 @@ describe('Home QR v2 pairing status and requester proof', () => {
     expect(verifyHomeQrRequesterProofV2({ ...context, nowMs: 2_000, status: requestedStatus })).toBeNull();
     expect(verifyHomeQrRequesterProofV2({
       ...context,
-      expectedRequesterPublicKey: new Uint8Array(32).fill(9),
+      expectedRequesterKeyCommitment: new Uint8Array(32).fill(9),
       status: requestedStatus,
     })).toBeNull();
   });
@@ -315,12 +315,12 @@ describe('Home QR v2 invite strict rejection', () => {
 
   it('rejects the reverse-only requester key on forward invites', () => {
     // The requester public key is reverse-only.
-    expect(parseHomeQrInviteV2Payload(jsonPayload({ ...INVITE_FORWARD, requesterPublicKeyBase64Url: GOLDEN.requesterPublicKeyBase64Url }), { nowMs: NOW_MS })).toBeNull();
-    expect(() => encodeHomeQrInviteV2Payload({ ...INVITE_FORWARD, requesterPublicKeyBase64Url: GOLDEN.requesterPublicKeyBase64Url } as HomeQrInviteV2)).toThrow();
+    expect(parseHomeQrInviteV2Payload(jsonPayload({ ...INVITE_FORWARD, requesterKeyCommitmentBase64Url: GOLDEN.requesterKeyCommitmentBase64Url }), { nowMs: NOW_MS })).toBeNull();
+    expect(() => encodeHomeQrInviteV2Payload({ ...INVITE_FORWARD, requesterKeyCommitmentBase64Url: GOLDEN.requesterKeyCommitmentBase64Url } as HomeQrInviteV2)).toThrow();
   });
 
   it('requires the reverse-only requester public key on requester-displayed invites', () => {
-    const { requesterPublicKeyBase64Url: _dropped, ...reverseNoKey } = INVITE_REVERSE_NO_LABEL;
+    const { requesterKeyCommitmentBase64Url: _dropped, ...reverseNoKey } = INVITE_REVERSE_NO_LABEL;
     expect(parseHomeQrInviteV2Payload(jsonPayload(reverseNoKey), { nowMs: NOW_MS })).toBeNull();
     expect(() => encodeHomeQrInviteV2Payload(reverseNoKey as HomeQrInviteV2)).toThrow();
   });
@@ -328,14 +328,14 @@ describe('Home QR v2 invite strict rejection', () => {
   it('requires an exact 32-byte canonical requester public key on requester-displayed invites', () => {
     for (const length of [0, 1, 31, 33, 64]) {
       const key = encodeBase64(new Uint8Array(length), 'base64url');
-      expect(parseHomeQrInviteV2Payload(jsonPayload({ ...INVITE_REVERSE_NO_LABEL, requesterPublicKeyBase64Url: key }), { nowMs: NOW_MS })).toBeNull();
-      expect(() => encodeHomeQrInviteV2Payload({ ...INVITE_REVERSE_NO_LABEL, requesterPublicKeyBase64Url: key } as HomeQrInviteV2)).toThrow();
+      expect(parseHomeQrInviteV2Payload(jsonPayload({ ...INVITE_REVERSE_NO_LABEL, requesterKeyCommitmentBase64Url: key }), { nowMs: NOW_MS })).toBeNull();
+      expect(() => encodeHomeQrInviteV2Payload({ ...INVITE_REVERSE_NO_LABEL, requesterKeyCommitmentBase64Url: key } as HomeQrInviteV2)).toThrow();
     }
     // Decodes to the same 32 bytes but is not the canonical encoding.
-    expect(parseHomeQrInviteV2Payload(jsonPayload({ ...INVITE_REVERSE_NO_LABEL, requesterPublicKeyBase64Url: GOLDEN.requesterPublicKeyNonCanonicalBase64Url }), { nowMs: NOW_MS })).toBeNull();
-    expect(parseHomeQrInviteV2Payload(jsonPayload({ ...INVITE_REVERSE_NO_LABEL, requesterPublicKeyBase64Url: 'not-a-key!' }), { nowMs: NOW_MS })).toBeNull();
-    expect(parseHomeQrInviteV2Payload(jsonPayload({ ...INVITE_REVERSE_NO_LABEL, requesterPublicKeyBase64Url: '' }), { nowMs: NOW_MS })).toBeNull();
-    expect(parseHomeQrInviteV2Payload(jsonPayload({ ...INVITE_REVERSE_NO_LABEL, requesterPublicKeyBase64Url: 8 }), { nowMs: NOW_MS })).toBeNull();
+    expect(parseHomeQrInviteV2Payload(jsonPayload({ ...INVITE_REVERSE_NO_LABEL, requesterKeyCommitmentBase64Url: GOLDEN.requesterKeyCommitmentNonCanonicalBase64Url }), { nowMs: NOW_MS })).toBeNull();
+    expect(parseHomeQrInviteV2Payload(jsonPayload({ ...INVITE_REVERSE_NO_LABEL, requesterKeyCommitmentBase64Url: 'not-a-key!' }), { nowMs: NOW_MS })).toBeNull();
+    expect(parseHomeQrInviteV2Payload(jsonPayload({ ...INVITE_REVERSE_NO_LABEL, requesterKeyCommitmentBase64Url: '' }), { nowMs: NOW_MS })).toBeNull();
+    expect(parseHomeQrInviteV2Payload(jsonPayload({ ...INVITE_REVERSE_NO_LABEL, requesterKeyCommitmentBase64Url: 8 }), { nowMs: NOW_MS })).toBeNull();
   });
 
   it('rejects oversized pair ids and labels', () => {
@@ -454,7 +454,7 @@ describe('Home QR v2 invite strict rejection', () => {
     expect(HomeQrInviteV2Schema.safeParse(INVITE_FORWARD).success).toBe(true);
     expect(HomeQrInviteV2Schema.safeParse(INVITE_REVERSE_WITH_LABEL).success).toBe(true);
     expect(HomeQrInviteV2Schema.safeParse({ ...INVITE_FORWARD, extra: true }).success).toBe(false);
-    expect(HomeQrInviteV2Schema.safeParse({ ...INVITE_FORWARD, requesterPublicKeyBase64Url: GOLDEN.requesterPublicKeyBase64Url }).success).toBe(false);
+    expect(HomeQrInviteV2Schema.safeParse({ ...INVITE_FORWARD, requesterKeyCommitmentBase64Url: GOLDEN.requesterKeyCommitmentBase64Url }).success).toBe(false);
     expect(HomeQrInviteV2Schema.safeParse(INVITE_FORWARD_WITH_LABEL).success).toBe(true);
     const { direction: _dropped, ...noDirection } = INVITE_FORWARD;
     expect(HomeQrInviteV2Schema.safeParse(noDirection).success).toBe(false);
@@ -477,14 +477,15 @@ describe('Home QR v2 invite direction discriminator', () => {
   });
 });
 
-describe('Home QR v2 requester-displayed reverse invite material', () => {
+describe('Home QR v2 requester-displayed reverse invite material', async () => {
   const reverseInput = {
     home: HOME,
+    recipientProfile: 'xwing-other',
     nowMs: NOW_MS,
   } as const;
 
-  it('generates CSPRNG pair-id, QR secret, ephemeral requester keypair, and policy-compatible default expiry', () => {
-    const material = createHomeQrReverseInviteV2(reverseInput);
+  it('generates CSPRNG pair-id, QR secret, ephemeral requester keypair, and policy-compatible default expiry', async () => {
+    const material = await createHomeQrReverseInviteV2(reverseInput);
     expect(material.invite.v).toBe(2);
     expect(material.invite.intent).toBe('home_device');
     expect(material.invite.direction).toBe('requester_displays');
@@ -494,14 +495,12 @@ describe('Home QR v2 requester-displayed reverse invite material', () => {
     expect(material.invite.pairId.length).toBeGreaterThan(0);
     expect(material.invite.pairId.length).toBeLessThanOrEqual(128);
     expect(material.qrSecret).toHaveLength(HOME_QR_SECRET_V2_BYTES);
-    expect(material.requesterPublicKey).toHaveLength(HOME_QR_SECRET_V2_BYTES);
-    expect(material.requesterSecretKey).toHaveLength(tweetnacl.box.secretKeyLength);
-    // The invite itself carries the canonical requester public key it binds.
-    expect(material.invite.requesterPublicKeyBase64Url).toBe(encodeBase64(material.requesterPublicKey, 'base64url'));
-    expect(tweetnacl.box.keyPair.fromSecretKey(material.requesterSecretKey).publicKey).toEqual(material.requesterPublicKey);
+    expect(material.requesterPublicKey).toHaveLength(XWING_DRAFT11_PUBLIC_KEY_BYTES);
+    // The invite stays compact while committing to the full requester key.
+    expect(material.invite).toHaveProperty('requesterKeyCommitmentBase64Url', createHash('sha256').update(material.requesterPublicKey).digest('base64url'));
     expect('requestedDeviceLabel' in material.invite).toBe(false);
     // All CSPRNG material is fresh per call.
-    const second = createHomeQrReverseInviteV2(reverseInput);
+    const second = await createHomeQrReverseInviteV2(reverseInput);
     expect(second.invite.pairId).not.toBe(material.invite.pairId);
     expect(second.invite.qrSecretBase64Url).not.toBe(material.invite.qrSecretBase64Url);
     expect(second.requesterPublicKey).not.toEqual(material.requesterPublicKey);
@@ -510,29 +509,38 @@ describe('Home QR v2 requester-displayed reverse invite material', () => {
     expect(() => encodeHomeQrInviteV2Payload(material.invite)).not.toThrow();
   });
 
-  it('carries the optional requester-provided device label', () => {
-    const labeled = createHomeQrReverseInviteV2({ ...reverseInput, requestedDeviceLabel: 'Desk phone' });
+  it('keeps the existing optical request shape for the predecessor recipient profile', async () => {
+    const material = await createHomeQrReverseInviteV2({ ...reverseInput, recipientProfile: 'box-bundle' });
+    const payload = encodeHomeQrInviteV2Payload(material.invite);
+    expect(material.requesterPublicKey).toHaveLength(HOME_QR_REQUESTER_PUBLIC_KEY_V2_BYTES);
+    expect(parseHomeQrInviteV2Payload(payload, { nowMs: NOW_MS })).toMatchObject({
+      requesterPublicKeyBase64Url: encodeBase64(material.requesterPublicKey, 'base64url'),
+    });
+    expect(material.invite).not.toHaveProperty('requesterKeyCommitmentBase64Url');
+  });
+
+  it('carries the optional requester-provided device label', async () => {
+    const labeled = await createHomeQrReverseInviteV2({ ...reverseInput, requestedDeviceLabel: 'Desk phone' });
     expect(labeled.invite.direction).toBe('requester_displays');
     expect(labeled.invite.requestedDeviceLabel).toBe('Desk phone');
     expect(HomeQrInviteV2Schema.safeParse(labeled.invite).success).toBe(true);
   });
 
-  it('honors an explicit bounded TTL and rejects unbounded inputs', () => {
-    const short = createHomeQrReverseInviteV2({ ...reverseInput, ttlMs: 1_000 });
+  it('honors an explicit bounded TTL and rejects unbounded inputs', async () => {
+    const short = await createHomeQrReverseInviteV2({ ...reverseInput, ttlMs: 1_000 });
     expect(short.invite.expiresAtMs).toBe(NOW_MS + 1_000);
-    expect(() => createHomeQrReverseInviteV2({ ...reverseInput, ttlMs: 0 })).toThrow();
-    expect(() => createHomeQrReverseInviteV2({ ...reverseInput, ttlMs: HOME_QR_INVITE_V2_MAX_TTL_MS + 1 })).toThrow();
-    expect(() => createHomeQrReverseInviteV2({ ...reverseInput, ttlMs: 1.5 })).toThrow();
-    expect(() => createHomeQrReverseInviteV2({ ...reverseInput, nowMs: -1 })).toThrow();
-    expect(() => createHomeQrReverseInviteV2({ ...reverseInput, nowMs: 1.5 })).toThrow();
+    await expect(createHomeQrReverseInviteV2({ ...reverseInput, ttlMs: 0 })).rejects.toThrow();
+    await expect(createHomeQrReverseInviteV2({ ...reverseInput, ttlMs: HOME_QR_INVITE_V2_MAX_TTL_MS + 1 })).rejects.toThrow();
+    await expect(createHomeQrReverseInviteV2({ ...reverseInput, ttlMs: 1.5 })).rejects.toThrow();
+    await expect(createHomeQrReverseInviteV2({ ...reverseInput, nowMs: -1 })).rejects.toThrow();
+    await expect(createHomeQrReverseInviteV2({ ...reverseInput, nowMs: 1.5 })).rejects.toThrow();
   });
 
-  it('binds the produced tuple with the requester-displayed direction', () => {
-    const material = createHomeQrReverseInviteV2(reverseInput);
+  it('binds the produced tuple with the requester-displayed direction', async () => {
+    const material = await createHomeQrReverseInviteV2(reverseInput);
     const qrSecret = decodeBase64(material.invite.qrSecretBase64Url, 'base64url');
     expect(Array.from(qrSecret)).toEqual(Array.from(material.qrSecret));
-    const requesterPublicKey = decodeBase64(material.invite.requesterPublicKeyBase64Url, 'base64url');
-    expect(Array.from(requesterPublicKey)).toEqual(Array.from(material.requesterPublicKey));
+    const { requesterPublicKey } = material;
     const bindingContext = {
       qrSecret,
       pairId: material.invite.pairId,
@@ -544,7 +552,7 @@ describe('Home QR v2 requester-displayed reverse invite material', () => {
     const proof = computeHomeQrBindingProofV2(bindingContext);
     // The scanner-side verification succeeds only with the invite direction.
     expect(verifyHomeQrBindingProofV2({ ...bindingContext, direction: 'trusted_home_displays' }, proof)).toBe(false);
-    expect(verifyHomeQrBindingProofV2({ ...bindingContext, requesterPublicKey: new Uint8Array(32).fill(9) }, proof)).toBe(false);
+    expect(verifyHomeQrBindingProofV2({ ...bindingContext, requesterPublicKey: new Uint8Array(HOME_QR_REQUESTER_PUBLIC_KEY_V2_BYTES).fill(9) }, proof)).toBe(false);
     expect(verifyHomeQrBindingProofV2(bindingContext, proof)).toBe(true);
   });
 });

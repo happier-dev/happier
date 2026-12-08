@@ -4,12 +4,14 @@ import type {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { buildPiRuntimeModelsSnapshot } from '../models/catalog.js';
+import type { parsePiModelDiscoveryRecord } from '../models/discoveryExtension.js';
 
 export function createPiSessionModelsSource(params: Readonly<{
+  providerModelId?: string;
   readState(): Promise<unknown>;
   onError(error: unknown): void;
 }>): AgentSessionModelsSource & Readonly<{
-  observeCatalog(result: Readonly<{ models: unknown[] }> | Readonly<{ error: string }>): void;
+  observeCatalog(result: NonNullable<ReturnType<typeof parsePiModelDiscoveryRecord>>): void;
   refresh(): Promise<void>;
   dispose(): void;
 }> {
@@ -17,15 +19,15 @@ export function createPiSessionModelsSource(params: Readonly<{
   let refreshGeneration = 0;
   let snapshot: AgentSessionModelsSnapshot = Object.freeze({ models: null });
   let state: unknown;
-  let catalog: Readonly<{ models: unknown[]; observedAt: number }> | null = null;
   const listeners = new Set<(value: AgentSessionModelsSnapshot) => void>();
 
-  const publish = () => {
-    const next = buildPiRuntimeModelsSnapshot({ state, availableModels: catalog ?? { models: [] } });
-    if (!next) throw new Error('Pi returned an invalid model catalog');
-    snapshot = Object.freeze(catalog
-      ? { ...next, observedAt: catalog.observedAt }
-      : { ...next, models: null });
+  const publish = (next: AgentSessionModelsSnapshot | null) => {
+    if (!next) {
+      params.onError(new Error('Pi returned an invalid model catalog'));
+      return;
+    }
+    if (next === snapshot) return;
+    snapshot = Object.freeze(next);
     for (const listener of listeners) listener(snapshot);
   };
 
@@ -39,15 +41,10 @@ export function createPiSessionModelsSource(params: Readonly<{
     observeCatalog(result) {
       if (disposed) return;
       if ('error' in result) {
-        params.onError(new Error(`Pi model discovery failed: ${result.error}`));
+        params.onError(new Error(`Pi model discovery failed: ${result.refreshErrorMessage ?? result.error}`));
         return;
       }
-      if (!buildPiRuntimeModelsSnapshot({ state, availableModels: result })) {
-        params.onError(new Error('Pi returned an invalid model catalog'));
-        return;
-      }
-      catalog = { models: result.models, observedAt: Date.now() };
-      publish();
+      publish(buildPiRuntimeModelsSnapshot({ providerModelId: params.providerModelId, state, availableModels: result, previous: snapshot, observedAt: Date.now() }));
     },
     async refresh() {
       if (disposed) return;
@@ -56,7 +53,7 @@ export function createPiSessionModelsSource(params: Readonly<{
         const nextState = await params.readState();
         if (disposed || generation !== refreshGeneration) return;
         state = nextState;
-        publish();
+        publish(buildPiRuntimeModelsSnapshot({ providerModelId: params.providerModelId, state, previous: snapshot }));
       } catch (error) {
         params.onError(error);
       }

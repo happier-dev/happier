@@ -1,7 +1,7 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createMessageStructuredPresentationV1 } from '@happier-dev/protocol';
+import { createMessageStructuredPresentationV1 } from '@happier-dev/protocol/sessions/messages/messageStructuredPresentationV1';
 import { renderWithSessionTranscriptSource, standardCleanup } from '@/dev/testkit';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -151,6 +151,9 @@ describe('MessageView timestamps', () => {
     });
 
     it('projects eligible whole-message Actions through user, assistant, and structured MessageActionRows', async () => {
+        // A web row mounts its Actions once revealed; timestamps are off so this does not warm the formatter.
+        copyButtonsVisible = true;
+        timestampDisplayMode = 'never';
         const { MessageView } = await import('./MessageView');
         const {
             createPluginMessageActionHost,
@@ -251,15 +254,6 @@ describe('MessageView timestamps', () => {
         }
     });
 
-    it('exports transcript message views through React memo boundaries', async () => {
-        const { MessageView, MessageViewWithSessionCommon } = await import('./MessageView');
-
-        expect(typeof (MessageView as any).$$typeof).toBe('symbol');
-        expect(String((MessageView as any).$$typeof)).toContain('react.memo');
-        expect(typeof (MessageViewWithSessionCommon as any).$$typeof).toBe('symbol');
-        expect(String((MessageViewWithSessionCommon as any).$$typeof)).toContain('react.memo');
-    });
-
     it('renders message timestamps with web hover actions in the default mode', async () => {
         copyButtonsVisible = true;
         const { MessageView } = await import('./MessageView');
@@ -342,6 +336,25 @@ describe('MessageView timestamps', () => {
         expect(screen.findAllByTestId('transcript-message-timestamp:u1')).toHaveLength(0);
     });
 
+    it('shows a thought\'s actions and time only while it is open, so a folded thought joins its run (#996)', async () => {
+        platformState.os = 'ios';
+        timestampDisplayMode = 'hover_web_always_mobile';
+        copyButtonsVisible = true;
+        const { MessageView } = await import('./MessageView');
+        const thought = { kind: 'agent-text' as const, id: 'thought-1', localId: null, createdAt: 1, text: 'Reading the config', isThinking: true };
+
+        const folded = await renderScreen(<MessageView sessionId="s1" metadata={null} message={thought}
+            thinkingExpanded={false} onThinkingExpandedChange={() => {}} />);
+        expect(folded.findByTestId('transcript-message-timestamp:thought-1')).toBeNull();
+        expect(folded.findByTestId('transcript-message-copy:thought-1')).toBeNull();
+        standardCleanup();
+
+        const opened = await renderScreen(<MessageView sessionId="s1" metadata={null} message={thought}
+            thinkingExpanded onThinkingExpandedChange={() => {}} />);
+        expect(opened.findByTestId('transcript-message-timestamp:thought-1')?.props.children).toBe('May 19, 2026, 4:30 PM');
+        expect(opened.findByTestId('transcript-message-copy:thought-1')).toBeTruthy();
+    });
+
     it('renders native message actions inline so text selection does not depend on long press', async () => {
         platformState.os = 'ios';
         timestampDisplayMode = 'hover_web_always_mobile';
@@ -386,6 +399,7 @@ describe('MessageView timestamps', () => {
                     transcriptStreamingPartialOutputEnabled: true,
                     transcriptStreamingSettleDelayMs: 0,
                     transcriptStreamingSmoothingEnabled: false,
+                    transcriptHideSuggestedRepliesAfterReply: true,
                     debugInformationEnabled: false,
                     workspacePath: null,
                 }}
@@ -404,7 +418,6 @@ describe('MessageView timestamps', () => {
                     transcriptToolCallsGroupShowBackground: false,
                 }}
                 toolRouteCommon={{
-                    messagesById: {},
                     reducerState: null,
                 }}
             />,

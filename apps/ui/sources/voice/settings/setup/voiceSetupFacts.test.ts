@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Message } from '@happier-dev/session-core/messages';
 import type { VoiceRoleReadiness } from '@/voice/registry/readiness';
-import { deriveVoiceSetupFacts } from './voiceSetupFacts';
+import { deriveVoiceSetupFacts, readVoiceSetupTryTurn } from './voiceSetupFacts';
 import { VoiceAgentTurnV1Schema } from '@happier-dev/protocol/messages/structured/voiceAgentTurnV1';
 
 const ready: VoiceRoleReadiness = {
@@ -34,6 +34,19 @@ describe('Voice setup facts', () => {
         expect(facts([{ ...input, localId: 'voice-realtime:other:user:input' }, output])).toBe(false);
         expect(facts([{ ...input, meta: undefined }, output])).toBe(false);
     });
+    it('completes step four from an admitted direct-Session spoken row and its later ordinary reply', () => {
+        const spoken: Message = { ...user, meta: { happierProvenanceV1: { v: 1, kind: 'voice' } } };
+        const ordinaryReply: Message = { ...reply, meta: undefined };
+        const facts = (messages: Message[]) => deriveVoiceSetupFacts({
+            providerId: 'test.service', readiness: ready, microphonePermission: 'granted', messages,
+        });
+        expect(facts([ordinaryReply, spoken])).toMatchObject({ doneCount: 4, firstTurnComplete: true });
+        expect(facts([spoken])).toMatchObject({ doneCount: 3, firstTurnComplete: false });
+        expect(facts([spoken, { ...ordinaryReply, seq: 0 }]).firstTurnComplete).toBe(false);
+        expect(facts([spoken, { ...ordinaryReply, isThinking: true }]).firstTurnComplete).toBe(false);
+        expect(facts([spoken, { ...user, seq: 2, meta: undefined }, { ...ordinaryReply, seq: 3 }]).firstTurnComplete).toBe(false);
+    });
+
     it('projects only observed step progress and the readiness owner’s blocked or installing state', () => {
         const base = { providerId: 'test.service', microphonePermission: 'unknown' as const, messages: [] };
         expect(deriveVoiceSetupFacts({ ...base, readiness: null }).steps.map((step) => step.state)).toEqual(['done', 'current', 'upcoming', 'upcoming']);
@@ -69,5 +82,39 @@ describe('Voice setup facts', () => {
             .toMatchObject({ firstTurnComplete: true, complete: false });
         expect(deriveVoiceSetupFacts({ ...input, messages: [user, { ...reply, meta: undefined }] }).firstTurnComplete).toBe(false);
         expect(deriveVoiceSetupFacts({ ...input, messages: [user, { ...reply, meta: { happier: { kind: 'voice_note.v1', payload: { v: 1 } } } }] }).firstTurnComplete).toBe(false);
+    });
+});
+
+describe('Voice setup try turn', () => {
+    // The input owner's recorded shape for a direct-Session spoken turn (live QA 2026-11-23, Account F).
+    const spokenMeta = { happierProvenanceV1: { v: 1, kind: 'voice' } };
+    const typedMeta = { sentFrom: 'web' };
+
+    it('orders live and written turns together so a new queued utterance clears the previous live reply', () => {
+        const transcriptEntries = [
+            { kind: 'user', text: 'First question', createdAt: 100 },
+            { kind: 'assistant', text: 'First answer', createdAt: 110 },
+        ];
+        expect(readVoiceSetupTryTurn({ messages: [], pending: [], since: 50, transcriptEntries }))
+            .toEqual({ said: 'First question', reply: 'First answer' });
+        const pending = [{ text: 'Next question', createdAt: 120, rawRecord: { meta: spokenMeta } }];
+        expect(readVoiceSetupTryTurn({ messages: [], pending, since: 50, transcriptEntries }))
+            .toEqual({ said: 'Next question', reply: null });
+    });
+
+    it('shows the words said in this call as soon as they are queued, then the newest answer after them', () => {
+        const queued = { text: 'WHAT ARE MY SESSIONS DOING', createdAt: 100, rawRecord: { meta: spokenMeta } };
+        expect(readVoiceSetupTryTurn({ messages: [], pending: [queued], since: 50 })).toEqual({ said: queued.text, reply: null });
+
+        const said: Message = { ...user, id: 'said', createdAt: 100, text: queued.text, meta: spokenMeta } as Message;
+        const first: Message = { ...reply, id: 'first', createdAt: 110, text: 'Pulling the rundown now.', meta: undefined } as Message;
+        const answer = { ...reply, kind: 'agent-text', id: 'answer', createdAt: 130, text: 'You have one live session.', meta: undefined } satisfies Message;
+        expect(readVoiceSetupTryTurn({ messages: [answer, said, first], pending: [], since: 50 })).toEqual({ said: queued.text, reply: answer.text });
+    });
+
+    it('never lights the phrase from typed input or from an earlier call', () => {
+        const typed: Message = { ...user, id: 'typed', createdAt: 100, text: 'what are my sessions doing', meta: typedMeta } as Message;
+        const earlier: Message = { ...user, id: 'earlier', createdAt: 10, meta: spokenMeta } as Message;
+        expect(readVoiceSetupTryTurn({ messages: [typed, earlier], pending: [], since: 50 })).toEqual({ said: null, reply: null });
     });
 });

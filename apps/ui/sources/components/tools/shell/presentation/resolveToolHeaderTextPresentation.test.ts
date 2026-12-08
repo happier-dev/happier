@@ -17,7 +17,7 @@ vi.mock('@/components/tools/normalization/policy/toolNameInference', () => ({
     inferToolNameForRendering: () => inferred,
 }));
 
-vi.mock('@/components/tools/renderers/system/MCPToolView', () => ({
+vi.mock('@/components/tools/renderers/system/mcpToolTitle', () => ({
     formatMCPTitle: (name: string) => `MCP:${name}`,
     formatMCPToolSubtitle: (_name: string, input: any) => `sub:${String(input?.x ?? '')}`,
 }));

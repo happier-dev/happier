@@ -1,35 +1,86 @@
 import * as React from 'react';
-import type { ComposerReferenceCandidatePageV1, PluginCancellationOptions } from '@happier-dev/plugin-sdk';
-import type { PluginUiContributionIdentityV1 } from '@happier-dev/plugin-sdk/ui';
+import type { PluginCancellationOptions } from '@happier-dev/plugin-sdk';
+import type { PluginUiActionControlController, PluginUiContributionIdentityV1 } from '@happier-dev/plugin-sdk/ui';
+import type { SessionPullRequestNativeStatusV1, TriageRowFactStatusToneV1 } from '@happier-dev/triage-protocol/v1';
 
+import type { TriageDetailChecksRollupV1, TriageDetailFailingCheckV1 } from './detailStory.js';
 import { resolveTriageCrossCopyContext } from './crossCopyContext.js';
-import type { TriageSourcePanelOperationV1, TriageSourcePanelResultV1 } from './sourcePanelProtocol.js';
+import type { TriageEvidenceCandidateV1, TriageSourcePanelOperationV1, TriageSourcePanelResultV1 } from './sourcePanelProtocol.js';
+export type { TriageEvidenceCandidateV1 } from './sourcePanelProtocol.js';
 
 export type TriageSourcePanelCommandV1 = Readonly<{ title: string; operation: TriageSourcePanelOperationV1 }>;
 export type TriageSourcePanelHandlerV1 = (operation: TriageSourcePanelOperationV1, signal: AbortSignal) => Promise<TriageSourcePanelResultV1>;
 export type TriageSourcePanelActionsV1 = Readonly<{
-  bind(kind: TriageSourcePanelOperationV1['kind'], invoke: TriageSourcePanelHandlerV1, commands: readonly TriageSourcePanelCommandV1[]): () => void;
+  bind(key: string, invoke: TriageSourcePanelHandlerV1, commands: readonly TriageSourcePanelCommandV1[]): () => void;
   execute(operation: TriageSourcePanelOperationV1, signal?: AbortSignal): Promise<TriageSourcePanelResultV1>;
 }>;
 
 /** A source's existing confirmed write, offered to its mounted detail header. */
 export type TriageDetailPrimaryWriteV1 = Readonly<{
+  /** Source-local control identity, not another Action registry. */
+  id?: string;
   title: string;
   /** Null means offered; a reason keeps an unavailable write explainable. */
   disabledReason: string | null;
   pending: boolean;
+  /** The source's own read of this entry is still out: every entry action waits with this one (it keeps its place). */
+  reading?: boolean;
   /** Source-owned choices, with no implicit selection by the header. */
   methods?: readonly Readonly<{ id: string; title: string }>[];
+  /** Original declared Action and operands, prepared unchanged for the host-owned press. */
+  actionRef?: PluginUiContributionIdentityV1;
+  inputFor?: (methodId?: string) => unknown;
+  /** Host-owned press preparation and original settlement for source Actions. */
+  controllerFor?: (methodId?: string) => PluginUiActionControlController;
+  /** Draft control for a direct, message-capable method. Omit the method to show it beside a method menu. */
+  mergeMessageToggle?: (methodId?: string) => React.ReactNode;
+  signal?: AbortSignal;
+  /** Exact acknowledged requirements for the shared destructive confirmation. */
+  unmetRequirements?: readonly Readonly<{ kind: string; id: string; label: string }>[];
+  /** Native status and ordinary-action availability are deliberately distinct. */
+  readiness?: Readonly<{ label: string; enabled: boolean; reason: string | null }>;
+  /** Same native value/freshness contract as the Session Resource; never write authority. */
+  nativeStatus?: SessionPullRequestNativeStatusV1;
+  alternatives?: readonly TriageDetailPrimaryWriteV1[];
+  /** Lazy provider policy explanation, called only when its disclosure opens. */
+  readRequirements?: () => Promise<void>;
+  /**
+   * The source's existing re-read, offered while `disabledReason` says the write waits on a failed read. The header
+   * draws it as Retry beside that reason; it is the same refresh, never a second read path.
+   */
+  retry?: () => unknown;
   /** Source-rendered settled feedback, through the incumbent write presenter. */
   feedback?: React.ReactNode;
-  /** Enters the source's ordinary Action/confirmation path. Never bypass approval. */
+  /** Automation entry or navigation-only offer. UI Actions use controllerFor through a host-owned control. */
   execute(methodId?: string): Promise<void>;
 }>;
+
+/** The facts already projected by a contributor's mounted detail. Null means the read did not supply the fact. */
+export type TriageDetailSourceStatusV1 = Readonly<{
+  kind: 'detail';
+  merge: Readonly<{ value: string; tone: TriageRowFactStatusToneV1 }> | null;
+  checks: 'reading' | 'empty' | Readonly<{
+    rollup: TriageDetailChecksRollupV1;
+    failing?: readonly TriageDetailFailingCheckV1[];
+  }> | null;
+  review?: 'reading' | Readonly<{ kind: 'approved' | 'reviewRequired'; people: readonly string[] }>;
+}>;
+
+/** The contributor's own status read is still out: the header's cells say "Reading…", never "not available". */
+export type TriageDetailStatusReadingV1 = Readonly<{ kind: 'reading' }>;
+
+export type TriageDetailStatusOfferV1 = SessionPullRequestNativeStatusV1 | TriageDetailSourceStatusV1 | TriageDetailStatusReadingV1;
 
 export type TriageDetailPrimaryWriteHostV1 = Readonly<{
   /** Allows the source's existing actions panel to consume the same offer. */
   value?: TriageDetailPrimaryWriteV1 | null;
   offer(write: TriageDetailPrimaryWriteV1 | null): void;
+  /**
+   * The change request's live status for the header's facts row, offered whether or not a write is: a merged pull
+   * request can still have checks. The contributor offers its native status or the facts its detail already reads.
+   * `null` withdraws the offer.
+   */
+  offerStatus?(status: TriageDetailStatusOfferV1 | null): void;
 }>;
 
 /**
@@ -53,20 +104,6 @@ export type TriageDetailPrimaryWriteHostV1 = Readonly<{
  * the reader moved to another entry — or after the detail unmounted — is aborted
  * and cannot reach the draft.
  */
-
-/**
- * One disclosure-approved candidate, qualified by the reference contribution
- * that resolves it at dispatch.
- *
- * The candidate shape is the public Composer provider's own bounded page item,
- * not a Triage mirror: Triage never receives, stores or interprets the selected
- * provider response bytes, and the reference identity is what re-reads them at
- * dispatch time.
- */
-export type TriageEvidenceCandidateV1 = Readonly<{
-  reference: PluginUiContributionIdentityV1;
-  candidate: ComposerReferenceCandidatePageV1[number];
-}>;
 
 /**
  * The source's own disclosure step. `null` means the reader cancelled it. The

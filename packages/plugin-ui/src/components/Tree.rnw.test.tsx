@@ -10,6 +10,9 @@ import {
 import { PluginUiProvider } from './PluginUiProvider.js';
 import { Tree, type TreeItem } from './Tree.js';
 import { HappierTreeRow } from '../presentation/navigation/TreeRow.js';
+import { HAPPIER_COLLECTION_ROW_METRICS } from '../presentation/collection/CollectionRowContent.js';
+import { HappierMaterialRoleProvider } from '../presentation/layout/Surface.js';
+import { createListMultiSelectionStore } from './ListMultiSelection.js';
 
 /**
  * The public Tree draws an author's own visible projection with the shared tree row (plan 70 §5): disclosure
@@ -80,6 +83,108 @@ function mount(
 }
 
 describe('Tree', () => {
+  it('shares keyboard and pointer selection while leaving folder disclosure outside the selected set', () => {
+    const context = createSurfaceContext();
+    const selection = createListMultiSelectionStore({ scopeKey: 'files', visibleOrderedKeys: [] });
+    const activated: string[] = [];
+    const expanded: string[] = [];
+    const treeItems = [...items, { ...items[1]!, key: 'docs/second', title: 'second.md' }];
+    const view = mountThroughReactNativeWeb(<PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
+      <Tree items={treeItems} accessibilityLabel="Files" testID="selected-tree"
+        multiple={{ store: selection, isItemSelectable: item => item.kind === 'leaf', retainedSelectionKeys: ['hidden'] }}
+        onActivate={key => activated.push(key)} onExpandedChange={key => expanded.push(key)}
+        expandLabel={item => `Expand ${item.title}`} collapseLabel={item => `Collapse ${item.title}`} />
+    </PluginUiProvider>);
+    const row = (key: string) => view.container.querySelector<HTMLElement>(`[data-testid="selected-tree:row:${key}"]`)!;
+    act(() => row('docs/guide').dispatchEvent(new MouseEvent('click', { shiftKey: true, bubbles: true, cancelable: true })));
+    expect([...selection.getSnapshot().selectedKeys]).toEqual(['docs/guide']);
+    expect(activated).toEqual([]);
+    act(() => row('docs/guide').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+    act(() => row('docs/guide').dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true })));
+    expect([...selection.getSnapshot().selectedKeys]).toEqual(['docs/guide']);
+    act(() => row('docs/second').click());
+    expect([...selection.getSnapshot().selectedKeys]).toEqual(['docs/guide', 'docs/second']);
+    expect(activated).toEqual([]);
+    act(() => row('docs').click());
+    expect(activated).toEqual(['docs']);
+    expect(selection.getSnapshot().selectedKeys.has('docs')).toBe(false);
+    act(() => row('docs/second').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+    expect(selection.getSnapshot().count).toBe(0);
+    view.unmount();
+  });
+  it('starts a flat tree\'s rows with their marks: with no branch to disclose there is no disclosure column (owner 11-11 Artifacts 02)', () => {
+    const leaf = (key: string, depth = 0, parentKey: string | null = null): TreeItem => ({
+      key, parentKey, depth, kind: 'leaf', expanded: false, title: key, mark: <span data-mark={key}>m</span>,
+    });
+    const flat = mount([leaf('notes'), leaf('guide')]);
+    for (const key of ['notes', 'guide']) {
+      // The mark's own box is the row's first box: nothing stands before it.
+      expect(flat.row(key).firstElementChild?.querySelector(`[data-mark="${key}"]`)).not.toBeNull();
+    }
+    flat.view.unmount();
+    // Beside a branch, a root leaf keeps the column as space so its mark aligns with the folder's.
+    const nested = mount([{ ...items[0]!, mark: <span data-mark="docs">m</span> }, leaf('docs/guide', 1, 'docs'), leaf('readme')]);
+    expect(nested.row('readme').firstElementChild?.querySelector('[data-mark="readme"]')).toBeNull();
+    nested.view.unmount();
+  });
+
+  it('draws a phone tree row at the one phone list row pitch, in a tree and in a table (owner 11-11 Artifacts 02, PHONE-LISTS 1250 #03)', () => {
+    const context = createSurfaceContext();
+    for (const presentation of ['tree', 'table'] as const) {
+      const view = mountThroughReactNativeWeb(
+        <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
+          <HappierTreeRow
+            node={{ key: 'notes', parentKey: null, depth: 0, kind: 'leaf', expanded: false }}
+            title="notes"
+            presentation={presentation}
+            touch
+            tabStop
+            theme={context.theme}
+            onActivate={() => {}}
+            onFocus={() => {}}
+            onKeyDown={() => false}
+            controlRef={() => {}}
+            testID="phone-row"
+          />
+        </PluginUiProvider>,
+      );
+      const row = view.container.querySelector<HTMLElement>('[data-testid="phone-row"]')!;
+      expect(Number.parseFloat(getComputedStyle(row).minHeight)).toBe(HAPPIER_COLLECTION_ROW_METRICS.height.touchCompact);
+      view.unmount();
+    }
+  });
+
+  it('fills a selected row through the containing material, so on a glass sidebar the selection is a tint, not an opaque chip (owner 11-11 #13)', () => {
+    const glassSelection = 'rgba(235, 230, 225, 0.1)';
+    const context = createSurfaceContext();
+    const view = mountThroughReactNativeWeb(
+      <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
+        <HappierMaterialRoleProvider role="sidebar" resolveMaterialColor={() => glassSelection}>
+          <HappierTreeRow
+            node={{ key: 'worktree', parentKey: null, depth: 0, kind: 'leaf', expanded: false }}
+            title="worktree"
+            selected
+            tabStop
+            theme={context.theme}
+            onActivate={() => {}}
+            onFocus={() => {}}
+            onKeyDown={() => false}
+            controlRef={() => {}}
+            testID="selected-row"
+          />
+        </HappierMaterialRoleProvider>
+      </PluginUiProvider>,
+    );
+    const probe = document.createElement('div');
+    probe.style.backgroundColor = glassSelection;
+    document.body.appendChild(probe);
+    const expected = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    const row = view.container.querySelector<HTMLElement>('[data-testid="selected-row"]')!;
+    expect(getComputedStyle(row).backgroundColor).toBe(expected);
+    view.unmount();
+  });
+
   it('keeps compound leading, selection, title accessory and row actions inside the shared row anatomy', async () => {
     const context = createSurfaceContext();
     const hostApi = createHostApiStub(context);
@@ -211,6 +316,8 @@ describe('Tree', () => {
     expect(row('docs').getAttribute('role')).toBe('treeitem');
     expect(row('docs').getAttribute('aria-level')).toBe('1');
     expect(row('docs').getAttribute('aria-expanded')).toBe('true');
+    expect(row('docs').getAttribute('aria-selected')).toBe('false');
+    expect(row('docs').hasAttribute('aria-pressed')).toBe(false);
     expect(row('docs/guide').getAttribute('aria-level')).toBe('2');
     expect(row('docs/guide').hasAttribute('aria-expanded')).toBe(false);
     expect(row('src').getAttribute('aria-expanded')).toBe('false');

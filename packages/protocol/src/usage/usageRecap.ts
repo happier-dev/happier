@@ -1,8 +1,8 @@
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { UsageQuerySchema, type UsageQuery } from '../inputs/usageQuery.js';
-import { UsageObservationTokensSchema, UsageAnalyticsCostFactValueSchema, UsageAnalyticsQueryResponseSchema } from './usageAnalyticsContracts.js';
-import { UsageQuerySourceStatusSchema } from './resolveUsagePageAggregation.js';
+import { UsageAnalyticsTokensSchema, UsageAnalyticsCostFactValueSchema, UsageAnalyticsQueryResponseSchema } from './usageAnalyticsContracts.js';
+import { UsageQuerySourceStatusSchema } from './projectUsageQueryDelivery.js';
 import { UsageHowYouWorkSchema } from './resolveUsageHowYouWork.js';
 import { UsageFileResultSchema } from './usageExport.js';
 import { PublicProfileSnapshotV1Schema } from '../account/publicProfile.js';
@@ -52,20 +52,20 @@ export type UsageRecapDeliveryInput = z.infer<typeof UsageRecapDeliveryInputSche
 
 const count = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative()));
 const amount = lazyZodSchema(() => z.number().check(z.nonnegative()));
-const mixRow = lazyZodSchema(() => z.strictObject({ tokens: amount, events: count, name: z.optional(z.string()) }));
+const mixRow = lazyZodSchema(() => z.strictObject({ tokens: z.nullable(amount), tokensFromParts: z.optional(z.literal(true)), events: count, name: z.optional(z.string()) }));
 const agentMixRow = lazyZodSchema(() => z.extend(mixRow, { agentId: z.optional(z.string().check(z.minLength(1))) }));
 const highlight = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('observed_peak'), bucketStartMs: count, bucketEndMs: count, tokens: amount }),
+  z.strictObject({ kind: z.literal('observed_peak'), bucketStartMs: count, bucketEndMs: count, tokens: z.nullable(amount), tokensFromParts: z.optional(z.literal(true)) }),
   z.strictObject({ kind: z.literal('linked_outcomes'), count }),
 ]));
 
 export const UsageRecapFactsSchema = lazyZodSchema(() => z.strictObject({
-  tokens: z.optional(UsageObservationTokensSchema),
+  tokens: z.optional(UsageAnalyticsTokensSchema),
   activeDays: z.optional(count),
   streak: z.optional(z.strictObject({ longestDays: count })),
   modelMix: z.optional(z.array(mixRow)),
   agentMix: z.optional(z.array(agentMixRow)),
-  cache: z.optional(z.strictObject({ readTokens: amount, writeTokens: amount })),
+  cache: z.optional(z.strictObject({ readTokens: z.nullable(amount), writeTokens: z.nullable(amount) })),
   rhythm: z.optional(z.strictObject({ calendarDays: UsageAnalyticsQueryResponseSchema.shape.activity._zod.def.innerType.shape.calendarDays._zod.def.innerType,
     weekdayHourBuckets: UsageAnalyticsQueryResponseSchema.shape.activity._zod.def.innerType.shape.weekdayHourBuckets._zod.def.innerType })),
   parallel: z.optional(z.strictObject({ sumAgentMs: amount, unionElapsedMs: amount, maximumConcurrency: count })),
@@ -137,20 +137,21 @@ export const UsageRecapImageResultSchema = lazyZodSchema(() => (<T extends z.Zod
 })));
 export type UsageRecapImageResult = z.infer<typeof UsageRecapImageResultSchema>;
 
-export const UsageRecapExportResultSchema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+export const UsageRecapExportResultBaseSchema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('exported'), compose: UsageRecapComposeResultSchema, file: UsageRecapImageResultSchema }),
   z.strictObject({ kind: z.literal('unavailable'), reason: z.enum(['render_target_unavailable', 'render_failed', 'compose_unavailable']),
     compose: UsageRecapComposeResultSchema }),
-]).check(z.superRefine((result, context) => {
-  if (result.kind !== 'exported') return;
-  if (result.compose.kind !== 'composed') {
-    context.addIssue({ code: 'custom', path: ['compose'], message: 'Image requires composed facts' });
-    return;
+]));
+/** Export metadata describes the same admitted facts as the compose result. */
+export const UsageRecapExportResultSchema: typeof UsageRecapExportResultBaseSchema = lazyZodSchema(() => UsageRecapExportResultBaseSchema.check(z.superRefine((result, context) => {
+  if (result.kind !== 'exported' || result.compose.kind !== 'composed') return;
+  const selected = new Set(result.compose.selectedFields);
+  const exported = new Set(result.file.selectedFields);
+  if (selected.size !== exported.size || [...selected].some(field => !exported.has(field))) {
+    context.addIssue({ code: 'custom', path: ['file', 'selectedFields'], message: 'Export fields differ from the composed selection' });
   }
-  if (result.file.asOfMs !== result.compose.asOfMs
-    || JSON.stringify(result.file.selectedFields) !== JSON.stringify(result.compose.selectedFields)
-    || result.file.fileName !== usageRecapImageFileName(result.compose)) {
-    context.addIssue({ code: 'custom', path: ['file'], message: 'Image does not match its composed manifest' });
+  if (result.file.asOfMs !== result.compose.asOfMs) {
+    context.addIssue({ code: 'custom', path: ['file', 'asOfMs'], message: 'Export timestamp differs from the composed timestamp' });
   }
 })));
 export type UsageRecapExportResult = z.infer<typeof UsageRecapExportResultSchema>;

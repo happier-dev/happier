@@ -1,21 +1,42 @@
-import type { ActionExecutorContext, ActionExecutorDeps } from './types.js';
+import { isPreparedHostedDeploymentActionV1 } from '../../deployments/deploymentDeployIntentV1.js';
+import { PET_IMPORT_ACTION_ID_V1 } from '../actionIdsPetsV1.js';
+import { PetImportInputV1Schema } from '../../pets/importActionV1.js';
+import { ACCOUNT_DELETE_ACTION_ID_V1, HOME_ACCOUNTS_DELETE_ACTION_ID_V1 } from '../accountLifecycleActionIdsV1.js';
+import type { ActionExecutorContext, ActionExecutorDeps, ActionPreparedOperation, HostReviewedChildrenPlanV1, HostReviewedChildrenPreparationV1 } from './types.js';
+import { computeActionInputApprovalDigestV1 } from '../decisionAuthority.js';
+import { SessionStatusResultSchema } from '../../sessions/control/contract.js';
+import { resolveSessionIdFromInput, resolveServerIdForSession } from './sessionScope.js';
+import { isPresentUserHostInvocation, isSignedSessionSpawnWithoutRequesterTeam } from '../invocationAuthority.js';
 import { type ApprovalRequestV1 } from '../../approvals/approvalRequestV1.js';
 import { getActionSpec, type ActionSpec } from '../actionSpecs.js';
+import { PluginSessionHookInstallProposalInputV1Schema, PluginSessionHookStatusResponseV1Schema,
+  type PluginSessionHookInstallProposalInputV1 } from '../../sessions/external/hookManagementV1.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { WidgetLayoutFragmentActionIdV1Schema } from '../../widgets/fragmentActionIdsV1.js';
 import { readWidgetLayoutFragmentActionAccountV1, readWidgetLayoutFragmentApprovalNameV1 } from '../../widgets/fragmentActionsV1.js';
 import { machineAccessApprovalDisclosure } from '../specs/machine/access.js';
 import type { ApprovalPresentationContext } from '../actionSpecs.js';
 import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
+import { ActionInvokeInputSchema } from '../actionInvokeInput.js';
+import { formatQualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
+import { resolvePluginLocalizedStringV2Text } from '../../plugins/contributions/publicTypes.js';
+import type { PluginActionContributionV2 } from '../../plugins/actions/v2.js';
+import { isDatabaseActionIdV1 } from '../actionIdsDatabaseV1.js';
+import { databaseActionMetadata } from '../databaseActionMetadata.js';
 import { ComputerSelectedTargetResponseV1Schema, type ComputerApprovalDisplayV1 } from '../../computer/v1.js';
-import { type ActionId } from '../actionIds.js';
-import { DeploymentActionInputSchemasV1, DeploymentDeployInputV1Schema } from '../../deployments/deploymentActionsV1.js';
+import { PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from '../actionIds.js';
+import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_TEARDOWN_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
+import { DeploymentActionInputSchemasV1, DeploymentDeployInputV1Schema, DeploymentRollbackInputV1Schema, DeploymentEnvironmentCreateInputV1Schema,
+  DeploymentEnvironmentCreationReviewV1Schema, DeploymentTeardownPreparedInputV1Schema, DeploymentPromoteInputV1Schema,
+  DeploymentDeployIntentInputV1Schema, DeploymentRollbackIntentInputV1Schema, DeploymentPromoteIntentInputV1Schema,
+  DeploymentTeardownAuthoredInputV1Schema } from '../../deployments/deploymentActionsV1.js';
 import { DeploymentTemplateInstantiationReviewV1Schema } from '../../deployments/deploymentTemplateInstantiationV1.js';
+import { projectDeploymentPreviewReferenceV1 } from '../../deployments/deploymentPreviewReferenceV1.js';
+import { DeploymentRailpackReviewV1Schema } from '../../deployments/deploymentReviewV1.js';
 import { WidgetSurfaceReadV1Schema, readWidgetActionSurfaceV1 } from '../../widgets/actionsV1.js';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '../../json/strictJsonValue.js';
-import type { RuntimeActionExecuteArgs } from './types.js';
 import type { ActionExecuteFailure } from './types.js';
-import { DaemonLocalServiceLauncherStartRequestV1Schema, LocalServiceStartApprovalReviewV1Schema } from '../../local/services/launcher/v1.js';
+import { LocalServiceStartApprovalReviewV1Schema, type DaemonLocalServiceLauncherStartRequestV1 } from '../../local/services/launcher/v1.js';
 import { admitWidgetActionSurfaceV1, readWidgetActionSurfaceAdmissionV1 } from '../../widgets/widgetActionScopeV1.js';
 import { WidgetInstanceV1Schema } from '../../widgets/widgetInstanceV1.js';
 import { isSameWidgetDefinitionV1, readBuiltinWidgetDescriptorV1 } from '../../widgets/builtinWidgetDescriptorV1.js';
@@ -23,13 +44,27 @@ import { projectPublicProfilePreparedReview } from '../specs/accountProfile.js';
 import { ProjectPrepareInputV1Schema, readProjectSetupTrustRequestOperationV1 } from '../projectActionFamily.js';
 import { ProjectDefinitionInspectOutputSchema } from '../projectDefinitionActionFamily.js';
 import { TeamInvitationAcceptApprovalPrepareResultV1Schema, TeamInvitationAcceptInputV1Schema } from '../../teams/invitation.js';
-import { resolveCombinedActionWorkflowHostV1 } from '../../workflows/workflowStartPreparationV1.js';
-import { MachineSetupApplyInputV1Schema } from '../../machines/managed/actionsV1.js';
+import { MachineSetupApplyInputV1Schema, ManagedAcquireInputV1Schema,
+  readManagedAcquireAccountSignInReviewV1 } from '../../machines/managed/actionsV1.js';
+import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '../../machines/managed/actionIdsV1.js';
+import { MachinePoolDeleteInputV1Schema, MachinePoolDeleteReviewV1Schema } from '../../machines/pools/v1.js';
 import { parseProviderActionRequestV1, PROVIDER_ACTION_INPUT_SCHEMAS_V1 } from '../../providers/providerActionsV1.js';
 import { DaemonProviderConnectionsDescribeResponseV1Schema } from '../../rpc/providers.js';
 import { prepareProviderEndpointPolicyReviewFromViewV1, summarizeProviderEndpointPolicyReviewV1 } from '../../providers/connections/endpointPolicyReviewV1.js';
 import { ProviderErrorV1Schema } from '../../providers/errors.js';
 import { areProviderContributionKeysEqualV1 } from '../../providers/contributionIdentityV1.js';
+import { projectApprovalReviewInput, projectTargetActionApprovalInput } from '../actionApprovalPresentation.js';
+import { appendTeamCredentialSourceSummary, prepareTeamCredentialSources, readTeamCredentialApprovalSources } from '../specs/teamCredentialApproval.js';
+import { SAVED_HEALTH_ALERT_TEST_ACTION_ID } from '../notificationConfigurationActionIds.js';
+import { NotificationConfigurationActionInputSchemas, SavedHealthAlertTestApprovalReviewSchema } from '../notificationConfigurationActionFamily.js';
+import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
+import { invokeHostReviewedChildV1 } from './deploymentRoleChild.js';
+import { DEPLOYMENT_DATA_PROJECT_TEARDOWN_PREVIEW_CHILD_ROLE_V1 } from '../specs/deploymentPreparationScope.js';
+import { readReviewedDeploymentDomainRemovalsV1 } from './hostReviewedChildrenV1.js';
+import { DeploymentRemovalApprovalReviewV1Schema } from '../../deployments/deploymentReviewV1.js';
+import { prepareTeamMemberApprovalPresentation } from '../specs/teamMemberApproval.js';
+import { LOCAL_HISTORY_ACTION } from '../specs/localHistoryActionIdsV1.js';
+import { prepareLocalHistoryApproval } from './machine/localHistoryApproval.js';
 
 export function mapApprovalCreatedBySurface(surface: ActionExecutorContext['surface']): ApprovalRequestV1['createdBy']['surface'] {
   if (surface === 'voice') return 'voice';
@@ -57,27 +92,39 @@ export function buildApprovalSummary(spec: ActionSpec, input?: unknown, preview?
 }
 
 function sentenceTerminated(value: string): string {
-  return /[.!?\u2026]$/u.test(value) ? value : `${value}.`;
+  return /[.!?\u2026\u3002\uff01\uff1f]$/u.test(value) ? value : `${value}.`;
 }
 
 /** One canonical summary source for every approval and present-user confirmation; domain presenters refine exact effects. */
 export function buildApprovalPreviewSummary(spec: ActionSpec, input: unknown, context?: ApprovalPresentationContext): string {
   let domainSummary: string | null = null;
   try {
-    domainSummary = spec.approvalPresentation?.summary(input, context)?.trim() || null;
+    domainSummary = spec.approvalPresentation?.summary?.(input, context)?.trim() || null;
   } catch {
     // Presentation cannot become a second effect-admission failure.
   }
-  const fallback = String(spec.inputHints?.description ?? spec.title ?? spec.id).trim();
-  return sentenceTerminated(domainSummary ?? (fallback || String(spec.id)));
+  const fallback = String(spec.title ?? spec.id).trim();
+  return appendTeamCredentialSourceSummary(sentenceTerminated(domainSummary ?? (fallback || String(spec.id))), context?.teamCredentialSources ?? []);
 }
 
-/** Private review follows the domain's declared projection, never an implicit raw-input fallback. */
-function projectApprovalReviewInput(spec: ActionSpec, input: unknown): unknown {
-  const review = spec.approvalPresentation;
-  if (!review?.projectInput) return spec.projectObservationInput?.(input) ?? input;
-  const projected = review.projectInput(input);
-  return review.inputSchema ? review.inputSchema.parse(projected) : projected;
+/** Project from the same normalized operand that admission and dispatch consume. */
+export function projectPreparedActionOperation(actionId: ActionId, input: unknown,
+  context: ActionExecutorContext, classification: Pick<ActionPreparedOperation, 'safety'>): ActionPreparedOperation {
+  const spec = getActionSpec(actionId);
+  const normalizedInput = projectNativeJsonValueForTransport(input);
+  const capturedTargets = context.sessionTargetsV1;
+  const sessionTargetsV1 = capturedTargets ? { ...capturedTargets,
+    targets: capturedTargets.targets.map(target => ({ ...target })),
+    ...(capturedTargets.operands ? { operands: capturedTargets.operands.map(operand => ({ ...operand,
+      target: { ...operand.target } })) } : {}) } : undefined;
+  return { actionId, normalizedInput,
+    inputDigest: computeActionInputApprovalDigestV1(actionId, normalizedInput, sessionTargetsV1),
+    summary: buildApprovalPreviewSummary(spec, normalizedInput),
+    ...(classification.safety ? { safety: classification.safety } : {}), irreversible: spec.irreversible === true,
+    canConfirmInFlow: isPresentUserHostInvocation(context),
+    ...(sessionTargetsV1 ? { sessionTargetsV1 } : {}),
+    ...(context.agentStartWorkDepth === undefined ? {} : { agentStartAdmission: { workDepth: context.agentStartWorkDepth,
+      ...(context.agentStartWorkspaceWrites ? { workspaceWrites: context.agentStartWorkspaceWrites } : {}) } }) };
 }
 
 export async function resolveComputerActionSelection(
@@ -86,8 +133,9 @@ export async function resolveComputerActionSelection(
   context: ActionExecutorContext,
 ) {
   if (!deps.runtimeActionExecute) return { ok: false as const, errorCode: 'unsupported_action', error: 'unsupported_action' };
+  const requested = readRecord(input);
   const rawSelection = await deps.runtimeActionExecute({ actionId: 'computer.target.get',
-    input: { machineId: readRecord(input).machineId }, context });
+    input: { machineId: requested.machineId, ...(requested.provider === undefined ? {} : { provider: requested.provider }) }, context });
   const failure = readActionFailureEnvelope(rawSelection);
   if (failure) return failure;
   const selection = ComputerSelectedTargetResponseV1Schema.safeParse(rawSelection);
@@ -96,9 +144,99 @@ export async function resolveComputerActionSelection(
     : { ok: false as const, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
 }
 
+type ExecutePreparationAction = (actionId: ActionId, input: unknown, context?: ActionExecutorContext) =>
+  Promise<import('./types.js').ActionExecuteResult>;
+
 export async function readDeploymentPreparation(deps: ActionExecutorDeps, actionId: ActionId, input: unknown,
-  context: ActionExecutorContext,
-) {
+  context: ActionExecutorContext, retainedReview?: JsonValue,
+  executeCanonicalAction?: ExecutePreparationAction,
+): Promise<
+  | Readonly<{ input: unknown; preview: JsonValue; hostReviewedChildren?: HostReviewedChildrenPreparationV1 }>
+  | ActionExecuteFailure
+  | Extract<Awaited<ReturnType<NonNullable<ActionExecutorDeps['prepareDeploymentAction']>>>, { observePendingOperation: unknown }>
+  | null
+> {
+  // Hosted operations already carry the exact content and credential references for Home admission.
+  if (isPreparedHostedDeploymentActionV1(actionId, input)) return null;
+  if (actionId === 'deployments.environments.create' && deps.prepareDeploymentEnvironmentCreate) {
+    const parsed = DeploymentActionInputSchemasV1[actionId].safeParse(input);
+    if (!parsed.success) return { ok: false as const, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+    // Prepared/replayed refs are the reviewed operands. Preview dispatch reaches
+    // the installed host directly, following the template preview pattern.
+    if (parsed.data.controllerMachineId === null || 'contentArtifactId' in parsed.data || parsed.data.mode === 'preview') return null;
+    const prepared = await deps.prepareDeploymentEnvironmentCreate({ input: parsed.data, context,
+      ...(retainedReview === undefined ? {} : { creationReview: DeploymentEnvironmentCreationReviewV1Schema.parse(retainedReview) }) });
+    if ('errorCode' in prepared) return prepared;
+    const reviewed = DeploymentActionInputSchemasV1['deployments.environments.create'].safeParse(prepared.input);
+    const review = DeploymentEnvironmentCreationReviewV1Schema.safeParse(prepared.preview);
+    if (!reviewed.success || reviewed.data.controllerMachineId === null || !review.success)
+      return { ok: false as const, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
+    const authored = parsed.data;
+    const candidate = reviewed.data;
+    const values = review.data.creationDefaults.values;
+    const railpack = authored.definition?.from === 'repository' ? authored.definition.railpack : undefined;
+    if (authored.definition?.from === 'repository' && !sameStrictJsonValue(review.data.buildStrategy ?? null,
+      railpack === undefined ? null : { kind: 'railpack', overrides: railpack, bindingPhases: [] }))
+      return { ok: false as const, errorCode: 'approval_stale', error: 'approval_stale' };
+    const previewReference = authored.preview === undefined ? null : projectDeploymentPreviewReferenceV1(authored.preview);
+    if (candidate.serverId !== authored.serverId || candidate.projectSourceId !== authored.projectSourceId
+      || !sameStrictJsonValue(candidate.newProject ?? null, authored.newProject ?? null)
+      || candidate.requestKey !== authored.requestKey || candidate.protection !== authored.protection
+      || candidate.purpose !== authored.purpose || candidate.deployerMode !== authored.deployerMode
+      || candidate.previewCompanionOfEnvironmentId !== authored.previewCompanionOfEnvironmentId
+      || candidate.managedRetention !== authored.managedRetention
+      || !sameStrictJsonValue(candidate.deployerPrincipals ?? null, authored.deployerPrincipals ?? null)
+      || !sameStrictJsonValue(candidate.copyFrom ?? null, authored.copyFrom ?? null)
+      || !sameStrictJsonValue(candidate.preview ?? null, previewReference)
+      // Preview placement comes from this exact template admission at the host.
+      // Ordinary creation retains the person's explicit runtime selection.
+      || authored.preview === undefined
+        && !sameStrictJsonValue(candidate.firstTargetLink?.machines ?? null, authored.firstTargetLink?.machines ?? null)
+      || candidate.controllerMachineId !== values.controllerMachineId || candidate.buildMachineId !== values.buildMachineId
+      || review.data.creationDefaultsBasis?.projectSourceId !== authored.projectSourceId
+      || authored.controllerMachineId !== undefined && values.controllerMachineId !== authored.controllerMachineId
+      || authored.buildMachineId !== undefined && values.buildMachineId !== authored.buildMachineId
+      || authored.retainPreviousDeployments !== undefined && values.retainPreviousDeployments !== authored.retainPreviousDeployments)
+      return { ok: false as const, errorCode: 'approval_stale', error: 'approval_stale' };
+    if (context.signal?.aborted) return { ok: false as const, errorCode: 'cancelled', error: 'cancelled' };
+    return { input: reviewed.data, preview: projectNativeJsonValueForTransport(review.data),
+      ...(prepared.hostReviewedChildren ? { hostReviewedChildren: prepared.hostReviewedChildren } : {}) };
+  }
+  if (actionId === 'deployments.backups.restore' && deps.prepareDeploymentRestore) {
+    const parsed = DeploymentActionInputSchemasV1[actionId].safeParse(input);
+    if (!parsed.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+    const prepared = await deps.prepareDeploymentRestore({ input: parsed.data, context });
+    if ('errorCode' in prepared) return prepared;
+    const reviewed = DeploymentActionInputSchemasV1[actionId].safeParse(prepared.input);
+    return reviewed.success ? { input: reviewed.data, preview: prepared.preview }
+      : { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
+  }
+  if (actionId === 'deployments.teardown' && deps.prepareDeploymentTeardown) {
+    const parsed = DeploymentActionInputSchemasV1[actionId].safeParse(input);
+    if (!parsed.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+    if ('mode' in parsed.data && parsed.data.mode === 'preview') return { input: parsed.data,
+      preview: projectNativeJsonValueForTransport(parsed.data) };
+    // Carried confirmations rebuild the review before admission. Its digest binds the provider scope from this read.
+    const prepared = await deps.prepareDeploymentTeardown({ input: parsed.data, context,
+      ...(executeCanonicalAction && retainedReview === undefined ? {
+        invokePreview: child => invokeHostReviewedChildV1({
+          parent: { actionId, input: projectNativeJsonValueForTransport(parsed.data) as Record<string, JsonValue> },
+          context,
+          child: { ...child, role: DEPLOYMENT_DATA_PROJECT_TEARDOWN_PREVIEW_CHILD_ROLE_V1 },
+          // This declared read is part of preparation. It uses the root's existing read ceiling.
+          admittedReview: { action: child.action, role: DEPLOYMENT_DATA_PROJECT_TEARDOWN_PREVIEW_CHILD_ROLE_V1,
+            surface: context.surface ?? 'ui' },
+          execute: (childInput, childContext, childId) => executeCanonicalAction(childId, childInput, childContext),
+        }),
+      } : {}),
+      readWorkflowInvocation: async reference => deps.workflowAction
+        ? deps.workflowAction({ actionId: 'workflow.run.invocations.get', input: reference, context })
+        : { ok: false, errorCode: 'deployment_unavailable', error: 'deployment_unavailable' } });
+    if ('errorCode' in prepared) return prepared;
+    const reviewed = DeploymentTeardownPreparedInputV1Schema.safeParse(prepared.input);
+    if (!reviewed.success) return { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
+    return { ...prepared, input: reviewed.data };
+  }
   if (actionId === 'machines.setup.apply' && deps.prepareMachineSetupApply
     && context.actionCaller?.kind !== 'workflowRun'
     && !context.externalActionExecutionAuthorization?.binding.managedContinuation) {
@@ -107,9 +245,6 @@ export async function readDeploymentPreparation(deps: ActionExecutorDeps, action
     const prepared = await deps.prepareMachineSetupApply({ input: parsed.data, context });
     if ('errorCode' in prepared) return prepared;
     if (!sameStrictJsonValue(parsed.data, prepared.input)) return { ok: false as const, errorCode: 'approval_stale', error: 'approval_stale' };
-    const host = resolveCombinedActionWorkflowHostV1({ actionId, ...prepared.host,
-      targetMachineIds: prepared.input.targets.map(target => target.machineId), selectedMachineId: prepared.input.machineId });
-    if (host.kind !== 'ready') return { ok: false as const, errorCode: 'machine_unavailable', error: 'machine_unavailable' };
     return { input: prepared.input, preview: prepared.preview };
   }
   if (actionId === 'deployments.templates.instantiate' && deps.prepareDeploymentTemplateInstantiation) {
@@ -117,35 +252,20 @@ export async function readDeploymentPreparation(deps: ActionExecutorDeps, action
     const parsed = schema.safeParse(input);
     if (!parsed.success) return { ok: false as const, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
     if (parsed.data.mode === 'preview') return null;
-    const prepared = await deps.prepareDeploymentTemplateInstantiation({ input: parsed.data, context });
+    const prepared = await deps.prepareDeploymentTemplateInstantiation({ input: parsed.data, context, executeCanonicalAction });
     if ('errorCode' in prepared) return prepared;
-    const reviewed = schema.safeParse(prepared.input);
-    if (!reviewed.success || !sameStrictJsonValue(reviewed.data, parsed.data))
-      return { ok: false as const, errorCode: 'approval_stale', error: 'approval_stale' };
     const review = DeploymentTemplateInstantiationReviewV1Schema.safeParse(prepared.preview);
     if (!review.success) return { ok: false as const, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
+    // The template owner may request deployment while reviewing a new Environment.
+    // Every authored operand remains exact; only its reviewed deploy can be added.
+    const expectedInput = parsed.data.environment.kind === 'create' && parsed.data.deploy === undefined && review.data.deploy
+      ? { ...parsed.data, deploy: review.data.deploy } : parsed.data;
+    const reviewed = schema.safeParse(prepared.input);
+    if (!reviewed.success || !sameStrictJsonValue(reviewed.data, expectedInput))
+      return { ok: false as const, errorCode: 'approval_stale', error: 'approval_stale' };
     if (context.signal?.aborted) return { ok: false as const, errorCode: 'cancelled', error: 'cancelled' };
-    return { input: reviewed.data, preview: projectNativeJsonValueForTransport(review.data) };
-  }
-  if (actionId === 'deployments.publish') {
-    if (!deps.prepareDeploymentPublish) return { ok: false as const, errorCode: 'deployment_unavailable', error: 'deployment_unavailable' };
-    const parsed = DeploymentActionInputSchemasV1[actionId].safeParse(input);
-    if (!parsed.success) return { ok: false as const, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
-    const prepared = await deps.prepareDeploymentPublish({ input: parsed.data, context });
-    if ('errorCode' in prepared) return prepared;
-    const reviewed = DeploymentActionInputSchemasV1[actionId].safeParse(prepared.input);
-    if (!reviewed.success) return { ok: false as const, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
-    // Fresh admitted facts come from P60's host adapter, never the Action input.
-    // DF remains the sole existing/online/not-created parent-host decision owner.
-    const host = resolveCombinedActionWorkflowHostV1({ actionId: 'deployments.publish', ...prepared.host,
-      ...(reviewed.data.hostMachineId === null ? {} : { selectedMachineId: reviewed.data.hostMachineId }) });
-    if (host.kind === 'unavailable') return { ok: false as const, errorCode: host.code, error: host.code,
-      details: { role: host.role, machineIds: [host.machineId] } };
-    if (!(host.kind === 'ready' && host.machineId === reviewed.data.hostMachineId
-      || host.kind === 'platform_only' && reviewed.data.destination.kind === 'platform' && reviewed.data.hostMachineId === null))
-      return { ok: false as const, errorCode: 'deployment_unavailable', error: 'deployment_unavailable' };
-    if (context.signal?.aborted) return { ok: false as const, errorCode: 'cancelled', error: 'cancelled' };
-    return { input: reviewed.data, preview: prepared.preview };
+    return { input: reviewed.data, preview: projectNativeJsonValueForTransport(review.data),
+      ...(prepared.hostReviewedChildren ? { hostReviewedChildren: prepared.hostReviewedChildren } : {}) };
   }
   if ((actionId !== 'deployments.deploy' && actionId !== 'deployments.rollback' && actionId !== 'deployments.promote') || !deps.prepareDeploymentAction) return null;
   const schema = DeploymentActionInputSchemasV1[actionId];
@@ -153,10 +273,81 @@ export async function readDeploymentPreparation(deps: ActionExecutorDeps, action
   if (!parsed.success) return { ok: false as const, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
   const prepared = await deps.prepareDeploymentAction({ actionId, input: parsed.data, context });
   if ('errorCode' in prepared) return prepared;
-  const reviewed = (actionId === 'deployments.deploy' ? DeploymentDeployInputV1Schema : schema).safeParse(prepared.input);
+  if ('observePendingOperation' in prepared) return actionId === 'deployments.deploy' && !('contentArtifactId' in parsed.data)
+    ? prepared : { ok: false as const, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
+  const reviewed = (actionId === 'deployments.deploy' ? DeploymentDeployInputV1Schema
+    : actionId === 'deployments.rollback' ? DeploymentRollbackInputV1Schema : DeploymentPromoteInputV1Schema).safeParse(prepared.input);
   if (!reviewed.success) return { ok: false as const, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
   if (context.signal?.aborted) return { ok: false as const, errorCode: 'cancelled', error: 'cancelled' };
-  return { input: reviewed.data, preview: prepared.preview };
+  const deploymentPreview = readRecord(prepared.preview);
+  const strategy = deploymentPreview.buildStrategy;
+  if (strategy !== undefined) {
+    const parsedStrategy = DeploymentRailpackReviewV1Schema.safeParse(strategy);
+    if (!parsedStrategy.success) return { ok: false as const, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
+    return { input: reviewed.data, preview: projectNativeJsonValueForTransport({
+      ...deploymentPreview, buildStrategy: parsedStrategy.data,
+    }), ...(prepared.hostReviewedChildren ? { hostReviewedChildren: prepared.hostReviewedChildren } : {}) };
+  }
+  return { input: reviewed.data, preview: prepared.preview,
+    ...(prepared.hostReviewedChildren ? { hostReviewedChildren: prepared.hostReviewedChildren } : {}) };
+}
+
+/** The pressed contribution's own title, verb, description and field names, read once from the receiver's catalog. */
+function readContributedActionReview(deps: ActionExecutorDeps, input: unknown) {
+  const invocation = ActionInvokeInputSchema.safeParse(input);
+  if (!invocation.success) return null;
+  const id = formatQualifiedPluginActionId(invocation.data.action);
+  const definition = deps.listContributedActionDefinitions?.({ id }).find(candidate => candidate.id === id);
+  const bundledDatabase: Pick<PluginActionContributionV2, 'title' | 'confirmation' | 'secretInputPaths'> | undefined =
+    isDatabaseActionIdV1(id) ? databaseActionMetadata[id] : undefined;
+  const title = definition?.title ?? (bundledDatabase ? resolvePluginLocalizedStringV2Text(bundledDatabase.title) : undefined);
+  if (!title) return null;
+  const confirmVerb = definition?.confirmVerb ?? bundledDatabase?.confirmation?.confirmLabel;
+  const description = definition?.description;
+  return {
+    presentation: {
+      title,
+      ...(confirmVerb === undefined ? {} : { confirmVerb }),
+      ...(description ? { description } : {}),
+      fields: (definition?.inputHints?.fields ?? []).map(field => ({ path: field.path, title: field.title })),
+    },
+    secretInputPaths: bundledDatabase?.secretInputPaths?.map(path => `input.${path}`) ?? [],
+  };
+}
+
+/** Compact rollout operands supply operation identity across a persisted approval. */
+export function readDeploymentRolloutSemanticInput(actionId: ActionId, input: unknown) {
+  switch (actionId) {
+    case 'deployments.deploy': return DeploymentDeployIntentInputV1Schema.safeParse(input).data;
+    case 'deployments.promote': return DeploymentPromoteIntentInputV1Schema.safeParse(input).data;
+    case 'deployments.rollback': return DeploymentRollbackIntentInputV1Schema.safeParse(input).data;
+    default: return undefined;
+  }
+}
+
+export function readDeploymentApprovalSemanticInput(actionId: ActionId, input: unknown) {
+  return actionId === DEPLOYMENT_TEARDOWN_ACTION_ID_V1
+    ? DeploymentTeardownAuthoredInputV1Schema.safeParse(input).data
+    : readDeploymentRolloutSemanticInput(actionId, input);
+}
+
+export async function prepareSessionHookInstallReview(input: PluginSessionHookInstallProposalInputV1,
+  context: ActionExecutorContext, read: ActionExecutorDeps['pluginSessionHookManagementAction']) {
+  if (!read) return { ok: false as const, errorCode: 'unsupported_action', error: 'unsupported_action' };
+  const raw = await read({ actionId: 'plugins.sessionHooks.status.get', input: { ...input, intent: 'install_preview' },
+    context, ...(context.serverId ? { serverId: context.serverId } : {}), ...(context.signal ? { signal: context.signal } : {}) });
+  if (context.signal?.aborted) return { ok: false as const, errorCode: 'cancelled', error: 'cancelled' };
+  const failure = readActionFailureEnvelope(raw);
+  if (failure) return failure;
+  const response = PluginSessionHookStatusResponseV1Schema.safeParse(raw).data;
+  if (response?.ok === false) return { ok: false as const, errorCode: response.diagnostic.code, error: response.diagnostic.code,
+    details: { diagnostic: response.diagnostic } };
+  const row = response?.rows[0];
+  if (response?.rows.length !== 1 || response.nextCursor !== null || !row || !sameStrictJsonValue(row.agent, input.agent)
+    || row.status.state !== 'not_installed' || !row.status.installPreview) {
+    return { ok: false as const, errorCode: 'operation_failed', error: 'operation_failed' };
+  }
+  return { actionArgs: { ...input, expectedPreviewId: row.status.installPreview.previewId }, installPreview: row.status.installPreview };
 }
 
 export async function prepareApprovalRequest(params: Readonly<{
@@ -168,9 +359,77 @@ export async function prepareApprovalRequest(params: Readonly<{
   computerApprovalDisplay?: ComputerApprovalDisplayV1;
   widgetSurfaceRead?: ReturnType<typeof WidgetSurfaceReadV1Schema.parse>;
   deploymentReview?: JsonValue;
-  executeCanonicalAction?: RuntimeActionExecuteArgs['executeCanonicalAction'];
+  semanticInput?: unknown;
+  hostReviewedChildren?: HostReviewedChildrenPlanV1;
+  hostReviewedContent?: JsonValue;
+  forCarriedReview?: boolean;
+  carriedContributedSecretInputPaths?: readonly string[];
+  handoffTargetReplacementApproval?: NonNullable<ActionExecutorContext['handoffTargetReplacementApproval']>;
+  executeCanonicalAction?: ExecutePreparationAction;
 }>): Promise<Readonly<{ actionArgs: unknown; preview: unknown }> | ActionExecuteFailure | null> {
   const spec = getActionSpec(params.actionId);
+  if (params.actionId === PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1) {
+    const proposal = PluginSessionHookInstallProposalInputV1Schema.safeParse(params.input);
+    if (proposal.success) {
+      const review = await prepareSessionHookInstallReview(proposal.data, params.context, params.deps.pluginSessionHookManagementAction);
+      if ('ok' in review) return review;
+      return { actionArgs: { ...review.actionArgs, installPreview: review.installPreview },
+        preview: { actionId: params.actionId, summary: buildApprovalPreviewSummary(spec, proposal.data) } };
+    }
+  }
+  if (params.actionId === LOCAL_HISTORY_ACTION.setCleanup || params.actionId === LOCAL_HISTORY_ACTION.setRetention) {
+    const review = await prepareLocalHistoryApproval(params.actionId, params.input, params.context, params.deps.machineStorageAction);
+    if (review) return review;
+  }
+  if (params.actionId === 'machines.pools.delete') {
+    if (!params.deps.machinePoolAction) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+    const { poolId, expectedRevision } = MachinePoolDeleteInputV1Schema.parse(params.input);
+    const input = { poolId, expectedRevision };
+    const prepared = await params.deps.machinePoolAction({
+      actionId: 'machines.pools.delete', input: { poolId, prepareDelete: true },
+      context: params.context, signal: params.context.signal,
+    });
+    const failure = readActionFailureEnvelope(prepared);
+    if (failure) return failure;
+    const review = MachinePoolDeleteReviewV1Schema.safeParse(prepared).data;
+    if (!review) return { ok: false, errorCode: 'machine_pool_request_failed', error: 'machine_pool_request_failed' };
+    return {
+      actionArgs: { ...input, expectedBrokerReferencesWitness: review.witness },
+      preview: {
+        actionId: params.actionId, actionArgs: input, summary: buildApprovalPreviewSummary(spec, input),
+        ...(review.teamCredentialBrokerAssignments ? { teamCredentialBrokerAssignments: review.teamCredentialBrokerAssignments } : {}),
+      },
+    };
+  }
+  if (params.actionId === PET_IMPORT_ACTION_ID_V1) {
+    const input = PetImportInputV1Schema.parse(params.input);
+    if (input.source.kind === 'machine' && params.deps.preparePetImport) {
+      const prepared = await params.deps.preparePetImport({ input, context: params.context });
+      if ('ok' in prepared) return prepared;
+      return { actionArgs: prepared.input, preview: prepared.preview };
+    }
+  }
+  if (params.actionId === SAVED_HEALTH_ALERT_TEST_ACTION_ID) {
+    const unavailable = { ok: false as const, errorCode: 'notification_test_preparation_unavailable',
+      error: 'notification_test_preparation_unavailable' };
+    if (!params.deps.prepareNotificationTestApproval) return unavailable;
+    const input = NotificationConfigurationActionInputSchemas[SAVED_HEALTH_ALERT_TEST_ACTION_ID].safeParse(params.input);
+    if (!input.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+    const prepared = await params.deps.prepareNotificationTestApproval({ input: input.data, context: params.context });
+    const failure = readActionFailureEnvelope(prepared);
+    if (failure) return failure;
+    const review = SavedHealthAlertTestApprovalReviewSchema.safeParse(prepared);
+    if (!review.success || !sameStrictJsonValue(review.data.request, input.data)
+      || review.data.controllerMachineId !== input.data.machineId) return unavailable;
+    return { actionArgs: input.data, preview: { actionId: params.actionId, actionArgs: input.data,
+      summary: `Send a saved health alert test. Sent from ${review.data.controllerMachineId}. Destination: ${createCanonicalJsonSigningInput(review.data.destination)}. ${review.data.disclosure}`,
+      notificationTestReview: review.data } };
+  }
+  const teamCredentialSources = [
+    ...readTeamCredentialApprovalSources(params.hostReviewedContent),
+    ...await prepareTeamCredentialSources({ deps: params.deps, context: params.context,
+      selection: spec.approvalPresentation?.teamCredentialSources?.(params.input) }),
+  ];
   if (params.actionId === 'machines.reboot') {
     const [{ MachineRebootInputV1Schema }, { MachineServicesListResultV1Schema }, { readMachineDeploymentReferencesV1 }] = await Promise.all([
       import('../specs/machine/reboot.js'), import('../specs/machine/services.js'), import('../../machines/machineReferenceCensusV1.js'),
@@ -238,7 +497,7 @@ export async function prepareApprovalRequest(params: Readonly<{
     if (!view) return { ok: false, errorCode: 'provider_connection_not_found', error: 'provider_connection_not_found' };
     try {
       const review = prepareProviderEndpointPolicyReviewFromViewV1(view, input);
-      const actionArgs = { ...input, policyReviewFingerprint: review.fingerprint };
+      const actionArgs = input;
       return { actionArgs, preview: { actionId: params.actionId, actionArgs,
         summary: summarizeProviderEndpointPolicyReviewV1(review), providerEndpointPolicyReview: review } };
     } catch (error) {
@@ -249,26 +508,60 @@ export async function prepareApprovalRequest(params: Readonly<{
   }
   const deployment = params.deploymentReview === undefined
     ? params.actionId === 'machines.setup.apply' && params.deps.prepareMachineSetupApply
-      || params.actionId === 'deployments.publish' || params.actionId === 'deployments.templates.instantiate' && params.deps.prepareDeploymentTemplateInstantiation
+      || params.actionId === 'deployments.templates.instantiate' && params.deps.prepareDeploymentTemplateInstantiation
+      || params.actionId === 'deployments.environments.create' && params.deps.prepareDeploymentEnvironmentCreate
+      || params.actionId === 'deployments.backups.restore' && params.deps.prepareDeploymentRestore
+      || params.actionId === 'deployments.teardown' && params.deps.prepareDeploymentTeardown
       || (params.actionId === 'deployments.deploy' || params.actionId === 'deployments.rollback' || params.actionId === 'deployments.promote') && params.deps.prepareDeploymentAction
-      ? await readDeploymentPreparation(params.deps, params.actionId, params.input, params.context) : null
+      ? await readDeploymentPreparation(params.deps, params.actionId, params.input, params.context, undefined, params.executeCanonicalAction) : null
     : { input: params.actionArgs, preview: params.deploymentReview };
-  if (deployment) {
+  // Observation callbacks stay host-private; review only the ordinary Action input.
+  if (deployment && !('observePendingOperation' in deployment)) {
     if ('errorCode' in deployment) return deployment;
-    return { actionArgs: deployment.input, preview: { actionId: params.actionId, actionArgs: deployment.input,
-      summary: buildApprovalPreviewSummary(spec, deployment.input), deploymentReview: deployment.preview } };
+    const originalInput = readDeploymentApprovalSemanticInput(params.actionId, params.semanticInput ?? params.input);
+    const deferredCreate = params.actionId === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1
+      && typeof readRecord(deployment.preview).definitionCommitment === 'string';
+    let displayArgs = deployment.input;
+    if (deferredCreate) {
+      // Compact Create has no stored reference before consent. Its commitment
+      // binds the normalized definition, including private copied content.
+      const input = readRecord(deployment.input);
+      displayArgs = projectNativeJsonValueForTransport({
+        serverId: input.serverId, projectSourceId: input.projectSourceId, newProject: input.newProject,
+        requestKey: input.requestKey, name: input.name, controllerMachineId: input.controllerMachineId,
+        buildMachineId: input.buildMachineId, protection: input.protection, purpose: input.purpose,
+        deployerMode: input.deployerMode, firstTargetLink: input.firstTargetLink,
+      });
+    }
+    const domains = params.actionId === DEPLOYMENT_TEARDOWN_ACTION_ID_V1
+      ? readReviewedDeploymentDomainRemovalsV1(params.hostReviewedChildren) : [];
+    const summary = [buildApprovalSummary(spec, displayArgs, deployment.preview),
+      ...domains.map(({ hostname }) => `Also removes the Domain ${hostname}.`)].join(' ');
+    const review = domains.length ? DeploymentRemovalApprovalReviewV1Schema.safeParse(deployment.preview) : undefined;
+    const deploymentReview = review?.success
+      ? { ...review.data, removal: { ...review.data.removal, domains: domains.map(({ hostname }) => hostname) } }
+      : deployment.preview;
+    return { actionArgs: params.forCarriedReview ? displayArgs : deployment.input,
+      preview: { actionId: params.actionId, actionArgs: displayArgs,
+      summary: appendTeamCredentialSourceSummary(summary, teamCredentialSources),
+      ...(teamCredentialSources.length ? { teamCredentialSources } : {}), deploymentReview,
+      ...(originalInput === undefined ? {} : { deploymentRolloutSemanticInput: originalInput }),
+      ...(params.hostReviewedChildren ? { hostReviewedChildren: params.hostReviewedChildren } : {}) } };
   }
-  if (params.actionId === 'localServices.launcher.start' && readRecord(params.input).declaration !== undefined) {
-    const input = DaemonLocalServiceLauncherStartRequestV1Schema.safeParse(params.input);
-    if (!input.success || !params.deps.prepareLocalServiceStartApproval) return null;
-    const prepared = await params.deps.prepareLocalServiceStartApproval({ input: input.data, context: params.context,
+  if (params.actionId === 'localServices.launcher.start') {
+    if (!params.deps.prepareLocalServiceStartApproval) return null;
+    const input = params.input as DaemonLocalServiceLauncherStartRequestV1;
+    const prepared = await params.deps.prepareLocalServiceStartApproval({ input, context: params.context,
       ...(params.executeCanonicalAction ? { executeCanonicalAction: params.executeCanonicalAction } : {}) });
     const failure = readActionFailureEnvelope(prepared);
     if (failure) return failure;
     const review = LocalServiceStartApprovalReviewV1Schema.safeParse(prepared);
-    if (!review.success || !sameStrictJsonValue(review.data.request, input.data)) return null;
-    return { actionArgs: params.actionArgs, preview: { actionId: params.actionId, actionArgs: params.input,
-      summary: buildApprovalPreviewSummary(spec, params.input), serviceStartReview: review.data } };
+    // The launcher may fill omitted workspace/declaration operands from its
+    // published target. It must preserve every operand supplied by the caller;
+    // approval and replay bind the completed request and the reviewed effect.
+    if (!review.success || !sameStrictJsonValue(review.data.request, { ...review.data.request, ...input })) return null;
+    return { actionArgs: review.data.request, preview: { actionId: params.actionId, actionArgs: review.data.request,
+      summary: buildApprovalPreviewSummary(spec, review.data.request), serviceStartReview: review.data } };
   }
   let computerApprovalDisplay = params.computerApprovalDisplay;
   if (!computerApprovalDisplay && (params.actionId === 'computer.target.select'
@@ -280,7 +573,11 @@ export async function prepareApprovalRequest(params: Readonly<{
   if (computerApprovalDisplay && params.actionId === 'computer.target.select') {
     computerApprovalDisplay = { machineDisplayName: computerApprovalDisplay.machineDisplayName, requiresTargetSelection: true };
   }
-  const observedInput = spec.projectObservationInput
+  const contributed = params.actionId === 'action.invoke' ? readContributedActionReview(params.deps, params.input) : null;
+  const carriedContributedInput = params.carriedContributedSecretInputPaths === undefined ? undefined
+    : projectTargetActionApprovalInput(params.input, [...params.carriedContributedSecretInputPaths, ...(contributed?.secretInputPaths ?? [])]);
+  if (carriedContributedInput === null) return { ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' };
+  const observedInput = carriedContributedInput ? carriedContributedInput.input : spec.projectObservationInput
     ? spec.projectObservationInput(params.input)
     : params.input;
   const fragmentAction = WidgetLayoutFragmentActionIdV1Schema.safeParse(params.actionId);
@@ -296,6 +593,29 @@ export async function prepareApprovalRequest(params: Readonly<{
   const widgetLibraryName = fragmentAction.success
     ? libraryItem?.name ?? readWidgetLayoutFragmentApprovalNameV1(params.input) : null;
   const summaryInput = libraryItem ? { ...readRecord(params.input), fragment: { name: libraryItem.name } } : params.input;
+  const nativePermissionAnswer = params.actionId === 'session.permission.respond'
+    && readRecord(params.input).nativeChoice !== undefined;
+  let sessionPermissionRequest: Record<string, unknown> | null = null;
+  if (nativePermissionAnswer && params.deps.sessionStatusGet) {
+    const sessionId = resolveSessionIdFromInput(params.input, params.context);
+    if (sessionId) {
+      try {
+        const serverId = resolveServerIdForSession(params.deps, params.context, sessionId);
+        const status = SessionStatusResultSchema.safeParse(await params.deps.sessionStatusGet({ sessionId,
+          context: params.context, ...(serverId ? { serverId } : {}), ...(params.context.signal ? { signal: params.context.signal } : {}) }));
+        const request = status.success && status.data.session.id === sessionId
+          ? status.data.pendingRequests?.find(request => request.kind === 'permission'
+            && request.requestId === readRecord(params.input).requestId) : undefined;
+        if (request?.nativeChoices) sessionPermissionRequest = { sessionId, requestId: request.requestId,
+          ...(request.turnId === undefined ? {} : { turnId: request.turnId }),
+          nativeChoices: { ...request.nativeChoices,
+            choices: request.nativeChoices.choices.map(({ response: _response, ...choice }) => choice) } };
+      } catch {
+        // Unavailable display context uses the presenter's existing unavailable result.
+        params.context.signal?.throwIfAborted();
+      }
+    }
+  }
   let widgetPresentation: ApprovalPresentationContext['widgetPresentation'];
   if (params.actionId === 'widgets.item.add' || params.actionId === 'widgets.item.remove') {
     const surface = readWidgetActionSurfaceV1(params.input);
@@ -325,10 +645,19 @@ export async function prepareApprovalRequest(params: Readonly<{
       }
     }
   }
+  const teamMemberPresentation = params.actionId === 'teams.members.add'
+    ? await prepareTeamMemberApprovalPresentation(params) : null;
+  // A pressed contributed Action is reviewed by its own declaration, not by the generic `action.invoke` host Action.
   const defaultPreview = {
     actionId: params.actionId,
+    ...(contributed ? { contributedAction: contributed.presentation } : {}),
+    ...(params.hostReviewedContent === undefined ? {} : { hostReviewedContent: params.hostReviewedContent }),
+    ...(params.hostReviewedChildren ? { hostReviewedChildren: params.hostReviewedChildren } : {}),
     actionArgs: observedInput,
-    summary: buildApprovalPreviewSummary(spec, summaryInput, widgetPresentation ? { widgetPresentation } : undefined),
+    summary: buildApprovalPreviewSummary(spec, summaryInput, { ...(widgetPresentation ? { widgetPresentation } : {}),
+      ...(teamMemberPresentation ? { teamMemberPresentation } : {}), teamCredentialSources }),
+    ...(teamMemberPresentation ? { teamMemberPresentation } : {}),
+    ...(teamCredentialSources.length ? { teamCredentialSources } : {}),
     ...(widgetPresentation ? { widgetPresentation } : {}),
     ...(widgetLibraryName ? { widgetLibraryName } : {}),
     ...(params.context.publicProfilePreparedAction?.actionId === params.actionId
@@ -340,13 +669,18 @@ export async function prepareApprovalRequest(params: Readonly<{
   }
   const customized = await params.deps.buildApprovalPreview?.({
     actionId: params.actionId,
-    input: spec.approvalInputCustody === 'live_only' ? observedInput : params.input,
+    input: carriedContributedInput || spec.approvalInputCustody === 'live_only' ? observedInput : params.input,
     context: params.context,
     defaultPreview,
   }) ?? defaultPreview;
   const preparationFailure = readActionFailureEnvelope(customized);
   if (preparationFailure) return preparationFailure;
-  const customizedRecord = readRecord(customized);
+  const { accountErasure: _untrustedErasure, ...customizedRecord } = readRecord(customized);
+  const erasureAccountId = readRecord(params.input).accountId;
+  const accountErasure = (params.actionId === ACCOUNT_DELETE_ACTION_ID_V1 || params.actionId === HOME_ACCOUNTS_DELETE_ACTION_ID_V1)
+    && typeof erasureAccountId === 'string'
+    ? await params.deps.readAccountErasureReview?.({ accountId: erasureAccountId, context: params.context }) : null;
+  if (accountErasure && 'ok' in accountErasure) return accountErasure;
   // The target's passive inspection owns setup review. Caller-provided preview
   // fields cannot become commands, consent, or an independent effect calculator.
   const setupInput = params.actionId === 'projects.prepare' ? ProjectPrepareInputV1Schema.safeParse(params.input) : null;
@@ -364,7 +698,7 @@ export async function prepareApprovalRequest(params: Readonly<{
   };
   const inspectedSetup = setupInput?.success && setupInput.data.consentScope !== 'untilChanged' && setupInput.data.phase === 'setup' && params.deps.projectDefinitionAction
     ? ProjectDefinitionInspectOutputSchema.safeParse(await params.deps.projectDefinitionAction({ actionId: 'projects.inspect',
-      input: { workspace: setupInput.data.workspace }, context: params.context })) : null;
+      input: { workspace: setupInput.data.workspace, read: { kind: 'setup' } }, context: params.context })) : null;
   const setupReview = retainedSetup?.setupReview ? {
     reviewedEffectDigest: retainedSetup.setupReview.reviewedEffectDigest,
     reviewedEffect: retainedSetup.setupReview.reviewedEffect,
@@ -378,19 +712,33 @@ export async function prepareApprovalRequest(params: Readonly<{
   const customizedSummary = typeof customizedRecord.summary === 'string'
     ? customizedRecord.summary.trim()
     : '';
+  const summary = customizedSummary && customizedSummary !== defaultPreview.summary
+    ? appendTeamCredentialSourceSummary(customizedSummary, teamCredentialSources) : defaultPreview.summary;
+  const teamCredentialDefaults = params.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && isSignedSessionSpawnWithoutRequesterTeam(params.context)
+    ? 'unavailable_without_requester_team' as const : undefined;
+  const accountSignIn = params.actionId === MANAGED_ACQUIRE_ACTION_ID_V1
+    ? readManagedAcquireAccountSignInReviewV1(ManagedAcquireInputV1Schema.parse(params.input).selection) : undefined;
   const preview = {
     ...customizedRecord,
     actionId: params.actionId,
+    ...(params.handoffTargetReplacementApproval ? { handoffTargetReplacementApproval: params.handoffTargetReplacementApproval } : {}),
+    ...(params.hostReviewedChildren ? { hostReviewedChildren: params.hostReviewedChildren } : {}),
     ...(params.context.sessionTargetsV1 ? { sessionTargets: params.context.sessionTargetsV1.targets } : {}),
     // This private preview is distinct from shared observations. A declared
     // review schema validates its safe projection, including live-only inputs
     // whose raw operands stay with the originating waiter.
-    actionArgs: projectApprovalReviewInput(spec, params.input),
-    summary: customizedSummary || defaultPreview.summary,
+    actionArgs: carriedContributedInput ? observedInput : projectApprovalReviewInput(spec, params.input),
+    summary,
+    ...(accountSignIn ? { accountSignIn } : {}),
+    ...(teamCredentialDefaults ? { teamCredentialDefaults } : {}),
+    ...(teamCredentialSources.length ? { teamCredentialSources } : {}),
+    // The host's scoped read owns these labels; custom previews cannot replace them.
+    ...(nativePermissionAnswer ? { sessionPermissionRequest } : {}),
     ...(widgetLibraryName ? { widgetLibraryName } : {}),
     ...(computerApprovalDisplay ? { computerApprovalDisplay } : {}),
     ...(widgetPresentation ? { widgetPresentation } : {}),
     ...(setupReview ? { setupReview } : {}),
+    ...(accountErasure ? { accountErasure } : {}),
     ...(machineAccessApprovalDisclosure(params.actionId, params.input)
       ? { machineAccessDisclosure: machineAccessApprovalDisclosure(params.actionId, params.input) } : {}),
   };
@@ -399,7 +747,7 @@ export async function prepareApprovalRequest(params: Readonly<{
   // Action's own safe observation projection. `resolveActionApprovalRouting`
   // keeps the admitted invocation as the blocking waiter, so the raw input
   // never leaves it, and a replay without that invocation fails closed.
-  if (spec.approvalInputCustody === 'live_only') {
+  if (carriedContributedInput || spec.approvalInputCustody === 'live_only') {
     return { actionArgs: observedInput, preview };
   }
 
@@ -442,6 +790,7 @@ export async function prepareApprovalRequest(params: Readonly<{
     preview: {
       actionId: params.actionId,
       actionArgs: {
+        v: 1,
         homeServerId: invitation.home.serverId,
         continuation: { teamId: invitation.team.teamId },
         teamName: invitation.team.name,

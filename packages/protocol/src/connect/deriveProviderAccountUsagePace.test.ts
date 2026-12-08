@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { buildProviderAccountUsageRecordId, type ProviderAccountUsageSnapshotV1 } from './providerAccountUsagePrimitives.js';
+import { buildProviderAccountUsageRecordId, PROVIDER_ACCOUNT_USAGE_DAY_MS, ProviderAccountUsageSnapshotV1Schema,
+  type ProviderAccountUsageSnapshotV1 } from './providerAccountUsagePrimitives.js';
+import { buildProviderAccountUsageDaySummaryV1 } from './providerAccountUsageDaySummary.js';
 import { deriveProviderAccountUsageEarlierWindowCurves, deriveProviderAccountUsagePace, deriveProviderAccountUsageUnusedCapacity,
-  getProviderAccountUsageDerivationInterval, hasProviderAccountUsageWitnessedReset, readProviderAccountUsageWindowComparabilityReason } from './deriveProviderAccountUsagePace.js';
+  getProviderAccountUsageDerivationInterval, hasProviderAccountUsageWitnessedReset, readProviderAccountUsageWindowComparabilityReason,
+  resolveProviderAccountUsageRecentHistoryRangesV1 } from './deriveProviderAccountUsagePace.js';
 
 function snapshot(at = 250): ProviderAccountUsageSnapshotV1 {
   const recordKey = { providerId: 'test', accountSubjectId: 'account', subjectKind: 'account' as const, quotaScope: 'account' as const };
@@ -9,6 +12,81 @@ function snapshot(at = 250): ProviderAccountUsageSnapshotV1 {
 }
 
 describe('accepted provider usage pace', () => {
+  it('withholds pace and unused capacity when a counter drops and then recovers within the same window', () => {
+    const reading = (at: number, used: number) => {
+      const value = snapshot(at);
+      value.meters[0] = { ...value.meters[0]!, used, utilizationPct: used };
+      return value;
+    };
+    const early = reading(300, 70);
+    const drop = reading(500, 40);
+    const current = reading(900, 80);
+    expect(deriveProviderAccountUsagePace({ snapshot: current, meterId: 'weekly', nowMs: 900, history: [drop, early] }))
+      .toEqual({ status: 'unavailable', reason: 'counter_reset' });
+    expect(deriveProviderAccountUsageUnusedCapacity({ history: [drop, current, early], nowMs: 1_000 }).windows)
+      .toMatchObject([{ value: { status: 'insufficient_basis', reason: 'counter_reset' } }]);
+  });
+  it('preserves evidence of a drop when two earlier readings share a provider clock', () => {
+    const high = snapshot(200);
+    high.meters[0] = { ...high.meters[0]!, used: 70, utilizationPct: 70 };
+    const low = snapshot(200);
+    const current = snapshot(900);
+    expect(deriveProviderAccountUsagePace({ snapshot: current, meterId: 'weekly', nowMs: 900, history: [high, low] }))
+      .toEqual({ status: 'unavailable', reason: 'counter_reset' });
+    current.meters[0] = { ...current.meters[0]!, used: 80, utilizationPct: 80 };
+    const nextWindow = snapshot(1_200);
+    nextWindow.meters[0] = { ...nextWindow.meters[0]!, resetsAt: 2_000 };
+    expect(deriveProviderAccountUsageEarlierWindowCurves({ current: nextWindow, meterId: 'weekly', history: [high, low, current] }))
+      .toMatchObject({ status: 'available', curves: [{ points: [{ usedFraction: .5 }, { usedFraction: .8 }] }], excluded: [] });
+  });
+  it('preserves a historical reset conflict hidden by a later backward provider clock', () => {
+    const day = 86_400_000;
+    const current = snapshot(20 * day + 9500);
+    current.meters[0]!.resetsAt = 20 * day + 10000;
+    const hidden = snapshot(20 * day + 9100); hidden.fetchedAtMs = 100;
+    const last = snapshot(200);
+    const summary = buildProviderAccountUsageDaySummaryV1({ recordId: current.recordId, dayStartAtMs: 0, snapshots: [hidden, last] });
+    expect(summary.windows[0]).toMatchObject({ firstObservedAtMs: 100, lastObservedAtMs: 200, lastSnapshot: { observedAtMs: 200 } });
+    const full = deriveProviderAccountUsagePace({ snapshot: current, meterId: 'weekly', nowMs: current.observedAtMs, history: [hidden, last] });
+    const selection = resolveProviderAccountUsageRecentHistoryRangesV1({ current, daySummaries: [summary], nowMs: current.observedAtMs });
+    if (selection.status !== 'available') throw new Error('exact clock range unavailable');
+    const bounded = deriveProviderAccountUsagePace({ snapshot: current, meterId: 'weekly', nowMs: current.observedAtMs,
+      history: [hidden, last].filter(snapshot => selection.ranges.some(range => snapshot.fetchedAtMs >= range.startAtMs && snapshot.fetchedAtMs < range.endAtMs)) });
+    expect(full).toEqual({ status: 'unavailable', reason: 'reset_changed' });
+    expect(bounded).toEqual(full);
+    expect(selection).toEqual({ status: 'available', ranges: [{ startAtMs: 0, endAtMs: day },
+      { startAtMs: 20 * day + 9000, endAtMs: current.fetchedAtMs + 1 }] });
+    console.info(JSON.stringify({ clockCounterexample: { current: current.observedAtMs, actualWindowStart: 20 * day + 9000,
+      hidden: { fetchedAtMs: hidden.fetchedAtMs, observedAtMs: hidden.observedAtMs },
+      retainedLast: { fetchedAtMs: last.fetchedAtMs, observedAtMs: last.observedAtMs }, full, bounded } }));
+  });
+  it('selects every actual meter window without fetching unrelated historical gaps or guessing legacy clock bounds', () => {
+    const day = 86_400_000;
+    const current = snapshot(20 * day + 9500);
+    current.meters = [
+      { ...current.meters[0]!, resetsAt: 21 * day, windowDurationMs: 7 * day },
+      { ...current.meters[0]!, meterId: 'short', resetsAt: 20 * day + 10000 },
+      { ...current.meters[0]!, meterId: 'unknown', resetsAt: null, windowDurationMs: undefined },
+    ];
+    const old = snapshot(5 * day + 500);
+    old.meters[0]!.resetsAt = 5 * day + 1000;
+    const summary = buildProviderAccountUsageDaySummaryV1({ recordId: current.recordId, dayStartAtMs: 5 * day, snapshots: [old] });
+    const input = { current, daySummaries: [summary], nowMs: current.observedAtMs };
+    expect(resolveProviderAccountUsageRecentHistoryRangesV1(input)).toEqual({ status: 'available',
+      ranges: [{ startAtMs: 14 * day, endAtMs: current.fetchedAtMs + 1 }] });
+    const skewed = [6, 7].map(index => buildProviderAccountUsageDaySummaryV1({ recordId: current.recordId, dayStartAtMs: index * day,
+      snapshots: [{ ...old, fetchedAtMs: index * day + 100, observedAtMs: current.observedAtMs - 100 }] }));
+    expect(resolveProviderAccountUsageRecentHistoryRangesV1({ ...input, daySummaries: [summary, ...skewed] }))
+      .toEqual({ status: 'available', ranges: [{ startAtMs: 6 * day, endAtMs: 8 * day },
+        { startAtMs: 14 * day, endAtMs: current.fetchedAtMs + 1 }] });
+    const { observedAtRange: _bounds, ...legacy } = summary;
+    expect(resolveProviderAccountUsageRecentHistoryRangesV1({ ...input, daySummaries: [legacy] }))
+      .toEqual({ status: 'unavailable', reason: 'unproven_clock_bounds' });
+    expect(resolveProviderAccountUsageRecentHistoryRangesV1({ ...input, missingDays: [{ dayStartAtMs: 5 * day }] }))
+      .toEqual({ status: 'unavailable', reason: 'unproven_clock_bounds' });
+    expect(resolveProviderAccountUsageRecentHistoryRangesV1({ ...input, current: { ...current, meters: [current.meters[2]!] } }))
+      .toEqual({ status: 'unavailable', reason: 'unknown_window' });
+  });
   it('rejects ordinary same-window observations before deriving pace or comparing entitlement', () => {
     let entitlementReads = 0;
     let counterReads = 0;
@@ -30,8 +108,28 @@ describe('accepted provider usage pace', () => {
     current.meters[0]!.resetsAt = 2000;
     current.meters[0]!.used = 0;
     expect(hasProviderAccountUsageWitnessedReset({ previous, current, meterId: 'weekly', nowMs: 1000 })).toBe(true);
+    previous.planLabel = 'previous entitlement';
     current.planLabel = 'replaced entitlement';
     expect(hasProviderAccountUsageWitnessedReset({ previous, current, meterId: 'weekly', nowMs: 1000 })).toBe(false);
+  });
+
+  it('does not request exact observations for an expired reading with no drawable pace', () => {
+    const current = snapshot();
+    const nowMs = current.observedAtMs + current.staleAfterMs + 1;
+    expect(deriveProviderAccountUsagePace({ snapshot: current, meterId: 'weekly', nowMs }))
+      .toEqual({ status: 'unavailable', reason: 'stale' });
+    expect(resolveProviderAccountUsageRecentHistoryRangesV1({ current, nowMs, daySummaries: [] }))
+      .toEqual({ status: 'available', ranges: [] });
+  });
+
+  it('keeps the accepted reset witness available at the start of a window with no pace yet', () => {
+    const current = snapshot(0);
+    const input = { current, nowMs: 0, daySummaries: [] };
+    expect(deriveProviderAccountUsagePace({ snapshot: current, meterId: 'weekly', nowMs: 0 }))
+      .toEqual({ status: 'unavailable', reason: 'zero_elapsed' });
+    expect(resolveProviderAccountUsageRecentHistoryRangesV1(input)).toEqual({ status: 'available', ranges: [] });
+    expect(resolveProviderAccountUsageRecentHistoryRangesV1({ ...input, includeResetWitness: true }))
+      .toEqual({ status: 'available', ranges: [{ startAtMs: 0, endAtMs: 1 }] });
   });
 
   it('bounds derivation reuse by observed freshness and every ended historical window, including retired meters', () => {
@@ -66,8 +164,9 @@ describe('accepted provider usage pace', () => {
     expect(deriveProviderAccountUsagePace({ snapshot: current, meterId: 'weekly', nowMs: 300 })).toMatchObject({ status: 'available', depletesAtMs: null });
     previous.meters[0]!.unit = 'credits';
     expect(deriveProviderAccountUsagePace({ snapshot: snapshot(), meterId: 'weekly', nowMs: 300, history: [previous] })).toMatchObject({ status: 'unavailable', reason: 'denominator_changed' });
-    previous.meters[0]!.unit = 'requests'; previous.planLabel = 'changed tier';
-    expect(deriveProviderAccountUsagePace({ snapshot: snapshot(), meterId: 'weekly', nowMs: 300, history: [previous] })).toMatchObject({ status: 'unavailable', reason: 'entitlement_changed' });
+    previous.meters[0]!.unit = 'requests'; previous.planLabel = 'previous tier';
+    const withNewTier = { ...snapshot(), planLabel: 'changed tier' };
+    expect(deriveProviderAccountUsagePace({ snapshot: withNewTier, meterId: 'weekly', nowMs: 300, history: [previous] })).toMatchObject({ status: 'unavailable', reason: 'entitlement_changed' });
   });
   it('does not substitute a percentage for an unusable known raw denominator', () => {
     const current = snapshot();
@@ -114,6 +213,41 @@ describe('accepted provider usage pace', () => {
   it('projects observed utilization from witnessed elapsed time without advancing old counters to now', () => {
     expect(deriveProviderAccountUsagePace({ snapshot: snapshot(), meterId: 'weekly', nowMs: 500 })).toMatchObject({ status: 'available', usedFraction: .5, elapsedFraction: .25, pace: 2, projectedResetUtilizationFraction: 2, evenPaceFraction: .25 });
   });
+  it('uses each flat weekly window’s latest stored reading to project unused capacity', () => {
+    const day = PROVIDER_ACCOUNT_USAGE_DAY_MS;
+    const flat = (observedDay: number, resetDay: number) => {
+      const value = snapshot(observedDay * day);
+      Object.assign(value.meters[0]!, { used: 20, utilizationPct: 20, resetsAt: resetDay * day, windowDurationMs: 7 * day });
+      return ProviderAccountUsageSnapshotV1Schema.parse(value);
+    };
+    const first = flat(1, 7);
+    const middle = flat(3, 7);
+    const latest = flat(6, 7);
+    const nextFirst = flat(8, 14);
+    const nextMiddle = flat(10, 14);
+    const nextLatest = flat(13, 14);
+    const currentWindow = { snapshot: latest, meterId: 'weekly', nowMs: 6 * day };
+    const start = { observedAtMs: day, usedFraction: .2 };
+    const end = { observedAtMs: 6 * day, usedFraction: .2 };
+    expect(deriveProviderAccountUsagePace({ ...currentWindow, history: [first, middle] }))
+      .toMatchObject({ status: 'available', usedFraction: .2, elapsedFraction: 6 / 7, pace: expect.closeTo(7 / 30), sampleCount: 3,
+        observedCurve: [start, { observedAtMs: 3 * day, usedFraction: .2 }, end] });
+    expect(deriveProviderAccountUsagePace({ ...currentWindow, history: [first] }))
+      .toMatchObject({ status: 'available', sampleCount: 2, observedCurve: [start, end] });
+
+    const projected = { status: 'available', unusedAmount: expect.closeTo(230 / 3), unusedFraction: expect.closeTo(23 / 30),
+      unit: 'requests', sampleCount: 3, qualification: 'estimated', method: 'linear_pace_at_last_observation' };
+    const firstWindow = { window: { windowStartAtMs: 0, resetAtMs: 7 * day }, value: { ...projected, observedAtMs: 6 * day } };
+    const secondWindow = { window: { windowStartAtMs: 7 * day, resetAtMs: 14 * day }, value: { ...projected, observedAtMs: 13 * day } };
+    expect(deriveProviderAccountUsageUnusedCapacity({ history: [first, middle, latest, nextFirst, nextMiddle, nextLatest], nowMs: 14 * day }))
+      .toMatchObject({ historyStatus: 'returned_page', windows: [firstWindow, secondWindow] });
+    expect(deriveProviderAccountUsageUnusedCapacity({ history: [first, middle, nextFirst, nextMiddle, nextLatest], nowMs: 14 * day }))
+      .toMatchObject({ historyStatus: 'returned_page', windows: [
+        { ...firstWindow, value: { ...firstWindow.value, observedAtMs: 3 * day, unusedAmount: expect.closeTo(160 / 3),
+          unusedFraction: expect.closeTo(8 / 15), sampleCount: 2 } },
+        secondWindow,
+      ] });
+  });
   it('withholds zero elapsed, stale, unknown window and incompatible history', () => {
     expect(deriveProviderAccountUsagePace({ snapshot: snapshot(0), meterId: 'weekly', nowMs: 0 })).toMatchObject({ status: 'unavailable', reason: 'zero_elapsed' });
     expect(deriveProviderAccountUsagePace({ snapshot: snapshot(), meterId: 'weekly', nowMs: 1250 })).toMatchObject({ status: 'unavailable', reason: 'stale' });
@@ -124,11 +258,27 @@ describe('accepted provider usage pace', () => {
     previous.meters[0]!.limit = 100; previous.meters[0]!.used = 60;
     expect(deriveProviderAccountUsagePace({ snapshot: snapshot(), meterId: 'weekly', nowMs: 250, history: [previous] })).toMatchObject({ status: 'unavailable', reason: 'counter_reset' });
   });
+  it.each([true, false])('keeps the same rolling-window pace when only one reading names a plan (%s)', namedCurrent => {
+    const previous = snapshot(600);
+    const current = snapshot(900);
+    for (const sample of [previous, current]) {
+      Object.assign(sample.meters[0]!, { meterId: 'window', used: 1, utilizationPct: 1, remainingPct: 99 });
+    }
+    const named = namedCurrent ? current : previous;
+    named.planLabel = 'Reported plan';
+    const input = { snapshot: current, meterId: 'window', nowMs: current.observedAtMs };
+    expect(deriveProviderAccountUsagePace(input)).toMatchObject({ status: 'available',
+      usedFraction: .01, projectedResetUtilizationFraction: expect.closeTo(.0111, 3), sampleCount: 1 });
+    expect(deriveProviderAccountUsagePace({ ...input, history: [previous] })).toMatchObject({ status: 'available',
+      usedFraction: .01, projectedResetUtilizationFraction: expect.closeTo(.0111, 3), sampleCount: 2 });
+  });
+
   it('breaks changed entitlement and exposes empirical spread only for comparable accepted samples', () => {
     const previous = snapshot(100); previous.meters[0]!.used = 10;
     expect(deriveProviderAccountUsagePace({ snapshot: snapshot(), meterId: 'weekly', nowMs: 250, history: [previous] })).toMatchObject({ status: 'available', sampleCount: 2, empiricalRange: { min: 1, max: 2 } });
-    previous.planLabel = 'changed';
-    expect(deriveProviderAccountUsagePace({ snapshot: snapshot(), meterId: 'weekly', nowMs: 250, history: [previous] })).toMatchObject({ status: 'unavailable', reason: 'entitlement_changed' });
+    previous.planLabel = 'previous tier';
+    const current = { ...snapshot(), planLabel: 'changed tier' };
+    expect(deriveProviderAccountUsagePace({ snapshot: current, meterId: 'weekly', nowMs: 250, history: [previous] })).toMatchObject({ status: 'unavailable', reason: 'entitlement_changed' });
   });
 });
 
@@ -165,5 +315,43 @@ describe('earlier comparable window curves', () => {
     expect(deriveProviderAccountUsageEarlierWindowCurves({ current: unknown, meterId: 'weekly', history: [at(500, 40, 1000)] }))
       .toEqual({ status: 'unavailable', reason: 'unknown_window' });
     expect(deriveProviderAccountUsageEarlierWindowCurves({ current, meterId: 'weekly' })).toEqual({ status: 'unavailable', reason: 'not_loaded' });
+  });
+});
+
+describe('second-level reset window identity', () => {
+  it('does not report reset_changed for same-second reset jitter, but does for a real reset', () => {
+    const previous = snapshot(1100);
+    previous.meters[0]!.resetsAt = 2000;
+    previous.meters[0]!.used = 20;
+    const jitter = snapshot(1500);
+    jitter.meters[0]!.resetsAt = 2400;
+    jitter.meters[0]!.used = 30;
+    const jitterPace = deriveProviderAccountUsagePace({ snapshot: jitter, meterId: 'weekly', nowMs: 1500, history: [previous] });
+    expect(jitterPace).not.toEqual({ status: 'unavailable', reason: 'reset_changed' });
+    expect(jitterPace).toMatchObject({ status: 'available', window: { resetAtMs: 2400 } });
+
+    const resetWindowPrevious = snapshot(2100);
+    resetWindowPrevious.meters[0]!.resetsAt = 2000;
+    resetWindowPrevious.meters[0]!.used = 20;
+    const realReset = snapshot(2200);
+    realReset.meters[0]!.resetsAt = 3000;
+    realReset.meters[0]!.used = 30;
+    expect(deriveProviderAccountUsagePace({ snapshot: realReset, meterId: 'weekly', nowMs: 2500, history: [resetWindowPrevious] })).toEqual({ status: 'unavailable', reason: 'reset_changed' });
+  });
+
+  it('uses the same identity for unused capacity and earlier curves', () => {
+    const previous = snapshot(1100);
+    previous.meters[0]!.resetsAt = 2000;
+    previous.meters[0]!.used = 20;
+    const jitter = snapshot(1200);
+    jitter.meters[0]!.resetsAt = 2400;
+    jitter.meters[0]!.used = 30;
+    const unused = deriveProviderAccountUsageUnusedCapacity({ history: [previous, jitter], nowMs: 2500 });
+    expect(unused.windows).toHaveLength(1);
+    const current = snapshot(3200);
+    current.meters[0]!.resetsAt = 4000;
+    const curves = deriveProviderAccountUsageEarlierWindowCurves({ current, meterId: 'weekly', history: [previous, jitter] });
+    expect(curves.status).toBe('available');
+    if (curves.status === 'available') expect(curves.curves).toHaveLength(1);
   });
 });

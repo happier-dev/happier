@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { readAccountNameFromLegacyProfileV1 } from './accountDisplayProfileV1.js';
 
 export const AccountNameUpdateRequestV1Schema = lazyZodSchema(() => z.strictObject({
@@ -18,7 +18,7 @@ export type AccountNameUpdateResponseV1 = z.infer<typeof AccountNameUpdateRespon
 export const AccountUsernameUpdateRequestV1Schema = lazyZodSchema(() => z.strictObject({ username: z.string() }));
 export const AccountUsernameUpdateResponseV1Schema = lazyZodSchema(() => z.strictObject({ username: z.string() }));
 export const AccountUsernameUpdateErrorV1Schema = lazyZodSchema(() => z.strictObject({
-  error: z.enum(['invalid-username', 'username-disabled', 'friends-disabled', 'username-taken']),
+  error: z.enum(['invalid-username', 'username-disabled', 'friends-disabled', 'username-taken', 'username-changed']),
 }));
 
 export const AccountUsernameCheckRequestV1Schema = lazyZodSchema(() => z.strictObject({ username: z.string() }));
@@ -152,8 +152,21 @@ export const LinkedIdentityManagementV1Schema = lazyZodSchema(() => z.strictObje
 })));
 export type LinkedIdentityManagementV1 = z.infer<typeof LinkedIdentityManagementV1Schema>;
 
+/** False rules out repair work for a family. True asks its existing repair owner to check. */
+const AccountEnvelopeRepairCandidatesV1Schema = lazyZodSchema(() => z.object({
+  artifacts: z.boolean(),
+  tasks: z.boolean(),
+  savedSecrets: z.boolean(),
+  machinePresets: z.boolean(),
+  teamLabels: z.boolean(),
+  sessionMetadataUpgrades: z.optional(z.boolean()),
+}));
+export type AccountEnvelopeRepairCandidatesV1 = z.infer<typeof AccountEnvelopeRepairCandidatesV1Schema>;
+
 export const AccountProfileSchema = lazyZodSchema(() => z.pipe(z.looseObject({
   id: z.string(),
+  deploymentArrival: z.optional(z.boolean()),
+  repairCandidates: z.optional(AccountEnvelopeRepairCandidatesV1Schema),
   timestamp: z._default(z.optional(z.number().check(z.int(), z.minimum(0))), 0),
   name: z.optional(z.nullable(z.string())),
   firstName: z._default(z.optional(z.nullable(z.string())), null),

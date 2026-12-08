@@ -23,6 +23,11 @@ home or office network.
 the transfer as a bounded fallback — with explicit size limits, so a transfer
 that is too large fails visibly rather than being silently truncated.
 
+In 0.3 development builds, [Session handoff](/sessions/session-handoff) uses Iroh
+between the two machines for the Agent bundle and any managed workspace seed.
+The Home relay is a fallback for handoffs within the same Account. A handoff
+across Accounts needs Iroh, and Home never relays its session or seed bytes.
+
 Web clients are a special case: a browser cannot open a direct peer connection
 to your machine, so where a machine exposes a Tailscale Serve route, the web
 client can use that instead of falling back to the relay.

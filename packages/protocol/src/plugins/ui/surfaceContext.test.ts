@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   PluginUiHostApiSurfaceContextV1Schema,
+  PluginUiHostApiSurfaceTargetV1Schema,
   PluginUiMountContextV1Schema,
   PluginUiSurfaceContextV1Schema,
   PluginUiSurfacePlacementV1Schema,
@@ -9,6 +10,43 @@ import {
 import { PLUGIN_UI_DESTINATION_BINDING_SLOTS_V1 } from '../contributions/ui/surfaceRegistry.js';
 
 describe('plugin UI surface context', () => {
+  it('discloses exact Machine identity through a closed target distinct from Services panels', () => {
+    const target = { kind: 'machine', serverId: 'home-a', machineId: 'machine-a', homeId: 'home-identity-a', installationId: 'installation-a' };
+    expect(PluginUiHostApiSurfaceTargetV1Schema.parse(target)).toEqual(target);
+    expect(PluginUiHostApiSurfaceTargetV1Schema.parse({ kind: 'machine', serverId: 'home-a', machineId: 'machine-a' }))
+      .toEqual({ kind: 'machine', serverId: 'home-a', machineId: 'machine-a' });
+    for (const candidate of [
+      { kind: 'machine' }, { kind: 'machine', serverId: 'home-a' },
+      { kind: 'machine', machineId: 'machine-a' },
+      { ...target, serverId: ' ' }, { ...target, machineId: '' },
+      { ...target, homeId: '' }, { ...target, installationId: ' ' },
+      { ...target, sessionId: 'session-a' }, { ...target, permission: 'manage' },
+    ]) {
+      expect(PluginUiHostApiSurfaceTargetV1Schema.safeParse(candidate).success).toBe(false);
+    }
+    expect(PluginUiHostApiSurfaceTargetV1Schema.safeParse({ kind: 'services' }).success).toBe(true);
+    expect(PluginUiHostApiSurfaceTargetV1Schema.safeParse({ ...target, kind: 'services' }).success).toBe(false);
+    expect(PluginUiSurfacePlacementV1Schema.safeParse('machineSurface').success).toBe(true);
+  });
+
+  it('discloses canonical Project identity and accepted context through a closed target', () => {
+    const target = { kind: 'project', projectKey: 'logical-project',
+      repository: { kind: 'github', deployment: 'https://github.com', repository: 'acme/repo' },
+      source: { serverId: 'home', source: { id: 'source', revision: 1, name: 'Repo', audience: [], createdByAccountId: 'owner',
+        repository: { provider: { id: 'happier.scm.forge.github/github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+          repository: { nameWithOwner: 'acme/repo', cloneUrl: 'https://github.com/acme/repo.git', visibility: 'private' }, protocol: 'https' } } },
+      checkout: { id: 'checkout', serverId: 'home', machineId: 'offline', rootPath: '/repo', createdAtMs: 1 } };
+    expect(PluginUiHostApiSurfaceTargetV1Schema.parse(target)).toMatchObject(target);
+    expect(PluginUiHostApiSurfaceTargetV1Schema.parse({ kind: 'project', projectKey: 'logical-project' }))
+      .toEqual({ kind: 'project', projectKey: 'logical-project' });
+    for (const candidate of [{ kind: 'project', projectId: 'checkout' }, { ...target, projectId: 'checkout' },
+      { ...target, source: { serverId: 'home', source: {} } },
+      { ...target, source: { ...target.source, credentials: 'secret' } },
+      { ...target, repository: { ...target.repository, credentials: 'secret' } },
+      { ...target, checkout: { ...target.checkout, futureAuthority: true } }]) {
+      expect(PluginUiHostApiSurfaceTargetV1Schema.safeParse(candidate).success).toBe(false);
+    }
+  });
   it('owns the complete strict author-facing Host API context separately from the private request key', () => {
     const surface = {
       mount: {
@@ -60,6 +98,25 @@ describe('plugin UI surface context', () => {
 
     expect(PluginUiSurfaceContextV1Schema.safeParse(surface).success).toBe(false);
     expect(PluginUiHostApiSurfaceContextV1Schema.parse(surface)).toEqual(surface);
+    const reviewOpener = { pageKind: { pluginId: 'acme.preview', localId: 'details' }, subPath: null,
+      review: { kind: 'page', reviewId: 'review-1' } } as const;
+    expect(PluginUiHostApiSurfaceContextV1Schema.parse({ ...surface, openedFrom: reviewOpener }).openedFrom)
+      .toEqual(reviewOpener);
+    const withTypeface = { ...surface, theme: { ...surface.theme, typography: {
+      ...surface.theme.typography,
+      body: { ...surface.theme.typography.body, fontFamily: 'IBMPlexMono-Regular' },
+      title: { ...surface.theme.typography.title, fontFamily: 'IBMPlexMono-SemiBold' },
+    } } };
+    expect(PluginUiHostApiSurfaceContextV1Schema.parse(withTypeface).theme.typography).toEqual(withTypeface.theme.typography);
+    expect(PluginUiHostApiSurfaceContextV1Schema.parse({ ...surface, mountId: 'physical-renderer-instance' }))
+      .toHaveProperty('mountId', 'physical-renderer-instance');
+    expect(PluginUiHostApiSurfaceContextV1Schema.parse(surface)).not.toHaveProperty('mountId');
+    expect(PluginUiHostApiSurfaceContextV1Schema.safeParse({ ...surface, mountId: '   ' }).success).toBe(false);
+    const accountScope = { serverId: 'home-a', accountId: 'viewer-a' };
+    expect(PluginUiHostApiSurfaceContextV1Schema.parse({ ...surface, accountScope }).accountScope).toEqual(accountScope);
+    for (const invalid of [{ serverId: '', accountId: 'viewer-a' }, { serverId: 'home-a' }, { ...accountScope, grant: 'writer' }]) {
+      expect(PluginUiHostApiSurfaceContextV1Schema.safeParse({ ...surface, accountScope: invalid }).success).toBe(false);
+    }
     const spinner = { style: 'hWave', speed: 'slow', pause: 'long' };
     const withSpinner = { ...surface, theme: { ...surface.theme, spinner } };
     expect(PluginUiHostApiSurfaceContextV1Schema.parse(withSpinner).theme.spinner).toEqual(spinner);
@@ -105,6 +162,11 @@ describe('plugin UI surface context', () => {
     expect(PluginUiHostApiSurfaceContextV1Schema.safeParse(staticAppPage).success).toBe(true);
     expect(PluginUiHostApiSurfaceContextV1Schema.parse({ ...appPage, page: { columnVisible: false } }).page).toEqual({ columnVisible: false });
     expect(PluginUiHostApiSurfaceContextV1Schema.safeParse({ ...appPage, page: { columnVisible: true, extra: true } }).success).toBe(false);
+    // A companion opened from a page item reads its opener's launch input and current location; nothing else rides along.
+    const openedFrom = { pageKind: { pluginId: 'happier.triage', localId: 'triage' }, launchInput: { lens: 'mine' }, subPath: 'e,issue,56' };
+    expect(PluginUiHostApiSurfaceContextV1Schema.parse({ ...appPage, openedFrom }).openedFrom).toEqual(openedFrom);
+    expect(PluginUiHostApiSurfaceContextV1Schema.parse({ ...appPage, openedFrom: { ...openedFrom, subPath: null } }).openedFrom?.subPath).toBeNull();
+    expect(PluginUiHostApiSurfaceContextV1Schema.safeParse({ ...appPage, openedFrom: { ...openedFrom, sessionId: 's-1' } }).success).toBe(false);
   });
 
   it('models one closed public destination-or-embedded mount context', () => {
@@ -140,12 +202,25 @@ describe('plugin UI surface context', () => {
     }).success).toBe(false);
   });
 
+  it('carries demanded Review identity and opaque namespaced finding data in the existing mount', () => {
+    const review = { kind: 'finding', reviewId: 'review-42', commentId: 'comment-3',
+      namespace: 'happier.review.coderabbit', extension: { category: 'security', confidence: 0.9 } };
+    const mount = { kind: 'embedded', role: 'reviewFinding', presentation: 'content', review };
+    expect(PluginUiMountContextV1Schema.parse(mount)).toEqual(mount);
+    expect(PluginUiMountContextV1Schema.safeParse({ ...mount, review: { ...review, permission: 'edit' } }).success).toBe(false);
+    expect(PluginUiMountContextV1Schema.safeParse({ ...mount, review: { ...review, commentId: '' } }).success).toBe(false);
+    const page = { kind: 'destination', destination: { pluginId: 'happier.review.coderabbit', localId: 'review' },
+      container: 'appPage', review: { kind: 'page', reviewId: 'review-42' } };
+    expect(PluginUiMountContextV1Schema.parse(page)).toEqual(page);
+  });
+
   it('models concrete placement contexts for every generic plugin surface family', () => {
     expect(PluginUiSurfacePlacementV1Schema.options).toEqual([
       'structuredMessage',
       'sessionPane',
       'sessionHeaderAction',
       'projectSurface',
+      'machineSurface',
       'appSurface',
       'browserSurface',
       'rightSidebarSurface',
@@ -157,6 +232,7 @@ describe('plugin UI surface context', () => {
 
     for (const placement of [
       'projectSurface',
+      'machineSurface',
       'appSurface',
       'browserSurface',
       'rightSidebarSurface',
@@ -184,6 +260,7 @@ describe('plugin UI surface context', () => {
     expect(destinationPlacements).toEqual(new Set([
       'sessionPane',
       'projectSurface',
+      'machineSurface',
       'appSurface',
       'browserSurface',
       'rightSidebarSurface',

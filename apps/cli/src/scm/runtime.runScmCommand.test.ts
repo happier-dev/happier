@@ -1,11 +1,15 @@
+import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { probeScmExecutableAvailable, runScmCommand } from './runtime';
+import {
+    resolveTildePath, createHostScmCommandRunner, probeScmExecutableAvailable as probeCanonicalScmExecutableAvailable,
+    createScmCommandRunnerFromExecService, runScmCommand as runCanonicalScmCommand, runWithScmCommandRunner,
+} from './runtime';
 
 function initRepo(cwd: string): void {
     execFileSync('git', ['init'], { cwd, stdio: 'pipe' });
@@ -16,7 +20,116 @@ function initRepo(cwd: string): void {
     execFileSync('git', ['commit', '-m', 'init'], { cwd, stdio: 'pipe' });
 }
 
+describe.each(['direct', 'delegated Exec'] as const)('SCM process contracts (%s)', mode => {
+const runner = mode === 'direct' ? undefined : createHostScmCommandRunner({
+    agentIsolation: { read: () => ({ enabled: false, status: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' }, workspaceRoots: [] }) },
+    isCurrent: () => true,
+});
+const runScmCommand: typeof runCanonicalScmCommand = input => runWithScmCommandRunner(runner, () => runCanonicalScmCommand(input));
+const probeScmExecutableAvailable: typeof probeCanonicalScmExecutableAvailable = input => runWithScmCommandRunner(runner, () => probeCanonicalScmExecutableAvailable(input));
+
+    it('reports status without writing the optional index refresh', async () => {
+        const cwd = mkdtempSync(join(tmpdir(), 'happier-scm-optional-locks-'));
+        try {
+            initRepo(cwd);
+            const index = join(cwd, '.git', 'index');
+            const originalIndex = readFileSync(index);
+            // Make Git recheck the content of a tracked file whose stat data changed.
+            utimesSync(join(cwd, 'a.txt'), 946684800, 946684800);
+            writeFileSync(join(cwd, 'new.txt'), 'new\n');
+
+            const status = await runScmCommand({ bin: 'git', cwd, args: ['status', '--porcelain'],
+                env: { GIT_OPTIONAL_LOCKS: '1' } });
+            expect(status).toMatchObject({ success: true, stdout: '?? new.txt\n' });
+            expect(readFileSync(index).equals(originalIndex)).toBe(true);
+
+            const add = await runScmCommand({ bin: 'git', cwd, args: ['add', '--', 'new.txt'] });
+            expect(add.success, add.stderr).toBe(true);
+            expect(execFileSync('git', ['ls-files', '--', 'new.txt'], { cwd, encoding: 'utf8' })).toBe('new.txt\n');
+        } finally { rmSync(cwd, { recursive: true, force: true }); }
+    });
+
 describe('runScmCommand output limits', () => {
+    it('pushes with the invoking hosted Session global Git configuration', async () => {
+        const root = mkdtempSync(join(tmpdir(), 'happier-scm-session-push-'));
+        const workspace = join(root, 'workspace');
+        const destination = join(root, 'destination.git');
+        try {
+            execFileSync('git', ['init', '-q', workspace]);
+            initRepo(workspace);
+            execFileSync('git', ['init', '--bare', '-q', destination]);
+            execFileSync('git', ['remote', 'add', 'origin', 'session-global:'], { cwd: workspace });
+            const config = join(root, 'session.gitconfig');
+            writeFileSync(config, `[url "${destination.replaceAll('\\', '/')}"]\n\tinsteadOf = session-global:\n`);
+            const result = await runAddedHostedSession({ environment: { ...process.env, GIT_CONFIG_GLOBAL: config },
+                workingDirectory: workspace, end() {} }, () => runScmCommand({ bin: 'git', cwd: workspace,
+                args: ['push', 'origin', 'HEAD:refs/heads/session'] }));
+            expect(result, JSON.stringify(result)).toMatchObject({ success: true });
+            expect(execFileSync('git', ['rev-parse', 'refs/heads/session'], { cwd: destination, encoding: 'utf8' }))
+                .toBe(execFileSync('git', ['rev-parse', 'HEAD'], { cwd: workspace, encoding: 'utf8' }));
+        } finally { rmSync(root, { recursive: true, force: true }); }
+    });
+
+    it('uses the hosted Session output budget and lets explicit command limits win', async () => {
+        await runAddedHostedSession({
+            environment: { ...process.env, HAPPIER_SCM_MAX_OUTPUT_BYTES: '8' },
+            workingDirectory: tmpdir(), end() {},
+        }, async () => {
+            const limited = await runScmCommand({ bin: 'git', cwd: tmpdir(), args: ['--version'] });
+            expect(limited).toMatchObject({ success: false, outputLimitExceeded: true });
+            const explicit = await runScmCommand({ bin: 'git', cwd: tmpdir(), args: ['--version'], maxOutputBytes: 1024 });
+            expect(explicit.success).toBe(true);
+        });
+    });
+
+    it('inherits each hosted Session environment and home path while preserving command overrides', async () => {
+        const homes = ['first', 'second'].map(name => mkdtempSync(join(tmpdir(), 'happier-scm-' + name + '-')));
+        try {
+            await Promise.all(homes.map((home, index) => runAddedHostedSession({
+                environment: { ...process.env, HOME: home, USERPROFILE: home, GIT_CONFIG_COUNT: '1',
+                    GIT_CONFIG_KEY_0: 'user.name', GIT_CONFIG_VALUE_0: 'session-' + index },
+                workingDirectory: home, end() {},
+            }, async () => {
+                const cwd = resolveTildePath('~');
+                const inherited = await runScmCommand({ bin: 'git', cwd, args: ['config', '--get', 'user.name'] });
+                expect(inherited).toMatchObject({ success: true, stdout: 'session-' + index + '\n' });
+                const overridden = await runScmCommand({ bin: 'git', cwd, args: ['config', '--get', 'user.name'],
+                    env: { GIT_CONFIG_VALUE_0: 'command-override' } });
+                expect(overridden).toMatchObject({ success: true, stdout: 'command-override\n' });
+                expect(cwd).toBe(home);
+            })));
+        } finally { for (const home of homes) rmSync(home, { recursive: true, force: true }); }
+    });
+
+    it('keeps Git ownership checks on when the host config trusts every directory', async () => {
+        const workspace = mkdtempSync(join(tmpdir(), 'happier-scm-safe-dir-'));
+        try {
+            execFileSync('git', ['init', '-q'], { cwd: workspace });
+            const globalConfig = join(workspace, 'host-gitconfig');
+            writeFileSync(globalConfig, '[safe]\n\tdirectory = *\n');
+            const result = await runScmCommand({ bin: 'git', cwd: workspace, args: ['rev-parse', '--git-dir'],
+                env: { GIT_CONFIG_GLOBAL: globalConfig, GIT_TEST_ASSUME_DIFFERENT_OWNER: '1', LC_ALL: 'C' } });
+            expect(result.success).toBe(false);
+            expect(result.stderr).toContain('dubious ownership');
+        } finally { rmSync(workspace, { recursive: true, force: true }); }
+    });
+
+    it('preserves complete valid output beyond the former implicit 4 MiB ceiling', async () => {
+        const workspace = mkdtempSync(join(tmpdir(), 'happier-scm-runtime-large-'));
+        try {
+            execFileSync('git', ['init', '-q'], { cwd: workspace });
+            const content = `${'x'.repeat(4 * 1024 * 1024)}\nlast complete record\n`;
+            const blob = execFileSync('git', ['hash-object', '-w', '--stdin'], {
+                cwd: workspace, input: content, encoding: 'utf8',
+            }).trim();
+            const result = await runScmCommand({ bin: 'git', cwd: workspace, args: ['cat-file', 'blob', blob] });
+            expect(result.success).toBe(true);
+            expect(result.stdout).toBe(content);
+        } finally {
+            rmSync(workspace, { recursive: true, force: true });
+        }
+    });
+
     it('fails through host executable resolution when the SCM tool is missing', async () => {
         const originalPath = process.env.PATH;
         process.env.PATH = '';
@@ -72,6 +185,23 @@ describe('runScmCommand output limits', () => {
         expect(result.success).toBe(true);
         expect(result.outputLimitExceeded).not.toBe(true);
         expect(result.stdout.trim()).toBe('true');
+    });
+
+    it('preserves explicit removal of an inherited command environment value', async () => {
+        const workspace = mkdtempSync(join(tmpdir(), 'happier-scm-runtime-env-'));
+        const inherited = process.env.GIT_INDEX_FILE;
+        try {
+            initRepo(workspace);
+            process.env.GIT_INDEX_FILE = join(workspace, 'wrong-index');
+            const result = await runScmCommand({ bin: 'git', cwd: workspace,
+                args: ['rev-parse', '--git-path', 'index'], env: { GIT_INDEX_FILE: undefined } });
+            expect(result.success).toBe(true);
+            expect(resolve(workspace, result.stdout.trim())).toBe(join(workspace, '.git', 'index'));
+        } finally {
+            if (inherited === undefined) delete process.env.GIT_INDEX_FILE;
+            else process.env.GIT_INDEX_FILE = inherited;
+            rmSync(workspace, { recursive: true, force: true });
+        }
     });
 });
 
@@ -204,5 +334,62 @@ describe('runScmCommand stdin interaction', () => {
         } finally {
             rmSync(workspace, { recursive: true, force: true });
         }
+    });
+});
+});
+
+describe('workingDirectoryMissing error-code gating', () => {
+    it.each(['agent_isolation_unavailable', 'workspace_exec_isolation_unavailable'] as const)(
+        'does not set workingDirectoryMissing on %s even when cwd is missing',
+        async code => {
+            const missingCwd = join(tmpdir(), `happier-scm-missing-${code}-${Date.now()}`);
+            const result = await runWithScmCommandRunner(async () => {
+                throw Object.assign(new Error(code), { code });
+            }, () => runCanonicalScmCommand({ bin: 'git', cwd: missingCwd, args: ['status'] }));
+            expect(result.success).toBe(false);
+            expect(result.stderr).toBe(code);
+            expect(result.workingDirectoryMissing).toBeUndefined();
+        },
+    );
+
+    it.each(['plugin_exec_cwd_unavailable', 'plugin_exec_spawn_failed'] as const)(
+        'sets workingDirectoryMissing on %s when cwd is missing',
+        async code => {
+            const missingCwd = join(tmpdir(), `happier-scm-missing-${code}-${Date.now()}`);
+            const result = await runWithScmCommandRunner(async () => {
+                throw Object.assign(new Error(code), { code });
+            }, () => runCanonicalScmCommand({ bin: 'git', cwd: missingCwd, args: ['status'] }));
+            expect(result.success).toBe(false);
+            expect(result.stderr).toBe(code);
+            expect(result.workingDirectoryMissing).toBe(true);
+        },
+    );
+
+    it.each([
+        { diagnosticCode: 'PLUGIN_EXEC_PROCESS_FAILED', expectedMissing: true },
+        { diagnosticCode: 'PLUGIN_EXEC_ABORTED', expectedMissing: undefined },
+    ] as const)('gates workingDirectoryMissing on Exec child failure diagnostic %s', async ({ diagnosticCode, expectedMissing }) => {
+        const missingCwd = join(tmpdir(), `happier-scm-exec-missing-${diagnosticCode}-${Date.now()}`);
+        const runner = createScmCommandRunnerFromExecService({
+            systemTools: {
+                async resolve() {
+                    return { executable: { kind: 'systemTool', grantId: 'scm:git' } };
+                },
+            },
+            async spawn() {
+                return {
+                    onOutput() { return { dispose() {} }; },
+                    async write() {},
+                    async closeStdin() {},
+                    async wait() {
+                        return { termination: { observed: { kind: 'failed', diagnostic: { code: diagnosticCode } } } };
+                    },
+                    async dispose() {},
+                };
+            },
+        } as unknown as Parameters<typeof createScmCommandRunnerFromExecService>[0]);
+        const result = await runner({ bin: 'git', cwd: missingCwd, args: ['status'] });
+        expect(result.success).toBe(false);
+        expect(result.workingDirectoryMissing).toBe(expectedMissing);
     });
 });

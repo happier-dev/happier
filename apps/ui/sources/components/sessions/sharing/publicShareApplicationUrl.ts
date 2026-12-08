@@ -1,4 +1,6 @@
 import { Platform } from 'react-native';
+import { buildPublicShareApplicationUrlV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
+import { resolveBuildDefaultProfile, resolveDefaultWebappUrl } from '@happier-dev/cli-common/happierCloud';
 
 import { sanitizeServerUrlForShareableLink } from '@/sync/domains/server/url/shareableServerUrl';
 
@@ -7,12 +9,7 @@ export function buildPublicShareApplicationUrl(params: Readonly<{
     token: string;
     serverUrl?: string | null;
 }>): string {
-    const applicationBaseUrl = params.applicationBaseUrl.replace(/\/+$/, '');
-    const path = `${applicationBaseUrl}/share/${encodeURIComponent(params.token)}`;
-    const serverUrl = sanitizeServerUrlForShareableLink(params.serverUrl);
-    return serverUrl
-        ? `${path}?${new URLSearchParams({ server: serverUrl }).toString()}`
-        : path;
+    return buildPublicShareApplicationUrlV1({ ...params, serverUrl: sanitizeServerUrlForShareableLink(params.serverUrl) });
 }
 
 /**
@@ -24,5 +21,5 @@ export function resolvePublicShareApplicationBaseUrl(): string {
         return typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
     }
     const configuredWebAppUrl = (process.env.EXPO_PUBLIC_HAPPY_WEBAPP_URL || '').trim();
-    return configuredWebAppUrl || 'https://cloud.happier.dev';
+    return configuredWebAppUrl || resolveDefaultWebappUrl(resolveBuildDefaultProfile().home?.url ?? '');
 }

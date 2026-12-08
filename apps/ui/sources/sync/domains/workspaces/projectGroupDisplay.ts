@@ -1,5 +1,5 @@
 import type { QualifiedProjectKeyV1, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
-import { projectWorkspaceRefV1, resolveWorkspacePathBasenameV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { isEarlierProjectBaselineRefV1, projectWorkspaceRefV1, qualifyCollidingProjectTitlesV1, resolveWorkspacePathBasenameV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import type { ProjectOrganizationRow } from './projectAccountRows';
 
@@ -33,26 +33,48 @@ export function readSessionListProjectDisplay(
     return item.projectKey ? projectDisplayByKey.get(projectGroupIdentityKey(item.projectKey)) : item.fallbackGroupDisplay;
 }
 
-/** One admitted-ref pass; reachability, list order and activity never elect the baseline. */
+/** One Project's baseline by the index's election, without building the whole index (Space marks). */
+export function readProjectBaselineRef(workspaceRefs: readonly WorkspaceRefV1[], project: QualifiedProjectKeyV1): WorkspaceRefV1 | null {
+    const key = projectGroupIdentityKey(project);
+    let baseline: WorkspaceRefV1 | null = null;
+    for (const ref of workspaceRefs) {
+        if (projectGroupIdentityKey(projectWorkspaceRefV1(ref)) !== key) continue;
+        if (!baseline || isEarlierProjectBaselineRefV1(ref, baseline)) baseline = ref;
+    }
+    return baseline;
+}
+
+/** Reachability, list order and activity never elect the baseline or name its Project. */
 export function buildProjectGroupDisplayIndex(
     workspaceRefs: readonly WorkspaceRefV1[],
     organizations: readonly ProjectOrganizationRow[] = [],
+    machineNames?: Readonly<Record<string, string>>,
 ): ReadonlyMap<string, ProjectGroupDisplay> {
     const result = new Map<string, ProjectGroupDisplay>();
     for (const ref of workspaceRefs) {
         const project = projectWorkspaceRefV1(ref);
         const key = projectGroupIdentityKey(project);
         const previous = result.get(key)?.baseline;
-        if (previous && (previous.createdAtMs < ref.createdAtMs
-            || previous.createdAtMs === ref.createdAtMs && previous.id.localeCompare(ref.id) <= 0)) continue;
-        result.set(key, { project, baseline: ref, title: ref.label ?? resolveWorkspacePathBasenameV1(ref.rootPath), hasCustomLabel: false });
+        if (previous && !isEarlierProjectBaselineRefV1(ref, previous)) continue;
+        const title = ref.label ?? resolveWorkspacePathBasenameV1(ref.rootPath);
+        result.set(key, { project, baseline: ref, title, hasCustomLabel: false });
     }
     for (const row of organizations) {
         const project = { serverId: row.key.serverId, projectKey: row.key.projectKey };
         const key = projectGroupIdentityKey(project);
         const previous = result.get(key);
-        result.set(key, { project, baseline: previous?.baseline ?? null, title: row.value.label ?? previous?.title ?? null,
+        const title = row.value.label ?? previous?.title ?? null;
+        result.set(key, { project, baseline: previous?.baseline ?? null, title,
             hasCustomLabel: row.value.label !== undefined });
+    }
+    const titles = qualifyCollidingProjectTitlesV1(new Map([...result].map(([key, display]) => {
+        const baseline = display.baseline;
+        return [key, { title: display.title, rootPath: baseline?.rootPath,
+            machineName: baseline?.machineId === undefined ? undefined : machineNames?.[baseline.machineId] }];
+    })));
+    for (const [key, title] of titles) {
+        const display = result.get(key)!;
+        if (title !== display.title) result.set(key, { ...display, title });
     }
     return result;
 }

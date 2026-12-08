@@ -1,7 +1,17 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { Linking } from 'react-native';
 import { CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
-import { AccountProfileSchema } from '@happier-dev/protocol';
+import { CONNECTED_SERVICES_CATALOG_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionsV1';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { PROVIDER_BROKER_OPEN_HTTP_PATH_V1, TeamCredentialQuotaReadResultSchema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpc/errors';
+import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
+import { socketRpcCodec } from '@happier-dev/sync-client';
+import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 import { createUiConnectedServiceAction } from './connectedServiceActionDeps';
 import { captureLazyActionAccountContext } from './actionAccountContext';
@@ -11,6 +21,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { storage } from '@/sync/domains/state/storage';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { settingsParse } from '@/sync/domains/settings/settings';
+import { Encryption } from '@/sync/encryption/encryption';
 import * as machineRpc from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import type { ServerScopedMachineRpcParams } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcTypes';
 import { ConnectedPresentationRowMutationV1Schema, type ConnectedPresentationRecordV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
@@ -19,6 +30,146 @@ vi.mock('socket.io-client', async (importOriginal) =>
   (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 installDisconnectedServerSocketBoundary(configureConnectedServerSocketBoundary);
 afterEach(() => { vi.restoreAllMocks(); });
+
+it('reads the selected pool through the default Action executor on the captured Account without Machine work', async () => {
+  const bridge = await loadSyncSingletonForTests();
+  const previous = storage.getState();
+  const accountId = 'selected-pool-read';
+  const http = createHomeHubArtifactHttpBoundary(accountId);
+  const ref = { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, groupId: 'work' };
+  const group = { v: 1, ref, incarnation: 'work-incarnation', displayName: 'Work', policy: { strategy: 'manual' },
+    activeConnectedAccountId: 'selected', generation: 2, runtimeStateRevision: 1, state: {}, createdAt: 1, updatedAt: 2,
+    members: [{ v: 1, connectedAccountId: 'selected', priority: 100, enabled: true, state: {}, createdAt: 1, updatedAt: 1 }] };
+  const readPaths: string[] = [];
+  const connection = await restoreServerAccountForTest({ accountId, serverUrl: 'https://selected-pool.test', request: async (url, init) => {
+    const path = new URL(String(url)).pathname;
+    readPaths.push(path);
+    if (path === '/v4/connect/qualified/group') {
+      expect(init?.method ?? 'GET').toBe('GET');
+      return Response.json({ group });
+    }
+    return http.request(url, init);
+  } });
+  storage.setState({ profileScope: { serverId: connection.home.id, accountId }, profile: AccountProfileSchema.parse({ id: accountId }) });
+  try {
+    const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
+    const result = await createDefaultActionExecutor().execute('connectedServices.pools.get', { group: ref },
+      { surface: 'mcp', authority: 'account_automation', serverId: connection.home.id });
+    expect(result).toEqual({ ok: true, result: { group } });
+    expect(readPaths.filter(path => path.startsWith('/v4/connect/'))).toEqual(['/v4/connect/qualified/group']);
+    expect(readPaths.some(path => path.startsWith('/v1/machines'))).toBe(false);
+  } finally { storage.setState(previous, true); await connection.dispose(); bridge.dispose(); }
+});
+
+it('retries demanded connected-service projections through the same catalog Action on the captured Home', async () => {
+  const bridge = await loadSyncSingletonForTests();
+  const previous = storage.getState();
+  const accountId = 'catalog-retry';
+  const http = createHomeHubArtifactHttpBoundary(accountId);
+  const connection = await restoreServerAccountForTest({ accountId, serverUrl: 'https://catalog-retry.test', request: http.request });
+  const scope = { serverId: connection.home.id, accountId };
+  storage.setState({ profileScope: scope, profile: AccountProfileSchema.parse({ id: accountId }) });
+  const { captureMachineContributionRegistryProjectionScope } = await import('@/sync/ops/machineContributionRegistryProjectionRevision');
+  const local = captureMachineContributionRegistryProjectionScope({ serverId: scope.serverId, machineId: 'demanded' });
+  const foreign = captureMachineContributionRegistryProjectionScope({ serverId: 'other-home', machineId: 'demanded' });
+  const before = local.readRevision();
+  const foreignBefore = foreign.readRevision();
+  const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
+  const executor = createDefaultActionExecutor();
+  try {
+    const context = { surface: 'mcp' as const, authority: 'account_automation' as const, serverId: scope.serverId };
+    expect(await executor.execute(CONNECTED_SERVICES_CATALOG_LIST_ACTION_ID_V1, {}, context)).toMatchObject({ ok: true });
+    expect(local.readRevision()).toBe(before);
+    expect(await executor.execute(CONNECTED_SERVICES_CATALOG_LIST_ACTION_ID_V1, { refresh: true }, context)).toMatchObject({ ok: true });
+    expect(local.readRevision()).toBe(before + 1);
+    expect(foreign.readRevision()).toBe(foreignBefore);
+    const controller = new AbortController();
+    controller.abort();
+    await expect(executor.execute(CONNECTED_SERVICES_CATALOG_LIST_ACTION_ID_V1, { refresh: true }, { ...context, signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' });
+    expect(local.readRevision()).toBe(before + 1);
+  } finally { storage.setState(previous, true); await connection.dispose(); bridge.dispose(); }
+});
+
+
+const catalogService = { pluginId: 'acme.accounts', localId: 'work' };
+const catalogMachineId = 'catalog-selected-machine';
+const describedService = {
+  status: 'described', service: catalogService, occurrenceId: 'selected-occurrence',
+  descriptor: { id: 'work', title: 'Work', authentication: { defaultModeId: 'manual', modes: [{
+    id: 'manual', kind: 'manual', outcomeReconciliation: 'none',
+    fields: [{ id: 'token', title: 'Token', secret: true, schema: { type: 'string' } }],
+  }] } },
+  sourceCustody: { kind: 'managed', immutableGenerationId: 'generation-1', installSource: 'npm' },
+  operationTransport: { kind: 'v4' },
+  accounts: [{
+    ref: { service: catalogService, accountId: 'work-account' }, status: 'connected', authenticationModeId: 'manual',
+    configurationReady: true, configurationRevision: null, revisionSemantics: 'legacy_unfenced',
+    credentialRevision: null, scopes: [],
+  }],
+};
+
+async function readMachineCatalogAtHome(outcome: 'described' | 'shared' | 'native-unavailable') {
+  const bridge = await loadSyncSingletonForTests();
+  const previous = storage.getState();
+  const accountId = `catalog-${outcome}`;
+  const http = createHomeHubArtifactHttpBoundary(accountId);
+  const owned = createPlainMachineRowFixture({ id: catalogMachineId, accountId });
+  const row = outcome === 'shared' ? { ...owned, access: { ...owned.access, role: 'manage' as const,
+    custodian: { accountId: 'different-account', displayName: 'Machine custodian' } } } : owned;
+  const outgoing: SocketRpcRequestPayload[] = [];
+  const connection = await restoreServerAccountForTest({ accountId, serverUrl: `https://${accountId}.test`,
+    configureSocket: socket => {
+      configureConnectedServerSocketBoundary(socket);
+      vi.spyOn(socket, 'timeout').mockReturnValue(socket);
+      vi.spyOn(socket, 'emitWithAck').mockImplementation(async (event: string, payload: SocketRpcRequestPayload) => {
+        if (!event.includes('rpc')) return { ok: true };
+        outgoing.push(payload);
+        // The real Home custodian restriction is covered by the server socket suite.
+        if (outcome === 'shared') return { ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN, error: RPC_ERROR_MESSAGES.FORBIDDEN };
+        return { ok: true, result: outcome === 'described' ? describedService : {
+          status: 'unavailable', code: 'connected_account_peer_operation_admission_unavailable',
+          diagnostic: { credential: 'synthetic-secret-value' },
+        } };
+      });
+    },
+    request: async (url, init) => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/machines') return Response.json([row]);
+      if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body, id => id === row.id ? row : null);
+      if (path === `/v1/machines/${row.id}`) return Response.json({ machine: row });
+      return http.request(url, init);
+    },
+  });
+  const scope = { serverId: connection.home.id, accountId };
+  storage.setState({ profileScope: scope, profile: AccountProfileSchema.parse({ id: accountId }) });
+  try {
+    const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
+    const result = await createDefaultActionExecutor().execute(CONNECTED_SERVICES_CATALOG_LIST_ACTION_ID_V1,
+      { machineId: catalogMachineId, service: catalogService },
+      { surface: 'mcp', authority: 'account_automation', serverId: scope.serverId });
+    return { result, outgoing };
+  } finally { storage.setState(previous, true); await connection.dispose(); bridge.dispose(); }
+}
+
+it('describes a qualified service and saved account profiles on the Account’s exact Machine through the catalog Action', async () => {
+  const { result, outgoing } = await readMachineCatalogAtHome('described');
+  expect(result).toEqual({ ok: true, result: describedService });
+  expect(outgoing.map(({ method, params }) => ({ method, params }))).toEqual([{
+    method: `${catalogMachineId}:${CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD}`,
+    params: { v: 1, machineId: catalogMachineId, command: { operation: 'describeService', service: catalogService, requiredOperation: 'account_list' } },
+  }]);
+});
+
+it('preserves the Home refusal without service details when the catalog Action selects a shared Machine', async () => {
+  const { result } = await readMachineCatalogAtHome('shared');
+  expect(result).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
+  expect(result).not.toHaveProperty('result');
+});
+
+it('returns a typed native refusal without opaque diagnostics in the catalog Action result', async () => {
+  const { result } = await readMachineCatalogAtHome('native-unavailable');
+  expect(result).toEqual({ ok: true, result: { status: 'unavailable', code: 'connected_account_peer_operation_admission_unavailable' } });
+});
 
 it.each(['ready', 'first-row'] as const)('sets and clears a monthly subscription price through the captured keyless Account transport from %s', async initial => {
   const bridge = await loadSyncSingletonForTests();
@@ -101,6 +252,79 @@ it.each(['current', 'retired'] as const)('opens provider billing locally only fo
     if (lifetime === 'current') { await expect(result).resolves.toEqual({ opened: true }); expect(opened).toHaveBeenCalledWith(destination); }
     else { await expect(result).rejects.toBeInstanceOf(Error); expect(opened).not.toHaveBeenCalled(); }
   } finally { captured.dispose(); storage.setState(previous, true); await connection.dispose(); bridge.dispose(); }
+});
+
+it('reads brokered quota over the requester’s encrypted Machine RPC from a fresh census and preserves refusal', async () => {
+  const bridge = await loadSyncSingletonForTests();
+  const previous = storage.getState();
+  const accountId = 'quota-recipient';
+  const requesterMachineId = 'recipient-machine';
+  const resourceId = 'custodian-share';
+  const secret = new Uint8Array(32).fill(17);
+  const machineKey = new Uint8Array(32).fill(29);
+  const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }),
+    secret: Buffer.from(secret).toString('base64url') };
+  const daemon = await Encryption.create(secret);
+  await daemon.initializeMachines(new Map([[requesterMachineId, machineKey]]));
+  const content = { mode: 'e2ee' as const, cipher: daemon.getMachineEncryption(requesterMachineId)! };
+  const baseRow = createPlainMachineRowFixture({ id: requesterMachineId, accountId,
+    machine: createMachineFixture({ id: requesterMachineId, activeAt: Date.now(), presenceProtocolVersion: 1 }) });
+  const row = {
+    ...baseRow,
+    access: { ...baseRow.access, resourceMode: 'e2ee' as const },
+    metadata: await content.cipher.encryptRaw({ name: 'Recipient Machine' }),
+    storageMode: 'e2ee' as const,
+    dataEncryptionKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machineKey,
+      recipientPublicKey: daemon.contentDataKey, randomBytes: length => new Uint8Array(length).fill(5) })).toString('base64'),
+  };
+  const foreignRow = { ...row, id: 'custodian-machine', access: { ...row.access,
+    custodian: { accountId: 'quota-custodian', displayName: 'Share custodian' } } };
+  const windows = [{ meterId: 'weekly', label: 'Weekly', windowDurationMs: null, remainingPct: 99, resetsAt: null }];
+  const refusal = { ok: false, reasonCode: 'resource_forbidden' } as const;
+  let allowed = true;
+  const rosterScopes: Array<string | null> = [];
+  const http = createHomeHubArtifactHttpBoundary(accountId);
+  const connection = await restoreServerAccountForTest({ accountId, credentials, serverUrl: 'https://quota-recipient.test',
+    configureSocket: socket => {
+      configureConnectedServerSocketBoundary(socket);
+      vi.spyOn(socket, 'timeout').mockReturnValue(socket);
+      vi.spyOn(socket, 'emitWithAck').mockImplementation(async (event: string, payload: SocketRpcRequestPayload) => {
+        if (event !== SOCKET_RPC_EVENTS.CALL) return { ok: true };
+        expect(payload.method).toBe(`${requesterMachineId}:${RPC_METHODS.DAEMON_TEAM_CREDENTIAL_QUOTA_READ}`);
+        const decoded = await socketRpcCodec.decodeRequestParams(content, payload.params, payload.method);
+        expect(decoded.params).toEqual({ resourceId });
+        const outcome = TeamCredentialQuotaReadResultSchema.parse(allowed ? { ok: true, windows } : refusal);
+        return { ok: true, result: await socketRpcCodec.encodeResponse(content, outcome, decoded.callId) };
+      });
+    },
+    request: async (url, init) => {
+      const target = new URL(String(url));
+      const path = target.pathname;
+      if (path === PROVIDER_BROKER_OPEN_HTTP_PATH_V1) return Response.json({ ok: false, reasonCode: 'machine_required' });
+      if (path === '/v1/account/encryption/currentness') return Response.json(createAccountEncryptionCurrentnessFixtureForCredentials(credentials));
+      if (path === '/v1/machines') {
+        rosterScopes.push(target.searchParams.get('daemonStateScope'));
+        return Response.json([foreignRow, row]);
+      }
+      if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body, id => id === row.id ? row : null);
+      if (path === `/v1/machines/${row.id}`) return Response.json({ machine: row });
+      return http.request(url, init);
+    },
+  });
+  const scope = { serverId: connection.home.id, accountId };
+  storage.setState({ profileScope: scope, profile: AccountProfileSchema.parse({ id: accountId }) });
+  try {
+    const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
+    const executor = createDefaultActionExecutor();
+    const read = () => executor.execute('connectedServices.quota.get', { teamCredential: { resourceId } },
+      { surface: 'ui', authority: 'present_user', serverId: scope.serverId });
+    rosterScopes.length = 0;
+    await expect(read()).resolves.toEqual({ ok: true, result: { windows } });
+    expect(rosterScopes).toContain('active');
+    expect(rosterScopes).not.toContain(null);
+    allowed = false;
+    await expect(read()).resolves.toMatchObject({ ok: false, errorCode: refusal.reasonCode });
+  } finally { storage.setState(previous, true); await connection.dispose(); bridge.dispose(); }
 });
 
 it('reads keyless plain quota and pacing targets from the captured Home without refreshing the provider', async () => {

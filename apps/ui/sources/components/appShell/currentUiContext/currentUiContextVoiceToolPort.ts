@@ -1,6 +1,8 @@
 import * as React from 'react';
+import type { Disposable } from '@happier-dev/plugin-sdk';
+import type { BaseModalConfig } from '@/modal/types';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 
-import { arePluginMachineExecutionOriginsEqual } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { UiContributedActionExecuteRequestV1Schema, UiContributedActionExecuteResponseV1Schema } from '@happier-dev/protocol/plugins/actions/clientInvocationV1';
@@ -8,7 +10,7 @@ import type { MessageActionReferenceV1 } from '@happier-dev/protocol/sessions/me
 import { PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE } from '@happier-dev/protocol/plugins/actions/invocation';
 import type { ActionDefinitionSummaryV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { AccountHomeContinuationInputV1 } from '@happier-dev/protocol/actions';
 import { voiceDictationOperation, type VoiceDictationActionId } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
 import { PluginJsonValueV2Schema, type PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
@@ -17,38 +19,44 @@ import type {
     PluginUiJsonValueV1,
 } from '@happier-dev/protocol/plugins/ui';
 
-import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
-import {
-    resolvePluginUiClientActionRegistration,
-} from '@/components/plugins/reactNative/clientExecutableContributions';
+import { createAppShellClientActionAdmissionSource, useAppShellPluginUiProjectionSubscription } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import {
     usePluginSurfaceDestinationNavigationBinding,
     type PluginSurfaceDestinationNavigationBinding,
 } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
 import {
     dispatchPluginSurfaceAction,
+    isPluginSurfaceClientActionOccurrencePinned,
     type PluginSurfaceHostActionBinding,
     type PluginSurfaceHostActionExecute,
     type PluginSurfaceActionInvocationSurface,
+    type DispatchPluginSurfaceActionInput,
     type PluginSurfaceActionDispatchOutcome,
 } from '@/components/plugins/surfaces/pluginSurfaceActionDispatch';
+import type { PluginUiClientActionAdmissionSource } from '@/components/plugins/reactNative/clientActionAdmission';
+import { observeCurrentContributedAction } from './contributedActionObservation';
 import {
     createPluginUiProjectedActionResolver,
     isPluginProjectedActionExecutable,
     type PluginUiProjectionModel,
+    type PluginUiActionProjection,
 } from '@/sync/domains/plugins/ui/projection';
-import { resolvePluginProjectedActionPresentation } from '@/sync/domains/plugins/ui/actionPresentation';
-import {
-    readPluginUiContributionOrigin,
-    type PluginUiContributionOriginV1,
-} from '@/sync/domains/plugins/ui/projectionUnion';
-import { resolvePluginUiClientExecutablePlatform } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
+import { readCommittedAppShellClientActionAdmission, readCurrentAppShellPluginUiProjection, type AppShellPluginUiProjectionRead } from '@/components/appShell/plugins/committedPluginUiProjection';
+import { projectedActionToDefinition } from './contributedActionDefinition';
 import { machinePluginActionSchemasRead } from '@/sync/ops/machineContributionRegistryProjection';
-import { getPreferredLanguage } from '@/text';
+import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import { registerCurrentUiContextActionPort } from './currentUiContextActionRuntime';
+import { useCurrentUiContextCommandBridge } from './CurrentUiContextCommands';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
+import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { readPluginUiAccountExecutableOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
+import { PluginActionSurfaceV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
 import { unavailable } from './currentUiContextVoiceToolBinding';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { resolveCurrentContributedAction as resolveCurrentAction, isResolvedContributedActionCurrent as isResolvedActionCurrent,
+    acquireCurrentContributedAction,
+    type CurrentContributedAction as CurrentUiContextVoiceResolvedAction } from './contributedActionInvocation';
 export { bindCurrentUiContextVoiceToolPortToAdmission } from './currentUiContextVoiceToolBinding';
 
 import {
@@ -62,17 +70,31 @@ import {
  * It deliberately omits the resolved semantic command, its input, and host
  * diagnostics: those remain local to the current-context and Action owners.
  */
-export type CurrentUiContextVoiceInvocationOutcome =
-    | Readonly<{ ok: true; result?: PluginUiJsonValueV1 }>
-    | Readonly<{ ok: false; code: Extract<PluginSurfaceActionDispatchOutcome, { ok: false }>['code'] | 'outcome_unknown'; errorCode?: string; actionHandlerInvocation?: 'notStarted' }>;
+export type CurrentUiContextVoiceInvocationOutcome = Pick<ActionExecuteResult, 'automationNotices'> & (
+    | Readonly<{ ok: true; result?: PluginUiJsonValueV1; commandTitle?: string }>
+    | Readonly<{ ok: false; code: Extract<PluginSurfaceActionDispatchOutcome, { ok: false }>['code'] | 'outcome_unknown'; errorCode?: string; actionHandlerInvocation?: 'notStarted';
+        message?: Extract<PluginSurfaceActionDispatchOutcome, { ok: false }>['message'];
+        retryable?: Extract<PluginSurfaceActionDispatchOutcome, { ok: false }>['retryable'];
+        remediation?: Extract<PluginSurfaceActionDispatchOutcome, { ok: false }>['remediation'];
+        details?: Extract<PluginSurfaceActionDispatchOutcome, { ok: false }>['details'];
+        requestId?: Extract<PluginSurfaceActionDispatchOutcome, { ok: false }>['requestId'];
+        effectAttempted?: Extract<PluginSurfaceActionDispatchOutcome, { ok: false }>['effectAttempted'];
+        failureCause?: Extract<PluginSurfaceActionDispatchOutcome, { ok: false }>['failureCause'] }>);
 
 export type CurrentUiContextVoiceCommandInvocationInput = Readonly<{
     commandId: string;
+    recordPin?: Parameters<CurrentUiContextReader['readCurrentUiContext']>[0];
+    includeCommandTitle?: true;
+    input?: PluginUiJsonValueV1;
     signal?: AbortSignal;
+    /** Host-private Settings ingress retains its admitted caller through the same mounted command. */
+    context?: ActionExecutorContext;
+    spokenActionRequest?: DispatchPluginSurfaceActionInput['spokenActionRequest'];
 }>;
 
 export type CurrentUiContextVoiceActionInvocationInput = Readonly<{
     action: PluginContributionIdentityV1;
+    spokenActionRequest?: DispatchPluginSurfaceActionInput['spokenActionRequest'];
     input?: PluginUiJsonValueV1;
     messageActionReference?: MessageActionReferenceV1;
     signal?: AbortSignal;
@@ -95,10 +117,15 @@ export type CurrentUiContextVoiceActionSchemas = Readonly<{
 }>;
 
 export type CurrentUiContextVoiceToolPort = CurrentUiContextReader & Readonly<{
+    /** Host-private React composition for client dialogs opened by an Action. */
+    commandBridge?: BaseModalConfig['commandBridge'];
     invokeVoiceDictation?: (request: Readonly<{ actionId: VoiceDictationActionId; input: Readonly<{ commandId: string }>; context: ActionExecutorContext }>) => Promise<ActionExecuteResult>;
     /** Only the ordinary typed Action may reach this admitted mounted effect. */
     invokeAccountHomeContinuation?: (request: Readonly<{ input: AccountHomeContinuationInputV1; context: ActionExecutorContext }>) => Promise<ActionExecuteResult>;
-    listCurrentContributedActionDefinitions?: () => readonly ActionDefinitionSummaryV1[];
+    listCurrentContributedActionDefinitions?: (
+        selection?: 'allSurfaces',
+        exact?: Parameters<NonNullable<ActionExecutorDeps['listContributedActionDefinitions']>>[0],
+    ) => readonly ActionDefinitionSummaryV1[];
     readCurrentContributedActionSchemas?: (
         id: string,
         signal?: AbortSignal,
@@ -109,15 +136,22 @@ export type CurrentUiContextVoiceToolPort = CurrentUiContextReader & Readonly<{
     invokeAction?: (
         input: CurrentUiContextVoiceActionInvocationInput,
     ) => Promise<CurrentUiContextVoiceInvocationOutcome>;
+    /** Ordinary host dependency observation, not a Voice-attempt capability. */
+    observeAction?: (input: CurrentUiContextVoiceActionInvocationInput & Readonly<{
+        invalidate(): void;
+        isCurrent(): boolean;
+    }>) => Promise<Disposable>;
 }>;
 
 type CurrentUiContextVoiceToolPortInput = Readonly<{
+    commandBridge?: BaseModalConfig['commandBridge'];
     /** Voice callers omit this; ordinary host Actions retain their real surface. */
     invocationSurface?: PluginSurfaceActionInvocationSurface;
     hostAction?: PluginSurfaceHostActionBinding;
     reader: CurrentUiContextReader;
     /** Reads the latest AppShell projection at an effect boundary. */
     readProjection: () => PluginUiProjectionModel | null;
+    clientExecutableAdmission?: PluginUiClientActionAdmissionSource;
     /** Reads the incumbent app-target navigation binding at an effect boundary. */
     readNavigationBinding: () => PluginSurfaceDestinationNavigationBinding | null;
 }>;
@@ -130,62 +164,6 @@ function internalError(): CurrentUiContextVoiceInvocationOutcome {
     return { ok: false, code: 'internal_error' };
 }
 
-function actionSideEffectClass(
-    dangerLevel: PluginProjectedActionV2['dangerLevel'],
-): ActionDefinitionSummaryV1['sideEffectClass'] {
-    switch (dangerLevel) {
-        case 'safe':
-            return undefined;
-        case 'writesLocal':
-        case 'writesRemote':
-            return 'write';
-        case 'externalSideEffect':
-            return 'external';
-        case 'destructive':
-            return 'danger';
-    }
-}
-
-function projectedActionToDefinition(
-    action: PluginProjectedActionV2,
-    projection: PluginUiProjectionModel,
-): ActionDefinitionSummaryV1 {
-    const presentation = resolvePluginProjectedActionPresentation({
-        pluginId: action.pluginId,
-        presentation: action,
-        projection,
-        locale: getPreferredLanguage(),
-    });
-    const sideEffectClass = actionSideEffectClass(action.dangerLevel);
-    const approval: NonNullable<ActionDefinitionSummaryV1['approval']> = action.dangerLevel === 'safe'
-        ? { result: 'none' }
-        : { result: 'required', flow: 'blocking' };
-    return Object.freeze({
-        id: formatQualifiedPluginActionId({ pluginId: action.pluginId, localId: action.id }),
-        title: presentation.title,
-        description: presentation.description,
-        safety: action.dangerLevel === 'safe' ? 'safe' : 'danger',
-        approval,
-        placements: [],
-        slash: action.slash ?? null,
-        bindings: null,
-        examples: null,
-        surfaces: {
-            ui: action.surfaces.includes('ui'),
-            voice: action.surfaces.includes('voice'),
-            agent: action.surfaces.includes('agent'),
-            mcp: action.surfaces.includes('mcp'),
-            cli: action.surfaces.includes('cli'),
-            rpc: false,
-            api: false,
-            plugin: action.surfaces.includes('plugin'),
-        },
-        inputHints: presentation.inputHints,
-        ...(action.sessionTarget === undefined ? {} : { sessionTarget: action.sessionTarget }),
-        ...(sideEffectClass ? { sideEffectClass } : {}),
-    });
-}
-
 function isVoiceListedAction(
     readProjection: () => PluginUiProjectionModel | null,
     action: PluginProjectedActionV2,
@@ -195,25 +173,35 @@ function isVoiceListedAction(
         pluginId: action.pluginId,
         localId: action.id,
     });
-    return resolved?.action === action && hasCurrentClientActionRegistration(resolved)
-        ? resolved
-        : null;
+    return resolved?.action === action ? resolved : null;
 }
 
 /**
- * Reads one listed Voice Action's declared schemas from its projecting
- * machine, for the exact projected occurrence. The listing never carries them.
+ * Reads schemas for the exact listed occurrence: admitted Account declaration
+ * or the existing projecting-Machine reader. The listing never carries them.
  */
 async function readCurrentContributedActionSchemas(
     readProjection: () => PluginUiProjectionModel | null,
     id: string,
     signal: AbortSignal | undefined,
 ): Promise<CurrentUiContextVoiceActionSchemas | null> {
+    if (signal?.aborted) return null;
     const identity = parseQualifiedPluginActionId(id);
     if (!identity) return null;
     const action = createPluginUiProjectedActionResolver(readProjection()?.actionsById)(identity);
     const resolved = action ? isVoiceListedAction(readProjection, action) : null;
     if (!resolved) return null;
+    if (resolved.kind === 'account') {
+        const lifetime = resolved.accountRegistration.registration.accountLifetime;
+        const selected = !resolved.action.accountActionDeclaration && lifetime
+            ? await readPluginAccountAvailability(lifetime.scope).ensureCurrentAccountExecution(identity.pluginId) : null;
+        if (signal?.aborted || !isResolvedActionCurrent(readProjection, identity, resolved)) return null;
+        const declaration = resolved.action.accountActionDeclaration ?? (selected?.kind === 'available'
+            && selected.custodyId === resolved.action.occurrenceId
+            ? selected.manifest.contributes.actions.find(action => action.id === identity.localId) : undefined);
+        return declaration ? Object.freeze({ inputSchema: declaration.inputSchema ?? {},
+            ...(declaration.resultSchema === undefined ? {} : { outputSchema: declaration.resultSchema }) }) : null;
+    }
     const read = await machinePluginActionSchemasRead(resolved.origin.machineId, {
         serverId: resolved.origin.serverId,
         expectedOccurrenceId: resolved.action.occurrenceId,
@@ -229,12 +217,22 @@ async function readCurrentContributedActionSchemas(
 
 function listCurrentContributedActionDefinitions(
     readProjection: () => PluginUiProjectionModel | null,
+    surface: PluginSurfaceActionInvocationSurface | 'allSurfaces' = 'voice',
+    selection?: Parameters<NonNullable<ActionExecutorDeps['listContributedActionDefinitions']>>[0],
 ): readonly ActionDefinitionSummaryV1[] {
     const projection = readProjection();
     if (!projection) return [];
     const readSnapshot = () => projection;
-    return Object.values(projection.actionsById)
-        .filter((action) => isVoiceListedAction(readSnapshot, action) !== null)
+    const identity = selection ? parseQualifiedPluginActionId(selection.id) : null;
+    const selected = identity ? createPluginUiProjectedActionResolver(projection.actionsById)(identity) : null;
+    const actions = selection ? selected ? [selected] : [] : Object.values(projection.actionsById);
+    return actions
+        .filter((action) => {
+            if (surface === 'voice') return isVoiceListedAction(readSnapshot, action) !== null;
+            if (!isPluginProjectedActionExecutable(action) || surface !== 'allSurfaces' && !action.surfaces.includes(surface)) return false;
+            const resolved = resolveCurrentAction(readSnapshot, { pluginId: action.pluginId, localId: action.id });
+            return resolved !== null;
+        })
         .map((action) => projectedActionToDefinition(action, projection))
         .sort((left, right) => left.id.localeCompare(right.id));
 }
@@ -247,81 +245,12 @@ function listCurrentContributedActionDefinitions(
 function isResolvedCommandCurrent(
     reader: CurrentUiContextReader,
     resolved: CurrentUiContextResolvedCommand,
+    recordPin?: CurrentUiContextVoiceCommandInvocationInput['recordPin'],
 ): boolean {
-    const current = reader.resolveCurrentUiCommand(resolved.id);
+    const current = reader.resolveCurrentUiCommand(resolved.id, recordPin);
     return current !== null
         && current.id === resolved.id
         && current.command === resolved.command;
-}
-
-type CurrentUiContextVoiceResolvedAction = Readonly<{
-    action: PluginProjectedActionV2;
-    origin: PluginUiContributionOriginV1;
-}>;
-
-/**
- * Actions remain projection-owned facts. The Voice bridge only admits an exact
- * current origin that can be used by the shared dispatcher; it does not infer
- * target availability, materialize a client Action, or retain an old lookup.
- */
-function resolveCurrentAction(
-    readProjection: () => PluginUiProjectionModel | null,
-    identity: PluginContributionIdentityV1,
-): CurrentUiContextVoiceResolvedAction | null {
-    const action = createPluginUiProjectedActionResolver(readProjection()?.actionsById)(identity);
-    const origin = action ? readPluginUiContributionOrigin(action) : null;
-    if (
-        !action
-        || !origin
-        || origin.phase !== 'current'
-        || origin.interactionEnabled !== true
-    ) {
-        return null;
-    }
-    return Object.freeze({
-        action,
-        origin,
-    });
-}
-
-/**
- * Client Actions become discoverable only after the one generic executable
- * composition has committed their exact target and origin.
- * Daemon Actions retain the dispatcher-owned availability path.
- */
-function hasCurrentClientActionRegistration(
-    resolved: CurrentUiContextVoiceResolvedAction,
-): boolean {
-    const { action, origin } = resolved;
-    if (action.execution.target !== 'client') return true;
-    return resolvePluginUiClientActionRegistration({
-        action,
-        platform: resolvePluginUiClientExecutablePlatform(),
-    }) !== null;
-}
-
-function isResolvedActionCurrent(
-    readProjection: () => PluginUiProjectionModel | null,
-    identity: PluginContributionIdentityV1,
-    resolved: CurrentUiContextVoiceResolvedAction,
-): boolean {
-    const current = resolveCurrentAction(readProjection, identity);
-    return current !== null
-        && current.action === resolved.action
-        && current.origin.machineId === resolved.origin.machineId
-        && current.origin.serverId === resolved.origin.serverId
-        && (
-            current.origin.executionOrigin === resolved.origin.executionOrigin
-            || (
-                current.origin.executionOrigin !== null
-                && resolved.origin.executionOrigin !== null
-                && arePluginMachineExecutionOriginsEqual(
-                    current.origin.executionOrigin,
-                    resolved.origin.executionOrigin,
-                )
-            )
-        )
-        && hasCurrentClientActionRegistration(current);
 }
 
 /**
@@ -330,22 +259,53 @@ function isResolvedActionCurrent(
  * reader and then delegated to the incumbent navigation/Action owners.
  */
 export function createCurrentUiContextVoiceToolPort(
-    input: CurrentUiContextVoiceToolPortInput,
+    providedInput: CurrentUiContextVoiceToolPortInput,
 ): CurrentUiContextVoiceToolPort {
+    const context = providedInput.hostAction?.context;
+    const scope = context?.serverId && context.expectedAccountId ? {
+        serverId: resolveServerProfileScopeIdForIdentifier(context.serverId), accountId: context.expectedAccountId,
+    } : null;
+    // A mounted reader supplies presentation, never a substitute Account or
+    // Action origin for a host invocation that already captured its scope.
+    const input = scope ? { ...providedInput,
+        readProjection: () => readCurrentAppShellPluginUiProjection({ scope, declarationsOnly: true }),
+    } : providedInput;
     const invokeProjectedAction = async (
         request: CurrentUiContextVoiceActionInvocationInput,
         isCallerCurrent: () => boolean,
         includeCurrentUiContext: boolean,
+        readObservation?: DispatchPluginSurfaceActionInput['readObservation'],
+        onInvocationAdmitted?: DispatchPluginSurfaceActionInput['onInvocationAdmitted'],
     ): Promise<CurrentUiContextVoiceInvocationOutcome> => {
         if (request.signal?.aborted) return unavailable();
-        const resolved = resolveCurrentAction(input.readProjection, request.action);
-        if (!resolved || !hasCurrentClientActionRegistration(resolved)) return unavailable();
+        // One-shot catalog reads can arrive before their Account executable.
+        // Join the same push-driven startup settlement as observed reads.
+        const resolved = await acquireCurrentContributedAction({ readProjection: input.readProjection,
+            identity: request.action, admission: input.clientExecutableAdmission, scope,
+            signal: request.signal, isCurrent: isCallerCurrent });
+        if (!resolved) return unavailable();
         if (request.expectedContributorOccurrenceId !== undefined && request.expectedContributorOccurrenceId !== resolved.action.occurrenceId) {
             return { ok: false, code: 'stale_surface', errorCode: 'plugin_action_generation_retired', actionHandlerInvocation: 'notStarted' };
         }
-        if (request.requiredDangerLevel === 'safe' && resolved.action.dangerLevel !== 'safe') {
-            return { ok: false, code: 'denied', errorCode: 'plugin_action_read_requires_safe', actionHandlerInvocation: 'notStarted' };
-        }
+        const resource = input.hostAction?.context?.resourceActionInvocation;
+        const retainedInvocation = input.hostAction?.context?.contributedActionInvocation;
+        const occurrenceBinding = {
+            ...retainedInvocation?.caller,
+            expectedContributorOccurrenceId: request.expectedContributorOccurrenceId,
+            hostAction: input.hostAction,
+            resourceCaller: resource?.resourceCaller,
+            contributedAction: retainedInvocation?.contributedAction,
+        };
+        const followsAccountPublication = resolved.action.execution.target === 'client'
+            && !isPluginSurfaceClientActionOccurrencePinned(occurrenceBinding);
+        const admittedAccountLifetime = followsAccountPublication
+            ? retainedInvocation?.caller.actionAccountLifetime ?? input.clientExecutableAdmission?.read()?.accountLifetime
+            : undefined;
+        const actionAccountLifetime = admittedAccountLifetime
+            && (!scope || areServerAccountScopesEqual(scope, admittedAccountLifetime.scope))
+            ? admittedAccountLifetime : undefined;
+        const serverId = followsAccountPublication
+            ? actionAccountLifetime?.scope.serverId ?? scope?.serverId : resolved.origin.serverId;
         const currentSessionId = input.reader.readCurrentSessionId?.() ?? null;
         const sessionId = request.defaultSessionId ?? request.messageActionReference?.sessionId ?? currentSessionId;
         // Only an implicit viewed-Session binding retires on navigation. An
@@ -362,11 +322,15 @@ export function createCurrentUiContextVoiceToolPort(
         const unsubscribe = input.reader.subscribe(checkSession);
         const mergedSignal = mergeAbortSignals([sessionRetirement.signal, request.signal]);
         checkSession();
+        const accountRegistration = resolved.kind === 'account' ? resolved.accountRegistration.registration : undefined;
         const isCurrent = (): boolean => (
             !mergedSignal.signal.aborted
             && (!followsViewedSession || (input.reader.readCurrentSessionId?.() ?? null) === currentSessionId)
             && isCallerCurrent()
-            && isResolvedActionCurrent(input.readProjection, request.action, resolved)
+            && (actionAccountLifetime?.isCurrent() !== false)
+            && (followsAccountPublication || (accountRegistration
+                ? accountRegistration.lifecycle.isCurrent() && accountRegistration.accountLifetime?.isCurrent() !== false
+                : isResolvedActionCurrent(input.readProjection, request.action, resolved)))
         );
         if (!isCurrent()) {
             unsubscribe();
@@ -394,25 +358,47 @@ export function createCurrentUiContextVoiceToolPort(
             }
         };
         try {
+            const origin = PluginActionSurfaceV2Schema.safeParse(input.hostAction?.context?.actionCaller?.kind === 'plugin'
+                ? input.hostAction.context.actionCaller.originSurface : undefined);
             const outcome = await dispatchPluginSurfaceAction({
                 action: request.action,
+                ...(request.spokenActionRequest ? { spokenActionRequest: request.spokenActionRequest } : {}),
+                ...(input.hostAction?.context?.invocationServices?.connectedAccountPurposeBinding
+                    ? { connectedAccountPurposeBinding: input.hostAction.context.invocationServices.connectedAccountPurposeBinding } : {}),
+                ...(input.hostAction?.context?.invocationServices?.managedBootstrapCredential
+                    ? { managedBootstrapCredential: input.hostAction.context.invocationServices.managedBootstrapCredential } : {}),
                 ...(request.input === undefined ? {} : { input: request.input }),
+                ...retainedInvocation?.caller,
+                expectedContributorOccurrenceId: request.expectedContributorOccurrenceId,
+                ...(actionAccountLifetime ? { actionAccountLifetime, readPluginUiProjection: input.readProjection } : {}),
+                settleContributedAction: actionAccountLifetime ? async (identity, { signal }) => {
+                    const current = await acquireCurrentContributedAction({ readProjection: input.readProjection,
+                        identity, admission: input.clientExecutableAdmission, scope, signal, isCurrent });
+                    return current ? { ok: true, binding: undefined } : {
+                        ok: false, code: 'unavailable', reason: 'plugin_surface_client_action_unavailable',
+                        actionHandlerInvocation: 'notStarted',
+                    };
+                } : undefined,
+                ...(onInvocationAdmitted ? { onInvocationAdmitted } : {}),
+                ...(resource ? { resourceCaller: resource.resourceCaller,
+                    callerPluginId: resource.resourceCaller?.pluginId,
+                    requiredReadOnly: resource.requiredReadOnly, readObservation: resource.readObservation } : {}),
+                ...(readObservation ? { requiredReadOnly: true, readObservation } : {}),
+                requiredDangerLevel: request.requiredDangerLevel,
                 resolveContributedAction: (identity) => (
                     createPluginUiProjectedActionResolver(input.readProjection()?.actionsById)(identity)
                 ),
                 invocationSurface: input.invocationSurface ?? 'voice',
+                ...(origin.success && origin.data !== 'plugin' ? { originSurface: origin.data } : {}),
                 hostAction: {
-                    execute: input.hostAction?.execute ?? (async (...args) => {
-                        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
-                        return await createDefaultActionExecutor().execute(...args);
-                    }),
+                    execute: input.hostAction?.execute ?? createFrontDoorActionExecute(),
                     context: { ...input.hostAction?.context,
-                        ...(resolved.origin.serverId ? { serverId: resolved.origin.serverId } : {}),
+                        ...(input.hostAction?.context?.sessionTargetsV1 ? {} : serverId ? { serverId } : {}),
                         ...(sessionId ? { defaultSessionId: sessionId } : {}),
                     },
                 },
                 pluginUiProjection: input.readProjection(),
-                clientAction: {
+                clientAction: retainedInvocation?.clientAction ?? {
                     ...(sessionId ? { sessionId } : {}),
                     ...(request.messageActionReference ? { messageActionReference: request.messageActionReference } : {}),
                     openSurface,
@@ -424,9 +410,9 @@ export function createCurrentUiContextVoiceToolPort(
                         }
                         : {}),
                 },
-                ...(resolved.action.execution.target === 'daemon'
+                ...(resolved.kind === 'machine' && resolved.action.execution.target === 'daemon'
                     ? {
-                        contributedAction: {
+                        contributedAction: retainedInvocation?.contributedAction ?? {
                             ...(sessionId ? { sessionId } : {}),
                             ...(request.messageActionReference ? { messageActionReference: request.messageActionReference } : {}),
                             machineId: resolved.origin.machineId,
@@ -434,17 +420,30 @@ export function createCurrentUiContextVoiceToolPort(
                         },
                     }
                     : {}),
-                signal: mergedSignal.signal,
-                isCurrent,
+                signal: resource ? resource.signal : retainedInvocation?.signal ?? mergedSignal.signal,
+                isCurrent: () => isCurrent() && resource?.isCurrent?.() !== false && retainedInvocation?.isCurrent?.() !== false,
             });
-            if (outcome.ok) return { ok: true, result: outcome.result };
+            if (outcome.ok) return { ok: true, result: outcome.result,
+                ...(outcome.automationNotices ? { automationNotices: outcome.automationNotices } : {}) };
+            const requestId = outcome.requestId ?? input.hostAction?.context?.actionRequestId;
+            const author = {
+                ...(outcome.automationNotices ? { automationNotices: outcome.automationNotices } : {}),
+                ...(outcome.message === undefined ? {} : { message: outcome.message }),
+                ...(outcome.retryable === undefined ? {} : { retryable: outcome.retryable }),
+                ...(outcome.remediation === undefined ? {} : { remediation: outcome.remediation }),
+                ...(outcome.details === undefined ? {} : { details: outcome.details }),
+                ...(requestId === undefined ? {} : { requestId }),
+                ...(outcome.effectAttempted === undefined ? {} : { effectAttempted: outcome.effectAttempted }),
+                ...(outcome.failureCause === undefined ? {} : { failureCause: outcome.failureCause }),
+            };
             if (outcome.reason === 'plugin_ui_action_outcome_unknown') {
                 // An issued effect remains indeterminate even if its UI binding
                 // retired while the acknowledgement was lost. Voice custody
                 // retains this canonical terminal result by stable effect ID.
-                return { ok: false, code: 'outcome_unknown' };
+                return { ok: false, code: 'outcome_unknown', ...author };
             }
-            return { ok: false, code: outcome.code, errorCode: outcome.reason };
+            return { ok: false, code: outcome.code, errorCode: outcome.reason, ...author,
+                ...(outcome.actionHandlerInvocation ? { actionHandlerInvocation: outcome.actionHandlerInvocation } : {}) };
         } catch {
             return isCurrent() ? internalError() : stale();
         } finally {
@@ -459,15 +458,18 @@ export function createCurrentUiContextVoiceToolPort(
         invokeProjectedAction(request, () => true, false)
     );
 
-    const invokeCurrentUiCommand = async (
+    const observeAction: NonNullable<CurrentUiContextVoiceToolPort['observeAction']> = request => observeCurrentContributedAction({
+        request, readProjection: input.readProjection, admission: input.clientExecutableAdmission, scope,
+        invoke: (observation, signal, isCurrent) => invokeProjectedAction({ ...request, signal }, isCurrent, false, observation),
+    });
+
+    const invokeResolvedCurrentUiCommand = async (
         request: CurrentUiContextVoiceCommandInvocationInput,
+        resolved: CurrentUiContextResolvedCommand,
     ): Promise<CurrentUiContextVoiceInvocationOutcome> => {
-        if (request.signal?.aborted) return unavailable();
-        const resolved = input.reader.resolveCurrentUiCommand(request.commandId);
-        if (!resolved) return unavailable();
         const isCurrent = (): boolean => (
             request.signal?.aborted !== true
-            && isResolvedCommandCurrent(input.reader, resolved)
+            && isResolvedCommandCurrent(input.reader, resolved, request.recordPin)
         );
         if (!isCurrent()) return stale();
 
@@ -517,7 +519,10 @@ export function createCurrentUiContextVoiceToolPort(
                 if (!isCurrent() || mergedSignal.signal.aborted) return stale();
                 // The local update may itself republish this mount. Preserve
                 // its known settlement; the callback fences its effect boundary.
-                return await resolved.command.invoke({ signal: mergedSignal.signal });
+                return await resolved.command.invoke({ signal: mergedSignal.signal,
+                    context: { ...(request.context ?? input.hostAction?.context ?? { surface: input.invocationSurface ?? 'voice' }),
+                        signal: mergedSignal.signal },
+                    ...(request.input === undefined ? {} : { input: request.input }) });
             } catch {
                 return isCurrent() ? internalError() : stale();
             } finally {
@@ -526,14 +531,40 @@ export function createCurrentUiContextVoiceToolPort(
         }
 
         if (resolved.command.kind === 'executeAction') {
-            const mergedSignal = mergeAbortSignals([resolved.retirementSignal, request.signal]);
+            const admission = new AbortController();
+            const retire = () => admission.abort(resolved.retirementSignal.reason);
+            const releaseRetirement = () => resolved.retirementSignal.removeEventListener('abort', retire);
+            resolved.retirementSignal.addEventListener('abort', retire, { once: true });
+            if (resolved.retirementSignal.aborted) retire();
+            const mergedSignal = mergeAbortSignals([admission.signal, request.signal]);
             try {
-                return await invokeProjectedAction({
-                    action: resolved.command.action,
-                    ...(resolved.command.input === undefined ? {} : { input: resolved.command.input }),
+                const { actionInputKeys } = resolved;
+                const { action, input: authoredInput } = resolved.command;
+                let admittedInput = authoredInput === undefined ? request.input : authoredInput;
+                if (actionInputKeys !== undefined) {
+                    if (request.input === null || typeof request.input !== 'object' || Array.isArray(request.input)
+                        || Object.keys(request.input).some(key => !actionInputKeys.includes(key))
+                        || authoredInput === null || typeof authoredInput !== 'object' || Array.isArray(authoredInput)) {
+                        return { ok: false, code: 'denied', errorCode: 'invalid_input', actionHandlerInvocation: 'notStarted' };
+                    }
+                    admittedInput = { ...authoredInput, ...request.input };
+                }
+                const outcome = await invokeProjectedAction({
+                    action,
+                    ...(request.spokenActionRequest ? { spokenActionRequest: request.spokenActionRequest } : {}),
+                    ...(admittedInput === undefined ? {} : { input: admittedInput }),
                     signal: mergedSignal.signal,
-                }, isCurrent, true);
+                }, isCurrent, true, undefined, releaseRetirement);
+                const deliver = resolved.onActionResult;
+                if (deliver && outcome.ok && admittedInput !== undefined && outcome.result !== undefined) {
+                    const event = { action: action.localId, input: admittedInput, result: outcome.result };
+                    fireAndForget(Promise.resolve().then(() => deliver(event)), {
+                        tag: 'current-ui-action-result-delivery', logError: false,
+                    });
+                }
+                return outcome;
             } finally {
+                releaseRetirement();
                 mergedSignal.dispose();
             }
         }
@@ -549,6 +580,7 @@ export function createCurrentUiContextVoiceToolPort(
                 ...(resolved.command.input === undefined ? {} : { input: resolved.command.input }),
                 ...(resolved.command.subPath === undefined ? {} : { subPath: resolved.command.subPath }),
                 ...(resolved.command.instanceKey === undefined ? {} : { instanceKey: resolved.command.instanceKey }),
+                ...(resolved.command.presentation === undefined ? {} : { presentation: resolved.command.presentation }),
             });
             // A known success remains authoritative even if the publishing
             // mount retires while navigation settles. The same holds for a
@@ -561,8 +593,25 @@ export function createCurrentUiContextVoiceToolPort(
         }
     };
 
+    const invokeCurrentUiCommand: NonNullable<CurrentUiContextVoiceToolPort['invokeCurrentUiCommand']> = async request => {
+        if (request.signal?.aborted) return unavailable();
+        const resolved = input.reader.resolveCurrentUiCommand(request.commandId, request.recordPin);
+        if (!resolved) {
+            if (request.recordPin && input.reader.readCurrentUiContext(request.recordPin) === null) {
+                return { ok: false, code: 'unavailable', errorCode: 'client_not_available' };
+            }
+            return input.reader.readCurrentUiContext() === null ? unavailable()
+                : { ok: false, code: 'unavailable', errorCode: 'unsupported_action' };
+        }
+        const outcome = await invokeResolvedCurrentUiCommand(request, resolved);
+        return request.includeCommandTitle && outcome.ok && resolved.title
+            ? { ...outcome, commandTitle: resolved.title }
+            : outcome;
+    };
+
     return Object.freeze({
         ...input.reader,
+        commandBridge: input.commandBridge,
         invokeVoiceDictation: async (request: Readonly<{ actionId: VoiceDictationActionId; input: Readonly<{ commandId: string }>; context: ActionExecutorContext }>): Promise<ActionExecuteResult> => {
             const resolved = input.reader.resolveCurrentUiCommand(request.input.commandId);
             const command = resolved?.command;
@@ -577,7 +626,7 @@ export function createCurrentUiContextVoiceToolPort(
             const cancellation = mergeAbortSignals([resolved.retirementSignal, request.context.signal, accountRetirement.signal]);
             try {
                 if (cancellation.signal.aborted || !isResolvedCommandCurrent(input.reader, resolved)) return unavailable();
-                return { ok: true, result: await command.invoke({ signal: cancellation.signal }) };
+                return { ok: true, result: await command.invoke({ signal: cancellation.signal, context: request.context }) };
             } finally { retirement.dispose(); cancellation.dispose(); }
         },
         invokeAccountHomeContinuation: async (request: Readonly<{ input: AccountHomeContinuationInputV1; context: ActionExecutorContext }>): Promise<ActionExecuteResult> => {
@@ -603,14 +652,15 @@ export function createCurrentUiContextVoiceToolPort(
                 return { ok: true, result: await command.invoke({ signal: cancellation.signal, context: request.context }) };
             } finally { retirement.dispose(); cancellation.dispose(); }
         },
-        listCurrentContributedActionDefinitions: () => (
-            listCurrentContributedActionDefinitions(input.readProjection)
+        listCurrentContributedActionDefinitions: (selection, exact) => (
+            listCurrentContributedActionDefinitions(input.readProjection, selection ?? input.invocationSurface ?? 'voice', exact)
         ),
         readCurrentContributedActionSchemas: (id: string, signal?: AbortSignal) => (
             readCurrentContributedActionSchemas(input.readProjection, id, signal)
         ),
         invokeCurrentUiCommand,
         invokeAction,
+        observeAction,
     });
 }
 
@@ -622,24 +672,25 @@ export function createCurrentUiContextVoiceToolPort(
  */
 function useCurrentUiContextToolPortFactory() {
     const reader = useOptionalCurrentUiContextReader();
-    const appShellProjection = useAppShellPluginUiProjection();
+    const commandBridge = useCurrentUiContextCommandBridge();
+    const appShellProjection = useAppShellPluginUiProjectionSubscription();
     const navigationBinding = usePluginSurfaceDestinationNavigationBinding();
-    const projectionRef = React.useRef(appShellProjection.pluginUiProjection);
     const navigationBindingRef = React.useRef(navigationBinding);
-    projectionRef.current = appShellProjection.pluginUiProjection;
     navigationBindingRef.current = navigationBinding;
 
     return React.useCallback(
         (invocationSurface: PluginSurfaceActionInvocationSurface, hostAction?: PluginSurfaceHostActionBinding) => reader
             ? createCurrentUiContextVoiceToolPort({
                 reader,
+                commandBridge,
                 invocationSurface,
                 hostAction,
-                readProjection: () => projectionRef.current,
+                readProjection: () => appShellProjection.getSnapshot().pluginUiProjection,
+                clientExecutableAdmission: createAppShellClientActionAdmissionSource(appShellProjection),
                 readNavigationBinding: () => navigationBindingRef.current,
             })
             : null,
-        [reader],
+        [reader, commandBridge, appShellProjection],
     );
 }
 
@@ -652,32 +703,84 @@ export function useCurrentUiContextVoiceToolPort(): CurrentUiContextVoiceToolPor
 export function createCurrentUiContributedActionRpcHandler(input: Readonly<{
     machineId: string;
     serverId: string;
-    readProjection: () => PluginUiProjectionModel | null;
+    accountId?: string;
+    readProjection: (scope?: AppShellPluginUiProjectionRead) => PluginUiProjectionModel | null;
     isCurrent: () => boolean;
+    canExecute?: () => boolean;
     execute: PluginSurfaceHostActionExecute;
 }>) {
     return async (params: unknown, context?: Readonly<{ signal: AbortSignal }>) => {
         const parsed = UiContributedActionExecuteRequestV1Schema.safeParse(params);
         if (!parsed.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters', actionHandlerInvocation: 'notStarted' };
         const request = parsed.data;
-        const resolved = resolveCurrentAction(input.readProjection, request.action);
-        if (!input.isCurrent() || context?.signal.aborted || !resolved || resolved.action.execution.target !== 'client'
-            || resolved.origin.machineId !== input.machineId || resolved.origin.serverId !== input.serverId
-            || resolved.action.occurrenceId !== request.expectedContributorOccurrenceId || !hasCurrentClientActionRegistration(resolved)) {
-            return { ok: false, errorCode: 'contributed_action_unavailable', error: 'current_ui_action_unavailable', actionHandlerInvocation: 'notStarted' };
+        const invokingAccount = request.invokingAccountAction;
+        const unavailable = () => ({ ok: false, errorCode: invokingAccount ? 'client_not_available' : 'contributed_action_unavailable',
+            error: 'current_ui_action_unavailable', actionHandlerInvocation: 'notStarted' });
+        const isCurrent = () => input.isCurrent() && input.canExecute?.() !== false && !context?.signal.aborted;
+        if (!isCurrent() || invokingAccount && (request.surface !== 'agent' || invokingAccount.accountId !== input.accountId)) {
+            return unavailable();
+        }
+        let expectedAccountId = invokingAccount?.accountId;
+        if (invokingAccount) {
+            const action = createPluginUiProjectedActionResolver(input.readProjection()?.actionsById)(request.action);
+            const origin = action ? readPluginUiAccountExecutableOrigin(action) : null;
+            // The ordinary Action front door acquires this occurrence's App registration.
+            if (!action || action.execution.target !== 'account' || !action.execution.agentInvokingUi
+                || origin?.accountId !== invokingAccount.accountId || origin.serverId !== input.serverId
+                || action.occurrenceId !== request.expectedContributorOccurrenceId) return unavailable();
+        } else {
+            const scope = input.accountId ? { serverId: input.serverId, accountId: input.accountId } : undefined;
+            const readProjection = scope
+                ? () => input.readProjection({ scope, declarationsOnly: true }) : input.readProjection;
+            const resolved = await acquireCurrentContributedAction({
+                readProjection, identity: request.action, admission: readCommittedAppShellClientActionAdmission(),
+                scope, signal: context?.signal, isCurrent,
+            });
+            if (!isCurrent() || !resolved || resolved.action.execution.target !== 'client'
+                || resolved.action.occurrenceId !== request.expectedContributorOccurrenceId) return unavailable();
+            if (resolved.kind === 'account') {
+                if (resolved.origin.accountId !== input.accountId
+                    || !areServerProfileIdentifiersEquivalent(resolved.origin.serverId, input.serverId)) return unavailable();
+                expectedAccountId = resolved.origin.accountId;
+            } else if (resolved.origin.machineId !== input.machineId || resolved.origin.serverId !== input.serverId) {
+                return unavailable();
+            }
         }
         try {
+            const requestId = request.actionRequestId;
             const result = await input.execute('action.invoke', { action: request.action, input: request.input,
                 ...(request.messageActionReference ? { messageActionReference: request.messageActionReference } : {}) }, {
                 surface: request.surface,
                 serverId: input.serverId,
+                ...(request.actionRequestId ? { actionRequestId: request.actionRequestId } : {}),
                 expectedContributedActionOccurrenceId: request.expectedContributorOccurrenceId,
-                ...(request.defaultSessionId ? { defaultSessionId: request.defaultSessionId } : {}),
+                ...(expectedAccountId ? { expectedAccountId } : {}),
+                // An Account Client Action borrows this Machine for its daemon children.
+                ...(expectedAccountId && !invokingAccount ? { defaultSessionMachineId: input.machineId } : {}),
+                ...(invokingAccount ? {
+                    authority: 'account_automation' as const,
+                    actionCaller: invokingAccount.caller,
+                    callerPermissionMode: invokingAccount.callerPermissionMode,
+                    causalPermissionAuthority: invokingAccount.causalPermissionAuthority,
+                    defaultSessionId: invokingAccount.caller.sessionId,
+                    ...(requestId ? { executeOrdinaryChildAction: async (actionId, childInput, options) => {
+                        const { executeAdmittedClientActionChildAtMachine } = await import('@/sync/ops/actions/admittedClientActionChild');
+                        return await executeAdmittedClientActionChildAtMachine({
+                            parent: { machineId: input.machineId, requestId },
+                            accountId: invokingAccount.accountId, serverId: input.serverId, sessionId: invokingAccount.caller.sessionId,
+                            actionId, input: childInput,
+                            ...(options?.externalActionTarget?.kind === 'machine' ? { targetMachineId: options.externalActionTarget.machineId } : {}),
+                            ...(options?.signal ? { signal: options.signal } : {}),
+                        });
+                    } } : {}),
+                } : request.defaultSessionId ? { defaultSessionId: request.defaultSessionId } : {}),
                 ...(request.requiredDangerLevel ? { requiredContributedActionDangerLevel: request.requiredDangerLevel } : {}),
                 ...(context?.signal ? { signal: context.signal } : {}),
             });
-            const response = result.ok ? { ok: true, result: result.result ?? null } : {
+            const notices = result.automationNotices ? { automationNotices: result.automationNotices } : {};
+            const response = result.ok ? { ok: true, result: result.result ?? null, ...notices } : {
                 ok: false, errorCode: result.errorCode, error: result.error,
+                ...notices,
                 ...(result.details !== null && typeof result.details === 'object' && Reflect.get(result.details, 'actionHandlerInvocation') === 'notStarted'
                     ? { actionHandlerInvocation: 'notStarted' } : {}),
             };

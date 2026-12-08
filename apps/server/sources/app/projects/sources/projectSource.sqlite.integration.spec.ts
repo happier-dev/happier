@@ -1,13 +1,31 @@
+import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { cp, mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { DatabaseSync } from 'node:sqlite';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
 import * as privacyKit from 'privacy-kit';
+import tweetnacl from 'tweetnacl';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { renderPrismaCompatibleSqliteDatabaseUrl } from '@happier-dev/cli-common/firstPartyRuntime/server';
+import { applySqliteMigrations } from '../../../../scripts/prismaMigrations';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
+import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
-import { db } from '@/storage/db';
+import { PROJECT_SETUP_ARTIFACT_KIND_V1, PROJECT_SETUP_ARTIFACT_STORED_KIND_V1, ProjectSharedSetupV1Schema } from '@happier-dev/protocol/projects/projectSetupV1';
+import { buildProjectSourceSetupUrlV1 } from '@happier-dev/protocol/projects/sources/projectSourceSetupLinkV1';
+import { createDbMaintenanceClient, db } from '@/storage/db';
+import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { createProjectSourceInTx, readProjectSourceInTx, updateProjectSourceInTx, deleteProjectSourceInTx, listProjectSourcesInTx } from './projectSourceService';
+import { createProjectSourceInTx, readProjectSourceInTx, updateProjectSourceInTx, deleteProjectSourceInTx, listProjectSourcesInTx, resolveProjectSourceAudiencesInTx } from './projectSourceService';
 import { projectSourceRoutes } from '@/app/api/routes/projects/projectSourceRoutes';
+import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
+import { readArtifactHeaderForCallerInTx } from '@/app/artifacts/artifactAccessService';
 
 const repository = { provider: { id: 'happier.scm.forge.github/github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' }, repository: { nameWithOwner: 'acme/repo', cloneUrl: 'https://github.com/acme/repo.git', visibility: 'private' }, protocol: 'https' };
 const serverId = 'home';
@@ -16,6 +34,246 @@ describe('Source catalog real SQLite owner', () => {
     beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-source-catalog-', initEncrypt: true }); }, 180_000);
     afterAll(async () => { if (harness) await harness.close(); });
     const account = () => db.account.create({ data: { encryptionMode: 'plain' } });
+
+    it('admits a Source share to several Groups with one Group read and rejects an archived or wrong-Team pair', async () => {
+        const owner = await account();
+        const [team, otherTeam] = await Promise.all(['Share team', 'Other team'].map(name => db.team.create({ data: { name } })));
+        await db.teamMembership.createMany({ data: [team, otherTeam].map(row => ({ teamId: row.id, accountId: owner.id, role: 'owner' as const })) });
+        const groups = await Promise.all(Array.from({ length: 8 }, (_, index) => db.teamGroup.create({ data: {
+            teamId: team.id, name: storedPlainPrivateLabel(`Group ${index}`),
+        } })));
+        const grant = (teamId: string, groupId: string) => ({ principal: { kind: 'group' as const, teamId, groupId }, level: 'view' as const });
+        const share = (audience: ReturnType<typeof grant>[]) => inTx(tx => createProjectSourceInTx(tx, owner.id, {
+            serverId, requestKey: crypto.randomUUID(), name: 'Group share', audience,
+        }));
+        const audience = groups.map(group => grant(team.id, group.id));
+        let reads = 0;
+        const stop = observeSqliteRequests({ before: request => {
+            if (request.model === 'TeamGroup' && ['findFirst', 'findMany'].includes(request.action)) reads++;
+        } });
+        try {
+            expect(await share(audience)).toMatchObject({ ok: true, source: { audience } });
+        } finally { stop(); }
+        expect(await share([grant(otherTeam.id, groups[0]!.id)])).toMatchObject({ ok: false, error: 'source_access_denied' });
+        await db.teamGroup.update({ where: { id: groups[0]!.id }, data: { archivedAt: new Date() } });
+        expect(await share(audience)).toMatchObject({ ok: false, error: 'source_access_denied' });
+        console.info('Source share Group reads', reads);
+        expect(reads).toBe(1);
+    });
+
+    it('widens retained SQLite Sources without losing either FK child, data, indexes or integrity', async () => {
+        const migrationName = '20261027122000_project_source_optional_repository';
+        const tombstoneMigration = '20261103133000_project_source_tombstone';
+        const migrationsDir = fileURLToPath(new URL('../../../../prisma/sqlite/migrations/', import.meta.url));
+        const directory = await mkdtemp(join(tmpdir(), 'happier-source-nullable-upgrade-'));
+        const previousMigrations = join(directory, 'migrations');
+        const databasePath = join(directory, 'upgrade.sqlite');
+        await mkdir(previousMigrations);
+        for (const entry of await readdir(migrationsDir, { withFileTypes: true })) {
+            if (entry.isDirectory() && entry.name !== migrationName && entry.name !== tombstoneMigration) await cp(join(migrationsDir, entry.name), join(previousMigrations, entry.name), { recursive: true });
+        }
+        const client = await createDbMaintenanceClient('sqlite', renderPrismaCompatibleSqliteDatabaseUrl({ dbPath: databasePath, platform: process.platform }));
+        try {
+            await applySqliteMigrations({ databasePath, migrationsDir: previousMigrations });
+            const creator = await client.account.create({ data: { encryptionMode: 'plain' } });
+            const team = await client.team.create({ data: { name: 'Retained owner' } });
+            // Read the historical Source columns before the additive tombstone migration exists.
+            const retainedSourceSelect = { id: true, createdByAccountId: true, revision: true, name: true, repository: true,
+                owner: true, defaultRef: true, subdir: true, audience: true, attachments: true, createdAt: true, updatedAt: true } as const;
+            const sources = await Promise.all([
+                client.projectSource.create({ data: { createdByAccountId: creator.id, name: 'Personal retained', repository,
+                    owner: { kind: 'account', accountId: creator.id }, audience: [], attachments: [] }, select: retainedSourceSelect }),
+                client.projectSource.create({ data: { createdByAccountId: creator.id, name: 'Team retained', repository,
+                    owner: { kind: 'team', teamId: team.id }, audience: [], attachments: [] }, select: retainedSourceSelect }),
+            ]);
+            const machine = await client.machine.create({ data: { id: crypto.randomUUID(), accountId: creator.id, metadata: '{}' } });
+            const artifact = await client.artifact.create({ data: { id: crypto.randomUUID(), accountId: creator.id,
+                header: new Uint8Array([1]), body: new Uint8Array([2]), dataEncryptionKey: new Uint8Array([3]) } });
+            const environment = await client.deploymentEnvironment.create({ data: { projectSourceId: sources[0].id,
+                createdByAccountId: creator.id, protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+                controllerMachineId: machine.id, contentArtifactId: artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 } });
+            const defaults = await client.projectDeploymentDefaults.create({ data: { projectSourceId: sources[0].id } });
+            const childFks = await Promise.all(['DeploymentEnvironment', 'ProjectDeploymentDefaults']
+                .map(table => client.$queryRawUnsafe(`PRAGMA foreign_key_list("${table}")`)));
+            expect(await client.projectSource.count()).toBe(2);
+            expect(await client.deploymentEnvironment.count()).toBe(1);
+            expect(await client.projectDeploymentDefaults.count()).toBe(1);
+            expect(await applySqliteMigrations({ databasePath, migrationsDir })).toEqual({ applied: [migrationName, tombstoneMigration] });
+            expect(await applySqliteMigrations({ databasePath, migrationsDir })).toEqual({ applied: [] });
+            expect(await client.projectSource.findMany({ orderBy: { id: 'asc' } }))
+                .toEqual([...sources].sort((a, b) => a.id.localeCompare(b.id)).map(source => ({ ...source, deletedAt: null })));
+            expect(await client.deploymentEnvironment.findMany()).toEqual([environment]);
+            expect(await client.projectDeploymentDefaults.findMany()).toEqual([defaults]);
+            expect(await Promise.all(['DeploymentEnvironment', 'ProjectDeploymentDefaults']
+                .map(table => client.$queryRawUnsafe(`PRAGMA foreign_key_list("${table}")`)))).toEqual(childFks);
+            expect(await client.$queryRawUnsafe('PRAGMA index_info("ProjectSource_createdByAccountId_id_idx")'))
+                .toMatchObject([{ name: 'createdByAccountId' }, { name: 'id' }]);
+            expect(await client.$queryRawUnsafe('PRAGMA integrity_check')).toEqual([{ integrity_check: 'ok' }]);
+            expect(await client.$queryRawUnsafe('PRAGMA foreign_key_check')).toEqual([]);
+            const repositoryFree = await client.projectSource.create({ data: { createdByAccountId: creator.id,
+                name: 'Stored after upgrade', owner: { kind: 'account', accountId: creator.id }, audience: [], attachments: [] } });
+            expect(repositoryFree.repository).toBeNull();
+            const sqlNull = await client.$queryRawUnsafe<Array<{ absent: number | bigint }>>(
+                'SELECT COUNT(*) AS absent FROM "ProjectSource" WHERE "id" = ? AND "repository" IS NULL', repositoryFree.id);
+            expect(Number(sqlNull[0]?.absent)).toBe(1);
+            expect(await client.projectSource.count()).toBe(3);
+        } finally {
+            await client.$disconnect();
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+    it('backfills retained SQLite Sources to creator ownership without deriving an owner from plural audience', async () => {
+        const retained = new DatabaseSync(':memory:');
+        try {
+            retained.exec('CREATE TABLE "Account" ("id" TEXT PRIMARY KEY)');
+            retained.exec(await readFile(new URL('../../../../prisma/sqlite/migrations/20261008131000_add_project_sources/migration.sql', import.meta.url), 'utf8'));
+            retained.exec('INSERT INTO "Account" ("id") VALUES (\'retained-creator\')');
+            const audience = ['team-a', 'team-b'].map(teamId => ({ principal: { kind: 'team', teamId }, level: 'view' }));
+            retained.prepare('INSERT INTO "ProjectSource" ("id","createdByAccountId","name","repository","audience","attachments","updatedAt") VALUES (?,?,?,?,?,?,?)')
+                .run('retained-source', 'retained-creator', 'Retained', JSON.stringify(repository), JSON.stringify(audience), '[]', '2026-10-26T00:00:00Z');
+            retained.exec(await readFile(new URL('../../../../prisma/sqlite/migrations/20261027103000_add_project_source_owner/migration.sql', import.meta.url), 'utf8'));
+            const row = retained.prepare('SELECT "owner","repository","audience","revision" FROM "ProjectSource"').get();
+            expect(row).toBeDefined();
+            expect(JSON.parse(String(row?.owner))).toEqual({ kind: 'account', accountId: 'retained-creator' });
+            expect(JSON.parse(String(row?.repository))).toEqual(repository);
+            expect(JSON.parse(String(row?.audience))).toEqual(audience);
+            expect(row?.revision).toBe(1);
+            expect(retained.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+        } finally { retained.close(); }
+    });
+    it('keeps one admitted owner independent of plural audience and protects owner changes with current authority and CAS', async () => {
+        const [creator, administrator, outsider] = await Promise.all([account(), account(), account()]);
+        const teams = await Promise.all(['Owner team', 'Audience team'].map(name => db.team.create({ data: { name } })));
+        for (const team of teams) await db.teamMembership.create({ data: { teamId: team.id, accountId: creator.id, role: 'owner' } });
+        await db.teamMembership.create({ data: { teamId: teams[0].id, accountId: administrator.id, role: 'admin' } });
+        const audience = teams.map(team => ({ principal: { kind: 'team', teamId: team.id }, level: 'view' }));
+        const input = { serverId, requestKey: crypto.randomUUID(), name: 'Owned source', repository, audience };
+        const personal = await inTx(tx => createProjectSourceInTx(tx, creator.id, input));
+        expect(personal).toMatchObject({ ok: true, source: { owner: { kind: 'account', accountId: creator.id },
+            audienceTeams: teams.map(({ id, name }) => ({ teamId: id, name })) } });
+        if (!personal.ok) throw new Error(personal.error);
+        expect(await inTx(tx => createProjectSourceInTx(tx, creator.id, { ...input,
+            owner: { kind: 'account', accountId: creator.id } }))).toEqual(personal);
+        const teamOwner = { kind: 'team', teamId: teams[0].id };
+        expect(await inTx(tx => updateProjectSourceInTx(tx, administrator.id, { serverId, sourceId: personal.source.id,
+            expectedRevision: personal.source.revision, patch: { owner: teamOwner } }))).toEqual({ ok: false, error: 'source_access_denied' });
+        expect(await inTx(tx => createProjectSourceInTx(tx, outsider.id, { ...input, requestKey: crypto.randomUUID(),
+            audience: [], owner: teamOwner }))).toEqual({ ok: false, error: 'source_access_denied' });
+        expect(await inTx(tx => createProjectSourceInTx(tx, creator.id, { ...input, owner: teamOwner })))
+            .toEqual({ ok: false, error: 'source_conflict' });
+        const owned = await inTx(tx => createProjectSourceInTx(tx, creator.id, { ...input,
+            requestKey: crypto.randomUUID(), audience: [], owner: teamOwner }));
+        expect(owned).toMatchObject({ ok: true, source: { owner: teamOwner } });
+        if (!owned.ok) throw new Error(owned.error);
+        expect(await inTx(tx => readProjectSourceInTx(tx, administrator.id, { serverId, sourceId: owned.source.id })))
+            .toMatchObject({ ok: true, canManage: true });
+        const moved = await inTx(tx => updateProjectSourceInTx(tx, creator.id, { serverId, sourceId: personal.source.id,
+            expectedRevision: personal.source.revision, patch: { owner: teamOwner, audience: [] } }));
+        expect(moved).toMatchObject({ ok: true, source: { owner: teamOwner, createdByAccountId: creator.id, audience: [],
+            audienceTeams: [{ teamId: teams[0].id, name: teams[0].name }] } });
+        if (!moved.ok) throw new Error(moved.error);
+        expect(await inTx(tx => readProjectSourceInTx(tx, administrator.id, { serverId, sourceId: personal.source.id })))
+            .toMatchObject({ ok: true, canManage: true, source: { owner: teamOwner } });
+        expect(await inTx(tx => readProjectSourceInTx(tx, creator.id, { serverId, sourceId: personal.source.id })))
+            .toEqual(moved);
+        expect(await inTx(tx => listProjectSourcesInTx(tx, administrator.id, { serverId, query: 'Owned source' })))
+            .toMatchObject({ ok: true, sources: expect.arrayContaining([expect.objectContaining({ id: personal.source.id })]) });
+        const mutations: string[] = [];
+        const stop = observeSqliteRequests({ before: request => {
+            if (request.model === 'ProjectSource' && ['create', 'update', 'updateMany', 'delete', 'deleteMany'].includes(request.action)) mutations.push(request.action);
+        } });
+        try {
+            expect(await inTx(tx => updateProjectSourceInTx(tx, creator.id, { serverId, sourceId: personal.source.id,
+                expectedRevision: moved.source.revision, patch: { owner: teamOwner } }))).toEqual(moved);
+            expect(mutations).toEqual([]);
+        } finally { stop(); }
+        expect(await inTx(tx => updateProjectSourceInTx(tx, creator.id, { serverId, sourceId: personal.source.id,
+            expectedRevision: personal.source.revision, patch: { owner: { kind: 'account', accountId: creator.id } } })))
+            .toMatchObject({ ok: false, error: 'source_conflict' });
+        await db.teamMembership.updateMany({ where: { teamId: teams[0].id, accountId: creator.id }, data: { status: 'suspended' } });
+        expect(await inTx(tx => updateProjectSourceInTx(tx, creator.id, { serverId, sourceId: personal.source.id,
+            expectedRevision: moved.source.revision, patch: { owner: { kind: 'account', accountId: creator.id } } })))
+            .toEqual({ ok: false, error: 'source_unavailable' });
+        expect(await inTx(tx => updateProjectSourceInTx(tx, administrator.id, { serverId, sourceId: personal.source.id,
+            expectedRevision: moved.source.revision, patch: { owner: { kind: 'team', teamId: teams[0].id, accountId: creator.id } } })))
+            .toEqual({ ok: false, error: 'source_invalid' });
+    });
+    it('persists repository-free Sources with one explicit owner, canonical replay and repository attachment under CAS', async () => {
+        const owner = await account();
+        const input = { serverId, requestKey: crypto.randomUUID(), name: 'Stored application' };
+        const created = await inTx(tx => createProjectSourceInTx(tx, owner.id, input));
+        expect(created).toMatchObject({ ok: true, source: { owner: { kind: 'account', accountId: owner.id } } });
+        if (!created.ok) throw new Error(created.error);
+        expect(created.source).not.toHaveProperty('repository');
+        expect((await db.projectSource.findUniqueOrThrow({ where: { id: created.source.id } })).repository).toBeNull();
+        expect(await inTx(tx => listProjectSourcesInTx(tx, owner.id, { serverId, query: 'Stored application' })))
+            .toMatchObject({ ok: true, sources: [{ id: created.source.id }] });
+        expect(await inTx(tx => readProjectSourceInTx(tx, owner.id, { serverId, sourceId: created.source.id }))).toEqual(created);
+        expect(await inTx(tx => createProjectSourceInTx(tx, owner.id, input))).toEqual(created);
+        const beforeReplay = await db.accountChange.findFirstOrThrow({ where: {
+            accountId: owner.id, entityId: PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1,
+        } });
+        const attached = await inTx(tx => updateProjectSourceInTx(tx, owner.id, { serverId, sourceId: created.source.id,
+            expectedRevision: created.source.revision, patch: { repository } }));
+        expect(attached).toMatchObject({ ok: true, source: { repository, owner: { kind: 'account', accountId: owner.id } } });
+        if (!attached.ok) throw new Error(attached.error);
+        expect(await inTx(tx => createProjectSourceInTx(tx, owner.id, input))).toEqual(attached);
+        const afterChange = await db.accountChange.findFirstOrThrow({ where: {
+            accountId: owner.id, entityId: PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1,
+        } });
+        expect(afterChange.cursor).toBeGreaterThan(beforeReplay.cursor);
+        expect(await inTx(tx => updateProjectSourceInTx(tx, owner.id, { serverId, sourceId: created.source.id,
+            expectedRevision: attached.source.revision, patch: { repository } }))).toEqual(attached);
+        expect((await db.accountChange.findFirstOrThrow({ where: {
+            accountId: owner.id, entityId: PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1,
+        } })).cursor).toBe(afterChange.cursor);
+        expect(await inTx(tx => listProjectSourcesInTx(tx, owner.id, { serverId, query: 'Stored application' })))
+            .toMatchObject({ ok: true, sources: [{ id: created.source.id }] });
+        const cleared = await inTx(tx => updateProjectSourceInTx(tx, owner.id, { serverId, sourceId: created.source.id,
+            expectedRevision: attached.source.revision, patch: { repository: null } }));
+        expect(cleared).toMatchObject({ ok: true, source: { revision: attached.source.revision + 1 } });
+        if (!cleared.ok) throw new Error(cleared.error);
+        expect(cleared.source).not.toHaveProperty('repository');
+        expect((await db.projectSource.findUniqueOrThrow({ where: { id: created.source.id } })).repository).toBeNull();
+        expect(await inTx(tx => readProjectSourceInTx(tx, owner.id, { serverId, sourceId: created.source.id }))).toEqual(cleared);
+        expect(await inTx(tx => updateProjectSourceInTx(tx, owner.id, { serverId, sourceId: created.source.id,
+            expectedRevision: cleared.source.revision, patch: { repository: null } }))).toEqual(cleared);
+        expect(await inTx(tx => updateProjectSourceInTx(tx, owner.id, { serverId, sourceId: created.source.id,
+            expectedRevision: attached.source.revision, patch: { repository } })))
+            .toMatchObject({ ok: false, error: 'source_conflict' });
+    });
+    it.each(['member', 'admin', 'owner'] as const)('authorizes own Source Team sharing for a %s through HTTP independently of direct Account sharing', async role => {
+        const [owner, recipient] = await Promise.all([account(), account()]);
+        const team = await db.team.create({ data: { name: `Source sharing ${role}` } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: recipient.id, role: 'member' } });
+        const row = await source(owner.id);
+        await withAuthenticatedTestApp(projectSourceRoutes, async app => {
+            const headers = { 'x-test-user-id': owner.id };
+            const teamAudience = [{ principal: { kind: 'team', teamId: team.id }, level: 'view' }];
+            const shared = await app.inject({ method: 'PATCH', url: `/v1/projects/sources/${row.id}`, headers,
+                payload: { serverId, sourceId: row.id, expectedRevision: row.revision, patch: { audience: teamAudience } } });
+            if (role === 'member') {
+                expect(shared.statusCode, shared.body).toBe(403);
+                expect(shared.json()).toEqual({ ok: false, error: 'source_access_denied' });
+                expect((await db.projectSource.findUniqueOrThrow({ where: { id: row.id } })).audience).toEqual([]);
+            } else {
+                expect(shared.statusCode, shared.body).toBe(200);
+                expect(shared.json()).toMatchObject({ ok: true, source: { audience: teamAudience } });
+                const read = await app.inject({ method: 'GET', url: `/v1/projects/sources/${row.id}?serverId=home`,
+                    headers: { 'x-test-user-id': recipient.id } });
+                expect(read.statusCode, read.body).toBe(200);
+            }
+            const current = await db.projectSource.findUniqueOrThrow({ where: { id: row.id } });
+            const direct = await app.inject({ method: 'PATCH', url: `/v1/projects/sources/${row.id}`, headers,
+                payload: { serverId, sourceId: row.id, expectedRevision: current.revision,
+                    patch: { audience: [{ principal: { kind: 'account', accountId: recipient.id }, level: 'view' }] } } });
+            expect(direct.statusCode, direct.body).toBe(200);
+            const read = await app.inject({ method: 'GET', url: `/v1/projects/sources/${row.id}?serverId=home`,
+                headers: { 'x-test-user-id': recipient.id } });
+            expect(read.statusCode, read.body).toBe(200);
+        });
+    });
     it('serves acknowledged mutations and current conflicts through authenticated HTTP, with exact path/body identity', async () => {
         const owner = await account();
         await withAuthenticatedTestApp(projectSourceRoutes, async app => {
@@ -65,7 +323,8 @@ describe('Source catalog real SQLite owner', () => {
         expect(await create()).toEqual(updated);
         expect(await inTx(tx => deleteProjectSourceInTx(tx, owner.id, { serverId, sourceId: first.source.id, expectedRevision: updated.source.revision }))).toMatchObject({ ok: true });
         expect(await create()).toEqual({ ok: false, error: 'source_conflict' });
-        expect(await db.projectSource.count({ where: { createdByAccountId: owner.id } })).toBe(0);
+        expect(await db.projectSource.count({ where: { createdByAccountId: owner.id, deletedAt: null } })).toBe(0);
+        expect(await db.projectSource.count({ where: { createdByAccountId: owner.id } })).toBe(1);
     });
     it('uses current Team and group lifetimes for reads; ordinary audience cannot edit and revoked access cannot use metadata', async () => {
         const [owner, member, outsider] = await Promise.all([account(), account(), account()]);
@@ -92,7 +351,7 @@ describe('Source catalog real SQLite owner', () => {
         expect(await inTx(tx => readProjectSourceInTx(tx, member.id, input))).toMatchObject({ ok: true, canManage: true });
         expect(await inTx(tx => updateProjectSourceInTx(tx, member.id, { ...input, expectedRevision: row.revision, patch: { name: 'Managed' } }))).toMatchObject({ ok: true, source: { name: 'Managed' } });
         await db.teamMembership.update({ where: { id: membership.id }, data: { role: 'member' } });
-        const group = await db.teamGroup.create({ data: { teamId: team.id, name: 'Contributors', nameKey: 'contributors' } });
+        const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel('Contributors') } });
         await db.teamGroupMembership.create({ data: { teamId: team.id, teamGroupId: group.id, teamMembershipId: membership.id, nativeContribution: true } });
         const grouped = await source(owner.id, [{ principal: { kind: 'group', teamId: team.id, groupId: group.id }, level: 'view' }]);
         expect(await inTx(tx => readProjectSourceInTx(tx, member.id, { serverId, sourceId: grouped.id }))).toMatchObject({ ok: true });
@@ -103,16 +362,64 @@ describe('Source catalog real SQLite owner', () => {
         await db.teamMembership.create({ data: { teamId: team.id, accountId: administrator.id, role: 'admin' } });
         const changed = await inTx(tx => updateProjectSourceInTx(tx, owner.id, { serverId, sourceId: grouped.id, expectedRevision: grouped.revision, patch: { name: 'Group source update' } }));
         expect(changed).toMatchObject({ ok: true });
-        expect(await inTx(tx => readProjectSourceInTx(tx, administrator.id, { serverId, sourceId: grouped.id }))).toMatchObject({ ok: true, canManage: true });
-        expect(await db.accountChange.count({ where: { accountId: administrator.id, entityId: PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 } })).toBe(1);
+        expect(await inTx(tx => readProjectSourceInTx(tx, administrator.id, { serverId, sourceId: grouped.id })))
+            .toEqual({ ok: false, error: 'source_unavailable' });
+        // Change notices follow the one reader census, like read admission (SEC-L12-1116-TS-F N1).
+        expect(await db.accountChange.count({ where: { accountId: administrator.id, entityId: PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 } })).toBe(0);
         await db.teamGroup.update({ where: { id: group.id }, data: { archivedAt: new Date() } });
         expect(await inTx(tx => readProjectSourceInTx(tx, member.id, { serverId, sourceId: grouped.id }))).toEqual({ ok: false, error: 'source_unavailable' });
+    });
+    it('keeps one Source audience census equal to read admission: Group readers only, never outside Team admins', async () => {
+        const [owner, administrator, member, guest] = await Promise.all([account(), account(), account(), account()]);
+        const team = await db.team.create({ data: { name: 'Defaults audience' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: administrator.id, role: 'admin' } });
+        const memberships = await Promise.all([member, guest].map(value => db.teamMembership.create({
+            data: { teamId: team.id, accountId: value.id, role: 'member' },
+        })));
+        const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel('Defaults readers') } });
+        await Promise.all(memberships.map(value => db.teamGroupMembership.create({ data: {
+            teamId: team.id, teamGroupId: group.id, teamMembershipId: value.id, nativeContribution: true,
+        } })));
+        await db.teamMembership.update({ where: { id: memberships[1].id }, data: { role: 'guest' } });
+        const row = await source(owner.id, [{ principal: { kind: 'group', teamId: team.id, groupId: group.id }, level: 'view' }]);
+        const selected = { serverId, sourceId: row.id };
+        expect(await inTx(tx => readProjectSourceInTx(tx, administrator.id, selected)))
+            .toEqual({ ok: false, error: 'source_unavailable' });
+        expect(await inTx(tx => readProjectSourceInTx(tx, guest.id, selected))).toMatchObject({ ok: true });
+        const [readers] = await inTx(tx => resolveProjectSourceAudiencesInTx(tx, [row]));
+        expect(new Set(readers)).toEqual(new Set([owner.id, member.id, guest.id]));
+    });
+    it('lets only the Source owner side write project Session defaults; an audience Team admin reads them', async () => {
+        const [ownerAdmin, audienceAdmin] = await Promise.all([account(), account()]);
+        const [ownerTeam, audienceTeam] = await Promise.all([db.team.create({ data: { name: 'Defaults owner' } }),
+            db.team.create({ data: { name: 'Defaults audience' } })]);
+        await db.teamMembership.create({ data: { teamId: ownerTeam.id, accountId: ownerAdmin.id, role: 'owner' } });
+        await db.teamMembership.create({ data: { teamId: audienceTeam.id, accountId: ownerAdmin.id, role: 'owner' } });
+        await db.teamMembership.create({ data: { teamId: audienceTeam.id, accountId: audienceAdmin.id, role: 'admin' } });
+        const created = await inTx(tx => createProjectSourceInTx(tx, ownerAdmin.id, { serverId, requestKey: crypto.randomUUID(),
+            name: 'Team defaults', owner: { kind: 'team', teamId: ownerTeam.id },
+            audience: [{ principal: { kind: 'team', teamId: audienceTeam.id }, level: 'view' }] }));
+        if (!created.ok) throw new Error(created.error);
+        const selected = { serverId, sourceId: created.source.id };
+        const defaults = { approvalProfileId: null };
+        const saved = await inTx(tx => updateProjectSourceInTx(tx, ownerAdmin.id, { ...selected,
+            expectedRevision: created.source.revision, patch: { sessionDefaults: { expectedRevision: 'absent', defaults } } }));
+        expect(saved).toMatchObject({ ok: true, canManageSessionDefaults: true, sessionDefaults: { revision: 1, defaults } });
+        expect(await inTx(tx => readProjectSourceInTx(tx, audienceAdmin.id, selected))).toMatchObject({
+            ok: true, canManage: true, canManageSessionDefaults: false, sessionDefaults: { revision: 1, defaults } });
+        expect(await inTx(tx => updateProjectSourceInTx(tx, audienceAdmin.id, { ...selected,
+            expectedRevision: created.source.revision, patch: { sessionDefaults: { expectedRevision: 1, defaults: null } } })))
+            .toEqual({ ok: false, error: 'source_access_denied' });
+        expect(await db.projectSourceSessionDefaults.findUnique({ where: { sourceId: created.source.id } }))
+            .toMatchObject({ revision: 1, defaults });
     });
     it('keeps overlapping direct and Team access independent and pages only authorized matching metadata', async () => {
         const [owner, member, outsider] = await Promise.all([account(), account(), account()]);
         const team = await db.team.create({ data: { name: 'Overlapping' } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
         const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: member.id, role: 'member' } });
+        await makeShareEligibleForTest(owner.id, member.id);
         const first = await source(owner.id, [{ principal: { kind: 'account', accountId: member.id }, level: 'view' }, { principal: { kind: 'team', teamId: team.id }, level: 'view' }]);
         const second = await source(owner.id, [{ principal: { kind: 'account', accountId: member.id }, level: 'view' }]);
         await source(outsider.id);
@@ -125,6 +432,7 @@ describe('Source catalog real SQLite owner', () => {
     });
     it('attaches independent exact documents under CAS without granting rights; detach and delete retain document bytes and grants', async () => {
         const [owner, recipient] = await Promise.all([account(), account()]);
+        await makeShareEligibleForTest(owner.id, recipient.id);
         const row = await source(owner.id, [{ principal: { kind: 'account', accountId: recipient.id }, level: 'view' }]);
         async function artifact(kind = 'widget-area-layout.v1') {
             return db.artifact.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
@@ -133,7 +441,7 @@ describe('Source catalog real SQLite owner', () => {
                 dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER), headerVersion: 1, bodyVersion: 1 } });
         }
         const [a, b, wrong] = await Promise.all([artifact(), artifact(), artifact('workflow-definition.v1')]);
-        await db.artifactAccountGrant.create({ data: { artifactId: b.id, accountId: recipient.id, accessLevel: 'view', createdByAccountId: owner.id } });
+        await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: b.id, accountId: recipient.id, accessLevel: 'view', createdByAccountId: owner.id } });
         const attach = (id: string, expectedRevision: number) => inTx(tx => updateProjectSourceInTx(tx, owner.id, { serverId, sourceId: row.id, expectedRevision, patch: { attachment: { kind: 'attach', attachment: { purpose: 'dashboard', ref: { kind: 'doc', artifactId: id } } } } }));
         const foreignAttachment = { purpose: 'dashboard', ref: { kind: 'doc', artifactId: wrong.id, serverId: 'foreign-home' } };
         const foreign = await inTx(tx => updateProjectSourceInTx(tx, owner.id, { serverId, sourceId: row.id, expectedRevision: row.revision,
@@ -159,10 +467,272 @@ describe('Source catalog real SQLite owner', () => {
             patch: { attachment: { kind: 'detach', purpose: 'dashboard', ref: foreignSameId.ref } } }));
         expect(foreignDetached).toMatchObject({ ok: true, source: { attachments: [foreignAttachment, { purpose: 'dashboard', ref: { kind: 'doc', artifactId: b.id } }] } });
         if (!foreignDetached.ok) return;
-        expect(await db.artifactAccountGrant.count({ where: { artifactId: a.id } })).toBe(0);
+        expect(await db.artifactGrant.count({ where: { principalKind: 'account', artifactId: a.id } })).toBe(0);
         expect(await inTx(tx => deleteProjectSourceInTx(tx, owner.id, { serverId, sourceId: row.id, expectedRevision: foreignDetached.source.revision }))).toMatchObject({ ok: true });
         expect((await db.artifact.findUniqueOrThrow({ where: { id: b.id } })).body).toEqual(b.body);
-        expect(await db.artifactAccountGrant.count({ where: { artifactId: b.id } })).toBe(1);
+        expect(await db.artifactGrant.count({ where: { principalKind: 'account', artifactId: b.id } })).toBe(1);
+    });
+    it('attaches one readable Design revision to a Team Source without giving Source-only readers Artifact rights', async () => {
+        const [owner, member, sourceViewer] = await Promise.all([account(), account(), account()]);
+        await makeShareEligibleForTest(owner.id, sourceViewer.id);
+        const team = await db.team.create({ data: { name: 'Design team' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: member.id, role: 'member' } });
+        const created = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+            serverId, owner: { kind: 'team', teamId: team.id }, name: 'Design Source', requestKey: crypto.randomUUID(),
+            audience: [{ principal: { kind: 'account', accountId: sourceViewer.id }, level: 'view' }],
+        }));
+        if (!created.ok) throw new Error(created.error);
+        const artifact = await db.artifact.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
+            header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, v: 1 })),
+            body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ value: 'Design' })),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER), headerVersion: 1, bodyVersion: 2 } });
+        await db.artifactRevision.create({ data: { artifactId: artifact.id, bodyVersion: 1, body: artifact.body } });
+        await db.artifactGrant.create({ data: { principalKind: 'team', artifactId: artifact.id, teamId: team.id,
+            accessLevel: 'view', createdByAccountId: owner.id } });
+        const ref = { kind: 'design_system', artifactId: artifact.id };
+        const sourceId = created.source.id;
+        const attach = (bodyVersion: number, expectedRevision: number, kind: 'pinned' | 'published') =>
+            inTx(tx => updateProjectSourceInTx(tx, owner.id, { serverId, sourceId, expectedRevision, patch: {
+                attachment: { kind: 'attach', attachment: { purpose: 'design_system', ref, revision: { kind, bodyVersion } } },
+                designBreakpoints: [1200, 390],
+            } }));
+        expect(await attach(3, created.source.revision, 'published')).toEqual({ ok: false, error: 'artifact_unavailable' });
+        const pinned = await attach(1, created.source.revision, 'pinned');
+        if (!pinned.ok) throw new Error(pinned.error);
+        const published = await attach(2, pinned.source.revision, 'published');
+        expect(published).toMatchObject({ ok: true, source: { designBreakpoints: [1200, 390],
+            attachments: [{ purpose: 'design_system', ref, revision: { kind: 'published', bodyVersion: 2 } }] } });
+        for (const actor of [member, sourceViewer]) {
+            expect(await inTx(tx => readProjectSourceInTx(tx, actor.id, { serverId, sourceId })))
+                .toMatchObject({ ok: true, source: { id: sourceId, designBreakpoints: [1200, 390] } });
+        }
+        expect(await inTx(tx => readArtifactHeaderForCallerInTx(tx, { actorAccountId: member.id, artifactId: artifact.id })))
+            .toMatchObject({ ok: true });
+        expect(await inTx(tx => readArtifactHeaderForCallerInTx(tx, { actorAccountId: sourceViewer.id, artifactId: artifact.id })))
+            .toEqual({ ok: false, error: 'artifact_not_found' });
+    });
+    it('setup attachment admits the author draft and refuses a borrowed readable Artifact', async () => {
+        const [publisher, reader] = await Promise.all([account(), account()]);
+        await db.account.update({ where: { id: publisher.id }, data: { name: 'Mara Lind' } });
+        await makeShareEligibleForTest(publisher.id, reader.id);
+        const row = await source(reader.id);
+        const artifact = await db.artifact.create({ data: { id: crypto.randomUUID(), accountId: publisher.id,
+            kind: PROJECT_SETUP_ARTIFACT_STORED_KIND_V1,
+            header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'project_setup.v1', title: 'Setup' })),
+            body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify({ kind: 'project_setup.v1', manifest: { version: 1 } }) })),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER), headerVersion: 1, bodyVersion: 1 } });
+        await db.artifactGrant.create({ data: { artifactId: artifact.id, principalKind: 'account', accountId: reader.id,
+            accessLevel: 'view', createdByAccountId: publisher.id } });
+        const attachment = { purpose: 'setup', ref: { kind: 'doc', artifactId: artifact.id }, contentRevision: { headerVersion: 1, bodyVersion: 1 } };
+        const attach = (actorAccountId: string, sourceId: string, expectedRevision: number) => inTx(tx => updateProjectSourceInTx(tx, actorAccountId,
+            { serverId, sourceId, expectedRevision, patch: { attachment: { kind: 'attach', attachment } } }));
+        expect(await attach(reader.id, row.id, row.revision)).toEqual({ ok: false, error: 'artifact_unavailable' });
+        const ownSource = await source(publisher.id);
+        const preparedSource = await inTx(tx => updateProjectSourceInTx(tx, publisher.id, { serverId, sourceId: ownSource.id,
+            expectedRevision: ownSource.revision,
+            patch: { audience: [{ principal: { kind: 'account', accountId: reader.id }, level: 'view' }] } }));
+        if (!preparedSource.ok) throw new Error(preparedSource.error);
+        await db.artifactGrant.deleteMany({ where: { artifactId: artifact.id } });
+        const { readArtifactRecipientCensusInTx } = await import('@/app/artifacts/artifactAccessService');
+        const preparing = { actorAccountId: publisher.id, artifactId: artifact.id, projectSourceId: ownSource.id };
+        const census = await inTx(tx => readArtifactRecipientCensusInTx(tx, preparing));
+        expect(census).toMatchObject({ ok: true, value: { recipients: expect.arrayContaining([
+            expect.objectContaining({ recipientAccountId: reader.id }),
+        ]) } });
+        const attached = await attach(publisher.id, ownSource.id, preparedSource.source.revision);
+        expect(attached).toMatchObject({ ok: true, source: { attachments: [attachment] } });
+        if (!attached.ok) throw new Error(attached.error);
+        const publishedAttachment = {
+            ...attachment,
+            publishedBy: { accountId: publisher.id, displayName: 'Mara Lind' },
+            publishedAt: expect.any(Number),
+        };
+        expect(attached.source.attachments).toMatchObject([publishedAttachment]);
+        expect(await attach(publisher.id, ownSource.id, attached.source.revision)).toMatchObject({
+            ok: true, source: { revision: attached.source.revision, attachments: attached.source.attachments },
+        });
+        await db.artifactGrant.deleteMany({ where: { artifactId: artifact.id } });
+        const shared = await inTx(tx => updateProjectSourceInTx(tx, publisher.id, { serverId, sourceId: ownSource.id,
+            expectedRevision: attached.source.revision,
+            patch: { audience: [{ principal: { kind: 'account', accountId: reader.id }, level: 'view' }] } }));
+        expect(shared).toMatchObject({ ok: true });
+        const { readArtifactForCallerInTx, readArtifactHeaderForCallerInTx } = await import('@/app/artifacts/artifactAccessService');
+        const selected = { actorAccountId: reader.id, artifactId: artifact.id, projectSourceId: ownSource.id };
+        const bodyReads: unknown[] = [];
+        const stop = observeSqliteRequests({ before: request => {
+            if (request.model !== 'Artifact' || !request.action.startsWith('find')) return;
+            const args = request.args as { where?: { id?: string }; select?: { body?: boolean } };
+            if (!args.select || args.select.body === true) bodyReads.push(args.where?.id);
+        } });
+        try {
+            expect(await inTx(tx => listProjectSourcesInTx(tx, reader.id, { serverId })))
+                .toMatchObject({ ok: true, sources: expect.arrayContaining([
+                    expect.objectContaining({ id: ownSource.id, attachments: [expect.objectContaining(publishedAttachment)] }),
+                ]) });
+            expect(await inTx(tx => readProjectSourceInTx(tx, reader.id, { serverId, sourceId: ownSource.id })))
+                .toMatchObject({ ok: true, source: { attachments: [publishedAttachment] } });
+            expect(await inTx(tx => readArtifactHeaderForCallerInTx(tx, selected)))
+                .toMatchObject({ ok: true, artifact: { access: 'view' } });
+            expect(bodyReads).toEqual([]);
+            expect(await inTx(tx => readArtifactForCallerInTx(tx, selected)))
+                .toMatchObject({ ok: true, artifact: { id: artifact.id, body: artifact.body } });
+            expect(bodyReads).toEqual([artifact.id]);
+        } finally {
+            stop();
+        }
+        expect(await inTx(tx => readArtifactHeaderForCallerInTx(tx, { ...selected, projectSourceId: row.id })))
+            .toEqual({ ok: false, error: 'artifact_not_found' });
+        expect(await inTx(tx => readArtifactHeaderForCallerInTx(tx, { actorAccountId: reader.id, artifactId: artifact.id })))
+            .toEqual({ ok: false, error: 'artifact_not_found' });
+    });
+    it('returns the stale setup refusal after the linked Artifact body advances', async () => {
+        const publisher = await account();
+        const row = await source(publisher.id);
+        const artifactId = crypto.randomUUID();
+        const artifactPath = `/v1/artifacts/${artifactId}`;
+        const header = encodePlainArtifactStoredContent({ kind: PROJECT_SETUP_ARTIFACT_KIND_V1, title: 'Setup' });
+        const body = (name: string) => encodePlainArtifactStoredContent({ body: JSON.stringify(ProjectSharedSetupV1Schema.parse({
+            kind: PROJECT_SETUP_ARTIFACT_KIND_V1,
+            manifest: { version: 1, environmentVariables: [{ name, kind: 'secret', required: true }] },
+        })) });
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const headers = { 'x-test-user-id': publisher.id };
+            const created = await app.inject({ method: 'POST', url: '/v1/artifacts', headers, payload: {
+                id: artifactId, kind: PROJECT_SETUP_ARTIFACT_STORED_KIND_V1, header, body: body('ORIGINAL'),
+                dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            } });
+            expect(created.statusCode).toBe(200);
+            const { headerVersion, bodyVersion } = created.json();
+            const published = await inTx(tx => updateProjectSourceInTx(tx, publisher.id, { serverId,
+                sourceId: row.id, expectedRevision: row.revision, patch: { attachment: { kind: 'attach', attachment: {
+                    purpose: 'setup', ref: { kind: 'doc', artifactId }, contentRevision: { headerVersion, bodyVersion },
+                } } } }));
+            expect(published.ok).toBe(true);
+            const linkedRead = () => app.inject({ method: 'GET', url: `${artifactPath}?projectSourceId=${row.id}`, headers });
+            expect((await linkedRead()).statusCode).toBe(200);
+
+            const updated = await app.inject({ method: 'POST', url: artifactPath, headers, payload: {
+                body: body('UPDATED'), expectedBodyVersion: bodyVersion,
+            } });
+            expect(updated.json()).toMatchObject({ success: true, bodyVersion: bodyVersion + 1 });
+            const ordinaryRead = await app.inject({ method: 'GET', url: artifactPath, headers });
+            expect(ordinaryRead.statusCode).toBe(200);
+            expect(ordinaryRead.json()).toMatchObject({ bodyVersion: bodyVersion + 1 });
+            const stale = await linkedRead();
+            expect(stale.statusCode).toBe(409);
+            expect(stale.json()).toEqual({ error: 'project_setup_review_unavailable' });
+        });
+    });
+    it('renders the Home setup link on a Source read only when the Source carries a setup', async () => {
+        const publisher = await account();
+        const own = await source(publisher.id);
+        const artifact = await db.artifact.create({ data: { id: crypto.randomUUID(), accountId: publisher.id,
+            kind: PROJECT_SETUP_ARTIFACT_STORED_KIND_V1,
+            header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'project_setup.v1', title: 'Setup' })),
+            body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify({ kind: 'project_setup.v1', manifest: { version: 1 } }) })),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER), headerVersion: 1, bodyVersion: 1 } });
+        const target = { applicationOrigin: 'https://app.example.test/', homeTarget: '{"kind":"descriptor"}' };
+        let linkTarget: { applicationOrigin: string | null; homeTarget: string | null } = target;
+        await withAuthenticatedTestApp(app => projectSourceRoutes(app, { resolveSetupLinkTarget: async () => linkTarget }), async app => {
+            const headers = { 'x-test-user-id': publisher.id };
+            const read = () => app.inject({ method: 'GET', url: `/v1/projects/sources/${own.id}?serverId=home`, headers });
+            expect((await read()).json()).not.toHaveProperty('setupLink');
+            const attached = await inTx(tx => updateProjectSourceInTx(tx, publisher.id, { serverId, sourceId: own.id, expectedRevision: own.revision,
+                patch: { attachment: { kind: 'attach', attachment: { purpose: 'setup', ref: { kind: 'doc', artifactId: artifact.id },
+                    contentRevision: { headerVersion: 1, bodyVersion: 1 } } } } }));
+            expect(attached).toMatchObject({ ok: true });
+            expect((await read()).json()).toMatchObject({ ok: true, setupLink: buildProjectSourceSetupUrlV1({ sourceId: own.id,
+                homeTarget: target.homeTarget, applicationOrigin: target.applicationOrigin }) });
+            linkTarget = { applicationOrigin: null, homeTarget: null };
+            expect((await read()).json()).toMatchObject({ ok: true, setupLink: null });
+        });
+    });
+    it('wraps Source setup keys only for admitted readers, never an outside-Group Team admin', async () => {
+        const [publisher, administrator, member] = await Promise.all([0, 1, 2].map(() =>
+            db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } })));
+        const team = await db.team.create({ data: { name: 'Recipient census' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: publisher.id, role: 'owner' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: administrator.id, role: 'admin' } });
+        const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: member.id, role: 'member' } });
+        const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel('Setup readers') } });
+        await db.teamGroupMembership.create({ data: { teamId: team.id, teamGroupId: group.id, teamMembershipId: membership.id, nativeContribution: true } });
+        const row = await source(publisher.id, [{ principal: { kind: 'group', teamId: team.id, groupId: group.id }, level: 'view' }]);
+        const artifact = await db.artifact.create({ data: { id: crypto.randomUUID(), accountId: publisher.id,
+            kind: PROJECT_SETUP_ARTIFACT_STORED_KIND_V1, header: new Uint8Array([1]), body: new Uint8Array([2]),
+            dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
+                recipientPublicKey: publisher.contentPublicKey!, randomBytes: tweetnacl.randomBytes })),
+            headerVersion: 1, bodyVersion: 1 } });
+        const { readArtifactRecipientCensusInTx } = await import('@/app/artifacts/artifactAccessService');
+        const census = await inTx(tx => readArtifactRecipientCensusInTx(tx, { actorAccountId: publisher.id, artifactId: artifact.id, projectSourceId: row.id }));
+        if (!census.ok) throw new Error(census.error);
+        const recipients = census.value.recipients.map(value => value.recipientAccountId);
+        expect(recipients).toContain(member.id);
+        expect(recipients).not.toContain(administrator.id);
+    });
+    it('prepares setup recipients before attachment without grants and keeps E2EE reads key-bound', async () => {
+        const publisher = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
+        const recipient = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
+        const later = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
+        await makeShareEligibleForTest(publisher.id, recipient.id);
+        await makeShareEligibleForTest(publisher.id, later.id);
+        const row = await source(publisher.id);
+        const shared = await inTx(tx => updateProjectSourceInTx(tx, publisher.id, { serverId, sourceId: row.id,
+            expectedRevision: row.revision, patch: { audience: [{ principal: { kind: 'account', accountId: recipient.id }, level: 'view' }] } }));
+        if (!shared.ok) throw new Error(shared.error);
+        const dataKey = tweetnacl.randomBytes(32);
+        const wrap = (publicKey: Uint8Array) => new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey,
+            recipientPublicKey: publicKey, randomBytes: tweetnacl.randomBytes }));
+        const ownerKey = wrap(publisher.contentPublicKey!);
+        const artifact = await db.artifact.create({ data: { id: crypto.randomUUID(), accountId: publisher.id,
+            kind: PROJECT_SETUP_ARTIFACT_STORED_KIND_V1, header: new Uint8Array([1]), body: new Uint8Array([2]),
+            dataEncryptionKey: ownerKey, headerVersion: 1, bodyVersion: 1 } });
+        const { readArtifactRecipientCensusInTx, commitArtifactRecipientKeyEnvelopesInTx, readArtifactForCallerInTx } =
+            await import('@/app/artifacts/artifactAccessService');
+        const preparing = { actorAccountId: publisher.id, artifactId: artifact.id, projectSourceId: row.id };
+        const census = await inTx(tx => readArtifactRecipientCensusInTx(tx, preparing));
+        if (!census.ok) throw new Error(census.error);
+        const reader = census.value.recipients.find(value => value.recipientAccountId === recipient.id);
+        expect(reader).toMatchObject({ encryptedDataKey: null });
+        const proposedPatch = { audience: [{ principal: { kind: 'account' as const, accountId: later.id }, level: 'view' as const }] };
+        expect(await inTx(tx => readArtifactRecipientCensusInTx(tx, { ...preparing, projectSourcePatch: proposedPatch })))
+            .toMatchObject({ ok: true, value: { recipients: expect.arrayContaining([expect.objectContaining({ recipientAccountId: later.id })]) } });
+        if (!reader?.contentPublicKeyFingerprint) throw new Error('Missing recipient binding');
+        const selected = { actorAccountId: recipient.id, artifactId: artifact.id, projectSourceId: row.id };
+        expect(await inTx(tx => readArtifactForCallerInTx(tx, selected))).toEqual({ ok: false, error: 'artifact_not_found' });
+        const committed = await inTx(tx => commitArtifactRecipientKeyEnvelopesInTx(tx, { ...preparing,
+            expectedDataEncryptionKey: privacyKit.encodeBase64(ownerKey), recipientKeyEnvelopes: [{ recipientAccountId: recipient.id,
+                recipientContentPublicKeyFingerprint: reader.contentPublicKeyFingerprint!,
+                encryptedDataKey: privacyKit.encodeBase64(wrap(recipient.contentPublicKey!)) }] }));
+        expect(committed).toMatchObject({ ok: true, value: { appliedRecipientAccountIds: [recipient.id], skippedRecipientAccountIds: [] } });
+        const attachment = { purpose: 'setup', ref: { kind: 'doc', artifactId: artifact.id }, contentRevision: { headerVersion: 1, bodyVersion: 1 } };
+        const attached = await inTx(tx => updateProjectSourceInTx(tx, publisher.id, { serverId, sourceId: row.id,
+            expectedRevision: shared.source.revision, patch: { attachment: { kind: 'attach', attachment } } }));
+        expect(attached.ok).toBe(true);
+        expect(await inTx(tx => readArtifactForCallerInTx(tx, selected))).toMatchObject({ ok: true, artifact: { access: 'view' } });
+        expect(await inTx(tx => readArtifactRecipientCensusInTx(tx, { ...selected, projectSourcePatch: proposedPatch })))
+            .toEqual({ ok: false, error: 'artifact_access_forbidden' });
+        const team = await db.team.create({ data: { name: 'Setup audience' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: publisher.id, role: 'owner' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: recipient.id, role: 'member' } });
+        const teamPatch = { owner: { kind: 'team' as const, teamId: team.id }, audience: [] };
+        expect(await inTx(tx => readArtifactRecipientCensusInTx(tx, { ...preparing, projectSourcePatch: teamPatch })))
+            .toMatchObject({ ok: true, value: { recipients: expect.arrayContaining([expect.objectContaining({ recipientAccountId: recipient.id })]) } });
+        const moved = await inTx(tx => updateProjectSourceInTx(tx, publisher.id, { serverId, sourceId: row.id,
+            expectedRevision: attached.ok ? attached.source.revision : 0, patch: teamPatch }));
+        if (!moved.ok) throw new Error(moved.error);
+        expect(await inTx(tx => readArtifactForCallerInTx(tx, selected))).toMatchObject({ ok: true, artifact: { access: 'view' } });
+        expect(await db.artifactGrant.count({ where: { artifactId: artifact.id } })).toBe(0);
+        await db.artifact.update({ where: { id: artifact.id }, data: { bodyVersion: 2 } });
+        expect(await inTx(tx => readArtifactForCallerInTx(tx, selected))).toMatchObject({ ok: false, error: 'artifact_content_unavailable' });
+        await db.artifact.update({ where: { id: artifact.id }, data: { bodyVersion: 1 } });
+        await db.artifactKeyEnvelope.deleteMany({ where: { artifactId: artifact.id } });
+        expect(await inTx(tx => readArtifactForCallerInTx(tx, selected))).toMatchObject({ ok: false, error: 'artifact_content_unavailable' });
+        const detached = await inTx(tx => updateProjectSourceInTx(tx, publisher.id, { serverId, sourceId: row.id,
+            expectedRevision: moved.source.revision,
+            patch: { attachment: { kind: 'detach', purpose: 'setup', ref: attachment.ref } } }));
+        expect(detached.ok).toBe(true);
+        expect(await inTx(tx => readArtifactForCallerInTx(tx, selected))).toEqual({ ok: false, error: 'artifact_not_found' });
     });
     it('reads stored nested extras canonically and drops them on write; malformed required fields refuse', async () => {
         const owner = await account(); const row = await source(owner.id);
@@ -191,7 +761,7 @@ describe('Source catalog real SQLite owner', () => {
             body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ value: 'dashboard' })),
             dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER), headerVersion: 1, bodyVersion: 1 } });
         const dashboard = { purpose: 'dashboard', ref: { kind: 'doc', artifactId: dashboardDocument.id } };
-        await db.artifactAccountGrant.create({ data: { artifactId: dashboardDocument.id, accountId: recipient.id, accessLevel: 'view', createdByAccountId: owner.id } });
+        await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: dashboardDocument.id, accountId: recipient.id, accessLevel: 'view', createdByAccountId: owner.id } });
         expect(await inTx(tx => updateProjectSourceInTx(tx, owner.id, { serverId, sourceId: row.id, expectedRevision: row.revision,
             patch: { attachment: { kind: 'attach', attachment: { purpose: 'context', entry } } } }))).toEqual({ ok: false, error: 'source_invalid' });
         await db.projectSource.update({ where: { id: row.id }, data: {
@@ -228,7 +798,7 @@ describe('Source catalog real SQLite owner', () => {
         expect(added.source.attachments).toEqual([{ purpose: 'context', entry: entryTwo }, dashboard, { purpose: 'context', entry: { ...entryTwo, id: 'context-three' } }]);
         expect((await db.artifact.findUniqueOrThrow({ where: { id: document.id } })).body).toEqual(document.body);
         expect((await db.artifact.findUniqueOrThrow({ where: { id: dashboardDocument.id } })).body).toEqual(dashboardDocument.body);
-        expect(await db.artifactAccountGrant.count({ where: { artifactId: dashboardDocument.id, accountId: recipient.id, accessLevel: 'view' } })).toBe(1);
+        expect(await db.artifactGrant.count({ where: { principalKind: 'account', artifactId: dashboardDocument.id, accountId: recipient.id, accessLevel: 'view' } })).toBe(1);
         const unreadable = await db.artifact.create({ data: { id: crypto.randomUUID(), accountId: (await account()).id,
             header: document.header, body: document.body, dataEncryptionKey: document.dataEncryptionKey } });
         expect(await inTx(tx => updateProjectSourceInTx(tx, owner.id, { serverId, sourceId: row.id, expectedRevision: added.source.revision,

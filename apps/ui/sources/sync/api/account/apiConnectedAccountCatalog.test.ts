@@ -1,12 +1,14 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installConnectedServicesCommonModuleMocks } from '@/components/settings/connectedServices/connectedServicesTestHelpers';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createAccountEncryptionCurrentnessFixtureForCredentials, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
-import { ConnectedAccountCatalogRowMutationV1Schema, ConnectedAccountCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
+import { ConnectedAccountCatalogRowMutationV1Schema, ConnectedAccountCatalogRowReadResponseV1Schema, sealConnectedAccountCatalogContentV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
+import { encodeBase64 } from '@/encryption/base64';
 import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
-import { PluginConnectedAccountAuthenticationModeV2Schema } from '@happier-dev/protocol';
+import { PluginConnectedAccountAuthenticationModeV2Schema } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { executeConnectedServiceConfigurationActionV1 } from '@happier-dev/protocol/connect/execute-configuration-action';
+import { SavedSecretCatalogEntryV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 
 installConnectedServicesCommonModuleMocks();
 const home = createHomeGovernanceHarness();
@@ -21,7 +23,105 @@ beforeEach(async () => {
 afterEach(async () => { await home.reset(); resetRuntimeFetch(); });
 
 describe('Connected configuration Account transport', () => {
-    it.each(['active', 'absent-empty', 'absent-legacy', 'active-maintenance'] as const)(
+    it('publishes the retained configuration and purpose inventories before their activation requests', async () => {
+        const accountId = 'connected-catalog-launch';
+        const serverId = await home.addHome({ name: 'Connected catalog launch', serverUrl: 'https://connected-catalog-launch.test',
+            accountId, currentAccount: true, accountEncryptionMode: 'plain', active: false });
+        const scope = { serverId, accountId };
+        const raw = {
+            connectedAccountServiceConfigurationsV1: { v: 1, entries: [] },
+            connectedAccountPurposeBindingsV1: { v: 1, bindings: [] },
+        };
+        home.answer(serverId, 'GET /v1/account/encryption/currentness', {
+            body: createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: 8 }),
+        });
+        home.answer(serverId, 'GET /v2/account/settings', { body: { content: { t: 'plain', v: raw }, version: 8 } });
+        home.answer(serverId, 'GET /v2/account/settings/history', { body: { snapshots: [] } });
+        for (const key of ['configurations', 'purposes'] as const) {
+            const path = `/v1/account/entity-rows/connected-accounts/${key}`;
+            home.answer(serverId, `GET ${path}`, { body: { status: 'absent' } });
+            home.answer(serverId, `POST ${path}`, { body: { status: 'updated', revision: 1, cursor: 1 } });
+        }
+        vi.stubGlobal('document', { documentElement: { classList: { contains: () => true, remove: () => {} } } });
+        const { finishLaunchCurtain } = await import('@/boot/launchCurtain');
+        const reads = (['configurations', 'purposes'] as const).map(key => {
+            type Snapshot = Awaited<ReturnType<typeof readConnectedAccountCatalogInContext>>;
+            let onReady!: (catalog: Snapshot) => void;
+            const projection = new Promise<Snapshot>(resolve => { onReady = resolve; });
+            const result = readConnectedAccountCatalog(scope, key, undefined, undefined, { onReady });
+            return { key, result, projection: Promise.race([projection, result]) };
+        });
+        const activationWrites = () => home.requests.filter(request => request.method === 'POST'
+            && request.path.startsWith('/v1/account/entity-rows/connected-accounts/')).length;
+        try {
+            const projections = await Promise.all(reads.map(read => read.projection));
+            expect(activationWrites()).toBe(0);
+            expect(projections).toEqual(reads.map(({ key }) => expect.objectContaining({
+                status: 'partial', authority: 'inactive', revision: 'absent', record: expect.objectContaining({ key }),
+            })));
+        } finally {
+            finishLaunchCurtain();
+            vi.unstubAllGlobals();
+            await Promise.all(reads.map(read => read.result));
+        }
+        expect(activationWrites()).toBe(2);
+    });
+
+    it.each(['plain', 'e2ee'] as const)('links, replaces and clears existing Secret references in a %s Account without material reads', async accountMode => {
+        const service = { pluginId: 'custom.reference-config', localId: 'service' };
+        const mode = PluginConnectedAccountAuthenticationModeV2Schema.parse({ id: 'manual', kind: 'manual', outcomeReconciliation: 'none', fields: [],
+            configuration: { scope: 'service', changeBehavior: 'refresh', fields: [{ id: 'token', title: 'Token', secret: true, schema: { type: 'string' } }] } });
+        const entries = ['first', 'second'].map(id => SavedSecretCatalogEntryV1Schema.parse({ ref: `happier:shared-secret:v1:${id}`,
+            source: 'shared_resource', relationship: 'owner', name: id, kind: 'token', revision: id === 'first' ? 7 : 9,
+            materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } }));
+        const accountId = 'reference-config-owner';
+        const secret = new Uint8Array(32).fill(19);
+        const credentials = { token: createAccountTokenForTests(accountId),
+            ...(accountMode === 'e2ee' ? { secret: encodeBase64(secret, 'base64url') } : {}) };
+        let row = ConnectedAccountCatalogRowReadResponseV1Schema.parse({ status: 'present', revision: 3,
+            content: sealConnectedAccountCatalogContentV1({ mode: accountMode,
+                material: accountMode === 'e2ee' ? { type: 'legacy', secret } : null, record: {
+            key: 'configurations', value: { v: 1, entries: [{ service, modeId: mode.id, revision: 'before', values: {}, secretRefs: {} }] },
+        } }) });
+        const serverId = await home.addHome({ name: 'Reference configuration', serverUrl: 'https://reference-config.test',
+            accountId, credentials, currentAccount: true, accountEncryptionMode: accountMode, active: false });
+        home.answer(serverId, 'GET /v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
+        home.answer(serverId, 'GET /v1/account/entity-rows/connected-accounts/configurations', { select: () => ({ body: row }) });
+        home.answer(serverId, 'GET /v1/account/saved-secrets/resources', { body: { resources: entries } });
+        const writes: ReturnType<typeof ConnectedAccountCatalogRowMutationV1Schema.parse>[] = [];
+        home.answer(serverId, 'POST /v1/account/entity-rows/connected-accounts/configurations', { select: input => {
+            const mutation = ConnectedAccountCatalogRowMutationV1Schema.parse(input);
+            writes.push(mutation);
+            if (mutation.savedSecretRevisions?.some(proof => !entries.some(entry => entry.ref === `happier:shared-secret:v1:${proof.resourceId}`
+                && entry.revision === proof.expectedRevision))) return { body: { status: 'invalid-reference' } };
+            const revision = Number(mutation.expectedRevision) + 1;
+            row = ConnectedAccountCatalogRowReadResponseV1Schema.parse({ status: 'present', revision, content: mutation.content });
+            return { body: { status: 'updated', revision, cursor: revision } };
+        } });
+        await withConnectedAccountCatalogAccount({ serverId, accountId }, undefined, async context => {
+            const host = { assertCurrent: context.assertCurrent, configurationCatalog: createUiConnectedServiceConfigurationCatalogHost(context, async () => mode),
+                async request() { throw new Error('unexpected_operation'); }, async mutatePurposeBindings() {}, async resolveAgent() { return null; }, async resetQuota() {} };
+            const target = { service, modeId: mode.id };
+            let expectedRevision = 'before';
+            for (const selection of [{ ref: entries[0]!.ref, resourceRevision: 7 }, { ref: entries[1]!.ref, resourceRevision: 9 }, null]) {
+                const result = await executeConnectedServiceConfigurationActionV1(host, 'connectedServices.configuration.replace', { ...target,
+                    expectedRevision, values: {}, secretValues: {}, selectedSecrets: { token: selection } });
+                expect(result).toMatchObject({ applied: true });
+                const observed = await executeConnectedServiceConfigurationActionV1(host, 'connectedServices.configuration.get', target);
+                expect(observed).toMatchObject({ configuration: { secretRefs: selection ? { token: selection.ref } : {} } });
+                expectedRevision = (result as { revision: string }).revision;
+            }
+            expect(await executeConnectedServiceConfigurationActionV1(host, 'connectedServices.configuration.replace', { ...target,
+                expectedRevision, values: {}, secretValues: {}, selectedSecrets: { token: { ref: entries[0]!.ref, resourceRevision: 6 } } }))
+                .toMatchObject({ ok: false, errorCode: 'invalid-reference' });
+        });
+        expect(writes[0]?.savedSecretRevisions).toEqual([{ resourceId: 'first', expectedRevision: 7 }]);
+        expect(writes[1]?.savedSecretRevisions).toEqual([{ resourceId: 'second', expectedRevision: 9 }]);
+        expect(writes[2]?.savedSecretRevisions).toEqual([]);
+        expect(home.requests.some(request => request.path.includes('/materials') || request.path.includes('/promote'))).toBe(false);
+    });
+
+    it.each(['active', 'absent-empty', 'absent-admitted-settings', 'absent-stale-settings', 'absent-legacy', 'active-maintenance'] as const)(
         'bounds a current catalog read to its destination while retaining real source maintenance (%s)', async initial => {
         const accountId = `current-config-${initial}`;
         const sourceValue = { v: 1 as const, entries: [] };
@@ -71,6 +171,11 @@ describe('Connected configuration Account transport', () => {
         }
         const before = home.requests.length;
         const scope = { serverId, accountId };
+        if (initial === 'absent-admitted-settings' || initial === 'absent-stale-settings') {
+            const { retainAccountSettingsRawSnapshot } = await import('@/sync/engine/settings/accountSettingsRawSnapshot');
+            const version = initial === 'absent-admitted-settings' ? settingsVersion : settingsVersion - 1;
+            retainAccountSettingsRawSnapshot(scope, version, raw);
+        }
         await withConnectedAccountCatalogAccount(scope, undefined, async context => {
             const first = initial === 'active-maintenance'
                 ? await readConnectedAccountCatalogInContext(context, 'configurations')
@@ -84,8 +189,13 @@ describe('Connected configuration Account transport', () => {
             }
         });
         const requests = home.requests.slice(before);
+        const destinationMethods = requests.filter(request => request.path === destination).map(request => request.method);
+        if (initial === 'active') expect(destinationMethods).toEqual(['GET', 'GET']);
+        const absentWithoutLegacy = initial.startsWith('absent') && initial !== 'absent-legacy';
+        if (absentWithoutLegacy) expect(destinationMethods).toEqual(['GET', 'POST', 'GET']);
+        if (initial === 'absent-legacy') expect(destinationMethods.slice(0, 3)).toEqual(['GET', 'POST', 'GET']);
         const history = requests.filter(request => request.path.startsWith('/v2/account/settings/history'));
-        if (initial === 'active' || initial === 'absent-empty') {
+        if (initial === 'active' || absentWithoutLegacy) {
             expect(history.map(request => request.path)).toEqual([]);
             expect(requests.filter(request => request.path.startsWith('/v1/account/entity-rows/') && request.path !== destination)).toEqual([]);
         } else {
@@ -93,7 +203,9 @@ describe('Connected configuration Account transport', () => {
             expect(history.filter(request => request.path.endsWith('/mutate'))).toHaveLength(25);
             expect(raw).toEqual({ preferredLanguage: 'de' });
         }
-        if (initial === 'active') expect(requests.filter(request => request.path === '/v2/account/settings')).toEqual([]);
+        const settingsReads = requests.filter(request => request.method === 'GET' && request.path === '/v2/account/settings');
+        if (initial === 'active' || initial === 'absent-admitted-settings') expect(settingsReads).toHaveLength(0);
+        if (initial === 'absent-stale-settings') expect(settingsReads).toHaveLength(1);
     });
 
     it.each(['current', 'maintenance'] as const)('re-admits an opened catalog before its early publication when revocation precedes the socket event (%s)', async intent => {
@@ -125,6 +237,80 @@ describe('Connected configuration Account transport', () => {
             expect(result.status).toBe('unavailable');
         });
         expect(disclosed).toBe(false);
+    });
+
+    it.each([0, 2])('initializes purposes from version %i of the current Settings document', async version => {
+        const accountId = `purpose-initialization-${version}`;
+        const serverId = await home.addHome({ name: 'Purpose initialization', serverUrl: `https://${accountId}.test`,
+            accountId, currentAccount: true, accountEncryptionMode: 'plain', active: false });
+        const scope = { serverId, accountId };
+        const { retainAccountSettingsRawSnapshot } = await import('@/sync/engine/settings/accountSettingsRawSnapshot');
+        retainAccountSettingsRawSnapshot(scope, 0, null);
+        home.answer(serverId, 'GET /v1/account/encryption/currentness', {
+            body: createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: version }),
+        });
+        home.answer(serverId, 'GET /v2/account/settings', { body: { content: null, version } });
+        home.answer(serverId, 'GET /v2/account/settings/history', { body: { snapshots: [] } });
+        const path = '/v1/account/entity-rows/connected-accounts/purposes';
+        let row = ConnectedAccountCatalogRowReadResponseV1Schema.parse({ status: 'absent' });
+        home.answer(serverId, `GET ${path}`, { select: () => ({ body: row }) });
+        home.answer(serverId, `POST ${path}`, { select: input => {
+            const mutation = ConnectedAccountCatalogRowMutationV1Schema.parse(input);
+            expect(mutation.expectedRevision).toBe('absent');
+            expect(mutation.sourceSettingsVersion).toBe(version);
+            row = ConnectedAccountCatalogRowReadResponseV1Schema.parse({ status: 'present', revision: 1, content: mutation.content });
+            return { body: { status: 'updated', revision: 1, cursor: 1 } };
+        } });
+
+        await expect(readConnectedAccountCatalog(scope, 'purposes', undefined, undefined, {}))
+            .resolves.toMatchObject({ status: 'ready', revision: 1 });
+        expect(home.requests.filter(request => request.method === 'GET' && request.path === '/v2/account/settings'))
+            .toHaveLength(version === 0 ? 0 : 1);
+    });
+
+    it.each(['current-settings', 'history-only'] as const)('publishes an existing purpose catalog and transfers obsolete Agent maps from %s', async source => {
+        const accountId = 'purpose-cutover-owner';
+        let raw: Record<string, unknown> = {
+            ...(source === 'current-settings' ? {
+                connectedServicesDefaultAuthByAgentIdV1: { v: 1, bindingsByAgentId: {} },
+                connectedServicesAdditionalDefaultAuthByAgentIdV1: { v: 1, bindingsByAgentId: {} },
+            } : {}),
+            connectedServicesDefaultProfileByServiceId: { github: 'work' },
+        };
+        let version = 8;
+        const serverId = await home.addHome({ name: 'Purpose cutover', serverUrl: 'https://purpose-cutover.test',
+            accountId, currentAccount: true, accountEncryptionMode: 'plain', active: false });
+        const scope = { serverId, accountId };
+        const { retainAccountSettingsRawSnapshot } = await import('@/sync/engine/settings/accountSettingsRawSnapshot');
+        retainAccountSettingsRawSnapshot(scope, version, raw);
+        const record = { key: 'purposes', value: { v: 1, bindings: [] } };
+        home.answer(serverId, 'GET /v1/account/entity-rows/connected-accounts/purposes',
+            { body: { status: 'present', revision: 3, content: { t: 'plain', v: record } } });
+        home.answer(serverId, 'GET /v1/account/encryption/currentness', { select: () => ({
+            body: createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: version }),
+        }) });
+        home.answer(serverId, 'GET /v2/account/settings', { select: () => ({ body: { version, content: { t: 'plain', v: raw } } }) });
+        let historyRead = false;
+        home.answer(serverId, 'GET /v2/account/settings/history', { select: () => {
+            historyRead = true;
+            return { body: { snapshots: [] } };
+        } });
+        let delivered: unknown;
+        home.answer(serverId, 'POST /v2/account/settings', { select: input => {
+            const mutation = AccountSettingsV2UpdateRequestSchema.parse(input);
+            expect(mutation.expectedVersion).toBe(version);
+            expect(delivered).toMatchObject({ status: 'ready', revision: 3, record });
+            if (mutation.content?.t !== 'plain') throw new Error('Expected Plain source cleanup');
+            raw = mutation.content.v;
+            return { body: { success: true, version: ++version } };
+        } });
+        const result = await readConnectedAccountCatalog({ serverId, accountId }, 'purposes', undefined, undefined, {
+            onReady: catalog => { delivered = catalog; },
+        });
+        expect(result).toMatchObject({ status: 'ready', revision: 3, record, cleanup: { status: 'complete' } });
+        expect(historyRead).toBe(true);
+        expect(version).toBe(source === 'current-settings' ? 9 : 8);
+        expect(raw).toEqual({ connectedServicesDefaultProfileByServiceId: { github: 'work' } });
     });
 
     it.each(['absent', 'absent_lost_receipt', 'deleted'] as const)('prepares a direct no-machine configuration Action through captured %s Account authority', async initial => {

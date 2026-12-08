@@ -181,55 +181,97 @@ const eventTrigger = {
     maximumObservationAgeMs: 60_000,
 };
 
-const createAutomation = vi.fn(async () => scheduleAutomation);
-const createAutomationTrigger = vi.fn(async () => eventAutomation);
-const clearAutomationRunHistory = vi.fn(async (): Promise<ClearAutomationRunHistoryResult> => ({
-    status: "cleared" as const,
-    clearedRuns: 2,
+const {
+    createAutomation,
+    createAutomationTrigger,
+    clearAutomationRunHistory,
+    deleteAutomation,
+    deleteAutomationTrigger,
+    getAutomation,
+    getAutomationRun,
+    hasPendingAutomationBackfill,
+    listAutomationRuns,
+    listAutomationDefinitionsPage,
+    runAutomationNow,
+    setAutomationEnabled,
+    updateAutomation,
+    reconcileAutomationDefinition,
+    updateAutomationTrigger,
+    AutomationDefinitionCreateConflictError,
+    AutomationTemplateMutationConflictError,
+    AutomationTriggerCreateConflictError,
+    AutomationTriggerMutationConflictError,
+    AutomationDisabledError,
+} = vi.hoisted(() => ({
+    createAutomation: vi.fn(async () => scheduleAutomation),
+    createAutomationTrigger: vi.fn(async () => eventAutomation),
+    clearAutomationRunHistory: vi.fn(async (): Promise<ClearAutomationRunHistoryResult> => ({
+        status: "cleared" as const,
+        clearedRuns: 2,
+    })),
+    deleteAutomation: vi.fn(async () => true),
+    deleteAutomationTrigger: vi.fn(async () => eventAutomation),
+    getAutomation: vi.fn(async () => scheduleAutomation),
+    getAutomationRun: vi.fn(async () => null),
+    hasPendingAutomationBackfill: vi.fn(async () => false),
+    listAutomationRuns: vi.fn(async () => ({ runs: [], nextCursor: null })),
+    listAutomationDefinitionsPage: vi.fn(async () => ({
+        automations: [scheduleAutomation],
+        nextCursor: null,
+    })),
+    runAutomationNow: vi.fn(async (): Promise<AutomationRunItem | null> => null),
+    setAutomationEnabled: vi.fn(async () => scheduleAutomation),
+    updateAutomation: vi.fn(async () => scheduleAutomation),
+    reconcileAutomationDefinition: vi.fn(async () => scheduleAutomation),
+    updateAutomationTrigger: vi.fn(async () => eventAutomation),
+    AutomationDefinitionCreateConflictError: class extends Error {},
+    AutomationTemplateMutationConflictError: class extends Error {},
+    AutomationTriggerCreateConflictError: class extends Error {},
+    AutomationTriggerMutationConflictError: class extends Error {},
+    AutomationDisabledError: class extends Error {},
 }));
-const deleteAutomation = vi.fn(async () => true);
-const deleteAutomationTrigger = vi.fn(async () => eventAutomation);
-const getAutomation = vi.fn(async () => scheduleAutomation);
-const getAutomationRun = vi.fn(async () => null);
-const listAutomationRuns = vi.fn(async () => ({ runs: [], nextCursor: null }));
-const listAutomationDefinitionsPage = vi.fn(async () => ({
-    automations: [scheduleAutomation],
-    nextCursor: null,
-}));
-const runAutomationNow = vi.fn(async (): Promise<AutomationRunItem | null> => null);
-const setAutomationEnabled = vi.fn(async () => scheduleAutomation);
-const updateAutomation = vi.fn(async () => scheduleAutomation);
-const reconcileAutomationDefinition = vi.fn(async () => scheduleAutomation);
-const updateAutomationTrigger = vi.fn(async () => eventAutomation);
-const listDaemonAssignments = vi.fn(async () => []);
 const automationSettings: AutomationV3Settings = {
     maxActiveRunsPerMachine: 4,
     runRetention: "thirtyDays",
 };
-const getAutomationSettings = vi.fn(async (): Promise<AutomationV3Settings | null> => automationSettings);
-const updateAutomationSettings = vi.fn(async (): Promise<AutomationV3Settings | null> => automationSettings);
-const loadAutomationEventStatusProjections = vi.fn(async () => new Map());
-const loadAutomationSessionLifecycleStatusProjections = vi.fn(async () => new Map());
-// The route observes the real service contract; this mocked system boundary
-// only needs to carry the fixture supplied by each test.
-const claimAutomationRun = vi.fn(async (): Promise<{
-    run: unknown | null;
-    accountCurrentness: typeof accountCurrentness | null;
-}> => ({ run: null, accountCurrentness: null }));
-const heartbeatAutomationRun = vi.fn(async () => ({ ok: true, leaseExpiresAt: null }));
-const startAutomationRun = vi.fn(async () => null);
-const succeedAutomationRun = vi.fn(async () => null);
-const failAutomationRun = vi.fn(async () => null);
-const settleAutomationExecutionDispatch = vi.fn(async () => null);
-const cancelAutomationRun = vi.fn(async () => null);
-const retryBlockedAutomationReplyHandoff = vi.fn(async () => null);
-const authorizeAutomationReplyHandoffRedelivery = vi.fn(async () => null);
-const verifyPublisherDefault = vi.hoisted(() => vi.fn());
-class AutomationDefinitionCreateConflictError extends Error {}
-class AutomationTemplateMutationConflictError extends Error {}
-class AutomationTriggerCreateConflictError extends Error {}
-class AutomationTriggerMutationConflictError extends Error {}
-class AutomationDisabledError extends Error {}
+const {
+    listDaemonAssignments,
+    getAutomationSettings,
+    updateAutomationSettings,
+    loadAutomationEventStatusProjections,
+    loadAutomationSessionLifecycleStatusProjections,
+    claimAutomationRun,
+    heartbeatAutomationRun,
+    startAutomationRun,
+    succeedAutomationRun,
+    failAutomationRun,
+    settleAutomationExecutionDispatch,
+    cancelAutomationRun,
+    retryBlockedAutomationReplyHandoff,
+    authorizeAutomationReplyHandoffRedelivery,
+    verifyPublisherDefault,
+} = vi.hoisted(() => ({
+    listDaemonAssignments: vi.fn(async () => []),
+    getAutomationSettings: vi.fn(async (): Promise<AutomationV3Settings | null> => automationSettings),
+    updateAutomationSettings: vi.fn(async (): Promise<AutomationV3Settings | null> => automationSettings),
+    loadAutomationEventStatusProjections: vi.fn(async () => new Map()),
+    loadAutomationSessionLifecycleStatusProjections: vi.fn(async () => new Map()),
+    // The route observes the real service contract; this mocked system boundary
+    // only needs to carry the fixture supplied by each test.
+    claimAutomationRun: vi.fn(async (): Promise<{
+        run: unknown | null;
+        accountCurrentness: typeof accountCurrentness | null;
+    }> => ({ run: null, accountCurrentness: null })),
+    heartbeatAutomationRun: vi.fn(async () => ({ ok: true, leaseExpiresAt: null })),
+    startAutomationRun: vi.fn(async () => null),
+    succeedAutomationRun: vi.fn(async () => null),
+    failAutomationRun: vi.fn(async () => null),
+    settleAutomationExecutionDispatch: vi.fn(async () => null),
+    cancelAutomationRun: vi.fn(async () => null),
+    retryBlockedAutomationReplyHandoff: vi.fn(async () => null),
+    authorizeAutomationReplyHandoffRedelivery: vi.fn(async () => null),
+    verifyPublisherDefault: vi.fn(),
+}));
 
 vi.mock("@/app/automations/automationCrudService", () => ({
     createAutomation,
@@ -239,6 +281,7 @@ vi.mock("@/app/automations/automationCrudService", () => ({
     deleteAutomationTrigger,
     getAutomation,
     getAutomationRun,
+    hasPendingAutomationBackfill,
     listAutomationRuns,
     listAutomationDefinitionsPage,
     runAutomationNow,
@@ -286,7 +329,8 @@ vi.mock("@/app/plugins/installations/publisherProof", async (importOriginal) => 
     const actual = await importOriginal<typeof import("@/app/plugins/installations/publisherProof")>();
     return { ...actual, verifyPluginInstallationPublisherHeader: verifyPublisherDefault };
 });
-installDbModuleMock(() => ({ db: dbMocks.db }));
+// This route fixture has no scheduled Runs; the real set query is covered by the provider integration suite.
+installDbModuleMock(() => ({ db: { ...dbMocks.db, $queryRaw: async () => [] } }));
 
 describe("registerAutomationV3Routes", () => {
     beforeEach(() => {
@@ -577,6 +621,61 @@ describe("registerAutomationV3Routes", () => {
         });
     });
 
+    it("forwards a plain retained Event display carrier through full reconciliation", async () => {
+        reconcileAutomationDefinition.mockResolvedValueOnce(eventAutomation as any);
+        const { registerAutomationV3Routes } = await import("./registerAutomationV3Routes");
+        const route = createRouteTestBuilder({
+            method: "PUT",
+            path: "/v3/automations/:id",
+            registerRoutes(app) { registerAutomationV3Routes(app as any); },
+        });
+        const triggerDefinitionEnvelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({
+            mode: "plain",
+            binding: {
+                v: 1,
+                automationId: "automation-event-1",
+                triggerId: AutomationTriggerIdSchema.parse("trigger-event-1"),
+                triggerRevision: 2,
+                triggerKind: "pluginEvent",
+                eventRef: { pluginId: "happier.scm.github", localId: "repository-event-v1" },
+                sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse(
+                    "9d5af559-2c82-4c22-b6a0-ecabce38a631",
+                ),
+            },
+            definition: {
+                v: 1,
+                automationDisplay: { name: "Repository updates", description: null },
+                sourceInstanceId: "github:repository:1234",
+                sourceConfig: { repository: "happier-dev/happier" },
+                displayLabel: "happier-dev/happier",
+                filter: null,
+                maximumObservationAgeMs: 60_000,
+            },
+        });
+        const body = {
+            expectedTemplateVersion: 1,
+            name: "Automation",
+            description: null,
+            enabled: true,
+            assignments: [{ machineId: "machine-1" }],
+            triggers: [{
+                kind: "existing",
+                triggerId: "trigger-event-1",
+                expectedRevision: 1,
+                enabled: false,
+                triggerDefinitionEnvelope,
+            }],
+            removedTriggers: [],
+        };
+
+        await route.invoke({ userId: "account-1", params: { id: "automation-event-1" }, body });
+        expect(reconcileAutomationDefinition).toHaveBeenCalledWith({
+            accountId: "account-1",
+            automationId: "automation-event-1",
+            input: body,
+        });
+    });
+
     it("routes independent trigger create, patch, and delete through the canonical trigger owner", async () => {
         const { registerAutomationV3Routes } = await import("./registerAutomationV3Routes");
         const createRoute = createRouteTestBuilder({
@@ -747,7 +846,7 @@ describe("registerAutomationV3Routes", () => {
         const sourceCatalogStatus = {
             observedRevision: "9",
             adoptedRevision: "7",
-            state: "reconciliationLate" as const,
+            state: "reconciling" as const,
             scanStartedAt: 1_786_257_600_000,
             nextRetryAt: 1_786_257_660_000,
         };
@@ -799,6 +898,7 @@ describe("registerAutomationV3Routes", () => {
         });
         expect(loadAutomationEventStatusProjections).toHaveBeenNthCalledWith(2, {
             automations: [eventAutomation],
+            includePayloadSchemas: true,
         });
     });
 
@@ -1552,5 +1652,49 @@ describe("registerAutomationV3Routes", () => {
 
         expect(reply.code).toHaveBeenCalledWith(400);
         expect(createAutomation).toHaveBeenCalledOnce();
+    });
+
+    it("overlaps readSharedWorkflowTriggerSummaries concurrently with definition status projections on /v3/automations/query", async () => {
+        listAutomationDefinitionsPage.mockResolvedValueOnce({
+            automations: [],
+            nextCursor: null,
+        });
+        let releaseEventProjections!: () => void;
+        let calledBeforeProjectionsResolved = false;
+        loadAutomationEventStatusProjections.mockImplementationOnce(() => new Promise((resolve) => {
+            releaseEventProjections = () => resolve(new Map());
+        }));
+        const sharedSummaries = await import("@/app/automations/automationSharedWorkflowSummaries");
+        const spy = vi.spyOn(sharedSummaries, "readSharedWorkflowTriggerSummaries").mockResolvedValueOnce([]);
+
+        const { registerAutomationV3Routes } = await import("./registerAutomationV3Routes");
+        const route = createRouteTestBuilder({
+            method: "POST",
+            path: "/v3/automations/query",
+            registerRoutes(app) {
+                registerAutomationV3Routes(app as any);
+            },
+        });
+
+        try {
+            const pending = route.invoke({
+                userId: "account-1",
+                body: { workflowDefinitionIds: ["wf-shared-1"] },
+            });
+            await vi.waitFor(() => expect(releaseEventProjections).toBeTypeOf("function"));
+            await Promise.resolve();
+            calledBeforeProjectionsResolved = spy.mock.calls.length === 1;
+            releaseEventProjections();
+            const { response } = await pending;
+
+            expect(calledBeforeProjectionsResolved).toBe(true);
+            expect(spy).toHaveBeenCalledWith({
+                accountId: "account-1",
+                workflowDefinitionIds: ["wf-shared-1"],
+            });
+            expect(response).toMatchObject({ automations: [], sharedWorkflowSummaries: [], nextCursor: null });
+        } finally {
+            spy.mockRestore();
+        }
     });
 });

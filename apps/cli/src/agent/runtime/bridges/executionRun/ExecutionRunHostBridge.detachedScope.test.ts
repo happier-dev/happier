@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { reloadConfiguration } from '@/configuration';
 import { listExecutionRunMarkers, readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
-import { ExecutionRunFollowFrontierResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunFollowFrontierResponseSchema, ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { deriveSessionFollowOriginalOccurrenceKeyV1, resolveExecutionRunFollowOccurrenceV1, SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 
 import type { AgentMessage } from '@/agent/core/AgentMessage';
@@ -36,11 +36,20 @@ import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actio
 import { normalizePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import { materializeWorkflowAcceptedSnapshotV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
 import { createWorkflowCoordinator } from '@/daemon/workflows/coordinator';
+import { evaluateWorkflowCondition } from '@/daemon/workflows/input';
+import { registerSessionTranscriptSecret, TRANSCRIPT_SECRET_REDACTED } from '@/api/session/client/transport/transcriptSecretRedaction';
+import { createConnectedAccountCredentialRedaction } from '@happier-dev/cli-common/connectedAccounts';
+import type { ExecutionRunHostRuntimeEvent } from './executionRunHostRuntime';
 import { createInMemoryWorkflowCoordinatorStore } from '@/daemon/workflows/workflowCoordinator.testkit';
 import { buildBackendTargetKeyV2, convertBackendTargetRefV2ToV1, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { ExecutionRunStartRequestSchema } from '@happier-dev/protocol/execution/runs/startRequest';
+import { ExecutionRunPermissionRespondInputSchema } from '@happier-dev/protocol/actions/specs/executionRuns';
 import type { ExecutionRunPermissionRequestStore, ExecutionRunPermissionRequestStoreProvider } from './executionRunPermissionResponseTarget';
 import { buildExecutionRunPermissionRequestEnvelope } from '@/agent/executionRuns/policy/executionRunPermissionInteractionPolicy';
+import { createExecutionRunPermissionHandler } from '@/agent/executionRuns/policy/executionRunPermissionDecision';
+import { createMcpServerActionExecuteV1 } from '@happier-dev/protocol/mcp/servers/serverActionsV1';
+import { applyMcpServerCatalogMutationV1, loadMcpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
+import { McpServerCatalogRowReadResponseV1Schema, type McpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 
 const runtimeFactoryMock = vi.hoisted(() => ({
   createExecutionRunBridgeRuntime: vi.fn(),
@@ -137,7 +146,7 @@ describe('ExecutionRunHostBridge detached task scope', () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const coordinator = createWorkflowCoordinator({ store, executeStep: async () => { throw new Error('Unexpected Agent leaf'); },
       allocateInvocationRecordId: () => `invocation-${store.list().length}`,
-      resolveWorkspace: async () => ({ ok: true, workspace }), isAcceptedAuthorizationCurrent: async () => true,
+      resolveWorkspace: async () => ({ ok: true, workspace }),
       action: { executor, buildContext: async ({ runId, authorization }) => ({ surface: 'cli',
         authority: 'account_automation', actionCaller: { kind: 'workflowRun', runId, authorization },
         externalActionTarget: { kind: 'machine', machineId: workspace.machineId, project: workspace } }),
@@ -165,7 +174,7 @@ describe('ExecutionRunHostBridge detached task scope', () => {
     } finally { await manager.dispose(); }
   });
 
-  it('observes persisted permission attention and its removal at the live run owner without settling terminal waiters', async () => {
+  it('observes persisted permission and question attention without settling the Run terminal waiter', async () => {
     let state: AgentState = {};
     const store = new AgentStateRequestStore({ logPrefix: '[test]', target: {
       scopeId: 'workflow-input', readState: () => state,
@@ -178,17 +187,18 @@ describe('ExecutionRunHostBridge detached task scope', () => {
       getStore = options.getPermissionRequestStore;
       occurrence = options.controllerOccurrenceId;
       return createTestExecutionRunHostRuntime({ onSendPrompt: async () => {},
+        onRespondToPermission: async () => ({ delivered: true }),
         onWaitForTurnCompletion: async () => await new Promise<void>((resolve) => { finishTurn = resolve; }) });
     });
     const manager = new ExecutionRunHostBridge({ parentProvider: TEST_BACKEND_ID, cwd: process.cwd(), sendAcp: async () => {},
-      resolveRunReportPolicy: async () => ({ preset: 'important' }) });
+      getPermissionRequestStore: () => store, resolveRunReportPolicy: async () => ({ preset: 'important' }) });
     const abort = new AbortController();
     try {
       const started = await manager.start({ sessionId: 'follow-source', intent: 'agent',
         modelSelection: null,
         backendTarget: { kind: 'builtInAgent', agentId: TEST_BACKEND_ID }, permissionMode: 'default',
         instructions: 'Await permission in this exact input', localInputId: 'permission-input',
-        retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response', getPermissionRequestStore: () => store });
+        retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response' });
       await vi.waitFor(() => expect(getStore?.()).toBeTruthy());
       const observer = waitForExecutionRunTerminal({ runId: started.runId, timeoutMs: null, condition: 'needs_attention',
         signal: abort.signal, readRun: async ({ runId }) => ({ ok: true as const, data: { run: manager.getPublic(runId) } }),
@@ -205,7 +215,13 @@ describe('ExecutionRunHostBridge detached task scope', () => {
         providerPayload: {}, toolName: 'bash', reason: 'bash' }).responseTarget;
       const requestId = buildRunScopedExecutionPermissionRequestId({ runId: started.runId,
         controllerOccurrenceId: occurrence, providerRequestId: 'permission-native' });
-      await getStore?.()?.publishRequestAndWait?.({ requestId, toolName: 'bash', toolInput: {}, createdAt: 1, responseTarget });
+      const nativeChoices = { requirementId: 'native-occurrence', source: 'test-agent', choices: [{ id: 'remember', label: 'Remember',
+        decision: 'approved' as const, scope: 'session' as const, response: { approved: true },
+        followUp: { actionId: 'mcp.servers.tools.set', input: { serverId: 'docs', tools: { write: 'allow' } } } },
+        { id: 'deny', label: 'Deny', decision: 'denied' as const, scope: 'once' as const, response: { approved: false } }] };
+      await getStore?.()?.publishRequestAndWait?.({ requestId, toolName: 'bash', toolInput: {}, createdAt: 1, responseTarget, nativeChoices });
+      expect(ExecutionRunGetResponseSchema.parse({ run: manager.getPublic(started.runId) }).run.attention?.requests)
+        .toMatchObject([{ requestId, nativeChoices }]);
       await expect(observer).resolves.toMatchObject({ disposition: 'needs_attention', result: { run: {
         attention: { kind: 'permission_required', requestIds: [requestId] },
       } } });
@@ -221,7 +237,9 @@ describe('ExecutionRunHostBridge detached task scope', () => {
       });
       expect(terminalSettled).toBe(false);
       const change = manager.waitForRunStateChange(started.runId);
-      await getStore?.()?.completeRequest?.({ requestId, status: 'denied' });
+      expect(await getStore?.()?.completeRequest?.({ requestId, status: 'denied', decision: 'denied', extraCompletedFields: {
+        nativeChoice: { requirementId: 'native-occurrence', choiceId: 'deny' },
+      } })).toBe(true);
       await change;
       expect(manager.getPublic(started.runId)?.attention).toBeUndefined();
       await vi.waitFor(async () => expect((await readRetainedExecutionRunRecord(started.runId))?.state.attention).toBeUndefined());
@@ -234,6 +252,31 @@ describe('ExecutionRunHostBridge detached task scope', () => {
       expect(deriveSessionFollowOriginalOccurrenceKeyV1(reopenedOccurrence.original))
         .not.toBe(deriveSessionFollowOriginalOccurrenceKeyV1(followOccurrence!.original));
       await getStore?.()?.completeRequest?.({ requestId, status: 'denied' });
+
+      const questionId = buildRunScopedExecutionPermissionRequestId({ runId: started.runId,
+        controllerOccurrenceId: occurrence, providerRequestId: 'question-native' });
+      const watchQuestionChanges = vi.fn((id: string, signal?: AbortSignal) => manager.waitForRunStateChange(id, signal));
+      const waitForQuestion = waitForExecutionRunTerminal({ runId: started.runId, timeoutMs: 1000, condition: 'needs_attention',
+        signal: abort.signal, readRun: async ({ runId }) => ({ ok: true as const, data: { run: manager.getPublic(runId) } }),
+        waitForTerminal: (id, signal) => manager.waitForTerminal(id, { signal }),
+        waitForChange: watchQuestionChanges,
+      });
+      void waitForQuestion.catch(() => {});
+      await vi.waitFor(() => expect(watchQuestionChanges).toHaveBeenCalled());
+      const attentionChange = manager.waitForRunStateChange(started.runId, AbortSignal.timeout(1000));
+      void attentionChange.catch(() => {});
+      // The native Session adapter owns its request and writes through the Session store.
+      await store.publishRequestAndWait({ requestId: questionId, toolName: 'AskUserQuestion', kind: 'user_action',
+        toolInput: { questions: [{ question: 'Which branch?', options: [{ label: 'dev' }] }] }, createdAt: 3 });
+      await attentionChange;
+      expect(ExecutionRunGetResponseSchema.parse({ run: manager.getPublic(started.runId) }).run.attention)
+        .toMatchObject({ kind: 'user_action_required', requestIds: [questionId] });
+      await expect(waitForQuestion).resolves.toMatchObject({ disposition: 'needs_attention', result: { run: {
+        attention: { kind: 'user_action_required', requestIds: [questionId] },
+      } } });
+      await vi.waitFor(async () => expect((await readRetainedExecutionRunRecord(started.runId))?.state.attention)
+        .toMatchObject({ kind: 'user_action_required', requestIds: [questionId], requests: [{ requestId: questionId, createdAt: 3 }] }));
+      expect(terminalSettled).toBe(false);
       await manager.stop(started.runId);
       await terminal;
     } finally { abort.abort(); finishTurn?.(); await manager.dispose(); }
@@ -270,7 +313,7 @@ describe('ExecutionRunHostBridge detached task scope', () => {
       await expect(cancelledWait).rejects.toBe(cancellation);
       expect(manager.get(started.runId)?.status).toBe('running');
 
-      await expect(manager.stop(started.runId)).resolves.toEqual({ ok: true });
+      await expect(manager.stop(started.runId)).resolves.toEqual({ ok: true, status: 'cancelled' });
       await expect(siblingWait).resolves.toBeUndefined();
     } finally {
       await manager.dispose();
@@ -313,6 +356,54 @@ describe('ExecutionRunHostBridge detached task scope', () => {
     } finally {
       await manager.dispose();
     }
+  });
+
+  it('applies a stored detached native choice before its offered catalog Action', async () => {
+    let state: AgentState = {};
+    const store = new AgentStateRequestStore({ logPrefix: '[test]', target: { scopeId: 'native-follow-up', readState: () => state,
+      updateState: async update => { state = update(state); } } });
+    let requestId = ''; let finishTurn: (() => void) | undefined;
+    const trace: string[] = [];
+    const followUp = { actionId: 'mcp.servers.tools.set', input: { serverId: 'docs', tools: { write: 'allow' } } };
+    runtimeFactoryMock.createExecutionRunBridgeRuntime.mockImplementation((options: { getPermissionRequestStore?: ExecutionRunPermissionRequestStoreProvider;
+      controllerOccurrenceId: string; runId: string; callId: string; sidechainId: string; backendId: string }) => {
+      return createTestExecutionRunHostRuntime({ onSendPrompt: async () => {
+        const currentStore = options.getPermissionRequestStore?.();
+        if (!currentStore?.publishRequestAndWait) throw new Error('Missing exact Run input store');
+        const envelope = buildExecutionRunPermissionRequestEnvelope({ sessionId: null, runId: options.runId, callId: options.callId,
+          sidechainId: options.sidechainId, backendId: options.backendId, runtimeKind: 'native_agent_session', controllerOccurrenceId: options.controllerOccurrenceId,
+          providerRequestId: 'native-request', permissionMode: 'default', providerPayload: {}, toolName: 'McpTool', reason: 'Write document' });
+        requestId = buildRunScopedExecutionPermissionRequestId({ runId: options.runId, controllerOccurrenceId: options.controllerOccurrenceId, providerRequestId: 'native-request' });
+        await currentStore.publishRequestAndWait({ requestId, toolName: 'McpTool', toolInput: {}, createdAt: 1, responseTarget: envelope.responseTarget,
+          nativeChoices: { requirementId: 'occurrence', source: 'test-agent', choices: [{ id: 'remember', label: 'Remember',
+            decision: 'approved', scope: 'session', response: { approved: true }, followUp }] } });
+      }, onRespondToPermission: async () => {
+        trace.push('native'); return { delivered: true }; },
+        onWaitForTurnCompletion: async () => await new Promise<void>(resolve => { finishTurn = resolve; }) });
+    });
+    const manager = new ExecutionRunHostBridge({ parentProvider: TEST_BACKEND_ID, cwd: process.cwd(), sendAcp: async () => {} });
+    try {
+      const started = await manager.start({ sessionId: null, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: TEST_BACKEND_ID },
+        instructions: 'Wait for native consent', localInputId: 'native-input', permissionMode: 'default',
+        retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response', getPermissionRequestStore: () => store });
+      await vi.waitFor(() => expect(finishTurn).toBeTypeOf('function'));
+      let catalog: McpServerCatalogV1 = { v: 1, bindings: [], servers: [{ id: 'docs', name: 'docs', transport: 'stdio',
+        stdio: { command: 'docs-mcp', args: [] }, env: {}, createdAt: 1, updatedAt: 1 }] };
+      const executor = createActionExecutor({
+        executionRunCheckProtocolV2: async () => ({ ok: true }), executionRunGet: async (_session, input) => ({ run: manager.getPublic(input.runId) }),
+        executionRunPermissionRespond: input => manager.completePermissionRequest(input.runId, ExecutionRunPermissionRespondInputSchema.parse(input)),
+        mcpServerAction: createMcpServerActionExecuteV1({ readCatalog: () => loadMcpServerCatalogV1({ mode: 'plain', material: null,
+          readRow: async () => McpServerCatalogRowReadResponseV1Schema.parse({ status: 'present', revision: 1, content: { t: 'plain', v: catalog } }) }),
+          mutate: async mutation => { trace.push('save'); catalog = applyMcpServerCatalogMutationV1(catalog, mutation);
+            return { status: 'updated', revision: 2, cursor: 2 }; }, machine: async () => { throw new Error('No process'); } }),
+      });
+      const answered = await executor.execute('execution.run.permission.respond', { runId: started.runId, requestId,
+        nativeChoice: { requirementId: 'occurrence', choiceId: 'remember' } }, { surface: 'ui', authority: 'present_user',
+        serverId: 'home', runtimeAccountId: 'account', executionRunTargetMachineId: 'machine' });
+      expect(answered, JSON.stringify(answered)).toMatchObject({ ok: true });
+      expect(trace).toEqual(['native', 'save']);
+      expect(catalog.servers[0]).toMatchObject({ tools: { overrides: { write: 'allow' } } });
+    } finally { finishTurn?.(); await manager.dispose(); }
   });
 
   it('rebinds a reconstructed detached run permission target to the exact active continuation turn', async () => {
@@ -429,7 +520,9 @@ describe('ExecutionRunHostBridge detached task scope', () => {
         requestId: permissionRequestId,
         status: 'approved',
         decision: 'approved',
-        answers: { 'Which branch?': ['dev'] },
+        extraCompletedFields: { decision: 'approved', answers: { 'Which branch?': ['dev'] } },
+        expectedQuestionOccurrence: outstandingB,
+        structuredAnswersV1: { 'Which branch?': ['dev'] },
       });
       expect(observedStores[0]?.readOutstandingRequest?.(permissionRequestId)).toBeNull();
       expect(observedStores[1]?.readOutstandingRequest?.(permissionRequestId)).toEqual(outstandingB);
@@ -460,6 +553,7 @@ describe('ExecutionRunHostBridge detached task scope', () => {
         requestId: booleanPermissionRequestId,
         status: 'approved',
         decision: 'approved',
+        extraCompletedFields: { decision: 'approved' },
       });
 
       outstandingB = null;
@@ -814,5 +908,217 @@ describe('ExecutionRunHostBridge detached task scope', () => {
     } finally {
       await manager.dispose();
     }
+  });
+
+  it('masks a detached typed result with the Project secrets its own launch materialized, keeps declared values exact, and leaves a concurrent Run unmasked', async () => {
+    // The QA shape: two common-word Project secrets, a typed result with closed choices and a free-text body.
+    const answer = { choice: 'postgres', ordinal: '1', count: 1, body: 'connect postgres on replica 1 FIN-CONTROL-OK' };
+    const resultContract = { kind: 'json' as const, schema: { type: 'object', required: ['choice', 'ordinal', 'count', 'body'],
+      properties: { choice: { enum: ['postgres', 'sqlite'] }, ordinal: { enum: ['1', '2'] }, count: { type: 'integer' },
+        body: { type: 'string', minLength: 20 } } } };
+    const createRun = (projectSecrets: readonly string[]) => {
+      let releases: Array<() => void> = [];
+      const runtime: TestExecutionRunHostRuntime = createTestExecutionRunHostRuntime({
+        // The Agent launch is where the exec owner materializes the Project environment and registers its values.
+        onProvisionRuntime: () => { releases = projectSecrets.map(registerSessionTranscriptSecret); },
+        onSendPrompt: async (_runtimeId, prompt) => runtime.emitMessage({ type: 'model-output',
+          fullText: prompt.includes('Return the typed result') ? JSON.stringify(answer) : 'ready' } as AgentMessage),
+        onWaitForTurnCompletion: async () => {},
+        onDispose: () => { for (const release of releases) release(); },
+      });
+      return runtime;
+    };
+    const runtimes = [createRun(['postgres', '1']), createRun([])];
+    runtimeFactoryMock.createExecutionRunBridgeRuntime.mockImplementation(() => runtimes.shift());
+    const manager = new ExecutionRunHostBridge({ parentProvider: TEST_BACKEND_ID, cwd: process.cwd(), sendAcp: async () => {} });
+    const start = () => manager.start({ sessionId: null, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: TEST_BACKEND_ID },
+      instructions: 'Stay ready.', permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived',
+      ioMode: 'request_response' });
+    try {
+      const withSecrets = await start();
+      const withoutSecrets = await start();
+      // Each typed turn arrives later through its own Action call, outside the start that launched the Agent.
+      // The start turn settles first; an exact typed turn is admitted only as a new ordinary turn.
+      for (const runId of [withSecrets.runId, withoutSecrets.runId]) {
+        await vi.waitFor(async () => expect(await manager.send(runId, { message: 'Return the typed result',
+          localInputId: `typed-${runId}`, resultContract })).toEqual({ ok: true }));
+      }
+      const readResult = async (runId: string) => {
+        await vi.waitFor(() => expect(manager.get(runId)?.inputTurns?.last?.state).toBe('completed'));
+        return manager.get(runId)!.inputTurns!.last!.result;
+      };
+      const masked = await readResult(withSecrets.runId);
+      expect(masked).toEqual({ kind: 'json', value: { choice: 'postgres', ordinal: '1', count: 1,
+        body: `connect ${TRANSCRIPT_SECRET_REDACTED} on replica ${TRANSCRIPT_SECRET_REDACTED} FIN-CONTROL-OK` } });
+      const value = masked?.kind === 'json' ? masked.value : null;
+      const choice = { kind: 'result', producer: { blockId: 'step', scope: { kind: 'current' } }, path: ['choice'] } as const;
+      await expect(evaluateWorkflowCondition({ kind: 'compare', operator: 'eq', left: choice, right: { kind: 'literal', value: 'postgres' } },
+        { inputs: {}, resolveResult: async () => value })).resolves.toBe(true);
+      // Another Run in the same host (another Account's, possibly) is neither masked nor probed with these values.
+      expect(await readResult(withoutSecrets.runId)).toEqual({ kind: 'json', value: answer });
+    } finally {
+      await manager.dispose();
+    }
+  });
+
+  describe('detached Run secret scope lifetime and sources', () => {
+    const openResult = { kind: 'json' as const, schema: { type: 'object', required: ['mode', 'body'],
+      properties: { mode: { type: 'string' }, body: { type: 'string' } } } };
+    const startRun = (manager: ExecutionRunHostBridge) => manager.start({ sessionId: null, intent: 'agent',
+      backendTarget: { kind: 'builtInAgent', agentId: TEST_BACKEND_ID }, instructions: 'Stay ready.', permissionMode: 'read_only',
+      retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response' });
+    const sendTyped = async (manager: ExecutionRunHostBridge, runId: string) => {
+      await vi.waitFor(async () => expect(await manager.send(runId, { message: 'Return the typed result',
+        localInputId: `typed-${runId}`, resultContract: openResult })).toEqual({ ok: true }));
+      await vi.waitFor(() => expect(manager.get(runId)?.inputTurns?.last?.state).toBe('completed'));
+      return manager.get(runId)!.inputTurns!.last!.result;
+    };
+
+    it('masks a Connected Account credential its launch materialized and keeps the collector-excluded metadata exact', async () => {
+      // The Providers collector decides which credential values are secret; `native`, `Bearer` and ids are not.
+      const registered = createConnectedAccountCredentialRedaction({
+        mode: { id: 'device', kind: 'oauthDeviceCode', title: 'Sign in', scopes: [], outcomeReconciliation: 'none' } as never,
+        credential: { v: 1, values: { accessToken: 'muse-access-secret', credentialMode: 'native', tokenType: 'Bearer', providerAccountId: 'acct-1' } },
+        configuration: {},
+      }).readSecretValues();
+      let releases: Array<() => void> = [];
+      const runtime: TestExecutionRunHostRuntime = createTestExecutionRunHostRuntime({
+        onProvisionRuntime: () => { releases = registered.map(registerSessionTranscriptSecret); },
+        onSendPrompt: async (_runtimeId, prompt) => runtime.emitMessage({ type: 'model-output', fullText: prompt.includes('Return the typed result')
+          ? JSON.stringify({ mode: 'native', body: 'sent muse-access-secret as Bearer for acct-1' }) : 'ready' } as AgentMessage),
+        onWaitForTurnCompletion: async () => {},
+        onDispose: () => { for (const release of releases) release(); },
+      });
+      runtimeFactoryMock.createExecutionRunBridgeRuntime.mockReturnValue(runtime);
+      const manager = new ExecutionRunHostBridge({ parentProvider: TEST_BACKEND_ID, cwd: process.cwd(), sendAcp: async () => {} });
+      try {
+        const started = await startRun(manager);
+        expect(await sendTyped(manager, started.runId)).toEqual({ kind: 'json',
+          value: { mode: 'native', body: `sent ${TRANSCRIPT_SECRET_REDACTED} as Bearer for acct-1` } });
+      } finally { await manager.dispose(); }
+    });
+
+    it('still masks a result decoded after the launch that materialized the secret was released', async () => {
+      // A per-turn Agent process can exit (its launch released) before the completion loop decodes the turn.
+      let releases: Array<() => void> = [];
+      const runtime: TestExecutionRunHostRuntime = createTestExecutionRunHostRuntime({
+        onProvisionRuntime: () => { releases = ['launch-secret-value'].map(registerSessionTranscriptSecret); },
+        onSendPrompt: async (_runtimeId, prompt) => runtime.emitMessage({ type: 'model-output', fullText: prompt.includes('Return the typed result')
+          ? JSON.stringify({ mode: 'open', body: 'echo launch-secret-value' }) : 'ready' } as AgentMessage),
+        onWaitForTurnCompletion: async () => { for (const release of releases) release(); },
+      });
+      runtimeFactoryMock.createExecutionRunBridgeRuntime.mockReturnValue(runtime);
+      const manager = new ExecutionRunHostBridge({ parentProvider: TEST_BACKEND_ID, cwd: process.cwd(), sendAcp: async () => {} });
+      try {
+        const started = await startRun(manager);
+        expect(await sendTyped(manager, started.runId)).toEqual({ kind: 'json',
+          value: { mode: 'open', body: `echo ${TRANSCRIPT_SECRET_REDACTED}` } });
+      } finally { await manager.dispose(); }
+    });
+
+    it.each([
+      { case: 'a registered value', secrets: ['postgres'] },
+      { case: 'no registered values', secrets: [] },
+    ])('releases a detached approval answered outside the Run operation once, with $case, storing every grant in its masked form', async ({ secrets }) => {
+      let state: AgentState = {};
+      const store = new AgentStateRequestStore({ logPrefix: '[test]', target: { scopeId: 'detached-approval', readState: () => state,
+        updateState: async update => { state = update(state); } } });
+      const command = 'psql postgres -c "select 1"';
+      const grant = { allowedTools: ['Bash(psql postgres:*)'], execPolicyAmendment: { command: ['psql', 'postgres'] },
+        updatedPermissions: [{ type: 'addRules', behavior: 'allow', destination: 'session', rules: [{ toolName: 'Bash', ruleContent: 'psql postgres:*' }] }] };
+      const offer = { requirementId: 'occurrence', source: 'test-agent', choices: [{ id: 'session', label: 'Allow psql for this Run',
+        decision: 'approved_for_session' as const, scope: 'session' as const, response: { approved: true, ...grant } }] };
+      // The Agent harness boundary: the Agent's own session rules hold what it was granted.
+      const sessionRules: string[] = []; const granted: unknown[] = []; let asks = 0;
+      let requestId = ''; let finishTurn: (() => void) | undefined;
+      runtimeFactoryMock.createExecutionRunBridgeRuntime.mockImplementation((options: { getPermissionRequestStore?: ExecutionRunPermissionRequestStoreProvider;
+        controllerOccurrenceId: string; runId: string; callId: string; sidechainId: string; backendId: string }) => {
+        const envelope = buildExecutionRunPermissionRequestEnvelope({ sessionId: null, runId: options.runId, callId: options.callId,
+          sidechainId: options.sidechainId, backendId: options.backendId, runtimeKind: 'native_agent_session', controllerOccurrenceId: options.controllerOccurrenceId,
+          providerRequestId: 'native-bash', permissionMode: 'default', providerPayload: { command }, toolName: 'Bash', reason: 'Run psql' });
+        requestId = buildRunScopedExecutionPermissionRequestId({ runId: options.runId, controllerOccurrenceId: options.controllerOccurrenceId, providerRequestId: 'native-bash' });
+        // The production detached permission owner holds the live raw offer and delivers from it.
+        const handler = createExecutionRunPermissionHandler({ permissionMode: 'default', backendId: options.backendId,
+          getPermissionRequestStore: () => options.getPermissionRequestStore?.() ?? null,
+          publishPendingRequest: async request => {
+            const currentStore = options.getPermissionRequestStore?.();
+            if (!currentStore?.publishRequestAndWait) throw new Error('Missing exact Run input store');
+            await currentStore.publishRequestAndWait({ ...request, createdAt: 1, responseTarget: envelope.responseTarget });
+          } });
+        const runCommand = async () => {
+          if (sessionRules.includes('Bash(psql postgres:*)')) return;
+          asks += 1;
+          const result = await handler.handleToolCall(requestId, 'Bash', { command }, { nativeChoices: offer, source: 'test-agent' });
+          granted.push(result);
+          sessionRules.push(...result.allowedTools ?? []);
+        };
+        return createTestExecutionRunHostRuntime({
+          // The exec owner registers the Project environment it materialized for this launch.
+          onProvisionRuntime: () => { for (const secret of secrets) registerSessionTranscriptSecret(secret); },
+          onSendPrompt: async () => { void runCommand().then(runCommand); },
+          onRespondToPermission: async (_providerRequestId, _approved, response) => {
+            const outcome = response === undefined ? null : await handler.respondToPermissionRequest(requestId, response);
+            return { delivered: outcome !== null && outcome !== false };
+          },
+          onWaitForTurnCompletion: async () => await new Promise<void>(resolve => { finishTurn = resolve; }) });
+      });
+      const manager = new ExecutionRunHostBridge({ parentProvider: TEST_BACKEND_ID, cwd: process.cwd(), sendAcp: async () => {} });
+      try {
+        const started = await manager.start({ sessionId: null, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: TEST_BACKEND_ID },
+          instructions: 'Query the database', localInputId: 'approval-input', permissionMode: 'default',
+          retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response', getPermissionRequestStore: () => store });
+        await vi.waitFor(() => expect(state.requests?.[requestId]).toBeDefined());
+        if (secrets.length) expect(JSON.stringify(state.requests?.[requestId])).not.toContain('postgres');
+        else expect(state.requests?.[requestId]?.nativeChoices).toEqual(offer);
+        // The person's answer arrives through its own Action call, outside every Run operation.
+        expect(await manager.completePermissionRequest(started.runId, { requestId,
+          nativeChoice: { requirementId: 'occurrence', choiceId: 'session' } })).toEqual({ ok: true });
+        // The Agent is released exactly once, with the working (raw) grant, and its second identical call needs no answer.
+        await vi.waitFor(() => expect(granted).toHaveLength(1));
+        expect(granted).toEqual([expect.objectContaining({ decision: 'approved_for_session', ...grant })]);
+        await new Promise(resolve => setImmediate(resolve));
+        expect(asks).toBe(1);
+        const completed = state.completedRequests?.[requestId] ?? {};
+        if (secrets.length) {
+          // Every stored copy (top-level grants and the embedded offer) takes the masked form.
+          expect(JSON.stringify(completed)).not.toContain('postgres');
+          expect(completed).toMatchObject({ status: 'approved', arguments: { command: `psql ${TRANSCRIPT_SECRET_REDACTED} -c "select 1"` },
+            allowedTools: [`Bash(psql ${TRANSCRIPT_SECRET_REDACTED}:*)`], execPolicyAmendment: { command: ['psql', TRANSCRIPT_SECRET_REDACTED] },
+            updatedPermissions: [{ rules: [{ toolName: 'Bash', ruleContent: `psql ${TRANSCRIPT_SECRET_REDACTED}:*` }] }] });
+          expect(completed.nativeChoices?.choices[0]?.response).toMatchObject({
+            allowedTools: [`Bash(psql ${TRANSCRIPT_SECRET_REDACTED}:*)`], execPolicyAmendment: { command: ['psql', TRANSCRIPT_SECRET_REDACTED] } });
+        } else {
+          expect(completed).toMatchObject({ status: 'approved', arguments: { command }, ...grant, nativeChoices: offer });
+        }
+      } finally { finishTurn?.(); await manager.dispose(); }
+    });
+
+    it('masks a provider runtime-ended message delivered outside the Run operation that launched it', async () => {
+      let emitRuntimeEvent: ((event: ExecutionRunHostRuntimeEvent) => void) | undefined;
+      const runtime = {
+        ...createTestExecutionRunHostRuntime({
+          onProvisionRuntime: () => { registerSessionTranscriptSecret('ended-secret-value'); },
+          onSendPrompt: async () => {},
+          onWaitForTurnCompletion: async () => {},
+        }),
+        subscribeRuntimeEvents: (listener: (event: ExecutionRunHostRuntimeEvent) => void) => {
+          emitRuntimeEvent = listener;
+          return () => { emitRuntimeEvent = undefined; };
+        },
+      };
+      runtimeFactoryMock.createExecutionRunBridgeRuntime.mockReturnValue(runtime);
+      const manager = new ExecutionRunHostBridge({ parentProvider: TEST_BACKEND_ID, cwd: process.cwd(), sendAcp: async () => {} });
+      try {
+        const started = await startRun(manager);
+        await vi.waitFor(() => expect(emitRuntimeEvent).toBeDefined());
+        // Delivered from this test's own context, as a provider process exit is.
+        emitRuntimeEvent!({ kind: 'runtime-ended', sessionId: 'native', sequence: 1, emittedAtMs: 1, cause: 'processExited', retryable: false,
+          diagnostic: { code: 'provider_ended', severity: 'error', message: 'provider rejected ended-secret-value' } } as ExecutionRunHostRuntimeEvent);
+        await vi.waitFor(() => expect(manager.get(started.runId)?.status).not.toBe('running'));
+        const stored = JSON.stringify(manager.get(started.runId));
+        expect(stored).not.toContain('ended-secret-value');
+        expect(stored).toContain(TRANSCRIPT_SECRET_REDACTED);
+      } finally { await manager.dispose(); }
+    });
   });
 });

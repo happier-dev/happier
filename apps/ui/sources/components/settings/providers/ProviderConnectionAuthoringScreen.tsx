@@ -8,11 +8,13 @@ import { areProviderContributionKeysEqualV1 } from '@happier-dev/protocol/provid
 import { createProviderErrorV1, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { parseProviderIpAddress } from '@happier-dev/protocol/providers/safety/locality';
 import { parseProviderManualModelInput } from '@happier-dev/protocol/providers/manualModelInput';
-import type { ProviderEndpointOverrideV1 } from '@happier-dev/protocol/providers/connections/v1';
 import type { DaemonProviderContributionAuthoringPreviewV1 } from '@happier-dev/protocol/rpc';
+import { chooseProviderGatewayContributionV1, readProviderGatewayContributionPurposesV1 } from '@happier-dev/protocol/providers/gatewayContributionsV1';
+import { readAccountProviderDeclarations } from '@/providers/catalog/accountProviderDeclarations';
+import { createProviderGateway, readProviderGatewayModelRoles, readProviderGatewayFamilyAvailability, type ProviderGatewayDraftConfiguration } from '@/providers/connection/gatewayConfiguration';
 
 import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
-import { SavedSecretPickerModal } from '@/components/ui/forms/valueRefs/SavedSecretPickerModal';
+import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -20,8 +22,10 @@ import { Modal } from '@/modal';
 import { randomUUID } from '@/platform/randomUUID';
 import {
     buildCustomProviderTemplate,
+    CUSTOM_PROTOCOLS,
     createCustomProviderDraft,
     createCustomProviderDraftFromTemplate,
+    customProviderAdvancedEndpointHasProbe,
     type CustomProviderDraft,
     type CustomProviderPreset,
     updateCustomProviderDraftPreset,
@@ -29,12 +33,13 @@ import {
 import {
     useRetireProviderStateOnAccountChange,
 } from '@/providers/hooks/accountLifetimeRetirement';
-import { useProviderSettingsTarget } from '@/providers/hooks/targetMachine';
+import { useProviderSettingsTarget, type ProviderSettingsMachineRowV1 } from '@/providers/hooks/targetMachine';
 import { useProviderConnectionMutation } from '@/providers/hooks/useProviderConnectionMutation';
+import { useProviderActionClient } from '@/providers/actions/useProviderActionClient';
 import { useProviderConnections, type ProviderConnectionRefreshScope } from '@/providers/hooks/useProviderConnections';
 import { providerErrorFromRpcFailure } from '@/providers/actions/client';
-import { providerApprovalHref, useProviderActionClient } from '@/providers/actions/useProviderActionClient';
 import { useAllMachines } from '@/sync/domains/state/storage';
+import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useProviderCatalogForServer } from '@/sync/store/useProviderCatalog';
 import { t } from '@/text';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
@@ -42,7 +47,11 @@ import { ProviderFeatureAvailabilityNotice, useProviderFeatureAvailability } fro
 import { useUnsavedChangesBeforeRemoveGuard } from '@/utils/navigation/useUnsavedChangesBeforeRemoveGuard';
 import { promptUnsavedChangesAlert } from '@/utils/ui/promptUnsavedChangesAlert';
 import { BuiltInProviderAuthoringView } from './authoring/BuiltInProviderAuthoringView';
+import { useProjectedPluginLocalizedTextResolver } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { parseProviderContributionIdentityV1 } from '@happier-dev/protocol/providers/contribution-identity';
+import { useProviderEndpointDraft } from './authoring/useProviderEndpointDraft';
 import { CustomProviderAuthoringView } from './authoring/CustomProviderAuthoringView';
+import { parseProviderModelContextWindow } from './ProviderModelContextWindowField';
 import { useSavedSecretCatalog } from '@/components/secrets/useSavedSecretCatalog';
 import { MachineAdministrationContextBar } from '@/components/settings/machines/MachineAdministrationContextBar';
 
@@ -50,10 +59,13 @@ import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
 import { ProviderFieldRow } from './authoring/ProviderFieldRow';
-import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
+import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 
-const PRESETS: readonly CustomProviderPreset[] = ['openai-responses', 'openai-chat', 'anthropic'];
+const EMPTY_ENDPOINT_TEMPLATES = [] as const;
+
+/** Form values; placement/helper settings become top-level fields of the existing Create Action. */
+export type ProviderManagedGatewayDraft = ProviderGatewayDraftConfiguration;
 
 /**
  * The pristine-vs-edited form fingerprint behind the unsaved-changes guard.
@@ -67,17 +79,18 @@ function buildAuthoringStateKey(input: Readonly<{
     selectedCandidateId: string | null;
     contributionDisplayName: string | null;
     contributionEndpointValues: Readonly<Record<string, string>>;
-    /** A key typed into the add sheet is unsaved work; its value never enters this key. */
-    keyTyped?: boolean;
+    contributionEndpointPublicHeaders?: Readonly<Record<string, Readonly<Record<string, string>>>>;
+    managedDeployment?: ProviderManagedGatewayDraft | null;
 }>): string {
     return JSON.stringify({
         draft: input.draft,
         secretId: input.secretId,
-        keyTyped: input.keyTyped ?? false,
         enableAfterSaving: input.enableAfterSaving,
         selectedCandidateId: input.selectedCandidateId,
         contributionDisplayName: input.contributionDisplayName,
         contributionEndpointValues: input.contributionEndpointValues,
+        contributionEndpointPublicHeaders: input.contributionEndpointPublicHeaders ?? {},
+        ...(input.managedDeployment ? { managedDeployment: input.managedDeployment } : {}),
     });
 }
 
@@ -143,16 +156,45 @@ type ProviderCustomConnectionEdit = Readonly<{
     initialDraft: CustomProviderDraft;
 }>;
 
+export type ProviderConnectionAuthoringScreenProps = Readonly<{
+    candidateId?: string;
+    displayName?: string;
+    edit?: ProviderCustomConnectionEdit;
+    /** Collection callers settle the same acknowledged create without a Providers jump. */
+    onCreated?: (connectionId: string) => void;
+    onDiscard?: () => void;
+    /** The existing authoring owner holds this buffer; collection composition supplies its fields. */
+    renderManagedDeployment?: (input: Readonly<{
+        scope: AccountSettingsScope | null;
+        deployment: ProviderManagedGatewayDraft;
+        declarations: NonNullable<ReturnType<typeof readProviderGatewayContributionPurposesV1>>;
+        families: NonNullable<ReturnType<typeof readProviderGatewayFamilyAvailability>>;
+        modelRoles: ReturnType<typeof readProviderGatewayModelRoles>;
+        machines: readonly ProviderSettingsMachineRowV1[];
+        onChange: (deployment: ProviderManagedGatewayDraft) => void;
+        disabled: boolean;
+    }>) => React.ReactNode;
+}> & (Readonly<{ contributionKey?: string; managedDeployment?: never }>
+    | Readonly<{ contributionKey: string; managedDeployment: ProviderManagedGatewayDraft }>);
+
 export const ProviderConnectionAuthoringScreen = React.memo(function ProviderConnectionAuthoringScreen(
-    props: Readonly<{ contributionKey?: string; candidateId?: string; displayName?: string; edit?: ProviderCustomConnectionEdit }>,
+    props: ProviderConnectionAuthoringScreenProps,
 ) {
+    // The rail can replace the candidate on a retained New Provider route.
+    // A different candidate starts a new draft, including its preview and save lifecycle.
+    return <ProviderConnectionDraft key={props.candidateId} {...props} />;
+});
+
+function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) {
     const router = useRouter();
     const navigation = useNavigation();
     const { theme } = useUnistyles();
     const { enabled, presentation: availabilityPresentation } = useProviderFeatureAvailability();
-    const machines = useAllMachines();
-    const savedSecretCatalog = useSavedSecretCatalog();
-    const providerTarget = useProviderSettingsTarget();
+    // Managed gateway drafts author slots/placement, never Saved Secret credentials.
+    const savedSecretCatalog = useSavedSecretCatalog(props.managedDeployment ? { scope: null } : undefined);
+    const providerTarget = useProviderSettingsTarget(
+        props.renderManagedDeployment ? { rows: 'choices' } : undefined,
+    );
     const {
         machineId,
         resolveCurrentTarget,
@@ -160,9 +202,14 @@ export const ProviderConnectionAuthoringScreen = React.memo(function ProviderCon
         accountServerId: serverId,
         accountAddressAvailable,
     } = providerTarget;
+    // The page names the target machine only; select its name so live resource publications cannot re-render the form.
+    const targetMachineName = useAllMachines(React.useCallback((machines: readonly Machine[]) => {
+        const targetMachine = machines.find((machine) => machine.id === machineId);
+        return targetMachine ? getMachineSentenceName(targetMachine) : null;
+    }, [machineId]));
     // Route seeds belong to the selected target, whose identity exists before
     // its credential/presence resolution can admit machine execution.
-    const candidateMachineId = providerTarget.selection.selectedTarget?.machineId ?? null;
+    const candidateMachineId = props.managedDeployment ? null : providerTarget.selection.selectedTarget?.machineId ?? null;
     const { describeProviderConnections, probeProviderDraft, accountScope: { resolution } } = useProviderActionClient(serverId, accountAddressAvailable ? undefined : null);
     const addressedScope = accountAddressAvailable && resolution.kind === 'bound' ? resolution.scope : null;
     const focused = useIsFocused();
@@ -179,7 +226,6 @@ export const ProviderConnectionAuthoringScreen = React.memo(function ProviderCon
     const connectionId = React.useRef(props.edit?.connectionId ?? `pc_${randomUUID()}`).current;
     const [draft, setDraft] = React.useState<CustomProviderDraft>(() => props.edit?.initialDraft ?? createCustomProviderDraft('openai-responses'));
     const [secretId, setSecretId] = React.useState<string | null>(null);
-    const [pastedKey, setPastedKey] = React.useState('');
     const [saveInProgress, setSaveInProgress] = React.useState(false);
     const saveOperation = React.useRef<{ promise: Promise<boolean> | null; controller: AbortController } | null>(null);
     const pendingProbe = React.useRef<AbortController | null>(null);
@@ -192,14 +238,16 @@ export const ProviderConnectionAuthoringScreen = React.memo(function ProviderCon
         if (!selectedTargetServerMatchesActiveAccount) setSecretId(null);
     }, [selectedTargetServerMatchesActiveAccount]);
     const [presetOpen, setPresetOpen] = React.useState(false);
-    const [credentialOpen, setCredentialOpen] = React.useState(false);
     const [probeState, setProbeState] = React.useState<'idle' | 'probing' | 'success' | 'notSupported'>('idle');
     const [probeError, setProbeError] = React.useState<ProviderErrorV1 | null>(null);
     const [localError, setLocalError] = React.useState<string | null>(null);
     const [manualModelsError, setManualModelsError] = React.useState<string | null>(null);
+    const [contextWindowError, setContextWindowError] = React.useState<string | null>(null);
     const [selectedCandidateId, setSelectedCandidateId] = React.useState<string | null>(props.candidateId ?? null);
-    const [contributionEndpointValues, setContributionEndpointValues] = React.useState<Readonly<Record<string, string>>>({});
     const [contributionDisplayName, setContributionDisplayName] = React.useState<string | null>(props.displayName ?? null);
+    const initialManagedDeployment = React.useRef<ProviderManagedGatewayDraft | null>(props.managedDeployment ?? null);
+    const [managedDeployment, setManagedDeployment] = React.useState(initialManagedDeployment.current);
+    const managed = managedDeployment !== null;
     const [authoringPreview, setAuthoringPreview] = React.useState<DaemonProviderContributionAuthoringPreviewV1 | null>(null);
     const [authoringPreviewLoading, setAuthoringPreviewLoading] = React.useState(false);
     const [authoringPreviewError, setAuthoringPreviewError] = React.useState<ProviderErrorV1 | null>(null);
@@ -219,45 +267,60 @@ export const ProviderConnectionAuthoringScreen = React.memo(function ProviderCon
         candidateId: props.candidateId ?? null,
         displayName: props.displayName ?? null,
     });
-    const secretPickerModalIdRef = React.useRef<string | null>(null);
-    const closeSecretPicker = React.useCallback(() => {
-        if (!secretPickerModalIdRef.current) return;
-        Modal.hide(secretPickerModalIdRef.current);
-        secretPickerModalIdRef.current = null;
-    }, []);
-    React.useEffect(() => () => {
-        closeSecretPicker();
-    }, [closeSecretPicker]);
     const requestedContributionKey = props.contributionKey;
     const contribution = requestedContributionKey
         ? query.data?.available.find((item) =>
             areProviderContributionKeysEqualV1(item.contributionKey, requestedContributionKey))
         : undefined;
-    const contributionEndpointTemplates = contribution?.endpointTemplates ?? [];
-    const contributionEndpointOverrides = React.useMemo<ProviderEndpointOverrideV1[]>(() =>
-        contributionEndpointTemplates.flatMap((endpoint) => {
-            const baseUrl = contributionEndpointValues[endpoint.id]?.trim() ?? '';
-            return baseUrl ? [{ endpointTemplateId: endpoint.id, baseUrl }] : [];
-        }), [contributionEndpointTemplates, contributionEndpointValues]);
-    const contributionEndpointsComplete = contributionEndpointOverrides.length === 0
-        || contributionEndpointOverrides.length === contributionEndpointTemplates.length;
+    const configuredContribution = requestedContributionKey && managed
+        ? query.data?.connections.find(row => row.contributionKey
+            && areProviderContributionKeysEqualV1(row.contributionKey, requestedContributionKey))
+        : undefined;
+    const managedChoice = React.useMemo(() => managed && requestedContributionKey
+        ? chooseProviderGatewayContributionV1(readAccountProviderDeclarations(query.declarationContext), { contributionKey: requestedContributionKey })
+        : null, [managed, query.declarationContext, requestedContributionKey]);
+    // `available` deliberately excludes configured contributions. An untouched interrupted row
+    // still has an admitted declaration and must reach the existing atomic repair/Create owner.
+    const managedReady = managedChoice?.status === 'selected' && Boolean(query.data) && !query.loading && !query.error;
+    const managedFamilies = React.useMemo(() => managed && requestedContributionKey
+        ? readProviderGatewayFamilyAvailability(requestedContributionKey, query.declarationContext) ?? []
+        : [], [managed, query.declarationContext, requestedContributionKey]);
+    const managedPurposes = React.useMemo(() => managed && requestedContributionKey
+        ? readProviderGatewayContributionPurposesV1(requestedContributionKey, readAccountProviderDeclarations(query.declarationContext)) ?? []
+        : [], [managed, query.declarationContext, requestedContributionKey]);
+    const managedModelRoles = React.useMemo(() => managed
+        ? readProviderGatewayModelRoles(query.declarationContext) : [], [managed, query.declarationContext]);
+    const contributionEndpointTemplates = contribution?.endpointTemplates ?? EMPTY_ENDPOINT_TEMPLATES;
+    const localizePluginText = useProjectedPluginLocalizedTextResolver();
+    const contributionPluginId = props.contributionKey
+        ? parseProviderContributionIdentityV1(props.contributionKey)?.identity.pluginId ?? props.contributionKey
+        : '';
+    const endpointDraft = useProviderEndpointDraft(contributionEndpointTemplates);
+    const contributionEndpointValues = endpointDraft.values;
+    const contributionEndpointPublicHeaders = endpointDraft.publicHeaders;
+    const contributionEndpointOverrides = endpointDraft.overrides;
+    const endpointEditPending = endpointDraft.unsettledBaseUrls.size > 0;
     const contributionEndpointOverridesKey = JSON.stringify(contributionEndpointOverrides);
     const draftRequiresApiKey = draft.advanced
         ? draft.endpoints.some((endpoint) => endpoint.enabled && endpoint.requiresApiKey)
         : draft.requiresApiKey;
     const draftHasProbe = draft.advanced
-        ? draft.endpoints.some((endpoint) => endpoint.enabled && endpoint.probePathsText.trim().length > 0)
+        ? draft.endpoints.some((endpoint) => endpoint.enabled && customProviderAdvancedEndpointHasProbe(endpoint))
         : draft.catalog === 'probe';
     const selectedSecretObservation = React.useMemo(() => {
         if (!draftRequiresApiKey || effectiveSecretId === null) return null;
         const selected = savedSecretCatalog.resolveReference(effectiveSecretId);
-        if (selected.status !== 'ready' || !selected.secret) {
-            return { status: 'missing' as const };
+        const identity = {
+            recordFingerprint: selected.fingerprint,
+            materialStatus: selected.entry?.materialStatus ?? null,
+        };
+        if (selected.status !== 'ready' || !selected.entry) {
+            return { ...identity, status: 'missing' as const };
         }
         return {
+            ...identity,
             status: 'present' as const,
-            name: selected.secret.name,
-            recordFingerprint: selected.fingerprint,
+            name: selected.entry.name,
         };
     }, [draftRequiresApiKey, effectiveSecretId, savedSecretCatalog.resolveReference]);
     // Unsaved work is the draft itself. The target machine is a persisted
@@ -268,17 +331,19 @@ export const ProviderConnectionAuthoringScreen = React.memo(function ProviderCon
     const authoringStateKey = buildAuthoringStateKey({
         draft, secretId: effectiveSecretId, enableAfterSaving,
         selectedCandidateId, contributionDisplayName,
-        contributionEndpointValues, keyTyped: pastedKey.trim() !== '',
+        contributionEndpointValues, contributionEndpointPublicHeaders,
+        managedDeployment,
     });
     const probeObservationKey = JSON.stringify({
         machineId,
         draft: draftProbeObservationFacts(draft),
         savedSecretId: draftRequiresApiKey ? effectiveSecretId : null,
-        // Display names are not probe input.
-        selectedSecretObservation: selectedSecretObservation?.status === 'present' ? {
-            status: selectedSecretObservation.status,
+        // Local material can be withdrawn during revalidation without changing
+        // the Secret admitted by the daemon. Only its catalog identity is input.
+        selectedSecretObservation: selectedSecretObservation ? {
             recordFingerprint: selectedSecretObservation.recordFingerprint,
-        } : selectedSecretObservation,
+            materialStatus: selectedSecretObservation.materialStatus,
+        } : null,
     });
     const initialAuthoringStateKeyRef = React.useRef(authoringStateKey);
     isDirtyRef.current = authoringStateKey !== initialAuthoringStateKeyRef.current;
@@ -304,24 +369,24 @@ export const ProviderConnectionAuthoringScreen = React.memo(function ProviderCon
             selectedCandidateId: resetCandidateContext.candidateId,
             contributionDisplayName: resetCandidateContext.displayName,
             contributionEndpointValues: {},
+            managedDeployment: initialManagedDeployment.current,
         });
-        closeSecretPicker();
         setDraft(freshDraft);
         setSecretId(null);
-        setPastedKey('');
         saveOperation.current?.controller.abort();
         saveOperation.current = null;
         setSaveInProgress(false);
         setPresetOpen(false);
-        setCredentialOpen(false);
         setProbeState('idle');
         setProbeError(null);
         setLocalError(null);
         setManualModelsError(null);
+        setContextWindowError(null);
         setInvalidField(null);
         setSelectedCandidateId(resetCandidateContext.candidateId);
         setContributionDisplayName(resetCandidateContext.displayName);
-        setContributionEndpointValues({});
+        setManagedDeployment(initialManagedDeployment.current);
+        endpointDraft.reset();
         setAuthoringPreview(null);
         setAuthoringPreviewLoading(false);
         setAuthoringPreviewError(null);
@@ -337,11 +402,14 @@ export const ProviderConnectionAuthoringScreen = React.memo(function ProviderCon
         // The reset form is pristine again, so the guard must not claim
         // unsaved Account A work on Account B's behalf.
         initialAuthoringStateKeyRef.current = resetStateKey;
-    }, [candidateMachineId, closeSecretPicker, mutation.clearError, props.edit, serverId]);
+    }, [candidateMachineId, endpointDraft.reset, mutation.clearError, props.edit, serverId]);
     const discardAccountScopedAuthoringState = React.useCallback(() => {
         // Discovery defaults came from the retiring Account, even when its
         // successor restores the same server and machine identifiers.
         candidateContextRef.current = { machineId: candidateMachineId, serverId, candidateId: null, displayName: null };
+        // Serves and Runs on were selected under the retiring Account. The new
+        // Account may author a gateway, but never inherits those targets.
+        if (initialManagedDeployment.current) initialManagedDeployment.current = { kind: 'managedLocal', purposeBindingDefaults: {} };
         discardAuthoringDraft();
     }, [candidateMachineId, discardAuthoringDraft, serverId]);
     // One incumbent lifetime owns both synchronous form retirement and every
@@ -349,11 +417,6 @@ export const ProviderConnectionAuthoringScreen = React.memo(function ProviderCon
     const accountLifetime = useRetireProviderStateOnAccountChange(discardAccountScopedAuthoringState, addressedScope);
     const accountStillCurrent = React.useCallback(
         () => accountLifetime?.isCurrent() ?? true, [accountLifetime]);
-    const secretApproval = useActionApprovalContinuation({
-        scopeKey: accountLifetime ? serverAccountScopeKeySuffix(accountLifetime.scope) : '',
-        serverId: serverId ?? '', onExecuted: () => {},
-    });
-
     React.useEffect(() => {
         probeGenerationRef.current += 1;
         pendingProbe.current?.abort();
@@ -377,12 +440,15 @@ export const ProviderConnectionAuthoringScreen = React.memo(function ProviderCon
                 draft, secretId: effectiveSecretId, enableAfterSaving,
                 selectedCandidateId: null, contributionDisplayName: null,
                 contributionEndpointValues,
+                contributionEndpointPublicHeaders,
+                managedDeployment,
             });
         }
         setSelectedCandidateId(null);
         setContributionDisplayName(null);
-    }, [candidateMachineId, contributionEndpointValues, draft, effectiveSecretId, enableAfterSaving, serverId]);
+    }, [candidateMachineId, contributionEndpointPublicHeaders, contributionEndpointValues, draft, effectiveSecretId, enableAfterSaving, managedDeployment, serverId]);
 
+    // Preview identity depends on default versus named role; save reads the current name text.
     React.useEffect(() => {
         const generation = authoringPreviewGenerationRef.current + 1;
         authoringPreviewGenerationRef.current = generation;
@@ -390,7 +456,7 @@ export const ProviderConnectionAuthoringScreen = React.memo(function ProviderCon
             setAuthoringPreviewLoading(false);
             return;
         }
-        if (!accountStillCurrent() || !enabled || !props.contributionKey) {
+        if (!accountStillCurrent() || !enabled || !props.contributionKey || managed) {
             setAuthoringPreview(null);
             setAuthoringPreviewError(null);
             setAuthoringPreviewLoading(false);
@@ -398,10 +464,6 @@ export const ProviderConnectionAuthoringScreen = React.memo(function ProviderCon
         }
         setAuthoringPreview(null);
         setAuthoringPreviewError(null);
-        if (!contributionEndpointsComplete) {
-            setAuthoringPreviewLoading(false);
-            return;
-        }
         setAuthoringPreviewLoading(true);
         const controller = new AbortController();
         void describeProviderConnections({
@@ -437,7 +499,7 @@ export const ProviderConnectionAuthoringScreen = React.memo(function ProviderCon
             authoringPreviewGenerationRef.current += 1;
             controller.abort();
         };
-    }, [accountLifetime, accountStillCurrent, describeProviderConnections, authoringPreviewRefreshNonce, connectionId, contributionDisplayName, contributionEndpointOverridesKey, contributionEndpointsComplete, enabled, focused, machineId, props.contributionKey, selectedCandidateId, serverId]);
+    }, [accountLifetime, accountStillCurrent, describeProviderConnections, authoringPreviewRefreshNonce, connectionId, contributionDisplayName === null, contributionEndpointOverridesKey, enabled, focused, machineId, managed, props.contributionKey, selectedCandidateId, serverId]);
     const retryAuthoringPreview = React.useCallback(async (): Promise<void> => {
         if (!accountStillCurrent()) return;
         setAuthoringPreviewRefreshNonce((current) => current + 1);
@@ -445,21 +507,10 @@ export const ProviderConnectionAuthoringScreen = React.memo(function ProviderCon
 
     const pickSecret = React.useCallback(() => {
         if (!accountStillCurrent() || !selectedTargetServerMatchesActiveAccount) return;
-        closeSecretPicker();
-        secretPickerModalIdRef.current = Modal.show({
-            component: SavedSecretPickerModal,
-            props: {
-                scope: accountLifetime?.scope ?? null,
-                selectedId: secretId,
-                onSelectId: (selectedId) => {
-                    secretPickerModalIdRef.current = null;
-                    if (accountStillCurrent()) setSecretId(selectedId);
-                },
-            },
-            chrome: { kind: 'card', title: t('settingsProviders.detail.pickSecretTitle'), dimensions: { size: 'lg' } },
-            closeOnBackdrop: true,
+        void presentConnectSheet({ intent: 'link', service: { kind: 'key', keyKind: 'apiKey', suggestedName: contributionDisplayName?.trim() || contribution?.name || draft.name.trim() || t('settingsProviders.authoring.apiKey') }, scope: addressedScope, ...(props.contributionKey ? { bindingTarget: { kind: 'provider', contributionKey: props.contributionKey, slot: 'apiKey' } } : {}), ...(secretId ? { current: secretId } : {}) }).then(result => {
+            if (result.kind !== 'dismissed' && accountStillCurrent()) setSecretId(result.secretRef);
         });
-    }, [accountLifetime, accountStillCurrent, closeSecretPicker, secretId, selectedTargetServerMatchesActiveAccount]);
+    }, [accountStillCurrent, addressedScope, contribution?.name, contributionDisplayName, draft.name, props.contributionKey, secretId, selectedTargetServerMatchesActiveAccount]);
 
     const reviewConnectionDraft = React.useCallback(() => {
         if (!accountStillCurrent()) return;
@@ -470,19 +521,24 @@ export const ProviderConnectionAuthoringScreen = React.memo(function ProviderCon
     }, [accountStillCurrent, mutation.clearError]);
 
     const executeSave = React.useCallback(async (signal: AbortSignal): Promise<boolean> => {
-        if (!accountStillCurrent() || signal.aborted) return false;
+        if (!accountStillCurrent() || signal.aborted || endpointEditPending) return false;
+        probeGenerationRef.current += 1;
+        pendingProbe.current?.abort();
+        pendingProbe.current = null;
+        setProbeState('idle');
+        setProbeError(null);
         setLocalError(null);
         setManualModelsError(null);
+        setContextWindowError(null);
         setInvalidField(null);
-        const previewCredential = authoringPreview?.credential ?? contribution?.credential ?? null;
-        let contributionSecretId = effectiveSecretId;
-        const typedKey = pastedKey.trim();
-        const asksForKey = props.contributionKey ? previewCredential !== null : draftRequiresApiKey && !props.edit;
+        const previewCredential = managed ? null : authoringPreview?.credential ?? contribution?.credential ?? null;
+        const contributionSecretId = effectiveSecretId;
         const manualModels = parseProviderManualModelInput(draft.manualModelsText);
+        let contextWindowTokens: number | undefined;
         let template: ReturnType<typeof buildCustomProviderTemplate> | null = null;
         if (props.contributionKey) {
-            if (authoringPreview?.status !== 'resolved') return false;
-            if (previewCredential?.required && !contributionSecretId && !typedKey) {
+            if (managed ? !managedReady : authoringPreview?.status !== 'resolved') return false;
+            if (previewCredential?.required && !contributionSecretId) {
                 setLocalError('provider_secret_missing');
                 return false;
             }
@@ -506,42 +562,23 @@ export const ProviderConnectionAuthoringScreen = React.memo(function ProviderCon
                 manualModelsFieldRef.current?.focus();
                 return false;
             }
+            if (!props.edit) {
+                const contextWindow = parseProviderModelContextWindow(draft.manualContextWindowText);
+                if (!contextWindow.success) {
+                    setContextWindowError(t('settingsProviders.models.outputAllowanceInvalid'));
+                    return false;
+                }
+                contextWindowTokens = contextWindow.data;
+            }
             try { template = buildCustomProviderTemplate(draft); }
             catch {
                 setLocalError('provider_connection_invalid');
                 return false;
             }
-            if (draftRequiresApiKey && !contributionSecretId && !typedKey && !props.edit) {
+            if (draftRequiresApiKey && !contributionSecretId && !props.edit) {
                 setLocalError('provider_secret_missing');
                 return false;
             }
-        }
-        if (asksForKey && !contributionSecretId && typedKey) {
-            // PA1: the pasted key becomes a Saved Secret through its catalog owner, then the provider uses it.
-            let created: string | null = null;
-            let declined = false;
-            try {
-                created = await savedSecretCatalog.personalMutations.create({
-                    name: (props.contributionKey
-                        ? contributionDisplayName?.trim() || contribution?.name
-                        : draft.name.trim()) || t('settingsProviders.authoring.apiKey'),
-                    value: typedKey,
-                }, { signal,
-                    onApprovalPending: secretApproval.requestApproval,
-                    onApprovalDeclined: () => { declined = true; } });
-            } catch {
-                created = null;
-            }
-            if (!accountStillCurrent() || signal.aborted) return false;
-            // A declined approval leaves the draft as it was; only a real failure is presented.
-            if (!created && declined) return false;
-            if (!created) {
-                setLocalError('provider_secret_unavailable');
-                return false;
-            }
-            contributionSecretId = created;
-            setSecretId(created);
-            setPastedKey('');
         }
         try {
             if (props.edit) {
@@ -554,43 +591,61 @@ export const ProviderConnectionAuthoringScreen = React.memo(function ProviderCon
                 if (!accountStillCurrent() || signal.aborted || result?.status !== 'success') return false;
                 isDirtyRef.current = false;
                 ignoreUnsavedGuardRef.current = true;
-                router.replace(providerConnectionDetailRoute(connectionId) as never);
+                router.replace(providerConnectionDetailRoute(connectionId, {
+                    machine: providerTarget.selection.selectedTarget ?? undefined,
+                }) as never);
                 return true;
             }
-            const request = props.contributionKey ? (() => {
-                if (authoringPreview?.status !== 'resolved') return null;
-                return {
-                    action: 'createContribution' as const,
-                    ...(machineId ? { machineId } : {}), connectionId, contributionKey: props.contributionKey,
-                    // One step (PA1): a provider someone just connected is simply on.
-                    displayName: contributionDisplayName, savedSecretId: contributionSecretId, enable: true,
-                    authoringReview: {
-                        candidateId: authoringPreview.candidateId,
-                        fingerprint: authoringPreview.fingerprint,
-                        revision: authoringPreview.revision,
-                        endpointOverrides: contributionEndpointOverrides,
-                    },
+            let savedConnectionId: string | null;
+            if (managedDeployment && managedChoice?.status === 'selected') {
+                savedConnectionId = await createProviderGateway({ run: mutation.run, contribution: managedChoice.contribution,
+                    connectionId, machineId, displayName: contributionDisplayName, configuration: managedDeployment, key: 'save' });
+            } else {
+                const request = props.contributionKey ? (() => {
+                    if (authoringPreview?.status !== 'resolved') return null;
+                    return {
+                        action: 'createContribution' as const,
+                        ...(machineId ? { machineId } : {}), connectionId, contributionKey: props.contributionKey,
+                        // One step (PA1): a provider someone just connected is simply on.
+                        displayName: contributionDisplayName, savedSecretId: contributionSecretId, enable: true,
+                        authoringReview: {
+                            candidateId: authoringPreview.candidateId,
+                            fingerprint: authoringPreview.fingerprint,
+                            revision: authoringPreview.revision,
+                            endpointOverrides: contributionEndpointOverrides,
+                        },
+                    };
+                })() : {
+                    action: 'createCustom' as const,
+                    ...(machineId ? { machineId } : {}), connectionId, template: template!,
+                    manualModels: manualModels.accepted.map((id) => ({
+                        id,
+                        ...(contextWindowTokens === undefined ? {} : { contextWindowTokens }),
+                        ...(draft.manualReasoningEffortLevels.length > 0
+                            ? { reasoningEffortLevels: [...draft.manualReasoningEffortLevels] } : {}),
+                    })),
+                    savedSecretId: draftRequiresApiKey ? contributionSecretId : null, enable: enableAfterSaving,
                 };
-            })() : {
-                action: 'createCustom' as const,
-                ...(machineId ? { machineId } : {}), connectionId, template: template!,
-                manualModels: manualModels.accepted.map((id) => ({ id })),
-                savedSecretId: draftRequiresApiKey ? contributionSecretId : null, enable: enableAfterSaving,
-            };
-            if (!request) return false;
-            const result = await mutation.run(request, 'save');
-            if (accountStillCurrent() && !signal.aborted && result?.status === 'success' && 'connection' in result) {
+                if (!request) return false;
+                const result = await mutation.run(request, 'save');
+                savedConnectionId = result?.status === 'success' && 'connection' in result ? result.connection.connectionId : null;
+            }
+            if (accountStillCurrent() && !signal.aborted && savedConnectionId) {
                 isDirtyRef.current = false;
                 ignoreUnsavedGuardRef.current = true;
                 // A catalog provider opens on its detail, which may close the setup with one note.
-                router.replace(`${providerConnectionDetailRoute(result.connection.connectionId)}${props.contributionKey ? '?connected=1' : ''}` as never);
+                if (props.onCreated) props.onCreated(savedConnectionId);
+                else router.replace(providerConnectionDetailRoute(savedConnectionId, {
+                    machine: providerTarget.selection.selectedTarget ?? undefined,
+                    connected: Boolean(props.contributionKey),
+                }) as never);
                 return true;
             }
         } catch {
             if (accountStillCurrent() && !signal.aborted) setLocalError('provider_connection_invalid');
         }
         return false;
-    }, [accountStillCurrent, authoringPreview, connectionId, contribution?.credential, contribution?.name, contributionDisplayName, contributionEndpointOverrides, draft, draftRequiresApiKey, effectiveSecretId, enableAfterSaving, machineId, mutation, pastedKey, props.contributionKey, props.edit, router, savedSecretCatalog.personalMutations, secretApproval.requestApproval]);
+    }, [accountStillCurrent, authoringPreview, connectionId, contribution?.credential, contribution?.name, contributionDisplayName, contributionEndpointOverrides, draft, draftRequiresApiKey, effectiveSecretId, enableAfterSaving, endpointEditPending, machineId, managed, managedChoice, managedDeployment, managedReady, mutation, props.contributionKey, props.edit, props.onCreated, providerTarget.selection.selectedTarget, router]);
     const save = React.useCallback((): Promise<boolean> => {
         if (!accountStillCurrent()) return Promise.resolve(false);
         if (saveOperation.current?.promise) return saveOperation.current.promise;
@@ -649,7 +704,6 @@ export const ProviderConnectionAuthoringScreen = React.memo(function ProviderCon
                 draftConnectionId: connectionId,
                 template,
                 savedSecretId: draftRequiresApiKey ? effectiveSecretId : null,
-                actionNonce: `probe_${randomUUID()}`,
             }, { signal: controller.signal });
             if (!accountStillCurrent() || probeGenerationRef.current !== generation) return;
             if (result.status === 'error') {
@@ -700,27 +754,23 @@ export const ProviderConnectionAuthoringScreen = React.memo(function ProviderCon
         tag: 'ProviderConnectionAuthoringScreen.beforeRemove',
     });
 
-    const presets = React.useMemo<readonly DropdownMenuItem[]>(() => PRESETS.map((id) => ({
+    const presets = React.useMemo<readonly DropdownMenuItem[]>(() => CUSTOM_PROTOCOLS.map((id) => ({
         id,
         title: t(`settingsProviders.authoring.protocol.${id}.title`),
         subtitle: t(`settingsProviders.authoring.protocol.${id}.description`),
     })), []);
-    const credentialStyles = React.useMemo<readonly DropdownMenuItem[]>(() => [
-        { id: 'bearer', title: t('settingsProviders.authoring.credentialStyle.bearer') },
-        { id: 'x-api-key', title: t('settingsProviders.authoring.credentialStyle.xApiKey') },
-        { id: 'api-key', title: t('settingsProviders.authoring.credentialStyle.apiKey') },
-        { id: 'custom-header', title: t('settingsProviders.authoring.credentialStyle.customHeader') },
-        { id: 'custom-header-bearer', title: t('settingsProviders.authoring.credentialStyle.customHeaderBearer') },
-    ], []);
     const leaveDraft = React.useCallback(() => {
+        if (!accountStillCurrent()) return;
         discardAuthoringDraft();
-        const result = runGuardedNavigation(() => router.replace('/(app)/settings/providers' as never));
+        const result = runGuardedNavigation(() => {
+            if (props.onDiscard) props.onDiscard();
+            else router.replace('/(app)/settings/providers' as never);
+        });
         if (result !== true) fireAndForget(result, { tag: 'ProviderConnectionAuthoringScreen.discard' });
-    }, [discardAuthoringDraft, router]);
+    }, [accountStillCurrent, discardAuthoringDraft, props.onDiscard, router]);
     // While Connect or Save waits for its approval the page says so and reopens that approval; the
     // request's continuation then lands on the saved provider.
-    const pendingApprovalHref = mutation.pendingApproval?.href ?? (secretApproval.approvalPending && secretApproval.approvalId
-        ? providerApprovalHref(secretApproval.approvalId, accountLifetime?.scope.serverId ?? serverId ?? '') : null);
+    const pendingApprovalHref = mutation.pendingApproval?.href;
     const pendingApproval = React.useMemo(() => pendingApprovalHref ? {
         onOpen: () => router.pushRetainingCurrent(pendingApprovalHref as never),
     } : null, [pendingApprovalHref, router]);
@@ -736,14 +786,15 @@ export const ProviderConnectionAuthoringScreen = React.memo(function ProviderCon
     React.useEffect(() => () => publishProviderDraftTitle(''), [publishProviderDraftTitle]);
     const retryMutation = React.useCallback(async (): Promise<void> => {
         if (!accountStillCurrent() || !mutation.retry) return;
-        await mutation.retry();
-    }, [accountStillCurrent, mutation.retry]);
+        await save();
+    }, [accountStillCurrent, mutation.retry, save]);
 
     // A custom endpoint is tested on one computer before it is saved; its editor keeps that scope.
     const contextBar = (
         <MachineAdministrationContextBar
             label={t('settingsProvidersCollection.machineScopeLabel')}
-            selection={providerTarget.selection}
+            // Choosing where to test this draft edits a field; it does not leave the editor.
+            selection={{ ...providerTarget.selection, changeIntent: 'draft' }}
             testIDPrefix="settings.providers.administration.target"
         />
     );
@@ -768,8 +819,7 @@ export const ProviderConnectionAuthoringScreen = React.memo(function ProviderCon
             ? retryAuthoringPreview
             : undefined;
     const localEndpoint = localEndpointHint(draft);
-    const targetMachine = machines.find((machine) => machine.id === machineId);
-    const currentMachineName = targetMachine ? getMachineSentenceName(targetMachine) : machineId ?? '';
+    const currentMachineName = targetMachineName ?? machineId ?? '';
 
     // The catalog entry is still arriving: reserve the page rather than draw a generic form.
     if (props.contributionKey && !contribution && !query.data && !query.error) {
@@ -781,7 +831,7 @@ export const ProviderConnectionAuthoringScreen = React.memo(function ProviderCon
     }
 
     if (props.contributionKey) {
-        const previewCredential = authoringPreview?.credential ?? contribution?.credential ?? null;
+        const previewCredential = managed ? null : authoringPreview?.credential ?? contribution?.credential ?? null;
         return (
             <BuiltInProviderAuthoringView
                 nameField={(
@@ -798,25 +848,31 @@ export const ProviderConnectionAuthoringScreen = React.memo(function ProviderCon
                         }}
                     />
                 )}
+                gatewayDraft={managedDeployment ? {
+                    ready: managedReady,
+                    fields: props.renderManagedDeployment?.({ scope: addressedScope, deployment: managedDeployment,
+                        declarations: managedPurposes, families: managedFamilies, modelRoles: managedModelRoles, machines: providerTarget.machineRows,
+                        disabled: saveInProgress || !managedReady, onChange: next => {
+                            if (accountStillCurrent()) setManagedDeployment(next);
+                        } }),
+                } : undefined}
                 machineId={machineId}
                 currentMachineName={currentMachineName}
-                providerName={contribution?.name ?? null}
-                icon={contribution?.icon ?? null}
+                providerName={contribution?.name ?? configuredContribution?.providerName ?? null}
+                icon={contribution?.icon ?? configuredContribution?.icon ?? null}
                 contributionKey={props.contributionKey}
-                provenance={contribution?.provenance ?? null}
+                provenance={contribution?.provenance ?? (configuredContribution?.provenance === 'custom'
+                    ? null : configuredContribution?.provenance ?? null)}
 
                 keyUrl={contribution?.credential?.keyUrl}
                 previewCredential={previewCredential}
-                endpointTemplates={contributionEndpointTemplates}
+                endpointTemplates={managed ? [] : contributionEndpointTemplates}
                 endpointValues={contributionEndpointValues}
+                endpointPublicHeaders={contributionEndpointPublicHeaders}
                 secretSelected={selectedSecretObservation?.status === 'present'}
                 selectedSecretName={selectedSecretObservation?.status === 'present' ? selectedSecretObservation.name : null}
-                pastedKey={pastedKey}
-                onPastedKeyChange={(value) => {
-                    if (accountStillCurrent()) setPastedKey(value);
-                }}
                 savedSecretSelectionEnabled={selectedTargetServerMatchesActiveAccount}
-                preview={authoringPreview}
+                preview={endpointEditPending ? null : authoringPreview}
                 previewLoading={authoringPreviewLoading}
                 savePending={saveInProgress}
                 pendingApproval={pendingApproval}
@@ -828,11 +884,18 @@ export const ProviderConnectionAuthoringScreen = React.memo(function ProviderCon
                 onChooseCandidate={(candidateId) => { void chooseAuthoringCandidate(candidateId); }}
                 onEndpointChange={(endpointTemplateId, baseUrl) => {
                     if (!accountStillCurrent()) return;
+                    endpointDraft.setBaseUrl(endpointTemplateId, baseUrl);
+                }}
+                onEndpointBlur={endpointTemplateId => {
+                    if (!accountStillCurrent() || !endpointDraft.unsettledBaseUrls.has(endpointTemplateId)) return;
                     setSelectedCandidateId(null);
-                    setContributionEndpointValues((current) => ({
-                        ...current,
-                        [endpointTemplateId]: baseUrl,
-                    }));
+                    endpointDraft.settleBaseUrl(endpointTemplateId);
+                }}
+                localizeText={(value) => localizePluginText(contributionPluginId, value)}
+                onEndpointPublicHeadersChange={(endpointTemplateId, publicHeaders) => {
+                    if (!accountStillCurrent()) return;
+                    setSelectedCandidateId(null);
+                    endpointDraft.setPublicHeaders(endpointTemplateId, publicHeaders);
                 }}
                 onSave={() => { void save(); }}
 
@@ -851,8 +914,6 @@ export const ProviderConnectionAuthoringScreen = React.memo(function ProviderCon
                 draft,
                 presets,
                 presetOpen,
-                credentialStyles,
-                credentialOpen,
                 invalidField,
                 localEndpoint,
                 enableAfterSaving,
@@ -861,8 +922,8 @@ export const ProviderConnectionAuthoringScreen = React.memo(function ProviderCon
                 secretSelected: selectedSecretObservation?.status === 'present',
                 selectedSecretName: selectedSecretObservation?.status === 'present' ? selectedSecretObservation.name : null,
                 savedSecretSelectionEnabled: selectedTargetServerMatchesActiveAccount,
-                pastedKey,
                 manualModelsError,
+                contextWindowError,
                 draftHasProbe,
                 probeState,
                 savePending: saveInProgress,
@@ -879,21 +940,10 @@ export const ProviderConnectionAuthoringScreen = React.memo(function ProviderCon
                 onPresetOpenChange: (open) => {
                     if (accountStillCurrent()) setPresetOpen(open);
                 },
-                onCredentialOpenChange: (open) => {
-                    if (accountStillCurrent()) setCredentialOpen(open);
-                },
                 onPresetSelect: (preset) => {
                     if (!accountStillCurrent()) return;
-                    if (PRESETS.includes(preset as CustomProviderPreset)) {
+                    if (CUSTOM_PROTOCOLS.includes(preset as CustomProviderPreset)) {
                         setDraft((current) => updateCustomProviderDraftPreset(current, preset as CustomProviderPreset));
-                    }
-                },
-                onCredentialStyleSelect: (credentialStyle) => {
-                    if (!accountStillCurrent()) return;
-                    if (credentialStyle === 'bearer' || credentialStyle === 'x-api-key'
-                        || credentialStyle === 'api-key' || credentialStyle === 'custom-header'
-                        || credentialStyle === 'custom-header-bearer') {
-                        setDraft((current) => ({ ...current, credentialStyle }));
                     }
                 },
                 onDraftChange: (nextDraft) => {
@@ -914,13 +964,15 @@ export const ProviderConnectionAuthoringScreen = React.memo(function ProviderCon
                     setManualModelsError(null);
                     setDraft((current) => ({ ...current, manualModelsText }));
                 },
+                onContextWindowChange: (manualContextWindowText) => {
+                    if (!accountStillCurrent()) return;
+                    setContextWindowError(null);
+                    setDraft((current) => ({ ...current, manualContextWindowText }));
+                },
                 onEnableAfterSavingChange: (enable) => {
                     if (accountStillCurrent()) setEnableAfterSaving(enable);
                 },
                 onPickSecret: pickSecret,
-                onPastedKeyChange: (value: string) => {
-                    if (accountStillCurrent()) setPastedKey(value);
-                },
                 onReviewConnection: reviewConnectionDraft,
                 onTest: () => { void testDraft(); },
                 onSave: () => { void save(); },
@@ -928,7 +980,7 @@ export const ProviderConnectionAuthoringScreen = React.memo(function ProviderCon
             }}
         />
     );
-});
+}
 
 /**
  * A saved custom connection reopened in the custom editor (F08), from its detail page. The editor is
@@ -936,7 +988,7 @@ export const ProviderConnectionAuthoringScreen = React.memo(function ProviderCon
  * not custom) opens its detail instead.
  */
 export function ProviderCustomConnectionEditScreen(props: Readonly<{ connectionId: string }>) {
-    const { serverId } = useProviderSettingsTarget();
+    const { serverId, selection } = useProviderSettingsTarget();
     const catalog = useProviderCatalogForServer(serverId);
     const saved = catalog?.data?.connections.find((connection) => connection.id === props.connectionId) ?? null;
     const editRef = React.useRef<ProviderCustomConnectionEdit | 'unsupported' | null>(null);
@@ -949,7 +1001,9 @@ export function ProviderCustomConnectionEditScreen(props: Readonly<{ connectionI
             : 'unsupported';
     }
     const edit = editRef.current;
-    if (edit === 'unsupported') return <Redirect href={providerConnectionDetailRoute(props.connectionId) as never} />;
+    if (edit === 'unsupported') return <Redirect href={providerConnectionDetailRoute(props.connectionId, {
+        machine: selection.selectedTarget ?? undefined,
+    }) as never} />;
     if (edit === null) return <ItemList testID="settings-provider-edit-loading">{null}</ItemList>;
     return <ProviderConnectionAuthoringScreen edit={edit} />;
 }

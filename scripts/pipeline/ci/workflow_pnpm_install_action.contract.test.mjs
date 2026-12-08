@@ -63,6 +63,51 @@ test('Gate unit shell invokes one selected project suite and fails closed on nat
   const ui = runShellStep(step, workspace, runnerTemp, { ...env, GATE_PACKAGES: 'ui' });
   assert.equal(ui.status, 0, ui.stderr);
   assert.match(fs.readFileSync(calls, 'utf8').trim().split('\n').at(-1), /^2\|--filter @happier-dev\/app run test:unit\b/);
+  fs.unlinkSync(calls);
+  const stack = runShellStep(step, workspace, runnerTemp, { ...env, GATE_PACKAGES: 'stack server' });
+  assert.equal(stack.status, 0, stack.stderr);
+  assert.deepEqual(fs.readFileSync(calls, 'utf8').trim().split('\n'), ['1|--dir apps/stack run test:unit', '2|run test:gate-unit server']);
+});
+
+test('Gate integration shell derives selected scripts from manifests and preserves failures across packages', (t) => {
+  const { root, workspace, runnerTemp } = fixture(t);
+  const workflow = yaml.load(fs.readFileSync(path.join(workflowsDir, 'tests.yml'), 'utf8'));
+  const step = workflow.jobs['gate-unit'].steps.find((entry) => entry.name === 'Run affected package integration suites');
+  assert.ok(step, 'selected packages must run their owning integration scripts');
+  const expression = step.if.replace(/^\$\{\{\s*|\s*\}\}$/g, '').replaceAll('steps.gate-unit-install', "steps['gate-unit-install']");
+  const admitted = Function('matrix', 'steps', 'cancelled', `return (${expression});`);
+  for (const part of [1, 2, 8]) {
+    assert.equal(admitted({ part }, { 'gate-unit-install': { outcome: 'success' } }, () => false), part === 1);
+  }
+  // Use the real workspace discovery and package-label owners; pnpm is the process boundary.
+  fs.cpSync(path.join(repoRoot, 'scripts'), path.join(workspace, 'scripts'), { recursive: true, filter: (source) => !source.includes('node_modules') });
+  fs.cpSync(path.join(repoRoot, 'apps/stack/scripts/utils'), path.join(workspace, 'apps/stack/scripts/utils'), { recursive: true });
+  write(workspace, 'package.json', '{}');
+  write(workspace, 'pnpm-workspace.yaml', 'packages:\n  - apps/*\n  - packages/*\n');
+  for (const name of ['server', 'cli', 'ui', 'stack']) {
+    write(workspace, `apps/${name}/package.json`, JSON.stringify({ name: `fixture-${name}`, scripts: { 'test:integration': 'fixture' } }));
+  }
+  write(workspace, 'packages/protocol/package.json', JSON.stringify({ name: 'fixture-protocol' }));
+  const calls = path.join(root, 'integration-calls');
+  write(root, 'bin/pnpm', '#!/bin/sh\nprintf "%s\\n" "$*" >> "$GATE_CALLS"\nif [ "$2" = "apps/cli" ]; then exit "${GATE_CHILD_STATUS:-0}"; fi\n', 0o755);
+  const env = { PATH: `${path.join(root, 'bin')}:${process.env.PATH}`, GATE_CALLS: calls,
+    GATE_PACKAGES: 'cli protocol server stack', CLI_PREPARATION_OUTCOMES: 'success success' };
+  const succeeded = runShellStep(step, workspace, runnerTemp, env);
+  assert.equal(succeeded.status, 0, succeeded.stderr);
+  const expected = ['--dir apps/cli run test:integration', '--dir apps/server run test:integration', '--dir apps/stack run test:integration'];
+  assert.deepEqual(fs.readFileSync(calls, 'utf8').trim().split('\n'), expected);
+  fs.unlinkSync(calls);
+  const failed = runShellStep(step, workspace, runnerTemp, { ...env, GATE_CHILD_STATUS: '7' });
+  assert.notEqual(failed.status, 0);
+  assert.deepEqual(fs.readFileSync(calls, 'utf8').trim().split('\n'), expected);
+  fs.unlinkSync(calls);
+  const refused = runShellStep(step, workspace, runnerTemp, { ...env, CLI_PREPARATION_OUTCOMES: 'success failure' });
+  assert.notEqual(refused.status, 0);
+  assert.deepEqual(fs.readFileSync(calls, 'utf8').trim().split('\n'), expected.slice(1));
+  fs.unlinkSync(calls);
+  const ui = runShellStep(step, workspace, runnerTemp, { ...env, GATE_PACKAGES: 'ui' });
+  assert.equal(ui.status, 0, ui.stderr);
+  assert.equal(fs.readFileSync(calls, 'utf8').trim(), '--dir apps/ui run test:integration');
 });
 
 test('the shared install action caches the pnpm store and always installs on a cache hit', () => {
@@ -74,10 +119,30 @@ test('the shared install action caches the pnpm store and always installs on a c
   assert.equal(cache.with.path, '${{ steps.pnpm-store.outputs.path }}');
   for (const input of ['pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', 'patches/**']) assert.ok(cache.with.key.includes(input));
   assert.doesNotMatch(install.if, /cache-hit/);
-  assert.match(install.run, /pnpm install.*--prod=false/);
   assert.equal(action.inputs.args.default, '--frozen-lockfile');
   assert.equal(install.env.REDISMS_DISABLE_POSTINSTALL, '1');
   assert.doesNotMatch(install.run, /--ignore-scripts/);
+});
+
+test('ordinary CI install passes host-only arguments to pnpm with nounset enabled', (t) => {
+  const { root, workspace } = fixture(t);
+  const action = yaml.load(fs.readFileSync(installActionPath, 'utf8'));
+  const install = action.runs.steps.find((step) => step.name === 'Install frozen dependencies');
+  write(root, 'bin/pnpm', '#!/bin/sh\nprintf "%s\\n" "$@"\n', 0o755);
+  const env = {
+    PATH: `${path.join(root, 'bin')}${path.delimiter}${process.env.PATH}`,
+    PNPM_INSTALL_ARGS: '--frozen-lockfile',
+  };
+  const ordinaryArgs = ['install', '--frozen-lockfile', '--prod=false', '--prefer-offline'];
+  for (const [crossTarget, expectedArgs] of [
+    ['false', ordinaryArgs],
+    ['true', [...ordinaryArgs, '--os=linux,darwin,win32', '--cpu=x64,arm64', '--libc=glibc,musl']],
+  ]) {
+    const result = runShellStep(install, workspace, root, { ...env, HAPPIER_INSTALL_CROSS_TARGET_OPTIONALS: crossTarget });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(result.stdout.trim().split('\n'), expectedArgs);
+  }
 });
 
 test('release installs materialize foreign optional packages and both Linux libc variants without broadening ordinary installs', (t) => {
@@ -170,6 +235,10 @@ test('the current-run preparation archive restores prepared outputs and readines
   write(workspace, 'apps/cli/tools/unpacked/helper', '#!/bin/sh\nexit 0\n', 0o755);
   write(workspace, 'apps/ui/public/canvaskit.wasm', 'mandatory Skia web postinstall output');
   const ignoredGeneratedOutputs = [
+    'apps/server/sources/app/account/profile/render/publicProfileRenderer.generated.mjs',
+    'apps/server/sources/app/api/routes/share/publicShareViewerBundle.generated.ts',
+    'apps/ui/sources/components/plugins/hostedWeb/guestBootstrap.generated.ts',
+    'apps/ui/sources/components/stream/renderers/webview/bundle.generated.ts',
     'apps/ui/sources/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts.js',
     'packages/protocol/src/features/embeddedFeaturePolicies.generated.ts',
   ];
@@ -187,7 +256,6 @@ test('the current-run preparation archive restores prepared outputs and readines
   const generated = 'packages/agents/src/generated/agentIds.ts';
   const untrackedGenerated = 'apps/ui/sources/text/bundledPluginTranslations/ja.generated.ts';
   const serverGenerated = [
-    'apps/server/sources/app/api/routes/share/publicShareViewerBundle.generated.ts',
     'apps/server/sources/storage/enums.generated.ts',
     'apps/server/prisma/sqlite/schema.prisma',
     'apps/server/prisma/mysql/schema.prisma',
@@ -364,14 +432,13 @@ test('the Gate reuses package outputs only inside one build epoch and saves them
   assert.equal(save.with.key, '${{ steps.workspace-build-cache.outputs.cache-primary-key }}');
   assert.equal(save.if, "${{ github.event_name == 'push' && steps.workspace-build-cache.outputs.cache-hit != 'true' }}");
 
-  // The epoch is exactly the build owner's global fingerprint inputs: restoring
-  // across any of them can only rebuild everything over retained files.
+  // The epoch partitions cached trees by install policy and the build owner's
+  // global source inputs. Individual builds fingerprint their resolved dependencies.
   const owner = fs.readFileSync(path.join(repoRoot, 'scripts/workspaces/ensureWorkspacePackagesBuilt.mjs'), 'utf8');
   const fingerprint = owner.slice(owner.indexOf('export function readWorkspacePackageInputFingerprint'));
   const ownerFiles = [...fingerprint.match(/const buildOwnerPaths = \[([^\]]+)\]/)[1].matchAll(/'([^']+)'/g)]
     .map((match) => `scripts/workspaces/${match[1]}`);
-  const policyFiles = [...fingerprint.match(/const dependencyPolicyPaths = [\s\S]*?\[([^\]]+)\]/)[1].matchAll(/'([^']+)'/g)]
-    .map((match) => match[1]);
+  const policyFiles = ['pnpm-lock.yaml', 'pnpm-workspace.yaml'];
   const epochFiles = [...steps[keyIndex].run.matchAll(/HEAD:([^\s)"]+)/g)].map((match) => match[1]).filter((file) => file !== 'packages');
   assert.deepEqual([...epochFiles].sort(), [...policyFiles, ...ownerFiles].sort());
 
@@ -408,17 +475,27 @@ test('the Gate reuses package outputs only inside one build epoch and saves them
   }
 });
 
+test('pnpm-workspace.yaml is the one owner that keeps onnxruntime-node from fetching its CUDA archive', () => {
+  // onnxruntime-node 1.21.0's postinstall only downloads a Linux x64 CUDA archive, which now returns 404
+  // (0.2 releases 2026-11-25.1 and 2026-11-26). pnpm 12 passes no .npmrc keys to lifecycle scripts, so denying
+  // the build in the workspace config is what reaches every install: CI, Docker stages, EAS and local.
+  for (const cwd of [repoRoot, path.join(repoRoot, 'apps', 'ui')]) {
+    const allowBuilds = JSON.parse(execFileSync('pnpm', ['config', 'get', 'allowBuilds', '--json'], { cwd, encoding: 'utf8' }));
+    assert.equal(allowBuilds['onnxruntime-node'], false, `pnpm installs from ${path.relative(repoRoot, cwd) || '.'} must deny the build`);
+  }
+
+  const copies = [installActionPath, path.join(repoRoot, 'Dockerfile'), path.join(repoRoot, 'dagger', 'src', 'index.ts'),
+    ...fs.readdirSync(workflowsDir).filter((entry) => /\.ya?ml$/.test(entry)).map((entry) => path.join(workflowsDir, entry))]
+    .filter((file) => fs.readFileSync(file, 'utf8').includes('ONNXRUNTIME_NODE_INSTALL_CUDA'));
+  assert.deepEqual(copies.map((file) => path.relative(repoRoot, file)), []);
+});
+
 test('GitHub workflows route dependency installs through the shared install-pnpm-dependencies action', () => {
   const actionRaw = fs.readFileSync(installActionPath, 'utf8');
   assert.match(
     actionRaw,
     /scripts\/ci\/setup-pnpm\.mjs/,
     'expected the shared pnpm setup before dependency installation',
-  );
-  assert.match(
-    actionRaw,
-    /ONNXRUNTIME_NODE_INSTALL_CUDA:\s*skip/,
-    'expected install-pnpm-dependencies action to skip optional ONNX Runtime CUDA downloads in CI',
   );
 
   const workflowFiles = fs

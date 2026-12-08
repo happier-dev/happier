@@ -16,7 +16,6 @@ import {
   GitlabChangesResultV1Schema,
   GitlabDiscussionsResultV1Schema,
   GitlabNotesResultV1Schema,
-  GitlabOverviewResultV1Schema,
   GitlabPipelinesResultV1Schema,
   GitlabRawDiffResultV1Schema,
 } from '../../triage/detail/contracts.js';
@@ -46,6 +45,10 @@ import {
   type GitlabPagedStateV1,
   type GitlabReadStateV1,
 } from './panelState.js';
+import { dispatchFailure, ROUTE_UNAVAILABLE, UNREADABLE_RESULT, useGitlabRoutingToken,
+  type ExecuteResult } from './readBoundary.js';
+export { useGitlabRoutingToken } from './readBoundary.js';
+export { useGitlabOverview, type GitlabOverviewControllerV1, type GitlabOverviewValueV1 } from './overviewReader.js';
 
 /**
  * The panel-owned readers behind the GitLab detail body.
@@ -56,7 +59,8 @@ import {
  * Changes keeps the parsed per-file page model and the cursor that follows it,
  * while every discarding panel resets through the shared paged reducer.
  *
- * That lifetime is also the rate budget. GitLab involvement scanning already
+ * Overview consumes the opening exact read when provided. For other panels,
+ * that lifetime is also the rate budget. GitLab involvement scanning already
  * issues real provider work, and the Activity panel alone owns four independent
  * walks. Nothing here fetches on mount of the detail surface: a plane's first
  * request is issued when its tab becomes active and never before.
@@ -66,149 +70,6 @@ import {
  * one source-owned Action; what comes back has already passed the boundary
  * projector.
  */
-
-/** A result the surface could not read is a contract break, not an empty read. */
-const UNREADABLE_RESULT: TriageSourceFailureV1 = Object.freeze({
-  class: 'unsupportedContract',
-  code: 'gitlab-detail-result-unreadable',
-});
-
-/**
- * The observation carried no route for this entry, so no plane can be read.
- *
- * It is a stated failure rather than an empty panel: a project is never guessed
- * from identity, display text or a git remote.
- */
-const ROUTE_UNAVAILABLE: TriageSourceFailureV1 = Object.freeze({
-  class: 'unknown',
-  code: 'gitlab-locator-unusable',
-});
-
-function dispatchFailure(status: string, code: string): TriageSourceFailureV1 {
-  return Object.freeze({
-    class: status === 'error' ? 'transient' : 'unknown',
-    code: status === 'idle' || status === 'pending' ? 'gitlab-detail-read-not-dispatched' : code,
-  });
-}
-
-type ExecuteResult = Readonly<{ status: string; result?: unknown; code?: string }>;
-
-/** The source-private route the target observed for this entry, if it has one. */
-export function useGitlabRoutingToken(input: TriageDetailSurfaceInputV1): string | null {
-  return input.observation.locator.routingToken ?? null;
-}
-
-/* ------------------------------------------------------------------ overview */
-
-type GitlabOverviewResultV1 = ReturnType<typeof GitlabOverviewResultV1Schema.parse>;
-
-export type GitlabOverviewValueV1 = Extract<GitlabOverviewResultV1, { kind: 'overview' }>;
-
-type GitlabOverviewUnavailableV1 = Extract<GitlabOverviewResultV1, { kind: 'unavailable' }>;
-
-function isGitlabOverviewUnavailable(
-  result: GitlabOverviewResultV1,
-): result is GitlabOverviewUnavailableV1 {
-  return result.kind === 'unavailable';
-}
-
-export type GitlabOverviewControllerV1 = Readonly<{
-  value: GitlabOverviewValueV1 | null;
-  refreshing: boolean;
-  failure: TriageSourceFailureV1 | null;
-  refresh: () => Promise<void>;
-}>;
-
-export function useGitlabOverview(
-  input: TriageDetailSurfaceInputV1,
-): GitlabOverviewControllerV1 {
-  const action = useMemo(() => ({
-    pluginId: GITLAB_PLUGIN_ID,
-    localId: GITLAB_TRIAGE_DETAIL_ACTION_IDS.readOverview,
-  }), []);
-  const { execute } = useExecutePluginAction(action);
-  const { instance, localRef } = useTriageDetailRequest(input);
-  const routingToken = useGitlabRoutingToken(input);
-  const { active, activeSignal } = useTabPanelActivity();
-  const activeRequest = useRef<AbortSignal | null>(null);
-  const initialReadSettled = useRef(false);
-  const [state, setState] = useState<Readonly<{
-    value: GitlabOverviewValueV1 | null;
-    refreshing: boolean;
-    failure: TriageSourceFailureV1 | null;
-  }>>({ value: null, refreshing: false, failure: null });
-
-  const read = useCallback(async (signal: AbortSignal): Promise<void> => {
-    if (activeRequest.current !== null && !activeRequest.current.aborted) return;
-    if (routingToken === null) {
-      setState((current) => Object.freeze({
-        ...current,
-        refreshing: false,
-        failure: ROUTE_UNAVAILABLE,
-      }));
-      initialReadSettled.current = true;
-      return;
-    }
-    activeRequest.current = signal;
-    setState((current) => Object.freeze({ ...current, refreshing: true, failure: null }));
-    try {
-      const execution = await execute(
-        { v: 1, instance, localRef, routingToken },
-        { signal },
-      ) as ExecuteResult;
-      if (signal.aborted) return;
-      initialReadSettled.current = true;
-      if (execution.status !== 'success') {
-        setState((current) => Object.freeze({
-          ...current,
-          refreshing: false,
-          failure: dispatchFailure(
-            execution.status,
-            execution.code ?? 'gitlab-overview-read-failed',
-          ),
-        }));
-        return;
-      }
-      const parsed = GitlabOverviewResultV1Schema.safeParse(execution.result);
-      if (!parsed.success) {
-        setState((current) => Object.freeze({
-          ...current,
-          refreshing: false,
-          failure: UNREADABLE_RESULT,
-        }));
-      } else if (isGitlabOverviewUnavailable(parsed.data)) {
-        const failure = parsed.data.failure;
-        setState((current) => Object.freeze({
-          ...current,
-          refreshing: false,
-          failure,
-        }));
-      } else {
-        setState(Object.freeze({ value: parsed.data, refreshing: false, failure: null }));
-      }
-    } finally {
-      if (activeRequest.current === signal) activeRequest.current = null;
-    }
-  }, [execute, instance, localRef, routingToken]);
-
-  useEffect(() => {
-    if (!active) {
-      setState((current) => current.refreshing || current.failure !== null
-        ? Object.freeze({ ...current, refreshing: false, failure: null })
-        : current);
-      return undefined;
-    }
-    if (!initialReadSettled.current) void read(activeSignal);
-    return undefined;
-  }, [active, activeSignal, read]);
-
-  const refresh = useCallback(async (): Promise<void> => {
-    if (!active) return;
-    await read(activeSignal);
-  }, [active, activeSignal, read]);
-
-  return useMemo(() => ({ ...state, refresh }), [refresh, state]);
-}
 
 /* ------------------------------------------------------------- paged planes */
 
@@ -243,7 +104,7 @@ function useGitlabPagedWalk<TRow>(
   readPage: PageReader<TRow>,
   enabled: boolean,
   disabledFailure: TriageSourceFailureV1,
-  options: Readonly<{ retainOnRefresh?: boolean; retainAcrossLeave?: boolean }> = {},
+  options: Readonly<{ retainOnRefresh?: boolean; retainAcrossLeave?: boolean; active?: boolean }> = {},
 ): GitlabPagedControllerV1<TRow> {
   const [state, dispatch] = useReducer(
     gitlabPagedReducer<TRow>,
@@ -333,7 +194,7 @@ function useGitlabPagedWalk<TRow>(
   useEffect(() => {
     // A plane's first request is issued here — when its tab becomes active — and
     // never on mount of the detail surface.
-    if (!active) return undefined;
+    if (!active || options.active === false) return undefined;
     interval.current = activeSignal;
     const retained = options.retainAcrossLeave === true && settledWalk.current;
     // A retaining panel returns to the pages the reader already loaded and to
@@ -356,7 +217,7 @@ function useGitlabPagedWalk<TRow>(
       inFlightContinuation.current = null;
       dispatch({ kind: 'panelLeft' });
     };
-  }, [active, activeSignal, options.retainAcrossLeave, startWalk]);
+  }, [active, activeSignal, options.active, options.retainAcrossLeave, startWalk]);
 
   const loadMore = useCallback(() => {
     const pageSignal = interval.current;
@@ -434,13 +295,13 @@ export function useGitlabNotes(
     if (execution.status !== 'success') {
       return {
         kind: 'failed' as const,
-        failure: dispatchFailure(execution.status, execution.code ?? 'gitlab-detail-read-failed'),
+        failure: dispatchFailure(execution, 'gitlab-detail-read-failed'),
       };
     }
     const parsed = GitlabNotesResultV1Schema.safeParse(execution.result);
     if (!parsed.success) return { kind: 'failed' as const, failure: UNREADABLE_RESULT };
     if (parsed.data.kind === 'unavailable') {
-      return { kind: 'failed' as const, failure: parsed.data.failure };
+      return { kind: 'failed' as const, failure: dispatchFailure(execution, 'gitlab-detail-read-failed', parsed.data.failure) };
     }
     return { kind: 'page' as const, page: toPage(parsed.data) };
   }, [execute, instance, limit, localRef, routingToken]);
@@ -492,13 +353,13 @@ export function useGitlabActivityEvents(
     if (execution.status !== 'success') {
       return {
         kind: 'failed' as const,
-        failure: dispatchFailure(execution.status, execution.code ?? 'gitlab-detail-read-failed'),
+        failure: dispatchFailure(execution, 'gitlab-detail-read-failed'),
       };
     }
     const parsed = GitlabActivityEventsResultV1Schema.safeParse(execution.result);
     if (!parsed.success) return { kind: 'failed' as const, failure: UNREADABLE_RESULT };
     if (parsed.data.kind === 'unavailable') {
-      return { kind: 'failed' as const, failure: parsed.data.failure };
+      return { kind: 'failed' as const, failure: dispatchFailure(execution, 'gitlab-detail-read-failed', parsed.data.failure) };
     }
     return { kind: 'page' as const, page: toPage(parsed.data) };
   }, [execute, instance, limit, localRef, routingToken, source]);
@@ -537,13 +398,13 @@ export function useGitlabDiscussions(
     if (execution.status !== 'success') {
       return {
         kind: 'failed' as const,
-        failure: dispatchFailure(execution.status, execution.code ?? 'gitlab-detail-read-failed'),
+        failure: dispatchFailure(execution, 'gitlab-detail-read-failed'),
       };
     }
     const parsed = GitlabDiscussionsResultV1Schema.safeParse(execution.result);
     if (!parsed.success) return { kind: 'failed' as const, failure: UNREADABLE_RESULT };
     if (parsed.data.kind === 'unavailable') {
-      return { kind: 'failed' as const, failure: parsed.data.failure };
+      return { kind: 'failed' as const, failure: dispatchFailure(execution, 'gitlab-detail-read-failed', parsed.data.failure) };
     }
     return { kind: 'page' as const, page: toPage(parsed.data) };
   }, [execute, instance, localRef, routingToken]);
@@ -553,21 +414,9 @@ export function useGitlabDiscussions(
 
 /* ------------------------------------------------------------------- changes */
 
-export type GitlabChangesViewV1 = Readonly<{
-  /** `unknown` means GitLab supplied no per-file truncation evidence at all. */
-  diffLimitStatus: 'reported' | 'unknown';
-}>;
+export type GitlabChangesControllerV1 = GitlabPagedControllerV1<GitlabProjectedChangedFileRowV1>;
 
-export type GitlabChangesControllerV1 = GitlabPagedControllerV1<GitlabProjectedChangedFileRowV1>
-  & Readonly<{ diffLimitStatus: 'reported' | 'unknown' }>;
-
-/**
- * The `/diffs` walk, plus the one plane-level fact its rows cannot carry.
- *
- * `diffLimitStatus` is sticky across pages in the honest direction only: once
- * any page fails to report per-file truncation evidence, the tab may not claim a
- * complete diff for the rest of the walk.
- */
+/** The `/diffs` walk: each row carries GitLab's own per-file evidence (and its line counts where the patch is whole). */
 export function useGitlabChanges(
   input: TriageDetailSurfaceInputV1,
 ): GitlabChangesControllerV1 {
@@ -578,7 +427,6 @@ export function useGitlabChanges(
   const { execute } = useExecutePluginAction(action);
   const { instance, localRef } = useTriageDetailRequest(input);
   const routingToken = useGitlabRoutingToken(input);
-  const [diffLimitStatus, setDiffLimitStatus] = useState<'reported' | 'unknown'>('unknown');
 
   const readPage: PageReader<GitlabProjectedChangedFileRowV1> = useCallback(async (
     continuation,
@@ -595,33 +443,24 @@ export function useGitlabChanges(
     if (execution.status !== 'success') {
       return {
         kind: 'failed' as const,
-        failure: dispatchFailure(execution.status, execution.code ?? 'gitlab-detail-read-failed'),
+        failure: dispatchFailure(execution, 'gitlab-detail-read-failed'),
       };
     }
     const parsed = GitlabChangesResultV1Schema.safeParse(execution.result);
     if (!parsed.success) return { kind: 'failed' as const, failure: UNREADABLE_RESULT };
     if (parsed.data.kind === 'unavailable') {
-      return { kind: 'failed' as const, failure: parsed.data.failure };
+      return { kind: 'failed' as const, failure: dispatchFailure(execution, 'gitlab-detail-read-failed', parsed.data.failure) };
     }
     if (parsed.data.kind !== 'changes') return { kind: 'failed' as const, failure: UNREADABLE_RESULT };
-    const page = parsed.data;
-    setDiffLimitStatus((current) => (
-      // A first page starts the walk at whatever it reported; any later page
-      // that reports `unknown` degrades the whole tab and never recovers.
-      continuation === null
-        ? page.diffLimitStatus
-        : current === 'unknown' ? 'unknown' : page.diffLimitStatus
-    ));
-    return { kind: 'page' as const, page: toPage(page) };
+    return { kind: 'page' as const, page: toPage(parsed.data) };
   }, [execute, instance, localRef, routingToken]);
 
-  const controller = useGitlabPagedWalk(
+  return useGitlabPagedWalk(
     readPage,
     routingToken !== null,
     ROUTE_UNAVAILABLE,
     { retainOnRefresh: true, retainAcrossLeave: true },
   );
-  return useMemo(() => ({ ...controller, diffLimitStatus }), [controller, diffLimitStatus]);
 }
 
 /* --------------------------------------------------------------- raw diff */
@@ -674,7 +513,7 @@ export function useGitlabRawDiff(
       if (execution.status !== 'success') {
         setState({
           kind: 'unavailable',
-          failure: dispatchFailure(execution.status, execution.code ?? 'gitlab-raw-diff-read-failed'),
+          failure: dispatchFailure(execution, 'gitlab-raw-diff-read-failed'),
         });
         return;
       }
@@ -684,7 +523,7 @@ export function useGitlabRawDiff(
         return;
       }
       if (parsed.data.kind === 'unavailable') {
-        setState({ kind: 'unavailable', failure: parsed.data.failure });
+        setState({ kind: 'unavailable', failure: dispatchFailure(execution, 'gitlab-detail-read-failed', parsed.data.failure) });
         return;
       }
       setState({
@@ -720,6 +559,7 @@ export type GitlabPipelinesControllerV1 = GitlabPagedControllerV1<GitlabProjecte
  */
 export function useGitlabPipelines(
   input: TriageDetailSurfaceInputV1,
+  mounted?: Readonly<{ active: boolean }>,
 ): GitlabPipelinesControllerV1 {
   const action = useMemo(
     () => ({ pluginId: GITLAB_PLUGIN_ID, localId: GITLAB_TRIAGE_DETAIL_ACTION_IDS.listPipelines }),
@@ -745,13 +585,13 @@ export function useGitlabPipelines(
     if (execution.status !== 'success') {
       return {
         kind: 'failed' as const,
-        failure: dispatchFailure(execution.status, execution.code ?? 'gitlab-detail-read-failed'),
+        failure: dispatchFailure(execution, 'gitlab-detail-read-failed'),
       };
     }
     const parsed = GitlabPipelinesResultV1Schema.safeParse(execution.result);
     if (!parsed.success) return { kind: 'failed' as const, failure: UNREADABLE_RESULT };
     if (parsed.data.kind === 'unavailable') {
-      return { kind: 'failed' as const, failure: parsed.data.failure };
+      return { kind: 'failed' as const, failure: dispatchFailure(execution, 'gitlab-detail-read-failed', parsed.data.failure) };
     }
     const page = parsed.data;
     if (continuation === null) {
@@ -766,7 +606,8 @@ export function useGitlabPipelines(
     return { kind: 'page' as const, page: toPage(page) };
   }, [execute, instance, localRef, routingToken]);
 
-  const controller = useGitlabPagedWalk(readPage, routingToken !== null, ROUTE_UNAVAILABLE);
+  const controller = useGitlabPagedWalk(readPage, routingToken !== null, ROUTE_UNAVAILABLE, mounted === undefined
+    ? {} : { active: mounted.active, retainAcrossLeave: true });
   return useMemo(() => ({ ...controller, rollup }), [controller, rollup]);
 }
 
@@ -806,6 +647,7 @@ export type GitlabApprovalsControllerV1 = Readonly<{
  */
 export function useGitlabApprovals(
   input: TriageDetailSurfaceInputV1,
+  mounted?: Readonly<{ active: boolean }>,
 ): GitlabApprovalsControllerV1 {
   const action = useMemo(
     () => ({ pluginId: GITLAB_PLUGIN_ID, localId: GITLAB_TRIAGE_DETAIL_ACTION_IDS.readApprovals }),
@@ -819,7 +661,7 @@ export function useGitlabApprovals(
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    if (!active) return undefined;
+    if (!active || mounted?.active === false) return undefined;
     // `attempt` is the reader's explicit refresh. It re-enters this effect,
     // which is the same code path the first read takes — there is no second read
     // owner and no automatic poll.
@@ -841,7 +683,7 @@ export function useGitlabApprovals(
       if (execution.status !== 'success') {
         setState({
           kind: 'unavailable',
-          failure: dispatchFailure(execution.status, execution.code ?? 'gitlab-detail-read-failed'),
+          failure: dispatchFailure(execution, 'gitlab-detail-read-failed'),
         });
         return;
       }
@@ -851,7 +693,7 @@ export function useGitlabApprovals(
         return;
       }
       if (parsed.data.kind === 'unavailable') {
-        setState({ kind: 'unavailable', failure: parsed.data.failure });
+        setState({ kind: 'unavailable', failure: dispatchFailure(execution, 'gitlab-detail-read-failed', parsed.data.failure) });
         return;
       }
       const { kind: _kind, ...view } = parsed.data;
@@ -859,9 +701,9 @@ export function useGitlabApprovals(
     })();
     return () => {
       left = true;
-      setState({ kind: 'loading' });
+      if (mounted === undefined) setState({ kind: 'loading' });
     };
-  }, [active, activeSignal, attempt, execute, instance, localRef, routingToken]);
+  }, [active, activeSignal, attempt, mounted?.active, execute, instance, localRef, routingToken, input.observation.sourceUpdatedAtMs]);
 
   const refresh = useCallback(() => {
     setAttempt((current) => current + 1);

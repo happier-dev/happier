@@ -1,19 +1,22 @@
 import * as React from 'react';
+import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { v5 as uuidv5 } from 'uuid';
 import type { z } from 'zod/mini';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { ArtifactActionOutputSchemasV1, type ArtifactActionInputV1, type ArtifactStorageUsageV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { ActionApprovalRequestCreatedResultSchema, parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ArtifactActionOutputSchemasV1, STORAGE_INVENTORY_READ_ACTION_ID_V1, type ArtifactActionInputV1, type StorageInventoryInputV1, type StorageInventoryItemV1, type StorageInventoryContinuationV1, type StorageInventoryV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { DocCollaborationActionInputSchemasV1, DocCollaborationActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { ArtifactAccessActionOutputSchemasV1, type ArtifactAccessGrantSetInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import type { DocPassageRefV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationV1';
 import type { DiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
+import { WidgetInstanceActionInputSchemasV1, WidgetInstanceActionOutputSchemasV1 } from '@happier-dev/protocol/widgets';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { getStorage, useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { useStorage, useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { createFrontDoorActionExecute, type FrontDoorActionExecute, type UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { writeDiscussionSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { buildDiscussionRouteHref } from '@/components/discussions/discussionRoutes';
 import type { ComposerStructuredInputMention } from '@/components/sessions/agentInput/structuredInputMentions';
+import type { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { seedDiscussionDraft } from '@/components/discussions/useDiscussionDraft';
 
 /**
@@ -28,16 +31,17 @@ export type ArtifactActionFailure = Readonly<{
     code: string;
     /** Present when a write was refused for an operator budget (`quota_exceeded`). */
     quota?: ArtifactQuota;
-}>;
+}> & Partial<ActionExecuteFailure>;
 
 export type ArtifactActionOutcome<T> = Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; failure: ArtifactActionFailure }>;
 
 type SurfaceMutationActionId = 'artifact.create' | 'artifact.publish_from_file' | 'artifact.access.grants.set'
-    | 'artifact.update' | 'artifact.revisions.restore' | 'artifact.delete' | 'doc.comment.reply' | 'doc.edit.propose' | 'doc.edit.accept' | 'doc.edit.decline';
-type SurfaceActionId = 'artifact.revisions.list' | 'artifact.storage.usage' | 'doc.read' | 'artifact.access.grants.list' | SurfaceMutationActionId;
+    | 'artifact.update' | 'artifact.revisions.restore' | 'artifact.revisions.trim' | 'artifact.delete' | 'widgets.area.layout.delete' | 'doc.comment.reply' | 'doc.edit.propose' | 'doc.edit.accept' | 'doc.edit.decline';
+type SurfaceActionId = 'artifact.get' | 'artifact.export' | 'artifact.revisions.list' | typeof STORAGE_INVENTORY_READ_ACTION_ID_V1 | 'doc.read' | 'artifact.access.grants.list' | SurfaceMutationActionId;
 const SURFACE_OUTPUT_SCHEMAS = { ...ArtifactActionOutputSchemasV1, ...DocCollaborationActionOutputSchemasV1,
-    ...ArtifactAccessActionOutputSchemasV1 };
+    ...ArtifactAccessActionOutputSchemasV1, 'widgets.area.layout.delete': WidgetInstanceActionOutputSchemasV1['widgets.area.layout.delete'] };
 type SurfaceActionResult<Id extends SurfaceActionId> = z.infer<(typeof SURFACE_OUTPUT_SCHEMAS)[Id]>;
+type ArtifactActionOperation = Pick<UiActionOperation, 'confirmed' | 'defaultSessionId' | 'signal'>;
 
 function readRecord(value: unknown): Record<string, unknown> {
     return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -47,28 +51,37 @@ function readRecord(value: unknown): Record<string, unknown> {
 export function readArtifactActionFailure(result: unknown): ArtifactActionFailure {
     const record = readRecord(result);
     const code = typeof record.errorCode === 'string' ? record.errorCode
-        : typeof record.error === 'string' ? record.error : 'artifact_action_failed';
-    if (code !== 'quota_exceeded') return { code };
+        : typeof record.code === 'string' ? record.code : 'artifact_action_failed';
+    // Artifact surfaces use the owner's typed code and the shared recovery copy.
+    const failure = { ...readActionFailureEnvelope({ ...record, ok: false, errorCode: code }), code, error: code };
+    if (code !== 'quota_exceeded') return failure;
     const details = readRecord(record.details);
     const budget = details.budget === 'document' || details.budget === 'account' ? details.budget : null;
     const limitBytes = typeof details.limitBytes === 'number' ? details.limitBytes : null;
     const usedBytes = typeof details.usedBytes === 'number' ? details.usedBytes : null;
     return budget !== null && limitBytes !== null && usedBytes !== null
-        ? { code, quota: { budget, limitBytes, usedBytes } }
-        : { code };
+        ? { ...failure, quota: { budget, limitBytes, usedBytes } }
+        : failure;
+}
+
+/** Keep Artifact clients on the existing mounted invocation and its exact approval recipient. */
+export function createMountedArtifactActionExecute(execute: ReturnType<typeof useMountedActionExecution>['execute']):
+    FrontDoorActionExecute['confirmed'] & Pick<FrontDoorActionExecute, 'confirmed'> {
+    const dispatch = (confirmed?: true): FrontDoorActionExecute['confirmed'] => (actionId, input, context) => execute(actionId, input, {
+        ...(context?.defaultSessionId ? { defaultSessionId: context.defaultSessionId } : {}),
+        ...(context?.signal ? { signal: context.signal } : {}),
+        ...(confirmed ? { confirmed } : {}),
+    });
+    return Object.assign(dispatch(), { confirmed: dispatch(true) });
 }
 
 export function createArtifactActionsClient(scope: ServerAccountScope,
-    execute: (...args: Parameters<FrontDoorActionExecute>) => ReturnType<FrontDoorActionExecute> = createFrontDoorActionExecute()) {
-    const dispatch = (actionId: SurfaceActionId, input: unknown, operation?: Pick<UiActionOperation, 'presentUserConfirmation' | 'defaultSessionId'>) => execute(actionId, input, {
+    execute: FrontDoorActionExecute['confirmed'] & Pick<FrontDoorActionExecute, 'confirmed'> = createFrontDoorActionExecute()) {
+    const dispatch = (actionId: SurfaceActionId, input: unknown, operation?: ArtifactActionOperation) => (operation?.confirmed ? execute.confirmed : execute)(actionId, input, {
         surface: 'ui', serverId: scope.serverId, expectedAccountId: scope.accountId,
-        // These private UI methods are direct person intents, not an agent/plugin authority adapter.
-        ...(actionId === 'doc.edit.accept' || actionId === 'doc.edit.decline' || actionId === 'artifact.publish_from_file'
-            ? { authority: 'present_user', actionCaller: { kind: 'host' } } as const : {}),
         ...(operation?.defaultSessionId ? { defaultSessionId: operation.defaultSessionId } : {}),
-        ...(operation?.presentUserConfirmation ? { authority: 'present_user', actionCaller: { kind: 'host' },
-            presentUserConfirmation: operation.presentUserConfirmation } as const : {}),
-    }).catch(() => null);
+        ...(operation?.signal ? { signal: operation.signal } : {}),
+    }).catch((error: unknown) => parseActionExecuteFailure(error));
     const readOutcome = <Id extends SurfaceActionId>(actionId: Id, result: Awaited<ReturnType<typeof dispatch>>): ArtifactActionOutcome<SurfaceActionResult<Id>> => {
         if (!result) return { ok: false, failure: { code: 'artifact_action_failed' } };
         if (!result.ok) return { ok: false, failure: readArtifactActionFailure(result) };
@@ -77,35 +90,50 @@ export function createArtifactActionsClient(scope: ServerAccountScope,
             ? { ok: true, value: parsed.data as SurfaceActionResult<Id> }
             : { ok: false, failure: { code: 'artifact_action_invalid_result' } };
     };
-    const run = async <Id extends SurfaceActionId>(actionId: Id, input: unknown): Promise<ArtifactActionOutcome<SurfaceActionResult<Id>>> => {
-        return readOutcome(actionId, await dispatch(actionId, input));
+    const run = async <Id extends SurfaceActionId>(actionId: Id, input: unknown, operation?: ArtifactActionOperation): Promise<ArtifactActionOutcome<SurfaceActionResult<Id>>> => {
+        return readOutcome(actionId, await dispatch(actionId, input, operation));
     };
-    const runMutation = async <Id extends SurfaceMutationActionId>(actionId: Id, input: unknown,
-        operation?: Pick<UiActionOperation, 'presentUserConfirmation' | 'defaultSessionId'>) => {
+    const runMutation = async <Id extends SurfaceMutationActionId | 'artifact.export'>(actionId: Id, input: unknown,
+        operation?: ArtifactActionOperation) => {
         const result = await dispatch(actionId, input, operation);
         const pending = result?.ok ? ActionApprovalRequestCreatedResultSchema.safeParse(result.result) : null;
         return pending?.success
             ? { approvalId: pending.data.artifactId } as const
             : readOutcome(actionId, result);
     };
+    // Visible receipts for the same Doc share its in-flight history read. Settled results are not cached.
+    const revisionReads = new Map<string, ReturnType<typeof listRevisions>>();
+    function listRevisions(artifactId: string): Promise<ArtifactActionOutcome<SurfaceActionResult<'artifact.revisions.list'>>> {
+        const pending = revisionReads.get(artifactId);
+        if (pending) return pending;
+        const read = run('artifact.revisions.list', { artifactId });
+        revisionReads.set(artifactId, read);
+        void read.finally(() => { revisionReads.delete(artifactId); });
+        return read;
+    }
+    /** Seed the existing private Discussion draft from the source's captured Home; one draft per passage. */
+    const startPassageComment = (passage: DocPassageRefV1) => {
+        const draftId = uuidv5(JSON.stringify(['happier.doc-passage-comment-draft.v1', passage.ref.serverId,
+            passage.ref.artifactId, passage.revision.headerVersion, passage.revision.bodyVersion,
+            passage.range.start, passage.range.end]), uuidv5.URL);
+        writeDiscussionSessionDraft({ scope, address: { kind: 'newDiscussion', draftId }, patch: { passage } });
+        return { draftId, href: buildDiscussionRouteHref({ target: { kind: 'new', address: { serverId: scope.serverId }, draftId } }) };
+    };
     return {
         /** Captured alongside every operation; a modal must not rebind this client to the focused Home. */
         scope,
-        /** Seed the existing private Discussion draft from the source's captured Home. */
-        beginPassageComment: (passage: DocPassageRefV1) => {
-            const draftId = uuidv5(JSON.stringify(['happier.doc-passage-comment-draft.v1', passage.ref.serverId,
-                passage.ref.artifactId, passage.revision.headerVersion, passage.revision.bodyVersion,
-                passage.range.start, passage.range.end]), uuidv5.URL);
-            writeDiscussionSessionDraft({ scope, address: { kind: 'newDiscussion', draftId }, patch: { passage } });
-            return buildDiscussionRouteHref({ target: { kind: 'new', address: { serverId: scope.serverId }, draftId } });
-        },
+        /** The seeded draft, for a comment written in place (a Doc's margin) or on its own page (`href`). */
+        startPassageComment,
+        /** Seed the draft and return the new-Discussion page that writes it. */
+        beginPassageComment: (passage: DocPassageRefV1) => startPassageComment(passage).href,
         /**
          * Re-attach an existing passage thread to a fresh basis: the thread's own draft carries the passage
          * captured at the current revision, so the person's next comment is posted into that same thread
          * through `doc.comment.reply`. Nothing is sent and the old comments are not touched.
          */
         beginPassageReattach: (input: Readonly<{ discussionId: string; passage: DocPassageRefV1; returnArtifactId?: string }>) => {
-            writeDiscussionSessionDraft({ scope, address: { kind: 'discussion', discussionId: input.discussionId }, patch: { passage: input.passage } });
+            writeDiscussionSessionDraft({ scope, address: { kind: 'discussion', discussionId: input.discussionId },
+                patch: { passage: input.passage, replyTarget: null } });
             return buildDiscussionRouteHref({ target: { kind: 'discussion', address: { serverId: scope.serverId }, discussionId: input.discussionId },
                 ...(input.returnArtifactId ? { returnArtifactId: input.returnArtifactId } : {}) });
         },
@@ -115,38 +143,50 @@ export function createArtifactActionsClient(scope: ServerAccountScope,
          */
         beginProposalReply: (input: Readonly<{ proposalRef: DiscussionMessageRefV1; text: string; mentions: readonly ComposerStructuredInputMention[] }>) => {
             const { discussionId } = input.proposalRef.discussion;
-            seedDiscussionDraft({ scope, address: { kind: 'discussion', discussionId }, text: input.text, mentions: input.mentions });
+            seedDiscussionDraft({ scope, address: { kind: 'discussion', discussionId }, text: input.text, mentions: input.mentions,
+                replyTarget: { kind: 'message', messageId: input.proposalRef.messageId } });
             return buildDiscussionRouteHref({ target: { kind: 'discussion', address: { serverId: scope.serverId }, discussionId,
                 messageId: input.proposalRef.messageId } });
         },
         readDoc: (input: z.infer<typeof DocCollaborationActionInputSchemasV1['doc.read']>) => run('doc.read', input),
-        replyToPassage: (input: z.infer<typeof DocCollaborationActionInputSchemasV1['doc.comment.reply']>) => runMutation('doc.comment.reply', input),
-        proposeEdit: (input: z.infer<typeof DocCollaborationActionInputSchemasV1['doc.edit.propose']>) => runMutation('doc.edit.propose', input),
-        acceptEdit: (input: z.infer<typeof DocCollaborationActionInputSchemasV1['doc.edit.accept']>) => runMutation('doc.edit.accept', input),
-        declineEdit: (input: z.infer<typeof DocCollaborationActionInputSchemasV1['doc.edit.decline']>) => runMutation('doc.edit.decline', input),
-        createArtifact: (input: ArtifactActionInputV1<'artifact.create'>) => runMutation('artifact.create', input),
+        replyToPassage: (input: z.infer<typeof DocCollaborationActionInputSchemasV1['doc.comment.reply']>, operation?: ArtifactActionOperation) => runMutation('doc.comment.reply', input, operation),
+        proposeEdit: (input: z.infer<typeof DocCollaborationActionInputSchemasV1['doc.edit.propose']>, operation?: ArtifactActionOperation) => runMutation('doc.edit.propose', input, operation),
+        acceptEdit: (input: z.infer<typeof DocCollaborationActionInputSchemasV1['doc.edit.accept']>, operation?: ArtifactActionOperation) => runMutation('doc.edit.accept', input, operation),
+        declineEdit: (input: z.infer<typeof DocCollaborationActionInputSchemasV1['doc.edit.decline']>, operation?: ArtifactActionOperation) => runMutation('doc.edit.decline', input, operation),
+        createArtifact: (input: ArtifactActionInputV1<'artifact.create'>, operation?: ArtifactActionOperation) => runMutation('artifact.create', input, operation),
+        getArtifact: (artifactId: string) => run('artifact.get', { artifactId }),
+        exportArtifact: (input: ArtifactActionInputV1<'artifact.export'>, operation?: ArtifactActionOperation) => runMutation('artifact.export', input, operation),
         /** An explicit workspace wins; the captured Session remains the legacy source fallback. */
-        publishWorkspaceFile: (input: ArtifactActionInputV1<'artifact.publish_from_file'>, source?: Readonly<{ sessionId: string }>) =>
-            runMutation('artifact.publish_from_file', input, source ? { defaultSessionId: source.sessionId } : undefined),
-        setAccessGrant: (input: ArtifactAccessGrantSetInputV1) => runMutation('artifact.access.grants.set', input),
-        updateArtifact: (input: ArtifactActionInputV1<'artifact.update'>) => runMutation('artifact.update', input),
-        storageUsage: () => run('artifact.storage.usage', {}),
-        listRevisions: (artifactId: string) => run('artifact.revisions.list', { artifactId }),
+        publishWorkspaceFile: (input: ArtifactActionInputV1<'artifact.publish_from_file'>, source?: Readonly<{ sessionId: string }>, operation?: ArtifactActionOperation) =>
+            runMutation('artifact.publish_from_file', input, { ...operation, ...(source ? { defaultSessionId: source.sessionId } : {}) }),
+        setAccessGrant: (input: ArtifactAccessGrantSetInputV1, operation?: ArtifactActionOperation) => runMutation('artifact.access.grants.set', input, operation),
+        updateArtifact: (input: ArtifactActionInputV1<'artifact.update'>, operation?: ArtifactActionOperation) => runMutation('artifact.update', input, operation),
+        storageUsage: (input: StorageInventoryInputV1 = {}) => run(STORAGE_INVENTORY_READ_ACTION_ID_V1, input),
+        /** Clear a document's retained versions (the current version and its file stay). */
+        trimRevisions: (input: ArtifactActionInputV1<'artifact.revisions.trim'>, operation?: ArtifactActionOperation) =>
+            runMutation('artifact.revisions.trim', input, operation),
+        listRevisions,
         /** Who the document is shared with (its grant roster), for the page's audience line. */
         listAccessGrants: (artifactId: string) => run('artifact.access.grants.list', { artifactId }),
-        restoreRevision: (input: Readonly<{ artifactId: string; bodyVersion: number; expectedRevision: Readonly<{ headerVersion: number; bodyVersion: number }> }>) =>
-            runMutation('artifact.revisions.restore', input),
+        restoreRevision: (input: Readonly<{ artifactId: string; bodyVersion: number; expectedRevision: Readonly<{ headerVersion: number; bodyVersion: number }> }>, operation?: ArtifactActionOperation) =>
+            runMutation('artifact.revisions.restore', input, operation),
         deleteArtifact: (input: Readonly<{ artifactId: string; expectedRevision: Readonly<{ headerVersion: number; bodyVersion: number }> }>,
-            operation?: Pick<UiActionOperation, 'presentUserConfirmation'>) =>
+            operation?: ArtifactActionOperation) =>
             runMutation('artifact.delete', input, operation),
+        deleteDashboard: (input: z.infer<typeof WidgetInstanceActionInputSchemasV1['widgets.area.layout.delete']>, operation?: ArtifactActionOperation) =>
+            runMutation('widgets.area.layout.delete', input, operation),
     };
 }
 
 export type ArtifactActionsClient = ReturnType<typeof createArtifactActionsClient>;
 
-/** The Artifacts client for the active Account, or `null` while no Account is active. */
-export function useArtifactActionsClient(): ArtifactActionsClient | null {
-    const scope = useActiveServerAccountScope();
+/**
+ * The Artifacts client for the active Account, or for `home` when the caller reads one Home's own record (a Discussion
+ * on its Home); explicit `null` keeps an unresolved Home unavailable instead of using the active Account.
+ */
+export function useArtifactActionsClient(home?: ServerAccountScope | null): ArtifactActionsClient | null {
+    const active = useActiveServerAccountScope();
+    const scope = home === undefined ? active : home;
     const serverId = scope?.serverId ?? null;
     const accountId = scope?.accountId ?? null;
     return React.useMemo(
@@ -155,20 +195,95 @@ export function useArtifactActionsClient(): ArtifactActionsClient | null {
     );
 }
 
+/** The Account's storage read and where it stands: `failed` only while no read of this scope has landed. */
+export type StorageInventoryRead = Readonly<{
+    /** The first page's summary (totals, per-kind sizes, the limit), as the storage read owner reports it. */
+    inventory: StorageInventoryV1 | null;
+    /** Every page read so far, in the owner's order (largest first). */
+    items: readonly StorageInventoryItemV1[];
+    status: 'loading' | 'ready' | 'failed';
+    /** The owner's typed refusal while `status` is `failed`; `null` otherwise. */
+    failure: ArtifactActionFailure | null;
+    retry: () => void;
+    /** Reads the next page through the same Action; `null` when the owner reported no further page. */
+    more: (() => void) | null;
+    loadingMore: boolean;
+    /**
+     * The owner's typed refusal of the next page: the pages already read stay, and `more` asks for that same page
+     * again. `null` once a next page lands, or while none was refused.
+     */
+    moreFailure: ArtifactActionFailure | null;
+}>;
+
+type StorageInventorySelection = Readonly<Pick<StorageInventoryInputV1, 'scope' | 'kinds'> & {
+    /** The Home and Account to read; the active Account when absent (a Discussion's scope reads its own Home). */
+    home?: ServerAccountScope | null;
+    /**
+     * `false` for a reader that loads the Artifact headers its own page names: applying those first-seen headers
+     * advances the Artifacts' storage revision without any stored byte changing, so following it would read the
+     * inventory again for every page. Such a reader refreshes after its own deletions instead.
+     */
+    followStorageRevision?: boolean;
+}>;
+const NO_STORAGE_ITEMS: readonly StorageInventoryItemV1[] = Object.freeze([]);
+
 /**
- * Read the active Account's authoritative usage on mount and whenever stored Artifact versions
- * change. Retain the last successful read during refresh; never carry it to another
- * Account. The server, not the retained local heads, accounts for storage and revision bytes.
+ * Read the active Account's authoritative storage (`storage.inventory.read`, largest first) on mount, whenever stored
+ * Artifact versions change, and on Try again, one Action read per page; `more` reads the owner's next page. Retain the
+ * last successful read during refresh (a failed refresh keeps it); never carry it to another Account or selection. The
+ * server, not the retained local heads, accounts for storage and revision bytes.
  */
-export function useArtifactStorageUsage(): ArtifactStorageUsageV1 | null {
-    const client = useArtifactActionsClient();
-    const storageRevision = getStorage()((state) => state.artifactsStorageRevision);
-    const [snapshot, setSnapshot] = React.useState<Readonly<{ client: ArtifactActionsClient; usage: ArtifactStorageUsageV1 }> | null>(null);
+export function useStorageInventoryRead(selection?: StorageInventorySelection): StorageInventoryRead {
+    const client = useArtifactActionsClient(selection?.home);
+    const follow = selection?.followStorageRevision !== false;
+    const storageRevision = useStorage((state) => (follow ? state.artifactsStorageRevision : 0));
+    const [attempt, setAttempt] = React.useState(0);
+    const key = JSON.stringify({ scope: selection?.scope ?? null, kinds: selection?.kinds ?? null });
+    const input = React.useMemo((): StorageInventoryInputV1 => ({
+        ...(selection?.scope ? { scope: selection.scope } : {}), ...(selection?.kinds ? { kinds: [...selection.kinds] } : {}), sort: 'size_desc',
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the selection's value, not its identity, keys the read.
+    }), [key]);
+    const [snapshot, setSnapshot] = React.useState<Readonly<{ client: ArtifactActionsClient; key: string; pages: readonly [StorageInventoryV1, ...(StorageInventoryV1 | StorageInventoryContinuationV1)[]] }> | null>(null);
+    const [failed, setFailed] = React.useState<Readonly<{ client: ArtifactActionsClient; key: string; failure: ArtifactActionFailure }> | null>(null);
+    const [moreFailed, setMoreFailed] = React.useState<Readonly<{ client: ArtifactActionsClient; key: string; cursor: string;
+        failure: ArtifactActionFailure }> | null>(null);
+    const [loadingMore, setLoadingMore] = React.useState(false);
     React.useEffect(() => {
         if (!client) return;
         let current = true;
-        void client.storageUsage().then((outcome) => { if (current && outcome.ok) setSnapshot({ client, usage: outcome.value }); });
+        void client.storageUsage(input).then((outcome) => {
+            if (!current) return;
+            if (outcome.ok && 'totalBytes' in outcome.value) { setSnapshot({ client, key, pages: [outcome.value] }); setFailed(null); setMoreFailed(null); }
+            else setFailed({ client, key, failure: outcome.ok ? { code: 'artifact_action_failed' } : outcome.failure });
+        }, () => { if (current) setFailed({ client, key, failure: { code: 'artifact_action_failed' } }); });
         return () => { current = false; };
-    }, [client, storageRevision]);
-    return snapshot && snapshot.client === client ? snapshot.usage : null;
+    }, [client, input, key, storageRevision, attempt]);
+    const pages = snapshot && snapshot.client === client && snapshot.key === key ? snapshot.pages : null;
+    const nextCursor = pages?.[pages.length - 1]?.page?.nextCursor;
+    const more = React.useCallback(() => {
+        if (!client || !pages || !nextCursor || loadingMore) return;
+        setLoadingMore(true);
+        // A refused next page keeps the pages already read and the same cursor: More (the Retry) asks for it again.
+        const refused = (failure: ArtifactActionFailure) => setMoreFailed({ client, key, cursor: nextCursor, failure });
+        void client.storageUsage({ ...input, cursor: nextCursor, rowsOnly: true }).then((outcome) => {
+            if (!outcome.ok) { refused(outcome.failure); return; }
+            setMoreFailed(null);
+            setSnapshot((previous) => previous && previous.client === client && previous.key === key
+                ? { ...previous, pages: [...previous.pages, outcome.value] } : previous);
+        }, () => refused({ code: 'artifact_action_failed' })).finally(() => setLoadingMore(false));
+    }, [client, input, key, loadingMore, nextCursor, pages]);
+    const inventory = pages?.[0] ?? null;
+    const items = React.useMemo(() => pages ? pages.flatMap((page) => page.page?.items ?? []) : NO_STORAGE_ITEMS, [pages]);
+    const retry = React.useCallback(() => { setFailed(null); setAttempt((value) => value + 1); }, []);
+    const failure = inventory === null && client !== null && failed?.client === client && failed.key === key ? failed.failure : null;
+    const status = inventory !== null ? 'ready' : failure !== null ? 'failed' : 'loading';
+    const moreFailure = moreFailed && moreFailed.client === client && moreFailed.key === key && moreFailed.cursor === nextCursor
+        ? moreFailed.failure : null;
+    return React.useMemo(() => ({ inventory, items, status, failure, retry, more: nextCursor ? more : null, loadingMore, moreFailure }),
+        [inventory, items, status, failure, retry, nextCursor, more, loadingMore, moreFailure]);
+}
+
+/** The Account's stored numbers alone (the Artifacts page header), from the same read. */
+export function useArtifactStorageUsage(): StorageInventoryV1 | null {
+    return useStorageInventoryRead({ kinds: [] }).inventory;
 }

@@ -41,6 +41,7 @@ function toConversationIngressMessage(
  */
 export function mapDiscordMessageToSocketIngress(input: Readonly<{
   parsed: DiscordMessageParseResult;
+  durableDelivery?: true;
 }>): ConversationNormalizedIngressV1 | null {
   if (input.parsed.kind === 'notIngress') return null;
 
@@ -51,7 +52,7 @@ export function mapDiscordMessageToSocketIngress(input: Readonly<{
     v: 1,
     occurrenceId: evidence.occurrenceId,
     occurredAt: evidence.message.providerTimestamp,
-    transport: { kind: 'socket' },
+    transport: input.durableDelivery ? { kind: 'webhook', providerDeliveryId: evidence.occurrenceId } : { kind: 'socket' },
     endpoint: { ...evidence.endpoint },
     actor: { ...evidence.actor },
     message,

@@ -1,14 +1,27 @@
 import { describe, expect, it, vi } from 'vitest';
+import axios from 'axios';
 import {
   ProviderConnectionIdSchema,
   ProviderConnectionSecurityFingerprintV1Schema,
   ProviderCredentialTransportV1Schema,
   TeamCredentialDirectMaterialPreparationResponseV1Schema,
+  TeamCredentialDirectMaterialUpsertRequestV1Schema,
+  type TeamCredentialDirectMaterialUpsertRequestV1,
 } from '@happier-dev/protocol';
+import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
+import { materializeTeamCredentialDirectMaterialV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { computeTeamCredentialSourceMemberKeyV1 } from '@happier-dev/protocol/teams';
 
 import type { TeamCredentialSourceSnapshot } from '@/providers/broker/teamCredentialSourceSnapshot';
+import { QualifiedConnectedAccountMaterialError } from '../qualifiedConnectedAccountMaterialError';
 import { reconcileTeamCredentialDirectMaterial } from './reconcileTeamCredentialDirectMaterial';
+import { TeamCredentialDirectMaterialHttpContractError, upsertTeamCredentialDirectMaterial } from './teamCredentialDirectMaterialHttp';
+
+// Axios is the network boundary; producer, orchestration and wire admission stay real.
+vi.mock('axios', async importOriginal => {
+  const actual = await importOriginal<typeof import('axios')>();
+  return { ...actual, default: { ...actual.default, put: vi.fn() } };
+});
 
 const sourceMember = Object.freeze({
   kind: 'provider_credential_slot' as const,
@@ -39,8 +52,122 @@ const sourceSnapshot: TeamCredentialSourceSnapshot = Object.freeze({
 });
 const sourceMemberKey = computeTeamCredentialSourceMemberKeyV1(sourceMember);
 
+function storedBatch({ items }: TeamCredentialDirectMaterialUpsertRequestV1) {
+  return { results: items.map(({ recipientAccountId, sourceMemberKey, sourceVersion }) => ({
+    status: 'stored' as const, recipientAccountId, sourceMemberKey, sourceVersion,
+  })) };
+}
+
 describe('reconcileTeamCredentialDirectMaterial', () => {
-  it.each(['missing', 'unavailable', 'changed', 'replacement_rejected'] as const)('withdraws the captured publication when source configuration is %s', async (failure) => {
+  it.each(['current', 'rekeyed'] as const)('delivers one decryptable batch only while both recipients remain current (%s)', async state => {
+    const recipients = [new Uint8Array(32).fill(7), new Uint8Array(32).fill(9)].map((seed, index) => ({
+      seed, recipientAccountId: `recipient-${index}`, publicKey: deriveBoxPublicKeyFromSeed(seed),
+    }));
+    let publishedSourceVersion: string | null = null;
+    const delivered = new Map<string, unknown>();
+    const put = vi.mocked(axios.put).mockReset();
+    put.mockImplementation(async (_url, body) => ({
+      status: 200, data: { results: TeamCredentialDirectMaterialUpsertRequestV1Schema.parse(body).items.map(item => {
+        delivered.set(item.recipientAccountId, item.stored);
+        publishedSourceVersion = item.sourceVersion;
+        return { status: 'stored', recipientAccountId: item.recipientAccountId, sourceMemberKey: item.sourceMemberKey,
+          sourceVersion: item.sourceVersion };
+      }) },
+    }));
+    const page = TeamCredentialDirectMaterialPreparationResponseV1Schema.parse({
+      homeServerIdentityId: 'home', teamId: 'team', resourceId: 'resource', resourceRevision: 4,
+      source: { v: 1, kind: 'provider_connection', connectionId: sourceMember.connectionId,
+        connectionSecurityFingerprint: 'connection-security:v1:test', credentialSlotId: 'apiKey' },
+      sourceMember, sourceCredentialIncarnation: null, publishedSourceVersion,
+      recipients: recipients.map(recipient => ({ recipientAccountId: recipient.recipientAccountId,
+        recipientMode: 'e2ee', recipientContentPublicKeyFingerprint: `fingerprint-${recipient.recipientAccountId}`,
+        recipientContentPublicKey: Buffer.from(recipient.publicKey).toString('base64'),
+        expectedStoredSourceVersion: null, storedTupleCurrent: false })), nextCursor: null,
+    });
+    let reads = 0;
+    const result = await reconcileTeamCredentialDirectMaterial({
+      teamId: page.teamId, resourceId: page.resourceId, sourceMemberKey,
+      fetchPreparation: async () => {
+        reads++;
+        return { ...page, publishedSourceVersion,
+          recipients: state === 'rekeyed' && reads === 2 ? page.recipients.map((row, index) => index === 0
+            ? { ...row, recipientContentPublicKeyFingerprint: 'new-key' } : row) : page.recipients };
+      },
+      resolveSourceSnapshot: async () => sourceSnapshot,
+      upsert: body =>
+        upsertTeamCredentialDirectMaterial({
+          token: 'fixture-token', serverUrl: 'https://home.test', teamId: page.teamId, resourceId: page.resourceId,
+          body,
+        }),
+      withdrawPublication: async () => ({ ok: true }),
+    });
+    if (state === 'rekeyed') {
+      expect(result).toEqual({ ok: false, reason: 'source_changed', prepared: 0 });
+      expect(put).not.toHaveBeenCalled();
+      return;
+    }
+    expect(result).toEqual({ ok: true, prepared: 2 });
+    for (const recipient of recipients) {
+      const stored = delivered.get(recipient.recipientAccountId);
+      expect(stored).toMatchObject({ t: 'encrypted' });
+      expect(materializeTeamCredentialDirectMaterialV1({ stored, recipientMode: 'e2ee',
+        recipientSecretKeyOrSeed: recipient.seed, expected: {
+          homeServerIdentityId: page.homeServerIdentityId, teamId: page.teamId, resourceId: page.resourceId,
+          resourceRevision: page.resourceRevision, recipientAccountId: recipient.recipientAccountId,
+          sourceVersion: sourceSnapshot.currentness.sourceVersion, sourceMemberKey,
+        } })).toMatchObject({ material: sourceSnapshot.material });
+    }
+    expect(put).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['valid', 'invalid_request', 'invalid_response'] as const)(
+    'preserves the producer → HTTP contract through reconciliation (%s)', async mode => {
+      const page = TeamCredentialDirectMaterialPreparationResponseV1Schema.parse({
+        homeServerIdentityId: 'home', teamId: 'team', resourceId: 'resource', resourceRevision: 4,
+        source: { v: 1, kind: 'provider_connection', connectionId: sourceMember.connectionId,
+          connectionSecurityFingerprint: ProviderConnectionSecurityFingerprintV1Schema.parse('connection-security:v1:test'), credentialSlotId: 'apiKey' },
+        sourceMember, sourceCredentialIncarnation: null, publishedSourceVersion: null,
+        recipients: [{ recipientAccountId: 'a', recipientMode: 'plain', recipientContentPublicKeyFingerprint: null,
+          recipientContentPublicKey: null, expectedStoredSourceVersion: null, storedTupleCurrent: false }],
+        nextCursor: null,
+      });
+      const put = vi.mocked(axios.put).mockReset();
+      put.mockImplementation(async (_url, body) => ({ status: 200, data: mode === 'invalid_response' ? {} : {
+        results: TeamCredentialDirectMaterialUpsertRequestV1Schema.parse(body).items.map(item => ({
+          status: 'stored', recipientAccountId: item.recipientAccountId,
+          sourceMemberKey: item.sourceMemberKey, sourceVersion: item.sourceVersion,
+        })),
+      } }));
+      let preparationReads = 0;
+      const result = reconcileTeamCredentialDirectMaterial({
+        teamId: page.teamId, resourceId: page.resourceId, sourceMemberKey,
+        fetchPreparation: async () => { preparationReads++; return page; },
+        resolveSourceSnapshot: async () => sourceSnapshot,
+        upsert: async body => {
+          return await upsertTeamCredentialDirectMaterial({
+            token: 'fixture-token', serverUrl: 'https://home.test', teamId: page.teamId, resourceId: page.resourceId,
+            body: mode === 'invalid_request'
+              ? { items: body.items.map(item => ({ ...item, recipientAccountId: '' })) } : body,
+          });
+        },
+        withdrawPublication: async () => ({ ok: true }),
+      });
+      if (mode === 'valid') {
+        await expect(result).resolves.toEqual({ ok: true, prepared: 1 });
+        expect(put.mock.calls[0]?.[0]).toBe('https://home.test/v2/teams/team/credential-resources/resource/direct-material');
+        expect(TeamCredentialDirectMaterialUpsertRequestV1Schema.parse(put.mock.calls[0]?.[1]).items[0].stored).toMatchObject({
+          t: 'plain', v: { resourceId: 'resource', recipientAccountId: 'a' },
+        });
+      } else {
+        await expect(result).rejects.toBeInstanceOf(TeamCredentialDirectMaterialHttpContractError);
+      }
+      // A bad request never reaches the network; a contract failure settles without a re-poll.
+      expect(put).toHaveBeenCalledTimes(mode === 'invalid_request' ? 0 : 1);
+      expect(preparationReads).toBe(2);
+    },
+  );
+
+  it.each(['missing', 'unavailable', 'expiry_unavailable', 'changed', 'replacement_rejected'] as const)('withdraws the captured publication when source configuration is %s', async (failure) => {
     let published: string | null = 'source-v1';
     const page = TeamCredentialDirectMaterialPreparationResponseV1Schema.parse({
       homeServerIdentityId: 'home', teamId: 'team', resourceId: 'resource', resourceRevision: 4,
@@ -53,11 +180,16 @@ describe('reconcileTeamCredentialDirectMaterial', () => {
       teamId: 'team', resourceId: 'resource', sourceMemberKey,
       fetchPreparation: async () => page,
       resolveSourceSnapshot: async () => {
+        if (failure === 'expiry_unavailable') throw new QualifiedConnectedAccountMaterialError(
+          'access_only_expiry_unavailable', 'Reconnect this imported login to share it natively.');
         if (failure === 'unavailable') throw new Error('Saved Secret access removed');
         if (failure === 'missing') return null;
         return { ...sourceSnapshot, currentness: { ...sourceSnapshot.currentness, isCurrent: async () => failure !== 'changed' } };
       },
-      upsert: async () => ({ ok: false as const, reason: 'recipient_unavailable' }),
+      upsert: async ({ items }) => ({ results: items.map(item => ({
+        status: 'unavailable', recipientAccountId: item.recipientAccountId,
+        sourceMemberKey: item.sourceMemberKey, reason: 'recipient_binding_changed',
+      })) }),
       withdrawPublication: async (expected: Readonly<{ expectedResourceRevision: number; expectedPublishedSourceVersion: string }>) => {
         if (expected.expectedResourceRevision !== 4 || expected.expectedPublishedSourceVersion !== published) return { ok: false as const };
         published = null;
@@ -65,6 +197,7 @@ describe('reconcileTeamCredentialDirectMaterial', () => {
       },
     });
     expect(result.ok).toBe(false);
+    if (failure === 'expiry_unavailable') expect(result).toEqual({ ok: false, reason: 'access_only_expiry_unavailable', prepared: 0 });
     expect(published).toBeNull();
   });
 
@@ -92,7 +225,7 @@ describe('reconcileTeamCredentialDirectMaterial', () => {
     }>) => (
       input.cursor === 'next' ? secondPage : firstPage
     ));
-    const upsert = vi.fn(async () => ({ ok: true as const }));
+    const upsert = vi.fn(async (body: TeamCredentialDirectMaterialUpsertRequestV1) => storedBatch(body));
 
     await expect(reconcileTeamCredentialDirectMaterial({
       teamId: 'team', resourceId: 'resource', sourceMemberKey,
@@ -105,15 +238,10 @@ describe('reconcileTeamCredentialDirectMaterial', () => {
     expect(fetchPreparation).toHaveBeenNthCalledWith(1, expect.objectContaining({ cursor: undefined }));
     expect(fetchPreparation).toHaveBeenCalledWith(expect.objectContaining({ cursor: 'next' }));
     expect(upsert).toHaveBeenCalledTimes(2);
-    expect(upsert).toHaveBeenNthCalledWith(1, expect.objectContaining({ expectedPublishedSourceVersion: 'source-v1' }));
-    expect(upsert).toHaveBeenNthCalledWith(2, expect.objectContaining({ expectedPublishedSourceVersion: 'source-v2' }));
+    expect(upsert.mock.calls.map(([body]) => body.items[0]?.expectedPublishedSourceVersion)).toEqual(['source-v1', 'source-v2']);
   });
 
-  // The Home advances the resource's published source version on the first
-  // tuple of a run, so the remaining recipients of the same page must be
-  // fenced against the version this run just published, not the one captured
-  // before it.
-  it('carries the version this run published into the remaining recipients of the page', async () => {
+  it('counts a stored recipient even when the same batch refuses another recipient', async () => {
     let publishedSourceVersion: string | null = null;
     const page = () => TeamCredentialDirectMaterialPreparationResponseV1Schema.parse({
       homeServerIdentityId: 'home', teamId: 'team', resourceId: 'resource', resourceRevision: 4,
@@ -125,20 +253,23 @@ describe('reconcileTeamCredentialDirectMaterial', () => {
       ],
       nextCursor: null,
     });
-    const upsert = vi.fn(async (item: Readonly<{ sourceVersion: string }>) => {
-      publishedSourceVersion = item.sourceVersion;
-      return { ok: true as const };
+    const upsert = vi.fn(async (body: TeamCredentialDirectMaterialUpsertRequestV1) => {
+      const [first, second] = storedBatch(body).results;
+      publishedSourceVersion = second!.sourceVersion;
+      return { results: [{ status: 'unavailable' as const, recipientAccountId: first!.recipientAccountId,
+        sourceMemberKey: first!.sourceMemberKey, reason: 'recipient_binding_changed' as const }, second!] };
     });
+    const withdrawPublication = vi.fn(async () => ({ ok: true }));
 
     await expect(reconcileTeamCredentialDirectMaterial({
       teamId: 'team', resourceId: 'resource', sourceMemberKey,
       fetchPreparation: vi.fn(async () => page()),
       resolveSourceSnapshot: vi.fn(async () => sourceSnapshot),
       upsert,
-      withdrawPublication: async () => ({ ok: true }),
-    })).resolves.toEqual({ ok: true, prepared: 2 });
-    expect(upsert).toHaveBeenNthCalledWith(1, expect.objectContaining({ expectedPublishedSourceVersion: null }));
-    expect(upsert).toHaveBeenNthCalledWith(2, expect.objectContaining({ expectedPublishedSourceVersion: 'source-v2' }));
+      withdrawPublication,
+    })).resolves.toEqual({ ok: false, reason: 'recipient_binding_changed', prepared: 1 });
+    expect(upsert.mock.calls.map(([body]) => body.items.map(item => item.expectedPublishedSourceVersion))).toEqual([[null, null]]);
+    expect(withdrawPublication).not.toHaveBeenCalled();
   });
 
   // Child 06 L10D-R13: preparation reconciles only missing or stale tuples.
@@ -156,7 +287,7 @@ describe('reconcileTeamCredentialDirectMaterial', () => {
       ],
       nextCursor: null,
     });
-    const upsert = vi.fn(async (_item: Readonly<{ recipientAccountId: string }>) => ({ ok: true as const }));
+    const upsert = vi.fn(async (body: TeamCredentialDirectMaterialUpsertRequestV1) => storedBatch(body));
 
     await expect(reconcileTeamCredentialDirectMaterial({
       teamId: 'team', resourceId: 'resource', sourceMemberKey,
@@ -165,15 +296,13 @@ describe('reconcileTeamCredentialDirectMaterial', () => {
       upsert,
       withdrawPublication: async () => ({ ok: true }),
     })).resolves.toEqual({ ok: true, prepared: 2 });
-    expect(upsert.mock.calls.map(([item]) => item.recipientAccountId)).toEqual(['rekeyed', 'missing']);
+    expect(upsert.mock.calls.flatMap(([body]) => body.items.map(item => item.recipientAccountId))).toEqual(['rekeyed', 'missing']);
 
-    // The same Home-current tuple is stale once the source itself moved on.
-    // The Home publishes the new version with the first accepted tuple, so the
-    // fake Home answers every later preparation read with it.
+    // The same Home-current tuple needs repair once the source changes.
     let published = 'source-v2';
-    const rotatedUpsert = vi.fn(async (item: Readonly<{ recipientAccountId: string; sourceVersion: string }>) => {
-      published = item.sourceVersion;
-      return { ok: true as const };
+    const rotatedUpsert = vi.fn(async (body: TeamCredentialDirectMaterialUpsertRequestV1) => {
+      published = body.items[0]!.sourceVersion;
+      return storedBatch(body);
     });
     await expect(reconcileTeamCredentialDirectMaterial({
       teamId: 'team', resourceId: 'resource', sourceMemberKey,
@@ -185,7 +314,7 @@ describe('reconcileTeamCredentialDirectMaterial', () => {
       upsert: rotatedUpsert,
       withdrawPublication: async () => ({ ok: true }),
     })).resolves.toEqual({ ok: true, prepared: 3 });
-    expect(rotatedUpsert.mock.calls.map(([item]) => item.recipientAccountId)).toEqual(['current', 'rekeyed', 'missing']);
+    expect(rotatedUpsert.mock.calls.flatMap(([body]) => body.items.map(item => item.recipientAccountId))).toEqual(['current', 'rekeyed', 'missing']);
   });
 
   it('fails closed when the preparation source member differs from the canonical snapshot', async () => {

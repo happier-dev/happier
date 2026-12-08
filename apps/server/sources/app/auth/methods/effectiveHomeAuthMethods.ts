@@ -14,14 +14,20 @@ import type { AuthMethodActionId, EffectiveAuthMethodAction } from "@/app/auth/m
 import { resolveAllowedAccountProvisionModes, resolveRecommendedAccountProvisionMode } from "@/app/auth/methods/accountProvisionModes";
 import { resolveAuthMethodRegistry } from "@/app/auth/methods/registry";
 import { resolveEffectiveHomeSignInServicePolicy } from "@/app/auth/methods/signInServicePolicy";
-import { listProviderDescriptorsInTx, resolveOAuthRuntimeByIdInTx, type ProviderDescriptorResolution } from "@/app/auth/providers/identityProviderCatalog";
+import { listProviderDescriptorsInTx, listStaticHomeProviderDescriptorsIfComplete, resolveOAuthRuntimeByIdInTx, type ProviderDescriptorResolution } from "@/app/auth/providers/identityProviderCatalog";
 import { HOME_PROVIDER_CONTEXT } from "@/app/auth/providers/providerReference";
 import { resolveAccountDirectoryFeature } from "@/app/features/accountDirectoryFeature";
+import {
+    createTrackedEnvProxy,
+    matchesTrackedEnvSnapshot,
+    type TrackedEnvSnapshot,
+} from "@/app/features/catalog/resolveServerFeaturePayload";
 import { readHomeGovernancePolicyInTx, resolveTeamProviderKindPolicy, type HomeGovernancePolicyRecord } from "@/app/home/governance/governancePolicy";
 import { applyHomeAuthenticationPolicyToEnv } from "@/app/home/governance/homeAuthenticationPolicyEnv";
 import { readTeamIdentityConnectionInTx } from "@/app/teams/identity/teamIdentityConnectionLifecycle";
-import { inTx, type Tx } from "@/storage/inTx";
+import { inReadSnapshot, type Tx } from "@/storage/inTx";
 import type { TeamOAuthAdmissionSource } from "@/app/teams/memberships/teamOAuthAdmissionSource";
+import type { TeamAuthenticationReadCapture } from '@/app/auth/entry/teamAuthenticationReadCapture';
 
 export type EffectiveHomeAuthMethodsResult =
     | Readonly<{
@@ -45,31 +51,17 @@ function normalizeId(value: string): string {
     return value.trim().toLowerCase();
 }
 
-/**
- * Resolves the complete current Home authentication decision, including managed providers.
- * Request admission and auth-entry publication consume this owner rather than reconstructing
- * managed availability from catalog rows or deployment feature metadata.
- */
-async function resolveEffectiveHomeAuthMethodsForPolicyInTx(
-    tx: Tx,
-    input: Readonly<{
-        env: NodeJS.ProcessEnv;
-        homeAuthenticationPolicy: HomeAuthenticationPolicyReadV1;
-        homeGovernancePolicy?: HomeGovernancePolicyRecord;
-        emailDeliveryReady?: boolean;
-        admission?: Readonly<{ kind: "team_invitation" | "team_provisioned_identity" | "team_jit_identity" }>;
-    }>,
-): Promise<HomeAuthenticationAvailabilityCapture> {
-    if (input.homeAuthenticationPolicy.status === "unreadable") {
-        return { effectiveHome: { status: "unavailable" }, providerDescriptors: [] };
-    }
-
-    // The Home policy decides in both directions where the deployment left a key unset (§3.4).
-    const env = applyHomeAuthenticationPolicyToEnv(input.env, input.homeAuthenticationPolicy);
-
+function buildEffectiveHomeAuthMethodsFromDescriptors(input: Readonly<{
+    env: NodeJS.ProcessEnv;
+    homeAuthenticationPolicy: HomeAuthenticationPolicyReadV1;
+    providerDescriptors: readonly ProviderDescriptorResolution[];
+    emailDeliveryReady?: boolean;
+    admission?: Readonly<{ kind: "team_invitation" | "team_provisioned_identity" | "team_jit_identity" }>;
+}>): HomeAuthenticationAvailabilityCapture {
+    const { env, providerDescriptors } = input;
     const policy = resolveAuthPolicyFromEnv(env);
     const baseDecisions = resolveEffectiveAuthMethodDecisions({
-        env: env,
+        env,
         homeAuthenticationPolicy: input.homeAuthenticationPolicy,
         ...(input.emailDeliveryReady === undefined ? {} : { emailDeliveryReady: input.emailDeliveryReady }),
         ...(input.admission === undefined ? {} : { admission: input.admission }),
@@ -78,7 +70,6 @@ async function resolveEffectiveHomeAuthMethodsForPolicyInTx(
     const allowedProvisionModes = resolveAllowedAccountProvisionModes(env);
     const recommendedProvisionMode = resolveRecommendedAccountProvisionMode(env);
     const providerActions = createProviderAuthMethodActionTable(env);
-    const providerDescriptors = await listProviderDescriptorsInTx(tx, env, HOME_PROVIDER_CONTEXT, input.homeGovernancePolicy);
     const managedDecisions = providerDescriptors
         .flatMap(({ descriptor: details, reference, providerKind }) => {
             if (reference.source !== "managed" || existingIds.has(reference.id)) return [];
@@ -126,12 +117,45 @@ async function resolveEffectiveHomeAuthMethodsForPolicyInTx(
     };
 }
 
+/**
+ * Resolves the complete current Home authentication decision, including managed providers.
+ * Request admission and auth-entry publication consume this owner rather than reconstructing
+ * managed availability from catalog rows or deployment feature metadata.
+ */
+async function resolveEffectiveHomeAuthMethodsForPolicyInTx(
+    tx: Tx,
+    input: Readonly<{
+        env: NodeJS.ProcessEnv;
+        homeAuthenticationPolicy: HomeAuthenticationPolicyReadV1;
+        homeGovernancePolicy?: HomeGovernancePolicyRecord;
+        emailDeliveryReady?: boolean;
+        admission?: Readonly<{ kind: "team_invitation" | "team_provisioned_identity" | "team_jit_identity" }>;
+    }>,
+    readCapture?: TeamAuthenticationReadCapture,
+): Promise<HomeAuthenticationAvailabilityCapture> {
+    if (input.homeAuthenticationPolicy.status === "unreadable") {
+        return { effectiveHome: { status: "unavailable" }, providerDescriptors: [] };
+    }
+
+    // The Home policy decides in both directions where the deployment left a key unset (§3.4).
+    const env = applyHomeAuthenticationPolicyToEnv(input.env, input.homeAuthenticationPolicy);
+    const providerDescriptors = await listProviderDescriptorsInTx(tx, env, HOME_PROVIDER_CONTEXT, input.homeGovernancePolicy, readCapture);
+    return buildEffectiveHomeAuthMethodsFromDescriptors({
+        env,
+        homeAuthenticationPolicy: input.homeAuthenticationPolicy,
+        providerDescriptors,
+        ...(input.emailDeliveryReady === undefined ? {} : { emailDeliveryReady: input.emailDeliveryReady }),
+        ...(input.admission === undefined ? {} : { admission: input.admission }),
+    });
+}
+
 export async function captureHomeAuthenticationAvailabilityInTx(
     tx: Tx,
     input: Parameters<typeof resolveEffectiveHomeAuthMethodsInTx>[1],
+    readCapture?: TeamAuthenticationReadCapture,
 ): Promise<HomeAuthenticationAvailabilityCapture> {
     const home = input.homeGovernancePolicy
-        ?? (input.homeAuthenticationPolicyOverride === undefined ? await readHomeGovernancePolicyInTx(tx) : undefined);
+        ?? (input.homeAuthenticationPolicyOverride === undefined ? await readHomeGovernancePolicyInTx(tx, readCapture) : undefined);
     const authentication = input.homeAuthenticationPolicyOverride ?? home!.authentication;
     return await resolveEffectiveHomeAuthMethodsForPolicyInTx(tx, {
         env: input.env,
@@ -139,7 +163,7 @@ export async function captureHomeAuthenticationAvailabilityInTx(
         ...(input.admission === undefined ? {} : { admission: input.admission }),
         homeAuthenticationPolicy: authentication,
         ...(home === undefined ? {} : { homeGovernancePolicy: home }),
-    });
+    }, readCapture);
 }
 
 /** Resolves the persisted Home policy through the same effective owner. */
@@ -158,10 +182,108 @@ export async function resolveEffectiveHomeAuthMethodsInTx(
     return (await captureHomeAuthenticationAvailabilityInTx(tx, input)).effectiveHome;
 }
 
+type CachedStaticHomeAuthMethodsEntry = Readonly<{
+    policyKey: string;
+    emailReadyKey: -1 | 0 | 1;
+    admissionKey: string;
+    snapshot: TrackedEnvSnapshot;
+    result: EffectiveHomeAuthMethodsResult;
+}>;
+
+const STATIC_HOME_AUTH_METHODS_CACHE_MAX_ENTRIES = 16;
+const staticHomeAuthMethodsCache: CachedStaticHomeAuthMethodsEntry[] = [];
+
 export async function resolveEffectiveHomeAuthMethods(
-    input: Readonly<{ env: NodeJS.ProcessEnv; emailDeliveryReady?: boolean }>,
+    input: Readonly<{
+        env: NodeJS.ProcessEnv;
+        emailDeliveryReady?: boolean;
+        admission?: Readonly<{ kind: "team_invitation" | "team_provisioned_identity" | "team_jit_identity" }>;
+        /** Already captured by the request's Home snapshot, avoiding a duplicate DB read. */
+        homeGovernancePolicy?: HomeGovernancePolicyRecord;
+    }>,
 ): Promise<EffectiveHomeAuthMethodsResult> {
-    return await inTx(async (tx) => await resolveEffectiveHomeAuthMethodsInTx(tx, input));
+    if (input.homeGovernancePolicy !== undefined) {
+        const authentication = input.homeGovernancePolicy.authentication;
+        if (authentication.status === "unreadable") {
+            return { status: "unavailable" };
+        }
+        const env = applyHomeAuthenticationPolicyToEnv(input.env, authentication);
+        const policyKey = authentication.status === "inherited"
+            ? "inherited"
+            : JSON.stringify(authentication.policy);
+        const emailReadyKey: -1 | 0 | 1 = input.emailDeliveryReady === true
+            ? 1
+            : input.emailDeliveryReady === false
+                ? 0
+                : -1;
+        const admissionKey = input.admission?.kind ?? "";
+        for (let i = 0; i < staticHomeAuthMethodsCache.length; i += 1) {
+            const entry = staticHomeAuthMethodsCache[i]!;
+            if (
+                entry.policyKey !== policyKey
+                || entry.emailReadyKey !== emailReadyKey
+                || entry.admissionKey !== admissionKey
+                || !matchesTrackedEnvSnapshot(env, entry.snapshot, false)
+            ) {
+                continue;
+            }
+            if (i > 0) {
+                staticHomeAuthMethodsCache.splice(i, 1);
+                staticHomeAuthMethodsCache.unshift(entry);
+            }
+            return entry.result;
+        }
+        const tracker = createTrackedEnvProxy(env);
+        const staticDescriptors = listStaticHomeProviderDescriptorsIfComplete(tracker.proxy);
+        if (staticDescriptors !== null) {
+            const effectiveHome = Object.freeze(buildEffectiveHomeAuthMethodsFromDescriptors({
+                env: tracker.proxy,
+                homeAuthenticationPolicy: authentication,
+                providerDescriptors: staticDescriptors,
+                ...(input.emailDeliveryReady === undefined ? {} : { emailDeliveryReady: input.emailDeliveryReady }),
+                ...(input.admission === undefined ? {} : { admission: input.admission }),
+            }).effectiveHome);
+            const snapshot = tracker.snapshot(false);
+            if (snapshot) {
+                staticHomeAuthMethodsCache.unshift({
+                    policyKey,
+                    emailReadyKey,
+                    admissionKey,
+                    snapshot,
+                    result: effectiveHome,
+                });
+                if (staticHomeAuthMethodsCache.length > STATIC_HOME_AUTH_METHODS_CACHE_MAX_ENTRIES) {
+                    staticHomeAuthMethodsCache.length = STATIC_HOME_AUTH_METHODS_CACHE_MAX_ENTRIES;
+                }
+            }
+            return effectiveHome;
+        }
+    }
+    return await inReadSnapshot(async (tx) => await resolveEffectiveHomeAuthMethodsInTx(tx, input));
+}
+
+function findHomeAuthMethodDecision(result: EffectiveHomeAuthMethodsResult, methodId: string): EffectiveAuthMethodDecision | undefined {
+    if (result.status !== "ready") return undefined;
+    const id = normalizeId(methodId);
+    return result.decisions.find((decision) => decision.id === id);
+}
+
+function isAuthMethodActionEnabled(
+    decision: EffectiveAuthMethodDecision | undefined,
+    actionId: AuthMethodActionId,
+    mode?: EffectiveAuthMethodAction["mode"],
+): boolean {
+    return decision?.actions.some((action) => action.enabled
+        && action.id === actionId
+        && (mode === undefined || action.mode === mode || action.mode === "either")) === true;
+}
+
+/** Ordinary admission may ask several action questions of one request's policy. */
+export async function captureOrdinaryHomeAuthMethodActions(input: Readonly<{ env: NodeJS.ProcessEnv; methodId: string }>) {
+    const decision = await inReadSnapshot(async tx =>
+        findHomeAuthMethodDecision(await resolveEffectiveHomeAuthMethodsInTx(tx, { env: input.env }), input.methodId));
+    return (actionId: AuthMethodActionId, mode: EffectiveAuthMethodAction["mode"]) =>
+        isAuthMethodActionEnabled(decision, actionId, mode);
 }
 
 export async function isEffectiveHomeAuthMethodActionEnabledInTx(
@@ -172,17 +294,18 @@ export async function isEffectiveHomeAuthMethodActionEnabledInTx(
         actionId: AuthMethodActionId;
         mode?: EffectiveAuthMethodAction["mode"];
         admission?: HomeAuthMethodAdmissionContext;
+        /** Already read by the enclosing transaction or request snapshot. */
+        homeGovernancePolicy?: HomeGovernancePolicyRecord;
     }>,
 ): Promise<boolean> {
     const result = await resolveEffectiveHomeAuthMethodsInTx(tx, {
         env: input.env,
         ...(input.admission ? { admission: input.admission } : {}),
+        ...(input.homeGovernancePolicy ? { homeGovernancePolicy: input.homeGovernancePolicy } : {}),
     });
     if (result.status !== "ready") return false;
-    const decision = result.decisions.find((candidate) => candidate.id === normalizeId(input.methodId));
-    const ordinaryEnabled = decision?.actions.some((action) => action.enabled
-        && action.id === input.actionId
-        && (input.mode === undefined || action.mode === input.mode || action.mode === "either")) === true;
+    const ordinaryEnabled = isAuthMethodActionEnabled(findHomeAuthMethodDecision(result, input.methodId),
+        input.actionId, input.mode);
     if (ordinaryEnabled && (!input.admission
         || !("connectionId" in input.admission)
         || input.admission.connectionId === null)) return true;
@@ -194,7 +317,7 @@ export async function isEffectiveHomeAuthMethodActionEnabledInTx(
     if (normalizeId(admission.providerId) !== normalizeId(input.methodId)) return false;
     const requestedAccountMode = input.mode === "keyed" ? "e2ee" : input.mode === "keyless" ? "plain" : null;
     const [governance, team, connectionRead, runtime] = await Promise.all([
-        readHomeGovernancePolicyInTx(tx),
+        input.homeGovernancePolicy ? Promise.resolve(input.homeGovernancePolicy) : readHomeGovernancePolicyInTx(tx),
         tx.team.findUnique({
             where: { id: admission.teamId },
             select: { admissionMode: true, archivedAt: true },
@@ -256,7 +379,25 @@ export async function isEffectiveHomeAuthMethodActionEnabled(
         actionId: AuthMethodActionId;
         mode?: EffectiveAuthMethodAction["mode"];
         admission?: HomeAuthMethodAdmissionContext;
+        /** Already captured by the request's Home snapshot, avoiding a duplicate DB read. */
+        homeGovernancePolicy?: HomeGovernancePolicyRecord;
     }>,
 ): Promise<boolean> {
-    return await inTx(async (tx) => await isEffectiveHomeAuthMethodActionEnabledInTx(tx, input));
+    const hasTeamConnectionAdmission = input.admission !== undefined
+        && "connectionId" in input.admission
+        && input.admission.connectionId !== null;
+    if (input.homeGovernancePolicy !== undefined && !hasTeamConnectionAdmission) {
+        const result = await resolveEffectiveHomeAuthMethods({
+            env: input.env,
+            homeGovernancePolicy: input.homeGovernancePolicy,
+            ...(input.admission ? { admission: input.admission } : {}),
+        });
+        if (result.status !== "ready") return false;
+        return isAuthMethodActionEnabled(
+            findHomeAuthMethodDecision(result, input.methodId),
+            input.actionId,
+            input.mode,
+        );
+    }
+    return await inReadSnapshot(async (tx) => await isEffectiveHomeAuthMethodActionEnabledInTx(tx, input));
 }

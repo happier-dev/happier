@@ -1,14 +1,17 @@
 import * as React from 'react';
+import { OrganizationPolicyFieldNotice, readOrganizationPolicyFieldState } from '@/components/organizationPolicy/OrganizationPolicyFieldNotice';
+import { moveAccountCredentialJourneyToMain } from '@/auth/flows/accountCredentialJourney';
 import { View } from 'react-native';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { AccountServiceContinuation } from '@/components/account/auth/AccountServiceContinuation';
 import { AccountServiceHomeAuthenticationAdapter } from '@/components/account/auth/AccountServiceHomeAuthenticationAdapter';
-import { describeAccountServiceFailure } from '@/components/account/auth/accountServiceFailurePresentation';
+import { describeAccountDirectoryMutationFailure, describeAccountHomeUnlinkFailure, describeAccountServiceFailure } from '@/components/account/auth/accountServiceFailurePresentation';
 import {
     launchAccountServiceOAuthAuthentication,
     projectAccountServiceMethodStrip,
     describeAccountServiceAuthenticationAction,
 } from '@/components/account/auth/accountServiceAuthenticationActions';
+import { OAuthBrowserWaitStep, type OAuthBrowserWait } from '@/components/account/auth/OAuthBrowserWaitStep';
 import { useAccountServiceEntryOptions } from '@/components/account/auth/useAccountServiceEntryOptions';
 import { resolveAccountServiceDisplayName } from '@/components/account/auth/accountServiceDisplayName';
 import { AUTHENTICATED_ACCOUNT_ENTRY_ROUTE } from '@/components/navigation/accountEntry/authenticatedAccountEntryRoute';
@@ -151,6 +154,7 @@ function projectEnrollmentFailure(result: AccountPostAuthResult | null): Enrollm
  * signed in. Changing the service opens in place.
  */
 export function AccountServiceSettingsSection(): React.ReactElement {
+    const policy = readOrganizationPolicyFieldState('accountService');
     const router = useRouter();
     const { theme } = useUnistyles();
     const activeServer = useActiveServerSnapshot();
@@ -178,6 +182,7 @@ export function AccountServiceSettingsSection(): React.ReactElement {
     const serviceKey = accountServiceKey(endpoint);
     const [busy, setBusy] = React.useState(false);
     const [pendingMethod, setPendingMethod] = React.useState<string | null>(null);
+    const [browserWait, setBrowserWait] = React.useState<Readonly<{ serviceKey: string; wait: OAuthBrowserWait }> | null>(null);
     const [credentialView, setCredentialView] = React.useState<AccountServiceCredentialView>({
         kind: 'loading',
         serviceKey,
@@ -253,6 +258,11 @@ export function AccountServiceSettingsSection(): React.ReactElement {
     const connected = connectionKind === 'connected';
     const directoryRefreshing = directorySnapshot?.status === 'loading';
 
+    const isServiceInvalidated = React.useCallback((target: Pick<ServiceAttempt, 'serviceInvalidationRevision' | 'serviceKey'>) => (
+        serviceInvalidationRevisionRef.current !== target.serviceInvalidationRevision
+        || serviceKeyRef.current !== target.serviceKey
+    ), []);
+
     const beginAttempt = React.useCallback((targetServiceKey: string): Readonly<{
         attempt: ServiceAttempt;
         shouldCancel: () => boolean;
@@ -267,12 +277,9 @@ export function AccountServiceSettingsSection(): React.ReactElement {
         return {
             attempt,
             shouldCancel: () => activeAttemptRef.current !== attempt || serviceKeyRef.current !== attempt.serviceKey,
-            shouldInvalidateContinuation: () => (
-                serviceInvalidationRevisionRef.current !== attempt.serviceInvalidationRevision
-                || serviceKeyRef.current !== attempt.serviceKey
-            ),
+            shouldInvalidateContinuation: () => isServiceInvalidated(attempt),
         };
-    }, []);
+    }, [isServiceInvalidated]);
 
     const invalidateAttempts = React.useCallback(() => {
         continuationAbortRef.current?.abort();
@@ -438,6 +445,9 @@ export function AccountServiceSettingsSection(): React.ReactElement {
      */
     const startSignIn = React.useCallback(async (method: AccountDirectoryAuthenticationAction) => {
         if (!discovery || pendingMethod) return;
+        if (await moveAccountCredentialJourneyToMain({ kind: 'account_directory', request: {
+            service: discovery, intent: { kind: 'refresh' }, returnTo: '/settings/account',
+        } })) return;
         const { execution } = method;
         if (execution.kind === 'email_password') {
             setPasswordForm({ serviceKey, view: execution.action === 'provision' ? 'create' : 'sign_in' });
@@ -453,11 +463,16 @@ export function AccountServiceSettingsSection(): React.ReactElement {
             const outcome = await launchAccountServiceOAuthAuthentication({
                 authority: createVerifiedAccountServiceAuthority(discovery),
                 execution,
+                presentation: method.method.presentation,
                 intent: { kind: 'refresh' },
                 returnTo: AUTHENTICATED_ACCOUNT_ENTRY_ROUTE,
                 accountEntryReturnTo: '/settings/account',
                 transport: entry.transport,
                 isCurrent: () => serviceKeyRef.current === serviceKey,
+                onBrowserHandoff: (handoff) => setBrowserWait({ serviceKey, wait: {
+                    ...handoff,
+                    destination: { kind: 'find_homes' },
+                } }),
             });
             if (outcome === 'failed') {
                 await Modal.alertAsync(t('welcome.signInServiceUnavailableTitle'), t('errors.operationFailed'));
@@ -503,8 +518,8 @@ export function AccountServiceSettingsSection(): React.ReactElement {
             if (shouldCancel()) return;
             const snapshot = await directorySession.refresh();
             if (shouldCancel()) return;
-        } catch {
-            if (!shouldCancel()) await Modal.alertAsync(t('common.error'), t('errors.operationFailed'));
+        } catch (error) {
+            if (!shouldCancel()) await Modal.alertAsync(t('common.error'), describeAccountDirectoryMutationFailure(error, 'set_preferred'));
         } finally {
             setPendingRowActions((current) => {
                 const next = { ...current };
@@ -533,8 +548,8 @@ export function AccountServiceSettingsSection(): React.ReactElement {
             if (shouldCancel()) return;
             await directorySession.refresh();
             if (shouldCancel()) return;
-        } catch {
-            if (!shouldCancel()) await Modal.alertAsync(t('common.error'), t('errors.operationFailed'));
+        } catch (error) {
+            if (!shouldCancel()) await Modal.alertAsync(t('common.error'), describeAccountDirectoryMutationFailure(error, 'remove'));
         } finally {
             setPendingRowActions((current) => {
                 const next = { ...current };
@@ -546,6 +561,8 @@ export function AccountServiceSettingsSection(): React.ReactElement {
 
     const unlinkHome = React.useCallback(async (homeServerIdentityId: string, label: string) => {
         if (!verifiedAccountServiceIdentity || pendingRowActions[homeServerIdentityId]) return;
+        const target = { serviceKey, serviceInvalidationRevision: serviceInvalidationRevisionRef.current };
+        const shouldCancel = () => isServiceInvalidated(target);
         const confirmed = await Modal.confirm(
             t('settingsAccount.accountServiceUnlinkHomeConfirmTitle', { label, accountService: verifiedAccountServiceName }),
             t('settingsAccount.accountServiceUnlinkHomeConfirmBody', { label, accountService: verifiedAccountServiceName }),
@@ -555,8 +572,7 @@ export function AccountServiceSettingsSection(): React.ReactElement {
                 destructive: true,
             },
         );
-        if (!confirmed) return;
-        const shouldCancel = () => serviceKeyRef.current !== serviceKey;
+        if (!confirmed || shouldCancel()) return;
         setPendingRowActions((current) => ({ ...current, [homeServerIdentityId]: 'unlink' }));
         try {
             const result = await revokeAuthenticatedHomeLink({
@@ -565,7 +581,7 @@ export function AccountServiceSettingsSection(): React.ReactElement {
                 shouldCancel,
             });
             if (result.kind !== 'unlinked' && !shouldCancel()) {
-                await Modal.alertAsync(t('common.error'), t('errors.operationFailed'));
+                await Modal.alertAsync(t('common.error'), describeAccountHomeUnlinkFailure(result, label));
             }
         } finally {
             setPendingRowActions((current) => {
@@ -574,12 +590,12 @@ export function AccountServiceSettingsSection(): React.ReactElement {
                 return next;
             });
         }
-    }, [pendingRowActions, serviceKey, verifiedAccountServiceIdentity, verifiedAccountServiceName]);
+    }, [isServiceInvalidated, pendingRowActions, serviceKey, verifiedAccountServiceIdentity, verifiedAccountServiceName]);
 
     const continueHome = React.useCallback(async (homeServerIdentityId: string, kind: 'link' | 'enroll') => {
         if (!directorySessionBinding || pendingRowActions[homeServerIdentityId]) return;
         if (pendingEnrollment?.serviceKey === serviceKey && pendingEnrollment.homeServerIdentityId === homeServerIdentityId) {
-            const result = await resumePendingDirectoryHomeEnrollment();
+            const result = await resumePendingDirectoryHomeEnrollment(pendingEnrollment);
             if (result) setContinuationResults((current) => ({ ...current, [homeServerIdentityId]: { input: pendingEnrollment.input, result } }));
             return;
         }
@@ -604,7 +620,7 @@ export function AccountServiceSettingsSection(): React.ReactElement {
         try {
             const previous = continuationResults[homeServerIdentityId]?.result;
             let result = pendingEnrollment?.homeServerIdentityId === homeServerIdentityId
-                ? await resumePendingDirectoryHomeEnrollment()
+                ? await resumePendingDirectoryHomeEnrollment(pendingEnrollment)
                 : previous?.kind === 'failure' && previous.recovery === 'retry_stage'
                     ? await resumeAccountServicePostAuth(input, previous)
                     : await completeAccountServicePostAuth(input);
@@ -650,7 +666,7 @@ export function AccountServiceSettingsSection(): React.ReactElement {
             setContinuationResults((current) => ({ ...current, [pendingEnrollment.homeServerIdentityId]: { input: pendingEnrollment.input, result } }));
         }
         return result?.kind === 'failure' && result.recovery === 'retry_stage' ? 'backoff' : 'completed';
-    }, pendingEnrollment?.serviceKey === serviceKey);
+    }, pendingEnrollment?.serviceKey === serviceKey && pendingEnrollment?.kind !== 'partial_commit');
 
     const linkableProfiles = profiles.filter((profile) => {
         const identity = profile.serverIdentityId?.trim() ?? '';
@@ -755,7 +771,10 @@ export function AccountServiceSettingsSection(): React.ReactElement {
     const signInMethods = discovery?.authenticationActions ?? null;
     const primaryMethod = signInMethods ? projectAccountServiceMethodStrip(signInMethods).primary : null;
     const primaryMethodPresentation = primaryMethod ? describeAccountServiceAuthenticationAction(primaryMethod, serviceName) : null;
-    const changeServiceButton = (testID: string, display: 'secondary' | 'inverted') => (
+    // A service fixed by organization policy (or an unreadable policy) shows the managed value with
+    // the shared "Managed by" line; every way to change it is left out rather than offered dead.
+    const canChangeService = !policy.disabled;
+    const changeServiceButton = (testID: string, display: 'secondary' | 'inverted') => canChangeService ? (
         <RoundButton
             testID={testID}
             size="small"
@@ -768,7 +787,7 @@ export function AccountServiceSettingsSection(): React.ReactElement {
             onPress={toggleChangingService}
             disabled={busy}
         />
-    );
+    ) : null;
     const noticeRow = (testID: string, title: string, body: string, actions: React.ReactNode) => (
         <Item
             testID={testID}
@@ -895,14 +914,14 @@ export function AccountServiceSettingsSection(): React.ReactElement {
                         icon: directoryRefreshing ? <ActivitySpinner size="small" /> : 'arrows-clockwise' as const,
                         disabled: directoryRefreshing,
                         onPress: () => { void refreshDirectory(); },
-                    }, {
+                    }, ...(canChangeService ? [{
                         id: 'settings-account-service-change',
                         inlineTestID: 'settings-account-service-change',
                         title: t('settingsAccount.accountServiceChangeService'),
                         icon: 'arrows-left-right' as const,
                         disabled: busy,
                         onPress: toggleChangingService,
-                    }, ...(account?.recoveryKey === 'password_unlock' || account?.recoveryKey === 'key_only' ? [{
+                    }] : []), ...(account?.recoveryKey === 'password_unlock' || account?.recoveryKey === 'key_only' ? [{
                         id: 'settings-account-service-view-recovery-key',
                         inlineTestID: 'settings-account-service-view-recovery-key',
                         title: t('settingsAccount.showRecoveryKey'),
@@ -1002,6 +1021,13 @@ export function AccountServiceSettingsSection(): React.ReactElement {
         return next;
     });
 
+    if (browserWait?.serviceKey === serviceKey) {
+        return <OAuthBrowserWaitStep wait={browserWait.wait} onBack={async () => {
+            await browserWait.wait.cancel();
+            setBrowserWait(null);
+        }} />;
+    }
+
     return (
         <>
             <ItemGroup
@@ -1009,6 +1035,7 @@ export function AccountServiceSettingsSection(): React.ReactElement {
                 description={t('settingsAccount.accountServiceDescription')}
                 action={noticeCarriesChange ? undefined : changeServiceButton('settings-account-service-change-service', 'inverted')}
             >
+                {policy.lock ? <SectionContentRow><OrganizationPolicyFieldNotice field="accountService" /></SectionContentRow> : null}
                 <SettingAnchor setting={ACCOUNT_SETTINGS.settings.accountService}>
                     {primaryRows ?? (
                         <SectionContentRow testID="settings-account-service-invitation" leading={serviceMark}>
@@ -1112,7 +1139,8 @@ export function AccountServiceSettingsSection(): React.ReactElement {
                             {...headerProps}
                             icon={<Icon name="sliders-horizontal" />}
                             title={t('settingsSession.handoff.advanced.title')}
-                            detail={t('settingsAccount.accountServiceAdvancedSummary')}
+                            // What it opens, under its name at every width (see the Security section's More security).
+                            subtitle={t('settingsAccount.accountServiceAdvancedSummary')}
                         />
                     )}
                 >

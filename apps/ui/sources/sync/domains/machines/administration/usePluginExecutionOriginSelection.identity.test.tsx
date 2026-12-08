@@ -2,11 +2,18 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import { act } from 'react-test-renderer';
 import * as React from 'react';
 
-import { getPluginMachineExecutionOriginRef, type PluginMachineMaterializationV1 } from '@happier-dev/protocol';
+import { getPluginMachineExecutionOriginRef} from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
+import { type PluginMachineMaterializationV1 } from '@happier-dev/protocol/plugins/availability/v1';
+import { createPackageAssetArchiveV1, normalizePluginReleaseFactsV1, PluginAccountAvailabilityIntentReadResponseV1Schema } from '@happier-dev/protocol/plugins/availability';
 
-import { createMachineFixture, renderHook, standardCleanup } from '@/dev/testkit';
+import { createMachineFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
+import { usePluginMachineMatrix } from '@/components/settings/plugins/machines/usePluginMachineMatrix';
+import { useAppPaneScope, type AppPaneScopeApi } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import { countStoreNotifications } from '@/dev/testkit/performance/counts';
 import { installSessionOpsNetworkBoundary, type SessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
+import { observeMachinePresenceForTest, publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
+import { createRegistryNpmPackageFixture } from '@/dev/testkit/fixtures/registryPluginCatalog';
 import { publishAppliedActiveServerSnapshot, publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { useAllProfileMachineInventorySnapshots } from '@/sync/domains/machines/useMachineInventorySnapshots';
 import {
@@ -19,7 +26,6 @@ import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { adoptHomeProfile, setActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { storage } from '@/sync/domains/state/storageStore';
 import { useIsMachineListSettled, useMachineListStatusForServer } from '@/sync/store/hooks';
-import { readMachineStatusNextRefreshAtMs } from '@/utils/sessions/machineUtils';
 import { clearMachineRequestReachabilityForScope, clearMachineRequestReachabilityForTest, recordMachineRequestFailed } from '@/sync/domains/machines/reachability/machineReachability';
 import { sessionListRuntimeClock } from '@/hooks/session/sessionListRuntimeClock';
 import { loadVitestModuleForNodeRequire } from '@/dev/vitestRnShim';
@@ -28,6 +34,7 @@ import { getVitestNodeBuiltin } from '@/dev/vitestNodeBuiltins';
 import { advancePluginExecutionOriginSelectionRevision, usePluginMachineExecutionOriginSelection } from './usePluginExecutionOriginSelection';
 import { getPluginExecutionOriginCandidateOrigin } from './pluginExecutionOrigin';
 import * as executionOrigin from './pluginExecutionOrigin';
+import * as automaticHints from './pluginExecutionOriginAutomaticHints';
 import { resolveFreshMachineAdministrationExecutionTarget } from './useTargetSelection';
 import { setPluginMachineExecutionOriginPreference, readPluginMachineExecutionLastUsedTarget } from './selectionPreferences';
 
@@ -56,6 +63,17 @@ const FIXTURE_ACCOUNT_ID = 'account-machine-origin-fixture';
 let network: SessionOpsNetworkBoundary;
 let syncBridge: Awaited<ReturnType<typeof loadVitestModuleForNodeRequire>>;
 const { URL: NodeURL } = getVitestNodeBuiltin<typeof import('node:url')>('node:url');
+
+type FixtureState = ReturnType<typeof storage.getState>;
+// These tests also control partial hydration/status projections directly. Publish
+// their answered Machine activity through the real ingress before waking readers.
+async function publishMachineSnapshot(update: Partial<FixtureState> | ((state: FixtureState) => Partial<FixtureState>)) {
+    const snapshot = typeof update === 'function' ? update(storage.getState()) : update;
+    for (const machines of Object.values(snapshot.machineListByServerId ?? {})) {
+        publishMachineActivityForTest(machines ?? []);
+    }
+    storage.setState(snapshot);
+}
 
 function readOriginSnapshotCallback(): (() => unknown) | undefined {
     const readers = vi.mocked(React.useMemo).mock.results.flatMap(result => {
@@ -93,6 +111,112 @@ describe('execution-origin plugin identity with real Account and machine owners'
         vi.useRealTimers();
     });
 
+    it('keeps origin subscribers quiet across file open, switch and reopen, while publishing a real eligibility change', async () => {
+        const serverIdentityId = 'srv_file_open_count';
+        const url = 'https://file-open-count.example.test';
+        await network.addHome(url, FIXTURE_ACCOUNT_ID);
+        const home = await adoptHomeProfile({ descriptor: { v: 1, homeServerIdentityId: serverIdentityId,
+            canonicalServerUrl: url, revision: 1, endpoints: [{ kind: 'https', url }] }, source: 'manual' });
+        await setActiveServerId(home.id);
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        const scope = { serverId: home.id, accountId: FIXTURE_ACCOUNT_ID };
+        const machine = createMachineFixture({ id: 'file-open-machine', active: true, activeAt: Date.now(), presenceProtocolVersion: 1 });
+        await publishMachineSnapshot({ profileScope: scope, settingsScope: scope, machines: {},
+            machineListByServerId: { [home.id]: [machine] }, machineListStatusByServerId: { [home.id]: 'idle' } });
+        observeMachinePresenceForTest(scope, [machine.id]);
+        const pluginId = 'acme.file-open';
+        const sources = [{ source: { origin: { serverIdentityId, sourceRef: { machineId: machine.id, pluginId,
+            sourceCustody: { kind: 'development' as const, registeredRootId: 'file-open-root' } } },
+            version: '1.0.0', occurrenceId: 'file-open-occurrence', serverId: home.id },
+            releaseContent: 'matched' as const, validation: { kind: 'admitted' as const } }];
+        replacePluginAccountAvailabilityProjection({ scope, snapshot: {
+            availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [],
+        } });
+        let renders = 0;
+        let selection: ReturnType<typeof usePluginMachineExecutionOriginSelection> | undefined;
+        let pane: AppPaneScopeApi | undefined;
+        const Origin = React.memo(function Origin() {
+            renders += 1;
+            selection = usePluginMachineExecutionOriginSelection({ pluginId, sourceCandidates: sources,
+                includeMachineCandidates: false, classifyRelease: useActivePluginAccountAvailabilityReleaseClassifier(pluginId) });
+            return null;
+        });
+        function Commands() { pane = useAppPaneScope('project:file-open'); return null; }
+        const screen = await renderScreen(<AppPaneProvider><Origin /><Commands /></AppPaneProvider>);
+        try {
+            expect(selection?.canExecute).toBe(true);
+            const initial = selection;
+            const settledRenders = renders;
+            for (const path of ['a.ts', 'b.ts', 'a.ts']) {
+                await act(async () => pane!.openDetailsTab({ key: `file:${path}`, kind: 'file', title: path,
+                    resource: { kind: 'file', path } }));
+                await act(async () => pane!.patchDetailsTabState(`file:${path}`, { scrollTop: 120 }));
+            }
+            console.info('file open/switch/reopen: origin renders =', renders - settledRenders);
+            expect(renders - settledRenders).toBe(0);
+            expect(selection?.candidates).toBe(initial?.candidates);
+            expect(selection?.state).toBe(initial?.state);
+            await act(async () => await publishMachineSnapshot({ machineListByServerId: { [home.id]: [{ ...machine, active: false }] } }));
+            expect(renders).toBeGreaterThan(settledRenders);
+            expect(selection?.state).toMatchObject({ kind: 'unavailable', reasons: ['offline'] });
+        } finally { await screen.unmount(); }
+    });
+
+    it('evaluates origin demand only for real input changes before Account Availability loads', async () => {
+        const serverIdentityId = 'srv_origin_pending_count';
+        const url = 'https://origin-pending-count.example.test';
+        await network.addHome(url, FIXTURE_ACCOUNT_ID);
+        const home = await adoptHomeProfile({ descriptor: { v: 1, homeServerIdentityId: serverIdentityId,
+            canonicalServerUrl: url, revision: 1, endpoints: [{ kind: 'https', url }] }, source: 'manual' });
+        await setActiveServerId(home.id);
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        const scope = { serverId: home.id, accountId: FIXTURE_ACCOUNT_ID };
+        const machine = createMachineFixture({ id: 'origin-pending-machine', active: true, activeAt: Date.now(), presenceProtocolVersion: 1 });
+        await publishMachineSnapshot({ profileScope: scope, settingsScope: scope, machines: {},
+            machineListByServerId: { [home.id]: [machine] }, machineListStatusByServerId: { [home.id]: 'idle' } });
+        observeMachinePresenceForTest(scope, [machine.id]);
+
+        // Match the busy Account's existing scale fixture for mounted plugin demands.
+        const pluginIds = Array.from({ length: 107 }, (_, index) => `acme.pending-${index}`);
+        const selections = new Map<string, ReturnType<typeof usePluginMachineExecutionOriginSelection>>();
+        function Origin({ pluginId, includeSource }: Readonly<{ pluginId: string; includeSource: boolean }>) {
+            selections.set(pluginId, usePluginMachineExecutionOriginSelection({
+                pluginId, includeMachineCandidates: false,
+                classifyRelease: useActivePluginAccountAvailabilityReleaseClassifier(pluginId),
+                establishingTargets: [{ serverIdentityId, machineId: machine.id }],
+                sourceCandidates: includeSource ? [{ source: { origin: { serverIdentityId, sourceRef: {
+                    machineId: machine.id, pluginId, sourceCustody: { kind: 'development', registeredRootId: pluginId },
+                } }, version: '1.0.0', occurrenceId: pluginId, serverId: home.id },
+                    releaseContent: 'matched', validation: { kind: 'admitted' } }] : [],
+            }));
+            return null;
+        }
+        const tree = (withdrawn?: string) => <>{pluginIds.map(pluginId => (
+            <Origin key={pluginId} pluginId={pluginId} includeSource={pluginId !== withdrawn} />
+        ))}</>;
+        const screen = await renderScreen(tree());
+        const evaluate = vi.spyOn(automaticHints, 'readPluginExecutionOriginAutomaticHints');
+        try {
+            const changed = pluginIds[0]!;
+            const before = new Map(selections);
+            expect(before.get(changed)).toMatchObject({ loading: true, candidates: [expect.anything()] });
+            await screen.update(tree());
+            const unchangedEvaluations = evaluate.mock.calls.length;
+            evaluate.mockClear();
+            await screen.update(tree(changed));
+            console.info('pending Account Availability origin demand evaluations', {
+                plugins: pluginIds.length, unchanged: unchangedEvaluations, oneSourceWithdrawn: evaluate.mock.calls.length,
+            });
+            expect(selections.get(changed)?.candidates).toHaveLength(0);
+            for (const id of pluginIds.slice(1)) expect(selections.get(id)?.candidates).toBe(before.get(id)?.candidates);
+            expect(unchangedEvaluations).toBe(0);
+            expect(evaluate.mock.calls.map(([id]) => id)).toEqual([changed]);
+        } finally {
+            evaluate.mockRestore();
+            await screen.unmount();
+        }
+    });
+
     it('auto-picks qualified rows during hydration, remembers use locally and never replaces a pending pin', async () => {
         const serverIdentityId = 'srv_auto_inventory';
         const url = 'https://auto-inventory.example.test';
@@ -110,7 +234,7 @@ describe('execution-origin plugin identity with real Account and machine owners'
             sourceCustody: { kind: 'development' as const, registeredRootId: machine.id } } }, version: '1.0.0',
             occurrenceId: machine.id, serverId: home.id }, releaseContent: 'matched' as const, validation: { kind: 'admitted' as const } }));
         const pending = (machine: typeof a) => ({ ...machine, availability: undefined, metadata: null });
-        storage.setState({ profileScope: scope, settingsScope: scope, isDataReady: true, machines: {},
+        await publishMachineSnapshot({ profileScope: scope, settingsScope: scope, isDataReady: true, machines: {},
             machineListByServerId: { [home.id]: [pending(a), pending(b)] }, machineListStatusByServerId: { [home.id]: 'loading' } });
         let autoPick = true;
         const hook = await renderHook(() => usePluginMachineExecutionOriginSelection({ pluginId, sourceCandidates: sources,
@@ -118,31 +242,31 @@ describe('execution-origin plugin identity with real Account and machine owners'
         expect(hook.getCurrent()).toMatchObject({ loading: true, selectedOrigin: null, canExecute: false });
         expect(hook.getCurrent().state).toMatchObject({ kind: 'unavailable', reasons: ['unknown'] });
         // List completion is not content completion for a socket-superseded row.
-        await act(async () => { storage.setState({ machineListStatusByServerId: { [home.id]: 'idle' } }); });
+        await act(async () => { await publishMachineSnapshot({ machineListStatusByServerId: { [home.id]: 'idle' } }); });
         expect(hook.getCurrent()).toMatchObject({ loading: true, selectedOrigin: null, canExecute: false });
-        await act(async () => { storage.setState({ machineListByServerId: { [home.id]: [a, pending(b)] } }); });
+        await act(async () => { await publishMachineSnapshot({ machineListByServerId: { [home.id]: [a, pending(b)] } }); });
         expect(hook.getCurrent()).toMatchObject({ loading: false, selectedOrigin: sources[0]!.source.origin, canExecute: true });
-        await act(async () => { storage.setState({ settings: { ...storage.getState().settings, machineAdministrationTargetsLocalV1:
+        await act(async () => { await publishMachineSnapshot({ settings: { ...storage.getState().settings, machineAdministrationTargetsLocalV1:
             setPluginMachineExecutionOriginPreference({}, pluginId, sources[1]!.source.origin) } }); });
         expect(hook.getCurrent()).toMatchObject({ loading: true, selectedOrigin: null, canExecute: false,
             state: { kind: 'unavailable', storedTarget: { serverIdentityId, machineId: b.id }, reasons: ['unknown'] } });
-        await act(async () => { storage.setState({ machineListByServerId: { [home.id]: [a, { ...b, metadata: null,
+        await act(async () => { await publishMachineSnapshot({ machineListByServerId: { [home.id]: [a, { ...b, metadata: null,
             availability: { kind: 'locked', reason: 'decryption_failed' } }] } }); });
         expect(hook.getCurrent()).toMatchObject({ loading: false, selectedOrigin: null, canExecute: false });
-        await act(async () => { storage.setState({ settings: { ...storage.getState().settings, machineAdministrationTargetsLocalV1: {} },
+        await act(async () => { await publishMachineSnapshot({ settings: { ...storage.getState().settings, machineAdministrationTargetsLocalV1: {} },
             machineListByServerId: { [home.id]: [a, b] } }); });
         expect(hook.getCurrent().state).toMatchObject({ kind: 'selected', selectionSource: 'auto', origin: sources[1]!.source.origin });
         expect(hook.getCurrent()).toMatchObject({ loading: false, canExecute: true });
-        await act(async () => { storage.setState({ machineListStatusByServerId: { [home.id]: 'idle' } }); });
+        await act(async () => { await publishMachineSnapshot({ machineListStatusByServerId: { [home.id]: 'idle' } }); });
         // Recency ranks the initial choice. Heartbeats must leave the current
         // eligible Auto choice and invocation target in agreement.
         const admittedCandidates = hook.getCurrent().candidates;
-        await act(async () => { storage.setState({ machineListByServerId: { [home.id]: [{ ...a, activeAt: b.activeAt + 1 }, b] } }); });
+        await act(async () => { await publishMachineSnapshot({ machineListByServerId: { [home.id]: [{ ...a, activeAt: b.activeAt + 1 }, b] } }); });
         expect(hook.getCurrent().selectedOrigin).toEqual(sources[1]!.source.origin);
         expect(hook.getCurrent().resolveExecutionOrigin({ recordUse: false })?.origin).toEqual(sources[1]!.source.origin);
         // Admitted candidates are likewise unchanged by recency ordering.
         expect(hook.getCurrent().candidates).toBe(admittedCandidates);
-        await act(async () => { storage.setState({ machineListByServerId: { [home.id]: [a, b] } }); });
+        await act(async () => { await publishMachineSnapshot({ machineListByServerId: { [home.id]: [a, b] } }); });
         expect(hook.getCurrent().candidates).toBe(admittedCandidates);
         // Machine RPC records its exact routing profile; Administration reads
         // the portable Home identity. Both must observe the same refusal.
@@ -165,14 +289,14 @@ describe('execution-origin plugin identity with real Account and machine owners'
         expect(readPluginMachineExecutionLastUsedTarget(scope, pluginId))
             .toEqual({ serverIdentityId, machineId: a.id });
         const offline = { ...b, active: false, activeAt: 0 };
-        await act(async () => { storage.setState({ machineListByServerId: { [home.id]: [a, offline] } }); });
+        await act(async () => { await publishMachineSnapshot({ machineListByServerId: { [home.id]: [a, offline] } }); });
         expect(hook.getCurrent().state).toMatchObject({ kind: 'selected', selectionSource: 'auto', origin: sources[0]!.source.origin });
-        await act(async () => { storage.setState({ settings: { ...storage.getState().settings, machineAdministrationTargetsLocalV1:
+        await act(async () => { await publishMachineSnapshot({ settings: { ...storage.getState().settings, machineAdministrationTargetsLocalV1:
             setPluginMachineExecutionOriginPreference(storage.getState().settings.machineAdministrationTargetsLocalV1, pluginId, sources[1]!.source.origin) } }); });
         expect(hook.getCurrent().state).toMatchObject({ kind: 'unavailable', storedTarget: { serverIdentityId, machineId: b.id } });
         expect(hook.getCurrent().resolveExecutionOrigin()).toBeNull();
         autoPick = false;
-        await act(async () => { storage.setState({ machineListByServerId: { [home.id]: [a, b] }, settings: { ...storage.getState().settings,
+        await act(async () => { await publishMachineSnapshot({ machineListByServerId: { [home.id]: [a, b] }, settings: { ...storage.getState().settings,
             machineAdministrationTargetsLocalV1: {} } }); });
         await hook.rerender();
         expect(hook.getCurrent().state).toMatchObject({ kind: 'selectionRequired' });
@@ -194,7 +318,7 @@ describe('execution-origin plugin identity with real Account and machine owners'
         publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
         const scope = { serverId: home.id, accountId: FIXTURE_ACCOUNT_ID };
         const machine = createMachineFixture({ id: 'scoped-origin-machine', active: true, activeAt: Date.now() });
-        storage.setState({ profileScope: scope, settingsScope: scope, isDataReady: true,
+        await publishMachineSnapshot({ profileScope: scope, settingsScope: scope, isDataReady: true,
             machines: { [machine.id]: machine }, machineListByServerId: { [home.id]: [machine] },
             machineListStatusByServerId: { [home.id]: 'idle' } });
         replacePluginAccountAvailabilityProjection({ scope, snapshot: {
@@ -235,7 +359,7 @@ describe('execution-origin plugin identity with real Account and machine owners'
             sourceRef: { ...origin.sourceRef, machineId: foreignMachine.id } };
         sourceCandidates = [{ ...sources[0]!, source: { ...sources[0]!.source,
             origin: foreignOrigin, serverId: foreignHome.id } }];
-        await act(async () => { storage.setState(state => ({
+        await act(async () => { await publishMachineSnapshot(state => ({
             machineListByServerId: { ...state.machineListByServerId, [foreignHome.id]: [foreignMachine] },
             machineListStatusByServerId: { ...state.machineListStatusByServerId, [foreignHome.id]: 'idle' },
         })); });
@@ -277,22 +401,22 @@ describe('execution-origin plugin identity with real Account and machine owners'
         const machine = createMachineFixture({ id: 'pending-alias-machine' });
         const previous = storage.getState();
         try {
-            storage.setState({ machineListByServerId: { [serverIdentityId]: [machine], [home.id]: [machine] },
+            await publishMachineSnapshot({ machineListByServerId: { [serverIdentityId]: [machine], [home.id]: [machine] },
                 machineListStatusByServerId: { [serverIdentityId]: 'loading', [home.id]: 'idle' } });
             const hook = await renderHook(() => ({ settled: useIsMachineListSettled(home.id), status: useMachineListStatusForServer(home.id) }));
             expect(hook.getCurrent()).toEqual({ settled: false, status: 'loading' });
-            await act(async () => { storage.setState({ machineListStatusByServerId: {
+            await act(async () => { await publishMachineSnapshot({ machineListStatusByServerId: {
                 [serverIdentityId]: 'error', [home.id]: 'idle',
             } }); });
             expect(hook.getCurrent()).toEqual({ settled: false, status: 'error' });
-            await act(async () => { storage.setState({ machineListStatusByServerId: {
+            await act(async () => { await publishMachineSnapshot({ machineListStatusByServerId: {
                 [serverIdentityId]: 'idle', [home.id]: 'idle',
             } }); });
             expect(hook.getCurrent()).toEqual({ settled: true, status: 'idle' });
-            await act(async () => { storage.setState({ machineListByServerId: {}, machineListStatusByServerId: {} }); });
+            await act(async () => { await publishMachineSnapshot({ machineListByServerId: {}, machineListStatusByServerId: {} }); });
             expect(hook.getCurrent()).toEqual({ settled: false, status: 'loading' });
             await hook.unmount();
-        } finally { storage.setState(previous); }
+        } finally { await publishMachineSnapshot(previous); }
     });
 
     it('admits active machine inventory from its own read status independently of core readiness', async () => {
@@ -304,20 +428,20 @@ describe('execution-origin plugin identity with real Account and machine owners'
         publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
         const scope = { serverId: home.id, accountId: FIXTURE_ACCOUNT_ID };
         const machine = createMachineFixture({ id: 'inventory-readiness-machine', active: true, activeAt: Date.now() });
-        storage.setState({ profileScope: scope, settingsScope: scope, isDataReady: true,
+        await publishMachineSnapshot({ profileScope: scope, settingsScope: scope, isDataReady: true,
             machines: {}, machineListByServerId: {}, machineListStatusByServerId: {} });
         const hook = await renderHook(() => useAllProfileMachineInventorySnapshots());
         const snapshot = () => hook.getCurrent().find(row => row.kind !== 'missingIdentity' && row.serverIdentityId === serverIdentityId);
         expect(snapshot()).toMatchObject({ kind: 'unknown', inventoryStatus: 'loading' });
-        await act(async () => { storage.setState({ machineListByServerId: { [home.id]: [] },
+        await act(async () => { await publishMachineSnapshot({ machineListByServerId: { [home.id]: [] },
             machineListStatusByServerId: { [home.id]: 'idle' } }); });
         expect(snapshot()).toMatchObject({ kind: 'resolved', settled: true, machines: [] });
-        await act(async () => { storage.setState({ machines: { [machine.id]: machine },
+        await act(async () => { await publishMachineSnapshot({ machines: { [machine.id]: machine },
             machineListByServerId: { [home.id]: [machine] }, machineListStatusByServerId: { [home.id]: 'loading' } }); });
         expect(snapshot()).toMatchObject({ inventoryStatus: 'loading', executionEligibleMachineIds: [machine.id] });
         expect(resolveFreshMachineAdministrationExecutionTarget({ serverIdentityId, machineId: machine.id })?.machine).toBe(machine);
         for (const status of ['error', 'signedOut'] as const) {
-            await act(async () => { storage.setState({ machines: { [machine.id]: machine },
+            await act(async () => { await publishMachineSnapshot({ machines: { [machine.id]: machine },
                 machineListByServerId: { [home.id]: [machine] }, machineListStatusByServerId: { [home.id]: status } }); });
             // A failed read keeps the admitted, presence-fresh row executable; a signed-out Home does not.
             expect(snapshot()).toMatchObject({ inventoryStatus: status,
@@ -327,10 +451,43 @@ describe('execution-origin plugin identity with real Account and machine owners'
             const fresh = resolveFreshMachineAdministrationExecutionTarget({ serverIdentityId, machineId: machine.id });
             if (status === 'error') expect(fresh?.machine).toBe(machine); else expect(fresh).toBeNull();
         }
-        await act(async () => { storage.setState({ isDataReady: false, machineListStatusByServerId: { [home.id]: 'idle' } }); });
+        await act(async () => { await publishMachineSnapshot({ isDataReady: false, machineListStatusByServerId: { [home.id]: 'idle' } }); });
         expect(snapshot()).toMatchObject({ settled: true, executionEligibleMachineIds: [machine.id] });
         expect(resolveFreshMachineAdministrationExecutionTarget({ serverIdentityId, machineId: machine.id })?.machine).toBe(machine);
         await hook.unmount();
+    });
+
+    it('releases fleet matrix demand while hidden and reads current inventory when presented again', async () => {
+        const url = 'https://inventory-readiness.example.test';
+        const home = await adoptHomeProfile({ descriptor: { v: 1, homeServerIdentityId: 'srv_inventory_readiness',
+            canonicalServerUrl: url, revision: 1, endpoints: [{ kind: 'https', url }] }, source: 'manual' });
+        await setActiveServerId(home.id);
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        const scope = { serverId: home.id, accountId: FIXTURE_ACCOUNT_ID };
+        const machine = createMachineFixture({ id: 'matrix-visible-machine', active: true, activeAt: Date.now() });
+        replacePluginAccountAvailabilityProjection({ scope,
+            snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
+        await publishMachineSnapshot({
+            profileScope: scope, settingsScope: scope, isDataReady: true,
+            machines: { [machine.id]: machine },
+            machineListByServerId: { [home.id]: [machine] },
+            machineListStatusByServerId: { [home.id]: 'idle' },
+        });
+        let renders = 0;
+        const matrix = await renderHook((enabled: boolean) => {
+            renders += 1;
+            return usePluginMachineMatrix({ enabled });
+        }, { initialProps: true });
+        await vi.waitFor(() => expect(matrix.getCurrent()).toMatchObject({ kind: 'available', machineCount: 1 }));
+        await matrix.rerender(false);
+        const hiddenRenders = renders;
+        await act(() => publishMachineSnapshot({
+            machines: {}, machineListByServerId: { [home.id]: [] },
+        }));
+        expect(renders).toBe(hiddenRenders);
+        await matrix.rerender(true);
+        expect(matrix.getCurrent()).toMatchObject({ kind: 'available', machineCount: 0 });
+        await matrix.unmount();
     });
 
     it('says it is loading until Account availability is admitted, then answers from it', async () => {
@@ -341,7 +498,7 @@ describe('execution-origin plugin identity with real Account and machine owners'
         await setActiveServerId(home.id);
         publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
         const scope = { serverId: home.id, accountId: FIXTURE_ACCOUNT_ID };
-        storage.setState({ profileScope: scope, settingsScope: scope, isDataReady: true,
+        await publishMachineSnapshot({ profileScope: scope, settingsScope: scope, isDataReady: true,
             machines: {}, machineListByServerId: { [home.id]: [] }, machineListStatusByServerId: { [home.id]: 'idle' } });
         let establishingTargets: readonly { serverIdentityId: string; machineId: string }[] = [];
         let contextualTarget: Parameters<typeof usePluginMachineExecutionOriginSelection>[0]['contextualTarget'];
@@ -356,9 +513,9 @@ describe('execution-origin plugin identity with real Account and machine owners'
         expect(hook.getCurrent().loading).toBe(false);
         expect(hook.getCurrent().state.kind).toBe('unavailable');
         // Nor is "none" an answer while the Home's Machine list is still being read.
-        await act(async () => { storage.setState({ machineListStatusByServerId: { [home.id]: 'loading' } }); });
+        await act(async () => { await publishMachineSnapshot({ machineListStatusByServerId: { [home.id]: 'loading' } }); });
         expect(hook.getCurrent().loading).toBe(true);
-        await act(async () => { storage.setState({ machineListStatusByServerId: { [home.id]: 'idle' } }); });
+        await act(async () => { await publishMachineSnapshot({ machineListStatusByServerId: { [home.id]: 'idle' } }); });
         expect(hook.getCurrent().loading).toBe(false);
         establishingTargets = [{ serverIdentityId, machineId: 'initial-describe-machine' }];
         await hook.rerender();
@@ -380,7 +537,7 @@ describe('execution-origin plugin identity with real Account and machine owners'
     });
 
     it('keeps a cold selector pending before its Account reader is bound', async () => {
-        storage.setState({ profileScope: null, settingsScope: null });
+        await publishMachineSnapshot({ profileScope: null, settingsScope: null });
         const hook = await renderHook(() => usePluginMachineExecutionOriginSelection({
             pluginId: 'acme.cold-account', includeMachineCandidates: false,
             classifyRelease: useActivePluginAccountAvailabilityReleaseClassifier(),
@@ -399,7 +556,7 @@ describe('execution-origin plugin identity with real Account and machine owners'
         publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
         const scope = { serverId: home.id, accountId: FIXTURE_ACCOUNT_ID };
         const machine = createMachineFixture({ id: 'return-machine', active: true, activeAt: Date.now() });
-        storage.setState({ profileScope: scope, settingsScope: scope, isDataReady: true,
+        await publishMachineSnapshot({ profileScope: scope, settingsScope: scope, isDataReady: true,
             machines: { [machine.id]: machine }, machineListByServerId: { [home.id]: [machine] },
             machineListStatusByServerId: { [home.id]: 'idle' } });
         replacePluginAccountAvailabilityProjection({ scope, snapshot: {
@@ -421,7 +578,7 @@ describe('execution-origin plugin identity with real Account and machine owners'
         const accountLifetime = captureActiveServerAccountScopeLifetime();
         const now = Date.now();
         const result = TriageListEntriesResultV1Schema.parse({ v: 1,
-            configuredSources: [{ sourceInstanceId: TESTKIT_SOURCE_INSTANCE_ID, source: TRIAGE_TESTKIT_SOURCE, available: true }],
+            configuredSources: [{ sourceInstanceId: TESTKIT_SOURCE_INSTANCE_ID, configurationRowId: 'return-source-config', source: TRIAGE_TESTKIT_SOURCE, available: true }],
             configuredSourcesStatus: 'complete', window: { v: 1,
                 rows: [{ entryRef: testkitEntryRef(), lane: '1-open', sortAtMs: now,
                     presence: { kind: 'present', observedAtMs: now },
@@ -508,9 +665,9 @@ describe('execution-origin plugin identity with real Account and machine owners'
         publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
         const scope = { serverId: home.id, accountId: FIXTURE_ACCOUNT_ID };
         const machine = createMachineFixture({ id: 'machine-source', active: true, activeAt: Date.now() });
-        storage.setState({ profileScope: scope, settingsScope: scope, isDataReady: true,
+        await publishMachineSnapshot({ profileScope: scope, settingsScope: scope, isDataReady: true,
             machines: {}, machineListByServerId: { [home.id]: [machine] }, machineListStatusByServerId: { [home.id]: 'idle' },
-            settings: { ...storage.getState().settings, machineAdministrationSelectionsV1: { v: 1, pluginExecutionOriginsByPluginId: {} } } });
+            settings: { ...storage.getState().settings } });
         const pluginId = 'acme.source';
         const report: PluginMachineMaterializationV1 = { serverIdentityId, machineId: machine.id,
             materializationId: `daemon-selected:${pluginId}`, pluginId, version: '0.0.0', sourceClass: 'localPath',
@@ -574,9 +731,9 @@ describe('execution-origin plugin identity with real Account and machine owners'
             availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [],
         } });
         const machine = createMachineFixture({ id: 'machine-source', active: true, activeAt: Date.now() });
-        storage.setState({ profileScope: scope, settingsScope: scope, isDataReady: true,
+        await publishMachineSnapshot({ profileScope: scope, settingsScope: scope, isDataReady: true,
             machines: {}, machineListByServerId: { [home.id]: [machine] }, machineListStatusByServerId: { [home.id]: 'idle' },
-            settings: { ...storage.getState().settings, machineAdministrationSelectionsV1: { v: 1, pluginExecutionOriginsByPluginId: {} } } });
+            settings: { ...storage.getState().settings } });
         const origin = { serverIdentityId, sourceRef: { machineId: machine.id, pluginId: 'acme.source',
             sourceCustody: { kind: 'development' as const, registeredRootId: 'source-root' } } };
         const source = { origin, version: '1.0.0', occurrenceId: 'source-occurrence', serverId: home.id };
@@ -601,17 +758,17 @@ describe('execution-origin plugin identity with real Account and machine owners'
         const settingsAfterUse = storage.getState().settings;
         expect(settingsAfterUse).toBe(settingsBeforeMount);
         // An opened row stays executable while unrelated census work continues.
-        await act(async () => { storage.setState({ machineListStatusByServerId: { [home.id]: 'loading' } }); });
+        await act(async () => { await publishMachineSnapshot({ machineListStatusByServerId: { [home.id]: 'loading' } }); });
         expect(hook.getCurrent().canExecute).toBe(true);
         expect(hook.getCurrent().selectedOrigin).toEqual(origin);
         expect(hook.getCurrent().loading).toBe(false);
         for (const status of ['error', 'signedOut'] as const) {
-            await act(async () => { storage.setState({ machineListStatusByServerId: { [home.id]: status } }); });
+            await act(async () => { await publishMachineSnapshot({ machineListStatusByServerId: { [home.id]: status } }); });
             // Only a signed-out Home withdraws execution; a failed list read proves nothing.
             expect(hook.getCurrent().canExecute).toBe(status === 'error');
             expect(hook.getCurrent().loading).toBe(false);
         }
-        await act(async () => { storage.setState({ machineListStatusByServerId: { [home.id]: 'idle' } }); });
+        await act(async () => { await publishMachineSnapshot({ machineListStatusByServerId: { [home.id]: 'idle' } }); });
         expect(hook.getCurrent().canExecute).toBe(true);
         expect(hook.getCurrent().loading).toBe(false);
         await hook.rerender();
@@ -626,13 +783,13 @@ describe('execution-origin plugin identity with real Account and machine owners'
         const resolveBeforePreferenceChange = hook.getCurrent().resolveExecutionOrigin;
         currentSources = [alternate];
         await act(async () => {
-            storage.setState({ settings: { ...storage.getState().settings, machineAdministrationTargetsLocalV1:
+            await publishMachineSnapshot({ settings: { ...storage.getState().settings, machineAdministrationTargetsLocalV1:
                 setPluginMachineExecutionOriginPreference({}, 'acme.source', alternate.source.origin) } });
             expect(resolveBeforePreferenceChange()?.origin).toEqual(alternate.source.origin);
         });
         currentSources = candidates;
         await act(async () => {
-            storage.setState({ settings: { ...storage.getState().settings, machineAdministrationTargetsLocalV1:
+            await publishMachineSnapshot({ settings: { ...storage.getState().settings, machineAdministrationTargetsLocalV1:
                 setPluginMachineExecutionOriginPreference({}, 'acme.source', origin) } });
         });
         const machineFree = await renderHook(() => usePluginMachineExecutionOriginSelection({ pluginId: 'acme.source',
@@ -645,13 +802,13 @@ describe('execution-origin plugin identity with real Account and machine owners'
         await machineFree.unmount();
         const incumbentResolve = hook.getCurrent().resolveExecutionOrigin;
         currentSources = [];
-        await act(async () => { storage.setState({ settingsScope: { ...scope, accountId: 'account-switched' } }); });
+        await act(async () => { await publishMachineSnapshot({ settingsScope: { ...scope, accountId: 'account-switched' } }); });
         expect(incumbentResolve()).toBeNull();
         expect(hook.getCurrent().resolveExecutionOrigin()).toBeNull();
         currentSources = candidates;
-        await act(async () => { storage.setState({ profileScope: { ...scope, accountId: 'account-switched' } }); });
+        await act(async () => { await publishMachineSnapshot({ profileScope: { ...scope, accountId: 'account-switched' } }); });
         await act(async () => {
-            storage.setState({ profileScope: scope, settingsScope: scope });
+            await publishMachineSnapshot({ profileScope: scope, settingsScope: scope });
             replacePluginAccountAvailabilityProjection({ scope, snapshot: {
                 availabilityCursor: 2, intentReads: [], materializations: [], snapshots: [],
             } });
@@ -659,6 +816,98 @@ describe('execution-origin plugin identity with real Account and machine owners'
         expect(hook.getCurrent().resolveExecutionOrigin()?.source).toEqual(source);
         expect(incumbentResolve()).toBeNull();
         expect(reactErrors.mock.calls.filter(([message]) => String(message).includes('Cannot update a component'))).toEqual([]);
+        await hook.unmount();
+    });
+
+    it('admits the execution origin once for repeated host checks and re-resolves only on a real input change', async () => {
+        const serverIdentityId = 'srv_origin_admission';
+        const url = 'https://origin-admission.example.test';
+        await network.addHome(url, FIXTURE_ACCOUNT_ID);
+        const home = await adoptHomeProfile({ descriptor: { v: 1, homeServerIdentityId: serverIdentityId,
+            canonicalServerUrl: url, revision: 1, endpoints: [{ kind: 'https', url }] }, source: 'manual' });
+        await setActiveServerId(home.id);
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        const scope = { serverId: home.id, accountId: FIXTURE_ACCOUNT_ID };
+        const machine = createMachineFixture({ id: 'machine-origin-admission', active: true, activeAt: Date.now() });
+        await publishMachineSnapshot({ profileScope: scope, settingsScope: scope, isDataReady: true,
+            machines: {}, machineListByServerId: { [home.id]: [machine] }, machineListStatusByServerId: { [home.id]: 'idle' },
+            settings: { ...storage.getState().settings } });
+        const origin = { serverIdentityId, sourceRef: { machineId: machine.id, pluginId: 'acme.admission',
+            sourceCustody: { kind: 'development' as const, registeredRootId: 'admission-root' } } };
+        const candidates = [{ source: { origin, version: '1.0.0', occurrenceId: 'admission-occurrence', serverId: home.id },
+            releaseContent: 'matched' as const, validation: { kind: 'admitted' as const } }];
+        replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
+        const hook = await renderHook(() => usePluginMachineExecutionOriginSelection({ pluginId: 'acme.admission',
+            classifyRelease: useActivePluginAccountAvailabilityReleaseClassifier(), sourceCandidates: candidates,
+            declaredDefaultOrigins: [origin], includeMachineCandidates: false }));
+        // Observe the real election; its implementation is not replaced.
+        const elections = vi.spyOn(executionOrigin, 'resolvePluginMachineExecutionOriginState');
+        const resolve = hook.getCurrent().resolveExecutionOrigin;
+        // One host operation's isCurrent/context reads: one admission, then cheap still-active checks.
+        for (let check = 0; check < 50; check += 1) expect(resolve({ recordUse: false })?.machineTarget.machine).toBe(machine);
+        expect(elections).toHaveBeenCalledTimes(1);
+        // A real presence/inventory change re-admits, and still fails closed.
+        await act(async () => { await publishMachineSnapshot({ machineListByServerId: { [home.id]: [{ ...machine, revokedAt: Date.now() }] } }); });
+        expect(resolve({ recordUse: false })).toBeNull();
+        const refreshed = { ...machine, activeAt: Date.now() };
+        await act(async () => { await publishMachineSnapshot({ machineListByServerId: { [home.id]: [refreshed] } }); });
+        const beforeReadmission = elections.mock.calls.length;
+        for (let check = 0; check < 10; check += 1) expect(resolve({ recordUse: false })?.machineTarget.machine).toBe(refreshed);
+        expect(elections.mock.calls.length - beforeReadmission).toBe(1);
+        await hook.unmount();
+    });
+
+    it('holds the admitted origin across host reads with no per-read Machine check; a presence lapse arrives as a publication', async () => {
+        // The presence owner publishes a lapse on its own timer; no reader polls the clock.
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+        const serverIdentityId = 'srv_origin_held';
+        const url = 'https://origin-held.example.test';
+        await network.addHome(url, FIXTURE_ACCOUNT_ID);
+        const home = await adoptHomeProfile({ descriptor: { v: 1, homeServerIdentityId: serverIdentityId,
+            canonicalServerUrl: url, revision: 1, endpoints: [{ kind: 'https', url }] }, source: 'manual' });
+        await setActiveServerId(home.id);
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        const scope = { serverId: home.id, accountId: FIXTURE_ACCOUNT_ID };
+        // Count authority reads of the elected row: each Machine check reads its lock/revocation facts.
+        let rowChecks = 0;
+        const counted = <T extends object>(row: T): T => new Proxy(row, {
+            get(target, key, receiver) { if (key === 'revokedAt') rowChecks += 1; return Reflect.get(target, key, receiver); },
+        });
+        // A Home without the presence fact: its presence expires on the client clock (online grace).
+        const machine = counted(createMachineFixture({ id: 'machine-origin-held', active: true, activeAt: Date.now() }));
+        const other = createMachineFixture({ id: 'machine-origin-other', active: true, activeAt: Date.now(), presenceProtocolVersion: 1 });
+        await publishMachineSnapshot({ profileScope: scope, settingsScope: scope, isDataReady: true,
+            machines: {}, machineListByServerId: { [home.id]: [machine, other] }, machineListStatusByServerId: { [home.id]: 'idle' },
+            settings: { ...storage.getState().settings } });
+        const origin = { serverIdentityId, sourceRef: { machineId: machine.id, pluginId: 'acme.held',
+            sourceCustody: { kind: 'development' as const, registeredRootId: 'held-root' } } };
+        const candidates = [{ source: { origin, version: '1.0.0', occurrenceId: 'held-occurrence', serverId: home.id },
+            releaseContent: 'matched' as const, validation: { kind: 'admitted' as const } }];
+        replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
+        const hook = await renderHook(() => usePluginMachineExecutionOriginSelection({ pluginId: 'acme.held',
+            classifyRelease: useActivePluginAccountAvailabilityReleaseClassifier(), sourceCandidates: candidates,
+            declaredDefaultOrigins: [origin], includeMachineCandidates: false }));
+        const elections = vi.spyOn(executionOrigin, 'resolvePluginMachineExecutionOriginState');
+        const resolve = hook.getCurrent().resolveExecutionOrigin;
+        expect(resolve({ recordUse: false })?.machineTarget.machine).toBe(machine);
+        const admittedElections = elections.mock.calls.length;
+        // One re-open's host isCurrent/context reads.
+        rowChecks = 0;
+        for (let check = 0; check < 50; check += 1) expect(resolve({ recordUse: false })?.machineTarget.machine).toBe(machine);
+        const held = { rowChecks, elections: elections.mock.calls.length - admittedElections };
+        // Another Machine's heartbeat changes nothing this decision reads.
+        const { publishMachineActivity } = await import('@/sync/domains/machines/machineActivity');
+        publishMachineActivity(other, { active: true, activeAt: Date.now() + 1 }, []);
+        rowChecks = 0;
+        const beforeHeartbeat = elections.mock.calls.length;
+        expect(resolve({ recordUse: false })?.machineTarget.machine).toBe(machine);
+        const heartbeat = { rowChecks, elections: elections.mock.calls.length - beforeHeartbeat };
+        // The presence lapses with no store publication: the presence owner publishes it and the next read refuses.
+        const beforeLapse = resolve({ recordUse: false })?.machineTarget.machine === machine;
+        vi.advanceTimersByTime(61_000);
+        const lapsed = resolve({ recordUse: false });
+        expect({ held, heartbeat, beforeLapse, lapsed }).toEqual({ held: { rowChecks: 0, elections: 0 },
+            heartbeat: { rowChecks: 0, elections: 0 }, beforeLapse: true, lapsed: null });
         await hook.unmount();
     });
 
@@ -673,11 +922,11 @@ describe('execution-origin plugin identity with real Account and machine owners'
         await setActiveServerId(home.id);
         publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
         const scope = { serverId: home.id, accountId: FIXTURE_ACCOUNT_ID };
-        const machine = createMachineFixture({ id: 'machine-origin-presence', active: true, activeAt: Date.now(), updatedAt: 10 });
+        const machine = createMachineFixture({ id: 'machine-origin-presence', active: true, activeAt: Date.now(), updatedAt: 10, presenceProtocolVersion: 1 });
         machine.metadata = { ...machine.metadata!, displayName: 'Before' };
-        storage.setState({ profileScope: scope, settingsScope: scope, isDataReady: true,
+        await publishMachineSnapshot({ profileScope: scope, settingsScope: scope, isDataReady: true,
             machines: {}, machineListByServerId: { [home.id]: [machine] }, machineListStatusByServerId: { [home.id]: 'idle' },
-            settings: { ...storage.getState().settings, machineAdministrationSelectionsV1: { v: 1, pluginExecutionOriginsByPluginId: {} } } });
+            settings: { ...storage.getState().settings } });
         const origin = { serverIdentityId, sourceRef: { machineId: machine.id, pluginId: 'acme.presence',
             sourceCustody: { kind: 'development' as const, registeredRootId: 'presence-root' } } };
         const source = { origin, version: '1.0.0', occurrenceId: 'presence-occurrence', serverId: home.id };
@@ -687,6 +936,9 @@ describe('execution-origin plugin identity with real Account and machine owners'
         } });
         const defaults = [origin];
         let renders = 0;
+        // Own the clock before mount so its Machine deadline remains scheduled
+        // while unrelated deadline wakes and the expiry are advanced below.
+        vi.useFakeTimers();
         const hook = await renderHook(() => {
             renders += 1;
             return usePluginMachineExecutionOriginSelection({ pluginId: 'acme.presence',
@@ -729,7 +981,7 @@ describe('execution-origin plugin identity with real Account and machine owners'
 
         const initialSerializations = createFacts.mock.calls.length;
         for (let version = 1; version <= 100; version += 1) {
-            await act(async () => { storage.setState({ settingsVersion: version }); });
+            await act(async () => { await publishMachineSnapshot({ settingsVersion: version }); });
         }
         const redundantSerializations = createFacts.mock.calls.length - initialSerializations;
         console.info('execution-origin unchanged inventory: 100 settings-version updates, fact projection creations =', redundantSerializations);
@@ -740,18 +992,16 @@ describe('execution-origin plugin identity with real Account and machine owners'
         const beforePresentationRefresh = machineFactsSerializations();
 
         // Another surface's relative-time wake is not a Machine eligibility change.
-        vi.useFakeTimers();
         const unrelatedWake = {};
         sessionListRuntimeClock.requestWake(unrelatedWake, Date.now() + 1);
         await act(async () => { await vi.advanceTimersByTimeAsync(1); });
         sessionListRuntimeClock.clearWake(unrelatedWake);
-        vi.useRealTimers();
         expect(renders).toBe(settledRenders);
         expect(hook.getCurrent().state).toBe(initial.state);
 
-        const refreshed = { ...machine, activeAt: Date.now(), updatedAt: 11,
+        let refreshed = { ...machine, activeAt: Date.now(), updatedAt: 11,
             metadata: { ...machine.metadata!, displayName: 'After' } };
-        await act(async () => { storage.setState({ machineListByServerId: { [home.id]: [refreshed] } }); });
+        await act(async () => { await publishMachineSnapshot({ machineListByServerId: { [home.id]: [refreshed] } }); });
         expect(renders).toBe(settledRenders);
         expect(hook.getCurrent().machineCandidates).toEqual([]);
         expect(hook.getCurrent().candidates).toBe(initial.candidates);
@@ -760,18 +1010,18 @@ describe('execution-origin plugin identity with real Account and machine owners'
         expect(initial.resolveExecutionOrigin()?.machineTarget.machine).toBe(refreshed);
         expect(machineFactsSerializations()).toBe(beforePresentationRefresh);
 
-        const expiresAtMs = readMachineStatusNextRefreshAtMs(refreshed, Date.now());
-        expect(expiresAtMs).not.toBeNull();
-        const clock = vi.spyOn(Date, 'now').mockReturnValue(expiresAtMs!);
-        await act(async () => { storage.setState({ settingsVersion: 101 }); });
+        await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+        expect(hook.getCurrent().canExecute).toBe(true);
+        await act(async () => { await publishMachineSnapshot({ machineListByServerId: { [home.id]: [{ ...refreshed, active: false }] } }); });
         expect(hook.getCurrent().state).toMatchObject({ kind: 'unavailable', reasons: ['offline'] });
         expect(hook.getCurrent().canExecute).toBe(false);
         expect(initial.resolveExecutionOrigin()).toBeNull();
-        clock.mockRestore();
-        await act(async () => { storage.setState({ settingsVersion: 102 }); });
+        // Fresh Machine activity, not an unrelated preference write, restores eligibility.
+        refreshed = { ...refreshed, activeAt: Date.now() };
+        await act(async () => { await publishMachineSnapshot({ machineListByServerId: { [home.id]: [refreshed] } }); });
         expect(hook.getCurrent().canExecute).toBe(true);
 
-        await act(async () => { storage.setState({ machineListByServerId: { [home.id]: [{ ...refreshed,
+        await act(async () => { await publishMachineSnapshot({ machineListByServerId: { [home.id]: [{ ...refreshed,
             availability: { kind: 'locked', reason: 'encryption_material_unavailable' } }] } }); });
         expect(hook.getCurrent().state).toMatchObject({ kind: 'unavailable', reasons: ['unknown'] });
         expect(hook.getCurrent().canExecute).toBe(false);
@@ -780,44 +1030,43 @@ describe('execution-origin plugin identity with real Account and machine owners'
             [{ ...refreshed, revokedAt: Date.now() }, 'revoked'],
             [{ ...refreshed, replacedByMachineId: 'replacement' }, 'replaced'],
         ] as const) {
-            await act(async () => { storage.setState({ machineListByServerId: { [home.id]: [changed] } }); });
+            await act(async () => { await publishMachineSnapshot({ machineListByServerId: { [home.id]: [changed] } }); });
             expect(hook.getCurrent().state).toMatchObject({ kind: 'unavailable', reasons: [reason] });
             expect(hook.getCurrent().canExecute).toBe(false);
             expect(initial.resolveExecutionOrigin()).toBeNull();
         }
-        await act(async () => { storage.setState({ machineListByServerId: { [home.id]: [{ ...refreshed, active: false, activeAt: 0 }] } }); });
+        await act(async () => { await publishMachineSnapshot({ machineListByServerId: { [home.id]: [{ ...refreshed, active: false, activeAt: 0 }] } }); });
         expect(hook.getCurrent().state).toMatchObject({ kind: 'unavailable', reasons: ['offline'] });
         expect(hook.getCurrent().canExecute).toBe(false);
-        await act(async () => { storage.setState({ machineListByServerId: { [home.id]: [refreshed] } }); });
+        await act(async () => { await publishMachineSnapshot({ machineListByServerId: { [home.id]: [refreshed] } }); });
         expect(hook.getCurrent().canExecute).toBe(true);
         // A failed list read never proves the admitted, presence-fresh Machine gone; a signed-out Home does.
-        await act(async () => { storage.setState({ machineListStatusByServerId: { [home.id]: 'error' } }); });
+        await act(async () => { await publishMachineSnapshot({ machineListStatusByServerId: { [home.id]: 'error' } }); });
         expect(hook.getCurrent().canExecute).toBe(true);
-        await act(async () => { storage.setState({ machineListStatusByServerId: { [home.id]: 'signedOut' } }); });
+        await act(async () => { await publishMachineSnapshot({ machineListStatusByServerId: { [home.id]: 'signedOut' } }); });
         expect(hook.getCurrent().state).toMatchObject({ kind: 'unavailable', reasons: ['stale'] });
         expect(hook.getCurrent().canExecute).toBe(false);
         expect(initial.resolveExecutionOrigin()).toBeNull();
-        await act(async () => { storage.setState({ machineListStatusByServerId: { [home.id]: 'idle' } }); });
+        await act(async () => { await publishMachineSnapshot({ machineListStatusByServerId: { [home.id]: 'idle' } }); });
         expect(hook.getCurrent().canExecute).toBe(true);
-        await act(async () => { storage.setState({ machineListByServerId: { [home.id]: [] } }); });
+        await act(async () => { await publishMachineSnapshot({ machineListByServerId: { [home.id]: [] } }); });
         expect(hook.getCurrent().state).toMatchObject({ kind: 'unavailable', reasons: ['missing'] });
         expect(hook.getCurrent().canExecute).toBe(false);
         expect(initial.resolveExecutionOrigin()).toBeNull();
-        await act(async () => { storage.setState({ machineListStatusByServerId: { [home.id]: 'loading' } }); });
+        await act(async () => { await publishMachineSnapshot({ machineListStatusByServerId: { [home.id]: 'loading' } }); });
         expect(hook.getCurrent().state).toMatchObject({ kind: 'unavailable', reasons: ['unknown'] });
         expect(hook.getCurrent().canExecute).toBe(false);
         expect(initial.resolveExecutionOrigin()).toBeNull();
-        // Clock wiring must still expire a real lease without a store update,
-        // including after a heartbeat extends the first requested deadline.
+        // Advancing wall time and heartbeat timestamps cannot change admission;
+        // the server's next presence publication does.
         vi.useFakeTimers();
         const renewed = { ...refreshed, activeAt: Date.now() };
-        await act(async () => { storage.setState({ machineListByServerId: { [home.id]: [renewed] },
+        await act(async () => { await publishMachineSnapshot({ machineListByServerId: { [home.id]: [renewed] },
             machineListStatusByServerId: { [home.id]: 'idle' } }); });
-        const firstExpiry = readMachineStatusNextRefreshAtMs(renewed, Date.now())!;
         await act(async () => { await vi.advanceTimersByTimeAsync(1); });
         const heartbeat = { ...renewed, activeAt: Date.now() };
-        await act(async () => { storage.setState({ machineListByServerId: { [home.id]: [heartbeat] } }); });
-        await act(async () => { await vi.advanceTimersByTimeAsync(firstExpiry - Date.now()); });
+        await act(async () => { await publishMachineSnapshot({ machineListByServerId: { [home.id]: [heartbeat] } }); });
+        await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
         expect(hook.getCurrent().canExecute).toBe(true);
         // A heartbeat preserves semantic eligibility, but a later Availability
         // publication must classify against the renewed census, not the
@@ -827,8 +1076,7 @@ describe('execution-origin plugin identity with real Account and machine owners'
         } }); });
         expect(hook.getCurrent().state).toMatchObject({ kind: 'selected', origin });
         expect(hook.getCurrent().candidates.every(candidate => candidate.validation.kind === 'admitted')).toBe(true);
-        const expiry = readMachineStatusNextRefreshAtMs(heartbeat, Date.now())!;
-        await act(async () => { await vi.advanceTimersByTimeAsync(expiry - Date.now()); });
+        await act(async () => { await publishMachineSnapshot({ machineListByServerId: { [home.id]: [{ ...heartbeat, active: false }] } }); });
         expect(hook.getCurrent().state).toMatchObject({ kind: 'unavailable', reasons: ['offline'] });
         expect(hook.getCurrent().canExecute).toBe(false);
         vi.useRealTimers();
@@ -848,7 +1096,7 @@ describe('execution-origin plugin identity with real Account and machine owners'
         const machines = Array.from({ length: 122 }, (_, index) => createMachineFixture({
             id: `probe-${index}`, active: true, activeAt: Date.now() + index,
         }));
-        storage.setState({ profileScope: scope, settingsScope: scope, isDataReady: true, machines: {},
+        await publishMachineSnapshot({ profileScope: scope, settingsScope: scope, isDataReady: true, machines: {},
             machineListByServerId: { [home.id]: machines }, machineListStatusByServerId: { [home.id]: 'idle' } });
         replacePluginAccountAvailabilityProjection({ scope, snapshot: {
             availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [],
@@ -880,7 +1128,7 @@ describe('execution-origin plugin identity with real Account and machine owners'
             const classifications = classify.mock.calls.length;
             const policyClassifications = classifySnapshot.mock.calls.length;
             const updateStart = performance.now();
-            await act(async () => { storage.setState({ machineListByServerId: { [home.id]: machines.map(machine => ({
+            await act(async () => { await publishMachineSnapshot({ machineListByServerId: { [home.id]: machines.map(machine => ({
                 ...machine, activeAt: machine.activeAt + 1,
             })) } }); });
             console.info('execution-origin projection probe', JSON.stringify({ machines: machines.length, plugins: unmounts.length,
@@ -894,9 +1142,55 @@ describe('execution-origin plugin identity with real Account and machine owners'
         }
     });
 
+    // The shell holds one selector per plugin over the Account's whole materialization list. A plugin's
+    // republished candidate facts must not make every selector rescan that list (plugins × installations).
+    it('reads the Account materialization list once per publication, not once per plugin selector render', async () => {
+        const serverIdentityId = 'srv_materialization_scan';
+        const url = 'https://materialization-scan.example.test';
+        await network.addHome(url, FIXTURE_ACCOUNT_ID);
+        const home = await adoptHomeProfile({ descriptor: { v: 1, homeServerIdentityId: serverIdentityId,
+            canonicalServerUrl: url, revision: 1, endpoints: [{ kind: 'https', url }] }, source: 'manual' });
+        await setActiveServerId(home.id);
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        const scope = { serverId: home.id, accountId: FIXTURE_ACCOUNT_ID };
+        const machines = Array.from({ length: 6 }, (_, index) => createMachineFixture({ id: `scan-${index}`, active: true, activeAt: Date.now() }));
+        await publishMachineSnapshot({ profileScope: scope, settingsScope: scope, isDataReady: true, machines: {},
+            machineListByServerId: { [home.id]: machines }, machineListStatusByServerId: { [home.id]: 'idle' } });
+        const pluginIds = Array.from({ length: 10 }, (_, index) => `acme.scan-${index}`);
+        const materializations = pluginIds.flatMap(pluginId => machines.map((machine): PluginMachineMaterializationV1 => ({
+            serverIdentityId, machineId: machine.id, materializationId: `${pluginId}-${machine.id}`, pluginId, version: '1.0.0',
+            sourceClass: 'bundledFirstParty', portableRelease: true, enabled: true, trustState: 'trusted', observedAt: 1, uiArtifacts: [] })));
+        replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor: 1, intentReads: [], materializations, snapshots: [] } });
+        const sourcesFor = (pluginId: string) => [{ source: { origin: { serverIdentityId, sourceRef: { machineId: machines[0]!.id, pluginId,
+            sourceCustody: { kind: 'development' as const, registeredRootId: 'scan-root' } } }, version: '1.0.0', occurrenceId: `${pluginId}-occurrence`,
+            serverId: home.id }, releaseContent: 'matched' as const, validation: { kind: 'admitted' as const } }];
+        const Selector = React.memo(function Selector(props: Readonly<{ pluginId: string; sources: ReturnType<typeof sourcesFor> }>) {
+            usePluginMachineExecutionOriginSelection({ pluginId: props.pluginId, sourceCandidates: props.sources, includeMachineCandidates: false,
+                observeOriginsOnly: true, classifyRelease: useActivePluginAccountAvailabilityReleaseClassifier(props.pluginId) });
+            return null;
+        });
+        const shell = () => <>{pluginIds.map(pluginId => <Selector key={pluginId} pluginId={pluginId} sources={sourcesFor(pluginId)} />)}</>;
+        const screen = await renderScreen(shell());
+        // Work counter: rows visited by scans of a list as long as the Account's materialization list.
+        const filter = Array.prototype.filter;
+        let rowsScanned = 0;
+        const scan = vi.spyOn(Array.prototype, 'filter').mockImplementation(function (this: unknown[], ...args) {
+            if (this.length === materializations.length) rowsScanned += this.length;
+            return filter.apply(this, args as Parameters<typeof filter>);
+        });
+        try {
+            // Every plugin's candidate facts republish (equal content, new identity), as one Machine transition does.
+            await screen.update(shell());
+            expect(rowsScanned).toBeLessThanOrEqual(materializations.length);
+        } finally {
+            scan.mockRestore();
+            await screen.unmount();
+        }
+    });
+
     it('recomputes candidates and reasons on A-to-B-to-A without refreshing stable inputs', async () => {
         const scope = { serverId: getActiveServerSnapshot().serverId, accountId: FIXTURE_ACCOUNT_ID };
-        storage.setState({ profileScope: scope });
+        await publishMachineSnapshot({ profileScope: scope });
         const materializationA: PluginMachineMaterializationV1 = {
             serverIdentityId: 'srv_one',
             machineId: 'machine-a',
@@ -976,7 +1270,7 @@ describe('execution-origin plugin identity with real Account and machine owners'
         const machines = Array.from({ length: 90 }, (_, index) => createMachineFixture({
             id: `retained-machine-${index}`, active: index === 0, activeAt: index === 0 ? Date.now() : 0,
         }));
-        storage.setState({ profileScope: scope, settingsScope: scope, isDataReady: true,
+        await publishMachineSnapshot({ profileScope: scope, settingsScope: scope, isDataReady: true,
             machines: {}, machineListByServerId: { [home.id]: machines }, machineListStatusByServerId: { [home.id]: 'idle' } });
         const sourceFor = (pluginId: string, machineId: string) => [{
             source: { origin: { serverIdentityId, sourceRef: { machineId, pluginId,
@@ -1025,7 +1319,172 @@ describe('execution-origin plugin identity with real Account and machine owners'
         await hook.unmount();
     });
 
-    it('keeps React snapshots stable across presence expiry until an owner publishes a wake', async () => {
+    it('does not re-render a selection for Availability observation clocks or another plugin\'s machine rows', async () => {
+        const serverIdentityId = 'srv_observation_clock';
+        const url = 'https://observation-clock.example.test';
+        await network.addHome(url, FIXTURE_ACCOUNT_ID);
+        const home = await adoptHomeProfile({ descriptor: { v: 1, homeServerIdentityId: serverIdentityId,
+            canonicalServerUrl: url, revision: 1, endpoints: [{ kind: 'https', url }] }, source: 'manual' });
+        await setActiveServerId(home.id);
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        const scope = { serverId: home.id, accountId: FIXTURE_ACCOUNT_ID };
+        const machine = createMachineFixture({ id: 'observation-clock-machine', active: true, activeAt: Date.now() });
+        await publishMachineSnapshot({ profileScope: scope, settingsScope: scope, machines: {},
+            machineListByServerId: { [home.id]: [machine] }, machineListStatusByServerId: { [home.id]: 'idle' } });
+        observeMachinePresenceForTest(scope, [machine.id]);
+        const pluginId = 'acme.observation-clock';
+        const registryPackage = createRegistryNpmPackageFixture({ packageName: 'acme-observation-clock', pluginId,
+            title: 'Observation fixture', version: '1.0.0' });
+        const manifest = registryPackage.happier.compatibilityProjection.manifest;
+        const archive = createPackageAssetArchiveV1({ manifest, files: [] });
+        if (!archive) throw new Error('Expected the registry fixture package archive');
+        const release = normalizePluginReleaseFactsV1({ ref: { pluginId, version: manifest.version },
+            archiveDigestSha256: `sha256:${'b'.repeat(64)}`, normalizedManifest: manifest,
+            collectionContracts: [], uiSlots: [], packageAssetArchive: archive.descriptor });
+        const response = PluginAccountAvailabilityIntentReadResponseV1Schema.parse({ availabilityCursor: 1,
+            hostingCapability: { enabled: false }, intent: { pluginId, desiredVersion: manifest.version,
+                enabled: true, offlineUiHosting: 'enabled', writableCollections: [], revision: 'observation-fixture-intent' },
+            release, packageAssets: [], uiArtifacts: [] });
+        const row = (id: string, rowPluginId: string, observedAt: number) => ({
+            serverIdentityId, machineId: machine.id, materializationId: id, pluginId: rowPluginId, version: '1.0.0',
+            sourceClass: 'registryPackage' as const, portableRelease: true, archiveDigestSha256: release.archiveDigestSha256,
+            enabled: true, trustState: 'trusted' as const, observedAt, uiArtifacts: [] });
+        const publish = (cursor: number, rows: readonly ReturnType<typeof row>[]) => replacePluginAccountAvailabilityProjection({
+            scope, snapshot: { availabilityCursor: cursor, intentReads: [{ pluginId, response }],
+                materializations: rows, snapshots: [{ serverIdentityId, machineId: machine.id, materializations: rows }] } });
+        publish(1, [row('own', pluginId, 1), row('peer', 'acme.peer', 1)]);
+        let renders = 0;
+        const hook = await renderHook(() => {
+            renders += 1;
+            return usePluginMachineExecutionOriginSelection({ pluginId, includeMachineCandidates: false,
+                classifyRelease: useActivePluginAccountAvailabilityReleaseClassifier(pluginId) });
+        });
+        const initial = hook.getCurrent();
+        expect(initial.candidates).toHaveLength(1);
+        const settledRenders = renders;
+        for (let index = 1; index <= 20; index += 1) {
+            // Clock-only republication of this plugin's row, then a real peer-plugin row change.
+            await act(async () => { publish(1 + index * 2, [row('own', pluginId, 1 + index), row('peer', 'acme.peer', 1)]); });
+            await act(async () => { publish(2 + index * 2, [row('own', pluginId, 1 + index), row('peer', 'acme.peer', 1 + index)]); });
+        }
+        console.info('execution-origin observation clocks: 40 publications, selection renders =', renders - settledRenders);
+        expect(renders).toBe(settledRenders);
+        expect(hook.getCurrent().candidates).toBe(initial.candidates);
+        expect(hook.getCurrent().state).toBe(initial.state);
+        // A real change to this plugin's own supply still re-renders.
+        await act(async () => { publish(100, [{ ...row('own', pluginId, 50), enabled: false }, row('peer', 'acme.peer', 1)]); });
+        expect(renders).toBeGreaterThan(settledRenders);
+        await hook.unmount();
+    });
+
+    it('does not re-render a selection for machine-activity heartbeats that change nothing it presents', async () => {
+        const serverIdentityId = 'srv_heartbeat_idle';
+        const url = 'https://heartbeat-idle.example.test';
+        await network.addHome(url, FIXTURE_ACCOUNT_ID);
+        const home = await adoptHomeProfile({ descriptor: { v: 1, homeServerIdentityId: serverIdentityId,
+            canonicalServerUrl: url, revision: 1, endpoints: [{ kind: 'https', url }] }, source: 'manual' });
+        await setActiveServerId(home.id);
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        const scope = { serverId: home.id, accountId: FIXTURE_ACCOUNT_ID };
+        const machine = createMachineFixture({ id: 'heartbeat-machine', active: true, activeAt: Date.now() });
+        await publishMachineSnapshot({ profileScope: scope, settingsScope: scope, machines: {},
+            machineListByServerId: { [home.id]: [machine] }, machineListStatusByServerId: { [home.id]: 'idle' } });
+        observeMachinePresenceForTest(scope, [machine.id]);
+        const pluginId = 'acme.heartbeat-idle';
+        const registryPackage = createRegistryNpmPackageFixture({ packageName: 'acme-heartbeat-idle', pluginId,
+            title: 'Observation fixture', version: '1.0.0' });
+        const manifest = registryPackage.happier.compatibilityProjection.manifest;
+        const archive = createPackageAssetArchiveV1({ manifest, files: [] });
+        if (!archive) throw new Error('Expected the registry fixture package archive');
+        const release = normalizePluginReleaseFactsV1({ ref: { pluginId, version: manifest.version },
+            archiveDigestSha256: `sha256:${'b'.repeat(64)}`, normalizedManifest: manifest,
+            collectionContracts: [], uiSlots: [], packageAssetArchive: archive.descriptor });
+        const response = PluginAccountAvailabilityIntentReadResponseV1Schema.parse({ availabilityCursor: 1,
+            hostingCapability: { enabled: false }, intent: { pluginId, desiredVersion: manifest.version,
+                enabled: true, offlineUiHosting: 'enabled', writableCollections: [], revision: 'observation-fixture-intent' },
+            release, packageAssets: [], uiArtifacts: [] });
+        const row = (id: string, rowPluginId: string, observedAt: number) => ({
+            serverIdentityId, machineId: machine.id, materializationId: id, pluginId: rowPluginId, version: '1.0.0',
+            sourceClass: 'registryPackage' as const, portableRelease: true, archiveDigestSha256: release.archiveDigestSha256,
+            enabled: true, trustState: 'trusted' as const, observedAt, uiArtifacts: [] });
+        const publish = (cursor: number, rows: readonly ReturnType<typeof row>[]) => replacePluginAccountAvailabilityProjection({
+            scope, snapshot: { availabilityCursor: cursor, intentReads: [{ pluginId, response }],
+                materializations: rows, snapshots: [{ serverIdentityId, machineId: machine.id, materializations: rows }] } });
+        publish(1, [row('own', pluginId, 1), row('peer', 'acme.peer', 1)]);
+        let renders = 0;
+        const hook = await renderHook(() => {
+            renders += 1;
+            return usePluginMachineExecutionOriginSelection({ pluginId, includeMachineCandidates: false,
+                classifyRelease: useActivePluginAccountAvailabilityReleaseClassifier(pluginId) });
+        });
+        const initial = hook.getCurrent();
+        expect(initial.candidates).toHaveLength(1);
+        await act(async () => { storage.getState().applyMachineActivityUpdates([{ id: machine.id, active: true, activeAt: Date.now() }], { sourceServerId: home.id }); });
+        const heartbeatBaseline = renders;
+        for (let index = 1; index <= 20; index += 1) {
+            await act(async () => {
+                storage.getState().applyMachineActivityUpdates([machine].map(entry => ({ id: entry.id, active: true,
+                    activeAt: Date.now() + index })), { sourceServerId: home.id });
+            });
+        }
+        console.info('execution-origin heartbeats: 20 arrivals, selection renders =', renders - heartbeatBaseline);
+        expect(renders).toBe(heartbeatBaseline);
+        await hook.unmount();
+    });
+
+    it('wakes an origins-only observer for selectable-origin changes, not for another Machine\'s rejection reason', async () => {
+        const serverIdentityId = 'srv_origins_only';
+        const url = 'https://origins-only.example.test';
+        await network.addHome(url, FIXTURE_ACCOUNT_ID);
+        const home = await adoptHomeProfile({ descriptor: { v: 1, homeServerIdentityId: serverIdentityId,
+            canonicalServerUrl: url, revision: 1, endpoints: [{ kind: 'https', url }] }, source: 'manual' });
+        await setActiveServerId(home.id);
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        const scope = { serverId: home.id, accountId: FIXTURE_ACCOUNT_ID };
+        const live = createMachineFixture({ id: 'origins-only-live', active: true, activeAt: Date.now() });
+        const other = createMachineFixture({ id: 'origins-only-other', active: false, activeAt: 1 });
+        await publishMachineSnapshot({ profileScope: scope, settingsScope: scope, machines: {},
+            machineListByServerId: { [home.id]: [live, other] }, machineListStatusByServerId: { [home.id]: 'idle' } });
+        observeMachinePresenceForTest(scope, [live.id, other.id]);
+        const pluginId = 'acme.origins-only';
+        const registryPackage = createRegistryNpmPackageFixture({ packageName: 'acme-origins-only', pluginId,
+            title: 'Origins only fixture', version: '1.0.0' });
+        const manifest = registryPackage.happier.compatibilityProjection.manifest;
+        const archive = createPackageAssetArchiveV1({ manifest, files: [] });
+        if (!archive) throw new Error('Expected the registry fixture package archive');
+        const release = normalizePluginReleaseFactsV1({ ref: { pluginId, version: manifest.version },
+            archiveDigestSha256: `sha256:${'b'.repeat(64)}`, normalizedManifest: manifest,
+            collectionContracts: [], uiSlots: [], packageAssetArchive: archive.descriptor });
+        const response = PluginAccountAvailabilityIntentReadResponseV1Schema.parse({ availabilityCursor: 1,
+            hostingCapability: { enabled: false }, intent: { pluginId, desiredVersion: manifest.version,
+                enabled: true, offlineUiHosting: 'enabled', writableCollections: [], revision: 'origins-only-intent' },
+            release, packageAssets: [], uiArtifacts: [] });
+        const row = (machineId: string) => ({ serverIdentityId, machineId, materializationId: `m-${machineId}`, pluginId,
+            version: '1.0.0', sourceClass: 'registryPackage' as const, portableRelease: true,
+            archiveDigestSha256: release.archiveDigestSha256, enabled: true, trustState: 'trusted' as const, observedAt: 1, uiArtifacts: [] });
+        const rows = [row(live.id), row(other.id)];
+        replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor: 1, intentReads: [{ pluginId, response }],
+            materializations: rows, snapshots: [{ serverIdentityId, machineId: live.id, materializations: [rows[0]!] },
+                { serverIdentityId, machineId: other.id, materializations: [rows[1]!] }] } });
+        let renders = 0;
+        const hook = await renderHook(() => {
+            renders += 1;
+            return usePluginMachineExecutionOriginSelection({ pluginId, includeMachineCandidates: false, observeOriginsOnly: true,
+                classifyRelease: useActivePluginAccountAvailabilityReleaseClassifier(pluginId) });
+        });
+        const settledRenders = renders;
+        expect(hook.getCurrent().candidates).toHaveLength(2);
+        // offline -> revoked changes the unselectable Machine's rejection reason, not any selectable origin.
+        await act(async () => await publishMachineSnapshot({ machineListByServerId: { [home.id]: [live, { ...other, revokedAt: Date.now() }] } }));
+        console.info('origins-only observer: rejection-reason change renders =', renders - settledRenders);
+        expect(renders).toBe(settledRenders);
+        // The other Machine becoming selectable is a real change to what the observer reports.
+        await act(async () => await publishMachineSnapshot({ machineListByServerId: { [home.id]: [live, { ...other, active: true, activeAt: Date.now(), revokedAt: null }] } }));
+        expect(renders).toBeGreaterThan(settledRenders);
+        await hook.unmount();
+    });
+
+    it('keeps React snapshots stable as time passes until authoritative activity changes', async () => {
         const serverIdentityId = 'srv_snapshot_expiry';
         const url = 'https://snapshot-expiry.example.test';
         await network.addHome(url, FIXTURE_ACCOUNT_ID);
@@ -1034,16 +1493,32 @@ describe('execution-origin plugin identity with real Account and machine owners'
         await setActiveServerId(home.id);
         publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
         const scope = { serverId: home.id, accountId: FIXTURE_ACCOUNT_ID };
-        const machine = createMachineFixture({ id: 'snapshot-expiry-machine', active: true, activeAt: Date.now() });
-        storage.setState({ profileScope: scope, settingsScope: scope,
+        const machine = createMachineFixture({ id: 'snapshot-expiry-machine', active: true, activeAt: Date.now(), presenceProtocolVersion: 1 });
+        await publishMachineSnapshot({ profileScope: scope, settingsScope: scope,
             machines: {}, machineListByServerId: { [home.id]: [machine] },
             machineListStatusByServerId: { [home.id]: 'idle' } });
+        // The socket boundary may withdraw retained presence. Publishing raw
+        // fixture rows does not itself observe fresh ingress for this Account.
+        observeMachinePresenceForTest(scope, [machine.id]);
         // A non-bundled plugin supplies both a portable installation and a development source.
         const pluginId = 'acme.snapshot-expiry';
+        const registryPackage = createRegistryNpmPackageFixture({ packageName: 'acme-snapshot-expiry', pluginId,
+            title: 'Snapshot fixture', version: '1.0.0' });
+        const manifest = registryPackage.happier.compatibilityProjection.manifest;
+        const archive = createPackageAssetArchiveV1({ manifest, files: [] });
+        if (!archive) throw new Error('Expected the registry fixture package archive');
+        const release = normalizePluginReleaseFactsV1({ ref: { pluginId, version: manifest.version },
+            archiveDigestSha256: `sha256:${'a'.repeat(64)}`, normalizedManifest: manifest,
+            collectionContracts: [], uiSlots: [], packageAssetArchive: archive.descriptor });
+        const response = PluginAccountAvailabilityIntentReadResponseV1Schema.parse({ availabilityCursor: 1,
+            hostingCapability: { enabled: false }, intent: { pluginId, desiredVersion: manifest.version,
+                enabled: true, offlineUiHosting: 'enabled', writableCollections: [], revision: 'snapshot-fixture-intent' },
+            release, packageAssets: [], uiArtifacts: [] });
         replacePluginAccountAvailabilityProjection({ scope, snapshot: {
-            availabilityCursor: 1, intentReads: [], snapshots: [], materializations: [{
+            availabilityCursor: 1, intentReads: [{ pluginId, response }], snapshots: [], materializations: [{
                 serverIdentityId, machineId: machine.id, materializationId: 'installed-external-plugin',
                 pluginId, version: '1.0.0', sourceClass: 'registryPackage', portableRelease: true,
+                archiveDigestSha256: release.archiveDigestSha256,
                 enabled: true, trustState: 'trusted', observedAt: 1, uiArtifacts: [],
             }],
         } });
@@ -1065,14 +1540,25 @@ describe('execution-origin plugin identity with real Account and machine owners'
         const state = storage.getState();
         const before = readSnapshot!();
         expect(readSnapshot!()).toBe(before);
-        const expiresAtMs = readMachineStatusNextRefreshAtMs(machine, Date.now());
-        expect(expiresAtMs).not.toBeNull();
-        const clock = vi.spyOn(Date, 'now').mockReturnValue(expiresAtMs!);
+        const validations = () => hook.getCurrent().candidates.map(candidate => candidate.validation);
+        expect(hook.getCurrent().candidates).toHaveLength(2);
+        expect(validations(), JSON.stringify(validations())).toEqual([
+            { kind: 'admitted' }, { kind: 'admitted' },
+        ]);
+        const expiresAtMs = readAtMs + 120_000;
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(expiresAtMs);
         try {
             expect(storage.getState()).toBe(state);
             expect(readSnapshot!()).toBe(before);
-            await act(async () => { await vi.advanceTimersByTimeAsync(expiresAtMs! - readAtMs); });
+            await act(async () => { await vi.advanceTimersByTimeAsync(expiresAtMs - readAtMs); });
             expect(storage.getState()).toBe(state);
+            expect(hook.getCurrent().candidates.every(candidate => candidate.validation.kind === 'admitted')).toBe(true);
+            await act(async () => {
+                // This fixture deliberately has only a retained inventory projection,
+                // so publish on its admitted row rather than an absent opened-row index.
+                publishMachineActivityForTest([machine], { active: false, activeAt: expiresAtMs });
+                storage.setState({ machineListByServerId: { [home.id]: [machine] } });
+            });
             expect(hook.getCurrent().candidates).toHaveLength(2);
             expect(hook.getCurrent().candidates.every(candidate =>
                 candidate.validation.kind === 'rejected' && candidate.validation.reason === 'offline')).toBe(true);

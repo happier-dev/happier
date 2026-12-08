@@ -1,0 +1,1131 @@
+import { expect, it, vi } from 'vitest';
+import fastify from 'fastify';
+import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { createDeploymentReceiptDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
+import { OwnServerDeploymentInputBasisV1Schema } from '@happier-dev/deployments/contracts/v1';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { ExternalActionExecutionAuthorizationV1Schema, projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
+import { requesterActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { createProductionPluginInvocationServiceOwners } from '@/plugins/runtime/invocation/services/production';
+import { registerAccountArtifactRoutes, registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
+import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import { createDeploymentTargetRoleAdmissionFixture } from './deploymentTargetRoleAdmission.testkit';
+import { createDeploymentTargetRoleAdmissionHost } from './createDeploymentTargetRoleAdmissionHost';
+import { readDeploymentTargetEnvironmentForHost } from './admitDeploymentTargetRoleForHost';
+import { createDeploymentDatabasesServiceForHost } from './createDeploymentDatabasesServiceForHost';
+import { resolveOwnServerDataQueryDefinitionForHost } from './ownServer/dataQueryScope';
+
+it.each(['controller', 'native-member'])('opens live data Link content only on its controller (%s)', async machineId => {
+    const stored = createDeploymentTargetRoleAdmissionFixture('branches.list');
+    const selected = stored.state.environment.targetLinks[0]!;
+    const header = stored.state.environment.environment;
+    const detached = createDeploymentTargetLinkHeaderV1({ ...selected.targetLink, id: 'detached-data',
+        contentArtifactId: 'unopened-detached-content', detachedAtMs: 1 });
+    const app = fastify();
+    registerAccountHomeHttp(app, { accountId: 'custody-account', serverId: 'home' });
+    const artifacts = registerAccountArtifactRoutes(app, 'custody-account', { encryptionMode: 'plain' });
+    artifacts.seed(header.contentArtifactId,
+        encodePlainArtifactStoredContent({ kind: 'deployment-environment.v1', title: 'Environment' }),
+        encodePlainArtifactStoredContent({ body: JSON.stringify(stored.state.environment.content) }));
+    artifacts.seed(selected.targetLink.contentArtifactId,
+        encodePlainArtifactStoredContent({ kind: 'deployment-target-link.v1', title: 'Selected data' }),
+        encodePlainArtifactStoredContent({ body: JSON.stringify(selected.content) }));
+    // Metadata and Artifact HTTP are the boundaries; host selection and document codecs stay real.
+    app.get('/v1/deployments/environments/:environmentId', async () => ({ ok: true, environment: header,
+        targetLinks: [...stored.state.environment.targetLinks.map(row => row.targetLink), detached] }));
+    const restore = installAxiosFastifyAdapter({ app, origin: 'https://discovery.test' });
+    try {
+        const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'custody-account' })).toString('base64url')}.signature`;
+        const host = await createDeploymentTargetRoleAdmissionHost({}, {
+            resolveRequesterIdentity: stored.host.resolveRequesterIdentity,
+            readCurrentMachineId: () => machineId,
+            accountExecution: { credentials: { token, encryption: null }, serverUrl: 'https://discovery.test',
+                serverIdentityId: 'home', isCurrent: async () => true },
+        });
+        if (!host) throw new Error('Expected captured Account host');
+        const scope = { serverId: 'home', environmentId: header.id, projectSourceId: header.projectSourceId, context: {} };
+        const metadata = await readDeploymentTargetEnvironmentForHost(scope, host);
+        expect(metadata.targetLinks.every(row => row.content === undefined)).toBe(true);
+        const discovered = await readDeploymentTargetEnvironmentForHost({ ...scope, includeDataTargetLinkContent: true }, host);
+        expect(discovered.targetLinks.find(row => row.targetLink.id === selected.targetLink.id)?.content)
+            .toEqual(machineId === 'controller' ? selected.content : undefined);
+        expect(discovered.targetLinks.filter(row => row.targetLink.id !== selected.targetLink.id)
+            .every(row => row.content === undefined)).toBe(true);
+    } finally { restore(); await app.close(); }
+});
+
+it('opens Environment and needed Link artifacts concurrently without reading unneeded Links', async () => {
+    const stored = createDeploymentTargetRoleAdmissionFixture('branches.list');
+    const selected = stored.state.environment.targetLinks[0]!;
+    const header = stored.state.environment.environment;
+    const unneededRuntime = createDeploymentTargetLinkHeaderV1({
+        ...selected.targetLink, id: 'unneeded-runtime', role: 'runtime', contentArtifactId: 'unneeded-runtime-artifact',
+    });
+    const detached = createDeploymentTargetLinkHeaderV1({
+        ...selected.targetLink, id: 'detached-data', contentArtifactId: 'unneeded-detached-artifact', detachedAtMs: 1,
+    });
+    const app = fastify();
+    registerAccountHomeHttp(app, { accountId: 'custody-account', serverId: 'home' });
+    const artifacts = registerAccountArtifactRoutes(app, 'custody-account', { encryptionMode: 'plain' });
+    artifacts.seed(header.contentArtifactId,
+        encodePlainArtifactStoredContent({ kind: 'deployment-environment.v1', title: 'Environment' }),
+        encodePlainArtifactStoredContent({ body: JSON.stringify(stored.state.environment.content) }));
+    artifacts.seed(selected.targetLink.contentArtifactId,
+        encodePlainArtifactStoredContent({ kind: 'deployment-target-link.v1', title: 'Selected data' }),
+        encodePlainArtifactStoredContent({ body: JSON.stringify(selected.content) }));
+    app.get('/v1/deployments/environments/:environmentId', async () => ({
+        ok: true, environment: header,
+        targetLinks: [selected.targetLink, unneededRuntime, detached],
+    }));
+
+    const requestedArtifactIds: string[] = [];
+    const expectedConcurrent = new Set([header.contentArtifactId, selected.targetLink.contentArtifactId]);
+    const arrived = new Set<string>();
+    let releaseBarrier!: () => void;
+    let barrierTimer: ReturnType<typeof setTimeout> | undefined;
+    const barrier = new Promise<void>((resolve, reject) => {
+        barrierTimer = setTimeout(() => reject(new Error('sequential_artifact_read_waterfall')), 1_000);
+        releaseBarrier = () => { clearTimeout(barrierTimer); resolve(); };
+    });
+    app.addHook('preHandler', async request => {
+        const match = /^\/v1\/artifacts\/([^/?]+)$/.exec(request.url);
+        if (!match) return;
+        const artifactId = decodeURIComponent(match[1]!);
+        requestedArtifactIds.push(artifactId);
+        if (expectedConcurrent.has(artifactId)) {
+            arrived.add(artifactId);
+            if (arrived.size === expectedConcurrent.size) releaseBarrier();
+            await barrier;
+        }
+    });
+
+    const restore = installAxiosFastifyAdapter({ app, origin: 'https://concurrent.test' });
+    try {
+        const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'custody-account' })).toString('base64url')}.signature`;
+        const host = await createDeploymentTargetRoleAdmissionHost({}, {
+            resolveRequesterIdentity: stored.host.resolveRequesterIdentity,
+            readCurrentMachineId: () => 'controller',
+            accountExecution: { credentials: { token, encryption: null }, serverUrl: 'https://concurrent.test',
+                serverIdentityId: 'home', isCurrent: async () => true },
+        });
+        if (!host) throw new Error('Expected captured Account host');
+        const result = await readDeploymentTargetEnvironmentForHost({
+            serverId: 'home', environmentId: header.id, projectSourceId: header.projectSourceId,
+            targetLinkId: selected.targetLink.id, context: {},
+        }, host);
+        expect(result.content).toEqual(stored.state.environment.content);
+        expect(result.targetLinks.find(row => row.targetLink.id === selected.targetLink.id)?.content).toEqual(selected.content);
+        expect(result.targetLinks.filter(row => row.targetLink.id !== selected.targetLink.id)
+            .every(row => row.content === undefined)).toBe(true);
+        expect(new Set(requestedArtifactIds)).toEqual(expectedConcurrent);
+    } finally { clearTimeout(barrierTimer); restore(); await app.close(); }
+});
+
+it('preserves Environment failure precedence over Link failure and Link array-order failure precedence', async () => {
+    const stored = createDeploymentTargetRoleAdmissionFixture('branches.list');
+    const selected = stored.state.environment.targetLinks[0]!;
+    const secondDataLink = createDeploymentTargetLinkHeaderV1({
+        ...selected.targetLink, id: 'second-data-link', contentArtifactId: 'second-data-link-artifact',
+    });
+    const header = stored.state.environment.environment;
+    let mode: 'env-fails-slowly' | 'links-fail-out-of-order' = 'env-fails-slowly';
+
+    const app = fastify();
+    registerAccountHomeHttp(app, { accountId: 'custody-account', serverId: 'home' });
+    const artifacts = registerAccountArtifactRoutes(app, 'custody-account', { encryptionMode: 'plain' });
+    artifacts.seed(header.contentArtifactId,
+        encodePlainArtifactStoredContent({ kind: 'deployment-environment.v1', title: 'Environment' }),
+        encodePlainArtifactStoredContent({ body: JSON.stringify(stored.state.environment.content) }));
+    app.get('/v1/deployments/environments/:environmentId', async () => ({
+        ok: true, environment: header,
+        targetLinks: [selected.targetLink, secondDataLink],
+    }));
+    app.addHook('preHandler', async (request, reply) => {
+        const match = /^\/v1\/artifacts\/([^/?]+)$/.exec(request.url);
+        if (!match) return;
+        const artifactId = decodeURIComponent(match[1]!);
+        if (mode === 'env-fails-slowly') {
+            if (artifactId === header.contentArtifactId) {
+                await new Promise(resolve => setTimeout(resolve, 25));
+                return reply.code(500).send({ error: 'env_unavailable' });
+            }
+            if (artifactId === selected.targetLink.contentArtifactId) {
+                return reply.code(403).send({ error: 'forbidden' });
+            }
+        } else {
+            if (artifactId === selected.targetLink.contentArtifactId) {
+                await new Promise(resolve => setTimeout(resolve, 25));
+                return reply.code(500).send({ error: 'first_link_unavailable' });
+            }
+            if (artifactId === secondDataLink.contentArtifactId) {
+                return reply.code(403).send({ error: 'second_link_forbidden' });
+            }
+        }
+    });
+
+    const restore = installAxiosFastifyAdapter({ app, origin: 'https://precedence.test' });
+    try {
+        const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'custody-account' })).toString('base64url')}.signature`;
+        const host = await createDeploymentTargetRoleAdmissionHost({}, {
+            resolveRequesterIdentity: stored.host.resolveRequesterIdentity,
+            readCurrentMachineId: () => 'controller',
+            accountExecution: { credentials: { token, encryption: null }, serverUrl: 'https://precedence.test',
+                serverIdentityId: 'home', isCurrent: async () => true },
+        });
+        if (!host) throw new Error('Expected captured Account host');
+        const scope = { serverId: 'home', environmentId: header.id, projectSourceId: header.projectSourceId, context: {} };
+
+        mode = 'env-fails-slowly';
+        await expect(readDeploymentTargetEnvironmentForHost({ ...scope, targetLinkId: selected.targetLink.id }, host))
+            .rejects.toMatchObject({ errorCode: 'artifact_read_unavailable' });
+
+        mode = 'links-fail-out-of-order';
+        await expect(readDeploymentTargetEnvironmentForHost({ ...scope, includeDataTargetLinkContent: true }, host))
+            .rejects.toMatchObject({ errorCode: 'artifact_read_unavailable' });
+    } finally { restore(); await app.close(); }
+});
+
+it('Q020 M1: opens Environment artifact under custodian custody for foreign Link-only Guest while keeping Link/Receipt reads on Guest projection and never leaking Environment content', async () => {
+    const stored = createDeploymentTargetRoleAdmissionFixture('inspect');
+    const header = {
+        ...stored.state.environment.environment,
+        controllerMachineId: 'controller',
+        dataEditorMode: 'chosen' as const,
+        capabilities: { ...stored.state.environment.environment.capabilities, read: true, editData: false, manage: false, deploy: false },
+    };
+    const runtimeLink = stored.state.environment.targetLinks[0]!;
+    runtimeLink.targetLink.role = 'runtime';
+    runtimeLink.targetLink.targetKind = 'ownServer';
+    runtimeLink.targetLink.source = { kind: 'host', id: 'own-server' };
+    runtimeLink.targetLink.activeDeploymentId = 'deployment-a';
+    runtimeLink.targetLink.machines = ['controller'];
+    runtimeLink.targetLink.members = [{ machineId: 'controller', installationId: 'installation-controller', state: 'active' }];
+    header.runtimeTargetLinkId = runtimeLink.targetLink.id;
+
+    const secretEnvName = 'secret-env-name-must-not-leak';
+    const secretRefId = formatSharedSavedSecretRefV1('secret-do-not-leak-q020-m1');
+    const siblingBindingValue = 'sibling-link-secret-value-q020-m1';
+    const envContent = {
+        ...stored.state.environment.content,
+        name: secretEnvName,
+        template: {
+            templateRef: { sourceId: 'catalog', itemId: 'postgres', version: '1', ref: { kind: 'version' as const, version: '1' } },
+            definition: { kind: 'stored' as const, contentRevision: 1, composeDigest: `sha256:${'a'.repeat(64)}` },
+            services: ['db'],
+            data: [{ engine: 'postgres' as const, service: 'db', version: '17', variables: { database: 'DB_NAME' } }],
+        },
+        bindings: [
+            { purpose: 'variable' as const, name: 'DB_NAME', phase: 'runtime' as const, source: { kind: 'value' as const, value: 'pending' } },
+            { purpose: 'variable' as const, name: 'APP_SECRET', phase: 'runtime' as const, source: { kind: 'secret' as const, ref: secretRefId, resourceRevision: 1 } },
+            { purpose: 'variable' as const, name: 'SIBLING_ONLY', phase: 'runtime' as const, source: { kind: 'value' as const, value: siblingBindingValue } },
+        ],
+    };
+
+    const receiptFixture = createDeploymentReceiptDetailV1();
+    const activeBindings = [{ purpose: 'variable' as const, name: 'DB_NAME', phase: 'runtime' as const, source: { kind: 'value' as const, value: 'deployed' } }];
+    const basis = OwnServerDeploymentInputBasisV1Schema.parse({
+        v: 1,
+        environmentId: header.id,
+        environmentRevision: header.revision,
+        targetLinkId: runtimeLink.targetLink.id,
+        targetLinkRevision: runtimeLink.targetLink.revision,
+        sourceIntent: receiptFixture.content.sourceIntent,
+        manifestFingerprint: 'manifest-q020-m1',
+        configInputDigests: [],
+        physicalProjectName: 'native-q020-m1',
+        toolVersion: '2.40.1',
+        services: ['db'],
+        profiles: [],
+        bindings: activeBindings,
+        images: receiptFixture.content.images,
+        ownServer: envContent.ownServer,
+        members: [{ machineId: 'controller', installationId: 'installation-controller' }],
+    });
+    const receiptHeader = {
+        ...receiptFixture.deployment,
+        id: 'deployment-a',
+        environmentId: header.id,
+        targetLinkId: runtimeLink.targetLink.id,
+        contentArtifactId: 'receipt-a-artifact',
+        contentHeaderVersion: 1,
+        contentBodyVersion: 1,
+    };
+    const receiptContent = {
+        ...receiptFixture.content,
+        ownServer: { ...receiptFixture.content.ownServer!, approvedInputBasis: basis },
+    };
+
+    const guestToken = `fixture.${Buffer.from(JSON.stringify({ sub: 'guest-account' })).toString('base64url')}.signature`;
+    const custodianToken = `fixture.${Buffer.from(JSON.stringify({ sub: 'custody-account' })).toString('base64url')}.signature`;
+    const authObservations: Array<{ url: string; authKind: 'guest-projection' | 'custodian-bearer' | 'other' }> = [];
+
+    const app = fastify();
+    registerAccountHomeHttp(app, { accountId: 'custody-account', serverId: 'home' });
+    const artifacts = registerAccountArtifactRoutes(app, 'custody-account', { encryptionMode: 'plain' });
+    artifacts.seed(header.contentArtifactId,
+        encodePlainArtifactStoredContent({ kind: 'deployment-environment.v1', title: 'Environment' }),
+        encodePlainArtifactStoredContent({ body: JSON.stringify(envContent) }));
+    artifacts.seed(runtimeLink.targetLink.contentArtifactId,
+        encodePlainArtifactStoredContent({ kind: 'deployment-target-link.v1', title: 'Runtime Link A' }),
+        encodePlainArtifactStoredContent({ body: JSON.stringify(runtimeLink.content) }));
+    artifacts.seed(receiptHeader.contentArtifactId,
+        encodePlainArtifactStoredContent({ kind: 'deployment-receipt.v1', title: 'Receipt A' }),
+        encodePlainArtifactStoredContent({ body: JSON.stringify(receiptContent) }));
+
+    app.addHook('preHandler', async (request, reply) => {
+        const isGuestProjection = request.headers['x-guest-projection'] === 'guest-signed';
+        const isCustodianBearer = request.headers.authorization === `Bearer ${custodianToken}` && !isGuestProjection;
+        const authKind = isGuestProjection ? 'guest-projection' : isCustodianBearer ? 'custodian-bearer' : 'other';
+        authObservations.push({ url: request.url.split('?')[0]!, authKind });
+        const artifactMatch = /^\/v1\/artifacts\/([^/?]+)$/.exec(request.url);
+        if (artifactMatch) {
+            const artifactId = decodeURIComponent(artifactMatch[1]!);
+            if (artifactId === header.contentArtifactId) {
+                // Q020 M1: Guest signed projection ALWAYS gets 404 on Environment artifact; custodian Bearer gets 200.
+                if (!isCustodianBearer) return reply.code(404).send({ error: 'not_found' });
+                return;
+            }
+            if (artifactId === runtimeLink.targetLink.contentArtifactId || artifactId === receiptHeader.contentArtifactId) {
+                // Link and Receipt artifacts MUST be opened under Guest's projection, never custodian Bearer.
+                if (!isGuestProjection) return reply.code(404).send({ error: 'not_found' });
+                return;
+            }
+        }
+    });
+
+    app.get('/v1/deployments/environments/:environmentId', async (request, reply) => {
+        if (request.headers['x-guest-projection'] !== 'guest-signed') return reply.code(403).send({ error: 'forbidden' });
+        return { ok: true, environment: header, targetLinks: [runtimeLink.targetLink] };
+    });
+    app.get('/v1/deployments/receipts/:deploymentId', async (request, reply) => {
+        if (request.headers['x-guest-projection'] !== 'guest-signed') return reply.code(403).send({ error: 'forbidden' });
+        return { ok: true, deployment: receiptHeader, cancellable: false };
+    });
+
+    const restore = installAxiosFastifyAdapter({ app, origin: 'https://q020-m1.test' });
+    const owners = createProductionPluginInvocationServiceOwners({ loggerSink: { write() {} } });
+    try {
+        const listAction = parseQualifiedPluginActionId(DATABASE_TARGETS_LIST_ACTION_ID_V1)!;
+        const statementAction = parseQualifiedPluginActionId(DATABASE_STATEMENT_RUN_ACTION_ID_V1)!;
+        const environmentRef = { serverId: 'home', projectSourceId: header.projectSourceId, environmentId: header.id };
+        const listInput = { action: listAction, input: { scope: { kind: 'environment' as const, environment: environmentRef } } };
+
+        const buildForeignAuth = (
+            deploymentReadAdmission: ReturnType<typeof projectDeploymentReadAdmissionV1>,
+            includeDatabaseAccess: boolean,
+        ) => {
+            const parsed = ExternalActionExecutionAuthorizationV1Schema.parse({
+                v: 1,
+                token: 'guest-admitted-token',
+                binding: {
+                    serverIdentityId: 'home',
+                    accountId: 'guest-account',
+                    authentication: { kind: 'account', tokenEpoch: 0 },
+                    machineId: 'controller',
+                    installationId: 'installation-controller',
+                    custodianAccountId: 'custody-account',
+                    actionId: ACTION_INVOKE_ACTION_ID_V1,
+                    requestId: 'q020-m1-req',
+                    requestEnvelopeDigest: 'a'.repeat(43),
+                    target: { kind: 'machine', machineId: 'controller' },
+                    deploymentReadAdmission,
+                    ...(includeDatabaseAccess ? {
+                        deploymentDatabaseAccess: {
+                            agentLevel: 'read',
+                            policyEnvironmentId: header.id,
+                            policyRevision: header.revision,
+                            summary: { canRead: true, canWrite: false, reason: 'database_not_an_editor' },
+                        },
+                    } : {}),
+                },
+            });
+            const requesterAccountProjection = {
+                accountId: 'guest-account',
+                serverIdentityId: 'home',
+                accountEncryptionMode: 'plain' as const,
+                isCurrent: async () => true,
+                [requesterActionContext]: {
+                    authorization: parsed,
+                    credentials: { token: guestToken, encryption: null },
+                    serverHttpBaseUrl: 'https://q020-m1.test',
+                    isCurrent: async () => true,
+                    resolveEncryption: async () => ({ mode: 'plain' as const }),
+                },
+            };
+            return {
+                ...parsed,
+                requesterAccountProjection,
+                requesterHttpProjection: {
+                    accountId: 'guest-account',
+                    serverIdentityId: 'home',
+                    accountEncryptionMode: 'plain' as const,
+                    isCurrent: async () => true,
+                    createRequestHeaders: async () => ({ 'x-guest-projection': 'guest-signed', Authorization: `Bearer ${guestToken}` }),
+                },
+            };
+        };
+
+        const listAuth = buildForeignAuth(projectDeploymentReadAdmissionV1(ACTION_INVOKE_ACTION_ID_V1, listInput), false);
+        const listContext: ActionExecutorContext = {
+            authority: 'present_user',
+            externalActionExecutionAuthorization: listAuth,
+        };
+        const host = await createDeploymentTargetRoleAdmissionHost(listContext, {
+            resolveRequesterIdentity: stored.host.resolveRequesterIdentity,
+            readCurrentMachineId: () => 'controller',
+            accountExecution: {
+                credentials: { token: custodianToken, encryption: null },
+                serverUrl: 'https://q020-m1.test',
+                serverIdentityId: 'home',
+                isCurrent: async () => true,
+            },
+        });
+        if (!host) throw new Error('Expected foreign Link-only Guest admission host');
+
+        const service = createDeploymentDatabasesServiceForHost({
+            seed: {
+                plugin: { id: 'happier.database.workbench', version: '0.0.0' },
+                contribution: { id: 'targets-list', qualifiedId: DATABASE_TARGETS_LIST_ACTION_ID_V1 },
+                occurrenceId: 'workbench',
+                correlationId: 'q020-m1-list',
+                surface: 'cli',
+                signal: new AbortController().signal,
+                approvalContext: listContext,
+                isOccurrenceCurrent: () => true,
+            },
+            contributes: { deploymentTargets: [], activationTargets: [] },
+            targetRegistrations: [],
+            readHost: async () => ({ ...host, installationId: 'installation-controller' }),
+            createServices: owners.createServices,
+            resolveInvocationHostPolicy: owners.resolveInvocationHostPolicy,
+        });
+
+        const listed = await service.listTargets({ scope: { kind: 'environment', environment: environmentRef } });
+        expect(listed.completeness).toEqual({ complete: true });
+        expect(listed.targets).toHaveLength(1);
+        expect(listed.targets[0]).toMatchObject({
+            target: {
+                kind: 'deployment_service',
+                environment: environmentRef,
+                deploymentId: 'deployment-a',
+                targetLinkId: runtimeLink.targetLink.id,
+                serviceId: 'db',
+                database: 'deployed',
+            },
+            engine: 'postgresql',
+            access: { canRead: true, canWrite: false },
+        });
+        // ZERO leakage of Environment content (including `environment.content.name`), SavedSecret ref ids, or sibling Link bindings to the Guest (H1).
+        const serializedResult = JSON.stringify(listed);
+        expect(serializedResult).not.toContain(secretEnvName);
+        expect(serializedResult).not.toContain(secretRefId);
+        expect(serializedResult).not.toContain(siblingBindingValue);
+        expect(serializedResult).not.toContain('APP_SECRET');
+        expect(serializedResult).not.toContain('SIBLING_ONLY');
+        expect(listed.targets[0]!.origin.label).toBe('Database');
+
+        // Verify exact auth separation (M1): tries Guest projection first (gets 404 on Environment artifact),
+        // then falls back to custodian Bearer; metadata & Receipt remain on Guest projection!
+        expect(authObservations).toContainEqual({ url: `/v1/deployments/environments/${header.id}`, authKind: 'guest-projection' });
+        expect(authObservations).toContainEqual({ url: `/v1/artifacts/${header.contentArtifactId}`, authKind: 'guest-projection' });
+        expect(authObservations).toContainEqual({ url: `/v1/artifacts/${header.contentArtifactId}`, authKind: 'custodian-bearer' });
+        expect(authObservations).toContainEqual({ url: `/v1/artifacts/${receiptHeader.contentArtifactId}`, authKind: 'guest-projection' });
+        const guestEnvAttemptIndex = authObservations.findIndex(
+            obs => obs.url === `/v1/artifacts/${header.contentArtifactId}` && obs.authKind === 'guest-projection',
+        );
+        const custodianEnvFallbackIndex = authObservations.findIndex(
+            obs => obs.url === `/v1/artifacts/${header.contentArtifactId}` && obs.authKind === 'custodian-bearer',
+        );
+        expect(guestEnvAttemptIndex).toBeGreaterThanOrEqual(0);
+        expect(custodianEnvFallbackIndex).toBeGreaterThan(guestEnvAttemptIndex);
+
+        // Also verify `databaseTarget` read + Link artifact opening under Guest projection + `resolveOwnServerDataQueryDefinitionForHost`.
+        authObservations.length = 0;
+        const targetInput = {
+            action: statementAction,
+            input: {
+                operation: 'statement.run' as const,
+                mode: 'read' as const,
+                target: {
+                    kind: 'deployment_service' as const,
+                    environment: environmentRef,
+                    deploymentId: 'deployment-a',
+                    targetLinkId: runtimeLink.targetLink.id,
+                    serviceId: 'db',
+                    database: 'deployed',
+                },
+                statement: { sql: 'SELECT 1', parameters: [] },
+            },
+        };
+        const targetAuth = buildForeignAuth(projectDeploymentReadAdmissionV1(ACTION_INVOKE_ACTION_ID_V1, targetInput), true);
+        const targetContext: ActionExecutorContext = {
+            authority: 'present_user',
+            externalActionExecutionAuthorization: targetAuth,
+        };
+        const targetHost = await createDeploymentTargetRoleAdmissionHost(targetContext, {
+            resolveRequesterIdentity: stored.host.resolveRequesterIdentity,
+            readCurrentMachineId: () => 'controller',
+            accountExecution: {
+                credentials: { token: custodianToken, encryption: null },
+                serverUrl: 'https://q020-m1.test',
+                serverIdentityId: 'home',
+                isCurrent: async () => true,
+            },
+        });
+        if (!targetHost) throw new Error('Expected foreign Link-only Guest target host');
+        const envDetail = await readDeploymentTargetEnvironmentForHost({
+            ...environmentRef,
+            targetLinkId: runtimeLink.targetLink.id,
+            context: targetContext,
+        }, targetHost);
+        const queryDef = resolveOwnServerDataQueryDefinitionForHost(envDetail.content, 'db', basis.bindings);
+        expect(queryDef).toEqual({ engine: 'postgresql', database: 'deployed', service: 'db' });
+        expect(envDetail.custodianOpenedEnvironmentContent).toBe(true);
+        expect(authObservations).toContainEqual({ url: `/v1/artifacts/${header.contentArtifactId}`, authKind: 'custodian-bearer' });
+        expect(authObservations).toContainEqual({ url: `/v1/artifacts/${runtimeLink.targetLink.contentArtifactId}`, authKind: 'guest-projection' });
+    } finally {
+        await owners.dispose();
+        restore();
+        await app.close();
+    }
+});
+
+it('Q020 M1 (M1 fallback guard): foreign requester WITH Source access opens Environment artifact under own credentials without invoking custodian credentials', async () => {
+    const stored = createDeploymentTargetRoleAdmissionFixture('inspect');
+    const header = {
+        ...stored.state.environment.environment,
+        controllerMachineId: 'controller',
+        capabilities: { ...stored.state.environment.environment.capabilities, read: true, editData: false, manage: false, deploy: false },
+    };
+    const runtimeLink = stored.state.environment.targetLinks[0]!;
+    runtimeLink.targetLink.role = 'runtime';
+    runtimeLink.targetLink.targetKind = 'ownServer';
+    runtimeLink.targetLink.source = { kind: 'host', id: 'own-server' };
+    runtimeLink.targetLink.activeDeploymentId = 'deployment-a';
+    runtimeLink.targetLink.machines = ['controller'];
+    runtimeLink.targetLink.members = [{ machineId: 'controller', installationId: 'installation-controller', state: 'active' }];
+    header.runtimeTargetLinkId = runtimeLink.targetLink.id;
+
+    const envContent = {
+        ...stored.state.environment.content,
+        name: 'Team Staging Env',
+        template: {
+            templateRef: { sourceId: 'catalog', itemId: 'postgres', version: '1', ref: { kind: 'version' as const, version: '1' } },
+            definition: { kind: 'stored' as const, contentRevision: 1, composeDigest: `sha256:${'a'.repeat(64)}` },
+            services: ['db'],
+            data: [{ engine: 'postgres' as const, service: 'db', version: '17', variables: { database: 'DB_NAME' } }],
+        },
+        bindings: [{ purpose: 'variable' as const, name: 'DB_NAME', phase: 'runtime' as const, source: { kind: 'value' as const, value: 'deployed' } }],
+    };
+
+    const foreignMemberToken = `fixture.${Buffer.from(JSON.stringify({ sub: 'source-member-account' })).toString('base64url')}.signature`;
+    const custodianToken = `fixture.${Buffer.from(JSON.stringify({ sub: 'custody-account' })).toString('base64url')}.signature`;
+    let custodianRequests = 0;
+
+    const app = fastify();
+    registerAccountHomeHttp(app, { accountId: 'custody-account', serverId: 'home' });
+    const artifacts = registerAccountArtifactRoutes(app, 'custody-account', { encryptionMode: 'plain' });
+    artifacts.seed(header.contentArtifactId,
+        encodePlainArtifactStoredContent({ kind: 'deployment-environment.v1', title: 'Environment' }),
+        encodePlainArtifactStoredContent({ body: JSON.stringify(envContent) }));
+    artifacts.seed(runtimeLink.targetLink.contentArtifactId,
+        encodePlainArtifactStoredContent({ kind: 'deployment-target-link.v1', title: 'Runtime Link A' }),
+        encodePlainArtifactStoredContent({ body: JSON.stringify(runtimeLink.content) }));
+
+    app.addHook('preHandler', async (request, reply) => {
+        if (request.headers.authorization === `Bearer ${custodianToken}`) {
+            custodianRequests += 1;
+            return reply.code(404).send({ error: 'custodian_not_a_source_reader' });
+        }
+    });
+    app.get('/v1/deployments/environments/:environmentId', async () => ({
+        ok: true, environment: header, targetLinks: [runtimeLink.targetLink],
+    }));
+
+    const restore = installAxiosFastifyAdapter({ app, origin: 'https://q020-m1-source-member.test' });
+    try {
+        const statementAction = parseQualifiedPluginActionId(DATABASE_STATEMENT_RUN_ACTION_ID_V1)!;
+        const environmentRef = { serverId: 'home', projectSourceId: header.projectSourceId, environmentId: header.id };
+        const targetInput = {
+            action: statementAction,
+            input: {
+                operation: 'statement.run' as const,
+                mode: 'read' as const,
+                target: {
+                    kind: 'deployment_service' as const,
+                    environment: environmentRef,
+                    deploymentId: 'deployment-a',
+                    targetLinkId: runtimeLink.targetLink.id,
+                    serviceId: 'db',
+                    database: 'deployed',
+                },
+                statement: { sql: 'SELECT 1', parameters: [] },
+            },
+        };
+        const parsed = ExternalActionExecutionAuthorizationV1Schema.parse({
+            v: 1,
+            token: 'member-admitted-token',
+            binding: {
+                serverIdentityId: 'home',
+                accountId: 'source-member-account',
+                authentication: { kind: 'account', tokenEpoch: 0 },
+                machineId: 'controller',
+                installationId: 'installation-controller',
+                custodianAccountId: 'custody-account',
+                actionId: ACTION_INVOKE_ACTION_ID_V1,
+                requestId: 'q020-m1-member-req',
+                requestEnvelopeDigest: 'a'.repeat(43),
+                target: { kind: 'machine', machineId: 'controller' },
+                deploymentReadAdmission: projectDeploymentReadAdmissionV1(ACTION_INVOKE_ACTION_ID_V1, targetInput),
+                deploymentDatabaseAccess: {
+                    agentLevel: 'read',
+                    policyEnvironmentId: header.id,
+                    policyRevision: header.revision,
+                    summary: { canRead: true, canWrite: false, reason: 'database_not_an_editor' },
+                },
+            },
+        });
+        const memberContext: ActionExecutorContext = {
+            authority: 'present_user',
+            externalActionExecutionAuthorization: {
+                ...parsed,
+                requesterAccountProjection: {
+                    accountId: 'source-member-account',
+                    serverIdentityId: 'home',
+                    accountEncryptionMode: 'plain' as const,
+                    isCurrent: async () => true,
+                    [requesterActionContext]: {
+                        authorization: parsed,
+                        credentials: { token: foreignMemberToken, encryption: null },
+                        serverHttpBaseUrl: 'https://q020-m1-source-member.test',
+                        isCurrent: async () => true,
+                        resolveEncryption: async () => ({ mode: 'plain' as const }),
+                    },
+                },
+                requesterHttpProjection: {
+                    accountId: 'source-member-account',
+                    serverIdentityId: 'home',
+                    accountEncryptionMode: 'plain' as const,
+                    isCurrent: async () => true,
+                    createRequestHeaders: async () => ({ Authorization: `Bearer ${foreignMemberToken}` }),
+                },
+            },
+        };
+        const host = await createDeploymentTargetRoleAdmissionHost(memberContext, {
+            resolveRequesterIdentity: stored.host.resolveRequesterIdentity,
+            readCurrentMachineId: () => 'controller',
+            accountExecution: {
+                credentials: { token: custodianToken, encryption: null },
+                serverUrl: 'https://q020-m1-source-member.test',
+                serverIdentityId: 'home',
+                isCurrent: async () => true,
+            },
+        });
+        if (!host) throw new Error('Expected foreign Source-member admission host');
+
+        const detail = await readDeploymentTargetEnvironmentForHost({
+            ...environmentRef,
+            targetLinkId: runtimeLink.targetLink.id,
+            context: memberContext,
+        }, host);
+        expect(detail.content.name).toBe('Team Staging Env');
+        expect(detail.custodianOpenedEnvironmentContent).toBeUndefined();
+        expect(custodianRequests).toBe(0);
+    } finally {
+        restore();
+        await app.close();
+    }
+});
+
+it('falls back to custodian credentials when a Link-only Guest gets 409 artifact_content_unavailable on an E2EE pre-share Receipt', async () => {
+    const stored = createDeploymentTargetRoleAdmissionFixture('inspect');
+    const header = {
+        ...stored.state.environment.environment,
+        id: 'env-e2ee-receipt',
+        projectSourceId: 'source-e2ee-receipt',
+        controllerMachineId: 'controller',
+        contentArtifactId: 'env-e2ee-artifact',
+    };
+    const runtimeLink = stored.state.environment.targetLinks[0]!;
+    runtimeLink.targetLink.id = 'link-e2ee-a';
+    runtimeLink.targetLink.environmentId = header.id;
+    runtimeLink.targetLink.contentArtifactId = 'link-e2ee-artifact';
+    runtimeLink.targetLink.activeDeploymentId = 'deployment-e2ee-a';
+    runtimeLink.targetLink.members = [{ machineId: 'controller', installationId: 'installation-controller', state: 'active' }];
+    const receiptFixture = createDeploymentReceiptDetailV1();
+    const receiptHeader = {
+        ...receiptFixture.deployment,
+        id: 'deployment-e2ee-a',
+        environmentId: header.id,
+        targetLinkId: runtimeLink.targetLink.id,
+        contentArtifactId: 'receipt-e2ee-artifact',
+        contentHeaderVersion: 1,
+        contentBodyVersion: 1,
+    };
+
+    const guestToken = `fixture.${Buffer.from(JSON.stringify({ sub: 'guest-account' })).toString('base64url')}.signature`;
+    const custodianToken = `fixture.${Buffer.from(JSON.stringify({ sub: 'custody-account' })).toString('base64url')}.signature`;
+    let guestReceiptArtifactCalls = 0;
+    let custodianReceiptArtifactCalls = 0;
+
+    const app = fastify();
+    registerAccountHomeHttp(app, { accountId: 'custody-account', serverId: 'home' });
+    const artifacts = registerAccountArtifactRoutes(app, 'custody-account', { encryptionMode: 'plain' });
+    artifacts.seed(receiptHeader.contentArtifactId,
+        encodePlainArtifactStoredContent({ kind: 'deployment-receipt.v1', title: 'Receipt E2EE' }),
+        encodePlainArtifactStoredContent({ body: JSON.stringify(receiptFixture.content) }));
+
+    app.addHook('preHandler', async (request, reply) => {
+        const isGuestProjection = request.headers['x-guest-projection'] === 'guest-signed';
+        const isCustodianBearer = request.headers.authorization === `Bearer ${custodianToken}` && !isGuestProjection;
+        const artifactMatch = /^\/v1\/artifacts\/([^/?]+)$/.exec(request.url);
+        if (artifactMatch && decodeURIComponent(artifactMatch[1]!) === receiptHeader.contentArtifactId) {
+            if (isGuestProjection) {
+                guestReceiptArtifactCalls += 1;
+                return reply.code(409).send({ error: 'artifact_content_unavailable', retryable: false });
+            }
+            if (isCustodianBearer) {
+                custodianReceiptArtifactCalls += 1;
+                return;
+            }
+            return reply.code(403).send({ error: 'forbidden' });
+        }
+    });
+    app.get('/v1/deployments/receipts/:deploymentId', async (request, reply) => {
+        if (request.headers['x-guest-projection'] !== 'guest-signed') return reply.code(403).send({ error: 'forbidden' });
+        return { ok: true, deployment: receiptHeader, cancellable: false };
+    });
+
+    const restore = installAxiosFastifyAdapter({ app, origin: 'https://q020-e2ee-receipt.test' });
+    try {
+        const environmentRef = { serverId: 'home', projectSourceId: header.projectSourceId, environmentId: header.id };
+        const statementAction = { pluginId: 'happier.database', localId: 'statement/run' };
+        const targetInput = {
+            action: statementAction,
+            input: {
+                operation: 'statement.run' as const,
+                mode: 'read' as const,
+                target: {
+                    kind: 'deployment_service' as const,
+                    environment: environmentRef,
+                    deploymentId: receiptHeader.id,
+                    targetLinkId: runtimeLink.targetLink.id,
+                    serviceId: 'db',
+                    database: 'deployed',
+                },
+                statement: { sql: 'SELECT 1', parameters: [] },
+            },
+        };
+        const parsed = ExternalActionExecutionAuthorizationV1Schema.parse({
+            v: 1,
+            token: 'guest-e2ee-token',
+            binding: {
+                serverIdentityId: 'home',
+                accountId: 'guest-account',
+                authentication: { kind: 'account', tokenEpoch: 0 },
+                machineId: 'controller',
+                installationId: 'installation-controller',
+                custodianAccountId: 'custody-account',
+                actionId: ACTION_INVOKE_ACTION_ID_V1,
+                requestId: 'q020-e2ee-receipt-req',
+                requestEnvelopeDigest: 'b'.repeat(43),
+                target: { kind: 'machine', machineId: 'controller' },
+                deploymentReadAdmission: projectDeploymentReadAdmissionV1(ACTION_INVOKE_ACTION_ID_V1, targetInput),
+                deploymentDatabaseAccess: {
+                    agentLevel: 'read',
+                    policyEnvironmentId: header.id,
+                    policyRevision: header.revision,
+                    summary: { canRead: true, canWrite: false, reason: 'database_not_an_editor' },
+                },
+            },
+        });
+        const guestContext: ActionExecutorContext = {
+            authority: 'present_user',
+            externalActionExecutionAuthorization: {
+                ...parsed,
+                requesterAccountProjection: {
+                    accountId: 'guest-account',
+                    serverIdentityId: 'home',
+                    accountEncryptionMode: 'plain' as const,
+                    isCurrent: async () => true,
+                    [requesterActionContext]: {
+                        authorization: parsed,
+                        credentials: { token: guestToken, encryption: null },
+                        serverHttpBaseUrl: 'https://q020-e2ee-receipt.test',
+                        isCurrent: async () => true,
+                        resolveEncryption: async () => ({ mode: 'plain' as const }),
+                    },
+                },
+                requesterHttpProjection: {
+                    accountId: 'guest-account',
+                    serverIdentityId: 'home',
+                    accountEncryptionMode: 'plain' as const,
+                    isCurrent: async () => true,
+                    createRequestHeaders: async () => ({
+                        Authorization: `Bearer ${guestToken}`,
+                        'x-guest-projection': 'guest-signed',
+                    }),
+                },
+            },
+        };
+        const host = await createDeploymentTargetRoleAdmissionHost(guestContext, {
+            resolveRequesterIdentity: stored.host.resolveRequesterIdentity,
+            readCurrentMachineId: () => 'controller',
+            accountExecution: {
+                credentials: { token: custodianToken, encryption: null },
+                serverUrl: 'https://q020-e2ee-receipt.test',
+                serverIdentityId: 'home',
+                isCurrent: async () => true,
+            },
+        });
+        if (!host) throw new Error('Expected Link-only Guest admission host');
+
+        const receipt = await host.readReceipt({
+            environmentId: header.id,
+            deploymentId: receiptHeader.id,
+            context: guestContext,
+        });
+        expect(receipt.deployment.id).toBe(receiptHeader.id);
+        expect(guestReceiptArtifactCalls).toBe(1);
+        expect(custodianReceiptArtifactCalls).toBe(1);
+    } finally {
+        restore();
+        await app.close();
+    }
+});
+
+it('forwards executeTeamCredentialBrokerAction into requester purpose bindings for foreign-requester brokered Team shares without custodian fallback', async () => {
+    const stored = createDeploymentTargetRoleAdmissionFixture('branches.list');
+    const foreignToken = `fixture.${Buffer.from(JSON.stringify({ sub: 'foreign-member-account' })).toString('base64url')}.signature`;
+    const custodianToken = `fixture.${Buffer.from(JSON.stringify({ sub: 'custodian-account' })).toString('base64url')}.signature`;
+    const brokerCalls: Array<Record<string, unknown>> = [];
+    const executeTeamCredentialBrokerAction = async (input: Record<string, unknown>) => {
+        brokerCalls.push(input);
+        const resolveHeaders = input.resolveRequestHeaders as ((req: { method: string; path: string }) => Promise<Record<string, string> | null>) | undefined;
+        const headers = await resolveHeaders?.({ method: 'POST', path: '/v1/teams/credentials/provider-broker/open' });
+        return { ok: true as const, result: { workspaces: ['ws_1'], headers } };
+    };
+    const parsed = ExternalActionExecutionAuthorizationV1Schema.parse({
+        v: 1,
+        token: 'fixture-signed-external-action-token',
+        binding: {
+            serverIdentityId: 'home',
+            accountId: 'foreign-member-account',
+            authentication: { kind: 'account', tokenEpoch: 0 },
+            machineId: 'controller',
+            installationId: 'installation-controller',
+            custodianAccountId: 'custodian-account',
+            actionId: ACTION_INVOKE_ACTION_ID_V1,
+            requestId: 'req_railway_broker_1',
+            requestEnvelopeDigest: 'd'.repeat(43),
+            target: { kind: 'machine', machineId: 'controller' },
+        },
+    });
+    const foreignContext: ActionExecutorContext = {
+        authority: 'present_user',
+        externalActionExecutionAuthorization: {
+            ...parsed,
+            requesterAccountProjection: {
+                accountId: 'foreign-member-account',
+                serverIdentityId: 'home',
+                accountEncryptionMode: 'plain' as const,
+                isCurrent: async () => true,
+                [requesterActionContext]: {
+                    authorization: parsed,
+                    credentials: { token: foreignToken, encryption: null },
+                    serverHttpBaseUrl: 'https://railway-broker-purpose.test',
+                    isCurrent: async () => true,
+                    resolveEncryption: async () => ({ mode: 'plain' as const }),
+                    savedSecretOperationContext: {
+                        credentials: { token: foreignToken, encryption: null },
+                        serverHttpBaseUrl: 'https://railway-broker-purpose.test',
+                        snapshot: { source: 'network', settings: {}, settingsVersion: 1, secrets: [] } as never,
+                        isCurrent: async () => true,
+                    },
+                },
+            },
+            requesterHttpProjection: {
+                accountId: 'foreign-member-account',
+                serverIdentityId: 'home',
+                accountEncryptionMode: 'plain' as const,
+                isCurrent: async () => true,
+                createRequestHeaders: async () => ({ 'x-happier-action-proof': 'foreign-signed-proof' }),
+            },
+        } as never,
+    };
+    const host = await createDeploymentTargetRoleAdmissionHost(foreignContext, {
+        resolveRequesterIdentity: stored.host.resolveRequesterIdentity,
+        readCurrentMachineId: () => 'controller',
+        connectedAccountRuntimeRegistry: {
+            acquireRuntimeRegistry: async () => ({ registry: {} as never, release() {} }),
+            acquireExecutableRuntimeRegistry: async () => ({ registry: {} as never, release() {} }),
+            tryAcquireRuntimeRegistry: () => null,
+            isRuntimeRegistryCurrent: () => true,
+            subscribe: () => () => {},
+        },
+        accountExecution: {
+            credentials: { token: custodianToken, encryption: null },
+            serverUrl: 'https://railway-broker-purpose.test',
+            serverIdentityId: 'home',
+            isCurrent: async () => true,
+        },
+        executeTeamCredentialBrokerAction: executeTeamCredentialBrokerAction as never,
+    });
+    if (!host?.readConnectedAccountPurposes) throw new Error('Expected readConnectedAccountPurposes');
+    expect(host.credentialOwnerAccountId).toBe('foreign-member-account');
+    const purposes = await host.readConnectedAccountPurposes();
+    if (!purposes) throw new Error('Expected requester purpose binding runtime');
+    const admitted = await purposes.admitActionPurposeBindings({
+        subject: { kind: 'action', actionId: 'happier.deploy.railway/target-options-read' } as never,
+        bindings: [],
+        teamResourceSelections: [{
+            purposeId: 'railway',
+            service: { pluginId: 'happier.deploy.railway', localId: 'railway' },
+            selection: {
+                kind: 'team_resource',
+                teamId: 'team_railway',
+                resourceId: 'res_railway',
+                deliveryMode: 'brokered',
+            },
+        } as never],
+        resolveRequestHeaders: async () => ({ 'x-happier-action-proof': 'foreign-signed-proof' }),
+        signal: new AbortController().signal,
+    });
+    expect(admitted.kind).toBe('brokered');
+    if (admitted.kind !== 'brokered') throw new Error('Expected brokered admission');
+    const result = await admitted.execute({
+        actionId: 'happier.deploy.railway/target-options-read',
+        input: { kind: 'workspaces' },
+    } as never);
+    expect(result).toEqual({
+        ok: true,
+        result: { workspaces: ['ws_1'], headers: { 'x-happier-action-proof': 'foreign-signed-proof' } },
+    });
+    expect(brokerCalls).toHaveLength(1);
+    expect(JSON.stringify(brokerCalls)).not.toContain('custodian-account');
+});
+
+it('B5.1: reuses daemon connectedAccountPurposes & serverFeaturesSnapshot for own-Account custodian while preserving non-custodian & foreign-requester isolation', async () => {
+    const stored = createDeploymentTargetRoleAdmissionFixture('branches.list');
+    const custodianToken = `fixture.${Buffer.from(JSON.stringify({ sub: 'custodian-account' })).toString('base64url')}.signature`;
+    const foreignToken = `fixture.${Buffer.from(JSON.stringify({ sub: 'foreign-member-account' })).toString('base64url')}.signature`;
+    const daemonPurposes = {
+        owner: { listAccounts: vi.fn() },
+        admitActionPurposeBindings: vi.fn(),
+    } as unknown as NonNullable<Awaited<ReturnType<NonNullable<Awaited<ReturnType<typeof createDeploymentTargetRoleAdmissionHost>>>['readConnectedAccountPurposes']>>>;
+    const resolveServerFeaturesSnapshot = vi.fn(() => ({
+        status: 'ready' as const,
+        provenance: 'authenticated' as const,
+        features: {
+            capabilities: {
+                connectedServices: { qualifiedAccounts: { protocolVersion: 4 } },
+            },
+        },
+    }) as never);
+    const runtimeRegistry = {
+        acquireRuntimeRegistry: async () => ({ registry: {} as never, release() {} }),
+        acquireExecutableRuntimeRegistry: async () => ({ registry: {} as never, release() {} }),
+        tryAcquireRuntimeRegistry: () => null,
+        isRuntimeRegistryCurrent: () => true,
+        subscribe: () => () => {},
+    };
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({
+        capabilities: { connectedServices: { qualifiedAccounts: { protocolVersion: 4 } } },
+    }), { status: 200, headers: { 'content-type': 'application/json' } }));
+
+    try {
+        // Case 1: Own-Account custodian reuses daemon's push-maintained connectedAccountPurposes directly (0 duplicate runtime, 0 /v1/features fetches)
+        const ownHost = await createDeploymentTargetRoleAdmissionHost({}, {
+            resolveRequesterIdentity: stored.host.resolveRequesterIdentity,
+            readCurrentMachineId: () => 'controller',
+            connectedAccountRuntimeRegistry: runtimeRegistry,
+            accountExecution: {
+                credentials: { token: custodianToken, encryption: null },
+                serverUrl: 'https://b5-purposes.test',
+                serverIdentityId: 'home',
+                isCurrent: async () => true,
+                connectedAccountPurposes: daemonPurposes,
+                resolveServerFeaturesSnapshot,
+                savedSecretOperationContext: {
+                    credentials: { token: custodianToken, encryption: null },
+                    serverHttpBaseUrl: 'https://b5-purposes.test',
+                    machineAdmission: { actorAccountId: 'custodian-account', custodianAccountId: 'custodian-account', role: 'custodian' },
+                    readSnapshot: () => ({ source: 'network', settings: {}, settingsVersion: 1, secrets: [] } as never),
+                    isCurrent: async () => true,
+                } as never,
+            } as never,
+        });
+        if (!ownHost?.readConnectedAccountPurposes) throw new Error('Expected own-Account readConnectedAccountPurposes');
+        const reusedPurposes = await ownHost.readConnectedAccountPurposes();
+        expect(reusedPurposes).toBe(daemonPurposes);
+        expect(fetchSpy).toHaveBeenCalledTimes(0);
+
+        // Case 2: Same-Account non-custodian MUST NOT reuse daemonPurposes (would grant allowNativeAccountCredentials),
+        // but still reuses daemon's resolveServerFeaturesSnapshot when negotiating v4 support (0 /v1/features fetches)
+        const nonCustodianHost = await createDeploymentTargetRoleAdmissionHost({}, {
+            resolveRequesterIdentity: stored.host.resolveRequesterIdentity,
+            readCurrentMachineId: () => 'controller',
+            connectedAccountRuntimeRegistry: runtimeRegistry,
+            accountExecution: {
+                credentials: { token: custodianToken, encryption: null },
+                serverUrl: 'https://b5-purposes.test',
+                serverIdentityId: 'home',
+                isCurrent: async () => true,
+                connectedAccountPurposes: daemonPurposes,
+                resolveServerFeaturesSnapshot,
+                savedSecretOperationContext: {
+                    credentials: { token: custodianToken, encryption: null },
+                    serverHttpBaseUrl: 'https://b5-purposes.test',
+                    machineAdmission: { actorAccountId: 'custodian-account', custodianAccountId: 'other-custodian', role: 'member' },
+                    readSnapshot: () => ({ source: 'network', settings: {}, settingsVersion: 1, secrets: [] } as never),
+                    isCurrent: async () => true,
+                } as never,
+            } as never,
+        });
+        if (!nonCustodianHost?.readConnectedAccountPurposes) throw new Error('Expected non-custodian readConnectedAccountPurposes');
+        const nonCustodianPurposes = await nonCustodianHost.readConnectedAccountPurposes();
+        expect(nonCustodianPurposes).not.toBe(daemonPurposes);
+        expect(fetchSpy).toHaveBeenCalledTimes(0);
+
+        // Case 3: Distinct/foreign requester NEVER reuses daemonPurposes or daemon's resolveServerFeaturesSnapshot
+        const parsed = ExternalActionExecutionAuthorizationV1Schema.parse({
+            v: 1,
+            token: 'fixture-signed-external-action-token',
+            binding: {
+                serverIdentityId: 'home',
+                accountId: 'foreign-member-account',
+                authentication: { kind: 'account', tokenEpoch: 0 },
+                machineId: 'controller',
+                installationId: 'installation-controller',
+                custodianAccountId: 'custodian-account',
+                actionId: ACTION_INVOKE_ACTION_ID_V1,
+                requestId: 'req-b5-foreign',
+                requestEnvelopeDigest: 'd'.repeat(43),
+                target: { kind: 'machine', machineId: 'controller' },
+            },
+        });
+        const foreignContext: ActionExecutorContext = {
+            externalActionExecutionAuthorization: {
+                ...parsed,
+                requesterAccountProjection: {
+                    accountId: 'foreign-member-account',
+                    serverIdentityId: 'home',
+                    accountEncryptionMode: 'plain' as const,
+                    isCurrent: async () => true,
+                    [requesterActionContext]: {
+                        authorization: parsed,
+                        credentials: { token: foreignToken, encryption: null },
+                        serverHttpBaseUrl: 'https://b5-purposes.test',
+                        isCurrent: async () => true,
+                        resolveEncryption: async () => ({ mode: 'plain' as const }),
+                        savedSecretOperationContext: {
+                            credentials: { token: foreignToken, encryption: null },
+                            serverHttpBaseUrl: 'https://b5-purposes.test',
+                            machineAdmission: { actorAccountId: 'foreign-member-account', custodianAccountId: 'custodian-account', role: 'member' },
+                            readSnapshot: () => ({ source: 'network', settings: {}, settingsVersion: 1, secrets: [] } as never),
+                            isCurrent: async () => true,
+                        },
+                    },
+                },
+                requesterHttpProjection: {
+                    accountId: 'foreign-member-account',
+                    serverIdentityId: 'home',
+                    accountEncryptionMode: 'plain' as const,
+                    isCurrent: async () => true,
+                    createRequestHeaders: async () => ({ 'x-happier-action-proof': 'foreign-signed-proof' }),
+                },
+            } as never,
+        };
+        const foreignHost = await createDeploymentTargetRoleAdmissionHost(foreignContext, {
+            resolveRequesterIdentity: stored.host.resolveRequesterIdentity,
+            readCurrentMachineId: () => 'controller',
+            connectedAccountRuntimeRegistry: runtimeRegistry,
+            accountExecution: {
+                credentials: { token: custodianToken, encryption: null },
+                serverUrl: 'https://b5-purposes.test',
+                serverIdentityId: 'home',
+                isCurrent: async () => true,
+                connectedAccountPurposes: daemonPurposes,
+                resolveServerFeaturesSnapshot,
+            } as never,
+        });
+        if (!foreignHost?.readConnectedAccountPurposes) throw new Error('Expected foreign readConnectedAccountPurposes');
+        const foreignPurposes = await foreignHost.readConnectedAccountPurposes();
+        expect(foreignPurposes).not.toBe(daemonPurposes);
+        expect(resolveServerFeaturesSnapshot).not.toHaveBeenCalled();
+    } finally {
+        fetchSpy.mockRestore();
+    }
+});
+
+it('carries admitted requesterAccountEncryptionMode on signed requesterHttpProjection owner Artifact reads (ODEPLOY-FIX-W2C-PLATFORMS)', async () => {
+    const stored = createDeploymentTargetRoleAdmissionFixture('projects.provisionOptions');
+    const header = { ...stored.state.environment.environment, controllerMachineId: 'controller' };
+    const app = fastify();
+    registerAccountHomeHttp(app, { accountId: 'owner-account', serverId: 'home' });
+    const artifacts = registerAccountArtifactRoutes(app, 'owner-account', { encryptionMode: 'plain' });
+    artifacts.seed(header.contentArtifactId,
+        encodePlainArtifactStoredContent({ kind: 'deployment-environment.v1', title: 'Environment' }),
+        encodePlainArtifactStoredContent({ body: JSON.stringify(stored.state.environment.content) }));
+    app.get('/v1/deployments/environments/:environmentId', async () => ({ ok: true, environment: header, targetLinks: [] }));
+    const restore = installAxiosFastifyAdapter({ app, origin: 'https://signed-owner-artifact.test' });
+    try {
+        const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'owner-account' })).toString('base64url')}.signature`;
+        const parsed = ExternalActionExecutionAuthorizationV1Schema.parse({
+            v: 1,
+            token: 'fixture-signed-external-action-token',
+            binding: {
+                serverIdentityId: 'home',
+                accountId: 'owner-account',
+                authentication: { kind: 'account', tokenEpoch: 0 },
+                accountEncryptionMode: 'plain',
+                machineId: 'controller',
+                installationId: 'installation-controller',
+                custodianAccountId: 'owner-account',
+                actionId: ACTION_INVOKE_ACTION_ID_V1,
+                requestId: 'req-signed-owner-artifact',
+                requestEnvelopeDigest: 'e'.repeat(43),
+                target: { kind: 'machine', machineId: 'controller' },
+            },
+        });
+        const context: ActionExecutorContext = {
+            externalActionExecutionAuthorization: {
+                ...parsed,
+                requesterHttpProjection: {
+                    accountId: 'owner-account',
+                    serverId: 'home',
+                    serverIdentityId: 'home',
+                    serverHttpBaseUrl: 'https://signed-owner-artifact.test',
+                    accountEncryptionMode: 'plain' as const,
+                    isCurrent: async () => true,
+                    // Real signed projections return proof headers without a Bearer Authorization header.
+                    createRequestHeaders: async () => ({ 'x-happier-action-proof': 'signed-proof' }),
+                },
+            } as never,
+        };
+        const host = await createDeploymentTargetRoleAdmissionHost(context, {
+            resolveRequesterIdentity: stored.host.resolveRequesterIdentity,
+            readCurrentMachineId: () => 'controller',
+            accountExecution: {
+                credentials: { token, encryption: null },
+                serverUrl: 'https://signed-owner-artifact.test',
+                serverIdentityId: 'home',
+                isCurrent: async () => true,
+            },
+        });
+        if (!host) throw new Error('Expected signed Account host');
+        const detail = await readDeploymentTargetEnvironmentForHost({
+            serverId: 'home',
+            environmentId: header.id,
+            context,
+        }, host);
+        expect(detail.content).toEqual(stored.state.environment.content);
+    } finally {
+        restore();
+        await app.close();
+    }
+});

@@ -1,6 +1,7 @@
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
-import axios from 'axios';
+import axios from '@/api/client/credentialAxios';
 import { z } from 'zod/mini';
+import { waitForAccountEncryptionObservation as waitForSharedOperation } from '@happier-dev/sync-client';
 
 import { assertConnectedServiceCredentialRecordBinding } from '@happier-dev/protocol/connect/connectedServiceCredentialBinding';
 import { ConnectedServiceCredentialRecordV1Schema, SealedConnectedServiceCredentialV1Schema, readConnectedServiceCredentialRevisionBoundaryV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
@@ -11,11 +12,12 @@ import type { ConnectedServiceCredentialRecordV1, ConnectedServiceCredentialRevi
 import { logger } from '@/ui/logger';
 
 import { resolveConnectedServicesServerApiTimeoutMs } from './connectedServicesServerApiTimeout';
+import { classifyServerEndpointError } from './classifyServerEndpointError';
 import { logServerEndpointFailure } from './serverEndpointFailureLog';
 import { resolveServerHttpBaseUrl } from './serverHttpBaseUrl';
 import { readAccountEncryptionModeOnce } from './accountEncryptionMode';
+import type { AccountModeRequestCredential } from './accountModeAdmission';
 import { createHttpStatusError } from './httpStatusError';
-import { readObservedAccountEncryptionCurrentness } from './accountEncryptionCurrentnessObservation';
 import { fetchAccountEncryptionCurrentness } from './accountEncryptionCurrentness';
 export { AccountEncryptionCurrentnessUnavailableError, fetchAccountEncryptionCurrentness, fetchAccountEncryptionCurrentnessFromServer } from './accountEncryptionCurrentness';
 
@@ -80,6 +82,7 @@ export type ConnectedServiceCredentialApi = Readonly<{
   listConnectedServiceProfiles(params: Readonly<{
     serviceId: ConnectedServiceId;
     forceRefresh?: boolean;
+    signal?: AbortSignal;
   }>): Promise<ConnectedServiceProfileListResult>;
   deleteConnectedServiceCredentialRevisioned(params: Readonly<{
     storageMode: 'e2ee' | 'plain';
@@ -123,12 +126,9 @@ function createHeaders(token: string): Readonly<Record<string, string>> {
 }
 
 export class ConnectedServiceCredentialHttpClient implements ConnectedServiceCredentialApi {
-  private readonly token: string;
   private readonly connectedServiceProfileListCache = new Map<ConnectedServiceId, ConnectedServiceProfileListCacheEntry>();
 
-  constructor(credential: Readonly<{ token: string }>) {
-    this.token = credential.token;
-  }
+  constructor(private readonly credential: Readonly<{ token: string }> & AccountModeRequestCredential) {}
 
   invalidateConnectedServiceProfileListCache(serviceId?: ConnectedServiceId): void {
     if (serviceId) {
@@ -139,7 +139,8 @@ export class ConnectedServiceCredentialHttpClient implements ConnectedServiceCre
   }
 
   async getAccountEncryptionCurrentness(): Promise<AccountEncryptionCurrentnessResponse> {
-    return await fetchAccountEncryptionCurrentness({ token: this.token });
+    return await fetchAccountEncryptionCurrentness({ token: this.credential.token,
+      ...('encryption' in this.credential ? { credentials: this.credential } : {}) });
   }
 
   async getConnectedServiceCredentialSealed(params: Readonly<{
@@ -155,7 +156,7 @@ export class ConnectedServiceCredentialHttpClient implements ConnectedServiceCre
       const response = await axios.get(
         `${serverUrl}/v2/connect/${serviceId}/profiles/${profileId}/credential`,
         {
-          headers: createHeaders(this.token),
+          headers: createHeaders(this.credential.token),
           timeout: resolveConnectedServicesServerApiTimeoutMs(),
           ...(params.signal ? { signal: params.signal } : {}),
         },
@@ -215,19 +216,24 @@ export class ConnectedServiceCredentialHttpClient implements ConnectedServiceCre
   async listConnectedServiceProfiles(params: Readonly<{
     serviceId: ConnectedServiceId;
     forceRefresh?: boolean;
+    signal?: AbortSignal;
   }>): Promise<ConnectedServiceProfileListResult> {
+    params.signal?.throwIfAborted();
     if (params.forceRefresh) {
       this.connectedServiceProfileListCache.delete(params.serviceId);
     }
     const cached = this.connectedServiceProfileListCache.get(params.serviceId);
     const nowMs = Date.now();
     if (cached?.kind === 'value' && cached.expiresAtMs > nowMs) return cached.value;
-    if (cached?.kind === 'in_flight') return await cached.promise;
+    if (cached?.kind === 'in_flight') return await (params.signal
+      ? waitForSharedOperation(cached.promise, params.signal)
+      : cached.promise);
 
     const promise = this.fetchConnectedServiceProfilesFromServer(params);
     this.connectedServiceProfileListCache.set(params.serviceId, { kind: 'in_flight', promise });
     try {
       const value = await promise;
+      params.signal?.throwIfAborted();
       this.connectedServiceProfileListCache.set(params.serviceId, {
         kind: 'value',
         value,
@@ -266,7 +272,7 @@ export class ConnectedServiceCredentialHttpClient implements ConnectedServiceCre
       const response = await axios.delete(
         `${serverUrl}/${version}/connect/${serviceId}/profiles/${profileId}/credential?${query.toString()}`,
         {
-          headers: createHeaders(this.token),
+          headers: createHeaders(this.credential.token),
           timeout: resolveConnectedServicesServerApiTimeoutMs(),
         },
       );
@@ -305,16 +311,20 @@ export class ConnectedServiceCredentialHttpClient implements ConnectedServiceCre
 
   private async fetchConnectedServiceProfilesFromServer(params: Readonly<{
     serviceId: ConnectedServiceId;
+    signal?: AbortSignal;
   }>): Promise<ConnectedServiceProfileListResult> {
+    params.signal?.throwIfAborted();
     const serverUrl = resolveServerHttpBaseUrl();
     const serviceId = encodeURIComponent(params.serviceId);
     const response = await axios.get(
       `${serverUrl}/v2/connect/${serviceId}/profiles`,
       {
-        headers: createHeaders(this.token),
+        signal: params.signal,
+        headers: createHeaders(this.credential.token),
         timeout: resolveConnectedServicesServerApiTimeoutMs(),
       },
     );
+    params.signal?.throwIfAborted();
     if (response.status !== 200) {
       throw new Error(`Server returned status ${response.status}`);
     }
@@ -357,21 +367,20 @@ export class ConnectedServiceCredentialHttpClient implements ConnectedServiceCre
   }
 
   private async readAccountEncryptionMode(options?: AccountEncryptionModeReadOptions): Promise<ConnectedServiceAccountEncryptionMode> {
-    const observed = options?.refresh || options?.usage === 'fresh-authority' ? null
-      : readObservedAccountEncryptionCurrentness({ token: this.token, serverBaseUrl: resolveServerHttpBaseUrl(), signal: options?.signal });
-    if (observed) return (await observed).mode;
-    return await this.fetchAccountEncryptionModeFromServer(options?.signal);
+    return await this.fetchAccountEncryptionModeFromServer(options?.signal,
+      options?.refresh ? 'fresh-authority' : options?.usage ?? 'identity');
   }
 
-  private async fetchAccountEncryptionModeFromServer(signal?: AbortSignal): Promise<ConnectedServiceAccountEncryptionMode> {
+  private async fetchAccountEncryptionModeFromServer(signal?: AbortSignal, usage: 'identity' | 'fresh-authority' = 'fresh-authority'): Promise<ConnectedServiceAccountEncryptionMode> {
     const serverUrl = resolveServerHttpBaseUrl();
     try {
       const result = await readAccountEncryptionModeOnce({
-        usage: 'fresh-authority',
+        credentials: this.credential,
+        scope: { token: this.credential.token, serverBaseUrl: serverUrl, ...(signal ? { signal } : {}) },
+        usage,
         request: async () => await axios.get(`${serverUrl}/v1/account/encryption`, {
-          headers: createHeaders(this.token),
+          headers: createHeaders(this.credential.token),
           timeout: resolveConnectedServicesServerApiTimeoutMs(),
-          validateStatus: () => true,
           ...(signal ? { signal } : {}),
         }),
       });
@@ -382,8 +391,14 @@ export class ConnectedServiceCredentialHttpClient implements ConnectedServiceCre
         throw createHttpStatusError(result.status, 'Account encryption mode is unavailable');
       }
       return result.kind === 'resolved' ? result.mode : 'unknown';
-    } catch (error: unknown) {
-      if (signal?.aborted) throw error;
+    } catch (cause: unknown) {
+      if (signal?.aborted) throw cause;
+      let error = cause;
+      if (axios.isAxiosError(cause) && cause.response) {
+        const statusError = createHttpStatusError(cause.response.status, 'Account encryption mode is unavailable');
+        const { retryAfterMs } = classifyServerEndpointError(cause);
+        error = retryAfterMs === undefined ? statusError : Object.assign(statusError, { retryAfterMs });
+      }
       logServerEndpointFailure({
         logger,
         operation: 'Failed to get account encryption mode',
@@ -406,7 +421,7 @@ export class ConnectedServiceCredentialHttpClient implements ConnectedServiceCre
       const response = await axios.get(
         `${serverUrl}/v3/connect/${serviceId}/profiles/${profileId}/credential`,
         {
-          headers: createHeaders(this.token),
+          headers: createHeaders(this.credential.token),
           timeout: resolveConnectedServicesServerApiTimeoutMs(),
           ...(params.signal ? { signal: params.signal } : {}),
         },
@@ -466,7 +481,7 @@ export class ConnectedServiceCredentialHttpClient implements ConnectedServiceCre
 }
 
 export function createConnectedServiceCredentialApi(
-  credential: Readonly<{ token: string }>,
+  credential: ConstructorParameters<typeof ConnectedServiceCredentialHttpClient>[0],
 ): ConnectedServiceCredentialHttpClient {
   return new ConnectedServiceCredentialHttpClient(credential);
 }

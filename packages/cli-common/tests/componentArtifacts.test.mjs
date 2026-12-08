@@ -11,6 +11,26 @@ import {
   resolveWorkspaceBundlesFromPackageJson,
 } from '../dist/workspaces/index.js';
 
+test('CLI dist manifests validate closures beyond five thousand runtime modules', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'happier-cli-large-dist-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const entrypoint = join(root, 'index.mjs');
+  const dependencies = Array.from({ length: 5_000 }, (_, index) => `chunk-${index}.mjs`);
+  for (const dependency of dependencies) {
+    writeFileSync(join(root, dependency), 'export {};\n');
+  }
+  writeFileSync(entrypoint, dependencies.map((dependency) => `import "./${dependency}";\n`).join(''));
+
+  const { manifest } = cliDistBuildManifest.writeCliDistBuildManifest(entrypoint);
+  assert.equal(manifest.fileCount, dependencies.length + 1);
+  const verified = cliDistBuildManifest.readCliDistBuildManifest(entrypoint);
+  assert.equal(verified.ok, true);
+  assert.deepEqual(verified.manifest, manifest);
+  assert.equal(cliDistBuildManifest.readCliDistClosure(entrypoint, { maxFiles: 5_000 }).reason,
+    'closure_limit_exceeded:5000');
+  assert.equal(cliDistBuildManifest.readCliDistClosure(entrypoint, { maxFiles: manifest.fileCount }).ok, true);
+});
+
 test('CLI dist dependency extraction ignores generated module source after a regular expression literal', () => {
   const emittedScaffoldChunk = String.raw`
 const quotePattern = /["']/;
@@ -245,41 +265,62 @@ function materializeProcessCustodyRuntimeFromGoBuild(cmd, args) {
   writeFileSync(executablePath, 'signed process custody runtime\n', 'utf8');
 }
 
-function prismaEngineFileNameForFixture({ platform = 'linux', arch = 'x64' } = {}) {
-  const key = `${platform}-${arch}`;
-  switch (key) {
-    case 'linux-x64':
-      return 'libquery_engine-debian-openssl-3.0.x.so.node';
-    case 'linux-arm64':
-      return 'libquery_engine-linux-arm64-openssl-3.0.x.so.node';
-    case 'darwin-x64':
-      return 'libquery_engine-darwin.dylib.node';
-    case 'darwin-arm64':
-      return 'libquery_engine-darwin-arm64.dylib.node';
-    case 'windows-x64':
-      return 'query_engine-windows.dll.node';
-    default:
-      throw new Error(`unsupported fixture platform: ${key}`);
-  }
-}
+const SERVER_PRISMA_QUERY_COMPILER_FIXTURE = 'query_compiler_fast_bg.wasm-base64.js';
 
-function writeServerPrismaEngineFixtures({
+/** Prisma 7 generated clients: the embedded query compiler a staged client must carry. */
+function writeServerPrismaClientFixtures({
   sqliteClientDir,
   mysqlClientDir,
   postgresClientDir,
   providers = ['sqlite'],
-  platform = 'linux',
-  arch = 'x64',
 }) {
-  const engineFileName = prismaEngineFileNameForFixture({ platform, arch });
   if (providers.includes('sqlite') && sqliteClientDir) {
-    writeFileSync(join(sqliteClientDir, engineFileName), 'sqlite-engine\n', 'utf8');
+    writeFileSync(join(sqliteClientDir, SERVER_PRISMA_QUERY_COMPILER_FIXTURE), 'sqlite-compiler\n', 'utf8');
   }
   if (providers.includes('mysql') && mysqlClientDir) {
-    writeFileSync(join(mysqlClientDir, engineFileName), 'mysql-engine\n', 'utf8');
+    writeFileSync(join(mysqlClientDir, SERVER_PRISMA_QUERY_COMPILER_FIXTURE), 'mysql-compiler\n', 'utf8');
   }
   if (postgresClientDir) {
-    writeFileSync(join(postgresClientDir, engineFileName), 'postgres-engine\n', 'utf8');
+    writeFileSync(join(postgresClientDir, SERVER_PRISMA_QUERY_COMPILER_FIXTURE), 'postgres-compiler\n', 'utf8');
+  }
+}
+
+/**
+ * The server's real Prisma install-layout and migration-schema owners, an installed
+ * `@prisma/client` (with its runtime-utils dependency), the 6.19.2 migration CLI alias and
+ * provider-only datasource blocks for any migration schema the fixture declared.
+ */
+function writeServerPrismaInstallFixture(repoRoot) {
+  const realServerScripts = join(import.meta.dirname, '..', '..', '..', 'apps', 'server', 'scripts');
+  const serverScripts = join(repoRoot, 'apps', 'server', 'scripts');
+  mkdirSync(join(serverScripts, 'runtime'), { recursive: true });
+  writeFileSync(join(serverScripts, 'prismaInstallLayout.mjs'), readFileSync(join(realServerScripts, 'prismaInstallLayout.mjs')));
+  writeFileSync(
+    join(serverScripts, 'runtime', 'prepareFullRuntimeMigrationSchema.mjs'),
+    readFileSync(join(realServerScripts, 'runtime', 'prepareFullRuntimeMigrationSchema.mjs')),
+  );
+  const serverPackageJson = join(repoRoot, 'apps', 'server', 'package.json');
+  if (!existsSync(serverPackageJson)) writeFileSync(serverPackageJson, '{"name":"@happier-dev/server"}\n', 'utf8');
+  const clientDir = join(repoRoot, 'node_modules', '@prisma', 'client');
+  mkdirSync(clientDir, { recursive: true });
+  writeFileSync(join(clientDir, 'package.json'), JSON.stringify({
+    name: '@prisma/client',
+    dependencies: { '@prisma/client-runtime-utils': '7.10.1' },
+  }), 'utf8');
+  const runtimeUtilsDir = join(repoRoot, 'node_modules', '@prisma', 'client-runtime-utils');
+  mkdirSync(runtimeUtilsDir, { recursive: true });
+  writeFileSync(join(runtimeUtilsDir, 'package.json'), '{"name":"@prisma/client-runtime-utils"}\n', 'utf8');
+  const migrationCliBuild = join(repoRoot, 'node_modules', 'prisma-migrate-cli', 'build');
+  mkdirSync(migrationCliBuild, { recursive: true });
+  writeFileSync(join(migrationCliBuild, '..', 'package.json'), '{"name":"prisma","version":"6.19.2"}\n', 'utf8');
+  writeFileSync(join(migrationCliBuild, 'prisma_schema_build_bg.wasm'), 'schema wasm\n', 'utf8');
+  mkdirSync(join(repoRoot, 'node_modules', 'node-fetch-native', 'dist'), { recursive: true });
+  writeFileSync(join(repoRoot, 'node_modules', 'node-fetch-native', 'dist', 'proxy-stub.mjs'), 'export {};\n', 'utf8');
+  for (const [path, provider] of [
+    [join(repoRoot, 'apps', 'server', 'prisma', 'schema.prisma'), 'postgresql'],
+    [join(repoRoot, 'apps', 'server', 'prisma', 'mysql', 'schema.prisma'), 'mysql'],
+  ]) {
+    if (existsSync(path)) writeFileSync(path, `datasource db {\n    provider = "${provider}"\n}\n`, 'utf8');
   }
 }
 
@@ -562,8 +603,8 @@ test('buildCliBinaryArtifactPayload compiles and finalizes a self-contained runt
         mkdirSync(cliDistDir, { recursive: true });
         writeFileSync(join(cliDistDir, 'index.mjs'), 'console.log("cli");\n', 'utf8');
       },
-      compileBinary: async ({ outfile, externals, autoloadDotenv }) => {
-        compileCalls.push({ outfile, externals, autoloadDotenv });
+      compileBinary: async ({ outfile, target: compiledTarget }) => {
+        compileCalls.push({ outfile, target: compiledTarget });
         writeFileSync(outfile, '#!/bin/sh\necho happier\n', 'utf8');
         if (process.platform !== 'win32') {
           const runtimeAssetsDir = join(payloadDir, 'runtime-assets');
@@ -580,16 +621,7 @@ test('buildCliBinaryArtifactPayload compiles and finalizes a self-contained runt
     assert.equal(result.entrypoint, artifacts.resolveExecutableName({ baseName: 'happier', target }));
     assert.deepEqual(runCalls.map(({ cmd }) => cmd), ['go']);
     assert.equal(compileCalls.length, 1);
-    assert.equal(compileCalls[0].autoloadDotenv, false);
-    assert.deepEqual(compileCalls[0].externals.sort(), [
-      '@homebridge/node-pty-prebuilt-multiarch',
-      'ffmpeg-static',
-      '@huggingface/transformers',
-      'node-pty',
-      'pino',
-      'sherpa-onnx-node',
-      'thread-stream',
-    ].sort());
+    assert.deepEqual(compileCalls[0].target, target);
     assert.equal(readFileSync(join(payloadDir, result.executableName), 'utf8'), '#!/bin/sh\necho happier\n');
     assert.equal(readFileSync(join(payloadDir, 'package-dist', 'index.mjs'), 'utf8'), 'console.log("cli");\n');
     assert.equal(
@@ -1210,15 +1242,7 @@ test('buildCliBinaryArtifactPayload stages embeddings runtime packages and exter
       },
     });
 
-    assert.deepEqual([...compileCalls[0]?.externals].sort(), [
-      '@homebridge/node-pty-prebuilt-multiarch',
-      'ffmpeg-static',
-      '@huggingface/transformers',
-      'node-pty',
-      'pino',
-      'sherpa-onnx-node',
-      'thread-stream',
-    ].sort());
+    assert.equal(compileCalls.length, 1);
     assert.equal(existsSync(join(payloadDir, 'node_modules', '@huggingface', 'transformers')), false);
     assert.equal(existsSync(join(payloadDir, 'node_modules', 'ffmpeg-static')), true);
     assert.equal(existsSync(join(payloadDir, 'node_modules', 'sherpa-onnx-node')), false);
@@ -1281,7 +1305,7 @@ test('buildServerBinaryArtifactPayload stages and finalizes self-contained runti
     writeFileSync(join(mysqlMigrationsDir, 'migration_lock.toml'), 'provider = "mysql"\n', 'utf8');
     writeFileSync(join(runtimeMigrationEngineDir, 'schema-engine-debian-openssl-3.0.x'), 'schema engine\n', 'utf8');
     writeFileSync(join(prismaBuildDir, 'prisma_schema_build_bg.wasm'), 'schema wasm\n', 'utf8');
-    writeServerPrismaEngineFixtures({
+    writeServerPrismaClientFixtures({
       sqliteClientDir,
       mysqlClientDir,
       postgresClientDir,
@@ -1303,6 +1327,7 @@ test('buildServerBinaryArtifactPayload stages and finalizes self-contained runti
     );
     writeFileSync(join(sharpLibvipsLinuxX64Dir, 'libvips.so'), 'libvips\n', 'utf8');
     writeIrohNativeRuntimeFixture(repoRoot);
+    writeServerPrismaInstallFixture(repoRoot);
     if (process.platform !== 'win32') {
       const externalBinTarget = join(tempRoot, 'external-server-bin-target.js');
       const nestedBinDir = join(prismaClientPackageDir, 'node_modules', '.bin');
@@ -1316,6 +1341,8 @@ test('buildServerBinaryArtifactPayload stages and finalizes self-contained runti
     const runCalls = [];
     const result = await artifacts.buildServerBinaryArtifactPayload({
       repoRoot,
+      // Fixture repositories carry no server face list (staged from apps/server in real builds).
+      readPublicProfileAssetFiles: async () => [],
       payloadDir,
       uiWebDistPath: uiDistDir,
       serverComponent: 'happier-server-light',
@@ -1377,8 +1404,8 @@ test('buildServerBinaryArtifactPayload stages and finalizes self-contained runti
     assert.equal(existsSync(join(payloadDir, 'prisma', 'schema.prisma')), true);
     assert.equal(readFileSync(join(payloadDir, 'ui-web', 'current', 'index.html'), 'utf8'), '<html>ui</html>\n');
     assert.equal(
-      readFileSync(join(payloadDir, 'node_modules', '.prisma', 'client', 'libquery_engine-debian-openssl-3.0.x.so.node'), 'utf8'),
-      'postgres-engine\n',
+      readFileSync(join(payloadDir, 'node_modules', '.prisma', 'client', SERVER_PRISMA_QUERY_COMPILER_FIXTURE), 'utf8'),
+      'postgres-compiler\n',
     );
     assert.equal(
       readFileSync(join(payloadDir, 'node_modules', '@prisma', 'client', 'index.js'), 'utf8'),
@@ -1400,6 +1427,8 @@ test('buildServerBinaryArtifactPayload stages and finalizes self-contained runti
         await assert.rejects(
           artifacts.buildServerBinaryArtifactPayload({
             repoRoot,
+            // Fixture repositories carry no server face list (staged from apps/server in real builds).
+            readPublicProfileAssetFiles: async () => [],
             payloadDir,
             uiWebDistPath: uiDistDir,
             entrypoint: join(serverSourcesDir, 'main.light.ts'),
@@ -1443,6 +1472,8 @@ test('buildServerBinaryArtifactPayload builds managed server code without UI or 
     const runCalls = [];
     await artifacts.buildServerBinaryArtifactPayload({
       repoRoot,
+      // Fixture repositories carry no server face list (staged from apps/server in real builds).
+      readPublicProfileAssetFiles: async () => [],
       payloadDir,
       includeRuntimeSupport: false,
       serverComponent: 'happier-server-light',
@@ -1482,9 +1513,8 @@ test('buildServerRuntimeSupportPayload keeps provider migration runtime in suppo
     for (const dir of [postgresClientDir, mysqlClientDir, runtimeDir]) {
       mkdirSync(dir, { recursive: true });
     }
-    const engineFileName = 'libquery_engine-debian-openssl-3.0.x.so.node';
-    writeFileSync(join(postgresClientDir, engineFileName), 'postgres engine\n', 'utf8');
-    writeFileSync(join(mysqlClientDir, engineFileName), 'mysql engine\n', 'utf8');
+    writeFileSync(join(postgresClientDir, SERVER_PRISMA_QUERY_COMPILER_FIXTURE), 'postgres compiler\n', 'utf8');
+    writeFileSync(join(mysqlClientDir, SERVER_PRISMA_QUERY_COMPILER_FIXTURE), 'mysql compiler\n', 'utf8');
     writeFileSync(join(runtimeDir, 'schema-engine'), 'schema engine\n', 'utf8');
     writeFileSync(join(runtimeDir, 'prisma_schema_build_bg.wasm'), 'schema wasm\n', 'utf8');
 
@@ -1523,7 +1553,7 @@ test('buildServerBinaryArtifactPayload packages PostgreSQL and MySQL migration c
     const repoRoot = join(tempRoot, 'repo');
     const payloadDir = join(tempRoot, 'payload');
     const serverRoot = join(repoRoot, 'apps', 'server');
-    const targetEngine = 'libquery_engine-debian-openssl-3.0.x.so.node';
+    const targetEngine = SERVER_PRISMA_QUERY_COMPILER_FIXTURE;
     for (const dir of [
       join(serverRoot, 'sources'),
       join(serverRoot, 'scripts', 'runtime'),
@@ -1553,10 +1583,13 @@ test('buildServerBinaryArtifactPayload packages PostgreSQL and MySQL migration c
     writeFileSync(join(repoRoot, 'node_modules', 'prisma', 'build', 'prisma_schema_build_bg.wasm'), 'schema wasm\n');
     writeServerSharpRuntimeFixture({ repoRoot });
     writeIrohNativeRuntimeFixture(repoRoot);
+    writeServerPrismaInstallFixture(repoRoot);
 
     const artifacts = await import('../dist/componentArtifacts/index.js');
     const result = await artifacts.buildServerBinaryArtifactPayload({
       repoRoot,
+      // Fixture repositories carry no server face list (staged from apps/server in real builds).
+      readPublicProfileAssetFiles: async () => [],
       payloadDir,
       uiWebDistPath: join(repoRoot, 'apps', 'ui', 'dist'),
       serverComponent: 'happier-server',
@@ -1575,6 +1608,16 @@ test('buildServerBinaryArtifactPayload packages PostgreSQL and MySQL migration c
     assert.equal(readFileSync(join(payloadDir, 'runtime', 'schema-engine'), 'utf8'), 'schema engine\n');
     assert.equal(readFileSync(join(payloadDir, 'runtime', 'prisma_schema_build_bg.wasm'), 'utf8'), 'schema wasm\n');
     assert.equal(readFileSync(join(payloadDir, 'runtime', 'prisma-migrate'), 'utf8'), 'prisma runner\n');
+    // The packaged Prisma 6 migration CLI reads the URL from the schema; the server's source
+    // schemas stay URL-less for Prisma 7.
+    for (const [schema, provider] of [[join('prisma', 'schema.prisma'), 'postgresql'], [join('prisma', 'mysql', 'schema.prisma'), 'mysql']]) {
+      assert.equal(
+        readFileSync(join(payloadDir, schema), 'utf8'),
+        `datasource db {\n    provider = "${provider}"\n    url      = env("DATABASE_URL")\n}\n`,
+      );
+      assert.doesNotMatch(readFileSync(join(serverRoot, schema), 'utf8'), /url/);
+    }
+    assert.equal(readFileSync(join(payloadDir, 'node_modules', '@prisma', 'client-runtime-utils', 'package.json'), 'utf8'), '{"name":"@prisma/client-runtime-utils"}\n');
   } finally {
     rmSync(tempRoot, { recursive: true, force: true });
   }
@@ -1611,7 +1654,7 @@ test('buildServerBinaryArtifactPayload stages sharp runtime sidecars for the ser
     writeFileSync(join(uiDistDir, 'index.html'), '<html>ui</html>\n', 'utf8');
     writeFileSync(join(sqliteClientDir, 'schema.prisma'), '// sqlite\n', 'utf8');
     writeFileSync(join(sqliteMigrationsDir, 'migration.sql'), '-- sql\n', 'utf8');
-    writeServerPrismaEngineFixtures({ sqliteClientDir, postgresClientDir });
+    writeServerPrismaClientFixtures({ sqliteClientDir, postgresClientDir });
     writeFileSync(join(prismaClientPackageDir, 'index.js'), 'module.exports = { PrismaClient: class PrismaClient {} };\n', 'utf8');
     writeFileSync(
       join(sharpDir, 'package.json'),
@@ -1648,11 +1691,14 @@ test('buildServerBinaryArtifactPayload stages sharp runtime sidecars for the ser
     );
     writeFileSync(join(sharpDarwinArm64Dir, 'binding.node'), 'darwin sharp binding\n', 'utf8');
     writeIrohNativeRuntimeFixture(repoRoot);
+    writeServerPrismaInstallFixture(repoRoot);
 
     const artifacts = await import('../dist/componentArtifacts/index.js');
     const compileCalls = [];
     await artifacts.buildServerBinaryArtifactPayload({
       repoRoot,
+      // Fixture repositories carry no server face list (staged from apps/server in real builds).
+      readPublicProfileAssetFiles: async () => [],
       payloadDir,
       uiWebDistPath: uiDistDir,
       entrypoint: join(serverSourcesDir, 'main.light.ts'),
@@ -1689,6 +1735,8 @@ test('buildServerBinaryArtifactPayload stages sharp runtime sidecars for the ser
     await assert.rejects(
       artifacts.buildServerBinaryArtifactPayload({
         repoRoot,
+        // Fixture repositories carry no server face list (staged from apps/server in real builds).
+        readPublicProfileAssetFiles: async () => [],
         payloadDir: join(tempRoot, 'payload-missing-sharp'),
         uiWebDistPath: uiDistDir,
         entrypoint: join(serverSourcesDir, 'main.light.ts'),
@@ -1740,7 +1788,7 @@ test('buildServerBinaryArtifactPayload delegates provider freshness to generate:
     writeFileSync(join(sqliteClientDir, 'schema.prisma'), '// stale sqlite schema\n', 'utf8');
     writeFileSync(join(mysqlClientDir, 'index.js'), 'module.exports = {};\n', 'utf8');
     writeFileSync(join(sqliteMigrationsDir, 'migration.sql'), '-- sql\n', 'utf8');
-    writeServerPrismaEngineFixtures({
+    writeServerPrismaClientFixtures({
       sqliteClientDir,
       mysqlClientDir,
       postgresClientDir,
@@ -1752,6 +1800,7 @@ test('buildServerBinaryArtifactPayload delegates provider freshness to generate:
     writeFileSync(join(prismaClientPackageDir, 'index.js'), 'module.exports = { PrismaClient: class PrismaClient {} };\n', 'utf8');
     writeServerSharpRuntimeFixture({ repoRoot });
     writeIrohNativeRuntimeFixture(repoRoot);
+    writeServerPrismaInstallFixture(repoRoot);
     writeServerPackagedMigrationFixtures({ repoRoot });
 
     const artifacts = await import('../dist/componentArtifacts/index.js');
@@ -1759,6 +1808,8 @@ test('buildServerBinaryArtifactPayload delegates provider freshness to generate:
 
     await artifacts.buildServerBinaryArtifactPayload({
       repoRoot,
+      // Fixture repositories carry no server face list (staged from apps/server in real builds).
+      readPublicProfileAssetFiles: async () => [],
       payloadDir,
       uiWebDistPath: uiDistDir,
       entrypoint: join(serverSourcesDir, 'main.light.ts'),
@@ -1816,7 +1867,7 @@ test('buildServerBinaryArtifactPayload delegates provider freshness to generate:
   }
 });
 
-test('buildServerBinaryArtifactPayload fails darwin artifacts without the darwin Prisma engine', async () => {
+test('buildServerBinaryArtifactPayload fails an artifact whose generated Prisma client lacks its query compiler', async () => {
   const tempRoot = mkdtempSync(join(tmpdir(), 'component-artifacts-server-darwin-engine-'));
   try {
     const repoRoot = join(tempRoot, 'repo');
@@ -1838,24 +1889,25 @@ test('buildServerBinaryArtifactPayload fails darwin artifacts without the darwin
     writeFileSync(join(serverSourcesDir, 'main.light.ts'), 'export {};\n', 'utf8');
     writeFileSync(join(uiDistDir, 'index.html'), '<html>ui</html>\n', 'utf8');
     writeFileSync(join(sqliteClientDir, 'schema.prisma'), '// sqlite\n', 'utf8');
-    writeFileSync(join(sqliteClientDir, 'libquery_engine-linux-arm64-openssl-3.0.x.so.node'), 'wrong-platform\n', 'utf8');
+    writeFileSync(join(sqliteClientDir, 'index.js'), 'module.exports = {};\n', 'utf8');
     writeFileSync(join(sqliteMigrationsDir, 'migration.sql'), '-- sql\n', 'utf8');
-    writeServerPrismaEngineFixtures({
+    writeServerPrismaClientFixtures({
       sqliteClientDir: null,
       mysqlClientDir: null,
       postgresClientDir,
       providers: [],
-      platform: 'darwin',
-      arch: 'arm64',
     });
     writeFileSync(join(prismaClientPackageDir, 'index.js'), 'module.exports = { PrismaClient: class PrismaClient {} };\n', 'utf8');
     writeServerSharpRuntimeFixture({ repoRoot, platform: 'darwin', arch: 'arm64' });
     writeIrohNativeRuntimeFixture(repoRoot);
+    writeServerPrismaInstallFixture(repoRoot);
 
     const artifacts = await import('../dist/componentArtifacts/index.js');
     await assert.rejects(
       artifacts.buildServerBinaryArtifactPayload({
         repoRoot,
+        // Fixture repositories carry no server face list (staged from apps/server in real builds).
+        readPublicProfileAssetFiles: async () => [],
         payloadDir,
         uiWebDistPath: uiDistDir,
         entrypoint: join(serverSourcesDir, 'main.light.ts'),
@@ -1871,7 +1923,7 @@ test('buildServerBinaryArtifactPayload fails darwin artifacts without the darwin
           writeFileSync(outfile, '#!/bin/sh\necho happier-server\n', 'utf8');
         },
       }),
-      /missing sqlite Prisma query engine for darwin-arm64/i,
+      /missing sqlite Prisma query compiler: generated\/sqlite-client\/query_compiler_fast_bg\.wasm-base64\.js/i,
     );
   } finally {
     rmSync(tempRoot, { recursive: true, force: true });
@@ -1902,15 +1954,18 @@ test('buildServerBinaryArtifactPayload retries transient ENOENT failures while c
     writeFileSync(join(sqliteClientDir, 'schema.prisma'), '// sqlite\n', 'utf8');
     writeFileSync(join(sqliteMigrationsDir, 'migration.sql'), '-- sql\n', 'utf8');
     writeFileSync(join(postgresClientDir, 'client.d.ts'), 'export {};\n', 'utf8');
-    writeServerPrismaEngineFixtures({ sqliteClientDir, postgresClientDir });
+    writeServerPrismaClientFixtures({ sqliteClientDir, postgresClientDir });
     writeFileSync(join(prismaClientPackageDir, 'index.js'), 'module.exports = {};\n', 'utf8');
     writeServerSharpRuntimeFixture({ repoRoot });
     writeIrohNativeRuntimeFixture(repoRoot);
+    writeServerPrismaInstallFixture(repoRoot);
 
     const artifacts = await import('../dist/componentArtifacts/index.js');
     let copyAttempts = 0;
     await artifacts.buildServerBinaryArtifactPayload({
       repoRoot,
+      // Fixture repositories carry no server face list (staged from apps/server in real builds).
+      readPublicProfileAssetFiles: async () => [],
       payloadDir,
       uiWebDistPath: uiDistDir,
       buildDbProviders: 'sqlite',
@@ -1967,10 +2022,11 @@ test('prepareUiWebDist refreshes an existing ui-web dist before server sidecars 
     writeFileSync(join(sqliteClientDir, 'schema.prisma'), '// sqlite\n', 'utf8');
     writeFileSync(join(sqliteMigrationsDir, 'migration.sql'), '-- sql\n', 'utf8');
     writeFileSync(join(postgresClientDir, 'client.d.ts'), 'export {};\n', 'utf8');
-    writeServerPrismaEngineFixtures({ sqliteClientDir, postgresClientDir });
+    writeServerPrismaClientFixtures({ sqliteClientDir, postgresClientDir });
     writeFileSync(join(prismaClientPackageDir, 'index.js'), 'module.exports = {};\n', 'utf8');
     writeServerSharpRuntimeFixture({ repoRoot });
     writeIrohNativeRuntimeFixture(repoRoot);
+    writeServerPrismaInstallFixture(repoRoot);
 
     const artifacts = await import('../dist/componentArtifacts/index.js');
     const runCalls = [];
@@ -1988,6 +2044,8 @@ test('prepareUiWebDist refreshes an existing ui-web dist before server sidecars 
     });
     await artifacts.buildServerBinaryArtifactPayload({
       repoRoot,
+      // Fixture repositories carry no server face list (staged from apps/server in real builds).
+      readPublicProfileAssetFiles: async () => [],
       payloadDir,
       uiWebDistPath,
       buildDbProviders: 'sqlite',

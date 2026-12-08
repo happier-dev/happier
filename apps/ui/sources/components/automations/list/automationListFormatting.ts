@@ -1,61 +1,29 @@
 import type {
-    AutomationRunCause,
-    AutomationRunStateV3,
-    AutomationSessionLifecycleEvent,
-    AutomationSessionLifecyclePolicy,
-    AutomationSessionLifecyclePolicySnapshot,
+    AutomationRunCause} from '@happier-dev/protocol/automations/run-cause';
+import type {
+    AutomationRunStateV3} from '@happier-dev/protocol/automations/automationRunStateV3';
+import type {
     AutomationSessionLifecycleTriggerStatus,
     AutomationTriggerListItem,
-} from '@happier-dev/protocol';
-import { t, type TranslationKey } from '@/text';
-import { formatTriggerSummary } from '@/components/workflows/triggers/formatTriggerSummary';
-
-export function formatAutomationSessionLifecycleEventLabel(
-    event: AutomationSessionLifecycleEvent,
-): string {
-    return t(`automations.pluralEditor.lifecycleEvent.${event}`);
-}
-
-function formatAutomationSessionLifecycleEventSetLabel(
-    events: ReadonlyArray<AutomationSessionLifecycleEvent>,
-): string {
-    return events.map(formatAutomationSessionLifecycleEventLabel).join(' · ');
-}
-
-function formatAutomationSessionLifecyclePolicyLabel(
-    policy: AutomationSessionLifecyclePolicy | AutomationSessionLifecyclePolicySnapshot,
-): string {
-    const label = t(`automations.pluralEditor.lifecyclePolicy.${policy.kind}`);
-    return policy.kind === 'nextMatches'
-        ? `${label} · ${policy.count}`
-        : label;
-}
+} from '@happier-dev/protocol/automations/automationTriggerProjectionV1';
+import { hasTranslation, t, tLoose, type TranslationKey } from '@/text';
+import { formatActionTriggerClause, formatTriggerSummary, type TriggerSummaryContext } from '@/components/workflows/triggers/formatTriggerSummary';
+import { formatOnceScheduleStateLabel, readOnceScheduleState } from '@/components/workflows/triggers/triggerSchedule';
+import type { AutomationV3RunListItem } from '@happier-dev/protocol/automations/automationApiV3';
+import { describeWorkflowRunState } from '@/components/workflows/presentation/workflowLifecyclePresentation';
+import { WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 export function formatAutomationScheduleLabel(automation: {
-    schedule: { kind: 'cron' | 'interval'; everyMs: number | null; scheduleExpr: string | null; timezone?: string | null };
+    schedule: { kind: 'once'; scheduledAt: number }
+        | { kind: 'cron' | 'interval'; everyMs: number | null; scheduleExpr: string | null; timezone?: string | null };
 }): string {
-    if (automation.schedule.kind === 'interval' && typeof automation.schedule.everyMs === 'number') {
-        const minutes = Math.max(1, Math.round(automation.schedule.everyMs / 60_000));
-        const timezone = typeof automation.schedule.timezone === 'string' && automation.schedule.timezone.trim().length > 0
-            ? automation.schedule.timezone.trim()
-            : null;
-        return t('automations.list.interval', { minutes, timezone });
-    }
-    if (automation.schedule.kind === 'cron' && typeof automation.schedule.scheduleExpr === 'string') {
-        const expr = automation.schedule.scheduleExpr.trim();
-        const timezone = typeof automation.schedule.timezone === 'string' && automation.schedule.timezone.trim().length > 0
-            ? automation.schedule.timezone.trim()
-            : null;
-        return t('automations.list.cron', {
-            expression: expr.length > 0 ? expr : null,
-            timezone,
-        });
-    }
-    return t('automations.list.schedule');
+    const summary = formatTriggerSummary({ kind: 'schedule', schedule: automation.schedule });
+    const timezone = automation.schedule.kind === 'once' ? undefined : automation.schedule.timezone?.trim();
+    return timezone ? `${summary} · ${timezone}` : summary;
 }
 
 /** Public definition summaries expose trigger identity, never source configuration. */
-export function formatAutomationTriggerLabel(trigger: AutomationTriggerListItem): string {
+export function formatAutomationTriggerLabel(trigger: AutomationTriggerListItem, sourceSessionName?: string | null): string {
     switch (trigger.kind) {
         case 'prComment':
         case 'ciFailed':
@@ -64,13 +32,9 @@ export function formatAutomationTriggerLabel(trigger: AutomationTriggerListItem)
         case 'schedule':
             return formatAutomationScheduleLabel({ schedule: trigger.schedule });
         case 'pluginEvent':
-            return t('automations.list.event', { eventId: trigger.eventRef.localId });
+            return formatTriggerSummary(trigger);
         case 'sessionLifecycle':
-            return [
-                formatAutomationSessionLifecycleEventSetLabel(trigger.events),
-                formatAutomationSessionLifecyclePolicyLabel(trigger.policy),
-                trigger.sourceSessionId,
-            ].join(' · ');
+            return formatTriggerSummary(trigger, { sessionLifecycle: { sourceName: sourceSessionName ?? null } });
     }
 }
 
@@ -83,6 +47,8 @@ export function formatAutomationTriggerStatusLabel(
     trigger: AutomationTriggerListItem,
     automationEnabled = true,
 ): string {
+    const onceLabel = formatOnceScheduleStateLabel(readOnceScheduleState(trigger));
+    if (onceLabel !== null) return onceLabel;
     if (trigger.kind === 'sessionLifecycle' || trigger.kind === 'runLifecycle') {
         return t(AUTOMATION_SESSION_LIFECYCLE_STATUS_KEYS[trigger.status.state]);
     }
@@ -96,6 +62,33 @@ export function formatAutomationTriggerStatusLabel(
     return t('automations.detail.status.active');
 }
 
+/** Source attention uses the pushed status; history gaps have their own recovery presentation. */
+export function formatAutomationTriggerObservationWarning(
+    trigger: AutomationTriggerListItem | undefined,
+    automationEnabled = true,
+): string | null {
+    if (!automationEnabled || !trigger?.enabled || trigger.kind !== 'pluginEvent') return null;
+    return formatAutomationSourceStatusWarning(trigger.sourceStatus);
+}
+
+/**
+ * An enabled Event trigger's pushed source status, said when it needs the person: backing off or in attention.
+ * The one presentation every trigger surface uses (a trigger's History, a resource's Automations rows).
+ */
+export function formatAutomationSourceStatusWarning(
+    status: Extract<AutomationTriggerListItem, { kind: 'pluginEvent' }>['sourceStatus'] | undefined,
+): string | null {
+    if (!status || (status.state !== 'backingOff' && status.state !== 'attention') || status.code === 'historyGap') return null;
+    const codeKey = `settingsPlugins.eventAutomationComposer.sourceStatusCode.${status.code}`;
+    return [
+        t(`settingsPlugins.eventAutomationComposer.sourceStatusState.${status.state}`),
+        status.code !== null && hasTranslation(codeKey) ? tLoose(codeKey) : null,
+        status.nextRetryAt !== null ? t('settingsPlugins.eventAutomationComposer.sourceStatusNextRetry', {
+            time: new Date(status.nextRetryAt).toLocaleString(),
+        }) : null,
+    ].filter(Boolean).join(' · ');
+}
+
 const AUTOMATION_SESSION_LIFECYCLE_STATUS_KEYS = {
     waiting: 'automations.detail.trigger.status.waiting',
     paused: 'automations.detail.trigger.status.paused',
@@ -107,41 +100,27 @@ const AUTOMATION_SESSION_LIFECYCLE_STATUS_KEYS = {
     sourceUnavailable: 'automations.detail.trigger.status.sourceUnavailable',
 } as const satisfies Record<AutomationSessionLifecycleTriggerStatus['state'], TranslationKey>;
 
-/** Shared presentation key for the sole immutable Run-cause union. */
-export function getAutomationRunCauseTranslationKey(
-    cause: AutomationRunCause,
-): 'automations.detail.runMeta.cause.schedule'
-    | 'automations.detail.runMeta.cause.pluginEvent'
-    | 'automations.detail.runMeta.cause.sessionLifecycle'
-    | 'automations.detail.runMeta.cause.manual'
-    | 'automations.detail.runMeta.cause.conversation' {
+export function formatAutomationRunCauseLabel(cause: AutomationRunCause, context?: TriggerSummaryContext): string {
     switch (cause.kind) {
         case 'manual':
-            return 'automations.detail.runMeta.cause.manual';
+            return t('automations.detail.runMeta.cause.manual');
         case 'conversation':
-            return 'automations.detail.runMeta.cause.conversation';
+            return t('automations.detail.runMeta.cause.conversation');
         case 'trigger':
-            if (cause.triggerKind === 'schedule') return 'automations.detail.runMeta.cause.schedule';
-            if (cause.triggerKind === 'pluginEvent') return 'automations.detail.runMeta.cause.pluginEvent';
-            return 'automations.detail.runMeta.cause.sessionLifecycle';
+            switch (cause.triggerKind) {
+                case 'schedule':
+                    return t('automations.detail.runMeta.cause.schedule');
+                case 'pluginEvent':
+                    return formatTriggerSummary({ kind: 'pluginEvent', eventRef: cause.evidence.eventRef }, context);
+                case 'sessionLifecycle':
+                    return formatTriggerSummary({ kind: 'sessionLifecycle', events: [cause.evidence.event], policy: cause.evidence.policy },
+                        { ...context, sessionLifecycle: {} });
+                case 'runLifecycle':
+                    return formatTriggerSummary({ kind: 'runLifecycle', condition: cause.evidence.condition });
+                case 'action':
+                    return formatActionTriggerClause({ phase: cause.evidence.phase, actionIds: [cause.evidence.actionId] });
+            }
     }
-}
-
-export function getAutomationRunCauseAt(cause: AutomationRunCause): number {
-    return cause.kind === 'manual' ? cause.invokedAt : cause.occurredAt;
-}
-
-export function formatAutomationRunCauseLabel(cause: AutomationRunCause): string {
-    if (cause.kind === 'trigger' && cause.triggerKind === 'pluginEvent') {
-        return t('automations.list.event', { eventId: cause.evidence.eventRef.localId });
-    }
-    if (cause.kind === 'trigger' && cause.triggerKind === 'sessionLifecycle') {
-        return [
-            formatAutomationSessionLifecycleEventLabel(cause.evidence.event),
-            formatAutomationSessionLifecyclePolicyLabel(cause.evidence.policy),
-        ].join(' · ');
-    }
-    return t(getAutomationRunCauseTranslationKey(cause));
 }
 
 /**
@@ -163,8 +142,12 @@ const AUTOMATION_RUN_STATE_TRANSLATION_KEYS = {
     outcome_uncertain: 'automations.detail.runMeta.state.outcome_uncertain',
 } as const satisfies Record<AutomationRunStateV3, TranslationKey>;
 
-export function formatAutomationRunStateLabel(state: AutomationRunStateV3): string {
-    return t(AUTOMATION_RUN_STATE_TRANSLATION_KEYS[state]);
+export function formatAutomationRunStateLabel(run: Pick<AutomationV3RunListItem, 'state' | 'workflowRunState'> & Partial<Pick<AutomationV3RunListItem, 'errorCode'>>): string {
+    if (run.workflowRunState !== undefined) return describeWorkflowRunState(run.workflowRunState).label;
+    const state = t(AUTOMATION_RUN_STATE_TRANSLATION_KEYS[run.state]);
+    if (run.errorCode !== WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1) return state;
+    const cause = t('workflows.run.stoppedByMachineOwner');
+    return run.state === 'cancelled' ? cause : `${state} · ${cause}`;
 }
 
 export function formatAutomationNextRun(nextRunAt: number | null): string {

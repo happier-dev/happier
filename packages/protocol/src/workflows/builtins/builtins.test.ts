@@ -1,8 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import * as catalog from './catalog.js';
+import { WORKFLOW_STARTER_EXAMPLES_V1, materializeWorkflowStarterExample, workflowStarterRequiresSession } from './examples.js';
 import { validateWorkflowDefinition } from '../workflowValidationV1.js';
 import { parseWorkflowDefinitionRefV1 } from '../workflowDefinitionRefV1.js';
 import { WorkflowDefinitionBaseSchema, type WorkflowBlock } from '../workflowV1.js';
+import { AutomationTriggerDefinitionInputSchema } from '../../automations/automationTriggerDefinition.js';
+import { evaluateAutomationEventFilterV1 } from '../../automations/automationEventV1.js';
+import { WorkflowStartersListResultV1Schema, WorkflowStartersResolveResultV1Schema } from './starterActionsV1.js';
+import { ReviewStartInputSchema } from '../../reviews/reviewStart.js';
+import { readWorkflowActionFieldTextEncodingV1, renderWorkflowActionTextV1 } from '../workflowActionTextV1.js';
+import { zodSchemaToJsonSchemaObject } from '../../actions/actionInputJsonSchema.js';
+import { InternalTaskTransitionInputSchema } from '../../actions/internalTaskActions.js';
+import { result as resultReference } from './definitionParts.js';
 
 function listBlocks(blocks: readonly WorkflowBlock[]): WorkflowBlock[] {
   return blocks.flatMap((block) => {
@@ -15,6 +24,64 @@ function listBlocks(blocks: readonly WorkflowBlock[]): WorkflowBlock[] {
 }
 
 describe('built-in workflow catalog', () => {
+  it('offers a schedulable Hunt through one repository-scoped review admission', () => {
+    const entry = catalog.getBuiltinWorkflowCatalogV1().find(entry => entry.id === 'builtin:repository-review');
+    expect(entry).toBeDefined();
+    expect(entry?.requiresOriginSession).toBe(false);
+    expect(validateWorkflowDefinition(entry?.definition).issues).toEqual([]);
+    const choice = entry?.definition.blocks[0];
+    expect(choice?.kind).toBe('if');
+    if (choice?.kind !== 'if') throw new Error('missing_hunt_composition');
+    for (const branch of [choice.then, choice.otherwise]) expect(branch).toEqual([
+      expect.objectContaining({ kind: 'action', actionId: 'review.start', input: expect.objectContaining({
+        scope: { kind: 'literal', value: 'repository' }, reviewers: { kind: 'input', name: 'reviewers' },
+      }) }),
+    ]);
+    expect(choice.then[0]).toMatchObject({ input: { steps: { kind: 'input', name: 'steps' } } });
+    expect(choice.otherwise[0]).not.toHaveProperty('input.steps');
+  });
+  // F5 (owner 2026-11-12): each built-in carries its own presentation mark; several share a purpose.
+  it('gives every built-in its own mark', () => {
+    const icons = catalog.getBuiltinWorkflowCatalogV1().map((entry) => entry.icon);
+    expect(icons.every((icon) => typeof icon === 'string' && icon.length > 0)).toBe(true);
+    expect(new Set(icons).size).toBe(icons.length);
+  });
+
+  it('offers independent implementation worktrees followed by read-only human review', () => {
+    const definition = catalog.resolveBuiltinWorkflowDefinitionV1('parallel-implementations')?.definition;
+    expect(definition).toBeDefined();
+    if (!definition) throw new Error('missing_parallel_implementations');
+    expect(validateWorkflowDefinition(definition).issues).toEqual([]);
+    expect(definition.inputs.filter(input => input.inputType && 'hostType' in input.inputType
+      && input.inputType.hostType === 'agentParticipant'))
+      .toHaveLength(3);
+    const implementations = definition.blocks[0];
+    expect(implementations?.kind).toBe('parallel');
+    if (implementations?.kind !== 'parallel') throw new Error('missing_parallel_branches');
+    expect(implementations.branches).toHaveLength(3);
+    for (const branch of implementations.branches) {
+      expect(branch.blocks).toHaveLength(1);
+      expect(branch.blocks[0]).toMatchObject({ kind: 'step', execution: {
+        participant: { kind: 'input', name: branch.id },
+        workspace: { kind: 'new_worktree', source: { kind: 'original' } },
+      } });
+    }
+    expect(definition.blocks.at(-1)).toMatchObject({ kind: 'step', pauseForReview: true,
+      execution: { permissionMode: 'read-only', workspace: { kind: 'project_checkout' } } });
+  });
+  it('binds round presentation only to the accepted catalog version and originating Discussion', () => {
+    const resultDelivery = { kind: 'originating_discussion' as const,
+      discussion: { serverId: 'home', discussionId: 'discussion' }, messageId: 'question', throughSeq: 1 };
+    expect(catalog.readWorkflowDiscussionRoundBindingV1({ source: { kind: 'catalog', ref: 'builtin:answer-and-review', version: 1 }, resultDelivery }))
+      .toEqual({ discussionId: 'discussion', pattern: 'answer_and_review' });
+    for (const source of [
+      { kind: 'inline' as const },
+      { kind: 'catalog' as const, ref: 'builtin:fresh-opinions', version: 2 },
+      { kind: 'catalog' as const, ref: 'plugin:external/fresh-opinions', version: '1' },
+      { kind: 'catalog' as const, ref: 'builtin:debate', version: 1 },
+    ]) expect(catalog.readWorkflowDiscussionRoundBindingV1({ source, resultDelivery })).toBeUndefined();
+    expect(catalog.readWorkflowDiscussionRoundBindingV1({ source: { kind: 'catalog', ref: 'builtin:fresh-opinions', version: 1 } })).toBeUndefined();
+  });
   it('binds the review publication to its exact answer, and rejects an unavailable parent', () => {
     const definition = catalog.resolveBuiltinWorkflowDefinitionV1('answer-and-review')!.definition;
     const review = listBlocks(definition.blocks).find(block => block.id === 'review');
@@ -30,7 +97,7 @@ describe('built-in workflow catalog', () => {
     expect(catalog.getBuiltinWorkflowCatalogV1().map((entry) => entry.id)).toEqual([
       'builtin:keep-going',
       'builtin:review-and-converge', 'builtin:plan-with-a-panel', 'builtin:open-a-pull-request',
-      'builtin:fresh-opinions', 'builtin:answer-and-review', 'builtin:debate',
+      'builtin:fresh-opinions', 'builtin:parallel-implementations', 'builtin:answer-and-review', 'builtin:debate', 'builtin:repository-review', 'builtin:review-pull-request',
     ]);
   });
 
@@ -51,7 +118,7 @@ describe('built-in workflow catalog', () => {
   });
 
   it.each(['keep-going', 'review-and-converge', 'plan-with-a-panel', 'open-a-pull-request',
-    'fresh-opinions', 'answer-and-review', 'debate'])('ships a strict, semantically valid %s definition', (id) => {
+    'fresh-opinions', 'parallel-implementations', 'answer-and-review', 'debate', 'repository-review', 'review-pull-request'])('ships a strict, semantically valid %s definition', (id) => {
     const resolved = catalog.resolveBuiltinWorkflowDefinitionV1(id);
     expect(resolved).not.toBeNull();
     expect(WorkflowDefinitionBaseSchema.safeParse(resolved?.definition).success).toBe(true);
@@ -68,15 +135,141 @@ describe('built-in workflow catalog', () => {
   it('offers portable examples through Protocol as unsaved seeds', () => {
     const examples = catalog.getWorkflowStarterExamplesV1();
     expect(examples.map((entry) => entry.key)).toEqual([
-      'ask-once', 'review-pull-request', 'work-through-each-file', 'repair-until-it-passes', 'triage-an-issue', 'morning-digest',
+      'ask-once', 'review-pull-request', 'work-through-each-file', 'repair-until-it-passes', 'triage-an-issue', 'morning-digest', 'deploy-on-push',
       'notify-when-agent-waits', 'daily-summary-in-session', 'memory-upkeep-in-session', 'install-deps-in-worktree', 'test-after-every-turn',
+      'check-for-drift', 'run-a-job-on-a-schedule',
+      'backup-verify', 'nightly-backups', 'deployment-move', 'deployment-data-move', 'restore-drill', 'daily-health-digest', 'restart-when-needed',
+      'investigate-failing-pr-check', 'review-opened-pull-request', 'weekly-dependency-check', 'investigate-new-sentry-issue',
+      'daily-self-repair', 'repo-hygiene-sweep', 'work-a-labelled-queue', 'fix-an-incident',
     ]);
     for (const example of examples) {
       expect(WorkflowDefinitionBaseSchema.safeParse(example.definition).success, example.key).toBe(true);
       expect(validateWorkflowDefinition(example.definition).issues, example.key).toEqual([]);
-      expect(example.definition.finalOutput, example.key).toBeDefined();
       expect(parseWorkflowDefinitionRefV1(example.key)).toBeNull();
-      expect(catalog.resolveBuiltinWorkflowDefinitionV1(example.key)).toBeNull();
+      if (example.key !== 'review-pull-request' && example.key !== 'review-opened-pull-request'
+        && example.key !== 'investigate-new-sentry-issue') {
+        expect(example.definition.finalOutput, example.key).toBeDefined();
+      }
+      if (example.key !== 'review-pull-request') {
+        expect(catalog.resolveBuiltinWorkflowDefinitionV1(example.key)).toBeNull();
+      } else {
+        expect(catalog.resolveBuiltinWorkflowDefinitionV1(example.key)?.definition).toEqual(example.definition);
+      }
+    }
+  });
+
+  it('opens repository hygiene as an editable starter using the existing Hunt definition', () => {
+    const example = catalog.getWorkflowStarterExamplesV1().find(entry => entry.key === 'repo-hygiene-sweep');
+    expect(example).toBeDefined();
+    if (!example) throw new Error('missing_repo_hygiene_sweep');
+    expect(WorkflowStartersResolveResultV1Schema.parse(materializeWorkflowStarterExample(example)))
+      .toMatchObject({ status: 'ready', example: { definition: catalog.resolveBuiltinWorkflowDefinitionV1('repository-review')!.definition } });
+  });
+
+  it('opens the labelled queue with an exact Task label filter and reads the matched Task', () => {
+    const example = catalog.getWorkflowStarterExamplesV1().find(entry => entry.key === 'work-a-labelled-queue');
+    if (!example) throw new Error('missing_labelled_queue');
+    const resolved = WorkflowStartersResolveResultV1Schema.parse(materializeWorkflowStarterExample(example));
+    if (resolved.status !== 'ready') throw new Error('labelled_queue_not_ready');
+    const { eventSeed } = resolved.example;
+    expect(eventSeed?.eventRef).toEqual({ pluginId: 'happier.triage', localId: 'task-labeled' });
+    const filter = eventSeed?.initialFilter;
+    if (!filter) throw new Error('missing_task_label_filter');
+    expect(evaluateAutomationEventFilterV1(filter, { labels: ['help wanted', 'agent-ok'] })).toBe(true);
+    expect(evaluateAutomationEventFilterV1(filter, { labels: ['agent-ok-later'] })).toBe(false);
+    expect(example.definition.blocks[0]).toMatchObject({
+      kind: 'action', actionId: 'tasks.internal.read', input: {
+        ownerAccountId: { kind: 'trigger_event', event: eventSeed.eventRef, path: ['task', 'ownerAccountId'] },
+        taskId: { kind: 'trigger_event', event: eventSeed.eventRef, path: ['task', 'taskId'] },
+      },
+    });
+  });
+
+  it('opens incident repair with a named investigation, independent review and worktree pull request', () => {
+    const example = catalog.getWorkflowStarterExamplesV1().find(entry => entry.key === 'fix-an-incident');
+    if (!example) throw new Error('missing_incident_repair');
+    const leaves = listBlocks(example.definition.blocks);
+    expect(leaves.find(block => block.id === 'investigate')).toMatchObject({
+      kind: 'step', execution: { permissionMode: 'read-only' },
+    });
+    const review = leaves.find(block => block.kind === 'action' && block.actionId === 'review.start');
+    if (review?.kind !== 'action' || review.input.reviewers?.kind !== 'text') throw new Error('missing_incident_review');
+    const reviewers = renderWorkflowActionTextV1(review.input.reviewers.document, 'json', () => 'review-engine');
+    expect(reviewers.ok).toBe(true);
+    if (!reviewers.ok) throw new Error('invalid_incident_reviewers');
+    const sourceSession = { serverId: 'home', sessionId: 'incident-session' };
+    expect(ReviewStartInputSchema.parse({ reviewers: reviewers.value, sourceSession, instructions: 'Challenge the diagnosis' }))
+      .toMatchObject({ sourceSession, reviewers: [{ kind: 'engine', engineId: 'review-engine', includeSessionTranscript: true }] });
+    expect(review.input.sourceSession).toEqual({ kind: 'input', name: 'sourceSession' });
+    expect(leaves.find(block => block.id === 'open-pr')).toMatchObject({
+      kind: 'action', actionId: 'scm.pullRequest.openOrReuse', input: {
+        cwd: { kind: 'workspace', producer: { blockId: 'fix' }, field: 'directory' },
+      },
+    });
+    expect(example.definition.finalOutput).toMatchObject({ producer: { blockId: 'work' }, path: ['open-pr', 'pullRequest', 'url'] });
+  });
+
+  it.each(['work-a-labelled-queue', 'fix-an-incident'] as const)(
+    'binds %s to one acquired Session and clears the exact Task claim on the no-PR path', (key) => {
+      const example = catalog.getWorkflowStarterExamplesV1().find(entry => entry.key === key);
+      if (!example) throw new Error('missing_task_workflow');
+      const { definition } = example;
+      const leaves = listBlocks(definition.blocks);
+      const producer = { blockId: 'acquire-work-session', scope: { kind: 'current' } };
+      const conversation = { kind: 'from_step', producer };
+      const workingConversation = { kind: 'from_step', producer: { ...producer, scope: { kind: 'outer', levels: 1 } } };
+      expect(leaves.find(block => block.id === producer.blockId)).toMatchObject({
+        kind: 'step', inputMode: 'none', execution: { workspace: { kind: 'new_worktree', source: { kind: 'original' } } },
+      });
+      expect(leaves.find(block => block.id === 'fix')).toMatchObject({ kind: 'step', execution: { conversation: workingConversation } });
+      expect(leaves.find(block => block.id === 'open-pr')).toMatchObject({ execution: { conversation: workingConversation } });
+      const take = leaves.find(block => block.id === 'take-task');
+      expect(take).toMatchObject({
+        kind: 'action', actionId: 'tasks.internal.transition', execution: { conversation },
+        input: { expectedVersion: resultReference('read-task', ['todo', 'version']), claim: { kind: 'literal', value: { kind: 'take' } } },
+      });
+      expect(leaves.indexOf(take!)).toBeLessThan(leaves.findIndex(block => block.id === 'fix'));
+      expect(definition.blocks.at(-1)).toMatchObject({ kind: 'if', runWhen: 'always', then: [{
+        kind: 'if', when: { kind: 'exists', value: resultReference('work', ['open-pr', 'pullRequest', 'url'], { kind: 'outer', levels: 1 }) },
+        then: [{ id: 'finish-task', execution: { conversation: {
+          kind: 'from_step', producer: { ...producer, scope: { kind: 'outer', levels: 2 } },
+        } }, input: {
+          expectedVersion: resultReference('take-task', ['todo', 'version'], { kind: 'outer', levels: 2 }),
+          state: { kind: 'literal', value: 'ready_for_review' },
+        } }],
+        otherwise: [{ id: 'release-task', input: {
+          expectedVersion: expect.objectContaining({ producer: { blockId: 'take-task', scope: { kind: 'outer', levels: 2 } }, path: ['todo', 'version'] }),
+          claim: { kind: 'literal', value: { kind: 'release' } },
+          taskId: expect.any(Object), ownerAccountId: expect.any(Object), state: { kind: 'literal', value: 'unstarted' },
+        } }],
+      }] });
+      const finish = leaves.find(block => block.id === 'finish-task');
+      if (finish?.kind !== 'action' || finish.input.claim?.kind !== 'text') throw new Error('missing_task_finish_claim');
+      const schema = zodSchemaToJsonSchemaObject(InternalTaskTransitionInputSchema, { target: 'draft-7', reused: 'ref' });
+      const url = 'https://github.com/example/repository/pull/42';
+      const issueId = 'sentry-issue-55';
+      const incident = key === 'fix-an-incident';
+      const pr = resultReference('work', ['open-pr', 'pullRequest', 'url'], { kind: 'outer', levels: 2 });
+      expect(finish.input.claim.input).toEqual(incident ? [pr, { kind: 'input', name: 'sentryIssueId' }] : [pr]);
+      const rendered = renderWorkflowActionTextV1(finish.input.claim.document, readWorkflowActionFieldTextEncodingV1(schema, 'claim'),
+        index => index === 0 ? url : issueId);
+      expect(rendered).toEqual({ ok: true, value: { kind: 'result', finish: {
+        kind: 'leave_in_review', prRef: { url }, ...(incident ? { sentryIssueId: issueId } : {}),
+      } } });
+    },
+  );
+
+  it('carries deferred Event setup through the list and resolve Actions without fabricating a configured trigger', () => {
+    const { examples } = WorkflowStartersListResultV1Schema.parse({ examples: catalog.getWorkflowStarterExamplesV1() });
+    for (const [key, pluginId, localId] of [
+      ['investigate-failing-pr-check', 'happier.scm.forge.github', 'automation/pull-request-checks-failed-v1'],
+      ['review-opened-pull-request', 'happier.scm.forge.github', 'automation/pull-request-lifecycle-v1'],
+      ['investigate-new-sentry-issue', 'happier.sentry', 'issue-transition'],
+    ] as const) {
+      const example = examples.find(entry => entry.key === key)!;
+      const resolved = WorkflowStartersResolveResultV1Schema.parse(materializeWorkflowStarterExample(example));
+      expect(resolved).toMatchObject({ status: 'ready', example: { eventSeed: { eventRef: { pluginId, localId }, setupInput: {} } } });
+      expect(resolved).not.toHaveProperty('example.trigger');
     }
   });
 
@@ -119,6 +312,56 @@ describe('built-in workflow catalog', () => {
         expect(name, `${seed.key}/${block.id}`).toBeTruthy();
         expect(parsedBlocks[index], `${seed.key}/${block.id}`).toMatchObject({ id: block.id, name });
       }
+    }
+  });
+});
+
+describe('workflow starter lifecycle subjects', () => {
+  const lifecycle = WORKFLOW_STARTER_EXAMPLES_V1.find(entry => entry.key === 'notify-when-agent-waits')!;
+  it('binds the selected Session using its portable Home identity', () => {
+    const selection = materializeWorkflowStarterExample(lifecycle, {
+      session: { sessionId: 'session-one', machineId: 'machine-one', serverId: 'home-one' },
+    });
+    expect(selection.status).toBe('ready');
+    if (selection.status !== 'ready') throw new Error('Expected a bound lifecycle starter');
+    expect(AutomationTriggerDefinitionInputSchema.parse(selection.example.trigger)).toMatchObject({
+      kind: 'sessionLifecycle', subject: { kind: 'session', serverId: 'home-one', sessionId: 'session-one' },
+    });
+    expect(selection.example.trigger).not.toHaveProperty('sourceSessionId');
+  });
+  it('requires the Session Home before binding a lifecycle source', () => {
+    expect(materializeWorkflowStarterExample(lifecycle, {
+      session: { sessionId: 'session-one', machineId: 'machine-one' },
+    })).toEqual({ status: 'requires_session' });
+  });
+});
+
+describe('workflow starter schedules without a Session', () => {
+  const byKey = (key: string) => WORKFLOW_STARTER_EXAMPLES_V1.find((entry) => entry.key === key)!;
+  it.each([undefined, { sessionId: 'session-once', machineId: 'machine-once' }])(
+    'materializes an absolute schedule without adding timezone fields (Session: %j)', (session) => {
+      const schedule = { kind: 'once' as const, scheduledAt: 1_800_000_000_000 };
+      const selection = materializeWorkflowStarterExample({ ...byKey('nightly-backups'),
+        triggerSeed: { kind: 'schedule', enabled: true, schedule } }, { session, timezone: 'Europe/Zurich' });
+      expect(selection.status).toBe('ready');
+      if (selection.status !== 'ready') throw new Error('Expected a ready absolute schedule');
+      expect(AutomationTriggerDefinitionInputSchema.parse(selection.example.trigger)).toEqual({
+        kind: 'schedule', enabled: true, schedule,
+      });
+    });
+  it.each([['nightly-backups', '0 2 * * *'], ['run-a-job-on-a-schedule', '0 3 * * *'],
+    ['weekly-dependency-check', '0 9 * * 1']] as const)(
+    '%s opens with its schedule off, needing no Session', (key, scheduleExpr) => {
+      const selection = materializeWorkflowStarterExample(byKey(key), { timezone: 'Europe/Zurich' });
+      expect(workflowStarterRequiresSession(byKey(key))).toBe(false);
+      expect(selection).toMatchObject({ status: 'ready', example: { trigger: { kind: 'schedule', enabled: false,
+        schedule: { kind: 'cron', scheduleExpr, everyMs: null, timezone: 'Europe/Zurich' } } } });
+      expect(selection).not.toHaveProperty('example.sessionTarget');
+    });
+  it('still asks for a Session when the template runs in one', () => {
+    for (const key of ['daily-summary-in-session', 'memory-upkeep-in-session', 'notify-when-agent-waits']) {
+      expect(workflowStarterRequiresSession(byKey(key))).toBe(true);
+      expect(materializeWorkflowStarterExample(byKey(key)).status).toBe('requires_session');
     }
   });
 });

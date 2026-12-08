@@ -9,20 +9,20 @@ import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/ac
 import { resolveReviewNarratorPolicy } from '@happier-dev/protocol/reviews/reviewEngines';
 import { buildReviewEngineInventoryItems } from '@/session/actions/inventory/buildReviewEngineInventoryItems';
 import { readCapturedScmComparison } from '@/scm/comparisons/captureScmComparison';
-import { readWorktreeChangeFingerprint } from '@/scm/readWorktreeChangeFingerprint';
+import { readWorktreeChangeFingerprint, type WorktreeChangeFingerprintResult } from '@/scm/readWorktreeChangeFingerprint';
 import { scmDiffSummaryResultStore } from '@/agent/executionRuns/tasks/scmDiffSummary/results/resultStore';
 import { prepareReviewWalkthroughTurn } from '@/agent/executionRuns/profiles/review/reviewWalkthroughTurn';
 import { presentReviewFindingCitations } from '@/agent/executionRuns/profiles/review/reviewFindingCitations';
 import { readRetainedReviewFindings } from '@/agent/reviews/normalize/readRetainedReviewFindings';
-import { buildExecutionRunProfileStartParams } from './profileStart';
+import { buildExecutionRunProfileStartParams, runWithScmExecutionRunAccountScope } from './profileStart';
 import { resolveExecutionRunLifecycle } from './resolveExecutionRunLifecycle';
 import { resolveExecutionRunResumeBackendOptions } from './resolveExecutionRunResumeBackendOptions';
 import { resolveExecutionRunRuntimeBackendTarget } from './backendTargets';
-import { readScmDiffSummaryIntent } from './kinds/scmDiffSummary/publishSavedScmDiffSummaryTurn';
+import { readScmDiffSummaryIntent } from './kinds/scmDiffSummary/readScmDiffSummaryIntent';
 import type { ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 import type { ExecutionRunEnsureResult } from './ensureExecutionRun';
 import type { ExecutionRunActionResult, ExecutionRunManagerStartParams, ExecutionRunStartResult, ExecutionRunState } from './executionRunTypes';
-import { assertExecutionRunStructuredOutputModelAllowed } from './structuredOutputAdmission';
+import { assertExecutionRunStructuredOutputModelAllowed, usesExecutionRunProviderModel } from './structuredOutputAdmission';
 import { readExecutionRunErrorCode } from './errors';
 import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { resolve } from 'node:path';
@@ -112,8 +112,9 @@ function belongsToReview(scope: Readonly<{ sessionId?: string; sourceSessionId?:
 
 async function provenance(host: Host, runs: readonly ExecutionRunState[], comparisonId: string,
   narrationMode: ScmDiffSummaryReviewProvenance['narrationMode'],
-  launchFailures?: ReviewWalkthroughRequest['launchFailures']): Promise<ScmDiffSummaryReviewProvenance> {
-  const current = await readWorktreeChangeFingerprint(host.cwd);
+  launchFailures?: ReviewWalkthroughRequest['launchFailures'],
+  fingerprint?: WorktreeChangeFingerprintResult): Promise<ScmDiffSummaryReviewProvenance> {
+  const current = fingerprint ?? await readWorktreeChangeFingerprint(host.cwd);
   const reviews = runs.map(run => readReview(run, host.runs));
   const comparisonFreshness = runs.some(run => {
     const input = readScmDiffSummaryIntent(run.intentInput);
@@ -166,6 +167,10 @@ async function admitPrepared(host: Host, runId: string, prepared: Awaited<Return
 }
 
 export async function applyReviewWalkthroughAction(host: Host): Promise<ExecutionRunActionResult> {
+  return runWithScmExecutionRunAccountScope(host.runs.get(host.runId), () => applyReviewWalkthroughActionInAccountScope(host));
+}
+
+async function applyReviewWalkthroughActionInAccountScope(host: Host): Promise<ExecutionRunActionResult> {
   const parsed = ReviewWalkthroughRequestSchema.safeParse(host.input);
   if (!parsed.success) return failure('execution_run_invalid_action_input', 'Invalid walkthrough input.');
   const request = parsed.data;
@@ -186,17 +191,19 @@ export async function applyReviewWalkthroughAction(host: Host): Promise<Executio
     if (!scope || !belongsToReview(scope, first)) return failure('review_context_unavailable', 'The saved result does not belong to this review target.');
   }
   const inventory = await buildReviewEngineInventoryItems({ acpCatalogSnapshot: host.acpCatalogSnapshot,
+    ...(request.narrator ? { engineIds: [request.narrator.engineId] } : {}),
     registrySnapshot: host.nativeModelRegistry, accountSettings: first.runtimeSettings?.accountSettings
-    ? AccountSettingsSchema.parse(first.runtimeSettings.accountSettings) : null });
+    ? AccountSettingsSchema.parse(first.runtimeSettings.accountSettings) : null,
+    cwd: host.cwd, readNativeOfferedModel: host.readNativeOfferedModel });
   const policy = resolveReviewNarratorPolicy({ selectedEngineIds: runs.map(run =>
     inventory.find(engine => engine.backendId === run.backendId)?.value ?? run.backendId), engines: inventory });
-  const firstEngine = runs.length === 1 && policy.defaultNarratorEngineId
-    ? inventory.find(engine => engine.value === policy.defaultNarratorEngineId) : undefined;
+  const firstEngine = runs.length === 1 && first.retentionPolicy === 'resumable'
+    ? inventory.find(engine => engine.backendId === first.backendId && engine.enabled) : undefined;
   const incumbent = host.controllers.get(first.runId);
   const lifecycle = resolveExecutionRunLifecycle(first, incumbent ?? null);
   const continuationSelected = runs.length === 1 && Boolean(firstEngine)
     && readReview(first, host.runs).hasOutput
-    && (!request.narrator || (request.narrator.engineId === firstEngine?.engineId
+    && (!request.narrator || ((request.narrator.engineId === firstEngine?.engineId || request.narrator.engineId === firstEngine?.value)
       && (!request.narrator.modelId || request.narrator.modelId === (first.launch?.modelId ?? first.effectiveEngine?.modelId))));
   if (continuationSelected && lifecycle.projection.state === 'current' && incumbent?.kind === 'backend' && incumbent.turnInFlight) {
     return failure('execution_run_busy', 'The reviewer is still processing its current input.');
@@ -207,7 +214,9 @@ export async function applyReviewWalkthroughAction(host: Host): Promise<Executio
       && incumbent.backend.interaction?.kind === 'retained_agent_session.v1' && !incumbent.turnInFlight));
   if (canContinue) {
     try {
-      await assertExecutionRunStructuredOutputModelAllowed({
+      // A retained Provider Run was admitted against its runtime binding;
+      // recovery prepares and admits that binding before opening the backend.
+      if (!usesExecutionRunProviderModel(first.launch ?? {})) await assertExecutionRunStructuredOutputModelAllowed({
         backendTarget: first.backendTarget,
         modelId: first.launch?.modelId ?? first.effectiveEngine?.modelId,
         modelSelection: first.launch?.modelSelection,
@@ -232,6 +241,7 @@ export async function applyReviewWalkthroughAction(host: Host): Promise<Executio
       const prepared = await prepareReviewWalkthroughTurn({ start: { ...buildExecutionRunProfileStartParams(current),
         intentInput: { ...readScmDiffSummaryIntent(first.intentInput), cwd: host.cwd, reviewNarration: { phase: 'writing', provenance: basis,
           reviewFindings: effectiveFindings ? [effectiveFindings] : [], reviewStatus: readReview(first, host.runs).status } } }, comparisonId: request.comparisonId,
+        capturedComparison: captured,
         provenance: basis, findingsContext: findingsContext(host, runs, request) });
       const controller = host.controllers.get(first.runId);
       const failed = await admitPrepared(host, first.runId, prepared,
@@ -247,13 +257,14 @@ export async function applyReviewWalkthroughAction(host: Host): Promise<Executio
     const unavailable = host.runs.get(first.runId);
     if (unavailable) host.runs.set(first.runId, { ...unavailable, runClass: first.runClass, ioMode: first.ioMode });
   }
-  const selectedId = request.narrator ? resolveReviewNarratorPolicy({ selectedEngineIds: [request.narrator.engineId], engines: inventory }).defaultNarratorEngineId
-    : policy.defaultNarratorEngineId;
-  const selected = inventory.find(engine => engine.value === selectedId);
+  const selectedId = request.narrator?.engineId ?? policy.defaultNarratorEngineId;
+  const selected = inventory.find(engine => engine.enabled && (engine.value === selectedId || engine.engineId === selectedId));
   if (!selected) return failure('review_narrator_required', 'Select an available structured narration engine.');
-  const target = resolveExecutionRunRuntimeBackendTarget({ kind: 'builtInAgent', agentId: selected.backendId });
+  const target = resolveExecutionRunRuntimeBackendTarget(selected.value);
   if (!target) return failure('review_narrator_unavailable', 'The selected narrator target is unavailable.');
-  const basis = await provenance(host, runs, request.comparisonId, 'seeded_narrator', request.launchFailures);
+  const settledFingerprint = runs.every(run => run.status !== 'running')
+    ? await readWorktreeChangeFingerprint(host.cwd) : undefined;
+  const basis = await provenance(host, runs, request.comparisonId, 'seeded_narrator', request.launchFailures, settledFingerprint);
   const selectedReviewer = runs.find(run => run.backendId === selected.backendId);
   const launch = resolveExecutionRunResumeBackendOptions({ run: selectedReviewer ?? null });
   const { start: _reviewStart, workspaceWrites: _oldWrites, ...selection } = launch;
@@ -262,8 +273,11 @@ export async function applyReviewWalkthroughAction(host: Host): Promise<Executio
     ...(first.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: first.requesterWorkAttributionV1 } : {}),
     ...(selectedReviewer && !request.narrator?.modelId ? selection : {}),
     ...(request.narrator?.modelId ? { modelId: request.narrator.modelId } : {}),
+    ...(!selectedReviewer && !request.narrator?.modelId && selected.launchModelId ? { childSelection: 'agentDefault' as const } : {}),
     ...(first.runtimeSettings?.accountSettings ? { accountSettings: first.runtimeSettings.accountSettings } : {}),
     permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
+    approvalProfileId: first.approvalProfileId ?? null,
+    approvalProfileTeamOrGroupDerived: first.approvalProfileTeamOrGroupDerived === true,
     display: { title: 'Diff walkthrough', participantLabel: 'Reading diffs, not reviewing' },
     initialInput: { kind: 'deferred_session_pending' }, cwd: host.cwd,
     intentInput: { cwd: host.cwd, source: captured.comparison.source, comparisonId: captured.comparison.id, outputs: ['walkthrough'] },
@@ -289,10 +303,10 @@ export async function applyReviewWalkthroughAction(host: Host): Promise<Executio
       if (!current()) return;
       const latestRuns = selectedRuns(host, request.reviewRunIds);
       if (!latestRuns) throw new Error('The selected review state is unavailable.');
-      const latestBasis = await provenance(host, latestRuns, request.comparisonId, 'seeded_narrator', request.launchFailures);
+      const latestBasis = await provenance(host, latestRuns, request.comparisonId, 'seeded_narrator', request.launchFailures, settledFingerprint);
       const narrator = host.runs.get(started.runId)!;
       const prepared = await prepareReviewWalkthroughTurn({ start: buildExecutionRunProfileStartParams(narrator),
-        comparisonId: request.comparisonId, provenance: latestBasis, findingsContext: findingsContext(host, latestRuns, request) });
+        comparisonId: request.comparisonId, capturedComparison: captured, provenance: latestBasis, findingsContext: findingsContext(host, latestRuns, request) });
       await admitPrepared(host, started.runId, prepared, current);
     } catch (error) {
       if (!current()) return;
@@ -311,6 +325,10 @@ export async function applyReviewWalkthroughAction(host: Host): Promise<Executio
 
 /** Resolve exact current findings and matching stops; the Action executor admits the resulting refinement. */
 export async function applyReviewExplainFindingsAction(host: Host): Promise<ExecutionRunActionResult> {
+  return runWithScmExecutionRunAccountScope(host.runs.get(host.runId), () => applyReviewExplainFindingsActionInAccountScope(host));
+}
+
+async function applyReviewExplainFindingsActionInAccountScope(host: Host): Promise<ExecutionRunActionResult> {
   const parsed = ReviewExplainFindingsRequestSchema.safeParse(host.input);
   if (!parsed.success) return failure('execution_run_invalid_action_input', 'Invalid finding explanation input.');
   const request = parsed.data;

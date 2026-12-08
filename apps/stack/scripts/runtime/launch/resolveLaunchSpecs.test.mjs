@@ -1,6 +1,7 @@
+// @happier-test-preparation source
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
@@ -11,6 +12,40 @@ import {
   resolveCliRuntimeLaunchSpec,
 } from './resolveCliRuntimeLaunchSpec.mjs';
 import { resolveServerRuntimeLaunchSpec } from './resolveServerRuntimeLaunchSpec.mjs';
+import { resolveStackRuntimeLaunchContext } from './resolveStackRuntimeLaunchContext.mjs';
+import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
+
+test('source CLI placement preserves the local loaded-graph guard', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-cli-host-' });
+  const env = { HAPPIER_STACK_STORAGE_DIR: fixture.path('stacks'), HAPPIER_STACK_STACK: 'consumer' };
+  const activeRuntimeState = { placement: { daemon: 'target' },
+    remoteTargets: { target: { services: { daemon: true } } },
+    sourceRuntimeIdentities: { daemon: { selected: 'target-graph', loaded: 'target-graph' } } };
+  await assert.rejects(resolveStackRuntimeLaunchContext({ argv: ['--runtime=source'], env, activeRuntimeState }),
+    /loaded source CLI.*unavailable/i, 'a remote target without its retained source bundle fails closed');
+  await assert.rejects(resolveStackRuntimeLaunchContext({ argv: ['--runtime=source'], env,
+    activeRuntimeState: { ...activeRuntimeState, placement: { daemon: 'local' } } }),
+  /loaded source CLI.*unavailable/i, 'remote metadata cannot waive the local loaded-daemon guard');
+});
+
+test('remote source-snapshot CLI uses the target loaded source bundle', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-remote-source-cli-' });
+  const entrypoint = fixture.path('source-runtime/bin/happier.mjs');
+  await mkdir(fixture.path('source-runtime/bin'), { recursive: true });
+  await writeFile(entrypoint, 'export {}\n');
+  const env = { HAPPIER_STACK_STORAGE_DIR: fixture.path('stacks'), HAPPIER_STACK_STACK: 'consumer' };
+  const activeRuntimeState = {
+    runtimeMode: 'source-snapshot',
+    placement: { daemon: 'target' },
+    remoteTargets: { target: { services: { daemon: true }, runtimeMode: 'source-snapshot' } },
+    sourceRuntimeLaunch: { entrypoint, cliDir: fixture.path('source-runtime') },
+    sourceRuntimeIdentities: { daemon: { selected: 'capture-current', loaded: 'capture-current' } },
+  };
+  const context = await resolveStackRuntimeLaunchContext({ argv: ['--runtime'], env, activeRuntimeState });
+  assert.equal(context.runtimeMode.mode, 'source-snapshot');
+  assert.equal(context.cliLaunchSpec?.entrypoint, entrypoint);
+  assert.equal(context.cliLaunchSpec?.sourceSnapshot, true);
+});
 
 test('source server launch executes nonexecutable emitted JS through its managed runtime and honors disabled migrations', async t => {
   const serverDir = await mkdtemp(join(tmpdir(), 'hstack-source-launch-'));
@@ -33,9 +68,10 @@ test('source server launch executes nonexecutable emitted JS through its managed
   assert.deepEqual(retained.migration, { mode: 'disabled' }, 'last-green startup must not run old migrations against retained data');
 });
 
-test('source bundle CLI launch uses its retained entry without native snapshot provenance', () => {
-  const spec = resolveCliRuntimeLaunchSpec({ sourceRuntimeLaunch: { cliDir: '/qa/source/cli', entrypoint: '/qa/source/cli/src/index.mjs' } });
-  assert.equal(spec.command, '/qa/source/cli/src/index.mjs');
+test('source bundle CLI launch uses its retained entry without native snapshot provenance', async () => {
+  const spec = await resolveCliRuntimeLaunchSpec({ sourceRuntimeLaunch: { cliDir: '/qa/source/cli', entrypoint: '/qa/source/cli/src/index.mjs' } });
+  assert.equal(spec.command, process.execPath);
+  assert.deepEqual(spec.args, ['/qa/source/cli/src/index.mjs']);
   assert.equal(spec.sourceSnapshot, true);
   assert.equal(resolveCliRuntimeLaunchProvenance(spec).runtimeBacked, false);
   const env = applyCliRuntimeLaunchProvenanceEnv({ cliLaunchSpec: spec, env: { HAPPIER_CLI_SUBPROCESS_RUNTIME_BACKED: '1' } });
@@ -44,15 +80,15 @@ test('source bundle CLI launch uses its retained entry without native snapshot p
   assert.equal(env.HAPPIER_CLI_SUBPROCESS_PREFER_TSX, '0');
 });
 
-test('runtime launch refuses to invent a missing service entrypoint in a component snapshot', () => {
+test('runtime launch refuses to invent a missing service entrypoint in a component snapshot', async () => {
   const snapshot = { snapshotPath: '/tmp/server-only', daemonDistClosureFingerprint: '1111111111111111',
     manifest: { source: { serverComponent: 'happier-server-light' }, components: {} } };
   assert.throws(() => resolveServerRuntimeLaunchSpec({ serverComponent: 'happier-server-light', snapshot }), /server.*entrypoint/);
-  assert.throws(() => resolveCliRuntimeLaunchSpec({ snapshot }), /daemon.*entrypoint/);
+  await assert.rejects(async () => await resolveCliRuntimeLaunchSpec({ snapshot }), /daemon.*entrypoint/);
 });
 
-test('resolveCliRuntimeLaunchSpec returns a runtime binary command from the snapshot', () => {
-  const resolved = resolveCliRuntimeLaunchSpec({
+test('resolveCliRuntimeLaunchSpec returns a runtime binary command from the snapshot', async () => {
+  const resolved = await resolveCliRuntimeLaunchSpec({
     snapshot: {
       snapshotPath: '/tmp/stack/runtime/builds/snap-1',
       daemonDistClosureFingerprint: '1111111111111111',
@@ -76,8 +112,8 @@ test('resolveCliRuntimeLaunchSpec returns a runtime binary command from the snap
   });
 });
 
-test('runtime CLI provenance is one canonical shape for daemon options and nested CLI environment', () => {
-  const launchSpec = resolveCliRuntimeLaunchSpec({
+test('runtime CLI provenance is one canonical shape for daemon options and nested CLI environment', async () => {
+  const launchSpec = await resolveCliRuntimeLaunchSpec({
     snapshot: {
       snapshotPath: '/tmp/runtime/builds/snap-a',
       launchPath: '/tmp/runtime/builds/snap-a',
@@ -231,8 +267,8 @@ test('resolveServerRuntimeLaunchSpec derives packaged migrations from the provid
   }).migration, { mode: 'disabled' });
 });
 
-test('resolveCliRuntimeLaunchSpec rejects a manifest entrypoint that escapes the snapshot root', () => {
-  assert.throws(() => resolveCliRuntimeLaunchSpec({
+test('resolveCliRuntimeLaunchSpec rejects a manifest entrypoint that escapes the snapshot root', async () => {
+  await assert.rejects(async () => await resolveCliRuntimeLaunchSpec({
     snapshot: {
       snapshotPath: '/tmp/stack/runtime/builds/snap-1',
       daemonDistClosureFingerprint: '1111111111111111',

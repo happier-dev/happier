@@ -6,16 +6,87 @@ import {
   currentManagedCreationOperation,
   describeManagedCreation,
   describeManagedInstallationFailure,
+  managedCreationStages,
   managedCreationState,
-  managedMachineDestination,
+  managedMachineEnrolledDetailId,
   managedCreationSetup,
-  managedPowerExplainsOffline,
   managedReceiptPowerIntents,
+  isManagedCreationStateRowVisible,
+  isManagedGuestPayloadStale,
 } from './managedCreationPresentation';
 import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
-import { ProviderObservationV1Schema, type RetentionCapabilitiesV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 
-const machine: ManagedMachineV1 = {
+import {
+  ProviderObservationV1Schema,
+  type RetentionCapabilitiesV1,
+} from '@happier-dev/protocol/machines/managed/providerFactsV1';
+
+it('presents the typed acquire cause instead of its generic Action wrapper', () => {
+  expect(describeManagedInstallationFailure({ errorCode: 'action_failed', error: 'Private native diagnostic',
+    failureCause: { phase: 'machines.managed.acquire', errorClass: 'ManagedMachineControllerError',
+      errorCode: 'credential_scope_denied', httpStatus: null } }, undefined)).toBe(t('errors.permissionDenied'));
+});
+
+it('says an expired sign-in approval in the app\'s words, with the retry it needs', () => {
+  expect(describeManagedInstallationFailure({ errorCode: 'auth_request_expired', error: 'auth_request_expired',
+    failureCause: { phase: 'ssh.auth.wait', errorClass: 'SystemTaskExecutionError', errorCode: 'auth_request_expired', httpStatus: null } },
+    undefined)).toBe(t('machineSignIn.expired'));
+});
+
+it.each([
+  ['auth_request_expired', t('machineSignIn.expired')],
+  ['database_connection_unavailable', t('managedMachines.creation.homeRequestFailed')],
+  ['database_transaction_conflict_exhausted', t('managedMachines.creation.homeRequestFailed')],
+  ['database_transaction_timeout', t('managedMachines.creation.homeRequestFailed')],
+  ['managed_controller_request_failed', t('managedMachines.detail.controllerRequestFailed')],
+  ['remote_cli_update_required', t('setupOnboarding.remoteSshChecklist.remoteCliUpdateRequired')],
+  ['service_reconciliation_declined', t('machine.backgroundServicePrompt.replaceDeclined')],
+  ['approval_required', t('notifications.activity.permissionFallbackBody')],
+  ['home_not_guest_reachable', t('managedMachines.creation.homeNotGuestReachable')],
+  ['vercel_resource_stopped', t('managedMachines.creation.vercelSessionEnded')],
+])('presents a retained bootstrap %s cause with or without the matching receipt', (code, sentence) => {
+  const error = { errorCode: code, error: 'private installer diagnostic' };
+  const observation = { reason: `bootstrap.${code}` };
+  expect(describeManagedInstallationFailure(error, undefined)).toBe(sentence);
+  expect(describeManagedInstallationFailure(error, undefined, observation)).toBe(sentence);
+  expect(describeManagedInstallationFailure({ errorCode: 'action_failed', error: 'Earlier install error' }, undefined, observation)).toBe(sentence);
+  expect(describeManagedInstallationFailure(undefined, undefined, observation)).toBe(sentence);
+});
+
+it.each([
+  'action_outcome_unknown',
+  'controller_unavailable',
+  'credential_unavailable',
+  'enrollment_retired',
+  'intent_changed',
+  'request_conflict',
+])('uses the existing Action sentence for a retained bootstrap %s refusal', code => {
+  const error = { errorCode: code, error: code };
+  const sentence = describeManagedInstallationFailure(error, undefined);
+  expect(sentence).toBeTruthy();
+  expect(describeManagedInstallationFailure(undefined, undefined, { reason: `bootstrap.${code}` })).toBe(sentence);
+});
+
+it('keeps the enrollment phase of a matching provider refusal', () => {
+  const error = { errorCode: 'provider_unavailable', error: 'private installer diagnostic' };
+  const progress = { kind: 'phase', phase: 'ssh.auth.wait', label: 'Waiting for sign-in' } as const;
+  const observation = { reason: 'bootstrap.provider_unavailable' };
+  expect(describeManagedInstallationFailure(error, progress, observation)).toBe(t('managedMachines.creation.enrollmentUnavailable'));
+  expect(describeManagedInstallationFailure(undefined, undefined, observation)).toBe(
+    describeManagedInstallationFailure(error, undefined),
+  );
+});
+
+it('uses Home diagnostic details only when the receipt matches the bootstrap cause', () => {
+  const homeOrigin = 'https://home.example.test:9443';
+  const error = { errorCode: 'action_failed', error: 'home_not_guest_reachable',
+    details: { kind: 'managedGuestHome', homeOrigin } } as const;
+  expect(describeManagedInstallationFailure(error, undefined, { reason: 'bootstrap.home_not_guest_reachable' })).toContain(homeOrigin);
+  expect(describeManagedInstallationFailure(error, undefined, { reason: 'bootstrap.failed' })).toBeNull();
+  expect(describeManagedInstallationFailure(error, undefined, { reason: 'transport' })).toBeNull();
+});
+
+const machine = {
   id: 'managed',
   homeId: 'home',
   custodianAccountId: 'owner',
@@ -38,88 +109,561 @@ const machine: ManagedMachineV1 = {
   intentRevision: 1,
   retention: { kind: 'until-delete' },
   wakeOnAcceptedMessage: false,
-};
+} satisfies ManagedMachineV1;
 
 describe('managed creation presentation', () => {
+  it('retires a cancelled power receipt after the enrolled guest wakes', () => {
+    const awake = {
+      ...machine,
+      enrolledMachineId: 'guest',
+      observation: { availability: 'present', power: 'running', storage: 'retained', observedAt: 30 },
+    } satisfies ManagedMachineV1;
+    const cancelled: ActionOperationProjection = {
+      serverId: machine.homeId, observation: 'available', isUnavailableProjection: false,
+      snapshot: {
+        version: 1, operationId: 'old-power', revision: 2, actionId: 'machines.managed.power.set',
+        scope: { accountId: 'owner', machineId: machine.controller.machineId },
+        title: 'Change power', state: 'cancelled', cancellation: 'supported',
+        createdAt: 10, startedAt: 10, settledAt: 40,
+        domainRef: { kind: 'managedMachine', id: machine.id, controller: machine.controller, resource: machine.resource },
+      },
+    };
+    expect(currentManagedCreationOperation(awake, cancelled)).toBeNull();
+    expect(managedCreationState(awake, { operation: cancelled })).toEqual({ kind: 'resourceReady' });
+    expect(currentManagedCreationOperation({
+      ...awake, observation: { ...awake.observation, observedAt: 5 },
+    }, cancelled)).toBe(cancelled);
+  });
+
+  it('does not claim an unsubmitted allocation is waiting for active creation', () => {
+    const unsubmitted = { ...machine, allocation: 'unsubmitted' as const, resource: undefined };
+    expect(describeManagedCreation(unsubmitted).line).toBe(t('managedMachines.inspect.notCreated'));
+  });
+
+  it.each(['unsubmitted', 'may-exist'] as const)('classifies an unreadable preset row for list/work status without private launch (%s)', allocation => {
+    const { launch: _launch, resource: _resource, ...structural } = machine;
+    const opaque = { ...structural, allocation, preset: { id: 'sealed', revision: 1, contentEncryptionMode: 'e2ee' as const } };
+    expect(managedCreationState(opaque)).toMatchObject({
+      kind: allocation === 'unsubmitted' ? 'creationWaiting' : 'mayExist', name: t('common.machine'),
+    });
+    if (allocation === 'unsubmitted') expect(describeManagedCreation(opaque).line).toBe(t('managedMachines.inspect.notCreated'));
+    else expect(describeManagedCreation(opaque).line).toContain(t('common.machine'));
+  });
+
+  it.each(['machines.managed.acquire', 'machines.managed.bootstrap.retry'] as const)(
+    'keeps Update after a successful %s receipt only for a stale installed guest', actionId => {
+      const enrolled = { ...machine, enrolledMachineId: 'guest', bootstrapInstalled: true } satisfies ManagedMachineV1;
+      const operation: ActionOperationProjection = {
+        serverId: machine.homeId, observation: 'available', isUnavailableProjection: false,
+        snapshot: { version: 1, operationId: 'install', revision: 2, actionId, state: 'succeeded',
+          scope: { accountId: 'owner', machineId: machine.controller.machineId }, title: 'Install',
+          createdAt: 1, settledAt: 2, cancellation: 'supported',
+          domainRef: { kind: 'managedMachine', id: machine.id, resource: machine.resource, controller: machine.controller } },
+      };
+      expect(canRetryManagedInstallation(enrolled, operation, { guestPayloadStale: true })).toBe(true);
+      expect(canRetryManagedInstallation(enrolled, operation, { guestPayloadStale: false })).toBe(false);
+      expect(canRetryManagedInstallation(enrolled, { ...operation,
+        snapshot: { ...operation.snapshot, state: 'running', settledAt: undefined } }, { guestPayloadStale: true })).toBe(false);
+      expect(canRetryManagedInstallation(enrolled, { ...operation, observation: 'unavailable' }, { guestPayloadStale: true })).toBe(false);
+      expect(canRetryManagedInstallation(enrolled, { ...operation,
+        snapshot: { ...operation.snapshot, state: 'failed', error: { errorCode: 'credential_unavailable', error: 'Reconnect' } } },
+        { guestPayloadStale: true })).toBe(false);
+    });
+
+  it('offers retained guest update when the installed CLI identity is older than the controller payload', () => {
+    expect(isManagedGuestPayloadStale({ installedVersion: 'local-stable-1794304155359', payloadVersion: 'local-stable-1794304155360' })).toBe(true);
+    const enrolled = { ...machine, enrolledMachineId: 'guest', bootstrapInstalled: true } satisfies ManagedMachineV1;
+    expect(canRetryManagedInstallation(enrolled, undefined, { guestPayloadStale: true })).toBe(true);
+  });
+
+  it('does not offer retained guest update when installed identity matches the controller payload', () => {
+    expect(isManagedGuestPayloadStale({ installedVersion: 'local-stable-1794304155359', payloadVersion: 'local-stable-1794304155359' })).toBe(false);
+    const enrolled = { ...machine, enrolledMachineId: 'guest', bootstrapInstalled: true } satisfies ManagedMachineV1;
+    expect(canRetryManagedInstallation(enrolled, undefined, { guestPayloadStale: false })).toBe(false);
+  });
+
+  it.each(['missing', 'failed', 'unavailable', 'projection-unavailable'] as const)('offers Reconnect for retained bootstrap credential refusal with %s operation history', history => {
+    const refused: ManagedMachineV1 = { ...machine,
+      observation: { observedAt: 3, availability: 'unavailable', reason: 'bootstrap.credential_unavailable' } };
+    const operation: ActionOperationProjection | undefined = history !== 'missing' ? {
+      serverId: machine.homeId, observation: history === 'unavailable' ? 'unavailable' : 'available',
+      isUnavailableProjection: history === 'projection-unavailable',
+      snapshot: { version: 1, operationId: 'bootstrap', revision: 2, actionId: 'machines.managed.bootstrap.retry', state: 'failed',
+        scope: { accountId: machine.custodianAccountId, machineId: 'controller' }, title: 'Install', createdAt: 1, settledAt: 4,
+        cancellation: 'supported', domainRef: { kind: 'managedMachine', id: machine.id, resource: machine.resource, controller: machine.controller },
+        error: { errorCode: 'credential_unavailable', error: 'Credential unavailable' } },
+    } : undefined;
+    if (operation) {
+      expect(managedCreationState(refused, { operation: { ...operation, observation: 'available', isUnavailableProjection: false,
+        snapshot: { ...operation.snapshot, state: 'running', error: undefined } } })).toEqual({ kind: 'observationUnavailable' });
+    }
+    expect(describeManagedCreation(refused, { operation }).actions).toContain('reconnect');
+    expect(canRetryManagedInstallation(refused, operation)).toBe(false);
+    expect(managedCreationState({ ...refused, observation: { observedAt: 5, availability: 'unavailable', reason: 'transport' } },
+      { operation })).toEqual({ kind: 'observationUnavailable' });
+    expect(managedCreationState({ ...refused, allocation: 'confirmed-absent' }, { operation }).kind).toBe('absent');
+    expect(managedCreationState({ ...refused, observation: { observedAt: 5, availability: 'present', storage: 'lost' } },
+      { operation }).kind).toBe('volumeLost');
+  });
+  it('offers provider installation for an unavailable bootstrap observation after the provider is removed', () => {
+    const refused: ManagedMachineV1 = { ...machine,
+      observation: { observedAt: 3, availability: 'unavailable', reason: 'bootstrap.provider_unavailable' } };
+    expect(describeManagedCreation(refused, { providerAvailable: false }).actions).toContain('reinstall');
+    expect(managedCreationState({ ...refused, observation: { observedAt: 5, availability: 'unavailable', reason: 'transport' } },
+      { providerAvailable: false })).toEqual({ kind: 'observationUnavailable' });
+  });
+  it('names the unreachable guest Home in the shared creation failure message', () => {
+    const homeOrigin = 'https://home.example.test:9443';
+    const failure = describeManagedInstallationFailure({ errorCode: 'home_not_guest_reachable',
+      error: 'private installer diagnostic', details: { kind: 'managedGuestHome', homeOrigin } }, undefined);
+    expect(failure).toContain(homeOrigin);
+    expect(failure).toContain(t('managedMachines.creation.homeNotGuestReachable'));
+    expect(failure).not.toContain('private installer diagnostic');
+  });
+  it('keeps enrolled bootstrap recovery available after a passive receipt displaces Create', () => {
+    const incomplete: ManagedMachineV1 = { ...machine, enrolledMachineId: 'guest', bootstrapInstalled: true,
+      observation: { observedAt: 3, availability: 'unavailable', reason: 'bootstrap.incomplete' } };
+    const retention: ActionOperationProjection = { serverId: machine.homeId, observation: 'available', isUnavailableProjection: false,
+      snapshot: { version: 1, operationId: 'retention', revision: 1, actionId: 'machines.managed.power.set', state: 'running',
+        scope: { accountId: machine.custodianAccountId, machineId: 'controller' }, title: 'Retention', createdAt: 4,
+        cancellation: 'supported', progress: { kind: 'phase', phase: 'managed.intent.busy', label: 'Waiting for unused machine' },
+        domainRef: { kind: 'managedMachine', id: machine.id, resource: machine.resource, controller: machine.controller } } };
+    expect(canRetryManagedInstallation(incomplete, retention)).toBe(true);
+    expect(canRetryManagedInstallation(incomplete)).toBe(true);
+    expect(canRetryManagedInstallation({ ...incomplete, observation: { observedAt: 5, availability: 'present' } }, retention)).toBe(false);
+    expect(canRetryManagedInstallation({ ...incomplete, desired: 'delete' }, retention)).toBe(false);
+    expect(canRetryManagedInstallation(incomplete, retention, { providerAvailable: false })).toBe(false);
+    const installing: ActionOperationProjection = { ...retention, snapshot: { ...retention.snapshot, actionId: 'machines.managed.bootstrap.retry' } };
+    expect(canRetryManagedInstallation(incomplete, installing)).toBe(false);
+  });
+  it.each([false, true])('distinguishes nothing created from an ended bound resource (resource known: %s)', resourceKnown => {
+    const absent: ManagedMachineV1 = { ...machine, allocation: 'confirmed-absent', resource: resourceKnown ? machine.resource : undefined };
+    expect(managedCreationState(absent)).toEqual({ kind: resourceKnown ? 'absent' : 'notCreated' });
+    expect(describeManagedCreation(absent).line).toBe(t(resourceKnown ? 'managedPower.resourceAbsent' : 'managedMachines.inspect.notCreated'));
+    expect(describeManagedCreation(absent).actions).not.toContain('checkNow');
+    expect(canRetryManagedInstallation(absent)).toBe(false);
+  });
+  it.each(['active', 'canceled'] as const)('offers responsibility review when %s cleanup cannot be verified', creationState => {
+    const unavailable: ManagedMachineV1 = { ...machine, creationState, desired: 'delete',
+      cleanup: { disposition: 'unavailable', reason: 'credential_unavailable' } };
+    expect(describeManagedCreation(unavailable).actions).toContain('remove');
+    expect(managedCreationState(unavailable).kind).toBe('cleanupUnknown');
+  });
+  it('offers manual removal while canceled creation cleanup cannot be confirmed', () => {
+    const canceled: ManagedMachineV1 = { ...machine, creationState: 'canceled', allocation: 'may-exist', resource: undefined,
+      desired: 'delete', cleanup: { disposition: 'pending', reason: 'creation_canceled' } };
+    expect(describeManagedCreation(canceled).actions).toContain('remove');
+  });
+  it('does not bind a healthy Keep idle-wait to the creation card', () => {
+    const operation: ActionOperationProjection = { serverId: 'home', observation: 'available', isUnavailableProjection: false,
+      snapshot: { version: 1, operationId: 'keep', revision: 1, actionId: 'machines.managed.power.set',
+        state: 'running', scope: { accountId: 'owner', machineId: 'controller' }, title: 'Keep', createdAt: 1,
+        cancellation: 'supported', progress: { kind: 'phase', phase: 'managed.intent.waiting-idle', label: 'Waiting for unused machine' },
+        domainRef: { kind: 'managedMachine', id: machine.id, resource: machine.resource, controller: machine.controller } } };
+    expect(currentManagedCreationOperation(machine, operation)).toBeNull();
+  });
+  it('does not offer a wake action when the enrolled machine is online without native power observation', () => {
+    expect(managedReceiptPowerIntents({ ...machine, enrolledMachineId: 'guest' }, ['start', 'stop', 'delete'],
+      { machineId: 'guest', online: true })).toEqual(['stop']);
+  });
+  it('keeps Account-owned installation recovery separate from earlier controller operations', () => {
+    const accountOwned = { ...machine, controller: undefined };
+    const earlierControllerOperation: ActionOperationProjection = {
+      serverId: machine.homeId, observation: 'available', isUnavailableProjection: false,
+      snapshot: {
+        version: 1, operationId: 'old-install', revision: 1,
+        actionId: 'machines.managed.acquire', state: 'failed',
+        scope: { accountId: machine.custodianAccountId, machineId: 'controller' },
+        title: 'Install', createdAt: 1, settledAt: 2, cancellation: 'supported',
+        domainRef: { kind: 'managedMachine', id: machine.id, resource: machine.resource,
+          controller: machine.controller },
+        error: { errorCode: 'provider_unavailable', error: 'provider_unavailable' },
+      },
+    };
+    expect(currentManagedCreationOperation(accountOwned, earlierControllerOperation)).toBeNull();
+    expect(canRetryManagedInstallation(accountOwned)).toBe(true);
+    expect(canRetryManagedInstallation(accountOwned, earlierControllerOperation)).toBe(false);
+  });
+
   it('offers only the power actions the observed state allows, and none while an unenrolled resource has no observed power', () => {
-    const intents: RetentionCapabilitiesV1['supportedIntents'] = ['start', 'suspend', 'resume', 'delete'];
-    const observed = (power: 'running' | 'suspended') => ({ ...machine,
-      observation: ProviderObservationV1Schema.parse({ availability: 'present', power, observedAt: 1 }) });
+    const intents: RetentionCapabilitiesV1['supportedIntents'] = [
+      'start',
+      'suspend',
+      'resume',
+      'delete',
+    ];
+    const observed = (power: 'running' | 'suspended') => ({
+      ...machine,
+      observation: ProviderObservationV1Schema.parse({
+        availability: 'present',
+        power,
+        observedAt: 1,
+      }),
+    });
     // Installing or failed install: Happier has not seen its power, so Start beside Suspend would contradict itself.
     expect(managedReceiptPowerIntents(machine, intents)).toEqual([]);
-    expect(managedReceiptPowerIntents(observed('running'), intents)).toEqual(['suspend']);
-    expect(managedReceiptPowerIntents(observed('suspended'), intents)).toEqual(['resume']);
-    // An observed resource whose provider reports no power, or an enrolled machine, keeps its explicit controls.
-    const powerless = { ...machine, observation: ProviderObservationV1Schema.parse({ availability: 'present', observedAt: 1 }) };
-    expect(managedReceiptPowerIntents(powerless, ['start', 'stop', 'delete'])).toEqual(['start', 'stop']);
-    expect(managedReceiptPowerIntents({ ...machine, enrolledMachineId: 'guest' }, ['start', 'stop', 'delete'])).toEqual(['start', 'stop']);
+    expect(managedReceiptPowerIntents(observed('running'), intents)).toEqual([
+      'suspend',
+    ]);
+    expect(managedReceiptPowerIntents(observed('suspended'), intents)).toEqual([
+      'resume',
+    ]);
+  });
+  it('leaves the joined machine state to its header while retaining its freshness', () => {
+    const stopped = { ...machine, enrolledMachineId: 'guest', desired: 'stop' as const,
+      observation: ProviderObservationV1Schema.parse({ availability: 'present', observedAt: 1, power: 'stopped', storage: 'retained' }) };
+    expect(isManagedCreationStateRowVisible(stopped, managedCreationState(stopped))).toBe(false);
+    // Before it joins, nothing else says it: the row stays.
+    const unjoined = { ...stopped, enrolledMachineId: undefined };
+    expect(isManagedCreationStateRowVisible(unjoined, managedCreationState(unjoined))).toBe(true);
+  });
+  it('keeps the row of a joined stopped machine when it offers Start', () => {
+    const stopped = { ...machine, enrolledMachineId: 'guest', desired: 'stop' as const,
+      observation: ProviderObservationV1Schema.parse({ availability: 'present', observedAt: 1, power: 'stopped', storage: 'retained' }) };
+    expect(isManagedCreationStateRowVisible(stopped, managedCreationState(stopped), { offersStart: true })).toBe(true);
+    expect(isManagedCreationStateRowVisible(stopped, managedCreationState(stopped), { offersStart: false })).toBe(false);
+  });
+  // UI-FINAL-1116 (DESIGN-1114 #6, lab b-wake-S #2): with its controller offline, nothing else on the page said why Start
+  // and Start session were disabled; the asleep row carries that cause.
+  it('keeps the row of a joined asleep machine whose wake waits for its offline controller', () => {
+    const stopped = { ...machine, enrolledMachineId: 'guest', desired: 'stop' as const, wakeOnAcceptedMessage: true,
+      observation: ProviderObservationV1Schema.parse({ availability: 'present', observedAt: 1, power: 'stopped', storage: 'retained' }) };
+    const waiting = managedCreationState(stopped, { asleepWake: { kind: 'waitsForController', controller: 'devbox' } });
+    expect(waiting).toEqual({ kind: 'stoppedStorage', wake: { kind: 'waitsForController', controller: 'devbox' } });
+    expect(isManagedCreationStateRowVisible(stopped, waiting, { offersStart: false })).toBe(true);
+    const onSend = managedCreationState(stopped, { asleepWake: { kind: 'onSend' } });
+    expect(isManagedCreationStateRowVisible(stopped, onSend, { offersStart: false })).toBe(false);
+  });
+  it.each(['stopped', 'suspended'] as const)('offers wake after native %s while enrolled presence still says online', power => {
+    const parked = { ...machine, enrolledMachineId: 'guest', desired: power === 'stopped' ? 'stop' as const : 'suspend' as const,
+      observation: ProviderObservationV1Schema.parse({ availability: 'present', observedAt: 2, power, storage: 'retained' }) };
+    expect(managedReceiptPowerIntents(parked, ['start', 'stop', 'suspend', 'resume'],
+      { machineId: 'guest', online: true })).toEqual([power === 'stopped' ? 'start' : 'resume']);
+  });
+  it('never offers opposite power actions while power is unknown, and one action once it is observed', () => {
+    const intents: RetentionCapabilitiesV1['supportedIntents'] = ['start', 'stop', 'delete'];
+    const at = (power?: 'running' | 'stopped' | 'unknown') => ProviderObservationV1Schema.parse({
+      availability: 'present', observedAt: 1, ...(power ? { power } : {}),
+    });
+    // Unknown, unreported or not yet observed power: Check now reads it first; no Start beside Stop.
+    expect(managedReceiptPowerIntents({ ...machine, observation: at() }, intents)).toEqual([]);
+    expect(managedReceiptPowerIntents({ ...machine, observation: at('unknown') }, intents)).toEqual([]);
+    expect(managedReceiptPowerIntents({ ...machine, enrolledMachineId: 'guest' }, intents)).toEqual([]);
+    expect(managedReceiptPowerIntents({ ...machine, enrolledMachineId: 'guest' }, intents,
+      { machineId: 'guest', online: false })).toEqual([]);
+    // Observed stopped at rest: Start alone.
+    expect(managedReceiptPowerIntents({ ...machine, desired: 'stop', observation: at('stopped') }, intents)).toEqual(['start']);
+    expect(managedReceiptPowerIntents({ ...machine, enrolledMachineId: 'guest', desired: 'stop', observation: at('stopped') }, intents)).toEqual(['start']);
+    // Completed desired intent is history; only a submitted effect is pending (MACH-AUDIT-SPLIT F1).
+    expect(managedReceiptPowerIntents({ ...machine, enrolledMachineId: 'guest', observation: at('stopped') }, intents)).toEqual(['start']);
+    expect(managedReceiptPowerIntents({ ...machine, observation: at('stopped'),
+      submittedNativeEffect: { intentRevision: 1, requestId: 'wake', intent: 'start' } }, intents)).toEqual(['stop']);
+    // Observed running: Stop alone.
+    expect(managedReceiptPowerIntents({ ...machine, observation: at('running') }, intents)).toEqual(['stop']);
+  });
+  it('offers Resume after a completed wake is followed by provider-side Suspend', () => {
+    const parked = { ...machine, desired: 'resume' as const, enrolledMachineId: 'guest',
+      observation: ProviderObservationV1Schema.parse({ availability: 'present', observedAt: 2, power: 'suspended', storage: 'retained' }) };
+    expect(managedCreationState(parked).kind).not.toBe('powerPending');
+    expect(managedReceiptPowerIntents(parked, ['resume', 'suspend'])).toEqual(['resume']);
+    const submitted = { ...parked, submittedNativeEffect: { intentRevision: 2, requestId: 'resume', intent: 'resume' as const } };
+    expect(managedCreationState(submitted).kind).toBe('powerPending');
+    expect(managedReceiptPowerIntents(submitted, ['resume', 'suspend'])).toEqual([]);
   });
   it('reads a submitted creation whose acquire still runs as creating, not as a resource that may already exist', () => {
-    const submitted: ManagedMachineV1 = { ...machine, allocation: 'may-exist', resource: undefined };
-    const acquiring: ActionOperationProjection = {
-      serverId: machine.homeId, observation: 'available', isUnavailableProjection: false,
-      snapshot: { version: 1, operationId: 'acquire', revision: 1, actionId: 'machines.managed.acquire',
-        state: 'running', scope: { accountId: 'owner', machineId: machine.controller.machineId },
-        title: 'Create machine', createdAt: 10, startedAt: 10, cancellation: 'supported',
-        domainRef: { kind: 'managedMachine', id: machine.id } },
+    const submitted: ManagedMachineV1 = {
+      ...machine,
+      allocation: 'may-exist',
+      resource: undefined,
     };
-    expect(managedCreationState(submitted, { operation: acquiring }).kind).toBe('creating');
-    // A last-known running acquire still reads as creating while its history reconnects.
-    expect(managedCreationState(submitted, { operation: { ...acquiring, observation: 'reconnecting' } }).kind).toBe('creating');
+    const acquiring: ActionOperationProjection = {
+      serverId: machine.homeId,
+      observation: 'available',
+      isUnavailableProjection: false,
+      snapshot: {
+        version: 1,
+        operationId: 'acquire',
+        revision: 1,
+        actionId: 'machines.managed.acquire',
+        state: 'running',
+        scope: { accountId: 'owner', machineId: machine.controller.machineId },
+        title: 'Create machine',
+        createdAt: 10,
+        startedAt: 10,
+        cancellation: 'supported',
+        domainRef: { kind: 'managedMachine', id: machine.id },
+      },
+    };
+    expect(managedCreationState(submitted, { operation: acquiring }).kind).toBe(
+      'creating',
+    );
+    // REVIEW-MAIN-A.md P3-2 and FIX-PRESETS follow-up: an unavailable/unknown receipt
+    // cannot establish creating, even when its retained snapshot says running.
+    for (const operation of [
+      { ...acquiring, observation: 'reconnecting' as const },
+      { ...acquiring, observation: 'unavailable' as const },
+      { ...acquiring, isUnavailableProjection: true },
+    ])
+      expect(managedCreationState(submitted, { operation }).kind).toBe(
+        'mayExist',
+      );
     // Without a live acquire, Happier cannot say whether the native create landed.
     expect(managedCreationState(submitted).kind).toBe('mayExist');
-    expect(managedCreationState(submitted, { operation: { ...acquiring, snapshot: { ...acquiring.snapshot, state: 'failed', settledAt: 20,
-      error: { errorCode: 'action_failed', error: 'boom' } } } }).kind).toBe('mayExist');
+    expect(
+      managedCreationState(submitted, {
+        operation: {
+          ...acquiring,
+          snapshot: {
+            ...acquiring.snapshot,
+            state: 'failed',
+            settledAt: 20,
+            error: { errorCode: 'action_failed', error: 'boom' },
+          },
+        },
+      }).kind,
+    ).toBe('mayExist');
+    const rejected: ActionOperationProjection = {
+      ...acquiring,
+      snapshot: {
+        ...acquiring.snapshot,
+        state: 'failed',
+        settledAt: 20,
+        error: {
+          errorCode: 'provider_unavailable',
+          error: 'provider_unavailable',
+        },
+      },
+    };
+    const absent = { ...submitted, allocation: 'confirmed-absent' as const };
+    expect(currentManagedCreationOperation(absent, rejected)).toBe(rejected);
+    // An id-only failure cannot stand in for a bound resource or a failed same-resource installation.
+    expect(currentManagedCreationOperation(machine, rejected)).toBeNull();
+    expect(
+      currentManagedCreationOperation(absent, {
+        ...rejected,
+        snapshot: {
+          ...rejected.snapshot,
+          actionId: 'machines.managed.bootstrap.retry',
+        },
+      }),
+    ).toBeNull();
+    expect(currentManagedCreationOperation(absent, acquiring)).toBeNull();
   });
   it('explains a Home controller failure while preserving native installation diagnostics', () => {
-    const progress = { kind: 'phase' as const, phase: 'ssh.installCli', label: 'Installing Happier' };
-    for (const errorCode of ['database_connection_unavailable', 'database_transaction_conflict_exhausted', 'internal_error']) {
-      expect(describeManagedInstallationFailure({ errorCode, error: errorCode,
-        details: { kind: 'managedControllerRequest', path: '/v1/machines/managed/controller/current',
-          category: 'status', status: errorCode === 'internal_error' ? 500 : 503, code: errorCode } }, progress))
-        .toBe(t('managedMachines.creation.homeRequestFailed'));
+    const progress = {
+      kind: 'phase' as const,
+      phase: 'ssh.installCli',
+      label: 'Installing Happier',
+    };
+    expect(
+      describeManagedInstallationFailure(
+        {
+          errorCode: 'database_transaction_timeout',
+          error: 'database_transaction_timeout',
+        },
+        progress,
+      ),
+    ).toBe(t('managedMachines.creation.homeRequestFailed'));
+    for (const errorCode of [
+      'database_connection_unavailable',
+      'database_transaction_conflict_exhausted',
+      'database_transaction_timeout',
+      'internal_error',
+    ]) {
+      expect(
+        describeManagedInstallationFailure(
+          {
+            errorCode,
+            error: errorCode,
+            details: {
+              kind: 'managedControllerRequest',
+              path: '/v1/machines/managed/controller/current',
+              category: 'status',
+              status: errorCode === 'internal_error' ? 500 : 503,
+              code: errorCode,
+            },
+          },
+          progress,
+        ),
+      ).toBe(t('managedMachines.creation.homeRequestFailed'));
     }
     // The installer's own sentence is diagnostic detail, never the page's cause.
-    expect(describeManagedInstallationFailure({ errorCode: 'provider_unavailable', error: 'Native command failed: GITHUB_TOKEN unset' }, progress))
-      .toBeNull();
+    expect(
+      describeManagedInstallationFailure(
+        {
+          errorCode: 'unknown_install_failure',
+          error: 'Native command failed: GITHUB_TOKEN unset',
+        },
+        progress,
+      ),
+    ).toBeNull();
   });
-  it.each(['managed_controller_request_failed', 'ECONNABORTED', 'admission_unavailable',
-    'RPC_TRANSPORT_UNAVAILABLE', 'RPC_CLIENT_NOT_AVAILABLE'])
-  ('retires a failed pre-effect idle observation (%s) only after newer healthy guest presence', (errorCode) => {
-    const enrolled = { ...machine, enrolledMachineId: 'guest' };
-    const failed: ActionOperationProjection = {
-      serverId: machine.homeId, observation: 'available', isUnavailableProjection: false,
-      snapshot: { version: 1, operationId: 'idle-observation', revision: 2, actionId: 'machines.managed.power.set',
-        state: 'failed', scope: { accountId: 'owner', machineId: machine.controller.machineId },
-        title: 'Change power', createdAt: 10, startedAt: 10, settledAt: 20, cancellation: 'supported',
-        progress: { kind: 'phase', phase: 'managed.intent.waiting-idle', label: 'Waiting for unused machine' },
-        domainRef: { kind: 'managedMachine', id: machine.id, controller: machine.controller, resource: machine.resource },
-        error: { errorCode, error: errorCode } },
+  it('says a Home the new machine cannot reach in plain words, whether the refusal carries its code or only names it', () => {
+    const progress = {
+      kind: 'phase' as const,
+      phase: 'acquire',
+      label: 'Creating',
     };
-    const connected = { enrolledMachine: { machineId: 'guest', installationId: 'guest-installation', online: true,
-      serviceManaged: true, activeAt: 30 } };
-    expect(currentManagedCreationOperation(enrolled, failed, connected)).toBeNull();
-    expect(currentManagedCreationOperation(enrolled, failed)).toBe(failed);
-    for (const guest of [
-      { ...connected.enrolledMachine, activeAt: 15 },
-      { ...connected.enrolledMachine, online: false },
-      { ...connected.enrolledMachine, machineId: 'another-guest' },
-    ]) expect(currentManagedCreationOperation(enrolled, failed, { enrolledMachine: guest })).toBe(failed);
-    // Current explicit Stop and native-effect failures still need attention.
-    expect(currentManagedCreationOperation({ ...enrolled, desired: 'stop' }, failed, connected)).toBe(failed);
-    expect(currentManagedCreationOperation({ ...enrolled, submittedNativeEffect: {
-      intentRevision: 1, requestId: 'native-stop', intent: 'stop', controller: machine.controller,
-    } }, failed, connected)).toBe(failed);
-    expect(currentManagedCreationOperation(enrolled, { ...failed, snapshot: { ...failed.snapshot,
-      progress: { kind: 'phase', phase: 'managed.intent.native-effect', label: 'Applying native machine intent' } } }, connected))
-      .not.toBeNull();
-    for (const refusal of ['credential_unavailable', 'RPC_FORBIDDEN']) {
-      expect(currentManagedCreationOperation(enrolled, { ...failed, snapshot: { ...failed.snapshot,
-        error: { errorCode: refusal, error: refusal } } }, connected)).not.toBeNull();
-    }
-    expect(currentManagedCreationOperation(enrolled, { ...failed, observation: 'unavailable', isUnavailableProjection: true }, connected))
-      .not.toBeNull();
+    const sentence = t('managedMachines.creation.homeNotGuestReachable');
+    expect(
+      describeManagedInstallationFailure(
+        {
+          errorCode: 'home_not_guest_reachable',
+          error: 'home_not_guest_reachable',
+        },
+        progress,
+      ),
+    ).toBe(sentence);
+    // The executor reports a refusal outside the typed controller codes as `action_failed` with the code as its message.
+    expect(
+      describeManagedInstallationFailure(
+        { errorCode: 'action_failed', error: 'home_not_guest_reachable' },
+        progress,
+      ),
+    ).toBe(sentence);
+    expect(
+      describeManagedInstallationFailure(
+        { errorCode: 'action_failed', error: 'boom' },
+        progress,
+      ),
+    ).toBeNull();
   });
+  it.each([
+    'managed_controller_request_failed',
+    'ECONNABORTED',
+    'admission_unavailable',
+    'RPC_TRANSPORT_UNAVAILABLE',
+    'RPC_CLIENT_NOT_AVAILABLE',
+    // The idle reconciler's own "couldn't read the guest's activity" refusal (managedIntentReconciler).
+    'activity_unknown',
+  ])(
+    'retires a failed pre-effect idle observation (%s) only after newer healthy guest presence',
+    (errorCode) => {
+      const enrolled = { ...machine, enrolledMachineId: 'guest' };
+      const failed: ActionOperationProjection = {
+        serverId: machine.homeId,
+        observation: 'available',
+        isUnavailableProjection: false,
+        snapshot: {
+          version: 1,
+          operationId: 'idle-observation',
+          revision: 2,
+          actionId: 'machines.managed.power.set',
+          state: 'failed',
+          scope: {
+            accountId: 'owner',
+            machineId: machine.controller.machineId,
+          },
+          title: 'Change power',
+          createdAt: 10,
+          startedAt: 10,
+          settledAt: 20,
+          cancellation: 'supported',
+          progress: {
+            kind: 'phase',
+            phase: 'managed.intent.waiting-idle',
+            label: 'Waiting for unused machine',
+          },
+          domainRef: {
+            kind: 'managedMachine',
+            id: machine.id,
+            controller: machine.controller,
+            resource: machine.resource,
+          },
+          error: { errorCode, error: errorCode },
+        },
+      };
+      const connected = {
+        enrolledMachine: {
+          machineId: 'guest',
+          installationId: 'guest-installation',
+          online: true,
+          serviceManaged: true,
+          activeAt: 30,
+        },
+      };
+      expect(
+        currentManagedCreationOperation(enrolled, failed, connected),
+      ).toBeNull();
+      expect(currentManagedCreationOperation(enrolled, failed)).toBe(failed);
+      for (const guest of [
+        { ...connected.enrolledMachine, activeAt: 15 },
+        { ...connected.enrolledMachine, online: false },
+        { ...connected.enrolledMachine, machineId: 'another-guest' },
+      ])
+        expect(
+          currentManagedCreationOperation(enrolled, failed, {
+            enrolledMachine: guest,
+          }),
+        ).toBe(failed);
+      // Current explicit Stop and native-effect failures still need attention.
+      expect(
+        currentManagedCreationOperation(
+          { ...enrolled, desired: 'stop' },
+          failed,
+          connected,
+        ),
+      ).toBe(failed);
+      expect(
+        currentManagedCreationOperation(
+          {
+            ...enrolled,
+            submittedNativeEffect: {
+              intentRevision: 1,
+              requestId: 'native-stop',
+              intent: 'stop',
+              controller: machine.controller,
+            },
+          },
+          failed,
+          connected,
+        ),
+      ).toBe(failed);
+      expect(
+        currentManagedCreationOperation(
+          enrolled,
+          {
+            ...failed,
+            snapshot: {
+              ...failed.snapshot,
+              progress: {
+                kind: 'phase',
+                phase: 'managed.intent.native-effect',
+                label: 'Applying native machine intent',
+              },
+            },
+          },
+          connected,
+        ),
+      ).not.toBeNull();
+      for (const refusal of ['credential_unavailable', 'RPC_FORBIDDEN']) {
+        expect(
+          currentManagedCreationOperation(
+            enrolled,
+            {
+              ...failed,
+              snapshot: {
+                ...failed.snapshot,
+                error: { errorCode: refusal, error: refusal },
+              },
+            },
+            connected,
+          ),
+        ).not.toBeNull();
+      }
+      expect(
+        currentManagedCreationOperation(
+          enrolled,
+          {
+            ...failed,
+            observation: 'unavailable',
+            isUnavailableProjection: true,
+          },
+          connected,
+        ),
+      ).not.toBeNull();
+    },
+  );
   it('retires a historical failure after confirmed removal but keeps a later failed request', () => {
     const removed: ManagedMachineV1 = {
       ...machine,
@@ -133,45 +677,143 @@ describe('managed creation presentation', () => {
       observation: 'available',
       isUnavailableProjection: false,
       snapshot: {
-        version: 1, operationId: 'earlier-request', revision: 2,
-        actionId: 'machines.managed.delete', state: 'failed',
+        version: 1,
+        operationId: 'earlier-request',
+        revision: 2,
+        actionId: 'machines.managed.delete',
+        state: 'failed',
         scope: { accountId: 'owner', machineId: machine.controller.machineId },
-        title: 'Delete', createdAt: 10, settledAt: 20, cancellation: 'supported',
-        domainRef: { kind: 'managedMachine', id: machine.id,
-          controller: machine.controller, resource: machine.resource },
-        error: { errorCode: 'managed_controller_request_failed', error: 'managed_controller_request_failed' },
+        title: 'Delete',
+        createdAt: 10,
+        settledAt: 20,
+        cancellation: 'supported',
+        domainRef: {
+          kind: 'managedMachine',
+          id: machine.id,
+          controller: machine.controller,
+          resource: machine.resource,
+        },
+        error: {
+          errorCode: 'managed_controller_request_failed',
+          error: 'managed_controller_request_failed',
+        },
       },
     };
-    expect(managedCreationState(removed, { operation: failed })).toEqual({ kind: 'absent' });
+    expect(managedCreationState(removed, { operation: failed })).toEqual({
+      kind: 'absent',
+    });
     expect(currentManagedCreationOperation(removed, failed)).toBeNull();
     // Retention started before Delete can settle after native absence. Its
     // settlement is not a new request against the removed resource.
-    const retention = { ...failed, snapshot: { ...failed.snapshot,
-      actionId: 'machines.managed.power.set' as const, settledAt: 40,
-      progress: { kind: 'phase' as const, phase: 'managed.intent.waiting-idle', label: 'Waiting for unused machine' },
-    } };
+    const retention = {
+      ...failed,
+      snapshot: {
+        ...failed.snapshot,
+        actionId: 'machines.managed.power.set' as const,
+        settledAt: 40,
+        progress: {
+          kind: 'phase' as const,
+          phase: 'managed.intent.waiting-idle',
+          label: 'Waiting for unused machine',
+        },
+      },
+    };
     expect(currentManagedCreationOperation(removed, retention)).toBeNull();
     // Native absence can precede its Home report. A retention read admitted
     // in that gap is still not actionable once the removed row arrives.
-    expect(currentManagedCreationOperation(removed, { ...retention, snapshot: { ...retention.snapshot,
-      createdAt: 35, settledAt: 40 } })).toBeNull();
-    const later = { ...failed, snapshot: { ...failed.snapshot, createdAt: 35, settledAt: 40 } };
+    expect(
+      currentManagedCreationOperation(removed, {
+        ...retention,
+        snapshot: { ...retention.snapshot, createdAt: 35, settledAt: 40 },
+      }),
+    ).toBeNull();
+    const later = {
+      ...failed,
+      snapshot: { ...failed.snapshot, createdAt: 35, settledAt: 40 },
+    };
     expect(currentManagedCreationOperation(removed, later)).toBe(later);
     expect(currentManagedCreationOperation(machine, failed)).toBe(failed);
-    expect(currentManagedCreationOperation({ ...removed, observation: undefined }, failed)).toBe(failed);
+    expect(
+      currentManagedCreationOperation(
+        { ...removed, observation: undefined },
+        failed,
+      ),
+    ).toBe(failed);
+    // Cancellation before submission confirms absence without a provider read.
+    // The failed acquire remains the diagnostic authority even when nothing was made.
+    const canceled: ManagedMachineV1 = {
+      ...removed,
+      creationState: 'canceled',
+      resource: undefined,
+      observation: undefined,
+    };
+    const acquiring = {
+      ...failed,
+      snapshot: {
+        ...failed.snapshot,
+        actionId: 'machines.managed.acquire' as const,
+        domainRef: { kind: 'managedMachine' as const, id: machine.id },
+        error: {
+          errorCode: 'action_failed',
+          error: 'saved_secret_account_lifetime_changed',
+        },
+      },
+    };
+    // Nothing was ever made: it reads as a request canceled before creation, not a resource that "no longer exists".
+    expect(managedCreationState(canceled, { operation: acquiring })).toEqual({
+      kind: 'creationCanceled',
+    });
+    expect(describeManagedCreation(canceled)).toMatchObject({
+      line: t('managedMachines.creation.canceledBeforeCreate'),
+      word: t('managedMachines.creation.canceledShort'),
+      tone: 'neutral',
+    });
+    expect(currentManagedCreationOperation(canceled, acquiring)).toBe(acquiring);
+    expect(
+      currentManagedCreationOperation(
+        {
+          ...canceled,
+          allocation: 'unsubmitted',
+          creationState: 'active',
+          desired: 'start',
+        },
+        acquiring,
+      ),
+    ).toBe(acquiring);
+    // Native absence without cancellation still lets a rejected acquire explain it.
+    expect(
+      currentManagedCreationOperation(
+        { ...canceled, creationState: 'active' },
+        acquiring,
+      ),
+    ).toBe(acquiring);
     // Start and Stop observations must not erase a genuinely failed request.
-    for (const [desired, power] of [['start', 'running'], ['stop', 'stopped']] as const) {
-      const retained: ManagedMachineV1 = { ...machine, desired,
-        observation: { availability: 'present', power, observedAt: 30 } };
-      const powerFailure = { ...failed, snapshot: { ...failed.snapshot, actionId: 'machines.managed.power.set' as const } };
-      expect(currentManagedCreationOperation(retained, powerFailure)).toBe(powerFailure);
+    for (const [desired, power] of [
+      ['start', 'running'],
+      ['stop', 'stopped'],
+    ] as const) {
+      const retained: ManagedMachineV1 = {
+        ...machine,
+        desired,
+        observation: { availability: 'present', power, observedAt: 30 },
+      };
+      const powerFailure = {
+        ...failed,
+        snapshot: {
+          ...failed.snapshot,
+          actionId: 'machines.managed.power.set' as const,
+        },
+      };
+      expect(currentManagedCreationOperation(retained, powerFailure)).toBe(
+        powerFailure,
+      );
     }
   });
   it('retires only the selected service activation failure after the enrolled guest connects', () => {
     const enrolled = {
       ...machine,
       enrolledMachineId: 'guest',
-      preset: { id: 'preset', revision: 1 },
+      preset: { id: 'preset', revision: 1, contentEncryptionMode: 'plain' as const },
     };
     const operation: ActionOperationProjection = {
       serverId: machine.homeId,
@@ -287,10 +929,10 @@ describe('managed creation presentation', () => {
       ...operation,
       snapshot: {
         ...operation.snapshot,
-        actionId: 'machines.environment.apply' as const,
+        actionId: 'machines.setup.apply' as const,
         scope: { ...operation.snapshot.scope, machineId: 'guest' },
         domainRef: {
-          kind: 'machineEnvironment' as const,
+          kind: 'machineSetup' as const,
           serverId: machine.homeId,
           machineId: 'guest',
           managedId: machine.id,
@@ -327,7 +969,8 @@ describe('managed creation presentation', () => {
         cancellation: 'supported',
         error: {
           errorCode: 'managed_controller_request_failed',
-          error: 'The managing computer could not confirm the completed installation.',
+          error:
+            'The managing computer could not confirm the completed installation.',
           details: {
             kind: 'managedControllerRequest',
             path: '/v1/machines/managed/controller/current',
@@ -346,34 +989,57 @@ describe('managed creation presentation', () => {
       },
     };
 
-    expect(currentManagedCreationOperation(enrolled, operation, connected)).toBeNull();
-    expect(canRetryManagedInstallation(enrolled, operation, connected)).toBe(false);
-    expect(currentManagedCreationOperation(enrolled, operation)).toBe(operation);
-    expect(currentManagedCreationOperation(enrolled, operation, {
-      enrolledMachine: { ...connected.enrolledMachine, online: false },
-    })).toBe(operation);
-    expect(currentManagedCreationOperation(enrolled, {
-      ...operation,
-      snapshot: {
-        ...operation.snapshot,
-        actionId: 'machines.managed.bootstrap.retry',
-      },
-    }, connected)).not.toBeNull();
-    expect(currentManagedCreationOperation(enrolled, {
-      ...operation,
-      snapshot: {
-        ...operation.snapshot,
-        error: { errorCode: 'credential_unavailable', error: 'Credential unavailable' },
-      },
-    }, connected)).not.toBeNull();
+    expect(
+      currentManagedCreationOperation(enrolled, operation, connected),
+    ).toBeNull();
+    expect(canRetryManagedInstallation(enrolled, operation, connected)).toBe(
+      false,
+    );
+    expect(currentManagedCreationOperation(enrolled, operation)).toBe(
+      operation,
+    );
+    expect(
+      currentManagedCreationOperation(enrolled, operation, {
+        enrolledMachine: { ...connected.enrolledMachine, online: false },
+      }),
+    ).toBe(operation);
+    expect(
+      currentManagedCreationOperation(
+        enrolled,
+        {
+          ...operation,
+          snapshot: {
+            ...operation.snapshot,
+            actionId: 'machines.managed.bootstrap.retry',
+          },
+        },
+        connected,
+      ),
+    ).not.toBeNull();
+    expect(
+      currentManagedCreationOperation(
+        enrolled,
+        {
+          ...operation,
+          snapshot: {
+            ...operation.snapshot,
+            error: {
+              errorCode: 'credential_unavailable',
+              error: 'Credential unavailable',
+            },
+          },
+        },
+        connected,
+      ),
+    ).not.toBeNull();
   });
   it('recovers a retained unenrolled resource after controller operation history is lost', () => {
     const retained: ManagedMachineV1 = {
       ...machine,
-      preset: { id: 'admitted-preset', revision: 1 },
+      preset: { id: 'admitted-preset', revision: 1, contentEncryptionMode: 'plain' },
       observation: { availability: 'present', power: 'running', observedAt: 1 },
-      environmentSetup: {
-        environment: { setupScript: 'echo setup' },
+      machineSetup: {
+        setup: { scripts: [{ body: 'echo setup' }] },
         state: 'pending',
       },
     };
@@ -500,7 +1166,41 @@ describe('managed creation presentation', () => {
       }),
     ).toBe(false);
   });
-  it('keeps an unenrolled resource retryable after a later power operation replaces the visible operation', () => {
+  it('recovers incomplete enrollment on the same resource without mistaking a running installer or credential refusal for retryable work', () => {
+    const incomplete: ManagedMachineV1 = { ...machine, enrolledMachineId: 'guest', bootstrapInstalled: true,
+      observation: { availability: 'unavailable', reason: 'bootstrap.incomplete', observedAt: 4 } };
+    const running: ActionOperationProjection = { serverId: machine.homeId, observation: 'available', isUnavailableProjection: false,
+      snapshot: { version: 1, operationId: 'retry', revision: 1, actionId: 'machines.managed.bootstrap.retry', state: 'running',
+        scope: { accountId: 'owner', machineId: machine.controller.machineId }, title: 'Retry install', createdAt: 5,
+        cancellation: 'supported', domainRef: { kind: 'managedMachine', id: machine.id, resource: machine.resource, controller: machine.controller } } };
+    expect(canRetryManagedInstallation(incomplete)).toBe(true);
+    expect(canRetryManagedInstallation(incomplete, running)).toBe(false);
+    const failedConfirmation: ActionOperationProjection = { ...running, snapshot: { ...running.snapshot,
+      actionId: 'machines.managed.acquire', state: 'failed', settledAt: 6,
+      error: { errorCode: 'managed_controller_request_failed', error: 'managed_controller_request_failed',
+        details: { kind: 'managedControllerRequest', path: '/v1/machines/managed/controller/current', category: 'status', status: 503 } } } };
+    expect(canRetryManagedInstallation(incomplete, failedConfirmation, { enrolledMachine: {
+      machineId: 'guest', installationId: 'guest-installation', online: true, serviceManaged: true } })).toBe(true);
+    expect(canRetryManagedInstallation(incomplete, { ...running, snapshot: { ...running.snapshot, state: 'failed', settledAt: 6,
+      error: { errorCode: 'credential_unavailable', error: 'Credential no longer available' } } })).toBe(false);
+    expect(canRetryManagedInstallation({ ...incomplete, observation: { availability: 'unavailable', observedAt: 4 } })).toBe(false);
+    expect(canRetryManagedInstallation({ ...incomplete, desired: 'delete' })).toBe(false);
+    expect(canRetryManagedInstallation(incomplete, null, { providerAvailable: false })).toBe(false);
+  });
+  it.each(['action_interactive_review_required', 'database_transaction_timeout', 'failed'])(
+    'keeps an enrolled bootstrap %s failure recoverable without its failed operation receipt', code => {
+    const retained: ManagedMachineV1 = { ...machine, enrolledMachineId: 'guest', bootstrapInstalled: true,
+      observation: { availability: 'unavailable', reason: `bootstrap.${code}`, observedAt: 4 } };
+    const connected = { enrolledMachine: { machineId: 'guest', installationId: 'guest-installation', online: true, serviceManaged: true } };
+    expect(canRetryManagedInstallation(retained, null, connected)).toBe(true);
+    expect(canRetryManagedInstallation({ ...retained, observation: { availability: 'unavailable', observedAt: 4 } }, null, connected)).toBe(false);
+  });
+  it('withholds Retry on a stopped setup until a running observation after Resume', () => {
+    const stopped: ManagedMachineV1 = { ...machine,
+      observation: { availability: 'present', power: 'stopped', storage: 'retained', reason: 'bootstrap.vercel_resource_stopped', observedAt: 2 } };
+    expect(canRetryManagedInstallation(stopped)).toBe(false);
+    expect(describeManagedCreation(stopped).actions).toContain('start');
+    const resumed: ManagedMachineV1 = { ...stopped, observation: { availability: 'present', power: 'running', observedAt: 4 } };
     const powerOperation: ActionOperationProjection = {
       serverId: machine.homeId,
       observation: 'available',
@@ -526,7 +1226,7 @@ describe('managed creation presentation', () => {
         result: { kind: 'accepted' },
       },
     };
-    expect(canRetryManagedInstallation(machine, powerOperation)).toBe(true);
+    expect(canRetryManagedInstallation(resumed, powerOperation)).toBe(true);
   });
   it.each([
     ['managed.intent.busy', 'busy'],
@@ -596,7 +1296,7 @@ describe('managed creation presentation', () => {
   );
   it('projects setup only after Join and offers recovery only for the same live failed setup', () => {
     const setup = {
-      environment: { setupScript: 'echo setup' },
+      setup: { scripts: [{ body: 'echo setup' }] },
       state: 'failed' as const,
       operation: { operationId: 'setup-operation' },
       errorCode: 'setup_failed',
@@ -604,14 +1304,14 @@ describe('managed creation presentation', () => {
     expect(
       managedCreationSetup({
         ...machine,
-        environmentSetup: { ...setup, state: 'pending', errorCode: undefined },
+        machineSetup: { ...setup, state: 'pending', errorCode: undefined },
       }),
     ).toBeNull();
     expect(
       managedCreationSetup({
         ...machine,
         enrolledMachineId: 'guest',
-        environmentSetup: setup,
+        machineSetup: setup,
       }),
     ).toMatchObject({
       state: 'failed',
@@ -623,7 +1323,7 @@ describe('managed creation presentation', () => {
       managedCreationSetup({
         ...machine,
         enrolledMachineId: 'guest',
-        environmentSetup: { ...setup, state: 'skipped', errorCode: undefined },
+        machineSetup: { ...setup, state: 'skipped', errorCode: undefined },
       }),
     ).toMatchObject({ state: 'skipped', recoveryActions: [] });
     expect(
@@ -631,7 +1331,7 @@ describe('managed creation presentation', () => {
         ...machine,
         enrolledMachineId: 'guest',
         allocation: 'confirmed-absent',
-        environmentSetup: setup,
+        machineSetup: setup,
       }),
     ).toMatchObject({ recoveryActions: [] });
   });
@@ -691,7 +1391,7 @@ describe('managed creation presentation', () => {
       cleanup: { disposition: 'pending' as const, reason: 'late_allocation' },
     };
     expect(describeManagedCreation(canceled)).toMatchObject({
-      line: t('managedMachines.creation.canceledCleanup'),
+      cause: t('managedMachines.creation.canceledCleanup'),
       tone: 'warning',
     });
     expect(
@@ -702,14 +1402,11 @@ describe('managed creation presentation', () => {
       }).line,
     ).toBe(t('managedPower.resourceAbsent'));
   });
-  it('reopens an enrolled managed URL through the ordinary Machine owner in its original Home', () => {
-    expect(managedMachineDestination(machine, 'srv/a')).toBeNull();
-    expect(
-      managedMachineDestination(
-        { ...machine, enrolledMachineId: 'joined machine' },
-        'srv/a',
-      ),
-    ).toBe('/machines/joined%20machine?serverId=srv%2Fa');
+  it('opens an enrolled detail only after its canonical Machine exists', () => {
+    expect(managedMachineEnrolledDetailId(machine, true)).toBeUndefined();
+    const enrolled = { ...machine, enrolledMachineId: 'joined machine' };
+    expect(managedMachineEnrolledDetailId(enrolled, false)).toBeUndefined();
+    expect(managedMachineEnrolledDetailId(enrolled, true)).toBe('joined machine');
   });
   it('keeps submitted Stop pending until observed stopped, and never treats lost storage as offline', () => {
     const pending = {
@@ -780,8 +1477,8 @@ describe('managed creation presentation', () => {
       }).kind,
     ).toBe('resourceReady');
   });
-  it('reads a retained Start as requested, not as a stopped machine at rest, until power is observed running', () => {
-    // QB118: a committed Start whose native submission is unconfirmed has no submitted effect yet.
+  it('keeps observed parking until a native Start is submitted instead of deriving Starting from retained desire', () => {
+    // Desired Start can remain after an earlier completed start, so it does not prove a current transition.
     const retained: ManagedMachineV1 = {
       ...machine,
       desired: 'start',
@@ -792,10 +1489,7 @@ describe('managed creation presentation', () => {
         storage: 'retained',
       },
     };
-    expect(managedCreationState(retained, { provider: 'Lima' })).toMatchObject({
-      kind: 'powerPending',
-      provider: 'Lima',
-    });
+    expect(managedCreationState(retained, { provider: 'Lima' }).kind).toBe('stoppedStorage');
     expect(managedCreationState({ ...retained, desired: 'stop' }).kind).toBe(
       'stoppedStorage',
     );
@@ -812,25 +1506,36 @@ describe('managed creation presentation', () => {
   });
 });
 
-describe('managedPowerExplainsOffline (UIR5)', () => {
-  it('lets an observed stopped or suspended created machine own its offline explanation, never a running or unknown one', () => {
-    const observed = (
-      power: 'running' | 'stopped' | 'suspended' | 'unknown',
-    ): ManagedMachineV1 => ({
-      ...machine,
-      observation: { availability: 'present', observedAt: 1, power },
-    });
-    expect(managedPowerExplainsOffline(observed('stopped'))).toBe(true);
-    expect(managedPowerExplainsOffline(observed('suspended'))).toBe(true);
-    expect(managedPowerExplainsOffline(observed('running'))).toBe(false);
-    expect(managedPowerExplainsOffline(observed('unknown'))).toBe(false);
-    expect(managedPowerExplainsOffline(machine)).toBe(false);
-    expect(managedPowerExplainsOffline(undefined)).toBe(false);
-    expect(
-      managedPowerExplainsOffline({
-        ...observed('stopped'),
-        creationState: 'retired',
-      }),
-    ).toBe(false);
+describe('managed creation stages', () => {
+  it('maps the recorded row to Create, Install and Join, current only while this device runs the recipe (58B-U1 facts)', () => {
+    const stages = (row: ManagedMachineV1 | undefined, running: boolean) =>
+      managedCreationStages(row, running).map(stage => [stage.id, stage.state, stage.note ?? null]);
+    const account = { ...machine, controller: undefined };
+    // Before the row exists the recipe's first step is running here; nothing else is claimed.
+    expect(stages(undefined, true)).toEqual([['create', 'running', null], ['install', 'upcoming', null], ['join', 'upcoming', null]]);
+    expect(stages({ ...account, allocation: 'may-exist', resource: undefined }, false))
+      .toEqual([['create', 'upcoming', null], ['install', 'upcoming', null], ['join', 'upcoming', null]]);
+    // Bound: created; this device installs it now.
+    expect(stages(account, true)).toEqual([['create', 'done', null], ['install', 'running', null], ['join', 'upcoming', null]]);
+    // Installed: joining now.
+    expect(stages({ ...account, bootstrapInstalled: true }, true))
+      .toEqual([['create', 'done', null], ['install', 'done', null], ['join', 'running', null]]);
+    expect(stages({ ...account, bootstrapInstalled: true, enrolledMachineId: 'guest' }, false))
+      .toEqual([['create', 'done', null], ['install', 'done', null], ['join', 'done', null]]);
+    // Nothing runs it any more: a missing install fact is unknown, never guessed done; an installed one has not joined.
+    expect(stages(account, false)).toEqual([['create', 'done', null], ['install', 'upcoming', 'notConfirmed'], ['join', 'upcoming', null]]);
+    expect(stages({ ...account, bootstrapInstalled: true }, false))
+      .toEqual([['create', 'done', null], ['install', 'done', null], ['join', 'upcoming', 'notJoined']]);
   });
+});
+
+
+it('offers same-resource installation repair when native power is running but its enrolled daemon is offline', () => {
+  const guest = { ...machine, enrolledMachineId: 'guest', observation: ProviderObservationV1Schema.parse({
+    observedAt: 1, availability: 'present', power: 'running', storage: 'retained' }) };
+  const enrolledMachine = { machineId: 'guest', installationId: 'install', online: false, serviceManaged: true };
+  expect(canRetryManagedInstallation(guest, null, { enrolledMachine })).toBe(true);
+  expect(canRetryManagedInstallation(guest, null, { enrolledMachine: { ...enrolledMachine, online: true } })).toBe(false);
+  expect(canRetryManagedInstallation({ ...guest, observation: { ...guest.observation, power: 'stopped' } }, null,
+    { enrolledMachine })).toBe(false);
 });

@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../../zodRuntimePolicy.js';
 
 import { StrictJsonValueSchema } from '../../../json/strictJsonValue.js';
 import { createStoredReadSchema } from '../../../json/storedReadSchema.js';
@@ -108,6 +108,16 @@ export const SessionSystemRecordStoredUpsertRequestSchema = lazyZodSchema(() => 
   expectedRevision: z.optional(z.nullable(SessionSystemRecordRevisionSchema)),
 }));
 export type SessionSystemRecordStoredUpsertRequest = z.infer<typeof SessionSystemRecordStoredUpsertRequestSchema>;
+export const SESSION_SYSTEM_RECORDS_BATCH_PATH = '/v2/sessions/system-records';
+export const SessionSystemRecordStoredBatchUpsertRequestSchema = lazyZodSchema(() => {
+  const version = z.number().check(z.int(), z.nonnegative());
+  return z.strictObject({ sessions: z.array(z.strictObject({
+    sessionId: z.string().check(z.minLength(1)), seq: version, metadataVersion: version, agentStateVersion: version,
+    records: z.array(z.required(SessionSystemRecordStoredUpsertRequestSchema)),
+  })) });
+});
+export type SessionSystemRecordStoredBatchUpsertRequest = z.infer<typeof SessionSystemRecordStoredBatchUpsertRequestSchema>;
+export const SessionSystemRecordStoredBatchUpsertResponseSchema = lazyZodSchema(() => z.strictObject({ ok: z.literal(true) }));
 export const SessionSystemRecordStoredUpsertResponseSchema = lazyZodSchema(() => z.strictObject({ record: SessionSystemRecordStoredSchema }));
 export type SessionSystemRecordStoredUpsertResponse = z.infer<typeof SessionSystemRecordStoredUpsertResponseSchema>;
 export const SessionSystemRecordStoredReadResponseSchema = lazyZodSchema(() => z.strictObject({ record: z.nullable(SessionSystemRecordStoredSchema) }));

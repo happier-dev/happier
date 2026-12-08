@@ -1,9 +1,12 @@
-import { arePluginMachineExecutionOriginsEqual, getPluginMachineExecutionOriginRef, type PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
+import { arePluginMachineExecutionOriginsEqual, arePluginMachineExecutionRoutingsEqual, getPluginMachineExecutionRouting, getPluginMachineExecutionOriginRef, type PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
+import { compareCodeUnits } from '@/utils/strings/compareCodeUnits';
 import { type PluginMachineMaterializationV1 } from '@happier-dev/protocol/plugins/availability/v1';
 import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
 
 import type { ServerMachineInventorySnapshotV1 } from '@/sync/domains/machines/machineInventorySnapshots';
 import { resolveFleetSnapshotMachineRejection, resolveFleetSupplyAgreement } from './fleetUnion';
+import { readMachineActivity } from '@/sync/domains/machines/machineActivity';
+import type { PluginAccountInstalledPluginsAdmission } from '@/sync/domains/plugins/availability/reader';
 
 export type PluginMachineOriginRejectionReasonV1 =
     | 'content_conflict'
@@ -53,7 +56,7 @@ export type PluginMachineExecutionOriginRejectionV1 = Readonly<{
 /** An admitted real projection source, never a synthesized installation row. */
 export type PluginMachineSourceExecutionOriginCandidateV1 = PluginMachineReleaseClassificationV1 & Readonly<{
     source: Readonly<{
-        origin: Extract<PluginMachineExecutionOriginV1, { sourceRef: unknown }>;
+        origin: PluginMachineExecutionOriginV1;
         version: string;
         occurrenceId: string;
         serverId: string;
@@ -61,7 +64,12 @@ export type PluginMachineSourceExecutionOriginCandidateV1 = PluginMachineRelease
 }>;
 export type PluginExecutionOriginCandidateV1 = PluginMachineExecutionOriginCandidateV1 | PluginMachineSourceExecutionOriginCandidateV1;
 
-export type PluginExecutionOriginContextualTarget = Readonly<{ serverIdentityId: string; machineId: string }>;
+export type PluginExecutionOriginContextualTarget = Readonly<{
+    serverIdentityId: string;
+    machineId: string;
+    /** A fixed App page address may name one exact installation of this Machine. */
+    installationId?: string;
+}>;
 
 export type PluginExecutionOriginMachineFactReader = (target: PluginExecutionOriginContextualTarget) => Readonly<{
     activeAt: number;
@@ -74,13 +82,17 @@ type MachineFactInputs = Readonly<{
     readMachineFact?: PluginExecutionOriginMachineFactReader;
 }>;
 
+function machineTargetKey(target: PluginExecutionOriginContextualTarget) {
+    return `${target.serverIdentityId}\u0000${target.machineId}`;
+}
+
 function readMachineFact(params: MachineFactInputs, target: PluginExecutionOriginContextualTarget) {
     if (params.readMachineFact) return params.readMachineFact(target);
     const entry = params.machineSnapshots.find(entry => entry.kind === 'resolved' && entry.serverIdentityId === target.serverIdentityId);
     const snapshot = entry?.kind === 'resolved' ? entry : undefined;
     const machine = snapshot?.machines.find(machine => machine.id === target.machineId);
     return {
-        activeAt: machine?.activeAt ?? 0,
+        activeAt: machine ? readMachineActivity(machine).activeAt ?? 0 : 0,
         rejection: resolveFleetSnapshotMachineRejection({ snapshot, machine }),
         eligible: snapshot?.executionEligibleMachineIds?.includes(target.machineId) === true,
     };
@@ -98,8 +110,8 @@ export function combinePluginMachineExecutionOriginCandidates(
     return Object.freeze([
         ...materializations.filter(({ materialization }) => materialization.portableRelease || !sources.some(({ source }) => (
             source.origin.serverIdentityId === materialization.serverIdentityId
-            && source.origin.sourceRef.machineId === materialization.machineId
-            && source.origin.sourceRef.pluginId === materialization.pluginId
+            && getPluginMachineExecutionOriginRef(source.origin).machineId === materialization.machineId
+            && getPluginMachineExecutionOriginRef(source.origin).pluginId === materialization.pluginId
         ))),
         ...sources,
     ]);
@@ -113,6 +125,27 @@ export function getPluginExecutionOriginCandidateVersion(candidate: PluginExecut
     return 'source' in candidate ? candidate.source.version : candidate.materialization.version;
 }
 
+// The Account's materialization list is one immutable array shared by every
+// plugin demand. Group it once so a demand visits only its own rows.
+const materializationsByPluginByList = new WeakMap<readonly PluginMachineMaterializationV1[],
+    ReadonlyMap<string, readonly PluginMachineMaterializationV1[]>>();
+const NO_MATERIALIZATIONS: readonly PluginMachineMaterializationV1[] = Object.freeze([]);
+
+export function readPluginMachineMaterializations(materializations: readonly PluginMachineMaterializationV1[],
+    pluginId: string): readonly PluginMachineMaterializationV1[] {
+    let byPlugin = materializationsByPluginByList.get(materializations);
+    if (!byPlugin) {
+        const grouped = new Map<string, PluginMachineMaterializationV1[]>();
+        for (const materialization of materializations) {
+            const rows = grouped.get(materialization.pluginId);
+            if (rows) rows.push(materialization); else grouped.set(materialization.pluginId, [materialization]);
+        }
+        byPlugin = grouped;
+        materializationsByPluginByList.set(materializations, byPlugin);
+    }
+    return byPlugin.get(pluginId) ?? NO_MATERIALIZATIONS;
+}
+
 /** Only target coordinates determine which Machine facts a plugin consumes. */
 export function readPluginExecutionOriginMachineTargets(params: Readonly<{
     pluginId: string;
@@ -120,11 +153,11 @@ export function readPluginExecutionOriginMachineTargets(params: Readonly<{
     sources: readonly PluginMachineSourceExecutionOriginCandidateV1[];
 }>): readonly PluginExecutionOriginContextualTarget[] {
     return [
-        ...params.materializations.filter((entry) => entry.pluginId === params.pluginId)
+        ...readPluginMachineMaterializations(params.materializations, params.pluginId)
             .map(({ serverIdentityId, machineId }) => ({ serverIdentityId, machineId })),
-        ...params.sources.filter((entry) => entry.source.origin.sourceRef.pluginId === params.pluginId)
-            .map((entry) => ({ serverIdentityId: entry.source.origin.serverIdentityId, machineId: entry.source.origin.sourceRef.machineId })),
-    ].sort((left, right) => left.serverIdentityId.localeCompare(right.serverIdentityId) || left.machineId.localeCompare(right.machineId));
+        ...params.sources.filter((entry) => getPluginMachineExecutionOriginRef(entry.source.origin).pluginId === params.pluginId)
+            .map((entry) => ({ serverIdentityId: entry.source.origin.serverIdentityId, machineId: getPluginMachineExecutionOriginRef(entry.source.origin).machineId })),
+    ].sort((left, right) => compareCodeUnits(left.serverIdentityId, right.serverIdentityId) || compareCodeUnits(left.machineId, right.machineId));
 }
 
 /** Selection consumes eligibility and activity order, not raw heartbeat timestamps or labels. */
@@ -144,29 +177,32 @@ export function createPluginMachineExecutionOriginMachineFacts(params: MachineFa
 }>) {
     type Row = { target: PluginExecutionOriginContextualTarget; fact: ReturnType<PluginExecutionOriginMachineFactReader>;
         serialized: string; rank: number };
-    const compareTarget = (left: Row, right: Row) => left.target.serverIdentityId.localeCompare(right.target.serverIdentityId)
-        || left.target.machineId.localeCompare(right.target.machineId);
+    const compareTarget = (left: Row, right: Row) => compareCodeUnits(left.target.serverIdentityId, right.target.serverIdentityId)
+        || compareCodeUnits(left.target.machineId, right.target.machineId);
     const activity = (row: Row) => row.fact.rejection === null ? row.fact.activeAt : 0;
     const compareActivity = (left: Row, right: Row) => activity(right) - activity(left) || compareTarget(left, right);
     const serializeRow = (target: PluginExecutionOriginContextualTarget, fact: Row['fact']) =>
         JSON.stringify([target.serverIdentityId, target.machineId, fact.rejection, fact.eligible]);
     const byHome = new Map<string, Map<string, Row[]>>();
-    const rows = params.targets.map(target => {
+    const targets = params.targets;
+    const rows: Row[] = [];
+    for (const target of targets) {
         const fact = readMachineFact(params, target);
         const row: Row = { target, fact, serialized: serializeRow(target, fact), rank: 0 };
         let home = byHome.get(target.serverIdentityId);
         if (!home) { home = new Map(); byHome.set(target.serverIdentityId, home); }
         const duplicates = home.get(target.machineId);
         if (duplicates) duplicates.push(row); else home.set(target.machineId, [row]);
-        return row;
-    }).sort(compareTarget);
+        rows.push(row);
+    }
+    rows.sort(compareTarget);
     const ranked = [...rows].sort(compareActivity);
     ranked.forEach((row, index) => { row.rank = index; });
     const serializeRows = (items: readonly Row[]) => `[${items.map(row => row.serialized).join(',')}]`;
     let current = { eligibilityKey: serializeRows(rows), activityKey: serializeRows(ranked) };
     return {
         getSnapshot: () => current,
-        update(inputs: MachineFactInputs, changedTargets: readonly PluginExecutionOriginContextualTarget[] = params.targets) {
+        update(inputs: MachineFactInputs, changedTargets: readonly PluginExecutionOriginContextualTarget[] = targets) {
             let eligibilityChanged = false;
             let activityChanged = false;
             for (const target of changedTargets) {
@@ -212,10 +248,10 @@ export function buildPluginMachineSourceExecutionOriginCandidates(params: Machin
     pluginId: string;
     sources: readonly PluginMachineSourceExecutionOriginCandidateV1[];
 }>): readonly PluginMachineSourceExecutionOriginCandidateV1[] {
-    return Object.freeze(params.sources.filter((candidate) => candidate.source.origin.sourceRef.pluginId === params.pluginId).map((candidate) => {
+    return Object.freeze(params.sources.filter((candidate) => getPluginMachineExecutionOriginRef(candidate.source.origin).pluginId === params.pluginId).map((candidate) => {
         const origin = candidate.source.origin;
         const reason = readMachineFact(params, {
-            serverIdentityId: origin.serverIdentityId, machineId: origin.sourceRef.machineId,
+            serverIdentityId: origin.serverIdentityId, machineId: getPluginMachineExecutionOriginRef(origin).machineId,
         }).rejection;
         return reason ? Object.freeze({ ...candidate, validation: { kind: 'rejected' as const, reason } }) : candidate;
     }));
@@ -233,8 +269,12 @@ export function buildPluginMachineExecutionOriginCandidates(params: MachineFactI
     classifyRelease: (materialization: PluginMachineMaterializationV1) => PluginMachineReleaseClassificationV1;
     machineRejections?: readonly PluginMachineExecutionOriginRejectionV1[];
 }>): readonly PluginMachineExecutionOriginCandidateV1[] {
-    return Object.freeze(params.materializations
-        .filter((materialization) => materialization.pluginId === params.pluginId)
+    const rejections = new Map<string, PluginMachineOriginRejectionReasonV1>();
+    for (const entry of params.machineRejections ?? []) {
+        const key = machineTargetKey(entry);
+        if (!rejections.has(key)) rejections.set(key, entry.reason);
+    }
+    return Object.freeze(readPluginMachineMaterializations(params.materializations, params.pluginId)
         .map((materialization) => {
             const release = params.classifyRelease(materialization);
             return Object.freeze({
@@ -242,8 +282,7 @@ export function buildPluginMachineExecutionOriginCandidates(params: MachineFactI
                 releaseContent: release.releaseContent,
                 validation: resolvePluginMachineMaterializationValidation({ materialization, release,
                     machineRejection: readMachineFact(params, materialization).rejection
-                        ?? params.machineRejections?.find(entry => entry.serverIdentityId === materialization.serverIdentityId
-                            && entry.machineId === materialization.machineId)?.reason ?? null }),
+                        ?? rejections.get(machineTargetKey(materialization)) ?? null }),
             });
         }).sort(compareCandidates));
 }
@@ -290,18 +329,25 @@ function compareCandidates(
 ): number {
     const leftOrigin = getPluginExecutionOriginCandidateOrigin(left);
     const rightOrigin = getPluginExecutionOriginCandidateOrigin(right);
-    const serverOrder = leftOrigin.serverIdentityId.localeCompare(rightOrigin.serverIdentityId);
+    const serverOrder = compareCodeUnits(leftOrigin.serverIdentityId, rightOrigin.serverIdentityId);
     if (serverOrder !== 0) return serverOrder;
-    const machineOrder = getPluginMachineExecutionOriginRef(leftOrigin).machineId.localeCompare(getPluginMachineExecutionOriginRef(rightOrigin).machineId);
+    const machineOrder = compareCodeUnits(getPluginMachineExecutionOriginRef(leftOrigin).machineId, getPluginMachineExecutionOriginRef(rightOrigin).machineId);
     return machineOrder !== 0
         ? machineOrder
-        : JSON.stringify(leftOrigin).localeCompare(JSON.stringify(rightOrigin));
+        : compareCodeUnits(JSON.stringify(leftOrigin), JSON.stringify(rightOrigin));
 }
+
+// Materializations are immutable admitted rows. Their compact origin is produced
+// once for that row's lifetime; callers never have to reconcile fresh copies.
+const materializationOrigins = new WeakMap<PluginMachineMaterializationV1,
+    Extract<PluginMachineExecutionOriginV1, { materializationRef: unknown }>>();
 
 export function composePluginMachineExecutionOriginV1(
     materialization: PluginMachineMaterializationV1,
 ): Extract<PluginMachineExecutionOriginV1, { materializationRef: unknown }> {
-    return Object.freeze({
+    const previous = materializationOrigins.get(materialization);
+    if (previous) return previous;
+    const origin = Object.freeze({
         serverIdentityId: materialization.serverIdentityId,
         materializationRef: Object.freeze({
             machineId: materialization.machineId,
@@ -309,15 +355,24 @@ export function composePluginMachineExecutionOriginV1(
             pluginId: materialization.pluginId,
         }),
     });
+    materializationOrigins.set(materialization, origin);
+    return origin;
 }
 
 /** Artifact and machine facts that make an exact origin safe to persist/use. */
+export function readPluginMachineExecutionOriginCandidateRejection(
+    candidate: PluginExecutionOriginCandidateV1,
+): PluginMachineOriginRejectionReasonV1 | null {
+    if (candidate.validation.kind === 'rejected') return candidate.validation.reason;
+    if (candidate.releaseContent !== 'matched') return candidate.releaseContent === 'conflict' ? 'content_conflict' : 'unknown';
+    if ('materialization' in candidate && !candidate.materialization.portableRelease) return 'machine_local';
+    return null;
+}
+
 export function isPluginMachineExecutionOriginCandidateSelectable(
     candidate: PluginExecutionOriginCandidateV1,
 ): boolean {
-    return candidate.validation.kind === 'admitted'
-        && candidate.releaseContent === 'matched'
-        && ('source' in candidate || candidate.materialization.portableRelease);
+    return readPluginMachineExecutionOriginCandidateRejection(candidate) === null;
 }
 
 function candidateMatchesOrigin(
@@ -325,6 +380,183 @@ function candidateMatchesOrigin(
     origin: PluginMachineExecutionOriginV1,
 ): boolean {
     return arePluginMachineExecutionOriginsEqual(getPluginExecutionOriginCandidateOrigin(candidate), origin);
+}
+
+function readContributorDeclarations(materializations: readonly PluginMachineMaterializationV1[], installedPlugins?: PluginAccountInstalledPluginsAdmission) {
+    return installedPlugins?.kind === 'available'
+        ? installedPlugins.plugins.flatMap(plugin => plugin.installations.map(installation => ({
+            materialization: installation.materialization, declaration: installation.contributorDeclaration,
+        })))
+        : materializations.map(materialization => ({ materialization, declaration: materialization.declaredManifest ?? null }));
+}
+
+type PluginContributorDeclaration = NonNullable<ReturnType<typeof readContributorDeclarations>[number]['declaration']>;
+type PluginMachineScopedContributor = Readonly<{
+    materialization: PluginMachineMaterializationV1;
+    identity: string;
+    nativeSystemTools: readonly string[];
+}>;
+type PluginDeclarationFacts = Readonly<{
+    machineContributions: readonly Readonly<{ id: string; targetPluginId: string }>[];
+    nativeSystemTools: readonly string[];
+}>;
+type PluginContributorFacts = Readonly<{
+    knownTargets: ReadonlySet<string>;
+    unknownTargets: ReadonlySet<string>;
+    contributorsByTargetPlugin: ReadonlyMap<string, readonly PluginMachineScopedContributor[]>;
+}>;
+
+// One manifest serves every Machine holding that release.
+const declarationFacts = new WeakMap<PluginContributorDeclaration, PluginDeclarationFacts>();
+
+function readDeclarationFacts(declaration: PluginContributorDeclaration): PluginDeclarationFacts {
+    let facts = declarationFacts.get(declaration);
+    if (facts) return facts;
+    const declarations = declaration.contributes;
+    const machineActions = new Set(declarations.actions.filter(action => action.execution.target !== 'account').map(action => action.id));
+    facts = {
+        machineContributions: declarations.targetedPluginContributions
+            .filter(contribution => Object.values(contribution.operations).some(id => machineActions.has(id)))
+            .map(contribution => ({ id: contribution.id, targetPluginId: contribution.target.pluginId })),
+        nativeSystemTools: declarations.connectedAccountDescriptors.flatMap(descriptor =>
+            descriptor.authentication.native ? [descriptor.authentication.native.systemTool] : []),
+    };
+    declarationFacts.set(declaration, facts);
+    return facts;
+}
+
+// Every plugin demand reads the same Account installations. Availability's
+// immutable row list is the only input, so its facts are derived once per list.
+const contributorFactsByRows = new WeakMap<object, PluginContributorFacts>();
+const NO_CONTRIBUTORS: readonly PluginMachineScopedContributor[] = Object.freeze([]);
+
+function readPluginContributorFacts(materializations: readonly PluginMachineMaterializationV1[],
+    installedPlugins?: PluginAccountInstalledPluginsAdmission): PluginContributorFacts {
+    const rows = installedPlugins?.kind === 'available' ? installedPlugins.plugins : materializations;
+    const previous = contributorFactsByRows.get(rows);
+    if (previous) return previous;
+    const knownTargets = new Set<string>();
+    const unknownTargets = new Set<string>();
+    const contributorsByTargetPlugin = new Map<string, PluginMachineScopedContributor[]>();
+    for (const { materialization, declaration } of readContributorDeclarations(materializations, installedPlugins)) {
+        if (!materialization.enabled || materialization.trustState !== 'trusted') continue;
+        (declaration ? knownTargets : unknownTargets).add(machineTargetKey(materialization));
+        if (!declaration) continue;
+        const { machineContributions, nativeSystemTools } = readDeclarationFacts(declaration);
+        for (const contribution of machineContributions) {
+            const contributor = { materialization, nativeSystemTools,
+                identity: JSON.stringify([materialization.pluginId, contribution.id]) };
+            const contributors = contributorsByTargetPlugin.get(contribution.targetPluginId);
+            if (contributors) contributors.push(contributor);
+            else contributorsByTargetPlugin.set(contribution.targetPluginId, [contributor]);
+        }
+    }
+    const facts = { knownTargets, unknownTargets, contributorsByTargetPlugin };
+    contributorFactsByRows.set(rows, facts);
+    return facts;
+}
+
+/** Installation coverage and native-tool observation consume Availability's resolved declarations. */
+export function readPluginMachineScopedContributors(pluginId: string, materializations: readonly PluginMachineMaterializationV1[],
+    installedPlugins?: PluginAccountInstalledPluginsAdmission): readonly PluginMachineScopedContributor[] {
+    return readPluginContributorFacts(materializations, installedPlugins).contributorsByTargetPlugin.get(pluginId) ?? NO_CONTRIBUTORS;
+}
+
+// Machine activity is one list per inventory publication, shared by every demand.
+const machineActivityIndexes = new WeakMap<readonly (MachineAdministrationTargetV1 & Readonly<{ activeAt: number }>)[], ReadonlyMap<string, number>>();
+
+function readMachineActivityIndex(activity: readonly (MachineAdministrationTargetV1 & Readonly<{ activeAt: number }>)[]) {
+    let index = machineActivityIndexes.get(activity);
+    if (index) return index;
+    const byTarget = new Map<string, number>();
+    for (const target of activity) {
+        const key = machineTargetKey(target);
+        if (!byTarget.has(key)) byTarget.set(key, target.activeAt);
+    }
+    index = byTarget;
+    machineActivityIndexes.set(activity, index);
+    return index;
+}
+
+export type PluginExecutionOriginNativeToolAuthentication = PluginExecutionOriginContextualTarget & Readonly<{
+    systemTool: string;
+    authenticated: boolean;
+}>;
+
+/** Both exact admission and descriptive read intent use the same Auto preferences. */
+function rankPluginMachineExecutionOriginCandidates(
+    params: Parameters<typeof resolvePluginMachineExecutionOriginState>[0],
+    compatible: readonly PluginExecutionOriginCandidateV1[],
+    incumbent?: PluginExecutionOriginCandidateV1 | null,
+): PluginExecutionOriginCandidateV1 | undefined {
+    const nativeTools = new Map<string, Set<string>>();
+    for (const fact of params.nativeToolAuthentication ?? []) {
+        if (!fact.authenticated) continue;
+        const key = machineTargetKey(fact);
+        const tools = nativeTools.get(key) ?? new Set<string>();
+        tools.add(fact.systemTool);
+        nativeTools.set(key, tools);
+    }
+    const contributors = new Map<string, { covered: Set<string>; nativeReady: Set<string> }>();
+    const { knownTargets, unknownTargets, contributorsByTargetPlugin } = readPluginContributorFacts(params.sourceMaterializations ?? NO_MATERIALIZATIONS, params.installedPlugins);
+    const complete = params.installedPlugins?.kind === 'available' && params.installedPlugins.completeness === 'complete';
+    for (const hint of contributorsByTargetPlugin.get(params.pluginId) ?? NO_CONTRIBUTORS) {
+        const key = machineTargetKey(hint.materialization);
+        const coverage = contributors.get(key) ?? { covered: new Set<string>(), nativeReady: new Set<string>() };
+        coverage.covered.add(hint.identity);
+        if (hint.nativeSystemTools.some(tool => nativeTools.get(key)?.has(tool))) coverage.nativeReady.add(hint.identity);
+        contributors.set(key, coverage);
+    }
+    const emptyCoverage = { covered: new Set<string>(), nativeReady: new Set<string>() };
+    const coverage = (candidate: PluginExecutionOriginCandidateV1) => {
+        if (contributors.size === 0) return undefined;
+        const origin = getPluginExecutionOriginCandidateOrigin(candidate);
+        const key = machineTargetKey({ serverIdentityId: origin.serverIdentityId, machineId: getPluginMachineExecutionOriginRef(origin).machineId });
+        if (params.installedPlugins !== undefined && !complete) return undefined;
+        const knownCoverage = contributors.get(key);
+        // An unrelated unknown declaration cannot erase observed contributors.
+        if (knownCoverage) return knownCoverage;
+        if (unknownTargets.has(key) || (!complete && !knownTargets.has(key))) return undefined;
+        return emptyCoverage;
+    };
+    // Replace only with a known strict superset, preserving every observed
+    // native-ready contributor. Unknown-zero coverage cannot prove a subset.
+    const incumbentCoverage = incumbent ? coverage(incumbent) : undefined;
+    const alternatives = incumbent && incumbentCoverage ? compatible.filter(candidate => {
+        const next = coverage(candidate);
+        if (!next || next.covered.size <= incumbentCoverage.covered.size) return false;
+        for (const identity of incumbentCoverage.covered) if (!next.covered.has(identity)) return false;
+        for (const identity of incumbentCoverage.nativeReady) if (!next.nativeReady.has(identity)) return false;
+        return true;
+    }) : compatible;
+    if (incumbent && (incumbentCoverage === undefined || alternatives.length === 0)) {
+        return incumbent;
+    }
+    const compareCoverage = (left: PluginExecutionOriginCandidateV1, right: PluginExecutionOriginCandidateV1) => {
+        const a = coverage(left);
+        const b = coverage(right);
+        return (b?.nativeReady.size ?? 0) - (a?.nativeReady.size ?? 0)
+            || (b?.covered.size ?? 0) - (a?.covered.size ?? 0);
+    };
+    const matchesTarget = (candidate: PluginExecutionOriginCandidateV1, target: MachineAdministrationTargetV1 | null | undefined) => {
+        const origin = getPluginExecutionOriginCandidateOrigin(candidate);
+        return target?.serverIdentityId === origin.serverIdentityId
+            && target.machineId === getPluginMachineExecutionOriginRef(origin).machineId;
+    };
+    const activityIndex = params.machineActivity && readMachineActivityIndex(params.machineActivity);
+    const activity = (candidate: PluginExecutionOriginCandidateV1) => {
+        const origin = getPluginExecutionOriginCandidateOrigin(candidate);
+        return activityIndex?.get(machineTargetKey({ serverIdentityId: origin.serverIdentityId, machineId: getPluginMachineExecutionOriginRef(origin).machineId })) ?? 0;
+    };
+    const isDefault = (candidate: PluginExecutionOriginCandidateV1) => params.declaredDefaultOrigins?.some(origin => candidateMatchesOrigin(candidate, origin)) === true;
+    const [candidate] = [...alternatives].sort((left, right) =>
+        compareCoverage(left, right)
+        || Number(matchesTarget(right, params.lastUsedTarget)) - Number(matchesTarget(left, params.lastUsedTarget))
+        || Number(matchesTarget(right, params.localMachineTarget)) - Number(matchesTarget(left, params.localMachineTarget))
+        || activity(right) - activity(left)
+        || Number(isDefault(right)) - Number(isDefault(left))
+        || compareCandidates(left, right));
+    return candidate;
 }
 
 /**
@@ -348,6 +580,12 @@ export function resolvePluginMachineExecutionOriginState(params: Readonly<{
     lastUsedTarget?: MachineAdministrationTargetV1 | null;
     localMachineTarget?: MachineAdministrationTargetV1 | null;
     machineActivity?: readonly (MachineAdministrationTargetV1 & Readonly<{ activeAt: number }>)[];
+    /** Existing installation declarations; coverage is a preference, never admission. */
+    sourceMaterializations?: readonly PluginMachineMaterializationV1[];
+    /** Canonical installation declarations, including thin census rows resolved by Availability. */
+    installedPlugins?: PluginAccountInstalledPluginsAdmission;
+    /** Already-published native authentication is a preference, never execution authority. */
+    nativeToolAuthentication?: readonly PluginExecutionOriginNativeToolAuthentication[];
     /** Incomplete coverage cannot establish absence or incompatibility, but admitted rows may execute. */
     inventoryPending?: boolean;
     /** A Session panel starts at its own machine, not an Account-wide preference. */
@@ -419,30 +657,13 @@ export function resolvePluginMachineExecutionOriginState(params: Readonly<{
                 reasons: Object.freeze([presence ?? 'missing']),
             });
         }
-        if (selected.validation.kind === 'rejected') {
+        const rejection = readPluginMachineExecutionOriginCandidateRejection(selected);
+        if (rejection !== null) {
             return Object.freeze({
                 kind: 'unavailable',
                 storedOrigin: params.storedOrigin,
                 candidates,
-                reasons: Object.freeze([selected.validation.reason]),
-            });
-        }
-        if (selected.releaseContent !== 'matched') {
-            return Object.freeze({
-                kind: 'unavailable',
-                storedOrigin: params.storedOrigin,
-                candidates,
-                reasons: Object.freeze([
-                    selected.releaseContent === 'conflict' ? 'content_conflict' : 'unknown',
-                ] as const),
-            });
-        }
-        if ('materialization' in selected && !selected.materialization.portableRelease) {
-            return Object.freeze({
-                kind: 'unavailable',
-                storedOrigin: params.storedOrigin,
-                candidates,
-                reasons: Object.freeze(['machine_local'] as const),
+                reasons: Object.freeze([rejection]),
             });
         }
         return Object.freeze({
@@ -477,22 +698,15 @@ export function resolvePluginMachineExecutionOriginState(params: Readonly<{
         if (new Set(compatible.map(getPluginExecutionOriginCandidateVersion)).size > 1) {
             return Object.freeze({ kind: 'conflict', candidates: compatible, reasons: Object.freeze(['different_versions'] as const) });
         }
-        const incumbent = params.automaticOrigin && compatible.find(candidate => candidateMatchesOrigin(candidate, params.automaticOrigin!));
-        if (incumbent) return Object.freeze({ kind: 'selected', origin: getPluginExecutionOriginCandidateOrigin(incumbent),
-            candidate: incumbent, selectionSource: 'auto' });
-        const matchesTarget = (candidate: PluginExecutionOriginCandidateV1, target: MachineAdministrationTargetV1 | null | undefined) => {
-            const origin = getPluginExecutionOriginCandidateOrigin(candidate);
-            return target?.serverIdentityId === origin.serverIdentityId
-                && target.machineId === getPluginMachineExecutionOriginRef(origin).machineId;
-        };
-        const activity = (candidate: PluginExecutionOriginCandidateV1) => params.machineActivity?.find(target => matchesTarget(candidate, target))?.activeAt ?? 0;
-        const isDefault = (candidate: PluginExecutionOriginCandidateV1) => params.declaredDefaultOrigins?.some(origin => candidateMatchesOrigin(candidate, origin)) === true;
-        const [candidate] = [...compatible].sort((left, right) =>
-            Number(matchesTarget(right, params.lastUsedTarget)) - Number(matchesTarget(left, params.lastUsedTarget))
-            || Number(matchesTarget(right, params.localMachineTarget)) - Number(matchesTarget(left, params.localMachineTarget))
-            || activity(right) - activity(left)
-            || Number(isDefault(right)) - Number(isDefault(left))
-            || compareCandidates(left, right));
+        // Hints only rank alternatives. A sole compatible candidate wins with or without them.
+        if (compatible.length === 1) return Object.freeze({ kind: 'selected', origin: getPluginExecutionOriginCandidateOrigin(compatible[0]!),
+            candidate: compatible[0]!, selectionSource: 'auto' });
+        // Refreshes retain a supplying Machine across replacement custody.
+        // Exact saved origins remain pins above.
+        const incumbent = params.automaticOrigin && (compatible.find(candidate => candidateMatchesOrigin(candidate, params.automaticOrigin!))
+            ?? compatible.find(candidate => arePluginMachineExecutionRoutingsEqual(
+                getPluginMachineExecutionRouting(getPluginExecutionOriginCandidateOrigin(candidate)), getPluginMachineExecutionRouting(params.automaticOrigin!))));
+        const candidate = rankPluginMachineExecutionOriginCandidates(params, compatible, incumbent);
         return Object.freeze({ kind: 'selected', origin: getPluginExecutionOriginCandidateOrigin(candidate!), candidate: candidate!, selectionSource: 'auto' });
     }
     // A default is merely a preference. It can select only an admitted exact
@@ -530,4 +744,39 @@ export function resolvePluginMachineExecutionOriginState(params: Readonly<{
 
     const candidate = eligible[0]!;
     return Object.freeze({ kind: 'selected', origin: getPluginExecutionOriginCandidateOrigin(candidate), candidate, selectionSource: 'auto' });
+}
+
+
+/** A placement descriptor requests data; only the exact state above admits execution. */
+export function resolvePluginMachineProjectionTarget(params: Parameters<typeof resolvePluginMachineExecutionOriginState>[0] & Readonly<{
+    state: PluginMachineExecutionOriginStateV1;
+    automaticTarget?: MachineAdministrationTargetV1 | null;
+}>): MachineAdministrationTargetV1 | null {
+    if (params.contextualTarget !== undefined) return params.contextualTarget;
+    if (params.storedTarget) return params.storedTarget;
+    const targetOf = (candidate: PluginExecutionOriginCandidateV1) => {
+        const origin = getPluginExecutionOriginCandidateOrigin(candidate);
+        return { serverIdentityId: origin.serverIdentityId, machineId: getPluginMachineExecutionOriginRef(origin).machineId };
+    };
+    if (params.state.kind === 'selected') return targetOf(params.state.candidate);
+    if (params.storedOrigin) return params.state.kind === 'unavailable' && params.state.reasons.includes('plugin_mismatch') ? null
+        : { serverIdentityId: params.storedOrigin.serverIdentityId, machineId: getPluginMachineExecutionOriginRef(params.storedOrigin).machineId };
+    if (params.state.kind !== 'unavailable' || params.autoPick === false) return null;
+    const matchesTarget = (candidate: PluginExecutionOriginCandidateV1) => {
+        const target = targetOf(candidate);
+        return params.automaticTarget?.serverIdentityId === target.serverIdentityId && params.automaticTarget.machineId === target.machineId;
+    };
+    // Establishing and restored stale installations, including portable releases,
+    // need a read target before their source can answer. Nonportable rows describe the
+    // same placement intent. Neither grants current execution admission.
+    // Keep the incumbent when its runtime answers with a visible refusal.
+    const descriptors = params.state.candidates.filter(candidate =>
+        (matchesTarget(candidate) || candidate.validation.kind === 'rejected'
+            && (candidate.validation.reason === 'source_not_ready'
+                || candidate.validation.reason === 'stale'
+                || candidate.validation.reason === 'non_portable'
+                    && ('source' in candidate || !candidate.materialization.portableRelease)))
+        && (!params.renderedVersion || getPluginExecutionOriginCandidateVersion(candidate) === params.renderedVersion));
+    const candidate = rankPluginMachineExecutionOriginCandidates(params, descriptors, descriptors.find(matchesTarget));
+    return candidate ? targetOf(candidate) : null;
 }

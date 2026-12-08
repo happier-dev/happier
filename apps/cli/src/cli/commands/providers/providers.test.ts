@@ -13,6 +13,7 @@ import { readRetainedProviderConnectionsCatalogV1 } from '@happier-dev/protocol/
 import { DaemonProviderConnectionViewV1Schema, DaemonProviderConnectionMutationRequestV1Schema, DaemonProviderConnectionsDescribeRequestV1Schema, DaemonProviderConnectionsDescribeResponseV1Schema } from '@happier-dev/protocol/rpc';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { withSavedSecretMaterializer } from '@/settings/secrets/savedSecretCatalog.testkit';
 
 import type { ResolvedProviderContribution } from '@/plugins/projection/registry/types';
 import type { ProviderContributionRegistryView } from '@/providers/registry';
@@ -23,7 +24,6 @@ import type { ProviderConnectionServiceDeps } from '@/providers/connections/serv
 import type { ProviderModelLoadResult } from '@/providers/modelManagement/load';
 import { executeProvidersCommand, ProviderCliError, type ProviderCliDependencies } from './index';
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
-import { isApprovalRequiredByActionsSettings } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { routeProviderCliActions } from './actionDependencies';
 import { createProviderActionExecuteV1 } from '@happier-dev/protocol/providers/executeProviderActionV1';
@@ -113,7 +113,7 @@ function harness(overrides: Partial<ProviderCliDependencies> = {}, initialSecret
   };
   let nextId = 1;
   const persistence: Pick<ProviderConnectionServiceDeps, 'loadSnapshot' | 'updateProviderSettings' | 'now'> = {
-    loadSnapshot: async () => ({
+    loadSnapshot: async () => withSavedSecretMaterializer({
       accountSettings: AccountSettingsSchema.parse(raw),
       rawAccountSettings: raw,
       providerSettings: settings(raw),
@@ -195,7 +195,6 @@ describe('happier providers command domain', () => {
       providerActionExecute: createProviderActionExecuteV1({
         assertCurrent() {},
         setDefault: async () => { throw new Error('Unexpected default mutation'); },
-        readAccountCatalog: async () => { throw new Error('Unexpected Team catalog read'); },
         account: accountActionHost(remote.persistence),
         // Machine RPC is the boundary; the remote connection owner stays real.
         rpc: async ({ method, request }) => {
@@ -223,11 +222,10 @@ describe('happier providers command domain', () => {
     } });
     const executor = createActionExecutor({
       ...createUnavailableActionTransportDeps(),
-      isActionApprovalRequired: (id, context, input) => isApprovalRequiredByActionsSettings(id, actionsSettings, context, undefined, undefined, input),
+      readActionsSettings: () => actionsSettings,
       providerActionExecute: createProviderActionExecuteV1({
         assertCurrent() {},
         setDefault: async () => { throw new Error('Unexpected default mutation'); },
-        readAccountCatalog: async () => { throw new Error('Unexpected Team catalog read'); },
         account: accountActionHost(account.persistence),
         // Offline machine transport must not prevent Account-only authoring.
         rpc: async () => { throw new Error('Local daemon is offline'); },
@@ -288,14 +286,13 @@ describe('happier providers command domain', () => {
       } satisfies Pick<ActionExecutorDeps, 'approvalsCreate' | 'approvalsWaitForDecision' | 'approvalsUpdate'>;
       const executor = createActionExecutor({
         ...createUnavailableActionTransportDeps(),
-        isActionApprovalRequired: (id, context) => isApprovalRequiredByActionsSettings(id, normalizeActionsSettingsV1({}), context),
+        readActionsSettings: () => normalizeActionsSettingsV1({}),
         hostActionApprovalLifetime: { actionId, signal },
         // Captured credentials are a genuine host boundary; the Action owner validates their stored origin.
         isApprovalExecutionOriginCurrent: async ({ origin }) => decision !== 'retired' && origin.serverId === 'home'
           && origin.accountId === 'account' && origin.requestId === 'request-1',
         ...(decision === 'missing' ? {} : approvals),
         providerActionExecute: createProviderActionExecuteV1({ assertCurrent() {},
-          readAccountCatalog: async () => { throw new Error('Unexpected Team catalog read'); },
           async rpc({ request, machineId, method }) {
             expect(machineId).toBe('machine-a');
             if (method === 'daemon.providers.connections.describe') {
@@ -357,15 +354,14 @@ describe('happier providers command domain', () => {
     const before = structuredClone(h.getRaw());
     const executor = createActionExecutor({
       ...createUnavailableActionTransportDeps(),
-      isActionApprovalRequired: (id, context) => isApprovalRequiredByActionsSettings(id, normalizeActionsSettingsV1({}), context),
+      readActionsSettings: () => normalizeActionsSettingsV1({}),
       providerActionExecute: createProviderActionExecuteV1({
         assertCurrent() {},
         setDefault: async () => { throw new Error('Unexpected default mutation'); },
-        readAccountCatalog: async () => { throw new Error('Unexpected Team catalog read'); },
         rpc: async ({ request }) => createProviderConnectionRpcAdapter(h.connectionService)
           .describeConnections(DaemonProviderConnectionsDescribeRequestV1Schema.parse(request.input)),
         account: accountActionHost({
-          loadSnapshot: async () => ({ accountSettings: AccountSettingsSchema.parse(h.getRaw()),
+          loadSnapshot: async () => withSavedSecretMaterializer({ accountSettings: AccountSettingsSchema.parse(h.getRaw()),
             rawAccountSettings: h.getRaw(), providerSettings: settings(h.getRaw()), registry: h.registry }),
           updateProviderSettings: async () => { throw new Error('Approval must precede persistence'); },
           now: () => 100,
@@ -386,14 +382,13 @@ describe('happier providers command domain', () => {
     const before = structuredClone(h.getRaw());
     const executor = createActionExecutor({
       ...createUnavailableActionTransportDeps(),
-      isActionApprovalRequired: (id, context) => isApprovalRequiredByActionsSettings(id, normalizeActionsSettingsV1({}), context),
+      readActionsSettings: () => normalizeActionsSettingsV1({}),
       approvalsCreate: async () => ({ artifactId: 'approval-reference' }),
       approvalsWaitForDecision: async () => { throw new Error('Reference-only CLI must not retain a blocking invocation'); },
       approvalsUpdate: async () => ({ ok: true }),
       providerActionExecute: createProviderActionExecuteV1({
         assertCurrent() {},
         setDefault: async () => { throw new Error('Unexpected default mutation'); },
-        readAccountCatalog: async () => { throw new Error('Unexpected Team catalog read'); },
         rpc: async ({ request }) => createProviderConnectionRpcAdapter(h.connectionService)
           .describeConnections(DaemonProviderConnectionsDescribeRequestV1Schema.parse(request.input)),
         account: accountActionHost(h.persistence),
@@ -1204,11 +1199,10 @@ describe('happier providers command domain', () => {
     } });
     const executor = createActionExecutor({
       ...createUnavailableActionTransportDeps(),
-      isActionApprovalRequired: (id, context, input) => isApprovalRequiredByActionsSettings(id, actionsSettings, context, undefined, undefined, input),
+      readActionsSettings: () => actionsSettings,
       providerActionExecute: createProviderActionExecuteV1({
         assertCurrent() {},
         setDefault: async () => { throw new Error('Unexpected default mutation'); },
-        readAccountCatalog: async () => { throw new Error('Unexpected Team catalog read'); },
         account: accountActionHost(h.persistence),
         rpc: async () => { throw new Error('Manual models are Account-owned'); },
       }),

@@ -1,0 +1,61 @@
+import { createExternalOAuthFinalizeContinuationV1, type ExternalOAuthFinalizeAuthRequest } from '@happier-dev/protocol/auth/externalOAuth';
+import { KeyChallengeV2IssueResponseSchema, type KeyChallengeProofSuite, type KeyChallengeV2Audience } from '@happier-dev/protocol/auth/keyChallenge';
+
+import { encodeBase64 } from '@/encryption/base64';
+import type { ServerFetch } from '@/sync/http/client';
+import { authChallengeProofV3 } from './challenge';
+import { confirmAlternateIssuedHomeAddress } from './homeAddressTrust';
+
+export async function finalizeKeyedExternalOAuth(input: Readonly<{
+    providerId: string;
+    pending: Pick<ExternalOAuthFinalizeAuthRequest, 'pending' | 'proof' | 'username' | 'reset' | 'contentPublicKey' | 'contentPublicKeySig' | 'termsAcceptance'>;
+    secret: Uint8Array;
+    expectedAudience: Required<KeyChallengeV2Audience>;
+    credentialKind: 'account' | 'account_directory';
+    bootstrapping: boolean;
+    request: ServerFetch;
+    ownsCustody: () => Promise<boolean>;
+    signal?: AbortSignal;
+}>): Promise<Response> {
+    const operation = createExternalOAuthFinalizeContinuationV1({ providerId: input.providerId, ...input.pending });
+    const post = (path: string, body: object) => input.request(path, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body), signal: input.signal,
+    }, { includeAuth: false, retry: 'none' });
+    const requireCustody = async () => {
+        input.signal?.throwIfAborted();
+        if (!await input.ownsCustody()) throw new DOMException('Authentication cancelled', 'AbortError');
+        input.signal?.throwIfAborted();
+    };
+    const redeem = async (proofSuite: KeyChallengeProofSuite) => {
+        await requireCustody();
+        const issue = await post('/v1/auth/challenge', { continuation: operation });
+        if (!issue.ok) throw new Error('OAuth Key Challenge is unavailable');
+        const challenge = KeyChallengeV2IssueResponseSchema.parse(await issue.json());
+        await requireCustody();
+        const acceptAlternateOrigin = challenge.audience.serverIdentityId === input.expectedAudience.serverIdentityId
+            && challenge.audience.origin !== input.expectedAudience.origin
+            && await confirmAlternateIssuedHomeAddress({ issued: challenge.audience, expected: input.expectedAudience });
+        await requireCustody();
+        const proof = await authChallengeProofV3(input.secret, {
+            proofSuite, purpose: operation.kind, credentialKind: input.credentialKind,
+            challenge, expectedAudience: input.expectedAudience,
+            continuation: { operation, credentialKind: input.credentialKind },
+            ...(acceptAlternateOrigin ? { acceptAlternateOrigin: true } : {}),
+        });
+        await requireCustody();
+        const payload: ExternalOAuthFinalizeAuthRequest = {
+            ...input.pending, challengeId: challenge.challengeId, proofSuite,
+            publicKey: encodeBase64(proof.publicKey), signature: encodeBase64(proof.signature),
+        };
+        return await post(`/v1/auth/external/${encodeURIComponent(input.providerId)}/finalize`, payload);
+    };
+    const result = await redeem(input.bootstrapping ? 'ed25519' : 'ml-dsa-65');
+    if (!input.bootstrapping && result.status === 400) {
+        const failure: unknown = await result.clone().json().catch(() => null);
+        if (typeof failure === 'object' && failure !== null && 'error' in failure && failure.error === 'invalid-signature') {
+            return await redeem('ed25519');
+        }
+    }
+    return result;
+}

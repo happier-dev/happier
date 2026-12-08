@@ -7,11 +7,12 @@ import {
 } from '@happier-dev/cli-common/tailscale';
 
 import type { DaemonTransferListenerState } from '@/api/types';
+import { tailscaleCommandFailureDiagnostic } from '@/integrations/tailscale/tailscaleCommand';
 
 type ResolveTailscaleTransferListenerStateDeps = Readonly<{
-  runTailscaleStatusJson?: (params?: Readonly<{ env?: NodeJS.ProcessEnv }>) => Promise<TailscaleStatusSnapshot>;
-  runTailscaleServeStatus?: (params?: Readonly<{ env?: NodeJS.ProcessEnv }>) => Promise<string>;
-  runTailscaleServeDisable?: (params: Readonly<{ env?: NodeJS.ProcessEnv; servePath?: string; httpsPort?: number }>) => Promise<void>;
+  runTailscaleStatusJson?: (params?: Readonly<{ env?: NodeJS.ProcessEnv; signal?: AbortSignal }>) => Promise<TailscaleStatusSnapshot>;
+  runTailscaleServeStatus?: (params?: Readonly<{ env?: NodeJS.ProcessEnv; signal?: AbortSignal }>) => Promise<string>;
+  runTailscaleServeDisable?: (params: Readonly<{ env?: NodeJS.ProcessEnv; signal?: AbortSignal; servePath?: string; httpsPort?: number }>) => Promise<void>;
 }>;
 
 function buildLoopbackTransferUrl(transferPort: number): string | null {
@@ -28,6 +29,7 @@ export async function resolveTailscaleTransferListenerState(params: Readonly<{
   servePath: string;
   httpsPort: number;
   env?: NodeJS.ProcessEnv;
+  signal?: AbortSignal;
 }> & ResolveTailscaleTransferListenerStateDeps): Promise<DaemonTransferListenerState> {
   const internalTransferUrl = buildLoopbackTransferUrl(params.transferPort);
   if (!internalTransferUrl) {
@@ -43,13 +45,16 @@ export async function resolveTailscaleTransferListenerState(params: Readonly<{
   try {
     status = await (params.runTailscaleStatusJson ?? runTailscaleStatusJson)({
       ...(params.env ? { env: params.env } : {}),
+      ...(params.signal ? { signal: params.signal } : {}),
     });
-  } catch {
+  } catch (error) {
+    const diagnostic = tailscaleCommandFailureDiagnostic(error);
     return {
       enabled: params.enabled,
       configured: false,
       active: false,
       available: false,
+      ...(diagnostic ? { diagnostic } : {}),
     };
   }
 
@@ -67,17 +72,21 @@ export async function resolveTailscaleTransferListenerState(params: Readonly<{
     };
   }
 
+  params.signal?.throwIfAborted();
   let serveStatus = '';
   try {
     serveStatus = await (params.runTailscaleServeStatus ?? runTailscaleServeStatus)({
       ...(params.env ? { env: params.env } : {}),
+      ...(params.signal ? { signal: params.signal } : {}),
     });
-  } catch {
+  } catch (error) {
+    const diagnostic = tailscaleCommandFailureDiagnostic(error);
     return {
       enabled: params.enabled,
       configured: false,
       active: false,
       available: false,
+      ...(diagnostic ? { diagnostic } : {}),
     };
   }
 
@@ -91,9 +100,11 @@ export async function resolveTailscaleTransferListenerState(params: Readonly<{
   );
 
   if (!params.enabled && configured) {
+    params.signal?.throwIfAborted();
     try {
       await (params.runTailscaleServeDisable ?? runTailscaleServeDisable)({
         ...(params.env ? { env: params.env } : {}),
+        ...(params.signal ? { signal: params.signal } : {}),
         servePath: params.servePath,
         httpsPort: params.httpsPort,
       });
@@ -103,8 +114,16 @@ export async function resolveTailscaleTransferListenerState(params: Readonly<{
         active: false,
         available: true,
       };
-    } catch {
-      // Best-effort enforcement only; fail open to reporting the configured state.
+    } catch (error) {
+      const diagnostic = tailscaleCommandFailureDiagnostic(error);
+      // Keep reporting the configured mapping when best-effort removal failed.
+      return {
+        enabled: false,
+        configured: true,
+        active: false,
+        available: true,
+        ...(diagnostic ? { diagnostic } : {}),
+      };
     }
   }
 

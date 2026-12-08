@@ -12,7 +12,7 @@ export type { AgentToolsDelivery } from '@happier-dev/protocol';
  */
 export function resolveAgentToolsDelivery(
   agentId: string,
-  catalog: Pick<ResolvedContributionRegistry, 'catalogEntriesById'> = readAgentCatalogSnapshot(),
+  catalog: Pick<ResolvedContributionRegistry, 'catalogEntriesById'> = readAgentCatalogSnapshot({ agentId }),
 ): AgentToolsDelivery {
   return catalog.catalogEntriesById[agentId]?.toolDelivery ?? 'unsupported';
 }

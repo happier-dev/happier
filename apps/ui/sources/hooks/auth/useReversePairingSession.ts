@@ -1,19 +1,29 @@
+import { getHomeEnrollmentTokenRecipientProfile } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
 import * as React from 'react';
 
 import { resolveHomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import { authQRStart, type HomeQrEnrollmentTarget, type QRAuthKeyPair } from '@/auth/flows/qrStart';
-import { authQRWait } from '@/auth/flows/qrWait';
+import { authQRWait, runVisibleQrPoll, waitForQrPollOrVisibilityChange } from '@/auth/flows/qrWait';
 import { buildRenderableHomeQrInviteDeepLink } from '@/auth/pairing/pairingUrl';
+import { resolveReversePairingHome } from '@/auth/pairing/resolveReversePairingHome';
+import { isDataKeyAuthCredentials, needsPairingContentRelink, TokenStorage } from '@/auth/storage/tokenStorage';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
+import { getRandomBytes } from '@/platform/cryptoRandom';
 import { pairingRequest } from '@/sync/api/account/apiPairingAuth';
-import { probeServerFeaturesAtUrl } from '@/sync/api/capabilities/serverFeaturesClient';
+import { observeAuthenticatedServerFeaturesFresh, probeServerFeaturesAtUrl, type ServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import {
     adoptHomeProfileWithCredentials,
+    finalizeRetainedHomeProfileAdoption,
+    HomeProfileAdoptionPartialCommitError,
     isHomeProfileAdoptionPartialCommitFailure,
     type HomeProfileAdoptionPartialCommitFailure,
 } from '@/sync/domains/server/adoptHomeProfile';
-import { buildHomeConnectionDescriptorForProfile, getServerProfileById } from '@/sync/domains/server/serverProfiles';
-import { computeHomeQrBindingProofV2, createHomeQrReverseInviteV2, deriveHomeQrBindingKeyV2, deriveHomeQrRendezvousSecretV2, type HomeQrInviteV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
+import { parseToken } from '@/utils/auth/parseToken';
+import { isRuntimeActive, subscribeToRuntimeActiveChange } from '@/utils/runtime/isRuntimeActive';
+import { computeHomeQrBindingProofV2, createHomeQrReverseInviteV2, deriveHomeQrRendezvousSecretV2, type HomeQrInviteV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
+import { PAIRING_CONTENT_RELINK_REQUIRED, type PairingProvisioningFailure } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { enrollmentPollingBackoffMs } from '@/auth/enrollment/enrollmentPollingBackoff';
 import { admitDirectHomeQrV2 } from '@happier-dev/cli-common/homeEnrollment';
@@ -23,7 +33,9 @@ export type ReversePairingPresentation =
     | Readonly<{ phase: 'ready'; invite: HomeQrInviteV2; link: string; qrAvailable: boolean; descriptor: HomeConnectionDescriptorV1 }>
     | Readonly<{ phase: 'adding'; descriptor: HomeConnectionDescriptorV1; expiresAtMs: number }>
     | Readonly<{ phase: 'succeeded'; descriptor: HomeConnectionDescriptorV1; profileId: string }>
-    | Readonly<{ phase: 'expired' | 'invalid' | 'update_required'; descriptor?: HomeConnectionDescriptorV1 }>
+    | Readonly<{ phase: 'expired'; descriptor: HomeConnectionDescriptorV1; renew: boolean }>
+    | Readonly<{ phase: 'invalid'; descriptor?: HomeConnectionDescriptorV1; reason?: Exclude<PairingProvisioningFailure, 'expired'> | typeof PAIRING_CONTENT_RELINK_REQUIRED }>
+    | Readonly<{ phase: 'rejected' | 'pairing_disabled' | 'code_generation_failed'; descriptor?: HomeConnectionDescriptorV1 }>
     | Readonly<{
         phase: 'retryable_error';
         descriptor?: HomeConnectionDescriptorV1;
@@ -42,27 +54,17 @@ function isTransientStatus(status: number): boolean {
     return status === 0 || status === 408 || status === 429 || status >= 500;
 }
 
-async function waitForRetry(expiresAtMs: number, failures: number, signal: AbortSignal): Promise<boolean> {
-    const remainingMs = expiresAtMs - Date.now();
-    if (remainingMs <= 0 || signal.aborted) return false;
-    const delayMs = Math.min(enrollmentPollingBackoffMs(failures), remainingMs);
-    return await new Promise<boolean>((resolve) => {
-        const onAbort = () => {
-            clearTimeout(timer);
-            resolve(false);
-        };
-        const timer = setTimeout(() => {
-            signal.removeEventListener('abort', onAbort);
-            resolve(!signal.aborted && Date.now() < expiresAtMs);
-        }, delayMs);
-        signal.addEventListener('abort', onAbort, { once: true });
-    });
-}
-
 /** Owns one credentialless, known-target requester-displayed QR lifecycle in memory. */
-export function useReversePairingSession(params: Readonly<{ enabled: boolean; targetProfileId: string | null }>): Readonly<{
+export function useReversePairingSession(params: Readonly<{
+    enabled: boolean;
+    targetProfileId: string | null;
+    repairAccountId?: string;
+    beforeAdoption?: (signal: AbortSignal) => Promise<(() => void) | undefined>;
+}>): Readonly<{
     presentation: ReversePairingPresentation;
     canCancel: boolean;
+    canRetryRetainedHome: boolean;
+    retryRetainedHome: () => Promise<void>;
     start: () => Promise<void>;
     cancel: () => Promise<void>;
 }> {
@@ -70,6 +72,30 @@ export function useReversePairingSession(params: Readonly<{ enabled: boolean; ta
     const attemptRef = React.useRef<ReverseAttempt | null>(null);
     const generationRef = React.useRef(0);
     const startedRef = React.useRef(false);
+    const retainedAdoptionRef = React.useRef<Readonly<{
+        descriptor: HomeConnectionDescriptorV1;
+        expiresAtMs: number;
+        failure: HomeProfileAdoptionPartialCommitError;
+        finish: () => ReturnType<typeof finalizeRetainedHomeProfileAdoption>;
+    }> | null>(null);
+
+    const retryRetainedHome = React.useCallback(async () => {
+        const retry = retainedAdoptionRef.current;
+        if (!retry) return;
+        retainedAdoptionRef.current = null;
+        const { descriptor, expiresAtMs, failure, finish } = retry;
+        setPresentation({ phase: 'adding', descriptor, expiresAtMs });
+        try {
+            const profile = await finish();
+            if (profile) {
+                setPresentation({ phase: 'succeeded', descriptor, profileId: profile.id });
+                return;
+            }
+        } catch {
+            retainedAdoptionRef.current = retry;
+        }
+        setPresentation({ phase: 'retryable_error', descriptor, partialCommit: failure });
+    }, []);
 
     const isCurrent = React.useCallback((attempt: ReverseAttempt) => (
         attemptRef.current === attempt
@@ -79,7 +105,9 @@ export function useReversePairingSession(params: Readonly<{ enabled: boolean; ta
 
     const retire = React.useCallback(async (attempt: ReverseAttempt) => {
         if (attemptRef.current === attempt) attemptRef.current = null;
-        await attempt.target?.close().catch(() => {});
+        const target = attempt.target;
+        attempt.target = null;
+        await target?.close().catch(() => {});
     }, []);
 
     const publish = React.useCallback((attempt: ReverseAttempt, next: ReversePairingPresentation) => {
@@ -90,20 +118,18 @@ export function useReversePairingSession(params: Readonly<{ enabled: boolean; ta
         const attempt = attemptRef.current;
         if (!attempt || attempt.authorityClaimed) return;
         generationRef.current += 1;
-        attemptRef.current = null;
         attempt.controller.abort();
-        const target = attempt.target;
-        attempt.target = null;
-        await target?.close().catch(() => {});
+        await retire(attempt);
         setPresentation((current) => ({
             phase: 'retryable_error',
             ...('descriptor' in current && current.descriptor ? { descriptor: current.descriptor } : {}),
             partialCommit: null,
         }));
-    }, []);
+    }, [retire]);
 
     const start = React.useCallback(async () => {
         if (!params.enabled || attemptRef.current) return;
+        retainedAdoptionRef.current = null;
         const generation = generationRef.current + 1;
         generationRef.current = generation;
         const attempt: ReverseAttempt = {
@@ -116,16 +142,50 @@ export function useReversePairingSession(params: Readonly<{ enabled: boolean; ta
         attemptRef.current = attempt;
         setPresentation({ phase: 'generating' });
 
+        let releasePresentation: (() => void) | undefined;
+        let adopted = false;
         try {
             // Resolve only the caller-selected stored Home. Ambient focus and fallback profiles
             // are deliberately not enrollment authority.
             const profile = params.targetProfileId ? getServerProfileById(params.targetProfileId) : null;
-            const descriptor = profile ? buildHomeConnectionDescriptorForProfile(profile) : null;
-            if (!descriptor || profile?.serverIdentityId !== descriptor.homeServerIdentityId) {
-                if (!isCurrent(attempt)) return;
+            if (!profile) {
                 publish(attempt, { phase: 'invalid' });
                 return;
             }
+            const repairAccountId = params.repairAccountId;
+            const repairCredentials = repairAccountId ? await TokenStorage.getCredentialsForServerUrl(profile.serverUrl, { serverId: profile.id }) : null;
+            if (!isCurrent(attempt)) return;
+            if (repairAccountId && (!needsPairingContentRelink(repairCredentials) || parseToken(repairCredentials.token) !== repairAccountId)) {
+                publish(attempt, { phase: 'invalid' });
+                return;
+            }
+            let admission = resolveReversePairingHome(profile);
+            let publicDiscovery: ServerFeaturesSnapshot | undefined;
+            if (!admission) {
+                publicDiscovery = await probeServerFeaturesAtUrl({
+                    endpointUrl: profile.serverUrl,
+                    serverId: profile.id,
+                    force: true,
+                    signal: attempt.controller.signal,
+                });
+                if (!isCurrent(attempt)) return;
+                if (publicDiscovery.status === 'error' && isTransientStatus(publicDiscovery.httpStatus ?? 0)
+                    && publicDiscovery.reason !== 'identity_conflict') {
+                    publish(attempt, { phase: 'retryable_error', partialCommit: null });
+                    return;
+                }
+                if (publicDiscovery.status === 'ready') {
+                    admission = resolveReversePairingHome(profile, {
+                        serverIdentityId: publicDiscovery.serverIdentityId ?? null,
+                        descriptor: publicDiscovery.features.homeConnectionDescriptor,
+                    });
+                }
+            }
+            if (!admission) {
+                publish(attempt, { phase: 'invalid' });
+                return;
+            }
+            const { descriptor } = admission;
             const transportResolution = await resolveHomeEnrollmentTransport(descriptor);
             if (!isCurrent(attempt)) {
                 if (transportResolution.ok) await transportResolution.transport.close().catch(() => {});
@@ -137,7 +197,7 @@ export function useReversePairingSession(params: Readonly<{ enabled: boolean; ta
             }
             const target: HomeQrEnrollmentTarget = { ...transportResolution.transport, serverId: profile.id };
             attempt.target = target;
-            const featureSnapshot = await probeServerFeaturesAtUrl({
+            const featureSnapshot = publicDiscovery ?? await probeServerFeaturesAtUrl({
                 endpointUrl: target.endpointUrl,
                 ...(target.runtimeOrigin ? { runtimeOrigin: target.runtimeOrigin } : {}),
                 ...(target.homeCarrier ? { homeCarrier: target.homeCarrier } : {}),
@@ -151,11 +211,20 @@ export function useReversePairingSession(params: Readonly<{ enabled: boolean; ta
                 return;
             }
             if (admitDirectHomeQrV2(featureSnapshot.features).kind !== 'admitted') {
-                publish(attempt, { phase: 'update_required', descriptor });
+                publish(attempt, { phase: 'pairing_disabled', descriptor });
                 return;
             }
 
-            const material = createHomeQrReverseInviteV2({ home: descriptor, nowMs: Date.now() });
+            let material: Awaited<ReturnType<typeof createHomeQrReverseInviteV2>>;
+            try {
+                material = await createHomeQrReverseInviteV2({
+                    home: descriptor, recipientProfile: getHomeEnrollmentTokenRecipientProfile(), nowMs: Date.now(), randomBytes: getRandomBytes,
+                });
+            } catch {
+                publish(attempt, { phase: 'code_generation_failed', descriptor });
+                return;
+            }
+            if (!isCurrent(attempt)) return;
             const keypair: QRAuthKeyPair = {
                 publicKey: material.requesterPublicKey,
                 secretKey: material.requesterSecretKey,
@@ -200,9 +269,24 @@ export function useReversePairingSession(params: Readonly<{ enabled: boolean; ta
                 bindingProof,
             };
             let failures = 0;
+            const { expiresAtMs } = material.invite;
+            const { signal } = attempt.controller;
             while (isCurrent(attempt)) {
-                const request = await pairingRequest(pairingParams, target, { signal: attempt.controller.signal });
+                if (Date.now() >= expiresAtMs) {
+                    publish(attempt, { phase: 'expired', descriptor, renew: true });
+                    return;
+                }
+                if (!isRuntimeActive()) {
+                    if (!await waitForQrPollOrVisibilityChange(false, 0, signal)) return;
+                    continue;
+                }
+                const request = await runVisibleQrPoll(
+                    requestSignal => pairingRequest(pairingParams, target, { signal: requestSignal }),
+                    expiresAtMs,
+                    signal,
+                );
                 if (!isCurrent(attempt)) return;
+                if (request === null) continue;
                 if (request.ok) break;
                 // In the requester-displayed direction, the authenticated scanner owns
                 // row creation. A 404 is therefore the expected pre-row wait until that
@@ -213,25 +297,11 @@ export function useReversePairingSession(params: Readonly<{ enabled: boolean; ta
                     return;
                 }
                 failures += 1;
-                if (!await waitForRetry(material.invite.expiresAtMs, failures, attempt.controller.signal)) {
-                    publish(attempt, { phase: 'expired', descriptor });
-                    return;
-                }
+                const remainingMs = expiresAtMs - Date.now();
+                const waitMs = Math.min(enrollmentPollingBackoffMs(failures), Math.max(0, remainingMs));
+                if (waitMs > 0 && isRuntimeActive() && !await waitForQrPollOrVisibilityChange(true, waitMs, signal)) return;
             }
             if (!isCurrent(attempt)) return;
-            // Once the target Home has accepted this exact requester tuple, its
-            // completion decision may race any presentation teardown. Keep the
-            // credential-bound continuation alive so an immutable response is
-            // always adopted locally; only cancellation before this commit point
-            // aborts the attempt.
-            attempt.authorityClaimed = true;
-            publish(attempt, {
-                phase: 'ready',
-                invite: material.invite,
-                link: renderable.link,
-                qrAvailable: renderable.ok,
-                descriptor,
-            });
             // Requester registration is not trusted-device completion. Keep the exact
             // invite visible while the authenticated scanner verifies and commits the response.
             const result = await authQRWait(keypair, target, {
@@ -241,7 +311,7 @@ export function useReversePairingSession(params: Readonly<{ enabled: boolean; ta
                     direction: material.invite.direction,
                     pairId: material.invite.pairId,
                     homeServerIdentityId: descriptor.homeServerIdentityId,
-                    bindingSecret: deriveHomeQrBindingKeyV2(material.qrSecret),
+                    qrSecret: material.qrSecret,
                     bindingProof,
                     issuedAtMs: material.invite.issuedAtMs,
                     expiresAtMs: material.invite.expiresAtMs,
@@ -249,29 +319,78 @@ export function useReversePairingSession(params: Readonly<{ enabled: boolean; ta
             });
             if (!isCurrent(attempt)) return;
             if (!result.ok) {
-                publish(attempt, {
-                    phase: result.reason === 'expired' ? 'expired' : result.reason === 'cancelled' ? 'retryable_error' : 'invalid',
-                    descriptor,
-                    ...(result.reason === 'cancelled' ? { partialCommit: null } : {}),
-                } as ReversePairingPresentation);
+                if (result.reason === 'expired') {
+                    // An early server refusal keeps the explicit recovery instead of registering in a loop.
+                    publish(attempt, { phase: 'expired', descriptor, renew: Date.now() >= expiresAtMs });
+                } else if (result.reason === 'rejected') {
+                    publish(attempt, { phase: 'rejected', descriptor });
+                } else if (result.reason === 'unknown_pairing_envelope' || result.reason === 'wrong_pairing_transcript'
+                    || result.reason === PAIRING_CONTENT_RELINK_REQUIRED) {
+                    publish(attempt, { phase: 'invalid', descriptor, reason: result.reason });
+                } else {
+                    publish(attempt, result.reason === 'cancelled'
+                        ? { phase: 'retryable_error', descriptor, partialCommit: null }
+                        : { phase: 'invalid', descriptor });
+                }
+                return;
+            }
+            if (repairAccountId && (!isDataKeyAuthCredentials(result.credentials)
+                || result.credentials.encryption.contentRoot === undefined
+                || parseToken(result.credentials.token) !== repairAccountId)) {
+                publish(attempt, { phase: 'invalid', descriptor });
                 return;
             }
             // The authenticated Home has now returned a sealed response bound to this
             // requester's immutable key. Credential adoption is the first non-cancellable
             // local commit boundary.
+            attempt.authorityClaimed = true;
             publish(attempt, { phase: 'adding', descriptor, expiresAtMs: material.invite.expiresAtMs });
+            if (attempt.presentationAttached && params.beforeAdoption) {
+                releasePresentation = await params.beforeAdoption(signal);
+                if (!isCurrent(attempt)) return;
+            }
+            let adoptionDescriptor = descriptor;
+            if (admission.requiresAuthenticatedObservation) {
+                const observation = await observeAuthenticatedServerFeaturesFresh({
+                    request: target.createRequest({ serverId: profile.id, credentials: result.credentials }),
+                });
+                if (!isCurrent(attempt)) return;
+                const published = observation.status === 'ready' ? observation.features.homeConnectionDescriptor : undefined;
+                if (!published || observation.status !== 'ready' || observation.serverIdentityId !== descriptor.homeServerIdentityId
+                    || published.homeServerIdentityId !== descriptor.homeServerIdentityId
+                    || createServerUrlComparableKey(published.canonicalServerUrl) !== createServerUrlComparableKey(descriptor.canonicalServerUrl)) {
+                    publish(attempt, { phase: 'retryable_error', descriptor, partialCommit: null });
+                    return;
+                }
+                adoptionDescriptor = published;
+            }
             let adoptedProfileId: string;
             try {
                 const adoptedProfile = await adoptHomeProfileWithCredentials({
-                    descriptor,
+                    descriptor: adoptionDescriptor,
                     source: 'qr',
                     preserveUserLabel: true,
                     credentials: result.credentials,
+                    ...(repairCredentials ? { expectedCredentials: repairCredentials } : {}),
                     shouldCancel: () => !isCurrent(attempt!),
                 });
                 adoptedProfileId = adoptedProfile.id;
+                adopted = true;
             } catch (error) {
                 if (!isCurrent(attempt)) return;
+                if (error instanceof HomeProfileAdoptionPartialCommitError && error.canRetry) {
+                    retainedAdoptionRef.current = {
+                        descriptor: adoptionDescriptor,
+                        expiresAtMs: material.invite.expiresAtMs,
+                        failure: error,
+                        finish: () => finalizeRetainedHomeProfileAdoption({
+                            descriptor: adoptionDescriptor,
+                            source: 'qr',
+                            preserveUserLabel: true,
+                            credentials: result.credentials,
+                        }, error),
+                    };
+                }
                 publish(attempt, {
                     phase: 'retryable_error',
                     descriptor,
@@ -280,7 +399,7 @@ export function useReversePairingSession(params: Readonly<{ enabled: boolean; ta
                 return;
             }
             if (isCurrent(attempt)) {
-                publish(attempt, { phase: 'succeeded', descriptor, profileId: adoptedProfileId });
+                publish(attempt, { phase: 'succeeded', descriptor: adoptionDescriptor, profileId: adoptedProfileId });
             }
         } catch {
             if (!isCurrent(attempt)) return;
@@ -291,9 +410,10 @@ export function useReversePairingSession(params: Readonly<{ enabled: boolean; ta
                 partialCommit: null,
             });
         } finally {
+            if (!adopted || !attempt.presentationAttached) releasePresentation?.();
             await retire(attempt);
         }
-    }, [isCurrent, params.enabled, params.targetProfileId, publish, retire]);
+    }, [isCurrent, params.beforeAdoption, params.enabled, params.repairAccountId, params.targetProfileId, publish, retire]);
 
     React.useEffect(() => {
         if (!params.enabled || startedRef.current) return;
@@ -301,22 +421,34 @@ export function useReversePairingSession(params: Readonly<{ enabled: boolean; ta
         void start();
     }, [params.enabled, start]);
 
+    const renewExpired = presentation.phase === 'expired' && presentation.renew;
+    React.useEffect(() => {
+        if (!params.enabled || !renewExpired) return;
+        const renewWhenVisible = () => {
+            if (isRuntimeActive()) void start();
+        };
+        const unsubscribe = subscribeToRuntimeActiveChange(renewWhenVisible);
+        renewWhenVisible();
+        return unsubscribe;
+    }, [params.enabled, renewExpired, start]);
+
     React.useEffect(() => () => {
         const attempt = attemptRef.current;
         if (!attempt) return;
         attempt.presentationAttached = false;
         if (attempt.authorityClaimed) return;
         generationRef.current += 1;
-        attemptRef.current = null;
         attempt.controller.abort();
-        void attempt.target?.close().catch(() => {});
-    }, []);
+        void retire(attempt);
+    }, [retire]);
 
     return {
         presentation,
         canCancel: attemptRef.current !== null
             && !attemptRef.current.authorityClaimed
             && presentation.phase === 'ready',
+        canRetryRetainedHome: retainedAdoptionRef.current !== null,
+        retryRetainedHome,
         start,
         cancel,
     };

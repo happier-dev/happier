@@ -2,7 +2,7 @@ import type { ArtifactRevisionV1 } from './artifactActionsV1.js';
 import type { ArtifactBodyV1 } from './artifactBinaryV1.js';
 import { artifactKindRequiresTextBodyV1, getArtifactUseTargetV1, type ArtifactSharingResourceV1 } from './artifactSharingV1.js';
 import { WorkflowDefinitionArtifactBodyV1Schema, WorkflowDefinitionArtifactBodyV1ReadSchema, WorkflowDefinitionArtifactHeaderV1Schema, retargetWorkflowDefinitionArtifactHeaderV1 } from '../workflows/workflowDefinitionV1.js';
-import { workflowDefinitionPreviewStepsV1 } from '../workflows/workflowStepLabel.js';
+import { workflowDefinitionPreviewAgentsV1, workflowDefinitionPreviewReviewScopesV1, workflowDefinitionPreviewStepsV1 } from '../workflows/workflowStepLabel.js';
 import { LaunchProfileArtifactV1Schema, buildLaunchProfileArtifactHeaderV1 } from '../launchProfiles/launchProfileArtifactV1.js';
 import { RoleArtifactV1Schema, buildRoleArtifactHeaderV1 } from '../prompts/roles/roleArtifactV1.js';
 import { WorkBoardV1Schema } from '../boards/workBoardV1.js';
@@ -11,6 +11,8 @@ import { buildWidgetDefinitionArtifactHeaderV1, readWidgetDefinitionArtifactV1 }
 import { WidgetDefinitionV1Schema } from '../widgets/widgetDefinitionV1.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, readAccountNoticeArtifactV1 } from '../activity/usageNoticeArtifactV1.js';
+import { readSkillBundleContentV1 } from '../prompts/library/promptBundleShapeV1.js';
+import { buildSkillListSummaryV1 } from '../prompts/library/skills/skillListSummaryV1.js';
 
 type ArtifactSharedWriteContextV1 = Readonly<{ current: ArtifactSharingResourceV1; shared: boolean }>;
 
@@ -43,6 +45,11 @@ export function prepareArtifactHeaderForBodyV1(header: Readonly<Record<string, u
   // Workspace identity is supplied separately by the host to private revision metadata.
   const { source: _source, ...publicHeader } = header;
   header = publicHeader;
+  if (header.kind === 'prompt_bundle.v2' && header.bundleSchemaId === 'skills.skill_md_v1') {
+    const content = readSkillBundleContentV1({ header, body });
+    if (!content) throw Object.assign(new Error('artifact_content_unavailable'), { code: 'content_unavailable' });
+    header = { ...header, skillListSummary: buildSkillListSummaryV1(content) };
+  }
   if (header.kind === 'workflow-definition.v1' || header.kind === 'work-board.v1' || header.kind === 'widget-definition.v1') {
     try {
       if (typeof body !== 'string') throw new Error('artifact_body_unavailable');
@@ -52,7 +59,9 @@ export function prepareArtifactHeaderForBodyV1(header: Readonly<Record<string, u
       } else {
         const parsed = WorkflowDefinitionArtifactBodyV1Schema.parse(JSON.parse(body));
         WorkflowDefinitionArtifactHeaderV1Schema.parse(header);
-        header = { ...header, previewSteps: workflowDefinitionPreviewStepsV1(parsed.definition.blocks) };
+        header = { ...header, previewSteps: workflowDefinitionPreviewStepsV1(parsed.definition.blocks),
+          previewAgents: workflowDefinitionPreviewAgentsV1(parsed.definition),
+          previewReviewScopes: workflowDefinitionPreviewReviewScopesV1(parsed.definition.blocks) };
       }
     } catch {
       throw Object.assign(new Error('artifact_content_unavailable'), { code: 'content_unavailable' });
@@ -80,6 +89,11 @@ export function prepareArtifactHeaderForRevisionV1(input: Readonly<{
   const { source: _source, ...publicHeader } = input.header;
   input = { ...input, header: publicHeader };
   const kind = input.header.kind;
+  if (kind === 'prompt_bundle.v2' && input.header.bundleSchemaId === 'skills.skill_md_v1') {
+    return prepareArtifactHeaderForBodyV1(input.header, input.body, {
+      current: { artifactId: input.artifactId, header: input.header }, shared: input.shared === true,
+    });
+  }
   requireSharedContent(input.header, input.body, { current: { artifactId: input.artifactId, header: input.header }, shared: input.shared === true });
   if (artifactKindRequiresTextBodyV1(kind) && typeof input.body !== 'string') {
     throw Object.assign(new Error('artifact_content_unavailable'), { code: 'content_unavailable' });
@@ -93,7 +107,9 @@ export function prepareArtifactHeaderForRevisionV1(input: Readonly<{
     const body: unknown = JSON.parse(input.body);
     if (kind === 'workflow-definition.v1') {
       const parsed = WorkflowDefinitionArtifactBodyV1ReadSchema.parse(body);
-      return { ...retargetWorkflowDefinitionArtifactHeaderV1(input), previewSteps: workflowDefinitionPreviewStepsV1(parsed.definition.blocks) };
+      return { ...retargetWorkflowDefinitionArtifactHeaderV1(input), previewSteps: workflowDefinitionPreviewStepsV1(parsed.definition.blocks),
+        previewAgents: workflowDefinitionPreviewAgentsV1(parsed.definition),
+        previewReviewScopes: workflowDefinitionPreviewReviewScopesV1(parsed.definition.blocks) };
     }
     if (kind === 'launch-profile.v1') {
       return { ...input.header, ...buildLaunchProfileArtifactHeaderV1(createStoredReadSchema(LaunchProfileArtifactV1Schema).parse(body)) };

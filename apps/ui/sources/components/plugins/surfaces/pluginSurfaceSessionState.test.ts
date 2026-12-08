@@ -1,6 +1,17 @@
 import type { ResourceSubscriptionEvent } from '@happier-dev/plugin-sdk/ui';
+import type { MachineDisplayRenderable } from '@/sync/domains/machines/machineDisplayRenderable';
 import { SessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { V2SessionByIdNotFoundSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { PluginUiSessionStateV1Schema } from '@happier-dev/protocol/plugins/ui';
+import { writeSessionExplicitStopV1ToMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
+import { SessionCreationCorrespondenceV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { SessionMessageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+import { router } from 'expo-router';
 import { createReducer, reducer } from '@happier-dev/session-core/reducer';
 import { AgentStateSchema } from '@happier-dev/session-core/state';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -30,22 +41,36 @@ const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
+const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
 const { listPendingRequestListsFromSession } = await import('@/sync/domains/session/pending/listPendingSessionRequests');
 const { listSessionPendingPermissions } = await import('@/sync/ops/sessionPendingPermissions');
 const { projectSessionSummaryCard } = await import('@/components/sessions/companion/summary/sessionSummaryProjection');
 const { projectUiSessionAwareness } = await import('@/sync/domains/session/awareness/sessionAwareness');
 const { createCanonicalPluginReactNativeHostApiAdapter } = await import('@/components/plugins/reactNative/hostApi');
 const { createPluginSurfaceContextFixture } = await import('@/dev/testkit/fixtures/pluginSurfaceContextFixture');
-import { createSessionAccessFixture, createSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+const { createSessionAccessFixture, createSessionFixture, createSessionViewerFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
 const { storage } = await import('@/sync/domains/state/storage');
 const { clearDaemonMergedProjectionCacheForTests } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
 const { publishMachineContributionRegistryProjectionInvalidation } = await import('@/sync/ops/machineContributionRegistryProjectionRevision');
+const { notifyExecutionRunActivityFromUpdate } = await import('@/sync/runtime/executionRuns/executionRunActivityBus');
 import type { Session } from '@/sync/domains/state/storageTypes';
-import { buildSessionListRenderableFromSession, deriveSessionListRenderableHasUnreadMessagesFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
+const { buildSessionListRenderableFromSession, deriveSessionListRenderableHasUnreadMessagesFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+import { UNSUPPORTED_AGENT_SESSION_CAPABILITIES } from '@happier-dev/agents';
 
 const { createBoundPluginSurfaceController } = await import('./boundPluginSurfaceController');
 
 const initialStorageState = storage.getState();
+
+function applyRevealHome(serverId: string, serverUrl = 'https://input.test') {
+    const previous = getAppliedActiveServerSnapshot();
+    const available = isAppliedActiveServerRuntimeAvailable();
+    // The network boundary has completed an Account connection. Publish the
+    // actual connection owner's applied facts; merely selecting a saved Home
+    // does not establish active Account authority.
+    storage.setState({ profileScope: { serverId, accountId: 'account-a' } });
+    publishAppliedActiveServerSnapshot({ serverId, serverUrl, generation: previous.generation + 1 });
+    return () => publishAppliedActiveServerSnapshot(previous, available);
+}
 
 const CURRENT_ACCOUNT_LIFETIME = Object.freeze({
     scope: { serverId: 'server-1', accountId: 'account-a' },
@@ -72,7 +97,6 @@ function mountSurface(accountScope = CURRENT_ACCOUNT_LIFETIME.scope) {
     const adapter = createCanonicalPluginReactNativeHostApiAdapter({
         surface: canonicalSurface,
         requestSurface: controller.surfaceContext,
-        requestIdPrefix: 'rn-session',
         handleRequest: controller.hostApi.handleRequest,
         installedMethods: controller.hostApi.installedMethods,
     });
@@ -115,6 +139,7 @@ function waitingSession(overrides: Partial<Session> = {}): Session {
 
 describe('mounted plugin UI linked-Session state (r0.42)', () => {
     beforeEach(async () => {
+        vi.mocked(router.push).mockClear();
         await homes.reset();
         installHomeGovernanceBoundaries(homes);
         storage.setState(initialStorageState, true);
@@ -122,6 +147,126 @@ describe('mounted plugin UI linked-Session state (r0.42)', () => {
         mockSessionRpcWithPreferredSessionScope.mockResolvedValue(undefined);
         clearDaemonMergedProjectionCacheForTests();
         mockMachineRpcWithServerScope.mockReset();
+    });
+
+    it('reads only an exact visible Machine display from the mounted Account without scanning its inventory', async () => {
+        const scope = CURRENT_ACCOUNT_LIFETIME.scope;
+        const display: MachineDisplayRenderable = { id: 'same-machine-id', updatedAt: 1, active: false, activeAt: 1,
+            metadataVersion: 1, metadata: { displayName: 'Studio', host: 'studio.local' } };
+        const displays = new Proxy(Object.fromEntries<MachineDisplayRenderable>([display, ...Array.from({ length: 128 }, (_, index) => ({
+            ...display, id: `unrelated-${index}`, metadata: { displayName: `Other ${index}` },
+        }))].map(machine => [machine.id, machine])), {
+            ownKeys() { throw new Error('Machine display reads must not scan the inventory'); },
+        });
+        storage.setState({ profileScope: scope, machineDisplayById: displays });
+        const mounted = mountSurface();
+        try {
+            await expect(mounted.api.readMachineDisplayName({ serverId: scope.serverId, machineId: display.id }))
+                .resolves.toEqual({ status: 'ready', displayName: 'Studio' });
+            await expect(mounted.api.readMachineDisplayName({ serverId: 'other-home', machineId: display.id }))
+                .resolves.toEqual({ status: 'unavailable' });
+            await expect(mounted.api.readMachineDisplayName({ serverId: scope.serverId, machineId: 'unknown' }))
+                .resolves.toEqual({ status: 'unavailable' });
+            await expect(mounted.api.readMachineDisplayName({ serverId: scope.serverId, machineId: 'toString' }))
+                .resolves.toEqual({ status: 'unavailable' });
+            displays[display.id] = { ...display, revokedAt: 1 };
+            await expect(mounted.api.readMachineDisplayName({ serverId: scope.serverId, machineId: display.id }))
+                .resolves.toEqual({ status: 'unavailable' });
+            displays[display.id] = display;
+            storage.setState({ profileScope: { ...scope, accountId: 'other-account' } });
+            await expect(mounted.api.readMachineDisplayName({ serverId: scope.serverId, machineId: display.id }))
+                .resolves.toEqual({ status: 'unavailable' });
+            expect(mockMachineRpcWithServerScope).not.toHaveBeenCalled();
+        } finally { mounted.dispose(); }
+    });
+
+    it('reveals an exact committed input through the mounted host and canonical scoped transcript route without scanning history', async () => {
+        const serverId = await homes.addHome({ name: 'Input Home', serverUrl: 'https://input.test', accountId: 'account-a', currentAccount: true });
+        const restoreAppliedHome = applyRevealHome(serverId);
+        const localId = 'plugin-input/exact:opaque';
+        const sessionId = 'session/exact';
+        const path = `/v2/sessions/${encodeURIComponent(sessionId)}/messages/by-local-id/${encodeURIComponent(localId)}`;
+        homes.answer(serverId, path, { body: { message: SessionMessageV1Schema.parse({
+            id: 'committed-input', localId, seq: 21, messageRole: 'user', createdAt: 1,
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'PR update' } } },
+        }) } });
+        const mounted = mountSurface({ serverId, accountId: 'account-a' });
+        try {
+            await mounted.api.revealSessionInput({ sessionId, localId });
+            expect(router.push).toHaveBeenCalledWith(`/session/session%2Fexact/message/server%3Acommitted-input?serverId=${encodeURIComponent(serverId)}`);
+            expect(homes.requestsFor(path)).toHaveLength(1);
+            expect(homes.requests.filter(request => request.path.includes('/messages') && request.path !== path)).toEqual([]);
+        } finally { mounted.dispose(); restoreAppliedHome(); }
+    });
+
+    it.each(['wrongLocalId', 'notInput', 'sidechain', 'retired', 'cancelled', 'otherAccount', 'otherHome'] as const)(
+        'refuses input reveal without navigation when %s changes before commitment', async fault => {
+            const serverId = await homes.addHome({ name: 'Input Home', serverUrl: 'https://input.test', accountId: 'account-a', currentAccount: true });
+            const restoreAppliedHome = applyRevealHome(serverId);
+            const ready = createDeferred<void>();
+            const release = createDeferred<void>();
+            homes.answer(serverId, '/v2/sessions/exact-session/messages/by-local-id/exact-input', { select: async () => {
+                ready.resolve();
+                await release.promise;
+                return { body: { message: SessionMessageV1Schema.parse({ id: 'committed', seq: 21,
+                    localId: fault === 'wrongLocalId' ? 'other-input' : 'exact-input',
+                    messageRole: fault === 'notInput' ? 'agent' : 'user',
+                    sidechainId: fault === 'sidechain' ? 'other-run' : null, createdAt: 1,
+                    content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'PR update' } } },
+                }) } };
+            } });
+            const mounted = mountSurface({ serverId, accountId: 'account-a' });
+            const abort = new AbortController();
+            try {
+                const outcome = mounted.api.revealSessionInput({ sessionId: 'exact-session', localId: 'exact-input' }, { signal: abort.signal });
+                const rejected = expect(outcome).rejects.toMatchObject({ code: expect.stringMatching(/unavailable|stale_surface/) });
+                await Promise.race([ready.promise, outcome.then(() => { throw new Error('Reveal completed before the exact input read'); })]);
+                if (fault === 'retired') mounted.dispose();
+                if (fault === 'cancelled') abort.abort();
+                if (fault === 'otherAccount') storage.setState({ profileScope: { serverId, accountId: 'different-account' } });
+                if (fault === 'otherHome') {
+                    const other = await homes.addHome({ name: 'Other Home', serverUrl: 'https://other-input.test', accountId: 'account-a', currentAccount: true });
+                    applyRevealHome(other, 'https://other-input.test');
+                }
+                release.resolve();
+                await rejected;
+                expect(router.push).not.toHaveBeenCalled();
+            } finally { release.resolve(); mounted.dispose(); restoreAppliedHome(); }
+        },
+    );
+
+    it('follows titles without acquiring activity or invalidating on unrelated transcript changes', async () => {
+        const serverId = await homes.addHome({ name: 'Title Home', serverUrl: 'https://title-demand.test', accountId: 'account-a' });
+        const session = installSessionActionFixture({ homes, storage, serverId, session: waitingSession({
+            id: 'title-session', metadata: { ...waitingSession().metadata!, name: 'Linked title' },
+        }) });
+        homes.answer(serverId, `GET /v1/sessions/${session.id}/messages`, { body: {
+            messages: [], hasMore: false, nextBeforeSeq: null, publicationBlocked: false,
+            externalShareableSnapshot: { turns: [] },
+        } });
+        const mounted = mountSurface({ serverId, accountId: 'account-a' });
+        const events: ResourceSubscriptionEvent[] = [];
+        try {
+            const watch = await mounted.api.watchSession(session.id, event => events.push(event), { includeActivity: false });
+            const state = await mounted.api.readSession(session.id, { includeActivity: false });
+            expect(state?.title).toBe('Linked title');
+            expect(state).not.toHaveProperty('latestActivity');
+            for (let index = 0; index < 5; index += 1) storage.getState().applyMessages(session.id, [{
+                id: `reply-${index}`, role: 'user', localId: null, createdAt: index + 1, seq: index + 2,
+                isSidechain: false, content: { type: 'text', text: `Reply ${index}` },
+            }]);
+            expect(events).toHaveLength(0);
+            expect(homes.requests.filter(request => request.path.includes('/messages'))).toHaveLength(0);
+            const current = storage.getState().sessions[session.id]!;
+            storage.getState().applySessions([{ ...current, metadata: { ...current.metadata!, name: 'Renamed link' } }]);
+            expect(events).toHaveLength(1);
+            await expect(mounted.api.readSession(session.id, { includeActivity: false })).resolves.toMatchObject({ title: 'Renamed link' });
+            expect(homes.requests.filter(request => request.path.includes('/messages'))).toHaveLength(0);
+            // Existing full-state consumers still acquire activity through the same owner.
+            await expect(mounted.api.readSession(session.id)).resolves.toMatchObject({ latestActivity: { kind: 'empty' } });
+            expect(homes.requests.filter(request => request.path.includes('/messages'))).toHaveLength(1);
+            watch.dispose();
+        } finally { mounted.dispose(); }
     });
 
     it.each(['ready', 'empty', 'hidden', 'unavailable', 'paged', 'missingWitness', 'modeMismatch'] as const)('publishes %s external-shareable activity through the real bound controller without marking read', async (outcome) => {
@@ -183,8 +328,58 @@ describe('mounted plugin UI linked-Session state (r0.42)', () => {
         } finally { mounted.dispose(); }
     });
 
+    it.each([
+        [{ sessionCapabilities: { ...UNSUPPORTED_AGENT_SESSION_CAPABILITIES, compaction: { events: true, manual: true } } }, 'supported'],
+        [{ sessionCapabilities: UNSUPPORTED_AGENT_SESSION_CAPABILITIES }, 'unsupported'],
+        [undefined, 'unknown'],
+    ] as const)('exposes manual compact evidence through the public plugin Session reader: %s', async (publication, status) => {
+        const base = waitingSession();
+        storage.getState().applySessions([{ ...base, metadata: { ...base.metadata!, flavor: 'external/agent',
+            runtimeDescriptorV1: { v: 1, agentId: 'external/agent', agent: {} },
+            ...(publication ? { agentRuntimeCapabilitiesV1: publication } : {}) } }]);
+        const mounted = mountSurface();
+        try {
+            const state = await mounted.api.readSession('linked-1');
+            expect(state).toMatchObject({ compaction: { status } });
+            expect(PluginUiSessionStateV1Schema.parse(state).compaction).toEqual(state?.compaction);
+        } finally { mounted.dispose(); }
+    });
+
+    it('keeps unavailable owner capability evidence unknown despite compact-capable presentation', async () => {
+        const base = waitingSession();
+        storage.getState().applySessions([{ ...base, ownerMetadataView: null,
+            metadata: { ...base.metadata!, flavor: 'codex' } }]);
+        const mounted = mountSurface();
+        try {
+            expect(await mounted.api.readSession(base.id)).toMatchObject({ compaction: { status: 'unknown' } });
+        } finally { mounted.dispose(); }
+    });
+
+    it('reports an explicit Stop hold on a mounted Session read and omits it after ordinary process exit', async () => {
+        const inactive = waitingSession({ active: false, agentState: null });
+        const held = {
+            ...inactive,
+            id: 'held-session',
+            metadata: writeSessionExplicitStopV1ToMetadata(inactive.metadata!, {
+                v: 1, cause: 'explicit_stop', requestId: 'person-stop', requestedAtMs: NOW,
+            }),
+        };
+        storage.getState().applySessions([inactive, held]);
+        const mounted = mountSurface();
+        try {
+            await expect(mounted.api.readSession(held.id, { includeActivity: false })).resolves.toMatchObject({
+                sessionId: held.id, hasExplicitStopHold: true,
+            });
+            const ended = await mounted.api.readSession(inactive.id, { includeActivity: false });
+            expect(ended).toMatchObject({ sessionId: inactive.id });
+            expect(ended).not.toHaveProperty('hasExplicitStopHold');
+        } finally { mounted.dispose(); }
+    });
+
     it('reads what a waiting Session wants to run, where, and which answers the viewer may give', async () => {
-        storage.getState().applySessions([waitingSession()]);
+        storage.getState().applySessions([waitingSession({ viewer: createSessionViewerFixture({
+            attention: { needsAttention: true, reasons: ['permission_required'], primary: 'permission_required', presentation: 'full' },
+        }) })]);
         const mounted = mountSurface();
 
         const state = await mounted.api.readSession('linked-1');
@@ -205,42 +400,110 @@ describe('mounted plugin UI linked-Session state (r0.42)', () => {
                 answers: ['allowOnce', 'allowForSession', 'deny'],
             }],
         });
+        expect(PluginUiSessionStateV1Schema.parse(state).workStatus).toEqual(state?.workStatus);
         mounted.dispose();
     });
 
-    it('tracks the host title when its Home-qualified list projection changes', async () => {
-        const session = waitingSession({ serverId: CURRENT_ACCOUNT_LIFETIME.scope.serverId, agentState: null });
+    it('tracks the list title from the real transcript producer and later saved title', async () => {
+        const serverId = await homes.addHome({ name: 'Session titles', serverUrl: 'https://session-titles.test', accountId: 'account-a', currentAccount: true });
+        const restoreHome = applyRevealHome(serverId);
+        const session = waitingSession({ serverId, agentState: null });
         storage.getState().applySessions([session]);
-        const mounted = mountSurface();
+        const mounted = mountSurface({ serverId, accountId: 'account-a' });
         const events: ResourceSubscriptionEvent[] = [];
-        const subscription = await mounted.api.watchSession(session.id, (event) => { events.push(event); });
+        const subscription = await mounted.api.watchSession(session.id, (event) => { events.push(event); }, { includeActivity: false });
         try {
-            const row = buildSessionListRenderableFromSession(session, undefined, [{
-                id: 'first-prompt', kind: 'user-text', localId: null, createdAt: 1,
-                text: 'Investigate the mobile panel',
+            await expect(mounted.api.readSession(session.id, { includeActivity: false })).resolves.toMatchObject({ title: 'repo' });
+            storage.getState().applyMessages(session.id, [{
+                id: 'first-prompt', role: 'user', localId: null, createdAt: 1, seq: 2, isSidechain: false,
+                content: { type: 'text', text: 'Investigate the mobile panel' },
             }]);
-            storage.setState({ sessionListRowsByServerId: { [CURRENT_ACCOUNT_LIFETIME.scope.serverId]: { [session.id]: row } } });
             await vi.waitFor(() => expect(events).toHaveLength(1));
-            await expect(mounted.api.readSession(session.id)).resolves.toMatchObject({ title: 'Investigate the mobile panel' });
-        } finally { subscription.dispose(); mounted.dispose(); }
+            await expect(mounted.api.readSession(session.id, { includeActivity: false })).resolves.toMatchObject({ title: 'Investigate the mobile panel' });
+            const { getSessionName } = await import('@/utils/sessions/sessionUtils');
+            const row = storage.getState().sessionListRowsByServerId[serverId]![session.id]!;
+            expect(getSessionName(row, serverId)).toBe('Investigate the mobile panel');
+            storage.getState().applySessions([{ ...session, metadataVersion: session.metadataVersion + 1,
+                metadata: { ...session.metadata!, summary: { text: 'Saved investigation', updatedAt: 2 } } }]);
+            await expect(mounted.api.readSession(session.id, { includeActivity: false })).resolves.toMatchObject({ title: 'Saved investigation' });
+        } finally { subscription.dispose(); mounted.dispose(); restoreHome(); }
     });
 
-    it.each(['read', 'watch'] as const)('hydrates a reachable linked Session outside the loaded client window before %s', async (method) => {
-        const serverId = await homes.addHome({ name: 'Cold linked Session', serverUrl: 'https://cold-linked-session.test', accountId: 'account-a' });
-        installSessionActionFixture({ homes, storage, serverId, session: waitingSession({ id: 'cold-linked' }) });
-        storage.setState({ sessions: {}, sessionListRowsByServerId: {} });
+    it('keeps missing credential readiness distinct from terminal Session absence', async () => {
+        const serverId = await homes.addHome({ name: 'Credentials pending', serverUrl: 'https://credentials-pending.test', accountId: null });
         const mounted = mountSurface({ serverId, accountId: 'account-a' });
         try {
-            if (method === 'watch') {
-                const watch = await mounted.api.watchSession('cold-linked', () => {});
-                watch.dispose();
-            }
-            await expect(mounted.api.readSession('cold-linked')).resolves.toMatchObject({
-                sessionId: 'cold-linked', serverId,
-            });
-            expect(storage.getState().sessions['cold-linked']).toBeDefined();
+            await expect(mounted.api.readSession('credential-pending-session')).rejects.toMatchObject({ code: 'unavailable', retryable: true });
+            expect(homes.requests.filter(request => request.path.startsWith('/v2/sessions/'))).toEqual([]);
+        } finally { mounted.dispose(); }
+    });
+
+    it.each([404, 403, 503] as const)('distinguishes terminal missing Sessions from a retryable HTTP %s hydration failure', async (status) => {
+        const serverId = await homes.addHome({ name: 'Missing linked Session', serverUrl: 'https://missing-linked-session.test', accountId: 'account-a' });
+        const sessionId = `missing-linked-${status}`;
+        const body = status === 404 ? V2SessionByIdNotFoundSchema.parse({ error: 'Session not found' })
+            : { error: status === 503 ? 'server_unavailable' : 'forbidden' };
+        homes.answer(serverId, `/v2/sessions/${sessionId}`, { status, body });
+        homes.answer(serverId, `/v2/sessions/${sessionId}?accessProjectionVersion=1`, { status, body });
+        if (status === 404) storage.getState().applySessions([waitingSession({ id: sessionId, serverId: 'other-home' })]);
+        const mounted = mountSurface({ serverId, accountId: 'account-a' });
+        try {
+            if (status === 503) await expect(mounted.api.readSession(sessionId)).rejects.toMatchObject({ code: 'http_error', retryable: true });
+            else await expect(mounted.api.readSession(sessionId)).resolves.toBeNull();
+            if (status === 404) expect(storage.getState().sessions[sessionId]?.serverId).toBe('other-home');
+            else expect(storage.getState().sessions[sessionId]).toBeUndefined();
+        } finally { mounted.dispose(); }
+    });
+
+    it('keeps concurrent reads and watches pending until exact-Account hydration, then follows pushed changes', async () => {
+        const serverId = await homes.addHome({ name: 'Cold linked Session', serverUrl: 'https://cold-linked-session.test', accountId: 'account-a' });
+        const held = createDeferred<void>();
+        installSessionActionFixture({
+            homes: { ...homes, answer(serverId, path, answer) { homes.answer(serverId, path, { ...answer, respondAfter: held.promise }); } },
+            storage, serverId, session: waitingSession({ id: 'cold-linked', metadata: {
+                ...waitingSession().metadata!,
+                name: 'Verdant Supply',
+            } }),
+        });
+        storage.setState({ sessions: {}, sessionListRowsByServerId: {} });
+        const mounted = mountSurface({ serverId, accountId: 'account-a' });
+        const events: ResourceSubscriptionEvent[] = [];
+        let readSettled = false;
+        let watchSettled = false;
+        const read = mounted.api.readSession('cold-linked').finally(() => { readSettled = true; });
+        const watch = mounted.api.watchSession('cold-linked', event => events.push(event))
+            .finally(() => { watchSettled = true; });
+        // Observe rejection immediately too: a refused watch must fail this test, not become an unhandled rejection.
+        const outcomes = Promise.all([read, watch]);
+        void outcomes.catch(() => undefined);
+        try {
+            await vi.waitFor(() => expect(homes.requests.some(request => request.path.startsWith('/v2/sessions/cold-linked'))).toBe(true));
+            expect({ readSettled, watchSettled }).toEqual({ readSettled: false, watchSettled: false });
+            expect(storage.getState().sessions['cold-linked']).toBeUndefined();
+            expect(events).toEqual([]);
+            expect(homes.requests.filter(request => new URL(request.path, request.serverUrl).pathname === '/v2/sessions/cold-linked')).toHaveLength(1);
+            held.resolve();
+            const [state, subscription] = await outcomes;
+            expect(state).toMatchObject({ sessionId: 'cold-linked', serverId, title: 'Verdant Supply' });
+
+            storage.getState().applySessions([waitingSession({ id: 'unrelated', serverId })]);
+            expect(events).toEqual([]);
+            const session = storage.getState().sessions['cold-linked']!;
+            const ownerField = session.metadataLayoutVersion === 1 ? 'ownerMetadataView' : 'metadata';
+            storage.getState().applySessions([{ ...session, [ownerField]: {
+                ...session[ownerField]!, name: 'Renamed Verdant Supply',
+            } }]);
+            expect(events).toMatchObject([{ kind: 'invalidated' }]);
+            await expect(mounted.api.readSession('cold-linked')).resolves.toMatchObject({ title: 'Renamed Verdant Supply' });
+            subscription.dispose();
+            storage.getState().applySessions([{ ...session, [ownerField]: {
+                ...session[ownerField]!, name: 'After disposal',
+            } }]);
+            expect(events).toHaveLength(1);
         } finally {
+            held.resolve();
             mounted.dispose();
+            await outcomes.catch(() => undefined);
         }
     });
 
@@ -269,12 +532,65 @@ describe('mounted plugin UI linked-Session state (r0.42)', () => {
         }
     });
 
+    it('publishes observed host loss over the linked Session watch without interpreting offline as a lost host', async () => {
+        const session = waitingSession({ agentState: null, active: false, activeAt: 1, presence: 1 });
+        storage.getState().applySessions([session]);
+        const mounted = mountSurface();
+        const events: ResourceSubscriptionEvent[] = [];
+        try {
+            const watch = await mounted.api.watchSession(session.id, event => events.push(event), { includeActivity: false });
+            expect(await mounted.api.readSession(session.id, { includeActivity: false })).not.toHaveProperty('taskClaimFacts.hostLostAt');
+            storage.getState().applySessions([{ ...session, lastRuntimeIssue: {
+                v: 1, scope: 'primary_session', status: 'failed', source: 'stream_error',
+                code: SESSION_HOST_LOST_TURN_ISSUE_CODE, occurredAt: NOW,
+            } }]);
+            expect(events).toMatchObject([{ kind: 'invalidated' }]);
+            await expect(mounted.api.readSession(session.id, { includeActivity: false })).resolves.toMatchObject({
+                taskClaimFacts: { hostLostAt: NOW },
+            });
+            await watch.dispose();
+        } finally { mounted.dispose(); }
+    });
+
+    it('publishes exact terminal Run facts from the watched Home without reading a Run per Session', async () => {
+        const { serverId } = CURRENT_ACCOUNT_LIFETIME.scope;
+        const session = waitingSession({ serverId, agentState: null });
+        storage.getState().applySessions([session]);
+        const mounted = mountSurface();
+        const events: ResourceSubscriptionEvent[] = [];
+        const run = {
+            runId: 'run-1', callId: 'call-1', sidechainId: 'call-1', intent: 'review',
+            backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'read_only',
+            retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', startedAtMs: NOW,
+        };
+        const send = (home: string, status: string) => notifyExecutionRunActivityFromUpdate(home, {
+            type: 'execution-run-updated', sessionId: session.id, run: { ...run, status },
+        });
+        try {
+            const watch = await mounted.api.watchSession(session.id, event => events.push(event), { includeActivity: false });
+            send('another-home', 'succeeded');
+            send(serverId, 'running');
+            expect(events).toEqual([]);
+            send(serverId, 'succeeded');
+            expect(events).toMatchObject([{ kind: 'invalidated' }]);
+            await expect(mounted.api.readSession(session.id, { includeActivity: false })).resolves.toMatchObject({
+                taskClaimFacts: { terminalRunIds: ['run-1'] },
+            });
+            expect(mockSessionRpcWithPreferredSessionScope).not.toHaveBeenCalled();
+            await watch.dispose();
+        } finally { mounted.dispose(); }
+    });
+
     it('projects the shared Work classification, including outstanding reports and offline settlement', async () => {
         storage.getState().applySessions([
             waitingSession({ id: 'working', agentState: null, thinking: true, thinkingAt: NOW, latestTurnStatus: 'in_progress' }),
             waitingSession({ id: 'finished', agentState: null, latestTurnStatus: 'completed' }),
-            waitingSession({ id: 'lead', agentState: null, latestTurnStatus: 'completed', managedSessions: { total: 1, working: 1, needsYou: 0, stalled: 0, finished: 0, attentionPrimary: null } }),
-            waitingSession({ id: 'offline', agentState: null, active: false, activeAt: 1, presence: 1, latestTurnStatus: 'completed' }),
+            waitingSession({ id: 'lead', agentState: null, latestTurnStatus: 'completed', managedSessions: {
+                total: 1, finished: 0, attentionPrimary: null, working: 1, needsYou: 0, stalled: 0,
+            } }),
+            // Presence describes reachability; a completed turn remains settled after detachment.
+            waitingSession({ id: 'finished-offline', agentState: null, active: false, activeAt: 1, presence: 1, latestTurnStatus: 'completed' }),
+            waitingSession({ id: 'offline', agentState: null, active: false, activeAt: 1, presence: 1, latestTurnStatus: null }),
         ]);
         const mounted = mountSurface();
 
@@ -286,6 +602,10 @@ describe('mounted plugin UI linked-Session state (r0.42)', () => {
         });
         await expect(mounted.api.readSession('lead')).resolves.toMatchObject({
             workStatus: { state: 'ready', bucket: 'idle', tone: 'neutral', attentionType: null },
+        });
+        await expect(mounted.api.readSession('finished-offline')).resolves.toMatchObject({
+            runtime: 'offline',
+            workStatus: { state: 'ready', bucket: 'finished', tone: 'neutral', attentionType: null },
         });
         await expect(mounted.api.readSession('offline')).resolves.toMatchObject({
             workStatus: { state: 'disconnected', bucket: 'offline', tone: 'neutral', attentionType: null },
@@ -303,11 +623,77 @@ describe('mounted plugin UI linked-Session state (r0.42)', () => {
         try {
             await expect(mounted.api.readSession('linked-1')).resolves.toMatchObject({
                 agent: { agentId: 'codex', displayName: 'Codex', brand: { pluginId: 'happier.agent.codex' } },
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
             });
             expect(await mounted.api.readSession('unknown-agent')).not.toHaveProperty('agent');
+            expect(await mounted.api.readSession('unknown-agent')).not.toHaveProperty('agentTarget');
         } finally {
             mounted.dispose();
         }
+    });
+
+    it('reads an exact configured Agent definition from admitted creation metadata', async () => {
+        const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: 'review-a' } as const;
+        const correspondence = SessionCreationCorrespondenceV1Schema.parse({ v: 1,
+            sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey: 'agent-target-read' }),
+            recipe: { execution: { machineId: 'machine-1', directory: { kind: 'path', path: '/work/repo' } },
+                organization: { folderId: null, tagIds: [] }, agentTarget, modelSelection: null, profileId: null,
+                requestedPermissionMode: null, agentModeId: null, configuration: null, connectedServices: null,
+                capabilitySelection: null, transcriptStorage: null, terminal: null, agentSessionStartupInstructionsMarkerV1: null, checkout: null,
+            } });
+        const base = waitingSession();
+        storage.getState().applySessions([waitingSession({ metadataLayoutVersion: 1,
+            metadata: SessionSharedMetadataV1Schema.parse({ v: 1, agentPresentation: { agentId: 'custom-acp' } }) as unknown as Session['metadata'],
+            ownerMetadataView: { ...base.metadata!, flavor: 'custom-acp', sessionCreationCorrespondenceV1: correspondence },
+        })]);
+        const mounted = mountSurface();
+        try {
+            await expect(mounted.api.readSession(base.id)).resolves.toMatchObject({ agentTarget });
+            storage.getState().applySessions([waitingSession({ metadataLayoutVersion: 1,
+                metadata: SessionSharedMetadataV1Schema.parse({ v: 1, agentPresentation: { agentId: 'custom-acp' } }) as unknown as Session['metadata'],
+                ownerMetadataView: null,
+            })]);
+            expect(await mounted.api.readSession(base.id)).not.toHaveProperty('agentTarget');
+        } finally { mounted.dispose(); }
+    });
+
+    it.each(['accepted', 'ambiguous', 'private', 'incomplete', 'wrongHome', 'wrongAccount'] as const)('exposes %s accepted checkout facts through the existing census owner', async (scenario) => {
+        const scope = CURRENT_ACCOUNT_LIFETIME.scope;
+        const censusScope = scenario === 'wrongAccount' ? { ...scope, accountId: 'other-account' } : scope;
+        const repository = { kind: 'github', deployment: 'https://github.com', repository: 'example/repo' } as const;
+        const checkout = { id: 'checkout', serverId: scope.serverId, machineId: 'machine-1', rootPath: '/work/repo',
+            createdAtMs: 1, repositoryIdentity: repository };
+        const priorProfileScope = storage.getState().profileScope;
+        storage.setState({ profileScope: censusScope });
+        storage.getState().activateProjectAccountRowsScope(censusScope);
+        storage.getState().applyProjectAccountRowsForScope(censusScope, { scope: censusScope, status: 'ready',
+            coverage: scenario === 'incomplete' ? 'partial' : 'complete',
+            workspaceRefs: scenario === 'ambiguous' ? [checkout, { ...checkout, id: 'other-checkout' }]
+                : [{ ...checkout, ...(scenario === 'wrongHome' ? { serverId: 'different-home' } : {}) }],
+            relationships: [], organizations: [], revisionsByPhysicalKey: {},
+        });
+        const session = waitingSession({ ownerAccountId: scenario === 'private' ? 'someone-else' : scope.accountId,
+            ...(scenario === 'private' ? { access: createSessionAccessFixture('view') } : {}) });
+        storage.getState().applySessions([session]);
+        const mounted = mountSurface();
+        try {
+            const state = await mounted.api.readSession(session.id);
+            if (scenario === 'accepted') {
+                expect(state).toMatchObject({ acceptedWorkspace: { checkout: { serverId: scope.serverId, workspaceId: checkout.id,
+                    machineId: checkout.machineId, rootPath: checkout.rootPath }, repository } });
+                const events: ResourceSubscriptionEvent[] = [];
+                const subscription = await mounted.api.watchSession(session.id, event => { events.push(event); });
+                storage.getState().applyProjectAccountRowsForScope(scope, { scope, status: 'ready', coverage: 'complete',
+                    workspaceRefs: [checkout], relationships: [], organizations: [{ key: {
+                        kind: 'project-organization', serverId: scope.serverId, projectKey: checkout.id,
+                    }, revision: 1, value: { pinned: true } }], revisionsByPhysicalKey: {} });
+                expect(events).toHaveLength(0);
+                storage.getState().setProjectAccountRowsStatusForScope(scope, 'locked');
+                await vi.waitFor(() => expect(events).toHaveLength(1));
+                expect(await mounted.api.readSession(session.id)).not.toHaveProperty('acceptedWorkspace');
+                subscription.dispose();
+            } else expect(state).not.toHaveProperty('acceptedWorkspace');
+        } finally { mounted.dispose(); storage.setState({ profileScope: priorProfileScope }); }
     });
 
     it('resolves a cold installed Agent from its own catalog package, never its backing Agent', async () => {
@@ -329,7 +715,7 @@ describe('mounted plugin UI linked-Session state (r0.42)', () => {
                     title: 'Acme Agent', channel: 'plugin', isBuiltIn: false,
                     catalogAgentId: 'codex', iconAgentId: 'codex', providerOwnedEnvironmentKeys: [],
                 } },
-                actionsById: {}, toolsById: {}, commandsById: {}, resourcesById: {}, settingsById: {}, familiesById: {}, diagnostics: [],
+                actionsById: {}, resourcesById: {}, settingsById: {}, familiesById: {}, diagnostics: [],
             },
         });
         const mounted = mountSurface();
@@ -350,7 +736,7 @@ describe('mounted plugin UI linked-Session state (r0.42)', () => {
         const watch = await mounted.api.watchSession('linked-1', (event) => { events.push(event); });
         const invalidate = (machineId: string) => publishMachineContributionRegistryProjectionInvalidation({
             machineId, serverId: CURRENT_ACCOUNT_LIFETIME.scope.serverId,
-        });
+        }, 'authority');
         invalidate('machine-1');
         await vi.waitFor(() => expect(events).toHaveLength(1));
         storage.getState().applySessions([waitingSession({ metadata: { ...session.metadata!, machineId: 'machine-2' } })]);
@@ -393,6 +779,50 @@ describe('mounted plugin UI linked-Session state (r0.42)', () => {
         mounted.dispose();
     });
 
+    it('reads and answers an opaque offered permission through the real plugin UI bridge', async () => {
+        const serverId = await homes.addHome({ name: 'Native approval Home', serverUrl: 'https://native-approval.test', accountId: 'account-a' });
+        const nativeChoices = { requirementId: 'native-requirement', source: 'native-test', choices: [{
+            id: 'grant:opaque', label: 'Grant the workspace', decision: 'approved_for_session' as const,
+            scope: 'session' as const, response: { approved: true as const, decision: 'approved_for_session' as const },
+        }] };
+        installSessionActionFixture({ homes, storage, serverId, session: waitingSession({ agentState: { requests: {
+            'req-1': { tool: 'Bash', arguments: { command: 'pwd' }, createdAt: NOW, turnId: 'native-turn', nativeChoices },
+        } } }) });
+        const mounted = mountSurface({ serverId, accountId: 'account-a' });
+        try {
+            await expect(mounted.api.readSession('linked-1')).resolves.toMatchObject({ pendingPermissions: [{
+                requestId: 'req-1', nativeChoices, answers: [],
+            }] });
+            await expect(mounted.api.respondToSessionPermission({ sessionId: 'linked-1', requestId: 'req-1',
+                nativeChoice: { requirementId: 'native-requirement', choiceId: 'grant:opaque' },
+            })).resolves.toEqual({ status: 'answered' });
+            expect(mockSessionRpcWithPreferredSessionScope.mock.calls.at(-1)?.[0]).toMatchObject({
+                method: 'session.permission.respond', payload: { id: 'req-1', turnId: 'native-turn',
+                    nativeChoice: { requirementId: 'native-requirement', choiceId: 'grant:opaque' } },
+            });
+        } finally { mounted.dispose(); }
+    });
+
+    it('reports native application separately from a failed offered catalog follow-up', async () => {
+        const serverId = await homes.addHome({ name: 'Native catalog Home', serverUrl: 'https://native-catalog.test', accountId: 'account-a' });
+        homes.answer(serverId, 'GET /v1/account/entity-rows/mcp', { body: { status: 'absent', revision: 0 } });
+        const followUp = { actionId: 'mcp.servers.tools.set', input: { serverId: 'docs', tools: { write: 'allow' } } };
+        const nativeChoices = { requirementId: 'native-requirement', source: 'native-test', choices: [{
+            id: 'remember', label: 'Remember', decision: 'approved_for_session' as const, scope: 'session' as const,
+            response: { approved: true }, followUp,
+        }] };
+        installSessionActionFixture({ homes, storage, serverId, session: waitingSession({ agentState: { requests: {
+            'req-1': { tool: 'McpTool', arguments: {}, createdAt: NOW, nativeChoices },
+        } } }) });
+        const mounted = mountSurface({ serverId, accountId: 'account-a' });
+        try {
+            await expect(mounted.api.respondToSessionPermission({ sessionId: 'linked-1', requestId: 'req-1',
+                nativeChoice: { requirementId: 'native-requirement', choiceId: 'remember' },
+            })).resolves.toMatchObject({ status: 'answered', followUp, errorCode: expect.any(String) });
+            expect(mockSessionRpcWithPreferredSessionScope.mock.calls.filter(([call]) => call.method === 'session.permission.respond')).toHaveLength(1);
+        } finally { mounted.dispose(); }
+    });
+
     it.each(['claude', 'codex'])('keeps native once-only Bash answers shared with Companion for %s', async flavor => {
         const session = waitingSession();
         storage.getState().applySessions([waitingSession({ metadata: { ...session.metadata!, flavor },
@@ -407,10 +837,12 @@ describe('mounted plugin UI linked-Session state (r0.42)', () => {
             const transcriptOnly = { ...loaded, agentState: null };
             const pending = listPendingRequestListsFromSession(transcriptOnly, messages);
             const shared = listSessionPendingPermissions(transcriptOnly, CURRENT_ACCOUNT_LIFETIME.scope, pending.permissionRequests);
-            const companion = projectSessionSummaryCard({ awareness: projectUiSessionAwareness(loaded, NOW),
-                agentLabel: null, activity: null, openApprovalCount: 0, scm: null, usage: null, pendingPermissions: shared });
-            expect(companion.needsYou?.request).toMatchObject({ requestId: 'req-1', turnId: 'native-turn',
+            expect(shared[0]).toMatchObject({ requestId: 'req-1', turnId: 'native-turn',
                 source: 'native_tool_approval_once', answers: state?.pendingPermissions[0]?.answers });
+            // The Companion draws the same canonical request through the chat tray's prompt card.
+            const companion = projectSessionSummaryCard({ awareness: projectUiSessionAwareness(loaded, NOW),
+                agentLabel: null, activity: null, openApprovalCount: 0, scm: null, usage: null, pendingPermissions: pending.permissionRequests });
+            expect(companion.needsYou?.request).toMatchObject({ id: 'req-1', turnId: 'native-turn', source: 'native_tool_approval_once' });
             await expect(mounted.api.respondToSessionPermission({ sessionId: 'linked-1', requestId: 'req-1', answer: 'allowForSession' }))
                 .resolves.toEqual({ status: 'refused', reason: 'answerUnavailable' });
             expect(mockSessionRpcWithPreferredSessionScope).not.toHaveBeenCalled();
@@ -419,6 +851,9 @@ describe('mounted plugin UI linked-Session state (r0.42)', () => {
 
     it('refuses a Session the Account cannot reach, a request that is not pending, and an answer the viewer may not give', async () => {
         const serverId = await homes.addHome({ name: 'Missing linked Session', serverUrl: 'https://missing-linked-session.test', accountId: 'account-a' });
+        const missing = { status: 404, body: V2SessionByIdNotFoundSchema.parse({ error: 'Session not found' }) };
+        homes.answer(serverId, '/v2/sessions/unknown-session', missing);
+        homes.answer(serverId, '/v2/sessions/unknown-session?accessProjectionVersion=1', missing);
         storage.getState().applySessions([
             waitingSession({ serverId }),
             waitingSession({ serverId, id: 'view-only', canApprovePermissions: false, accessLevel: 'view' }),
@@ -474,7 +909,7 @@ describe('mounted plugin UI linked-Session state (r0.42)', () => {
     it('invalidates when outstanding reports change the Work presentation without changing awareness', async () => {
         storage.getState().applySessions([waitingSession({
             agentState: null, latestTurnStatus: 'completed',
-            managedSessions: { total: 1, working: 1, needsYou: 0, stalled: 0, finished: 0, attentionPrimary: null },
+            managedSessions: { total: 1, finished: 0, attentionPrimary: null, working: 1, needsYou: 0, stalled: 0 },
         })]);
         const mounted = mountSurface();
         const events: ResourceSubscriptionEvent[] = [];
@@ -482,7 +917,7 @@ describe('mounted plugin UI linked-Session state (r0.42)', () => {
 
         storage.getState().applySessions([waitingSession({
             agentState: null, latestTurnStatus: 'completed', updatedAt: NOW + 2,
-            managedSessions: { total: 1, working: 0, needsYou: 0, stalled: 0, finished: 0, attentionPrimary: null },
+            managedSessions: { total: 1, finished: 0, attentionPrimary: null, working: 0, needsYou: 0, stalled: 0 },
         })]);
 
         await vi.waitFor(() => expect(events).toHaveLength(1));
@@ -493,8 +928,11 @@ describe('mounted plugin UI linked-Session state (r0.42)', () => {
         mounted.dispose();
     });
 
-    it('refuses to watch a Session the Account cannot reach', async () => {
+    it.each([403, 404])('refuses to watch an inaccessible Session (HTTP %s)', async status => {
         const serverId = await homes.addHome({ name: 'Missing watched Session', serverUrl: 'https://missing-watched-session.test', accountId: 'account-a' });
+        const body = status === 404 ? V2SessionByIdNotFoundSchema.parse({ error: 'Session not found' }) : { error: 'forbidden' };
+        homes.answer(serverId, '/v2/sessions/unknown-session', { status, body });
+        homes.answer(serverId, '/v2/sessions/unknown-session?accessProjectionVersion=1', { status, body });
         const mounted = mountSurface({ serverId, accountId: 'account-a' });
         await expect(mounted.api.watchSession('unknown-session', () => undefined))
             .rejects.toMatchObject({ code: 'unavailable' });

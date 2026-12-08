@@ -1,8 +1,11 @@
 import { View } from 'react-native';
-import { Circle, Ellipse, Path, Svg } from 'react-native-svg';
+import { Circle, Ellipse, Path } from 'react-native-svg';
 
 import { HappierText } from '../../text/Text.js';
+import { ChartDatum, ChartDrawing, ChartMark, ChartPlotHitTarget, type ChartPlotHit } from '../../data/ChartDatum.js';
+import { formatHappierDataExactShare, formatHappierDataValue, formatHappierDataValueWithPrecision } from '../../data/dataModel.js';
 import {
+  UsageDecorativeSvg as Svg,
   UsageChartCaption,
   UsageChartColumn,
   UsageChartValues,
@@ -64,6 +67,7 @@ export function UsageAgentMoons(
     }>,
 ) {
   const [width, onLayout] = useUsageChartWidth(props.width);
+  const unknown = formatHappierDataValue(null, undefined, props.labels.values.unknownLabel);
   const ink = resolveUsageChartInk(props.theme, props.paint);
   const text = useUsageChartSvgText(props.theme).styles;
   const members = props.model.agents;
@@ -94,19 +98,9 @@ export function UsageAgentMoons(
     phase(member) === null
       ? null
       : props.labels.days(member.activeDays!, props.model.periodDays);
-  const rows = members.map(
-    (member) =>
-      [
-        name(member),
-        member.share === null ? '—' : props.labels.percent(member.share),
-        daysText(member) ?? '—',
-      ] as const,
-  );
   return (
     <UsageChartColumn testID={props.testID} onLayout={onLayout}>
-      <View
-        accessible
-        accessibilityRole="image"
+      <ChartDrawing
         accessibilityLabel={props.label}
         style={{ flexDirection: 'row', flexWrap: 'wrap', rowGap: 16 }}
       >
@@ -162,6 +156,7 @@ export function UsageAgentMoons(
                       />
                     </Svg>
                   )}
+                  <ChartMark datum={{ keyboard: false, label: `${props.label} · ${name(member)}`, value: member.share === null ? unknown : formatHappierDataExactShare(member.share), subtitle: [member.share === null ? null : `${props.labels.values.shareColumn} · ${props.labels.percent(member.share)}`, daysText(member)].filter(Boolean).join(' · ') || undefined, color: colour }} bounds={{ x: (box - size) / 2, y: (box - size) / 2, width: size, height: size }} />
                 </View>
                 <HappierText
                   numberOfLines={1}
@@ -177,7 +172,7 @@ export function UsageAgentMoons(
                   {[
                     daysText(member),
                     member.share === null
-                      ? '—'
+                      ? unknown
                       : props.labels.percent(member.share),
                   ]
                     .filter((part): part is string => part !== null)
@@ -189,23 +184,28 @@ export function UsageAgentMoons(
         ) : (
           <View style={{ height: box + 44 }} />
         )}
-      </View>
-      <UsageChartCaption theme={props.theme}>
-        {props.labels.caption(members.some((member) => phase(member) !== null))}
-      </UsageChartCaption>
-      <UsageChartValues
+      </ChartDrawing>
+      <UsageChartValues reading={props.labels.caption(members.some((member) => phase(member) !== null))}
         theme={props.theme}
         label={props.label}
         labels={props.labels.values}
         testID={props.testID}
-        table={{
+        hasRows={members.length > 0}
+        table={() => ({
           columns: [
             { label: props.labels.values.agentColumn },
             { label: props.labels.values.shareColumn },
             { label: props.labels.values.daysColumn },
           ],
-          rows,
-        }}
+          rows: members.map(
+            (member) =>
+              [
+                name(member),
+                member.share === null ? unknown : formatHappierDataValueWithPrecision(formatHappierDataExactShare(member.share), props.labels.percent(member.share)),
+                daysText(member) ?? unknown,
+              ] as const,
+          ),
+        })}
       />
     </UsageChartColumn>
   );
@@ -253,20 +253,10 @@ export function UsageMachines(
       </UsageChartColumn>
     );
   const height = width !== null && width < 420 ? 200 : 240;
-  const rows = kinds.map(
-    (entry) =>
-      [
-        props.labels.kind(entry.kind, entry.count),
-        String(entry.count),
-        props.labels.percent(entry.agentTimeShare),
-      ] as const,
-  );
   return (
     <UsageChartColumn testID={props.testID} onLayout={onLayout}>
-      <View
+      <ChartDrawing
         style={{ height }}
-        accessible
-        accessibilityRole="image"
         accessibilityLabel={props.label}
       >
         {width !== null
@@ -390,24 +380,33 @@ export function UsageMachines(
                       ))}
                     </>
                   ) : null}
+                  {placed.map(planet => <ChartMark key={`datum-${planet.entry.kind}`} datum={{ keyboard: false, label: `${props.label} · ${props.labels.kind(planet.entry.kind, planet.entry.count)}`, value: formatHappierDataExactShare(planet.entry.agentTimeShare), subtitle: `${props.labels.values.countColumn} · ${formatHappierDataValue(planet.entry.count)} · ${props.labels.values.shareColumn} · ${props.labels.percent(planet.entry.agentTimeShare)}`, color: props.paint.accent }} bounds={{ x: planet.x - planet.size / 2, y: planet.y - planet.size / 2, width: planet.size, height: planet.size }} />)}
                 </>
               );
             })()
           : null}
-      </View>
+      </ChartDrawing>
       <UsageChartValues
         theme={props.theme}
         label={props.label}
         labels={props.labels.values}
         testID={props.testID}
-        table={{
+        hasRows={kinds.length > 0}
+        table={() => ({
           columns: [
             { label: props.labels.values.kindColumn },
             { label: props.labels.values.countColumn },
             { label: props.labels.values.shareColumn },
           ],
-          rows,
-        }}
+          rows: kinds.map(
+            (entry) =>
+              [
+                props.labels.kind(entry.kind, entry.count),
+                String(entry.count),
+                formatHappierDataValueWithPrecision(formatHappierDataExactShare(entry.agentTimeShare), props.labels.percent(entry.agentTimeShare)),
+              ] as const,
+          ),
+        })}
       />
     </UsageChartColumn>
   );
@@ -524,7 +523,7 @@ export function UsageProjects(
                       paddingHorizontal: 6,
                     }}
                   >
-                    {star(18)}
+                    <ChartDatum datum={{ keyboard: false, label: `${props.label} · ${project.label}`, value: project.url, color: props.paint.accent }}>{star(18)}</ChartDatum>
                     {link(project)}
                   </View>
                 ))}
@@ -545,7 +544,7 @@ export function UsageProjects(
                   borderColor: ink.grid,
                 }}
               >
-                {star(14)}
+                <ChartDatum datum={{ keyboard: false, label: `${props.label} · ${project.label}`, value: project.url, color: props.paint.accent }}>{star(14)}</ChartDatum>
                 <View style={{ flex: 1, minWidth: 0 }}>{link(project)}</View>
               </View>
             ))}
@@ -562,11 +561,11 @@ export type UsageAtmosphereLabels = Readonly<{
   /** "Week of 13 Jul", from the week's start instant. */
   week: (startMs: number) => string;
   /** "Up to 4 at once". */
-  peak: (count: number) => string;
+  peak: (count: number, partial?: boolean) => string;
   /** Marks the first week on the ring. */
   firstWeek: string;
   /** How to read it; names the period peak only when the model carries it. */
-  caption: (peakParallel: number | null) => string;
+  caption: (peakParallel: number | null, partial?: boolean) => string;
   values: UsageChartValuesLabels &
     Readonly<{ weekColumn: string; peakColumn: string; notRecorded: string }>;
 }>;
@@ -585,26 +584,17 @@ export function UsageAtmosphere(
   const [width, onLayout] = useUsageChartWidth(props.width);
   const ink = resolveUsageChartInk(props.theme, props.paint);
   const svgText = useUsageChartSvgText(props.theme);
-  const weeks = props.model.weeks;
-  const unrecorded = (week: (typeof weeks)[number]) =>
-    week.coverage.status === 'unavailable' ||
-    week.coverage.status === 'unknown';
+  const weeks = props.model.weeks.map((week) => {
+    const unrecorded = week.coverage.status === 'unavailable' || week.coverage.status === 'unknown';
+    const partial = week.coverage.status === 'partial';
+    return { ...week, unrecorded, partial, label: props.labels.week(week.startMs),
+      peakLabel: unrecorded ? props.labels.values.notRecorded : props.labels.peak(week.peak, partial) };
+  });
   const height = width !== null && width < 420 ? 240 : 280;
-  const rows = weeks.map(
-    (week) =>
-      [
-        props.labels.week(week.startMs),
-        unrecorded(week)
-          ? props.labels.values.notRecorded
-          : props.labels.peak(week.peak),
-      ] as const,
-  );
   return (
     <UsageChartColumn testID={props.testID} onLayout={onLayout}>
-      <View
+      <ChartDrawing
         style={{ height }}
-        accessible
-        accessibilityRole="image"
         accessibilityLabel={props.label}
       >
         {width !== null && weeks.length
@@ -614,17 +604,29 @@ export function UsageAtmosphere(
                 radius = Math.round(Math.min(height, width) * 0.24),
                 slice = (2 * Math.PI) / weeks.length;
               const rim = radius + 4;
+              const targets: Array<ChartPlotHit & { contains: (x: number, y: number) => boolean }> = [];
               const marks = weeks.flatMap((week, k) => {
                 const start = -Math.PI / 2 + k * slice;
                 const key = String(week.startMs);
+                const hasExactPeak = !week.unrecorded && !week.partial;
+                const datum = { keyboard: false, label: `${props.label} · ${week.label}`,
+                  value: hasExactPeak ? formatHappierDataValue(week.peak) : week.peakLabel,
+                  subtitle: hasExactPeak ? week.peakLabel : undefined, color: props.paint.accent };
                 // An unrecorded week keeps its sector as a dotted arc on the rim; it never reads as a calm week.
-                if (unrecorded(week)) {
+                if (week.unrecorded) {
                   const a = start + slice * 0.15,
                     b = start + slice * 0.85;
+                  const d = `M${r1(cx + rim * Math.cos(a))},${r1(cy + rim * Math.sin(a))}A${rim},${rim} 0 0 1 ${r1(cx + rim * Math.cos(b))},${r1(cy + rim * Math.sin(b))}`;
+                  const bounds = { x: cx - rim - 1, y: cy - rim - 1, width: 2 * (rim + 1), height: 2 * (rim + 1) };
+                  targets.push({ key, bounds, datum, contains: (x, y) => {
+                    const angle = Math.atan2(y - cy, x - cx);
+                    const arcOffset = (angle - a + 2 * Math.PI) % (2 * Math.PI);
+                    return Math.abs(Math.hypot(x - cx, y - cy) - rim) <= 0.5 && arcOffset <= b - a;
+                  } });
                   return [
                     <Path
                       key={`u${key}`}
-                      d={`M${r1(cx + rim * Math.cos(a))},${r1(cy + rim * Math.sin(a))}A${rim},${rim} 0 0 1 ${r1(cx + rim * Math.cos(b))},${r1(cy + rim * Math.sin(b))}`}
+                      d={d}
                       fill="none"
                       stroke={ink.neutral}
                       strokeWidth={1}
@@ -635,24 +637,31 @@ export function UsageAtmosphere(
                 const reach =
                   radius *
                   (0.12 + 0.62 * Math.min(1, week.peak / ATMOSPHERE_FULL_AT));
-                return Array.from(
+                const dots = Array.from(
                   { length: Math.round(14 + week.peak * 10) },
                   (_, q) => {
                     const angle = start + scatter(key, q * 2 + 1) * slice;
                     const fall = Math.pow(scatter(key, q * 2 + 2), 1.8);
                     const distance = radius + 3 + fall * reach;
-                    return (
-                      <Circle
-                        key={`${key}-${q}`}
-                        cx={r1(cx + distance * Math.cos(angle))}
-                        cy={r1(cy + distance * Math.sin(angle))}
-                        r={r1(0.8 + scatter(key, q + 97) * 0.6)}
-                        fill={props.paint.accent}
-                        fillOpacity={r1(0.3 + 0.55 * (1 - fall))}
-                      />
-                    );
+                    return { x: r1(cx + distance * Math.cos(angle)), y: r1(cy + distance * Math.sin(angle)), radius: r1(0.8 + scatter(key, q + 97) * 0.6), opacity: r1(0.3 + 0.55 * (1 - fall)) };
                   },
                 );
+                const left = Math.min(...dots.map(dot => dot.x - dot.radius));
+                const top = Math.min(...dots.map(dot => dot.y - dot.radius));
+                const right = Math.max(...dots.map(dot => dot.x + dot.radius));
+                const bottom = Math.max(...dots.map(dot => dot.y + dot.radius));
+                const bounds = { x: left, y: top, width: right - left, height: bottom - top };
+                targets.push({ key, bounds, datum, contains: (x, y) => dots.some(dot => Math.hypot(x - dot.x, y - dot.y) <= dot.radius) });
+                return dots.map((dot, q) => (
+                      <Circle
+                        key={`${key}-${q}`}
+                        cx={dot.x}
+                        cy={dot.y}
+                        r={dot.radius}
+                        fill={props.paint.accent}
+                        fillOpacity={dot.opacity}
+                      />
+                ));
               });
               const size = Math.ceil(radius * 2.2);
               return (
@@ -699,26 +708,31 @@ export function UsageAtmosphere(
                       'first',
                     )}
                   </Svg>
+                  <ChartPlotHitTarget width={width} height={height} testID={props.testID ? `${props.testID}.plot` : undefined} hitAt={(x, y) => {
+                    for (let index = targets.length - 1; index >= 0; index--) {
+                      const target = targets[index]!;
+                      if (target.contains(x, y)) return target;
+                    }
+                    return undefined;
+                  }} />
                 </>
               );
             })()
           : null}
-      </View>
-      <UsageChartCaption theme={props.theme}>
-        {props.labels.caption(props.model.peakParallel ?? null)}
-      </UsageChartCaption>
-      <UsageChartValues
+      </ChartDrawing>
+      <UsageChartValues reading={props.labels.caption(props.model.peakParallel ?? null, props.model.peakParallelPartial)}
         theme={props.theme}
         label={props.label}
         labels={props.labels.values}
         testID={props.testID}
-        table={{
+        hasRows={weeks.length > 0}
+        table={() => ({
           columns: [
             { label: props.labels.values.weekColumn },
             { label: props.labels.values.peakColumn },
           ],
-          rows,
-        }}
+          rows: weeks.map((week) => [week.label, week.peakLabel] as const),
+        })}
       />
     </UsageChartColumn>
   );

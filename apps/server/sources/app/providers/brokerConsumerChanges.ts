@@ -6,26 +6,36 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
  * Session ownership, readers or Team membership. Personal sources stay opaque
  * and retain their stream-close currentness check. This census also feeds admission. */
 export async function readSessionProviderBrokerCustodianAccountIdsInTx(tx: Tx, sessionIds: readonly string[]): Promise<readonly string[]> {
-    const accountIds = new Set<string>();
+    const accountsBySession = await readSessionProviderBrokerCustodianAccountsBySessionInTx(tx, sessionIds);
+    return [...new Set([...accountsBySession.values()].flat())].sort();
+}
+
+export async function readSessionProviderBrokerCustodianAccountsBySessionInTx(
+    tx: Tx, sessionIds: readonly string[],
+): Promise<ReadonlyMap<string, readonly string[]>> {
+    const accountsBySession = new Map<string, readonly string[]>();
     // The nested binding read also binds the slot kind and Prisma OFFSET.
     for (const ids of portableQueryChunks({ values: [...new Set(sessionIds)], bindingsPerValue: 1, fixedBindings: 2 })) {
         const sessions = await tx.session.findMany({
             where: { id: { in: [...ids] } },
-            select: { accountId: true, teamCredentialBindings: {
+            select: { id: true, teamCredentialBindings: {
                 where: { slotKind: 'provider_model:brokered' },
                 select: { resource: { select: { custodianAccountId: true } } },
             } },
         });
         for (const session of sessions) {
-            for (const binding of session.teamCredentialBindings) accountIds.add(binding.resource.custodianAccountId);
+            accountsBySession.set(session.id, [...new Set(session.teamCredentialBindings.map(binding =>
+                binding.resource.custodianAccountId))].sort());
         }
     }
-    return [...accountIds].sort();
+    return accountsBySession;
 }
 
 /** Called only after a real terminal write, before deletion can cascade bindings. */
-export async function publishSessionProviderBrokerConsumersChangedInTx(tx: Tx, sessionId: string): Promise<void> {
+export async function publishSessionProviderBrokerConsumersChangedInTx(
+    tx: Tx, sessionId: string, knownCustodianAccountIds?: readonly string[],
+): Promise<void> {
     await publishTeamCredentialBrokerConsumersChangedInTx(tx, {
-        custodianAccountIds: await readSessionProviderBrokerCustodianAccountIdsInTx(tx, [sessionId]),
+        custodianAccountIds: knownCustodianAccountIds ?? await readSessionProviderBrokerCustodianAccountIdsInTx(tx, [sessionId]),
     });
 }

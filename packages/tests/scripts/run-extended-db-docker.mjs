@@ -10,6 +10,7 @@ import {
   parseDockerPortLine,
   sanitizeDockerEnv,
 } from './extended-db-docker.plan.mjs';
+import { EXTENDED_DB_OWNER_LABEL, extendedDbOwnerToken, selectOrphanedExtendedDbContainers } from './extended-db-docker.ownership.mjs';
 
 function usage() {
   // Keep this short; the pnpm scripts are the primary UX.
@@ -17,7 +18,7 @@ function usage() {
 Run Happier extended DB tests with an auto-provisioned Docker database.
 
 Usage:
-  node packages/tests/scripts/run-extended-db-docker.mjs --db postgres|mysql [--mode e2e|contract|extended|session-system-record-upgrade] [--contract-file <server-relative-test-file>] [--keep]
+  node packages/tests/scripts/run-extended-db-docker.mjs --db postgres|mysql [--mode e2e|ui|contract|extended|session-system-record-upgrade] [--contract-file <server-relative-test-file> (repeatable)] [--e2e-file <tests-relative-slow-test-file> (repeatable)] [--ui-file <tests-relative-browser-file>] [--ui-grep <test-name-pattern>] [--keep]
 
 Examples:
   node packages/tests/scripts/run-extended-db-docker.mjs --db postgres --mode e2e
@@ -36,6 +37,8 @@ export function resolveExtendedDbCommandTimeoutMs(raw, fallbackMs) {
 }
 
 export function resolveExtendedDbStepTimeoutMs(env) {
+  // An explicitly unbounded admitted step waits for its own completion/cancel.
+  if (String(env?.HAPPIER_E2E_EXTENDED_DB_STEP_TIMEOUT_MS ?? '').trim() === '0') return 0;
   return resolveExtendedDbCommandTimeoutMs(env?.HAPPIER_E2E_EXTENDED_DB_STEP_TIMEOUT_MS, 3_600_000);
 }
 
@@ -45,13 +48,8 @@ function formatCommand(cmd, args) {
   return `${cmd} ${args.join(' ')}`.trim();
 }
 
-function normalizeTimeout(timeoutMs, fallbackMs) {
-  return resolveExtendedDbCommandTimeoutMs(timeoutMs, fallbackMs);
-}
-
 function runOrThrow(cmd, args, opts = {}) {
-  const { timeoutMs: rawTimeoutMs, ...spawnOptions } = opts;
-  const timeoutMs = normalizeTimeout(rawTimeoutMs, 120_000);
+  const { timeoutMs = 120_000, ...spawnOptions } = opts;
   const res = spawnSync(cmd, args, { stdio: 'inherit', timeout: timeoutMs, ...spawnOptions });
   if (res.error) {
     if (res.error.code === 'ETIMEDOUT') {
@@ -68,8 +66,7 @@ function runOrThrow(cmd, args, opts = {}) {
 }
 
 function runCapture(cmd, args, opts = {}) {
-  const { timeoutMs: rawTimeoutMs, ...spawnOptions } = opts;
-  const timeoutMs = normalizeTimeout(rawTimeoutMs, 120_000);
+  const { timeoutMs = 120_000, ...spawnOptions } = opts;
   const res = spawnSync(cmd, args, { encoding: 'utf8', timeout: timeoutMs, ...spawnOptions });
   if (res.error) {
     if (res.error.code === 'ETIMEDOUT') {
@@ -112,8 +109,9 @@ async function waitForHealthy(name, timeoutMs) {
 
 export function parseArgs(argv) {
   const args = argv.slice(2);
-  /** @type {Record<string, string|boolean>} */
+  /** @type {Record<string, string|boolean|string[]>} */
   const out = { mode: 'extended', keep: false };
+  const selectedFiles = { '--contract-file': [], '--e2e-file': [] };
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '-h' || a === '--help') return { help: true };
@@ -121,10 +119,15 @@ export function parseArgs(argv) {
       out.keep = true;
       continue;
     }
-    if (a === '--db' || a === '--mode' || a === '--name' || a === '--contract-file') {
+    if (a === '--db' || a === '--mode' || a === '--name' || a === '--contract-file' || a === '--e2e-file'
+      || a === '--ui-file' || a === '--ui-grep') {
       const v = args[++i];
       if (!v) throw new Error(`Missing value for ${a}`);
-      out[a.slice(2)] = v;
+      if (a === '--contract-file' || a === '--e2e-file') {
+        const files = selectedFiles[a];
+        files.push(v);
+        out[a.slice(2)] = files.length === 1 ? v : files;
+      } else out[a.slice(2)] = v;
       continue;
     }
     throw new Error(`Unknown arg: ${a}`);
@@ -156,11 +159,12 @@ export async function main(argv = process.argv) {
   }
   if (
     mode !== 'e2e'
+    && mode !== 'ui'
     && mode !== 'contract'
     && mode !== 'extended'
     && mode !== 'session-system-record-upgrade'
   ) {
-    console.error(`Invalid --mode. Expected e2e|contract|extended|session-system-record-upgrade, got: ${String(mode)}`);
+    console.error(`Invalid --mode. Expected e2e|ui|contract|extended|session-system-record-upgrade, got: ${String(mode)}`);
     usage();
     return 2;
   }
@@ -173,6 +177,15 @@ export async function main(argv = process.argv) {
   }
 
   runOrThrow('docker', ['info'], { stdio: 'ignore', env: dockerEnv(), timeoutMs: dockerCommandTimeoutMs });
+  // A harness killed outright (SIGKILL, lost SSH session) leaves its container running.
+  // Remove the containers whose owning harness process is gone before starting another.
+  const ownedRows = runCapture('docker', ['ps', '-a', '--no-trunc', '--filter', `label=${EXTENDED_DB_OWNER_LABEL}`,
+    '--format', `{{.ID}} {{.Label "${EXTENDED_DB_OWNER_LABEL}"}}`], { env: dockerEnv(), timeoutMs: dockerCommandTimeoutMs });
+  const orphaned = selectOrphanedExtendedDbContainers(ownedRows);
+  if (orphaned.length) {
+    console.log(`[extended-db] Containers left by exited harness runs: ${orphaned.join(', ')}`);
+    runOrThrow('docker', ['rm', '-f', '-v', ...orphaned], { stdio: 'ignore', env: dockerEnv(), timeoutMs: dockerCommandTimeoutMs });
+  }
 
   const plan = buildDbContainerPlan({ db, name: nameArg });
 
@@ -181,8 +194,8 @@ export async function main(argv = process.argv) {
   const cleanup = () => {
     if (!shouldCleanup || !containerId) return;
     try {
-      // `--rm` should handle this, but SIGINT/early exits can leave containers behind.
-      spawnSync('docker', ['rm', '-f', containerId], { stdio: 'ignore', env: dockerEnv(), timeout: dockerCommandTimeoutMs });
+      // Forced removal bypasses `--rm` volume cleanup; remove our anonymous DB volumes too.
+      spawnSync('docker', ['rm', '-f', '-v', containerId], { stdio: 'ignore', env: dockerEnv(), timeout: dockerCommandTimeoutMs });
     } catch {
       // ignore
     }
@@ -196,6 +209,10 @@ export async function main(argv = process.argv) {
     cleanup();
     process.exit(143);
   });
+  process.on('SIGHUP', () => {
+    cleanup();
+    process.exit(129);
+  });
 
   try {
     const envPairs = Object.entries(plan.env).flatMap(([k, v]) => ['-e', `${k}=${v}`]);
@@ -206,6 +223,8 @@ export async function main(argv = process.argv) {
       'run',
       '-d',
       '--rm',
+      '--label',
+      `${EXTENDED_DB_OWNER_LABEL}=${extendedDbOwnerToken()}`,
       '--name',
       plan.name,
       '-p',
@@ -237,7 +256,8 @@ export async function main(argv = process.argv) {
     const { host, port } = parseDockerPortLine(portLine);
     const databaseUrl = buildDatabaseUrlForContainer({ db, host, port });
 
-    const steps = buildExtendedDbCommandPlan({ db, mode, databaseUrl, contractFile: parsed['contract-file'] });
+    const steps = buildExtendedDbCommandPlan({ db, mode, databaseUrl, contractFile: parsed['contract-file'],
+      e2eFile: parsed['e2e-file'], uiFile: parsed['ui-file'], uiGrep: parsed['ui-grep'], containerId });
     for (const step of steps) {
       const invocation = resolveExtendedDbPnpmInvocation(step.args);
       const env = { ...process.env, ...step.env };

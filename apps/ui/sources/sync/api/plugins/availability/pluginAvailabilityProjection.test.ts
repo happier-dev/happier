@@ -98,6 +98,10 @@ function intentRead(cursor: number, id: string) {
     });
 }
 
+function requestPathname(path: string): string {
+    return new URL(path, 'https://home.test').pathname;
+}
+
 function intentList(cursor: number, ids: readonly string[], readCursor = cursor) {
     return { availabilityCursor: cursor, pluginIds: [...ids].sort(),
         intentReads: ids.map(pluginId => ({ pluginId, response: intentRead(readCursor, pluginId) })),
@@ -105,6 +109,24 @@ function intentList(cursor: number, ids: readonly string[], readCursor = cursor)
 }
 
 describe('active Plugin Account Availability projection hydrator', () => {
+    it('classifies a deterministic malformed Availability response without authorizing an automatic retry', async () => {
+        let requests = 0;
+        const hydrator = createActivePluginAccountAvailabilityProjectionHydrator({
+            captureLifetime: () => ({ scope, isCurrent: () => true, onRetire: () => ({ dispose: () => {} }) }),
+            getServerSnapshot: () => ({ serverId: scope.serverId, generation: 4 }),
+            // HTTP is the boundary: parsing and admission remain real. This is
+            // malformed even after tolerant stored-manifest loading is fixed.
+            captureRequestAuthority: async () => ({ request: async () => {
+                requests += 1;
+                return jsonResponse({ availabilityCursor: 'invalid', snapshots: [] });
+            } }),
+        });
+        await expect(hydrator.refresh()).rejects.toMatchObject({
+            code: 'plugin_availability_invalid_response', retryable: false, scope,
+        });
+        expect(requests).toBe(1);
+    });
+
     it('retains acquired installation UI through observation-only RPC refreshes while publishing changed facts', async () => {
         const pageId = `surfacePlacement:${pluginId}:page`;
         const release = releaseFacts();
@@ -124,7 +146,7 @@ describe('active Plugin Account Availability projection hydrator', () => {
             captureLifetime: () => ({ scope, isCurrent: () => true, onRetire: () => ({ dispose: () => {} }) }),
             getServerSnapshot: () => ({ serverId: scope.serverId, generation: 4 }),
             captureRequestAuthority: async () => ({ request: async path => jsonResponse(
-                path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']
+                requestPathname(path) === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']
                     ? { availabilityCursor: 1, snapshots: [{ serverIdentityId: materialization.serverIdentityId,
                         machineId: materialization.machineId, materializations: [materialization] }], releases: [release] }
                     : intentList(1, [pluginId]),
@@ -196,8 +218,10 @@ describe('active Plugin Account Availability projection hydrator', () => {
                 const baseline = await refresh();
                 materialization = { ...initialMaterialization, ...changedFacts };
                 const changed = await refresh();
-                expect(changed.uiModel).not.toBe(baseline.uiModel);
                 expect(changed.materialization).toMatchObject(changedFacts);
+                // The verified release owns display metadata and an artifact
+                // inventory change alone leaves declarative placement intact.
+                expect(changed.uiModel).toBe(baseline.uiModel);
             }
         } finally { normalize.mockRestore(); owner.dispose(); }
     });
@@ -208,7 +232,7 @@ describe('active Plugin Account Availability projection hydrator', () => {
             captureLifetime: () => ({ scope, isCurrent: () => true, onRetire: () => ({ dispose: () => {} }) }),
             getServerSnapshot: () => ({ serverId: scope.serverId, generation: 4 }),
             captureRequestAuthority: async () => ({ request: async path => {
-                if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
+                if (requestPathname(path) === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
                     return jsonResponse({ ...materializationSnapshot(23, []), inventoryComplete: false, releases: [release] });
                 }
                 return jsonResponse({ availabilityCursor: 23, pluginIds: [], intentReads: [], failedPluginIds: [] });
@@ -226,7 +250,7 @@ describe('active Plugin Account Availability projection hydrator', () => {
             captureLifetime: () => ({ scope, isCurrent: () => true, onRetire: () => ({ dispose: () => {} }) }),
             getServerSnapshot: () => ({ serverId: scope.serverId, generation: 4 }),
             captureRequestAuthority: async () => ({ request: async (path, init) => {
-                if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
+                if (requestPathname(path) === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
                     return jsonResponse(materializationSnapshot(23, ids));
                 }
                 const body = JSON.parse(String(init?.body)) as { cursor?: string; knownPluginIds: string[] };
@@ -251,7 +275,7 @@ describe('active Plugin Account Availability projection hydrator', () => {
             captureLifetime: () => ({ scope, isCurrent: () => true, onRetire: () => ({ dispose: () => {} }) }),
             getServerSnapshot: () => ({ serverId: scope.serverId, generation: 4 }),
             captureRequestAuthority: async () => ({ request: async (path) => {
-                if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
+                if (requestPathname(path) === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
                     return jsonResponse(materializationSnapshot(23, []));
                 }
                 return jsonResponse({ ...intentList(23, [pluginId]), nextCursor: pluginId });
@@ -268,7 +292,7 @@ describe('active Plugin Account Availability projection hydrator', () => {
             captureLifetime: () => ({ scope, isCurrent: () => true, onRetire: () => ({ dispose: () => {} }) }),
             getServerSnapshot: () => ({ serverId: scope.serverId, generation: 4 }),
             captureRequestAuthority: async () => ({ request: async (path, init) => {
-                if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
+                if (requestPathname(path) === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
                     return jsonResponse(materializationSnapshot(23, [ids[1]!]));
                 }
                 const body = JSON.parse(String(init?.body)) as { cursor?: string };
@@ -294,7 +318,7 @@ describe('active Plugin Account Availability projection hydrator', () => {
             } }),
             getServerSnapshot: () => ({ serverId: scope.serverId, generation: 4 }),
             captureRequestAuthority: async () => ({ request: async (path, init) => {
-                if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
+                if (requestPathname(path) === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
                     return jsonResponse(materializationSnapshot(23, []));
                 }
                 const body = JSON.parse(String(init?.body)) as { cursor?: string };
@@ -313,7 +337,7 @@ describe('active Plugin Account Availability projection hydrator', () => {
         await expect(refresh).resolves.toBeNull();
     });
 
-    it('hydrates every intent from one list response without per-plugin HTTP reads', async () => {
+    it('hydrates uncatalogued and hint-named intents from one complete list', async () => {
         const removedPluginId = 'com.acme.removed';
         const ids = Array.from({ length: 38 }, (_, index) => `com.acme.plugin${index}`);
         const reads = [pluginId, ...ids, removedPluginId].map((id) => ({
@@ -323,7 +347,7 @@ describe('active Plugin Account Availability projection hydrator', () => {
                 : intentRead(17, id),
         }));
         const request = vi.fn(async (path: string, init?: RequestInit) => {
-            if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
+            if (requestPathname(path) === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
                 return jsonResponse(materializationSnapshot(17, [pluginId]));
             }
             if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']) {
@@ -346,11 +370,13 @@ describe('active Plugin Account Availability projection hydrator', () => {
             hint: { pluginDomain: 'availability', pluginId: removedPluginId } }]);
 
         const result = await hydrator.refresh();
-        expect(request.mock.calls.map(([path]) => path)).toEqual([
+        expect(request.mock.calls.map(([path]) => requestPathname(path))).toEqual([
             PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read'],
             PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'],
         ]);
-        expect(JSON.parse(String(request.mock.calls[1]?.[1]?.body))).toEqual({ knownPluginIds: [pluginId, removedPluginId].sort() });
+        expect(JSON.parse(String(request.mock.calls[1]?.[1]?.body))).toEqual({
+            knownPluginIds: [pluginId, removedPluginId].sort(), omitDeclarations: true,
+        });
         expect(result).toMatchObject({
             failedPluginIds: [], snapshot: { intentReads: expect.arrayContaining(reads),
                 materializations: [expect.objectContaining({ pluginId })] },
@@ -360,7 +386,7 @@ describe('active Plugin Account Availability projection hydrator', () => {
     it('waits for materialization IDs before requesting their complete intent projection', async () => {
         const materializations = createDeferred<Response>();
         const request = vi.fn(async (path: string) => {
-            if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
+            if (requestPathname(path) === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
                 return await materializations.promise;
             }
             if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']) {
@@ -384,7 +410,7 @@ describe('active Plugin Account Availability projection hydrator', () => {
         try {
             await vi.waitFor(() => expect(request).toHaveBeenCalled());
             expect(committed).toBe(false);
-            expect(request.mock.calls.map(([path]) => path)).toEqual([
+            expect(request.mock.calls.map(([path]) => requestPathname(path))).toEqual([
                 PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read'],
             ]);
         } finally {
@@ -418,7 +444,7 @@ describe('active Plugin Account Availability projection hydrator', () => {
     it('hydrates one coherent initial projection from the canonical materialization and intent reads', async () => {
         let current = true;
         const request = vi.fn(async (path: string, init?: RequestInit) => {
-            if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
+            if (requestPathname(path) === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
                 return jsonResponse(materializationSnapshot(17, [pluginId]));
             }
             if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']) {
@@ -451,7 +477,7 @@ describe('active Plugin Account Availability projection hydrator', () => {
                 }],
             },
         });
-        expect(request.mock.calls.map(([path]) => path)).toEqual([
+        expect(request.mock.calls.map(([path]) => requestPathname(path))).toEqual([
             PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read'],
             PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'],
         ]);
@@ -470,8 +496,8 @@ describe('active Plugin Account Availability projection hydrator', () => {
             getServerSnapshot: () => ({ serverId: scope.serverId, generation: 4 }),
             captureRequestAuthority: async () => ({
                 request: async (path, init) => {
-                    requestedPaths.push(path);
-                    if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
+                    requestedPaths.push(requestPathname(path));
+                    if (requestPathname(path) === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
                         return jsonResponse({
                             availabilityCursor: 23,
                             snapshots: [{
@@ -534,7 +560,7 @@ describe('active Plugin Account Availability projection hydrator', () => {
             getServerSnapshot: () => ({ serverId: scope.serverId, generation: 4 }),
             captureRequestAuthority: async () => ({
                 request: async (path, init) => {
-                    if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
+                    if (requestPathname(path) === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
                         attempt += 1;
                         return jsonResponse(materializationSnapshot(23, []));
                     }
@@ -569,7 +595,7 @@ describe('active Plugin Account Availability projection hydrator', () => {
             getServerSnapshot: () => ({ serverId: scope.serverId, generation: 4 }),
             captureRequestAuthority: async () => ({
                 request: async (path, init) => {
-                    if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
+                    if (requestPathname(path) === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
                         return jsonResponse(materializationSnapshot(23, []));
                     }
                     if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']) {
@@ -603,7 +629,7 @@ describe('active Plugin Account Availability projection hydrator', () => {
             getServerSnapshot: () => ({ serverId: scope.serverId, generation: 4 }),
             captureRequestAuthority: async () => ({
                 request: async (path, init) => {
-                    if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
+                    if (requestPathname(path) === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
                         return jsonResponse(materializationSnapshot(23, [pluginId]));
                     }
                     if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']) {
@@ -635,7 +661,7 @@ describe('active Plugin Account Availability projection hydrator', () => {
             getServerSnapshot: () => ({ serverId: scope.serverId, generation: 4 }),
             captureRequestAuthority: async () => ({
                 request: async (path) => {
-                    if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
+                    if (requestPathname(path) === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
                         return jsonResponse(materializationSnapshot(23, [pluginId]));
                     }
                     if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']) {
@@ -710,8 +736,8 @@ describe('active Plugin Account Availability projection hydrator', () => {
             getServerSnapshot: () => ({ serverId: scope.serverId, generation: 4 }),
             captureRequestAuthority: async () => ({
                 request: async (path) => {
-                    requestedPaths.push(path);
-                    if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
+                    requestedPaths.push(requestPathname(path));
+                    if (requestPathname(path) === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
                         return jsonResponse(materializationSnapshot(23, [pluginId]));
                     }
                     if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']) {
@@ -755,8 +781,8 @@ describe('active Plugin Account Availability projection hydrator', () => {
             getServerSnapshot: () => ({ serverId: scope.serverId, generation: 4 }),
             captureRequestAuthority: async () => ({
                 request: async (path) => {
-                    requestedPaths.push(path);
-                    if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
+                    requestedPaths.push(requestPathname(path));
+                    if (requestPathname(path) === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
                         return jsonResponse(materializationSnapshot(23, [pluginId]));
                     }
                     if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']) {
@@ -788,7 +814,7 @@ describe('active Plugin Account Availability projection hydrator', () => {
             getServerSnapshot: () => ({ serverId: scope.serverId, generation: 4 }),
             captureRequestAuthority: async () => ({
                 request: async (path) => {
-                    if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
+                    if (requestPathname(path) === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
                         return jsonResponse(materializationSnapshot(23, []));
                     }
                     if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']) {
@@ -817,7 +843,7 @@ describe('active Plugin Account Availability projection hydrator', () => {
             getServerSnapshot: () => ({ serverId: scope.serverId, generation: 4 }),
             captureRequestAuthority: async () => ({
                 request: async (path) => {
-                    if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
+                    if (requestPathname(path) === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
                         return jsonResponse(materializationSnapshot(23, []));
                     }
                     if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']) {
@@ -849,7 +875,7 @@ describe('active Plugin Account Availability projection hydrator', () => {
             getServerSnapshot: () => ({ serverId: scope.serverId, generation: 4 }),
             captureRequestAuthority: async () => ({
                 request: async (path) => {
-                    if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
+                    if (requestPathname(path) === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
                         return pendingResponse;
                     }
                     if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']) {
@@ -890,7 +916,7 @@ describe('active Plugin Account Availability projection hydrator', () => {
                 getServerSnapshot: () => ({ serverId: scope.serverId, generation: 4 }),
                 captureRequestAuthority: async () => ({
                     request: async (path) => {
-                        if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
+                        if (requestPathname(path) === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
                             if (pendingStage === 'materializations') {
                                 pendingReadStarted = true;
                                 return pendingResponse;
@@ -928,7 +954,8 @@ describe('active Plugin Account Availability projection hydrator', () => {
                     : jsonResponse(materializationSnapshot(23, [pluginId])),
             );
 
-            await expect(pending).resolves.toBeNull();
+            if (supersession === 'reset') await expect(pending).resolves.toBeNull();
+            else await expect(pending).rejects.toMatchObject({ name: 'ServerFetchReadSupersededError' });
         },
     );
 
@@ -953,11 +980,11 @@ describe('active Plugin Account Availability projection hydrator', () => {
                 request: async (path, init) => {
                     if (
                         capturedScope.accountId === scope.accountId
-                        && path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']
+                        && requestPathname(path) === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']
                     ) {
                         return firstMaterializations;
                     }
-                    if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
+                    if (requestPathname(path) === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
                         return jsonResponse(materializationSnapshot(31, [pluginId]));
                     }
                     if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']) {

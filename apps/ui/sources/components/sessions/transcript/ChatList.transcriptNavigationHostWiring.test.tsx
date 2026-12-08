@@ -32,10 +32,11 @@ const performTranscriptViewportCommandMock = vi.hoisted(() => vi.fn((_command: T
 
 let capturedNavigationRailProps: Array<{
     entries: readonly TranscriptNavigationEntry[];
+    onHistoryDemandChange: (active: boolean) => void;
     onJumpToEntry: (entry: TranscriptNavigationEntry, request: TranscriptNavigationRailJumpRequest) => void;
 }> = [];
 
-const buildChatListItemsMock = vi.fn((opts: Readonly<{
+const buildChatListItemsMock = vi.hoisted(() => vi.fn((opts: Readonly<{
     messageIdsOldestFirst?: readonly string[];
     messagesById?: Readonly<Record<string, Message>>;
 }>) => (opts.messageIdsOldestFirst ?? []).map((id) => {
@@ -47,7 +48,7 @@ const buildChatListItemsMock = vi.fn((opts: Readonly<{
         createdAt: message?.createdAt ?? 0,
         seq: typeof message?.seq === 'number' ? message.seq : null,
     };
-}));
+})));
 
 vi.mock('react-native-mmkv', () => {
     class MMKV {
@@ -84,6 +85,7 @@ vi.mock('@/components/sessions/chatListItems', async () => (
 vi.mock('./navigation/TranscriptNavigationRail', () => ({
     TranscriptNavigationRail: (props: {
         entries: readonly TranscriptNavigationEntry[];
+        onHistoryDemandChange: (active: boolean) => void;
         onJumpToEntry: (entry: TranscriptNavigationEntry, request: TranscriptNavigationRailJumpRequest) => void;
     }) => {
         capturedNavigationRailProps.push(props);
@@ -119,6 +121,7 @@ vi.mock('./navigation/TranscriptNavigationRail', () => ({
 vi.mock('@/components/sessions/transcript/navigation/TranscriptNavigationRail', () => ({
     TranscriptNavigationRail: (props: {
         entries: readonly TranscriptNavigationEntry[];
+        onHistoryDemandChange: (active: boolean) => void;
         onJumpToEntry: (entry: TranscriptNavigationEntry, request: TranscriptNavigationRailJumpRequest) => void;
     }) => {
         capturedNavigationRailProps.push(props);
@@ -182,9 +185,6 @@ vi.mock('@/components/sessions/pending/PendingMessagesTranscriptBlock', () => ({
     PendingMessagesTranscriptBlock: () => React.createElement('PendingMessagesTranscriptBlock'),
 }));
 
-vi.mock('@/components/sessions/actions/SessionActionDraftCard', () => ({
-    SessionActionDraftCard: () => React.createElement('SessionActionDraftCard'),
-}));
 
 vi.mock('@/components/sessions/transcript/motion/TranscriptMotionProvider', () => ({
     TranscriptMotionProvider: (props: React.PropsWithChildren) => React.createElement(React.Fragment, null, props.children),
@@ -302,7 +302,7 @@ function seedTranscriptMessages() {
     };
 }
 
-async function renderNavigationChatList() {
+async function renderNavigationChatList(hasOlder = false) {
     const { sync } = await import('@/sync/sync');
     const source = createTestSessionTranscriptSource({
         sessionId: 'session-1',
@@ -311,6 +311,7 @@ async function renderNavigationChatList() {
         metadata: chatListHarnessState.sessionState.metadata,
         authorship: { viewerScope: activeScope, hasOtherNamedCollaborator: false },
         history: {
+            useState: () => ({ isLoaded: true, hasOlder, isLoadingOlder: false }),
             loadOlder: (options) => sync.loadOlderMessages('session-1', options),
             loadTargetWindow: (target, options) => sync.loadTargetWindowMessages('session-1', target, options),
         },
@@ -574,7 +575,7 @@ describe('ChatList transcript navigation host wiring', () => {
         await screen.unmount();
     });
 
-    it('adds remote prior user turns from the shared history API to mounted navigation entries', async () => {
+    it('adds remote prior user turns on rail demand and jumps through the target window', async () => {
         seedTranscriptMessages();
         fetchUserMessageHistoryPageMock.mockResolvedValue({
             status: 'loaded',
@@ -598,16 +599,17 @@ describe('ChatList transcript navigation host wiring', () => {
             hasMoreNewer: true,
         });
 
-        const screen = await renderNavigationChatList();
+        const screen = await renderNavigationChatList(true);
+        expect(fetchUserMessageHistoryPageMock).not.toHaveBeenCalled();
         await act(async () => {
-            await Promise.resolve();
-            await Promise.resolve();
+            capturedNavigationRailProps.at(-1)!.onHistoryDemandChange(true);
         });
 
-        expect(fetchUserMessageHistoryPageMock).toHaveBeenCalledWith('session-1', {
+        // The history owner also passes its cancellation signal; this host test pins only the cursor.
+        expect(fetchUserMessageHistoryPageMock).toHaveBeenCalledWith('session-1', expect.objectContaining({
             limit: 40,
             beforeSeq: 7,
-        });
+        }));
         const latestRailProps = capturedNavigationRailProps.at(-1);
         expect(latestRailProps?.entries.map((entry) => ({
             kind: entry.kind,

@@ -1,5 +1,8 @@
 /** @moduleRealm daemon */
 export { canPublishSessionResumeIdentity } from './sessionIdentity.js';
+export { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
+export { compareVersions, isNewerVersion } from '@happier-dev/protocol/updates/versionComparison';
+export { sessionRuntimeScheduledWakesEqual } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import {
   createAcpToolNameInferencePreset as canonicalCreateAcpToolNameInferencePreset,
   normalizeAcpPermissionIntent as canonicalNormalizeAcpPermissionIntent,
@@ -60,6 +63,12 @@ import type { AgentExecutionRunEvent } from './executionRun.js';
 import type { AgentAcpToolNameInference } from './acpTypes.js';
 import type { JsonValue } from '../identity.js';
 
+export type {
+  AgentSessionCompactionCapability,
+  AgentSessionCompactionIdleCapability,
+  PluginAgentSessionCompactionCapabilityV2,
+} from './session.js';
+
 /** @realm any */
 export { buildAgentAccountUsageRecordId } from './accountUsage.js';
 /**
@@ -91,6 +100,7 @@ export type {
   AgentAcpRuntimeOptions,
   AgentAcpToolUpdateContentSanitizer,
   AgentAcpToolUpdatePolicy,
+  AgentAcpTerminalEvidence,
   AgentAcpUsageLimitDiagnosticDefinition,
   AgentRuntimeProtocolComposers,
 } from './acp.js';
@@ -301,6 +311,7 @@ export type {
   AgentExperimentalVendorResumeSupportInputV1,
   AgentCliSessionCommandBuildInputV1,
   AgentCliSessionCommandPluginSettingsV1,
+  AgentAccountSettingsContributionV1,
   AgentCliSessionCommandBuildOptionsResultV1,
   AgentCliSessionCommandDeclarationV1,
   AgentCliSessionCommandOptionsV1,
@@ -438,6 +449,7 @@ export const matchSessionPermissionToolIdentifier: (identifier: string, toolName
   | null = canonicalMatchSessionPermissionToolIdentifier;
 export {
   isRuntimeConfigUpdateOutcomeApplied,
+  isRuntimeConfigUpdateOutcomeDeferred,
 } from '@happier-dev/agents/runtime/session/runtimeConfigUpdateOutcome';
 export {
   resolveRecoverableTurnFailureRetryDecision,
@@ -473,11 +485,12 @@ export type {
 } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 export { resolveUsageTokenCategories } from '@happier-dev/protocol/usage/usageTokenCategories';
 export type { UsageAccountingMetadata } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+export { OPENAI_GPT56_PROMPT_CACHE_QUALIFICATION, PROMPT_CACHE_DURATIONS } from '@happier-dev/protocol/usage/coach/coachVendorFacts';
 export {
   listHappierToolAutoApprovedNamesV1,
   listHappierToolAutoApprovedNameSpellingsV1,
 } from '@happier-dev/protocol/tools/happierToolAutoApprovalV1';
-export { parseMcpToolWireNameV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
+export { formatMcpToolWireNameV1, parseMcpToolWireNameV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 export type { McpToolIdentityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 export {
   AGENT_STARTUP_FAILURE_PREVIEWS,
@@ -920,26 +933,12 @@ export type HandoffSurfaceV1 = Readonly<{
     | Promise<HandoffNativeTranscriptPathCandidateV1 | null>;
 }>;
 
-export type RuntimeOutboundTranscriptToolNormalizationV1 = Readonly<{
-  normalizeToolCallV2: (params: Readonly<{
-    protocol: 'acp' | 'claude' | 'codex';
-    provider: string;
-    toolName: string;
-    rawInput: unknown;
-    callId?: string;
-  }>) => Readonly<{
-    canonicalToolName: string;
-    input: unknown;
-  }>;
-  normalizeToolResultV2: (params: Readonly<{
-    protocol: 'acp' | 'claude' | 'codex';
-    provider: string;
-    rawToolName: string;
-    canonicalToolName: string;
-    rawOutput: unknown;
-  }>) => unknown;
-}>;
+export type { RuntimeOutboundTranscriptToolNormalizationV1 } from '@happier-dev/agents';
+export type { ToolNormalizationSourceV3 } from '@happier-dev/protocol';
 
 /** Canonical terminal paste framing; Agent runtimes must not copy escape sequences. */
 export const TERMINAL_BRACKETED_PASTE_START: string = canonicalTerminalBracketedPasteStart;
 export const TERMINAL_BRACKETED_PASTE_END: string = canonicalTerminalBracketedPasteEnd;
+
+export { extractShellCommand } from '@happier-dev/protocol/activity/shellCommand';
+export type { ResolvedMcpToolIdentityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';

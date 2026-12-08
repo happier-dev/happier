@@ -5,6 +5,10 @@ export type Copy = typeof en;
 
 
 export const en = {
+    qualityScoreTitle: "Review quality score",
+    qualityScoreDescription: "Use the lowest score or the median when multiple reviewers score a round.",
+    qualityScoreLowest: "Lowest",
+    qualityScoreMedian: "Median",
     title: 'Walkthroughs', description: 'An AI-written reading order, with an explanation beside the exact changes and optional commit proposals. Runs on the machine that has the code.',
     enabled: 'Explain changes', enabledDescription: 'Add a reading order and explanations to a comparison. Files remain available without a model.',
     model: 'Summary model', modelDescription: 'Used for explanations, walkthroughs and commit proposals.', chooseModel: 'Choose a model', sessionModel: 'Session model', searchModels: 'Search models',
@@ -52,10 +56,11 @@ export const en = {
     prefetch: 'Prepare after each turn', prefetchDescription: 'Prepares a walkthrough when the agent finishes a turn.',
     saved: 'Saved walkthroughs', savedDescription: 'Saved on this machine, including your edits.', clear: 'Clear',
     unavailableData: 'Reconnect the machine to load saved walkthroughs and costs.', costUnavailable: 'Last 7 days · cost unavailable',
-    clearTitle: 'Clear saved walkthroughs?', clearDescription: ({ machine }: { machine: string }) => `Delete saved walkthroughs and your manual edits on ${machine}, plus your review marks for those comparisons. Other machines are not affected.`,
+    clearTitle: 'Clear saved walkthroughs?', clearDescription: ({ machine }: { machine: string }) => `Delete the selected saved walkthroughs and your manual edits on ${machine}. Your review marks are cleared for comparisons with no saved walkthrough left on this machine. Saved walkthroughs on other machines stay.`,
     savedCount: ({ count, bytes }: { count: number; bytes: string }) => `${count} saved · ${bytes}`,
     cost: ({ amount, partial }: { amount: string; partial: boolean }) => `Last 7 days · ${amount}${partial ? ' · some costs unavailable' : ''}`,
     clearFailed: 'Some walkthroughs could not be cleared. Reload and try again.',
+    clearMarksCleanupFailed: 'Some walkthroughs were deleted, but their review marks could not be cleared. Retry to clear those marks.',
 };
 
 

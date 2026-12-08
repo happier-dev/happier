@@ -1,3 +1,4 @@
+import { decodeMachineStoredContent, decodeSessionStoredContent } from '@/storage/sessionMachineStoredContent';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { isPlainMachineDataKeyMarker } from '@happier-dev/protocol/machines/machineStoredContent';
@@ -30,13 +31,16 @@ import {
     type FreshBoundLayout1SessionCreateRejection,
 } from "@/app/session/create/prepareLayout1SessionCreate";
 import { inTx } from "@/storage/inTx";
+import { inReadSnapshot } from '@/storage/inTx';
+import { readInitialSessionAccessFenceAccountIdsInTx } from '@/app/session/access/sessionAccessGrantService';
+import { prepareNewbornSessionLifecyclePoolSelections, type SessionLifecyclePoolTransport } from '@/app/automations/automationSessionLifecycleAdmission';
 import { readRunnerBrokerReadinessProjectionInTx } from "@/app/teams/credentials/runnerBrokerReadinessAuthorization";
 import {
     readRunnerCreatorCurrentnessInTx,
     reconcileRunnerActivationCurrentnessInTx,
 } from "./activationCurrentness";
 import {
-    verifyRunnerBrokerReadinessCurrentnessInTx,
+    verifyRunnerBrokerReadinessForCurrentActivation,
     verifyRunnerReadinessForActivation,
 } from "./runnerBrokerReadinessVerification";
 import { readRunnerActivationAuthentication } from "./activationAuthentication";
@@ -122,11 +126,19 @@ export async function materializeEphemeralRunner(params: Readonly<{
     request: unknown;
     authentication: SessionAccessAuthentication;
     env: NodeJS.ProcessEnv;
+    poolTransport?: SessionLifecyclePoolTransport;
 }>): Promise<MaterializeEphemeralRunnerResult> {
     const parsed = RunnerMaterializationRequestV1Schema.safeParse(params.request);
     if (!parsed.success) return { status: "invalid_request" };
     const request = parsed.data;
     const bootstrap = storedRunnerBootstrap(request);
+    const audienceAccountIds = params.poolTransport ? await inReadSnapshot(tx =>
+        readInitialSessionAccessFenceAccountIdsInTx(tx, request.session)) : [];
+    const presetPoolSelections = params.poolTransport ? await prepareNewbornSessionLifecyclePoolSelections({
+        accountId: params.creatorAccountId, audienceAccountIds, initialTriggers: [],
+        requestKey: `${params.creatorAccountId}:${request.activationId}:sessionStarted`,
+        transport: params.poolTransport,
+    }) : undefined;
     try {
         return await inTx(async (tx): Promise<MaterializeEphemeralRunnerResult> => {
             await acquireAccountSessionOwnerMetadataFenceInTx(tx, params.creatorAccountId, "content");
@@ -155,8 +167,8 @@ export async function materializeEphemeralRunner(params: Readonly<{
 
             if (row.state === "materialized") {
                 const [session, machine, accessKey] = await Promise.all([
-                    tx.session.findFirst({ where: { id: row.sessionId, accountId: row.creatorAccountId } }),
-                    tx.machine.findFirst({ where: { id: row.machineId, accountId: row.creatorAccountId, kind: "ephemeral_session_runner" } }),
+                    tx.session.findFirst({ where: { id: row.sessionId, accountId: row.creatorAccountId } }).then(decodeSessionStoredContent),
+                    tx.machine.findFirst({ where: { id: row.machineId, accountId: row.creatorAccountId, kind: "ephemeral_session_runner" } }).then(decodeMachineStoredContent),
                     tx.accessKey.findUnique({ where: { accountId_machineId_sessionId: {
                         accountId: row.creatorAccountId, machineId: row.machineId, sessionId: row.sessionId,
                     } } }),
@@ -202,10 +214,7 @@ export async function materializeEphemeralRunner(params: Readonly<{
             // sources, Machines and endpoint identities without another receipt or
             // a network call while database locks are held.
             const brokerRequest = verifiedReadiness.payload.brokerReadinessRequest;
-            const verifiedBroker = await verifyRunnerBrokerReadinessCurrentnessInTx(tx, {
-                activationId: row.id,
-                request: brokerRequest,
-            });
+            const verifiedBroker = verifyRunnerBrokerReadinessForCurrentActivation(row, brokerRequest);
             if (!verifiedBroker
                 || verifiedBroker.creatorAccountId !== row.creatorAccountId
                 || verifiedBroker.resourceId !== review.credentialSelectionBinding.resourceId
@@ -269,6 +278,7 @@ export async function materializeEphemeralRunner(params: Readonly<{
                 machineId: row.machineId,
                 installationId: claim.data.payload.installation.installationId,
                 installationPublicKey: claim.data.payload.installation.publicKey,
+                installationXWingPublicKey: claim.data.payload.installation.installationXWingPublicKey,
                 installationProof: claim.data.payload.installation.proof,
                 replacesMachineId: null,
                 replacementReason: null,
@@ -312,6 +322,7 @@ export async function materializeEphemeralRunner(params: Readonly<{
                 prepared: prepared.prepared,
                 sessionId: row.sessionId,
                 authentication: readRunnerActivationAuthentication(row, params.env),
+                presetPoolSelections,
             });
             if (session.kind !== "created") return projectSessionCreateRejection(session.rejection);
 

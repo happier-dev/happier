@@ -3,12 +3,21 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Writable } from 'node:stream';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 
 import type {
   BrowserRecordingMachineLiveStreamCaptureSourceV1,
   BrowserRecordingSessionV1,
 } from '@happier-dev/protocol';
 import { describe, expect, it, vi } from 'vitest';
+
+import { writeH264EncoderProbeFixture } from '@/daemon/recording/h264Encoder.testkit';
+
+vi.mock('node:child_process', async importOriginal => {
+  const { stubH264EncoderProbe } = await import('@/daemon/recording/h264Encoder.testkit');
+  return stubH264EncoderProbe(await importOriginal<typeof import('node:child_process')>());
+});
 
 import type { MachineLiveStreamRegisteredCaptureSource } from '../../../peer/mediation/stream/captureRegistry';
 
@@ -35,8 +44,6 @@ function createRecording(): BrowserRecordingSessionV1 {
     retentionClass: 'preSend',
     redactionLevel: 'metadataOnly',
     policyState: 'allowed',
-    maxDurationMs: 30_000,
-    maxBytes: 16_000_000,
     actionChapters: [],
     relatedReferences: [],
   };
@@ -48,7 +55,7 @@ const captureSource: BrowserRecordingMachineLiveStreamCaptureSourceV1 = {
   sourceId: 'source_1',
 };
 
-const registeredSource: MachineLiveStreamRegisteredCaptureSource = {
+const registeredSource = {
   sourceId: 'source_1',
   streamFamily: 'simulator.preview',
   capabilities: {
@@ -64,7 +71,7 @@ const registeredSource: MachineLiveStreamRegisteredCaptureSource = {
   adapter: {
     start: vi.fn(),
   },
-};
+} satisfies MachineLiveStreamRegisteredCaptureSource;
 
 class FakeFfmpegProcess extends EventEmitter {
   readonly chunks: Buffer[] = [];
@@ -100,6 +107,7 @@ class FakeFfmpegProcess extends EventEmitter {
       originalWrite(chunk, encodingOrCallback as BufferEncoding, callback);
       return this.writeReturns;
     }) as Writable['write'];
+    queueMicrotask(() => this.emit('spawn'));
   }
 }
 
@@ -108,8 +116,48 @@ function outputPathFromArgs(args: readonly string[]): string {
 }
 
 describe('browser recording ffmpeg stream encoder', () => {
-  it('writes machine-live-stream MJPEG frames to a local video/webm artifact through bundled ffmpeg', async () => {
-    const { createFfmpegBrowserRecordingStreamFrameEncoderFactory } = await import('./ffmpegStreamEncoder');
+  it.for([[16, 16, 16, 16], [1280, 577, 1280, 577], [1279, 576, 1279, 576], [1279, 577, 1279, 577],
+    [1281, 577, 800, 601], [800, 601, 1281, 577]])('encodes playable changing frames at %i×%i resized to %i×%i', async ([width, height, nextWidth, nextHeight], { skip }) => {
+    const { resolveFfmpegStaticBinaryPath } = await import('../../../runtime/ffmpegStatic');
+    const { createFfmpegBrowserRecordingStreamFrameEncoderFactory } = await import('../../../recording/ffmpegStreamEncoder');
+    const binary = await resolveFfmpegStaticBinaryPath();
+    // Source-only developer/test installs may omit this optional runtime payload.
+    // This case certifies real playback only where the installed encoder is available.
+    if (!binary) return skip(true, 'installed ffmpeg-static payload unavailable; playback not verified');
+    const run = promisify(execFile);
+    const workingDirectory = await mkdtemp(join(tmpdir(), 'happier-browser-real-encoder-'));
+    try {
+      const frame = async (color: string, frameWidth: number, frameHeight: number) => (await run(binary, ['-f', 'lavfi', '-i', `color=c=${color}:s=${frameWidth}x${frameHeight},format=rgb24`,
+        '-frames:v', '1', '-pix_fmt', 'yuvj444p', '-f', 'image2pipe', '-vcodec', 'mjpeg', 'pipe:1'], { encoding: 'buffer' })).stdout;
+      const factory = createFfmpegBrowserRecordingStreamFrameEncoderFactory({ workingDirectory });
+      const encoder = await factory({ recording: createRecording(), captureSource, registeredSource, outputMimeType: 'video/webm' });
+      encoder.appendFrame({ sequence: 1, timestampMs: 1_000, payloadKind: 'image_keyframe', payload: await frame('red', width, height) });
+      encoder.appendFrame({ sequence: 2, timestampMs: 1_500, payloadKind: 'image_keyframe', payload: await frame('blue', nextWidth, nextHeight) });
+      const output = await encoder.finish({ recording: createRecording(), frameCount: 2, durationMs: 1_000 });
+      try {
+        if (output.source.kind !== 'local-file') throw new Error('expected recorded video file');
+        expect(output.source.mimeType).toBe('video/mp4');
+        const inspection = await run(binary, ['-hide_banner', '-i', output.source.path, '-map', '0:v:0', '-c', 'copy', '-f', 'null', '-']);
+        expect(inspection.stderr).toMatch(/Input #0, mov,mp4,/u);
+        expect(inspection.stderr).toMatch(/Video: h264\b/u);
+        const picture = (await run(binary, ['-hide_banner', '-loglevel', 'error', '-i', output.source.path, '-frames:v', '1', '-f', 'image2pipe', '-vcodec', 'ppm', 'pipe:1'],
+          { encoding: 'buffer', maxBuffer: (width + 1) * (height + 1) * 3 + 1024 })).stdout;
+        expect(picture.subarray(0, 40).toString('ascii').split('\n').slice(0, 3)).toEqual([
+          'P6', `${width + width % 2} ${height + height % 2}`, '255',
+        ]);
+        const decoded = (await run(binary, ['-hide_banner', '-loglevel', 'error', '-i', output.source.path, '-vf', 'scale=16:16', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'],
+          { encoding: 'buffer' })).stdout;
+        const frameBytes = 16 * 16 * 3;
+        expect(decoded.length).toBe(12 * frameBytes);
+        expect(decoded[0]).toBeGreaterThan(decoded[2]);
+        const last = decoded.length - frameBytes;
+        expect(decoded[last + 2]).toBeGreaterThan(decoded[last]);
+      } finally { await output.cleanup?.(); }
+    } finally { await rm(workingDirectory, { recursive: true, force: true }); }
+  });
+
+  it('writes machine-live-stream MJPEG frames to a local H.264 MP4 artifact through bundled ffmpeg', async () => {
+    const { createFfmpegBrowserRecordingStreamFrameEncoderFactory } = await import('../../../recording/ffmpegStreamEncoder');
     const workingDirectory = await mkdtemp(join(tmpdir(), 'happier-browser-ffmpeg-encoder-'));
     const spawned: FakeFfmpegProcess[] = [];
     const spawnFfmpeg = vi.fn((binaryPath: string, args: readonly string[]) => {
@@ -121,7 +169,7 @@ describe('browser recording ffmpeg stream encoder', () => {
     try {
       const factory = createFfmpegBrowserRecordingStreamFrameEncoderFactory({
         workingDirectory,
-        resolveFfmpegBinaryPath: async () => '/bundled/ffmpeg',
+        resolveFfmpegBinaryPath: async () => writeH264EncoderProbeFixture(workingDirectory),
         spawnFfmpeg,
         randomId: () => 'uuid_1',
       });
@@ -152,23 +200,27 @@ describe('browser recording ffmpeg stream encoder', () => {
       });
 
       expect(spawnFfmpeg).toHaveBeenCalledWith(
-        '/bundled/ffmpeg',
-        expect.arrayContaining(['-f', 'mjpeg', '-i', 'pipe:0', '-f', 'webm']),
-        expect.objectContaining({ stdio: ['pipe', 'ignore', 'ignore'] }),
+        join(workingDirectory, 'fixture-ffmpeg'),
+        expect.arrayContaining(['-f', 'mjpeg', '-i', 'pipe:0', 'libx264', 'mp4']),
+        expect.objectContaining({ stdio: ['pipe', 'ignore', 'pipe'] }),
       );
+      const expectedFrames = Buffer.concat([
+        ...Array.from({ length: 6 }, () => Buffer.from('first-frame')),
+        ...Array.from({ length: 18 }, () => Buffer.from('second-frame')),
+      ]);
       expect(output).toMatchObject({
-        byteSize: 'first-framesecond-frame'.length,
+        byteSize: expectedFrames.length,
         source: {
           kind: 'local-file',
-          mimeType: 'video/webm',
-          fileNameHint: 'browser-recording-recording_1.webm',
+          mimeType: 'video/mp4',
+          fileNameHint: expect.stringMatching(/\.mp4$/),
         },
       });
       expect(output.source.kind).toBe('local-file');
       if (output.source.kind !== 'local-file') return;
       expect(output.source.path).toContain(join(workingDirectory, '.happier', 'tmp', 'browser-recordings'));
       expect(JSON.stringify(output)).not.toContain(Buffer.from('first-frame').toString('base64'));
-      await expect(readFile(output.source.path)).resolves.toEqual(Buffer.from('first-framesecond-frame'));
+      await expect(readFile(output.source.path)).resolves.toEqual(expectedFrames);
       await output.cleanup?.();
       await expect(stat(output.source.path)).rejects.toMatchObject({ code: 'ENOENT' });
       expect(spawned).toHaveLength(1);
@@ -179,7 +231,7 @@ describe('browser recording ffmpeg stream encoder', () => {
   });
 
   it('fails closed when bundled ffmpeg is unavailable', async () => {
-    const { createFfmpegBrowserRecordingStreamFrameEncoderFactory } = await import('./ffmpegStreamEncoder');
+    const { createFfmpegBrowserRecordingStreamFrameEncoderFactory } = await import('../../../recording/ffmpegStreamEncoder');
     const workingDirectory = await mkdtemp(join(tmpdir(), 'happier-browser-ffmpeg-encoder-missing-'));
 
     try {
@@ -194,21 +246,41 @@ describe('browser recording ffmpeg stream encoder', () => {
         captureSource,
         registeredSource,
         outputMimeType: 'video/webm',
-      })).rejects.toThrow('Browser recording ffmpeg encoder is unavailable.');
+      })).rejects.toMatchObject({ code: 'encoder_unavailable' });
     } finally {
       await rm(workingDirectory, { recursive: true, force: true });
     }
   });
 
+  it('does not admit an encoder whose process cannot spawn', async () => {
+    const { createFfmpegBrowserRecordingStreamFrameEncoderFactory } = await import('../../../recording/ffmpegStreamEncoder');
+    const workingDirectory = await mkdtemp(join(tmpdir(), 'happier-browser-ffmpeg-spawn-fail-'));
+    try {
+      const factory = createFfmpegBrowserRecordingStreamFrameEncoderFactory({ workingDirectory,
+        resolveFfmpegBinaryPath: async () => writeH264EncoderProbeFixture(workingDirectory),
+        spawnFfmpeg: () => {
+          const child = new EventEmitter();
+          queueMicrotask(() => {
+            child.emit('error', new Error('spawn ENOENT'));
+            child.emit('close', -2, null);
+          });
+          return Object.assign(child, { stdin: new Writable({ write: (_chunk, _encoding, done) => done() }), kill: () => false });
+        },
+      });
+      await expect(factory({ recording: createRecording(), outputMimeType: 'video/webm' }))
+        .rejects.toThrow('Browser recording ffmpeg encoder failed.');
+    } finally { await rm(workingDirectory, { recursive: true, force: true }); }
+  });
+
   it('removes partial output and surfaces a generic error when ffmpeg fails', async () => {
-    const { createFfmpegBrowserRecordingStreamFrameEncoderFactory } = await import('./ffmpegStreamEncoder');
+    const { createFfmpegBrowserRecordingStreamFrameEncoderFactory } = await import('../../../recording/ffmpegStreamEncoder');
     const workingDirectory = await mkdtemp(join(tmpdir(), 'happier-browser-ffmpeg-encoder-fail-'));
     const spawnFfmpeg = vi.fn((_binaryPath: string, args: readonly string[]) => new FakeFfmpegProcess(outputPathFromArgs(args), 1));
 
     try {
       const factory = createFfmpegBrowserRecordingStreamFrameEncoderFactory({
         workingDirectory,
-        resolveFfmpegBinaryPath: async () => '/private/path/to/ffmpeg',
+        resolveFfmpegBinaryPath: async () => writeH264EncoderProbeFixture(workingDirectory),
         spawnFfmpeg,
         randomId: () => 'uuid_2',
       });
@@ -238,8 +310,8 @@ describe('browser recording ffmpeg stream encoder', () => {
     }
   });
 
-  it('kills ffmpeg and throws when stdin backpressure is exceeded', async () => {
-    const { createFfmpegBrowserRecordingStreamFrameEncoderFactory } = await import('./ffmpegStreamEncoder');
+  it('stores a frame accepted by stdin when its write signals backpressure', async () => {
+    const { createFfmpegBrowserRecordingStreamFrameEncoderFactory } = await import('../../../recording/ffmpegStreamEncoder');
     const workingDirectory = await mkdtemp(join(tmpdir(), 'happier-browser-ffmpeg-encoder-backpressure-'));
     const spawned: FakeFfmpegProcess[] = [];
     const spawnFfmpeg = vi.fn((_binaryPath: string, args: readonly string[]) => {
@@ -251,7 +323,7 @@ describe('browser recording ffmpeg stream encoder', () => {
     try {
       const factory = createFfmpegBrowserRecordingStreamFrameEncoderFactory({
         workingDirectory,
-        resolveFfmpegBinaryPath: async () => '/bundled/ffmpeg',
+        resolveFfmpegBinaryPath: async () => writeH264EncoderProbeFixture(workingDirectory),
         spawnFfmpeg,
       });
       const encoder = await factory({
@@ -266,9 +338,11 @@ describe('browser recording ffmpeg stream encoder', () => {
         timestampMs: 1_000,
         payloadKind: 'image_keyframe',
         payload: Buffer.from('frame'),
-      })).toThrow('Browser recording ffmpeg encoder backpressure exceeded.');
-      expect(spawned[0]?.kill).toHaveBeenCalledWith('SIGKILL');
-      await encoder.discard({ recording: createRecording(), reason: 'capture_failed' });
+      })).not.toThrow();
+      const output = await encoder.finish({ recording: createRecording(), frameCount: 1, durationMs: 1_000 });
+      expect(output.byteSize).toBe(12 * Buffer.byteLength('frame'));
+      expect(spawned[0]?.kill).not.toHaveBeenCalled();
+      await output.cleanup?.();
     } finally {
       await rm(workingDirectory, { recursive: true, force: true });
     }

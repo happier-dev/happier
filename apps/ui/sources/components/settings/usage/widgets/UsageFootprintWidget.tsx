@@ -1,16 +1,17 @@
 import * as React from 'react';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { UsageFootprintBody } from '@happier-dev/plugin-ui/presentation';
+import { formatHappierDataValue, UsageFootprintBody } from '@happier-dev/plugin-ui/presentation';
 import { Typography } from '@/constants/Typography';
 import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { formatTokenCount } from '@/utils/format/usageNumbers';
-import { t } from '@/text';
+import { resolveUsageMeasuredTokens } from '@/sync/api/account/usageMeasuredTokens';
+import { getPreferredLanguage, t } from '@/text';
 import {
   UsageBodyInsufficient,
   UsageCoverageLine,
-  usagePeriodPhrase,
   useUsagePluginTheme,
   type UsageBodyProps,
+  joinUsageCaption, useUsageCardCaptionFacts,
 } from './usageBodyKit';
 
 /**
@@ -22,7 +23,8 @@ export function UsageFootprintWidget(props: UsageBodyProps) {
   const { theme } = useUnistyles();
   const chartTheme = useUsagePluginTheme();
   const footprint = props.slice.howYouWork?.footprint ?? null;
-  useWidgetFrameBodyCaption(footprint ? usagePeriodPhrase(props.query) : null);
+  const { period } = useUsageCardCaptionFacts(props.query);
+  useWidgetFrameBodyCaption(joinUsageCaption(period));
   if (!footprint) {
     return (
       <UsageBodyInsufficient
@@ -32,16 +34,18 @@ export function UsageFootprintWidget(props: UsageBodyProps) {
       />
     );
   }
-  const tokens = footprint.coverage.accountedTokens.total;
+  const tokens = resolveUsageMeasuredTokens(footprint.coverage.accountedTokens).total;
+  const accountedTokens = formatTokenCount(tokens);
+  const exact = tokens === null ? null : formatHappierDataValue(tokens, getPreferredLanguage());
   return (
-    <UsageFootprintBody theme={chartTheme} testID={props.testID} accountedTokens={formatTokenCount(tokens)}
-      spacing={{ head: theme.space.s12, detail: theme.space.s4 }}
-      badgeColor={theme.colors.text.secondary} badgeBackgroundColor={theme.colors.surface.inset}
+    <UsageFootprintBody theme={chartTheme} testID={props.testID} accountedTokens={accountedTokens}
+      accountedTokensDatum={exact === null || accountedTokens.includes(exact) ? undefined : { label: t('usage.board.howYouWork.footprintAccounted'),
+        value: `${exact} ${t('usage.tokens').toLocaleLowerCase()}`, subtitle: t('usage.board.howYouWork.footprintProxyDetail') }}
+      spacing={{ detail: theme.space.s4 }}
       textStyles={{ title: styles.title, reason: styles.reason, methodTitle: styles.methodTitle }}
       labels={{
         title: t('usage.board.howYouWork.footprintInsufficientTitle'),
         reason: t('usage.board.howYouWork.footprintInsufficientReason'),
-        noEstimate: t('usage.board.howYouWork.footprintNoEstimate'),
         accounted: t('usage.board.howYouWork.footprintAccounted'),
         tokensUnit: t('usage.tokens').toLocaleLowerCase(),
         proxy: t('usage.board.howYouWork.footprintProxy'),

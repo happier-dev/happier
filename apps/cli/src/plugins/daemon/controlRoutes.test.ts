@@ -13,7 +13,7 @@ vi.mock('@/plugins/runtime/invocation/actions/executeContributedAction', () => (
 
 vi.mock('@/plugins/runtime/reload/singleton', () => ({
   pluginReloadController: {
-    tryAcquireRuntimeRegistry: appliedRuntimeMock.tryAcquire,
+    acquireExecutableRuntimeRegistry: async () => appliedRuntimeMock.tryAcquire(),
   },
 }));
 
@@ -90,6 +90,12 @@ const acceptedRequests: ReadonlyArray<Readonly<{
   payload: Readonly<Record<string, unknown>>;
   result: unknown;
 }>> = [{
+  name: 'exact marketplace pointer without caller-described listing authority',
+  url: PLUGIN_CHANGE_REQUEST_URL,
+  owner: 'requestPluginChange',
+  payload: { kind: 'installMarketplace', sourceId: 'catalog', pluginId: 'acme.example', packageName: '@acme/example', version: '1.2.3' },
+  result: committedGeneration,
+}, {
   name: 'destructive uninstall',
   url: PLUGIN_CHANGE_REQUEST_URL,
   owner: 'requestPluginChange',
@@ -342,7 +348,7 @@ describe('registerDaemonPluginChangeRoutes', () => {
       kind: 'registerWorkspace',
       projectRoot: '/workspace/project',
       trust: 'accept',
-    });
+    }, expect.any(AbortSignal));
 
     const unregister = await app.inject({
       method: 'POST',
@@ -353,7 +359,7 @@ describe('registerDaemonPluginChangeRoutes', () => {
     expect(controlPluginDevelopment).toHaveBeenLastCalledWith({
       kind: 'unregisterExplicit',
       rootPath: '/workspace/plugin',
-    });
+    }, expect.any(AbortSignal));
   });
 
   it('projects a daemon-owned pending change status without creating another request', async () => {
@@ -491,7 +497,7 @@ describe('registerDaemonPluginChangeRoutes', () => {
 
     expect(response.statusCode).toBe(200);
     expect(response.json()).toEqual(row.result);
-    expect(owners[row.owner]).toHaveBeenCalledWith(row.payload);
+    expect(owners[row.owner].mock.calls[0]?.[0]).toEqual(row.payload);
     expect(requireAuth).toHaveBeenCalledOnce();
   });
 
@@ -540,7 +546,7 @@ describe('registerDaemonPluginChangeRoutes', () => {
 
     expect(response.statusCode).toBe(200);
     expect(response.json()).toEqual(row.result);
-    expect(owners.decidePluginChange).toHaveBeenCalledWith(row.payload);
+    expect(owners.decidePluginChange).toHaveBeenCalledWith(row.payload, expect.any(AbortSignal));
   });
 
   /**
@@ -627,13 +633,13 @@ describe('registerDaemonPluginChangeRoutes', () => {
     });
 
     expect(response.statusCode).toBe(200);
-    expect(appliedRuntimeMock.execute).toHaveBeenCalledWith({
+    expect(appliedRuntimeMock.execute).toHaveBeenCalledWith(expect.objectContaining({
       runtimeRegistry: appliedRegistry,
       actionId: 'acme.example/echo',
       input: { value: 'hello' },
       expectedContributorOccurrenceId: 'occurrence-g',
-      context: { surface: 'cli' },
-    });
+      context: expect.objectContaining({ surface: 'cli' }),
+    }));
     expect(appliedRuntimeMock.release).toHaveBeenCalledOnce();
   });
 });

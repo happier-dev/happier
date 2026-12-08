@@ -35,6 +35,8 @@ describe('happier session list (integration)', () => {
     const machineKeySeed = new Uint8Array(32).fill(8);
     const recipientPublicKey = deriveBoxPublicKeyFromSeed(machineKeySeed);
     const envelope = sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'session',
+      suite: 'legacy',
       dataKey: dek,
       recipientPublicKey,
       randomBytes: (length) => new Uint8Array(length).fill(5),
@@ -330,7 +332,7 @@ describe('happier session list (integration)', () => {
       expect(result, JSON.stringify(result)).toMatchObject({ ok: true, data: { attentionHasNext: true } });
       expect(queryRequests).toEqual([{
         v: 1, storage: 'active', includeInactive: false, scope: 'my_work',
-        attention: 'any', audiences: [], tagIds: [], attentionCursor: 'cursor_v1_attention-next',
+        attention: 'any', audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, attentionCursor: 'cursor_v1_attention-next',
       }]);
     } finally {
       output.restore();

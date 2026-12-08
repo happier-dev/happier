@@ -96,6 +96,7 @@ test('expo ota update passes the canonical EAS build-profile env that affects fi
       cwd: repoRoot,
       env: {
         ...buildCleanEnv(),
+        npm_execpath: path.join(stub.binDir, 'pnpm'),
         PATH: `${stub.binDir}:${process.env.PATH ?? ''}`,
       },
       encoding: 'utf8',
@@ -135,6 +136,7 @@ test('expo ota update passes identity env for publicdev without forcing internal
       cwd: repoRoot,
       env: {
         ...buildCleanEnv(),
+        npm_execpath: path.join(stub.binDir, 'pnpm'),
         PATH: `${stub.binDir}:${process.env.PATH ?? ''}`,
       },
       encoding: 'utf8',
@@ -164,7 +166,7 @@ test('expo ota update forwards an explicit maintenance runtime version when requ
     [
       path.join(repoRoot, 'scripts', 'pipeline', 'expo', 'ota-update.mjs'),
       '--environment',
-      'preview',
+      'dev',
       '--interactive',
       'true',
       '--platform',
@@ -178,6 +180,7 @@ test('expo ota update forwards an explicit maintenance runtime version when requ
       cwd: repoRoot,
       env: {
         ...buildCleanEnv(),
+        npm_execpath: path.join(stub.binDir, 'pnpm'),
         PATH: `${stub.binDir}:${process.env.PATH ?? ''}`,
       },
       encoding: 'utf8',
@@ -188,8 +191,8 @@ test('expo ota update forwards an explicit maintenance runtime version when requ
 
   const envLog = fs.readFileSync(stub.envLogPath, 'utf8').replace(/\r/g, '');
   const npxLog = fs.readFileSync(stub.npxLogPath, 'utf8').replace(/\r/g, '');
-  assert.match(npxLog, /update --channel preview --platform android/);
-  assert.match(envLog, /^APP_ENV=preview$/m);
-  assert.match(envLog, /^EXPO_UPDATES_CHANNEL=preview$/m);
+  assert.match(npxLog, /update --channel dev --platform android/);
+  assert.match(envLog, /^APP_ENV=publicdev$/m);
+  assert.match(envLog, /^EXPO_UPDATES_CHANNEL=dev$/m);
   assert.match(envLog, /^HAPPIER_EXPO_RUNTIME_VERSION=18$/m);
 });

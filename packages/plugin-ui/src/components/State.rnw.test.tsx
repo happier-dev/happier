@@ -13,7 +13,7 @@ import { HappierStatus } from '../presentation/status/Status.js';
 import type { PluginUiPresentationHost } from '../presentationHost/context.js';
 import { defineHappierScene, defineHappierSceneProp, type HappierSceneRenderRequest } from '../presentation/state/scenes.js';
 import { PluginUiProvider, PluginUiProviderInternal } from './PluginUiProvider.js';
-import { Button, EmptyState, ErrorState, FreshnessLine, LoadingState, Spinner, State, Status } from './index.js';
+import { Button, EmptyState, ErrorState, FreshnessLine, LoadingState, Spinner, State, Status, SurfaceState } from './index.js';
 import { SceneArt } from './State.js';
 import { PluginUiSurfaceNoticeContext } from '../presentationHost/surfaceNotice.js';
 
@@ -77,7 +77,8 @@ describe('plugin-ui resource state renders real React Native semantics', () => {
       await mount.render(<PluginUiProvider hostApi={hostApi} context={context}><Harness /><Refresh /></PluginUiProvider>);
       await act(async () => { mount.container.querySelector<HTMLElement>('[data-testid="refresh-resource"]')?.click(); });
       expect(mount.container.querySelector('[data-testid="hook-content"]')?.textContent).toBe('Ready');
-      expect(mount.container.textContent).toContain('Machine offline');
+      expect(mount.container.textContent).toContain('Plugin content may be out of date');
+      expect(mount.container.textContent).not.toContain('Machine offline');
     } finally { mount.unmount(); }
     function Refresh() {
       const { refresh } = usePluginResource('reviews');
@@ -108,7 +109,8 @@ describe('plugin-ui resource state renders real React Native semantics', () => {
       expect(mount.container.textContent).toContain('Contenu à actualiser');
       await mount.render(render({ value, freshness: 'stale', pending: 'idle', subscription: 'reconnecting', error: { code: 'unavailable', message: 'Machine offline' } }));
       expect(mount.container.querySelector('[data-testid="retained"]')).toBe(retained);
-      expect(mount.container.textContent).toContain('Machine offline');
+      expect(mount.container.textContent).toContain('Contenu à actualiser');
+      expect(mount.container.textContent).not.toContain('Machine offline');
       expect(mount.container.querySelector('[role="progressbar"]')).toBeNull();
       await mount.render(render({ value, freshness: 'fresh', pending: 'idle', subscription: 'ended' }));
       expect(mount.container.querySelector('[data-testid="retained"]')).toBe(retained);
@@ -423,6 +425,27 @@ describe('plugin-ui resource state renders real React Native semantics', () => {
     mount.unmount();
   });
 
+  it('draws the Details disclosure with the host caret at its compact density, turning with the open state', async () => {
+    const mount = mountInHost(
+      <ErrorState title="The list could not be read" details="host_api_method_unavailable" />,
+      {
+        renderDisclosureCaret: ({ expanded, density }) => (
+          <i data-testid="host-caret" data-expanded={String(expanded)} data-density={density} />
+        ),
+      },
+    );
+    try {
+      const toggle = mount.container.querySelector<HTMLElement>('[aria-expanded="false"]')!;
+      const caret = () => toggle.querySelector('[data-testid="host-caret"]');
+      expect(caret()?.getAttribute('data-density')).toBe('compact');
+      expect(caret()?.getAttribute('data-expanded')).toBe('false');
+      await act(async () => { toggle.click(); });
+      expect(caret()?.getAttribute('data-expanded')).toBe('true');
+    } finally {
+      mount.unmount();
+    }
+  });
+
   it('offers a status notice its next action beside the sentence, outside the live region', () => {
     const mount = mountSurface(
       <Status
@@ -536,6 +559,59 @@ describe('plugin states take the container they are mounted in (lab 5 host primi
     mount.unmount();
   });
 
+  it('offers every state\'s way forward quiet in a container that never owns its page\'s primary (a widget card)', () => {
+    const fillOf = (element: ReactNode, host: Partial<PluginUiPresentationHost>) => {
+      const mount = mountInHost(element, host);
+      const fill = getComputedStyle(mount.container.querySelector<HTMLElement>('[data-testid="next"]')!).backgroundColor;
+      mount.unmount();
+      return fill;
+    };
+    const authored = (variant?: 'secondary') => <EmptyState title="No tasks here"
+      action={<Button testID="next" title="New task" {...(variant ? { variant } : {})} onPress={() => {}} />} />;
+    const structured = <SurfaceState kind="empty" title="No tasks here" action={{ testID: 'next', label: 'New task', onPress: () => {} }} />;
+    const quietFill = fillOf(authored('secondary'), { stateSize: 'pane' });
+    // Outside such a container an empty state's one step stays its invitation.
+    expect(fillOf(authored(), { stateSize: 'pane' })).not.toBe(quietFill);
+    expect(fillOf(structured, { stateSize: 'pane' })).not.toBe(quietFill);
+    // Inside it, the author's own primary and the structured step both draw quiet, with no per-widget variant.
+    expect(fillOf(authored(), { stateSize: 'pane', stateActions: 'quiet' })).toBe(quietFill);
+    expect(fillOf(structured, { stateSize: 'pane', stateActions: 'quiet' })).toBe(quietFill);
+  });
+
+  it('gives a page empty state the Machine recovery as its one primary when its action needs a Machine', async () => {
+    let added = 0;
+    const host: Partial<PluginUiPresentationHost> = {
+      readMachineResourceRecovery: () => ({
+        description: 'Add or connect a machine to use this here.',
+        action: { label: 'Add a machine', testID: 'host-add-machine', onPress: () => { added += 1; } },
+      }),
+    };
+    const primaryFill = (() => {
+      const mount = mountInHost(<EmptyState layout="page" title="Talk to your sessions"
+        action={<Button testID="host-add-machine" title="Connect a bot" onPress={() => {}} />} />, host);
+      const fill = getComputedStyle(mount.container.querySelector<HTMLElement>('[data-testid="host-add-machine"]')!).backgroundColor;
+      mount.unmount();
+      return fill;
+    })();
+    const mount = mountInHost(<EmptyState layout="page" title="Talk to your sessions"
+      resourceError={{ code: 'unavailable', readinessCause: 'machine_not_ready', message: 'Resource execution is unavailable' }}
+      action={<Button testID="connect-bot" title="Connect a bot" onPress={() => {}} />} />, host);
+    const recovery = mount.container.querySelector<HTMLElement>('[data-testid="host-add-machine"]');
+    expect(recovery, 'the recovery takes the action\'s place').not.toBeNull();
+    // The action that cannot succeed yet is not offered beside it, and the host diagnostic never shows.
+    expect(mount.container.querySelector('[data-testid="connect-bot"]')).toBeNull();
+    expect(mount.container.textContent).not.toContain('Resource execution is unavailable');
+    // It is the page's one primary, not a quiet line link.
+    expect(getComputedStyle(recovery!).backgroundColor).toBe(primaryFill);
+    // Its reason follows it as the note, as the lab's prerequisite line does.
+    const note = [...mount.container.querySelectorAll<HTMLElement>('div')].find(node => node.textContent === 'Add or connect a machine to use this here.');
+    expect(note).toBeDefined();
+    expect(recovery!.compareDocumentPosition(note!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await act(async () => { recovery!.click(); });
+    expect(added).toBe(1);
+    mount.unmount();
+  });
+
   it('sizes an unsized state by the host container, and an explicit size still wins', () => {
     const inPane = mountInHost(<EmptyState title="No conversations" />, { stateSize: 'pane' });
     expect(measureOf(inPane, 'No conversations')).toBe('272px');
@@ -548,6 +624,18 @@ describe('plugin states take the container they are mounted in (lab 5 host primi
     const unsized = mountSurface(<LoadingState title="Loading" />);
     expect(measureOf(unsized, 'Loading')).toBe('520px');
     unsized.unmount();
+  });
+
+  it('stretches a phone state\'s recovery to the column, and leaves a wide state\'s content-sized', () => {
+    const phone = mountSurface(<ErrorState title="Could not load" size="phone" onRetry={() => undefined} />);
+    const retry = [...phone.container.querySelectorAll<HTMLElement>('[role="button"]')].find(node => node.textContent === 'Retry')!;
+    expect(getComputedStyle(retry).width).toBe('100%');
+    phone.unmount();
+
+    const page = mountSurface(<ErrorState title="Could not load" size="page" onRetry={() => undefined} />);
+    const own = [...page.container.querySelectorAll<HTMLElement>('[role="button"]')].find(node => node.textContent === 'Retry')!;
+    expect(getComputedStyle(own).width).not.toBe('100%');
+    page.unmount();
   });
 
   it('draws one quiet line, not a centred column, in a line container (an inspector section, a narrow column)', () => {
@@ -642,6 +730,16 @@ describe('FreshnessLine: stale content told in one line', () => {
     mount.unmount();
   });
 
+  it('takes the cause\'s own glyph, so an offline line reads like the host\'s', () => {
+    const host = { renderIcon: (input: Readonly<{ name: string }>) => <span data-testid={`glyph-${input.name}`} /> };
+    const plain = mountInHost(<FreshnessLine testID="fresh" reason="Can't reach Studio" />, host);
+    expect(plain.container.querySelector('[data-testid="glyph-refresh"]')).not.toBeNull();
+    plain.unmount();
+    const mount = mountInHost(<FreshnessLine testID="fresh" reason="Can't reach Studio" icon="unavailable" />, host);
+    expect(mount.container.querySelector('[data-testid="glyph-unavailable"]')).not.toBeNull();
+    mount.unmount();
+  });
+
   it('shows a reconnect in flight with the reason alone and no stale time', () => {
     const mount = mountSurface(<FreshnessLine testID="fresh" reason="Reconnecting…" busy />);
     const line = mount.container.querySelector<HTMLElement>('[data-testid="fresh"]');
@@ -704,6 +802,35 @@ describe('a host sentence about a part that cannot run now', () => {
     expect(buttons[0]!.textContent).toBe('Add a machine');
     act(() => { (buttons[0] as HTMLElement).click(); });
     expect({ opened, retried }).toEqual({ opened: 1, retried: 0 });
+    mount.unmount();
+  });
+
+  it.each([
+    <SurfaceState kind="loading" title="Reading sources" body={<Status label="pending rows" />} />,
+    <LoadingState title="Reading sources" rows={3} />,
+    <ErrorState title="Could not read sources" />,
+  ])('settles a loading placeholder as the host notice, without a warning glyph or a pending body (%#)', (placeholder) => {
+    const notice = { sentence: 'No machine can run this yet.', claim: () => () => undefined };
+    const mount = mountInHost(
+      <PluginUiSurfaceNoticeContext.Provider value={notice}>
+        {placeholder}
+      </PluginUiSurfaceNoticeContext.Provider>,
+      { renderIcon: (input) => <span data-testid={`glyph-${input.name}`} /> },
+    );
+    expect(mount.container.textContent).toContain(notice.sentence);
+    expect(mount.container.textContent).not.toContain('pending rows');
+    expect(mount.container.querySelector('[role="progressbar"]')).toBeNull();
+    expect(mount.container.querySelector('[data-testid="glyph-warning"]')).toBeNull();
+    mount.unmount();
+  });
+
+  it('leaves the recovery to the surrounding surface when the host explicitly owns it there', () => {
+    const notice = { sentence: 'Add a Machine to run this.', action: null, claim: () => () => undefined };
+    const mount = mountSurface(<PluginUiSurfaceNoticeContext.Provider value={notice}>
+      <SurfaceState kind="error" title="Failed" action={{ label: 'Add a Machine', onPress: () => undefined }} />
+    </PluginUiSurfaceNoticeContext.Provider>);
+    expect(mount.container.textContent).toContain(notice.sentence);
+    expect(mount.container.querySelector('[role="button"]')).toBeNull();
     mount.unmount();
   });
 

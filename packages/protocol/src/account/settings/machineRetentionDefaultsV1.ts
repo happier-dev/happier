@@ -1,6 +1,6 @@
-import * as z from 'zod/mini';
+import * as z from '../../zodRuntimePolicy.js';
 import { lazyDefinition } from '../../lazyZodSchema.js';
-import { RetentionV1Schema, ReusableRetentionV1Schema, type RetentionV1 } from '../../machines/managed/managedMachineV1.js';
+import { RetentionV1Schema, ReusableRetentionV1Schema, type RetentionV1 } from '../../machines/managed/retentionV1.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 
 export const MACHINE_RETENTION_CATEGORIES_V1 = ['local', 'running-only', 'stopped-billed', 'unknown'] as const;

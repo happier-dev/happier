@@ -5,7 +5,9 @@ import { describe, expect, it } from 'vitest';
 import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
 import { HappierUiPlatformProvider } from '../../environment/context.js';
 import { createHappierCollectionDraftTitleStore } from './collectionModel.js';
+import { readHitAreaReach } from '../interaction/hitArea.testSupport.js';
 import {
+  HAPPIER_COLLECTION_LIST_METRICS,
   HappierCollectionList,
   HappierCollectionListGroupLabel,
   useHappierCollectionDraftRowTitle,
@@ -97,6 +99,35 @@ describe('HappierCollectionList (list presentation)', () => {
     mount.unmount();
   });
 
+  it("sets the search field and the filters on the page's gutter when a page lists under its own title", () => {
+    const leftMargin = (el: Element | null) => (el ? getComputedStyle(el).marginLeft : null);
+    // This host draws the field's frame from the style the list hands it, as the app's field does.
+    const styledHost: HappierCollectionListHost = {
+      ...host,
+      SearchField: (props) => <TextInput testID={props.testID ?? 'search'} style={props.style as never} value={props.value} />,
+    };
+    const tools = (toolsInsetPx?: number) => (
+      <HappierCollectionList
+        host={styledHost}
+        testID="list"
+        {...(toolsInsetPx === undefined ? {} : { toolsInsetPx })}
+        search={{ testID: 'search', value: '', onChangeText: () => {}, placeholder: 'Search' }}
+        filters={{ targetCount: 2, content: <Text testID="switch">All</Text> }}
+      />
+    );
+    const column = mountThroughReactNativeWeb(tools());
+    // In a column the tools keep the rows' gutter.
+    const gutter = `${HAPPIER_COLLECTION_LIST_METRICS.toolsInset}px`;
+    expect(leftMargin(column.container.querySelector('[data-testid="search"]'))).toBe(gutter);
+    const columnFilters = column.container.querySelector('[data-testid="switch"]')?.parentElement ?? null;
+    expect(leftMargin(columnFilters)).toBe(gutter);
+    column.unmount();
+    const page = mountThroughReactNativeWeb(tools(16));
+    expect(leftMargin(page.container.querySelector('[data-testid="switch"]')?.parentElement ?? null)).toBe('16px');
+    expect(leftMargin(page.container.querySelector('[data-testid="search"]'))).toBe('16px');
+    page.unmount();
+  });
+
   it('keeps a collapsible search behind its magnifier until opened, and closing it clears the query', async () => {
     let query = '';
     const searchHost: HappierCollectionListHost = {
@@ -126,12 +157,93 @@ describe('HappierCollectionList (list presentation)', () => {
     mount.unmount();
   });
 
+  it('keeps the magnifier and the add control together at the title row\'s end', () => {
+    const searchHost: HappierCollectionListHost = {
+      ...host,
+      SearchToggle: (props) => <Pressable testID={props.testID} onPress={props.onPress}><Text>find</Text></Pressable>,
+    };
+    const mount = mountThroughReactNativeWeb(
+      <HappierCollectionList host={searchHost} title="Boards" headerAction={<View testID="add" />}
+        search={{ testID: 'search', value: '', onChangeText: () => {}, placeholder: 'Search', collapsible: true }} />,
+    );
+    const toggle = mount.container.querySelector<HTMLElement>('[data-testid="search:toggle"]')!;
+    const add = mount.container.querySelector<HTMLElement>('[data-testid="add"]')!;
+    // One trailing cluster: the title row spreads the heading from it, never the magnifier from the "+".
+    expect(toggle.parentElement!.contains(add)).toBe(true);
+    expect(toggle.parentElement!.contains(mount.container.querySelector('[data-testid="text-title"]'))).toBe(false);
+    mount.unmount();
+  });
+
+  it('paints the list ground the host reads while rendering, so a theme switch repaints a mounted list', async () => {
+    let ground = 'rgb(20, 20, 20)';
+    const themedHost: HappierCollectionListHost = {
+      ...host,
+      Scroller: (props) => <ScrollView testID="scroller" style={props.style as never}>{props.children}</ScrollView>,
+      surfaceStyle: { backgroundColor: 'rgb(1, 1, 1)' },
+      useSurfaceStyle: () => ({ backgroundColor: ground }),
+    };
+    const list = () => <HappierCollectionList testID="list" host={themedHost} title="Boards"><Text>row</Text></HappierCollectionList>;
+    const mount = mountThroughReactNativeWeb(list());
+    const paint = (testID: string) => getComputedStyle(mount.container.querySelector<HTMLElement>(`[data-testid="${testID}"]`)!).backgroundColor;
+    expect(paint('list')).toBe('rgb(20, 20, 20)');
+    expect(paint('scroller')).toBe('rgb(20, 20, 20)');
+    ground = 'rgb(250, 250, 250)';
+    await mount.render(list());
+    expect(paint('list')).toBe('rgb(250, 250, 250)');
+    expect(paint('scroller')).toBe('rgb(250, 250, 250)');
+    mount.unmount();
+  });
+
+  it('ends a plain label\'s own operation ("+") on the header\'s edge, and a trailing state on the rows\' text edge', () => {
+    const mount = mountThroughReactNativeWeb(
+      <HappierCollectionListGroupLabel host={host} testID="group" title="Presets" actions={<View testID="add" />}
+        trailing={<Text testID="state">Loaded when used</Text>} />,
+    );
+    const add = mount.container.querySelector<HTMLElement>('[data-testid="add"]');
+    const state = mount.container.querySelector<HTMLElement>('[data-testid="state"]');
+    expect(add).not.toBeNull();
+    // The header's "+" ends its square on the gutter (the label's own padding); the label's operation does too.
+    expect(getComputedStyle(add!.parentElement!).marginRight).toBe('0px');
+    expect(getComputedStyle(state!.parentElement!).marginRight).not.toBe('0px');
+    mount.unmount();
+  });
+
+  it('announces a group label one level below the page title, folding or not', async () => {
+    const glyphHost: HappierCollectionListHost = { ...host, useGroupGlyphColor: () => '#000' };
+    const mount = mountThroughReactNativeWeb(<HappierCollectionListGroupLabel host={host} testID="group" title="Chats" />);
+    const level = () => mount.container.querySelector('[data-testid="group"]')?.getAttribute('aria-level');
+    expect(level()).toBe('2');
+    await mount.render(<HappierCollectionListGroupLabel host={glyphHost} testID="group" title="Chats"
+      disclosure={{ expanded: true, onToggle: () => {} }} />);
+    expect(level()).toBe('2');
+    mount.unmount();
+  });
+
   it('labels a group with its title and count', () => {
     const mount = mountThroughReactNativeWeb(
       <HappierCollectionListGroupLabel host={host} title="Available to install" count={4} first />,
     );
     expect(textOf(mount.container, 'text-groupTitle')).toBe('Available to install');
     expect(textOf(mount.container, 'text-groupCount')).toBe('4');
+    mount.unmount();
+  });
+
+  // A colliding group names its Machine: a narrow column shortens the shared host name, never the end that
+  // tells two same-named groups apart (its short id, Offline).
+  it('shortens a long detail before the end that tells same-named groups apart', () => {
+    const glyphHost: HappierCollectionListHost = { ...host, useGroupGlyphColor: () => '#000' };
+    const mount = mountThroughReactNativeWeb(
+      <HappierCollectionListGroupLabel host={glyphHost} testID="group" title="Chats" detail="NLDW3-5-36-33"
+        detailEnd="e3b5 · Offline" disclosure={{ expanded: true, onToggle: () => {} }} />,
+    );
+    const texts = [...mount.container.querySelectorAll('[data-testid="text-groupCount"]')] as HTMLElement[];
+    const name = texts.find(element => element.textContent === 'NLDW3-5-36-33');
+    const end = texts.find(element => element.textContent?.includes('e3b5 · Offline'));
+    expect(name).toBeTruthy();
+    expect(end).toBeTruthy();
+    const slotShrink = (element: HTMLElement) => Number(getComputedStyle(element.parentElement!).flexShrink);
+    expect(slotShrink(name!)).toBeGreaterThan(0);
+    expect(slotShrink(end!)).toBe(0);
     mount.unmount();
   });
 
@@ -144,7 +256,7 @@ describe('HappierCollectionList (list presentation)', () => {
       act(() => { target!.click(); });
     };
     const mount = mountThroughReactNativeWeb(
-      <HappierCollectionListGroupLabel host={glyphHost} testID="group" title="happier" count={3} countPlacement="title"
+      <HappierCollectionListGroupLabel host={glyphHost} testID="group" title="happier" count={3}
         disclosure={{ expanded: true, onToggle: () => calls.push('toggle') }} rollup={<Text testID="rollup">3/5</Text>} />,
     );
     // Expanded: the rollup is redundant with the rows below, so it is not drawn.
@@ -167,9 +279,28 @@ describe('HappierCollectionList (list presentation)', () => {
     mount.unmount();
   });
 
-  // The fold chevron abuts the lead it folds (no gap between the two targets): a finger's hit area on the
-  // chevron must not reach back into the lead, or one tap near their seam is ambiguous.
-  it('keeps the separate fold control\'s hit area off the lead it sits against', () => {
+  // The fold chevron abuts the lead it folds (no gap between the two targets): its hit area never reaches back
+  // into the lead, and still reaches the WCAG floor by taking the share the lead's side cannot give from the
+  // spacer after it.
+  it("keeps the separate fold control's hit area off the lead and on the pointer floor", () => {
+    const glyphHost: HappierCollectionListHost = { ...host, useGroupGlyphColor: () => '#000' };
+    const mount = mountThroughReactNativeWeb(
+      <HappierCollectionListGroupLabel host={glyphHost} testID="group" title="Needs you" count={4}
+        disclosure={{ expanded: true, onToggle: () => {}, onOpen: () => {} }} />,
+    );
+    try {
+      const fold = mount.container.querySelector<HTMLElement>('[data-testid="group:fold"]')!;
+      const reach = readHitAreaReach(fold);
+      expect(reach).not.toBeNull();
+      expect(reach!.left).toBeCloseTo(0);
+      expect(reach!.top).toBeGreaterThan(0);
+      expect(16 + reach!.left + reach!.right).toBeGreaterThanOrEqual(24);
+    } finally {
+      mount.unmount();
+    }
+  });
+
+  it("keeps a finger's fold hit area off the lead", () => {
     const glyphHost: HappierCollectionListHost = { ...host, useGroupGlyphColor: () => '#000' };
     const mount = mountThroughReactNativeWeb(
       <HappierUiPlatformProvider platform={{ platform: 'ios', colorScheme: 'light' }}>

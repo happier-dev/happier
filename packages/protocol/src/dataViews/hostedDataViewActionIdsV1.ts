@@ -1,0 +1,5 @@
+export const HOSTED_DATA_VIEW_PUBLISH_ACTION_ID_V1 = 'dataViews.hosted.publish' as const;
+export const HOSTED_DATA_VIEW_INVALIDATE_ACTION_ID_V1 = 'dataViews.hosted.invalidate' as const;
+export const HOSTED_DATA_VIEW_ACTION_IDS_V1 = [
+  HOSTED_DATA_VIEW_PUBLISH_ACTION_ID_V1, HOSTED_DATA_VIEW_INVALIDATE_ACTION_ID_V1,
+] as const;

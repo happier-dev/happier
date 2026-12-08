@@ -1,10 +1,46 @@
 export const HAPPY_PROTOCOL_PACKAGE = '@happier-dev/protocol';
+export { ConnectedServiceAuthGroupPolicyV2Schema, ConnectedServiceAuthGroupPolicyPatchV2Schema, parseConnectedServiceAuthGroupPolicy, type ConnectedServiceAuthGroupPolicyV2, type ConnectedServiceAuthGroupPolicyPatchV2 } from './connect/connectedServiceSchemas.js';
+export type { ConnectedAccountInvocationPurposeBinding } from './connect/connectedAccountInvocationPurposeBinding.js';
+export * from './sessions/media/imageMarksV1.js';
+export * from './machines/reachability/actionIdsV1.js';
+export * from './machines/reachability/actionsV1.js';
+export * from './actions/specs/machineReachability.js';
+export * from './machines/reachability/machineReachabilityPostureV1.js';
+export * from './local/services/nativeLogsV1.js';
+export * from './actions/specs/machine/services.js';
+export { BackupDestinationContributionV1Schema, type BackupDestinationContributionV1 } from './plugins/contributions/backupDestinations.js';
+export { MachineSetupPresetContributionV1Schema, type MachineSetupPresetContributionV1 } from './plugins/contributions/machineSetupPresets.js';
+export * from './machines/setup/machineRecipeV1.js';
+export { MachineSetupV1Schema, MachineSetupV1ReadSchema, MachineSetupScriptV1Schema, MachinePresetItemV1Schema, mergeMachineSetupsV1, type MachineSetupV1, type MachineSetupScriptV1, type MachinePresetItemV1 } from './machines/managed/machineSetupV1.js';
+export * from './machines/setup/machineSetupObservationV1.js';
+export * from './machines/setup/machineSetupSourcesV1.js';
+export * from './deployments/deploymentActionsV1.js';
+export { buildDeploymentTargetLinkInputV1 } from './deployments/targetLinkInput.js';
+export { DeploymentInvalidV1Schema, type DeploymentInvalidV1 } from './deployments/deploymentInvalidV1.js';
+export * from './deployments/deploymentChildRpcV1.js';
+export * from './deployments/deploymentChildRoutingV1.js';
+export * from './deployments/deploymentArchiveRpcV1.js';
+export { createDeploymentApprovalScopeResolverV1, resolveInitialDeploymentApprovalV1 } from './deployments/deploymentApprovalScopeV1.js';
+export * from './deployments/storedAppInputV1.js';
+export * from './deployments/deploymentBindingSelectionNarrowing.js';
+export * from './deployments/deploymentBindingPatchV1.js';
+export { CanonicalHttpOriginSchema } from './http/canonicalHttpOrigin.js';
+export * from './artifacts/artifactMutationHttpV1.js';
+export { ScmCommitOidSchema } from './scm/commitPublication.js';
+export * from './scm/pullRequestLifecycleV1.js';
 export * from './account/publicProfile.js';
 export * from './account/publicProfilePublication.js';
 export * from './account/publicProfileEmbeds.js';
 export * from './account/projectPublicProfile.js';
 export * from './widgets/widgetPublicSnapshotV1.js';
 export * from './machines/machineMetadataFieldV1.js';
+export * from './machines/machineServiceWatchesV1.js';
+export * from './machines/agentIsolationV1.js';
+export * from './machines/adminAccessV1.js';
+export * from './machines/machineAuthorityV1.js';
+export * from './actions/specs/machine/agentIsolation.js';
+export * from './actions/specs/machine/adminAccess.js';
+export * from './actions/specs/machine/reboot.js';
 export * from './machines/resources/machineResourcesPolicyV1.js';
 export * from './machines/vitals/machineVitalsAlertsV1.js';
 export * from './machines/vitals/machineVitalsSampleV1.js';
@@ -64,10 +100,13 @@ export * from './sessions/identity/sessionBotV1.js';
 export * from './machines/managed/providerFactsV1.js';
 export * from './machines/managed/managedMachineV1.js';
 export * from './machines/managed/managedDependencyV1.js';
+export * from './machines/managed/managedMachinePresetContentV1.js';
 export { QualifiedConnectedAccountCredentialDeleteResponseV4Schema } from './connect/qualifiedConnectedAccountsV4.js';
 export * from './machines/managed/actionsV1.js';
 export * from './machines/managed/managedPolicyV1.js';
 export * from './sessions/control/pendingWithdrawV1.js';
+export { SessionCompactRequestV1Schema, SessionCompactResultV1Schema,
+  type SessionCompactRequestV1, type SessionCompactResultV1 } from './sessions/control/index.js';
 export { createStoredReadSchema } from './json/storedReadSchema.js';
 export { resolveConnectedServiceQuotaMeterLabel } from './connect/connectedServiceQuotaMeterLabel.js';
 export * from './plugins/actions/clientInvocationV1.js';
@@ -252,13 +291,6 @@ export * from './identity/providers.js';
 export * from './identity/testDiagnostics.js';
 
 export {
-  TERMINAL_LEGACY_STREAM_COMPATIBILITY,
-  isTerminalLegacyCompatibilitySunsetReached,
-  isTerminalLegacyClientFallbackAllowed,
-  isWindowsTerminalProviderLegacyFallbackAllowed,
-  type TerminalPeerByteStreamCapability,
-} from './terminal/compatibility.js';
-export {
   ACTION_OPERATION_SNAPSHOT_PUSH_EVENT_V1,
   ACTION_OPERATION_SNAPSHOT_EPHEMERAL_TYPE_V1,
   ACTION_OPERATION_REVISION_EPHEMERAL_EVENT_V1,
@@ -350,7 +382,6 @@ export {
   KeyChallengeV2IssueResponseSchema,
   KeyChallengeV2AudienceSchema,
   createExpectedAccountKeyChallengeSigningInputV1,
-  createKeyChallengeV2SigningInput,
   canonicalizeKeyChallengeV2AudienceOrigin,
   isKeyChallengeV2AuthRequest,
   type KeyChallengeAuthRequest,
@@ -467,6 +498,11 @@ export {
 } from './auth/accountDirectory.js';
 
 export {
+  OpenedAccountDirectoryHomeEntryV1Schema,
+  type OpenedAccountDirectoryHomeEntryV1,
+} from './auth/openedAccountDirectoryHome.js';
+
+export {
   TERMINAL_CONNECT_LINK_WIRE_VERSION_V4,
   TerminalConnectLinkV4EnvelopeSchema,
   TerminalConnectPairingContextV3Schema,
@@ -482,9 +518,11 @@ export {
 } from './auth/terminalConnectLinkV4.js';
 
 export {
+  IROH_DESCRIPTOR_MAX_RELAY_URLS,
   IROH_ENDPOINT_DESCRIPTOR_VERSION_V1,
   IrohEndpointDescriptorV1Schema,
   IrohEndpointIdV1Schema,
+  IrohRelayUrlsV1Schema,
   parseIrohEndpointDescriptorV1,
   type IrohEndpointDescriptorV1,
 } from './connectivity/iroh/endpointDescriptorV1.js';
@@ -509,7 +547,6 @@ export {
   pluginActionRequiresPresentUserIntent,
   projectPluginActionFailureCode,
   projectPluginActionFailureMessage,
-  projectPluginActionUnavailableOutcomeCode,
   PluginActionPresentUserAuthorizationFactsSchema,
   type PluginActionCurrentIntentRequest,
   type PluginActionCurrentIntentResult,
@@ -712,9 +749,6 @@ export {
   CONNECTED_ACCOUNT_REQUEST_AUTH_FAILURE_PATH,
   CONNECTED_ACCOUNT_REQUEST_AUTH_QUOTA_FAILURE_PATH,
   CONNECTED_ACCOUNT_REQUEST_AUTH_ERROR_HTTP_STATUS_V1,
-  PI_REQUEST_AUTH_PINNED_TERMINAL_PRODUCER_VERSIONS_V1,
-  PI_REQUEST_AUTH_PINNED_TERMINAL_SIGNATURE_IDS_V1,
-  PI_REQUEST_AUTH_PINNED_TERMINAL_SIGNATURES_V1,
   ConnectedAccountRequestAuthErrorCodeV1Schema,
   ConnectedAccountRequestAuthErrorResponseV1Schema,
   ConnectedAccountRequestAuthLookupSuccessResponseV1Schema,
@@ -725,21 +759,23 @@ export {
   ConnectedAccountRequestAuthUsesV1Schema,
   QualifiedConnectedAccountRequestAuthUseV1Schema,
   QualifiedConnectedAccountRequestAuthUsesV1Schema,
-  RequestAuthRequiredHeadersV1Schema,
+  RequestAuthHeaderMapV1Schema,
+  RequestAuthFactsV1Schema,
   RequestAuthCredentialContextV1Schema,
-  OAuthBearerLeaseV1Schema,
+  RequestAuthHeadersV1Schema,
   ConnectedAccountRequestAuthLookupRequestV1Schema,
   BoundedProviderFailureEvidenceV1Schema,
   ConnectedAccountConsumerFailureV1Schema,
   ConnectedAccountAuthFailureRequestV1Schema,
   ConnectedAccountQuotaFailureRequestV1Schema,
   RequestAuthFailureOutcomeV1Schema,
-  type RequestAuthRequiredHeadersV1,
+  type RequestAuthHeaderMapV1,
+  type RequestAuthFactsV1,
   type ConnectedAccountRequestAuthMaterializationV1,
   type ConnectedAccountRequestAuthUseV1,
   type QualifiedConnectedAccountRequestAuthUseV1,
   type RequestAuthCredentialContextV1,
-  type OAuthBearerLeaseV1,
+  type RequestAuthHeadersV1,
   type ConnectedAccountRequestAuthLookupRequestV1,
   type ConnectedAccountRequestAuthErrorCodeV1,
   type BoundedProviderFailureEvidenceV1,
@@ -967,14 +1003,9 @@ export {
   type ProviderCredentialTransportV1,
 } from './providers/credentials/v1.js';
 export {
-  BUNDLED_PROVIDER_COMMAND_CATALOG_PARSERS_V1,
-  BundledProviderCommandCatalogParserV1Schema,
   ProviderCatalogCommandFallbackV1Schema,
   ProviderCommandCatalogParserV1Schema,
   ProviderDetectionDescriptorV1Schema,
-  isBundledProviderCommandCatalogParserV1,
-  readBundledProviderCommandCatalogParserFactV1,
-  type BundledProviderCommandCatalogParserV1,
   type ProviderCatalogCommandFallbackV1,
   type ProviderCommandCatalogParserV1,
   type ProviderDetectionDescriptorV1,
@@ -1088,8 +1119,6 @@ export {
   PluginActionPlacementV2Schema,
   PluginActionScopeV2Schema,
   PluginActionSurfaceV2Schema,
-  PluginToolSurfaceV2Schema,
-  PluginToolContributionV2Schema,
   normalizePluginActionInputHintsV2,
   hasValidPluginConnectedAccountPurposeBindingsV2,
   normalizePluginActionSlashV2,
@@ -1106,8 +1135,6 @@ export {
   type PluginActionPlacementV2,
   type PluginActionScopeV2,
   type PluginActionSurfaceV2,
-  type PluginToolSurfaceV2,
-  type PluginToolContributionV2,
 } from './plugins/actions/v2.js';
 export {
   evaluatePluginFinalPolicy,
@@ -1208,6 +1235,8 @@ export {
 } from './plugins/contributions/agentExternalSessions.js';
 export {
   PluginAgentContributionV2Schema,
+  AgentStateRequestCoverageOptionsSchema,
+  type AgentStateRequestCoverageOptions,
   PluginAgentCapabilitiesV2Schema,
   PluginAgentCapabilitySurfaceV2Schema,
   PluginAgentCapabilitySurfacesV2Schema,
@@ -1217,6 +1246,7 @@ export {
   PluginAgentAcpSkillsSessionDeliveryV2Schema,
   PluginAgentStructuredOutputCapabilityV2Schema,
   PluginAgentSessionCapabilitiesV2Schema,
+  PluginAgentSessionCompactionCapabilityV2Schema,
   PluginAgentExecutionRunCapabilitiesV2Schema,
   PluginAgentAcpDefinitionV2Schema,
   PluginAgentRuntimeAcpV2Schema,
@@ -1225,8 +1255,6 @@ export {
   PluginBrowserActionContributionV1Schema,
   PluginBrowserTargetContributionV1Schema,
   PLUGIN_CORE_CONTRIBUTION_FAMILIES_V2,
-  PluginCommandContributionV2Schema,
-  PluginCommandVisibilityV2Schema,
   PluginContributionPointProtocolV1Schema,
   PluginContributionPointV1Schema,
   PluginContributesV2Schema,
@@ -1244,6 +1272,11 @@ export {
   PluginHostedWebOriginV1Schema,
   PluginHostedWebSecurityPolicyV1Schema,
   CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1,
+  CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1,
+  ConnectedAccountDirectExportContractV1Schema,
+  PluginConnectedAccountAccessOnlyExportV1Schema,
+  type ConnectedAccountDirectExportContractV1,
+  type PluginConnectedAccountAccessOnlyExportV1,
   PluginConnectedAccountDirectExportV2Schema,
   PluginConnectedAccountAuthenticationModeV2Schema,
   PluginConnectedAccountAuthenticationV2Schema,
@@ -1280,6 +1313,9 @@ export {
   type PluginAgentAcpMcpInputPolicyV2,
   type PluginAgentStructuredOutputCapabilityV2,
   type PluginAgentSessionCapabilitiesV2,
+  type PluginAgentSessionCompactionCapabilityV2,
+  type AgentSessionCompactionCapability,
+  type AgentSessionCompactionIdleCapability,
   type PluginAgentExecutionRunCapabilitiesV2,
   type PluginAgentAcpDefinitionV2,
   type PluginAgentAcpNativeSessionMcpConfigV2,
@@ -1290,8 +1326,6 @@ export {
   type PluginAgentRuntimeV2,
   type PluginBrowserActionContributionV1,
   type PluginBrowserTargetContributionV1,
-  type PluginCommandContributionV2,
-  type PluginCommandVisibilityV2,
   type PluginContributionPointProtocolV1,
   type PluginContributionPointV1,
   type PluginContributesV2,
@@ -1339,6 +1373,11 @@ export {
   type PluginWorkflowContributionV1,
 } from './plugins/contributions/v2.js';
 export * from './plugins/contributions/entityDragDrop.js';
+export { HealthCheckKindContributionV1Schema, type HealthCheckKindContributionV1 } from './plugins/contributions/healthCheckKinds.js';
+export { projectPluginStoreKindDeclarationV1, PluginStoreKindContributionV1Schema, PluginStoreItemReferenceV1Schema, PluginStoreItemReferenceV1ProtocolSchema,
+  PluginStoreItemV1Schema, PluginStoreItemV1ProtocolSchema, type PluginStoreKindContributionV1,
+  type PluginStoreItemReferenceV1, type PluginStoreItemV1 } from './plugins/contributions/storeKinds.js';
+export { DeploymentDataParentBranchRefV1Schema, DeploymentDataParentBranchRefV1ProtocolSchema, type DeploymentDataParentBranchRefV1, type DeploymentTargetContributionV1 } from './plugins/contributions/deploymentTargets.js';
 export {
   PluginInputTypeContributionV1Schema,
   type PluginInputTypeContributionV1,
@@ -1666,8 +1705,6 @@ export {
   VoiceAvailabilityPlatformSchema,
   VoiceConversationCapabilitiesSchema,
   VoiceConversationProviderRoleSchema,
-  VoiceConversationToolCapabilitiesSchema,
-  VoiceConversationToolEffectCallsSchema,
   VoiceCredentialAccessPhaseSchema,
   VoiceCredentialDeclarationSchema,
   VoiceCredentialBindingIdentityV1Schema,
@@ -1696,8 +1733,6 @@ export {
   type VoiceAvailabilityPlatform,
   type VoiceConversationCapabilities,
   type VoiceConversationProviderRole,
-  type VoiceConversationToolCapabilities,
-  type VoiceConversationToolEffectCalls,
   type VoiceCredentialAccessPhase,
   type VoiceCredentialDeclaration,
   type VoiceCredentialBindingIdentityV1,
@@ -1908,6 +1943,7 @@ export {
   PluginUiSettingsHostGroupIdV1Schema,
   PluginUiSettingsGroupReferenceV1Schema,
   PluginUiSettingsGroupV1Schema,
+  PluginCollectionListExtensionV1Schema,
   PluginUiSettingsPageV1Schema,
   PluginUiTranslationBundleV2Schema,
   PluginUiContributionsV2Schema,
@@ -1930,6 +1966,7 @@ export {
   type PluginUiSettingsHostGroupIdV1,
   type PluginUiSettingsGroupReferenceV1,
   type PluginUiSettingsGroupV1,
+  type PluginCollectionListExtensionV1,
   type PluginUiSettingsPageV1,
   type PluginUiTranslationBundleV2,
 } from './plugins/contributions/ui/v2.js';
@@ -2279,6 +2316,7 @@ export {
   isAccountScopedBlobCiphertextForKind,
   openAccountScopedBlobCiphertext,
   readAccountScopedCiphertextKindByte,
+  resolveAccountScopedWriteRule,
   sealAccountScopedBlobCiphertext,
   type AccountScopedBlobKind,
   type AccountScopedCiphertextFormat,
@@ -2286,6 +2324,7 @@ export {
   type AccountScopedCryptoMaterialSnapshotV1,
   type AccountScopedKindTag,
   type AccountScopedOpenResult,
+  type AccountScopedWriteRule,
 } from './crypto/accountScopedCipher.js';
 
 export {
@@ -2346,37 +2385,24 @@ export {
 } from './transfers/sessions/index.js';
 
 export {
-  TRANSFER_RELAY_V2_SOCKET_EVENT,
-  TransferRelayV2RecipientSchema,
-  TransferRelayV2SendEnvelopeSchema,
-  TransferRelayV2SenderSchema,
-  type TransferRelayV2Recipient,
-  type TransferRelayV2SendEnvelope,
-  type TransferRelayV2Sender,
-} from './transfers/relay/v2/index.js';
-
-export {
   isExpoPushNotificationChannelEnabled,
+  AvatarStyleSchema,
   COORDINATOR_KEEP_DEFAULT_VALUES,
   resolveCoordinatorKeepDefault,
   type CoordinatorKeepDefault,
   NEW_SESSION_DRAFT_ENTRY_MODES,
+  NEW_SESSION_AFTER_SEND_MODES,
   SESSION_PROVIDER_USAGE_GAUGE_WINDOW_MODES,
   SessionPendingQueueDeliveryTimingSchema,
   SessionPendingQueueDrainModeSchema,
   SessionInactiveResumePolicySchema,
   type NewSessionDraftEntryMode,
+  type NewSessionAfterSendMode,
   UsageLimitRecoverySettingsV1Schema,
+  MAX_IDLE_COMPACTION_CACHE_WINDOW_MS,
+  resolveIdleCompactionPreference,
+  type IdleCompactionPreference,
 } from './account/settings/accountSettings.js';
-export {
-  LEGACY_AUTHORING_MEMORY_SETTINGS_KEYS,
-  LegacyRecentMachinePathSchema,
-  LegacyRecentMachinePathsSchema,
-  LegacyLastUsedProfileSchema,
-  LegacyRememberedEngineSelectionsByScopeV1Schema,
-  type LegacyAuthoringMemorySettingsKey,
-  type RetainedRememberedEngineSelectionsByScopeV1,
-} from './account/settings/legacyAuthoringMemorySettingsV1.js';
 export {
   ConnectedServicesDefaultAuthByAgentIdV1Schema,
   ConnectedServicesDefaultAuthBindingsV2Schema,
@@ -2605,8 +2631,12 @@ export {
 } from './connect/sessionConnectedServiceAuthSwitch.js';
 export { buildRecoveryCreditConsumeIdempotencyKey } from './connect/recoveryCreditConsumeIdempotencyKey.js';
 export {
+  hasConnectedServiceQuotaCreditHeadroom,
+  isConnectedServiceQuotaCreditMeter,
   resolveConnectedServiceQuotaMeterLimitIdentity,
   selectConnectedServiceQuotaMetersForLimitSelection,
+  summarizeConnectedServiceQuotaCredits,
+  type ConnectedServiceQuotaCreditSummary,
 } from './connect/connectedServiceQuotaLimitSelection.js';
 export {
   ConnectedAccountServiceKeySchema,
@@ -2755,6 +2785,8 @@ export {
   UsageAnalyticsSeriesBucketSchema,
   UsageAnalyticsTotalsSchema,
   UsageEventIngestRequestSchema,
+  UsagePromptCacheSchema,
+  type UsagePromptCache,
   UsageNativeAccountingSubjectSchema,
   UsageNativeAccountingEvidenceSchema,
   UsageNativeHistoryDeleteRequestSchema,
@@ -2924,6 +2956,8 @@ export {
   type WorkspaceManifestEntryKind,
   type WorkspaceManifestFingerprint,
   type ProjectKeyV1,
+  type WorkspaceAddressV1,
+  type WorkspaceAddressV2,
   type WorkspaceRefV1,
   type DerivedWorkspaceSyncSet,
   type WorkspaceSyncEndpointRole,
@@ -3097,8 +3131,6 @@ export {
   SessionSystemRecordPageResponseSchema,
   SessionSystemRecordPayloadSchema,
   SessionSystemRecordSchema,
-  SessionSystemRecordCreatorV1Schema,
-  type SessionSystemRecordCreatorV1,
   SessionSystemRecordUpsertRequestSchema,
   SessionSystemRecordUpsertResponseSchema,
   getSessionSystemRecordKindPolicy,
@@ -3299,6 +3331,30 @@ export {
   type EncryptedDataKeyEnvelopeV1,
 } from './crypto/encryptedDataKeyEnvelopeV1.js';
 export {
+  PrivateLabelBindingV1Schema,
+  PrivateLabelContentV1Schema,
+  PrivateLabelReadV1Schema,
+  PrivateLabelRecipientEnvelopeV1Schema,
+  PrivateLabelRecipientV1Schema,
+  PrivateLabelStoredV1Schema,
+  openPrivateLabelV1,
+  parsePrivateLabelStoredV1,
+  projectPrivateLabelForRecipientV1,
+  sealPrivateLabelV1,
+  serializePrivateLabelStoredV1,
+  validatePrivateLabelStoredForModeV1,
+  type PrivateLabelBindingV1,
+  type PrivateLabelContentV1,
+  type PrivateLabelReadV1,
+  type PrivateLabelReadPolicyV1,
+  type PrivateLabelRecipientEnvelopeV1,
+  type PrivateLabelRecipientV1,
+  type PrivateLabelStoredModeValidationV1,
+  type PrivateLabelStoredParseV1,
+  type PrivateLabelStoredV1,
+} from './crypto/privateLabelV1.js';
+export * from './crypto/privateLabelRecipientCensusV1.js';
+export {
   signAccountContentKeyBindingV1,
   verifyAccountContentKeyBindingV1,
   type VerifiedAccountContentKeyBindingV1,
@@ -3320,30 +3376,20 @@ export {
 } from './crypto/publicShareEncryptedDataKeyEnvelopeV0.js';
 export { redactPublicShareCapabilityUrl } from './crypto/publicShareCapabilityUrl.js';
 export * from './sharing/storedContentPublicShareV1.js';
-export * from './machines/peer/mediation/peerApplicationEncryptionV1.js';
+export { createSpeechTranscriptionApplicationAuthorityDigestV1 } from './machines/peer/mediation/voiceMediaV1.js';
 export {
   CRYPTO_GOLDEN_VECTORS,
   type CryptoGoldenVectors,
 } from './crypto/cryptoGoldenVectors.js';
 
 export {
-  TERMINAL_PROVISIONING_V2_CONTENT_PRIVATE_KEY_BYTES,
-  TERMINAL_PROVISIONING_V2_PLAINTEXT_BYTES,
-  TERMINAL_PROVISIONING_V2_TOKEN_ONLY_PLAINTEXT_BYTES,
-  TERMINAL_PROVISIONING_V2_TOKEN_ONLY_TAG,
-  TERMINAL_PROVISIONING_V2_VERSION_BYTE,
   inspectTerminalProvisioningV3Payload,
   isTerminalProvisioningV3Payload,
-  openTerminalProvisioningV2Response,
   openTerminalProvisioningV3Response,
   openTerminalProvisioningV3Payload,
-  openTerminalProvisioningV2Payload,
-  parseTerminalProvisioningV2Plaintext,
   resolveTerminalProvisioningVariantV2,
-  sealTerminalProvisioningV2TokenOnlyPayload,
   sealTerminalProvisioningV3TokenOnlyPayload,
   sealTerminalProvisioningV3Payload,
-  sealTerminalProvisioningV2Payload,
   type TerminalProvisioningV2Response,
   type TerminalProvisioningVariantV2,
 } from './crypto/terminalProvisioningV2.js';
@@ -3365,8 +3411,10 @@ export {
   deriveHomeQrRendezvousSecretV2,
   deriveHomeQrRendezvousVerifierV2,
   encodeHomeQrInviteV2Payload,
+  openHomeQrProvisioningResponseV2,
   parseHomeQrInviteV2Payload,
   parseHomeQrPairingStatusV2,
+  sealHomeQrProvisioningResponseV2,
   verifyHomeQrBindingProofV2,
   verifyHomeQrRequesterProofV2,
   verifyHomeQrRendezvousSecretV2,
@@ -3376,6 +3424,7 @@ export {
   type HomeQrInviteDirectionV2,
   type HomeQrInviteV2,
   type HomeQrPairingStatusV2,
+  type HomeQrProvisioningContextV2,
   type HomeQrReverseInviteV2Material,
 } from './crypto/qrProvisioningV2.js';
 
@@ -3535,7 +3584,7 @@ export {
   DaemonWorkspaceFileListResponseSchema,
   WORKSPACE_FILE_LIST_MAX_QUERY_CODE_UNITS,
   WORKSPACE_FILE_LIST_MAX_RESPONSE_UTF8_BYTES,
-  WORKSPACE_FILE_LIST_MAX_RESULTS,
+  WORKSPACE_FILE_RPC_MAX_RESPONSE_UTF8_BYTES,
   type DaemonWorkspaceFileListErrorCode,
   type DaemonWorkspaceFileListRequest,
   type DaemonWorkspaceFileListResponse,
@@ -3795,10 +3844,6 @@ export {
   DaemonVoiceInferenceModelsStatusResponseSchema,
   DaemonVoiceInferenceModelsWarmRequestSchema,
   DaemonVoiceInferenceModelsWarmResponseSchema,
-  DaemonVoiceInferenceTtsSynthesizeRequestSchema,
-  DaemonVoiceInferenceTtsSynthesizeResponseSchema,
-  DaemonVoiceInferenceTtsCancelRequestSchema,
-  DaemonVoiceInferenceTtsCancelResponseSchema,
   DaemonVoiceInferenceTtsStreamStartRequestSchema,
   DaemonVoiceInferenceTtsStreamStartResponseSchema,
   DaemonVoiceInferenceTtsStreamSegmentAudioSchema,
@@ -3811,8 +3856,6 @@ export {
   DaemonVoiceInferenceTtsStreamCancelRequestSchema,
   DaemonVoiceInferenceTtsStreamCancelResponseSchema,
   DaemonVoiceInferenceTtsStreamStateSchema,
-  DaemonVoiceInferenceTtsStreamStatusRequestSchema,
-  DaemonVoiceInferenceTtsStreamStatusResponseSchema,
   DaemonVoiceInferenceSttTranscribeRequestSchema,
   DaemonVoiceInferenceSttTranscribeResponseSchema,
   DaemonVoiceInferenceSttCancelRequestSchema,
@@ -3827,8 +3870,6 @@ export {
   DaemonVoiceInferenceSttStreamCancelRequestSchema,
   DaemonVoiceInferenceSttStreamCancelResponseSchema,
   DaemonVoiceInferenceSttStreamStateSchema,
-  DaemonVoiceInferenceSttStreamStatusRequestSchema,
-  DaemonVoiceInferenceSttStreamStatusResponseSchema,
   type LocalNeuralExecution,
   type DaemonVoiceInferenceServiceState,
   type DaemonVoiceInferenceAudioCodec,
@@ -3860,8 +3901,6 @@ export {
   type DaemonVoiceInferenceModelsStatusResponse,
   type DaemonVoiceInferenceModelsWarmRequest,
   type DaemonVoiceInferenceModelsWarmResponse,
-  type DaemonVoiceInferenceTtsSynthesizeRequest,
-  type DaemonVoiceInferenceTtsSynthesizeResponse,
   type DaemonVoiceInferenceTtsStreamStartRequest,
   type DaemonVoiceInferenceTtsStreamStartResponse,
   type DaemonVoiceInferenceTtsStreamSegmentAudio,
@@ -3874,22 +3913,6 @@ export {
   type DaemonVoiceInferenceTtsStreamCancelRequest,
   type DaemonVoiceInferenceTtsStreamCancelResponse,
   type DaemonVoiceInferenceTtsStreamState,
-  type DaemonVoiceInferenceTtsStreamStatusRequest,
-  type DaemonVoiceInferenceTtsStreamStatusResponse,
-  DaemonVoiceInferenceTtsChunkRequestSchema,
-  type DaemonVoiceInferenceTtsChunkRequest,
-  DaemonVoiceInferenceTtsChunkResponseSchema,
-  type DaemonVoiceInferenceTtsChunkResponse,
-  DaemonVoiceInferenceTtsFinalizeRequestSchema,
-  type DaemonVoiceInferenceTtsFinalizeRequest,
-  DaemonVoiceInferenceTtsFinalizeResponseSchema,
-  type DaemonVoiceInferenceTtsFinalizeResponse,
-  DaemonVoiceInferenceTtsAbortRequestSchema,
-  type DaemonVoiceInferenceTtsAbortRequest,
-  DaemonVoiceInferenceTtsAbortResponseSchema,
-  type DaemonVoiceInferenceTtsAbortResponse,
-  type DaemonVoiceInferenceTtsCancelRequest,
-  type DaemonVoiceInferenceTtsCancelResponse,
   DaemonVoiceInferenceSttUploadInitRequestSchema,
   type DaemonVoiceInferenceSttUploadInitRequest,
   DaemonVoiceInferenceSttUploadInitResponseSchema,
@@ -3920,8 +3943,6 @@ export {
   type DaemonVoiceInferenceSttStreamCancelRequest,
   type DaemonVoiceInferenceSttStreamCancelResponse,
   type DaemonVoiceInferenceSttStreamState,
-  type DaemonVoiceInferenceSttStreamStatusRequest,
-  type DaemonVoiceInferenceSttStreamStatusResponse,
 } from './daemon/voiceInference.js';
 export * from './voice/providerOperations.js';
 export type {
@@ -3951,22 +3972,28 @@ export * from './daemon/voiceSpeech.js';
 export {
   VOICE_MODEL_PACK_CONTRIBUTION_MAX_COMPONENT_BYTES_V1,
   VOICE_MODEL_PACK_CONTRIBUTION_MAX_FILES_V1,
+  ModelPackContributionV1Schema,
+  ModelPackLicenseV1Schema,
+  ModelPackRuntimeV1Schema,
   VoiceModelPackContributionV1Schema,
   VoiceModelPackExecutionHostV1Schema,
   VoiceModelPackLicenseV1Schema,
   VoiceModelPackManifestV1Schema,
   VoiceModelPackRuntimeV1Schema,
   VoiceModelPackLocalIdV1Schema,
+  type ModelPackContributionV1,
+  type ModelPackLicenseV1,
+  type ModelPackRuntimeV1,
   type VoiceModelPackContributionV1,
   type VoiceModelPackExecutionHostV1,
   type VoiceModelPackLicenseV1,
   type VoiceModelPackManifestV1,
   type VoiceModelPackRuntimeV1,
-} from './voice/modelPacks/contributionV1.js';
+} from './modelPacks/contributionV1.js';
 export {
   VoiceModelPackIdentityV1Schema,
   type VoiceModelPackIdentityV1,
-} from './voice/modelPacks/identityV1.js';
+} from './modelPacks/identityV1.js';
 export {
   VoiceModelPackDirectoryArtifactV1Schema,
   VoiceModelPackFileArtifactV1Schema,
@@ -3983,30 +4010,37 @@ export {
   type VoiceModelPackSupportArtifactKindV1,
   type VoiceModelPackSupportArtifactV1,
   type VoiceModelPackTransducerArtifactsV1,
-} from './voice/modelPacks/artifactRolesV1.js';
+} from './modelPacks/artifactRolesV1.js';
 export {
   ModelPackKindSchema,
+  ModelPackTaskSchema,
+  TransformersModelPackTaskSchema,
+  getVoiceModelPackTask,
   ModelPackRuntimeFamilySchema,
   ModelPackManifestSchema,
   ModelPackVoiceCatalogEntrySchema,
   parseModelPackManifest,
   type ModelPackKind,
+  type ModelPackTask,
+  type TransformersModelPackTask,
   type ModelPackRuntimeFamily,
   type ModelPackManifest,
   type ModelPackVoiceCatalogEntry,
-} from './voice/modelPacks/manifest.js';
+} from './modelPacks/manifest.js';
 export {
   resolveKokoroModelConfig,
   getKokoroVoiceCatalog,
   resolveKokoroVoiceSid,
   type KokoroModelConfig,
-} from './voice/modelPacks/kokoro.js';
+} from './modelPacks/kokoro.js';
 export {
   assertManifestPathsSafe,
   assertPackIdFilesystemSafe,
   filePathParts,
-} from './voice/modelPacks/pathSafety.js';
+} from './modelPacks/pathSafety.js';
 export {
+  BIREFNET_LITE_MODEL_PACK_ID,
+  BIREFNET_GENERAL_MODEL_PACK_ID,
   KOKORO_DEFAULT_TTS_PACK_ID,
   MODEL_PACK_CATALOG,
   getDefaultModelPackId,
@@ -4015,7 +4049,7 @@ export {
   listModelPackCatalogEntries,
   resolveCanonicalModelPackId,
   type ModelPackCatalogEntry,
-} from './voice/modelPacks/catalog.js';
+} from './modelPacks/catalog.js';
 export {
   VOICE_RUNTIME_ACCEPTED_STT_INPUT_FORMATS,
   VOICE_RUNTIME_DAEMON_STT_PCM_FORMAT,
@@ -4246,6 +4280,7 @@ export {
   PluginDomainWebhookChangeHintSchema,
   HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1,
   TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1,
+  TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1,
   EPHEMERAL_RUNNER_ACTIVATION_ACCOUNT_CHANGE_ENTITY_ID_V1,
   buildPluginDomainAccountChangeEntityId,
   type ChangeEntry,
@@ -4274,15 +4309,15 @@ export {
   type KeysetCursorPartsDecodeV1,
 } from './pagination/keysetCursorV1.js';
 export {
-  CodexPassiveRealtimeSetupResultV1Schema,
-  CodexPassiveRealtimeSetupStatusV1Schema,
+  AgentPassiveRealtimeSetupResultV1Schema,
+  AgentPassiveRealtimeSetupStatusV1Schema,
   type CapabilitiesDescribeResponse,
   type CapabilitiesDetectRequest,
   type CapabilitiesDetectResponse,
   type CapabilitiesInvokeRequest,
   type CapabilitiesInvokeResponse,
-  type CodexPassiveRealtimeSetupResultV1,
-  type CodexPassiveRealtimeSetupStatusV1,
+  type AgentPassiveRealtimeSetupResultV1,
+  type AgentPassiveRealtimeSetupStatusV1,
   type CapabilityDescriptor,
   type CapabilityDetectRequest,
   type CapabilityDetectResult,
@@ -4402,6 +4437,11 @@ export {
   SESSION_LOOKUP_BY_TAGS_TAG_MAX_CODE_UNITS_V2,
   SessionLookupByTagsRequestV2Schema,
   SessionLookupByTagsResponseV2Schema,
+  SessionLookupExternalIdentityV2Schema,
+  SessionExternalIdentityTagV1Schema,
+  SessionExternalIdentityClaimRequestV1Schema,
+  SessionExternalIdentityClaimResponseV1Schema,
+  SessionExternalIdentityClaimConflictV1Schema,
   V2SessionByIdNotFoundSchema,
   V2SessionByIdResponseSchema,
   V2SessionListResponseSchema,
@@ -4431,6 +4471,11 @@ export {
   type SessionControlEnvelopeSuccess,
   type SessionLookupByTagsRequestV2,
   type SessionLookupByTagsResponseV2,
+  type SessionLookupExternalIdentityV2,
+  type SessionExternalIdentityTagV1,
+  type SessionExternalIdentityClaimRequestV1,
+  type SessionExternalIdentityClaimResponseV1,
+  type SessionExternalIdentityClaimConflictV1,
   type SessionTurnLifecycleStatusV1,
   type SessionTurnFactsV1,
   type ExactSessionTurnEndMutationV1,
@@ -4656,11 +4701,13 @@ export {
 export {
   SESSION_EXPLICIT_STOP_METADATA_KEY,
   SessionExplicitStopV1Schema,
+  buildSessionStopHoldV1,
   resolveSessionAutoResumeAdmissionV1,
   readSessionExplicitStopV1FromMetadata,
   writeSessionExplicitStopV1ToMetadata,
   clearSessionExplicitStopV1FromMetadata,
   type SessionExplicitStopV1,
+  type SessionStopIntent,
   type SessionAutoResumeAdmissionV1,
 } from './sessions/metadata/sessionExplicitStopV1.js';
 export {
@@ -4966,6 +5013,8 @@ export {
   SessionStateAcpConfigOptionValueSchema,
   SessionStateTitleValueSchema,
   SessionStateWorkStateValueSchema,
+  SessionTurnProgressV1Schema,
+  type SessionTurnProgressV1,
   SessionStateRuntimeActivityValueSchema,
   SessionStateExternalAgentValueSchema,
   SessionStateReadStateValueSchema,
@@ -5163,6 +5212,7 @@ export {
   hasUnavailableAwarenessComponentV1,
   isFreshAwarenessTimestampV1,
   isLiveSessionRuntimeV1,
+  isSessionRuntimeRunningV1,
   isSessionAwarenessContentReadableV1,
   markSessionListQueryResultV1,
   normalizeAwarenessCountV1,
@@ -5212,10 +5262,13 @@ export {
   type SessionRuntimeAwarenessInputV1,
   type SessionWorkspaceAwarenessInputV1,
 } from './sessions/awareness/index.js';
+export { MachineReachV1Schema, type MachineReachV1 } from './account/settings/sessionAgentSpawnPolicyV1.js';
 export {
   AGENT_START_REFUSAL_CODES_V1,
   AgentStartSessionCallerV1Schema,
   admitAgentStartV1,
+  readAgentMachineReachRefusalV1,
+  readAgentMachineReachV1,
   readAgentStartCallerWorkDepthV1,
   AgentStartRefusalV1Schema,
   type AgentStartCallerV1,
@@ -5376,7 +5429,6 @@ export {
   type SessionWorkingTreeMatchedFile,
   type SessionWorkingTreeProjection,
   type TurnChangeSet,
-  type WorkspaceTouchedFileEvidence,
 } from './sessions/changes/index.js';
 export {
   ServerAddEnvelopeSchema,
@@ -5647,6 +5699,7 @@ export {
 export {
   SCM_DIFF_SUMMARY_CACHE_SCHEMA_VERSION,
   ScmComparisonSourceSchema, ScmComparisonSourceProtocolSchema, ScmComparisonSchema, ScmComparisonFileSchema, ScmChangeOccurrenceSchema,
+  ScmRevisionRangeV1Schema, ScmRevisionRangeV1ProtocolSchema, type ScmRevisionRangeV1,
   buildScmComparisonSourceKey, buildScmComparisonIdentity, classifyScmChangePath,
   ScmComparisonCaptureInputSchema, ScmComparisonCaptureOutputSchema,
   type ScmComparisonCaptureInput, type ScmComparisonCaptureOutput,
@@ -5655,13 +5708,11 @@ export {
   ScmDiffSummaryModelOutputSchema, ScmDiffSummaryOutputsSchema, ScmDiffSummaryAnalysisCoverageSchema,
   ScmReviewFindingIdentitySchema, ScmReviewExplanationRequesterSchema, ScmReviewExplanationTargetsSchema, ScmReviewExplanationSchema,
   type ScmReviewExplanationRequester,
-  normalizeScmDiffSummaryModelOutput, buildScmDiffSummaryCacheKey, isDurableScmDiffSummaryCacheKey,
+  normalizeScmDiffSummaryModelOutput, buildScmDiffSummaryCacheKey,
   type ScmComparisonSource, type ScmComparison, type ScmComparisonFile, type ScmChangeOccurrence,
   type ScmDiffSummaryOutputKind, type ScmDiffSummaryOutputState, type ScmDiffSummaryWalkthrough,
   type ScmDiffSummaryCommitPlan, type ScmDiffSummaryModelOutput, type ScmDiffSummaryOutputs, type ScmDiffSummaryAnalysisCoverage,
   type ScmDiffSummaryCacheSource, type ScmDiffSummaryResolvedSelectorInput, type ScmDiffSummaryCacheKeyInput,
-  ScmDiffSummaryCacheEntrySchema,
-  ScmDiffSummaryCacheKeyDescriptorSchema,
   ScmDiffSummaryCachePolicySchema,
   ScmDiffSummaryCostMetadataSchema,
   ScmDiffSummaryErrorCodeSchema,
@@ -5669,18 +5720,12 @@ export {
   ScmDiffSummaryGenerateInputSchema,
   ScmDiffSummaryGenerateOutputSchema,
   ScmDiffSummaryGenerateSuccessSchema,
-  ScmDiffSummaryGenerationStateSchema,
   ScmDiffSummaryMetadataSchema,
   ScmDiffSummaryModelSelectorSchema,
-  ScmDiffSummaryResolvedSelectorSchema,
   ScmDiffSummaryReviewRunSchema,
   ScmDiffSummaryReviewProvenanceSchema,
   ScmDiffSummarySourceKindSchema,
   ScmDiffSummarySourceSchema,
-  ScmDiffSummaryTruncationReasonSchema,
-  ScmDiffSummaryTruncationSchema,
-  type ScmDiffSummaryCacheEntry,
-  type ScmDiffSummaryCacheKeyDescriptor,
   type ScmDiffSummaryCachePolicy,
   type ScmDiffSummaryCostMetadata,
   type ScmDiffSummaryErrorCode,
@@ -5688,16 +5733,12 @@ export {
   type ScmDiffSummaryGenerateInput,
   type ScmDiffSummaryGenerateOutput,
   type ScmDiffSummaryGenerateSuccess,
-  type ScmDiffSummaryGenerationState,
   type ScmDiffSummaryMetadata,
   type ScmDiffSummaryModelSelector,
-  type ScmDiffSummaryResolvedSelector,
   type ScmDiffSummaryReviewRun,
   type ScmDiffSummaryReviewProvenance,
   type ScmDiffSummarySource,
   type ScmDiffSummarySourceKind,
-  type ScmDiffSummaryTruncation,
-  type ScmDiffSummaryTruncationReason,
 } from './scm/diffSummary.js';
 export * from './scm/diffSummaryResult.js';
 export * from './scm/diffSummaryCommitPlan.js';
@@ -5856,10 +5897,7 @@ export {
 } from './scm/capabilities.js';
 
 export {
-  VOICE_ACTIONS_BLOCK,
-  VOICE_ACTIONS_TAG,
   VoiceAssistantActionSchema,
-  extractVoiceActionsFromAssistantText,
   type VoiceAssistantAction,
 } from './voice/actions.js';
 
@@ -6122,6 +6160,7 @@ export {
   DaemonContributionRegistryProjectionMountedTargetV1Schema,
   DaemonContributionRegistryProjectionDescribeRequestSchema,
   DaemonContributionRegistryProjectionDescribeResponseSchema,
+  DaemonContributionRegistryProjectionDescribeUnchangedResponseSchema,
   DaemonPluginUiTargetedContributionsReadRequestSchema,
   DaemonPluginUiTargetedContributionsReadResponseSchema,
   DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema,
@@ -6183,8 +6222,6 @@ export {
   readDaemonPluginUiTargetedSurfaceMountV1,
   PluginProjectedActionInputHintsV2Schema,
   PluginProjectedActionV2Schema,
-  PluginProjectedCommandSurfaceV2Schema,
-  PluginProjectedCommandV2Schema,
   PluginProjectedContributionBaseV2Schema,
   PluginProjectedAccountCollectionEntryV1Schema,
   PluginProjectedComposerAttachmentEntryV1Schema,
@@ -6205,7 +6242,6 @@ export {
   PluginProjectedSettingsV2Schema,
   PluginSettingsProjectionError,
   projectPluginSettingsContributionV2,
-  PluginProjectedToolV2Schema,
   PluginProjectionBrandAssetV2Schema,
   PluginProjectionInstalledPackageV2Schema,
   PluginProjectionSourceV2Schema,
@@ -6216,6 +6252,7 @@ export {
   type DaemonContributionRegistryProjectionMountedTargetV1,
   type DaemonContributionRegistryProjectionDescribeRequest,
   type DaemonContributionRegistryProjectionDescribeResponse,
+  type DaemonContributionRegistryProjectionDescribeUnchangedResponse,
   type DaemonPluginUiTargetedContributionsReadRequest,
   type DaemonPluginUiTargetedContributionsReadResponse,
   type DaemonContributionRegistryProjectionAutomationEligibleEventV1,
@@ -6271,8 +6308,6 @@ export {
   type DaemonPluginUiResourceWatchCloseResponse,
   type PluginProjectedActionInputHintsV2,
   type PluginProjectedActionV2,
-  type PluginProjectedCommandSurfaceV2,
-  type PluginProjectedCommandV2,
   type PluginProjectedContributionBaseV2,
   type PluginProjectedAccountCollectionEntryV1,
   type PluginProjectedComposerAttachmentEntryV1,
@@ -6289,7 +6324,6 @@ export {
   type PluginProjectedSettingsFieldV2,
   type PluginProjectedSettingsScopeV2,
   type PluginProjectedSettingsV2,
-  type PluginProjectedToolV2,
   type PluginProjectionBrandAssetV2,
   type PluginProjectionInstalledPackageV2,
   type PluginProjectionSourceV2,
@@ -6355,13 +6389,7 @@ export {
   DaemonTerminalLaunchIntentSchema,
   DaemonTerminalEnsureRequestSchema,
   DaemonTerminalEnsureResponseSchema,
-  DaemonTerminalStreamReadRequestSchema,
-  DaemonTerminalStreamReadResponseSchema,
-  DaemonTerminalStreamEventSchema,
-  DaemonTerminalStreamEventDataSchema,
   DaemonTerminalStreamEventUrlSchema,
-  DaemonTerminalStreamEventGapSchema,
-  DaemonTerminalStreamEventExitSchema,
   DaemonTerminalInputRequestSchema,
   DaemonTerminalInputResponseSchema,
   DaemonTerminalResizeRequestSchema,
@@ -6375,13 +6403,7 @@ export {
   type DaemonTerminalLaunchIntent,
   type DaemonTerminalEnsureRequest,
   type DaemonTerminalEnsureResponse,
-  type DaemonTerminalStreamReadRequest,
-  type DaemonTerminalStreamReadResponse,
-  type DaemonTerminalStreamEvent,
-  type DaemonTerminalStreamEventData,
   type DaemonTerminalStreamEventUrl,
-  type DaemonTerminalStreamEventGap,
-  type DaemonTerminalStreamEventExit,
   type DaemonTerminalInputRequest,
   type DaemonTerminalInputResponse,
   type DaemonTerminalResizeRequest,
@@ -6810,6 +6832,8 @@ export {
   WorkspaceSyncRelationshipsListRpcResultV1Schema,
   WorkspaceSyncDestinationIntentV1Schema,
   WorkspaceSyncRelationshipCreateActionInputV1Schema,
+  WorkspaceSyncRelationshipReplaceActionInputV1Schema,
+  WorkspaceSyncRelationshipWriteActionInputV1Schema,
   WorkspaceSyncRelationshipCreateResultV1Schema,
   WorkspaceSyncRelationshipCreateRpcRequestV1Schema,
   WorkspaceSyncTargetEntryObserveV1Schema,
@@ -6843,6 +6867,7 @@ export {
   WorkspaceSyncModeV1Schema,
   WorkspaceSyncPersistentModeV1Schema,
   computeWorkspaceSyncPolicyDigest,
+  createDefaultWorkspaceContentPolicyV1,
   type WorkspaceSyncConflictResolveActionInputV1,
   type WorkspaceSyncConflictResolveRpcInputV1,
   type HandoffWorkspaceActionV1,
@@ -6876,6 +6901,8 @@ export {
   type WorkspaceSyncRelationshipsListRpcResultV1,
   type WorkspaceSyncDestinationIntentV1,
   type WorkspaceSyncRelationshipCreateActionInputV1,
+  type WorkspaceSyncRelationshipReplaceActionInputV1,
+  type WorkspaceSyncRelationshipWriteActionInputV1,
   type WorkspaceSyncRelationshipCreateResultV1,
   type WorkspaceSyncRelationshipCreateRpcRequestV1,
   type WorkspaceSyncTargetEntryObserveV1,
@@ -7178,6 +7205,7 @@ export {
   ReviewCommentSetDispositionResponseV1Schema,
   ReviewCommentTransitionResponseV1Schema,
   formatReviewCommentPublicationMarkerV1,
+  hasReviewCommentPublicationMarkerV1,
   createReviewCommentPublicationSettlementRequestV1,
   matchReviewCommentPublicationMarkerV1,
   stringifyReviewCommentPrincipalCanonicalJsonV1,
@@ -7674,7 +7702,8 @@ export {
   ApprovalRequestV1Schema,
   ApprovalRequestV2Schema,
   ApprovalRequesterConfirmationV1Schema,
-  requiresExactDaemonApprovalReplay,
+  resolveApprovalExecutor,
+  type ApprovalExecutor,
   type ApprovalExecutionOriginCallerV1,
   type ApprovalExecutionOriginV1,
   type ApprovalRequest,
@@ -7786,6 +7815,8 @@ export { SKILL_MACHINE_ACTION_INPUT_SCHEMAS_V1, SKILL_MACHINE_ACTION_OUTPUT_SCHE
 export { SkillListItemV1Schema, SkillProvenanceV1Schema, SkillLockV1Schema, SkillRevisionV1Schema, readSkillLockV1, isSkillModifiedV1,
   encodeSkillRevisionV1, decodeSkillRevisionV1, type SkillListItemV1, type SkillLockV1, type SkillProvenanceV1 } from './prompts/library/skills/skillLibraryItemV1.js';
 export { deriveSkillTrustV1, SkillTrustV1Schema, type SkillTrustV1 } from './prompts/library/skills/skillTrustV1.js';
+export { SkillListSummaryV1Schema, buildSkillListSummaryV1, readSkillListSummaryV1, type SkillListSummaryV1 } from './prompts/library/skills/skillListSummaryV1.js';
+export { preserveSkillCreatorV1 } from './prompts/library/skills/skillCreatorV1.js';
 export { estimateSkillCostV1, SkillCostV1Schema, type SkillCostV1 } from './prompts/library/skills/skillCostV1.js';
 export { deriveSkillAccountStatusesV1, type SkillAccountStatusV1 } from './prompts/library/skills/skillStatusV1.js';
 export { createSkillActionExecuteV1, type SkillActionPortV1, type SkillActionCallerV1 } from './prompts/library/skills/skillActionOperations.js';
@@ -8020,9 +8051,7 @@ export {
   DEFAULT_MACHINE_TUNNEL_DIRECT_ALLOWED_PORTS,
   DEFAULT_MACHINE_TUNNEL_DIRECT_PEER_CAPABILITIES,
   DEFAULT_MACHINE_TUNNEL_SERVER_ROUTED_CAPABILITIES,
-  DEFAULT_MACHINE_TUNNEL_SERVER_ROUTED_MAX_ACTIVE_TUNNELS_PER_SOCKET,
   DEFAULT_MACHINE_TUNNEL_SERVER_ROUTED_MAX_BINARY_HEADER_BYTES,
-  DEFAULT_MACHINE_TUNNEL_SERVER_ROUTED_MAX_CONCURRENT_SUBSTREAMS,
   DEFAULT_MACHINE_TUNNEL_SERVER_ROUTED_MAX_FRAME_BYTES,
   DEFAULT_MACHINE_TUNNEL_SERVER_ROUTED_MAX_FRAMED_MESSAGE_BYTES,
   DEFAULT_MACHINE_TUNNEL_SERVER_ROUTED_MAX_RAW_PAYLOAD_BYTES,
@@ -8080,7 +8109,6 @@ export {
   AccountDirectoryCapabilitiesSchema,
   MACHINE_TRANSFER_SERVER_ROUTED_MAX_BYTES_ENV_KEY,
   MACHINE_TRANSFER_SERVER_ROUTED_MAX_BYTES_HARD_MAX,
-  MACHINE_TUNNEL_SERVER_ROUTED_MAX_ACTIVE_TUNNELS_PER_SOCKET_HARD_MAX,
   MACHINE_TUNNEL_SERVER_ROUTED_MAX_FRAME_BYTES_HARD_MAX,
   MachineLiveStreamCapabilitiesSchema,
   MachineLiveStreamRelayDisabledReasonSchema,
@@ -8467,11 +8495,9 @@ export {
   DEFAULT_SESSION_PENDING_QUEUE_DELIVERY_TIMING,
   DEFAULT_USAGE_LIMIT_RECOVERY_SETTINGS_V1,
   DEFAULT_NOTIFICATIONS_SETTINGS_V1,
-  DEFAULT_MACHINE_ADMINISTRATION_SELECTIONS_V1,
   DEFAULT_WORKSPACE_FILE_VIEWER_PREFERENCES_V1,
   MACHINE_ADMINISTRATION_SELECTION_KEY_MAX_LENGTH_V1,
   MACHINE_ADMINISTRATION_SELECTION_MAX_ENTRIES_V1,
-  MachineAdministrationSelectionsV1Schema,
   MachineAdministrationTargetsV1Schema,
   MachineAdministrationTargetV1Schema,
   WORKSPACE_FILE_VIEWER_PREFERENCES_V1_MAX_ENCODED_BYTES,
@@ -8484,6 +8510,7 @@ export {
   SESSION_PENDING_QUEUE_DELIVERY_TIMINGS,
   TRANSCRIPT_MESSAGE_TIMESTAMP_DISPLAY_MODE_VALUES,
   NEW_SESSION_PRESENTATION_MODES,
+  NEW_SESSION_BACKDROP_STRENGTHS,
   NEW_SESSION_WIZARD_SECTION_PRESENTATIONS,
   NEW_SESSION_WIZARD_SELECTION_SECTION_IDS,
   accountSettingsParse,
@@ -8626,9 +8653,9 @@ export {
   type NotificationsSettingsV1,
   type TranscriptMessageTimestampDisplayMode,
   type NewSessionPresentationModeV1,
+  type NewSessionBackdropStrengthV1,
   type NewSessionWizardSectionPresentation,
   type NewSessionWizardSelectionSectionId,
-  type MachineAdministrationSelectionsV1,
   type MachineAdministrationTargetsV1,
   type MachineAdministrationTargetV1,
   type WorkspaceFileViewerIdentityV1,
@@ -8771,6 +8798,14 @@ export {
   resolveBugReportServerDiagnosticsLines,
   sanitizeBugReportArtifactFileSegment,
   sanitizeBugReportArtifactPath,
+  BUG_REPORT_LOG_SOURCE_KINDS,
+  BugReportLogSelectionSchema,
+  BugReportDiagnosticsRequestSchema,
+  BugReportSessionDiagnosticsSchema,
+  resolveBugReportLogSelection,
+  type BugReportLogSelection,
+  type BugReportDiagnosticsRequest,
+  type BugReportSessionDiagnostics,
   sanitizeBugReportDaemonDiagnosticsPayload,
   sanitizeBugReportStackContextPayload,
   sanitizeBugReportUrl,
@@ -8800,6 +8835,7 @@ export {
 } from './bugs/reports/index.js';
 
 export {
+  BugReportMachineDiagnosticsSnapshotSchema,
   type BugReportMachineDiagnosticsSnapshot,
 } from './diagnostics/bugReportMachineDiagnostics.js';
 
@@ -8911,6 +8947,8 @@ export * from './automations/automationSessionLifecycle.js';
 export * from './automations/automationEventV1.js';
 export * from './automations/automationEventTestV1.js';
 export * from './automations/automationStoredContentEnvelopeV1.js';
+export * from './automations/automationDefinitionDisplayV1.js';
+export * from './automations/automationDefinitionDisplayReaderV1.js';
 export * from './automations/automationReplyHandoffIdentityV1.js';
 export * from './automations/automationReplyHandoffStateV1.js';
 export * from './automations/automationRunExecutionRecipeV1.js';
@@ -9729,6 +9767,10 @@ export {
 export * from './home/governance/settings.js';
 export * from './home/governance/audit.js';
 export * from './home/governance/retention.js';
+export * from './plans/accountPlanV1.js';
+export * from './plans/happierCloudPlansCatalog.js';
+export * from './plans/supporterV1.js';
+export * from './retention/computeSessionLeavesAt.js';
 export * from './home/governance/reachability.js';
 export * from './home/governance/claim.js';
 export {
@@ -9769,6 +9811,7 @@ export * from './ephemeralRunner/consent.js';
 export * from './ephemeralRunner/machineContentKeyBinding.js';
 export * from './ephemeralRunner/bootstrap.js';
 export * from './ephemeralRunner/readiness.js';
+export * from './projects/readinessV1.js';
 export * from './ephemeralRunner/review.js';
 export * from './ephemeralRunner/materialization.js';
 export * from './ephemeralRunner/endpointProjection.js';
@@ -9823,10 +9866,10 @@ export { SessionTerminalLayoutV1Schema } from './terminal/workspace.js';
 export type { SessionTerminalTargetV1, SessionTerminalLayoutV1, SessionTerminalMemberV1, SessionTerminalTabV1, SessionTerminalWorkspaceV1 } from './terminal/workspace.js';
 export * from './account/authoringMemory.js';
 export * from './workspaces/workspaceExecutionConfigRowV1.js';
-export * from './account/authoringMemoryImport.js';
 export * from './workspaces/projectSetup/projectTrustRowV1.js';
 export * from './daemon/pluginCaptureSources.js';
 export * from './voice/recognitionLanguage.js';
+export * from './voice/hostedVoice.js';
 export * from './sessions/encryption/sessionDataKeyPreparationPass.js';
 export * from './sessions/encryption/prepareSessionDataKeyEnvelopeItemV1.js';
 export {
@@ -9856,9 +9899,11 @@ export * from './workspaces/projectSetup/projectManifestDocument.js';
 export { parseOauthAuthorizationResponse, type OauthAuthorizationResponse } from './connect/oauthAuthorizationResponse.js';
 
 export { PluginAtmospherePictureContributionV1Schema, type PluginAtmospherePictureContributionV1 } from './plugins/contributions/atmospherePictures.js';
+export { PluginThemeContributionV1Schema, type PluginThemeContributionV1 } from './plugins/contributions/themes.js';
 export { PluginRegistrySourceContributionV1Schema, type PluginRegistrySourceContributionV1 } from './plugins/contributions/registrySources.js';
 export { PluginSkillContributionV1Schema, projectPluginSkillDeclarationV1, type PluginSkillContributionV1 } from './plugins/contributions/skills.js';
 export { PluginProjectedSkillEntryV1Schema, type PluginProjectedSkillEntryV1 } from './daemon/contributionRegistryProjection.js';
+export { PluginProjectedStoreKindEntryV1Schema, type PluginProjectedStoreKindEntryV1 } from './daemon/contributionRegistryProjection.js';
 export { SKILL_ACTION_IDS_V1, type SkillActionIdV1 } from './prompts/library/skills/skillActionIdsV1.js';
 export { SkillReadInputV1Schema, SkillReadResultV1Schema, type SkillReadInputV1, type SkillReadResultV1,
   type SessionSkillReadItemV1 } from './prompts/library/skills/skillReadV1.js';
@@ -9881,3 +9926,12 @@ export {
   type ActionResolvedSessionTargetsV1,
   type ActionSessionFanoutResultV1,
 } from './actions/sessionTargetV1.js';
+export * from './artifacts/deploymentArtifactKindsV1.js';
+export * from './projects/deploymentCreationDefaultsV1.js';
+export * from './projects/projectDeploymentDefaultsV1.js';
+export { MACHINE_SERVICE_FRONTDOOR_ACTION_IDS } from './local/services/actionIdsV1.js';
+
+export * from './account/settings/themeProfiles.js';
+export * from './bots/templates/botTemplateV1.js';
+export * from './bots/templates/botTemplateArtifactSharingV1.js';
+export * from './mcp/servers/portableMcpDefinitionV1.js';

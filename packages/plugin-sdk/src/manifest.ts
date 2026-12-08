@@ -1,20 +1,32 @@
+import type { PluginDatabaseEngineContributionV1 } from './databaseEngines.js';
+import type { PluginSubjectKindContributionV1 } from '@happier-dev/protocol/plugins/contributions/subjectKinds';
+import type { PluginSystemToolContributionV1 } from '@happier-dev/protocol/plugins/contributions/system-tools';
+import type { PluginServiceLaunchEnvironmentContributionV1 } from '@happier-dev/protocol/plugins/contributions/serviceLaunchEnvironments';
+import type { PluginDaemonDatabaseContributionV1 } from '@happier-dev/protocol/plugins/contributions/daemonDatabases';
 // Portable declarative grammar is projected by the single Action DTO producer.
 import type { PluginDeclarativeToneV2 as DtoPluginDeclarativeToneV2, PluginDeclarativeControlV2 as DtoPluginDeclarativeControlV2, PluginDeclarativeActionNodeV2 as DtoPluginDeclarativeActionNodeV2, PluginContributionReference as DtoPluginContributionReference, PluginDeclarativeComposerApplyEffectV1 as DtoPluginDeclarativeComposerApplyEffectV1, PluginDeclarativeActionVariantV2 as DtoPluginDeclarativeActionVariantV2, PluginDeclarativeListNodeV2 as DtoPluginDeclarativeListNodeV2, PluginDeclarativeSectionNodeV2 as DtoPluginDeclarativeSectionNodeV2, PluginDeclarativeRowNodeV2 as DtoPluginDeclarativeRowNodeV2, PluginDeclarativeItemNodeV2 as DtoPluginDeclarativeItemNodeV2, PluginDeclarativeStateNodeV2 as DtoPluginDeclarativeStateNodeV2, PluginDeclarativeStateV2 as DtoPluginDeclarativeStateV2, PluginDeclarativeTargetedSurfaceNodeV2 as DtoPluginDeclarativeTargetedSurfaceNodeV2, PluginDeclarativeTargetedSurfaceReferenceV1 as DtoPluginDeclarativeTargetedSurfaceReferenceV1, PluginDeclarativeMetadataNodeV2 as DtoPluginDeclarativeMetadataNodeV2, PluginDeclarativeMetadataEntryV2 as DtoPluginDeclarativeMetadataEntryV2, PluginDeclarativeActionPanelNodeV2 as DtoPluginDeclarativeActionPanelNodeV2, PluginDeclarativeCollectionListNodeV2 as DtoPluginDeclarativeCollectionListNodeV2, PluginCollectionProjectedScalarFieldRefV1 as DtoPluginCollectionProjectedScalarFieldRefV1, PluginCollectionRowCommandV1 as DtoPluginCollectionRowCommandV1 } from './actions/dtos/actionDeclarativeNodeDto.generated.js';
-import type { PluginDeclarativeNodeV2, PluginLocalizedStringV2 } from './actions/dtos/pluginActionDtoSupport.generated.js';
+import type { ActionInputFieldHint, PluginDeclarativeNodeV2, PluginLocalizedStringV2 } from './actions/dtos/pluginActionDtoSupport.generated.js';
 import type { PluginDeclarativeDataNodeV1 as DtoPluginDeclarativeDataNodeV1 } from './actions/dtos/pluginActionDtoSupport.generated.js';
 import { compilePluginJsonSchema as canonicalCompilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import type { PluginAvailabilityDescriptor } from './availability.js';
-import type { PluginActionExecutionV2 } from './definePlugin.js';
+import type { PluginSecretSourceContributionV1 } from '@happier-dev/protocol/plugins/contributions/public-types';
+import type { PluginThemeContributionV1 } from '@happier-dev/protocol/plugins/contributions/public-types';
+export type { PluginThemeContributionV1 } from '@happier-dev/protocol/plugins/contributions/public-types';
+import type { DefinedPluginManifest, PluginActionDeclaration, PluginActionExecutionV2 } from './definePlugin.js';
 export type { PluginAvailabilityDescriptor } from './availability.js';
+export { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { createPluginContributionIdentity as canonicalCreatePluginContributionIdentity, PluginContributionIdentityV1JsonSchema as canonicalPluginContributionIdentityV1JsonSchema, PluginContributionIdentityV1Schema as canonicalPluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ingestPluginManifestV2, validatePublicPluginManifestPolicy } from '@happier-dev/protocol/plugins/manifest/ingest';
+import type { PluginManifestIngestionDiagnostic } from '@happier-dev/protocol/plugins/manifest/ingest';
+import type { PluginManifest as ProtocolPluginManifest } from '@happier-dev/protocol/plugins/manifest';
 import { isValidPluginJsonSchemaValue as canonicalIsValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import { PluginIdJsonSchema as canonicalPluginIdJsonSchema, PluginIdSchema as canonicalPluginIdSchema } from '@happier-dev/protocol/plugins/plugin-id';
 import type {
   ComposerContentMediaKindV1,
   ComposerContentMimeTypeV1,
 } from './composer.js';
-import type { JsonValue, PluginContributionLocalId, PluginJsonSchema, PluginJsonValueV2, PluginReference } from './identity.js';
+import type { JsonValue, PluginContributionIdentity, PluginContributionLocalId, PluginJsonSchema, PluginJsonValueV2, PluginReference } from './identity.js';
+export type { PluginContributionIdentity } from './identity.js';
 import type { ProtocolComposableSchema } from './protocol/protocolFacade.js';
 import { projectProtocolValue } from './protocol/projectProtocolValue.js';
 import type {
@@ -22,27 +34,33 @@ import type {
   PluginUiIconTokenV1,
   PluginUiViewV2Input,
 } from './ui/publicContract.js';
-import type { WorkflowsActionResultById } from './actions/dtos/workflowsActionDtos.generated.js';
-import type { PluginDragSourceContributionV1, PluginDropTargetContributionV1 } from '@happier-dev/protocol';
+import type { PluginActionWorkflowDefinitionV1 } from './actions/dtos/pluginActionDtoSupport.generated.js';
+import type { PluginDragSourceContributionV1, PluginDropTargetContributionV1, PluginRegistrySourceContributionV1 } from '@happier-dev/protocol';
 import type { MachineProvisionerContributionV1 } from './machineProvisioners.js';
+import type { AccessProviderContributionV1 } from './accessProviders.js';
+import type { BackupDestinationContributionV1 } from './backupDestinations.js';
+import type { DeploymentTargetContributionV1 } from './deploymentTargets.js';
+import type { HealthCheckKindContributionV1 } from './healthCheckKinds.js';
+import type { StoreKindContributionV1 } from './storeKinds.js';
+import type { MachineRecipeV1, MachineSetupPresetContributionV1 } from './machineSetup.js';
 import type { PluginProjectNativeAdapterContributionV1 } from '@happier-dev/protocol/plugins/contributions/projectNativeAdapters';
 import type { PluginWorkItemsContributionV1 } from '@happier-dev/protocol/plugins/contributions/workItems';
-export type { PluginDragSourceContributionV1, PluginDropTargetContributionV1 } from '@happier-dev/protocol';
+import type { NotificationCategoryContribution } from './notifications.js';
+import type { PluginCollectionListExtensionV1 } from './ui/contributions.js';
+export type { PluginDragSourceContributionV1, PluginDropTargetContributionV1, PluginRegistrySourceContributionV1 } from '@happier-dev/protocol';
 export type { PluginProjectNativeAdapterContributionV1 } from '@happier-dev/protocol/plugins/contributions/projectNativeAdapters';
+export type { DeploymentTemplateV1, DeploymentTemplateDataV1, DeploymentTemplateSecretProfileV1 } from '@happier-dev/protocol/registries';
 
 /** Canonical workflow grammar projected by the Protocol-owned Action DTO producer. */
 export type PluginWorkflowContributionV1 = Readonly<{
   id: string;
   title: string;
   description?: string;
-  definition: WorkflowsActionResultById['workflow.definition.get']['definition'];
+  definition: PluginActionWorkflowDefinitionV1;
 }>;
 
 /** Typed input declarations use the incumbent Resource and UI-view families. */
-export type PluginInputTypeReferenceV1 =
-  | Readonly<{ hostType: 'usageQuery'; field?: 'period' | 'session' }>
-  | Readonly<{ hostType: 'session' | 'workspace' | 'machine' | 'agentParticipant' }>
-  | Readonly<{ pluginId: string; localId: string }>;
+export type PluginInputTypeReferenceV1 = Readonly<NonNullable<ActionInputFieldHint['inputType']>>;
 
 export type PluginInputTypeContributionV1 = Readonly<{
   id: string;
@@ -53,17 +71,6 @@ export type PluginInputTypeContributionV1 = Readonly<{
     resource: string | Readonly<{ pluginId: string; localId: string }>;
   }>;
   picker?: string | Readonly<{ pluginId: string; localId: string }>;
-}>;
-
-/** Data-only registry declaration; credentials are selected by the host. */
-export type PluginRegistrySourceContributionV1 = Readonly<{
-  id: string;
-  title: string;
-  format: 'git' | 'claude-marketplace' | 'mcp-registry' | 'acp-registry' | 'happier-catalog';
-  kinds: readonly ('skill' | 'mcpServer' | 'agent' | 'plugin')[];
-  url: string;
-  path?: string;
-  ref?: string;
 }>;
 
 /** Static Machine-side server declaration; Protocol owns strict admission. */
@@ -78,7 +85,14 @@ export type PluginLanguageServerContributionV1 = Readonly<{
     id: PluginReference;
   }>;
   args: readonly string[];
+  projectCheck?: Readonly<{
+    executable: PluginLanguageServerContributionV1['executable'];
+    args: readonly string[];
+    projectFile: string;
+    output: Readonly<{ kind: 'typescript' }>;
+  }>;
   initializationOptions?: JsonValue;
+  initializationOptionsSetting?: Readonly<{ scope: 'account' | 'daemon'; field: string }>;
   settings?: JsonValue;
 }>;
 
@@ -86,6 +100,20 @@ export type PluginLanguageServerContributionV1 = Readonly<{
 export type PluginSkillContributionV1 = Readonly<{
   id: PluginContributionLocalId;
   directory: string;
+}>;
+
+/** Cold packaged BT2 release; the host supplies provenance when reading it. */
+export type PluginBotTemplateContributionV1 = Readonly<{
+  id: PluginContributionLocalId;
+  path: string;
+}>;
+
+/** Data-only author contract; the Protocol manifest owns runtime admission. */
+export type PluginSoundContributionV1 = Readonly<{
+  id: PluginContributionLocalId;
+  label: string;
+  src: string;
+  credit?: Readonly<{ author: string; licence: string; url: string }>;
 }>;
 
 /** Data-only author contract; the Protocol manifest owns runtime admission. */
@@ -165,24 +193,20 @@ export type AgentUiExternalSessionsSourceV1 = { [key: string]: unknown; kind: st
 
 export type AgentUiBehaviorDeclarationV1 = {
   descriptorId?: string;
+  accountingSourcePresentation?: { sourceId: string; title: PluginLocalizedStringV2 }[];
+  connectedServices?: {
+    poolSettings: {
+      id: string;
+      kind: 'boolean';
+      policyKey: 'nativeUsageLimitContinuation';
+      serviceLocalIds: string[];
+      titleKey: string;
+      subtitleKey: string;
+    }[];
+  };
   attachedSessionTerminal?: { supported?: boolean };
   pendingDelivery?: { custodyLabelKey?: string; interruptAndRun?: boolean };
   guidance?: { includeInSessionGettingStartedCliExamples?: boolean };
-  permissions?: {
-    /**
-     * Which permission-prompt conversation this Agent speaks. It selects the
-     * footer's whole semantic action model — button set, handlers and terminal
-     * decision reading — not just its wording. Absent means the neutral,
-     * fail-closed rejecting action.
-     */
-    promptProtocol?: 'claude' | 'codexDecision';
-    footer?: {
-      usePermissionUpdates?: boolean;
-      forceReadOnlyAfterStop?: boolean;
-      supportsExecPolicyAmendment?: boolean;
-      stopHandling?: 'denyOnly' | 'denyAndAbortRun';
-    };
-  };
   workState?: {
     editableGoals?: {
       capabilityDriven?: boolean;
@@ -232,12 +256,13 @@ export type AgentUiBehaviorDeclarationV1 = {
       kind: 'static';
       value: Record<string, string | number | boolean | null>;
     };
-    /** A setting-backed session configuration option contributed on create. */
+    /** A configured runtime selection; an output key also contributes a create-time configuration option. */
     sessionExtras?: {
-      outputKey: string;
+      outputKey?: string;
       values: string[];
       settingKey?: AgentUiSettingReferenceV1;
       aliases?: Record<string, string>;
+      booleanValues?: { true: string; false: string };
       defaultValue?: string;
     };
     environmentVariables?: {
@@ -428,12 +453,6 @@ export type PluginAgentUiContribution = Readonly<{
   components?: AgentUiComponentsDeclarationV1;
 }>;
 
-/** A qualified Plugin-local contribution identity. */
-export type PluginContributionIdentity = Readonly<{
-  pluginId: string;
-  localId: string;
-}>;
-
 /** The callable JSON-schema validator contract, without the AJV owner graph. */
 export type PluginJsonSchemaValidator = (value: unknown) => boolean;
 
@@ -524,7 +543,14 @@ export interface PluginManifest {
   readonly brand?: Readonly<{ iconResourceId: string; monochrome?: boolean }>;
   /** Run-on defaults to automatic placement; false asks when several Machines are eligible. */
   readonly executionTarget?: Readonly<{ default?: 'installation'; autoPick?: boolean }>;
-  readonly activation?: Readonly<{ events?: readonly Readonly<{ kind: 'startup' }>[] }>;
+  readonly activation?: Readonly<{
+    events?: readonly Readonly<{ kind: 'startup' }>[];
+    configuration?: Readonly<{
+      accountCollections?: readonly Readonly<{ pluginId: string; collectionId: string }>[];
+      automationEventSources?: true;
+      artifactKinds?: Readonly<NonNullable<NonNullable<ProtocolPluginManifest['activation']>['configuration']>['artifactKinds']>;
+    }>;
+  }>;
   readonly hostAccess?: Readonly<{
     required?: readonly Readonly<{
       id: string;
@@ -545,8 +571,6 @@ export interface PluginManifest {
   }>[];
   readonly contributes?: Readonly<{
     [TKey in
-      | 'commands'
-      | 'tools'
       | 'resources'
       | 'transcriptActivities'
       | 'sessionInfoSections'
@@ -554,14 +578,13 @@ export interface PluginManifest {
       | 'settings'
       | 'events'
       | 'executionRunProfiles'
-      | 'notifications'
       | 'notificationChannels'
       | 'scmHostingProviders'
       | 'scmBackends'
       | 'connectedAccountDescriptors'
       | 'managedDependencies'
       | 'hooks'
-      | 'voiceModelPacks'
+      | 'modelPacks'
       | 'voiceProviders'
       | 'backgroundServices'
       | 'composerReferences'
@@ -571,6 +594,7 @@ export interface PluginManifest {
       | 'openableContentViewers'
       | 'accountCollections'
       | 'webhooks'
+      | 'machineRoles'
       | 'captureSources'
       | 'pluginContributionPoints'
       | 'targetedPluginContributions']?: readonly Readonly<{
@@ -578,8 +602,19 @@ export interface PluginManifest {
       readonly [key: string]: unknown;
     }>[];
   } & {
+    notifications?: readonly NotificationCategoryContribution[];
     machineProvisioners?: readonly MachineProvisionerContributionV1[];
+    accessProviders?: readonly AccessProviderContributionV1[];
+    backupDestinations?: readonly BackupDestinationContributionV1[];
+    deploymentTargets?: readonly DeploymentTargetContributionV1[];
+    healthCheckKinds?: readonly HealthCheckKindContributionV1[];
+    storeKinds?: readonly StoreKindContributionV1[];
+    machineRecipes?: readonly MachineRecipeV1[];
+    machineSetupPresets?: readonly MachineSetupPresetContributionV1[];
+    databaseEngines?: readonly PluginDatabaseEngineContributionV1[];
+    serviceLaunchEnvironments?: readonly Readonly<PluginServiceLaunchEnvironmentContributionV1>[];
     projectNativeAdapters?: readonly Readonly<PluginProjectNativeAdapterContributionV1>[];
+    secretSources?: readonly Readonly<PluginSecretSourceContributionV1>[];
     /**
      * Agent contributions. `ui` is typed by the ONE public Agent UI grammar, so
      * a malformed declaration is refused where it is written rather than
@@ -600,6 +635,8 @@ export interface PluginManifest {
       allowedArguments?: string[];
       platforms?: ('macos' | 'linux' | 'windows')[];
       readiness?: PluginSystemToolReadinessV1;
+      authentication?: PluginSystemToolContributionV1['authentication'];
+      connectedAccountLaunch?: PluginSystemToolContributionV1['connectedAccountLaunch'];
       metadata?: Record<string, PluginJsonValueV2>;
     }>[];
     providers?: readonly (Readonly<{
@@ -615,16 +652,24 @@ export interface PluginManifest {
       inputSchema?: PluginJsonSchema | null;
       resultSchema?: PluginJsonSchema | null;
       surfaces: readonly string[];
+      tool?: PluginActionDeclaration['tool'];
+      cli?: PluginActionDeclaration['cli'];
+      toolExposure?: PluginActionDeclaration['toolExposure'];
+      readOnly?: PluginActionDeclaration['readOnly'];
       confirmVerb?: PluginLocalizedStringV2;
       irreversible?: true;
     }>)[];
     /** Read-only definitions available through the host's workflow library. */
     workflows?: readonly PluginWorkflowContributionV1[];
+    subjectKinds?: readonly PluginSubjectKindContributionV1[];
     inputTypes?: readonly PluginInputTypeContributionV1[];
     atmospherePictures?: readonly PluginAtmospherePictureContributionV1[];
+    sounds?: readonly PluginSoundContributionV1[];
+    themes?: readonly PluginThemeContributionV1[];
     registrySources?: readonly PluginRegistrySourceContributionV1[];
     languageServers?: readonly PluginLanguageServerContributionV1[];
     skills?: readonly PluginSkillContributionV1[];
+    botTemplates?: readonly PluginBotTemplateContributionV1[];
     dragSources?: readonly PluginDragSourceContributionV1[];
     workItems?: readonly PluginWorkItemsContributionV1[];
     dropTargets?: readonly PluginDropTargetContributionV1[];
@@ -636,7 +681,7 @@ export interface PluginManifest {
       engine?: Readonly<{ agentTargetKey: string; modelId?: string; effort?: string }>;
       runsAs: Readonly<{ kind: 'session' }> | Readonly<{
         kind: 'background_run';
-        intent: 'review' | 'plan' | 'delegate' | 'agent' | 'task' | 'voice_agent' | 'memory_hints' | 'scm_commit_message' | 'scm_diff_summary';
+        intent: 'review' | 'plan' | 'delegate' | 'agent' | 'task' | 'voice_agent' | 'memory_hints' | 'scm_commit_message' | 'scm_diff_summary' | 'side_question';
       }>;
       profileId?: string;
       workspaceWrites: 'allow' | 'deny';
@@ -664,6 +709,8 @@ export interface PluginManifest {
     }> & Readonly<{
       migrations: readonly Readonly<{ version: number; id: string }>[];
       incumbentQueryFixtureId: string;
+      retentionClass?: PluginDaemonDatabaseContributionV1['retentionClass'];
+      retention?: PluginDaemonDatabaseContributionV1['retention'];
     }>)[];
     composerAttachments?: readonly (Readonly<{
       id: string;
@@ -705,10 +752,10 @@ export interface PluginManifest {
         id: string;
         readonly [key: string]: unknown;
       }> & Readonly<{ renderer: string }>)[];
-      translations?: readonly Readonly<{
-        locale: string;
-        messages: Readonly<Record<string, string>>;
-      }>[];
+      listExtensions?: readonly PluginCollectionListExtensionV1[];
+      // I18NRES step 4 removes inline authoring with the last inline producer.
+      translations?: readonly (Readonly<{ locale: string; resourceId: string }>
+        | Readonly<{ locale: string; messages: Readonly<Record<string, string>> }>)[];
     }>;
     requestInterceptors?: readonly PluginRequestInterceptorContribution[];
     browserTargets?: readonly PluginBrowserTargetContributionInput[];
@@ -720,6 +767,15 @@ export interface PluginManifest {
 /** Canonical readonly contribution collection returned by public structural parsing. */
 export type PluginContributes = Readonly<{
   machineProvisioners: readonly MachineProvisionerContributionV1[];
+  accessProviders: readonly AccessProviderContributionV1[];
+  backupDestinations: readonly BackupDestinationContributionV1[];
+  deploymentTargets: readonly DeploymentTargetContributionV1[];
+  healthCheckKinds: readonly HealthCheckKindContributionV1[];
+  storeKinds: readonly StoreKindContributionV1[];
+  machineRecipes: readonly MachineRecipeV1[];
+  machineSetupPresets: readonly MachineSetupPresetContributionV1[];
+  databaseEngines: NonNullable<NonNullable<PluginManifest['contributes']>['databaseEngines']>;
+  serviceLaunchEnvironments: NonNullable<NonNullable<PluginManifest['contributes']>['serviceLaunchEnvironments']>;
   projectNativeAdapters: NonNullable<NonNullable<PluginManifest['contributes']>['projectNativeAdapters']>;
   agents: NonNullable<NonNullable<PluginManifest['contributes']>['agents']>;
   providers: NonNullable<NonNullable<PluginManifest['contributes']>['providers']>;
@@ -732,11 +788,13 @@ export type PluginContributes = Readonly<{
     resultSchema?: PluginJsonSchema;
     surfaces: readonly string[];
     dangerLevel: string;
+    tool?: PluginActionDeclaration['tool'];
+    cli?: PluginActionDeclaration['cli'];
+    toolExposure?: PluginActionDeclaration['toolExposure'];
+    readOnly?: PluginActionDeclaration['readOnly'];
     confirmVerb?: PluginLocalizedStringV2;
     irreversible?: true;
   }>)[];
-  commands: NonNullable<NonNullable<PluginManifest['contributes']>['commands']>;
-  tools: NonNullable<NonNullable<PluginManifest['contributes']>['tools']>;
   resources: NonNullable<NonNullable<PluginManifest['contributes']>['resources']>;
   transcriptActivities: NonNullable<NonNullable<PluginManifest['contributes']>['transcriptActivities']>;
   sessionInfoSections: NonNullable<NonNullable<PluginManifest['contributes']>['sessionInfoSections']>;
@@ -746,11 +804,14 @@ export type PluginContributes = Readonly<{
   executionRunProfiles: NonNullable<NonNullable<PluginManifest['contributes']>['executionRunProfiles']>;
   roles: NonNullable<NonNullable<PluginManifest['contributes']>['roles']>;
   workflows: NonNullable<NonNullable<PluginManifest['contributes']>['workflows']>;
+  subjectKinds: NonNullable<NonNullable<PluginManifest['contributes']>['subjectKinds']>;
   inputTypes: NonNullable<NonNullable<PluginManifest['contributes']>['inputTypes']>;
   atmospherePictures: NonNullable<NonNullable<PluginManifest['contributes']>['atmospherePictures']>;
+  themes: NonNullable<NonNullable<PluginManifest['contributes']>['themes']>;
   registrySources: NonNullable<NonNullable<PluginManifest['contributes']>['registrySources']>;
   languageServers: NonNullable<NonNullable<PluginManifest['contributes']>['languageServers']>;
   skills: NonNullable<NonNullable<PluginManifest['contributes']>['skills']>;
+  botTemplates: NonNullable<NonNullable<PluginManifest['contributes']>['botTemplates']>;
   dragSources: NonNullable<NonNullable<PluginManifest['contributes']>['dragSources']>;
   workItems: NonNullable<NonNullable<PluginManifest['contributes']>['workItems']>;
   dropTargets: NonNullable<NonNullable<PluginManifest['contributes']>['dropTargets']>;
@@ -763,9 +824,10 @@ export type PluginContributes = Readonly<{
   systemTools: NonNullable<NonNullable<PluginManifest['contributes']>['systemTools']>;
   promptAssets: NonNullable<NonNullable<PluginManifest['contributes']>['promptAssets']>;
   hooks: NonNullable<NonNullable<PluginManifest['contributes']>['hooks']>;
-  voiceModelPacks: NonNullable<NonNullable<PluginManifest['contributes']>['voiceModelPacks']>;
+  modelPacks: NonNullable<NonNullable<PluginManifest['contributes']>['modelPacks']>;
   voiceProviders: NonNullable<NonNullable<PluginManifest['contributes']>['voiceProviders']>;
   backgroundServices: NonNullable<NonNullable<PluginManifest['contributes']>['backgroundServices']>;
+  machineRoles: NonNullable<NonNullable<PluginManifest['contributes']>['machineRoles']>;
   daemonDatabases: NonNullable<NonNullable<PluginManifest['contributes']>['daemonDatabases']>;
   composerReferences: NonNullable<NonNullable<PluginManifest['contributes']>['composerReferences']>;
   searchProviders: NonNullable<NonNullable<PluginManifest['contributes']>['searchProviders']>;
@@ -775,6 +837,8 @@ export type PluginContributes = Readonly<{
   openableContentViewers: NonNullable<NonNullable<PluginManifest['contributes']>['openableContentViewers']>;
   accountCollections: NonNullable<NonNullable<PluginManifest['contributes']>['accountCollections']>;
   webhooks: NonNullable<NonNullable<PluginManifest['contributes']>['webhooks']>;
+  captureSources: NonNullable<NonNullable<PluginManifest['contributes']>['captureSources']>;
+  secretSources: NonNullable<NonNullable<PluginManifest['contributes']>['secretSources']>;
   requestInterceptors: readonly PluginRequestInterceptorContribution[];
   browserTargets: readonly PluginBrowserTargetContribution[];
   browserActions: readonly PluginBrowserActionContribution[];
@@ -806,7 +870,10 @@ export type PluginContributes = Readonly<{
     surfaces?: unknown;
   }>)[];
   mcp: Required<NonNullable<NonNullable<PluginManifest['contributes']>['mcp']>>;
-  ui: Required<NonNullable<NonNullable<PluginManifest['contributes']>['ui']>>;
+  // Protocol defaults the core UI arrays; list extensions remain optional.
+  ui: Required<Omit<NonNullable<NonNullable<PluginManifest['contributes']>['ui']>, 'listExtensions'>> & Readonly<{
+    listExtensions?: readonly PluginCollectionListExtensionV1[];
+  }>;
 }>;
 
 /** Canonical portable manifest projected through declaration-safe SDK types. */
@@ -814,7 +881,7 @@ export interface ParsedPluginManifest extends Omit<
   PluginManifest,
   'activation' | 'hostAccess' | 'secrets' | 'contributes'
 > {
-  readonly activation?: Readonly<{
+  readonly activation?: Omit<NonNullable<PluginManifest['activation']>, 'events'> & Readonly<{
     events: NonNullable<NonNullable<PluginManifest['activation']>['events']>;
   }>;
   readonly hostAccess: Readonly<{
@@ -831,6 +898,7 @@ export interface ParsedPluginManifest extends Omit<
  * test exercises. It always reparses through the canonical manifest owner.
  */
 export type PluginTestkitManifest =
+  | DefinedPluginManifest
   | PluginManifest
   | ParsedPluginManifest
   | (Omit<ParsedPluginManifest, 'contributes'> & Readonly<{
@@ -838,19 +906,7 @@ export type PluginTestkitManifest =
   }>);
 
 /** Structured portable-validation diagnostic suitable for author tooling. */
-export type PluginManifestDiagnostic = Readonly<{
-  code:
-    | 'plugin_manifest_invalid_json'
-    | 'plugin_manifest_invalid'
-    | 'plugin_manifest_duplicate_contribution_id'
-    | 'plugin_manifest_invalid_contribution_id'
-    | 'plugin_manifest_dangling_reference'
-    | 'plugin_manifest_wrong_family_reference'
-    | 'plugin_manifest_missing_agent_setting_reference'
-    | 'plugin_manifest_wrong_scope_agent_setting_reference';
-  path?: readonly (string | number)[];
-  message: string;
-}>;
+export type PluginManifestDiagnostic = PluginManifestIngestionDiagnostic;
 /** Portable structural parse result; host compatibility and installation checks are separate. */
 export type PluginManifestParseResult =
   | Readonly<{ ok: true; manifest: ParsedPluginManifest }>

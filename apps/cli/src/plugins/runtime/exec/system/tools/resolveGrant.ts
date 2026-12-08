@@ -4,6 +4,8 @@ import { createHash } from 'node:crypto';
 import { basename, isAbsolute } from 'node:path';
 
 import { PluginError, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
+import { resolveExecutableSearchPath } from '@happier-dev/cli-common/process';
+import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 
 import type {
     SystemToolDiagnosticV1,
@@ -25,6 +27,7 @@ import {
 import {
     createLegacySystemToolDiagnostic,
     createMissingSystemToolDiagnostic,
+    MISSING_SYSTEM_TOOL_DETAILS,
     createSystemToolDiagnostic,
     createUnidentifiedSystemToolDiagnostic,
 } from './diagnostics';
@@ -120,7 +123,7 @@ async function isReadableJavaScriptFile(path: string): Promise<boolean> {
 function resolveCanonicalAgentCliJavaScriptLaunch(
     executablePath: string,
     defaultArgs: readonly string[] | undefined,
-    processEnv: NodeJS.ProcessEnv = process.env,
+    processEnv: Readonly<Record<string, string | undefined>>,
 ): Readonly<{ executablePath: string; args: readonly string[] }> | null {
     const runtimeCommand = resolveAgentCliJavaScriptRuntimeCommand(executablePath, processEnv, {
         isBunRuntime: typeof process.versions.bun === 'string',
@@ -212,11 +215,13 @@ function readCaseInsensitiveEnvValue(
  * half of "which filenames count as this command", and dropping it silently
  * pins every lookup to the default extension list instead of the user's.
  */
-function buildSystemToolLookupEnv(baseEnv: Readonly<Record<string, string>> | undefined): Readonly<Record<string, string>> {
-    const pathext = readCaseInsensitiveEnvValue(baseEnv, 'PATHEXT')
-        ?? readCaseInsensitiveEnvValue(process.env, 'PATHEXT');
+function buildSystemToolLookupEnv(
+    env: Readonly<Record<string, string | undefined>>,
+    platform: NodeJS.Platform,
+): Readonly<Record<string, string>> {
+    const pathext = readCaseInsensitiveEnvValue(env, 'PATHEXT');
     return Object.freeze({
-        PATH: readCaseInsensitiveEnvValue(baseEnv, 'PATH') ?? process.env.PATH ?? '',
+        PATH: resolveExecutableSearchPath(env, platform),
         ...(pathext === undefined ? {} : { PATHEXT: pathext }),
     });
 }
@@ -260,6 +265,62 @@ function validatePreferredCommand(
     }
 }
 
+type SystemToolGrantProjectionInput = Readonly<{
+    definition: PluginExecSystemToolDefinition;
+    request: SystemToolResolveRequestV1;
+    executablePath: string;
+    launch: Readonly<{ executablePath: string; args: readonly string[] }>;
+    registerGrant?: (grant: PluginExecSystemToolGrantRecord) => void;
+    now?: () => number;
+}>;
+
+function assertSystemToolSupportedOnHost(definition: PluginExecSystemToolDefinition): void {
+    if (isPluginExecSystemToolSupportedOnHost(definition, process.platform)) return;
+    throw new PluginError({ code: 'plugin_exec_system_tool_platform_unsupported',
+        message: `System tool '${definition.displayName}' is not supported on this host platform`,
+        diagnostics: projectSystemToolDiagnostics([createSystemToolDiagnostic({
+            code: 'system_tool_platform_unsupported', severity: 'error',
+            messageKey: 'plugins.exec.systemTools.platformUnsupported',
+            detail: { toolId: definition.toolId, displayName: definition.displayName, platform: process.platform },
+        })]),
+    });
+}
+
+/** Host-private grant entry point for a canonical, already-admitted Agent CLI. */
+export function issueAdmittedPluginExecSystemToolGrant(params: SystemToolGrantProjectionInput): SystemToolLaunchGrantV1 {
+    const tool = params.definition;
+    if (params.request.signal?.aborted) throw createAbortError();
+    validatePreferredCommand(tool, params.request);
+    assertSystemToolSupportedOnHost(tool);
+    if (isDeniedPathOnlyRuntimeName(params.executablePath)) {
+        throw createDeniedSystemToolError({ definition: tool, executablePath: params.executablePath });
+    }
+    return projectSystemToolGrant(params);
+}
+
+function projectSystemToolGrant(params: SystemToolGrantProjectionInput): SystemToolLaunchGrantV1 {
+    const tool = params.definition;
+    const issuedAt = params.now?.() ?? Date.now();
+    const expiresAt = tool.expiresInMs === undefined || tool.expiresInMs === null
+        ? null : issuedAt + Math.max(0, tool.expiresInMs);
+    const grant: PluginExecSystemToolGrantRecord = Object.freeze({
+        kind: 'system-tool', grantId: createGrantId({ toolId: tool.toolId,
+            executablePath: params.launch.executablePath, issuedAt }),
+        toolId: tool.toolId, executablePath: params.launch.executablePath, expiresAt,
+    });
+    params.registerGrant?.(grant);
+    return Object.freeze({
+        grantId: grant.grantId, toolId: tool.toolId, displayName: tool.displayName,
+        source: classifySource(tool, params.request, params.executablePath),
+        executablePath: params.executablePath,
+        launch: Object.freeze({ kind: 'binary', executablePath: params.launch.executablePath,
+            cwd: params.request.cwd, args: params.launch.args,
+            env: Object.freeze({ ...(tool.env ?? {}) }) }),
+        ...(tool.allowedArguments ? { allowedArguments: Object.freeze([...tool.allowedArguments]) } : {}),
+        expiresAt,
+    });
+}
+
 export function createPluginExecSystemToolResolver(params: CreatePluginExecSystemToolResolverParams) {
     const definitions = new Map<string, PluginExecSystemToolDefinition>();
     for (const definition of params.definitions ?? []) {
@@ -291,24 +352,11 @@ export function createPluginExecSystemToolResolver(params: CreatePluginExecSyste
             // Narrowed once for the nested resolution helpers below, which
             // cannot rely on control-flow narrowing of the captured binding.
             const tool = definition;
-            if (!isPluginExecSystemToolSupportedOnHost(definition, process.platform)) {
-                throw new PluginError({
-                    code: 'plugin_exec_system_tool_platform_unsupported',
-                    message: `System tool '${definition.displayName}' is not supported on this host platform`,
-                    diagnostics: projectSystemToolDiagnostics([createSystemToolDiagnostic({
-                        code: 'system_tool_platform_unsupported',
-                        severity: 'error',
-                        messageKey: 'plugins.exec.systemTools.platformUnsupported',
-                        detail: {
-                            toolId: request.toolId,
-                            displayName: definition.displayName,
-                            platform: process.platform,
-                        },
-                    })]),
-                });
-            }
+            assertSystemToolSupportedOnHost(definition);
 
-            const env = buildSystemToolLookupEnv(params.baseEnv);
+            const lookupPlatform = params.platform ?? process.platform;
+            const processEnv = params.baseEnv ?? sessionProcessEnvironment();
+            const env = buildSystemToolLookupEnv(processEnv, lookupPlatform);
             const invalidPreferredPath = typeof request.preferredPath === 'string'
                 && request.preferredPath.trim().length > 0
                 && !isAbsolute(request.preferredPath.trim());
@@ -329,7 +377,6 @@ export function createPluginExecSystemToolResolver(params: CreatePluginExecSyste
                 });
             }
             validatePreferredCommand(definition, request);
-            const lookupPlatform = params.platform ?? process.platform;
             const candidates = normalizeLookupCandidates(
                 definition,
                 request,
@@ -350,7 +397,7 @@ export function createPluginExecSystemToolResolver(params: CreatePluginExecSyste
                     ? resolveCanonicalAgentCliJavaScriptLaunch(
                         candidate,
                         tool.defaultArgs,
-                        params.baseEnv,
+                        processEnv,
                     )
                     : Object.freeze({
                         executablePath: candidate,
@@ -362,44 +409,8 @@ export function createPluginExecSystemToolResolver(params: CreatePluginExecSyste
                 candidate: string,
                 launch: Readonly<{ executablePath: string; args: readonly string[] }>,
             ): SystemToolLaunchGrantV1 {
-                const issuedAt = params.now?.() ?? Date.now();
-                const expiresAt = tool.expiresInMs === undefined || tool.expiresInMs === null
-                    ? null
-                    : issuedAt + Math.max(0, tool.expiresInMs);
-                const grant: PluginExecSystemToolGrantRecord = Object.freeze({
-                    kind: 'system-tool',
-                    grantId: createGrantId({
-                        toolId: tool.toolId,
-                        executablePath: launch.executablePath,
-                        issuedAt,
-                    }),
-                    toolId: tool.toolId,
-                    executablePath: launch.executablePath,
-                    expiresAt,
-                });
-                params.registerGrant(grant);
-                return Object.freeze({
-                    grantId: grant.grantId,
-                    toolId: tool.toolId,
-                    displayName: tool.displayName,
-                    source: classifySource(tool, request, candidate),
-                    executablePath: candidate,
-                    launch: Object.freeze({
-                        kind: 'binary',
-                        executablePath: launch.executablePath,
-                        cwd: request.cwd,
-                        args: launch.args,
-                        env: Object.freeze({
-                            // The grant pins an absolute executable, not its descendants'
-                            // command search environment. Leave the host PATH inherited.
-                            ...(tool.env ?? {}),
-                        }),
-                    }),
-                    ...(tool.allowedArguments ? {
-                        allowedArguments: Object.freeze([...tool.allowedArguments]),
-                    } : {}),
-                    expiresAt,
-                });
+                return projectSystemToolGrant({ definition: tool, request,
+                    executablePath: candidate, launch, registerGrant: params.registerGrant, now: params.now });
             }
 
             /**
@@ -447,8 +458,8 @@ export function createPluginExecSystemToolResolver(params: CreatePluginExecSyste
                     candidates: runnable,
                     explicitCandidate: explicit,
                     legacyCandidates: runnableLegacy,
-                    cwd: request.cwd ?? process.cwd(),
-                    env: { ...process.env },
+                    cwd: request.cwd ?? sessionWorkingDirectory(),
+                    env: { ...processEnv },
                     signal: request.signal,
                 });
                 assertNotAborted(request.signal);
@@ -517,7 +528,8 @@ export function createPluginExecSystemToolResolver(params: CreatePluginExecSyste
             });
             throw new PluginError({
                 code: 'plugin_exec_system_tool_unavailable',
-                message: `System tool '${definition.displayName}' is not available`,
+                message: `System tool '${definition.toolId}' is unavailable. Install it on this Machine and make it executable on the daemon PATH.`,
+                details: { ...MISSING_SYSTEM_TOOL_DETAILS, toolId: definition.toolId },
                 diagnostics: projectSystemToolDiagnostics([diagnostic]),
             });
         },

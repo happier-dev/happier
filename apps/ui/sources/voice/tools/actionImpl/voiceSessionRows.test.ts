@@ -1,8 +1,45 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
+import * as voiceOwnerMetadata from '@/voice/shared/readVoiceSessionOwnerMetadata';
 import { collectVoiceSessionRows } from './voiceSessionRows';
+import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 
 describe('collectVoiceSessionRows', () => {
+  it('reads only three admitted addresses from a thousand sessions', () => {
+    const sessions = Object.fromEntries(Array.from({ length: 1000 }, (_, i) => [`s${i}`, {
+      id: `s${i}`, updatedAt: i, metadata: { summaryText: `Session ${i}` },
+    }]));
+    const addresses = [1, 10, 100].map(i => ({ serverId: 'home', sessionId: `s${i}` }));
+    const reads = vi.spyOn(voiceOwnerMetadata, 'readVoiceSessionOwnerMetadataFromState');
+    try {
+      const rows = collectVoiceSessionRows({ sessions, sessionListRowsByServerId: { home: {
+        s10: { id: 's10', updatedAt: 0, metadata: { summaryText: 'Fresh owner title' } },
+      } } }, { activeServerId: 'home', addresses });
+      expect(rows.map(row => row.id)).toEqual(['s100', 's10', 's1']);
+      expect(rows[1]).toMatchObject({ updatedAt: 10, title: 'Fresh owner title' });
+      expect(reads.mock.calls.length).toBeLessThanOrEqual(3);
+    } finally { reads.mockRestore(); }
+  });
+
+  it('uses admitted layout-one list visibility without requiring private continuation metadata', () => {
+    const visible = createSessionListRenderableSessionFixture({
+      id: 'visible-bot', metadataLayoutVersion: 1, metadataUnavailable: false,
+      metadata: { path: '/repo', bot: { kind: 'bot' }, botFace: { body: 'spider' } },
+    });
+    const hidden = createSessionListRenderableSessionFixture({
+      id: 'hidden-carrier', metadataLayoutVersion: 1, metadataUnavailable: false,
+      metadata: { path: '/repo', hiddenSystemSession: true },
+    });
+    const unavailable = createSessionListRenderableSessionFixture({
+      id: 'unavailable-owner', metadataLayoutVersion: 1, metadataUnavailable: true, metadata: null,
+    });
+    const rows = collectVoiceSessionRows({
+      sessionListRowsByServerId: { server: { 'visible-bot': visible, 'hidden-carrier': hidden, 'unavailable-owner': unavailable } },
+      ordinarySessionListMembershipByServerId: { server: ['visible-bot', 'hidden-carrier', 'unavailable-owner'] },
+    }, { activeServerId: 'server' });
+    expect(rows.map(row => row.id)).toEqual(['visible-bot']);
+  });
+
   it('keeps a current Team recipient visible without inventing a released direct share', () => {
     const rows = collectVoiceSessionRows({
       sessionListRowsByServerId: {

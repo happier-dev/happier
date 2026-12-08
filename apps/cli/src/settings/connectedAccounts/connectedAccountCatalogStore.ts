@@ -9,8 +9,7 @@ import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, ConnectedAccountCatalogRowRead
   sealConnectedAccountCatalogContentV1, readRetainedConnectedAccountCatalogRecordV1, listConnectedConfigurationCatalogSavedSecretRefsV1,
   type ConnectedAccountCatalogKeyV1, type ConnectedAccountCatalogRecordV1,
   type ConnectedAccountCatalogRowMutationV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
-import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { parseSavedSecretRefV1, type SharedSavedSecretReferenceSelectionV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { resolveCliAccountStorageContext } from '@/api/client/accountKvJsonTransport';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -22,10 +21,11 @@ import { readAccountSettingsV2Raw, replaceAccountSettingsV2RawForOwnerCutover } 
 import { normalizeCliAccountSettingsHistoryAfterTransfer } from '@/settings/accountSettings/accountSettingsHistoryNormalization';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
-import { resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn } from '@/daemon/connectedServices/requestAuth/agentPurposeDeclarations';
+import { resolveAgentSpawnPurposeDeclarations } from '@/daemon/connectedServices/requestAuth/agentPurposeDeclarations';
 import { runConnectedAccountBindingStage } from '@/daemon/connectedServices/purposeBindings/bindingDiagnostics';
 
 type CatalogWrite = Readonly<{ record: ConnectedAccountCatalogRecordV1; expectedRevision: number | 'absent';
+  selectedSecrets?: Readonly<Record<string, SharedSavedSecretReferenceSelectionV1>>;
   sourceSettingsVersion?: number; settingsMutation?: ConnectedAccountCatalogRowMutationV1['settingsMutation'] }>;
 
 /** Captured Home transport only. Protocol owns opening, absence admission and retained-source cutover. */
@@ -46,7 +46,6 @@ export function createCliConnectedAccountCatalogStore(input: Readonly<{
   };
   const verifyCurrent = async () => {
     assertCurrent();
-    if (context && !await context.isCurrent(input.signal)) throw Object.assign(new Error('Captured Connected Account retired'), { code: 'scope-retired' });
     assertCurrent();
   };
   const compatibilityHeaders = buildCurrentAccountStoredContentCompatibilityHttpHeaders();
@@ -121,6 +120,7 @@ export function createCliConnectedAccountCatalogStore(input: Readonly<{
       : await runWithServerHttpBaseUrl(base, async () => {
         const { captureSavedSecretReferencesForOperation } = await import('@/settings/secrets/hydrateSavedSecretCatalog');
         return captureSavedSecretReferencesForOperation({ expectedScopeKey: scopeKey, references,
+          selectedSecrets: Object.values(value.selectedSecrets ?? {}),
           signal: input.signal, ...(context ? { operationContext: context } : {}) });
       });
     await verifyCurrent();
@@ -129,8 +129,9 @@ export function createCliConnectedAccountCatalogStore(input: Readonly<{
       content: sealConnectedAccountCatalogContentV1({ ...storage, record: value.record }),
       ...captured, ...(value.sourceSettingsVersion === undefined ? {} : { sourceSettingsVersion: value.sourceSettingsVersion }),
       ...(value.settingsMutation ? { settingsMutation: value.settingsMutation } : {}) });
-    return ConnectedAccountCatalogRowMutationResponseV1Schema.parse(await request(
+    const result = ConnectedAccountCatalogRowMutationResponseV1Schema.parse(await request(
       `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/${value.record.key}`, mutation));
+    return result.status === 'updated' ? { ...result, record: value.record } : result;
   };
   const readAdmittedCatalog = async (key: ConnectedAccountCatalogKeyV1) => {
     const storage = await readStorageContext('identity');
@@ -140,9 +141,10 @@ export function createCliConnectedAccountCatalogStore(input: Readonly<{
     return current.mode === storage.mode ? catalog : { status: 'unavailable' as const, reason: 'account-mode-mismatch' as const };
   };
   const readCatalog = async (key: ConnectedAccountCatalogKeyV1,
-    onReadyBeforeCleanup?: (catalog: Extract<ConnectedAccountCatalogSnapshotV1, { status: 'ready' }>) => Promise<void>) => {
+    onReadyBeforeCleanup?: (catalog: Extract<ConnectedAccountCatalogSnapshotV1, { status: 'ready' }>) => Promise<void>,
+    options?: Readonly<{ maintainSource?: false }>) => {
     const storage = await readStorageContext('identity');
-    const catalog = await loadConnectedAccountCatalogV1({ key, ...storage, signal: input.signal, readRow: () => readRow(key),
+    const catalog = await loadConnectedAccountCatalogV1({ key, ...storage, ...options, signal: input.signal, readRow: () => readRow(key),
       onReadyBeforeCleanup: async ready => {
         const admitted = await readStorageContext();
         if (admitted.mode !== storage.mode) throw Object.assign(new Error('Account mode changed'), { code: 'account-mode-mismatch' });
@@ -168,9 +170,11 @@ export function createCliConnectedAccountCatalogStore(input: Readonly<{
           if (key !== 'purposes' || phase.purpose !== 'initialization') return source;
           const contributions = readCurrentContributionRegistry();
           return { ...source, purposeDefaultAgents: Array.from(contributions.agentDefinitionsById.keys(), agentId => {
-            const declarations = resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({ agentId, contributions });
-            return { agentId, identity: declarations?.authorizedPurposes[0]?.purpose.consumer ?? null,
-              connectedAccounts: declarations?.authorizedPurposes.flatMap(scope => scope.serviceRefs[0]
+            // Legacy Agent defaults predate tool-qualified purposes. Migrate only
+            // their original consumer, never turn an Agent choice into a CLI default.
+            const declaration = resolveAgentSpawnPurposeDeclarations({ agentId, contributions });
+            return { agentId, identity: declaration?.consumer ?? null,
+              connectedAccounts: declaration?.snapshot.authorizedPurposes.flatMap(scope => scope.serviceRefs[0]
                 ? [{ purpose: scope.purpose.purpose, service: scope.serviceRefs[0] }] : []) ?? [] };
           }) };
         }, initializeRecord: writeRecord,
@@ -193,12 +197,5 @@ export function createCliConnectedAccountCatalogStore(input: Readonly<{
     assertCurrent();
     return catalog;
   };
-  const sealSettingsMutation = (source: Awaited<ReturnType<typeof readSourceSnapshot>>, raw: Readonly<Record<string, unknown>>) => ({
-    expectedSettingsVersion: source.version,
-    content: source.mode === 'plain' ? { t: 'plain' as const, v: raw } : { t: 'encrypted' as const,
-      c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', material: source.material, payload: raw,
-        randomBytes: length => new Uint8Array(randomBytes(length)) }) },
-  });
-  return { serverHttpBaseUrl: base, assertCurrent, readSnapshot, readStorageContext, readRow, readCatalog, readAdmittedCatalog, readSourceSnapshot, writeRecord,
-    sealSettingsMutation, publishSource };
+  return { serverHttpBaseUrl: base, assertCurrent, readSnapshot, readStorageContext, readRow, readCatalog, readAdmittedCatalog, writeRecord };
 }

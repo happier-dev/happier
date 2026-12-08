@@ -1,4 +1,5 @@
-import { ACCOUNT_SETTING_DEFINITIONS } from '../../account/settings/accountSettings.js';
+import { ACCOUNT_SETTING_DEFINITIONS, migrateLegacyScmCommitMessageRunner } from '../../account/settings/accountSettings.js';
+import { migrateLegacySessionAgentSpawnPolicyV1 } from '../../account/settings/sessionAgentSpawnPolicyV1.js';
 import { AccountSettingMutationV1Schema, applyAccountSettingMutationV1, type AccountSettingMutationV1 } from '../../account/settings/accountSettingMutationV1.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { listSecretStringCarrierPathsV1 } from '../../crypto/settingsSecretStringSchemasV1.js';
@@ -14,9 +15,14 @@ export function captureSettingMutationV1(raw: Readonly<Record<string, unknown>>,
     persisted?: Readonly<Record<string, unknown>>) {
     const next = applyAccountSettingMutationV1(raw, mutation);
     if (next.status === 'invalid') return null;
+    const beforeSettings = { ...raw };
+    migrateLegacyScmCommitMessageRunner(beforeSettings);
+    if (Object.hasOwn(beforeSettings, 'sessionAgentSpawnPolicyV1')) {
+        beforeSettings.sessionAgentSpawnPolicyV1 = migrateLegacySessionAgentSpawnPolicyV1(beforeSettings.sessionAgentSpawnPolicyV1);
+    }
     const changes = [];
     for (const { key } of mutation.operations) {
-        const before = readRawSettingValue(raw, key);
+        const before = readRawSettingValue(beforeSettings, key);
         const applied = readRawSettingValue(persisted ?? next.raw, key);
         if (!before || !applied || 'value' in before && !ACCOUNT_SETTING_DEFINITIONS[key].parseMutationValue(before.value).success) return null;
         if (listSecretStringCarrierPathsV1(before).length || listSecretStringCarrierPathsV1(applied).length) return null;

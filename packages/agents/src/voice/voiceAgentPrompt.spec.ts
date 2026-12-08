@@ -1,12 +1,15 @@
 import { createHash } from 'node:crypto';
 import { buildMemoryRecallGuidanceBlockV1 } from '@happier-dev/protocol/prompts/memoryRecallGuidanceV1';
+import { describeActionForVoiceTool } from '@happier-dev/protocol/actions/actionVoiceToolSummary';
+import { getActionDefinitionForCatalogSurface, resolveActionCatalogSurfaceProjection } from '@happier-dev/protocol/actions/actionCatalog';
 import { describe, expect, it } from 'vitest';
 
 import {
   listVoiceActionBlockSpecs,
+  getActionSpec,
+  isVoicePromptHotPathSpec,
   listVoiceSdkSafeToolActionSpecs,
   listVoiceToolActionSpecs,
-  VOICE_ACTIONS_BLOCK,
   VOICE_TOOL_RESULTS_JSON_PREFIX,
   renderPromptPlanV1,
 } from '@happier-dev/protocol';
@@ -21,6 +24,94 @@ import {
 } from './voiceAgentPrompt.js';
 
 describe('voiceAgentPrompt', () => {
+  it('documents only the shared hot path while the full catalog stays discoverable', () => {
+    const catalog = listVoiceActionBlockSpecs();
+    const prompt = buildLocalVoiceAgentSystemPrompt();
+    const documented = prompt.slice(prompt.indexOf('Available actions:')).split('\n')
+      .filter(line => /^- \w+: /.test(line));
+    const hotPath = catalog.filter(isVoicePromptHotPathSpec);
+    console.info(JSON.stringify({ catalogDescriptors: catalog.length, documentedDescriptors: documented.length,
+      promptBytes: new TextEncoder().encode(prompt).byteLength }));
+    expect(documented).toHaveLength(hotPath.length);
+    expect(documented.length).toBeLessThan(catalog.length);
+  });
+  it('charges the native action index only for tool identifiers and one-line purposes', () => {
+    const prompt = buildLocalVoiceAgentSystemPrompt();
+    const index = prompt.slice(prompt.indexOf('Available actions:\n') + 'Available actions:\n'.length,
+      prompt.indexOf('\n\nRules:'));
+    const expected = listVoiceActionBlockSpecs().filter(isVoicePromptHotPathSpec)
+      .map(spec => `- ${spec.bindings?.voiceClientToolName}: ${describeActionForVoiceTool(spec).trim().replace(/\s+/g, ' ')}`)
+      .join('\n');
+    const bytes = (text: string) => new TextEncoder().encode(text).byteLength;
+    console.info(JSON.stringify({ nativePromptBytes: bytes(prompt), actionIndexBytes: bytes(index),
+      purposeIndexBytes: bytes(expected) }));
+    expect(bytes(index)).toBe(bytes(expected));
+    expect(index).toBe(expected);
+    expect(prompt).toContain('Read getActionSpec for the input schema when needed');
+    const creation = getActionSpec('session.spawn_new');
+    const input = JSON.parse(creation.examples!.voice!.argsExample!);
+    expect(resolveActionCatalogSurfaceProjection(creation, 'voice').inputSchema.safeParse(input).success).toBe(true);
+    expect(getActionDefinitionForCatalogSurface({ id: creation.id, surface: 'voice' })?.inputHints?.fields.length)
+      .toBeGreaterThan(0);
+    expect(input).toMatchObject({ initialInput: { text: expect.any(String) } });
+    expect(input).not.toHaveProperty('agentTarget');
+  });
+
+  it('adds no prompt bytes when action field documentation or argument examples grow', () => {
+    const spec = getActionSpec('session.spawn_new');
+    const hints = spec.surfaceBindings?.voice?.inputHints ?? spec.inputHints;
+    const expandedHints = { ...hints, fields: [
+      ...hints.fields,
+      ...hints.fields.map(field => ({ ...field, path: `additional.${field.path}` })),
+    ] };
+    const expanded = { ...spec, inputHints: { ...spec.inputHints, fields: expandedHints.fields },
+      surfaceBindings: { ...spec.surfaceBindings, voice: { ...spec.surfaceBindings?.voice, inputHints: expandedHints } },
+      examples: { ...spec.examples, voice: { argsExample: JSON.stringify({ additional: spec.examples?.voice?.argsExample }) } },
+    };
+    const before = buildVoiceClientToolAgentPrompt({ actionSpecs: [spec] });
+    const after = buildVoiceClientToolAgentPrompt({ actionSpecs: [expanded] });
+    expect(expandedHints.fields.length).toBeGreaterThan(hints.fields.length);
+    expect(new TextEncoder().encode(after).byteLength).toBe(new TextEncoder().encode(before).byteLength);
+  });
+
+  it('distinguishes native subagents from created Happier Sessions in every Voice mode', () => {
+    for (const prompt of [
+      renderPromptPlanV1(buildGlobalVoiceAgentStartupInstructionsPlanV1()),
+      buildLocalVoiceAgentSystemPrompt(),
+      buildVoiceClientToolAgentPrompt(),
+    ]) {
+      expect(prompt).toContain('A native Agent/Task subagent or execution run is not a Happier Session');
+      expect(prompt).toContain('Only report a Session as created after the Session creation Action returns success with its sessionId');
+      expect(prompt).toContain('Omit the Session creation title unless the person explicitly supplied a name');
+      expect(prompt).toContain('Let the coding Session choose its descriptive title through its existing change_title tool');
+      expect(prompt).toContain('acknowledge the actual outcome in one short sentence');
+      expect(prompt).toContain('Do not perform the requested coding task in the Voice carrier');
+      expect(prompt).toContain('Do not inspect files, run shell commands, or read environment variables to discover Inbox work');
+      expect(prompt).toContain('For a spoken "brief me", use the canonical sidebar Brief Action');
+    }
+    expect(buildLocalVoiceAgentSystemPrompt()).toContain('Do not look them up with native ToolSearch.');
+  });
+
+  it.each([
+    ['native', () => buildLocalVoiceAgentSystemPrompt()],
+    ['MCP', () => buildLocalVoiceAgentSystemPrompt({ actionTransport: 'mcp' })],
+    ['realtime', () => buildVoiceClientToolAgentPrompt()],
+    ['global', () => renderPromptPlanV1(buildGlobalVoiceAgentStartupInstructionsPlanV1())],
+  ] as const)('requires spoken-label model recovery and observed child progress in %s', (_carrier, render) => {
+    const prompt = render();
+    expect(prompt).toContain('pass the name you heard in spokenModelName');
+    expect(prompt).toMatch(/unclear model name.*pass the words you heard in spokenModelName.*ask which model.*before creating/i);
+    expect(prompt).toMatch(/keep the coding Agent separate from its model.*model name.*spokenModelName.*never reinterpret.*additional Agent/i);
+    expect(prompt).not.toContain('look it up before creating the Session');
+    expect(prompt).not.toContain('When the person names a model, resolve it with listAgentModels');
+    expect(prompt).not.toContain('When the person names a model, call resolveActionOptions');
+    expect(prompt).toMatch(/provider_model_ambiguous.*provider_model_not_found.*details\.candidates.*read each offered label in full.*version.*variant.*qualifier/i);
+    expect(prompt).toMatch(/if the reply is incomplete, garbled, or could match more than one label.*ask the person to confirm.*before calling spawn again/i);
+    expect(prompt).toMatch(/when the person unambiguously chooses.*submit the chosen label in spokenModelName.*needsModelPicker.*model picker on the device/i);
+    expect(prompt).toContain('Omit the model fields only when the person names no model');
+    expect(prompt).toMatch(/session\.status\.get.*before claiming work is running, will run, or is done/);
+  });
+
   it('documents Account settings and request discovery through the real admitted Voice catalog', () => {
     const specs = listVoiceToolActionSpecs();
     const tools = [
@@ -31,7 +122,13 @@ describe('voiceAgentPrompt', () => {
     const prompt = buildVoiceClientToolAgentPrompt({ actionSpecs: specs,
       availableToolNames: [...specs.map(spec => spec.bindings!.voiceClientToolName!), 'action_execute'] });
     const documented = [...prompt.matchAll(/^- ([A-Za-z0-9_]+):/gm)].map(match => match[1]);
-    expect(documented).toEqual(expect.arrayContaining(tools.filter(name => name !== 'settings_invoke' && name !== 'approval_request_list')));
+    expect(documented).toEqual(expect.arrayContaining(tools.filter(name => name !== 'settings_invoke')));
+    const local = buildLocalVoiceAgentSystemPrompt({ sessionId: 's1' });
+    // VOICE-TOOL-SIZE-1113: non-hot-path inputs are read through spec discovery.
+    const hotPathNames = new Set(listVoiceActionBlockSpecs().filter(isVoicePromptHotPathSpec)
+      .map(spec => spec.bindings?.voiceClientToolName));
+    expect([...local.matchAll(/^- ([A-Za-z0-9_]+):/gm)].map(match => match[1]))
+      .toEqual(expect.arrayContaining(tools.filter(name => hotPathNames.has(name))));
     for (const name of tools) expect(prompt).toContain(name);
     expect(prompt).toContain('action_execute');
     const disabled = buildVoiceClientToolAgentPrompt({ actionSpecs: specs,
@@ -46,6 +143,9 @@ describe('voiceAgentPrompt', () => {
     const prompt = buildVoiceClientToolAgentPrompt(input);
     expect(prompt).toContain('action_execute');
     expect(prompt).toContain('actionId');
+    expect(prompt).toContain('schemaPath is only a returned schemaSections path');
+    expect(prompt).toContain('never invent JSON Pointer paths or metadata/property leaves');
+    expect(getActionSpec('action.spec.get').description).toContain('returned schemaPath of /inputSchema/definitions/<name>');
     expect(prompt).not.toContain('Call with sendSessionMessage');
     expect(buildVoiceClientToolAgentPrompt({ ...input, availableToolNames: ['readCurrentUiContext'] }))
       .not.toContain('action_execute');
@@ -120,27 +220,26 @@ describe('voiceAgentPrompt', () => {
       digest: createHash('sha256').update(rendered, 'utf8').digest('hex'),
     }).toEqual({
       id: 'happier.global_voice_agent',
-      revision: 4,
+      revision: 20,
       blockIds: [
         'voice.global_agent.identity',
         'voice.global_agent.authority',
         'voice.global_agent.custody',
         'voice.global_agent.results',
       ],
-      digest: 'b5f76b12bd1973d8455970eeb0fb4368258b5f7c9c6eaef060ae51d85dc81cc2',
+      digest: '03cb1fb272c6665f885c1bcf94a8441178b90609a62a68b56e6374d5fa5a8df4',
     });
 
     expect(rendered).toContain("Happier's global Voice agent");
     expect(rendered).toContain('canonical Happier tools');
-    expect(rendered).toContain('Voice agent can approve requests is enabled by default');
+    expect(rendered).toContain('follow voiceApprovalGuidance on the current approval result');
     expect(rendered).toContain('Never semantically retry a mutation');
     expect(rendered).toContain('Do not claim completion before canonical results exist');
     expect(rendered).not.toContain('sendSessionMessage');
-    expect(rendered).not.toContain(VOICE_ACTIONS_BLOCK.startTag);
     expect(rendered).not.toContain('{{');
   });
 
-  it('describes delegated Voice approval and its opt-out across Voice prompts', () => {
+  it('calls the requested Action once to open approval, then follows the pending result guidance', () => {
     const prompts = [
       renderPromptPlanV1(buildGlobalVoiceAgentStartupInstructionsPlanV1()),
       buildLocalVoiceAgentSystemPrompt({ sessionId: 's1' }),
@@ -151,8 +250,14 @@ describe('voiceAgentPrompt', () => {
     ];
 
     for (const prompt of prompts) {
-      expect(prompt).toContain('Voice agent can approve requests is enabled by default');
+      expect([...prompt.matchAll(/Call the requested Action first so Happier can open any required approval/g)]).toHaveLength(1);
+      expect(prompt).toMatch(/With tap_required, say that a tap in the request UI is required/);
+      expect(prompt).toMatch(/With spoken_decision, ask for an explicit spoken decision/);
+      expect(prompt).not.toContain('Voice agent can approve requests is enabled by default');
       expect(prompt).toContain('Read the specific request aloud within the sharing policy');
+      expect(prompt).toContain("The person's explicit spoken request is the confirmation");
+      expect(prompt).toContain('do not ask for confirmation again');
+      expect(prompt).not.toContain('ask the person, and follow their answer before deciding');
       expect(prompt).toContain('a tap in the request UI is required');
       expect(prompt).toContain('do not bypass a present_user_required refusal');
       expect(prompt).toContain('Only report the permission as approved, denied, or settled after canonical request state shows that outcome');
@@ -214,38 +319,26 @@ describe('voiceAgentPrompt', () => {
     expect(prompt).toContain('- setSessionMode:');
   });
 
-  it('omits disabled voice tool action specs in the client-tool prompt', () => {
-    const prompt = buildVoiceClientToolAgentPrompt({
-      initialConversationContextPlaceholder: '{{initialConversationContext}}',
-      sessionIdPlaceholder: '{{sessionId}}',
-      disabledActionIds: ['review.start'],
-    } as any);
-
-    const review = listVoiceToolActionSpecs().find((s) => s.id === 'review.start');
-    const toolName = review?.bindings?.voiceClientToolName;
-    if (typeof toolName === 'string' && toolName.trim().length > 0) {
-      expect(prompt).not.toContain(toolName);
-    }
-  });
-
   it('prioritizes discovery and hot-path actions in the local voice system prompt instead of inlining the full catalog', () => {
     const prompt = buildLocalVoiceAgentSystemPrompt({
       sessionId: 's1',
     });
 
-    expect(prompt).toContain(VOICE_TOOL_RESULTS_JSON_PREFIX);
-    expect(prompt).toContain(`${VOICE_ACTIONS_BLOCK.startTag}...${VOICE_ACTIONS_BLOCK.endTag}`);
+    expect(prompt).not.toContain(VOICE_TOOL_RESULTS_JSON_PREFIX);
+    expect(prompt).toContain('Report the settled result in this turn');
+    expect(prompt).not.toContain('End the turn after queuing Actions');
+    expect(prompt).toContain('happier_voice_action');
     expect(prompt).toContain('searchActionSpecs');
     expect(prompt).toContain('getActionSpec');
     expect(prompt).toContain('resolveActionOptions');
     expect(prompt).toContain('setSessionMode');
-    expect(prompt).toContain('startPlan');
+    expect(prompt).toContain('For planning, delegation, code reviews, and other Actions, use searchActionSpecs');
+    expect(prompt).not.toContain('- startPlan:');
     expect(prompt).not.toContain('- memoryGetWindow:');
   });
 
   it('omits disabled voice action-block specs in the local voice system prompt', () => {
     const prompt = buildLocalVoiceAgentSystemPrompt({
-      actionsTag: 'voice_actions',
       sessionId: 's1',
       disabledActionIds: ['review.start', 'settings.list'],
     });
@@ -260,24 +353,24 @@ describe('voiceAgentPrompt', () => {
     }
   });
 
-  it('documents discovery workflows and field requirements for complex voice tools', () => {
+  it('keeps discovery workflows for complex voice tools with schemas available on demand', () => {
     const prompt = buildLocalVoiceAgentSystemPrompt({
-      actionsTag: 'voice_actions',
       sessionId: 's1',
     });
 
-    expect(prompt).toContain('startReview');
+    expect(prompt).toContain('For planning, delegation, code reviews, and other Actions, use searchActionSpecs');
+    expect(prompt).not.toContain('- startReview:');
     expect(prompt).toContain('searchActionSpecs');
     expect(prompt).toContain('getActionSpec');
     expect(prompt).toContain('resolveActionOptions');
-    expect(prompt).not.toContain('- spawnSession:');
+    expect([...prompt.matchAll(/^- spawnSession:/gm)]).toHaveLength(1);
     expect(prompt).toContain('listRecentPaths');
     expect(prompt).toContain('listAgentBackends');
     expect(prompt).not.toContain('- listAgentModels:');
-    expect(prompt).toContain('Use listExecutionRuns to discover runs by title or status before choosing runId internally');
+    expect(prompt).toContain('Use listExecutionRuns before choosing runId internally');
     expect(prompt).toContain('Use getExecutionRun after choosing runId to inspect available actions before choosing actionId internally');
-    expect(prompt).toContain('Use listSessions before choosing the exact serverId and sessionId internally');
-    expect(prompt).toContain('Use listMachines to discover machines by label before choosing machineId internally');
+    expect(prompt).toContain('Use listSessions before choosing sessionId internally');
+    expect(prompt).toContain('Use listMachines before choosing machineId internally');
   });
 
   it('includes the same discovery guidance in the client-tool voice prompt', () => {
@@ -291,13 +384,12 @@ describe('voiceAgentPrompt', () => {
     expect(prompt).not.toContain('spawnSession');
     expect(prompt).not.toContain('spawnSessionPicker');
     expect(prompt).not.toContain('- listAgentModels:');
-    expect(prompt).toContain('Use listExecutionRuns to discover runs by title or status before choosing runId internally');
+    expect(prompt).toContain('Use listExecutionRuns before choosing runId internally');
     expect(prompt).toContain('Use listSessions before choosing sessionId internally');
   });
 
   it('keeps memory workflows discoverable without inlining every long-tail tool schema', () => {
     const prompt = buildLocalVoiceAgentSystemPrompt({
-      actionsTag: 'voice_actions',
       sessionId: 's1',
     });
 
@@ -308,12 +400,10 @@ describe('voiceAgentPrompt', () => {
 
   it('adds explicit recall guidance only when memory recall is enabled', () => {
     const withMemory = buildLocalVoiceAgentSystemPrompt({
-      actionsTag: 'voice_actions',
       sessionId: 's1',
       memoryRecallGuidanceEnabled: true,
     });
     const withoutMemory = buildLocalVoiceAgentSystemPrompt({
-      actionsTag: 'voice_actions',
       sessionId: 's1',
       memoryRecallGuidanceEnabled: false,
     });
@@ -326,7 +416,6 @@ describe('voiceAgentPrompt', () => {
 
   it('appends extra user prompt blocks to local and client-tool voice prompts', () => {
     const localPrompt = buildLocalVoiceAgentSystemPrompt({
-      actionsTag: 'voice_actions',
       sessionId: 's1',
       extraSystemAppendBlocks: ['Voice stack block'],
     });
@@ -344,7 +433,6 @@ describe('voiceAgentPrompt', () => {
 
   it('tells voice agents to use discovery tools instead of asking the user for opaque ids', () => {
     const localPrompt = buildLocalVoiceAgentSystemPrompt({
-      actionsTag: 'voice_actions',
       sessionId: 's1',
     });
     const clientToolPrompt = buildVoiceClientToolAgentPrompt({
@@ -355,22 +443,21 @@ describe('voiceAgentPrompt', () => {
     expect(localPrompt).toContain('Do not ask the user for opaque internal ids when discovery tools can provide them');
     expect(localPrompt).toContain('When an action accepts a human-readable session title, prefer that session title directly instead of forcing yourself to speak or remember a raw session id');
     expect(localPrompt).toContain('If the user already gave you an exact session title for openSession or setPrimaryActionSession, call that action with sessionTitle first before paging through listSessions');
-    expect(localPrompt).toContain('Always include sessionId internally when the action accepts it');
+    expect(localPrompt).toContain('Omit sessionId when following up with the bound coding Session');
     expect(localPrompt).toContain('Only include arguments you know from the active session');
     expect(localPrompt).toContain('Speak about session titles, machine labels, workspace names, backend names, model labels, and other human-readable labels instead of raw ids');
-    expect(localPrompt).toContain('When you know a session title, workspace name, backend name, machine label, or model label, say that explicit human-readable label instead of saying "the current session"');
+    expect(localPrompt).toContain('for the already selected Session, say "the session" without repeating its full title');
 
     expect(clientToolPrompt).toContain('Do not ask the user for opaque internal ids when discovery tools can provide them');
     expect(clientToolPrompt).toContain('When an action accepts a human-readable session title, prefer that session title directly instead of forcing yourself to speak or remember a raw session id');
     expect(clientToolPrompt).not.toContain('openSession');
     expect(clientToolPrompt).not.toContain('setPrimaryActionSession');
     expect(clientToolPrompt).toContain('Speak about session titles, machine labels, workspace names, backend names, model labels, and other human-readable labels instead of raw ids');
-    expect(clientToolPrompt).toContain('When you know a session title, workspace name, backend name, machine label, or model label, say that explicit human-readable label instead of saying "the current session"');
+    expect(clientToolPrompt).toContain('for the already selected Session, say "the session" without repeating its full title');
   });
 
-  it('tells voice agents to forward coding work via sendSessionMessage and stay terse while waiting', () => {
+  it('tells voice agents to acknowledge accepted coding work once and report terminal failures', () => {
     const localPrompt = buildLocalVoiceAgentSystemPrompt({
-      actionsTag: 'voice_actions',
       sessionId: 's1',
     });
     const clientToolPrompt = buildVoiceClientToolAgentPrompt({
@@ -379,20 +466,21 @@ describe('voiceAgentPrompt', () => {
     });
 
     expect(localPrompt).toContain('Use sendSessionMessage when the user asks the coding assistant');
-    expect(localPrompt).toContain('Do not repeatedly narrate that you are waiting');
+    expect(localPrompt).toContain('give one short acknowledgement and end your reply');
+    expect(localPrompt).toContain('If the coding Session reports a terminal failure, use that failure as the outcome');
     expect(localPrompt).toContain('Do not add greeting filler like "Hi there"');
     expect(localPrompt).toContain('Establish pending requests from canonical request tools or current session updates');
     expect(localPrompt).toContain('answerUserActionRequest');
     expect(clientToolPrompt).not.toContain('sendSessionMessage');
-    expect(clientToolPrompt).toContain('Do not repeatedly narrate that you are waiting');
+    expect(clientToolPrompt).toContain('give one short acknowledgement and end your reply');
+    expect(clientToolPrompt).toContain('If the coding Session reports a terminal failure, use that failure as the outcome');
     expect(clientToolPrompt).toContain('Do not add greeting filler like "Hi there"');
     expect(clientToolPrompt).toContain('Establish pending requests from canonical request tools or current session updates');
     expect(clientToolPrompt).not.toContain('answerUserActionRequest');
   });
 
-  it('tells voice agents to pause tool use while a permission or user-action request is pending', () => {
+  it('keeps unrelated questions and Inbox reads available while a coding Session waits for a request decision', () => {
     const localPrompt = buildLocalVoiceAgentSystemPrompt({
-      actionsTag: 'voice_actions',
       sessionId: 's1',
     });
     const clientToolPrompt = buildVoiceClientToolAgentPrompt({
@@ -400,13 +488,14 @@ describe('voiceAgentPrompt', () => {
       sessionIdPlaceholder: '{{sessionId}}',
     });
 
-    expect(localPrompt).toContain('use only tools needed to present or answer that request; do not send new coding work');
-    expect(clientToolPrompt).toContain('use only tools needed to present or answer that request; do not send new coding work');
+    for (const prompt of [localPrompt, clientToolPrompt]) {
+      expect(prompt).toContain('do not send new coding work to that Session');
+      expect(prompt).toContain('Continue answering unrelated questions and read-only Inbox requests');
+    }
   });
 
   it('tells voice agents to answer active coding-session questions or option prompts before sending more work', () => {
     const localPrompt = buildLocalVoiceAgentSystemPrompt({
-      actionsTag: 'voice_actions',
       sessionId: 's1',
     });
     const clientToolPrompt = buildVoiceClientToolAgentPrompt({
@@ -423,7 +512,6 @@ describe('voiceAgentPrompt', () => {
 
   it('tells voice agents to summarize tool results in plain language instead of reading raw JSON', () => {
     const localPrompt = buildLocalVoiceAgentSystemPrompt({
-      actionsTag: 'voice_actions',
       sessionId: 's1',
     });
     const clientToolPrompt = buildVoiceClientToolAgentPrompt({
@@ -439,7 +527,6 @@ describe('voiceAgentPrompt', () => {
 
   it('tells voice agents to speak as the assistant directly and inspect with tools before answering codebase questions', () => {
     const localPrompt = buildLocalVoiceAgentSystemPrompt({
-      actionsTag: 'voice_actions',
       sessionId: 's1',
     });
     const clientToolPrompt = buildVoiceClientToolAgentPrompt({
@@ -454,9 +541,8 @@ describe('voiceAgentPrompt', () => {
     expect(clientToolPrompt).toContain('For codebase questions or actions, use tools first before answering');
   });
 
-  it('adds a dynamic discovery checklist ahead of the tool catalog', () => {
+  it('retains discovery guidance in the discovery checklist', () => {
     const localPrompt = buildLocalVoiceAgentSystemPrompt({
-      actionsTag: 'voice_actions',
       sessionId: 's1',
     });
     const clientToolPrompt = buildVoiceClientToolAgentPrompt({
@@ -466,21 +552,20 @@ describe('voiceAgentPrompt', () => {
 
     expect(localPrompt).toContain('Discovery checklist:');
     expect(localPrompt).toMatch(/Use listAgentBackends before choosing .*backendTargetKeys internally/);
-    expect(localPrompt).toContain('- Use listSessions before choosing sessionId internally');
-    expect(localPrompt).toContain('- If the exact session title is not in the first listSessions page, continue with its next cursor');
-    expect(localPrompt).toContain('- Use listRecentPaths instead of guessing raw paths');
-    expect(localPrompt).toContain('- Use listMachines and listServers before choosing the exact execution target');
-    expect(localPrompt).toContain('- Use listAgentBackends before setting agentTarget internally');
+    expect(localPrompt).toContain('Use listSessions before choosing sessionId internally');
+    expect(localPrompt).toContain('If the exact session title is not in the first listSessions page, continue with its next cursor');
+    expect(localPrompt).toContain('Use listRecentPaths instead of guessing raw paths');
+    expect(localPrompt).toContain('Use the admitted Voice execution target when one is supplied');
+    expect(localPrompt).toContain('When the person does not name a coding Agent, omit agentTarget so the host selects the canonical ready default');
 
     expect(clientToolPrompt).toContain('Discovery checklist:');
-    expect(clientToolPrompt).toContain('- Use listExecutionRuns before choosing runId internally');
+    expect(clientToolPrompt).toContain('Use listExecutionRuns before choosing runId internally');
     expect(clientToolPrompt).not.toContain('spawnSession');
     expect(clientToolPrompt).not.toContain('spawnSessionPicker');
   });
 
   it('keeps internal ids out of the headline prompt wording', () => {
     const localPrompt = buildLocalVoiceAgentSystemPrompt({
-      actionsTag: 'voice_actions',
       sessionId: 's1',
     });
     const clientToolPrompt = buildVoiceClientToolAgentPrompt({
@@ -497,7 +582,6 @@ describe('voiceAgentPrompt', () => {
 
   it('omits discovery steps that depend on unavailable tools', () => {
     const prompt = buildLocalVoiceAgentSystemPrompt({
-      actionsTag: 'voice_actions',
       sessionId: 's1',
       disabledActionIds: ['session.spawn_new', 'workspaces.list_recent', 'paths.list_recent'],
     });

@@ -1,3 +1,4 @@
+import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import * as React from 'react';
 import { View, type StyleProp, type ViewStyle } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
@@ -30,7 +31,10 @@ import { t } from '@/text';
 
 import { useObservedWorkerSetting } from './useObservedWorkerSetting';
 import { describeObservedWorkerSettingNotice } from './observedWorkerSettingNotice';
-import { useWorkerDestinationLabel } from './useWorkerDestinationLabel';
+import {
+  formatWorkerDefaultDestinationSummary,
+  useWorkerDestinationLabel,
+} from './useWorkerDestinationLabel';
 import { WorkerDestinationPicker } from './WorkerDestinationPicker';
 import { WorkspaceAdHocCommandsItem } from './WorkspaceAdHocCommandsItem';
 
@@ -61,11 +65,11 @@ export function useWorkspaceWorkerPreference(workspace: WorkspaceAddressV1, opti
       address.serverId,
       address.refId,
     ]),
-    read: (accountId) =>
+    read: (accountId, signal) =>
       executeProjectWorkerActionV1(
         'projects.worker.preferences.get',
         { workspace: address },
-        { expectedAccountId: accountId },
+        { expectedAccountId: accountId, signal },
       ),
     observedFromReceipt: (receipt) =>
       'preference' in receipt
@@ -212,16 +216,13 @@ export function WorkspaceWorkerSettings(
   const destinationName =
     label.name ??
     (label.missing ? t('projectWorkers.destinationMissing') : null);
-  const defaultSummary = value?.destination
-    ? value.destination.kind === 'pool'
-      ? t(
-          value.destination.selection === 'ask'
-            ? 'projectWorkers.poolAsk'
-            : 'projectWorkers.poolAutomatic',
-          { pool: label.name ?? '' },
-        )
-      : (label.name ?? '')
-    : t('projectWorkers.primary');
+  const defaultSummary = formatWorkerDefaultDestinationSummary(value?.destination, label);
+
+  const canDiscardDraft = Boolean(notice && preference.draft && preference.notice !== 'saving' && preference.notice !== 'approval');
+  useCurrentUiContextLocalCommands([
+    { key: 'back', title: t('projectWorkers.backToScripts'), invoke: props.onBack },
+    ...(canDiscardDraft ? [{ key: 'discard', title: t('projectWorkers.draftDiscard'), invoke: preference.discardDraft }] : []),
+  ], { contextKey: JSON.stringify([props.workspace.serverId, props.workspace.workspaceId]) });
 
   const header = (
     <HappierPageHeader
@@ -294,7 +295,7 @@ export function WorkspaceWorkerSettings(
           tone={preference.notice === 'saving' || preference.notice === 'approval' ? 'neutral' : 'warning'}
           title={notice}
           // An intended edit that did not save stays until it is retried against the current value or discarded.
-          {...(preference.draft && preference.notice !== 'saving' && preference.notice !== 'approval'
+          {...(canDiscardDraft
             ? {
                 description: t('projectWorkers.draftKept'),
                 action: {

@@ -8,9 +8,6 @@ export type AgentAcpTimeouts = Partial<Readonly<{
   initMs: number;
   initDelayMs: number;
   idleMs: number;
-  toolCallMs: number | null;
-  investigationToolCallMs: number | null;
-  toolKindTimeouts: Readonly<Record<string, number | null>>;
   promptLivenessMs: number | null;
   postPromptNoUpdatesMs: number | null;
   postToolCallIdleMs: number;
@@ -27,7 +24,7 @@ export type AgentAcpToolNameResolver = (
       toolCallCountSincePrompt: number;
     }>;
   }>
-) => string | null | undefined;
+) => string | Readonly<{ toolName: string; input: Readonly<Record<string, unknown>> }> | null | undefined;
 
 export type AgentAcpToolNamePattern = Readonly<{
   name: string;

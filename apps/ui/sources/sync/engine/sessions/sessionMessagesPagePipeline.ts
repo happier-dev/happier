@@ -1,4 +1,5 @@
-import type { SessionMessageV1, SessionMessagesPageV1, SessionMessageRole } from '@happier-dev/protocol';
+import type { SessionMessageV1, SessionMessagesPageV1} from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import type { SessionMessageRole } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import { fetchSessionMessagesPage } from '@happier-dev/sync-client';
 import type { DecryptOptions } from '@/sync/encryption/encryptor';
 import { createSessionEncryptionUnavailableError } from '@/sync/encryption/sessionEncryptionUnavailableError';
@@ -14,8 +15,10 @@ import {
     createRawMessageNormalizationSequenceState,
     normalizeRawMessageInSequence,
     type NormalizedMessage,
+    type RawRecord,
 } from "@happier-dev/session-core/raw";
 import { getTaskLifecycleEventFromRawContent, type TaskLifecycleEvent } from './taskLifecycle';
+import { socketTranscriptStreamSegmentAssembler } from '@/sync/engine/socket/socketTranscriptStreamSegmentAssembler';
 import {
     applyTranscriptObservationMetadata,
     isRecoveredHistoryTranscriptObservation,
@@ -50,6 +53,8 @@ export type MessageDecryptBatchOptions = {
 };
 
 export type SessionMessagesPageOptions = MessageDecryptBatchOptions & {
+    isHistoricalSessionDemandCurrent?: () => boolean;
+    signal?: AbortSignal;
     applyMessageMetadata?: (sessionId: string, updates: readonly TranscriptMessageMetadataUpdate[]) => void;
     isCurrent?: () => boolean;
     sessionEncryptionMode?: SessionMessagesEncryptionMode;
@@ -284,7 +289,7 @@ async function decryptMessagesInBatchesWithTelemetry(
     direction: MessagePageDirection,
     encryption: SessionMessagesEncryption,
     messages: SessionMessageV1[],
-    options: MessageDecryptBatchOptions & Pick<DecryptOptions, 'onAuthenticationFailure'> & Pick<SessionMessagesPageOptions, 'isCurrent'>,
+    options: MessageDecryptBatchOptions & Pick<DecryptOptions, 'onAuthenticationFailure'> & Pick<SessionMessagesPageOptions, 'isCurrent' | 'isHistoricalSessionDemandCurrent' | 'signal'>,
 ): Promise<Array<DecryptedSessionMessage | null>> {
     const batchSize = resolveMessageDecryptBatchSize(direction, options);
     return syncPerformanceTelemetry.measureAsync(
@@ -330,13 +335,17 @@ function measureMessageNormalization<T>(
 async function decryptMessagesInBatches(
     encryption: SessionMessagesEncryption,
     messages: SessionMessageV1[],
-    options: MessageDecryptBatchOptions & Pick<DecryptOptions, 'onAuthenticationFailure'> & Pick<SessionMessagesPageOptions, 'isCurrent'>,
+    options: MessageDecryptBatchOptions & Pick<DecryptOptions, 'onAuthenticationFailure'> & Pick<SessionMessagesPageOptions, 'isCurrent' | 'isHistoricalSessionDemandCurrent' | 'signal'>,
     batchSize: number,
 ): Promise<Array<DecryptedSessionMessage | null>> {
     if (messages.length === 0 || options.isCurrent?.() === false) return [];
 
+    const readOptions = (start: number): DecryptOptions => ({
+        onAuthenticationFailure: (index) => options.onAuthenticationFailure?.(start + index),
+        ...(options.isHistoricalSessionDemandCurrent?.() ? { historicalSessionDemand: true, signal: options.signal } : {}),
+    });
     if (batchSize >= messages.length) {
-        return encryption.decryptMessages(messages, { onAuthenticationFailure: options.onAuthenticationFailure });
+        return encryption.decryptMessages(messages, readOptions(0));
     }
 
     const yieldDelayMs = normalizeNonNegativeInteger(options.messageDecryptYieldDelayMs, 0);
@@ -350,9 +359,7 @@ async function decryptMessagesInBatches(
         }
         if (options.isCurrent?.() === false) break;
         const batch = messages.slice(start, start + batchSize);
-        decryptedMessages.push(...await encryption.decryptMessages(batch, {
-            onAuthenticationFailure: (index) => options.onAuthenticationFailure?.(start + index),
-        }));
+        decryptedMessages.push(...await encryption.decryptMessages(batch, readOptions(start)));
     }
 
     return decryptedMessages;
@@ -417,6 +424,7 @@ export async function runSessionMessagesPagePipeline(params: {
     sessionId: string;
     purpose: MessagePagePurpose;
     page: SessionMessagesPageRequest;
+    prefetchedPage?: SessionMessagesPageV1;
     lifecyclePolicy: LifecyclePolicy;
     getSessionEncryption: (sessionId: string) => SessionMessagesEncryption | null;
     isSessionKnown?: (sessionId: string) => boolean;
@@ -449,7 +457,7 @@ export async function runSessionMessagesPagePipeline(params: {
     const isCurrent = () => params.isCurrent?.() !== false && params.isSessionKnown?.(params.sessionId) !== false
         && resolveSessionMessagesEncryption(params) === encryption;
 
-    const data = await fetchSessionMessagesPageWithTelemetry({
+    const data = params.prefetchedPage ?? await fetchSessionMessagesPageWithTelemetry({
         sessionId: params.sessionId,
         purpose: params.purpose,
         request: params.request,
@@ -545,7 +553,7 @@ export async function runSessionMessagesPagePipeline(params: {
 
     const normalizedMessages: NormalizedMessage[] = [];
     const lifecycleEvents: TaskLifecycleEvent[] = [];
-    const appliedRowCurrentness: Array<Readonly<{ messageId: string; updatedAt: number }>> = [];
+    const appliedRowCurrentness: Array<Readonly<{ messageId: string; updatedAt: number; localId: string | null; record: RawRecord | null }>> = [];
     const normalizationState = createRawMessageNormalizationSequenceState();
     measureMessageNormalization(params.purpose, replayableMessages.length, () => {
         for (let i = 0; i < replayableMessages.length; i++) {
@@ -595,6 +603,9 @@ export async function runSessionMessagesPagePipeline(params: {
             }, normalizationState);
             if (normalized) {
                 applyTranscriptObservationMetadata(normalized, inputMessage);
+                if (normalized.role === 'agent' && normalized.content[0]?.type === 'tool-result' && inputUpdatedAt !== undefined) {
+                    normalized.rowUpdatedAt = inputUpdatedAt;
+                }
                 applyTranscriptAccountActorMetadata(normalized, {
                     accountActor: qualifyTranscriptAccountActor(inputMessage?.accountActor, params.serverId),
                 });
@@ -611,6 +622,8 @@ export async function runSessionMessagesPagePipeline(params: {
                 appliedRowCurrentness.push({
                     messageId: normalized.id,
                     updatedAt: inputUpdatedAt,
+                    localId: decrypted.localId ?? null,
+                    record: decrypted.content,
                 });
             }
         }
@@ -652,6 +665,13 @@ export async function runSessionMessagesPagePipeline(params: {
             row.messageId,
             row.updatedAt,
         );
+        // A streamed segment's applied revision is the base its next durable append names.
+        if (row.localId) {
+            socketTranscriptStreamSegmentAssembler.noteTranscriptStreamSegmentDurableRevision({
+                sessionId: params.sessionId, localId: row.localId, messageId: row.messageId,
+                updatedAt: row.updatedAt, record: row.record,
+            });
+        }
     }
     for (const event of lifecycleEvents) {
         params.onTaskLifecycleEvent?.(event);

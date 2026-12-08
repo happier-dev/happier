@@ -2,7 +2,8 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
-import { signAccountContentKeyBindingV1, tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol';
+import { signAccountContentKeyBindingV1} from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
+import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -23,6 +24,7 @@ import { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '
 import { upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { storage } from '@/sync/domains/state/storage';
 import { encryptDataKeyForRecipientV0 } from '@/sync/encryption/directShareEncryption';
+import { AES256Encryption } from '@/sync/encryption/encryptor';
 import { t } from '@/text';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 
@@ -45,6 +47,13 @@ vi.mock('react-native', async () => {
         AccessibilityInfo: { announceForAccessibility: announcements },
     });
 });
+
+
+/** Session `session-1`'s own layout-1 shared metadata, sealed with its key (fill 7) as the Home serves it. */
+const SESSION_1_BOUND_METADATA = {
+    metadata: encodeBase64((await new AES256Encryption(new Uint8Array(32).fill(7)).encrypt([{ v: 1 }]))[0]!, 'base64'),
+    metadataLayoutVersion: 1,
+};
 
 afterEach(() => {
     standardCleanup();
@@ -184,6 +193,7 @@ describe('member encrypted-access state', () => {
             preparedCount: 4,
             skippedCount: 1,
             repairRequiredCount: 1,
+            sessionKeyUnprovenCount: 0,
             recipientUnavailableReason: null,
             exceptions: {
                 callerEnvelopeRepairRequiredCount: 0,
@@ -204,6 +214,7 @@ describe('member encrypted-access state', () => {
             skippedCount: 0,
             // Nothing failed on this device, which must not erase what the Home reported.
             repairRequiredCount: 0,
+            sessionKeyUnprovenCount: 0,
             recipientUnavailableReason: null,
             exceptions: {
                 callerEnvelopeRepairRequiredCount: 1,
@@ -217,6 +228,24 @@ describe('member encrypted-access state', () => {
         });
     });
 
+    it('explains Sessions whose served key did not prove it is theirs as history this device cannot share', () => {
+        expect(projectTeamMemberPreparationOutcome({
+            status: 'incomplete',
+            preparedCount: 3,
+            skippedCount: 2,
+            repairRequiredCount: 0,
+            // An older Home without Session metadata, or a layout-0 Session: nothing was sealed.
+            sessionKeyUnprovenCount: 2,
+            recipientUnavailableReason: null,
+            exceptions: { callerEnvelopeRepairRequiredCount: 0, callerVisibleNonTransferableSessionCount: 0 },
+        })).toEqual({
+            kind: 'ready',
+            actionable: true,
+            callerRepairRequired: false,
+            nonTransferableHistory: true,
+        });
+    });
+
     it('reloads the membership for a replacement Account instead of reporting a failure', () => {
         // A provider reset keeps the Team-membership id while replacing its Account.
         // Continuing would seal history to the person who left.
@@ -225,6 +254,7 @@ describe('member encrypted-access state', () => {
             preparedCount: 2,
             skippedCount: 0,
             repairRequiredCount: 0,
+            sessionKeyUnprovenCount: 0,
             recipientUnavailableReason: null,
             exceptions: null,
         })).toEqual({ kind: 'recipient_changed' });
@@ -236,6 +266,7 @@ describe('member encrypted-access state', () => {
             preparedCount: 0,
             skippedCount: 0,
             repairRequiredCount: 0,
+            sessionKeyUnprovenCount: 0,
             recipientUnavailableReason: null,
             exceptions: null,
         })).toEqual({ kind: 'membership_changed' });
@@ -247,6 +278,7 @@ describe('member encrypted-access state', () => {
             preparedCount: 0,
             skippedCount: 0,
             repairRequiredCount: 0,
+            sessionKeyUnprovenCount: 0,
             recipientUnavailableReason: null,
             exceptions: null,
         })).toEqual({ kind: 'checking' });
@@ -258,9 +290,10 @@ describe('member encrypted-access state', () => {
             preparedCount: 0,
             skippedCount: 0,
             repairRequiredCount: 0,
+            sessionKeyUnprovenCount: 0,
             recipientUnavailableReason: null,
             exceptions: null,
-        })).toEqual({ kind: 'failed' });
+        })).toEqual({ kind: 'refused', code: 'invalid_recipient_binding' });
     });
 
     it('reports an Account that cannot hold keys as setup, not as empty work', () => {
@@ -269,6 +302,7 @@ describe('member encrypted-access state', () => {
             preparedCount: 0,
             skippedCount: 0,
             repairRequiredCount: 0,
+            sessionKeyUnprovenCount: 0,
             recipientUnavailableReason: 'encryption_setup_required',
             exceptions: null,
         })).toEqual({ kind: 'setup_required', reason: 'encryption_setup_required' });
@@ -276,6 +310,78 @@ describe('member encrypted-access state', () => {
 });
 
 describe('TeamMemberEncryptionSection mounted membership history', () => {
+    it.each([
+        { status: 403, code: 'team_authentication_required', message: 'session.access.authenticationRequired' },
+        { status: 503, code: 'team_authentication_unavailable', message: 'teams.credentials.externalApi.authenticationUnavailable' },
+    ] as const)('presents the history read refusal $code once without Retry', async ({ status, code, message }) => {
+        const request = vi.fn(async () => Response.json({ error: code }, { status }));
+        const setup = await setupMountedMemberRequest(request);
+        const screen = await renderSettingsView(React.createElement(TeamMemberEncryptionSection, {
+            context: createMountedContext(setup.profile.id, vi.fn()),
+        }));
+        await vi.waitFor(() => expect(screen.getTextContent().split(t(message))).toHaveLength(2));
+        expect(screen.getTextContent()).not.toContain(t('common.retry'));
+        expect(screen.getTextContent().includes(t('teams.errors.signInRequiredAction'))).toBe(code === 'team_authentication_required');
+    });
+
+    it.each([
+        { code: 'invalid_request', status: 400, message: 'homeGovernance.invalidRead' },
+        { code: 'invalid_cursor', status: 400, message: 'teams.errors.listCursorExpired' },
+        { code: 'team_not_found', status: 404, message: 'teams.errors.notFound' },
+        { code: 'group_not_found', status: 404, message: 'teams.groups.notFound' },
+        { code: 'account_not_found', status: 404, message: 'homeGovernance.errorAccountNotFound' },
+        { code: 'team_forbidden', status: 403, message: 'teams.errors.forbidden' },
+    ] as const)('presents the settled encrypted-history read refusal $code', async ({ status, code, message }) => {
+        const setup = await setupMountedMemberRequest(async () => Response.json({ error: code }, { status }));
+        const screen = await renderSettingsView(React.createElement(TeamMemberEncryptionSection, {
+            context: createMountedContext(setup.profile.id, vi.fn()),
+            ...(code === 'group_not_found' ? { target: { kind: 'group' as const, teamGroupId: 'group-1', accountId: 'recipient-1' } } : {}),
+        }));
+        await vi.waitFor(() => expect(screen.getTextContent().split(t(message))).toHaveLength(2));
+        expect(screen.getTextContent()).not.toContain(t('common.retry'));
+    });
+
+    it.each([
+        { code: 'team_authentication_required', status: 403, message: 'session.access.authenticationRequired' },
+        { code: 'team_authentication_unavailable', status: 503, message: 'teams.credentials.externalApi.authenticationUnavailable' },
+        { code: 'invalid_request', status: 400, message: 'homeGovernance.invalidRead' },
+        { code: 'recipient_key_unavailable', status: 409, message: 'teams.members.encryption.recipientKeyUnavailable' },
+        { code: 'session_data_key_unavailable', status: 409, message: 'teams.members.encryption.sessionKeyUnavailable' },
+        { code: 'forbidden', status: 403, message: 'teams.errors.forbidden' },
+    ] as const)('keeps the owner refusal $code when preparing encrypted history', async ({ status, code, message }) => {
+        const recipientContent = tweetnacl.box.keyPair();
+        const recipientSigning = tweetnacl.sign.keyPair();
+        let managerKeys!: ReturnType<typeof tweetnacl.box.keyPair>;
+        let patchCount = 0;
+        const setup = await setupMountedMemberRequest(async (_url, init) => {
+            if (init?.method === 'PATCH') {
+                patchCount++;
+                return Response.json({ error: code }, { status });
+            }
+            return Response.json({ status: 'ready', recipientAccountId: 'recipient-1',
+                contentKey: { status: 'available', accountSigningPublicKey: encodeHex(recipientSigning.publicKey),
+                    contentPublicKey: encodeBase64(recipientContent.publicKey, 'base64'),
+                    contentPublicKeySignature: encodeBase64(signAccountContentKeyBindingV1({
+                        accountSigningSecretKey: recipientSigning.secretKey, contentPublicKey: recipientContent.publicKey,
+                    }), 'base64') },
+                items: [{ sessionId: 'session-1', callerDataKeyEnvelope: encryptDataKeyForRecipientV0(
+                    new Uint8Array(32).fill(7), encodeBase64(managerKeys.publicKey, 'base64')), ...SESSION_1_BOUND_METADATA }],
+                exceptions: { callerEnvelopeRepairRequiredCount: 0, callerVisibleNonTransferableSessionCount: 0 },
+                nextCursor: null,
+            });
+        }, { accountEncryption: 'e2ee' });
+        managerKeys = setup.managerKeys;
+        const screen = await renderSettingsView(React.createElement(TeamMemberEncryptionSection, {
+            context: createMountedContext(setup.profile.id, vi.fn()),
+        }));
+        await vi.waitFor(() => expect(screen.findRow('team-member-encryption-prepare')).not.toBeNull());
+        await act(async () => { screen.pressRow('team-member-encryption-prepare'); });
+        await vi.waitFor(() => expect(patchCount).toBe(1));
+        await vi.waitFor(() => expect(screen.getTextContent().split(t(message))).toHaveLength(2));
+        expect(screen.findRow('team-member-encryption-retry')).toBeNull();
+        expect(screen.getTextContent().includes(t('teams.errors.signInRequiredAction'))).toBe(code === 'team_authentication_required');
+    });
+
     it('refuses the disabled UI read without reaching the membership envelope collection', async () => {
         const request = vi.fn(async () => new Response('{}'));
         const setup = await setupMountedMemberRequest(request);
@@ -324,6 +430,58 @@ describe('TeamMemberEncryptionSection mounted membership history', () => {
         expect(screen.getTextContent()).toContain(t('teams.members.encryption.scopeBody'));
     });
 
+    it('holds the section description from the first frame and returns to the last-known result', async () => {
+        const recipientContent = tweetnacl.box.keyPair();
+        const recipientSigning = tweetnacl.sign.keyPair();
+        const firstRead = createDeferred<Response>();
+        const second = createDeferred<Response>();
+        let collectionGets = 0;
+        const readyPage = () => new Response(JSON.stringify({
+            status: 'ready', recipientAccountId: 'recipient-1',
+            contentKey: {
+                status: 'available', accountSigningPublicKey: encodeHex(recipientSigning.publicKey),
+                contentPublicKey: encodeBase64(recipientContent.publicKey, 'base64'),
+                contentPublicKeySignature: encodeBase64(signAccountContentKeyBindingV1({
+                    accountSigningSecretKey: recipientSigning.secretKey,
+                    contentPublicKey: recipientContent.publicKey,
+                }), 'base64'),
+            },
+            items: [],
+            exceptions: { callerEnvelopeRepairRequiredCount: 0, callerVisibleNonTransferableSessionCount: 0 },
+            nextCursor: null,
+        }));
+        const request = vi.fn(async (url: string) => {
+            if (new URL(url).pathname.includes('/account/encryption')) return Response.json({
+                mode: 'e2ee', version: 1, signingKeyFingerprint: 'signing-current',
+                contentKeyFingerprint: 'content-current', updatedAt: 1,
+                recipientEnvelopeReadiness: { status: 'available' },
+            });
+            collectionGets += 1;
+            return collectionGets === 1 ? await firstRead.promise : await second.promise;
+        });
+        const setup = await setupMountedMemberRequest(request, { accountEncryption: 'e2ee' });
+        const context = createMountedContext(setup.profile.id, vi.fn());
+        const first = await renderSettingsView(React.createElement(TeamMemberEncryptionSection, { context }));
+        // First visit: the check paints with the section's description already in place.
+        await vi.waitFor(() => expect(collectionGets).toBe(1));
+        expect(first.findRow('team-member-encryption-checking')).not.toBeNull();
+        expect(first.getTextContent()).toContain(t('teams.members.encryption.scopeBody'));
+        await act(async () => { firstRead.resolve(readyPage()); });
+        await vi.waitFor(() => expect(first.findRow('team-member-encryption-status')).not.toBeNull());
+        await act(async () => { first.unmount(); });
+
+        // Return visit: the last-known result paints at once while the Home is asked again quietly.
+        const back = await renderSettingsView(React.createElement(TeamMemberEncryptionSection, { context }));
+        expect(back.findRow('team-member-encryption-checking')).toBeNull();
+        expect(back.findRow('team-member-encryption-status')).not.toBeNull();
+        expect(back.getTextContent()).toContain(t('teams.members.encryption.scopeBody'));
+        await vi.waitFor(() => expect(collectionGets).toBe(2));
+        // The revalidation is quiet: the last-known row holds still, with no spinner beside its value.
+        expect(back.findRow('team-member-encryption-status')?.props.loading).toBeFalsy();
+        await act(async () => { second.resolve(readyPage()); });
+        await vi.waitFor(() => expect(back.findRow('team-member-encryption-status')).not.toBeNull());
+    });
+
     it('routes add-journey Group auto-preparation through Action admission before committing envelopes', async () => {
         const recipientContent = tweetnacl.box.keyPair();
         const recipientSigning = tweetnacl.sign.keyPair();
@@ -342,7 +500,7 @@ describe('TeamMemberEncryptionSection mounted membership history', () => {
                         accountSigningSecretKey: recipientSigning.secretKey, contentPublicKey: recipientContent.publicKey,
                     }), 'base64') },
                 items: [{ sessionId: 'session-1', callerDataKeyEnvelope: encryptDataKeyForRecipientV0(
-                    new Uint8Array(32).fill(7), encodeBase64(managerKeys.publicKey, 'base64')) }],
+                    new Uint8Array(32).fill(7), encodeBase64(managerKeys.publicKey, 'base64')), ...SESSION_1_BOUND_METADATA }],
                 exceptions: { callerEnvelopeRepairRequiredCount: 0, callerVisibleNonTransferableSessionCount: 0 },
                 nextCursor: null,
             });
@@ -356,7 +514,9 @@ describe('TeamMemberEncryptionSection mounted membership history', () => {
             context: createMountedContext(setup.profile.id, vi.fn()), autoStartPreparation: true,
             target: { kind: 'group', teamGroupId: 'group-1', accountId: 'recipient-1' },
         }));
-        await vi.waitFor(() => expect(screen.findRow('team-member-encryption-retry')).not.toBeNull());
+        await vi.waitFor(() => expect(screen.findRow('team-member-encryption-unavailable')).not.toBeNull());
+        expect(screen.getTextContent()).toContain(t('actionConfirmations.openActionSettings'));
+        expect(screen.findRow('team-member-encryption-retry')).toBeNull();
         expect(request.mock.calls.some(([, init]) => init?.method === 'PATCH')).toBe(false);
     });
 
@@ -389,7 +549,7 @@ describe('TeamMemberEncryptionSection mounted membership history', () => {
                         accountSigningSecretKey: recipientSigning.secretKey, contentPublicKey: recipientContent.publicKey,
                     }), 'base64') },
                 items: prepared ? [] : [{ sessionId: 'session-1', callerDataKeyEnvelope: encryptDataKeyForRecipientV0(
-                    new Uint8Array(32).fill(7), encodeBase64(managerKeys.publicKey, 'base64')) }],
+                    new Uint8Array(32).fill(7), encodeBase64(managerKeys.publicKey, 'base64')), ...SESSION_1_BOUND_METADATA }],
                 exceptions: { callerEnvelopeRepairRequiredCount: 0, callerVisibleNonTransferableSessionCount: 0 }, nextCursor: null,
             }));
         });
@@ -476,6 +636,7 @@ describe('TeamMemberEncryptionSection mounted membership history', () => {
                         new Uint8Array(32).fill(7),
                         encodeBase64(managerKeys.publicKey, 'base64'),
                     ),
+                    ...SESSION_1_BOUND_METADATA,
                 }],
                 exceptions: {
                     callerEnvelopeRepairRequiredCount: 0,

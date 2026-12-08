@@ -17,6 +17,9 @@ function nonEmpty(value: unknown): string | null {
     return normalized.length > 0 ? normalized : null;
 }
 
+/** The Session header's "Automate when this turn completes" action; offered only while `readExactActiveParentTurn` reads a turn. */
+export const EXACT_TURN_AUTOMATION_HEADER_ACTION_ID = 'header.automateExactTurnCompletion';
+
 /** Exact observed parent-turn identity; this never infers or retargets. */
 export function readExactActiveParentTurn(
     session: Pick<Session, 'id' | 'serverId' | 'latestTurnId' | 'latestTurnStatus'> | null | undefined,
@@ -80,21 +83,6 @@ export function parseExactTurnAutomationPrefillRoute(input: Readonly<{
             events: Object.freeze(events.data),
         }),
     };
-}
-
-/**
- * Explicit adoption of a newer observed parent turn.
- *
- * `readExactActiveParentTurn` reports the observation default for `events`
- * because an observation cannot know what the author picked. Adoption retargets
- * the turn identity only: the event selection belongs to the author and
- * survives, so this is the one place both adopting surfaces compose the result.
- */
-export function adoptExactTurnAutomationPrefill(
-    previous: ExactTurnAutomationPrefill,
-    current: ExactTurnAutomationPrefill,
-): ExactTurnAutomationPrefill {
-    return Object.freeze({ ...current, events: previous.events });
 }
 
 export function areExactTurnAutomationPrefillsEqual(

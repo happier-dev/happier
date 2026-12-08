@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Buffer } from 'node:buffer';
 
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
-import type { ExecutionRunStructuredMeta } from '@/agent/executionRuns/profiles/ExecutionRunIntentProfile';
+import type { ExecutionRunIntentProfile, ExecutionRunStructuredMeta } from '@/agent/executionRuns/profiles/ExecutionRunIntentProfile';
 import {
   resolveExecutionRunIntentProfile,
   resolveExecutionRunIntentProfileFromCatalog,
@@ -19,20 +19,21 @@ import {
   type RetainedExecutionRunWorkerUpdate,
 } from '@/daemon/executionRunRegistry';
 import { composeExecutionRunWorkerUpdate } from './executionRunWorkerUpdate';
-import { AGENT_SESSION_RUNTIME_LIMITS_CANDIDATE_V1 } from '@happier-dev/protocol/runtime/agentSessionLimitsV1';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { ExecutionRunResumeHandle } from '@happier-dev/protocol';
 import type { ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
 import {
   createExecutionRunTranscriptCustodyError,
   isExecutionRunTranscriptCustodyError,
+  shouldPublishExecutionRunTranscriptMarker,
 } from './executionRunTranscriptPublisher';
 import { buildExecutionRunConnectedServicesCleanupReceipt } from './connectedServicesCleanupReceipt';
 import type { ReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
-import { materializeReviewFindings } from './materializeReviewFindings';
+import { materializeReviewFindings, readExecutionRunWorkflowReviewContext } from './materializeReviewFindings';
 import { projectExecutionRunPublicState } from './publicState';
 import { projectExecutionRunError } from './errors';
 import { createExecutionRunOccurrenceWitnessRegistry, projectExecutionRunInputTurns } from './runOccurrenceWitness';
+import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
 
 // The same running state claims terminalization without exposing a terminal fact
 // before its required ReviewComment writes. This replaces the old early status claim.
@@ -53,10 +54,21 @@ function readExecutionRunMarkerResultSizeBytes(value: unknown): number | undefin
   }
   if (serialized === undefined) return undefined;
 
-  const sizeBytes = Buffer.byteLength(serialized, 'utf8');
-  return sizeBytes <= AGENT_SESSION_RUNTIME_LIMITS_CANDIDATE_V1.p0MeasuredCandidates.sendRequestMaxJsonBytes
-    ? sizeBytes
-    : undefined;
+  return Buffer.byteLength(serialized, 'utf8');
+}
+
+function isRecordOutput(value: unknown): value is Readonly<Record<string, unknown>> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * The Run envelope's prose is its `summary`. Its `error` was projected by `projectExecutionRunError`
+ * (or read through `readExecutionRunErrorMessage`), which already masked the message once.
+ */
+function redactTerminalProse<T extends Readonly<{ summary?: unknown }>>(value: T): T {
+  if (typeof value.summary !== 'string') return value;
+  const summary = redactTranscriptSecrets(value.summary);
+  return summary === value.summary ? value : { ...value, summary };
 }
 
 type FinishRunNext = Omit<
@@ -95,12 +107,17 @@ export async function finishExecutionRun(args: Readonly<{
   sendAcp: ExecutionRunTranscriptPublisher;
   enqueueMarkerWrite: EnqueueMarkerWrite;
   terminalMarkerWritePromises: Map<string, Promise<void>>;
-  onWorkerUpdateRetained?: (input: RetainedExecutionRunWorkerUpdate) => void;
+  onWorkerUpdateRetained?: (input: RetainedExecutionRunWorkerUpdate) => void | Promise<void>;
   profileCatalog?: ExecutionRunProfileContributionCatalog;
   reviewComments?: ReviewRunCommentService;
 }>): Promise<boolean> {
   const existing = args.runs.get(args.runId);
   if (!existing) return false;
+  // The terminal result is stored, published and materialized from here, while the launch that
+  // registered secrets may still be live. A profile already masked the content it decoded; the
+  // host composes the summary, the only prose this writer masks; error messages come masked from the projector.
+  const next = redactTerminalProse(args.next);
+  const inputStructuredMeta = args.structuredMeta;
   if (existing.status !== 'running') return false;
   const claimed = terminalTransitionsInFlight.get(args.runs) ?? new Set<string>();
   if (claimed.has(args.runId)) return false;
@@ -109,18 +126,20 @@ export async function finishExecutionRun(args: Readonly<{
   try {
   const terminalEventId = randomUUID();
 
-  let toolResult = args.toolResult;
-  let structuredMeta = args.structuredMeta;
+  // A retained result already published by the host was masked when it was stored.
+  let toolResult = isRecordOutput(args.toolResult.output) && args.toolResult.output !== existing.latestToolResult
+    ? { ...args.toolResult, output: redactTerminalProse(args.toolResult.output) } : args.toolResult;
+  let structuredMeta = inputStructuredMeta;
   let terminalizationError: unknown = null;
-  let shouldMaterializeInTranscript = false;
+  let profile: ExecutionRunIntentProfile | undefined;
   try {
-    const profile = args.profileCatalog
+    profile = args.profileCatalog
       ? resolveExecutionRunIntentProfileFromCatalog(args.profileCatalog, existing.intent, existing.profileId, existing.profileSourceCustody)
       : resolveExecutionRunIntentProfile(existing.intent);
-    shouldMaterializeInTranscript = existing.sessionId !== null && profile.transcriptMaterialization !== 'none';
-    if (args.next.status === 'failed' || args.next.status === 'cancelled') {
-      const settled = await profile.onTerminal?.({ start: existing, status: args.next.status, finishedAtMs: args.next.finishedAtMs,
-        structuredMeta: structuredMeta ?? existing.structuredMeta });
+    if (next.status === 'failed' || next.status === 'cancelled') {
+      const settled = await profile.onTerminal?.({ start: existing, status: next.status, finishedAtMs: next.finishedAtMs,
+        structuredMeta: structuredMeta ?? existing.structuredMeta,
+        ...(next.error ? { diagnostic: next.error } : {}) });
       if (settled) {
         structuredMeta = settled.structuredMeta;
         toolResult = { ...toolResult, output: settled.toolResultOutput,
@@ -135,19 +154,17 @@ export async function finishExecutionRun(args: Readonly<{
     runId: args.runId, retained: existing.inputTurns, controller,
     reader: createExecutionRunOccurrenceWitnessRegistry(args.controllers).reader,
   });
-  const workflowRunId = controller?.kind === 'backend'
-    ? controller.workflowRunId ?? controller.workflowObservation?.workflowRunId : undefined;
+  const reviewContext = readExecutionRunWorkflowReviewContext(existing, controller?.kind === 'backend' ? controller : undefined);
   // Closing a retained runtime can settle the exact output already published by
   // its last turn. Reusing that host-owned object must not repeat comment writes.
-  const reusesPublishedResult = args.next.status === 'succeeded' && toolResult.output !== undefined
+  const reusesPublishedResult = next.status === 'succeeded' && toolResult.output !== undefined
     && toolResult.output === existing.latestToolResult && structuredMeta === existing.structuredMeta;
   const projected: Awaited<ReturnType<typeof materializeReviewFindings>> = reusesPublishedResult
     ? { toolResult, structuredMeta }
     : await materializeReviewFindings({ run: existing, toolResult, structuredMeta,
-    expectFindings: args.next.status === 'succeeded' || (args.next.status === 'failed'
-      && (args.structuredMeta?.kind === 'review_findings.v2' || args.structuredMeta?.kind === 'review_findings.v1')),
-    reviewComments: args.reviewComments, workflowRunId,
-    workflowScope: controller?.kind === 'backend' ? controller.workflowScope : undefined });
+    expectFindings: next.status === 'succeeded' || (next.status === 'failed'
+      && (inputStructuredMeta?.kind === 'review_findings.v2' || inputStructuredMeta?.kind === 'review_findings.v1')),
+    reviewComments: args.reviewComments, ...reviewContext });
   const materialization = projected.materialization;
   toolResult = projected.toolResult;
   structuredMeta = projected.structuredMeta;
@@ -165,10 +182,10 @@ export async function finishExecutionRun(args: Readonly<{
     ...existing,
     terminalOccurrenceId: terminalEventId,
     ...(inputTurns ? { inputTurns } : {}),
-    status: materialization && materialization.status !== 'materialized' ? 'failed' : args.next.status,
-    summary: args.next.summary ?? existing.summary,
-    finishedAtMs: args.next.finishedAtMs,
-    error: args.next.error,
+    status: materialization && materialization.status !== 'materialized' ? 'failed' : next.status,
+    summary: next.summary ?? existing.summary,
+    finishedAtMs: next.finishedAtMs,
+    error: next.error,
     ...(materialization && materialization.status !== 'materialized'
       ? { error: { code: 'review_comment_materialization_failed', message: 'Review findings could not all be persisted' } }
       : {}),
@@ -177,8 +194,17 @@ export async function finishExecutionRun(args: Readonly<{
     ...(existing.retentionPolicy === 'resumable' ? { resumeHandle } : {}),
   };
 
-  // Required comment materialization has completed before any terminal observation.
+  if (!reusesPublishedResult || updated.status !== 'succeeded' || updated.summary !== existing.summary) {
+    try { await args.reviewComments?.settleRound(updated, reviewContext.workflowRequester); }
+    catch (error) { terminalizationError ??= error; }
+  }
+  // Required comment and Review record writes precede terminal observation.
+  if (args.runs.get(args.runId)?.promoted === true) updated = { ...updated, promoted: true };
   args.runs.set(args.runId, updated);
+  const shouldPublishTranscriptMarker = profile && shouldPublishExecutionRunTranscriptMarker(profile, {
+    sessionId: updated.sessionId, launchOrigin: updated.launch?.launchOrigin,
+    intent: updated.intent, promoted: updated.promoted,
+  });
   args.budgetRegistry?.releaseExecutionRun(args.runId);
 
   const mergedMeta = (() => {
@@ -192,7 +218,7 @@ export async function finishExecutionRun(args: Readonly<{
   })();
   // Retirement reuses a turn already published by the host. Republishing it
   // would hold durable settlement and native cleanup behind a retiring Home.
-  if (!terminalizationError && shouldMaterializeInTranscript && !reusesPublishedResult) {
+  if (!terminalizationError && shouldPublishTranscriptMarker && !reusesPublishedResult) {
     try {
       await args.sendAcp(
         args.parentProvider,
@@ -200,10 +226,13 @@ export async function finishExecutionRun(args: Readonly<{
           type: 'tool-result',
           callId: existing.callId,
           output: toolResult.output,
-          id: terminalEventId,
+          id: updated.intent === 'side_question' ? updated.callId : terminalEventId,
           ...(toolResult.isError || updated.status === 'failed' ? { isError: true } : {}),
         },
-        Object.keys(mergedMeta).length > 0 ? { meta: mergedMeta } : undefined,
+        {
+          ...(updated.intent === 'side_question' ? { localId: terminalEventId } : {}),
+          ...(Object.keys(mergedMeta).length > 0 ? { meta: mergedMeta } : {}),
+        },
       );
     } catch {
       terminalizationError = createExecutionRunTranscriptCustodyError();
@@ -223,8 +252,8 @@ export async function finishExecutionRun(args: Readonly<{
       updated = {
         ...updated,
         status: 'failed',
-        summary: args.next.status === 'failed' ? updated.summary : message,
-        error: args.next.status === 'failed' && updated.error
+        summary: next.status === 'failed' ? updated.summary : message,
+        error: next.status === 'failed' && updated.error
           ? updated.error
           : projectExecutionRunError(terminalizationError, { runId: args.runId }),
       };
@@ -253,14 +282,15 @@ export async function finishExecutionRun(args: Readonly<{
     ...(requestedConfiguration ? { requestedConfiguration } : {}),
     ...(resolvedSelection ? { resolvedSelection } : {}),
     permissionMode: updated.permissionMode,
+    approvalProfileId: updated.approvalProfileId ?? null,
     retentionPolicy: updated.retentionPolicy,
     runClass: updated.runClass,
     ioMode: updated.ioMode,
     status: updated.status,
     ...(updated.notifyParentOnCompletion === true ? { notifyParentOnCompletion: true } : {}),
     startedAtMs: updated.startedAtMs,
-    updatedAtMs: args.next.finishedAtMs,
-    finishedAtMs: args.next.finishedAtMs,
+    updatedAtMs: next.finishedAtMs,
+    finishedAtMs: next.finishedAtMs,
     ...(updated.error?.code ? { errorCode: updated.error.code } : {}),
     ...(resultSizeBytes === undefined ? {} : { resultSizeBytes }),
     ...(cleanupReceipt
@@ -269,26 +299,19 @@ export async function finishExecutionRun(args: Readonly<{
   } as const;
 
   const markerWritePromise = args.enqueueMarkerWrite(args.runId, async (): Promise<void> => {
-    await retainExecutionRunState(updated, parentWorkerUpdate ? terminalEventId : undefined);
+    const promoted = args.runs.get(args.runId)?.promoted === true;
+    await retainExecutionRunState(promoted && !updated.promoted ? { ...updated, promoted } : updated,
+      parentWorkerUpdate ? terminalEventId : undefined);
     if (parentWorkerUpdate) {
       await retainExecutionRunWorkerUpdate({ ...parentWorkerUpdate,
         ...(updated.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: updated.requesterWorkAttributionV1 } : {}),
       });
-      args.onWorkerUpdateRetained?.(parentWorkerUpdate);
+      await args.onWorkerUpdateRetained?.(parentWorkerUpdate);
     }
-    // Disk writes can fail transiently (e.g. rename contention on some platforms). Retry once.
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      try {
-        await writeExecutionRunMarker(markerPayload);
-        return;
-      } catch (error) {
-        if (attempt === 0) {
-          await new Promise<void>((resolve) => setTimeout(resolve, 25));
-          continue;
-        }
-        if (parentWorkerUpdate) throw error;
-        return;
-      }
+    try {
+      await writeExecutionRunMarker(markerPayload);
+    } catch (error) {
+      if (parentWorkerUpdate) throw error;
     }
   });
 

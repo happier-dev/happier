@@ -19,6 +19,10 @@ const {
     createClientMock: vi.fn(() => ({
       authenticate,
       control,
+      // Contribution discovery reads the same catalog fixture the command projects.
+      readContributions: async () => (await import('@/plugins/projection/registry/createResolvedContributionRegistry'))
+        .resolveMergedContributionRegistry({}),
+      dispose: async () => undefined,
     })),
     ensureMachineIdMock: vi.fn(async () => ({ machineId: 'machine-1' })),
     openBrowserMock: vi.fn(async () => true),
@@ -355,10 +359,7 @@ describe('handleConnectCommand daemon facade', () => {
         operation: 'pollDevice',
         attemptId: 'attempt-device',
       });
-      expect(authenticateMock).toHaveBeenLastCalledWith({
-        operation: 'cancel',
-        attemptId: 'attempt-device',
-      });
+      expect(authenticateMock).not.toHaveBeenCalledWith(expect.objectContaining({ operation: 'cancel' }));
     } finally {
       output.restore();
       vi.unstubAllEnvs();
@@ -383,6 +384,42 @@ describe('handleConnectCommand daemon facade', () => {
       const { handleConnectCommand } = await import('./connect');
       await handleConnectCommand(['status']);
 
+      const rendered = output.logs.join('\n');
+      expect(rendered).toContain('GitHub account: connected');
+      expect(rendered).toContain('dev@example.com');
+      expect(rendered).toContain('Codex: not connected');
+    } finally {
+      output.restore();
+    }
+  });
+
+  it('reads status in a single bulk listAccounts call when supported instead of N per-service describeService calls', async () => {
+    const listAccountsMock = vi.fn(async () => [{
+      ref: { service: GITHUB_SERVICE, accountId: 'account-1' },
+      status: 'connected' as const,
+      authenticationModeId: 'fine-grained-pat',
+      credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
+      configurationReady: true,
+      configurationRevision: null,
+      scopes: [],
+      providerIdentity: { email: 'dev@example.com' },
+    }]);
+    createClientMock.mockReturnValueOnce({
+      authenticate: authenticateMock,
+      control: controlMock,
+      listAccounts: listAccountsMock,
+      readContributions: async () => (await import('@/plugins/projection/registry/createResolvedContributionRegistry'))
+        .resolveMergedContributionRegistry({}),
+      dispose: async () => undefined,
+    } as never);
+    const output = captureConsoleLogAndMuteStdout();
+    try {
+      const { handleConnectCommand } = await import('./connect');
+      await handleConnectCommand(['status']);
+
+      expect(listAccountsMock).toHaveBeenCalledTimes(1);
+      expect(listAccountsMock).toHaveBeenCalledWith(expect.arrayContaining([GITHUB_SERVICE, CODEX_SERVICE]));
+      expect(controlMock).toHaveBeenCalledTimes(0);
       const rendered = output.logs.join('\n');
       expect(rendered).toContain('GitHub account: connected');
       expect(rendered).toContain('dev@example.com');

@@ -1,8 +1,17 @@
 import type { ApprovalSettledPresentation } from '@/sync/domains/artifacts/approvalArtifacts';
 import { presentsSettledResourceProposal } from '@/components/approvals/resourceProposal/readResourceProposalApproval';
 import { readBrowserOpenAcceptance } from '@/sync/domains/browser/firstUse/browserFirstUse';
-import { readCapabilityEnableApproval } from '@/components/sessions/capabilities/capabilityEnableApproval';
+import { readCapabilityEnableApproval } from '@/components/sessions/capabilities/capabilityEnableApprovalModel';
+import { readPetImportConfirmationV1 } from '@happier-dev/protocol/pets/importActionV1';
 import { readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
+import { presentsApprovalVisualTranscriptOccurrence } from '@/components/approvals/approvalVisualTranscriptOccurrence';
+import { readApprovedSavedSkillResult } from '@/components/tools/renderers/system/savedSkillResultModel';
+import { readDeclinedApprovalCheckRunId } from '@/components/approvals/ApprovalAutomaticChecks';
+import { presentsSettledBrowserToolApproval } from '@/components/sessions/transcript/references/browserActionPhrase';
+import { isApprovalResultUndelivered, readApprovalResultDelivery } from '@/components/approvals/approvalResultDelivery';
+
+export const presentsSettledPetImportApproval: ApprovalSettledPresentation =
+    (approval) => readPetImportConfirmationV1(approval)?.outcome?.kind === 'added';
 
 /**
  * Approval bodies that keep rendering in the transcript after a decision (plan 60 AGW-8: a resource
@@ -10,14 +19,24 @@ import { readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/ap
  * the transcript projection keeps its selector identity.
  */
 export const TRANSCRIPT_SETTLED_APPROVAL_PRESENTATIONS: readonly ApprovalSettledPresentation[] = [
+    // The Ask card is the visual's one transcript occurrence after replay; keep its live Artifact outcome here.
+    presentsApprovalVisualTranscriptOccurrence,
+    (approval) => readApprovedSavedSkillResult(approval) !== null,
     presentsSettledResourceProposal,
+    // A successful pet import settles here with Undo. Refusals stay with composer attention.
+    presentsSettledPetImportApproval,
     // An Agent's enable request settles into its one line with Undo (P8 U8.5).
     (approval) => readCapabilityEnableApproval(approval) !== null,
     // An approved Browser open stays while its operation is still preparing, connecting or failed.
     (approval) => readBrowserOpenAcceptance(approval) !== null,
+    presentsSettledBrowserToolApproval,
+    // The Session's delivered refusal links to the recorded failed check.
+    (approval) => readDeclinedApprovalCheckRunId(approval) !== null,
     // A declined request keeps its review at its originating call; failures retain their attention owner.
     (approval) => (approval.status === 'rejected' || approval.status === 'canceled')
         && approval.origin?.kind === 'transcript_tool_call',
+    // An app-approved call whose result did not reach its Session keeps its receipt at the call: held, not sent, or unsure.
+    (approval) => approval.origin?.kind === 'transcript_tool_call' && isApprovalResultUndelivered(readApprovalResultDelivery(approval)),
 ];
 
 /** Settled requests that remain actionable attention above the composer instead of moving rows. */

@@ -8,7 +8,7 @@ import type { SessionListRenderableSession } from '@/sync/domains/session/listin
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { buildSessionListIndexNodeId, type SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
-import { getStorage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import type { StorageState } from '@/sync/store/types';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { resolveSessionWorkspaceDisplayPresentation } from '@/sync/domains/session/listing/sessionWorkspaceDisplayPresentation';
@@ -16,6 +16,7 @@ import type { WorkspacePathDisplayModeV1 } from '@/sync/domains/workspaces/works
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { getSessionName } from '@/utils/sessions/sessionUtils';
 
 import { sessionTagKey } from './sessionTagUtils';
 
@@ -65,7 +66,6 @@ function appendText(parts: string[], value: string | null | undefined): void {
 }
 
 function appendSessionMetadataText(parts: string[], metadata: SearchableSessionMetadata | null | undefined): void {
-    appendText(parts, metadata?.name);
     // A no-folder session is found as a chat; its private folder is never indexed.
     if (readSessionDirectoryKind(metadata) === 'managed') appendText(parts, t('session.folderless.chats'));
     else appendText(parts, metadata?.path);
@@ -74,6 +74,7 @@ function appendSessionMetadataText(parts: string[], metadata: SearchableSessionM
 }
 
 function appendRenderableText(parts: string[], renderable: SessionListRenderableSession | null | undefined): void {
+    if (renderable) appendText(parts, getSessionName(renderable, null, { snapshotOnly: true }));
     appendSessionMetadataText(parts, renderable?.metadata ?? null);
 }
 
@@ -87,6 +88,7 @@ export function buildCanonicalSessionListSearchText(input: Readonly<{
     const parts: string[] = [];
     appendText(parts, input.sessionId);
     appendRenderableText(parts, input.renderable);
+    if (input.session) appendText(parts, getSessionName(input.session, null, { snapshotOnly: true }));
     appendSessionMetadataText(parts, input.session ? readSessionOwnerMetadataView(input.session) : null);
     for (const tag of input.tags ?? []) appendText(parts, tag);
     appendText(parts, input.workspaceDisplayLabel);
@@ -101,10 +103,8 @@ export function buildCanonicalSessionListPrimarySearchText(input: Readonly<{
 }>): string {
     const parts: string[] = [];
     appendText(parts, input.sessionId);
-    const renderableMetadata = input.renderable?.metadata ?? null;
-    appendText(parts, renderableMetadata?.name);
-    const ownerMetadata = input.session ? readSessionOwnerMetadataView(input.session) : null;
-    appendText(parts, ownerMetadata?.name);
+    if (input.renderable) appendText(parts, getSessionName(input.renderable, null, { snapshotOnly: true }));
+    if (input.session) appendText(parts, getSessionName(input.session, null, { snapshotOnly: true }));
     appendText(parts, input.workspaceDisplayLabel);
     return parts.join('\n');
 }
@@ -243,9 +243,10 @@ function createSessionListSearchTextProjectionSelector(
             && renderableDelta
             && previousDeltaRevision !== null
             && renderableDelta.revision !== previousDeltaRevision
-            && renderableDelta.rebuiltSessionListIndex !== true
+            // Row lists are exhaustive; an index-only rebuild changes no row this projection reads.
             && renderableDelta.changedSessionIds.length === 0
             && renderableDelta.removedSessionIds.length === 0
+            && !renderableDelta.hydratedSessionIds?.length
         ));
         const runsUnchanged = previousState !== null
             && (previousState.profileScope === state.profileScope || areServerAccountScopesEqual(previousState.profileScope, state.profileScope))
@@ -300,10 +301,10 @@ export function useSessionListSearchTextByKey(
     organization?: SessionListSearchOrganization,
 ): SessionListSearchTextProjection {
     const searchRuns = enabled && items.some((item) => item.type === 'workflow_run');
-    const workflowRunScope = getStorage()(useShallow((state) => searchRuns ? state.profileScope ?? null : null));
+    const workflowRunScope = useStorage(useShallow((state) => searchRuns ? state.profileScope ?? null : null));
     const selector = React.useMemo(
         () => createSessionListSearchTextProjectionSelector(items, enabled, organization, workflowRunScope),
         [enabled, items, organization, workflowRunScope],
     );
-    return getStorage()(useShallow(selector));
+    return useStorage(useShallow(selector));
 }

@@ -19,7 +19,7 @@ import {
 const bundledCases = [
     { agentId: 'claude', pluginId: 'happier.agent.claude', protocol: 'anthropic', materialization: 'spawnEnv' },
     { agentId: 'codex', pluginId: 'happier.agent.codex', protocol: 'openai-responses', materialization: 'engineConfig' },
-    { agentId: 'opencode', pluginId: 'happier.agent.opencode', protocol: 'openai-chat', materialization: 'configFile' },
+    { agentId: 'opencode', pluginId: 'happier.agent.opencode', protocol: 'openai-chat', materialization: 'spawnEnv' },
 ] as const;
 
 describe('bundled provider-binding activation parity', () => {

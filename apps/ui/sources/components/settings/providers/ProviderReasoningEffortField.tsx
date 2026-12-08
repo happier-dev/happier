@@ -53,25 +53,48 @@ export function ProviderReasoningEffortChips(props: Readonly<{
     );
 }
 
-/** The optional "Reasoning effort" choice beneath a manual-model form: its name, what it does, the tiers. */
+/**
+ * One field of the manual-model editor: its name, what it does, then its control. Every field in that form
+ * (reasoning effort, context window) takes this anatomy so the form reads as one column of equal fields.
+ */
+export function ProviderModelEditorField(props: Readonly<{
+    label: string;
+    description: string;
+    /** Lets the field's control name itself by this label (`accessibilityLabelledBy`). */
+    labelNativeID?: string;
+    children: React.ReactNode;
+}>): React.ReactElement {
+    return (
+        <View style={styles.field}>
+            <Text nativeID={props.labelNativeID} style={styles.label}>{props.label}</Text>
+            <Text style={styles.description}>{props.description}</Text>
+            {props.children}
+        </View>
+    );
+}
+
+/** The optional "Reasoning effort" choice of a manual-model form: its name, what it does, the tiers. */
 export function ProviderReasoningEffortField(props: Readonly<{
     levels: readonly ProviderReasoningEffortLevelV1[];
     onChange: (levels: ProviderReasoningEffortLevelV1[]) => void;
     disabled?: boolean;
     testID: string;
+    /** Editing one model names it ("Choose the levels kimi-k2 supports."); adding several keeps the general line. */
+    description?: string;
 }>): React.ReactElement {
+    const { description, ...chips } = props;
     return (
-        <View style={styles.field}>
-            <Text style={styles.label}>{t('settingsProviders.models.reasoningEffort')}</Text>
-            <Text style={styles.description}>{t('settingsProviders.models.reasoningEffortDescription')}</Text>
-            <ProviderReasoningEffortChips {...props} />
-        </View>
+        <ProviderModelEditorField
+            label={t('settingsProviders.models.reasoningEffort')}
+            description={description ?? t('settingsProviders.models.reasoningEffortDescription')}
+        >
+            <ProviderReasoningEffortChips {...chips} />
+        </ProviderModelEditorField>
     );
 }
 
 const styles = StyleSheet.create((theme) => ({
     field: {
-        marginTop: theme.space.s16,
         gap: theme.space.s4,
     },
     label: {

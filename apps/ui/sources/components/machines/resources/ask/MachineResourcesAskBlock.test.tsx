@@ -7,8 +7,9 @@ import { createMachineFixture, renderHook, renderScreen, standardCleanup } from 
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { t } from '@/text';
+import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
 import type { NewSessionEmbeddedHost } from '@/components/sessions/new/navigation/newSessionHost';
-import { settingsDefaults } from '@/sync/domains/settings/settings';
+import { settingsDefaults, settingsParse } from '@/sync/domains/settings/settings';
 import type { MachineVitalsSampleV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsSampleV1';
 
 it('offers only the return notification without a last report and fills the global draft without sending', async () => {
@@ -17,22 +18,27 @@ it('offers only the return notification without a last report and fills the glob
     const connection = await restoreServerAccountForTest({ serverUrl: 'https://offline-prompts.example.test', serverIdentityId: serverId });
     onTestFinished(() => connection.dispose());
     const machine = createMachineFixture({ id: 'machine-offline-prompts', active: false, activeAt: 1 });
-    storage.setState({ isDataReady: true, isSessionDraftsReady: true,
-        machineListByServerId: { [serverId]: [machine] }, machineListStatusByServerId: { [serverId]: 'idle' } });
+    await publishMachineInventoryForTest(captureActiveServerAccountScopeLifetime()!.scope, [machine]);
+    storage.setState({ isDataReady: true, isSessionDraftsReady: true });
     const screen = await renderScreen(<MachineResourcesAskBlock serverId={serverId} machineId={machine.id} machineName="Laptop" />);
     const list = () => screen.root.findAll(node => node.type === Reflect.get(HubComposerSuggestionList, 'type'))[0]!;
     expect(screen.root.findAllByType(NewSessionEmbeddedHostProvider)).toHaveLength(0);
     const scope = captureActiveServerAccountScopeLifetime()!.scope;
     expect(list().props.suggestions.map((entry: { kind: string }) => entry.kind)).toEqual(['notifyWhenBack']);
+    storage.setState({ settings: settingsParse({ ...storage.getState().settings, actionsSettingsV1: { v: 1,
+        actions: { 'session.authoring.open': { disabledSurfaces: ['ui'] } } } }) });
+    const first = list().props.suggestions[0];
+    await screen.pressByTestIdAsync(`hub-composer.suggestion.${first.id}`);
+    expect(routePush).not.toHaveBeenCalled();
+    storage.setState({ settings: settingsParse({ ...storage.getState().settings, actionsSettingsV1: { v: 1, actions: {} } }) });
     for (const kind of ['notifyWhenBack']) {
         const suggestion = list().props.suggestions.find((entry: { kind: string }) => entry.kind === kind);
         expect(suggestion).toBeDefined();
         const testId = `hub-composer.suggestion.${suggestion.id}`;
         expect(screen.findByTestId(testId)?.props.disabled).not.toBe(true);
         await screen.pressByTestIdAsync(testId);
-        expect(routePush).toHaveBeenLastCalledWith({ pathname: '/new', params: {
-            draftId: expect.any(String), draftServerId: scope.serverId, draftAccountId: scope.accountId,
-        } });
+        await vi.waitFor(() => expect(routePush).toHaveBeenCalled());
+        expect(routePush.mock.lastCall?.[0]).toEqual({ pathname: '/new', params: { draftId: expect.any(String), draftServerId: scope.serverId, draftAccountId: scope.accountId } });
         const route = routePush.mock.lastCall![0] as { params: { draftId: string } };
         const draft = readNewSessionDraftFromRepository({ scope, draftId: route.params.draftId });
         expect(draft?.input).toBe(suggestion.fill.text);
@@ -46,7 +52,8 @@ it('offers only the return notification without a last report and fills the glob
     }
     expect(storage.getState().sessions).toEqual({});
     expect(rpc).not.toHaveBeenCalled();
-    await act(async () => storage.setState({ machineListByServerId: { [serverId]: [{ ...machine, active: true, activeAt: Date.now() }] } }));
+    await act(async () => publishMachineInventoryForTest(captureActiveServerAccountScopeLifetime()!.scope,
+        [{ ...machine, active: true, activeAt: Date.now() }]));
     await act(async () => list().props.onFill({ prompt: 'Inspect the current report', placement: { serverId, machineId: machine.id } }));
     const host: NewSessionEmbeddedHost = screen.root.findByType(NewSessionEmbeddedHostProvider).props.host;
     expect(host.params.prompt).toBe('Inspect the current report');
@@ -59,8 +66,8 @@ it('does not seed an offline machine alert prompt into another Home’s active A
     const connection = await restoreServerAccountForTest({ serverUrl: 'https://active-home.example.test', serverIdentityId: 'srv_active_home' });
     onTestFinished(() => connection.dispose());
     const machine = createMachineFixture({ id: 'foreign-machine', active: false, activeAt: 1 });
-    storage.setState({ isDataReady: true, isSessionDraftsReady: true,
-        machineListByServerId: { 'srv_foreign_home': [machine] }, machineListStatusByServerId: { 'srv_foreign_home': 'idle' } });
+    await publishMachineInventoryForTest({ ...captureActiveServerAccountScopeLifetime()!.scope, serverId: 'srv_foreign_home' }, [machine]);
+    storage.setState({ isDataReady: true, isSessionDraftsReady: true });
     const screen = await renderScreen(<MachineResourcesAskBlock serverId="srv_foreign_home" machineId={machine.id} machineName="Studio" />);
     const list = screen.root.findAll(node => node.type === Reflect.get(HubComposerSuggestionList, 'type'))[0]!;
     const suggestion = list.props.suggestions.find((entry: { kind: string }) => entry.kind === 'notifyWhenBack');
@@ -75,11 +82,18 @@ it('does not seed an offline machine alert prompt into another Home’s active A
 // resource store, passive summary hook and suggestion projection remain mounted.
 installDisconnectedServerSocketBoundary();
 const rpc = vi.hoisted(() => vi.fn());
+const sessionIntent = vi.hoisted(() => vi.fn((signal: AbortSignal) => new Promise<{ ok: true }>(resolve => {
+    signal.addEventListener('abort', () => resolve({ ok: true }), { once: true });
+})));
 const routePush = vi.hoisted(() => vi.fn());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
     router: { push: routePush },
 }).module);
-vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({ machineRpcWithServerScope: rpc }));
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () => {
+    const { RPC_METHODS } = await import('@happier-dev/protocol/rpc/methods');
+    return { machineRpcWithServerScope: (request: { method: string; signal: AbortSignal }) =>
+        request.method === RPC_METHODS.DAEMON_SESSION_CREATION_INTENT ? sessionIntent(request.signal) : rpc(request) };
+});
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
@@ -87,6 +101,7 @@ vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).creat
 await loadSyncSingletonForTests();
 const { HubComposerSuggestionList } = await import('@/components/hub/composer/suggestions/HubComposerSuggestions');
 const { storage } = await import('@/sync/domains/state/storageStore');
+const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
 const { machineResourceStore } = await import('@/sync/domains/machines/resources/machineResourceStore');
 const { machineStorageStore } = await import('@/sync/domains/machines/storage/machineStorageStore');
 const { machineProcessesStore } = await import('@/sync/domains/machines/processes/machineProcessesStore');
@@ -110,13 +125,13 @@ it('keeps the presented Ask launch model quiet across unrelated resource publica
     const connection = await restoreServerAccountForTest({ serverUrl: 'https://ask-tick-locality.example.test', serverIdentityId: serverId });
     onTestFinished(() => connection.dispose());
     const sampledAt = Date.now();
-    const machine = createMachineFixture({ id: 'ask-tick-locality', active: true, activeAt: sampledAt, daemonStateVersion: 1,
+    const machine = createMachineFixture({ id: 'ask-tick-locality', active: true, activeAt: sampledAt, presenceProtocolVersion: 1, daemonStateVersion: 1,
       keyBasis: { dataEncryptionKey: null, metadataVersion: 1, daemonStateVersion: 1 },
       daemonState: { contributionRegistryProjectionRevision: 1 }, metadata: {
         ...createMachineFixture().metadata!, resourcesPolicyV1: MachineResourcesPolicyV1Schema.parse({ v: 1, guard: { memoryGuard: { enabled: false } } }),
     } });
-    storage.setState({ isDataReady: true, isSessionDraftsReady: true, machines: { [machine.id]: machine },
-        machineListByServerId: { [serverId]: [machine] }, machineListStatusByServerId: { [serverId]: 'idle' } });
+    await publishMachineInventoryForTest(captureActiveServerAccountScopeLifetime()!.scope, [machine]);
+    storage.setState({ isDataReady: true, isSessionDraftsReady: true });
     let at = sampledAt;
     let memoryPressure: 'calm' | 'elevated' = 'calm';
     let diskAvailableBytes = 50_000_000_000;
@@ -150,7 +165,17 @@ it('keeps the presented Ask launch model quiet across unrelated resource publica
     const modelModule = await import('@/components/sessions/new/hooks/useNewSessionScreenModel');
     const model = vi.spyOn(modelModule, 'useNewSessionScreenModel'); // Calls through the real model.
     onTestFinished(() => model.mockRestore());
-    const screen = await renderScreen(<MachineResourcesAskBlock serverId={serverId} machineId={machine.id} machineName="Laptop" />);
+    let askCommits = 0;
+    const askSurface = (presented: boolean) => (
+        <RetainedPanelSurface mode="content" isActive={presented}>
+            <React.Profiler id="machine-ask" onRender={() => { askCommits += 1; }}>
+                <MachineResourcesAskBlock serverId={serverId} machineId={machine.id} machineName="Laptop" />
+            </React.Profiler>
+        </RetainedPanelSurface>
+    );
+    const screen = await renderScreen(askSurface(true));
+    // The editor is its own chunk: the quiet counts below only mean something once its model is mounted.
+    await vi.waitFor(async () => { await act(async () => {}); expect(model).toHaveBeenCalled(); }, { timeout: 15_000 });
     const list = () => screen.root.findAll(node => node.type === Reflect.get(HubComposerSuggestionList, 'type'))[0]!;
     const suggestions = list().props.suggestions;
     const host = screen.root.findByType(NewSessionEmbeddedHostProvider).props.host;
@@ -196,7 +221,7 @@ it('keeps the presented Ask launch model quiet across unrelated resource publica
     at += 2_000;
     await act(async () => { await machineResourceStore.read(key); });
     expect(list().props.suggestions.some((entry: { kind: string }) => entry.kind === 'memory')).toBe(true);
-    expect(model.mock.calls.length).toBeGreaterThan(0);
+    expect(model.mock.calls.length).toBe(0);
     expect(screen.root.findByType(NewSessionEmbeddedHostProvider).props.host).toBe(host);
     // A displayed amount refreshes when its formatted value changes, but not for byte-only changes.
     model.mockClear();
@@ -204,8 +229,8 @@ it('keeps the presented Ask launch model quiet across unrelated resource publica
     at += 2_000;
     await act(async () => { await machineStorageStore.read(storageKey); });
     expect(list().props.suggestions.find((entry: { kind: string }) => entry.kind === 'storage').reason)
-        .toBe(t('machineResources.askSuggestions.reasons.storage', { amount: '5 GB' }));
-    expect(model.mock.calls.length).toBeGreaterThan(0);
+        .toBe(t('machineResources.askSuggestions.reasons.storage', { amount: '5\u00A0GB' }));
+    expect(model.mock.calls.length).toBe(0);
     // Memory, disk and Guard fill the three slots: even a differently formatted Storage total is irrelevant.
     diskAvailableBytes = 9_000_000_000;
     at += 2_000;
@@ -226,9 +251,28 @@ it('keeps the presented Ask launch model quiet across unrelated resource publica
     at += 2_000;
     await act(async () => { await machineResourceStore.read(key); });
     expect(list().props.suggestions.find((entry: { kind: string }) => entry.kind === 'disk').reason)
-        .toBe(t('machineResources.askSuggestions.reasons.disk', { amount: '8 GB' }));
-    expect(model.mock.calls.length).toBeGreaterThan(0);
+        .toBe(t('machineResources.askSuggestions.reasons.disk', { amount: '8\u00A0GB' }));
+    expect(model.mock.calls.length).toBe(0);
     expect(screen.root.findByType(NewSessionEmbeddedHostProvider).props.host).toBe(host);
+    await act(async () => list().props.onFill({ prompt: 'Check the disk', placement: { serverId, machineId: machine.id } }));
+    const draftHost: NewSessionEmbeddedHost = screen.root.findByType(NewSessionEmbeddedHostProvider).props.host;
+    expect(draftHost.params.prompt).toBe('Check the disk');
+    expect(sessionIntent).toHaveBeenCalledTimes(1);
+    const [intentSignal] = sessionIntent.mock.calls[0]!;
+    await screen.update(askSurface(false));
+    askCommits = 0;
+    for (const size of [7, 6, 5]) {
+        diskAvailableBytes = size * 1_000_000_000;
+        at += 2_000;
+        await act(async () => { await machineResourceStore.read(key); });
+    }
+    expect(askCommits).toBe(0);
+    expect(intentSignal.aborted).toBe(false);
+    await screen.update(askSurface(true));
+    expect(sessionIntent).toHaveBeenCalledTimes(1);
+    expect(screen.root.findByType(NewSessionEmbeddedHostProvider).props.host.params).toEqual(draftHost.params);
+    expect(list().props.suggestions.find((entry: { kind: string }) => entry.kind === 'disk').reason)
+        .toBe(t('machineResources.askSuggestions.reasons.disk', { amount: '5\u00A0GB' }));
     await screen.unmount();
 });
 
@@ -236,14 +280,16 @@ it('recovers the mounted Ask composer from canonical presence without requiring 
     const serverId = 'srv_presence';
     const connection = await restoreServerAccountForTest({ serverUrl: 'https://presence.example.test', serverIdentityId: serverId });
     onTestFinished(() => connection.dispose());
-    const machine = createMachineFixture({ id: 'machine-presence', active: false, activeAt: 1 });
-    storage.setState({ machineListByServerId: { [serverId]: [machine] }, machineListStatusByServerId: { [serverId]: 'idle' } });
+    const machine = createMachineFixture({ id: 'machine-presence', active: false, activeAt: 1, presenceProtocolVersion: 1 });
+    await publishMachineInventoryForTest(captureActiveServerAccountScopeLifetime()!.scope, [machine]);
     const screen = await renderScreen(<MachineResourcesAskBlock serverId={serverId} machineId={machine.id} machineName="Laptop" />);
     const composers = () => screen.root.findAllByType(NewSessionEmbeddedHostProvider);
     expect(composers()).toHaveLength(0);
-    await act(async () => storage.setState({ machineListByServerId: { [serverId]: [{ ...machine, active: true, activeAt: Date.now() }] } }));
+    await act(async () => publishMachineInventoryForTest(captureActiveServerAccountScopeLifetime()!.scope,
+        [{ ...machine, active: true, activeAt: Date.now() }]));
     expect(composers()).toHaveLength(1);
-    await act(async () => storage.setState({ machineListByServerId: { [serverId]: [machine] } }));
+    await act(async () => publishMachineInventoryForTest(captureActiveServerAccountScopeLifetime()!.scope,
+        [{ ...machine, activeAt: Date.now() }]));
     expect(composers()).toHaveLength(0);
     await screen.unmount();
 });
@@ -253,8 +299,7 @@ it('starts Ask on the page machine and home folder before intent, independently 
     const connection = await restoreServerAccountForTest({ serverUrl: 'https://placement.example.test', serverIdentityId: serverId });
     onTestFinished(() => connection.dispose());
     const machine = createMachineFixture({ id: 'machine-a', active: true, activeAt: Date.now() });
-    const homeDir = machine.metadata?.homeDir;
-    storage.setState({ machineListByServerId: { [serverId]: [machine] }, machineListStatusByServerId: { [serverId]: 'idle' } });
+    await publishMachineInventoryForTest(captureActiveServerAccountScopeLifetime()!.scope, [machine]);
     const screen = await renderScreen(<MachineResourcesAskBlock serverId={serverId} machineId="machine-a" machineName="Laptop" />);
     expect(rpc).not.toHaveBeenCalled();
     const host: NewSessionEmbeddedHost = screen.root.findByType(NewSessionEmbeddedHostProvider).props.host;
@@ -281,7 +326,7 @@ it('starts Ask on the page machine and home folder before intent, independently 
         persistedPath: '/foreign/repo',
     }));
     expect(placement.getCurrent().executionTarget).toEqual({ kind: 'machine', target: { serverId, machineId: 'machine-a' } });
-    expect(placement.getCurrent().directoryIntent).toEqual({ kind: 'path', path: homeDir });
+    expect(placement.getCurrent().directoryIntent).toEqual({ kind: 'path', path: '~' });
     expect(host.demanded).toBe(false);
     expect(rpc).not.toHaveBeenCalled();
     expect(host.params.draftOrigin).toBeUndefined();
@@ -290,7 +335,7 @@ it('starts Ask on the page machine and home folder before intent, independently 
     expect(editedHost.params.directory).toBe('/authored/repo');
     await act(async () => editedHost.openDraft({ draftId: '4db4aa44-4b4a-4444-8444-4b4a4b4a4b4a', draftOrigin: 'ordinary' }));
     const restartedHost: NewSessionEmbeddedHost = screen.root.findByType(NewSessionEmbeddedHostProvider).props.host;
-    expect(restartedHost.params.directory).toBe(homeDir);
+    expect(restartedHost.params.directory).toBe('~');
     expect(restartedHost.params.resumeSessionId).toBeUndefined();
     expect(restartedHost.params.machineId).toBe('machine-a');
     expect(restartedHost.params.draftOrigin).toBeUndefined();
@@ -313,7 +358,30 @@ afterEach(() => {
     machineProcessesStore.reset();
     storage.setState({ sessions: {}, machines: {}, machineListByServerId: {}, machineListStatusByServerId: {} });
     rpc.mockReset();
+    sessionIntent.mockClear();
     routePush.mockReset();
+});
+
+it('never seeds Ask with the daemon home on a separate-users Machine, where the requester runs as its own member', async () => {
+    const serverId = 'srv_member_ask';
+    const connection = await restoreServerAccountForTest({ serverUrl: 'https://member-ask.example.test', serverIdentityId: serverId });
+    onTestFinished(() => connection.dispose());
+    const ordinary = createMachineFixture({ id: 'machine-ordinary', active: true, activeAt: Date.now() });
+    const base = createMachineFixture({ id: 'machine-member', active: true, activeAt: Date.now() });
+    // R126U3: the daemon's /home/happier is not readable by member UID 997.
+    const member = { ...base, metadata: { ...base.metadata!, platform: 'linux', homeDir: '/home/happier',
+        agentIsolation: { enabled: true, memberProvisioning: 'linuxUsersV1' as const } } };
+    await publishMachineInventoryForTest(captureActiveServerAccountScopeLifetime()!.scope, [ordinary, member]);
+    const hostFor = async (machineId: string) => {
+        const screen = await renderScreen(<MachineResourcesAskBlock serverId={serverId} machineId={machineId} machineName="Guest" />);
+        const host: NewSessionEmbeddedHost = screen.root.findByType(NewSessionEmbeddedHostProvider).props.host;
+        await screen.unmount();
+        return host;
+    };
+    // The member's folder is decided by the New Session placement owner from its own requester status.
+    expect((await hostFor(member.id)).params.directory).toBeUndefined();
+    // Elsewhere Ask starts at the home intent, which the native execution owner expands.
+    expect((await hostFor(ordinary.id)).params.directory).toBe('~');
 });
 
 it('uses warmed Storage and Processes facts without extra reads and suppresses unavailable Automations', async () => {
@@ -329,9 +397,9 @@ it('uses warmed Storage and Processes facts without extra reads and suppresses u
         ...createMachineFixture().metadata!, resourcesPolicyV1: MachineResourcesPolicyV1Schema.parse({ v: 1, guard: { memoryGuard: { enabled: true } } }),
     } });
     const existingSession = createSessionFixture({ id: 'existing-warmed-ask', serverId });
-    storage.setState({ isDataReady: true, isSessionDraftsReady: true, machines: { [machine.id]: machine },
+    await publishMachineInventoryForTest(captureActiveServerAccountScopeLifetime()!.scope, [machine]);
+    storage.setState({ isDataReady: true, isSessionDraftsReady: true,
         sessions: { [existingSession.id]: existingSession },
-        machineListByServerId: { [serverId]: [machine] }, machineListStatusByServerId: { [serverId]: 'idle' },
         settings: { ...storage.getState().settings, featureToggles: { ...storage.getState().settings.featureToggles, automations: false } } });
     const accountId = captureActiveServerAccountScopeLifetime()!.scope.accountId;
     const storageReport = HappierStorageSummaryV1Schema.parse({ revision: 1, sizedAt: 1, volumes: [], categories: [
@@ -358,7 +426,7 @@ it('uses warmed Storage and Processes facts without extra reads and suppresses u
         expect(suggestions.find((entry: { kind: string }) => entry.kind === 'leftBehind')?.reason)
             .toBe(t('machineResources.askSuggestions.reasons.leftBehind', { count: 1 }));
         expect(suggestions.find((entry: { kind: string }) => entry.kind === 'storage')?.reason)
-            .toBe(t('machineResources.askSuggestions.reasons.storage', { amount: '4 GB' }));
+            .toBe(t('machineResources.askSuggestions.reasons.storage', { amount: '4\u00A0GB' }));
         expect(suggestions.some((entry: { kind: string }) => entry.kind === 'weeklyReview')).toBe(false);
     });
     const sessionsBefore = storage.getState().sessions;
@@ -388,9 +456,8 @@ it('mounts Ask with a real warmed summary and reads calm from canonical attentio
         resources: { v: 1, vitals: { state: 'reporting' },
             host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: 1 }, attention: { level: 'calm', reasons: [] } },
     } });
-    // This fixture supplies an already-hydrated Account snapshot, as screen testkits do.
-    storage.setState({ isDataReady: true, isSessionDraftsReady: true, machines: { [machine.id]: machine },
-        machineListByServerId: { [serverId]: [machine] }, machineListStatusByServerId: { [serverId]: 'idle' } });
+    await publishMachineInventoryForTest(captureActiveServerAccountScopeLifetime()!.scope, [machine]);
+    storage.setState({ isDataReady: true, isSessionDraftsReady: true });
     rpc.mockResolvedValue({ state: 'reporting', sample: {
         v: 1, sampledAt, intervalMs: 15_000, cpu: { reported: true, busyPct: 20 },
         memory: { reported: true, totalBytes: 100, availableBytes: 80, usedBytes: 20, pressure: { level: 'calm', source: 'psi' } },
@@ -418,7 +485,8 @@ it('mounts Ask with a real warmed summary and reads calm from canonical attentio
     // A target-unavailable transport result overrides the recent heartbeat through the real presence owner.
     await act(async () => recordMachineRequestFailed({ ...scope, machineId: machine.id }));
     const offlineList = screen.root.findAll(node => node.type === Reflect.get(HubComposerSuggestionList, 'type'))[0]!;
-    expect(offlineList.props.suggestions.map((entry: { kind: string }) => entry.kind)).toEqual(['lastReport', 'notifyWhenBack']);
+    // UISYS-MACHINE-BANNER-TITLE-1205: a failed Home request with live presence offers retained reports only.
+    expect(offlineList.props.suggestions.map((entry: { kind: string }) => entry.kind)).toEqual(['lastReport']);
     const lastReport = offlineList.props.suggestions.find((entry: { kind: string }) => entry.kind === 'lastReport');
     await screen.pressByTestIdAsync(`hub-composer.suggestion.${lastReport.id}`);
     const route = routePush.mock.lastCall![0] as { params: { draftId: string } };
@@ -426,4 +494,122 @@ it('mounts Ask with a real warmed summary and reads calm from canonical attentio
     expect(consoleErrors.mock.calls.filter((args) => args.some((arg) => typeof arg === 'string'
         && /Cannot update a component.*while rendering/.test(arg)))).toEqual([]);
     await screen.unmount();
+});
+
+// F21 (BL2-RENDER-1118): the page's Start session opens the shell dock, and the Ask block kept its own composer, so two
+// composers stood on the page and the agent picker of one covered both. One draft, one editor: while the dock is shown,
+// the page's composer yields to it, as Home's does.
+it('yields its composer to the New Session dock while the dock is shown, and returns when it closes', async () => {
+    const { NewSessionShellHostProvider, useNewSessionShellHost } = await import('@/components/sessions/new/navigation/newSessionEntry');
+    const { Pressable } = await import('react-native');
+    await prepareSessionDraftPersistenceStorage();
+    // The machine RPC is the transport boundary: an opened draft announces its creation intent and ignores the answer.
+    rpc.mockImplementation(async () => ({}));
+    onTestFinished(() => rpc.mockReset());
+    const serverId = 'srv_dock_yield';
+    const connection = await restoreServerAccountForTest({ serverUrl: 'https://dock-yield.example.test', serverIdentityId: serverId });
+    onTestFinished(() => connection.dispose());
+    storage.setState({ settings: settingsParse({ ...storage.getState().settings, newSessionPresentationModeV1: 'docked' }) });
+    const machine = createMachineFixture({ id: 'machine-dock-yield', active: true, activeAt: Date.now(), presenceProtocolVersion: 1 });
+    await publishMachineInventoryForTest(captureActiveServerAccountScopeLifetime()!.scope, [machine]);
+    storage.setState({ isDataReady: true, isSessionDraftsReady: true });
+    function DockControls() {
+        const shell = useNewSessionShellHost();
+        return <>
+            <Pressable testID="open-dock" onPress={() => shell?.open()} />
+            <Pressable testID="close-dock" onPress={() => shell?.close()} />
+        </>;
+    }
+    const screen = await renderScreen(<NewSessionShellHostProvider>
+        <DockControls />
+        <MachineResourcesAskBlock serverId={serverId} machineId={machine.id} machineName="Docker container" />
+    </NewSessionShellHostProvider>);
+    const pageComposers = () => screen.root.findAll(node => node.props?.testID === 'machine-resources-ask.composer');
+    expect(pageComposers()).toHaveLength(1);
+    await screen.pressByTestIdAsync('open-dock');
+    expect(pageComposers()).toHaveLength(0);
+    await screen.pressByTestIdAsync('close-dock');
+    expect(pageComposers()).toHaveLength(1);
+    await screen.unmount();
+});
+
+// RU2 V3: the composer-led Ask on a resource tab opens with the same one compact line as the Overview's head, so the
+// composer and its prompts start right under the title.
+it('heads the composer-led Ask with the Overview’s one compact line', async () => {
+    await prepareSessionDraftPersistenceStorage();
+    const serverId = 'srv_tab_ask_head';
+    const connection = await restoreServerAccountForTest({ serverUrl: 'https://tab-ask-head.example.test', serverIdentityId: serverId });
+    onTestFinished(() => connection.dispose());
+    const machine = createMachineFixture({ id: 'machine-tab-head', active: true, activeAt: Date.now(), presenceProtocolVersion: 1 });
+    await publishMachineInventoryForTest(captureActiveServerAccountScopeLifetime()!.scope, [machine]);
+    storage.setState({ isDataReady: true, isSessionDraftsReady: true });
+    const screen = await renderScreen(<MachineResourcesAskBlock serverId={serverId} machineId={machine.id} machineName="Laptop" />);
+    try {
+        const head = screen.root.findAll(node => node.props?.title === t('machineResources.ask.title') && 'description' in node.props)[0]!;
+        expect(head.props).toMatchObject({ description: t('machineResources.ask.compactDescription'), descriptionPlacement: 'inline' });
+        expect(screen.root.findAll(node => node.props?.testID === 'machine-resources-ask.composer')).toHaveLength(1);
+    } finally { await screen.unmount(); }
+});
+
+// C89 visual acceptance P1 (V3 rhythm): the prompts belong to their composer. The page fixes the Machine, so the
+// composer reserves no empty outcome line beneath itself, and the prompts sit in the composer's own group.
+it('keeps its prompts grouped tight under the composer, with no empty outcome line between them', async () => {
+    await prepareSessionDraftPersistenceStorage();
+    const serverId = 'srv_ask_rhythm';
+    const connection = await restoreServerAccountForTest({ serverUrl: 'https://ask-rhythm.example.test', serverIdentityId: serverId });
+    onTestFinished(() => connection.dispose());
+    const machine = createMachineFixture({ id: 'machine-rhythm', active: true, activeAt: Date.now(), presenceProtocolVersion: 1 });
+    await publishMachineInventoryForTest(captureActiveServerAccountScopeLifetime()!.scope, [machine]);
+    storage.setState({ isDataReady: true, isSessionDraftsReady: true });
+    const screen = await renderScreen(<MachineResourcesAskBlock serverId={serverId} machineId={machine.id} machineName="Laptop" />);
+    try {
+        const group = screen.findByTestId('machine-resources-ask.composer-group');
+        expect(group).not.toBeNull();
+        expect(group!.findAll(node => node.props?.testID === 'machine-resources-ask.composer')).toHaveLength(1);
+        expect(group!.findAll(node => node.type === Reflect.get(HubComposerSuggestionList, 'type'))).toHaveLength(1);
+        expect(screen.findAllByTestId('session-isolation-outcome-slot')).toHaveLength(0);
+    } finally { await screen.unmount(); }
+});
+
+// machine-surfaces-1204 b1: the Overview asks in one line with its prompts as chips; the line or a chip opens the real
+// composer in place, on the same draft and host, so the page never holds a second composer.
+it('opens the one composer in place from the Overview’s compact line or a chip', async () => {
+    await prepareSessionDraftPersistenceStorage();
+    const serverId = 'srv_compact_ask';
+    const connection = await restoreServerAccountForTest({ serverUrl: 'https://compact-ask.example.test', serverIdentityId: serverId });
+    onTestFinished(() => connection.dispose());
+    const machine = createMachineFixture({ id: 'machine-compact', active: true, activeAt: Date.now(), presenceProtocolVersion: 1 });
+    await publishMachineInventoryForTest(captureActiveServerAccountScopeLifetime()!.scope, [machine]);
+    storage.setState({ isDataReady: true, isSessionDraftsReady: true });
+    const render = () => renderScreen(<MachineResourcesAskBlock serverId={serverId} machineId={machine.id} machineName="Laptop" presentation="compact" />);
+    const composers = (screen: Awaited<ReturnType<typeof render>>) =>
+        screen.root.findAll(node => node.props?.testID === 'machine-resources-ask.composer');
+    const list = (screen: Awaited<ReturnType<typeof render>>) =>
+        screen.root.findAll(node => node.type === Reflect.get(HubComposerSuggestionList, 'type'))[0]!;
+
+    const byLine = await render();
+    // The head is one line: the title and what the agent does as its meta, not a sentence under it (lab b1 `ask`).
+    const head = byLine.root.findAll(node => node.props?.title === t('machineResources.ask.title') && 'description' in node.props)[0]!;
+    expect(head.props).toMatchObject({ description: t('machineResources.ask.compactDescription'), descriptionPlacement: 'inline' });
+    // Its chips are short and machine-free; the prompt each fills still names the machine.
+    const pills = list(byLine).props.suggestions as readonly { title: string; fill: { text: string } }[];
+    expect(pills.some(pill => pill.title.includes('Laptop'))).toBe(false);
+    expect(composers(byLine)).toHaveLength(0);
+    expect(byLine.findByTestId('machine-resources-ask.line')).not.toBeNull();
+    expect(list(byLine).props.presentation).toBe('pills');
+    await byLine.pressByTestIdAsync('machine-resources-ask.line');
+    expect(composers(byLine)).toHaveLength(1);
+    expect(byLine.findByTestId('machine-resources-ask.line')).toBeNull();
+    expect(byLine.root.findByType(NewSessionEmbeddedHostProvider).props.host.demanded).toBe(true);
+    await byLine.unmount();
+
+    const byChip = await render();
+    const chip = list(byChip).props.suggestions[0];
+    await byChip.pressByTestIdAsync(`hub-composer.suggestion.${chip.id}`);
+    expect(composers(byChip)).toHaveLength(1);
+    const host: NewSessionEmbeddedHost = byChip.root.findByType(NewSessionEmbeddedHostProvider).props.host;
+    expect(host.params.prompt).toBe(chip.fill.text);
+    expect(host.params.machineId).toBe(machine.id);
+    expect(storage.getState().sessions).toEqual({});
+    await byChip.unmount();
 });

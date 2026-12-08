@@ -37,12 +37,12 @@ import {
 export type BrowserSidecarLaunchOwnerControlAdapterFactoryInput = Readonly<{
     browserSessionId: string;
     sidecarId: string;
-    featureEnabled: boolean;
-    allowPersistentProfiles: boolean;
     profile: BrowserProfileV1;
     profileDirectory: string;
+    extensionDirectories?: readonly string[];
+    presentation?: 'headless' | 'window';
     binaryResolution: SidecarBrowserBinaryResolution;
-    endpointTimeoutMs?: number;
+    deadlineMs?: number;
     signal?: AbortSignal;
     nowMs?: () => number;
     processController?: SidecarProcessController;
@@ -70,7 +70,8 @@ function defaultSpawnSidecarProcess(executablePath: string, args: readonly strin
         unit: createHappierLinuxScopeName(environment.HAPPIER_PROCESS_OWNER) }) : launchSpec;
     const child = spawn(launch.filePath, launch.args, {
         env: launch.env,
-        stdio: ['ignore', 'ignore', 'pipe'],
+        // Chromium reads descriptor 3 and writes descriptor 4; Windows receives inherited CRT handles.
+        stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'],
     });
     observeProcessLaunch(child);
     return child;
@@ -114,10 +115,10 @@ export function createBrowserSidecarLaunchOwnerControlAdapterFactory(
         const launchPlan = createSidecarLaunchPlan({
             sidecarId: input.sidecarId,
             nowMs: input.nowMs?.() ?? Date.now(),
-            featureEnabled: input.featureEnabled,
-            allowPersistentProfiles: input.allowPersistentProfiles,
             profile: input.profile,
             profileDirectory: input.profileDirectory,
+            extensionDirectories: input.extensionDirectories,
+            presentation: input.presentation,
             binaryResolution: input.binaryResolution,
         });
         if (!launchPlan.privateLaunch) {
@@ -145,30 +146,29 @@ export function createBrowserSidecarLaunchOwnerControlAdapterFactory(
             return unavailable('launch_failed', 'Browser sidecar process could not be launched.');
         }
 
-        const endpointSource = await processController.waitForDevToolsEndpointSource({
-            sidecarId: privateLaunch.sidecarId,
-            timeoutMs: input.endpointTimeoutMs,
-            signal: input.signal,
-        });
-        if (!endpointSource.ok) {
+        const connection = processController.getCdpPipe({ sidecarId: privateLaunch.sidecarId });
+        if (!connection.ok) {
             await processController.stopAndWait();
             await cleanupPrivateProfile(input, privateLaunch);
-            if (endpointSource.sandboxUnavailable && await isAppArmorUserNamespaceRestriction()) {
-                return unavailable('sandbox_unavailable', `Managed Chromium sandbox is unavailable. ${BROWSER_SANDBOX_NEXT_ACTION}`);
-            }
-            return unavailable('cdp_unavailable', 'Browser sidecar CDP endpoint is unavailable.');
+            return unavailable('cdp_unavailable', 'Browser sidecar inherited CDP pipe is unavailable on this platform.');
         }
 
         const adapterFactory = createBrowserSidecarCdpControlAdapterFactory({
             browserSessionId: input.browserSessionId,
             sidecarId: privateLaunch.sidecarId,
-            endpointSource: endpointSource.endpointSource,
+            pipe: connection.pipe,
+            signal: input.signal,
+            deadlineMs: input.deadlineMs,
             ...(input.connectTransport ? { connectTransport: input.connectTransport } : {}),
         });
         const adapterResult = await adapterFactory(factoryInput);
         if (!adapterResult.ok) {
             await processController.stopAndWait();
             await cleanupPrivateProfile(input, privateLaunch);
+            const failure = processController.getCdpPipe({ sidecarId: privateLaunch.sidecarId });
+            if (!failure.ok && failure.sandboxUnavailable && await isAppArmorUserNamespaceRestriction()) {
+                return unavailable('sandbox_unavailable', `Managed Chromium sandbox is unavailable. ${BROWSER_SANDBOX_NEXT_ACTION}`);
+            }
             return adapterResult;
         }
 
@@ -180,8 +180,35 @@ export function createBrowserSidecarLaunchOwnerControlAdapterFactory(
         const ownerCreatedAtMs = input.nowMs?.() ?? Date.now();
         let lastUsedAt = ownerCreatedAtMs;
         let wayBack: BrowserSidecarResourceTarget['wayBack'];
+        const runCommand = async <T>(dispatch: () => Promise<T>): Promise<T> => {
+            activeCommands += 1;
+            try {
+                return await dispatch();
+            } finally {
+                activeCommands -= 1;
+                lastUsedAt = input.nowMs?.() ?? Date.now();
+            }
+        };
+        const extensions = adapterResult.extensions;
         const dispose = () => {
             disposal ??= (async () => {
+                if (!privateLaunch.cleanupOnStop && processController.getPid?.() !== null) {
+                    const transport = adapterResult.contextCapture?.transport;
+                    if (transport?.dispatchBrowserCommand) {
+                        try {
+                            // Retained state must flush before we cut the pipe or signal the engine.
+                            // Exit, command rejection or transport closure settles this wait; no deadline.
+                            const exited = processController.waitForExit();
+                            await Promise.race([
+                                exited,
+                                transport.dispatchBrowserCommand({ method: 'Browser.close' }).then(() => exited),
+                                ...(transport.closed ? [transport.closed] : []),
+                            ]);
+                        } catch {
+                            // A failed close request uses the existing disposal and signal path below.
+                        }
+                    }
+                }
                 try {
                     await adapterResult.dispose?.();
                 } finally {
@@ -205,25 +232,26 @@ export function createBrowserSidecarLaunchOwnerControlAdapterFactory(
             ok: true,
             isProcessAlive: () => processController.getPid ? processController.getPid() !== null : processController.getStatus().state === 'running',
             adapter: { ...adapterResult.adapter, async dispatchCommand(command, scope) {
-                activeCommands += 1;
-                try {
+                return runCommand(async () => {
                     const result = await adapterResult.adapter.dispatchCommand(command, scope);
-                    if (command.kind === 'openView' && result.status === 'dispatched' && !wayBack) {
+                    if (command.kind === 'openView' && !command.retireOnAbort && result.status === 'dispatched' && !wayBack) {
                         // Re-admit the original open Action with a fresh command receipt identity.
                         wayBack = [{ label: 'reopen', actionId: 'browser.view.open',
                             input: projectNativeJsonValueForTransport({ ...command, commandId: randomUUID() }) }];
                     }
                     return result;
-                }
-                finally { activeCommands -= 1; lastUsedAt = input.nowMs?.() ?? Date.now(); }
+                });
             } },
+            ...(extensions ? { extensions: {
+                openView: (...args: Parameters<typeof extensions.openView>) => runCommand(() => extensions.openView(...args)),
+            } } : {}),
             readResourceTargets,
             readProcessRoots: () => readResourceTargets().map(target => target.root),
             ...(adapterResult.contextCapture ? { contextCapture: {
                 ...adapterResult.contextCapture,
-                // This exact transport was connected to the private endpoint discovered from
-                // the process above, whose canonical launch plan uses --headless=new.
-                resolveNativeObservation: (view) => !disposal && adapterResult.contextCapture?.resolvePageHandle(view)
+                // This exact transport uses the private inherited descriptors of
+                // the process above. Only an actually headless launch proves native non-observability.
+                resolveNativeObservation: (view) => input.presentation !== 'window' && !disposal && adapterResult.contextCapture?.resolvePageHandle(view)
                     ? 'not_observable' as const : undefined,
             } } : {}),
             dispose,

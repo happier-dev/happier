@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { ScmHostingProviderRefSchema } from '@happier-dev/protocol';
 import type { PluginApi } from '@happier-dev/plugin-sdk';
-import { createPluginRegistrationScope } from '@happier-dev/plugin-sdk/host/registration';
+import { createPluginRegistrationScope } from '@/plugins/runtime/api/registrationScope';
 import type { HostingProviderRuntimeRegistration as ScmHostingProviderRuntimeRegistration } from '@happier-dev/plugin-sdk/scm/hosting';
 
 import type { ActivationTarget } from '../../plugins/runtime/lifecycle/activation/targets';
@@ -601,5 +601,31 @@ describe('SCM hosting provider registry', () => {
         });
 
         expect(detected.kind).toBe('unknown');
+    });
+});
+
+
+describe('SCM hosting Action response boundary', () => {
+    it('rejects a null PR list with a readable typed failure while preserving empty lists', async () => {
+        let result: unknown = null;
+        const registry = createScmHostingProviderRegistry({
+            providers: [{ id: 'github', pluginId: 'test.forge', kind: 'github', displayName: 'GitHub', capabilities: [] }],
+            runtimeRegistrations: [{ pluginId: 'test.forge', occurrenceId: 'test-generation', registration: {
+                id: 'github', adapter: { pullRequests: {
+                    getPullRequestAuthProfileKey: () => null,
+                    listPullRequests: async () => [], getPullRequest: async () => null,
+                    createPullRequest: async () => { throw new Error('Unexpected pull request creation'); },
+                } },
+            } }],
+            prepareHostingProviderOperation: async () => async () => ({ ok: true, result }),
+        });
+        const adapter = registry.getPullRequests('test.forge/github')!;
+        const input = { provider: { id: 'test.forge/github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com',
+            urlSafety: { allowedSchemes: ['https:'] } }, head: 'feature' } satisfies Parameters<typeof adapter.listPullRequests>[0];
+        await expect(adapter.listPullRequests(input)).rejects.toMatchObject({
+            errorCode: 'COMMAND_FAILED', message: 'SCM hosting listPullRequests returned an invalid response',
+        });
+        result = [];
+        await expect(adapter.listPullRequests(input)).resolves.toEqual([]);
     });
 });

@@ -6,6 +6,7 @@ import { fetchGitHubLatestRelease } from '@happier-dev/release-runtime';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { AgentCliInstallPlatform } from '@happier-dev/agents/cli/runtime';
 import type { AgentCliRuntimeDescriptor } from './resolution.js';
 import { classifyAgentCliInstall, fetchAgentCliLatestVersion } from './update.js';
 
@@ -25,7 +26,7 @@ function runtimeSpec(overrides: Partial<AgentCliRuntimeDescriptor> = {}): AgentC
   };
 }
 
-const platform = process.platform === 'win32' ? 'win32' : process.platform === 'darwin' ? 'darwin' : 'linux';
+const platform: AgentCliInstallPlatform = process.platform === 'win32' ? 'win32' : process.platform === 'darwin' ? 'darwin' : 'linux';
 
 it.each(['npm', 'github'] as const)('latest-version lookup cancels its real %s response transport', async (source) => {
   const controller = new AbortController();
@@ -55,6 +56,18 @@ it.each(['npm', 'github'] as const)('latest-version lookup cancels its real %s r
 });
 
 describe('classifyAgentCliInstall', () => {
+  it('keeps a shared member managed install readable without offering an update', () => {
+    const params = { runtimeSpec: runtimeSpec({ managedInstall: {
+      kind: 'github_release_binary', githubRepo: 'fixture/fixture', binaryName: 'fixture',
+    } }), command: '/shared/tools/fixture', source: 'managed' as const, platform };
+    expect(classifyAgentCliInstall({ ...params, readOnly: true })).toMatchObject({
+      installSource: 'managed', updateSupported: false, updateCommand: null,
+    });
+    expect(classifyAgentCliInstall(params)).toMatchObject({
+      installSource: 'managed', updateSupported: true,
+    });
+  });
+
   let home: string;
 
   beforeEach(async () => {
@@ -94,6 +107,7 @@ describe('classifyAgentCliInstall', () => {
       updateSupported: false,
       updateCommand: 'npm install -g @anthropic-ai/claude-code@latest',
       nativeUpdateArgs: null,
+      npmPackageName: '@anthropic-ai/claude-code',
     });
   });
 
@@ -125,6 +139,35 @@ describe('classifyAgentCliInstall', () => {
     })).toMatchObject({ installSource: 'pnpm', updateSupported: false, updateCommand: 'pnpm add -g opencode-ai@latest' });
   });
 
+  it.each([
+    ['npm', '@opencode/cli', 'prefix/lib', 'npm install -g @opencode/cli@latest'],
+    ['pnpm', '@opencode/cli', 'pnpm/global/5', 'pnpm add -g --allow-build=@opencode/cli @opencode/cli@latest'],
+    ['bun', '@opencode/cli', '.bun/install/global', 'bun add -g --trust @opencode/cli@latest'],
+    ['pnpm', 'opencode-ai', 'pnpm/global/5', 'pnpm add -g opencode-ai@latest'],
+  ] as const)('attributes %s package %s before generic manager hints', async (manager, packageName, prefix, updateCommand) => {
+    const command = join(home, prefix, 'node_modules', packageName, 'bin', 'opencode.exe');
+    await mkdir(join(command, '..'), { recursive: true });
+    await writeFile(command, '', 'utf8');
+    expect(classifyAgentCliInstall({
+      runtimeSpec: runtimeSpec({ id: 'opencode', nativeUpdate: null, npmPackageName: 'opencode-ai',
+        managedInstall: { kind: 'managed_package', packageName: '@opencode/cli', binaryName: 'opencode', allowBuild: true } }),
+      command, source: 'system', platform,
+      env: { HOME: home, ...(manager === 'pnpm' ? { PNPM_HOME: join(command, '..') } : {}) },
+    })).toMatchObject({ installSource: manager, updateSupported: false, updateCommand, npmPackageName: packageName });
+  });
+
+  it.each(['@opencode/cli', 'opencode-ai'])('attributes a Windows shim beside %s', async (packageName) => {
+    const prefix = join(home, 'npm');
+    const packageDir = join(prefix, 'node_modules', packageName);
+    await mkdir(packageDir, { recursive: true });
+    await writeFile(join(packageDir, 'package.json'), JSON.stringify({ name: packageName }), 'utf8');
+    expect(classifyAgentCliInstall({
+      runtimeSpec: runtimeSpec({ id: 'opencode', nativeUpdate: null, npmPackageName: 'opencode-ai',
+        managedInstall: { kind: 'managed_package', packageName: '@opencode/cli', binaryName: 'opencode' } }),
+      command: join(prefix, 'opencode.cmd'), source: 'system', platform: 'win32', env: { USERPROFILE: home },
+    })).toMatchObject({ installSource: 'npm', updateCommand: `npm install -g ${packageName}@latest`, npmPackageName: packageName });
+  });
+
   it('keeps managed installs Happier-updatable and never attributes an override', () => {
     const managed = runtimeSpec({ managedInstall: { kind: 'managed_package', packageName: 'x', binaryName: 'claude' } });
     expect(classifyAgentCliInstall({ runtimeSpec: managed, command: '/m/claude', source: 'managed', platform })).toMatchObject({
@@ -147,6 +190,17 @@ describe('fetchAgentCliLatestVersion', () => {
     await expect(fetchAgentCliLatestVersion({ runtimeSpec: runtimeSpec(), installSource: 'native', deps: { fetchImpl } }))
       .resolves.toEqual({ latestVersion: '2.2.0', heldVersion: null });
     expect(fetchImpl).toHaveBeenCalledWith('https://registry.npmjs.org/@anthropic-ai%2Fclaude-code/latest', expect.anything());
+  });
+
+  it('retains proven external package identity while managed installs use the current package', async () => {
+    const spec = runtimeSpec({ id: 'opencode', nativeUpdate: null, npmPackageName: 'opencode-ai',
+      managedInstall: { kind: 'managed_package', packageName: '@opencode/cli', binaryName: 'opencode' } });
+    const fetchImpl: typeof fetch = async (url) => json({ version: String(url).includes('opencode-ai') ? '1.19.5' : '2.2.5' });
+    await expect(fetchAgentCliLatestVersion({ runtimeSpec: spec, installSource: 'npm', npmPackageName: 'opencode-ai', deps: { fetchImpl } }))
+      .resolves.toEqual({ latestVersion: '1.19.5', heldVersion: null });
+    await expect(fetchAgentCliLatestVersion({ runtimeSpec: spec, installSource: 'managed', npmPackageName: 'opencode-ai',
+      deps: { fetchImpl, readMinimumReleaseAgeMs: async () => null } }))
+      .resolves.toEqual({ latestVersion: '2.2.5', heldVersion: null });
   });
 
   it('reads the managed GitHub release tag for a release-binary agent', async () => {

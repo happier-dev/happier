@@ -1,50 +1,89 @@
-import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
-import { isBuiltin } from 'node:module';
 import cliDistBuildManifest from '../../../../../packages/cli-common/cliDistBuildManifest.cjs';
-import { readWorkspacePackages, workspaceSourcePackageClosure } from '../../../../../packages/cli-common/sourceRuntimeEntries.mjs';
+import { packageNameOfSpecifier, readWorkspacePackages, workspaceSourcePackageClosure } from '../../../../../packages/cli-common/sourceRuntimeEntries.mjs';
 import { readBundledPluginPackageNames } from '../../../../cli/scripts/build-owned/bundledPluginMembership.ts';
 import { resolveBundledPluginUiProjectionInputPaths } from '../../../../cli/scripts/build-owned/bundledPlugins/projectionPaths.mjs';
+import { readSourcePluginUiGraph } from '../../../../ui/scripts/sourcePluginUiGraph.mjs';
+import { isPierreWorkerAssetFile, SOURCE_UI_ASSET_OUTPUT_PATHS, SOURCE_UI_ASSET_RECORD_FILENAME, UI_BROWSER_BUNDLE_PATHS } from '../../../../ui/scripts/sourceUiAssetPaths.mjs';
+import { readBuildInputIdentity } from '../../../../../scripts/workspaces/buildInputConvergence.mjs';
+import { collectBundledArtifactViewers } from '../../../../../scripts/workspaces/collectBundledArtifactViewers.mjs';
+import { readWorkspaceExportSourceInputs } from '../../../../../scripts/workspaces/workspaceExportSourceInputs.mjs';
+import { readSourceRuntimeDependencyIdentity } from '../../build/source_author_inputs.mjs';
+import { EMBEDDED_FEATURE_POLICIES_OUTPUT } from '../../../../../packages/protocol/scripts/generate-embedded-feature-policies.mjs';
+export { EMBEDDED_FEATURE_POLICIES_OUTPUT };
 
 const SOURCE_ROOTS = ['src', 'sources', 'scripts'];
 const TEST_DIRECTORY_NAMES = new Set(['__fixtures__', '__snapshots__', '__tests__', 'fixtures', 'test', 'testkit', 'tests', 'test-support']);
+// Generated outputs for owned and borrowed installations. @prisma/client itself
+// is an installed dependency: borrowing it preserves the server layout owner's
+// choice of a capture-local generated client instead of changing package ownership.
+export const SERVER_GENERATED_INPUT_ROOTS = Object.freeze(['apps/server/node_modules/.prisma/client', 'apps/server/generated']);
+export { SERVER_GENERATED_CLIENTS, SERVER_GENERATED_CLIENT_STAMP } from '../../build/server_generated_clients.mjs';
+// UI postinstall vendors these from installed packages into the served public tree.
+const UI_VENDORED_PUBLIC_ROOTS = ['apps/ui/public/monaco', 'apps/ui/public/pdfjs'];
 
-/** A native source-only test needs neither installed dependencies nor emitted
- * workspace outputs. Unknown imports and subprocess/module loaders retain the
- * normal component preparation; they can consume inputs outside this graph. */
-export function readNativeTestSourceInputs(repoDir, entryPath) {
-  let root;
-  try { root = realpathSync(repoDir); }
-  catch { return null; }
-  const pending = [resolve(root, entryPath)];
-  const files = new Set();
-  while (pending.length) {
-    let path = pending.pop();
-    try {
-      if (lstatSync(path).isSymbolicLink()) return null;
-      path = realpathSync(path);
-    } catch { return null; }
-    if (files.has(path)) continue;
-    const local = relative(root, path);
-    if (local === '..' || local.startsWith(`..${sep}`) || isAbsolute(local)
-      || !/\.mjs$/.test(path)) return null;
-    let source;
-    try { source = readFileSync(path, 'utf8'); }
-    catch { return null; }
-    files.add(path);
-    // Nonliteral loads cannot prove a complete closure. Conservative matches
-    // in fixture text only retain preparation; they never suppress it.
-    if (/\b(?:import|require)\s*\(\s*[^'"\s]/.test(source)
-      || /\b(?:eval|Function)\s*\(/.test(source)) return null;
-    for (const specifier of cliDistBuildManifest.extractModuleSpecifiers(source)) {
-      if (isBuiltin(specifier)) {
-        if (['child_process', 'module', 'vm', 'worker_threads', 'cluster'].includes(specifier.replace(/^node:/, ''))) return null;
-      } else if (specifier.startsWith('./') || specifier.startsWith('../')) {
-        pending.push(resolve(dirname(path), specifier));
-      } else return null;
+/** Untracked inputs a source build consumes, each with a named producer. A
+ * revision capture keeps no other untracked byte: stray ignored files (resource
+ * forks, temporary configs) are neither inputs nor part of the build identity. */
+export function isSourceGeneratedInput(path) {
+  return isSourceServerGeneratedInput(path) || path === EMBEDDED_FEATURE_POLICIES_OUTPUT
+    || UI_VENDORED_PUBLIC_ROOTS.some(root => path.startsWith(`${root}/`));
+}
+
+/** Inventory host-vendored assets independently of the selected Git tree. */
+export function readSourceUiVendoredPublicInputs(repoDir) {
+  return UI_VENDORED_PUBLIC_ROOTS.flatMap(root => {
+    const dir = join(repoDir, root);
+    if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return [];
+    return readdirSync(dir, { recursive: true, withFileTypes: true })
+      .filter(entry => entry.isFile())
+      .map(entry => relative(repoDir, join(entry.parentPath, entry.name)).split(sep).join('/'));
+  });
+}
+
+export function isSourceServerGeneratedInput(path) {
+  return SERVER_GENERATED_INPUT_ROOTS.some(root => path.startsWith(`${root}/`));
+}
+
+export { readNativeTestSourceInputs, readNativeTestPreparationDemand } from './nativeTestInputs.mjs';
+
+// Node scripts the Plugin UI producer runs beside its host app.
+const SOURCE_PLUGIN_UI_COMPILER_TOOLING = Object.freeze([
+  'apps/ui/scripts/prepareSourcePluginUiArtifacts.mjs',
+  'apps/ui/scripts/generateBundledPluginUiArtifacts.mjs',
+  'apps/cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs',
+  'apps/stack/scripts/build/build_source_web_ui.mjs',
+  'apps/stack/scripts/utils/fs/workspaceBuildInputs.mjs',
+  'packages/cli-common/registerSourceRuntime.mjs',
+  'packages/cli-common/sourceRuntimeEntries.mjs',
+  'scripts/workspaces/sourcePluginUiBuildOptions.mjs',
+  'scripts/workspaces/buildInputConvergence.mjs',
+  'apps/ui/scripts/sourcePluginUiGraph.mjs',
+]);
+
+/** Repository files reached from `entries` through relative imports. A capture
+ * holds what these scripts load wherever it lives (e.g. an `apps/ui/sources`
+ * helper of a compiler script), not only what a package root inventory admits. */
+function readRelativeImportClosure(repoDir, entries) {
+  const closure = new Set();
+  const pending = [...entries];
+  while (pending.length > 0) {
+    const path = pending.pop();
+    if (closure.has(path)) continue;
+    const absolute = join(repoDir, path);
+    if (!lstatSync(absolute, { throwIfNoEntry: false })?.isFile()) continue;
+    closure.add(path);
+    if (!/\.[cm]?[jt]sx?$/.test(path)) continue;
+    for (const specifier of cliDistBuildManifest.extractRelativeModuleSpecifiers(readFileSync(absolute, 'utf8'))) {
+      const target = posix.normalize(posix.join(posix.dirname(path), specifier));
+      if (target.startsWith('../') || target.split('/').some(part => part === 'node_modules' || part === 'dist' || part === 'package-dist')
+        || isWorkspaceBuildInputIgnoredPath(target)) continue;
+      // Source runtime resolves a TypeScript module through its emitted `.js` name.
+      pending.push(target, ...(target.endsWith('.js') ? [target.replace(/\.js$/, '.ts')] : []));
     }
   }
-  return [...files].map(path => relative(root, path).split(sep).join('/')).sort();
+  return [...closure];
 }
 
 // Retained source daemon emission and its preparation watcher consume the same
@@ -56,44 +95,170 @@ export function resolveSourcePluginUiBuildInputPaths(repoDir) {
 
 /** Plugin UI can bundle declared build dependencies as well as runtime ones.
  * Host applications are not plugin source inputs; their test dependencies must
- * not make a CLI-only edit rebuild every UI artifact. */
-export async function readSourcePluginUiBuildInputs({ repoDir, pluginDirectory, compiler = false, packages, includeDirectories = false }) {
+ * not make a CLI-only edit rebuild every UI artifact. Inventory observation
+ * also follows evaluated manifests and declaration validation; those inputs
+ * refresh the inventory without invalidating executable artifact bytes. */
+export async function readSourcePluginUiBuildInputs({ repoDir, pluginDirectory, compiler = false, packages, includeDirectories = false,
+  packageInputs = new Map(), resolveSourceImport, retainedInputs, inputOptions = [], inventory = false }) {
   packages ??= await readWorkspacePackages(repoDir);
-  const roots = compiler ? ['@happier-dev/plugin-sdk'] : [`@happier-dev/plugins-${pluginDirectory}`];
-  // Remove host nodes before traversal: a CLI test dependency must not visit
-  // the CLI's bundled-plugin census and pull every sibling into this input set.
-  const sourcePackages = new Map([...packages].filter(([, { root }]) => relative(repoDir, root).split(sep)[0] !== 'apps'));
-  const closure = workspaceSourcePackageClosure(sourcePackages, roots);
-  const files = new Set();
-  for (const name of closure) {
+  const graphKey = sourcePluginUiGraphKey({ compiler, pluginDirectory, inventory });
+  let graph = packageInputs.get(graphKey);
+  if (!graph) {
+    const unchanged = retainedInputs?.files && (inventory || Array.isArray(retainedInputs.installedImports))
+      && retainedInputs.identity === (await readSourcePluginUiBuildInputRecord({
+        repoDir, files: retainedInputs.files, installedImports: retainedInputs.installedImports, packages, packageInputs, inputOptions,
+      })).identity;
+    graph = unchanged ? { files: retainedInputs.files, installedImports: retainedInputs.installedImports ?? [] }
+      : readSourcePluginUiGraph({ repoDir, compiler, pluginDirectory, packages, resolveSourceImport, inventory });
+    packageInputs.set(graphKey, graph);
+  }
+  const files = new Set((await graph).files.filter(path => !isWorkspaceBuildInputIgnoredPath(path)
+    && !path.split('/').some(part => part === 'dist' || part === 'package-dist')
+    && !isGeneratedPluginArtifactPath(path)));
+  // Compiler scripts under apps/ run in Node beside their host app; the host's
+  // manifest and the install's lockfile do not reach a bundle. The compile key
+  // takes bundled installed packages by content instead
+  // (readSourcePluginUiInstalledIdentity). Inventory observation keeps both.
+  const hostTooling = !inventory && compiler;
+  if (compiler) for (const path of SOURCE_PLUGIN_UI_COMPILER_TOOLING) files.add(path);
+  const packageRoots = new Set([...packages.values()].map(({ root }) => relative(repoDir, root).split(sep).join('/')));
+  for (const path of [...files]) {
+    let parent = posix.dirname(path);
+    if (includeDirectories) files.add(parent);
+    if (hostTooling && path.startsWith('apps/')) continue;
+    while (parent !== '.' && !packageRoots.has(parent)) parent = posix.dirname(parent);
+    if (packageRoots.has(parent)) files.add(`${parent}/package.json`);
+  }
+  // Executable inputs come from the resolved UI graph above. Retain shipped
+  // Resources and hosted-static files without treating every daemon source
+  // edit in this plugin as a UI change. Explicitly shipped sources still count.
+  for (const name of compiler ? [] : [`@happier-dev/plugins-${pluginDirectory}`]) {
+    if (!packages.has(name)) continue;
     const { root } = packages.get(name);
-    for (const path of readWorkspaceBuildInputs(root, { excludeGeneratedPluginArtifacts: true, includeDirectories,
-      includeShippedFiles: !compiler && name === roots[0] })) {
+    const includeShippedFiles = true;
+    // Publication uses a new pass so additions made while compiling still
+    // invalidate unchanged-input reuse.
+    const key = JSON.stringify([root, includeShippedFiles, includeDirectories]);
+    let inputs = packageInputs.get(key);
+    if (!inputs) {
+      inputs = readWorkspaceBuildInputs(root, { sourceRoots: [], excludeGeneratedPluginArtifacts: true, includeDirectories, includeShippedFiles });
+      packageInputs.set(key, inputs);
+    }
+    for (const path of inputs) {
       files.add(relative(repoDir, join(root, path)).split(sep).join('/'));
     }
   }
-  for (const path of ['pnpm-lock.yaml', 'pnpm-workspace.yaml']) {
+  if (inventory) for (const path of ['pnpm-lock.yaml', 'pnpm-workspace.yaml']) {
     if (existsSync(join(repoDir, path))) files.add(path);
   }
-  if (compiler) for (const path of [
-    'apps/ui/scripts/prepareSourcePluginUiArtifacts.mjs',
-    'apps/ui/scripts/generateBundledPluginUiArtifacts.mjs',
-    'apps/cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs',
-    'apps/stack/scripts/build/build_source_web_ui.mjs',
-    'apps/stack/scripts/utils/fs/workspaceBuildInputs.mjs',
-    'packages/cli-common/registerSourceRuntime.mjs',
-    'packages/cli-common/sourceRuntimeEntries.mjs',
-    'scripts/workspaces/buildInputConvergence.mjs',
-  ]) files.add(path);
   return [...files].sort();
+}
+
+function sourcePluginUiGraphKey({ compiler = false, pluginDirectory, inventory = false }) {
+  return `plugin-ui-graph:${compiler ? 'compiler' : pluginDirectory}:${inventory}`;
+}
+
+/** Installed packages the graph read by readSourcePluginUiBuildInputs (same
+ * `packageInputs`) leaves to the bundler, as [packageName, resolveFrom]. */
+export async function readSourcePluginUiInstalledImports({ compiler = false, pluginDirectory, inventory = false, packageInputs }) {
+  const graph = packageInputs.get(sourcePluginUiGraphKey({ compiler, pluginDirectory, inventory }));
+  if (!graph) throw new Error(`[plugin-ui] read build inputs before installed imports (${compiler ? 'compiler' : pluginDirectory})`);
+  return (await graph).installedImports;
+}
+
+/** The installed content those packages bundle, by the same closure owner that
+ * keys package dists: an unrelated lockfile line leaves it unchanged. Paths are
+ * checkout-relative (`node_modules/...` for installed files), so a snapshot that
+ * mounts the source checkout's node_modules keeps the same identity. */
+export function readSourcePluginUiInstalledIdentity({ repoDir, installedImports }) {
+  return readSourceRuntimeDependencyIdentity({
+    imports: installedImports.map(([name, resolveFrom]) => ({ path: name, resolveFrom: join(repoDir, resolveFrom) })),
+    identityPathFor: path => {
+      const normalized = path.split(sep).join('/');
+      const installed = normalized.indexOf('/node_modules/');
+      if (installed >= 0) return normalized.slice(installed + 1);
+      const local = relative(repoDir, path);
+      return local && !local.startsWith('..') && !isAbsolute(local) ? local.split(sep).join('/') : normalized;
+    },
+  });
+}
+
+/** Retain the compiler's consumed graph in its existing publication record.
+ * Membership matters too: adding panel.ts can supersede panel/index.ts without
+ * editing an old input. Enumerate only consumed owners, once per preparation. */
+export async function readSourcePluginUiBuildInputRecord({ repoDir, files, installedImports, packages, packageInputs = new Map(), inputOptions = [] }) {
+  packages ??= await readWorkspacePackages(repoDir);
+  const workspaceRoots = [...packages.values()].map(({ root }) => relative(repoDir, root).split(sep).join('/'))
+    .sort((left, right) => right.length - left.length);
+  const roots = new Set(files.map(path => workspaceRoots.find(root => path.startsWith(`${root}/`)) ?? ''));
+  const membership = [];
+  for (const root of [...roots].sort()) {
+    const prefix = root ? `${root}/` : '';
+    const sourceRoots = [...new Set(files.filter(path => existsSync(join(repoDir, path))
+      && (workspaceRoots.find(owner => path.startsWith(`${owner}/`)) ?? '') === root)
+      .map(path => path.slice(prefix.length)).filter(path => path.includes('/'))
+      .map(path => path.split('/')[0]))].sort();
+    const key = JSON.stringify(['plugin-ui-membership', root, sourceRoots]);
+    let inputs = packageInputs.get(key);
+    if (!inputs) {
+      inputs = readWorkspaceBuildInputs(join(repoDir, root), { excludeGeneratedPluginManifest: true,
+        excludeGeneratedPluginArtifacts: true, sourceRoots });
+      packageInputs.set(key, inputs);
+    }
+    membership.push([root, inputs]);
+  }
+  const workspaceMembership = [...packages].map(([name, { root }]) => [name, relative(repoDir, root).split(sep).join('/')])
+    .sort(([left], [right]) => left.localeCompare(right));
+  return { files, ...(installedImports ? { installedImports } : {}), identity: await readBuildInputIdentity({ sourceDir: repoDir, files,
+    options: [inputOptions, workspaceMembership, membership, ...(installedImports ? [installedImports] : [])] }) };
 }
 
 /** Finite source consumers and their repair watchers share membership. Code
  * consumption remains the compiler's authority; this owner includes resolver
  * configuration and copied/native/Plugin UI resources that it cannot observe. */
+/** The `[workspace] members` a Cargo.toml declares (literal member paths; this repository uses no globs). */
+function readCargoWorkspaceMembers(cargoDir) {
+  let manifest;
+  try { manifest = readFileSync(join(cargoDir, 'Cargo.toml'), 'utf8'); } catch (error) { if (error.code === 'ENOENT') return []; throw error; }
+  const members = /\[workspace\][^[]*?members\s*=\s*\[([^\]]*)\]/su.exec(manifest)?.[1] ?? '';
+  return [...members.matchAll(/"([^"]+)"/gu)].map(match => match[1]);
+}
+
+function resolveRelativeSourceFile(repoDir, fromRelPath, specifier) {
+  const base = resolve(repoDir, dirname(fromRelPath), specifier);
+  const tsMapped = /\.[cm]?js$/.test(base)
+    ? [base.replace(/\.js$/, '.ts'), base.replace(/\.js$/, '.tsx'), base.replace(/\.mjs$/, '.mts'), base.replace(/\.cjs$/, '.cts')]
+    : [];
+  const candidates = [
+    base,
+    ...tsMapped,
+    `${base}.ts`, `${base}.tsx`, `${base}.mts`, `${base}.mjs`, `${base}.js`, `${base}.cjs`,
+    join(base, 'index.ts'), join(base, 'index.tsx'), join(base, 'index.mjs'), join(base, 'index.js'),
+  ];
+  for (const candidate of candidates) {
+    if (!lstatSync(candidate, { throwIfNoEntry: false })?.isFile()) continue;
+    const rel = relative(repoDir, candidate).split(sep).join('/');
+    if (!rel || rel.startsWith('..') || isAbsolute(rel)) return null;
+    if (rel.split('/').some(part => part === 'node_modules' || part === 'dist' || part === 'package-dist' || TEST_DIRECTORY_NAMES.has(part))) return null;
+    if (isWorkspaceBuildInputIgnoredPath(rel)) return null;
+    return rel;
+  }
+  return null;
+}
+
 export async function readSourceComponentBuildInputs({ repoDir, component }) {
   const packages = await readWorkspacePackages(repoDir);
   const project = component === 'expo' ? 'ui' : component === 'daemon' ? 'cli' : 'server';
+  const viewerInventory = component === 'server' && existsSync(join(repoDir, 'apps/server/scripts/buildPublicShareViewer.mjs'))
+    ? await collectBundledArtifactViewers(repoDir) : null;
+  const derivedBrowserBundles = new Set();
+  if (component === 'server' && existsSync(join(repoDir, 'apps/server/scripts/preparePublicRendererAssets.mjs'))) {
+    const { PUBLIC_RENDERER_ASSET_PATHS } = await import('../../../../server/scripts/publicRendererAssetPaths.mjs');
+    for (const path of Object.values(PUBLIC_RENDERER_ASSET_PATHS)) derivedBrowserBundles.add(`apps/server/${path}`);
+  }
+  if (component === 'expo' && existsSync(join(repoDir, 'apps/ui/scripts/prepareUiBrowserBundles.mjs'))) {
+    for (const path of Object.values(UI_BROWSER_BUNDLE_PATHS)) derivedBrowserBundles.add(`apps/ui/${path}`);
+  }
   const roots = [...packages].filter(([, { root }]) =>
     [`apps/${project}`, 'apps/stack', 'packages/cli-common', ...(component === 'expo' ? ['packages/plugin-sdk'] : [])]
       .includes(relative(repoDir, root).replaceAll('\\', '/'))).map(([name]) => name);
@@ -112,7 +277,9 @@ export async function readSourceComponentBuildInputs({ repoDir, component }) {
   }).map(([, owner]) => owner);
   const files = new Set();
   const watchPaths = new Set();
-  for (const root of [repoDir, ...owners.map(({ root }) => root)]) {
+  const ownerRoots = new Set(owners.map(({ root }) => root));
+  const pendingRoots = [repoDir, ...ownerRoots];
+  for (const root of pendingRoots) {
     const path = relative(repoDir, root).replaceAll('\\', '/');
     const options = {
       // Source author emission uses the workspace copier's declared package
@@ -122,30 +289,100 @@ export async function readSourceComponentBuildInputs({ repoDir, component }) {
       excludeGeneratedPluginArtifacts: path.startsWith('packages/plugins/'),
       sourceRoots: component === 'daemon' && path === 'apps/ui' ? ['scripts'] : SOURCE_ROOTS,
       additionalInputPaths: root === repoDir ? ['apps/cli/scripts/buildPublication.mjs',
+        // Protocol's embedded feature-policy module is generated from these.
+        '.github/feature-policy',
+        // The guest CLI's SEA compiler reads the pin from its captured repo.
+        ...(component === 'daemon' ? ['.node-version', 'apps/stack/scripts/build/build_source_runtime.mjs'] : []),
+        // Captured Stack tooling imports this shared CLI admission policy.
+        'apps/cli/scripts/vitestPreparation.mjs',
+        // Stack's generated-client owner imports the server layout even when
+        // the guest/daemon closure does not otherwise include the server.
+        'apps/server/scripts/prismaInstallLayout.mjs',
         'apps/cli/scripts/build-owned/bundledPluginMembership.ts',
         ...(component === 'expo' ? ['patches'] : []),
         // This collector imports the generator's path owner even when the
         // component closure does not otherwise include CLI tooling.
         'apps/cli/scripts/build-owned/bundledPlugins/projectionPaths.mjs',
+        ...(viewerInventory
+          ? [viewerInventory.manifestDir, ...new Set(viewerInventory.viewers.values())].map(input => relative(repoDir, input))
+          : []),
         ...(component === 'expo' || component === 'daemon'
           ? ['apps/cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs'] : [])]
         // Expo preparation imports the authored tools tree, including nested
         // postinstall modules. Capture and invalidate it with the same owner.
-        : path === 'apps/ui' && component === 'expo' ? ['index.ts', 'public', 'plugins', 'modules', 'tools', 'sources/dev/testkit']
+        : path === 'apps/ui' && component === 'expo' ? ['index.ts', 'public', 'plugins', 'modules', 'tools', 'widgets', 'sources/dev/testkit']
           : path === 'apps/ui' && component === 'daemon'
             ? resolveBundledPluginUiProjectionInputPaths(repoDir).map(input => relative(root, input))
           : path === 'apps/cli' ? ['native/processcustody', 'assets']
             : path === 'apps/server' ? ['prisma']
-              : component === 'daemon' && path.startsWith('packages/plugins/') ? ['managed-runtime'] : [],
+              // Cargo resolves every declared workspace member, so the capture holds
+              // each one, shipped in the Node package's files or not (WASM, the holder).
+              : path === 'packages/iroh-native' ? readCargoWorkspaceMembers(join(root, 'rust')).map(member => `rust/${member}`)
+                : component === 'daemon' && path.startsWith('packages/plugins/') ? ['managed-runtime'] : [],
     };
-    const inputs = readWorkspaceBuildInputs(root, options);
+    // The first-party addon is built from captured Rust, never captured from a
+    // host's previously published native output.
+    const inputs = readWorkspaceBuildInputs(root, options).filter(input =>
+      !derivedBrowserBundles.has(path ? `${path}/${input}` : input)
+      && (path !== 'packages/iroh-native' || !/^native(?:-test)?\//.test(input)));
     for (const input of inputs) {
+      if (path === 'apps/ui' && (Object.values(SOURCE_UI_ASSET_OUTPUT_PATHS).includes(input)
+        || basename(input) === SOURCE_UI_ASSET_RECORD_FILENAME
+        || (dirname(input) === 'public' && isPierreWorkerAssetFile(basename(input))))) continue;
       // Retained checkout databases are data, never compiler inputs.
       if (path === 'apps/server' && input.startsWith('prisma/')
         && !/\.(?:prisma|sql)$/.test(input) && !input.endsWith('/migration_lock.toml')) continue;
       files.add(relative(repoDir, resolve(root, input)).split(sep).join('/'));
+      // The source resolver admits discovered workspace imports even before
+      // manifests acquire their dependency projection. Capture those owners
+      // and their declared closure through this same inventory and watcher.
+      if (/\.[cm]?[jt]sx?$/.test(input)) {
+        for (const specifier of cliDistBuildManifest.extractModuleSpecifiers(readFileSync(resolve(root, input), 'utf8'))) {
+          const name = packageNameOfSpecifier(specifier);
+          if (!packages.has(name) || ownerRoots.has(packages.get(name).root)) continue;
+          for (const dependency of workspaceSourcePackageClosure(packages, [name])) {
+            const owner = packages.get(dependency);
+            if (ownerRoots.has(owner.root)) continue;
+            ownerRoots.add(owner.root);
+            owners.push(owner);
+            pendingRoots.push(owner.root);
+          }
+        }
+      }
     }
     for (const input of resolveWorkspaceBuildInputWatchPaths(root, { ...options, inputPaths: inputs })) watchPaths.add(input);
+  }
+  if (component === 'server') {
+    // Follow transitive relative imports that cross out of the server's workspace
+    // package closure (e.g. buildPublicShareViewer -> collectBundledArtifactViewers
+    // -> declarationAssetFormat.mjs, and core browser viewer entries in apps/ui).
+    const scannedRelative = new Set();
+    const pendingRelative = [...files].filter(file => /\.[cm]?[jt]sx?$/.test(file));
+    while (pendingRelative.length > 0) {
+      const current = pendingRelative.pop();
+      if (scannedRelative.has(current)) continue;
+      scannedRelative.add(current);
+      const absolute = join(repoDir, current);
+      if (!lstatSync(absolute, { throwIfNoEntry: false })?.isFile()) continue;
+      for (const specifier of cliDistBuildManifest.extractModuleSpecifiers(readFileSync(absolute, 'utf8'))) {
+        if (!specifier.startsWith('.')) continue;
+        const resolved = resolveRelativeSourceFile(repoDir, current, specifier);
+        if (!resolved || files.has(resolved) || derivedBrowserBundles.has(resolved)) continue;
+        files.add(resolved);
+        watchPaths.add(join(repoDir, resolved));
+        if (/\.[cm]?[jt]sx?$/.test(resolved)) pendingRelative.push(resolved);
+      }
+    }
+    // These generated clients and their Prisma runtime are mutable build
+    // outputs, not shareable installed tools. Capture their physical files
+    // alongside the server source and schemas that consume them.
+    for (const directory of SERVER_GENERATED_INPUT_ROOTS) {
+      const root = join(repoDir, directory);
+      for (const path of readWorkspaceBuildInputs(root, { sourceRoots: [], additionalInputPaths: ['.'], stat: statSync })) {
+        files.add(`${directory}/${path}`);
+      }
+      if (existsSync(root)) watchPaths.add(root);
+    }
   }
   for (const { root } of packages.values()) {
     const path = join(root, 'package.json');
@@ -155,6 +392,10 @@ export async function readSourceComponentBuildInputs({ repoDir, component }) {
   if (component === 'daemon') for (const path of resolveSourcePluginUiBuildInputPaths(repoDir)) {
     if (existsSync(path)) files.add(relative(repoDir, path).split(sep).join('/'));
     watchPaths.add(path);
+  }
+  if (component === 'daemon') for (const path of readRelativeImportClosure(repoDir, SOURCE_PLUGIN_UI_COMPILER_TOOLING)) {
+    files.add(path);
+    watchPaths.add(join(repoDir, path));
   }
   if (component === 'server' && existsSync(join(repoDir, 'apps/server/sources/app/account/profile/render/publicProfileFonts.ts'))) {
     const { readPublicProfileAssetFiles } = await import('../../../../server/scripts/buildPublicProfileRenderer.mjs');
@@ -208,9 +449,10 @@ export function createWorkspaceBuildInputIgnorePath(packageDirs, { repoDir, host
 }
 
 function isWorkspaceBuildConfigFile(name) {
-  if (name === 'package.json') return true;
+  if (name === 'package.json' || name === 'export-aliases.json') return true;
   if (/^tsconfig(?:\.[^.]+)*\.json$/.test(name)) {
-    return !/\.(?:test|tests|type-tests)\.json$/.test(name);
+    // `*.tmp.json` configs are lanes' scoped-compile scratch: never inputs, and they vanish mid-read.
+    return !/\.(?:test|tests|type-tests|tmp)\.json$/.test(name);
   }
   return /^(?:rollup|vite|esbuild|babel|swc|rspack|tsup|happier-plugin-ui)\.config\.(?:js|cjs|mjs|ts|json)$/.test(name);
 }
@@ -219,6 +461,8 @@ function isWorkspaceBuildConfigFile(name) {
 // authored hosted-web tree is an input; its generated parents are not membership.
 export function isGeneratedPluginArtifactPath(path) {
   const parts = String(path).replaceAll('\\', '/').replace(/^packages\/(?:plugins\/)?[^/]+\//, '').split('/');
+  // Daemon bundles are publications too, even when listed in package files.
+  if (parts[0] === '.happier-plugin-build') return true;
   if (parts[0] !== '.happier-plugin') return false;
   return parts[1] !== 'ui' || parts[2] !== 'hosted-web';
 }
@@ -274,6 +518,21 @@ export function readWorkspaceBuildInputs(packageDir, {
   // build scripts, including TypeScript helpers outside the standard roots.
   if (existsSync(join(packageDir, 'package.json'))) {
     const packageJson = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8'));
+    // Protocol's export generator inventories private .ts modules to publish
+    // null subpaths. Its captured verifier needs those inputs too, even though
+    // the compiler does not emit them. Keep this exception at the shared input
+    // owner so admission, watching and capture observe the same source tree.
+    if (packageJson.name === '@happier-dev/protocol' && existsSync(join(packageDir, 'scripts/generate-exports.mjs'))) {
+      // JSON data imported by those modules (e.g. crypto fixture vectors) ships with them.
+      visit(join(packageDir, 'src'), { ignoreTests: false, matches: path => path.endsWith('.ts') || path.endsWith('.json') });
+    } else {
+      for (const path of readWorkspaceExportSourceInputs(packageDir, packageJson)) {
+        visit(join(packageDir, path), { ignoreTests: false });
+        if (includeDirectories) {
+          for (let parent = dirname(path); parent !== '.'; parent = dirname(parent)) inputs.add(parent.split(sep).join('/'));
+        }
+      }
+    }
     const buildScript = String(packageJson.scripts?.build ?? '');
     for (const match of buildScript.matchAll(/(?:^|\s)(\.{1,2}\/[^\s;&|]+\.(?:[cm]?[jt]sx?|json))(?=$|\s|[;&|])/g)) {
       visit(resolve(packageDir, match[1]), { ignoreTests: false });

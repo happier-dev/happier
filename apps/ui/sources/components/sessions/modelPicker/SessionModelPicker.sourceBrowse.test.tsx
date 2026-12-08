@@ -1,7 +1,10 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ProviderConnectionIdSchema } from '@happier-dev/protocol';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
+import { ConnectedAccountSessionModelRefV2Schema } from '@happier-dev/protocol/providers/selection/v2';
 
 import { renderScreen } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -17,8 +20,11 @@ import {
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { t } from '@/text';
 import { sessionModelSelectionKey } from './sessionModelSelectionKey';
+import type { SessionModelSourceBrowseHandoff } from './SessionModelSourceBrowseHandoff';
+import type { ConnectedServicesServiceBinding } from '@/sync/domains/connectedServices/connectedServicesAgentOptionStateBindings';
 
 const { describeProviderModels, projectionRequests } = vi.hoisted(() => ({
   describeProviderModels: vi.fn(),
@@ -33,6 +39,7 @@ const rpc = createProviderSettingsHarness();
 installProviderSettingsRpcBoundary(rpc);
 
 const AGENT = 'agent:happier.agent.codex/codex';
+const CUSTOM_PROVIDER_MACHINE = '6a37defb-c9fd-46bd-8b59-5a341cf630a9';
 const GATEWAY = ProviderConnectionIdSchema.parse('pc_gateway');
 const account = createProviderSettingsAccountHarness();
 const { SelectionList } = await import('@/components/ui/selectionList/SelectionList');
@@ -65,6 +72,15 @@ function gatewayRow(modelId: string, name: string) {
 }
 
 const { SessionModelPicker } = await import('./SessionModelPicker');
+const { useNewSessionAgentAuthoringOptionsState } = await import('@/components/sessions/new/hooks/screenModel/useNewSessionAgentAuthoringOptionsState');
+const { useNewSessionAgentPickerEngineSelectionState } = await import('@/components/sessions/new/hooks/screenModel/useNewSessionAgentPickerEngineSelectionState');
+const { useNewSessionBackendTargetState } = await import('@/components/sessions/new/hooks/screenModel/useNewSessionBackendTargetState');
+const { buildNewSessionAgentPickerOptionInteractions } = await import('@/components/sessions/new/hooks/screenModel/buildNewSessionAgentPickerOptionInteractions');
+const { AgentInputChipPickerPanel } = await import('@/components/sessions/agentInput/components/AgentInputChipPickerPanel');
+const { getResolvedBackendCatalogEntries } = await import('@/agents/backendCatalog/getResolvedBackendCatalogEntries');
+const { formatBackendTargetKeyV2 } = await import('@/agents/backendCatalog/backendTargetKeyV2');
+const { useProviderModelProjection } = await import('@/providers/hooks/useProviderModelProjection');
+const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
 const { SessionModelSourceBrowseHandoffContext } = await import('./SessionModelSourceBrowseHandoff');
 const { NewSessionConnectedServicesSelectionContent } = await import('@/components/sessions/new/components/NewSessionConnectedServicesSelectionContent');
 await loadSyncSingletonForTests();
@@ -77,6 +93,7 @@ afterEach(async () => {
   projectionRequests.length = 0;
 });
 beforeEach(async () => {
+  rpc.state.machines.push(createMachineFixture({ id: CUSTOM_PROVIDER_MACHINE, activeAt: Date.now() }));
   installBundledProviderDeclarationsRpcBoundary(rpc);
   rpc.intercept(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION, request => {
     projectionRequests.push(request);
@@ -88,6 +105,365 @@ beforeEach(async () => {
 });
 
 describe('SessionModelPicker source browsing', () => {
+  it('offers the quota read only for the selected shared Connected Service source', async () => {
+    const selection = { kind: 'team_credential_provider_model' as const, teamId: 'team-a', resourceId: 'shared-source',
+      expectedResourceRevision: 1, deliveryMode: 'brokered' as const, agentTargetKey: AGENT, modelId: 'shared-model' };
+    const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
+      id: selection.resourceId, teamId: selection.teamId, displayName: null, resourceRevision: 1,
+      readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
+      directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed',
+      sourcePresentation: { kind: 'connected_service', service: { pluginId: 'test.connected-account', localId: 'subscription' } },
+      providerModels: [{ selection, descriptor: { id: selection.modelId, name: 'Shared model' },
+        application: { agentTargetKey: AGENT, implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
+          endpointTemplateId: 'cliproxyapi-openai-responses', protocol: 'openai-responses' },
+        sourceRevision: 'present', availability: 'available' }],
+    });
+    const picker = (selected: typeof selection | null) => <SessionModelPicker agentTargetKey={AGENT}
+      declarationContext={{ kind: 'account' }} nativeModels={[]} providerGroups={[]} providerProjectionAuthoritative
+      teamCredentialResources={[resource]} selected={null} selectedTeamCredentialModel={selected}
+      onSelect={() => {}} sourceBrowse={{ machineId: CUSTOM_PROVIDER_MACHINE, serverId }} />;
+    const screen = await renderScreen(picker(selection));
+    await waitForHomeGovernance(() => expect(screen.findByTestId('team-credential-remaining-quota')).not.toBeNull());
+    await screen.update(picker(null));
+    expect(screen.findByTestId('team-credential-remaining-quota')).toBeNull();
+  });
+
+  it('returns from a Team-only catalog to native Automatic without browsing a Provider', async () => {
+    const selected = { kind: 'team_credential_provider_model' as const, teamId: 'team-a', resourceId: 'shared-source',
+      expectedResourceRevision: 1, deliveryMode: 'brokered' as const, agentTargetKey: AGENT, modelId: 'muse-spark-1.3-contributor' };
+    const choose = vi.fn();
+    const picker = (team: typeof selected | null) => <SessionModelPicker agentTargetKey={AGENT}
+      declarationContext={{ kind: 'account' }} nativeModels={[]} providerGroups={[]} providerProjectionAuthoritative
+      selected={null} selectedTeamCredentialModel={team} onSelect={choose} showTitle={false} />;
+    const screen = await renderScreen(picker(selected));
+    expect(screen.findByTestId('model-picker-native-source')).not.toBeNull();
+    await screen.pressByTestIdAsync('model-picker-native-source');
+    // Native Automatic uses the picker's canonical null selection.
+    expect(choose).toHaveBeenCalledWith(null);
+    expect(projectionRequests).toHaveLength(0);
+    await screen.update(picker(null));
+    expect(screen.findByTestId('model-picker-native-source')).toBeNull();
+  });
+
+  it('keeps Account picker options stable while unchanged catalog buckets revalidate', async () => {
+    const row = gatewayRow('gateway-model', 'Gateway model');
+    const group = createProviderModelProjectionGroupFixture({ connectionId: GATEWAY, rows: [row] });
+    const accountGateway = ProviderConnectionIdSchema.parse('pc_account_gateway');
+    const accountModel = gatewayRow('account-model', 'Account model');
+    const accountRef = { ...accountModel.ref, providerConnectionId: accountGateway };
+    describeProviderModels.mockResolvedValue(createProviderModelProjectionFixture({ agentTargetKey: AGENT, groups: [
+      createProviderModelProjectionGroupFixture({
+        connectionId: accountGateway, connectionName: 'Account gateway', rows: [{ ...accountModel, ref: accountRef }],
+      }),
+    ] }));
+    const onSelect = vi.fn();
+    const onToggleFavorite = vi.fn();
+    const pickerProps = {
+      agentTargetKey: AGENT,
+      declarationContext: { kind: 'account' },
+      nativeModels: [{ value: 'native-model', label: 'Machine model' }],
+      providerGroups: [group],
+      providerProjectionAuthoritative: true,
+      includeProviderConnectedAccounts: true,
+      selected: null,
+      onSelect,
+      onToggleFavorite,
+      sourceBrowse: { machineId: CUSTOM_PROVIDER_MACHINE, serverId },
+    } as const;
+    const favorites = [{ ref: row.ref }];
+    const picker = (resolving: boolean, favoriteEntries: readonly { ref: typeof row.ref }[] = favorites) =>
+      <SessionModelPicker {...pickerProps} favoriteEntries={favoriteEntries} providerProjectionResolving={resolving} />;
+
+    const screen = await renderScreen(picker(false));
+    const optionId = 'model-picker-overlay-option:' + sessionModelSelectionKey(row.ref);
+    await waitForHomeGovernance(() => expect(screen.findByTestId(
+      'model-picker-overlay-option:' + sessionModelSelectionKey(accountRef),
+    )).not.toBeNull());
+    const listSections = (): React.ComponentProps<typeof SelectionList>['rootStep']['sections'] =>
+      screen.findByType(SelectionList).props.rootStep.sections;
+    const settledSections = listSections();
+
+    await screen.update(picker(true));
+    expect(listSections()).toBe(settledSections);
+    await screen.update(picker(false));
+    expect(listSections()).toBe(settledSections);
+
+    await screen.update(picker(false, []));
+    expect(listSections().some(section => section.id === 'favorites')).toBe(false);
+    await screen.pressByTestIdAsync(optionId);
+    expect(onSelect).toHaveBeenCalledWith(row.ref);
+  });
+
+  it('moves focus into a hidden Provider pane and returns it to that source when Back replaces the pane', async () => {
+    const otherConnectionId = ProviderConnectionIdSchema.parse('pc_other_gateway');
+    const hiddenSources = [GATEWAY, otherConnectionId].map(connectionId => ({
+      connectionId, providerName: 'Gateway', connectionName: String(connectionId), modelCount: 1,
+      connectionRole: 'named' as const, connectionDisplayNameMode: 'custom' as const,
+    }));
+    describeProviderModels.mockReturnValue(createProviderModelProjectionFixture({ agentTargetKey: AGENT, groups: [] }));
+    const selected = { agentTargetKey: AGENT, providerConnectionId: null, modelId: 'native-model' };
+    const select = vi.fn();
+    const hiddenSourceId = `model-picker-hidden-source:${GATEWAY}`;
+    const backId = 'model-picker-source-scope-back';
+    const platformFocus = vi.fn();
+    const screen = await renderScreen(<SessionModelPicker agentTargetKey={AGENT} declarationContext={{ kind: 'account' }}
+      nativeModels={[{ value: selected.modelId, label: 'Machine model' }]}
+      providerGroups={[]} providerProjectionAuthoritative hiddenSources={hiddenSources}
+      selected={selected} onSelect={select} sourceBrowse={{ machineId: CUSTOM_PROVIDER_MACHINE, serverId }} />, {
+      createNodeMock: ({ props }) => ({ focus: () => platformFocus(props.testID) }),
+    });
+    await screen.pressByTestIdAsync(hiddenSourceId);
+    expect(platformFocus).toHaveBeenLastCalledWith(backId);
+    await screen.pressByTestIdAsync(backId);
+    expect(platformFocus).toHaveBeenLastCalledWith(hiddenSourceId);
+    expect(select).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('retains the runner protocol restriction when browsing a hidden Provider (allowed: %s)', async (allowed) => {
+    const row = gatewayRow('gateway-model', 'Gateway model');
+    describeProviderModels.mockImplementation((payload: { sourceConnectionId?: string }) => ({
+      ...createProviderModelProjectionFixture({ agentTargetKey: AGENT, groups: payload.sourceConnectionId
+        ? [createProviderModelProjectionGroupFixture({ connectionId: GATEWAY, rows: [row] })] : [] }),
+      hiddenSources: payload.sourceConnectionId ? [] : [{ connectionId: GATEWAY,
+        providerName: 'Gateway', connectionName: 'Work', connectionRole: 'named',
+        connectionDisplayNameMode: 'custom', modelCount: 1 }],
+    }));
+    const projection = describeProviderModels({});
+    const screen = await renderScreen(<SessionModelPicker agentTargetKey={AGENT} declarationContext={{ kind: 'account' }}
+      nativeModels={[{ value: 'native-model', label: 'Machine model' }]} providerGroups={[]} providerProjectionAuthoritative
+      hiddenSources={projection.hiddenSources} providerProtocols={allowed ? ['openai-responses'] : []}
+      selected={null} onSelect={vi.fn()} sourceBrowse={{ machineId: CUSTOM_PROVIDER_MACHINE, serverId }} />);
+    await screen.pressByTestIdAsync(`model-picker-hidden-source:${GATEWAY}`);
+    await waitForHomeGovernance(() => expect(projectionRequests.some(request =>
+      (request.payload as { sourceConnectionId?: string }).sourceConnectionId === GATEWAY)).toBe(true));
+    await flushHookEffects();
+    const option = screen.findByTestId('model-picker-overlay-option:' + sessionModelSelectionKey(row.ref));
+    if (allowed) expect(option).not.toBeNull();
+    else expect(option).toBeNull();
+  });
+
+  it.each([
+    ['pi', 'openai-responses'], ['opencode', 'openai-responses'], ['codex', 'openai-responses'], ['claude', 'anthropic'],
+  ] as const)('selects a managed Muse model from the CLIProxyAPI purpose for %s', async (agentId, protocol) => {
+    const agentTargetKey = `agent:happier.agent.${agentId}/${agentId}`;
+    const selected = ConnectedAccountSessionModelRefV2Schema.parse({ source: 'connected_account', agentTargetKey,
+      modelId: 'muse-spark-1.3-contributor', endpointTemplateId: `cliproxyapi-${protocol}`,
+      purpose: { consumer: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' }, purpose: 'meta-upstream' },
+    });
+    const binding = { purpose: selected.purpose, target: { kind: 'account', account: {
+      service: { pluginId: 'happier.agent.muse', localId: 'muse-account' }, accountId: 'my-muse',
+    } } } as const;
+    const row = gatewayRow(selected.modelId, 'Muse Spark');
+    describeProviderModels.mockImplementation((payload: { connectedServices?: unknown }) => createProviderModelProjectionFixture({
+      agentTargetKey, groups: payload.connectedServices ? [createProviderModelProjectionGroupFixture({
+        connectionId: 'connected-source:muse', providerName: 'CLIProxyAPI', connectionName: 'My Muse account',
+        connectedAccountTarget: binding.target, rows: [{ ...row, ref: selected, gatewaySlots: [binding],
+          compatibility: { ...row.compatibility, result: { ...row.compatibility.result, selectedProtocol: protocol } } }],
+      })] : [],
+    }));
+    const choose = vi.fn();
+    const screen = await renderScreen(<SessionModelPicker agentTargetKey={agentTargetKey}
+      declarationContext={{ kind: 'account' }} nativeModels={[]} providerGroups={[]}
+      providerProjectionAuthoritative selected={null} onSelect={choose} includeProviderConnectedAccounts
+      sourceBrowse={{ machineId: CUSTOM_PROVIDER_MACHINE, serverId }} />);
+    const optionId = `model-picker-overlay-option:${sessionModelSelectionKey(selected)}`;
+    await waitForHomeGovernance(() => expect(screen.findByTestId(optionId)).not.toBeNull());
+    await screen.pressByTestIdAsync(optionId);
+    expect(choose).toHaveBeenCalledWith(selected, binding);
+  });
+  it('reselects an unavailable intermediate tuple as the typed Provider-purpose model and binding', async () => {
+    const modelId = 'openai/gpt-5';
+    const legacy = { agentTargetKey: AGENT, providerConnectionId: ProviderConnectionIdSchema.parse('connected-source:previous-release'), modelId };
+    const exact = ConnectedAccountSessionModelRefV2Schema.parse({ source: 'connected_account', agentTargetKey: AGENT, modelId,
+      purpose: { consumer: { pluginId: 'happier.provider.vercel-ai-gateway', localId: 'vercel-ai-gateway' }, purpose: 'model-inference' },
+      endpointTemplateId: 'vercel-responses',
+    });
+    const binding = { purpose: exact.purpose, target: { kind: 'account', account: {
+      service: { pluginId: 'happier.machine.vercel', localId: 'vercel-account' }, accountId: 'work',
+    } } } as const;
+    describeProviderModels.mockImplementation((payload: { connectedServices?: unknown }) => createProviderModelProjectionFixture({
+      agentTargetKey: AGENT, groups: payload.connectedServices ? [createProviderModelProjectionGroupFixture({
+        connectionId: 'connected-source:vercel-work', providerName: 'Vercel AI Gateway', connectionName: 'Vercel work',
+        connectedAccountTarget: binding.target,
+        rows: [{ ...gatewayRow(modelId, 'Vercel model'), ref: exact, gatewaySlots: [binding] }],
+      })] : [],
+    }));
+    const choose = vi.fn();
+    const screen = await renderScreen(<SessionModelPicker agentTargetKey={AGENT}
+      declarationContext={{ kind: 'account' }} nativeModels={[]} providerGroups={[]}
+      providerProjectionAuthoritative selected={legacy} onSelect={choose} includeProviderConnectedAccounts
+      sourceBrowse={{ machineId: CUSTOM_PROVIDER_MACHINE, serverId }} />);
+    await waitForHomeGovernance(() => {
+      expect(screen.findByType(SelectionList).props.selectedOptionId).toBe(sessionModelSelectionKey(legacy));
+      expect(screen.findByTestId(`model-picker-overlay-option:${sessionModelSelectionKey(exact)}`)).not.toBeNull();
+    });
+    expect(choose).not.toHaveBeenCalled();
+    await screen.pressByTestIdAsync(`model-picker-overlay-option:${sessionModelSelectionKey(exact)}`);
+    expect(choose).toHaveBeenCalledWith(exact, binding);
+  });
+  it('retains a hidden gateway model through the real Agent panel and target-scoped New Session owner', async () => {
+    const row = gatewayRow('gateway-codex-model', 'Codex');
+    describeProviderModels.mockImplementation((payload: { agentTargetKey: string; sourceConnectionId?: string }) => {
+      const response = createProviderModelProjectionFixture({ agentTargetKey: payload.agentTargetKey, groups:
+        payload.sourceConnectionId ? [createProviderModelProjectionGroupFixture({ connectionId: GATEWAY,
+          providerName: 'CLIProxyAPI', connectionName: 'Main gateway', rows: [row] })] : [] });
+      return Promise.resolve({ ...response, hiddenSources: payload.sourceConnectionId ? [] : [{ connectionId: GATEWAY,
+        providerName: 'CLIProxyAPI', connectionName: 'Main gateway', connectionRole: 'default',
+        connectionDisplayNameMode: 'automatic', modelCount: 1 }] });
+    });
+    const entries = getResolvedBackendCatalogEntries({ enabledAgentIds: ['claude', 'codex'] });
+    const claude = entries.find(entry => entry.backendTargetKey === 'agent:happier.agent.claude/claude');
+    if (!claude) throw new Error('Expected the bundled Claude Agent');
+    let current: ReturnType<typeof useNewSessionAgentAuthoringOptionsState> | null = null;
+    let currentTarget = '';
+    const closed = vi.fn();
+    function Composer() {
+      const { backendTarget, setBackendTarget } = useNewSessionBackendTargetState({ entries,
+        routeBackendTarget: claude!.backendTarget, machineTarget: { machineId: CUSTOM_PROVIDER_MACHINE,
+          serverId, load: false } });
+      const targetKey = formatBackendTargetKeyV2(backendTarget);
+      const selectedEntry = entries.find(entry => entry.backendTargetKey === targetKey)!;
+      const authoring = useNewSessionAgentAuthoringOptionsState({ agentType: selectedEntry.agentId,
+        backendTargetKey: targetKey, hydratedTempAuthoringDraft: null, hydratedPersistedAuthoringDraft: null,
+        implicitProfileModelSelection: { v: 1, updatedAt: 1, ref: { agentTargetKey: claude!.backendTargetKey,
+          providerConnectionId: null, modelId: 'haiku' } } });
+      current = authoring;
+      currentTarget = targetKey;
+      const engine = useNewSessionAgentPickerEngineSelectionState({ selectedBackendEntry: selectedEntry,
+        selectedBackendTargetKey: targetKey, setBackendTarget, ...authoring,
+        modelSelectionIsExplicit: authoring.modelSelectionForPersistence !== undefined });
+      const projection = useProviderModelProjection({ enabled: true, machineId: CUSTOM_PROVIDER_MACHINE,
+        serverId, agentTargetKey: targetKey, ...(authoring.modelSelection ? { currentSelection: authoring.modelSelection.ref } : {}) });
+      const options = entries.map(entry => ({ id: entry.backendTargetKey, label: entry.title,
+        ...buildNewSessionAgentPickerOptionInteractions({ entry, disabled: false,
+          selectedMachineId: CUSTOM_PROVIDER_MACHINE, capabilityServerId: serverId, selectedPath: null,
+          ...(entry.backendTargetKey === targetKey ? { connectedServices: null } : {}),
+          providerProjection: projection, ...engine }) }));
+      return <AgentInputChipPickerPanel title="Models" options={options} selectedOptionId={targetKey}
+        onSelect={id => engine.selectBackendTarget(entries.find(entry => entry.backendTargetKey === id)!)}
+        onRequestClose={closed} />;
+    }
+    const screen = await renderScreen(<Composer />);
+    expect(current!.modelMode).toBe('haiku');
+    await screen.pressByTestIdAsync(`agent-input-chip-picker.option:${AGENT}`);
+    expect(currentTarget).toBe(AGENT);
+    expect(closed).not.toHaveBeenCalled();
+    const draftSelection = current!.modelSelectionForPersistence;
+    const draftModel = current!.modelMode;
+    await waitForHomeGovernance(() => expect(screen.findByTestId(`model-picker-hidden-source:${GATEWAY}`)).not.toBeNull());
+    await screen.pressByTestIdAsync(`model-picker-hidden-source:${GATEWAY}`);
+    await waitForHomeGovernance(() => expect(projectionRequests.find(request =>
+      (request.payload as { sourceConnectionId?: string }).sourceConnectionId === GATEWAY)?.payload)
+      .toMatchObject({ machineId: CUSTOM_PROVIDER_MACHINE, agentTargetKey: AGENT, sourceConnectionId: GATEWAY }));
+    await waitForHomeGovernance(() => expect(screen.findByTestId(`model-picker-overlay-option:${sessionModelSelectionKey(row.ref)}`)).not.toBeNull());
+    await screen.pressByTestIdAsync('model-picker-source-scope-back');
+    expect(current!.modelSelectionForPersistence).toEqual(draftSelection);
+    expect(current!.modelMode).toBe(draftModel);
+    expect(currentTarget).toBe(AGENT);
+    expect(closed).not.toHaveBeenCalled();
+    await screen.pressByTestIdAsync(`model-picker-hidden-source:${GATEWAY}`);
+    await waitForHomeGovernance(() => expect(screen.findByTestId(`model-picker-overlay-option:${sessionModelSelectionKey(row.ref)}`)).not.toBeNull());
+    await screen.pressByTestIdAsync(`model-picker-overlay-option:${sessionModelSelectionKey(row.ref)}`);
+    expect(current!.modelSelection?.ref).toEqual(row.ref);
+    expect(current!.modelSelectionForPersistence?.ref).toEqual(row.ref);
+    expect(current!.modelMode).toBe(row.ref.modelId);
+  });
+  it('retains a hidden gateway model in the real New Session authoring owner after the picker closes', async () => {
+    const row = gatewayRow('gateway-codex-model', 'Codex');
+    describeProviderModels.mockResolvedValue(createProviderModelProjectionFixture({ agentTargetKey: AGENT,
+      groups: [createProviderModelProjectionGroupFixture({ connectionId: GATEWAY, providerName: 'CLIProxyAPI',
+        connectionName: 'Main gateway', rows: [row] })] }));
+    let current: ReturnType<typeof useNewSessionAgentAuthoringOptionsState> | null = null;
+    function Composer() {
+      const authoring = useNewSessionAgentAuthoringOptionsState({ agentType: 'codex', backendTargetKey: AGENT,
+        hydratedTempAuthoringDraft: null, hydratedPersistedAuthoringDraft: null });
+      current = authoring;
+      const [open, setOpen] = React.useState(true);
+      return open ? <SessionModelPicker agentTargetKey={AGENT} nativeModels={[{ value: 'gpt-6.1-sol', label: 'GPT-6.1 Sol' }]}
+        providerGroups={[]} providerProjectionAuthoritative selected={authoring.modelSelection?.ref ?? null}
+        hiddenSources={[{ connectionId: GATEWAY, providerName: 'CLIProxyAPI', connectionName: 'Main gateway',
+          connectionRole: 'default', connectionDisplayNameMode: 'automatic', modelCount: 1 }]}
+        sourceBrowse={{ machineId: CUSTOM_PROVIDER_MACHINE, serverId }} onSelect={ref => {
+          authoring.setModelSelection(ref ? { v: 1, updatedAt: 1, ref } : null);
+          setOpen(false);
+        }} /> : null;
+    }
+    const screen = await renderScreen(<Composer />);
+    await screen.pressByTestIdAsync(`model-picker-hidden-source:${GATEWAY}`);
+    await waitForHomeGovernance(() => expect(screen.findByTestId(`model-picker-overlay-option:${sessionModelSelectionKey(row.ref)}`)).not.toBeNull());
+    await screen.pressByTestIdAsync(`model-picker-overlay-option:${sessionModelSelectionKey(row.ref)}`);
+    expect(current!.modelSelection?.ref).toEqual(row.ref);
+    expect(current!.modelSelectionForPersistence?.ref).toEqual(row.ref);
+    expect(screen.findByTestId('model-picker-overlay-selection-list')).toBeNull();
+  });
+  it.each(['authorization', 'action'] as const)('shows the typed %s refusal instead of declaring the scoped Provider empty', async (source) => {
+    const connectionId = 'pc_ca67d5e0-7dda-481e-a394-a5351ae770b9';
+    const machineId = CUSTOM_PROVIDER_MACHINE;
+    const error = createProviderErrorV1('provider_not_enabled_on_machine', { connectionId, machineId,
+      ...(source === 'action' ? { requestId: 'custom-models-request' } : {}) });
+    describeProviderModels.mockResolvedValue(source === 'action' ? { status: 'error', error }
+      : createProviderModelProjectionFixture({ agentTargetKey: AGENT, groups: [createProviderModelProjectionGroupFixture({
+        connectionId, providerName: 'Custom Responses', connectionName: 'Custom Responses',
+        authorization: { authorized: false, error }, rows: [],
+      })] }));
+    const onSelect = vi.fn();
+    const screen = await renderScreen(<SessionModelSourceBrowseHandoffContext.Provider value={{
+      request: { agentTargetKey: AGENT, scope: { connectionId, label: 'Custom Responses' }, key: 1 }, browse: () => {},
+    }}><SessionModelPicker agentTargetKey={AGENT} nativeModels={[]} providerGroups={[]}
+      providerProjectionAuthoritative selected={null} sourceBrowse={{ machineId, serverId }} onSelect={onSelect} />
+    </SessionModelSourceBrowseHandoffContext.Provider>);
+    await flushHookEffects();
+    await waitForHomeGovernance(() => {
+      expect(projectionRequests.at(-1)?.payload).toMatchObject({ machineId, sourceConnectionId: connectionId });
+      const failure = screen.findAllByType(SurfaceStateCard).find(card => card.props.diagnosticCode === error.code);
+      expect(failure?.props.diagnosticCode).toBe('provider_not_enabled_on_machine');
+      expect(failure?.props.diagnosticDetail).toBe(source === 'action' ? 'custom-models-request' : null);
+      expect(failure?.props.action?.testID).toBe(`provider-error-action:${error.code}`);
+    });
+    expect(screen.findByTestId('model-picker-overlay-empty')).toBeNull();
+    expect(screen.findByTestId('model-picker-source-scope-back')).not.toBeNull();
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+  it('commits its own sign-in when a native model is picked, including the already selected model', async () => {
+    const serviceId = 'happier.agent.codex/openai-codex';
+    function Composer() {
+      const [bindings, setBindings] = React.useState<Record<string, ConnectedServicesServiceBinding>>({
+        [serviceId]: { source: 'connected', selection: 'group', groupId: 'codex-pool' },
+      });
+      const [request, setRequest] = React.useState<SessionModelSourceBrowseHandoff['request']>(null);
+      return <SessionModelSourceBrowseHandoffContext.Provider value={{
+        request,
+        browse: (agentTargetKey, scope, onSelect?: () => void) => setRequest({ agentTargetKey, scope, key: 1, onSelect }),
+      }}>
+        <NewSessionConnectedServicesSelectionContent nativeAgentTargetKey={AGENT}
+          appliedRoute={{ kind: 'native', sourceLabel: 'Codex pool', authSource: 'connected', connectedCount: 1, modelId: 'gpt-6.1-sol' }}
+          supportedServiceIds={[serviceId]} profileOptionsByServiceId={{}} groupOptionsByServiceId={{}}
+          bindingsByServiceId={bindings}
+          setBindingForService={(key, value) => setBindings(current => ({ ...current, [key]: value }))}
+          onOpenSettings={() => {}} maxHeight={420} />
+        {request ? <SessionModelPicker agentTargetKey={AGENT}
+          nativeModels={[{ value: 'gpt-6.1-sol', label: 'GPT-6.1 Sol' }]}
+          providerGroups={[]} providerProjectionAuthoritative
+          selected={{ agentTargetKey: AGENT, providerConnectionId: null, modelId: 'gpt-6.1-sol' }}
+          onSelect={() => setRequest(null)} /> : null}
+      </SessionModelSourceBrowseHandoffContext.Provider>;
+    }
+    const token = account.home.findByServerUrl('https://provider-settings-account.test')?.token;
+    if (!token) throw new Error('Expected the admitted synthetic Account credentials');
+    const screen = await renderScreen(<InjectedAuthProvider credentials={{ token }}><Composer /></InjectedAuthProvider>);
+    const sourceList = () => screen.findAllByType(SelectionList).find(list => list.props.testID === 'new-session.connected-services.selection-list')!;
+    const nativeRow = sourceList().props.rootStep.sections.flatMap((section: { options: { id: string; onSelect: () => void }[] }) => section.options)
+      .find((option: { id: string }) => option.id.startsWith('route-source:native:'));
+    expect(sourceList().props.selectedOptionId).not.toBe(nativeRow.id);
+    await act(async () => nativeRow.onSelect());
+    expect(sourceList().props.selectedOptionId).not.toBe(nativeRow.id);
+    const modelList = screen.findAllByType(SelectionList).find(list => list.props.testID !== 'new-session.connected-services.selection-list')!;
+    const modelRow = modelList.props.rootStep.sections.flatMap((section: { options: { id: string }[] }) => section.options)[0];
+    await act(async () => modelList.props.onSelect(modelRow.id));
+    expect(screen.findByTestId('model-picker-source-scope-back')).toBeNull();
+    expect(sourceList().props.selectedOptionId).toBe(nativeRow.id);
+  });
+
   it('hands off the composer native row once for its exact Agent without changing service bindings', async () => {
     const browse = vi.fn();
     const setBindingForService = vi.fn();
@@ -119,7 +495,7 @@ describe('SessionModelPicker source browsing', () => {
     await act(async () => { nativeRows[0].onSelect(); });
     expect(browse).toHaveBeenCalledWith(nativeAgentTargetKey, {
       connectionId: null, label: t('connectedServices.authModal.nativeAuthTitle'),
-    });
+    }, expect.any(Function));
     expect(setBindingForService).not.toHaveBeenCalled();
   });
 
@@ -139,7 +515,6 @@ describe('SessionModelPicker source browsing', () => {
           })]}
           providerProjectionAuthoritative
           selected={{ agentTargetKey: AGENT, providerConnectionId: GATEWAY, modelId: 'fable-5.1' }}
-          effectiveLabel="Fable 5.1"
           sourceBrowse={providerBrowsing ? { machineId: 'machine-a', serverId } : undefined}
           favoriteEntries={[{ ref: { agentTargetKey: AGENT, providerConnectionId: GATEWAY, modelId: 'fable-5.1' }, label: 'Fable 5.1' }]}
           onSelect={onSelect}
@@ -148,7 +523,7 @@ describe('SessionModelPicker source browsing', () => {
     );
     await flushHookEffects();
     expect(projectionRequests).toHaveLength(0);
-    expect(screen.findByTestId('model-picker-source-scope')).not.toBeNull();
+    expect(screen.findByTestId('model-picker-source-scope-back')).not.toBeNull();
     const list = screen.findByType(SelectionList);
     const options = list.props.rootStep.sections.flatMap((section: { options: { id: string; label: string }[] }) => section.options);
     expect(options.map((option: { label: string }) => option.label)).toEqual(['GPT-6.1 Sol']);
@@ -156,7 +531,7 @@ describe('SessionModelPicker source browsing', () => {
     await act(async () => { list.props.onSelect(options[0].id); });
     expect(onSelect).toHaveBeenCalledWith(nativeRef);
     await act(async () => { screen.findByTestId('model-picker-source-scope-back')!.props.onPress(); });
-    expect(screen.findByTestId('model-picker-source-scope')).toBeNull();
+    expect(screen.findByTestId('model-picker-source-scope-back')).toBeNull();
     expect(screen.getTextContent()).toContain('Fable 5.1');
   });
 
@@ -190,7 +565,6 @@ describe('SessionModelPicker source browsing', () => {
         providerGroups={[]}
         providerProjectionAuthoritative
         selected={selected}
-        effectiveLabel="GPT-6.1 Sol"
         hiddenSources={[
           {
             connectionId: GATEWAY,
@@ -222,8 +596,9 @@ describe('SessionModelPicker source browsing', () => {
       sourceConnectionId: 'pc_gateway',
       currentSelection: selected,
     });
-    expect(screen.findByTestId('model-picker-source-scope')).not.toBeNull();
-    expect(screen.getTextContent()).toContain(t('agentInput.model.hiddenFromMainPicker'));
+    expect(screen.findByTestId('model-picker-source-scope-back')).not.toBeNull();
+    // The way here was the list it left: the browsed source does not say it is hidden from it.
+    expect(screen.getTextContent()).not.toContain(t('agentInput.model.hiddenFromMainPicker'));
     const optionLabels = () =>
       (
         screen.findByType(SelectionList).props.rootStep
@@ -255,7 +630,7 @@ describe('SessionModelPicker source browsing', () => {
     await act(async () => {
       (back!.props.onPress as () => void)();
     });
-    expect(screen.findByTestId('model-picker-source-scope')).toBeNull();
+    expect(screen.findByTestId('model-picker-source-scope-back')).toBeNull();
     expect(optionLabels()).toEqual(['GPT-6.1 Sol']);
     expect(onSelect).not.toHaveBeenCalled();
 
@@ -293,7 +668,6 @@ describe('SessionModelPicker source browsing', () => {
         providerGroups={[]}
         providerProjectionAuthoritative
         selected={null}
-        effectiveLabel="GPT-6.1 Sol"
         hiddenSources={[
           {
             connectionId: GATEWAY,
@@ -311,22 +685,35 @@ describe('SessionModelPicker source browsing', () => {
   });
 
   it('drops an old native scope when the Agent changes in the mounted picker', async () => {
-    const picker = (agentTargetKey: string) => <SessionModelSourceBrowseHandoffContext.Provider value={{
+    const nativeModels = [{ value: 'native-model', label: 'Native model' }];
+    const favorite = { agentTargetKey: AGENT, providerConnectionId: null, modelId: 'native-model' };
+    const favorites = [{ ref: favorite }, { ref: gatewayRow('gateway-model', 'Gateway model').ref }];
+    const providerGroups = [] as const;
+    const onSelect = vi.fn();
+    const handoff = {
       request: { agentTargetKey: AGENT, scope: { connectionId: null, label: 'Codex' }, key: 1 },
       browse: () => {},
-    }}>
+    };
+    const picker = (agentTargetKey: string, resolving = false) => <SessionModelSourceBrowseHandoffContext.Provider value={handoff}>
       <SessionModelPicker agentTargetKey={agentTargetKey}
-        nativeModels={[{ value: 'native-model', label: 'Native model' }]}
-        providerGroups={[]} providerProjectionAuthoritative selected={null}
-        effectiveLabel="Native model" onSelect={() => {}} />
+        nativeModels={nativeModels} favoriteEntries={favorites}
+        providerGroups={providerGroups} providerProjectionAuthoritative providerProjectionResolving={resolving} selected={null}
+        onSelect={onSelect} />
     </SessionModelSourceBrowseHandoffContext.Provider>;
     const screen = await renderScreen(picker(AGENT));
-    expect(screen.findByTestId('model-picker-source-scope')).not.toBeNull();
+    expect(screen.findByTestId('model-picker-source-scope-back')).not.toBeNull();
+    const listSections = (): React.ComponentProps<typeof SelectionList>['rootStep']['sections'] =>
+      screen.findByType(SelectionList).props.rootStep.sections;
+    const sections = listSections();
+    await screen.update(picker(AGENT, true));
+    expect(listSections()).toBe(sections);
+    await screen.pressByTestIdAsync(`model-picker-overlay-option:${sessionModelSelectionKey(favorite)}`);
+    expect(onSelect).toHaveBeenCalledWith(favorite);
     await screen.update(picker('agent:acme.agent/reviewer'));
-    expect(screen.findByTestId('model-picker-source-scope')).toBeNull();
+    expect(screen.findByTestId('model-picker-source-scope-back')).toBeNull();
   });
 
-  it('opens on the source "Runs through" asked for, only for the Agent it was asked for, and commits nothing', async () => {
+  it('opens the requested source with a visible way back even without the main title, retaining selection', async () => {
     describeProviderModels.mockResolvedValue(
       createProviderModelProjectionFixture({
         agentTargetKey: AGENT,
@@ -341,6 +728,7 @@ describe('SessionModelPicker source browsing', () => {
       }),
     );
     const onSelect = vi.fn();
+    const selected = { agentTargetKey: AGENT, providerConnectionId: null, modelId: 'gpt-6.1-sol' };
     const picker = (agentTargetKey: string) => (
       <SessionModelSourceBrowseHandoffContext.Provider
         value={{
@@ -350,12 +738,12 @@ describe('SessionModelPicker source browsing', () => {
       >
         <SessionModelPicker
           multiColumn
+          showTitle={false}
           agentTargetKey={agentTargetKey}
           nativeModels={[{ value: 'gpt-6.1-sol', label: 'GPT-6.1 Sol' }]}
           providerGroups={[]}
           providerProjectionAuthoritative
-          selected={null}
-          effectiveLabel="GPT-6.1 Sol"
+          selected={selected}
           sourceBrowse={{ machineId: 'machine-a', serverId }}
           onSelect={onSelect}
         />
@@ -363,14 +751,19 @@ describe('SessionModelPicker source browsing', () => {
     );
     const screen = await renderScreen(picker(AGENT));
     await flushHookEffects();
-    expect(screen.findByTestId('model-picker-source-scope')).not.toBeNull();
+    expect(screen.findByTestId('model-picker-source-scope-back')).not.toBeNull();
     expect(screen.getTextContent()).not.toContain(t('agentInput.model.hiddenFromMainPicker'));
     expect(projectionRequests.at(-1)?.payload).toMatchObject({ sourceConnectionId: 'pc_gateway' });
+    expect(onSelect).not.toHaveBeenCalled();
+    await screen.pressByTestIdAsync('model-picker-source-scope-back');
+    expect(screen.findByTestId('model-picker-source-scope-back')).toBeNull();
+    expect(screen.findByType(SelectionList).props.selectedOptionId).toBe(sessionModelSelectionKey(selected));
+    expect(screen.findByTestId(`model-picker-overlay-option:${sessionModelSelectionKey(selected)}`)).not.toBeNull();
     expect(onSelect).not.toHaveBeenCalled();
     await screen.unmount();
 
     const other = await renderScreen(picker('agent:happier.agent.claude/claude'));
     await flushHookEffects();
-    expect(other.findByTestId('model-picker-source-scope')).toBeNull();
+    expect(other.findByTestId('model-picker-source-scope-back')).toBeNull();
   });
 });

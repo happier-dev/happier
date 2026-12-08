@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
-import { createActionExecutor, createUnavailableRuntimeActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol';
+import { createActionExecutor} from '@happier-dev/protocol/actions/actionExecutor';
+import { createUnavailableRuntimeActionExecutor} from '@happier-dev/protocol/actions/executor/dispatch';
+import { type ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { useComputerSessionControl } from '@/components/computer/useComputerSessionControl';
@@ -203,7 +205,16 @@ describe('computer runtime Actions from Happier', () => {
         }));
     });
 
-    it('never carries an agent’s or a Session-less request onto the person’s route', async () => {
+    it('opens Machine-person Computer through the Action front door without a Session', async () => {
+        const machine = vi.fn<ComputerMachineRpc>(async () => selected);
+        expect(await executorWith(machine).execute('computer.target.select', { machineId: 'machine_1', target }, {
+            surface: 'ui', authority: 'present_user', runtimeAccountId: 'alice', serverId: 'home_1',
+        })).toMatchObject({ ok: true, result: selected });
+        expect(machine).toHaveBeenCalledWith(expect.objectContaining({ machineId: 'machine_1', accountId: 'alice', actionId: 'computer.target.select' }));
+        expect(machine.mock.calls[0]?.[0]).not.toHaveProperty('sessionId');
+    });
+
+    it('never carries an agent’s or an unbound Machine-person request onto the person’s route', async () => {
         const machine = vi.fn<ComputerMachineRpc>(async () => selected);
         const executor = executorWith(machine);
         expect(await executor.execute('computer.control.status', { machineId: 'machine_1' }, {
@@ -216,9 +227,16 @@ describe('computer runtime Actions from Happier', () => {
     });
 
     it('returns the computer owner’s refusal as a failure, not as a payload', async () => {
-        const machine = vi.fn<ComputerMachineRpc>(async () => ({ ok: false, errorCode: 'computer_target_in_use', error: 'computer_target_in_use' }));
-        expect(await executorWith(machine).execute('computer.target.select', { machineId: 'machine_1', target }, {
+        const failure = { ok: false, errorCode: 'computer_target_in_use', error: 'PRIVATE_MACHINE_PROSE',
+            details: { reason: 'private_project_name' }, requestId: 'computer-boundary-request', effectAttempted: false,
+            failureCause: { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'machine_unavailable', httpStatus: 403 } } as const;
+        const machine = vi.fn<ComputerMachineRpc>(async () => failure);
+        const result = await executorWith(machine).execute('computer.target.select', { machineId: 'machine_1', target }, {
             surface: 'ui', authority: 'present_user', defaultSessionId: 'session_1',
-        })).toMatchObject({ ok: false, errorCode: 'computer_target_in_use' });
+        });
+        expect(result).toMatchObject({ ok: false, errorCode: failure.errorCode, error: failure.errorCode,
+            requestId: failure.requestId, effectAttempted: false, failureCause: failure.failureCause });
+        expect(result).not.toHaveProperty('details');
+        expect(JSON.stringify(result)).not.toContain('PRIVATE_MACHINE_PROSE');
     });
 });

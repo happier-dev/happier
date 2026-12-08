@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { PluginManifestV2Schema } from '@happier-dev/protocol';
+import { createManagedMachinePresetAcquireOverrideV1, sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { defineProtocolObject, defineProtocolString } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import { defineMachineProvisionerSchemas, MachineProvisionerCheckResultProtocolV1Schema,
     MachineProvisionerBootstrapCarrierV1Schema, MachineProvisionerObservationV1Schema,
@@ -11,18 +12,75 @@ import { readDatabaseTransactionConfigFromEnv } from '@/config/databaseTransacti
 import { createDbMaintenanceClient } from '@/storage/prisma';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
-import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER, signMachineInstallationProof } from '@happier-dev/protocol';
+import { decodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER, signMachineInstallationProof } from '@happier-dev/protocol';
 import tweetnacl from 'tweetnacl';
 import { revokeMachineInTx } from '@/app/machines/machineMutations';
 import { markAccountChanged } from '@/app/changes/markAccountChanged';
 import { createReleaseLessDeclarationV1 } from '@/app/plugins/availability/currentDeclaration';
 import { admitManagedAcquire } from './managedAcquire';
 import { cancelManagedCreation } from './managedRead';
-import { invalidateManagedMachineInTx, projectManagedMachineInTx, readManagedMachineInTx } from './managedRows';
+import { invalidateManagedMachineInTx, projectManagedMachine, readManagedMachineInTx } from './managedRows';
 import { archiveMachinePreset, createMachinePreset, updateMachinePreset } from './machinePresetService';
 import { observeLazyPrismaQuery } from '@/app/changes/accountPublicationContention.testkit';
 import { removeTeamMemberForActorInTx } from '@/app/teams/memberships/memberAdministration';
 import { admitManagedControl, reportManagedAcquire, reportManagedIntent, submitManagedAcquire, submitManagedIntent } from './managedMutations';
+
+type DaemonAcquireRequest = Exclude<Parameters<typeof admitManagedAcquire>[0], { hostedPreset: true }>;
+
+async function characterizeUsageContentAdmission(request: DaemonAcquireRequest) {
+    const supplied = process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL;
+    if (!supplied) throw new Error('Use the disposable PostgreSQL DB-contract harness');
+    const holderClient = await createDbMaintenanceClient('postgres', supplied);
+    let release!: () => void;
+    const released = new Promise<void>(resolve => { release = resolve; });
+    let ready!: (pid: number) => void;
+    const holderReady = new Promise<number>(resolve => { ready = resolve; });
+    // The loaded usage writer holds KEY SHARE while reading/updating its own
+    // record. Keep that genuine database boundary open until acquire commits.
+    const holder = holderClient.$transaction(async tx => {
+        const [{ pid }] = await tx.$queryRaw<Array<{ pid: number }>>`
+            SELECT pg_backend_pid() AS pid FROM "Account" WHERE id = ${request.custodianAccountId} FOR KEY SHARE
+        `;
+        ready(pid);
+        await released;
+    }, { timeout: readDatabaseTransactionConfigFromEnv(process.env, 'postgres').timeoutMs });
+    const holderOutcome = Promise.allSettled([holder]);
+    const pending: Array<ReturnType<typeof admitManagedAcquire>> = [];
+    try {
+        const pid = await Promise.race([holderReady, holder.then(() => { throw new Error('Holder missed rendezvous'); })]);
+        let settled = false;
+        pending.push(admitManagedAcquire(request));
+        if (request.input.input.selection.kind === 'preset') {
+            pending.push(admitManagedAcquire({ ...request, input: { ...request.input, requestId: randomUUID() } }));
+        }
+        const outcomes = Promise.allSettled(pending).finally(() => { settled = true; });
+        while (!settled) {
+            const [state] = await holderClient.$queryRaw<Array<{ blocked: boolean }>>`
+                SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                    WHERE datname = current_database() AND ${pid} = ANY(pg_blocking_pids(pid))) AS blocked
+            `;
+            expect(state.blocked, 'usage content admission must not block managed acquire').toBe(false);
+        }
+        const results = await outcomes;
+        const successful = results.filter(result => result.status === 'fulfilled');
+        expect(successful).toHaveLength(1);
+        const result = successful[0].value;
+        expect(result).toMatchObject({ replayed: false, machine: { allocation: 'unsubmitted' } });
+        expect(await db.accountChange.findUnique({ where: { accountId_kind_entityId: {
+            accountId: request.custodianAccountId, kind: 'account', entityId: result.machine.id,
+        } } })).not.toBeNull();
+        if (request.input.input.selection.kind === 'preset') {
+            expect(results.find(result => result.status === 'rejected')?.reason).toMatchObject({ code: 'preset_limit_reached' });
+            expect(await db.managedMachine.count({ where: { presetId: request.input.input.selection.id } })).toBe(1);
+        }
+    } finally {
+        release();
+        const [outcome] = await holderOutcome;
+        await Promise.allSettled(pending);
+        await holderClient.$disconnect();
+        if (outcome.status === 'rejected') throw outcome.reason;
+    }
+}
 
 async function characterizeManagedTransientContention(request: Parameters<typeof admitManagedAcquire>[0]) {
     const supplied = process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL;
@@ -118,15 +176,16 @@ async function characterizeManagedHotRecipient(request: Parameters<typeof admitM
             creationState: retained ? 'canceled' : 'active', intentRevision: retained ? 1 : 0 } });
         expect(await db.managedMachine.findUniqueOrThrow({ where: { id: result.machine.id } }))
             .toMatchObject({ allocation: result.machine.allocation, creationState: result.machine.creationState });
+        // Controller Use is not resource visibility for its viewer.
         expect(await db.accountChange.findMany({ where: { entityId: result.machine.id }, select: { accountId: true }, orderBy: { accountId: 'asc' } }))
-            .toEqual([request.custodianAccountId, recipientId].sort().map(accountId => ({ accountId })));
+            .toEqual([{ accountId: request.custodianAccountId }]);
     } finally {
         stop = true;
         for (const outcome of await outcomes) if (outcome.status === 'rejected') throw outcome.reason;
     }
 }
 
-async function characterizeAdmittedReplay(request: Parameters<typeof admitManagedAcquire>[0]) {
+async function characterizeAdmittedReplay(request: DaemonAcquireRequest) {
     const admitted = await admitManagedAcquire(request);
     const supplied = process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL;
     if (!supplied) throw new Error('Use the disposable PostgreSQL DB-contract harness');
@@ -146,8 +205,10 @@ async function characterizeAdmittedReplay(request: Parameters<typeof admitManage
         // Home already committed custody. The controller must recover that same
         // admission before accepting its operation, even during unrelated publication.
         expect(await admitManagedAcquire(request)).toMatchObject({ replayed: true, machine: { id: admitted.machine.id } });
+        // The retained request identity includes custody, just as it includes
+        // the continuation below; mismatched retries keep the owner's conflict.
         await expect(admitManagedAcquire({ ...request, custodianAccountId: randomUUID() }))
-            .rejects.toMatchObject({ code: 'permission_denied' });
+            .rejects.toMatchObject({ code: 'request_conflict' });
         await expect(admitManagedAcquire({ ...request, input: { ...request.input, continuationPresent: true } }))
             .rejects.toMatchObject({ code: 'request_conflict' });
         expect(await db.managedMachine.count({ where: { custodianAccountId: request.custodianAccountId } })).toBe(1);
@@ -165,8 +226,10 @@ async function characterizeAdmittedReplay(request: Parameters<typeof admitManage
     // same Account, then settle the original allocation through its report owner.
     let finishNative!: () => void;
     const native = new Promise<void>(resolve => { finishNative = resolve; });
+    const launch = admitted.machine.launch;
+    if (!launch) throw new Error('Expected an admitted native launch');
     const operation = native.then(() => reportManagedAcquire({ ...correlation, result: { kind: 'bound', resource: {
-        contributionRef: admitted.machine.launch.provider, schemaVersion: 1, value: { id: 'long-native-operation' },
+        contributionRef: launch.provider, schemaVersion: 1, value: { id: 'long-native-operation' },
     } } }));
     const operationOutcome = Promise.allSettled([operation]);
     try {
@@ -201,6 +264,10 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('m
 
     it.each([
         { selectionKind: 'one-off', publicationAccount: 'custodian', phase: 'admit' },
+        { selectionKind: 'one-off', publicationAccount: 'custodian', phase: 'admit', declarationBodyBeforeFence: true },
+        { selectionKind: 'one-off', publicationAccount: 'custodian', phase: 'report', registrationBodyBeforeFence: 'new' },
+        { selectionKind: 'one-off', publicationAccount: 'custodian', phase: 'report', registrationBodyBeforeFence: 'existing' },
+        { selectionKind: 'one-off', publicationAccount: 'custodian', phase: 'report', registrationBodyBeforeFence: 'rejoin' },
         { selectionKind: 'preset', publicationAccount: 'custodian', phase: 'admit' },
         { selectionKind: 'preset', publicationAccount: 'custodian', phase: 'admit', presetMutation: 'create' },
         { selectionKind: 'preset', publicationAccount: 'custodian', phase: 'admit', presetMutation: 'update' },
@@ -225,6 +292,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('m
         { selectionKind: 'one-off', publicationAccount: 'custodian', phase: 'admit', beforeFence: true, retireController: true },
         { selectionKind: 'one-off', publicationAccount: 'custodian', phase: 'admit', transientContention: true },
         { selectionKind: 'one-off', publicationAccount: 'custodian', phase: 'admit', transientContention: true, zeroRetries: true },
+        { selectionKind: 'one-off', publicationAccount: 'custodian', phase: 'admit', usageAdmission: true },
+        { selectionKind: 'preset', publicationAccount: 'custodian', phase: 'admit', usageAdmission: true },
         { selectionKind: 'one-off', publicationAccount: 'viewer', phase: 'admit', hotRecipient: true },
         { selectionKind: 'one-off', publicationAccount: 'viewer', phase: 'cancel', hotRecipient: true },
         { selectionKind: 'one-off', publicationAccount: 'custodian', phase: 'admit', admittedReplay: true },
@@ -232,13 +301,17 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('m
         { selectionKind: 'one-off', publicationAccount: 'custodian', phase: 'report', publicationRegistration: true },
         { selectionKind: 'one-off', publicationAccount: 'custodian', phase: 'report', staleRegistration: 'creation' },
         { selectionKind: 'one-off', publicationAccount: 'custodian', phase: 'report', staleRegistration: 'controller' },
-    ] as const)('$phase $selectionKind survives an unrelated $publicationAccount publication ($beforeFence, transient=$transientContention, zero=$zeroRetries, hot=$hotRecipient, replay=$admittedReplay, registration=$foreignRegistration, publicationRegistration=$publicationRegistration, retired=$staleRegistration, presetMutation=$presetMutation, presetWithdrawal=$presetWithdrawal)', async (scenario) => {
+    ] as const)('$phase $selectionKind survives an unrelated $publicationAccount publication ($beforeFence, transient=$transientContention, zero=$zeroRetries, usage=$usageAdmission, hot=$hotRecipient, replay=$admittedReplay, registration=$foreignRegistration, publicationRegistration=$publicationRegistration, retired=$staleRegistration, presetMutation=$presetMutation, presetWithdrawal=$presetWithdrawal, body=$declarationBodyBeforeFence, registrationBody=$registrationBodyBeforeFence)', async (scenario) => {
         const { selectionKind, publicationAccount, phase } = scenario;
         const beforeFence = 'beforeFence' in scenario && scenario.beforeFence;
         const growAudience = 'growAudience' in scenario && scenario.growAudience;
         const replayAudience = 'replayAudience' in scenario && scenario.replayAudience;
         const retireController = 'retireController' in scenario && scenario.retireController;
         const transientContention = 'transientContention' in scenario && scenario.transientContention;
+        const usageAdmission = 'usageAdmission' in scenario && scenario.usageAdmission;
+        const declarationBodyBeforeFence = 'declarationBodyBeforeFence' in scenario;
+        const registrationBodyBeforeFence = 'registrationBodyBeforeFence' in scenario ? scenario.registrationBodyBeforeFence : undefined;
+        const observeDeclarationBodies = declarationBodyBeforeFence || registrationBodyBeforeFence !== undefined;
         const homeId = `srv_${'a'.repeat(32)}`;
         vi.stubEnv('HAPPIER_SERVER_IDENTITY_ID', homeId);
         vi.stubEnv('HAPPIER_DB_TX_MAX_RETRIES', '0');
@@ -261,7 +334,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('m
         const viewer = publicationAccount === 'viewer'
             ? await db.account.create({ data: { ...(growAudience ? { id: `a-${randomUUID()}` } : {}),
                 publicKey: randomUUID(), encryptionMode: 'plain' } }) : undefined;
-        if (viewer && !growAudience) await db.machineAccountGrant.create({ data: { machineId: controller.machineId,
+        if (viewer && !growAudience) await db.machineGrant.create({ data: { principalKind: 'account', machineId: controller.machineId,
             accountId: viewer.id, createdByAccountId: account.id, accessLevel: 'view' } });
         const publicationAccountId = viewer?.id ?? account.id;
         const launch = defineProtocolObject({ image: defineProtocolString({ minLength: 1 }) }, { policy: 'closed' });
@@ -301,9 +374,14 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('m
         if (team && teamOwner) await db.teamMembership.create({ data: { teamId: team.id, accountId: teamOwner.id, role: 'owner' } });
         const membership = team ? await db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: 'admin' } }) : null;
         const presetOwner = team ? { kind: 'team' as const, teamId: team.id } : { kind: 'account' as const, accountId: account.id };
+        const presetContent = (id: string, name: string) => {
+            const sealed = sealManagedMachinePresetContentV1({ presetId: id,
+                mode: 'plain', content: { v: 1, name, launch: launchSnapshot } });
+            return { ...sealed, recipients: [...sealed.recipients] };
+        };
         if (selectionKind === 'preset') {
-            expect(await createMachinePreset({ accountId: account.id, input: { id: presetId, homeId, name: 'Contended preset',
-                owner: presetOwner, controller, recipe: launchSnapshot,
+            expect(await createMachinePreset({ accountId: account.id, input: { id: presetId, homeId,
+                owner: presetOwner, controller, contentEncryptionMode: 'plain', ...presetContent(presetId, 'Contended preset'),
                 simultaneousLimit: { maximum: 1 } } })).toMatchObject({ kind: 'saved' });
         }
         if ('presetWithdrawal' in scenario && team && teamOwner && membership) {
@@ -333,18 +411,28 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('m
             } });
             try {
                 const result = scenario.presetWithdrawal === 'create'
-                    ? await createMachinePreset({ accountId: account.id, input: { id: createId, homeId, name: 'Withdrawn create',
-                        owner: presetOwner, controller, recipe: launchSnapshot } })
+                    ? await createMachinePreset({ accountId: account.id, input: { id: createId, homeId,
+                        owner: presetOwner, controller, contentEncryptionMode: 'plain', ...presetContent(createId, 'Withdrawn create') } })
                     : scenario.presetWithdrawal === 'update'
                         ? await updateMachinePreset({ accountId: account.id, input: { id: presetId, homeId, expectedRevision: 0,
-                            patch: { name: 'Withdrawn update' } } })
+                            patch: presetContent(presetId, 'Withdrawn update') } })
                         : await archiveMachinePreset({ accountId: account.id, input: { id: presetId, homeId, expectedRevision: 0 } });
                 expect(withdrawnCursor).toBeDefined();
-                expect(result).toMatchObject({ kind: 'refused' });
-                expect(await db.managedMachinePreset.findUnique({ where: { id: createId } })).toBeNull();
-                expect(await db.managedMachinePreset.findUniqueOrThrow({ where: { id: presetId } }))
-                    .toMatchObject({ revision: 0, archivedAt: null, name: 'Contended preset' });
+                // MACH-CHALLENGE-MECH M3: withdrawal applies at the next admission;
+                // a save admitted before withdrawal completes without re-admission.
+                const created = scenario.presetWithdrawal === 'create';
+                const savedId = created ? createId : presetId;
+                const savedRevision = created ? 0 : 1;
+                expect(result).toMatchObject({ kind: 'saved', preset: { id: savedId, revision: savedRevision } });
+                expect(await db.managedMachinePreset.findUniqueOrThrow({ where: { id: savedId } }))
+                    .toMatchObject({ revision: savedRevision,
+                        launch: { content: { t: 'plain', v: {
+                            name: created ? 'Withdrawn create' : scenario.presetWithdrawal === 'update' ? 'Withdrawn update' : 'Contended preset' } } },
+                        archivedAt: scenario.presetWithdrawal === 'archive' ? expect.any(Date) : null });
                 expect(await db.account.findUniqueOrThrow({ where: { id: account.id } })).toMatchObject({ seq: withdrawnCursor });
+                expect(await updateMachinePreset({ accountId: account.id, input: { id: savedId, homeId,
+                    expectedRevision: savedRevision, patch: presetContent(savedId, 'After withdrawal') } }))
+                    .toMatchObject({ kind: 'refused', code: 'preset_not_found' });
             } finally {
                 db.$transaction = transaction; vi.unstubAllEnvs();
                 await db.managedMachinePreset.deleteMany({ where: { id: { in: [presetId, createId] } } });
@@ -355,6 +443,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('m
             return;
         }
         if ('presetMutation' in scenario) {
+            const createId = randomUUID();
             const transaction = db.$transaction;
             const initial = (await db.account.findUniqueOrThrow({ where: { id: account.id } })).seq;
             let peerWrites = 0;
@@ -380,18 +469,19 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('m
             } });
             try {
                 const result = scenario.presetMutation === 'create'
-                    ? await createMachinePreset({ accountId: account.id, input: { id: randomUUID(), homeId, name: 'Hot preset',
-                        owner: { kind: 'account', accountId: account.id }, controller, recipe: launchSnapshot } })
+                    ? await createMachinePreset({ accountId: account.id, input: { id: createId, homeId,
+                        owner: { kind: 'account', accountId: account.id }, controller, contentEncryptionMode: 'plain',
+                        ...presetContent(createId, 'Hot preset') } })
                     : scenario.presetMutation === 'update'
                         ? await updateMachinePreset({ accountId: account.id, input: { id: presetId, homeId, expectedRevision: 0,
-                            patch: { name: 'Hot renamed preset' } } })
+                            patch: presetContent(presetId, 'Hot renamed preset') } })
                         : await archiveMachinePreset({ accountId: account.id, input: { id: presetId, homeId, expectedRevision: 0 } });
                 expect(peerWrites).toBe(1);
                 expect(result).toMatchObject({ kind: 'saved', preset: { revision: scenario.presetMutation === 'create' ? 0 : 1 } });
                 expect(await db.account.findUniqueOrThrow({ where: { id: account.id } })).toMatchObject({ seq: initial + 2 });
                 if (scenario.presetMutation !== 'create') {
                     const stale = await updateMachinePreset({ accountId: account.id, input: { id: presetId, homeId,
-                        expectedRevision: 0, patch: { name: 'Stale overwrite' } } });
+                        expectedRevision: 0, patch: presetContent(presetId, 'Stale overwrite') } });
                     expect(stale).toMatchObject({ kind: 'conflict', currentRevision: 1 });
                 }
             } finally {
@@ -403,11 +493,17 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('m
             }
             return;
         }
+        const enrollmentIdentity = { kind: 'guestProcess' as const, role: 'sandbox' as const };
+        const presetContentOverride = selectionKind === 'preset'
+            ? createManagedMachinePresetAcquireOverrideV1({ presetId, mode: 'plain',
+                projection: { content: presetContent(presetId, 'Contended preset').content, recipientEnvelope: null }, enrollmentIdentity })
+            : undefined;
+        if (selectionKind === 'preset' && !presetContentOverride) throw new Error('Expected the preset enrollment override');
         const request: Parameters<typeof admitManagedAcquire>[0] = {
             custodianAccountId: account.id, requesterAccountId: account.id, requestEnvelopeDigest: 'contention-test',
             input: { requestId: randomUUID(), continuationPresent: false, input: selectionKind === 'one-off'
-                ? { selection: { kind: 'one-off', homeId, controller, launch: launchSnapshot, retention, wakeOnAcceptedMessage: true } }
-                : { selection: { kind: 'preset', homeId, id: presetId, revision: 0 }, controller, retention, wakeOnAcceptedMessage: true } },
+                ? { enrollmentIdentity, selection: { kind: 'one-off', homeId, controller, launch: launchSnapshot, retention, wakeOnAcceptedMessage: true } }
+                : { presetContentOverride: presetContentOverride!, selection: { kind: 'preset', homeId, id: presetId, revision: 0 }, controller, retention, wakeOnAcceptedMessage: true } },
         };
         const allocated = !hotRecipient && phase !== 'admit' ? await admitManagedAcquire(request) : undefined;
         const correlation = allocated ? { homeId, managedId: allocated.machine.id, controller,
@@ -430,16 +526,20 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('m
         let writer: Promise<unknown> | undefined;
         let writerOutcome: Promise<PromiseSettledResult<unknown>[]> | undefined;
         let interleaved = false;
+        const declarationBodyLocks: boolean[] = [];
+        let publicationFenceHeld = false;
+        let registrationPeer: (() => Promise<void>) | undefined;
         // Interleave only at the real Prisma transport; all domain owners and SQL remain real.
-        db.$transaction = hotRecipient || transientContention ? originalTransaction : new Proxy(originalTransaction, {
+        db.$transaction = hotRecipient || transientContention || usageAdmission ? originalTransaction : new Proxy(originalTransaction, {
             apply(target, thisArg, args) {
                 const callback: unknown = args[0];
                 if (typeof callback !== 'function') return Reflect.apply(target, thisArg, args);
                 return Reflect.apply(target, thisArg, [async (tx: Tx) => {
+                    let transactionPublicationFenceHeld = false;
                     const machines = new Proxy(tx.managedMachine, {
                         get(owner, property, receiver) {
                             const method: unknown = Reflect.get(owner, property, receiver);
-                            if (beforeFence || property !== (phase === 'admit' ? 'create' : 'updateMany') || typeof method !== 'function') return method;
+                            if (observeDeclarationBodies || beforeFence || property !== (phase === 'admit' ? 'create' : 'updateMany') || typeof method !== 'function') return method;
                             return async (...values: unknown[]) => {
                                 let ready!: (pid: number) => void;
                                 const started = new Promise<number>(resolve => { ready = resolve; });
@@ -465,16 +565,35 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('m
                     return callback(new Proxy(tx, { get(owner, property, receiver) {
                         if (property === 'managedMachine') return machines;
                         const method: unknown = Reflect.get(owner, property, receiver);
-                        if (property !== '$queryRawUnsafe' || typeof method !== 'function' || !beforeFence) return method;
+                        if (observeDeclarationBodies && property === '$queryRaw' && typeof method === 'function') {
+                            return (...values: unknown[]) => {
+                                const statement = values[0];
+                                const sql = statement && typeof statement === 'object' && 'sql' in statement
+                                    && typeof statement.sql === 'string' ? statement.sql : '';
+                                const query = Reflect.apply(method, owner, values);
+                                if (!sql.includes('AS manifest') || !sql.includes('"AccountPluginIntent"')) return query;
+                                return observeLazyPrismaQuery(query, () => ({
+                                    started() { declarationBodyLocks.push(transactionPublicationFenceHeld); },
+                                    settled() {},
+                                }));
+                            };
+                        }
+                        if (property !== '$queryRawUnsafe' || typeof method !== 'function' || !(beforeFence || observeDeclarationBodies)) return method;
                         return async (...values: unknown[]) => {
-                            if (!interleaved && typeof values[0] === 'string'
+                            if (registrationPeer && typeof values[0] === 'string'
+                                && values[0].startsWith('SELECT "id" FROM "Account"')) {
+                                const createPeer = registrationPeer;
+                                registrationPeer = undefined;
+                                await createPeer();
+                            }
+                            if (beforeFence && !interleaved && typeof values[0] === 'string'
                                 && values[0].startsWith('SELECT "id" FROM "Account"')) {
                                 interleaved = true;
                                 // Commit after audience discovery, before its first lock.
                                 writer = inTx(async peer => {
                                     if (retireController) await peer.machine.update({ where: { id: controller.machineId },
                                         data: { installationId: randomUUID() } });
-                                    if (growAudience && viewer) await peer.machineAccountGrant.create({ data: {
+                                    if (growAudience && viewer) await peer.machineGrant.create({ data: { principalKind: 'account',
                                         machineId: controller.machineId, accountId: viewer.id,
                                         createdByAccountId: account.id, accessLevel: 'view' } });
                                     return markAccountChanged(peer, { accountId: publicationAccountId,
@@ -483,15 +602,31 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('m
                                 writerOutcome = Promise.allSettled([writer]);
                                 await writer;
                             }
-                            return Reflect.apply(method, owner, values);
+                            const result = await Reflect.apply(method, owner, values);
+                            if (observeDeclarationBodies && typeof values[0] === 'string'
+                                && values[0].startsWith('SELECT "id" FROM "Account"')
+                                && /FOR (?:NO KEY UPDATE|UPDATE)$/.test(values[0])) {
+                                transactionPublicationFenceHeld = true;
+                                publicationFenceHeld = true;
+                            }
+                            return result;
                         };
                     } }));
                 }, args[1]]);
             },
         });
         try {
-            if ('foreignRegistration' in scenario || 'publicationRegistration' in scenario || 'staleRegistration' in scenario) {
-                db.$transaction = originalTransaction;
+            if (declarationBodyBeforeFence) {
+                const admitted = await admitManagedAcquire(request);
+                expect(admitted).toMatchObject({ replayed: false, machine: { allocation: 'unsubmitted' } });
+                expect(publicationFenceHeld, 'exercise the real serializing Account admission').toBe(true);
+                expect(declarationBodyLocks.length, 'exercise the selected provisioner declaration body SQL').toBeGreaterThan(0);
+                expect(declarationBodyLocks, 'read declaration bodies before holding the Account publication fence')
+                    .not.toContain(true);
+                return;
+            }
+            if (registrationBodyBeforeFence || 'foreignRegistration' in scenario || 'publicationRegistration' in scenario || 'staleRegistration' in scenario) {
+                if (!registrationBodyBeforeFence) db.$transaction = originalTransaction;
                 if (!correlation) throw new Error('Registration requires a current managed admission');
                 await reportManagedAcquire({ ...correlation, result: { kind: 'bound', resource } });
                 const guestId = randomUUID();
@@ -502,6 +637,32 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('m
                     installationId: identity.installationId, installationPublicKey: Buffer.from(keys.publicKey).toString('base64url'),
                     installationProof: signMachineInstallationProof({ payload: identity, privateKey: keys.secretKey }) };
                 const headers = { 'x-test-user-id': account.id, 'x-happier-account-stored-content-protocol': '4' };
+                if (registrationBodyBeforeFence) {
+                    // Raw legacy rows have no retained reviewed declaration. Exercise
+                    // the public persistent registration and all of its write branches.
+                    expect((await db.managedMachine.findUniqueOrThrow({ where: { id: correlation.managedId } })).reviewedFacts).toBeNull();
+                    const createPeer = async () => {
+                        await db.machine.create({ data: { id: guestId, accountId: account.id, metadata: payload.metadata,
+                            dataEncryptionKey: decodeBase64(payload.dataEncryptionKey), installationId: identity.installationId,
+                            installationPublicKey: Uint8Array.from(keys.publicKey) } });
+                    };
+                    if (registrationBodyBeforeFence === 'existing') await createPeer();
+                    if (registrationBodyBeforeFence === 'rejoin') registrationPeer = createPeer;
+                    declarationBodyLocks.length = 0;
+                    publicationFenceHeld = false;
+                    await withAuthenticatedTestApp(machinesRoutes, async app => {
+                        const response = await app.inject({ method: 'POST', url: '/v1/machines', headers, payload });
+                        expect(response.statusCode, response.body).toBe(200);
+                    });
+                    expect(registrationPeer, 'exercise the registration creation race').toBeUndefined();
+                    expect(await db.managedMachine.findUniqueOrThrow({ where: { id: correlation.managedId } }))
+                        .toMatchObject({ enrolledMachineId: guestId });
+                    expect(publicationFenceHeld, 'exercise persistent registration Account admission').toBe(true);
+                    expect(declarationBodyLocks.length, 'exercise the legacy declaration fallback').toBeGreaterThan(0);
+                    expect(declarationBodyLocks, 'read legacy declaration bodies before holding the Account publication fence')
+                        .not.toContain(true);
+                    return;
+                }
                 if ('publicationRegistration' in scenario) {
                     let scheduled = false;
                     db.$transaction = new Proxy(originalTransaction, { apply(target, receiver, args: unknown[]) {
@@ -510,7 +671,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('m
                         const result = Reflect.apply(target, receiver, [async (tx: Tx) => {
                             const query = tx.$queryRawUnsafe.bind(tx);
                             const publicationQuery = new Proxy(query, { async apply(owner, receiver, values: Parameters<typeof query>) {
-                                if (!scheduled && values[0].includes('FROM "Account"') && values[0].endsWith('FOR NO KEY UPDATE')) {
+                                if (!scheduled && values[0].includes('FROM "Account"') && values[0].endsWith('FOR UPDATE')) {
                                     scheduled = true;
                                     let ready!: (pid: number) => void;
                                     const started = new Promise<number>(resolve => { ready = resolve; });
@@ -583,10 +744,23 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('m
                     await withAuthenticatedTestApp(machinesRoutes, async app => {
                         const response = await app.inject({ method: 'POST', url: '/v1/machines', headers, payload });
                         expect(retired).toBe(true);
-                        expect(response.statusCode, response.body).toBe(409);
-                        expect(await db.machine.findUnique({ where: { id: guestId } })).toBeNull();
-                        expect(await db.managedMachine.findUniqueOrThrow({ where: { id: correlation.managedId } }))
-                            .toMatchObject({ enrolledMachineId: null });
+                        if (scenario.staleRegistration === 'creation') {
+                            expect(response.statusCode, response.body).toBe(409);
+                            expect(await db.machine.findUnique({ where: { id: guestId } })).toBeNull();
+                            expect(await db.managedMachine.findUniqueOrThrow({ where: { id: correlation.managedId } }))
+                                .toMatchObject({ enrolledMachineId: null });
+                        } else {
+                            // O-DEPLOY 2026-11-16 11:33: the retained creation
+                            // proof completes enrollment after controller revocation.
+                            expect(response.statusCode, response.body).toBe(200);
+                            expect(await db.managedMachine.findUniqueOrThrow({ where: { id: correlation.managedId } }))
+                                .toMatchObject({ enrolledMachineId: guestId });
+                            // A new admission still requires the live controller.
+                            await expect(admitManagedAcquire({ ...request,
+                                input: { ...request.input, requestId: randomUUID() } }))
+                                .rejects.toMatchObject({ code: 'controller_retired' });
+                            expect(await db.managedMachine.count({ where: { custodianAccountId: account.id } })).toBe(1);
+                        }
                     });
                     return;
                 }
@@ -641,6 +815,10 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('m
                 await characterizeManagedTransientContention(request);
                 return;
             }
+            if (usageAdmission) {
+                await characterizeUsageContentAdmission(request);
+                return;
+            }
             if (hotRecipient && viewer && (phase === 'admit' || phase === 'cancel')) {
                 await characterizeManagedHotRecipient(request, viewer.id, phase);
                 return;
@@ -668,7 +846,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('m
                 : phase === 'invalidate' && correlation ? await inTx(async tx => {
                     const row = await readManagedMachineInTx(tx, correlation);
                     await invalidateManagedMachineInTx(tx, row);
-                    return { machine: await projectManagedMachineInTx(tx, row) };
+                    return { machine: projectManagedMachine(row) };
                 })
                 : phase === 'submit' && correlation ? await submitManagedAcquire(correlation)
                 : phase === 'control' && control ? await admitManagedControl(control)
@@ -686,7 +864,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('m
             expect(await admitManagedAcquire(request)).toMatchObject({ replayed: true, machine: { id: admitted.machine.id } });
             expect(await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { seq: true } }))
                 .toEqual({ seq: initialSeq + (viewer ? 1 : 2) });
-            if (viewer) expect(await db.account.findUniqueOrThrow({ where: { id: viewer.id }, select: { seq: true } })).toEqual({ seq: viewerSeq + 2 });
+            if (viewer) expect(await db.account.findUniqueOrThrow({ where: { id: viewer.id }, select: { seq: true } })).toEqual({ seq: viewerSeq + 1 });
             if (selectionKind === 'preset') {
                 await expect(admitManagedAcquire({ ...request, input: { ...request.input, requestId: randomUUID() } }))
                     .rejects.toMatchObject({ code: 'preset_limit_reached' });
@@ -777,8 +955,10 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('m
                     if (outcome.status === 'rejected') throw outcome.reason;
                     return outcome.value;
                 });
-                expect(responses.map(response => response.statusCode).sort()).toEqual([200, 400]);
-                const winningProposal = proposals[responses.findIndex(response => response.statusCode === 200)];
+                // A same-Account re-registration is allowed to rotate the
+                // installation identity after the first fill commits.
+                expect(responses.map(response => response.statusCode)).toEqual([200, 200]);
+                const winningProposal = proposals[1];
                 const retained = await db.machine.findUniqueOrThrow({ where: { id: machine.id } });
                 expect(retained.installationId).toBe(winningProposal.installationId);
                 expect(Buffer.from(retained.installationPublicKey!).toString('base64url')).toBe(winningProposal.installationPublicKey);

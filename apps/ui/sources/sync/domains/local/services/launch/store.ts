@@ -3,6 +3,7 @@ import type {
     LocalServiceLauncherState,
     LocalServiceLaunchTarget,
 } from './types';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
 
 const selectedTargets = new WeakMap<LocalServiceLauncherState['targetsById'], readonly LocalServiceLaunchTarget[]>();
 // Receipt order is not a presentation change. Retain only the admitted daemon timestamp,
@@ -106,7 +107,8 @@ export function applyLocalServiceLauncherSnapshot(
     const receivedAt = readLocalServiceLauncherSnapshotTime(state);
     if (sameScope && receivedAt !== null && snapshot.updatedAt < receivedAt) return state;
     const collection = reconcileLocalServiceLauncherTargets(state, snapshot.targets);
-    if (sameScope && state.refreshStatus === 'idle' && state.refreshError === null && collection === state) {
+    const worktreePorts = retainDeep(sameScope ? state.worktreePorts : undefined, snapshot.worktreePorts);
+    if (sameScope && state.refreshStatus === 'idle' && state.refreshError === null && collection === state && worktreePorts === state.worktreePorts) {
         snapshotTimes.set(state, snapshot.updatedAt);
         return state;
     }
@@ -119,6 +121,7 @@ export function applyLocalServiceLauncherSnapshot(
         refreshError: null,
         targetIds: collection.targetIds,
         targetsById: collection.targetsById,
+        ...(worktreePorts ? { worktreePorts } : {}),
     };
     snapshotTimes.set(next, snapshot.updatedAt);
     return next;
@@ -130,7 +133,6 @@ export function failLocalServiceLauncherRefresh(
         machineId: string;
         sessionId?: string;
         reasonCode: string;
-        stale?: true;
     }>,
 ): LocalServiceLauncherState {
     if (state.machineId !== null && state.machineId !== input.machineId) {
@@ -145,25 +147,17 @@ export function failLocalServiceLauncherRefresh(
         };
     }
 
-    let staleTargets: Map<string, LocalServiceLaunchTarget> | null = null;
-    if (input.stale) {
-        for (const [id, target] of state.targetsById) {
-            if (target.state === 'stale' && target.actions.length === 0) continue;
-            if (!staleTargets) staleTargets = new Map(state.targetsById);
-            staleTargets.set(id, { ...target, state: 'stale', actions: [] });
-        }
-    }
-    const targetsById = staleTargets ?? state.targetsById;
+    // A failed read observes no new Service facts. Preserve the admitted rows,
+    // actions and grouping; freshness belongs to this feed's refresh status.
     const sessionId = input.sessionId ?? state.sessionId;
     if (state.machineId === input.machineId && state.sessionId === sessionId
-        && state.refreshStatus === 'error' && state.refreshError === input.reasonCode && targetsById === state.targetsById) return state;
+        && state.refreshStatus === 'error' && state.refreshError === input.reasonCode) return state;
     return carrySnapshotTime(state, {
         ...state,
         machineId: input.machineId,
         sessionId,
         refreshStatus: 'error',
         refreshError: input.reasonCode,
-        targetsById,
     });
 }
 
@@ -191,5 +185,6 @@ export function snapshotFromLocalServiceLauncherState(
         ...(state.sessionId ? { sessionId: state.sessionId } : {}),
         updatedAt: readLocalServiceLauncherSnapshotTime(state)!,
         targets: [...selectLocalServiceLaunchTargets(state)],
+        ...(state.worktreePorts ? { worktreePorts: state.worktreePorts } : {}),
     };
 }

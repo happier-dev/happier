@@ -12,11 +12,23 @@ Canonical lanes:
 - `pnpm run test:e2e:core:fast` — default local core e2e loop.
 - `pnpm run test:e2e:core:slow` — long orchestration core e2e.
 - `pnpm run test:e2e:ui` — Playwright UI/browser e2e exercising real UI + server + CLI/daemon flows.
+- `pnpm run test:affected -- <files> | --commit <sha>` — the core-e2e, ui-e2e, contract and owner unit tests whose import graph (Vitest related mode) reaches the named files, run through each suite's runner. v0.3 CI runs the same selection per push (`e2e-core`, `journey-ui`, `journey-agents`, `journey-providers`); agent files use `test:agents`, while provider matrix entries carry explicit scenarios and the canonical stub PRESET/TIER. The selector bridges spawned CLI/daemon/server and fixture executable paths that Vitest cannot import, deriving scenario IDs from the existing stub registries. Vendor-backed presets remain opt-in; the full suites run nightly on v0.3, dispatched by the default branch's schedule.
 - `pnpm run test:agents` — executable Agent runtime contracts; opt-in/flag-driven. The historical script name is retained for runner compatibility and does not refer to first-class model Providers.
 - `pnpm run test:db-contract:docker` — server DB contract via Docker.
 - `pnpm run test:plugin-platform:source` — current-source Plugin Platform owner contracts and public-only external-author/runtime fixtures. It never packs or installs an SDK, UI, CLI, or plugin archive.
 
 Use the smallest relevant subset during RED/GREEN loops. Before handoff, run the touched package typecheck/build-enforcing lane and at least one broader relevant lane when shared contracts are touched.
+
+In 0.3 development, `createLightSqliteHarness` and process-based server-light
+tests share the migrated-template owner in
+`packages/tests/src/testkit/process/serverLightTemplateCache.mjs`. Its typed
+JavaScript boundary supports the Server compiler's package root. Each harness
+copies a template into its own disposable directory before opening Prisma;
+Account rows, auth initialization and file storage remain local to that harness.
+Schema and migration contents determine the template key, including an explicitly
+selected predecessor migration directory. The existing
+`HAPPIER_E2E_SERVER_LIGHT_TEMPLATE_CACHE_DIR` override also applies to in-process
+harnesses; failure-path tests that need to run migrations use a fresh cache root.
 
 Cross-component composition tests that import another app's source use the existing `.composed.` filename segment. Preserve the lane suffix around that segment: for example, `feature.composed.test.ts` remains in a unit lane, while `feature.composed.integration.spec.ts` remains in an integration lane. Composition-only support modules use the same segment. Package TypeScript projects exclude `**/*.composed.*` so a package compile does not absorb another app's source graph; Vitest configs continue to select the files by their unit, integration, or database-contract suffix. Shared non-test contracts belong in a shared package instead of using the composition-test exclusion.
 
@@ -26,14 +38,26 @@ Dependency runtime JavaScript stays outside authored emission roots, including
 ambient declarations that self-reference their package's runtime subpaths.
 The public check derives these inputs without rewriting tracked membership lists.
 
+In 0.3 development, an explicit single-source-file `--noEmit` check through
+`scripts/workspaces/runTypeScriptCli.mjs` uses the existing `runtime-build`
+admission class for one imported graph. It does not use a focused-test
+reservation: one source file can import a large graph. Package/project checks
+and multiple-source-file requests retain their existing classes.
+
 The public UI typecheck generates typed routes with the installed Expo generator and
-Metro exclusions into `apps/ui/node_modules/.cache/tsc/router.d.ts`. All finite
+Metro exclusions into `.project/tmp/typecheck-declarations/projects/apps/ui/tsc/router.d.ts`. All finite
 partitions, including CLI's referenced UI declarations, consume this compiler-owned
 input; Expo's live `.expo/types/router.d.ts` remains the editor/watcher's output.
 This also lets these checks run without an Expo server or a synchronized
 `.expo` directory.
 
-In 0.3 development, `pnpm --filter @happier-dev/cli run test:unit src/api/artifacts/accountArtifactStore.test.ts` forwards the file selection through the routed script chain and runs it once. Explicit runner arguments, including file and test-name filters, bypass automatic sharding and the unit lane's unrelated native checks. An unfiltered unit run retains its shard/CI-part selection, native script tests and import-cycle guard. CLI unit aliases use source-test preparation. Explicit test-file requests retain the existing validation envelope; the complete lane uses the existing compilation envelope because it executes real compiler owners. Focused compiler-consuming requests use the explicit compilation-class wrapper inside a routed outer `hstack-exec` command, never a controller-local admission implementation.
+The SDK's native API-surface suites can run from source with
+`./apps/stack/bin/hstack-exec -- node --import tsx --conditions=happier-source --test packages/plugin-sdk/scripts/apiSurfaceCli.test.mjs packages/plugin-sdk/scripts/apiSurface.test.mjs`.
+That explicit source condition skips workspace package-dist preparation while
+retaining compilation admission for the suites' real TypeScript programs.
+Their publication fixtures prepare their own scratch-package declarations.
+
+In 0.3 development, `pnpm --filter @happier-dev/cli run test:unit src/api/artifacts/accountArtifactStore.test.ts` forwards the file selection through the routed script chain and runs it once. Explicit runner arguments, including file and test-name filters, bypass automatic sharding and the unit lane's unrelated native checks. An unfiltered unit run retains its shard/CI-part selection, native script tests and import-cycle guard. CLI unit aliases use source-test preparation. Explicit requests for up to ten existing test files use `focused-validation-cli` (2 GiB, the recorded single-file peak); the complete lane uses the existing compilation envelope because it executes real compiler owners. Focused compiler-consuming requests use the explicit compilation-class wrapper inside a routed outer `hstack-exec` command, never a controller-local admission implementation.
 
 Stack unit tests also accept explicit files: `pnpm --dir apps/stack run test:unit scripts/utils/test/test_collection.test.mjs`. Paths are relative to the Stack package, or absolute. The selection uses the normal preparation, serial Node runner and isolated Stack environment; missing files, directories and integration-test files fail rather than falling back to the full suite. With no files, the command keeps its complete unit-test collection.
 
@@ -43,12 +67,24 @@ Source-test tool requirements come from the selected package's optional
 `package.json#happierSourceTestTools` array of executable names, for both direct
 Vitest and package-manager requests. An absent declaration adds no prerequisite;
 a malformed present declaration fails visibly. Current CLI source declares Go.
-On POSIX, public source-test preparation stages current native custody through
-the existing Go build owner on each invocation; Go owns source/module/build-cache
-currentness. This phase uses joint package-dist admission and the existing
-`cli-dist-build.lock`, so it can wait for publication, then releases both before
-the test payload. Source global setup only consumes the prepared executable and
-fails visibly if it is missing; it does not compile again. Windows source global
+Routed `packages/tests` Vitest source tests that opt into the CLI source
+entrypoint also consume the CLI's tool declaration and prepare its host custody
+executables before the test runner starts.
+On POSIX, public source-test preparation (`prepareNativeCustody` in
+`apps/cli/src/test-setup.ts`) makes this Machine's Go process-custody helper and
+Rust Session holder current, each keyed on its recorded input identity and output
+digest. It logs one line per artifact, `[native-custody] <artifact> current|rebuilt
+<ms>ms`, where the time includes the build's `native-custody` admission wait. A Session
+holder build runs under its publication lock, so concurrent preparations of
+one checkout build stale inputs once and the others then find them current. The
+Session target artifacts (the Linux musl holders and target custody helpers, two
+cross builds each) are prepared only when the Vitest selection can include a
+placed-Session test (`SESSION_TARGET_TEST_FILES` in
+`apps/stack/scripts/utils/dev_targets/compiler_test_suites.mjs`; whole-suite,
+directory and name-only selections include them). Such a test calls
+`assertSessionTargetArtifactsCurrent` and refuses stale artifacts itself. Source
+global setup only consumes this Machine's prepared executables and fails visibly
+if one is missing or stale; it does not compile again. Windows source global
 setup retains native preparation because its public wrapper has no preflight.
 Artifact-consuming CLI Vitest validation retains its payload lease; source unit
 runs still do not build full CLI `dist`. Generator-only checks do not acquire this CLI lease.
@@ -58,7 +94,12 @@ starting another compiler inside a test body or hook.
 In 0.3 development, package-manager workspace aliases resolve their component
 through the selected workspace manifest before preparation and payload admission.
 `HAPPIER_EXEC_CONFIG_PATH` is an explicit execution-policy override and must be
-absolute. When selecting command execution policy, POSIX native and JavaScript
+absolute. In 0.3 development, `hstack dev-targets path`, `show`, and configuration
+mutations (including `placement set`) use that same file. An explicit `--stack`
+combined with the override is rejected before reading or writing configuration;
+unset the override to select a named stack. An inherited `HAPPIER_STACK_STACK`
+only supplies the default stack and does not displace the override.
+When selecting command execution policy, POSIX native and JavaScript
 dispatch validate that file through the canonical configuration loader; a relative, missing, unreadable
 or invalid override fails without default discovery, even with a warm projection.
 The cached native projection must name that same canonical absolute configuration
@@ -76,17 +117,104 @@ including lifecycle hooks: Server's prebuild and Plugin UI's public SDK
 toolchain check finish before the canonical TypeScript leaf admits compilation.
 Unresolved, cyclic or outside-repository script graphs retain conservative
 outer admission instead of assuming that a leaf owns it.
-An authenticated inherited dependency reader, like an inherited workspace
-publication lease, cannot wait for capacity or a foreign producer while holding
-that resource. The declaration phase of an already-admitted typecheck is the
-narrow exception: it reuses compilation capacity and may wait for package
-publication while holding only its dependency reader, with no inherited package
-writer. Native and in-process preparation use the existing custody owner to
+An authenticated inherited workspace publication lease cannot wait for capacity
+or a foreign producer while holding that resource. Native and in-process
+preparation use the existing custody owner to
 enforce this ordering. Simulated independent workers in tests use
 `buildNativeAdmissionFixtureEnv` so the containing suite's real custody does not
 cross their physical-worker boundary.
 
 ## Choose checks by the changed contract
+
+### Fresh entry graph loads (0.3 development)
+
+Run `pnpm run check:entry-loads` from the root
+to load daemon, CLI, Server, UI catalog, SDK browser, Stack browser-start preflight
+and cycle-sensitive Protocol schema graphs in separate fresh processes through hstack-exec AUTO. Each JSON line names the graph, source entry,
+status, elapsed milliseconds and, on failure, the first module location and typed
+loader error. Any failed graph makes the command exit nonzero; other graphs still run.
+The existing root-script equivalent is `pnpm run exec -- node apps/stack/scripts/perf/entry-load.mjs`.
+The command reads current source without rebuilding shared outputs. It reuses the
+CLI source preload, Server's import-only startup path, the UI catalog's platform
+harness, and the import-only phase of the SDK's browser bundle/evaluation validator. It does not start Stack
+services or request a shared Metro bundle. The browser-start graph runs the real
+`repo_local.mjs dev-targets browser start` wrapper with `--dry-run`, covering its
+startup imports without launching Chromium. The source-plugin UI producer graph imports
+`apps/ui/scripts/prepareSourcePluginUiArtifacts.mjs` under its production
+`happier-source` condition without invoking its artifact-writing main. Protocol graphs enter service placement
+and managed credential delivery directly so alternate import orders remain covered.
+UI catalog coverage includes the harness's
+native-platform substitutions; it is not device rendering proof. Separate process
+module maps are cold on every run; repeated timings can still benefit from OS caches.
+The SDK's separate Action/cancellation/cleanup scenario still runs in its existing
+validator suite. Existing package import-order, semantic and performance tests remain necessary for
+their narrower contracts.
+
+The exact-tree commit gate selects affected runtime entries from the queued
+packets' workspace dependency closure. Syntax, changed local imports, eager
+cycles, and lockfile checks read Git objects. One transient tree serves all
+selected runtime entries of a passing group. The gate publishes only when
+the expected parent matches the ref. Authors reconcile conflicts in
+generated files and in authored source. Broad entry and generated-output
+checks run in the rolling post-commit report.
+
+### P03 controller worktrees
+
+Create private P03 lane checkouts with `node scripts/workspaces/laneWorktree.mjs
+create <lane> --sparse=<repo-directory>` from the controller repository. The
+command creates a detached sibling of the controller checkout. It prints the
+absolute path, using the lower-case lane name with a leading dot. Use `list` to
+see registration and release state. From the controller checkout, route a check
+with `./apps/stack/bin/hstack-exec --repo="$lane_path" --target=nl3 -- <command>`
+using that absolute path. Existing nested checkouts can still be closed out by
+the owner. Create a sibling checkout for new routed work.
+
+Ordinary commit packets can prepare against the current ref while earlier
+tickets wait to publish. The gate releases a preparation slot when the
+check completes. A later packet can publish first only when the gate
+rechecks that its preparation and each preceding packet's overlap evidence
+are disjoint at the exact current parent. Overlapping packets keep their
+publication order.
+
+On Linux, a queued writer records its own PID, process start time, PID
+namespace, and stage in its ticket's `heartbeat` file. The gate uses the
+maximum recorded duration for that stage as its expiry threshold. When a
+stage has no recorded duration, the heartbeat still identifies the writer.
+When an identified writer's heartbeat expires, its supervisor reserves the
+same arrival, ends its own stalled worker, and retries the frozen packet.
+If its ref update already succeeded, recovery verifies that commit and
+finishes reconciling its index.
+
+When a lane needs a full controller checkout, pass `--allow-full-reason=<reason>`.
+The command reports the reason before creating the tree. Add `--with-install`
+when that full checkout needs its own tools for exact-tree publication. It
+installs the frozen lockfile offline with hard links to the
+existing host pnpm store, including development dependencies. It skips lifecycle
+scripts and builds. If the store is missing a locked package, creation reports
+the install failure and preserves the registered checkout.
+
+Running `node scripts/workspaces/laneWorktree.mjs sweep` also posts a board
+inventory of unregistered worktrees older than three hours with no observed
+open file descriptor or working directory. Removal of any unregistered
+worktree requires a separate orchestrator ruling.
+
+After the lane relinquishes the checkout and all users have exited, run
+`remove <path>` from outside it for immediate closeout or `release <path>` to
+allow a later pressure sweep. The lane owner or P03 orchestrator must make that
+release decision. Age and the absence of open files never confer release.
+Closeout keeps the HEAD, tracked changes and staged changes in the Git common
+directory's `p03-lane-archives/`. It can copy ordinary Markdown and text
+evidence or patches from the released checkout's `.project/tmp/`.
+Clean tracked fixtures are reproducible from HEAD. Closeout discards ignored
+dependency and build outputs in recognized locations. For protected-looking
+names under ignored `node_modules`, only generated pnpm task journals and
+files that share an inode with the corresponding controller dependency are
+eligible. Closeout confirms the opened path for hard-linked dependencies.
+Processes using the same dependency from outside the lane can keep running.
+Untracked or changed protected files, unclassified content, mounts and
+unavailable handle observations hold the checkout for the lane owner.
+`list` omits trees already removed from Git's worktree list, and `sweep` clears
+their registry entries.
 
 ### Primary workload standby preparation (0.3 development)
 
@@ -142,28 +270,78 @@ The development push Gate runs each non-UI partition through `pnpm run test:gate
 
 In 0.3 development, runtime worker bootstrap, runtime validation preparation, local `hstack` bundled-workspace preflight and the Stack unit runner prepare emitted workspace prerequisites in `source-dev` mode by default. Their package compilers use the existing `package-dist` envelope, reusing an authenticated parent admission when present. Explicit strict mode and public packing/publication still check semantics. Both UI patch stages request patch-package's `--error-on-fail`, so a mixed previously patched tree reaches the existing dependency owner's pristine re-extraction and retry rather than being admitted as ready.
 
-In 0.3 development, public package typechecks prepare their workspace-package
-prerequisites on the selected worker before compiling. The canonical workspace
-build owner verifies its content records, reuses fresh outputs without starting
-builds, and publishes stale prerequisites in `source-dev` mode. Prerequisite
-publication releases its leases and capacity before consumer compilation; it
-does not change the selected typecheck compiler or certify producer semantics.
-The parked declaration-only emitter remains unused. Authored CLI-to-UI source
-references retain their separate strict declaration preparation and the
-emitted-this-invocation guard for continuing after producer diagnostics.
+The development Linux heavyweight broker samples resources when an arrival has
+no existing memory-waiting demand, on slot releases, after disk reclamation and
+on shared recovery ticks. Further arrivals
+share that observation while memory demand is queued; withdrawing an unreserved
+waiter does not resample capacity. Placement and status reuse the same sample. Queued clients
+block on sockets; they do not start their own process-tree census, filesystem
+waiter record or catch-up poll. Relevant workspace-resource changes wake only
+blocked demand that consumes those resources. Replacing the launcher affects new
+invocations; already-running shells retain their parsed code.
+
+In 0.3 development, finite daemon Plugin UI preparation during a source reload
+uses `source-reload` admission at producer priority, ahead of validation, focused
+tests and typechecks. The broker uses the destination's observed memory peaks
+and CPU history. With no history, preparation starts with a 7.5 GiB memory
+reservation and a three-worker ceiling. Under CPU pressure the broker can grant
+fewer workers, and the esbuild Go service receives exactly the reserved count
+through `GOMAXPROCS`. Priority never preempts active work. Reload coordinators
+still delegate admission to finite producers.
+The repo-dev producer's own current-checkout server and default-daemon startups
+inherit that precedence with their existing `source-bundle` resource envelope.
+A queued client retains its submitted class: relaunch it to adopt a changed
+classification. A long-lived broker must adopt updated priority policy too.
+
+In 0.3 development, public package typechecks resolve first-party workspace
+exports to their TypeScript source through `happier-source`. The shared compiler
+runner uses the canonical workspace source-export mapping, including when an
+installed workspace copy is stale. Source consumers do not build dependency package-dist
+outputs or acquire their publication leases. A consumer can explicitly map a workspace
+export to `.d.ts`, `.d.mts` or `.d.cts` targets in its authored `paths`; these declaration
+boundaries take precedence over source mappings and use the existing workspace declaration
+preparation owner before compilation. The server uses this boundary for plugin-ui because
+its bundled React renderer consumes a package with its own JSX compiler environment.
+Other TypeScript dependency bodies are checked under
+the consumer's compiler options and ambient environment; their diagnostics are
+reported without filtering. JavaScript exports retain their authored source
+declarations, such as `.d.mts` sidecars, rather than generated dist declarations.
+Generated sources, including UI typed routes and
+Server clients, remain prerequisites. Builds, shipped declarations and release
+validation keep their existing compiler and publication paths.
+Direct `--declaration --emitDeclarationOnly` invocations also retain their
+authored package output boundary and ordered, current dependency preparation;
+they are genuine emitters, not source-only checks.
+Cached emitter configs resolve package self-imports through the authored source
+export map, so declaration output never becomes its own input during replacement.
+Authored UI/CLI compiler partitions and CLI-to-UI private-alias composition
+retain their existing declaration preparation and emitted-this-invocation guard;
+they do not restore package-owned environments for shared dependency bodies.
+
+Genuine staged plugin `build:ui` prerequisites use the UI artifact compiler's
+same workspace-source resolver and `happier-source` export condition. Node's
+source preload alone does not select the bundler's imports. These repository
+builds therefore do not require a dependency's dist to be current; the SDK's
+public installed-package UI build command is unchanged.
 
 The development-only `remote_validation_preparation.mjs --typecheck-batch`
 command explicitly prepares and reads on one selected worker. Repeat
 `--component-relative-dir=PATH` for consuming components, then supply `--` and
-the finite reader command. It collects the union of canonical producer resources
-before native admission, publishes strict prerequisites sequentially using
-authenticated inherited custody, completes each consuming component's bundled
-sync, then runs the reader. Graph changes unwind admission before the existing
+the reader command. It uses the same canonical producer transaction, collecting
+the union of producer resources before native admission when publication is
+needed. It publishes strict prerequisites sequentially using authenticated
+inherited custody, completes each consuming component's bundled
+sync, then releases publication custody before independently admitting the reader
+on that same worker. A long-lived or watch reader therefore retains no producer
+publication locks, and a reader failure does not retry producer preparation.
+Queued controllers that still delegate a reader to the publication worker fail
+before publication and must be rerun from current source.
+Graph changes during preparation unwind admission before the existing
 single trailing pass recollects resources. This explicit validation command is
-not enabled in automatic public dispatch.
+also available for explicit multi-component validation.
 
 In 0.3 development, `runTypeScriptCli.mjs` records each completed finite
-`noEmit` package invocation in the ignored package-local
+typecheck (including its declaration-only partitions) in the ignored package-local
 `node_modules/.cache/typecheck/diagnostics.json`. It prints `N new in touched
 paths` against the previous completed invocation with the same authored project
 set. If that local snapshot is missing, malformed or has a different project set,
@@ -200,7 +378,7 @@ It neither grants a diagnostic allowance nor changes the root compiler-baseline
 policy. Snapshots belong to the execution host and describe its moving source
 view; they do not establish freshness of consumed declarations.
 
-After a failed compilation, the reader checks producer records in dependency
+After a failed emitting compilation outside the source-typecheck path, the reader checks producer records in dependency
 order and appends one hint line after the compiler diagnostics for the first
 noncurrent producer, with one explicit rebuild command to run from the repository
 root. This runs on the worker and reaches the caller through `hstack-exec`, and
@@ -209,8 +387,9 @@ build mode, so fresh unchecked development output is not mistaken for stale
 content. The hint does not establish
 that stale declarations caused the failure; passing checks do not run this
 diagnostic or certify producer freshness. The hint itself never rebuilds or
-retries; public typechecks already prepare prerequisites before compiling.
-If declaration-shaped diagnostics remain, the explicit preparation command can
+retries. Source-consuming typechecks do not inspect dist freshness or
+suggest rebuilding dependency declarations after a compiler failure.
+For explicit declaration-consuming checks, the preparation command can
 be used for producer repair. Typical symptoms are a missing export or property that
 exists in the producer's source, and `node_modules/.cache` names in consumed
 declarations. Rebuild in dependency order: Protocol, then plugin-sdk, then
@@ -225,6 +404,57 @@ startup while that source preparation refreshes in the background. Cold startup
 waits only for its source asset preparation and dependency admission. Explicit
 `ensure:workspace:built --artifact` still owns package preparation.
 
+In current 0.3 development, the Stack Expo supervisor recovers from an actual
+child exit and retries failed dependency preparation, cold source preparation
+and initial launches with its existing capped exponential backoff while the
+Stack is running. Explicitly disabling supervision or setting its restart
+attempt control to zero still disables recovery. A replacement waits for the
+previous child's process completion; failed PID publication has one retry
+owner. Closing the supervisor cancels replacement admission if it is still
+waiting for a dependency writer. Each automatic relaunch logs
+`dev Expo restarted (auto)`.
+A slow Metro HTTP response does not terminate the live process:
+bundling can delay `/status` under load. A live process that remains wedged
+needs intervention by its lifecycle owner. Dependency reload and the existing
+heap policy retain their own triggers.
+
+In current 0.3 development, managed Expo launches request one near-limit heap
+snapshot with `--heapsnapshot-near-heap-limit=1` and direct it to the owning
+Stack's `logs` directory through `--diagnostic-dir`. This leaves the configured
+old-space limit unchanged. The capture takes effect after the owning Stack
+runner is reloaded; it does not enable an inspector or restart a running Metro.
+With transformer worker threads, Node's
+[memoryUsage contract](https://nodejs.org/download/release/v24.21.0/docs/api/process.html#processmemoryusage)
+makes RSS process-wide while `heapUsed`, `external` and `arrayBuffers` cover only
+the calling isolate. A flat main-isolate
+heap therefore does not establish that transformer heaps are flat.
+
+Managed Stack Expo children carry the explicitly selected Stack name, env-file
+binding and infrastructure process kind, even when launched from a coding
+session. Self-restarts publish their current PID and process-instance identity
+through the existing Expo state file. Replacement uses that record and keeps a
+stable port pinned; missing listener identity never grants permission to reuse
+an occupied port. A failed stop reports its actual reason and any signal sent,
+rather than treating every retirement failure as an ownership refusal.
+When recovery is explicitly disabled or a failure is non-retryable, startup
+reports a terminal stop with the failure code, observation reason and recovery
+disposition; it does not schedule another admission probe.
+Source edits to this supervisor take effect when its owning Stack runner is
+reloaded; replacing only the Expo child leaves the parent's imported code in use.
+
+Metro 0.83.5 passes `resolver.blockList` to its file-map crawler and watcher.
+The UI config excludes package-manager shims and `.pnpm-task-run-state-v1`
+directories themselves, including transient lock children, while retaining
+ordinary dependency-store files. Stack runs keep Watchman disabled; Metro's
+native watcher is macOS-only, so Linux uses FallbackWatcher. The root dependency
+watch roots remain needed for resolved dependency files and their SHA-1 hashes.
+
+The owner-death watchdog observes the runtime JSON without importing lifecycle
+or dependency-preparation modules. Cleanup loads the canonical stop owner only
+after owner death, avoiding a mix of an earlier cached dependency module and a
+newly edited cleanup caller. The stop owner still authorizes the recorded owner
+incarnation before terminating any process.
+
 Package-artifact publication admits its selected plugin compiler outputs through the existing
 workspace dependency build owner before the generator consumes them. This also prepares missing
 `dist` on a cold AUTO replica; check-only projections and compiler-input generation do not compile
@@ -236,17 +466,25 @@ the existing single trailing pass instead of admitting a new manifest with an ol
 
 Both `source-dev` and `qa-runtime` package builds compile captured inputs, so edits during compilation do not require a quiet checkout. The output record identifies the captured inputs; later edits demand a subsequent build rather than being marked current by the completed build. Ordinary strict publication builds retain their live-input drift fence.
 
-Development startup separately admits intact last-green output through
-`scripts/workspaces/ensureWorkspacePackagesBuilt.mjs`. Source server admission
-checks the recorded dependency closure and its complete emitted import graph
-without demanding current source fingerprints. Daemon runtime probes and Expo's
-source inventory feed that same startup policy. Refresh failures preserve
+Development package startup separately admits intact last-green output through
+`scripts/workspaces/ensureWorkspacePackagesBuilt.mjs`. In 0.3 development,
+live source server and daemon starts resolve current inputs through
+`buildSourceRuntimeBundle` and its existing producer. Completed captures are
+reused when their inputs still match; source and installed dependency changes
+prepare a replacement before launch. Controlled QA keeps its explicit revision
+and declared overlay selection. Daemon runtime probes and Expo's source
+inventory feed the package startup policy. Refresh failures preserve
 availability; cold, damaged, dependency-incoherent, and strict/artifact preparation
 still block. Test startup availability separately from successful refresh and
 the lifecycle owner's adoption of the next build. Recovery watches derive transitive package inputs from the same
 workspace graph as build admission, including compiler dependencies. Compiler
 and missing-source diagnostics can wait for those corrections; wrapped Expo
 errors retain their component target, and OS/configuration exits fail fast.
+An explicit development-server restart deploys FINAL migrations from the current server checkout before retiring the
+incumbent. It never deploys the older retained catalog. Shared-database consumers
+check that current catalog against their source ledger without deploying; a
+failed deploy or missing migration refuses the restart. PGlite keeps its existing
+exclusive-lock restart lifecycle.
 Finite publication workers stream package start/done events through the
 existing process transport before their terminal result, so CLI progress and
 active-package failure reporting observe compilation while it is running.
@@ -265,34 +503,184 @@ project-root cache partition remains required because Router transforms embed it
 
 The Stack unit runner isolates product state and caches without dropping its executor placement or authenticated admission identity. Tests simulating a different worker isolate that worker's OS admission state and package-manager executable paths through the canonical boundary fixtures instead of sharing the real host's reservations.
 
-Remote dependency bootstrap reuses the existing per-install dependency refresh lock and checks freshness again after waiting, so same-input callers share the completed installation. In 0.3 development, both remote command entry points finish dependency and workspace preparation before reserving the payload's heavyweight admission envelope. Preparation's compiler leaves retain their own admission. This order lets a dependency/build lock holder obtain admission while another command waits for that lock. Dependency waiters remain behind a live installer without an acquisition deadline; a delayed JavaScript heartbeat during synchronous package-manager work does not permit replacing that owner. The existing lock owner still reclaims exited installers and stale malformed lock records. A package-manager install running under that writer lock receives its environment from the lock owner: the writer's custody, so first-party workspace postinstall builds that take read custody of the same lock inherit it instead of waiting on the install that runs them, and `HAPPIER_INSTALL_SCOPE=cli` unless the caller set a scope. Native admission decisions reclaim dead owners and owner directories with an unreadable or incomplete process identity under the existing capacity lock; read-only memory samples do not mutate those records.
+In 0.3 development, `dependency_refresh.mjs` owns dependency readiness for remote
+bootstrap, Stack startup, development reload and local validation. A mismatch
+runs `pnpm install --frozen-lockfile` in place under one exclusive writer lock,
+then checks and repairs mandatory outputs. A second writer waits and rechecks
+freshness before installing. Starting commands and source CLI selection wait for
+an active installer. On remote execution, finite import scopes and source launch
+waits also refresh a previously admitted pnpm tree when synced dependency inputs
+have changed. They use the same frozen installer before taking reader custody;
+an inconsistent lockfile fails with the existing typed installation error and
+is never relocked remotely. Concurrent consumers share a failed attempt too;
+the failure records its input identity, so unchanged inputs keep the typed
+refusal while a later synced correction can install. Cold trees retain explicit
+bootstrap, and refresh-disable flags remain effective.
+Command admission and long-lived source CLI execution hold
+no dependency reader lease. Each entry-load graph takes the owner's shared reader
+scope for its actual imports, releases it when the graph finishes, and checks
+publication again before the next graph. Both
+remote command entry points finish dependency and workspace preparation before
+reserving the payload's heavyweight admission envelope. Preparation's compiler
+leaves retain their own admission. Existing refresh-disable flags and resource
+admission remain in effect.
 
-Shared dependency-reader timestamps advance on join/release, not periodically;
-heartbeat age alone is not proof of departure. On Linux, the canonical PID observer
-also recognizes a positively observed zombie as departed even while signal0 succeeds.
-Stopped or blocked live processes and unavailable procfs evidence retain conservative
-liveness; this adds no heartbeat-expiry eviction policy.
+Native Node tests derive workspace preparation from their reachable authored
+imports through `nativeTestInputs.mjs`, rather than the containing app's full
+dependency closure. Installed third-party imports retain dependency readiness
+and ordinary validation admission without preparing unrelated workspace dist.
+Built-in/source-only tests retain their smaller measured envelope; subprocess
+helpers retain ordinary validation admission. First-party package imports,
+including installed copies, emitted imports, incomplete graphs and opaque
+module loaders retain component preparation. Local execution reports the pending
+workspace-preparation phase before payload admission, then reports readiness.
 
-In 0.3 development, local validation preparation reads dependency readiness through `dependency_refresh.mjs#assertDependenciesReady`. Stale, missing or damaged dependencies, incomplete UI postinstall outputs, and an active installer return `HAPPIER_DEPENDENCIES_NEED_REFRESH` before installation, repair or lock-queue registration. An active installer diagnostic includes its PID and held/heartbeat ages. Refresh/skip/service settings do not grant validation mutation authority; an explicit refresh remains with the canonical dependency owner and its [Stack and Expo dependency barrier](binary-runtime.md). Bootstrap defaults to local admission, and both remote command transports explicitly select worker preparation. A worker refresh returns `HAPPIER_DEPENDENCY_STACK_START_IN_PROGRESS` while a live source-start marker covers preparation, spawn and readiness; retry after the start completes. Worker source-test/typecheck preparation instead waits for a foreign marker's readiness or failure cleanup, outside dependency custody and writer priority, then rechecks under the same lock. A caller's own Stack marker retains refusal, and cancellation closes the wait. Running Stack runners and retained server/daemon processes do not block refresh. Successful refresh prints their Stack names and records `stacksNeedingRestart` in dependency readiness for restart at the owner's next boundary; warm validation remains a reader.
+Prepare dependency-input changes as one apply step. In an isolated sibling
+checkout with its own dependencies, edit the workspace configuration, manifests
+and patches, then run `hstack-exec --local "--local-reason=updates the authoritative lockfile" -- pnpm install --lockfile-only`
+(or `pnpm i --lockfile-only`; add `--no-frozen-lockfile` when CI requires it).
+Finish and validate the lockfile there before publishing any of those inputs.
+The dependency applier publishes the complete workspace/manifest/patch and
+lockfile change together at one synchronization boundary, before workers can
+sync or start jobs; never publish the configuration first and regenerate the
+lockfile in the shared checkout afterward. Keep source synchronization paused
+for that apply if it could run between the file replacements, and resume it
+only after the complete input set is present. Scope synchronization operations
+to the intended checkout; scratch release operations must explicitly set
+`HAPPIER_STACK_SYNC_SOURCE_DIR` to the scratch source.
 
-Declared installation-input directories track executable lifecycle scripts and assets, excluding conventional `.test`/`.spec` JavaScript and TypeScript files. The dependency owner ignores those test entries in existing v6 readiness snapshots too, without rewriting admission or installing. Editing, adding or deleting a lifecycle test therefore leaves unchanged installed bytes admitted, including during another Stack's pending start. Executable script, asset, manifest, lockfile and toolchain changes still require their existing freshness checks.
+Lockfile-only pnpm installs are dependency-input writers: they run on the
+source authority under the existing exclusive dependency writer lock, without
+first preparing installed dependencies. Ordinary installs, including frozen
+installs, retain their dependency bootstrap. The writer does not mark the
+installed tree ready; the next dependency preparation validates the new input
+set through the unchanged frozen install owner.
 
-Scriptless bootstrap remains for synchronized replicas. Every worker role completes UI's canonical `postinstall:real` under dependency admission after an install, including forced package repairs. Readiness verifies every applicable UI patch in both hoisted and app-local copies, enriched-markdown's generated JavaScript/WASM outputs, and mandatory postinstall assets before publishing the installed tree. Healthy warm preparation only reads dependency bytes. Warm output repair preserves the installed tree's existing full admission when no extraction occurred. Missing markdown artifacts are repaired through the existing postinstall patch owner before its strict all-package patch pass; they do not require re-extracting healthy dependencies. Dependency-lock consumers, including Expo startup, use the existing workspace wait notifier to report the holder while waiting.
+Install lifecycle commands default `HAPPIER_INSTALL_SCOPE` to `cli` unless the
+caller chooses a scope; owners prepare other component outputs explicitly.
+Native admission decisions reclaim dead owners and owner directories with an
+unreadable or incomplete process identity under the existing capacity lock;
+read-only memory samples do not mutate those records.
 
-Finite runtime, source-web and workspace-package producers include dependency custody in the existing joint native admission transaction. A busy capacity decision releases dependency and publication scopes before waiting, then retries through that same owner. Stack run/start, remote validation and named workspace preparation must not hold the dependency scope around children queued for native admission. Admitted children inherit dependency custody through their final captured-input read and cleanup; parallel descendants reuse that custody rather than waiting on their parent. Dependency refresh therefore cannot replace the installed bytes consumed by a running finite build.
+Install identity covers the lockfile, workspace YAML, registered patches,
+manifest dependency fields and install lifecycle scripts, `packageManager`,
+`engines`/`os`/`cpu`, and the Node ABI, platform and architecture. Unrelated
+manifest fields, UI build-tool source and Prisma schemas do not trigger an
+install. UI `installFreshnessInputs` belong to task-specific postinstall output
+freshness: changing one reruns the affected output task. Prisma output freshness
+belongs to the server's generated-client producer.
 
-A dependency scope shares finite exports and read-only verification concurrently.
-Its existing JSON owner records each active reader; the existing short ticket
-registration lock serializes joins, releases and writer admission. A queued
-dependency refresh blocks new independent readers, then runs exclusively after
-all current readers finish; writers retain FIFO order. Healthy Stack startup
-verifies installed admission under shared read custody without joining the mutation
-queue. Warm worker source tests and typechecks use the same read custody and retain
-the installed admission marker; they request a writer only when installed inputs
-or mandatory UI outputs need refresh. Component-owned output preparation remains
-separate from dependency freshness, while missing patches/assets and stale installed inputs still use the
-canonical writer. Already-loaded untyped lock owners remain conservatively
-treated as possible writers by read-only verification.
+Every worker role completes UI's canonical `postinstall:real` after an install,
+including forced package repairs. Readiness verifies applicable UI patches in
+hoisted and app-local copies, enriched-markdown's JavaScript/WASM outputs and
+mandatory postinstall assets before publishing the readiness marker. Worker
+installs also prepare server-generated clients for every role before publishing
+readiness. Local preparation repairs Prisma outputs when the consuming
+component needs them; source server preparation does so before capture.
+Healthy warm preparation only reads dependency bytes; missing
+outputs use the existing output repair owners. Missing markdown artifacts are
+repaired through the postinstall patch owner before its strict all-package
+patch pass, without re-extracting healthy dependencies. A failed frozen install leaves
+the readiness marker unchanged and raises a typed error naming the pnpm cause.
+Frozen validation errors for inconsistent lockfile importers or patch
+configuration leave the existing tree intact. A later linking or lifecycle
+failure may already have changed installed files; correct the cause and rerun
+preparation. The refresh owner never deletes or renames `node_modules`.
+
+A checkout can switch to dependency generations (owner ruling 2026-11-17,
+"Atomic dependency installs"; development tooling only). `adoptDependencyGenerations`
+in `apps/stack/scripts/utils/proc/dependency_refresh.mjs` runs once per host as an
+ordinary writer on a current tree. It moves every project's `node_modules` into
+`.happier/deps/node_modules/<generation>/` (ignored by Git and every Mutagen session) and leaves a relative symlink at each path.
+The root `node_modules` stays a real directory: pnpm 12 keeps its task-run state
+there and refuses `pnpm run`/`pnpm exec` when it is a link. Only its pnpm entries
+(`.bin`, `.modules.yaml`, `.pnpm`, the workspace state, every package or scope)
+move, each leaving a symlink. Caches, pnpm's task-run state and Happier's markers
+stay real there and survive every switch, as they did in-place installs. The
+`.happier-dependency-generation` link names the current generation.
+From then on, a refresh installs into a new generation: a shadow workspace whose
+project directories link the real sources. Readers keep entering and are never
+drained while it installs. When the install succeeds, the owner points workspace
+links at the real projects and closes reader entry. It then marks the mutation
+and switches each project link, then each root entry, then the current-generation
+link (one rename per path, so every path always names a complete generation).
+Root entries of older generations that the new one lacks are removed. A real
+entry a hand-run `pnpm install` wrote over a link moves aside into the
+container's trash and is replaced. Output
+preparation runs on the new generation as before. A failed install never
+switches, so the live tree and its marker stay as they were. The failure is
+recorded with `liveTreeIntact`, so consumers don't retry the same inputs. The
+replaced generation stays while any reader registered before the switch is
+alive, and while any Stack process running on this checkout at the switch is
+alive (a server or daemon loads modules lazily without custody; Node caches the
+real paths it resolved, so it would fail once its generation is gone). A Stack
+or Expo process counts only when the runtime lifecycle owner trusts it (its
+recorded start witness and the Stack's launch binding); a recycled PID left in a
+stale state file is not a running Stack and pins nothing. Reader
+records carry the generation they entered on; the switch writes a retention
+record per live Stack process, which writers never drain. The writer prunes
+after it releases, and every reader of a generation-managed tree prunes on exit
+(one directory read when nothing is retired).
+A plain `pnpm install` would rewrite the live tree in place (and write through
+root links into the current generation), so forced repairs (UI patch restore,
+pkgroll) install into a generation too.
+The borrowed-tree detector in `dependency_refresh.mjs` also recognizes a real
+`node_modules` containing scope symlinks into another checkout. Such copies
+cannot acquire a dependency writer: they receive
+`HAPPIER_DEPENDENCIES_BORROWED` before installation. Use the owning checkout or
+an independent installation. pnpm imports pristine scoped packages before its
+workspace-link step; a failure there can otherwise leave the lender's published
+generation without its patch overlays.
+`pnpm install --lockfile-only` still works. Windows directory junctions can't
+be replaced atomically, so adoption refuses on Windows.
+
+Agent hooks protect primary-checkout patch files and `patchedDependencies`; prepare changes in an outside worktree and hand the diff to Systemic.
+Only the dependency applier sets `HAPPIER_DEPENDENCY_APPLIER=1` in its hook environment when applying the complete validated change.
+
+In 0.3 development source, the primary dependency refresh owner can recover an
+escaped edit to an already registered patch after a frozen install reports
+`ERR_PNPM_LOCKFILE_CONFIG_MISMATCH`. It substitutes the locked patch digests into
+its existing readiness identity to prove that registrations, manifests, runtime
+and lockfile are unchanged. Each changed file must start with `diff --git`, and
+`pnpm patch` must apply it to the pristine locked package before the owner runs
+one script-free lockfile-only install and retries the frozen install once under
+the same writer lock. The owner logs the patch paths and publishes
+`patchHashRelock: { patches, at }` in the dependency generation state. Missing
+admission evidence, unsupported lockfile shapes, changed dependency inputs and
+invalid patches retain the ordinary failure path. Remote bootstrap and remote
+installers never self-relock; they receive the primary lockfile through Mutagen
+and retain their existing retry behavior. The literal edit hook remains a
+preventive guard, and deliberate dependency changes still follow the applier
+procedure above.
+
+Refresh reports `stacksNeedingRestart` for running Stacks; their owners restart
+them at the next boundary. Development Expo retains its Metro process and
+observes dependency writes through Metro's watcher. Package metadata and link
+changes recheck existing graph resolutions; they do not invalidate every
+transform. Changed source files still use normal incremental transformation.
+Metro's file-map batches, graph construction, dependency queries and HMR
+updates share the refresh owner's finite dependency reader boundary, so they
+wait while an installer changes packages. DeltaCalculator admits each executing
+graph read after its current-build wait; queued HMR requests hold no reader lock.
+The active read retains exclusion until it settles, then releases it before the
+next queued read is admitted. The file map reconciles each changed
+path from the completed tree and keeps unchanged contents out of graph updates.
+The Node fallback watcher renews directory handles when installation replaces
+their filesystem identities, preserving later package-file notifications.
+The watcher and `/status` remain available during that wait. A failed installation
+leaves its generation unpublished; new readers report the refresh owner's typed
+installation or readiness failure until a successful repair.
+Queued file-map work waits for the owner's next publication, including a repair
+that writes no package files; it holds no dependency reader while waiting.
+Already admitted readers and the installer's own prerequisite work reuse their existing
+admission. Pending starts and foreign Expo processes do not veto installation.
+
+Finite source bundles, web exports and captures compare dependency marker
+identity and writer activity before construction and before publication. If the
+identity changed or a writer ran between those checks, the producer discards
+the candidate and rebuilds once. This protects cached artifacts without keeping
+a dependency reader lock through capture or compilation. Component-owned output
+preparation and package publication/resource admission retain their own owners.
 
 JSON lock holders and waiters publish complete owner records atomically.
 Wait observation ignores unrelated directory writes and existing-ticket
@@ -300,30 +688,500 @@ heartbeats; ticket joins/removals, holder changes and the existing catch-up
 still drive admission and departed-owner recovery. When a queued writer blocks
 a free lock, the wait diagnostic identifies that queued owner explicitly.
 
-Native Linux liveness rejects unreaped zombie and dead process states even when
-the PID and start token still match. The existing admitted-tree observer keeps
-a terminal wrapper's reservation while an authenticated live payload survives;
-no remaining live workload permits reclamation. Admission logs successful owner
-reclamation and removes terminal waiters from queue ordering. Sleeping, blocked, stopped and
-orphaned live work retains its reservation: age, low CPU and a missing launching
-shell do not prove that its protected workload has ended. Validation concurrency
-is constrained by the existing memory envelopes and FIFO/backfill policy rather
-than a fixed one-job slot.
+In current 0.3 development, the broker's memory sample uses the lower of host
+`MemTotal` and the finite `memory.high`/`memory.max` limits of the launcher's
+`happier-jobs.slice`. Available memory is the lower of host `MemAvailable` and
+cgroup headroom (`limit - memory.current`, clamped to zero). Queued admission
+clients whose own cgroup is inside that slice (remote dispatch wrappers run there)
+return their PSS to that headroom; clients elsewhere receive only the host credit.
+The provisioned `MemoryHigh=80%` is why broker availability sits below host
+`MemAvailable` (nl1: a 100.2 GiB slice limit on a 125 GiB host). An absent or
+unlimited jobs cgroup retains host sampling. This source feeds capacity refusals,
+achievable memory and reservations; callers do not apply separate limits.
+Existing broker processes load this change only on replacement through the
+client-owned socket succession path.
+
+In current 0.3 development, the Linux host admission broker owns capacity and
+arrival order within each priority tier, with head-floor reservation and backfill. CPU reservations share
+that queue and each slot's lifetime with memory. The broker reads the OS's
+available logical-core count once at startup. Each offer pass subtracts held
+reservations and the current Linux runnable count, excluding the sampling broker
+and runnable threads attributed to admitted job scopes. This counts work outside
+admission, such as database and stack activity. The queue head can ignore outside
+CPU pressure when the host has no active slot or the head has waited through its
+reservation delay. It still needs enough unreserved memory and physical cores.
+When an aged head fits memory, it has priority for the next CPU release that can
+fit it. Each host allows one pressure-exempt offer or active slot at a time.
+That slot reserves memory and CPU immediately, and the exemption survives broker
+succession on the existing lifetime socket. Other offers count outside pressure.
+Existing slot and resource events wake CPU waiters. The resource catch-up also
+checks external CPU pressure while it blocks a waiter and refreshes memory before
+making an offer.
+A request larger than the host receives
+`HSTACK_CPU_CAPACITY`; a nonwaiting request without current room receives
+`HSTACK_CPU_BUSY`.
+
+For duplicate-demand measurement, run the native admission client with
+`--root=<host-admission-root> --queue-snapshot` on a Linux execution host.
+The sample includes waiting entries and terminal completions observed in the
+last 15 minutes of this broker's lifetime. `observedSince` and `sampledAt`
+describe the covered interval. A complete key uses one of an entry's Git
+`treeIds` and its `commandDigest`. The digest covers the command, working
+directory, and selected inputs without publishing their names.
+Exact-tree compiler workers and commit-gate steps supply the Git tree IDs
+they judge. Ordinary registrations use the checkout's HEAD tree. The launcher
+carries that baseline to Git-free mirrors. It identifies the committed revision
+and can group runs whose working trees have different uncommitted contents.
+A Git-free command with no source baseline or an older client can still report
+an empty `treeIds` array. Count those entries as unknown. Admission continues
+to schedule each request independently.
+
+A nested Linux command uses the parent's grant when it retains the admission
+environment. If it sends a new acquire request, the broker checks the
+requesting PID's ancestry against its live and recovered slots and refuses with
+`HSTACK_ADMISSION_INHERITANCE_REQUIRED` before it enters the queue. An acquire
+connection that repeatedly ends before an answer waits for a socket change,
+with the existing catch-up interval covering abrupt broker death. The original
+arrival survives a reconnect. Succession loads the broker check for retained
+clients. The reconnect change takes effect when a client process starts.
+
+Every admission class declares a finite cold worker count. A destination with
+successful CPU history for the exact command and project selection uses its
+nearest-rank p95 with 50% headroom, rounded up to a whole core and capped by
+destination capacity. Each sample divides the payload's cgroup CPU usage
+delta by its elapsed run time. For a new command, focused validation and native
+source/custody start at one worker, a source-bundle producer starts at two, and
+validation and entry loads start at three. Parallel TypeScript starts at six
+workers, or seventeen for Rust UI. Explicit single-threaded TypeScript uses a
+two-core limit. The admitted count controls TypeScript 7, Go, esbuild, Bun,
+pnpm child concurrency, Node's test runner, and Vitest. Expo export and reload
+preparation can launch with fewer workers when that makes their request fit.
+
+On succession, the broker adopts live slot charges before offering capacity to
+reconnecting waiters. A zero or absent legacy charge uses the largest cold class
+cost until the retained client provides a known class identity. The launcher
+does not restart a live broker, stack or daemon.
+
+Only a waiter whose minimum demand fits the broker's achievable memory and
+capacity after runnable CPU pressure can reserve as head. Larger waiters keep
+their arrival order and become eligible when their resources recover; non-admitted pressure must
+not block smaller fitting work. When a request becomes head, capacity already
+free remains available to fitting younger requests, in arrival order. Memory
+and CPU released by this broker's slots remain reusable until the head has waited
+22m24s. This bound is the nearest-rank p95 of 63,482 successful targeted-validation
+wrapper durations measured on 2026-11-13; those durations include preparation and
+admission, so it is an opportunity window rather than a payload runtime estimate.
+After that bound, a head also needs its floor to fit current unreserved memory
+plus releases expected within the next 22m24s. Slots past their p99 or with a
+recorded p99 farther away supply no projected release for this decision. The
+waiter keeps its arrival and any earned pledge while smaller jobs use the idle
+capacity. Subsequent releases, including recovered slots, are then pledged up to the head's
+minimum floor. The pledge is lent (EASY backfill) only to a waiter whose recorded
+run-time p99 ends before the head's projected start and whose floor fits in the
+free plus pledged memory. The projected start comes from the same service-order
+simulation as AUTO placement's expected start: admitted slots release at their own
+p99 (or now when unknown or overrun), so the head still starts on time. A waiter
+without duration history cannot borrow an active pledge. Borrowed memory returns to the pledge
+on release. A backfilled waiter's client logs `[preferred-execution] admitted as a
+backfill (…, borrowedKiB=…, headStartInMs=…)`, and the broker status counts them
+(`backfillCount`, since the broker started). The pledging waiter is told what it
+holds (`held`) and resends it when it re-registers with a successor broker, so a
+succession does not restart the head's pledge at zero. No new timer or tunable is used. The head is offered capacity first
+as soon as it fits. Its pledge clears on admission, refusal, withdrawal or
+replacement by another head. Status and read-only admission checks deduct the
+same pledge from unreserved memory and CPU. A focused validation may use
+unpledged capacity behind a CPU-blocked head. The head retains its exclusive
+CPU-pressure exception and earns the usual pledge as slots release. The sample exposes head age,
+`reservationDelayMs` and `reservationActive` alongside `reservationKiB`.
+
+On Linux, the exact-tree entry-load subprocess and its descendants run in a
+user-systemd governor scope with a 6 GiB hard limit. This is twice the measured
+2.672 GiB peak process-tree RSS, rounded up to a GiB. A scope launch failure or
+cgroup memory exhaustion makes the check unavailable. Exhaustion names the
+active graph or the group running at that point.
+The TypeScript launcher refuses package compilation in commit-triggered entry
+loads. The rolling worker owns package typechecks.
+
+The 0.3 rolling scheduler compiles affected packages, including directly
+changed plugins, at the newest HEAD when their turn starts. It probes
+intermediate revisions only to attribute new diagnostics. The runtime entry
+check and its first-parent attribution use a separate rolling lock and worker
+worktree, sharing the worker's Git object store and existing `gate-entry-loads`
+admission. Attribution reuses judgments for identical Git trees. The board
+reports a pass that leaves its previous verdict in place and reports pending
+runtime attribution. Only a green runtime verdict can advance the QA green
+check. The broad entry,
+bundle, and export report compares HEAD with its last checked revision. It
+records the HEAD verdict before probing for the introducing commit. Attribution
+requires a matching failure against that commit's exact parent. If a probe
+cannot complete, the report names the checked HEAD and leaves the culprit open.
+
+To request an exact compiler delta and broad entry report for a landed commit,
+run `node scripts/workspaces/commitGateTypecheck.mjs --report --commit=<sha>`.
+The rolling scheduler alternates one exact request with one pending HEAD scope.
+Green rolling verdicts supersede exact checks when their first-parent ranges
+cover the request and its checked workspaces or broad inputs. The scheduler
+runs any uncovered checks against the selected commit's parent. Both replay
+and subsumption are recorded in `verdicts.log`.
+Each verdict turn also allows one attribution probe. An unfinished bisection
+keeps that share until it resolves or yields on unavailable evidence.
+When a full verdict rotation leaves a pending scope's checkpoint unchanged,
+the verifier logs `ROLLING-STALE` and alerts P03 ORCH and Systemic once for that
+checkpoint. A deferred scope uses its next eligible recovery turn to check the
+latest HEAD. If recovery fails, the verifier logs `ROLLING-STALLED` and keeps the
+last judged checkpoint. Compiler diagnostics outside the judged tree make the
+affected workspace incomplete. Completed rows from other workspaces stay usable.
+Exact-tree row workers report dependency preparation, compiler admission and
+the active project in the default verifier log. During quiet compilation or
+preparation, a worker samples CPU for its own descendants at the admission
+broker's cadence. A turn with no reported progress for the broker's idle
+window closes that worker's SSH custody lifeline and records
+`worker-progress-stalled` as incomplete. The scheduler can then take the next
+exact request and retry the unfinished rolling scope.
+
+Waiters that have waited past their class’s longest recorded successful run
+are served first in arrival order. Once such a waiter is blocked at the head,
+the broker stops admitting smaller jobs until the head fits. Classes with no
+recorded duration use the existing head-reservation rules.
+The `gate-entry-loads` class has a two-core share for one entry load.
+Additional entry loads can use ordinary CPU and memory when their recorded
+run time fits the existing backfill window for a non-gate head. Waiting entry
+loads beyond the share cannot reserve capacity as head.
+The shared runtime producer (`source-bundle` running
+`apps/stack/scripts/build/build_source_runtime.mjs`) and the shared web export
+(`source-web-export` running `apps/stack/scripts/build/build_source_web_ui.mjs`)
+are served before ordinary waiters. The rolling HEAD typecheck
+(`scripts/workspaces/commitPackageTypecheck.mjs`) shares the focused-test rank, so
+focused runs are served in arrival order and later focused runs cannot starve it
+(P03 ORCH, 2026-11-17). Each commit packet reserves broker capacity using the
+existing `gate-entry-loads` resource class. It composes and judges its frozen
+patch on the current Git parent under that grant. Git syntax, affected generated
+outputs, local imports and exports, eager import cycles, and lockfile sanity
+are checked per packet. The grant ends before waiting for the publication lock.
+Bundled-manifest freshness checks the candidate and compares inherited drift
+against the exact parent in one scoped generator run. Preparations with the
+same parent tree and generator inputs share the parent verdict. The gate logs
+candidate time, parent-parity time, and parent verdict cache hits.
+Bundled plugin compilation runs for SDK or Protocol compiler inputs. A source
+change checks the bundled plugins that import it, including through other
+workspaces. Shared configuration and ambient declarations retain the full
+plugin set.
+During preparation, a changed lockfile also gets a controller offline install
+check. Missing packages warn the publisher to refresh the controller pnpm store.
+A prepared packet may publish as soon as its expected parent matches the ref
+under the lock. After a disjoint HEAD advance, the gate can reuse the tracked
+imports from preparation. An ordinary writer still checks the broader producer
+closure before taking the ref lock. Changes to recorded inputs can send the
+packet back through admission to judge the new exact tree. Each publishing
+writer advances the ref with one compare-and-swap. A refused or unavailable
+check leaves its packet unpublished. Runtime entry loads continue in the
+post-commit report.
+
+The Linux controller sends v0.3 packet preparation and deferred entry loads
+to nl3 through the exact Git tree worker. The worker's broker grants the
+execution lease. Packet preparation and full coherence share four worktree
+slots, with one lock per slot. The controller checks commit ancestry, imports
+new replay trees only when their Git object ID matches the worker result, and
+advances the ref under the existing lock. A compiler-input change can cancel
+a worker turn on a stale parent so the writer can prepare against the new one.
+
+A packet publishing to `v0.3` must end its commit message with one Git trailer
+of the form `Lane: <board name>`. Use the lane's board sender name. The gate
+checks the frozen commit's trailer before queue admission, and the rolling
+reports use it to address failures attributed to that commit.
+
+On the controller, worktrees of the same Git repository share one writer
+queue per target ref. Ordinary writers start preparation inside an
+arrival-ordered window based on available cores and memory. Only tickets with
+a preparation-slot marker count toward the window. It charges 7 GiB for packets
+with generator or bundled plugin compiler work and for dependency or resolution
+changes. Other packets use a 1 GiB slot. The window leaves 7 GiB for a promoted
+writer when possible. The oldest ordinary writer can reach admission even with
+a full memory budget.
+Writers retrying an invalidated preparation after yielding their ticket retain
+that retry path. A writer encountering the controller disk floor keeps its
+earned arrival and waits for disk capacity outside the publication lock.
+The gate logs the available bytes and required floor before retrying.
+Writer heartbeats record the measured stage maximum, pulse cadence and expiry.
+The gate allows at least three pulse intervals and one file-observation catch-up
+interval before reclaiming a stale holder. If the holder's process dies
+unexpectedly, the gate can recover immediately. Either case preserves the frozen
+packet and original arrival.
+
+A prepared ordinary writer may publish ahead of still-preparing writers when
+all preparation records name the current parent and their changed paths,
+import closures, and recorded generator inputs are disjoint. The gate checks
+overlap before taking the publication lock and confirms the same parent and
+preparation records under it. A FIFO head rechecking regenerated outputs keeps
+its turn while it prepares against the new parent.
+
+For a packet with a measured slow preparation, run `commit-partial.sh` with
+`P03_CP_PREPARE_OFF_QUEUE=true`. An ordinary writer using this option takes its
+ticket after admission and exact-tree preparation. A disjoint ref advance can
+reuse that preparation. On the first affected advance, the writer releases the
+ticket and ref lock before rechecking the new parent. The controller runs at
+most two off-queue preparations per repository. If the retry is also stale and
+cannot be reused, the writer reserves a priority publication turn and rechecks
+while holding that ticket. Publication compares the checked parent to the live
+ref under the lock.
+
+A commit message with a `Restores-HEAD: <breaking-commit>` trailer gets priority
+when the gate verifies that the named ancestor introduced a missing local import
+that still breaks HEAD. The packet must close the outstanding imports using only
+their missing producers or edits to the affected import declarations. An exact
+compile repair uses a reachable cause SHA and compares current HEAD with the
+exact candidate. Each modified TypeScript file must remove a diagnostic from
+itself or a direct HEAD importer. A bundled plugin diagnostic can also trace
+through tracked SDK imports to the affected producer. The proof also checks the
+candidate's direct importers and any added TypeScript regression tests for new diagnostics, using
+each project's configured file membership. For a declaration build, it also
+checks the authored project with its normal package resolution. A declaration
+failure counts when the candidate clears that project's build diagnostics and
+adds no diagnostics across the comparison. Packets touching Plugin SDK or
+Protocol also compile the bundled plugin source projects against the exact
+parent and candidate before publication. Newly introduced errors refuse the
+packet. If that comparison returns an infrastructure refusal without a source
+verdict, the gate reports the failure and retries outside the publication lock
+with the same packet and arrival.
+A manifest or generated-output repair must clear an active finding introduced by
+the named ancestor without adding a finding to either freshness check. The gate
+checks the exact HEAD and candidate before taking a priority ticket. If HEAD
+advances, the writer keeps its verified priority and original arrival while it
+checks the new basis. If the basis changes again before publication, the writer
+proves the exact publication parent under the lock. A current proof that finds
+no matching fault sends the packet to ordinary publication. A worker refusal
+releases the publication lock before retrying at the same arrival. Generated
+outputs still run through the normal off-queue producer replay.
+
+An exact replay that clears working dependency-input drift blocking fleet reload preflight
+also gets priority. The gate verifies that agreement at publication. Expired
+repairs use ordinary publication. A writer holding a priority ticket gets the
+next available gate preparation grant ahead of speculative gate preparations.
+Admitted work keeps its grant. A running broker must load the new admission
+policy before it recognizes that priority.
+
+The synchronous local import check reads changed source files and their relative
+and `@/` producers from the replayed Git tree. It reports missing modules and
+statically known missing exports, and catches an unbound call to an export of a
+changed module the file already imports. When a packet removes a statically
+known export, the check searches the resulting Git tree for importers and
+refuses the packet if any still import that name. It names the importer and warns
+when the reverse check cannot parse a relevant file. The reverse check uses the
+same resolver and reads its inputs from Git objects.
+
+The frozen pnpm check reads the packet's exact rebased Git tree. Source-only
+packets bypass pnpm, including when a dependency packet is preparing on the same ref.
+
+When a packet touches bundled plugin source or its committed manifest asset,
+the structural gate runs the manifest publisher's scoped check against the
+candidate Git tree. It renders the selected assets from authored declarations
+and refuses publication when their tracked bytes differ. The shared Action help
+and aggregate catalogs stay in the broader report.
+
+The rolling verifier keeps one controller follower. Each app round pins the same
+commit for UI, CLI, and server and publishes one combined verdict with the exact
+SHA and elapsed times. On the P03 worker pool, UI uses nl1, CLI uses mac3-linux,
+server uses nl3's existing worktree, and the independent packages backlog uses
+mac-host. If a pinned worker cannot judge that tree, its scope is incomplete.
+A newer HEAD starts the next app round. Rolling verdicts for commits older
+than 30 minutes are informational. The board posts each kind, commit, and
+diagnostic set once. Incomplete checks go to ROLLING-CHECKS-1207, while
+verified code failures reach P03 ORCH and the owning lane when known. The
+compiler row count stays exact, and the board collapses downstream TS6305
+rows into the first captured producer diagnostic where available.
+
+The packages follower releases superseded work through the SSH custody pipe and
+starts at the latest HEAD. An incomplete attempt retains the last judged
+checkpoint. A partial package verdict keeps judging changed inputs and retries
+the remaining workspaces.
+Green compiler evidence covers older exact reports for that workspace. A RED
+verdict queues attribution from the latest judged-green revision in a separate,
+lower-priority worker.
+The post-commit report compares Protocol and Plugin SDK declarations against
+the exact parent and runs broader entry, bundle, export, and generated-output
+checks. Bundled plugin manifests and affected Plugin SDK Action DTOs use
+their canonical generators in check mode. The report compares failures by
+entry graph name against the exact parent.
+The report includes the failure diagnostic and omits progress and resource metrics.
+Findings reach the author when an exact parent replay verifies the introducing
+commit. Historical broad probes appear as `BROAD-PROBE` rows. If a probe cannot
+verify attribution, the rolling verifier records the checked HEAD verdict
+and reports the confirmed failure with its comparison base.
+The runtime entry-load pass publishes an exact failed HEAD before replaying
+its ancestors. If HEAD moves, attribution yields to the newer runtime pass.
+Before and after the ref update are separate verdicts.
+
+In v0.3 development, the post-commit follower also sends added or changed
+tests to an execution worker. A single pending test-changing commit is checked
+on its own Git tree, even if later source-only commits have landed. When several
+test-changing commits accumulate, the worker checks the changed tests that still
+exist at the newest HEAD. The verdict records the checked tree. A coalesced
+failure is routed to a test author only if it also fails on that author's exact
+test-changing commit. Worker refusals and configuration, collection, and
+suite setup failures are reported as INCOMPLETE with the worker identified.
+A batch can report both RED test outcomes and INCOMPLETE worker checks. The
+worker checks each Vitest file through its owning config and project.
+The controller streams the selected paths. The worker passes the selection file
+to admission and to the replay process.
+
+For Protocol and Plugin SDK declarations, the controller admits the original
+comparison, materializing one exact Git tree at a time. The dispatcher removes
+the scratch, including compiler emit output, after success, failure or
+cancellation. It links workspace packages from each judged tree. A newly added
+package has no parent diagnostics. The controller can reuse the published
+installation when its pnpm lockfile supplies the selected packages' external
+dependency closure. Workspace changes and unrelated importers can reuse that
+installation. When the external closure differs, the report uses the exact-tree
+worker's dependency preparation. One finite worker dispatch receives the
+judged Git objects and committed tooling. It prepares each tree's dependencies
+in the dependency-install class before taking that tree's compiler admission.
+The compiler grant ends with the tree's verdict. Only the on-disk worktree is
+kept between dispatches. A busy worker yields to the next worker. If no worker
+can judge, the report returns `declaration-comparison-incomplete`.
+
+Once the declaration comparison is admitted on Linux, the broker stops it
+after five consecutive minutes without observed process-tree CPU progress or
+twice the longest successful duration recorded for that command identity on
+the host. Queue time is excluded. A stall logs measured elapsed and CPU values and any
+recorded duration and peak, releases the admitted job and returns typed
+incomplete to the report.
+Priority waiters keep arrival order within their rank. A priority head
+pledges releases at once instead of after the 22m24s bound, and ordinary source
+bundles cannot borrow its pledge. A shared-producer head (rank 2) holds its whole
+floor, free or released, so nothing backfills past it and it lends nothing to EASY
+backfills (Systemic 2026-11-16 18:35Z: repo-dev's server bundle sat at position 1
+while smaller jobs took memory that was already free). A stack's Expo dev-startup web UI
+build runs the same producer script as class `validation` and also ranks 2, because every
+borrowed-UI lane waits on it (Systemic 2026-11-16 21:15Z). Floors and capacity checks are
+unchanged. Waiting clients survive a broker succession: each reconnects with its
+original arrival and the successor admits it in that order. Focused test runs (the `focusedTest` classes in `command_resources.mjs`:
+an explicit selection of up to ten existing test files, owner ruling 2026-11-16) rank
+between the producers and the commit gate compiler, so a routed focused run starts at the
+next free slot. A preparation step (`native-custody`, `package-dist`, `source-asset`,
+`dependency-install`) is a prerequisite of every run waiting on its output, so it takes
+the highest class rank among the runs currently waiting on it, or its own rank when
+higher (P03 ORCH, 2026-11-17): the routed body exports the run's admission class to its
+bootstrap and preparation as `HAPPIER_ADMISSION_PREPARES_CLASS`, the client sends it as
+`preparesClass`, and the broker takes the maximum over waiting requests for the same
+step (same class and publication locks, or the same command identity without locks).
+Other classes ignore the field. QA reload preparation (`source-reload`) is served first
+(owner 15:31Z, P03 ORCH ruling 2026-11-17), then overdue waiters, then ranks. Ranks order only
+waiters within the 22m24s bound: a waiter that has waited past it is served first, in
+arrival order, whatever its rank, so sustained ranked arrivals cannot starve rank-0 work
+(the bound's guaranteed start, owner 2026-11-13; on nl1 on 2026-11-17 package-dist and
+native-custody waited 2.5 h while focused runs and producers kept heading the queue).
+A publication-blocked waiter reserves nothing, overdue or not.
+The sample's `head.headPriority` is the head's rank (0 = ordinary).
+Each admitted client retains a pathname socket listener
+for its payload's lifetime; closure of the broker's peer connection releases its reservation
+and removes that slot's pathname, so a killed holder leaves no socket file behind.
+Count held slots from the broker sample (`activeCount`, `reservedMemoryKiB`), never from
+`slot-*` files or holder PIDs. Queued notices print the floor the broker reserves (the
+identity's recorded peak), not the client's class floor.
+Waiting clients block on their control sockets without polling or process walks.
+Admission uses no owner/waiter files, PID reaper, separate backfill allowance or fixed
+job-count ceiling. Process and scratch custody retain their separate lifecycle owners.
+
+In current 0.3 development, dispatchers derive each admitted command's nearest-rank
+p99 from the compact per-class projection `duration-projection.json` (the 200 most
+recent successful run times per class), never from the append-only
+`provenance.jsonl` audit log. Run time is the admitted payload's duration reported
+by the worker's admission client (`HSTACK_ADMISSION_RUN_MS:<id>:<ms>`), so worker
+queue wait is excluded; commands without admission record their wall time. That
+class p99 describes the run's own payload admission only: preparation steps and
+producers inside the payload do not inherit it (windows2-linux 2026-11-18: a 1 h 50 min
+plugin batch carried its run's 404 s p99 and disabled backfill). The broker instead
+gives a request without a duration the nearest-rank p99 of its command identity's
+successful admitted run times (`identity-durations.json`, 200 per identity, recorded
+when the client reports a zero exit); an identity without a recorded success has
+no duration. Past one p99, an existing resource observation can replace the
+slot's floor with its current dedicated-scope working set. That memory is already
+charged to the host. The original floor still applies if a valid scope sample
+is unavailable. The broker reports an `overruns` entry once a running slot passes
+four times its worker identity's learned p99, or four times its own class's
+learned p99 when identity history is unavailable. The validation class accepts
+its established targeted and full validation history labels. A slot without an
+applicable estimate contributes to `durationHistoryUnavailableCount`. The
+existing Load Sentinel publishes one Board notice per worker and slot when
+work is queued, including the observed waiting count and the sanitized
+launcher identity if available. The broker pushes the threshold crossing and
+subsequent queue changes. Cancellation stays with the command owner.
+
+The `provenance.jsonl` audit log is the active segment of the current UTC day. The
+first row written on a later day seals it as `provenance.<first-row-ms>.<inode>.jsonl`
+(hstack-exec checks the first line and delegates to `execution_provenance.mjs`), and a
+sealed segment is deleted once all of its rows are older than seven days, the longest
+window queue and incident audits compare. Sealing and expiry print one
+`[execution-provenance]` line. Read the latest rows with `tail -n`; for a time window
+across segments use `node apps/stack/scripts/utils/dev_targets/execution_provenance.mjs
+--since <ms|ISO time> <stack>/dev-target-command-load-native`. Never load a segment whole.
+The existing load sentinel watches one broker stream per configured POSIX target
+and posts each overrun slot once per sentinel lifetime. Slot changes and one
+broker-derived threshold wake push updates without polling or rerunning source
+graphs. Current clients re-advertise duration metadata through their existing slot
+socket on succession; older clients retain capacity reservations without duration
+attribution. Existing brokers and the sentinel adopt this through normal succession
+and reload; dispatchers do not restart them.
+
+In current 0.3 development, the controller alone holds the dispatch reservation
+lifetime lock; transport and control children close their inherited descriptor.
+The existing custody sweep can therefore retire a remote execution after its
+controller dies. The remote wrapper publishes its custody record before starting
+the worker. Before executing the payload, the worker atomically adds its process
+group and kernel start identity to that same record. If the wrapper crashes,
+explicit cancellation and the orphan sweep use the surviving worker's recorded
+identity; a missing wrapper alone no longer discards custody. Legacy records
+without a worker start identity retain their existing live-wrapper cancellation.
+Workspace captures use the same owner-stamped allocation and
+abandoned-staging reaper as publication staging. The next capture reclaims
+captures whose recorded owner has departed; live, uncertain and foreign-host
+owners are retained. Capture scans do not apply legacy staging rules to other
+OS-temp directories. Older unstamped capture directories require explicit cleanup.
+Owned foreground cancellation keeps the custody group leader alive while the
+existing termination owner escalates signals and stops remaining workers. The
+command result crosses the existing IPC channel and is returned after custody
+closes; AbortSignal errors also settle after cleanup. SIGHUP retains its signal
+identity through this termination path.
 
 In current 0.3 development, finite workspace publishers declare their existing
-package/publication leases to `workspace_build_admission.mjs`; native
-`hstack-exec` is the single joint lease/capacity owner. Plain and workspace
-waiters join the same blocking kernel decision-mutex queue before acquiring
-new leases. AUTO reroutes pre-dispatch capacity refusals through the eligible
+package/publication leases to `workspace_build_admission.mjs`; the broker
+coordinates capacity with each client's nonblocking resource acquisition.
+Plain and workspace demand share one broker queue. AUTO reroutes pre-dispatch capacity refusals through the eligible
 pool once, then uses the existing candidate ranking to join one healthy worker's
-native queue. Queue waiting retains its custody, resource-aware backfill and
+queue. Each abandoned attempt keeps the native refusal reason visible in stderr.
+An active dependency publication during preparation waits on the selected worker
+through the refresh owner's completion signal, without preparing the remaining pool.
+The read-only host admission sample carries the broker's cached
+queued class floors across controllers. Heavy AUTO scoring includes that queued
+demand against unreserved memory, using each request's canonical class floor.
+Preparation-only composite commands use the same placement class and headroom
+scoring without reserving capacity for their parent shell. Available CPU and
+queued CPU demand travel in the existing cached broker sample; placement adds
+no CPU probe or cache refresh to obtain them. Older samples without CPU fields
+retain their memory ranking until the existing cache owner refreshes them.
+Workers with no headroom retain their existing last-place pressure, scaled by
+queued demand against total physical memory. Lightweight placement ignores it;
+a later heavy command refreshes an incomplete light sample through the same
+cache owner. Prerequisites, requested runtime capabilities and host load share
+one SSH observation. AUTO calls with the same command, cwd and capability
+requirements reuse a completed observation for the existing load-probe TTL;
+explicit targets and eligible pinned-compiler requests observe afresh. The
+configured unavailable-probe TTL still owns actual admission, synchronization
+and pre-session SSH refusals. Older positive cache records without prerequisite
+identity refresh through the same probe. Warm compiler
+affinity does not override queued demand. Queue waiting retains its custody, FIFO ordering and
 cancellation without repeating selection, synchronization or bootstrap. Busy
 workers receive no failure TTL and do not justify local fallback. Runtime-control
 alternative probes remain nonblocking while their original waiter retains custody.
-Under that mutex, a publisher tries its leases without waiting;
-a busy attempt releases every new lease and yields head priority while keeping
-its waiter and original queue age. Capacity-denied attempts likewise release
-new leases before retrying. Only a ready lease transaction is admitted. The
+For commands that require dependency preparation, the same cached host sample
+also observes the canonical dependency writer. AUTO considers ready peers before
+a worker whose installation is being refreshed, and logs that deferral. An
+explicit target retains its wait; an entirely busy pool remains eligible for
+the existing worker queue. This observation adds no failover timer or deadline.
+After a capacity offer, a publisher tries its leases without waiting;
+a busy attempt releases every new lease and its offered capacity while retaining
+its demand and original queue order. Relevant resource changes wake blocked
+demand. Only a ready lease transaction is admitted. The
 generic compiler, CLI-common, SDK prepared-script, CLI readiness
 and source-bundle publishers use this path; prerequisites finish outside their
 publication transaction. Completed source-bundle lookup, recovery and selection
@@ -333,27 +1191,32 @@ an event wait, and never retry an error from an entered publisher.
 Package-manifest and exact-entry facts preserve placement and effective compiler
 class while letting finite publishers reserve their own envelope. A lifecycle
 containing a finite publisher can also defer to its canonical TypeScript leaf
-after prerequisite publication. Bare compilers and pure compiler scripts retain
-outer admission with reentrant leaf validation. Explicit command environment/cwd overrides participate
+after prerequisite publication. Source-typecheck runners admit their compiler
+leaves without dependency publication. Raw compiler binaries and scripts
+without phase-owning publishers retain outer admission with reentrant leaf
+validation. Explicit command environment/cwd overrides participate
 in that same policy. No second class table, admission budget or deadline is added.
 
-Containing typechecks reserve the envelope of their declared producer graph before
-starting. A CLI test project that references UI source therefore includes the UI
+Typecheck placement retains the envelope of its declared producer graph; each
+compiler phase acquires its own admission. A CLI test project that references UI source therefore includes the UI
 declaration producer's envelope; narrower CLI projects retain their own class.
-Nested native commands reuse their authenticated ancestor's reservation, including
-when lifecycle adapters lose admission environment context: the existing live
-owner record and kernel ancestry must still agree. An enlargement gets one
-nonblocking decision. If capacity or the decision mutex is unavailable, it returns
-`HSTACK_NESTED_ADMISSION_CAPACITY` so the caller can reserve the composed workload
-before starting its parent. It never waits for more capacity while retaining the
-parent's reservation. Joint publication workers require their containing admission
-instead of creating a second holder if the communicated identity is invalid.
+Nested native commands reuse their containing job's socket-backed reservation.
+The parent declares the composed workload's floor before it starts. A larger
+nested request returns `HSTACK_NESTED_ADMISSION_CAPACITY` rather than enlarging
+the parent's floor, waiting for extra capacity or creating a second slot. Joint
+publication workers require their containing admission instead of creating a
+second holder when the communicated identity is invalid.
 
 Package input fingerprints use the actual package workspace's compiler-owner
 scripts, not a different checkout selected by the running Stack's environment.
 Explicit captured-origin remapping remains supported. A compiler-owner change
 invalidates that workspace's cached output through the existing build owner;
 an unrelated runtime checkout's script change does not.
+
+Finite package captures also contain the public `hstack-exec` launcher used by
+self-dispatching build scripts. Its physical repository root must remain the
+captured root so manifest lookup preserves the package's declared admission
+class. The public build and its lifecycle hooks still run unchanged.
 
 The same publisher's `.happier-build-inputs.json` record can retain worker-local
 output verification alongside its content digests: size, device, inode, and
@@ -364,24 +1227,64 @@ publisher persists proof under its publication lease. Proof is captured from fin
 published paths and written atomically last; it does not change semantic output
 identity or establish artifact authenticity.
 
-In 0.3 development, denied admission attempts keep one custody worker and its
-directory watches across retries. Lease release, queue changes and reservation
-retirement wake that worker; its snapshot precedes the decision and is rechecked
-after arming the wait. The native owner's existing catch-up cadence still
-samples external memory changes, missed notifications and exited owners. A
-plain no-wait probe starts no custody worker. JSON dependency/publication locks
+Warm pnpm bootstrap checks the live pinned version before fetching an archive.
+Cold archive verification and installation acquire the existing dependency-install
+reservation before dependency-writer custody; the installer inherits that
+reservation. UI source-test renderer compilation similarly acquires the existing
+source-bundle reservation before invoking its esbuild generator. Preparation's
+reservation ends before the later payload acquires its own envelope.
+
+In 0.3 development, queued admission clients retain socket control while the
+broker observes relevant workspace-resource releases. Waiting adds no per-client
+custody worker, process census or catch-up timer. While resource-blocked requests
+exist, one broker catch-up uses the workspace watcher's one-second cadence to
+observe canonical owner status, including death without a filesystem release.
+Unchanged snapshots neither reoffer work nor resample capacity; the catch-up
+stops when no request is resource-blocked. JSON dependency/publication locks
 reuse the workspace lock's notification mechanics while retaining their own
 owner recovery and FIFO rules; heartbeat-only writes do not rescan healthy
 contention. They share the workspace watcher's one-second catch-up default,
 bounded by their existing acquisition and stale-owner budgets; legacy 125/250 ms
 poll settings do not keep healthy owners on periodic scans.
 
-Admission watches filter shared lock directories to the relevant lease and
-queue filenames. After acquiring and releasing all workspace resources because
-capacity or queue priority declined admission, the worker observes admission
-owners and queue changes only; independent publisher lease churn cannot free
-capacity. A resource-busy attempt still observes its leases and dependency writer
-queue. Both paths retain the existing catch-up and dead-owner recovery rules.
+Dependency-contention tests use fixture-owned installations and worker repository
+roots. An isolated test home does not isolate a checkout-rooted dependency gate:
+holding the real checkout's gate can block every other validation publisher.
+Resolve the tested gate before acquiring it and keep it inside the fixture.
+Captured-installation tests retain the canonical alias to that fixture-owned
+installation rather than locking the shared checkout or mocking a busy bit.
+
+The broker's workspace-resource watches filter shared lock directories to the
+leases and publication-priority entries consumed by blocked requests. A
+resource-busy attempt releases its partial leases and offered capacity, retaining
+its original queue order. An unrelated arrival does not reoffer unchanged blocked
+demand; the relevant resource change makes it runnable again. Capacity waiting
+uses the broker's shared capacity observation, slot-release events and recovery
+loop, without a per-waiter observer or resource walk.
+
+In current 0.3 development, joint resource attempts and ordinary waiting
+publishers share the bundle-lock owner's publication preference. A group keeps
+its original age across publication contention without retaining actual leases
+or capacity. The admission client retains that same scope across busy resource
+attempts and withdraws it on acquisition, cancellation or exit. Dependency blockage or capacity denial suspends its preference;
+retrying restores the same age. Existing priority claims retain their handoff.
+A group blocked by another scope's publication lease yields its free sibling
+resources to newer work. Its original age remains on the contested resource,
+and resource-change observation restores preference when that blocker releases.
+The group's own partial leases do not make it ineligible.
+An authenticated holder of a resource needed by an older group may acquire a
+free prerequisite to finish and release that resource, but may not wait while
+holding it. Invalid soft-preference records grant no ordering authority and do
+not make live records reapable. Observers exclude their own preference changes;
+they still observe other participants and real resource changes. Already-loaded
+publishers do not adopt this ordering until a new invocation loads current code.
+Capacity denial is pushed from the host admission broker to the waiting client's
+existing priority scope. Tooling updates to this path require a new broker process
+and new queued client invocations; restarting only the broker cannot update a
+client's loaded code. Admitted payloads retain their reservation across broker
+replacement and are not replayed. Busy publication diagnostics identify the
+blocking lease, priority claim or priority predecessor, even when the base lease
+is absent.
 
 `hstack-exec --cwd=REPO_RELATIVE_PATH -- COMMAND ...` also works with AUTO
 placement. The selected target resolves the path against its repository; AUTO
@@ -389,27 +1292,38 @@ retries retain it, and configured local fallback resolves it against the local
 repository. Absolute paths and parent traversal are rejected. `--env` and `--tty`
 still require an explicit target.
 
-Admission refusals and waits use the same reason formatter. Memory decisions
-report available, required and reserved memory; queue decisions name the deciding
-head PID, class and envelope. A contended decision lock is reported explicitly.
+Admission refusals preserve the broker's typed reason. `dev-targets status`
+consumes cached available, reserved and queued memory with active/waiting counts.
+Queued commands block on sockets and can be observed through that status,
+without a deciding-head PID or a per-decision kernel mutex.
 
-Authenticated descendants may reenter their own leases and envelope. A charged
-payload cannot wait for a foreign publication lease, including a lock-only
-consumer: native admission marks this restriction, and the canonical workspace
-lock refuses contention with `HSTACK_WORKSPACE_ADMISSION_ORDER`. An inherited
-dependency read cannot upgrade to mutation custody for the same installation:
-the dependency owner refuses that cycle with the same admission-order code.
-Prepare the refresh before finite consumption. Independent writers still acquire
-the existing mutation lock. An inherited
-lease cannot queue a compiler or capacity escalation either. Move that producer
-before payload admission rather than retrying beneath the same charged ancestor.
+Authenticated descendants may reenter their own leases and envelope. In current
+0.3 development, native joint admission can wait for foreign publication resources
+when the descendant retains no inherited publication lease. Each busy attempt
+releases every partial acquisition before observing resource changes and reuses
+the containing reservation. A descendant retaining an
+inherited publication lease still refuses a foreign wait with
+`HSTACK_WORKSPACE_ADMISSION_ORDER`. Raw lock-only consumers remain nonwaiting
+beneath charged admission; resource-aware waits belong to native joint admission.
+An inherited lease cannot queue a larger compiler or capacity request either. Declare
+that producer's complete resources through joint admission before entering it.
 Local prerequisite preparation likewise precedes admission. Ordinary Linux CI
 keeps its compiler-admission exemption; non-Linux retains its existing execution
 policy and canonical workspace leases. These changes do not replace already
 loaded launchers; a stranded old invocation requires owner-controlled retirement
 and reinvocation, never an unrelated Stack restart.
 
-Routed POSIX commands default scratch beneath `tmp` in the configured worker CLI home, on the worker's disk-backed filesystem. On Linux, custody allocates a unique `hstack-*` directory there and exports it as `TMPDIR` before admission, preparation and payload execution. After the payload group stops, custody reuses its process-binding inventory to remove that command's scratch, including package-manager scratch and killed test fixtures. A surviving group, inherited `TMPDIR`/test-root binding or unavailable newer-process observation retains it. Explicit `TMPDIR` remains caller-owned and unchanged; non-Linux commands retain the shared disk-backed default. This prevents default test/build scratch from consuming RAM-backed `/tmp` quotas.
+In 0.3 development, routed Linux commands get a unique disk-backed `/var/tmp/hstack-*` lifetime root before admission, preparation and payload execution, exported as `HAPPIER_REMOTE_EXEC_COMMAND_TEMP`. It supplies the default `TMPDIR`; an explicit `TMPDIR` stays unchanged and caller-owned. The 22-byte default path leaves room for the 45-byte Chromium singleton socket suffix within Linux's 107-byte Unix socket path limit. After the payload group stops, custody reuses its process-binding inventory to remove that command's scratch, including package-manager scratch and killed test fixtures. A surviving group, inherited command-root/`TMPDIR`/test-root binding or unavailable newer-process observation retains it. Worker disk maintenance sweeps `/var/tmp` and the former target CLI home's `tmp` using the same retention rules. Non-Linux commands still default to shared disk-backed `tmp` under the configured worker CLI home.
+
+In current 0.3 development, the POSIX remote custody owner emits `[preferred-execution] custody_signal ` followed by one JSON object for each TERM/KILL it attempts. Find these lines in command stderr or the controller log that already captures it, including successful explicit cancellation through either dispatcher. The event carries UTC time sampled immediately before the signal, execution id, teardown reason (`completed`, `lifeline_eof`, `signal`, `orphan`), signal, target PID/PGID, the collected PID/start-token members and the actual syscall result (`0` for success). It is written as one complete line immediately after the syscall, with no argv or environment. Completion with no signal attempt emits no signal event. These records establish this owner's attempted signals; their absence does not identify an external signal sender or explain a historical daemon exit.
+
+In current 0.3 development, explicit routed cancellation asks the worker to
+end the recorded command tree. POSIX custody captures descendants that left
+the command's group before signaling and checks their process birth identities
+again before forcing termination. Linux custody stops a per-command systemd
+scope when that execution owns one. The admission client releases its slot
+when its lifetime connection closes. Windows custody reports the result of
+tree termination for the recorded PowerShell process.
 
 For broad local collection, inspect `node scripts/pipeline/run.mjs checks --profile fast --dry-run` first. For a focused rerun, use a workspace command or `checks --profile custom --custom-checks integration,typecheck --install-deps false`. Custom selection is exact, not an implicit full baseline. The checks owner collects independent failures and returns nonzero; install failure still stops dependent checks.
 
@@ -419,9 +1333,91 @@ In 0.3 development, a direct `hstack-exec` invocation from a configured Mac work
 
 In current 0.3 development, active execution-host delegation retains a running guest when only capacity or toolchain updates are pending. It warns with the pending update instead of requiring provisioning or a VM restart before Stack control and command execution, including 0.2 commands using the 0.3 controller. Each guest command still enforces its own tool requirements. Doctor continues to report full provisioning compliance; candidate execution, unavailable guest session management, creation identity drift and security configuration drift remain blocking. The existing known legacy Lima service-forward cutover exception remains transport-specific. Delegation does not apply updates or restart the guest.
 
-The development launcher also accepts `--repo=/absolute/sibling/checkout` before its other options. That checkout has a separate command placement policy and mirror on the configured `mac2-linux`/`windows2-linux` subset by default; change the subset through `dev-targets placement set commands ... --repo=...`. Its Mutagen project uses the same ignore policy and `no-watch` at both ends for command-only targets. Explicit service placements from the sibling's own Stack configuration retain their exact endpoints in that same producer-owned project, with source watching for service targets; `mac-host` remains excluded from automatic command placement. The project seeds each new session once, then crosses the existing selected-target synchronization barrier on dispatch. Admission, AUTO retries, custody and dependency freshness remain 0.3-owned; installation and UI postinstall consume the sibling's own lockfile and source, and dependency builds use its existing workspace owner. From 0.2, the optional thin `apps/stack/bin/hstack-exec` delegates when its executable 0.3 sibling exists. Without that sibling, or with `HAPPIER_ROUTED_EXECUTOR=0`, it executes locally with native stdio, exit and signal behavior. Ordinary 0.2 package scripts are not automatically rewritten; invoke them through the wrapper.
+The development launcher also accepts `--repo=/absolute/sibling/checkout` before its other options. That checkout has a separate command placement policy and mirror on the configured `nl3`/`windows2-linux` subset by default; change the subset through `dev-targets placement set commands ... --repo=...`. Its Mutagen project uses the same ignore policy and `no-watch` at both ends for targets without service placements, including unused targets. These targets synchronize at explicit sync or command-admission barriers. Templated Mutagen monitors select owned names in the template so temporary session absence during project replacement does not terminate observation. Service placements retain their configured hosts and roles, with source watching for service targets, but each destination uses the sibling checkout's name under that host's configured mirror parent. Linked Git worktrees can share a Stack identity; inheriting its service placement never grants two alphas the same destination. `mac-host` remains excluded from automatic command placement. The project seeds each new session once, then crosses the existing selected-target synchronization barrier on dispatch. Admission, AUTO retries, custody and dependency freshness remain 0.3-owned. The controller publishes the sibling's authored Protocol exports with compatible tools already installed, and reports when those tools are unavailable. External Protocol preparation holds replacement custody on the sibling checkout; it borrows lender read custody only while mounting tools. The finite preparation uses the shared build-input publication check, so a dependency refresh can proceed during the build and a successful preparation spanning changed dependencies is rejected with `BUILD_INPUTS_CHANGED` for a visible rerun. Routed dependency readers borrow the worker's current dependency publication with matching install inputs for the duration of the command, including native tests, typechecks and opaque readers. The existing shared installation owner prepares different dependency inputs once; publishers and dependency writers keep their own preparation. The replica owns its source links, runner caches and generated outputs. A command-owned replica with an older private installation holds its module views aside while it uses shared tools, then restores the original paths without installing into them. View staging stays on the replica filesystem; command scratch supplies its lifetime even on a different filesystem. Its next preparation retires interrupted mounts after command scratch custody releases them. Abrupt termination can leave original module views in the holder until replica retirement; their installation data is preserved, rather than promising restoration after a crash. On subsequent sibling dispatch, the synchronization owner retires marked replicas whose source disappeared or whose admission and completion activity is older than the existing one-day run recovery window (the historical owner's documented build/watcher recovery margin, not an execution deadline). Per-source lifecycle custody serializes admission publication with retirement; an offline worker delays selected sources rather than sources outside the retirement batch, and the global Mutagen project lock is not held across worker transport. A single process census per worker batch retains replicas used by running commands, including commands that changed directory; unavailable process visibility retains the batch. From 0.2, the optional thin `apps/stack/bin/hstack-exec` delegates when its executable 0.3 sibling exists. Without that sibling, or with `HAPPIER_ROUTED_EXECUTOR=0`, it executes locally with native stdio, exit and signal behavior. Ordinary 0.2 package scripts are not automatically rewritten; invoke them through the wrapper.
 
-Development command placement uses the native `apps/stack/bin/hstack-exec` owner, including POSIX commands launched through `dev-targets exec auto`. CPU load and used/available memory rank reachable targets. `remote_commands.mjs` owns both workload classification and memory envelopes; its generated `native_command_policy.sh` is consumed by selection, Linux/WSL admission, and explicit local execution. Measured package dist peaks fit the existing 6 GiB `package-dist` envelope: cli-common and Protocol's earlier Linux dist peaks were 1,853,332 and 4,682,608 KiB respectively. Canonical runtime worker requests use `runtime-build` with an 18 GiB envelope: a successful full daemon build on Linux x64 peaked at 16,442,992 KiB of aggregate process-tree RSS. Adding the measured package envelope's 1,608,848 KiB of spare headroom and rounding up to whole GiB gives 18 GiB. Two sequential public TS7 app checks on Linux ARM64 on 2026-10-09 observed largest process-tree metrics of 18,909,772 KiB for UI, 13,688,852 KiB for CLI and 14,179,616 KiB for server. Adding that same headroom and rounding up gives `compilation-ui` 20 GiB, `compilation-cli` 15 GiB and `compilation-server` 16 GiB. The owner decision applies those observations despite incomplete import graphs; they are not certified maxima and must be re-derived if a clean graph measures higher. Unscoped/mixed-package checks and unmeasured builds use the UI-sized 20 GiB `compilation` envelope; serial projects within one package retain its package class. Admission diagnostics and compiler OOMs expose insufficient headroom. Focused validation and dependency installation retain their existing 6 GiB envelope, derived from the earlier approximately 5.3 GB compiler and 1.1 GB suite footprints.
+In current 0.3 development, each preparation recomputes the default sibling command
+pool. Only `dev-targets placement set commands --repo=ABSOLUTE_SIBLING` marks a
+persisted policy as explicit (`commandExecutionExplicit: true`); an unmarked
+generated policy is replaced on the next preparation. A removed target in an
+explicit policy reports an unknown-target error rather than silently rerouting.
+
+In current 0.3 development, sibling commands prepare only their selected target's replica root and retain existing producer-owned mirrors, including service watchers. Extending the project restores previously active peers without probing or bootstrapping them. Placement observes worker tools and resources through the established executor checkout; the selected source barrier then admits the replica root, seeds a new session, and flushes current source before starting the payload from the sibling's working directory. AUTO reports each selected replica-root bootstrap failure and tries another eligible target, including when a previous load probe was healthy. Root failures retain `DEV_TARGET_REPLICA_BOOTSTRAP_FAILED`; cold creation below the target's configured disk floor carries the worker's typed `WORKER_DISK_FLOOR_NOT_MET` reason, floor and free bytes through that failure. Existing ready replicas skip the creation check. Exhausted placement reports every attempted target. A failed selected-target flush excludes that worker with `reason=sync` and AUTO tries the next eligible worker. Explicit pins stay on their requested target. An unrelated unreachable peer receives no replica-root probe and does not block a healthy selection.
+
+Development command placement uses the native `apps/stack/bin/hstack-exec` owner, including POSIX commands launched through `dev-targets exec auto`. CPU load and used/available memory rank reachable targets. `remote_commands.mjs` owns both workload classification and memory envelopes; its generated `native_command_policy.sh` is consumed by selection, Linux/WSL admission, and explicit local execution. Measured package dist peaks fit the existing 6 GiB `package-dist` envelope: cli-common and Protocol's earlier Linux dist peaks were 1,853,332 and 4,682,608 KiB respectively. Canonical runtime worker requests use `runtime-build` with an 18 GiB envelope: a successful full daemon build on Linux x64 peaked at 16,442,992 KiB of aggregate process-tree RSS. Adding its legacy 1,608,848 KiB unmeasured margin and rounding up to whole GiB gives 18 GiB. Two sequential public TS7 app checks on Linux ARM64 on 2026-10-09 observed largest process-tree metrics of 18,909,772 KiB for UI, 13,688,852 KiB for CLI and 14,179,616 KiB for server. Adding that same headroom and rounding up gives `compilation-ui` 20 GiB, `compilation-cli` 15 GiB and `compilation-server` 16 GiB. The owner decision applies those observations despite incomplete import graphs; they are not certified maxima and must be re-derived if a clean graph measures higher. Unscoped and mixed-package checks, commit finalizers, and unmeasured builds start with a 17 GiB cold `compilation` reservation. The 2026-11-19 controller maximum was 11,364,896 KiB of dedicated-cgroup working set across four completed compilation identities. The cold value rounds that maximum × 1.5 up to a whole GiB. Each broker learns independently from its local completed scopes. Serial projects within one package retain their package class. For UI typechecks, `resolveTypeScriptCliInvocation.mjs` selects the compiler once and the resource catalog consumes that selection: Microsoft retains `compilation-ui` at 20 GiB, while tsrs uses `compilation-ui-tsrs` at 12 GiB. The 2026-11-27 UI replay on nl3 reached 10,678,538,240 bytes of cgroup `memory.peak` during declaration preparation, which includes the Node wrapper and concurrent dependency builds. Adding 20% and rounding up to whole GiB yields 12 GiB. The worker checks host availability for its configured floor plus the scope cap before starting the compiler workload. The cap and the Node heap budget apply to the admitted scope.
+
+In current 0.3 development, successful sampled peaks are rounded up to whole GiB without that margin. An explicit selection of up to ten existing Vitest files (owner ruling 2026-11-16) uses its package's focused class after the compiler-suite owner excludes compiler consumers and compiler setup: `focused-validation` at 1 GiB, `focused-validation-ui` at 3 GiB and `focused-validation-cli` at 2 GiB (recorded single-file peaks). Directory, missing-file, option-only, larger and whole-suite selections retain their existing class. A focused run placed on the invoking machine (`hstack-exec --local`) and its source-test preparation start without the shared admission queue, inside the jobs slice, with the one-worker grant its class would get when admitted; routed workers and explicit `--heavyweight-admission` wrappers keep admission (at focused rank), and a routed focused run's preparation also runs without a slot. Prepared UI source assets (`apps/ui/scripts/prepareSourceUiAssets.mjs`) are keyed by their own compiler's input list (the bundler metafile or generator inputs, the compiler module, and each owning package's `package.json` and `tsconfig.json`), so edits outside an asset's import closure reuse it; a dependency refresh still rebuilds every asset. Invalid Vitest options also retain the broader class; the payload reports their parsing error. Loaded Linux UI/CLI/server/package samples peaked below 1 GiB; repeated entry-loads exceeded 2 GiB and now use their own `entry-loads` class at 3 GiB. Ordinary `validation` remains 2 GiB (the measured deployment-protocol suite fits that envelope). The retained evidence is `.project/tmp/validation-floor-sizing-1104/measurements.json`. `dependency-install` uses 3 GiB (larger of two fresh canonical installs: 2,374,684 KiB); `native-source-test` uses 1 GiB (103,824 KiB); and `native-custody` uses 1 GiB (366,000 KiB, including the cold Go build). These sampled Linux peaks are not certified maxima or cross-platform calibration. Existing larger compilation envelopes remain unchanged.
+
+Admission resource metadata is defined once in `apps/stack/scripts/utils/dev_targets/command_resources.mjs` and re-exported by the command-policy owner, `remote_commands.mjs`. Both its generated native memory policy and the disk owner consume this catalog; every resource class declares its disk shape. The lightweight catalog keeps placement disk checks independent of dependency bootstrap. Controller and worker admission use the same class floor, with no additional controller minimum. Existing queued requests keep the floor supplied when they were created; policy changes do not bypass queue fairness or resize admitted work.
+
+The broker reserves a recorded job identity at the nearest-rank p95 of its last
+20 completed working-set samples, rounded up to 0.5 GiB. The resource class,
+repository-relative component, command entry, and sorted project set identify a
+job independently of its argument list. On Linux, the broker samples a dedicated
+`happier-jobs-*.scope` during existing resource observations, and the outermost
+admission client sends a final sample on the slot socket. The largest observed
+sum of cgroup `memory.stat` anon, shmem and kernel charges describes that run.
+Reclaimable file cache is excluded. Samples can miss spikes between observations.
+A shared scope does not provide an attributable measurement. Sampled tree RSS
+remains diagnostic.
+
+The broker sample lists `stalledJobs` with PID, resource class, admitted age and
+requester command identity. On its one-minute observation, it uses the last
+30 minutes of attributable Linux job-scope CPU. Below 1% of one core is idle.
+When the class has successful samples, the job must also be older than twice
+the greatest retained duration. A job with missing CPU data needs a fresh full
+window of attributable observations. Every transition into the stalled list
+appends to the private broker root's `stalled-slot-cpu.jsonl`, even with no
+snapshot consumer.
+
+A noninteractive focused-test launcher or an ordinary validation launcher for a
+direct finite Vitest run receives a terminal stall signal on its existing admission socket. Settlement requires a learned class maximum and
+no test output or active CPU samples for longer than twice that maximum, with
+at least the full 30-minute attributable idle window. Each one-minute CPU
+sample uses the same 1% progress rule. The launcher prints
+`HSTACK_ADMISSION_STALLED` on stderr, terminates its owned process tree and
+returns exit 124. Admission releases the reservation when the launcher closes
+its slot after payload completion. Missing history, missing scope measurements
+and older launchers leave only the diagnostic path.
+
+A new identity uses a median of related identities' typical working sets. Matching
+command entries with a containing project set come first, followed by the command
+family, the same project set, and the resource class. Each identity contributes
+one median regardless of how often it ran. The caller's requested floor or
+dynamic export options apply when the class has no history. A queued request
+is resized when a completed sample updates history for its resource class.
+
+A routed dispatch admits its `bash -c` wrapper on the worker, so the
+dispatcher forwards the command's own argv and cwd (`--identity-arg=`/`--identity-cwd=`)
+and the identity is the command's, not the wrapper text, which embedded the file list
+and never repeated (2026-11-17: routed validation reserved 3.5-6.5 GiB p50 against
+recorded peaks of 1.1-1.7 GiB). The identity names the program that runs: `env
+NAME=value …` and `pnpm|npm|yarn exec`/`npx` launchers are peeled; a package manager
+keeps its script (`pnpm run test`), a script runner (`node`, `tsx`, `bash`) its file,
+and any other program is identified by its name alone, so `pnpm exec vitest run
+<files>` is `apps/ui` + `vitest` whatever the file list.
+
+Working-set sample windows live in the broker root's
+`identity-kernel-peaks.json`. Old scalar lifetime peaks are ignored. The host
+operator can archive that reconstructible file beside the original when migrating
+to this policy. On broker succession, an attributable scope's current working
+set replaces the old reservation, rounded to 0.5 GiB. The live client re-advertises
+its identity so the successor can also apply the recorded estimate when it is
+higher. A slot without an attributable current reading retains its old floor.
+
+Load policy and broker catalog changes together when adding a class: an already-running broker caches its disk owner and can refuse an unfamiliar class before payload start. Use the identity-checked broker reload owner, which preserves active slots. Changing only a numeric memory floor does not need that reload because each admission request supplies its floor.
+
+The `source-web-export` model also rounds its recorded peaks without a blanket margin: 8 GiB at one worker, 13 GiB at eight workers and 32 GiB at 47 workers. An unspecified worker count retains the 32 GiB envelope, derived from the same recorded parallel peak. A complete finite export on Linux x64 on 2026-10-30 peaked at 11,316,692 KiB tree RSS and 11,723,928 KiB live-tree VmHWM across 105,073 samples with no unreadable processes; the larger recorded worker-count peaks remain in the model. The existing interpolation and inverse worker selection use those peaks directly through [the command policy owner](../apps/stack/scripts/utils/dev_targets/remote_commands.mjs). These estimates are not certified maxima. Source/runtime/compilation classes and `package-dist` retain their historical envelopes and unmeasured margin pending successful class calibration.
+
+In current 0.3 development, the evidenced compiler-invoking test suites are the
+exception to the focused-validation envelope. Their parent payload reserves the
+existing `compilation` class when running the whole suite, when a focused
+selection includes a compiler-invoking file, or when global setup compiles.
+Other focused selections retain `validation`. Canonical compiler leaves reuse
+the parent reservation. The suite configs and compiler-file inventory live in
+[compiler_test_suites.mjs](../apps/stack/scripts/utils/dev_targets/compiler_test_suites.mjs);
+plain validation suites retain `validation`, and explicit admission wrappers
+retain their declared class. Package-script and declaration-wrapper expansion preserve the
+prepared test target's demand, including SDK `test:source:prepared`.
 
 Successful public typecheck measurements on Linux x64 on 2026-10-09 peaked at
 10,420,624 KiB of aggregate live-tree VmHWM for Protocol and 2,777,992 KiB for
@@ -435,15 +1431,37 @@ and its compiler also use `package-dist`; two runs with fresh incremental-state
 files peaked at 439,544 KiB. Mixed-package and unknown checks retain
 `compilation`. Dependency preparation still admits its own compiler workloads.
 Canonical per-package `buildTypeScriptPackageDist.mjs -p tsconfig.json` strict
-builds reuse `package-dist`; Protocol and SDK use `runtime-build` because their
-public-check observations plus headroom exceed 6 GiB. Emit-only builds retain
+builds reuse `package-dist`, including Protocol and SDK. Successful isolated
+Linux x64 strict builds on 2026-11-08 peaked at 4,732,356 and 4,358,944 KiB of
+sampled tree RSS respectively, within the existing 6 GiB envelope. Their public
+typechecks keep their independent classifications. Emit-only builds retain
 `package-dist`. Root and cross-package project builds retain `compilation`.
+Successful default-project checks for Agents, Brand, Connection Supervisor,
+Peer Mediation, Peer Transport and Support also reuse `package-dist`: the
+largest isolated sampled tree RSS was 4,877,652 KiB (Agents). This assignment
+requires exactly one `tsconfig.json` project; alternative or combined projects
+keep their existing class. Nine other package checks stopped at source
+diagnostics and do not establish successful calibration peaks.
+The `source-bundle` envelope is 12 GiB after a successful isolated server source
+bundle on 2026-11-08 sampled 11,856,864 KiB of tree RSS, rounded up without
+margin. The isolated daemon bundle also succeeded, peaking at 8,412,264 KiB.
+These measurements do not recalibrate the distinct full-runtime worker.
+Privacy-kit's canonical pkgroll entry, `packages/privacy-kit/scripts/build.mjs`,
+also uses `package-dist`: its successful 2026-11-08 sampled tree RSS was
+496,368 KiB. The same measurement sweep completed 23 package dist builds;
+the largest successful peak was 3,808,016 KiB (Plugin SDK), within the existing
+6 GiB envelope. Cli-common's strict run stopped at source TypeScript diagnostics
+and is not a successful full-build calibration. Raw measurements are retained
+under `.project/tmp/admission-floor-classes-1108/`. Unknown build entries retain
+their existing class. Commit coherence uses the calibrated general compilation floor until the host has working-set history.
 
-Development SSH commands, probes and native execution share the OpenSSH control socket selected by the synchronization owner's generated configuration (`sync_project.mjs#prepareDevTargetOpenSsh`). Generated defaults use `ControlMaster auto` and ten idle minutes of persistence; explicit guest socket paths remain in place. The native launcher's existing master-creation lock waits for its live creator instead of opening a new connection on contention. Stack and browser forwards remain dedicated because their owner must remove its listeners on stop without killing another session's master. Enrollment and controller-key verification use independent handshakes rather than treating an already-authenticated master as proof of the configured key. The opt-in Linux host policies and their removal are documented in `apps/docs/content/docs/hstack/dev-targets.mdx`; neither enrollment nor ordinary dispatch applies them.
+Development synchronization uses the OpenSSH control socket selected by the synchronization owner’s generated configuration (`sync_project.mjs#prepareDevTargetOpenSsh`). Generated defaults use `ControlMaster auto` and ten idle minutes of persistence; explicit guest socket paths remain in place. In current 0.3 development, native payload execution and `buildSshWorkerArgs` use dedicated connections (`ControlMaster=no`, `ControlPath=none`), so a shared master’s keepalive expiry cannot terminate unrelated admitted payloads. Admitted payloads and `buildSshWorkerArgs` sessions use the canonical long-lived keepalive (`ssh_liveness.mjs#LONG_LIVED_SSH_SERVER_ALIVE`, 30 s × 6, shared with managed guest configs) through the generated command policy. OpenSSH probes only after inbound silence, so a quiet payload on a live worker never expires, and stalls shorter than the budget survive (the earlier 15 s × 3 budget expired 57 payloads in one controller-wide stall on 2026-11-04). A dead or rebooted worker ends the payload with exit 255; `hstack-exec` names it `target unreachable (keepalive)` and records the worker unavailable for AUTO placement, and the started command is never replayed. With keepalive off, payloads to a rebooted worker stayed established for hours (2026-11-17). Connection setup policy stays configured; real transport loss still closes the custody lifeline, cancels the owned process tree and fails reload before readiness. Native dispatch creates no master, control directory or creation lock. Stack and browser forwards also remain dedicated because their owner must remove its listeners on stop without killing another session’s master. Their canonical forward builders (`buildSshForwardArgs`, `buildSshTunnelArgs`) use the same `LONG_LIVED_SSH_SERVER_ALIVE` budget, so a forward to a dead or rebooted host exits instead of holding dead listeners forever; actual transport loss and explicit owner stop retain cancellation. Synchronization and short probes keep their separate policies. Enrollment and controller-key verification use independent handshakes rather than treating an already-authenticated master as proof of the configured key. The opt-in Linux host policies and their removal are documented in `apps/docs/content/docs/hstack/dev-targets.mdx`; neither enrollment nor ordinary dispatch applies them.
 
-In 0.3 development, supervisor bootstrap, readiness and worker channels reuse that configured master. Stack service retirement keeps independent control transport so saturated session channels cannot block cleanup. The browser owner restores a disconnected SSH forward while its worker is alive, preserving its CDP port and reverse SOCKS binding; a failed replacement or owner cancellation closes the owned worker and listeners. It does not restart a Stack. `dev-targets host prepare NAME --inspect-ssh [--ssh-log-since=TIME]` is a read-only inspection mode at the same privileged host-preparation owner: it prints effective sshd limits and aggregate journal counts, without printing authentication identities or keys. Run it separately from host-setting changes; it requires existing noninteractive root/sudo access.
+In current 0.3 development, supervisor bootstrap, readiness and worker channels use the dedicated transport from `buildSshWorkerArgs`. Stack service retirement keeps independent control transport so saturated session channels cannot block cleanup. The browser owner restores a disconnected SSH forward while its worker is alive, preserving its CDP port and reverse SOCKS binding. Failed replacements use the supervisor's existing growing retry delay and report their canonical SSH unavailability reason; authentication refusals settle without retry. Cancellation interrupts the wait and closes the owned worker and listeners. It does not restart a Stack. If an admitted worker exits cleanly without controller cancellation, the session fails with `qa-browser-worker-exited`; acquire a new browser because listener recovery cannot preserve an exited worker. `dev-targets host prepare NAME --inspect-ssh [--ssh-log-since=TIME]` is a read-only inspection mode at the same privileged host-preparation owner: it prints effective sshd limits and aggregate journal counts, without printing authentication identities or keys. Run it separately from host-setting changes; it requires existing noninteractive root/sudo access.
 
-Source-replica readiness shares one known-transition-race policy between JSON consumers and native placement. A staged-file relocation collision requests the existing causal flush and requires fresh clean evidence before selection; permission failures, unknown errors and excluded transition evidence remain fail closed. Placement surfaces the recovery diagnostics, while flush progress stays on stderr rather than contaminating its health record. Translation declaration tests keep their fixture and declaration output in private OS temporary storage, outside the synchronized source tree.
+In current 0.3 development, a selected-target synchronization failure or an SSH-owned refusal before remote session acceptance marks that target unavailable for the configured unavailable-probe TTL. AUTO excludes it from the current command and uses the existing placement path to try another eligible target. Explicit pins stay on their requested target. Exhausted placement with `fallback=error`, and synchronization failures, return `HSTACK_EXEC_DISPATCH_REFUSED` with each attempted target and its refusal reason. Configured unreachable-only local fallback retains its existing policy. A disconnect that may follow payload execution is authoritative and is never replayed; an absent custody PID file cannot prove that work never started.
+
+Source-replica readiness shares one known-transition-race policy between JSON consumers and native placement. A staged-file relocation collision requests the existing causal flush and requires fresh clean evidence before dispatch; permission failures, unknown errors and excluded transition evidence remain fail closed. The flush acknowledges one cycle triggered after the request; later source edits do not require a quiet period. An unresolved scan or transition problem settles as `HSTACK_SYNC_PROBLEM` with its path instead of restarting that barrier indefinitely. A subsequent command requests a new cycle. Placement surfaces the recovery diagnostics, while flush progress stays on stderr rather than contaminating its health record. Translation declaration tests keep their fixture and declaration output in private OS temporary storage, outside the synchronized source tree.
 
 In 0.3 development, `provision.mjs` owns first-contact enrollment and explicit Linux host
 preparation. Enrollment accepts missing Node/npm and prints the exact
@@ -500,8 +1518,8 @@ command and QA placement owners. Script generation and green unit tests alone do
 live host readiness. These host changes are opt-in, never ordinary dispatch side effects.
 Ordinary unmanaged `add --host` does not apply power policy; explicit `--managed-lima` and
 `--managed-wsl` enrollment still provisions the whole guest and its existing power policy.
-`service_placement.mjs#DEFAULT_QA_TARGET_NAMES` orders the default browser pool and new QA creation
-projection consumed by `stack_commands.mjs` as `nl1`, `nl2`, `linux3`, `linux2`, `linux1`.
+`service_placement.mjs#DEFAULT_QA_TARGET_NAMES` owns the approved default browser pool and new QA creation
+projection consumed by `stack_commands.mjs`; current 0.3 development uses `nl3`, then `nl1`.
 Explicit candidate pools stay exact;
 creation defaults never retrofit existing Machine pins. Browser placement ranks the pool for its
 own lifetime and does not move the daemon. The implicit browser pool includes only candidates
@@ -510,61 +1528,202 @@ An empty implicit pool and an unknown explicitly named target fail without local
 
 In current 0.3 development, an unplaced package-script command whose entire payload directly invokes `hstack-exec --script=...`, without local pre/post hooks, reaches that script before the outer launcher selects a host or reserves memory. The package manifest owns this delegation, including `--dir` and pnpm workspace filters; there is no separate list of routed script names. The script's dispatcher owns placement and admission on the executing host. Binary runners, implementation scripts, already-placed commands and genuine local payloads keep their existing admission envelopes.
 
-On the Linux controller, explicit `--local` heavyweight compilation (including package-dist and runtime-build) refuses by default and points to AUTO. A caller can explicitly authorize `--local --allow-local-compilation`; this changes placement only and retains class admission plus the existing 8 GiB local floor, even under CI. Deferred finite producers and compiler leaves inherit that admission requirement rather than reserving their package-manager parent. Already-placed workers do not require the controller override. Light local commands remain immediate. Ordinary automatic CI execution retains its existing exemption.
+On the Linux controller, explicit `--local` heavyweight compilation (including package-dist and runtime-build) refuses by default and points to AUTO. A caller can explicitly authorize `--local --allow-local-compilation`; this changes placement only and retains the same class admission used by workers, even under CI. Deferred finite producers and compiler leaves inherit that admission requirement rather than reserving their package-manager parent. Already-placed workers do not require the controller override. An explicit local run on a routed Linux controller also requires `--local-reason=<reason>`. The launcher prints this reason before running the payload. Ordinary automatic CI execution retains its existing exemption.
+
+On the Linux controller (a host whose Stack execution projection routes commands: `command_mode` other than `local` and at least one target), test runs refuse explicit `--local` and configured local fallback (owner 2026-11-18): agents' suites run routed. The only escape hatch is `--local --allow-local-test=<reason>` for one or two named existing test files (no globs, directories or shell batches; `resolveLocalTestSelection` in `remote_commands.mjs`); it records the reason and files as `localTestOverride` on an admitted row of the execution-provenance log, and refuses the run if that record cannot be written. The command-policy owner (`remote_commands.mjs`) names a test-runner payload with one fact, `testRunner` (Vitest by any launcher spelling, Jest, `playwright test`, the heartbeat wrappers, `node --test`, test package scripts, and `sh`/`bash` batches whose static phases run one); the launcher refuses with `HSTACK_LOCAL_TEST_REFUSED`. A run that regenerates tracked files (`sourceUpdate`: Vitest `-u`/`--update`, or an `env UPDATE_<NAME>=1` prefix) stays local with a logged reason, because a replica's writes never return. Placed workers, nested payloads and CI keep their existing local execution. A sibling worktree that borrows another checkout's `node_modules` routes: controller-side Protocol export publication consumes the lender's tools as installed instead of refusing the borrowed tree.
 
 Linux AUTO keeps heavyweight commands, including compilation and validation, in the configured remote command pool even with `includeLocal: true`. The controller does not compete by load for these classes; lightweight commands still honor `includeLocal`. Busy workers retain the existing remote admission/reselection flow. Explicit local placement and configured local fallback when workers are unreachable retain their existing admission rules; this does not require a per-session execution config.
 
-Heavyweight ranking adds normalized CPU load to the selected class envelope divided by observed unreserved memory (available memory on Darwin). This compares actual headroom for the command rather than each worker's percentage of free RAM, so larger workers are not penalized solely for having more total memory. Existing class-capacity checks, live admission, warm compiler affinity and runtime platform preferences still apply.
+Heavyweight ranking adds normalized CPU load to the selected class envelope divided by observed unreserved memory (available memory on Darwin). This compares actual headroom for the command rather than each worker's percentage of free RAM, so larger workers are not penalized solely for having more total memory. Existing class-capacity checks, live admission, active same-project follower preference and runtime platform preferences still apply.
 
-Selection excludes machines whose total RAM is below the selected class's requirement. Linux/WSL admission subtracts only each live admitted job's unused reservation, `max(0, class envelope - authenticated process-tree memory)`, from available memory: resident pages are already absent from `MemAvailable`. Missing memory observation retains the full reservation. There is no additional guessed available-memory percentage, PSI or CPU-load denial. Reservations remain until exit or proven-dead owner reclamation; authenticated descendants reuse their parent's reservation, and escalation replaces that owner's envelope under the admission lock while crediting its existing resident memory. Explicit `--local` bypasses remote placement and uses this same admission against local memory. Light local commands remain immediate. Diagnostics name available, required and unused reserved memory. The envelopes reserve admission headroom but do not cap a command's actual memory use. Runtime publication placement uses the retained-demand broker described below; busy admission keeps the build remote, and only unavailable capable workers permit configured local fallback. Darwin selection applies the total-capacity filter and load ranking; its existing execution path has no admission queue. Native Windows command routing remains local.
+In current 0.3 development, placement derives nested demand from the canonical package script and lifecycle graph, including supported shell command sequences with login flags. Runtime validation placement also reads the workspace preparation producer's component scope and build graph. Its placement envelope covers the strongest required phase; preparation and the payload retain their own admission classes and publication leases.
 
-In current 0.3 development source, the canonical Linux observer uses `/proc/<pid>/smaps_rollup` PSS for admitted trees so shared pages contribute each process's share. Service/browser memory is diagnostic: its resident pages already reduce OS `MemAvailable`, and its census never supplies another capacity deduction. Native admission can report a summed service RSS upper bound without walking those services' page tables; admitted-owner credits retain proportional accounting. Process metadata is observed once for the executing account, and kernel generations are read without per-PID subprocesses. Vanished processes contribute zero rather than stale RSS; unreadable or malformed PSS for a live process falls back to RSS and reports the accounted fallback PIDs. When neither observation is available, admission retains the full reservation. Historical RSS peak measurements above remain measurements of the original runs.
+Selection excludes machines whose total RAM is below the selected class's requirement. For a routed command admitted under its placement class, that requirement is per worker: the probe names the command's admission identity (cwd, argv and project set, exactly as the remote admission receives them), and each worker's broker answers the floor it would reserve for it (`identityFloorKiB`: the identity's recorded peak, else its related records, else the class floor), so placement and admission size the command by one rule. Linux remote placement, including explicit target pins, also excludes a host when its broker's admission ceiling (`totalMemoryKiB`: host memory clamped to the jobs slice, the broker's own `HSTACK_MEMORY_CAPACITY` bound) is below that requirement. Achievable memory below the requirement does not exclude: the broker keeps such a request queued, so AUTO orders that host after hosts whose achievable memory holds the floor. Among hosts that cannot start the command now, AUTO picks the shortest projected start: the broker sample's `expectedStartMs`. The broker simulates its queue in service order against achievable memory: admitted slots release at their remaining recorded p99, each waiter starts at the first release that frees its floor, and a new arrival starts once every waiter ahead has started and the memory left holds the smallest floor ahead (unrecorded run times take the mean of recorded ones). Floors that cannot run together therefore run one after another (windows2-linux 2026-11-17: 16 GiB waiters on a 21 GiB host had looked like the fleet's earliest start). If any candidate's broker reports no projection, all candidates fall back to queued memory ÷ achievable memory. A Darwin worker in the command pool runs no admission broker, so it never counts as "fits now": it takes runtime test overflow (`targeted-validation`/`full-validation`/`validation` dispatch classes, not typechecks) only while its load is below its core count and its free memory holds the floor beside one floor per active dispatch, ahead of every queued Linux worker and behind any Linux worker that can start now. A Darwin worker that cannot take the command as overflow is not an AUTO candidate for it (`HSTACK_PLACEMENT_EXCLUDED … reason=overflow-only`, as for light commands), so it never turns the projected ranking off for the Linux workers; explicit pins still reach it. Linux admission subtracts only each admitted job's unused reservation, `max(0, class floor - observed process-tree PSS)`, from available memory: resident pages are already absent from `MemAvailable`. Missing proportional-memory evidence retains the full reservation. There is no additional guessed available-memory percentage, PSI or CPU-load denial. Reservations follow client-held socket witnesses. Nested commands reuse their containing job's fixed floor; a larger nested request refuses rather than enlarging that floor or taking a second slot. Explicit `--local` bypasses remote placement and uses this same admission against local memory. Light local commands remain immediate. `dev-targets status` consumes cached available, reserved and queued memory with active/waiting counts. The floors reserve admission headroom but do not cap a command's actual memory use. Runtime publication placement uses the retained-demand broker described below; busy admission keeps the build remote, and only unavailable capable workers permit configured local fallback. Darwin selection applies the total-capacity filter and load ranking; its existing execution path has no admission queue. Native Windows command routing remains local.
+
+In current 0.3 development source, only a request exceeding total physical memory is permanently infeasible and emits `HSTACK_ADMISSION_CAPACITY:<executionId>` before payload execution. AUTO excludes that worker for this invocation and re-evaluates the pool; an explicit pin returns the refusal. A physically fitting request with insufficient current unreserved memory is busy or waits. Achievable memory determines the current reserving head and remote placement eligibility (AUTO and explicit pins), never permanent capacity. An explicit remote request above achievable memory but within the ceiling queues like any other waiter. A waiting request above achievable memory keeps waiting without reserving a head floor until memory recovers. The broker samples the first arrival without existing memory demand, slot releases, disk reclamation and shared recovery ticks; later queued arrivals and cached placement/status reads reuse that observation.
+
+For a `sh`/`bash` batch, placement also considers known producer commands in its
+static prefix, including multiline inline bodies and repository script files.
+Blank lines, comments and inert strict-mode options do not hide that demand.
+Inspection stops at unsupported syntax or commands whose state or demand is
+unknown; it does not infer later producers across `cd`, `export` or positional
+argument changes. The known prefix's largest class filters workers before any
+payload starts. This changes placement only: the shell text, each producer's
+admission and a started payload's authoritative exit remain unchanged.
+
+In current 0.3 development source, the canonical Linux observer uses `/proc/<pid>/smaps_rollup` PSS for admitted trees so shared pages contribute each process's share. Service/browser memory is diagnostic: its resident pages already reduce OS `MemAvailable`, and its census never supplies another capacity deduction. Service diagnostics can report a summed RSS upper bound or an explicit RSS fallback; admission credits only observed PSS and retains the full reservation when that evidence is unavailable. Process metadata is observed once for the executing account, without per-PID subprocesses. Historical RSS peak measurements above remain measurements of the original runs.
 
 In current 0.3 development source, the Linux worker fixes admission state at `/tmp/happier-heavyweight-admission-v3` and derives machine identity from the OS. The root's protocol revision must change when waiter/owner semantics change, keeping incompatible launchers in separate queues. Revision 3 adds lease availability to queued publishers so a lease-blocked head yields priority. Caller roots, homes, temporary mirrors and target aliases share the queue for their revision. The configured worker execution account owns that directory; unavailable or foreign-account state fails closed rather than falling back to a private root. Authenticated live owners in other roots retain their unused memory reservations through process-tree observation, and authenticated ancestors reuse their existing envelope on reentry. Queue heads identify themselves by pid and kernel start token rather than waiter path. Already-loaded older launchers remain in their original queue and require owner-controlled reinvocation if stranded; atomic source replacement cannot update their parsed program.
 
 If remote admission cannot register its state before payload execution, the admission owner emits an execution-qualified failure. Automatic placement excludes that worker for the existing unavailable-probe TTL and tries another configured target; an explicitly pinned invocation reports the failure without changing hosts. Preparation failures and a started payload's exit status, including 75, are authoritative and never request replay.
 
-In current 0.3 development, AUTO checks dispatcher-owned payload admission without waiting after preparation and before payload execution. An execution-qualified busy result releases that dispatch reservation and re-evaluates the remaining pool without an unavailable-host TTL. If every usable worker is busy, the selector waits using the admission pressure-retry cadence and re-evaluates the pool; it does not fall back locally merely because workers are busy. Heavy Linux candidates also rank using the admission owner's unreserved memory budget, including service memory and unused live-owner reservations; a budget below the command's class floor ranks behind fitting workers. With `includeLocal`, local ranking also adds live waiters from the current admission root divided by CPU capacity to its effective load, alongside active dispatches; stale process incarnations add no penalty. Explicit pins retain the worker's observable admission wait. Existing already-loaded launchers are not restarted or moved by this source change.
+In current 0.3 development, AUTO checks dispatcher-owned payload admission without waiting after preparation and before payload execution. An execution-qualified busy result releases that dispatch reservation and re-evaluates the remaining pool without an unavailable-host TTL. After the eligible-pool sweep, an entirely busy pool retains one broker request, its queue order and cancellation; it does not fall back locally merely because workers are busy. Heavy Linux candidates rank using the broker's cached unreserved memory budget (OS available memory less unused admitted reservations) and queued class floors; a budget below the command's class floor ranks behind fitting workers. Explicit pins retain the worker's observable admission wait. Existing already-loaded launchers are not restarted or moved by this source change.
 
-POSIX compilation-class dispatch in 0.3 development keeps project locality at this same
-AUTO selector. A repeated project scope prefers its most recently completed worker
-when the current sample can admit immediately; dispatcher-certified busy admission
-falls back to ordinary pool selection, including bare canonical TypeScript
-commands. Finite publishers and the compiler leaves of producer-containing
+POSIX compilation-class dispatch in 0.3 development uses current resource ranking,
+not the most recently completed worker. An in-flight same-project typecheck
+follower may join its admissible leader's worker; a completed check publishes no
+placement affinity. Dispatcher-certified busy admission falls back to ordinary
+pool selection, including bare canonical TypeScript commands. Finite publishers and the compiler leaves of producer-containing
 lifecycles instead wait through their own admission transaction on the selected
 host, without an outer reservation across prerequisite production. Each invocation completes its own causal synchronization
 barrier and runs through the existing heavyweight admission. The native compiler
 remains authoritative for incremental currentness. There is no input-equality
 scan, shared in-flight result or completed-check cache.
 
+Only AUTO candidate placement uses the derived seven-second SSH connect allowance:
+the canonical 15-second probe-sharing default divided across the existing two
+read-only connection attempts, rounded down to OpenSSH's integral seconds.
+Configured cache reuse does not enlarge this fast-skip allowance. Exact-target
+observations, post-selection recovery, payload dispatch and cancellation inherit
+the worker's configured SSH connect budget; cancellation also inherits its
+keepalive, while payload dispatch uses the canonical payload keepalive.
+
 The root `build:packages` coordinator follows this producer-owned admission path.
+With configured dev targets, it dispatches the requested workspace graph to each
+target through the existing executor before returning. Each target runs the same
+host-local fingerprint and publication owner; ignored `dist` bytes are never copied
+between hosts. Without configured targets, preparation remains host-local.
 Its existing workspace graph prepares transitive producers through their joint
 publication-lease and capacity owner. Dispatch retains the compilation placement
 envelope without reserving capacity around the coordinator, so a foreign producer
-lease can settle before admission. Admitted descendants still cannot wait for
-foreign publication leases.
+lease can settle before admission. A stale workspace package batch prepares
+Protocol exports before requesting compiler capacity, so a cold host-module
+analysis can join the existing host-local analysis before capacity is charged.
+The admitted worker still rechecks current inputs before it builds. Admitted
+descendants retaining publication leases still cannot wait for foreign
+publication leases.
 
 Remote development service readiness and QA-browser forward readiness have no
 automatic overall startup deadline. They follow their owning process/user
-cancellation and exit lifecycle; positive explicit service-readiness options
-remain operator choices. Mutagen project mutation still uses its canonical
+cancellation and exit lifecycle. Explicit server readiness uses the canonical
+server timeout parser; Expo and daemon readiness have no separate timeout
+environment setting. Mutagen project mutation still uses its canonical
 exclusive lock, without a competing acquisition deadline. Remote cancellation
 confirmation similarly has no separate ten-second command cutoff.
 
-In current 0.3 development source, browser workers retain their signal handlers until their detached agent-browser session and temporary profile are closed. Controller loss follows the existing stdin lifeline; browser custody sends `close` through the existing control channel and awaits that cleanup rather than applying the generic two-second group cancellation. Stack stop retires exact Stack-name/env-file/browser-kind bindings locally and on configured POSIX targets, even without runtime state. It closes workers before sweeping remaining orphaned browser processes. An unavailable target leaves browser retirement unconfirmed, reports `browser_cleanup_unconfirmed:<target>`, and allows stop to proceed. A reachable target reporting browser cleanup failure still prevents finalization. This does not authorize another Stack's processes or a controller-local fallback.
+Fresh remote service ports use the target host's socket selector after native
+retirement, rather than controller-generated port pools. Explicit and live
+retained routes keep precedence; saved server ports are reused when free, and
+an occupied saved port reports the replacement through the existing allocation
+state. Expo selection excludes the target's server/reverse-forward port.
+A cold server or Expo worker that exits before readiness releases its unverified
+forward after native absence is confirmed, then asks the selector again.
+
+Readiness failures and target lifecycle recovery share the existing growing
+retry delay. A failed shared workspace preparation remains the current result
+until the registered daemon reload watcher starts another build; target recovery
+does not create a second build timer. The same producer serves remote-only and
+local-and-remote daemon placement. Closing the target or losing its transport
+can interrupt its preparation wait without cancelling another consumer's build.
+
+Source daemon readiness consumes typed sign-in/running facts on the worker's
+existing stdout channel, without repeated readiness SSH commands. Retained
+attachment and transport reattachment keep one initial probe, then consume the
+same facts. The worker projection and attach probe share the native auth/PID
+reader. Startup and attachment use the same scoped runtime environment prelude;
+attachment does not require inherited controller environment variables. Server
+HTTP and Expo Metro polling remain with their existing owners.
+
+Pending sign-in observes the canonical authentication paths. A controller login
+wakes its pending transfer, and native login wakes the worker readiness fact even
+when an already-running daemon has no new runtime-state publication. These
+subscriptions end when readiness settles or its owning target is cancelled.
+
+In current 0.3 development source, browser workers retain their signal handlers until their detached agent-browser session and temporary profile are closed. Controller loss follows the existing stdin lifeline; browser custody sends `close` through the existing control channel and awaits that cleanup rather than applying the generic two-second group cancellation. Stack stop retires exact Stack-name/env-file/browser-kind bindings locally and on configured POSIX targets, even without runtime state. It closes workers before sweeping remaining orphaned browser processes. The remote retirement entry loads only dependency-free process leaves, using Node’s built-in type stripping; it does not synchronize the mirror or enter dependency publication. An unavailable target leaves browser retirement unconfirmed, reports the non-blocking warning `browser_cleanup_unreachable:<target>`, and allows stop to proceed. A later ordinary sweep reaps its marked browsers once the target is reachable again. A contacted target reporting browser cleanup failure or invalid cleanup confirmation still prevents finalization. This does not authorize another Stack's processes or a controller-local fallback.
+
+An agent-browser CLI session attached to the returned CDP endpoint runs a separate daemon on the controller. Its caller must run `agent-browser --session <lane-session> close` in its cleanup path before ending the browser owner handle, including when QA fails. Worker or Stack retirement does not own that unmarked controller daemon. Agent-browser 0.34.0 exempts attached browsers from its default idle shutdown, and a disconnected browser can leave cached page counts in `session info`; neither a stopped worker nor that page count proves the controller daemon has exited. Close only the caller's named session and confirm its recorded PID exits; never use `close --all` in the shared checkout.
 
 Remote Stack retirement in current 0.3 development uses the canonical trusted-process lifecycle owner when a runtime record survives a reboot; a retained file does not prove its recorded processes are alive. The existing legacy Expo-state probe still blocks retirement while a recorded Expo process survives. After a failed or interrupted stop, including one with no exit status, a fresh absence probe can confirm retirement. Surviving processes or unreadable membership remain unconfirmed and block completion.
 
-Runtime builds prepare and upload captured source before creating a native runtime-build owner or waiter. Source-transfer PREPARE/ACK precedes, and does not replace, actual admission READY. Once source is ready, builds retain one original worker demand while native AUTO checks alternatives on that same cadence. Each alternative refreshes command capability, synchronization and load rather than reusing unavailable or load caches. A selected alternative still flushing does not stop checks of other workers; its channel stays alive and its worker is excluded from concurrent selection until actual admission or failure. Only actual READY releases the original demand. Daemon builds prefer eligible native OS/architecture workers over supported cross builders; server/web placement keeps load-based ranking. Busy native workers still allow later cross-builder admission.
+In current 0.3 development, runtime builds use native AUTO to select and synchronize an eligible worker from the command pool. Daemon builds prefer eligible native OS/architecture workers over supported cross builders; server/web placement keeps load-based ranking. A capacity wait retains the selected worker's native queue position without spawning alternative launchers. The launcher forwards `--control-stdin` directly: the admitted worker emits READY before the controller sends its build request, and a started worker's result never triggers payload replay. Explicit local placement and unavailable-target local fallback use the same native admission owner.
 
-Every native admission resource check reclaims owner and waiter records whose process generation is proven dead, including pressure-denied readiness probes and inherited escalation. Live records remain queued; reclamation adds no age deadline and never signals a process.
+In current 0.3 development, `admission_broker.mjs` is the Linux queue owner.
+It considers requests from oldest to newest. The oldest eligible waiter's
+pledge holds subsequent releases only after its measured 22m24s wait bound;
+before then, released capacity can also backfill younger fitting requests. Eligibility requires the minimum floor to fit
+current achievable memory and, once aged, the memory available within another
+wait bound. A waiter retains its age and becomes eligible when capacity recovers. Once its floor fits, the head receives capacity first.
+The broker's published `unreservedMemoryKiB` deducts the same pledge, so AUTO
+uses the owner's remaining capacity rather than recomputing head reservations.
+The wait bound activates on existing release/recovery events, without a new
+timer or cumulative backfill allowance. Workspace-busy
+requests release their offered capacity and partial leases, then wait for their
+own resource changes. A head blocked by an active publication also waits without
+reserving its floor before its first offer. A physically fitting request can wait without an admission
+deadline; `--no-wait` instead returns a typed busy result.
+Source-workspace plugin packs, author checks and interactive daemon
+registration wait for compiler capacity when declared bundled author
+dependencies need rebuilding. The same package batch owns the reservation,
+and cancellation removes the pending request. Daemon startup and automatic
+source observations keep their nonblocking policy.
+
+The broker excludes its queued control clients' proportional resident memory
+from host memory pressure during its existing observations. It credits each
+client process once, excluding descendants and pages already attributed to an
+admitted tree. Missing proportional-memory observations receive no credit.
+The jobs cgroup's headroom remains an independent ceiling after this credit;
+waiting clients cannot increase that limit. Retained brokers adopt this change
+only when they next start with current source.
+
+The queued command's wait line reports its one-based position and the count ahead
+among pending requests without an offered reservation, including workspace-blocked
+requests. The broker publishes changes during its existing serialized passes;
+unchanged positions stay quiet. Memory and workspace availability still decide
+which request can proceed. An updated client connected to an older broker shows
+only the total waiting count until that broker next starts with current source.
+
+Executor signal diagnostics identify both the victim
+execution and the initiating execution, with a distinct cleanup/cancellation
+reason. Current callers distinguish `controller_orphan_cleanup`, `reaper_orphan`
+and `custody_cancel`; `initiating_execution_id` names the initiator while
+`execution_id` continues to name the victim. Standalone native execution without
+an issued execution id says unknown. The shared signal emitter is sourced at
+startup, so teardown can still run after source or fixture files disappear.
+
+The broker's private pathname socket and client-owned slot witnesses carry
+admission and payload lifetime. Broker restart reconnects surviving witnesses
+and recovers their floors; queued clients carry their original arrival timestamp
+in the existing request, preserving queue age and head-reservation ordering without
+a persisted queue. Clients without a timestamp retain connection order. Reconnect
+alone stays on the same host; terminal refusal can return control to placement.
+The separate kernel startup mutex protects listener replacement and initial
+recovery only. During the old-launcher transition, the broker also retains the
+existing old scheduler flock for its entire runtime. The one-time cutover passes
+already-held lock descriptions without an unlock gap, so late parsed old
+launchers cannot admit alongside the broker. Already-admitted old work finishes;
+its finite exit-event bridge wakes the broker without a periodic reaper.
 
 Linux worker disk admission uses `worker_disk_budget.mjs` to observe free bytes on
-the command's known write filesystems. It refuses an already exhausted filesystem;
-resident dependencies, caches and retained outputs do not establish additional writes,
-so there is no disk-envelope reservation or guessed build peak. Exhaustion triggers
-ordered custody reclamation (oldest stale staging across stacks, unneeded pnpm entries,
-stale lane scratch). Explicit maintenance can run that retention policy independently.
+the command's known write filesystems. It refuses an already exhausted filesystem.
+Validation classes also require more than 1,931,718,656 free bytes: the largest
+observed validation temporary root on mac2-linux occupied 1,886,444 KiB during the
+2026-11-01 ENOSPC incident. Placement and host admission consume this same owner
+decision; larger explicitly measured additional writes still govern. This is a
+measured minimum for another validation run, not a peak guarantee or a reservation.
+Resident dependencies, caches and retained outputs do not establish additional writes.
+Insufficient measured headroom triggers
+ordered custody reclamation of retired runtime-build staging and stale lane scratch.
+Explicit maintenance can run that retention policy independently.
+In current 0.3 development, a cold or incomplete command replica also requires room
+for its measured missing source bytes before creating its root or starting synchronization.
+Before remote dependency bootstrap, a cold Yarn checkout uses a matching admitted
+installation, with equal checkout-owned dependency inputs and runtime identity, to
+measure missing package copies, including workspace-local dependencies. Existing
+single-link file allocation can offset replacement growth; shared links cannot.
+When no matching admitted copy exists, admission keeps its existing disk checks and
+emits `HSTACK_DEPENDENCY_FOOTPRINT_UNMEASURED`, naming the dependency identity and
+the missing reference. Once a matching copy exists, measured demand governs admission.
+These measurements are additional-write minima, not installation or staging peaks.
+Warm admitted installations and pnpm retain their existing admission. Worker disk
+maintenance retains command replicas: a marker and age do not prove that a
+controller-owned synchronization session is inactive. The controller synchronization
+owner separately retires absent or idle sibling replicas under per-source admission
+custody and worker process-reference observation, as described above.
+In current 0.3 development, scratch retention scans both the command's temporary
+directory and the configured worker CLI home's `tmp` parent. Custody gives each
+default command a private `hstack-*` child there; scanning only the child would
+miss completed commands' historical siblings. Both parents use the same 24-hour
+newest-descendant retention and complete live-process custody checks.
 In 0.3 development, maintenance nominates the former worker `runtime-build/<stack>`
 platform directories, private `store`, and `.incoming-happier-runtime-build-*` roots
 through the historical reaper. Current runtime builds use temporary roots and normal
@@ -577,22 +1736,84 @@ or unknown SDK creators, including publication callbacks holding only a JavaScri
 reference. Maintenance nominates marked `runtime-build-*` children only after their
 creator generation is gone, then applies the same age and process-reference checks;
 the SDK removes unchanged sidecars only after their directory is absent.
-A still-exhausted worker is excluded before bootstrap/payload; pins report the disk
+A worker below its class's measured headroom is excluded before bootstrap/payload; pins report the disk
 diagnostic. The execution-qualified disk marker never authorizes replay of a started
 command. `dev-targets status` exposes free bytes. Admission does not guarantee capacity
 for future writes or filesystem quotas; real write failures remain authoritative.
 
-Linux/WSL waiting messages and `dev-targets status NAME` expose authenticated admission holders' class, PID, process age, phase and approximate recent process-tree CPU use. Newly created native owners start at `admitted`; a runtime worker reports `awaiting-runtime-request` before its build ACK and `building-runtime` after it. The awaiting phase includes producer publication-flight waits after actual admission; `building-runtime` does not imply CPU activity or rule out internal lock waits. Phase is diagnostic only and never changes the reservation. Older loaded owners without the optional field report unknown; their record lifecycle is unchanged. The existing service-memory observer owns this read-only projection. Waiters reuse their preceding cadence sample; status takes a second sample at that cadence when holders exist. CPU counters have one-second resolution, unavailable evidence is reported as unknown, and zero recent CPU is not a hung verdict. Observation never imposes a holder deadline or kills work.
+In current 0.3 development, E2E captures expire after 48 hours without writes,
+including descendant writes. The heartbeat allocates managed runtime tools through
+the existing test temporary-root owner outside captures; explicit caller tool
+roots retain their existing ownership. Direct run allocation consumes the same
+retention policy instead of deleting older runs by label count.
+`node scripts/testing/evidenceRetention.mjs --kind=e2e --dry-run` previews expired
+captures; `--apply` removes them. Use `--kind=scratch` for generated media,
+profiles and diagnostic logs under `.project/tmp`. Scratch maintenance preserves
+Markdown, lane reports, boards, tracking files, parked evidence, worktree archives,
+source trees, databases, session paths and unknown content. `--repo=<checkout>`
+selects the host's actual checkout; no maintenance timer is installed.
+
+In current 0.3 development, host tool-cache maintenance is explicit:
+
+```bash
+node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/workspaces/reclaimToolCaches.mjs
+node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/workspaces/reclaimToolCaches.mjs --apply
+```
+
+The default is a dry run of `~/.happier-stack/cache`; `--cache-root=<path>` selects
+the host's actual cache root. Typecheck maintenance expires reconstructible
+worktrees, per-package declarations and per-tree results after 48 hours without
+descendant writes, using the existing worktree lock. Git retires registered
+worktrees; rolling verdicts, attribution records and repository objects remain.
+Workspace package outputs use their existing 48-hour publisher retention and
+per-entry lock; the same owner serves explicit maintenance. Cache reads continue
+to renew the output entry's retention timestamp.
+
+Add `--qa-stack-dir=<stack-state-directory>` to reclaim an `agent-qa-*` stack's stale identity
+`tools/` payloads. The stack must contain `KEEP_IDENTITIES`, a UTF-8
+file with one identity per line and optional `#` comments; an absent file skips
+QA cleanup, while an explicitly empty file keeps no additional identities.
+Every identity named in runtime daemon intent remains, as do identities with a
+live recorded daemon. A live stack-level daemon record retains the whole
+inventory because its PID list does not attribute identities. Other identities
+qualify only when their entire directory
+tree is older than 72 hours. Identity records, credentials, sessions, databases,
+logs and connected-service homes remain intact. These sweeps do not stop
+processes and run only when the host owner invokes maintenance; they are not
+part of ordinary test preparation or worker admission.
+
+Linux `dev-targets status NAME` consumes the broker's cached available, reserved and queued memory with active/waiting counts. CPU admission budgets held core grants and the host runnable count outside admitted scopes. The offer and check paths subtract runnable threads in active dedicated jobs scopes, including recovered holders. Unattributable threads remain in the host budget. Past a compilation slot’s recorded p99, the broker charges its dedicated scope’s current runnable count with a one-core minimum. The payload keeps its original worker limit. A scope without a usable observation keeps its original charge. Queued commands block on sockets and can be observed through status. Status does not walk admission owner records or take a second process sample. Service-memory diagnostics remain separate and never decide capacity. The
+focused-test launcher uses the CPU-idle and learned-duration stop conditions
+described above.
+
+Admission records belong to the worker's host-local `/tmp/happier-heavyweight-admission-v3` root. PID observations on another host cannot retire them. At each decision, definite absence or a different kernel birth token stops counting the recorded process; unreadable birth or signal observations retain its reservation. These native records carry boot-relative birth ticks rather than a wall-clock start or boot witness, so a reboot alone does not prove retirement when the recorded PID and ticks still match. A terminal wrapper retains an envelope only while the current observer authenticates its surviving payload tree. No stale RSS snapshot can resurrect an absent or reused PID.
 
 An explicit routed `hstack-exec --heavyweight-admission --class=... -- ...` carries its class into this same placement policy before committing to a worker. Payload flags after the delimiter do not change the envelope. Native memory observation uses the existing native process-identity owner without installed workspace dependencies, so fresh mirrors can enter admission before their first dependency bootstrap.
 
-Stack unit roots, CLI default test homes/bins, external-hook configuration fixtures and docs-check fixtures use `scripts/testing/process/temporaryDirectories.mjs` for normal teardown. On Linux, custody's explicit `reap-test-temp-roots` mode can reclaim marked roots after their creator, process group and explicitly bound descendants are gone. Detached children inherit `HAPPIER_TEST_TEMP_ROOTS`; inaccessible ownership observations retain the root. Ordinary command dispatch does not sweep shared scratch. In current 0.3 development, explicit `reap-temp-roots` maintenance checks historical `happier-*`, `hstack-*`, `docs-check-*` and Yarn v1 `yarn--*` directories beneath the selected temporary parent. It reclaims only account-owned, non-symlink roots whose newest descendant mtime is older than 24 hours and which no live same-UID process uses as cwd, open descriptor, mapped file or inherited temp binding. For a known same-UID process denied by procfs dumpability, the historical reaper retries read-only observation through existing noninteractive `sudo` authorization. It never exempts a process by name, changes OS authorization, or elevates deletion. Unknown UID or still-unavailable same-UID visibility retains candidates; processes whose status identifies only foreign UIDs do not block this user's reclamation. Environment contents and privileged command output are never logged. The 24-hour margin does not limit admission waits. Reclamation logs paths and allocated bytes, counting hard-linked files once. Invoke historical maintenance through target-specific execution of `bash apps/stack/scripts/utils/dev_targets/remote_execution_custody.sh reap-temp-roots - historical-sweep`, with an explicit `TMPDIR` for a shared parent; it never signals processes.
+Default command scratch teardown runs on normal completion, failure and trappable
+cancellation. After the command group is gone, it nominates only its own root to
+the historical reaper without an age delay. The same tree identity and live
+cwd/descriptor/mapping/binding checks apply, so a detached holder retains scratch
+even after dropping `TMPDIR`; unavailable custody also retains it. Explicit
+caller-provided `TMPDIR` remains caller-owned.
+
+Stack unit roots, CLI default test homes/bins, external-hook configuration fixtures and docs-check fixtures use `scripts/testing/process/temporaryDirectories.mjs` for normal teardown. On Linux, custody's `reap-test-temp-roots` mode reclaims marked `happier-*`, `hstack-*` and `docs-check-*` roots after their creator, process group and explicitly bound descendants are gone, observing the process census once per pass, immediately before removal, including each process's cwd, descriptors and mappings as well as inherited bindings. A run's top-level producer (one that inherited no `HAPPIER_TEST_TEMP_ROOTS`) invokes it for its own temporary parents when it exits: pool workers end by signal (Tinypool sends SIGTERM), so their exit cleanup never runs, and a root retained for a live descendant (for example a worker's esbuild service) outlives that descendant. A run's own abandoned roots are reclaimed by the next run, because its process group is still alive at its exit. Detached children inherit `HAPPIER_TEST_TEMP_ROOTS`; inaccessible ownership observations retain the root. Ordinary command dispatch does not sweep shared scratch. In current 0.3 development, explicit `reap-temp-roots` maintenance checks historical `happier-*`, `hstack-*`, `docs-check-*` and Yarn v1 `yarn--*` directories beneath the selected temporary parent. It reclaims only account-owned, non-symlink roots whose newest descendant mtime is older than 24 hours and which no live same-UID process uses as cwd, open descriptor, mapped file, inherited temp/repository binding, or descriptor operand in a reload/producer worker request. For a known same-UID process denied by procfs dumpability, the historical reaper retries read-only observation through existing noninteractive `sudo` authorization. It never exempts a process by name, changes OS authorization, or elevates deletion. Unknown UID or still-unavailable same-UID visibility retains candidates; processes whose status identifies only foreign UIDs do not block this user's reclamation. Environment contents and privileged command output are never logged. The 24-hour margin does not limit admission waits. Reclamation logs paths and allocated bytes, counting hard-linked files once. Invoke historical maintenance through target-specific execution of `bash apps/stack/scripts/utils/dev_targets/remote_execution_custody.sh reap-temp-roots - historical-sweep`, with an explicit `TMPDIR` for a shared parent; it never signals processes.
+
+A worker’s `autoHostMemoryFloorKiB` in `dev-targets.json` sets its minimum available memory for managed QA browsers, pinned QA daemon placement, compilation, source builds and test suites with the full validation envelope. Use `26214400` for a 25 GiB floor. If all eligible Linux workers are below their floor, affected commands with host admission wait in the selected worker’s existing queue. Managed browsers use an eligible host when one is available. Focused tests and lightweight validation use their existing per-command resource budgets. A pinned launch below the floor refuses and asks you to retry or pick another host. Read-only host probes still reach a host below the floor.
+
+On Linux workers, an admitted TypeScript job sets a cgroup `MemoryMax` on its existing dedicated user-systemd jobs scope before running. The hard ceiling is its measured cold class envelope, or the scope’s existing limit if lower. A CLI job uses 15 GiB. Launch needs that headroom above the configured host floor. The compiler is refused if the scope or applied limit cannot be verified. A Node payload in a scope with a cgroup ceiling gets an explicit old-space limit from its admission class and that ceiling, leaving room for other allocations in the same scope. An uncapped scope (any non-compiler class) keeps Node's default heap: a class envelope is an admission reservation, not a ceiling. A scope OOM or Node heap abort makes the typecheck unavailable and produces no code verdict. Run the partitioned CLI script from `apps/cli` through `hstack-exec`; invoking the flat editor project in a raw SSH shell bypasses worker admission and combines the CLI source and tests in one compiler process.
+
+Set `hostDiskFloorBytes` on a worker's target descriptor in `dev-targets.json` to apply its operational disk floor to routed commands. Use `25000000000` for a 25 GB floor. Placement checks the command's write filesystems, including when AUTO reuses a cached load sample. If AUTO selects the configured local target for a lightweight command after excluding every worker, stderr reports `HSTACK_LOCAL_FALLBACK` with the exclusions. The Linux broker checks again at the grant, so a request queued before disk space fell can be refused with `HSTACK_DISK_UNAVAILABLE`. AUTO can try another worker.
+
+AUTO excludes a Linux worker while its latest probe reports more runnable tasks than available cores. An explicit target keeps the broker's existing queue behavior. Unclassified placements record an allowlisted executable family in execution provenance to help improve command classification.
+
+An AUTO target can constrain command placement by listing `autoResourceClasses` in its existing `dev-targets.json` target descriptor, for example `["validation", "focused-validation"]`. Omit the field for all classes, or use an empty array to exclude the target from AUTO command dispatch. The selector applies the list before probing a host. Explicit target commands retain their placement. Exact-tree workers use the same filter and read each selected worker’s configured host floor through `hstack-exec --execution-workers-with-memory-floor=CLASS`. Rolling workers request the `compilation` pool, then admit CLI comparisons as `compilation-cli`. Commit-gate package workers request `gate-package-typecheck`.
 
 Service placements do not exclude command hosts. OS available memory already accounts for current server/Expo/daemon/browser processes. Admission subtracts only unused admitted-work envelopes from that available memory; a service RSS estimate with shared-page overcount cannot block otherwise fitting work. Active builds retain their `runtime-build` class reservation. Diagnostics expose service memory and unused command reservations; no second placement list exists. A class larger than total physical RAM fails immediately with a remote-routing instruction. A fitting class waits for available capacity rather than treating a currently resident service as permanently reserved growth.
 
-Fitting work can backfill a capacity-blocked queue head. There is no existing admission deadline: cumulative backfill is instead bounded by that head's existing class envelope, and stops when a candidate envelope would bridge its capacity gap. Successful admissions alone consume this allowance; failed attempts and readiness probes do not. Equal-or-larger queued classes cannot backfill and are rejected before resource observation, so they do not serialize unnecessary process scans ahead of the head. Plain and workspace capacity-lock acquisitions block in the same kernel `flock`, including AUTO's `--no-wait` contenders: mutex contention preserves their worker and queue age rather than restarting placement. `--no-wait` still refuses a completed queue or capacity decision; inherited lease holders also refuse mutex contention to prevent lease/admission inversion. Readiness probes remain nonblocking. Active-owner diagnostics use the same process-generation and surviving-tree liveness check as memory reservations; leftover custody FIFO directories do not count as workloads. Lease-blocked publishers yield head priority until a nonblocking lease attempt succeeds, so a lease holder can obtain admission without a cycle. The existing cadence still applies after a queue or pressure decision. This prevents an endless stream of small commands from starving a ready head, without adding a timeout or fixed job-count ceiling. Admission cannot make unavailable physical capacity appear.
+FIFO admission covers the oldest achievable memory waiter's minimum supported floor before offering spare memory to younger work. An active publication lease prevents that virtual reservation even before the waiter's first resource offer; the canonical publication observation wakes it when the lease changes. The broker owns ordering and capacity; clients own nonblocking workspace acquisition and payload witnesses. Resource changes and closure of the broker's connection to the client listener wake admission through existing events, with no waiter poll or decision mutex per request. Admission cannot make unavailable physical capacity appear.
 
-Capacity exclusions are invocation-specific: healthy raw samples remain usable by focused work on smaller workers and retain the default 15-second positive probe TTL. Dependency-refresh waiting belongs to the bootstrap's workspace lock before payload admission, within the same cancellable target execution. A selected sync-flush failure retries another target before any command starts; if reachable targets have synchronization or prerequisite failures, the launcher reports an actionable error. Configured `fallback=local` applies only when no remote target is reachable, with an explicit log. Explicit `includeLocal` participation, local placement and machine-local invocations remain distinct from fallback. Exit 137 remains authoritative and reports possible OOM with the last target memory sample; it is never automatically replayed. Outbound routing requires a cwd inside the synchronized repository; explicitly local publishers and already-placed children may use temporary repositories.
+Capacity exclusions are invocation-specific: healthy raw samples remain usable by focused work on smaller workers and retain the default 15-second positive probe TTL. Dependency-refresh waiting belongs to the bootstrap's workspace lock before payload admission, within the same cancellable target execution. A selected sync-flush failure tries another target before any command starts. Prerequisite and sync failures remain excluded for that invocation even after shared probe observations expire; an exhausted preparation pool settles with `HSTACK_EXEC_DISPATCH_REFUSED`. Configured `fallback=local` applies only when no remote target is reachable, with an explicit log. Explicit `includeLocal` participation, local placement and machine-local invocations remain distinct from fallback. Exit 137 remains authoritative and reports possible OOM with the last target memory sample; it is never automatically replayed. Outbound routing requires a cwd inside the synchronized repository; explicitly local publishers and already-placed children may use temporary repositories.
 
 Development fleet workers hosted on Windows use the managed WSL2 backend: `dev-targets add NAME --managed-wsl --outer-ssh=ALIAS --outer-ssh-config-file=PATH --dedicated-cpus=N --dedicated-memory-gib=N` provisions a named Ubuntu 24.04 guest through an authenticated Windows SSH host. The guest remains a POSIX execution target under the existing synchronization, placement and admission owners. Configure automatic placement with the guest name only; the Windows host stays a manual boundary. Capacity is explicit and `.wslconfig` applies to all WSL2 guests for that Windows user. Provisioning requires other WSL workloads stopped; forced capacity changes refuse to stop other running distributions. Guest SSH keys are pinned through the authenticated host, and a Windows startup task keeps the guest running. This backend is development-only. Verify enrollment with `doctor`, `sync`, and a command through `dev-targets exec NAME` before selecting the guest for automatic placement.
 
@@ -607,8 +1828,21 @@ command configurations do not own daemons. Session identity includes the source
 root, so two repositories routed to the same worker have independent causal
 barriers. Stack and QA supervisors only borrow existing producer mirrors and
 cannot replace their membership or retire them on shutdown. Provisioning and
-retirement belong to the routing sync service. A failed resume does not restart
-the shared daemon. Execution-host candidates are separate producers: each legacy
+retirement belong to the routing sync service. Source replicas retain authored
+`.project/plans`, `.project/tasks` and `.project/scripts` inputs, including compiler
+baselines and validation ledgers. Plan `refs` trees (`/.project/plans/**/refs`) are
+controller-only reference checkouts and are ignored before scanning; absolute or
+out-of-tree links there cannot prevent worker synchronization. Other source links
+retain Mutagen's portable symbolic-link behavior. Apply source-policy changes with
+`hstack dev-targets sync-service start --detached` through the routing producer.
+Independent sync release, including
+`dev-targets sync-service stop`, requires an explicit absolute
+`HAPPIER_STACK_SYNC_SOURCE_DIR` for the checkout being retired, even for the primary
+checkout. Missing or invalid scope fails before changing project ownership or
+pausing sessions; it never defaults to the primary project. Native inspection of a
+paused session reports `sync session paused (<project>)` with its Mutagen project
+label (or session name if no label exists), without attempting a recovery flush.
+A failed resume does not restart the shared daemon. Execution-host candidates are separate producers: each legacy
 or named workspace uses its own project in that same repository scope, daemon,
 OpenSSH configuration and lifecycle lock. Candidate refresh and activation pause
 only that candidate project; ordinary routing mirrors keep running. Before project
@@ -619,21 +1853,46 @@ Before project activation, the sync owner removes orphan writers from that proje
 or desired session membership by exact session identifier, using Mutagen's project
 label and current lock identity. A failed project termination preserves the project
 file; replacement flushes current old membership before termination.
+The same session inventory rejects activating a replica destination already owned
+by another source with `DEV_TARGET_REPLICA_COLLISION`, before any project or writer
+mutation. Existing sessions retain that ownership while paused.
+Bundled plugins' entire `.happier-plugin` directories are replica-local build
+outputs, including `plugin.json`. Workers materialize them from the controller's
+synchronized `apps/cli/assets/bundled-plugin-manifests` declarations; a newly
+created worker output directory therefore cannot conflict with its absence on
+the controller.
+
 Sibling command settings live only under the producer's `commands-<checkout>/dev-targets.json`;
-target definitions derive from the producer, and service endpoints derive from
-the sibling's own Stack config. Mac mirrors require a current Mac-only flow, not withdrawn
+target definitions derive from the producer, and service hosts derive from
+the sibling's Stack config, with destinations scoped to the sibling checkout name.
+Mac mirrors require a current Mac-only flow, not withdrawn
 exact-target typechecks alone.
+
+Sibling synchronization dispatch starts the existing detached
+`command_replica_retirement.mjs` owner. It discovers absent sources from command
+state and generated repository projects, including nested scratch sources. An
+all-extant pass does not contact Mutagen or workers. Retirement records its exact
+session and destination manifest before stopping writers, and each stop carries
+that source's synchronization environment. A failed stop preserves that source's
+worker replicas and recovery state. Worker removal requires its existing replica
+owner marker; unmarked or unreachable directories remain pending. A one-off
+session-only selection stops the named writers while preserving directories and
+project state, including destinations shared with a primary checkout.
 
 `mutagen_runtime.mjs` owns first-cycle readiness, including its generated `native_sync_readiness.sh` projection. A clean connected idle session with both endpoints in `no-watch` and no completed cycle is `needs-flush`: eligible for selection, with the mandatory dispatch barrier establishing a completed clean cycle before any payload. An active initial scan remains `synchronizing`. Status and doctor read the same classification; startup seeding also consumes it rather than deciding independently from watch/cycle fields.
 
 Known scan races (`hashed size mismatch: <bytes> != <size>` from Mutagen 0.18.1)
 and transition races (file modification during validation, a disappearing leaf,
-or a missing staged file during permission application) request one fresh flush
-through the same barrier, including before the first completed cycle. Startup
-uses that barrier too. Native and Windows consumers use the same readiness
-policy and retain the existing flush retry and timeout. Recovery never
-admits a payload until a fresh inspection is clean; persistent, unknown,
-excluded or permission-denied scan and transition problems remain unhealthy.
+or a missing staged file during permission application) request a fresh flush
+through the same barrier, including before the first completed cycle. Candidate
+probes admit this recoverable preparation without flushing any mirror; only the
+selected worker crosses the mandatory clean barrier. Startup uses that barrier
+too. The POSIX barrier continues Mutagen cycles while the canonical observation
+reports this known transient churn and remains cancellable.
+Native Windows consumers retain their existing flush retry and timeout with
+the same readiness classification. Recovery never admits a payload until an
+inspection is clean; unknown, excluded or permission-denied scan and transition
+problems remain unhealthy.
 
 Managed worker enrollment and automatic command placement attempt to disable sleep through `dev-targets power no-sleep NAME|auto`. Ordinary unmanaged SSH enrollment requires explicit `host prepare --no-sleep` or `power no-sleep`. Managed workers apply the same policy to their outer host and Linux guest. Windows disables AC/battery idle and unattended sleep, idle hibernation and lid-triggered sleep; macOS disables idle system sleep; Linux masks systemd sleep targets. Manual targets are excluded from automatic placement setup. An existing Windows machine policy enforcing zero satisfies that setting; conflicting policy remains an error. Administrator privileges are required, and denied settings are reported without blocking worker enrollment or changing placement. The explicit power command returns failure for incomplete configuration. These defaults belong to worker setup, not ordinary Happier installation on a personal computer.
 
@@ -645,6 +1904,10 @@ In 0.3 development, Windows worker setup also installs the machine-wide `Happier
 
 In 0.3 development, `apps/stack/scripts/utils/dev_targets/remote_commands.mjs` owns command classification; the native launcher consumes its generated `native_command_policy.sh` projection rather than maintaining another classifier. Native `node --test` commands receive installed-dependency readiness. Only source-proven test commands bypass workspace publication; unknown native commands retain component preparation. Stack dependency-closure publication is reserved for Stack validation, not every remote command. Default CLI/UI and cli-common Vitest configurations resolve workspace source; default UI tests use the typed empty bundled-app inventory fixture, while `vitest.artifact-cache.config.ts` retains generated inventory and artifact preparation. Workspace build currentness remains owned by the dependency-closure/fingerprint path; there is no separate `prepare:build-inputs` hook.
 
+A native `*.test.mjs` suite whose dynamic tooling prevents automatic source-graph discovery can declare `// @happier-test-preparation source` on its first line after verifying that it consumes no workspace dist or publication outputs. The shared native input owner recognizes this declaration for any suite path; both AUTO and `--local` keep installed-dependency readiness and normal validation admission while skipping workspace publication. The declaration does not enumerate file inputs for source watchers. `// @happier-test-preparation source-condition` declares the same only when the run selects authored exports with `--conditions=happier-source`; without that condition the suite keeps its preparation. These in-file declarations replace the former hand-kept path lists in the classifier. Automatic discovery follows literal imports and `require()` calls through in-repository, non-`dist` `.mjs`, `.cjs`, `.js`, `.mts`, `.cts` and `.ts` sources. Undeclared suites and unknown loader overrides retain their existing preparation.
+
+CLI Vitest classification reads the config's canonical workspace-source resolver and preserved config inheritance. Full integration setup retains compilation admission. For a source-only integration replay, `HAPPIER_CLI_TEST_SKIP_BUILD=1` skips both bundled-plugin publication and CLI dist compilation; admission consumes the same skip decision. Test bodies that invoke compilers retain compilation admission through the existing compiler-file inventory. Use the skip only when the selected tests do not require fresh packaged artifacts. Public native-custody preparation still runs before the source test payload. Unknown setup expressions and configs that replace the inherited resolver retain runtime preparation.
+
 CLI tests that copy or natively import physical public SDK packages run in `vitest.integration.config.ts`, through the same canonical workspace preparation. This includes public-authoring activation, cross-copy `PluginError`, lone-file SDK resolution, scaffold compiler/UI journeys and prepublication author installs and packs. Current-source catalog and RPC compositions that activate workspace Agent modules use `apps/cli/vitest.source.integration.config.ts`. It reuses the integration lane's resolver, aliases, includes, pool and environment, with source-only setup: native process custody is prepared, while provider declarations come from the tracked manifest projection and activation loads the real development modules. CLI unit setup uses this same source role. Compiled CLI modules, including `dist` in a source checkout, still admit distribution publication failures; packaged and unknown roles retain fail-closed inventory checks. Source imports do not satisfy fixtures that consume copied package trees or prepared CLI subprocess outputs. Temporary filesystem/process fixtures that produce their own inputs remain source-owned.
 
 Run a source integration slice through the canonical wrapper, for example:
@@ -653,7 +1916,7 @@ Run a source integration slice through the canonical wrapper, for example:
 ./apps/stack/bin/hstack-exec -- pnpm --dir apps/cli run vitest:local run --config vitest.source.integration.config.ts src/api/apiMachine.preflightCatalogs.runtimeCatalog.integration.test.ts
 ```
 
-The wrapper recognizes this exact CLI source configuration and retains normal validation admission and installed-dependency readiness. Other custom configurations retain workspace preparation.
+The wrapper recognizes the preserved CLI workspace-source resolver and retains normal validation admission and installed-dependency readiness for this selection. Unproven custom configurations retain workspace preparation.
 
 In current 0.3 development, routed test commands default their dependency preparation to the existing `qa-runtime` build mode. Source-only lanes still skip workspace publication; runtime consumers prepare their required outputs, with the workspace build owner reporting any last-green fallback. Explicit `HAPPIER_WORKSPACE_BUILD_MODE` preferences remain authoritative. Build, typecheck and unknown commands retain strict preparation, and publication lifecycle entry points always force strict compilation. Runtime preparation is not compiler proof; the owning typecheck/build lanes remain required.
 
@@ -728,7 +1991,7 @@ Choose the evidence boundary before running a canary:
 - Exercise permissions, cancellation, interruption, transport loss and terminal cleanup through the normal host owner. Record the actual runtime, platform, account and exact Session binding; a debug route or a text canary alone does not close the normal-UI journey.
 - Physical microphone/speaker quality, AEC, Bluetooth routes, native audio focus and background/lock behavior need their named device/release checks. Missing hardware evidence is reported explicitly and does not manufacture another feature-completion gate.
 
-In current 0.3 development, start a remote fake-audio QA browser with `hstack dev-targets browser start <lane-session> --stack=<qa> --url=<qa-ui-url> --fake-audio=packages/tests/fixtures/voice/phrases/short-command.24k.wav`; the checked-in speech says “Open the project settings,” is copied into the worker-owned profile, and still requires microphone permission (bare `--fake-audio` supplies Chromium's synthetic device instead).
+In current 0.3 development, start a remote fake-audio QA browser with `hstack dev-targets browser start <lane-session> --stack=<qa> --fake-audio=packages/tests/fixtures/voice/phrases/short-command.24k.wav`; the checked-in speech says “Open the project settings,” is copied into the worker-owned profile, and still requires microphone permission (bare `--fake-audio` supplies Chromium's synthetic device instead). Browser start reads the current UI URL from Stack info, including the current Home port for borrowed Expo. Use `--url=<qa-ui-url>` only to select an explicit diagnostic URL; it is preserved as supplied.
 
 An approved Voice program may require a larger composed journey; use its current execution recipe for that work. Standing evidence rules live here, while program status and past host measurements remain in the program's evidence.
 
@@ -746,6 +2009,14 @@ smaller of that budget and the package default. The launcher does not turn a
 derived budget into native Vitest pool variables or worker flags, which would
 override package policy. Explicit shared, UI, native pool and CLI overrides
 retain their existing precedence.
+
+Linux derives the automatic allowance as `max(1, floor(cores / (admitted peers + 1)))`
+from the executing host's broker-cached active count. Authenticated
+descendants reuse their containing job's share; queued requests are not admitted
+peers. Darwin retains the existing live dispatch-reservation count for the same
+formula. Load still ranks placement, while PSI and run-queue telemetry remain
+diagnostic. An explicit `GOMAXPROCS` value is preserved independently of Vitest's
+allowance.
 
 Linux development control and jobs scopes pass command operands literally to
 the payload. Their systemd invocation disables environment expansion so shell
@@ -851,6 +2122,8 @@ preparation and the remaining bodies is still required.
 
 ## TypeScript toolchain
 
+For ad hoc development dist refreshes, use `HAPPIER_WORKSPACE_BUILD_MODE=source-dev ./apps/stack/bin/hstack-exec -- node scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs <workspace-package>`; CI and publication retain strict checking.
+
 The repository deliberately separates the compiler from the programmatic TypeScript API:
 
 - In 0.3 development, pinned `tsrs` handles typechecks, including internal declaration partitions and routine CI, on Linux x64/arm64 and macOS arm64. `@typescript/native` provides Microsoft TypeScript 7.1.0-beta for builds/shipped declarations, release validation, editors, Windows and Intel Mac; Microsoft remains the final diagnostic authority. Set `HAPPIER_TYPESCRIPT_COMPILER=microsoft|tsrs` for typechecks (`auto` restores selection); builds and watch/tooling stay Microsoft. Missing binaries and compiler failures propagate without fallback. Tsrs incremental caches, internal declaration outputs and reference projections use `.tsrs`, preserving the Microsoft graph consumed by prepared CLI builds.
@@ -858,8 +2131,52 @@ The repository deliberately separates the compiler from the programmatic TypeScr
 - `scripts/workspaces/resolveTypeScriptCliInvocation.mjs` is the only compiler-selection owner. First-party scripts must use `runTypeScriptCli.mjs`, `buildTypeScriptPackageDist.mjs`, or that resolver directly; do not invoke a bare `tsc` shim or resolve `typescript/bin/tsc`.
 - `pnpm run tsc ...` is defined at the repository root and in every TypeScript-owning workspace; it delegates to the same selector and runner.
 
+### Agent rules (moved from root AGENTS.md "TypeScript compiler ownership")
+
+For a fixed-revision app replay in 0.3 development, run `node scripts/workspaces/commitPackageTypecheck.mjs --scope=apps/ui --tree=<revision>` (also supports `apps/cli` and `apps/server`). This uses the existing exact-tree worker, including its worktree lock, pinned HEAD and dependency generation, before route/partition derivation and declaration preparation. It reports all diagnostics for that revision, exits 1 for diagnostics and 2 for an incomplete or unavailable replay. Ordinary public package typechecks continue to use the live tree.
+
+- First-party compilation uses the shared selector: pinned `tsrs` owns typechecks, including internal declaration partitions and routine CI, on Linux x64/arm64 and macOS arm64. Microsoft TypeScript 7.1.0-beta from `@typescript/native` owns package builds/shipped declarations, release validation, editors, Windows and Intel Mac; Microsoft's verdict is final. `HAPPIER_TYPESCRIPT_COMPILER=microsoft|tsrs` overrides typechecks (`auto` restores platform/kind selection); builds stay Microsoft and compiler failures never fall back. Rust incremental caches and internal declaration projections use the `.tsrs` suffix. For an ad hoc development invocation, use `node scripts/workspaces/runTypeScriptCli.mjs ...` or `pnpm run tsc ...`: direct compilation routes through `hstack-exec` AUTO on POSIX, while executor/admitted descendants retain their selected machine. Standalone `--version`/`--help` queries and Windows stay local. The runner's leading `--local` delegates to executor policy; controller-local compilation also requires its explicit `--allow-local-compilation` override. Do not use that escape for whole-package checks on nl2.
+- Never invoke bare `tsc`, `npx tsc`, `node_modules/.bin/tsc`, or `typescript/bin/tsc`; those can select the retained TypeScript 5 API package.
+- `scripts/workspaces/resolveTypeScriptCliInvocation.mjs` is the only compiler-selection owner. Orchestrators import it or use `runTypeScriptCli.mjs`/`buildTypeScriptPackageDist.mjs`; never add compiler fallbacks.
+- The `typescript` dependency remains on 5.9 for compiler-API consumers. Do not use it for compilation, remove it, or upgrade it independently without inventorying and validating those consumers.
+- The direct-`node` prohibition applies to shipped product runtime paths, not documented repository development commands.
+
+### Touched-path typecheck delta (0.3 development)
+
+From the repository root, run `pnpm run typecheck:touched -- --baseline .project/tmp/systemic-orch/ui-1104b.locs apps/ui apps/ui/sources/path.ts`
+(substitute `apps/cli` or `apps/server` and repository-relative files or directories).
+This runs the package's complete public `typecheck` through `hstack-exec` AUTO,
+using the canonical compiler, projects and existing incremental caches. It does
+not create a scoped tsconfig or make compilation cheaper by omitting inputs.
+The controller reads the explicit `--baseline <path>` inventory before dispatch
+and compares it with location reports returned by the worker. `.project` is
+controller-local and need not be synchronized. Choose the complete shared inventory
+published by the integration owner; modification times never select a baseline. The baseline path, new and removed
+`file:line:code` locations in the selected paths, and new locations elsewhere
+(unattributed) are reported separately. Columns and diagnostic prose do not
+change location identity. This command never advances the shared baseline.
+
+Shared inventory paths are repository-relative, with separators and `..`
+normalized by the compiler diagnostic parser. Existing package-relative
+inventories remain readable when their source file exists; a repository-relative
+source takes precedence. A path resolving to neither source is an invalid
+shared baseline. There is no canonical `.locs` writer; the compiler location
+collector already emits normalized repository-relative paths.
+
+Exit 0 means no new diagnostics in the selected paths; exit 1 means new selected
+diagnostics. The full package verdict is reported separately. Missing or invalid
+baselines, global compiler diagnostics, and incomplete or failed launches return
+exit 2, never a zero delta. Incomplete results include a bounded, redacted tail
+of executor, package-manager and compiler-runner failure reasons from either
+stream. Global diagnostics include their codes and sanitized first-line messages before
+the exit-2 refusal; per-file diagnostic prose stays private.
+Review unattributed additions before claiming a lane
+caused zero new diagnostics anywhere in its package. The ordinary runner's
+automatic dirty-path snapshot remains advisory; it is not this shared baseline.
+
 CLI typechecks run `tsconfig.foundation.json`, `tsconfig.services.json`,
-`tsconfig.core.json`, `tsconfig.source.json` and `tsconfig.test.json` sequentially
+`tsconfig.core.json`, `tsconfig.source.json`, `tsconfig.test.json` and
+`tsconfig.test-ui.json` sequentially
 through that runner, with declaration-producing project references between source
 partitions. The derived input owner checks exactly-once editor-root coverage
 before compilation. Every partition retains strict diagnostics.
@@ -879,17 +2196,28 @@ stops the sequence. These large app programs explicitly use `--singleThreaded`
 to avoid retaining duplicate native checker state. Use the public package
 `typecheck` entry point to check every partition, not only the source config.
 
+UI editor roots exclude `src-tauri/target/**`; native build artifacts are not
+TypeScript inputs. Finite membership follows existing files, and discovered
+Vitest configs belong to the test programs rather than source declarations.
+Pre-semantic diagnostic exit-1 runs report `partition-not-checked`: option or syntactic
+errors can prevent semantic checking entirely. They preserve the previous
+diagnostic baseline instead of publishing an ordinary completed count. Resolve
+the reported input/configuration errors and rerun the public check.
+
 In 0.3 development, `scripts/workspaces/deriveTypecheckProjects.mjs` derives UI
 and CLI file lists at the serial compiler choke point. The public UI entry checks
 foundation, core, source, component tests and other tests; CLI checks foundation,
-services, core, source and tests. Their package entrypoints must pass those complete
+services, core, source, Node tests and UI-dependent tests. Their package entrypoints must pass those complete
 ordered project sets so preparation refreshes membership before compilation on
 both the local and AUTO-selected worker paths. The largest source dependency cycle
 belongs to core, its prerequisites belong to foundation, and remaining editor roots
 belong to source or tests. Shared ambient declarations contribute to every partition.
 Imported authored TypeScript and JSON are included in their consuming closure.
 The generator checks exactly-once editor-root coverage before writing finite
-projects into each package's `node_modules/.cache/tsc/tsconfig.*.json`. These ignored
+projects into `.project/tmp/typecheck-declarations/projects/<package>/tsc/tsconfig.*.json`
+(with the selected compiler's cache suffix). Generated route declarations and private
+partition outputs share this workspace cache, so dependency generation replacement
+cannot remove an admitted compilation's inputs or reference outputs. These ignored
 projects extend the authored configs, preserving option paths and redirecting
 references to the other finite projects. Public checking leaves tracked configs
 unchanged. `node apps/ui/scripts/deriveTypecheckProjects.mjs --check` detects stale
@@ -903,9 +2231,62 @@ are selected on the next invocation, so concurrent additions cannot invalidate
 an already selected program by changing the later coverage scan.
 
 Bootstrap admits source tools and UI postinstall outputs without compiling Stack's
-unrelated workspace closure. Component typecheck preparation does not rebuild
-dependencies; the compiler reads their published declarations and emits its own
-project declarations. Ordinary strict publication retains its live-input fence.
+unrelated workspace closure. Ordinary source typechecks consume other workspace
+packages through their declared type exports. Finite checks select declaration
+inputs in a short-lived process that exits before workspace publication or
+compilation. The launcher holds the project-input lock throughout and uses the
+same generated projections. The existing declaration-preparation owner
+refreshes those outputs and the required dependencies under publication custody without rebuilding dependency
+JavaScript; consumers release that custody before checking. Producer self imports
+still resolve to source. Finite checks retain their internal declaration partitions
+and cross-app private-alias project references, which check producers under their own
+options. Finite checks hold the workspace's project-input lock from derivation
+through the last compiler. The lock also covers partition maintenance commands.
+A second invocation at the same checkout exits immediately with the holder PID,
+lease elapsed time and rolling `verdicts.log` path. Use those rolling verdicts for
+current HEAD. For a private verdict, use a fixed checkout on a host with no other
+finite typecheck running. Separate checkouts have separate project-input locks.
+Source discovery for those references still follows authored implementations.
+Explicit declaration aliases retain their authored targets. Consumer strictness and
+diagnostics remain intact; the compiler boundary removes foreign implementation
+checks rather than filtering their output.
+
+In 0.3 development, workspace declaration emission diagnostics are reported as
+`[typecheck-declaration-failure]` with their phase, compiler status and producer
+projects. They leave the overall check nonzero while the consumer still checks
+its own projects and publishes its diagnostic locations. Failed emission does
+not publish a current declaration cache record. Cancellation, launch failures
+and preparation failures outside compiler emission still stop the batch.
+
+Before a source compiler batch starts, the runner records an in-memory filesystem
+observation of its selected project roots and authored/generated configs. Its
+terminal `[typecheck-inputs]` report gives `capturedAt` and the selected paths whose
+metadata changed, while preserving the compiler verdict without discarding or
+retrying the run. This is an observation of a moving checkout, not a frozen source
+tree. Finite membership includes its imported source closure; ordinary single
+projects report their selected roots rather than every transitive import.
+
+In 0.3 development, captured compiler output is replayed and reported after each
+compiler finishes. Capture uses private temporary files, so a descendant retaining
+output descriptors cannot hold the compiler verdict behind a pipe's EOF. The
+foreground process owner retains cancellation, numeric exit codes and signals;
+uncaptured output continues to inherit the terminal.
+
+Source reload workers explicitly preload Stack's authored-source bootstrap before
+Node links their static imports; SSH does not inherit the controller preload.
+Finite runtime, web and smoke preparation share `runSourceBuildCommand`'s Node
+invocation policy, including the shared cold runtime producer. These tools resolve
+workspace source rather than a shared `dist` that another builder can replace
+during loading. Emitted CLI/server children retain their private built graphs.
+Explicit source reload dispatch skips emitted workspace prerequisites; raw Node
+workers retain their existing runtime preparation.
+
+In development 0.3, replacement server/UI smoke is part of Stack service
+lifecycle and runs directly through the existing process-custody owner, outside
+the validation capacity queue. It retains the same authored-source Node
+invocation policy and scratch-data isolation. The reload coordinator holds no
+capacity reservation; finite builders and ordinary lane validation retain their
+own admission. Existing service-memory observation accounts for the smoke tree.
 
 The development 0.3 compiler-only Gate divides the root's existing compiler owners between
 `--compiler-partition=ui` and `--compiler-partition=host` in its existing compiler
@@ -934,6 +2315,13 @@ in `scripts/workspaces/buildTypeScriptPackageDist.mjs`; an explicit
 `--singleThreaded false` compiler argument opts out. Content currentness and
 output promotion remain owned by the existing workspace build pipeline.
 
+Before promotion, package dist builds prune retired compiler outputs using
+the current compiler build-info input inventory and TypeScript's output-path
+calculation. Deleted sources lose their JavaScript, declarations and maps in
+both the persistent compiler tree and published `dist`; unchanged compiler
+outputs and incremental state remain reusable. Corrupt or incomplete caches
+still rebuild through the existing recovery path.
+
 ## Lane naming and placement
 
 - App integration tests: `*.integration.test.*`, `*.integration.spec.*`, `*.real.integration.test.*`.
@@ -941,6 +2329,25 @@ output promotion remain owned by the existing workspace build pipeline.
 - Core e2e fast tests: other `packages/tests/suites/core-e2e/**/*.test.ts`.
 - UI Playwright e2e: `packages/tests/suites/ui-e2e/**/*.spec.ts`.
 - Agent runtime/stress suites remain under `packages/tests/suites/agents` and `packages/tests/suites/stress`.
+
+The committed FIN Workflow regression journeys use the existing slow core-e2e
+runner. The initial packet covers saved-command Start, retained Run history and
+refused native Goal handoff, selected Muse Review and Check convergence, Action
+and no-input Agent workspace Restore, typed Discussion/Round refusals, and
+Account/Session trigger removal approval:
+
+```sh
+./apps/stack/bin/hstack-exec --target=nl1 -- env HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT=1 HAPPIER_E2E_PROVIDER_USE_SERVER_SOURCE_ENTRYPOINT=1 HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD=1 HAPPIER_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD=1 pnpm --dir packages/tests run test:core:fin-journeys
+```
+
+These journeys compose the committed server/authentication/daemon testkits through
+the FIN fixture, with their own SQLite database and Accounts. They do not use a
+manual-QA stack or its fixtures. The FIN reload owner runs this
+command after reload; running the command does not reload any stack. The nightly
+Core E2E job runs the same command through the existing runner. The source-mode
+flags apply before global setup, which otherwise builds shared dependencies before
+the fixture starts. Keep these process-heavy journeys in the slow tier rather
+than the default fast loop.
 
 First-class model Provider coverage follows its owning layer rather than the historical Agent-runner name:
 
@@ -959,6 +2366,142 @@ When introducing or moving a lane/pattern, update all relevant places in the sam
 1. package-level scripts/config,
 2. root `package.json` lane scripts,
 3. CI workflow wiring.
+
+## UI native Sentry regression
+
+The Android replay regression runs against the installed Sentry Gradle project and its production dependency graph. It wedges only the OS `MediaCodec` boundary, then verifies that the real replay cache can close without waiting for the encoder and cannot persist new segment metadata after closing.
+
+From `apps/ui/android`, run through the checkout's `hstack-exec` with a configured Android SDK and JDK:
+
+```sh
+./gradlew -I ../tools/sentry/native-contract.init.gradle :sentry_react-native:testDebugUnitTest --tests io.sentry.android.replay.ReplayEncoderContractTest
+```
+
+Use `gradlew.bat` on Windows. This extends the vendor project's existing native unit-test task; it does not install an app or replace SDK dependencies for the test. The Sentry vendor patch includes the official profiler executor supplier adaptation needed by the updated Android SDK. Its replay close contract comes from [Sentry's encoder shutdown fix](https://github.com/getsentry/sentry-java/pull/5842).
+
+## Native development-client load
+
+Use the existing QA server and explicitly claim the simulator, emulator and a free
+Metro port. Keep other stacks and Metros with their lifecycle owners. Run these
+commands from the controller checkout; the app and APK paths refer to matching
+native development builds on the Mac. Rebuild native dependencies through
+`hstack mobile` when they change; a JavaScript reload cannot update a native build.
+
+Start the canonical source UI preparation and Metro in one retained terminal:
+
+```sh
+./apps/stack/bin/hstack-exec --target=mac-host --cwd=apps/ui -- \
+  env APP_ENV=development EXPO_PUBLIC_HAPPY_SERVER_URL="$QA_SERVER_URL" \
+  node scripts/ensureWorkspacePackagesBuilt.mjs --expo start --dev-client \
+  --host lan --port "$METRO_PORT" --scheme happier-dev
+```
+
+Development web and native requests include dynamic imports in one Metro graph
+and evaluate them on demand. Lazy development chunks create separate overlapping
+transitive graphs per entry; the live web trial stalled root and child requests
+for several minutes. The canonical request rewrite keeps bundle, map and HMR
+policy aligned. Production retains Expo's bundling mode.
+Expo resolves the canonical web app entry for every development bundle, map and
+HMR request, including chunk URLs retained by older tabs. Chunk responses keep
+their module-only, non-executing options, so they reuse that graph without
+reinstalling the runtime or running the app entry again.
+Web translation payloads and Shiki grammars use registered Expo assets so their
+unselected bodies stay outside the initial development response. English fallback
+remains synchronous; the existing locale owner awaits the selected compiled
+locale, including formatter functions, and retains its cache and explicit retry
+behavior. Native translation loading keeps its synchronous adapter.
+The source UI preparation child builds both asset inventories for the live or
+captured UI project. Its existing Metro watcher refreshes changed inputs through
+one queue and reuses unchanged producer inputs. Grammar and Plugin UI references
+publish after Metro indexes their asset files. In current 0.3 development, locale
+assets resolve from their canonical store on disk and pass their bytes to Metro's
+transformer, including its cache hash. A non-watching CI Metro can therefore
+consume a map another preparation publishes after its initial crawl.
+The locale publisher keeps outgoing bundle
+references for each running Metro that can still serve them. Retirement reclaims
+a bundle on a later publication once Metro readers, the current map, and source
+asset records and preparations have released it. Startup admission requires the
+inventories and consumed files. Finite exports prepare them in the captured project before
+Expo collects assets. Executable translation assets use the app's ordinary script
+evaluation policy; a custom deployment CSP that prohibits evaluation requires
+separate deployment validation.
+For stable native profiling, disable Fast Refresh in the React Native Dev Menu.
+That pauses update application; explicit reloads remain separate.
+
+Set `EXPO_PUBLIC_HAPPIER_SYNC_TUNING_JSON` to
+`{"syncPerformanceTelemetryEnabled":true}` before producing the bundle for a
+phase capture. Read `ui.app.phase.*` in the existing `[sync-perf]` summaries
+or the sync telemetry snapshot. Use a fresh JS launch for startup measurements.
+The markers use one monotonic app clock:
+
+- `js-start` is the app entry, `splash-hidden` is successful splash hide, and
+  `rows-committed` is the first non-draft Session row layout commit.
+- `session-content-painted` is the transcript owner's first paint.
+- `socket-connected` is the admitted account socket. `sync-live` records a
+  successful initial Session acquisition or durable feed catch-up.
+- `app-background` and `app-active` record native AppState transitions.
+
+Splash, row and content markers include Hermes allocated bytes and heap size
+when available. Sampling does not request garbage collection. Use identical
+instrumentation on both sides, and capture one transition per summary window
+when deriving an interval from its phase timestamps.
+
+For an iOS simulator measurement using bundled Release bytecode, run the
+existing native profiling recipe against the owned simulator:
+
+```sh
+hstack mobile --prebuild --run-ios --no-metro --profiling-runtime --device="$IOS_UDID"
+```
+
+The recipe builds Release, verifies the embedded Hermes bytecode header before
+installation, and launches the verified app by bundle ID. Capture the selected
+source revision and bytecode version with the profiling result.
+
+Install the matching builds without removing device data, then open the explicit
+development-client URL. `IOS_APP`, `IOS_BUNDLE_ID`, `ANDROID_APK` and
+`ANDROID_PACKAGE` identify those builds; `IOS_UDID` and `ANDROID_SERIAL` identify
+the claimed devices. Terminate an already running iOS app by its bundle ID before
+each cold-load observation.
+
+```sh
+./apps/stack/bin/hstack-exec --target=mac-host -- \
+  xcrun simctl install "$IOS_UDID" "$IOS_APP"
+./apps/stack/bin/hstack-exec --target=mac-host -- \
+  adb -s "$ANDROID_SERIAL" install -r "$ANDROID_APK"
+./apps/stack/bin/hstack-exec --target=mac-host -- \
+  adb -s "$ANDROID_SERIAL" reverse "tcp:$METRO_PORT" "tcp:$METRO_PORT"
+DEV_CLIENT_URL="happier-dev://expo-development-client/?url=http%3A%2F%2F127.0.0.1%3A${METRO_PORT}"
+./apps/stack/bin/hstack-exec --target=mac-host -- \
+  xcrun simctl openurl "$IOS_UDID" "$DEV_CLIENT_URL"
+./apps/stack/bin/hstack-exec --target=mac-host -- \
+  adb -s "$ANDROID_SERIAL" shell am force-stop "$ANDROID_PACKAGE"
+./apps/stack/bin/hstack-exec --target=mac-host -- \
+  adb -s "$ANDROID_SERIAL" shell am start -W -a android.intent.action.VIEW \
+  -d "$DEV_CLIENT_URL" -p "$ANDROID_PACKAGE"
+```
+
+The native intent owner sends Expo's launcher URL to the app root. `/status`
+confirms the listener only: observe native bundling progress and the resulting
+screen. Record launch-to-Home time twice per platform, the selected QA Home and
+its connection state. An onboarding screen requires the existing approved QA
+account/Home restore flow before it proves an authenticated Home load. Keep
+credentials and recovery material out of tool output. If a missing-file error
+survives completed source synchronization while the file exists, retain that
+evidence and have the owner restart only that Metro; do not clear app data or
+introduce another artifact generator. Restore borrowed device Home selections,
+remove only the reverse mapping added above, and stop the owned Metro afterward.
+
+## UI native Markdown regression
+
+The Android Markdown contract runs against the installed enriched-markdown Gradle project with Robolectric native graphics. It checks paragraph span ordering, selection and buffer ownership, nested checkbox drawing and reflow, and table measurement. Its dense-text probe reports render, view adoption, layout construction, width scanning, and measurement-store timings; timing values have no uncalibrated pass/fail threshold.
+
+From `apps/ui/android`, run through the checkout's `hstack-exec` with a configured Android SDK and JDK:
+
+```sh
+./gradlew -I ../tools/markdown/native-contract.init.gradle :react-native-enriched-markdown:testDebugUnitTest --tests com.swmansion.enriched.markdown.MarkdownLayoutContractTest
+```
+
+Use `gradlew.bat` on Windows. The vendor patch preserves the renderer's span index through measurement and view adoption, adapting [upstream's ordered no-copy buffer change](https://github.com/software-mansion/enriched-markdown/commit/7bcab4e4ac63bac876802b1603b058e0d625d765) to the 0.5.0 measurement and table consumers. This unit lane compiles the native module without installing an app; device validation still requires a client attributed to the current source.
 
 ## UI e2e authoring
 

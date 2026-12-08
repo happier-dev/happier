@@ -3,113 +3,146 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { apiSocket } from '@/sync/api/session/apiSocket';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
-import { storage } from '@/sync/domains/state/storage';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { storage, useStorage } from '@/sync/domains/state/storage';
 import { useMachinePresenceMembership } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { isMachineSelectableForFleet } from '@/sync/domains/machines/administration/fleetUnion';
 import { createUiClientActionReverseHandler } from '@/sync/ops/actions/clientActionReverseDispatch';
-import { getMountedWorkflowDraftAddresses, subscribeMountedWorkflowDraftOwners } from '@/sync/ops/actions/workflowAuthoringAction';
-import { workflowDraftClientRpcMethod } from '@happier-dev/protocol/actions/workflowAuthoringAction';
-import {
-    currentUiContextCommandClientRpcMethod,
-    currentUiContextReadClientRpcMethod,
-    mountedWorkReadClientRpcMethod,
-    sessionUiActionClientRpcMethod,
-} from '@happier-dev/protocol/actions/clientDispatchV1';
-import { getMountedWorkReadAddresses, subscribeMountedWorkReadOwners } from '@/sync/ops/actions/mountedWorkReadAction';
+import { DESKTOP_UI_ACTION_CLIENT_RPC_METHOD, currentUiContextReadClientRpcMethod, isCurrentUiContextClientRpcMethod,
+    sessionUiActionClientRpcMethod, SIDE_CHAT_CURRENT_UI_CLIENT_RPC_METHOD } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { createCurrentUiContributedActionRpcHandler } from '@/components/appShell/currentUiContext/currentUiContextVoiceToolPort';
 import { readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { useAppShellPluginUiDeclarationProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { readPluginUiContributionOrigin } from '@/sync/domains/plugins/ui/projectionUnion';
+import { readPluginUiAccountExecutableOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
 import { useOptionalCurrentUiContextReader } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
+import { getDesktopAppWindowMountedSurfaces, subscribeDesktopAppWindowMountedSurfaces } from '@/desktop/window/appWindowSurface';
+import { readSessionUiSocketMembership } from '@/sync/domains/session/sessionUiSocketMembership';
+import { desktopHostKind } from '@/utils/platform/desktopHost';
+import { useMountedClientActionMethods } from './mountedClientActionAddresses';
 
-function MachineClientActionBinding({ serverId, generation, accountId, machineId, method, sessionId, readCurrentSessionId }: Readonly<{
-    serverId: string;
+function useMachineClientActionBindings({
+    serverId, generation, accountId, machineIds, methods, sessionId, readCurrentSessionId, contributedMachineIds,
+}: Readonly<{
+    serverId: string | null;
     generation: number;
-    accountId: string;
-    machineId: string;
-    method: string;
-    sessionId?: string;
+    accountId: string | null;
+    machineIds: readonly string[];
+    methods: readonly string[];
+    sessionId: string | null;
     readCurrentSessionId?: () => string | null;
-}>): null {
+    contributedMachineIds: ReadonlySet<string>;
+}>): void {
+    const bindings = React.useRef(new Map<string, Map<string, () => void>>());
+    const sessionReader = React.useRef(readCurrentSessionId);
+    React.useLayoutEffect(() => { sessionReader.current = readCurrentSessionId; }, [readCurrentSessionId]);
     React.useEffect(() => {
-        let mounted = true;
-        const binding = { serverId, accountId, isCurrent: () => {
-            const active = getActiveServerSnapshot();
-            const state = storage.getState();
-            const machine = resolveServerScopedMachine(state, serverId, machineId);
-            return active.serverId === serverId && active.generation === generation
-                && state.profile?.id === accountId && Boolean(machine
-                    && isMachineSelectableForFleet({ serverId, accountId }, machine));
-        }, canExecute: () => mounted
-            && (sessionId === undefined || readCurrentSessionId?.() === sessionId) };
-        const handler = method === RPC_METHODS.UI_CONTRIBUTED_ACTION_EXECUTE
-            ? createCurrentUiContributedActionRpcHandler({
-                ...binding, machineId, readProjection: readCurrentAppShellPluginUiProjection,
-                execute: async (...args) => {
-                    const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
-                    return await createDefaultActionExecutor().execute(...args);
-                },
-            })
-            : createUiClientActionReverseHandler(binding);
-        const dispose = apiSocket.registerMachineScopedRpcHandler(
-            machineId, method, handler, { settleInFlight: true },
-        );
+        const registered = bindings.current;
         return () => {
-            mounted = false;
-            dispose();
+            for (const machine of registered.values()) {
+                for (const dispose of machine.values()) dispose();
+            }
+            registered.clear();
         };
-    }, [serverId, generation, accountId, machineId, method, sessionId, readCurrentSessionId]);
-    return null;
+    }, [serverId, generation, accountId]);
+    React.useEffect(() => {
+        if (!serverId || !accountId) return;
+        const nextMachineIds = new Set(machineIds);
+        for (const [machineId, registered] of bindings.current) {
+            if (nextMachineIds.has(machineId)) continue;
+            for (const dispose of registered.values()) dispose();
+            bindings.current.delete(machineId);
+        }
+        const sessionMethod = methods.includes(RPC_METHODS.UI_ACTION_EXECUTE) ? sessionUiActionClientRpcMethod() : null;
+        for (const machineId of machineIds) {
+            let registered = bindings.current.get(machineId);
+            if (!registered) {
+                registered = new Map();
+                bindings.current.set(machineId, registered);
+            }
+            const next = new Set([...methods, ...(sessionMethod ? [sessionMethod] : []),
+                ...(contributedMachineIds.has(machineId) ? [RPC_METHODS.UI_CONTRIBUTED_ACTION_EXECUTE] : [])]);
+            for (const [method, dispose] of registered) {
+                if (!next.has(method)) { dispose(); registered.delete(method); }
+            }
+            for (const method of next) {
+                if (registered.has(method)) continue;
+                let mounted = true;
+                const sessionScoped = method === sessionMethod;
+                const binding = { serverId, accountId, isCurrent: () => {
+                    const active = getActiveServerSnapshot();
+                    const state = storage.getState();
+                    const machine = resolveServerScopedMachine(state, serverId, machineId);
+                    return active.serverId === serverId && active.generation === generation
+                        && state.profile?.id === accountId && Boolean(machine
+                            && isMachineSelectableForFleet({ serverId, accountId }, machine));
+                }, canExecute: (requestedSessionId?: string) => mounted
+                    && (!sessionScoped || Boolean(requestedSessionId && (sessionReader.current?.() === requestedSessionId
+                        || readSessionUiSocketMembership(serverId, accountId).includes(requestedSessionId)))) };
+                const handler = method === RPC_METHODS.UI_CONTRIBUTED_ACTION_EXECUTE
+                    ? createCurrentUiContributedActionRpcHandler({
+                        ...binding, machineId, readProjection: readCurrentAppShellPluginUiProjection,
+                        execute: async (...args) => {
+                            const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+                            return await createDefaultActionExecutor().execute(...args);
+                        },
+                    })
+                    : createUiClientActionReverseHandler({ ...binding, machineId });
+                const unregister = apiSocket.registerMachineScopedRpcHandler(machineId, method, handler, { settleInFlight: true });
+                registered.set(method, () => { mounted = false; unregister(); });
+            }
+        }
+    }, [serverId, generation, accountId, machineIds, methods, contributedMachineIds]);
+}
+
+/**
+ * Opaque current-context command ids stay local window-selection addresses. On
+ * the wire every command travels through the one per-Machine current-context
+ * room, so a command set change publishes no Socket registration.
+ */
+function isSocketRoom(method: string): boolean {
+    return method === currentUiContextReadClientRpcMethod() || !isCurrentUiContextClientRpcMethod(method);
 }
 
 /** Currently reachable Machines share the existing reconnect-safe reverse-RPC channel. */
-export function ClientActionReverseRuntime(): React.ReactElement | null {
+export function ClientActionReverseRuntime({ sideChatOnly = false }: Readonly<{ sideChatOnly?: boolean }>): null {
     const { serverId, generation } = useActiveServerSnapshot();
-    const accountId = storage(state => state.profile?.id ?? null);
+    const accountId = useStorage(state => state.profile?.id ?? null);
     const { selectableMachineIds } = useMachinePresenceMembership(serverId);
     const pluginUiProjection = useAppShellPluginUiDeclarationProjection();
-    const contributedMachineIds = new Set(Object.values(pluginUiProjection?.actionsById ?? {}).flatMap(action => {
+    const actions = sideChatOnly ? [] : Object.values(pluginUiProjection?.actionsById ?? {});
+    const receivesAccountActions = actions.some(action => {
+        const { execution, surfaces } = action;
+        if (execution.target === 'account') return execution.invokingUi && execution.agentInvokingUi;
+        if (execution.target !== 'client'
+            || !surfaces.some(surface => surface === 'agent' || surface === 'mcp' || surface === 'cli')) return false;
+        const origin = readPluginUiAccountExecutableOrigin(action);
+        return origin !== null && origin.accountId === accountId
+            && areServerProfileIdentifiersEquivalent(origin.serverId, serverId);
+    });
+    const contributedMachineIds = new Set(receivesAccountActions ? selectableMachineIds : actions.flatMap(action => {
         const origin = readPluginUiContributionOrigin(action);
         return action.execution.target === 'client' && origin?.phase === 'current' && origin.interactionEnabled
             && origin.serverId === serverId ? [origin.machineId] : [];
     }));
-    const addresses = React.useSyncExternalStore(subscribeMountedWorkflowDraftOwners,
-        getMountedWorkflowDraftAddresses, getMountedWorkflowDraftAddresses);
-    const readAddresses = React.useSyncExternalStore(subscribeMountedWorkReadOwners,
-        getMountedWorkReadAddresses, getMountedWorkReadAddresses);
+    const localMethods = useMountedClientActionMethods(serverId, accountId);
+    const windowSurfaces = React.useSyncExternalStore(subscribeDesktopAppWindowMountedSurfaces,
+        getDesktopAppWindowMountedSurfaces, getDesktopAppWindowMountedSurfaces);
     const currentUiReader = useOptionalCurrentUiContextReader();
-    const subscribeCurrentUiRegistration = React.useCallback((listener: () => void) =>
-        currentUiReader?.subscribe(listener) ?? (() => {}), [currentUiReader]);
-    const readCurrentUiRegistration = React.useCallback(() => {
-        const snapshot = currentUiReader?.readCurrentUiContext() ?? null;
-        // The reader rebuilds its DTO on every call; only method membership is a stable store snapshot.
-        return snapshot ? JSON.stringify([currentUiReader?.readCurrentSessionId?.() ?? null,
-            snapshot.commands.map(command => command.id)]) : null;
-    }, [currentUiReader]);
-    React.useSyncExternalStore(
-        subscribeCurrentUiRegistration,
-        readCurrentUiRegistration,
-        readCurrentUiRegistration,
-    );
-    const currentUiSnapshot = currentUiReader?.readCurrentUiContext() ?? null;
-    const currentSessionId = currentUiReader?.readCurrentSessionId?.() ?? null;
-    if (!serverId || !accountId) return null;
-    // Inventory changes retire only the removed Machine, not unrelated in-flight Actions.
-    const methods = [...new Set([RPC_METHODS.UI_ACTION_EXECUTE, ...addresses.flatMap(address =>
-        address.scope.serverId === serverId && address.scope.accountId === accountId
-            ? [workflowDraftClientRpcMethod(address), workflowDraftClientRpcMethod({ scope: address.scope })] : []),
-        ...readAddresses.flatMap(address => address.scope.serverId === serverId && address.scope.accountId === accountId
-            ? [mountedWorkReadClientRpcMethod(address.actionId, address.sessionId)] : []),
-        ...(currentUiSnapshot ? [currentUiContextReadClientRpcMethod(), ...currentUiSnapshot.commands.map(command =>
-            currentUiContextCommandClientRpcMethod(command.id))] : []),
-    ])];
-    const sessionMethod = currentSessionId ? sessionUiActionClientRpcMethod(currentSessionId) : null;
-    return <>{selectableMachineIds.flatMap(machineId => [...methods,
-        ...(sessionMethod ? [sessionMethod] : []),
-        ...(contributedMachineIds.has(machineId) ? [RPC_METHODS.UI_CONTRIBUTED_ACTION_EXECUTE] : []),
-    ].map(method => <MachineClientActionBinding key={`${machineId}:${method}`}
-        serverId={serverId} generation={generation} accountId={accountId} machineId={machineId} method={method}
-        {...(method === sessionMethod && currentSessionId ? { sessionId: currentSessionId,
-            readCurrentSessionId: currentUiReader?.readCurrentSessionId } : {})} />))}</>;
+    const currentSessionId = sideChatOnly ? null : currentUiReader?.readCurrentSessionId?.() ?? null;
+    // The authenticated Home responder is already elected by the native window owner.
+    const desktopMethod = desktopHostKind() === 'tauri' ? DESKTOP_UI_ACTION_CLIENT_RPC_METHOD : null;
+    const methods = React.useMemo(() => {
+        const exact = localMethods.includes(currentUiContextReadClientRpcMethod()) ? [SIDE_CHAT_CURRENT_UI_CLIENT_RPC_METHOD] : [];
+        if (sideChatOnly) return exact;
+        return [...new Set([RPC_METHODS.UI_ACTION_EXECUTE, ...(desktopMethod ? [desktopMethod] : []), ...localMethods,
+            ...windowSurfaces.flatMap(surface => surface.homeId === serverId && surface.accountId === accountId
+                ? surface.methods ?? [] : []),
+        ])].filter(isSocketRoom).concat(exact);
+    }, [serverId, accountId, desktopMethod, localMethods, windowSurfaces, sideChatOnly]);
+    // Registration belongs to the runtime, without one React mount per Machine or method.
+    useMachineClientActionBindings({ serverId, generation, accountId, machineIds: selectableMachineIds, methods,
+        sessionId: currentSessionId, readCurrentSessionId: currentUiReader?.readCurrentSessionId, contributedMachineIds });
+    return null;
 }

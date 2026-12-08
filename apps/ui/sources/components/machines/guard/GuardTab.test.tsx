@@ -10,11 +10,13 @@ import { createDeferred, renderScreen } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createMachineGuardViewFixture } from '@/sync/domains/machines/guard/guardViewFixtures';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
+import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 
 installDisconnectedServerSocketBoundary();
 const transport = vi.hoisted(() => ({ rpc: vi.fn() }));
@@ -64,8 +66,18 @@ async function mount(options: Readonly<{ params?: React.ComponentProps<typeof Gu
     const serverId = await home.addHome({ name: 'Guard Home', serverUrl: `https://guard-tab-${Math.random().toString(36).slice(2)}.test`,
         serverIdentityId: 'srv_guard_tab', accountId: 'owner' });
     home.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: {} }, version: 1 } });
-    storage.setState({ machines: {}, machineListByServerId: { [serverId]: [machine(options.overrides)] }, machineListStatusByServerId: { [serverId]: 'idle' } });
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [machine(options.overrides)]);
     transport.rpc.mockImplementation(async ({ method, payload }: { method: string; payload: Record<string, unknown> }) => {
+        // A no-cursor watch supplies the finite baseline and its revision together.
+        if (method === RPC_METHODS.DAEMON_GUARD_ACTIVITY_WATCH && payload.since === undefined) {
+            const list = await options.rpc?.(RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST, payload)
+                ?? { entries: [], counts: { stopped: 0, cleanedUp: 0, needsLook: 0, others: 0 }, asOf: Date.now() };
+            return { changed: true, since: 0, list };
+        }
+        if (method === RPC_METHODS.DAEMON_GUARD_WATCH && payload.since === undefined) {
+            const view = await options.rpc?.(RPC_METHODS.MACHINES_GUARD_GET, payload) ?? guardAnswer.current;
+            return { changed: true, since: 0, view };
+        }
         const answer = options.rpc?.(method, payload);
         if (answer !== undefined) return answer;
         if (method === RPC_METHODS.DAEMON_GUARD_WATCH || method === RPC_METHODS.DAEMON_GUARD_ACTIVITY_WATCH) return new Promise(() => {});
@@ -92,6 +104,33 @@ beforeEach(async () => { await home.reset(); machineGuardStore.reset(); transpor
 afterEach(async () => { standardCleanup(); machineGuardStore.reset(); storage.setState(before); await home.reset(); });
 
 describe('GuardTab', () => {
+    it('presents untitled Session ladder and idle rows using the canonical localized fallback', async () => {
+        guardAnswer.current = createMachineGuardViewFixture({ ...VIEW,
+            policy: { ...VIEW.policy, idleSessions: { ...VIEW.policy.idleSessions, enabled: true } },
+            idle: [{ ...VIEW.idle[0]!, title: null }],
+            ladder: { ...VIEW.ladder, steps: VIEW.ladder.steps.map(step => step.rung === 'idleSessions'
+                ? { ...step, enabled: true, status: 'next' as const, freesAboutBytes: GiB,
+                    candidates: [{ ref: 'untitled-session', kind: 'session' as const, label: null, qualifier: 'idle', footprintBytes: GiB }] }
+                : step) },
+        });
+        const { screen } = await mount({ overrides: { metadata: { ...machine().metadata!,
+            resourcesPolicyV1: MachineResourcesPolicyV1Schema.parse({ v: 1, guard: { idleSessions: { enabled: true } } }),
+        } } });
+        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-guard-candidate-untitled-session')).not.toBeNull()); });
+        expect(screen.getTextContent().split(t('session.untitled')).length - 1).toBe(2);
+        expect(screen.getTextContent()).not.toContain('3f9a0c21');
+    });
+    it('says once that nothing automatic has happened, without a zeroed summary or empty filters, and leads back to the rules', async () => {
+        const { screen, setParams } = await mount({ params: { id: 'guard', page: 'activity' } });
+        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-activity-nothing-yet')).not.toBeNull()); });
+        expect(screen.getTextContent()).toContain(t('machineGuard.activity.emptyTitle.7d', { machine: 'leeroy-mbp' }));
+        expect(screen.findByTestId('machine-activity-summary')).toBeNull();
+        expect(screen.findByTestId('machine-activity-filter:all')).toBeNull();
+        expect(screen.findByTestId('machine-activity-earlier')).not.toBeNull();
+        await act(async () => screen.pressByTestId('machine-activity-review-rules'));
+        expect(setParams).toHaveBeenCalledWith({ id: 'guard' });
+    });
+
     it('previews the same Activity receipts as the detail page when today has no entries', async () => {
         const yesterday = Date.now() - 86_400_000;
         const entries: MachineGuardActivityRowV1[] = Array.from({ length: 30 }, (_, index) => ({
@@ -190,6 +229,22 @@ describe('GuardTab', () => {
         await act(async () => { await vi.waitFor(() => expect(writes).toHaveLength(3)); });
         expect(writes[2]).toEqual({ processes: { browserMaxConcurrent: null } });
     });
+    it('configures warm Session hosts on the Machine through the resources Action', async () => {
+        const writes: unknown[] = [];
+        const { screen } = await mount({ rpc: (method, payload) => {
+            if (method !== RPC_METHODS.MACHINES_RESOURCES_POLICY_SET) return undefined;
+            writes.push(payload.patch);
+            return { status: 'applied', policy: MachineResourcesPolicyV1Schema.parse({ v: 1, ...payload.patch as object }), revision: writes.length + 1 };
+        } });
+        const select = () => policyControl(screen, 'machine-guard-warm-session-host-select');
+        await act(async () => { await vi.waitFor(() => expect(select().props.selectedId).toBe('null')); });
+        expect(screen.getTextContent()).toContain('224');
+        for (const [choice, saved] of [['true', true], ['false', false], ['null', null]] as const) {
+            await act(async () => { select().props.onSelect(choice); });
+            await act(async () => { await vi.waitFor(() => expect(select().props.selectedId).toBe(choice)); });
+            expect(writes.at(-1)).toEqual({ processes: { warmSessionHost: saved } });
+        }
+    });
     it('keeps feedback on both rows when two queued local saves encounter genuine external conflicts', async () => {
         let writes = 0;
         const { screen } = await mount({ rpc: method => {
@@ -249,13 +304,13 @@ describe('GuardTab', () => {
         const text = screen.getTextContent();
         expect(text).toContain('If this were on and leeroy-mbp ran short on memory right now, Happier would:');
         expect(text).toContain('Close idle browsers');
-        expect(text).toContain('frees about 2.3 GB');
+        expect(text).toContain('frees about 2.3 GiB');
         expect(text).toContain('Browser sidecar');
         expect(text).toContain('nothing eligible');
-        expect(text).toContain('That is up to 2.3 GB of the 57 GB in use. The rest is 3 sessions at work, which are never touched and 47 GB that isn’t Happier’s.');
+        expect(text).toContain('That is up to 2.3 GiB of the 57 GiB in use. The rest is 3 sessions at work, which are never touched and 47 GiB that isn’t Happier’s.');
         expect(text).toContain('Off. Nothing is stopped for memory.');
         expect(text).toContain('Off. 1 session here has been idle for over 2 h.');
-        expect(text).toContain('Off. 2 are running on leeroy-mbp right now, holding 1.1 GB.');
+        expect(text).toContain('Off. 2 are running on leeroy-mbp right now, holding 1.1 GiB.');
         expect(text).toContain('Linux only. macOS can’t cap what a session and its processes use together.');
         expect(text).toContain('Nothing yet. Whatever Happier stops on leeroy-mbp by itself is listed here with the reason and a way back.');
         expect(screen.findByTestId('machine-guard-activity-empty')).not.toBeNull();
@@ -310,6 +365,19 @@ describe('GuardTab', () => {
         await act(async () => { await vi.waitFor(() => expect(screen.getTextContent()).toContain('This machine offers no way to stay awake.')); });
         expect(screen.findByTestId('machine-guard-awake:off')).toBeNull();
         expect(screen.findByTestId('machine-guard-awake')).not.toBeNull();
+    });
+
+    it('saves While working with one existing machine resources policy write', async () => {
+        const writes: unknown[] = [];
+        const { screen } = await mount({ rpc: (method, payload) => {
+            if (method !== RPC_METHODS.MACHINES_RESOURCES_POLICY_SET) return undefined;
+            writes.push(payload.patch);
+            return { status: 'applied', policy: MachineResourcesPolicyV1Schema.parse({ v: 1, ...payload.patch as object }), revision: 2 };
+        } });
+        const choice = 'machine-guard-awake:while_working';
+        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId(choice)).not.toBeNull()); });
+        await act(async () => screen.pressByTestId(choice));
+        await act(async () => { await vi.waitFor(() => expect(writes).toEqual([{ guard: { keepAwake: 'while_working' } }])); });
     });
 
     it('shows the machine is held awake with no working session, and withdraws that status when the holder exits', async () => {
@@ -382,13 +450,32 @@ describe('GuardTab', () => {
         expect(screen.getTextContent()).toContain('Saved. leeroy-mbp hasn’t applied it yet.');
     });
 
-    it('reads a rule as its value, not as a dimmed control, when it cannot be changed', async () => {
-        const { screen } = await mount({ overrides: { active: false, activeAt: 0 } });
+    it.each([0, Date.UTC(2026, 9, 24, 12)])('reads offline rules with the last-known timestamp (%s)', async activeAt => {
+        const { screen } = await mount({ overrides: { active: false, activeAt }, barAccessoryShown: true });
         await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-guard-offline')).not.toBeNull()); });
+        expect(screen.getTextContent()).toContain(t('machineGuard.states.offlineBody', {
+            time: activeAt > 0 ? formatAsOfTime(activeAt) : t('machineGuard.states.lastKnown'),
+        }));
         expect(screen.findByTestId('machine-guard-left-behind:off')).toBeNull();
         expect(screen.findByTestId('machine-guard-left-behind')).not.toBeNull();
         expect(screen.findByTestId('machine-guard-activity-empty')).toBeNull();
         expect(screen.findByTestId('machine-guard-activity-offline')).not.toBeNull();
+        // The page header already says it is offline: the tab says what that means in the page's one offline notice.
+        const { MachineOfflineNotice } = await import('@/components/machines/page/MachineOfflineNotice');
+        expect(screen.findAllByType(MachineOfflineNotice)).toHaveLength(1);
+        expect(screen.getTextContent()).not.toContain(t('machineGuard.states.offlineTitle', { machine: 'leeroy-mbp' }));
+    });
+
+    it('says an asleep machine is asleep, gives the as-of time once and offers no retry', async () => {
+        const activeAt = Date.UTC(2026, 10, 18, 12, 18);
+        const { screen } = await mount({ overrides: { active: false, activeAt,
+            managedInputRuntime: { nativeReady: false, wakeState: null, state: 'asleep', asleepWake: 'off' } } });
+        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-guard-asleep')).not.toBeNull()); });
+        const text = screen.getTextContent();
+        expect(text).toContain(t('managedPower.asleepAsOf', { time: formatAsOfTime(activeAt) }));
+        expect(text.split(formatAsOfTime(activeAt))).toHaveLength(2);
+        expect(screen.findByTestId('machine-guard-offline-retry')).toBeNull();
+        expect(screen.findByTestId('machine-guard-offline')).toBeNull();
     });
 
     it('keeps the saved rules under one line saying the first read failed, instead of emptying the tab', async () => {
@@ -428,7 +515,7 @@ describe('GuardTab', () => {
         await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-activity-e1')).not.toBeNull()); });
         const text = screen.getTextContent();
         expect(text).toContain('Stopped “Review #2481”');
-        expect(text).toContain('540 MB freed');
+        expect(text).toContain('540 MiB freed');
         expect(text).toContain('It wakes on your next message');
         expect(screen.findByTestId('machine-activity-e1-resume')).not.toBeNull();
         expect(screen.findByTestId('machine-activity-e2-resume')).toBeNull();

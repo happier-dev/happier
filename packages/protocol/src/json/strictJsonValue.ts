@@ -1,7 +1,7 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 
-import { cloneNativeJsonValueForTransport, cloneStrictPluginJsonValue } from '../plugins/contributions/strictJsonValue.js';
+import { adoptParsedNativeJsonValueForTransport as adoptParsedNativeJsonValueForTransportOwner, cloneNativeJsonValueForTransport, cloneStrictPluginJsonValue } from '../plugins/contributions/strictJsonValue.js';
 
 /**
  * The one Protocol-owned strict JSON value: data that has already passed
@@ -23,6 +23,17 @@ export type JsonValue =
   | readonly JsonValue[]
   | { readonly [key: string]: JsonValue };
 
+/** A strict JSON object member of `JsonValue`. */
+export type JsonObject = { readonly [key: string]: JsonValue };
+
+/**
+ * Narrows a strict JSON value to its object member. `Array.isArray` alone does
+ * not narrow `readonly JsonValue[]` out of the union, so callers use this guard.
+ */
+export function isJsonObject(value: JsonValue | undefined): value is JsonObject {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
 export function normalizeStrictJsonValue(input: unknown): JsonValue {
   return cloneStrictPluginJsonValue(input, 'value') as JsonValue;
 }
@@ -30,6 +41,16 @@ export function normalizeStrictJsonValue(input: unknown): JsonValue {
 /** Projects native optional object members; unsupported JSON data still fails closed. */
 export function projectNativeJsonValueForTransport(input: unknown): JsonValue {
   return cloneNativeJsonValueForTransport(input, 'value') as JsonValue;
+}
+
+/**
+ * Admits a value its caller just parsed and exclusively owns (a schema parse
+ * output) as the immutable transport snapshot in place: the same strict rules and
+ * undefined-member omission as `projectNativeJsonValueForTransport`, without a copy.
+ * The returned value is the input, frozen; later projections share it by identity.
+ */
+export function adoptParsedNativeJsonValueForTransport<T>(input: T): T {
+  return adoptParsedNativeJsonValueForTransportOwner(input, 'value');
 }
 
 /**

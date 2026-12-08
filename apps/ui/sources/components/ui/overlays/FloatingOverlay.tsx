@@ -1,3 +1,4 @@
+import type { SurfaceAddress } from '@happier-dev/plugin-ui';
 import * as React from 'react';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { PopoverScrollSourceProvider } from '@/components/ui/popover/PopoverScrollSource';
@@ -8,14 +9,17 @@ import {
     type NativeScrollEvent,
     type NativeSyntheticEvent,
     type ScrollView,
+    type ScrollViewProps,
     type StyleProp,
     type ViewStyle,
 } from 'react-native';
 import Animated from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { nonScrollingClipStyle } from '@/components/ui/surfaces/nonScrollingClip';
 import { ScrollEdgeFades } from '@/components/ui/scroll/ScrollEdgeFades';
 import { useScrollEdgeFades, type ScrollEdgeVisibility } from '@/components/ui/scroll/useScrollEdgeFades';
 import { ScrollEdgeIndicators } from '@/components/ui/scroll/ScrollEdgeIndicators';
+import { resolveVerticalScrollEdgeMaskStyle } from '@/components/ui/scroll/resolveScrollEdgeMaskStyle';
 import { shadowLevelStyle } from '@/shadowElevation';
 import {
     resolveThemeSurfaceBorderStyle,
@@ -25,21 +29,32 @@ import {
 import { resolveThemeRaisedEdge } from '@/components/ui/surfaces/themeRaisedEdge';
 import { SurfaceRim } from '@/components/ui/surfaces/SurfaceRim';
 import { surfaceUsesRim } from '@/components/ui/surfaces/surfaceEdgeTreatment';
+import { PhonePushedViewContext, type PhonePushedView } from '@/components/ui/popover/phonePushedView';
+import { ModalBackButton } from '@/modal/components/card/ModalBackButton';
+import { Text } from '@/components/ui/text/Text';
+import { Typography } from '@/constants/Typography';
 
 import { FLOATING_OVERLAY_METRICS } from './floatingOverlayMetrics';
 import { GlassSurface } from '@/components/ui/glass/GlassSurface';
-import type { FloatingSurfaceRole } from '@/components/ui/glass/glassMaterial';
 import { createBackdropWebStyle } from '@/components/ui/overlays/createBackdropLayerStyle';
 import { useGlassSurfaceBackdropTone, useGlassSurfaceColor } from '@/components/ui/glass/useGlassSurfaceColor';
 import { readSurfaceStyleProperty } from '@/components/ui/surfaces/surfaceStyle';
-import { useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
+import { HappierListRowFollowedContext, useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
+import { PluginUiScrollActivityProvider } from '@happier-dev/plugin-ui/advanced';
+import { createScrollViewNearViewportTracker } from '@/components/widgets/nearViewport';
 import { SurfaceFreshnessOnSheetProvider } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 
 const OVERLAY_BORDER_RADIUS = FLOATING_OVERLAY_METRICS.radiusPx;
+// Shrinks with the scroller under the surface's height cap and positions its edge cues.
+const SCROLL_VIEWPORT_FRAME_STYLE: ViewStyle = { position: 'relative', flexShrink: 1, minHeight: 0 };
 
 // A sheet already owns its material and corners. Keep the same scrolling content
 // without nesting a second floating card inside the shared modal surface.
 export const FloatingOverlaySheetContext = React.createContext(false);
+
+// A phone panel (`Popover` `phonePresentation="panel"`) spans the screen like the sheet it replaced (owner R2,
+// 2026-11-09): it wears the sheet's panel coat, so the page under it never reads through its rows.
+export const FloatingOverlayPhonePanelContext = React.createContext(false);
 
 function extractSurfaceStyle(chromeStyle: ThemeSurfaceChromeStyle) {
     return {
@@ -71,7 +86,7 @@ const stylesheet = StyleSheet.create((theme) => {
         },
         modalClipSurface: {
             borderRadius: OVERLAY_BORDER_RADIUS,
-            overflow: 'hidden',
+            ...nonScrollingClipStyle(),
             ...resolveThemeSurfaceBorderStyle({
                 borderColor: theme.colors.border.modal,
                 edge: resolveThemeRaisedEdge(theme, 'modal'),
@@ -85,11 +100,38 @@ const stylesheet = StyleSheet.create((theme) => {
         },
         themedSurfaceClip: {
             borderRadius: OVERLAY_BORDER_RADIUS,
-            overflow: 'hidden',
+            ...nonScrollingClipStyle(),
             ...extractSurfaceStyle(themedSurfaceChromeStyle),
         },
     };
 });
+
+const pushedBackStyles = StyleSheet.create((theme) => ({
+    row: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: theme.space.s4,
+        paddingHorizontal: theme.space.s8,
+        paddingTop: theme.space.s8,
+        paddingBottom: theme.space.s4,
+    },
+    title: {
+        ...Typography.variant('label', 'semiBold'),
+        color: theme.colors.text.primary,
+        flexShrink: 1,
+    },
+}));
+
+/** A pushed view's way back to the popover it replaced, at the top of its floating surface. */
+function PushedViewBackRow(props: Readonly<{ view: PhonePushedView }>) {
+    const styles = pushedBackStyles;
+    return (
+        <View style={styles.row}>
+            <ModalBackButton testID="popover-push.back" onPress={props.view.back} />
+            {props.view.title ? <Text accessibilityRole="header" numberOfLines={1} style={styles.title}>{props.view.title}</Text> : null}
+        </View>
+    );
+}
 
 export type FloatingOverlayEdgeFades =
     | boolean
@@ -114,8 +156,15 @@ export type FloatingOverlayArrow =
             size?: number;
         }>;
 
+/** A recycler can own the scroll viewport while the floating surface keeps its chrome and edge cues. */
+export type FloatingOverlayScrollProps = Pick<ScrollViewProps,
+    'style' | 'keyboardShouldPersistTaps' | 'showsVerticalScrollIndicator' | 'scrollEventThrottle'
+    | 'onLayout' | 'onContentSizeChange' | 'onScroll' | 'onMomentumScrollEnd'>;
+
 interface FloatingOverlayProps {
+    themeSurface?: SurfaceAddress;
     children: React.ReactNode;
+    renderScrollContent?: (scroll: FloatingOverlayScrollProps) => React.ReactNode;
     /** Fixed menu chrome; only the results between these slots scroll. */
     header?: React.ReactNode;
     footer?: React.ReactNode;
@@ -136,12 +185,6 @@ interface FloatingOverlayProps {
     /** Selects the existing border/shadow chrome; both variants follow the floating material. */
     surfaceChrome?: 'modal' | 'theme';
     /**
-     * The surface's job on the floating material: `panel` for a large anchored panel (Add widget, About
-     * this widget, run inputs, Board settings) takes the dialogs' heavy coat; `menu` (default) for menus,
-     * pickers and small popovers keeps the hair of tint.
-     */
-    role?: FloatingSurfaceRole;
-    /**
      * Initial visibility for scroll edge fades before measurement.
      * Useful for optimistic trailing-edge fades (e.g., bottom: true for lists
      * that typically have more content below).
@@ -155,6 +198,8 @@ interface FloatingOverlayProps {
 
 export const FloatingOverlay = React.memo((props: FloatingOverlayProps) => {
     const insideSheet = React.useContext(FloatingOverlaySheetContext);
+    const phonePanel = React.useContext(FloatingOverlayPhonePanelContext);
+    const pushedView = React.useContext(PhonePushedViewContext);
     const styles = stylesheet;
     const { theme } = useUnistyles();
     const backdropTone = useGlassSurfaceBackdropTone('floating', theme.colors.edge.floatingFill);
@@ -169,7 +214,6 @@ export const FloatingOverlay = React.memo((props: FloatingOverlayProps) => {
         edgeIndicators = false,
         arrow = false,
         surfaceChrome = 'modal',
-        role = 'menu',
         containerStyle,
         scrollViewStyle,
         scrollViewRef,
@@ -249,33 +293,53 @@ export const FloatingOverlay = React.memo((props: FloatingOverlayProps) => {
         if (typeof scrollViewRef === 'function') scrollViewRef(node);
         else if (scrollViewRef) (scrollViewRef as React.MutableRefObject<ScrollView | null>).current = node;
     }, [scrollViewRef]);
-    const content = scrollEnabled ? (
-        <PopoverScrollSourceProvider scrollSourceRef={scrollerRef}>
-        <Animated.ScrollView
-            ref={setScroller}
-            style={[{ maxHeight, flexShrink: 1 }, scrollViewStyle]}
-            keyboardShouldPersistTaps={keyboardShouldPersistTaps}
-            showsVerticalScrollIndicator={showScrollIndicator}
-            scrollEventThrottle={32}
-            onLayout={(event) => {
+    // Its scroll activity too: a collection windowed "in its page" inside the overlay windows in this scroller,
+    // never in the page behind it, which stays still while the overlay scrolls (SWEEP-STORE-OPS-164: the examples
+    // picker mounted 16 of 21 cards and scrolling it never brought the rest).
+    const scrollActivity = React.useMemo(() => createScrollViewNearViewportTracker(scrollerRef, false), []);
+    // On the web the floating surface is glass, so a painted fade has no colour to cover a row with: the rows
+    // themselves fade out at a scrolled-past edge of the viewport instead. Native keeps the painted fades.
+    const webEdgeMask = React.useMemo(() => (Platform.OS === 'web' && fadeCfg ? resolveVerticalScrollEdgeMaskStyle({
+        top: fadeCfg.top && fades.visibility.top,
+        bottom: fadeCfg.bottom && fades.visibility.bottom,
+        left: false,
+        right: false,
+    }, { fadeSize: fadeCfg.size }) : null), [fadeCfg, fades.visibility]);
+    const scrollProps: FloatingOverlayScrollProps = {
+            style: [{ maxHeight, flexShrink: 1 }, scrollViewStyle, webEdgeMask],
+            keyboardShouldPersistTaps,
+            showsVerticalScrollIndicator: showScrollIndicator,
+            scrollEventThrottle: 32,
+            onLayout: (event) => {
                 if (fadeCfg || indicatorCfg) fades.onViewportLayout(event);
                 onScrollViewLayout?.(event);
-            }}
-            onContentSizeChange={(width, height) => {
+            },
+            onContentSizeChange: (width, height) => {
                 if (fadeCfg || indicatorCfg) fades.onContentSizeChange(width, height);
                 onScrollViewContentSizeChange?.(width, height);
-            }}
-            onScroll={(event) => {
+            },
+            onScroll: (event) => {
                 if (fadeCfg || indicatorCfg) fades.onScroll(event);
                 onScrollViewScroll?.(event);
-            }}
-            onMomentumScrollEnd={(event) => {
+            },
+            onMomentumScrollEnd: (event) => {
                 if (fadeCfg || indicatorCfg) fades.onMomentumScrollEnd(event);
                 onScrollViewScroll?.(event);
-            }}
-        >
-            {children}
-        </Animated.ScrollView>
+            },
+    };
+    const content = scrollEnabled ? (
+        <PopoverScrollSourceProvider scrollSourceRef={scrollerRef}>
+            {props.renderScrollContent ? props.renderScrollContent(scrollProps) : (
+                <Animated.ScrollView {...scrollProps} ref={setScroller}
+                    onLayout={(event) => { scrollProps.onLayout?.(event); scrollActivity.onLayout(event); }}
+                    onContentSizeChange={(width, height) => {
+                        scrollProps.onContentSizeChange?.(width, height);
+                        scrollActivity.onContentSizeChange(width, height);
+                    }}
+                    onScroll={(event) => { scrollProps.onScroll?.(event); scrollActivity.onScroll(event); }}>
+                    <PluginUiScrollActivityProvider tracker={scrollActivity}>{children}</PluginUiScrollActivityProvider>
+                </Animated.ScrollView>
+            )}
         </PopoverScrollSourceProvider>
     ) : (
         <Animated.View style={[{ maxHeight }, scrollViewStyle]}>
@@ -284,53 +348,67 @@ export const FloatingOverlay = React.memo((props: FloatingOverlayProps) => {
     );
 
     // The floating surface is the sheet its content sits on: a freshness line inside is one plain line, never a strip.
-    const surfaceContent = <SurfaceFreshnessOnSheetProvider>
+    // A view pushed inside a phone popover leads with its way back; surfaces nested in it don't repeat it.
+    // The edge fades and indicators frame the scroll viewport itself, so a pinned header (a search field) and footer
+    // stay clear of them and a row scrolled past either edge fades out at the viewport's edge instead of being cut there.
+    // A floating surface is not a row of the list it opened from: its rows state their own order, or none.
+    const surfaceContent = <HappierListRowFollowedContext.Provider value={null}><SurfaceFreshnessOnSheetProvider>
+        {pushedView ? <PushedViewBackRow view={pushedView} /> : null}
         {props.header}
-        {content}
+        <View style={SCROLL_VIEWPORT_FRAME_STYLE}>
+            <PhonePushedViewContext.Provider value={null}>{content}</PhonePushedViewContext.Provider>
+            {scrollEnabled && fadeCfg && Platform.OS !== 'web' ? (
+                <ScrollEdgeFades color={fadeColor} size={fadeCfg.size} edges={fades.visibility} />
+            ) : null}
+            {scrollEnabled && indicatorCfg ? (
+                <ScrollEdgeIndicators
+                    edges={fades.visibility}
+                    color={theme.colors.text.secondary}
+                    size={indicatorCfg.size}
+                    opacity={indicatorCfg.opacity}
+                />
+            ) : null}
+        </View>
         {props.footer}
-        {scrollEnabled && fadeCfg ? (
-            <ScrollEdgeFades color={fadeColor} size={fadeCfg.size} edges={fades.visibility} />
-        ) : null}
-        {scrollEnabled && indicatorCfg ? (
-            <ScrollEdgeIndicators
-                edges={fades.visibility}
-                color={theme.colors.text.secondary}
-                size={indicatorCfg.size}
-                opacity={indicatorCfg.opacity}
-            />
-        ) : null}
-    </SurfaceFreshnessOnSheetProvider>;
+    </SurfaceFreshnessOnSheetProvider></HappierListRowFollowedContext.Provider>;
 
-    if (insideSheet) {
-        return <ListPresentationProvider value="grouped">
-            <Animated.View style={[{ maxHeight, flexShrink: 1, minHeight: 0 }, containerStyle, containerPaint]}>
-                <FloatingOverlaySheetContext.Provider value={false}>
-                    {surfaceContent}
-                </FloatingOverlaySheetContext.Provider>
-            </Animated.View>
-        </ListPresentationProvider>;
-    }
-
-    const overlay = (
-        <Animated.View style={[
+    // One tree whichever way the surface is presented: a popover body kept mounted while it moves from an anchored
+    // popover into a phone sheet and back keeps its rows (typed text, a picked source). Only props change: inside a
+    // sheet the surface paints nothing of its own (the sheet is the surface) and draws no arrow.
+    const arrowNode = !insideSheet && arrowCfg && arrowSide ? renderFloatingOverlayArrow({
+        arrowSize: arrowCfg.size, arrowSide, fadeColor, backdropTone, theme,
+    }) : null;
+    return <ListPresentationProvider value="grouped" floating>
+        <Animated.View style={insideSheet ? [{ maxHeight, flexShrink: 1, minHeight: 0 }, containerStyle, containerPaint] : [
             surfaceChrome === 'theme' ? styles.themedSurfaceShadowFrame : styles.modalShadowFrame,
             { maxHeight },
             containerStyle,
             containerPaint,
         ]}>
-            <GlassSurface surfaceGroup="floating" floatingRole={role} style={[
-                surfaceChrome === 'theme' ? styles.themedSurfaceClip : styles.modalClipSurface,
-                { maxHeight },
-            ]}>
-                {surfaceContent}
-                <SurfaceRim role="floating" radius={OVERLAY_BORDER_RADIUS} border="modal" />
+            {arrowNode}
+            <GlassSurface themeSurface={props.themeSurface} surfaceGroup="floating" noCoat={insideSheet} finishRole={insideSheet ? null : undefined}
+                floatingRole={phonePanel && !insideSheet ? 'panel' : undefined}
+                style={insideSheet ? { maxHeight, flexShrink: 1, minHeight: 0 } : [
+                    surfaceChrome === 'theme' ? styles.themedSurfaceClip : styles.modalClipSurface,
+                    { maxHeight },
+                ]}>
+                <FloatingOverlaySheetContext.Provider value={false}>
+                    <FloatingOverlayPhonePanelContext.Provider value={false}>{surfaceContent}</FloatingOverlayPhonePanelContext.Provider>
+                </FloatingOverlaySheetContext.Provider>
+                {insideSheet ? null : <SurfaceRim role="floating" radius={OVERLAY_BORDER_RADIUS} border="modal" />}
             </GlassSurface>
         </Animated.View>
-    );
+    </ListPresentationProvider>;
+});
 
-    if (!arrowCfg || !arrowSide) return <ListPresentationProvider value="grouped">{overlay}</ListPresentationProvider>;
-
-    const arrowSize = arrowCfg.size;
+function renderFloatingOverlayArrow(input: Readonly<{
+    arrowSize: number;
+    arrowSide: 'top' | 'bottom' | 'left' | 'right';
+    fadeColor: string;
+    backdropTone: ReturnType<typeof useGlassSurfaceBackdropTone>;
+    theme: ReturnType<typeof useUnistyles>['theme'];
+}>): React.ReactElement {
+    const { arrowSize, arrowSide, fadeColor, backdropTone, theme } = input;
     const protrusion = arrowSize / 2;
 
     const arrowBoxStyle: ViewStyle = {
@@ -399,11 +477,8 @@ export const FloatingOverlay = React.memo((props: FloatingOverlayProps) => {
     }
 
     return (
-        <Animated.View style={{ position: 'relative' }}>
-            <View testID="floating-overlay-arrow" style={arrowWrapperStyle}>
-                <View style={arrowBoxStyle} {...(Platform.OS === 'web' ? { dataSet: { happyGlassBackdrop: 'true' } } : {})} />
-            </View>
-            <ListPresentationProvider value="grouped">{overlay}</ListPresentationProvider>
-        </Animated.View>
+        <View testID="floating-overlay-arrow" style={arrowWrapperStyle}>
+            <View style={arrowBoxStyle} {...(Platform.OS === 'web' ? { dataSet: { happyGlassBackdrop: 'true' } } : {})} />
+        </View>
     );
-});
+}

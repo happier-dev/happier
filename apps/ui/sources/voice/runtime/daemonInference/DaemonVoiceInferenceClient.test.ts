@@ -1,4 +1,4 @@
-import { MachineLiveStreamRelayCapsV1Schema } from '@happier-dev/protocol';
+import { MachineLiveStreamRelayCapsV1Schema } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { createPlainMachineReadHttpResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
 
@@ -7,6 +7,8 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 const { createMachineFixture, createSessionFixture, createDeferred } = await import("@/dev/testkit");
 const { createPlainArtifactHomeFixture } = await import('@/dev/testkit/harness/artifactStoreBoundary');
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { DaemonVoiceInferenceStatusResponseSchema } from '@happier-dev/protocol/daemon/voiceInference';
 const { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } = await import("@/sync/api/capabilities/serverFeaturesClient");
 const { storage } = await import("@/sync/domains/state/storage");
 const { getActiveServerSnapshot } = await import("@/sync/domains/server/serverRuntime");
@@ -38,8 +40,7 @@ const initialSessions = storage.getState().sessions;
 let account: Awaited<ReturnType<typeof createPlainArtifactHomeFixture>>;
 function selectMachine(machineId: string | null) {
   const machine = machineId ? createMachineFixture({ id: machineId, activeAt: Date.now() }) : null;
-  storage.setState({ machines: machine ? { ...initialMachines, [machine.id]: machine } : {},
-    machineListByServerId: { ...initialMachineLists, [account.home.id]: machine ? [machine] : [] } });
+  storage.getState().applyMachines(machine ? [machine] : [], true, { sourceServerId: account.home.id });
   storage.getState().applySettingsLocal({ voice: { ...storage.getState().settings.voice, executionMachine: {
     ...storage.getState().settings.voice.executionMachine, mode: 'fixed', machineId: machineId ?? 'missing-machine',
   } } });
@@ -111,6 +112,15 @@ describe('DaemonVoiceInferenceClient', () => {
     expect(machineRpcWithServerScopeMock).not.toHaveBeenCalled();
   });
 
+  it.each([429, 503])('retains the daemon inference cause with status %s at the client boundary', async status => {
+    const failureCause = projectActionFailureCauseV1(Object.assign(new TypeError('private inference response'), { status }), 'voice.inference');
+    machineRpcWithServerScopeMock.mockResolvedValue(DaemonVoiceInferenceStatusResponseSchema.parse({
+      ok: false, errorCode: 'internal_error', error: 'daemon_voice_inference_internal_error', failureCause,
+    }));
+    const { DaemonVoiceInferenceClient } = await import('./DaemonVoiceInferenceClient');
+    await expect(new DaemonVoiceInferenceClient().getStatus()).rejects.toMatchObject({ code: 'internal_error', failureCause });
+  });
+
   it('runs machine-only model status without creating a voice-home session or requiring a directory', async () => {
     machineRpcWithServerScopeMock.mockResolvedValue({ ok: true, models: [] });
 
@@ -120,7 +130,7 @@ describe('DaemonVoiceInferenceClient', () => {
     await expect(client.getModelsStatus()).resolves.toEqual([]);
     expect(machineRpcWithServerScopeMock).toHaveBeenCalledWith(expect.objectContaining({
       targetId: 'machine-1',
-      method: 'daemon.voiceInference.models.status',
+      method: 'daemon.inference.models.status',
     }));
   });
 
@@ -153,7 +163,7 @@ describe('DaemonVoiceInferenceClient', () => {
 
     const call = machineRpcWithServerScopeMock.mock.calls
       .map(([input]: any[]) => input)
-      .find((input: any) => input.method === 'daemon.voiceInference.models.install');
+      .find((input: any) => input.method === 'daemon.inference.models.install');
     expect(call).toBeDefined();
     // The daemon aborts the install at the deadline the caller declares, so the
     // ordinary short RPC default would cancel a legitimate multi-minute download.
@@ -167,122 +177,27 @@ describe('DaemonVoiceInferenceClient', () => {
     expect(machineRpcWithServerScopeMock).not.toHaveBeenCalled();
   });
 
-  it('downloads synthesized daemon TTS bytes through the selected daemon without creating a voice-home session', async () => {
-    machineRpcWithServerScopeMock.mockImplementation(async (input: any) => {
-      if (input.method === 'daemon.voiceInference.tts.synthesize') {
-        return {
-          ok: true,
-          requestId: 'tts-1',
-          output: { codec: 'wav', mimeType: 'audio/wav' },
-          downloadId: 'download-1',
-          chunkSizeBytes: 1024,
-          sizeBytes: 9,
-          name: 'tts.wav',
-        };
-      }
-      if (input.method === 'daemon.voiceInference.tts.chunk') {
-        return {
-          success: true,
-          contentBase64: Buffer.from('voice-out').toString('base64'),
-          isLast: true,
-        };
-      }
-      if (input.method === 'daemon.voiceInference.tts.finalize') {
-        return { success: true };
-      }
-      throw new Error(`unexpected method: ${input.method}`);
-    });
-
-    const { DaemonVoiceInferenceClient } = await import('./DaemonVoiceInferenceClient');
-    const client = new DaemonVoiceInferenceClient({
-    });
-    const result = await client.synthesizeText({
-      sessionId: 'voice-session-1',
-      text: 'hello from daemon',
-      packId: 'kokoro-82m-v1.0-onnx-q8-wasm',
-      voiceId: 'af_heart',
-      speed: 1,
-      output: { codec: 'wav', mimeType: 'audio/wav' },
-    });
-
-    expect(result.output).toEqual({ codec: 'wav', mimeType: 'audio/wav' });
-    expect(Buffer.from(result.bytes).toString('utf8')).toBe('voice-out');
-    expect(machineRpcWithServerScopeMock).toHaveBeenCalledWith(expect.objectContaining({
-      targetId: 'machine-1',
-      method: 'daemon.voiceInference.tts.synthesize',
-      payload: expect.objectContaining({
-        text: 'hello from daemon',
-        packId: 'kokoro-82m-v1.0-onnx-q8-wasm',
-        output: { codec: 'wav', mimeType: 'audio/wav' },
-        diagnostics: {
-          sessionId: 'voice-session-1',
-          captureAllowed: true,
-          durationMs: null,
-          authorizationId: expect.any(String),
-        },
-      }),
-    }));
-  });
-
-  it('cancels a stalled TTS download phase and allows the next synthesis', async () => {
-    const chunkEntered = createDeferred<void>();
-    const caller = new AbortController();
-    let first = true;
-    machineRpcWithServerScopeMock.mockImplementation(async (input: { method: string; payload: { requestId?: string } }) => {
-      if (input.method === 'daemon.voiceInference.tts.synthesize') return {
-        ok: true, requestId: input.payload.requestId, output: { codec: 'wav', mimeType: 'audio/wav' },
-        downloadId: 'download-cancellable', chunkSizeBytes: 1024, sizeBytes: 1, name: 'tts.wav',
-      };
-      if (input.method === 'daemon.voiceInference.tts.chunk') {
-        if (first) { first = false; chunkEntered.resolve(); return await new Promise(() => {}); }
-        return { success: true, contentBase64: Buffer.from('a').toString('base64'), isLast: true };
-      }
-      return { success: true };
-    });
-    const { DaemonVoiceInferenceClient } = await import('./DaemonVoiceInferenceClient');
-    const client = new DaemonVoiceInferenceClient();
-    const request = { text: 'hello', packId: null, voiceId: null, speed: null,
-      output: { codec: 'wav' as const, mimeType: 'audio/wav' as const } };
-    let outcome = 'pending';
-    const pending = client.synthesizeText({ ...request, signal: caller.signal })
-      .then(() => { outcome = 'resolved'; }, () => { outcome = 'cancelled'; });
-    await chunkEntered.promise;
-    caller.abort();
-    // Let the real RPC owner and transfer unwind; a nonreplying chunk must not retain the request.
-    await pending;
-    expect(outcome).toBe('cancelled');
-    await expect(client.synthesizeText(request)).resolves.toMatchObject({ bytes: new Uint8Array([97]) });
-  });
-
-  it.each(['tts download', 'stt upload'] as const)('awaits Account-owned %s cleanup after capture cancellation', async kind => {
+  it('awaits Account-owned stt upload cleanup after capture cancellation', async () => {
     const chunkEntered = createDeferred<void>();
     const cleanupEntered = createDeferred<void>();
     const cleanupReply = createDeferred<void>();
     const caller = new AbortController();
     const recipient = createTransferRecipientKeyPair();
-    const chunkMethod = kind === 'tts download'
-      ? 'daemon.voiceInference.tts.chunk' : 'daemon.voiceInference.stt.upload.chunk';
-    const abortMethod = kind === 'tts download'
-      ? 'daemon.voiceInference.tts.abort' : 'daemon.voiceInference.stt.upload.abort';
     machineRpcWithServerScopeMock.mockImplementation(async (input: { method: string; payload: { requestId?: string } }) => {
-      if (input.method === 'daemon.voiceInference.tts.synthesize') return {
-        ok: true, requestId: input.payload.requestId, output: { codec: 'wav', mimeType: 'audio/wav' },
-        downloadId: 'cleanup-download', chunkSizeBytes: 1024, sizeBytes: 1, name: 'tts.wav',
-      };
       if (input.method === 'daemon.voiceInference.stt.upload.init') return {
         success: true, uploadId: 'cleanup-upload', chunkSizeBytes: 1024,
         recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
       };
-      if (input.method === chunkMethod) {
+      if (input.method === 'daemon.voiceInference.stt.upload.chunk') {
         chunkEntered.resolve();
         return await new Promise(() => {});
       }
-      if (input.method === abortMethod) {
+      if (input.method === 'daemon.voiceInference.stt.upload.abort') {
         cleanupEntered.resolve();
         await cleanupReply.promise;
         return { success: true };
       }
-      if (input.method === 'daemon.voiceInference.tts.cancel' || input.method === 'daemon.voiceInference.stt.cancel') {
+      if (input.method === 'daemon.voiceInference.stt.cancel') {
         return { ok: true };
       }
       throw new Error(`unexpected method: ${input.method}`);
@@ -290,12 +205,8 @@ describe('DaemonVoiceInferenceClient', () => {
     const { DaemonVoiceInferenceClient } = await import('./DaemonVoiceInferenceClient');
     const client = new DaemonVoiceInferenceClient();
     let settled = false;
-    const operation = kind === 'tts download'
-      ? client.synthesizeText({ text: 'hello', packId: null, voiceId: null, speed: null,
-        output: { codec: 'wav', mimeType: 'audio/wav' }, signal: caller.signal })
-      : client.transcribeRecordedAudio({ source: { kind: 'native', uri: 'file:///recording.wav', sizeBytes: 5 },
-        inputMimeType: 'audio/wav', packId: null, language: null, signal: caller.signal });
-    const pending = operation.then(
+    const pending = client.transcribeRecordedAudio({ source: { kind: 'native', uri: 'file:///recording.wav', sizeBytes: 5 },
+      inputMimeType: 'audio/wav', packId: null, language: null, signal: caller.signal }).then(
       () => { settled = true; return 'returned_audio' as const; },
       () => { settled = true; return 'cancelled' as const; },
     );
@@ -530,42 +441,6 @@ describe('DaemonVoiceInferenceClient', () => {
     }));
   });
 
-  it('cancels an in-flight TTS request at the native transport and never downloads audio', async () => {
-    const started = createDeferred<void>();
-    const reply = createDeferred<unknown>();
-    machineRpcWithServerScopeMock.mockImplementation(async (input: { method: string }) => {
-      if (input.method === 'daemon.voiceInference.tts.synthesize') {
-        started.resolve();
-        return await reply.promise;
-      }
-      if (input.method === 'daemon.voiceInference.tts.cancel') return { ok: true };
-      throw new Error(`unexpected method: ${input.method}`);
-    });
-    const controller = new AbortController();
-    const { DaemonVoiceInferenceClient } = await import('./DaemonVoiceInferenceClient');
-    const client = new DaemonVoiceInferenceClient();
-    const synthesis = client.synthesizeText({ text: 'hello from daemon',
-      packId: 'kokoro-82m-v1.0-onnx-q8-wasm', voiceId: 'af_heart', speed: 1,
-      output: { codec: 'wav', mimeType: 'audio/wav' }, signal: controller.signal,
-    }).then(() => ({ returned: true as const }), (error: unknown) => ({ returned: false as const, error }));
-    await started.promise;
-    controller.abort();
-    reply.resolve({ ok: false, errorCode: 'cancelled', error: 'daemon_voice_inference_cancelled' });
-    const outcome = await synthesis;
-    expect(outcome.returned).toBe(false);
-    if (outcome.returned) throw new Error('aborted synthesis returned audio');
-    expect(outcome.error).toBeInstanceOf(Error);
-    if (!(outcome.error instanceof Error)) throw new Error('cancellation error missing');
-    // Issued Socket requests can deliver the daemon's canonical cancelled reply;
-    // a transport cancellation can instead produce its public AbortError.
-    expect(outcome.error.name === 'AbortError' || ('code' in outcome.error && outcome.error.code === 'cancelled')).toBe(true);
-    await network.waitForRpcRequest(request => request.method === 'daemon.voiceInference.tts.cancel');
-    expect(machineRpcWithServerScopeMock).toHaveBeenCalledWith(expect.objectContaining({
-      targetId: 'machine-1', method: 'daemon.voiceInference.tts.cancel',
-    }));
-    expect(network.requests.some(request => request.method === 'daemon.voiceInference.tts.chunk')).toBe(false);
-  });
-
   it('returns daemon status snapshots with progress and degraded service state intact', async () => {
     machineRpcWithServerScopeMock.mockResolvedValue({
       ok: true,
@@ -702,27 +577,22 @@ describe('DaemonVoiceInferenceClient', () => {
 
   it('cannot force diagnostics on when the canonical capture policy denies it', async () => {
     machineRpcWithServerScopeMock.mockImplementation(async (input: any) => {
-      if (input.method === 'daemon.voiceInference.tts.synthesize') {
+      if (input.method === 'daemon.voiceInference.tts.stream.start') {
         return {
           ok: true,
-          requestId: 'tts-denied',
+          requestId: input.payload.requestId,
+          streamId: 'tts-stream-denied',
+          generation: 0,
+          segmentCount: 1,
           output: { codec: 'wav', mimeType: 'audio/wav' },
-          downloadId: 'download-denied',
-          chunkSizeBytes: 1024,
-          sizeBytes: 1,
-          name: 'tts.wav',
         };
       }
-      if (input.method === 'daemon.voiceInference.tts.chunk') {
-        return { success: true, contentBase64: Buffer.from('x').toString('base64'), isLast: true };
-      }
-      if (input.method === 'daemon.voiceInference.tts.finalize') return { success: true };
       throw new Error(`unexpected method: ${input.method}`);
     });
     const { DaemonVoiceInferenceClient } = await import('./DaemonVoiceInferenceClient');
     storage.getState().applySettingsLocal({ voiceDiagnosticsV1: VoiceSpeechDiagnosticsSettingsV1Schema.parse({ enabled: false }) });
     const client = new DaemonVoiceInferenceClient();
-    const legacyShapedInput: Parameters<typeof client.synthesizeText>[0] & { captureDiagnostics: true } = {
+    const legacyShapedInput: Parameters<typeof client.startSegmentedTts>[0] & { captureDiagnostics: true } = {
       sessionId: 'voice-session-1',
       captureDiagnostics: true,
       text: 'must stay private',
@@ -732,12 +602,12 @@ describe('DaemonVoiceInferenceClient', () => {
       output: { codec: 'wav', mimeType: 'audio/wav' },
     };
 
-    await client.synthesizeText(legacyShapedInput);
+    await client.startSegmentedTts(legacyShapedInput);
 
-    const synthesizeCall = machineRpcWithServerScopeMock.mock.calls
+    const startCall = machineRpcWithServerScopeMock.mock.calls
       .map(([input]) => input)
-      .find((input) => input.method === 'daemon.voiceInference.tts.synthesize');
-    expect(synthesizeCall.payload).not.toHaveProperty('diagnostics');
+      .find((input) => input.method === 'daemon.voiceInference.tts.stream.start');
+    expect(startCall.payload).not.toHaveProperty('diagnostics');
   });
 
   it('creates a streaming STT sender for the selected daemon without spawning an unrelated voice-home agent session', async () => {
@@ -1058,7 +928,7 @@ describe('DaemonVoiceInferenceClient', () => {
 
   it('lists, installs, removes, and refreshes daemon model status through the machine-scoped RPC namespace', async () => {
     machineRpcWithServerScopeMock.mockImplementation(async (input: any) => {
-      if (input.method === 'daemon.voiceInference.models.list') {
+      if (input.method === 'daemon.inference.models.list') {
         return {
           ok: true,
           models: [
@@ -1076,7 +946,7 @@ describe('DaemonVoiceInferenceClient', () => {
           ],
         };
       }
-      if (input.method === 'daemon.voiceInference.models.status') {
+      if (input.method === 'daemon.inference.models.status') {
         return {
           ok: true,
           models: [
@@ -1094,7 +964,7 @@ describe('DaemonVoiceInferenceClient', () => {
           ],
         };
       }
-      if (input.method === 'daemon.voiceInference.models.install') {
+      if (input.method === 'daemon.inference.models.install') {
         return {
           ok: true,
           model: {
@@ -1110,7 +980,7 @@ describe('DaemonVoiceInferenceClient', () => {
           },
         };
       }
-      if (input.method === 'daemon.voiceInference.models.remove') {
+      if (input.method === 'daemon.inference.models.remove') {
         return { ok: true };
       }
       throw new Error(`unexpected method: ${input.method}`);

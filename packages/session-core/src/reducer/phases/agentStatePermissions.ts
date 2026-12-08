@@ -1,6 +1,6 @@
 import {
     isAgentStateRequestCoveredByCompletedRequests,
-    resolveAgentStateRequestCoverageOptions,
+    type AgentStateRequestCoverageOptions,
 } from '@happier-dev/agents/runtime/agent-state-request-coverage';
 import { compareToolCalls } from "../../tools/toolComparison.js";
 import type { AgentState } from '../../state/index.js';
@@ -11,15 +11,13 @@ import { equalOptionalStringArrays } from "../helpers/arrays.js";
 import type { ReducerState } from "../reducer.js";
 import { drainAndApplyOrphanToolResultsToMessage } from "../helpers/drainAndApplyOrphanToolResultsToMessage.js";
 import { setThinkingMergeCursor } from "../helpers/mergeCursors.js";
+import { resolveUnscopedToolMessageId } from "./toolResults.js";
 import {
     buildReducerStoredPermissionFromCompletedRequest,
     buildToolPermissionFromStored,
     getCompletedAllowedTools,
+    type ReducerStoredPermission,
 } from "../helpers/toolCallProjection.js";
-
-const PENDING_REQUEST_COVERAGE_OPTIONS = resolveAgentStateRequestCoverageOptions({
-    kind: 'localPermissionBridge',
-});
 
 function asRecord(value: unknown): Record<string, unknown> | null {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -83,6 +81,7 @@ function shouldRestorePendingPermissionFromAgentState(message: Readonly<{ tool?:
 export function runAgentStatePermissionsPhase(params: Readonly<{
     state: ReducerState;
     agentState?: AgentState | null;
+    requestCoverage?: AgentStateRequestCoverageOptions;
     incomingToolIds: Set<string>;
     incomingToolResultIds?: ReadonlySet<string>;
     completedRequestHistoryStartAt?: number | null;
@@ -117,7 +116,7 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                         requestId: permId,
                         request,
                         completedRequests: agentState.completedRequests as Record<string, unknown>,
-                        options: PENDING_REQUEST_COVERAGE_OPTIONS,
+                        options: params.requestCoverage,
                     });
                     if (isCoveredByCompletedRequest) {
                         continue;
@@ -126,7 +125,7 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                 }
 
                 // Check if we already have a message for this permission ID
-                const existingMessageId = state.toolIdToMessageId.get(permId);
+                const existingMessageId = resolveUnscopedToolMessageId(state, permId);
                 if (existingMessageId != null) {
                     // Update existing tool message with permission info and latest arguments
                     const message = state.messages.get(existingMessageId);
@@ -170,6 +169,8 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                                 kind: typeof request.kind === 'string' ? request.kind : undefined,
                                 suggestions: request.permissionSuggestions,
                                 mcpTool: request.mcpTool,
+                                nativeChoices: request.nativeChoices,
+                                nativeChoiceAvailability: request.nativeChoiceAvailability,
                             };
                             hasChanged = true;
                         }
@@ -212,6 +213,14 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                             message.tool.permission.mcpTool = request.mcpTool;
                             hasChanged = true;
                         }
+                        if (message.tool.permission && !sameStrictJsonValue(message.tool.permission.nativeChoices ?? null, request.nativeChoices ?? null)) {
+                            message.tool.permission.nativeChoices = request.nativeChoices;
+                            hasChanged = true;
+                        }
+                        if (message.tool.permission && !sameStrictJsonValue(message.tool.permission.nativeChoiceAvailability ?? null, request.nativeChoiceAvailability ?? null)) {
+                            message.tool.permission.nativeChoiceAvailability = request.nativeChoiceAvailability;
+                            hasChanged = true;
+                        }
                         if (message.tool.permission && request.permissionSuggestions !== undefined && message.tool.permission.suggestions !== request.permissionSuggestions) {
                             message.tool.permission.suggestions = request.permissionSuggestions;
                             hasChanged = true;
@@ -245,6 +254,8 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                             kind: typeof request.kind === 'string' ? request.kind : undefined,
                             suggestions: request.permissionSuggestions,
                             mcpTool: request.mcpTool,
+                            nativeChoices: request.nativeChoices,
+                            nativeChoiceAvailability: request.nativeChoiceAvailability,
                         }
                     };
 
@@ -284,6 +295,8 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                     kind: typeof request.kind === 'string' ? request.kind : undefined,
                     suggestions: request.permissionSuggestions,
                     mcpTool: request.mcpTool,
+                    nativeChoices: request.nativeChoices,
+                    nativeChoiceAvailability: request.nativeChoiceAvailability,
                 });
             }
         }
@@ -295,59 +308,89 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                 if (pendingOverridesCompleted.has(permId)) {
                     continue;
                 }
-                const storedPermission = buildReducerStoredPermissionFromCompletedRequest(completed);
-                const completedAllowedTools = getCompletedAllowedTools(completed);
+                let cachedStoredPermission: ReducerStoredPermission | undefined;
+                const getStoredPermission = (): ReducerStoredPermission =>
+                    (cachedStoredPermission ??= buildReducerStoredPermissionFromCompletedRequest(completed));
                 // Check if we have a message for this permission ID
-                const messageId = state.toolIdToMessageId.get(permId);
+                const messageId = resolveUnscopedToolMessageId(state, permId);
                 if (messageId != null) {
                     const message = state.messages.get(messageId);
                     if (message?.tool) {
+                        const currentPermission = message.tool.permission;
                         // A question disposition may arrive after its provider result. Keep
                         // this actor independent of that result and of the input's cause.
-                        if (message.tool.permission && JSON.stringify(message.tool.permission.answeredBy) !== JSON.stringify(storedPermission.answeredBy)) {
-                            if (storedPermission.answeredBy) message.tool.permission.answeredBy = storedPermission.answeredBy;
-                            else delete message.tool.permission.answeredBy;
-                            const previous = state.permissions.get(permId);
-                            const next = { ...(previous ?? storedPermission) };
-                            if (storedPermission.answeredBy) next.answeredBy = storedPermission.answeredBy;
-                            else delete next.answeredBy;
-                            state.permissions.set(permId, next);
-                            changed.add(messageId);
+                        if (currentPermission && (currentPermission.answeredBy !== undefined || completed.answeredBy !== undefined)) {
+                            const storedPermission = getStoredPermission();
+                            if (!sameStrictJsonValue(currentPermission.answeredBy ?? null, storedPermission.answeredBy ?? null)) {
+                                if (storedPermission.answeredBy) currentPermission.answeredBy = storedPermission.answeredBy;
+                                else delete currentPermission.answeredBy;
+                                const previous = state.permissions.get(permId);
+                                const next = { ...(previous ?? storedPermission) };
+                                if (storedPermission.answeredBy) next.answeredBy = storedPermission.answeredBy;
+                                else delete next.answeredBy;
+                                state.permissions.set(permId, next);
+                                changed.add(messageId);
+                            }
                         }
                         // Audit can arrive after a tool result or execution start; those skip
                         // permission-state rewriting, not the host's decision attribution.
-                        if (storedPermission.decisionActor && message.tool.permission
-                            && JSON.stringify(message.tool.permission.decisionActor) !== JSON.stringify(storedPermission.decisionActor)) {
-                            message.tool.permission.decisionActor = storedPermission.decisionActor;
-                            const previous = state.permissions.get(permId);
-                            state.permissions.set(permId, { ...(previous ?? storedPermission), decisionActor: storedPermission.decisionActor });
-                            changed.add(messageId);
+                        if (currentPermission && (completed.permissionDecisionActorV1 !== undefined || completed.permissionDecisionClaimV1 !== undefined)) {
+                            const storedPermission = getStoredPermission();
+                            if (storedPermission.decisionActor
+                                && !sameStrictJsonValue(currentPermission.decisionActor ?? null, storedPermission.decisionActor)) {
+                                currentPermission.decisionActor = storedPermission.decisionActor;
+                                const previous = state.permissions.get(permId);
+                                state.permissions.set(permId, { ...(previous ?? storedPermission), decisionActor: storedPermission.decisionActor });
+                                changed.add(messageId);
+                            }
+                        }
+                        // The host's selected native answer can arrive after execution starts.
+                        if (currentPermission && completed.nativeChoice !== undefined) {
+                            const storedPermission = getStoredPermission();
+                            if (storedPermission.nativeChoice
+                                && !sameStrictJsonValue(currentPermission.nativeChoice ?? null, storedPermission.nativeChoice)) {
+                                currentPermission.nativeChoice = storedPermission.nativeChoice;
+                                if (storedPermission.nativeChoices) currentPermission.nativeChoices = storedPermission.nativeChoices;
+                                if (storedPermission.nativeChoiceAvailability) currentPermission.nativeChoiceAvailability = storedPermission.nativeChoiceAvailability;
+                                const previous = state.permissions.get(permId);
+                                state.permissions.set(permId, { ...(previous ?? storedPermission),
+                                    nativeChoice: storedPermission.nativeChoice,
+                                    ...(storedPermission.nativeChoices ? { nativeChoices: storedPermission.nativeChoices } : {}),
+                                    ...(storedPermission.nativeChoiceAvailability ? { nativeChoiceAvailability: storedPermission.nativeChoiceAvailability } : {}),
+                                });
+                                changed.add(messageId);
+                            }
                         }
                         // Skip if tool has already started actual execution with approval
-                        if (message.tool.startedAt && message.tool.permission?.status === 'approved') {
+                        if (message.tool.startedAt && currentPermission?.status === 'approved') {
                             continue;
                         }
 
                         // Skip if permission already has date (came from tool result - preferred over agentState)
-                        if (message.tool.permission?.date) {
+                        if (currentPermission?.date) {
                             continue;
                         }
 
+                        const completedAllowedTools = cachedStoredPermission
+                            ? cachedStoredPermission.allowedTools
+                            : getCompletedAllowedTools(completed);
+
                         // Check if we need to update ANY field
                         const needsUpdate =
-                            message.tool.permission?.status !== completed.status ||
-                            message.tool.permission?.turnId !== completed.turnId ||
-                            message.tool.permission?.source !== completed.source ||
-                            (typeof completed.kind === 'string' && message.tool.permission?.kind !== completed.kind) ||
-                            message.tool.permission?.reason !== completed.reason ||
-                            message.tool.permission?.mode !== completed.mode ||
-                            !equalOptionalStringArrays(message.tool.permission?.allowedTools, completedAllowedTools) ||
-                            message.tool.permission?.decision !== completed.decision;
+                            currentPermission?.status !== completed.status ||
+                            currentPermission?.turnId !== completed.turnId ||
+                            currentPermission?.source !== completed.source ||
+                            (typeof completed.kind === 'string' && currentPermission?.kind !== completed.kind) ||
+                            currentPermission?.reason !== completed.reason ||
+                            currentPermission?.mode !== completed.mode ||
+                            !equalOptionalStringArrays(currentPermission?.allowedTools, completedAllowedTools) ||
+                            currentPermission?.decision !== completed.decision;
 
                         if (!needsUpdate) {
                             continue;
                         }
 
+                        const storedPermission = getStoredPermission();
                         let hasChanged = false;
 
                         // Update permission status
@@ -364,6 +407,9 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                                 reason: completed.reason || undefined,
                                 ...(storedPermission.decisionActor ? { decisionActor: storedPermission.decisionActor } : {}),
                                 ...(storedPermission.answeredBy ? { answeredBy: storedPermission.answeredBy } : {}),
+                                ...(storedPermission.nativeChoices ? { nativeChoices: storedPermission.nativeChoices } : {}),
+                                ...(storedPermission.nativeChoiceAvailability ? { nativeChoiceAvailability: storedPermission.nativeChoiceAvailability } : {}),
+                                ...(storedPermission.nativeChoice ? { nativeChoice: storedPermission.nativeChoice } : {}),
                             };
                             hasChanged = true;
                         } else {
@@ -389,10 +435,9 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                             if (isTerminalState) {
                                 // Keep terminal tool states intact when late AgentState permission updates arrive.
                             }
-                            // Permission can be approved before the tool-call event arrives.
-                            // Keep that placeholder as completed until execution actually starts,
-                            // otherwise the UI can show an endless running timer after aborts.
-                            else if (!message.tool.startedAt) {
+                            // Unstarted root placeholders can settle before the call arrives.
+                            // A published sidechain call already exists even with no startedAt.
+                            else if (!message.tool.startedAt && !state.transcriptMetadataIndex?.sidechainByMessageId.has(messageId)) {
                                 const completedAt = completed.completedAt || Date.now();
                                 if (message.tool.state !== 'completed') {
                                     message.tool.state = 'completed';
@@ -440,7 +485,7 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                             console.log(`[REDUCER] Storing permission ${permId} for incoming tool`);
                         }
                         // Store permission for when tool arrives in Phase 2
-                        state.permissions.set(permId, storedPermission);
+                        state.permissions.set(permId, getStoredPermission());
                         continue;
                     }
 
@@ -465,6 +510,7 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                         && !state.orphanToolResults.has(permId)
                     ) continue;
 
+                    const storedPermission = getStoredPermission();
                     // Create a new message for completed permission without tool
                     let mid = allocateId();
                     let toolCall: ToolCall = {

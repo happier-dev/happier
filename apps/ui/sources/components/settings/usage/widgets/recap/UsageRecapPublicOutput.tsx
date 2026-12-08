@@ -1,8 +1,10 @@
+import { CLIPBOARD_ACTION_IDS } from '@happier-dev/protocol/actions/clipboardActionIdsV1';
 import * as React from 'react';
 import { View } from 'react-native';
 import { Image } from 'expo-image';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isDeferredApprovalResult } from '@happier-dev/protocol/actions/executor/resultProjection';
 import {
   PublicEmbedResultV1Schema,
   type PublicEmbedInputV1,
@@ -14,6 +16,13 @@ import {
 } from '@happier-dev/protocol/account/publicProfilePublication';
 import { HappierSkeletonBlock } from '@happier-dev/plugin-ui/presentation';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { useCurrentUiContextLocalCommands, type CurrentUiContextCommandInvocation } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import { projectActionResultForCurrentUiCommand } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
+import type { CurrentUiContextVoiceInvocationOutcome } from '@/components/appShell/currentUiContext/currentUiContextVoiceToolPort';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
+import type { PluginUiJsonValueV1 } from '@happier-dev/protocol/plugins/ui';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -71,6 +80,7 @@ export function UsageRecapPublicOutput(
     kind: UsageRecapPublicOutputKind;
     serverId: string;
     onClose: () => void;
+    invocation: React.MutableRefObject<CurrentUiContextCommandInvocation | undefined>;
   }>,
 ): React.ReactElement {
   const execution = useMountedActionExecution(props.serverId);
@@ -80,13 +90,17 @@ export function UsageRecapPublicOutput(
     onClose();
     router.push(SETTINGS_ROUTES.accountPublicProfile);
   }, [onClose, router]);
+  const commands = useCurrentUiContextLocalCommands([{ key: 'profile', title: t('publicIdentity.share.previewProfile'),
+    invoke: openProfile }], { foregroundOverlay: true });
+  const previewProfile = () => { void commands.invoke('profile'); };
   return props.kind === 'profile_link' ? (
-    <ProfileLinkOutput execution={execution} openProfile={openProfile} />
+    <ProfileLinkOutput execution={execution} openProfile={previewProfile} invocation={props.invocation} />
   ) : (
     <EmbedOutput
       kind={props.kind}
       execution={execution}
-      openProfile={openProfile}
+      openProfile={previewProfile}
+      invocation={props.invocation}
     />
   );
 }
@@ -98,27 +112,28 @@ function useCopyText(execution: Execution, text: string | null) {
   const [notice, setNotice] = React.useState<CopyNotice>(null);
   const [copying, setCopying] = React.useState(false);
   React.useEffect(() => setNotice(null), [text]);
-  const { execute, isCurrent } = execution;
-  const copy = React.useCallback(async () => {
-    if (text === null) return;
+  const { isCurrent } = execution;
+  const copy = React.useCallback(async (invocation: CurrentUiContextCommandInvocation): Promise<CurrentUiContextVoiceInvocationOutcome> => {
+    if (text === null || !isCurrent()) return { ok: false, code: 'stale_surface' };
     setCopying(true);
     setNotice(null);
-    let next: CopyNotice = 'failed';
     try {
-      const result = await execute('clipboard.write', { text });
-      next = result.ok
-        ? 'copied'
-        : isActionApprovalDeclinedErrorCode(result.errorCode)
-          ? null
-          : 'failed';
+      const result = await invocation.execute(execution, CLIPBOARD_ACTION_IDS[0], { text });
+      if (isCurrent()) setNotice(result.ok
+        ? (isDeferredApprovalResult(result) ? null : 'copied')
+        : (isActionApprovalDeclinedErrorCode(result.errorCode) ? null : 'failed'));
+      return projectActionResultForCurrentUiCommand(result);
     } catch {
-      // A lost or refused delivery is a failure; it never becomes a copied check.
+      if (isCurrent()) setNotice('failed');
+      return { ok: false, code: 'clipboard_unavailable', errorCode: 'clipboard_unavailable' };
+    } finally {
+      if (isCurrent()) setCopying(false);
     }
-    if (!isCurrent()) return;
-    setNotice(next);
-    setCopying(false);
-  }, [execute, isCurrent, text]);
-  return { notice, copying, copy };
+  }, [execution, isCurrent, text]);
+  const commands = useCurrentUiContextLocalCommands(text !== null && !copying
+    ? [{ key: 'copy', title: t('common.copy'),
+      invoke: (_input: unknown, _context: unknown, invocation: CurrentUiContextCommandInvocation) => copy(invocation) }] : [], { foregroundOverlay: true });
+  return { notice, copying, copy: () => commands.invoke('copy') };
 }
 
 function noticeText(notice: CopyNotice, fallback: string): string {
@@ -211,40 +226,64 @@ type LinkState =
   | Readonly<{ kind: 'failed'; code: string }>;
 
 function ProfileLinkOutput(
-  props: Readonly<{ execution: Execution; openProfile: () => void }>,
+  props: Readonly<{ execution: Execution; openProfile: () => void; invocation: React.MutableRefObject<CurrentUiContextCommandInvocation | undefined> }>,
 ) {
   const { theme } = useUnistyles();
+  const execution = React.useRef(props.execution);
+  execution.current = props.execution;
   const { execute, ready } = props.execution;
   const [state, setState] = React.useState<LinkState>({ kind: 'loading' });
-  const [attempt, retry] = React.useReducer((value: number) => value + 1, 0);
+  const readController = React.useRef<AbortController | null>(null);
+  const read = React.useCallback(async (origin = props.invocation.current, commandSignal?: AbortSignal): Promise<CurrentUiContextVoiceInvocationOutcome> => {
+    readController.current?.abort();
+    const controller = new AbortController();
+    readController.current = controller;
+    const binding = execution.current;
+    const cancellation = mergeAbortSignals([controller.signal, commandSignal, binding.getSignal()]);
+    const operation = { signal: cancellation.signal };
+    const refuse = (code: string) => ({ ok: false, code, errorCode: code } as const);
+    try {
+      const result = origin
+        ? await origin.execute(binding, 'account.public_profile.get', {}, operation)
+        : await execute('account.public_profile.get', {}, operation);
+      if (!binding.isCurrent()) return refuse('action_account_scope_changed');
+      if (cancellation.signal.aborted) return refuse('cancelled');
+      if (!result.ok) {
+        setState({ kind: 'failed', code: result.errorCode });
+        return projectActionResultForCurrentUiCommand(result);
+      }
+      if (isDeferredApprovalResult(result)) return projectActionResultForCurrentUiCommand(result);
+      const parsed = PublicProfileOwnerReadV1Schema.safeParse(result.result);
+      if (!parsed.success) {
+        setState({ kind: 'failed', code: 'public_profile_result_invalid' });
+        return refuse('public_profile_result_invalid');
+      }
+      setState({ kind: 'ready', read: parsed.data });
+      return { ok: true, result: { status: parsed.data.kind } };
+    } catch {
+      if (!binding.isCurrent()) return refuse('action_account_scope_changed');
+      if (cancellation.signal.aborted) return refuse('cancelled');
+      setState({ kind: 'failed', code: 'public_profile_read_failed' });
+      return refuse('public_profile_read_failed');
+    } finally {
+      cancellation.dispose();
+      if (readController.current === controller) readController.current = null;
+    }
+  }, [execute, props.invocation]);
+  const commands = useCurrentUiContextLocalCommands(state.kind === 'failed'
+    ? [{ key: 'retry', title: t('common.retry'),
+      invoke: (_input: unknown, context: ActionExecutorContext, invocation: CurrentUiContextCommandInvocation) => read(invocation, context.signal) }] : [], { foregroundOverlay: true });
   React.useEffect(() => {
     if (!ready) return;
-    let live = true;
-    void (async () => {
-      const result = await execute('account.public_profile.get', {});
-      if (!live) return;
-      if (!result.ok)
-        return setState({ kind: 'failed', code: result.errorCode });
-      const parsed = PublicProfileOwnerReadV1Schema.safeParse(result.result);
-      setState(
-        parsed.success
-          ? { kind: 'ready', read: parsed.data }
-          : { kind: 'failed', code: 'public_profile_result_invalid' },
-      );
-    })().catch(() => {
-      if (live)
-        setState({ kind: 'failed', code: 'public_profile_read_failed' });
-    });
-    return () => {
-      live = false;
-    };
-  }, [execute, ready, attempt]);
+    void read();
+    return () => readController.current?.abort();
+  }, [read, ready]);
 
-  const read = state.kind === 'ready' ? state.read : null;
-  const record = read?.kind === 'ready' ? read.record : null;
+  const profile = state.kind === 'ready' ? state.read : null;
+  const record = profile?.kind === 'ready' ? profile.record : null;
   const published =
     record?.state === 'published' && record.restriction === null;
-  const urls = published ? (read?.context.urls ?? null) : null;
+  const urls = published ? (profile?.context.urls ?? null) : null;
   const { notice, copying, copy } = useCopyText(
     props.execution,
     urls?.page ?? null,
@@ -253,14 +292,14 @@ function ProfileLinkOutput(
     return <Unpublished kind="profile_link" openProfile={props.openProfile} />;
 
   const fieldColors = resolveFieldBoxColors(theme, 'idle', 'document');
-  const name = read?.context.identity.name;
-  const handle = read?.context.handle ?? '';
-  const service = read?.context.service?.displayName ?? '';
+  const name = profile?.context.identity.name;
+  const handle = profile?.context.handle ?? '';
+  const service = profile?.context.service?.displayName ?? '';
   return (
     <RecapComposerFrame
       stage={
         state.kind === 'failed' ? (
-          <ReadFailed code={state.code} onRetry={retry} />
+          <ReadFailed code={state.code} onRetry={() => { void commands.invoke('retry'); }} />
         ) : urls ? (
           // The unfurl as people will see it where the link is posted: the page's own preview picture.
           <View
@@ -381,7 +420,7 @@ type EmbedState =
   | Readonly<{ kind: 'failed'; code: string }>;
 
 class EmbedReadError extends Error {
-  constructor(readonly code: string) {
+  constructor(readonly code: string, readonly outcome?: ActionExecuteResult) {
     super(code);
   }
 }
@@ -391,6 +430,7 @@ function EmbedOutput(
     kind: 'badge' | 'card';
     execution: Execution;
     openProfile: () => void;
+    invocation: React.MutableRefObject<CurrentUiContextCommandInvocation | undefined>;
   }>,
 ) {
   const { theme } = useUnistyles();
@@ -400,68 +440,85 @@ function EmbedOutput(
   const [syntax, setSyntax] = React.useState<Syntax>('markdown');
   const [metricMenuOpen, setMetricMenuOpen] = React.useState(false);
   const [state, setState] = React.useState<EmbedState>({ kind: 'loading' });
-  const [attempt, retry] = React.useReducer((value: number) => value + 1, 0);
+  const activeRead = React.useRef<AbortController | null>(null);
+  const executionRef = React.useRef(props.execution);
+  executionRef.current = props.execution;
   const { kind } = props;
-
-  React.useEffect(() => {
-    if (!ready) return;
-    let live = true;
+  const refresh = React.useCallback(async (origin = props.invocation.current, commandSignal?: AbortSignal) => {
+    const execution = executionRef.current;
+    if (!execution.isCurrent()) return { ok: false as const, code: 'action_account_scope_changed', errorCode: 'action_account_scope_changed' };
+    activeRead.current?.abort();
+    const controller = new AbortController();
+    activeRead.current = controller;
+    const cancellation = mergeAbortSignals([controller.signal, commandSignal, execution.getSignal()]);
     // A new choice keeps the shown previews and snippet until the Home formats the new one.
-    setState((previous) => ({
+    setState(previous => ({
       kind: 'loading',
-      shown:
-        previous.kind === 'ready'
-          ? previous
-          : previous.kind === 'loading'
-            ? previous.shown
-            : undefined,
+      shown: previous.kind === 'ready' ? previous : previous.kind === 'loading' ? previous.shown : undefined,
     }));
-    const read = async (
-      input: Readonly<{ theme: EmbedTheme; syntax: Syntax }>,
-    ): Promise<PublicEmbedResultV1> => {
-      const result = await execute(
-        'account.public_profile.embed.get',
-        kind === 'badge' ? { kind, metric, ...input } : { kind, ...input },
-      );
-      if (!result.ok) throw new EmbedReadError(result.errorCode);
+    const read = async (input: Readonly<{ theme: EmbedTheme; syntax: Syntax }>): Promise<PublicEmbedResultV1> => {
+      const request = kind === 'badge' ? { kind, metric, ...input } : { kind, ...input };
+      const operation = { signal: cancellation.signal };
+      const result = origin
+        ? await origin.execute(execution, 'account.public_profile.embed.get', request, operation)
+        : await execute('account.public_profile.embed.get', request, operation);
+      if (!result.ok) throw new EmbedReadError(result.errorCode, result);
       const parsed = PublicEmbedResultV1Schema.safeParse(result.result);
-      if (!parsed.success)
-        throw new EmbedReadError('public_profile_embed_result_invalid');
+      if (!parsed.success) throw new EmbedReadError('public_profile_embed_result_invalid');
       return parsed.data;
     };
-    void (async () => {
+    try {
       const [snippet, light, dark] = await Promise.all([
         read({ theme: embedTheme, syntax }),
         read({ theme: 'light', syntax: 'url' }),
         read({ theme: 'dark', syntax: 'url' }),
       ]);
-      if (!live) return;
-      const unavailable = [snippet, light, dark].find(
-        (result) => result.kind === 'unavailable',
-      );
-      if (unavailable?.kind === 'unavailable')
-        return setState({ kind: 'unavailable', reason: unavailable.reason });
-      if (
-        snippet.kind !== 'ready' ||
-        light.kind !== 'ready' ||
-        dark.kind !== 'ready'
-      )
-        return;
+      if (!execution.isCurrent()) return { ok: false as const, code: 'action_account_scope_changed', errorCode: 'action_account_scope_changed' };
+      if (cancellation.signal.aborted) return { ok: false as const, code: 'cancelled', errorCode: 'cancelled' };
+      if (snippet.kind === 'unavailable' || light.kind === 'unavailable' || dark.kind === 'unavailable') {
+        const reason = snippet.kind === 'unavailable' ? snippet.reason : light.kind === 'unavailable' ? light.reason :
+          dark.kind === 'unavailable' ? dark.reason : undefined;
+        if (reason === undefined) throw new EmbedReadError('public_profile_embed_result_invalid');
+        setState({ kind: 'unavailable', reason });
+        return { ok: true as const, result: { status: 'unavailable', reason } };
+      }
       setState({ kind: 'ready', snippet, light: light.url, dark: dark.url });
-    })().catch((error: unknown) => {
-      if (live)
-        setState({
-          kind: 'failed',
-          code:
-            error instanceof EmbedReadError
-              ? error.code
-              : 'public_profile_embed_failed',
-        });
-    });
-    return () => {
-      live = false;
-    };
-  }, [execute, ready, kind, metric, embedTheme, syntax, attempt]);
+      return { ok: true as const, result: { status: 'refreshed' } };
+    } catch (error) {
+      if (!execution.isCurrent()) return { ok: false as const, code: 'action_account_scope_changed', errorCode: 'action_account_scope_changed' };
+      if (cancellation.signal.aborted) return { ok: false as const, code: 'cancelled', errorCode: 'cancelled' };
+      const code = error instanceof EmbedReadError ? error.code : 'public_profile_embed_failed';
+      setState({ kind: 'failed', code });
+      return error instanceof EmbedReadError && error.outcome
+        ? projectActionResultForCurrentUiCommand(error.outcome)
+        : { ok: false as const, code, errorCode: code };
+    } finally {
+      cancellation.dispose();
+      if (activeRead.current === controller) activeRead.current = null;
+    }
+  }, [execute, kind, metric, embedTheme, syntax, props.invocation]);
+  React.useEffect(() => {
+    if (!ready) return;
+    void refresh();
+    return () => activeRead.current?.abort();
+  }, [ready, refresh]);
+
+  const metricLabel = (id: Metric) => t(`publicIdentity.share.metric_${METRIC_KEYS[id]}`);
+  const commands = useCurrentUiContextLocalCommands([
+    ...(kind === 'badge' ? METRICS.map(id => ({ key: `metric:${id}`,
+      title: `${t('publicIdentity.share.shows')}: ${metricLabel(id)}`,
+      invoke: (_input: unknown, _context: unknown, invocation: CurrentUiContextCommandInvocation) => { props.invocation.current = invocation; setMetric(id); setMetricMenuOpen(false); } })) : []),
+    ...THEMES.map(id => ({ key: `theme:${id}`,
+      title: `${t('publicIdentity.share.theme')}: ${t(`publicIdentity.share.theme_${id}`)}`,
+      invoke: (_input: unknown, _context: unknown, invocation: CurrentUiContextCommandInvocation) => { props.invocation.current = invocation; setEmbedTheme(id); } })),
+    ...SYNTAXES.map(id => ({ key: `syntax:${id}`,
+      title: `${t('publicIdentity.share.copyAs')}: ${t(`publicIdentity.share.syntax_${id}`)}`,
+      invoke: (_input: unknown, _context: unknown, invocation: CurrentUiContextCommandInvocation) => { props.invocation.current = invocation; setSyntax(id); } })),
+    ...(kind === 'badge' ? [{ key: 'metric-menu', title: t('publicIdentity.share.shows'),
+      invoke: (input?: PluginUiJsonValueV1) => setMetricMenuOpen(typeof input === 'boolean' ? input : !metricMenuOpen) }] : []),
+    ...(state.kind === 'failed' || state.kind === 'unavailable' ? [{ key: 'retry', title: t('common.retry'),
+      invoke: (_input: unknown, context: ActionExecutorContext, invocation: CurrentUiContextCommandInvocation) => refresh(invocation, context.signal) }] : []),
+  ], { foregroundOverlay: true, contextKey: kind });
 
   const shown =
     state.kind === 'ready'
@@ -475,11 +532,9 @@ function EmbedOutput(
     return <Unpublished kind={kind} openProfile={props.openProfile} />;
   }
 
-  const metricLabel = (id: Metric) =>
-    t(`publicIdentity.share.metric_${METRIC_KEYS[id]}`);
   const stage =
     state.kind === 'failed' ? (
-      <ReadFailed code={state.code} onRetry={retry} />
+      <ReadFailed code={state.code} onRetry={() => { void commands.invoke('retry'); }} />
     ) : state.kind === 'unavailable' ? (
       <View style={styles.stageCentered}>
         {state.reason === 'field_hidden' ? (
@@ -501,7 +556,7 @@ function EmbedOutput(
             title={t('publicIdentity.share.serviceUnavailable')}
             reason={t('publicIdentity.share.readFailedBody')}
             diagnosticCode={state.reason}
-            action={{ label: t('common.retry'), onPress: retry }}
+            action={{ label: t('common.retry'), onPress: () => { void commands.invoke('retry'); } }}
           />
         )}
       </View>
@@ -540,7 +595,7 @@ function EmbedOutput(
           <DropdownMenu
             testID="usage-recap-share.metric"
             open={metricMenuOpen}
-            onOpenChange={setMetricMenuOpen}
+            onOpenChange={open => { void commands.invoke('metric-menu', open); }}
             variant="selectable"
             search={false}
             selectedId={metric}
@@ -551,9 +606,7 @@ function EmbedOutput(
             itemTrigger={{ title: t('publicIdentity.share.shows') }}
             items={METRICS.map((id) => ({ id, title: metricLabel(id) }))}
             onSelect={(id) => {
-              const next = METRICS.find((candidate) => candidate === id);
-              if (next) setMetric(next);
-              setMetricMenuOpen(false);
+              void commands.invoke(`metric:${id}`);
             }}
           />
         </ItemGroup>
@@ -565,7 +618,7 @@ function EmbedOutput(
           compact
           segmentSizing="content"
           activeTabId={embedTheme}
-          onSelectTab={setEmbedTheme}
+          onSelectTab={id => { void commands.invoke(`theme:${id}`); }}
           accessibilityLabel={t('publicIdentity.share.theme')}
           tabs={THEMES.map((id) => ({
             id,
@@ -581,7 +634,7 @@ function EmbedOutput(
             compact
             segmentSizing="content"
             activeTabId={syntax}
-            onSelectTab={setSyntax}
+            onSelectTab={id => { void commands.invoke(`syntax:${id}`); }}
             accessibilityLabel={t('publicIdentity.share.copyAs')}
             tabs={SYNTAXES.map((id) => ({
               id,

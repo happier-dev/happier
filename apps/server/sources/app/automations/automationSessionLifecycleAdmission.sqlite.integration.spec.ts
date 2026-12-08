@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import tweetnacl from "tweetnacl";
 import {
-    MAX_NON_TERMINAL_EVENT_CONVERSATION_RUNS_PER_ACCOUNT,
     serializeAutomationStoredDefinitionExecutionRecipeV1,
     serializeAutomationStoredWorkflowDefinitionRecipeV2,
     sealWorkflowCheckpointStoredEnvelopeV1,
@@ -11,6 +10,9 @@ import {
     createCanonicalJsonSigningInput,
 } from "@happier-dev/protocol";
 import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { projectAutomationSessionLifecycleStructuralTrigger, type AutomationSessionLifecycleTrigger } from "@happier-dev/protocol/automations/automationTriggerDefinition";
+import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from "@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent";
+import type { AutomationSessionLifecycleEvent } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
     applySessionTurnMutation as applySessionTurnMutationWithAuthentication,
@@ -37,15 +39,41 @@ import { admitDueAutomationScheduleTriggerTx } from "./automationRunQueueService
 import { failAutomationRun } from "./automationRunService";
 import { validateSessionLifecycleTriggerRegistrationTx } from "./automationSessionLifecycleRegistration";
 import { decodeAutomationRunCause, encodeAutomationRunCause } from "./automationRunCauseCodec";
-import { clearAutomationRunHistory, deleteAutomationTrigger } from "./automationCrudService";
+import { clearAutomationRunHistory, deleteAutomationTrigger, getAutomation } from "./automationCrudService";
 import { isAutomationOriginRunPublisherTx, readAutomationOriginTriggerIdsTx } from "./automationTriggerCauseChain";
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
+import { loadAutomationSessionLifecycleStatusProjections } from "./automationSessionLifecycleStatusProjection";
+import { prepareSessionLifecyclePoolSelections } from './automationSessionLifecycleAdmission';
+import { parseAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import { storeOpaquePresetLaunch } from '@/app/machines/managed/managedMachineProjection';
+import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
+import type { MachineDaemonPresenceSocketServer } from '@/app/machines/machineDaemonPresence';
+import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { prepareLayout1SessionCreate } from '@/app/session/create/prepareLayout1SessionCreate';
+import { createOrRejoinLayout1SessionByTag } from '@/app/session/create/createOrRejoinLayout1SessionByTag';
+import { applyReleasedUiV021SessionEnd } from '@/app/session/compatibility/applyReleasedUiV021SessionEnd';
+import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
+import { reportManagedIntent } from '@/app/machines/managed/managedMutations';
 
+const serverId = "srv_00000000000000000000000000000000";
 const authentication = createPresentUserSessionAccessAuthentication();
 
 function applySessionTurnMutation(
     params: Omit<Parameters<typeof applySessionTurnMutationWithAuthentication>[0], "authentication">,
 ) {
     return applySessionTurnMutationWithAuthentication({ ...params, authentication });
+}
+
+async function observeTurnReads(write: () => Promise<void>): Promise<unknown[]> {
+    const reads: unknown[] = [];
+    const stop = observeSqliteRequests({ before(request) {
+        if (request.model === "SessionTurn" && request.action.startsWith("find")) reads.push(request.args);
+    } });
+    try {
+        await write();
+        return reads;
+    } finally { stop(); }
 }
 
 function failRunCreate(automationId: string) {
@@ -129,8 +157,221 @@ describe("Session lifecycle Automation admission on SQLite", () => {
             initFiles: false,
         });
     }, 120_000);
-    beforeEach(() => harness.resetEnv());
+    beforeEach(() => harness.resetEnv({ HAPPIER_SERVER_IDENTITY_ID: serverId }));
     afterAll(async () => await harness.close());
+
+    async function attachAccountPoolPreset(accountId: string, automationId: string) {
+        const controllerId = `controller-${randomUUID()}`;
+        const installationId = randomUUID();
+        await db.machine.create({ data: { id: controllerId, accountId,
+            metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+            installationId, installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey) } });
+        const poolId = randomUUID();
+        await db.machinePool.create({ data: { id: poolId, accountId,
+            name: storedPlainPrivateLabel('Automation pool'),
+            members: { create: [{ machineId: controllerId, priorityTier: 0 }] } } });
+        const preset = await db.managedMachinePreset.create({ data: { homeId: serverId,
+            custodianAccountId: accountId, name: 'Sandbox',
+            launch: storeOpaquePresetLaunch({ contentEncryptionMode: 'plain', controllerPoolId: poolId,
+                content: { t: 'plain', v: { v: 1, name: 'Sandbox', launch: { provider: {
+                    pluginId: 'fixture.machine', localId: 'sandbox' }, schemaVersion: 1,
+                    name: 'Sandbox', choices: {} } } }, recipients: [] }) } });
+        const stored = await db.automation.findUniqueOrThrow({ where: { id: automationId },
+            select: { templateCiphertext: true } });
+        const parsed = parseAutomationStoredWorkflowDefinitionRecipeV2(stored.templateCiphertext);
+        if (parsed.kind !== 'available') throw new Error('Expected workflow recipe');
+        const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({
+            ...parsed.recipe, presetTarget: { homeId: serverId, presetId: preset.id },
+        });
+        if (recipe.kind === 'contentInvalid') throw new Error('Expected stored workflow recipe');
+        await db.automation.update({ where: { id: automationId },
+            data: { templateCiphertext: recipe.serialized } });
+        let presenceReads = 0;
+        const io: MachineDaemonPresenceSocketServer = { in: () => ({ fetchSockets: async () => {
+            presenceReads++;
+            return [{ data: { clientType: 'machine-scoped', userId: accountId, machineId: controllerId } }];
+        } }) };
+        const poolTransport = { io, forwardRpcForUser: async () => ({ ok: false as const, error: 'unused' }) };
+        return { controllerId, installationId, poolTransport, presenceReadCount: () => presenceReads };
+    }
+
+    it('selects a live pool controller for a Session turn while the assigned source Machine is offline', async () => {
+        const current = await source();
+        const terminal = await trigger({ ...current, workflow: true, policy: { kind: 'firstMatch' } });
+        const { controllerId, installationId, poolTransport, presenceReadCount } =
+            await attachAccountPoolPreset(current.accountId, terminal.automationId);
+        const selections = await prepareSessionLifecyclePoolSelections({ sessionId: current.sessionId,
+            event: 'parentTurnCompleted', transport: poolTransport });
+        expect(selections.get(current.accountId)?.get(terminal.automationId)).toMatchObject({
+            kind: 'resolved', controllerMachineId: controllerId,
+        });
+        await expect(applySessionTurnMutation({ actorUserId: current.accountId, poolTransport,
+            mutation: { v: 1, sessionId: current.sessionId, turnId: current.turnId,
+                action: 'complete', mutationId: `complete-${current.suffix}`, observedAt: Date.now() },
+        })).resolves.toMatchObject({ ok: true, didApply: true });
+        const run = await db.automationRun.findFirstOrThrow({ where: { triggerId: terminal.id },
+            select: { admittedPresetPlacement: true } });
+        expect(run.admittedPresetPlacement).toMatchObject({ kind: 'controller',
+            controllerMachineId: controllerId, controllerInstallationId: installationId });
+        const intruder = await db.account.create({ data: { publicKey: `intruder-${randomUUID()}`, encryptionMode: 'plain' },
+            select: { id: true } });
+        const priorPresenceReads = presenceReadCount();
+        await expect(applySessionTurnMutation({ actorUserId: intruder.id, poolTransport,
+            mutation: { v: 1, sessionId: current.sessionId, turnId: current.turnId,
+                action: 'complete', mutationId: `intruder-${current.suffix}`, observedAt: Date.now() },
+        })).resolves.toMatchObject({ ok: false, error: 'forbidden' });
+        expect(presenceReadCount()).toBe(priorPresenceReads);
+    });
+
+    it('admits a newborn Session trigger through a delegated Team pool controller owned by another Account', async () => {
+        const requester = await db.account.create({ data: { publicKey: `requester-${randomUUID()}`, encryptionMode: 'plain' },
+            select: { id: true } });
+        const custodian = await db.account.create({ data: { publicKey: `custodian-${randomUUID()}`, encryptionMode: 'plain' },
+            select: { id: true } });
+        const team = await db.team.create({ data: { name: 'Session birth pool' }, select: { id: true } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: requester.id, role: 'member' },
+            { teamId: team.id, accountId: custodian.id, role: 'admin' },
+        ] });
+        const sourceMachineId = `offline-${randomUUID()}`;
+        await db.machine.create({ data: { id: sourceMachineId, accountId: requester.id, metadata: '{}' } });
+        const controllerMachineId = `controller-${randomUUID()}`;
+        const controllerInstallationId = randomUUID();
+        await db.machine.create({ data: { id: controllerMachineId, accountId: custodian.id,
+            metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+            installationId: controllerInstallationId,
+            installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey) } });
+        const poolId = randomUUID();
+        await db.machinePool.create({ data: { id: poolId, accountId: custodian.id, teamId: team.id,
+            name: storedPlainPrivateLabel('Birth pool'),
+            members: { create: [{ machineId: controllerMachineId, priorityTier: 0 }] } } });
+        const preset = await db.managedMachinePreset.create({ data: { homeId: serverId, teamId: team.id,
+            teamAcquireDelegated: true, name: 'Team birth preset',
+            launch: storeOpaquePresetLaunch({ contentEncryptionMode: 'plain', controllerPoolId: poolId,
+                content: { t: 'plain', v: { v: 1, name: 'Team birth preset', launch: { provider: {
+                    pluginId: 'fixture.machine', localId: 'sandbox' }, schemaVersion: 1,
+                    name: 'Team birth preset', choices: {} } } }, recipients: [] }) }, select: { id: true } });
+        const automationId = `birth-${randomUUID()}`;
+        const triggerId = AutomationTriggerIdSchema.parse(`${automationId}-start`);
+        const initialTrigger = { automationId, name: 'Birth automation', enabled: true,
+            assignments: [{ machineId: sourceMachineId, enabled: true, priority: 0 }],
+            executionRecipe: { v: 2 as const, templateVersion: 1, triggerEvidence: null,
+                presetTarget: { homeId: serverId, presetId: preset.id },
+                workflow: { t: 'plain' as const, v: { workspace: { directory: '/repo' },
+                    executionTarget: { kind: 'session' as const }, inlineDefinition: {
+                        version: 1 as const, inputs: [],
+                        defaults: { agentTarget: { kind: 'agent' as const, identity: {
+                            pluginId: 'happier.agent.test', localId: 'test' } } },
+                        blocks: [{ kind: 'step' as const, id: 'prepare',
+                            document: { text: 'Prepare', references: [], attachments: [] },
+                            input: [], result: { kind: 'text' as const } }],
+                    } } } },
+            triggers: [{ triggerId, trigger: { kind: 'sessionLifecycle' as const,
+                enabled: true, events: ['sessionStarted' as const], policy: { kind: 'everyMatch' as const } } }],
+        };
+        const prepared = prepareLayout1SessionCreate({ accountId: requester.id, tag: `birth-${randomUUID()}`,
+            metadata: '{"v":1}', ownerMetadata: { t: 'plain', v: { v: 1 } }, agentState: null, dataEncryptionKey: null,
+            requestedEncryptionMode: undefined, requestedStorageState: undefined, organizationPlacement: undefined,
+            accountEncryptionMode: 'plain', storagePolicy: 'optional', defaultAccountMode: 'e2ee',
+            initialTriggers: [initialTrigger] });
+        if (!prepared.ok) throw new Error(`Unexpected Session preparation refusal: ${prepared.rejection.reason}`);
+        const io: MachineDaemonPresenceSocketServer = { in: () => ({ fetchSockets: async () => [{
+            data: { clientType: 'machine-scoped', userId: custodian.id, machineId: controllerMachineId },
+        }] }) };
+        const outcome = await createOrRejoinLayout1SessionByTag(prepared.prepared, authentication, undefined,
+            { io, forwardRpcForUser: async () => ({ ok: false as const, error: 'unused' }) });
+        expect(outcome).toMatchObject({ kind: 'created' });
+        const run = await db.automationRun.findFirstOrThrow({ where: { automationId },
+            select: { admittedPresetPlacement: true } });
+        expect(run.admittedPresetPlacement).toMatchObject({ kind: 'controller',
+            controllerMachineId, controllerInstallationId });
+    });
+
+    it('uses pool placement for a released UI Stop that settles the current Turn', async () => {
+        const current = await source();
+        const attached = await trigger({ ...current, workflow: true, events: ['parentTurnCancelled'] });
+        const { controllerId, installationId, poolTransport } =
+            await attachAccountPoolPreset(current.accountId, attached.automationId);
+        await db.session.update({ where: { id: current.sessionId }, data: { active: true } });
+        await expect(applyReleasedUiV021SessionEnd({ accountId: current.accountId,
+            sessionId: current.sessionId, observedAt: Date.now() + 1_000,
+            poolTransport })).resolves.toMatchObject({ status: 'applied' });
+        const run = await db.automationRun.findFirstOrThrow({ where: { triggerId: attached.id },
+            select: { admittedPresetPlacement: true } });
+        expect(run.admittedPresetPlacement).toMatchObject({ kind: 'controller',
+            controllerMachineId: controllerId, controllerInstallationId: installationId });
+    });
+
+    it('uses pool placement when publisher close settles the current Turn', async () => {
+        const current = await source();
+        const attached = await trigger({ ...current, workflow: true, events: ['parentTurnCancelled'] });
+        const { controllerId, installationId, poolTransport } =
+            await attachAccountPoolPreset(current.accountId, attached.automationId);
+        const sourceMachineId = `source-${randomUUID()}`;
+        await db.machine.create({ data: { id: sourceMachineId, accountId: current.accountId,
+            metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER } });
+        await db.accessKey.create({ data: { accountId: current.accountId, machineId: sourceMachineId,
+            sessionId: current.sessionId, data: 'encrypted' } });
+        const presence = createSessionPublisherPresence({ poolTransport: () => poolTransport });
+        const socket = {};
+        const registered = await presence.registerPublisher({ socket,
+            binding: { accountId: current.accountId, machineId: sourceMachineId, sessionId: current.sessionId },
+            completeActivitySnapshot: { state: 'active', activeCount: 1 } });
+        expect(registered.status).toBe('registered');
+        await expect(presence.closePublisher({ socket })).resolves.toMatchObject({ status: 'closed' });
+        const run = await db.automationRun.findFirstOrThrow({ where: { triggerId: attached.id },
+            select: { admittedPresetPlacement: true } });
+        expect(run.admittedPresetPlacement).toMatchObject({ kind: 'controller',
+            controllerMachineId: controllerId, controllerInstallationId: installationId });
+    });
+
+    it('uses pool placement when a native Delete report closes the installed publisher', async () => {
+        const current = await source();
+        const attached = await trigger({ ...current, workflow: true, events: ['parentTurnCancelled'] });
+        const { controllerId, installationId, poolTransport } =
+            await attachAccountPoolPreset(current.accountId, attached.automationId);
+        const sourceMachineId = `managed-guest-${randomUUID()}`;
+        const sourceInstallationId = randomUUID();
+        await db.machine.create({ data: { id: sourceMachineId, accountId: current.accountId,
+            metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+            installationId: sourceInstallationId } });
+        await db.session.update({ where: { id: current.sessionId }, data: { runtimeMachineTarget: {
+            homeId: serverId, machineId: sourceMachineId, installationId: sourceInstallationId,
+        } } });
+        await db.accessKey.create({ data: { accountId: current.accountId, machineId: sourceMachineId,
+            sessionId: current.sessionId, data: 'encrypted' } });
+        const presence = createSessionPublisherPresence();
+        const socket = {};
+        const registered = await presence.registerPublisher({ socket,
+            binding: { accountId: current.accountId, machineId: sourceMachineId, sessionId: current.sessionId },
+            completeActivitySnapshot: { state: 'active', activeCount: 1 } });
+        expect(registered.status).toBe('registered');
+        const nativeControllerId = `native-controller-${randomUUID()}`;
+        const nativeInstallationId = randomUUID();
+        await db.machine.create({ data: { id: nativeControllerId, accountId: current.accountId,
+            metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+            installationId: nativeInstallationId } });
+        const managed = await db.managedMachine.create({ data: { homeId: serverId,
+            custodianAccountId: current.accountId, controllerMachineId: nativeControllerId,
+            controllerInstallationId: nativeInstallationId, admittedActionRequestId: `create-${current.suffix}`,
+            admittedInput: {}, launch: { provider: { pluginId: 'fixture.machine', localId: 'sandbox' },
+                schemaVersion: 1, name: 'Sandbox', choices: {} },
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+            allocation: 'bound', enrolledMachineId: sourceMachineId } });
+        const report = { homeId: serverId, managedId: managed.id, expectedIntentRevision: 0,
+            requestId: `delete-${current.suffix}`,
+            controller: { machineId: nativeControllerId, installationId: nativeInstallationId } };
+        await db.managedMachine.update({ where: { id: managed.id }, data: { admittedInput: {
+            submittedEffect: { ...report, intent: 'delete' },
+        } } });
+        await expect(reportManagedIntent({ ...report, result: { kind: 'confirmed' },
+            observation: { observedAt: 1, availability: 'absent' } }, poolTransport))
+            .resolves.toMatchObject({ machine: { allocation: 'confirmed-absent' } });
+        const run = await db.automationRun.findFirstOrThrow({ where: { triggerId: attached.id },
+            select: { admittedPresetPlacement: true } });
+        expect(run.admittedPresetPlacement).toMatchObject({ kind: 'controller',
+            controllerMachineId: controllerId, controllerInstallationId: installationId });
+    });
 
     async function source(params: Readonly<{
         agentId?: string;
@@ -151,7 +392,7 @@ describe("Session lifecycle Automation admission on SQLite", () => {
         });
         const session = await db.session.create({
             data: { accountId: account.id, tag: `source-${suffix}`, encryptionMode: "plain", metadata: "{}" },
-            select: { id: true },
+            select: { id: true, accountId: true, projectKey: true, runtimeMachineTarget: true },
         });
         const turnId = `turn-${suffix}`;
         await applySessionTurnMutation({
@@ -172,7 +413,7 @@ describe("Session lifecycle Automation admission on SQLite", () => {
                 } : {}),
             },
         });
-        return { accountId: account.id, sessionId: session.id, turnId, suffix };
+        return { accountId: account.id, sessionId: session.id, sourceSession: session, turnId, suffix };
     }
 
     async function trigger(params: Awaited<ReturnType<typeof source>> & {
@@ -181,7 +422,8 @@ describe("Session lifecycle Automation admission on SQLite", () => {
         deleted?: boolean;
         scoped?: boolean;
         workflow?: boolean;
-        events?: Array<"parentTurnCompleted" | "parentTurnFailed" | "parentTurnCancelled" | "userActionRequired">;
+        events?: AutomationSessionLifecycleEvent[];
+        filter?: AutomationSessionLifecycleTrigger["filter"];
         policy?:
             | { kind: "currentTurn"; sourceTurnId: string }
             | { kind: "firstMatch" }
@@ -234,17 +476,25 @@ describe("Session lifecycle Automation admission on SQLite", () => {
                 enabled: true,
             },
         });
-        const lifecycle = encodeAutomationSessionLifecycleConfiguration({
+        const definition: AutomationSessionLifecycleTrigger = {
             kind: "sessionLifecycle",
-            sourceSessionId: params.sessionId,
+            subject: { kind: "session", serverId, sessionId: params.sessionId },
             events: params.events ?? ["parentTurnCompleted"],
             policy: params.policy ?? { kind: "currentTurn", sourceTurnId: params.turnId },
-        });
+            ...(params.filter === undefined ? {} : { filter: params.filter }),
+        };
+        const lifecycle = encodeAutomationSessionLifecycleConfiguration(projectAutomationSessionLifecycleStructuralTrigger(definition));
+        const triggerId = randomUUID();
         return await db.automationTrigger.create({
             data: {
+                id: triggerId,
                 automationId: automation.id,
                 kind: "sessionLifecycle",
                 revision: 1,
+                definitionEnvelope: params.deleted ? null : JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
+                    mode: "plain", binding: { v: 1, automationId: automation.id, triggerId, triggerRevision: 1, triggerKind: "sessionLifecycle" },
+                    definition,
+                })),
                 ...(params.deleted
                     ? {
                         enabled: false,
@@ -267,18 +517,73 @@ describe("Session lifecycle Automation admission on SQLite", () => {
     }
 
     it.each(["user", "agent_session", "host", "workflow"] as const)(
+        "publishes an accepted %s turn start once, preserving its initiator through replay, re-begin and touch",
+        async (initiator) => {
+            const current = await source();
+            const attached = await trigger({ ...current, events: ["parentTurnStarted"], policy: { kind: "everyMatch" } });
+            const turnId = `accepted-${current.suffix}`;
+            const observedAt = Date.now();
+            const mutation = {
+                v: 1 as const, sessionId: current.sessionId, turnId, action: "begin" as const,
+                mutationId: `accepted-begin-${current.suffix}`, observedAt, initiator, workDepth: 2,
+                ...(initiator === "workflow" ? {
+                    workflowInvocation: { runId: `run-${current.suffix}`, invocationRecordId: `invocation-${current.suffix}` },
+                } : {}),
+            };
+            const reads = await observeTurnReads(async () => {
+                await expect(applySessionTurnMutation({ actorUserId: current.accountId, mutation }))
+                    .resolves.toMatchObject({ ok: true, didApply: true });
+            });
+            const fires = initiator === "user" || initiator === "agent_session";
+            const runs = await db.automationRun.findMany({ where: { triggerId: attached.id } });
+            expect(runs).toHaveLength(fires ? 1 : 0);
+            // Mutation lookup and input reconciliation still read the new Turn.
+            expect(reads).toHaveLength(2);
+            expect(reads).not.toContainEqual(expect.objectContaining({ select: { initiator: true } }));
+            if (fires) {
+                expect(decodeAutomationRunCause(runs[0]!)).toMatchObject({
+                    kind: "trigger", triggerKind: "sessionLifecycle", triggerId: attached.id,
+                    occurredAt: observedAt, evidence: { event: "parentTurnStarted",
+                        sourceSessionId: current.sessionId, sourceTurnId: turnId, policy: { kind: "everyMatch" } },
+                });
+            }
+            await expect(applySessionTurnMutation({ actorUserId: current.accountId, mutation }))
+                .resolves.toMatchObject({ ok: true, didApply: false });
+            await expect(applySessionTurnMutation({ actorUserId: current.accountId,
+                mutation: { ...mutation, mutationId: `rebegin-${current.suffix}`, observedAt: observedAt + 1,
+                    initiator: "user", workflowInvocation: undefined } }))
+                .resolves.toMatchObject({ ok: true, didApply: true });
+            await expect(applySessionTurnMutation({ actorUserId: current.accountId, mutation: {
+                v: 1, sessionId: current.sessionId, turnId, action: "touch_active",
+                mutationId: `touch-${current.suffix}`, observedAt: observedAt + 2,
+            } })).resolves.toMatchObject({ ok: true, didApply: true });
+            expect(await db.sessionTurn.findUniqueOrThrow({
+                where: { sessionId_turnId: { sessionId: current.sessionId, turnId } },
+                select: { initiator: true, workDepth: true },
+            })).toEqual({ initiator, workDepth: 2 });
+            expect(await db.automationRun.count({ where: { triggerId: attached.id } })).toBe(fires ? 1 : 0);
+        },
+    );
+
+    it.each(["user", "agent_session", "host", "workflow"] as const)(
         "admits needs-you for %s turns but reserves turn-end occurrences only for user and agent-session turns",
         async (initiator) => {
             const current = await source({ initiator });
             const terminal = await trigger({ ...current, policy: { kind: "firstMatch" } });
             const needsYou = await trigger({ ...current, events: ["userActionRequired"], policy: { kind: "everyMatch" } });
-            await expect(updateSessionAgentState({
-                actorUserId: current.accountId, sessionId: current.sessionId,
-                expectedVersion: 0, agentStateCiphertext: "{}",
-                userActionRequiredOccurrences: [{ sourceTurnId: current.turnId,
-                    requestId: `request-${current.suffix}`, requestKind: "permission", occurredAt: Date.now() }],
-            })).resolves.toMatchObject({ ok: true });
+            const reads = await observeTurnReads(async () => {
+                await expect(updateSessionAgentState({
+                    actorUserId: current.accountId, sessionId: current.sessionId,
+                    expectedVersion: 0, agentStateCiphertext: "{}",
+                    userActionRequiredOccurrences: [{ sourceTurnId: current.turnId,
+                        requestId: `request-${current.suffix}`, requestKind: "permission", occurredAt: Date.now() }],
+                })).resolves.toMatchObject({ ok: true });
+            });
             await expect(db.automationRun.count({ where: { triggerId: needsYou.id } })).resolves.toBe(1);
+            expect(reads).toEqual([expect.objectContaining({
+                where: { sessionId_turnId: { sessionId: current.sessionId, turnId: current.turnId } },
+                select: { status: true, initiator: true, workDepth: true, workflowInvocationJson: true },
+            })]);
             await expect(applySessionTurnMutation({
                 actorUserId: current.accountId,
                 mutation: { v: 1, sessionId: current.sessionId, turnId: current.turnId,
@@ -341,6 +646,68 @@ describe("Session lifecycle Automation admission on SQLite", () => {
         });
     });
 
+    it("reads only the latest applicable lifecycle Run per demanded trigger regardless of retained history", async () => {
+        const current = await source();
+        const exact = await trigger(current);
+        const recurring = await trigger({ ...current, workflow: true, policy: { kind: "everyMatch" } });
+        const noRun = await trigger({ ...current, triggerEnabled: false });
+        await expect(applySessionTurnMutation({ actorUserId: current.accountId, mutation: {
+            v: 1, sessionId: current.sessionId, turnId: current.turnId, action: "complete",
+            mutationId: `complete-${current.suffix}`, observedAt: Date.now(),
+        } })).resolves.toMatchObject({ ok: true, didApply: true });
+        const exactRun = await db.automationRun.findFirstOrThrow({ where: { triggerId: exact.id } });
+        const recurringRun = await db.automationRun.findFirstOrThrow({ where: { triggerId: recurring.id } });
+        const latestAt = new Date(Date.now() + 1_000);
+        const parkedId = `z-${randomUUID()}`;
+        await db.automationRun.update({ where: { id: exactRun.id }, data: { state: "succeeded" } });
+        await db.automationRun.createMany({ data: [
+            ...[exactRun, recurringRun].flatMap(run => Array.from({ length: 40 }, (_, index) => ({
+                ...run, id: randomUUID(), occurrenceKey: `history-${randomUUID()}`,
+                createdAt: new Date(run.createdAt.getTime() - index - 1), state: "succeeded" as const,
+            }))),
+            // Exact-turn selection must happen before choosing the latest row.
+            { ...exactRun, id: randomUUID(), occurrenceKey: `other-turn-${randomUUID()}`,
+                createdAt: latestAt, causeSourceTurnId: `other-${current.turnId}`, state: "running" },
+            { ...recurringRun, id: `a-${randomUUID()}`, occurrenceKey: `tie-${randomUUID()}`,
+                createdAt: latestAt, state: "succeeded" },
+            { ...recurringRun, id: parkedId, occurrenceKey: `parked-${randomUUID()}`,
+                createdAt: latestAt, state: "waiting_for_review" },
+        ] });
+        const automations = await Promise.all([exact.automationId, recurring.automationId, noRun.automationId].map(async automationId => {
+            const automation = await getAutomation({ accountId: current.accountId, automationId });
+            if (!automation) throw new Error("Expected lifecycle Automation fixture");
+            return automation;
+        }));
+        let returnedRunRows = 0;
+        let runReads = 0;
+        const read = async () => {
+            returnedRunRows = 0;
+            runReads = 0;
+            const stop = observeSqliteRequests({ after(request, rows) {
+                if (request.model === "AutomationRun" && request.action === "findMany"
+                    || request.model === undefined && request.action === "queryRaw") {
+                    runReads += 1;
+                    if (Array.isArray(rows)) returnedRunRows += rows.length;
+                }
+            } });
+            try {
+                return await loadAutomationSessionLifecycleStatusProjections({ automations });
+            } finally { stop(); }
+        };
+        const statuses = await read();
+        expect(statuses.get(exact.automationId)?.get(exact.id)).toEqual({ state: "finished", runId: exactRun.id });
+        expect(statuses.get(recurring.automationId)?.get(recurring.id)).toEqual({ state: "running", runId: parkedId });
+        expect(statuses.get(noRun.automationId)?.get(noRun.id)).toEqual({ state: "finished", runId: null });
+        expect({ runReads, returnedRunRows }).toEqual({ runReads: 1, returnedRunRows: 2 });
+
+        const newestId = randomUUID();
+        await db.automationRun.create({ data: { ...recurringRun, id: newestId,
+            occurrenceKey: `newest-${randomUUID()}`, createdAt: new Date(latestAt.getTime() + 1), state: "queued" } });
+        expect((await read()).get(recurring.automationId)?.get(recurring.id))
+            .toEqual({ state: "triggered", runId: newestId });
+        expect({ runReads, returnedRunRows }).toEqual({ runReads: 1, returnedRunRows: 2 });
+    });
+
     it.each([false, true, "deleteRun"] as const)("suppresses an ancestor trigger's own needs-you event before consuming its budget, while unrelated and later user events still fire (clear history: %s)", async (clearHistory) => {
         const current = await source();
         const origin = await trigger({ ...current, events: ["userActionRequired"], policy: { kind: "firstMatch" } });
@@ -397,7 +764,7 @@ describe("Session lifecycle Automation admission on SQLite", () => {
                     .resolves.toMatchObject({ status: "cleared" });
             }
         }
-        const fire = (requestId: string, turnId: string) => inTx(tx => admitSessionLifecycleAutomationRunsTx({ tx, accountId: current.accountId,
+        const fire = (requestId: string, turnId: string) => inTx(tx => admitSessionLifecycleAutomationRunsTx({ tx, accountId: current.accountId, sourceSession: current.sourceSession, recipientAccountIds: [current.accountId],
             occurrence: { v: 1, kind: "sessionLifecycle", event: "userActionRequired", sourceSessionId: current.sessionId,
                 sourceTurnId: turnId, requestId, requestKind: "permission", occurredAt: Date.now() } }));
         await fire("workflow-request", workflowTurnId);
@@ -635,6 +1002,7 @@ describe("Session lifecycle Automation admission on SQLite", () => {
                         when: { kind: 'literal', value: 'after-idle' }, afterMs: { kind: 'literal', value: afterMs } } }] } };
             const serialized = serializeAutomationStoredWorkflowDefinitionRecipeV2({ v: 2, templateVersion, triggerEvidence: null,
                 workflow: mode === 'plain' ? { t: 'plain', v: payload } : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+                    writeRule: 'predecessor',
                     kind: 'automation_template_payload', material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(9) },
                     payload, randomBytes: length => crypto.getRandomValues(new Uint8Array(length)),
                 }) } });
@@ -689,9 +1057,10 @@ describe("Session lifecycle Automation admission on SQLite", () => {
     it("refuses late sessionStarted registration at the canonical server owner", async () => {
         const current = await source();
         await expect(inTx((tx) => validateSessionLifecycleTriggerRegistrationTx({
-            tx, accountId: current.accountId, automationTargetType: "new_session",
-            input: { kind: "sessionLifecycle", enabled: true,
-                sourceSessionId: current.sessionId, events: ["sessionStarted"], policy: { kind: "firstMatch" } },
+            tx, accountId: current.accountId, automationTargetType: "new_session", serverIdentityId: serverId,
+            input: { ...projectAutomationSessionLifecycleStructuralTrigger({ kind: "sessionLifecycle",
+                subject: { kind: "session", serverId, sessionId: current.sessionId },
+                events: ["sessionStarted"], policy: { kind: "firstMatch" } }), enabled: true },
         }))).rejects.toMatchObject({ code: "session_already_started" });
     });
 
@@ -706,7 +1075,7 @@ describe("Session lifecycle Automation admission on SQLite", () => {
         const assignment = await db.automationAssignment.findFirstOrThrow({ where: { automationId: attached.automationId } });
         if (noTurn) {
             await db.automationTrigger.update({ where: { id: attached.id }, data: { sessionLifecycleEventsJson: '["sessionArchived"]' } });
-            await inTx((tx) => admitSessionLifecycleAutomationRunsTx({ tx, accountId: current.accountId,
+            await inTx((tx) => admitSessionLifecycleAutomationRunsTx({ tx, accountId: current.accountId, sourceSession: current.sourceSession, recipientAccountIds: [current.accountId],
                 occurrence: { v: 1, kind: "sessionLifecycle", event: "sessionArchived",
                     sourceSessionId: current.sessionId, occurredAt: Date.now() },
             }));
@@ -771,7 +1140,8 @@ describe("Session lifecycle Automation admission on SQLite", () => {
 
         await expect(inTx(async (tx) => await admitSessionLifecycleAutomationRunsTx({
             tx,
-            accountId: current.accountId,
+            accountId: current.accountId, sourceSession: current.sourceSession, recipientAccountIds: [current.accountId],
+            sourceTurnFacts: { initiator: "user", workDepth: 0 },
             occurrence: {
                 v: 1,
                 kind: "sessionLifecycle",
@@ -815,17 +1185,20 @@ describe("Session lifecycle Automation admission on SQLite", () => {
         for (const chunk of automationPortableQueryChunks({ values: automationRows, bindingsPerValue: 9 })) {
             await db.automation.createMany({ data: [...chunk] });
         }
-        const lifecycle = encodeAutomationSessionLifecycleConfiguration({
-            kind: "sessionLifecycle",
-            sourceSessionId: current.sessionId,
-            events: ["parentTurnCompleted"],
-            policy: { kind: "currentTurn", sourceTurnId: current.turnId },
-        });
+        const definition: AutomationSessionLifecycleTrigger = {
+            kind: "sessionLifecycle", subject: { kind: "session", serverId, sessionId: current.sessionId },
+            events: ["parentTurnCompleted"], policy: { kind: "currentTurn", sourceTurnId: current.turnId },
+        };
+        const lifecycle = encodeAutomationSessionLifecycleConfiguration(projectAutomationSessionLifecycleStructuralTrigger(definition));
         const triggerRows = automationRows.map((automation) => ({
             id: `fan-out-trigger-${automation.id}`,
             automationId: automation.id,
             kind: "sessionLifecycle" as const,
             enabled: true,
+            definitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
+                mode: "plain", binding: { v: 1, automationId: automation.id, triggerId: `fan-out-trigger-${automation.id}`, triggerRevision: 1, triggerKind: "sessionLifecycle" },
+                definition,
+            })),
             ...lifecycle,
             updatedAt: now,
         }));
@@ -872,7 +1245,9 @@ describe("Session lifecycle Automation admission on SQLite", () => {
                 observedAt: now.getTime(),
             },
         }); } finally { transactionBoundary.$transaction = originalTransaction; }
-        expect(fanOutResult, transactionFailure instanceof Error ? transactionFailure.stack : String(transactionFailure))
+        expect(fanOutResult, transactionFailure instanceof Error
+            ? `${transactionFailure.stack}\n${JSON.stringify(transactionFailure)}`
+            : String(transactionFailure))
             .toMatchObject({ ok: true, didApply: true });
 
         await expect(db.automationRun.count({
@@ -880,7 +1255,7 @@ describe("Session lifecycle Automation admission on SQLite", () => {
         })).resolves.toBe(matchCount);
     });
 
-    it("admits every eligible exact-turn sibling outside Event and Conversation capacity", async () => {
+    it("admits every eligible exact-turn sibling alongside unrelated Conversation work", async () => {
         const current = await source();
         const triggers = [
             await trigger(current),
@@ -888,7 +1263,7 @@ describe("Session lifecycle Automation admission on SQLite", () => {
         ].sort((left, right) => left.id.localeCompare(right.id));
         const now = new Date();
         const occupiedRuns = Array.from(
-            { length: MAX_NON_TERMINAL_EVENT_CONVERSATION_RUNS_PER_ACCOUNT - 1 },
+            { length: 1 },
             (_, index) => ({
                 id: `exact-turn-capacity-${index}`,
                 automationId: triggers[0]!.automationId,
@@ -1159,7 +1534,7 @@ describe("Session lifecycle Automation admission on SQLite", () => {
             sourceTurnId: `${current.turnId}-1`,
             occurredAt: Date.now(),
         };
-        // Admission reads host-stamped initiator facts, not an author-supplied turn id.
+        // Model the committed Turns whose immutable facts the write owner supplies.
         await db.sessionTurn.createMany({ data: [1, 2, 3].map((index) => ({
             sessionId: current.sessionId, turnId: `${current.turnId}-${index}`,
             initiator: "user" as const, workDepth: 0, status: "completed" as const,
@@ -1167,12 +1542,14 @@ describe("Session lifecycle Automation admission on SQLite", () => {
         })) });
         await inTx(async (tx) => await admitSessionLifecycleAutomationRunsTx({
             tx,
-            accountId: current.accountId,
+            accountId: current.accountId, sourceSession: current.sourceSession, recipientAccountIds: [current.accountId],
+            sourceTurnFacts: { initiator: "user", workDepth: 0 },
             occurrence: first,
         }));
         await inTx(async (tx) => await admitSessionLifecycleAutomationRunsTx({
             tx,
-            accountId: current.accountId,
+            accountId: current.accountId, sourceSession: current.sourceSession, recipientAccountIds: [current.accountId],
+            sourceTurnFacts: { initiator: "user", workDepth: 0 },
             occurrence: first,
         }));
         const secondOccurrence = {
@@ -1183,17 +1560,20 @@ describe("Session lifecycle Automation admission on SQLite", () => {
         };
         await inTx(async (tx) => await admitSessionLifecycleAutomationRunsTx({
             tx,
-            accountId: current.accountId,
+            accountId: current.accountId, sourceSession: current.sourceSession, recipientAccountIds: [current.accountId],
+            sourceTurnFacts: { initiator: "user", workDepth: 0 },
             occurrence: secondOccurrence,
         }));
         await expect(inTx(async (tx) => await admitSessionLifecycleAutomationRunsTx({
             tx,
-            accountId: current.accountId,
+            accountId: current.accountId, sourceSession: current.sourceSession, recipientAccountIds: [current.accountId],
+            sourceTurnFacts: { initiator: "user", workDepth: 0 },
             occurrence: secondOccurrence,
         }))).resolves.toMatchObject([{ triggerId: created.id, result: { kind: "rejoined" } }]);
         await inTx(async (tx) => await admitSessionLifecycleAutomationRunsTx({
             tx,
-            accountId: current.accountId,
+            accountId: current.accountId, sourceSession: current.sourceSession, recipientAccountIds: [current.accountId],
+            sourceTurnFacts: { initiator: "user", workDepth: 0 },
             occurrence: {
                 ...first,
                 sourceTurnId: `${current.turnId}-3`,
@@ -1217,7 +1597,7 @@ describe("Session lifecycle Automation admission on SQLite", () => {
         const occurredAt = Date.now();
         const admitted = await inTx(async (tx) => await admitSessionLifecycleAutomationRunsTx({
             tx,
-            accountId: current.accountId,
+            accountId: current.accountId, sourceSession: current.sourceSession, recipientAccountIds: [current.accountId],
             occurrence: {
                 v: 1,
                 kind: "sessionLifecycle",
@@ -1247,7 +1627,7 @@ describe("Session lifecycle Automation admission on SQLite", () => {
 
         await expect(inTx(async (tx) => await admitSessionLifecycleAutomationRunsTx({
             tx,
-            accountId: current.accountId,
+            accountId: current.accountId, sourceSession: current.sourceSession, recipientAccountIds: [current.accountId],
             occurrence: {
                 v: 1,
                 kind: "sessionLifecycle",
@@ -1269,24 +1649,19 @@ describe("Session lifecycle Automation admission on SQLite", () => {
             events: ["userActionRequired"],
             policy: { kind: "everyMatch" },
         });
-        const attention = (sourceTurnId: string, requestId: string, occurredAt: number) => ({
-            v: 1 as const,
-            kind: "sessionLifecycle" as const,
-            event: "userActionRequired" as const,
-            sourceSessionId: current.sessionId,
-            sourceTurnId,
-            requestId,
-            requestKind: "permission" as const,
-            occurredAt,
+        const publishRequest = (expectedVersion: number, sourceTurnId: string, requestId: string, occurredAt: number) => updateSessionAgentState({
+            actorUserId: current.accountId,
+            sessionId: current.sessionId,
+            expectedVersion,
+            agentStateCiphertext: JSON.stringify({ requestId }),
+            userActionRequiredOccurrences: [{ sourceTurnId, requestId, requestKind: "permission", occurredAt }],
         });
         const occurredAt = Date.now();
 
         // Control: the live parent turn still admits its attention occurrence.
-        await expect(inTx(async (tx) => await admitSessionLifecycleAutomationRunsTx({
-            tx,
-            accountId: current.accountId,
-            occurrence: attention(current.turnId, "request-live", occurredAt),
-        }))).resolves.toHaveLength(1);
+        await expect(publishRequest(0, current.turnId, "request-live", occurredAt))
+            .resolves.toMatchObject({ ok: true, version: 1 });
+        await expect(db.automationRun.count({ where: { triggerId: created.id } })).resolves.toBe(1);
 
         // Superseded: a newer parent turn is the Session's current turn, so a
         // late publisher's occurrence for the previous turn binds to nothing.
@@ -1306,11 +1681,9 @@ describe("Session lifecycle Automation admission on SQLite", () => {
             where: { sessionId: current.sessionId, turnId: current.turnId },
             select: { status: true },
         })).resolves.toEqual({ status: "in_progress" });
-        await expect(inTx(async (tx) => await admitSessionLifecycleAutomationRunsTx({
-            tx,
-            accountId: current.accountId,
-            occurrence: attention(current.turnId, "request-superseded", occurredAt + 2),
-        }))).resolves.toEqual([]);
+        await expect(publishRequest(1, current.turnId, "request-superseded", occurredAt + 2))
+            .resolves.toMatchObject({ ok: true, version: 2 });
+        await expect(db.automationRun.count({ where: { triggerId: created.id } })).resolves.toBe(1);
 
         // Terminalized: the exact turn is the Session's current turn but has
         // already settled, so its pending request cannot still be awaiting a user.
@@ -1325,11 +1698,8 @@ describe("Session lifecycle Automation admission on SQLite", () => {
                 observedAt: occurredAt + 3,
             },
         })).resolves.toMatchObject({ ok: true, didApply: true });
-        await expect(inTx(async (tx) => await admitSessionLifecycleAutomationRunsTx({
-            tx,
-            accountId: current.accountId,
-            occurrence: attention(supersedingTurnId, "request-terminal", occurredAt + 4),
-        }))).resolves.toEqual([]);
+        await expect(publishRequest(2, supersedingTurnId, "request-terminal", occurredAt + 4))
+            .resolves.toMatchObject({ ok: true, version: 3 });
 
         await expect(db.automationRun.count({ where: { triggerId: created.id } })).resolves.toBe(1);
     });
@@ -1518,5 +1888,169 @@ describe("Session lifecycle Automation admission on SQLite", () => {
             mutation: { v: 1, sessionId: current.sessionId, mutationId: `replay-${current.suffix}`, action: "complete", turnId: current.turnId, observedAt: observedAt + 1 },
         });
         await expect(db.automationRun.count({ where: { triggerId: created.id } })).resolves.toBe(0);
+    });
+
+    it("filters userActionRequired occurrences by projected attentionKind without consuming budget on non-matches", async () => {
+        const current = await source();
+        const blockedTrigger = await trigger({
+            ...current,
+            events: ["userActionRequired"],
+            policy: { kind: "nextMatches", count: 1 },
+            filter: { v: 1, all: [{ field: "/attentionKind", op: "eq", value: "blocked" }] },
+        });
+        const decisionTrigger = await trigger({
+            ...current,
+            events: ["userActionRequired"],
+            policy: { kind: "everyMatch" },
+            filter: { v: 1, all: [{ field: "/attentionKind", op: "eq", value: "decision" }] },
+        });
+        const anyTrigger = await trigger({
+            ...current,
+            events: ["userActionRequired"],
+            policy: { kind: "everyMatch" },
+        });
+        const sessionBefore = await db.session.findUniqueOrThrow({
+            where: { id: current.sessionId },
+            select: { agentStateVersion: true },
+        });
+
+        const permissionWrite = await updateSessionAgentState({
+            actorUserId: current.accountId,
+            sessionId: current.sessionId,
+            expectedVersion: sessionBefore.agentStateVersion,
+            agentStateCiphertext: "{}",
+            userActionRequiredOccurrences: [{
+                requestId: "req-approval-1",
+                sourceTurnId: current.turnId,
+                requestKind: "permission",
+                occurredAt: Date.now(),
+                followEvent: { kind: "needs_you", type: "approval" },
+            }],
+        });
+        expect(permissionWrite).toMatchObject({ ok: true });
+        if (!permissionWrite.ok) throw new Error("Expected permission agentState write to succeed");
+
+        await expect(db.automationRun.count({ where: { triggerId: blockedTrigger.id } })).resolves.toBe(0);
+        await expect(db.automationTrigger.findUniqueOrThrow({
+            where: { id: blockedTrigger.id },
+            select: { remainingOccurrences: true },
+        })).resolves.toEqual({ remainingOccurrences: 1 });
+        await expect(db.automationRun.count({ where: { triggerId: decisionTrigger.id } })).resolves.toBe(0);
+        await expect(db.automationRun.count({ where: { triggerId: anyTrigger.id } })).resolves.toBe(1);
+
+        const blockedWrite = await updateSessionAgentState({
+            actorUserId: current.accountId,
+            sessionId: current.sessionId,
+            expectedVersion: permissionWrite.version,
+            agentStateCiphertext: '{"blocked":true}',
+            userActionRequiredOccurrences: [{
+                requestId: "req-blocked-1",
+                sourceTurnId: current.turnId,
+                requestKind: "user_action",
+                occurredAt: Date.now() + 1,
+                followEvent: { kind: "needs_you", type: "blocked" },
+            }],
+        });
+        expect(blockedWrite).toMatchObject({ ok: true });
+
+        await expect(db.automationRun.count({ where: { triggerId: blockedTrigger.id } })).resolves.toBe(1);
+        await expect(db.automationTrigger.findUniqueOrThrow({
+            where: { id: blockedTrigger.id },
+            select: { remainingOccurrences: true },
+        })).resolves.toEqual({ remainingOccurrences: 0 });
+        await expect(db.automationRun.count({ where: { triggerId: decisionTrigger.id } })).resolves.toBe(0);
+        await expect(db.automationRun.count({ where: { triggerId: anyTrigger.id } })).resolves.toBe(2);
+    });
+
+    it("suppresses transitive userActionRequired cascades across different triggers (OD-D3-1)", async () => {
+        const current = await source();
+        const triggerA = await trigger({
+            ...current,
+            events: ["userActionRequired"],
+            policy: { kind: "everyMatch" },
+        });
+        const triggerB = await trigger({
+            ...current,
+            events: ["userActionRequired"],
+            policy: { kind: "nextMatches", count: 1 },
+        });
+
+        // First userActionRequired occurrence on a user-initiated turn admits Run A and Run B.
+        const initialSession = await db.session.findUniqueOrThrow({
+            where: { id: current.sessionId },
+            select: { agentStateVersion: true },
+        });
+        const firstWrite = await updateSessionAgentState({
+            actorUserId: current.accountId,
+            sessionId: current.sessionId,
+            expectedVersion: initialSession.agentStateVersion,
+            agentStateCiphertext: "{}",
+            userActionRequiredOccurrences: [{
+                requestId: "req-root-1",
+                sourceTurnId: current.turnId,
+                requestKind: "user_action",
+                occurredAt: Date.now(),
+                followEvent: { kind: "needs_you", type: "decision" },
+            }],
+        });
+        expect(firstWrite).toMatchObject({ ok: true });
+        if (!firstWrite.ok) throw new Error("Expected initial agentState write to succeed");
+
+        const runA = await db.automationRun.findFirstOrThrow({
+            where: { triggerId: triggerA.id },
+            select: { id: true },
+        });
+        // Add a fresh third userActionRequired trigger C that was NOT in Run A's triggerIds.
+        const triggerC = await trigger({
+            ...current,
+            events: ["userActionRequired"],
+            policy: { kind: "nextMatches", count: 1 },
+        });
+
+        // Now Run A initiates a child workflow turn in the same session, and that turn raises a new userActionRequired.
+        const childTurnId = `turn-child-${current.suffix}`;
+        const childTurnStart = await applySessionTurnMutation({
+            actorUserId: current.accountId,
+            mutation: {
+                v: 1,
+                sessionId: current.sessionId,
+                mutationId: `start-child-${current.suffix}`,
+                action: "begin",
+                turnId: childTurnId,
+                observedAt: Date.now() + 10,
+                initiator: "workflow",
+                workDepth: 2,
+                workflowInvocation: {
+                    runId: runA.id,
+                    invocationRecordId: `invocation-${current.suffix}`,
+                },
+            },
+        });
+        expect(childTurnStart).toMatchObject({ ok: true, didApply: true });
+
+        const cascadeWrite = await updateSessionAgentState({
+            actorUserId: current.accountId,
+            sessionId: current.sessionId,
+            expectedVersion: firstWrite.version,
+            agentStateCiphertext: "{}",
+            userActionRequiredOccurrences: [{
+                requestId: "req-cascade-2",
+                sourceTurnId: childTurnId,
+                requestKind: "permission",
+                occurredAt: Date.now() + 20,
+                followEvent: { kind: "needs_you", type: "approval" },
+            }],
+        });
+        expect(cascadeWrite).toMatchObject({ ok: true });
+
+        // Trigger A (cycle A -> A) AND Trigger C (cross-trigger A -> C) must both be suppressed with 0 budget consumed.
+        await expect(db.automationRun.count({ where: { triggerId: triggerA.id } })).resolves.toBe(1);
+        await expect(db.automationRun.count({ where: { triggerId: triggerC.id } })).resolves.toBe(0);
+        await expect(db.automationTrigger.findUniqueOrThrow({
+            where: { id: triggerC.id },
+            select: { remainingOccurrences: true },
+        })).resolves.toEqual({ remainingOccurrences: 1 });
+        // Trigger B also remains at its single initial run.
+        await expect(db.automationRun.count({ where: { triggerId: triggerB.id } })).resolves.toBe(1);
     });
 });

@@ -1,0 +1,357 @@
+import { once } from 'node:events';
+import { createServer, Server } from 'node:net';
+import { databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
+import { DatabaseSync } from 'node:sqlite';
+import { describe, expect, it, vi } from 'vitest';
+import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1, type AccountKvTransaction, type DaemonDatabaseRow, type DaemonDatabaseService,
+    type PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
+import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
+import { configureProjectCapture, createCaptureActionProducers, createCaptureActions, createCaptureSelectedSourceReaders } from './actions.js';
+import { definePlugin } from '@happier-dev/plugin-sdk';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import * as database from '@happier-dev/database-protocol';
+import { createCaptureBackgroundOwner, localCaptureBackground } from './background.js';
+import { DATABASE_CAPTURE_PLUGIN } from './manifest.js';
+import { captureSourcePartition } from './partition.js';
+import { createCaptureRuntime } from './runtime.js';
+import { captureMigrations } from './store/capture.js';
+import { createCaptureSqliteFixture } from './testing/sqlite.js';
+
+const project = { serverId: 'home', machineId: 'machine', projectId: 'project' };
+
+function accountStorageFixture() {
+    const sqlite = new DatabaseSync(':memory:');
+    sqlite.exec('CREATE TABLE preferences(key TEXT PRIMARY KEY,value TEXT,version INTEGER)');
+    const transaction: AccountKvTransaction = {
+        async get(key) {
+            const row = sqlite.prepare('SELECT value,version FROM preferences WHERE key=?').get(key);
+            return row ? { version: Number(row.version), value: JSON.parse(String(row.value)) } : null;
+        },
+        async set(key, value, options) {
+            const row = sqlite.prepare('SELECT version FROM preferences WHERE key=?').get(key);
+            expect(row ? Number(row.version) : 'absent').toBe(options.expectedVersion);
+            const version = row ? Number(row.version) + 1 : 1;
+            sqlite.prepare('INSERT INTO preferences VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,version=excluded.version')
+                .run(key, JSON.stringify(value), version);
+            return { version };
+        },
+        async delete() { throw new Error('Unused persistence operation'); },
+    };
+    // Account KV is the persistence boundary; real SQLite enforces its CAS and transaction contract.
+    const storage: PluginAccountStorageScope = {
+        kv: { ...transaction, async list() { return { items: [] }; }, async transaction(run) {
+            sqlite.exec('BEGIN');
+            try { const result = await run(transaction); sqlite.exec('COMMIT'); return result; }
+            catch (error) { sqlite.exec('ROLLBACK'); throw error; }
+        } },
+        collection() { throw new Error('Unused persistence operation'); },
+    };
+    return { storage, close: () => sqlite.close() };
+}
+
+describe('capture Action producer bindings', () => {
+    it('sets the Capture preference on a cold daemon without opening Capture SQLite', async () => {
+        const fixture = createCaptureSqliteFixture(), account = accountStorageFixture();
+        for (const migration of captureMigrations) await migration.up(fixture.db);
+        let databaseOpens = 0;
+        const storage = { daemon: { async database() { databaseOpens++; return fixture.db; } }, account: account.storage };
+        const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN, services: { storage } });
+        const caller = { requesterAccount: { accountId: 'account' }, chosenMachine: { machineId: project.machineId, installationId: 'installed' } };
+        try {
+            for (const enabled of [true, false]) {
+                await expect(host.invokeAction(databaseActionLocalIdV1(database.DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1),
+                    { project, enabled }, caller)).resolves.toMatchObject({ ok: true, enabled });
+            }
+            expect(databaseOpens).toBe(0);
+        } finally { await host.dispose(); fixture.close(); account.close(); }
+    });
+
+    it('returns one host-sized page and a usable cursor for wide retained query and trace summaries', async () => {
+        const fixture = createCaptureSqliteFixture();
+        try {
+            for (const migration of captureMigrations) await migration.up(fixture.db);
+            let calls = 0;
+            const runtime = await createCaptureRuntime({ database: { ...fixture.db, async query<T extends DaemonDatabaseRow>(...args: Parameters<typeof fixture.db.query>) {
+                calls++;
+                const rows = await fixture.db.query<T>(...args);
+                // Scalar-only worker result rows are encoded as JSON, excluding the array delimiters.
+                if (Buffer.byteLength(JSON.stringify(rows)) - 2 > PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultBytes) {
+                    throw Object.assign(new Error('Fixture SQLite result exceeds the host limit'), { code: 'daemon_database_result_too_large' });
+                }
+                return rows;
+            } }, normalizeStatement: createPostgresqlObservationNormalizer(), publish() {} });
+            const source = { kind: 'worktree' as const, ...project, workspaceId: 'workspace' };
+            const readers = createCaptureSelectedSourceReaders({ source, partition: 'selected', runtime });
+            await runtime.store.write(['query', 'span'].flatMap(kind => Array.from({ length: 100 }, (_, at) => ({
+                id: `${kind}-${at}`, worktree: 'selected', kind: kind as 'query' | 'span', source: 'otlp' as const, at,
+                ...(kind === 'query' ? { shape: 'select '.padEnd(500, 'x') } : { spanKind: 2, endpointRoute: '/items'.padEnd(500, 'x') }),
+            }))));
+            for (const read of [readers.listCapturedQueries, readers.listCapturedTraces]) {
+                calls = 0;
+                const first = await read({ source, page: { limit: 100 } });
+                expect(calls).toBeLessThanOrEqual(4);
+                expect(first.items.length).toBeGreaterThan(0);
+                expect(first.nextCursor).toEqual({ at: first.items.at(-1)?.at, id: first.items.at(-1)?.id });
+                const next = await read({ source, page: { limit: 100, before: first.nextCursor } });
+                expect(next.items[0]?.at).toBe(first.items.at(-1)!.at - 1);
+            }
+            const routes = Array.from({ length: 64 }, (_, at) => `/items/${at}/`.padEnd(600, 'x'));
+            await runtime.store.write(routes.map((endpointRoute, at) => ({
+                id: `ranked-${at}`, worktree: 'selected', kind: 'span', source: 'otlp', at,
+                spanKind: 2, durationMs: at, endpointMethod: 'GET', endpointRoute,
+            })));
+            const ranked = await readers.listCapturedEndpoints({ source, page: { limit: routes.length }, orderBy: 'meanDurationDesc' });
+            expect(ranked.items.map(row => row.route)).toEqual([...routes].reverse());
+            expect(ranked).not.toHaveProperty('nextCursor');
+        } finally { fixture.close(); }
+    });
+
+    it('registers canonical public Actions over the real SQLite reader and excludes demanded bodies from summaries', async () => {
+        const fixture = createCaptureSqliteFixture();
+        try {
+            for (const migration of captureMigrations) await migration.up(fixture.db);
+            const runtime = await createCaptureRuntime({ database: fixture.db, normalizeStatement: createPostgresqlObservationNormalizer(), publish() {} });
+            const source = { kind: 'worktree' as const, ...project, workspaceId: 'workspace' };
+            await runtime.store.write([{ id: 'query', worktree: 'selected', kind: 'query', source: 'wire', at: 1,
+                shape: 'select ?', detail: { sql: 'select ?', parameters: ['masked'] } },
+                { id: 'request', worktree: 'selected', kind: 'span', source: 'otlp', at: 2, traceId: 'trace', spanId: 'root', spanKind: 2, durationMs: 30, endpointMethod: 'GET', endpointRoute: '/items', outcome: 'error' },
+                { id: 'child', worktree: 'selected', kind: 'span', source: 'otlp', at: 3, traceId: 'trace', spanId: 'child', parentSpanId: 'root', spanKind: 3, durationMs: 20 },
+                { id: 'log', worktree: 'selected', kind: 'log', source: 'otlp', at: 4, traceId: 'trace', spanId: 'child' },
+            ]);
+            // This declaration test exercises the reader callback; source admission has its own host boundary.
+            const plugin = definePlugin({ id: database.DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId, version: '0.0.0', displayName: 'Capture control',
+                actions: createCaptureActions(createCaptureSelectedSourceReaders({ source, partition: 'selected', runtime })),
+            });
+            const host = await createPluginTestkit({ manifest: plugin.manifest, module: plugin });
+            try {
+                const status = await host.invokeAction(databaseActionLocalIdV1(database.DATABASE_CAPTURE_STATUS_ACTION_ID_V1), { source });
+                expect(status).toEqual({ ok: true, source, coverage: { lostObservations: 0, reason: null } });
+                const list = await host.invokeAction(databaseActionLocalIdV1(database.DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1), { source, page: { limit: 1 } });
+                expect(database.DatabaseCaptureQueriesListResultV1Schema.parse(list)).toMatchObject({ ok: true, items: [{ id: 'query', shape: 'select ?' }] });
+                expect(JSON.stringify(list)).not.toContain('parameters');
+                expect(await host.invokeAction(databaseActionLocalIdV1(database.DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1), { source, id: 'query' }))
+                    .toEqual({ ok: true, source, detail: { sql: 'select ?', parameters: ['masked'] } });
+                const trace = await host.invokeAction(databaseActionLocalIdV1(database.DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1), { source, traceId: 'trace', page: { limit: 2 } });
+                expect(database.DatabaseCaptureTraceGetResultV1Schema.parse(trace)).toMatchObject({ ok: true,
+                    slowChildSpans: [{ id: 'child', parentSpanId: 'root', durationMs: 20 }],
+                    logCorrelations: [{ logId: 'log', traceId: 'trace', spanId: 'child', spanObservationId: 'child' }],
+                });
+                const endpoints = await host.invokeAction(databaseActionLocalIdV1(database.DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1), { source, page: { limit: 2 } });
+                expect(database.DatabaseCaptureEndpointsListResultV1Schema.parse(endpoints)).toMatchObject({ ok: true,
+                    items: [{ requestCount: 1, errorCount: 1, errorRate: 1 }],
+                });
+                await runtime.store.write([{ id: 'other', worktree: 'selected', kind: 'span', source: 'otlp', at: 2,
+                    traceId: 'other', spanId: 'root', spanKind: 2, durationMs: 900, endpointMethod: 'POST', endpointRoute: '/items' }]);
+                const endpointAction = database.databaseActionLocalIdV1(database.DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1);
+                const beforeRanked = fixture.statements.length;
+                const ranked = await host.invokeAction(endpointAction, { source, page: { limit: 1 }, orderBy: 'meanDurationDesc' });
+                expect(ranked).toMatchObject({ ok: true, items: [{ method: 'POST', route: '/items', totalDurationMs: 900 }] });
+                expect(ranked).not.toHaveProperty('nextCursor');
+                expect(fixture.statements.length - beforeRanked).toBe(1);
+                const beforeRoute = fixture.statements.length;
+                expect(await host.invokeAction(endpointAction, { source, page: { limit: 1 }, route: { method: 'POST', route: '/items' } }))
+                    .toMatchObject({ ok: true, items: [{ method: 'POST', route: '/items' }] });
+                expect(fixture.statements.length - beforeRoute).toBe(1);
+                const endpoint = { serviceName: '', method: 'GET', route: '/items' };
+                const selection = { source, endpoint, page: { limit: 1 }, since: 1, until: 5 };
+                const selected = database.DatabaseCaptureEndpointsListResultV1Schema.parse(await host.invokeAction(
+                    databaseActionLocalIdV1(database.DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1), selection));
+                expect(selected).toMatchObject({ ok: true, items: [{ ...endpoint, totalDurationMs: 30 }], finding: {
+                    kind: 'endpoint_latency', summary: { records: 1, totalTimeMs: 30 }, verification: {
+                        readBefore: { action: database.DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1, input: selection },
+                        findAfter: { action: database.DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1,
+                            input: { source, endpoint, page: { limit: 1 }, since: 5 } },
+                    },
+                } });
+                expect(selected).not.toHaveProperty('nextCursor');
+                await expect(host.invokeAction(databaseActionLocalIdV1(database.DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1), { source, page: { limit: 0 } })).rejects.toThrow();
+            } finally { await host.dispose(); }
+        } finally { fixture.close(); }
+    });
+
+    it('reads selected summaries before demanded detail and clears through the shared writer without clearing other partitions', async () => {
+        const fixture = createCaptureSqliteFixture();
+        try {
+            for (const migration of captureMigrations) await migration.up(fixture.db);
+            const runtime = await createCaptureRuntime({ database: fixture.db, normalizeStatement: createPostgresqlObservationNormalizer(), publish() {} });
+            const producers = createCaptureActionProducers({ runtime });
+            await runtime.store.write([
+                { id: 'query', worktree: 'selected', kind: 'query', source: 'wire', at: 3, shape: 'select ?', detail: { sql: 'select ?', parameters: ['masked'] } },
+                { id: 'request', worktree: 'selected', kind: 'span', source: 'otlp', at: 2, traceId: 'trace', spanId: 'request', spanKind: 2 },
+                { id: 'log', worktree: 'selected', kind: 'log', source: 'otlp', at: 1, detail: { log: { body: 'selected log' } } },
+                { id: 'other', worktree: 'other', kind: 'query', source: 'wire', at: 4, detail: { sql: 'other' } },
+            ]);
+            fixture.statements.length = 0;
+            expect((await producers.queriesList({ worktree: 'selected', limit: 2 })).map(row => row.id)).toEqual(['query']);
+            expect((await producers.tracesList({ worktree: 'selected', limit: 2 })).map(row => row.id)).toEqual(['request']);
+            expect(await producers.logsList({ worktree: 'selected', limit: 2 })).toEqual([expect.objectContaining({ id: 'log', bodyPrefix: 'selected log', bodyPrefixTruncated: false })]);
+            expect((await producers.traceGet({ worktree: 'selected', traceId: 'trace', pageSize: 2 })).summaries.map(row => row.id)).toEqual(['request']);
+            // J2 #3 projects redacted log prefixes in the list query, never per-row detail reads.
+            expect(fixture.statements.some(statement => statement.startsWith('SELECT body FROM captureDetails'))).toBe(false);
+            expect(await producers.queryGet({ worktree: 'selected', id: 'query' })).toEqual({ sql: 'select ?', parameters: ['masked'] });
+            expect(await producers.queryGet({ worktree: 'other', id: 'query' })).toBeNull();
+            runtime.recordCoverage('selected', 'unsupported_frame');
+            runtime.recordCoverage('other', 'store_busy');
+            expect(await producers.status({ worktree: 'selected' })).toEqual({ coverage: { lostObservations: 1, reason: 'unsupported_frame' } });
+            await producers.clear({ worktree: 'selected' });
+            expect(await producers.queriesList({ worktree: 'selected', limit: 2 })).toEqual([]);
+            expect(await producers.queryGet({ worktree: 'selected', id: 'query' })).toBeNull();
+            expect((await producers.queriesList({ worktree: 'other', limit: 2 })).map(row => row.id)).toEqual(['other']);
+            expect((await producers.status({ worktree: 'selected' })).coverage.lostObservations).toBe(0);
+            expect((await producers.status({ worktree: 'other' })).coverage.lostObservations).toBe(1);
+        } finally { fixture.close(); }
+    });
+
+    it('keeps the I/O gap visible and resumes real HTTP writes at the next batch', async () => {
+        const fixture = createCaptureSqliteFixture();
+        for (const migration of captureMigrations) await migration.up(fixture.db);
+        const runtime = await createCaptureRuntime({ database: fixture.db, normalizeStatement: createPostgresqlObservationNormalizer(), publish() {} });
+        const receiver = await runtime.acquireReceiver({ port: 0, context: { partition: 'selected' } });
+        const send = (index: number) => fetch(`${receiver.endpoint}/v1/logs`, { method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ resourceLogs: [{ scopeLogs: [{ logRecords: [{ timeUnixNano: String(index), body: { stringValue: `log-${index}` } }] }] }] }) });
+        try {
+            expect((await send(1)).status).toBe(200);
+            await runtime.ingest.settled();
+            expect(await runtime.store.list({ worktree: 'selected', kind: 'log', limit: 10 })).toHaveLength(1);
+            fixture.failWrites('SQLITE_IOERR');
+            expect((await send(2)).status).toBe(200);
+            await runtime.ingest.settled();
+            fixture.failWrites(null);
+            expect(runtime.ingest.coverage('selected').reason).toBe('SQLITE_IOERR');
+            expect(await (await send(3)).json()).toEqual({});
+            expect(runtime.ingest.coverage('selected').reason).toBe('SQLITE_IOERR');
+            expect(await (await send(4)).json()).toEqual({});
+            await runtime.ingest.settled();
+            expect(await runtime.store.list({ worktree: 'selected', kind: 'log', limit: 10 })).toHaveLength(3);
+        } finally { fixture.failWrites(null); await receiver.release(); await runtime.ingest.settled(); fixture.close(); }
+    });
+
+    it('persists project capture preference before stopping its real receiver and preserves another project', async () => {
+        const fixture = createCaptureSqliteFixture(), account = accountStorageFixture();
+        const owner = createCaptureBackgroundOwner(), lifetime = new AbortController();
+        const storage: DaemonDatabaseService = { async database(_id, definition) {
+            for (const migration of definition?.migrations ?? []) await migration.up(fixture.db);
+            return fixture.db;
+        } };
+        const running = owner.run({ signal: lifetime.signal, services: { storage: { daemon: storage, account: account.storage }, events: { host: { subscribe: () => ({ dispose() {} }) } } } });
+        let lease: Awaited<ReturnType<typeof owner.acquireLocalCapture>> | undefined;
+        try {
+            const stop = (scope: typeof project) => owner.stopProjectCapture(scope, 'account');
+            const configure = (scope: typeof project, enabled: boolean) => configureProjectCapture({ project: scope, enabled }, account.storage, stop);
+            expect(await configure(project, true)).toEqual({ enabled: true });
+            lease = await vi.waitFor(() => owner.acquireLocalCapture({ enabled: true, projectScope: project, ownerAccountId: 'account', physicalRootIdentity: '/physical/selected', partition: 'selected', urls: [], otlpPort: 0, signal: lifetime.signal }));
+            expect((await fetch(`${lease.endpoint}/v1/logs`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status).toBe(200);
+            expect(await configure({ ...project, projectId: 'other' }, false)).toEqual({ enabled: false });
+            expect((await fetch(`${lease.endpoint}/v1/logs`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status).toBe(200);
+            expect(await configure(project, false)).toEqual({ enabled: false });
+            expect(await owner.readEnabled(project)).toBe(false);
+            await expect(fetch(`${lease.endpoint}/v1/logs`, { method: 'POST', body: '{}' })).rejects.toThrow();
+            await expect(configureProjectCapture({ project, enabled: true }, undefined, stop))
+                .rejects.toMatchObject({ code: 'plugin_service_unavailable' });
+        } finally { await lease?.release(); lifetime.abort(); await running; fixture.close(); account.close(); }
+    });
+
+    it.each(['ready', 'failed', 'cancelled'] as const)('reports selected preparation until the local listener settles as %s', async outcome => {
+        const fixture = createCaptureSqliteFixture(), account = accountStorageFixture();
+        for (const migration of captureMigrations) await migration.up(fixture.db);
+        const owner = localCaptureBackground, lifetime = new AbortController(), launchSignal = new AbortController();
+        const storage = { daemon: { async database() { return fixture.db; } }, account: account.storage };
+        const running = owner.run({ signal: lifetime.signal, services: { storage, events: { host: { subscribe: () => ({ dispose() {} }) } } } });
+        const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN, services: { storage } });
+        const caller = { requesterAccount: { accountId: 'account' }, chosenMachine: { machineId: project.machineId, installationId: 'installed' } };
+        const source = { kind: 'worktree' as const, ...project, workspaceId: 'selected' };
+        const status = (selected: typeof source, invocation = caller) =>
+            host.invokeAction(database.databaseActionLocalIdV1(database.DATABASE_CAPTURE_STATUS_ACTION_ID_V1), { source: selected }, invocation);
+        const partition = captureSourcePartition(source, caller.requesterAccount.accountId);
+        const occupied = createServer();
+        let port = 0;
+        const heldBinding: { resume?: () => void } = {};
+        const bindRequested = Promise.withResolvers<void>();
+        let pending: ReturnType<typeof owner.acquireLocalCapture> | undefined;
+        try {
+            await host.invokeAction(database.databaseActionLocalIdV1(database.DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1), { project, enabled: true }, caller);
+            if (outcome === 'failed') {
+                occupied.listen(0, '127.0.0.1');
+                await once(occupied, 'listening');
+                const address = occupied.address();
+                if (!address || typeof address === 'string') throw new Error('Expected an occupied TCP port');
+                port = address.port;
+            }
+            // Hold only the external bind. The receiver still settles through the real OS listener.
+            const listen = Server.prototype.listen;
+            const held = vi.spyOn(Server.prototype, 'listen').mockImplementation(function (this: Server, ...args: unknown[]) {
+                heldBinding.resume = () => { Reflect.apply(listen, this, args); };
+                bindRequested.resolve();
+                return this;
+            });
+            try {
+                pending = owner.acquireLocalCapture({ enabled: true, projectScope: project, ownerAccountId: caller.requesterAccount.accountId,
+                    physicalRootIdentity: '/physical/selected', partition, urls: [], otlpPort: port, signal: launchSignal.signal });
+                await Promise.race([bindRequested.promise, pending.then(() => { throw new Error('The receiver did not try to bind'); })]);
+            } finally { held.mockRestore(); }
+            if (!heldBinding.resume) throw new Error('The receiver did not try to bind');
+            await expect(status(source)).resolves.toMatchObject({ ok: true, enabled: true, preparing: true });
+            expect(await status({ ...source, workspaceId: 'other' })).not.toHaveProperty('preparing');
+            expect(await status(source, { ...caller, requesterAccount: { accountId: 'another-account' } })).not.toHaveProperty('preparing');
+            if (outcome === 'cancelled') {
+                launchSignal.abort();
+                expect(await status(source)).not.toHaveProperty('preparing');
+            }
+            heldBinding.resume();
+            delete heldBinding.resume;
+            const settled = await pending;
+            expect(await status(source)).not.toHaveProperty('preparing');
+            if (outcome === 'ready') {
+                expect(settled.endpoint).toBeDefined();
+                expect((await fetch(`${settled.endpoint}/v1/traces`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status).toBe(200);
+            } else if (outcome === 'failed') {
+                expect(settled.failures).toMatchObject([{ name: 'otlp', code: 'EADDRINUSE' }]);
+            } else {
+                expect(settled.endpoint).toBeUndefined();
+            }
+        } finally {
+            heldBinding.resume?.();
+            await (await pending)?.release();
+            if (occupied.listening) await new Promise<void>(resolve => occupied.close(() => resolve()));
+            lifetime.abort();
+            await running;
+            await host.dispose();
+            fixture.close();
+            account.close();
+        }
+    });
+
+    it('reports restart for a stopped capture binding until the selected launch releases it', async () => {
+        const fixture = createCaptureSqliteFixture(), account = accountStorageFixture();
+        for (const migration of captureMigrations) await migration.up(fixture.db);
+        const owner = localCaptureBackground, lifetime = new AbortController();
+        const storage = { daemon: { async database() { return fixture.db; } }, account: account.storage };
+        const running = owner.run({ signal: lifetime.signal, services: { storage, events: { host: { subscribe: () => ({ dispose() {} }) } } } });
+        const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN, services: { storage } });
+        const caller = { requesterAccount: { accountId: 'account' }, chosenMachine: { machineId: project.machineId, installationId: 'installed' } };
+        const source = { kind: 'worktree' as const, ...project, workspaceId: 'selected' };
+        const other = { ...source, workspaceId: 'other' };
+        const status = (selected: typeof source, invocation = caller) =>
+            host.invokeAction(databaseActionLocalIdV1(database.DATABASE_CAPTURE_STATUS_ACTION_ID_V1), { source: selected }, invocation);
+        const configure = (enabled: boolean) => host.invokeAction(databaseActionLocalIdV1(database.DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1), { project, enabled }, caller);
+        const launch = (selected: typeof source, otlpPort?: number) => owner.acquireLocalCapture({ enabled: true, projectScope: project,
+            ownerAccountId: caller.requesterAccount.accountId, physicalRootIdentity: `/physical/${selected.workspaceId}`,
+            partition: captureSourcePartition(selected, caller.requesterAccount.accountId), urls: [], otlpPort, signal: lifetime.signal });
+        let selected: Awaited<ReturnType<typeof launch>> | undefined, withoutBinding: Awaited<ReturnType<typeof launch>> | undefined;
+        try {
+            await expect(configure(true)).resolves.toMatchObject({ ok: true, enabled: true });
+            selected = await launch(source, 0);
+            withoutBinding = await launch(other);
+            expect(selected.endpoint).toBeDefined();
+            expect(await status(source)).not.toHaveProperty('restartRequired');
+            await expect(configure(false)).resolves.toMatchObject({ ok: true, enabled: false });
+            expect(await status(source)).toMatchObject({ ok: true, enabled: false, restartRequired: true });
+            expect(await status(other)).not.toHaveProperty('restartRequired');
+            expect(await status(source, { ...caller, requesterAccount: { accountId: 'another-account' } })).not.toHaveProperty('restartRequired');
+            await expect(configure(true)).resolves.toMatchObject({ ok: true, enabled: true });
+            expect(await status(source)).toMatchObject({ ok: true, enabled: true, restartRequired: true });
+            await selected.release();
+            expect(await status(source)).not.toHaveProperty('restartRequired');
+        } finally { await selected?.release(); await withoutBinding?.release(); lifetime.abort(); await running; await host.dispose(); fixture.close(); account.close(); }
+    });
+});

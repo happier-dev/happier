@@ -3,16 +3,17 @@ import type { PluginCompatibilityDiagnostic } from '@/plugins/validation/diagnos
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { createPluginContributionIdentity } from '@happier-dev/protocol/plugins/contribution-identity';
 import { qualifyPluginEventIdV1 } from '@happier-dev/protocol/plugins/events/v1';
+import type { PluginWebhookEndpointAuthoringSetupV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
+import { resolveProviderConnectedAccountDeclarationsV1 } from '@happier-dev/protocol/providers/contributions';
 
 import { buildPluginContributionIntrospectionQualifiedId } from '@/plugins/projection/introspection/project';
 import type { PluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
-import { resolveBuiltInContributions } from './resolveBuiltInContributions';
+import { readResolvedActionContribution } from './actions';
 import type {
     ResolvedActionContribution,
     ResolvedAccountCollectionContribution,
     ResolvedBrowserActionContribution,
     ResolvedBrowserTargetContribution,
-    ResolvedCommandContribution,
     ResolvedConnectedAccountDescriptorContribution,
     ResolvedContributionInputs,
     ResolvedContributionRegistry,
@@ -39,7 +40,6 @@ import type {
     ResolvedTranscriptActivityContribution,
     ResolvedStructuredMessageContribution,
     ResolvedSystemToolContribution,
-    ResolvedToolContribution,
     ResolvedComposerReferenceContribution,
     ResolvedSearchProviderContribution,
     ResolvedComposerAttachmentContribution,
@@ -49,13 +49,12 @@ import type {
     ResolvedUiSettingsPageV2Contribution,
     ResolvedUiTranslationBundleV2Contribution,
     ResolvedActivationTarget,
-    ResolvedVoiceModelPackContribution,
     ResolvedVoiceProviderContribution,
     ResolvedPluginContributionPointDeclaration,
     ResolvedTargetedPluginContributionDeclaration,
 } from './types';
 import { resolveAdmittedTargetedContributions } from './targetedContributions';
-import { resolveLocalSettingsDeclarations } from '@/plugins/settings/localSettingsContributions';
+import { isPluginAdmissionExclusion } from './normalize/admission';
 import {
     isExecutableManagedDependency,
     resolveExecutableManagedDependenciesRegistry,
@@ -163,6 +162,7 @@ export function createResolvedContributionRegistry(inputs: ResolvedContributionI
     const uiSettingsPagesV2: readonly ResolvedUiSettingsPageV2Contribution[] = Object.freeze([
         ...(inputs.uiSettingsPagesV2 ?? []),
     ]);
+    const uiListExtensionsV1 = freezeQualifiedContributions(inputs.uiListExtensionsV1 ?? []);
     const uiRenderersV2 = Object.freeze([...(inputs.uiRenderersV2 ?? [])]);
     assertUniquePluginUiBindings('destination', [...uiViewsV2, ...uiSettingsPagesV2]);
     assertUniquePluginUiBindings('renderer', uiRenderersV2);
@@ -183,7 +183,11 @@ export function createResolvedContributionRegistry(inputs: ResolvedContributionI
         inputs.composerRegions ?? [],
     );
     const inputAgents = inputs.agents ?? [];
-    const providers = Object.freeze([...(inputs.providers ?? [])].sort((left, right) =>
+    const providers = Object.freeze((inputs.providers ?? []).map(provider => (
+        provider.definition.connectedAccounts?.length
+            ? Object.freeze({ ...provider, connectedAccountDeclarations: resolveProviderConnectedAccountDeclarationsV1(provider) })
+            : provider
+    )).sort((left, right) =>
         buildQualifiedPluginContributionKey(left.identity).localeCompare(buildQualifiedPluginContributionKey(right.identity))
     ));
     const providersByContributionKey = new Map<string, ResolvedProviderContribution>();
@@ -197,8 +201,6 @@ export function createResolvedContributionRegistry(inputs: ResolvedContributionI
     const agentDefinitionsById = new Map<string, ResolvedAgentContribution>();
     const standaloneCatalogEntries = Object.freeze([...(inputs.catalogEntries ?? [])]);
     const actions = Object.freeze([...(inputs.actions ?? [])].sort(compareActionContributes));
-    const tools = Object.freeze([...(inputs.tools ?? [])].sort(compareToolContributes));
-    const commands = Object.freeze([...(inputs.commands ?? [])].sort(compareCommandContributes));
     const resources = Object.freeze([...(inputs.resources ?? [])].sort(compareResourceContributes));
     const promptAssets = Object.freeze([...(inputs.promptAssets ?? [])].sort(comparePromptAssetContributes));
     const structuredMessages = Object.freeze([...(inputs.structuredMessages ?? [])].sort(compareStructuredMessageContributes));
@@ -235,7 +237,6 @@ export function createResolvedContributionRegistry(inputs: ResolvedContributionI
     const scmBackends = scmBackendsResult.backends;
     const connectedAccountDescriptors = Object.freeze([...(inputs.connectedAccountDescriptors ?? [])].sort(compareConnectedAccountDescriptorContributes));
     const requestInterceptors = Object.freeze([...(inputs.requestInterceptors ?? [])].sort(compareRequestInterceptorContributes));
-    const voiceModelPacks = Object.freeze([...(inputs.voiceModelPacks ?? [])].sort(compareVoiceModelPackContributes));
     const roles = Object.freeze([...(inputs.roles ?? [])].sort((left, right) =>
         buildQualifiedPluginContributionKey(left.identity).localeCompare(buildQualifiedPluginContributionKey(right.identity))));
     const workflows = Object.freeze([...(inputs.workflows ?? [])].sort((left, right) =>
@@ -244,12 +245,28 @@ export function createResolvedContributionRegistry(inputs: ResolvedContributionI
         buildQualifiedPluginContributionKey(left.identity).localeCompare(buildQualifiedPluginContributionKey(right.identity))));
     const atmospherePictures = Object.freeze([...(inputs.atmospherePictures ?? [])].sort((left, right) =>
         buildQualifiedPluginContributionKey(left.identity).localeCompare(buildQualifiedPluginContributionKey(right.identity))));
+    const themes = Object.freeze([...(inputs.themes ?? [])].sort((left, right) =>
+        buildQualifiedPluginContributionKey(left.identity).localeCompare(buildQualifiedPluginContributionKey(right.identity))));
+    const sounds = freezeQualifiedContributions(inputs.sounds ?? []);
+    const botTemplates = freezeQualifiedContributions(inputs.botTemplates ?? []);
     const registrySources = freezeQualifiedContributions(inputs.registrySources ?? []);
+    const backupDestinations = freezeQualifiedContributions(inputs.backupDestinations ?? []);
+    const machineRoles = freezeQualifiedContributions(inputs.machineRoles ?? []);
+    const deploymentTargets = freezeQualifiedContributions(inputs.deploymentTargets ?? []);
+    const subjectKinds = freezeQualifiedContributions(inputs.subjectKinds ?? []);
+    const healthCheckKinds = freezeQualifiedContributions(inputs.healthCheckKinds ?? []);
+    const storeKinds = freezeQualifiedContributions(inputs.storeKinds ?? []);
+    const machineRecipes = freezeQualifiedContributions(inputs.machineRecipes ?? []);
+    const machineSetupPresets = freezeQualifiedContributions(inputs.machineSetupPresets ?? []);
     const languageServers = freezeQualifiedContributions(inputs.languageServers ?? []);
     const skills = freezeQualifiedContributions(inputs.skills ?? []);
     const dragSources = freezeQualifiedContributions(inputs.dragSources ?? []);
     const workItems = freezeQualifiedContributions(inputs.workItems ?? []);
     const machineProvisioners = freezeQualifiedContributions(inputs.machineProvisioners ?? []);
+    const accessProviders = freezeQualifiedContributions(inputs.accessProviders ?? []);
+    const accessProvidersByContributionKey = new Map(accessProviders.map((entry) => [
+        resolveQualifiedContributionRegistryKey(entry), entry,
+    ] as const));
     const machineProvisionersByContributionKey = new Map(machineProvisioners.map((entry) => [
         resolveQualifiedContributionRegistryKey(entry), entry,
     ] as const));
@@ -268,6 +285,7 @@ export function createResolvedContributionRegistry(inputs: ResolvedContributionI
         ...(inputs.targetedPluginContributions ?? []),
     ]);
     const targetedAdmission = resolveAdmittedTargetedContributions({
+        unavailablePlugins: inputs.unavailablePlugins,
         pluginContributionPoints,
         targetedPluginContributions,
         actions,
@@ -288,8 +306,6 @@ export function createResolvedContributionRegistry(inputs: ResolvedContributionI
     }
     const activationTargets = Object.freeze([...(inputs.activationTargets ?? [])].sort(compareActivationTargets));
     const actionsById = new Map<string, ResolvedActionContribution>();
-    const toolsById = new Map<string, ResolvedToolContribution>();
-    const commandsById = new Map<string, ResolvedCommandContribution>();
     const resourcesById = new Map<string, ResolvedResourceContribution>();
     const promptAssetsById = new Map<string, ResolvedPromptAssetContribution>();
     const structuredMessagesById = new Map<string, ResolvedStructuredMessageContribution>();
@@ -338,22 +354,6 @@ export function createResolvedContributionRegistry(inputs: ResolvedContributionI
             throw new Error(`Duplicate action contribution '${key}'`);
         }
         actionsById.set(key, action);
-    }
-
-    for (const tool of tools) {
-        const key = resolveContributionRegistryKey(tool);
-        if (toolsById.has(key)) {
-            throw new Error(`Duplicate tool contribution '${key}'`);
-        }
-        toolsById.set(key, tool);
-    }
-
-    for (const command of commands) {
-        const key = resolveContributionRegistryKey(command);
-        if (commandsById.has(key)) {
-            throw new Error(`Duplicate command contribution '${key}'`);
-        }
-        commandsById.set(key, command);
     }
 
     for (const resource of resources) {
@@ -411,7 +411,9 @@ export function createResolvedContributionRegistry(inputs: ResolvedContributionI
         browserActionsById.set(id, action);
     }
 
-    resolveLocalSettingsDeclarations({ settings });
+    // Manifest ingestion owns declaration shape. Settings consumers validate
+    // field schemas/defaults at their own boundary, where a bad contribution
+    // can be reported without preventing unrelated catalog families from loading.
     for (const setting of settings) {
         const key = resolveContributionRegistryKey(setting);
         if (settingsById.has(key)) {
@@ -448,6 +450,7 @@ export function createResolvedContributionRegistry(inputs: ResolvedContributionI
         events,
         actionsById,
         occurrenceIdsByPluginId,
+        pluginDeclarations: inputs.pluginDeclarations,
     });
 
     for (const profile of executionRunProfiles) {
@@ -494,6 +497,7 @@ export function createResolvedContributionRegistry(inputs: ResolvedContributionI
         openableContentViewers,
         uiSettingsGroupsV2,
         uiSettingsPagesV2,
+        uiListExtensionsV1,
         uiRenderersV2,
         uiTranslationsV2,
         composerReferences,
@@ -504,8 +508,6 @@ export function createResolvedContributionRegistry(inputs: ResolvedContributionI
         agents: inputAgents,
         providers,
         actions,
-        tools,
-        commands,
         resources,
         promptAssets,
         structuredMessages,
@@ -528,16 +530,28 @@ export function createResolvedContributionRegistry(inputs: ResolvedContributionI
         scmBackends,
         connectedAccountDescriptors,
         requestInterceptors,
-        voiceModelPacks,
         roles,
         workflows,
+        botTemplates,
         inputTypes,
         atmospherePictures,
+        sounds,
+        themes,
         registrySources,
+        backupDestinations,
+        machineRoles,
+        deploymentTargets,
+        subjectKinds,
+        healthCheckKinds,
+        storeKinds,
+        machineRecipes,
+        machineSetupPresets,
         languageServers,
         skills,
         machineProvisioners,
         machineProvisionersByContributionKey: Object.freeze(machineProvisionersByContributionKey),
+        accessProviders,
+        accessProvidersByContributionKey: Object.freeze(accessProvidersByContributionKey),
         dragSources,
         workItems,
         dropTargets,
@@ -545,17 +559,18 @@ export function createResolvedContributionRegistry(inputs: ResolvedContributionI
         accountCollections,
         pluginContributionPoints,
         targetedPluginContributions,
+        unavailablePlugins: inputs.unavailablePlugins,
         readAdmittedTargetedContributions(request) {
             return targetedAdmission.read(request);
         },
         activationTargets,
         pluginDeclarations: inputs.pluginDeclarations,
+        pluginEnablementById: inputs.pluginEnablementById,
+        unavailableAgentPluginsByBackendId: inputs.unavailableAgentPluginsByBackendId,
         materializationIdsByPluginId,
         immutableGenerationIdsByPluginId,
         occurrenceIdsByPluginId,
         actionsById: Object.freeze(actionsById),
-        toolsById: Object.freeze(toolsById),
-        commandsById: Object.freeze(commandsById),
         resourcesById: Object.freeze(resourcesById),
         promptAssetsById: Object.freeze(promptAssetsById),
         structuredMessagesById: Object.freeze(structuredMessagesById),
@@ -621,7 +636,7 @@ function resolveCurrentAutomationEventAction(params: Readonly<{
         localId: actionRef.localId,
     });
     const id = buildQualifiedPluginContributionKey(identity);
-    const action = params.actionsById.get(id);
+    const action = readResolvedActionContribution(params, identity);
     const actionOccurrenceId = action?.pluginId
         ? params.occurrenceIdsByPluginId[action.pluginId] ?? null
         : null;
@@ -658,7 +673,20 @@ function deriveAutomationEligibleEvents(params: Readonly<{
     events: readonly ResolvedEventContribution[];
     actionsById: ReadonlyMap<string, ResolvedActionContribution>;
     occurrenceIdsByPluginId: Readonly<Record<string, PluginRuntimeOccurrenceId>>;
+    pluginDeclarations: ResolvedContributionInputs['pluginDeclarations'];
 }>): readonly ResolvedAutomationEligibleEvent[] {
+    const webhookSetups = new Map<string, PluginWebhookEndpointAuthoringSetupV1>();
+    for (const declaration of params.pluginDeclarations ?? []) {
+        for (const webhook of declaration.manifest.contributes.webhooks ?? []) {
+            if (webhook.verifier.routing !== 'accountEndpoint') continue;
+            webhookSetups.set(buildQualifiedPluginContributionKey(createPluginContributionIdentity({
+                pluginId: declaration.pluginId,
+                localId: webhook.id,
+            })), webhook.verifier.kind === 'capabilityUrl_v1'
+                ? { kind: 'capabilityUrlV1' }
+                : { kind: 'accountEndpointV1', credential: 'serverGenerated' });
+        }
+    }
     const eligible: ResolvedAutomationEligibleEvent[] = [];
     for (const event of params.events) {
         if (event.definition.kind !== 'event' || event.definition.automation?.eligible !== true) continue;
@@ -686,6 +714,10 @@ function deriveAutomationEligibleEvents(params: Readonly<{
         });
         if (!eventTitle || !setupAction) continue;
         const eventIdentity = createPluginContributionIdentity({ pluginId, localId });
+        const webhookRef = event.definition.automation.source.webhookContributionRef;
+        const webhookEndpointSetup = webhookRef
+            ? webhookSetups.get(buildQualifiedPluginContributionKey(webhookRef))
+            : undefined;
         const historyGapResetAction = resolveCurrentAutomationEventAction({
             actionRef: event.definition.automation.source.historyGapResetActionRef,
             pluginId,
@@ -700,12 +732,18 @@ function deriveAutomationEligibleEvents(params: Readonly<{
                 occurrenceId,
                 title: eventTitle,
                 description: readEventPresentationText(event.definition.description),
+                ...(typeof event.definition.title === 'object' || typeof event.definition.description === 'object'
+                    ? { localizedPresentation: Object.freeze({
+                        title: event.definition.title,
+                        ...(event.definition.description === undefined ? {} : { description: event.definition.description }),
+                    }) } : {}),
                 ...(event.definition.payloadSchema === undefined
                     ? {}
                     : { payloadSchema: event.definition.payloadSchema }),
                 automation: event.definition.automation,
             }),
             setupAction,
+            ...(webhookEndpointSetup === undefined ? {} : { webhookEndpointSetup }),
             ...(historyGapResetAction === null ? {} : { historyGapResetAction }),
         }));
     }
@@ -944,46 +982,52 @@ function resolveScmBackendContributions(
     };
 }
 
-/**
- * The immutable built-in contribution snapshot.
- *
- * This is built exactly once from the generated bundled declarations and never
- * mutated afterwards. It is the only registry that candidate preparation and
- * cold built-in consumers may read: there is no module-global "primed" cache
- * that a standalone CLI merge could silently overwrite for every other
- * consumer. Callers that need installed-plugin contributions build an explicit
- * ephemeral merged snapshot via `resolveMergedContributionRegistry` (standalone
- * CLI) or read the reload controller's active registry via
- * `readCurrentContributionRegistry` — no authority is cached across reloads.
- */
-let builtInResolvedContributionRegistry: ResolvedContributionRegistry | null = null;
+export { resolveMergedContributionRegistry } from './merged';
 
-export function getResolvedContributionRegistry(): ResolvedContributionRegistry {
-    builtInResolvedContributionRegistry ??= Object.freeze(
-        createResolvedContributionRegistry(resolveBuiltInContributions()),
-    );
-    return builtInResolvedContributionRegistry;
-}
-
-export async function resolveMergedContributionRegistry(
-    params?: Readonly<{ happyHomeDir?: string }>,
-): Promise<ResolvedContributionRegistry> {
-    // Bundled declarations are already admitted for this process. Reuse their
-    // immutable projection; only installed-plugin inputs need a fresh read.
-    const builtIn = getResolvedContributionRegistry();
-    const { resolvePluginContributes } = await import('./resolvePluginContributions');
-    const plugin = await resolvePluginContributes({
-        happyHomeDir: params?.happyHomeDir,
-        existingAgentIds: new Set(builtIn.agents.map((agent) => agent.id)),
-    });
-
-    return createMergedContributionRegistry(plugin, builtIn);
+export function selectPluginContributionInputs(
+    registry: ResolvedContributionInputs,
+    includePlugin: (pluginId: string | undefined) => boolean,
+): ResolvedContributionInputs {
+    const filtered = Object.fromEntries(Object.entries(registry).map(([key, value]) => {
+        if (Array.isArray(value)) {
+            return [key, Object.freeze(value.filter((entry: unknown) => includePlugin(
+                entry && typeof entry === 'object' && 'pluginId' in entry && typeof entry.pluginId === 'string'
+                    ? entry.pluginId
+                    : undefined,
+            )))];
+        }
+        if (
+            value
+            && typeof value === 'object'
+            && (key === 'pluginDiagnosticsByPluginId'
+                || key === 'pluginEnablementById'
+                || key === 'materializationIdsByPluginId'
+                || key === 'immutableGenerationIdsByPluginId'
+                || key === 'occurrenceIdsByPluginId')
+        ) {
+            return [key, Object.freeze(Object.fromEntries(
+                Object.entries(value).filter(([entryPluginId]) => includePlugin(entryPluginId)),
+            ))];
+        }
+        if (key === 'unavailableAgentPluginsByBackendId' && value && typeof value === 'object') {
+            return [key, Object.freeze(Object.fromEntries(Object.entries(registry.unavailableAgentPluginsByBackendId ?? {})
+                .filter(([, unavailable]) => includePlugin(unavailable.pluginId))))];
+        }
+        return [key, value];
+    }));
+    // This boundary mechanically selects plugin-owned entries without changing their shapes.
+    return filtered as ResolvedContributionInputs;
 }
 
 export function createMergedContributionRegistry(
     plugin: ResolvedContributionInputs,
-    builtIn: ResolvedContributionInputs = getResolvedContributionRegistry(),
+    fallback: ResolvedContributionInputs,
 ): ResolvedContributionRegistry {
+    const selectedPluginIds = new Set((plugin.pluginDeclarations ?? []).map(declaration => declaration.pluginId));
+    for (const [pluginId, diagnostics] of Object.entries(plugin.pluginDiagnosticsByPluginId ?? {})) {
+        if (diagnostics.some(isPluginAdmissionExclusion)) selectedPluginIds.add(pluginId);
+    }
+    const builtIn = selectPluginContributionInputs(fallback, pluginId => pluginId === undefined || !selectedPluginIds.has(pluginId));
     return createResolvedContributionRegistry({
         introspectionContributions: Object.freeze([
             ...(builtIn.introspectionContributions ?? []),
@@ -993,8 +1037,6 @@ export function createMergedContributionRegistry(
         providers: Object.freeze([...(builtIn.providers ?? []), ...(plugin.providers ?? [])]),
         catalogEntries: Object.freeze([...(builtIn.catalogEntries ?? []), ...(plugin.catalogEntries ?? [])]),
         actions: Object.freeze([...(builtIn.actions ?? []), ...(plugin.actions ?? [])]),
-        tools: Object.freeze([...(builtIn.tools ?? []), ...(plugin.tools ?? [])]),
-        commands: Object.freeze([...(builtIn.commands ?? []), ...(plugin.commands ?? [])]),
         resources: Object.freeze([...(builtIn.resources ?? []), ...(plugin.resources ?? [])]),
         promptAssets: Object.freeze([...(builtIn.promptAssets ?? []), ...(plugin.promptAssets ?? [])]),
         uiViewsV2: Object.freeze([...(builtIn.uiViewsV2 ?? []), ...(plugin.uiViewsV2 ?? [])]),
@@ -1010,6 +1052,7 @@ export function createMergedContributionRegistry(
             ...(builtIn.uiSettingsPagesV2 ?? []),
             ...(plugin.uiSettingsPagesV2 ?? []),
         ]),
+        uiListExtensionsV1: Object.freeze([...(builtIn.uiListExtensionsV1 ?? []), ...(plugin.uiListExtensionsV1 ?? [])]),
         uiRenderersV2: Object.freeze([...(builtIn.uiRenderersV2 ?? []), ...(plugin.uiRenderersV2 ?? [])]),
         uiTranslationsV2: Object.freeze([...(builtIn.uiTranslationsV2 ?? []), ...(plugin.uiTranslationsV2 ?? [])]),
         composerReferences: Object.freeze([
@@ -1054,15 +1097,26 @@ export function createMergedContributionRegistry(
         scmHostingProviders: Object.freeze([...(builtIn.scmHostingProviders ?? []), ...(plugin.scmHostingProviders ?? [])]),
         scmBackends: Object.freeze([...(builtIn.scmBackends ?? []), ...(plugin.scmBackends ?? [])]),
         connectedAccountDescriptors: Object.freeze([...(builtIn.connectedAccountDescriptors ?? []), ...(plugin.connectedAccountDescriptors ?? [])]),
-        voiceModelPacks: Object.freeze([...(builtIn.voiceModelPacks ?? []), ...(plugin.voiceModelPacks ?? [])]),
         roles: Object.freeze([...(builtIn.roles ?? []), ...(plugin.roles ?? [])]),
         workflows: Object.freeze([...(builtIn.workflows ?? []), ...(plugin.workflows ?? [])]),
+        botTemplates: Object.freeze([...(builtIn.botTemplates ?? []), ...(plugin.botTemplates ?? [])]),
         inputTypes: Object.freeze([...(builtIn.inputTypes ?? []), ...(plugin.inputTypes ?? [])]),
         atmospherePictures: Object.freeze([...(builtIn.atmospherePictures ?? []), ...(plugin.atmospherePictures ?? [])]),
+        sounds: Object.freeze([...(builtIn.sounds ?? []), ...(plugin.sounds ?? [])]),
+        themes: Object.freeze([...(builtIn.themes ?? []), ...(plugin.themes ?? [])]),
         registrySources: Object.freeze([...(builtIn.registrySources ?? []), ...(plugin.registrySources ?? [])]),
+        backupDestinations: Object.freeze([...(builtIn.backupDestinations ?? []), ...(plugin.backupDestinations ?? [])]),
+        machineRoles: Object.freeze([...(builtIn.machineRoles ?? []), ...(plugin.machineRoles ?? [])]),
+        deploymentTargets: Object.freeze([...(builtIn.deploymentTargets ?? []), ...(plugin.deploymentTargets ?? [])]),
+        subjectKinds: Object.freeze([...(builtIn.subjectKinds ?? []), ...(plugin.subjectKinds ?? [])]),
+        healthCheckKinds: Object.freeze([...(builtIn.healthCheckKinds ?? []), ...(plugin.healthCheckKinds ?? [])]),
+        storeKinds: Object.freeze([...(builtIn.storeKinds ?? []), ...(plugin.storeKinds ?? [])]),
+        machineRecipes: Object.freeze([...(builtIn.machineRecipes ?? []), ...(plugin.machineRecipes ?? [])]),
+        machineSetupPresets: Object.freeze([...(builtIn.machineSetupPresets ?? []), ...(plugin.machineSetupPresets ?? [])]),
         languageServers: Object.freeze([...(builtIn.languageServers ?? []), ...(plugin.languageServers ?? [])]),
         skills: Object.freeze([...(builtIn.skills ?? []), ...(plugin.skills ?? [])]),
         machineProvisioners: Object.freeze([...(builtIn.machineProvisioners ?? []), ...(plugin.machineProvisioners ?? [])]),
+        accessProviders: Object.freeze([...(builtIn.accessProviders ?? []), ...(plugin.accessProviders ?? [])]),
         dragSources: Object.freeze([...(builtIn.dragSources ?? []), ...(plugin.dragSources ?? [])]),
         workItems: Object.freeze([...(builtIn.workItems ?? []), ...(plugin.workItems ?? [])]),
         dropTargets: Object.freeze([...(builtIn.dropTargets ?? []), ...(plugin.dropTargets ?? [])]),
@@ -1078,6 +1132,9 @@ export function createMergedContributionRegistry(
         ]),
         activationTargets: Object.freeze([...(builtIn.activationTargets ?? []), ...(plugin.activationTargets ?? [])]),
         pluginDeclarations: Object.freeze([...(builtIn.pluginDeclarations ?? []), ...(plugin.pluginDeclarations ?? [])]),
+        unavailablePlugins: Object.freeze([...(builtIn.unavailablePlugins ?? []), ...(plugin.unavailablePlugins ?? [])]),
+        pluginEnablementById: Object.freeze({ ...(fallback.pluginEnablementById ?? {}), ...(plugin.pluginEnablementById ?? {}) }),
+        unavailableAgentPluginsByBackendId: Object.freeze({ ...(fallback.unavailableAgentPluginsByBackendId ?? {}), ...(plugin.unavailableAgentPluginsByBackendId ?? {}) }),
         materializationIdsByPluginId: Object.freeze({
             ...(builtIn.materializationIdsByPluginId ?? {}),
             ...(plugin.materializationIdsByPluginId ?? {}),
@@ -1110,30 +1167,6 @@ function assertAgentContributionAligned(agent: ResolvedAgentContribution): void 
 }
 
 function compareActionContributes(left: ResolvedActionContribution, right: ResolvedActionContribution): number {
-    if (left.definition.id !== right.definition.id) {
-        return left.definition.id.localeCompare(right.definition.id);
-    }
-    const leftPluginId = left.pluginId ?? '';
-    const rightPluginId = right.pluginId ?? '';
-    if (leftPluginId !== rightPluginId) {
-        return leftPluginId.localeCompare(rightPluginId);
-    }
-    return (left.manifestPath ?? '').localeCompare(right.manifestPath ?? '');
-}
-
-function compareToolContributes(left: ResolvedToolContribution, right: ResolvedToolContribution): number {
-    if (left.definition.id !== right.definition.id) {
-        return left.definition.id.localeCompare(right.definition.id);
-    }
-    const leftPluginId = left.pluginId ?? '';
-    const rightPluginId = right.pluginId ?? '';
-    if (leftPluginId !== rightPluginId) {
-        return leftPluginId.localeCompare(rightPluginId);
-    }
-    return (left.manifestPath ?? '').localeCompare(right.manifestPath ?? '');
-}
-
-function compareCommandContributes(left: ResolvedCommandContribution, right: ResolvedCommandContribution): number {
     if (left.definition.id !== right.definition.id) {
         return left.definition.id.localeCompare(right.definition.id);
     }
@@ -1355,21 +1388,9 @@ function compareConnectedAccountDescriptorContributes(
     return left.definition.id.localeCompare(right.definition.id);
 }
 
-function compareVoiceModelPackContributes(
-    left: ResolvedVoiceModelPackContribution,
-    right: ResolvedVoiceModelPackContribution,
-): number {
-    return buildQualifiedPluginContributionKey(left.identity)
-        .localeCompare(buildQualifiedPluginContributionKey(right.identity));
-}
-
 function compareExecutionRunProfileContributes(
     left: ResolvedExecutionRunProfileContribution,
     right: ResolvedExecutionRunProfileContribution,
 ): number {
     return left.definition.id.localeCompare(right.definition.id);
-}
-
-export function getBuiltInCatalogEntries(): Record<CatalogAgentId, AgentCatalogEntry> {
-    return getResolvedContributionRegistry().catalogEntriesById as Record<CatalogAgentId, AgentCatalogEntry>;
 }

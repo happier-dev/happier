@@ -1,7 +1,12 @@
+import { SAVED_HEALTH_ALERT_TEST_ACTION_ID, WEBHOOK_NOTIFICATION_TEST_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
 import type { CliActionDepsParams } from './types';
 import type { postWebhookJsonAsync, WebhookDestinationAdmissionError } from '@/notifications/activity/sendWebhookActivityNotification';
 import { randomUUID } from 'node:crypto';
-import type { ActionExecutorDeps } from '@happier-dev/protocol';
+import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import type { NotificationAttachment } from '@happier-dev/plugin-sdk/notifications';
+import { resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { configuration } from '@/configuration';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { fetchSessionById } from '@/session/transport/http/sessionsHttp';
@@ -9,14 +14,14 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { PushNotificationClient } from '@/api/pushNotifications';
 import type { dispatchActivityNotificationAsync, listActivityNotificationChannels, NotificationChannelCatalogUnavailableError } from '@/notifications/activity/dispatchActivityNotification';
 import type { hydrateNotificationChannelCatalogForActiveAccount, hydrateNotificationChannelCatalogForOperation } from '@/settings/notifications/hydrateNotificationChannelCatalog';
-import type { createSavedSecretMaterializerFromSnapshotV1, SavedSecretResolutionError } from '@/settings/secrets/savedSecretCatalog';
+import type { SavedSecretResolutionError } from '@/settings/secrets/savedSecretCatalog';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken, isActiveAccountSettingsSnapshotLifetimeCurrent } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
-export function createCliNotificationActionDeps(
-  params: Pick<CliActionDepsParams, 'credentials' | 'savedSecretOperationContext' | 'serverHttpBaseUrl' | 'serverId' | 'isCredentialCurrent' | 'resolvePluginNotifications'>,
-  workflowAction: ActionExecutorDeps['workflowAction'] | null,
-): Pick<ActionExecutorDeps, 'notificationChannelsList' | 'webhookCall' | 'notificationsNotifyMe'> {
-  const readNotificationContext = async (signal?: AbortSignal) => {
+type CliNotificationCatalogHost = Pick<CliActionDepsParams, 'credentials' | 'savedSecretOperationContext' | 'serverHttpBaseUrl' | 'serverId' | 'isCredentialCurrent' | 'resolvePluginNotifications'>;
+
+/** Shared Account-custody catalog owner for Actions, saved alert setup and Readiness. */
+export function createCliNotificationCatalogForHost(params: CliNotificationCatalogHost) {
+  const readNotificationContext = async (signal?: AbortSignal, options?: Readonly<{ maintainSource?: false }>) => {
     const credentials = params.credentials;
     if (!credentials) {
       const { NotificationChannelCatalogUnavailableError } = await import("@/notifications/activity/dispatchActivityNotification");
@@ -47,14 +52,16 @@ export function createCliNotificationActionDeps(
     if (!snapshot.notificationChannelCatalog || snapshot.notificationChannelCatalog.status === 'loading') {
       if (operation) {
         const { hydrateNotificationChannelCatalogForOperation } = await import("@/settings/notifications/hydrateNotificationChannelCatalog");
-        const catalog = await hydrateNotificationChannelCatalogForOperation({ operationContext: operation, signal, assertCurrent });
+        const catalog = await hydrateNotificationChannelCatalogForOperation({ operationContext: operation, signal, assertCurrent,
+          maintainSource: options?.maintainSource });
         if (catalog.status === 'unavailable' && catalog.reason === 'scope-retired') {
           const { NotificationChannelCatalogUnavailableError } = await import("@/notifications/activity/dispatchActivityNotification");
           throw new NotificationChannelCatalogUnavailableError('scope-retired');
         }
       } else {
         const { hydrateNotificationChannelCatalogForActiveAccount } = await import("@/settings/notifications/hydrateNotificationChannelCatalog");
-        await runWithServerHttpBaseUrl(home, () => hydrateNotificationChannelCatalogForActiveAccount({ credentials, scopeKey, lifetimeToken, signal }));
+        await runWithServerHttpBaseUrl(home, () => hydrateNotificationChannelCatalogForActiveAccount({ credentials, scopeKey, lifetimeToken, signal,
+          maintainSource: options?.maintainSource }));
       }
       await assertCurrent();
       snapshot = readSnapshot();
@@ -64,10 +71,8 @@ export function createCliNotificationActionDeps(
       throw new NotificationChannelCatalogUnavailableError('scope-retired');
     }
     const captured = snapshot;
-    const { createSavedSecretMaterializerFromSnapshotV1 } = await import("@/settings/secrets/savedSecretCatalog");
     return { settings: captured.settings, notificationChannelCatalog: captured.notificationChannelCatalog ?? { status: 'loading' as const },
-      savedSecretMaterializer: createSavedSecretMaterializerFromSnapshotV1(captured,
-        operation ? { isCurrent: () => operation.readSnapshot() === captured } : undefined), isCurrent };
+      ...(operation ? { operationContext: operation } : {}), isCurrent };
   };
   const notificationFailure = async (error: unknown) => {
     const [{ NotificationChannelCatalogUnavailableError }, { SavedSecretResolutionError }] = await Promise.all([import("@/notifications/activity/dispatchActivityNotification"), import("@/settings/secrets/savedSecretCatalog")]);
@@ -77,14 +82,16 @@ export function createCliNotificationActionDeps(
       errorCode: error.code, error: 'Notification signing material is unavailable', details: { reason: error.status } };
     throw error;
   };
-  return {
-    notificationChannelsList: async (context) => {
+  const readChannels = async (context: Parameters<NonNullable<ActionExecutorDeps['notificationChannelsList']>>[0],
+    options?: Readonly<{ maintainSource?: false }>): Promise<Readonly<{
+      items: Awaited<ReturnType<typeof listActivityNotificationChannels>>;
+    }> | ActionExecuteFailure> => {
       if (!params.credentials) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       context.signal?.throwIfAborted();
       try {
         const { PushNotificationClient } = await import("@/api/pushNotifications");
         const { listActivityNotificationChannels } = await import("@/notifications/activity/dispatchActivityNotification");
-        const items = await listActivityNotificationChannels({ ...await readNotificationContext(context.signal),
+        const items = await listActivityNotificationChannels({ ...await readNotificationContext(context.signal, options),
           pushTokenReader: new PushNotificationClient(params.credentials.token,
             params.savedSecretOperationContext?.serverHttpBaseUrl ?? params.serverHttpBaseUrl,
             params.serverId ?? configuration.activeServerId),
@@ -92,7 +99,75 @@ export function createCliNotificationActionDeps(
         context.signal?.throwIfAborted();
         return { items };
       } catch (error) { return notificationFailure(error); }
+  };
+  return { readContext: readNotificationContext, readChannels, projectFailure: notificationFailure };
+}
+
+export function createCliNotificationActionDeps(
+  params: CliNotificationCatalogHost,
+  workflowAction: ActionExecutorDeps['workflowAction'] | null,
+): Pick<ActionExecutorDeps, 'notificationChannelsList' | 'webhookCall' | 'notificationsNotifyMe' | 'notificationConfigurationAction' | 'prepareNotificationTestApproval'> {
+  const forCaller = (context: ActionExecutorContext) => {
+    const credentials = params.savedSecretOperationContext?.credentials ?? params.credentials;
+    if (!credentials) return createCliNotificationActionDepsForHost(params, workflowAction);
+    const custody = resolveRequesterSavedSecretActionCustody({ credentials,
+      authorization: context.externalActionExecutionAuthorization, operationContext: params.savedSecretOperationContext });
+    return createCliNotificationActionDepsForHost({ ...params, credentials: custody.credentials,
+      savedSecretOperationContext: custody.operation,
+      serverHttpBaseUrl: custody.operation?.serverHttpBaseUrl ?? params.serverHttpBaseUrl,
+      // The admitted requester operation owns its lifetime, independently of the daemon Account.
+      isCredentialCurrent: context.externalActionExecutionAuthorization ? undefined : params.isCredentialCurrent,
+    }, workflowAction);
+  };
+  const host = createCliNotificationActionDepsForHost(params, workflowAction);
+  return { ...host,
+    notificationChannelsList: async context => forCaller(context).notificationChannelsList!(context),
+    notificationsNotifyMe: async (input, context) => forCaller(context).notificationsNotifyMe!(input, context),
+    notificationConfigurationAction: async args => forCaller(args.context).notificationConfigurationAction!(args),
+    prepareNotificationTestApproval: async args => forCaller(args.context).prepareNotificationTestApproval!(args),
+  };
+}
+
+function createCliNotificationActionDepsForHost(
+  params: CliNotificationCatalogHost,
+  workflowAction: ActionExecutorDeps['workflowAction'] | null,
+): Pick<ActionExecutorDeps, 'notificationChannelsList' | 'webhookCall' | 'notificationsNotifyMe' | 'notificationConfigurationAction' | 'prepareNotificationTestApproval'> {
+  const { readContext: readNotificationContext, readChannels, projectFailure: notificationFailure } = createCliNotificationCatalogForHost(params);
+  return {
+    prepareNotificationTestApproval: async ({ input, context }) => {
+      if (!params.credentials) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
+      const { createSavedHealthAlertTestApprovalForHost } = await import('@/notifications/activity/savedHealthAlertDelivery');
+      return createSavedHealthAlertTestApprovalForHost({ credentials: params.credentials,
+        serverId: params.serverId ?? configuration.activeServerId,
+        serverHttpBaseUrl: params.savedSecretOperationContext?.serverHttpBaseUrl ?? params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
+      })(input, context);
     },
+    notificationConfigurationAction: async ({ actionId, input, context }) => {
+      if (actionId === SAVED_HEALTH_ALERT_TEST_ACTION_ID) {
+        if (!params.credentials) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
+        const [{ createSavedHealthAlertTestForHost }, { NotificationConfigurationActionInputSchemas }] = await Promise.all([
+          import('@/notifications/activity/savedHealthAlertDelivery'),
+          import('@happier-dev/protocol/actions/notificationConfigurationActionFamily'),
+        ]);
+        return createSavedHealthAlertTestForHost({ credentials: params.credentials,
+          serverId: params.serverId ?? configuration.activeServerId,
+          serverHttpBaseUrl: params.savedSecretOperationContext?.serverHttpBaseUrl ?? params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
+        })(NotificationConfigurationActionInputSchemas[actionId].parse(input), context);
+      }
+      if (actionId !== WEBHOOK_NOTIFICATION_TEST_ACTION_ID) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+      const { NotificationConfigurationActionInputSchemas } = await import('@happier-dev/protocol/actions/notificationConfigurationActionFamily');
+      const { channelId } = NotificationConfigurationActionInputSchemas[actionId].parse(input);
+      const { testWebhookActivityNotificationAsync } = await import('@/notifications/activity/testWebhookActivityNotification');
+      try {
+        return await testWebhookActivityNotificationAsync({ ...await readNotificationContext(context.signal), channelId, signal: context.signal });
+      } catch (error) {
+        context.signal?.throwIfAborted();
+        const { NotificationChannelCatalogUnavailableError } = await import('@/notifications/activity/dispatchActivityNotification');
+        if (error instanceof NotificationChannelCatalogUnavailableError) return { status: 'refused', reason: 'catalog_unavailable' };
+        throw error;
+      }
+    },
+    notificationChannelsList: readChannels,
     webhookCall: async (input, context) => {
       context.signal?.throwIfAborted();
       let result: Awaited<ReturnType<typeof postWebhookJsonAsync>>;
@@ -125,14 +200,18 @@ export function createCliNotificationActionDeps(
         }
       } else if (input.open?.kind === 'workflow_run') {
         if (!workflowAction) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
-        const visible = await workflowAction({ actionId: 'workflow.run.get', input: { runId: input.open.runId }, context });
+        const visible = await workflowAction({ actionId: 'workflow.run.get', input: { runId: input.open.runId, includeUsage: false }, context });
         if ('errorCode' in visible && visible.ok === false) return visible;
       }
       context.signal?.throwIfAborted();
       try {
       const { PushNotificationClient } = await import("@/api/pushNotifications");
       const { dispatchActivityNotificationAsync } = await import("@/notifications/activity/dispatchActivityNotification");
-      return await dispatchActivityNotificationAsync({
+      const attachments: readonly NotificationAttachment[] | undefined = input.attachments?.map(attachment => ({
+        ...(attachment.cid === undefined ? {} : { cid: attachment.cid }),
+        filename: attachment.filename, mime: attachment.mime, bytes: decodeBase64(attachment.bytesBase64),
+      }));
+      const delivery = await dispatchActivityNotificationAsync({
         ...await readNotificationContext(context.signal),
         expoPushSender: new PushNotificationClient(params.credentials.token,
           params.savedSecretOperationContext?.serverHttpBaseUrl ?? params.serverHttpBaseUrl,
@@ -141,9 +220,17 @@ export function createCliNotificationActionDeps(
         ...(input.channels ? { channels: input.channels } : {}),
         event: { topic: 'notify_me', message: input.message,
           ...(input.title !== undefined ? { title: input.title } : {}),
+          ...(input.html !== undefined ? { html: input.html } : {}),
+          ...(attachments === undefined ? {} : { attachments }),
           ...(input.open ? { open: input.open } : {}),
           ...(context.actionRequestId ? { actionRequestId: context.actionRequestId } : {}) },
       });
+      if (delivery.attemptedChannels > 0 && delivery.deliveredChannels === 0) {
+        return { ok: false, errorCode: 'notification_delivery_unavailable',
+          error: 'No notification destination confirmed delivery. Check your notification destinations and their configuration.',
+          details: delivery };
+      }
+      return delivery;
       } catch (error) { return notificationFailure(error); }
     },
   };

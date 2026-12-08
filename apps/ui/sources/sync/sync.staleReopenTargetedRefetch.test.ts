@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { buildSessionMessageObservationFactsV1 } from '@happier-dev/protocol';
+import { buildSessionMessageObservationFactsV1 } from '@happier-dev/protocol/sessions';
 
 // C6/D2a (stale-reopen targeted refetch): when a session becomes visible with stale-message
 // markers (rows edited while hidden), onSessionVisible must refetch only the stale region and
@@ -310,38 +310,6 @@ describe('sync stale-reopen targeted refetch (C6/D2a)', () => {
 
     afterEach(() => vi.unstubAllGlobals());
 
-    it('preserves loaded older history when reopening a session with a single stale row', async () => {
-        const { sync } = await seedLoadedHistorySession();
-        const syncForTest = sync as unknown as SyncStaleReopenTestAccess;
-
-        const before = storage.getState().sessionMessages[SESSION_ID];
-        const historyCountBefore = before?.messageIdsOldestFirst.length ?? 0;
-        expect(historyCountBefore).toBe(20);
-
-        // One row (seq 15) was edited while the session was hidden.
-        syncForTest.markSessionTranscriptStale(SESSION_ID, {
-            updateType: 'message-updated',
-            seq: 15,
-            messageId: 'mm15',
-        });
-
-        sync.onSessionVisible(SESSION_ID);
-        await sync.refreshSessionMessages(SESSION_ID);
-        await expect.poll(() => messagesRequestPaths().some((path) => path.includes('afterSeq=14'))).toBe(true);
-        await expect.poll(() => storage.getState().isSessionCatchingUpNewer(SESSION_ID)).toBe(false);
-
-        const after = storage.getState().sessionMessages[SESSION_ID];
-        // The transcript is NOT destructively wiped: it stays loaded and keeps its full history.
-        expect(after?.isLoaded).toBe(true);
-        expect(after?.messageIdsOldestFirst.length).toBe(historyCountBefore);
-
-        // The refetch is scoped to the stale region (newer-from just below the stale seq),
-        // never a full-transcript snapshot reset.
-        const paths = messagesRequestPaths();
-        expect(paths.length).toBeGreaterThanOrEqual(1);
-        expect(paths.some((path) => path.includes('afterSeq=14'))).toBe(true);
-    });
-
     it('keeps stale markers retryable when the targeted refetch fails transiently', async () => {
         const { sync } = await seedLoadedHistorySession();
         const syncForTest = sync as unknown as SyncStaleReopenTestAccess;
@@ -472,9 +440,13 @@ describe('sync stale-reopen targeted refetch (C6/D2a)', () => {
         });
 
         // The AccountChange producer replaces earlier session hints, not an identity-complete edit journal.
-        await syncForTest.repairSessionTranscriptRevision({
-            sessionId: SESSION_ID, minSeq: 5, messageIds: ['mm5'], messageSeqs: { mm5: 5 },
-        });
+        // The transcript is being viewed, so the revision is repaired now rather than deferred to open.
+        markSessionSurfaceVisible(SESSION_ID);
+        try {
+            await syncForTest.repairSessionTranscriptRevision({
+                sessionId: SESSION_ID, minSeq: 5, messageIds: ['mm5'], messageSeqs: { mm5: 5 },
+            });
+        } finally { markSessionSurfaceHidden(SESSION_ID); }
 
         expect(readStoredTranscriptText('mm15')).toBe('coalesced edit');
         expect(readStoredSessionMessages(storage.getState(), SESSION_ID)).toHaveLength(20);
@@ -614,7 +586,7 @@ describe('sync stale-reopen targeted refetch (C6/D2a)', () => {
         expect(readStoredSessionMessages(storage.getState(), SESSION_ID)).toEqual([]);
     });
 
-    it.each(['success', 'failure'] as const)('keeps catch-up active until a hidden-edit repair settles with %s after the tail probe', async (outcome) => {
+    it.each(['success', 'failure'] as const)('keeps catch-up active until a hidden-edit repair settles with %s without a redundant tail probe', async (outcome) => {
         const { sync } = await seedLoadedHistorySession();
         const syncForTest = sync as unknown as SyncStaleReopenTestAccess;
         const oldRow = readStoredSessionMessages(storage.getState(), SESSION_ID)
@@ -645,9 +617,9 @@ describe('sync stale-reopen targeted refetch (C6/D2a)', () => {
         try {
             sync.onSessionVisible(SESSION_ID);
             await sync.refreshSessionMessages(SESSION_ID);
-            expect(messagesRequestPaths().filter((path) => path.includes('afterSeq=14'))).toHaveLength(1);
-            expect(messagesRequestPaths().some((path) => path.includes('afterSeq=20'))).toBe(true);
-            // The tail probe has settled while exact hidden-update repair remains pending.
+            await expect.poll(() => messagesRequestPaths().filter((path) => path.includes('afterSeq=14')).length).toBe(1);
+            expect(messagesRequestPaths().some((path) => path.includes('afterSeq=20'))).toBe(false);
+            // Exact hidden-update repair stays pending without an extra tail read.
             expect(storage.getState().isSessionCatchingUpNewer(SESSION_ID)).toBe(true);
             expect(storage.getState().sessionMessages[SESSION_ID].isLoaded).toBe(true);
             expect(readStoredSessionMessages(storage.getState(), SESSION_ID)).toContain(oldRow);
@@ -665,8 +637,9 @@ describe('sync stale-reopen targeted refetch (C6/D2a)', () => {
         }
     });
 
-    it('probes the loaded transcript tail once when reopening with a stale equal sequence hint', async () => {
+    it('reads the loaded transcript tail once when reopening with a newly announced sequence', async () => {
         const { sync } = await seedLoadedHistorySession();
+        storage.getState().applySessions([createSession(SESSION_ID, 21)]);
         markSessionSurfaceVisible(SESSION_ID);
         requestMock.mockImplementation((path: string) => Promise.resolve(
             String(path).includes('afterSeq=20') ? newerMessageResponse() : emptyMessagesResponse(),
@@ -681,6 +654,133 @@ describe('sync stale-reopen targeted refetch (C6/D2a)', () => {
                 .toContainEqual(expect.objectContaining({ realID: 'mm21', seq: 21 }));
         } finally {
             markSessionSurfaceHidden(SESSION_ID);
+        }
+    });
+
+    it('normalizes each visible foreground checkpoint once and projects the rebuilt append into its sidebar preview', async () => {
+        const { getActiveServerSnapshot } = await import('./domains/server/serverRuntime');
+        const { readSessionListLatestMessage, replaceSessionListLatestMessageViewport } = await import('./runtime/sessionListLatestMessage');
+        const raw = await import('@happier-dev/session-core/raw');
+        const normalize = vi.spyOn(raw, 'normalizeRawMessage');
+        const normalizeInSequence = vi.spyOn(raw, 'normalizeRawMessageInSequence');
+        const appliedServer = getActiveServerSnapshot();
+        const { serverId } = appliedServer;
+        storage.getState().activateProfileScope({ serverId, accountId: 'account-a' });
+        const { sync } = await seedLoadedHistorySession();
+        const syncForTest = sync as unknown as {
+            appliedServerTarget: typeof appliedServer;
+            serverID: string;
+            handleUpdate: (update: import('./api/types/apiTypes').ApiUpdateContainer) => Promise<void>;
+        };
+        syncForTest.appliedServerTarget = appliedServer;
+        syncForTest.serverID = 'account-a';
+        storage.getState().applySessions([{ ...createSession(SESSION_ID, 20), serverId }]);
+        const address = { sessionId: SESSION_ID, serverId };
+        const viewport = 'foreground-preview';
+        replaceSessionListLatestMessageViewport(viewport, [address]);
+        markSessionSurfaceVisible(SESSION_ID, serverId);
+
+        const localId = 'sidebar-segment';
+        const revision = (text: string, updatedAt: number, baseLength?: number) => ({
+            ...plainTranscriptApiMessage('mm21', 21, '', updatedAt),
+            localId,
+            messageRole: 'agent' as const,
+            content: { t: 'plain' as const, v: {
+                role: 'agent',
+                content: { type: 'acp', provider: 'codex', data: { type: 'message', message: text } },
+                meta: {
+                    happierStreamSegmentV1: { v: 1, segmentKind: 'assistant', segmentLocalId: localId, segmentState: 'streaming', updatedAtMs: updatedAt },
+                    ...(baseLength === undefined ? {} : { happierStreamAppendV1: { v: 1, localId, baseLength, length: baseLength + text.length } }),
+                },
+            } },
+        });
+        const deliver = (body: import('./api/types/apiTypes').ApiUpdateContainer['body'], seq: number) =>
+            sync.consumeSessionRealtimeUpdateForHome({
+                serverId, credentials: { token: 'hdr.eyJzdWIiOiJhY2NvdW50LWEifQ.sig' }, encryption: null, isCurrent: () => true,
+                update: { id: `preview-${seq}`, seq, createdAt: seq, body },
+            });
+        const normalizationCount = () => normalize.mock.calls.length + normalizeInSequence.mock.calls.length;
+        try {
+            await syncForTest.handleUpdate({ id: 'preview-21', seq: 21, createdAt: 21,
+                body: { t: 'new-message', sid: SESSION_ID, delivery: 'full', message: revision('Hello', 21) } });
+            expect(readSessionListLatestMessage(address)).toBe('Hello');
+            expect.soft(normalizationCount()).toBe(1);
+            normalize.mockClear();
+            normalizeInSequence.mockClear();
+            await deliver({ t: 'message-updated', sid: SESSION_ID, delivery: 'full', message: revision('Hello,', 22) }, 22);
+            expect(readSessionListLatestMessage(address)).toBe('Hello,');
+            expect.soft(normalizationCount()).toBe(1);
+            normalize.mockClear();
+            normalizeInSequence.mockClear();
+            await deliver({ t: 'message-updated', sid: SESSION_ID, delivery: 'delta', base: { updatedAt: 22, length: 6 },
+                message: revision(' world', 23, 6) }, 23);
+            expect(readStoredTranscriptText('mm21')).toBe('Hello, world');
+            expect(readSessionListLatestMessage(address)).toBe('Hello, world');
+            expect(normalizationCount()).toBe(1);
+            expect(requestMock).not.toHaveBeenCalled();
+        } finally {
+            normalize.mockRestore();
+            normalizeInSequence.mockRestore();
+            replaceSessionListLatestMessageViewport(viewport, []);
+            markSessionSurfaceHidden(SESSION_ID, serverId);
+            sync.resetMessageTransport();
+            sync.disconnectServer();
+        }
+    });
+
+    it('opens only the new-message preview for a sidebar-only row, including when an older server sends full revisions', async () => {
+        const { getActiveServerSnapshot } = await import('./domains/server/serverRuntime');
+        const { Encryption } = await import('./encryption/encryption');
+        const { readSessionListLatestMessage, replaceSessionListLatestMessageViewport } = await import('./runtime/sessionListLatestMessage');
+        const raw = await import('@happier-dev/session-core/raw');
+        const normalize = vi.spyOn(raw, 'normalizeRawMessage');
+        const normalizeInSequence = vi.spyOn(raw, 'normalizeRawMessageInSequence');
+        const { serverId } = getActiveServerSnapshot();
+        storage.getState().activateProfileScope({ serverId, accountId: 'account-a' });
+        const { sync } = await seedLoadedHistorySession();
+        storage.getState().applySessions([{ ...createSession(SESSION_ID, 20), serverId, encryptionMode: 'e2ee' }]);
+        const address = { sessionId: SESSION_ID, serverId };
+        const viewport = 'sidebar-only-preview';
+        replaceSessionListLatestMessageViewport(viewport, [address]);
+        const encryption = await Encryption.create(new Uint8Array(32).fill(7));
+        await encryption.initializeSessions(new Map([[SESSION_ID, new Uint8Array(32).fill(8)]]));
+        const cipher = encryption.getSessionEncryption(SESSION_ID)!;
+        const decrypt = vi.spyOn(cipher, 'decryptMessage');
+        const seal = async (text: string, updatedAt: number) => {
+            const message = plainTranscriptApiMessage('mm21', 21, text, updatedAt);
+            return { ...message, content: { t: 'encrypted' as const, c: await cipher.encryptRaw(message.content.v) } };
+        };
+        const deliver = (body: import('./api/types/apiTypes').ApiUpdateContainer['body'], seq: number) =>
+            sync.consumeSessionRealtimeUpdateForHome({
+                serverId, credentials: { token: 'hdr.eyJzdWIiOiJhY2NvdW50LWEifQ.sig' }, encryption, isCurrent: () => true,
+                update: { id: `sidebar-preview-${seq}`, seq, createdAt: seq, body },
+            });
+
+        try {
+            await deliver({ t: 'new-message', sid: SESSION_ID, delivery: 'full', message: await seal('New sidebar message', 21) }, 21);
+            expect(readSessionListLatestMessage(address)).toBe('New sidebar message');
+            expect(decrypt).toHaveBeenCalledTimes(1);
+            expect(normalize).toHaveBeenCalledTimes(1);
+            normalize.mockClear();
+            normalizeInSequence.mockClear();
+            decrypt.mockClear();
+
+            await deliver({ t: 'message-updated', sid: SESSION_ID, delivery: 'hint',
+                message: buildSessionMessageObservationFactsV1(await seal('Hidden checkpoint', 22)) }, 22);
+            await deliver({ t: 'message-updated', sid: SESSION_ID, delivery: 'full', message: await seal('Older server checkpoint', 23) }, 23);
+            expect.soft(decrypt).not.toHaveBeenCalled();
+            expect.soft(normalize).not.toHaveBeenCalled();
+            expect(normalizeInSequence).not.toHaveBeenCalled();
+            expect(readSessionListLatestMessage(address)).toBe('New sidebar message');
+            expect(readStoredTranscriptText('mm21')).toBeUndefined();
+            expect(requestMock).not.toHaveBeenCalled();
+        } finally {
+            normalize.mockRestore();
+            normalizeInSequence.mockRestore();
+            decrypt.mockRestore();
+            replaceSessionListLatestMessageViewport(viewport, []);
+            sync.resetMessageTransport();
+            sync.disconnectServer();
         }
     });
 
@@ -747,6 +847,152 @@ describe('sync stale-reopen targeted refetch (C6/D2a)', () => {
         }
     });
 
+    it('skips the changes-feed revision read for a revision the live consumer already applied, and reads once when behind or missing', async () => {
+        const { getActiveServerSnapshot } = await import('./domains/server/serverRuntime');
+        const { planSyncActionsFromChanges } = await import('./runtime/orchestration/changesPlanner');
+        const { applyPlannedChangeActions } = await import('./runtime/orchestration/changesApplier');
+        const appliedServer = getActiveServerSnapshot();
+        storage.getState().activateProfileScope({ serverId: appliedServer.serverId, accountId: 'account-a' });
+        const { sync } = await seedLoadedHistorySession();
+        const syncForTest = sync as unknown as SyncStaleReopenTestAccess & {
+            appliedServerTarget: typeof appliedServer;
+            serverID: string;
+            handleUpdate: (update: import('./api/types/apiTypes').ApiUpdateContainer) => Promise<void>;
+        };
+        syncForTest.appliedServerTarget = appliedServer;
+        syncForTest.serverID = 'account-a';
+        storage.getState().applySessions([{ ...createSession(SESSION_ID, 20), serverId: appliedServer.serverId }]);
+        let cursor = 0;
+        // Real planner -> applier -> Sync repair owner; only HTTP and the socket frame are boundaries.
+        const applyRevisionPage = async (hint: Record<string, unknown>) => {
+            cursor += 1;
+            const planned = planSyncActionsFromChanges([{ cursor, kind: 'session', entityId: SESSION_ID, changedAt: cursor, hint }],
+                { isSessionListMember: () => true });
+            return await applyPlannedChangeActions({
+                planned,
+                credentials: { token: 't', secret: 's' },
+                isSessionMessagesLoaded: (sid) => storage.getState().sessionMessages[sid]?.isLoaded === true,
+                getSessionMaterializedMaxSeq: (sid) => syncForTest.sessionMaterializedMaxSeqById[sid] ?? 0,
+                // The row-level Session refresh is the separate exact read-batch owner, not a transcript read.
+                invalidate: { sessionRows: async () => {} },
+                invalidateMessagesForSession: async () => {},
+                repairSessionTranscriptRevision: (repair) => syncForTest.repairSessionTranscriptRevision(repair),
+                invalidateScmStatusForSession: () => {},
+                applyTodoSocketUpdates: async () => {},
+                kvBulkGet: async () => ({ values: [] }),
+            });
+        };
+        let served = plainTranscriptApiMessage('mm15', 15, 'mm15', 15);
+        requestMock.mockImplementation((path: string) => Promise.resolve(String(path).includes('afterSeq=14')
+            ? new Response(JSON.stringify({ messages: [served], nextAfterSeq: null }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } })
+            : emptyMessagesResponse()));
+        try {
+            markSessionSurfaceVisible(SESSION_ID, appliedServer.serverId);
+            sync.onSessionVisible(SESSION_ID);
+            await sync.refreshSessionMessages(SESSION_ID);
+            requestMock.mockClear();
+
+            const writes = 5;
+            for (let index = 1; index <= writes; index++) {
+                const updatedAt = 100 + index;
+                served = plainTranscriptApiMessage('mm15', 15, `live ${index}`, updatedAt);
+                await syncForTest.handleUpdate({
+                    id: `live-${index}`, seq: 40 + index, createdAt: updatedAt,
+                    body: { t: 'message-updated', delivery: 'full' as const, sid: SESSION_ID, message: served },
+                });
+                expect(await applyRevisionPage({ updatedMessageSeq: 15, updatedMessageId: 'mm15', updatedMessageUpdatedAt: updatedAt }))
+                    .toMatchObject({ status: 'complete', safeAdvanceCursor: String(cursor) });
+            }
+            console.info('TRANSCRIPT_REVISION_READS_CURRENT', JSON.stringify({ writes, reads: messagesRequestPaths().length }));
+            expect(readStoredTranscriptText('mm15')).toBe(`live ${writes}`);
+            expect(messagesRequestPaths()).toHaveLength(0);
+
+            // Behind: the socket frame for 201 was missed; exactly one read makes the row current.
+            served = plainTranscriptApiMessage('mm15', 15, 'missed frame', 201);
+            expect(await applyRevisionPage({ updatedMessageSeq: 15, updatedMessageId: 'mm15', updatedMessageUpdatedAt: 201 }))
+                .toMatchObject({ status: 'complete' });
+            expect(messagesRequestPaths()).toHaveLength(1);
+            expect(readStoredTranscriptText('mm15')).toBe('missed frame');
+            expect(syncForTest.sessionReceivedMessages.get(SESSION_ID)?.get('mm15')).toBe(201);
+
+            // Missing: no held revision for the row; a hint without the revision keeps its read.
+            syncForTest.sessionReceivedMessages.get(SESSION_ID)?.delete('mm15');
+            served = plainTranscriptApiMessage('mm15', 15, 'missing row', 202);
+            await applyRevisionPage({ updatedMessageSeq: 15, updatedMessageId: 'mm15', updatedMessageUpdatedAt: 202 });
+            expect(messagesRequestPaths()).toHaveLength(2);
+            expect(syncForTest.sessionReceivedMessages.get(SESSION_ID)?.get('mm15')).toBe(202);
+            await applyRevisionPage({ updatedMessageSeq: 15, updatedMessageId: 'mm15' });
+            expect(messagesRequestPaths()).toHaveLength(3);
+        } finally {
+            markSessionSurfaceHidden(SESSION_ID, appliedServer.serverId);
+            sync.resetMessageTransport();
+            sync.disconnectServer();
+        }
+    });
+
+    it('defers a changes-feed revision for a retained transcript nobody is viewing until the Session opens', async () => {
+        const { getActiveServerSnapshot } = await import('./domains/server/serverRuntime');
+        const { planSyncActionsFromChanges } = await import('./runtime/orchestration/changesPlanner');
+        const { applyPlannedChangeActions } = await import('./runtime/orchestration/changesApplier');
+        const appliedServer = getActiveServerSnapshot();
+        storage.getState().activateProfileScope({ serverId: appliedServer.serverId, accountId: 'account-a' });
+        const { sync } = await seedLoadedHistorySession();
+        const syncForTest = sync as unknown as SyncStaleReopenTestAccess & { appliedServerTarget: typeof appliedServer; serverID: string };
+        syncForTest.appliedServerTarget = appliedServer;
+        syncForTest.serverID = 'account-a';
+        storage.getState().applySessions([{ ...createSession(SESSION_ID, 20), serverId: appliedServer.serverId }]);
+        let cursor = 0;
+        // Real planner -> applier -> Sync repair owner; only HTTP is a boundary.
+        const applyRevisionPage = async (updatedAt: number) => {
+            cursor += 1;
+            const planned = planSyncActionsFromChanges([{ cursor, kind: 'session', entityId: SESSION_ID, changedAt: cursor,
+                hint: { updatedMessageSeq: 15, updatedMessageId: 'mm15', updatedMessageUpdatedAt: updatedAt } }],
+                { isSessionListMember: () => true });
+            return await applyPlannedChangeActions({
+                planned,
+                credentials: { token: 't', secret: 's' },
+                isSessionMessagesLoaded: (sid) => storage.getState().sessionMessages[sid]?.isLoaded === true,
+                getSessionMaterializedMaxSeq: (sid) => syncForTest.sessionMaterializedMaxSeqById[sid] ?? 0,
+                invalidate: { sessionRows: async () => {} },
+                invalidateMessagesForSession: async () => {},
+                repairSessionTranscriptRevision: (repair) => syncForTest.repairSessionTranscriptRevision(repair),
+                invalidateScmStatusForSession: () => {},
+                applyTodoSocketUpdates: async () => {},
+                kvBulkGet: async () => ({ values: [] }),
+            });
+        };
+        let served = plainTranscriptApiMessage('mm15', 15, 'mm15', 15);
+        requestMock.mockImplementation((path: string) => Promise.resolve(String(path).includes('afterSeq=14')
+            ? new Response(JSON.stringify({ messages: [served], nextAfterSeq: null }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } })
+            : emptyMessagesResponse()));
+        try {
+            // The transcript stays retained after the Session was left (Home shows its row only).
+            markSessionSurfaceHidden(SESSION_ID, appliedServer.serverId);
+            const edits = 6;
+            for (let index = 1; index <= edits; index++) {
+                served = plainTranscriptApiMessage('mm15', 15, `streamed ${index}`, 100 + index);
+                expect(await applyRevisionPage(100 + index)).toMatchObject({ status: 'complete', safeAdvanceCursor: String(cursor) });
+            }
+            console.info('UNVIEWED_TRANSCRIPT_REVISION_READS', JSON.stringify({ edits, reads: messagesRequestPaths().length }));
+            expect(messagesRequestPaths()).toHaveLength(0);
+            expect(readStaleTranscriptMessageIds(syncForTest.deferredTranscriptState, SESSION_ID)).toContain('mm15');
+
+            // Opening the Session reads the current revision once.
+            markSessionSurfaceVisible(SESSION_ID, appliedServer.serverId);
+            sync.onSessionVisible(SESSION_ID);
+            await sync.refreshSessionMessages(SESSION_ID);
+            await expect.poll(() => readStoredTranscriptText('mm15')).toBe(`streamed ${edits}`);
+            expect(messagesRequestPaths().filter((path) => path.includes('afterSeq=14'))).toHaveLength(1);
+            expect(readStaleTranscriptMessageIds(syncForTest.deferredTranscriptState, SESSION_ID)).not.toContain('mm15');
+        } finally {
+            markSessionSurfaceHidden(SESSION_ID, appliedServer.serverId);
+            sync.resetMessageTransport();
+            sync.disconnectServer();
+        }
+    });
+
     it('repairs a second hidden edit received while an older same-row repair is in flight', async () => {
         const { getActiveServerSnapshot } = await import('./domains/server/serverRuntime');
         const appliedServer = getActiveServerSnapshot();
@@ -805,6 +1051,59 @@ describe('sync stale-reopen targeted refetch (C6/D2a)', () => {
         } finally {
             releaseOldRepair(responseForEdit('first hidden edit', 30));
             markSessionSurfaceHidden(SESSION_ID, appliedServer.serverId);
+            sync.resetMessageTransport();
+            sync.disconnectServer();
+        }
+    });
+    // P03-JOURNEYS-5: the first read starts at the open request, while the destination renders;
+    // the view's visibility joins it instead of reading the transcript it just received again.
+    function openedTranscriptResponse(): Response {
+        return new Response(JSON.stringify({
+            messages: [1, 2, 3].map((seq) => plainTranscriptApiMessage(`mm${seq}`, seq, `row ${seq}`)),
+            hasMore: false, nextAfterSeq: null,
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+
+    async function openBeforeView(): Promise<typeof import('./sync').sync> {
+        const { sync } = await seedLoadedHistorySession();
+        storage.setState(initialStorageState, true);
+        storage.getState().applySessions([createSession(SESSION_ID, 3)]);
+        requestMock.mockImplementation(() => Promise.resolve(openedTranscriptResponse()));
+        requestMock.mockClear();
+        expect(messagesRequestPaths()).toHaveLength(0);
+        // The read leaves at the open request, before any view exists.
+        sync.onSessionOpenRequested(SESSION_ID);
+        await expect.poll(() => storage.getState().sessionMessages[SESSION_ID]?.isLoaded).toBe(true);
+        expect(messagesRequestPaths()).toHaveLength(1);
+        return sync;
+    }
+
+    it('joins the read started at the open request when the view becomes visible', async () => {
+        const sync = await openBeforeView();
+        markSessionSurfaceVisible(SESSION_ID);
+        try {
+            sync.onSessionVisible(SESSION_ID);
+            await sync.refreshSessionMessages(SESSION_ID);
+            expect(readStoredTranscriptText('mm3')).toBe('row 3');
+            expect(messagesRequestPaths()).toHaveLength(1);
+        } finally {
+            markSessionSurfaceHidden(SESSION_ID);
+            sync.resetMessageTransport();
+            sync.disconnectServer();
+        }
+    });
+
+    it('still catches up at visibility when a newer message became known after the open read', async () => {
+        const sync = await openBeforeView();
+        storage.getState().applySessions([createSession(SESSION_ID, 21)]);
+        requestMock.mockImplementation(() => Promise.resolve(newerMessageResponse()));
+        markSessionSurfaceVisible(SESSION_ID);
+        try {
+            sync.onSessionVisible(SESSION_ID);
+            await expect.poll(() => readStoredTranscriptText('mm21')).toBe('missed reply');
+            expect(messagesRequestPaths()).toHaveLength(2);
+        } finally {
+            markSessionSurfaceHidden(SESSION_ID);
             sync.resetMessageTransport();
             sync.disconnectServer();
         }

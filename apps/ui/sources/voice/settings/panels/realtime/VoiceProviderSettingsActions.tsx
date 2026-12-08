@@ -1,6 +1,10 @@
 import * as React from 'react';
+import type { VoiceSettings } from '@/sync/domains/settings/voiceSettings';
+import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
+import { useBundledConversationProviderSettings } from './useBundledConversationProviderSettings';
+import type { VoiceRoleReadiness } from '@/voice/registry/readiness';
 
-import type { VoiceProviderSettingsActionDeclaration } from '@happier-dev/protocol';
+import type { VoiceProviderSettingsActionDeclaration } from '@happier-dev/protocol/plugins/contributions/voice';
 
 import { Item } from '@/components/ui/lists/Item';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -9,9 +13,7 @@ import { Modal } from '@/modal';
 import { log } from '@/log';
 import { t, tLoose } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import {
-  getExternalVoiceProviderRegistration,
-} from '@/voice/registry/externalVoiceProviderRegistrations';
+import { getExternalVoiceProviderRegistration } from '@/voice/registry/externalVoiceProviderRegistrations';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { SettingAnchor } from '@/components/settings/shell/SettingRow';
 import { useVoiceContributedSettingRefs } from '@/voice/settings/useVoiceContributedSettingRefs';
@@ -20,8 +22,9 @@ import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { presentActionTurnedOffNoticeIfOff } from '@/sync/ops/actions/actionTurnedOffNotice';
+import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
-import { isContextCurrent, isPressedProviderSelected, projectSafeSettingsActionFailure, type SafeSettingsActionFailureDiagnostic, type VoiceProviderSettingsActionOwner } from '@/voice/settings/voiceProviderSettingsActionInvoker';
+import { isPressedProviderSelected, projectSafeSettingsActionFailure, type SafeSettingsActionFailureDiagnostic, type VoiceProviderSettingsActionOwner } from '@/voice/settings/voiceProviderSettingsActionInvoker';
 export type { VoiceProviderSettingsActionOwner } from '@/voice/settings/voiceProviderSettingsActionInvoker';
 
 /**
@@ -46,10 +49,15 @@ function settingsActionFailureBody(
 ): string {
   const remedyKey = diagnostic.code ? ACTIONABLE_FAILURE_COPY_KEYS[diagnostic.code] : undefined;
   const facts = [
-    ...(diagnostic.stage
+    ...(diagnostic.failureCause
+      ? presentActionExecutionFailure({ ok: false, errorCode: diagnostic.code ?? 'internal_error',
+        failureCause: diagnostic.failureCause }).technicalDetails.map(detail => `${detail.label}: ${detail.value}`)
+      : []),
+    ...(diagnostic.responseFailure?.validation?.map(issue => `${issue.path}: ${issue.code}`) ?? []),
+    ...(!diagnostic.failureCause && diagnostic.stage
       ? [t('settingsVoice.realtimeProviders.operationFailedStage', { stage: diagnostic.stage })]
       : []),
-    ...(diagnostic.responseFailure
+    ...(!diagnostic.failureCause && diagnostic.responseFailure
       ? [t(
         'settingsVoice.realtimeProviders.operationFailedStatus',
         { status: diagnostic.responseFailure.status },
@@ -69,6 +77,126 @@ function localized(value: string | Readonly<{ key: string; fallback: string }>):
   return typeof value === 'string' ? value : value.fallback;
 }
 
+/** Shared mounted ingress for the contributed control and Finish setup. */
+function useVoiceProviderSettingsAction(props: Readonly<{
+  providerId: string;
+  owner: VoiceProviderSettingsActionOwner | null;
+}>) {
+  const settingRef = useVoiceContributedSettingRefs(props.providerId);
+  const registrationToken = getExternalVoiceProviderRegistration(props.providerId)?.token;
+  const settingsScope = useAccountSettingsScope();
+  const { execute } = useMountedActionExecution(settingsScope);
+  const [busyActionIds, setBusyActionIds] = React.useState<ReadonlySet<string>>(() => new Set());
+  const lifecycleRef = React.useRef(new AbortController());
+  const lifecycleIdentity = React.useRef({ providerId: props.providerId, registrationToken });
+  // Whether this panel is still on screen. `signal.aborted` cannot answer that:
+  // it is also raised when the user switches provider under a mounted panel.
+  const mountedRef = React.useRef(true);
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; lifecycleRef.current.abort(); };
+  }, []);
+  React.useEffect(() => {
+    const previousIdentity = lifecycleIdentity.current;
+    lifecycleIdentity.current = { providerId: props.providerId, registrationToken };
+    // The admitted operation creates its first registration. Replacing an
+    // existing occurrence still retires its pending mounted confirmation.
+    if (previousIdentity.providerId === props.providerId && !previousIdentity.registrationToken && registrationToken) return;
+    const previous = lifecycleRef.current;
+    lifecycleRef.current = new AbortController();
+    previous.abort();
+    setBusyActionIds(new Set());
+  }, [props.providerId, registrationToken]);
+
+  const invoke = React.useCallback((action: VoiceProviderSettingsActionDeclaration, enabled: boolean) => {
+    if (!props.owner || busyActionIds.has(action.id) || !enabled) return false;
+    const signal = lifecycleRef.current.signal;
+    setBusyActionIds((current) => new Set(current).add(action.id));
+    fireAndForget((async () => {
+      try {
+        const setting = settingRef(`action.${action.id}`);
+        if (!setting) throw Object.assign(new Error('voice_provider_settings_action_unavailable'), { code: 'voice_provider_settings_action_unavailable' });
+        const outcome = await execute('settings.invoke', { anchor: setting.anchor }, { signal });
+        if (!outcome.ok && presentActionTurnedOffNoticeIfOff(outcome, 'settings.invoke')) return;
+        requireActionSuccess(outcome);
+        const result = SettingsDeclarationActionOutputSchemasV1['settings.invoke'].parse(outcome.result);
+        if (result.status === 'cancelled') return;
+        if (result.status !== 'completed') {
+          const diagnostic = projectSafeSettingsActionFailure(result.value);
+          throw Object.assign(new Error(result.reason ?? 'voice_provider_settings_action_unavailable'), diagnostic,
+            { code: result.reason ?? 'voice_provider_settings_action_unavailable' });
+        }
+      } catch (error) {
+        const code = (error as Readonly<{ code?: unknown }>)?.code;
+        // Every press that applies nothing is nameable, including the
+        // ones the user is not alerted about. Only an outcome the user
+        // caused (declining, leaving, switching provider) stays quiet;
+        // anything else would make the row a placebo.
+        const outcome = code === 'plugin_settings_action_confirmation_declined'
+          || code === 'plugin_settings_action_cancelled'
+          || isActionApprovalDeclinedErrorCode(code)
+          ? 'declined'
+          : !mountedRef.current
+            ? 'unmounted'
+            : isPressedProviderSelected({ providerId: props.providerId })
+              ? 'failed'
+              : 'deselected';
+        const diagnostic = projectSafeSettingsActionFailure(error);
+        log.log(
+          `[VoiceProviderSettingsActions] settings action ${outcome} ${JSON.stringify({
+            actionId: action.id,
+            ...(signal.aborted ? { aborted: true } : {}),
+            ...(signal.aborted || outcome === 'deselected' ? { retired: true } : {}),
+            ...diagnostic,
+          })}`,
+        );
+        if (outcome !== 'failed') return;
+        await Modal.alertAsync(
+          t('common.error'),
+          settingsActionFailureBody(diagnostic),
+        );
+      } finally {
+        if (mountedRef.current) {
+          setBusyActionIds((current) => {
+            const next = new Set(current);
+            next.delete(action.id);
+            return next;
+          });
+        }
+      }
+    })(), { tag: `VoiceProviderSettingsActions.${action.id}` });
+    return true;
+  }, [props.owner, props.providerId, busyActionIds, settingRef, execute]);
+  return { busyActionIds, invoke };
+}
+
+function isSettingsActionEnabled(action: VoiceProviderSettingsActionDeclaration, config?: Readonly<Record<string, unknown>> | null): boolean {
+  const value = action.enabledWhen ? config?.[action.enabledWhen.settingId] : undefined;
+  return !action.enabledWhen || typeof value === 'string' && value.trim().length > 0;
+}
+
+function isAgentConfigured(agentAction: VoiceProviderPresentation['agentAction'], config?: Readonly<Record<string, unknown>> | null): boolean {
+  return Boolean(agentAction && typeof config?.[agentAction.settingId] === 'string'
+    && String(config[agentAction.settingId]).trim().length > 0);
+}
+
+const registry = createDefaultVoiceProviderRegistry();
+
+/** Finish setup enters the same confirmed Action as the provider's Create/Update control. */
+export function useVoiceProviderSettingsRecovery(voice: VoiceSettings) {
+  const { providerId, owner, config } = useBundledConversationProviderSettings(voice);
+  const { invoke } = useVoiceProviderSettingsAction({ providerId: providerId ?? '', owner });
+  const entry = providerId ? registry.get(providerId) : null;
+  const agentAction = entry?.presentation?.agentAction;
+  const actionId = agentAction ? isAgentConfigured(agentAction, config) ? agentAction.updateActionId : agentAction.createActionId : null;
+  const action = entry?.kind === 'voice.conversation-provider.v1'
+    ? entry.declaration?.settings?.actions?.find(candidate => candidate.id === actionId) : null;
+  return React.useCallback((recovery: VoiceRoleReadiness['recoveryAction']): boolean => {
+    if (recovery !== 'open_provider_settings' || !action || !owner) return false;
+    return invoke(action, isSettingsActionEnabled(action, config));
+  }, [action, config, invoke, owner]);
+}
+
 export function VoiceProviderSettingsActions(props: Readonly<{
   providerId: string;
   owner: VoiceProviderSettingsActionOwner;
@@ -78,112 +206,21 @@ export function VoiceProviderSettingsActions(props: Readonly<{
   placement: Readonly<{ kind: 'afterField'; fieldId: string }> | Readonly<{ kind: 'contributionFooter' }>;
 }>) {
   const settingRef = useVoiceContributedSettingRefs(props.providerId);
-  const registration = getExternalVoiceProviderRegistration(props.providerId);
-  const settingsScope = useAccountSettingsScope();
-  const { execute } = useMountedActionExecution(settingsScope, { openOnRequest: true });
-  const [busyActionIds, setBusyActionIds] = React.useState<ReadonlySet<string>>(() => new Set());
-  const lifecycleRef = React.useRef(new AbortController());
-  // Whether this panel is still on screen. `signal.aborted` cannot answer that:
-  // it is also raised when the activation scope re-commits the registration
-  // under a mounted panel, which is exactly when the user must be told.
-  const mountedRef = React.useRef(true);
-  React.useEffect(() => {
-    mountedRef.current = true;
-    return () => { mountedRef.current = false; };
-  }, []);
-  React.useEffect(() => {
-    const previous = lifecycleRef.current;
-    lifecycleRef.current = new AbortController();
-    previous.abort();
-    setBusyActionIds(new Set());
-    return () => lifecycleRef.current.abort();
-  }, [props.providerId, registration?.token]);
-
+  const { busyActionIds, invoke: invokeAction } = useVoiceProviderSettingsAction(props);
   const agentAction = props.agentAction;
-  const agentConfigured = agentAction && typeof props.config?.[agentAction.settingId] === 'string'
-    && String(props.config[agentAction.settingId]).trim().length > 0;
+  const agentConfigured = isAgentConfigured(agentAction, props.config);
   const actions = props.actions.filter((action) => (
     props.placement.kind === 'contributionFooter'
       ? action.placement.kind === 'contributionFooter'
       : action.placement.kind === 'afterField' && action.placement.fieldId === props.placement.fieldId
   )).filter((action) => !agentAction || (action.id !== agentAction.createActionId && action.id !== agentAction.updateActionId)
     || action.id === (agentConfigured ? agentAction.updateActionId : agentAction.createActionId));
-  if (!registration?.settingsActions || !registration.occurrenceId || actions.length === 0) return null;
-  const occurrenceId = registration.occurrenceId;
+  if (actions.length === 0) return null;
 
   return <>
     {actions.map((action) => {
-      const enablingValue = action.enabledWhen
-        ? props.config?.[action.enabledWhen.settingId]
-        : undefined;
-      const enabled = !action.enabledWhen
-        || (typeof enablingValue === 'string' && enablingValue.trim().length > 0);
-      const invoke = () => {
-            if (busyActionIds.has(action.id) || !enabled) return;
-            const signal = lifecycleRef.current.signal;
-            const context = Object.freeze({
-              actionId: action.id,
-              providerId: props.providerId,
-              occurrenceId,
-              owner: props.owner,
-              registration,
-              settingsScope,
-            });
-            setBusyActionIds((current) => new Set(current).add(action.id));
-            fireAndForget((async () => {
-              try {
-                const setting = settingRef(`action.${action.id}`);
-                if (!setting) throw Object.assign(new Error('voice_provider_settings_action_unavailable'), { code: 'voice_provider_settings_action_unavailable' });
-                const outcome = await execute('settings.invoke', { anchor: setting.anchor }, { signal });
-                if (!outcome.ok && presentActionTurnedOffNoticeIfOff(outcome, 'settings.invoke')) return;
-                requireActionSuccess(outcome);
-                const result = SettingsDeclarationActionOutputSchemasV1['settings.invoke'].parse(outcome.result);
-                if (result.status === 'cancelled') return;
-                if (result.status !== 'completed') {
-                  const diagnostic = projectSafeSettingsActionFailure(result.value);
-                  throw Object.assign(new Error(result.reason ?? 'voice_provider_settings_action_unavailable'), diagnostic,
-                    { code: result.reason ?? 'voice_provider_settings_action_unavailable' });
-                }
-              } catch (error) {
-                const code = (error as Readonly<{ code?: unknown }>)?.code;
-                // Every press that applies nothing is nameable, including the
-                // ones the user is not alerted about. Only an outcome the user
-                // caused (declining, leaving, switching provider) stays quiet;
-                // anything else would make the row a placebo.
-                const outcome = code === 'plugin_settings_action_confirmation_declined'
-                  || code === 'plugin_settings_action_cancelled'
-                  || isActionApprovalDeclinedErrorCode(code)
-                  ? 'declined'
-                  : !mountedRef.current
-                    ? 'unmounted'
-                    : isPressedProviderSelected(context)
-                      ? 'failed'
-                      : 'deselected';
-                const diagnostic = projectSafeSettingsActionFailure(error);
-                log.log(
-                  `[VoiceProviderSettingsActions] settings action ${outcome} ${JSON.stringify({
-                    actionId: action.id,
-                    ...(signal.aborted ? { aborted: true } : {}),
-                    ...(isContextCurrent(context) ? {} : { retired: true }),
-                    ...diagnostic,
-                  })}`,
-                );
-                if (outcome !== 'failed') return;
-                await Modal.alertAsync(
-                  t('common.error'),
-                  settingsActionFailureBody(diagnostic),
-                );
-              } finally {
-                if (mountedRef.current) {
-                  setBusyActionIds((current) => {
-                    const next = new Set(current);
-                    next.delete(action.id);
-                    return next;
-                  });
-                }
-              }
-            })(), { tag: `VoiceProviderSettingsActions.${action.id}` });
-      };
+      const enabled = isSettingsActionEnabled(action, props.config);
+      const invoke = () => invokeAction(action, enabled);
       const row = agentAction ? (
         <Item key={action.id} title={tLoose(agentAction.titleKey)} subtitleLines={0} showChevron={false}
           subtitle={busyActionIds.has(action.id) ? t('common.loading')

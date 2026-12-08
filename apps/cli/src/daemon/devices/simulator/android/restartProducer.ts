@@ -165,7 +165,7 @@ export function createAndroidScrcpyServerRestartFrameProducer(
                             }
                             return;
                         }
-                        const converted = converter.push(next.value.slice());
+                        const converted = converter.push(next.value);
                         // Thread the REAL backpressure receipt (genuine dropped bytes + cap breach)
                         // to the adaptive controller before acting on a fatal reason — drops are the
                         // canonical congestion signal, not an indirect throughput proxy.

@@ -1,48 +1,79 @@
+import { HomeSessionDefaultsProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import axios from 'axios';
 import { onTestFinished, vi } from 'vitest';
 import { ProjectTrustMutationRequestV1Schema, ProjectTrustReadRequestV1Schema, type ProjectTrustContentV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import { ApiMachineClient } from '@/api/apiMachine';
+import { ApiClient } from '@/api/api';
 import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import { createProjectSessionRuntimeFixture } from '@/daemon/testkit/projectSessionRuntimeFixture';
 import { createProjectWorkerAdmission } from '@/workspaces/execution/projectWorkerAdmission';
 import { projectRuntimeAccountRowsInput } from '@/workspaces/projectAccountRows';
 import { prepareProjectAgentLaunch } from '@/workspaces/projectSetup/projectAgentLaunch';
 import { createProjectSetupTrustClient } from '@/workspaces/projectSetup/projectSetupTrust';
-import type { ProjectNativeEnvironmentIoForHost } from '@/plugins/runtime/invocation/services/exec';
+import type { ProjectNativeToolchainIoForHost } from '@/plugins/runtime/invocation/services/exec';
 import { createInstalledProjectFiniteRuntime } from '@/daemon/startup/createInstalledProjectFiniteRuntime';
-import { readStoredCredentialsForServerId, sameStoredCredentials, writeCredentialsTokenOnly, writeStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
+import { readStoredCredentialsForServerId, writeCredentialsTokenOnly, writeStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
-import { verifyMachineInstallationProof, RequesterSessionCurrentnessPurposeV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { verifyMachineInstallationProof, MachineInstallationProofV1Schema, RequesterSessionCurrentnessPurposeV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
-import { setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
+import { normalizeActionsSettingsV1, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
-import { ProjectAccountRowReadRequestV1Schema, ProjectAccountRowReadResponseV1Schema,
+import { ProjectAccountRowReadRequestV1Schema, ProjectAccountRowReadResponseV1Schema, ProjectAccountRowListRequestV1Schema,
   ProjectAccountRowListResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readBundledPluginAvailabilityHttpFixture } from '@/plugins/testkit/bundledPluginAvailabilityHttpFixture';
 
 /** Installed Project/Account/Trust and native IO composition for cold launch seam tests. */
 export async function createInstalledProjectAgentLaunchFixture(options: Readonly<{
   accountActionCredentials?: StoredCredentials;
   requesterCredentials?: StoredCredentials;
+  serverId?: string;
+  serverUrl?: string;
+  homeServerIdentityId?: string;
+  boundSessionId?: string;
   prepareProject?: boolean;
+  preserveLaunchEnvironment?: boolean;
+  nativeEnvironment?: Readonly<Record<string, string>>;
   machineAccess?: NonNullable<Parameters<typeof createProjectSessionRuntimeFixture>[0]>['machineAccess'];
+  agentIsolationEnabled?: boolean;
+  agentIsolation?: import('@/daemon/agentIsolation/agentIsolationLaunchPolicy').HostAgentIsolationLaunchContext;
+  mcpCatalog?: NonNullable<Parameters<typeof createProjectSessionRuntimeFixture>[0]>['mcpCatalog'];
+  additionalAccountCredentials?: readonly StoredCredentials[];
+  readAdditionalHttpResponse?: NonNullable<Parameters<typeof createProjectSessionRuntimeFixture>[0]>['readAdditionalHttpResponse'];
+  accountSettings?: Readonly<Record<string, unknown>>;
+  machineRpcMethods?: readonly string[];
+  resolveCurrentMachineExecutionOriginContext?: Parameters<typeof createInstalledProjectFiniteRuntime>[0]['resolveCurrentMachineExecutionOriginContext'];
 }> = {}) {
+  const serverId = options.serverId ?? 'session-home';
+  const serverUrl = options.serverUrl ?? 'https://session-home.test';
+  const homeServerIdentityId = options.homeServerIdentityId ?? 'srv_session_home';
   const f = await createProjectSessionRuntimeFixture(options.accountActionCredentials
-    ? { serverId: 'session-home', serverUrl: 'https://session-home.test', machineAccess: options.machineAccess,
+    ? { serverId, homeServerIdentityId, boundSessionId: options.boundSessionId,
+      serverUrl, machineAccess: options.machineAccess,
+      agentIsolationEnabled: options.agentIsolationEnabled, mcpCatalog: options.mcpCatalog,
+      readAdditionalHttpResponse: options.readAdditionalHttpResponse,
+      additionalAccountCredentials: options.additionalAccountCredentials,
       // Account decision ingress may proceed directly over RPC. Original
       // CLI Run ingress remains unwaived and must retain setup review.
-      accountSettings: { actionsSettingsV1: setActionApprovalOverride({ settings: { v: 1, actions: {} },
+      accountSettings: { ...options.accountSettings, actionsSettingsV1: setActionApprovalOverride({ settings: normalizeActionsSettingsV1(options.accountSettings?.actionsSettingsV1),
         actionId: 'projects.prepare', surface: 'rpc', approvalRequired: false }) } }
-    : { serverId: 'session-home', serverUrl: 'https://session-home.test', credentials: options.requesterCredentials, machineAccess: options.machineAccess });
+    : { serverId, homeServerIdentityId, boundSessionId: options.boundSessionId,
+      serverUrl, credentials: options.requesterCredentials, machineAccess: options.machineAccess,
+      agentIsolationEnabled: options.agentIsolationEnabled, mcpCatalog: options.mcpCatalog,
+      accountSettings: options.accountSettings,
+      readAdditionalHttpResponse: options.readAdditionalHttpResponse,
+      additionalAccountCredentials: options.additionalAccountCredentials });
   let accountActionCredentials: StoredCredentials | undefined;
   let accountActionSettings: Awaited<ReturnType<typeof bootstrapAccountSettingsContext>> | undefined;
   if (options.accountActionCredentials) {
     await writeCredentialsTokenOnly(options.accountActionCredentials);
-    await writeStoredCredentialsForServerId('session-home', options.accountActionCredentials);
-    accountActionCredentials = await readStoredCredentialsForServerId('session-home') ?? undefined;
+    await writeStoredCredentialsForServerId(serverId, options.accountActionCredentials);
+    accountActionCredentials = await readStoredCredentialsForServerId(serverId) ?? undefined;
     if (!accountActionCredentials) throw new Error('Missing canonical Account Action credentials');
     // Account decisions have their own admitted policy lifetime; retiring a
     // Session requester must not withdraw this separately authenticated ingress.
@@ -52,24 +83,35 @@ export async function createInstalledProjectAgentLaunchFixture(options: Readonly
   const cwd = join(f.directory, 'accepted-project');
   await mkdir(join(cwd, '.happier'), { recursive: true });
   await writeFile(join(cwd, '.happier/project.json'), JSON.stringify({ version: 1,
-    environment: { kind: 'toolchain', tool: 'mise', configPath: 'mise.toml' } }));
+    toolchain: { kind: 'toolchain', tool: 'mise', configPath: 'mise.toml' } }));
   await writeFile(join(cwd, 'mise.toml'), '[env]\nNATIVE = "active"\n');
   let trust: ProjectTrustContentV1 | null = null;
   let trustWrites = 0;
   const accountReads: unknown[] = [];
   vi.spyOn(axios, 'post').mockImplementation(async (url, body, requestOptions) => {
+    const promptRow = new URL(String(url)).pathname.match(/^\/v1\/account\/entity-rows\/prompt-library\/([^/]+)$/u);
+    if (promptRow) return { status: 200, data: f.mutatePromptLibraryRow(decodeURIComponent(promptRow[1]), body) };
+    const availability = readBundledPluginAvailabilityHttpFixture(new URL(String(url)).pathname, body);
+    if (availability) return { status: 200, data: availability };
     if (String(url).endsWith('/v1/machines/machine/admission/verify')) {
-      if (!body || typeof body !== 'object' || !('context' in body) || !('purpose' in body) || !('proof' in body)) throw new Error('Missing requester admission proof');
+      if (!body || typeof body !== 'object' || !('context' in body) || !('proof' in body)) throw new Error('Missing requester admission proof');
       // Home HTTP is the boundary; custody uses the real signer and proof verifier.
       const context = SocketRpcMachineAdmissionContextV1Schema.parse(body.context);
+      const proof = MachineInstallationProofV1Schema.parse(body.proof);
+      const purpose = 'purpose' in body ? { purpose: RequesterSessionCurrentnessPurposeV1Schema.parse(body.purpose) }
+        : 'method' in body && typeof body.method === 'string'
+          && (body.method === `machine:${RPC_METHODS.DAEMON_PROJECTS_PREPARE}`
+            || options.machineRpcMethods?.some(method => body.method === `machine:${method}`))
+          ? { method: body.method } : null;
       const custodianAccountId = options.machineAccess?.custodianAccountId ?? 'requester';
-      const valid = context.actorAccountId === 'requester' && context.custodianAccountId === custodianAccountId
+      const valid = purpose !== null && (context.actorAccountId === 'requester'
+        || options.additionalAccountCredentials?.some(credentials => readAccountIdFromToken(credentials.token) === context.actorAccountId))
+        && context.custodianAccountId === custodianAccountId
         && context.role === (options.machineAccess?.role ?? 'manage')
         && verifyMachineInstallationProof({ publicKey: f.installation.publicKey,
-        proof: body.proof as Parameters<typeof verifyMachineInstallationProof>[0]['proof'], payload: {
+        proof, payload: {
           version: 1, accountId: custodianAccountId, machineId: 'machine', installationId: f.installation.installationId,
-          rpcAdmission: { context,
-            purpose: RequesterSessionCurrentnessPurposeV1Schema.parse(body.purpose) } } });
+          rpcAdmission: { context, ...purpose } } });
       return { status: valid && f.isHomeCurrent() ? 200 : 403, data: valid && f.isHomeCurrent() ? { v: 1, ok: true } : { error: 'access_denied' } };
     }
     accountReads.push(requestOptions?.headers?.Authorization);
@@ -90,12 +132,13 @@ export async function createInstalledProjectAgentLaunchFixture(options: Readonly
       // Account topology is read with the admitted requester's bearer. A signed
       // execution root alone does not authorize this Account-private endpoint.
       if (requestOptions?.headers?.Authorization !== `Bearer ${f.bootstrap.credentials.token}`
-        && (!accountActionCredentials || requestOptions?.headers?.Authorization !== `Bearer ${accountActionCredentials.token}`)) {
+        && (!accountActionCredentials || requestOptions?.headers?.Authorization !== `Bearer ${accountActionCredentials.token}`)
+        && !options.additionalAccountCredentials?.some(credentials => requestOptions?.headers?.Authorization === `Bearer ${credentials.token}`)) {
         return { status: 403, data: { error: 'forbidden' } };
       }
-      const key = { kind: 'workspace-ref', serverId: 'session-home', id: 'workspace' } as const;
+      const key = { kind: 'workspace-ref', serverId, id: 'workspace' } as const;
       const row = { key, revision: 1,
-        content: { t: 'plain', v: { key, value: { id: 'workspace', serverId: 'session-home', machineId: 'machine',
+        content: { t: 'plain', v: { key, value: { id: 'workspace', serverId, machineId: 'machine',
           rootPath: cwd, projectKey: 'project', createdAtMs: 1 } } } };
       if (String(url).endsWith('/project-rows/read')) {
         const request = ProjectAccountRowReadRequestV1Schema.parse(body);
@@ -103,59 +146,84 @@ export async function createInstalledProjectAgentLaunchFixture(options: Readonly
           request.key.kind === key.kind && request.key.serverId === key.serverId && request.key.id === key.id
             ? { status: 'present', row } : { status: 'absent' }) };
       }
-      return { status: 200, data: ProjectAccountRowListResponseV1Schema.parse({ status: 'listed', coverage: 'complete', rows: [row] }) };
+      const request = ProjectAccountRowListRequestV1Schema.parse(body);
+      const selected = (!request.serverId || request.serverId === key.serverId)
+        && (!request.kinds || request.kinds.includes(key.kind));
+      return { status: 200, data: ProjectAccountRowListResponseV1Schema.parse({ status: 'listed', coverage: 'complete', rows: selected ? [row] : [] }) };
+    }
+    if (new URL(String(url)).pathname === '/v1/home/governance/get') {
+      return { status: 200, data: HomeSessionDefaultsProjectionV1Schema.parse({ homeDefaults: null }) };
     }
     throw new Error(`Unexpected Home write: ${new URL(String(url)).pathname}`);
   });
   let nativeEffects = 0;
+  const nativeRequesterIdentities: Array<Parameters<ProjectNativeToolchainIoForHost['createInvocation']>[0]['requesterIdentity']> = [];
   // Installed-tool discovery and evaluation are OS boundaries; this fixture
   // does not characterize a real Mise distribution. Account and launch owners stay real.
   const resolveTool = async () => ({ executablePath: '/tools/mise', version: '2026.10.4' });
-  const environmentIo: ProjectNativeEnvironmentIoForHost = {
+  const environmentIo: ProjectNativeToolchainIoForHost = {
     resolveTool,
-    async run() { nativeEffects++; return { exitCode: 0, stdout: 'PATH=/native/bin\0NATIVE=active\0' }; },
-    createInvocation: () => environmentIo,
+    async run(request) {
+      nativeEffects++;
+      // `mise exec -- env -0` exports the complete child environment. Some
+      // fixtures deliberately exercise native unsets; composed launches retain
+      // their prepared auth and native-home inputs while activating the Project.
+      const environment = options.preserveLaunchEnvironment
+        ? { ...request.env, NATIVE: 'active' }
+        : { PATH: '/native/bin', NATIVE: 'active' };
+      return { exitCode: 0, stdout: Object.entries({ ...environment, ...options.nativeEnvironment }).map(([key, value]) => `${key}=${value}\0`).join('') };
+    },
+    createInvocation: input => {
+      nativeRequesterIdentities.push(input.requesterIdentity);
+      return environmentIo;
+    },
   };
   const admission = createProjectWorkerAdmission({ machineId: 'machine', admissionDrain: createDaemonAdmissionDrain(),
     readPolicy: async () => ({ status: 'ready', policy: { accepting: true, runAtMost: 1 }, source: 'default', metadataVersion: 1 }) });
-  const finite = createInstalledProjectFiniteRuntime({ api: { getMachine: async () => null },
+  const finite = createInstalledProjectFiniteRuntime({ api: await ApiClient.create(accountActionCredentials ?? f.bootstrap.credentials),
     credentials: accountActionCredentials ?? { token: 'custodian-token', encryption: null },
     externalActionAccountId: options.accountActionCredentials ? 'requester' : 'custodian',
-    finiteServerId: 'session-home', finiteServerHttpBaseUrl: 'https://session-home.test', registeredMachineId: 'machine',
+    finiteServerId: serverId, finiteServerHttpBaseUrl: serverUrl, registeredMachineId: 'machine',
     admission,
     nativeIo: { commandIo: { resolveTool }, environmentIo },
-    successHomeDir: join(f.directory, 'success'), isCurrent: async () => !accountActionCredentials
-      || sameStoredCredentials(accountActionCredentials, await readStoredCredentialsForServerId('session-home')),
-    prepareBetween: async () => { throw new Error('No worker routing expected'); }, resolveCurrentMachineExecutionOriginContext: async () => null });
+    successHomeDir: join(f.directory, 'success'), isCurrent: async () => true,
+    prepareBetween: async () => { throw new Error('No worker routing expected'); },
+    resolveCurrentMachineExecutionOriginContext: options.resolveCurrentMachineExecutionOriginContext ?? (async () => null) });
   const machine = new ApiMachineClient(accountActionCredentials?.token ?? 'custodian-token', { id: 'machine', encryptionMode: 'plain',
-    dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 },
-    undefined, { createProjectFiniteRuntime: finite });
+    dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+    metadata: options.agentIsolationEnabled === undefined ? null : { host: 'host', platform: 'linux', homeDir: '/home/user',
+      happyCliVersion: 'test', happyHomeDir: '/home/user/.happier', agentIsolation: { enabled: options.agentIsolationEnabled } },
+    metadataVersion: 0, daemonState: null, daemonStateVersion: 0 },
+    undefined, { createProjectFiniteRuntime: finite, agentIsolation: options.agentIsolation,
+      resolveCurrentServerIdentityId: () => homeServerIdentityId });
+  const actionsSettingsProvider = options.accountActionCredentials
+    ? createActionSettingsProvider({ allowEnvironmentOverride: false,
+      scopeKey: accountActionSettings?.scopeKey,
+      getAccountSettings: () => accountActionSettings?.settings ?? null }) : undefined;
   machine.setRPCHandlers({ spawnSession: async () => { throw new Error('No replacement Session expected'); },
-    stopSession: async () => true, requestShutdown() {} }, options.accountActionCredentials ? {
-      actionsSettingsProvider: createActionSettingsProvider({ allowEnvironmentOverride: false,
-        scopeKey: accountActionSettings?.scopeKey,
-        getAccountSettings: () => accountActionSettings?.settings ?? null }),
-    } : undefined);
+    stopSession: async () => true, requestShutdown() {} }, actionsSettingsProvider ? { actionsSettingsProvider } : undefined);
   onTestFinished(() => machine.shutdown());
   const signal: AbortSignal = new AbortController().signal;
   if (options.prepareProject !== false) {
     const runtime = await machine.resolveProjectFiniteRuntime({ signal, requesterSessionBootstrap: f.bootstrap });
     if (!runtime) throw new Error('Missing installed requester Project runtime');
-    const reviewed = await prepareProjectAgentLaunch({ cwd, machineId: 'machine', serverId: 'session-home', serverHttpBaseUrl: 'https://session-home.test',
+    const reviewed = await prepareProjectAgentLaunch({ cwd, machineId: 'machine', serverId, serverHttpBaseUrl: serverUrl,
       account: projectRuntimeAccountRowsInput(runtime), nativeIo: runtime.nativeIo, successHomeDir: runtime.successHomeDir,
       platform: { os: 'linux', arch: 'x64' }, signal });
     if (reviewed.kind !== 'prepared') throw new Error(`Project review failed: ${JSON.stringify(reviewed)}`);
-    await createProjectSetupTrustClient({ credentials: f.bootstrap.credentials, serverHttpBaseUrl: 'https://session-home.test' })
+    await createProjectSetupTrustClient({ credentials: f.bootstrap.credentials, serverHttpBaseUrl: serverUrl })
       .approveReviewedEffect({ project: reviewed.outcome.plan.project, expectedRevision: 'absent', authority: 'present_user',
         reviewedEffectDigest: reviewed.outcome.plan.reviewedEffectDigest, currentEffectDigest: reviewed.outcome.plan.reviewedEffectDigest, approvedAtMs: 1 });
   }
-  return { f, cwd, machine, finite, signal, admission, installedCredentials: accountActionCredentials,
+  return { f, cwd, machine, rpc: machine.getMachineRoleRpcHandlerManager(), finite, signal, admission,
+    installedCredentials: accountActionCredentials, actionsSettingsProvider,
     nativeEffects: () => nativeEffects, accountReads: () => [...accountReads],
+    nativeRequesterIdentities: () => [...nativeRequesterIdentities],
     trustWrites: () => trustWrites,
     async requireSetup(command = 'printf setup') {
       trust = null;
       await writeFile(join(cwd, '.happier/project.json'), JSON.stringify({ version: 1,
-        environment: { kind: 'toolchain', tool: 'mise', configPath: 'mise.toml' },
+        toolchain: { kind: 'toolchain', tool: 'mise', configPath: 'mise.toml' },
         workspace: { setup: [{ kind: 'command', command }] } }));
     },
   };

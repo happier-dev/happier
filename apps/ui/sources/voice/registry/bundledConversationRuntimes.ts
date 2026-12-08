@@ -4,14 +4,12 @@ import type {
 } from '@/voice/session/types';
 import { buildQualifiedPluginContributionKey, createPluginContributionIdentity } from '@happier-dev/protocol/plugins/contribution-identity';
 import { derivePluginClientContributionRegistrationRights } from '@happier-dev/protocol/plugins/contributions/catalog';
-import {
-  createPluginRegistrationScope,
-  type PluginRuntimeRegistration,
-} from '@happier-dev/plugin-sdk/host/registration';
+import { createPluginRegistrationScope, type PluginRuntimeRegistration } from '@/sync/domains/plugins/registrationScope';
 
 import { createBundledVoiceRecipientContract } from '@/voice/credentials/voiceRecipientContract';
 import {
   readSafeVoiceRuntimeFailureCode,
+  readSafeVoiceRuntimeFailureFacts,
   recordVoiceRuntimeFailure,
 } from '@/voice/runtime/voiceRuntimeFailureCode';
 
@@ -30,6 +28,8 @@ import {
 } from './externalVoiceProviderRegistrations';
 import type { BundledConversationRuntimeEntry } from './bundledConversationRuntimeEntries';
 
+import { HAPPIER_HOSTED_VOICE_RUNTIME_ENTRY } from './hostedVoiceRuntimeEntry';
+
 export type { BundledConversationRuntimeEntry } from './bundledConversationRuntimeEntries';
 
 function excluded(code: string): Error {
@@ -38,9 +38,8 @@ function excluded(code: string): Error {
 
 export function isBundledHostedConversationEntryAuthorized(
   entry: BundledConversationRuntimeEntry,
-  authorizedEntries: readonly BundledConversationRuntimeEntry[],
 ): boolean {
-  return authorizedEntries.includes(entry);
+  return entry === HAPPIER_HOSTED_VOICE_RUNTIME_ENTRY;
 }
 
 function isAdapter(value: VoiceAdapterController | null, providerId: string): value is VoiceAdapterController {
@@ -143,11 +142,10 @@ function createBundledVoiceActivationScope(input: Readonly<{
  * every other provider and take down the shell that mounts this composition,
  * which the plugin platform's activation isolation contract forbids.
  */
-export function createBundledConversationRuntimes(input: Readonly<{
+export async function createBundledConversationRuntimes(input: Readonly<{
   bundledEntries: readonly BundledConversationRuntimeEntry[];
-  hostedConversationEntries?: readonly BundledConversationRuntimeEntry[];
   host: BundledConversationRuntimeHost;
-}>): readonly BundledVoiceRuntimeContribution[] {
+}>): Promise<readonly BundledVoiceRuntimeContribution[]> {
   const runtimes: BundledVoiceRuntimeContribution[] = [];
   const seen = new Set<string>();
   for (const entry of input.bundledEntries) {
@@ -166,6 +164,9 @@ export function createBundledConversationRuntimes(input: Readonly<{
       if (seen.has(providerId)) {
         throw excluded('voice_bundled_runtime_duplicate_identity');
       }
+      const activate = entry.loadActivate ? await entry.loadActivate() : entry.activate;
+      // Imports settle before entering the existing synchronous registration
+      // transaction. A retired host cannot publish a late module's adapter.
       if (getCurrentBundledConversationRuntimeHost() !== input.host) {
         throw excluded('voice_runtime_host_unavailable');
       }
@@ -181,11 +182,7 @@ export function createBundledConversationRuntimes(input: Readonly<{
           [entry.declaration.id]: Object.freeze({
             recipientContract,
             descriptor: 'bundled' as const,
-            ...(input.hostedConversationEntries
-              && isBundledHostedConversationEntryAuthorized(
-                entry,
-                input.hostedConversationEntries,
-              )
+            ...(isBundledHostedConversationEntryAuthorized(entry)
               ? {
                   createInvocationHostedConversation(
                     signal: AbortSignal,
@@ -198,7 +195,7 @@ export function createBundledConversationRuntimes(input: Readonly<{
           }),
         }),
       });
-      entry.activate(scope.api as Parameters<typeof entry.activate>[0]);
+      activate(scope.api as Parameters<typeof activate>[0]);
       const commit = scope.commit();
       if (commit) {
         void commit.catch(() => undefined);
@@ -224,6 +221,9 @@ export function createBundledConversationRuntimes(input: Readonly<{
         'unregistered',
         'adapter_unavailable',
         readSafeVoiceRuntimeFailureCode(error) ?? 'voice_bundled_runtime_activation_failed',
+        undefined,
+        undefined,
+        readSafeVoiceRuntimeFailureFacts(error).failureCause,
       );
       void Promise.resolve(scope?.unwind()).catch(() => undefined);
     }

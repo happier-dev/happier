@@ -1,4 +1,5 @@
 import { DISCUSSION_HTTP_PATHS_V1, DISCUSSION_NOT_TRACKED_CODE_V1, DiscussionCreateRequestV1Schema, DiscussionCreateResponseV1Schema, DiscussionDetailsResponseV1Schema, DiscussionErrorResponseV1Schema, DiscussionListQueryV1Schema, DiscussionListResponseV1Schema, DiscussionMessagesQueryV1Schema, DiscussionMessagesResponseV1Schema, DiscussionPostRequestV1Schema, DiscussionPostResponseV1Schema, DiscussionReadRequestV1Schema, DiscussionReadResponseV1Schema, DiscussionRenameRequestV1Schema, DiscussionRouteDiscussionParamsV1Schema, isDiscussionRequestWithinTransportBudgetV1 } from '@happier-dev/protocol/discussions/api';
+import { DISCUSSION_LIST_ARCHIVE_ACCEPT_V1, DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1, DiscussionExactMessagesRequestV1Schema, DiscussionExactMessagesResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 
 import { createServerFeatureGatedRouteApp } from "@/app/features/catalog/serverFeatureGate";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
@@ -17,6 +18,8 @@ import {
     getDiscussion,
     listDiscussions,
     readDiscussionMessages,
+    readDiscussionSummaries,
+    readExactDiscussionMessages,
 } from "@/app/discussions/queries";
 import { setDiscussionReadCursor } from "@/app/discussions/readState";
 import type { DiscussionFailureCode } from "@/app/discussions/serviceTypes";
@@ -30,7 +33,7 @@ import { listDiscussionGrants, setDiscussionGrant, removeDiscussionGrant, listDi
 import { DISCUSSION_SECOND_OPINION_PREVIEW_HTTP_PATH_V1, DiscussionSecondOpinionPreviewInputV1Schema,
     DiscussionSecondOpinionPreviewResponseV1Schema } from '@happier-dev/protocol/discussions/secondOpinion';
 import { previewDiscussionSecondOpinion } from '@/app/discussions/secondOpinion';
-import { DiscussionAttentionQueryV1Schema, DiscussionAttentionResponseV1Schema } from '@happier-dev/protocol/discussions/api';
+import { DiscussionAttentionQueryV1Schema, DiscussionAttentionResponseV1Schema, DiscussionReadBatchRequestV1Schema, DiscussionReadBatchResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { readDiscussionAttention } from '@/app/discussions/attentionFacts';
 import { DiscussionSettingsSetRequestV1Schema, DiscussionSettingsResponseV1Schema } from '@happier-dev/protocol/discussions/settings';
 import { getDiscussionSettings, setDiscussionSettings } from '@/app/discussions/settings';
@@ -55,9 +58,13 @@ function statusForDiscussionFailure(error: DiscussionFailureCode): DiscussionFai
         case "discussion_post_denied":
         case "discussion_manage_denied":
         case "discussion_access_forbidden":
+        case 'team_authentication_required':
+        case 'team_authentication_unavailable':
             return 403;
         case "discussion_archived":
         case "discussion_idempotency_conflict":
+        case "discussion_task_share_required":
+        case "discussion_task_thread_exists":
         case "discussion_owner_transfer_required":
         case "discussion_data_key_changed":
         case "discussion_content_unavailable":
@@ -179,16 +186,37 @@ export function registerDiscussionRoutes(app: Fastify) {
     }, async (request, reply) => {
         const result = await listDiscussions({
             actorAccountId: request.userId,
+            includeArchivedExistence: request.headers.accept === DISCUSSION_LIST_ARCHIVE_ACCEPT_V1,
             ...(request.query.state === undefined ? {} : { state: request.query.state }),
             ...(request.query.cursor === undefined ? {} : { cursor: request.query.cursor }),
+            ...(request.query.anchorKinds === undefined ? {} : { anchorKinds: request.query.anchorKinds }),
             ...(request.query.anchorSessionId === undefined ? {} : { anchorSessionId: request.query.anchorSessionId }),
             ...(request.query.anchorDocArtifactId === undefined ? {} : { anchorDocArtifactId: request.query.anchorDocArtifactId }),
+            ...(request.query.anchorCanvasArtifactId === undefined ? {} : { anchorCanvasArtifactId: request.query.anchorCanvasArtifactId }),
+            ...(request.query.anchorTask === undefined ? {} : { anchorTask: request.query.anchorTask }),
             ...(request.query.creationLocalId === undefined ? {} : { creationLocalId: request.query.creationLocalId }),
+            ...(request.query.sharedWithTeamId === undefined ? {} : { sharedWithTeamId: request.query.sharedWithTeamId }),
             ...(request.query.limit === undefined ? {} : { limit: request.query.limit }),
             authentication: readSessionAccessAuthenticationFromRequest(request),
         });
         if (!result.ok) return reply.code(statusForDiscussionFailure(result.error)).send({ error: result.error });
         return reply.send(result.value);
+    });
+
+    discussionsApp.post(DISCUSSION_HTTP_PATHS_V1.readBatch, {
+        preHandler: app.authenticate,
+        config: { allowApiToken: true, rateLimit },
+        errorHandler: discussionRouteErrorHandler,
+        schema: {
+            body: DiscussionReadBatchRequestV1Schema,
+            response: { 200: DiscussionReadBatchResponseV1Schema, ...PresentUserDiscussionErrorResponses },
+        },
+    }, async (request, reply) => {
+        const result = await readDiscussionSummaries({
+            actorAccountId: request.userId, discussionIds: request.body.discussionIds,
+            authentication: readSessionAccessAuthenticationFromRequest(request),
+        });
+        return result.ok ? reply.send(result.value) : reply.code(statusForDiscussionFailure(result.error)).send({ error: result.error });
     });
 
     discussionsApp.post(DISCUSSION_HTTP_PATHS_V1.collection, {
@@ -308,12 +336,28 @@ export function registerDiscussionRoutes(app: Fastify) {
         const result = await readDiscussionMessages({
             actorAccountId: request.userId,
             discussionId: request.params.discussionId,
+            includeKeyContext: request.headers.accept === DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1,
             ...(request.query.messageId === undefined ? {} : { messageId: request.query.messageId }),
             ...(request.query.localId === undefined ? {} : { localId: request.query.localId }),
             ...(request.query.beforeSeq === undefined ? {} : { beforeSeq: request.query.beforeSeq }),
             ...(request.query.afterSeq === undefined ? {} : { afterSeq: request.query.afterSeq }),
             ...(request.query.throughSeq === undefined ? {} : { throughSeq: request.query.throughSeq }),
             ...(request.query.limit === undefined ? {} : { limit: request.query.limit }),
+            authentication: readSessionAccessAuthenticationFromRequest(request),
+        });
+        if (!result.ok) return reply.code(statusForDiscussionFailure(result.error)).send({ error: result.error });
+        return reply.send(result.value);
+    });
+
+    discussionsApp.post(DISCUSSION_HTTP_PATHS_V1.exactMessages, {
+        preHandler: app.authenticate,
+        config: { rateLimit },
+        errorHandler: discussionRouteErrorHandler,
+        schema: { body: DiscussionExactMessagesRequestV1Schema,
+            response: { 200: DiscussionExactMessagesResponseV1Schema, ...DiscussionErrorResponses } },
+    }, async (request, reply) => {
+        const result = await readExactDiscussionMessages({
+            actorAccountId: request.userId, messages: request.body.messages,
             authentication: readSessionAccessAuthenticationFromRequest(request),
         });
         if (!result.ok) return reply.code(statusForDiscussionFailure(result.error)).send({ error: result.error });

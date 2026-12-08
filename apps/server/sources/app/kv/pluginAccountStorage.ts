@@ -7,7 +7,7 @@ import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { buildPluginAccountStoragePhysicalKey } from "./accountScopedKv";
 import {
     mutateReservedAccountScopedKvRowInTx,
-    readReservedAccountScopedKvRowInTx,
+    readReservedAccountScopedKvRowInSnapshot,
     readReservedAccountScopedKvRowMutationConflict,
     type ReservedAccountScopedKvRowDomain,
     type ReservedAccountScopedKvRowMutationResult,
@@ -62,7 +62,7 @@ export async function readPluginAccountStorageInTx(
     tx: Tx,
     input: Readonly<{ accountId: string; pluginId: string }>,
 ): Promise<PluginAccountStorageReadResult> {
-    return await readReservedAccountScopedKvRowInTx(tx, {
+    return await readReservedAccountScopedKvRowInSnapshot(tx, {
         accountId: input.accountId,
         physicalKey: buildPluginAccountStoragePhysicalKey(input.pluginId),
         domain: pluginAccountStorageDomain,
@@ -72,7 +72,7 @@ export async function readPluginAccountStorageInTx(
 export async function readPluginAccountStorage(
     input: Readonly<{ accountId: string; pluginId: string }>,
 ): Promise<PluginAccountStorageReadResult> {
-    return await inReadSnapshot(async (tx) => await readPluginAccountStorageInTx(tx, input));
+    return await inReadSnapshot(tx => readPluginAccountStorageInTx(tx, input), { singleStatementRead: true });
 }
 
 export async function mutatePluginAccountStorageInTx(

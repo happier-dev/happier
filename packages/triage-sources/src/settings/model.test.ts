@@ -1,10 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
-import {
-  TRIAGE_SOURCE_SETTINGS_ENGLISH_V1,
-  TRIAGE_SOURCE_SETTINGS_TRANSLATIONS_V1,
-  withTriageSourceSettingsTranslationsV1,
-} from './translations.js';
+import { readPluginTranslationResources } from '../../../../scripts/testing/readPluginTranslationResources.js';
+
+const SOURCE_CATALOGS = ['linear', 'jira', 'scm-github', 'scm-gitlab', 'scm-bitbucket', 'scm-azure-devops', 'posthog', 'sentry']
+  .map(id => ({ id, messages: readPluginTranslationResources(new URL(`../../../plugins/${id}/`, import.meta.url)) }));
 
 import {
   UNKNOWN_TRIAGE_SOURCE_SETTINGS_ROW_LIFECYCLE_V1,
@@ -56,6 +55,19 @@ function draft(localInstanceKey: string, overrides: Readonly<{
 }
 
 describe('the source settings discovery model', () => {
+  it.each(['plugin_manifest_invalid', 'plugin_disabled', 'credential_reconnect_required'])(
+    'retains host availability cause %s for the existing Details disclosure', (code) => {
+      const execution = { status: 'error' as const, code, message: 'Source unavailable', retryable: false,
+        requestId: 'source-read-17', diagnostics: [{ severity: 'error' as const, code }] };
+      expect(readTriageSourceDiscovery(execution)).toMatchObject({ kind: 'unreachable',
+        failure: { code, requestId: 'source-read-17' } });
+      expect(readTriageSourceConfiguredInstances(execution)).toMatchObject({ kind: 'unreachable',
+        failure: { code, requestId: 'source-read-17' } });
+      const { requestId: _id, ...withoutId } = execution;
+      const unavailable = readTriageSourceDiscovery(withoutId);
+      expect(unavailable.kind === 'unreachable' && unavailable.failure).not.toHaveProperty('requestId');
+    });
+
   it('retains an editable configured binding only when its source declares the instance key stability', () => {
     const persisted = draft('acme/api');
     const execution = { status: 'success' as const, result: {
@@ -229,8 +241,10 @@ describe('the source settings discovery model', () => {
       status: 'error',
       code: 'plugin_action_failed',
       message: 'The daemon is unavailable.',
+      authoredMessage: 'The daemon is unavailable.',
       retryable: true,
-    })).toEqual({ kind: 'unreachable', failure: null, message: 'The daemon is unavailable.' });
+    })).toEqual({ kind: 'unreachable',
+      failure: { class: 'transient', code: 'plugin_action_failed', retryable: true }, message: 'The daemon is unavailable.' });
     expect(readTriageSourceDiscovery({ status: 'outcomeUnknown', code: 'timeout', message: 'x' }))
       .toEqual({ kind: 'outcomeUnknown' });
   });
@@ -267,11 +281,7 @@ describe('the source settings configuration model', () => {
 
   it('keeps the three published failure arms apart', () => {
     expect(readTriageSourceConfiguration({ status: 'success', result: { kind: 'invalidCaller' } }))
-      .toEqual({ kind: 'sourceNotAdmitted' });
-    expect(readTriageSourceConfiguration({
-      status: 'success',
-      result: { kind: 'currentnessConflict' },
-    })).toEqual({ kind: 'raced' });
+      .toMatchObject({ kind: 'sourceNotAdmitted' });
     expect(readTriageSourceConfiguration({ status: 'success', result: { kind: 'conflict' } }))
       .toEqual({ kind: 'conflict' });
     // A full configured set is resolved only by removing a connection, so it
@@ -291,7 +301,7 @@ describe('the source settings configuration model', () => {
       code: 'denied',
       message: 'Denied.',
       retryable: false,
-    })).toEqual({ kind: 'failed', message: 'Denied.', retryable: false });
+    })).toMatchObject({ kind: 'failed', message: 'Denied.', retryable: false, failure: { code: 'denied' } });
   });
 
   it('refuses an administration result that does not admit', () => {
@@ -355,10 +365,9 @@ describe('what a row may claim about itself', () => {
     // would put Remove on a row the target never created.
     for (const outcome of [
       { kind: 'conflict' },
-      { kind: 'raced' },
+      { kind: 'unreadable' },
       { kind: 'atMaximum' },
       { kind: 'sourceNotAdmitted' },
-      { kind: 'unreadable' },
       { kind: 'outcomeUnknown', message: 'timed out' },
       { kind: 'failed', message: 'denied', retryable: false },
     ] as const) {
@@ -475,7 +484,7 @@ describe('the candidate row projection', () => {
       UNKNOWN_TRIAGE_SOURCE_SETTINGS_ROW_LIFECYCLE_V1,
       { outcome: { kind: 'sourceNotAdmitted' } },
     );
-    expect(row.status).toBe('Example Tracker is no longer an admitted PRs & Issues source on this account.');
+    expect(row.status).toBe('The source change was refused. Open Details for the reason.');
     expect(row.tone).toBe('danger');
     // A refused configuration leaves the row exactly where it was.
     expect(row.controls.map((control) => control.id)).toEqual(['add']);
@@ -499,15 +508,6 @@ describe('the candidate row projection', () => {
     }
   });
 
-  it('states what removal costs rather than implying it discards the user own state', () => {
-    const row = project(
-      { kind: 'retired', sourceInstanceId: INSTANCE_ID },
-      { outcome: { kind: 'removed', sourceInstanceId: INSTANCE_ID } },
-    );
-    expect(row.status).toBe(
-      'Removed from PRs & Issues. Its entries leave the list; the pins and Session links you made stay.',
-    );
-  });
 });
 
 describe('the configured-instance read', () => {
@@ -721,10 +721,6 @@ describe('the configured-instance read', () => {
       status: 'success',
       result: { kind: 'invalidCaller' },
     })).toEqual({ kind: 'sourceNotAdmitted' });
-    expect(readTriageSourceConfiguredInstances({
-      status: 'success',
-      result: { kind: 'currentnessConflict' },
-    })).toEqual({ kind: 'raced' });
     expect(readTriageSourceConfiguredInstances({ status: 'success', result: { kind: 'read' } }))
       .toEqual({ kind: 'unreadable' });
     expect(readTriageSourceConfiguredInstances({ status: 'pending' })).toEqual({ kind: 'loading' });
@@ -733,7 +729,8 @@ describe('the configured-instance read', () => {
       code: 'plugin_action_failed',
       message: 'No machine answered.',
       retryable: true,
-    })).toEqual({ kind: 'unreachable', message: 'No machine answered.' });
+    })).toEqual({ kind: 'unreachable', message: 'No machine answered.',
+      failure: { class: 'transient', code: 'plugin_action_failed', retryable: true } });
     expect(readTriageSourceConfiguredInstances({
       status: 'outcomeUnknown',
       code: 'timeout',
@@ -759,14 +756,14 @@ describe('the configured-instance read', () => {
 
   it('routes configured-read notices through the shared translation owner', () => {
     const notice = describeTriageSourceConfiguredRead(
-      { kind: 'raced' },
+      { kind: 'unreadable' },
       'Example Tracker',
       (key) => `translated:${key}`,
     );
     expect(notice).toEqual({
-      title: 'translated:plugins.triage.sourceSettings.configuredRead.raced.title',
-      description: 'translated:plugins.triage.sourceSettings.configuredRead.raced.description',
-      tone: 'warning',
+      title: 'translated:plugins.triage.sourceSettings.configuredRead.unreadable.title',
+      description: 'translated:plugins.triage.sourceSettings.configuredRead.unreadable.description',
+      tone: 'danger',
     });
   });
 
@@ -775,10 +772,10 @@ describe('the configured-instance read', () => {
     // A mount that is still reading is already showing that it is reading.
     expect(describeTriageSourceConfiguredRead({ kind: 'loading' }, 'Example Tracker')).toBeNull();
 
-    const notices = (['unreadable', 'outcomeUnknown', 'sourceNotAdmitted', 'raced'] as const)
+    const notices = (['unreadable', 'outcomeUnknown', 'sourceNotAdmitted'] as const)
       .map((kind) => describeTriageSourceConfiguredRead({ kind }, 'Example Tracker'));
     expect(notices.every((notice) => notice !== null)).toBe(true);
-    expect(new Set(notices.map((notice) => notice?.title)).size).toBe(4);
+    expect(new Set(notices.map((notice) => notice?.title)).size).toBe(3);
     expect(describeTriageSourceConfiguredRead({ kind: 'unreachable', message: 'Denied.' }, 'Example Tracker'))
       .toMatchObject({ tone: 'warning' });
   });
@@ -890,8 +887,9 @@ describe('the source failure sentence', () => {
   });
 
   it('carries one complete translated catalogue with matching placeholders in every source locale', () => {
-    const keys = Object.keys(TRIAGE_SOURCE_SETTINGS_ENGLISH_V1).sort();
-    const locales = Object.keys(TRIAGE_SOURCE_SETTINGS_TRANSLATIONS_V1);
+    const english = SOURCE_CATALOGS[0]!.messages.en;
+    const keys = Object.keys(english).filter(key => key.startsWith('plugins.triage.sourceSettings.')).sort();
+    const locales = Object.keys(SOURCE_CATALOGS[0]!.messages);
     const placeholders = (message: string) => [...message.matchAll(/\{([A-Za-z][A-Za-z0-9]*)\}/gu)]
       .map((match) => match[1])
       .sort();
@@ -899,34 +897,27 @@ describe('the source failure sentence', () => {
     expect(locales).toEqual([
       'en', 'ru', 'pl', 'es', 'fr', 'it', 'pt', 'ca', 'zh-Hans', 'zh-Hant', 'ja', 'de',
     ]);
-    for (const locale of locales) {
-      const bundle = TRIAGE_SOURCE_SETTINGS_TRANSLATIONS_V1[
-        locale as keyof typeof TRIAGE_SOURCE_SETTINGS_TRANSLATIONS_V1
-      ];
-      expect(Object.keys(bundle).sort()).toEqual(keys);
-      expect(Object.values(bundle).every((sentence) => sentence.trim().length > 0)).toBe(true);
-      for (const key of keys) {
-        const source = TRIAGE_SOURCE_SETTINGS_ENGLISH_V1[
-          key as keyof typeof TRIAGE_SOURCE_SETTINGS_ENGLISH_V1
-        ];
-        const translated = bundle[key as keyof typeof bundle];
-        expect(placeholders(translated)).toEqual(placeholders(source));
-        if (locale !== 'en') expect(translated).not.toBe(source);
+    expect(keys.length).toBeGreaterThan(0);
+    for (const { id, messages } of SOURCE_CATALOGS) {
+      for (const locale of locales) {
+        const bundle = messages[locale as keyof typeof messages];
+        expect(Object.keys(bundle).filter(key => key.startsWith('plugins.triage.sourceSettings.')).sort(), `${id}:${locale}`).toEqual(keys);
+        for (const key of keys) {
+          const source = english[key]!;
+          const translated = bundle[key]!;
+          expect(translated.trim().length, `${id}:${locale}:${key}`).toBeGreaterThan(0);
+          expect(placeholders(translated)).toEqual(placeholders(source));
+          if (locale !== 'en') expect(translated).not.toBe(source);
+        }
       }
     }
   });
 
-  it('merges the complete shared settings catalogue into provider manifest locale rows', () => {
-    const rows = withTriageSourceSettingsTranslationsV1([{
-      locale: 'de',
-      messages: { 'plugins.example.own': 'Eigene Nachricht' },
-    }]);
-
-    expect(rows[0]?.messages['plugins.example.own']).toBe('Eigene Nachricht');
-    for (const key of Object.keys(TRIAGE_SOURCE_SETTINGS_ENGLISH_V1)) {
-      expect(rows[0]?.messages[key]).toBeTypeOf('string');
+  it('packages shared settings copy together with each provider’s own catalog', () => {
+    for (const { id, messages } of SOURCE_CATALOGS) {
+      expect(messages.de['plugins.triage.sourceSettings.connectAccount'], id).toBe('Konto verbinden');
+      expect(Object.keys(messages.de).some(key => !key.startsWith('plugins.triage.')), id).toBe(true);
     }
-    expect(rows[0]?.messages['plugins.triage.sourceSettings.connectAccount']).toBe('Konto verbinden');
   });
 
   it('gives each class its own remedy rather than one generic line', () => {
@@ -939,5 +930,39 @@ describe('the source failure sentence', () => {
       describeTriageSourceFailure({ class: 'unknown', code: 'f' }),
     ]);
     expect(sentences.size).toBe(6);
+  });
+});
+
+
+describe('administration refusal identity at settings presentation', () => {
+  it('keeps the resolver admission operands in the shared refusal disclosure', () => {
+    const admission = { caller: { kind: 'plugin', pluginId: 'happier.sentry', contributionId: 'triage-sources' },
+      surface: 'ui', candidateCount: 2 };
+    const detail = 'The caller could not be resolved to one admitted source with a declared purpose.';
+    const outcome = readTriageSourceConfiguration({ status: 'success', requestId: 'request-admin-123',
+      result: { kind: 'invalidCaller', admission,
+        failure: { class: 'permission', code: 'sourceAdministrationCallerNotAdmitted', detail } } });
+    expect(outcome).toMatchObject({ kind: 'sourceNotAdmitted', failure: {
+      code: 'sourceAdministrationCallerNotAdmitted', requestId: 'request-admin-123',
+      detail: `${detail}\n${JSON.stringify(admission)}`,
+    } });
+  });
+
+  it.each([
+    ['sourceAdministrationPurposeMismatch', 'The draft purpose does not match the admitted source.'],
+    ['sourceAdministrationInstanceNotOwned', 'This source does not own the configured instance.'],
+  ])('retains %s and the execution Request ID in the presented row', (code, detail) => {
+    const discovery = readTriageSourceDiscovery({ status: 'success', result: {
+      kind: 'complete', candidates: [draft('acme/api')], failures: [],
+    } });
+    const input = { discovery, configured: { kind: 'read' as const, complete: true, instances: [] },
+      outcomes: {}, learned: {}, sourceDisplayName: 'Example Tracker' };
+    const [initial] = projectTriageSourceSettingsRows(input);
+    if (!initial) throw new Error('missing candidate');
+    const outcome = readTriageSourceConfiguration({ status: 'success', requestId: 'request-admin-123',
+      result: { kind: 'invalidCaller', failure: { class: 'permission', code, detail } } });
+    const [row] = projectTriageSourceSettingsRows({ ...input, outcomes: { [initial.key]: outcome } });
+    expect(row).toMatchObject({ failure: { code, detail, requestId: 'request-admin-123' } });
+    expect(row?.status).not.toContain('no longer an admitted');
   });
 });

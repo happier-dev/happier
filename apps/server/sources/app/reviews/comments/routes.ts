@@ -1,13 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Fastify } from "@/app/api/types";
 import type { ReviewCommentActorRefV1 } from '@happier-dev/protocol/reviews/comments/v1';
+import { REVIEW_COMMENT_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ReviewCommentPrincipalHeaderV1 } from '@happier-dev/protocol/reviews/comments/actions';
 import type { z } from "zod/mini";
-import { GENERAL_PLUGIN_PERMISSION_SUBJECT_V1 } from '@happier-dev/protocol/plugins/permissions/grants';
 import { createReviewCommentPrincipalSigningInputV1, isWorkflowSessionScopeTargetV1, readWorkflowActionInvocationV1, REVIEW_COMMENT_PRINCIPAL_HEADER_V1, ReviewCommentBulkTransitionRequestV1Schema, ReviewCommentGetRequestV1Schema, ReviewCommentListRequestV1Schema, ReviewCommentPrincipalHeaderV1Schema, stringifyReviewCommentPrincipalCanonicalJsonV1 } from '@happier-dev/protocol/reviews/comments/actions';
-import { REVIEW_COMMENT_DIRECT_WRITE_SCOPE_V1, ReviewCommentAttachEvidenceRequestV1Schema, ReviewCommentCreateRequestV1Schema, ReviewCommentEditRequestV1Schema, ReviewCommentRedactRequestV1Schema, ReviewCommentReplyRequestV1Schema, ReviewCommentSetDispositionRequestV1Schema, ReviewCommentTransitionRequestV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
+import { ReviewCommentAttachEvidenceRequestV1Schema, ReviewCommentCreateRequestV1Schema, ReviewCommentEditRequestV1Schema, ReviewCommentRedactRequestV1Schema, ReviewCommentReplyRequestV1Schema, ReviewCommentSetDispositionRequestV1Schema, ReviewCommentTransitionRequestV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
 import { ReviewCommentPublicationTransportRequestV1Schema } from '@happier-dev/protocol/reviews/comments/publicationTransport';
-import { ReviewCommentPrepareMutationRequestV1Schema, ReviewCommentCommitMutationRequestV1Schema } from '@happier-dev/protocol/reviews/comments/mutation';
+import { ReviewCommentPrepareMutationRequestV1Schema, ReviewCommentCommitMutationRequestV1Schema, type ReviewCommentPrepareMutationRequestV1 } from '@happier-dev/protocol/reviews/comments/mutation';
+import { ReviewCommentMutationBatchRequestV1Schema, ReviewCommentPrepareMutationBatchResponseV1Schema, ReviewCommentCommitMutationBatchResponseV1Schema } from '@happier-dev/protocol/reviews/comments/transport';
 import { readReviewCommentPreparationReceipt } from "./mutations";
 import tweetnacl from "tweetnacl";
 
@@ -20,10 +21,9 @@ import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/acco
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
 import { db } from "@/storage/db";
 import { ReviewCommentOperationError } from "./errors";
-import type { ReviewCommentPrincipal } from "./permissions";
-import { createSqlReviewCommentStore } from "./store";
-import { resolveTrustedPluginPermissionGrants } from "@/app/plugins/permissions/resolve";
-import { workflowRunIdentityWhere } from "@/app/workflows/workflowRunService";
+import type { ReviewAccessCapability, ReviewCommentPrincipal } from "./permissions";
+import { createSqlReviewCommentStore, readReviewCommentReviewIds } from "./store";
+import { createReviewCommentPrincipalReads, type ReviewCommentPrincipalReads } from "./principalReads";
 import { resolveSessionAccessForOperation } from "@/app/session/access/sessionAccess";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 import { readSessionManagedSubtreeSessionIdsInTx } from "@/app/session/follow/sessionManagerSubtree";
@@ -69,12 +69,6 @@ function readHeaderValue(
         return value[0] ?? null;
     }
     return typeof value === "string" && value.trim().length > 0 ? value : null;
-}
-
-function readCanonicalMutationRequest(accountId: string, path: string | undefined, body: unknown) {
-    if (path === "/v1/reviews/comments/mutations/prepare") return parseReviewCommentRouteInput(ReviewCommentPrepareMutationRequestV1Schema, body, "review_comment_invalid_request");
-    if (path === "/v1/reviews/comments/mutations/commit") return readReviewCommentPreparationReceipt(accountId, parseReviewCommentRouteInput(ReviewCommentCommitMutationRequestV1Schema, body, "review_comment_invalid_request").receipt).request;
-    return null;
 }
 
 function readReviewCommentPrincipalHeader(
@@ -130,14 +124,18 @@ async function verifyReviewCommentPrincipalHeader(params: Readonly<{
     method: string | undefined;
     path: string | undefined;
     body: unknown;
+    canonicalRequest: ReviewCommentPrepareMutationRequestV1 | null;
+    reads: ReviewCommentPrincipalReads;
 }>): Promise<Readonly<{
     actor: ReviewCommentActorRefV1;
     currentIntent?: ReviewCommentPrincipalHeaderV1["currentIntent"];
     workflowScope?: ReviewCommentPrincipalHeaderV1["workflowScope"];
     machineId: string;
-    installationId: string;
+    workflowOriginSessionId?: string | null;
 }>> {
-    if (params.headerPrincipal.actor.kind === "user") {
+    if (params.headerPrincipal.actor.kind === "user"
+        || (params.headerPrincipal.actor.kind === "executionRun"
+            && params.headerPrincipal.currentIntent?.kind !== "review_findings_materialization")) {
         throw new ReviewCommentOperationError(
             "review_comment_permission_denied",
             "Review-comment principal header actor is not trusted",
@@ -171,7 +169,7 @@ async function verifyReviewCommentPrincipalHeader(params: Readonly<{
     }
     const currentIntent = params.headerPrincipal.currentIntent;
     if (currentIntent) {
-        const prepared = readCanonicalMutationRequest(params.accountId, proof.path, params.body);
+        const prepared = params.canonicalRequest;
         if (proof.method !== "POST" || (!prepared && (proof.path !== "/v1/reviews/comments" || !ReviewCommentCreateRequestV1Schema.safeParse(params.body).success)) || (prepared && prepared.mutation.actionId !== "reviews.comments.create")) {
             throw new ReviewCommentOperationError("review_comment_permission_denied", "Review-comment current intent requires its exact create effect");
         }
@@ -181,18 +179,29 @@ async function verifyReviewCommentPrincipalHeader(params: Readonly<{
             assertReviewCommentCurrentIntent({ accountId: params.accountId, actor: params.headerPrincipal.actor, currentIntent, input: legacy });
         }
     }
-    const machine = await db.machine.findFirst({
-        where: {
-            accountId: params.accountId,
-            id: proof.machineId,
-        },
-        select: {
-            installationId: true,
-            installationPublicKey: true,
-            replacedByMachineId: true,
-            revokedAt: true,
-        },
-    });
+    const actor = params.headerPrincipal.actor;
+    const workflow = actor.kind === "workflow"
+        ? await params.reads.workflow(params.accountId, actor.runId) : null;
+    if (actor.kind === "workflow" && (!workflow || workflow.assignments[0]?.machineId !== proof.machineId
+        || (workflow.claimedByMachineId !== null && workflow.claimedByMachineId !== proof.machineId))) {
+        throw new ReviewCommentOperationError("review_comment_permission_denied", "Workflow review host is unavailable");
+    }
+    // The bearer owns the Workflow and its Review access. Its active assignment
+    // supplies the signing installation for findings produced on a shared Machine.
+    const usesAssignedInstallation = currentIntent?.kind === "review_findings_materialization"
+        && workflow?.state === "running" && workflow.workflowCustodyState === "pending"
+        && workflow.claimedByMachineId === proof.machineId
+        && workflow.assignments[0]?.admittedMachineInstallationId === proof.installationId;
+    let machine = await params.reads.machine(params.accountId, proof.machineId, usesAssignedInstallation);
+    if (!machine && actor.kind === "agent" && currentIntent?.kind === "review_findings_materialization") {
+        // An attached Run uses the Session owner's bearer and its admitted
+        // Machine installation to sign findings. Both must match placement.
+        const placement = await params.reads.sessionPlacement(actor.sessionId);
+        if (placement?.accountId === params.accountId && placement.machineId === proof.machineId
+            && placement.installationId === proof.installationId) {
+            machine = await params.reads.machine(params.accountId, proof.machineId, true);
+        }
+    }
     if (
         !machine
         || machine.revokedAt
@@ -243,92 +252,69 @@ async function verifyReviewCommentPrincipalHeader(params: Readonly<{
         );
     }
     return {
-        actor: params.headerPrincipal.actor,
+        actor,
         ...(currentIntent ? { currentIntent } : {}),
         ...(params.headerPrincipal.workflowScope ? { workflowScope: params.headerPrincipal.workflowScope } : {}),
         machineId: proof.machineId,
-        installationId: proof.installationId,
+        ...(workflow ? { workflowOriginSessionId: workflow.originSessionId } : {}),
     };
 }
 
-async function resolveDefaultPrincipal(request: Parameters<ReviewCommentRoutePrincipalResolver>[0]): Promise<ReviewCommentPrincipal> {
-    const account = await db.account.findUnique({
-        where: { id: request.userId },
-        select: {
-            publicKey: true,
-            seq: true,
-            encryptionMode: true,
-            contentPublicKey: true,
-            contentPublicKeySig: true,
-        },
-    });
+async function resolveDefaultPrincipal(
+    request: Parameters<ReviewCommentRoutePrincipalResolver>[0],
+    reads = createReviewCommentPrincipalReads(),
+    parsedBody?: Readonly<{
+        prepareInput?: z.infer<typeof ReviewCommentPrepareMutationRequestV1Schema>;
+        commitInput?: z.infer<typeof ReviewCommentCommitMutationRequestV1Schema>;
+    }>,
+): Promise<ReviewCommentPrincipal> {
+    const headerPrincipal = readReviewCommentPrincipalHeader(request.headers);
+    const commitInput = parsedBody?.commitInput ?? (request.path === "/v1/reviews/comments/mutations/commit"
+        ? parseReviewCommentRouteInput(ReviewCommentCommitMutationRequestV1Schema, request.body, "review_comment_invalid_request") : null);
+    const preparationReceipt = commitInput ? { receipt: commitInput.receipt,
+        value: readReviewCommentPreparationReceipt(request.userId, commitInput.receipt) } : undefined;
+    const canonicalRequest = preparationReceipt?.value.request ?? parsedBody?.prepareInput ?? (request.path === "/v1/reviews/comments/mutations/prepare"
+        ? parseReviewCommentRouteInput(ReviewCommentPrepareMutationRequestV1Schema, request.body, "review_comment_invalid_request") : null);
+    // These reads share request identity, but none consumes another read's result.
+    // All admission checks settle before any operation can use the principal.
+    const [account, verifiedHeaderPrincipal, reviewAccess] = await Promise.all([
+        reads.account(request.userId),
+        headerPrincipal ? verifyReviewCommentPrincipalHeader({
+            accountId: request.userId, headerPrincipal, method: request.method,
+            path: request.path, body: request.body, canonicalRequest, reads,
+        }) : null,
+        preparationReceipt?.value.reviewAccess ?? resolveRequestReviewAccess(request, canonicalRequest?.mutation.input, reads),
+        assertWorkflowReviewInvocation(headerPrincipal, reads),
+    ]);
     const currentness = account
         ? deriveAccountEncryptionCurrentnessFromRow(account)
         : null;
     const mode = account
         ? resolveEffectiveAccountEncryptionModeFromAccountRow(account)
         : null;
-    if (!account || mode?.status !== "ready" || currentness?.status !== "ready") {
+    if (!account) {
         throw new ReviewCommentOperationError(
             "review_comment_encryption_mode_mismatch",
             "Review comments are unavailable until Account encryption state is consistent",
         );
     }
-    const headerPrincipal = readReviewCommentPrincipalHeader(request.headers);
-    const verifiedHeaderPrincipal = headerPrincipal
-        ? await verifyReviewCommentPrincipalHeader({
-            accountId: request.userId,
-            headerPrincipal,
-            method: request.method,
-            path: request.path,
-            body: request.body,
-        })
-        : null;
     const actor = verifiedHeaderPrincipal?.actor ?? defaultActorForUser(request.userId);
-    const canonicalRequest = readCanonicalMutationRequest(request.userId, request.path, request.body);
-    const createBody = canonicalRequest?.mutation.actionId === "reviews.comments.create" ? canonicalRequest.mutation.input : request.body;
+    if (!reviewAccess && (mode?.status !== "ready" || currentness?.status !== "ready")) {
+        throw new ReviewCommentOperationError("review_comment_encryption_mode_mismatch", "Account encryption state is unavailable");
+    }
     if (verifiedHeaderPrincipal?.currentIntent?.kind === "review_findings_materialization") {
         const body = canonicalRequest?.mutation.actionId === "reviews.comments.create" ? canonicalRequest.mutation.input : ReviewCommentCreateRequestV1Schema.parse(request.body);
-        if (body.workspace && body.workspace.machineId !== verifiedHeaderPrincipal.machineId) {
+        if ((actor.kind === "executionRun" || body.workspace) && body.workspace?.machineId !== verifiedHeaderPrincipal.machineId) {
             throw new ReviewCommentOperationError("review_comment_permission_denied", "Review findings must reference their signed host workspace");
         }
     }
-    const workflow = actor.kind === "workflow"
-        ? await db.automationRun.findFirst({
-            where: workflowRunIdentityWhere({ runId: actor.runId, accountId: request.userId }),
-            select: { originSessionId: true, claimedByMachineId: true, assignments: { orderBy: { priority: "asc" }, take: 1, select: { machineId: true } } },
-        }) : null;
     const scopeSessionId = actor.kind === "agent" ? actor.sessionId
-        : actor.kind === "workflow" ? workflow?.originSessionId : null;
+        : actor.kind === "workflow" ? verifiedHeaderPrincipal?.workflowOriginSessionId : null;
     const workflowScope = verifiedHeaderPrincipal?.workflowScope;
-    if (actor.kind === "workflow") {
-        // The installed host may attest only for its assigned Run. Account
-        // credentials or another installed Machine do not confer Run authority.
-        if (!workflow || !verifiedHeaderPrincipal || workflow.assignments[0]?.machineId !== verifiedHeaderPrincipal.machineId
-            || (workflow.claimedByMachineId !== null && workflow.claimedByMachineId !== verifiedHeaderPrincipal.machineId)) {
-            throw new ReviewCommentOperationError("review_comment_permission_denied", "Workflow review host is unavailable");
-        }
-        if (workflowScope) {
-            const identity = readWorkflowActionInvocationV1(actor.runId, workflowScope.actionRequestId);
-            const [logical, invocation] = identity ? await Promise.all([
-                db.workflowRunInvocation.findFirst({ where: { id: identity.logicalInvocationId, runId: actor.runId },
-                    select: { parentRecordId: true, memberOrdinal: true } }),
-                db.workflowRunInvocation.findFirst({ where: { id: workflowScope.invocationId, runId: actor.runId },
-                    select: { parentRecordId: true, memberOrdinal: true, attempt: true, lifecycle: true } }),
-            ]) : [null, null];
-            if (!identity || !logical || !invocation || invocation.attempt.toString() !== identity.attempt
-                || invocation.lifecycle === "superseded" || invocation.parentRecordId !== logical.parentRecordId
-                || invocation.memberOrdinal !== logical.memberOrdinal) {
-                throw new ReviewCommentOperationError("review_comment_permission_denied", "Workflow review invocation is unavailable");
-            }
-        }
-    }
     const workflowMaterialization = actor.kind === "workflow" && verifiedHeaderPrincipal?.currentIntent?.kind === "review_findings_materialization";
     if (workflowMaterialization && verifiedHeaderPrincipal) {
         const body = canonicalRequest?.mutation.actionId === "reviews.comments.create" ? canonicalRequest.mutation.input : ReviewCommentCreateRequestV1Schema.parse(request.body);
-        if (!workflow || workflow.assignments[0]?.machineId !== verifiedHeaderPrincipal.machineId
-            || (workflow.claimedByMachineId !== null && workflow.claimedByMachineId !== verifiedHeaderPrincipal.machineId)
-            || body.workspace?.machineId !== verifiedHeaderPrincipal.machineId
+        if (body.workspace?.machineId !== verifiedHeaderPrincipal.machineId
             || (body.sessionId !== undefined && !isWorkflowSessionScopeTargetV1({
                 originSessionId: scopeSessionId, scope: workflowScope, sessionId: body.sessionId,
             }))) {
@@ -336,28 +322,27 @@ async function resolveDefaultPrincipal(request: Parameters<ReviewCommentRoutePri
         }
     }
     let ledSubtreeSessionIds: string[] | undefined;
-    if (actor.kind === "agent" || actor.kind === "workflow") {
+    if (!reviewAccess && (actor.kind === "agent" || actor.kind === "workflow")) {
         if ((!scopeSessionId && !workflowScope?.sessions.length && !workflowMaterialization) || !request.authAuthority) {
             throw new ReviewCommentOperationError("review_comment_permission_denied", "Verified Session review authority is unavailable");
         }
-        const access = scopeSessionId ? await resolveSessionAccessForOperation(db, {
-            accountId: request.userId,
-            sessionId: scopeSessionId,
-            authentication: readSessionAccessAuthenticationFromRequest(request),
-            capability: request.method === "GET" ? "readTranscript" : "submitAgentInput",
-        }) : null;
+        const authentication = readSessionAccessAuthenticationFromRequest(request);
+        const capability = request.method === "GET" ? "readTranscript" : "submitAgentInput";
+        const [access, ...workflowAccess] = await Promise.all([
+            scopeSessionId ? resolveSessionAccessForOperation(db, {
+                accountId: request.userId,
+                sessionId: scopeSessionId,
+                authentication, capability,
+            }) : null,
+            ...(workflowScope?.sessions ?? []).map(address => resolveSessionAccessForOperation(db, {
+                accountId: request.userId, sessionId: address.sessionId, authentication, capability,
+            })),
+        ]);
         if (access && access.status !== "allowed") {
             throw new ReviewCommentOperationError("review_comment_permission_denied", "Session review access is unavailable");
         }
-        for (const address of workflowScope?.sessions ?? []) {
-            const current = await resolveSessionAccessForOperation(db, {
-                accountId: request.userId, sessionId: address.sessionId,
-                authentication: readSessionAccessAuthenticationFromRequest(request),
-                capability: request.method === "GET" ? "readTranscript" : "submitAgentInput",
-            });
-            if (current.status !== "allowed") {
-                throw new ReviewCommentOperationError("review_comment_permission_denied", "Workflow review Session access is unavailable");
-            }
+        if (workflowAccess.some(current => current.status !== "allowed")) {
+            throw new ReviewCommentOperationError("review_comment_permission_denied", "Workflow review Session access is unavailable");
         }
         if (actor.kind === "agent" && (request.method === "GET"
             || request.path?.endsWith("/transition") || request.path?.endsWith("/disposition")
@@ -377,40 +362,55 @@ async function resolveDefaultPrincipal(request: Parameters<ReviewCommentRoutePri
             }
         }
     }
-    const grantPluginId = actor.kind === "plugin"
-        ? actor.pluginId
-        : verifiedHeaderPrincipal?.currentIntent?.kind === "execution_run_host_action"
-            ? verifiedHeaderPrincipal.currentIntent.pluginId : undefined;
-    const trustedGrants = grantPluginId
-        ? await resolveTrustedPluginPermissionGrants({
-            accountId: request.userId,
-            machineId: verifiedHeaderPrincipal?.machineId,
-            installationId: verifiedHeaderPrincipal?.installationId,
-            pluginId: grantPluginId,
-            capability: REVIEW_COMMENT_DIRECT_WRITE_SCOPE_V1,
-            targetScope: readReviewCommentCreateTargetScope(createBody),
-            subject: GENERAL_PLUGIN_PERMISSION_SUBJECT_V1,
-        })
-        : [];
     return {
         accountId: request.userId,
         actor,
+        ...(reviewAccess ? { reviewAccess } : {}),
         ...(actor.kind === "workflow" && scopeSessionId ? { workflowOriginSessionId: scopeSessionId } : {}),
         ...(actor.kind === "workflow" && workflowScope ? { workflowScope } : {}),
         ...(ledSubtreeSessionIds ? { ledSubtreeSessionIds } : {}),
-        grants: trustedGrants.map((grant) => grant.capability),
         ...(verifiedHeaderPrincipal?.currentIntent ? { currentIntent: verifiedHeaderPrincipal.currentIntent } : {}),
-        storageMode: mode.mode,
+        storageMode: reviewAccess?.encryptionMode ?? (mode?.status === "ready" ? mode.mode : undefined),
         accountVersion: account.seq,
-        accountEncryptionCurrentness: currentness.currentness,
+        ...(preparationReceipt ? { preparationReceipt } : {}),
+        ...(currentness?.status === "ready" && !reviewAccess ? { accountEncryptionCurrentness: currentness.currentness } : {}),
     };
 }
 
-function readReviewCommentCreateTargetScope(body: unknown): { kind: "project"; projectId: string } | null {
-    if (!body || typeof body !== "object") return null;
-    const projectId = (body as { projectId?: unknown }).projectId;
-    if (typeof projectId !== "string" || projectId.trim().length === 0) return null;
-    return { kind: "project", projectId: projectId.trim() };
+async function assertWorkflowReviewInvocation(header: ReviewCommentPrincipalHeaderV1 | null, reads: ReviewCommentPrincipalReads): Promise<void> {
+    if (header?.actor.kind !== "workflow" || !header.workflowScope) return;
+    const { actor, workflowScope } = header;
+    const identity = readWorkflowActionInvocationV1(actor.runId, workflowScope.actionRequestId);
+    const [logical, invocation] = identity ? await Promise.all([
+        reads.logicalInvocation(actor.runId, identity.logicalInvocationId),
+        reads.invocation(actor.runId, workflowScope.invocationId),
+    ]) : [null, null];
+    if (!identity || !logical || !invocation || invocation.attempt.toString() !== identity.attempt
+        || invocation.lifecycle === "superseded" || invocation.parentRecordId !== logical.parentRecordId
+        || invocation.memberOrdinal !== logical.memberOrdinal) {
+        throw new ReviewCommentOperationError("review_comment_permission_denied", "Workflow review invocation is unavailable");
+    }
+}
+
+/** Resolve structural membership, then consume the Artifact owner's one access decision. */
+async function resolveRequestReviewAccess(request: Parameters<ReviewCommentRoutePrincipalResolver>[0], mutationInput: unknown, reads: ReviewCommentPrincipalReads): Promise<ReviewAccessCapability | undefined> {
+    const input = mutationInput ?? (request.method === "GET" ? request.query : request.body);
+    const fields = input && typeof input === "object" ? input as Record<string, unknown> : {};
+    const params = request.params && typeof request.params === "object" ? request.params as Record<string, unknown> : {};
+    const commentIds = Array.isArray(fields.entries) ? fields.entries.flatMap(entry => entry && typeof entry === 'object'
+        && 'happierCommentId' in entry && typeof entry.happierCommentId === 'string' ? [entry.happierCommentId] : [])
+        : Array.isArray(fields.commentIds) ? fields.commentIds.filter((id): id is string => typeof id === "string")
+        : [params.commentId ?? fields.commentId ?? fields.parentCommentId].filter((id): id is string => typeof id === "string");
+    const memberships = await readReviewCommentReviewIds(commentIds);
+    const explicit = typeof fields.reviewId === "string" ? fields.reviewId : undefined;
+    const bound = [...memberships.values()].filter((id): id is string => id !== null);
+    const reviewId = explicit ?? bound[0];
+    if (!reviewId) return undefined;
+    if ([...memberships.values()].some(id => id !== reviewId)) throw new ReviewCommentOperationError("review_comment_permission_denied", "Comment targets must belong to one Review");
+    const access = await reads.reviewAccess(request.userId, reviewId);
+    if (!access) throw new ReviewCommentOperationError("review_comment_not_found", "Review not found");
+    if (!access.encryptionMode) throw new ReviewCommentOperationError("review_comment_encryption_mode_mismatch", "Review encryption state is unavailable");
+    return access;
 }
 
 function encodeReviewCommentPathSegment(value: string): string {
@@ -466,7 +466,15 @@ function parseReviewCommentRouteQuery(query: unknown): unknown {
     }
     if (decoded.includeHistory === "true") decoded.includeHistory = true;
     if (decoded.includeHistory === "false") decoded.includeHistory = false;
+    if (typeof decoded.commentIds === "string") {
+        try {
+            decoded.commentIds = JSON.parse(decoded.commentIds) as unknown;
+        } catch {
+            throw new ReviewCommentOperationError("review_comment_invalid_filter", "Review comment selection must be canonical JSON");
+        }
+    }
     if (typeof decoded.limit === "string" && /^\d+$/.test(decoded.limit)) decoded.limit = Number(decoded.limit);
+    if (typeof decoded.roundOrdinal === "string" && /^\d+$/.test(decoded.roundOrdinal)) decoded.roundOrdinal = Number(decoded.roundOrdinal);
     if (decoded["states[]"] !== undefined) {
         if (decoded.states !== undefined) throw new ReviewCommentOperationError("review_comment_invalid_filter", "Review states query cannot use conflicting encodings");
         decoded.states = decoded["states[]"];
@@ -480,16 +488,71 @@ export function registerReviewCommentRoutes(app: Fastify, options: ReviewComment
     const operations = options.operations ?? createDefaultOperations();
     const resolvePrincipal = options.resolvePrincipal ?? resolveDefaultPrincipal;
 
+    // Keep admission at the individual mutation boundary: each embedded signature
+    // binds the same path and body used by the singleton route.
+    function batchItemRequest(request: Parameters<ReviewCommentRoutePrincipalResolver>[0], item: { input: unknown; principalHeader?: string }, path: string) {
+        const headers = { ...request.headers };
+        delete headers[REVIEW_COMMENT_PRINCIPAL_HEADER_V1];
+        if (item.principalHeader !== undefined) headers[REVIEW_COMMENT_PRINCIPAL_HEADER_V1] = item.principalHeader;
+        return withPrincipalRouteBinding({ ...request, body: item.input, headers }, "POST", path);
+    }
+    function batchError(error: unknown) {
+        if (!(error instanceof ReviewCommentOperationError)) throw error;
+        return { ok: false as const, errorCode: error.code, error: error.message };
+    }
+    app.post("/v1/reviews/comments/mutations/prepareBatch", { preHandler: app.authenticate }, async (request, reply) => {
+        try {
+            const batch = parseReviewCommentRouteInput(ReviewCommentMutationBatchRequestV1Schema, request.body, "review_comment_invalid_request");
+            const reads = createReviewCommentPrincipalReads();
+            const items: z.infer<typeof ReviewCommentPrepareMutationBatchResponseV1Schema>["items"] = await Promise.all(batch.items.map(async item => {
+                try {
+                    const input = parseReviewCommentRouteInput(ReviewCommentPrepareMutationRequestV1Schema, item.input, "review_comment_invalid_request");
+                    if (input.mutation.actionId !== REVIEW_COMMENT_CREATE_ACTION_ID_V1) throw new ReviewCommentOperationError("review_comment_invalid_request", "Create batches accept only creates");
+                    const itemRequest = batchItemRequest(request, item, "/v1/reviews/comments/mutations/prepare");
+                    const principal = await (options.resolvePrincipal?.(itemRequest) ?? resolveDefaultPrincipal(itemRequest, reads, { prepareInput: input }));
+                    return { ok: true as const, value: await operations.prepareMutation({ ...principal, input }) };
+                } catch (error) { return batchError(error); }
+            }));
+            return { items };
+        } catch (error) { return sendOperationError(reply, error); }
+    });
+    app.post("/v1/reviews/comments/mutations/commitBatch", { preHandler: app.authenticate }, async (request, reply) => {
+        try {
+            const batch = parseReviewCommentRouteInput(ReviewCommentMutationBatchRequestV1Schema, request.body, "review_comment_invalid_request");
+            const reads = createReviewCommentPrincipalReads();
+            const items: z.infer<typeof ReviewCommentCommitMutationBatchResponseV1Schema>["items"] = [];
+            const admissionResults = await Promise.all(batch.items.map(async (item, index) => {
+                try {
+                    const input = parseReviewCommentRouteInput(ReviewCommentCommitMutationRequestV1Schema, item.input, "review_comment_invalid_request");
+                    const itemRequest = batchItemRequest(request, item, "/v1/reviews/comments/mutations/commit");
+                    const principal = await (options.resolvePrincipal?.(itemRequest) ?? resolveDefaultPrincipal(itemRequest, reads, { commitInput: input }));
+                    return { ok: true as const, index, principal, input };
+                } catch (error) { return { ...batchError(error), index }; }
+            }));
+            const admitted = admissionResults.filter(result => result.ok);
+            for (const result of admissionResults) {
+                if (!result.ok) items[result.index] = { ok: false, errorCode: result.errorCode, error: result.error };
+            }
+            const results = await operations.commitCreateBatch(admitted);
+            results.forEach((result, index) => { items[admitted[index]!.index] = result; });
+            return { items };
+        } catch (error) { return sendOperationError(reply, error); }
+    });
+
     app.post("/v1/reviews/comments/mutations/prepare", { preHandler: app.authenticate }, async (request, reply) => {
         try {
-            const principal = await resolvePrincipal(withPrincipalRouteBinding(request, "POST", "/v1/reviews/comments/mutations/prepare"));
-            return await operations.prepareMutation({ ...principal, input: parseReviewCommentRouteInput(ReviewCommentPrepareMutationRequestV1Schema, request.body, "review_comment_invalid_request") });
+            const input = parseReviewCommentRouteInput(ReviewCommentPrepareMutationRequestV1Schema, request.body, "review_comment_invalid_request");
+            const boundRequest = withPrincipalRouteBinding(request, "POST", "/v1/reviews/comments/mutations/prepare");
+            const principal = await (options.resolvePrincipal?.(boundRequest) ?? resolveDefaultPrincipal(boundRequest, createReviewCommentPrincipalReads(), { prepareInput: input }));
+            return await operations.prepareMutation({ ...principal, input });
         } catch (error) { return sendOperationError(reply, error); }
     });
     app.post("/v1/reviews/comments/mutations/commit", { preHandler: app.authenticate }, async (request, reply) => {
         try {
-            const principal = await resolvePrincipal(withPrincipalRouteBinding(request, "POST", "/v1/reviews/comments/mutations/commit"));
-            return await operations.commitMutation({ ...principal, input: parseReviewCommentRouteInput(ReviewCommentCommitMutationRequestV1Schema, request.body, "review_comment_invalid_request") });
+            const input = parseReviewCommentRouteInput(ReviewCommentCommitMutationRequestV1Schema, request.body, "review_comment_invalid_request");
+            const boundRequest = withPrincipalRouteBinding(request, "POST", "/v1/reviews/comments/mutations/commit");
+            const principal = await (options.resolvePrincipal?.(boundRequest) ?? resolveDefaultPrincipal(boundRequest, createReviewCommentPrincipalReads(), { commitInput: input }));
+            return await operations.commitMutation({ ...principal, input });
         } catch (error) { return sendOperationError(reply, error); }
     });
 

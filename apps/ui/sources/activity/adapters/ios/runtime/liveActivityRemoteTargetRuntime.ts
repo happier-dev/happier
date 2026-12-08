@@ -31,7 +31,9 @@ export type LiveActivityHandleWithRemoteTargetSupport = Readonly<{
     getPushToken?: () => Promise<string | null>;
 }>;
 
-export type LiveActivityPushTokenSubscription = Readonly<{ remove: () => void }>;
+export type LiveActivityPushTokenSubscription = Readonly<{
+    remove: () => void;
+}>;
 
 const DEFAULT_LIVE_ACTIVITY_APNS_ENVIRONMENT: LiveActivityRemoteClientMetadata['environment'] = 'sandbox';
 
@@ -64,7 +66,7 @@ function resolveServerRemoteUpdateDiagnostics(params: Readonly<{
 export function resolveLiveActivityRemoteRegistrationPlan(params: Readonly<{
     snapshot: LiveActivitySnapshot;
     accountSettings: ExactHomeAccountSettings | null;
-    localSettings: LocalSettings;
+    localSettings: Pick<LocalSettings, 'attentionDeviceOverridesV1'>;
     serverFeaturesSnapshot: ServerFeaturesMainSelectionSnapshot;
 }>): LiveActivityRemoteRegistrationPlan {
     if (!params.accountSettings) {
@@ -73,7 +75,7 @@ export function resolveLiveActivityRemoteRegistrationPlan(params: Readonly<{
     const attentionPolicy = accountSettingsParse(params.accountSettings).attentionDeliveryPolicyV1;
     const remotePolicy = attentionPolicy.liveActivityRemoteUpdates;
     const deviceOverrides = AttentionDeviceOverridesV1Schema.parse(
-        (params.localSettings as Readonly<Record<string, unknown>>).attentionDeviceOverridesV1,
+        params.localSettings.attentionDeviceOverridesV1,
     );
     const deviceLiveActivityOverrides = deviceOverrides.liveActivities;
 
@@ -186,14 +188,17 @@ function retryPendingLiveActivityRemoteTargetEndsBestEffort(params: Readonly<{
 function rememberRegisteredRemoteTarget(
     registry: ReturnType<typeof createLiveActivityRemoteTargetRegistry>,
     result: Awaited<ReturnType<typeof registerLiveActivityRemoteTargetFromTokenEvent>>,
-    serverId: string | null,
+    snapshot: LiveActivitySnapshot,
+    activityId?: string,
 ): void {
     if (result.status !== 'registered') return;
     registry.remember({
         activityInstanceKey: result.activityInstanceKey,
         targetId: result.targetId,
         mode: result.mode,
-        serverId,
+        serverId: snapshot.serverId,
+        activityId,
+        previewCeiling: snapshot.previewCeiling,
     });
 }
 
@@ -213,7 +218,7 @@ async function registerLiveActivityRemoteTargetEvent(params: Readonly<{
         registerTarget: registerLiveActivityTarget,
     });
 
-    rememberRegisteredRemoteTarget(params.remoteTargetRegistry, result, params.snapshot.serverId);
+    rememberRegisteredRemoteTarget(params.remoteTargetRegistry, result, params.snapshot, params.event.activityId);
     if (result.status === 'registered') {
         retryPendingLiveActivityRemoteTargetEndsBestEffort({
             registry: params.remoteTargetRegistry,
@@ -236,7 +241,8 @@ function registerCurrentLiveActivityPushToken(params: Readonly<{
         await registerLiveActivityRemoteTargetEvent({
             snapshot: params.snapshot,
             event: {
-                activityId: params.snapshot.activityInstanceKey,
+                activityId: params.remoteTargetRegistry.getTarget(params.snapshot.activityInstanceKey)?.activityId
+                    ?? params.snapshot.activityInstanceKey,
                 pushToken,
             },
             plan: params.plan,
@@ -250,7 +256,7 @@ export function reconcileLiveActivityRemoteTargetRegistration(params: Readonly<{
     handle: LiveActivityHandleWithRemoteTargetSupport;
     snapshot: LiveActivitySnapshot;
     accountSettings: ExactHomeAccountSettings | null;
-    localSettings: LocalSettings;
+    localSettings: Pick<LocalSettings, 'attentionDeviceOverridesV1'>;
     serverFeaturesSnapshot: ServerFeaturesMainSelectionSnapshot;
     pushTokenSubscriptions: Map<string, LiveActivityPushTokenSubscription>;
     remoteTargetRegistry: ReturnType<typeof createLiveActivityRemoteTargetRegistry>;
@@ -293,7 +299,8 @@ export function reconcileLiveActivityRemoteTargetRegistration(params: Readonly<{
             });
             return;
         }
-        if (existingTarget?.mode === 'background_wake_best_effort') {
+        if (existingTarget?.mode === 'background_wake_best_effort'
+            && existingTarget.previewCeiling === params.snapshot.previewCeiling) {
             return;
         }
 
@@ -305,7 +312,7 @@ export function reconcileLiveActivityRemoteTargetRegistration(params: Readonly<{
                 expoPushToken: loadLastRegisteredExpoPushToken(),
                 registerTarget: registerLiveActivityTarget,
             });
-            rememberRegisteredRemoteTarget(params.remoteTargetRegistry, result, params.snapshot.serverId);
+            rememberRegisteredRemoteTarget(params.remoteTargetRegistry, result, params.snapshot);
             retryPendingLiveActivityRemoteTargetEndsBestEffort({
                 registry: params.remoteTargetRegistry,
                 activityInstanceKey: activityKey,
@@ -328,8 +335,10 @@ export function reconcileLiveActivityRemoteTargetRegistration(params: Readonly<{
         });
         return;
     }
-    if (params.pushTokenSubscriptions.has(activityKey)) {
-        return;
+    const existingSubscription = params.pushTokenSubscriptions.get(activityKey);
+    if (existingSubscription) {
+        if (existingTarget?.previewCeiling === params.snapshot.previewCeiling) return;
+        removeLiveActivityPushTokenSubscription(params.pushTokenSubscriptions, activityKey);
     }
 
     let subscription: LiveActivityPushTokenSubscription;

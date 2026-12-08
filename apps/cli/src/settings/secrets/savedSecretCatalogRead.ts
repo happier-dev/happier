@@ -1,26 +1,31 @@
-import axios from 'axios';
+import axios from '@/api/client/credentialAxios';
 
 import { listSecretReferenceOverlayV1BindingNames, readSecretReferenceOverlayV1Reference } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { openEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
 
-import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1, type SharedSavedSecretReferenceSelectionV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { SharedSavedSecretListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 
-import type { FeaturesResponse, SavedSecretResourceMaterialV1, SecretReferenceOverlayV1 } from '@happier-dev/protocol';
+import type { SavedSecretResourceContentV1, SavedSecretResourceMaterialV1, SecretReferenceOverlayV1 } from '@happier-dev/protocol';
+import type { SavedSecretExternalSourceV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 
 import { decodeBase64 } from "@/api/encryption";
 
 import { resolveServerHttpBaseUrl } from "@/api/client/serverHttpBaseUrl";
 
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
-import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 
 import { beginActiveSavedSecretCatalogRefresh, commitActiveSavedSecretCatalog, getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken, resolveActiveSavedSecretCatalogCollisionState, withdrawActiveSavedSecretCatalog, type ActiveAccountSettingsSnapshot } from "@/settings/accountSettings/activeAccountSettingsSnapshot";
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
-import { deriveKey } from '@/utils/deriveKey';
-import { createSavedSecretMaterializerFromSnapshotV1, readSavedSecretRevisionsFromSnapshotV1, savedSecretOperationAdmissionReason, type SavedSecretOperationAdmissionFailureReason, type SavedSecretCatalogResourceInputV1, type SavedSecretCatalogState } from "./savedSecretCatalog";
-import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createSavedSecretMaterializerFromSnapshotV1, savedSecretOperationAdmissionReason, type SavedSecretOperationAdmissionFailureReason, type SavedSecretCatalogResourceInputV1, type SavedSecretCatalogState } from "./savedSecretCatalog";
+import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import type { TargetSecretSourcesV1 } from '@/plugins/runtime/lifecycle/contributions/targetSecretSources';
+import { MACHINE_NATIVE_SECRET_SOURCE_ACCESS_POLICY_V1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
+import type { SavedSecretExternalAcquisitionV1, SavedSecretMaterializerV1 } from './savedSecretCatalog';
 
 export type HydratedSavedSecretCatalog = Readonly<{
   resources: readonly SavedSecretCatalogResourceInputV1[];
@@ -30,6 +35,8 @@ export type HydratedSavedSecretCatalog = Readonly<{
 export type SavedSecretOperationReferenceV1 = Readonly<{
   ref: string;
   revision?: number;
+  /** Optional Profile defaults may be omitted after the same fresh authorization read. */
+  required?: boolean;
 }>;
 
 export class SavedSecretOperationAdmissionError extends Error {
@@ -47,6 +54,16 @@ export class SavedSecretOperationAdmissionError extends Error {
   }
 }
 
+/** Native reads and writes share the Machine ingress' existing Manage authority. */
+export function assertSavedSecretNativeSourceAccessForOperation(
+  machine: SavedSecretOperationContextV1['machineAdmission'], reference = '',
+): void {
+  if (machine && machine.actorAccountId !== machine.custodianAccountId
+    && machine.role !== MACHINE_NATIVE_SECRET_SOURCE_ACCESS_POLICY_V1.sharedMachineAccess) {
+    throw new SavedSecretOperationAdmissionError({ reason: 'reference_forbidden', reference });
+  }
+}
+
 type HealthySavedSecretResourceMaterialV1 = Extract<
   SavedSecretResourceMaterialV1,
   Readonly<{ resourceId: string }>
@@ -61,28 +78,44 @@ function isHealthySavedSecretResourceMaterialV1(
 async function accountContentPrivateKey(token: string, suppliedCredentials?: StoredCredentials): Promise<Uint8Array | null> {
   const credentials = suppliedCredentials ?? await readStoredCredentials().catch(() => null);
   if (!credentials || credentials.token !== token || !credentials.encryption) return null;
-  return credentials.encryption.type === 'dataKey'
-    ? credentials.encryption.machineKey
-    : deriveKey(credentials.encryption.secret, 'Happy EnCoder', ['content']);
+  return resolveAccountContentSecretKey(credentials.encryption);
 }
 
 /** Hydrates through the admitted Account publication owner, active or invocation-local. */
 export async function hydrateSavedSecretCatalog(input: Readonly<{
   token: string;
-  serverFeatures: FeaturesResponse | null;
+  credentials?: StoredCredentials;
+  includeReferenceCensus?: boolean;
+  /** A finite operation's selected batch: only these rows are read, opened and replaced. */
+  resourceIds?: readonly string[];
   signal?: AbortSignal;
   operationContext?: SavedSecretOperationContextV1;
 }>): Promise<HydratedSavedSecretCatalog> {
+  input.signal?.throwIfAborted();
   const scopeKey = resolveAccountSettingsScopeKeyForToken(input.token);
   const context = input.operationContext;
-  if (context && (context.credentials.token !== input.token || !await context.isCurrent())) {
+  if (context && (context.credentials.token !== input.token || !await context.isCurrent(input.signal))) {
     throw new Error('saved_secret_account_lifetime_changed');
   }
   const snapshot = context ? context.readSnapshot() : getActiveAccountSettingsSnapshot();
   const lifetimeToken = context ? null : getActiveAccountSettingsSnapshotLifetimeToken();
+  const selected = input.resourceIds;
+  // Keep retained rows in place so an unchanged exact read does not wake catalog consumers.
+  const withUnselectedRows = (resources: readonly SavedSecretCatalogResourceInputV1[]) => {
+    if (!selected) return resources;
+    const previous = (context ? context.readSnapshot() : getActiveAccountSettingsSnapshot())?.savedSecretResources ?? [];
+    const merged = new Map(previous.map(resource => [resource.resourceId, resource]));
+    const retiredIds = new Set(selected);
+    for (const resource of resources) {
+      merged.set(resource.resourceId, resource);
+      retiredIds.delete(resource.resourceId);
+    }
+    for (const id of retiredIds) merged.delete(id);
+    return [...merged.values()];
+  };
   const commitCatalog = async (catalog: Readonly<{ resources: readonly SavedSecretCatalogResourceInputV1[]; state: SavedSecretCatalogState }>) => {
     if (input.signal?.aborted) return false;
-    if (context) return await context.isCurrent() && context.commitCatalog(catalog);
+    if (context) return await context.isCurrent(input.signal) && context.commitCatalog(catalog);
     return commitActiveSavedSecretCatalog({ scopeKey, lifetimeToken: lifetimeToken!, ...catalog });
   };
   // The Home's resource owner authorizes personal and granted material.
@@ -92,7 +125,8 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
   // for recovery, but retire all opened material before waiting on the Home.
   // Listeners are woken once, by the refresh's outcome, and only when the
   // authorized catalog changed.
-  if (!(context ? context.beginRefresh() : beginActiveSavedSecretCatalogRefresh({ scopeKey, lifetimeToken: lifetimeToken! }))) {
+  if (!(context ? context.beginRefresh(selected) : beginActiveSavedSecretCatalogRefresh({ scopeKey, lifetimeToken: lifetimeToken!,
+    ...(selected ? { resourceIds: selected } : {}) }))) {
     throw new Error('saved_secret_account_lifetime_changed');
   }
   let settled = false;
@@ -105,12 +139,16 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
           ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
         },
         signal: input.signal,
+        ...(input.includeReferenceCensus || selected ? { params: {
+          ...(input.includeReferenceCensus ? { includeReferenceCensus: true } : {}),
+          ...(selected ? { resourceIds: selected } : {}),
+        }, paramsSerializer: { indexes: null } } : {}),
         timeout: 15_000,
         validateStatus: () => true,
       },
     );
     if (response.status === 404) {
-      const resources: readonly SavedSecretCatalogResourceInputV1[] = Object.freeze([]);
+      const resources: readonly SavedSecretCatalogResourceInputV1[] = Object.freeze(withUnselectedRows([]));
       if (!await commitCatalog({ resources, state: 'ready' })) {
         throw new Error('saved_secret_account_lifetime_changed');
       }
@@ -124,9 +162,10 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
     // Corrupt rows intentionally expose only row-local repair metadata. They have
     // no canonical resource reference or material envelope and therefore cannot
     // participate in the CLI's materialization snapshot.
-    const materialRows = parsed.resources.filter(isHealthySavedSecretResourceMaterialV1);
+    const materialRows = parsed.resources.filter(isHealthySavedSecretResourceMaterialV1)
+      .filter(row => !selected || selected.includes(row.resourceId));
     const privateKey = materialRows.some((row) => row.encryptionMode === 'e2ee')
-      ? await accountContentPrivateKey(input.token, context?.credentials)
+      ? await accountContentPrivateKey(input.token, context?.credentials ?? input.credentials)
       : null;
     const resources: SavedSecretCatalogResourceInputV1[] = materialRows.map((row) => {
       const resourceDataKey = row.encryptionMode === 'e2ee' && row.recipientEnvelope && privateKey
@@ -140,21 +179,24 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
         ownerAccountId: row.entry.ownerAccountId ?? '',
         relationship: row.entry.relationship,
         capabilities: { use: row.entry.capabilities.use },
+        audience: row.entry.audience,
         displayName: row.entry.name,
         kind: row.entry.kind ?? 'other',
         encryptionMode: row.encryptionMode,
         revision: row.entry.revision ?? 1,
         storedContent: row.storedContent,
         materialStatus: row.entry.materialStatus,
+        ...(row.entry.deploymentReferenceState ? { deploymentReferenceState: row.entry.deploymentReferenceState } : {}),
         ...(resourceDataKey ? { resourceDataKey } : {}),
       };
     });
-    if (!await commitCatalog({ resources, state: 'ready' })) {
+    const catalogResources = withUnselectedRows(resources);
+    if (!await commitCatalog({ resources: catalogResources, state: 'ready' })) {
       for (const resource of resources) resource.resourceDataKey?.fill(0);
       throw new Error('saved_secret_account_lifetime_changed');
     }
     settled = true;
-    return Object.freeze({ resources: Object.freeze(resources), state: 'ready' });
+    return Object.freeze({ resources: Object.freeze(catalogResources), state: 'ready' });
   } finally {
     // Any unsettled refresh (transport failure, non-success or malformed Home
     // answer, unopenable envelope) ends with the fail-closed state published.
@@ -180,7 +222,13 @@ export type SavedSecretCatalogRefreshInputV1 = Readonly<{
   signal?: AbortSignal;
   /** Resource imports need an authoritative absence/tombstone observation before create. */
   refreshCatalog?: boolean;
+  includeReferenceCensus?: boolean;
   operationContext?: SavedSecretOperationContextV1;
+  secretSources?: TargetSecretSourcesV1;
+  /** Existing host-private ingress proof when the caller already owns Account custody. */
+  machineAdmission?: SavedSecretOperationContextV1['machineAdmission'];
+  /** Native source bootstrap credentials must themselves be inline. */
+  sourceKind?: 'inline';
   /** Explicit editors pin their original source; unpinned demand loaders may rebase. */
   sourceExpectation?: Readonly<{ mode: 'plain' | 'e2ee'; raw: Readonly<Record<string, unknown>>; version: number }>;
 }>;
@@ -200,19 +248,17 @@ export function readRequestedSavedSecretOperationReferences(input: SavedSecretCa
   ]);
 }
 
-/** Read/admit only: composite dispatch and importer share this cut without recursively importing. */
-export async function readSavedSecretCatalogForOperation(input: SavedSecretCatalogRefreshInputV1): Promise<ActiveAccountSettingsSnapshot> {
-  const requestedReferences = readRequestedSavedSecretOperationReferences(input);
-  const context = input.operationContext;
-  if (context && !await context.isCurrent()) throw new Error('saved_secret_account_lifetime_changed');
-  const current = context ? context.readSnapshot() : getActiveAccountSettingsSnapshot();
-  if (!current || current.scopeKey !== input.expectedScopeKey) {
-    throw new Error('saved_secret_account_snapshot_unavailable');
-  }
+/** Host-only read outcome; no read is inferred from a shared-looking reference. */
+export type SavedSecretCatalogOperationAdmissionV1 = Readonly<{
+  snapshot: ActiveAccountSettingsSnapshot;
+  catalogRead: boolean;
+}>;
+
+function sharedOperationReferences(snapshot: ActiveAccountSettingsSnapshot, references: readonly SavedSecretOperationReferenceV1[]) {
   const collisionRefs = new Set(
-    resolveActiveSavedSecretCatalogCollisionState(current).collisions.map((collision) => collision.ref),
+    resolveActiveSavedSecretCatalogCollisionState(snapshot).collisions.map((collision) => collision.ref),
   );
-  for (const reference of requestedReferences) {
+  for (const reference of references) {
     if (reference.revision !== undefined && collisionRefs.has(reference.ref)) {
       throw new SavedSecretOperationAdmissionError({
         reason: 'reference_collision_migration_required',
@@ -220,13 +266,51 @@ export async function readSavedSecretCatalogForOperation(input: SavedSecretCatal
       });
     }
   }
-  const sharedReferences = requestedReferences.filter(
+  return references.filter(
     (reference) => !collisionRefs.has(reference.ref)
       && parseSavedSecretRefV1(reference.ref).kind === 'shared_resource',
   );
-  if (sharedReferences.length === 0 && input.refreshCatalog !== true) return current;
+}
+
+function assertSharedOperationReferencesReady(snapshot: ActiveAccountSettingsSnapshot,
+  references: readonly SavedSecretOperationReferenceV1[], operationContext?: SavedSecretOperationContextV1): void {
+  const materializer = createSavedSecretMaterializerFromSnapshotV1(snapshot, { operationContext });
+  for (const reference of references) {
+    if (resolveActiveSavedSecretCatalogCollisionState(snapshot).collisions.some(
+      (collision) => collision.ref === reference.ref,
+    )) {
+      throw new SavedSecretOperationAdmissionError({ reason: 'reference_collision_migration_required', reference: reference.ref });
+    }
+    if (reference.revision !== undefined) {
+      const refusal = materializer.readSharedResourceRevisionRefusal(reference.ref, reference.revision);
+      if (refusal) throw new SavedSecretOperationAdmissionError({ reason: refusal, reference: reference.ref });
+    }
+    const resolved = materializer.resolveContent(reference.ref);
+    if (resolved.status !== 'ready' && reference.required !== false) {
+      throw new SavedSecretOperationAdmissionError({ reason: savedSecretOperationAdmissionReason(resolved.status), reference: reference.ref });
+    }
+  }
+}
+
+/** Validate newly selected references against this operation's already read catalog. */
+export function assertSavedSecretOperationReferencesReady(snapshot: ActiveAccountSettingsSnapshot,
+  references: readonly SavedSecretOperationReferenceV1[]): void {
+  assertSharedOperationReferencesReady(snapshot, sharedOperationReferences(snapshot, references));
+}
+
+/** Read/admit only: composite dispatch and importer share this cut without recursively importing. */
+export async function readSavedSecretCatalogAdmissionForOperation(input: SavedSecretCatalogRefreshInputV1): Promise<SavedSecretCatalogOperationAdmissionV1> {
+  input.signal?.throwIfAborted();
+  const requestedReferences = readRequestedSavedSecretOperationReferences(input);
+  const context = input.operationContext;
+  if (context && !await context.isCurrent(input.signal)) throw new Error('saved_secret_account_lifetime_changed');
+  const current = context ? context.readSnapshot() : getActiveAccountSettingsSnapshot();
+  if (!current || current.scopeKey !== input.expectedScopeKey) throw new Error('saved_secret_account_snapshot_unavailable');
+  const sharedReferences = sharedOperationReferences(current, requestedReferences);
+  if (sharedReferences.length === 0 && input.refreshCatalog !== true) return { snapshot: current, catalogRead: false };
 
   const credentials = context?.credentials ?? await readStoredCredentials().catch(() => null);
+  input.signal?.throwIfAborted();
   if (
     !credentials
     || resolveAccountSettingsScopeKeyForToken(credentials.token)
@@ -234,17 +318,21 @@ export async function readSavedSecretCatalogForOperation(input: SavedSecretCatal
   ) {
     throw new Error('saved_secret_account_credentials_unavailable');
   }
+  // Imports and census reads need the complete authorized catalog; a finite
+  // operation acquires only the shared references it selected.
+  const selectedResourceIds = input.refreshCatalog === true || input.includeReferenceCensus ? null
+    : [...new Set(sharedReferences.flatMap(reference => {
+      const parsed = parseSavedSecretRefV1(reference.ref);
+      return parsed.kind === 'shared_resource' ? [parsed.resourceId] : [];
+    }))];
   await hydrateSavedSecretCatalog({
+    ...(input.includeReferenceCensus ? { includeReferenceCensus: true } : {}),
+    ...(selectedResourceIds && selectedResourceIds.length > 0 ? { resourceIds: selectedResourceIds } : {}),
     token: credentials.token,
-    serverFeatures: await fetchServerFeaturesSnapshot({
-      serverUrl: context?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
-      token: credentials.token,
-      projection: 'authenticated',
-      ...(input.signal ? { signal: input.signal } : {}),
-    }).then((snapshot) => snapshot.status === 'ready' ? snapshot.features : null),
     ...(input.signal ? { signal: input.signal } : {}),
     ...(context ? { operationContext: context } : {}),
   });
+  input.signal?.throwIfAborted();
   const refreshed = context ? context.readSnapshot() : getActiveAccountSettingsSnapshot();
   if (
     !refreshed
@@ -253,60 +341,197 @@ export async function readSavedSecretCatalogForOperation(input: SavedSecretCatal
   ) {
     throw new Error('saved_secret_catalog_refresh_unavailable');
   }
-  const materializer = createSavedSecretMaterializerFromSnapshotV1(refreshed,
-    context ? { isCurrent: () => context.readSnapshot() === refreshed } : undefined);
-  for (const reference of sharedReferences) {
-    if (resolveActiveSavedSecretCatalogCollisionState(refreshed).collisions.some(
-      (collision) => collision.ref === reference.ref,
-    )) {
-      throw new SavedSecretOperationAdmissionError({
-        reason: 'reference_collision_migration_required',
-        reference: reference.ref,
-      });
-    }
-    if (
-      reference.revision !== undefined
-      && !materializer.matchesSharedResourceRevision(reference.ref, reference.revision)
-    ) {
-      throw new SavedSecretOperationAdmissionError({
-        reason: 'reference_stale',
-        reference: reference.ref,
-      });
-    }
-    const resolved = materializer.resolve(reference.ref);
-    if (resolved.status !== 'ready') {
-      throw new SavedSecretOperationAdmissionError({
-        reason: savedSecretOperationAdmissionReason(resolved.status),
-        reference: reference.ref,
-      });
-    }
+  assertSharedOperationReferencesReady(refreshed, sharedReferences, context);
+  return { snapshot: refreshed, catalogRead: true };
+}
+
+export async function readSavedSecretCatalogForOperation(input: SavedSecretCatalogRefreshInputV1): Promise<ActiveAccountSettingsSnapshot> {
+  return (await readSavedSecretCatalogAdmissionForOperation(input)).snapshot;
+}
+
+/** Consume catalog admission once, then hold only this operation's selected native material. */
+export async function acquireSavedSecretMaterializerForOperation(input: Readonly<{
+  snapshot: ActiveAccountSettingsSnapshot;
+  references: readonly SavedSecretOperationReferenceV1[];
+  operationContext?: SavedSecretOperationContextV1;
+  secretSources?: TargetSecretSourcesV1;
+  machineAdmission?: SavedSecretOperationContextV1['machineAdmission'];
+  sourceKind?: 'inline';
+  signal?: AbortSignal;
+  /** Already admitted invocation owners supply their existing lifetime witness. */
+  isCurrent?: () => boolean;
+}>): Promise<SavedSecretMaterializerV1> {
+  const context = input.operationContext;
+  const snapshot = input.snapshot;
+  const lifetime = getActiveAccountSettingsSnapshotLifetimeToken();
+  const isCurrent = input.isCurrent ?? (context ? () => context.readSnapshot()?.scopeKey === snapshot.scopeKey
+    : () => getActiveAccountSettingsSnapshot()?.scopeKey === snapshot.scopeKey
+      && getActiveAccountSettingsSnapshotLifetimeToken() === lifetime);
+  const materializer = createSavedSecretMaterializerFromSnapshotV1(snapshot, { isCurrent });
+  if (input.sourceKind === 'inline') return materializer;
+  const acquisitions = new Map<string, SavedSecretExternalAcquisitionV1>();
+  const contents = new Map<string, SavedSecretResourceContentV1>();
+  const externalReferences: { ref: string; source: SavedSecretExternalSourceV1 }[] = [];
+  const sources = input.secretSources ?? context?.secretSources;
+  for (const ref of new Set(input.references.map(reference => reference.ref))) {
+    input.signal?.throwIfAborted();
+    const resolved = materializer.resolveContent(ref);
+    if (resolved.status !== 'ready') continue;
+    const parsed = parseSavedSecretRefV1(ref);
+    if (parsed.kind === 'shared_resource') contents.set(parsed.resourceId, resolved.content);
+    if (resolved.content.v !== 2 || resolved.content.source.kind !== 'external') continue;
+    assertSavedSecretNativeSourceAccessForOperation(context?.machineAdmission ?? input.machineAdmission, ref);
+    externalReferences.push({ ref, source: resolved.content.source });
   }
-  return refreshed;
+  // Native bootstrap may refresh this same catalog and retire its old DEKs.
+  // Keep all selected authenticated content in this operation's existing
+  // opened-content projection before the first asynchronous native read.
+  for (const { ref, source } of externalReferences) {
+    input.signal?.throwIfAborted();
+    if (!sources) {
+      acquisitions.set(ref, { status: 'temporarily_unavailable' });
+      continue;
+    }
+    const acquired = await sources.acquire(source, { signal: input.signal });
+    input.signal?.throwIfAborted();
+    if (acquired.ok) acquisitions.set(ref, { status: 'ready', value: acquired.value });
+    else if (acquired.code === 'cancelled') throw new DOMException('Saved Secret acquisition canceled', 'AbortError');
+    else acquisitions.set(ref, { status: acquired.code === 'access_denied' ? 'forbidden'
+      : acquired.code === 'not_found' ? 'missing'
+        : acquired.code === 'authentication_required' || acquired.code === 'native_unavailable' ? 'repair_required'
+          : 'temporarily_unavailable',
+      sourceFailure: { code: acquired.code, ...(acquired.repair ? { repair: acquired.repair } : {}) } });
+  }
+  return createSavedSecretMaterializerFromSnapshotV1(snapshot, { isCurrent, externalAcquisitions: acquisitions,
+    openedInstallationContents: contents });
+}
+
+export async function readSavedSecretMaterializerForOperation(input: SavedSecretCatalogRefreshInputV1): Promise<Readonly<{
+  snapshot: ActiveAccountSettingsSnapshot;
+  materializer: SavedSecretMaterializerV1;
+}>> {
+  const { snapshot } = await readSavedSecretCatalogAdmissionForOperation(input);
+  const materializer = await acquireSavedSecretMaterializerForOperation({ ...input, snapshot,
+    references: readRequestedSavedSecretOperationReferences(input) });
+  return { snapshot, materializer };
+}
+
+/** A server-owned resource reference has no legacy Settings alias to resolve. */
+export async function withExactSavedSecretResourceForOperation<T>(input: Readonly<{
+  credentials: StoredCredentials;
+  serverHttpBaseUrl: string;
+  resourceId: string;
+  expectedRevision?: number;
+  signal?: AbortSignal;
+  machineAdmission?: SavedSecretOperationContextV1['machineAdmission'];
+  secretSources?: TargetSecretSourcesV1;
+  isCurrent(): boolean;
+}>, use: (material: Readonly<{ value: string; revision: number }>) => T): Promise<T> {
+  const expectedScopeKey = resolveAccountSettingsScopeKeyForToken(input.credentials.token);
+  const operationContext = createInvocationSavedSecretOperationContextV1({
+    credentials: input.credentials, serverHttpBaseUrl: input.serverHttpBaseUrl, machineAdmission: input.machineAdmission,
+    isCurrent: async () => input.isCurrent(),
+    snapshot: { scopeKey: expectedScopeKey, source: 'none', settings: accountSettingsParse({}),
+      settingsVersion: 0, loadedAtMs: 0, settingsSecretsReadKeys: [] },
+  });
+  const ref = formatSharedSavedSecretRefV1(input.resourceId);
+  try {
+    const { snapshot, materializer } = await readSavedSecretMaterializerForOperation({
+      expectedScopeKey, operationContext, signal: input.signal, secretSources: input.secretSources,
+      references: [{ ref, ...(input.expectedRevision === undefined ? {} : { revision: input.expectedRevision }) }],
+    });
+    input.signal?.throwIfAborted();
+    const material = materializer.resolve(ref);
+    const revision = snapshot.savedSecretResources?.find(resource => resource.resourceId === input.resourceId)?.revision;
+    if (!input.isCurrent() || material.status !== 'ready' || material.source !== 'shared_resource' || revision === undefined) {
+      throw new SavedSecretOperationAdmissionError({ reason: material.status === 'ready'
+        ? 'reference_unavailable' : savedSecretOperationAdmissionReason(material.status), reference: ref });
+    }
+    return use({ value: material.value, revision });
+  } catch (error) {
+    input.signal?.throwIfAborted();
+    throw error;
+  } finally { operationContext.withdrawCatalog(); }
 }
 
 /** Canonical row-write proof capture; it neither imports nor activates a domain. */
 export async function captureSavedSecretReferencesForOperation(input: Readonly<{
   expectedScopeKey: string;
   references: readonly string[];
+  selectedSecrets?: readonly SharedSavedSecretReferenceSelectionV1[];
+  /** New authoring operands may name an owned resource by the ID returned by secrets.create/list. */
+  canResolveResourceId?: (id: string) => boolean;
   operationContext?: SavedSecretOperationContextV1;
   signal?: AbortSignal;
 }>): Promise<Readonly<{
   referencedSavedSecretIds: string[];
   savedSecretRevisions: { resourceId: string; expectedRevision: number }[];
+  referenceRemapping?: Readonly<Record<string, string>>;
 }>> {
   input.signal?.throwIfAborted();
-  const references = [...new Set(input.references)];
   const context = input.operationContext;
-  await readSavedSecretCatalogForOperation({ ...input, references: references.map(ref => ({ ref })) });
-  input.signal?.throwIfAborted();
-  if (context && !await context.isCurrent()) throw new Error('saved_secret_account_lifetime_changed');
+  if (context && !await context.isCurrent(input.signal)) throw new Error('saved_secret_account_lifetime_changed');
   const snapshot = context ? context.readSnapshot() : getActiveAccountSettingsSnapshot();
   if (!snapshot || snapshot.scopeKey !== input.expectedScopeKey) throw new Error('saved_secret_account_snapshot_unavailable');
-  const captured = readSavedSecretRevisionsFromSnapshotV1(snapshot, references, context
-    ? { isCurrent: () => context.readSnapshot() === snapshot } : undefined);
-  if (captured.status !== 'ready') {
-    throw new Error('saved_secret_reference_revision_unavailable');
+  const lifetime = getActiveAccountSettingsSnapshotLifetimeToken();
+  const remapping = new Map<string, string>();
+  const resourceIds = new Map<string, string>();
+  for (const ref of new Set(input.references)) {
+    let parsed: ReturnType<typeof parseSavedSecretRefV1>;
+    try { parsed = parseSavedSecretRefV1(ref); }
+    catch { throw new SavedSecretOperationAdmissionError({ reason: 'reference_unavailable', reference: ref }); }
+    if (parsed.kind === 'shared_resource') {
+      resourceIds.set(ref, parsed.resourceId);
+      continue;
+    }
+    if (!input.canResolveResourceId?.(ref)) {
+      throw new SavedSecretOperationAdmissionError({ reason: 'reference_unavailable', reference: ref });
+    }
+    if (snapshot.settings.secrets.some(secret => secret.id === ref)) {
+      throw new SavedSecretOperationAdmissionError({ reason: 'reference_collision_migration_required', reference: ref });
+    }
+    let qualified: string;
+    try { qualified = formatSharedSavedSecretRefV1(parsed.personalId); }
+    catch { throw new SavedSecretOperationAdmissionError({ reason: 'reference_unavailable', reference: ref }); }
+    remapping.set(ref, qualified);
+    resourceIds.set(qualified, parsed.personalId);
   }
-  return { referencedSavedSecretIds: references, savedSecretRevisions: [...captured.resourcesByRef.values()]
-    .map(({ resourceId, revision }) => ({ resourceId, expectedRevision: revision })) };
+  const references = [...resourceIds.keys()];
+  for (const collision of resolveActiveSavedSecretCatalogCollisionState(snapshot).collisions) {
+    if (resourceIds.has(collision.ref)) {
+      throw new SavedSecretOperationAdmissionError({ reason: 'reference_collision_migration_required', reference: collision.ref });
+    }
+  }
+  const selections = new Map<string, number>();
+  for (const selection of input.selectedSecrets ?? []) {
+    if (!references.includes(selection.ref) || selections.has(selection.ref) && selections.get(selection.ref) !== selection.resourceRevision) {
+      throw new SavedSecretOperationAdmissionError({ reason: 'reference_stale', reference: selection.ref });
+    }
+    selections.set(selection.ref, selection.resourceRevision);
+  }
+  if (!references.length) return { referencedSavedSecretIds: [], savedSecretRevisions: [] };
+  const credentials = context?.credentials ?? await readStoredCredentials().catch(() => null);
+  if (!credentials || resolveAccountSettingsScopeKeyForToken(credentials.token) !== input.expectedScopeKey) {
+    throw new Error('saved_secret_account_credentials_unavailable');
+  }
+  const response = await axios.get(`${context?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl()}/v1/account/saved-secrets/resources`, {
+    headers: { Authorization: `Bearer ${credentials.token}`, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() },
+    signal: input.signal,
+  });
+  input.signal?.throwIfAborted();
+  if (context ? !await context.isCurrent(input.signal) : getActiveAccountSettingsSnapshotLifetimeToken() !== lifetime
+    || getActiveAccountSettingsSnapshot()?.scopeKey !== input.expectedScopeKey) throw new Error('saved_secret_account_lifetime_changed');
+  const catalog = SharedSavedSecretListOutputV1Schema.parse(response.data);
+  const entries = new Map(catalog.resources.flatMap(entry => 'ref' in entry ? [[entry.ref, entry] as const] : []));
+  const refsFromResourceIds = new Set(remapping.values());
+  const savedSecretRevisions = [...resourceIds].map(([ref, resourceId]) => {
+    const entry = entries.get(ref);
+    if (!entry || !entry.capabilities.use || entry.materialStatus !== 'ready' || entry.revision === null
+      || (refsFromResourceIds.has(ref) && entry.relationship !== 'owner')) {
+      throw new SavedSecretOperationAdmissionError({ reason: 'reference_unavailable', reference: ref });
+    }
+    return { resourceId, expectedRevision: selections.get(ref) ?? entry.revision };
+  });
+  return { referencedSavedSecretIds: references, savedSecretRevisions,
+    ...(remapping.size ? { referenceRemapping: Object.fromEntries(remapping) } : {}) };
 }

@@ -1,3 +1,4 @@
+import { sanitizeStackTestRunnerEnv } from './utils/test/test_env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
@@ -57,7 +58,7 @@ for (const kind of ['infra', 'browser']) test(`stopStackWithEnv sweeps ${kind} t
 
   child = spawnOwnedSleep({
     env: {
-      ...process.env,
+      ...sanitizeStackTestRunnerEnv(process.env),
       HAPPIER_STACK_STACK: stackName,
       HAPPIER_STACK_ENV_FILE: expandedEnvPath,
       HAPPIER_STACK_PROCESS_KIND: kind,
@@ -72,7 +73,7 @@ for (const kind of ['infra', 'browser']) test(`stopStackWithEnv sweeps ${kind} t
     stackName,
     baseDir,
     env: {
-      ...process.env,
+      ...sanitizeStackTestRunnerEnv(process.env),
       HOME: homeDir,
       HAPPIER_STACK_STORAGE_DIR: storageDir,
       HAPPIER_STACK_STACK: stackName,

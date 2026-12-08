@@ -1,11 +1,14 @@
-import { WorkspaceSyncRelationshipCreateActionInputV1Schema, WorkspaceSyncRelationshipCreateRpcRequestV1Schema, type WorkspaceSyncRelationshipCreateActionInputV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
-import type { HandoffTargetReplacementApprovalV1 } from '@happier-dev/protocol/sessions/control/handoff/handoffTargetReplacementApprovalV1';
+import { WorkspaceSyncRelationshipWriteActionInputV1Schema, WorkspaceSyncRelationshipCreateRpcRequestV1Schema, type WorkspaceSyncRelationshipWriteActionInputV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import { forwardHandoffTargetReplacementApprovalV1, type HandoffTargetReplacementApprovalV1 } from '@happier-dev/protocol/sessions/control/handoff/handoffTargetReplacementApprovalV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { readProjectWorkspaceRefs } from '@/sync/store/domains/projectAccountRows';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { resolveWorkspaceRefById } from '@/sync/domains/workspaces/workspaceRefs';
+import { WorkspaceSyncRelationshipCreationObservationV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import { createUiProjectAccountRowsClient } from '@/sync/api/projects/projectAccountRowsClient';
+import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 
 /**
  * Transport for direct Project linking, kept free of the Action executor so the
@@ -19,7 +22,7 @@ import { resolveWorkspaceRefById } from '@/sync/domains/workspaces/workspaceRefs
  */
 export async function createWorkspaceSyncRelationshipOnController(
     request: Readonly<{
-        input: WorkspaceSyncRelationshipCreateActionInputV1;
+        input: WorkspaceSyncRelationshipWriteActionInputV1;
         operationId: string;
         serverId?: string | null;
         targetReplacementApproval?: HandoffTargetReplacementApprovalV1;
@@ -27,7 +30,7 @@ export async function createWorkspaceSyncRelationshipOnController(
         signal?: AbortSignal;
     }>,
 ): Promise<unknown> {
-    const input = WorkspaceSyncRelationshipCreateActionInputV1Schema.parse(request.input);
+    const input = WorkspaceSyncRelationshipWriteActionInputV1Schema.parse(request.input);
     const state = getStorage().getState();
     if (state.projectAccountRows?.status !== 'ready' || state.projectAccountRows.coverage !== 'complete') {
         throw Object.assign(new Error('workspace_ref_not_ready'), { code: 'workspace_ref_not_ready' });
@@ -48,13 +51,31 @@ export async function createWorkspaceSyncRelationshipOnController(
             v: 1,
             operationId: request.operationId,
             actionInput: input,
-            ...(request.targetReplacementApproval && request.targetReplacementApprovalReceiptId
-                ? {
-                    targetReplacementApproval: request.targetReplacementApproval,
-                    targetReplacementApprovalReceiptId: request.targetReplacementApprovalReceiptId,
-                }
-                : {}),
+            ...forwardHandoffTargetReplacementApprovalV1(request),
         }),
         ...(request.signal ? { signal: request.signal } : {}),
     });
+}
+
+export async function observeWorkspaceSyncRelationshipCreationOnController(
+    request: Readonly<{ input: WorkspaceSyncRelationshipWriteActionInputV1; operationId: string; serverId: string;
+        account: LazyActionAccountContext | undefined; signal?: AbortSignal }>,
+) {
+    const { account, signal } = request;
+    if (!account) throw Object.assign(new Error('not_authenticated'), { code: 'not_authenticated' });
+    account.assertCurrent();
+    const rows = await createUiProjectAccountRowsClient(account).read(signal);
+    if (rows.status !== 'ready' || rows.coverage !== 'complete') {
+        throw Object.assign(new Error('workspace_ref_not_ready'), { code: 'workspace_ref_not_ready' });
+    }
+    const source = resolveWorkspaceRefById(rows.workspaceRefs, request.input.sourceWorkspaceRefId, request.serverId);
+    if (source.kind !== 'resolved') throw Object.assign(new Error('workspace_ref_not_ready'), { code: 'workspace_ref_not_ready' });
+    const result = await machineRpcWithServerScope<unknown, unknown>({ serverId: request.serverId,
+        accountId: account.accountId, machineId: source.ref.machineId,
+        method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATION_OBSERVE,
+        payload: { v: 1, operationId: request.operationId, actionInput: request.input },
+        ...(signal ? { signal } : {}),
+    });
+    account.assertCurrent();
+    return WorkspaceSyncRelationshipCreationObservationV1Schema.parse(result);
 }

@@ -5,7 +5,7 @@ import { createVoiceCaptureAdmissionController } from '@/voice/runtime/input/Voi
 import { registerVoiceAdapters } from '@/voice/session/voiceAdapterRegistry';
 import { resetVoiceSessionStoreForTests, setVoiceSessionSnapshot } from '@/voice/session/voiceSessionStore';
 import type { VoiceMachineRecoveryAction } from '@/voice/runtime/machine/voiceConversationRuntimeTypes';
-import { createBuiltinVoiceAdapterAssembly } from '@/voice/adapters/registerBuiltinVoiceAdapters';
+import { createBuiltinVoiceAdapterAssembly } from '@/dev/testkit/harness/builtinVoiceAdapters';
 import { BUNDLED_FIRST_PARTY_VOICE_CONVERSATION_RUNTIME_ENTRIES } from '@/voice/registry/generatedBundledVoiceRuntimeEntries';
 import { voiceConversationRuntimeMachine } from '@/voice/runtime/machine/VoiceConversationRuntimeMachine';
 import { voiceSessionBindingStore } from '@/voice/binding/voiceConversationBindingStore';
@@ -19,6 +19,9 @@ import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } 
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS } from '../../../../../../packages/plugins/elevenlabs/src/protocol/voice/index';
+import { classifyRealtimeProviderFailure, createVoiceMachineError } from '@/voice/runtime/machine/voiceMachineError';
+import { resolveVoiceMachineErrorTranslationKey } from '@/voice/runtime/machine/voiceMachineErrorCopy';
+import { translateVoiceReadiness } from '@/voice/settings/panels/voiceProviderReadinessPresentation';
 
 import type { VoiceConnectRecoveryTarget } from '@/components/voice/surface/resolveVoiceConnectRecoveryTarget';
 import { resolveVoiceSurfaceRecovery, type VoiceSurfaceRecovery } from '@/components/voice/surface/resolveVoiceSurfaceRecovery';
@@ -43,7 +46,7 @@ vi.mock('expo-audio', () => ({ AudioModule: { setAudioModeAsync: vi.fn(async () 
 await loadSyncSingletonForTests();
 
 let lifecycle: ReturnType<typeof createVoiceSessionLifecycleController>;
-let assembly: ReturnType<typeof createBuiltinVoiceAdapterAssembly>;
+let assembly: Awaited<ReturnType<typeof createBuiltinVoiceAdapterAssembly>>;
 let account: Awaited<ReturnType<typeof restoreServerAccountForTest>>;
 const initialStorage = storage.getState();
 const initialBindings = voiceSessionBindingStore.getState();
@@ -127,7 +130,7 @@ describe('the one Voice recovery dispatch every placement fires', () => {
       sessions: Object.fromEntries(['s1', 'named-session'].map((id) => [id, createSessionFixture({ id, serverId: account.home.id, encryptionMode: 'plain' })])),
     }));
     voiceConversationRuntimeMachine.reset();
-    assembly = createBuiltinVoiceAdapterAssembly({ bundledEntries: [entry] });
+    assembly = (await createBuiltinVoiceAdapterAssembly({ bundledEntries: [entry] }));
     registerVoiceAdapters(assembly.adapters);
     lifecycle = createVoiceSessionLifecycleController({ captureAdmission: createVoiceCaptureAdmissionController() });
     setVoiceSessionLifecycleController(lifecycle);
@@ -146,22 +149,52 @@ describe('the one Voice recovery dispatch every placement fires', () => {
     resetVoiceSessionStoreForTests();
   });
 
-  it('opens app voice settings for credential review', async () => {
+  it.each(['web', 'ios'] as const)('keeps a vendor agent initialization refusal actionable in Voice settings on %s', async platform => {
+    state.platform = platform;
+    const failure = classifyRealtimeProviderFailure(Object.assign(new Error('voice_provider_agent_unavailable'), {
+      code: 'voice_provider_agent_unavailable', failureCause: {
+        phase: 'elevenlabs.sdk.error', errorClass: 'UnknownThrownValue', errorCode: null,
+        httpStatus: null, nativeErrorCode: '3000', nativeErrorReason: 'call_initialization_error',
+      },
+    }));
+    expect(failure).toMatchObject({ kind: 'provider_setup_required',
+      reason: 'voice_provider_agent_unavailable', recoveryAction: 'review_credentials',
+      failureCause: { nativeErrorCode: '3000', nativeErrorReason: 'call_initialization_error' } });
+    const key = resolveVoiceMachineErrorTranslationKey(failure.kind, failure.reason);
+    expect(key).toBe('settingsVoice.local.machineErrors.provider_agent_unavailable');
+    expect(translateVoiceReadiness(key, { service: 'ElevenLabs' })).toContain('ElevenLabs');
     const navigate = vi.fn();
-    (await dispatch('review_credentials', navigate))();
-    expect(navigate).toHaveBeenCalledWith({
-      pathname: '/settings/voice/conversations',
-      params: { focus: 'provider' },
-    });
+    const { executeVoiceAttemptRecovery } = await import('./voiceAttemptRecovery');
+    expect(await executeVoiceAttemptRecovery({ recoveryAction: failure.recoveryAction,
+      errorReason: failure.reason, setupIncomplete: false, context: context(), navigate })).toBe(true);
+    expect(navigate).toHaveBeenCalledExactlyOnceWith({ pathname: '/settings/voice/conversations',
+      params: { setting: 'voiceConversations.provider' } });
+    expect(state.openSettings).not.toHaveBeenCalled();
+    expect(state.startSession).not.toHaveBeenCalled();
   });
 
-  it('opens the canonical execution-machine settings section for an unavailable machine', async () => {
+  it('opens the declared provider row for credential review', async () => {
     const navigate = vi.fn();
-    (await dispatch('select_execution_machine', navigate))();
-    expect(navigate).toHaveBeenCalledWith({
-      pathname: '/settings/voice/conversations',
-      params: { focus: 'execution_machine' },
-    });
+    (await dispatch('review_credentials', navigate))();
+    expect(navigate).toHaveBeenCalledWith({ pathname: '/settings/voice/conversations', params: { setting: 'voiceConversations.provider' } });
+  });
+
+  it('retries the same conversation when its machine was unreachable, without leaving the page', async () => {
+    await admitFailedConversation('s1');
+    const navigate = vi.fn();
+    await (await dispatch('select_execution_machine', navigate))();
+    await waitForTestEvent(lifecycle.subscribe, lifecycle.getSnapshot, snapshot => snapshot.status === 'connected');
+    expect(lifecycle.getSnapshot()).toMatchObject({ sessionId: 's1', status: 'connected' });
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it('opens the canonical Machine picker destination as the unreachable machine\'s alternate', async () => {
+    const navigate = vi.fn();
+    const { executeVoiceAttemptRecovery } = await import('./voiceAttemptRecovery');
+    expect(await executeVoiceAttemptRecovery({ recoveryAction: 'select_execution_machine', choice: 'alternate',
+      setupIncomplete: false, context: context(), navigate })).toBe(true);
+    expect(navigate).toHaveBeenCalledExactlyOnceWith({ pathname: '/settings/voice/conversations', params: { setting: 'voiceConversations.executionMachine', focus: 'execution_machine' } });
+    expect(lifecycle.getSnapshot().status).toBe('disconnected');
   });
 
   it('reveals the Conversations speech engine without opening system microphone settings or retrying', async () => {
@@ -173,6 +206,37 @@ describe('the one Voice recovery dispatch every placement fires', () => {
     expect(navigate).toHaveBeenCalledWith('/settings/voice/conversations?setting=voiceConversations.sttProvider');
     expect(state.openSettings).not.toHaveBeenCalled();
     expect(lifecycle.getSnapshot().status).toBe('disconnected');
+  });
+
+  it.each(['web', 'ios'] as const)('offers the Voice service picker without retrying after a usage-limit failure on %s', async platform => {
+    state.platform = platform;
+    const navigate = vi.fn();
+    const failure = createVoiceMachineError({ kind: 'provider_error', reason: 'usage_limit' });
+    const { executeVoiceAttemptRecovery } = await import('./voiceAttemptRecovery');
+    expect(await executeVoiceAttemptRecovery({
+      recoveryAction: failure.recoveryAction, errorReason: failure.reason,
+      setupIncomplete: false, context: context(), navigate,
+    })).toBe(true);
+    expect(navigate).toHaveBeenCalledExactlyOnceWith({ pathname: '/settings/voice/conversations', params: { setting: 'voiceConversations.provider' } });
+    expect(state.openSettings).not.toHaveBeenCalled();
+    expect(state.startSession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['web', 'VOICE_AGENT_SELECTION_UNAVAILABLE'],
+    ['ios', 'VOICE_AGENT_SELECTION_UNAVAILABLE'],
+    ['web', 'voice_agent_selection_unavailable'],
+    ['ios', 'voice_agent_selection_unavailable'],
+  ] as const)('reveals the declared Agent row for a disabled selection on %s (%s)', async (platform, errorReason) => {
+    state.platform = platform;
+    const navigate = vi.fn();
+    const { executeVoiceAttemptRecovery } = await import('./voiceAttemptRecovery');
+    expect(await executeVoiceAttemptRecovery({
+      recoveryAction: 'open_settings', errorReason,
+      setupIncomplete: false, context: context(), navigate,
+    })).toBe(true);
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/settings/voice/conversations?setting=voiceConversations.agent');
+    expect(state.openSettings).not.toHaveBeenCalled();
   });
 
   it('forwards the canonical selected service and account route for Connect recovery', async () => {
@@ -216,7 +280,7 @@ describe('the one Voice recovery dispatch every placement fires', () => {
     }))();
     expect(navigate).toHaveBeenCalledWith({
       pathname: '/settings/voice/conversations',
-      params: { focus: 'provider' },
+      params: { setting: 'voiceConversations.provider' },
     });
   });
 
@@ -292,7 +356,7 @@ describe('the one Voice recovery dispatch every placement fires', () => {
     (await dispatch(null, navigate, {}, true))();
     expect(navigate).toHaveBeenCalledWith({
       pathname: '/settings/voice/conversations',
-      params: { focus: 'provider' },
+      params: { setting: 'voiceConversations.provider' },
     });
   });
 
@@ -337,6 +401,12 @@ describe('whether an offered Voice recovery can reach a remedy', () => {
       startSessionId: null,
       globalStartAuthorized: false,
     })).toBe(false);
+  });
+
+  it('withholds an unreachable machine\'s Retry when there is no conversation to retry', async () => {
+    const recovery = resolveVoiceSurfaceRecovery('select_execution_machine');
+    expect(await available(recovery)).toBe(true);
+    expect(await available(recovery, { attemptSessionId: null, startSessionId: null, globalStartAuthorized: false })).toBe(false);
   });
 
   it('keeps settings-shaped recoveries available', async () => {

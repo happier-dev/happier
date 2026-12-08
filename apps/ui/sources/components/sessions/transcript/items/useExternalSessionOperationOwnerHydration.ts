@@ -1,11 +1,11 @@
 import * as React from 'react';
-import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
 
 import type {
     ExternalSessionOperationProgressV1,
     ExternalSessionOperationSharedPresentationV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/sessions/external/operationV1';
 
 import { machineExternalSessionOperationStatus } from '@/sync/ops/machineExternalSessions';
 import {
@@ -29,7 +29,7 @@ type OwnerHydrationRead =
     | Readonly<{
         key: string;
         outcome: 'ready';
-        progress: ExternalSessionOperationProgressV1;
+        progress: ExternalSessionOperationProgressV1 | null;
     }>
     | Readonly<{ key: string; outcome: 'unavailable' }>;
 
@@ -65,7 +65,9 @@ export function useExternalSessionOperationOwnerHydration(params: Readonly<{
     serverId: string | null;
     sessionId: string;
 }>) {
-    const presentationActive = useLayoutPresentationActive();
+    // Presentation starts and stops the status read by subscription: a retained transcript hidden and
+    // shown again does not render for it, and keeps the status it last showed.
+    const layoutPresentation = useLayoutPresentationSignal();
     const {
         isExactOwner,
         machineId,
@@ -79,7 +81,9 @@ export function useExternalSessionOperationOwnerHydration(params: Readonly<{
         && machineId !== null
         && ownerScopeKey !== null
         && serverId !== null;
-    const readEligible = authorized && machineOnline && presentationActive;
+    // Completed presentation survives compaction of private recovery state.
+    const completed = presentation?.status === 'completed';
+    const readEligible = authorized && machineOnline && !completed;
     const currentKey = authorized && presentation
         ? createOperationKey({
             machineId,
@@ -142,9 +146,11 @@ export function useExternalSessionOperationOwnerHydration(params: Readonly<{
             requestControllerRef.current?.abort();
         };
     }, []);
-    React.useEffect(() => () => {
-        requestControllerRef.current?.abort();
-    }, [currentKey, readEligible]);
+    React.useEffect(() => {
+        const abortRead = () => { requestControllerRef.current?.abort(); };
+        const unfollow = followSignal(layoutPresentation, (presented) => presented ? undefined : abortRead());
+        return () => { unfollow(); abortRead(); };
+    }, [currentKey, layoutPresentation, readEligible]);
 
     const loadCurrent = React.useCallback(async (
         snapshot: Readonly<{
@@ -182,10 +188,11 @@ export function useExternalSessionOperationOwnerHydration(params: Readonly<{
                 || current.key !== snapshot.key
                 || !result.ok
                 || !current.presentation
-                || !matchesExternalSessionOperationPresentation(
-                    result.progress,
-                    current.presentation,
-                )
+                || !('presentation' in result
+                    ? result.operation.sessionId === sessionId
+                        && createExternalSessionOperationPresentationIdentity(result.presentation)
+                            === createExternalSessionOperationPresentationIdentity(current.presentation)
+                    : matchesExternalSessionOperationPresentation(result.progress, current.presentation))
             ) {
                 if (current.key === snapshot.key) {
                     const settled = hydratedRef.current;
@@ -199,7 +206,7 @@ export function useExternalSessionOperationOwnerHydration(params: Readonly<{
             commitRead({
                 key: snapshot.key,
                 outcome: 'ready',
-                progress: result.progress,
+                progress: 'progress' in result ? result.progress : null,
             });
             return 'ready';
         } catch {
@@ -238,25 +245,32 @@ export function useExternalSessionOperationOwnerHydration(params: Readonly<{
             };
             return;
         }
-        const readEpisode = readEpisodeRef.current;
-        if (
-            readEpisode.key === currentKey
-            && readEpisode.readEligible
-        ) return;
-        readEpisodeRef.current = {
-            key: currentKey,
-            readEligible: true,
-        };
-        fireAndForget(loadCurrent({
-            key: currentKey,
-            machineId,
-            presentation,
-            serverId,
-        }), { tag: 'externalSessionOperation.ownerHydration' });
+        return followSignal(layoutPresentation, (presented) => {
+            if (!presented) {
+                readEpisodeRef.current = { key: currentKey, readEligible: false };
+                return;
+            }
+            const readEpisode = readEpisodeRef.current;
+            if (
+                readEpisode.key === currentKey
+                && readEpisode.readEligible
+            ) return;
+            readEpisodeRef.current = {
+                key: currentKey,
+                readEligible: true,
+            };
+            fireAndForget(loadCurrent({
+                key: currentKey,
+                machineId,
+                presentation,
+                serverId,
+            }), { tag: 'externalSessionOperation.ownerHydration' });
+        });
     }, [
         authorized,
         commitRead,
         currentKey,
+        layoutPresentation,
         loadCurrent,
         machineId,
         presentation,
@@ -265,7 +279,7 @@ export function useExternalSessionOperationOwnerHydration(params: Readonly<{
     ]);
 
     const onActionResult = React.useCallback((
-        progress: ExternalSessionOperationProgressV1,
+        presentation: ExternalSessionOperationSharedPresentationV1,
     ) => {
         const current = currentRef.current;
         if (
@@ -278,18 +292,16 @@ export function useExternalSessionOperationOwnerHydration(params: Readonly<{
             commitRead(null);
             return;
         }
-        if (!current.readEligible) return;
-        if (!matchesExternalSessionOperationPresentation(
-            progress,
-            current.presentation,
-        )) return;
+        if (!current.readEligible || !layoutPresentation.get()) return;
+        if (createExternalSessionOperationPresentationIdentity(presentation) !==
+            createExternalSessionOperationPresentationIdentity(current.presentation)) return;
         fireAndForget(loadCurrent({
             key: current.key,
             machineId: current.machineId,
             presentation: current.presentation,
             serverId: current.serverId,
         }), { tag: 'externalSessionOperation.ownerActionRevalidation' });
-    }, [commitRead, loadCurrent]);
+    }, [commitRead, layoutPresentation, loadCurrent]);
 
     /**
      * The exact owner's ONE manual recovery for a failed status read. It re-issues the
@@ -305,7 +317,7 @@ export function useExternalSessionOperationOwnerHydration(params: Readonly<{
     const checkAgain = React.useCallback(async (): Promise<boolean> => {
         const current = currentRef.current;
         if (
-            !presentationActive
+            !layoutPresentation.get()
             || !current.authorized
             || !current.key
             || !current.machineId
@@ -325,7 +337,7 @@ export function useExternalSessionOperationOwnerHydration(params: Readonly<{
             readEpisodeRef.current = { key: current.key, readEligible: true };
         }
         return outcome === 'ready';
-    }, [loadCurrent, presentationActive]);
+    }, [layoutPresentation, loadCurrent]);
 
     const currentRead = currentKey !== null && hydrated?.key === currentKey
         ? hydrated
@@ -333,6 +345,7 @@ export function useExternalSessionOperationOwnerHydration(params: Readonly<{
     const progress = (
         authorized
         && currentRead?.outcome === 'ready'
+        && currentRead.progress !== null
         && presentation
         && matchesExternalSessionOperationPresentation(
             currentRead.progress,
@@ -343,13 +356,15 @@ export function useExternalSessionOperationOwnerHydration(params: Readonly<{
         : null;
     const status: ExternalSessionOperationOwnerHydrationStatus = !authorized || !presentation
         ? 'not_owner'
-        : currentRead?.outcome === 'unavailable'
-            ? 'unavailable'
-            : !readEligible
-                ? 'offline'
-                : progress !== null
-                    ? 'ready'
-                    : 'loading';
+        : completed
+            ? 'ready'
+            : currentRead?.outcome === 'unavailable'
+                ? 'unavailable'
+                : !readEligible
+                    ? 'offline'
+                    : currentRead?.outcome === 'ready'
+                        ? 'ready'
+                        : 'loading';
 
     return React.useMemo(() => ({
         checkAgain,

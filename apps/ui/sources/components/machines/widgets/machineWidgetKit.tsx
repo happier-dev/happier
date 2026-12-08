@@ -1,3 +1,4 @@
+import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
@@ -9,19 +10,19 @@ import type { WidgetSizeV1 } from '@happier-dev/protocol/widgets';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import type { MachinePageTabParams } from '@/components/machines/page/machinePageTabQuery';
+import type { StorageTabView } from '@/components/machines/storage/storageViewModel';
 import { useMachinesDoor } from '@/components/machines/page/machinesDoor';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { SurfaceAsOfLabel } from '@/components/ui/surfaces/SurfaceAsOfLabel';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
-import { useWidgetFrameBodyMeta } from '@/components/widgets/frame/widgetFrameBodyCaption';
+import { useWidgetFrameBodyMeta, useWidgetFrameBodySubjectState, useWidgetFrameSubjectStateSaidAbove } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { Typography } from '@/constants/Typography';
-import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
-import { storage } from '@/sync/domains/state/storageStore';
+import { readMachineActivity } from '@/sync/domains/machines/machineActivity';
 import type { Machine } from '@/sync/domains/state/storageTypes';
+import { useServerScopedMachineLabel, useServerScopedMachineRecords } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
-import { getMachineDisplayName, isMachineDisplayHydrating } from '@/utils/sessions/machineDisplayNames';
 import { useMachinePresenceSummary } from '@/components/sessions/model/useMachinePresenceSummary';
 import { formatLastSeen } from '@/utils/sessions/sessionUtils';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
@@ -82,7 +83,7 @@ export type MachineWidgetMachineFacts = Readonly<{
   machine: Machine | null;
   name: string;
   online: boolean | null;
-  /** The person only uses this machine (sync proves custody with `isShared === false`). */
+  /** Published Machine access does not grant Manage. */
   recipient: boolean;
   daemonStateVersion: number | null;
   lastSeenAt: number | null;
@@ -95,39 +96,31 @@ export function useMachineWidgetMachine(
   const language = usePreferredLanguage();
   const serverId = target?.serverId ?? null;
   const machineId = target?.machineId ?? '';
-  const machine = storage(
-    React.useCallback(
-      (state: Parameters<typeof resolveServerScopedMachine>[0]) =>
-        machineId
-          ? resolveServerScopedMachine(state, serverId, machineId)
-          : null,
-      [machineId, serverId],
-    ),
-  );
+  const targets = React.useMemo(() => [{ serverId, machineId }], [serverId, machineId]);
+  const [machine = null] = useServerScopedMachineRecords(targets);
   const presence = useMachinePresenceSummary(serverId, machineId);
-  // The Home's list disambiguates near-identical names ("devbox · 3ad2"); the widget says the same name.
-  const inventory = storage(
-    React.useCallback(
-      (state: Parameters<typeof resolveServerScopedMachine>[0]) =>
-        serverId ? state.machineListByServerId?.[serverId] ?? null : null,
-      [serverId],
-    ),
-  );
-  return React.useMemo(() => {
-    const activeAt = machine?.activeAt;
+  const settledName = useServerScopedMachineLabel(serverId, machineId);
+  const facts = React.useMemo(() => {
+    const activeAt = machine ? readMachineActivity(machine).activeAt : null;
     return {
       machine,
       // A widget sentence can use the generic subject while identity loads, never "Loading is offline".
-      name: machine && !isMachineDisplayHydrating(machine)
-        ? getMachineDisplayName(machine, inventory ?? undefined)
-        : t('machines.widgets.body.common.unknownMachine'),
+      name: settledName ?? t('machines.widgets.body.common.unknownMachine'),
       online: presence.reachability === 'unknown' ? null : presence.reachability === 'reachable',
-      recipient: machine ? machine.isShared !== false : false,
+      recipient: machine ? !canManageMachine(machine) : false,
       daemonStateVersion: machine?.daemonStateVersion ?? null,
       lastSeenAt:
         typeof activeAt === 'number' && activeAt > 0 ? activeAt : null,
     };
-  }, [language, inventory, machine, presence.reachability]);
+  }, [language, machine, presence.reachability, presence.lastSeenAt, settledName]);
+  // A group header that names this machine says its offline state once for all its widgets (O2).
+  const offlineText = facts.online !== false ? null : facts.lastSeenAt
+    ? t('machines.widgets.body.common.presenceOffline', { time: formatLastSeen(facts.lastSeenAt) })
+    : t('machines.widgets.body.common.offline');
+  const subjectState = React.useMemo(() => offlineText === null ? null
+    : { text: offlineText, compactText: t('machines.widgets.body.common.offline') }, [offlineText]);
+  useWidgetFrameBodySubjectState(subjectState);
+  return facts;
 }
 
 /** Opens the bound machine's page at the tab (and place) that answers what the widget shows. */
@@ -151,8 +144,16 @@ export function useOpenMachinePage(
 }
 
 export type MachineWidgetFreshness = Readonly<
-  { kind: 'live' } | { kind: 'stale'; at: number } | { kind: 'offline'; heldAt?: number }
+  { kind: 'live' } | { kind: 'stale'; at: number | null } | { kind: 'offline'; heldAt?: number }
 >;
+
+/** Storage widgets consume the Storage tab's retained-answer decision and successful measurement time. */
+export function readStorageWidgetFreshness(view: StorageTabView): MachineWidgetFreshness {
+  if (view.kind === 'offline_empty') return { kind: 'offline' };
+  if (view.kind !== 'ready') return { kind: 'live' };
+  if (view.offline) return { kind: 'offline', heldAt: view.summary.sizedAt };
+  return view.stale ? { kind: 'stale', at: view.summary.sizedAt } : { kind: 'live' };
+}
 
 /**
  * The frame's meta slot speaks only when values are not live (R38): "As of 10:42" for a held reading,
@@ -162,24 +163,30 @@ export type MachineWidgetFreshness = Readonly<
 export function useMachineWidgetFreshness(
   freshness: MachineWidgetFreshness,
   testID: string,
+  qualifier?: string | null,
 ): void {
   const language = usePreferredLanguage();
+  // The group header above already says "Offline"; a held figure still says how old it is.
+  const offlineSaidAbove = useWidgetFrameSubjectStateSaidAbove();
   const kind = freshness.kind;
   const at = freshness.kind === 'stale' ? freshness.at : null;
   const heldAt = freshness.kind === 'offline' ? freshness.heldAt ?? null : null;
   const meta = React.useMemo(
-    () =>
-      kind === 'offline' ? (
+    () => {
+      const age = kind === 'offline' ? (
         <View style={styles.offlineMeta}>
-          <Text testID={`${testID}.offline`} style={styles.meta}>
+          {offlineSaidAbove ? null : <Text testID={`${testID}.offline`} style={styles.meta}>
             {t('machines.widgets.body.common.offline')}
-          </Text>
+          </Text>}
           {heldAt !== null ? <SurfaceAsOfLabel at={heldAt} testID={`${testID}.asOf`} /> : null}
         </View>
-      ) : kind === 'stale' && at !== null ? (
-        <SurfaceAsOfLabel at={at} testID={`${testID}.asOf`} />
-      ) : null,
-    [language, at, heldAt, kind, testID],
+      ) : kind === 'stale' ? (
+        at !== null ? <SurfaceAsOfLabel at={at} testID={`${testID}.asOf`} />
+          : <Text testID={`${testID}.lastKnown`} style={styles.meta}>{t('machines.widgets.body.common.lastKnown')}</Text>
+      ) : null;
+      return qualifier ? <View style={styles.offlineMeta}>{age}<Text testID={`${testID}.coverage`} style={styles.meta}>{qualifier}</Text></View> : age;
+    },
+    [language, at, heldAt, kind, offlineSaidAbove, qualifier, testID],
   );
   useWidgetFrameBodyMeta(meta);
 }
@@ -207,7 +214,7 @@ export function MachineWidgetState(
         reason?: string;
         testID: string;
       }
-    | { kind: 'unavailable'; title: string; reason?: string; testID: string }
+    | { kind: 'unavailable'; title: string; reason?: string; size?: 'line'; testID: string }
     | {
         kind: 'error';
         title?: string;
@@ -225,6 +232,7 @@ export function MachineWidgetState(
       }
   >,
 ) {
+  const offlineSaidAbove = useWidgetFrameSubjectStateSaidAbove();
   if (props.kind === 'loading') {
     return (
       <ItemLoadStateRows
@@ -238,6 +246,13 @@ export function MachineWidgetState(
     );
   }
   if (props.kind === 'offline') {
+    // The group header carries presence and last-seen time. The body explains what returns when it reconnects.
+    if (offlineSaidAbove) {
+      return (
+        <SurfaceStateCard testID={`${props.testID}.offline`} kind="unavailable" replacesContent
+          title={props.detail || t('machines.widgets.body.common.readingsReturn')} />
+      );
+    }
     const seen = props.lastSeenAt
       ? t('machines.widgets.body.common.lastSeen', {
           time: formatLastSeen(props.lastSeenAt),
@@ -251,10 +266,11 @@ export function MachineWidgetState(
         iconName="wifi-slash"
         // The frame's meta already says "Offline" and its subtitle names the machine, so the body says
         // only what that leaves out: when it was last seen. Never seen: it says who is offline.
-        title={seen ?? t('machines.widgets.body.common.machineOffline', {
+        // "Last seen …" is a sentence, so a detail follows it as the next sentence, never after a " · ".
+        title={seen && props.detail ? `${seen} ${props.detail}` : seen ?? t('machines.widgets.body.common.machineOffline', {
           machine: props.machineName,
         })}
-        reason={props.detail || undefined}
+        reason={seen ? undefined : props.detail || undefined}
       />
     );
   }
@@ -279,6 +295,7 @@ export function MachineWidgetState(
         testID={`${props.testID}.unavailable`}
         kind="unavailable"
         replacesContent
+        {...(props.size ? { size: props.size } : {})}
         title={props.title}
         {...(props.reason ? { reason: props.reason } : {})}
       />
@@ -303,8 +320,8 @@ export function MachineWidgetState(
       kind="empty"
       replacesContent
       title={props.title}
-      {...(props.reason ? { reason: props.reason } : {})}
-      {...(props.action ? { action: props.action } : {})}
+      reason={props.reason}
+      action={props.action ? { ...props.action, testID: `${props.testID}.empty.action` } : undefined}
     />
   );
 }

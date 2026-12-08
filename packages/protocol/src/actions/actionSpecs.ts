@@ -1,13 +1,20 @@
+import { PROJECT_STARTER_ACTION_SPECS_V1 } from './specs/projectStarters.js';
+import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
+import { lazyActionSpecArray, lazyActionSpecRecord, memoizeActionSpecValue , type ActionSpecArrayConcat } from './lazyActionSpecValue.js';
+import { ACTION_SPEC_FAMILY_IDS, ACTION_SPEC_FAMILY_READERS, ACTION_SPEC_MCP_TOOL_BINDINGS, ACTION_SPEC_UI_PLACEMENT_IDS } from './actionSpecFamilies.generated.js';
+import type { ExternalActionRequestEnvelope, ExternalActionTargetV1 } from './externalActionApi.js';
+
 
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { completeActionInputHints } from './schemaInputHints.js';
-import { withClientActionInput, retainClientActionInput } from './clientActionInput.js';
 import type { ClientRoutedActionId } from './clientRoutedActionIds.generated.js';
 import { resolveMachineRpcGovernance } from '../machines/peer/mediation/rpc/governanceV1.js';
 import { CODE_INTELLIGENCE_ACTION_SPECS } from './codeIntelligenceActionFamily.js';
 import { PLUGIN_EXECUTION_ORIGIN_ACTION_SPECS } from './specs/pluginExecutionOrigin.js';
 import { NPM_REGISTRY_PROFILE_ACTION_SPECS_V1 } from './specs/npmRegistryProfiles.js';
 import { PLUGIN_ACCOUNT_ADMINISTRATION_ACTION_SPECS } from './specs/pluginAccountAdministration.js';
+import { PLUGIN_COLLECTION_SHARING_ACTION_SPECS_V1 } from './specs/pluginCollectionSharing.js';
+import { PluginCollectionSharingActionInputSchemasV1, PluginCollectionSharingActionOutputSchemasV1 } from '../plugins/data/collectionSharingActionsV1.js';
+import type { PluginCollectionSharingActionIdV1 } from '../plugins/data/collectionSharingActionIdsV1.js';
 import { PluginAccountAdministrationActionInputSchemas, PluginAccountAdministrationActionOutputSchemas,
   type PluginAccountAdministrationActionId } from './pluginAccountAdministrationActionFamily.js';
 import { NpmRegistryProfileActionInputSchemasV1, NpmRegistryProfileActionOutputSchemasV1,
@@ -15,25 +22,32 @@ import { NpmRegistryProfileActionInputSchemasV1, NpmRegistryProfileActionOutputS
 import { PluginExecutionOriginActionInputSchemas, PluginExecutionOriginActionOutputSchemas,
   type PluginExecutionOriginActionId } from './pluginExecutionOriginActionFamily.js';
 export { ActionPromptingSchema, type ActionPrompting } from './metadata.js';
-import { SessionPendingWithdrawInputV1Schema, SessionPendingWithdrawResultV1Schema } from '../sessions/control/pendingWithdrawV1.js';
-import { SessionPendingMarkHandledInputV1Schema, SessionPendingDeliveryRecoveryInputV1Schema,
-  SessionPendingDeliveryRecoveryResultV1Schema, SessionPendingSendAsNewResultV1Schema } from '../sessions/control/pendingDeliveryRecoveryV1.js';
+export { hasDeclaredActionDaemonIngress } from './originalExecution.js';
+export { isAgentStartActionV1 } from './agentStartActions.js';
+export { SessionOpenDestinationSchema, type SessionOpenDestination } from './sessionOpenDestination.js';
 import { MEMORY_DOCUMENT_ACTION_SPECS_V1 } from './specs/memoryDocuments.js';
+import { BOT_TEMPLATE_ACTION_SPECS_V1 } from './specs/botTemplates.js';
+import { BotTemplateActionInputSchemasV1, BotTemplateActionOutputSchemasV1, type BotTemplateActionIdV1 } from '../bots/templates/botTemplateActionsV1.js';
 import { DOC_COLLABORATION_ACTION_SPECS_V1 } from './specs/docCollaboration.js';
 import { WORKFLOW_EVENT_CATALOG_ACTION_SPECS_V1 } from './specs/workflowEvents.js';
-import { MEMORY_DOCUMENT_ACTION_IDS_V1 } from '../prompts/library/memoryActionsV1.js';
+import { ORGANIZATION_POLICY_ACTION_SPECS } from './specs/organizationPolicy.js';
 import { PROFILE_ACTION_SPECS_V1 } from './specs/profiles.js';
 import { MCP_SERVER_ACTION_SPECS_V1 } from './specs/mcpServers.js';
+import { MCP_APP_ACTION_SPECS_V1 } from './specs/mcpApps.js';
 import { REGISTRY_ACTION_SPECS_V1 } from './specs/registries.js';
 import { DEPLOYMENT_ACTION_SPECS_V1 } from './specs/deployments.js';
+import { DEPLOYMENT_SUGGESTION_ACTION_SPECS_V1 } from './specs/deploySuggestions.js';
+import { PROJECT_READINESS_ACTION_SPECS_V1 } from './specs/projectReadiness.js';
 export { readRegistryAgentCliLocatorV1 } from './specs/registries.js';
 import { PERSONAL_SAVED_SECRET_ACTION_SPECS_V1 } from './specs/personalSavedSecrets.js';
+import { SECRET_REQUEST_ACTION_SPECS_V1 } from './specs/secretRequests.js';
+export { SecretRequestPublicInputV1Schema as SecretRequestPublicInputV1Schema } from './specs/secretRequests.js';
 import { CAPABILITY_RULES_ACTION_SPECS_V1 } from './specs/capabilityRules.js';
 import { SESSION_CAPABILITIES_ACTION_SPECS_V1 } from './specs/sessionCapabilities.js';
 import { SESSION_ACCESS_DISCOVERY_ACTION_SPECS_V1 } from './specs/session/accessDiscovery.js';
 import { FRIENDS_ACTION_SPECS } from './specs/friends.js';
 import { SKILL_ACTION_SPECS_V1 } from './specs/skills.js';
-import { MCP_SERVER_ACTION_INPUT_SCHEMAS_V1, MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1, type McpServerActionIdV1 } from '../mcp/servers/serverActionsV1.js';
+import { MCP_SERVER_ACTION_INPUT_SCHEMAS_V1, MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1, type McpServerActionIdV1 } from '../mcp/servers/actionSchemasV1.js';
 import { PROVIDER_ACTION_SPECS_V1 } from './specs/providers.js';
 import { PROVIDER_ACTION_INPUT_SCHEMAS_V1, PROVIDER_ACTION_OUTPUT_SCHEMAS_V1, type ProviderActionIdV1 } from '../providers/providerActionsV1.js';
 import { REMOTE_HOST_ACTION_SPECS_V1 } from './specs/remoteHosts.js';
@@ -46,14 +60,14 @@ import { ARTIFACT_FOLDER_ACTION_INPUT_SCHEMAS_V1, ARTIFACT_FOLDER_ACTION_OUTPUT_
 import type { ArtifactFolderActionIdV1 } from '../prompts/library/artifactFolderActionIdsV1.js';
 import { PROFILE_ACTION_INPUT_SCHEMAS_V1, PROFILE_ACTION_OUTPUT_SCHEMAS_V1, type ProfileActionIdV1 } from '../profiles/profileActionsV1.js';
 import { MANAGED_MACHINE_ACTION_SPECS } from './specs/managedMachines.js';
-import { ManagedMachineActionInputSchemasV1, ManagedMachineActionOutputSchemasV1, type ManagedMachineActionIdV1 } from '../machines/managed/actionsV1.js';
+import { ManagedMachineActionInputSchemasV1, ManagedMachineActionResultSchemasV1, type ManagedMachineActionIdV1 } from '../machines/managed/actionsV1.js';
 import { VOICE_CONVERSATION_ACTION_SPECS, VoiceConversationActionInputSchemas, VoiceConversationActionOutputSchemas, type VoiceConversationActionId } from './voiceConversationActionFamily.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { AccountHistoricalEncryptionKeyForgetInputV1Schema, AccountHistoricalEncryptionKeyForgetResultV1Schema,
   AccountEncryptionAutomationTemplatesRecoverInputV1Schema, AccountEncryptionAutomationTemplatesRecoverResultV1Schema } from '../auth/accountSecurity.js';
-import { WORK_BOARD_ACTION_IDS_V1, type WorkBoardActionIdV1 } from '../boards/actionIdsV1.js';
+import type { WorkBoardActionIdV1 } from '../boards/actionIdsV1.js';
 import { WorkBoardActionInputSchemasV1, WorkBoardActionOutputSchemasV1 } from '../boards/actionsV1.js';
-import { DECISION_ACTION_IDS, TOKEN_CONVERSATIONAL_INPUT_ACTION_IDS, canRequestPresentUserApprovalForActionInputV1 } from './decisionAuthority.js';
+import { DECISION_ACTION_IDS, TOKEN_CONVERSATIONAL_INPUT_ACTION_IDS } from './decisionAuthority.js';
 export type WorkspaceFilesReplaceActionOutput = z.infer<typeof WorkspaceFilesReplaceActionOutputSchema>;
 import { SCM_GIT_ACTION_SPECS } from './scmGitActionSpecs.js';
 import { WORKSPACE_ACTION_SPECS, WORKSPACE_ACTION_INPUT_SCHEMAS, WORKSPACE_ACTION_OUTPUT_SCHEMAS, type WorkspaceActionId } from './workspaceActionFamily.js';
@@ -65,15 +79,18 @@ import { SESSION_AGENT_TRANSITION_ACTION_SPECS, SESSION_AGENT_TRANSITION_ACTION_
 import { COMMAND_PALETTE_ACTION_SPECS } from './commandPaletteActionSpecs.js';
 import { FIND_ACTION_SPECS } from './findActionSpecs.js';
 import { PROMPT_PICKER_ACTION_SPECS } from './promptPickerActionSpecs.js';
+import { SESSION_MESSAGE_PIN_ACTION_SPECS } from './sessionMessagePinActionSpecs.js';
 import { PROMPT_INVOCATION_CREATE_ACTION_SPECS } from './promptInvocationCreateActionSpecs.js';
 import { SESSION_PENDING_NEXT_ACTION_SPECS } from './specs/session/pendingNext.js';
-import { SESSION_PENDING_EDIT_ACTION_SPECS, SessionPendingEditInputV1Schema, SessionPendingEditResultV1Schema } from './specs/session/pendingEdit.js';
+import { SESSION_PENDING_EDIT_ACTION_SPECS, SessionPendingEditInputV1Schema, SessionPendingEditResultV1Schema,
+  SessionPendingRetryInputV1Schema, SessionPendingRetryResultV1Schema } from './specs/session/pendingEdit.js';
 export { SessionPendingEditInputV1Schema, SessionPendingEditResultV1Schema } from './specs/session/pendingEdit.js';
 export type { SessionPendingEditInputV1, SessionPendingEditResultV1 } from './specs/session/pendingEdit.js';
 export type { SessionPendingNextOutput } from './specs/session/pendingNext.js';
 import { PROJECT_WORKER_ACTION_SPECS, ProjectWorkerActionInputSchemasV1, ProjectWorkerActionOutputSchemasV1,
   type ProjectWorkerActionIdV1 } from './specs/projectWorkers.js';
 import { ACTION_OPERATION_ACTION_SPECS, ActionOperationActionInputSchemasV1, ActionOperationActionOutputSchemasV1,
+  ActionOperationListActionInputV1Schema, ActionOperationListPluginInputV1Schema,
   type ActionOperationActionIdV1 } from './specs/actionOperations.js';
 import { SESSION_ORGANIZATION_MOVE_ACTION_SPECS } from './sessionOrganizationMoveAction.js';
 import { LIST_REORDER_ACTION_SPECS } from './listReorderAction.js';
@@ -82,19 +99,35 @@ import { INTERNAL_TASK_ACTION_SPECS } from './internalTaskActions.js';
 import { WORKFLOW_AUTHORING_ACTION_SPECS } from './workflowAuthoringAction.js';
 import { WORKFLOW_DIAGNOSTIC_ACTION_SPECS } from './workflowDiagnosticActionSpecs.js';
 import { COMPOSER_INGRESS_ACTION_SPECS } from './composerIngressAction.js';
-import { SETTINGS_DECLARATION_ACTION_IDS_V1, SettingsDeclarationActionInputSchemasV1, SettingsDeclarationActionOutputSchemasV1, type SettingsDeclarationActionIdV1 } from './settingsDeclarationActionFamily.js';
+import { MEDIA_ANNOTATION_ACTION_SPECS } from './mediaAnnotationAction.js';
+import { SettingsDeclarationActionInputSchemasV1, SettingsDeclarationActionOutputSchemasV1, type SettingsDeclarationActionIdV1 } from './settingsDeclarationActionFamily.js';
 import { ActionPolicyInputSchemas, ActionPolicyOutputSchemas, type ActionPolicyActionId } from './actionPolicyActionFamily.js';
-import { APP_SHELL_ACTION_IDS, APP_SHELL_ACTION_SPECS } from './appShellActionFamily.js';
-import { NOTIFICATION_CONFIGURATION_ACTION_IDS, NOTIFICATION_CONFIGURATION_ACTION_SPECS, NotificationConfigurationActionInputSchemas, NotificationConfigurationActionOutputSchemas, type NotificationConfigurationActionId } from './notificationConfigurationActionFamily.js';
-import { APP_UPDATE_ACTION_IDS, APP_UPDATE_ACTION_SPECS, AppUpdateActionInputSchemas, AppUpdateActionOutputSchemas, type AppUpdateActionId } from './appUpdateActionFamily.js';
-import { UPDATES_ACTION_IDS, UPDATES_ACTION_SPECS, UpdatesActionInputSchemas, UpdatesActionOutputSchemas, type UpdatesActionId } from './updatesActionFamily.js';
+import { APP_SHELL_ACTION_SPECS } from './appShellActionFamily.js';
+import { NOTIFICATION_CONFIGURATION_ACTION_SPECS, NotificationConfigurationActionInputSchemas, NotificationConfigurationActionOutputSchemas, type NotificationConfigurationActionId } from './notificationConfigurationActionFamily.js';
+import { APP_UPDATE_ACTION_SPECS, AppUpdateActionInputSchemas, AppUpdateActionOutputSchemas, type AppUpdateActionId } from './appUpdateActionFamily.js';
+import { UPDATES_ACTION_SPECS, UpdatesActionInputSchemas, UpdatesActionOutputSchemas, type UpdatesActionId } from './updatesActionFamily.js';
+import { THEME_ACTION_SPECS, ThemeActionInputSchemas, ThemeActionOutputSchemas, type ThemeActionId } from './themeActionFamily.js';
 import { CLIPBOARD_ACTION_SPECS } from './clipboardActionFamily.js';
+import { DESKTOP_WINDOWS_ACTION_SPECS } from './desktopWindowsAction.js';
+import { DESKTOP_SHELL_ACTION_SPECS } from './specs/desktopShell.js';
+export { DesktopDisplaysListResultSchema } from './specs/desktopShell.js';
+export type { DesktopDisplaysList } from './specs/desktopShell.js';
+export { DesktopWindowTargetSchema, DesktopWindowsOpenInputSchema, DesktopWindowsOpenResultSchema } from './desktopWindowsAction.js';
+export type { DesktopWindowTarget, DesktopWindowsOpenInput, DesktopWindowsOpenResult } from './desktopWindowsAction.js';
+import { SCREEN_CAPTURE_DELIVERY_ACTION_SPECS, SCREEN_CAPTURE_NATIVE_ACTION_SPECS } from './specs/screenCapture.js';
+export { ScreenCaptureOpenInputSchema, ScreenCaptureOpenResultSchema, ScreenCaptureDeliveryInputSchema, ScreenCaptureDiscardInputSchema, ScreenCaptureCopyInputSchema } from './specs/screenCapture.js';
+export { ScreenCaptureStartInputSchema, ScreenCapturePermissionRequestInputSchema, ScreenCaptureWindowTextInputSchema,
+  ScreenCaptureRecordingInputSchema, ScreenCaptureRecordingEditInputSchema,
+  ScreenCaptureRecordingReadInputSchema } from './specs/screenCapture.js';
 import { EXTERNAL_LINK_ACTION_SPECS } from './externalLinkActionFamily.js';
+import { FILE_SAVE_ACTION_SPECS } from './fileSaveActionFamily.js';
+export { FileSaveInputSchema, FileSaveResultSchema } from './fileSaveActionFamily.js';
+export type { FileSaveInput } from './fileSaveActionFamily.js';
 import { WORKFLOW_EFFECT_ACTION_SPECS_V1, WorkflowEffectActionInputSchemasV1, WorkflowEffectActionOutputSchemasV1, type WorkflowEffectActionIdV1 } from '../workflows/stepActionsV1.js';
-import { ROLE_ACTION_IDS_V1, type RoleActionIdV1 } from '../prompts/roles/roleActionIdsV1.js';
+import type { RoleActionIdV1 } from '../prompts/roles/roleActionIdsV1.js';
 import { RoleActionTargetInputSchemasV1, RoleActionOutputSchemasV1 } from '../prompts/roles/roleActionsV1.js';
-import { ARTIFACT_ACCESS_ACTION_IDS_V1, ArtifactAccessActionInputSchemasV1, ArtifactAccessActionOutputSchemasV1, type ArtifactAccessActionIdV1 } from '../artifacts/artifactAccessV1.js';
-import { ARTIFACT_ACTION_IDS_V1, ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1, type ArtifactActionIdV1 } from '../artifacts/artifactActionsV1.js';
+import { ArtifactAccessActionInputSchemasV1, ArtifactAccessActionOutputSchemasV1, type ArtifactAccessActionIdV1 } from '../artifacts/artifactAccessV1.js';
+import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1, type ArtifactActionIdV1 } from '../artifacts/artifactActionsV1.js';
 import {
   MachinePoolActionInputSchemasV1,
   MachinePoolActionOutputSchemasV1,
@@ -114,10 +147,6 @@ import {
   type WorkflowActionIdV1,
 } from '../workflows/actionsV1.js';
 
-import {
-  assertPublicActionSdkMethodNames
-} from './actionSdkMethodNames.js';
-
 export { resolveActionSdkMethodName } from './actionSdkMethodNames.js';
 
 import {
@@ -131,13 +160,14 @@ import {
 
 import {
   ACTION_IDS,
-  ACTION_ID_FAMILIES_V1,
   ActionIdSchema,
   PLUGIN_DEV_LOOP_ACTION_IDS_V1,
-  RUNTIME_ACTION_IDS_V1,
   type ActionId,
   type PluginDevLoopActionIdV1,
-  type RuntimeActionIdV1
+  type RuntimeActionIdV1,
+  isSessionPreparationRootActionIdV1,
+  isWorkflowRunActionIdV1,
+  isWorkflowRunSummaryActionIdV1,
 } from './actionIds.js';
 import {
   HUMAN_SECRET_API_EXCLUSION_ACTION_IDS,
@@ -148,8 +178,6 @@ import {
   PLUGIN_SURFACE_EXCLUSION_ACTION_IDS,
   PLUGIN_SURFACE_EXCLUSION_REASONS,
   PluginInvocableActionIdSchema,
-  isHumanSecretApiExcludedActionId,
-  isInternalActionId,
   isPluginSurfaceExcludedActionId,
   type HumanSecretApiExcludedActionId,
   type InternalActionId,
@@ -166,14 +194,13 @@ export {
   PLUGIN_SURFACE_EXCLUSION_ACTION_IDS,
   PLUGIN_SURFACE_EXCLUSION_REASONS,
   PluginInvocableActionIdSchema,
-  isHumanSecretApiExcludedActionId,
-  isInternalActionId,
   isPluginSurfaceExcludedActionId,
   type HumanSecretApiExcludedActionId,
   type InternalActionId,
   type PluginInvocableActionId,
   type PluginSurfaceExcludedActionId,
 };
+export { isHumanSecretApiExcludedActionId, isInternalActionId } from './pluginActionSurface.js';
 import { type ActionUiPlacement } from './actionUiPlacements.js';
 import {
   REVIEW_COMMENT_ACTION_IDS_V1,
@@ -189,11 +216,9 @@ import {
 } from '../plugins/permissions/actions.js';
 import {
   PLUGIN_WEBHOOK_ACTION_IDS_V1,
-  PluginWebhookActionHttpPathsV1,
   PluginWebhookActionInputSchemasV1,
   PluginWebhookActionOutputSchemasV1,
   type PluginWebhookActionIdV1,
-  type PluginWebhookPresentUserActionIdV1
 } from '../plugins/webhooks/endpointV1.js';
 import {
   PluginAccountDataEraseActionInputV1Schema,
@@ -211,9 +236,7 @@ import {
   AccountPasswordMutationResponseV1Schema,
   AccountPasswordRemoveRequestV1Schema,
   AccountSecurityGetRequestV1Schema,
-  AccountSecurityGetResponseV1Schema,
-  AccountTerminalPresentUserPolicySetRequestV1Schema,
-  AccountTerminalPresentUserPolicySetResponseV1Schema
+  AccountSecurityGetResponseV1Schema
 } from '../auth/accountSecurity.js';
 import {
   PLUGIN_SETTINGS_ADMINISTRATION_ACTION_IDS_V1,
@@ -231,16 +254,17 @@ import {
   AutomationEventActionOutputSchemasV1,
   type AutomationEventActionIdV1,
 } from '../automations/automationActionSpecsV1.js';
-import { SessionPendingActionSetInputV1Schema, SessionPendingActionSetResultV1Schema, PendingResetStartSetInputV1Schema, PendingResetStartCancelInputV1Schema, PendingResetStartSetResultV1Schema, PendingResetStartCancelResultV1Schema } from '../sessions/pending/pendingRequestedActionV1.js';
 import {
   RUNTIME_ACTION_INPUT_SCHEMAS,
   RUNTIME_ACTION_OUTPUT_SCHEMAS,
   RUNTIME_ACTION_SPECS,
 } from './specs/index.js';
 import { HOME_GOVERNANCE_ACTION_SPECS } from './specs/home.js';
+import { COMMUNITY_INDEX_ACTION_SPECS_V1 } from './specs/communityIndex.js';
 import { ACCOUNT_PROFILE_ACTION_SPECS_V1 } from './specs/accountProfile.js';
 import { HOME_IDENTITY_ACTION_SPECS } from './specs/homeIdentity.js';
 import { SESSION_ORGANIZATION_RESOURCE_ACTION_SPECS } from './specs/sessionOrganization.js';
+import { PLANS_ACTION_SPECS } from './specs/plans.js';
 import { SCOPE_ACTION_SPECS } from './specs/scope.js';
 import { DIAGNOSTICS_ACTION_SPECS } from './specs/diagnostics.js';
 import { HOME_HUB_LAYOUT_ACTION_SPECS } from './specs/homeHub.js';
@@ -251,20 +275,26 @@ import type { WidgetDefinitionActionIdV1, WidgetDefinitionActionInputSchemasV1, 
 import type { WidgetLayoutFragmentActionIdV1, WidgetLayoutFragmentActionInputSchemasV1, WidgetLayoutFragmentActionOutputSchemasV1 } from '../widgets/fragmentActionsV1.js';
 import { MACHINE_CONNECTION_ACTION_SPECS } from './specs/machineConnection.js';
 import { LOCAL_DAEMON_SERVICE_ACTION_SPECS } from './specs/localDaemonService.js';
-import { MACHINE_TERMINAL_ACTION_SPECS, MACHINE_TERMINAL_ACTION_IDS, MACHINE_TERMINAL_ACTION_INPUT_SCHEMAS,
+import { MACHINE_TERMINAL_ACTION_SPECS, MACHINE_TERMINAL_ACTION_INPUT_SCHEMAS,
   MACHINE_TERMINAL_ACTION_OUTPUT_SCHEMAS, type MachineTerminalActionId } from './specs/machineTerminal.js';
 import { MACHINE_ACCESS_ACTION_SPECS } from './specs/machine/access.js';
 import { MACHINE_VITALS_ACTION_SPECS } from './specs/machineVitals.js';
 import { MACHINE_PROCESSES_ACTION_SPECS } from './specs/machineProcesses.js';
 import { MACHINE_STORAGE_ACTION_SPECS } from './specs/storage.js';
 import { MACHINE_RESOURCES_ACTION_SPECS } from './specs/machineResources.js';
+import { MACHINE_ROLES_ACTION_SPECS } from './specs/machineRoles.js';
+import { MACHINE_ISOLATION_ACTION_SPECS } from './specs/machineIsolation.js';
 import { MACHINE_SERVICE_ACTION_SPECS } from './specs/machine/services.js';
+import { MACHINE_SERVICE_ADOPTION_ACTION_SPECS } from './specs/machine/serviceAdoption.js';
+import { MACHINE_SCHEDULED_ACTION_SPECS } from './specs/machineScheduled.js';
 import { MACHINE_REBOOT_ACTION_SPECS } from './specs/machine/reboot.js';
 import { MACHINE_AGENT_ISOLATION_ACTION_SPECS } from './specs/machine/agentIsolation.js';
 import { MACHINE_ADMIN_ACCESS_ACTION_SPECS } from './specs/machine/adminAccess.js';
+import { MACHINE_REACHABILITY_ACTION_SPECS_V1 } from './specs/machineReachability.js';
 import { MACHINE_GUARD_ACTION_SPECS } from './specs/machineGuard.js';
 import { TEAM_ACTION_SPECS } from './specs/teams.js';
 import { SHARED_SAVED_SECRET_ACTION_SPECS } from './specs/sharedSavedSecrets.js';
+import { HOSTED_DATA_VIEW_ACTION_SPECS } from './specs/hostedDataViews.js';
 import { CONNECTED_SERVICE_CONFIGURATION_ACTION_SPECS } from './specs/connectedServices.js';
 import { USAGE_SOURCE_ACTION_SPECS } from './specs/usageSources.js';
 import { USAGE_SOURCE_ACTION_INPUT_SCHEMAS, USAGE_SOURCE_ACTION_OUTPUT_SCHEMAS, type UsageSourceActionId } from '../usage/usageSources.js';
@@ -276,7 +306,6 @@ import {
   type TeamCredentialActionIdV1,
 } from '../teams/credentials/actionsV1.js';
 import {
-  SHARED_SAVED_SECRET_ACTION_IDS_V1,
   SHARED_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1,
   SHARED_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1,
   type SharedSavedSecretActionIdV1,
@@ -307,21 +336,25 @@ import { SESSION_STATE_ACTION_SPECS } from './specs/session/state.js';
 export { SessionTargetsResolveInputV1Schema, SessionModelSetInputSchema } from './specs/session/state.js';
 import { DISCUSSION_ACTION_SPECS_V1 } from './specs/discussions.js';
 import { ARTIFACT_ACCESS_ACTION_SPECS, ARTIFACT_ACTION_SPECS } from './specs/artifacts.js';
+import { SOCIAL_SCHEDULED_POST_ACTION_SPECS_V1 } from './specs/growthSocialPosts.js';
+import { SocialScheduledPostActionInputSchemasV1, SocialScheduledPostActionOutputSchemasV1,
+  type SocialScheduledPostActionIdV1 } from '../growth/socialScheduledPostActionsV1.js';
 import { WORKFLOW_ACTION_SPECS_V1 } from './specs/workflows.js';
 import { SESSION_LIFECYCLE_ACTION_SPECS } from './specs/session/lifecycle.js';
+import { SESSION_WORKSPACE_RETURN_INPUT_SCHEMAS_V1, SESSION_WORKSPACE_RETURN_OUTPUT_SCHEMAS_V1,
+  type SessionWorkspaceReturnActionIdV1 } from './specs/session/projectFilesReturn.js';
 export { SESSION_LIFECYCLE_ACTION_SPECS };
 export { projectSessionSpawnNewApiRequest } from './specs/session/lifecycle.js';
 import { EXECUTION_RUN_ACTION_SPECS } from './specs/executionRuns.js';
-import { ACTION_VOICE_ARGS_EXAMPLES } from './specs/voiceExamples.js';
-import { resolveBuiltInActionContextualDefaults } from './specs/context.js';
-import { resolveActionPluginCallerPolicy } from './specs/callerPolicy.js';
 import { createReviewCommentActionSpec } from './specs/reviewComments.js';
 import { createAutomationEventActionSpec, createAutomationConversationActionSpec } from './specs/automation.js';
 import { AUTOMATION_OCCURRENCE_ACTION_SPECS } from './specs/occurrences.js';
 import { AutomationOccurrenceInputSchemas, AutomationOccurrenceOutputSchemas, type AutomationOccurrenceActionId } from '../automations/occurrenceActions.js';
 import { PLUGIN_SESSION_HOOK_MANAGEMENT_ACTION_SPECS_V1 } from './specs/pluginSessionHooks.js';
-import { PluginDevLoopActionInputSchemas, PluginDevLoopActionOutputSchema, createPluginDevLoopActionSpec } from './specs/pluginDevelopment.js';
-export { PluginScaffoldUiModeSchema, type PluginScaffoldUiMode, DEFAULT_PLUGIN_SCAFFOLD_UI_MODE, PluginScaffoldTemplateSchema, type PluginScaffoldTemplate } from './specs/pluginDevelopment.js';
+import { PluginDevLoopActionInputSchemas, PluginDevLoopActionOutputSchemas, createPluginDevLoopActionSpec } from './specs/pluginDevelopment.js';
+export * from './specs/pluginPublication.js';
+export { PluginScaffoldActionInputSchema, PluginScaffoldUiModeSchema, type PluginScaffoldUiMode, DEFAULT_PLUGIN_SCAFFOLD_UI_MODE, PluginScaffoldTemplateSchema, type PluginScaffoldTemplate, PluginLogsReadActionInputSchema } from './specs/pluginDevelopment.js';
+export { PluginGitPreviewActionInputSchema, PluginGitPreviewActionOutputSchema } from './specs/pluginDevelopment.js';
 import { SessionSendMessagePluginInputV1Schema, SESSION_MESSAGE_ACTION_SPECS } from './specs/session/messages.js';
 export { SessionSendMessageInputSchema, type SessionMessageSendAuthoredInput } from './specs/session/messages.js';
 import { APPROVAL_REQUEST_ACTION_SPECS } from './specs/approvals.js';
@@ -348,9 +381,11 @@ import { PROJECT_CONTEXT_ACTION_SPECS } from './specs/projects.js';
 import { SESSION_FOLLOW_ACTION_SPECS, SESSION_FOLLOW_RELATION_ACTION_SPECS } from './specs/session/follow.js';
 import { WORK_BOARD_ACTION_SPECS_V1, SESSION_BOARD_ACTION_SPECS } from './specs/session/boards.js';
 import { SESSION_LIFETIME_CONTROL_ACTION_SPECS, SESSION_RECOVERY_ACTION_SPECS, SESSION_PENDING_ACTION_SPECS } from './specs/session/control.js';
-import { ACTION_CATALOG_ACTION_SPECS, ACTION_OPTIONS_ACTION_SPECS } from './specs/catalog.js';
+import { ACTION_CATALOG_ACTION_SPECS, ACTION_OPTIONS_ACTION_SPECS, SESSION_TOOLS_ACTION_SPECS_V1 } from './specs/catalog.js';
 import { WorkspaceFilesReplaceActionOutputSchema, WORKSPACE_FILE_ACTION_SPECS } from './specs/workspaceFiles.js';
 import { UI_CONTEXT_ACTION_SPECS } from './specs/uiContext.js';
+export { CurrentUiContextCommandInvokeInputSchema, CurrentUiContextCommandInvokeOutputSchema,
+  type CurrentUiContextCommandInvokeInput, type CurrentUiContextCommandInvokeOutput } from './specs/uiContext.js';
 import { ROLE_ACTION_SPECS } from './specs/roles.js';
 import { ACTION_POLICY_SPECS, SETTINGS_ADMINISTRATION_ACTION_SPECS } from './specs/settings.js';
 import { MACHINE_PRESET_ACTION_SPECS, EPHEMERAL_RUNNER_ACTION_SPECS, MACHINE_POOL_ACTION_SPECS } from './specs/managedMachines.js';
@@ -360,6 +395,7 @@ import { PROFILE_PUBLICATION_ACTION_SPECS } from './specs/profiles.js';
 import { CAPTURE_VIEW_ACTION_SPECS } from './specs/plugin/capture.js';
 import { WAIT_ACTION_SPECS } from './specs/wait.js';
 import { NOTIFICATION_DELIVERY_ACTION_SPECS } from './specs/notifications.js';
+import { REPORTS_ACTION_SPECS_V1 } from './specs/reports.js';
 import { SESSION_AUTHORING_ACTION_SPECS } from './specs/session/authoring.js';
 import { SESSION_SPAWN_ACTION_SPECS } from './specs/session/lifecycle.js';
 import { MACHINE_DISCOVERY_ACTION_SPECS } from './specs/machine/discovery.js';
@@ -467,10 +503,12 @@ const ACTION_SPECS_WITHOUT_APPROVAL_FAMILIES: readonly (
   | (typeof USAGE_ACTION_SPECS)[number]
   | (typeof USAGE_COACH_ACTION_SPECS)[number]
   | (typeof HOME_GOVERNANCE_ACTION_SPECS)[number]
+  | (typeof COMMUNITY_INDEX_ACTION_SPECS_V1)[number]
   | (typeof ACCOUNT_PROFILE_ACTION_SPECS_V1)[number]
   | (typeof FRIENDS_ACTION_SPECS)[number]
   | (typeof ACCOUNT_LIFECYCLE_ACTION_SPECS)[number]
   | (typeof HOME_IDENTITY_ACTION_SPECS)[number]
+  | (typeof PLANS_ACTION_SPECS)[number]
   | (typeof SESSION_ORGANIZATION_RESOURCE_ACTION_SPECS)[number]
   | (typeof MACHINE_CONNECTION_ACTION_SPECS)[number]
   | (typeof LOCAL_DAEMON_SERVICE_ACTION_SPECS)[number]
@@ -480,22 +518,33 @@ const ACTION_SPECS_WITHOUT_APPROVAL_FAMILIES: readonly (
   | (typeof MACHINE_PROCESSES_ACTION_SPECS)[number]
   | (typeof MACHINE_STORAGE_ACTION_SPECS)[number]
   | (typeof MACHINE_RESOURCES_ACTION_SPECS)[number]
+  | (typeof MACHINE_ROLES_ACTION_SPECS)[number]
+  | (typeof MACHINE_ISOLATION_ACTION_SPECS)[number]
   | (typeof MACHINE_SERVICE_ACTION_SPECS)[number]
+  | (typeof MACHINE_SERVICE_ADOPTION_ACTION_SPECS)[number]
+  | (typeof MACHINE_SCHEDULED_ACTION_SPECS)[number]
   | (typeof MACHINE_REBOOT_ACTION_SPECS)[number]
   | (typeof MACHINE_AGENT_ISOLATION_ACTION_SPECS)[number]
   | (typeof MACHINE_ADMIN_ACCESS_ACTION_SPECS)[number]
+  | (typeof MACHINE_REACHABILITY_ACTION_SPECS_V1)[number]
   | (typeof MACHINE_GUARD_ACTION_SPECS)[number]
   | (typeof TEAM_ACTION_SPECS)[number]
   | (typeof SHARED_SAVED_SECRET_ACTION_SPECS)[number]
+  | (typeof HOSTED_DATA_VIEW_ACTION_SPECS)[number]
   | (typeof CONNECTED_SERVICE_CONFIGURATION_ACTION_SPECS)[number]
   | (typeof USAGE_SOURCE_ACTION_SPECS)[number]
   | (typeof PROFILE_ACTION_SPECS_V1)[number]
   | (typeof MCP_SERVER_ACTION_SPECS_V1)[number]
+  | (typeof MCP_APP_ACTION_SPECS_V1)[number]
   | (typeof REGISTRY_ACTION_SPECS_V1)[number]
   | (typeof DEPLOYMENT_ACTION_SPECS_V1)[number]
+  | (typeof DEPLOYMENT_SUGGESTION_ACTION_SPECS_V1)[number]
+  | (typeof PROJECT_READINESS_ACTION_SPECS_V1)[number]
   | (typeof PERSONAL_SAVED_SECRET_ACTION_SPECS_V1)[number]
+  | (typeof SECRET_REQUEST_ACTION_SPECS_V1)[number]
   | (typeof CAPABILITY_RULES_ACTION_SPECS_V1)[number]
   | (typeof SESSION_CAPABILITIES_ACTION_SPECS_V1)[number]
+  | (typeof SESSION_TOOLS_ACTION_SPECS_V1)[number]
   | (typeof SESSION_ACCESS_DISCOVERY_ACTION_SPECS_V1)[number]
   | (typeof SKILL_ACTION_SPECS_V1)[number]
   | (typeof PROVIDER_ACTION_SPECS_V1)[number]
@@ -508,11 +557,13 @@ const ACTION_SPECS_WITHOUT_APPROVAL_FAMILIES: readonly (
   | (typeof EXTERNAL_SESSION_OPERATION_ACTION_SPECS_V1)[number]
   | (typeof WORKFLOW_ACTION_SPECS_V1)[number]
   | (typeof WORKFLOW_EVENT_CATALOG_ACTION_SPECS_V1)[number]
-)[] = Object.freeze([
+  | (typeof ORGANIZATION_POLICY_ACTION_SPECS)[number]
+)[] = lazyActionSpecArray(() => Object.freeze([
   ...PLUGIN_EXECUTION_ORIGIN_ACTION_SPECS,
   ...USAGE_ACTION_SPECS,
   ...USAGE_COACH_ACTION_SPECS,
   ...HOME_GOVERNANCE_ACTION_SPECS,
+  ...COMMUNITY_INDEX_ACTION_SPECS_V1,
   ...ACCOUNT_PROFILE_ACTION_SPECS_V1,
   ...FRIENDS_ACTION_SPECS,
   ...ACCOUNT_LIFECYCLE_ACTION_SPECS,
@@ -526,22 +577,33 @@ const ACTION_SPECS_WITHOUT_APPROVAL_FAMILIES: readonly (
   ...MACHINE_PROCESSES_ACTION_SPECS,
   ...MACHINE_STORAGE_ACTION_SPECS,
   ...MACHINE_RESOURCES_ACTION_SPECS,
+  ...MACHINE_ROLES_ACTION_SPECS,
+  ...MACHINE_ISOLATION_ACTION_SPECS,
   ...MACHINE_SERVICE_ACTION_SPECS,
+  ...MACHINE_SERVICE_ADOPTION_ACTION_SPECS,
+  ...MACHINE_SCHEDULED_ACTION_SPECS,
   ...MACHINE_REBOOT_ACTION_SPECS,
   ...MACHINE_AGENT_ISOLATION_ACTION_SPECS,
   ...MACHINE_ADMIN_ACCESS_ACTION_SPECS,
+  ...MACHINE_REACHABILITY_ACTION_SPECS_V1,
   ...MACHINE_GUARD_ACTION_SPECS,
   ...TEAM_ACTION_SPECS,
   ...SHARED_SAVED_SECRET_ACTION_SPECS,
+  ...HOSTED_DATA_VIEW_ACTION_SPECS,
   ...CONNECTED_SERVICE_CONFIGURATION_ACTION_SPECS,
   ...USAGE_SOURCE_ACTION_SPECS,
   ...PROFILE_ACTION_SPECS_V1,
   ...MCP_SERVER_ACTION_SPECS_V1,
+  ...MCP_APP_ACTION_SPECS_V1,
   ...REGISTRY_ACTION_SPECS_V1,
   ...DEPLOYMENT_ACTION_SPECS_V1,
+  ...DEPLOYMENT_SUGGESTION_ACTION_SPECS_V1,
+  ...PROJECT_READINESS_ACTION_SPECS_V1,
   ...PERSONAL_SAVED_SECRET_ACTION_SPECS_V1,
+  ...SECRET_REQUEST_ACTION_SPECS_V1,
   ...CAPABILITY_RULES_ACTION_SPECS_V1,
   ...SESSION_CAPABILITIES_ACTION_SPECS_V1,
+  ...SESSION_TOOLS_ACTION_SPECS_V1,
   ...SESSION_ACCESS_DISCOVERY_ACTION_SPECS_V1,
   ...SKILL_ACTION_SPECS_V1,
   ...PROVIDER_ACTION_SPECS_V1,
@@ -554,9 +616,43 @@ const ACTION_SPECS_WITHOUT_APPROVAL_FAMILIES: readonly (
   ...EXTERNAL_SESSION_OPERATION_ACTION_SPECS_V1,
   ...WORKFLOW_ACTION_SPECS_V1,
   ...WORKFLOW_EVENT_CATALOG_ACTION_SPECS_V1,
-]);
+  ...ORGANIZATION_POLICY_ACTION_SPECS,
+]));
 
-const ACTION_SPECS_WITHOUT_APPROVAL_PREFIX_LEAD_OPENING = Object.freeze(defineActionSpecs([
+const ACTION_SPECS_WITHOUT_APPROVAL_PREFIX_LEAD_OPENING: ReturnType<typeof defineActionSpecs<ActionSpecArrayConcat<readonly [
+  typeof MEMORY_DOCUMENT_ACTION_SPECS_V1,
+  typeof DOC_COLLABORATION_ACTION_SPECS_V1,
+  typeof PROJECT_ACTION_SPECS_V1,
+  typeof WORKFLOW_EFFECT_ACTION_SPECS_V1,
+  typeof WORKSPACE_ACTION_SPECS,
+  typeof PROJECT_DEFINITION_ACTION_SPECS,
+  typeof WORKFLOW_AUTHORING_ACTION_SPECS,
+  typeof WORKFLOW_DIAGNOSTIC_ACTION_SPECS,
+  typeof COMPOSER_INGRESS_ACTION_SPECS,
+  typeof MEDIA_ANNOTATION_ACTION_SPECS,
+  typeof SESSION_ORGANIZATION_MOVE_ACTION_SPECS,
+  typeof LIST_REORDER_ACTION_SPECS,
+  typeof TODO_SESSION_LINK_ACTION_SPECS,
+  typeof INTERNAL_TASK_ACTION_SPECS,
+  typeof SESSION_TERMINAL_ACTION_SPECS,
+  typeof SESSION_AGENT_TRANSITION_ACTION_SPECS,
+  typeof APP_SHELL_ACTION_SPECS,
+  typeof NOTIFICATION_CONFIGURATION_ACTION_SPECS,
+  typeof APP_UPDATE_ACTION_SPECS,
+  typeof UPDATES_ACTION_SPECS,
+  typeof THEME_ACTION_SPECS,
+  typeof CLIPBOARD_ACTION_SPECS,
+  typeof DESKTOP_WINDOWS_ACTION_SPECS,
+  typeof DESKTOP_SHELL_ACTION_SPECS,
+  typeof SCREEN_CAPTURE_DELIVERY_ACTION_SPECS,
+  typeof SCREEN_CAPTURE_NATIVE_ACTION_SPECS,
+  typeof EXTERNAL_LINK_ACTION_SPECS,
+  typeof FILE_SAVE_ACTION_SPECS,
+  typeof CODE_INTELLIGENCE_ACTION_SPECS,
+  typeof VOICE_CONVERSATION_ACTION_SPECS,
+  typeof SCOPE_ACTION_SPECS,
+  typeof DIAGNOSTICS_ACTION_SPECS,
+]>>> = lazyActionSpecArray(() => Object.freeze(defineActionSpecs([
   ...(MEMORY_DOCUMENT_ACTION_SPECS_V1 satisfies readonly PreNormalizedActionSpec[]),
   ...(DOC_COLLABORATION_ACTION_SPECS_V1 satisfies readonly PreNormalizedActionSpec[]),
   ...(PROJECT_ACTION_SPECS_V1 satisfies readonly PreNormalizedActionSpec[]),
@@ -566,6 +662,7 @@ const ACTION_SPECS_WITHOUT_APPROVAL_PREFIX_LEAD_OPENING = Object.freeze(defineAc
   ...(WORKFLOW_AUTHORING_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
   ...(WORKFLOW_DIAGNOSTIC_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
   ...(COMPOSER_INGRESS_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
+  ...(MEDIA_ANNOTATION_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
   ...(SESSION_ORGANIZATION_MOVE_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
   ...(LIST_REORDER_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
   ...(TODO_SESSION_LINK_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
@@ -576,28 +673,70 @@ const ACTION_SPECS_WITHOUT_APPROVAL_PREFIX_LEAD_OPENING = Object.freeze(defineAc
   ...(NOTIFICATION_CONFIGURATION_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
   ...(APP_UPDATE_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
   ...(UPDATES_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
+  ...(THEME_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
   ...(CLIPBOARD_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
+  ...(DESKTOP_WINDOWS_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
+  ...(DESKTOP_SHELL_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
+  ...(SCREEN_CAPTURE_DELIVERY_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
+  ...(SCREEN_CAPTURE_NATIVE_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
   ...(EXTERNAL_LINK_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
+  ...(FILE_SAVE_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
   ...(CODE_INTELLIGENCE_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
   ...(VOICE_CONVERSATION_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
   ...(SCOPE_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
   ...(DIAGNOSTICS_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
-] as const));
+] as const)));
 
-const ACTION_SPECS_WITHOUT_APPROVAL_PREFIX_LEAD_MIDDLE = Object.freeze(defineActionSpecs([
+const ACTION_SPECS_WITHOUT_APPROVAL_PREFIX_LEAD_MIDDLE: ReturnType<typeof defineActionSpecs<ActionSpecArrayConcat<readonly [
+  typeof WORK_BOARD_ACTION_SPECS_V1,
+  typeof WIDGET_INSTANCE_ACTION_SPECS_V1,
+  typeof WIDGET_DEFINITION_ACTION_SPECS_V1,
+  typeof WIDGET_LAYOUT_FRAGMENT_ACTION_SPECS_V1,
+  typeof WIDGET_SNAPSHOT_ACTION_SPECS_V1,
+  typeof HOME_HUB_LAYOUT_ACTION_SPECS,
+  typeof PROJECT_STARTER_ACTION_SPECS_V1,
+  typeof PROJECT_SOURCE_ACTION_SPECS_V1,
+  typeof ARTIFACT_ACCESS_ACTION_SPECS,
+  typeof ARTIFACT_ACTION_SPECS,
+  typeof SOCIAL_SCHEDULED_POST_ACTION_SPECS_V1,
+  typeof BOT_TEMPLATE_ACTION_SPECS_V1,
+  typeof PROFILE_PUBLICATION_ACTION_SPECS,
+]>>> = lazyActionSpecArray(() => Object.freeze(defineActionSpecs([
   ...(WORK_BOARD_ACTION_SPECS_V1 satisfies readonly PreNormalizedActionSpec[]),
   ...(WIDGET_INSTANCE_ACTION_SPECS_V1 satisfies readonly PreNormalizedActionSpec[]),
   ...(WIDGET_DEFINITION_ACTION_SPECS_V1 satisfies readonly PreNormalizedActionSpec[]),
   ...(WIDGET_LAYOUT_FRAGMENT_ACTION_SPECS_V1 satisfies readonly PreNormalizedActionSpec[]),
   ...(WIDGET_SNAPSHOT_ACTION_SPECS_V1 satisfies readonly PreNormalizedActionSpec[]),
   ...(HOME_HUB_LAYOUT_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
+  ...(PROJECT_STARTER_ACTION_SPECS_V1 satisfies readonly PreNormalizedActionSpec[]),
   ...(PROJECT_SOURCE_ACTION_SPECS_V1 satisfies readonly PreNormalizedActionSpec[]),
   ...(ARTIFACT_ACCESS_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
   ...(ARTIFACT_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
+  ...(SOCIAL_SCHEDULED_POST_ACTION_SPECS_V1 satisfies readonly PreNormalizedActionSpec[]),
+  ...(BOT_TEMPLATE_ACTION_SPECS_V1 satisfies readonly PreNormalizedActionSpec[]),
   ...(PROFILE_PUBLICATION_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
-] as const));
+] as const)));
 
-const ACTION_SPECS_WITHOUT_APPROVAL_PREFIX_LEAD = Object.freeze(defineActionSpecs([
+const ACTION_SPECS_WITHOUT_APPROVAL_PREFIX_LEAD: ReturnType<typeof defineActionSpecs<ActionSpecArrayConcat<readonly [
+  typeof ACTION_SPECS_WITHOUT_APPROVAL_PREFIX_LEAD_OPENING,
+  typeof ACTION_POLICY_SPECS,
+  typeof SETTINGS_ADMINISTRATION_ACTION_SPECS,
+  typeof ACTION_SPECS_WITHOUT_APPROVAL_PREFIX_LEAD_MIDDLE,
+  typeof ROLE_ACTION_SPECS,
+  ReturnType<typeof createPluginDevLoopActionSpec>[],
+  typeof NPM_REGISTRY_PROFILE_ACTION_SPECS_V1,
+  typeof PLUGIN_ACCOUNT_ADMINISTRATION_ACTION_SPECS,
+  typeof PLUGIN_COLLECTION_SHARING_ACTION_SPECS_V1,
+  typeof CAPTURE_VIEW_ACTION_SPECS,
+  ReturnType<typeof createPluginSettingsAdministrationActionSpec>[],
+  ReturnType<typeof createPluginPermissionGrantActionSpec>[],
+  ReturnType<typeof createPluginWebhookActionSpec>[],
+  ReturnType<typeof createAutomationEventActionSpec>[],
+  typeof AUTOMATION_OCCURRENCE_ACTION_SPECS,
+  ReturnType<typeof createAutomationConversationActionSpec>[],
+  ReturnType<typeof createReviewCommentActionSpec>[],
+  readonly PreNormalizedActionSpec[],
+]>>> = lazyActionSpecArray(() => Object.freeze(defineActionSpecs([
   ...(ACTION_SPECS_WITHOUT_APPROVAL_PREFIX_LEAD_OPENING satisfies readonly PreNormalizedActionSpec[]),
   ...(ACTION_POLICY_SPECS satisfies readonly PreNormalizedActionSpec[]),
   ...(SETTINGS_ADMINISTRATION_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
@@ -606,6 +745,7 @@ const ACTION_SPECS_WITHOUT_APPROVAL_PREFIX_LEAD = Object.freeze(defineActionSpec
   ...(PLUGIN_DEV_LOOP_ACTION_IDS_V1.map(createPluginDevLoopActionSpec) satisfies readonly PreNormalizedActionSpec[]),
   ...(NPM_REGISTRY_PROFILE_ACTION_SPECS_V1 satisfies readonly PreNormalizedActionSpec[]),
   ...(PLUGIN_ACCOUNT_ADMINISTRATION_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
+  ...PLUGIN_COLLECTION_SHARING_ACTION_SPECS_V1,
   ...(CAPTURE_VIEW_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
   ...(PLUGIN_SETTINGS_ADMINISTRATION_ACTION_IDS_V1.map(createPluginSettingsAdministrationActionSpec) satisfies readonly PreNormalizedActionSpec[]),
   ...(PLUGIN_PERMISSION_GRANT_ACTION_IDS_V1.map(createPluginPermissionGrantActionSpec) satisfies readonly PreNormalizedActionSpec[]),
@@ -617,9 +757,24 @@ const ACTION_SPECS_WITHOUT_APPROVAL_PREFIX_LEAD = Object.freeze(defineActionSpec
   // Runtime rows' exact carriers are projected from their family schema maps
   // below. Avoid serializing that complete union again inside this tuple.
   ...((RUNTIME_ACTION_SPECS as readonly PreNormalizedActionSpec[]) satisfies readonly PreNormalizedActionSpec[]),
-] as const));
+] as const)));
 
-const ACTION_SPECS_WITHOUT_APPROVAL_PREFIX_OPENING = Object.freeze(defineActionSpecs([
+const ACTION_SPECS_WITHOUT_APPROVAL_PREFIX_OPENING: ReturnType<typeof defineActionSpecs<ActionSpecArrayConcat<readonly [
+  typeof MACHINE_PRESET_ACTION_SPECS,
+  typeof MANAGED_MACHINE_ACTION_SPECS,
+  typeof PROJECT_WORKER_ACTION_SPECS,
+  typeof ACTION_OPERATION_ACTION_SPECS,
+  typeof MACHINE_POOL_ACTION_SPECS,
+  typeof EPHEMERAL_RUNNER_ACTION_SPECS,
+  typeof ACCOUNT_SECURITY_ACTION_SPECS,
+  typeof ACTION_CATALOG_ACTION_SPECS,
+  typeof WAIT_ACTION_SPECS,
+  typeof NOTIFICATION_DELIVERY_ACTION_SPECS,
+  typeof REPORTS_ACTION_SPECS_V1,
+  typeof ACTION_OPTIONS_ACTION_SPECS,
+  typeof REVIEW_ACTION_SPECS,
+  typeof SUBAGENT_ACTION_SPECS,
+]>>> = lazyActionSpecArray(() => Object.freeze(defineActionSpecs([
   ...(MACHINE_PRESET_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
   ...(MANAGED_MACHINE_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
   ...(PROJECT_WORKER_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
@@ -630,17 +785,35 @@ const ACTION_SPECS_WITHOUT_APPROVAL_PREFIX_OPENING = Object.freeze(defineActionS
   ...(ACTION_CATALOG_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
   ...(WAIT_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
   ...(NOTIFICATION_DELIVERY_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
+  ...(REPORTS_ACTION_SPECS_V1 satisfies readonly PreNormalizedActionSpec[]),
   ...(ACTION_OPTIONS_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
   ...(REVIEW_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
   ...(SUBAGENT_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
-] as const));
+] as const)));
 
-const ACTION_SPECS_WITHOUT_APPROVAL_PREFIX_MIDDLE = Object.freeze(defineActionSpecs([
+const ACTION_SPECS_WITHOUT_APPROVAL_PREFIX_MIDDLE: ReturnType<typeof defineActionSpecs<ActionSpecArrayConcat<readonly [
+  typeof EXECUTION_RUN_ACTION_SPECS,
+  typeof SESSION_LIFECYCLE_ACTION_SPECS,
+]>>> = lazyActionSpecArray(() => Object.freeze(defineActionSpecs([
   ...(EXECUTION_RUN_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
   ...(SESSION_LIFECYCLE_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
-] as const));
+] as const)));
 
-const ACTION_SPECS_WITHOUT_APPROVAL_PREFIX_REMAINDER = Object.freeze(defineActionSpecs([
+const ACTION_SPECS_WITHOUT_APPROVAL_PREFIX_REMAINDER: ReturnType<typeof defineActionSpecs<ActionSpecArrayConcat<readonly [
+  typeof WORKSPACE_SYNC_ACTION_SPECS,
+  typeof SESSION_AUTHORING_ACTION_SPECS,
+  typeof SESSION_SPAWN_ACTION_SPECS,
+  typeof PROJECT_CONTEXT_ACTION_SPECS,
+  typeof PROMPT_INVOCATION_ACTION_SPECS,
+  typeof MACHINE_DISCOVERY_ACTION_SPECS,
+  typeof SERVER_DISCOVERY_ACTION_SPECS,
+  typeof REVIEW_ENGINE_DISCOVERY_ACTION_SPECS,
+  typeof AGENT_INVENTORY_ACTION_SPECS,
+  typeof WORKSPACE_FILE_ACTION_SPECS,
+  typeof AGENT_CATALOG_ACTION_SPECS,
+  typeof SESSION_MESSAGE_ACTION_SPECS,
+  typeof SESSION_LIFETIME_CONTROL_ACTION_SPECS,
+]>>> = lazyActionSpecArray(() => Object.freeze(defineActionSpecs([
   ...(WORKSPACE_SYNC_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
   ...(SESSION_AUTHORING_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
   ...(SESSION_SPAWN_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
@@ -654,22 +827,25 @@ const ACTION_SPECS_WITHOUT_APPROVAL_PREFIX_REMAINDER = Object.freeze(defineActio
   ...(AGENT_CATALOG_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
   ...(SESSION_MESSAGE_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
   ...(SESSION_LIFETIME_CONTROL_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
-] as const));
+] as const)));
 
 // Keep exact schema carriers in the source tuples and project them below;
 // the runtime aggregate must not serialize their complete schema union again.
-const ACTION_SPECS_WITHOUT_APPROVAL_PREFIX: readonly PreNormalizedActionSpec[] = Object.freeze([
+const ACTION_SPECS_WITHOUT_APPROVAL_PREFIX: readonly PreNormalizedActionSpec[] = lazyActionSpecArray(() => Object.freeze([
   ...ACTION_SPECS_WITHOUT_APPROVAL_PREFIX_OPENING,
   ...ACTION_SPECS_WITHOUT_APPROVAL_PREFIX_MIDDLE,
   ...ACTION_SPECS_WITHOUT_APPROVAL_PREFIX_REMAINDER,
-]);
+]));
 
-const ACTION_SPECS_WITHOUT_APPROVAL_PENDING: readonly PreNormalizedActionSpec[] = Object.freeze(defineActionSpecs([
+const ACTION_SPECS_WITHOUT_APPROVAL_PENDING: readonly PreNormalizedActionSpec[] = lazyActionSpecArray(() => Object.freeze(defineActionSpecs([
   ...(SESSION_PENDING_EDIT_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
   ...(SESSION_PENDING_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
-] as const));
+] as const)));
 
-const ACTION_SPECS_WITHOUT_APPROVAL_SESSION_SUFFIX_OPENING = Object.freeze(defineActionSpecs([
+const ACTION_SPECS_WITHOUT_APPROVAL_SESSION_SUFFIX_OPENING: ReturnType<typeof defineActionSpecs<ActionSpecArrayConcat<readonly [
+  typeof SESSION_PRESENTATION_ACTION_SPECS,
+  typeof SESSION_BOARD_ACTION_SPECS,
+]>>> = lazyActionSpecArray(() => Object.freeze(defineActionSpecs([
   ...(SESSION_PRESENTATION_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
   ...(SESSION_BOARD_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
 
@@ -678,25 +854,45 @@ const ACTION_SPECS_WITHOUT_APPROVAL_SESSION_SUFFIX_OPENING = Object.freeze(defin
   // the same rows under its own admitted execution principal. Discussion content
   // is sealed and opened by the executor through the existing Discussion key, so
   // these inputs carry strict semantic plaintext and never the storage envelope.
-] as const));
+] as const)));
 
-const ACTION_SPECS_WITHOUT_APPROVAL_SESSION_SUFFIX_CONTINUATION = Object.freeze(defineActionSpecs([
+const ACTION_SPECS_WITHOUT_APPROVAL_SESSION_SUFFIX_CONTINUATION: ReturnType<typeof defineActionSpecs<ActionSpecArrayConcat<readonly [
+  typeof SESSION_STATE_ACTION_SPECS,
+  typeof SESSION_ACCESS_ACTION_SPECS,
+  typeof SESSION_FOLLOW_RELATION_ACTION_SPECS,
+]>>> = lazyActionSpecArray(() => Object.freeze(defineActionSpecs([
   ...(SESSION_STATE_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
   ...(SESSION_ACCESS_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
   ...(SESSION_FOLLOW_RELATION_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
-] as const));
+] as const)));
 
-const ACTION_SPECS_WITHOUT_APPROVAL_SESSION_SUFFIX = Object.freeze(defineActionSpecs([
+const ACTION_SPECS_WITHOUT_APPROVAL_SESSION_SUFFIX: ReturnType<typeof defineActionSpecs<ActionSpecArrayConcat<readonly [
+  typeof SESSION_FOLLOW_ACTION_SPECS,
+  typeof SESSION_RECOVERY_ACTION_SPECS,
+  typeof SESSION_READ_ACTION_SPECS,
+  typeof SESSION_INTERACTION_ACTION_SPECS,
+  typeof SESSION_DISCOVERY_ACTION_SPECS,
+]>>> = lazyActionSpecArray(() => Object.freeze(defineActionSpecs([
   ...(SESSION_FOLLOW_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
   ...(SESSION_RECOVERY_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
   ...(SESSION_READ_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
   ...(SESSION_INTERACTION_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
   ...(SESSION_DISCOVERY_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
-] as const));
+] as const)));
 
 // Keep exact Session row/schema carriers in a separately named tuple so the
 // declaration serializer does not have to inline the entire trailing catalog.
-const ACTION_SPECS_WITHOUT_APPROVAL_SUFFIX_OPENING = Object.freeze(defineActionSpecs([
+const ACTION_SPECS_WITHOUT_APPROVAL_SUFFIX_OPENING: ReturnType<typeof defineActionSpecs<ActionSpecArrayConcat<readonly [
+  typeof UI_CONTEXT_ACTION_SPECS,
+  typeof MEMORY_ACTION_SPECS,
+  typeof ACP_BACKEND_ACTION_SPECS,
+  typeof PROMPT_DOCUMENT_ACTION_SPECS,
+  typeof MODEL_FAVORITE_ACTION_SPECS,
+  typeof SESSION_MODEL_UNARM_ACTION_SPECS,
+  typeof PROMPT_LIBRARY_ACTION_SPECS,
+  typeof FILESYSTEM_ACTION_SPECS,
+  typeof BUG_REPORT_ACTION_SPECS,
+]>>> = lazyActionSpecArray(() => Object.freeze(defineActionSpecs([
   ...(UI_CONTEXT_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
   ...(MEMORY_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
   ...(ACP_BACKEND_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
@@ -706,19 +902,32 @@ const ACTION_SPECS_WITHOUT_APPROVAL_SUFFIX_OPENING = Object.freeze(defineActionS
   ...(PROMPT_LIBRARY_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
   ...(FILESYSTEM_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
   ...(BUG_REPORT_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
-] as const));
+] as const)));
 
 // Name the trailing schema carriers separately so declaration emission preserves
 // exact Action ids and schemas without serializing the whole suffix in one node.
-const ACTION_SPECS_WITHOUT_APPROVAL_SUFFIX_APPROVAL = Object.freeze(defineActionSpecs([
+const ACTION_SPECS_WITHOUT_APPROVAL_SUFFIX_APPROVAL: ReturnType<typeof defineActionSpecs<ActionSpecArrayConcat<readonly [
+  typeof APPROVAL_REQUEST_ACTION_SPECS,
+]>>> = lazyActionSpecArray(() => Object.freeze(defineActionSpecs([
   ...(APPROVAL_REQUEST_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
-] as const));
+] as const)));
 
-const ACTION_SPECS_WITHOUT_APPROVAL_SUFFIX_TRANSCRIPT = Object.freeze(defineActionSpecs([
+const ACTION_SPECS_WITHOUT_APPROVAL_SUFFIX_TRANSCRIPT: ReturnType<typeof defineActionSpecs<ActionSpecArrayConcat<readonly [
+  typeof PERSISTED_TRANSCRIPT_ACTION_SPECS,
+]>>> = lazyActionSpecArray(() => Object.freeze(defineActionSpecs([
   ...(PERSISTED_TRANSCRIPT_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
-] as const));
+] as const)));
 
-const ACTION_SPECS_WITHOUT_APPROVAL_SUFFIX_EXTERNAL = Object.freeze(defineActionSpecs([
+const ACTION_SPECS_WITHOUT_APPROVAL_SUFFIX_EXTERNAL: ReturnType<typeof defineActionSpecs<ActionSpecArrayConcat<readonly [
+  typeof EXTERNAL_SESSION_ACTION_SPECS,
+  PreNormalizedActionSpec[],
+  PreNormalizedActionSpec[],
+  PreNormalizedActionSpec[],
+  PreNormalizedActionSpec[],
+  PreNormalizedActionSpec[],
+  PreNormalizedActionSpec[],
+  typeof SESSION_PENDING_NEXT_ACTION_SPECS,
+]>>> = lazyActionSpecArray(() => Object.freeze(defineActionSpecs([
   ...(EXTERNAL_SESSION_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
   // Keep this generated family out of the large suffix tuple's serialized
   // inference. Its exact schemas remain in the canonical family projection.
@@ -726,19 +935,20 @@ const ACTION_SPECS_WITHOUT_APPROVAL_SUFFIX_EXTERNAL = Object.freeze(defineAction
   ...(COMMAND_PALETTE_ACTION_SPECS.map((spec): PreNormalizedActionSpec => spec) satisfies readonly PreNormalizedActionSpec[]),
   ...(FIND_ACTION_SPECS.map((spec): PreNormalizedActionSpec => spec) satisfies readonly PreNormalizedActionSpec[]),
   ...(PROMPT_PICKER_ACTION_SPECS.map((spec): PreNormalizedActionSpec => spec) satisfies readonly PreNormalizedActionSpec[]),
+  ...(SESSION_MESSAGE_PIN_ACTION_SPECS.map((spec): PreNormalizedActionSpec => spec) satisfies readonly PreNormalizedActionSpec[]),
   ...(PROMPT_INVOCATION_CREATE_ACTION_SPECS.map((spec): PreNormalizedActionSpec => spec) satisfies readonly PreNormalizedActionSpec[]),
   ...(SESSION_PENDING_NEXT_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
-] as const));
+] as const)));
 
 const ACTION_SPECS_WITHOUT_APPROVAL_SUFFIX: readonly (
   | (typeof ACTION_SPECS_WITHOUT_APPROVAL_SUFFIX_APPROVAL)[number]
   | (typeof ACTION_SPECS_WITHOUT_APPROVAL_SUFFIX_TRANSCRIPT)[number]
   | (typeof ACTION_SPECS_WITHOUT_APPROVAL_SUFFIX_EXTERNAL)[number]
-)[] = Object.freeze([
+)[] = lazyActionSpecArray(() => Object.freeze([
   ...ACTION_SPECS_WITHOUT_APPROVAL_SUFFIX_APPROVAL,
   ...ACTION_SPECS_WITHOUT_APPROVAL_SUFFIX_TRANSCRIPT,
   ...ACTION_SPECS_WITHOUT_APPROVAL_SUFFIX_EXTERNAL,
-]);
+]));
 
 const ACTION_SPECS_WITHOUT_APPROVAL: readonly (
   | (typeof ACTION_SPECS_WITHOUT_APPROVAL_PREFIX_LEAD)[number]
@@ -751,7 +961,8 @@ const ACTION_SPECS_WITHOUT_APPROVAL: readonly (
   | (typeof ACTION_SPECS_WITHOUT_APPROVAL_SESSION_SUFFIX)[number]
   | (typeof ACTION_SPECS_WITHOUT_APPROVAL_SUFFIX_OPENING)[number]
   | (typeof ACTION_SPECS_WITHOUT_APPROVAL_SUFFIX)[number]
-)[] = Object.freeze([
+)[] = lazyActionSpecArray(() => Object.freeze([
+  ...PLANS_ACTION_SPECS,
   ...ACTION_SPECS_WITHOUT_APPROVAL_PREFIX_LEAD,
   ...ACTION_SPECS_WITHOUT_APPROVAL_FAMILIES,
   ...ACTION_SPECS_WITHOUT_APPROVAL_PREFIX,
@@ -762,86 +973,36 @@ const ACTION_SPECS_WITHOUT_APPROVAL: readonly (
   ...ACTION_SPECS_WITHOUT_APPROVAL_SESSION_SUFFIX,
   ...ACTION_SPECS_WITHOUT_APPROVAL_SUFFIX_OPENING,
   ...ACTION_SPECS_WITHOUT_APPROVAL_SUFFIX,
-]);
+]));
 
-// Coordination ruling, 2026-10-14: this plugin-originated request is not a
-// user UI capability. Grant/dismiss remain human-owned approval proposals;
-// list/revoke are user administration and are exposed to Agent and MCP.
-export const AGENT_ACTION_EXCLUSION_REASONS = Object.freeze({
-  'secrets.shared.reveal': 'Only the present person in the app may display a Saved Secret; no agent hold.',
-  'plugins.permissions.grants.request': 'Permission requests originate from host-stamped plugin provenance, not a user UI operation.',
-  'session.view.toolCalls.set': 'Plan 60 §6 reserves transcript visibility for human UI, user Voice and genuine CLI callers.',
-} as const satisfies Readonly<Partial<Record<ActionId, string>>>);
+import {
+  AGENT_ACTION_EXCLUSION_REASONS,
+  PLUGIN_PROVENANCE_ONLY_API_EXCLUSION_ACTION_IDS,
+  PLUGIN_PROVENANCE_ONLY_API_EXCLUSION_REASONS,
+  cacheActionSpecDeclarations,
+  getCachedActionSpecDeclaration,
+  isPluginProvenanceOnlyActionId,
+  isSignedRootActionSpec,
+  materializeActionSpec,
+  readActionSpecWithPublicExposure,
+  readCachedActionSpec,
+  requiresRequesterAppReview,
+  resolveActionExecutionPlacementForInput,
+  resolveActionPermissionChangingV1,
+  type PluginProvenanceOnlyActionId,
+  type PresentUserRequiredActionId,
+} from './actionSpecNormalization.js';
 
-/**
- * API exclusions for plugin protocol operations whose canonical input relies
- * on host-stamped provenance. Agent/MCP user administration is independently
- * declared by each Action's surfaces; this API list does not exclude it.
- */
-export const PLUGIN_PROVENANCE_ONLY_API_EXCLUSION_REASONS = Object.freeze({
-  'capture.view': 'Viewing requires an exact mounted plugin caller and a live viewer occurrence.',
-  'automation.event.sources.list': 'Automation source identity is selected from the host-stamped plugin caller.',
-  'automation.event.admit': 'Automation event admission persists the host-stamped plugin source identity.',
-  'automation.event.source.status.report': 'Automation source status is attributed to the host-stamped plugin caller.',
-  'automation.conversation.targets.list': 'Automation conversation targets are selected from the host-stamped plugin caller.',
-  'automation.conversation.target.verify': 'Automation conversation target verification requires host-stamped plugin provenance.',
-  'automation.conversation.admit': 'Automation conversation admission persists host-stamped plugin provenance.',
-  'session.permission.remote.pending.list': 'The remote-permission mediator identity comes only from the host-stamped plugin caller.',
-  'session.permission.remote.respond': 'The remote-permission mediator identity comes only from the host-stamped plugin caller.',
-  'session.user_action.remote.answer': 'The remote user-action mediator identity comes only from the host-stamped plugin caller.',
-  'plugins.permissions.grants.revoke': 'Plugin self-revocation resolves the grant owner from the host-stamped plugin caller.',
-  'plugin.webhook.endpoint.checkCorrespondence': 'Endpoint correspondence verification requires the host-stamped plugin caller; a present user administers endpoints through plugin.webhook.endpoint.read.',
-  'plugin.webhook.endpoint.convergeTarget': 'Endpoint target convergence authorizes the host-stamped plugin caller against its own source correspondence; a present user administers endpoints through plugin.webhook.endpoint.retarget.',
-  'sessions.external.materialize.start': 'External-session materialization persists plugin-authored intent from the host-stamped caller.',
-  'scm.reviewWorkspace.materializePrepared': 'Prepared review-workspace materialization is invoked only by the host-stamped source plugin.',
-} as const satisfies Readonly<Partial<Record<ActionId, string>>>);
-
-export type PluginProvenanceOnlyActionId = keyof typeof PLUGIN_PROVENANCE_ONLY_API_EXCLUSION_REASONS;
-
-/**
- * Present-user operations whose canonical input contains human-entered secret
- * material. They remain available to first-party interactive UI/CLI hosts, but
- * are intentionally absent from the generic API and trusted-plugin catalogs.
- */
-const CLIENT_EXECUTION_PLACEMENT_ACTION_IDS = [
-  ...ACTION_ID_FAMILIES_V1.bug_report_submission,
-  'browser.workspace.open',
-  ...ACTION_ID_FAMILIES_V1.local_daemon_services,
-  ...ACTION_ID_FAMILIES_V1.account_home_continuation,
-  ...ACTION_ID_FAMILIES_V1.session_authoring,
-  ...ACTION_ID_FAMILIES_V1.composer_ingress,
-  ...ACTION_ID_FAMILIES_V1.workflow_authoring,
-  ...ACTION_ID_FAMILIES_V1.list_reorder,
-  ...ACTION_ID_FAMILIES_V1.session_organization_move,
-  'account.encryption.historicalKey.forget',
-  'account.encryption.automationTemplates.recover',
-  ...NOTIFICATION_CONFIGURATION_ACTION_IDS,
-  ...APP_UPDATE_ACTION_IDS,
-  ...UPDATES_ACTION_IDS,
-  ...ACTION_ID_FAMILIES_V1.session_terminals,
-  ...ACTION_ID_FAMILIES_V1.workspace_layout,
-  ...APP_SHELL_ACTION_IDS,
-  'connectedServices.identityPrivacy.set',
-  'connectedServices.billing.open',
-  'home.reachNudge.dismiss',
-  ...SETTINGS_DECLARATION_ACTION_IDS_V1,
-  'homes.connect',
-  'machines.add.command',
-  'machines.add.local.start',
-  'machines.pairing.create',
-  'machines.add.ssh.start',
-  'machines.add.ssh.status',
-  'machines.add.ssh.respond',
-  'machines.managed.bootstrap.respond',
-  'machines.add.ssh.cancel',
-  'servers.list',
-  'session.target.primary.set',
-  'session.target.tracked.set',
-  'devices.simulator.input.orientation',
-  ...ACTION_ID_FAMILIES_V1.voice_controls,
-  ...ACTION_ID_FAMILIES_V1.current_ui_context,
-  ...ACTION_ID_FAMILIES_V1.companion_controls,
-] as const satisfies readonly ActionId[];
+export {
+  AGENT_ACTION_EXCLUSION_REASONS,
+  PLUGIN_PROVENANCE_ONLY_API_EXCLUSION_ACTION_IDS,
+  PLUGIN_PROVENANCE_ONLY_API_EXCLUSION_REASONS,
+  isPluginProvenanceOnlyActionId,
+  requiresRequesterAppReview,
+  resolveActionExecutionPlacementForInput,
+  resolveActionPermissionChangingV1,
+  type PluginProvenanceOnlyActionId,
+};
 
 export type SignedRootActionId = Exclude<
   ActionId,
@@ -849,390 +1010,43 @@ export type SignedRootActionId = Exclude<
     | HumanSecretApiExcludedActionId
 >;
 
-export const PLUGIN_PROVENANCE_ONLY_API_EXCLUSION_ACTION_IDS = Object.freeze(
-  Object.keys(PLUGIN_PROVENANCE_ONLY_API_EXCLUSION_REASONS) as PluginProvenanceOnlyActionId[],
-);
+// Declarations by id, so one lookup normalizes one Action, not the catalog
+// (the normalized catalog is ~9 MiB live per process; P03-CODE-COVERAGE).
+// A lookup reads only the family that declares its id: under inline requires
+// each family module is evaluated on first read, and indexing the whole
+// catalog for one id evaluated ~270 modules before Home (P03-BOOT-CUT).
+const ACTION_SPEC_FAMILY_BY_ID = memoizeActionSpecValue(() => new Map(
+  ACTION_SPEC_FAMILY_IDS.flatMap((ids, family) => ids.map((id) => [id, family] as const)),
+));
+const READ_ACTION_SPEC_FAMILIES = new Set<number>();
+const KNOWN_ACTION_IDS = memoizeActionSpecValue(() => new Set<string>(ACTION_IDS));
 
-const PLUGIN_PROVENANCE_ONLY_API_EXCLUSION_ACTION_ID_SET = new Set<ActionId>(
-  PLUGIN_PROVENANCE_ONLY_API_EXCLUSION_ACTION_IDS,
-);
-
-export function isPluginProvenanceOnlyActionId(actionId: string): actionId is PluginProvenanceOnlyActionId {
-  return PLUGIN_PROVENANCE_ONLY_API_EXCLUSION_ACTION_ID_SET.has(actionId as ActionId);
-}
-
-const PRESENT_USER_REQUIRED_ACTION_ID_VALUES = [
-  ...ARTIFACT_ACCESS_ACTION_IDS_V1,
-  'approval.request.decide',
-  'session.user_action.answer',
-  'account.plugins.data.erase',
-  'account.sessions.signOutEverywhere',
-  'sessions.runner.activation.create',
-  'sessions.runner.activation.cancel',
-  ...ACTION_ID_FAMILIES_V1.account_security.filter(
-    (actionId) => actionId !== 'account.security.get',
-  ),
-  'account.apiTokens.create',
-  'account.apiTokens.update',
-  'account.apiTokens.revoke',
-  'account.apiTokens.revokeAll',
-  'plugins.uninstall',
-  'plugins.dev.submit',
-  'plugins.dev.unregister',
-  'plugins.dev.install',
-  'plugins.sessionHooks.install',
-  'plugins.sessionHooks.disable',
-  'plugins.sessionHooks.enable',
-  'plugins.sessionHooks.uninstall',
-  'plugins.permissions.grants.grant',
-  'plugins.permissions.grants.dismissRequest',
-  ...(Object.keys(PluginWebhookActionHttpPathsV1) as PluginWebhookPresentUserActionIdV1[])
-    .filter(actionId => actionId !== 'plugin.webhook.delivery.replay' && actionId !== 'plugin.webhook.delivery.discard'),
-] as const satisfies readonly ActionId[];
-
-type PresentUserRequiredActionId = typeof PRESENT_USER_REQUIRED_ACTION_ID_VALUES[number];
-
-const PRESENT_USER_REQUIRED_ACTION_IDS = new Set<ActionId>(PRESENT_USER_REQUIRED_ACTION_ID_VALUES);
-
-/**
- * External ingress routes from this registry fact. These groups are by the
- * current execution owner, not by Action-id prefix: each exceptional
- * bootstrap/client/session case is named below so a new Action cannot silently
- * inherit a machine route merely because it was added to a neighboring family.
- */
-const RUNTIME_ACTION_IDS_WITHOUT_MACHINE_PLACEMENT = new Set<RuntimeActionIdV1>([
-  'browser.workspace.open',
-  // Intentionally host-internal/fail-closed, so client placement is retained
-  // only to keep the registry total while no external owner exists.
-  'devices.simulator.input.orientation',
-  // Composer attachment is a Session-media operation, not a machine command.
-  'browser.recording.attachToComposer',
-]);
-
-// These readers resolve a Session id only to load persisted transcript data.
-// They can run through any selected available daemon and must not require the
-// Session's original publisher to still be present.
-const PERSISTED_TRANSCRIPT_READ_ACTION_IDS: readonly ActionId[] = [
-  'session.history.get',
-  'session.transcript.get',
-  'session.events.get',
-  'session.messages.recent.get',
-  'transcript.page',
-  'transcript.readAfter',
-  'transcript.search',
-];
-const PERSISTED_TRANSCRIPT_READ_ACTION_ID_SET = new Set<ActionId>(PERSISTED_TRANSCRIPT_READ_ACTION_IDS);
-
-const ACTION_EXECUTION_PLACEMENT_BY_ID: ReadonlyMap<ActionId, ActionExecutionPlacement> = (() => {
-  const placements = new Map<ActionId, ActionExecutionPlacement>();
-  const declaredPlacementIds = new Set<ActionId>();
-  // Row declarations own placement; the legacy census fills only undeclared rows.
-  for (const spec of ACTION_SPECS_WITHOUT_APPROVAL) {
-    if ('executionPlacement' in spec && spec.executionPlacement) {
-      placements.set(spec.id, spec.executionPlacement);
-      declaredPlacementIds.add(spec.id);
-    }
+function readActionSpecDeclaration(id: ActionId): PreNormalizedActionSpec | undefined {
+  const family = ACTION_SPEC_FAMILY_BY_ID().get(id);
+  if (family !== undefined && !READ_ACTION_SPEC_FAMILIES.has(family)) {
+    READ_ACTION_SPEC_FAMILIES.add(family);
+    cacheActionSpecDeclarations(ACTION_SPEC_FAMILY_READERS[family]!() as readonly PreNormalizedActionSpec[]);
   }
-  const register = (placement: ActionExecutionPlacement, actionIds: readonly ActionId[]) => {
-    for (const actionId of actionIds) {
-      if (declaredPlacementIds.has(actionId)) continue;
-      if (placements.has(actionId)) {
-        throw new Error(`Action ${actionId} has more than one execution placement`);
-      }
-      placements.set(actionId, placement);
-    }
-  };
-
-  // Account/server data can run before an exact machine is known.
-  register('account', [
-    ...MEMORY_DOCUMENT_ACTION_IDS_V1,
-    ...PROJECT_SOURCE_ACTION_SPECS_V1.filter(spec => spec.executionPlacement === 'account').map(spec => spec.id),
-    ...MANAGED_MACHINE_ACTION_SPECS.filter((spec) => spec.executionPlacement === 'account').map((spec) => spec.id),
-    'home.hub.layout.get',
-    'home.hub.layout.update',
-    ...ACTION_ID_FAMILIES_V1.todo_session_link,
-    ...ACTION_ID_FAMILIES_V1.observation,
-    ...ACTION_ID_FAMILIES_V1.connected_services_configuration.filter((id) => id !== 'connectedServices.identityPrivacy.set' && id !== 'connectedServices.quota.reset' && id !== 'connectedServices.billing.open'),
-    ...WORK_BOARD_ACTION_IDS_V1,
-    ...ARTIFACT_ACCESS_ACTION_IDS_V1,
-    ...ARTIFACT_ACTION_IDS_V1.filter((id) => id !== 'artifact.publish_from_file' && id !== 'artifact.export'),
-    ...ACTION_ID_FAMILIES_V1.notifications,
-    ...ACTION_ID_FAMILIES_V1.session_attention,
-    'action.spec.search',
-    'action.spec.get',
-    'machines.list',
-    'session.list',
-    // Follow authoring is a Home relation: a valid authorized edge is persisted
-    // and waits, so no exact destination runtime has to be reachable.
-    ...ACTION_ID_FAMILIES_V1.session_follow,
-    // Viewer read state is the same Account-scoped Home relation: the actor's
-    // own private frontier, persisted per Account and published only to that
-    // Account's devices, so no exact machine has to be reachable.
-    ...ACTION_ID_FAMILIES_V1.session_read_state,
-    ...ACTION_ID_FAMILIES_V1.session_access,
-    'prompt_doc.get',
-    'prompt_doc.create',
-    'prompt_doc.favorite.set',
-    'prompts.library.list',
-    'prompts.stack.update',
-    'prompts.invocations.list',
-    'prompts.invocation.resolve',
-    'prompt_doc.update',
-    'prompt_bundle.update',
-    // The custom ACP catalog is an Account setting: no machine has to be reachable to edit it.
-    ...ACTION_ID_FAMILIES_V1.agent_acp_catalog,
-    ...ROLE_ACTION_IDS_V1.filter((actionId) => actionId.startsWith('roles.')),
-    'launch_profiles.publish',
-    ...PROFILE_ACTION_SPECS_V1.filter(spec => spec.executionPlacement === 'account').map(spec => spec.id),
-    ...MCP_SERVER_ACTION_SPECS_V1.filter(spec => spec.executionPlacement === 'account').map(spec => spec.id),
-    ...CAPABILITY_RULES_ACTION_SPECS_V1.map(spec => spec.id),
-    ...SKILL_ACTION_SPECS_V1.map(spec => spec.id),
-    ...PROVIDER_ACTION_SPECS_V1.filter(spec => spec.executionPlacement === 'account').map(spec => spec.id),
-    ...REMOTE_HOST_ACTION_SPECS_V1.filter(spec => spec.executionPlacement === 'account').map(spec => spec.id),
-    ...ACTION_ID_FAMILIES_V1.approvals,
-    ...ACTION_ID_FAMILIES_V1.plugin_permission_grants,
-    ...ACTION_ID_FAMILIES_V1.plugin_webhooks,
-    ...ACTION_ID_FAMILIES_V1.account_plugin_data,
-    ...ACTION_ID_FAMILIES_V1.account_sessions,
-    ...ACTION_ID_FAMILIES_V1.discussion,
-    ...ACTION_ID_FAMILIES_V1.account_security.filter((id) => id !== 'account.encryption.historicalKey.forget'
-      && id !== 'account.encryption.automationTemplates.recover'),
-    ...ACTION_ID_FAMILIES_V1.account_api_tokens,
-    ...ACTION_ID_FAMILIES_V1.session_organization_resources,
-    ...ACTION_ID_FAMILIES_V1.identity_github_apps,
-    ...ACTION_ID_FAMILIES_V1.machine_pools,
-    ...ACTION_ID_FAMILIES_V1.machine_presets,
-    ...ACTION_ID_FAMILIES_V1.ephemeral_runner,
-    ...ACTION_ID_FAMILIES_V1.automation_events,
-    ...ACTION_ID_FAMILIES_V1.automation_occurrences,
-    ...ACTION_ID_FAMILIES_V1.automation_conversation,
-    // The Home decides governance, Team and Home-identity operations in its own
-    // transaction, so these are Account-placed regardless of which machine
-    // invoked them. Identity providers travel the same Home family port.
-    ...ACTION_ID_FAMILIES_V1.home_governance,
-    ...ACTION_ID_FAMILIES_V1.home_identity,
-    ...ACTION_ID_FAMILIES_V1.teams,
-    ...ACTION_ID_FAMILIES_V1.identity_providers,
-    ...SHARED_SAVED_SECRET_ACTION_IDS_V1,
-    ...ACTION_ID_FAMILIES_V1.widgets.filter((id) => id !== 'widgets.item.refresh'),
-    ...ACTION_ID_FAMILIES_V1.workflows.filter((actionId) => actionId !== 'workflow.run.start'),
-  ]);
-
-  // These actions require an answering app's runtime. Discovery remains
-  // placement-neutral; admitted daemon hosts deliver through reverse RPC,
-  // while absent client custody returns the canonical typed unavailable result.
-  register('client', CLIENT_EXECUTION_PLACEMENT_ACTION_IDS);
-  register('client', PROJECT_SOURCE_ACTION_SPECS_V1.filter(spec => spec.executionPlacement === 'client').map(spec => spec.id));
-  register('client', ACTION_ID_FAMILIES_V1.capture_viewing);
-  register('client', ACTION_ID_FAMILIES_V1.scope);
-  register('client', ACTION_ID_FAMILIES_V1.command_palette);
-  register('client', ACTION_ID_FAMILIES_V1.find);
-  register('client', ACTION_ID_FAMILIES_V1.prompt_picker);
-  register('client', ACTION_ID_FAMILIES_V1.widgets.filter((id) => id === 'widgets.item.refresh'));
-  register('client', PROFILE_ACTION_SPECS_V1.filter(spec => spec.executionPlacement === 'client').map(spec => spec.id));
-  register('client', REMOTE_HOST_ACTION_SPECS_V1.filter(spec => spec.executionPlacement === 'client').map(spec => spec.id));
-  register('client', ACTION_ID_FAMILIES_V1.home_runtime.filter(id => id !== 'home.runtime.restart'));
-  register('machine', ['home.runtime.restart']);
-  register('machine', PROFILE_ACTION_SPECS_V1.filter(spec => spec.executionPlacement === 'machine').map(spec => spec.id));
-  register('machine', MCP_SERVER_ACTION_SPECS_V1.filter(spec => spec.executionPlacement === 'machine').map(spec => spec.id));
-  register('machine', PROVIDER_ACTION_SPECS_V1.filter(spec => spec.executionPlacement === 'machine').map(spec => spec.id));
-  // Workflow effect actions declare their placement on their own spec (`stepActionsV1`).
-  for (const spec of WORKFLOW_EFFECT_ACTION_SPECS_V1) register(spec.executionPlacement, [spec.id]);
-
-  // A canonical Session resolves its current machine/daemon owner. Execution
-  // runs are intentionally absent: detached runs have no Session owner.
-  register('session', [
-    ...ROLE_ACTION_IDS_V1.filter((actionId) => actionId.startsWith('session.')),
-    ...ACTION_ID_FAMILIES_V1.session_lifecycle.filter((actionId) => actionId !== 'session.spawn_new'),
-    'review.engines.list',
-    ...ACTION_ID_FAMILIES_V1.messaging,
-    ...ACTION_ID_FAMILIES_V1.session_control.filter((actionId) => actionId !== 'session.history.get'),
-    ...ACTION_ID_FAMILIES_V1.intent_start,
-    ...ACTION_ID_FAMILIES_V1.subagent_registry,
-    'session.activity.get',
-    ...ACTION_ID_FAMILIES_V1.session_transcripts.filter(
-      (actionId) => !PERSISTED_TRANSCRIPT_READ_ACTION_ID_SET.has(actionId),
-    ),
-    ...ACTION_ID_FAMILIES_V1.session_permissions,
-    // The Board lives on the Session's own Home; its records resolve through that owner.
-    ...ACTION_ID_FAMILIES_V1.session_board,
-    'browser.recording.attachToComposer',
-    'sessions.external.follow',
-    'sessions.external.unfollow',
-    'sessions.external.backgroundFollow.set',
-    'sessions.external.status.get',
-    'sessions.external.transcript.readAfter',
-  ]);
-
-  // The remaining operations are daemon/machine-owned. This includes detached
-  // execution runs, local indexes/filesystem/plugin/scm owners, and external
-  // session operations whose request selects a concrete daemon runtime.
-  register('machine', [
-    ...MANAGED_MACHINE_ACTION_SPECS.filter((spec) => spec.executionPlacement === 'machine').map((spec) => spec.id),
-    'artifact.publish_from_file',
-    'artifact.export',
-    'connectedServices.quota.reset',
-    ...MACHINE_TERMINAL_ACTION_IDS,
-    ...ACTION_ID_FAMILIES_V1.machine_agent_install,
-    'action.options.resolve',
-    'action.invoke',
-    'session.spawn_new',
-    ...PERSISTED_TRANSCRIPT_READ_ACTION_IDS,
-    'paths.list_recent',
-    'projects.open',
-    'agents.backends.list',
-    'machines.agents.list',
-    ...ACTION_ID_FAMILIES_V1.workflow_event_catalog,
-    'workspace.files.search',
-    ...ACTION_ID_FAMILIES_V1.code_intelligence,
-    'workspace.files.replace.preview',
-    'workspace.files.replace',
-    ...ACTION_ID_FAMILIES_V1.machine_agent_sign_in,
-    'agents.models.list',
-    'agents.config_options.list',
-    'agents.session_modes.list',
-    'sessions.spawn.profiles.list',
-    'sessions.spawn.connected_services.list',
-    'sessions.spawn.mcp_servers.preview',
-    ...ACTION_ID_FAMILIES_V1.execution_run_control,
-    'workflow.run.start',
-    ...ACTION_ID_FAMILIES_V1.memory.filter(id => !MEMORY_DOCUMENT_ACTION_IDS_V1.some(documentId => documentId === id)),
-    'prompt_registry.install',
-    ...ACTION_ID_FAMILIES_V1.daemon_admin,
-    ...ACTION_ID_FAMILIES_V1.filesystem,
-    ...ACTION_ID_FAMILIES_V1.plugin_dev_loop,
-    ...ACTION_ID_FAMILIES_V1.plugin_settings_administration,
-    'sessions.external.candidates.list',
-    'sessions.external.candidate.delete',
-    'sessions.external.link.ensure',
-    'sessions.external.transcript.page',
-    'sessions.external.takeover',
-    'sessions.external.materialize.start',
-    'sessions.external.takeover.start',
-    'sessions.external.operation.status.get',
-    'sessions.external.operation.cancel',
-    'sessions.external.operation.resume',
-    'sessions.external.operation.retry',
-    'sessions.external.operation.discard',
-    ...ACTION_ID_FAMILIES_V1.scm_pull_request,
-    ...ACTION_ID_FAMILIES_V1.scm_git,
-    ...ACTION_ID_FAMILIES_V1.scm_repository,
-    ...ACTION_ID_FAMILIES_V1.scm_diff_summary,
-    ...RUNTIME_ACTION_IDS_V1.filter(
-      (actionId) => !RUNTIME_ACTION_IDS_WITHOUT_MACHINE_PLACEMENT.has(actionId),
-    ),
-  ]);
-
-  const missing = ACTION_IDS.filter((actionId) => !placements.has(actionId));
-  if (missing.length > 0) {
-    throw new Error(`Action execution placement missing for: ${missing.join(', ')}`);
+  const declaration = getCachedActionSpecDeclaration(id);
+  if (declaration || family !== undefined || !KNOWN_ACTION_IDS().has(id)) return declaration;
+  // An id the generated routing does not know yet (a family added without
+  // regenerating) still resolves through the whole catalog, loudly; the
+  // actionSpecFamilies drift test keeps this path out of committed code.
+  const stale = ACTION_SPECS_WITHOUT_APPROVAL.find((candidate) => candidate.id === id);
+  if (stale) {
+    console.error(`actionSpecFamilies.generated.ts does not route ${id}: run node packages/protocol/scripts/generateActionSpecFamilies.mjs`);
+    cacheActionSpecDeclarations([stale]);
   }
-  return placements;
-})();
-
-function resolveActionRequiredAuthority(
-  spec: Pick<PreNormalizedActionSpec, 'id' | 'requiredAuthority'>,
-): ActionRequiredAuthority {
-  return spec.requiredAuthority
-    ?? (PRESENT_USER_REQUIRED_ACTION_IDS.has(spec.id) ? 'present_user' : 'account_automation');
+  return stale;
 }
 
-function resolveActionExecutionPlacement(
-  spec: Pick<PreNormalizedActionSpec, 'id' | 'executionPlacement'>,
-): ActionExecutionPlacement {
-  if (spec.executionPlacement) return spec.executionPlacement;
-  const placement = ACTION_EXECUTION_PLACEMENT_BY_ID.get(spec.id);
-  if (!placement) {
-    throw new Error(`Action execution placement missing for: ${spec.id}`);
-  }
-  return placement;
-}
-
-/** Disclosure from the admitted declaration/input; never execution or approval authority. */
-export function resolveActionPermissionChangingV1(
-  spec: Readonly<{ permissionChanging?: true; permissionChangingForInput?: (input: unknown) => boolean }>,
-  admittedInput?: unknown,
-): boolean {
-  return spec.permissionChanging === true || spec.permissionChangingForInput?.(admittedInput) === true;
-}
-
-/** Invoke only with schema-admitted input; the spec remains the sole placement owner. */
-export function resolveActionExecutionPlacementForInput(
-  spec: Pick<ActionSpec, 'executionPlacement' | 'executionPlacementForInput'>,
-  input: unknown,
-): ActionExecutionPlacement {
-  return spec.executionPlacementForInput?.(input) ?? spec.executionPlacement;
-}
-
-function normalizeActionPublicExposure(spec: PreNormalizedActionSpec): NormalizedActionSpec {
-  const isInternal = isInternalActionId(spec.id);
-  const isPluginProvenanceOnly = isPluginProvenanceOnlyActionId(spec.id);
-  const isHumanSecretApiExcluded = isHumanSecretApiExcludedActionId(spec.id);
-  const isPluginSurfaceExcluded = isPluginSurfaceExcludedActionId(spec.id);
-  const executionPlacement = resolveActionExecutionPlacement(spec);
-  const requiredAuthority = resolveActionRequiredAuthority(spec);
-  const canExposeCli = executionPlacement !== 'client' || spec.cli !== undefined;
-  const clientRouted = executionPlacement === 'client' || spec.executionPlacements?.includes('client');
-  const routeSurface = <T extends { inputSchema?: z.ZodMiniType; bindInput?: ActionSurfaceBindingTransform }>(binding: T): T => {
-    const bind = binding.bindInput;
-    return { ...binding,
-      ...(binding.inputSchema ? { inputSchema: withClientActionInput(binding.inputSchema) } : {}),
-      ...(bind ? { bindInput: async (input: unknown, context: ActionSurfaceBindingContext) =>
-        retainClientActionInput(input, await bind(input, context)) } : {}),
-    };
-  };
-  // Automation proposes human-owned effects through the ordinary approval owner.
-  const presentUserRequestable = !isInternal
-    && !Object.hasOwn(AGENT_ACTION_EXCLUSION_REASONS, spec.id)
-    && canRequestPresentUserApprovalForActionInputV1({
-      id: spec.id, requiredAuthority, approvalInputCustody: spec.approvalInputCustody,
-    });
-  return {
-    ...spec,
-    requiredAuthority,
-    executionPlacement,
-    ...(clientRouted ? {
-      inputSchema: withClientActionInput(spec.inputSchema),
-      clientActionDomainInputSchema: spec.inputSchema,
-      ...(spec.surfaceBindings ? { surfaceBindings: { ...spec.surfaceBindings,
-        ...(spec.surfaceBindings.api ? { api: routeSurface(spec.surfaceBindings.api) } : {}),
-        ...(spec.surfaceBindings.plugin ? { plugin: routeSurface(spec.surfaceBindings.plugin) } : {}),
-        ...(spec.surfaceBindings.rpc ? { rpc: { ...spec.surfaceBindings.rpc,
-          inputSchema: withClientActionInput(spec.surfaceBindings.rpc.inputSchema),
-          decodeInput: async (input, context) => retainClientActionInput(input,
-            await spec.surfaceBindings!.rpc!.decodeInput(input, context)),
-        } } : {}),
-      } } : {}),
-    } : {}),
-    cli: canExposeCli && spec.cli ? { ...spec.cli,
-      ...(clientRouted && spec.cli.inputSchema
-        ? { inputSchema: withClientActionInput(spec.cli.inputSchema) } : {}),
-      ...(clientRouted && spec.cli.bindInput ? { bindInput: (input, context) =>
-        retainClientActionInput(input, spec.cli!.bindInput!(input, context)) } : {}),
-    } : undefined,
-    surfaces: {
-      ...spec.surfaces,
-      // Explicit client commands use the mounted answering-owner transport;
-      // undeclared client-owned Actions remain unavailable as CLI commands.
-      cli: canExposeCli && spec.surfaces.cli,
-      mcp: spec.surfaces.mcp || presentUserRequestable
-        || spec.id === 'account.apiTokens.list' || spec.id === 'account.security.get',
-      agent: spec.surfaces.agent || presentUserRequestable
-        || spec.id === 'account.apiTokens.list' || spec.id === 'account.security.get',
-      api: spec.surfaces.api !== false && !isInternal
-        && !isPluginProvenanceOnly
-        && !isHumanSecretApiExcluded
-        && (requiredAuthority === 'account_automation'
-          || (DECISION_ACTION_IDS as readonly string[]).includes(spec.id)
-          || (TOKEN_CONVERSATIONAL_INPUT_ACTION_IDS as readonly string[]).includes(spec.id)),
-      plugin: !isPluginSurfaceExcluded,
-    },
-  };
-}
-
-const ACTION_SPECS_WITH_PUBLIC_EXPOSURE = Object.freeze(
-  ACTION_SPECS_WITHOUT_APPROVAL.map(normalizeActionPublicExposure),
+function createActionSpecsWithPublicExposure() {
+  return Object.freeze(
+  ACTION_SPECS_WITHOUT_APPROVAL.map(readActionSpecWithPublicExposure),
 );
+}
+
+const ACTION_SPECS_WITH_PUBLIC_EXPOSURE: ReturnType<typeof createActionSpecsWithPublicExposure> = lazyActionSpecArray(createActionSpecsWithPublicExposure);
 
 /**
  * The generated-family builders above return a broad registry row at runtime.
@@ -1281,15 +1095,23 @@ type LiteralActionSpecTupleDefinition<TSpecs extends readonly PreNormalizedActio
 type DirectActionSpecDefinition =
   | LiteralActionSpecTupleDefinition<typeof CODE_INTELLIGENCE_ACTION_SPECS>
   | LiteralActionSpecTupleDefinition<typeof CLIPBOARD_ACTION_SPECS>
+  | LiteralActionSpecTupleDefinition<typeof DESKTOP_WINDOWS_ACTION_SPECS>
+  | LiteralActionSpecTupleDefinition<typeof DESKTOP_SHELL_ACTION_SPECS>
+  | LiteralActionSpecTupleDefinition<typeof SCREEN_CAPTURE_DELIVERY_ACTION_SPECS>
+  | LiteralActionSpecTupleDefinition<typeof SCREEN_CAPTURE_NATIVE_ACTION_SPECS>
   | LiteralActionSpecTupleDefinition<typeof EXTERNAL_LINK_ACTION_SPECS>
+  | LiteralActionSpecTupleDefinition<typeof FILE_SAVE_ACTION_SPECS>
   | LiteralActionSpecTupleDefinition<typeof SESSION_ORGANIZATION_MOVE_ACTION_SPECS>
   | LiteralActionSpecTupleDefinition<typeof LIST_REORDER_ACTION_SPECS>
   | LiteralActionSpecTupleDefinition<typeof TODO_SESSION_LINK_ACTION_SPECS>
   | LiteralActionSpecTupleDefinition<typeof INTERNAL_TASK_ACTION_SPECS>
   | LiteralActionSpecTupleDefinition<typeof APP_SHELL_ACTION_SPECS>
   | LiteralActionSpecTupleDefinition<typeof HOME_HUB_LAYOUT_ACTION_SPECS>
+  | LiteralActionSpecTupleDefinition<typeof PROJECT_STARTER_ACTION_SPECS_V1>
   | LiteralActionSpecTupleDefinition<typeof PROJECT_SOURCE_ACTION_SPECS_V1>
   | LiteralActionSpecTupleDefinition<typeof DEPLOYMENT_ACTION_SPECS_V1>
+  | LiteralActionSpecTupleDefinition<typeof DEPLOYMENT_SUGGESTION_ACTION_SPECS_V1>
+  | LiteralActionSpecTupleDefinition<typeof PROJECT_READINESS_ACTION_SPECS_V1>
   | LiteralActionSpecTupleDefinition<typeof WIDGET_SNAPSHOT_ACTION_SPECS_V1>
   | LiteralActionSpecTupleDefinition<typeof ACTION_SPECS_WITHOUT_APPROVAL_PREFIX_LEAD_OPENING>
   | LiteralActionSpecTupleDefinition<typeof ACTION_SPECS_WITHOUT_APPROVAL_PREFIX_LEAD_MIDDLE>
@@ -1307,45 +1129,16 @@ type DirectActionSpecDefinition =
   | LiteralActionSpecTupleDefinition<typeof ACTION_SPECS_WITHOUT_APPROVAL_SUFFIX>;
 
 type SessionPendingCustodyActionSpecDefinition =
+  | LiteralActionSpecTupleDefinition<typeof SESSION_PENDING_ACTION_SPECS>
   | CanonicalActionSchemaDefinition<
       'session.pending.edit',
       typeof SessionPendingEditInputV1Schema,
       typeof SessionPendingEditResultV1Schema
     >
   | CanonicalActionSchemaDefinition<
-      'session.pending.action.set',
-      typeof SessionPendingActionSetInputV1Schema,
-      typeof SessionPendingActionSetResultV1Schema
-    >
-  | CanonicalActionSchemaDefinition<
-      'session.pending.markHandled',
-      typeof SessionPendingMarkHandledInputV1Schema,
-      typeof SessionPendingDeliveryRecoveryResultV1Schema
-    >
-  | CanonicalActionSchemaDefinition<
-      'session.pending.dismiss',
-      typeof SessionPendingDeliveryRecoveryInputV1Schema,
-      typeof SessionPendingDeliveryRecoveryResultV1Schema
-    >
-  | CanonicalActionSchemaDefinition<
-      'session.pending.sendAsNew',
-      typeof SessionPendingDeliveryRecoveryInputV1Schema,
-      typeof SessionPendingSendAsNewResultV1Schema
-    >
-  | CanonicalActionSchemaDefinition<
-      'session.pending.withdraw',
-      typeof SessionPendingWithdrawInputV1Schema,
-      typeof SessionPendingWithdrawResultV1Schema
-    >
-  | CanonicalActionSchemaDefinition<
-      'session.pending.resetStart.set',
-      typeof PendingResetStartSetInputV1Schema,
-      typeof PendingResetStartSetResultV1Schema
-    >
-  | CanonicalActionSchemaDefinition<
-      'session.pending.resetStart.cancel',
-      typeof PendingResetStartCancelInputV1Schema,
-      typeof PendingResetStartCancelResultV1Schema
+      'session.pending.retry',
+      typeof SessionPendingRetryInputV1Schema,
+      typeof SessionPendingRetryResultV1Schema
     >;
 
 type NonRuntimeActionSpecDefinition<TSpec> = TSpec extends Readonly<{
@@ -1353,9 +1146,9 @@ type NonRuntimeActionSpecDefinition<TSpec> = TSpec extends Readonly<{
 }>
   // These families have exact per-ID schema definitions below. Their generic
   // row factories must not reintroduce widened schema unions into the catalog.
-  ? TActionId extends RuntimeActionIdV1 | SessionTerminalActionId | SessionAgentTransitionActionId | MachineTerminalActionId | WorkspaceActionId | ProjectDefinitionActionId
-    | WidgetInstanceActionIdV1 | WidgetDefinitionActionIdV1 | WidgetLayoutFragmentActionIdV1
-    | ArtifactFolderActionIdV1 | ProfileActionIdV1 | ProviderActionIdV1 | RemoteHostActionIdV1 | HomeRuntimeActionIdV1 | ProjectActionIdV1 | WorkflowEffectActionIdV1 | UsageSourceActionId
+  ? TActionId extends RuntimeActionIdV1 | SessionTerminalActionId | SessionAgentTransitionActionId | SessionWorkspaceReturnActionIdV1 | ThemeActionId | MachineTerminalActionId | WorkspaceActionId | ProjectDefinitionActionId
+    | WidgetInstanceActionIdV1 | WidgetDefinitionActionIdV1 | WidgetLayoutFragmentActionIdV1 | PluginCollectionSharingActionIdV1
+    | ArtifactFolderActionIdV1 | ProfileActionIdV1 | ProviderActionIdV1 | RemoteHostActionIdV1 | HomeRuntimeActionIdV1 | ProjectActionIdV1 | WorkflowEffectActionIdV1 | UsageSourceActionId | AutomationOccurrenceActionId
     ? never
     : TSpec
   : never;
@@ -1376,7 +1169,7 @@ type PluginDevLoopActionSpecDefinition = {
   [TActionId in PluginDevLoopActionIdV1]: CanonicalActionSchemaDefinition<
     TActionId,
     (typeof PluginDevLoopActionInputSchemas)[TActionId],
-    typeof PluginDevLoopActionOutputSchema
+    (typeof PluginDevLoopActionOutputSchemas)[TActionId]
   > & (TActionId extends 'plugins.install'
     ? Readonly<{ surfaces: Readonly<{ api: false }> }> : unknown);
 }[PluginDevLoopActionIdV1];
@@ -1472,7 +1265,7 @@ type ManagedMachineActionSpecDefinition = {
   [TActionId in ManagedMachineActionIdV1]: CanonicalActionSchemaDefinition<
     TActionId,
     (typeof ManagedMachineActionInputSchemasV1)[TActionId],
-    (typeof ManagedMachineActionOutputSchemasV1)[TActionId]
+    (typeof ManagedMachineActionResultSchemasV1)[TActionId]
   >;
 }[ManagedMachineActionIdV1];
 
@@ -1484,13 +1277,17 @@ type ProjectWorkerActionSpecDefinition = {
   >;
 }[ProjectWorkerActionIdV1];
 
-type ActionOperationActionSpecDefinition = {
-  [TActionId in ActionOperationActionIdV1]: CanonicalActionSchemaDefinition<
+type ActionOperationActionSpecDefinition = (CanonicalActionSchemaDefinition<
+  'action.operations.list', typeof ActionOperationListActionInputV1Schema,
+  (typeof ActionOperationActionOutputSchemasV1)['action.operations.list'],
+  Readonly<{ plugin: Readonly<{ inputSchema: typeof ActionOperationListPluginInputV1Schema }> }>
+> & Readonly<{ surfaceBindings: Readonly<{ plugin: Readonly<{ inputSchema: typeof ActionOperationListPluginInputV1Schema }> }> }>) | {
+  [TActionId in Exclude<ActionOperationActionIdV1, 'action.operations.list'>]: CanonicalActionSchemaDefinition<
     TActionId,
     (typeof ActionOperationActionInputSchemasV1)[TActionId],
     (typeof ActionOperationActionOutputSchemasV1)[TActionId]
   >;
-}[ActionOperationActionIdV1];
+}[Exclude<ActionOperationActionIdV1, 'action.operations.list'>];
 
 type EphemeralRunnerActionSpecDefinition = {
   [TActionId in EphemeralRunnerActionIdV1]: CanonicalActionSchemaDefinition<
@@ -1535,6 +1332,17 @@ type ArtifactActionSpecDefinition = {
     (typeof ARTIFACT_ACTION_SPECS)[number]['requiredAuthority']
   >;
 }[ArtifactActionIdV1];
+
+type SocialScheduledPostActionSpecDefinition = {
+  [Id in SocialScheduledPostActionIdV1]: CanonicalActionSchemaDefinition<Id,
+    (typeof SocialScheduledPostActionInputSchemasV1)[Id],
+    (typeof SocialScheduledPostActionOutputSchemasV1)[Id], never, 'account_automation'>;
+}[SocialScheduledPostActionIdV1];
+
+type BotTemplateActionSpecDefinition = {
+  [Id in BotTemplateActionIdV1]: CanonicalActionSchemaDefinition<Id,
+    (typeof BotTemplateActionInputSchemasV1)[Id], (typeof BotTemplateActionOutputSchemasV1)[Id], never, 'account_automation'>;
+}[BotTemplateActionIdV1];
 
 type SettingsDeclarationActionSpecDefinition = {
   [TActionId in SettingsDeclarationActionIdV1]: CanonicalActionSchemaDefinition<
@@ -1613,7 +1421,7 @@ type WorkflowActionSpecDefinition = {
     (typeof WorkflowActionInputSchemasV1)[TActionId],
     (typeof WorkflowActionOutputSchemasV1)[TActionId],
     never,
-    TActionId extends 'workflow.run.invocations.complete_review' ? 'present_user' : 'account_automation'
+    'account_automation'
   >;
 }[WorkflowActionIdV1];
 
@@ -1641,7 +1449,7 @@ type ManagedGitHubAppActionSpecDefinition = {
     (typeof MANAGED_GITHUB_APP_ACTION_INPUT_SCHEMAS_V1)[TActionId],
     (typeof MANAGED_GITHUB_APP_ACTION_OUTPUT_SCHEMAS_V1)[TActionId],
     never,
-    TActionId extends 'identity.githubApps.list' ? 'account_automation' : 'present_user'
+    TActionId extends 'identity.githubApps.list' | 'identity.githubApps.cloneSources.list' ? 'account_automation' : 'present_user'
   >;
 }[ManagedGitHubAppActionIdV1];
 
@@ -1684,11 +1492,6 @@ type AccountSecurityActionSpecDefinition =
       typeof AccountHistoricalEncryptionKeyForgetResultV1Schema
     >
   | CanonicalActionSchemaDefinition<
-      'account.security.terminalPresentUser.set',
-      typeof AccountTerminalPresentUserPolicySetRequestV1Schema,
-      typeof AccountTerminalPresentUserPolicySetResponseV1Schema
-    >
-  | CanonicalActionSchemaDefinition<
       'account.security.get',
       typeof AccountSecurityGetRequestV1Schema,
       typeof AccountSecurityGetResponseV1Schema
@@ -1718,6 +1521,7 @@ export type CanonicalActionSpecDefinition =
   | (typeof DOC_COLLABORATION_ACTION_SPECS_V1)[number]
   | (typeof CAPABILITY_RULES_ACTION_SPECS_V1)[number]
   | (typeof SESSION_CAPABILITIES_ACTION_SPECS_V1)[number]
+  | (typeof SESSION_TOOLS_ACTION_SPECS_V1)[number]
   | (typeof SKILL_ACTION_SPECS_V1)[number]
   | (typeof ACCOUNT_LIFECYCLE_ACTION_SPECS)[number]
   | (typeof MEMORY_DOCUMENT_ACTION_SPECS_V1)[number]
@@ -1727,6 +1531,9 @@ export type CanonicalActionSpecDefinition =
   | { [Id in NpmRegistryProfileActionIdV1]: CanonicalActionSchemaDefinition<Id,
       (typeof NpmRegistryProfileActionInputSchemasV1)[Id], (typeof NpmRegistryProfileActionOutputSchemasV1)[Id], never, 'account_automation'>
     }[NpmRegistryProfileActionIdV1]
+  | { [Id in PluginCollectionSharingActionIdV1]: CanonicalActionSchemaDefinition<Id,
+      (typeof PluginCollectionSharingActionInputSchemasV1)[Id], (typeof PluginCollectionSharingActionOutputSchemasV1)[Id], never, 'account_automation'>
+    }[PluginCollectionSharingActionIdV1]
   | { [Id in PluginAccountAdministrationActionId]: CanonicalActionSchemaDefinition<Id,
       (typeof PluginAccountAdministrationActionInputSchemas)[Id], (typeof PluginAccountAdministrationActionOutputSchemas)[Id], never, 'account_automation'>
     }[PluginAccountAdministrationActionId]
@@ -1763,6 +1570,7 @@ export type CanonicalActionSpecDefinition =
       (typeof VoiceConversationActionInputSchemas)[Id], (typeof VoiceConversationActionOutputSchemas)[Id]>
     }[VoiceConversationActionId]
   | (typeof COMPOSER_INGRESS_ACTION_SPECS)[number]
+  | (typeof MEDIA_ANNOTATION_ACTION_SPECS)[number]
   | (typeof WORKFLOW_AUTHORING_ACTION_SPECS)[number]
   | (typeof WORKFLOW_DIAGNOSTIC_ACTION_SPECS)[number]
   | { [Id in NotificationConfigurationActionId]: CanonicalActionSchemaDefinition<Id,
@@ -1774,7 +1582,13 @@ export type CanonicalActionSpecDefinition =
   | { [Id in UpdatesActionId]: CanonicalActionSchemaDefinition<Id,
       (typeof UpdatesActionInputSchemas)[Id], (typeof UpdatesActionOutputSchemas)[Id]>
     }[UpdatesActionId]
+  | { [Id in ThemeActionId]: CanonicalActionSchemaDefinition<Id,
+      (typeof ThemeActionInputSchemas)[Id], (typeof ThemeActionOutputSchemas)[Id], never, 'account_automation'>
+    }[ThemeActionId]
   | SessionTerminalActionSpecDefinition
+  | { [Id in SessionWorkspaceReturnActionIdV1]: CanonicalActionSchemaDefinition<Id,
+      (typeof SESSION_WORKSPACE_RETURN_INPUT_SCHEMAS_V1)[Id], (typeof SESSION_WORKSPACE_RETURN_OUTPUT_SCHEMAS_V1)[Id]>
+    }[SessionWorkspaceReturnActionIdV1]
   | { [Id in SessionAgentTransitionActionId]: CanonicalActionSchemaDefinition<Id,
       (typeof SESSION_AGENT_TRANSITION_ACTION_INPUT_SCHEMAS)[Id], (typeof SESSION_AGENT_TRANSITION_ACTION_OUTPUT_SCHEMAS)[Id]>
     }[SessionAgentTransitionActionId]
@@ -1789,6 +1603,7 @@ export type CanonicalActionSpecDefinition =
   | (typeof COMMAND_PALETTE_ACTION_SPECS)[number]
   | (typeof FIND_ACTION_SPECS)[number]
   | (typeof PROMPT_PICKER_ACTION_SPECS)[number]
+  | (typeof SESSION_MESSAGE_PIN_ACTION_SPECS)[number]
   | (typeof PROMPT_INVOCATION_CREATE_ACTION_SPECS)[number]
   | (typeof SESSION_PENDING_NEXT_ACTION_SPECS)[number]
   | SessionPendingCustodyActionSpecDefinition
@@ -1797,6 +1612,8 @@ export type CanonicalActionSpecDefinition =
   | WorkBoardActionSpecDefinition
   | ArtifactAccessActionSpecDefinition
   | ArtifactActionSpecDefinition
+  | SocialScheduledPostActionSpecDefinition
+  | BotTemplateActionSpecDefinition
   | RoleActionSpecDefinition
   | ScmGitActionSpecDefinition
   | NonRuntimeDirectActionSpecDefinition
@@ -1833,6 +1650,11 @@ type CanonicalActionSpecById = {
     Readonly<{ id: TActionId }>
   >;
 };
+
+/** Host-private dispatch consumes parsed domain values across every Action surface. */
+export type AdmittedActionInputById = Readonly<{
+  [Id in keyof CanonicalActionSpecById]: z.output<CanonicalActionSpecById[Id]['inputSchema']>;
+}>;
 
 type ResultRequiredActionId = {
   // Schema-only family projections widen approval; check every potentially required result.
@@ -1924,7 +1746,9 @@ type ActionSchemaCarriersById<TSchemas> = Readonly<{
 
 /** Canonical type projection consumed by the public DTO generator as well as schema maps. */
 export type WithClientRoutingInput<Id extends ActionId, Input> = Id extends ClientRoutedActionId
-  ? Input & { clientId?: string }
+  ? CanonicalActionSpecById[Id] extends Readonly<{ requireClientId: true }>
+    ? Input & { clientId: string }
+    : Input & { clientId?: string }
   : Input;
 type WithClientRoutingSchema<Id extends ActionId, Schema extends z.ZodMiniType> =
   z.ZodMiniType<WithClientRoutingInput<Id, z.output<Schema>>, WithClientRoutingInput<Id, z.input<Schema>>>;
@@ -1983,14 +1807,18 @@ type PluginSessionMessageInputMustRemainAdmissionOnly = AssertTrue<IsTypeEqual<
   z.input<typeof SessionSendMessagePluginInputV1Schema>
 >>;
 
-const PLUGIN_INVOCABLE_ACTION_SPECS = ACTION_SPECS_WITH_PUBLIC_EXPOSURE.filter(
-  (spec): spec is ActionSpecWithoutApproval & Readonly<{
-    surfaces: ActionSpecWithoutApproval['surfaces'] & Readonly<{ plugin: true }>;
+function createPluginInvocableActionSpecs() {
+  return ACTION_SPECS_WITH_PUBLIC_EXPOSURE.filter(
+  (spec): spec is NormalizedActionSpec & Readonly<{
+    surfaces: NormalizedActionSpec['surfaces'] & Readonly<{ plugin: true }>;
     outputSchema: z.ZodMiniType;
   }> => (
     spec.surfaces.plugin === true && spec.outputSchema !== undefined
   ),
 );
+}
+
+const PLUGIN_INVOCABLE_ACTION_SPECS: ReturnType<typeof createPluginInvocableActionSpecs> = lazyActionSpecArray(createPluginInvocableActionSpecs);
 
 function projectPluginActionInputSchemas(
   specs: readonly ActionSpecWithoutApproval[],
@@ -2033,13 +1861,13 @@ function projectPluginActionOutputSchemas(
   ));
 }
 
-export const PLUGIN_ACTION_INPUT_SCHEMAS: ActionSchemaCarriersById<PluginActionInputSchemaById> = projectPluginActionInputSchemas(
+export const PLUGIN_ACTION_INPUT_SCHEMAS: ActionSchemaCarriersById<PluginActionInputSchemaById> = lazyActionSpecRecord(() => projectPluginActionInputSchemas(
   PLUGIN_INVOCABLE_ACTION_SPECS,
-);
+));
 
-export const PLUGIN_ACTION_OUTPUT_SCHEMAS: ActionSchemaCarriersById<PluginActionOutputSchemaById> = projectPluginActionOutputSchemas(
+export const PLUGIN_ACTION_OUTPUT_SCHEMAS: ActionSchemaCarriersById<PluginActionOutputSchemaById> = lazyActionSpecRecord(() => projectPluginActionOutputSchemas(
   PLUGIN_INVOCABLE_ACTION_SPECS,
-);
+));
 
 /**
  * The authenticated public API is the API-surface projection of the same
@@ -2114,51 +1942,54 @@ type PublicActionOutputSchemaById = Readonly<{
       : PublicActionSpecForId<TActionId>['outputSchema'];
 }>;
 
-function isSignedRootActionSpec(
-  spec: ActionSpecWithoutApproval,
-): spec is ActionSpecWithoutApproval & Readonly<{ outputSchema: z.ZodMiniType }> {
-  return !isInternalActionId(spec.id)
-    && !isHumanSecretApiExcludedActionId(spec.id)
-    && spec.outputSchema !== undefined;
+function createSignedRootActionSpecs() {
+  return ACTION_SPECS_WITH_PUBLIC_EXPOSURE.filter(isSignedRootActionSpec);
 }
 
-const SIGNED_ROOT_ACTION_SPECS = ACTION_SPECS_WITH_PUBLIC_EXPOSURE.filter(isSignedRootActionSpec);
+const SIGNED_ROOT_ACTION_SPECS: ReturnType<typeof createSignedRootActionSpecs> = lazyActionSpecArray(createSignedRootActionSpecs);
 
 /**
  * Signed Account roots retain present-user Actions and plugin-provenance-only
  * shapes. The latter require a mounted claim at ingress and daemon-derived
  * plugin policy; they remain excluded from the PAT catalog.
  */
-export const SIGNED_ROOT_ACTION_IDS = Object.freeze(
+function createSignedRootActionIds() {
+  return Object.freeze(
   SIGNED_ROOT_ACTION_SPECS.map((spec) => spec.id),
 ) as readonly SignedRootActionId[];
+}
 
-const SIGNED_ROOT_ACTION_ID_SET = new Set<string>(SIGNED_ROOT_ACTION_IDS);
+export const SIGNED_ROOT_ACTION_IDS: ReturnType<typeof createSignedRootActionIds> = lazyActionSpecArray(createSignedRootActionIds);
+
+const SIGNED_ROOT_ACTION_ID_SET = memoizeActionSpecValue(() => new Set<string>(SIGNED_ROOT_ACTION_IDS));
 
 export const SignedRootActionIdSchema = lazyZodSchema(() => z.custom<SignedRootActionId>(
-  (actionId) => typeof actionId === 'string' && SIGNED_ROOT_ACTION_ID_SET.has(actionId),
+  (actionId) => typeof actionId === 'string' && SIGNED_ROOT_ACTION_ID_SET().has(actionId),
   { message: 'Action is not available to the signed interactive root' },
 ));
 
-const PUBLIC_ACTION_SPECS = SIGNED_ROOT_ACTION_SPECS.filter(
-  (spec): spec is ActionSpecWithoutApproval & Readonly<{
-    surfaces: ActionSpecWithoutApproval['surfaces'] & Readonly<{ api: true }>;
-    outputSchema: z.ZodMiniType;
-  }> => (
-    spec.surfaces.api === true
-  ),
-);
+function createPublicActionSpecs() {
+  return SIGNED_ROOT_ACTION_SPECS.filter(
+    (spec): spec is typeof spec & Readonly<{ surfaces: Readonly<{ api: true }> }> => spec.surfaces.api === true,
+  );
+}
+
+const PUBLIC_ACTION_SPECS: ReturnType<typeof createPublicActionSpecs> = lazyActionSpecArray(createPublicActionSpecs);
 
 /** Runtime companion generated from the same canonical rows as the API type maps. */
-export const PUBLIC_ACTION_IDS = Object.freeze(
+function createPublicActionIds() {
+  return Object.freeze(
   PUBLIC_ACTION_SPECS.map((spec) => spec.id),
 ) as readonly PublicActionId[];
+}
 
-const PUBLIC_ACTION_ID_SET = new Set<string>(PUBLIC_ACTION_IDS);
+export const PUBLIC_ACTION_IDS: ReturnType<typeof createPublicActionIds> = lazyActionSpecArray(createPublicActionIds);
+
+const PUBLIC_ACTION_ID_SET = memoizeActionSpecValue(() => new Set<string>(PUBLIC_ACTION_IDS));
 
 /** Runtime parser for the ActionSpec rows explicitly surfaced to authenticated API callers. */
 export const PublicActionIdSchema = lazyZodSchema(() => z.custom<PublicActionId>(
-  (actionId) => typeof actionId === 'string' && PUBLIC_ACTION_ID_SET.has(actionId),
+  (actionId) => typeof actionId === 'string' && PUBLIC_ACTION_ID_SET().has(actionId),
   { message: 'Action is not available on the public API surface' },
 ));
 
@@ -2206,47 +2037,99 @@ function projectPublicActionOutputSchemas(
 }
 
 /** Runtime result projection for signed interactive root execution. */
-export const SIGNED_ROOT_ACTION_OUTPUT_SCHEMAS = projectPublicActionOutputSchemas(
+export const SIGNED_ROOT_ACTION_OUTPUT_SCHEMAS = lazyActionSpecRecord(() => projectPublicActionOutputSchemas(
   SIGNED_ROOT_ACTION_SPECS,
   'signed-root',
-);
+));
 
-export const PUBLIC_ACTION_INPUT_SCHEMAS: ActionSchemaCarriersById<PublicActionInputSchemaById> = projectPublicActionInputSchemas(
+export const PUBLIC_ACTION_INPUT_SCHEMAS: ActionSchemaCarriersById<PublicActionInputSchemaById> = lazyActionSpecRecord(() => projectPublicActionInputSchemas(
   PUBLIC_ACTION_SPECS,
-);
+));
 
-export const PUBLIC_ACTION_OUTPUT_SCHEMAS: ActionSchemaCarriersById<PublicActionOutputSchemaById> = projectPublicActionOutputSchemas(
+/** Delegate Account content access only for a valid, content-consuming public operation. */
+export function doesExternalActionConsumeRequesterAccountContentV1(request: Readonly<{
+  actionId: string;
+  input: unknown;
+  target?: ExternalActionTargetV1;
+}>): boolean {
+  const actionId = PublicActionIdSchema.safeParse(request.actionId);
+  if (!actionId.success) return false;
+  const inputSchema: z.ZodMiniType = PUBLIC_ACTION_INPUT_SCHEMAS[actionId.data];
+  const input = inputSchema.safeParse(request.input);
+  if (!input.success) return false;
+  return getActionSpec(actionId.data).requesterAccountContentDemandForInput?.(input.data, {
+    ...(request.target ? { externalActionTarget: request.target } : {}),
+    ...(request.target?.kind === 'session' ? { defaultSessionId: request.target.sessionId } : {}),
+  }) === true;
+}
+
+export const PUBLIC_ACTION_OUTPUT_SCHEMAS: ActionSchemaCarriersById<PublicActionOutputSchemaById> = lazyActionSpecRecord(() => projectPublicActionOutputSchemas(
   PUBLIC_ACTION_SPECS,
   'public',
-);
+));
 
-export const ACTION_SPECS: readonly ActionSpec[] = Object.freeze(
-  ACTION_SPECS_WITH_PUBLIC_EXPOSURE.map((spec): ActionSpec => {
-    const pluginCallerPolicy = resolveActionPluginCallerPolicy(spec);
-    const contextualDefaults = resolveBuiltInActionContextualDefaults(spec.id);
-    const argsExample = spec.examples?.voice?.argsExample ?? ACTION_VOICE_ARGS_EXAMPLES[spec.id];
-    return completeActionInputHints({
-      ...spec,
-      ...(argsExample ? { examples: { ...spec.examples, voice: { ...spec.examples?.voice, argsExample } } } : {}),
-      requiredAuthority: resolveActionRequiredAuthority(spec),
-      executionPlacement: resolveActionExecutionPlacement(spec),
-      ...(pluginCallerPolicy ? { pluginCallerPolicy } : {}),
-      ...(contextualDefaults ? { contextualDefaults } : {}),
-      placements: [...spec.placements],
-    });
-  }),
-);
+function readActionSpec(id: ActionId): ActionSpec | undefined {
+  const cached = readCachedActionSpec(id);
+  if (cached) return cached;
+  const declaration = readActionSpecDeclaration(id);
+  return declaration ? materializeActionSpec(declaration) : undefined;
+}
 
-assertPublicActionSdkMethodNames(ACTION_SPECS, PUBLIC_ACTION_ID_SET);
-
-const ACTION_SPECS_BY_ID = new Map(ACTION_SPECS.map((spec) => [spec.id, spec] as const));
+export const ACTION_SPECS: readonly ActionSpec[] = lazyActionSpecArray(() => Object.freeze(
+  ACTION_SPECS_WITHOUT_APPROVAL.map((declaration) => readActionSpec(declaration.id)!),
+));
 
 export function listActionSpecs(): readonly ActionSpec[] {
   return ACTION_SPECS;
 }
 
+/** UI-surfaced Actions that declare one placement, in catalog order, read through their families only. */
+export function listUiActionSpecsForPlacement(placement: string): readonly ActionSpec[] {
+  return (ACTION_SPEC_UI_PLACEMENT_IDS[placement] ?? []).map((id) => getActionSpec(id as ActionId));
+}
+
+/**
+ * Binding facts of every Action, in catalog order, read from the declarations:
+ * normalization never changes `surfaces.rpc` or `bindings`. The catalog generator
+ * projects startup RPC and MCP routing from these declarations.
+ */
+export type ActionSpecBindingDeclaration = Readonly<{
+  id: ActionId;
+  surfaces: Readonly<{ rpc: boolean }>;
+  bindings?: ActionSpec['bindings'];
+}>;
+
+const ACTION_SPEC_BINDING_DECLARATIONS: readonly ActionSpecBindingDeclaration[] = lazyActionSpecArray(() => Object.freeze(
+  (ACTION_SPECS_WITHOUT_APPROVAL as readonly PreNormalizedActionSpec[]).map((spec): ActionSpecBindingDeclaration => Object.freeze({
+    id: spec.id,
+    surfaces: Object.freeze({ rpc: spec.surfaces.rpc === true }),
+    ...(spec.bindings ? { bindings: spec.bindings } : {}),
+  })),
+));
+
+export function listActionSpecBindingDeclarations(): readonly ActionSpecBindingDeclaration[] {
+  return ACTION_SPEC_BINDING_DECLARATIONS;
+}
+
+/** Named MCP tool bindings in catalog order, independent of Action materialization. */
+export function listActionSpecMcpToolBindings(): readonly (readonly [name: string, id: ActionId])[] {
+  // The generator derives every id from this catalog (actionSpecFamilies.test.ts checks it); typing the
+  // ~1,200 literals against the ActionId union in place exceeds TypeScript's union limit (TS2590).
+  return ACTION_SPEC_MCP_TOOL_BINDINGS as readonly (readonly [name: string, id: ActionId])[];
+}
+
+export { listActionSpecRpcRegistrations, type ActionSpecRpcRegistration } from './actionRpcRegistrations.generated.js';
+
+/** One Action by id, normalized on first read; undefined for an unknown id. */
+export function findActionSpec(id: string): ActionSpec | undefined {
+  return readActionSpec(id as ActionId);
+}
+
+export function getActionSpec<TActionId extends ActionId>(id: TActionId): Readonly<{
+  inputSchema: WithClientRoutingSchema<TActionId, CanonicalActionSpecById[TActionId]['inputSchema']>;
+}> & ActionSpec;
 export function getActionSpec(id: ActionId): ActionSpec {
-  const spec = ACTION_SPECS_BY_ID.get(id);
+  const spec = readActionSpec(id);
   if (!spec) {
     // This is a programmer error: all call sites should be type-safe and list-backed.
     throw new Error(`Unknown action spec: ${id}`);
@@ -2254,9 +2137,32 @@ export function getActionSpec(id: ActionId): ActionSpec {
   return spec;
 }
 
-/** Invocation and inspection prepare targets under their own admitted Action root. */
+/** Public dispatch needs the declared runtime before delivery, including input not yet accepted by the guest. */
+export function projectExternalActionMachineRuntimeDemandV1(actionId: string, input: unknown,
+  target: ExternalActionTargetV1 | undefined): 'required' | undefined {
+  const parsed = ActionIdSchema.safeParse(actionId);
+  if (!parsed.success) return undefined;
+  const demand = getActionSpec(parsed.data).machineRuntimeDemandForInput?.(input, {
+    ...(target ? { externalActionTarget: target } : {}),
+    ...(target?.kind === 'session' ? { defaultSessionId: target.sessionId } : {}),
+  });
+  return demand ? 'required' : undefined;
+}
+
+/** Home checks the declaration before consuming the sealed operand's authenticated projection. */
+export function readExternalActionMachineRuntimeDemandV1(actionId: string,
+  envelope: ExternalActionRequestEnvelope): 'required' | undefined {
+  if (envelope.v !== 2) return projectExternalActionMachineRuntimeDemandV1(actionId, envelope.input, envelope.target);
+  const parsed = ActionIdSchema.safeParse(actionId);
+  if (!parsed.success || !getActionSpec(parsed.data).machineRuntimeDemandForInput) return undefined;
+  return envelope.machineRuntimeDemand;
+}
+
+/** Invocation, inspection and Run admission prepare Sessions under their own admitted Action root. */
 export function isSessionTargetPreparationAction(id: ActionId): boolean {
-  return id === 'session.targets.resolve' || id === 'action.invoke' || Boolean(getActionSpec(id).sessionTarget);
+  // Run scope also accepts omitted/null detached Sessions, so it cannot declare
+  // a selector operand merely to authorize these preparation reads.
+  return isSessionPreparationRootActionIdV1(id) || Boolean(getActionSpec(id).sessionTarget);
 }
 
 export function getActionContextualDefaults(
@@ -2316,15 +2222,15 @@ export type ActionCliCommandDeclaration = Readonly<{
  * compiler. Ordering follows the catalog so a compiled command list is stable.
  */
 export function listActionCliCommandDeclarations(): readonly ActionCliCommandDeclaration[] {
-  return Object.freeze(ACTION_SPECS.flatMap((spec) => (
-    (spec.cli?.commands ?? []).map((binding) => Object.freeze({ spec, binding }))
-  )));
+  return readActionCliCommandDeclarations();
 }
 
 /**
  * A command path has exactly one admitted Action owner. Two Actions claiming the
- * same spelling is a declaration defect, not a dispatch-time tiebreak, so it
- * fails at catalog load rather than silently letting the first one win.
+ * same spelling is a declaration defect, not a dispatch-time tiebreak, so the
+ * first read of the declarations fails rather than silently letting the first
+ * one win. It is checked there, not at module evaluation: evaluating it here
+ * built the whole catalog in every process that imports this module.
  */
 function assertActionCliCommandPathsAreUnique(
   declarations: readonly ActionCliCommandDeclaration[],
@@ -2342,7 +2248,13 @@ function assertActionCliCommandPathsAreUnique(
   }
 }
 
-assertActionCliCommandPathsAreUnique(listActionCliCommandDeclarations());
+const readActionCliCommandDeclarations = memoizeActionSpecValue(() => {
+  const declarations = Object.freeze(ACTION_SPECS.flatMap((spec) => (
+    (spec.cli?.commands ?? []).map((binding) => Object.freeze({ spec, binding }))
+  )));
+  assertActionCliCommandPathsAreUnique(declarations);
+  return declarations;
+});
 
 export function listVoiceToolActionSpecs(): readonly ActionSpec[] {
   return listActionSpecsForSurface('voice').filter((spec) => Boolean(spec.bindings?.voiceClientToolName));
@@ -2355,8 +2267,25 @@ export { describeActionForVoiceTool } from './actionVoiceToolSummary.js';
  * stable host call/result identity across reconnects. Such callbacks may
  * expose only none/read actions and must never advertise mutations.
  */
+/** Undeclared effects remain hookable; safety and approval danger do not imply read-only. */
+export function isActionEffectHookableV1(effectClass: ActionSpec['sideEffectClass']): boolean {
+  return effectClass !== 'none' && effectClass !== 'read';
+}
+
+/** Catalog eligibility only; execution keeps the Action's ordinary authority. */
+export function isWorkflowStepActionSpecV1(spec: Readonly<{
+  id: string;
+  surfaces: Readonly<{ agent: boolean }>;
+  executionPlacement?: ActionSpec['executionPlacement'];
+}>): boolean {
+  if (!spec.surfaces.agent || spec.executionPlacement === 'client') return false;
+  return parseQualifiedPluginActionId(spec.id)
+    ? spec.executionPlacement === 'machine' || spec.executionPlacement === 'account'
+    : !isWorkflowRunActionIdV1(spec.id) || isWorkflowRunSummaryActionIdV1(spec.id);
+}
+
 export function isVoiceSdkSafeActionSpec(spec: Pick<ActionSpec, 'sideEffectClass'>): boolean {
-  return spec.sideEffectClass === 'none' || spec.sideEffectClass === 'read';
+  return !isActionEffectHookableV1(spec.sideEffectClass);
 }
 
 /** Effect projection only: it grants no authority and never admits a replay. */
@@ -2382,7 +2311,7 @@ export function listVoicePromptHotPathSpecs(): readonly ActionSpec[] {
 }
 
 export function listVoiceActionBlockSpecs(): readonly ActionSpec[] {
-  return listActionSpecsForSurface('voice').filter((spec) => Boolean(spec.bindings?.voiceClientToolName));
+  return listVoiceToolActionSpecs();
 }
 
 export function listVoiceClientToolNames(): readonly string[] {
@@ -2406,3 +2335,4 @@ export function resolveVoiceClientToolNameAlias(value: string): string | null {
   return null;
 }
 export { requiresExplicitScmMachineTarget, isScmDiffSummaryRunAction } from './scmGitActionSpecs.js';
+export { isExecutionRunStartRpcPurpose } from './executionRunStartRpcPurpose.js';

@@ -1,3 +1,4 @@
+// @happier-test-preparation source-condition
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -5,6 +6,7 @@ import { mkdir, mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { once } from 'node:events';
+import { sanitizeStackTestRunnerEnv } from '../test/test_env.mjs';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { spawnTestProcess } from '../../testkit/core/spawn_test_process.mjs';
 
@@ -17,6 +19,7 @@ import {
 } from './daemonControlClient.mjs';
 import { resolvePreferredStackDaemonStatePaths } from '../auth/credentials_paths.mjs';
 import { applyStackDaemonLifecycleScopeEnv } from '../auth/stable_scope_id.mjs';
+import { createStackRuntimeCleanupIncompleteError, stopStackServiceWithEnv } from './stop.mjs';
 
 async function withServer(handler, fn) {
   const server = http.createServer(handler);
@@ -34,6 +37,100 @@ async function writeDaemonState({ cliHomeDir, serverUrl, env, state }) {
   await mkdir(dirname(statePath), { recursive: true });
   await writeFile(statePath, JSON.stringify(state), 'utf8');
 }
+
+test('Session cleanup recovery preserves Sessions before retiring the daemon', () => {
+  for (const restart of [false, true]) {
+    const error = createStackRuntimeCleanupIncompleteError({ stackName: 'session-failure',
+      finalization: { finalized: false, reason: 'session_cleanup_incomplete' } }, { restart });
+    assert.match(error.recovery, /stack stop session-failure --yes --no-docker --preserve-daemon/);
+    assert.match(error.recovery, /&& hstack stack daemon session-failure stop --json/);
+    assert.equal(error.recovery.includes('stack start'), restart);
+  }
+});
+
+for (const sessionResults of [undefined, [], [
+  { sessionId: 'session-a', result: { status: 'incomplete', reason: 'runner_exit_timeout' } },
+  { sessionId: 'session-b', result: { status: 'incomplete', reason: 'explicit_stop_failed' } },
+  { sessionId: 'session-c', result: { status: 'stopped' } },
+  { sessionId: 'session-d', result: { status: 'not_found' } },
+]]) {
+test(`incomplete daemon Session cleanup reaches the typed Stack failure (${sessionResults?.length ? 'per-Session' : sessionResults ? 'empty' : 'legacy'})`, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-session-failure-' });
+  const stackName = 'session-failure';
+  const cliHomeDir = fixture.path('cli');
+  const env = applyStackDaemonLifecycleScopeEnv({ env: {
+    ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }),
+    HAPPIER_STACK_REPO_DIR: fixture.root,
+    HAPPIER_STACK_CLI_HOME_DIR: cliHomeDir,
+    HAPPIER_STACK_ENV_FILE: fixture.path('env'),
+  }, stackName, cliIdentity: 'default' });
+  const daemon = spawnTestProcess(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+    env: { ...env, HAPPIER_STACK_STACK: stackName, HAPPIER_HOME_DIR: cliHomeDir },
+  });
+  t.after(async () => {
+    if (daemon.exitCode !== null || daemon.signalCode !== null) return;
+    const exited = once(daemon, 'exit');
+    daemon.kill();
+    await exited;
+  });
+  const requests = [];
+  await withServer((req, res) => {
+    requests.push(req.url);
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+      status: req.url === '/ping' ? 'ok' : 'session_cleanup_incomplete',
+      ...(req.url === '/stop' && sessionResults ? { sessionResults } : {}),
+    }));
+  }, async ({ port }) => {
+    await writeDaemonState({ cliHomeDir, serverUrl: '', env,
+      state: { pid: daemon.pid, httpPort: port, startedAt: Date.now() } });
+    await assert.rejects(stopStackServiceWithEnv({ rootDir: fixture.root, baseDir: fixture.root,
+      stackName, env, json: true, noDocker: true, autoSweep: false }, async () => {}), error => {
+      assert.equal(error.code, 'ESTACKRUNTIMECLEANUPINCOMPLETE');
+      assert.equal(error.phase, 'stop');
+      assert.equal(error.retryable, false);
+      assert.equal(error.actions.finalization.reason, 'session_cleanup_incomplete');
+      assert.equal(error.actions.daemonSessionsStopped.reason, 'session_cleanup_incomplete');
+      if (sessionResults?.length) {
+        assert.deepEqual(error.actions.daemonSessionsStopped.sessionResults, sessionResults);
+        assert.deepEqual(error.actions.daemonSessionsStopped.stoppedSessionIds, ['session-c']);
+        assert.deepEqual(error.actions.errors.map(({ step, sessionId, reason }) => ({ step, sessionId, reason })), [
+          { step: 'daemon-sessions', sessionId: 'session-a', reason: 'runner_exit_timeout' },
+          { step: 'daemon-sessions', sessionId: 'session-b', reason: 'explicit_stop_failed' },
+        ]);
+        assert.match(error.message, /session-a.*runner_exit_timeout/);
+        assert.match(error.message, /session-b.*explicit_stop_failed/);
+      } else {
+        assert.ok(error.actions.errors.some(item => item.step === 'daemon-sessions'
+          && item.reason === 'session_cleanup_incomplete'));
+        assert.deepEqual(error.actions.daemonSessionsStopped.sessionResults, sessionResults,
+          'acknowledgements without Session outcomes must not invent them');
+      }
+      assert.match(error.recovery, /stack stop session-failure --yes --no-docker --preserve-daemon/);
+      assert.match(error.recovery, /&& hstack stack daemon session-failure stop --json/);
+      assert.doesNotMatch(error.recovery, /stack start/);
+      return true;
+    });
+  });
+  assert.deepEqual(requests, ['/ping', '/stop'], 'terminal refusal must settle without re-polling');
+});
+}
+
+test('daemon control does not contact a reused endpoint from a previous boot', async t => {
+  const { root: cliHomeDir } = await createTempFixture(t, { prefix: 'hstack-control-prior-boot-' });
+  const serverUrl = 'http://127.0.0.1:3005';
+  let requests = 0;
+  await withServer((_req, res) => {
+    requests++;
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ status: 'ok' }));
+  }, async ({ port }) => {
+    await writeDaemonState({ cliHomeDir, serverUrl,
+      state: { pid: process.pid, httpPort: port, startedAt: 1 } });
+    const result = await pingDaemon({ cliHomeDir, serverUrl });
+    assert.equal(result.ok, false);
+    assert.equal(result.reason, 'daemon_not_running');
+    assert.equal(requests, 0, 'a retired publication must produce zero requests to the replacement endpoint');
+  });
+});
 
 for (const outcome of ['ready', 'exited', 'wrong-fingerprint']) {
   test(`restart confirmation follows a live successor lock past its checkpoint until ${outcome}`, { timeout: 10_000 }, async (t) => {
@@ -364,6 +461,53 @@ test('restartDaemonViaControlServer posts /restart without leaking token in fail
       },
     );
   });
+});
+
+test('restartDaemonViaControlServer leaves an absent incumbent to the canonical start owner', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-restart-missing-' });
+  assert.equal(await restartDaemonViaControlServer({
+    cliHomeDir: fixture.path('cli'), serverUrl: 'http://127.0.0.1:3009',
+    env: {}, stackName: 'restart-missing',
+  }), null);
+});
+
+test('restartDaemonViaControlServer leaves a dead incumbent without a control port to the start owner', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-restart-dead-incomplete-' });
+  const input = { cliHomeDir: fixture.path('cli'), serverUrl: 'http://127.0.0.1:3009', env: {} };
+  await writeDaemonState({ ...input, state: { pid: process.pid, startedAt: Date.now() } });
+  // The OS signal probe is the boundary; exercise the real control-state and restart owners.
+  const kill = process.kill;
+  t.mock.method(process, 'kill', (pid, signal) => {
+    if (pid === process.pid && signal === 0) throw Object.assign(new Error('process absent'), { code: 'ESRCH' });
+    return kill.call(process, pid, signal);
+  });
+  assert.equal(await restartDaemonViaControlServer(input), null);
+  assert.equal((await readDaemonControlState(input)).reason, 'daemon_not_running');
+});
+
+test('restartDaemonViaControlServer reports a live incumbent without a control port', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-restart-live-incomplete-' });
+  const input = { cliHomeDir: fixture.path('cli'), serverUrl: 'http://127.0.0.1:3009', env: {} };
+  await writeDaemonState({ ...input, state: { pid: process.pid, startedAt: Date.now() } });
+  await assert.rejects(restartDaemonViaControlServer(input), /unavailable \(missing_http_port\)/);
+  assert.equal((await readDaemonControlState(input)).reason, 'missing_http_port');
+});
+
+test('restartDaemonViaControlServer does not treat an inconclusive incumbent probe as absence', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-restart-inconclusive-' });
+  const cliHomeDir = fixture.path('cli');
+  const serverUrl = 'http://127.0.0.1:3009';
+  await writeDaemonState({ cliHomeDir, serverUrl, env: {},
+    state: { pid: process.pid, httpPort: 3009, startedAt: Date.now() } });
+  // OS signal probes are a system boundary. A probe failure proves neither
+  // absence nor authority to launch a replacement.
+  const kill = process.kill;
+  t.mock.method(process, 'kill', (pid, signal) => {
+    if (pid === process.pid && signal === 0) throw Object.assign(new Error('probe failed'), { code: 'EIO' });
+    return kill.call(process, pid, signal);
+  });
+  await assert.rejects(restartDaemonViaControlServer({ cliHomeDir, serverUrl, env: {} }),
+    /daemon_liveness_inconclusive/);
 });
 
 test('restartDaemonViaControlServer resolves only after the replacement daemon is pingable', async () => {

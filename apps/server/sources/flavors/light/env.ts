@@ -178,6 +178,47 @@ export async function ensureHandyMasterSecret(env: LightEnv, opts?: { dataDir?: 
     env.HANDY_MASTER_SECRET = existing;
 }
 
+async function ensureLightServerKeyring(
+    env: LightEnv,
+    name: 'HAPPIER_SERVER_STORAGE_KEYRING' | 'HAPPIER_SERVER_AUTH_KEYRING',
+    fileName: string,
+    opts?: { dataDir?: string; homedir?: string },
+): Promise<void> {
+    if (env[name]?.trim()) return;
+    const dataDir = opts?.dataDir ?? resolveLightDataDir(env, { homedir: opts?.homedir });
+    await mkdir(dataDir, { recursive: true });
+    const secretPath = join(dataDir, fileName);
+    try {
+        const existing = (await readFile(secretPath, 'utf8')).trim();
+        if (!existing) throw new Error(`Stored ${fileName} is empty`);
+        env[name] = existing;
+        return;
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+    const generated = JSON.stringify({ active: {
+        id: randomBytes(12).toString('hex'), secret: randomBytes(32).toString('base64url'),
+    }, previous: [] });
+    try {
+        await writeFile(secretPath, generated, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+        env[name] = generated;
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        const existing = (await readFile(secretPath, 'utf8')).trim();
+        if (!existing) throw new Error(`Stored ${fileName} is empty`);
+        env[name] = existing;
+    }
+}
+
+/** A light Home retains independent storage and signing keys beside its local database. */
+export async function ensureStorageSealingKeyring(env: LightEnv, opts?: { dataDir?: string; homedir?: string }): Promise<void> {
+    await ensureLightServerKeyring(env, 'HAPPIER_SERVER_STORAGE_KEYRING', 'server-storage-keyring.json', opts);
+}
+
+export async function ensureAuthSigningKeyring(env: LightEnv, opts?: { dataDir?: string; homedir?: string }): Promise<void> {
+    await ensureLightServerKeyring(env, 'HAPPIER_SERVER_AUTH_KEYRING', 'server-auth-keyring.json', opts);
+}
+
 /** Loads the already-restored canonical secret without creating replacement
  * authority. Stopped verification uses this instead of ordinary startup so a
  * missing archive secret fails closed. */

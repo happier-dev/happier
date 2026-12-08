@@ -1,9 +1,9 @@
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
-import { useShallow } from 'zustand/react/shallow';
 
-import type { PluginMachineExecutionOriginV1 } from '@happier-dev/protocol';
+import type { PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
+import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
 import { arePluginMachineExecutionOriginsEqual, getPluginMachineExecutionOriginRef } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import type { PluginExecutionOriginActionOutputSchemas } from '@happier-dev/protocol/actions/pluginExecutionOriginActionFamily';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
@@ -12,11 +12,12 @@ import { useActionApprovalContinuation } from '@/components/approvals/useActionA
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { accountSettingsScopeKeySuffix, areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
-import { getStorage } from '@/sync/domains/state/storageStore';
+import { useServerScopedMachineRecords } from '@/sync/store/hooks';
 import type { Machine } from '@/sync/domains/state/storageTypes';
-import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { buildMachineDisplayRenderableFromMachine } from '@/sync/domains/machines/machineDisplayRenderable';
+import { linkMachineActivity } from '@/sync/domains/machines/machineActivity';
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
+import { PluginPresentedExecutionOriginProjectionDemand, readPluginPresentedExecutionOriginProjectionTargets } from '@/sync/domains/machines/administration/usePluginExecutionOriginProjectionDemand';
 
 import type {
     ServerScopedMachineGroup,
@@ -24,6 +25,7 @@ import type {
 } from '@/components/sessions/new/hooks/machines/useServerScopedMachineOptions';
 import { ServerScopedMachineSelector } from '@/components/sessions/new/components/ServerScopedMachineSelector';
 import { NewSessionMachineSelectionContent } from '@/components/sessions/new/components/NewSessionMachineSelectionContent';
+import { PluginMachineExecutionChipFitContext } from './pluginMachineExecutionChipFit';
 import { SelectionListFilterChip } from '@/components/ui/selectionList';
 import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
@@ -45,6 +47,48 @@ import {
 
 type PreferenceActionSettlement = ReturnType<typeof PluginExecutionOriginActionOutputSchemas['plugins.execution_origin.set']['parse']>;
 const EMPTY_MACHINE_CANDIDATES: readonly MachineAdministrationCandidateV1[] = Object.freeze([]);
+type PluginOriginPickerState = readonly [boolean, React.Dispatch<React.SetStateAction<boolean>>];
+type PluginOriginProjectionTarget = MachineAdministrationTargetV1;
+const PluginOriginPickerStateContext = React.createContext<Readonly<{
+    pluginId: string;
+    state: PluginOriginPickerState;
+    presentTargets: (targets: readonly PluginOriginProjectionTarget[]) => void;
+}> | null>(null);
+
+/** Open the existing page-owned picker without creating a second presenter. */
+export function usePluginMachineExecutionOriginPickerOpener(pluginId: string): (() => void) | null {
+    const picker = React.useContext(PluginOriginPickerStateContext);
+    const setOpen = picker?.pluginId === pluginId ? picker.state[1] : null;
+    return React.useMemo(() => setOpen ? () => setOpen(true) : null, [setOpen]);
+}
+
+/** Page-owned presentation survives replacement of a loading header by its renderer. */
+export function PluginMachineExecutionOriginPickerProvider(props: React.PropsWithChildren<{ pluginId: string; visible?: boolean }>) {
+    const [{ open, targets }, setPicker] = React.useState<Readonly<{
+        open: boolean; targets: readonly PluginOriginProjectionTarget[];
+    }>>({ open: false, targets: [] });
+    const setOpen = React.useCallback<React.Dispatch<React.SetStateAction<boolean>>>(update => {
+        setPicker(previous => {
+            const open = typeof update === 'function' ? update(previous.open) : update;
+            return previous.open === open ? previous : { open, targets: open ? previous.targets : [] };
+        });
+    }, []);
+    const presentTargets = React.useCallback((next: readonly PluginOriginProjectionTarget[]) => {
+        setPicker(previous => {
+            if (!previous.open) return previous;
+            return previous.targets === next ? previous : { ...previous, targets: next };
+        });
+    }, []);
+    const value = React.useMemo(() => ({ pluginId: props.pluginId, state: [open, setOpen] as const, presentTargets }),
+        [open, presentTargets, props.pluginId, setOpen]);
+    // The page keeps the open intent acquired while physical headers hand it
+    // off. A new presenter may still revalidate a settled failure; the shared
+    // loader joins its read without cancelling this page's pending acquisition.
+    return <PluginOriginPickerStateContext.Provider value={value}>
+        {open && props.visible !== false ? <PluginPresentedExecutionOriginProjectionDemand key={props.pluginId} targets={targets} /> : null}
+        {props.children}
+    </PluginOriginPickerStateContext.Provider>;
+}
 
 /** Mount Artifact result custody only for an intent actually awaiting review. */
 function PluginOriginApprovalNotice(props: Readonly<{
@@ -140,7 +184,8 @@ function buildOriginGroups(
         const labels = resolveMachineAdministrationTargetLabel({ target: { serverIdentityId: origin.serverIdentityId, machineId: ref.machineId }, candidates: machineCandidates })!;
         const machine = machineRecords[index];
         const rows = groups.get(origin.serverIdentityId) ?? [];
-        rows.push(Object.freeze({
+        // The shared presence reader attaches the Machine activity slice to this projection.
+        const presented: PresentedPluginOrigin = {
             ...(machine ? buildMachineDisplayRenderableFromMachine(machine) : {
                 // Required row-shape defaults carry no presence authority without a Machine record.
                 presence: null,
@@ -157,7 +202,9 @@ function buildOriginGroups(
             metadata: Object.freeze({ displayName: labels.machine }),
             candidate,
             origin,
-        }));
+        };
+        if (machine) linkMachineActivity(machine, presented);
+        rows.push(presented);
         groups.set(origin.serverIdentityId, rows);
     }
     return Object.freeze([...groups.entries()].map(([serverIdentityId, machines]) => Object.freeze({
@@ -169,24 +216,20 @@ function buildOriginGroups(
     })));
 }
 
-/** Join presence only while the shared picker is mounted, using its exact Home/Machine identity. */
+/** Join presence only while the shared picker is mounted. */
 function PluginOriginPickerGroups(props: Readonly<{
     candidates: readonly PluginExecutionOriginCandidateV1[];
     machineCandidates: readonly MachineAdministrationCandidateV1[];
     children: (groups: readonly ServerScopedMachineGroup<PresentedPluginOrigin>[]) => React.ReactNode;
 }>) {
-    const machineInputs = getStorage()(useShallow((state) => props.candidates.flatMap((candidate) => {
+    const targets = React.useMemo(() => props.candidates.map((candidate) => {
         const origin = getPluginExecutionOriginCandidateOrigin(candidate);
-        const machine = resolveServerScopedMachine(state, origin.serverIdentityId, getPluginMachineExecutionOriginRef(origin).machineId);
-        // The store can retain a record's identity while its heartbeat restores presence.
-        // Capture the primitive too so that restoration invalidates this open projection.
-        return [machine, machine?.activeAt];
-    })));
-    const machines = React.useMemo(() => machineInputs.filter((input): input is Machine | null => input === null || typeof input === 'object'),
-        [machineInputs]);
+        return { serverId: origin.serverIdentityId, machineId: getPluginMachineExecutionOriginRef(origin).machineId };
+    }), [props.candidates]);
+    const machines = useServerScopedMachineRecords(targets);
     const knownMachines = React.useMemo(() => machines.filter((machine): machine is Machine => machine !== null), [machines]);
-    // Heartbeats mutate retained records in place. The canonical deadline clock re-reads those
-    // records before any grace expiry; plugin provenance never becomes a liveness clock.
+    // Presented rows share the admitted Machine's activity clock. The canonical
+    // deadline owner reschedules continuing beats without rebuilding provenance.
     const nowMs = useMachinePresenceNowMs(knownMachines);
     const groups = React.useMemo(() => buildOriginGroups(props.candidates, props.machineCandidates, machines),
         [props.candidates, props.machineCandidates, machines, nowMs]);
@@ -202,6 +245,7 @@ export type PluginMachineExecutionOriginPresentation = Readonly<{
     selected: boolean;
     /** A chosen Machine that cannot run this plugin's operations now (offline, unreachable, rejected). */
     unavailable?: boolean;
+    needsPerson?: boolean;
     presence?: 'offline';
     /** Happier picked this Machine (nothing is pinned on this device); choosing one pins it. */
     automatic?: boolean;
@@ -240,11 +284,13 @@ export function resolvePluginMachineExecutionOriginPresentation(
             unavailable: selection.state.kind === 'unavailable'
                 || !selectedCandidate
                 || !isPluginMachineExecutionOriginCandidateSelectable(selectedCandidate),
+            needsPerson: !selection.loading && (selection.state.kind === 'unavailable' || machine?.availability === 'offline'),
         };
     }
     if (selection.state.kind === 'conflict') {
         return {
             title: t('common.warning'),
+            needsPerson: true,
             detail: selection.state.reasons.map(originReasonDetail).join(' · '),
             selected: false,
             unavailable: false,
@@ -264,10 +310,13 @@ export function resolvePluginMachineExecutionOriginPresentation(
             : t('settingsPlugins.targetSelection.selectionRequired'),
         selected: false,
         unavailable: false,
+        needsPerson: true,
     };
 }
 
 export function PluginMachineExecutionOriginSelectorView(props: Readonly<{
+    /** Identifies the page-owned picker; nested unrelated selectors keep local presentation. */
+    pluginId?: string;
     selection: PluginMachineExecutionOriginSelectionV1;
     testIDPrefix?: string;
     /** Contextual label for the machine scope this selector presents. */
@@ -275,14 +324,23 @@ export function PluginMachineExecutionOriginSelectorView(props: Readonly<{
     presentation?: 'section' | 'chip';
     /**
      * A chip in a phone's navigation header, where the page title and the page's own action have the
-     * room's priority: the chip is its glyph (with the offline dot and the open caret) and its accessible
-     * name carries the Machine and how it was chosen. The full name and the choice stay in the picker.
+     * room's priority: it names the Machine like every Machine chip, without the quiet "Auto" word; how
+     * it was chosen stays in its accessible hint and in the picker (owner 11-10: the picker keeps its label).
      */
     compact?: boolean;
+    rail?: boolean;
     machineCandidates?: readonly MachineAdministrationCandidateV1[];
 }>) {
     const { theme } = useUnistyles();
-    const [pickerOpen, setPickerOpen] = React.useState(false);
+    const localPickerState = React.useState(false);
+    const pagePickerState = React.useContext(PluginOriginPickerStateContext);
+    const toolbarFit = React.useContext(PluginMachineExecutionChipFitContext);
+    const railFit = toolbarFit && 'rail' in toolbarFit ? toolbarFit : undefined;
+    const rail = railFit !== undefined;
+    const publishLeading = railFit?.publishLeading;
+    const [menuAnchor, setMenuAnchor] = React.useState<React.RefObject<unknown> | undefined>();
+    const pagePicker = pagePickerState?.pluginId === props.pluginId ? pagePickerState : null;
+    const [pickerOpen, setPickerOpen] = pagePicker ? pagePicker.state : localPickerState;
     const [settlementError, setSettlementError] = React.useState<string | null>(null);
     const [pendingApproval, setPendingApproval] = React.useState<PluginExecutionOriginPreferenceApproval | null>(null);
     const settleSelection = React.useCallback(async (
@@ -328,6 +386,27 @@ export function PluginMachineExecutionOriginSelectorView(props: Readonly<{
     // A remembered Machine that cannot answer stays the choice: the list marks its row, not a stand-in.
     const storedTarget = props.selection.storedTarget
         ?? (props.selection.state.kind === 'unavailable' ? props.selection.state.storedTarget : null);
+    const selectedTarget = storedTarget ?? (selectedOrigin ? { serverIdentityId: selectedOrigin.serverIdentityId,
+        machineId: getPluginMachineExecutionOriginRef(selectedOrigin).machineId } : null);
+    // Administration owns selected demand independently of this header. Only
+    // additional presented rows belong to the open picker.
+    const sourceTargets = readPluginPresentedExecutionOriginProjectionTargets(pickerOpen ? props.selection.candidates : [])
+        .filter(target => !selectedTarget || target.serverIdentityId !== selectedTarget.serverIdentityId
+            || target.machineId !== selectedTarget.machineId);
+    const sourceTargetsKey = JSON.stringify(sourceTargets);
+    // The canonical selected/presented set, not candidate object identity or
+    // ordering, changes this open picker's acquisition question.
+    const presentedTargets = React.useMemo(() => sourceTargets,
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [sourceTargetsKey]);
+    const presentPageTargets = pagePicker?.presentTargets;
+    React.useLayoutEffect(() => {
+        presentPageTargets?.(presentedTargets);
+        // No unmount withdrawal: the page-owned open intent survives header
+        // replacement. Closing the picker or retiring the page releases it.
+    }, [presentPageTargets, presentedTargets]);
+    const projectionDemands = pickerOpen
+        ? <PluginPresentedExecutionOriginProjectionDemand key={props.pluginId} targets={presentedTargets} /> : null;
     const isChosenRow = (machine: PresentedPluginOrigin) => selectedOrigin
         ? exactOriginsEqual(selectedOrigin, machine.origin)
         : storedTarget !== null && storedTarget !== undefined
@@ -337,11 +416,36 @@ export function PluginMachineExecutionOriginSelectorView(props: Readonly<{
     const groupTitle = props.groupTitle ?? t('settingsProviders.detail.targetMachine');
     const clearAccessibilityScope = props.groupTitle ?? t('settingsPlugins.executionOriginTitle');
 
+    const canChoose = hasCandidates || hasChoice;
+    const canChangeOrigin = hasCandidates && props.selection.state.kind !== 'unavailable';
+    const menuMeta = !rail ? '' : [current.titleParts?.name ?? current.title,
+        current.automatic ? t('settingsPlugins.surfaces.runOnAuto') : null].filter(Boolean).join(' · ');
+    const leading = React.useMemo(() => publishLeading && !current.needsPerson && !props.selection.loading && canChoose
+        ? {
+            item: { id: 'plugin-execution', label: t('settingsPlugins.surfaces.runOnMenu'), icon: 'desktop' as const, meta: `${menuMeta} ›` },
+            onSelect: (anchor?: React.RefObject<unknown>) => { setMenuAnchor(anchor); setPickerOpen(true); },
+        }
+        : undefined, [canChoose, current.needsPerson, menuMeta, props.selection.loading, publishLeading, setPickerOpen]);
+    React.useLayoutEffect(() => {
+        publishLeading?.(leading);
+        return () => publishLeading?.(undefined);
+    }, [leading, publishLeading]);
+
     if (props.presentation === 'chip') {
-        return <><SelectionListFilterChip filter={{
+        const valueLabel = rail && current.needsPerson
+            ? current.presence === 'offline' ? t('settingsPlugins.surfaces.runOnMachineOffline')
+                : storedTarget ? current.title : t('settingsPlugins.surfaces.runOnAutoUnavailable')
+            : props.selection.state.kind === 'unavailable' && !hasChoice ? undefined : current.titleParts?.name ?? current.title;
+        // No Machine to name, remembered or to choose: a chip would be a control with nothing to say or do.
+        const showsChip = rail ? current.needsPerson || pickerOpen
+            : valueLabel !== undefined || hasCandidates || Boolean(storedTarget);
+        return <>{projectionDemands}{showsChip ? <SelectionListFilterChip {...(toolbarFit && 'compact' in toolbarFit ? { compactSuffix: toolbarFit } : {})}
+            {...(rail && !current.needsPerson ? { externalAnchor: menuAnchor } : {})} filter={{
             id: 'plugin-execution',
+            open: pickerOpen,
+            onOpenChange: setPickerOpen,
             label: groupTitle,
-            valueLabel: current.titleParts?.name ?? current.title,
+            valueLabel,
             ...(current.titleParts?.hint ? { valueQualifier: current.titleParts.hint } : {}),
             // Picked for the viewer: named like a choice, with one quiet word that it was picked, so an
             // explicit pin (no word) and an unavailable pin (the offline dot) each read as themselves.
@@ -350,13 +454,12 @@ export function PluginMachineExecutionOriginSelectorView(props: Readonly<{
                 accessibilityHint: t('settingsPlugins.surfaces.runOnAutoHint'),
             } : {}),
             icon: <Icon name="desktop" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />,
-            ...(props.compact ? { iconOnly: true } : {}),
             muted: !current.selected,
             // Plugin availability does not establish Machine presence; an unknown Machine keeps no dot.
-            ...(current.presence ? { presence: current.presence } : {}),
+            ...(rail && current.needsPerson ? { presence: 'attention' as const } : current.presence ? { presence: current.presence } : {}),
             ...(current.unavailable ? { accessibilityHint: current.detail } : {}),
             testID: props.testIDPrefix ? `${props.testIDPrefix}.chip` : undefined,
-            ...(hasCandidates || hasChoice ? {
+            ...(canChoose ? {
                 renderPopoverContent: ({ close, maxHeight }) => (
                     <>
                     <PluginOriginPickerGroups candidates={props.selection.candidates} machineCandidates={machineCandidates}>
@@ -396,29 +499,31 @@ export function PluginMachineExecutionOriginSelectorView(props: Readonly<{
                     </>
                 ),
             } : {}),
-        }} />{pendingApproval ? <PluginOriginApprovalNotice key={pendingApproval.approval.artifactId} pending={pendingApproval} presentation="inline"
+        }} /> : null}{pendingApproval ? <PluginOriginApprovalNotice key={pendingApproval.approval.artifactId} pending={pendingApproval} presentation="inline"
             testID={props.testIDPrefix ? `${props.testIDPrefix}.approvalPending` : undefined}
             onFinished={finishApproval} onScopeChanged={dismissApproval} /> : null}</>;
     }
 
     return (
         <>
+            {projectionDemands}
             <ItemGroup title={groupTitle}>
                 {pendingApproval ? <PluginOriginApprovalNotice key={pendingApproval.approval.artifactId} pending={pendingApproval} presentation="row"
                     testID={props.testIDPrefix ? `${props.testIDPrefix}.approvalPending` : undefined}
                     onFinished={finishApproval} onScopeChanged={dismissApproval} /> : null}
+                {/* A destination row: its value and a chevron (lab cplugins G2). When no Machine can run the plugin the
+                    row only gives the reason; there is nothing to change to. */}
                 <Item
                     testID={currentTestID}
                     title={current.title}
                     subtitle={[current.subtitle, current.automatic ? `${t('settingsPlugins.surfaces.runOnAutoHint')} · ${current.detail}` : current.detail].filter(Boolean).join('\n')}
                     subtitleLines={0}
-                    detail={hasCandidates ? t('common.change') : undefined}
                     selected={current.selected}
-                    mode={hasCandidates ? 'interactive' : 'info'}
-                    showChevron={hasCandidates}
-                    accessibilityExpanded={hasCandidates ? pickerOpen : undefined}
-                    accessibilityHint={hasCandidates ? t('common.change') : undefined}
-                    onPress={hasCandidates ? () => setPickerOpen((open) => !open) : undefined}
+                    mode={canChangeOrigin ? 'interactive' : 'info'}
+                    showChevron={canChangeOrigin}
+                    accessibilityExpanded={canChangeOrigin ? pickerOpen : undefined}
+                    accessibilityHint={canChangeOrigin ? t('common.change') : undefined}
+                    onPress={canChangeOrigin ? () => setPickerOpen((open) => !open) : undefined}
                 />
                 {hasChoice ? (
                     <Item

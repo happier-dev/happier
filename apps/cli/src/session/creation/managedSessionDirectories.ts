@@ -1,8 +1,11 @@
+import type { ApiMachineClient } from '@/api/apiMachine';
+import { prepareManagedSessionDirectoryRemovalAsMember } from './memberSessionDirectoryRemoval';
 import { createHash } from 'node:crypto';
 import { lstat, rename, rm } from 'node:fs/promises';
 import { posix, win32 } from 'node:path';
 import { z } from 'zod/mini';
 import type { StopSessionResult } from '@happier-dev/protocol';
+import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
@@ -16,10 +19,20 @@ import {
   type ProtectedLocalStateOptions,
 } from '@/utils/fs/protectedLocalState';
 import { realpathWithAbsentSuffix } from '@/utils/path/physicalAncestorPath';
-import { canonicalAbsolutePathsEqual, isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
+import { canonicalAbsolutePathsEqual, isCanonicalAbsolutePathInsideRoot, resolveCanonicalAbsolutePath } from '@/utils/path/expandHomeDirPath';
 import { isTerminalHostPhysicallyRetiredStopResult } from '@/daemon/sessions/stopSessionContract';
 import { SessionCreationCorrespondenceConflictError } from '@/api/session/sessionCreationCorrespondenceConflictError';
 import { renameStoragePathNoReplace } from '@/storage/trash/renameStoragePath';
+import { ensureExactUidDirectoryAccess, grantExactUidPathAccess, removeUnixPathTree, withPinnedUnixDirectory } from '@/utils/fs/unixPathAccess';
+import type { WorkspaceMaterializedEntryAccess } from '@/scm/workspace/workspaceExportStaging/promoteStagedWorkspace';
+import type { StorageWorktreeRemovalContext } from '@/storage/worktrees/storageWorktreeOperations';
+import type { ProjectFiniteActionRuntime } from '@/workspaces/projectSetup/projectFiniteAction';
+import type { RpcHandlerContext } from '@/api/rpc/types';
+import type { ProjectCheckoutRemoval } from '@/workspaces/projectSetup/projectCheckoutRemoval';
+import type { PreparedMemberSessionDirectoryRemoval } from './memberSessionDirectoryRemoval';
+import type { MemberWorkspaceReadServices } from '@/workspaces/activation/memberWorkspaceSource';
+import { createMemberWorkspaceReadSource } from '@/workspaces/activation/memberWorkspaceSource';
+import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
 
 const RecordSchema = z.strictObject({
   v: z.literal(1),
@@ -27,6 +40,10 @@ const RecordSchema = z.strictObject({
   sessionCreationTag: z.nullable(z.string().check(z.minLength(1))),
   operationId: z.nullable(z.string().check(z.minLength(1))),
   sessionId: z.nullable(z.string().check(z.minLength(1))),
+  payloadPlacement: z.optional(z.strictObject({
+    root: z.string().check(z.minLength(1)),
+    agentUid: z.number().check(z.int(), z.gte(1)),
+  })),
   committed: z.optional(z.boolean()),
   pendingRemoval: z.optional(z.boolean()),
   inTrash: z.optional(z.strictObject({ payloadPath: z.string().check(z.minLength(1)) })),
@@ -39,18 +56,42 @@ const RecordSchema = z.strictObject({
 }));
 const StoredRecordSchema = createStoredReadSchema(RecordSchema);
 export type ManagedSessionDirectoryRecord = z.infer<typeof RecordSchema>;
+export type ManagedSessionDirectoryPayloadPlacement = NonNullable<ManagedSessionDirectoryRecord['payloadPlacement']>;
 export type ManagedSessionDirectoryAllocation = Readonly<{ allocationId: string; directory: string }>;
 export type ManagedSessionDirectoryEntry = ManagedSessionDirectoryAllocation & ManagedSessionDirectoryRecord;
 export type ManagedSessionDirectoryResolution =
   | ({ ok: true; created?: boolean } & ManagedSessionDirectoryAllocation)
   | { ok: false; errorCode: 'SESSION_DIRECTORY_MISSING' };
 type StopSession = (sessionId: string) => Promise<StopSessionResult>;
+const MANAGED_DIRECTORY_NAME = 'session-directories';
+const ALLOCATION_ID = /^[a-f0-9]{64}$/u;
+
+/** Browse classification across retained stack roots; never authorization for filesystem effects. */
+export function isManagedSessionDirectoryPath(directory: string): boolean {
+  const platform = win32.parse(directory).root.length > 1 ? 'win32' : process.platform;
+  const canonical = resolveCanonicalAbsolutePath(directory, { platform });
+  if (!canonical) return false;
+  const segments = canonical.comparisonKey.split(/[\\/]/u);
+  return segments.some((segment, index) => segment === MANAGED_DIRECTORY_NAME && ALLOCATION_ID.test(segments[index + 1] ?? ''));
+}
 
 function absent(error: unknown): boolean {
   return error !== null && typeof error === 'object' && 'code' in error && error.code === 'ENOENT';
 }
 function conflict(): Error {
   return new SessionCreationCorrespondenceConflictError();
+}
+function managedDirectoryAllocation(root: string, identity: string, platform: NodeJS.Platform): ManagedSessionDirectoryAllocation {
+  const allocationId = createHash('sha256').update(identity).digest('hex');
+  return { allocationId, directory: (platform === 'win32' ? win32 : posix).join(root, allocationId) };
+}
+
+/** Predicts an admitted destination; the materialization owner alone creates it. */
+export function predictManagedSessionCreationDirectory(input: Readonly<{
+  root: string; sessionCreationTag: string; platform?: NodeJS.Platform;
+}>): ManagedSessionDirectoryAllocation {
+  if (!input.sessionCreationTag.trim()) throw conflict();
+  return managedDirectoryAllocation(input.root, `creation:${input.sessionCreationTag}`, input.platform ?? process.platform);
 }
 const missing = (): ManagedSessionDirectoryResolution => ({ ok: false, errorCode: 'SESSION_DIRECTORY_MISSING' });
 export class ManagedSessionDirectoryTrashError extends Error {
@@ -65,23 +106,28 @@ export function createManagedSessionDirectories(input: Readonly<{
   activeServerDir?: string;
   platform?: NodeJS.Platform;
   protection?: ProtectedLocalStateOptions;
+  /** Already admitted native identity and Workspace root; ownership records stay private. */
+  payloadPlacement?: ManagedSessionDirectoryPayloadPlacement;
+  nativeOperationRuntime?: Pick<ApiMachineClient, 'prepareNativeOperation' | 'readMemberFolderOwner'>;
+  resolveProjectRuntime?: (ingress: RpcHandlerContext) => Promise<ProjectFiniteActionRuntime | null>;
 }> = {}) {
   const platform = input.platform ?? process.platform;
   const paths = platform === 'win32' ? win32 : posix;
-  const root = paths.join(input.activeServerDir ?? configuration.activeServerDir, 'session-directories');
+  const root = paths.join(input.activeServerDir ?? configuration.activeServerDir, MANAGED_DIRECTORY_NAME);
   const owners = paths.join(root, '.owners');
   const protection: ProtectedLocalStateOptions = { ...input.protection, authority: 'owned' };
   const allocation = (identity: string): ManagedSessionDirectoryAllocation => {
-    const allocationId = createHash('sha256').update(identity).digest('hex');
-    return { allocationId, directory: paths.join(root, allocationId) };
+    return managedDirectoryAllocation(input.payloadPlacement?.root ?? root, identity, platform);
   };
+  const recordedAllocation = (allocationId: string, record: ManagedSessionDirectoryRecord): ManagedSessionDirectoryAllocation => ({
+    allocationId, directory: paths.join(record.payloadPlacement?.root ?? root, allocationId),
+  });
   const recordPath = (allocationId: string) => {
-    if (!/^[a-f0-9]{64}$/u.test(allocationId)) throw new Error('Invalid managed allocation id');
+    if (!ALLOCATION_ID.test(allocationId)) throw new Error('Invalid managed allocation id');
     return paths.join(owners, `${allocationId}.json`);
   };
   const prepareForCreation = ({ sessionCreationTag }: Readonly<{ sessionCreationTag: string }>) => {
-    if (!sessionCreationTag.trim()) throw conflict();
-    return allocation(`creation:${sessionCreationTag}`);
+    return predictManagedSessionCreationDirectory({ root: input.payloadPlacement?.root ?? root, sessionCreationTag, platform });
   };
   const prepareForHandoff = ({ operationId }: Readonly<{ operationId: string }>) => {
     if (!operationId.trim()) throw conflict();
@@ -127,39 +173,92 @@ export function createManagedSessionDirectories(input: Readonly<{
       const allocationId = name.slice(0, -5);
       try {
         const record = await readRecord(allocationId);
-        if (record && (options.includeTrashed || !record.inTrash)) result.push({ ...record, allocationId, directory: paths.join(root, allocationId) });
+        if (record && (options.includeTrashed || !record.inTrash)) result.push({ ...record, ...recordedAllocation(allocationId, record) });
       } catch (error) {
         logger.warn('[MANAGED SESSION DIRECTORY] Ownership record unavailable', { allocationId, error });
       }
     }
     return result;
   };
-  const assertContained = async (target: ManagedSessionDirectoryAllocation): Promise<void> => {
+  const assertContained = async (target: ManagedSessionDirectoryAllocation, placement?: ManagedSessionDirectoryPayloadPlacement): Promise<boolean> => {
     recordPath(target.allocationId);
     await lstat(root);
     await ensureProtectedLocalStateDirectory(root, { ...protection, createIfMissing: false });
+    const payloadRoot = placement?.root ?? root;
+    const rootInfo = await lstat(payloadRoot);
+    if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink()) throw new Error('Managed allocation root must be a directory, never a symlink');
+    let payloadExists = false;
     try {
       const stats = await lstat(target.directory);
       if (stats.isSymbolicLink() || !stats.isDirectory()) throw new Error('Managed allocation must be a directory, never a symlink');
+      payloadExists = true;
     } catch (error) { if (!absent(error)) throw error; }
     const [physicalRoot, physicalDirectory] = await Promise.all([
-      realpathWithAbsentSuffix(root), realpathWithAbsentSuffix(target.directory),
+      realpathWithAbsentSuffix(payloadRoot), realpathWithAbsentSuffix(target.directory),
     ]);
     if (canonicalAbsolutePathsEqual(physicalRoot, physicalDirectory)
       || !isCanonicalAbsolutePathInsideRoot(physicalRoot, physicalDirectory, { platform })) {
       throw new Error('Managed allocation is outside its protected root');
     }
+    return payloadExists;
+  };
+  const protectPayload = async (target: ManagedSessionDirectoryAllocation, placement?: ManagedSessionDirectoryPayloadPlacement, createIfMissing = true) => {
+    if (placement && platform === 'linux') {
+      await ensureExactUidDirectoryAccess({ path: target.directory, uid: placement.agentUid, createIfMissing });
+      return;
+    }
+    await ensureProtectedLocalStateDirectory(target.directory, { ...protection, createIfMissing });
+    if (placement) await grantExactUidPathAccess({ path: target.directory, uid: placement.agentUid,
+      access: 'rwx', directory: true, inherit: true });
+  };
+  const prepareSeed = async (allocationId: string) => {
+    const record = await readRecord(allocationId);
+    if (!record) throw conflict();
+    const target = recordedAllocation(allocationId, record);
+    const uid = record.payloadPlacement?.agentUid;
+    const prepareEntryAccess: WorkspaceMaterializedEntryAccess | undefined = uid === undefined ? undefined : async ({ path, directory, pinnedRoot }) => {
+      const grant = pinnedRoot ? pinnedRoot.grantExactUidPathAccess : grantExactUidPathAccess;
+      await grant({ path: pinnedRoot ? paths.relative(pinnedRoot.path, path) : path, uid, directory, access: 'owner', preservePermissions: true,
+        ...(directory ? { inherit: true } : {}) });
+    };
+    return { ...target, prepareEntryAccess, restoreProtection: async () => {
+      // Promotion replaces the leaf of this already admitted allocation.
+      await assertContained(target, record.payloadPlacement);
+      await protectPayload(target, record.payloadPlacement, false);
+    } };
+  };
+  const withdrawFailedAllocation = async (allocationId: string, removePayload: boolean): Promise<void> => {
+    try {
+      if (removePayload) await removeAllocation(allocationId);
+      else await removeProtectedLocalStateFile(recordPath(allocationId), protection);
+    } catch (error) {
+      logger.warn('[MANAGED SESSION DIRECTORY] Failed allocation cleanup', { allocationId, error });
+    }
+  };
+  const protectNewAllocation = async (target: ManagedSessionDirectoryAllocation, record: ManagedSessionDirectoryRecord, created: boolean) => {
+    let mayHaveCreatedPayload = false;
+    try {
+      mayHaveCreatedPayload = !await assertContained(target, record.payloadPlacement);
+      await protectPayload(target, record.payloadPlacement);
+    } catch (error) {
+      if (created) await withdrawFailedAllocation(target.allocationId, mayHaveCreatedPayload);
+      throw error;
+    }
+    return { ...target, created };
   };
   const materializeForFreshSpawn = async (request: Readonly<{ sessionCreationTag: string }>) => {
-    const target = prepareForCreation(request);
-    const created = await publishRecord(target, {
+    const prepared = prepareForCreation(request);
+    const proposed: ManagedSessionDirectoryRecord = {
       v: 1, origin: 'creation', sessionCreationTag: request.sessionCreationTag, operationId: null, sessionId: null,
-    });
-    const record = await readRecord(target.allocationId);
+      ...(input.payloadPlacement ? { payloadPlacement: input.payloadPlacement } : {}),
+    };
+    const created = await publishRecord(prepared, proposed);
+    const record = created ? proposed : await readRecord(prepared.allocationId);
     if (!record || record.origin !== 'creation' || record.sessionCreationTag !== request.sessionCreationTag || record.sessionId !== null || record.pendingRemoval || record.inTrash) throw conflict();
-    await assertContained(target);
-    await ensureProtectedLocalStateDirectory(target.directory, protection);
-    return { ...target, created };
+    if (input.payloadPlacement && (!record.payloadPlacement
+      || !canonicalAbsolutePathsEqual(record.payloadPlacement.root, input.payloadPlacement.root)
+      || record.payloadPlacement.agentUid !== input.payloadPlacement.agentUid)) throw conflict();
+    return protectNewAllocation(recordedAllocation(prepared.allocationId, record), record, created);
   };
   const bind = async ({ allocationId, sessionId }: Readonly<{ allocationId: string; sessionId: string }>) => {
     if (!sessionId.trim()) throw conflict();
@@ -180,18 +279,22 @@ export function createManagedSessionDirectories(input: Readonly<{
       // The path selects one candidate; only its protected owner record can
       // establish authority. Resume does not scan unrelated allocations.
       const allocationId = paths.basename(request.path).toLowerCase();
-      const directory = paths.join(root, allocationId);
-      if (/^[a-f0-9]{64}$/u.test(allocationId) && canonicalAbsolutePathsEqual(directory, request.path)) {
+      if (/^[a-f0-9]{64}$/u.test(allocationId)) {
         await protectExistingOwnerDirectories();
         const candidate = await readRecord(allocationId);
-        if (candidate && !candidate.pendingRemoval && !candidate.inTrash
+        const target = candidate ? recordedAllocation(allocationId, candidate) : null;
+        if (candidate && target && canonicalAbsolutePathsEqual(target.directory, request.path)
+          && (!input.payloadPlacement || (candidate.payloadPlacement
+            && canonicalAbsolutePathsEqual(candidate.payloadPlacement.root, input.payloadPlacement.root)
+            && candidate.payloadPlacement.agentUid === input.payloadPlacement.agentUid))
+          && !candidate.pendingRemoval && !candidate.inTrash
           && (candidate.sessionId === request.sessionId || (candidate.sessionId === null && candidate.origin === 'creation'
             && candidate.sessionCreationTag === request.sessionCreationTag))) {
-          record = { ...candidate, allocationId, directory };
+          record = { ...candidate, ...target };
         }
       }
       if (record) {
-        await assertContained(record);
+        await assertContained(record, record.payloadPlacement);
       }
     } catch (error) {
       logger.warn('[MANAGED SESSION DIRECTORY] Ownership could not be established', { sessionId: request.sessionId, error });
@@ -207,9 +310,7 @@ export function createManagedSessionDirectories(input: Readonly<{
       // Repair its owned protection without discarding files. Protection
       // failures are spawn failures, never a false missing-folder notice.
       try {
-        await ensureProtectedLocalStateDirectory(record.directory, {
-          ...protection, createIfMissing: request.approvedNewDirectoryCreation === true,
-        });
+        await protectPayload(record, record.payloadPlacement, request.approvedNewDirectoryCreation === true);
       } catch (error) {
         if (absent(error)) return missing();
         throw error;
@@ -218,22 +319,26 @@ export function createManagedSessionDirectories(input: Readonly<{
     }
     if (request.approvedNewDirectoryCreation !== true || !request.resumeRequestId?.trim()) return missing();
     const sessionCreationTag = `resume:${request.sessionId}:${request.resumeRequestId}`;
-    const target = prepareForCreation({ sessionCreationTag });
-    const existing = await readRecord(target.allocationId);
-    if (existing && (existing.pendingRemoval || existing.inTrash || (existing.sessionId !== null && existing.sessionId !== request.sessionId))) return missing();
+    const prepared = prepareForCreation({ sessionCreationTag });
+    const existing = await readRecord(prepared.allocationId);
+    const target = existing ? recordedAllocation(prepared.allocationId, existing) : prepared;
+    if (existing && (existing.pendingRemoval || existing.inTrash || (existing.sessionId !== null && existing.sessionId !== request.sessionId)
+      || input.payloadPlacement && (!existing.payloadPlacement
+        || !canonicalAbsolutePathsEqual(existing.payloadPlacement.root, input.payloadPlacement.root)
+        || existing.payloadPlacement.agentUid !== input.payloadPlacement.agentUid))) return missing();
     const created = !existing
       ? (await materializeForFreshSpawn({ sessionCreationTag })).created
       : false;
     if (existing) {
-      await assertContained(target);
-      await ensureProtectedLocalStateDirectory(target.directory, protection);
+      await assertContained(target, existing.payloadPlacement);
+      await protectPayload(target, existing.payloadPlacement);
     }
     try {
       await bind({ allocationId: target.allocationId, sessionId: request.sessionId });
     } catch (error) {
       // No spawn can consume this new replacement until preparation returns.
       // Preserve older allocations; compensate only the allocation made here.
-      if (created) await removeAllocation(target.allocationId);
+      if (created) await withdrawFailedAllocation(target.allocationId, true);
       throw error;
     }
     return { ok: true, ...target, created };
@@ -245,30 +350,62 @@ export function createManagedSessionDirectories(input: Readonly<{
       if (record) await writeRecord(allocationId, { ...record, pendingRemoval: true });
     } catch (recordError) {
       logger.warn('[MANAGED SESSION DIRECTORY] Could not persist pending removal', { allocationId, error: recordError });
+      throw recordError;
     }
   };
   const removeAllocation = async (allocationId: string, options: Readonly<{
     beforeEffect?: () => Promise<void>; throwOnFailure?: boolean; removeDirectory?: () => Promise<void>;
+    removalContext?: StorageWorktreeRemovalContext;
   }> = {}): Promise<void> => {
     try {
       const record = await readRecord(allocationId);
       if (!record) return;
-      const target = { allocationId, directory: paths.join(root, allocationId) };
+      const target = recordedAllocation(allocationId, record);
       if (record.inTrash) {
         const info = await lstat(record.inTrash.payloadPath);
         if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('Managed allocation must be a directory, never a symlink');
-      } else await assertContained(target);
-      // Node owns transient filesystem retries; prolonged locks remain durable pending removals.
+      } else if (!record.payloadPlacement || !options.removalContext) await assertContained(target, record.payloadPlacement);
+      // Filesystem locks remain durable pending removals for the cleanup owner to retry.
       await options.beforeEffect?.();
-      if (options.removeDirectory) await options.removeDirectory();
-      else await rm(record.inTrash?.payloadPath ?? target.directory, { recursive: true, force: true, maxRetries: 1 });
-      await removeProtectedLocalStateFile(recordPath(allocationId), protection);
+      const prepared = !record.inTrash && options.removalContext
+        ? await prepareBoundRemoval(target.directory, record.payloadPlacement, options.removalContext) : undefined;
+      try {
+        const payloadPath = record.inTrash?.payloadPath ?? target.directory;
+        if (prepared?.member) await prepared.member.remove();
+        else if (record.payloadPlacement && platform === 'linux') await removeUnixPathTree(payloadPath);
+        else if (options.removeDirectory) await options.removeDirectory();
+        else await rm(payloadPath, { recursive: true, force: true });
+        await removeProtectedLocalStateFile(recordPath(allocationId), protection);
+        prepared?.removal.settle('deleted');
+      } finally { await prepared?.member?.dispose(); }
     } catch (error) {
       // Storage has its own per-item receipt/re-check path; a rejected approval
       // re-check must not turn an untouched allocation into a pending removal.
       if (options.throwOnFailure) throw error;
       await markPendingRemoval(allocationId, error);
     }
+  };
+  const prepareRemoval = async (directory: string, removalContext: StorageWorktreeRemovalContext,
+    member?: Pick<ProjectFiniteActionRuntime, 'requesterIdentity' | 'agentIsolation'>) => {
+    if (!input.resolveProjectRuntime) throw Object.assign(new Error('project_setup_operation_unavailable'), { code: 'project_setup_operation_unavailable' });
+    const runtime = await input.resolveProjectRuntime(removalContext.ingress);
+    if (!runtime) throw Object.assign(new Error('project_setup_operation_unavailable'), { code: 'project_setup_operation_unavailable' });
+    const { prepareProjectCheckoutRemoval } = await import('@/workspaces/projectSetup/projectCheckoutRemoval');
+    return prepareProjectCheckoutRemoval({ runtime: member ? { ...runtime, ...member } : runtime, ...removalContext, worktreePath: directory });
+  };
+  const prepareBoundRemoval = async (directory: string, placement: ManagedSessionDirectoryPayloadPlacement | undefined,
+    removalContext: StorageWorktreeRemovalContext) => {
+    if (!placement) return { removal: await prepareRemoval(directory, removalContext), member: undefined };
+    // The retained allocation already selected member execution. Its native
+    // owner handles an unavailable binding without falling back to daemon IO.
+    let removal: ProjectCheckoutRemoval | undefined;
+    const member = await prepareManagedSessionDirectoryRemovalAsMember({ nativeOperationRuntime: input.nativeOperationRuntime,
+      ingress: removalContext.ingress, operation: removalContext.operation, directory, prepareRemoval: async (reads, nativeRuntime) => {
+        await runWithWorkspaceSource(createMemberWorkspaceReadSource(reads, placement.root), async () => {
+          removal = await prepareRemoval(directory, removalContext, nativeRuntime);
+        });
+      } });
+    return { removal: removal!, member };
   };
   const removeSessionRecords = async (sessionId: string, records: readonly ManagedSessionDirectoryEntry[], stopSession: StopSession) => {
     if (!records.length) return;
@@ -286,30 +423,68 @@ export function createManagedSessionDirectories(input: Readonly<{
   const removeForSession = async ({ sessionId, stopSession }: Readonly<{ sessionId: string; stopSession: StopSession }>) => {
     let records: readonly ManagedSessionDirectoryEntry[];
     try { records = (await listRecords({ includeTrashed: true })).filter(record => record.sessionId === sessionId); }
-    catch (error) { logger.warn('[MANAGED SESSION DIRECTORY] Removal inventory unavailable', { sessionId, error }); return; }
+    catch (error) { logger.warn('[MANAGED SESSION DIRECTORY] Removal inventory unavailable', { sessionId, error }); throw error; }
     await removeSessionRecords(sessionId, records, stopSession);
   };
-  const removeUnboundCreation = async ({ allocationId }: Readonly<{ allocationId: string }>) => {
-    const record = await readRecord(allocationId);
-    if (record?.origin === 'creation' && record.sessionId === null) await removeAllocation(allocationId);
-  };
-  const retryPendingRemovals = async ({ stopSession }: Readonly<{ stopSession: StopSession }>) => {
-    const records = (await listRecords({ includeTrashed: true })).filter(record => record.pendingRemoval === true);
-    for (const sessionId of new Set(records.flatMap(record => record.sessionId ? [record.sessionId] : []))) {
-      await removeSessionRecords(sessionId, records.filter(record => record.sessionId === sessionId), stopSession);
+  /** Captures teardown and native effects while the original Session authority exists. */
+  const prepareForSessionDeletion = async (request: Readonly<{
+    sessionId: string; removalContext: StorageWorktreeRemovalContext;
+    sessionMetadata?: Readonly<Record<string, unknown>> | null;
+    prepareMemberDirectory(directory: string, prepareRemoval: (reads: MemberWorkspaceReadServices) => Promise<void>): Promise<PreparedMemberSessionDirectoryRemoval>;
+  }>) => {
+    const records = (await listRecords({ includeTrashed: true })).filter(record => record.sessionId === request.sessionId);
+    if (records.length === 0 && readSessionDirectoryKind(request.sessionMetadata) === 'managed') {
+      throw Object.assign(new Error('Managed Session directory ownership is unavailable'), { code: 'session_directory_unavailable' });
     }
-    for (const record of records) if (record.sessionId === null) await removeAllocation(record.allocationId);
+    const removals: ProjectCheckoutRemoval[] = [];
+    const effects: PreparedMemberSessionDirectoryRemoval[] = [];
+    try { for (const record of records) {
+      const directory = record.inTrash?.payloadPath ?? record.directory;
+      if (record.payloadPlacement) {
+        const effect = await request.prepareMemberDirectory(directory, async reads => {
+          // The callback crosses the member pipe, so bind its read source here.
+          const source = createMemberWorkspaceReadSource(reads, record.payloadPlacement!.root);
+          await runWithWorkspaceSource(source, async () => {
+            const removal = record.inTrash ? undefined : await prepareRemoval(directory, request.removalContext);
+            if (removal) removals.push(removal);
+          });
+        });
+        effects.push({ remove: async () => {
+          await effect.remove();
+          await removeProtectedLocalStateFile(recordPath(record.allocationId), protection);
+        }, dispose: () => effect.dispose() });
+      } else {
+        if (!record.inTrash) await assertContained(record);
+        else {
+          const info = await lstat(directory);
+          if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('Managed allocation must be a directory, never a symlink');
+        }
+        const removal = record.inTrash ? undefined : await prepareRemoval(directory, request.removalContext);
+        if (removal) removals.push(removal);
+        effects.push({ remove: async () => {
+          await rm(directory, { recursive: true, force: true });
+          await removeProtectedLocalStateFile(recordPath(record.allocationId), protection);
+        }, dispose: async () => {} });
+      }
+    } } catch (error) { await Promise.allSettled(effects.map(effect => effect.dispose())); throw error; }
+    return { async remove(): Promise<readonly ProjectCheckoutRemoval[]> {
+      for (const effect of effects) await effect.remove();
+      return removals;
+    }, async dispose(): Promise<void> { await Promise.all(effects.map(effect => effect.dispose())); } };
   };
   const allocateForHandoff = async (request: Readonly<{ operationId: string; sessionId: string }>) => {
     const target = prepareForHandoff(request);
-    const created = await publishRecord(target, {
+    const proposed: ManagedSessionDirectoryRecord = {
       v: 1, origin: 'handoff', sessionCreationTag: null, operationId: request.operationId, sessionId: request.sessionId,
-    });
-    const record = await readRecord(target.allocationId);
+      ...(input.payloadPlacement ? { payloadPlacement: input.payloadPlacement } : {}),
+    };
+    const created = await publishRecord(target, proposed);
+    const record = created ? proposed : await readRecord(target.allocationId);
     if (!record || record.origin !== 'handoff' || record.sessionId !== request.sessionId || record.pendingRemoval || record.inTrash) throw conflict();
-    await assertContained(target);
-    await ensureProtectedLocalStateDirectory(target.directory, protection);
-    return { ...target, created };
+    if (input.payloadPlacement && (!record.payloadPlacement
+      || !canonicalAbsolutePathsEqual(record.payloadPlacement.root, input.payloadPlacement.root)
+      || record.payloadPlacement.agentUid !== input.payloadPlacement.agentUid)) throw conflict();
+    return protectNewAllocation(recordedAllocation(target.allocationId, record), record, created);
   };
   const commitHandoff = async (request: Readonly<{ operationId: string; sessionId: string }>) => {
     const target = prepareForHandoff(request);
@@ -335,13 +510,20 @@ export function createManagedSessionDirectories(input: Readonly<{
     directory: string;
     sessionCreationTag?: string | null;
     existingSessionId?: string;
+    /** Stored correspondence from the daemon's resolved attach snapshot, never caller input. */
+    existingSessionCreationTag?: string | null;
     freshSessionCreation?: boolean;
     approvedNewDirectoryCreation?: boolean;
     resumeRequestId?: string;
   }>): Promise<ManagedSessionDirectoryResolution & { created?: boolean; directoryCreated?: boolean }> => {
     if (!request.existingSessionId || request.freshSessionCreation === true) {
       if (!request.sessionCreationTag) return missing();
+      if (request.existingSessionId && (!request.existingSessionCreationTag
+        || request.existingSessionCreationTag !== request.sessionCreationTag)) throw conflict();
       const target = await materializeForFreshSpawn({ sessionCreationTag: request.sessionCreationTag });
+      // A committed birth already owns this allocation even when the first
+      // runner is refused. Only an uncommitted creation may be rolled back.
+      if (request.existingSessionId) await bind({ allocationId: target.allocationId, sessionId: request.existingSessionId });
       return { ok: true, ...target, directoryCreated: target.created };
     }
     return await resolveForSession({
@@ -357,15 +539,22 @@ export function createManagedSessionDirectories(input: Readonly<{
     catch (error) { if (absent(error)) return; throw error; }
     throw new ManagedSessionDirectoryTrashError('restore_occupied');
   };
-  const retireToTrash = async ({ allocationId, payloadPath, beforeEffect }: Readonly<{
+  const movePayload = async (source: string, destination: string, placement: ManagedSessionDirectoryPayloadPlacement | undefined) => {
+    if (!placement || platform !== 'linux') return rename(source, destination);
+    return withPinnedUnixDirectory(paths.dirname(source), sourceParent =>
+      withPinnedUnixDirectory(paths.dirname(destination), destinationParent =>
+        rename(paths.join(sourceParent.path, paths.basename(source)), paths.join(destinationParent.path, paths.basename(destination)))));
+  };
+  const retireToTrash = async ({ allocationId, payloadPath, beforeEffect, removalContext }: Readonly<{
     allocationId: string; payloadPath: string; beforeEffect?: () => Promise<void>;
+    removalContext?: StorageWorktreeRemovalContext;
   }>) => {
     const record = await readRecord(allocationId);
     if (!record || record.pendingRemoval || (record.inTrash && !canonicalAbsolutePathsEqual(record.inTrash.payloadPath, payloadPath))) {
       throw new ManagedSessionDirectoryTrashError('owner_unavailable');
     }
-    const target = { allocationId, directory: paths.join(root, allocationId) };
-    await assertContained(target);
+    const target = recordedAllocation(allocationId, record);
+    await assertContained(target, record.payloadPlacement);
     const sourceInfo = await lstat(target.directory).catch(error => { if (absent(error)) return null; throw error; });
     if (!sourceInfo) {
       const retainedInfo = await lstat(payloadPath);
@@ -379,9 +568,13 @@ export function createManagedSessionDirectories(input: Readonly<{
     if (record.inTrash) throw new ManagedSessionDirectoryTrashError('owner_unavailable');
     await requireAbsent(payloadPath);
     await beforeEffect?.();
-    await rename(target.directory, payloadPath);
-    try { await writeRecord(allocationId, { ...record, inTrash: { payloadPath } }); }
-    catch (error) { await rename(payloadPath, target.directory); throw error; }
+    const prepared = removalContext ? await prepareBoundRemoval(target.directory, record.payloadPlacement, removalContext) : undefined;
+    try {
+      await movePayload(target.directory, payloadPath, record.payloadPlacement);
+      try { await writeRecord(allocationId, { ...record, inTrash: { payloadPath } }); }
+      catch (error) { await movePayload(payloadPath, target.directory, record.payloadPlacement); throw error; }
+      prepared?.removal.settle('retired');
+    } finally { await prepared?.member?.dispose(); }
   };
   const reinstateFromTrash = async ({ allocationId, payloadPath, restorePath, beforeEffect }: Readonly<{
     allocationId: string; payloadPath: string; restorePath: string; beforeEffect?: () => Promise<void>;
@@ -390,9 +583,9 @@ export function createManagedSessionDirectories(input: Readonly<{
     if (!record || record.pendingRemoval || (record.inTrash && !canonicalAbsolutePathsEqual(record.inTrash.payloadPath, payloadPath))) {
       throw new ManagedSessionDirectoryTrashError('owner_unavailable');
     }
-    const target = { allocationId, directory: paths.join(root, allocationId) };
+    const target = recordedAllocation(allocationId, record);
     if (!canonicalAbsolutePathsEqual(restorePath, target.directory)) throw new ManagedSessionDirectoryTrashError('restore_path_unsupported');
-    await assertContained(target);
+    await assertContained(target, record.payloadPlacement);
     let payloadPresent = true;
     try {
       const info = await lstat(payloadPath);
@@ -410,9 +603,10 @@ export function createManagedSessionDirectories(input: Readonly<{
     }
     await requireAbsent(target.directory);
     await beforeEffect?.();
+    // The native no-replace owner already pins both parents before renameat2.
     await renameStoragePathNoReplace(payloadPath, target.directory);
     try { await writeRecord(allocationId, activeRecord); }
-    catch (error) { await rename(target.directory, payloadPath); throw error; }
+    catch (error) { await movePayload(target.directory, payloadPath, record.payloadPlacement); throw error; }
   };
   const discardFromTrash = async ({ allocationId, payloadPath, removePayload, beforeEffect }: Readonly<{
     allocationId: string; payloadPath: string; removePayload: () => Promise<void>; beforeEffect?: () => Promise<void>;
@@ -424,14 +618,17 @@ export function createManagedSessionDirectories(input: Readonly<{
     const info = await lstat(payloadPath).catch(error => { if (absent(error)) return null; throw error; });
     if (info && (!record || !info.isDirectory() || info.isSymbolicLink())) throw new ManagedSessionDirectoryTrashError('owner_unavailable');
     await beforeEffect?.();
-    if (info) await removePayload();
+    if (info) {
+      if (record?.payloadPlacement && platform === 'linux') await removeUnixPathTree(payloadPath);
+      else await removePayload();
+    }
     await requireAbsent(payloadPath);
     // Payload deletion commits removal; finish its owner record without
     // rechecking the identity of a path that has already been removed.
     if (record) await removeProtectedLocalStateFile(recordPath(allocationId), protection);
   };
-  return { prepareForCreation, materializeForFreshSpawn, bind, listRecords, resolveForSession, removeForSession, removeAllocation,
+  return { prepareForCreation, materializeForFreshSpawn, prepareSeed, bind, listRecords, resolveForSession, removeForSession, prepareForSessionDeletion, removeAllocation,
     retireToTrash, reinstateFromTrash, discardFromTrash,
-    removeUnboundCreation, retryPendingRemovals, allocateForHandoff, commitHandoff, abortHandoff, rollbackFreshSpawn, prepareForSpawn };
+    allocateForHandoff, commitHandoff, abortHandoff, rollbackFreshSpawn, prepareForSpawn };
 }
 export type ManagedSessionDirectories = ReturnType<typeof createManagedSessionDirectories>;

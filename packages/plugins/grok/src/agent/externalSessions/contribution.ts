@@ -61,19 +61,20 @@ export function createGrokExternalSessionsContribution(env: () => NodeJS.Process
       const count = prior?.count ?? projection.rows.length;
       let position = prior?.position ?? (request.direction === 'older' ? count : 0);
       const base: Cursor = { v: 1, root, id: request.remoteSessionId, identity: projection.identity, count, position: count, prefix: grokPrefix(projection.rows, count) };
+      const diagnostics = projection.diagnostics ? { diagnostics: projection.diagnostics } : {};
       const items: AgentExternalSessionsTranscriptPage['items'][number][] = [];
       while (items.length < request.maxItems && (request.direction === 'older' ? position > 0 : position < count)) {
         const index = request.direction === 'older' ? position - 1 : position;
         const nextItems = request.direction === 'older' ? [projection.rows[index]!.item, ...items] : [...items, projection.rows[index]!.item];
         const nextPosition = position + (request.direction === 'older' ? -1 : 1);
-        const trial = { ok: true as const, value: { items: nextItems, nextCursor: encode({ ...base, position: nextPosition }), tailCursor: encode(base), hasMore: true, truncated: projection.partial } };
+        const trial = { ok: true as const, value: { items: nextItems, nextCursor: encode({ ...base, position: nextPosition }), tailCursor: encode(base), hasMore: true, truncated: projection.partial, ...diagnostics } };
         if (!isAgentExternalSessionsResultWithinByteBudget(trial, request.maxSerializedBytes)) {
           if (!items.length) throw new GrokSourceError('agent_error'); break;
         }
         items.splice(0, items.length, ...nextItems); position = nextPosition;
       }
       const hasMore = request.direction === 'older' ? position > 0 : position < count;
-      return { items, nextCursor: hasMore ? encode({ ...base, position }) : null, tailCursor: encode(base), hasMore, truncated: projection.partial };
+      return { items, nextCursor: hasMore ? encode({ ...base, position }) : null, tailCursor: encode(base), hasMore, truncated: projection.partial, ...diagnostics };
     }),
     readAfterTranscript: request => guarded(request, async () => {
       validateMaxItems(request.maxItems);
@@ -87,6 +88,8 @@ export function createGrokExternalSessionsContribution(env: () => NodeJS.Process
       }
       if (prior.identity !== projection.identity) return { outcome: 'source_replaced' as const };
       if (prior.count > projection.rows.length || prior.prefix !== grokPrefix(projection.rows, prior.count)) return { outcome: 'gap_or_cursor_expired' as const };
+      const diagnostics = projection.diagnostics;
+      if (diagnostics?.length) return { outcome: 'read_failed' as const, diagnostics };
       if (prior.count === projection.rows.length) return projection.partial ? { outcome: 'read_failed' as const } : { outcome: 'already_current' as const };
       let count = prior.count; const items: AgentExternalSessionsTranscriptPage['items'][number][] = [];
       while (count < projection.rows.length && items.length < request.maxItems) {

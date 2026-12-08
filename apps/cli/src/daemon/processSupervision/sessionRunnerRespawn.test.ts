@@ -9,9 +9,14 @@ import {
 
 import { createSessionRunnerRespawnManager } from './sessionRunnerRespawn';
 import { createVersionRuntimeRefreshAttemptHandoff } from '../plannedRunnerRestart/versionRuntimeRefreshAttemptHandoff';
+import { buildVersionRuntimeRefreshTerminalCompletion } from '../plannedRunnerRestart/buildVersionRuntimeRefreshTerminalCompletion';
+import { requestPlannedRunnerRestart } from '../plannedRunnerRestart/requestPlannedRunnerRestart';
+import type { RestartSessionRunnerCompletion } from '../plannedRunnerRestart/restartSessionRunnerOnCurrentRuntime';
 import { HostTerminalTranscriptFollowAdmissionError } from '@/agent/runtime/session/terminal/contract';
 import { resolveSessionRunnerFailureExitCode } from '@/cli/resolveSessionRunnerFailureExitCode';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 type RespawnOptionsResolver = (input: Readonly<{
   sessionId: string;
@@ -21,9 +26,159 @@ type RespawnOptionsResolver = (input: Readonly<{
 }>) => SpawnSessionOptions | Promise<SpawnSessionOptions>;
 
 describe('createSessionRunnerRespawnManager', () => {
+  it('settles an exited runner with an attested native start failure without relaunching', async () => {
+    vi.useFakeTimers();
+    try {
+      const sessionId = 'refused-native-open';
+      const spawnSession = vi.fn(async () => ({ type: 'success' as const, pid: 222 }));
+      const terminal = vi.fn();
+      const manager = createSessionRunnerRespawnManager({
+        enabled: true, maxRestarts: null, baseDelayMs: 50, maxDelayMs: 50, jitterMs: 0,
+        isSessionAlreadyRunning: () => false, spawnSession, onRespawnTerminal: terminal,
+        logDebug: () => {}, logWarn: () => {},
+      });
+      const tracked: TrackedSession = {
+        startedBy: 'daemon', trackingKey: legacyPidSessionTrackingKey(111), pid: 111, happySessionId: sessionId,
+        spawnOptions: { directory: '/repo' },
+        agentRuntimeDaemonServiceSessionOpenAttestation: {
+          request: { kind: 'create', sessionId, cwd: '/repo' },
+          providerSessionId: null,
+          failure: { phase: 'agent_runtime_open', code: 'acp_session_start_failed' },
+        },
+      };
+      const result = manager.handleUnexpectedExit(tracked, { reason: 'process-exit', code: 1, signal: null });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(spawnSession).not.toHaveBeenCalled();
+      expect(result).toBe('terminal');
+      expect(terminal).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId, reason: 'startup_operation_failed' }));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT,
+    SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING,
+    SPAWN_SESSION_ERROR_CODES.BACKEND_DISABLED,
+    SPAWN_SESSION_ERROR_CODES.SESSION_INITIAL_ACCESS_NOT_AUTHENTICATED,
+    SPAWN_SESSION_ERROR_CODES.RESUME_NOT_SUPPORTED,
+    SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING,
+  ])('settles an awaiting restart after one permanent replacement refusal (%s)', async errorCode => {
+    vi.useFakeTimers();
+    const failure = { ok: false, status: 'partial_failure' } as const;
+    const handoff = createVersionRuntimeRefreshAttemptHandoff<RestartSessionRunnerCompletion>({
+      timeoutMs: null, timeoutCompletion: failure, supersededCompletion: failure, cancelledCompletion: failure,
+    });
+    const tracked: TrackedSession = { startedBy: 'daemon', trackingKey: legacyPidSessionTrackingKey(111), pid: 111, happySessionId: 'signed-out',
+      processCommandHash: 'runner-command', processStartTimeMs: 100,
+      spawnOptions: { directory: '/repo', resume: 'vendor-session' } };
+    const target = { sessionId: 'signed-out', previousPid: tracked.pid, tracked };
+    const spawnSession = vi.fn(async () => ({ type: 'error' as const, errorCode, errorMessage: 'User action required' }));
+    const terminal = vi.fn(({ reason, detail }: Parameters<NonNullable<Parameters<typeof createSessionRunnerRespawnManager>[0]['onRespawnTerminal']>>[0]) => {
+      handoff.settle(target.sessionId, target.previousPid, buildVersionRuntimeRefreshTerminalCompletion(reason, detail));
+    });
+    const manager = createSessionRunnerRespawnManager({ enabled: true, maxRestarts: null,
+      baseDelayMs: 50, maxDelayMs: 50, jitterMs: 0, random: () => 0,
+      isSessionAlreadyRunning: () => false, spawnSession, onRespawnTerminal: terminal,
+      logDebug: () => {}, logWarn: () => {} });
+    let settled = false;
+    const restart = requestPlannedRunnerRestart({ sessionId: target.sessionId, tracked,
+      deferral: { kind: 'none' }, restartRequestedSessions: new Set(), trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+      isProcessSafeToSignal: async () => true,
+      completion: { hasPending: () => handoff.hasPending(), join: () => handoff.join(target), create: () => handoff.create(target) },
+      requestSignal: async request => {
+        if (!await request.shouldSignal()) return { status: 'skipped_stale_owner' };
+        manager.handleUnexpectedExit(tracked, { reason: 'process-exit', code: 0, signal: null }, { forceRestart: true });
+        return { status: 'requested' };
+      },
+    }).then(result => { settled = true; return result; });
+    try {
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(spawnSession).toHaveBeenCalledTimes(1);
+      expect(terminal).toHaveBeenCalledTimes(1);
+      expect(terminal.mock.calls[0]?.[0]).toMatchObject({ detail: errorCode });
+      expect(settled).toBe(true);
+      await expect(restart).resolves.toMatchObject({ signaled: true,
+        completion: { ok: false, status: 'spawn_failed', diagnostics: { errorCode } } });
+      expect(handoff.hasPending()).toBe(false);
+    } finally {
+      manager.markStopRequested(target.sessionId, { reason: 'test_cleanup', requestedAtMs: 1_000 });
+      handoff.settle(target.sessionId, target.previousPid, failure);
+      await restart;
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['held_by_person', 'archived'] as const)('stops automatic respawn after one deterministic resume-admission refusal (%s)', async code => {
+    vi.useFakeTimers();
+    try {
+      const spawnSession = vi.fn(async () => ({ type: 'error' as const,
+        errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED, errorMessage: 'Automatic Session resume refused',
+        errorDetail: { kind: 'launch_error' as const, code, message: 'Automatic Session resume refused' } }));
+      const terminal = vi.fn();
+      const manager = createSessionRunnerRespawnManager({ enabled: true, maxRestarts: null,
+        baseDelayMs: 1_000, maxDelayMs: 32_000, jitterMs: 0, random: () => 0,
+        isSessionAlreadyRunning: () => false, spawnSession, onRespawnTerminal: terminal,
+        logDebug: () => {}, logWarn: () => {} });
+      const tracked: TrackedSession = { startedBy: 'daemon', trackingKey: legacyPidSessionTrackingKey(111), pid: 111, happySessionId: 'person-held',
+        vendorResumeId: 'native', spawnOptions: { directory: '/repo' } };
+      expect(manager.handleUnexpectedExit(tracked, { reason: 'process-missing', code: null, signal: null })).toBe('scheduled');
+      // Covers the observed live 1+2+4+8+16+32 s schedule several times over.
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(spawnSession).toHaveBeenCalledTimes(1);
+      expect(terminal).toHaveBeenCalledTimes(1);
+      expect(terminal.mock.calls[0]?.[0]).toMatchObject({ sessionId: 'person-held', reason: 'stop_requested', detail: code });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('holds the Session from the scheduled respawn until that respawn succeeds', async () => {
+    // Orphan settlement asks this owner before ending a dead runner's Session or turn.
+    vi.useFakeTimers();
+    try {
+      let launch!: (result: { type: 'success' }) => void;
+      const spawnSession = vi.fn(() => new Promise<{ type: 'success' }>(resolve => { launch = resolve; }));
+      const manager = createSessionRunnerRespawnManager({ enabled: true, maxRestarts: null,
+        baseDelayMs: 1_000, maxDelayMs: 1_000, jitterMs: 0, random: () => 0, stabilityWindowMs: 5_000,
+        isSessionAlreadyRunning: () => false, spawnSession, logDebug: () => {}, logWarn: () => {} });
+      const tracked: TrackedSession = { startedBy: 'daemon', trackingKey: legacyPidSessionTrackingKey(112), pid: 112, happySessionId: 'respawning',
+        vendorResumeId: 'native', spawnOptions: { directory: '/repo' } };
+      const pending = [manager.hasPendingRespawn('respawning')];
+      expect(manager.handleUnexpectedExit(tracked, { reason: 'process-missing', code: null, signal: null })).toBe('scheduled');
+      pending.push(manager.hasPendingRespawn('respawning'));
+      await vi.advanceTimersByTimeAsync(1_000);
+      pending.push(manager.hasPendingRespawn('respawning'), manager.hasPendingRespawn('another'));
+      launch({ type: 'success' });
+      await vi.advanceTimersByTimeAsync(0);
+      pending.push(manager.hasPendingRespawn('respawning'));
+      expect({ launches: spawnSession.mock.calls.length, pending }).toEqual({ launches: 1, pending: [false, true, true, false, false] });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('settles an unconfirmed Provider without relaunch or Home polling and leaves explicit Resume available', async () => {
+    vi.useFakeTimers();
+    try {
+      const spawnSession = vi.fn(async () => ({ type: 'success' as const }));
+      const readStartupFailure = vi.fn(async () => null);
+      const manager = createSessionRunnerRespawnManager({ enabled: true, maxRestarts: null,
+        baseDelayMs: 50, maxDelayMs: 50, jitterMs: 0,
+        isSessionAlreadyRunning: () => false, spawnSession, readStartupFailure,
+        random: () => 0, logDebug: () => {}, logWarn: () => {} });
+      const error = Object.assign(new Error('private binding context'), createProviderErrorV1('provider_compatibility_unverified'));
+      const tracked: TrackedSession = { startedBy: 'daemon', trackingKey: legacyPidSessionTrackingKey(111), pid: 111, happySessionId: 'unconfirmed-provider',
+        spawnOptions: { directory: '/repo' } };
+      expect(manager.handleUnexpectedExit(tracked, { reason: 'process-exit', code: resolveSessionRunnerFailureExitCode(error), signal: null })).toBe('terminal');
+      await vi.runAllTimersAsync();
+      expect(spawnSession).not.toHaveBeenCalled();
+      expect(readStartupFailure).not.toHaveBeenCalled();
+      manager.prepareFreshExplicitResumeAdmission('unconfirmed-provider').complete();
+      expect(manager.prepareAutomaticResumeAdmission('unconfirmed-provider')()).toBe(true);
+      expect(resolveSessionRunnerFailureExitCode(Object.assign(new Error('temporary endpoint'),
+        createProviderErrorV1('provider_endpoint_unavailable')))).toBe(1);
+    } finally { vi.useRealTimers(); }
+  });
   it.each(['scheduled', 'retry', 'preflight'] as const)('settles the exact predecessor refresh when Stop retires a %s respawn', async phase => {
     vi.useFakeTimers();
-    const tracked: TrackedSession = { startedBy: 'daemon', pid: 111, happySessionId: 'stopped-refresh',
+    const tracked: TrackedSession = { startedBy: 'daemon', trackingKey: legacyPidSessionTrackingKey(111), pid: 111, happySessionId: 'stopped-refresh',
       vendorResumeId: 'native', spawnOptions: { directory: '/repo' } };
     const handoff = createVersionRuntimeRefreshAttemptHandoff({ timeoutMs: null,
       timeoutCompletion: 'timeout', supersededCompletion: 'superseded', cancelledCompletion: 'cancelled' });
@@ -66,7 +221,7 @@ describe('createSessionRunnerRespawnManager', () => {
       isSessionAlreadyRunning: async () => false, spawnSession,
       random: () => 0, logDebug: () => {}, logWarn: () => {},
     });
-    const tracked: TrackedSession = { startedBy: 'daemon', pid: 111, happySessionId: 'planned-session',
+    const tracked: TrackedSession = { startedBy: 'daemon', trackingKey: legacyPidSessionTrackingKey(111), pid: 111, happySessionId: 'planned-session',
       vendorResumeId: 'vendor-session', spawnOptions: { directory: '/repo' } };
     try {
       expect(manager.handleUnexpectedExit(tracked, { reason: 'process-exit', code: 0, signal: null },
@@ -101,12 +256,12 @@ describe('createSessionRunnerRespawnManager', () => {
         details: { cause: { code: 'project_requester_credentials_unavailable', stage: 'dispatch' } } });
       const exitCode = resolveSessionRunnerFailureExitCode(error);
       expect(exitCode).toBe(79);
-      const tracked: TrackedSession = { startedBy: 'daemon', pid: 111, happySessionId: 'requester-refusal',
+      const tracked: TrackedSession = { startedBy: 'daemon', trackingKey: legacyPidSessionTrackingKey(111), pid: 111, happySessionId: 'requester-refusal',
         spawnOptions: { directory: '/repo' } };
       expect(manager.handleUnexpectedExit(tracked, { reason: 'process-exit', code: exitCode, signal: null })).toBe('terminal');
       await vi.runAllTimersAsync();
       expect(spawnSession).not.toHaveBeenCalled();
-      expect(terminal).toHaveBeenCalledWith({ sessionId: 'requester-refusal', previousPid: 111,
+      expect(terminal).toHaveBeenCalledWith({ sessionId: 'requester-refusal', previousPid: 111, previousTrackingKey: legacyPidSessionTrackingKey(111),
         reason: 'terminal_follow_admission_failed' });
       manager.prepareFreshExplicitResumeAdmission('requester-refusal').complete();
       expect(manager.prepareAutomaticResumeAdmission('requester-refusal')()).toBe(true);
@@ -137,11 +292,11 @@ describe('createSessionRunnerRespawnManager', () => {
       if (phase === 'bind') {
         // A terminal replacement failure also retires an already scheduled crash cycle.
         manager.handleUnexpectedExit({
-          startedBy: 'daemon', pid: 100, happySessionId: 'follow-admission', spawnOptions: { directory: '/repo' },
+          trackingKey: legacyPidSessionTrackingKey(100), startedBy: 'daemon', pid: 100, happySessionId: 'follow-admission', spawnOptions: { directory: '/repo' },
         }, { reason: 'process-exit', code: 1, signal: null });
       }
       const disposition = manager.handleUnexpectedExit({
-        startedBy: 'daemon', pid: 111, happySessionId: 'follow-admission', spawnOptions: { directory: '/repo' },
+        trackingKey: legacyPidSessionTrackingKey(111), startedBy: 'daemon', pid: 111, happySessionId: 'follow-admission', spawnOptions: { directory: '/repo' },
       }, { reason: 'process-exit', code, signal: null });
       expect(disposition).toBe(phase === 'bind' ? 'terminal' : 'scheduled');
       await vi.advanceTimersByTimeAsync(50);
@@ -149,13 +304,13 @@ describe('createSessionRunnerRespawnManager', () => {
         expect(code).not.toBe(1);
         expect(spawnSession).not.toHaveBeenCalled();
         expect(terminal).toHaveBeenCalledWith({
-          sessionId: 'follow-admission', previousPid: 111, reason: 'terminal_follow_admission_failed',
+          sessionId: 'follow-admission', previousPid: 111, previousTrackingKey: legacyPidSessionTrackingKey(111), reason: 'terminal_follow_admission_failed',
         });
         // An explicit later start is independent of the terminal automatic cycle.
         manager.prepareFreshExplicitResumeAdmission('follow-admission').complete();
         expect(manager.prepareAutomaticResumeAdmission('follow-admission')()).toBe(true);
         expect(manager.handleUnexpectedExit({
-          startedBy: 'daemon', pid: 222, happySessionId: 'follow-admission', spawnOptions: { directory: '/repo' },
+          trackingKey: legacyPidSessionTrackingKey(222), startedBy: 'daemon', pid: 222, happySessionId: 'follow-admission', spawnOptions: { directory: '/repo' },
         }, { reason: 'process-exit', code: 1, signal: null })).toBe('scheduled');
         await vi.advanceTimersByTimeAsync(50);
         expect(spawnSession).toHaveBeenCalledOnce();
@@ -235,7 +390,7 @@ describe('createSessionRunnerRespawnManager', () => {
           },
           random: () => 0, logDebug: () => {}, logWarn: () => {},
         });
-        manager.handleUnexpectedExit({ startedBy: 'daemon', pid: 111, happySessionId: 'prepared-runner',
+        manager.handleUnexpectedExit({ trackingKey: legacyPidSessionTrackingKey(111), startedBy: 'daemon', pid: 111, happySessionId: 'prepared-runner',
           spawnOptions: { directory: '/repo', beforeSessionRunnerLaunch: upstreamLaunchAdmission } },
         { reason: 'process-exit', code: 1, signal: null });
         await vi.advanceTimersByTimeAsync(50);
@@ -269,13 +424,13 @@ describe('createSessionRunnerRespawnManager', () => {
         // Home transport returns the retained issue for this exact exited runner.
         readStartupFailure: async () => issue,
       });
-      const tracked: TrackedSession = { startedBy: 'daemon', pid: 111,
+      const tracked: TrackedSession = { startedBy: 'daemon', trackingKey: legacyPidSessionTrackingKey(111), pid: 111,
         happySessionId: 'startup-failed', processStartTimeMs: 1_000,
         spawnOptions: { directory: '/repo' } };
       expect(manager.handleUnexpectedExit(tracked, { reason: 'process-exit', code: 1, signal: null })).toBe('scheduled');
       await vi.advanceTimersByTimeAsync(60_000);
       expect(spawnSession).not.toHaveBeenCalled();
-      expect(onRespawnTerminal).toHaveBeenCalledWith({ sessionId: 'startup-failed', previousPid: 111,
+      expect(onRespawnTerminal).toHaveBeenCalledWith({ sessionId: 'startup-failed', previousPid: 111, previousTrackingKey: legacyPidSessionTrackingKey(111),
         reason: 'startup_dependency_failure', detail: 'profile_missing' });
 
       // Unavailable transport is transient; keep ordinary crash recovery reachable.
@@ -319,7 +474,7 @@ describe('createSessionRunnerRespawnManager', () => {
         isSessionAlreadyRunning: async () => false, readStartupFailure: () => pendingRead,
         spawnSession, random: () => 0, logDebug: () => {}, logWarn: () => {},
       });
-      manager.handleUnexpectedExit({ startedBy: 'daemon', pid: 111, happySessionId: 'pending-home-read',
+      manager.handleUnexpectedExit({ trackingKey: legacyPidSessionTrackingKey(111), startedBy: 'daemon', pid: 111, happySessionId: 'pending-home-read',
         spawnOptions: { directory: '/repo' } }, { reason: 'process-exit', code: 1, signal: null });
       await vi.advanceTimersByTimeAsync(50);
       manager.markStopRequested('pending-home-read', { reason: 'daemon_stop_session', requestedAtMs: 100 });
@@ -342,7 +497,7 @@ describe('createSessionRunnerRespawnManager', () => {
         isSessionAlreadyRunning: async () => false, readStartupFailure: () => pendingRead,
         spawnSession, random: () => 0, logDebug: () => {}, logWarn: () => {},
       });
-      manager.handleUnexpectedExit({ startedBy: 'daemon', pid: 111, happySessionId: 'resume-during-read',
+      manager.handleUnexpectedExit({ trackingKey: legacyPidSessionTrackingKey(111), startedBy: 'daemon', pid: 111, happySessionId: 'resume-during-read',
         spawnOptions: { directory: '/repo' } }, { reason: 'process-exit', code: 1, signal: null });
       await vi.advanceTimersByTimeAsync(50);
       manager.markStopRequested('resume-during-read', { reason: 'daemon_stop_session', requestedAtMs: 100 });
@@ -365,7 +520,7 @@ describe('createSessionRunnerRespawnManager', () => {
       random: () => 0, logDebug: () => {}, logWarn: () => {},
     });
     const tracked: TrackedSession = {
-      startedBy: 'daemon', pid: 111, happySessionId: 'managed-session',
+      startedBy: 'daemon', trackingKey: legacyPidSessionTrackingKey(111), pid: 111, happySessionId: 'managed-session',
       spawnOptions: {
         directory: '/private/chat', directoryKind: 'managed', approvedNewDirectoryCreation: true,
         freshSessionCreation: true, managedDirectorySeed: { sourceSessionId: 'source', sourcePath: '/private/source' },
@@ -401,7 +556,7 @@ describe('createSessionRunnerRespawnManager', () => {
 
     const tracked: TrackedSession = {
       startedBy: 'daemon',
-      pid: 111,
+      trackingKey: legacyPidSessionTrackingKey(111), pid: 111,
       happySessionId: 'sess-1',
       spawnOptions: { directory: '/tmp', backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, resume: 'vendor-sess-1' } as any,
     };
@@ -441,7 +596,7 @@ describe('createSessionRunnerRespawnManager', () => {
 
     const tracked: TrackedSession = {
       startedBy: 'daemon',
-      pid: 111,
+      trackingKey: legacyPidSessionTrackingKey(111), pid: 111,
       happySessionId: 'sess-2',
       vendorResumeId: 'vendor-sess-2',
       spawnOptions: { directory: '/tmp', backendTarget: { kind: 'builtInAgent', agentId: 'codex' } } as any,
@@ -482,7 +637,7 @@ describe('createSessionRunnerRespawnManager', () => {
 
     const tracked: TrackedSession = {
       startedBy: 'daemon',
-      pid: 111,
+      trackingKey: legacyPidSessionTrackingKey(111), pid: 111,
       happySessionId: 'sess-opaque',
       vendorResumeId: opaqueVendorResumeId,
       spawnOptions: { directory: '/tmp', backendTarget: { kind: 'builtInAgent', agentId: 'codex' } } as any,
@@ -516,7 +671,7 @@ describe('createSessionRunnerRespawnManager', () => {
 
     const tracked: TrackedSession = {
       startedBy: 'daemon',
-      pid: 111,
+      trackingKey: legacyPidSessionTrackingKey(111), pid: 111,
       happySessionId: 'sess-opaque-2',
       spawnOptions: {
         directory: '/tmp',
@@ -552,7 +707,7 @@ describe('createSessionRunnerRespawnManager', () => {
     });
     const tracked: TrackedSession = {
       startedBy: 'daemon',
-      pid: 111,
+      trackingKey: legacyPidSessionTrackingKey(111), pid: 111,
       happySessionId: 'sess-continuation-unreachable',
       vendorResumeId: 'provider-thread',
       spawnOptions: {
@@ -570,7 +725,7 @@ describe('createSessionRunnerRespawnManager', () => {
     expect(spawnSession).not.toHaveBeenCalled();
     expect(onRespawnTerminal).toHaveBeenCalledWith({
       sessionId: 'sess-continuation-unreachable',
-      previousPid: 111,
+      previousPid: 111, previousTrackingKey: legacyPidSessionTrackingKey(111),
       reason: 'continuation_unreachable',
     });
   });
@@ -602,7 +757,7 @@ describe('createSessionRunnerRespawnManager', () => {
     });
 
     const tracked = {
-      startedBy: 'daemon',
+      trackingKey: legacyPidSessionTrackingKey(111), startedBy: 'daemon',
       pid: 111,
       happySessionId: 'global-voice-session',
       vendorResumeId: 'codex-thread',
@@ -677,7 +832,7 @@ describe('createSessionRunnerRespawnManager', () => {
 
     const tracked: TrackedSession = {
       startedBy: 'daemon',
-      pid: 111,
+      trackingKey: legacyPidSessionTrackingKey(111), pid: 111,
       happySessionId: 'sess-snapshot',
       vendorResumeId: 'vendor-snapshot',
       spawnOptions: {
@@ -726,7 +881,7 @@ describe('createSessionRunnerRespawnManager', () => {
 
     const tracked: TrackedSession = {
       startedBy: 'daemon',
-      pid: 111,
+      trackingKey: legacyPidSessionTrackingKey(111), pid: 111,
       happySessionId: 'sess-3',
       spawnOptions: {
         directory: '/tmp',
@@ -761,7 +916,7 @@ describe('createSessionRunnerRespawnManager', () => {
 
     const tracked: TrackedSession = {
       startedBy: 'user-session',
-      pid: 111,
+      trackingKey: legacyPidSessionTrackingKey(111), pid: 111,
       happySessionId: 'sess-user',
       spawnOptions: { directory: '/tmp', backendTarget: { kind: 'builtInAgent', agentId: 'claude' } } as any,
     };
@@ -791,7 +946,7 @@ describe('createSessionRunnerRespawnManager', () => {
 
     const tracked: TrackedSession = {
       startedBy: 'daemon',
-      pid: 111,
+      trackingKey: legacyPidSessionTrackingKey(111), pid: 111,
       happySessionId: 'sess-connected-service-restart',
       spawnOptions: { directory: '/tmp', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, resume: 'codex-thread' } as any,
     };
@@ -829,7 +984,7 @@ describe('createSessionRunnerRespawnManager', () => {
 
     const tracked: TrackedSession = {
       startedBy: 'daemon',
-      pid: 111,
+      trackingKey: legacyPidSessionTrackingKey(111), pid: 111,
       happySessionId: 'sess-connected-service-immediate-restart',
       spawnOptions: { directory: '/tmp', backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, resume: 'claude-thread' } as any,
     };
@@ -870,7 +1025,7 @@ describe('createSessionRunnerRespawnManager', () => {
 
     const tracked: TrackedSession = {
       startedBy: 'daemon',
-      pid: 111,
+      trackingKey: legacyPidSessionTrackingKey(111), pid: 111,
       happySessionId: 'sess-1',
       spawnOptions: { directory: '/tmp', backendTarget: { kind: 'builtInAgent', agentId: 'claude' } } as any,
     };
@@ -901,7 +1056,7 @@ describe('createSessionRunnerRespawnManager', () => {
 
     const tracked: TrackedSession = {
       startedBy: 'daemon',
-      pid: 111,
+      trackingKey: legacyPidSessionTrackingKey(111), pid: 111,
       happySessionId: 'sess-1',
       spawnOptions: { directory: '/tmp', backendTarget: { kind: 'builtInAgent', agentId: 'claude' } } as any,
     };
@@ -932,7 +1087,7 @@ describe('createSessionRunnerRespawnManager', () => {
     });
     const tracked: TrackedSession = {
       startedBy: 'daemon',
-      pid: 112,
+      trackingKey: legacyPidSessionTrackingKey(112), pid: 112,
       happySessionId: 'sess-stop-race',
       spawnOptions: { directory: '/tmp', backendTarget: { kind: 'builtInAgent', agentId: 'codex' } } as any,
     };
@@ -986,7 +1141,7 @@ describe('createSessionRunnerRespawnManager', () => {
 
     const tracked: TrackedSession = {
       startedBy: 'daemon',
-      pid: 111,
+      trackingKey: legacyPidSessionTrackingKey(111), pid: 111,
       happySessionId: 'sess-stop-during-running-preflight',
       spawnOptions: { directory: '/tmp', backendTarget: { kind: 'builtInAgent', agentId: 'claude' } } as any,
     };
@@ -1039,7 +1194,7 @@ describe('createSessionRunnerRespawnManager', () => {
 
     const tracked: TrackedSession = {
       startedBy: 'daemon',
-      pid: 111,
+      trackingKey: legacyPidSessionTrackingKey(111), pid: 111,
       happySessionId: 'sess-stop-during-options',
       spawnOptions: { directory: '/tmp', backendTarget: { kind: 'builtInAgent', agentId: 'claude' } } as any,
     };
@@ -1085,7 +1240,7 @@ describe('createSessionRunnerRespawnManager', () => {
 
     const tracked: TrackedSession = {
       startedBy: 'daemon',
-      pid: 111,
+      trackingKey: legacyPidSessionTrackingKey(111), pid: 111,
       happySessionId: 'sess-1',
       spawnOptions: { directory: '/tmp', backendTarget: { kind: 'builtInAgent', agentId: 'claude' } } as any,
     };
@@ -1123,7 +1278,7 @@ describe('createSessionRunnerRespawnManager', () => {
 
     const tracked: TrackedSession = {
       startedBy: 'daemon',
-      pid: 111,
+      trackingKey: legacyPidSessionTrackingKey(111), pid: 111,
       happySessionId: 'sess-1',
       spawnOptions: { directory: '/tmp', backendTarget: { kind: 'builtInAgent', agentId: 'claude' } } as any,
     };
@@ -1159,7 +1314,7 @@ describe('createSessionRunnerRespawnManager', () => {
 
     const tracked: TrackedSession = {
       startedBy: 'daemon',
-      pid: 111,
+      trackingKey: legacyPidSessionTrackingKey(111), pid: 111,
       happySessionId: 'sess-stop-retry-gap',
       spawnOptions: { directory: '/tmp', backendTarget: { kind: 'builtInAgent', agentId: 'codex' } } as any,
     };
@@ -1205,7 +1360,7 @@ describe('createSessionRunnerRespawnManager', () => {
 
     const tracked: TrackedSession = {
       startedBy: 'daemon',
-      pid: 111,
+      trackingKey: legacyPidSessionTrackingKey(111), pid: 111,
       happySessionId: 'sess-resume-not-supported',
       spawnOptions: {
         directory: '/tmp',
@@ -1225,8 +1380,9 @@ describe('createSessionRunnerRespawnManager', () => {
     expect(onRespawnTerminal).toHaveBeenCalledTimes(1);
     expect(onRespawnTerminal).toHaveBeenCalledWith({
       sessionId: 'sess-resume-not-supported',
-      previousPid: 111,
+      previousPid: 111, previousTrackingKey: legacyPidSessionTrackingKey(111),
       reason: 'resume_not_supported',
+      detail: SPAWN_SESSION_ERROR_CODES.RESUME_NOT_SUPPORTED,
     });
   });
 
@@ -1257,7 +1413,7 @@ describe('createSessionRunnerRespawnManager', () => {
     });
 
     const tracked = (pid: number): TrackedSession => ({
-      startedBy: 'daemon',
+      trackingKey: legacyPidSessionTrackingKey(pid), startedBy: 'daemon',
       pid,
       happySessionId: 'sess-pre-webhook-exit',
       spawnOptions: { directory: '/tmp', backendTarget: { kind: 'builtInAgent', agentId: 'codex' } } as any,
@@ -1298,7 +1454,7 @@ describe('createSessionRunnerRespawnManager', () => {
     });
 
     const tracked = (pid: number): TrackedSession => ({
-      startedBy: 'daemon',
+      trackingKey: legacyPidSessionTrackingKey(pid), startedBy: 'daemon',
       pid,
       happySessionId: 'sess-quick-crash',
       spawnOptions: { directory: '/tmp', backendTarget: { kind: 'builtInAgent', agentId: 'codex' } } as any,
@@ -1346,7 +1502,7 @@ describe('createSessionRunnerRespawnManager', () => {
     });
 
     const tracked = (pid: number): TrackedSession => ({
-      startedBy: 'daemon',
+      trackingKey: legacyPidSessionTrackingKey(pid), startedBy: 'daemon',
       pid,
       happySessionId: 'sess-stable',
       spawnOptions: { directory: '/tmp', backendTarget: { kind: 'builtInAgent', agentId: 'codex' } } as any,
@@ -1385,7 +1541,7 @@ describe('createSessionRunnerRespawnManager', () => {
     });
 
     const tracked = (pid: number): TrackedSession => ({
-      startedBy: 'daemon',
+      trackingKey: legacyPidSessionTrackingKey(pid), startedBy: 'daemon',
       pid,
       happySessionId: 'sess-stopped',
       spawnOptions: { directory: '/tmp', backendTarget: { kind: 'builtInAgent', agentId: 'codex' } } as any,
@@ -1430,7 +1586,7 @@ describe('createSessionRunnerRespawnManager', () => {
 
     const tracked: TrackedSession = {
       startedBy: 'daemon',
-      pid: 111,
+      trackingKey: legacyPidSessionTrackingKey(111), pid: 111,
       happySessionId: 'sess-stale-auth',
       spawnOptions: { directory: '/tmp', backendTarget: { kind: 'builtInAgent', agentId: 'codex' } } as any,
     };
@@ -1440,7 +1596,7 @@ describe('createSessionRunnerRespawnManager', () => {
     await vi.advanceTimersByTimeAsync(50);
     expect(spawnSession).toHaveBeenCalledTimes(1);
     expect(logWarn).toHaveBeenCalledWith(
-      '[DAEMON RUN] Respawn suppressed for session sess-stale-auth (auth:not_authenticated)',
+      '[DAEMON RUN] Respawn suppressed for session sess-stale-auth (spawn:not_authenticated)',
     );
 
     await vi.advanceTimersByTimeAsync(150);
@@ -1470,7 +1626,7 @@ describe('createSessionRunnerRespawnManager', () => {
 
     const tracked: TrackedSession = {
       startedBy: 'daemon',
-      pid: 111,
+      trackingKey: legacyPidSessionTrackingKey(111), pid: 111,
       happySessionId: 'sess-preflight-retry',
       spawnOptions: { directory: '/tmp', backendTarget: { kind: 'builtInAgent', agentId: 'claude' } } as any,
     };
@@ -1509,7 +1665,7 @@ describe('createSessionRunnerRespawnManager', () => {
 
     const tracked: TrackedSession = {
       startedBy: 'daemon',
-      pid: 111,
+      trackingKey: legacyPidSessionTrackingKey(111), pid: 111,
       happySessionId: 'sess-preflight-exhausted',
       spawnOptions: { directory: '/tmp', backendTarget: { kind: 'builtInAgent', agentId: 'claude' } } as any,
     };
@@ -1530,7 +1686,7 @@ describe('createSessionRunnerRespawnManager intended-restart storms (RR-2 cross-
   function createTracked(): TrackedSession {
     return {
       startedBy: 'daemon',
-      pid: 111,
+      trackingKey: legacyPidSessionTrackingKey(111), pid: 111,
       happySessionId: 'sess-storm',
       spawnOptions: { directory: '/tmp', backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, resume: 'vendor-1' } as any,
     } as TrackedSession;

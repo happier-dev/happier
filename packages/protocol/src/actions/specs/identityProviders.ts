@@ -1,3 +1,6 @@
+import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
+import { z } from '../../zodRuntimePolicy.js';
+import { lazyZodSchema } from '../../lazyZodSchema.js';
 import {
   MANAGED_IDENTITY_PROVIDER_ACTION_IDS_V1,
   MANAGED_IDENTITY_PROVIDER_ACTION_INPUT_SCHEMAS_V1,
@@ -68,9 +71,14 @@ export type ManagedIdentityProviderRequiredAuthority<
   ? 'present_user'
   : 'account_automation';
 
-export const MANAGED_IDENTITY_PROVIDER_ACTION_SPECS: readonly PreNormalizedActionSpec[] = Object.freeze(
+export const MANAGED_IDENTITY_PROVIDER_ACTION_SPECS: readonly PreNormalizedActionSpec[] = lazyActionSpecArray(() => Object.freeze(
   MANAGED_IDENTITY_PROVIDER_ACTION_IDS_V1.map((id): PreNormalizedActionSpec => {
     const metadata = METADATA[id];
+    const reviewSchema = id === 'identity.providers.create'
+      ? lazyZodSchema(() => z.omit(MANAGED_IDENTITY_PROVIDER_ACTION_INPUT_SCHEMAS_V1['identity.providers.create'], { clientSecret: true }))
+      : id === 'identity.providers.secret.replace'
+        ? lazyZodSchema(() => z.omit(MANAGED_IDENTITY_PROVIDER_ACTION_INPUT_SCHEMAS_V1['identity.providers.secret.replace'], { clientSecret: true }))
+        : undefined;
     return {
       id, approval: { result: 'required' },
       ...(id === 'identity.providers.secret.replace' || id === 'identity.providers.remove'
@@ -90,14 +98,19 @@ export const MANAGED_IDENTITY_PROVIDER_ACTION_SPECS: readonly PreNormalizedActio
       surfaces: {
         ui: true,
         voice: false,
-        agent: !metadata.presentUser,
-        mcp: false,
+        agent: true,
+        mcp: true,
         cli: true,
         rpc: false,
       },
       sideEffectClass: metadata.sideEffectClass,
       inputSchema: MANAGED_IDENTITY_PROVIDER_ACTION_INPUT_SCHEMAS_V1[id],
       outputSchema: MANAGED_IDENTITY_PROVIDER_ACTION_OUTPUT_SCHEMAS_V1[id],
+      // The executable input retains the write-only secret. Review declares
+      // only its safe operands, rather than requiring the redacted material.
+      ...(reviewSchema ? { approvalPresentation: { summary: () => null, inputSchema: reviewSchema, inputHints: { fields: [] },
+        projectInput: (input: unknown) => reviewSchema.parse(redactObservationInputPaths('clientSecret')(input)),
+      } } : {}),
       ...(id === 'identity.providers.test.start'
         ? { projectObservationOutput: () => ({ redacted: true }) }
         : {}),
@@ -108,9 +121,11 @@ export const MANAGED_IDENTITY_PROVIDER_ACTION_SPECS: readonly PreNormalizedActio
       // input carries the write-only client secret. Observation reaches every
       // installed plugin's after-hook, so the secret is dropped at this owner.
       ...(id === 'identity.providers.create' || id === 'identity.providers.secret.replace'
-        ? { projectObservationInput: redactObservationInputPaths('clientSecret') }
+        ? { approvalInputCustody: 'live_only' as const, projectObservationInput: redactObservationInputPaths('clientSecret') }
         : {}),
-      inputHints: { fields: [] },
+      inputHints: { fields: reviewSchema
+        ? [{ path: 'clientSecret', title: 'Client secret', widget: 'secret', required: true }]
+        : [] },
       cli: {
         commands: [{ path: [...metadata.cliPath], visibility: 'canonical' }],
         acceptsServerId: true,
@@ -122,4 +137,4 @@ export const MANAGED_IDENTITY_PROVIDER_ACTION_SPECS: readonly PreNormalizedActio
       serverTransport: { method: 'POST', path: MANAGED_IDENTITY_PROVIDER_ACTION_PATHS_V1[id] },
     };
   }),
-);
+));

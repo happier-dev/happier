@@ -1,18 +1,17 @@
+import { useLastUsedBackendSelection } from '@/hooks/session/useLastUsedBackendSelection';
 import { useAiLaunchProfiles } from '@/sync/store/useAiLaunchProfiles';
 import React from 'react';
-import { View, Platform, useWindowDimensions, Pressable } from 'react-native';
-import { Stack, useRouter, useLocalSearchParams, useNavigation } from 'expo-router';
+import { View, useWindowDimensions } from 'react-native';
+import { useRouter, useLocalSearchParams, useNavigation } from 'expo-router';
+import { NewSessionPickerRouteScreen } from '@/components/sessions/new/navigation/NewSessionPickerRouteScreen';
 import { StyleSheet } from 'react-native-unistyles';
 import { useUnistyles } from 'react-native-unistyles';
-import { useHeaderHeight } from '@react-navigation/elements';
-import Constants from 'expo-constants';
 import { t } from '@/text';
 import { LaunchProfileEditForm } from '@/components/profiles/edit';
 import { layout } from '@/components/ui/layout/layout';
 import { useSettingsSelector } from '@/sync/domains/state/storage';
 import { getBuiltInProfile } from '@/sync/domains/profiles/profileUtils';
 import { PopoverScope } from '@/components/ui/popover';
-import { KeyboardAwareScreen } from '@/components/ui/keyboardAvoidance';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import {
     type ActiveUnsavedChangesGuard,
@@ -20,31 +19,37 @@ import {
 } from '@/utils/navigation/runGuardedNavigation';
 import { useUnsavedChangesBeforeRemoveGuard } from '@/utils/navigation/useUnsavedChangesBeforeRemoveGuard';
 import { buildNewSessionPickerFallbackHref, pickNewSessionRouteParams, setNewSessionPickerReturnParams } from '@/components/sessions/new/navigation/setNewSessionPickerReturnParams';
+import { useNewSessionPickerReturnHost } from '@/components/sessions/new/navigation/newSessionEntry';
 import { buildBackendTargetRouteParams, resolveRouteCloseoutFallbackTarget } from '@/agents/backendCatalog/backendTargetRouteParams';
-import { resolvePreferredBackendTargetFromProjection } from '@/agents/backendCatalog/resolvePreferredBackendTargetFromProjection';
+import { resolvePreferredBackendTarget } from '@/agents/backendCatalog/resolvePreferredBackendTarget';
 import { useAcpCatalogForServer } from '@/sync/store/useAcpCatalog';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
+import { DAEMON_AGENT_CATALOG_SECTIONS } from '@/agents/backendCatalog/agentCatalogSections';
 import { resolveSpawnServerRouteParam } from '@/components/sessions/new/navigation/spawnServerRouteParam';
-import { useNewSessionPickerRoutePresentation } from '@/components/sessions/new/navigation/newSessionContainedModalScreen';
 import { readAiLaunchProfileCollection, type AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
 import type { ProfileRecordV1 } from '@happier-dev/protocol/profiles/profileRecordSchemaV1';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { useProfileCatalog } from '@/sync/store/useProfileCatalog';
 import { useLaunchProfileEditorDraft } from '@/components/profiles/edit/useLaunchProfileEditorDraft';
+import { LaunchProfileEditorMigration } from '@/components/profiles/migration/LaunchProfileEditorMigration';
 import { Icon } from '@/components/ui/icons/Icon';
 import { promptLaunchProfileUnsavedChanges, useSaveLaunchProfile } from '@/components/profiles/edit/useSaveLaunchProfile';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 export default React.memo(function ProfileEditScreen() {
     const { theme } = useUnistyles();
     const router = useRouter();
+    const returnToHost = useNewSessionPickerReturnHost();
     const navigation = useNavigation();
     const params = useLocalSearchParams<{
         agentType?: string;
+        newSessionHostDraftId?: string;
         backendTarget?: string;
         backendTargetKey?: string;
         dataId?: string | string[];
@@ -54,32 +59,32 @@ export default React.memo(function ProfileEditScreen() {
         machineId?: string | string[];
         spawnServerId?: string | string[];
     }>();
+    const remembered = useLastUsedBackendSelection();
     const settings = useSettingsSelector((settings) => ({
-        lastUsedAgent: settings.lastUsedAgent,
-        lastUsedBackendTarget: settings.lastUsedBackendTarget,
         backendEnabledByTargetKey: settings.backendEnabledByTargetKey,
-    }));
+    }), ["backendEnabledByTargetKey"]);
     const machineIdParam = Array.isArray(params.machineId) ? params.machineId[0] : params.machineId;
     const spawnServerIdParam = resolveSpawnServerRouteParam(Array.isArray(params.spawnServerId) ? params.spawnServerId[0] : params.spawnServerId);
     const daemonMergedProjection = useDaemonMergedProjectionInputs({
+        // The backend preference reads Agent declarations only.
+        sections: DAEMON_AGENT_CATALOG_SECTIONS,
         machineId: machineIdParam ?? null,
         serverId: spawnServerIdParam,
         enabled: Boolean(machineIdParam),
-        staleMs: 60_000,
     });
     const { snapshot: acpCatalog } = useAcpCatalogForServer(spawnServerIdParam);
     const preferredBackendTarget = React.useMemo(() => {
-        return resolvePreferredBackendTargetFromProjection({
-            lastUsedAgent: settings.lastUsedAgent,
-            lastUsedBackendTarget: settings.lastUsedBackendTarget,
+        return resolvePreferredBackendTarget({
+            lastUsedAgent: remembered.lastUsedAgent,
+            lastUsedBackendTarget: remembered.lastUsedBackendTarget,
             backendEnabledByTargetKey: settings.backendEnabledByTargetKey ?? undefined,
             acpCatalogSnapshot: acpCatalog && !acpCatalog.stale ? acpCatalog.catalog : undefined,
             daemonMergedProjectionInputs: daemonMergedProjection.inputs,
         });
     }, [
         daemonMergedProjection.inputs,
-        settings.lastUsedAgent,
-        settings.lastUsedBackendTarget,
+        remembered.lastUsedAgent,
+        remembered.lastUsedBackendTarget,
         settings.backendEnabledByTargetKey,
         acpCatalog,
     ]);
@@ -107,7 +112,6 @@ export default React.memo(function ProfileEditScreen() {
     const cloneFromProfileIdParam = Array.isArray(params.cloneFromProfileId) ? params.cloneFromProfileId[0] : params.cloneFromProfileId;
     const profileDataParam = Array.isArray(params.profileData) ? params.profileData[0] : params.profileData;
     const screenWidth = useWindowDimensions().width;
-    const headerHeight = useHeaderHeight();
     const launchProfiles = useAiLaunchProfiles();
     const profileScope = useAccountSettingsScope();
     const [isDirty, setIsDirty] = React.useState(false);
@@ -157,12 +161,14 @@ export default React.memo(function ProfileEditScreen() {
         return null;
     }, [profileDataParam]);
     const { draft } = useLaunchProfileEditorDraft({
-        enabled: !providedProfile && (Boolean(cloneFromProfileIdParam) || !profileIdParam),
-        cloneFrom: cloneFromProfileIdParam ?? null,
+        enabled: !providedProfile,
+        cloneFrom: cloneFromProfileIdParam ?? profileIdParam ?? null,
+        saveAsBuiltin: !cloneFromProfileIdParam && Boolean(profileIdParam),
     });
     const saved = profileIdParam ? launchProfiles.find(entry => entry.id === profileIdParam)
         ?? getBuiltInProfile(profileIdParam) : null;
-    const profile = providedProfile ?? (draft.status === 'ready' ? draft.profile : saved);
+    const profile = providedProfile ?? (draft.status === 'ready' ? draft.profile
+        : draft.status === 'idle' ? saved : null);
     const draftSecretBindings = draft.status === 'ready' ? draft.secretBindings : undefined;
     const loading = !profile && (draft.status === 'loading' || (!catalog || catalog.catalog.status === 'loading'));
 
@@ -210,6 +216,7 @@ export default React.memo(function ProfileEditScreen() {
                 profileId: saved.profile.id,
             },
             currentParams: currentRouteParams,
+            returnToHost,
         });
         if (returnMode === 'dispatch') {
             safeRouterBack({ router, navigation, fallbackHref: pickerFallbackHref });
@@ -217,30 +224,29 @@ export default React.memo(function ProfileEditScreen() {
         return true;
     };
 
-    const handleCancel = React.useCallback(() => {
+    const handleCancel = useEventCallback(() => {
         void runUnsavedChangesGuard(
             unsavedChangesGuard,
             () => safeRouterBack({ router, navigation, fallbackHref: pickerFallbackHref }),
         );
-    }, [navigation, pickerFallbackHref, router, unsavedChangesGuard]);
+    });
 
     const headerTitle = profile?.name ? t('profiles.editProfile') : t('profiles.addProfile');
     const headerBackTitle = t('common.back');
 
     const headerLeft = React.useCallback(() => {
         return (
-            <Pressable
+            <HappierPressable
                 onPress={handleCancel}
                 accessibilityRole="button"
                 accessibilityLabel={t('common.cancel')}
-                hitSlop={12}
                 style={({ pressed }) => ({
                     opacity: pressed ? motionTokens.press.opacity : 1,
                     padding: theme.space.s4,
                 })}
             >
                 <Icon name="x" size={24} color={theme.colors.chrome.header.foreground} />
-            </Pressable>
+            </HappierPressable>
         );
     }, [handleCancel, theme.colors.chrome.header.foreground]);
 
@@ -250,22 +256,20 @@ export default React.memo(function ProfileEditScreen() {
 
     const headerRight = React.useCallback(() => {
         return (
-            <Pressable
+            <HappierPressable
                 onPress={handleSavePress}
                 disabled={!isDirty}
                 accessibilityRole="button"
                 accessibilityLabel={t('common.save')}
-                hitSlop={12}
                 style={({ pressed }) => ({
                     opacity: !isDirty ? 0.35 : pressed ? motionTokens.press.opacity : 1,
                     padding: theme.space.s4,
                 })}
             >
                 <Icon name="check" size={24} color={theme.colors.chrome.header.foreground} />
-            </Pressable>
+            </HappierPressable>
         );
     }, [handleSavePress, isDirty, theme.colors.chrome.header.foreground]);
-    const presentation = useNewSessionPickerRoutePresentation();
 
     const screenOptions = React.useMemo(() => {
         return {
@@ -273,47 +277,45 @@ export default React.memo(function ProfileEditScreen() {
             headerBackTitle,
             headerLeft,
             headerRight,
-            presentation,
         } as const;
-    }, [headerBackTitle, headerLeft, headerRight, headerTitle, presentation]);
+    }, [headerBackTitle, headerLeft, headerRight, headerTitle]);
 
     return (
         <PopoverScope>
-            <KeyboardAwareScreen
-                mode="form"
-                keyboardVerticalOffset={Platform.OS === 'ios' ? Constants.statusBarHeight + headerHeight : 0}
-                style={profileEditScreenStyles.container}
-            >
-                <Stack.Screen
-                    options={screenOptions}
-                />
-                <View style={[
-                    { flex: 1, paddingHorizontal: screenWidth > 700 ? 16 : 8 }
-                ]}>
+            <NewSessionPickerRouteScreen options={screenOptions}>
+                {/* The profile editor's keyboard-aware list owns keyboard avoidance for this screen. */}
+                <View style={profileEditScreenStyles.container}>
                     <View style={[
-                        { maxWidth: layout.maxWidth, flex: 1, width: '100%', alignSelf: 'center' }
+                        { flex: 1, paddingHorizontal: screenWidth > 700 ? 16 : 8 }
                     ]}>
-                        {!profile ? <SurfaceStateCard
-                            testID="profiles.edit.unavailable"
-                            kind={loading ? 'loading' : 'unavailable'}
-                            title={loading ? t('common.loading') : t('profilesPage.notFoundTitle')}
-                            reason={loading ? undefined : t('profilesPage.notFoundDescription')}
-                            diagnosticCode={draft.status === 'unavailable' ? draft.reason : undefined}
-                            action={loading ? undefined : { label: t('common.back'), onPress: handleCancel }}
-                        /> : <LaunchProfileEditForm
-                            profile={profile}
-                            draftSecretBindings={draftSecretBindings}
-                            legacyCloneSource={draft.status === 'ready' ? draft.legacyCloneSource : undefined}
-                            sourcePreservingClone={draft.status === 'ready' && draft.legacyCloneSource !== undefined}
-                            machineId={machineIdParam || null}
-                            onSave={handleSave}
-                            onCancel={handleCancel}
-                            onDirtyChange={setIsDirty}
-                            saveRef={saveRef}
-                        />}
+                        <View style={[
+                            { maxWidth: layout.maxWidth, flex: 1, width: '100%', alignSelf: 'center' }
+                        ]}>
+                            {draft.status === 'migration' ? <LaunchProfileEditorMigration
+                                key={JSON.stringify([profileScope, draft.profile.id])}
+                                profile={draft.profile} onCancel={handleCancel}
+                            /> : !profile ? <SurfaceStateCard
+                                testID="profiles.edit.unavailable"
+                                kind={loading ? 'loading' : 'unavailable'}
+                                title={loading ? t('common.loading') : t('profilesPage.notFoundTitle')}
+                                reason={loading ? undefined : t('profilesPage.notFoundDescription')}
+                                diagnosticCode={draft.status === 'unavailable' ? draft.reason : undefined}
+                                action={loading ? undefined : { label: t('common.back'), onPress: handleCancel }}
+                            /> : <LaunchProfileEditForm
+                                profile={profile}
+                                draftSecretBindings={draftSecretBindings}
+                                legacyCloneSource={draft.status === 'ready' ? draft.legacyCloneSource : undefined}
+                                sourcePreservingClone={draft.status === 'ready' && draft.legacyCloneSource !== undefined}
+                                machineId={machineIdParam || null}
+                                onSave={handleSave}
+                                onCancel={handleCancel}
+                                onDirtyChange={setIsDirty}
+                                saveRef={saveRef}
+                            />}
+                        </View>
                     </View>
                 </View>
-            </KeyboardAwareScreen>
+            </NewSessionPickerRouteScreen>
         </PopoverScope>
     );
 });

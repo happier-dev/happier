@@ -1,10 +1,9 @@
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import { readServerConfig, type ServerConfigEnv } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
-import { type HomeHostAccessMethodV1, type HomeIrohModeV1, type HomeReachabilityV1 } from '@happier-dev/protocol/home/governance';
-import type { RelayAccessConfiguredPublicAccess } from "@happier-dev/cli-common/relayAccess";
+import { type HomeIrohModeV1, type HomeReachabilityV1 } from '@happier-dev/protocol/home/governance';
+import { getRelayAccessProviderDescriptor } from "@happier-dev/cli-common/relayAccess";
 
 import { readHomeConnectionDescriptor } from "@/app/features/homeConnectionDescriptorPublication";
-import { publishHomeGovernanceChangedInTx } from "@/app/home/governance/governanceChanges";
 import { authorizeHomeGovernanceMutationInTx } from "@/app/home/governance/homeCapabilities";
 import { readHomeConfigValueSource } from "@/app/home/settings/homeConfigProvenance";
 import {
@@ -39,14 +38,6 @@ import { inTx } from "@/storage/inTx";
  * lifecycle, and the descriptor publisher alone publishes what devices dial.
  */
 
-const RELAY_ACCESS_METHODS: Readonly<Record<RelayAccessConfiguredPublicAccess["providerId"], HomeHostAccessMethodV1>> = {
-    localOnly: "local_only",
-    lan: "lan",
-    tailscaleServe: "tailscale_serve",
-    tailscaleFunnel: "tailscale_funnel",
-    cloudflareNamed: "cloudflare_tunnel",
-};
-
 const IROH_MODE_KEY = SERVER_CONFIG.HAPPIER_HOME_IROH_MODE.key;
 
 function projectPublicAddress(env: ServerConfigEnv, access: InferredPublicServerAccess | null): HomeReachabilityV1["publicAddress"] {
@@ -73,6 +64,20 @@ function projectIrohState(state: HomeIrohEndpointState): HomeReachabilityV1["iro
     return state.status === "not-composed" ? "not_composed" : state.status;
 }
 
+export function projectHomeIngressReachability(params: Readonly<{
+    env: ServerConfigEnv;
+    access: InferredPublicServerAccess | null;
+}>): Pick<HomeReachabilityV1, "publicAddress" | "hostAccess"> {
+    const relayAccess = params.access?.relayAccess ?? null;
+    const method = relayAccess ? getRelayAccessProviderDescriptor({ kind: 'builtin', id: relayAccess.providerId }).definition.homeAccessMethod : undefined;
+    return {
+        publicAddress: projectPublicAddress(params.env, params.access),
+        hostAccess: relayAccess && method
+            ? { method, exposure: relayAccess.exposure, shareUrl: relayAccess.shareUrl }
+            : null,
+    };
+}
+
 export function projectHomeReachability(params: Readonly<{
     /** The live configuration overlay (deployment env, stored Home values, inferred address). */
     env: ServerConfigEnv;
@@ -80,13 +85,9 @@ export function projectHomeReachability(params: Readonly<{
     iroh: HomeIrohEndpointState;
     irohAvailable: boolean;
 }>): HomeReachabilityV1 {
-    const relayAccess = params.access?.relayAccess ?? null;
     return {
-        publicAddress: projectPublicAddress(params.env, params.access),
+        ...projectHomeIngressReachability(params),
         webApp: projectWebApp(params.env),
-        hostAccess: relayAccess
-            ? { method: RELAY_ACCESS_METHODS[relayAccess.providerId], exposure: relayAccess.exposure, shareUrl: relayAccess.shareUrl }
-            : null,
         iroh: {
             availability: params.irohAvailable ? "available" : "not_available",
             mode: readServerConfig(params.env, SERVER_CONFIG.HAPPIER_HOME_IROH_MODE) === "disabled" ? "disabled" : "enabled",
@@ -157,7 +158,6 @@ export async function setHomeIrohMode(params: Readonly<{
         });
         switch (result.status) {
             case "applied":
-                await publishHomeGovernanceChangedInTx(tx);
                 return { status: "applied" } as const;
             case "forbidden":
                 return { status: "forbidden" } as const;

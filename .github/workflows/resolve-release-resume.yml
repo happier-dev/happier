@@ -26,6 +26,8 @@ on:
         default: ''
         type: string
     outputs:
+      verification_risks_json:
+        value: ${{ jobs.resolve.outputs.verification_risks_json }}
       desktop_run_number:
         value: ${{ jobs.resolve.outputs.desktop_run_number }}
       desktop_artifacts:
@@ -102,45 +104,47 @@ permissions:
 jobs:
   resolve:
     name: Bind prior run and reusable immutable candidates
-    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       actions: read
     outputs:
-      desktop_run_number: ${{ steps.resume.outputs.desktop_run_number || steps.empty.outputs.desktop_run_number }}
-      desktop_artifacts: ${{ steps.resume.outputs.desktop_artifacts || steps.empty.outputs.desktop_artifacts }}
-      desktop_finalized_artifacts: ${{ steps.resume.outputs.desktop_finalized_artifacts || '{}' }}
-      source_sha: ${{ steps.resume.outputs.source_sha || steps.empty.outputs.source_sha }}
-      ui_ota_complete: ${{ steps.resume.outputs.ui_ota_complete || 'false' }}
-      ui_native_ios_complete: ${{ steps.resume.outputs.ui_native_ios_complete || 'false' }}
-      ui_native_android_complete: ${{ steps.resume.outputs.ui_native_android_complete || 'false' }}
-      ui_apk_complete: ${{ steps.resume.outputs.ui_apk_complete || 'false' }}
-      cli_version: ${{ steps.resume.outputs.cli_version || steps.empty.outputs.cli_version }}
-      stack_version: ${{ steps.resume.outputs.stack_version || steps.empty.outputs.stack_version }}
-      server_version: ${{ steps.resume.outputs.server_version || steps.empty.outputs.server_version }}
-      runner_version: ${{ steps.resume.outputs.runner_version || steps.empty.outputs.runner_version }}
-      ui_web_version: ${{ steps.resume.outputs.ui_web_version || steps.empty.outputs.ui_web_version }}
-      cli_requested: ${{ steps.resume.outputs.cli_requested || steps.empty.outputs.cli_requested }}
-      stack_requested: ${{ steps.resume.outputs.stack_requested || steps.empty.outputs.stack_requested }}
-      server_requested: ${{ steps.resume.outputs.server_requested || steps.empty.outputs.server_requested }}
-      runner_requested: ${{ steps.resume.outputs.runner_requested || steps.empty.outputs.runner_requested }}
-      ui_web_requested: ${{ steps.resume.outputs.ui_web_requested || steps.empty.outputs.ui_web_requested }}
-      deploy_ui_requested: ${{ steps.resume.outputs.deploy_ui_requested || steps.empty.outputs.deploy_ui_requested }}
-      deploy_ui_complete: ${{ steps.resume.outputs.deploy_ui_complete || steps.empty.outputs.deploy_ui_complete }}
-      deploy_server_complete: ${{ steps.resume.outputs.deploy_server_complete || steps.empty.outputs.deploy_server_complete }}
-      deploy_website_complete: ${{ steps.resume.outputs.deploy_website_complete || steps.empty.outputs.deploy_website_complete }}
-      deploy_docs_complete: ${{ steps.resume.outputs.deploy_docs_complete || steps.empty.outputs.deploy_docs_complete }}
-      docker_complete: ${{ steps.resume.outputs.docker_complete || steps.empty.outputs.docker_complete }}
-      npm_complete: ${{ steps.resume.outputs.npm_complete || steps.empty.outputs.npm_complete }}
-      cli_rolling_complete: ${{ steps.resume.outputs.cli_rolling_complete || steps.empty.outputs.cli_rolling_complete }}
-      stack_rolling_complete: ${{ steps.resume.outputs.stack_rolling_complete || steps.empty.outputs.stack_rolling_complete }}
-      server_rolling_complete: ${{ steps.resume.outputs.server_rolling_complete || steps.empty.outputs.server_rolling_complete }}
-      runner_rolling_complete: ${{ steps.resume.outputs.runner_rolling_complete || steps.empty.outputs.runner_rolling_complete }}
-      ui_web_rolling_complete: ${{ steps.resume.outputs.ui_web_rolling_complete || steps.empty.outputs.ui_web_rolling_complete }}
-      deploy_ui_web_requested: ${{ steps.resume.outputs.deploy_ui_web_requested || steps.empty.outputs.deploy_ui_web_requested }}
-      deploy_ui_intent_recorded: ${{ steps.resume.outputs.deploy_ui_intent_recorded || steps.empty.outputs.deploy_ui_intent_recorded }}
-      deploy_ui_expo_action: ${{ steps.resume.outputs.deploy_ui_expo_action || steps.empty.outputs.deploy_ui_expo_action }}
-      deploy_ui_desktop_mode: ${{ steps.resume.outputs.deploy_ui_desktop_mode || steps.empty.outputs.deploy_ui_desktop_mode }}
+      verification_risks_json: ${{ steps.resolve.outputs.verification_risks_json }}
+      desktop_run_number: ${{ steps.resolve.outputs.desktop_run_number }}
+      desktop_artifacts: ${{ steps.resolve.outputs.desktop_artifacts }}
+      desktop_finalized_artifacts: ${{ steps.resolve.outputs.desktop_finalized_artifacts }}
+      source_sha: ${{ steps.resolve.outputs.source_sha }}
+      ui_ota_complete: ${{ steps.resolve.outputs.ui_ota_complete }}
+      ui_native_ios_complete: ${{ steps.resolve.outputs.ui_native_ios_complete }}
+      ui_native_android_complete: ${{ steps.resolve.outputs.ui_native_android_complete }}
+      ui_apk_complete: ${{ steps.resolve.outputs.ui_apk_complete }}
+      cli_version: ${{ steps.resolve.outputs.cli_version }}
+      stack_version: ${{ steps.resolve.outputs.stack_version }}
+      server_version: ${{ steps.resolve.outputs.server_version }}
+      runner_version: ${{ steps.resolve.outputs.runner_version }}
+      ui_web_version: ${{ steps.resolve.outputs.ui_web_version }}
+      cli_requested: ${{ steps.resolve.outputs.cli_requested }}
+      stack_requested: ${{ steps.resolve.outputs.stack_requested }}
+      server_requested: ${{ steps.resolve.outputs.server_requested }}
+      runner_requested: ${{ steps.resolve.outputs.runner_requested }}
+      ui_web_requested: ${{ steps.resolve.outputs.ui_web_requested }}
+      deploy_ui_requested: ${{ steps.resolve.outputs.deploy_ui_requested }}
+      deploy_ui_complete: ${{ steps.resolve.outputs.deploy_ui_complete }}
+      deploy_server_complete: ${{ steps.resolve.outputs.deploy_server_complete }}
+      deploy_website_complete: ${{ steps.resolve.outputs.deploy_website_complete }}
+      deploy_docs_complete: ${{ steps.resolve.outputs.deploy_docs_complete }}
+      docker_complete: ${{ steps.resolve.outputs.docker_complete }}
+      npm_complete: ${{ steps.resolve.outputs.npm_complete }}
+      cli_rolling_complete: ${{ steps.resolve.outputs.cli_rolling_complete }}
+      stack_rolling_complete: ${{ steps.resolve.outputs.stack_rolling_complete }}
+      server_rolling_complete: ${{ steps.resolve.outputs.server_rolling_complete }}
+      runner_rolling_complete: ${{ steps.resolve.outputs.runner_rolling_complete }}
+      ui_web_rolling_complete: ${{ steps.resolve.outputs.ui_web_rolling_complete }}
+      deploy_ui_web_requested: ${{ steps.resolve.outputs.deploy_ui_web_requested }}
+      deploy_ui_intent_recorded: ${{ steps.resolve.outputs.deploy_ui_intent_recorded }}
+      deploy_ui_expo_action: ${{ steps.resolve.outputs.deploy_ui_expo_action }}
+      deploy_ui_desktop_mode: ${{ steps.resolve.outputs.deploy_ui_desktop_mode }}
     steps:
       - name: Checkout trusted resume control bytes
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -149,128 +153,17 @@ jobs:
           ref: ${{ job.workflow_sha }}
           fetch-depth: 1
           persist-credentials: false
-
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
-
-      - name: Select a fresh release when no origin run is supplied
-        id: empty
-        if: ${{ inputs.origin_run_id == '' }}
-        run: |
-          {
-            echo 'desktop_run_number='
-            echo 'desktop_artifacts={}'
-            echo 'source_sha='
-            echo 'cli_version='
-            echo 'stack_version='
-            echo 'server_version='
-            echo 'runner_version='
-            echo 'ui_web_version='
-            echo 'cli_requested=false'
-            echo 'stack_requested=false'
-            echo 'server_requested=false'
-            echo 'runner_requested=false'
-            echo 'ui_web_requested=false'
-            echo 'deploy_ui_requested=false'
-            echo 'deploy_ui_complete=false'
-            echo 'deploy_server_complete=false'
-            echo 'deploy_website_complete=false'
-            echo 'deploy_docs_complete=false'
-            echo 'docker_complete=false'
-            echo 'npm_complete=false'
-            echo 'cli_rolling_complete=false'
-            echo 'stack_rolling_complete=false'
-            echo 'server_rolling_complete=false'
-            echo 'runner_rolling_complete=false'
-            echo 'ui_web_rolling_complete=false'
-            echo 'deploy_ui_web_requested=false'
-            echo 'deploy_ui_intent_recorded=false'
-            echo 'deploy_ui_expo_action=none'
-            echo 'deploy_ui_desktop_mode=none'
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Inspect exact origin run and status artifact
-        id: inspect
-        if: ${{ inputs.origin_run_id != '' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          ORIGIN_RUN_ID: ${{ inputs.origin_run_id }}
-          EXPECTED_WORKFLOW: ${{ inputs.expected_workflow }}
-          EXPECTED_CHANNEL: ${{ inputs.expected_channel }}
-          EXPECTED_SOURCE_SHA: ${{ inputs.expected_source_sha }}
-          EXPECTED_OPERATION_ID: ${{ inputs.expected_operation_id }}
-          STATUS_ARTIFACT_NAME: ${{ inputs.status_artifact_name }}
-        run: |
-          set -euo pipefail
-          if ! [[ "$ORIGIN_RUN_ID" =~ ^[1-9][0-9]*$ ]]; then
-            echo 'origin_run_id must be a positive integer.' >&2
-            exit 1
-          fi
-          gh api "repos/${GH_REPO}/actions/runs/${ORIGIN_RUN_ID}" > "$RUNNER_TEMP/resume-run.json"
-          gh api --paginate --slurp \
-            "repos/${GH_REPO}/actions/runs/${ORIGIN_RUN_ID}/artifacts?per_page=100" \
-            > "$RUNNER_TEMP/resume-artifacts.json"
-          gh api --paginate --slurp \
-            "repos/${GH_REPO}/actions/runs/${ORIGIN_RUN_ID}/jobs?filter=latest&per_page=100" \
-            > "$RUNNER_TEMP/resume-jobs.json"
-          node scripts/pipeline/release/resolve-release-resume.mjs \
-            --mode inspect \
-            --origin-run-json "$RUNNER_TEMP/resume-run.json" \
-            --artifacts-json "$RUNNER_TEMP/resume-artifacts.json" \
-            --expected-repository "$GH_REPO" \
-            --expected-workflow "$EXPECTED_WORKFLOW" \
-            --expected-channel "$EXPECTED_CHANNEL" \
-            --expected-source-sha "$EXPECTED_SOURCE_SHA" \
-            --expected-operation-id "$EXPECTED_OPERATION_ID" \
-            --status-artifact-name "$STATUS_ARTIFACT_NAME" \
-            --github-output "$GITHUB_OUTPUT"
-
-      - name: Download and verify exact release status bytes
-        if: ${{ inputs.origin_run_id != '' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          STATUS_ARTIFACT_ID: ${{ steps.inspect.outputs.artifact_id }}
-          EXPECTED_DIGEST: ${{ steps.inspect.outputs.artifact_digest }}
-        run: |
-          set -euo pipefail
-          node scripts/pipeline/release/resolve-release-resume.mjs \
-            --mode download \
-            --expected-repository "$GH_REPO" \
-            --artifact-id "$STATUS_ARTIFACT_ID" \
-            --artifact-digest "$EXPECTED_DIGEST" \
-            --archive-path "$RUNNER_TEMP/release-status.zip"
-          mkdir -p "$RUNNER_TEMP/release-status"
-          unzip -q "$RUNNER_TEMP/release-status.zip" -d "$RUNNER_TEMP/release-status"
-          test -f "$RUNNER_TEMP/release-status/release-status.json"
-
-      - name: Resolve verified reusable candidate versions
-        id: resume
-        if: ${{ inputs.origin_run_id != '' }}
-        env:
-          GH_REPO: ${{ github.repository }}
-          EXPECTED_WORKFLOW: ${{ inputs.expected_workflow }}
-          EXPECTED_CHANNEL: ${{ inputs.expected_channel }}
-          EXPECTED_SOURCE_SHA: ${{ inputs.expected_source_sha }}
-          EXPECTED_OPERATION_ID: ${{ inputs.expected_operation_id }}
-          STATUS_ARTIFACT_NAME: ${{ inputs.status_artifact_name }}
-          DOWNLOADED_DIGEST: ${{ steps.inspect.outputs.artifact_digest }}
-        run: |
-          set -euo pipefail
-          node scripts/pipeline/release/resolve-release-resume.mjs \
-            --mode resolve \
-            --origin-run-json "$RUNNER_TEMP/resume-run.json" \
-            --artifacts-json "$RUNNER_TEMP/resume-artifacts.json" \
-            --status-json "$RUNNER_TEMP/release-status/release-status.json" \
-            --jobs-json "$RUNNER_TEMP/resume-jobs.json" \
-            --downloaded-digest "$DOWNLOADED_DIGEST" \
-            --expected-repository "$GH_REPO" \
-            --expected-workflow "$EXPECTED_WORKFLOW" \
-            --expected-channel "$EXPECTED_CHANNEL" \
-            --expected-source-sha "$EXPECTED_SOURCE_SHA" \
-            --expected-operation-id "$EXPECTED_OPERATION_ID" \
-            --status-artifact-name "$STATUS_ARTIFACT_NAME" \
-            --github-output "$GITHUB_OUTPUT"
+      - name: Resolve resumable release candidates
+        id: resolve
+        uses: ./.github/actions/resolve-release-resume
+        with:
+          origin_run_id: ${{ inputs.origin_run_id }}
+          expected_workflow: ${{ inputs.expected_workflow }}
+          expected_channel: ${{ inputs.expected_channel }}
+          expected_source_sha: ${{ inputs.expected_source_sha }}
+          expected_operation_id: ${{ inputs.expected_operation_id }}
+          status_artifact_name: ${{ inputs.status_artifact_name }}

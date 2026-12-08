@@ -235,7 +235,7 @@ describe('editable theme color token definitions', () => {
         expect(classifiedPaths).toContain('glass.border');
         expect(classifiedPaths).toContain('glass.innerShadow');
         expect(classifiedPaths).toContain('glass.castShadow');
-        expect(classifiedPaths).toContain('glass.composerSurface');
+        expect(tokenDefinitionsModule.THEME_COLOR_TOKEN_CLASSIFICATIONS?.find((token) => token.path.join('.') === 'glass.composerSurface')?.status).toBe('derived');
     });
 
     it('exposes the raised-edge ink as an editable color token that defaults to each theme\'s own text ink', () => {
@@ -256,8 +256,16 @@ describe('editable theme color token definitions', () => {
                 { tokenId: 'surface.base', minRatio: 4.5 },
             ]),
         );
-        expect(getEditableThemeColorTokenDefinition('state.danger.foreground')?.contrastPairs).toEqual([
-            { tokenId: 'state.danger.background', minRatio: 4.5 },
+        for (const variant of ['success', 'warning', 'danger', 'info', 'neutral', 'active'] as const) {
+            expect(getEditableThemeColorTokenDefinition(`state.${variant}.foreground`)?.contrastPairs).toEqual([
+                { tokenId: `state.${variant}.background`, minRatio: 3 },
+            ]);
+            expect(getEditableThemeColorTokenDefinition(`state.${variant}.textForeground`)?.contrastPairs).toEqual([
+                { tokenId: `state.${variant}.background`, minRatio: 4.5 },
+            ]);
+        }
+        expect(getEditableThemeColorTokenDefinition('overlay.foreground')?.contrastPairs).toEqual([
+            { tokenId: 'overlay.scrim', minRatio: 3 },
         ]);
     });
 });

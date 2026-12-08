@@ -3,24 +3,15 @@ import * as React from 'react';
 import { Platform } from 'react-native';
 
 import { VoiceRuntimePlatformSchema } from '@happier-dev/protocol/voice/realtime/capabilities';
-import { useUnistyles } from 'react-native-unistyles';
 
-import { getMachineDropdownMenuItems } from '@/components/settings/pickers/machineDropdownItems';
-import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { Icon } from '@/components/ui/icons/Icon';
-import { SelectionListFilterChip } from '@/components/ui/selectionList/SelectionListFilterChips';
-import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
-import { useMachinePresenceMembership } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
-import {
-  voiceSettingsParse,
-  type VoiceSettings,
-} from '@/sync/domains/settings/voiceSettings';
+import { SessionMachineField } from '@/components/sessions/new/placement/SessionPlacementChips';
+import type { VoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import { useSetting } from '@/sync/domains/state/storage';
-import { useAllMachines } from '@/sync/store/hooks';
+import { useActiveMachineFacts } from '@/sync/store/hooks';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { useConnectedAccountCatalog } from '@/sync/store/settings/useConnectedAccountCatalog';
-import { useVoiceTargetStore } from '@/voice/runtime/voiceTargetStore';
+import { clearVoiceAutoTargetMachineChoice } from '@/voice/persistence/voiceAutoTargetMachineSettings';
 import { t } from '@/text';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { resolveAccountVoiceCredentialSourceSelection } from '@/voice/credentials/accountVoiceCredential';
@@ -32,39 +23,40 @@ import {
   type VoiceProviderCredentialSourceKind,
 } from '@/voice/registry/readiness';
 import { resolveStoredVoiceProviderId } from '@/voice/settings/resolveVoiceProviderId';
+import { resolveVoiceConversationsMode } from '@happier-dev/protocol/voice/settings/providerSelection';
 import { applyVoiceExecutionMachineChoice } from '@/voice/settings/executionMachineChoice';
 import { useVoiceExecutionMachinePresentation } from '@/voice/credentials/useExecutionMachinePresentation';
+import { useVoiceSettingsMutable } from '@/voice/settings/useVoiceSettingsMutable';
 import { SettingAnchor, useSettingRevealRequested } from '@/components/settings/shell/SettingRow';
 import { VOICE_ADVANCED_SETTINGS, VOICE_CONVERSATIONS_SETTINGS, VOICE_DICTATION_SETTINGS } from '@/voice/settings/voiceSettingsDeclarations';
 
 const defaultRegistry = createDefaultVoiceProviderRegistry();
 
-export function VoiceExecutionMachineSection(props: Readonly<{
+type VoiceExecutionMachineSectionProps = Readonly<{
   voice: VoiceSettings;
   setVoice: (next: VoiceSettings) => void;
   popoverBoundaryRef?: React.RefObject<any> | null;
   registry?: VoiceProviderRegistry;
   intent?: 'conversations' | 'dictation' | 'advanced';
-  /** `chip`: the page header's "Runs on" chip; `section` (default): a page section with the field. */
-  presentation?: 'section' | 'chip';
-}>) {
-  const { theme } = useUnistyles();
-  const machines = useAllMachines();
+  /**
+   * `inline`: the Runs on row alone, in the selected service's place on the page. On Voice conversations it shows
+   * only for External Realtime: Your own stack shows Runs on beside "On a machine" and "A Voice agent" (lab v12),
+   * and Happier Voice needs no machine.
+   */
+  presentation?: 'section' | 'inline';
+}>;
+
+export function VoiceExecutionMachineSection(props: VoiceExecutionMachineSectionProps) {
   const voiceSettingsV1 = useSetting('voiceSettingsV1');
   const secrets = useSetting('secrets');
   const accountSettings = React.useMemo(() => ({ voiceSettingsV1, secrets }), [voiceSettingsV1, secrets]);
   const settingsScope = useAccountSettingsScope();
-  const presenceMembership = useMachinePresenceMembership(settingsScope?.serverId ?? null);
   const purposes = useConnectedAccountCatalog('purposes', settingsScope);
-  // The one machine projection the runtime uses: Automatic names the machine it would use now,
-  // whether a conversation has already remembered it or it is the first online candidate.
-  const executionMachinePresentation = useVoiceExecutionMachinePresentation();
-  const [open, setOpen] = React.useState(false);
   const setting = props.intent === 'advanced'
     ? VOICE_ADVANCED_SETTINGS.settings.executionMachine : props.intent === 'dictation'
       ? VOICE_DICTATION_SETTINGS.settings.executionMachine : VOICE_CONVERSATIONS_SETTINGS.settings.executionMachine;
   const revealRequested = useSettingRevealRequested([setting]);
-  const voice = voiceSettingsParse(props.voice);
+  const voice = props.voice;
   const registry = props.registry ?? defaultRegistry;
   const providerId = resolveStoredVoiceProviderId(voice.providerId);
   const entry = providerId ? registry.get(providerId) : null;
@@ -105,6 +97,7 @@ export function VoiceExecutionMachineSection(props: Readonly<{
         entry,
         settingsProjection?.modeId ?? null,
         credentialSourceKind,
+        settingsProjection?.status === 'ready' ? settingsProjection.requirements : undefined,
       )
       ?.includes('execution_machine') === true
     : false;
@@ -120,18 +113,38 @@ export function VoiceExecutionMachineSection(props: Readonly<{
       ? true // Advanced also owns speech-model management, independently of the selected service.
       : conversationRequiresExecutionMachine;
 
-  const items = React.useMemo(() => getMachineDropdownMenuItems({
-    machines,
-    scope: settingsScope,
-    iconColor: theme.colors.text.secondary,
-    includeAuto: true,
-    autoTitle: t('settingsVoice.local.executionMachine.autoTitle'),
-    autoSubtitle: t('settingsVoice.local.executionMachine.autoSubtitle'),
-    onlineLabel: t('settingsVoice.local.executionMachine.onlineLabel'),
-    offlineLabel: t('settingsVoice.local.executionMachine.offlineLabel'),
-  }), [machines, settingsScope, theme.colors.text.secondary, presenceMembership]);
-
   if (!requiresExecutionMachine && !revealRequested) return null;
+  if (props.presentation === 'inline' && props.intent === 'conversations'
+    && resolveVoiceConversationsMode(voice, registry) !== 'external') return null;
+  if (props.presentation === 'inline') {
+    // One row on its own sheet, without the Advanced section's title and description.
+    return <ItemGroup><VoiceExecutionMachineControl {...props} setting={setting} inline /></ItemGroup>;
+  }
+  return <VoiceExecutionMachineControl {...props} setting={setting} />;
+}
+
+type VoiceExecutionMachineSetting = typeof VOICE_CONVERSATIONS_SETTINGS.settings.executionMachine
+  | typeof VOICE_DICTATION_SETTINGS.settings.executionMachine
+  | typeof VOICE_ADVANCED_SETTINGS.settings.executionMachine;
+
+/**
+ * "Runs on" in place, right below the control that sends work to a machine (lab v12: "On a machine" in Hear
+ * and Dictation, "A Voice agent" in Think). It reads and writes the one Voice execution machine.
+ */
+export function VoiceExecutionMachineInlineField(props: Readonly<{ setting: VoiceExecutionMachineSetting }>) {
+  const [voice, setVoice] = useVoiceSettingsMutable();
+  return <VoiceExecutionMachineControl voice={voice} setVoice={setVoice} setting={props.setting} inline />;
+}
+
+function VoiceExecutionMachineControl(props: VoiceExecutionMachineSectionProps & Readonly<{
+  setting: VoiceExecutionMachineSetting;
+  inline?: boolean;
+}>) {
+  const { voice, setting } = props;
+  const machines = useActiveMachineFacts();
+  const settingsScope = useAccountSettingsScope();
+  // Only a presented Machine control subscribes to Machine inventory and naming.
+  const executionMachinePresentation = useVoiceExecutionMachinePresentation();
 
   const fixedMachineId = voice.executionMachine.mode === 'fixed'
     ? String(voice.executionMachine.machineId ?? '').trim()
@@ -139,83 +152,53 @@ export function VoiceExecutionMachineSection(props: Readonly<{
   const stickyAutoMachineId = voice.executionMachine.mode === 'auto'
     ? String(executionMachinePresentation.selectedMachineId ?? '').trim()
     : '';
-  const selectedId = fixedMachineId || 'auto';
-  const selectedItem = items.find((item) => item.id === selectedId) ?? null;
   const missingMachineLabel = getMachineDisplayName({ id: fixedMachineId, absence: 'unlisted' });
-  const stickyAutoItem = stickyAutoMachineId
-    ? items.find((item) => item.id === stickyAutoMachineId) ?? null
+  const stickyAutoMachine = stickyAutoMachineId
+    ? machines.find((machine) => machine.id === stickyAutoMachineId) ?? null
     : null;
+  const autoTitle = t('settingsVoice.local.executionMachine.autoTitle');
+  // Automatic names the Machine it would use now, beside its own name.
+  const autoChoice = {
+    title: autoTitle,
+    subtitle: t('settingsVoice.local.executionMachine.autoSubtitle'),
+    value: stickyAutoMachine ? `${autoTitle} · ${getMachineDisplayName(stickyAutoMachine, machines)}` : autoTitle,
+    onChoose: () => selectMachine('auto'),
+  };
 
   const selectMachine = (id: string) => {
     const machineId = String(id ?? '').trim();
     if (!machineId) return;
-    if (machineId === 'auto' && settingsScope) {
-      useVoiceTargetStore.getState().rememberAutoTargetMachine(settingsScope, null);
-    }
+    if (machineId === 'auto') clearVoiceAutoTargetMachineChoice(settingsScope);
     props.setVoice(applyVoiceExecutionMachineChoice(voice, machineId));
-    setOpen(false);
   };
-
-  if (props.presentation === 'chip') {
-    const fixedMachine = fixedMachineId ? machines.find((machine) => machine.id === fixedMachineId) ?? null : null;
-    const shownMachineId = fixedMachineId || stickyAutoMachineId;
-    const shownMachine = shownMachineId ? machines.find((machine) => machine.id === shownMachineId) ?? null : null;
-    const reachability = shownMachine ? resolveMachineReachability(settingsScope, shownMachine) : 'unknown';
-    const valueLabel = selectedId === 'auto'
-      ? (stickyAutoItem ? `${t('settingsVoice.local.executionMachine.autoTitle')} · ${stickyAutoItem.title}` : t('settingsVoice.local.executionMachine.autoTitle'))
-      : (selectedItem?.title ?? missingMachineLabel);
-    return (
-      <SettingAnchor setting={setting}>
-      <SelectionListFilterChip
-        filter={{
-          id: 'voiceComputer',
-          label: t('settingsVoice.pages.conversations.runsOn'),
-          showLabel: true,
-          valueLabel,
-          icon: <Icon name="desktop" size={14} color={theme.colors.text.secondary} />,
-          ...(shownMachine ? { reservePresence: true } : {}),
-          ...(reachability === 'reachable' ? { presence: 'online' as const }
-            : reachability === 'unreachable' ? { presence: 'offline' as const } : {}),
-          options: items.map((item) => ({ id: item.id, label: item.title, subtitle: item.subtitle, icon: item.icon })),
-          selectedId,
-          onChange: selectMachine,
-          testID: 'settings.voice.executionMachine.chip',
-          ...(fixedMachine === null && fixedMachineId ? { muted: true } : {}),
-        }}
+  // New Session's Machine picker, with Automatic first; a fixed Machine away right now stays chosen and choosable.
+  const field = (
+    <SettingAnchor setting={setting}>
+      <SessionMachineField
+        presentation="field"
+        testID="settings.voice.executionMachine.field"
+        serverId={settingsScope?.serverId ?? ''}
+        machineId={fixedMachineId || null}
+        machineName={missingMachineLabel}
+        title={t('settingsVoice.pages.conversations.runsOn')}
+        // In place the row beneath its control needs no explanation; the Advanced section says what Automatic does.
+        {...(!props.inline && !fixedMachineId ? { subtitle: autoChoice.subtitle } : {})}
+        defaultChoice={autoChoice}
+        awayMachinesChoosable
+        presenceMachineId={fixedMachineId || stickyAutoMachineId || null}
+        onSelectMachine={(machine) => selectMachine(machine.id)}
       />
-      </SettingAnchor>
-    );
-  }
+    </SettingAnchor>
+  );
+
+  if (props.inline) return field;
 
   return (
     <ItemGroup
       title={t('settingsVoice.pages.advanced.computerTitle')}
       description={t('settingsVoice.pages.advanced.computerDescription')}
     >
-      <SettingAnchor setting={setting}>
-      <DropdownMenu
-        open={open}
-        onOpenChange={setOpen}
-        variant="selectable"
-        search={false}
-        selectedId={selectedId}
-        showCategoryTitles={false}
-        matchTriggerWidth={true}
-        connectToTrigger={true}
-        rowKind="item"
-        popoverBoundaryRef={props.popoverBoundaryRef}
-        itemTrigger={{
-          // The section already says "Voice computer"; the row says what it decides.
-          title: t('settingsVoice.pages.conversations.runsOn'),
-          subtitleFormatter: () => selectedItem?.subtitle ?? t('settingsVoice.local.executionMachine.fallbackSubtitle'),
-          detailFormatter: () => selectedId === 'auto' && stickyAutoItem
-            ? `${selectedItem?.title ?? t('settingsVoice.local.executionMachine.autoTitle')} · ${stickyAutoItem.title}`
-            : selectedItem?.title ?? missingMachineLabel,
-        }}
-        items={items}
-        onSelect={selectMachine}
-      />
-      </SettingAnchor>
+      {field}
     </ItemGroup>
   );
 }

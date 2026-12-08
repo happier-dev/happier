@@ -25,7 +25,7 @@ export const PromptFoldersScreen = React.memo(function PromptFoldersScreen() {
   const styles = stylesheet;
   const { theme } = useUnistyles();
   const router = useRouter();
-  const artifacts = useArtifacts();
+  const artifacts = useArtifacts('promptLibrary');
   const folders = useArtifactFolderCommands();
   const folderTree = React.useRef<ArtifactFolderTreeHandle>(null);
   const [query, setQuery] = React.useState('');
@@ -71,7 +71,7 @@ export const PromptFoldersScreen = React.memo(function PromptFoldersScreen() {
             testID="promptFolders.allKinds"
             icon={<Icon name="files" />}
             title={t('artifacts.browser.folders.showAllKinds')}
-            onPress={() => router.push('/artifacts' as never)}
+            onPress={() => router.replace('/artifacts' as never)}
           />
         </ItemGroup>
       </ItemList>

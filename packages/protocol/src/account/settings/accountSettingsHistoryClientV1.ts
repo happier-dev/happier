@@ -1,6 +1,8 @@
 import { AccountSettingsV2HistoryDetailResponseSchema, AccountSettingsV2HistoryListResponseSchema,
   AccountSettingsV2HistoryMutationRequestSchema, AccountSettingsV2HistoryMutationResponseSchema,
-  AccountSettingsHistoryLegacyRoleArtifactTransferV1Schema } from './accountSettingsApiV2.js';
+  AccountSettingsHistoryLegacyRoleArtifactTransferV1Schema, AccountSettingsV2HistoryMutationBatchResponseSchema,
+  ACCOUNT_SETTINGS_HISTORY_MAX_SNAPSHOTS, ACCOUNT_SETTINGS_V2_HISTORY_MUTATE_BATCH_PATH, ACCOUNT_SETTINGS_V2_HISTORY_MUTATION_MAX_UTF8_BYTES,
+  type AccountSettingsV2HistoryMutationEntry, type AccountSettingsV2HistoryMutationResponse } from './accountSettingsApiV2.js';
 import { LEGACY_ROLE_GUIDANCE_HISTORY_ROOTS_V1, normalizeTransferredAccountSettingsHistoryV1, readAccountSettingsHistorySavedSecretIdV1, type AccountSettingsHistoryDestinationAuthorityV1 } from './accountSettingsHistoryRestoreV1.js';
 import { deriveSavedSecretImportResourceIdV1, readSavedSecretTransferSourceV1, type SavedSecretImportSourceV1 } from './savedSecretMutationOwner.js';
 import type { SavedSecretCatalogResourceV1 } from './savedSecretCatalogV1.js';
@@ -20,7 +22,8 @@ import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRowReadResponseV1Schema,
   openAcpCatalogContentV1 } from '../../acp/catalog/catalogRowsV1.js';
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogRowReadResponseV1Schema,
   openMcpServerCatalogContentV1 } from '../../mcp/servers/serverRowsV1.js';
-import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, ConnectedAccountCatalogRowReadResponseV1Schema,
+import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, CONNECTED_ACCOUNT_CATALOG_RETAINED_ROOTS_V1,
+  CONNECTED_ACCOUNT_CATALOG_TRANSFERRED_ROOTS_V1, ConnectedAccountCatalogRowReadResponseV1Schema,
   openConnectedAccountCatalogContentV1 } from '../../connect/connectedAccountConfigurationRowsV1.js';
 import type { AccountSettingsHistoryPrivateCatalogRevisionsV1 } from './accountSettingsApiV2.js';
 import { REMOTE_HOST_ROWS_ROUTE_V1, RemoteHostCatalogRowReadResponseV1Schema,
@@ -42,7 +45,7 @@ async function capturePrivateCatalogAuthority(ports: CapturePorts, currentness: 
   const revisions: AccountSettingsHistoryPrivateCatalogRevisionsV1 = {};
   const material = await ports.resolveTransferMaterial(currentness.mode);
   type PrivateRow = Readonly<{ status: string; revision?: number; content?: unknown }>;
-  const capture = async (path: string, field: keyof AccountSettingsHistoryPrivateCatalogRevisionsV1, root: string,
+  const capture = async (path: string, field: keyof AccountSettingsHistoryPrivateCatalogRevisionsV1, sourceRoots: readonly string[],
     parse: (data: unknown) => PrivateRow, opens: (content: unknown) => boolean) => {
     const response = await ports.request(path, { method: 'GET' });
     await assertCurrent(ports);
@@ -57,36 +60,41 @@ async function capturePrivateCatalogAuthority(ports: CapturePorts, currentness: 
     }
     if (row.status === 'present' && !opens(row.content)) return ports.unavailable(0, 'Private catalog authority cannot be opened');
     await assertCurrent(ports);
-    revisions[field] = row.revision;
-    roots.add(root);
+    return { field, revision: row.revision, sourceRoots };
   };
-  await capture(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, 'providerConnections', 'providerSettingsV1',
-    data => ProviderConnectionsRowReadResponseV1Schema.parse(data), content => openProviderConnectionsContentV1({
-      mode: currentness.mode, material, content }).status === 'opened');
-  await capture(ACP_CATALOG_ROWS_ROUTE_V1, 'acp', 'acpCatalogSettingsV1', data => AcpCatalogRowReadResponseV1Schema.parse(data),
-    content => openAcpCatalogContentV1({ mode: currentness.mode, material, content }).status === 'opened');
-  await capture(MCP_SERVER_CATALOG_ROWS_ROUTE_V1, 'mcp', 'mcpServersSettingsV1', data => McpServerCatalogRowReadResponseV1Schema.parse(data),
-    content => openMcpServerCatalogContentV1({ mode: currentness.mode, material, content }).status === 'opened');
-  for (const key of ['configurations', 'purposes'] as const) {
-    await capture(`${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/${key}`,
+  const observed = await Promise.all([
+    capture(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, 'providerConnections', ['providerSettingsV1'],
+      data => ProviderConnectionsRowReadResponseV1Schema.parse(data), content => openProviderConnectionsContentV1({
+        mode: currentness.mode, material, content }).status === 'opened'),
+    capture(ACP_CATALOG_ROWS_ROUTE_V1, 'acp', ['acpCatalogSettingsV1'], data => AcpCatalogRowReadResponseV1Schema.parse(data),
+      content => openAcpCatalogContentV1({ mode: currentness.mode, material, content }).status === 'opened'),
+    capture(MCP_SERVER_CATALOG_ROWS_ROUTE_V1, 'mcp', ['mcpServersSettingsV1'], data => McpServerCatalogRowReadResponseV1Schema.parse(data),
+      content => openMcpServerCatalogContentV1({ mode: currentness.mode, material, content }).status === 'opened'),
+    ...(['configurations', 'purposes'] as const).map(key => capture(`${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/${key}`,
       key === 'configurations' ? 'connectedConfigurations' : 'connectedPurposes',
-      key === 'configurations' ? 'connectedAccountServiceConfigurationsV1' : 'connectedAccountPurposeBindingsV1',
+      [CONNECTED_ACCOUNT_CATALOG_RETAINED_ROOTS_V1[key], ...CONNECTED_ACCOUNT_CATALOG_TRANSFERRED_ROOTS_V1[key]],
       data => ConnectedAccountCatalogRowReadResponseV1Schema.parse(data), content => openConnectedAccountCatalogContentV1({
-        key, mode: currentness.mode, material, content }).status === 'opened');
+        key, mode: currentness.mode, material, content }).status === 'opened')),
+    capture(CONNECTED_PRESENTATION_ROWS_ROUTE_V1, 'connectedPresentation', CONNECTED_PRESENTATION_SOURCE_ROOTS_V1,
+      data => ConnectedPresentationRowReadResponseV1Schema.parse(data), content => openConnectedPresentationContentV1({
+        mode: currentness.mode, material, content }).status === 'opened'),
+    capture(CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1, 'connectedAcknowledgements', CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1,
+      data => ConnectedAcknowledgementsRowReadResponseV1Schema.parse(data), content => openConnectedAcknowledgementsContentV1({
+        mode: currentness.mode, material, content }).status === 'opened'),
+    capture(NOTIFICATION_CHANNELS_ROUTE_V1, 'notificationChannels', ['notificationChannelsV1'],
+      data => NotificationChannelCatalogReadResponseV1Schema.parse(data), content => openNotificationChannelCatalogContentV1({
+        mode: currentness.mode, material, content }).status === 'opened'),
+    capture(REMOTE_HOST_ROWS_ROUTE_V1, 'remoteHosts', ['remoteHostsV1'],
+      data => RemoteHostCatalogRowReadResponseV1Schema.parse(data), content => openRemoteHostCatalogContentV1({
+        mode: currentness.mode, material, content }).status === 'ready'),
+  ]);
+  await assertCurrent(ports);
+  // Keep the authority and checkpoint order stable regardless of network completion order.
+  for (const row of observed) {
+    if (!row) continue;
+    revisions[row.field] = row.revision;
+    for (const root of row.sourceRoots) roots.add(root);
   }
-  await capture(CONNECTED_PRESENTATION_ROWS_ROUTE_V1, 'connectedPresentation', CONNECTED_PRESENTATION_SOURCE_ROOTS_V1[0],
-    data => ConnectedPresentationRowReadResponseV1Schema.parse(data), content => openConnectedPresentationContentV1({
-      mode: currentness.mode, material, content }).status === 'opened');
-  await capture(CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1, 'connectedAcknowledgements', CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1[0],
-    data => ConnectedAcknowledgementsRowReadResponseV1Schema.parse(data), content => openConnectedAcknowledgementsContentV1({
-      mode: currentness.mode, material, content }).status === 'opened');
-  if (revisions.connectedAcknowledgements !== undefined) roots.add(CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1[1]);
-  await capture(NOTIFICATION_CHANNELS_ROUTE_V1, 'notificationChannels', 'notificationChannelsV1',
-    data => NotificationChannelCatalogReadResponseV1Schema.parse(data), content => openNotificationChannelCatalogContentV1({
-      mode: currentness.mode, material, content }).status === 'opened');
-  await capture(REMOTE_HOST_ROWS_ROUTE_V1, 'remoteHosts', 'remoteHostsV1',
-    data => RemoteHostCatalogRowReadResponseV1Schema.parse(data), content => openRemoteHostCatalogContentV1({
-      mode: currentness.mode, material, content }).status === 'ready');
   return revisions;
 }
 
@@ -95,16 +103,34 @@ export type AccountSettingsHistoryCleanupResultV1 = Readonly<{ status: 'complete
 
 function historyCurrentnessInputs(currentness: AccountEncryptionCurrentnessResponse) {
   return { settingsVersion: currentness.settingsVersion, mode: currentness.mode,
-    signingKeyFingerprint: currentness.signingKeyFingerprint, contentKeyFingerprint: currentness.contentKeyFingerprint };
+    signingKeyFingerprint: currentness.signingKeyFingerprint, contentKeyFingerprint: currentness.contentKeyFingerprint,
+    accountScopedWriteV2At: currentness.accountScopedWriteV2At ?? null,
+    rotatedContentKeyFingerprint: currentness.rotatedContentKeyFingerprint ?? null };
 }
 
-/** Process-local completion evidence. Fresh head, transfer and destination reads invalidate it;
- * the Account's unrelated event cursor is not a history input. Incomplete passes never advance it. */
+type AccountSettingsHistoryNormalizationInputsV1 = Readonly<{
+  currentness: ReturnType<typeof historyCurrentnessInputs>;
+  destination: Awaited<ReturnType<typeof captureAccountSettingsHistoryDestinationAuthorityV1>>;
+  savedSecretRecovery?: AccountSettingsHistorySavedSecretRecoveryV1;
+}>;
+
+/** Process-local evidence. Fresh head, transfer and destination reads invalidate it; the Account's
+ * unrelated event cursor is not a history input. `completed` is never advanced by an incomplete pass.
+ * `settledPending` proves nothing was cleaned: it records a pass that read every row, wrote nothing
+ * and hit no transport failure, so the same inputs and inventory would report the same versions.
+ * It carries no snapshot content or secret, and the versions stay reported pending. */
 export type AccountSettingsHistoryNormalizationCheckpointV1 = {
-  completed?: Readonly<{
-    currentness: ReturnType<typeof historyCurrentnessInputs>;
-    destination: Awaited<ReturnType<typeof captureAccountSettingsHistoryDestinationAuthorityV1>>;
-    savedSecretRecovery?: AccountSettingsHistorySavedSecretRecoveryV1;
+  completed?: AccountSettingsHistoryNormalizationInputsV1;
+  /**
+   * Rows whose recorded bytes this process read and found already normalized, per verdict inputs
+   * (destination authority, mode and key fingerprints; not the head version). A retained row's bytes
+   * change only through a normalize/purge mutation, so a head move re-reads only rows not yet verified
+   * instead of the whole inventory. Rows with Saved Secret recovery depend on the head and never enter it.
+   */
+  verifiedUnchanged?: Map<string, Set<number>>;
+  settledPending?: AccountSettingsHistoryNormalizationInputsV1 & Readonly<{
+    inventory: readonly number[];
+    versions: readonly number[];
   }>;
 };
 
@@ -133,10 +159,16 @@ export function areAccountSettingsHistoryRecoveryInputsEqualV1(
 export type AccountSettingsHistoryClientPortsV1 = Readonly<{
   request(path: string, input: Readonly<{ method: 'GET' | 'POST'; body?: unknown }>): Promise<Readonly<{ status: number; data: unknown }>>;
   readCurrentness(): Promise<AccountEncryptionCurrentnessResponse>;
+  /** Optional live encryption witness paired with an independently observed Settings head. */
+  readObservedCurrentness?(): Promise<AccountEncryptionCurrentnessResponse | null>;
   isCurrent(): boolean | Promise<boolean>;
   resolveTransferMaterial(mode: 'plain' | 'e2ee'): AccountScopedCryptoMaterial | null | Promise<AccountScopedCryptoMaterial | null>;
   openSnapshot(content: AccountSettingsStoredContentEnvelope): AccountSettingsPersistedObject | Promise<AccountSettingsPersistedObject>;
-  resealSnapshot(raw: AccountSettingsPersistedObject, recorded: AccountSettingsStoredContentEnvelope): AccountSettingsStoredContentEnvelope | Promise<AccountSettingsStoredContentEnvelope>;
+  resealSnapshot(
+    raw: AccountSettingsPersistedObject,
+    recorded: AccountSettingsStoredContentEnvelope,
+    currentness: AccountEncryptionCurrentnessResponse,
+  ): AccountSettingsStoredContentEnvelope | Promise<AccountSettingsStoredContentEnvelope>;
   unavailable(status: number, message: string): never;
 }>;
 
@@ -144,6 +176,79 @@ type CapturePorts = Pick<AccountSettingsHistoryClientPortsV1, 'request' | 'readC
 
 async function assertCurrent(ports: CapturePorts): Promise<void> {
   if (!await ports.isCurrent()) ports.unavailable(0, 'Captured Account Settings scope retired');
+}
+
+/** Dispatch independently guarded rewrites in bounded requests. A missing batch endpoint keeps the point-write path. */
+export async function mutateAccountSettingsHistoryVersionsV1(
+  ports: Pick<CapturePorts, 'request' | 'isCurrent'>,
+  entries: readonly AccountSettingsV2HistoryMutationEntry[],
+): Promise<ReadonlyMap<number, AccountSettingsV2HistoryMutationResponse['status']>> {
+  const results = new Map<number, AccountSettingsV2HistoryMutationResponse['status']>();
+  let batchAvailable = true;
+  const encoder = new TextEncoder();
+  const framingBytes = encoder.encode(JSON.stringify({ mutations: [] })).byteLength;
+  let page: AccountSettingsV2HistoryMutationEntry[] = [];
+  let pageBytes = framingBytes;
+
+  const writePage = async (mutations: readonly AccountSettingsV2HistoryMutationEntry[]) => {
+    if (!await ports.isCurrent()) return;
+    if (mutations.length > 1 && batchAvailable) {
+      try {
+        const response = await ports.request(ACCOUNT_SETTINGS_V2_HISTORY_MUTATE_BATCH_PATH, { method: 'POST', body: { mutations } });
+        if (!await ports.isCurrent()) return;
+        if (response.status !== 404 && response.status !== 405) {
+          const parsed = AccountSettingsV2HistoryMutationBatchResponseSchema.safeParse(response.data);
+          if (response.status >= 200 && response.status < 300 && parsed.success) {
+            const requested = new Set(mutations.map(mutation => mutation.version));
+            for (const result of parsed.data.results) {
+              if (requested.has(result.version)) results.set(result.version, result.status);
+            }
+          }
+          return;
+        }
+        batchAvailable = false;
+      } catch {
+        return;
+      }
+    }
+    for (const { version, mutation } of mutations) {
+      if (!await ports.isCurrent()) return;
+      try {
+        const response = await ports.request(`/v2/account/settings/history/${version}/mutate`, { method: 'POST', body: mutation });
+        if (!await ports.isCurrent()) return;
+        const parsed = AccountSettingsV2HistoryMutationResponseSchema.safeParse(response.data);
+        if (response.status >= 200 && response.status < 300 && parsed.success) results.set(version, parsed.data.status);
+      } catch {
+        // Missing outcomes remain pending. A writer may have committed before the transport failed.
+      }
+    }
+  };
+
+  for (const entry of entries) {
+    const bytes = encoder.encode(JSON.stringify(entry)).byteLength;
+    if (page.length && (page.length === ACCOUNT_SETTINGS_HISTORY_MAX_SNAPSHOTS
+      || pageBytes + bytes + 1 > ACCOUNT_SETTINGS_V2_HISTORY_MUTATION_MAX_UTF8_BYTES)) {
+      await writePage(page);
+      page = [];
+      pageBytes = framingBytes;
+    }
+    pageBytes += bytes + (page.length ? 1 : 0);
+    page.push(entry);
+  }
+  if (page.length) await writePage(page);
+  return results;
+}
+
+/**
+ * Whether a historical row holds content `recoverSavedSecretHistoryAuthority` can turn into a
+ * transfer: personal saved secrets, the legacy inference key, notification channels or remote
+ * hosts. Only such a row's verdict depends on the recovery source and resources (current Settings
+ * can later stop holding the secret); any other row normalizes the same with or without recovery.
+ */
+function readsSavedSecretRecovery(raw: AccountSettingsPersistedObject): boolean {
+  return (Array.isArray(raw.secrets) && raw.secrets.length > 0)
+    || readSavedSecretTransferSourceV1({ inferenceOpenAIKey: raw.inferenceOpenAIKey }).inferenceCredential !== undefined
+    || Object.hasOwn(raw, 'notificationChannelsV1') || Object.hasOwn(raw, 'remoteHostsV1');
 }
 
 async function recoverSavedSecretHistoryAuthority(raw: AccountSettingsPersistedObject,
@@ -302,8 +407,15 @@ export async function normalizeAccountSettingsHistoryClientV1(input: Readonly<{
   const { ports } = input;
   const pending = new Set<number>();
   await assertCurrent(ports);
-  const currentness = await ports.readCurrentness();
+  const observed = input.expectedProfileTransferRevision === undefined ? await ports.readObservedCurrentness?.() : null;
+  const currentness = observed ?? await ports.readCurrentness();
   const settingsVersion = currentness.settingsVersion;
+  // A read-only scan can use the live observation. A rewrite still establishes
+  // its own exact authority before sealing and sends the existing CAS proof.
+  let writeAuthority: Promise<boolean> | undefined;
+  const admitRewrite = () => writeAuthority ??= observed
+    ? ports.readCurrentness().then(exact => sameStrictJsonValue(historyCurrentnessInputs(exact), historyCurrentnessInputs(currentness)))
+    : Promise.resolve(true);
   if (settingsVersion === undefined) return ports.unavailable(0, 'Settings currentness unavailable');
   const readList = async () => {
     const response = await ports.request('/v2/account/settings/history', { method: 'GET' });
@@ -313,50 +425,68 @@ export async function normalizeAccountSettingsHistoryClientV1(input: Readonly<{
   };
   const inventory = await readList();
   // No historical content consumes destination authority when inventory is
-  // empty. Keep fresh head/crypto and inventory confirmation; explicit source
-  // transfer witnesses still follow the full authority path below.
+  // empty; explicit source transfer witnesses still follow the full path below.
   if (inventory.length === 0 && input.expectedProfileTransferRevision === undefined) {
     if (input.checkpoint) input.checkpoint.completed = undefined;
-    await ports.readCurrentness();
-    const latest = await readList();
-    // An empty final inventory leaves no historical content to normalize even
-    // when the Settings head/crypto inputs moved, just as in the full path.
-    return latest.length === 0
-      ? { status: 'complete' }
-      : { status: 'cleanup-pending', versions: latest.map(snapshot => snapshot.version).sort((a, b) => a - b) };
+    return { status: 'complete' };
   }
   const destination = await captureAccountSettingsHistoryDestinationAuthorityV1({ ...input, currentness });
   const inputs = { currentness: historyCurrentnessInputs(currentness), destination };
-  if ((input.expectedProfileTransferRevision === undefined
+  const sameInputs = (evidence: AccountSettingsHistoryNormalizationInputsV1 | undefined) => evidence !== undefined
+    && (input.expectedProfileTransferRevision === undefined
       || input.expectedProfileTransferRevision === destination.expectedProfileTransferRevision)
-    && input.checkpoint?.completed
-    && areAccountSettingsHistoryRecoveryInputsEqualV1(input.checkpoint.completed.savedSecretRecovery, input.savedSecretRecovery)
-    && sameStrictJsonValue(input.checkpoint.completed.currentness, inputs.currentness)
-    && sameStrictJsonValue(input.checkpoint.completed.destination, inputs.destination)) {
-    // Destination reads can overlap a Settings write, just as a full scan can.
-    // Keep the existing final authority recapture before accepting completion.
-    const confirmedCurrentness = await ports.readCurrentness();
-    const confirmedDestination = await captureAccountSettingsHistoryDestinationAuthorityV1({ ...input, currentness: confirmedCurrentness });
-    if (sameStrictJsonValue(inputs.currentness, historyCurrentnessInputs(confirmedCurrentness))
-      && sameStrictJsonValue(destination, confirmedDestination)) {
-      await assertCurrent(ports);
-      return { status: 'complete' };
-    }
+    && areAccountSettingsHistoryRecoveryInputsEqualV1(evidence.savedSecretRecovery, input.savedSecretRecovery)
+    && sameStrictJsonValue(evidence.currentness, inputs.currentness)
+    && sameStrictJsonValue(evidence.destination, inputs.destination);
+  if (sameInputs(input.checkpoint?.completed)) {
+    await assertCurrent(ports);
+    return { status: 'complete' };
   }
-  if (input.checkpoint) input.checkpoint.completed = undefined;
+  const settledPending = input.checkpoint?.settledPending;
+  const inventoryVersions = inventory.map(snapshot => snapshot.version);
+  if (settledPending && sameInputs(settledPending) && sameStrictJsonValue(settledPending.inventory, inventoryVersions)) {
+    await assertCurrent(ports);
+    return { status: 'cleanup-pending', versions: settledPending.versions };
+  }
+  if (input.checkpoint) { input.checkpoint.completed = undefined; input.checkpoint.settledPending = undefined; }
   if (input.expectedProfileTransferRevision !== undefined
     && input.expectedProfileTransferRevision !== destination.expectedProfileTransferRevision) {
     return { status: 'cleanup-pending', versions: inventory.map(snapshot => snapshot.version).sort((a, b) => a - b) };
   }
+  // Only a pass decided by its captured inputs and recorded bytes may be repeated by reference.
+  let settled = true;
+  // Only what `normalizeTransferredAccountSettingsHistoryV1` reads decides a row's verdict.
+  // Catalog and transfer revisions are CAS evidence for a mutation, not verdict inputs, so a
+  // destination edit on another device must not discard every row already verified clean.
+  const { activePrivateCatalogRevisions: _revisions, legacyRoleArtifactTransfers, ...verdictAuthority } = destination.authority;
+  // Saved-secret recovery can only add transfers for rows that hold such content, so a recovery
+  // pass keeps only rows without it, under its own key: a row verified without recovery may still
+  // hold a secret that a recovery pass must re-check.
+  const verdictKey = input.checkpoint ? JSON.stringify({
+    mode: inputs.currentness.mode, signingKeyFingerprint: inputs.currentness.signingKeyFingerprint,
+    contentKeyFingerprint: inputs.currentness.contentKeyFingerprint,
+    authority: { ...verdictAuthority, legacyRoleArtifactTransfers: legacyRoleArtifactTransfers !== undefined },
+    ...(input.savedSecretRecovery === undefined ? {} : { savedSecretRecovery: true }) }) : null;
+  let verified: Set<number> | null = null;
+  if (verdictKey !== null) {
+    const verdicts = input.checkpoint!.verifiedUnchanged ??= new Map();
+    verified = verdicts.get(verdictKey) ?? new Set();
+    verdicts.set(verdictKey, verified);
+  }
+  const mutations: AccountSettingsV2HistoryMutationEntry[] = [];
   for (const snapshot of inventory) {
+    if (verified?.has(snapshot.version)) continue;
+    let decidedByRecordedBytes = false;
     try {
       await assertCurrent(ports);
       const detailResponse = await ports.request(`/v2/account/settings/history/${snapshot.version}`, { method: 'GET' });
       await assertCurrent(ports);
       if (detailResponse.status < 200 || detailResponse.status >= 300) ports.unavailable(detailResponse.status, 'History snapshot unavailable');
       const detail = AccountSettingsV2HistoryDetailResponseSchema.parse(detailResponse.data);
-      if (detail.content === null) continue;
+      if (detail.content === null) { verified?.add(snapshot.version); continue; }
+      decidedByRecordedBytes = true;
       const raw = await ports.openSnapshot(detail.content);
+      decidedByRecordedBytes = false;
       const material = input.savedSecretRecovery?.resolveResourceValue && (Object.hasOwn(raw, 'notificationChannelsV1') || Object.hasOwn(raw, 'remoteHostsV1'))
         ? await ports.resolveTransferMaterial(currentness.mode) : null;
       const authority = await recoverSavedSecretHistoryAuthority(raw, destination.authority,
@@ -364,8 +494,13 @@ export async function normalizeAccountSettingsHistoryClientV1(input: Readonly<{
       const application = normalizeTransferredAccountSettingsHistoryV1(raw, authority);
       if (application.status === 'invalid') { pending.add(snapshot.version); continue; }
       if (application.cleanupPending) pending.add(snapshot.version);
-      if (application.status === 'unchanged') continue;
-      const content = await ports.resealSnapshot(application.raw, detail.content);
+      if (application.status === 'unchanged') {
+        if (!application.cleanupPending && !(input.savedSecretRecovery && readsSavedSecretRecovery(raw))) verified?.add(snapshot.version);
+        continue;
+      }
+      settled = false;
+      if (!await admitRewrite()) { pending.add(snapshot.version); continue; }
+      const content = await ports.resealSnapshot(application.raw, detail.content, currentness);
       const mutation = AccountSettingsV2HistoryMutationRequestSchema.parse({
         expectedSettingsVersion: currentness.settingsVersion,
         expectedProfileTransferRevision: destination.expectedProfileTransferRevision,
@@ -380,31 +515,39 @@ export async function normalizeAccountSettingsHistoryClientV1(input: Readonly<{
           ...(authority.activePrivateCatalogRevisions === undefined ? {} : {
             transferredPrivateCatalogRevisions: authority.activePrivateCatalogRevisions }) },
       });
-      await assertCurrent(ports);
-      const response = await ports.request(`/v2/account/settings/history/${snapshot.version}/mutate`, { method: 'POST', body: mutation });
-      const result = AccountSettingsV2HistoryMutationResponseSchema.safeParse(response.data);
-      if (response.status < 200 || response.status >= 300 || !result.success
-        || (result.data.status !== 'applied' && result.data.status !== 'unchanged')) pending.add(snapshot.version);
+      mutations.push({ version: snapshot.version, mutation });
     } catch {
       await assertCurrent(ports);
+      if (!decidedByRecordedBytes) settled = false;
       pending.add(snapshot.version);
     }
   }
-  const finalCurrentness = await ports.readCurrentness();
-  const finalDestination = await captureAccountSettingsHistoryDestinationAuthorityV1({ ...input, currentness: finalCurrentness });
-  // Read after recapture: a concurrent Settings write can retain its previous version again.
+  const results = await mutateAccountSettingsHistoryVersionsV1(ports, mutations);
+  await assertCurrent(ports);
+  for (const { version } of mutations) {
+    const status = results.get(version);
+    if (status !== 'applied' && status !== 'unchanged') pending.add(version);
+  }
+  // One admitted capture: every mutation above carried it as CAS, so a moved head,
+  // key or transfer refused its write. A Settings write during the scan can only
+  // add a retained row, which this final inventory reports; a later transfer runs
+  // its own normalization. Inputs moved at the next run's capture miss the checkpoint.
   const latest = await readList();
   // Retention and exact-version purge can remove a row after the initial list.
   // Only a fresh inventory proves it gone; a still-listed 404 remains unresolved.
   const retained = new Set(latest.map(snapshot => snapshot.version));
   for (const version of pending) if (!retained.has(version)) pending.delete(version);
+  // Versions are never reused, so evidence for a row retention dropped can never be consulted again.
+  for (const [key, rows] of input.checkpoint?.verifiedUnchanged ?? []) {
+    for (const version of rows) if (!retained.has(version)) rows.delete(version);
+    if (rows.size === 0 && key !== verdictKey) input.checkpoint!.verifiedUnchanged!.delete(key);
+  }
   const known = new Set(inventory.map(snapshot => snapshot.version));
   latest.forEach(snapshot => { if (!known.has(snapshot.version)) pending.add(snapshot.version); });
-  if (!sameStrictJsonValue(historyCurrentnessInputs(currentness), historyCurrentnessInputs(finalCurrentness))
-    || finalDestination.expectedProfileTransferRevision !== destination.expectedProfileTransferRevision
-    || !sameStrictJsonValue(destination.authority, finalDestination.authority)) {
-    latest.forEach(snapshot => pending.add(snapshot.version));
-  }
   if (pending.size === 0 && input.checkpoint) input.checkpoint.completed = { ...inputs, savedSecretRecovery: input.savedSecretRecovery };
-  return pending.size ? { status: 'cleanup-pending', versions: [...pending].sort((a, b) => a - b) } : { status: 'complete' };
+  const versions = [...pending].sort((a, b) => a - b);
+  if (versions.length > 0 && settled && input.checkpoint && sameStrictJsonValue(latest.map(snapshot => snapshot.version), inventoryVersions)) {
+    input.checkpoint.settledPending = { ...inputs, savedSecretRecovery: input.savedSecretRecovery, inventory: inventoryVersions, versions };
+  }
+  return versions.length ? { status: 'cleanup-pending', versions } : { status: 'complete' };
 }

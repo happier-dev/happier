@@ -54,12 +54,46 @@ describe("pushRoutes (clientServerUrl) (integration)", () => {
         await harness.close();
     });
 
+    it('projects only the authenticated Account’s activity delivery demand and publishes token changes', async () => {
+        const app = createTestApp();
+        const account = await db.account.create({ data: { publicKey: 'pk_delivery_presence_owner' } });
+        const other = await db.account.create({ data: { publicKey: 'pk_delivery_presence_other' } });
+        const credential = await auth.createToken(account.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const headers = { authorization: `Bearer ${credential}` };
+        const empty = { workflowReceivers: false, personalSources: false, pushTokens: false,
+            emptyNotificationChannelCatalogRevision: null, muteScopes: [] };
+        await db.accountPushToken.create({ data: { accountId: other.id, token: 'ExponentPushToken[other]' } });
+        const read = () => app.inject({ method: 'GET', url: '/v2/account/activity-delivery-presence', headers });
+        const initial = await read();
+        expect(initial.statusCode).toBe(200);
+        expect(initial.json()).toEqual(empty);
+
+        const token = 'ExponentPushToken[new]';
+        expect((await app.inject({ method: 'POST', url: '/v1/push-tokens', headers, payload: { token } })).statusCode).toBe(200);
+        expect((await read()).json()).toEqual({ ...empty, pushTokens: true });
+        const change = await db.accountChange.findFirstOrThrow({ where: { accountId: account.id, entityId: 'push-registrations' } });
+
+        const clientServerUrl = 'https://updated-registration.test';
+        const update = () => app.inject({ method: 'POST', url: '/v1/push-tokens', headers, payload: { token, clientServerUrl } });
+        expect((await update()).statusCode).toBe(200);
+        const changedLink = await db.accountChange.findFirstOrThrow({ where: { accountId: account.id, entityId: 'push-registrations' } });
+        expect(changedLink.cursor).toBeGreaterThan(change.cursor);
+        expect((await update()).statusCode).toBe(200);
+        expect((await db.accountChange.findFirstOrThrow({ where: { accountId: account.id, entityId: 'push-registrations' } })).cursor)
+            .toBe(changedLink.cursor);
+
+        expect((await app.inject({ method: 'DELETE', url: `/v1/push-tokens/${encodeURIComponent(token)}`, headers })).statusCode).toBe(200);
+        expect((await read()).json()).toEqual(empty);
+        const deletion = await db.accountChange.findFirstOrThrow({ where: { accountId: account.id, entityId: 'push-registrations' } });
+        expect(deletion.cursor).toBeGreaterThan(changedLink.cursor);
+    });
+
     it('sends a deliberate diagnostic only to the addressed authenticated registration', async () => {
         diagnosticSend.mockClear();
         const app = createTestApp();
         const account = await db.account.create({ data: { publicKey: 'pk_diagnostic_owner' } });
         const other = await db.account.create({ data: { publicKey: 'pk_diagnostic_other' } });
-        const credential = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const credential = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const headers = { authorization: `Bearer ${credential}` };
         const registration = await db.accountPushToken.create({ data: { accountId: account.id, token: 'ExponentPushToken[diagnostic]', clientServerUrl: 'https://diagnostic-home.test' } });
         const foreign = await db.accountPushToken.create({ data: { accountId: other.id, token: 'ExponentPushToken[foreign]' } });
@@ -78,7 +112,7 @@ describe("pushRoutes (clientServerUrl) (integration)", () => {
         diagnosticSend.mockResolvedValueOnce([{ status: 'error', details: { error } }]);
         const app = createTestApp();
         const account = await db.account.create({ data: { publicKey: `pk_diagnostic_${error}` } });
-        const credential = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const credential = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const registration = await db.accountPushToken.create({ data: { accountId: account.id, token: 'ExponentPushToken[diagnostic]' } });
         const result = await app.inject({ method: 'POST', url: `/v1/push-tokens/${registration.id}/test`, headers: { authorization: `Bearer ${credential}` }, payload: {} });
         expect(result.statusCode).toBe(200);
@@ -88,7 +122,7 @@ describe("pushRoutes (clientServerUrl) (integration)", () => {
     it('filters only opted-in focused-account alert requests and fails open on unavailable focus', async () => {
         const app = createTestApp();
         const account = await db.account.create({ data: { publicKey: 'pk_focus_push' } });
-        const credential = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const credential = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const headers = { authorization: `Bearer ${credential}` };
         const token = 'ExponentPushToken[focus]';
         await app.inject({ method: 'POST', url: '/v1/push-tokens', headers, payload: { token } });
@@ -97,7 +131,7 @@ describe("pushRoutes (clientServerUrl) (integration)", () => {
         eventRouter.setIo({ to: () => ({ emit() {}, disconnectSockets() {} }), in: (room) => ({ fetchSockets: async () => {
             if (unavailable) throw new Error('adapter unavailable');
             return room === `user-scoped:${account.id}`
-                ? [{ id: 'focus', data: { clientType: 'user-scoped', clientPurpose: 'sync', uiFocus: { computer: true, focused } } }]
+                ? [{ id: 'focus', data: { userId: account.id, clientType: 'user-scoped', clientPurpose: 'sync', uiFocus: { computer: true, focused } } }]
                 : [];
         } }) });
         const read = (optIn = true) => app.inject({ method: 'GET', headers,
@@ -113,7 +147,7 @@ describe("pushRoutes (clientServerUrl) (integration)", () => {
     it("stores and returns clientServerUrl for each push token", async () => {
         const app = createTestApp();
         const account = await db.account.create({ data: { publicKey: "pk_push_1" } });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
 
         const post = await app.inject({
             method: "POST",
@@ -122,6 +156,18 @@ describe("pushRoutes (clientServerUrl) (integration)", () => {
             payload: { token: "ExponentPushToken[test-1]", clientServerUrl: "http://lan.example.test:3005/" },
         });
         expect(post.statusCode).toBe(200);
+
+        const current = await db.accountPushToken.findFirstOrThrow({ where: { accountId: account.id } });
+        const oldTimestamp = new Date(1);
+        await db.accountPushToken.update({ where: { id: current.id }, data: { updatedAt: oldTimestamp } });
+        const repeated = await app.inject({
+            method: "POST", url: "/v1/push-tokens",
+            headers: { authorization: `Bearer ${token}` },
+            payload: { token: current.token, clientServerUrl: "http://lan.example.test:3005" },
+        });
+        expect(repeated.json()).toEqual({ success: true });
+        expect(await db.accountPushToken.findUniqueOrThrow({ where: { id: current.id } }))
+            .toMatchObject({ updatedAt: oldTimestamp, clientServerUrl: current.clientServerUrl });
 
         const get = await app.inject({
             method: "GET",
@@ -142,7 +188,7 @@ describe("pushRoutes (clientServerUrl) (integration)", () => {
         process.env.HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED = "true";
         const app = createTestApp();
         const account = await db.account.create({ data: { publicKey: "pk_push_remote" } });
-        const credential = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const credential = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const headers = { authorization: `Bearer ${credential}` };
         const token = "ExponentPushToken[remote]";
         const ordinary = () => app.inject({ method: "POST", url: "/v1/push-tokens", headers, payload: { token } });
@@ -168,7 +214,7 @@ describe("pushRoutes (clientServerUrl) (integration)", () => {
         process.env.HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED = "false";
         const app = createTestApp();
         const account = await db.account.create({ data: { publicKey: "pk_push_remote_off" } });
-        const credential = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const credential = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const headers = { authorization: `Bearer ${credential}` };
         const token = "ExponentPushToken[remote-off]";
         expect((await app.inject({ method: "POST", url: "/v1/push-tokens", headers, payload: { token } })).statusCode).toBe(200);
@@ -193,7 +239,7 @@ describe("pushRoutes (clientServerUrl) (integration)", () => {
     it("returns clientServerUrl=null when the client hint is invalid", async () => {
         const app = createTestApp();
         const account = await db.account.create({ data: { publicKey: "pk_push_2" } });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
 
         const post = await app.inject({
             method: "POST",

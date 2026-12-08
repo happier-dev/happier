@@ -1,6 +1,7 @@
 import * as React from 'react';
-import type { ComputerGrantStatusV1, ComputerSelectedTargetResponseV1, ComputerTargetV1 } from '@happier-dev/protocol';
+import type { ComputerGrantStatusV1, ComputerSelectedTargetResponseV1, ComputerTargetV1 } from '@happier-dev/protocol/computer/v1';
 import type { HappierPresenceTakeControlResult } from '@happier-dev/plugin-ui/presentation';
+import { createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import type { BrowserCopresence } from '@/sync/domains/browser/automation/copresence';
 import {
@@ -8,7 +9,7 @@ import {
     createComputerControlClient,
     type ComputerActionExecute,
     type ComputerControlClient,
-    type ComputerSessionScope,
+    type ComputerScope,
 } from '@/sync/domains/computer/computerControlClient';
 import { projectComputerCopresence } from '@/sync/domains/computer/presence';
 import { resolveComputerRecovery } from '@/sync/domains/computer/targets';
@@ -17,12 +18,13 @@ import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/
 import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
-import { readMachineName } from '@/utils/sessions/machineDisplayNames';
+import { readDisplayedMachineName } from '@/utils/sessions/machineDisplayNames';
 import { useSessionViewerSourceAccountLifetime } from '@/components/sessions/viewer/SessionViewerSourceAccountScope';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import type { ComputerClipboardOperationV1, ComputerClipboardResultV1 } from '@happier-dev/protocol/computer/v1';
 
 let frontDoorExecute: ComputerActionExecute | null = null;
-const EMPTY_SNAPSHOT = { selection: null, status: null, grants: null, failure: null };
+const EMPTY_SNAPSHOT = { selection: null, status: null, grants: null, failure: null, actionFailure: undefined };
 /** The one Action front door, resolved on first use so mounting a viewer builds nothing. */
 function getFrontDoorExecute(): ComputerActionExecute {
     return frontDoorExecute ??= createFrontDoorActionExecute();
@@ -42,6 +44,7 @@ export type ComputerSessionControl = Readonly<{
     busy: 'handBack' | 'check' | 'stop' | null;
     /** The last refusal code from the owner, for the one line that says what happened. */
     failure: string | null;
+    actionFailure?: ActionExecuteFailure;
     /** `failure` came from the person's Stop sharing: the share is still on and the press can be retried. */
     stopFailed: boolean;
     /** Current owner facts, independent of whether the settings page was opened. */
@@ -54,6 +57,7 @@ export type ComputerSessionControl = Readonly<{
     /** The gap between asking the machine to open its privacy pane and its answer. */
     openSettings: 'idle' | 'opening' | 'opened' | 'failed';
     /** Ask the machine's daemon to open the privacy pane for one permission, there. */
+    openSettingsFailure?: ActionExecuteFailure;
     requestSettings: (permission: 'capture' | 'input') => void;
     takeControl: () => Promise<HappierPresenceTakeControlResult>;
     handBack: () => void;
@@ -64,8 +68,9 @@ export type ComputerSessionControl = Readonly<{
     refresh: () => void;
     /** The picker's answer, applied without another read. */
     applySelection: (selection: ComputerSelectedTargetResponseV1) => void;
+    clipboard: (operation: ComputerClipboardOperationV1) => Promise<ComputerClipboardResultV1>;
 }>;
-const EMPTY_LOCAL_PRESENTATION: Readonly<{ stopRequested: boolean; busy: ComputerSessionControl['busy']; failure: string | null; stopFailed: boolean; openSettings: ComputerSessionControl['openSettings'] }> = {
+const EMPTY_LOCAL_PRESENTATION: Readonly<{ stopRequested: boolean; busy: ComputerSessionControl['busy']; failure: string | null; actionFailure?: ActionExecuteFailure; stopFailed: boolean; openSettings: ComputerSessionControl['openSettings']; openSettingsFailure?: ActionExecuteFailure }> = {
     stopRequested: false, busy: null, failure: null, stopFailed: false, openSettings: 'idle',
 };
 
@@ -76,7 +81,7 @@ const EMPTY_LOCAL_PRESENTATION: Readonly<{ stopRequested: boolean; busy: Compute
  * domain's Session projection and refresh on Actions and actual lifecycle changes, never on frames.
  */
 export function useComputerSessionControl(input: Readonly<{
-    scope: ComputerSessionScope | null;
+    scope: ComputerScope | null;
     execute?: ComputerActionExecute;
     refreshKey?: unknown;
     /** A parked viewer retains its owner but withdraws ordinary presentation demand. */
@@ -94,6 +99,11 @@ export function useComputerSessionControl(input: Readonly<{
     const serverId = scope?.serverId ?? accountLifetime?.scope.serverId ?? null;
     const sessionId = scope?.sessionId ?? null;
     const machineId = scope?.machineId ?? null;
+    const personId = scope && 'source' in scope ? scope.source.personId : null;
+    const controlScope = React.useMemo<ComputerScope | null>(() => !machineId ? null
+        : sessionId ? { sessionId, machineId, serverId }
+        : personId ? { source: { kind: 'machine-person', personId }, machineId, serverId } : null,
+    [machineId, personId, serverId, sessionId]);
     const enabled = input.enabled ?? true;
     const store = getStorage();
     // Machine identity survives an unavailable Computer owner, but the cached
@@ -105,15 +115,17 @@ export function useComputerSessionControl(input: Readonly<{
             || !selectActiveServerAccountScopeForServer(accountLifetime.scope, serverId)) return null;
         // The viewer puts this name in sentences ("Opening … on {machine}"), so a Machine this device
         // cannot read yet has no name rather than the "Locked machine" / "Loading…" title placeholder.
-        return readMachineName(resolveServerScopedMachine(state, serverId, machineId));
+        return readDisplayedMachineName(resolveServerScopedMachine(state, serverId, machineId));
     }, [accountLifetime, machineId, serverId, store]);
     const subscribeCachedMachineName = React.useCallback((listener: () => void) =>
-        enabled && accountLifetime && machineId ? store.subscribe(listener) : () => {},
+        enabled && accountLifetime && machineId ? store.subscribe(listener, {
+            machines: true, machineListByServerId: true, machineListStatusByServerId: true, profileScope: true,
+        }) : () => {},
     [accountLifetime, enabled, machineId, store]);
     const cachedMachineName = React.useSyncExternalStore(subscribeCachedMachineName, readCachedMachineName, readCachedMachineName);
     const projection = React.useMemo(
-        () => (sessionId && machineId && accountLifetime !== null ? getComputerSessionProjection({ serverId, sessionId, machineId }, execute, accountLifetime) : null),
-        [accountLifetime, execute, machineId, serverId, sessionId],
+        () => (controlScope && accountLifetime !== null ? getComputerSessionProjection(controlScope, execute, accountLifetime) : null),
+        [accountLifetime, controlScope, execute],
     );
     const mountedEffects = useMountedActionExecution(input.execute ? null : accountLifetime?.scope ?? null);
     const mountedExecute: ComputerActionExecute = React.useCallback((actionId, actionInput, context) => mountedEffects.execute(actionId, actionInput, {
@@ -124,19 +136,19 @@ export function useComputerSessionControl(input: Readonly<{
     // effect borrows the same Account but awaits the existing approval owner.
     const client: ComputerControlClient | null = React.useMemo(() => input.execute
         ? projection?.client ?? null
-        : sessionId && machineId && accountLifetime ? createComputerControlClient({ serverId, sessionId, machineId }, mountedExecute, accountLifetime) : null,
-    [accountLifetime, input.execute, machineId, mountedExecute, projection, serverId, sessionId]);
+        : controlScope && accountLifetime ? createComputerControlClient(controlScope, mountedExecute, accountLifetime) : null,
+    [accountLifetime, controlScope, input.execute, mountedExecute, projection]);
     const subscribe = React.useCallback((listener: () => void) => projection?.subscribe(listener, enabled) ?? (() => {}), [enabled, projection]);
     const getSnapshot = React.useCallback(() => projection?.getSnapshot() ?? EMPTY_SNAPSHOT, [projection]);
-    const { selection, status, grants, failure: ownerFailure } = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+    const { selection, status, grants, failure: ownerFailure, actionFailure: ownerActionFailure } = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
     const [localPresentation, setLocalPresentation] = React.useState(() => ({ owner: client, ...EMPTY_LOCAL_PRESENTATION }));
     // Press feedback belongs to the exact invoking owner, just like its source
     // facts. Withdraw it during retirement/new binding, before any cleanup effect.
-    const { stopRequested, busy, failure, stopFailed, openSettings } = localPresentation.owner === client && client?.isCurrent()
+    const { stopRequested, busy, failure, actionFailure, stopFailed, openSettings, openSettingsFailure } = localPresentation.owner === client && client?.isCurrent()
         ? localPresentation : EMPTY_LOCAL_PRESENTATION;
     const updateLocalPresentation = React.useCallback((next: Partial<typeof EMPTY_LOCAL_PRESENTATION>) => {
         // A new failure (or its clearing) belongs to whichever press wrote it; only Stop sharing marks its own.
-        const owned = 'failure' in next && !('stopFailed' in next) ? { ...next, stopFailed: false } : next;
+        const owned = 'failure' in next ? { stopFailed: false, actionFailure: undefined, ...next } : next;
         setLocalPresentation(previous => ({ ...(previous.owner === client ? previous : EMPTY_LOCAL_PRESENTATION), owner: client, ...owned }));
     }, [client]);
     const clientRef = React.useRef(client);
@@ -161,7 +173,7 @@ export function useComputerSessionControl(input: Readonly<{
         updateLocalPresentation({ stopRequested: true, failure: null });
         const result = await owner.interrupt();
         if (clientRef.current !== owner || !owner.isCurrent()) return { status: 'unknown' };
-        if (!result.ok) updateLocalPresentation({ failure: result.code });
+        if (!result.ok) updateLocalPresentation({ failure: result.code, actionFailure: result.actionFailure });
         else if (result.value.status === 'failed') updateLocalPresentation({ failure: result.value.code });
         await refreshStatus();
         if (clientRef.current !== owner || !owner.isCurrent()) return { status: 'unknown' };
@@ -171,6 +183,16 @@ export function useComputerSessionControl(input: Readonly<{
             : result.value.status === 'interrupted' || result.value.status === 'dispatched' ? 'accepted' : 'failed' };
     }, [client, refreshStatus, updateLocalPresentation]);
 
+    const clipboard = React.useCallback(async (operation: ComputerClipboardOperationV1): Promise<ComputerClipboardResultV1> => {
+        const owner = client;
+        if (!owner?.isCurrent()) return { ok: false, code: 'action_account_scope_changed' };
+        const result = await owner.clipboard(operation);
+        if (operation.kind === 'read' && (clientRef.current !== owner || !owner.isCurrent())) return { ok: false, code: 'action_account_scope_changed' };
+        if (result.ok) return result.value;
+        if (result.actionFailure) throw createActionExecuteFailureError(result.actionFailure);
+        return { ok: false, code: result.code };
+    }, [client]);
+
     const handBack = React.useCallback(() => {
         const owner = client;
         if (!owner?.isCurrent()) return;
@@ -178,7 +200,7 @@ export function useComputerSessionControl(input: Readonly<{
         void (async () => {
             const result = await owner.handBack();
             if (clientRef.current !== owner || !owner.isCurrent()) return;
-            if (!result.ok) updateLocalPresentation({ failure: result.code });
+            if (!result.ok) updateLocalPresentation({ failure: result.code, actionFailure: result.actionFailure });
             else if (result.value.status === 'failed') updateLocalPresentation({ failure: result.value.code });
             await refreshStatus();
             if (clientRef.current !== owner || !owner.isCurrent()) return;
@@ -193,8 +215,9 @@ export function useComputerSessionControl(input: Readonly<{
         void (async () => {
             const snapshot = projection?.getSnapshot();
             let identity: Readonly<{ target: ComputerTargetV1; sourceId: string }> | undefined;
-            if (snapshot?.status?.uncertain || snapshot?.failure === 'human_input_interruption_uncertain') {
-                const selected = snapshot.selection;
+            const recovery = snapshot?.failure ? resolveComputerRecovery({ kind: 'failed', code: snapshot.failure }, 'use') : null;
+            if (snapshot?.status?.uncertain || recovery?.cause === 'input_unknown') {
+                const selected = snapshot?.selection;
                 if (!selected?.selectedTarget || !selected.sourceId) {
                     updateLocalPresentation({ busy: null, failure: 'computer_target_not_open' });
                     return;
@@ -210,7 +233,8 @@ export function useComputerSessionControl(input: Readonly<{
                 const recovered = await owner.selectTarget(selected.selectedTarget, access);
                 if (clientRef.current !== owner || !owner.isCurrent()) return;
                 if (!recovered.ok || !recovered.value.selectedTarget || !recovered.value.sourceId) {
-                    updateLocalPresentation({ failure: recovered.ok ? 'invalid_action_output' : recovered.code });
+                    updateLocalPresentation({ failure: recovered.ok ? 'invalid_action_output' : recovered.code,
+                        actionFailure: recovered.ok ? undefined : recovered.actionFailure });
                     await refreshStatus();
                     if (clientRef.current !== owner || !owner.isCurrent()) return;
                     updateLocalPresentation({ busy: null });
@@ -222,7 +246,7 @@ export function useComputerSessionControl(input: Readonly<{
             // The person's own look at the window is the fresh observation that confirms the release.
             const result = await owner.observe(identity);
             if (clientRef.current !== owner || !owner.isCurrent()) return;
-            if (!result.ok) updateLocalPresentation({ failure: result.code });
+            if (!result.ok) updateLocalPresentation({ failure: result.code, actionFailure: result.actionFailure });
             else if (result.value.status === 'failed') updateLocalPresentation({ failure: result.value.code });
             await refreshStatus();
             if (clientRef.current !== owner || !owner.isCurrent()) return;
@@ -238,8 +262,12 @@ export function useComputerSessionControl(input: Readonly<{
             const result = await owner.stopSharing();
             if (clientRef.current !== owner || !owner.isCurrent()) return;
             // The answer ends the press: Retry is offered at once, not after the follow-up read settles.
-            if (!result.ok) updateLocalPresentation({ failure: result.code, stopFailed: true, busy: null });
+            if (!result.ok) updateLocalPresentation({ failure: result.code, actionFailure: result.actionFailure, stopFailed: true, busy: null });
             else if (result.value.status !== 'dispatched') updateLocalPresentation({ failure: result.value.status === 'failed' ? result.value.code : 'control_not_drained', stopFailed: true, busy: null });
+            else {
+                updateLocalPresentation({ failure: null, stopFailed: false, busy: null });
+                return;
+            }
             await refreshStatus();
             if (clientRef.current !== owner || !owner.isCurrent()) return;
             updateLocalPresentation({ busy: null });
@@ -253,10 +281,11 @@ export function useComputerSessionControl(input: Readonly<{
     const requestSettings = React.useCallback((permission: 'capture' | 'input') => {
         const owner = client;
         if (!owner?.isCurrent()) return;
-        updateLocalPresentation({ openSettings: 'opening' });
+        updateLocalPresentation({ openSettings: 'opening', openSettingsFailure: undefined });
         void owner.openSettings(permission).then(result => {
             if (clientRef.current !== owner || !owner.isCurrent()) return;
-            updateLocalPresentation({ openSettings: result.ok && result.value.status === 'dispatched' ? 'opened' : 'failed' });
+            updateLocalPresentation({ openSettings: result.ok && result.value.status === 'dispatched' ? 'opened' : 'failed',
+                openSettingsFailure: result.ok ? undefined : result.actionFailure });
         });
     }, [client, updateLocalPresentation]);
 
@@ -274,15 +303,16 @@ export function useComputerSessionControl(input: Readonly<{
     // A failed Stop sharing is what the person just did; a read failing alongside it does not replace it.
     const stopFailedNow = stopFailed && failure !== null;
     const currentFailure = stopFailedNow ? failure : ownerFailure ?? failure;
-    const recoveryAction = currentFailure === null ? null : resolveComputerRecovery({ kind: 'failed', code: currentFailure }, 'use')?.action;
+    const currentActionFailure = stopFailedNow || ownerFailure === null ? actionFailure : ownerActionFailure;
+    const recoveryAction = currentFailure === null ? null : resolveComputerRecovery({ kind: 'failed', code: currentFailure, details: currentActionFailure?.details }, 'use')?.action;
     // See/use constrains the Agent, not the person's native stream controls.
     const canInput = canRead && recoveryAction !== 'capture' && recoveryAction !== 'repair_driver'
         && grants?.input === 'granted' && Boolean(status && !status.stopping && !status.uncertain);
     const inputDenied = canRead && grants?.input === 'denied';
 
     return React.useMemo(() => ({
-        selection, presence, agentActing, targetTitle, appName, machineName, busy, failure: currentFailure, stopFailed: stopFailedNow, canRead, canInput, inputDenied,
-        grants, openSettings, requestSettings,
-        takeControl, handBack, checkAgain, stopSharing, refresh, applySelection,
-    }), [agentActing, appName, applySelection, busy, canInput, canRead, inputDenied, checkAgain, currentFailure, grants, handBack, machineName, openSettings, presence, refresh, requestSettings, selection, stopFailedNow, stopSharing, takeControl, targetTitle]);
+        selection, presence, agentActing, targetTitle, appName, machineName, busy, failure: currentFailure, actionFailure: currentActionFailure, stopFailed: stopFailedNow, canRead, canInput, inputDenied,
+        grants, openSettings, openSettingsFailure, requestSettings,
+        takeControl, handBack, checkAgain, stopSharing, refresh, applySelection, clipboard,
+    }), [agentActing, appName, applySelection, busy, canInput, canRead, inputDenied, checkAgain, clipboard, currentActionFailure, currentFailure, grants, handBack, machineName, openSettings, openSettingsFailure, presence, refresh, requestSettings, selection, stopFailedNow, stopSharing, takeControl, targetTitle]);
 }

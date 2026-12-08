@@ -17,7 +17,7 @@ const preview: LocalServicePreviewResourceV1 = {
 
 function createRuntime() {
     const runtime = createLocalServicePublicRuntime({
-        publicBaseUrl: 'https://home.example.test', hostOriginBaseDomain: 'preview.example.test',
+        publicBaseUrl: 'https://home.example.test', hostOriginBaseDomain: 'preview.other.test',
         policy: { enabled: true, allowedModes: ['public'], maxTtlMs: 60_000, auditRequired: false, rateLimitProfileIds: ['default'] },
         nowMs: () => 1_000, generateExposureId: () => 'share', resolvePreview: () => preview,
         checkRateLimit: createLocalServicePublicRateLimitChecker({ kind: 'fixed_window', maxRequests: 1, windowMs: 60_000 }),
@@ -53,7 +53,7 @@ function socketBoundary(hold = false) {
 }
 
 function upgradeRequest(ip: string) {
-    const headers = { host: 'share.preview.example.test', upgrade: 'websocket', connection: 'Upgrade', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==', 'sec-websocket-version': '13', 'x-forwarded-for': ip };
+    const headers = { host: 'share.preview.other.test', upgrade: 'websocket', connection: 'Upgrade', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==', 'sec-websocket-version': '13', 'x-forwarded-for': ip };
     // Node owns headers through a prototype accessor; a plain object hides lost-header projections.
     const request = new IncomingMessage(new Socket());
     request.url = '/v1/local-services/public/share/socket';

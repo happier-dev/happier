@@ -1,3 +1,5 @@
+import { isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
+import { presentDemoUnavailableNotice } from '@/components/ui/surfaces/demoUnavailablePresentation';
 import * as React from 'react';
 import { Modal } from '@/modal';
 import { t } from '@/text';
@@ -36,6 +38,10 @@ export function useHappyAction<Args extends unknown[]>(action: (...args: Args) =
                         await action(...args);
                         break;
                     } catch (e) {
+                        if (isDemoUnavailable(e)) {
+                            presentDemoUnavailableNotice();
+                            break;
+                        }
                         if (e instanceof HappyError) {
                             // if (e.canTryAgain) {
                             //     Modal.alert('Error', e.message, [{ text: 'Try again' }, { text: 'Cancel', style: 'cancel' }]) 

@@ -1,4 +1,5 @@
 import type {
+  AgentSessionRuntimeEvent,
   AgentSessionActiveInputBinding,
   AgentSessionActiveInputStatus,
   AgentSessionHostServices,
@@ -12,6 +13,7 @@ import { readAcpSessionModeIntentFromMetadata } from '@happier-dev/agents';
 import { applyAcpSessionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import type { Metadata } from '@/api/types';
 
+import { isProviderSourceModelCatalogConfidenceUsable } from '@/providers/modelManagement/sourceCatalog';
 import { updateAgentStateBestEffort } from '@/api/session/sessionWritesBestEffort';
 
 type PublicationSession = Readonly<{
@@ -20,10 +22,11 @@ type PublicationSession = Readonly<{
 }>;
 
 export type NativeAgentSessionPublications = Readonly<{
-  services: Pick<AgentSessionHostServices, 'models' | 'modes' | 'activeInput'>;
+  services: Pick<AgentSessionHostServices, 'models' | 'modes' | 'activeInput' | 'publishWorkStatus'>;
   modelsSource: AgentSessionModelsSource;
   modesSource: AgentSessionModesSource;
   readActiveInputBinding(): AgentSessionActiveInputBinding | null;
+  observeCatalogChange(event: Extract<AgentSessionRuntimeEvent, { kind: 'catalog-changed' }>, runtimeIncarnationId: string): void;
   dispose(): void;
 }>;
 
@@ -37,9 +40,16 @@ export function createNativeAgentSessionPublications(params: Readonly<{
 }>): NativeAgentSessionPublications {
   let disposed = false;
   let activeInputBinding: AgentSessionActiveInputBinding | null = null;
+  let workStatus: Parameters<NonNullable<AgentSessionHostServices['publishWorkStatus']>>[0] = null;
+  const publishWorkStatus: NonNullable<AgentSessionHostServices['publishWorkStatus']> = (status) => {
+    if (!isAvailable(status === null) || !params.session || status === workStatus) return;
+    workStatus = status;
+    updateAgentStateBestEffort(params.session, state => ({ ...state, workStatus: status }),
+      `[${params.agentId}]`, 'native_agent_work_status');
+  };
 
-  const isAvailable = (): boolean => {
-    if (disposed || params.signal.aborted) return false;
+  const isAvailable = (allowAborted = false): boolean => {
+    if (disposed || !allowAborted && params.signal.aborted) return false;
     try {
       return params.isCurrent();
     } catch {
@@ -114,9 +124,11 @@ export function createNativeAgentSessionPublications(params: Readonly<{
     });
   };
   const modelPublication = createCatalogPublication<AgentSessionModelsSnapshot>(Object.freeze({ models: null }), (snapshot) => Object.freeze({
-    models: snapshot.models,
+    models: isProviderSourceModelCatalogConfidenceUsable(snapshot.catalogConfidence) ? snapshot.models : [],
+    ...(snapshot.catalogConfidence === undefined ? {} : { catalogConfidence: snapshot.catalogConfidence }),
     ...(snapshot.observedAt === undefined ? {} : { observedAt: snapshot.observedAt }),
     ...(snapshot.currentModelId === undefined ? {} : { currentModelId: snapshot.currentModelId }),
+    ...(snapshot.currentModelEvidence === undefined ? {} : { currentModelEvidence: snapshot.currentModelEvidence }),
   }));
   const modePublication = createCatalogPublication<AgentSessionModesSnapshot>(Object.freeze({ modes: null }), (snapshot) => Object.freeze({
     modes: snapshot.modes,
@@ -176,6 +188,7 @@ export function createNativeAgentSessionPublications(params: Readonly<{
 
   const dispose = (): void => {
     if (disposed) return;
+    publishWorkStatus(null);
     disposed = true;
     modelPublication.dispose();
     modePublication.dispose();
@@ -186,13 +199,16 @@ export function createNativeAgentSessionPublications(params: Readonly<{
 
   return Object.freeze({
     services: Object.freeze({
+      publishWorkStatus,
       models: modelPublication.service,
       modes: Object.freeze({
         ...modePublication.service,
-        async complete(request: Readonly<{ modeId: string }>): Promise<void> {
+        async complete(request: Parameters<NonNullable<AgentSessionHostServices['modes']['complete']>>[0]): Promise<void> {
           assertAvailable();
-          if (typeof request?.modeId !== 'string' || !request.modeId.trim() || Object.keys(request).length !== 1) {
-            throw new Error('Native mode completion requires only a mode id');
+          if (typeof request?.modeId !== 'string' || !request.modeId.trim()
+            || (request.consumedUpdatedAtMs !== undefined && !Number.isSafeInteger(request.consumedUpdatedAtMs))
+            || Object.keys(request).some(key => key !== 'modeId' && key !== 'consumedUpdatedAtMs')) {
+            throw new Error('Native mode completion requires a mode id and may include the consumed selection timestamp');
           }
           if (!params.session?.updateMetadataAsCurrentPublisher) {
             throw new Error('Native mode completion requires the current Session publisher');
@@ -200,15 +216,22 @@ export function createNativeAgentSessionPublications(params: Readonly<{
           await params.session.updateMetadataAsCurrentPublisher((metadata) => {
             assertAvailable();
             const intent = readAcpSessionModeIntentFromMetadata(metadata);
-            if (intent?.modeId !== request.modeId) return metadata;
+            if (intent?.modeId !== request.modeId || (request.consumedUpdatedAtMs !== undefined
+              && intent.updatedAt !== request.consumedUpdatedAtMs)) return metadata;
             return applyAcpSessionModeIntentSessionMetadata(metadata, {
-              v: 1, modeId: null, updatedAt: Date.now(),
+              v: 1, modeId: null, updatedAt: Math.max(Date.now(), intent.updatedAt + 1),
             });
           });
         },
       }),
       activeInput,
     }),
+    observeCatalogChange(event: Extract<AgentSessionRuntimeEvent, { kind: 'catalog-changed' }>, runtimeIncarnationId: string) {
+      if (!isAvailable() || !params.session) return;
+      updateAgentStateBestEffort(params.session, state => ({ ...state,
+        nativeCatalogChangesV1: { skills: `${runtimeIncarnationId}:${event.sequence}` },
+      }), `[${params.agentId}]`, 'native_agent_catalog_change');
+    },
     modelsSource: modelPublication.source,
     modesSource: modePublication.source,
     readActiveInputBinding: () => isAvailable() ? activeInputBinding : null,

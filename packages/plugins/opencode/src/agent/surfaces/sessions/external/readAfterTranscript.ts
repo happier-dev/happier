@@ -109,6 +109,8 @@ export type OpenCodeExternalReadAfterOutcome =
   | Readonly<{ outcome: 'source_unavailable' }>
   | Readonly<{ outcome: 'read_failed' }>;
 
+const TAIL_PROBE_LIMIT = 4;
+
 function gap(): OpenCodeExternalReadAfterOutcome {
   return { outcome: 'gap_or_cursor_expired' };
 }
@@ -173,11 +175,23 @@ export async function readAfterOpenCodeTranscript(params: Readonly<{
     );
     if (sessionCreatedAtMs === null) return { outcome: 'source_unavailable' };
     if (sessionCreatedAtMs !== decoded.sessionCreatedAtMs) return { outcome: 'source_replaced' };
-    const latest = await client.sessionMessagesList({
+    const useSmallTailProbe = decoded.messageId !== null && maxItems > TAIL_PROBE_LIMIT;
+    let latest = await client.sessionMessagesList({
       sessionId: params.providerSessionId,
-      limit: maxItems + 1,
+      limit: useSmallTailProbe ? TAIL_PROBE_LIMIT : maxItems + 1,
       ...(params.signal ? { signal: params.signal } : {}),
     });
+    let anchorIndex = decoded.messageId === null
+      ? -1
+      : latest.items.findIndex((message) => readOpenCodeMessageId(message) === decoded.messageId);
+    if (useSmallTailProbe && anchorIndex === -1) {
+      latest = await client.sessionMessagesList({
+        sessionId: params.providerSessionId,
+        limit: maxItems + 1,
+        ...(params.signal ? { signal: params.signal } : {}),
+      });
+      anchorIndex = latest.items.findIndex((message) => readOpenCodeMessageId(message) === decoded.messageId);
+    }
     const confirmedSessionCreatedAtMs = readOpenCodeSessionCreatedAtMs(
       await client.sessionGet({
         sessionId: params.providerSessionId,
@@ -190,9 +204,6 @@ export async function readAfterOpenCodeTranscript(params: Readonly<{
     // A subIndex > 0 anchors INSIDE the exact native message: resume at that
     // semantic item; the legacy whole-message anchor resumes after it.
     const resumeSubIndex = Math.max(0, Math.trunc(decoded.subIndex ?? 0));
-    const anchorIndex = decoded.messageId === null
-      ? -1
-      : rawMessages.findIndex((message) => readOpenCodeMessageId(message) === decoded.messageId);
     if (decoded.messageId !== null && anchorIndex === -1) {
       return gap();
     }
@@ -239,6 +250,13 @@ export async function readAfterOpenCodeTranscript(params: Readonly<{
     if (page.items.length === 0) {
       if (newestReadMessageId === decoded.messageId) {
         if (page.nextIndex > startIndex) return gap();
+        if (
+          decoded.messageId !== null
+          && resumeSubIndex === 0
+          && anchorIndex === rawMessages.length - 1
+        ) {
+          return { outcome: 'already_current' };
+        }
         return latest.nextCursor === null ? { outcome: 'already_current' } : gap();
       }
       return {

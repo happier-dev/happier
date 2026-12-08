@@ -11,6 +11,7 @@ type CollectionSpaceDraftState<K extends CollectionEntityKindV1> = Readonly<{
     savedFilter: CollectionFilterMapV1[K];
     selectedSpaceId: string;
     bound: boolean;
+    spacesEnabled: boolean;
     searchQuery: string;
 }>;
 
@@ -60,17 +61,19 @@ export function useCollectionSpaceFilter<K extends CollectionEntityKindV1>(entit
         defaultName: input.defaultName, defaultFilter });
     const initial = (): CollectionSpaceDraftState<K> => ({ lifetime, filters: binding.savedSpace?.filter ?? defaultFilter,
         savedFilter: binding.savedSpace?.filter ?? defaultFilter, selectedSpaceId: binding.selectedSpaceId,
-        bound: binding.spacesReady && binding.selectedSpace !== null, searchQuery: '' });
+        bound: binding.spacesReady, spacesEnabled: binding.spacesEnabled, searchQuery: '' });
     const [localState, setLocalState] = React.useState(initial);
     const sharedState = React.useSyncExternalStore(draft?.subscribe ?? subscribeNothing, draft?.get ?? readNothing, draft?.get ?? readNothing);
     const state = draft ? sharedState ?? initial() : localState;
     let current = state;
-    const selected = binding.spacesReady ? binding.selectedSpace : null;
-    if (state.lifetime !== lifetime || selected && (!state.bound || selected.id !== state.selectedSpaceId
+    const selected = binding.activeSpace;
+    const enablementChanged = binding.spacesReady && state.spacesEnabled !== binding.spacesEnabled;
+    if (state.lifetime !== lifetime || binding.spacesReady && !state.bound || enablementChanged || selected && (selected.id !== state.selectedSpaceId
         || !sameStrictJsonValue(selected.filter, state.savedFilter))) {
-        const changedSpace = state.lifetime !== lifetime || !state.bound || selected?.id !== state.selectedSpaceId;
+        const changedSpace = state.lifetime !== lifetime || enablementChanged || !state.bound || selected?.id !== state.selectedSpaceId;
         const savedFilter = selected?.filter ?? defaultFilter;
-        current = { lifetime, savedFilter, selectedSpaceId: binding.selectedSpaceId, bound: selected !== null,
+        current = { lifetime, savedFilter, selectedSpaceId: binding.selectedSpaceId, bound: binding.spacesReady,
+            spacesEnabled: binding.spacesEnabled,
             filters: changedSpace || sameStrictJsonValue(state.filters, state.savedFilter) ? savedFilter : state.filters,
             searchQuery: changedSpace ? '' : state.searchQuery };
         if (!draft) setLocalState(current);
@@ -85,22 +88,32 @@ export function useCollectionSpaceFilter<K extends CollectionEntityKindV1>(entit
         if (draft) draft.set(next(draft.get() ?? latest.current));
         else setLocalState(next);
     }, [draft]);
-    // Admission stays at the entity's typed mutation boundary; stored baselines come from settings ingress.
-    const update = React.useCallback((patch: Readonly<{ filters?: Partial<CollectionFilterMapV1[K]>; searchQuery?: string }>): boolean => {
+    const write = React.useCallback((next: (previous: CollectionFilterMapV1[K]) => CollectionFilterMapV1[K], query?: string): boolean => {
         if (!lifetime?.isCurrent() || !binding.spacesReady) return false;
         setDraft(previous => {
-            const filters = patch.filters ? { ...previous.filters, ...patch.filters } : previous.filters;
-            const searchQuery = patch.searchQuery ?? previous.searchQuery;
+            const filters = next(previous.filters);
+            const searchQuery = query ?? previous.searchQuery;
             return sameStrictJsonValue(filters, previous.filters) && searchQuery === previous.searchQuery
                 ? previous : { ...previous, filters, searchQuery };
         });
         return true;
     }, [binding.spacesReady, lifetime, setDraft]);
+    // An Action's patch (admitted at the entity's typed mutation boundary) changes the fields it names.
+    const update = React.useCallback((patch: Readonly<{ filters?: Partial<CollectionFilterMapV1[K]>; searchQuery?: string }>): boolean =>
+        write(previous => patch.filters ? { ...previous, ...patch.filters } : previous, patch.searchQuery), [write]);
+    // The condition header hands over the whole next filter from the entity's own registry; a field it removed is an
+    // absent key, so the filter is replaced, never merged (SERVICES-ACCEPT-1116 F1).
+    const setFilters = React.useCallback((filters: CollectionFilterMapV1[K]): boolean => write(() => filters), [write]);
+    // Loaded-row search is shared presentation, available before saved spaces have loaded.
+    const setSearchQuery = React.useCallback((searchQuery: string): void => {
+        if (!lifetime?.isCurrent()) return;
+        setDraft(previous => previous.searchQuery === searchQuery ? previous : { ...previous, searchQuery });
+    }, [lifetime, setDraft]);
     const reset = React.useCallback((): boolean => {
         if (!lifetime?.isCurrent() || !binding.spacesReady) return false;
         setDraft(previous => previous.filters === previous.savedFilter && previous.searchQuery === ''
             ? previous : { ...previous, filters: previous.savedFilter, searchQuery: '' });
         return true;
     }, [binding.spacesReady, lifetime, setDraft]);
-    return { ...binding, filters: current.filters, searchQuery: current.searchQuery, bound: current.bound, update, reset };
+    return { ...binding, filters: current.filters, searchQuery: current.searchQuery, bound: current.bound, update, setFilters, setSearchQuery, reset };
 }

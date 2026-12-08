@@ -2,6 +2,11 @@ import { describe, expect, it } from 'vitest';
 
 import type { CodexUsageSubjectRef } from '../usage/identity.js';
 import { mapCodexRateLimitSnapshotToProviderAccountUsageSnapshot } from '../usage/snapshot.js';
+import {
+  readCodexRateLimitReadiness,
+  mapCodexRateLimitSnapshotToUsageMeters,
+  readCodexRateLimitSnapshotPlanLabel,
+} from './rateLimitSnapshot.js';
 
 function mapCodexRateLimitSnapshotToUsageSnapshot(params: Readonly<{
   profileId: string;
@@ -37,6 +42,37 @@ function mapCodexRateLimitSnapshotToUsageSnapshot(params: Readonly<{
 }
 
 describe('Codex public runtime usage snapshots', () => {
+  it.each([null, false, ' '] as const)('keeps an unreported allowance unknown instead of inventing zero usage (%j)', missing => {
+    const resetAt = 1_800_000_000;
+    const snapshot = mapCodexRateLimitSnapshotToUsageSnapshot({ profileId: 'work', fetchedAt: 1_768_000_000_000,
+      rawSnapshot: { primary: { used_percent: 0, resets_at: resetAt }, secondary: {
+        utilization_pct: missing, used_tokens: missing, token_limit: 100, resets_at: resetAt,
+      } } });
+    expect(snapshot.meters.find(meter => meter.meterId === 'secondary')).toMatchObject({
+      utilizationPct: null, used: null, limit: 100, remainingPct: null, confidence: 'unknown', resetsAt: resetAt * 1000,
+    });
+    expect(snapshot.meters.find(meter => meter.meterId === 'primary')).toMatchObject({
+      utilizationPct: 0, remainingPct: 100, confidence: 'exact',
+    });
+  });
+
+  it.each([
+    // Codex rust-v0.162.1 protocol/src/auth.rs KnownPlan::display_name and raw aliases.
+    ['promax', 'ChatGPT Pro (Max)'], ['prolite', 'ChatGPT Pro'], ['pro', 'ChatGPT Pro (More)'],
+    ['free', 'ChatGPT Free'], ['go', 'ChatGPT Go'], ['plus', 'ChatGPT Plus'], ['team', 'ChatGPT Team'],
+    ['self_serve_business_prolite', 'ChatGPT Self Serve Business ProLite'],
+    ['self_serve_business_usage_based', 'ChatGPT Self Serve Business Usage Based'],
+    ['business', 'ChatGPT Business'], ['ent26', 'ChatGPT Enterprise'],
+    ['enterprise_cbp_automation', 'ChatGPT Enterprise (Automation)'],
+    ['enterprise_cbp_usage_based', 'ChatGPT Enterprise CBP Usage Based'],
+    ['enterprise', 'ChatGPT Enterprise'], ['hc', 'ChatGPT Enterprise'],
+    ['edu', 'ChatGPT Edu'], ['education', 'ChatGPT Edu'], ['edu_plus', 'ChatGPT Edu Plus'], ['edu_pro', 'ChatGPT Edu Pro'],
+    ['A future plan', 'A future plan'], ['future_sku', 'future_sku'],
+  ])('publishes display-ready plan %s through both snapshot envelopes', (id, label) => {
+    expect(readCodexRateLimitSnapshotPlanLabel({ plan_type: id })).toBe(label);
+    expect(readCodexRateLimitSnapshotPlanLabel({ rateLimits: { planType: id } })).toBe(label);
+  });
+
   it('maps Codex app-server rate-limit snapshots into connected-service quota meters', () => {
     const snapshot = mapCodexRateLimitSnapshotToUsageSnapshot({
       profileId: 'work',
@@ -67,7 +103,7 @@ describe('Codex public runtime usage snapshots', () => {
       },
       accountSubject: { kind: 'providerSubject', id: 'acct_123' },
       fetchedAtMs: 1_768_000_000_000,
-      planLabel: 'plus',
+      planLabel: 'ChatGPT Plus',
       accountLabel: 'alice@example.com',
       meters: [
         {
@@ -136,7 +172,7 @@ describe('Codex public runtime usage snapshots', () => {
       });
 
       expect(snapshot).toMatchObject({
-        planLabel: 'pro',
+        planLabel: 'ChatGPT Pro (More)',
         meters: [{
           meterId: 'primary',
           utilizationPct: 100,
@@ -245,7 +281,7 @@ describe('Codex public runtime usage snapshots', () => {
       providerId: 'openai-codex',
       accountSubject: { kind: 'providerSubject', id: 'acct_live_codex' },
       accountLabel: 'codex-user@example.test',
-      planLabel: 'pro',
+      planLabel: 'ChatGPT Pro (More)',
       meters: [
         {
           meterId: 'primary',
@@ -304,7 +340,7 @@ describe('Codex public runtime usage snapshots', () => {
     });
 
     expect(snapshot).toMatchObject({
-      planLabel: 'team',
+      planLabel: 'ChatGPT Team',
       meters: [
         {
           meterId: 'primary',
@@ -410,5 +446,76 @@ describe('Codex public runtime usage snapshots', () => {
     });
 
     expect(snapshot.meters).toEqual([]);
+  });
+});
+
+describe('Codex provider credits', () => {
+  const spentWindow = { used_percent: 100, limit_window_seconds: 604_800, reset_at: 1_768_600_000 };
+  const creditMeter = (meters: ReturnType<typeof mapCodexRateLimitSnapshotToUsageMeters>) =>
+    meters.find((meter) => meter.unit === 'credits') ?? null;
+
+  it('maps the wham/usage credit balance into a credit meter beside the spent allowance', () => {
+    const payload = {
+      rate_limit: { allowed: true, limit_reached: false, primary_window: spentWindow },
+      credits: { has_credits: true, unlimited: false, overage_limit_reached: false, balance: '16845' },
+    };
+    expect(creditMeter(mapCodexRateLimitSnapshotToUsageMeters(payload))).toMatchObject({
+      meterId: 'credits', unit: 'credits', remaining: 16_845, isExhausted: false, status: 'ok',
+    });
+  });
+
+  it('maps app-server camelCase credits and unlimited credits', () => {
+    expect(creditMeter(mapCodexRateLimitSnapshotToUsageMeters({
+      rateLimits: { primary: { usedPercent: 100 }, credits: { hasCredits: true, unlimited: true, balance: null } },
+    }))).toMatchObject({ remaining: null, isExhausted: false });
+  });
+
+  it('marks credits spent when the balance, overage limit, or spend control says so', () => {
+    for (const payload of [
+      { credits: { has_credits: true, unlimited: false, overage_limit_reached: false, balance: '0' } },
+      { credits: { has_credits: true, unlimited: false, overage_limit_reached: true, balance: '120' } },
+      { credits: { has_credits: true, unlimited: false, balance: '120' }, spend_control: { reached: true } },
+    ]) {
+      expect(creditMeter(mapCodexRateLimitSnapshotToUsageMeters(payload))).toMatchObject({ isExhausted: true });
+    }
+  });
+
+  // openai/codex@065e18b0 app-server-protocol/src/protocol/v2/account.rs:826-840: RateLimitSnapshot
+  // `spendControlReached` (null = unavailable) beside `credits`.
+  it('marks app-server credits spent when the workspace spend control is reached', () => {
+    expect(creditMeter(mapCodexRateLimitSnapshotToUsageMeters({
+      rateLimits: { credits: { hasCredits: true, unlimited: false, balance: '120' }, spendControlReached: true },
+    }))).toMatchObject({ isExhausted: true });
+    expect(creditMeter(mapCodexRateLimitSnapshotToUsageMeters({
+      rateLimits: { credits: { hasCredits: true, unlimited: false, balance: '120' }, spendControlReached: null },
+    }))).toMatchObject({ isExhausted: false });
+  });
+
+  it('adds no credit meter for accounts without credits and keeps recovery readiness on included windows', () => {
+    expect(creditMeter(mapCodexRateLimitSnapshotToUsageMeters({
+      rate_limit: { primary_window: spentWindow },
+      credits: { has_credits: false, unlimited: false, overage_limit_reached: false, balance: '0' },
+    }))).toBeNull();
+    expect(readCodexRateLimitReadiness({
+      rate_limit: { primary_window: { used_percent: 20 } },
+      credits: { has_credits: true, unlimited: false, overage_limit_reached: true, balance: '0' },
+    })).toEqual({ status: 'ready' });
+  });
+
+  // observed: upstream app-server-protocol/src/protocol/v2/account.rs:370-373 (`ordinaryUsageAllowed`:
+  // "clients must not infer recovery from percentages or reset times") and wham/usage `rate_limit.allowed`
+  // (codex-backend-openapi-models rate_limit_status_details.rs:17-18).
+  it('takes the backend usage permission over window percentages', () => {
+    expect(readCodexRateLimitReadiness({
+      ordinaryUsageAllowed: false,
+      rateLimits: { primary: { usedPercent: 20 } },
+    })).toEqual({ status: 'waiting', resetAtMs: null });
+    expect(readCodexRateLimitReadiness({
+      ordinaryUsageAllowed: true,
+      rateLimits: { primary: spentWindow },
+    })).toEqual({ status: 'ready' });
+    expect(readCodexRateLimitReadiness({
+      rate_limit: { allowed: false, limit_reached: true, primary_window: { used_percent: 20 } },
+    })).toEqual({ status: 'waiting', resetAtMs: null });
   });
 });

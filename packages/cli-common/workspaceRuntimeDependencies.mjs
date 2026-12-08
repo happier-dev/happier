@@ -16,7 +16,7 @@ import {
 import * as fs from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import semver from 'semver';
 
 const PACKAGE_NAME_SEGMENT_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/u;
@@ -96,9 +96,9 @@ export function isPrepublicationAuthorPackage(rawPackageJson) {
 
 /**
  * Public SDK API-governance records that are generated on demand and never
- * committed (W3 ruling c, 2026-09-24). The npm tarball receives them from the
- * package's `prepack`; runtime bundles neither copy nor declare them, and the
- * binary artifact finalizer strips them. This is the one list both consult.
+ * committed. The npm publication gate excludes them. Runtime bundles also
+ * filter them from older package inventories, and the binary artifact finalizer
+ * strips any copies. These paths share this list.
  * `capability-matrix.json` and `API.md` are committed runtime/author assets and
  * are deliberately absent.
  */
@@ -329,6 +329,8 @@ function reconcileStagedDirectoryIntoLiveDirectorySync({
   rename,
   remove,
   pruneStale,
+  retainUnstagedPaths,
+  relativeDir = '',
   deferredRemovals,
 }) {
   const pendingRemovals = deferredRemovals ?? [];
@@ -368,6 +370,8 @@ function reconcileStagedDirectoryIntoLiveDirectorySync({
           rename,
           remove,
           pruneStale,
+          retainUnstagedPaths,
+          relativeDir: relativeDir ? `${relativeDir}/${entry.name}` : entry.name,
           deferredRemovals: pendingRemovals,
         });
         continue;
@@ -420,11 +424,19 @@ function reconcileStagedDirectoryIntoLiveDirectorySync({
   }
 
   if (pruneStale) {
-    for (const liveEntry of readDir(liveDir)) {
-      if (!stagedNames.has(liveEntry.name)) {
-        pendingRemovals.push(resolve(liveDir, liveEntry.name));
+    const collectRetired = (directory, prefix, staged = new Set()) => {
+      for (const entry of readDir(directory)) {
+        const relativePath = prefix ? `${prefix}/${entry.name}` : entry.name;
+        if (staged.has(entry.name) || retainUnstagedPaths.has(relativePath)) continue;
+        const path = resolve(directory, entry.name);
+        if (typeof pruneStale !== 'function' || pruneStale(relativePath, entry)) {
+          pendingRemovals.push(path);
+        } else if (entry.isDirectory()) {
+          collectRetired(path, relativePath);
+        }
       }
-    }
+    };
+    collectRetired(liveDir, relativeDir, stagedNames);
   }
 
   if (ownsDeferredRemovals) {
@@ -451,11 +463,18 @@ function reconcileStagedDirectoryIntoLiveDirectorySync({
   }
 }
 
+/**
+ * `retainUnstagedPaths` names live paths (relative, `/`-separated) another
+ * producer owns: pruning leaves them in place when the staged tree lacks them.
+ * A pruneStale predicate selects which un-staged entries are retired; unmatched
+ * directories are walked so a caller can prune their files independently.
+ */
 export function publishStagedDirectoryMountedSync({
   stagedDir,
   liveDir,
   rollbackDir,
   pruneStale = false,
+  retainUnstagedPaths = [],
   fsOps = {},
 }) {
   const lstat = fsOps.lstatSync ?? lstatSync;
@@ -495,6 +514,7 @@ export function publishStagedDirectoryMountedSync({
       rename,
       remove,
       pruneStale,
+      retainUnstagedPaths: new Set(retainUnstagedPaths),
     });
   } catch (error) {
     try {
@@ -522,6 +542,22 @@ export function publishStagedDirectoryMountedSync({
 
 function readJson(path) {
   return JSON.parse(readFileSync(path, 'utf8'));
+}
+
+// The managed memory runtime is optional for CLI builds. The npm manifest
+// keeps it dev-only so publishing the CLI does not activate ONNX's installer.
+export function projectCliRuntimeDependencyManifest(manifest) {
+  const packageName = '@huggingface/transformers';
+  const declaredSpec = manifest?.devDependencies?.[packageName];
+  if (!declaredSpec) return manifest;
+
+  const devDependencies = { ...manifest.devDependencies };
+  delete devDependencies[packageName];
+  return {
+    ...manifest,
+    devDependencies,
+    optionalDependencies: { ...manifest.optionalDependencies, [packageName]: declaredSpec },
+  };
 }
 
 export function collectExternalRuntimeDependencies(packageJson) {
@@ -605,6 +641,21 @@ export function assertResolvedRuntimeDependencyMatchesDeclaration({
   }
 }
 
+function readOwnSourceRevisionTree(physicalApprovedRoot) {
+  // Only the running source tree can declare a second root. A record in some
+  // other caller-approved directory cannot extend that directory's authority.
+  const recordPath = fileURLToPath(new URL('../../source-bundle.json', import.meta.url));
+  if (dirname(recordPath) !== physicalApprovedRoot) return null;
+  try {
+    const tree = readJson(recordPath)?.sourceTree;
+    return typeof tree?.dir === 'string' && isAbsolute(tree.dir)
+      && realpathSync(tree.dir) === physicalApprovedRoot ? tree : null;
+  } catch (error) {
+    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return null;
+    throw error;
+  }
+}
+
 export function assertPhysicalPathWithinApprovedRoot({
   approvedRootDir,
   sourcePath,
@@ -622,6 +673,16 @@ export function assertPhysicalPathWithinApprovedRoot({
   };
   if (containsSource(physicalApprovedRoot)) return physicalSourcePath;
 
+  const sourceTree = readOwnSourceRevisionTree(physicalApprovedRoot);
+  const installDir = sourceTree?.dependencyInstallDir;
+  if (typeof installDir === 'string' && isAbsolute(installDir)) {
+    try {
+      if (containsSource(realpathSyncImpl(installDir))) return physicalSourcePath;
+    } catch (error) {
+      if (error?.code !== 'ENOENT' && error?.code !== 'ENOTDIR') throw error;
+    }
+  }
+
   // Captured builds mount the source checkout's installed dependencies. Only
   // the capture's repository-wide boundary can approve that source repository;
   // inherited identity must not widen a package-local or unrelated copy root.
@@ -630,7 +691,7 @@ export function assertPhysicalPathWithinApprovedRoot({
   const captureRepoDir = process.env.HAPPIER_STACK_REPO_DIR;
   const identityRepoDir = process.env.HAPPIER_STACK_RUNTIME_IDENTITY_REPO_DIR;
   const captureSourceRepoDir = process.env.HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR;
-  if (captureRepoDir && (captureSourceRepoDir || identityRepoDir)) {
+  if (!sourceTree && captureRepoDir && (captureSourceRepoDir || identityRepoDir)) {
     try {
       if (realpathSyncImpl(captureRepoDir) === physicalApprovedRoot) {
         for (const root of new Set([captureSourceRepoDir, identityRepoDir].filter(Boolean))) {
@@ -729,6 +790,18 @@ export function resolveInstalledRuntimePackage({
   );
 }
 
+/** Missing optional dependencies are omitted by runtime materialization. */
+export function resolveInstalledRuntimeDependency({ dependency, resolveFromPackageJsonPath, dereferenceRootDir }) {
+  try {
+    return resolveInstalledRuntimePackage({
+      packageName: dependency.name, resolveFromPackageJsonPath, dereferenceRootDir,
+    });
+  } catch (error) {
+    if (dependency.optional && error?.code === 'MODULE_NOT_FOUND') return null;
+    throw error;
+  }
+}
+
 export function copyDirDereferenceContainedSync({
   sourceDir,
   destDir,
@@ -782,19 +855,8 @@ export function copyDirDereferenceContainedSync({
   copyPath(sourceDir, destDir, new Set());
 }
 
-export function vendorRuntimeDependencyTree({
-  packageJsonPath,
-  resolveFromPackageJsonPath = packageJsonPath,
-  destNodeModulesDir,
-  copyResolvedPackage,
-  visited = new Set(),
-  activeSourcePackageDirs = new Set(),
-  validateResolvedPackage,
-  dereferenceRootDir,
-  excludeRootDependencies = [],
-  inspectOnly = false,
-}) {
-  const packageJson = readJson(packageJsonPath);
+/** Installed edges shared by vendoring and retained runtime capture. */
+export function collectRuntimeDependencyEdges({ packageJson, resolveFromPackageJsonPath, dereferenceRootDir }) {
   const dependencies = collectExternalRuntimeDependencies(packageJson);
   let commonResolveFromPackageJsonPath;
   // Transformers 3.8.1's Node ESM entrypoint imports Common without declaring
@@ -810,23 +872,38 @@ export function vendorRuntimeDependencyTree({
     dependencies.push(commonDependency);
     commonResolveFromPackageJsonPath = nodeRuntime.packageJsonPath;
   }
+  return dependencies.map(dependency => ({ dependency,
+    resolveFromPackageJsonPath: dependency.name === 'onnxruntime-common'
+      ? commonResolveFromPackageJsonPath ?? resolveFromPackageJsonPath
+      : resolveFromPackageJsonPath,
+  }));
+}
+
+export function vendorRuntimeDependencyTree({
+  packageJsonPath,
+  resolveFromPackageJsonPath = packageJsonPath,
+  destNodeModulesDir,
+  copyResolvedPackage,
+  visited = new Set(),
+  activeSourcePackageDirs = new Set(),
+  validateResolvedPackage,
+  dereferenceRootDir,
+  excludeRootDependencies = [],
+  inspectOnly = false,
+}) {
+  const packageJson = readJson(packageJsonPath);
   if (!inspectOnly) mkdirSync(destNodeModulesDir, { recursive: true });
 
-  for (const dependency of dependencies) {
+  for (const { dependency, resolveFromPackageJsonPath: dependencyResolveFrom } of collectRuntimeDependencyEdges({
+    packageJson, resolveFromPackageJsonPath, dereferenceRootDir,
+  })) {
     if (excludeRootDependencies.includes(dependency.name)) continue;
-    let resolvedPackage;
-    try {
-      resolvedPackage = resolveInstalledRuntimePackage({
-        packageName: dependency.name,
-        resolveFromPackageJsonPath: dependency.name === 'onnxruntime-common'
-          ? commonResolveFromPackageJsonPath ?? resolveFromPackageJsonPath
-          : resolveFromPackageJsonPath,
-        dereferenceRootDir,
-      });
-    } catch (error) {
-      if (dependency.optional && error?.code === 'MODULE_NOT_FOUND') continue;
-      throw error;
-    }
+    const resolvedPackage = resolveInstalledRuntimeDependency({
+      dependency,
+      resolveFromPackageJsonPath: dependencyResolveFrom,
+      dereferenceRootDir,
+    });
+    if (!resolvedPackage) continue;
     validateResolvedPackage?.({
       packageName: dependency.name,
       packageDir: resolvedPackage.packageDir,

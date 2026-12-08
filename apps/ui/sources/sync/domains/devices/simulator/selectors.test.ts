@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
 import type {
-    MachineLiveStreamControlLeaseV1,
-    MachineLiveStreamFrameV1,
+    MachineLiveStreamControlLeaseV1} from '@happier-dev/protocol/machines/peer/mediation/stream/controlV1';
+import type {
+    MachineLiveStreamFrameV1} from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
+import type {
     SimulatorDeviceResourceV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/devices/simulator/v1';
 
 const availableResource: SimulatorDeviceResourceV1 = {
     v: 1,
@@ -17,6 +19,7 @@ const availableResource: SimulatorDeviceResourceV1 = {
         sourceId: 'source_1',
         supportedCodecs: ['image.mjpeg'],
         inputMode: 'exclusive',
+        supportedInputKinds: ['tap', 'swipe', 'keyboard_text', 'hardware_button'],
         streamControls: {
             requestKeyframe: false,
             snapshot: false,
@@ -53,6 +56,74 @@ function avccFrame(): MachineLiveStreamFrameV1 & { codecId: 'h264.avcc' } {
 }
 
 describe('simulator preview selectors', () => {
+    it('retains a selected last-known Android device while partial iOS results update, until complete recovery', async () => {
+        const { selectSimulatorPreviewViewModel } = await import('./selectors');
+        const { createSimulatorPreviewDaemonState, applySimulatorPreviewDaemonSnapshot } = await import('./runtimeState');
+        const androidResource: SimulatorDeviceResourceV1 = {
+            ...availableResource, simulatorId: 'android_1', platform: 'android', deviceId: 'android_device', displayName: 'Pixel',
+        };
+        const loaded = applySimulatorPreviewDaemonSnapshot(createSimulatorPreviewDaemonState(), {
+            v: 1, machineId: 'machine_1', generatedAt: 1_000, refreshState: 'idle',
+            resources: [androidResource, availableResource], diagnostics: [],
+        });
+        const updatedIos = { ...availableResource, displayName: 'Updated iPhone' };
+        const initialPartial = applySimulatorPreviewDaemonSnapshot(createSimulatorPreviewDaemonState(), {
+            v: 1, machineId: 'machine_1', generatedAt: 2_000, refreshState: 'error',
+            resources: [updatedIos], diagnostics: [],
+        });
+        expect(selectSimulatorPreviewViewModel({
+            resources: initialPartial.resources ?? [], snapshotState: initialPartial, viewerId: 'viewer_1',
+        }).resource).toEqual(updatedIos);
+        const partial = applySimulatorPreviewDaemonSnapshot(loaded, {
+            v: 1, machineId: 'machine_1', generatedAt: 2_000, refreshState: 'error',
+            resources: [updatedIos], diagnostics: [],
+        });
+        expect(partial.resources).toEqual([androidResource, updatedIos]);
+        expect(selectSimulatorPreviewViewModel({
+            resources: partial.resources ?? [], snapshotState: partial, selectedSimulatorId: 'android_1', viewerId: 'viewer_1',
+        }).resource).toEqual(androidResource);
+        const recovered = applySimulatorPreviewDaemonSnapshot(partial, {
+            v: 1, machineId: 'machine_1', generatedAt: 3_000, refreshState: 'idle',
+            resources: [updatedIos], diagnostics: [],
+        });
+        expect(recovered.resources).toEqual([updatedIos]);
+    });
+
+    it('retains loaded devices while their daemon refresh is pending or fails', async () => {
+        const { selectSimulatorPreviewViewModel } = await import('./selectors');
+        const { createSimulatorPreviewDaemonState, applySimulatorPreviewDaemonSnapshot,
+            applySimulatorPreviewDaemonRefreshStarted, applySimulatorPreviewDaemonRefreshFailed } = await import('./runtimeState');
+        const loaded = applySimulatorPreviewDaemonSnapshot(createSimulatorPreviewDaemonState(), {
+            v: 1, machineId: 'machine_1', generatedAt: 1_000, refreshState: 'idle',
+            resources: [availableResource], diagnostics: [],
+        });
+        const refreshing = applySimulatorPreviewDaemonRefreshStarted(loaded, 2_000);
+        const failed = applySimulatorPreviewDaemonRefreshFailed(refreshing, 3_000);
+        const failedSnapshot = applySimulatorPreviewDaemonSnapshot(loaded, {
+            v: 1, machineId: 'machine_1', generatedAt: 3_000, refreshState: 'error',
+            resources: [], diagnostics: [{ code: 'simulator_resources_unavailable' }],
+        });
+        for (const snapshotState of [refreshing, failed, failedSnapshot]) {
+            expect(selectSimulatorPreviewViewModel({
+                resources: snapshotState.resources ?? [], snapshotState, viewerId: 'viewer_1',
+            })).toMatchObject({
+                kind: 'selected', resource: availableResource,
+                devices: [expect.objectContaining({ simulatorId: 'sim_1' })],
+            });
+        }
+    });
+
+    it('does not invent supported input when the producer omits its input capabilities', async () => {
+        const { selectSimulatorPreviewViewModel } = await import('./selectors');
+        const resource: SimulatorDeviceResourceV1 = {
+            ...availableResource,
+            capture: { ...availableResource.capture, supportedInputKinds: undefined },
+        };
+        const viewModel = selectSimulatorPreviewViewModel({ resources: [resource], viewerId: 'viewer_1' });
+
+        expect(viewModel.controls.supportedInputKinds).toEqual([]);
+    });
+
     it('returns a single empty view model when no simulator resources are available', async () => {
         const mod = await import('./selectors').catch((error: unknown) => ({ importError: error }));
 
@@ -156,13 +227,12 @@ describe('simulator preview selectors', () => {
                 canWatch: true,
                 canControl: true,
                 canRequestKeyframe: false,
-                canRequestSnapshot: false,
                 canSetQuality: false,
                 canSetFps: false,
                 canSetScale: false,
                 supportedInputKinds: expect.arrayContaining(['tap', 'swipe', 'keyboard_text', 'hardware_button']),
             },
-            sidebands: {},
+            sidebands: { logs: { kind: 'logs', message: 'booted' } },
             availability: { state: 'degraded' },
         });
         expect(viewModel.controls.supportedInputKinds).not.toEqual(expect.arrayContaining(['orientation', 'pinch', 'rotate']));
@@ -207,7 +277,6 @@ describe('simulator preview selectors', () => {
         expect(viewModel.controls).toMatchObject({
             canWatch: true,
             canRequestKeyframe: true,
-            canRequestSnapshot: true,
             canSetQuality: true,
             canSetFps: true,
             canSetScale: true,
@@ -306,7 +375,6 @@ describe('simulator preview selectors', () => {
             canWatch: true,
             canControl: false,
             canRequestKeyframe: false,
-            canRequestSnapshot: false,
             canSetQuality: false,
             canSetFps: false,
             canSetScale: false,
@@ -350,5 +418,37 @@ describe('simulator preview selectors', () => {
         });
         expect(viewModel.stream.lastFrameUrl).toBeUndefined();
         expect(viewModel.stream.avccChunks?.map((chunk) => [...chunk])).toEqual([[1, 2, 3, 4]]);
+    });
+    it('names the platform and offers exactly the device operations and hardware buttons the producer advertises', async () => {
+        const { selectSimulatorPreviewViewModel } = await import('./selectors');
+        const select = (resource: SimulatorDeviceResourceV1) => selectSimulatorPreviewViewModel({
+            resources: [resource],
+            selectedSimulatorId: resource.simulatorId,
+            viewerId: 'viewer_1',
+            nowMs: 1_500,
+            previewStatesBySimulatorId: {},
+            playerStatesBySimulatorId: {},
+        });
+        const ios = select(availableResource);
+        expect(ios.devices[0]?.platformLabel).toBe('iOS');
+        expect(ios.controls.hardwareButtons).toEqual([]);
+
+        const android = select({
+            ...availableResource, platform: 'android', displayName: 'Pixel 9',
+            supportedDeviceOperations: ['hardware', 'screenshot'], supportedHardwareButtons: ['home', 'back', 'recents'],
+        });
+        expect(android.devices[0]).toMatchObject({ platformLabel: 'Android', state: 'running', canBoot: false });
+        expect(android.controls.hardwareButtons).toEqual(['home', 'back', 'recents']);
+        expect(android.controls.deviceOperations).toEqual(['hardware', 'screenshot']);
+
+        // Buttons without the hardware operation cannot be pressed, so none are offered.
+        const noHardwareOperation = select({ ...availableResource, platform: 'android', supportedHardwareButtons: ['home'] });
+        expect(noHardwareOperation.controls.hardwareButtons).toEqual([]);
+
+        const stopped = select({
+            ...availableResource, state: 'stopped', supportedDeviceOperations: ['boot'],
+            capture: { status: 'unavailable', sourceId: 'source_1', reasonCode: 'device_stopped' },
+        });
+        expect(stopped.devices[0]).toMatchObject({ state: 'stopped', canBoot: true });
     });
 });

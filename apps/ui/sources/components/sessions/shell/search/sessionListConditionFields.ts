@@ -1,12 +1,13 @@
 import {
   applyCollectionConditionEdit,
+  buildCollectionWhoseField,
   conditionModelFromFilter,
   type CollectionConditionBindings,
   type CollectionConditionEdit,
   type CollectionConditionField,
   type CollectionConditionModel,
   type CollectionConditionValueCounts,
-  type HappierCollectionConditionEditorLabels,
+  type HappierIconName,
 } from '@happier-dev/plugin-ui/components';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import {
@@ -15,13 +16,13 @@ import {
   type SessionListFilterV1,
 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { SESSION_WORK_STATUS_FILTERS_V1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
-import type { SessionListScopeV1 } from '@happier-dev/protocol';
+import type { SessionListScopeV1 } from '@happier-dev/protocol/sessions/listing/query';
 
-import type { IconName } from '@/components/ui/icons/Icon';
 import { readSessionListFilterAgentLabel } from './useSessionListFilterLocalOptions';
 
 import {
   readSessionListFilterStatusLabel,
+  uniqueSessionListFilterProjects,
   type SessionListFilterEditorLabels,
   type SessionListFilterProjectOption,
   type SessionListFilterHomeOption,
@@ -36,16 +37,12 @@ import {
 } from './sessionListViewFilters';
 
 /**
- * The Sessions binding of the shared condition editor: words, value choices and marks for the Session
+ * The Sessions binding of the shared filter menu: words, value choices and glyphs for the Session
  * registry's fields (`sessionWorkFilterFields`), and the one route an edit takes back to the filter's
  * writers. The registry decides which fields exist and how a condition reads and writes; this file only
- * names them.
+ * names them. The menu's own words (Filter, Add filter…, is not) are the shared filter's.
  */
-export type SessionListConditionCopy = Omit<
-  HappierCollectionConditionEditorLabels,
-  'count'
-> &
-  Readonly<{
+export type SessionListConditionCopy = Readonly<{
     waitingOnYou: string;
     onlyCoordinators: string;
     inactiveHidden: string;
@@ -53,7 +50,8 @@ export type SessionListConditionCopy = Omit<
     groups: Readonly<{ work: string; people: string; kind: string }>;
     /** Field names by registry id. */
     fields: Readonly<Record<string, string>>;
-    resultCount: (count: number) => string;
+    /** A negated condition's words in a sentence ("Tags is not: 2"), and a value no one names any more. */
+    operators: Readonly<{ is: string; is_not: string; unavailable: string }>;
   }>;
 
 /** Add filter's groups and order (lab `clfilter:add`). */
@@ -63,23 +61,6 @@ export const SESSION_LIST_CONDITION_GROUPS = Object.freeze({
   kind: ['show', 'coordinator', 'includeInactive', 'source'],
 } as const);
 
-export const SESSION_LIST_CONDITION_FIELD_ICONS: Readonly<
-  Record<string, IconName>
-> = Object.freeze({
-  projects: 'folder',
-  agents: 'lightning',
-  sections: 'folder',
-  statuses: 'circle-half',
-  attention: 'hand',
-  tagIds: 'tag',
-  startedBy: 'lightning',
-  audiences: 'users',
-  homeServerIds: 'house',
-  show: 'tree-structure',
-  coordinator: 'users',
-  includeInactive: 'archive',
-  source: 'cloud',
-});
 
 /** Whose is where the list starts: always drawn, never removed. */
 export const SESSION_LIST_LOCKED_CONDITION_FIELDS: ReadonlySet<string> =
@@ -103,6 +84,8 @@ export type SessionListConditionChoices = Readonly<{
   agents?: readonly SessionListFilterAgentOption[];
   sections?: readonly SessionListFilterSectionOption[];
   audiences: readonly SessionListFilterAudienceOption[];
+  /** Names of the machines the filter holds, from the machine display-name owner; an unnamed one reads as its id. */
+  machines?: readonly SessionListFilterMachineOption[];
   fixedShow?: SessionListViewFilters['show'];
   attentionAvailable: boolean;
   inactiveVisibilityAvailable: boolean;
@@ -131,6 +114,10 @@ function scopeLabel(
 
 const key = (value: JsonValue) => JSON.stringify(value);
 
+/** A machine a filter condition holds, with the name its display-name owner gives it. */
+export type SessionListFilterMachineOption = Readonly<{ serverId: string; machineId: string; label: string }>;
+const machineKey = (serverId: unknown, machineId: unknown) => JSON.stringify([serverId, machineId]);
+
 /** Field names and value choices for the Session registry, from the list's own option owners. */
 export function buildSessionListConditionBindings(
   input: SessionListConditionChoices,
@@ -145,30 +132,31 @@ export function buildSessionListConditionBindings(
     value: choice,
     label: readSessionListFilterStatusLabel(choice, labels),
   }));
+  const whose = buildCollectionWhoseField(label('scope'), SCOPES.map((scope) => ({
+    value: scope,
+    label: scopeLabel(scope, labels),
+    disabled: input.scopesAvailable[scope] !== true,
+  })));
   const audienceLabels = new Map(
     input.audiences.map(
       (audience) =>
         [buildQualifiedAudienceSelectionKey(audience), audience.label] as const,
     ),
   );
+  const machineLabels = new Map((input.machines ?? []).map((machine) => [machineKey(machine.serverId, machine.machineId), machine.label] as const));
   const fields: Record<
     string,
     {
       label: string;
+      icon?: HappierIconName;
       valueOptions?: { value: JsonValue; label: string; disabled?: boolean }[];
     }
   > = {
-    scope: {
-      label: label('scope'),
-      valueOptions: SCOPES.map((scope) => ({
-        value: scope,
-        label: scopeLabel(scope, labels),
-        disabled: input.scopesAvailable[scope] !== true,
-      })),
-    },
+    [whose.id]: whose,
     projects: {
       label: label('projects'),
-      valueOptions: input.projects.map((project) => ({
+      icon: 'board',
+      valueOptions: uniqueSessionListFilterProjects(input.projects).map((project) => ({
         value: { serverId: project.serverId, projectKey: project.projectKey },
         label: project.label,
         disabled: project.disabled,
@@ -176,23 +164,26 @@ export function buildSessionListConditionBindings(
     },
     agents: {
       label: label('agents'),
+      icon: 'run',
       valueOptions: (input.agents ?? []).map(agent => ({ value: agent.agentTargetKey, label: agent.label, disabled: agent.disabled })),
     },
     sections: {
       label: label('sections'),
+      icon: 'list',
       valueOptions: (input.sections ?? []).map(section => ({
         value: { serverId: section.serverId, sectionId: section.sectionId }, label: section.label, disabled: section.disabled,
       })),
     },
     // Status is chosen by Work group; the registry gives each group its state vector, this its word.
-    statuses: { label: label('statuses'), valueOptions: statusOptions },
-    excludedStatuses: { label: label('statuses'), valueOptions: statusOptions },
+    statuses: { label: label('statuses'), icon: 'neutral', valueOptions: statusOptions },
     attention: {
       label: label('attention'),
+      icon: 'attention',
       valueOptions: [{ value: 'needs_my_attention', label: copy.waitingOnYou }],
     },
     tagIds: {
       label: label('tagIds'),
+      icon: 'tag',
       valueOptions: input.tags.map((tag) => ({
         value: { serverId: tag.serverId, tagId: tag.tagId },
         label: tag.label,
@@ -201,15 +192,17 @@ export function buildSessionListConditionBindings(
     },
     startedBy: {
       label: label('startedBy'),
+      icon: 'action',
       valueOptions: [
         { value: 'you', label: labels.startedByYou },
         { value: 'triggers', label: labels.startedByTriggers },
         { value: 'agents', label: labels.startedByAgents },
       ],
     },
-    audiences: { label: label('audiences') },
+    audiences: { label: label('audiences'), icon: 'link' },
     homeServerIds: {
       label: label('homeServerIds'),
+      icon: 'desktop',
       valueOptions: input.homes.map((home) => ({
         value: home.serverId,
         label: home.label,
@@ -218,6 +211,7 @@ export function buildSessionListConditionBindings(
     },
     show: {
       label: label('show'),
+      icon: 'board',
       valueOptions: [
         { value: 'sessions', label: labels.sessions },
         { value: 'runs', label: labels.runs },
@@ -226,29 +220,34 @@ export function buildSessionListConditionBindings(
     },
     coordinator: {
       label: label('coordinator'),
+      icon: 'workflow',
       valueOptions: [{ value: 'coordinator', label: copy.onlyCoordinators }],
     },
     includeInactive: {
       label: label('includeInactive'),
+      icon: 'pause',
       valueOptions: [{ value: false, label: copy.inactiveHidden }],
     },
     source: {
       label: label('source'),
+      icon: 'list',
       valueOptions: [
         { value: 'persisted', label: labels.persistedSource },
         { value: 'direct', label: labels.directSource },
       ],
     },
   };
-  for (const id of [
-    'underSessionId',
-    'bot',
-    'machines',
-    'owners',
-    'branches',
-    'updated',
-  ]) {
-    fields[id] = { label: label(id) };
+  // Fields a condition can hold but the menu does not add, each with its glyph for the token.
+  const conditionOnly: readonly (readonly [string, HappierIconName | undefined])[] = [
+    ['underSessionId', undefined],
+    ['bot', undefined],
+    ['machines', 'desktop'],
+    ['owners', 'assigned'],
+    ['branches', 'branch'],
+    ['updated', 'waiting'],
+  ];
+  for (const [id, icon] of conditionOnly) {
+    fields[id] = { label: label(id), ...(icon === undefined ? {} : { icon }) };
   }
   const addable = new Set<string>([
     ...SESSION_LIST_CONDITION_GROUPS.work,
@@ -279,6 +278,8 @@ export function buildSessionListConditionBindings(
         return value === false ? copy.inactiveHidden : copy.inactiveShown;
       if (value && typeof value === 'object' && !Array.isArray(value)) {
         const record = value as Record<string, JsonValue>;
+        const machineName = field.id === 'machines' ? machineLabels.get(machineKey(record.serverId, record.machineId)) : undefined;
+        if (machineName) return machineName;
         const name =
           record.projectKey ??
           record.tagId ??

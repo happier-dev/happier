@@ -1,40 +1,60 @@
-import { createRequire } from "node:module";
+import { db } from "@/storage/db";
 
-type SqliteRequest = Readonly<{ modelName?: string; protocolQuery: { action: string }; args: unknown }>;
-type ObservedSqliteRequest = Readonly<{ model?: string; action: string; args: unknown; client: unknown }>;
+type PrismaRequest = Readonly<{ modelName?: string; protocolQuery: { action: string }; args: unknown;
+    transaction?: Readonly<{ kind: string; id?: string }> }>;
+type ObservedPrismaRequest = Readonly<{ model?: string; action: string; args: unknown; client: unknown; transactionId?: string }>;
+type RequestObserver = Readonly<{
+    before?: (request: ObservedPrismaRequest) => Promise<void> | void;
+    after?: (request: ObservedPrismaRequest, result: unknown) => Promise<void> | void;
+}>;
 
-/** Observe real Prisma SQLite IO, including clients owned by read snapshots. */
-export function observeSqliteRequests(observer: Readonly<{
-    before?: (request: ObservedSqliteRequest) => Promise<void> | void;
-    after?: (request: ObservedSqliteRequest) => Promise<void> | void;
-}>): () => void {
-    // Prisma 6's generated client has no public query hook across all client
-    // instances. Isolate its untyped request adapter here; never replace IO.
-    const require = createRequire(import.meta.url);
-    const module: unknown = require("../../generated/sqlite-client/index.js");
-    if (!module || typeof module !== "object" || !("PrismaClient" in module)) {
-        throw new Error("Missing generated SQLite client");
-    }
-    const constructor = module.PrismaClient;
-    if (typeof constructor !== "function") throw new Error("Invalid SQLite client constructor");
-    // _request is copied onto each client at construction. The request handler
-    // retains its prototype method, including on already-initialized clients.
-    // Constructing this probe is lazy and opens no database connection.
-    const probe: object = Reflect.construct(constructor, []);
-    const handler: unknown = Reflect.get(probe, "_requestHandler");
-    if (!handler || typeof handler !== "object") throw new Error("Missing Prisma 6 request handler");
+/** Observe the actual selected provider, including its read-snapshot clients. */
+export function observePrismaRequests(client: object, observer: RequestObserver): () => void {
+    return observeRequestHandler(Reflect.get(client, "_requestHandler"), observer);
+}
+
+/**
+ * Observe real Prisma SQLite IO of the initialized light-server database, including the
+ * clients its read snapshots own: every client of one generated module shares the
+ * request handler prototype patched below.
+ */
+export function observeSqliteRequests(observer: RequestObserver): () => void {
+    return observePrismaRequests(db, observer);
+}
+
+function observeRequestHandler(handler: unknown, observer: RequestObserver): () => void {
+    if (!handler || typeof handler !== "object") throw new Error("Missing Prisma request handler");
     const prototype: object = Object.getPrototypeOf(handler);
     const original: unknown = Reflect.get(prototype, "request");
-    if (typeof original !== "function") throw new Error("Missing Prisma 6 request adapter");
-    Reflect.set(prototype, "request", async function (this: object, request: SqliteRequest) {
+    if (typeof original !== "function") throw new Error("Missing Prisma request adapter");
+    Reflect.set(prototype, "request", async function (this: object, request: PrismaRequest) {
         const observed = {
             model: request.modelName, action: request.protocolQuery.action,
             args: request.args, client: Reflect.get(this, "client"),
+            transactionId: request.transaction?.kind === 'itx' ? request.transaction.id : undefined,
         };
         await observer.before?.(observed);
         const result: unknown = await Reflect.apply(original, this, [request]);
-        await observer.after?.(observed);
+        await observer.after?.(observed, result);
         return result;
     });
     return () => { Reflect.set(prototype, "request", original); };
+}
+
+/** Count distinct transactions reaching a model on each of the real SQLite clients. */
+export async function captureSqliteTransactionModes<T>(
+    model: string | undefined,
+    run: () => Promise<T>,
+): Promise<{ result: T; readSnapshots: number; writeTransactions: number }> {
+    const writer = Reflect.get(Reflect.get(db, "_requestHandler"), "client");
+    const readers = new Set<string>();
+    const writers = new Set<string>();
+    const stop = observeSqliteRequests({ before: request => {
+        if (request.model !== model || request.transactionId === undefined) return;
+        (request.client === writer ? writers : readers).add(request.transactionId);
+    } });
+    try {
+        const result = await run();
+        return { result, readSnapshots: readers.size, writeTransactions: writers.size };
+    } finally { stop(); }
 }

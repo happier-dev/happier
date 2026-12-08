@@ -1,0 +1,661 @@
+import * as React from 'react';
+import {
+  DATABASE_CAPTURE_CLEAR_ACTION_ID_V1,
+  DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1,
+  DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1,
+  type buildProductionCaptureFindingDismissalInputV1,
+  DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1,
+  DatabaseCaptureClearResultV1Schema,
+  DatabaseCaptureConfigureResultV1Schema,
+  DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1,
+  DATABASE_CAPTURE_LIST_ACTION_BY_VIEW_V1,
+  DATABASE_CAPTURE_LOGS_LIST_ACTION_ID_V1,
+  DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1,
+  DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1,
+  DATABASE_CAPTURE_STATUS_ACTION_ID_V1,
+  DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1,
+  DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1,
+  DatabaseCaptureEndpointsListResultV1Schema,
+  DatabaseCaptureLogsListResultV1Schema,
+  DatabaseCaptureQueriesListResultV1Schema,
+  DatabaseCaptureResourceSnapshotV1Schema,
+  DatabaseCaptureQueryGetResultV1Schema,
+  DatabaseCaptureStatusResultV1Schema,
+  DatabaseCaptureTraceGetResultV1Schema,
+  DatabaseCaptureTracesListResultV1Schema,
+  type DatabaseCaptureCoverageV1,
+  type DatabaseCaptureEndpointCursorV1,
+  type DatabaseCaptureEndpointV1,
+  type DatabaseCaptureCursorV1,
+  type DatabaseCaptureSummaryV1,
+  type DatabaseCaptureSourceV1,
+  type DatabaseCaptureTracesListInputV1,
+  TELEMETRY_COSTS_READ_ACTION_ID_V1,
+  TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1,
+  TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1,
+  TELEMETRY_EVENTS_LIVE_ACTION_ID_V1,
+  TELEMETRY_EVENTS_NAMES_LIST_ACTION_ID_V1,
+  TELEMETRY_EVENTS_PROPERTIES_LIST_ACTION_ID_V1,
+  TELEMETRY_EVENTS_TREND_ACTION_ID_V1,
+  TELEMETRY_FUNNEL_READ_ACTION_ID_V1,
+  TELEMETRY_FUNNEL_SET_ACTION_ID_V1,
+  TELEMETRY_ANALYTICS_SCHEMAS_V1,
+  TELEMETRY_METRICS_READ_ACTION_ID_V1,
+  TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1,
+} from '@happier-dev/database-protocol';
+import { DatabaseFindingDismissResultV1ProtocolSchema, DatabaseFindingReadResultV1ProtocolSchema } from '@happier-dev/plugin-sdk/database';
+import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
+import { projectCapturedLogBody, regressionCompareResultSchema } from '@happier-dev/plugins-telemetry/capture-views';
+import { DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { decodeDeploymentReceiptHistoryPageV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { ActionApprovalRequestCreatedResultSchema, createActionExecuteFailureError, parseActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { USAGE_PRICE_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
+import type { PluginUiTelemetryCaptureReadReferenceV1 } from '@happier-dev/protocol/daemon/machineServiceLogsResource';
+import type { MachineResourceClientFactory } from '@/components/machines/resources/useMachineServiceResource';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
+import type { createFrontDoorUiActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { HappyError } from '@/utils/errors/errors';
+import { readSafeFailureDetails, type ActionFailureContext } from '@/utils/errors/alertActionFailure';
+
+/**
+ * Capture reads (P6 F14d, P5 F7): the same `capture/*` Actions every capture reader uses, with an Environment (relayed
+ * to its collector Machine) or a worktree checkout (on the Machine that runs it) as their source. The Action's admission decides once
+ * per request that this viewer may read the Environment; there is no timer and no retry loop here.
+ */
+export type TelemetryCaptureActionId =
+  | typeof DATABASE_CAPTURE_CLEAR_ACTION_ID_V1
+  | typeof DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1
+  | typeof DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1
+  | typeof DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1
+  | typeof DATABASE_CAPTURE_STATUS_ACTION_ID_V1
+  | typeof DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1
+  | typeof DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1
+  | typeof DATABASE_CAPTURE_LOGS_LIST_ACTION_ID_V1
+  | typeof DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1
+  | typeof DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1
+  | typeof DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1
+  | typeof TELEMETRY_METRICS_READ_ACTION_ID_V1
+  | typeof TELEMETRY_COSTS_READ_ACTION_ID_V1
+  | typeof TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1
+  | (typeof TELEMETRY_ANALYTICS_ACTION_IDS)[TelemetryAnalyticsRead];
+
+/** The Product tab's analytics Actions (plan F3/F4), keyed by the schema owner's own names. */
+const TELEMETRY_ANALYTICS_ACTION_IDS = {
+  names: TELEMETRY_EVENTS_NAMES_LIST_ACTION_ID_V1,
+  properties: TELEMETRY_EVENTS_PROPERTIES_LIST_ACTION_ID_V1,
+  trend: TELEMETRY_EVENTS_TREND_ACTION_ID_V1,
+  breakdown: TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1,
+  retention: TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1,
+  live: TELEMETRY_EVENTS_LIVE_ACTION_ID_V1,
+  funnelRead: TELEMETRY_FUNNEL_READ_ACTION_ID_V1,
+  funnelSet: TELEMETRY_FUNNEL_SET_ACTION_ID_V1,
+} as const satisfies Record<keyof typeof TELEMETRY_ANALYTICS_SCHEMAS_V1, string>;
+export type TelemetryAnalyticsRead = keyof typeof TELEMETRY_ANALYTICS_SCHEMAS_V1;
+/** One analytics Action's operand without the Environment address the reads add, and its parsed result. */
+export type TelemetryAnalyticsInput<K extends TelemetryAnalyticsRead> =
+  Omit<ReturnType<(typeof TELEMETRY_ANALYTICS_SCHEMAS_V1)[K]['input']['parse']>, 'serverId' | 'environmentId'>;
+export type TelemetryAnalyticsResult<K extends TelemetryAnalyticsRead> =
+  ReturnType<(typeof TELEMETRY_ANALYTICS_SCHEMAS_V1)[K]['result']['parse']>;
+
+export type TelemetryCaptureInvoke = (
+  request: Readonly<{
+    scope: ServerAccountScope;
+    collectorMachineId: string;
+    actionId: TelemetryCaptureActionId;
+    input: unknown;
+    signal?: AbortSignal;
+  }>,
+) => Promise<unknown>;
+
+/** The viewer's Usage model prices for the App calls a collector reported (Usage's own `usage.prices.get`). */
+export type TelemetryUsagePricesRead = (
+  request: Readonly<{ scope: ServerAccountScope; modelIds: readonly string[]; signal?: AbortSignal }>,
+) => Promise<unknown>;
+type TelemetryReceiptsRead = (input: Readonly<{ serverId: string; environmentId: string; state: 'succeeded' }>, signal?: AbortSignal) => Promise<unknown>;
+
+/** Both reads use the same front door scoped to the mounted caller. */
+export function createTelemetryCaptureTransport(execute: ReturnType<typeof createFrontDoorUiActionExecutor>): Readonly<{
+  invoke: TelemetryCaptureInvoke;
+  readPrices: TelemetryUsagePricesRead;
+  readReceipts: TelemetryReceiptsRead;
+}> {
+  return {
+    invoke: request => execute('action.invoke',
+      { action: parseQualifiedPluginActionId(request.actionId)!, input: request.input },
+      {
+        externalActionTarget: { kind: 'machine', machineId: request.collectorMachineId },
+        ...(request.signal ? { signal: request.signal } : {}),
+      }),
+    readPrices: request => execute(USAGE_PRICE_ACTION_IDS.get, { modelIds: [...request.modelIds] },
+      request.signal ? { signal: request.signal } : undefined),
+    readReceipts: (input, signal) => execute(DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1, input, { signal }),
+  };
+}
+
+export type HostedAnalyticsQuery = (
+  request: Readonly<{
+    scope: ServerAccountScope;
+    operation: string;
+    input: unknown;
+    signal?: AbortSignal;
+  }>,
+) => Promise<unknown>;
+
+/** Dev specimens and tests supply fixture collector answers (and the Home's price catalog) here. */
+export const TelemetryCaptureTransportContext = React.createContext<Readonly<{
+  invoke?: TelemetryCaptureInvoke;
+  createResourceClient?: MachineResourceClientFactory;
+  readPrices?: TelemetryUsagePricesRead;
+  readReceipts?: TelemetryReceiptsRead;
+  queryHostedAnalytics?: HostedAnalyticsQuery;
+}>>({});
+
+/** The costs read's bucket: hours for a day or less, so a day's chart has bars; days for longer windows. */
+export function telemetryCostsGranularity(windowMs: number): 'hour' | 'day' {
+  return windowMs > 2 * 86_400_000 ? 'day' : 'hour';
+}
+
+export function telemetryCaptureFailureCode(error: unknown): string {
+  return telemetryCaptureFailure(error).code;
+}
+
+/** The existing capture error and Action envelopes share one diagnostic projection. */
+export function telemetryCaptureFailure(error: unknown): Readonly<{
+  code: string; failureCause?: ActionFailureCauseV1; context: ActionFailureContext;
+}> {
+  const action = parseActionExecuteFailure(error);
+  const failure = action ?? (error instanceof HappyError ? error : undefined);
+  return {
+    code: action?.errorCode ?? (error instanceof HappyError ? error.code : undefined) ?? 'telemetry_unavailable',
+    failureCause: failure?.failureCause,
+    context: {
+      ...readSafeFailureDetails(failure?.details),
+      ...(failure?.requestId === undefined ? {} : { requestId: failure.requestId }),
+      ...(failure?.effectAttempted === undefined ? {} : { effectAttempted: failure.effectAttempted }),
+    },
+  };
+}
+
+/** Collector reads answer typed failures in-band (`{ ok: false, code }`); a shape this build cannot read says so. */
+function settle<T extends { ok: boolean }>(
+  parsed: { success: true; data: T } | { success: false },
+): Extract<T, { ok: true }> {
+  if (!parsed.success) {
+    throw unreadableCapture();
+  }
+  const data = parsed.data as T & { code?: unknown; reason?: unknown; cause?: { message?: unknown } };
+  if (!data.ok) {
+    const code = typeof data.code === 'string' ? data.code : 'telemetry_unavailable';
+    const message = typeof data.cause?.message === 'string'
+      ? data.cause.message
+      : typeof data.reason === 'string' ? data.reason : code;
+    throw new HappyError(message, false, { code, details: data });
+  }
+  return data as Extract<T, { ok: true }>;
+}
+
+
+/** Turn on/off settles, or the person's approval policy holds it as an approval request. */
+export type TelemetryCaptureConfigureOutcome =
+  | Readonly<{ kind: 'configured'; enabled: boolean }>
+  | Readonly<{ kind: 'approval_pending'; artifactId: string }>;
+
+export type TelemetryCaptureList = Exclude<keyof typeof DATABASE_CAPTURE_LIST_ACTION_BY_VIEW_V1, 'costs' | 'metrics'>;
+export type TelemetryAppLlmCallSelection = NonNullable<DatabaseCaptureTracesListInputV1['appLlmCalls']>;
+export type TelemetryMetricsSelection = Readonly<{ serviceName?: string; serviceVersion?: string }>;
+export type TelemetryCapturePage<Item, Cursor> = Readonly<{
+  items: readonly Item[];
+  nextCursor: Cursor | null;
+}>;
+export type TelemetryCaptureListPage =
+  | (Readonly<{ list: 'endpoints' }> & TelemetryCapturePage<DatabaseCaptureEndpointV1, DatabaseCaptureEndpointCursorV1>)
+  | (Readonly<{ list: Exclude<TelemetryCaptureList, 'endpoints'> }> & TelemetryCapturePage<DatabaseCaptureSummaryV1, DatabaseCaptureCursorV1>);
+export type TelemetryCaptureListSnapshot = Readonly<{
+  page: TelemetryCaptureListPage;
+  window: Readonly<{ since: number; until: number }>;
+  coverage: DatabaseCaptureCoverageV1 | undefined;
+}>;
+
+function unreadableCapture() {
+  const code = 'telemetry_unreadable';
+  return new HappyError(code, false, { code });
+}
+
+function readTelemetryCaptureSnapshot(bytes: Uint8Array) {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    throw unreadableCapture();
+  }
+  const parsed = DatabaseCaptureResourceSnapshotV1Schema.safeParse(raw);
+  if (!parsed.success) throw unreadableCapture();
+  return parsed.data;
+}
+
+export function readTelemetryCaptureCostsSnapshot(bytes: Uint8Array) {
+  const snapshot = readTelemetryCaptureSnapshot(bytes);
+  if (snapshot.view !== 'costs') throw unreadableCapture();
+  return settle({ success: true, data: snapshot.result });
+}
+
+export function readTelemetryCaptureMetricsSnapshot(bytes: Uint8Array) {
+  const snapshot = readTelemetryCaptureSnapshot(bytes);
+  if (snapshot.view !== 'metrics') throw unreadableCapture();
+  return snapshot.result;
+}
+
+export function readTelemetryCaptureStatusSnapshot(bytes: Uint8Array) {
+  const snapshot = readTelemetryCaptureSnapshot(bytes);
+  if (snapshot.view !== 'status') throw unreadableCapture();
+  return settle({ success: true, data: snapshot.result });
+}
+
+export function readTelemetryCaptureListSnapshot(list: TelemetryCaptureList, bytes: Uint8Array): TelemetryCaptureListSnapshot {
+  const snapshot = readTelemetryCaptureSnapshot(bytes);
+  if (snapshot.view !== list) throw unreadableCapture();
+  if (!snapshot.window) throw unreadableCapture();
+  const { window, coverage } = snapshot;
+  if (snapshot.view === 'endpoints') {
+    const { items, nextCursor } = settle({ success: true, data: snapshot.result });
+    return { page: { list: snapshot.view, items, nextCursor: nextCursor ?? null }, window, coverage };
+  }
+  const { items, nextCursor } = settle({ success: true, data: snapshot.result });
+  return { page: { list: snapshot.view, items, nextCursor: nextCursor ?? null }, window, coverage };
+}
+
+/** The place whose capture is read: an Environment on its collector, or one worktree checkout on its own Machine. */
+export type TelemetryCaptureEnvironment = Readonly<{
+  scope: ServerAccountScope;
+  collectorMachineId: string;
+}> & (
+  | Readonly<{ environmentId: string; serverIdentityId: string; worktree?: undefined }>
+  | Readonly<{ environmentId?: undefined; worktree: Readonly<{ projectId: string; workspaceId: string }> }>
+);
+
+/** The host's own result-row bound for one read; the collector pages beneath it. */
+const PAGE_LIMIT = PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows;
+
+function source(environment: TelemetryCaptureEnvironment): DatabaseCaptureSourceV1 {
+  if (environment.worktree) {
+    return {
+      kind: 'worktree' as const,
+      serverId: environment.scope.serverId,
+      machineId: environment.collectorMachineId,
+      projectId: environment.worktree.projectId,
+      workspaceId: environment.worktree.workspaceId,
+    };
+  }
+  return {
+    kind: 'environment' as const,
+    serverId: environment.serverIdentityId,
+    environmentId: environment.environmentId,
+  };
+}
+
+/** The Environment-bound capture reads one Telemetry tab makes, each one Action request on the collector. */
+export function createTelemetryCaptureReads(
+  invoke: TelemetryCaptureInvoke,
+  environment: TelemetryCaptureEnvironment,
+  readReceipts?: TelemetryReceiptsRead,
+) {
+  const call = async (
+    actionId: TelemetryCaptureActionId,
+    input: unknown,
+    signal?: AbortSignal,
+  ) => {
+    const result = await invoke({
+      scope: environment.scope,
+      collectorMachineId: environment.collectorMachineId,
+      actionId,
+      input,
+      ...(signal ? { signal } : {}),
+    });
+    const failure = parseActionExecuteFailure(result);
+    if (failure) throw createActionExecuteFailureError(failure);
+    return result;
+  };
+  type FindingDismissal = NonNullable<ReturnType<typeof buildProductionCaptureFindingDismissalInputV1>>;
+  const window = (since: number, until: number) => ({ since, until });
+  return {
+    targetMachineId: environment.collectorMachineId,
+    analyticsLiveReference(): PluginUiTelemetryCaptureReadReferenceV1 | null {
+      if (environment.worktree) return null;
+      return {
+        hostRead: 'telemetry.capture',
+        input: {
+          action: parseQualifiedPluginActionId(TELEMETRY_EVENTS_LIVE_ACTION_ID_V1)!,
+          input: { serverId: environment.serverIdentityId, environmentId: environment.environmentId },
+        },
+      };
+    },
+    async productReceipts(signal?: AbortSignal) {
+      if (!readReceipts || environment.worktree) return [];
+      const raw = await readReceipts({
+        serverId: environment.scope.serverId, environmentId: environment.environmentId, state: 'succeeded',
+      }, signal);
+      const failure = parseActionExecuteFailure(raw);
+      if (failure) throw createActionExecuteFailureError(failure);
+      const page = decodeDeploymentReceiptHistoryPageV1(raw, environment.environmentId);
+      if (!page.ok) throw new HappyError(page.error, false, { code: page.error });
+      return page.items;
+    },
+    /** `funnelId` compares that named funnel's conversion; null compares the Environment's first funnel. */
+    async compareProduct(windowMs: number, funnelId: string | null, signal?: AbortSignal) {
+      if (environment.worktree) throw unreadableCapture();
+      const raw = await call(TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1, {
+        serverId: environment.serverIdentityId, environmentId: environment.environmentId, measure: { kind: 'product' }, windowMs,
+        ...(funnelId === null ? {} : { funnelId }),
+      }, signal);
+      const result = regressionCompareResultSchema.safeParse(raw);
+      if (!result.success) throw unreadableCapture();
+      return result.data;
+    },
+    listReference(list: TelemetryCaptureList, windowMs: number, appLlmCalls?: TelemetryAppLlmCallSelection): PluginUiTelemetryCaptureReadReferenceV1 {
+      return {
+        hostRead: 'telemetry.capture',
+        input: {
+          action: parseQualifiedPluginActionId(DATABASE_CAPTURE_LIST_ACTION_BY_VIEW_V1[list])!,
+          input: { source: source(environment), page: { limit: PAGE_LIMIT }, ...(appLlmCalls ? { appLlmCalls } : {}) },
+        },
+        windowMs,
+      };
+    },
+    costsReference(selection: TelemetryAppLlmCallSelection, windowMs: number): PluginUiTelemetryCaptureReadReferenceV1 {
+      return {
+        hostRead: 'telemetry.capture',
+        input: {
+          action: parseQualifiedPluginActionId(TELEMETRY_COSTS_READ_ACTION_ID_V1)!,
+          input: { source: source(environment), ...selection, granularity: telemetryCostsGranularity(windowMs), groupByRoute: true },
+        },
+        windowMs,
+      };
+    },
+    metricsReference(selection: TelemetryMetricsSelection, windowMs: number): PluginUiTelemetryCaptureReadReferenceV1 {
+      return {
+        hostRead: 'telemetry.capture',
+        input: {
+          action: parseQualifiedPluginActionId(TELEMETRY_METRICS_READ_ACTION_ID_V1)!,
+          input: { view: 'overview', serverId: source(environment).serverId,
+            ...(environment.environmentId === undefined ? {} : { environmentId: environment.environmentId }), ...selection },
+        },
+        windowMs,
+      };
+    },
+    statusReference(): PluginUiTelemetryCaptureReadReferenceV1 {
+      return {
+        hostRead: 'telemetry.capture',
+        input: { action: parseQualifiedPluginActionId(DATABASE_CAPTURE_STATUS_ACTION_ID_V1)!, input: { source: source(environment) } },
+      };
+    },
+    async clear() {
+      return settle(DatabaseCaptureClearResultV1Schema.safeParse(
+        await call(DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, { source: source(environment) }),
+      ));
+    },
+    /** A worktree's Project Capture switch on its Machine (P5 Q3). */
+    async configure(enabled: boolean): Promise<TelemetryCaptureConfigureOutcome> {
+      if (!environment.worktree) throw new HappyError('telemetry_unavailable', false, { code: 'telemetry_unavailable' });
+      const project = { serverId: environment.scope.serverId, machineId: environment.collectorMachineId,
+        projectId: environment.worktree.projectId };
+      const result = await call(DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1, { project, enabled });
+      const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result);
+      if (approval.success) return { kind: 'approval_pending', artifactId: approval.data.artifactId };
+      return { kind: 'configured', enabled: settle(DatabaseCaptureConfigureResultV1Schema.safeParse(result)).enabled };
+    },
+    async status(signal?: AbortSignal) {
+      return settle(
+        DatabaseCaptureStatusResultV1Schema.safeParse(
+          await call(DATABASE_CAPTURE_STATUS_ACTION_ID_V1, { source: source(environment) }, signal),
+        ),
+      );
+    },
+    async endpoints(
+      since: number,
+      until: number,
+      before: DatabaseCaptureEndpointCursorV1 | null,
+      signal?: AbortSignal,
+    ): Promise<
+      TelemetryCapturePage<
+        DatabaseCaptureEndpointV1,
+        DatabaseCaptureEndpointCursorV1
+      >
+    > {
+      const page = settle(
+        DatabaseCaptureEndpointsListResultV1Schema.safeParse(
+          await call(
+            DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1,
+            {
+              source: source(environment),
+              page: { limit: PAGE_LIMIT, ...(before ? { before } : {}) },
+              ...window(since, until),
+            },
+            signal,
+          ),
+        ),
+      );
+      return { items: page.items, nextCursor: page.nextCursor ?? null };
+    },
+    async endpointFinding(endpoint: DatabaseCaptureEndpointCursorV1, since: number, until: number, signal: AbortSignal) {
+      const result = settle(DatabaseCaptureEndpointsListResultV1Schema.safeParse(await call(
+        DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1,
+        { source: source(environment), page: { limit: 1 }, endpoint, ...window(since, until) }, signal,
+      )));
+      return result.finding;
+    },
+    async summaries(
+      list: Exclude<TelemetryCaptureList, 'endpoints'>,
+      since: number,
+      until: number,
+      before: DatabaseCaptureCursorV1 | null,
+      signal?: AbortSignal,
+    ): Promise<
+      TelemetryCapturePage<DatabaseCaptureSummaryV1, DatabaseCaptureCursorV1>
+    > {
+      const input = {
+        source: source(environment),
+        page: { limit: PAGE_LIMIT, ...(before ? { before } : {}) },
+        ...window(since, until),
+      };
+      const raw = await call(
+        DATABASE_CAPTURE_LIST_ACTION_BY_VIEW_V1[list],
+        input,
+        signal,
+      );
+      const schema =
+        list === 'traces'
+          ? DatabaseCaptureTracesListResultV1Schema
+          : list === 'logs'
+            ? DatabaseCaptureLogsListResultV1Schema
+            : DatabaseCaptureQueriesListResultV1Schema;
+      const page = settle(schema.safeParse(raw));
+      return { items: page.items, nextCursor: page.nextCursor ?? null };
+    },
+    /** Retained individual calls for the LLM calls view; each row keeps its own Trace detail operand. */
+    async appLlmCalls(
+      selection: TelemetryAppLlmCallSelection,
+      since: number,
+      until: number,
+      before: DatabaseCaptureCursorV1 | null,
+      signal?: AbortSignal,
+    ) {
+      const input = { source: source(environment), page: { limit: PAGE_LIMIT, ...(before ? { before } : {}) },
+        ...window(since, until), appLlmCalls: selection };
+      const result = settle(DatabaseCaptureTracesListResultV1Schema.safeParse(
+        await call(DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1, input, signal),
+      ));
+      return { items: result.items, nextCursor: result.nextCursor ?? null };
+    },
+    async readFindingDismissal(input: FindingDismissal, signal: AbortSignal) {
+      const result = settle(DatabaseFindingReadResultV1ProtocolSchema.safeParse(
+        await call(DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1, input, signal),
+      ));
+      if (!('dismissed' in result)) throw unreadableCapture();
+      return result.dismissed;
+    },
+    async dismissFinding(input: FindingDismissal, signal: AbortSignal) {
+      settle(DatabaseFindingDismissResultV1ProtocolSchema.safeParse(
+        await call(DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1, input, signal),
+      ));
+    },
+    async trace(
+      traceId: string,
+      signal?: AbortSignal,
+    ) {
+      const traceRead = { source: source(environment), traceId, page: { limit: PAGE_LIMIT } };
+      return settle(DatabaseCaptureTraceGetResultV1Schema.safeParse(
+        await call(DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1, traceRead, signal),
+      ));
+    },
+    /**
+     * One analytics Action on the collector, admitted once by its owner (`admitTelemetryRead`); a result this build
+     * cannot read is the same typed `telemetry_unavailable` the capture reads raise.
+     */
+    async analytics<K extends TelemetryAnalyticsRead>(kind: K, input: TelemetryAnalyticsInput<K>, signal?: AbortSignal): Promise<TelemetryAnalyticsResult<K>> {
+      if (environment.worktree) throw new HappyError('telemetry_unavailable', false, { code: 'telemetry_unavailable' });
+      const raw = await call(TELEMETRY_ANALYTICS_ACTION_IDS[kind],
+        { ...input, serverId: environment.serverIdentityId, environmentId: environment.environmentId }, signal);
+      const parsed = TELEMETRY_ANALYTICS_SCHEMAS_V1[kind].result.safeParse(raw);
+      if (!parsed.success) throw new HappyError('telemetry_unavailable', false, { code: 'telemetry_unavailable' });
+      return parsed.data as TelemetryAnalyticsResult<K>;
+    },
+    /** A cut log line's whole body, only when the person opens it. */
+    async logBody(id: string, signal?: AbortSignal) {
+      const read = settle(
+        DatabaseCaptureQueryGetResultV1Schema.safeParse(
+          await call(
+            DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1,
+            {
+              source: source(environment),
+              id,
+              kind: 'log',
+            },
+            signal,
+          ),
+        ),
+      );
+      return projectCapturedLogBody(read.detail);
+    },
+  };
+}
+
+export type TelemetryCaptureReads = ReturnType<
+  typeof createTelemetryCaptureReads
+>;
+
+const HOSTED_ANALYTICS_OPERATIONS: Readonly<Partial<Record<TelemetryAnalyticsRead, string>>> = {
+  names: 'names',
+  properties: 'properties',
+  trend: 'trend',
+  breakdown: 'breakdown',
+  retention: 'retention',
+  live: 'live',
+  funnelRead: 'funnel',
+};
+
+/** The server's typed answers for "Hosted Analytics is not offered here" (`hostedAnalyticsService`). */
+const HOSTED_ANALYTICS_UNAVAILABLE_CODES: ReadonlySet<string> = new Set([
+  'hosted_analytics_not_configured',
+  'hosted_analytics_not_included',
+]);
+
+async function defaultQueryHostedAnalytics(
+  request: Parameters<HostedAnalyticsQuery>[0],
+): Promise<unknown> {
+  return runWithServerRequestAuthorityForServerAccountScope(
+    {
+      scope: request.scope,
+      activeRequest: async () => {
+        throw new Error('Hosted analytics queries require an explicit Home target');
+      },
+    },
+    async (authority) => {
+      const response = await authority.request('/v1/hosted/analytics/query', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ operation: request.operation, input: request.input }),
+        ...(request.signal ? { signal: request.signal } : {}),
+      });
+      const payload = await response.json().catch(() => null) as { ok?: boolean; result?: unknown; code?: string } | null;
+      if (!response.ok || !payload?.ok) {
+        const code = typeof payload?.code === 'string' ? payload.code : 'telemetry_unavailable';
+        throw new HappyError(code, response.status >= 500, { code });
+      }
+      return payload.result;
+    },
+  );
+}
+
+/**
+ * Product Analytics reader for Environments backed by Happier Cloud Hosted Analytics (`/v1/hosted/analytics/query`)
+ * without a self-hosted collector Machine. Reuses the exact same `ProductAnalyticsTab` contract.
+ */
+export function createHostedAnalyticsReads(
+  environment: Readonly<{
+    scope: ServerAccountScope;
+    serverIdentityId: string;
+    environmentId: string;
+  }>,
+  options?: Readonly<{
+    queryHostedAnalytics?: HostedAnalyticsQuery;
+    readReceipts?: TelemetryReceiptsRead;
+    /** The server answered that Hosted Analytics is not configured there, or not part of the owner's plan. */
+    onUnavailable?: () => void;
+  }>,
+): TelemetryCaptureReads {
+  const query = options?.queryHostedAnalytics ?? defaultQueryHostedAnalytics;
+  const unsupported = () => Promise.reject(new HappyError('hosted_analytics_only', false, { code: 'hosted_analytics_only' }));
+  return {
+    targetMachineId: '',
+    statusReference: () => null,
+    listReference: () => null,
+    costsReference: () => null,
+    metricsReference: () => null,
+    analyticsLiveReference: () => null,
+    status: unsupported,
+    configure: unsupported,
+    clear: unsupported,
+    list: unsupported,
+    costs: unsupported,
+    metrics: unsupported,
+    receipts: async (signal?: AbortSignal) => {
+      if (!options?.readReceipts) return [];
+      const raw = await options.readReceipts(
+        { serverId: environment.serverIdentityId, environmentId: environment.environmentId, state: 'succeeded' },
+        signal,
+      );
+      const parsed = decodeDeploymentReceiptHistoryPageV1(raw);
+      return parsed.ok ? parsed.receipts : [];
+    },
+    appLlmCalls: unsupported,
+    readFindingDismissal: unsupported,
+    dismissFinding: unsupported,
+    trace: unsupported,
+    logBody: unsupported,
+    async analytics<K extends TelemetryAnalyticsRead>(
+      kind: K,
+      input: TelemetryAnalyticsInput<K>,
+      signal?: AbortSignal,
+    ): Promise<TelemetryAnalyticsResult<K>> {
+      const operation = HOSTED_ANALYTICS_OPERATIONS[kind];
+      if (!operation) throw new HappyError('telemetry_unavailable', false, { code: 'telemetry_unavailable' });
+      let raw: unknown;
+      try {
+        raw = await query({
+          scope: environment.scope,
+          operation,
+          input: { ...input, serverId: environment.serverIdentityId, environmentId: environment.environmentId },
+          signal,
+        });
+      } catch (error) {
+        if (HOSTED_ANALYTICS_UNAVAILABLE_CODES.has(telemetryCaptureFailureCode(error))) options?.onUnavailable?.();
+        throw error;
+      }
+      const parsed = TELEMETRY_ANALYTICS_SCHEMAS_V1[kind].result.safeParse(raw);
+      if (!parsed.success) throw new HappyError('telemetry_unavailable', false, { code: 'telemetry_unavailable' });
+      return parsed.data as TelemetryAnalyticsResult<K>;
+    },
+  };
+}

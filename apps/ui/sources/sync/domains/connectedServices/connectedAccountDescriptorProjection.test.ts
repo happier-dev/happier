@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import type { ConnectedAccountUiProjectionEntryV1 } from '@happier-dev/protocol';
+import type { ConnectedAccountUiProjectionEntryV1 } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
+import { projectConnectedAccountDescriptorV1 } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
 import type { DaemonContributionRegistryProjection } from '@/sync/api/daemon/daemonContributionRegistryProjectionProtocol';
 import { BUNDLED_ACCOUNT_CONNECTED_SERVICE_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
 
@@ -12,6 +13,7 @@ import {
   readConnectedAccountDescriptorProjection,
 } from './connectedAccountDescriptorProjection';
 import { getConnectedAccountAuthentication, projectConnectedServiceRegistryEntries } from './connectedServiceRegistry';
+import { credentialBrokeredSourceUseMessage } from '@/components/settings/teams/credentials/teamCredentialPresentation';
 import { resolveConnectedAccountPurposeTargetEligibility } from './connectedAccountPurposeTargetEligibility';
 
 function descriptor(overrides: Partial<ConnectedAccountUiProjectionEntryV1> = {}): ConnectedAccountUiProjectionEntryV1 {
@@ -44,6 +46,20 @@ function descriptor(overrides: Partial<ConnectedAccountUiProjectionEntryV1> = {}
   };
 }
 
+it('retains an installed native Agent constraint when its Account service is bundled', () => {
+  const declaration = BUNDLED_ACCOUNT_CONNECTED_SERVICE_DECLARATIONS['happier.agent.codex/openai-codex']!;
+  const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+  const published = projectConnectedAccountDescriptorV1({ descriptor: declaration.descriptor,
+    serviceId: service.localId, pluginId: service.pluginId, provenance: 'first_party', sourceKind: 'bundled',
+    availability: { state: 'available', reason: 'resolved' }, diagnostics: [],
+    nativeLoginRequiredBy: [{ identity: { pluginId: 'acme.agent', localId: 'native' }, title: 'Acme Native' }],
+  });
+  const resolved = mergeConnectedAccountDescriptorProjections([{ kind: 'ready', descriptors: [published] }]);
+  const entries = projectConnectedServiceRegistryEntries({ scopeKey: 'scope', status: 'ready', descriptors: resolved.descriptors ?? [],
+    conflicts: [], errorReason: null });
+  expect(credentialBrokeredSourceUseMessage(service, { entries })).toContain('Acme Native');
+});
+
 function projection(entries: Record<string, Readonly<{ id: string }> & Record<string, unknown>>): DaemonContributionRegistryProjection {
   const fixture = {
     v: 2,
@@ -51,8 +67,6 @@ function projection(entries: Record<string, Readonly<{ id: string }> & Record<st
     installedPackagesById: {},
     agentsById: {},
     actionsById: {},
-    toolsById: {},
-    commandsById: {},
     resourcesById: {},
     settingsById: {},
     familiesById: {
@@ -68,9 +82,11 @@ describe('connectedAccountDescriptorProjection', () => {
   it('keeps Machine availability and diagnostics when adopting the admitted bundled declaration', () => {
     const bundled = BUNDLED_ACCOUNT_CONNECTED_SERVICE_DECLARATIONS['happier.agent.codex/openai-codex']!;
     const supplied = descriptor({
-      ...bundled.descriptor, pluginId: bundled.service.pluginId, serviceId: bundled.service.localId,
-      provenance: 'first_party', sourceKind: 'bundled', title: 'Older declaration',
-      availability: { state: 'blocked', reason: 'runtime_unavailable' }, diagnostics: ['machine-a'],
+      ...projectConnectedAccountDescriptorV1({ descriptor: bundled.descriptor,
+        pluginId: bundled.service.pluginId, serviceId: bundled.service.localId,
+        provenance: 'first_party', sourceKind: 'bundled',
+        availability: { state: 'blocked', reason: 'runtime_unavailable' }, diagnostics: ['machine-a'] }),
+      title: 'Older declaration',
     });
     const resolution = createConnectedAccountDescriptorProjectionPublication().publish([
       { kind: 'ready', descriptors: [supplied] },
@@ -78,9 +94,11 @@ describe('connectedAccountDescriptorProjection', () => {
     ]);
     expect(resolution.kind).toBe('ready');
     expect(resolution.descriptors).toHaveLength(1);
-    expect(resolution.descriptors?.[0]).toMatchObject({
-      ...bundled.descriptor, availability: supplied.availability, diagnostics: ['machine-a', 'machine-b'],
-    });
+    expect(resolution.descriptors?.[0]).toEqual(projectConnectedAccountDescriptorV1({
+      descriptor: bundled.descriptor, pluginId: bundled.service.pluginId, serviceId: bundled.service.localId,
+      provenance: 'first_party', sourceKind: 'bundled', availability: supplied.availability,
+      diagnostics: ['machine-a', 'machine-b'],
+    }));
   });
 
   it('compares declarations directly without serializing cold agreement or diagnostics', () => {
@@ -228,7 +246,6 @@ describe('connectedAccountDescriptorProjection', () => {
       executable: true, supportsToken: true, projectionStatus: 'ready',
     });
     expect(getConnectedAccountAuthentication({ pluginId: 'acme.accounts', localId: 'account' }, {
-      scopeKey: state.scopeKey, status: state.status, errorReason: state.errorReason,
       entries: projectConnectedServiceRegistryEntries(state),
     })).toEqual(projected.authentication);
   });
@@ -301,9 +318,9 @@ describe('connectedAccountDescriptorProjection', () => {
     );
     const entries = projectConnectedServiceRegistryEntries(state);
     expect(state).toMatchObject({ status: 'ready', descriptors: [declaration], conflicts: [] });
-    expect(entries).toHaveLength(1);
-    expect(entries[0]).toMatchObject({ executable: true, supportsToken: true });
-    expect(entries[0]?.projectedDescriptor).not.toHaveProperty('occurrenceId');
+    const entry = entries.find(value => value.service?.pluginId === declaration.pluginId && value.service?.localId === declaration.id);
+    expect(entry).toMatchObject({ executable: true, supportsToken: true });
+    expect(entry?.projectedDescriptor).not.toHaveProperty('occurrenceId');
     // The raw machine publication retains its exact admission occurrence.
     expect(left.occurrenceId).toBe('acme.accounts:41');
     expect(right.occurrenceId).toBe('acme.accounts:52');
@@ -327,9 +344,9 @@ describe('connectedAccountDescriptorProjection', () => {
       createConnectedAccountDescriptorProjectionLoadingState('server-a'), resolution,
     ));
     expect(resolution.kind).toBe('conflict');
-    expect(entries).toHaveLength(1);
-    expect(entries[0]).toMatchObject({ executable: false, supportsToken: false, supportsOauth: false });
-    expect(entries[0]?.projectedDescriptorCandidates).toHaveLength(2);
+    const entry = entries.find(value => value.service?.pluginId === left.pluginId && value.service?.localId === left.id);
+    expect(entry).toMatchObject({ executable: false, supportsToken: false, supportsOauth: false });
+    expect(entry?.projectedDescriptorCandidates).toHaveLength(2);
   });
 
   it('keeps Account purpose targets usable when equal declarations carry different machine diagnostics', () => {
@@ -347,14 +364,14 @@ describe('connectedAccountDescriptorProjection', () => {
       );
       const entries = projectConnectedServiceRegistryEntries(state);
       const authentication = getConnectedAccountAuthentication(service, {
-        scopeKey: state.scopeKey, status: state.status, errorReason: state.errorReason, entries,
+        entries,
       });
       expect(state.status).toBe('ready');
-      expect(entries).toHaveLength(1);
-      expect(entries[0]).toMatchObject({ executable: true, projectionStatus: 'ready',
+      const entry = entries.find(value => value.service?.pluginId === service.pluginId && value.service?.localId === service.localId);
+      expect(entry).toMatchObject({ executable: true, projectionStatus: 'ready',
         diagnostics: ['plugin_activation_failed', 'plugin_external_session_source_refused'],
       });
-      expect(entries[0]?.projectedDescriptorCandidates).toHaveLength(1);
+      expect(entry?.projectedDescriptorCandidates).toHaveLength(1);
       expect(resolveConnectedAccountPurposeTargetEligibility({
         target: { kind: 'account', account: { service, accountId: 'work' } },
         declaredServices: [service],

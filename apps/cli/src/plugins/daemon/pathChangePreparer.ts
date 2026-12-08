@@ -1,5 +1,8 @@
 import { isReservedHappierPluginId } from '@happier-dev/protocol/plugins/plugin-id';
-import type { ManagedResourceDependencyV1, ManagedResourceDispositionV1 } from '@happier-dev/protocol';
+import type { PluginGitCatalogPointerV1, PluginGitSourceV1 } from '@happier-dev/protocol/plugins/source-spec';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { withResolvedGitPluginSource } from '@/plugins/discovery/sources/git';
+import type { ManagedResourceDependencyV1, ManagedResourceDispositionV1, MachineDaemonRightsV1 } from '@happier-dev/protocol';
 import { runPluginAuthorPhase } from '@/plugins/authoring/phaseLog';
 import { readGeneratedPluginUiArtifactsManifest } from '@/plugins/install/ui/generatedArtifacts';
 
@@ -10,6 +13,7 @@ import {
 import {
   createPluginRegistryStateStore,
   PluginRegistryCandidateConflictError,
+  readDevelopmentInstallationState,
   resolvePluginUpdatePolicyChangeRejection,
   type PluginRegistryRuntimeLifecycle,
 } from '@/plugins/store/registry/currentState';
@@ -30,7 +34,11 @@ import {
 import { join, relative } from 'node:path';
 import type { PluginStateRecord } from '@/plugins/store/state';
 import { projectPluginFailureText } from '@/plugins/runtime/lifecycle/utils';
-import { readPluginManifest } from '@/plugins/manifest/read';
+import { readPluginAuthorAdmissionRefusalCode } from '@/plugins/authoring/toolchainDiagnostics';
+import { readPluginManifest, readAdmittedGenerationNpmPackageName } from '@/plugins/manifest/read';
+import { ingestCanonicalPluginManifest } from '@/plugins/manifest/ingest';
+import type { CanonicalPluginManifest } from '@/plugins/manifest/types';
+import { projectPluginAttributedCompatibilityFailure, projectPluginManifestCompatibilityDiagnostic } from '@/plugins/manifest/diagnostics';
 import {
   evaluateManifestPluginDevelopmentCandidate,
   evaluatePluginDevelopmentCandidate,
@@ -55,7 +63,7 @@ import type {
   PreparedDaemonPluginChangeCandidate,
   PreparedPluginDevelopmentCandidate,
 } from './changeContract';
-import { DaemonPluginChangePreparationError } from './changeService';
+import { DaemonPluginChangePreparationError, projectPluginChangeFailure, type DaemonPluginChangePreparationOptions } from './changeService';
 import { derivePluginInstallReviewPrincipal } from './installReviewPrincipal';
 import { projectPluginInstallationReview } from './installationReview';
 import { projectPluginTransactionChangeResult } from './transactionChangeResult';
@@ -70,15 +78,13 @@ import {
   type PluginAuthorityReviewEvaluation,
 } from './updateReviewPolicy';
 
-export type DaemonPathPluginChangePreparationContext = Readonly<{
-  installedUpdate: Readonly<{ pluginId: string }>;
+export type DaemonPathPluginChangePreparationContext = DaemonPluginChangePreparationOptions & Readonly<{
+  installedUpdate?: Readonly<{ pluginId: string }>;
 }>;
 
-type RunPluginUiArtifactBuildBoundary = (params: Readonly<{
-  projectRoot: string;
-  manifest?: Parameters<typeof runPluginUiArtifactBuild>[0]['manifest'];
-  signal?: AbortSignal;
-}>) => Promise<PluginUiArtifactBuildResult>;
+type RunPluginUiArtifactBuildBoundary = (
+  params: Parameters<typeof runPluginUiArtifactBuild>[0],
+) => Promise<PluginUiArtifactBuildResult>;
 
 async function buildOwnedPluginDevelopmentUiArtifacts(params: Readonly<{
   projectRoot: string;
@@ -87,6 +93,7 @@ async function buildOwnedPluginDevelopmentUiArtifacts(params: Readonly<{
 }>): Promise<Parameters<typeof projectPluginInstallationReview>[0]['uiArtifacts']> {
   const build = await (params.runPluginUiArtifactBuild ?? runPluginUiArtifactBuild)({
     projectRoot: params.projectRoot,
+    development: true,
     ...(params.manifest ? { manifest: params.manifest } : {}),
   });
   if (build.ok) {
@@ -127,8 +134,13 @@ type ResolvedDaemonLocalPathSource = ResolvedLocalPathPluginSourceSuccess & Read
 }>;
 
 export function createDaemonPathPluginChangePreparer(params: Readonly<{
+  /** Held target-daemon facts only; preparing a review never probes. */
+  readDaemonRights?: () => MachineDaemonRightsV1;
   happyHomeDir: string;
   runtimeLifecycle: PluginRegistryRuntimeLifecycle;
+  readGitPluginPointer?: Parameters<typeof withResolvedGitPluginSource>[1]['readCatalogPointer'];
+  /** Already-admitted runtime declarations include bundled incumbents with no install record. */
+  readActivePluginManifest?: (pluginId: string) => CanonicalPluginManifest | null;
   onRegistryApplied?: (record: PluginRegistryCommitRecord) => void;
   runManagedPluginPnpm?: RunManagedPluginPnpmBoundary;
   runPluginUiArtifactBuild?: RunPluginUiArtifactBuildBoundary;
@@ -138,6 +150,7 @@ export function createDaemonPathPluginChangePreparer(params: Readonly<{
     Promise<Readonly<{ resources: readonly ManagedResourceDependencyV1[]; reviewed: boolean }>>;
 }>): (
   request: PluginChangeRequest,
+  signal?: AbortSignal,
   context?: DaemonPathPluginChangePreparationContext,
 ) => Promise<PreparedDaemonPluginChange> {
   const createMutationStore = (
@@ -153,6 +166,7 @@ export function createDaemonPathPluginChangePreparer(params: Readonly<{
 
   const prepare = async (
     request: PluginChangeRequest,
+    signal?: AbortSignal,
     context?: DaemonPathPluginChangePreparationContext,
   ): Promise<PreparedDaemonPluginChange> => {
     let trustedDevelopmentPluginId: string | null = null;
@@ -196,7 +210,8 @@ export function createDaemonPathPluginChangePreparer(params: Readonly<{
       const savedPluginId = (request.kind === 'development' ? request.pluginId : undefined)
         ?? trustedDevelopmentPluginId
         ?? (authoringSource.kind === 'manifest' ? authoringSource.source.manifest.id : undefined);
-      if (savedPluginId && developmentCatalog?.plugins[savedPluginId]?.state.enabled === false) {
+      const savedInstallation = savedPluginId ? developmentCatalog?.plugins[savedPluginId] : undefined;
+      if (readDevelopmentInstallationState(savedInstallation) === 'disabled') {
         throw new DaemonPluginChangePreparationError(
           'plugin_disabled',
           `Plugin '${savedPluginId}' is disabled`,
@@ -227,6 +242,8 @@ export function createDaemonPathPluginChangePreparer(params: Readonly<{
       const preparedRoot = await preparePluginDevelopmentRoot({
         sourceRootPath,
         prepareDependencies,
+        waitForWorkspaceBuildAdmission: context?.waitForWorkspaceBuildAdmission,
+        signal,
         ...(request.kind === 'development' && request.sdkRegistryOrigin
           ? { sdkRegistryOrigin: request.sdkRegistryOrigin }
           : {}),
@@ -234,7 +251,7 @@ export function createDaemonPathPluginChangePreparer(params: Readonly<{
         ...(params.runManagedPluginPnpm ? { runManagedPluginPnpm: params.runManagedPluginPnpm } : {}),
       }).catch((error: unknown) => {
         throw new DaemonPluginChangePreparationError(
-          'plugin_dev_dependency_preparation_failed',
+          readPluginAuthorAdmissionRefusalCode(error) ?? 'plugin_dev_dependency_preparation_failed',
           projectPluginFailureText(error),
           { cause: error },
         );
@@ -261,9 +278,21 @@ export function createDaemonPathPluginChangePreparer(params: Readonly<{
               source: developmentAuthoringSource.source,
               sourceAuthority,
             }));
-        const projected = developmentAuthoringSource.kind === 'code'
+        const authored = developmentAuthoringSource.kind === 'code'
           ? projectEvaluatedPluginDevelopmentSource(evaluated.evaluated)
           : evaluated.evaluated;
+        const admission = ingestCanonicalPluginManifest(authored.manifest, {
+          purpose: 'admission', sourceProvenance: 'localSource',
+        });
+        if (!admission.ok) {
+          const failure = projectPluginAttributedCompatibilityFailure(
+            admission.diagnostics.map(projectPluginManifestCompatibilityDiagnostic),
+          );
+          throw new DaemonPluginChangePreparationError(
+            failure?.code ?? 'plugin_manifest_invalid', failure?.message ?? 'Plugin development manifest admission failed',
+          );
+        }
+        const projected = { ...authored, manifest: admission.manifest };
         if (expectedPluginId && projected.manifest.id !== expectedPluginId) {
           throw new PluginRegistryCandidateConflictError(
             `Plugin development source identity changed from '${expectedPluginId}' to '${projected.manifest.id}'`,
@@ -288,14 +317,18 @@ export function createDaemonPathPluginChangePreparer(params: Readonly<{
         await registryStateStore.initialize();
         const registrySnapshot = await registryStateStore.readSnapshot();
         const existing = registrySnapshot.state.plugins[projected.manifest.id];
+        const awaitingReview = readDevelopmentInstallationState(existing) === 'reviewRequired';
+        const reviewedInstallation = awaitingReview ? undefined : existing;
         const alreadyTrusted = existing?.source.kind === 'path'
           && existing.source.devWatch === true
           && isPluginTrustRecordAuthorized(existing.install.trust, {
             pluginId: projected.manifest.id,
             distribution,
           });
-        let incumbentAuthorityManifest = registrySnapshot.approvedAuthorityManifestsByPluginId[projected.manifest.id];
-        if (!incumbentAuthorityManifest && existing) {
+        let incumbentAuthorityManifest: CanonicalPluginManifest | undefined = awaitingReview
+          ? undefined
+          : registrySnapshot.approvedAuthorityManifestsByPluginId[projected.manifest.id];
+        if (!incumbentAuthorityManifest && reviewedInstallation) {
           const generationReference = registrySnapshot.pluginOccurrenceIds[projected.manifest.id];
           if (generationReference) {
             const incumbentGeneration = await readPreparedImmutablePluginGeneration({
@@ -309,26 +342,28 @@ export function createDaemonPathPluginChangePreparer(params: Readonly<{
                 ...incumbentGeneration.record.manifestRelativePath.split('/'),
               ),
               sourceProvenance: incumbentGeneration.record.sourceProvenance,
+              registryPackageName: await readAdmittedGenerationNpmPackageName(incumbentGeneration),
             });
             if (incumbent.ok && incumbent.manifest.id === projected.manifest.id) {
               incumbentAuthorityManifest = incumbent.manifest;
             }
           }
         }
-        const incumbentAuthorityEvaluation = alreadyTrusted && incumbentAuthorityManifest
+        if (!incumbentAuthorityManifest && !existing) {
+          incumbentAuthorityManifest = params.readActivePluginManifest?.(projected.manifest.id) ?? undefined;
+        }
+        const incumbentAuthorityEvaluation = incumbentAuthorityManifest
           ? evaluatePluginAuthorityReview({
               previous: incumbentAuthorityManifest,
               candidate: projected.manifest,
-              selectedOptionalAccess: existing.install.optionalAccess ?? [],
-              development: true,
+              selectedOptionalAccess: reviewedInstallation?.install.optionalAccess ?? [],
             })
           : null;
         const authorityExpansion = incumbentAuthorityEvaluation?.authorityExpansion
           ?? listInitialPluginAuthorityExpansions(projected.manifest);
-        const requiresReview = !alreadyTrusted
-            || !incumbentAuthorityManifest
-            || incumbentAuthorityEvaluation?.requiresReview === true;
+        const requiresReview = incumbentAuthorityEvaluation?.requiresReview ?? true;
         const review = projectPluginInstallationReview({
+          daemonRights: params.readDaemonRights?.(),
           manifest: projected.manifest,
           source: {
             kind: 'path',
@@ -344,8 +379,10 @@ export function createDaemonPathPluginChangePreparer(params: Readonly<{
           uiArtifacts,
         });
         const installReviewPrincipal = derivePluginInstallReviewPrincipal(review);
-        const priorPrincipalDigest = registrySnapshot.installReviewPrincipalDigestsByPluginId[projected.manifest.id];
-        const priorPrincipalPresentation = registrySnapshot.installReviewPrincipalPresentationsByPluginId[projected.manifest.id];
+        const priorPrincipalDigest = reviewedInstallation
+          && registrySnapshot.installReviewPrincipalDigestsByPluginId[projected.manifest.id];
+        const priorPrincipalPresentation = reviewedInstallation
+          && registrySnapshot.installReviewPrincipalPresentationsByPluginId[projected.manifest.id];
         const approvedAtMs = Date.now();
         const trust = alreadyTrusted
           ? existing!.install.trust!
@@ -375,7 +412,7 @@ export function createDaemonPathPluginChangePreparer(params: Readonly<{
             installedPath: null,
           },
           state: {
-            enabled: existing?.state.enabled ?? true,
+            enabled: reviewedInstallation?.state.enabled ?? true,
             lastLoadedAtMs: approvedAtMs,
             lastError: null,
           },
@@ -387,7 +424,7 @@ export function createDaemonPathPluginChangePreparer(params: Readonly<{
           manifest: projected.manifest,
           preparedActivationGraph: evaluated.graph,
           registryRevision: registrySnapshot.revision,
-          priorOptionalAccess: existing?.install.optionalAccess ?? [],
+          priorOptionalAccess: reviewedInstallation?.install.optionalAccess ?? [],
           preservedOptionalAccess: incumbentAuthorityEvaluation?.preservedOptionalAccess ?? null,
           installReviewPrincipal,
           ...(priorPrincipalDigest && priorPrincipalPresentation
@@ -396,10 +433,10 @@ export function createDaemonPathPluginChangePreparer(params: Readonly<{
           catalogRecord,
           trust,
           updatePolicy: existing?.install.updatePolicy ?? 'allowed',
-          reviewReason: existing
+          reviewReason: incumbentAuthorityManifest
             ? 'authorityExpansion'
             : 'firstInstall',
-          ...(existing ? { currentVersion: existing.install.manifestVersion } : {}),
+          ...(incumbentAuthorityManifest ? { currentVersion: incumbentAuthorityManifest.version } : {}),
           authorityExpansion,
           requiresReview,
           review,
@@ -408,10 +445,16 @@ export function createDaemonPathPluginChangePreparer(params: Readonly<{
         return candidate;
       } catch (error) {
         await preparedRoot.cleanup();
+        const attributed = projectPluginAttributedCompatibilityFailure(error instanceof Error ? error : undefined);
+        if (attributed) throw new DaemonPluginChangePreparationError(attributed.code, attributed.message, { cause: error });
         throw error;
       }
     }
     if (developmentSourceRootPath) {
+      const attributed = projectPluginAttributedCompatibilityFailure(
+        developmentAuthoringSource && !developmentAuthoringSource.ok ? developmentAuthoringSource.diagnostics : undefined,
+      );
+      if (attributed) throw new DaemonPluginChangePreparationError(attributed.code, attributed.message);
       const diagnostics = developmentAuthoringSource && !developmentAuthoringSource.ok
         ? developmentAuthoringSource.diagnostics.map((entry) => entry.message).join('\n')
         : '';
@@ -430,7 +473,10 @@ export function createDaemonPathPluginChangePreparer(params: Readonly<{
       const store = createMutationStore();
       const existing = (await store.read()).plugins[stateRequest.pluginId];
       const allowsAlreadyAbsent = stateRequest.kind === 'uninstallAndDeleteData' && !existing;
-      if (!existing && !allowsAlreadyAbsent) throw new Error(`Unknown plugin id: ${stateRequest.pluginId}`);
+      // Bundled declarations have no installation record. The registry mutation
+      // owner validates their identity when applying their desired enablement.
+      const allowsDeclarationEnablement = stateRequest.kind === 'enable' || stateRequest.kind === 'disable';
+      if (!existing && !allowsAlreadyAbsent && !allowsDeclarationEnablement) throw new Error(`Unknown plugin id: ${stateRequest.pluginId}`);
       if (stateRequest.kind === 'setUpdatePolicy') {
         const rejection = resolvePluginUpdatePolicyChangeRejection(existing, stateRequest.policy);
         if (rejection) {
@@ -441,7 +487,10 @@ export function createDaemonPathPluginChangePreparer(params: Readonly<{
         (stateRequest.kind === 'uninstall' || stateRequest.kind === 'uninstallAndDeleteData')
         && existing?.source.kind === 'bundled'
       ) {
-        throw new Error(`Bundled first-party plugin '${stateRequest.pluginId}' cannot be uninstalled`);
+        throw new PluginError({
+          code: 'plugin_not_uninstallable',
+          message: `Bundled first-party plugin '${stateRequest.pluginId}' cannot be uninstalled. Use Disable to turn it off.`,
+        });
       }
       if (
         stateRequest.kind === 'uninstallAndDeleteData'
@@ -580,11 +629,35 @@ export function createDaemonPathPluginChangePreparer(params: Readonly<{
         cleanup: async () => undefined,
       });
     }
-    if (request.kind !== 'installPath') {
-      throw new Error(`Plugin change '${request.kind}' is not implemented by the path candidate adapter`);
+    if (request.kind === 'installPath') {
+      return prepareManagedInstall(await resolveLocalPathPluginSource({ locator: request.locator }), context);
     }
-    const source = await resolveLocalPathPluginSource({ locator: request.locator });
+    if (request.kind === 'installGit') {
+      let prepared: PreparedDaemonPluginChange | undefined;
+      try {
+        return await withResolvedGitPluginSource(request.source, {
+          signal, readCatalogPointer: params.readGitPluginPointer,
+        }, async ({ resolved, source, commit, catalog }) => {
+          prepared = await prepareManagedInstall(resolved, context, { source, commit, catalog });
+          return prepared;
+        });
+      } catch (error) {
+        await prepared?.cleanup();
+        throw error;
+      }
+    }
+    throw new Error(`Plugin change '${request.kind}' is not implemented by the path candidate adapter`);
+  };
+
+  async function prepareManagedInstall(
+    source: Awaited<ReturnType<typeof resolveLocalPathPluginSource>>,
+    context?: DaemonPathPluginChangePreparationContext,
+    git?: Readonly<{ source: PluginGitSourceV1; commit: string; catalog?: PluginGitCatalogPointerV1 }>,
+  ): Promise<PreparedDaemonPluginChange> {
     if (!source.ok) {
+      const refusal = projectPluginAttributedCompatibilityFailure(source.diagnostics)
+        ?? source.diagnostics.find((diagnostic) => diagnostic.code === 'plugin_manifest_missing');
+      if (refusal) throw new DaemonPluginChangePreparationError(refusal.code, refusal.message);
       throw new Error(source.diagnostics.map((entry) => entry.message).join('\n') || 'Invalid plugin path source');
     }
     const resolved: ResolvedDaemonLocalPathSource = Object.freeze({
@@ -592,12 +665,15 @@ export function createDaemonPathPluginChangePreparer(params: Readonly<{
       sourceLocator: source.sourceSpec.locator,
       manifestRelativePath: relative(source.pluginRootPath, source.manifestPath).split('\\').join('/'),
     });
-    const distribution = await createLocalPathPluginDistributionIdentity(resolved.sourceLocator);
+    const distribution = git
+      ? { kind: 'git' as const, ...git.source, ...(git.catalog ? { catalog: git.catalog } : {}) }
+      : await createLocalPathPluginDistributionIdentity(resolved.sourceLocator);
     const preparedGeneration: OwnedPreparedImmutablePluginGeneration = await prepareOwnedImmutablePluginGeneration({
       paths: resolvePluginStorePaths({ happyHomeDir: params.happyHomeDir }),
       pluginId: resolved.manifest.id,
       sourceRootPath: resolved.pluginRootPath,
       manifestRelativePath: resolved.manifestRelativePath,
+      generatedFiles: resolved.vendorContent?.generatedFiles,
       distribution,
       updatePolicy: 'allowed',
       createdAtMs: Date.now(),
@@ -625,6 +701,8 @@ export function createDaemonPathPluginChangePreparer(params: Readonly<{
     });
     if (!candidateManifest.ok) {
       await cleanup();
+      const attributed = projectPluginAttributedCompatibilityFailure(candidateManifest.diagnostics);
+      if (attributed) throw new DaemonPluginChangePreparationError(attributed.code, attributed.message);
       throw new Error('Prepared plugin candidate manifest is unavailable');
     }
     if (
@@ -650,11 +728,12 @@ export function createDaemonPathPluginChangePreparer(params: Readonly<{
     let installReviewPrincipal: ReturnType<typeof derivePluginInstallReviewPrincipal> | undefined;
     try {
       review = projectPluginInstallationReview({
+          daemonRights: params.readDaemonRights?.(),
           manifest,
+          notImported: resolved.vendorContent?.notImported,
           source: {
-            kind: 'path',
-            locator: resolved.sourceLocator,
-            development: false,
+            ...(git ? { kind: 'git' as const, ...git.source, resolvedCommit: git.commit }
+                : { kind: 'path' as const, locator: resolved.sourceLocator, development: false }),
             packageName: null,
             publisher: { status: 'unavailable' },
             signature: { status: 'notProvided' },
@@ -756,20 +835,21 @@ export function createDaemonPathPluginChangePreparer(params: Readonly<{
               : undefined;
           const source = {
             ...resolved.sourceSpec,
-            kind: 'path' as const,
-            locator: resolved.sourceLocator,
+            ...(git ? { kind: 'git' as const, ...git.source, resolvedCommit: git.commit }
+              : { kind: 'path' as const, locator: resolved.sourceLocator }),
             trustPolicy: 'prompt' as const,
-            installPolicy: 'link' as const,
+            installPolicy: git ? 'managed_install' as const : 'link' as const,
             resolvedPath: preparedGeneration.rootPath,
             manifestPath: candidateManifest.manifestPath,
             resolvedVersion: manifest.version,
             installedAt: existingAtApply?.source.installedAt ?? approvedAtMs,
+            ...(resolved.vendorContent ? { notImported: resolved.vendorContent.notImported } : {}),
           };
           const catalogRecord: PluginStateRecord = {
             source,
             compatibility: { status: 'compatible', diagnostics: [] },
             install: {
-              mode: 'link',
+              mode: git ? 'managed_install' : 'link',
               manifestVersion: manifest.version,
               installedPath: null,
             },
@@ -808,16 +888,12 @@ export function createDaemonPathPluginChangePreparer(params: Readonly<{
         } catch (error) {
           return error instanceof PluginRegistryCandidateConflictError
             ? { kind: 'conflict' as const, pluginId: manifest.id }
-            : {
-                kind: 'failed' as const,
-                code: 'plugin_install_failed',
-                message: projectPluginFailureText(error),
-              };
+            : projectPluginChangeFailure('plugin_install_failed', error);
         }
       },
       cleanup,
     });
     return candidate;
-  };
+  }
   return prepare;
 }

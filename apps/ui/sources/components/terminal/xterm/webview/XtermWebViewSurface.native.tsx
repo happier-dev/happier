@@ -121,6 +121,8 @@ export const XtermWebViewSurface = React.forwardRef<XtermWebViewSurfaceHandle, X
         const readyRef = React.useRef(false);
         const pendingEnvelopeRef = React.useRef<HostEnvelope[]>([]);
         const pendingWriteBytesRef = React.useRef(0);
+        const liveWriteBatchRef = React.useRef<string[]>([]);
+        const liveWriteRafRef = React.useRef<number | null>(null);
         const pendingByteWritesRef = React.useRef(new Map<string, XtermWriteCompleteEvent>());
         const bootRetryCountRef = React.useRef(0);
         const bootFailureReportedRef = React.useRef(false);
@@ -174,12 +176,21 @@ export const XtermWebViewSurface = React.forwardRef<XtermWebViewSurfaceHandle, X
             bootReadyTimeoutRef.current = null;
         }, []);
 
+        const clearLiveWriteBatch = React.useCallback(() => {
+            liveWriteBatchRef.current = [];
+            if (liveWriteRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+                cancelAnimationFrame(liveWriteRafRef.current);
+            }
+            liveWriteRafRef.current = null;
+        }, []);
+
         React.useEffect(() => {
             readyRef.current = false;
             bootRetryCountRef.current = 0;
             bootFailureReportedRef.current = false;
+            clearLiveWriteBatch();
             clearBootReadyTimeout();
-        }, [clearBootReadyTimeout, html]);
+        }, [clearBootReadyTimeout, clearLiveWriteBatch, html]);
 
         React.useLayoutEffect(() => {
             activeWebViewGenerationRef.current = reloadNonce;
@@ -189,8 +200,9 @@ export const XtermWebViewSurface = React.forwardRef<XtermWebViewSurfaceHandle, X
             mountedRef.current = true;
             return () => {
                 mountedRef.current = false;
+                clearLiveWriteBatch();
             };
-        }, []);
+        }, [clearLiveWriteBatch]);
 
         const postEnvelope = React.useCallback(
             (envelope: { v: 1; type: string; payload: unknown }) => {
@@ -201,6 +213,37 @@ export const XtermWebViewSurface = React.forwardRef<XtermWebViewSurfaceHandle, X
             },
             [maxChunkBytes],
         );
+
+        const flushLiveWriteBatch = React.useCallback(() => {
+            if (liveWriteRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+                cancelAnimationFrame(liveWriteRafRef.current);
+            }
+            liveWriteRafRef.current = null;
+            const batch = liveWriteBatchRef.current;
+            if (batch.length === 0) return;
+            liveWriteBatchRef.current = [];
+            if (!readyRef.current) return;
+            const data = batch.length === 1 ? batch[0]! : batch.join('');
+            postEnvelope({ v: 1, type: 'write', payload: { data } });
+        }, [postEnvelope]);
+
+        const enqueueLiveTextWrite = React.useCallback((data: string) => {
+            if (typeof requestAnimationFrame !== 'function') {
+                postEnvelope({ v: 1, type: 'write', payload: { data } });
+                return;
+            }
+            // Leading-edge delivery preserves 0ms interactive echo latency while coalescing
+            // all subsequent chunks arriving within the same animation frame into one bridge message.
+            if (liveWriteRafRef.current === null) {
+                postEnvelope({ v: 1, type: 'write', payload: { data } });
+                liveWriteRafRef.current = requestAnimationFrame(() => {
+                    liveWriteRafRef.current = null;
+                    flushLiveWriteBatch();
+                });
+                return;
+            }
+            liveWriteBatchRef.current.push(data);
+        }, [flushLiveWriteBatch, postEnvelope]);
         const postRef = React.useRef(postEnvelope); postRef.current = postEnvelope;
         const [findBridge] = React.useState(() => createWebViewFindEngine((request) => {
             if (readyRef.current) postRef.current({ v: 1, ...request });
@@ -239,16 +282,17 @@ export const XtermWebViewSurface = React.forwardRef<XtermWebViewSurfaceHandle, X
                 return false;
             }
             if (readyRef.current) {
+                flushLiveWriteBatch();
                 postEnvelope(envelope);
                 return true;
             }
             if (pendingWriteBytesRef.current + byteLength > maxPendingWriteBytes) {
                 return false;
             }
-            pendingEnvelopeRef.current = [...pendingEnvelopeRef.current, envelope];
+            pendingEnvelopeRef.current.push(envelope);
             pendingWriteBytesRef.current += byteLength;
             return true;
-        }, [maxPendingWriteBytes, postEnvelope]);
+        }, [flushLiveWriteBatch, maxPendingWriteBytes, postEnvelope]);
 
         const rejectPendingWritesAfterBootFailure = React.useCallback((code: string) => {
             if (bootFailureReportedRef.current) {
@@ -265,12 +309,13 @@ export const XtermWebViewSurface = React.forwardRef<XtermWebViewSurfaceHandle, X
             pendingByteWritesRef.current.clear();
             pendingEnvelopeRef.current = [];
             pendingWriteBytesRef.current = 0;
+            clearLiveWriteBatch();
             props.onRendererFailure?.({
                 type: 'boot-retry-exhausted',
                 code,
                 rejectedWrites,
             });
-        }, [props.onRendererFailure]);
+        }, [clearLiveWriteBatch, props.onRendererFailure]);
 
         const handleWebViewBootFailure = React.useCallback((webViewGeneration: number, code: string) => {
             if (!mountedRef.current || webViewGeneration !== activeWebViewGenerationRef.current || bootFailureReportedRef.current) {
@@ -306,6 +351,11 @@ export const XtermWebViewSurface = React.forwardRef<XtermWebViewSurfaceHandle, X
                 get find() { return readyRef.current ? findBridge.engine : undefined; },
                 write: (data: string, options?: EmbeddedTerminalWriteOptions) => {
                     if (!data) return true;
+                    if (bootFailureReportedRef.current) return false;
+                    if (readyRef.current && options?.intent !== 'replay') {
+                        enqueueLiveTextWrite(data);
+                        return true;
+                    }
                     return enqueueEnvelope(
                         { v: 1, type: 'write', payload: { data, ...(options ? { intent: options.intent } : {}) } },
                         estimateXtermWebViewTextWriteBytes(data),
@@ -336,6 +386,7 @@ export const XtermWebViewSurface = React.forwardRef<XtermWebViewSurfaceHandle, X
                     pendingEnvelopeRef.current = [];
                     pendingWriteBytesRef.current = 0;
                     pendingByteWritesRef.current.clear();
+                    clearLiveWriteBatch();
                     if (!readyRef.current) return;
                     postEnvelope({ v: 1, type: 'clear', payload: {} });
                 },
@@ -345,7 +396,7 @@ export const XtermWebViewSurface = React.forwardRef<XtermWebViewSurfaceHandle, X
                     postEnvelope({ v: 1, type: 'focus', payload: {} });
                 },
             }),
-            [enqueueEnvelope, postEnvelope, requestNativeFocus, findBridge],
+            [clearLiveWriteBatch, enqueueEnvelope, enqueueLiveTextWrite, postEnvelope, requestNativeFocus, findBridge],
         );
 
         React.useEffect(() => {

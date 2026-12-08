@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import {
     TEAM_GROUP_NAME_MAX_LENGTH_V1,
@@ -9,28 +10,34 @@ import {
     type TeamGroupMemberV1,
     type TeamGroupV1,
 } from '@happier-dev/protocol/teams';
-import { Platform } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
-import { Icon } from '@/components/ui/icons/Icon';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
-import { PageHeaderMarkSlot } from '@/components/ui/layout/PageHeaderMarkSlot';
+import { PageHeaderMarkIcon } from '@/components/ui/layout/PageHeaderMarkSlot';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { CollectionRows } from '@/components/ui/lists/collection/CollectionList';
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
+import type { ItemAction } from '@/components/ui/lists/itemActions';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
-import { VirtualizedList } from '@/components/ui/lists/virtualized';
-import { usePageListBottomPadding } from '@/components/ui/lists/pageListBottomPadding';
+import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
+import { VirtualizedItemList } from '@/components/ui/lists/VirtualizedItemList';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useTeamGroup, useTeamGroupMembers } from '@/hooks/teams/useTeamGroups';
+import { useOpenedPrivateLabels } from '@/sync/ops/privateLabels/useOpenedPrivateLabels';
+import { homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
+import type { HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
 import { useTeamMembersRoster } from '@/hooks/teams/useTeamMembersRoster';
 import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
+import { createPrivateLabelClient } from '@/sync/ops/privateLabels/privateLabelClient';
+import { teamGroupLabelBinding, TEAM_GROUP_LABEL_READ_POLICY } from '@/sync/ops/teams/teamGroupLabels';
 import {
     addTeamGroupMember,
     archiveTeamGroup,
@@ -45,20 +52,59 @@ import {
 import { t } from '@/text';
 import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
 
-import { TeamSection } from '../TeamSection';
+import { TeamSection, type TeamPageStaleRead, type TeamSectionRenderHeader } from '../TeamSection';
 import { useEditedMetadataDraft } from '../useEditedMetadataDraft';
 import type { TeamSectionContext } from '../teamSectionContext';
 import { teamMutationFailureLabel, teamReadFailureLabel } from '../teamMutationPresentation';
-import { useTeamReadFailureAction } from '../useTeamReadFailureAction';
+import { teamSignInFailureAction, useTeamReadFailureAction } from '../useTeamReadFailureAction';
 import { groupManagementLabel } from '../teamLabels';
+import { sessionHistoryChoiceOptions } from '../teamPolicyPresentation';
 import {
     teamDirectorySourcePath,
     teamGroupMemberDetailPath,
+    teamGroupsPath,
     teamIdentityConnectionPath,
+    teamMembersPath,
 } from '../teamsRoutes';
+import { TeamMemberDefaultsSection } from '../defaults/TeamMemberDefaultsSection';
+import { memberDefaultsAccess } from '../defaults/memberDefaults';
 
-const MEMBER_AVATAR_SIZE = 32;
 const GROUP_DETAIL_CHUNK_SIZE = 12;
+
+/**
+ * The page's one mutation notice, said where the person acted: under the roster for a roster
+ * change, in the archived notice for Restore, beneath Archive for Archive. Each attempt clears it,
+ * so an earlier refusal never outlives a later success. A declined approval has no message.
+ */
+type GroupNotice =
+    | Readonly<{ place: 'roster' | 'restore'; message: string | null }>
+    | Readonly<{ place: 'archive' | 'roster-refusal'; failure: HomeDomainFailure<string> }>;
+
+function groupChangeFailureLabel(failure: HomeDomainFailure<string>, operation: 'save' | 'archive' | 'roster'): string | null {
+    switch (failure.code) {
+        case 'invalid_team_input': return t(operation === 'save' ? 'teams.groups.invalidDetails' : 'teams.groups.invalidLifecycleRequest');
+        case 'group_not_found': return t('teams.groups.notFound');
+        case 'not_team_member': return t('teams.groups.personNotInTeam');
+        case 'managed_by_directory': return t('teams.groups.lifecycleManagedAtSource');
+        default: return teamMutationFailureLabel(failure);
+    }
+}
+
+function groupChangeFailureAction(
+    failure: HomeDomainFailure<string>,
+    operation: 'save' | 'archive' | 'roster',
+    address: TeamSectionContext['address'],
+    navigate: (href: string) => void,
+) {
+    const testID = `team-group-${operation}-refusal`;
+    if (failure.code === 'group_not_found' || (operation !== 'save' && failure.code === 'invalid_team_input')) {
+        return { label: t('teams.tabs.groups'), testID: `${testID}-groups`, onPress: () => navigate(teamGroupsPath(address)) };
+    }
+    if (operation === 'roster' && failure.code === 'not_team_member') {
+        return { label: t('teams.tabs.members'), testID: `${testID}-members`, onPress: () => navigate(teamMembersPath(address)) };
+    }
+    return teamSignInFailureAction(failure, address, navigate, testID);
+}
 
 type GroupDetailVirtualizedRow = Readonly<{
     key: string;
@@ -90,6 +136,10 @@ function contributionLabel(member: TeamGroupMemberV1): string | null {
 const GroupMetadataSection = React.memo(function GroupMetadataSection(props: Readonly<{
     context: TeamSectionContext;
     group: TeamGroupV1;
+    /** Recipient-opened Group name; unavailable content is never overwritten. */
+    name: string | null;
+    /** Recipient-opened description; null wire content is an intentionally empty field. */
+    description: string | null;
     /**
      * Whether this Group's own projection is current. A retained Group whose
      * point read failed keeps its content on screen, but its capabilities are
@@ -97,10 +147,11 @@ const GroupMetadataSection = React.memo(function GroupMetadataSection(props: Rea
      */
     current: boolean;
 }>) {
-    const { context, group, current } = props;
+    const { context, group, current, name: publishedName, description: publishedDescription } = props;
     const navigation = useNavigation();
+    const router = useRouter();
     const [saving, setSaving] = React.useState(false);
-    const [error, setError] = React.useState<string | null>(null);
+    const [failure, setFailure] = React.useState<HomeDomainFailure<string> | null>(null);
     const saveInFlightRef = React.useRef(false);
 
     React.useEffect(() => () => {
@@ -111,8 +162,8 @@ const GroupMetadataSection = React.memo(function GroupMetadataSection(props: Rea
     // editor, but it never erases an unfinished draft: this is the same editor
     // owner the Team's own identity section uses.
     const draft = useEditedMetadataDraft({
-        name: group.name,
-        description: group.description ?? '',
+        name: publishedName ?? '',
+        description: publishedDescription ?? '',
     });
     const { name, description, conflict } = draft;
     useUnsavedDraftNavigationGuard({
@@ -123,53 +174,82 @@ const GroupMetadataSection = React.memo(function GroupMetadataSection(props: Rea
     });
 
     const nameValidation = validateTeamGroupNameV1(name);
+    const validatedName = nameValidation.status === 'ok' ? nameValidation.name : null;
     const descriptionValidation = validateTeamGroupDescriptionV1(description);
     const archived = group.archivedAt !== null;
     const editable = context.canMutate && current && !archived;
-    const changed = nameValidation.status === 'ok'
-        && descriptionValidation.status === 'ok'
-        && (nameValidation.name !== group.name
-            || (descriptionValidation.description ?? '') !== (group.description ?? ''));
+    const nameChanged = publishedName !== null
+        && validatedName !== null
+        && validatedName !== publishedName;
+    const descriptionAvailable = group.description === null || publishedDescription !== null;
+    const descriptionChanged = descriptionAvailable && descriptionValidation.status === 'ok'
+        && (descriptionValidation.description ?? '') !== (publishedDescription ?? '');
+    const mustSaveName = nameChanged || (group.name.kind === 'available' && group.name.label.legacyPlaintext === true);
+    const mustSaveDescription = descriptionChanged || (descriptionAvailable
+        && group.description?.kind === 'available' && group.description.label.legacyPlaintext === true);
+    const changed = (publishedName === null || validatedName !== null)
+        && descriptionValidation.status === 'ok' && (nameChanged || descriptionChanged);
 
     if (!group.capabilities.updateMetadata) return null;
 
+    const error = failure ? groupChangeFailureLabel(failure, 'save') : null;
+    const recovery = failure ? groupChangeFailureAction(failure, 'save', context.address, (href) => router.push(href)) : undefined;
+    const invalidDraft = failure?.code === 'invalid_team_input';
+    const settled = failure && error && failure.code && !invalidDraft
+        && (!failure.retryable || failure.code === 'team_authentication_unavailable');
+
+    const changeName = (value: string) => {
+        if (invalidDraft) setFailure(null);
+        draft.setName(value);
+    };
+    const changeDescription = (value: string) => {
+        if (invalidDraft) setFailure(null);
+        draft.setDescription(value);
+    };
+
     const save = async () => {
         if (saveInFlightRef.current
-            || nameValidation.status !== 'ok'
+            || (publishedName !== null && validatedName === null)
             || descriptionValidation.status !== 'ok') return;
         saveInFlightRef.current = true;
         setSaving(true);
-        setError(null);
+        setFailure(null);
         let outcome: Awaited<ReturnType<typeof updateTeamGroup>>;
         try {
+            if (mustSaveName && validatedName === null) {
+                saveInFlightRef.current = false;
+                setSaving(false);
+                return;
+            }
             outcome = await updateTeamGroup({
                 scope: context.scope,
                 address: context.address,
                 groupId: group.id,
-                name: nameValidation.name,
-                description: descriptionValidation.description,
+                onApprovalFailed: (code, cause) => setFailure(cause
+                    ? homeDomainFailureFromActionFailure(cause, 'teams.groups.update')
+                    : { kind: 'unknown', code, retryable: false }),
+                ...(mustSaveName && validatedName !== null ? { name: validatedName } : {}),
+                ...(mustSaveDescription ? { description: descriptionValidation.description } : {}),
             });
         } catch (cause) {
             saveInFlightRef.current = false;
             setSaving(false);
             if (isTeamActionApprovalPendingError(cause)) {
-                context.requestApproval(cause.artifactId);
+                context.requestApproval(cause.registration);
             } else {
-                setError(t('teams.errors.generic'));
+                setFailure({ kind: 'unknown', code: null, retryable: false });
             }
             return;
         }
         saveInFlightRef.current = false;
         setSaving(false);
         if (outcome.kind === 'failed') {
-            setError(outcome.failure.kind === 'conflict'
-                ? t('teams.groups.nameTaken')
-                : teamMutationFailureLabel(outcome.failure));
+            setFailure(outcome.failure);
             return;
         }
         draft.commit({
-            name: outcome.value.name,
-            description: outcome.value.description ?? '',
+            name: nameChanged && validatedName !== null ? validatedName : name,
+            description: mustSaveDescription ? descriptionValidation.description ?? '' : description,
         });
     };
 
@@ -179,7 +259,7 @@ const GroupMetadataSection = React.memo(function GroupMetadataSection(props: Rea
                 <AttentionBanner
                     testID="team-group-identity-conflict-notice"
                     title={t('teams.errors.conflict')}
-                    description={[group.name, group.description ?? ''].filter(Boolean).join('\n')}
+                    description={[publishedName ?? t('common.unavailable'), descriptionAvailable ? publishedDescription ?? '' : t('common.unavailable')].filter(Boolean).join('\n')}
                     accessibilityLiveRegion="assertive"
                     action={{
                         label: t('common.continue'),
@@ -198,11 +278,11 @@ const GroupMetadataSection = React.memo(function GroupMetadataSection(props: Rea
                         <FieldTextInput
                             testID="team-group-name"
                             value={name}
-                            onChangeText={draft.setName}
-                            placeholder={t('teams.groups.namePlaceholder')}
+                            onChangeText={changeName}
+                            placeholder={publishedName === null ? t('common.unavailable') : t('teams.groups.namePlaceholder')}
                             accessibilityLabel={t('teams.groups.nameLabel')}
                             maxLength={TEAM_GROUP_NAME_MAX_LENGTH_V1}
-                            editable={editable}
+                            editable={editable && publishedName !== null}
                         />
                     )}
                 />
@@ -214,12 +294,12 @@ const GroupMetadataSection = React.memo(function GroupMetadataSection(props: Rea
                         <FieldTextInput
                             testID="team-group-description"
                             value={description}
-                            onChangeText={draft.setDescription}
-                            placeholder={t('teams.groups.descriptionPlaceholder')}
+                            onChangeText={changeDescription}
+                            placeholder={descriptionAvailable ? t('teams.groups.descriptionPlaceholder') : t('common.unavailable')}
                             accessibilityLabel={t('teams.create.descriptionLabel')}
                             multiline
                             minLines={2}
-                            editable={editable}
+                            editable={editable && descriptionAvailable}
                             error={descriptionValidation.status !== 'ok' ? t('teams.errors.invalidDescription') : null}
                         />
                     )}
@@ -227,18 +307,23 @@ const GroupMetadataSection = React.memo(function GroupMetadataSection(props: Rea
             </ItemGroup>
             <ItemGroup surface="none">
                 <SectionButtonRow footnote={error} footnoteTone="danger" footnoteTestID="team-group-identity-error">
-                    <RoundButton
-                        testID="team-group-save"
-                        size="small"
-                        title={t('common.save')}
-                        loading={saving}
-                        disabled={!changed
-                            || conflict
-                            || descriptionValidation.status !== 'ok'
-                            || saving
-                            || !editable}
-                        onPress={() => void save()}
-                    />
+                    {recovery ? (
+                        <RoundButton testID={recovery.testID} size="small" title={recovery.label} onPress={recovery.onPress} />
+                    ) : settled ? null : (
+                        <RoundButton
+                            testID="team-group-save"
+                            size="small"
+                            title={t('common.save')}
+                            loading={saving}
+                            disabled={!changed
+                                || conflict
+                                || invalidDraft
+                                || descriptionValidation.status !== 'ok'
+                                || saving
+                                || !editable}
+                            onPress={() => void save()}
+                        />
+                    )}
                 </SectionButtonRow>
             </ItemGroup>
         </>
@@ -248,16 +333,23 @@ const GroupMetadataSection = React.memo(function GroupMetadataSection(props: Rea
 const GroupDetail = React.memo(function GroupDetail(props: Readonly<{
     context: TeamSectionContext;
     groupId: string;
-    header?: React.ReactNode;
+    renderHeader: TeamSectionRenderHeader;
 }>) {
     const { theme } = useUnistyles();
-    const bottomPadding = usePageListBottomPadding();
     const router = useRouter();
-    const readFailureAction = useTeamReadFailureAction();
     const { context, groupId } = props;
+    const readFailureAction = useTeamReadFailureAction(context.address);
     const [busy, setBusy] = React.useState(false);
-    const [notice, setNotice] = React.useState<string | null>(null);
+    const [notice, setNotice] = React.useState<GroupNotice | null>(null);
+    const rosterNotice = notice?.place === 'roster' ? notice.message : null;
+    const rosterRefusal = notice?.place === 'roster-refusal' ? notice.failure : null;
+    const rosterRefusalMessage = rosterRefusal ? groupChangeFailureLabel(rosterRefusal, 'roster') : null;
+    const rosterAddSettled = rosterRefusal && rosterRefusalMessage && rosterRefusal.code
+        && rosterRefusal.code !== 'not_team_member'
+        && (!rosterRefusal.retryable || rosterRefusal.code === 'team_authentication_unavailable');
     const [picking, setPicking] = React.useState(false);
+    /** The person whose add is in flight, so their row shows it until the Home answers. */
+    const [addingAccountId, setAddingAccountId] = React.useState<string | null>(null);
     const mutationInFlightRef = React.useRef(false);
 
     React.useEffect(() => () => {
@@ -303,7 +395,7 @@ const GroupDetail = React.memo(function GroupDetail(props: Readonly<{
     // native contribution sits on a later Group page.
     React.useEffect(() => {
         if (!picking || members.error || !members.hasMore) return;
-        if (members.status === 'loading' || members.status === 'loading_more') return;
+        if (members.status !== 'ready') return;
         void members.loadMore();
     }, [picking, members.error, members.hasMore, members.status, members.loadMore]);
 
@@ -311,6 +403,15 @@ const GroupDetail = React.memo(function GroupDetail(props: Readonly<{
     // that arrives after the first paint is the ordinary cold path, so the
     // rendered branch may not change how many hooks this component calls.
     const group = detail.group;
+    const labelRequests = React.useMemo(() => group === null ? [] : [
+        { key: 'name', binding: teamGroupLabelBinding(group.id, 'name'),
+            label: group.name.kind === 'available' ? group.name.label : null, readPolicy: TEAM_GROUP_LABEL_READ_POLICY },
+        { key: 'description', binding: teamGroupLabelBinding(group.id, 'description'),
+            label: group.description?.kind === 'available' ? group.description.label : null, readPolicy: TEAM_GROUP_LABEL_READ_POLICY },
+    ], [group]);
+    const openedLabels = useOpenedPrivateLabels({ scope: context.scope, requests: labelRequests });
+    const groupName = openedLabels.name ?? null;
+    const groupDescription = openedLabels.description ?? null;
     const archived = group !== null && group.archivedAt !== null;
     const managedBy = group === null ? null : groupManagementLabel(group);
     /**
@@ -324,19 +425,19 @@ const GroupDetail = React.memo(function GroupDetail(props: Readonly<{
      */
     const groupCurrent = detail.isCurrent;
     const groupStale = group !== null && !groupCurrent;
-    const canEditRoster = group !== null
+    // Whether this viewer edits the roster at all; a change in flight only pauses it, so the roster's
+    // controls keep their place instead of disappearing for the length of a request.
+    const rosterEditable = group !== null
         && group.capabilities.manageNativeMembers
         && context.canMutate
         && groupCurrent
-        && !archived
-        && !busy;
+        && !archived;
+    const canEditRoster = rosterEditable && !busy && members.status !== 'refreshing';
+    const canAddToRoster = canEditRoster && !rosterAddSettled;
     const nativeAccountIds = React.useMemo(() => new Set(
         members.rows.filter((member) => member.contributions.native).map((member) => member.accountId),
     ), [members.rows]);
-    const nativeRosterReady = !members.error
-        && !members.hasMore
-        && members.status !== 'loading'
-        && members.status !== 'loading_more';
+    const nativeRosterReady = members.status === 'ready' && !members.hasMore;
 
     /**
      * One settlement for the immediate roster answer and the approved one.
@@ -350,9 +451,12 @@ const GroupDetail = React.memo(function GroupDetail(props: Readonly<{
         externalLabel: string | null,
     ) => {
         if (result.status === 'contribution_removed') {
-            setNotice(externalLabel
-                ? t('teams.groups.externalOnlyBody', { source: externalLabel })
-                : t('teams.groups.externalOnlyTitle'));
+            setNotice({
+                place: 'roster',
+                message: externalLabel
+                    ? t('teams.groups.externalOnlyBody', { source: externalLabel })
+                    : t('teams.groups.externalOnlyTitle'),
+            });
         }
         void members.reload();
         void detail.reload();
@@ -361,6 +465,7 @@ const GroupDetail = React.memo(function GroupDetail(props: Readonly<{
     const runRosterChange = React.useCallback(async (
         operation: () => Promise<TeamGroupOutcome<TeamGroupMemberMutationResultV1>>,
         externalLabel: string | null,
+        onFailed?: (failure: HomeDomainFailure<string>) => void,
     ) => {
         if (mutationInFlightRef.current) return;
         mutationInFlightRef.current = true;
@@ -377,7 +482,7 @@ const GroupDetail = React.memo(function GroupDetail(props: Readonly<{
                 // mutation when the approval is granted.
                 context.requestApproval(cause.registration);
             } else {
-                setNotice(t('teams.errors.generic'));
+                setNotice({ place: 'roster', message: t('teams.errors.generic') });
             }
             setBusy(false);
             mutationInFlightRef.current = false;
@@ -386,7 +491,8 @@ const GroupDetail = React.memo(function GroupDetail(props: Readonly<{
         setBusy(false);
         mutationInFlightRef.current = false;
         if (outcome.kind === 'failed') {
-            setNotice(teamMutationFailureLabel(outcome.failure));
+            if (onFailed) onFailed(outcome.failure);
+            else setNotice({ place: 'roster', message: teamMutationFailureLabel(outcome.failure) });
             if (outcome.failure.kind === 'outcome_unknown') {
                 void members.reload();
                 void detail.reload();
@@ -417,6 +523,7 @@ const GroupDetail = React.memo(function GroupDetail(props: Readonly<{
                 { prepareHistory: true },
             ));
         };
+        const onFailed = (failure: HomeDomainFailure<string>) => setNotice({ place: 'roster-refusal', failure });
         const outcome = await runRosterChange(
             () => addTeamGroupMember({
                 scope: context.scope,
@@ -431,9 +538,12 @@ const GroupDetail = React.memo(function GroupDetail(props: Readonly<{
                     settleRosterChange(result, null);
                     continueHistoryPreparation(result);
                 },
-                onApprovalFailed: () => setNotice(t('teams.errors.generic')),
+                onApprovalFailed: (code, failure) => onFailed(failure
+                    ? homeDomainFailureFromActionFailure(failure, 'teams.groups.members.add')
+                    : { kind: 'unknown', code, retryable: false }),
             }),
             null,
+            onFailed,
         );
         if (outcome?.kind !== 'succeeded') return;
         continueHistoryPreparation(outcome.value);
@@ -459,39 +569,61 @@ const GroupDetail = React.memo(function GroupDetail(props: Readonly<{
         if (group === null) return result;
         const add = (key: string, render: () => React.ReactElement) => result.push({ key, render });
         // Adding happens in the roster: its section carries the "+", which opens the picker below.
-        const addMemberAction = canEditRoster ? (
+        const addMemberAction = rosterEditable ? (
             <SectionActionButton
                 testID="team-group-add-member"
                 icon="plus"
                 title={t('teams.groups.addMember')}
                 expanded={picking}
+                disabled={busy || Boolean(rosterAddSettled)}
                 onPress={() => setPicking((current) => !current)}
             />
         ) : undefined;
 
         if (archived) {
+            const restoreGroup = async () => {
+                if (mutationInFlightRef.current) return;
+                mutationInFlightRef.current = true;
+                setBusy(true);
+                setNotice(null);
+                try {
+                    const outcome = await restoreTeamGroup({
+                        scope: context.scope,
+                        address: context.address,
+                        groupId,
+                    });
+                    if (outcome.kind === 'failed') {
+                        setNotice({ place: 'restore', message: teamMutationFailureLabel(outcome.failure) });
+                        if (outcome.failure.kind === 'outcome_unknown') void detail.reload();
+                    }
+                } catch (cause) {
+                    if (isTeamActionApprovalPendingError(cause)) context.requestApproval(cause.artifactId);
+                    else setNotice({ place: 'restore', message: t('teams.errors.generic') });
+                } finally {
+                    mutationInFlightRef.current = false;
+                    setBusy(false);
+                }
+            };
+            // One notice, one cause and its one action: Restore is the archived notice's own button,
+            // and a refused Restore is said here, where it was pressed.
+            const restoreFailure = notice?.place === 'restore' ? notice.message : null;
             add('archived', () => (
                 <AttentionBanner
                     testID="team-group-archived"
-                    tone="neutral"
+                    tone={restoreFailure ? 'danger' : 'neutral'}
                     title={t('teams.directory.archivedBadge')}
-                    description={t('teams.groups.archivedReadOnly')}
-                />
-            ));
-        }
-
-        if (groupStale) {
-            const failure = detail.error;
-            add('group-stale', () => (
-                <AttentionBanner
-                    testID="team-group-stale"
-                    title={t('teams.stale.label')}
-                    description={failure ? teamReadFailureLabel(failure) : undefined}
-                    accessibilityLiveRegion="polite"
-                    action={failure === null || failure.retryable ? {
-                        label: t('teams.unavailable.retry'),
-                        onPress: () => void detail.reload(),
-                        testID: 'team-group-stale-retry',
+                    description={restoreFailure ?? t('teams.groups.archivedReadOnly')}
+                    accessibilityLiveRegion={restoreFailure ? 'assertive' : undefined}
+                    action={group.capabilities.restore ? {
+                        testID: 'team-group-restore',
+                        label: t('teams.groups.restoreAction'),
+                        // Restore is legitimate *because* the Group is archived, so it gates on host
+                        // readiness rather than on the ordinary-write rule — but an unresolved approval
+                        // for this exact restore is still custody the shell holds, and offering the
+                        // control again would request one restore twice. Same expression as the Team's
+                        // own restore in `TeamSettingsScreen`.
+                        disabled: busy || !context.mutationsAvailable || context.approvalPending || !groupCurrent,
+                        onPress: () => { void restoreGroup(); },
                     } : null}
                 />
             ));
@@ -528,8 +660,35 @@ const GroupDetail = React.memo(function GroupDetail(props: Readonly<{
             ));
         }
 
-        if (group.capabilities.updateMetadata) {
-            add('metadata', () => <GroupMetadataSection context={context} group={group} current={groupCurrent} />);
+        if (rosterRefusal && rosterRefusalMessage) {
+            add('roster-refusal', () => <ItemGroup><SurfaceStateCard
+                testID="team-group-roster-refusal"
+                size="line"
+                kind="error"
+                title={rosterRefusalMessage}
+                action={groupChangeFailureAction(rosterRefusal, 'roster', context.address, (href) => router.push(href))}
+                accessibilitySemantics="alert"
+            /></ItemGroup>);
+        }
+
+        // Keep the roster section visible while its first page is in flight. The
+        // shared pager owns the request lifetime; this surface only presents its
+        // canonical loading state and preserves any rows during refresh.
+        if (members.status === 'loading' && members.rows.length === 0) {
+            add('members-loading', () => (
+                <ItemGroup
+                    title={t('teams.groups.membersSection')}
+                    action={addMemberAction}
+                    virtualizedSegment={{ first: true, last: true }}
+                >
+                    <ItemLoadStateRows
+                        testID="team-group-members-loading"
+                        state={{ kind: 'loading' }}
+                        rows={Math.min(Math.max(1, group.memberCount), GROUP_DETAIL_CHUNK_SIZE)}
+                        accessibilityLabel={t('teams.loading')}
+                    />
+                </ItemGroup>
+            ));
         }
 
         for (let start = 0; start < members.rows.length; start += GROUP_DETAIL_CHUNK_SIZE) {
@@ -538,16 +697,68 @@ const GroupDetail = React.memo(function GroupDetail(props: Readonly<{
             const last = start + GROUP_DETAIL_CHUNK_SIZE >= members.rows.length;
             add(`members:${chunk[0]!.membershipId}`, () => (
                 <ItemGroup
+                    surface="none"
                     title={first ? t('teams.groups.membersSection') : undefined}
                     action={first ? addMemberAction : undefined}
-                    description={first ? notice ?? undefined : undefined}
+                    description={first ? rosterNotice ?? undefined : undefined}
                     virtualizedSegment={{ first, last }}
                 >
+                    {/* A roster is a browse list: flat, rows parted by the one list-row rule across chunks (LISTS-BUILD). */}
+                    <CollectionRows continued={!last}>
                     {chunk.map((member) => {
                         const person = resolveAccountDisplayName({ profile: member.account, accountId: member.accountId, viewerAccountId: context.scope.accountId });
                         const displayName = person.name;
                         const external = contributionLabel(member);
                         const isNative = member.contributions.native;
+                        const rowActions: ItemAction[] = [
+                            ...(rosterEditable ? [isNative ? {
+                                id: 'remove-from-group',
+                                title: t('teams.groups.removeNative'),
+                                icon: 'user-minus' as const,
+                                destructive: true,
+                                disabled: !canEditRoster,
+                                onPress: () => {
+                                    void runRosterChange(
+                                        () => removeTeamGroupMember({
+                                            scope: context.scope,
+                                            address: context.address,
+                                            groupId,
+                                            accountId: member.accountId,
+                                            // `contribution_removed` is not
+                                            // `removed`; an approved removal
+                                            // owes that distinction too.
+                                            onApprovalSucceeded: (result) =>
+                                                settleRosterChange(result, external),
+                                            onApprovalFailed: (code) => setNotice({
+                                                place: 'roster',
+                                                message: teamMutationFailureLabel({ kind: 'unknown', code, retryable: false }),
+                                            }),
+                                        }),
+                                        external,
+                                    );
+                                },
+                            } : {
+                                id: 'add-to-group',
+                                title: t('teams.groups.addMember'),
+                                icon: 'user-plus' as const,
+                                disabled: !canAddToRoster,
+                                onPress: () => { void addNative(member); },
+                            }] : []),
+                            ...member.contributions.external.map((contribution) => ({
+                                id: `open-external-source:${contribution.bindingId}`,
+                                title: `${t('common.open')}: ${contribution.label}`,
+                                icon: 'arrow-square-out' as const,
+                                onPress: () => router.push(contribution.owner.kind === 'directory_source'
+                                    ? teamDirectorySourcePath(
+                                        context.address,
+                                        contribution.owner.directorySourceId,
+                                    )
+                                    : teamIdentityConnectionPath(
+                                        context.address,
+                                        contribution.owner.teamIdentityConnectionId,
+                                    )),
+                            })),
+                        ];
                         return (
                             <Item
                                 key={member.membershipId}
@@ -557,91 +768,47 @@ const GroupDetail = React.memo(function GroupDetail(props: Readonly<{
                                 leftElement={(
                                     <Avatar
                                         id={member.accountId}
-                                        size={MEMBER_AVATAR_SIZE}
+                                        size={PAGE_LIST_METRICS.rowIdentityMarkPx}
                                         imageUrl={member.account.avatarUrl}
+                                        monogram={person.named ? person.name : null}
                                     />
                                 )}
-                                // An external-only row is not read-only: a native
-                                // contribution can be added so the person keeps
-                                // Group access if that source stops supplying them.
-                                detail={isNative ? undefined : t('teams.groups.addMember')}
-                                disabled={!canEditRoster}
-                                rightElement={(
+                                // A person row opens the person, like every other roster. Changes to this
+                                // Group's roster live in the row's menu, behind the Action's own confirmation.
+                                // An external-only row is not read-only: a native contribution can be added so
+                                // the person keeps Group access if that source stops supplying them.
+                                rightElement={rowActions.length > 0 ? (
                                     <ItemRowActions
                                         title={displayName}
-                                        actions={[
-                                            {
-                                                id: 'open-member-detail',
-                                                title: t('common.open'),
-                                                icon: 'arrow-square-out',
-                                                inlineTestID: 'open-member-detail',
-                                                onPress: () => router.push(teamGroupMemberDetailPath(
-                                                    context.address,
-                                                    member.membershipId,
-                                                    groupId,
-                                                    member.accountId,
-                                                )),
-                                            },
-                                            ...member.contributions.external.map((contribution) => ({
-                                                id: `open-external-source:${contribution.bindingId}`,
-                                                title: `${t('common.open')}: ${contribution.label}`,
-                                                icon: 'arrow-square-out' as const,
-                                                inlineTestID: `open-external-source:${contribution.bindingId}`,
-                                                onPress: () => router.push(contribution.owner.kind === 'directory_source'
-                                                    ? teamDirectorySourcePath(
-                                                        context.address,
-                                                        contribution.owner.directorySourceId,
-                                                    )
-                                                    : teamIdentityConnectionPath(
-                                                        context.address,
-                                                        contribution.owner.teamIdentityConnectionId,
-                                                    )),
-                                            })),
-                                        ]}
-                                        compactActionIds={['open-member-detail']}
+                                        overflowOnly
+                                        actions={rowActions}
                                         overflowTriggerTestID={`team-group-member-actions:${member.accountId}`}
-                                        overflowTriggerAccessibilityLabel={t('common.open')}
                                     />
-                                )}
+                                ) : undefined}
                                 rightElementOutsidePressable
-                                onPress={canEditRoster
-                                    ? async () => {
-                                        if (!isNative) {
-                                            await addNative(member);
-                                            return;
-                                        }
-                                        await runRosterChange(
-                                            () => removeTeamGroupMember({
-                                                scope: context.scope,
-                                                address: context.address,
-                                                groupId,
-                                                accountId: member.accountId,
-                                                // `contribution_removed` is not
-                                                // `removed`; an approved removal
-                                                // owes that distinction too.
-                                                onApprovalSucceeded: (result) =>
-                                                    settleRosterChange(result, external),
-                                                onApprovalFailed: () =>
-                                                    setNotice(t('teams.errors.generic')),
-                                            }),
-                                            external,
-                                        );
-                                    }
-                                    : undefined}
+                                onPress={() => router.push(teamGroupMemberDetailPath(
+                                    context.address,
+                                    member.membershipId,
+                                    groupId,
+                                    member.accountId,
+                                ))}
                                 showChevron={false}
                             />
                         );
                     })}
+                    </CollectionRows>
                 </ItemGroup>
             ));
         }
 
-        if (members.rows.length === 0 && members.status === 'ready') {
+        // An archived Group has no effective members; its banner already says why, so its roster
+        // is not called empty "yet".
+        if (members.rows.length === 0 && (members.status === 'ready' || members.status === 'refreshing') && !archived) {
             add('members-empty', () => (
                 <ItemGroup
                     title={t('teams.groups.membersSection')}
                     action={addMemberAction}
-                    description={notice ?? undefined}
+                    description={rosterNotice ?? undefined}
                 >
                     <Item
                         testID="team-group-members-empty"
@@ -654,16 +821,8 @@ const GroupDetail = React.memo(function GroupDetail(props: Readonly<{
             ));
         }
 
-        const membersError = members.error;
-        if (membersError) {
-            add('members-error', () => (
-                <AttentionBanner
-                    testID="team-group-members-error"
-                    title={teamReadFailureLabel(membersError)}
-                    action={readFailureAction(membersError, { onPress: () => void members.reload(), testIDPrefix: 'team-group-members' }) ?? null}
-                />
-            ));
-        } else if (members.hasMore && members.rows.length > 0) {
+        // A failed roster read is said once, in the page's stale notice (see `pageReads`).
+        if (!members.error && members.hasMore && members.rows.length > 0) {
             add('members-load-more', () => (
                 <ItemGroup>
                     <Item
@@ -679,37 +838,6 @@ const GroupDetail = React.memo(function GroupDetail(props: Readonly<{
         }
 
         if (picking) {
-            add('history', () => (
-                    // The Group's own history intent, asked once for the add.
-                    <ItemGroup
-                        title={t('teams.history.label')}
-                        description={t('teams.history.scopeNote')}
-                        accessibilityRole="radiogroup"
-                        accessibilityLabel={t('teams.history.label')}
-                    >
-                        <Item
-                            testID="team-group-history:from_membership"
-                            title={t('teams.history.fromMembershipNamed', { name: group.name })}
-                            selected={groupHistoryAccess === 'from_membership'}
-                            accessibilityRole="radio"
-                            webRole="radio"
-                            accessibilityChecked={groupHistoryAccess === 'from_membership'}
-                            onPress={() => setGroupHistoryAccess('from_membership')}
-                            showChevron={false}
-                        />
-                        <Item
-                            testID="team-group-history:all_existing"
-                            title={t('teams.history.allExistingNamed', { name: group.name })}
-                            selected={groupHistoryAccess === 'all_existing'}
-                            accessibilityRole="radio"
-                            webRole="radio"
-                            accessibilityChecked={groupHistoryAccess === 'all_existing'}
-                            onPress={() => setGroupHistoryAccess('all_existing')}
-                            showChevron={false}
-                        />
-                    </ItemGroup>
-            ));
-
             for (let start = 0; start < eligibleCandidates.length; start += GROUP_DETAIL_CHUNK_SIZE) {
                 const chunk = eligibleCandidates.slice(start, start + GROUP_DETAIL_CHUNK_SIZE);
                 const first = start === 0;
@@ -719,35 +847,48 @@ const GroupDetail = React.memo(function GroupDetail(props: Readonly<{
                         title={first ? t('teams.members.personLabel') : undefined}
                         virtualizedSegment={{ first, last }}
                     >
-                        {chunk.map((membership) => (
+                        {chunk.map((membership) => {
+                            const person = resolveAccountDisplayName({ profile: membership.account, accountId: membership.accountId, viewerAccountId: context.scope.accountId });
+                            return (
                                 <Item
                                     key={membership.id}
                                     testID={`team-group-candidate:${membership.accountId}`}
-                                    title={resolveAccountDisplayName({ profile: membership.account, accountId: membership.accountId, viewerAccountId: context.scope.accountId }).name}
-                                    subtitle={resolveAccountDisplayName({ profile: membership.account, accountId: membership.accountId, viewerAccountId: context.scope.accountId }).hint ?? undefined}
+                                    title={person.name}
+                                    subtitle={person.hint ?? undefined}
                                     leftElement={(
                                         <Avatar
                                             id={membership.accountId}
-                                            size={MEMBER_AVATAR_SIZE}
+                                            size={PAGE_LIST_METRICS.rowIdentityMarkPx}
                                             imageUrl={membership.account.avatarUrl}
+                                            // Initials only for a named Account, like the roster above.
+                                            monogram={person.named ? person.name : null}
                                         />
                                     )}
-                                    disabled={!canEditRoster}
+                                    disabled={!canAddToRoster}
+                                    loading={addingAccountId === membership.accountId}
                                     onPress={async () => {
-                                        setPicking(false);
-                                        await addNative({
-                                            accountId: membership.accountId,
-                                            membershipId: membership.id,
-                                        });
+                                        // The picker stays open on this person, marked in progress, until the
+                                        // Home answers (or hands the add to an approval).
+                                        setAddingAccountId(membership.accountId);
+                                        try {
+                                            await addNative({
+                                                accountId: membership.accountId,
+                                                membershipId: membership.id,
+                                            });
+                                        } finally {
+                                            setAddingAccountId(null);
+                                            setPicking(false);
+                                        }
                                     }}
                                     showChevron={false}
                                 />
-                            ))}
+                            );
+                        })}
                     </ItemGroup>
                 ));
             }
 
-            if (!nativeRosterReady
+            if ((!nativeRosterReady && !members.error)
                 || (candidates.status === 'loading' && candidates.rows.length === 0)) {
                 add('candidates-loading', () => (
                     <ItemGroup title={eligibleCandidates.length === 0 ? t('teams.members.personLabel') : undefined}>
@@ -762,24 +903,27 @@ const GroupDetail = React.memo(function GroupDetail(props: Readonly<{
             }
 
             const candidatesError = candidates.error;
-            if (candidatesError) {
+            const pageFailure = context.staleReadFailure ?? (groupStale ? detail.error : null) ?? members.error;
+            // Both reads address this Team. The page's sign-in already recovers
+            // the picker; keep other failures here with their own recovery.
+            const signInShownInHeader = pageFailure?.code === 'team_authentication_required'
+                && candidatesError?.code === 'team_authentication_required';
+            if (candidatesError && !signInShownInHeader) {
+                const label = teamReadFailureLabel(candidatesError);
+                const recovery = readFailureAction(candidatesError, {
+                    onPress: () => void candidates.reload(),
+                    testIDPrefix: 'team-group-candidates',
+                    reloadsFirstPage: true,
+                });
                 add('candidates-error', () => (
                     <ItemGroup title={eligibleCandidates.length === 0 ? t('teams.members.personLabel') : undefined}>
-                        {candidatesError.retryable ? (
-                                <Item
-                                    testID="team-group-candidates-retry"
-                                    title={t('teams.unavailable.retry')}
-                                    subtitle={teamReadFailureLabel(candidatesError)}
-                                    onPress={() => void candidates.reload()}
-                                    showChevron={false}
-                                />
-                            ) : (
-                                <Item
-                                    testID="team-group-candidates-unavailable"
-                                    title={teamReadFailureLabel(candidatesError)}
-                                    showChevron={false}
-                                />
-                            )}
+                        <Item
+                            testID={recovery?.testID ?? 'team-group-candidates-unavailable'}
+                            title={recovery?.label ?? label}
+                            subtitle={recovery ? label : undefined}
+                            onPress={recovery?.onPress}
+                            showChevron={false}
+                        />
                     </ItemGroup>
                 ));
             }
@@ -800,7 +944,7 @@ const GroupDetail = React.memo(function GroupDetail(props: Readonly<{
 
             // The Team roster is paged; a Group add must be able to reach a
             // member who is not on its first page.
-            if (candidates.status !== 'loading' && candidates.hasMore) {
+            if (!candidatesError && candidates.status !== 'loading' && candidates.hasMore) {
                 add('candidates-load-more', () => (
                         <ItemGroup>
                             <Item
@@ -814,92 +958,113 @@ const GroupDetail = React.memo(function GroupDetail(props: Readonly<{
                         </ItemGroup>
                 ));
             }
-        }
 
-        if (group.capabilities.archive && !archived) {
-            add('archive', () => (
-                <ItemGroup surface="none">
-                    <SectionButtonRow>
-                    <RoundButton
-                        testID="team-group-archive"
-                        size="small"
-                        display="destructive"
-                        title={t('teams.groups.archiveAction', { name: group.name })}
-                        titleNumberOfLines="complete"
-                        disabled={busy || !context.canMutate || !groupCurrent}
-                        onPress={async () => {
-                            if (mutationInFlightRef.current) return;
-                            mutationInFlightRef.current = true;
-                            setBusy(true);
-                            try {
-                                const outcome = await archiveTeamGroup({
-                                    scope: context.scope,
-                                    address: context.address,
-                                    groupId,
-                                });
-                                if (outcome.kind === 'succeeded') router.back();
-                                else {
-                                    setNotice(teamMutationFailureLabel(outcome.failure));
-                                    if (outcome.failure.kind === 'outcome_unknown') void detail.reload();
-                                }
-                            } catch (cause) {
-                                if (isTeamActionApprovalPendingError(cause)) context.requestApproval(cause.artifactId);
-                                else setNotice(t('teams.errors.generic'));
-                            } finally {
-                                mutationInFlightRef.current = false;
-                                setBusy(false);
-                            }
-                        }}
+            // The Group's own history intent for this add, after the person it applies to.
+            add('history', () => (
+                <ItemGroup>
+                    <SegmentedChoiceItem<SessionHistoryAccessV1>
+                        testID="team-group-history"
+                        testIDPrefix="team-group-history"
+                        title={t('teams.history.label')}
+                        subtitleLines={0}
+                        options={sessionHistoryChoiceOptions('group')}
+                        value={groupHistoryAccess}
+                        onChange={setGroupHistoryAccess}
                     />
-                    </SectionButtonRow>
                 </ItemGroup>
             ));
         }
 
-        if (group.capabilities.restore && archived) {
-            add('restore', () => (
+        if (group.capabilities.updateMetadata) {
+            add('metadata', () => (
+                <GroupMetadataSection
+                    context={context}
+                    group={group}
+                    name={groupName}
+                    description={groupDescription}
+                    current={groupCurrent}
+                />
+            ));
+        }
+
+        // What this Group's members' new sessions start with; an archived Group sets none.
+        if (!archived) {
+            const scope = { kind: 'group' as const, groupId };
+            add('member-defaults', () => (
+                <TeamMemberDefaultsSection
+                    testID="team-group-member-defaults"
+                    context={context}
+                    scope={scope}
+                    access={memberDefaultsAccess(scope, context.team.capabilities, group.capabilities)}
+                    writable={context.canMutate && groupCurrent}
+                />
+            ));
+        }
+
+        if (group.capabilities.archive && !archived) {
+            const failure = notice?.place === 'archive' ? notice.failure : null;
+            const archiveFailure = failure ? groupChangeFailureLabel(failure, 'archive') : null;
+            const recovery = failure ? groupChangeFailureAction(failure, 'archive', context.address, (href) => router.push(href)) : undefined;
+            const settled = failure && archiveFailure && failure.code
+                && (!failure.retryable || failure.code === 'team_authentication_unavailable');
+            add('archive', () => (
+                // Archive closes the page the way a Team's does: the destructive button at the far edge
+                // with its consequence beneath it (one placement for both).
                 <ItemGroup surface="none">
-                    <SectionButtonRow>
-                    <RoundButton
-                        testID="team-group-restore"
-                        size="small"
-                        display="secondary"
-                        title={t('teams.groups.restoreAction', { name: group.name })}
-                        titleNumberOfLines="complete"
-                        // Restore is legitimate *because* the Group is archived,
-                        // so it gates on host readiness rather than on the
-                        // ordinary-write rule — but an unresolved approval for
-                        // this exact restore is still custody the shell holds,
-                        // and offering the control again would request one
-                        // restore twice. Same expression as the Team's own
-                        // restore in `TeamSettingsScreen`.
-                        disabled={busy
-                            || !context.mutationsAvailable
-                            || context.approvalPending
-                            || !groupCurrent}
-                        onPress={async () => {
-                            if (mutationInFlightRef.current) return;
-                            mutationInFlightRef.current = true;
-                            setBusy(true);
-                            try {
-                                const outcome = await restoreTeamGroup({
-                                    scope: context.scope,
-                                    address: context.address,
-                                    groupId,
-                                });
-                                if (outcome.kind === 'failed') {
-                                    setNotice(teamMutationFailureLabel(outcome.failure));
-                                    if (outcome.failure.kind === 'outcome_unknown') void detail.reload();
-                                }
-                            } catch (cause) {
-                                if (isTeamActionApprovalPendingError(cause)) context.requestApproval(cause.artifactId);
-                                else setNotice(t('teams.errors.generic'));
-                            } finally {
-                                mutationInFlightRef.current = false;
-                                setBusy(false);
-                            }
-                        }}
-                    />
+                    <SectionButtonRow
+                        // A refused Archive is said beneath the button that was pressed.
+                        footnote={archiveFailure ?? t('teams.groups.archiveBody')}
+                        footnoteTone={archiveFailure ? 'danger' : undefined}
+                        footnoteTestID={archiveFailure ? 'team-group-archive-error' : undefined}
+                        trailing={recovery ? (
+                            <RoundButton
+                                testID={recovery.testID}
+                                size="small"
+                                title={recovery.label}
+                                onPress={recovery.onPress}
+                            />
+                        ) : settled ? null : (
+                            <RoundButton
+                                testID="team-group-archive"
+                                size="small"
+                                display="destructive"
+                                title={t('teams.groups.archiveAction')}
+                                titleNumberOfLines="complete"
+                                disabled={busy || !context.canMutate || !groupCurrent}
+                                onPress={async () => {
+                                    if (mutationInFlightRef.current) return;
+                                    mutationInFlightRef.current = true;
+                                    setBusy(true);
+                                    setNotice(null);
+                                    try {
+                                        const outcome = await archiveTeamGroup({
+                                            scope: context.scope,
+                                            address: context.address,
+                                            groupId,
+                                            onApprovalFailed: (code, typedFailure) => setNotice({
+                                                place: 'archive',
+                                                failure: typedFailure
+                                                    ? homeDomainFailureFromActionFailure(typedFailure, 'teams.groups.archive')
+                                                    : { kind: 'unknown', code, retryable: false },
+                                            }),
+                                        });
+                                        if (outcome.kind === 'succeeded') router.back();
+                                        else {
+                                            setNotice({ place: 'archive', failure: outcome.failure });
+                                            if (outcome.failure.kind === 'outcome_unknown') void detail.reload();
+                                        }
+                                    } catch (cause) {
+                                        if (isTeamActionApprovalPendingError(cause)) context.requestApproval(cause.registration);
+                                        else setNotice({ place: 'archive', failure: { kind: 'unknown', code: null, retryable: false } });
+                                    } finally {
+                                        mutationInFlightRef.current = false;
+                                        setBusy(false);
+                                    }
+                                }}
+                            />
+                        )}
+                    >
+                        {null}
                     </SectionButtonRow>
                 </ItemGroup>
             ));
@@ -908,8 +1073,10 @@ const GroupDetail = React.memo(function GroupDetail(props: Readonly<{
         return result;
     }, [
         addNative,
+        addingAccountId,
         archived,
         busy,
+        canAddToRoster,
         canEditRoster,
         candidates,
         context,
@@ -917,15 +1084,24 @@ const GroupDetail = React.memo(function GroupDetail(props: Readonly<{
         eligibleCandidates,
         group,
         groupCurrent,
+        groupStale,
         groupHistoryAccess,
         groupId,
-        groupStale,
+        groupName,
+        groupDescription,
         managedBy,
         members,
         notice,
         picking,
+        readFailureAction,
+        rosterAddSettled,
+        rosterEditable,
+        rosterNotice,
+        rosterRefusal,
+        rosterRefusalMessage,
         router,
         runRosterChange,
+        settleRosterChange,
         theme.colors.state.warning.foreground,
         theme.colors.text.secondary,
     ]);
@@ -944,7 +1120,7 @@ const GroupDetail = React.memo(function GroupDetail(props: Readonly<{
                     { key: 'team', text: context.team.name },
                     { key: 'home', icon: 'house', text: context.homeName },
                 ]} />
-                {props.header}
+                {props.renderHeader()}
                 {detail.status === 'loading' ? (
                     <ItemGroup>
                         <Item testID="team-group-loading" title={t('teams.loading')} loading mode="info" showChevron={false} />
@@ -954,8 +1130,8 @@ const GroupDetail = React.memo(function GroupDetail(props: Readonly<{
                         testID="team-group-unavailable"
                         kind="unavailable"
                         title={message}
-                        action={failure?.retryable
-                            ? { label: t('teams.unavailable.retry'), onPress: () => void detail.reload() }
+                        action={failure
+                            ? readFailureAction(failure, { onPress: () => void detail.reload() })
                             : undefined}
                         accessibilitySemantics="alert"
                     />
@@ -964,17 +1140,24 @@ const GroupDetail = React.memo(function GroupDetail(props: Readonly<{
         );
     }
 
+    // The Group's own read and its roster's are this page's reads beside the Team's: when they
+    // are not current, the page's one stale notice says so and retries them.
+    const pageReads: TeamPageStaleRead[] = [];
+    if (groupStale) pageReads.push({ failure: detail.error, retry: () => void detail.reload() });
+    if (members.error) pageReads.push({ failure: members.error, retry: () => void members.reload() });
+    // The count says what the roster shows once the roster is whole; until then, the Home's count.
+    const rosterWhole = !members.hasMore && (members.rows.length > 0 || members.status === 'ready');
+    const memberCount = rosterWhole ? members.rows.length : group.memberCount;
+
     const pageHeader = (
         <>
             <PageHeader
                 testID="team-group-header"
                 alwaysShowTitle
-                title={group.name}
-                description={group.description ?? undefined}
+                title={groupName ?? t('common.unavailable')}
+                description={group.description === null ? undefined : groupDescription ?? t('common.unavailable')}
                 leading={(
-                    <PageHeaderMarkSlot>
-                        <Icon name="users" size={22} color={theme.colors.text.secondary} />
-                    </PageHeaderMarkSlot>
+                    <PageHeaderMarkIcon name="users" />
                 )}
                 meta={[
                     { key: 'team', text: context.team.name },
@@ -982,28 +1165,26 @@ const GroupDetail = React.memo(function GroupDetail(props: Readonly<{
                     {
                         key: 'members',
                         testID: 'team-group-member-count',
-                        text: t('teams.groups.memberCount', { count: group.memberCount }),
+                        // An archived Group's effective membership is zero by contract; its kept members return
+                        // on restore, so the fact says that rather than "0 members".
+                        text: archived
+                            ? t('teams.groups.archivedMemberCount')
+                            : t('teams.groups.memberCount', { count: memberCount }),
                     },
                     ...(managedBy ? [{ key: 'managed', text: managedBy }] : []),
                 ]}
             />
-            {props.header}
+            {props.renderHeader(pageReads)}
         </>
     );
 
     return (
-        <VirtualizedList
+        <VirtualizedItemList
             testID="team-group-detail-virtualized-list"
             data={rows}
             keyExtractor={(item) => item.key}
             renderItem={renderRow}
             ListHeaderComponent={pageHeader}
-            style={{
-                flex: 1,
-                backgroundColor: theme.colors.surface.base,
-                ...(Platform.OS === 'web' ? { minHeight: 0 } : {}),
-            }}
-            contentContainerStyle={{ paddingBottom: bottomPadding }}
             initialNumToRender={6}
             maxToRenderPerBatch={4}
             windowSize={7}
@@ -1026,7 +1207,7 @@ export const TeamGroupDetailScreen = React.memo(function TeamGroupDetailScreen(p
             presentation="virtualized-list"
             childRendersHeader
         >
-            {(context, header) => <GroupDetail context={context} groupId={props.groupId} header={header} />}
+            {(context, _header, renderHeader) => <GroupDetail context={context} groupId={props.groupId} renderHeader={renderHeader} />}
         </TeamSection>
     );
 });

@@ -1,4 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
+import { CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION, buildAccountStoredContentCompatibilitySocketAuthV1 } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
+import { createFakeSocket } from '@/app/api/testkit/socketHarness';
+import { evaluateAccountStoredContentSocketCompatibility, writeAccountStoredContentCompatibilityForSocket } from '@/app/clientCompatibility/accountStoredContentCompatibility';
+import type { ClientConnection } from '@/app/events/eventPayloadTypes';
 
 import { inTxPostgresControlStatementMock, installDbModuleMock } from "../api/testkit/dbMocks";
 
@@ -49,6 +56,107 @@ describe("markAccountChanged", () => {
     afterEach(() => {
         process.env.HAPPIER_DB_PROVIDER = originalDbProvider;
         eventRouter.clearIo();
+    });
+
+    it('retains every changed Review finding when Artifact publications coalesce', async () => {
+        process.env.HAPPIER_DB_PROVIDER = 'sqlite';
+        let hint: unknown;
+        let seq = 0;
+        const tx = {
+            artifact: { findUnique: vi.fn(async () => ({ kind: deriveArtifactStoredKindV1({ kind: REVIEW_ARTIFACT_KIND_V1 }) })) },
+            account: { update: vi.fn(async () => ({ seq: ++seq })) },
+            accountChange: {
+                findUnique: vi.fn(async () => hint === undefined ? null : { hint }),
+                upsert: vi.fn(async (input: { update: { hint: unknown } }) => { hint = input.update.hint; return {}; }),
+            },
+        };
+        const first = { commentId: 'finding-a', serverRevision: 2, state: 'dismissed', reviewTriageStatus: 'reject' };
+        const second = { commentId: 'finding-b', serverRevision: 1, state: 'open' };
+        const publication = (changes: unknown[]) => ({ artifactKinds: [deriveArtifactStoredKindV1({ kind: REVIEW_ARTIFACT_KIND_V1 })], reviewComments: { v: 1, changes } });
+        await runMarkAccountChanged(tx, { accountId: 'a1', kind: 'artifact', entityId: 'review-1', hint: publication([first]) });
+        await runMarkAccountsChanged(tx, { accountIds: ['a1'], kind: 'artifact', entityId: 'review-1', hint: publication([second]) });
+        expect(hint).toEqual(publication([first, second]));
+    });
+
+    it.each(['covered-only', 'covered-first', 'uncovered-first'] as const)(
+        'retains a viewer wake when any coalesced publication is uncovered (%s)', async order => {
+            process.env.HAPPIER_DB_PROVIDER = 'postgres';
+            let cursor = 0;
+            const tx = { ...inTxPostgresControlStatementMock, $queryRawUnsafe: async (query: string) =>
+                query.includes('INSERT INTO "AccountChange"') ? [{ cursor: ++cursor }] : [] };
+            transaction.mockImplementationOnce(async fn => fn(tx));
+            const sockets = ['session-scoped', 'machine-scoped'].map(kind => {
+                const socket = Object.assign(createFakeSocket({ id: kind }), { data: {} });
+                writeAccountStoredContentCompatibilityForSocket(socket,
+                    evaluateAccountStoredContentSocketCompatibility(buildAccountStoredContentCompatibilitySocketAuthV1(
+                        CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION)));
+                const connection: ClientConnection = kind === 'session-scoped'
+                    ? { connectionType: kind, userId: 'a1', sessionId: 's1', socket: socket as unknown as ClientConnection['socket'] }
+                    : { connectionType: 'machine-scoped', userId: 'a1', machineId: 'm1', socket: socket as unknown as ClientConnection['socket'] };
+                eventRouter.addConnection('a1', connection);
+                return { socket, connection };
+            });
+            try {
+                const { inTx } = await import('@/storage/inTx');
+                const { markAccountChanged, markAccountsChanged } = await import('./markAccountChanged');
+                await inTx(async transactionTx => {
+                    const covered = () => markAccountsChanged(transactionTx, { accountIds: ['a1'], kind: 'session',
+                        entityId: 's1', hint: { lastMessageSeq: 1 }, currentViewForAccount: () => true });
+                    const uncovered = () => markAccountChanged(transactionTx, { accountId: 'a1', kind: 'machine', entityId: 'm1' });
+                    if (order === 'uncovered-first') { await uncovered(); await covered(); }
+                    else { await covered(); await (order === 'covered-only' ? covered() : uncovered()); }
+                });
+                expect(sockets[0]!.socket.emit.mock.calls.map(([, payload]) => UpdateContainerSchema.parse(payload).body.t))
+                    .toEqual(order === 'covered-only' ? [] : ['account-change']);
+                expect(sockets[1]!.socket.emit.mock.calls.map(([, payload]) => UpdateContainerSchema.parse(payload).body.t))
+                    .toEqual(['account-change']);
+            } finally { for (const { connection } of sockets) eventRouter.removeConnection('a1', connection); }
+        });
+
+    it.each([
+        ['sqlite', 'read-first'], ['sqlite', 'resource-first'],
+        ['postgres', 'read-first'], ['postgres', 'resource-first'],
+    ] as const)('unions Discussion read-state and resource hints through point and batch publication (%s, %s)', async (provider, order) => {
+        process.env.HAPPIER_DB_PROVIDER = provider;
+        let hint: unknown;
+        let seq = 0;
+        const tx = {
+            ...(provider === 'postgres' ? { $queryRawUnsafe: vi.fn(async (query: string, ...values: unknown[]) => {
+                if (!query.includes('INSERT INTO "AccountChange"')) return [];
+                hint = JSON.parse(String(values[4]));
+                return [{ cursor: ++seq }];
+            }) } : {}),
+            account: { update: vi.fn(async () => ({ seq: ++seq })) },
+            accountChange: {
+                findUnique: vi.fn(async () => hint === undefined ? null : { hint }),
+                upsert: vi.fn(async (input: { update: { hint: unknown } }) => { hint = input.update.hint; return {}; }),
+            },
+        };
+        const readState = { v: 1, discussions: true, changes: { readState: true } };
+        const resource = { v: 1, discussions: true, changes: { resource: true } };
+        const first = order === 'read-first' ? readState : resource;
+        const second = order === 'read-first' ? resource : readState;
+        await runMarkAccountChanged(tx, { accountId: 'a1', kind: 'discussion', entityId: 'd1', hint: first });
+        expect(hint).toEqual(first);
+        await runMarkAccountsChanged(tx, { accountIds: ['a1'], kind: 'discussion', entityId: 'd1', hint: second });
+        expect(hint).toEqual({ v: 1, discussions: true, changes: { readState: true, resource: true } });
+        await runMarkAccountChanged(tx, { accountId: 'a1', kind: 'discussion', entityId: 'd1', hint: readState });
+        expect(hint).toEqual({ v: 1, discussions: true, changes: { readState: true, resource: true } });
+    });
+
+    it.each([null, { v: 1, discussions: true }, { v: 1, discussions: true, changes: { future: true } }])('never narrows an unknown retained Discussion change to read-state only (%j)', async retained => {
+        process.env.HAPPIER_DB_PROVIDER = 'sqlite';
+        let hint: unknown = retained;
+        const tx = {
+            account: { update: vi.fn(async () => ({ seq: 2 })) },
+            accountChange: {
+                findUnique: vi.fn(async () => ({ hint })),
+                upsert: vi.fn(async (input: { update: { hint: unknown } }) => { hint = input.update.hint; return {}; }),
+            },
+        };
+        await runMarkAccountChanged(tx, { accountId: 'a1', kind: 'discussion', entityId: 'd1',
+            hint: { v: 1, discussions: true, changes: { readState: true } } });
+        expect(hint).toEqual({ v: 1, discussions: true, changes: { readState: true, resource: true } });
     });
 
     it.each([{ settingsVersion: 7 }, { username: true }])('replaces retained legacy connected service hints on ordinary self writes (%j)', async next => {
@@ -169,7 +277,8 @@ describe("markAccountChanged", () => {
             },
         };
 
-        eventRouter.setIo({ to: vi.fn(() => ({ emit: vi.fn() })) } as any);
+        const emit = vi.fn();
+        eventRouter.setIo({ to: () => ({ emit, disconnectSockets: vi.fn() }) });
         const cursor = await runMarkAccountChanged(tx, {
             accountId: "a1",
             kind: "session",
@@ -181,6 +290,37 @@ describe("markAccountChanged", () => {
         expect(tx.$queryRawUnsafe).toHaveBeenCalled();
         expect(tx.account.update).not.toHaveBeenCalled();
         expect(tx.accountChange.upsert).not.toHaveBeenCalled();
+        expect(UpdateContainerSchema.parse(emit.mock.calls[0][1]).body).toEqual({
+            t: "account-change", changeKinds: ["session"], entityIds: ["s1"], sessionSystemRecords: [],
+        });
+    });
+
+    it("carries every PostgreSQL Session-set identity only to its allocated Account audience", async () => {
+        process.env.HAPPIER_DB_PROVIDER = "postgres";
+        const tx = { $queryRawUnsafe: vi.fn().mockResolvedValue([
+            { accountId: "a2", cursor: 24 }, { accountId: "a1", cursor: 12 }, { accountId: "a1", cursor: 11 },
+        ]) };
+        const deliveries: Array<{ room: string | string[]; seq: number; body: unknown }> = [];
+        eventRouter.setIo({ to: room => ({ disconnectSockets: vi.fn(), emit: (_event, payload) => {
+            const update = UpdateContainerSchema.parse(payload);
+            deliveries.push({ room, seq: update.seq, body: update.body });
+        } }) });
+        transaction.mockImplementationOnce(async fn => fn({ ...inTxPostgresControlStatementMock, ...tx }));
+        const { inTx } = await import("@/storage/inTx");
+        const { markSessionAccountsChanged } = await import("./markAccountChanged");
+        const publications = await inTx(transactionTx => markSessionAccountsChanged(transactionTx, new Map([
+            ["s1", ["a2", "a1", "a1"]], ["s2", ["a1"]],
+        ])));
+        expect(publications.map(publication => ({ accountId: publication.accountId, cursor: publication.resolveCursor() })))
+            .toEqual([{ accountId: "a1", cursor: 11 }, { accountId: "a1", cursor: 12 }, { accountId: "a2", cursor: 24 }]);
+        expect(deliveries).toEqual([
+            { room: "account-stored-content-v3:a1", seq: 12,
+                body: { t: "account-change", changeKinds: ["session"], entityIds: ["s1", "s2"],
+                    sessionSystemRecords: [{ sessionId: "s1" }, { sessionId: "s2" }] } },
+            { room: "account-stored-content-v3:a2", seq: 24,
+                body: { t: "account-change", changeKinds: ["session"], entityIds: ["s1"],
+                    sessionSystemRecords: [{ sessionId: "s1" }] } },
+        ]);
     });
 
     it("falls back to the Prisma update + upsert path outside the postgres raw fast path", async () => {
@@ -191,7 +331,8 @@ describe("markAccountChanged", () => {
                 update: vi.fn().mockResolvedValue({ seq: 7 }),
             },
             accountChange: {
-                upsert: vi.fn().mockResolvedValue({}),
+                findUnique: vi.fn().mockResolvedValue(null),
+                upsert: vi.fn().mockResolvedValue({ hint: null }),
             },
         };
 
@@ -215,6 +356,7 @@ describe("markAccountChanged", () => {
             where: {
                 accountId_kind_entityId: { accountId: "a1", kind: "session", entityId: "s1" },
             },
+            select: { hint: true },
             create: {
                 accountId: "a1",
                 kind: "session",
@@ -222,34 +364,26 @@ describe("markAccountChanged", () => {
                 sessionId: "s1",
                 cursor: 7,
                 changedAt: expect.any(Date),
-                hint: { lastMessageSeq: 123 },
+                hint: { lastMessageSeq: 123, followReceiverAvailabilityChanged: false },
             },
             update: {
                 sessionId: "s1",
                 cursor: 7,
                 changedAt: expect.any(Date),
-                hint: { lastMessageSeq: 123 },
+                hint: { lastMessageSeq: 123, followReceiverAvailabilityChanged: false },
             },
         });
     });
 
-    it("keeps a retained full Collection reread broad in the Prisma fallback", async () => {
+    it("preserves the prior Collection cursor for replay in the Prisma fallback", async () => {
         process.env.HAPPIER_DB_PROVIDER = "sqlite";
-        const existingHint = {
-            pluginDomain: "dataCollection",
-            pluginId: "example.tasks",
-            collectionId: "tasks",
-            contractDigest: "a".repeat(43),
-            revision: 4,
-            full: true,
-        };
         const tx: any = {
             account: {
                 update: vi.fn().mockResolvedValue({ seq: 7 }),
             },
             accountChange: {
-                findUnique: vi.fn().mockResolvedValue({ hint: existingHint }),
-                upsert: vi.fn().mockResolvedValue({}),
+                findUnique: vi.fn().mockResolvedValue({ cursor: 6 }),
+                upsert: vi.fn().mockResolvedValue({ hint: null }),
             },
         };
 
@@ -275,7 +409,7 @@ describe("markAccountChanged", () => {
                     entityId: "pluginDomain/example.tasks/data-collection/tasks",
                 },
             },
-            select: { hint: true },
+            select: { cursor: true },
         });
         expect(tx.accountChange.upsert).toHaveBeenCalledWith(expect.objectContaining({
             create: expect.objectContaining({
@@ -285,7 +419,8 @@ describe("markAccountChanged", () => {
                     collectionId: "tasks",
                     contractDigest: "b".repeat(43),
                     revision: 5,
-                    full: true,
+                    rowIds: ["task-1"],
+                    previousCollectionCursor: 6,
                 },
             }),
             update: expect.objectContaining({
@@ -295,7 +430,8 @@ describe("markAccountChanged", () => {
                     collectionId: "tasks",
                     contractDigest: "b".repeat(43),
                     revision: 5,
-                    full: true,
+                    rowIds: ["task-1"],
+                    previousCollectionCursor: 6,
                 },
             }),
         }));
@@ -309,7 +445,7 @@ describe("markAccountChanged", () => {
                 update: vi.fn().mockResolvedValue({ seq: 8 }),
             },
             accountChange: {
-                upsert: vi.fn().mockResolvedValue({}),
+                upsert: vi.fn().mockResolvedValue({ hint: null }),
             },
         };
 
@@ -325,6 +461,7 @@ describe("markAccountChanged", () => {
             where: {
                 accountId_kind_entityId: { accountId: "a1", kind: "pet", entityId: "pet-package-1" },
             },
+            select: { hint: true },
             create: {
                 accountId: "a1",
                 kind: "pet",
@@ -361,7 +498,7 @@ describe("markAccountChanged", () => {
                 update: vi.fn().mockResolvedValue({ seq: 9 }),
             },
             accountChange: {
-                upsert: vi.fn().mockResolvedValue({}),
+                upsert: vi.fn().mockResolvedValue({ hint: null }),
             },
         };
 
@@ -393,40 +530,10 @@ describe("markAccountChanged", () => {
         expect(tx.accountChange.upsert).not.toHaveBeenCalled();
     });
 
-    it("preserves each Session recipient hint and foreign key in an ordered audience", async () => {
-        process.env.HAPPIER_DB_PROVIDER = "sqlite";
-        const changes: Array<{ accountId: string; sessionId: string; hint: unknown; cursor: number }> = [];
-        const tx = {
-            session: { findUnique: vi.fn(async () => ({ id: "session-1" })) },
-            account: {
-                update: vi.fn(async ({ where }: { where: { id: string } }) => ({ seq: where.id === "a1" ? 11 : 24 })),
-                updateMany: vi.fn(async () => ({ count: 2 })),
-                findMany: vi.fn(async () => [{ id: "a1", seq: 11 }, { id: "a2", seq: 24 }]),
-            },
-            accountChange: {
-                findMany: vi.fn(async () => []),
-                deleteMany: vi.fn(async () => ({ count: 0 })),
-                createMany: vi.fn(async ({ data }: { data: typeof changes }) => { changes.push(...data); }),
-                upsert: vi.fn(async ({ create }: { create: typeof changes[number] }) => { changes.push(create); }),
-            },
-        };
-
-        const cursors = await runMarkAccountsChanged(tx, {
-            accountIds: ["a2", "a1", "a2"],
-            kind: "session",
-            entityId: "session-1",
-            hintForAccount: accountId => ({ sharedMetadataVersion: accountId === "a1" ? 3 : 5 }),
-        });
-
-        expect(cursors).toEqual([{ accountId: "a1", cursor: 11 }, { accountId: "a2", cursor: 24 }]);
-        expect(changes).toEqual([
-            expect.objectContaining({ accountId: "a1", sessionId: "session-1", hint: { sharedMetadataVersion: 3 }, cursor: 11 }),
-            expect.objectContaining({ accountId: "a2", sessionId: "session-1", hint: { sharedMetadataVersion: 5 }, cursor: 24 }),
-        ]);
-    });
-
     it("publishes one Account projection change to a recipient set with bounded database operations", async () => {
         process.env.HAPPIER_DB_PROVIDER = "sqlite";
+        const emit = vi.fn();
+        eventRouter.setIo({ to: () => ({ emit, disconnectSockets: vi.fn() }) });
         const tx: any = {
             $executeRawUnsafe: vi.fn().mockResolvedValue(2),
             account: {
@@ -459,6 +566,10 @@ describe("markAccountChanged", () => {
                 expect.objectContaining({ accountId: "a1", kind: "account", entityId: "teams", cursor: 11 }),
                 expect.objectContaining({ accountId: "a2", kind: "account", entityId: "teams", cursor: 24 }),
             ],
+        });
+        expect(emit).toHaveBeenCalledTimes(2);
+        for (const [, payload] of emit.mock.calls) expect(UpdateContainerSchema.parse(payload).body).toEqual({
+            t: "account-change", changeKinds: ["account"], entityIds: ["teams"],
         });
     });
 

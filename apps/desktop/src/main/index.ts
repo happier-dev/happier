@@ -1,14 +1,13 @@
-import { app, BrowserWindow, dialog, ipcMain, protocol, safeStorage, shell, type IpcMainInvokeEvent } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, protocol, safeStorage, shell, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron';
 import { join } from 'node:path';
 
 import {
     BRIDGE_CHANNELS,
-    isNotImplementedError,
     type BridgeCallbackMessage,
     type BridgeInvokeRequest,
 } from '../shared/bridge';
-import { describeRequestTarget } from './commands/httpPlugin';
 import { ElectronDesktopFiles } from './commands/desktopFiles';
+import { HttpTransportState } from './commands/httpTransport';
 import { resolveHsetupPath } from './commands/hsetupPath';
 import { ElectronIrohTunnelService } from './commands/irohTunnel';
 import { createCommandRegistry, describeNotImplemented, runCommand, type WindowMode } from './commands/registry';
@@ -16,11 +15,11 @@ import { ElectronSecureStorage } from './commands/secureStorage';
 import { ElectronSystemTasks } from './commands/systemTasks';
 import type { CommandArgs, CommandContext } from './commands/types';
 import { DesktopEventBus } from './ipc/eventBus';
-import { InvokeLog } from './ipc/invokeLog';
 import { createLoginItemWriter } from './loginItem';
 import { createMainWindow, presentMainWindow } from './mainWindow';
 import { UI_WEB_BUNDLE_DIR } from './paths';
 import { DesktopQuitLifecycle } from './quitLifecycle';
+import { DesktopWindowChrome } from './windowChrome';
 import {
     BUNDLE_ORIGIN,
     BUNDLE_SCHEME,
@@ -28,6 +27,7 @@ import {
     createBundleResponder,
 } from './renderer/bundleProtocol';
 import { encodeRuntimeConfigArgument, readRuntimeConfigFromEnvironment } from './renderer/runtimeConfig';
+import { assertRendererSender } from './renderer/security';
 
 /** Dev serves the renderer from the Expo dev server; production serves the exported web bundle. */
 const DEV_RENDERER_URL = 'http://localhost:8081';
@@ -36,8 +36,11 @@ function isDevMode(): boolean {
     return (process.env.HAPPIER_DESKTOP_MODE ?? '').trim().toLowerCase() === 'dev';
 }
 
+const rendererUrl = resolveRendererUrl();
+
 const eventBus = new DesktopEventBus();
-const invokeLog = InvokeLog.fromEnvironment();
+const httpTransport = new HttpTransportState();
+const windowChrome = new DesktopWindowChrome({ userDataPath: () => app.getPath('userData') });
 
 let mainWindow: BrowserWindow | null = null;
 let windowMode: WindowMode = 'main';
@@ -81,6 +84,9 @@ const desktopFiles = new ElectronDesktopFiles({
 
 const registry = createCommandRegistry({
     eventBus,
+    httpTransport,
+    getAppVersion: () => app.getVersion(),
+    windowChrome,
     quitLifecycle: {
         finishShutdown: (outcome) => quitLifecycle?.finishShutdown(outcome),
         rendererListening: (eventName) => quitLifecycle?.rendererListening(eventName),
@@ -124,26 +130,17 @@ function buildCommandContext(event: IpcMainInvokeEvent): CommandContext {
 }
 
 ipcMain.handle(BRIDGE_CHANNELS.invoke, async (event, request: BridgeInvokeRequest) => {
+    assertRendererSender(event, mainWindow, rendererUrl);
     const command = String(request?.command ?? '');
     const args: CommandArgs = request?.args ?? {};
-    const at = new Date().toISOString();
-    const argKeys = Object.keys(args);
-    const target = describeRequestTarget(args);
-    const base = { at, command, argKeys, ...(target ? { target } : {}) };
-
     try {
         const outcome = await runCommand(registry, command, args, buildCommandContext(event));
         if (outcome.kind === 'not-implemented') {
-            invokeLog.record({ ...base, outcome: 'not-implemented', knownToTauriTarget: outcome.known });
             throw new Error(describeNotImplemented(outcome));
         }
-        invokeLog.record({ ...base, outcome: 'implemented' });
         return outcome.value;
     } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        if (!isNotImplementedError(message)) {
-            invokeLog.record({ ...base, outcome: 'failed', error: message });
-        }
         // The Tauri seam surfaces command errors as string rejections; keep that shape.
         throw new Error(message);
     }
@@ -153,14 +150,15 @@ function resolveRendererUrl(): string {
     return isDevMode() ? DEV_RENDERER_URL : `${BUNDLE_ORIGIN}/`;
 }
 
-async function openMainWindow(): Promise<void> {
-    const url = resolveRendererUrl();
+async function openMainWindow(url = rendererUrl): Promise<void> {
     const runtimeConfig = readRuntimeConfigFromEnvironment();
     if (runtimeConfig !== null) {
         console.log(`[boot] runtime config ${JSON.stringify(runtimeConfig)}`);
     }
     const window = createMainWindow({
         eventBus,
+        windowChrome,
+        rendererUrl,
         preloadArguments: runtimeConfig === null ? [] : [encodeRuntimeConfigArgument(runtimeConfig)],
     });
     mainWindow = window;
@@ -185,6 +183,36 @@ async function openMainWindow(): Promise<void> {
     await window.loadURL(url);
 }
 
+async function reloadWithoutCustomCss(): Promise<void> {
+    const { withThemeCssRecovery } = await import('@happier-dev/protocol/themeCssLaunch');
+    const href = withThemeCssRecovery(rendererUrl, true);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+        await mainWindow.loadURL(href);
+    } else {
+        await openMainWindow(href);
+    }
+}
+
+function installApplicationMenu(): void {
+    const menu: MenuItemConstructorOptions[] = [
+        ...(process.platform === 'darwin' ? [{ role: 'appMenu' as const }] : []),
+        { role: 'fileMenu' },
+        { role: 'editMenu' },
+        { label: 'View', submenu: [
+            { role: 'reload' }, { role: 'forceReload' },
+            { id: 'reload-without-custom-css', label: 'Reload without custom CSS', click: async () => {
+                await reloadWithoutCustomCss().catch(error => console.error('[window] CSS recovery reload failed', error));
+            } },
+            { role: 'toggleDevTools' }, { type: 'separator' },
+            { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { type: 'separator' },
+            { role: 'togglefullscreen' },
+        ] },
+        { role: 'windowMenu' },
+        { role: 'help' },
+    ];
+    Menu.setApplicationMenu(Menu.buildFromTemplate(menu));
+}
+
 if (!app.requestSingleInstanceLock()) {
     app.quit();
 } else {
@@ -197,6 +225,7 @@ if (!app.requestSingleInstanceLock()) {
     quitLifecycle = new DesktopQuitLifecycle({
         app,
         eventBus,
+        releaseHttpRequests: senderId => httpTransport.releaseSender(senderId),
         ensureMainWindow: async () => {
             await app.whenReady();
             if (!mainWindow || mainWindow.isDestroyed()) await openMainWindow();
@@ -223,6 +252,7 @@ if (!app.requestSingleInstanceLock()) {
         console.log(`[boot] dev=${isDevMode()}, bundle ${UI_WEB_BUNDLE_DIR}`);
         const respond = createBundleResponder(UI_WEB_BUNDLE_DIR);
         protocol.handle(BUNDLE_SCHEME, (request) => respond(request.url));
+        installApplicationMenu();
         await openMainWindow();
     });
 }

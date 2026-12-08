@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
-import { cp, mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
+import { sanitizeStackTestRunnerEnv } from './utils/test/test_env.mjs';
 import { fileURLToPath } from 'node:url';
 
 const SELF_HOST_INSTALL_TIMEOUT_MS = 420_000;
 
-import { commandExists, extractBinaryFromArtifact, reserveLocalhostPort, run, waitForHealth } from './self_host_service_e2e_harness.mjs';
+import { commandExists, extractBinaryFromArtifact, reserveLocalhostPort, run, stageExtractedBinaryPayload, waitForHealth } from './self_host_service_e2e_harness.mjs';
 
 function currentTarget() {
   if (process.platform !== 'win32') return '';
@@ -107,13 +108,12 @@ test(
     const logDir = join(sandboxDir, 'logs');
     await mkdir(binDir, { recursive: true });
 
-    const hstackPath = join(binDir, 'hstack.exe');
-    await cp(extractedHstack.binaryPath, hstackPath);
+    const hstackPath = await stageExtractedBinaryPayload(extractedHstack.binaryPath, binDir);
 
     const serviceName = `happier-server-e2e-${Date.now().toString(36).slice(-6)}`;
     const serverPort = await reserveLocalhostPort();
     const commonEnv = {
-      PATH: process.env.PATH ?? '',
+      ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: sandboxDir }),
       HAPPIER_SELF_HOST_INSTALL_ROOT: installRoot,
       HAPPIER_SELF_HOST_BIN_DIR: binDir,
       HAPPIER_SELF_HOST_CONFIG_DIR: configDir,

@@ -1,24 +1,19 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 
 import { PageHeader } from '@/components/ui/layout/PageHeader';
-import { GlassSurface } from '@/components/ui/glass/GlassSurface';
+import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
 import { Icon } from '@/components/ui/icons/Icon';
-import { FLOATING_OVERLAY_METRICS } from '@/components/ui/overlays/floatingOverlayMetrics';
-import { resolveThemeSurfaceBorderStyle } from '@/components/ui/surfaces/resolveThemeHairlineBorderStyle';
-import { SurfaceRim } from '@/components/ui/surfaces/SurfaceRim';
-import { surfaceUsesRim } from '@/components/ui/surfaces/surfaceEdgeTreatment';
-import { resolveThemeRaisedEdge } from '@/components/ui/surfaces/themeRaisedEdge';
-import { shadowLevelStyle } from '@/shadowElevation';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
-import { useFloatingChromeClearance } from '@/components/ui/layout/useFloatingChromeClearance';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
+import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { t } from '@/text';
 
@@ -27,6 +22,7 @@ import {
   type ManagedReceiptModel,
 } from './MachineConfigurationReceipt';
 import { ManagedReceiptPageLayout } from './ManagedReceiptPageLayout';
+import { ManagedScopeRow } from './ManagedScopeRow';
 import { useLiveValue, useLiveValueChannel, type LiveValueChannel } from './liveValueChannel';
 
 /** What the phone's sticky bar says about the draft: its price (or "No bill") and the choices in one line. */
@@ -34,6 +30,14 @@ export type ManagedConfiguratorSummary = Readonly<{
   value: string;
   unit: string;
   spec: string;
+}>;
+
+export type ManagedConfiguratorBlocker = Readonly<{
+  kind: 'needsApp';
+  title: string;
+  /** Why, in the person's words, so the page still says what stands between them and Create. */
+  reason?: string;
+  action: Readonly<{ label: string; onPress(): void }>;
 }>;
 
 /**
@@ -50,20 +54,84 @@ export const ManagedMachineConfigurator = React.memo(
       /** The page's one-sentence purpose; a phone shows the title only (lab m-config Ap). */
       description?: string;
       mark: React.ReactNode;
-      /** The page scope ("Managed from" chip), in the header's actions slot. */
+      /** The page scope ("Managed from" chip): the header's actions slot, or its own row on a phone. */
       actions?: React.ReactNode;
       children: React.ReactNode;
       receipt: ManagedReceiptModel;
       summary: ManagedConfiguratorSummary;
+      /** The owning model's next step, drawn in the form column by the surface owner. */
+      blocker?: ManagedConfiguratorBlocker;
       compact: boolean;
+      /**
+       * Nothing is left to choose (a delegated preset's review): the receipt is the page body at every width, with its
+       * own Create, instead of an aside beside an empty column or a summary bar over an empty phone page (TH MB-4).
+       */
+      receiptIsBody?: boolean;
+      /**
+       * Authored inside a sheet (Machine Isolation's add flow, lab add frame): one column, the receipt's facts and
+       * rename at its foot, and its Save and the way out published as the sheet's footer through this setter.
+       */
+      sheetFooter?: (footer: React.ReactNode | null) => void;
+      /** A flow sheet's step: the sheet's question head is the title and the body is the step's fields alone (lab o-2). */
+      flowStep?: boolean;
       testID: string;
     }>,
   ) {
     const channel = useLiveValueChannel(props.receipt);
+    const { sheetFooter, testID } = props;
+    React.useEffect(() => {
+      if (!sheetFooter) return;
+      // One footer element per sheet: it reads the live receipt, so the sheet's chrome is published once.
+      sheetFooter(<ReceiptSheetFooter channel={channel} testID={testID} />);
+      return () => sheetFooter(null);
+    }, [sheetFooter, channel, testID]);
+    const sheetReceipt = React.useMemo(() => sheetFooter ? { ...props.receipt, primary: undefined, secondary: undefined } : null,
+      [sheetFooter, props.receipt]);
     const receiptSheet = React.useRef<string | null>(null);
     React.useEffect(() => () => {
       if (receiptSheet.current) Modal.hide(receiptSheet.current);
     }, []);
+    // While something blocks the page, its one line and action are the form column: choices that could not be
+    // used are not drawn (R8-9). The receipt keeps its disabled Create and says the same reason.
+    const form = props.blocker ? (
+      <ItemGroup surface="none">
+        <SurfaceStateCard
+          testID={`${props.testID}.blocker`}
+          kind="unavailable"
+          size="line"
+          title={props.blocker.title}
+          reason={props.blocker.reason}
+          action={{ ...props.blocker.action, testID: `${props.testID}.blocker.action` }}
+        />
+      </ItemGroup>
+    ) : props.children;
+    if (sheetReceipt && props.flowStep) {
+      // A flow sheet's step: the sheet's question head is the title and its footer the primary, so the body is the
+      // step's own fields on the sheet, in the flow's rhythm, with no page header, scope row or receipt card.
+      return <View testID={props.testID} style={styles.flowBody}>{form}</View>;
+    }
+    if (sheetReceipt) {
+      return (
+        <ItemList testID={props.testID}>
+          <PageHeader title={props.title} description={props.description} leading={props.mark} actions={props.actions} />
+          {form}
+          <ItemGroup surface="none">
+            <MachineConfigurationReceipt model={sheetReceipt} testID={`${props.testID}.receipt`} />
+          </ItemGroup>
+        </ItemList>
+      );
+    }
+    if (props.receiptIsBody) {
+      return (
+        <ItemList testID={props.testID}>
+          <PageHeader title={props.title} description={props.description} leading={props.mark} actions={props.actions} />
+          {form}
+          <ItemGroup surface="none">
+            <MachineConfigurationReceipt model={props.receipt} testID={`${props.testID}.receipt`} />
+          </ItemGroup>
+        </ItemList>
+      );
+    }
     if (!props.compact) {
     return (
       <ManagedReceiptPageLayout
@@ -72,7 +140,7 @@ export const ManagedMachineConfigurator = React.memo(
         compact={false}
         testID={props.testID}
       >
-        {props.children}
+        {form}
       </ManagedReceiptPageLayout>
     );
   }
@@ -83,9 +151,10 @@ export const ManagedMachineConfigurator = React.memo(
             title={props.title}
             description={props.description}
             leading={props.mark}
-            actions={props.actions}
           />
-          {props.children}
+          {/* The header folds its actions into the navigation overflow on a phone; the scope stays in view as its own row. */}
+          {props.actions ? <ManagedScopeRow testID={`${props.testID}.scope`} chip={props.actions} /> : null}
+          {form}
         </ItemList>
         <SummaryBar
           summary={props.summary}
@@ -109,17 +178,11 @@ function SummaryBar(
     testID: string;
   }>,
 ) {
-  const insets = useSafeAreaInsets();
   const { theme } = useUnistyles();
-  // The phone's floating tab bar covers the page's bottom by its measured height: the bar stands above it,
-  // as a pinned page bar does, and above the system safe area where no such chrome overlays the page.
-  const chromeClearance = useFloatingChromeClearance();
-  const bottomClearance = chromeClearance > 0 ? theme.space.s12 + chromeClearance : Math.max(insets.bottom, 12);
-  // A floating, inset bar (lab m-config Ap): it stands on the floating material and rim, like every
-  // surface that floats over the page, and its summary says it opens the receipt.
+  // The page's pinned bar owns the floating tab bar's clearance and the safe area; its summary says it opens the receipt.
   return (
-    <View testID={`${props.testID}.frame`} style={[styles.barFrame, { marginBottom: bottomClearance }]}>
-      <GlassSurface surfaceGroup="floating" style={styles.bar}>
+    <PagePinnedBar testID={`${props.testID}.frame`}>
+      <View style={styles.bar}>
         <HappierPressable
           testID={props.testID}
           accessibilityRole="button"
@@ -161,9 +224,27 @@ function SummaryBar(
             onPress={props.primary.onPress}
           />
         ) : null}
-        <SurfaceRim role="floating" radius={FLOATING_OVERLAY_METRICS.radiusPx} border="modal" />
-      </GlassSurface>
-    </View>
+      </View>
+    </PagePinnedBar>
+  );
+}
+
+/** The sheet form's footer: the receipt's way out and its one primary, with why the primary is off as the note. */
+function ReceiptSheetFooter(props: Readonly<{ channel: LiveValueChannel<ManagedReceiptModel>; testID: string }>) {
+  const model = useLiveValue(props.channel);
+  const primary = model.primary;
+  return (
+    <ModalCardFooterActions note={primary?.footnote ?? null} noteTestID={`${props.testID}.footer-note`}>
+      {(model.secondary ?? []).map(action => (
+        // A quiet action (Back, Save as a preset) reads as text beside the one primary (flow sheet footer grammar).
+        <RoundButton key={action.testID ?? action.label} testID={action.testID} size="normal" display={action.tone === 'text' ? 'ghost' : 'secondary'}
+          title={action.label} disabled={action.disabled} loading={action.loading} onPress={action.onPress} />
+      ))}
+      {primary ? (
+        <RoundButton testID={primary.testID} size="normal" title={primary.label} disabled={primary.disabled}
+          loading={primary.loading} onPress={primary.onPress} />
+      ) : null}
+    </ModalCardFooterActions>
   );
 }
 
@@ -185,34 +266,24 @@ function ReceiptSheet(
       phonePresentation: 'sheet',
     });
   }, [setChrome]);
-  return <MachineConfigurationReceipt model={model} testID={props.testID} />;
+  // The sheet is the card: the receipt lies flat on it, keeping its section dividers.
+  return <MachineConfigurationReceipt model={model} surface="flat" testID={props.testID} />;
 }
 
 const styles = StyleSheet.create((theme) => ({
   phone: {
     flex: 1,
   },
+  flowBody: {
+    gap: theme.space.s16,
+  },
   phoneList: {
     flex: 1,
-  },
-  barFrame: {
-    marginHorizontal: theme.space.s12,
-    borderRadius: FLOATING_OVERLAY_METRICS.radiusPx,
-    ...shadowLevelStyle(theme.colors.shadowLevels[2]),
   },
   bar: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: theme.space.s12,
-    paddingHorizontal: theme.space.s16,
-    paddingVertical: theme.space.s10,
-    borderRadius: FLOATING_OVERLAY_METRICS.radiusPx,
-    overflow: 'hidden',
-    ...resolveThemeSurfaceBorderStyle({
-      borderColor: theme.colors.border.modal,
-      edge: resolveThemeRaisedEdge(theme, 'modal'),
-      rim: surfaceUsesRim('floating', theme.dark),
-    }),
   },
   barSummary: {
     flex: 1,

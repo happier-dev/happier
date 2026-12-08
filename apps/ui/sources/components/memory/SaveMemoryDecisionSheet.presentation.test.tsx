@@ -16,6 +16,7 @@ vi.mock('react-native', async () => {
   const { createReactNativeNativeMock } = await import('@/dev/testkit/mocks/reactNative');
   return createReactNativeNativeMock({ platformOS: 'ios' }, {
     useWindowDimensions: () => ({ width: viewport.width, height: 900, scale: 1, fontScale: 1 }),
+    Dimensions: { get: () => ({ width: viewport.width, height: 900, scale: 1, fontScale: 1 }) },
   });
 });
 // Safe-area measurements come from the device SDK; the overlay policy stays real.
@@ -24,7 +25,8 @@ vi.mock('react-native-safe-area-context', () => ({
   initialWindowMetrics: null,
 }));
 
-const { SaveMemoryDecisionSheet, seedMemoryDecisionFromMessage } = await import('./SaveMemoryDecisionSheet');
+const { SaveMemoryDecisionSheet } = await import('./SaveMemoryDecisionSheet');
+const { seedMemoryDecisionFromMessage } = await import('./memoryDecisionSeed');
 afterEach(() => { standardCleanup(); viewport.width = 1440; });
 
 async function open() {

@@ -1,9 +1,12 @@
 import * as React from 'react';
+import { createMachineDiagnosticsFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { installBrowserClipboardBoundary } from '@/dev/testkit/harness/browserClipboardBoundary';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { createDeferred } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 
 const home = createHomeGovernanceHarness();
@@ -16,7 +19,7 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 // Device clipboard is the system boundary. The Action admission and diagnostic exporter stay real.
-vi.mock('@/utils/ui/clipboard', () => ({ setClipboardStringSafe: clipboard.write }));
+vi.mock('expo-clipboard', () => ({ setStringAsync: clipboard.write }));
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () =>
     (await import('@/dev/testkit/mocks/serverScopedRpc')).createServerScopedMachineRpcBoundaryMock(rpc.machine));
 
@@ -28,7 +31,10 @@ const { SystemStatusView } = await import('../systemStatus/SystemStatusView');
 
 // The package cleanup retires runtimeFetch after each case; each new fixture
 // reclaims its own HTTP boundary before adding the next Home.
-beforeEach(async () => { await home.reset(); });
+beforeEach(async () => {
+    await home.reset();
+    installBrowserClipboardBoundary(async text => { await clipboard.write(text); });
+});
 
 afterEach(async () => {
     (await import('@/sync/domains/machines/reachability/machineReachability')).clearMachineRequestReachabilityForTest();
@@ -36,7 +42,45 @@ afterEach(async () => {
     restoreClock?.(); restoreClock = undefined;
 });
 
-const probePath = '/v1/diagnostics/bug-report-snapshot?lines=50';
+const probePath = '/v1/diagnostics/bug-report-snapshot?lines=50&scope=status';
+
+it('starts one Home probe during the Doctor batch and joins both before reporting', async () => {
+    const serverId = await home.addHome({ name: 'Diagnosis overlap', serverUrl: 'https://diagnosis-overlap.test', accountId: 'alice' });
+    const { getStorage } = await import('@/sync/domains/state/storage');
+    const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    getStorage().getState().applyMachines(['overlap-a', 'overlap-b'].map(id => createMachineFixture({ id, activeAt: Date.now() })),
+        true, { sourceServerId: serverId });
+    // A predecessor Home can ignore the projection and return its ordinary 200 response.
+    const legacyProbePath = '/v1/diagnostics/bug-report-snapshot?lines=50';
+    const legacyReply = { status: 200, body: { logs: { tail: 'legacy private log' } } };
+    home.answer(serverId, legacyProbePath, legacyReply);
+    home.answer(serverId, probePath, legacyReply);
+    const releaseDoctor = createDeferred<void>();
+    rpc.machine.mockImplementation(async () => {
+        await releaseDoctor.promise;
+        return createMachineDiagnosticsFixture();
+    });
+    await renderScreen(<DiagnosisView />);
+    const executor = createDefaultActionExecutor();
+    let pending!: ReturnType<typeof executor.execute>;
+    let completed = false;
+    try {
+        await act(async () => {
+            pending = executor.execute('diagnostics.diagnosis.run', {}, { surface: 'ui', serverId }).then(result => {
+                completed = true;
+                return result;
+            });
+            await waitForHomeGovernance(() => expect(rpc.machine).toHaveBeenCalledTimes(2));
+        });
+        expect(rpc.machine.mock.calls.map(([request]) => request.machineId).sort()).toEqual(['overlap-a', 'overlap-b']);
+        expect([...home.requestsFor(probePath), ...home.requestsFor(legacyProbePath)]).toHaveLength(1);
+        expect(completed).toBe(false);
+    } finally {
+        await act(async () => { releaseDoctor.resolve(); await pending; });
+    }
+    expect(await pending).toMatchObject({ ok: true, result: { status: 'completed' } });
+    expect(JSON.stringify(await pending)).not.toContain('legacy private log');
+});
 
 it.each(['diagnostics.daemons.check', 'diagnostics.diagnosis.run'] as const)('explicitly checks a daemon even after a request marked it unreachable through $0', async actionId => {
     const serverId = await home.addHome({ name: 'Recovery', serverUrl: 'https://daemon-check-recovery.test', accountId: 'alice' });
@@ -50,7 +94,7 @@ it.each(['diagnostics.daemons.check', 'diagnostics.diagnosis.run'] as const)('ex
         createMachineFixture({ id: 'replaced-daemon', activeAt: Date.now(), replacedByMachineId: 'recovering-daemon' }),
     ], true, { sourceServerId: serverId });
     recordMachineRequestFailed({ serverId, accountId: 'alice', machineId: 'recovering-daemon', observedAtMs: Date.now() });
-    rpc.machine.mockImplementation(async () => ({ doctorSnapshot: {
+    rpc.machine.mockImplementation(async () => ({ ...createMachineDiagnosticsFixture(), doctorSnapshot: {
         capturedAt: new Date().toISOString(), machineId: 'recovering-daemon', accountId: 'alice',
         server: { activeServerId: serverId, serverUrl: 'https://daemon-check-recovery.test', publicServerUrl: 'https://daemon-check-recovery.test', webappUrl: 'https://app.test' },
         settings: { activeServerId: serverId, servers: [], knownAccountIds: ['alice'] },
@@ -84,7 +128,7 @@ it('does not disclose a diagnosis after its mounted Account retires', async () =
     home.answer(serverId, probePath, { status: 401, respondAfter: new Promise<void>(resolve => { release = resolve; }) });
     const screen = await renderScreen(<DiagnosisView />);
     // Fail immediately for a missing Action; a held transport is only meaningful once it exists.
-    const { getActionSpec } = await import('@happier-dev/protocol');
+    const { getActionSpec} = await import('@happier-dev/protocol/actions/actionSpecs');
     expect(getActionSpec('diagnostics.diagnosis.run').id).toBe('diagnostics.diagnosis.run');
     const executor = createDefaultActionExecutor();
     let pending!: ReturnType<typeof executor.execute>;
@@ -104,6 +148,7 @@ it('checks the incumbent System status sample through the doctor owner without e
     getStorage().getState().applyMachines(Array.from({ length: 4 }, (_, index) =>
         createMachineFixture({ id: `diagnostic-machine-${index}`, activeAt: Date.now() })), true, { sourceServerId: serverId });
     rpc.machine.mockImplementation(async ({ machineId }: { machineId: string }) => ({
+        ...createMachineDiagnosticsFixture(),
         doctorSnapshot: { capturedAt: new Date().toISOString(), machineId, accountId: 'alice',
             server: { activeServerId: serverId, serverUrl: 'https://daemon-check-action.test',
                 publicServerUrl: 'https://daemon-check-action.test', webappUrl: 'https://app.test' },

@@ -4,10 +4,10 @@ import type { NativeSkillScanV1 } from '@happier-dev/protocol/prompts/library/sk
 import { readSkillFrontmatterV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
 import { computePromptBundleDigestV1 } from '@happier-dev/protocol/prompts/library/promptLibraryDigests';
 import { lstat, readFile, readdir, realpath, stat } from 'node:fs/promises';
-import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { buildPromptBundleBodyFromDirectory } from '@/prompts/assets/shared/promptBundleDirectory';
-import { expandHomeDirPath, isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
+import { canonicalAbsolutePathsEqual, expandHomeDirPath, isCanonicalAbsolutePathInsideRoot, resolveHomeDirFromEnvironment } from '@/utils/path/expandHomeDirPath';
+import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 
 type NativeRoots = PluginAgentSkillsCapabilityV2['nativeRoots'];
 type MaskingScanInput = Readonly<{ purpose?: 'masking'; nativeRoots: NativeRoots; directory?: string | null; home?: string;
@@ -34,6 +34,10 @@ function missing(error: unknown): boolean {
   return Boolean(error && typeof error === 'object' && Reflect.get(error, 'code') === 'ENOENT');
 }
 
+function isAbsentSkillEntry(error: unknown): boolean {
+  return Boolean(error && typeof error === 'object' && ['ENOENT', 'ENOTDIR'].includes(String(Reflect.get(error, 'code'))));
+}
+
 async function resolveContentRoot(path: string, confinementRoot?: string): Promise<string> {
   const contentRoot = await realpath(path);
   if (confinementRoot && !isCanonicalAbsolutePathInsideRoot(confinementRoot, contentRoot)) {
@@ -55,24 +59,35 @@ async function expandPluginRoots(home: string, pattern: readonly string[]): Prom
   let candidates: Array<{ path: string; pluginName: string | null; modifiedAtMs: number }> = [{ path: base, pluginName: null, modifiedAtMs: 0 }];
   for (const segment of pattern.slice(dynamicIndex < 0 ? pattern.length : dynamicIndex)) {
     const next: typeof candidates = [];
-    for (const candidate of candidates) {
-      let children: string[];
-      try { children = segment === '*' || segment === '{plugin}' ? (await readdir(candidate.path)).sort() : [segment]; }
-      catch (error) {
+    const candidateChildren = await Promise.all(candidates.map(async candidate => {
+      try {
+        const children = segment === '*' || segment === '{plugin}' ? (await readdir(candidate.path)).sort() : [segment];
+        return { candidate, children, error: null as unknown };
+      } catch (error) {
+        return { candidate, children: null, error };
+      }
+    }));
+    for (const { candidate, children, error } of candidateChildren) {
+      if (!children) {
         if (!missing(error)) failures.push({ path: candidate.path, status: 'failed', pluginName: candidate.pluginName, confinementRoot });
         continue;
       }
-      for (const child of children) {
+      const resolvedChildren = await Promise.all(children.map(async child => {
         const path = join(candidate.path, child);
         try {
           const contentRoot = await resolveContentRoot(path, confinementRoot);
           const metadata = await stat(contentRoot);
-          if (!metadata.isDirectory()) continue;
-          next.push({ path, pluginName: segment === '{plugin}' ? child : candidate.pluginName,
-            modifiedAtMs: segment === '*' && candidate.pluginName !== null ? metadata.mtimeMs : candidate.modifiedAtMs });
-        } catch (error) {
-          if (!missing(error)) failures.push({ path, status: 'failed', pluginName: candidate.pluginName, confinementRoot });
+          if (!metadata.isDirectory()) return null;
+          return { ok: true as const, entry: { path, pluginName: segment === '{plugin}' ? child : candidate.pluginName,
+            modifiedAtMs: segment === '*' && candidate.pluginName !== null ? metadata.mtimeMs : candidate.modifiedAtMs } };
+        } catch (childError) {
+          return missing(childError) ? null : { ok: false as const, path };
         }
+      }));
+      for (const resolvedChild of resolvedChildren) {
+        if (!resolvedChild) continue;
+        if (resolvedChild.ok) next.push(resolvedChild.entry);
+        else failures.push({ path: resolvedChild.path, status: 'failed', pluginName: candidate.pluginName, confinementRoot });
       }
     }
     candidates = next;
@@ -90,13 +105,65 @@ async function expandPluginRoots(home: string, pattern: readonly string[]): Prom
     pluginName: candidate.pluginName, confinementRoot }))];
 }
 
+type InternalFoundScanOptions = Readonly<{
+  scopes?: ReadonlySet<FoundNativeSkillRoot['scope']>;
+  targetRealpath?: string | null;
+  computeDigests?: boolean;
+}>;
+
 /** Masking reads only the Agent's declared user/project roots; plugin-owned roots belong to Found. */
 export function scanNativeSkillRoots(input: MaskingScanInput): Promise<NativeSkillScanV1>;
 export function scanNativeSkillRoots(input: FoundNativeSkillScanInput): Promise<FoundNativeSkillScan>;
 export async function scanNativeSkillRoots(input: MaskingScanInput | FoundNativeSkillScanInput): Promise<NativeSkillScanV1 | FoundNativeSkillScan> {
+  if (input.purpose === 'found' && input.skillPath) {
+    const targetRealpath = await realpath(input.skillPath).catch(() => null);
+    if (targetRealpath === null) return { roots: [], items: [] };
+    return runNativeSkillScan(input, { targetRealpath, computeDigests: true });
+  }
+  return runNativeSkillScan(input);
+}
+
+/** Single-skill authority lookup for Found downloads: avoids scanning/hashing unrelated skills or rescanning user/plugin roots on project paths. */
+export async function findFoundNativeSkillForPath(input: Readonly<{
+  home?: string;
+  agents: FoundNativeSkillScanInput['agents'];
+  skillPath: string;
+  signal?: AbortSignal;
+}>): Promise<Readonly<{ item: Omit<FoundNativeSkillItem, 'digest'>; contentRoot: string }> | null> {
+  input.signal?.throwIfAborted();
+  const targetRealpath = await realpath(input.skillPath).catch(() => null);
+  input.signal?.throwIfAborted();
+  if (targetRealpath === null) return null;
+  const defaultScan = await runNativeSkillScan(
+    { purpose: 'found', home: input.home, agents: input.agents, skillPath: input.skillPath, signal: input.signal },
+    { scopes: new Set(['user', 'plugin']), targetRealpath, computeDigests: false },
+  ) as FoundNativeSkillScan;
+  input.signal?.throwIfAborted();
+  const defaultMatch = defaultScan.items.find(item => canonicalAbsolutePathsEqual(item.path, input.skillPath));
+  if (defaultMatch) return { item: defaultMatch, contentRoot: targetRealpath };
+  // A user root that already owns this physical directory shadows project roots in declaration order.
+  if (defaultScan.items.some(item => item.scope === 'user')) return null;
+  const projectScan = await runNativeSkillScan(
+    { purpose: 'found', home: input.home, agents: input.agents, directory: dirname(input.skillPath), skillPath: input.skillPath, signal: input.signal },
+    { scopes: new Set(['project']), targetRealpath, computeDigests: false },
+  ) as FoundNativeSkillScan;
+  input.signal?.throwIfAborted();
+  const projectMatch = projectScan.items.find(item => canonicalAbsolutePathsEqual(item.path, input.skillPath));
+  return projectMatch ? { item: projectMatch, contentRoot: targetRealpath } : null;
+}
+
+async function runNativeSkillScan(
+  input: MaskingScanInput | FoundNativeSkillScanInput,
+  internal?: InternalFoundScanOptions,
+): Promise<NativeSkillScanV1 | FoundNativeSkillScan> {
   const agents = input.purpose === 'found' ? input.agents : [{ agentId: '', nativeRoots: input.nativeRoots }];
-  const home = input.home ?? homedir();
+  const environment = sessionProcessEnvironment();
+  const workingDirectory = sessionWorkingDirectory();
+  const home = input.home ?? resolveHomeDirFromEnvironment(environment);
+  const pathEnvironment = { ...environment, HOME: home, USERPROFILE: home };
+  const projectDirectory = input.directory ? resolve(workingDirectory, expandHomeDirPath(input.directory, pathEnvironment)) : workingDirectory;
   const roots = new Map<string, ScanRoot>();
+  const includeScope = (scope: FoundNativeSkillRoot['scope']) => !internal?.scopes || internal.scopes.has(scope);
   function addRoot(path: string, scope: ScanRoot['scope'], agentIds: readonly string[], options?: Partial<Pick<ScanRoot, 'status' | 'pluginName' | 'confinementRoot' | 'layout'>>) {
     const key = resolve(path);
     let root = roots.get(key);
@@ -106,15 +173,16 @@ export async function scanNativeSkillRoots(input: MaskingScanInput | FoundNative
     } else if (options?.status === 'failed') root.status = 'failed';
     for (const agentId of agentIds) if (agentId && !root.agents.includes(agentId)) root.agents.push(agentId);
   }
-  for (const agent of agents) for (const segments of agent.nativeRoots?.user ?? []) addRoot(join(home, ...segments), 'user', [agent.agentId]);
+  if (includeScope('user')) {
+    for (const agent of agents) for (const segments of agent.nativeRoots?.user ?? []) addRoot(join(home, ...segments), 'user', [agent.agentId]);
+  }
   if (input.purpose !== 'found') for (const extra of input.additionalProjectDirectories ?? []) {
-    const directory = resolve(input.directory ? expandHomeDirPath(input.directory, { ...process.env, HOME: home, USERPROFILE: home }) : process.cwd(),
-      expandHomeDirPath(extra, { ...process.env, HOME: home, USERPROFILE: home }));
+    const directory = resolve(projectDirectory, expandHomeDirPath(extra, pathEnvironment));
     for (const segments of input.nativeRoots?.project ?? []) addRoot(join(directory, ...segments), 'project', []);
   }
   const failed: string[] = [];
-  if (input.directory) {
-    let directory = resolve(expandHomeDirPath(input.directory, { ...process.env, HOME: home, USERPROFILE: home }));
+  if (input.directory && includeScope('project')) {
+    let directory = projectDirectory;
     while (true) {
       for (const agent of agents) for (const segments of agent.nativeRoots?.project ?? []) addRoot(join(directory, ...segments), 'project', [agent.agentId]);
       try { await lstat(join(directory, '.git')); break; }
@@ -130,58 +198,108 @@ export async function scanNativeSkillRoots(input: MaskingScanInput | FoundNative
       directory = parent;
     }
   }
-  if (input.purpose === 'found') {
-    for (const agent of input.agents) {
-      if (!agent.resolveNativePluginSkillRoots) continue;
-      try {
-        const pluginRoots = await agent.resolveNativePluginSkillRoots({ homeDirectory: home, directory: input.directory,
-          skillPath: input.skillPath, signal: input.signal });
-        for (const root of pluginRoots) addRoot(root.path, 'plugin', [agent.agentId], root);
-      } catch {
-        input.signal?.throwIfAborted();
-        // Failure cannot fall back to a cache inventory that lacks installed/enabled authority.
-        addRoot(home, 'plugin', [agent.agentId], { status: 'failed' });
-      }
-    }
+  if (input.purpose === 'found' && includeScope('plugin')) {
+    const pluginResolverAgents = input.agents.filter(agent => Boolean(agent.resolveNativePluginSkillRoots));
     const patterns = new Map<string, { pattern: readonly string[]; agentIds: string[] }>();
-    for (const agent of input.agents.filter(agent => !agent.resolveNativePluginSkillRoots)) for (const pattern of agent.nativeRoots?.plugin ?? []) {
-      const key = JSON.stringify(pattern);
-      let declaration = patterns.get(key);
-      if (!declaration) {
-        declaration = { pattern, agentIds: [] };
-        patterns.set(key, declaration);
+    for (const agent of input.agents) {
+      if (agent.resolveNativePluginSkillRoots) continue;
+      for (const pattern of agent.nativeRoots?.plugin ?? []) {
+        const key = JSON.stringify(pattern);
+        let declaration = patterns.get(key);
+        if (!declaration) {
+          declaration = { pattern, agentIds: [] };
+          patterns.set(key, declaration);
+        }
+        if (!declaration.agentIds.includes(agent.agentId)) declaration.agentIds.push(agent.agentId);
       }
-      if (!declaration.agentIds.includes(agent.agentId)) declaration.agentIds.push(agent.agentId);
     }
-    for (const { pattern, agentIds } of patterns.values()) for (const root of await expandPluginRoots(home, pattern)) addRoot(root.path, 'plugin', agentIds, root);
+    const [resolvedPluginAgents, expandedPatternRoots] = await Promise.all([
+      Promise.all(pluginResolverAgents.map(async agent => {
+        try {
+          const pluginRoots = await agent.resolveNativePluginSkillRoots!({
+            homeDirectory: home, directory: input.directory, skillPath: input.skillPath, signal: input.signal,
+          });
+          return { agentId: agent.agentId, ok: true as const, pluginRoots };
+        } catch {
+          input.signal?.throwIfAborted();
+          return { agentId: agent.agentId, ok: false as const };
+        }
+      })),
+      Promise.all([...patterns.values()].map(async ({ pattern, agentIds }) => ({
+        agentIds,
+        expanded: await expandPluginRoots(home, pattern),
+      }))),
+    ]);
+    input.signal?.throwIfAborted();
+    for (const entry of resolvedPluginAgents) {
+      if (entry.ok) {
+        for (const root of entry.pluginRoots) addRoot(root.path, 'plugin', [entry.agentId], root);
+      } else {
+        // Failure cannot fall back to a cache inventory that lacks installed/enabled authority.
+        addRoot(home, 'plugin', [entry.agentId], { status: 'failed' });
+      }
+    }
+    for (const { agentIds, expanded } of expandedPatternRoots) {
+      for (const root of expanded) addRoot(root.path, 'plugin', agentIds, root);
+    }
   }
+  function markRootFailed(root: ScanRoot): void {
+    root.status = 'failed';
+    if (!failed.includes(root.path)) failed.push(root.path);
+  }
+  const targetRealpath = internal?.targetRealpath ?? null;
+  const computeDigests = internal?.computeDigests !== false;
   const names: Array<{ name: string; path: string; root: string }> = [];
   const items: Array<Omit<FoundNativeSkillItem, 'agents'> & { agents: string[] }> = [];
   const physicalItems = new Map<string, (typeof items)[number]>();
   const physicalNames = new Set<string>();
-  for (const root of roots.values()) {
-    if (root.status === 'failed') continue;
-    let children: string[];
-    try { children = root.layout === 'skill' ? [''] : await readdir(root.path); }
-    catch (error) {
+  // Root directory reads are independent. Consume them in declaration order
+  // so the first physical alias still supplies the skill's presentation.
+  const directories = [...roots.values()].map(async root => {
+    if (root.status === 'failed') return { root, children: [] };
+    try {
+      return { root, children: root.layout === 'skill' ? [''] : await readdir(root.path) };
+    } catch (error) {
       if (missing(error)) {
-        // Absent native folders are normal; an existing broken alias is not an empty scan.
+        // Existing broken aliases must be reported as failed roots.
         try { await lstat(root.path); }
-        catch (metadataError) { if (missing(metadataError)) continue; }
+        catch (metadataError) { if (missing(metadataError)) return { root, children: [] }; }
       }
-      root.status = 'failed'; failed.push(root.path); continue;
+      return { root, children: null };
     }
-    for (const child of children.sort()) {
+  });
+  for (const directory of directories) {
+    const { root, children } = await directory;
+    if (children === null) {
+      markRootFailed(root);
+      continue;
+    }
+    // Reads can finish in any order. Merge the results in filename order.
+    const candidates = await Promise.all(children.sort().map(async child => {
       const skillDirectory = join(root.path, child);
       const path = join(skillDirectory, 'SKILL.md');
       try {
         const contentRoot = await resolveContentRoot(skillDirectory, root.confinementRoot);
+        if (targetRealpath !== null && contentRoot !== targetRealpath) return null;
         if (root.confinementRoot) await resolveContentRoot(path, root.confinementRoot);
         // Follow native links, rejecting special entries before the content read.
         if (!(await stat(path)).isFile()) throw new Error('Native skill entry is not a regular file');
         const frontmatter = readSkillFrontmatterV1(await readFile(path, 'utf8'));
         // Native Agents may accept names outside the library's authoring pattern.
         const name = frontmatter.name ?? (child || basename(skillDirectory));
+        return { name, path, contentRoot, skillDirectory, frontmatter };
+      } catch (error) {
+        return isAbsentSkillEntry(error) ? null : 'failed' as const;
+      }
+    }));
+    for (const candidate of candidates) {
+      if (!candidate) continue;
+      if (candidate === 'failed') {
+        markRootFailed(root);
+        continue;
+      }
+      const { name, path, contentRoot, skillDirectory, frontmatter } = candidate;
+      try {
         if (!physicalNames.has(contentRoot)) { names.push({ name, path, root: root.path }); physicalNames.add(contentRoot); }
         if (input.purpose === 'found') {
           // Plugin provenance remains distinct from user/project masking identity.
@@ -191,15 +309,15 @@ export async function scanNativeSkillRoots(input: MaskingScanInput | FoundNative
             for (const agent of root.agents) if (!existing.agents.includes(agent)) existing.agents.push(agent);
           } else {
             const item = { name, description: frontmatter.description ?? null, path: skillDirectory, userInvocable: frontmatter.userInvocable,
-              digest: computePromptBundleDigestV1(buildPromptBundleBodyFromDirectory({ rootDirectory: contentRoot, preferredFirstPath: 'SKILL.md' })),
+              digest: computeDigests
+                ? computePromptBundleDigestV1(buildPromptBundleBodyFromDirectory({ rootDirectory: contentRoot, preferredFirstPath: 'SKILL.md' }))
+                : '',
               agents: [...root.agents], scope: root.scope, pluginOwned: root.pluginName === null ? null : { pluginName: root.pluginName } };
             items.push(item); physicalItems.set(key, item);
           }
         }
       } catch (error) {
-        if (error && typeof error === 'object' && ['ENOENT', 'ENOTDIR'].includes(String(Reflect.get(error, 'code')))) continue;
-        root.status = 'failed';
-        if (!failed.includes(root.path)) failed.push(root.path);
+        if (!isAbsentSkillEntry(error)) markRootFailed(root);
       }
     }
   }

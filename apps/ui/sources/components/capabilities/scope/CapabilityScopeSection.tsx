@@ -3,11 +3,11 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { CapabilityRow } from '@/components/capabilities/row/CapabilityRow';
-import { CapabilityStatusChip } from '@/components/capabilities/status/CapabilityStatusChip';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { mcpServerRoute } from '@/components/settings/mcpServers/collection/mcpServerCollectionModel';
-import { McpServerMark } from '@/components/settings/mcpServers/identity/McpServerMark';
+import { HappierBrandMark } from '@/components/ui/media/HappierBrandMark';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
+import { SkillMark } from '@/components/settings/skills/SkillKindGlyph';
 import { skillHref } from '@/components/settings/skills/skillsCollectionModel';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -15,18 +15,22 @@ import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { CollectionSkeletonRows } from '@/components/ui/lists/collection/CollectionList';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ManagedSectionCount } from '@/components/settings/machines/managed/ManagedSectionCount';
 import {
   ItemGroupColumn,
   ItemGroupColumns,
 } from '@/components/ui/lists/ItemGroupColumns';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Text } from '@/components/ui/text/Text';
 import { useReachRules } from '@/sync/domains/capabilities/reach/useReachRules';
+import { useLocalSetting } from '@/sync/domains/state/storage';
 import { useFoundSkillsCount } from '@/sync/domains/skills/useFoundSkills';
 import { t } from '@/text';
 import { joinList } from '@/utils/text/joinList';
+import { AnnouncedCheckoutLine } from '@/components/workspaces/reachability/checkoutReachability';
 import { describeOfflineMachines } from '@/components/capabilities/where/whereItsOnPresentation';
 
 import {
@@ -44,7 +48,7 @@ import {
   type ScopeRowData,
 } from './useCapabilityScope';
 
-/** The least width a sheet reads well at; below two of these side by side, the sheets stack (Skills first). */
+/** The least width a sheet reads well at (default text size); below two of these side by side, the sheets stack (Skills first). */
 const SHEET_MIN_WIDTH_PX = 300;
 
 type Place = Readonly<{
@@ -69,8 +73,8 @@ const ScopeRow = React.memo(function ScopeRow(
   const { row, place, data } = props;
   const owner = useReachRules(row.kind, row.id);
   const read = React.useMemo(
-    () => readScope(owner.rules, place.place, data.machines),
-    [owner.rules, place.place, data.machines],
+    () => readScope(owner.rules, place.place, data.machines, owner.resolveReach),
+    [owner.rules, owner.resolveReach, place.place, data.machines],
   );
   const words = React.useMemo(
     () => describeScope(read, place.place, data.names),
@@ -79,7 +83,7 @@ const ScopeRow = React.memo(function ScopeRow(
   const { change, rules } = owner;
   const flip = React.useCallback(
     (requestedOn: boolean) => {
-      void change(scopeWrite(rules, place.place, data.machines, requestedOn), {
+      void change(scopeWrite(rules, place.place, data.machines, requestedOn, owner.resolveReach), {
         message: t(
           requestedOn
             ? 'capabilities.scopeSection.turnedOn'
@@ -96,7 +100,7 @@ const ScopeRow = React.memo(function ScopeRow(
         }
       });
     },
-    [change, data.machines, place.label, place.place, row.id, row.name, rules],
+    [change, data.machines, place.label, place.place, row.id, row.name, rules, owner.resolveReach],
   );
   const href =
     row.kind === 'skill' ? skillHref(row.id) : mcpServerRoute(row.id);
@@ -105,30 +109,25 @@ const ScopeRow = React.memo(function ScopeRow(
     <CapabilityRow
       testID={props.testID}
       title={row.name}
-      whereSummary={words}
+      whereSummary={owner.valueAvailable ? words : undefined}
+      status={owner.valueAvailable ? row.status : null}
+      {...(row.kind === 'skill' ? { mark: <SkillMark /> } : {})}
       {...(row.kind === 'mcp_server' && row.transport
         ? {
             mark: (
-              <McpServerMark
-                transport={row.transport}
-                iconUrl={row.iconUrl ?? null}
-                size={20}
+              <HappierBrandMark
+                brand={{ displayName: row.name }} externallyLabelled
+                pixelSize={20}
               />
             ),
           }
         : {})}
-      {...(row.status
-        ? {
-            note: (
-              <CapabilityStatusChip
-                status={row.status}
-                showFix
-                testID={`${props.testID}.status`}
-              />
-            ),
-          }
+      {...(!owner.valueAvailable
+        ? { note: <SurfaceStateCard testID={`${props.testID}.${owner.status === 'loading' ? 'loading' : 'unavailable'}`}
+            kind={owner.status === 'loading' ? 'loading' : 'error'} size="line"
+            title={t(owner.status === 'loading' ? 'common.loading' : 'common.unavailable')} /> }
         : {})}
-      {...(row.masked
+      {...(row.masked || !owner.valueAvailable
         ? {}
         : {
             action: (
@@ -176,8 +175,13 @@ export const ScopeSheet = React.memo(function ScopeSheet(
     list: ScopeListData;
     place: Place;
     data: Pick<CapabilityScopeData, 'machines' | 'names' | 'open'>;
-    /** The name of the covered machine that is offline: its list comes when it runs, so a failed read is not an error. */
-    offlineMachine: string | null;
+    /**
+     * The covered machine that is offline: its list comes when it runs, so a failed read is not an error. When the
+     * page already says the machine is not answering, the sheet inherits that and says nothing of its own.
+     */
+    offlineMachine: Readonly<{ name: string; announced: boolean }> | null;
+    /** The sheet draws its own title and count; a host that titles it as a section leaves them out. Default: headed. */
+    headed?: boolean;
   }>,
 ) {
   const { list, data, kind } = props;
@@ -185,18 +189,25 @@ export const ScopeSheet = React.memo(function ScopeSheet(
   const collectionRoute = skills ? SETTINGS_ROUTES.skills : SETTINGS_ROUTES.mcp;
   return (
     <ItemGroup testID={props.testID} header="none">
-      <View style={styles.heading}>
-        <Text variant="label" emphasis="semiBold" style={styles.title}>{props.title}</Text>
-        {list.total > 0 ? <Text variant="meta" style={styles.count}>{String(list.total)}</Text> : null}
-      </View>
+      {props.headed === false ? null : (
+        <View style={styles.heading}>
+          <Text variant="label" emphasis="semiBold" style={styles.title}>{props.title}</Text>
+          {list.total > 0 ? <Text variant="meta" style={styles.count}>{String(list.total)}</Text> : null}
+        </View>
+      )}
       {/* A read that failed while its machine is offline is not an error: the list comes when the machine runs. */}
       {list.state !== 'ready' && props.offlineMachine !== null ? (
-        <Item
-          testID={`${props.testID}.offline`}
-          mode="info"
-          showChevron={false}
-          title={t('capabilities.scopeSection.whenRunning', { machine: props.offlineMachine })}
-        />
+        props.offlineMachine.announced ? (
+          // The page above already says the machine is not answering: the sheet only says what it waits for.
+          <AnnouncedCheckoutLine machineName={props.offlineMachine.name} among={false} testID={`${props.testID}.offline`} />
+        ) : (
+          <Item
+            testID={`${props.testID}.offline`}
+            mode="info"
+            showChevron={false}
+            title={t('capabilities.scopeSection.whenRunning', { machine: props.offlineMachine.name })}
+          />
+        )
       ) : null}
       {list.state === 'unavailable' && props.offlineMachine === null ? (
         <EmptyLine
@@ -207,7 +218,7 @@ export const ScopeSheet = React.memo(function ScopeSheet(
         />
       ) : null}
       {list.state === 'loading' && props.offlineMachine === null ? (
-        <CollectionSkeletonRows count={SCOPE_ROW_LIMIT} />
+        <CollectionSkeletonRows count={SCOPE_ROW_LIMIT} rowRole="catalogRow" />
       ) : null}
       {list.state === 'ready' && list.total === 0 ? (
         <EmptyLine
@@ -307,9 +318,30 @@ export const CapabilityScopeSection = React.memo(
       description: string;
       /** The page already says the place is offline (a machine's own Overview), so the section does not say it again. */
       offlineStatedAbove?: boolean;
+      /**
+       * `paired` (default): one section, two sheets side by side where they fit. `stacked`: each list is its own titled
+       * section, full width, in a host collection (machine Agents & tools, lab b4).
+       */
+      presentation?: 'paired' | 'stacked';
+      /** Which lists a stacked host shows (its filter). Default: both. */
+      lists?: readonly ('skill' | 'mcp_server')[];
+      /** A host's search over both lists; a stacked list with no match is left out. */
+      query?: string;
+      /** Each list's total once read (its filter chip's count); null while it is not known. */
+      onTotalsChange?: (totals: Readonly<{ skill: number | null; mcp_server: number | null }>) => void;
     }>,
   ) {
-    const data = useCapabilityScope(props.place);
+    const query = props.query ?? '';
+    const data = useCapabilityScope(props.place, { query });
+    const skillTotal = data.skills.state === 'ready' ? data.skills.total : null;
+    const mcpTotal = data.mcp.state === 'ready' ? data.mcp.total : null;
+    const { onTotalsChange } = props;
+    React.useEffect(() => {
+      onTotalsChange?.({ skill: skillTotal, mcp_server: mcpTotal });
+    }, [onTotalsChange, skillTotal, mcpTotal]);
+    // Larger text needs a wider sheet before two fit side by side; below that they stack, never squeezing a row.
+    const uiFontScale = useLocalSetting('uiFontScale');
+    const sheetMinWidthPx = Math.round(SHEET_MIN_WIDTH_PX * Math.max(1, uiFontScale));
     const place = React.useMemo<Place>(
       () => ({ place: props.place, label: props.placeLabel }),
       [props.place, props.placeLabel],
@@ -323,8 +355,50 @@ export const CapabilityScopeSection = React.memo(
       [data.machines, data.names, data.open],
     );
     const migratedNames = data.migrated.names;
-    const offlineMachine = data.unreachableMachineName;
+    const offlineMachine = data.unreachableMachine;
     const offlineNote = describeOfflineMachines(data.offlineNames);
+    if (props.presentation === 'stacked') {
+      const lists = props.lists ?? STACKED_LISTS;
+      const searching = query.trim().length > 0;
+      const stacked = ([
+        { kind: 'skill', list: data.skills, title: t('capabilities.scopeSection.skills'), id: 'skills' },
+        { kind: 'mcp_server', list: data.mcp, title: t('capabilities.scopeSection.mcp'), id: 'mcp' },
+      ] as const).filter((entry) => lists.includes(entry.kind) && !(searching && entry.list.matched === 0));
+      return (
+        <View testID={props.testID}>
+          {offlineNote && props.offlineStatedAbove !== true ? (
+            <View style={styles.offline}>
+              <SurfaceFreshnessLine testID={`${props.testID}.offline`} reason={offlineNote} />
+            </View>
+          ) : null}
+          {stacked.map((entry) => (
+            <ItemGroup
+              key={entry.id}
+              testID={`${props.testID}.${entry.id}.section`}
+              title={entry.title}
+              titleAccessory={entry.list.state === 'ready' && entry.list.total > 0 ? <ManagedSectionCount count={entry.list.total} /> : undefined}
+              description={props.place.t === 'machine' ? t('capabilities.scopeSection.sheetMachine', { machine: props.placeLabel }) : props.description}
+              // A machine's lists read their rule as the title row's meta (lab machine-surfaces b4).
+              descriptionPlacement={props.place.t === 'machine' ? 'inline' : 'below'}
+              surface="none"
+            >
+              <ListPresentationProvider value="page" pageInsets="contained">
+                <ScopeSheet
+                  testID={`${props.testID}.${entry.id}`}
+                  kind={entry.kind}
+                  title={entry.title}
+                  list={entry.list}
+                  place={place}
+                  data={rowData}
+                  offlineMachine={offlineMachine}
+                  headed={false}
+                />
+              </ListPresentationProvider>
+            </ItemGroup>
+          ))}
+        </View>
+      );
+    }
     return (
       <ItemGroup
         testID={props.testID}
@@ -351,7 +425,7 @@ export const CapabilityScopeSection = React.memo(
           />
         ) : null}
         <ListPresentationProvider value="page" pageInsets="contained">
-          <ItemGroupColumns columns={2} minColumnWidthPx={SHEET_MIN_WIDTH_PX} paddingHorizontal={0} paddingVertical={0}>
+          <ItemGroupColumns columns={2} minColumnWidthPx={sheetMinWidthPx} paddingHorizontal={0} paddingVertical={0}>
             <ItemGroupColumn>
               <ScopeSheet
                 testID={`${props.testID}.skills`}
@@ -388,6 +462,8 @@ export const CapabilityScopeSection = React.memo(
     );
   },
 );
+
+const STACKED_LISTS = ['skill', 'mcp_server'] as const;
 
 const styles = StyleSheet.create((theme) => ({
   heading: { flexDirection: 'row', alignItems: 'baseline', gap: theme.space.s8, paddingHorizontal: theme.space.s16, paddingTop: theme.space.s12, paddingBottom: theme.space.s4 },

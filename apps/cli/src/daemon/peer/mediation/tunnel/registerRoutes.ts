@@ -1,14 +1,14 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import fastifyWebsocket from '@fastify/websocket';
 
-import { DEFAULT_MACHINE_TUNNEL_SUBSTREAM_CAPABILITIES } from '@happier-dev/protocol/features/payload/capabilities/machineTunnelCapabilities';
+import { DEFAULT_MACHINE_TUNNEL_SUBSTREAM_CAPABILITIES, normalizeMachineTunnelPositiveInt } from '@happier-dev/protocol/features/payload/capabilities/machineTunnelCapabilities';
 import { decodePeerTcpTunnelBinaryFrameHeaderV2, decodePeerTcpTunnelBinaryFrameV2 } from '@happier-dev/protocol/machines/peer/mediation/tunnel/v2';
 import { PEER_TCP_TUNNEL_DEFAULT_MAX_FRAME_BYTES, PEER_TCP_TUNNEL_STREAM_PATH } from '@happier-dev/protocol/machines/peer/mediation/tunnel/v1';
 import { PEER_TCP_TUNNEL_BINARY_FRAME_ENCODING_V2 } from '@happier-dev/protocol/machines/peer/mediation/tunnel/encoding';
 import { PEER_TCP_TUNNEL_OPEN_PATH_V2, PeerTcpTunnelOpenV2Schema } from '@happier-dev/protocol/machines/peer/mediation/tunnel/openAuthorizationV2';
 import type { PeerFlowKindV1, VoiceMediaApplicationAuthorityV1 } from '@happier-dev/protocol';
 
-import { openPeerTcpTunnel, type OpenPeerTcpTunnelInput, type OpenPeerTcpTunnelResult } from './open';
+import { openPeerTcpTunnel, SERVICE_EXPORT_POLICY_CLOSE_CODE, type OpenPeerTcpTunnelInput, type OpenPeerTcpTunnelResult } from './open';
 import {
     createPeerTcpTunnelApplicationSubstreamSession,
     createPeerTcpTunnelSubstreamMuxSession,
@@ -29,6 +29,11 @@ import {
 const registeredTunnelApps = new WeakSet<FastifyInstance>();
 const DEFAULT_OPEN_STREAM_TIMEOUT_MS = 30_000;
 
+export type ServiceExportTunnelOwner = Readonly<{
+    closeByRequester: (accountId: string) => Promise<void>;
+    readRequesterAccountIds: () => readonly string[];
+}>;
+
 export type RegisterPeerTcpTunnelLoopbackRoutesOptions = Omit<OpenPeerTcpTunnelInput, 'open' | 'nowMs' | 'grantConsumption'> & Readonly<{
     nowMs: () => number;
     resolveTrustRoots?: () => OpenPeerTcpTunnelInput['trustRoots'];
@@ -39,20 +44,21 @@ export type RegisterPeerTcpTunnelLoopbackRoutesOptions = Omit<OpenPeerTcpTunnelI
     openStreamTimeoutMs?: number;
     voiceBinaryAppendConsumer?: PeerTcpTunnelVoiceBinaryAppendConsumer;
     voiceBinaryTerminalConsumer?: PeerTcpTunnelVoiceBinaryTerminalConsumer;
+    onServiceExportTunnelsReady?: (owner: ServiceExportTunnelOwner) => void;
 }>;
 
 type ActivePeerTcpTunnel = (OpenPeerTcpTunnelResult & { ok: true }) & Readonly<{
     openStreamTimeout?: ReturnType<typeof setTimeout>;
 }> & {
-    closeTransport?: () => void;
-    onPreviewAbort?: () => void;
+    closeTransport?: (reasonCode?: string) => void | Promise<void>;
+    detachLifetime?: () => void;
     pendingControl?: Readonly<{ detach: () => void; close: () => void }>;
 };
 
 type PeerTcpTunnelFastifyWebSocket = Readonly<{
     on: (event: 'message' | 'close', handler: (payload?: unknown) => void) => void;
     send: (payload: string | Uint8Array) => void;
-    close: () => void;
+    close: (code?: number) => void;
 }>;
 
 type PeerTcpTunnelLoopbackSession = Readonly<{
@@ -103,18 +109,28 @@ export function registerPeerTcpTunnelLoopbackRoutes(
     registeredTunnelApps.add(app);
 
     const openTunnel = options.openTunnel ?? openPeerTcpTunnel;
-    const maxActiveTunnels = Math.max(1, Math.floor(options.maxActiveTunnels ?? 8));
+    const maxActiveTunnels = normalizeMachineTunnelPositiveInt(options.maxActiveTunnels, undefined);
     const activeTunnels = new Map<string, ActivePeerTcpTunnel>();
-    const releaseTunnel = (tunnelId: string): void => {
+    const releaseTunnel = (tunnelId: string, kind: 'flow.closed' | 'flow.aborted' = 'flow.closed', reasonCode?: string): Promise<void> | undefined => {
         const tunnel = activeTunnels.get(tunnelId);
         if (!tunnel) return;
         activeTunnels.delete(tunnelId);
+        observeTunnel({ tunnelId, kind, routeKind: tunnel.routeKind,
+            ...(tunnel.flowKind ? { flowKind: tunnel.flowKind } : {}),
+            ...(reasonCode ? { reasonCode } : {}) });
         if (tunnel.openStreamTimeout) clearTimeout(tunnel.openStreamTimeout);
-        if (tunnel.onPreviewAbort) tunnel.previewApplication?.signal.removeEventListener('abort', tunnel.onPreviewAbort);
+        tunnel.detachLifetime?.();
         tunnel.pendingControl?.close();
-        tunnel.closeTransport?.();
-        void tunnel.previewApplication?.close();
+        return Promise.all([tunnel.closeTransport?.(reasonCode), tunnel.previewApplication?.close()]).then(() => undefined);
     };
+    options.onServiceExportTunnelsReady?.({
+        readRequesterAccountIds: () => [...new Set([...activeTunnels.values()]
+            .flatMap(tunnel => tunnel.serviceExport ? [tunnel.serviceExport.requesterAccountId] : []))],
+        async closeByRequester(accountId) {
+            await Promise.all([...activeTunnels].filter(([, tunnel]) => tunnel.serviceExport?.requesterAccountId === accountId)
+                .map(([tunnelId]) => releaseTunnel(tunnelId, 'flow.aborted', 'service_export_unavailable')));
+        },
+    });
     const grantConsumption = createAtomicRouteGrantConsumption({ activationFailurePolicy: 'consume' });
     const openStreamTimeoutMs =
         typeof options.openStreamTimeoutMs === 'number' && Number.isFinite(options.openStreamTimeoutMs) && options.openStreamTimeoutMs >= 1
@@ -124,17 +140,17 @@ export function registerPeerTcpTunnelLoopbackRoutes(
     app.register(async (streamRoutes) => {
         streamRoutes.get(PEER_TCP_TUNNEL_STREAM_PATH, { websocket: true }, (socket: PeerTcpTunnelFastifyWebSocket, request) => {
             const query = new URL(request.raw.url ?? '/', 'http://localhost').searchParams;
-            const previewTunnelIds = query.getAll('tunnelId');
-            const previewTunnelId = previewTunnelIds.length === 1 ? previewTunnelIds[0] : null;
+            const tunnelIds = query.getAll('tunnelId');
+            const boundTunnelId = tunnelIds.length === 1 ? tunnelIds[0] : null;
             const sessions = new Map<string, PeerTcpTunnelLoopbackSession>();
-            const getSession = (tunnelId: string, attachPreview = false) => {
-                if (previewTunnelId && tunnelId !== previewTunnelId) return null;
+            const getSession = (tunnelId: string) => {
+                if (boundTunnelId && tunnelId !== boundTunnelId) return null;
                 const existing = sessions.get(tunnelId);
                 if (existing) return existing;
                 const tunnel = activeTunnels.get(tunnelId);
                 if (!tunnel) return null;
-                if (tunnel.previewApplication && (!attachPreview || tunnel.closeTransport)) return null;
-                if (attachPreview && !tunnel.previewApplication) return null;
+                const dedicated = Boolean(tunnel.previewApplication || tunnel.serviceExport);
+                if (dedicated !== Boolean(boundTunnelId) || (dedicated && tunnel.closeTransport)) return null;
                 if (tunnel.openStreamTimeout) {
                     clearTimeout(tunnel.openStreamTimeout);
                 }
@@ -208,6 +224,13 @@ export function registerPeerTcpTunnelLoopbackRoutes(
                     } : {}),
                 };
                 sessions.set(tunnelId, entry);
+                if (tunnel.serviceExport) {
+                    tunnel.closeTransport = async reasonCode => {
+                        sessions.delete(tunnelId);
+                        await substreamMux?.close();
+                        socket.close(reasonCode === 'service_export_unavailable' ? SERVICE_EXPORT_POLICY_CLOSE_CODE : undefined);
+                    };
+                }
                 if (tunnel.previewApplication) {
                     tunnel.closeTransport = () => closeSocket(socket);
                     tunnel.pendingControl?.detach();
@@ -271,7 +294,10 @@ export function registerPeerTcpTunnelLoopbackRoutes(
                                         payload,
                                         voiceMediaApplicationAuthority: entry.voiceMediaApplicationAuthority,
                                         onResponse: (response) => {
-                                            responsePayload = Buffer.from(JSON.stringify(response), 'utf8');
+                                            // A keyed (E2EE Account) stream answers with sealed bytes.
+                                            responsePayload = response instanceof Uint8Array
+                                                ? response
+                                                : Buffer.from(JSON.stringify(response), 'utf8');
                                         },
                                     });
                                     return responsePayload;
@@ -300,7 +326,7 @@ export function registerPeerTcpTunnelLoopbackRoutes(
                         }
                         await entry.substreamMux.close();
                         sessions.delete(tunnelId);
-                        releaseTunnel(tunnelId);
+                        releaseTunnel(tunnelId, decoded.frame.kind === 'abort' ? 'flow.aborted' : 'flow.closed', decoded.frame.reasonCode);
                         return;
                     }
 
@@ -321,16 +347,14 @@ export function registerPeerTcpTunnelLoopbackRoutes(
                     sessions.delete(tunnelId);
                 }
             });
-            // Native previews attach their already-admitted exact tunnel before any guest
-            // frames. The established WS now owns even an idle viewer's registration.
-            if (previewTunnelIds.length > 0
-                && (!previewTunnelId || previewTunnelIds.length !== 1 || !getSession(previewTunnelId, true))) {
+            // The upgrade attaches the admitted tunnel before the first application connection.
+            if (tunnelIds.length > 0 && (!boundTunnelId || !getSession(boundTunnelId))) {
                 closeSocket(socket);
             }
         });
     });
     app.addHook('onClose', async () => {
-        for (const tunnelId of activeTunnels.keys()) releaseTunnel(tunnelId);
+        await Promise.all([...activeTunnels.keys()].map(tunnelId => releaseTunnel(tunnelId)));
         grantConsumption.clear();
     });
 
@@ -365,7 +389,7 @@ export function registerPeerTcpTunnelLoopbackRoutes(
                 reasonCode: 'tunnel_id_already_open',
             };
         }
-        if (tunnelId && activeTunnels.size >= maxActiveTunnels) {
+        if (tunnelId && maxActiveTunnels !== undefined && activeTunnels.size >= maxActiveTunnels) {
             reply.code(429);
             observeTunnel({ tunnelId, kind: 'cap.exceeded', reasonCode: 'direct_tunnel_cap_exceeded' });
             return {
@@ -403,23 +427,13 @@ export function registerPeerTcpTunnelLoopbackRoutes(
             : setTimeout(() => {
                 const activeTunnel = activeTunnels.get(result.response.tunnelId);
                 if (!activeTunnel || activeTunnel.openStreamTimeout !== openStreamTimeout) return;
-                if (activeTunnel.openStreamTimeout) {
-                    clearTimeout(activeTunnel.openStreamTimeout);
-                }
-                releaseTunnel(result.response.tunnelId);
+                releaseTunnel(result.response.tunnelId, 'flow.aborted', 'tunnel_open_timeout');
                 void dispatchDaemonVoiceInferenceSttTerminal({
                     consumer: options.voiceBinaryTerminalConsumer,
                     substreamIds: [],
                     reasonCode: 'tunnel_open_timeout',
                     voiceMediaApplicationAuthority: activeTunnel.voiceMediaApplicationAuthority,
                 }).catch(() => undefined);
-                observeTunnel({
-                    tunnelId: result.response.tunnelId,
-                    kind: 'flow.aborted',
-                    reasonCode: 'tunnel_open_timeout',
-                    routeKind: activeTunnel.routeKind,
-                    ...(activeTunnel.flowKind ? { flowKind: activeTunnel.flowKind } : {}),
-                });
             }, openStreamTimeoutMs);
         openStreamTimeout?.unref?.();
         const activeTunnel: ActivePeerTcpTunnel = {
@@ -427,6 +441,12 @@ export function registerPeerTcpTunnelLoopbackRoutes(
             ...(openStreamTimeout ? { openStreamTimeout } : {}),
         };
         activeTunnels.set(result.response.tunnelId, activeTunnel);
+        observeTunnel({
+            tunnelId: result.response.tunnelId,
+            kind: 'flow.ready',
+            routeKind: result.routeKind,
+            ...(result.flowKind ? { flowKind: result.flowKind } : {}),
+        });
         if (result.previewApplication) {
             const controlSocket = request.raw.socket;
             const onControlClose = () => {
@@ -447,17 +467,16 @@ export function registerPeerTcpTunnelLoopbackRoutes(
                     controlSocket.setTimeout(0);
                 }
             });
-            activeTunnel.onPreviewAbort = () => releaseTunnel(result.response.tunnelId);
-            result.previewApplication.signal.addEventListener('abort', activeTunnel.onPreviewAbort, { once: true });
-            if (result.previewApplication.signal.aborted) activeTunnel.onPreviewAbort();
             if (controlSocket.destroyed) onControlClose();
         }
-        observeTunnel({
-            tunnelId: result.response.tunnelId,
-            kind: 'flow.ready',
-            routeKind: result.routeKind,
-            ...(result.flowKind ? { flowKind: result.flowKind } : {}),
-        });
+        const retirementSignal = result.previewApplication?.signal ?? result.serviceExport?.retirementSignal;
+        if (retirementSignal && activeTunnels.get(result.response.tunnelId) === activeTunnel) {
+            const onRetired = () => releaseTunnel(result.response.tunnelId, 'flow.aborted',
+                result.serviceExport ? 'service_export_unavailable' : undefined);
+            activeTunnel.detachLifetime = () => retirementSignal.removeEventListener('abort', onRetired);
+            retirementSignal.addEventListener('abort', onRetired, { once: true });
+            if (retirementSignal.aborted) onRetired();
+        }
         return result.response;
     };
     app.post(PEER_TCP_TUNNEL_OPEN_PATH_V2, handleOpen);

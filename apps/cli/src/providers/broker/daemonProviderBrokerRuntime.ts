@@ -1,3 +1,8 @@
+import type { ProviderBrokerQuotaProjectionV4, SignedProviderBrokerQuotaRouteGrantV4, WithBrokerQuotaFreshness } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { ProviderBrokerApplicationFailureError } from './providerBrokerApplicationFailure';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { SignedProviderBrokerActionRouteGrantV3, ProviderBrokerActionAdmissionResponseV3 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import type { PeerMediationLoopbackIrohMachineAdmissionOptions } from '@/daemon/peer/mediation/loopback/irohMachineAdmission';
 import type {
   ProviderBrokerAdmissionFailureCodeV1,
   ProviderBrokerApplicationBindingV1,
@@ -7,26 +12,25 @@ import type {
   SignedProviderBrokerRouteGrantV1,
   UsageObservationTokens,
 } from '@happier-dev/protocol';
-import { encodeProviderBrokerAuthorityV1, encodeProviderBrokerAuthorityV2, SignedProviderBrokerRouteGrantV1Schema, SignedProviderBrokerRouteGrantV2Schema, type IrohProviderBrokerHandshake, type SignedProviderBrokerRouteGrantV2 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
-import { DaemonProviderTeamCredentialBrokerEligibilityResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
-import type { DaemonProviderTeamCredentialBrokerEligibilityRequestV1, DaemonProviderTeamCredentialBrokerEligibilityResponseV1 } from '@happier-dev/protocol/rpc/providers';
+import { decodeProviderBrokerAuthorityV1, type SignedProviderBrokerModelRouteGrantV1,
+  type SignedProviderBrokerWatcherRouteGrantV1, type SignedProviderBrokerRouteGrantV2,
+  type ProviderBrokerSourceApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
+import { preserveBrokerSourceHealthFailure } from './sourceFailure';
 
 import {
   providerBrokerRouteGrantExpectedBindingV1 as expectedBinding,
   verifyProviderBrokerRouteGrantV1,
-  verifyProviderBrokerRouteGrantV2,
-  providerBrokerRouteGrantExpectedBindingV2,
-  type ProviderBrokerRouteGrantVerificationResultV1,
 } from '@/daemon/peer/mediation/verifyProviderBrokerRouteGrantV1';
 import type { DirectRouteGrantTrustRoot } from '@/daemon/peer/mediation/verifyRouteGrantSignature';
-import { startProviderBrokerApplicationServer } from './providerBrokerApplicationServer';
+import { startProviderBrokerApplicationServer, type ProviderBrokerActionStreamContext } from './providerBrokerApplicationServer';
 import { runProviderBrokerApplicationPhase } from './providerBrokerApplicationFailureContext';
 import {
   createProviderBrokerRequestHandler,
   type ProviderBrokerApplicationStreamLifetime,
   type ProviderBrokerExternalRequestPolicySnapshot,
-  type ProviderBrokerModelCatalogAuthorization,
   type ProviderBrokerRequestAdmission,
+  type ProviderBrokerRequestHandlerResult,
   type TeamCredentialRequestModelCatalog,
 } from './providerBrokerRequestHandler';
 import type {
@@ -35,6 +39,7 @@ import type {
   TeamCredentialExternalProviderTerminalUsageV1,
   TeamCredentialRequestPolicyV1,
   TeamCredentialResourceSummaryV1,
+  TeamCredentialResourceReadinessV1,
   TeamCredentialResourceTestAdmissionResponseV1,
 } from '@happier-dev/protocol/teams';
 import type { RunnerCredentialSelectionBindingV1 } from '@happier-dev/protocol/ephemeralRunner/review';
@@ -50,6 +55,7 @@ import {
 function brokerSourceAcquisitionFailure(failure: Extract<TeamCredentialBrokerSourceAcquireResult, { ok: false }>) {
   return { ok: false as const,
     reasonCode: failure.reasonCode === 'broker_machine_mismatch' ? 'broker_unavailable' as const : failure.reasonCode,
+    ...(failure.failureCause ? { failureCause: failure.failureCause } : {}),
     ...(failure.sourceOpenFailureReason ? { sourceOpenFailureReason: failure.sourceOpenFailureReason } : {}) };
 }
 
@@ -70,9 +76,8 @@ const PROVIDER_BROKER_OPERATION_AUTHORITY_LOST: ReadonlySet<ProviderBrokerAdmiss
 
 /**
  * Map Home's retained-operation authorization result without confusing a
- * temporary inability to observe authority with authority loss. The managed
- * explicit-start owner treats a thrown read as unknown and retains custody;
- * only the explicit operation-loss codes are allowed to retire it.
+ * temporary inability to observe authority with authority loss. Forward an
+ * exact access refusal to the current request while the carrier drains.
  */
 export function revalidateExternalProviderBrokerAuthorization(
   result: Readonly<{
@@ -83,22 +88,14 @@ export function revalidateExternalProviderBrokerAuthorization(
   }>,
 ): boolean {
   if (result.ok) return true;
+  if (result.reasonCode === 'resource_forbidden') throw new ProviderBrokerApplicationFailureError(result);
   if (PROVIDER_BROKER_OPERATION_AUTHORITY_LOST.has(result.reasonCode)) return false;
   throw new Error('external broker authority unavailable');
 }
 
-type VerifiedAuthority = Extract<
-  ProviderBrokerRouteGrantVerificationResultV1,
-  Readonly<{ valid: true }>
->;
-
-type ProviderBrokerApplicationTargetInput = Readonly<{
-  handshake: IrohProviderBrokerHandshake;
-  authority: SignedProviderBrokerRouteGrantV1 | SignedProviderBrokerRouteGrantV2;
-  authenticatedRemoteEndpointId: string;
-  localEndpointId: string;
-  signal: AbortSignal;
-}>;
+type ProviderBrokerApplicationTargetInput = Parameters<NonNullable<
+  PeerMediationLoopbackIrohMachineAdmissionOptions['resolveProviderBrokerApplicationTarget']
+>>[0];
 
 export type ProviderBrokerAccountConnectionAccess = Readonly<{
   access: ManagedProviderEndpointHttpAccess;
@@ -107,73 +104,19 @@ export type ProviderBrokerAccountConnectionAccess = Readonly<{
   retire(): Promise<void>;
 }>;
 
-type RunnerCredentialSelectionCurrentnessInput = Readonly<{
-  registeredMachineId: string;
-  selection: RunnerCredentialSelectionBindingV1;
-  modelId: string;
-  signal: AbortSignal;
-  readResource(
-    resourceId: string,
-    signal: AbortSignal,
-  ): Promise<TeamCredentialResourceSummaryV1 | null>;
-  resolveEligibility(
-    request: DaemonProviderTeamCredentialBrokerEligibilityRequestV1,
-    signal?: AbortSignal,
-  ): Promise<DaemonProviderTeamCredentialBrokerEligibilityResponseV1>;
-}>;
-
-/** Rechecks one Runner's already frozen exact broker Machine against that
- * Machine's canonical current-only source eligibility owner. Pool membership
- * selected the Machine on the Home; it is intentionally neither enumerated nor
- * ranked again here. */
-export async function resolveRunnerCredentialSelectionCurrentness(
-  input: RunnerCredentialSelectionCurrentnessInput,
-): Promise<'available' | 'source_unavailable' | 'update_required'> {
-  input.signal.throwIfAborted();
-  if (input.selection.brokerMachineId !== input.registeredMachineId) {
-    return 'source_unavailable';
-  }
-  const resource = await input.readResource(input.selection.resourceId, input.signal);
-  input.signal.throwIfAborted();
-  if (
-    !teamCredentialBrokerResourceAcceptsMachine(resource, input.selection.brokerMachineId)
-    || resource.revision !== input.selection.revision
-  ) return 'source_unavailable';
-
-  let rawEligibility: DaemonProviderTeamCredentialBrokerEligibilityResponseV1;
-  try {
-    rawEligibility = await input.resolveEligibility({
-      machineId: input.selection.brokerMachineId,
-      teamId: resource.teamId,
-      resourceId: resource.id,
-      expectedResourceRevision: resource.revision,
-      source: resource.source,
-      application: input.selection.application,
-      modelId: input.modelId,
-      sourceRevision: input.selection.sourceRevision,
-    }, input.signal);
-  } catch {
-    input.signal.throwIfAborted();
-    return 'source_unavailable';
-  }
-  input.signal.throwIfAborted();
-  const eligibility = DaemonProviderTeamCredentialBrokerEligibilityResponseV1Schema.safeParse(rawEligibility);
-  if (!eligibility.success) return 'source_unavailable';
-  if (eligibility.data.status === 'eligible') return 'available';
-  return eligibility.data.reason === 'application_unavailable'
-    ? 'update_required'
-    : 'source_unavailable';
-}
+export { resolveRunnerCredentialSelectionCurrentness } from './runnerCredentialSelectionCurrentness';
 
 export type DaemonProviderBrokerRuntime = Readonly<{
   accountConnectionIngress: boolean;
+  actionOperationIngress?: boolean;
+  quotaReadIngress?: boolean;
   checkRunnerCredentialSelectionCurrentness(
     input: Readonly<{
       selection: RunnerCredentialSelectionBindingV1;
       modelId: string;
     }>,
     signal: AbortSignal,
-  ): Promise<'available' | 'source_unavailable' | 'update_required'>;
+  ): Promise<TeamCredentialResourceReadinessV1>;
   resolveProviderBrokerApplicationTarget(
     input: ProviderBrokerApplicationTargetInput,
   ): Promise<Readonly<{ port: number; localCapability: string }> | null>;
@@ -236,26 +179,25 @@ async function responseWithCleanup(
  * Connected Pools re-enter their canonical selector before each admission so
  * normal source-owner switching does not strand the stream on a stale member. */
 export function createPrivateProviderBrokerStreamLifetime(input: Readonly<{
-  sourceOwner: TeamCredentialBrokerSourceOwner;
+  sourceOwner: Pick<TeamCredentialBrokerSourceOwner, 'acquire' | 'retireOperation'>;
   application: ProviderBrokerApplicationBindingV1;
   /** The Session or Execution Run the verified authority names. */
   operation: TeamCredentialBrokerOperation;
-  revalidateOperationAuthorization?(expectedResourceRevision: number, signal?: AbortSignal): Promise<boolean>;
-  revalidateOperationCurrentness?(input: Readonly<{
-    operation: TeamCredentialBrokerOperation;
-    application: ProviderBrokerApplicationBindingV1;
-  }>, signal?: AbortSignal): Promise<void>;
+  brokerAdmissionFingerprint?: string;
+  borrowedPoolRequest?: true;
 }>): ProviderBrokerApplicationStreamLifetime {
   const lifetimeController = new AbortController();
   let bindingKey: string | null = null;
   let projectionPromise: Promise<Awaited<ReturnType<TeamCredentialBrokerSourceOwner['acquire']>> | null> | null = null;
-  let currentPoolSource: Extract<Awaited<ReturnType<TeamCredentialBrokerSourceOwner['acquire']>>, { ok: true }> | null = null;
+  let currentPoolSource: Readonly<{
+    acquired: Extract<TeamCredentialBrokerSourceAcquireResult, { ok: true }>;
+    resourceRevision: number;
+  }> | null = null;
   let poolRefreshChain: Promise<void> = Promise.resolve();
   let selectedResult: Readonly<{ access: ManagedProviderEndpointHttpAccess; sourceMemberKey: string }> | null = null;
   let retired = false;
   let released = false;
   let closeInFlight: Promise<void> | null = null;
-  let currentnessChecked = false;
 
   const releaseProjection = async (
     acquired: Extract<Awaited<ReturnType<TeamCredentialBrokerSourceOwner['acquire']>>, { ok: true }> | null,
@@ -263,37 +205,20 @@ export function createPrivateProviderBrokerStreamLifetime(input: Readonly<{
     if (acquired) await acquired.projection.cleanup();
   };
 
-  const revalidateClosedOperation = async (): Promise<void> => {
-    if (currentnessChecked) return;
-    currentnessChecked = true;
-    // The stream's signal is already aborted. Operation custody has its own
-    // lifetime and survives a live consumer closing one of its streams.
-    await input.revalidateOperationCurrentness?.({
-      operation: input.operation,
-      application: input.application,
-    }).catch(() => undefined);
-  };
-
   const close = (): Promise<void> => {
     if (released) return Promise.resolve();
     retired = true;
     lifetimeController.abort();
     closeInFlight ??= (async () => {
-      try {
-        await poolRefreshChain.catch(() => undefined);
-        if (currentPoolSource) {
-          const acquired = currentPoolSource;
-          currentPoolSource = null;
-          await releaseProjection(acquired);
-          return;
-        }
-        const acquired = await projectionPromise?.catch(() => null);
-        if (acquired?.ok) await releaseProjection(acquired);
-      } finally {
-        // A prior stream may hold this exact operation even when this stream
-        // disconnected before making its first application request.
-        await revalidateClosedOperation();
+      await poolRefreshChain.catch(() => undefined);
+      if (currentPoolSource) {
+        const { acquired } = currentPoolSource;
+        currentPoolSource = null;
+        await releaseProjection(acquired);
+        return;
       }
+      const acquired = await projectionPromise?.catch(() => null);
+      if (acquired?.ok) await releaseProjection(acquired);
     })().then(
       () => {
         released = true;
@@ -308,15 +233,12 @@ export function createPrivateProviderBrokerStreamLifetime(input: Readonly<{
   };
 
   return Object.freeze({
-    async acquireSource({ source, resourceId, brokerMachineId, operation, expectedResourceRevision, application, modelId, sourceRevision }) {
+    async acquireSource({ source, resourceId, brokerMachineId, operation, expectedResourceRevision, application, modelId, sourceRevision, sourceCatalog, admittedSource }) {
       if (retired) return null;
-      // The resource revision is a mutable policy fact the Home rechecks on
-      // every request, not stream identity: a harmless policy edit must not
-      // retire a still-valid stream (`04-private-iroh-broker-transport.md:272`).
-      // The model is a request fact (`:270`): one stream serves every model
-      // the resource currently allows, each evaluated by the request-policy
-      // owner. The stream's source projection is the one its first request
-      // established for this operation's exact source and application.
+      const admittedSourceMember = admittedSource?.sourceMember;
+      // Home checks this admitted job's activity at each request. The model
+      // remains a request fact evaluated against its admitted policy; the
+      // source projection belongs to this exact operation and application.
       const nextBindingKey = JSON.stringify([
         resourceId,
         brokerMachineId,
@@ -334,6 +256,18 @@ export function createPrivateProviderBrokerStreamLifetime(input: Readonly<{
         let result: Awaited<ReturnType<ProviderBrokerApplicationStreamLifetime['acquireSource']>> = null;
         const refresh = async (): Promise<void> => {
           if (retired) return;
+          const current = currentPoolSource;
+          // Home admitted this request. A live join to that exact member and
+          // resource revision can serve it without reopening custody.
+          if (admittedSource && current?.resourceRevision === expectedResourceRevision
+            && current.acquired.sourceMemberKey === admittedSource.sourceMemberKey
+            && current.acquired.projection.isCurrent()) {
+            result = Object.freeze({
+              access: current.acquired.projection.access,
+              sourceMemberKey: current.acquired.sourceMemberKey,
+            });
+            return;
+          }
           let acquired = await input.sourceOwner.acquire({
             source,
             resourceId,
@@ -343,12 +277,11 @@ export function createPrivateProviderBrokerStreamLifetime(input: Readonly<{
             application: input.application,
             modelId,
             sourceRevision,
-            ...(input.revalidateOperationAuthorization ? {
-              revalidateOperationAuthorization: (signal?: AbortSignal) =>
-                input.revalidateOperationAuthorization!(expectedResourceRevision, signal),
-            } : {}),
+            ...(sourceCatalog ? { sourceCatalog } : {}),
+            ...(input.brokerAdmissionFingerprint ? { brokerAdmissionFingerprint: input.brokerAdmissionFingerprint } : {}),
+            ...(admittedSourceMember ? { admittedSourceMember } : {}),
             signal: lifetimeController.signal,
-          }).catch(() => null);
+          }).catch(preserveBrokerSourceHealthFailure);
 
           // A changed purpose-binding equality key makes the incumbent
           // managed-service owner retire A and reject that first B join. Drop
@@ -357,10 +290,10 @@ export function createPrivateProviderBrokerStreamLifetime(input: Readonly<{
           // admitted with A after this refresh has failed.
           if (acquired && !acquired.ok
             && acquired.sourceOpenFailureReason === 'managed_custody_unavailable'
-            && currentPoolSource && !currentPoolSource.projection.isCurrent()) {
+            && currentPoolSource && !currentPoolSource.acquired.projection.isCurrent()) {
             const previous = currentPoolSource;
             currentPoolSource = null;
-            await releaseProjection(previous).catch(() => undefined);
+            await releaseProjection(previous.acquired).catch(() => undefined);
             if (retired) return;
             acquired = await input.sourceOwner.acquire({
               source,
@@ -371,12 +304,11 @@ export function createPrivateProviderBrokerStreamLifetime(input: Readonly<{
               application: input.application,
               modelId,
               sourceRevision,
-              ...(input.revalidateOperationAuthorization ? {
-                revalidateOperationAuthorization: (signal?: AbortSignal) =>
-                  input.revalidateOperationAuthorization!(expectedResourceRevision, signal),
-              } : {}),
+              ...(sourceCatalog ? { sourceCatalog } : {}),
+              ...(input.brokerAdmissionFingerprint ? { brokerAdmissionFingerprint: input.brokerAdmissionFingerprint } : {}),
+              ...(admittedSourceMember ? { admittedSourceMember } : {}),
               signal: lifetimeController.signal,
-            }).catch(() => null);
+            }).catch(preserveBrokerSourceHealthFailure);
           }
           if (retired || !acquired?.ok || !acquired.projection.isCurrent()) {
             // The source owner decides semantic retirement. A stale or closed
@@ -385,13 +317,13 @@ export function createPrivateProviderBrokerStreamLifetime(input: Readonly<{
               await releaseProjection(acquired).catch(() => undefined);
             }
             if (!retired && acquired && !acquired.ok) {
-              result = { ...brokerSourceAcquisitionFailure(acquired), reasonCode: 'resource_unavailable' };
+              result = brokerSourceAcquisitionFailure(acquired);
             }
             return;
           }
           const previous = currentPoolSource;
-          currentPoolSource = acquired;
-          if (previous) await releaseProjection(previous);
+          currentPoolSource = { acquired, resourceRevision: expectedResourceRevision };
+          if (previous) await releaseProjection(previous.acquired);
           result = Object.freeze({
             access: acquired.projection.access,
             sourceMemberKey: acquired.sourceMemberKey,
@@ -413,17 +345,18 @@ export function createPrivateProviderBrokerStreamLifetime(input: Readonly<{
           application: input.application,
           modelId,
           sourceRevision,
-          ...(input.revalidateOperationAuthorization ? {
-            revalidateOperationAuthorization: (signal?: AbortSignal) =>
-              input.revalidateOperationAuthorization!(expectedResourceRevision, signal),
-          } : {}),
+          ...(sourceCatalog ? { sourceCatalog } : {}),
+          ...(input.brokerAdmissionFingerprint ? { brokerAdmissionFingerprint: input.brokerAdmissionFingerprint } : {}),
+          ...(admittedSourceMember ? { admittedSourceMember } : {}),
           signal: lifetimeController.signal,
-        }).catch(() => null);
+        }).catch(preserveBrokerSourceHealthFailure);
       }
       const acquired = await projectionPromise;
       if (retired || !acquired?.ok || !acquired.projection.isCurrent()) {
         const failure = !retired && acquired && !acquired.ok
-          ? { ...brokerSourceAcquisitionFailure(acquired), reasonCode: 'resource_unavailable' as const }
+          ? { ...brokerSourceAcquisitionFailure(acquired), reasonCode: input.borrowedPoolRequest
+            || acquired.reasonCode === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
+            ? acquired.reasonCode : 'resource_unavailable' as const }
           : null;
         await close();
         return failure;
@@ -440,7 +373,6 @@ export function createPrivateProviderBrokerStreamLifetime(input: Readonly<{
       // which has acquired nothing, so the operation named by the verified
       // authority — not a projection this stream happens to hold — is what is
       // retired. Releasing this stream's own join stays part of closing it.
-      currentnessChecked = true;
       await close();
       await input.sourceOwner.retireOperation({
         operation: input.operation,
@@ -452,59 +384,38 @@ export function createPrivateProviderBrokerStreamLifetime(input: Readonly<{
 
 /**
  * Installs the target daemon's one Provider-broker application handler.
- * Mutable Home authority is resolved for every request; the only stream-local
- * state retained here is the transport-authenticated endpoint plus the exact
- * signed application binding admitted by machine/1.
+ * The carrier authenticates each stream. The source owner retains the signed
+ * job's admitted source and policy; Home checks only job activity per request.
  */
 export async function startDaemonProviderBrokerRuntime(input: Readonly<{
   machineId: string;
   /** Captured canonical Home/Account identity; personal ingress stays absent
    * until the private catalog and shared-custody producer are installed. */
+  quotaRead?(input: Readonly<{
+    authority: SignedProviderBrokerQuotaRouteGrantV4;
+    signal: AbortSignal;
+  }>): Promise<WithBrokerQuotaFreshness<ProviderBrokerQuotaProjectionV4>>;
+  actionOperations?: Readonly<{
+    admit(request: Readonly<{ v: 3; authority: SignedProviderBrokerActionRouteGrantV3 }>, signal: AbortSignal): Promise<ProviderBrokerActionAdmissionResponseV3>;
+    execute(request: Parameters<ProviderBrokerActionStreamContext['execute']>[0]
+      & Readonly<{ authority: SignedProviderBrokerActionRouteGrantV3 }>): Promise<ActionExecuteResult>;
+  }>;
   accountConnection?: Readonly<{
     homeId: string;
     accountId: string;
     open(request: Readonly<{ authority: SignedProviderBrokerRouteGrantV2; signal: AbortSignal }>): Promise<ProviderBrokerAccountConnectionAccess | null>;
     retire(request: Readonly<{ authority: SignedProviderBrokerRouteGrantV2 }>): Promise<void>;
-    revalidateCurrentness?(request: Readonly<{ authority: SignedProviderBrokerRouteGrantV2 }>, signal?: AbortSignal): Promise<void>;
   }>;
+  watcherReads?(request: Readonly<{
+    authority: SignedProviderBrokerWatcherRouteGrantV1;
+    requestId: string;
+    request: ManagedServiceRequest;
+  }>): Promise<ProviderBrokerRequestHandlerResult>;
   resolveTrustRoots: () => readonly DirectRouteGrantTrustRoot[];
   nowMs: () => number;
-  verifyAuthority?: (input: Readonly<{
-    authority: unknown;
-    authenticatedRemoteEndpointId: string;
-    expected: ReturnType<typeof expectedBinding>;
-    /** Only stream admission asks; application requests never do. */
-    enforceExpiry?: boolean;
-  }>) => ProviderBrokerRouteGrantVerificationResultV1;
-  resolveRequestPolicy(input: Readonly<{
-    authority: SignedProviderBrokerRouteGrantV1['payload'];
-    request: ManagedServiceRequest;
-  }>): Promise<Readonly<{
-    resourceRevision: number;
-    sourceRevision: string;
-    application: ProviderBrokerApplicationBindingV1;
-    policy: TeamCredentialRequestPolicyV1 | null;
-    modelCatalog: TeamCredentialRequestModelCatalog;
-    source: import('@happier-dev/protocol/teams').TeamCredentialSourceBindingV1;
-  }> | null>;
+  resolveRequestPolicy: Parameters<typeof createProviderBrokerRequestHandler>[0]['resolveRequestPolicy'];
   admitRequest(input: SelectedProviderBrokerRequestAdmission): Promise<ProviderBrokerRequestAdmissionResponseV1>;
-  revalidateOperationAuthorization?(input: Readonly<{
-    authority: SignedProviderBrokerRouteGrantV1;
-    expectedResourceRevision: number;
-    signal?: AbortSignal;
-  }>): Promise<boolean>;
-  revalidateOperationCurrentness?(input: Readonly<{
-    operation: TeamCredentialBrokerOperation;
-    application: ProviderBrokerApplicationBindingV1;
-  }>, signal?: AbortSignal): Promise<void>;
-  authorizeModelCatalog(input: Readonly<{
-    authorization: ProviderBrokerModelCatalogAuthorization;
-    expectedResourceRevision: number;
-    request: ManagedServiceRequest;
-  }>): Promise<Readonly<{ ok: true }> | Readonly<{
-    ok: false;
-    reasonCode: ProviderBrokerAdmissionFailureCodeV1;
-  }>>;
+  authorizeModelCatalog: NonNullable<Parameters<typeof createProviderBrokerRequestHandler>[0]['authorizeModelCatalog']>;
   resolveExternalRequestPolicy?(input: Readonly<{
     binding: Extract<ProviderBrokerRelayApplicationBindingV1, { kind: 'external_api_key' }>;
     request: ManagedServiceRequest;
@@ -512,20 +423,14 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
   admitExternalRequest?(input: Readonly<{
     binding: Extract<ProviderBrokerRelayApplicationBindingV1, { kind: 'external_api_key' }>;
     expectedResourceRevision: number;
-    application: ProviderBrokerApplicationBindingV1;
+    application: ProviderBrokerSourceApplicationBindingV1;
     requestFacts: ProviderBrokerRequestAdmission['requestFacts'];
     request: ManagedServiceRequest;
   }>): Promise<TeamCredentialExternalProviderAdmissionResponseV1>;
-  revalidateExternalAuthorization?(input: Readonly<{
-    binding: Extract<ProviderBrokerRelayApplicationBindingV1, { kind: 'external_api_key' }>;
-    expectedResourceRevision: number;
-    application: ProviderBrokerApplicationBindingV1;
-    signal?: AbortSignal;
-  }>): Promise<boolean>;
   retireExternalApiKey?(input: Readonly<{
     externalApiKeyId: string;
     operationId: string;
-    application: ProviderBrokerApplicationBindingV1;
+    application: ProviderBrokerSourceApplicationBindingV1;
   }>): Promise<boolean>;
   retireExternalOperation?(input: Readonly<{
     externalApiKeyId: string;
@@ -541,14 +446,14 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
   }>): Promise<Readonly<{
     resourceRevision: number;
     policy: TeamCredentialRequestPolicyV1 | null;
-    application: ProviderBrokerApplicationBindingV1;
+    application: ProviderBrokerSourceApplicationBindingV1;
     modelCatalog: TeamCredentialRequestModelCatalog;
   }> | null>;
   admitResourceTestRequest?(input: Readonly<{
     binding: Extract<ProviderBrokerRelayApplicationBindingV1, { kind: 'resource_test' }>;
     relayAuthorization: PeerTcpTunnelRelayAuthorizationV2;
     expectedResourceRevision: number;
-    application: ProviderBrokerApplicationBindingV1;
+    application: ProviderBrokerSourceApplicationBindingV1;
     requestFacts: ProviderBrokerRequestAdmission['requestFacts'];
     request: ManagedServiceRequest;
   }>): Promise<TeamCredentialResourceTestAdmissionResponseV1>;
@@ -557,21 +462,12 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
     selection: RunnerCredentialSelectionBindingV1;
     modelId: string;
     signal: AbortSignal;
-  }>): Promise<'available' | 'source_unavailable' | 'update_required'>;
+  }>): Promise<TeamCredentialResourceReadinessV1>;
   createRequestId: () => string;
 }>): Promise<DaemonProviderBrokerRuntime> {
-  const verify = input.verifyAuthority ?? ((request): ProviderBrokerRouteGrantVerificationResultV1 =>
-    verifyProviderBrokerRouteGrantV1({
-      authority: request.authority,
-      trustRoots: input.resolveTrustRoots(),
-      nowMs: input.nowMs(),
-      enforceExpiry: request.enforceExpiry ?? false,
-      expected: request.expected,
-      authenticatedRemoteEndpointId: request.authenticatedRemoteEndpointId,
-    }));
   const retireExternalApiKey = async (request: Readonly<{
     binding: Extract<ProviderBrokerRelayApplicationBindingV1, { kind: 'external_api_key' }>;
-    application: ProviderBrokerApplicationBindingV1;
+    application: ProviderBrokerSourceApplicationBindingV1;
   }>): Promise<void> => {
     const retire = input.retireExternalApiKey;
     if (!retire || !request.binding.operationId) return;
@@ -583,13 +479,8 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
   };
 
   const handler = createProviderBrokerRequestHandler({
-    resolveTrustRoots: input.resolveTrustRoots,
-    nowMs: input.nowMs,
-    verifyAuthority: (request) => verify({
-      authority: request.authority,
-      authenticatedRemoteEndpointId: request.authenticatedRemoteEndpointId,
-      expected: request.expected,
-    }),
+    readAdmittedRequestPolicy: input.sourceOwner.readAdmittedRequestPolicy,
+    retainAdmittedRequestPolicy: input.sourceOwner.retainAdmittedRequestPolicy,
     resolveRequestPolicy: input.resolveRequestPolicy,
     authorizeModelCatalog: async (request) => {
       const authorization = await input.authorizeModelCatalog(request);
@@ -620,29 +511,30 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
       // L10/11 BROKER-05): the member it attributes the request to is read
       // without starting or joining managed custody, so a refused request
       // materializes nothing.
-      const sourceMemberKey = await runProviderBrokerApplicationPhase('source_select', request.requestId, () =>
-        input.sourceOwner.selectSourceMemberKey({
+      const selectedMember = await runProviderBrokerApplicationPhase('source_select', request.requestId, () =>
+        input.sourceOwner.selectSourceMember({
           source: request.selectedSource,
           application: request.authority.payload.application,
           signal: request.request.signal ?? new AbortController().signal,
-        }));
-      if (!sourceMemberKey) return unavailable;
+        })).catch(preserveBrokerSourceHealthFailure);
+      if (!selectedMember) return unavailable;
+      const { sourceMemberKey } = selectedMember;
       const admitted = await runProviderBrokerApplicationPhase('home_admission', request.requestId, () =>
         input.admitRequest({ ...request, sourceMemberKey }));
-      if (!admitted.ok) {
-        // Actual authority loss ends the operation's custody (L10/11 A2(8));
-        // a limit, a turn boundary or an unreachable Home does not.
-        if (PROVIDER_BROKER_OPERATION_AUTHORITY_LOST.has(admitted.reasonCode)) {
-          await streamLifetime.retire().catch(() => undefined);
-        }
-        return admitted;
-      }
+      // Home liveness refuses this request at its natural boundary. Physical
+      // custody belongs to the operation and may still serve an in-flight body.
+      if (!admitted.ok) return admitted;
       if (
         admitted.resourceId !== request.authority.payload.resourceId
         || admitted.brokerMachineId !== input.machineId
         || JSON.stringify(admitted.source) !== JSON.stringify(request.selectedSource)
         || JSON.stringify(admitted.operation) !== JSON.stringify(request.authority.payload.consumer)
       ) return unavailable;
+      if ('borrowedMemberKey' in selectedMember) {
+        return request.authority.payload.connectedPool === true && admitted.usageEventId
+          ? { ok: true as const, poolUsageEventId: admitted.usageEventId }
+          : unavailable;
+      }
       const selected = await runProviderBrokerApplicationPhase('source_open', request.requestId, () =>
         streamLifetime.acquireSource({
           source: request.selectedSource,
@@ -653,17 +545,19 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
           application: request.authority.payload.application,
           modelId: request.requestFacts.modelId,
           sourceRevision: request.expectedSourceRevision,
+          admittedSource: selectedMember,
         }));
       if (!selected) return unavailable;
       if ('reasonCode' in selected) return selected;
-      // A Pool that switched members between admission and acquisition must
-      // not forward under a member the Home did not admit.
+      // Acquisition materializes the admitted member; never forward under a
+      // member the Home did not admit.
       if (selected.sourceMemberKey !== sourceMemberKey) {
         return { ok: false as const, reasonCode: 'resource_changed' as const };
       }
       return {
         ok: true as const,
         access: selected.access,
+        quotaVisible: admitted.quotaVisible,
       };
     },
     ...(input.admitExternalRequest ? {
@@ -686,10 +580,11 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
         const terminalUsage = admissionUsageEventId && terminalRequestId
           && input.recordExternalTerminalUsage
           ? {
-              record: async ({ outcome, actualModelId, tokens }: Readonly<{
+              record: async ({ outcome, actualModelId, tokens, reportedCostUsd }: Readonly<{
                 outcome: 'succeeded' | 'failed' | 'cancelled';
                 actualModelId: string | null;
                 tokens: UsageObservationTokens | null;
+                reportedCostUsd?: number;
               }>) => {
                 const result = await input.recordExternalTerminalUsage!({
                   v: 1,
@@ -703,6 +598,7 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
                   measurement: tokens ? 'reported' : 'unavailable',
                   actualModelId,
                   tokens,
+                  ...(reportedCostUsd !== undefined ? { reportedCostUsd } : {}),
                 });
                 if (!result.ok) throw new Error(`External terminal usage rejected: ${result.reasonCode}`);
               },
@@ -725,17 +621,6 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
             },
           } : {}),
           application: request.application,
-          ...(input.revalidateExternalAuthorization
-            ? {
-                revalidateOperationAuthorization: async (signal) =>
-                  await input.revalidateExternalAuthorization!({
-                    binding: request.binding,
-                    expectedResourceRevision: request.expectedResourceRevision,
-                    application: request.application,
-                    ...(signal ? { signal } : {}),
-                  }),
-              }
-            : {}),
           signal: request.request.signal ?? new AbortController().signal,
         });
         if (!acquired.ok) {
@@ -751,8 +636,12 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
         const cleanup = async () => { if (!cleaned) { cleaned = true; await acquired.projection.cleanup(); } };
         return {
           ok: true as const,
-          ...(terminalUsage ? { terminalUsage } : {}),
+          quotaVisible: admitted.quotaVisible,
+          ...(terminalUsage ? { terminalUsage: { ...terminalUsage,
+            ...(acquired.projection.requestCostParser ? { requestCostParser: acquired.projection.requestCostParser } : {}),
+          } } : {}),
           access: {
+            ...(acquired.projection.access.quotaTelemetry ? { quotaTelemetry: acquired.projection.access.quotaTelemetry } : {}),
             endpointUrl: acquired.projection.access.endpointUrl,
             async request(providerRequest: ManagedServiceRequest) {
               try {
@@ -821,8 +710,10 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
 
   return Object.freeze({
     accountConnectionIngress: input.accountConnection !== undefined,
+    actionOperationIngress: input.actionOperations !== undefined,
+    quotaReadIngress: input.quotaRead !== undefined,
     async checkRunnerCredentialSelectionCurrentness(currentness, signal) {
-      return await input.checkRunnerCredentialSelectionCurrentness?.({ ...currentness, signal }) ?? 'update_required';
+      return await input.checkRunnerCredentialSelectionCurrentness?.({ ...currentness, signal }) ?? { kind: 'update_required' };
     },
     async resolveExternalProviderBrokerApplicationTarget({ binding, relayAuthorization, signal }) {
       if (binding.kind === 'external_api_key') {
@@ -838,37 +729,42 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
     },
     async resolveProviderBrokerApplicationTarget(request) {
       request.signal.throwIfAborted();
-      if (request.handshake.v === 2) {
-        const parsed = SignedProviderBrokerRouteGrantV2Schema.safeParse(request.authority);
+      const handshake = request.handshake.value;
+      if (handshake.v === 4) {
+        const read = input.quotaRead;
+        if (!read) return null;
+        const { authority } = handshake;
+        return await application.createQuotaStreamTarget({
+          kind: 'quota_read',
+          read: signal => read({ authority, signal }),
+        }, request.signal);
+      }
+      if (handshake.v === 3) {
+        const executor = input.actionOperations;
+        if (!executor) return null;
+        const { authority } = handshake;
+        return await application.createActionStreamTarget({ kind: 'action_operation', authority,
+          execute: async request => {
+            const admitted = await executor.admit({ v: 3, authority }, request.signal);
+            if (!admitted.ok) throw new ProviderBrokerApplicationFailureError(admitted);
+            request.signal.throwIfAborted();
+            return await executor.execute({ ...request, authority });
+          },
+        }, request.signal);
+      }
+      if (handshake.v === 2) {
         const owner = input.accountConnection;
-        if (!parsed.success || !owner) return null;
-        const authority = parsed.data;
-        if (encodeProviderBrokerAuthorityV2(authority) !== encodeProviderBrokerAuthorityV2(request.handshake.authority)
-          || authority.payload.homeId !== owner.homeId || authority.payload.accountId !== owner.accountId
-          || authority.payload.target.machineId !== input.machineId
-          || authority.payload.target.endpointId !== request.localEndpointId) return null;
-        const verification = verifyProviderBrokerRouteGrantV2({
-          authority, trustRoots: input.resolveTrustRoots(), nowMs: input.nowMs(),
-          expected: providerBrokerRouteGrantExpectedBindingV2(authority),
-          authenticatedRemoteEndpointId: request.authenticatedRemoteEndpointId,
-          enforceExpiry: false,
-        });
-        if (!verification.valid) return null;
-        let currentnessCheck: Promise<void> | undefined;
-        const revalidateClosedOperation = (): Promise<void> => currentnessCheck ??= (async () => {
-          await owner.revalidateCurrentness?.({ authority });
-        })().catch(() => undefined);
-        if (request.handshake.intent === 'release' || authority.payload.expiresAt <= input.nowMs()) {
+        const { authority } = handshake;
+        if (!owner || authority.payload.homeId !== owner.homeId || authority.payload.accountId !== owner.accountId) return null;
+        if (handshake.intent === 'release' || authority.payload.expiresAt <= input.nowMs()) {
           return await application.createStreamTarget({
             kind: 'account_connection', authority, releaseOnly: true,
             authenticatedRemoteEndpointId: request.authenticatedRemoteEndpointId,
             acquireSource: async () => null,
             streamLifetime: {
-              close: revalidateClosedOperation,
-              retire: async () => {
-                currentnessCheck ??= Promise.resolve();
-                await owner.retire({ authority });
-              },
+              // A release-only stream never acquires a source join.
+              close: async () => {},
+              retire: () => owner.retire({ authority }),
             },
           }, request.signal);
         }
@@ -884,12 +780,8 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
           closed = true;
           lifetime.abort();
           closing ??= (async () => {
-            try {
-              const opened = await opening?.catch(() => null);
-              await opened?.cleanup();
-            } finally {
-              await revalidateClosedOperation();
-            }
+            const opened = await opening?.catch(() => null);
+            await opened?.cleanup();
           })().catch(error => { closing = undefined; throw error; });
           return closing;
         };
@@ -901,16 +793,18 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
             async acquireSource(signal) {
               signal?.throwIfAborted();
               if (closed) return null;
-              opening ??= owner.open({ authority, signal: lifetime.signal });
-              const opened = await opening;
-              if (closed || !opened || !await opened.revalidate(signal ?? lifetime.signal)) return null;
+              // A fresh source open already performs this request's Home
+              // admission. Existing access admits only the next request.
+              const opened = opening
+                ? await opening.then(async current => current && await current.revalidate(signal ?? lifetime.signal) ? current : null)
+                : await (opening = owner.open({ authority, signal: lifetime.signal }));
+              if (closed || !opened) return null;
               signal?.throwIfAborted();
               return closed ? null : opened.access;
             },
             streamLifetime: {
               close,
               retire: async () => {
-                currentnessCheck ??= Promise.resolve();
                 await close();
                 await owner.retire({ authority });
               },
@@ -921,69 +815,60 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
           throw error;
         }
       }
-      const legacyAuthority = SignedProviderBrokerRouteGrantV1Schema.safeParse(request.authority);
-      if (!legacyAuthority.success) return null;
-      if (
-        encodeProviderBrokerAuthorityV1(request.handshake.authority)
-          !== encodeProviderBrokerAuthorityV1(legacyAuthority.data)
-        || request.authority.payload.target.machineId !== input.machineId
-        || request.authority.payload.target.endpointId !== request.localEndpointId
-      ) return null;
-      const expected = expectedBinding(legacyAuthority.data);
-      const verified: ProviderBrokerRouteGrantVerificationResultV1 = verify({
-        authority: request.authority,
-        authenticatedRemoteEndpointId: request.authenticatedRemoteEndpointId,
-        expected,
-      });
-      if (!verified.valid) return null;
-      const authoritative = verified as VerifiedAuthority;
-      if (
-        authoritative.authority.payload.application.agentTargetKey
-          !== expected.application.agentTargetKey
-        || authoritative.authority.payload.application.implementationIdentity.pluginId
-          !== expected.application.implementationIdentity.pluginId
-        || authoritative.authority.payload.application.implementationIdentity.localId
-          !== expected.application.implementationIdentity.localId
-        || authoritative.authority.payload.application.endpointTemplateId
-          !== expected.application.endpointTemplateId
-        || authoritative.authority.payload.application.protocol
-          !== expected.application.protocol
-      ) return null;
+      const { payload, signature } = handshake.authority;
+      if ('scope' in payload) {
+        const read = input.watcherReads;
+        if (!read) return null;
+        const authority = { payload, signature };
+        const expected = expectedBinding(authority);
+        return await application.createStreamTarget({
+          kind: 'automation_event_watcher',
+          authority,
+          async read(applicationRequest, authorization) {
+            // A renewed bearer can keep using the same authenticated stream.
+            // The canonical verifier binds it to the stream's signed watcher.
+            const signed = authorization?.startsWith('Bearer ')
+              ? decodeProviderBrokerAuthorityV1(authorization.slice('Bearer '.length)) : null;
+            if (!signed || !('scope' in signed.payload)) return { ok: false, reasonCode: 'transport_identity_mismatch' };
+            const requestAuthority = { payload: signed.payload, signature: signed.signature };
+            const verified = verifyProviderBrokerRouteGrantV1({
+              authority: requestAuthority,
+              expected,
+              trustRoots: input.resolveTrustRoots(),
+              nowMs: input.nowMs(),
+              authenticatedRemoteEndpointId: request.authenticatedRemoteEndpointId,
+            });
+            if (!verified.valid) return { ok: false,
+              reasonCode: verified.reasonCode === 'grant_expired' ? 'grant_expired' : 'transport_identity_mismatch' };
+            return await read({ authority: requestAuthority, requestId: input.createRequestId(), request: applicationRequest });
+          },
+        }, request.signal);
+      }
+      const authority = { payload, signature };
+      const expected = expectedBinding(authority);
       // Expiry bounds new work, not the operation (L10/04 §5.6, L10/11 A3):
       // a stream admitted on an expired authority exists only to release
       // the exact claim that authority already names, so a long-lived
       // Session/Run can still retire its custody after the handshake TTL.
-      const current = verify({
-        authority: request.authority,
-        authenticatedRemoteEndpointId: request.authenticatedRemoteEndpointId,
-        expected,
-        enforceExpiry: true,
-      });
-      if (!current.valid && current.reasonCode !== 'grant_expired') return null;
+      const releaseOnly = authority.payload.expiresAt <= input.nowMs();
       request.signal.throwIfAborted();
       return await application.createStreamTarget({
         authenticatedRemoteEndpointId: request.authenticatedRemoteEndpointId,
-        authority: authoritative.authority,
+        authority,
         expected,
-        releaseOnly: !current.valid,
+        releaseOnly,
         streamLifetime: createPrivateProviderBrokerStreamLifetime({
           sourceOwner: input.sourceOwner,
-          application: authoritative.authority.payload.application,
-          operation: authoritative.authority.payload.consumer,
-          ...(input.revalidateOperationAuthorization ? {
-            revalidateOperationAuthorization: (expectedResourceRevision, signal) =>
-              input.revalidateOperationAuthorization!({
-                authority: authoritative.authority,
-                expectedResourceRevision,
-                ...(signal ? { signal } : {}),
-              }),
-          } : {}),
-          ...(input.revalidateOperationCurrentness ? {
-            revalidateOperationCurrentness: input.revalidateOperationCurrentness,
-          } : {}),
+          application: authority.payload.application,
+          operation: authority.payload.consumer,
+          brokerAdmissionFingerprint: authority.payload.brokerPlacementFingerprint,
+          ...(authority.payload.poolRequest ? { borrowedPoolRequest: true as const } : {}),
         }),
       }, request.signal);
     },
-    close: application.close,
+    async close() {
+      try { await application.close(); }
+      finally { input.sourceOwner.clearAdmittedRequests(); }
+    },
   });
 }

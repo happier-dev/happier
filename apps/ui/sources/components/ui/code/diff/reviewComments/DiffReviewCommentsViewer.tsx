@@ -7,13 +7,15 @@ import { DiffViewer } from '@/components/ui/code/diff/DiffViewer';
 import type { CodeLine } from '@/components/ui/code/model/codeLineTypes';
 import { buildCodeLinesFromUnifiedDiff } from '@/components/ui/code/model/buildCodeLinesFromUnifiedDiff';
 import { useCodeLinesReviewComments } from '@/components/ui/code/reviewComments/useCodeLinesReviewComments';
-import type { ReviewCommentDraft } from '@/sync/domains/input/reviewComments/reviewCommentTypes';
+import type { ReviewCommentDraft, ReviewCommentSource } from '@/sync/domains/input/reviewComments/reviewCommentTypes';
+import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
+import { useSavedReviewCommentLines } from '@/components/ui/code/reviewComments/savedReviewComments';
 import { filterReviewCommentDraftsForFile } from '@/sync/domains/input/reviewComments/filterReviewCommentDrafts';
 import { resolveInlineDiffVirtualization } from '@/components/ui/code/diff/resolveInlineDiffVirtualization';
 import { useInlineDiffVirtualizationThresholds } from '@/components/ui/code/diff/useInlineDiffVirtualizationThresholds';
 import { useIntraLineWordDiffConfig } from '@/components/ui/code/diff/useIntraLineWordDiffConfig';
 import { resolveInlineDiffVirtualizedMaxHeight } from '@/components/ui/code/diff/resolveInlineDiffVirtualizedMaxHeight';
-import { resolveInlineDiffVirtualizedViewportStyle } from '@/components/ui/code/diff/resolveInlineDiffVirtualizedViewportStyle';
+import { useInlineDiffViewportStyle } from '@/components/ui/code/diff/useInlineDiffViewportStyle';
 import { useSetting } from '@/sync/store/settingsReadHooks';
 import type { UnifiedDiffViewerProps } from '../diffViewerTypes';
 
@@ -24,8 +26,10 @@ const DISABLED_INTRA_LINE_WORD_DIFF = {
     maxPairs: 0,
 } as const;
 
-export type DiffReviewCommentsViewerProps = Pick<UnifiedDiffViewerProps, 'findActive' | 'findRangesByLineId' | 'registerFindRefold' | 'precomputedLines' | 'contextBaseText' | 'hunks' | 'reviewUnits'> & Readonly<{
+export type DiffReviewCommentsViewerProps = Pick<UnifiedDiffViewerProps, 'findActive' | 'findRangesByLineId' | 'registerFindRefold' | 'precomputedLines' | 'contextBaseText' | 'hunks' | 'reviewUnits'
+    | 'renderLeadingLane' | 'highlightLineIds'> & Readonly<{
     filePath: string;
+    previousFilePath?: string;
     unifiedDiff: string;
     scrollToLineId?: string;
     highlightLineId?: string;
@@ -33,7 +37,11 @@ export type DiffReviewCommentsViewerProps = Pick<UnifiedDiffViewerProps, 'findAc
     externalScrollView?: CodeLinesExternalScrollView;
     reviewCommentsEnabled: boolean;
     reviewCommentDrafts: readonly ReviewCommentDraft[];
-    onUpsertReviewCommentDraft?: (draft: ReviewCommentDraft) => void;
+    reviewComments?: readonly ReviewCommentV1[];
+    reviewCommentSource?: ReviewCommentSource;
+    virtualized?: boolean;
+    serverId?: string;
+    onUpsertReviewCommentDraft?: (draft: ReviewCommentDraft) => void | Promise<void>;
     onDeleteReviewCommentDraft?: (commentId: string) => void;
     onReviewCommentError?: (message: string) => void;
     wrapLines?: boolean;
@@ -63,13 +71,20 @@ function areDiffReviewCommentsViewerPropsEqual(
         && previous.hunks === next.hunks
         && previous.reviewUnits === next.reviewUnits
         && previous.highlightLineId === next.highlightLineId
+        && previous.highlightLineIds === next.highlightLineIds
+        && previous.renderLeadingLane === next.renderLeadingLane
         && previous.onScrollToLine === next.onScrollToLine
         && previous.externalScrollView === next.externalScrollView
         && previous.renderAfterLine === next.renderAfterLine
         && previous.filePath === next.filePath
+        && previous.previousFilePath === next.previousFilePath
         && previous.unifiedDiff === next.unifiedDiff
         && previous.reviewCommentsEnabled === next.reviewCommentsEnabled
         && areDraftArraysEquivalent(previous.reviewCommentDrafts, next.reviewCommentDrafts)
+        && previous.reviewComments === next.reviewComments
+        && previous.reviewCommentSource === next.reviewCommentSource
+        && previous.virtualized === next.virtualized
+        && previous.serverId === next.serverId
         && previous.onUpsertReviewCommentDraft === next.onUpsertReviewCommentDraft
         && previous.onDeleteReviewCommentDraft === next.onDeleteReviewCommentDraft
         && previous.onReviewCommentError === next.onReviewCommentError
@@ -79,6 +94,7 @@ function areDiffReviewCommentsViewerPropsEqual(
 }
 
 function DiffReviewCommentsViewerInner(props: DiffReviewCommentsViewerProps) {
+    const reviewCommentSource = props.reviewCommentSource ?? 'diff';
     const { height: windowHeight } = usePresentationWindowDimensions();
     const wrapLinesSetting = useSetting('wrapLinesInDiffs');
     const showLineNumbersSetting = useSetting('showLineNumbers');
@@ -94,7 +110,7 @@ function DiffReviewCommentsViewerInner(props: DiffReviewCommentsViewerProps) {
     const effectiveLineThreshold = lineThreshold > 0
         ? Math.min(lineThreshold, reviewLineThreshold)
         : lineThreshold;
-    const virtualized = props.reviewCommentsEnabled === true
+    const virtualized = props.virtualized ?? (props.reviewCommentsEnabled === true
         ? resolveInlineDiffVirtualization({
             unifiedDiff: props.unifiedDiff,
             oldText: null,
@@ -102,7 +118,8 @@ function DiffReviewCommentsViewerInner(props: DiffReviewCommentsViewerProps) {
             lineThreshold: effectiveLineThreshold,
             byteThreshold,
         })
-        : true;
+        : true);
+    const viewport = useInlineDiffViewportStyle(virtualized, resolveInlineDiffVirtualizedMaxHeight(windowHeight));
     const lineModelIntraLineDiff = virtualized ? DISABLED_INTRA_LINE_WORD_DIFF : intraLineDiff;
 
     const lines = React.useMemo(() => props.precomputedLines ?? buildCodeLinesFromUnifiedDiff({
@@ -115,15 +132,15 @@ function DiffReviewCommentsViewerInner(props: DiffReviewCommentsViewerProps) {
         return filterReviewCommentDraftsForFile({
             enabled: props.reviewCommentsEnabled === true,
             filePath: props.filePath,
-            source: 'diff',
+            source: reviewCommentSource,
             drafts: props.reviewCommentDrafts,
         });
-    }, [props.filePath, props.reviewCommentDrafts, props.reviewCommentsEnabled]);
+    }, [props.filePath, props.reviewCommentDrafts, props.reviewCommentsEnabled, reviewCommentSource]);
 
     const controls = useCodeLinesReviewComments({
         enabled: props.reviewCommentsEnabled,
         filePath: props.filePath,
-        source: 'diff',
+        source: reviewCommentSource,
         lines,
         drafts: draftsForFile,
         onUpsertDraft: props.onUpsertReviewCommentDraft,
@@ -131,14 +148,17 @@ function DiffReviewCommentsViewerInner(props: DiffReviewCommentsViewerProps) {
         onError: props.onReviewCommentError,
     });
     const showInactiveCommentAffordance = Platform.OS === 'web';
+    const renderSavedComments = useSavedReviewCommentLines({ comments: props.reviewComments,
+        filePath: props.filePath, previousFilePath: props.previousFilePath, source: reviewCommentSource, lines, serverId: props.serverId });
     const renderAfterLine = React.useCallback((line: CodeLine) => {
         const notes = props.renderAfterLine?.(line);
         const comments = controls?.renderAfterLine?.(line);
-        return notes || comments ? <>{notes}{comments}</> : null;
-    }, [controls?.renderAfterLine, props.renderAfterLine]);
+        const saved = renderSavedComments?.(line);
+        return notes || comments || saved ? <>{notes}{saved}{comments}</> : null;
+    }, [controls?.renderAfterLine, props.renderAfterLine, renderSavedComments]);
 
     return (
-        <View style={virtualized ? resolveInlineDiffVirtualizedViewportStyle(resolveInlineDiffVirtualizedMaxHeight(windowHeight)) : undefined}>
+        <View style={viewport ?? undefined}>
             <DiffViewer
                 hunks={props.hunks}
                 reviewUnits={props.reviewUnits}
@@ -148,6 +168,8 @@ function DiffReviewCommentsViewerInner(props: DiffReviewCommentsViewerProps) {
                 findRangesByLineId={props.findRangesByLineId}
                 scrollToLineId={props.scrollToLineId}
                 highlightLineId={props.highlightLineId}
+                highlightLineIds={props.highlightLineIds}
+                renderLeadingLane={props.renderLeadingLane}
                 onScrollToLine={props.onScrollToLine}
                 externalScrollView={props.externalScrollView}
                 mode="unified"
@@ -160,7 +182,7 @@ function DiffReviewCommentsViewerInner(props: DiffReviewCommentsViewerProps) {
                 pressLineWhenNotSelectable={Boolean(controls?.onPressAddComment)}
                 onPressAddComment={controls?.onPressAddComment}
                 isCommentActive={controls?.isCommentActive}
-                renderAfterLine={props.renderAfterLine ? renderAfterLine : controls?.renderAfterLine}
+                renderAfterLine={props.renderAfterLine || renderSavedComments ? renderAfterLine : controls?.renderAfterLine}
                 showInactiveCommentAffordance={showInactiveCommentAffordance}
                 virtualized={virtualized}
                 wrapLines={effectiveWrapLines}

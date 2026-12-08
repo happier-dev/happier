@@ -1,16 +1,84 @@
 import { t } from '@/text';
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { OpenProjectResultV1 } from '@happier-dev/protocol/projects/openProjectV1';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { resolveMachineAvailabilityReasonCopy, resolveMachineCustodyRefusalCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 
-/** The refusal in the person's terms; the exact code stays behind Details. */
-export function projectOpenRefusalPresentation(code: string, gitRef: string | null): Readonly<{ title: string; description?: string }> {
-    if (code === 'FEATURE_UNSUPPORTED') return { title: t('projects.open.cloneUnsupported') };
-    if (code === 'BACKEND_UNAVAILABLE') return { title: t('projects.open.hostingProviderUnavailable') };
-    if (code === 'target_mismatch') return {
-        title: t('projects.open.targetMismatch'), description: t('projects.open.targetMismatchHint'),
+type ProjectOpenRefusalPresentation = Readonly<{ title: string; description?: string; details: readonly string[] }>;
+
+/**
+ * The refusal in the person's terms: what went wrong, then what to do next. Codes stay behind Details:
+ * the refusal code, then the failed step's own code or error class and its native reason when supplied.
+ */
+export function projectOpenRefusalPresentation(code: string, gitRef: string | null,
+    remediation?: Extract<OpenProjectResultV1, { kind: 'refused' }>['remediation'],
+    /** The repository being opened, as the Source row shows it; null when none is known. */
+    repository?: string | null,
+    failureCause?: ActionFailureCauseV1,
+    /** The subfolder this Open asked for; null when it asked for the whole repository. */
+    subfolder?: string | null): ProjectOpenRefusalPresentation {
+    const failed = failureCause?.errorCode ?? failureCause?.errorClass;
+    const nativeReason = failureCause && 'nativeErrorReason' in failureCause ? failureCause.nativeErrorReason : undefined;
+    const details = [code];
+    if (failed && failed !== code) details.push(failed);
+    if (nativeReason && !details.includes(nativeReason)) details.push(nativeReason);
+    const shown = (title: string, description?: string): ProjectOpenRefusalPresentation =>
+        ({ title, ...(description ? { description } : {}), details });
+    if (code === 'REMOTE_AUTH_REQUIRED') return shown(
+        repository ? t('projects.open.gitDenied', { repository }) : t('errors.authenticationFailed'),
+        remediation?.label ?? t('projects.open.gitDeniedHint'));
+    if (code === 'REMOTE_RATE_LIMITED') return shown(t('projects.open.githubRateLimited'),
+        remediation?.action === 'connect_github' ? t('projects.open.githubConnectHint') : undefined);
+    if (code === 'FEATURE_UNSUPPORTED') return shown(t('projects.open.cloneUnsupported'), t('projects.open.cloneUnsupportedHint'));
+    if (code === 'BACKEND_UNAVAILABLE') return shown(t('projects.open.hostingProviderUnavailable'), t('projects.open.hostingProviderUnavailableHint'));
+    if (code === 'target_mismatch') return shown(t('projects.open.targetMismatch'), t('projects.open.targetMismatchHint'));
+    if (code === 'machine_access_denied') return shown(t('projects.open.accessDenied'), t('projects.open.accessDeniedHint'));
+    const custodyCopy = resolveMachineCustodyRefusalCopy(code, failureCause);
+    if (custodyCopy) return shown(custodyCopy, t('projects.open.accessDeniedHint'));
+    if (code.startsWith('requester_') || code === 'session_requester_unavailable' || code === 'machine_admission_unavailable')
+        return shown(t('projects.open.accessUnconfirmed'), t('projects.open.accessUnconfirmedHint'));
+    if (code === 'invalid_input') return shown(t('projects.open.requestUnreadable'), t('projects.open.requestUnreadableHint'));
+    if (code === RPC_ERROR_CODES.UPDATE_REQUIRED) return shown(t('errors.machineActionUnsupported'));
+    // The Machines owner's observed reason (offline, stopped, suspended): its one sentence already says when to retry.
+    const availabilityCopy = resolveMachineAvailabilityReasonCopy(code);
+    if (availabilityCopy) return shown(availabilityCopy);
+    if (code.includes('unreachable') || code.includes('offline'))
+        return shown(t('workspaceSync.start.blocked.targetMachineOffline'), t('projects.open.machineOfflineHint'));
+    if (gitRef && code.includes('ref')) return shown(t('projects.open.refMissing', { ref: gitRef }), t('projects.open.refMissingHint'));
+    // A clone never takes over a folder already at its destination; the hint names the two ways on.
+    if (code === 'destination_exists') return shown(t('projects.open.destinationExists'), t('projects.open.destinationExistsHint'));
+    if (code === 'repository_subfolder_missing') return shown(t('projects.open.subfolderMissing'),
+        t('projects.open.subfolderMissingHint', { subfolder: subfolder?.trim() || t('projects.open.subfolderInRepository') }));
+    if (code === 'invalid_directory' || code === 'INVALID_PATH') return shown(t('projects.open.folderUnusable'), t('projects.open.folderUnusableHint'));
+    // These two sentences already say what to do next.
+    if (code.includes('folder') || code.includes('path')) return shown(t('projects.open.invalidFolder'));
+    if (code.includes('source') && code.includes('changed')) return shown(t('projects.open.sourceChanged'));
+    if (code.includes('source')) return shown(t('projects.open.sourceUnavailable'), t('projects.open.sourceUnavailableHint'));
+    // Unclassified: say it failed, never that the Machine can't do it.
+    return shown(t('projects.open.failed'), t('projects.open.failedHint'));
+}
+
+type ProjectOpenRefusal = Extract<OpenProjectResultV1, { kind: 'refused' }>;
+
+/**
+ * A member's first Keep updated or Copy on a Machine that keeps each person's work separate is refused with the
+ * daemon's proposed private folder (`destinationReview`). It is a review, not an error: read here, before the
+ * refusal is mapped to a display error, and offered only for the Home and Machine this Open chose. The person
+ * puts it in the Use section's own folder field and confirms with Open project; nothing is created before that.
+ */
+export function readProjectOpenPrivateDestinationReview(result: ProjectOpenRefusal,
+    draft: Readonly<{ serverId: string; machineId: string | null; machineHomeDir?: string | null }>):
+    (ProjectOpenRefusalPresentation & Readonly<{ destination: string }>) | null {
+    const review = result.code === 'workspace_private_checkout_review_required' ? result.destinationReview : undefined;
+    if (!review || review.machineId !== draft.machineId
+        || !areServerProfileIdentifiersEquivalent(review.serverId, draft.serverId)) return null;
+    const destination = `${review.destinationParentPath.replace(/[\\/]+$/u, '')}/${review.destinationDirectoryName}`;
+    return {
+        destination,
+        title: t('projects.open.privateDestinationTitle'),
+        description: t('projects.open.privateDestinationReview', { folder: formatPathRelativeToHome(destination, draft.machineHomeDir) }),
+        details: [result.code],
     };
-    if (code.includes('unreachable') || code.includes('offline')) return { title: t('workspaceSync.start.blocked.targetMachineOffline') };
-    if (gitRef && code.includes('ref')) return { title: t('projects.open.refMissing', { ref: gitRef }) };
-    if (code.includes('folder') || code.includes('path')) return { title: t('projects.open.invalidFolder') };
-    if (code.includes('source') && code.includes('changed')) return { title: t('projects.open.sourceChanged') };
-    if (code.includes('source')) return { title: t('projects.open.sourceUnavailable') };
-    return { title: t('projects.open.unsupported') };
 }

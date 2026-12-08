@@ -1,19 +1,20 @@
 import { createHash } from 'node:crypto';
 import { Buffer } from 'node:buffer';
 import { readFile } from 'node:fs/promises';
-import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
-import { canonicalizePath, isCanonicalAbsolutePathInsideRoot } from '@happier-dev/plugin-sdk/fs';
+import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import type { ExecService, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
 import type { ManagedExecutableRef } from '@happier-dev/plugin-sdk/managed-services';
 import type { DevcontainerEffectReviewV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
-import { DevcontainerReviewQuerySchema } from './schemas.js';
-import type { DevcontainerReviewQuery } from './schemas.js';
+import { DevcontainerLaunchSchema, DevcontainerReviewQuerySchema } from './schemas.js';
+import type { DevcontainerLaunch } from './schemas.js';
+import { containedDevcontainerPath as contained, devcontainerNativeFlags, materializeDevcontainerConfiguration } from './configuration.js';
 
 type NativeReviewInput = Readonly<{ exec: Pick<ExecService, 'run'>; docker: ManagedExecutableRef;
-  devcontainer: ManagedExecutableRef; signal: AbortSignal; environment?: Readonly<Record<string, string>> }>;
+  devcontainer?: ManagedExecutableRef; signal: AbortSignal; environment?: Readonly<Record<string, string>> }>;
 type Effect = DevcontainerEffectReviewV1['effects'][number];
 const reviewComposeNamespace = 'happierreview';
 const namespaceParameter = '${managedMachineNamespace}';
+export const DEVCONTAINER_PREPARATION_HOME = '/opt/happier';
 /** Native Compose accepts the existing managed row identity as its namespace. */
 export function devcontainerComposeProjectName(managedMachineId: string): string {
   return `happier${Buffer.from(managedMachineId).toString('hex')}`;
@@ -79,11 +80,6 @@ function metadata(value: unknown): Record<string, unknown>[] {
   try { const parsed: unknown = JSON.parse(value); return (Array.isArray(parsed) ? parsed : [parsed]).map(record); }
   catch { return fail('native_observation_unavailable'); }
 }
-async function contained(root: string, candidate: string): Promise<string> {
-  const path = await canonicalizePath(candidate);
-  if (!isCanonicalAbsolutePathInsideRoot(root, path)) fail('invalid_request');
-  return path;
-}
 async function optionalSource(root: string, path: string): Promise<string | undefined> {
   try { return await readFile(await contained(root, path), 'utf8'); }
   catch (error) {
@@ -92,17 +88,49 @@ async function optionalSource(root: string, path: string): Promise<string | unde
     return fail('native_observation_unavailable');
   }
 }
+async function inspectImage(input: NativeReviewInput, imageRef: string, environment: Readonly<Record<string, string>>, cwd?: string) {
+  const run = (args: readonly string[]) => input.exec.run({ executable: input.docker, args, ...(cwd ? { cwd } : {}), env: environment }, { signal: input.signal });
+  let inspection = await run(['image', 'inspect', imageRef]);
+  if (inspection.termination.requestedBy.kind === 'none' && inspection.termination.observed.kind === 'exit' && inspection.termination.observed.exitCode !== 0) {
+    const pulled = await run(['pull', imageRef]);
+    if (pulled.termination.requestedBy.kind !== 'none' || pulled.termination.observed.kind !== 'exit' || pulled.termination.observed.exitCode !== 0) fail('native_observation_unavailable');
+    inspection = await run(['image', 'inspect', imageRef]);
+  }
+  const inspected = nativeJson(inspection);
+  if (!Array.isArray(inspected) || inspected.length !== 1 || typeof record(inspected[0]).Id !== 'string') fail('native_observation_unavailable');
+  return record(inspected[0]);
+}
 
 /** Native read-configuration does not launch or run lifecycle hooks. It resolves
  * Feature staging and image metadata; cache paths are not reviewed effects.
  * CLI main/spec-node/devContainersSpecCLI.ts:990–1146 and featureUtils.ts:5–22. */
-export async function readDevcontainerEffectReview(input: NativeReviewInput, rawQuery: DevcontainerReviewQuery) {
+export async function readDevcontainerEffectReview(input: NativeReviewInput, rawQuery: unknown) {
   const environment = input.environment ?? readDevcontainerNativeEnvironment();
   const reviewEnvironment = { ...environment, COMPOSE_PROJECT_NAME: reviewComposeNamespace };
   const query = DevcontainerReviewQuerySchema.parse(rawQuery);
-  if (!isAbsolute(query.workspaceFolder) || !isAbsolute(query.configPath)) fail('invalid_request');
-  const workspaceFolder = await canonicalizePath(query.workspaceFolder);
-  const configPath = await contained(workspaceFolder, query.configPath);
+  const materialized = await materializeDevcontainerConfiguration(query);
+  if (materialized.configuration?.kind === 'image') {
+    const source = materialized.configuration;
+    const nativeImage = await inspectImage(input, source.image, environment, materialized.workspaceFolder);
+    const imageConfig = record(nativeImage.Config);
+    const effects: Effect[] = [
+      { scope: 'host', kind: 'image', title: 'Container image', details: [source.image, 'Passive inspection may download the full image into the runtime cache.'] },
+      { scope: 'child', kind: 'mount', title: 'Workspace', details: ['A separate named volume at /workspace for this Machine; retained when rebuilding or deleting its container. Its root is assigned to the image user; existing file ownership is retained.'] },
+      { scope: 'child', kind: 'lifecycle', title: 'Container startup', details: ['The image entrypoint and command are replaced by an idle shell; Dev Containers metadata hooks are not evaluated.'] },
+    ];
+    if (source.setupScript) effects.push({ scope: 'child', kind: 'lifecycle', title: 'Container script', details: [source.setupScript] });
+    if (strings(imageConfig.User).length) effects.push({ scope: 'child', kind: 'user', title: 'Image user', details: strings(imageConfig.User) });
+    const keys = strings(imageConfig.Env).map(value => value.split('=', 1)[0]!).filter(Boolean);
+    if (keys.length) effects.push({ scope: 'child', kind: 'environment', title: 'Image environment', details: keys });
+    const reviewedEffectDigest = createHash('sha256').update(canonical({ ...materialized, runtime: materialized.runtime ?? 'docker', imageId: nativeImage.Id, imageConfig })).digest('hex');
+    const arch = nativeImage.Architecture === 'amd64' ? 'x64' as const : nativeImage.Architecture === 'arm64' ? 'arm64' as const : undefined;
+    return { launch: DevcontainerLaunchSchema.parse({ ...materialized, reviewedEffectDigest }),
+      ...(nativeImage.Os === 'linux' && arch ? { preparationGuest: {
+        target: { os: 'linux' as const, arch }, remoteHomeDir: DEVCONTAINER_PREPARATION_HOME,
+      } } : {}), effectReview: { kind: 'devcontainer' as const, reviewedEffectDigest, effects } };
+  }
+  const { workspaceFolder, configPath } = materialized;
+  if (!workspaceFolder || !configPath || !input.devcontainer) fail('invalid_request');
   const configSource = await optionalSource(workspaceFolder, configPath);
   if (configSource === undefined) fail('native_observation_unavailable');
   // Reuse the repository's Devcontainer JSONC display parser, without making
@@ -121,8 +149,7 @@ export async function readDevcontainerEffectReview(input: NativeReviewInput, raw
   const run = async (executable: ManagedExecutableRef, args: readonly string[]) => nativeJson(
     await input.exec.run({ executable, args, cwd: workspaceFolder,
       env: reviewEnvironment }, { signal: input.signal }));
-  const native = record(await run(input.devcontainer, ['read-configuration', '--workspace-folder', workspaceFolder,
-    '--config', configPath, '--id-label', `devcontainer.local_folder=${workspaceFolder}`,
+  const native = record(await run(input.devcontainer, ['read-configuration', ...devcontainerNativeFlags(materialized), '--id-label', `devcontainer.local_folder=${workspaceFolder}`,
     '--id-label', `devcontainer.config_file=${configPath}`, '--id-label', 'happier.managed-machine= ',
     '--include-merged-configuration', '--include-features-configuration']));
   // CLI id-label validation requires a nonempty value. Protocol row ids trim
@@ -159,7 +186,23 @@ export async function readDevcontainerEffectReview(input: NativeReviewInput, raw
     return rawTemplate && (peer !== authoredConfiguration || canonical(command) === canonical(configuration[hook]))
       ? peer[hook] : command;
   };
+  // Native readers own mount/configuration parsing. Opaque mount expressions
+  // cannot establish a container-only filesystem and remain unavailable.
+  const requireChildMounts = (value: unknown) => {
+    if (value === undefined) return;
+    if (!Array.isArray(value)) fail('native_observation_unavailable');
+    for (const mount of value) {
+      if (!isRecord(mount)) fail('native_observation_unavailable');
+      if (mount.type === 'bind') fail('invalid_request');
+      if (mount.type !== 'volume' && mount.type !== 'tmpfs') fail('native_observation_unavailable');
+    }
+  };
   const hooks = (source: Record<string, unknown>, title: string) => {
+    requireChildMounts(source.mounts);
+    if (source.runArgs !== undefined && (!Array.isArray(source.runArgs)
+      || source.runArgs.some(arg => typeof arg !== 'string' || /^(?:--(?:mount|volume|volumes-from)(?:=|$)|-[^-]*v)/u.test(arg)))) {
+      fail('native_observation_unavailable');
+    }
     for (const hook of ['onCreateCommand', 'updateContentCommand', 'postCreateCommand', 'postStartCommand', 'postAttachCommand']) {
       add('child', 'lifecycle', `${title} · ${hook}`, commands(source === configuration ? configuredHook(hook) : source[hook]));
       // Native merged configuration carries plural arrays of lifecycle commands.
@@ -201,24 +244,7 @@ export async function readDevcontainerEffectReview(input: NativeReviewInput, raw
   async function image(imageRef: unknown, selected = false) {
     if (typeof imageRef !== 'string') return;
     add('host', 'image', 'Container image', [imageRef]);
-    let inspection = await input.exec.run({ executable: input.docker, args: ['image', 'inspect', imageRef],
-      cwd: workspaceFolder, env: reviewEnvironment }, { signal: input.signal });
-    if (inspection.termination.requestedBy.kind === 'none' && inspection.termination.observed.kind === 'exit'
-      && inspection.termination.observed.exitCode !== 0) {
-      // Native read-configuration can obtain registry metadata without a local
-      // image (utils.ts:260–289). This additional image-config inspection may
-      // download the full image into Docker's cache when it is absent locally;
-      // no container, Dockerfile instruction or lifecycle hook is evaluated.
-      const pulled = await input.exec.run({ executable: input.docker, args: ['pull', imageRef],
-        cwd: workspaceFolder, env: reviewEnvironment }, { signal: input.signal });
-      if (pulled.termination.requestedBy.kind !== 'none' || pulled.termination.observed.kind !== 'exit'
-        || pulled.termination.observed.exitCode !== 0) fail('native_observation_unavailable');
-      inspection = await input.exec.run({ executable: input.docker, args: ['image', 'inspect', imageRef],
-        cwd: workspaceFolder, env: reviewEnvironment }, { signal: input.signal });
-    }
-    const inspected = nativeJson(inspection);
-    if (!Array.isArray(inspected) || inspected.length !== 1 || typeof record(inspected[0]).Id !== 'string') fail('native_observation_unavailable');
-    const nativeImage = record(inspected[0]);
+    const nativeImage = await inspectImage(input, imageRef, reviewEnvironment, workspaceFolder);
     const imageConfig = record(nativeImage.Config);
     const imageMetadata = record(imageConfig.Labels)['devcontainer.metadata'];
     evidence.push({ image: imageRef, id: nativeImage.Id, metadata: imageMetadata ?? null });
@@ -232,7 +258,7 @@ export async function readDevcontainerEffectReview(input: NativeReviewInput, raw
   }
   const sources: Record<string, string> = { [configPath]: configSource };
   if (lockSource !== undefined) sources[lockPath] = lockSource;
-  async function dockerfile(source: unknown, base: string, title: string) {
+  const dockerfile = async (source: unknown, base: string, title: string) => {
     if (typeof source !== 'string') return;
     const path = await contained(workspaceFolder, resolve(base, source));
     const body = await optionalSource(workspaceFolder, path);
@@ -242,7 +268,7 @@ export async function readDevcontainerEffectReview(input: NativeReviewInput, raw
     // Full source belongs to the Files view, not a retained public choice.
     // The digest binds every instruction without exposing ENV/ARG secrets or
     // inventing a second Dockerfile parser/evaluator.
-  }
+  };
   const build = record(configuration.build);
   await dockerfile(configuration.dockerFile ?? build.dockerfile, dirname(configPath), 'Dockerfile');
   add('host', 'build', 'Build context', strings([configuration.context, build.context, build.target]));
@@ -291,6 +317,8 @@ export async function readDevcontainerEffectReview(input: NativeReviewInput, raw
     add('host', 'compose', 'Compose namespace', ['${managedMachineNamespace} is derived from the existing managed row id.']);
     for (const [serviceName, value] of Object.entries(record(compose.services))) {
       const service = record(value);
+      requireChildMounts(service.volumes);
+      if (service.volumes_from !== undefined) fail('native_observation_unavailable');
       add('child', 'compose', serviceName, strings([service.command, service.entrypoint, service.image, service.user]));
       add('child', 'network', serviceName, [...strings(service.network_mode), ...Object.keys(record(service.networks)),
         ...(Array.isArray(service.ports) ? service.ports.map(port => `${String(record(port).published ?? '')}:${String(record(port).target ?? '')}`) : [])]);
@@ -308,6 +336,11 @@ export async function readDevcontainerEffectReview(input: NativeReviewInput, raw
       return `${key}: ${String(definition.name ?? key)}${definition.external === true ? ' (external)' : ''}`;
     });
     add('child', 'network', 'Compose networks', nativeNames(compose.networks));
+    for (const value of Object.values(record(compose.volumes))) {
+      const volume = record(value);
+      if (volume.external === true || volume.driver_opts !== undefined
+        || volume.driver !== undefined && volume.driver !== 'local') fail('native_observation_unavailable');
+    }
     add('child', 'mount', 'Compose volumes', nativeNames(compose.volumes));
   }
 
@@ -365,12 +398,14 @@ export async function readDevcontainerEffectReview(input: NativeReviewInput, raw
   const reviewedEffectDigest = createHash('sha256').update(canonical({ workspaceFolder, configPath,
     observed: { configuration, workspace, mergedConfiguration: merged,
       featureSets: authoritativeFeatureSets, compose: compose ?? null, evidence }, sources })).digest('hex');
-  return { launch: { workspaceFolder, configPath, reviewedEffectDigest },
+  return { launch: DevcontainerLaunchSchema.parse({ ...materialized, reviewedEffectDigest }),
     effectReview: { kind: 'devcontainer' as const, reviewedEffectDigest, effects } };
 }
 
-export async function assertDevcontainerEffectReview(input: NativeReviewInput, query: DevcontainerReviewQuery,
+export async function assertDevcontainerEffectReview(input: NativeReviewInput, query: Pick<DevcontainerLaunch, 'runtime' | 'workspaceFolder' | 'configPath' | 'configuration'>,
   reviewedEffectDigest: string): Promise<void> {
-  const current = await readDevcontainerEffectReview(input, { workspaceFolder: query.workspaceFolder, configPath: query.configPath });
+  const current = await readDevcontainerEffectReview(input, { ...(query.runtime ? { runtime: query.runtime } : {}),
+    ...(query.workspaceFolder ? { workspaceFolder: query.workspaceFolder } : {}),
+    ...(query.configPath ? { configPath: query.configPath } : {}), ...(query.configuration ? { configuration: query.configuration } : {}) });
   if (current.launch.reviewedEffectDigest !== reviewedEffectDigest) fail('request_conflict');
 }

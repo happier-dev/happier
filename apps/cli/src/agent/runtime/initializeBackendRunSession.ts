@@ -1,3 +1,6 @@
+import { isAbsolute } from 'node:path'
+import { buildVoiceConversationBirthMetadataV1 } from '@happier-dev/protocol/voice/voiceConversationBirthV1'
+
 import type { ApiClient } from '@/api/api'
 import { logger } from '@/ui/logger'
 import type { ApiSessionClient } from '@/api/session/sessionClient'
@@ -45,7 +48,9 @@ import { readSessionCapabilitySelectionFromMetadataV1 } from '@happier-dev/proto
 
 export interface InitializeBackendRunSessionOptions {
   credentials?: import('@/persistence').StoredCredentials
-  api: Pick<ApiClient, 'getOrCreateSession' | 'sessionSyncClient'>
+  api: Pick<ApiClient, 'getOrCreateSession'> & Readonly<{
+    sessionSyncClient: (...args: Parameters<ApiClient['sessionSyncClient']>) => ApiSessionClient | Promise<ApiSessionClient>
+  }>
   sessionTag: string
   organizationPlacement?: import('@happier-dev/protocol').SessionOrganizationPlacementV1
   initialAccess?: import('@happier-dev/protocol').SessionInitialAccessDraftV1
@@ -192,7 +197,9 @@ export async function initializeBackendRunSession(
 ): Promise<InitializeBackendRunSessionResult> {
   const startupStartedAt = performance.now()
   let startupPhaseStartedAt = startupStartedAt
-  const recordStartupPhase = (phase: 'entered' | 'birth_skills' | 'session_create' | 'runner_ownership' | 'session_client' | 'startup_side_effects'): void => {
+  const recordStartupPhase = (phase: 'entered' | 'birth_skills' | 'session_create' | 'runner_ownership'
+    | 'attach_material' | 'session_client' | 'attach_snapshot' | 'attach_metadata'
+    | 'first_input_handoff' | 'startup_side_effects'): void => {
     const now = performance.now()
     try {
       logger.infoFile('[session-construction] Startup phase', { phase,
@@ -370,6 +377,7 @@ export async function initializeBackendRunSession(
   if (existingSessionId) {
     await claimSessionRunnerOwnership(existingSessionId)
     throwIfAborted()
+    recordStartupPhase('runner_ownership')
     const baseSession = await createBaseSessionForAttachFn({
       existingSessionId,
       metadata: opts.metadata,
@@ -378,8 +386,19 @@ export async function initializeBackendRunSession(
       ...(opts.sessionAttachSecret ? { sessionAttachSecret: opts.sessionAttachSecret } : {}),
     })
     throwIfAborted()
-    const session = opts.api.sessionSyncClient(baseSession, opts.sessionClientOptions)
+    recordStartupPhase('attach_material')
+    // The client binds its RPC workspace at construction, before the stored
+    // metadata is reconciled. Carry the prepared launch path when the saved
+    // path is only a placeholder or this attach already replaced the workspace.
+    const workingDirectory = isAbsolute(opts.metadata.path ?? '')
+      && (attachMetadataIdentityPolicy === 'replace_with_runtime_identity' || !isAbsolute(baseSession.metadata?.path ?? ''))
+      ? opts.metadata.path
+      : undefined
+    const session = await opts.api.sessionSyncClient(baseSession, workingDirectory
+      ? { ...opts.sessionClientOptions, workingDirectory }
+      : opts.sessionClientOptions)
     opts.configureSessionClient?.(session)
+    recordStartupPhase('session_client')
 
     let attachCleanupPromise: Promise<void> | null = null
     const disposeAttachedSession = (): Promise<void> => {
@@ -406,6 +425,7 @@ export async function initializeBackendRunSession(
         throwIfAborted()
       }
       throwIfAborted()
+      recordStartupPhase('attach_snapshot')
 
       if (snapshot) {
         const startupMetadata = { ...opts.metadata }
@@ -445,6 +465,8 @@ export async function initializeBackendRunSession(
           permissionModeOverride: opts.startupMetadataOverrides.permissionModeOverride,
           sessionModeOverride: opts.startupMetadataOverrides.sessionModeOverride,
           modelOverride: opts.startupMetadataOverrides.modelOverride,
+          capturedTeamCredentialBinding: baseSession.acceptedTeamCredentialBinding,
+          acceptedTeamCredentialBinding: baseSession.acceptedTeamCredentialBinding,
           metadataKeysToUnsetOnAttach: opts.metadataKeysToUnsetOnAttach,
           attachMetadataIdentityPolicy,
           appliedCapabilitySelection,
@@ -464,6 +486,7 @@ export async function initializeBackendRunSession(
               permissionModeOverride: opts.startupMetadataOverrides.permissionModeOverride,
               sessionModeOverride: opts.startupMetadataOverrides.sessionModeOverride,
               modelOverride: opts.startupMetadataOverrides.modelOverride,
+              capturedTeamCredentialBinding: baseSession.acceptedTeamCredentialBinding,
               metadataKeysToUnsetOnAttach: opts.metadataKeysToUnsetOnAttach,
               attachMetadataIdentityPolicy,
               appliedCapabilitySelection,
@@ -504,6 +527,7 @@ export async function initializeBackendRunSession(
                 permissionModeOverride: opts.startupMetadataOverrides.permissionModeOverride,
                 sessionModeOverride: opts.startupMetadataOverrides.sessionModeOverride,
                 modelOverride: opts.startupMetadataOverrides.modelOverride,
+                capturedTeamCredentialBinding: baseSession.acceptedTeamCredentialBinding,
                 metadataKeysToUnsetOnAttach: opts.metadataKeysToUnsetOnAttach,
                 attachMetadataIdentityPolicy,
                 mode: 'attach',
@@ -514,9 +538,11 @@ export async function initializeBackendRunSession(
       }
 
       throwIfAborted()
+      recordStartupPhase('attach_metadata')
       commitPendingFirstInputAfterRuntimeReady =
         await deferOrCommitPendingFirstInput(session)
       throwIfAborted()
+      recordStartupPhase('first_input_handoff')
       const requireDaemonAckOnAttach =
         opts.requireDaemonAckOnAttach === true
       if (commitPendingFirstInputAfterRuntimeReady) {
@@ -540,6 +566,7 @@ export async function initializeBackendRunSession(
           requireDaemonAckOnAttach ? 'await' : 'background',
           requireDaemonAckOnAttach,
         )
+        recordStartupPhase('startup_side_effects')
       }
 
       initializationCompleted = true
@@ -578,9 +605,11 @@ export async function initializeBackendRunSession(
       ...readSessionCreateOriginFromEnv(),
       ...(manager !== undefined ? { manager } : {}),
       tag: opts.sessionTag,
-      metadata: initialSessionRolesV1
-        ? { ...birthMetadata, work: { ...birthMetadata.work, sessionRolesV1: initialSessionRolesV1 } }
-        : birthMetadata,
+      metadata: {
+        ...birthMetadata,
+        ...buildVoiceConversationBirthMetadataV1(birthMetadata.sessionCreationCorrespondenceV1?.recipe, nowFn),
+        ...(initialSessionRolesV1 ? { work: { ...birthMetadata.work, sessionRolesV1: initialSessionRolesV1 } } : {}),
+      },
       state: opts.state,
       ...(opts.initialAccess !== undefined ? { initialAccess: opts.initialAccess } : {}),
       ...(opts.primaryTeamId !== undefined ? { primaryTeamId: opts.primaryTeamId } : {}),
@@ -640,7 +669,7 @@ export async function initializeBackendRunSession(
     )
   }
 
-  const session = opts.api.sessionSyncClient(response)
+  const session = await opts.api.sessionSyncClient(response)
   opts.configureSessionClient?.(session)
   recordStartupPhase('session_client')
 

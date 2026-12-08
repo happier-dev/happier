@@ -1,10 +1,13 @@
-import * as zMini from 'zod/mini';
+import { ActionFailureCauseV1Schema, projectActionFailureCauseV1 } from '../../actions/actionExecutionResult.js';
+import { SessionRuntimeIssueV1Schema } from '../control/runtimeIssueV1.js';
+import { SentFromSchema } from '../../sentFrom.js';
+import * as zMini from '../../zodRuntimePolicy.js';
 import { lazyDefinition, lazyZodSchema } from '../../lazyZodSchema.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../../json/storedReadSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { CallerInputConstraintsV1Schema } from '../../auth/callerInputConstraintsV1.js';
 import { sha256 } from '@noble/hashes/sha2';
-import { ActionRequestAttributionV1Schema } from '../../actions/actionRequestAttributionV1.js';
+import { ActionRequestAttributionV1Schema, type ActionRequestAttributionV1 } from '../../actions/actionRequestAttributionV1.js';
 import { isRunFollowOriginalV1, SessionFollowInputV1Schema, SessionFollowReceiptDeliveryV1Schema } from '../follow/sessionFollowInputV1.js';
 import { DiscussionAddressingV1Schema } from '../../discussions/references.js';
 import { SessionFollowSourceOccurrenceWitnessesV1Schema, SessionFollowRelationWitnessesV1Schema } from '../follow/sessionFollowSourceOccurrenceV1.js';
@@ -23,9 +26,12 @@ import { ParticipantRecipientRoutingIdentityV1Schema } from '../../messages/stru
 import { PluginContributionLocalIdSchema } from '../../plugins/contributionIdentity.js';
 import { PluginIdSchema } from '../../plugins/pluginId.js';
 import { AgentPermissionIntentV1Schema } from '../../runtime/permissionIntentV1.js';
+import { SessionInputCausalPermissionAuthorityV1Schema, type SessionInputCausalPermissionAuthorityV1, type SessionPermissionSourceAuthorityV1, SourceRefSchema, SourceRevisionOrEpochSchema } from './sessionInputCausalPermissionAuthorityV1.js';
+export { SessionInputCausalPermissionAuthorityV1Schema, SessionPermissionSourceAuthorityV1Schema, type SessionInputCausalPermissionAuthorityV1, type SessionPermissionSourceAuthorityV1 } from './sessionInputCausalPermissionAuthorityV1.js';
 import { SessionIdSchema, TurnIdSchema } from '../idsV1.js';
 import { SessionMessageRefV1Schema } from './sessionMessageRefV1.js';
 import { SessionMessageReplyResolvedOutcomeV1Schema } from './sessionMessageReplyV1.js';
+import { SpawnSessionErrorDetailSchema } from '../spawnSession.js';
 import { SessionWorkDepthV1Schema } from '../creation/sessionCreateOriginV1.js';
 import {
   SessionMutationEqualityBase64UrlSha256V1Schema,
@@ -136,8 +142,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 const DisplayNameSnapshotSchema = lazyZodSchema(() => z.string().check(z.refine((value) => value === value.normalize('NFC'), 'Display-name snapshots must be NFC-normalized'), z.refine((value) => Array.from(value).length <= 128, 'Display-name snapshots must contain at most 128 Unicode code points')));
 
-const SourceRefSchema = preservedBoundedNfcString(256, 'Source references');
-const SourceRevisionOrEpochSchema = preservedBoundedNfcString(128, 'Source revisions');
 const BoundedAutomationIdSchema = preservedBoundedNfcString(191, 'Automation ids');
 export const BoundedAutomationRunIdSchema = preservedBoundedNfcString(191, 'Automation run ids');
 
@@ -181,14 +185,29 @@ export const PluginSessionInputIdempotencyKeyV1Schema = preservedBoundedNfcStrin
   'Plugin Session input idempotency keys',
 );
 
+/** A continuation may consume only the exact current turn and its original input. */
+export const SessionInputRecoveryV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.enum(['emptyReply', 'resume']),
+  turnId: TurnIdSchema,
+  originalLocalId: PendingLocalIdSchema,
+}));
+export type SessionInputRecoveryV1 = z.infer<typeof SessionInputRecoveryV1Schema>;
+
 export const PluginSessionInputSourceV1Schema = lazyZodSchema(() => z.strictObject({
   sourceRef: SourceRefSchema,
   sourceRevisionOrEpoch: SourceRevisionOrEpochSchema,
   remoteApprovalMaxScope: z.enum(['off', 'request', 'session']),
   requestedPermissionCeiling: asProtocolZod(AgentPermissionIntentV1Schema),
+  displayNameSnapshot: z.optional(DisplayNameSnapshotSchema),
   externalActor: z.optional(ExternalActorV1Schema),
   contentProvenance: z.optional(ContentProvenanceV1Schema),
-}).check(z.superRefine(requireCoPresentExternalProvenance)));
+  recovery: z.optional(SessionInputRecoveryV1Schema),
+}).check(z.superRefine(requireCoPresentExternalProvenance), z.superRefine((source, context) => {
+  if (source.recovery?.kind === 'emptyReply'
+    && (source.requestedPermissionCeiling !== 'read-only' || source.remoteApprovalMaxScope !== 'off')) {
+    context.addIssue({ code: 'custom', path: ['recovery'], message: 'An empty-reply continuation is read-only and cannot approve' });
+  }
+})));
 export type PluginSessionInputSourceV1 = z.infer<typeof PluginSessionInputSourceV1Schema>;
 
 /**
@@ -200,7 +219,7 @@ export type PluginSessionInputSourceV1 = z.infer<typeof PluginSessionInputSource
  *
  * This is a Zod raw shape, not another admission schema or decision-maker.
  */
-export const PluginSessionUserTextAuthoredFieldSchemasV1 = Object.freeze({
+export const PluginSessionUserTextAuthoredFieldSchemasV1 = lazyDefinition(() => Object.freeze({
   idempotencyKey: PluginSessionInputIdempotencyKeyV1Schema,
   recipient: zMini.optional(ParticipantRecipientRoutingIdentityV1Schema),
   source: z.optional(PluginSessionInputSourceV1Schema),
@@ -209,7 +228,7 @@ export const PluginSessionUserTextAuthoredFieldSchemasV1 = Object.freeze({
   forgeEvidence: z.optional(asProtocolZod(SessionInputForgeEvidenceV1Schema)),
   /** Identifies a provider-facing reply whose visible answer belongs on its question tool. */
   toolAnswerDelivery: z.optional(z.strictObject({ toolCallId: z.string().check(z.trim(), z.minLength(1)) })),
-});
+}));
 
 /** Public plugin-authored intent. Caller identity and admitted authority are host-owned. */
 const PluginSessionUserTextInputRequestV1Schema = lazyZodSchema(() => z.strictObject({
@@ -291,6 +310,7 @@ const PluginSessionProvenanceSchema = lazyZodSchema(() => z.strictObject({
   surface: z.union([PluginInvocationSurfaceV1Schema, z.literal('unspecified')]),
   sourceRef: zMini.optional(SourceRefSchema),
   sourceRevisionOrEpoch: zMini.optional(SourceRevisionOrEpochSchema),
+  displayNameSnapshot: z.optional(DisplayNameSnapshotSchema),
   externalActor: z.optional(ExternalActorV1Schema),
   contentProvenance: z.optional(ContentProvenanceV1Schema),
 }).check(z.superRefine((value, context) => {
@@ -325,19 +345,7 @@ const MessageProvenanceUnionSchema = lazyZodSchema(() => z.discriminatedUnion('k
   z.strictObject({
     v: z.literal(1),
     kind: z.literal('host'),
-    producer: z.enum([
-      'happierApp',
-      'cli',
-      'sessionAction',
-      'happierMcp',
-      'pluginSession',
-      'automation',
-      'voiceInput',
-      'externalSessionHistory',
-      'runtimeTranscript',
-      'executionRunVoice',
-      'agentRuntimeFirstInput',
-    ]),
+    producer: SessionRoleUserProducerKindV1Schema,
   }),
 ]));
 
@@ -387,6 +395,7 @@ export const SESSION_ROLE_USER_PRODUCER_KINDS_V1 = [
   'runtimeTranscript',
   'executionRunVoice',
   'agentRuntimeFirstInput',
+  'hostOnboarding',
 ] as const;
 
 export const SessionRoleUserProducerKindV1Schema = lazyZodSchema(() => z.enum(SESSION_ROLE_USER_PRODUCER_KINDS_V1));
@@ -404,6 +413,7 @@ export const SESSION_ROLE_USER_PRODUCER_ADMISSION_MODES_V1 = Object.freeze({
   runtimeTranscript: 'transcriptOnly',
   executionRunVoice: 'transcriptOnly',
   agentRuntimeFirstInput: 'pendingInput',
+  hostOnboarding: 'pendingInput',
 } as const satisfies Record<SessionRoleUserProducerKindV1, SessionRoleUserProducerAdmissionModeV1>);
 
 export type SessionRoleUserProducerAdmissionModeV1 =
@@ -696,6 +706,7 @@ export const SESSION_INPUT_ADMISSION_WORKFLOW_PROTOCOL_VERSION = 2 as const;
  */
 export function buildTrustedHostSessionInputAdmissionV1(
   surface: keyof ActionSurfaces | null | undefined,
+  actionRequestAttributionV1?: ActionRequestAttributionV1,
 ): Readonly<{
   provenance: SessionMessageProvenanceV1;
   request: SessionInputRequestV1;
@@ -721,8 +732,28 @@ export function buildTrustedHostSessionInputAdmissionV1(
       producer,
       caller: { kind: 'host' },
       permission: {},
+      ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
     }),
   });
+}
+
+/** Host transport changes must retain the same Pending content identity. */
+export function buildProtectedSessionInputTextRecordV1(params: Readonly<{
+  text: string;
+  admission: Readonly<{ provenance: SessionMessageProvenance; request: SessionInputRequest }>;
+  meta?: Readonly<Record<string, unknown>>;
+}>) {
+  return {
+    role: 'user',
+    content: { type: 'text', text: params.text },
+    meta: {
+      ...params.meta,
+      sentFrom: params.meta?.sentFrom === undefined ? 'cli' : SentFromSchema.parse(params.meta.sentFrom),
+      source: params.admission.request.producer === 'automation' ? 'automation' : 'ui',
+      [SESSION_MESSAGE_PROVENANCE_META_KEY]: params.admission.provenance,
+      [SESSION_INPUT_REQUEST_META_KEY]: params.admission.request,
+    },
+  } as const;
 }
 
 export const SessionInputAuthorityV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(SessionInputProtectedCommonV1Schema, {
@@ -768,6 +799,41 @@ export function requiresAuthenticatedMachineAdmissionForSessionInput(
 ): boolean {
   const parsed = SessionInputRequestSchema.parse(request);
   return parsed.v === 2 || requiresAuthenticatedMachineAdmissionForSessionInputV1(parsed);
+}
+
+/** Whether a direct Send can use Account Pending, with Home admitting the Session placement. */
+export function supportsAccountPendingForSessionInput(input: Readonly<{
+  cliSession?: Readonly<{ role: 'owner' | 'recipient' | 'unavailable'; pairedTerminal?: boolean }>;
+  request?: SessionInputRequest | null;
+  reply?: 'none' | 'wait' | 'return';
+  wait?: boolean;
+  recipient?: unknown;
+  structuredInput?: unknown;
+  attachments?: unknown;
+  source?: unknown;
+  idempotencyKey?: string;
+  toolAnswerDelivery?: unknown;
+}>): boolean {
+  const usesCliAccountPending = input.cliSession?.role === 'recipient'
+    || input.cliSession?.role === 'owner' && input.cliSession.pairedTerminal === true;
+  const observesReply = usesCliAccountPending
+    && input.request?.v === 1 && input.request.producer === 'cli';
+  return (!input.cliSession || usesCliAccountPending)
+    && (input.reply === undefined || input.reply === 'none' || observesReply && input.reply === 'wait')
+    && input.wait !== true
+    && input.recipient === undefined
+    && input.attachments === undefined
+    && input.source === undefined
+    && input.idempotencyKey === undefined
+    && input.toolAnswerDelivery === undefined
+    && (input.structuredInput === undefined || (isRecord(input.structuredInput)
+      && input.structuredInput.composerAttachments === undefined
+      && input.structuredInput.sessionAttachments === undefined
+      && input.structuredInput.reviewComments === undefined))
+    && (!input.request || (
+      (!input.request.replyIntent || observesReply && input.request.replyIntent.mode === 'wait')
+      && !requiresAuthenticatedMachineAdmissionForSessionInput(input.request)
+    ));
 }
 
 /**
@@ -1073,6 +1139,12 @@ export type SessionInputRequestEnvelopeDigestV1 = z.infer<typeof SessionInputReq
 export const SessionInputRequestEqualityEvidenceV1Schema = SessionMutationEqualityEvidenceV1Schema;
 export type SessionInputRequestEqualityEvidenceV1 = z.infer<typeof SessionInputRequestEqualityEvidenceV1Schema>;
 
+const SessionInputOutcomeUnknownV1Schema = lazyZodSchema(() => z.strictObject({
+  status: z.literal('outcomeUnknown'),
+  localId: PendingLocalIdSchema,
+  code: preservedBoundedNfcString(128, 'Admission outcome codes'),
+}));
+
 /** Initial Pending custody; receiver policy holds belong to later settlement. */
 export const SessionInputEnqueueResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({
@@ -1086,14 +1158,26 @@ export const SessionInputEnqueueResultV1Schema = lazyZodSchema(() => z.discrimin
   z.strictObject({
     status: z.literal('rejected'),
     code: SessionInputAdmissionRejectionCodeV1Schema,
+    failureCause: z.optional(ActionFailureCauseV1Schema),
+    effectAttempted: z.optional(z.literal(false)),
   }),
-  z.strictObject({
-    status: z.literal('outcomeUnknown'),
-    localId: PendingLocalIdSchema,
-    code: preservedBoundedNfcString(128, 'Admission outcome codes'),
-  }),
+  SessionInputOutcomeUnknownV1Schema,
 ]));
 export type SessionInputEnqueueResultV1 = z.infer<typeof SessionInputEnqueueResultV1Schema>;
+
+/** An exact Home lookup established that the Session is missing or archived before sending. */
+export function buildUnavailableSessionInputTargetFailureV1() {
+  const code = 'session_input_target_unavailable';
+  return { ok: false, errorCode: code, error: code, effectAttempted: false } as const;
+}
+
+export function rejectUnavailableSessionInputV1(phase: string, error?: unknown) {
+  return {
+    status: 'rejected',
+    code: 'session_input_target_unavailable',
+    failureCause: projectActionFailureCauseV1(error, phase),
+  } as const satisfies SessionInputEnqueueResultV1;
+}
 
 export const SessionInputAdmissionResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
   SessionInputEnqueueResultV1Schema,
@@ -1101,28 +1185,42 @@ export const SessionInputAdmissionResultV1Schema = lazyZodSchema(() => z.discrim
     status: z.literal('held'),
     localId: PendingLocalIdSchema,
     code: z.enum(['autonomous_check_in', 'session_input_target_unavailable']),
+    failureCause: z.optional(ActionFailureCauseV1Schema),
   }),
 ]));
 export type SessionInputAdmissionResultV1 = z.infer<typeof SessionInputAdmissionResultV1Schema>;
 
+const SessionMessageSendTurnFailureV1Schema = lazyZodSchema(() => z.strictObject({
+  status: z.literal('failed'),
+  localId: PendingLocalIdSchema,
+  code: z.literal('session_input_turn_failed'),
+  runtimeIssueV1: z.optional(SessionRuntimeIssueV1Schema),
+}));
+
 /**
  * Public result for `session.message.send`. Admission remains owned by the
- * canonical admission result above; these two additional arms describe a
- * proven terminal outcome when the caller asked to wait for one exact,
- * already-admitted Execution Run input.
+ * canonical admission result above. Waiting can fail while an admitted input
+ * remains recoverable in Pending, or settle one exact Execution Run input.
  */
 export const SessionMessageSendResultV1Schema = lazyZodSchema(() => z.union([
   SessionInputAdmissionResultV1Schema,
+  z.extend(SessionInputOutcomeUnknownV1Schema, { settlementResult: SessionMessageSendTurnFailureV1Schema }),
   z.strictObject({
     status: z.literal('replied'),
     localId: PendingLocalIdSchema,
     inputMessageRef: z.optional(SessionMessageRefV1Schema),
     outcome: SessionMessageReplyResolvedOutcomeV1Schema,
   }),
+  SessionMessageSendTurnFailureV1Schema,
   z.strictObject({
     status: z.literal('failed'),
     localId: PendingLocalIdSchema,
-    code: z.literal('session_input_turn_failed'),
+    code: z.literal('resume_failed'),
+    admissionResult: z.union([
+      SessionInputEnqueueResultV1Schema._zod.def.options[0],
+      SessionInputEnqueueResultV1Schema._zod.def.options[1],
+    ]),
+    errorDetail: z.optional(SpawnSessionErrorDetailSchema),
   }),
   z.strictObject({
     status: z.literal('cancelled'),
@@ -1135,43 +1233,8 @@ export type SessionMessageSendResultV1 = z.infer<typeof SessionMessageSendResult
 /** Complete Action outcome, including the front door's exact-target fanout. */
 export const SessionMessageSendActionResultV1Schema = lazyZodSchema(() =>
   withSessionTargetFanoutResultV1(SessionMessageSendResultV1Schema));
+export type SessionMessageSendActionResultV1 = z.infer<typeof SessionMessageSendActionResultV1Schema>;
 export const SessionMessageSendResultV1ProtocolSchema = lazyDefinition(() => projectZodProtocolSchema(SessionMessageSendActionResultV1Schema));
-
-export const SessionPermissionSourceAuthorityV1Schema = lazyZodSchema(() => z.strictObject({
-  kind: z.literal('mediatedExternal'),
-  mediatorPluginId: asProtocolZod(PluginIdSchema),
-  sourceRef: SourceRefSchema,
-  sourceRevisionOrEpoch: SourceRevisionOrEpochSchema,
-  admittedPermissionCeiling: asProtocolZod(AgentPermissionIntentV1Schema),
-  remoteApprovalMaxScope: z.enum(['off', 'request', 'session']),
-}));
-export type SessionPermissionSourceAuthorityV1 = z.infer<
-  typeof SessionPermissionSourceAuthorityV1Schema
->;
-
-/**
- * Immutable input authority carried with one host-dispatched turn. Its explicit
- * arm separates admitted V1 input from pre-admission legacy/host execution.
- */
-export const SessionInputCausalPermissionAuthorityV1Schema = lazyZodSchema(() => z.strictObject({
-  kind: z.literal('admittedSessionInputV1'),
-  admittedPermissionCeiling: asProtocolZod(AgentPermissionIntentV1Schema),
-  sourceAuthority: z.optional(SessionPermissionSourceAuthorityV1Schema),
-}).check(z.superRefine((value, context) => {
-  if (
-    value.sourceAuthority
-    && value.sourceAuthority.admittedPermissionCeiling !== value.admittedPermissionCeiling
-  ) {
-    context.addIssue({
-      code: 'custom',
-      path: ['sourceAuthority', 'admittedPermissionCeiling'],
-      message: 'Mediated source authority must carry the causal admitted permission ceiling',
-    });
-  }
-})));
-export type SessionInputCausalPermissionAuthorityV1 = z.infer<
-  typeof SessionInputCausalPermissionAuthorityV1Schema
->;
 
 /**
  * Materializes the narrow, host-owned causal stamp into an independent frozen

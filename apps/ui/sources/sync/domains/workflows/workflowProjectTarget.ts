@@ -1,5 +1,9 @@
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
-import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol';
+import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
+import type { SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
+import { isResolvedSessionProjectFilesV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
+import { resolveWorkspaceSyncExecutionMachineIdV1 } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
+import type { MachineWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
 import { resolveWorkspaceRefByScope } from '@/sync/domains/workspaces/workspaceRefs';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
@@ -38,6 +42,14 @@ export function isWorkflowProjectTarget(target: WorkflowAuthoringTarget): target
     return typeof target.directory === 'string';
 }
 
+export function workflowProjectTargetFromCheckout(checkout: WorkspaceRefV1): WorkflowProjectTargetV1 {
+    return {
+        machineId: resolveWorkspaceSyncExecutionMachineIdV1(checkout),
+        directory: checkout.rootPath,
+        workspaceRefId: checkout.id,
+    };
+}
+
 /**
  * The WorkspaceRef whose root **is** this directory, if the Account holds one.
  *
@@ -58,12 +70,13 @@ export function resolveWorkflowProjectWorkspaceRefId(input: Readonly<{
 }
 
 function withWorkspaceRefId(
-    target: Readonly<{ machineId: string; directory: string }>,
+    target: Readonly<Pick<WorkflowProjectTargetV1, 'machineId' | 'directory' | 'sessionPlacement'>>,
     workspaceRefId: string | undefined,
 ): WorkflowProjectTargetV1 {
     return {
         machineId: target.machineId,
         directory: target.directory,
+        ...(target.sessionPlacement === undefined ? {} : { sessionPlacement: target.sessionPlacement }),
         ...(workspaceRefId === undefined ? {} : { workspaceRefId }),
     };
 }
@@ -79,7 +92,8 @@ export function selectWorkflowProjectMachine(input: Readonly<{
     /** Where this Machine starts, resolved by the shared default-directory policy. */
     defaultDirectory: string;
 }> & ProjectMutationContext): WorkflowAuthoringTarget {
-    if (input.current !== null && input.current.machineId === input.machineId) return input.current;
+    // Choosing the same Machine keeps its folder and returns to its policy.
+    if (input.current !== null && input.current.machineId === input.machineId) return setWorkflowProjectSessionPlacement(input.current, undefined);
     if (input.current !== null && !isWorkflowProjectTarget(input.current)) {
         return { machineId: input.machineId, directory: input.current.directory };
     }
@@ -117,5 +131,67 @@ export function setWorkflowProjectDirectory(input: Readonly<{
             serverId: input.serverId,
             workspaceRefs: input.workspaceRefs,
         });
-    return withWorkspaceRefId({ machineId: input.current.machineId, directory: input.directory }, workspaceRefId);
+    const previous = isWorkflowProjectTarget(input.current) ? input.current.sessionPlacement : undefined;
+    const target = { machineId: input.current.machineId, directory: input.directory };
+    if (previous?.kind === 'in_place') {
+        return withWorkspaceRefId(sameProject ? { ...target, sessionPlacement: previous } : target, workspaceRefId);
+    }
+    const source = previous?.projectFilesSource;
+    const sessionPlacement = previous && source && 'target' in source && source.target.machineId === input.current.machineId
+        ? { ...previous, projectFilesSource: { ...source, directory: input.directory } }
+        : previous;
+    return withWorkspaceRefId({ ...target, ...(sessionPlacement ? { sessionPlacement } : {}) }, workspaceRefId);
+}
+
+/**
+ * The Workflow's explicit Session placement from the shared Machine picker, saved with the Workflow.
+ * An absent selection follows the Machine's policy. The folder and checkout stay.
+ */
+export function setWorkflowProjectSessionPlacement(current: WorkflowAuthoringTarget,
+    placement: WorkflowProjectTargetV1['sessionPlacement'], sourceServerId?: string | null): WorkflowAuthoringTarget {
+    if (!isWorkflowProjectTarget(current)) return current;
+    const { sessionPlacement: previous, ...rest } = current;
+    if (placement === undefined) return previous === undefined ? current : rest;
+    if (placement.kind !== 'in_place' && (placement.projectFiles?.kind === 'none'
+        || placement.projectFiles?.kind === 'git_clone' && isResolvedSessionProjectFilesV1(placement.projectFiles))) {
+        const { projectFilesSource: _previousSource, ...repositoryPlacement } = placement;
+        return { ...rest, sessionPlacement: repositoryPlacement };
+    }
+    return { ...rest, sessionPlacement: placement.kind !== 'in_place' && sourceServerId && !placement.projectFilesSource
+        ? { ...placement, projectFilesSource: {
+            target: { serverId: sourceServerId, machineId: current.machineId }, directory: current.directory,
+        } } : placement };
+}
+
+/** Changes the file method on the saved placement and keeps its exact target and source. */
+export function setWorkflowProjectFiles(
+    current: WorkflowAuthoringTarget,
+    projectFiles: SessionProjectFilesV1 | undefined,
+    sourceServerId?: string | null,
+): WorkflowAuthoringTarget {
+    if (!isWorkflowProjectTarget(current) || !current.sessionPlacement || current.sessionPlacement.kind === 'in_place') return current;
+    const { projectFiles: previous, ...placement } = current.sessionPlacement;
+    if (previous === projectFiles) return current;
+    return setWorkflowProjectSessionPlacement(current, projectFiles === undefined ? placement : { ...placement, projectFiles }, sourceServerId);
+}
+
+/** A selected Project folder becomes both the Workflow binding and its exact Copy once source. */
+export function setWorkflowProjectFilesSource(
+    current: WorkflowAuthoringTarget,
+    source: Pick<MachineWorkspaceRefV1, 'id' | 'serverId' | 'machineId' | 'rootPath'>,
+): WorkflowAuthoringTarget {
+    if (!isWorkflowProjectTarget(current) || !current.sessionPlacement || current.sessionPlacement.kind === 'in_place') return current;
+    return {
+        machineId: source.machineId,
+        directory: source.rootPath,
+        workspaceRefId: source.id,
+        sessionPlacement: {
+            ...current.sessionPlacement,
+            projectFiles: { kind: 'copy_once' },
+            projectFilesSource: {
+                target: { serverId: source.serverId, machineId: source.machineId },
+                directory: source.rootPath,
+            },
+        },
+    };
 }

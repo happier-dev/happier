@@ -7,7 +7,7 @@ import type { VirtualizedListRef } from '@/components/ui/lists/virtualized/virtu
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 
 import { SELECTION_LIST_VIRTUALIZED_ROW_ESTIMATED_HEIGHT_PX } from './_constants';
-import { PlanOptionRow } from './SelectionListOptionRow';
+import { SelectionListVirtualizedOptionRow, SelectionListVirtualizedRowStateProvider } from './SelectionListVirtualizedRowState';
 import { SelectionListSectionHeader } from './SelectionListSectionHeader';
 import { renderSelectionListAccessory } from './renderSelectionListAccessory';
 import { selectionListTestId } from './_shared';
@@ -40,10 +40,14 @@ const stylesheet = StyleSheet.create(() => ({
 
 export type SelectionListVirtualizedSectionProps = Readonly<{
     section: SelectionListSection;
+    /** A section is drawn before this one (its header may open with the list's rule). */
+    followsSection?: boolean;
     /** Currently-active step id (used to namespace per-option testIDs). */
     stepId: string;
     /** Root testID prefix forwarded from the SelectionList orchestrator. */
     rootTestID?: string;
+    /** The hidden measurement uses the same bounded viewport without live identities or focus. */
+    measureMode?: boolean;
     selectedOptionIds: ReadonlySet<string>;
     /**
      * F4 — Currently focused option id (keyboard navigation). Mirrors the
@@ -53,6 +57,8 @@ export type SelectionListVirtualizedSectionProps = Readonly<{
      * focused row nor scrolls.
      */
     focusedOptionId?: string | null;
+    /** The row the list keeps in view (`SelectionList` decides; never a pointer-focused row). */
+    scrollTargetOptionId?: string | null;
     /**
      * Canonical row-activation sinks, forwarded verbatim to `PlanOptionRow`.
      * The row itself owns activation (`activateSelectionListRow`), so these are
@@ -104,7 +110,9 @@ export function SelectionListVirtualizedSection(
         'section',
         props.section.id,
     );
-    const sectionGroupA11y = props.a11yPattern === undefined
+    const measureMode = props.measureMode === true;
+    const focusedOptionId = measureMode ? null : props.focusedOptionId ?? null;
+    const sectionGroupA11y = measureMode || props.a11yPattern === undefined
         ? null
         : buildSelectionListSectionGroupA11yProps({
             pattern: props.a11yPattern,
@@ -121,31 +129,29 @@ export function SelectionListVirtualizedSection(
     // popup-wide index — which counts this section's header row and every row
     // above it, and therefore is not the option's position in the set.
     const rowIndexOffset = props.rowIndexOffset;
+    const { rootTestID, stepId, onSelect, onPushStep } = props;
+    const options = props.section.options;
+    // Focus, selection and set position reach rows through the row-state provider below, so the
+    // cell renderer (the list's `extraData`) changes only with the row configuration and options.
     const renderRow = React.useCallback(
-        (option: SelectionListOption): React.ReactElement => (
-            <PlanOptionRow
-                key={option.id}
-                option={option}
-                rootTestID={props.rootTestID}
-                stepId={props.stepId}
-                isSelected={props.selectedOptionIds.has(option.id)}
-                // F4 — focus parity: keep keyboard focus visual state separate
-                // from the row's selected accessibility state, matching the
-                // plain mapped path.
-                isFocused={props.focusedOptionId != null && props.focusedOptionId === option.id}
-                onSelect={props.onSelect}
-                onPushStep={props.onPushStep}
-                positionInSet={props.optionPositionById?.get(option.id)
-                    ?? props.section.options.findIndex((candidate) => candidate.id === option.id) + 1}
-                setSize={props.optionSetSize ?? props.section.options.length}
-                {...(rowIndexOffset === undefined ? {} : {
-                    rowIndex: rowIndexOffset
-                        + props.section.options.findIndex((candidate) => candidate.id === option.id)
-                        + 1,
-                })}
-            />
-        ),
-        [props, rowIndexOffset],
+        (option: SelectionListOption): React.ReactElement => {
+            const index = options.findIndex((candidate) => candidate.id === option.id);
+            return (
+                <SelectionListVirtualizedOptionRow
+                    key={option.id}
+                    option={option}
+                    measureMode={measureMode}
+                    rootTestID={rootTestID}
+                    stepId={stepId}
+                    onSelect={onSelect}
+                    onPushStep={onPushStep}
+                    positionInSet={index + 1}
+                    nextOption={options[index + 1] ?? null}
+                    {...(rowIndexOffset === undefined ? {} : { rowIndex: rowIndexOffset + index + 1 })}
+                />
+            );
+        },
+        [rootTestID, stepId, onSelect, onPushStep, options, rowIndexOffset, measureMode],
     );
 
     const headerTestId = selectionListTestId(sectionTestId, 'header');
@@ -153,55 +159,67 @@ export function SelectionListVirtualizedSection(
         ? undefined
         : { rowIndex: props.headerRowIndex, columnCount: props.gridColumnCount ?? 1 };
 
-    // F4 — scroll-to-focused-row. Keyboard navigation updates
-    // `focusedOptionId` at the orchestrator; when the focused row belongs to
+    // F4 — scroll-to-row. `SelectionList` decides the row the list keeps in view
+    // (keyboard or programmatic focus, never the pointer); when it belongs to
     // THIS section, ask virtualized list to bring it into view centered
-    // (`viewPosition: 0.5`). When the focused option is null or lives in a
-    // different section, do nothing — the other section's virtualized host
-    // (if any) owns its own scroll behavior.
+    // (`viewPosition: 0.5`). When it is null or lives in a different section,
+    // do nothing — the other section's virtualized host (if any) owns its own
+    // scroll behavior.
     const virtualizedListRef = React.useRef<VirtualizedListRef | null>(null);
-    const focusedOptionId = props.focusedOptionId ?? null;
-    const focusedItemIndex = React.useMemo(
-        () => focusedOptionId === null
+    const revealOptionId = measureMode ? null : props.scrollTargetOptionId ?? null;
+    const revealItemIndex = React.useMemo(
+        () => revealOptionId === null
             ? -1
-            : props.section.options.findIndex((option) => option.id === focusedOptionId),
-        [focusedOptionId, props.section.options],
+            : props.section.options.findIndex((option) => option.id === revealOptionId),
+        [revealOptionId, props.section.options],
     );
     const { onViewportLayout } = useSelectionListVirtualizedFocusReveal({
         listRef: virtualizedListRef,
-        focusedItemIndex,
-        focusedKey: focusedOptionId,
+        focusedItemIndex: revealItemIndex,
+        focusedKey: revealOptionId,
         reducedMotion,
     });
 
     return (
         <View
-            testID={sectionTestId}
+            testID={measureMode ? undefined : sectionTestId}
             style={[styles.container, styles.virtualizedHost, props.viewportHeight === undefined ? null : { height: props.viewportHeight }]}
+            {...(measureMode ? { accessibilityElementsHidden: true,
+                importantForAccessibility: 'no-hide-descendants' as const, pointerEvents: 'none' as const,
+                'aria-hidden': true } : {})}
             {...(sectionGroupA11y ?? {})}
             {...(sectionGroupA11y === null ? {} : { role: 'group' as const })}
         >
             <SelectionListSectionHeader
-                testID={headerTestId}
+                testID={measureMode ? undefined : headerTestId}
                 title={props.section.title}
                 rightAccessory={renderSelectionListAccessory(props.section.rightAccessory)}
                 count={props.section.count}
-                action={props.section.action}
-                {...(headerGridRow === undefined ? {} : { gridRow: headerGridRow })}
+                action={measureMode ? undefined : props.section.action}
+                followsSection={props.followsSection}
+                {...(measureMode || headerGridRow === undefined ? {} : { gridRow: headerGridRow })}
             />
-            <VirtualizedList
-                ref={virtualizedListRef}
-                testID={selectionListTestId(sectionTestId, 'virtualized')}
-                data={props.section.options as SelectionListOption[]}
-                keyExtractor={(option: SelectionListOption) => option.id}
-                renderItem={({ item }: { item: SelectionListOption }) => renderRow(item)}
-                getItemType={(option: SelectionListOption) => (option.openStep ? 'drilldown' : 'option')}
-                estimatedItemSize={SELECTION_LIST_VIRTUALIZED_ROW_ESTIMATED_HEIGHT_PX}
-                recycleItems={false}
-                keyboardShouldPersistTaps="handled"
-                showsVerticalScrollIndicator={props.showsVerticalScrollIndicator === true}
-                onLayout={onViewportLayout}
-            />
+            <SelectionListVirtualizedRowStateProvider
+                selectedOptionIds={props.selectedOptionIds}
+                focusedOptionId={focusedOptionId}
+                optionPositionById={props.optionPositionById}
+                optionSetSize={props.optionSetSize ?? options.length}
+            >
+                <VirtualizedList
+                    ref={virtualizedListRef}
+                    testID={measureMode ? undefined : selectionListTestId(sectionTestId, 'virtualized')}
+                    data={props.section.options as SelectionListOption[]}
+                    extraData={renderRow}
+                    keyExtractor={(option: SelectionListOption) => option.id}
+                    renderItem={({ item }: { item: SelectionListOption }) => renderRow(item)}
+                    getItemType={(option: SelectionListOption) => (option.openStep ? 'drilldown' : 'option')}
+                    estimatedItemSize={SELECTION_LIST_VIRTUALIZED_ROW_ESTIMATED_HEIGHT_PX}
+                    recycleItems={false}
+                    keyboardShouldPersistTaps="handled"
+                    showsVerticalScrollIndicator={props.showsVerticalScrollIndicator === true}
+                    onLayout={measureMode ? undefined : onViewportLayout}
+                />
+            </SelectionListVirtualizedRowStateProvider>
         </View>
     );
 }

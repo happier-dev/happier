@@ -6,10 +6,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ProjectAccountOrganizationV1Schema, ProjectAccountRowMutationRequestV1Schema,
     StoredProjectAccountRowPayloadV1Schema, type ProjectAccountRowV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
-import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
+import { holdSessionProjectAccountRows, readProjectAccountRows, withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { configuration } from '@/configuration';
 import { mockProjectAccountRowsHttpBoundary } from '@/workspaces/projectAccountRows.testkit';
-import { createNativeUsageProjectResolver } from './nativeUsageProjectResolver';
-import { FeaturesResponseSchema, UsageEventIngestRequestSchema } from '@happier-dev/protocol';
+import { createNativeUsageProjectResolver, type NativeUsageProjectWitness } from './nativeUsageProjectResolver';
+import { UsageEventIngestRequestSchema } from '@happier-dev/protocol';
+import { USAGE_NATIVE_EVENT_INGEST_BATCH_PATH, UsageNativeEventIngestBatchRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { createPiExternalSessionsContribution } from '../../../../../packages/plugins/pi/src/agent/externalSessions/contribution';
 import { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudgetRegistry';
 import { createUsageObservationPublisher } from '../createUsageObservationPublisher';
@@ -31,13 +34,15 @@ function accountBoundary(rows: ProjectAccountRowV1[]) {
         return await transport(...args);
     });
 }
-async function fixture(run: (resolve: ReturnType<typeof createNativeUsageProjectResolver>) => Promise<void>,
+type ResolveProject = (project: NativeUsageProjectWitness, signal: AbortSignal) => Promise<{ projectKey: string; workspaceId?: string }>;
+async function fixture(run: (resolve: ResolveProject) => Promise<void>,
     encryption: StoredCredentials['encryption'] = null) {
     const directory = await mkdtemp(join(tmpdir(), 'happier-native-project-'));
     try {
         const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
-        await run(createNativeUsageProjectResolver({ authority, storage, serverHttpBaseUrl: 'https://home.test',
-            readCredentials: async () => ({ token, encryption }) }));
+        const begin = createNativeUsageProjectResolver({ authority, storage, serverHttpBaseUrl: 'https://home.test',
+            readCredentials: async () => ({ token, encryption }) });
+        await run((project, signal) => begin(signal)(project));
     } finally { await rm(directory, { recursive: true, force: true }); }
 }
 
@@ -91,6 +96,89 @@ describe('native accounting Account Project resolution', () => {
             ]);
         });
     });
+    it('reads a Session\'s Project association once per held Account and again after a project-row change', async () => {
+        const rows: ProjectAccountRowV1[] = [];
+        const transport = accountBoundary(rows);
+        const modeReads = () => vi.mocked(axios.get).mock.calls.length;
+        const directory = await mkdtemp(join(tmpdir(), 'happier-native-project-held-'));
+        // The live Session owner that receives this Account's project-row wakes.
+        const hold = holdSessionProjectAccountRows({ serverHttpBaseUrl: 'https://home.test/', accountId: authority.accountId });
+        try {
+            const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
+            const begin = createNativeUsageProjectResolver({ authority, storage, serverHttpBaseUrl: 'https://home.test',
+                readCredentials: async () => ({ token, encryption: null }),
+                sessionCustody: { serverId: 'home', accountId: authority.accountId, serverHttpBaseUrl: 'https://home.test',
+                    isCurrent: async () => true } });
+            const turn = async () => {
+                const before = { rows: transport.mock.calls.length, modes: modeReads() };
+                const result = await begin(new AbortController().signal)({ rootPath: '/work/native', label: 'Native repository' });
+                return { result, rows: transport.mock.calls.length - before.rows, modes: modeReads() - before.modes };
+            };
+            const first = await turn();
+            expect(first.rows).toBeGreaterThan(0);
+            // The label write retires the held reads it changed; the next Turn re-reads once.
+            await turn();
+            const steady = [await turn(), await turn()];
+            expect(steady.map(({ rows, modes }) => ({ rows, modes }))).toEqual([{ rows: 0, modes: 0 }, { rows: 0, modes: 0 }]);
+            expect(steady[0]!.result).toEqual(first.result);
+            // A project-row change announced on the Account socket drops the held reads.
+            hold.invalidate();
+            const after = await turn();
+            expect(after.rows).toBeGreaterThan(0);
+            expect(after.result).toEqual(first.result);
+        } finally {
+            hold.release();
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+    it('reuses the daemon Account feed projection across native publications and sees the next checkout change', async () => {
+        const serverId = configuration.activeServerId;
+        const serverHttpBaseUrl = 'https://home.test';
+        const credentials: StoredCredentials = { token, encryption: null };
+        const rows: ProjectAccountRowV1[] = [];
+        const transport = accountBoundary(rows);
+        const requests = () => ({ get: vi.mocked(axios.get).mock.calls.length, post: transport.mock.calls.length });
+        const directory = await mkdtemp(join(tmpdir(), 'happier-native-project-installed-'));
+        const install = () => runWithServerHttpBaseUrl(serverHttpBaseUrl, () =>
+            readProjectAccountRows({ credentials, serverId, publication: 'installed' }));
+        try {
+            const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
+            const begin = createNativeUsageProjectResolver({ authority: { ...authority, serverId }, storage,
+                serverHttpBaseUrl, readCredentials: async () => credentials });
+            const publish = () => begin(new AbortController().signal)({ rootPath: '/work/native', label: 'Native repository' });
+            const initial = await publish();
+            await install();
+            const settled = requests();
+            expect(await publish()).toEqual(initial);
+            expect(await publish()).toEqual(initial);
+            expect(requests()).toEqual(settled);
+
+            const key = { kind: 'workspace-ref' as const, serverId, id: 'new-checkout' };
+            rows.push({ key, revision: 0, content: { t: 'plain', v: { key, value: {
+                id: key.id, serverId, machineId: authority.machineId, rootPath: '/work/native',
+                createdAtMs: 1, projectKey: 'accepted-project',
+            } } } });
+            await install();
+            const afterWake = requests();
+            expect(await publish()).toEqual({ projectKey: 'accepted-project', workspaceId: key.id });
+            expect(requests()).toEqual(afterWake);
+
+            // The same root under another Account cannot borrow the installed checkout.
+            const otherAccount = 'other-account';
+            const otherCredentials: StoredCredentials = {
+                token: `header.${Buffer.from(JSON.stringify({ sub: otherAccount })).toString('base64url')}.signature`,
+                encryption: null,
+            };
+            accountBoundary([]);
+            const other = createNativeUsageProjectResolver({ authority: { ...authority, serverId, accountId: otherAccount },
+                storage, serverHttpBaseUrl, readCredentials: async () => otherCredentials });
+            const otherProject = await other(new AbortController().signal)({ rootPath: '/work/native' });
+            expect(otherProject.projectKey).not.toBe('accepted-project');
+            expect(otherProject.workspaceId).toBeUndefined();
+        } finally {
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
     it('does not invent another Project anchor when an accepted exact checkout is ambiguous', async () => {
         const rows = ['one', 'two'].map((id): ProjectAccountRowV1 => {
             const key = { kind: 'workspace-ref' as const, serverId: 'home', id };
@@ -139,12 +227,18 @@ describe('native accounting Account Project resolution', () => {
             expect(rows).toHaveLength(1);
             expect(rows[0].content).toMatchObject({ t: 'encrypted', c: expect.any(String) });
             const cipher = createProjectAccountRowCipherV1({ mode: 'e2ee', material: { type: 'legacy', secret }, randomBytes: size => new Uint8Array(size) });
-            expect(cipher.open(rows[0].key, rows[0].content!)).toEqual({
-                key: { kind: 'project-organization', serverId: 'home', projectKey: result.projectKey }, value: { label: 'Private repository' },
+            const opened = cipher.open(rows[0].key, rows[0].content!);
+            expect(opened).toEqual({
+                key: { kind: 'project-organization', serverId: 'home', projectKey: result.projectKey },
+                value: { label: 'Private repository', nativeUsageRootPath: '/private/native' },
             });
             const requests = JSON.stringify(transport.mock.calls.map(([, request]) => request));
             expect(requests).not.toContain('/private/native');
             expect(requests).not.toContain('Private repository');
+            const plainCipher = createProjectAccountRowCipherV1({ mode: 'plain', material: null, randomBytes: size => new Uint8Array(size) });
+            expect(plainCipher.seal(opened)).toEqual({ t: 'plain', v: {
+                key: opened.key, value: { label: 'Private repository' },
+            } });
         }, { type: 'legacy', secret });
     });
     it('keeps real Pi cwd facts sealed until canonical Account Project acceptance, then publishes opaque IDs only', async () => {
@@ -154,11 +248,13 @@ describe('native accounting Account Project resolution', () => {
             const agentDir = join(directory, 'agent');
             const nativeDir = join(agentDir, 'sessions', '--project--');
             await mkdir(nativeDir, { recursive: true });
-            await writeFile(join(nativeDir, 'session.jsonl'), JSON.stringify({ type: 'session', version: 3,
-                id: 'native-session', cwd: '/work/native', timestamp: '2026-01-01T00:00:00.000Z' }) + '\n'
-                + JSON.stringify({ type: 'message', id: 'paid', parentId: null, timestamp: '2026-01-01T00:00:01.000Z',
-                    message: { role: 'assistant', model: 'model', provider: 'provider', timestamp: 1767225601000,
-                        usage: { input: 10, output: 2, cacheRead: 0, cacheWrite: 0, totalTokens: 12 }, content: [] } }) + '\n');
+            for (const [file, rootPath, inferenceId] of [['one', '/work/native', 'paid'], ['two', '/work/second', 'other-paid']] as const) {
+                await writeFile(join(nativeDir, `${file}.jsonl`), JSON.stringify({ type: 'session', version: 3,
+                    id: file, cwd: rootPath, timestamp: '2026-01-01T00:00:00.000Z' }) + '\n'
+                    + JSON.stringify({ type: 'message', id: inferenceId, parentId: null, timestamp: '2026-01-01T00:00:01.000Z',
+                        message: { role: 'assistant', model: 'model', provider: 'provider', timestamp: 1767225601000,
+                            usage: { input: 10, output: 2, cacheRead: 0, cacheWrite: 0, totalTokens: 12 }, content: [] } }) + '\n');
+            }
             const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
             const store = createNativeUsageCaptureStore({ path: join(directory, 'capture.sealed'), authority, storage });
             const contribution = createPiExternalSessionsContribution({ env: { NODE_ENV: 'test', PI_CODING_AGENT_DIR: agentDir } });
@@ -169,9 +265,9 @@ describe('native accounting Account Project resolution', () => {
             const attempted: unknown[] = [];
             let ingestAvailable = false;
             const deps = { authority, storage, store,
-                resolveProject: createNativeUsageProjectResolver({ authority, storage, serverHttpBaseUrl: 'https://home.test',
+                beginProjectResolution: createNativeUsageProjectResolver({ authority, storage, serverHttpBaseUrl: 'https://home.test',
                     readCredentials: async () => ({ token, encryption: null }) }),
-                budgetRegistry: new ExecutionBudgetRegistry({ maxConcurrentExecutionRuns: null, maxConcurrentOneShotTasks: null }),
+                budgetRegistry: new ExecutionBudgetRegistry(),
                 discoverSources: async () => [{ agent: { pluginId: 'happier.agent.pi', localId: 'pi' },
                     source: { kind: 'piAgentDir', agentDir }, sourceKey: agentDir, root: agentDir, supported: true }],
                 resolveRoot: async () => { throw new Error('No root edit requested'); },
@@ -181,20 +277,19 @@ describe('native accounting Account Project resolution', () => {
                 },
                 // OS observer boundary; the real codec, store, collector and publisher remain beneath it.
                 subscribeSource: async () => ({ dispose() {} }),
-                publisher: createUsageObservationPublisher({ token, apiServerUrl: 'https://home.test',
-                    emitLegacyUsageReport: () => false,
-                    fetchServerFeaturesSnapshot: async () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
-                        features: {}, capabilities: { server: { usageAnalytics: { version: 1,
-                            eventsIngest: { path: '/v2/usage-events' }, query: { path: '/v2/usage/query' },
-                            legacy: { usageReportsPath: '/v2/usage-reports', usageQueryPath: '/v1/usage/query' },
-                        } } } }) }),
+                publishNativeBatch: createUsageObservationPublisher({ emitUsageEvent: () => null, token, apiServerUrl: 'https://home.test',
                     postJson: async request => {
                         attempted.push(request.body);
                         if (!ingestAvailable) throw Object.assign(new Error('Usage transport unavailable'), { response: { status: 503 } });
+                        if (request.path === USAGE_NATIVE_EVENT_INGEST_BATCH_PATH) {
+                            const { events } = UsageNativeEventIngestBatchRequestSchema.parse(request.body);
+                            published.push(...events);
+                            return { ok: true, data: { acknowledgedCount: events.length } };
+                        }
                         published.push(request.body);
                         return { ok: true };
                     },
-                }),
+                }).publishNativeBatch,
                 deleteHistory: async () => ({ success: true as const, deletedEventCount: 0 }),
             };
             collector = createNativeUsageCollector(deps);
@@ -204,10 +299,13 @@ describe('native accounting Account Project resolution', () => {
             expect(attempted).toEqual([]);
             expect(published).toEqual([]);
             expect((await store.load()).sources[0]).toMatchObject({ cursor: expect.any(String),
-                pending: [{ inferenceId: 'paid', project: { rootPath: '/work/native' } }] });
+                pending: [{ inferenceId: 'paid', project: { rootPath: '/work/native' } },
+                    { inferenceId: 'other-paid', project: { rootPath: '/work/second' } }] });
             await collector.dispose();
             collector = undefined;
-            await rm(join(nativeDir, 'session.jsonl'));
+            await rm(join(nativeDir, 'one.jsonl'));
+            await rm(join(nativeDir, 'two.jsonl'));
+            const beforeLists = transport.mock.calls.filter(([url]) => url.endsWith('/list')).length;
             vi.mocked(axios.get).mockResolvedValue({ status: 200, data: { mode: 'plain', updatedAt: 0 } });
             collector = createNativeUsageCollector(deps);
             await collector.initialize();
@@ -218,7 +316,10 @@ describe('native accounting Account Project resolution', () => {
             expect(attempted.length).toBeGreaterThan(0);
             expect(published).toEqual([]);
             const pending = (await store.load()).sources[0].pending;
-            expect(pending).toEqual([expect.objectContaining({ inferenceId: 'paid', projectKey })]);
+            expect(pending).toEqual([expect.objectContaining({ inferenceId: 'paid', projectKey }),
+                expect.objectContaining({ inferenceId: 'other-paid', projectKey: expect.any(String) })]);
+            expect(pending[1]?.projectKey).not.toBe(projectKey);
+            const batchLists = transport.mock.calls.filter(([url]) => url.endsWith('/list')).length - beforeLists;
             expect(pending[0]).not.toHaveProperty('project');
             expect(JSON.stringify(pending)).not.toContain('/work/native');
             await collector.dispose();
@@ -228,7 +329,7 @@ describe('native accounting Account Project resolution', () => {
             collector = createNativeUsageCollector(deps);
             await collector.initialize();
             await collector.flushPending();
-            expect(published).toHaveLength(1);
+            expect(published).toHaveLength(2);
             const body = UsageEventIngestRequestSchema.parse(published[0]);
             expect(body).toMatchObject({ projectKey: accepted?.key.kind === 'project-organization' ? accepted.key.projectKey : null,
                 workspaceId: null });
@@ -236,6 +337,7 @@ describe('native accounting Account Project resolution', () => {
             expect(JSON.stringify(body)).not.toContain(agentDir);
             expect(JSON.stringify(transport.mock.calls.map(([, request]) => request))).not.toContain('/work/native');
             expect((await store.load()).sources[0].pending).toEqual([]);
+            expect(batchLists).toBe(1);
         } finally { await collector?.dispose(); await rm(directory, { recursive: true, force: true }); }
     });
 });

@@ -1,4 +1,5 @@
 import {
+  parseConnectedAccountTokenEndpointFailure,
   type ConnectedAccountAuthenticationContext as PluginConnectedAccountAuthenticationContext,
   type ConnectedAccountHealthResult as PluginConnectedAccountHealthResult,
   type ConnectedAccountRuntime as PluginConnectedAccountRuntime,
@@ -10,6 +11,8 @@ import {
   buildCodexAuthorizationUrl,
   extractOpenAiAccountIdFromIdToken,
   readOpenAiIdentityFromIdToken,
+  readCodexAccessTokenExpiresAtMs,
+  resolveCodexTokenExpiresAtMs,
 } from '../agent/auth/services/openai/cloud/oauth.js';
 import {
   beginCodexDeviceAuthorization,
@@ -53,8 +56,16 @@ type CredentialStore = PluginConnectedAccountAuthenticationContext['attemptCrede
 type ConnectedAccountCredentialReader =
   Parameters<PluginConnectedAccountRuntime['status']>[0]['credentials'];
 
-function diagnostic(code: string, message: string) {
-  return { code, severity: 'error' as const, message };
+function diagnostic(code: string, message: string,
+  credentialRefreshFailureKind?: ReturnType<typeof parseConnectedAccountTokenEndpointFailure>['kind'], providerHttpStatus?: number,
+  providerErrorCode?: ReturnType<typeof parseConnectedAccountTokenEndpointFailure>['providerErrorCode']) {
+  return { code, severity: 'error' as const, message,
+    ...(credentialRefreshFailureKind === undefined && providerHttpStatus === undefined ? {} : { details: {
+      ...(credentialRefreshFailureKind === undefined ? {} : { credentialRefreshFailureKind }),
+      ...(providerHttpStatus === undefined ? {} : { providerHttpStatus }),
+      ...(providerErrorCode === undefined ? {} : { providerErrorCode }),
+    } }),
+  };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -83,13 +94,13 @@ function parseResponseBody(body: Uint8Array): Record<string, unknown> | null {
   }
 }
 
-function readExpiresAtMs(value: unknown, now: number): number | null {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0
-    ? now + Math.trunc(value * 1000)
-    : null;
+function readCredentialExpiresAtMs(accessToken: string, storedExpiry: string): number | null {
+  const expiresAt = Number(storedExpiry);
+  return Number.isFinite(expiresAt) && expiresAt > 0
+    ? expiresAt : readCodexAccessTokenExpiresAtMs(accessToken);
 }
 
-async function writeTokens(
+export async function writeCodexConnectedAccountTokens(
   store: CredentialStore,
   tokens: CodexTokens,
   options?: Readonly<{ signal?: AbortSignal }>,
@@ -150,11 +161,15 @@ async function exchangeTokens(
     };
   }
   if (response.status >= 400 && response.status < 500 && response.status !== 429) {
+    const failure = parseConnectedAccountTokenEndpointFailure(response);
     return {
       status: 'rejected',
       diagnostic: diagnostic(
         'openai_codex_oauth_rejected',
         'OpenAI rejected the Codex OAuth request.',
+        failure.kind,
+        response.status,
+        failure.providerErrorCode,
       ),
     };
   }
@@ -164,6 +179,7 @@ async function exchangeTokens(
       diagnostic: diagnostic(
         'openai_codex_oauth_outcome_unknown',
         'OpenAI Codex did not return a conclusive OAuth result.',
+        undefined, response.status,
       ),
     };
   }
@@ -186,6 +202,8 @@ async function exchangeTokens(
       diagnostic: diagnostic(
         'openai_codex_oauth_response_invalid',
         'OpenAI Codex returned an incomplete OAuth result.',
+        undefined,
+        response.status,
       ),
     };
   }
@@ -196,20 +214,17 @@ async function exchangeTokens(
       refreshToken,
       idToken,
       providerAccountId,
-      expiresAtMs: readExpiresAtMs(body?.expires_in, Date.now()),
+      expiresAtMs: resolveCodexTokenExpiresAtMs({ accessToken, expiresIn: body?.expires_in, now: Date.now() }),
     },
   };
 }
 
-function connectedResult(tokens: CodexTokens) {
+export function codexConnectedAccountResult(tokens: CodexTokens) {
   const identity = readOpenAiIdentityFromIdToken(tokens.idToken);
   return {
     status: 'connected' as const,
-    ...(tokens.providerAccountId
-      ? {
-          accountId: tokens.providerAccountId,
-        }
-      : {}),
+    credentialKind: 'oauth' as const,
+    ...(tokens.expiresAtMs === null ? {} : { expiresAt: tokens.expiresAtMs }),
     ...((tokens.providerAccountId || identity.email) ? {
       providerIdentity: {
         ...(tokens.providerAccountId ? { accountId: tokens.providerAccountId } : {}),
@@ -226,7 +241,7 @@ async function readHealth(
   options?: Readonly<{ signal?: AbortSignal }>,
 ): Promise<PluginConnectedAccountHealthResult> {
   const accessToken = await readCredential(credentials, ACCESS_TOKEN_KEY, options);
-  const expiresAt = Number(await readCredential(credentials, EXPIRES_AT_MS_KEY, options));
+  const expiresAt = readCredentialExpiresAtMs(accessToken, await readCredential(credentials, EXPIRES_AT_MS_KEY, options));
   if (!accessToken) {
     return {
       status: 'unavailable',
@@ -238,9 +253,11 @@ async function readHealth(
   }
   const identity = readOpenAiIdentityFromIdToken(await readCredential(credentials, ID_TOKEN_KEY, options));
   const displayName = identity.name ?? identity.email ?? 'ChatGPT';
-  if (Number.isFinite(expiresAt) && expiresAt > 0 && expiresAt <= Date.now()) {
+  if (expiresAt !== null && expiresAt <= Date.now()) {
     return {
       status: 'expired',
+      credentialKind: 'oauth',
+      expiresAt,
       displayName,
       scopes: CODEX_SCOPES,
       diagnostic: diagnostic(
@@ -251,64 +268,31 @@ async function readHealth(
   }
   return {
     status: 'connected',
+    credentialKind: 'oauth',
+    ...(expiresAt === null ? {} : { expiresAt }),
     displayName,
     scopes: CODEX_SCOPES,
   };
 }
 
-async function readCurrentAccessToken(
+async function readCurrentAccessMaterial(
   credentials: ConnectedAccountCredentialReader,
   options?: Readonly<{ signal?: AbortSignal }>,
-): Promise<string> {
+): Promise<Readonly<{ accessToken: string; expiresAt: number | null }>> {
   const accessToken = await readCredential(credentials, ACCESS_TOKEN_KEY, options);
-  const expiresAt = Number(await readCredential(credentials, EXPIRES_AT_MS_KEY, options));
+  const expiresAt = readCredentialExpiresAtMs(accessToken, await readCredential(credentials, EXPIRES_AT_MS_KEY, options));
   if (
     !accessToken
-    || (Number.isFinite(expiresAt) && expiresAt > 0 && expiresAt <= Date.now())
+    || (expiresAt !== null && expiresAt <= Date.now())
   ) {
     throw new Error('OpenAI Codex connected-account credentials are unavailable');
   }
-  return accessToken;
+  return { accessToken, expiresAt };
 }
 
 const openAiCodexRuntimeDefinition: PluginConnectedAccountRuntime = {
   authentication: {
     modes: {
-      'native-import': {
-        kind: 'manual',
-        async complete(input, context, options) {
-          if (input.fields.source !== 'native') {
-            return {
-              status: 'rejected',
-              diagnostic: diagnostic('openai_codex_import_source_unsupported', 'The Codex import source is unsupported.'),
-            };
-          }
-          const signal = options?.signal ?? context.signal;
-          const { readCodexNativeAuthCredentials, CodexNativeImportError } = await import('../agent/cli/auth/nativeImport.js');
-          let native: Awaited<ReturnType<typeof readCodexNativeAuthCredentials>>;
-          try {
-            native = await readCodexNativeAuthCredentials({ signal });
-          } catch (error) {
-            if (signal.aborted) throw new DOMException('Credential import cancelled', 'AbortError');
-            if (error instanceof CodexNativeImportError && error.code === 'reauthorization_required') {
-              return {
-                status: 'rejected',
-                diagnostic: diagnostic('openai_codex_import_reauthorization_required', 'Sign in to Codex again before importing.'),
-              };
-            }
-            return {
-              status: 'unavailable',
-              diagnostic: diagnostic('openai_codex_import_credentials_unavailable', 'Codex native credentials are unavailable.'),
-            };
-          }
-          const tokens: CodexTokens = {
-            accessToken: native.accessToken, refreshToken: native.refreshToken, idToken: native.idToken,
-            providerAccountId: native.accountId, expiresAtMs: native.expiresAt,
-          };
-          await writeTokens(context.attemptCredentials, tokens, { signal });
-          return connectedResult(tokens);
-        },
-      },
       oauth: {
         kind: 'oauthAuthorizationCode',
         async begin(input) {
@@ -332,8 +316,8 @@ const openAiCodexRuntimeDefinition: PluginConnectedAccountRuntime = {
             }),
           }, context, options);
           if (exchanged.status !== 'success') return exchanged;
-          await writeTokens(context.attemptCredentials, exchanged.tokens, options);
-          return connectedResult(exchanged.tokens);
+          await writeCodexConnectedAccountTokens(context.attemptCredentials, exchanged.tokens, options);
+          return codexConnectedAccountResult(exchanged.tokens);
         },
         async cancel() {},
       },
@@ -410,8 +394,8 @@ const openAiCodexRuntimeDefinition: PluginConnectedAccountRuntime = {
             providerAccountId: result.tokens.account_id,
             expiresAtMs: result.tokens.expires_at ?? null,
           };
-          await writeTokens(context.attemptCredentials, tokens, options);
-          return connectedResult(tokens);
+          await writeCodexConnectedAccountTokens(context.attemptCredentials, tokens, options);
+          return codexConnectedAccountResult(tokens);
         },
         async cancel() {},
       },
@@ -446,17 +430,14 @@ const openAiCodexRuntimeDefinition: PluginConnectedAccountRuntime = {
     }, context, options);
     if (exchanged.status === 'rejected') {
       return {
-        status: 'reconnectRequired',
+        status: exchanged.diagnostic.details?.credentialRefreshFailureKind === 'invalid_grant'
+          ? 'reconnectRequired' : 'outcomeUnknown',
         diagnostic: exchanged.diagnostic,
       };
     }
     if (exchanged.status !== 'success') return exchanged;
-    await writeTokens(context.stagedCredentials, exchanged.tokens, options);
-    return {
-      status: 'connected',
-      displayName: connectedResult(exchanged.tokens).displayName,
-      scopes: CODEX_SCOPES,
-    };
+    await writeCodexConnectedAccountTokens(context.stagedCredentials, exchanged.tokens, options);
+    return codexConnectedAccountResult(exchanged.tokens);
   },
   async revoke() {
     return { status: 'remoteUnsupported' };
@@ -501,7 +482,7 @@ const openAiCodexRuntimeDefinition: PluginConnectedAccountRuntime = {
   recoveryCredits: {
     async read(context, options) {
       const rawResetCredits = await fetchCodexRateLimitResetCredits({
-        accessToken: await readCurrentAccessToken(context.credentials, options),
+        accessToken: (await readCurrentAccessMaterial(context.credentials, options)).accessToken,
         accountId: await readCredential(context.credentials, PROVIDER_ACCOUNT_ID_KEY, options),
         runtimeFetch: context.services.http,
         signal: options?.signal ?? context.signal,
@@ -520,7 +501,7 @@ const openAiCodexRuntimeDefinition: PluginConnectedAccountRuntime = {
     },
     async consume(request, context, options) {
       const outcome = await consumeCodexRateLimitResetCredit({
-        accessToken: await readCurrentAccessToken(context.credentials, options),
+        accessToken: (await readCurrentAccessMaterial(context.credentials, options)).accessToken,
         accountId: await readCredential(context.credentials, PROVIDER_ACCOUNT_ID_KEY, options),
         runtimeFetch: context.services.http,
         signal: options?.signal ?? context.signal,
@@ -539,10 +520,11 @@ const openAiCodexRuntimeDefinition: PluginConnectedAccountRuntime = {
     if (request.kind === 'environment') {
       const env: Record<string, string> = {};
       if (request.keys.includes(OPENAI_CODEX_OAUTH_TOKEN_ENV_KEY)) {
-        env[OPENAI_CODEX_OAUTH_TOKEN_ENV_KEY] = await readCurrentAccessToken(
+        const { accessToken } = await readCurrentAccessMaterial(
           context.credentials,
           options,
         );
+        env[OPENAI_CODEX_OAUTH_TOKEN_ENV_KEY] = accessToken;
       }
       return { kind: 'environment', env };
     }
@@ -553,7 +535,7 @@ const openAiCodexRuntimeDefinition: PluginConnectedAccountRuntime = {
       ) {
         throw new Error('OpenAI Codex connected accounts cannot materialize credentials for this origin');
       }
-      const accessToken = await readCurrentAccessToken(context.credentials, options);
+      const { accessToken, expiresAt } = await readCurrentAccessMaterial(context.credentials, options);
       const requestedNames = new Set(
         request.headerNames.map((name) => name.toLowerCase()),
       );
@@ -579,7 +561,7 @@ const openAiCodexRuntimeDefinition: PluginConnectedAccountRuntime = {
           headers['ChatGPT-Account-Id'] = providerAccountId;
         }
       }
-      return { kind: 'httpHeaders', headers };
+      return { kind: 'httpHeaders', headers, ...(expiresAt === null ? {} : { expiresAt }) };
     }
     if (request.kind !== 'files') {
       throw new Error('OpenAI Codex connected accounts support native credential-file materialization only');

@@ -1,7 +1,14 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
+import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
+
+import { AccountPqEnrollmentKeyFieldsV1Schema } from '../crypto/accountPqEnrollment.js';
+import { QualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnectedAccountPersistence.js';
+import { ConnectedServiceCredentialRevisionV1Schema } from '../connect/connectedServiceSchemas.js';
 
 import { AccountEncryptionModeSchema } from '../features/payload/capabilities/encryptionCapabilities.js';
+
+export const ACCOUNT_MODE_DOWNGRADE_UNVERIFIED = 'account_mode_downgrade_unverified' as const;
 
 export const AccountEncryptionModeResponseSchema = lazyZodSchema(() => z.strictObject({
   mode: AccountEncryptionModeSchema,
@@ -35,8 +42,15 @@ export const AccountEncryptionCurrentnessResponseSchema = lazyZodSchema(() => z.
   // Additive presentation-currentness witness. Consumers that use it for
   // privacy must fail closed when an older Home omits it.
   settingsVersion: z.optional(z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER))),
+  // Omitted by predecessor Homes. Null is the inactive Account write policy.
+  pqEnrollmentAvailable: z.optional(z.literal(true)),
+  accountScopedWriteV2At: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)))),
+  accountScopedResealComplete: z.optional(z.literal(true)),
   signingKeyFingerprint: z.nullable(z.string().check(z.minLength(1), z.maxLength(256))),
   contentKeyFingerprint: z.nullable(z.string().check(z.minLength(1), z.maxLength(256))),
+  // The stable predecessor fingerprint above still identifies released content.
+  // This separately witnesses the current hybrid recipient after a rotation.
+  rotatedContentKeyFingerprint: z.optional(z.string().check(z.regex(/^aemk1_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/u))),
   updatedAt: z.number().check(z.int(), z.minimum(0)),
   // Additive readiness witness: released Homes (and `../0.2`) answer this route
   // without it. Consumers that need readiness fail closed when it is absent
@@ -47,6 +61,26 @@ export const AccountEncryptionCurrentnessResponseSchema = lazyZodSchema(() => z.
 export type AccountEncryptionCurrentnessResponse = z.infer<
   typeof AccountEncryptionCurrentnessResponseSchema
 >;
+
+export const AccountScopedResealCompletionRequestSchema = lazyZodSchema(() => z.strictObject({
+  expectedSettingsVersion: z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)),
+  accountXWingPk: AccountPqEnrollmentKeyFieldsV1Schema.shape.xWingDraft11Pk,
+  credentials: z.array(z.strictObject({
+    ref: asProtocolZod(QualifiedConnectedAccountRefSchema),
+    revision: ConnectedServiceCredentialRevisionV1Schema,
+  })),
+}));
+
+export type AccountScopedResealCompletionRequest = z.infer<typeof AccountScopedResealCompletionRequestSchema>;
+
+export const AccountScopedResealCompletionResponseSchema = lazyZodSchema(() => z.strictObject({
+  accountScopedResealComplete: z.literal(true),
+}));
+
+export const AccountScopedWritePolicyChangedResponseSchema = lazyZodSchema(() => z.strictObject({
+  error: z.literal('account_scoped_write_policy_changed'),
+  currentness: AccountEncryptionCurrentnessResponseSchema,
+}));
 
 export const AccountEncryptionCurrentnessErrorResponseSchema = lazyZodSchema(() => z.strictObject({
   error: z.literal('migration-required'),

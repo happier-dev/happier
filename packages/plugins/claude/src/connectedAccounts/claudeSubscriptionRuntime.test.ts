@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ConnectedAccountRuntime as PluginConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
+import { createPluginTestkit, type PluginTestkit } from '@happier-dev/plugin-sdk/testing';
 
 import { activate } from '../activate.js';
 import { PLUGIN_MANIFEST } from '../manifest.js';
@@ -20,28 +21,17 @@ function credentialStore(values = new Map<string, string>()) {
   };
 }
 
-function activateConnectedAccountRuntime(): PluginConnectedAccountRuntime {
-  const registrations: Array<Readonly<{ id: string; runtime: PluginConnectedAccountRuntime }>> = [];
-  activate({
-    actions: { register() {} },
-    agents: {
-      register() {},
-      registerExternalSessions() {},
-      registerExternalSessionTakeover() {},
-      registerExternalSessionHooks() {},
-      registerExternalSessionObservation() {},
-    },
-    hooks: { register() {} },
-    mcp: { registerDiscoverySource() {} },
-    connectedAccounts: {
-      register(id: string, runtime: PluginConnectedAccountRuntime) {
-        registrations.push({ id, runtime });
-      },
-    },
-  } as Parameters<typeof activate>[0]);
-  const registration = registrations.find(({ id }) => id === 'claude-subscription');
+const testkits: PluginTestkit[] = [];
+afterEach(async () => {
+  await Promise.all(testkits.splice(0).map(testkit => testkit.dispose()));
+});
+
+async function activateConnectedAccountRuntime(): Promise<PluginConnectedAccountRuntime> {
+  const testkit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
+  testkits.push(testkit);
+  const registration = testkit.registration('connectedAccountDescriptors', 'claude-subscription');
   if (!registration) throw new Error('Claude Subscription Connected Account runtime was not registered');
-  return registration.runtime;
+  return registration;
 }
 
 function readContext(
@@ -78,13 +68,13 @@ describe('Claude Subscription Connected Account', () => {
     ['pro', 'personal'], ['max', 'personal'], ['team', 'workspace'],
     ['enterprise', 'workspace'], [undefined, 'unknown'], ['future-plan', 'unknown'],
   ])('classifies the materialized subscription, not the Agent (%s)', async (plan, expectedScope) => {
-    const runtime = activateConnectedAccountRuntime();
-    const values = new Map([['accessToken', 'synthetic-access']]);
+    const runtime = await activateConnectedAccountRuntime();
+    const values = new Map([['accessToken', 'synthetic-access'], ['expiresAtMs', '4102444800000']]);
     if (plan) values.set('subscriptionType', plan);
     const context = readContext('oauth', values);
     const request = { kind: 'httpHeaders' as const, origin: 'https://api.anthropic.com', headerNames: ['authorization'] };
     expect(await runtime.materialize(request, context, { signal: context.signal }))
-      .toMatchObject({ kind: 'httpHeaders', usageAccountScope: expectedScope });
+      .toMatchObject({ kind: 'httpHeaders', usageAccountScope: expectedScope, expiresAt: 4_102_444_800_000 });
   });
 
   it('updates account context while retaining workspace approvals and private native preferences', async () => {
@@ -98,7 +88,7 @@ describe('Claude Subscription Connected Account', () => {
       oauthAccount: { accountUuid: 'previous-account', emailAddress: 'previous@example.test', organizationUuid: 'previous-org' },
       modelAccessCache: { stale: true }, additionalModelOptionsCache: { stale: true }, cachedExtraUsageDisabledReason: 'stale',
     };
-    const result = await activateConnectedAccountRuntime().materialize(
+    const result = await (await activateConnectedAccountRuntime()).materialize(
       { kind: 'files', fileIds: ['.credentials.json', '.claude.json'] }, context,
       { existingFiles: { '.claude.json': new TextEncoder().encode(JSON.stringify(retainedConfig)) } },
     );
@@ -111,7 +101,7 @@ describe('Claude Subscription Connected Account', () => {
   });
 
   it('refuses malformed retained config instead of returning files that discard private state', async () => {
-    await expect(activateConnectedAccountRuntime().materialize(
+    await expect((await activateConnectedAccountRuntime()).materialize(
       { kind: 'files', fileIds: ['.credentials.json', '.claude.json'] },
       readContext('oauth', new Map([['accessToken', 'replacement-access']])),
       { existingFiles: { '.claude.json': new TextEncoder().encode('{malformed') } },
@@ -124,8 +114,9 @@ describe('Claude Subscription Connected Account', () => {
       ['scopes', JSON.stringify(['user:inference'])], ['subscriptionType', 'pro'], ['rateLimitTier', 'default'],
     ]);
     const context = readContext(mode, values);
+    const runtime = await activateConnectedAccountRuntime();
     vi.useFakeTimers();
-    const materialization = activateConnectedAccountRuntime().materialize({ kind: 'files', fileIds: ['.credentials.json'] }, {
+    const materialization = runtime.materialize({ kind: 'files', fileIds: ['.credentials.json'] }, {
       ...context,
       // The remote credential boundary has equal independent round-trip latency.
       credentials: { async get(key, options) {
@@ -150,7 +141,7 @@ describe('Claude Subscription Connected Account', () => {
   });
 
   it('refuses missing or cancelled OAuth credentials without returning a native file', async () => {
-    const runtime = activateConnectedAccountRuntime();
+    const runtime = await activateConnectedAccountRuntime();
     const request = { kind: 'files' as const, fileIds: ['.credentials.json'] };
     const context = readContext('oauth', new Map());
     await expect(runtime.materialize(request, context, { signal: context.signal }))
@@ -175,7 +166,7 @@ describe('Claude Subscription Connected Account', () => {
     { status: 429, headers: { 'retry-after': 'Sun, 17 May 2026 12:00:45 GMT' }, code: 'provider_backoff', retryAfterMs: 45_000, resetAtMs: Date.parse('2026-05-17T12:00:45Z') },
     { status: 429, headers: { 'anthropic-ratelimit-tokens-reset': '2026-05-17T12:00:45Z' }, code: 'provider_backoff', retryAfterMs: 45_000, resetAtMs: Date.parse('2026-05-17T12:00:45Z') },
   ])('preserves typed quota failure $status and its retry facts', async ({ status, headers, code, retryAfterMs, resetAtMs }) => {
-    const runtime = activateConnectedAccountRuntime();
+    const runtime = await activateConnectedAccountRuntime();
     const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-05-17T12:00:00Z'));
     try {
       await expect(runtime.quota?.({
@@ -191,8 +182,61 @@ describe('Claude Subscription Connected Account', () => {
     }
   });
 
+  it.each([
+    { scenario: 'initial 503', statuses: [503], status: 503 },
+    { scenario: 'retried 503', statuses: [500, 503], status: 503 },
+    { scenario: 'retried 429', statuses: [503, 429], status: 429 },
+  ])('preserves the provider delay for $scenario without another immediate read', async ({ statuses, status }) => {
+    const runtime = await activateConnectedAccountRuntime();
+    let requests = 0;
+    const request = vi.fn(async () => {
+      const index = requests++;
+      const responseStatus = statuses[index] ?? 200;
+      return {
+        status: responseStatus,
+        finalUrl: 'https://api.anthropic.com/api/oauth/usage',
+        headers: index === statuses.length - 1 ? { 'Retry-After': '30' } : {},
+        body: new TextEncoder().encode('{}'),
+      };
+    });
+    await expect(runtime.quota?.({
+      ...readContext('oauth', new Map([['accessToken', 'claude-access']])),
+      services: {
+        exec: { agentCli: { async checkReadiness() { return { launchable: [{ agentId: 'claude', version: '2.1.296' }] }; } } },
+        http: { request },
+      },
+    } as Parameters<NonNullable<PluginConnectedAccountRuntime['quota']>>[0])).rejects.toMatchObject({
+      name: 'ConnectedServiceQuotaFetchError', status, quotaFetchErrorCode: 'provider_backoff', retryAfterMs: 30_000,
+    });
+    expect(request).toHaveBeenCalledTimes(statuses.length);
+  });
+
+  it.each([
+    [401, 'temporarily_unavailable', 'outcomeUnknown', 'provider_401'],
+    [403, 'policy_refusal', 'outcomeUnknown', 'provider_403'],
+    [400, 'invalid_grant', 'reconnectRequired', 'invalid_grant'],
+    [400, 'refresh_token_invalidated', 'reconnectRequired', 'invalid_grant'],
+    [503, 'temporarily_unavailable', 'outcomeUnknown', 'unknown'],
+  ] as const)('uses terminal grant evidence rather than HTTP %s to request reconnect', async (status, error, expected, kind) => {
+    const runtime = await activateConnectedAccountRuntime();
+    const staged = credentialStore();
+    const context = readContext('oauth', new Map([['accessToken', 'old-access'], ['refreshToken', 'old-refresh']]));
+    const result = await runtime.refresh({ ...context,
+      operation: { operationId: 'refresh-failure', configurationRevision: 'configuration-1' },
+      stagedCredentials: staged.store,
+      services: { ...context.services, http: { async request(request) {
+        return { status, finalUrl: request.url, headers: {}, body: new TextEncoder().encode(JSON.stringify({ error, error_description: 'private vendor detail' })) };
+      } } },
+    });
+    expect(result).toMatchObject({ status: expected, diagnostic: { details: { credentialRefreshFailureKind: kind, httpStatus: status } } });
+    if (kind === 'invalid_grant') expect(result).toMatchObject({ diagnostic: { details: { providerErrorCode: error } } });
+    expect(JSON.stringify(result)).not.toContain('private vendor detail');
+    expect(staged.values.size).toBe(0);
+    expect(await context.credentials.get('refreshToken')).toBe('old-refresh');
+  });
+
   it.each(['oauth', 'native-import'] as const)('replaces attested context through a successful %s credential refresh', async (authenticationModeId) => {
-    const runtime = activateConnectedAccountRuntime();
+    const runtime = await activateConnectedAccountRuntime();
     const staged = credentialStore();
     const context = readContext(authenticationModeId, new Map([
       ['accessToken', 'current-access'], ['refreshToken', 'current-refresh'],
@@ -209,7 +253,7 @@ describe('Claude Subscription Connected Account', () => {
             ? { account: { uuid: 'provider-user', has_claude_max: true }, organization: { uuid: 'new-organization', rate_limit_tier: 'max_5x' } }
             : { access_token: 'new-access', refresh_token: 'new-refresh' })) };
       } } },
-    })).resolves.toMatchObject({ status: 'connected', providerIdentity: {
+    })).resolves.toMatchObject({ status: 'connected', credentialKind: 'oauth', providerIdentity: {
       accountId: 'provider-user', organizationId: 'new-organization',
     } });
     expect(staged.values.get('subscriptionType')).toBe('max');
@@ -218,7 +262,7 @@ describe('Claude Subscription Connected Account', () => {
     expect(staged.values.get('providerAccountId')).toBe('provider-user');
   });
   it('clears prior organization in staged and public metadata when a rotated grant has no context attestation', async () => {
-    const runtime = activateConnectedAccountRuntime();
+    const runtime = await activateConnectedAccountRuntime();
     const staged = credentialStore();
     const context = readContext('oauth', new Map([
       ['accessToken', 'old-access'], ['refreshToken', 'old-refresh'],
@@ -239,7 +283,7 @@ describe('Claude Subscription Connected Account', () => {
   });
 
   it('does not replace an established user with a different user attested by a refresh response', async () => {
-    const runtime = activateConnectedAccountRuntime();
+    const runtime = await activateConnectedAccountRuntime();
     const staged = credentialStore();
     const context = readContext('oauth', new Map([
       ['accessToken', 'old-access'], ['refreshToken', 'old-refresh'],
@@ -254,14 +298,15 @@ describe('Claude Subscription Connected Account', () => {
           account: { uuid: 'provider-user-b' }, organization: { uuid: 'organization-b' },
         })) };
       } } },
-    })).resolves.toMatchObject({ status: 'outcomeUnknown' });
+    })).resolves.toMatchObject({ status: 'reconnectRequired',
+      diagnostic: { code: 'claude_subscription_oauth_identity_mismatch' } });
     expect(staged.values.size).toBe(0);
     expect(await context.credentials.get('providerAccountId')).toBe('provider-user-a');
   });
 
   it.each(['missing', 'known', 'unavailable', 'mismatch'] as const)(
     'attests legacy unexpired context without rotating tokens (%s)', async scenario => {
-      const runtime = activateConnectedAccountRuntime();
+      const runtime = await activateConnectedAccountRuntime();
       const staged = credentialStore();
       const original = new Map([
         ['accessToken', 'current-access'], ['refreshToken', 'current-refresh'],
@@ -283,7 +328,10 @@ describe('Claude Subscription Connected Account', () => {
             })) };
         } } },
       });
-      expect(result.status).toBe(scenario === 'unavailable' || scenario === 'mismatch' ? 'outcomeUnknown' : 'connected');
+      expect(result.status).toBe(scenario === 'unavailable' ? 'unavailable' : scenario === 'mismatch' ? 'reconnectRequired' : 'connected');
+      if (scenario === 'mismatch') expect(result).toMatchObject({
+        diagnostic: { code: 'claude_subscription_profile_identity_mismatch' },
+      });
       expect(requests).toEqual(['GET']);
       expect(original.get('accessToken')).toBe('current-access');
       expect(original.get('refreshToken')).toBe('current-refresh');
@@ -300,9 +348,9 @@ describe('Claude Subscription Connected Account', () => {
   );
 
   it.each([
-    [429, 'outcomeUnknown'], [503, 'outcomeUnknown'], [401, 'reconnectRequired'],
+    [429, 'outcomeUnknown'], [503, 'outcomeUnknown'], [401, 'outcomeUnknown'],
   ] as const)('preserves stored credentials without staging when refresh returns %s (%s)', async (status, outcome) => {
-    const runtime = activateConnectedAccountRuntime();
+    const runtime = await activateConnectedAccountRuntime();
     const original = new Map([['accessToken', 'current-access'], ['refreshToken', 'current-refresh']]);
     const credentials = credentialStore(new Map(original));
     const staged = credentialStore();
@@ -319,7 +367,9 @@ describe('Claude Subscription Connected Account', () => {
       } } },
     } as Parameters<typeof runtime.refresh>[0];
 
-    await expect(runtime.refresh(context)).resolves.toMatchObject({ status: outcome });
+    await expect(runtime.refresh(context)).resolves.toMatchObject({ status: outcome,
+      ...(status === 401 ? { diagnostic: { details: { credentialRefreshFailureKind: 'provider_401' } } } : {}),
+    });
     expect(staged.values.size).toBe(0);
     expect(credentials.values).toEqual(original);
     await expect(runtime.status(context)).resolves.toMatchObject({ status: 'connected' });
@@ -336,15 +386,15 @@ describe('Claude Subscription Connected Account', () => {
       vi.unstubAllEnvs();
       await rm(configDir, { recursive: true, force: true });
     });
-    function mode() {
-      const native = activateConnectedAccountRuntime().authentication.modes['native-import'];
+    async function mode() {
+      const native = (await activateConnectedAccountRuntime()).authentication.modes['native-import'];
       if (!native || native.kind !== 'manual') throw new Error('Claude native-import mode is unavailable');
       return native;
     }
     function context(attempted: ReturnType<typeof credentialStore>) {
       return { attempt: { kind: 'connect', attemptId: 'claude-native' },
         signal: new AbortController().signal, services: { http: { request: vi.fn(() => { throw new Error('Unexpected OAuth request'); }) } },
-        attemptCredentials: attempted.store } as Parameters<ReturnType<typeof mode>['complete']>[1];
+        attemptCredentials: attempted.store } as Parameters<Awaited<ReturnType<typeof mode>>['complete']>[1];
     }
     it('stages the real configured native grant and metadata without refresh, identity inference or native writes', async () => {
       const credentialPath = join(configDir, '.credentials.json');
@@ -354,8 +404,8 @@ describe('Claude Subscription Connected Account', () => {
       await writeFile(join(configDir, '.claude.json'), JSON.stringify({ oauthAccount: { accountUuid: 'stale-account', emailAddress: 'stale@example.test' } }));
       const attempted = credentialStore();
       const callContext = context(attempted);
-      const result = await mode().complete({ fields: { source: 'native' } }, callContext);
-      expect(result).toMatchObject({ status: 'connected', scopes });
+      const result = await (await mode()).complete({ fields: { source: 'native' } }, callContext);
+      expect(result).toMatchObject({ status: 'connected', credentialKind: 'oauth', scopes });
       expect(result).toHaveProperty('providerIdentity', { accountId: null, email: null, organizationId: null });
       expect(attempted.values.get('accessToken')).toBe('native-access');
       expect(attempted.values.get('refreshToken')).toBe('native-refresh');
@@ -367,14 +417,14 @@ describe('Claude Subscription Connected Account', () => {
     });
     it('reports a missing native login without staging credentials', async () => {
       const attempted = credentialStore();
-      await expect(mode().complete({ fields: { source: 'native' } }, context(attempted))).resolves.toMatchObject({
+      await expect((await mode()).complete({ fields: { source: 'native' } }, context(attempted))).resolves.toMatchObject({
         status: 'unavailable', diagnostic: { code: 'claude_subscription_native_credentials_unavailable' },
       });
       expect(attempted.values.size).toBe(0);
     });
     it('rejects undeclared sources before staging credentials', async () => {
       const attempted = credentialStore();
-      await expect(mode().complete({ fields: { source: 'other' } }, context(attempted))).resolves.toMatchObject({
+      await expect((await mode()).complete({ fields: { source: 'other' } }, context(attempted))).resolves.toMatchObject({
         status: 'rejected', diagnostic: { code: 'claude_subscription_native_source_unsupported' },
       });
       expect(attempted.values.size).toBe(0);
@@ -386,7 +436,7 @@ describe('Claude Subscription Connected Account', () => {
         accessToken: 'native-access', refreshToken: 'native-refresh', expiresAt: Date.now() + 3_600_000, scopes, ...overrides,
       } }));
       const attempted = credentialStore();
-      await expect(mode().complete({ fields: { source: 'native' } }, context(attempted))).resolves.toMatchObject({
+      await expect((await mode()).complete({ fields: { source: 'native' } }, context(attempted))).resolves.toMatchObject({
         status: 'rejected', diagnostic: { code: 'claude_subscription_native_reauthorization_required' },
       });
       expect(attempted.values.size).toBe(0);
@@ -394,7 +444,7 @@ describe('Claude Subscription Connected Account', () => {
   });
 
   it('uses the existing OAuth lifecycle and access-only materialization for imported credentials', async () => {
-    const runtime = activateConnectedAccountRuntime();
+    const runtime = await activateConnectedAccountRuntime();
     const context = readContext('native-import', new Map([
       ['accessToken', 'native-access'], ['refreshToken', 'native-refresh'],
       ['expiresAtMs', String(Date.now() + 3_600_000)],
@@ -409,7 +459,7 @@ describe('Claude Subscription Connected Account', () => {
     expect(payload.claudeAiOauth).not.toHaveProperty('refreshToken');
   });
 
-  it('registers the authentication modes declared by the descriptor', () => {
+  it('registers the authentication modes declared by the descriptor', async () => {
     const descriptor = PLUGIN_MANIFEST.contributes.connectedAccountDescriptors.find(
       ({ id }) => id === 'claude-subscription',
     );
@@ -423,15 +473,15 @@ describe('Claude Subscription Connected Account', () => {
       }),
       expect.objectContaining({ id: 'native-import', kind: 'manual', outcomeReconciliation: 'none' }),
     ]);
-    expect(Object.keys(activateConnectedAccountRuntime().authentication.modes).sort()).toEqual(
+    expect(Object.keys((await activateConnectedAccountRuntime()).authentication.modes).sort()).toEqual(
       descriptor?.authentication.modes.map(({ id }) => id).sort(),
     );
-    expect(activateConnectedAccountRuntime().authentication.modes.oauth)
+    expect((await activateConnectedAccountRuntime()).authentication.modes.oauth)
       .not.toHaveProperty('reconcile');
   });
 
   it('stages a setup token without fabricating first-connect provider identity', async () => {
-    const runtime = activateConnectedAccountRuntime();
+    const runtime = await activateConnectedAccountRuntime();
     const mode = runtime.authentication.modes['setup-token'];
     if (!mode || mode.kind !== 'manual') {
       throw new Error('Claude setup-token mode is unavailable');
@@ -446,6 +496,7 @@ describe('Claude Subscription Connected Account', () => {
     expect(connected).toMatchObject({
       status: 'connected',
       displayName: 'Claude setup token',
+      credentialKind: 'token',
       scopes: ['user:inference'],
     });
     expect(connected).not.toHaveProperty('accountId');
@@ -453,8 +504,45 @@ describe('Claude Subscription Connected Account', () => {
     expect(attempted.values).toEqual(new Map([['setupToken', 'sk-ant-oat01-token']]));
   });
 
-  it('exchanges Claude PKCE OAuth and stages the nested immutable account identity', async () => {
-    const runtime = activateConnectedAccountRuntime();
+  it.each([
+    { response: 429, status: 'unavailable', code: 'claude_subscription_oauth_unavailable' },
+    { response: 503, status: 'unavailable', code: 'claude_subscription_oauth_unavailable' },
+    { response: 401, status: 'rejected', code: 'claude_subscription_oauth_rejected' },
+    { response: 'lost', status: 'outcomeUnknown', code: 'claude_subscription_oauth_outcome_unknown' },
+    { response: 'incomplete', status: 'unavailable', code: 'claude_subscription_oauth_response_invalid' },
+    { response: 'malformed', status: 'unavailable', code: 'claude_subscription_oauth_response_invalid' },
+    { response: 'profileMismatch', status: 'rejected', code: 'claude_subscription_profile_identity_mismatch' },
+  ] as const)('classifies an OAuth completion from its actual response ($response)', async scenario => {
+    const mode = (await activateConnectedAccountRuntime()).authentication.modes.oauth;
+    if (!mode || mode.kind !== 'oauthAuthorizationCode') throw new Error('OAuth mode unavailable');
+    const attempted = credentialStore();
+    const context = {
+      attempt: { kind: 'connect', attemptId: 'classified-oauth' },
+      signal: new AbortController().signal,
+      services: { http: { async request(request: { method: string; url: string }) {
+        if (scenario.response === 'lost') throw new Error('Synthetic lost HTTP response');
+        return { status: typeof scenario.response === 'number' ? scenario.response : 200,
+          finalUrl: request.url, headers: {}, body: new TextEncoder().encode(scenario.response === 'malformed' ? 'unparseable-json' : JSON.stringify(
+            scenario.response === 'profileMismatch'
+              ? request.method === 'POST'
+                ? { access_token: 'synthetic-access', refresh_token: 'synthetic-refresh', account: { uuid: 'expected-user' } }
+                : { account: { uuid: 'different-user' }, organization: { uuid: 'different-organization' } }
+              : {},
+          )) };
+      } } },
+      attemptCredentials: attempted.store,
+    } as Parameters<typeof mode.complete>[1];
+    await expect(mode.complete({ code: 'synthetic-code', callbackUrl: 'https://example.test/callback',
+      state: 'synthetic-state', pkceVerifier: 'synthetic-verifier' }, context)).resolves.toMatchObject({
+      status: scenario.status, diagnostic: { code: scenario.code,
+        ...(typeof scenario.response === 'number' ? { details: { httpStatus: scenario.response } } : {}),
+      },
+    });
+    expect(attempted.values.size).toBe(0);
+  });
+
+  it.each(['connect', 'reconnect'] as const)('exchanges Claude PKCE OAuth and stages the nested immutable account identity (%s)', async kind => {
+    const runtime = await activateConnectedAccountRuntime();
     const mode = runtime.authentication.modes.oauth;
     if (!mode || mode.kind !== 'oauthAuthorizationCode') {
       throw new Error('Claude Subscription OAuth mode is unavailable');
@@ -478,7 +566,9 @@ describe('Claude Subscription Connected Account', () => {
     }));
     const signal = new AbortController().signal;
     const context = {
-      attempt: { kind: 'connect', attemptId: 'claude-oauth-attempt' },
+      attempt: kind === 'connect' ? { kind, attemptId: 'claude-oauth-attempt' }
+        : { kind, attemptId: 'claude-oauth-attempt', account: {
+          service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, accountId: 'existing-account' } },
       signal,
       services: { exec: { agentCli: { async checkReadiness() { return { launchable: [{ agentId: 'claude', version: '2.1.296' }] }; } } }, http: { request } },
       attemptCredentials: attempted.store,
@@ -539,7 +629,7 @@ describe('Claude Subscription Connected Account', () => {
   });
 
   it('materializes OAuth as an access-only native credential snapshot', async () => {
-    const runtime = activateConnectedAccountRuntime();
+    const runtime = await activateConnectedAccountRuntime();
     const credentials = credentialStore(new Map([
       ['accessToken', 'claude-access'],
       ['refreshToken', 'host-owned-refresh'],
@@ -629,8 +719,24 @@ describe('Claude Subscription Connected Account', () => {
     )).rejects.toThrow(/do not support HTTP-header/u);
   });
 
+  it.each(['oauth', 'native-import'] as const)('materializes %s access-only environment without reading the host refresh token', async (mode) => {
+    const runtime = await activateConnectedAccountRuntime();
+    const context = readContext(mode, new Map([
+      ['accessToken', 'oauth-access'],
+      ['refreshToken', 'host-owned-refresh'],
+    ]));
+    const read = vi.spyOn(context.credentials, 'get');
+    await expect(runtime.materialize(
+      { kind: 'environment', keys: ['ANTHROPIC_OAUTH_TOKEN'] }, context,
+    )).resolves.toEqual({ kind: 'environment', env: { ANTHROPIC_OAUTH_TOKEN: 'oauth-access' } });
+    expect(read.mock.calls.map(([key]) => key)).not.toContain('refreshToken');
+    await expect(runtime.materialize(
+      { kind: 'environment', keys: ['ANTHROPIC_API_KEY'] }, context,
+    )).rejects.toMatchObject({ code: 'plugin_connected_account_claude_subscription_environment_request_unsupported' });
+  });
+
   it('materializes setup tokens as native credentials and as the explicitly requested token environment', async () => {
-    const runtime = activateConnectedAccountRuntime();
+    const runtime = await activateConnectedAccountRuntime();
     const files = await runtime.materialize(
       { kind: 'files', fileIds: ['.credentials.json'] },
       readContext('setup-token', new Map([['setupToken', 'setup-token']])),
@@ -651,6 +757,10 @@ describe('Claude Subscription Connected Account', () => {
       env: { CLAUDE_CODE_OAUTH_TOKEN: 'setup-token' },
     });
     await expect(runtime.materialize(
+      { kind: 'environment', keys: ['ANTHROPIC_OAUTH_TOKEN'] },
+      readContext('setup-token', new Map([['setupToken', 'setup-token']])),
+    )).resolves.toEqual({ kind: 'environment', env: { ANTHROPIC_OAUTH_TOKEN: 'setup-token' } });
+    await expect(runtime.materialize(
       { kind: 'environment', keys: ['ANTHROPIC_API_KEY'] },
       readContext('setup-token', new Map([['setupToken', 'setup-token']])),
     )).rejects.toMatchObject({
@@ -668,7 +778,7 @@ describe('Claude Subscription Connected Account', () => {
   });
 
   it.each(['oauth', 'native-import'] as const)('loads %s account quota through the activated runtime and its declared fixed provider origin', async (authenticationModeId) => {
-    const runtime = activateConnectedAccountRuntime();
+    const runtime = await activateConnectedAccountRuntime();
     const request = vi.fn(async () => ({
       status: 200,
       finalUrl: 'https://api.anthropic.com/api/oauth/usage',
@@ -705,7 +815,7 @@ describe('Claude Subscription Connected Account', () => {
       services: { exec: { agentCli: { async checkReadiness() { return { launchable: [{ agentId: 'claude', version: '2.1.296' }] }; } } }, http: { request } },
     })).resolves.toMatchObject({
       observedAtMs: expect.any(Number),
-      planLabel: 'max',
+      planLabel: 'Claude Max',
       limits: expect.arrayContaining([
         {
           id: 'five_hour',
@@ -739,7 +849,7 @@ describe('Claude Subscription Connected Account', () => {
       ].map((limit) => expect.objectContaining(limit))),
     });
     expect(request).toHaveBeenCalledWith({
-      url: 'https://api.anthropic.com/api/oauth/usage',
+      url: 'https://api.anthropic.com/api/oauth/usage?cedar_ember=1&at_wall=1',
       method: 'GET',
       headers: {
         Authorization: 'Bearer claude-access',
@@ -767,7 +877,7 @@ describe('Claude Subscription Connected Account', () => {
   });
 
   it('does not claim exact quota support for setup-token credentials', async () => {
-    const runtime = activateConnectedAccountRuntime();
+    const runtime = await activateConnectedAccountRuntime();
     const request = vi.fn(async () => ({
       status: 200,
       finalUrl: 'https://api.anthropic.com/api/oauth/usage',

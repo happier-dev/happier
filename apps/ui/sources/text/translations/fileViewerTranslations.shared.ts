@@ -1,5 +1,41 @@
 /** Copy for the Media stage and the File viewer bodies (image, SVG, PDF, video, audio, binary). */
 export type FileViewerTranslations = Readonly<{
+  /** The annotator and the stage's Annotate mode (P2, MIS §3 and §8). */
+  annotate: Readonly<{
+    annotate: string;
+    tools: Readonly<Record<'title' | 'select' | 'arrow' | 'rectangle' | 'ellipse' | 'freehand' | 'highlighter' | 'text' | 'step' | 'blur' | 'crop' | 'element', string>>;
+    colourAndStroke: string;
+    colour: string;
+    colours: Readonly<Record<'red' | 'orange' | 'yellow' | 'green' | 'blue' | 'purple' | 'ink', string>>;
+    stroke: Readonly<Record<'title' | 's' | 'm' | 'l', string>>;
+    textSize: Readonly<Record<'title' | 's' | 'm' | 'l', string>>;
+    undo: string;
+    redo: string;
+    nothingToUndo: string;
+    nothingToRedo: string;
+    textMark: string;
+    revert: string;
+    done: string;
+    discardPrompt: string;
+    keepEditing: string;
+    discard: string;
+    /** The caption's tail under a composer picture in Annotate mode. */
+    editableUntilSend: string;
+    /** Done could not save the marked picture; the marks stay. */
+    doneFailed: string;
+    /** The tray picture's pen badge: reopen the marks. */
+    editMarks: string;
+    /** The numbered comments list (lab `comments`): its title and each row's names. */
+    steps: string;
+    /** The empty list says what a click (or a tap on a phone) does; the field says the note is optional. */
+    stepsEmptyClick: string;
+    stepsEmptyTap: string;
+    stepNotePlaceholder: string;
+    /** A bare step in the canvas announcement. */
+    noNote: string;
+    stepNote: (params: Readonly<{ number: number }>) => string;
+    selectStep: (params: Readonly<{ number: number }>) => string;
+  }>;
   viewer: Readonly<{
     stageCounter: (
       params: Readonly<{ current: number; total: number }>,
@@ -31,6 +67,12 @@ export type FileViewerTranslations = Readonly<{
     ) => string;
     pdfProtectedTitle: string;
     pdfProtectedBody: string;
+    pdfPassword: string;
+    pdfUnlock: string;
+    pdfUnlocking: string;
+    pdfWrongPassword: string;
+    pdfUnsupportedProtectionTitle: string;
+    pdfUnsupportedProtectionBody: string;
     pdfDamagedTitle: string;
     pdfDamagedBody: string;
     pdfFailed: string;
@@ -48,6 +90,9 @@ export type FileViewerTranslations = Readonly<{
     audioCantPlayTitle: string;
     mediaCantPlayBody: string;
     openInDefaultApp: string;
+    openInNewTab: string;
+    openInNewTabBlocked: string;
+    openInNewTabReady: string;
     play: string;
     pause: string;
     playbackPosition: string;
@@ -66,6 +111,7 @@ export type FileViewerTranslations = Readonly<{
     Record<
       | 'code'
       | 'markdown'
+      | 'html'
       | 'image'
       | 'svg'
       | 'pdf'
@@ -105,6 +151,56 @@ export type FileViewerTranslations = Readonly<{
 
 export const fileViewerTranslationsEnglish = {
   en: {
+    annotate: {
+        annotate: "Annotate",
+        tools: {
+            title: "Tools",
+            select: "Select",
+            arrow: "Arrow",
+            rectangle: "Rectangle",
+            ellipse: "Ellipse",
+            freehand: "Draw",
+            highlighter: "Highlighter",
+            text: "Text",
+            step: "Numbered step",
+            blur: "Blur",
+            crop: "Crop",
+            element: "Element",
+        },
+        colourAndStroke: "Colour and stroke",
+        colour: "Colour",
+        colours: {
+            red: "Red",
+            orange: "Orange",
+            yellow: "Yellow",
+            green: "Green",
+            blue: "Blue",
+            purple: "Purple",
+            ink: "Ink",
+        },
+        stroke: { title: "Stroke", s: "Thin", m: "Medium", l: "Thick" },
+        textSize: { title: "Text size", s: "Small", m: "Medium", l: "Large" },
+        undo: "Undo",
+        redo: "Redo",
+        nothingToUndo: "Nothing to undo",
+        nothingToRedo: "Nothing to redo",
+        textMark: "Text mark",
+        revert: "Revert to original",
+        done: "Done",
+        discardPrompt: "Discard marks?",
+        keepEditing: "Keep editing",
+        discard: "Discard",
+        editableUntilSend: "marks stay editable until you send",
+        doneFailed: "The marked picture couldn't be saved. Your marks are kept; try Done again.",
+        editMarks: "Edit marks",
+        steps: "Steps",
+        stepsEmptyClick: "Click the picture to add a numbered step",
+        stepsEmptyTap: "Tap the picture to add a numbered step",
+        stepNotePlaceholder: "Add a note (optional)",
+        noNote: "no note",
+        stepNote: ({ number }: { number: number }) => `Note for step ${number}`,
+        selectStep: ({ number }: { number: number }) => `Select step ${number}`,
+    },
     viewer: {
       stageCounter: ({ current, total }) => `${current} of ${total}`,
       stageGallery: ({ count }) => (count === 1 ? '1 item' : `${count} items`),
@@ -129,8 +225,13 @@ export const fileViewerTranslationsEnglish = {
       pdfLoading: 'Loading PDF',
       megabytesOf: ({ loaded, total }) => `${loaded} of ${total} MB`,
       pdfProtectedTitle: 'This PDF is password-protected',
-      pdfProtectedBody:
-        "Happier can't open protected PDFs yet. Open it where you can enter the password.",
+      pdfProtectedBody: "Enter the password to open it here. It stays on this device and is never saved.",
+      pdfPassword: "Password",
+      pdfUnlock: "Unlock",
+      pdfUnlocking: "Unlocking",
+      pdfWrongPassword: "That password didn’t open it. Check it and try again.",
+      pdfUnsupportedProtectionTitle: "Happier can’t unlock this PDF",
+      pdfUnsupportedProtectionBody: "It uses a type of protection that needs a compatible PDF reader.",
       pdfDamagedTitle: "This PDF can't be opened",
       pdfDamagedBody:
         "It isn't a valid PDF, or it is damaged. Open it in your default app to check.",
@@ -149,6 +250,9 @@ export const fileViewerTranslationsEnglish = {
       mediaCantPlayBody:
         "This device doesn't support how it is encoded. Download it or open it in your default app.",
       openInDefaultApp: 'Open in default app',
+      openInNewTab: 'Open in new tab',
+      openInNewTabBlocked: 'Your browser blocked the new tab. Allow pop-ups for Happier and try again.',
+      openInNewTabReady: 'The file is ready to open',
       play: 'Play',
       pause: 'Pause',
       playbackPosition: 'Playback position',
@@ -169,6 +273,7 @@ export const fileViewerTranslationsEnglish = {
     kind: {
       code: 'Text file',
       markdown: 'Markdown',
+      html: 'HTML page',
       image: 'Image',
       svg: 'SVG image',
       pdf: 'PDF document',

@@ -3,14 +3,17 @@ import tweetnacl from 'tweetnacl';
 
 import {
     computeRunnerMachineContentKeyFingerprintV1,
-    resolvePublishedMachineDataEncryptionKeyV1,
     sealRunnerMachineContentKeyVerifierFactV1,
     signRunnerMachineContentKeyBindingV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/ephemeralRunner/machineContentKeyBinding';
+import {
+    resolvePublishedMachineDataEncryptionKeyV1} from '@happier-dev/protocol/machines/machineStoredContent';
 import { encodeBase64 } from '@/encryption/base64';
 import * as deviceLocalStorage from '@/auth/storage/deviceLocalStorage';
 import {
+    invalidateRunnerCreatorMachineContentKeyTrustCache,
     loadRunnerCreatorMachineContentKeyTrust,
+    removeRunnerCreatorMachineContentKeyTrust,
     resetRunnerCreatorMachineContentKeyTrustProjectionForTests,
     retainRunnerCreatorMachineContentKeyTrust,
 } from '@/sync/domains/ephemeralRunner/runnerCreatorMachineContentKeyTrust';
@@ -411,5 +414,148 @@ describe('resolveRunnerMachineContentKeyTrustV1', () => {
             machineId: 'machine-one',
         }))?.expectedRunnerBinding.accountSigningPublicKeyBase64Url)
             .toBe(encodeBase64(activationSigning.publicKey, 'base64url'));
+    });
+
+    it('performs 0 per-machine keychain reads across N=20 machines when 0 local runners exist and caches by scope digest', async () => {
+        const readSpy = vi.spyOn(deviceLocalStorage, 'readDeviceLocalStorageString');
+        const machineIds = Array.from({ length: 20 }, (_, i) => `machine-${i}`);
+
+        // Cold hydration across N=20 machines with 0 local runners: only 1 scoped index read total.
+        const firstPass = await Promise.all(machineIds.map(machineId => resolveRunnerMachineContentKeyTrustV1({
+            credentials: dataKeyCredentials,
+            homeServerIdentityId: scope.serverId,
+            machineId,
+        })));
+        expect(firstPass.every(entry => entry !== null && entry.trustedMachineKind === undefined)).toBe(true);
+        expect(readSpy).toHaveBeenCalledTimes(1);
+
+        // Warm hydration across the same 20 machines: 0 additional storage reads.
+        readSpy.mockClear();
+        const secondPass = await Promise.all(machineIds.map(machineId => resolveRunnerMachineContentKeyTrustV1({
+            credentials: dataKeyCredentials,
+            homeServerIdentityId: scope.serverId,
+            machineId,
+        })));
+        expect(secondPass.every(entry => entry !== null && entry.trustedMachineKind === undefined)).toBe(true);
+        expect(readSpy).toHaveBeenCalledTimes(0);
+
+        // Distinct scope (different homeServerIdentityId) uses its own scope digest entry.
+        await resolveRunnerMachineContentKeyTrustV1({
+            credentials: dataKeyCredentials,
+            homeServerIdentityId: 'home-two',
+            machineId: 'machine-0',
+        });
+        expect(readSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('invalidates the scoped creator-trust cache immediately on retain and remove without trusting server machine.kind', async () => {
+        const machineIds = Array.from({ length: 20 }, (_, i) => `machine-${i}`);
+        const readSpy = vi.spyOn(deviceLocalStorage, 'readDeviceLocalStorageString');
+
+        // Prime empty scoped index cache.
+        await Promise.all(machineIds.map(machineId => resolveRunnerMachineContentKeyTrustV1({
+            credentials: dataKeyCredentials,
+            homeServerIdentityId: scope.serverId,
+            machineId,
+        })));
+        expect(readSpy).toHaveBeenCalledTimes(1);
+
+        // Retain creator custody for machine-7; cache must immediately reflect it without reset.
+        const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+        const publicKey = encodeBase64(signing.publicKey, 'base64url');
+        await retainRunnerCreatorMachineContentKeyTrust({
+            scope: { homeServerIdentityId: scope.serverId, creatorAccountId: scope.accountId },
+            machineId: 'machine-7',
+            activationId: ACTIVATION_ID,
+            activationSigningPublicKey: publicKey,
+        });
+
+        const trustAfterRetain = await resolveRunnerMachineContentKeyTrustV1({
+            credentials: dataKeyCredentials,
+            homeServerIdentityId: scope.serverId,
+            machineId: 'machine-7',
+        });
+        expect(trustAfterRetain?.trustedMachineKind).toBe('ephemeral_session_runner');
+        expect(trustAfterRetain?.expectedRunnerBinding.accountSigningPublicKeyBase64Url).toBe(publicKey);
+        // Even if Home relabels machine-7 as persistent, creator custody fails closed.
+        expect(resolvePublishedMachineDataEncryptionKeyV1({
+            machine: { id: 'machine-7', kind: 'persistent', dataEncryptionKey: 'home-chosen-envelope' },
+            openedDataEncryptionKey: new Uint8Array(32).fill(22),
+            ...trustAfterRetain,
+        })).toEqual({ status: 'unavailable' });
+
+        // Cold restart: 1 scoped index read + 1 per-machine read for machine-7 = 2 total across N=20 machines.
+        resetRunnerCreatorMachineContentKeyTrustProjectionForTests();
+        readSpy.mockClear();
+        const afterRestart = await Promise.all(machineIds.map(machineId => resolveRunnerMachineContentKeyTrustV1({
+            credentials: dataKeyCredentials,
+            homeServerIdentityId: scope.serverId,
+            machineId,
+        })));
+        expect(readSpy).toHaveBeenCalledTimes(2);
+        expect(afterRestart[7]?.trustedMachineKind).toBe('ephemeral_session_runner');
+        expect(afterRestart.filter((entry, idx) => idx !== 7 && entry?.trustedMachineKind !== undefined)).toHaveLength(0);
+
+        // Remove creator custody for machine-7; cache must immediately invalidate.
+        await removeRunnerCreatorMachineContentKeyTrust({
+            scope: { homeServerIdentityId: scope.serverId, creatorAccountId: scope.accountId },
+            machineId: 'machine-7',
+        });
+        const trustAfterRemove = await resolveRunnerMachineContentKeyTrustV1({
+            credentials: dataKeyCredentials,
+            homeServerIdentityId: scope.serverId,
+            machineId: 'machine-7',
+        });
+        expect(trustAfterRemove?.trustedMachineKind).toBeUndefined();
+    });
+
+    it('prevents an in-flight cold index read from overwriting retained trust after retain + cache invalidation', async () => {
+        let releaseStaleRead!: () => void;
+        const staleReadGate = new Promise<void>(resolve => { releaseStaleRead = resolve; });
+        const realRead = deviceLocalStorage.readDeviceLocalStorageString;
+        let intercepted = false;
+        const readSpy = vi.spyOn(deviceLocalStorage, 'readDeviceLocalStorageString').mockImplementation(async (key) => {
+            if (!intercepted && key.startsWith('happier-runner-machine-trust-index-v1.')) {
+                intercepted = true;
+                // Simulate a stale read that observed empty storage before retain happened.
+                const snapshot = await realRead(key);
+                await staleReadGate;
+                return snapshot;
+            }
+            return await realRead(key);
+        });
+
+        // Start a cold index read that observes empty storage (null) and suspends.
+        const staleColdLookup = resolveRunnerMachineContentKeyTrustV1({
+            credentials: dataKeyCredentials,
+            homeServerIdentityId: scope.serverId,
+            machineId: 'machine-race',
+        });
+        await vi.waitFor(() => expect(intercepted).toBe(true));
+
+        // While the stale cold read is still in flight, retain creator trust and invalidate all caches.
+        const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(13));
+        const publicKey = encodeBase64(signing.publicKey, 'base64url');
+        await retainRunnerCreatorMachineContentKeyTrust({
+            scope: { homeServerIdentityId: scope.serverId, creatorAccountId: scope.accountId },
+            machineId: 'machine-race',
+            activationId: ACTIVATION_ID,
+            activationSigningPublicKey: publicKey,
+        });
+        invalidateRunnerCreatorMachineContentKeyTrustCache();
+
+        // Release the stale in-flight cold read (which carries null/empty index from before retain).
+        releaseStaleRead();
+        await staleColdLookup;
+        readSpy.mockRestore();
+
+        // A subsequent lookup MUST see the retained creator trust (stale read must NOT have poisoned the index cache).
+        const resolved = await resolveRunnerMachineContentKeyTrustV1({
+            credentials: dataKeyCredentials,
+            homeServerIdentityId: scope.serverId,
+            machineId: 'machine-race',
+        });
+        expect(resolved?.trustedMachineKind).toBe('ephemeral_session_runner');
+        expect(resolved?.expectedRunnerBinding.accountSigningPublicKeyBase64Url).toBe(publicKey);
     });
 });

@@ -1,12 +1,14 @@
+import { createProviderAccountUsageStore } from '@/daemon/connectedServices/accountUsage/store';
 import fastify from 'fastify';
 import tweetnacl from 'tweetnacl';
 import { describe, expect, it, vi } from 'vitest';
-import { join } from 'node:path';
+import { join, relative, isAbsolute } from 'node:path';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { AccountSettingsSchema, FeaturesResponseSchema, SavedSecretResourceMaterialsResponseV1Schema,
   sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
 import { verifyMachineInstallationProof, type RequesterSessionCurrentnessPurposeV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { configuration } from '@/configuration';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -16,28 +18,32 @@ import { createRequesterSessionCredentialCustody, resolveRequesterSessionBootstr
 import { withRealForegroundAdmissionFixture } from './foregroundAdmission.testkit';
 import { createExternalConnectedAccountForegroundFixture, createForegroundPurposeOwnerFixture } from './prepareForegroundAdmission.connectedServices.testkit';
 import type { PrepareForegroundAgentRuntimeAdmissionDependencies } from './prepareForegroundAdmission';
-import { createRequesterSessionRuntimeContext } from '../sessionEncryption/createRequesterSessionRuntimeContext';
+import { createRequesterSessionRuntimeContext, resolveRequesterSessionRuntimeDirectories } from '../sessionEncryption/createRequesterSessionRuntimeContext';
 import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeRegistry/registry';
-import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { fetchServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { resolveQualifiedConnectedAccountAtomicV4Negotiation } from '@/api/client/qualifiedConnectedAccountApi';
 import { promoteForegroundDaemonServiceAuthority } from './promoteForegroundDaemonServiceAuthority';
-import { readSessionMarkerForPid, writeSessionMarker } from '../sessionRegistry';
+import { readSessionMarker, writeSessionMarker } from '../sessionRegistry';
 import type { TrackedSession } from '../types';
 import { resolveAgentCliLaunchSpec } from '@/packagedRuntime/managedTools/requireAgentCliLaunchSpec';
 import { ProfileRecordV1Schema, sealProfileRecordContentV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { ACCOUNT_SECURITY_PATH_V1, AccountSecurityGetResponseV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
 import { createRequesterSessionControlRuntimeFixture } from '../testkit/requesterSessionControlRuntimeFixture';
 import { artifactListResponse } from '@/testkit/http/artifactHome';
+import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { AgentSessionConnectedAccountsV1Schema } from '@/agent/runtime/session/process/agentRuntimeRunnerProtocol';
+import { buildQualifiedConnectedAccountLocalSubjectId } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 
 describe('foreground requester Account admission through protected custody', () => {
-  it('claims Bob Profile material without publishing Bob as Alice, and refuses lost admission before claiming material', async () => {
+  it('claims Bob Profile material without publishing Bob as Alice, and refuses disposed custody or a revoked new admission', async () => {
     const service = { pluginId: 'acme.credentials', localId: 'native' } as const;
     const alicePurpose = createExternalConnectedAccountForegroundFixture({ service, materializationKinds: ['files'],
+      accountStatusConsent: { notice: 'Read provider account status.', learnMoreUrl: 'https://provider.test/help' },
       launch: { stateSharingDescriptor: { providerSupportStatus: 'supported',
         config: { supported: true, modes: ['copied'], entries: [{ path: 'config.toml', mode: 'force_copied' }] },
         state: { supported: true, modes: ['isolated'], entries: [], symlinkUnavailableDegradePolicy: 'degrade_to_isolated' },
         authIsolation: { mode: 'materialized_home', secretEntries: ['auth.json'] },
-        nativeHome: { environmentKey: 'ACME_NATIVE_HOME', defaultRelativePath: '.acme-native-home' } } },
+        nativeHome: { environmentKey: 'ACME_NATIVE_HOME', defaultRelativePath: '.acme-native-home', materializedDirectoryName: 'native' } } },
       materializeAccount: async () => { throw new Error('Bob foreground must never open Alice native Account'); } });
     let bobFile = '';
     const bobPurpose = createForegroundPurposeOwnerFixture({ consumer: alicePurpose.purpose.consumer,
@@ -62,14 +68,21 @@ describe('foreground requester Account admission through protected custody', () 
       await writeFile(join(aliceNativeHome, 'config.toml'), 'alice-private-config');
       const app = fastify();
       const origin = new URL(configuration.serverUrl).origin;
-      const credentials = { token: 'bob-foreground-private', encryption: null } as const;
+      const activeServerDir = configuration.activeServerDir;
+      // Home HTTP authenticates the fixture; real Account owners also inspect its subject.
+      const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'bob', tokenEpoch: 1,
+        provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.fixture`, encryption: null } as const;
       const attribution = { serverId: configuration.activeServerId, accountId: 'bob', machineId: 'machine-1', installationId: 'install-1' };
       const sessionId = 'bob-foreground-session';
       const reference = 'happier:shared-secret:v1:bob-profile-secret';
       let granted = true;
       const keyPair = tweetnacl.sign.keyPair();
       const reads: Array<{ path: string; bearer?: string }> = [];
-      const settings = AccountSettingsSchema.parse({});
+      const settings = AccountSettingsSchema.parse({
+        connectedServicesAccountUsageReadsByServiceIdV1: {
+          [buildQualifiedConnectedAccountLocalSubjectId({ service, accountId: 'bob-connected-account' })]: true,
+        },
+      });
       const profile = ProfileRecordV1Schema.parse({ v: 1, id: 'bob-profile', enabled: true, promptStack: [],
         secretBindings: { BOB_PROFILE_SECRET: reference }, definition: { kind: 'legacy', profile: {
           id: 'bob-profile', name: 'Bob Profile',
@@ -77,13 +90,14 @@ describe('foreground requester Account admission through protected custody', () 
           defaultPermissionModeByTargetKey: {}, compatibilityByTargetKey: {}, isBuiltIn: false,
           createdAt: 1, updatedAt: 1, version: '1.0.0',
         } } });
-      const features = FeaturesResponseSchema.parse({ features: { teams: { enabled: true } }, capabilities: {} });
+      const features = FeaturesResponseSchema.parse({ features: { teams: { enabled: true } },
+        capabilities: { serverIdentity: { serverIdentityId: 'srv_foreground_home' } } });
       app.addHook('onRequest', async request => { reads.push({ path: request.url, bearer: request.headers.authorization }); });
       app.get('/v1/features', async () => features);
       app.get('/v1/features/authenticated', async () => features);
       app.get('/v1/account/profile', async () => ({ id: 'bob' }));
       app.get(ACCOUNT_SECURITY_PATH_V1, async () => AccountSecurityGetResponseV1Schema.parse({
-        v: 1, encryptionMode: 'plain', terminalPresentUserPolicy: 'allowed', nativeEmail: null,
+        v: 1, encryptionMode: 'plain', nativeEmail: null,
         password: { status: 'not_enrolled', revision: null },
       }));
       app.get('/v1/account/encryption', async () => ({ mode: 'plain', updatedAt: 1 }));
@@ -96,10 +110,13 @@ describe('foreground requester Account admission through protected custody', () 
       app.get('/v1/account/entity-rows/profiles', async () => ({ status: 'listed', rows: [{ id: profile.id, revision: 1,
         content: sealProfileRecordContentV1({ mode: 'plain', material: null, record: profile }) }], nextCursor: null,
         complete: true, diagnostics: [], referenceGuardRevision: 1, transferControl: { status: 'absent' } }));
-      app.get('/v1/machines/machine-1/access', async (_request, reply) => granted ? { machineId: 'machine-1',
-        custodian: { accountId: 'alice', displayName: 'Alice' }, access: { custodian: { accountId: 'alice', displayName: 'Alice' },
-          role: 'use', resourceMode: 'plain', accessState: 'ready' }, canManage: false, grants: [], ownDirectGrant: true, ownAccessSources: [] }
-        : reply.code(403).send({ kind: 'refused', code: 'access_denied' }));
+      app.get('/v1/machines/machine-1', async (_request, reply) => granted
+        ? { machine: MachinePublishedRowV1Schema.parse({ id: 'machine-1', installationId: 'install-1',
+          metadata: 'opaque-machine-content', metadataVersion: 1, daemonState: null, daemonStateVersion: 0,
+          revokedAt: null, replacedByMachineId: null,
+          access: { custodian: { accountId: 'alice', displayName: 'Alice' },
+            role: 'use', resourceMode: 'plain', accessState: 'ready' } }) }
+        : reply.code(404).send({ error: 'machine_unavailable' }));
       app.post('/v1/machines/machine-1/admission/verify', async (request, reply) => {
         const body = request.body as { context: SocketRpcMachineAdmissionContextV1; method?: string;
           purpose?: RequesterSessionCurrentnessPurposeV1;
@@ -135,10 +152,17 @@ describe('foreground requester Account admission through protected custody', () 
       let disposeBootstrap: (() => Promise<void>) | undefined;
       try {
         channel = await createRequesterCurrentnessSocketHarness();
-        await createRequesterSessionCredentialCustody({ happyHomeDir: fixture.home, sessionId, attribution, credentials });
-        const bootstrap = await resolveRequesterSessionBootstrap({ happyHomeDir: fixture.home, sessionId, attribution,
-          serverHttpBaseUrl: origin, machineAdmissionBoundary: { machineId: 'machine-1', daemonToken: 'alice-daemon',
-            isHomeCurrent: () => true, readInstallation: () => ({ installationId: 'install-1', privateKey: keyPair.secretKey }) } });
+        const homeFeatures = await fetchServerFeaturesSnapshot({ serverUrl: origin, token: credentials.token, projection: 'authenticated' });
+        const homeServerIdentityId = readServerIdentityIdFromFeaturesSnapshot(homeFeatures);
+        if (!homeServerIdentityId) throw new Error('Observed requester Home identity unavailable');
+        const machineAdmissionBoundary = { machineId: 'machine-1', daemonToken: 'alice-daemon',
+          isHomeCurrent: () => true, getObservedServerIdentityId: () => homeServerIdentityId,
+          readInstallation: () => ({ installationId: 'install-1', privateKey: keyPair.secretKey }) };
+        await createRequesterSessionCredentialCustody({ happyHomeDir: fixture.home, sessionId, attribution, credentials,
+          homeServerIdentityId });
+        const recoverBootstrap = () => resolveRequesterSessionBootstrap({ happyHomeDir: fixture.home, sessionId, attribution,
+          serverHttpBaseUrl: origin, machineAdmissionBoundary });
+        const bootstrap = await recoverBootstrap();
         disposeBootstrap = bootstrap?.dispose;
         expect(bootstrap).not.toBeNull();
         if (!bootstrap) throw new Error('Real Bob bootstrap unavailable');
@@ -163,8 +187,16 @@ describe('foreground requester Account admission through protected custody', () 
         expect(claim, claim.ok ? undefined : JSON.stringify(claim)).toMatchObject({
           ok: true, environment: { BOB_PROFILE_SECRET: 'bob-profile-value' } });
         if (!claim.ok) throw new Error('Bob native Account claim refused');
+        expect(AgentSessionConnectedAccountsV1Schema.parse(claim.sessionConnectedAccounts)).toEqual([
+          { purpose: bobPurpose.binding.purpose.purpose, account: { service, accountId: 'bob-connected-account' }, accountStatusConsented: true },
+        ]);
         const nativeHome = claim.environment.ACME_NATIVE_HOME;
         if (!nativeHome) throw new Error('Bob isolated native Account home unavailable');
+        const requesterDirectories = resolveRequesterSessionRuntimeDirectories({ activeServerDir,
+          connectedServicesMaterializationBaseDir: dependencies.connectedServicesMaterializationBaseDir!, attribution });
+        const requesterNativeHomePath = relative(requesterDirectories.activeServerDir, nativeHome);
+        expect(isAbsolute(requesterNativeHomePath)).toBe(false);
+        expect(requesterNativeHomePath.split(/[\\/]/)).not.toContain('..');
         expect(await readFile(join(nativeHome, 'auth.json'))).toEqual(Buffer.from([0, 255, 17, 99]));
         await expect(readFile(join(nativeHome, 'config.toml'))).rejects.toMatchObject({ code: 'ENOENT' });
         expect(await readFile(join(aliceNativeHome, 'config.toml'), 'utf8')).toBe('alice-private-config');
@@ -179,41 +211,39 @@ describe('foreground requester Account admission through protected custody', () 
         const pending = await fixture.prepare({ ...request, attemptId: 'lost-grant-attempt' }, dependencies);
         expect(pending.ok).toBe(true);
         if (!pending.ok) throw new Error('Current Bob foreground preparation failed');
-        const homeFeatures = await fetchServerFeaturesSnapshot({ serverUrl: origin, token: credentials.token, projection: 'authenticated' });
-        const trackedSessions = new Map<number, TrackedSession>();
+        const trackedSessions = new Map<SessionTrackingKey, TrackedSession>();
         // The runtime owns its bootstrap; foreground preparation keeps its independent acquisition current.
         const runtimeBootstrap = await resolveRequesterSessionBootstrapFromCustody({ happyHomeDir: fixture.home,
           serverId: attribution.serverId, sessionId, serverHttpBaseUrl: origin, expectedAttribution: attribution,
-          machineAdmissionBoundary: { machineId: 'machine-1', daemonToken: 'alice-daemon', isHomeCurrent: () => true,
-            readInstallation: () => ({ installationId: 'install-1', privateKey: keyPair.secretKey }) } });
+          machineAdmissionBoundary });
         if (!runtimeBootstrap) throw new Error('Real requester runtime bootstrap unavailable');
         let runtime: Awaited<ReturnType<typeof createRequesterSessionRuntimeContext>> = null;
         let host: Awaited<ReturnType<typeof createRequesterSessionControlRuntimeFixture>> | null = null;
         const runtimeRegistry = new ConnectedServiceRuntimeRegistry();
         try {
           host = await createRequesterSessionControlRuntimeFixture({ happyHomeDir: fixture.home,
-            activeServerDir: fixture.home, serverId: attribution.serverId, serverHttpBaseUrl: origin,
+            activeServerDir, serverId: attribution.serverId, serverHttpBaseUrl: origin,
             machineId: attribution.machineId, custodianAccountId: 'alice',
             credentials: { token: 'alice-daemon', encryption: null },
             connectedServicesMaterializationBaseDir: join(fixture.home, 'alice-runtime-materialized'),
             registry: runtimeRegistry, trackedSessions, getRequester: () => runtime,
             resolveQualifiedConnectedAccountV4Support: () => resolveQualifiedConnectedAccountAtomicV4Negotiation(homeFeatures) });
-          runtime = await createRequesterSessionRuntimeContext({ bootstrap: runtimeBootstrap,
-            activeServerDir: fixture.home, connectedServicesMaterializationBaseDir: join(fixture.home, 'bob-runtime-materialized'),
+          runtime = await createRequesterSessionRuntimeContext({ providerAccountUsageStore: createProviderAccountUsageStore(), bootstrap: runtimeBootstrap,
+            activeServerDir: join(fixture.home, 'bob-runtime-server'), connectedServicesMaterializationBaseDir: join(fixture.home, 'bob-runtime-materialized'),
             resolveQualifiedConnectedAccountV4Support: () => resolveQualifiedConnectedAccountAtomicV4Negotiation(homeFeatures), coordinatorInput: {
               machineId: 'machine-1', machineIdProvider: () => 'machine-1', runtimeId: 'foreground-runtime', happyHomeDir: fixture.home,
               logger: { debug: () => {}, info: () => {}, warn: () => {} }, processEnv: {
                 HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: '0', HAPPIER_CONNECTED_SERVICES_QUOTAS_ENABLED: '0' },
-              pidToTrackedSession: trackedSessions, connectedServiceRuntimeRegistry: runtimeRegistry,
+              trackedSessionsByKey: trackedSessions, connectedServiceRuntimeRegistry: runtimeRegistry,
               connectedServiceAuthGroupPreTurnSwitchCoordinator: host.runtime.connectedServiceAuthGroupPreTurnSwitchCoordinator,
             } });
           if (!runtime) throw new Error('Real requester runtime unavailable');
-          const tracked: TrackedSession = { pid: fixture.foregroundPid, happySessionId: sessionId,
+          const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(fixture.foregroundPid), pid: fixture.foregroundPid, happySessionId: sessionId,
             startedBy: 'happy directly - likely by user from terminal',
             processStartTimeMs: claim.authority.runner.processStartTimeMs,
             processCommandHash: claim.authority.runner.processCommandHash };
-          trackedSessions.set(tracked.pid, tracked);
-          await writeSessionMarker({ pid: tracked.pid, happySessionId: sessionId, startedBy: 'terminal',
+          trackedSessions.set(tracked.trackingKey, tracked);
+          await writeSessionMarker({ trackingKey: tracked.trackingKey, pid: tracked.pid, happySessionId: sessionId, startedBy: 'terminal',
             processStartTimeMs: tracked.processStartTimeMs, processCommandHash: tracked.processCommandHash });
           const promotion = { happyHomeDir: fixture.home, publicReleaseRing: configuration.publicReleaseRing,
             trackedSessions, canonicalSessionId: sessionId, foregroundPid: fixture.foregroundPid,
@@ -224,20 +254,45 @@ describe('foreground requester Account admission through protected custody', () 
           expect(await promoteForegroundDaemonServiceAuthority(promotion)).toBe(true);
           expect(tracked.requesterSessionRuntimeContext).toBe(runtime);
           expect(tracked.requesterWorkAttributionV1).toEqual(attribution);
-          const promotedMarker = await readSessionMarkerForPid(tracked.pid);
+          const promotedMarker = await readSessionMarker(tracked.trackingKey);
           expect(promotedMarker).toMatchObject({ happySessionId: sessionId,
             agentRuntimeDaemonServiceAuthorityFilePath: promotion.authorityFilePath,
             requesterWorkAttributionV1: attribution });
           expect(promotedMarker).not.toHaveProperty('requesterSessionRuntimeContext');
           expect(JSON.stringify(promotedMarker)).not.toContain(credentials.token);
           expect(JSON.stringify(promotedMarker)).not.toContain(Buffer.from(keyPair.secretKey).toString('base64'));
+          await prepared.prepared.cleanup();
+          const contextAdmission = await fixture.prepare({ ...request, attemptId: 'bob-runtime-native-home' }, {
+            ...dependencies, requesterSessionBootstrap: runtime.bootstrap, requesterSessionRuntimeContext: runtime,
+          });
+          expect(contextAdmission.ok, contextAdmission.ok ? undefined : contextAdmission.error.code).toBe(true);
+          if (!contextAdmission.ok) throw new Error('Real requester runtime admission refused');
+          const contextClaim = await contextAdmission.prepared.claim({ canonicalSessionId: sessionId, httpPort: 43127,
+            foregroundSatisfiedProfileSecretRequirementNames: [], nativeHomeSourceEnvironmentValue: aliceNativeHome });
+          expect(contextClaim.ok, contextClaim.ok ? undefined : contextClaim.error.code).toBe(true);
+          if (!contextClaim.ok) throw new Error('Real requester runtime native-home claim refused');
+          const contextNativeHome = contextClaim.environment.ACME_NATIVE_HOME;
+          if (!contextNativeHome) throw new Error('Real requester runtime native home unavailable');
+          const contextNativeHomePath = relative(runtime.activeServerDir, contextNativeHome);
+          expect(isAbsolute(contextNativeHomePath)).toBe(false);
+          expect(contextNativeHomePath.split(/[\\/]/)).not.toContain('..');
+          const contextPromotion = { ...promotion,
+            authorityFilePath: contextAdmission.prepared.authorization.authorityFilePath,
+            retainedAgent: contextClaim.authority.retainedAgent, runner: contextClaim.authority.runner,
+            capabilityDigest: contextClaim.authority.capabilityDigest, invocationContext: contextClaim.invocationContext };
+          expect(await promoteForegroundDaemonServiceAuthority(contextPromotion)).toBe(true);
           await runtime.dispose();
           expect(await bootstrap.isCurrent()).toBe(true);
-          expect(await promoteForegroundDaemonServiceAuthority(promotion)).toBe(false);
+          expect(await promoteForegroundDaemonServiceAuthority(contextPromotion)).toBe(false);
+          await contextAdmission.prepared.cleanup();
           expect(await fixture.prepare({ ...request, attemptId: 'disposed-runtime' }, {
             ...dependencies, requesterSessionRuntimeContext: runtime,
           })).toMatchObject({ ok: false, error: { code: 'provider_authorization_changed' } });
           granted = false;
+          expect(await recoverBootstrap()).toBeNull();
+          // Revocation refuses fresh recovery; explicit disposal retires already
+          // admitted foreground preparation at its existing local lifetime.
+          await bootstrap.dispose();
           expect(await pending.prepared.claim({ canonicalSessionId: sessionId, httpPort: 43127,
             foregroundSatisfiedProfileSecretRequirementNames: [] })).toMatchObject({ ok: false });
           expect(await fixture.prepare({ ...request, attemptId: 'lost-grant-before-prepare' }, dependencies)).toMatchObject({ ok: false });

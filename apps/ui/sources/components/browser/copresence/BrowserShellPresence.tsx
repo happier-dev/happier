@@ -1,12 +1,16 @@
-import type { HappierAgentPageRect, HappierPresenceTakeControlResult } from '@happier-dev/plugin-ui/presentation';
+import { formatAgentLikeIdForDisplay } from '@/agents/catalog/formatAgentLikeIdForDisplay';
+import type { HappierPresenceTakeControlResult } from '@happier-dev/plugin-ui/presentation';
 import { BrowserCommandDispatchResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
-import { type ActionExecuteResult, type BrowserCommandV1 } from '@happier-dev/protocol';
+import { type ActionExecuteResult} from '@happier-dev/protocol/actions/actionExecutionResult';
+import { type BrowserCommandV1 } from '@happier-dev/protocol/browser/control/v1';
 import * as React from 'react';
 
 import { getAgentCore, type AgentId } from '@/agents/catalog/catalog';
 import type { BrowserAutomationControlService } from '@/sync/domains/browser/automation';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { useSession } from '@/sync/domains/state/storage';
+import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { showActionFailureDetails } from '@/utils/errors/alertActionFailure';
 import { readBrowserAgentPoint, selectBrowserAgentPoint, selectBrowserCopresence } from '@/sync/domains/browser/automation/copresence';
 import type { BrowserControlViewState } from '@/sync/domains/browser/control';
 import { isDaemonAuthoritativeBrowserView } from '@/sync/domains/browser/control/commands';
@@ -21,8 +25,9 @@ import {
     type SessionViewerSourceNavigation,
 } from '@/components/sessions/viewer/SessionViewerController';
 
+import type { BrowserStreamedPageRect } from '@/components/browser/adapters/BrowserStreamedTarget';
 import { BrowserAgentCursor } from './BrowserAgentCursor';
-import { BrowserPresenceCapsule } from './BrowserPresenceCapsule';
+import { BrowserPresenceFooter } from './BrowserPresenceCapsule';
 
 /**
  * The session whose agent drives this browser. The leaf reads the session's agent (for its mark and
@@ -40,9 +45,9 @@ export type BrowserShellAgentPresence = Readonly<{
     knownAgentId?: string | null;
 }>;
 
-function resolveAgentName(agentId: string | null | undefined): string {
+function resolveAgentName(agentId: string | null | undefined): Readonly<{ name: string; agentless: boolean }> {
     const core = agentId ? getAgentCore(agentId as AgentId) : null;
-    return core ? t(core.displayNameKey) : t('browserPresence.agentFallbackName');
+    return core ? { name: formatAgentLikeIdForDisplay(core.id), agentless: false } : { name: t('browserPresence.agentFallbackName'), agentless: true };
 }
 
 /**
@@ -53,6 +58,8 @@ function resolveAgentName(agentId: string | null | undefined): string {
 export function useBrowserSessionAgentIdentity(agent: BrowserShellAgentPresence | null): Readonly<{
     agentId: string | null;
     name: string;
+    /** No agent resolves: sentences take their agentless form rather than `name` mid-sentence. */
+    agentless: boolean;
     turnActive: boolean | undefined;
 }> {
     const session = useSession(agent?.sessionId ?? '', agent?.serverId ?? null);
@@ -67,7 +74,7 @@ export function useBrowserSessionAgentIdentity(agent: BrowserShellAgentPresence 
     );
     const resolvedAgentId = agentId ?? agent?.knownAgentId ?? null;
     return React.useMemo(
-        () => ({ agentId: resolvedAgentId, name: resolveAgentName(resolvedAgentId), turnActive }),
+        () => ({ agentId: resolvedAgentId, ...resolveAgentName(resolvedAgentId), turnActive }),
         [resolvedAgentId, turnActive],
     );
 }
@@ -87,12 +94,17 @@ export function BrowserShellPresence(props: Readonly<{
     onCheckAgain?: (view: Readonly<{ browserSessionId: string; viewId: string }>) => Promise<ActionExecuteResult>;
     agent: BrowserShellAgentPresence | null;
     /** Where the page is drawn when it does not fill the frame (a fitted stream). */
-    pageRect?: HappierAgentPageRect | null;
+    pageRect?: BrowserStreamedPageRect | null;
     compact?: boolean;
     /** In the Session viewer: the page's Back, Forward and Reload, offered in the viewer's menu. */
     viewerNavigation?: SessionViewerSourceNavigation | null;
     /** Closing the page is what ends a confidential hold (the source owner drops it with the page). */
     onClosePage?: () => void;
+    /**
+     * Whether this viewer is the person in control of a streamed page, as the daemon projects it to
+     * this stream; `false` while another viewer drives it. Null where no stream says.
+     */
+    viewerControlling?: boolean | null;
     nowMs?: () => number;
     testID: string;
 }>): React.ReactElement | null {
@@ -142,7 +154,20 @@ export function BrowserShellPresence(props: Readonly<{
     const takeControl = React.useCallback(async (): Promise<HappierPresenceTakeControlResult> => {
         const result = await props.onCommand?.({ kind: 'takeControl', commandId: `take-control:${view.viewId}:${nowMs?.() ?? Date.now()}`, ...viewKey });
         if (!result) return { status: 'failed' };
-        if (!result.ok) return { status: result.errorCode === 'browser_control_unconfirmed' ? 'unknown' : 'failed' };
+        if (!result.ok) {
+            const presentation = presentActionExecutionFailure(result, t('browserPresence.stopUnconfirmed'), { closedCodesOnly: true });
+            return {
+                status: result.errorCode === 'browser_control_unconfirmed' ? 'unknown' : 'failed',
+                failure: {
+                    reason: presentation.reason,
+                    details: { label: t('approvals.technicalDetails'), onPress: () => showActionFailureDetails({
+                        code: result.errorCode,
+                        context: Object.fromEntries(presentation.technicalDetails.filter(line => line.key !== 'code')
+                            .map(line => [line.key, line.value])),
+                    }) },
+                },
+            };
+        }
         const dispatched = BrowserCommandDispatchResultV1Schema.safeParse(result.result);
         return { status: dispatched.success && dispatched.data.status === 'dispatched' ? 'accepted' : 'failed' };
     }, [nowMs, props.onCommand, view.viewId, viewKey]);
@@ -174,11 +199,16 @@ export function BrowserShellPresence(props: Readonly<{
         checking,
     } : null), [agent, canControl, handBack, viewerSource, presence, takeControl, props.onCheckAgain, checkAgain, checking]);
     usePublishSessionViewerPresence('browser', viewerPresence);
+    const pageSize = props.pageRect?.pageSize ?? null;
+    const otherViewerControls = presence.kind === 'human' && props.viewerControlling === false;
     usePublishSessionViewerSourceFacts('browser', inViewer ? {
         machineName: null,
         personInControl: presence.kind === 'human',
         watching: presence.kind === 'agent' || presence.kind === 'stopping' || presence.kind === 'unconfirmed',
         navigation: props.viewerNavigation ?? null,
+        // The page's own shape (as the Computer body publishes its picture's), so the viewer's frame and
+        // phone dock hold the page without bands; never the fitted rect, which follows the frame.
+        aspectRatio: pageSize ? pageSize.width / pageSize.height : null,
     } : null);
 
     return (
@@ -198,13 +228,18 @@ export function BrowserShellPresence(props: Readonly<{
                 />
             ) : null}
             {inViewer ? null : (
-                <BrowserPresenceCapsule
+                <BrowserPresenceFooter
+                    frameTestID={`${props.testID}-frame`}
                     testID={props.testID}
                     presence={presence}
                     agent={agent}
                     compact={props.compact}
+                    // A person drives the page, but from another screen: this viewer watches, and the
+                    // hand back is theirs to give.
+                    {...(otherViewerControls ? { humanTitle: t('browserPresence.interaction.otherViewerTitle'),
+                        humanDetail: t('browserPresence.interaction.otherViewerDetail') } : {})}
                     onTakeControl={canControl ? takeControl : undefined}
-                    onHandBack={canControl ? handBack : undefined}
+                    onHandBack={canControl && !otherViewerControls ? handBack : undefined}
                     onCheckAgain={props.onCheckAgain ? checkAgain : undefined}
                     checking={checking}
                 />

@@ -1,0 +1,21 @@
+import { isHappierSessionTitleInstructionEchoV1 } from '../../prompts/sessionTitleInstructionsV1.js';
+import { readSessionInputPromptTitleTextV1 } from '../messages/sessionInputPromptFramesV1.js';
+
+/** A Happier Session title survives native Agent conversation replacement. */
+export function readSessionTitleInMetadata(sessionMetadata: unknown): string | null {
+  const metadata = sessionMetadata && typeof sessionMetadata === 'object' && !Array.isArray(sessionMetadata)
+    ? sessionMetadata as Record<string, unknown>
+    : null;
+  const summary = metadata?.summary;
+  const summaryText = summary && typeof summary === 'object' && !Array.isArray(summary) && 'text' in summary
+    ? summary.text
+    : null;
+  const title = typeof summaryText === 'string' ? summaryText.trim() : '';
+  if (title && !isHappierSessionTitleInstructionEchoV1(readSessionInputPromptTitleTextV1(title))) return title;
+  const legacyName = metadata?.name;
+  return typeof legacyName === 'string' ? legacyName.trim() || null : null;
+}
+
+export function hasSessionTitleInMetadata(sessionMetadata: unknown): boolean {
+  return readSessionTitleInMetadata(sessionMetadata) !== null;
+}

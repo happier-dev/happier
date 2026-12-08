@@ -1,9 +1,11 @@
 import type { StoredCredentials } from '@/persistence';
+import { SessionAgentTitleUpdateDenied } from '@/agent/permissions/codingPromptTitlePermission';
 import {
   createSessionStateSyncEngine,
   type SessionStateFieldWriteValue,
 } from '@happier-dev/agents';
-import type { SessionStateCapabilitiesV1, SessionStateFieldId } from '@happier-dev/protocol';
+import type { SessionStateCapabilitiesV1, SessionStateFieldId, SessionStateFieldValue } from '@happier-dev/protocol';
+import { HOST_SESSION_STATE_METADATA_CAPABILITIES } from '@/agent/runtime/state/sessionStateMetadataCapabilities';
 import {
   assertSessionMetadataMutationCurrentness,
   type SessionMetadataMutationCurrentness,
@@ -20,6 +22,7 @@ const CLI_SESSION_STATE_METADATA_CAPABILITIES: SessionStateCapabilitiesV1 = {
     providerSessionId: { supported: true, happierToProvider: { supported: false }, providerToHappier: { supported: false } },
   },
   intent: {
+    approvalProfileId: { supported: true, happierToProvider: { supported: false }, providerToHappier: { supported: false } },
     model: { supported: true, happierToProvider: { supported: false }, providerToHappier: { supported: false } },
     permissionMode: { supported: true, happierToProvider: { supported: false }, providerToHappier: { supported: false } },
     acpSessionMode: { supported: true, happierToProvider: { supported: false }, providerToHappier: { supported: false } },
@@ -29,9 +32,9 @@ const CLI_SESSION_STATE_METADATA_CAPABILITIES: SessionStateCapabilitiesV1 = {
     voicePreference: { supported: true, happierToProvider: { supported: false }, providerToHappier: { supported: false } },
   },
   display: {
-    statusReason: { supported: true, happierToProvider: { supported: false }, providerToHappier: { supported: false } },
-    title: { supported: true, happierToProvider: { supported: false }, providerToHappier: { supported: false } },
+    ...HOST_SESSION_STATE_METADATA_CAPABILITIES.display,
     bot: { supported: true, happierToProvider: { supported: false }, providerToHappier: { supported: false } },
+    botFace: { supported: true, happierToProvider: { supported: false }, providerToHappier: { supported: false } },
   },
   view: { transcriptToolCalls: { supported: true, happierToProvider: { supported: false }, providerToHappier: { supported: false } } },
 };
@@ -85,8 +88,11 @@ export async function updateSessionStateFieldForTarget<F extends SessionStateFie
   fieldId: F;
   value: SessionStateFieldWriteValue<F>;
   metadataReason: string;
+  expectedMetadataRevision?: number;
+  botPausedAt?: number | null;
+  expectedValue?: SessionStateFieldValue<F> | null;
   currentness?: SessionMetadataMutationCurrentness;
-  maxAttempts?: number;
+  checkMetadata?: (metadata: unknown) => void;
 }>): Promise<UpdateSessionMetadataForTargetResult> {
   assertSessionMetadataMutationCurrentness(params.currentness);
   let targetResult: UpdateSessionMetadataForTargetResult | null = null;
@@ -99,7 +105,7 @@ export async function updateSessionStateFieldForTarget<F extends SessionStateFie
     capabilities: CLI_SESSION_STATE_METADATA_CAPABILITIES,
     facet: null,
     metadataPort: {
-      update: async (sessionId, updater, opts) => {
+      update: async (sessionId, updater) => {
         try {
           assertSessionMetadataMutationCurrentness(params.currentness);
           const result = await updateSessionMetadataForTarget({
@@ -108,9 +114,12 @@ export async function updateSessionStateFieldForTarget<F extends SessionStateFie
               ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders }
               : {}),
             idOrPrefix: sessionId,
-            updater,
+            updater: (metadata, context) => {
+              params.checkMetadata?.(metadata);
+              return updater(metadata, context?.metadataRevision);
+            },
             currentness: params.currentness,
-            ...(typeof opts.maxAttempts === 'number' ? { maxAttempts: opts.maxAttempts } : {}),
+            botPausedAt: params.botPausedAt,
           });
           targetResult = result;
           if (result.ok) {
@@ -129,6 +138,7 @@ export async function updateSessionStateFieldForTarget<F extends SessionStateFie
           assertSessionMetadataMutationCurrentness(params.currentness);
           // The shared Session transport adapter already classified these as the
           // established control codes; Action normalization reports them as thrown.
+          if (error instanceof SessionAgentTitleUpdateDenied) throw error;
           const controlCode = (error as { code?: unknown } | null)?.code;
           if (controlCode === 'server_unreachable' || controlCode === 'not_authenticated') throw error;
           portFailureCode = resolveMetadataPortFailureCode(error);
@@ -151,7 +161,8 @@ export async function updateSessionStateFieldForTarget<F extends SessionStateFie
     value: params.value,
     reason: 'user-mutation',
     metadataReason: params.metadataReason,
-    ...(typeof params.maxAttempts === 'number' ? { maxAttempts: params.maxAttempts } : {}),
+    expectedMetadataRevision: params.expectedMetadataRevision,
+    expectedValue: params.expectedValue,
     mirrorToProvider: false,
   });
 

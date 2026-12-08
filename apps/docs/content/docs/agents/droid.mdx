@@ -23,7 +23,7 @@ On Windows, use Factory's PowerShell installer instead:
 Invoke-RestMethod https://app.factory.ai/cli/windows | Invoke-Expression
 ```
 
-Complete the browser login from the interactive CLI, or provide
+For Factory-managed models, complete the browser login from the interactive CLI, or provide
 `FACTORY_API_KEY` in the environment that launches Happier. The terminal login
 action opens Droid and submits `/login`; account and key management remain in
 Factory.
@@ -39,6 +39,15 @@ version and your organization policy.
 Droid receives selected Happier tools as per-session ACP MCP descriptors.
 Existing Droid user and project MCP configuration remains under Droid's normal
 configuration rules.
+
+## Model Providers in development
+
+Factory Droid requires Factory authentication to open an ACP Session. Sign in
+to Droid or supply a Factory API key on the Agent Machine. To use a custom
+model, configure it in Droid after signing in. The Happier Provider chooser
+shows Droid as unavailable for standalone Provider connections.
+[Factory ACP setup](https://docs.factory.com/ide-integrations) ·
+[Droid custom models](https://docs.factory.com/model-independence/byok)
 
 ## Interactive terminal
 

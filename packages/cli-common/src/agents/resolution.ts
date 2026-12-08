@@ -1,5 +1,5 @@
-import { accessSync, closeSync, constants as fsConstants, existsSync, openSync, readSync } from 'node:fs';
-import { dirname, isAbsolute, join } from 'node:path';
+import { accessSync, closeSync, constants as fsConstants, existsSync, openSync, readSync, realpathSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, win32 } from 'node:path';
 
 import {
   BUNDLED_AGENT_CONTRIBUTION_IDENTITIES,
@@ -9,6 +9,7 @@ import {
 import {
   getAgentCliRuntimeSpec,
   type AgentCliRuntimeSpec,
+  type AgentCliInstallPlatform,
   type AgentCliManagedInstallSpec,
   type AgentCliSourcePreference,
 } from '@happier-dev/agents/cli/runtime';
@@ -17,7 +18,7 @@ import { buildBackendTargetKey } from '@happier-dev/protocol/backends/targets/ba
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 
 import { expandHomeDirPath, resolveHomeDirFromEnvironment } from '../path/expandHomeDirPath.js';
-import { resolveExecutableCommand, resolveWindowsCommandOnPath, resolveWindowsCommandPath } from '../process/index.js';
+import { resolveExecutableCommand, resolveWindowsCommandPath } from '../process/index.js';
 import {
   resolveExplicitJavaScriptRuntimeCommand,
   resolveJavaScriptRuntimeCommand,
@@ -40,18 +41,26 @@ export type AgentCliResolutionSource = 'override' | 'system' | 'managed';
  * persisted `AgentCliSourcePreference` value: a preference is configurable
  * through the environment, and the whole point of this policy is that the
  * environment cannot widen it.
+ *
+ * `member` is the isolated-member policy: it ignores endpoint path overrides,
+ * then accepts a runnable user/system install or the managed install. The
+ * native member launch boundary separately qualifies the selected executable.
  */
-export type AgentCliSourcePolicy = 'default' | 'managed_only';
+export type AgentCliSourcePolicy = 'default' | 'managed_only' | 'member';
 
 export type AgentCliCommandResolution = Readonly<{
   source: AgentCliResolutionSource;
   command: string;
+  /** A member may execute explicitly shared code but never update that root. */
+  readOnly?: true;
 }>;
 
 export type AgentCliCommandResolutionOptions = Readonly<
   {
     processEnv?: NodeJS.ProcessEnv;
     sourcePolicy?: AgentCliSourcePolicy;
+    /** Explicit public, read-only fallback for an isolated member's local install. */
+    memberSharedManagedToolsRoot?: string;
   } & RuntimeResolutionOptions
 >;
 
@@ -62,6 +71,7 @@ export type AgentCliRuntimeDescriptor = Readonly<
 >;
 
 type RuntimeResolutionOptions = Readonly<{
+  cwd?: string;
   isBunRuntime?: boolean;
   currentExecPath?: string | null;
 }>;
@@ -146,17 +156,32 @@ export function readBackendCliSourcePreference(
   );
 }
 
-function resolveManagedCommandBasename(spec: AgentCliManagedInstallSpec): string {
-  if (process.platform !== 'win32') return spec.binaryName;
+function resolveManagedCommandBasename(spec: AgentCliManagedInstallSpec, platform: string): string {
+  if (platform !== 'win32') return spec.binaryName;
   return spec.kind === 'github_release_binary' ? `${spec.binaryName}.exe` : `${spec.binaryName}.cmd`;
 }
 
-export function resolveAgentCliManagedCommandRelativePathForRuntime(runtimeSpec: AgentCliRuntimeDescriptor): string {
+/**
+ * A platform an Agent CLI is installed for other than this Machine's own: a
+ * Session target (container, VM) of another OS or CPU architecture. Its managed
+ * install is staged on this Machine under `tools/targets/<platform>-<arch>/` and
+ * never resolved as this Machine's CLI.
+ */
+export type AgentCliTargetPlatform = Readonly<{ platform: AgentCliInstallPlatform; arch: 'arm64' | 'x64' }>;
+
+function isHostTargetPlatform(target: AgentCliTargetPlatform | undefined): boolean {
+  return !target || (target.platform === process.platform && target.arch === process.arch);
+}
+
+export function resolveAgentCliManagedCommandRelativePathForRuntime(
+  runtimeSpec: AgentCliRuntimeDescriptor,
+  platform: string = process.platform,
+): string {
   const managedInstall = runtimeSpec.managedInstall;
   if (!managedInstall) {
     throw new Error(`Agent ${runtimeSpec.id} does not define a managed CLI install path`);
   }
-  return join('bin', resolveManagedCommandBasename(managedInstall));
+  return join('bin', resolveManagedCommandBasename(managedInstall, platform));
 }
 
 export function resolveAgentCliOverrideEnvKey(agentId: string): string {
@@ -197,14 +222,12 @@ function agentCliCandidatePathExists(runtimeSpec: AgentCliRuntimeDescriptor, can
   }
 }
 
-function resolveAgentCliOverride(runtimeSpec: AgentCliRuntimeDescriptor, processEnv: NodeJS.ProcessEnv): string | null {
+function resolveAgentCliOverride(runtimeSpec: AgentCliRuntimeDescriptor, processEnv: NodeJS.ProcessEnv, runtimeOptions: RuntimeResolutionOptions): string | null {
   const override = readAgentCliOverrideForRuntime(runtimeSpec, processEnv);
   if (!override) return null;
   if (process.platform === 'win32') {
-    const normalizedOverride =
-      (override.includes('/') || override.includes('\\') || override.includes(':'))
-        ? resolveWindowsCommandPath(override, processEnv)
-        : resolveWindowsCommandOnPath(override, processEnv);
+    if (!win32.isAbsolute(override)) return resolveExecutableCommand(override, { env: processEnv, cwd: runtimeOptions.cwd });
+    const normalizedOverride = resolveWindowsCommandPath(override, processEnv);
     if (normalizedOverride) return normalizedOverride;
   }
   if (!isAbsolute(override)) return null;
@@ -212,24 +235,31 @@ function resolveAgentCliOverride(runtimeSpec: AgentCliRuntimeDescriptor, process
 }
 
 export function resolveAgentCliManagedInstallRootForRuntime(
-  runtimeSpec: Pick<AgentCliRuntimeDescriptor, 'id'>,
-  opts: Readonly<{ happyHomeDir?: string | null; processEnv?: NodeJS.ProcessEnv }> = {},
+  runtimeSpec: Pick<AgentCliRuntimeDescriptor, 'id'> & Partial<Pick<AgentCliRuntimeDescriptor, 'managedInstall'>>,
+  opts: Readonly<{ happyHomeDir?: string | null; processEnv?: NodeJS.ProcessEnv; target?: AgentCliTargetPlatform }> = {},
 ): string {
   const processEnv = opts.processEnv ?? process.env;
   const env = typeof opts.happyHomeDir === 'string' && opts.happyHomeDir.trim().length > 0
     ? { ...processEnv, HAPPIER_HOME_DIR: opts.happyHomeDir.trim() }
     : processEnv;
   // On-disk layout contract: tools/providers/<agentId> is where existing managed installs live (kept in R.16).
+  // Another platform's install (a Session target) is staged beside it; this Machine's own platform is the one root.
+  // A pinned release names its own root there, so a catalog pin change stages that release instead of reusing the old one.
+  if (!isHostTargetPlatform(opts.target)) {
+    const root = join(resolveManagedToolsRoot(env), 'targets', `${opts.target!.platform}-${opts.target!.arch}`, 'providers', runtimeSpec.id);
+    const releaseTag = runtimeSpec.managedInstall?.kind === 'github_release_binary' ? runtimeSpec.managedInstall.releaseTag : undefined;
+    return releaseTag ? join(root, releaseTag) : root;
+  }
   return join(resolveManagedToolsRoot(env), 'providers', runtimeSpec.id);
 }
 
 export function resolveAgentCliManagedCommandPathForRuntime(
   runtimeSpec: AgentCliRuntimeDescriptor,
-  opts: Readonly<{ happyHomeDir?: string | null; processEnv?: NodeJS.ProcessEnv }> = {},
+  opts: Readonly<{ happyHomeDir?: string | null; processEnv?: NodeJS.ProcessEnv; target?: AgentCliTargetPlatform }> = {},
 ): string {
   if (!runtimeSpec.managedInstall) throw new Error(`Agent ${runtimeSpec.id} does not define a managed CLI install path`);
   const installRoot = resolveAgentCliManagedInstallRootForRuntime(runtimeSpec, opts);
-  const commandRelativePath = resolveAgentCliManagedCommandRelativePathForRuntime(runtimeSpec);
+  const commandRelativePath = resolveAgentCliManagedCommandRelativePathForRuntime(runtimeSpec, opts.target?.platform);
   const activeCommandPath = join(installRoot, 'active', commandRelativePath);
   // Legacy runner snapshots keep resolving current; new POSIX promotions retain it and atomically switch active.
   if (process.platform !== 'win32' && existsSync(activeCommandPath)) return activeCommandPath;
@@ -312,10 +342,10 @@ export function agentCliPathRequiresJavaScriptRuntime(candidatePath: string): bo
 
 function resolveBunRuntimeCommand(
   commandPath: string,
-  processEnv: NodeJS.ProcessEnv,
+  processEnv: Readonly<Record<string, string | undefined>>,
   runtimeOptions: RuntimeResolutionOptions,
 ): string | null {
-  const explicitRuntime = resolveExplicitJavaScriptRuntimeCommand(processEnv);
+  const explicitRuntime = resolveExplicitJavaScriptRuntimeCommand(processEnv, runtimeOptions.cwd);
   if (explicitRuntime) {
     const normalized = process.platform === 'win32'
       ? explicitRuntime.toLowerCase()
@@ -369,12 +399,12 @@ function resolveBunRuntimeCommand(
     currentDir = dirname(currentDir);
   }
 
-  return resolveExecutableCommand('bun', { env: processEnv });
+  return resolveExecutableCommand('bun', { env: processEnv, cwd: runtimeOptions.cwd });
 }
 
 export function resolveAgentCliJavaScriptRuntimeCommand(
   commandPath: string,
-  processEnv: NodeJS.ProcessEnv,
+  processEnv: Readonly<Record<string, string | undefined>>,
   runtimeOptions: RuntimeResolutionOptions,
 ): string | null {
   const runtimeKind = resolveAgentCliJavaScriptRuntimeKind(commandPath);
@@ -386,6 +416,7 @@ export function resolveAgentCliJavaScriptRuntimeCommand(
     isBunRuntime: runtimeOptions.isBunRuntime ?? (typeof process.versions.bun === 'string'),
     processEnv,
     currentExecPath: runtimeOptions.currentExecPath,
+    cwd: runtimeOptions.cwd,
   });
 }
 
@@ -428,23 +459,30 @@ function resolveAgentCliSystemCommand(
 ): string | null {
   const binaryNames = [runtimeSpec.binaryName, ...(runtimeSpec.alternativeBinaryNames ?? [])];
   const candidates = binaryNames.map((binaryName) => ({
+    binaryName,
     knownUserCommand: resolveCommandInKnownUserDirs(runtimeSpec, binaryName, processEnv),
-    pathCommand: resolveExecutableCommand(binaryName, { env: processEnv }),
+    pathCommand: resolveExecutableCommand(binaryName, { env: processEnv, cwd: runtimeOptions.cwd }),
   }));
-  if (runtimeSpec.systemCommandResolutionStrategy !== 'known-user-first-runnable') {
-    for (const candidate of candidates) {
-      const command = candidate.pathCommand ?? candidate.knownUserCommand;
-      if (command) return command;
-    }
-    return null;
-  }
-
+  const knownUserFirst = runtimeSpec.systemCommandResolutionStrategy === 'known-user-first-runnable';
   for (const candidate of candidates) {
-    for (const command of [candidate.knownUserCommand, candidate.pathCommand]) {
+    const commands = knownUserFirst
+      ? [candidate.knownUserCommand, candidate.pathCommand]
+      : [candidate.pathCommand, candidate.knownUserCommand];
+    for (const command of commands) {
       if (!command) continue;
-      if (isAgentCliPathRunnable(command, processEnv, runtimeOptions)) {
-        return command;
+      if (candidate.binaryName !== runtimeSpec.binaryName) {
+        // Alternative names are aliases of the declared CLI, not independent
+        // products. Cursor's installer, for example, links `agent` to
+        // `cursor-agent`; another product can also own `agent` on PATH.
+        // Resolve filesystem identity without executing a potentially
+        // interactive program during detection, install checks or startup.
+        try {
+          const normalize = (name: string) => process.platform === 'win32'
+            ? name.toLowerCase().replace(/\.(exe|cmd|bat|com)$/i, '') : name;
+          if (normalize(basename(realpathSync(command))) !== normalize(runtimeSpec.binaryName)) continue;
+        } catch { continue; }
       }
+      if (!knownUserFirst || isAgentCliPathRunnable(command, processEnv, runtimeOptions)) return command;
     }
   }
   return null;
@@ -497,9 +535,35 @@ export function resolveAgentCliCommandForRuntime(
     return null;
   }
 
+  if (opts.sourcePolicy === 'member') {
+    // A member may use its own vendor/user install, but never an executable
+    // inherited from the endpoint daemon's PATH. Known user directories are
+    // resolved from the member launch environment below.
+    const memberProcessEnv = { ...processEnv, PATH: '' };
+    const sharedProcessEnv = opts.memberSharedManagedToolsRoot
+      ? { ...memberProcessEnv, HAPPIER_MANAGED_TOOLS_ROOT: opts.memberSharedManagedToolsRoot }
+      : undefined;
+    const systemCommand = resolveAgentCliSystemCommand(runtimeSpec, memberProcessEnv, opts);
+    if (systemCommand && (isAgentCliPathRunnable(systemCommand, memberProcessEnv, opts)
+      || sharedProcessEnv && isAgentCliPathRunnable(systemCommand, sharedProcessEnv, opts))) {
+      return { source: 'system', command: systemCommand };
+    }
+    const managedCommand = resolveAgentCliManagedCommand(runtimeSpec, processEnv);
+    if (managedCommand && isAgentCliPathRunnable(managedCommand, processEnv, opts)) {
+      return { source: 'managed', command: managedCommand };
+    }
+    if (sharedProcessEnv) {
+      const sharedCommand = resolveAgentCliManagedCommand(runtimeSpec, sharedProcessEnv);
+      if (sharedCommand && isAgentCliPathRunnable(sharedCommand, sharedProcessEnv, opts)) {
+        return { source: 'managed', command: sharedCommand, readOnly: true };
+      }
+    }
+    return null;
+  }
+
   const rawOverride = readAgentCliOverrideForRuntime(runtimeSpec, processEnv);
   if (rawOverride) {
-    const override = resolveAgentCliOverride(runtimeSpec, processEnv);
+    const override = resolveAgentCliOverride(runtimeSpec, processEnv, opts);
     if (!override) return null;
     if (!isAgentCliPathRunnable(override, processEnv, opts)) return null;
     return { source: 'override', command: override };

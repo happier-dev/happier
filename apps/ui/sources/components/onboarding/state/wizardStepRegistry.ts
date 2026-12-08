@@ -1,4 +1,4 @@
-import { getRelayAccessProviderDescriptor } from '@happier-dev/cli-common/relayAccess/catalog';
+import { relayAccessProviderUsesPrerequisitesStep as relayAccessProviderNeedsPrerequisitesStep } from '@/components/settings/server/relayAccess/relayAccessUiCatalog';
 import type { WizardContext, WizardStepDefinition, WizardStepId } from './wizardTypes';
 
 const baseRelayStep: Pick<WizardStepDefinition, 'kind' | 'surface' | 'canSkip'> = {
@@ -7,18 +7,9 @@ const baseRelayStep: Pick<WizardStepDefinition, 'kind' | 'surface' | 'canSkip'> 
     canSkip: true,
 };
 
-function relayAccessProviderNeedsPrerequisitesStep(providerId: WizardContext['relayAccessProviderId']): boolean {
-    if (!providerId) {
-        return false;
-    }
-    return getRelayAccessProviderDescriptor(providerId).prerequisites.length > 0;
-}
-
 const onboardingVisible = (stepId: WizardStepId) => (context: WizardContext): boolean => {
     if (context.mode !== 'onboarding') return false;
     switch (stepId) {
-        case 'scan_code':
-            return context.canScanQr && context.scanStepEnabled;
         case 'relay_select':
         case 'auth':
         case 'auth_restore':
@@ -28,12 +19,12 @@ const onboardingVisible = (stepId: WizardStepId) => (context: WizardContext): bo
             return true;
         case 'host_relay_remote':
             return context.platform === 'desktop' && context.relaySelection.choiceId === 'remoteComputer';
+        // Only the web "this computer" handoff asks for its own Home's address here; every other
+        // address goes through the Welcome's connect step (`connect_home`).
         case 'relay_enter_url':
-            return (
-                (context.relaySelection.choiceId === 'customUrl'
-                    || (context.platform === 'web' && context.relaySelection.choiceId === 'thisComputer'))
-                && (context.relaySelection.serverUrl == null || String(context.relaySelection.serverUrl).trim() === '')
-            );
+            return context.platform === 'web'
+                && context.relaySelection.choiceId === 'thisComputer'
+                && (context.relaySelection.serverUrl == null || String(context.relaySelection.serverUrl).trim() === '');
         case 'welcome':
             return true;
         default:
@@ -52,30 +43,11 @@ const wizardStepRegistryEntries = [
         visibleWhen: onboardingVisible('welcome'),
     },
     {
-        id: 'scan_code',
-        titleKey: 'setupOnboarding.scanQrCode',
-        kind: 'choice',
-        surface: 'onboarding',
-        canSkip: true,
-        visibleWhen: onboardingVisible('scan_code'),
-    },
-    {
         id: 'relay_select',
         titleKey: 'setupOnboarding.preAuthTitle',
         subtitleKey: 'setupOnboarding.preAuthBody',
         ...baseRelayStep,
         visibleWhen: onboardingVisible('relay_select'),
-    },
-    {
-        id: 'confirm_relay_lock',
-        titleKey: 'setupOnboarding.confirmSwitchRelayTitle',
-        subtitleKey: 'setupOnboarding.confirmSwitchRelaySubtitle',
-        kind: 'choice',
-        surface: 'onboarding',
-        canSkip: false,
-        visibleWhen: (context) => {
-            return context.mode === 'onboarding' && context.relayLockConfirmationPending;
-        },
     },
     {
         id: 'desktop_handoff',
@@ -92,17 +64,17 @@ const wizardStepRegistryEntries = [
     },
     {
         id: 'relay_enter_url',
-        titleKey: 'setupOnboarding.customRelayUrlLabel',
-        subtitleKey: 'setupOnboarding.relayCustomUrlSubtitle',
+        titleKey: 'setupOnboarding.homeAddressStep.title',
+        subtitleKey: 'homesJourneys.byAddressHelp',
         kind: 'choice',
         surface: 'onboarding',
-        canSkip: true,
+        canSkip: false,
         visibleWhen: onboardingVisible('relay_enter_url'),
     },
     {
         id: 'background_service_handoff',
-        titleKey: 'sessionGettingStarted.steps.openSetup.title',
-        subtitleKey: 'sessionGettingStarted.steps.openSetup.description',
+        titleKey: 'setupOnboarding.connectComputerTitle',
+        subtitleKey: 'setupOnboarding.connectComputerSubtitle',
         kind: 'choice',
         surface: 'onboarding',
         canSkip: true,
@@ -127,9 +99,12 @@ const wizardStepRegistryEntries = [
         id: 'auth_restore',
         titleKey: 'setupOnboarding.authRestoreTitle',
         subtitleKey: 'setupOnboarding.authRestoreSubtitle',
+        // Each way titles itself: Approve from a device you use, the recovery key, the camera.
+        bodyOwnsHeading: true,
         kind: 'recovery',
         surface: 'onboarding',
-        canSkip: true,
+        // Another way in, not an optional step: Back is its way out.
+        canSkip: false,
         visibleWhen: onboardingVisible('auth_restore'),
     },
     {
@@ -138,8 +113,51 @@ const wizardStepRegistryEntries = [
         subtitleKey: 'setupOnboarding.authSecretKeySubtitle',
         kind: 'recovery',
         surface: 'onboarding',
-        canSkip: true,
+        // Another way in, not an optional step: Back is its way out.
+        canSkip: false,
         visibleWhen: onboardingVisible('auth_secret_key'),
+    },
+    {
+        id: 'auth_email_password',
+        titleKey: 'settingsAccount.nativePassword.title',
+        bodyOwnsHeading: true,
+        kind: 'auth',
+        surface: 'onboarding',
+        canSkip: false,
+        // Opened only with the sign-in request it answers, never reached by advancing the
+        // sequence, so it takes no place in the step order or the progress count.
+        visibleWhen: () => false,
+    },
+    {
+        id: 'auth_oauth_browser_wait',
+        titleKey: 'common.login',
+        bodyOwnsHeading: true,
+        kind: 'auth',
+        surface: 'onboarding',
+        canSkip: false,
+        visibleWhen: () => false,
+    },
+    {
+        id: 'auth_certificate',
+        titleKey: 'welcome.signInWithCertificate',
+        bodyOwnsHeading: true,
+        kind: 'auth',
+        surface: 'onboarding',
+        canSkip: false,
+        visibleWhen: () => false,
+    },
+    {
+        // A Home reached by its link or address, then that Home's own sign-in (owner 11-13: steps of the
+        // welcome, not a sheet over it). Each pane titles itself, so the host draws no heading.
+        id: 'connect_home',
+        titleKey: 'homesJourneys.pathDirectTitle',
+        bodyOwnsHeading: true,
+        kind: 'auth',
+        surface: 'onboarding',
+        canSkip: false,
+        // Opened from the Welcome's row, the Home chooser's address choice or a supplied Home address.
+        directEntry: true,
+        visibleWhen: () => false,
     },
     {
         id: 'auth_service_select',
@@ -154,15 +172,18 @@ const wizardStepRegistryEntries = [
         id: 'auth_lost_access',
         titleKey: 'setupOnboarding.authLostAccessTitle',
         subtitleKey: 'setupOnboarding.authLostAccessSubtitle',
+        // The step titles itself under its key mark, with what is left on this Home as its purpose line.
+        bodyOwnsHeading: true,
         kind: 'recovery',
         surface: 'onboarding',
-        canSkip: true,
+        // Another way in, not an optional step: Back is its way out.
+        canSkip: false,
         visibleWhen: onboardingVisible('auth_lost_access'),
     },
     {
         id: 'host_relay_local',
-        titleKey: 'settings.localRelayRuntime.title',
-        subtitleKey: 'settings.localRelayRuntime.footer',
+        titleKey: 'setupOnboarding.hostHereTitle',
+        subtitleKey: 'setupOnboarding.hostHereSubtitle',
         kind: 'setup',
         surface: 'onboarding',
         canSkip: false,

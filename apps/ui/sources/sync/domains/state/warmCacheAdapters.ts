@@ -1,24 +1,26 @@
 import {
     hasUnreadActivityForSessionViewer,
     normalizeSessionViewerCompatibility,
+    projectAdmittedSessionViewerCompatibility,
 } from '@/sync/domains/session/readState/sessionViewer';
 import {
     areResponsibleAccountSummariesEqual,
-    readSessionListGuardState,
+    projectSessionListGuardState,
     type SessionListRenderableSession,
 } from '@/sync/domains/session/listing/sessionListRenderable';
 import {
     areSessionListRenderableExternalSessionIdentitiesEqual,
+    areSessionListTurnProgressValuesEqual,
     MANAGED_SESSION_DIRECTORY_MARKER,
 } from '@/sync/domains/session/listing/sessionListRenderableMetadataComparison';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import { readSessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
-import { parseSessionRuntimeActivityProjectionFields } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
+import { sessionRuntimeScheduledWakesEqual, parseSessionRuntimeActivityProjectionFields } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import { readSessionMetadataLayoutVersion } from '@/sync/engine/sessions/parsePlainSessionPayload';
-import { normalizeSessionAccessProjection } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+import { projectAdmittedSessionAccess } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { SessionOwnerDisplayV1Schema } from '@happier-dev/protocol';
+import { SessionOwnerDisplayV1Schema } from '@happier-dev/protocol/sessions';
 import { projectSessionUsageLimitRecoveryDisplayV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { isSessionContentReadable, readBlockedSessionContentAvailability, readSessionContentAvailability } from '@/sync/domains/session/encryptedContentAvailability';
 import { SESSION_LIST_DOCUMENT_ADMISSION, fingerprintSessionListDisplayAdmission,
@@ -69,6 +71,7 @@ function readCompleteRuntimeActivityProjection(
     SessionListRenderableSession,
     'runtimeActivityState'
     | 'runtimeActivityActiveCount'
+    | 'runtimeActivityScheduledWake'
     | 'runtimeActivityObservedAt'
     | 'runtimeActivityRevision'
 >> {
@@ -77,6 +80,7 @@ function readCompleteRuntimeActivityProjection(
     return {
         runtimeActivityState: parsed.projection.state,
         runtimeActivityActiveCount: parsed.projection.activeCount,
+        runtimeActivityScheduledWake: parsed.projection.scheduledWake,
         runtimeActivityObservedAt: parsed.projection.observedAt,
         runtimeActivityRevision: parsed.projection.revision,
     };
@@ -125,6 +129,7 @@ function areSessionListCacheEntriesEqual(
         && nextEntry.updatedAt === previousEntry.updatedAt
         && nextEntry.meaningfulActivityAt === previousEntry.meaningfulActivityAt
         && nextEntry.createdAt === previousEntry.createdAt
+        && (nextEntry.projectKey ?? null) === (previousEntry.projectKey ?? null)
         && nextEntry.ownerAccountId === previousEntry.ownerAccountId
         && nextEntry.active === previousEntry.active
         && nextEntry.activeAt === previousEntry.activeAt
@@ -135,10 +140,12 @@ function areSessionListCacheEntriesEqual(
         && nextEntry.pendingBlockedCount === previousEntry.pendingBlockedCount
         && nextEntry.pendingVersion === previousEntry.pendingVersion
         && areCacheJsonValuesEqual(nextEntry.pendingActivationAuthorization ?? null, previousEntry.pendingActivationAuthorization ?? null)
+        && areCacheJsonValuesEqual(nextEntry.pendingActivationFailureDetails ?? null, previousEntry.pendingActivationFailureDetails ?? null)
         && (nextEntry.latestTurnStatus ?? null) === (previousEntry.latestTurnStatus ?? null)
         && (nextEntry.latestTurnStatusObservedAt ?? null) === (previousEntry.latestTurnStatusObservedAt ?? null)
         && areCacheJsonValuesEqual(nextEntry.lastRuntimeIssue ?? null, previousEntry.lastRuntimeIssue ?? null)
         && (nextEntry.runtimeActivityActiveCount ?? null) === (previousEntry.runtimeActivityActiveCount ?? null)
+        && sessionRuntimeScheduledWakesEqual(nextEntry.runtimeActivityScheduledWake, previousEntry.runtimeActivityScheduledWake)
         && (nextEntry.runtimeActivityObservedAt ?? null) === (previousEntry.runtimeActivityObservedAt ?? null)
         && (nextEntry.runtimeActivityRevision ?? null) === (previousEntry.runtimeActivityRevision ?? null)
         && areCacheJsonValuesEqual(nextEntry.rollbackEligibleTurnStarts ?? null, previousEntry.rollbackEligibleTurnStarts ?? null)
@@ -167,6 +174,7 @@ function areSessionListCacheEntriesEqual(
         && areCacheJsonValuesEqual(nextEntry.guardState, previousEntry.guardState)
         && areCacheJsonValuesEqual(nextEntry.forkV1, previousEntry.forkV1)
         && nextEntry.lifecycleState === previousEntry.lifecycleState
+        && areSessionListTurnProgressValuesEqual(nextEntry.sessionTurnProgressV1, previousEntry.sessionTurnProgressV1)
         && areCacheJsonValuesEqual(nextEntry.sessionUsageLimitRecoveryV1, previousEntry.sessionUsageLimitRecoveryV1)
         && areCacheJsonValuesEqual(nextEntry.externalAgentObservationV1, previousEntry.externalAgentObservationV1)
         && areCacheJsonValuesEqual(nextEntry.readStateV1, previousEntry.readStateV1)
@@ -204,13 +212,10 @@ function countOwnEntries(record: Readonly<Record<string, unknown>> | null | unde
 
 export function buildSessionListRenderableFromCacheEntry(entry: SessionListCacheEntryV1): SessionListRenderableSession {
     const metadataUsable = isSessionListCacheEntryMetadataUsable(entry) || entry.displayProof !== undefined;
-    const access = entry.effectiveAccess === null
-        ? null
-        : entry.effectiveAccess === undefined
-            ? undefined
-            : normalizeSessionAccessProjection({ effectiveAccess: entry.effectiveAccess });
-    const viewer = normalizeSessionViewerCompatibility({
-        viewer: entry.viewer,
+    const access = entry.effectiveAccess == null
+        ? entry.effectiveAccess
+        : projectAdmittedSessionAccess(entry.effectiveAccess);
+    const viewer = projectAdmittedSessionViewerCompatibility(entry.viewer, {
         access,
         accessLevel: entry.accessLevel,
     });
@@ -219,8 +224,9 @@ export function buildSessionListRenderableFromCacheEntry(entry: SessionListCache
         agentActivityHeadline: entry.agentActivityHeadline,
         workDisplay: entry.workDisplay,
         workflowHeadline: entry.workflowHeadline,
-        guardState: entry.guardState ? readSessionListGuardState({ v: 1, ...entry.guardState }) : null,
+        guardState: projectSessionListGuardState(entry.guardState),
         forkV1: entry.forkV1,
+        projectKey: entry.projectKey,
         ownerAccountId: entry.ownerAccountId,
         seq: normalizeNonNegativeInteger(entry.seq) ?? 0,
         createdAt: entry.createdAt,
@@ -233,6 +239,7 @@ export function buildSessionListRenderableFromCacheEntry(entry: SessionListCache
         pendingBlockedCount: entry.pendingBlockedCount,
         pendingVersion: entry.pendingVersion,
         pendingActivationAuthorization: entry.pendingActivationAuthorization ?? null,
+        pendingActivationFailureDetails: entry.pendingActivationFailureDetails ?? null,
         lastViewedSessionSeq: normalizeNonNegativeInteger(entry.lastViewedSessionSeq),
         viewer: entry.viewer,
         ...(entry.encryptionMode !== undefined ? { encryptionMode: entry.encryptionMode } : {}),
@@ -244,6 +251,7 @@ export function buildSessionListRenderableFromCacheEntry(entry: SessionListCache
         agentStateVersion: entry.agentStateVersion,
         metadata: metadataUsable ? {
             ...(entry.lifecycleState !== undefined ? { lifecycleState: entry.lifecycleState } : {}),
+            ...(entry.sessionTurnProgressV1 ? { sessionTurnProgressV1: entry.sessionTurnProgressV1 } : {}),
             ...(entry.sessionUsageLimitRecoveryV1 !== undefined ? { sessionUsageLimitRecoveryV1: entry.sessionUsageLimitRecoveryV1 } : {}),
             externalAgentObservationV1: entry.externalAgentObservationV1,
             readStateV1: entry.readStateV1,
@@ -269,7 +277,14 @@ export function buildSessionListRenderableFromCacheEntry(entry: SessionListCache
         latestTurnStatus: entry.latestTurnStatus ?? null,
         latestTurnStatusObservedAt: normalizeNonNegativeNumber(entry.latestTurnStatusObservedAt),
         lastRuntimeIssue: entry.lastRuntimeIssue ?? null,
-        ...readCompleteRuntimeActivityProjection(entry),
+        // The warm-cache boundary already admits the runtime-activity projection as a tuple.
+        ...(entry.runtimeActivityState != null ? {
+            runtimeActivityState: entry.runtimeActivityState,
+            runtimeActivityActiveCount: entry.runtimeActivityActiveCount,
+            runtimeActivityScheduledWake: entry.runtimeActivityScheduledWake,
+            runtimeActivityObservedAt: entry.runtimeActivityObservedAt,
+            runtimeActivityRevision: entry.runtimeActivityRevision,
+        } : {}),
         rollbackEligibleTurnStarts: normalizeNonNegativeNumberArray(entry.rollbackEligibleTurnStarts),
         latestReadyEventSeq: normalizeNonNegativeInteger(entry.latestReadyEventSeq),
         latestReadyEventAt: normalizeNonNegativeNumber(entry.latestReadyEventAt),
@@ -374,6 +389,7 @@ export function buildSessionListCacheEntryFromRenderable(
     const nextEntry: SessionListCacheEntryV1 = {
         sessionId: session.id,
         ...(displayProof ? { displayProof } : {}),
+        projectKey: session.projectKey,
         ownerAccountId: session.ownerAccountId,
         viewer: session.viewer,
         seq: preserveReadState ? previousEntry.seq : normalizeNonNegativeInteger(session.seq) ?? 0,
@@ -395,6 +411,7 @@ export function buildSessionListCacheEntryFromRenderable(
         pendingBlockedCount: session.pendingBlockedCount,
         pendingVersion: session.pendingVersion,
         pendingActivationAuthorization: session.pendingActivationAuthorization ?? null,
+        pendingActivationFailureDetails: session.pendingActivationFailureDetails ?? null,
         latestTurnStatus: session.latestTurnStatus ?? null,
         latestTurnStatusObservedAt: normalizeNonNegativeNumber(session.latestTurnStatusObservedAt),
         lastRuntimeIssue: session.lastRuntimeIssue ?? null,
@@ -447,6 +464,7 @@ export function buildSessionListCacheEntryFromRenderable(
         guardState: preserveMetadata ? previousEntry.guardState : session.guardState,
         ...(fork ? { forkV1: sessionForkDisplayReadSchema.parse(fork) } : {}),
         ...(displayMetadata?.lifecycleState !== undefined ? { lifecycleState: displayMetadata.lifecycleState } : {}),
+        ...(displayMetadata?.sessionTurnProgressV1 ? { sessionTurnProgressV1: displayMetadata.sessionTurnProgressV1 } : {}),
         ...(displayMetadata?.sessionUsageLimitRecoveryV1 !== undefined ? {
             sessionUsageLimitRecoveryV1: projectSessionUsageLimitRecoveryDisplayV1(displayMetadata.sessionUsageLimitRecoveryV1),
         } : {}),

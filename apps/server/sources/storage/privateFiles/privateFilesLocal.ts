@@ -112,13 +112,13 @@ export function createLocalPrivateFilesBackend(options: LocalPrivateFilesBackend
             if (leafStats?.isSymbolicLink() || (leafStats && !leafStats.isFile())) {
                 throw privateFilePathError();
             }
-            await writeFile(resolved.path, data);
+            await writeFile(resolved.path, data instanceof Uint8Array ? data : data.chunks);
         },
         async readPrivateFile(key) {
             const resolved = resolvePrivateFilePath(rootDir, key);
             await assertSafeExistingFile(resolved);
             const data = await readFile(resolved.path);
-            return new Uint8Array(data);
+            return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
         },
         async deletePrivateFile(key) {
             const resolved = resolvePrivateFilePath(rootDir, key);

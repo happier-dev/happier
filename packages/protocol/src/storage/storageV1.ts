@@ -1,4 +1,4 @@
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 
@@ -25,15 +25,83 @@ const revision = () => z.number().check(z.int(), z.nonnegative());
 const target = () => ({ serverId: z.optional(z.string().check(z.minLength(1))), machineId: z.string().check(z.minLength(1)) });
 const detailFacts = () => z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()]));
 
+const dockerImageIdentity = () => ({
+  nativeId: z.string().check(z.regex(/^sha256:[a-f0-9]{64}$/u)),
+  configDigest: z.string().check(z.regex(/^sha256:[a-f0-9]{64}$/u)),
+  platform: z.string().check(z.minLength(1)),
+});
+const dockerPruneImage = () => z.readonly(z.strictObject(dockerImageIdentity()));
+
+/** Demand-read presentation. Selectors remain expectations rechecked by prune. */
+export const MachineStorageDockerSummaryV1Schema = lazyZodSchema(() => {
+  const unavailableCustody = () => z.object({ kind: z.literal('unavailable'), reason: z.literal('image_custody_unavailable'),
+    deploymentIds: z.optional(z.array(z.string())) });
+  return z.union([
+    z.object({ kind: z.literal('unavailable'), reason: z.enum(['native_runtime_unavailable', 'native_inventory_unavailable']),
+      cause: z.optional(z.object({ code: z.string(), statusCode: z.optional(z.number().check(z.int())) })) }),
+    z.object({ kind: z.literal('ready'), engineId: z.string().check(z.minLength(1)),
+      images: z.object({ count: bytes(), sizeBytes: z.optional(bytes()), reclaimableBytes: z.optional(bytes()),
+        custody: z.union([unavailableCustody(), z.object({ kind: z.literal('complete'), candidates: z.array(z.object({
+          ...dockerImageIdentity(), sizeBytes: z.optional(bytes()), reclaimableBytes: z.optional(bytes()),
+        })) })]) }),
+      volumes: z.object({ count: bytes(), sizeBytes: z.optional(bytes()), alwaysKept: z.literal(true) }),
+      buildCache: z.object({ count: bytes(), sizeBytes: z.optional(bytes()), reclaimableBytes: z.literal(0),
+        reason: z.literal('build_cache_custody_unavailable') }),
+      releases: z.union([unavailableCustody(), z.object({ kind: z.literal('ready'),
+        environments: z.array(z.object({ environmentId: z.string(), keptReleaseCount: bytes() })) })]),
+    }),
+  ]);
+});
+export type MachineStorageDockerSummaryV1 = z.infer<typeof MachineStorageDockerSummaryV1Schema>;
+export const MACHINE_STORAGE_DOCKER_PRUNE_UNUSED_SELECTION = 'unusedBuildCacheAndUnreferencedImages';
+
+/** Closed native selectors are expectations, never custody or protection facts. */
+export const MachineStorageDockerPruneInputV1Schema = lazyZodSchema(() => z.readonly(z.union([
+  z.strictObject({ ...target(), expectedEngineId: z.string().check(z.minLength(1)),
+    selection: z.readonly(z.strictObject({ kind: z.literal('explicit'), images: z.readonly(z.array(dockerPruneImage())),
+      buildCacheIds: z.readonly(z.array(z.string().check(z.minLength(1)))) })) }),
+  z.strictObject({ ...target(), expectedEngineId: z.optional(z.string().check(z.minLength(1))),
+    selection: z.readonly(z.strictObject({ kind: z.literal(MACHINE_STORAGE_DOCKER_PRUNE_UNUSED_SELECTION) })) }),
+])));
+export type MachineStorageDockerPruneInputV1 = z.infer<typeof MachineStorageDockerPruneInputV1Schema>;
+export const MachineStorageDockerPruneResultV1Schema = lazyZodSchema(() => {
+  const result = { removed: z.readonly(z.array(z.string())), kept: z.readonly(z.array(z.string())) };
+  return z.readonly(z.union([
+    z.strictObject({ ...result, kind: z.literal('completed'), buildCache: z.literal('unsupported') }),
+    z.strictObject({ ...result, kind: z.literal('changed') }),
+    z.strictObject({ ...result, kind: z.literal('failed') }),
+    z.strictObject({ ...result, kind: z.literal('outcome_unknown') }),
+    z.strictObject({ ...result, kind: z.literal('unavailable'),
+      reason: z.enum(['image_custody_unavailable', 'native_inventory_unavailable']), deploymentIds: z.readonly(z.array(z.string())) }),
+    z.strictObject({ ...result, kind: z.literal('unsupported'), reason: z.enum(['build_cache_custody_unavailable', 'image_custody_unavailable', 'native_runtime_unavailable']) }),
+    z.strictObject({ ...result, kind: z.literal('effect_in_progress'), actionOperationId: z.string().check(z.minLength(1)) }),
+  ]));
+});
+export type MachineStorageDockerPruneResultV1 = z.infer<typeof MachineStorageDockerPruneResultV1Schema>;
+
 export const HappierStorageCategoryIdV1Schema = lazyZodSchema(() => z.enum([
-  'worktrees', 'caches', 'modelPacks', 'sessionFolders', 'logs', 'agentHomes', 'temporary', 'recordings', 'trash', 'ownData',
+  'worktrees', 'caches', 'modelPacks', 'sessionFolders', 'logs', 'agentHomes', 'agentSessions', 'temporary', 'recordings', 'trash', 'ownData',
 ]));
 export type HappierStorageCategoryIdV1 = z.infer<typeof HappierStorageCategoryIdV1Schema>;
+
+/** Closed, content-free coverage facts; category identity never grants path access. */
+export const StorageReadIssueV1Schema = lazyZodSchema(() => z.strictObject({
+  categoryId: HappierStorageCategoryIdV1Schema,
+  reason: z.literal('permission_denied'), remedy: z.literal('grant_admin_access_or_run_as_machine_owner'),
+}));
+export type StorageReadIssueV1 = z.infer<typeof StorageReadIssueV1Schema>;
 
 export const StorageVolumeRefV1Schema = lazyZodSchema(() => z.strictObject({
   volumeId: z.string().check(z.minLength(1)), mountPath: z.string().check(z.minLength(1)), label: z.string(),
 }));
 export type StorageVolumeRefV1 = z.infer<typeof StorageVolumeRefV1Schema>;
+/** Demand-read filesystem presentation, independent of scan or retention policy. */
+export const StoragePathCapacityV1Schema = lazyZodSchema(() => z.union([
+  z.object({ status: z.literal('known'), path: z.string(), freeBytes: bytes(), observedAt: time(),
+    volume: z.optional(StorageVolumeRefV1Schema) }),
+  z.object({ status: z.literal('unknown'), path: z.string(), reason: z.string().check(z.minLength(1)) }),
+]));
+export type StoragePathCapacityV1 = z.infer<typeof StoragePathCapacityV1Schema>;
 export const StorageSizeV1Schema = lazyZodSchema(() => z.object({
   allocatedBytes: bytes(), freesBytes: bytes(), freesUpToBytes: z.optional(bytes()), sharedBytes: bytes(),
   sharedExtentsUnmeasured: z.boolean(), atLeast: z.boolean(),
@@ -45,7 +113,7 @@ export const StorageReasonV1Schema = lazyZodSchema(() => z.object({
     'merged_clean', 'branch_gone', 'clean_pushed', 'rebuilds', 'reinstalls', 'downloads_again', 'stopped', 'old',
     'attachments_go', 'feature_waits', 'not_rebuildable', 'personal_folder', 'agent_home', 'credentials',
     'user_protected', 'contains', 'root', 'system', 'home_folder', 'happier_install', 'happier_data',
-    'contains_forbidden', 'facts_unavailable',
+    'contains_forbidden', 'facts_unavailable', 'policy_unavailable',
     'changed_since_review', 'missing', 'trash_unavailable', 'destination_occupied', 'parent_missing',
     'unauthorized', 'operation_failed', 'unsupported', 'has_submodules',
   ]),
@@ -82,6 +150,7 @@ export const StorageItemV1Schema = lazyZodSchema(() => z.strictObject({
   path: z.string().check(z.minLength(1)), size: StorageSizeV1Schema, lastChangedAt: z.optional(time()), lastUsedAt: z.optional(time()),
   verdict: z.enum(['safe', 'caution', 'keep', 'forbidden', 'check']), reason: StorageReasonV1Schema,
   collectable: z.boolean(), loses: z.optional(z.array(StorageReasonV1Schema)),
+  retainedFor: z.optional(z.literal('former_access')),
 }));
 export type StorageItemV1 = z.infer<typeof StorageItemV1Schema>;
 export const PileSummaryV1Schema = lazyZodSchema(() => z.object({
@@ -99,7 +168,9 @@ export const DiskScanStateV1Schema = lazyZodSchema(() => z.strictObject({
   scanId: z.string().check(z.minLength(1)),
   target: z.union([z.strictObject({ volumeId: z.string().check(z.minLength(1)) }), z.strictObject({ folderPath: z.string().check(z.minLength(1)) })]),
   status: z.enum(['running', 'complete', 'cancelled', 'interrupted', 'failed']),
-  progress: z.object({ sizedBytes: bytes(), usedBytes: bytes(), items: z.number().check(z.int(), z.nonnegative()), currentPath: z.optional(z.string()), stuckSinceMs: z.optional(time()) }),
+  // usedBytes is a measured whole-volume denominator; omission means unknown.
+  // An observed empty volume retains zero rather than becoming unknown.
+  progress: z.object({ sizedBytes: bytes(), usedBytes: z.optional(bytes()), items: z.number().check(z.int(), z.nonnegative()), currentPath: z.optional(z.string()), stuckSinceMs: z.optional(time()) }),
   startedAt: time(), finishedAt: z.optional(time()), previousScanAt: z.optional(time()),
   // Read-only observation of local Time Machine snapshots on the scanned APFS volume.
   // Missing means unobserved; it never contributes bytes or authorizes cleanup.
@@ -120,6 +191,7 @@ export const DiskNodeV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.enum(['folder', 'file', 'package', 'small-items', 'hidden-space', 'reserved', 'mount', 'cloud-only']),
   size: StorageSizeV1Schema, logicalBytes: bytes(), items: bytes(), changedAt: time(), deltaSincePrevious: z.optional(z.number().check(z.int())),
   flags: z.strictObject({ happier: z.boolean(), protection: z.enum(['forbidden', 'keep', 'none']), atLeast: z.boolean(), inUse: z.boolean() }), childCount: bytes(),
+  verdict: StorageItemV1Schema.shape.verdict, collectable: z.boolean(),
   reason: z.optional(StorageReasonV1Schema), loses: z.optional(z.array(StorageReasonV1Schema)),
 }));
 export type DiskNodeV1 = z.infer<typeof DiskNodeV1Schema>;
@@ -145,6 +217,7 @@ export const MachineStorageScanSkipInputV1Schema = lazyZodSchema(() => z.strictO
 export type MachineStorageScanSkipInputV1 = z.infer<typeof MachineStorageScanSkipInputV1Schema>;
 export const MachineStorageScanGetResultV1Schema = lazyZodSchema(() => z.strictObject({
   state: z.nullable(DiskScanStateV1Schema), nodes: z.array(DiskNodeV1Schema), nextCursor: z.optional(z.string().check(z.minLength(1))),
+  incomplete: z.optional(z.array(StorageReadIssueV1Schema)),
   // The selected level's facts are independent of child paging and chart depth.
   root: z.optional(DiskNodeV1Schema),
   coverage: z.array(z.strictObject({ path: z.string().check(z.minLength(1)), scannedAt: time(), complete: z.boolean() })),
@@ -161,11 +234,34 @@ export type MachineStorageProtectedAddInputV1 = z.infer<typeof MachineStoragePro
 export const MachineStorageProtectedRemoveInputV1Schema = MachineStorageProtectedAddInputV1Schema;
 export type MachineStorageProtectedRemoveInputV1 = z.infer<typeof MachineStorageProtectedRemoveInputV1Schema>;
 
+// The largest bounded summary consumer is the Full Suggestion widget (eight
+// rows); the Storage tab presents three. Full inventory stays on suggestions.list.
+export const STORAGE_SUMMARY_SUGGESTION_LIMIT = 8;
+
+export const StorageVolumeCleanupV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('available') }),
+  z.object({ kind: z.literal('unavailable'), reason: z.enum(['system_partition', 'permission_denied', 'read_only']) }),
+]));
+export type StorageVolumeCleanupV1 = z.infer<typeof StorageVolumeCleanupV1Schema>;
+
 export const HappierStorageSummaryV1Schema = lazyZodSchema(() => z.object({
   revision: revision(), sizedAt: time(),
+  // Missing on older producers. A cold measuring result contains no measured rows;
+  // with hasMeasured=true the last figures remain usable while sizing settles.
+  measurement: z.optional(z.discriminatedUnion('status', [
+    z.object({ status: z.literal('ready') }),
+    z.object({ status: z.literal('measuring'), hasMeasured: z.boolean() }),
+    z.object({ status: z.literal('failed'), hasMeasured: z.boolean(), error: z.string() }),
+  ])),
+  docker: z.optional(MachineStorageDockerSummaryV1Schema),
+  agentSessionsAvailable: z.optional(z.literal(true)),
+  incomplete: z.optional(z.array(StorageReadIssueV1Schema)),
+  // The watch cursor includes scan progress; detail readers use their producer's content revision.
+  pileRevision: z.optional(revision()), itemsRevision: z.optional(revision()),
   // Daemon-qualified folder entry points, consumed by the ordinary scanner.
-  scanShortcuts: z.optional(z.array(z.strictObject({ kind: z.enum(['downloads', 'cache']), path: z.string().check(z.minLength(1)) }))),
+  scanShortcuts: z.optional(z.array(z.strictObject({ kind: z.enum(['downloads', 'cache', 'folder']), path: z.string().check(z.minLength(1)) }))),
   volumes: z.array(z.object({ volume: StorageVolumeRefV1Schema, totalBytes: bytes(), freeBytes: bytes(), happierBytes: bytes(), pileBytes: bytes(), trashBytes: bytes(),
+    cleanup: z.optional(StorageVolumeCleanupV1Schema),
     // Allocated pile/Trash bytes describe occupancy; only measured exclusive bytes
     // may forecast returned space. Absence means an older producer did not report it.
     pileFreesBytes: z.optional(bytes()), trashFreesBytes: z.optional(bytes()),
@@ -174,14 +270,27 @@ export const HappierStorageSummaryV1Schema = lazyZodSchema(() => z.object({
     // A measured verified-Safe union; absence is unreported, not measured zero.
     canGoBytes: z.optional(bytes()),
   })),
-  categories: z.array(z.strictObject({ categoryId: HappierStorageCategoryIdV1Schema, size: StorageSizeV1Schema, canGoBytes: bytes(), count: z.number().check(z.int(), z.nonnegative()), detailFacts: detailFacts() })),
-  suggestionsTop: z.array(StorageItemV1Schema), pile: PileSummaryV1Schema, trash: TrashSummaryV1Schema,
+  categories: z.array(z.strictObject({ categoryId: HappierStorageCategoryIdV1Schema, revision: z.optional(revision()), size: StorageSizeV1Schema, canGoBytes: bytes(), count: z.number().check(z.int(), z.nonnegative()), detailFacts: detailFacts() })),
+  // Readers still accept older, unbounded summaries. Absence of the total means
+  // the producer did not report coverage; never infer a complete inventory.
+  suggestionsTop: z.array(StorageItemV1Schema),
+  // Safe-only summary consumers cannot infer emptiness from the mixed preview:
+  // larger Caution items may fill it. Older producers omit this projection.
+  suggestionsSafeTop: z.optional(z.array(StorageItemV1Schema)),
+  suggestionsSafeTotalCount: z.optional(z.number().check(z.int(), z.nonnegative())),
+  suggestionsSafeFreesBytes: z.optional(bytes()),
+  suggestionsTotalCount: z.optional(z.number().check(z.int(), z.nonnegative())),
+  pile: PileSummaryV1Schema, trash: TrashSummaryV1Schema,
   wholeDisk: z.object({ enabled: z.boolean(), scans: z.array(DiskScanStateV1Schema) }),
 }));
 export type HappierStorageSummaryV1 = z.infer<typeof HappierStorageSummaryV1Schema>;
 
 export const MachineStorageSummaryGetInputV1Schema = lazyZodSchema(() => z.strictObject(target()));
 export type MachineStorageSummaryGetInputV1 = z.infer<typeof MachineStorageSummaryGetInputV1Schema>;
+export const MachineStoragePathCapacityGetInputV1Schema = lazyZodSchema(() => z.strictObject({
+  ...target(), path: z.string().check(z.minLength(1)),
+}));
+export type MachineStoragePathCapacityGetInputV1 = z.infer<typeof MachineStoragePathCapacityGetInputV1Schema>;
 export const MachineStorageCategoryListInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...target(), categoryId: HappierStorageCategoryIdV1Schema, cursor: z.optional(z.string().check(z.minLength(1))),
 }));
@@ -192,6 +301,7 @@ export const StorageCategoryGroupV1Schema = lazyZodSchema(() => z.strictObject({
 export type StorageCategoryGroupV1 = z.infer<typeof StorageCategoryGroupV1Schema>;
 export const MachineStorageCategoryListResultV1Schema = lazyZodSchema(() => z.strictObject({
   revision: revision(), sizedAt: time(), categoryId: HappierStorageCategoryIdV1Schema,
+  incomplete: z.optional(z.array(StorageReadIssueV1Schema)),
   items: z.array(StorageItemV1Schema), trashEntries: z.optional(z.array(TrashEntryV1Schema)), nextCursor: z.optional(z.string().check(z.minLength(1))),
   groups: z.optional(z.array(StorageCategoryGroupV1Schema)),
 }));
@@ -201,7 +311,7 @@ export const MachineStorageSizeRefreshInputV1Schema = lazyZodSchema(() => z.stri
 }));
 export type MachineStorageSizeRefreshInputV1 = z.infer<typeof MachineStorageSizeRefreshInputV1Schema>;
 export const MachineStorageWatchInputV1Schema = lazyZodSchema(() => z.strictObject({
-  ...target(), sinceRevision: z.optional(revision()),
+  ...target(), sinceRevision: z.optional(revision()), agentSessions: z.optional(z.literal(true)),
 }));
 export type MachineStorageWatchInputV1 = z.infer<typeof MachineStorageWatchInputV1Schema>;
 export const MachineStorageWatchResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('changed', [
@@ -255,7 +365,7 @@ export const PileApplyResultV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export type PileApplyResultV1 = z.infer<typeof PileApplyResultV1Schema>;
 /** Retained presentation receipts drop additive fields; known correlation remains validated. */
-export const PileApplyResultStoredV1Schema = createStoredReadSchema(PileApplyResultV1Schema);
+export const PileApplyResultStoredV1Schema: typeof PileApplyResultV1Schema = createStoredReadSchema(PileApplyResultV1Schema);
 export const TrashEntryV1Schema = lazyZodSchema(() => z.strictObject({
   entryId: z.string().check(z.minLength(1)), batchId: z.string().check(z.minLength(1)), volumeId: z.string().check(z.minLength(1)), originalPath: z.string().check(z.minLength(1)),
   title: z.string(), categoryId: z.optional(HappierStorageCategoryIdV1Schema), size: StorageSizeV1Schema,
@@ -269,6 +379,7 @@ export const MachineStoragePileGetInputV1Schema = MachineStorageSummaryGetInputV
 export type MachineStoragePileGetInputV1 = z.infer<typeof MachineStoragePileGetInputV1Schema>;
 export const MachineStoragePileSetInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...target(), add: z.optional(z.array(StorageItemRefV1Schema)), remove: z.optional(z.array(z.string().check(z.minLength(1)))), clear: z.optional(z.literal(true)),
+  acknowledgeDropped: z.optional(z.array(z.string().check(z.minLength(1)))),
 }));
 export type MachineStoragePileSetInputV1 = z.infer<typeof MachineStoragePileSetInputV1Schema>;
 export const MachineStoragePileResultV1Schema = lazyZodSchema(() => z.strictObject({
@@ -281,10 +392,13 @@ export const MachineStorageTrashMoveInputV1Schema = lazyZodSchema(() => z.strict
   ...target(), items: z.array(z.extend(checkedItem(), { claimedVerdict: StorageItemV1Schema.shape.verdict, reason: z.optional((<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(StorageReasonV1Schema)) })).check(z.minLength(1)),
   notIncluded: z.optional(z.array(z.extend(StorageItemV1Schema, { size: (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(StorageSizeV1Schema), reason: (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(StorageReasonV1Schema), loses: z.optional(z.array((<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(StorageReasonV1Schema))) }))),
   goalBytes: z.optional(bytes()), emptyAfter: z.optional(z.boolean()),
+  /** Explicit choice on the reviewed removal; never inferred for collection. */
+  skipCleanup: z.optional(z.boolean()),
   retry: z.optional(z.strictObject({ sessionId: z.string().check(z.minLength(1)) })),
 }));
 export type MachineStorageTrashMoveInputV1 = z.infer<typeof MachineStorageTrashMoveInputV1Schema>;
-export const MachineStorageDeleteNowInputV1Schema = lazyZodSchema(() => z.strictObject({ ...target(), items: z.array(checkedItem()).check(z.minLength(1)) }));
+export const MachineStorageDeleteNowInputV1Schema = lazyZodSchema(() => z.strictObject({ ...target(), items: z.array(checkedItem()).check(z.minLength(1)),
+  skipCleanup: z.optional(z.boolean()) }));
 export type MachineStorageDeleteNowInputV1 = z.infer<typeof MachineStorageDeleteNowInputV1Schema>;
 export const MachineStorageTrashEmptyInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...target(), volume: z.optional(z.string().check(z.minLength(1))), entryIds: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))), batchId: z.optional(z.string().check(z.minLength(1))),
@@ -311,6 +425,7 @@ export const MachineStorageSuggestionsListInputV1Schema = lazyZodSchema(() => z.
 }));
 export type MachineStorageSuggestionsListInputV1 = z.infer<typeof MachineStorageSuggestionsListInputV1Schema>;
 export const MachineStorageItemsListResultV1Schema = lazyZodSchema(() => z.strictObject({
+  incomplete: z.optional(z.array(StorageReadIssueV1Schema)),
   revision: revision(), items: z.array(StorageItemV1Schema), nextCursor: z.optional(z.string().check(z.minLength(1))), declinedCount: z.optional(z.number().check(z.int(), z.nonnegative())),
 }));
 export type MachineStorageItemsListResultV1 = z.infer<typeof MachineStorageItemsListResultV1Schema>;
@@ -325,6 +440,9 @@ export const MachineStoragePolicyV1Schema = lazyZodSchema(() => z.strictObject({
   wholeDiskEnabled: z._default(z.boolean(), false),
   protectedFolders: z._default(z.array(z.strictObject({ path: z.string().check(z.minLength(1)), addedAt: time() })), () => []),
   logRetentionDays: z._default(z.nullable(z.number().check(z.int(), z.minimum(1))), 30),
+  agentSessionCleanup: z._default(z.record(z.string().check(z.minLength(1)), z.strictObject({
+    olderThanDays: z.number().check(z.int(), z.minimum(1)),
+  })), () => ({})),
   trashEmptyAfterDays: z._default(z.nullable(z.number().check(z.int(), z.minimum(1))), 7),
   scheduledScan: z._default(z.nullable(z.strictObject({
     // Machine-local calendar day (Sunday = 0) and the lab's 24-hour HH:mm time.

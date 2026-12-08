@@ -1,6 +1,11 @@
-import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
+import { UpdateContainerSchema, type UpdateContainer } from '@happier-dev/protocol/updates';
+import { ChangeKindSchema, type ChangeKind } from '@happier-dev/protocol/changes';
 import { observeSessionSocketEvents } from '@/session/transport/socket/sessionSocketAgentState';
 import { resolveServerHttpBaseUrl } from './client/serverHttpBaseUrl';
+
+export type AccountChangeNotification = Extract<UpdateContainer['body'], {
+  t: 'account-change' | 'new-artifact' | 'update-artifact' | 'delete-artifact';
+}>;
 
 /**
  * Demand-scoped observation over the incumbent Home socket. The wake is content-free;
@@ -8,19 +13,32 @@ import { resolveServerHttpBaseUrl } from './client/serverHttpBaseUrl';
  * catching up missed writes without a second cursor or domain event stream.
  */
 export function observeAccountChanges(
-  opts: Readonly<{ token: string; serverUrl?: string; entityId?: string }>,
-  handlers: Readonly<{ onChange: () => void; onError: (error: unknown) => void }>,
+  opts: Readonly<{ token: string; serverUrl?: string; entityId?: string | (() => string); accountChangeRows?: readonly ChangeKind[] }>,
+  handlers: Readonly<{ onChange: (change?: AccountChangeNotification) => void; onError: (error: unknown) => void }>,
 ): Readonly<{ dispose(): Promise<void> }> {
-  return observeSessionSocketEvents({ token: opts.token, serverUrl: opts.serverUrl ?? resolveServerHttpBaseUrl(), scope: 'user' }, {
-    onConnected: handlers.onChange,
+  return observeSessionSocketEvents({
+    token: opts.token,
+    serverUrl: opts.serverUrl ?? resolveServerHttpBaseUrl(),
+    scope: 'user',
+    ...(opts.accountChangeRows ? { accountChangeRows: opts.accountChangeRows } : {}),
+  }, {
+    onConnected: () => handlers.onChange(),
     onError: handlers.onError,
     onUpdate: (value) => {
       const parsed = UpdateContainerSchema.safeParse(value);
       if (!parsed.success) return;
       const body = parsed.data.body;
-      if (body.t === 'account-change') handlers.onChange();
+      const entityId = typeof opts.entityId === 'function' ? opts.entityId() : opts.entityId;
+      if (body.t === 'account-change') {
+        // Known commit hints select the reader's entity; absent or future hints
+        // remain coarse so older/newer servers and reconnects still catch up.
+        if (entityId !== undefined && body.entityIds && body.changeKinds
+          && body.changeKinds.every(kind => ChangeKindSchema.safeParse(kind).success)
+          && !body.entityIds.includes(entityId)) return;
+        handlers.onChange(body);
+      }
       else if ((body.t === 'new-artifact' || body.t === 'update-artifact' || body.t === 'delete-artifact')
-        && (opts.entityId === undefined || body.artifactId === opts.entityId)) handlers.onChange();
+        && (entityId === undefined || body.artifactId === entityId)) handlers.onChange(body);
     },
   });
 }

@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { act } from 'react';
+import { View } from 'react-native';
 import { create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -18,10 +19,6 @@ import { Heatmap, type HappierGridFrame } from './Heatmap.js';
 function flattenStyle(style: unknown): Record<string, unknown> {
   if (Array.isArray(style)) return Object.assign({}, ...style.map(flattenStyle));
   return style && typeof style === 'object' ? style as Record<string, unknown> : {};
-}
-
-function physicalStyle(style: unknown) {
-  return flattenStyle(typeof style === 'function' ? style({ pressed: false, hovered: false, focused: false, selected: false, busy: false, disabled: false }) : style);
 }
 
 const grid = {
@@ -48,17 +45,16 @@ describe('native grid target geometry', () => {
         </HappierUiPlatformProvider>);
       });
       const controls = renderer!.root.findAllByType('Pressable');
-      expect(controls.map(control => control.props.accessibilityLabel)).toEqual(['Zero sample: 0', 'Missing sample: Unknown']);
-      const style = physicalStyle(controls[0].props.style);
+      expect(controls).toHaveLength(1);
+      expect(controls[0].props.accessibilityLabel).toBe('Zero sample: 0');
+      expect(controls[0].props.accessibilityActions).toEqual([{ name: 'increment' }, { name: 'decrement' }]);
+      act(() => controls[0].props.onAccessibilityAction({ nativeEvent: { actionName: 'increment' } }));
+      expect(controls[0].props.accessibilityLabel).toBe('Missing sample: Unknown');
       // A touch target is a hit area: the cell keeps its 11 px slot and 3 px gap, and its hit area
       // reaches half the gap on each side so neighbouring cells never share a touch.
-      expect(style).toMatchObject({ width: 11, height: 11 });
-      expect(style.minWidth).toBeUndefined();
-      expect(style.minHeight).toBeUndefined();
-      expect(controls[0].props.hitSlop).toEqual({ top: 1.5, bottom: 1.5, left: 1.5, right: 1.5 });
       expect(frames[0].columnStride).toBe(14);
       expect(renderer!.root.findAllByType('ScrollView')).toHaveLength(0);
-      const marks = controls[0].findAllByType('View').filter(view => flattenStyle(view.props.style).backgroundColor);
+      const marks = renderer!.root.findAllByType(View).filter(view => flattenStyle(view.props.style).backgroundColor);
       expect(flattenStyle(marks[0].props.style)).toMatchObject({ height: 11 });
     });
   }
@@ -69,7 +65,8 @@ describe('native grid target geometry', () => {
     expect(scroll).toHaveLength(1);
     expect(scroll[0].props.horizontal).toBe(true);
     const controls = renderer!.root.findAllByType('Pressable');
-    act(() => controls[1].props.onPress());
+    expect(controls).toHaveLength(1);
+    act(() => controls[0].props.onPress({ nativeEvent: { locationX: 15, locationY: 5 } }));
     expect(renderer!.root.findAllByType('Text').some(node => node.props.children === 'Missing sample: Unknown')).toBe(true);
     act(() => renderer!.update(<HappierUiPlatformProvider platform={{ platform: 'android', colorScheme: 'dark' }}><Heatmap {...grid} size="tile" cells={[...grid.cells].reverse()} /></HappierUiPlatformProvider>));
     expect(renderer!.root.findAllByType('Text').some(node => node.props.children === 'Missing sample: Unknown')).toBe(true);

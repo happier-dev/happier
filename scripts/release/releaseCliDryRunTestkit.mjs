@@ -9,6 +9,7 @@ function writeExecutable(filePath, content) {
 }
 
 export function createReleaseCliDryRunEnv(baseEnv = process.env, options = {}) {
+  const uiWebVersion = options.uiWebVersion ?? '0.2.1';
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'happier-release-cli-dry-run-'));
   const binDir = path.join(dir, 'bin');
   fs.mkdirSync(binDir, { recursive: true });
@@ -41,17 +42,27 @@ export function createReleaseCliDryRunEnv(baseEnv = process.env, options = {}) {
     [
       '#!/usr/bin/env bash',
       'set -euo pipefail',
+      'if [ "${1:-}" = "rev-parse" ] && [ "${2:-}" = "--is-inside-work-tree" ]; then',
+      '  printf "true\\n"; exit 0',
+      'fi',
+      'if [ "${1:-}" = "--no-optional-locks" ] && [ "${2:-}" = "status" ] && [ "${3:-}" = "--porcelain=v1" ]; then',
+      '  exit 0',
+      'fi',
       ...(options.captureWorkflowDispatch === true ? [
-        'if [ "${1:-}" = "rev-parse" ] && [ "${2:-}" = "--is-inside-work-tree" ]; then',
-        '  printf "true\\n"; exit 0',
+        'if [ "${1:-}" = "rev-parse" ] && [ "${2:-}" = "--is-shallow-repository" ]; then',
+        '  printf "false\\n"; exit 0',
         'fi',
-        'if [ "${1:-}" = "status" ] && [ "${2:-}" = "--porcelain=v1" ]; then',
-        '  exit 0',
+        'if [ "${1:-}" = "merge-base" ] && [ "${2:-}" = "--is-ancestor" ]; then',
+        '  [ "${3:-}" = "${4:-}" ]; exit $?',
         'fi',
       ] : []),
       'if [ "${1:-}" = "ls-remote" ]; then',
-      '  if [ "$#" = 3 ] && [ "${3:-}" = "refs/heads/dev" ]; then',
-      '    printf "%s\\t%s\\n" "2222222222222222222222222222222222222222" "refs/heads/dev"',
+      '  if [ "${3:-}" = ' + JSON.stringify(`refs/tags/ui-web-v${uiWebVersion}*`) + ' ]; then',
+      ...(options.uiWebTagSha ? [`    printf "%s\\t%s\\n" ${JSON.stringify(options.uiWebTagSha)} ${JSON.stringify(`refs/tags/ui-web-v${uiWebVersion}`)}`] : []),
+      '    exit 0',
+      '  fi',
+      '  if [ "$#" = 3 ] && [[ "${3:-}" = "refs/heads/dev" || "${3:-}" = "refs/heads/v0.3" ]]; then',
+      '    printf "%s\\t%s\\n" "2222222222222222222222222222222222222222" "$3"',
       '    exit 0',
       '  fi',
       '  if [ "$#" = 3 ] && [ "${3:-}" = "refs/heads/preview" ]; then',
@@ -61,6 +72,7 @@ export function createReleaseCliDryRunEnv(baseEnv = process.env, options = {}) {
       '  printf "%s\\t%s\\n" \\',
       '    "1111111111111111111111111111111111111111" "refs/heads/main" \\',
       '    "2222222222222222222222222222222222222222" "refs/heads/dev" \\',
+      '    "2222222222222222222222222222222222222222" "refs/heads/v0.3" \\',
       '    "3333333333333333333333333333333333333333" "refs/heads/preview" \\',
       '    "4444444444444444444444444444444444444444" "refs/tags/cli-v0.2.0" \\',
       '    "5555555555555555555555555555555555555555" "refs/tags/stack-v0.2.0" \\',
@@ -73,7 +85,7 @@ export function createReleaseCliDryRunEnv(baseEnv = process.env, options = {}) {
       'if [ "${1:-}" = "fetch" ]; then',
       ...(options.captureWorkflowDispatch === true ? [
         '  case "${@: -1}" in',
-        '    refs/heads/dev) fetched_sha=2222222222222222222222222222222222222222 ;;',
+        '    refs/heads/dev|refs/heads/v0.3) fetched_sha=2222222222222222222222222222222222222222 ;;',
         '    refs/heads/preview) fetched_sha=3333333333333333333333333333333333333333 ;;',
         '    2222222222222222222222222222222222222222|3333333333333333333333333333333333333333) fetched_sha="${@: -1}" ;;',
         '    *) echo "unexpected hosted source fetch: $*" >&2; exit 1 ;;',
@@ -86,6 +98,11 @@ export function createReleaseCliDryRunEnv(baseEnv = process.env, options = {}) {
       '  while IFS= read -r object_id; do',
       '    [ -n "$object_id" ] && printf "%s commit\\n" "1111111111111111111111111111111111111111"',
       '  done',
+      '  exit 0',
+      'fi',
+      'if [ "${1:-}" = "cat-file" ] && [ "${2:-}" = "-e" ]; then exit 0; fi',
+      'if [ "${1:-}" = "show" ] && [[ "${2:-}" == *:*/package.json ]]; then',
+      `  printf '%s\\n' ${JSON.stringify(JSON.stringify({version: uiWebVersion}))}`,
       '  exit 0',
       'fi',
       'if [ "${1:-}" = "rev-parse" ] && [ "${2:-}" = "--abbrev-ref" ] && [ "${3:-}" = "HEAD" ]; then',

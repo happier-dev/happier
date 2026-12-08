@@ -1,3 +1,5 @@
+import type { PluginActionExecution } from '@happier-dev/plugin-ui';
+import { projectTriageSourceReadFailureV1 } from '@happier-dev/triage-sources/runtime';
 /**
  * The panel-owned readers behind the Sentry detail body.
  *
@@ -42,6 +44,7 @@ import type {
   SentryProjectedTagValueV1,
 } from '../../detail/detailProjection.js';
 import { SENTRY_ACTION_IDS, SENTRY_PLUGIN_ID } from '../../sentryContracts.js';
+import type { SentryAssigneeV1 } from '../../detail/assignment.js';
 
 import {
   sentryPagedInitialState,
@@ -57,16 +60,13 @@ const UNREADABLE_RESULT: TriageSourceFailureV1 = Object.freeze({
   code: 'sentry-detail-result-unreadable',
 });
 
-function dispatchFailure(status: string, code: string): TriageSourceFailureV1 {
-  return Object.freeze({
-    class: status === 'error' ? 'transient' : 'unknown',
-    code: status === 'idle' || status === 'pending' ? 'sentry-detail-read-not-dispatched' : code,
-  });
+function dispatchFailure(execution: ExecuteResult, fallbackCode: string): TriageSourceFailureV1 {
+  return projectTriageSourceReadFailureV1(execution, fallbackCode, 'sentry-detail-read-not-dispatched');
 }
 
 export { useSentryDetailRequest };
 
-type ExecuteResult = Readonly<{ status: string; result?: unknown; code?: string }>;
+type ExecuteResult = PluginActionExecution;
 
 function readIssueResult(result: unknown) {
   const parsed = SentryReadIssueResultV1Schema.safeParse(result);
@@ -76,6 +76,7 @@ function readIssueResult(result: unknown) {
 /* -------------------------------------------------------- issue summary */
 
 export type SentryIssueSummaryV1 = Readonly<{
+  assignee?: SentryAssigneeV1 | null;
   nativeStateLabel?: string;
   statePresentation: 'active' | 'resolved' | 'suppressed' | 'closed' | 'unknown';
   eventCount?: string;
@@ -97,11 +98,8 @@ export type SentryIssueSummaryV1 = Readonly<{
 }>;
 
 /**
- * The detail root's one Tier-A summary read.
- *
- * It is aborted with the surface, so a late result cannot replace the body of a
- * detail the reader has already left. It carries no tag value, no activity
- * record and no event row: the detail root deliberately holds none of them.
+ * Use the Tier-A summary admitted with the exact issue. Mounts that have no
+ * exact-read detail data acquire the same projection through the overview Action.
  */
 export function useSentryIssueSummary(
   input: TriageDetailSurfaceInputV1,
@@ -115,6 +113,10 @@ export function useSentryIssueSummary(
   const { active, activeSignal } = useTabPanelActivity();
   const request = useSentryDetailRequest(input);
   const { instance, localRef } = request;
+  const admitted = useMemo(() => {
+    const parsed = readIssueResult(input.detailData);
+    return parsed?.kind === 'overview' ? parsed : null;
+  }, [input.detailData]);
   const [state, setState] = useState<SentryReadStateV1<SentryIssueSummaryV1>>({
     kind: 'loading',
   });
@@ -126,7 +128,8 @@ export function useSentryIssueSummary(
   }
 
   useEffect(() => {
-    if (!active || activeSignal.aborted || signal.aborted || settledRequest.current === request) return undefined;
+    if (admitted !== null || !active || activeSignal.aborted || signal.aborted
+      || settledRequest.current === request) return undefined;
     const controller = new AbortController();
     const abort = (): void => {
       controller.abort();
@@ -145,7 +148,7 @@ export function useSentryIssueSummary(
       if (execution.status !== 'success') {
         setState({
           kind: 'unavailable',
-          failure: dispatchFailure(execution.status, execution.code ?? 'sentry-detail-read-failed'),
+          failure: dispatchFailure(execution, 'sentry-detail-read-failed'),
         });
         return;
       }
@@ -170,9 +173,9 @@ export function useSentryIssueSummary(
       activeSignal.removeEventListener('abort', abort);
       controller.abort();
     };
-  }, [active, activeSignal, execute, instance, localRef, request, signal]);
+  }, [active, activeSignal, admitted, execute, instance, localRef, request, signal]);
 
-  return state;
+  return admitted === null ? state : { kind: 'ready', value: admitted as SentryIssueSummaryV1 };
 }
 
 /* --------------------------------------------------- panel-local single read */
@@ -213,7 +216,7 @@ function useSentryPanelProjection<T>(
       if (execution.status !== 'success') {
         setState({
           kind: 'unavailable',
-          failure: dispatchFailure(execution.status, execution.code ?? 'sentry-detail-read-failed'),
+          failure: dispatchFailure(execution, 'sentry-detail-read-failed'),
         });
         return;
       }
@@ -417,7 +420,7 @@ export function useSentryOccurrences(
     if (execution.status !== 'success') {
       return {
         kind: 'failed' as const,
-        failure: dispatchFailure(execution.status, execution.code ?? 'sentry-detail-read-failed'),
+        failure: dispatchFailure(execution, 'sentry-detail-read-failed'),
       };
     }
     const parsed = SentryIssueEventsResultV1Schema.safeParse(execution.result);
@@ -468,7 +471,7 @@ export function useSentryTagValues(
     if (execution.status !== 'success') {
       return {
         kind: 'failed' as const,
-        failure: dispatchFailure(execution.status, execution.code ?? 'sentry-detail-read-failed'),
+        failure: dispatchFailure(execution, 'sentry-detail-read-failed'),
       };
     }
     const parsed = SentryTagValuesResultV1Schema.safeParse(execution.result);

@@ -1,6 +1,7 @@
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
 
 import {
@@ -26,11 +27,13 @@ import { createGithubRepositoryProvisioningAdapter } from '../../../scm-github/s
 import { createGithubScmHostingProviderAdapter, githubHostingProviderAdapter, GITHUB_SCM_HOSTING_PROVIDER_ID } from '../../../scm-github/src/adapter.js';
 import { PLUGIN_MANIFEST as GITHUB_PLUGIN_MANIFEST } from '../../../scm-github/src/manifest.js';
 import { createScmHostingProviderRegistry } from '../../../../../apps/cli/src/scm/hostingProviders/registry';
-import { snapshotScmHostingProviderRuntime } from '../../../../plugin-sdk/src/host/registration/staticRegistrationSnapshots.js';
+import { createPluginTestkit, type PluginTestkitOptions, type PluginTestkitRegistrationByFamily } from '@happier-dev/plugin-sdk/testing';
+import { definePlugin } from '@happier-dev/plugin-sdk';
 import { PLUGIN_MANIFEST as AZURE_PLUGIN_MANIFEST } from '../../../scm-azure-devops/src/manifest.js';
 import { azureDevopsOperationsAdapter } from '../../../scm-azure-devops/src/operations/azureDevopsAdapter.js';
 import { PLUGIN_MANIFEST as BITBUCKET_PLUGIN_MANIFEST } from '../../../scm-bitbucket/src/manifest.js';
 import { bitbucketApiAdapter } from '../../../scm-bitbucket/src/operations/bitbucketApiAdapter.js';
+import { createGithubForgeHttpFixture } from '../../../../../apps/cli/src/testkit/scm/githubForgeHttp';
 
 const provider: ScmHostingProviderRef = {
     id: GITHUB_SCM_HOSTING_PROVIDER_ID,
@@ -59,6 +62,26 @@ const context: ScmBackendContext = {
         mode: '.git',
     },
 };
+
+async function captureHostingProviderRuntime(
+    manifest: PluginTestkitOptions['manifest'],
+    localId: string,
+    runtime: PluginTestkitRegistrationByFamily['scmHostingProviders'],
+) {
+    const declaration = manifest.contributes?.scmHostingProviders?.find(provider => provider.id === localId);
+    if (!declaration) throw new Error('Hosting provider declaration missing');
+    // Capture the supplied real adapter through public authoring. The registry
+    // below still consumes the forge's complete, actual provider declaration.
+    const authored = definePlugin({ id: manifest.id, version: manifest.version, scmHostingProviders: {
+        [localId]: { declaration: { kind: declaration.kind, title: declaration.title, capabilities: declaration.capabilities }, runtime },
+    } });
+    const plugin = await createPluginTestkit({ manifest: authored.manifest, module: authored });
+    try {
+        const captured = plugin.registration('scmHostingProviders', localId);
+        if (!captured) throw new Error('Hosting provider registration missing');
+        return captured;
+    } finally { await plugin.dispose(); }
+}
 
 function git(cwd: string, args: readonly string[]): string {
     return execFileSync('git', [...args], {
@@ -216,6 +239,83 @@ function publishRequest(overrides: Partial<ScmHostingRepositoryPublishRequest> =
 }
 
 describe('git hosting repository publish operation', { timeout: 20_000 }, () => {
+    it('attaches the Azure fixture URL after repository creation', async () => {
+        const cloneUrl = 'https://happier-dev@dev.azure.com/happier-dev/platform/_git/next-repo';
+        const declaration = AZURE_PLUGIN_MANIFEST.contributes.scmHostingProviders![0]!;
+        const { title, ...definition } = declaration;
+        const providerId = `${AZURE_PLUGIN_MANIFEST.id}/${declaration.id}`;
+        let created = false;
+        const registry = createScmHostingProviderRegistry({
+            providers: [{ ...definition, pluginId: AZURE_PLUGIN_MANIFEST.id, displayName: typeof title === 'string' ? title : title.fallback }],
+            runtimeRegistrations: [{ pluginId: AZURE_PLUGIN_MANIFEST.id, occurrenceId: 'fixture', registration: {
+                id: declaration.id, adapter: { routing: azureDevopsOperationsAdapter, repositoryPublishing: azureDevopsOperationsAdapter },
+            } }],
+            configuredDeploymentsByProviderId: new Map([[providerId, { bases: ['https://dev.azure.com/happier-dev'], status: 'complete' }]]),
+        });
+        const runtimeServices: HostingProviderRuntimeServices = {
+            executeCommand: async ({ args }) => {
+                if (args[0] === 'devops') return { ok: true, exitCode: 0, stderr: '', stdout: JSON.stringify({ name: 'platform', visibility: 'private' }) };
+                if (args[0] === 'repos' && args[1] === 'create') {
+                    created = true;
+                    return { ok: true, exitCode: 0, stderr: '', stdout: JSON.stringify({ name: 'next-repo', project: { name: 'platform', visibility: 'private' }, remoteUrl: cloneUrl,
+                        webUrl: 'https://dev.azure.com/happier-dev/platform/_git/next-repo', defaultBranch: 'refs/heads/main' }) };
+                }
+                return { ok: false, exitCode: 1, stdout: '', stderr: 'synthetic repository not found' };
+            },
+        };
+        const cwd = mkdtempSync(join(tmpdir(), 'happier-azure-url-'));
+        try {
+            git(cwd, ['init']);
+            const actualContext = { ...context, cwd, detection: { ...context.detection, rootPath: cwd } };
+            const operation = createGitHostingRepositoryPublishOperation({ registry, runtimeServices });
+            const result = await publishWithRealGitRuntime(operation, { context: actualContext, request: publishRequest({ cwd, providerId,
+                providerKind: 'azure-devops', providerBaseUrl: 'https://dev.azure.com/happier-dev', owner: 'happier-dev/platform', repositoryName: 'next-repo' }) });
+            expect(created, JSON.stringify(result)).toBe(true);
+            expect(result).toMatchObject({ success: true, pushed: false, remote: { fetchUrl: cloneUrl } });
+            expect(git(cwd, ['config', '--get', 'remote.origin.url'])).toBe(cloneUrl);
+        } finally { rmSync(cwd, { recursive: true, force: true }); }
+    });
+
+    it.each([
+        { existingVisibility: 'public', requestedVisibility: 'private' },
+        { existingVisibility: 'private', requestedVisibility: 'public' },
+        { existingVisibility: 'private', requestedVisibility: 'private' },
+        { existingVisibility: 'public', requestedVisibility: 'public' },
+    ] as const)('reuses an existing $existingVisibility repository only for a $requestedVisibility publication', async ({ existingVisibility, requestedVisibility }) => {
+        const workspace = mkdtempSync(join(tmpdir(), 'happier-publish-visibility-'));
+        const bareRemote = mkdtempSync(join(tmpdir(), 'happier-publish-visibility-remote-'));
+        const cloneUrl = 'https://github.com/happier-dev/project.git';
+        try {
+            git(bareRemote, ['init', '--bare']);
+            git(workspace, ['init', '-b', 'main']);
+            git(workspace, ['config', 'user.email', 'test@example.com']);
+            git(workspace, ['config', 'user.name', 'Test User']);
+            git(workspace, ['config', `url.${pathToFileURL(bareRemote).href}.insteadOf`, cloneUrl]);
+            writeFileSync(join(workspace, 'private.txt'), 'application contents\n');
+            git(workspace, ['add', 'private.txt']);
+            git(workspace, ['commit', '-m', 'initial']);
+            const forge = createGithubForgeHttpFixture({ nameWithOwner: 'happier-dev/project', cloneUrl,
+                repositoryVisibility: existingVisibility });
+            const operation = createGitHostingRepositoryPublishOperation({ registry: forge.hosting, runtimeServices: {} });
+            const response = await publishWithRealGitRuntime(operation, {
+                context: { ...context, cwd: workspace, detection: { ...context.detection, rootPath: workspace } },
+                request: publishRequest({ cwd: workspace, visibility: requestedVisibility, pushCurrentBranch: true }),
+            });
+            if (existingVisibility !== requestedVisibility) {
+                expect(response).toMatchObject({ success: false, errorCode: SCM_OPERATION_ERROR_CODES.INVALID_REQUEST });
+                expect(git(workspace, ['remote'])).toBe('');
+                expect(gitExitStatus(bareRemote, ['show-ref'])).toBe(1);
+            } else {
+                expect(response).toMatchObject({ success: true, pushed: true, repository: { visibility: existingVisibility } });
+                expect(git(bareRemote, ['show-ref', '--verify', 'refs/heads/main'])).toContain('refs/heads/main');
+            }
+            // Reuse admits from the one existing repository read, without creating another repository.
+            expect(forge.httpRequests).toEqual([{ method: 'GET', path: '/repos/happier-dev/project' }]);
+        } finally {
+            rmSync(workspace, { recursive: true, force: true });
+            rmSync(bareRemote, { recursive: true, force: true });
+        }
+    });
     it.each([
         { manifest: AZURE_PLUGIN_MANIFEST, adapter: azureDevopsOperationsAdapter,
             remoteUrl: 'https://dev.azure.com/happier-dev/platform/_git/happier',
@@ -233,7 +333,7 @@ describe('git hosting repository publish operation', { timeout: 20_000 }, () => 
             providers: [{ ...definition, pluginId: fixture.manifest.id,
                 displayName: typeof title === 'string' ? title : title.fallback }],
             runtimeRegistrations: [{ pluginId: fixture.manifest.id, occurrenceId: 'fixture', registration: {
-                id: declaration.id, ...snapshotScmHostingProviderRuntime({
+                id: declaration.id, ...await captureHostingProviderRuntime(fixture.manifest, declaration.id, {
                     adapter: { routing: fixture.adapter, repositoryPublishing: fixture.adapter },
                 }),
             } }],
@@ -274,13 +374,14 @@ describe('git hosting repository publish operation', { timeout: 20_000 }, () => 
             resolveToken: async () => ({ kind: 'available', token: 'fixture-token' }),
             fetcher: async (url) => {
                 requests.push(url);
+                const body = url.endsWith('/user/orgs') ? []
+                    : url.endsWith('/user') ? { login: 'happier-dev' }
+                    : { full_name: 'happier-dev/project', html_url: 'https://github.com/happier-dev/project',
+                        clone_url: 'https://github.com/happier-dev/project.git', private: true };
                 return {
                     ok: true, status: 200, statusText: 'OK',
-                    json: async () => url.endsWith('/user/orgs') ? []
-                        : url.endsWith('/user') ? { login: 'happier-dev' }
-                        : { full_name: 'happier-dev/project', html_url: 'https://github.com/happier-dev/project',
-                            clone_url: 'https://github.com/happier-dev/project.git', private: true },
-                    text: async () => '',
+                    json: async () => body,
+                    text: async () => JSON.stringify(body),
                 };
             },
         });
@@ -291,7 +392,7 @@ describe('git hosting repository publish operation', { timeout: 20_000 }, () => 
             providers: [{ ...definition, pluginId: GITHUB_PLUGIN_MANIFEST.id,
                 displayName: typeof title === 'string' ? title : title.fallback }],
             runtimeRegistrations: [{ pluginId: GITHUB_PLUGIN_MANIFEST.id, occurrenceId: 'fixture',
-                registration: { id: declaration.id, ...snapshotScmHostingProviderRuntime({ adapter: { routing: githubHostingProviderAdapter,
+                registration: { id: declaration.id, ...await captureHostingProviderRuntime(GITHUB_PLUGIN_MANIFEST, declaration.id, { adapter: { routing: githubHostingProviderAdapter,
                     repositoryPublishing: createGithubRepositoryProvisioningAdapter({ restAdapter }) } }) } }],
             configuredDeploymentsByProviderId: new Map([[GITHUB_SCM_HOSTING_PROVIDER_ID,
                 { bases: ['https://ghe.example.com'], status: 'complete' }]]),
@@ -328,25 +429,37 @@ describe('git hosting repository publish operation', { timeout: 20_000 }, () => 
         expect(requests.every((url) => url.startsWith('https://api.github.com/'))).toBe(true);
     });
     it('retains forge throttle details through publishing and target discovery before Git effects', async () => {
-        const adapter = createGithubRepositoryRestAdapter({
-            resolveToken: async () => ({ kind: 'available', token: 'fixture-token' }),
-            fetcher: async () => ({
-                ok: false, status: 403, statusText: 'Forbidden',
-                headers: new Headers({ 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '1900000000' }),
-                json: async () => ({ message: 'API rate limit exceeded.' }),
-                text: async () => 'API rate limit exceeded.',
-            }),
-        });
-        const operation = createGitHostingRepositoryPublishOperation({
-            registry: createRegistry(adapter), runtimeServices: {},
-            readSnapshot: async () => snapshot(),
-        });
-        const expected = {
-            success: false, errorCode: 'REMOTE_RATE_LIMITED', retryNotBeforeMs: 1900000000000,
-            remediation: { kind: 'retry' },
-        };
-        expect(await operation.publish({ context, request: publishRequest() })).toMatchObject(expected);
-        expect(await operation.describePublishTargets({ context, request: { providerId: provider.id } })).toMatchObject(expected);
+        const workspace = mkdtempSync(join(tmpdir(), 'happier-publish-throttle-'));
+        // The HTTP reset header has second precision; pin the genuine clock
+        // boundary so conversion to an absolute retry time is deterministic.
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(1800000000000);
+        try {
+            git(workspace, ['init', '-b', 'main']);
+            const actualContext = { ...context, cwd: workspace, detection: { ...context.detection, rootPath: workspace } };
+            const adapter = createGithubRepositoryRestAdapter({
+                resolveToken: async () => ({ kind: 'available', token: 'fixture-token' }),
+                fetcher: async () => ({
+                    ok: false, status: 403, statusText: 'Forbidden',
+                    headers: new Headers({ 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '1900000000' }),
+                    json: async () => ({ message: 'API rate limit exceeded.' }),
+                    text: async () => JSON.stringify({ message: 'API rate limit exceeded.' }),
+                }),
+            });
+            const operation = createGitHostingRepositoryPublishOperation({
+                registry: createRegistry(adapter), runtimeServices: {},
+            });
+            const expected = {
+                success: false, errorCode: 'REMOTE_RATE_LIMITED', retryNotBeforeMs: 1900000000000,
+                remediation: { kind: 'retry' },
+            };
+            expect(await publishWithRealGitRuntime(operation, { context: actualContext, request: publishRequest({ cwd: workspace }) })).toMatchObject(expected);
+            expect(await runWithRealGitScmRuntime(() => operation.describePublishTargets({
+                context: actualContext, request: { providerId: provider.id },
+            }))).toMatchObject(expected);
+        } finally {
+            clock.mockRestore();
+            rmSync(workspace, { recursive: true, force: true });
+        }
     });
     it('resolves default hosting provider registries from host-injected runtime services only', () => {
         const source = readFileSync(new URL('./hostingRepositoryPublishOperations.ts', import.meta.url), 'utf8');

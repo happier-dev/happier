@@ -1,15 +1,19 @@
+import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type {
     PluginActionInputById,
+    PluginActionResultById,
 } from '@happier-dev/plugin-sdk/actions';
-import type { SessionId } from '@happier-dev/plugin-sdk/sessions';
+import { ActionFailureCauseV1Schema } from '@happier-dev/plugin-sdk/errors';
+import { completeSessionInputLifecycleV1, runSessionInputDestinationV1, spawnSessionInputDestinationV1, projectSessionInputSpawnFailureV1,
+    SessionServerStartSpawnDraftV1Schema, projectSessionSpawnNewActionInputV2, type SessionId } from '@happier-dev/plugin-sdk/sessions';
 import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
+import type { TriageStartEntrySessionInputV1 } from '../actions/entrySessionProtocol.js';
+import type { TriageSessionDeliveryFailureDetailV1 } from '../actions/configuredActionRunProtocol.js';
+import type { TriageNewSessionFailureV1 } from '../ui/header/newSessionSeedCommand.js';
 
-import type { CorpusCollectionsV1 } from '../corpus/collections/bindCorpusCollections.js';
 import { sameTriageEntryReference } from '../corpus/identity/components.js';
-import {
-    linkEntryToSession,
-    type TriageEntrySessionLinkDisplayV1,
-} from './entrySessionLinks.js';
+import { triageEntryRowKey } from '../projection/listWindow.js';
+import type { TriageEntrySessionLinkDisplayV1 } from './entrySessionLinks.js';
 import {
     deliverEntrySessionInput,
     type TriageEntrySessionDeliveryOutcomeV1,
@@ -71,10 +75,9 @@ const PROHIBITED_SPAWN_MEMBERS = [
     'checkoutCreationDraft',
 ] as const;
 
-export type TriageSessionSpawnRequestV1 = Omit<
-    SessionSpawnInput,
-    'creationKey' | 'directory' | (typeof PROHIBITED_SPAWN_MEMBERS)[number]
->;
+export type TriageSessionSpawnRequestV1 = Extract<
+    TriageStartEntrySessionInputV1['destination'], { kind: 'new' }
+>['spawn'];
 
 /**
  * Strips the prohibited members even when a caller carried them in an
@@ -84,14 +87,18 @@ export type TriageSessionSpawnRequestV1 = Omit<
  */
 function withoutProhibitedSpawnMembers(
     spawn: TriageSessionSpawnRequestV1,
-): TriageSessionSpawnRequestV1 {
+): Record<string, unknown> {
     const candidate: Record<string, unknown> = { ...spawn };
     for (const member of PROHIBITED_SPAWN_MEMBERS) delete candidate[member];
-    return candidate as TriageSessionSpawnRequestV1;
+    return candidate;
 }
 
 export type TriageEntrySessionDestinationV1 =
-    | Readonly<{ kind: 'existing'; sessionId: SessionId }>
+    | Readonly<{ kind: 'existing'; sessionId: SessionId; serverId?: string;
+        /** Internal accepted-Session projection; never a caller-supplied path choice. */
+        workspace?: TriageEntrySessionWorkspaceFactsV1;
+        /** Set only after the selected source's native read-only checkout verification. */
+        verifiedReviewWorkspace?: true }>
     | Readonly<{
         kind: 'new';
         creationKey: string;
@@ -106,13 +113,13 @@ export type TriageEntrySessionDestinationV1 =
  */
 export type TriageEntrySessionFinalOpenV1 = 'deferred' | 'suppressed';
 
-export type TriageEntrySessionStartRequestV1 = Readonly<{
-    entryRef: TriageEntryRefV1;
+export type TriageSessionStartRequestV1 = Readonly<{
+    entryRef?: TriageEntryRefV1;
     /**
      * The entry as the caller's device-local projection rendered it. The link
      * freezes a display path from it; nothing durable holds one to read.
      */
-    display: TriageEntrySessionLinkDisplayV1;
+    display?: TriageEntrySessionLinkDisplayV1;
     /**
      * What the pressed action declared it needs on disk. It is the gate's ONE
      * input: the entry's workflow subject decided which actions were offered at
@@ -140,17 +147,21 @@ export type TriageEntrySessionStartRequestV1 = Readonly<{
     finalOpen?: TriageEntrySessionFinalOpenV1;
 }>;
 
-export type TriageEntrySessionRejectionReasonV1 =
-    | 'existingSessionRequiresReferenceOnlyMode'
-    | 'referenceOnlyModeRequiresReferenceOnlyWorkspace'
-    | 'pullRequestModeRequiresPreparedWorkspace'
-    | 'pullRequestWorkspaceEntryMismatch'
-    | 'repositoryModeRequiresSelectedProject'
-    | 'orchestrationRequiresNewSessionWithEntryInput';
+/** Legacy entry callers keep their required identity; repository handoffs have none. */
+export type TriageEntrySessionStartRequestV1 = TriageSessionStartRequestV1 & Readonly<{
+    entryRef: TriageEntryRefV1;
+    display: TriageEntrySessionLinkDisplayV1;
+}>;
 
-export type TriageEntrySessionDispositionV1 = 'created' | 'rejoined' | 'existing';
+export type TriageEntrySessionRejectionReasonV1 = Extract<
+    import('../actions/entrySessionProtocol.js').TriageStartEntrySessionResultV1, { type: 'rejected' }
+>['reason'];
 
-export type TriageEntrySessionStartResultV1 =
+export type TriageEntrySessionDispositionV1 = ReturnType<
+    typeof import('../actions/entrySessionProtocol.js').TriageEntrySessionDispositionV1Schema.parse
+>;
+
+export type TriageEntrySessionStartResultV1 = (
     | Readonly<{
         type: 'opened';
         sessionId: SessionId;
@@ -170,6 +181,7 @@ export type TriageEntrySessionStartResultV1 =
     }>
     | Readonly<{
         type: 'linkPending';
+        failure?: TriageNewSessionFailureV1;
         sessionId: SessionId;
         disposition: TriageEntrySessionDispositionV1;
         workspace: TriageEntrySessionWorkspaceFactsV1;
@@ -177,6 +189,7 @@ export type TriageEntrySessionStartResultV1 =
     }>
     | Readonly<{
         type: 'openPending';
+        failure?: TriageNewSessionFailureV1;
         sessionId: SessionId;
         disposition: TriageEntrySessionDispositionV1;
         workspace: TriageEntrySessionWorkspaceFactsV1;
@@ -190,24 +203,30 @@ export type TriageEntrySessionStartResultV1 =
     }>
     | Readonly<{
         type: 'creationFailed';
+        failureCode: Extract<PluginActionResultById['session.spawn_new'], { type: 'error' }>['code'];
+        failureCause?: ReturnType<typeof ActionFailureCauseV1Schema.parse>;
+        spawnFailure: JsonValue;
+        committedSessionId?: SessionId;
         creationKey: string;
         workspace: TriageEntrySessionWorkspaceFactsV1;
     }>
     | Readonly<{
         type: 'workspacePreparationFailed';
+        failure?: TriageNewSessionFailureV1;
         reason: TriageWorkspacePreparationFailureV1['reason'];
         retryable: boolean;
     }>
-    | Readonly<{ type: 'rejected'; reason: TriageEntrySessionRejectionReasonV1 }>;
+    | Readonly<{ type: 'rejected'; reason: TriageEntrySessionRejectionReasonV1 }>
+) & Readonly<{ deliveryResult?: PluginActionResultById['session.message.send']; linkTag?: string }>;
 
 export type TriageEntrySessionDepsV1 = Readonly<{
-    collections: Pick<CorpusCollectionsV1, 'sessionLinks'>;
-    /** Source-neutral relationship owner; absent only for direct external-owner callers. */
-    linkSession?: (input: Readonly<{
+    /** The composed source/corpus relationship owner supplied by the invocation. */
+    linkSession: (input: Readonly<{
         entryRef: TriageEntryRefV1; display: TriageEntrySessionLinkDisplayV1;
         sessionId: string; sourceInstanceId?: string;
-    }>) => Promise<Readonly<{ status: 'linked' | 'failed' }>>;
+    }>) => Promise<Readonly<{ status: 'linked'; linkTag?: string } | { status: 'failed'; failure?: TriageNewSessionFailureV1 }>>;
     execute: TriageSessionActionInvokerV1;
+    onDeliveryFailure?: (detail: TriageSessionDeliveryFailureDetailV1) => void;
     /**
      * The selected source contribution's admitted preparation operation and the
      * host execution for it. Absent when nothing about the current selection can
@@ -215,7 +234,6 @@ export type TriageEntrySessionDepsV1 = Readonly<{
      * reaching for another route.
      */
     prepareReviewWorkspace?: TriageReviewWorkspacePreparationDepsV1;
-    nowMs: number;
     signal?: AbortSignal;
 }>;
 
@@ -233,95 +251,171 @@ export type TriageEntrySessionDepsV1 = Readonly<{
  * by side so a reader is never told the start failed because their prompt was
  * refused, nor told everything worked when it was.
  */
-async function linkDeliverThenOpen(
+type LinkedSessionDeliveryInput = Readonly<{
+    sessionId: SessionId;
+    serverId?: string;
+    disposition: TriageEntrySessionDispositionV1;
+    workspace: TriageEntrySessionWorkspaceFactsV1;
+    delivery?: TriageEntrySessionDeliveryRequestV1;
+    settledDelivery?: Exclude<TriageEntrySessionDeliveryOutcomeV1, 'outcomeUnknown'>;
+    finalOpen?: TriageEntrySessionFinalOpenV1;
+}>;
+
+/** Source preparation and links surround the Session owner's one destination
+ * lifecycle; initial creation and same-key creation retries share its verdict. */
+async function completeEntrySessionDestination(
     deps: TriageEntrySessionDepsV1,
-    input: Readonly<{
-        entryRef: TriageEntryRefV1;
-        display: TriageEntrySessionLinkDisplayV1;
-        sessionId: SessionId;
-        disposition: TriageEntrySessionDispositionV1;
-        workspace: TriageEntrySessionWorkspaceFactsV1;
-        delivery?: TriageEntrySessionDeliveryRequestV1;
-        settledDelivery?: TriageEntrySessionDeliveryOutcomeV1;
-        finalOpen?: TriageEntrySessionFinalOpenV1;
+    input: Omit<LinkedSessionDeliveryInput, 'sessionId' | 'disposition'> & Readonly<{
+        entryRef?: TriageEntryRefV1;
+        display?: TriageEntrySessionLinkDisplayV1;
+        destination: Readonly<{ kind: 'existing'; sessionId: SessionId; serverId?: string; disposition: TriageEntrySessionDispositionV1 }>
+            | Readonly<{ kind: 'new'; spawn: SessionSpawnInput; creationKey: string }>;
     }>,
 ): Promise<TriageEntrySessionStartResultV1> {
-    const requiredLinks: Readonly<{
+    const destination = input.destination;
+    const completed = await runSessionInputDestinationV1(destination.kind === 'existing'
+        ? { kind: 'existing', session: { sessionId: destination.sessionId, ...(destination.serverId === undefined ? {} : { serverId: destination.serverId }) } }
+        : { kind: 'new', spawn: destination.spawn }, {
+        spawn: async (spawn) => ({
+            ok: true, result: await spawnSessionInputDestinationV1({ execute: deps.execute, spawn, signal: deps.signal }),
+        }),
+        complete: (session, creation) => linkDeliverThenOpen(deps, {
+            entryRef: input.entryRef, display: input.display, workspace: input.workspace,
+            sessionId: session.sessionId, serverId: session.serverId,
+            disposition: destination.kind === 'existing' ? destination.disposition : creation!.disposition,
+            ...(input.delivery === undefined ? {} : { delivery: input.delivery }),
+            ...(input.settledDelivery === undefined ? {} : { settledDelivery: input.settledDelivery }),
+            ...(input.finalOpen === undefined ? {} : { finalOpen: input.finalOpen }),
+        }),
+    }, deps.signal);
+    if (completed.kind === 'completed') return completed.result;
+    const result = completed.result;
+    // Only a new destination reaches a native creation settlement.
+    const creationKey = destination.kind === 'new' ? destination.creationKey : undefined;
+    if (result.type === 'pending') return {
+        type: 'creationPending', creationKey: creationKey!, outcome: result.outcome, workspace: input.workspace,
+    };
+    const failure = projectSessionInputSpawnFailureV1(result);
+    // Keep the creator's public refusal for the host presenter. Native launch text stays on the Machine.
+    const spawnFailure = {
+        type: result.type, code: result.code, retryable: result.retryable, ...failure,
+        ...('agentId' in result && result.agentId !== undefined ? { agentId: result.agentId } : {}),
+        ...('incompatibleTarget' in result && result.incompatibleTarget !== undefined ? { incompatibleTarget: result.incompatibleTarget } : {}),
+        ...('reason' in result ? { reason: result.reason } : {}),
+        ...('details' in result ? { details: result.details } : {}),
+    };
+    return {
+        type: 'creationFailed', failureCode: result.code,
+        ...failure, spawnFailure, creationKey: creationKey!, workspace: input.workspace,
+        // Only the validated spawn failure receipt carries an optional committed Session ID.
+        ...('sessionId' in result && result.sessionId !== undefined ? { committedSessionId: result.sessionId as SessionId } : {}),
+    };
+}
+
+const LINK_SESSION_CONCURRENCY = 8;
+
+async function linkDeliverThenOpen(
+    deps: TriageEntrySessionDepsV1,
+    input: LinkedSessionDeliveryInput & Readonly<{
+        entryRef?: TriageEntryRefV1;
+        display?: TriageEntrySessionLinkDisplayV1;
+    }>,
+): Promise<TriageEntrySessionStartResultV1> {
+    const requiredByKey = new Map<string, Readonly<{
         entryRef: TriageEntryRefV1;
         display: TriageEntrySessionLinkDisplayV1;
-    }>[] = [{
-        entryRef: input.entryRef,
-        display: input.display,
-    }];
-    for (const candidate of input.delivery?.attachments ?? []) {
-        if (requiredLinks.some((link) => sameTriageEntryReference(link.entryRef, candidate.entryRef))) {
-            continue;
-        }
-        requiredLinks.push(candidate);
-    }
-    for (const requiredLink of requiredLinks) {
-        const linkInput = {
-            ...requiredLink,
-            sessionId: input.sessionId,
-            sourceInstanceId: input.delivery?.attachments.find((attachment) =>
-                sameTriageEntryReference(attachment.entryRef, requiredLink.entryRef))?.sourceInstanceId,
-        };
-        const link = deps.linkSession ? await deps.linkSession(linkInput) : await linkEntryToSession({
-            collections: deps.collections,
-            entryRef: requiredLink.entryRef,
-            display: requiredLink.display,
-            sessionId: input.sessionId,
-            nowMs: deps.nowMs,
-            ...(deps.signal ? { signal: deps.signal } : {}),
+    }>>();
+    const sourceInstanceByKey = new Map<string, string>();
+    const primaryKey = input.entryRef === undefined ? undefined : triageEntryRowKey(input.entryRef);
+    if (input.entryRef !== undefined && input.display !== undefined && primaryKey !== undefined) {
+        requiredByKey.set(primaryKey, {
+            entryRef: input.entryRef,
+            display: input.display,
         });
-        if (link.status !== 'linked') {
+    }
+    for (const candidate of input.delivery?.attachments ?? []) {
+        const key = triageEntryRowKey(candidate.entryRef);
+        if (candidate.sourceInstanceId !== undefined && !sourceInstanceByKey.has(key)) {
+            sourceInstanceByKey.set(key, candidate.sourceInstanceId);
+        }
+        if (!requiredByKey.has(key)) {
+            requiredByKey.set(key, candidate);
+        }
+    }
+    const requiredLinks = [...requiredByKey.entries()];
+    const results: Array<Awaited<ReturnType<NonNullable<TriageEntrySessionDepsV1['linkSession']>>> | undefined> =
+        new Array(requiredLinks.length);
+    if (requiredLinks.length > 0) {
+        let nextIndex = 0;
+        const workerCount = Math.min(LINK_SESSION_CONCURRENCY, requiredLinks.length);
+        await Promise.all(Array.from({ length: workerCount }, async () => {
+            while (nextIndex < requiredLinks.length) {
+                const currentIndex = nextIndex;
+                nextIndex += 1;
+                const [key, requiredLink] = requiredLinks[currentIndex]!;
+                const sourceInstanceId = sourceInstanceByKey.get(key);
+                results[currentIndex] = await deps.linkSession?.({
+                    ...requiredLink,
+                    sessionId: input.sessionId,
+                    ...(sourceInstanceId === undefined ? {} : { sourceInstanceId }),
+                });
+            }
+        }));
+    }
+    let linkTag: string | undefined;
+    for (let index = 0; index < requiredLinks.length; index += 1) {
+        const [key] = requiredLinks[index]!;
+        const link = results[index];
+        if (link?.status !== 'linked') {
             // No structured input is admitted until every relationship its
             // attachments require is durable. Retrying starts this idempotent
             // set again; already committed links keep their original row.
             return {
                 type: 'linkPending',
+                ...(link?.failure === undefined ? {} : { failure: link.failure }),
                 sessionId: input.sessionId,
                 disposition: input.disposition,
                 workspace: input.workspace,
                 ...(input.settledDelivery === undefined ? {} : { delivery: input.settledDelivery }),
             };
         }
+        if (primaryKey !== undefined && key === primaryKey) {
+            linkTag = link.linkTag;
+        }
     }
-    const delivery: TriageEntrySessionDeliveryOutcomeV1 = input.settledDelivery
-        ?? (input.delivery === undefined
-            ? 'notRequested'
-            : await deliverEntrySessionInput({
+    return await deliverThenOpen(deps, input, linkTag);
+}
+
+/** Every linked start/retry shares the same delivery and final-navigation decision. */
+async function deliverThenOpen(
+    deps: TriageEntrySessionDepsV1,
+    input: LinkedSessionDeliveryInput,
+    linkTag?: string,
+): Promise<TriageEntrySessionStartResultV1> {
+    const requested = input.delivery;
+    return completeSessionInputLifecycleV1({
+        context: { sessionId: input.sessionId, disposition: input.disposition, workspace: input.workspace,
+            ...(linkTag === undefined ? {} : { linkTag }) },
+        ...(input.settledDelivery === undefined ? {} : { settledDelivery: input.settledDelivery }),
+        ...(input.finalOpen === undefined ? {} : { finalOpen: input.finalOpen }),
+        ...(requested === undefined ? {} : { deliver: async () => {
+            let deliveryResult: PluginActionResultById['session.message.send'] | undefined;
+            const delivery = await deliverEntrySessionInput({
                 execute: deps.execute,
                 sessionId: input.sessionId,
-                delivery: input.delivery,
+                serverId: input.serverId,
+                delivery: requested,
+                onResult: (result) => { if (requested.returnResult === true) deliveryResult = result; },
+                ...(deps.onDeliveryFailure === undefined ? {} : { onFailure: deps.onDeliveryFailure }),
                 ...(deps.signal ? { signal: deps.signal } : {}),
-            }));
-    if (input.finalOpen !== undefined) {
-        // This is not an `openPending`: the canonical open phase has not been
-        // attempted or failed. The start owner has linked and delivered all it
-        // owns, and hands the exact linked Session back to the batch sequence
-        // that deliberately retained final navigation.
-        return {
-            type: 'linked',
-            sessionId: input.sessionId,
-            disposition: input.disposition,
-            workspace: input.workspace,
-            delivery,
-            finalOpen: input.finalOpen,
-        };
-    }
-    const opened = await openLinkedSession({
-        execute: deps.execute,
-        sessionId: input.sessionId,
-        ...(deps.signal ? { signal: deps.signal } : {}),
+            });
+            return { delivery, ...(deliveryResult === undefined ? {} : { deliveryResult }) };
+        } }),
+        open: () => openLinkedSession({ execute: deps.execute, sessionId: input.sessionId,
+            ...(input.serverId === undefined ? {} : { serverId: input.serverId }),
+            ...(deps.signal ? { signal: deps.signal } : {}),
+        }),
     });
-    return {
-        type: opened.status === 'opened' ? 'opened' : 'openPending',
-        sessionId: input.sessionId,
-        disposition: input.disposition,
-        workspace: input.workspace,
-        delivery,
-    };
 }
 
 /**
@@ -337,7 +431,7 @@ export type TriageEntrySessionPendingPhaseV1 =
         type: 'creationPending';
         creationKey: string;
         spawn: TriageSessionSpawnRequestV1;
-        directory: string;
+        directory: string | Readonly<{ kind: 'managed' }>;
         workspace: TriageEntrySessionWorkspaceFactsV1;
     }>
     | Readonly<{
@@ -368,9 +462,10 @@ export type TriageEntrySessionPendingPhaseV1 =
 export async function resumeEntrySessionStart(
     deps: TriageEntrySessionDepsV1,
     input: Readonly<{
-        entryRef: TriageEntryRefV1;
-        display: TriageEntrySessionLinkDisplayV1;
+        entryRef?: TriageEntryRefV1;
+        display?: TriageEntrySessionLinkDisplayV1;
         pending: TriageEntrySessionPendingPhaseV1;
+        serverId?: string;
         delivery?: TriageEntrySessionDeliveryRequestV1;
         orchestrate?: true;
         finalOpen?: TriageEntrySessionFinalOpenV1;
@@ -382,35 +477,13 @@ export async function resumeEntrySessionStart(
         if (input.orchestrate === true && !hasOrchestrationEntryInput(input.entryRef, delivery)) {
             return { type: 'rejected', reason: 'orchestrationRequiresNewSessionWithEntryInput' };
         }
-        const result = await deps.execute(
-            'session.spawn_new',
-            {
-                ...entrySpawnSelection(pending.spawn, input.orchestrate, delivery),
-                directory: { kind: 'path', path: pending.directory },
-                creationKey: pending.creationKey,
-            },
-            deps.signal ? { signal: deps.signal } : undefined,
-        );
-        if (result.type === 'pending') {
-            return {
-                type: 'creationPending',
-                creationKey: pending.creationKey,
-                outcome: result.outcome,
-                workspace: pending.workspace,
-            };
-        }
-        if (result.type !== 'success') {
-            return {
-                type: 'creationFailed',
-                creationKey: pending.creationKey,
-                workspace: pending.workspace,
-            };
-        }
-        return await linkDeliverThenOpen(deps, {
+        return completeEntrySessionDestination(deps, {
             entryRef: input.entryRef,
             display: input.display,
-            sessionId: result.sessionId,
-            disposition: result.disposition,
+            destination: { kind: 'new', creationKey: pending.creationKey, spawn: {
+                ...entrySpawnSelection(pending.spawn, pending.directory, input.orchestrate, delivery),
+                creationKey: pending.creationKey,
+            } },
             workspace: pending.workspace,
             ...(delivery === undefined ? {} : { delivery }),
             ...(input.finalOpen === undefined ? {} : { finalOpen: input.finalOpen }),
@@ -421,6 +494,7 @@ export async function resumeEntrySessionStart(
             entryRef: input.entryRef,
             display: input.display,
             sessionId: pending.sessionId,
+            serverId: input.serverId,
             disposition: pending.disposition,
             workspace: pending.workspace,
             ...(pending.settledDelivery === undefined
@@ -429,27 +503,15 @@ export async function resumeEntrySessionStart(
             ...(input.finalOpen === undefined ? {} : { finalOpen: input.finalOpen }),
         });
     }
-    const delivered: TriageEntrySessionDeliveryOutcomeV1 = pending.settledDelivery
-        ?? (delivery === undefined
-            ? 'notRequested'
-            : await deliverEntrySessionInput({
-                execute: deps.execute,
-                sessionId: pending.sessionId,
-                delivery,
-                ...(deps.signal ? { signal: deps.signal } : {}),
-            }));
-    const opened = await openLinkedSession({
-        execute: deps.execute,
+    return await deliverThenOpen(deps, {
         sessionId: pending.sessionId,
-        ...(deps.signal ? { signal: deps.signal } : {}),
-    });
-    return {
-        type: opened.status === 'opened' ? 'opened' : 'openPending',
-        sessionId: pending.sessionId,
+        serverId: input.serverId,
         disposition: pending.disposition,
         workspace: pending.workspace,
-        delivery: delivered,
-    };
+        ...(delivery === undefined ? {} : { delivery }),
+        ...(pending.settledDelivery === undefined ? {} : { settledDelivery: pending.settledDelivery }),
+        ...(input.finalOpen === undefined ? {} : { finalOpen: input.finalOpen }),
+    });
 }
 
 /** The one refusal each mode produces when it was sent another mode's workspace. */
@@ -472,14 +534,11 @@ const MODE_MISMATCH_REJECTION_V1 = Object.freeze({
  * selected — but they are now stated once instead of derived here from an
  * intent label and the entry's workflow subject.
  *
- * Reusing an EXISTING Session stays a reference-only affair: a start that
- * carries a workspace has a directory to create, and an existing Session
- * already has one. So there is still no existing-workspace comparison, no path
- * normalization and no mutate-before-agreement path, and an error entry still
- * cannot turn a stack frame, URL or source identity into a checkout.
+ * An existing Session may satisfy the requirement through its canonical
+ * accepted workspace projection. This never chooses or changes its directory.
  */
 function rejectionFor(
-    request: TriageEntrySessionStartRequestV1,
+    request: TriageSessionStartRequestV1,
 ): TriageEntrySessionRejectionReasonV1 | null {
     const destination = request.destination;
     if (request.orchestrate === true && (destination.kind !== 'new'
@@ -487,39 +546,47 @@ function rejectionFor(
         return 'orchestrationRequiresNewSessionWithEntryInput';
     }
     if (destination.kind === 'existing') {
-        return request.workspaceMode === 'reference_only'
-            ? null
-            : 'existingSessionRequiresReferenceOnlyMode';
+        if (request.workspaceMode === 'reference_only') return null;
+        return (destination.workspace?.kind === 'selectedProject'
+            && (request.workspaceMode === 'repository' || destination.verifiedReviewWorkspace === true))
+            || destination.workspace?.kind === 'preparedReviewWorkspace'
+            ? null : 'existingSessionRequiresReferenceOnlyMode';
     }
     const required = TRIAGE_WORKSPACE_MODE_MATERIALIZATION_V1[request.workspaceMode];
     if (destination.materialization.kind !== required) {
         return MODE_MISMATCH_REJECTION_V1[request.workspaceMode];
     }
     if (destination.materialization.kind === 'reviewWorkspace'
-        && !sameTriageEntryReference(
+        && (request.entryRef === undefined || !sameTriageEntryReference(
             request.entryRef,
             destination.materialization.request.entryRef,
-        )) {
+        ))) {
         return 'pullRequestWorkspaceEntryMismatch';
     }
     return null;
 }
 
 function hasOrchestrationEntryInput(
-    entryRef: TriageEntryRefV1,
+    entryRef: TriageEntryRefV1 | undefined,
     delivery: TriageEntrySessionDeliveryRequestV1 | undefined,
 ): boolean {
-    return delivery !== undefined && Boolean(delivery.text?.trim())
+    return entryRef !== undefined && delivery !== undefined && Boolean(delivery.text?.trim())
         && delivery.attachments.some((attachment) => sameTriageEntryReference(entryRef, attachment.entryRef));
 }
 
 /** The single spawn selection for initial creation and same-key creation retries. */
 function entrySpawnSelection(
     spawn: TriageSessionSpawnRequestV1,
+    directory: string | Readonly<{ kind: 'managed' }>,
     orchestrate: true | undefined,
     delivery: TriageEntrySessionDeliveryRequestV1 | undefined,
-): TriageSessionSpawnRequestV1 {
-    const selection = withoutProhibitedSpawnMembers(spawn);
+): SessionSpawnInput {
+    // The retained carrier is a New Session recipe, not an Action operand.
+    // Materialization supplies the real path before canonical admission and
+    // the Session owner's Section projection run for both create and rejoin.
+    const selection = projectSessionSpawnNewActionInputV2(SessionServerStartSpawnDraftV1Schema.parse({
+        ...withoutProhibitedSpawnMembers(spawn), directory: typeof directory === 'string' ? { kind: 'path', path: directory } : directory,
+    }));
     if (orchestrate !== true) return selection;
     return {
         ...selection,
@@ -569,19 +636,19 @@ async function resolveMaterialization(
 
 export async function startEntrySession(
     deps: TriageEntrySessionDepsV1,
-    request: TriageEntrySessionStartRequestV1,
+    request: TriageSessionStartRequestV1,
 ): Promise<TriageEntrySessionStartResultV1> {
     const rejection = rejectionFor(request);
     if (rejection) return { type: 'rejected', reason: rejection };
 
     const destination = request.destination;
     if (destination.kind === 'existing') {
-        return await linkDeliverThenOpen(deps, {
+        return completeEntrySessionDestination(deps, {
             entryRef: request.entryRef,
             display: request.display,
-            sessionId: destination.sessionId,
-            disposition: 'existing',
-            workspace: { kind: 'referenceOnly' },
+            destination: { kind: 'existing', sessionId: destination.sessionId,
+                ...(destination.serverId === undefined ? {} : { serverId: destination.serverId }), disposition: 'existing' },
+            workspace: destination.workspace ?? { kind: 'referenceOnly' },
             ...(request.delivery === undefined ? {} : { delivery: request.delivery }),
             ...(request.finalOpen === undefined ? {} : { finalOpen: request.finalOpen }),
         });
@@ -596,46 +663,19 @@ export async function startEntrySession(
             type: 'workspacePreparationFailed',
             reason: resolved.failure.reason,
             retryable: resolved.failure.retryable,
+            ...(resolved.failure.failure === undefined ? {} : { failure: resolved.failure.failure }),
         };
     }
 
     const workspace = materializationWorkspaceFacts(resolved.materialization);
     const spawnInput: SessionSpawnInput = {
-        ...entrySpawnSelection(destination.spawn, request.orchestrate, request.delivery),
-        directory: { kind: 'path', path: materializationDirectory(resolved.materialization) },
+        ...entrySpawnSelection(destination.spawn, materializationDirectory(resolved.materialization), request.orchestrate, request.delivery),
         creationKey: destination.creationKey,
     };
-    const result = await deps.execute(
-        'session.spawn_new',
-        spawnInput,
-        deps.signal ? { signal: deps.signal } : undefined,
-    );
-    // The generic action executor is the sole owner of the creation tag,
-    // correspondence lookup and create-versus-rejoin decision. Triage consumes
-    // its result unchanged.
-    if (result.type === 'pending') {
-        // Retry only the same request under the same key. No new key, attempt
-        // ordinal, correspondence tag or second durable pending record exists,
-        // and an exact correspondence on that retry returns `rejoined`.
-        return {
-            type: 'creationPending',
-            creationKey: destination.creationKey,
-            outcome: result.outcome,
-            workspace,
-        };
-    }
-    if (result.type !== 'success') {
-        // Every canonical error is terminal for this attempt. `creation_conflict`
-        // is opaque: no Session id is disclosed, so none is fabricated,
-        // relabelled `rejoined`, linked or opened. A new visible user action
-        // receives a new key.
-        return { type: 'creationFailed', creationKey: destination.creationKey, workspace };
-    }
-    return await linkDeliverThenOpen(deps, {
+    return completeEntrySessionDestination(deps, {
         entryRef: request.entryRef,
         display: request.display,
-        sessionId: result.sessionId,
-        disposition: result.disposition,
+        destination: { kind: 'new', creationKey: destination.creationKey, spawn: spawnInput },
         workspace,
         ...(request.delivery === undefined ? {} : { delivery: request.delivery }),
         ...(request.finalOpen === undefined ? {} : { finalOpen: request.finalOpen }),

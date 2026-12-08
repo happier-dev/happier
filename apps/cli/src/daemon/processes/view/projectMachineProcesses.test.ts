@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { MachineProcessesAnswerV1Schema } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 import type { ProcessCensusSnapshot } from '@/processes/census/processCensus';
 import { resolveProcessOwnership } from '../ownership/resolveProcessOwnership';
@@ -154,6 +154,33 @@ function metricOwners(read: ReturnType<typeof setup>) {
     return owners;
 }
 describe('process wire projection privacy', () => {
+    it('reads only the unresolved foreign display subjects of the outgoing audience', async () => {
+        const read = setup();
+        const owner = { accountId: 'owner', custodianAccountId: 'owner' };
+        const withoutNames = { ...options, requesterForOwner: (ref: Parameters<ProcessesProjectionOptions['requesterForOwner']>[0]) =>
+            ({ accountId: ref.kind === 'session' && ref.sessionId === 'guest-session' ? 'guest' : 'owner' }) };
+        const loadNames = vi.fn(async (_subjects: ReadonlySet<string>) =>
+            new Map([['guest', { accountId: 'guest', displayName: 'Guest' }]]));
+
+        const local = await projectMachineProcesses(read, { ...request, sessionId: 'owner-session' }, owner, withoutNames, loadNames);
+        expect(local.owners.map(group => group.owner)).toEqual([{ kind: 'session', sessionId: 'owner-session' }]);
+        const guest = await projectMachineProcesses(read, request, { ...owner, accountId: 'guest' }, withoutNames, loadNames);
+        expect(guest.owners.map(group => group.owner)).toEqual([{ kind: 'session', sessionId: 'guest-session' }]);
+        expect(loadNames).toHaveBeenCalledTimes(0);
+
+        const full = await projectMachineProcesses(read, request, owner, withoutNames, loadNames);
+        expect(loadNames.mock.calls).toEqual([[new Set(['guest'])]]);
+        expect(full.owners.find(group => group.requester?.accountId === 'guest')).toMatchObject({
+            requester: { accountId: 'guest', displayName: 'Guest' },
+            members: [{ pid: 30 }, { pid: 31 }],
+        });
+
+        loadNames.mockRejectedValueOnce(new Error('Home unavailable'));
+        const unavailable = await projectMachineProcesses(read, request, owner, withoutNames, loadNames);
+        expect(unavailable.owners.map(group => group.owner)).not.toContainEqual({ kind: 'session', sessionId: 'guest-session' });
+        expect(unavailable.unverifiableCount).toBe(2);
+    });
+
     it('counts ownerless unverifiable processes without exposing private fields or inventing ownership', () => {
         const read = setup();
         const snapshot = { ...read.snapshot, rows: [...read.snapshot.rows, { ...read.snapshot.rows[0], pid: 70, ppid: 1,

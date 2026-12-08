@@ -3,13 +3,15 @@ title: Install and trust
 description: Review plugin code before execution and let the daemon own installed state.
 ---
 
-`hdev plugins install` validates package and manifest facts before executing
-plugin code. In 0.3 development source, a required install review uses the
-ordinary `plugins.install` approval Artifact in the Happier Inbox, naming the
-trusted code, selected machine, executable realms, and authority or credential
-access being granted. Technical package,
-integrity, compatibility, and provenance evidence remains available in the
-details; it does not create another decision.
+In 0.3 development, press **Install & Trust** on the plugin listing in Store or
+Settings to authorize the listed plugin on the selected machines. On Browse
+cards and rows, **+** installs on the Machine named by the **Install on** control.
+That press authorizes the installation.
+The daemon validates the package and manifest before executing plugin code and
+records the approved manifest at installation. Callers that require approval
+use the ordinary `plugins.install` approval in the Happier Inbox. It names the
+code, Machine, executable realms, and authority or credential access being
+granted.
 
 ```bash
 hdev plugins install <path-or-archive>
@@ -21,6 +23,13 @@ enable/disable, update, and uninstall. A client does not import the plugin to
 pre-validate it. If the displayed package, manifest, artifact, or source facts
 change before approval is applied, the operation fails and must be reviewed
 again.
+
+Optional native review plugins in 0.3 development source declare their executable
+through the same managed-dependency installation owner. Install the plugin on
+the reviewing Machine, then explicitly install its native dependency before
+starting a review. Plugin installation does not start a review or its daemon.
+See [clawpatch](/agents/clawpatch) and [roborev](/agents/roborev)
+for their supported scopes and model-access prerequisites.
 
 ## Visibility and execution machines
 
@@ -41,9 +50,78 @@ A saved offline pin remains selected and unavailable until it
 recovers or you explicitly change it. Invocation checks the exact target again,
 including after approval.
 
-Installation administration remains machine-specific: install, installation settings,
-Secrets and Browse operate on the named administration machine. Appearing in the
+Installation administration remains machine-specific: install, installation settings
+and Secrets operate on the named administration machine. Catalog browsing is
+Account-scoped and works without choosing a Machine. In 0.3 development source,
+**Settings → Plugins → Add** opens the shared catalog picker. **Review** opens
+the exact listing, where **Install & Trust** starts the installation. Browse opens
+app-host discovery. Appearing in the
 Account's installed list does not mean a plugin is enabled, trusted or executable.
+
+In 0.3 development, installed plugin details include **Who can use it**.
+Set an Account plugin to all Projects or select specific Projects. A new
+Session in another Project shows the plugin as limited to other Projects.
+The Account admin Action `account.plugins.availability.intent.set` edits
+this choice against the current intent revision.
+
+Use **Add → Git repository** to install directly from an HTTPS Git URL and an
+optional folder within the repository. In 0.3 development source, Happier uses
+the latest stable release on GitHub or the
+default branch if none exists. Other HTTPS Git hosts use the default branch.
+Before **Review**, a client can call `plugins.git.preview` on the selected
+Machine to read the resolved revision, description, importable content counts,
+and omissions. Review resolves the current source again and shows the revision
+being approved. The selected Machine records the commit used for installation.
+
+Happier imports skills, Markdown commands and agents as skills, and supported
+MCP server declarations from Claude, Codex, Cursor, and Agent Plugins packages.
+Portable Agent Plugins packages use version 1.0.0 of the specification.
+The installation review and installed plugin details list omitted content,
+such as hooks, vendor-specific extensions, and MCP declarations that require
+unsupported configuration.
+
+### Share Happier contributions from a vendor package
+
+In 0.3 development source, add an `extensions["dev.happier"]` object to a
+vendor package's existing manifest. Use `contributes.workflows` for Happier
+[Workflow templates](/plugins/manifest/contributions#workflow-definitions) and `contributes.mcp.servers`
+for static HTTP MCP servers. Both use the same declarations as a native
+Happier manifest. Each contribution needs a distinct ID within the plugin.
+Happier reports unsupported extension keys and invalid declarations in the
+import review.
+
+For an OAuth-protected portable MCP server, add the following to the package
+manifest and keep the same server ID and URL in its regular `mcp.json`.
+
+```json
+{
+  "extensions": {
+    "dev.happier": {
+      "contributes": {
+        "mcp": {
+          "servers": [
+            {
+              "id": "review",
+              "title": "Review tools",
+              "kind": "static",
+              "transport": {
+                "kind": "http",
+                "url": "https://tools.example.com/mcp",
+                "auth": { "kind": "oauth" }
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}
+```
+
+A vendor `.mcp.json` HTTP entry with an `oauth` object also declares sign-in.
+Happier uses Connected Services to discover OAuth metadata and acquire a grant
+when the person signs in. Vendor OAuth client overrides are reported in import
+review. An HTTP declaration without OAuth continues to use anonymous access.
 
 For local authoring, use `hdev plugins dev`. The daemon owns replacement and
 validation while the author command automatically observes the source. For an
@@ -154,6 +232,11 @@ contributions or ships a new executable realm (for example a new React
 Native surface) applies without asking. What an update can ask about is the
 reach you granted: widened required host access, new Connected Account
 purposes, wider request-interceptor reach, or wider raw-credential access.
+In 0.3 development, host schema or SDK projection changes retain your approval,
+including for rollback versions. Compatibility can withdraw an unsupported
+contribution with a diagnostic while healthy plugins keep working. Changing an
+interceptor's priority alone does not ask again. If a withdrawn contribution
+carried access declarations, its next update can ask once for that access.
 **Settings -> Plugins -> Update review** decides what happens then:
 
 - **Confirm access changes** (the default) opens a delta-only decision.
@@ -162,7 +245,8 @@ purposes, wider request-interceptor reach, or wider raw-credential access.
   it; anything wider is dropped and stays off until you turn it on again.
 
 The preference belongs to your Account, so it applies to every machine you
-sign in on. It covers marketplace, npm, archive, and local path installs.
+sign in on and remains available with no administration Machine selected or
+while that Machine is offline. It covers marketplace, npm, archive, and local path installs.
 Development plugins never ask on change. The per-plugin update policy
 (`allowed` or `pinned`) still decides whether an update is allowed at all.
 
@@ -176,13 +260,36 @@ stops before anything is downloaded or reviewed and reports
 `plugin_registry_profile_required` with the exact registry origin and package,
 and the existing profile for that registry when there is one.
 
-In **Settings -> Plugins -> Discover**, such a listing is marked as needing a
-registry profile for its registry, and Install asks in place. The dialog opens the
+In the exact Plugin listing's install continuation, the daemon reports a missing
+registry profile and Install asks in place. The dialog opens the
 registry profiles for that one listing: add a profile (prefilled with the
 registry's address and the package's scope), sign in to it, and bind it to the
-listing's marketplace source. **Continue** asks the daemon again, which prepares
-the Install and Trust review or names what is still missing. **Cancel** ends the
-install with nothing downloaded.
+listing's marketplace source. **Continue** resumes the install or shows which
+registry prerequisite is still missing. **Cancel** ends the install with
+nothing downloaded.
+
+In 0.3 development, npm profiles also appear in Credentials and use the same
+Connect sheet as the publisher. Select the machine and registry profile first,
+then choose how to sign in:
+
+- **Use this Machine's npm login** uses the registry's existing token from that
+  machine's npm configuration, including the project, user, and global config
+  chain. The profile retains a reference to that configuration; it does not copy
+  the token into your Happier Account. If that machine has no matching login,
+  sign in there or choose another method.
+- **Sign in with browser** provides npm's own sign-in link. Open it, complete
+  sign-in in the browser, and keep the private Connect flow open while npm finishes.
+  Cancelling ends this attempt. The resulting credential stays with the selected
+  machine's npm profile.
+- Paste a token into the secure credential field to use an existing npm access
+  token. Do not put it in an Agent conversation or public Action input.
+
+Read the shared-machine visibility disclosure before signing in: its owner can
+inspect credentials delivered to that machine. These are machine-local npm
+profiles, with the same sign-in choices in Credentials, Connect, and the
+publication workflow. They do not create an Account-wide npm Connected Account.
+Successful sign-in does not establish permission to publish every package or to
+publish directly instead of staging for npm approval.
 
 From the terminal, add or sign in to that profile with
 `hdev plugins registry add|login`, bind it to the marketplace source when the

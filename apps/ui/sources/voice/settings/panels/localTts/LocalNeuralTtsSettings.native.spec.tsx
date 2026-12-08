@@ -9,9 +9,9 @@ import { pressTestInstanceAsync, renderScreen, waitForTestEvent } from '@/dev/te
 import { DaemonVoiceModelCatalogProvider } from '@/voice/settings/panels/modelCatalog/DaemonVoiceModelCatalogContext';
 import { DaemonVoiceInferenceModelStatusSchema, DaemonVoiceInferenceModelsListResponseSchema,
   DaemonVoiceInferenceModelsStatusResponseSchema } from '@happier-dev/protocol/daemon/voiceInference';
-import { createDeferred, createMachineFixture } from '@/dev/testkit';
-import { parseModelPackManifest } from '@happier-dev/protocol/voice/modelPacks/manifest';
-import { KOKORO_DEFAULT_TTS_PACK_ID } from '@happier-dev/protocol/voice/modelPacks/catalog';
+import { createDeferred, createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit';
+import { parseModelPackManifest } from '@happier-dev/protocol/modelPacks/manifest';
+import { KOKORO_DEFAULT_TTS_PACK_ID } from '@happier-dev/protocol/modelPacks/catalog';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 
 
@@ -33,6 +33,7 @@ vi.mock('@expo/vector-icons', () => ({
 
 // Load the real settings owner during collection; a cold graph import is not playback behavior.
 const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+const { Slider } = await import('@/components/ui/forms/Slider');
 const { SelectedDaemonModelPackRow } = await import('@/voice/settings/panels/modelCatalog/DaemonModelPackRow');
 const { LocalNeuralTtsSettings } = await import('./LocalNeuralTtsSettings.native');
 const { localNeuralTtsPreviewController } = await import('./providers/localNeural/previewLocalNeuralTts');
@@ -41,6 +42,10 @@ const { useDaemonVoiceModelCatalogState } = await import('@/voice/settings/panel
 const { t, getPreferredLanguage, setPreferredLanguageFromSettings } = await import('@/text');
 const { Alert } = await import('react-native');
 const initialLanguage = getPreferredLanguage();
+
+const searchParams = vi.hoisted(() => ({ value: {} as Record<string, string> }));
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ params: () => searchParams.value }).module);
+const { LocalNeuralTtsSettings: WebSettings } = await import('./LocalNeuralTtsSettings.web');
 
 const previewConfig = { model: 'kokoro' as const, assetId: null, voiceId: 'af_heart', speed: 1, execution: 'device' as const };
 function startActionPreview() {
@@ -100,6 +105,14 @@ describe('LocalNeuralTtsSettings (native)', () => {
     account = null;
   });
   afterAll(async () => { await boundary.disposeAudioSession(); setPreferredLanguageFromSettings(initialLanguage); });
+
+  it.each([['web', WebSettings], ['native', LocalNeuralTtsSettings]] as const)('reveals the requested voice selector on %s', async (_platform, Settings) => {
+    searchParams.value = { setting: 'voiceConversations.ttsVoiceId' };
+    const screen = await renderScreen(<Settings cfgKokoro={previewConfig} setKokoro={vi.fn()} networkTimeoutMs={1000} />);
+    expect(screen.findAll(node => typeof node.type === 'string' && node.props.nativeID === 'setting-voiceConversations.ttsVoiceId')).toHaveLength(1);
+    expect(screen.findByTestId('setting-reveal.voiceConversations.ttsVoiceId')).not.toBeNull();
+    searchParams.value = {};
+  });
 
   it('honors disabled Settings Action admission for a native picker preview press', async () => {
     const { menu, sampleButton } = await mountPreviewPicker();
@@ -263,12 +276,11 @@ describe('LocalNeuralTtsSettings (native)', () => {
       setKokoro={setKokoro}
       networkTimeoutMs={1000}
     />);
-    const speed = tree.root.findAll((node) => node.props.itemTrigger?.title === t('settingsVoice.local.kokoro.speed.title')
-      && typeof node.props.onSelect === 'function')[0];
-    expect(speed).toBeDefined();
-    expect(speed!.props.selectedId).toBe('1');
+    const speed = tree.root.findByType(Slider);
+    expect(speed.props.value).toBe(1);
     expect(setKokoro).not.toHaveBeenCalled();
-    await act(async () => { speed!.props.onSelect('1.2'); });
+    await act(async () => { speed.props.onValueChange(1.2); });
+    expect(setKokoro).toHaveBeenCalledTimes(1);
     expect(setKokoro).toHaveBeenCalledWith({ ...cfgKokoro, speed: 1.2 });
   });
 
@@ -481,7 +493,8 @@ describe('LocalNeuralTtsSettings (native)', () => {
     const accountId = account.scope.accountId;
     account.request.mockImplementation(async (url, init) => boundary.answerMachineHttpRequest(url, 'tts-machine', accountId, init)
       ?? accountHttp(url, init));
-    const machine = createMachineFixture({ id: 'tts-machine', activeAt: Date.now() });
+    const machine = createMachineFixture({ id: 'tts-machine', activeAt: Date.now(), storageMode: 'plain',
+      access: createPlainMachineRowFixture({ id: 'tts-machine', accountId }).access });
     storage.getState().applyMachines([machine], true, { sourceServerId: account.scope.serverId });
     const status = DaemonVoiceInferenceModelStatusSchema.parse({
           packId: 'acme.voice/tts-pack', pluginIdentity: { pluginId: 'acme.voice', packId: 'tts-pack' },
@@ -491,8 +504,8 @@ describe('LocalNeuralTtsSettings (native)', () => {
           defaultVoiceId: 'bright',
         });
     boundary.machineRpc.mockImplementation(async request => {
-      if (request.method === 'daemon.voiceInference.models.list') return DaemonVoiceInferenceModelsListResponseSchema.parse({ ok: true, models: [status] });
-      if (request.method === 'daemon.voiceInference.models.status') return DaemonVoiceInferenceModelsStatusResponseSchema.parse({ ok: true, models: [] });
+      if (request.method === 'daemon.inference.models.list') return DaemonVoiceInferenceModelsListResponseSchema.parse({ ok: true, models: [status] });
+      if (request.method === 'daemon.inference.models.status') return DaemonVoiceInferenceModelsStatusResponseSchema.parse({ ok: true, models: [] });
       throw new Error(`Unexpected model catalog RPC: ${request.method}`);
     });
     function DaemonSettings() {

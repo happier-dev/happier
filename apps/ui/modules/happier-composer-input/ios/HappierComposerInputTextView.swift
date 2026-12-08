@@ -22,14 +22,61 @@ private final class ComposerReferenceAccessibilityElement: UIAccessibilityElemen
   }
 }
 
-/// The native owner of token-bearing UTF-16 source offsets versus UIKit attachment offsets.
-/// User edits retain UIKit's text storage, marked text and undo history.
+// A reference tap observes alongside UITextView's own gestures. Winning exclusively would
+// stop the text interaction's tap, and a tap on the composer would never begin editing.
+final class ComposerReferenceTapDelegate: NSObject, UIGestureRecognizerDelegate {
+  func gestureRecognizer(
+    _ gestureRecognizer: UIGestureRecognizer,
+    shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+  ) -> Bool { true }
+}
+
+// Keep the delegate separate from UITextView: Keyboard Controller forwards unknown
+// delegate selectors, which must never resolve back to UIKit's text view itself.
+private final class ComposerTextViewDelegate: NSObject, UITextViewDelegate {
+  private weak var owner: HappierComposerTextView?
+
+  init(owner: HappierComposerTextView) { self.owner = owner }
+
+  func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+    owner?.textView(textView, shouldChangeTextIn: range, replacementText: text) ?? true
+  }
+
+  func textViewDidChange(_ textView: UITextView) { owner?.textViewDidChange(textView) }
+  func textViewDidChangeSelection(_ textView: UITextView) { owner?.textViewDidChangeSelection(textView) }
+  func textViewDidBeginEditing(_ textView: UITextView) { owner?.textViewDidBeginEditing(textView) }
+  func textViewDidEndEditing(_ textView: UITextView) { owner?.textViewDidEndEditing(textView) }
+  func scrollViewDidScroll(_ scrollView: UIScrollView) { owner?.scrollViewDidScroll(scrollView) }
+}
+
+/// One reference follows an effect between UIKit's undo and redo registrations.
+private final class ComposerHistoryEffect {
+  let id: Int
+  private let discard: (Int) -> Void
+
+  init(id: Int, discard: @escaping (Int) -> Void) {
+    self.id = id
+    self.discard = discard
+  }
+
+  deinit { discard(id) }
+}
+
+/// Owns token-bearing UTF-16 source offsets while UIKit retains text, marked text and undo history.
 @objc(HappierComposerTextView)
-final class HappierComposerTextView: UITextView, UITextViewDelegate, UITextDropDelegate, UIContextMenuInteractionDelegate, UIDropInteractionDelegate {
+final class HappierComposerTextView: UITextView, UITextDropDelegate, UIContextMenuInteractionDelegate, UIDropInteractionDelegate {
+  private lazy var composerDelegate = ComposerTextViewDelegate(owner: self)
+  private let referenceTapDelegate = ComposerReferenceTapDelegate()
   var acceptsAttachmentDrops = false
-  var attachmentDropScope = ""
+  var attachmentDropScope = "" {
+    didSet {
+      if oldValue != attachmentDropScope { undoManager?.removeAllActions(withTarget: self) }
+    }
+  }
   var onAttachmentDrop: (([String: Any]) -> Void)?
-  var onChange: ((String, [String: Int]) -> Void)?
+  var onPasteText: (([String: Any]) -> Void)?
+  var onChange: ((String, [String: Int], [String: Any]?) -> Void)?
+  var onHistoryDiscard: (([Int]) -> Void)?
   var onSelection: (([String: Int]) -> Void)?
   var onKeyPress: (([String: Any]) -> Void)?
   var onSubmitEditing: (([String: Any]) -> Void)?
@@ -65,6 +112,7 @@ final class HappierComposerTextView: UITextView, UITextViewDelegate, UITextDropD
     var selection: [String: Int]?
     var acknowledgedEventCount: Int?
     var isCommand: Bool
+    var historyId: Int? = nil
   }
   private var pendingDocument: DocumentUpdate?
   private var pendingPresentation = false
@@ -86,7 +134,7 @@ final class HappierComposerTextView: UITextView, UITextViewDelegate, UITextDropD
     storage.addLayoutManager(layout)
     layout.addTextContainer(container)
     super.init(frame: frame, textContainer: container)
-    delegate = self
+    delegate = composerDelegate
     textDropDelegate = self
     textDragInteraction?.isEnabled = false
     addInteraction(UIDropInteraction(delegate: self))
@@ -112,6 +160,7 @@ final class HappierComposerTextView: UITextView, UITextViewDelegate, UITextDropD
     addInteraction(UIContextMenuInteraction(delegate: self))
     let tap = UITapGestureRecognizer(target: self, action: #selector(referenceTapped(_:)))
     tap.cancelsTouchesInView = false
+    tap.delegate = referenceTapDelegate
     addGestureRecognizer(tap)
     updatePresentation()
   }
@@ -161,8 +210,9 @@ final class HappierComposerTextView: UITextView, UITextViewDelegate, UITextDropD
     }
     return bounded - delta
   }
-  func setTextAndSelection(_ value: String, selection: [String: Int], references: [[String: Any]]) {
-    admitDocument(DocumentUpdate(text: value, references: references, selection: selection, isCommand: true))
+  func setTextAndSelection(_ value: String, selection: [String: Int], references: [[String: Any]], historyId: Int? = nil) {
+    admitDocument(DocumentUpdate(text: value, references: references, selection: selection, isCommand: true,
+                                 historyId: historyId ?? selection["historyId"]))
   }
   func setControlledDocument(value: String? = nil, references: [[String: Any]]? = nil, eventCount acknowledgedEventCount: Int? = nil) {
     if let acknowledgedEventCount, acknowledgedEventCount < eventCount { return }
@@ -178,12 +228,15 @@ final class HappierComposerTextView: UITextView, UITextViewDelegate, UITextDropD
     applyDocument(update)
   }
   private func applyDocument(_ update: DocumentUpdate) {
-    let value = update.text ?? sourceText
+    let currentValue = sourceText
+    let value = update.text ?? currentValue
     let selection = update.selection ?? sourceSelection
     let referencesChanged = update.references.map { !NSArray(array: references).isEqual(to: $0) } ?? false
     if let updatedReferences = update.references { references = updatedReferences }
-    if value != sourceText { render(value, selection: selection) }
-    else if referencesChanged { updateReferencePresentation(selection: selection) }
+    if value != currentValue || update.historyId != nil {
+      if !update.isCommand { undoManager?.removeAllActions(withTarget: self) }
+      render(value, selection: selection, recordUndo: update.isCommand, historyId: update.historyId)
+    } else if referencesChanged { updateReferencePresentation(selection: selection) }
     else if update.selection != nil { setSourceSelection(selection) }
     if update.text != nil { lastEmittedText = value }
   }
@@ -221,7 +274,7 @@ final class HappierComposerTextView: UITextView, UITextViewDelegate, UITextDropD
     selectedRange = NSRange(location: lower, length: upper - lower)
     updateSelectionPresentation()
   }
-  private func render(_ value: String, selection: [String: Int]) {
+  private func render(_ value: String, selection: [String: Int], recordUndo: Bool = false, historyId: Int? = nil) {
     guard !rendering else { return }
     rendering = true
     let source = value as NSString
@@ -242,7 +295,15 @@ final class HappierComposerTextView: UITextView, UITextViewDelegate, UITextDropD
       attributed.replaceCharacters(in: range, with: NSAttributedString(attachment: attachment))
     }
     let scroll = contentOffset
-    attributedText = attributed
+    if recordUndo {
+      let effect = historyId.map { id in
+        ComposerHistoryEffect(id: id) { [weak self] discardedId in self?.onHistoryDiscard?([discardedId]) }
+      }
+      registerCommandUndo(effect: effect)
+      textStorage.setAttributedString(attributed)
+    } else {
+      attributedText = attributed
+    }
     typingAttributes = baseAttributes()
     rendering = false
     setSourceSelection(selection)
@@ -250,6 +311,20 @@ final class HappierComposerTextView: UITextView, UITextViewDelegate, UITextDropD
     setContentOffset(scroll, animated: false)
     updatePlaceholder()
     setNeedsLayout()
+  }
+  private func registerCommandUndo(effect: ComposerHistoryEffect?, direction: String = "undo") {
+    guard let undoManager else { return }
+    let before = NSAttributedString(attributedString: textStorage)
+    let selection = selectedRange
+    undoManager.registerUndo(withTarget: self) { input in
+      input.registerCommandUndo(effect: effect, direction: direction == "undo" ? "redo" : "undo")
+      input.rendering = true
+      input.textStorage.setAttributedString(before)
+      input.selectedRange = selection
+      input.typingAttributes = input.baseAttributes()
+      input.rendering = false
+      input.publishChange(history: effect.map { ["id": $0.id, "direction": direction] })
+    }
   }
   override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
     super.setMarkedText(markedText, selectedRange: selectedRange)
@@ -297,9 +372,16 @@ final class HappierComposerTextView: UITextView, UITextViewDelegate, UITextDropD
     return true
   }
   func textViewDidChange(_ textView: UITextView) {
+    publishChange()
+  }
+  private func publishChange(history: [String: Any]? = nil) {
     guard !rendering else { return }
     let value = sourceText
-    if value != lastEmittedText { lastEmittedText = value; eventCount += 1; onChange?(value, sourceSelection) }
+    if value != lastEmittedText || history != nil {
+      lastEmittedText = value
+      eventCount += 1
+      onChange?(value, sourceSelection, history)
+    }
     updatePlaceholder()
     if markedTextRange == nil { flushDeferredUpdates(); applyDecorations() }
     updateSelectionPresentation()
@@ -367,7 +449,8 @@ final class HappierComposerTextView: UITextView, UITextViewDelegate, UITextDropD
   }
   override func paste(_ sender: Any?) {
     guard isEditable, let plain = readClipboardText() else { return }
-    insertText(plain)
+    if markedTextRange != nil { unmarkText() }
+    onPasteText?(["text": plain, "range": sourceSelection])
   }
   override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
     if action == #selector(paste(_:)) { return isEditable && clipboardHasText() }
@@ -536,14 +619,17 @@ final class HappierComposerTextView: UITextView, UITextViewDelegate, UITextDropD
     font = UIFontMetrics(forTextStyle: .body).scaledFont(for: authored, compatibleWith: traitCollection)
     textColor = ink("text"); tintColor = ink("selection", fallback: .systemBlue)
     dropCaret.backgroundColor = tintColor
-    placeholderLabel.font = font; placeholderLabel.textColor = ink("placeholder", fallback: .placeholderText)
     textStorage.addAttributes(baseAttributes(), range: fullRange)
     typingAttributes = baseAttributes()
     remeasureChips()
     applyDecorations(); updatePlaceholder(); setNeedsLayout()
   }
   private func updatePlaceholder() {
-    placeholderLabel.text = placeholder; placeholderLabel.isHidden = textStorage.length > 0
+    // The typed line's own attributes (its line height included), so the first typed glyph lands where the
+    // placeholder's did and nothing shifts when typing replaces it.
+    var attributes = baseAttributes(); attributes[.foregroundColor] = ink("placeholder", fallback: .placeholderText)
+    placeholderLabel.attributedText = NSAttributedString(string: placeholder, attributes: attributes)
+    placeholderLabel.isHidden = textStorage.length > 0
     let available = max(0, bounds.width - textContainerInset.left - textContainerInset.right)
     let size = placeholderLabel.sizeThatFits(CGSize(width: available, height: .greatestFiniteMagnitude))
     placeholderLabel.frame = CGRect(x: textContainerInset.left, y: textContainerInset.top, width: available, height: size.height)

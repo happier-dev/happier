@@ -1,14 +1,22 @@
+import { captureSqliteTransactionModes } from "@/testkit/observeSqliteRequests";
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { plainPrivateLabel, storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
 import { queryTeamCredentialUsage } from './resourceUsage';
 import { removeTeamMemberForActorInTx } from '../memberships/memberAdministration';
 import { recordTeamCredentialDirectDeliveryActivityInTx } from './resourceActivity';
-import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
-import { TeamCredentialUsageQueryInputV1Schema } from '@happier-dev/protocol/teams';
+import {
+  openPrivateLabelV1,
+  PrivateLabelStoredV1Schema,
+  serializePrivateLabelStoredV1,
+} from '@happier-dev/protocol/crypto/privateLabelV1';
+import { buildTeamCredentialUsageExportFromRecipientProjectionV1, TeamCredentialUsageQueryResultV1Schema } from '@happier-dev/protocol/teams';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { UsageFileResultSchema } from '@happier-dev/protocol/usage/usageExport';
+import { resolveEffectiveUsageCostUsd } from '@happier-dev/protocol/usage/usageCostFacts';
 
 const TEST_AUTHENTICATION = {
   env: process.env,
@@ -21,7 +29,131 @@ describe('Team credential resource usage query', () => {
   beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'team-resource-usage-' }); }, 120_000);
   afterAll(async () => { await harness?.close(); });
 
-  it('uses the same real Home resource authority for export, including restricted-Team and outsider refusal', async () => {
+  it.each(['auto', 'reported', 'estimated', 'api_equivalent'] as const)(
+    'publishes an empty recorded population as zero in %s mode without inventing observation coverage', async costMode => {
+      const manager = await db.account.create({ data: { encryptionMode: 'plain' } });
+      const team = await db.team.create({ data: { name: randomUUID() } });
+      await db.teamMembership.create({ data: { teamId: team.id, accountId: manager.id, role: 'admin' } });
+      const resource = await db.teamCredentialResource.create({ data: {
+        teamId: team.id, custodianAccountId: manager.id, displayName: 'Empty usage',
+        disclosureCeiling: 'brokered_only', sessionUsePolicy: 'personal_allowed', sourceBindingJson: '{}',
+        allMembersDeliveryMode: 'brokered',
+      } });
+      const { result, readSnapshots, writeTransactions } = await captureSqliteTransactionModes('UsageEvent', () =>
+        queryTeamCredentialUsage(manager.id, {
+          resourceId: resource.id, startMs: 0, endMs: Date.now(), granularity: 'day', costMode, breakdown: 'model',
+        }, TEST_AUTHENTICATION));
+      expect({ readSnapshots, writeTransactions }).toEqual({ readSnapshots: 1, writeTransactions: 0 });
+      if ('ok' in result) throw new Error(`Usage refused: ${result.error}`);
+      const transported = TeamCredentialUsageQueryResultV1Schema.parse(JSON.parse(JSON.stringify(result)));
+      expect(transported.totals).toMatchObject({ eventCount: 0, requestCount: 0,
+        tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        cost: { reportedUsd: 0, estimatedUsd: 0, invoiceUsd: 0, costSource: 'none' } });
+      expect(resolveEffectiveUsageCostUsd(transported.totals.cost, costMode)).toBe(0);
+      expect(transported.series).toEqual([]);
+      expect(transported.breakdown).toEqual([]);
+      expect(transported.coverage).toMatchObject({ requestAdmissionCount: 0, agentObservationCount: 0,
+        externalTerminalObservationCount: 0, directRecordedUseOnly: false, requestCountCoverage: 'complete',
+        tokenCoverage: 'unavailable', costCoverage: 'unavailable' });
+    },
+  );
+
+  it('preserves nonempty missing measurements and known zero while summing recorded requests', async () => {
+    const manager = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const team = await db.team.create({ data: { name: randomUUID() } });
+    await db.teamMembership.create({ data: { teamId: team.id, accountId: manager.id, role: 'admin' } });
+    const resource = await db.teamCredentialResource.create({ data: {
+      teamId: team.id, custodianAccountId: manager.id, displayName: 'Nullable usage',
+      disclosureCeiling: 'brokered_only', sessionUsePolicy: 'personal_allowed', sourceBindingJson: '{}',
+      allMembersDeliveryMode: 'brokered',
+    } });
+    const at = Date.now();
+    const base = { accountId: manager.id, agentId: 'codex', source: 'codex_app_server', scope: 'turn_delta',
+      teamCredentialResourceId: resource.id, teamCredentialActorAccountId: manager.id, credentialDeliveryMode: 'brokered' };
+    await db.usageEvent.create({ data: { ...base, observedAt: new Date(at), requestCount: 2 } });
+    const query = { resourceId: resource.id, startMs: at, endMs: at, granularity: 'day', costMode: 'auto' } as const;
+    const unknown = await queryTeamCredentialUsage(manager.id, query, TEST_AUTHENTICATION);
+    if ('ok' in unknown) throw new Error(`Usage refused: ${unknown.error}`);
+    expect(unknown.totals).toMatchObject({ eventCount: 1, requestCount: 2,
+      tokens: { total: null, input: null, output: null }, cost: { reportedUsd: null, estimatedUsd: null } });
+    expect(resolveEffectiveUsageCostUsd(unknown.totals.cost, 'auto')).toBeNull();
+    await db.usageEvent.create({ data: { ...base, observedAt: new Date(at + 1), requestCount: 3,
+      inputTokens: 0, outputTokens: 0, reasoningTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0,
+      reportedCostUsd: 0, estimatedCostUsd: 0, invoiceCostUsd: 0, costSource: 'provider_reported' } });
+    const known = await queryTeamCredentialUsage(manager.id, { ...query, startMs: at + 1, endMs: at + 1 }, TEST_AUTHENTICATION);
+    if ('ok' in known) throw new Error(`Usage refused: ${known.error}`);
+    expect(known.totals).toMatchObject({ eventCount: 1, requestCount: 3, tokens: { total: 0 }, cost: { reportedUsd: 0 } });
+    const mixed = await queryTeamCredentialUsage(manager.id, { ...query, endMs: at + 1 }, TEST_AUTHENTICATION);
+    if ('ok' in mixed) throw new Error(`Usage refused: ${mixed.error}`);
+    expect(mixed.totals).toMatchObject({ eventCount: 2, requestCount: 5, tokens: { total: 0 }, cost: { reportedUsd: 0 } });
+  });
+
+  it('ranks resource breakdowns by conserved measured token totals', async () => {
+    const manager = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const team = await db.team.create({ data: { name: randomUUID() } });
+    await db.teamMembership.create({ data: { teamId: team.id, accountId: manager.id, role: 'admin' } });
+    const resource = await db.teamCredentialResource.create({ data: {
+      teamId: team.id, custodianAccountId: manager.id, displayName: 'Measured usage',
+      disclosureCeiling: 'brokered_only', sessionUsePolicy: 'personal_allowed', sourceBindingJson: '{}',
+      allMembersDeliveryMode: 'brokered',
+    } });
+    const at = Date.now();
+    const base = { accountId: manager.id, observedAt: new Date(at), agentId: 'codex', source: 'codex_app_server', scope: 'turn_delta',
+      teamCredentialResourceId: resource.id, teamCredentialActorAccountId: manager.id, credentialDeliveryMode: 'brokered' };
+    await db.usageEvent.createMany({ data: [
+      { ...base, modelId: 'parts', inputTokens: 100 },
+      { ...base, modelId: 'mixed', inputTokens: 70 },
+      { ...base, modelId: 'mixed', totalTokens: 40 },
+      { ...base, modelId: 'reported', totalTokens: 80 },
+      { ...base, modelId: 'zero', inputTokens: 1000, totalTokens: 0 },
+      { ...base, modelId: 'unknown' },
+    ] });
+    const result = await queryTeamCredentialUsage(manager.id, {
+      resourceId: resource.id, startMs: at, endMs: at, granularity: 'day', costMode: 'auto', breakdown: 'model',
+    }, TEST_AUTHENTICATION);
+    if ('ok' in result) throw new Error(`Usage refused: ${result.error}`);
+    expect(result.breakdown?.map(entry => entry.key)).toEqual(['mixed', 'parts', 'reported', 'zero', 'unknown']);
+    expect(result.breakdown?.[0]?.totals.tokens).toMatchObject({ total: 40, measured: { total: 110, fromParts: true } });
+  });
+
+  it('keeps incomplete finite publications unavailable to recipients while preserving owner and complete-share attribution', async () => {
+    const manager = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const team = await db.team.create({ data: { name: randomUUID() } });
+    await db.teamMembership.create({ data: { teamId: team.id, accountId: manager.id, role: 'admin' } });
+    const resource = await db.teamCredentialResource.create({ data: {
+      teamId: team.id, custodianAccountId: manager.id, displayName: 'Finite publications',
+      disclosureCeiling: 'brokered_only', sessionUsePolicy: 'personal_allowed', sourceBindingJson: '{}',
+      allMembersDeliveryMode: 'brokered',
+    } });
+    const observedAt = new Date();
+    const sessions = [];
+    for (const [accountId, publicationId] of [[owner.id, '   '], [owner.id, 'complete-publication'], [manager.id, '   ']] as const) {
+      const session = await db.session.create({ data: {
+        accountId, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain',
+        currentStorageState: 'snapshot_complete', seq: 1, materializationPublicationId: publicationId,
+        materializedThroughSourceAt: BigInt(observedAt.getTime()), publishedThroughServerSeq: 1,
+      } });
+      sessions.push(session);
+      if (accountId !== manager.id) await db.sessionGrant.create({ data: { principalKind: 'account',
+        sessionId: session.id, createdByAccountId: owner.id, accountId: manager.id, accessLevel: 'view',
+      } });
+      await db.usageEvent.create({ data: {
+        accountId: manager.id, sessionId: session.id, observedAt, agentId: 'codex', source: 'codex_app_server',
+        scope: 'turn_delta', totalTokens: 1, teamCredentialResourceId: resource.id,
+        teamCredentialActorAccountId: manager.id, credentialDeliveryMode: 'brokered',
+      } });
+    }
+    const result = await queryTeamCredentialUsage(manager.id, {
+      resourceId: resource.id, startMs: observedAt.getTime(), endMs: observedAt.getTime(),
+      granularity: 'day', costMode: 'auto', breakdown: 'session',
+    }, TEST_AUTHENTICATION);
+    if ('ok' in result) throw new Error(`Usage refused: ${result.error}`);
+    expect(result.totals.tokens.total).toBe(3);
+    expect(result.breakdown?.map(row => row.key).sort()).toEqual(['unavailable_session', sessions[1]!.id, sessions[2]!.id].sort());
+  });
+
+  it('projects an admitted resource label through the strict usage wire into the local export', async () => {
     const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
     const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
     const team = await db.team.create({ data: { name: 'Export authority', authenticationPolicy: {
@@ -29,23 +161,32 @@ describe('Team credential resource usage query', () => {
     } } });
     await db.teamMembership.create({ data: { teamId: team.id, accountId: custodian.id, role: 'admin' } });
     const resource = await db.teamCredentialResource.create({ data: { teamId: team.id,
-      custodianAccountId: custodian.id, displayName: 'Shared model', disclosureCeiling: 'brokered_only',
+      custodianAccountId: custodian.id,
+      displayName: serializePrivateLabelStoredV1(PrivateLabelStoredV1Schema.parse({
+        content: { t: 'plain', v: 'Shared model' }, recipients: [],
+      })),
+      disclosureCeiling: 'brokered_only',
       sessionUsePolicy: 'personal_allowed', sourceBindingJson: '{}', allMembersDeliveryMode: 'brokered' } });
     const query = { resourceId: resource.id, startMs: 0, endMs: Date.now(), granularity: 'day', costMode: 'auto' } as const;
-    const executorFor = (actorId: string) => createActionExecutor({ homeDomainAction: async ({ input }) => {
-      // This adapts the genuine Home query/HTTP result boundary; authorization and database reads stay real.
-      const value = await queryTeamCredentialUsage(actorId, TeamCredentialUsageQueryInputV1Schema.parse(input), TEST_AUTHENTICATION);
-      return 'ok' in value ? { ok: false, errorCode: value.error, error: value.error } : value;
-    } } as ActionExecutorDeps);
-    const request = { query, resourceName: 'Shared model' };
-    expect(await executorFor(custodian.id).execute('teams.credentials.usage.export', request, { surface: 'cli' }))
-      .toMatchObject({ ok: false, errorCode: 'team_authentication_required' });
+    expect(await queryTeamCredentialUsage(custodian.id, query, TEST_AUTHENTICATION))
+      .toMatchObject({ ok: false, error: 'team_authentication_required' });
     await db.team.update({ where: { id: team.id }, data: { authenticationPolicy: null } });
-    const exported = await executorFor(custodian.id).execute('teams.credentials.usage.export', request, { surface: 'cli' });
-    expect(exported.ok).toBe(true);
-    if (exported.ok) expect(UsageFileResultSchema.parse(exported.result).mediaType).toBe('text/csv');
-    expect(await executorFor(outsider.id).execute('teams.credentials.usage.export', request, { surface: 'cli' }))
-      .toMatchObject({ ok: false, errorCode: 'not_found_or_not_visible' });
+    const admitted = await queryTeamCredentialUsage(custodian.id, query, TEST_AUTHENTICATION);
+    if ('ok' in admitted) throw new Error(`Usage refused: ${admitted.error}`);
+    const transported = TeamCredentialUsageQueryResultV1Schema.parse(JSON.parse(JSON.stringify(admitted)));
+    expect(transported.resourceDisplayName).toEqual({
+      content: { t: 'plain', v: 'Shared model' }, recipientEnvelope: null,
+    });
+    const exported = await buildTeamCredentialUsageExportFromRecipientProjectionV1({
+      input: { query },
+      readPage: async () => transported,
+      openLabel: async ({ binding, label }) => openPrivateLabelV1({ binding, label, readPolicy: { kind: 'team-resource' } }),
+    });
+    if ('ok' in exported) throw new Error(`Usage export refused: ${exported.error}`);
+    const file = UsageFileResultSchema.parse(exported);
+    expect(new TextDecoder().decode(decodeBase64(file.base64))).toContain('Shared model');
+    expect(await queryTeamCredentialUsage(outsider.id, query, TEST_AUTHENTICATION))
+      .toMatchObject({ ok: false, error: 'not_found_or_not_visible' });
   });
 
   it('requires restricted-Team qualification from a current source custodian before usage disclosure', async () => {
@@ -87,7 +228,7 @@ describe('Team credential resource usage query', () => {
       { teamId: team.id, accountId: manager.id, role: 'admin' },
       { teamId: team.id, accountId: other.id, role: 'member' },
     ] });
-    const group = await db.teamGroup.create({ data: { teamId: team.id, name: 'Builders', nameKey: 'builders' } });
+    const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel('Builders') } });
     await db.teamGroupMembership.create({ data: { teamId: team.id, teamGroupId: group.id, teamMembershipId: actorMembership.id, nativeContribution: true } });
     const resource = await db.teamCredentialResource.create({ data: {
       id: 'usage-resource', teamId: team.id, custodianAccountId: manager.id, displayName: 'Provider',
@@ -221,7 +362,7 @@ describe('Team credential resource usage query', () => {
     if ('ok' in result) throw new Error('expected usage result');
     expect(result.totals).toMatchObject({
       requestCount: 1,
-      tokens: { total: 0 },
+      tokens: { total: null },
       cost: { costSource: 'none' },
     });
     expect(result.totals.cost.effectiveUsd).toBeUndefined();
@@ -429,7 +570,7 @@ describe('Team credential resource usage query', () => {
     // The retained disclosure witness the recipient-material read writes on a
     // real first direct open — long before the queried range.
     await inTx((tx) => recordTeamCredentialDirectDeliveryActivityInTx(tx, {
-      teamId: team.id, resourceId: onceDisclosed.id, recipientAccountId: member.id, subjectDisplayName: 'Member',
+      teamId: team.id, resourceId: onceDisclosed.id, recipientAccountId: member.id, subjectDisplayName: plainPrivateLabel('Member'),
     }));
     const observedAt = new Date();
     await db.usageEvent.create({ data: {
@@ -545,7 +686,7 @@ describe('Team credential resource usage query', () => {
     const team = await db.team.create({ data: { name: 'Group token usage team' } });
     const actorMembership = await db.teamMembership.create({ data: { teamId: team.id, accountId: actor.id, role: 'member' } });
     await db.teamMembership.create({ data: { teamId: team.id, accountId: manager.id, role: 'admin' } });
-    const group = await db.teamGroup.create({ data: { teamId: team.id, name: 'Builders', nameKey: 'builders' } });
+    const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel('Builders') } });
     await db.teamGroupMembership.create({ data: {
       teamId: team.id, teamGroupId: group.id, teamMembershipId: actorMembership.id, nativeContribution: true,
     } });
@@ -633,7 +774,7 @@ describe('Team credential resource usage query', () => {
       disclosureCeiling: 'brokered_only', sessionUsePolicy: 'personal_allowed', sourceBindingJson: '{}', allMembersDeliveryMode: 'brokered',
     } });
     const externalKey = await db.teamCredentialExternalApiKey.create({ data: {
-      resourceId: resource.id, teamMembershipId: actorMembership.id, label: 'CI runner',
+      resourceId: resource.id, teamMembershipId: actorMembership.id, label: storedPlainPrivateLabel('CI runner'),
       displayPrefix: 'hapek_v1_abcd1234', secretDigest: 'digest',
     } });
     const observedAt = new Date();
@@ -661,7 +802,10 @@ describe('Team credential resource usage query', () => {
     const keyView = await queryTeamCredentialUsage(manager.id, { resourceId: resource.id, ...range, breakdown: 'external_api_key' }, TEST_AUTHENTICATION);
     if ('ok' in keyView) throw new Error('expected manager usage result');
     expect(keyView.breakdown).toEqual(expect.arrayContaining([
-      expect.objectContaining({ key: externalKey.id, label: 'CI runner' }),
+      expect.objectContaining({
+        key: externalKey.id,
+        privateLabel: { content: { t: 'plain', v: 'CI runner' }, recipientEnvelope: null },
+      }),
     ]));
 
     const managerSourceView = await queryTeamCredentialUsage(manager.id, { resourceId: resource.id, ...range, breakdown: 'source_member' }, TEST_AUTHENTICATION);
@@ -717,7 +861,7 @@ describe('Team credential resource usage query', () => {
     const managerView = await queryTeamCredentialUsage(manager.id, { resourceId: resource.id, ...range }, TEST_AUTHENTICATION);
     expect('ok' in managerView).toBe(false);
   });
-  it('sums best-available monetary contributions while strict modes refuse an incompletely priced population', async () => {
+  it('sums known monetary contributions while strict modes retain their known subtotals', async () => {
     const manager = await db.account.create({ data: { encryptionMode: 'plain' } });
     const team = await db.team.create({ data: { name: 'Mixed provenance team' } });
     await db.teamMembership.create({ data: { teamId: team.id, accountId: manager.id, role: 'admin' } });
@@ -761,11 +905,11 @@ describe('Team credential resource usage query', () => {
     const reportedOnly = await queryTeamCredentialUsage(manager.id, { ...input, costMode: 'reported' }, TEST_AUTHENTICATION);
     if ('ok' in reportedOnly) throw new Error('expected usage result');
     expect(reportedOnly.totals.cost.reportedUsd).toBe(2);
-    expect(reportedOnly.totals.cost.effectiveUsd).toBeUndefined();
+    expect(reportedOnly.totals.cost.effectiveUsd).toBe(2);
     const estimatedOnly = await queryTeamCredentialUsage(manager.id, { ...input, costMode: 'estimated' }, TEST_AUTHENTICATION);
     if ('ok' in estimatedOnly) throw new Error('expected usage result');
     expect(estimatedOnly.totals.cost.estimatedUsd).toBe(3);
-    expect(estimatedOnly.totals.cost.effectiveUsd).toBeUndefined();
+    expect(estimatedOnly.totals.cost.effectiveUsd).toBe(3);
 
     const invoiceResource = await db.teamCredentialResource.create({ data: {
       id: 'usage-invoice-provenance-resource', teamId: team.id, custodianAccountId: manager.id,
@@ -780,6 +924,43 @@ describe('Team credential resource usage query', () => {
     if ('ok' in invoiceView) throw new Error('expected usage result');
     expect(invoiceView.totals.cost).toMatchObject({ invoiceUsd: 1, reportedUsd: 2, costSource: 'none' });
     expect(invoiceView.totals.cost.effectiveUsd).toBe(3);
+  });
+
+  it('resolves reported-total overlap only inside the selected contribution population', async () => {
+    const manager = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const team = await db.team.create({ data: { name: randomUUID() } });
+    await db.teamMembership.create({ data: { teamId: team.id, accountId: manager.id, role: 'admin' } });
+    const resource = await db.teamCredentialResource.create({ data: {
+      teamId: team.id, custodianAccountId: manager.id, displayName: 'Scoped reported total',
+      disclosureCeiling: 'brokered_only', sessionUsePolicy: 'personal_allowed', sourceBindingJson: '{}',
+      allMembersDeliveryMode: 'brokered',
+    } });
+    const session = await db.session.create({ data: {
+      accountId: manager.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain',
+    } });
+    const at = Date.now();
+    const base = { accountId: manager.id, sessionId: session.id, agentId: 'codex', source: 'codex_app_server',
+      teamCredentialResourceId: resource.id, teamCredentialActorAccountId: manager.id, credentialDeliveryMode: 'brokered' };
+    await db.usageEvent.create({ data: { ...base, observedAt: new Date(at), scope: 'turn_delta',
+      inputTokens: 10, totalTokens: 10, estimatedCostUsd: 3, costSource: 'pricing_estimate', machineId: 'estimated-worker' } });
+    await db.usageEvent.create({ data: { ...base, observedAt: new Date(at + 1), scope: 'session_snapshot', isCumulative: true,
+      inputTokens: 15, totalTokens: 15, reportedCostUsd: 2, costSource: 'provider_reported', machineId: 'report-worker' } });
+    const input = { resourceId: resource.id, startMs: at, endMs: at + 1,
+      granularity: 'day', costMode: 'auto', breakdown: 'worker_machine' } as const;
+    const whole = await queryTeamCredentialUsage(manager.id, input, TEST_AUTHENTICATION);
+    if ('ok' in whole) throw new Error(`Usage refused: ${whole.error}`);
+    expect(whole.totals).toMatchObject({ eventCount: 2, tokens: { total: 15 }, cost: { reportedUsd: 2, estimatedUsd: 3 } });
+    expect(resolveEffectiveUsageCostUsd(whole.totals.cost, 'auto')).toBe(2);
+    expect(resolveEffectiveUsageCostUsd(whole.series[0]!.totals.cost, 'auto')).toBe(2);
+    // A covered fallback is not a separately selected charge in a partial breakdown.
+    expect(resolveEffectiveUsageCostUsd(whole.breakdown!.find(row => row.key === 'estimated-worker')!.totals.cost, 'auto')).toBeNull();
+    expect(resolveEffectiveUsageCostUsd(whole.breakdown!.find(row => row.key === 'report-worker')!.totals.cost, 'auto')).toBeNull();
+    const reportOnly = await queryTeamCredentialUsage(manager.id, { ...input, startMs: at + 1 }, TEST_AUTHENTICATION);
+    if ('ok' in reportOnly) throw new Error(`Usage refused: ${reportOnly.error}`);
+    expect(resolveEffectiveUsageCostUsd(reportOnly.totals.cost, 'auto')).toBeNull();
+    const estimateOnly = await queryTeamCredentialUsage(manager.id, { ...input, endMs: at }, TEST_AUTHENTICATION);
+    if ('ok' in estimateOnly) throw new Error(`Usage refused: ${estimateOnly.error}`);
+    expect(resolveEffectiveUsageCostUsd(estimateOnly.totals.cost, 'auto')).toBe(3);
   });
 
   it.each([

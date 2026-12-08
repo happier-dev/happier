@@ -1,6 +1,13 @@
+import { buildTeamCredentialModelPickerSections, retainedTeamModelUnavailableReason } from "@/components/sessions/modelPicker/buildTeamCredentialModelPickerSections";
+import { MachineRowMark } from '@/components/sessions/new/components/machineSelection/MachineSelectionRowAccessory';
+import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
+import { buildExistingSessionModeActionInput, buildExistingSessionConfigOptionActionInput, buildExistingSessionModelActionInput } from '@happier-dev/protocol/sessions/authoring/existingSessionActionInputs';
+import { isSessionModelRefSourceBound, projectSessionModelSelectionV2ToV1, type PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
+import { followSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import type { SessionSurfacePresenceSignal } from '@/components/sessions/shell/sessionSurfacePresence';
+import { resolveSessionContinuationDaemonGeneration } from '@/components/sessions/agentPicker/resolveSessionAgentContinuationEligibility';
 import { providerDeclarationContext } from '@/providers/catalog/accountProviderDeclarations';
-import { resolveSessionAutoResumeAdmissionV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
-import { readRuntimeDescriptorV1FromMetadata } from "@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat";
+import type { PromptPickerOpenRequest } from '@/components/sessions/agentInput/commandMenu/promptPickerActionPort';
 import type { CliAuthStatusData } from "@/sync/api/capabilities/capabilitiesProtocol";
 import { createStoredReadSchema } from "@happier-dev/protocol/json/storedReadSchema";
 import { resolveEffectiveApiTokenPermissionModeV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
@@ -9,32 +16,41 @@ import { applySavedScmDiffSummaryResult, getScmDiffSummaryState } from "@/sync/o
 import { isEmbedWindowContext } from "@/embed/isEmbedWindowContext";
 import { SessionModelDiscoveryDetail, type SessionModelDiscoveryContext } from "@/components/sessions/modelPicker/SessionModelDiscoveryDetail";
 import { getActiveServerAccountScope, selectActiveServerAccountScopeForServer } from "@/sync/domains/scope/activeServerAccountScope";
-import { createWorkflowRunRoute } from "@/sync/domains/workflows/workflowRunRoute";
-import { getPromptLibraryCatalogValue } from "@/sync/store/settings/promptLibraryCatalogSnapshot";
-import { refreshPromptLibraryCatalog } from "@/sync/engine/settings/promptLibraryCatalogEngine";
+import { createWorkflowInvocationRoute, createWorkflowRunRoute } from "@/sync/domains/workflows/workflowRunRoute";
+import { readCurrentPromptLibraryCatalogValue } from "@/sync/engine/settings/promptLibraryCatalogEngine";
 import { areServerAccountScopesEqual } from "@/sync/domains/scope/serverAccountScope";
 import { mergeOptionPickerProbes } from "@/components/sessions/pickers/mergeOptionPickerProbes";
-import { resolveNewSessionOperationalBackendTarget, resolveNewSessionModelCapabilityProbeContext } from "@/components/sessions/new/modules/newSessionCapabilityProbeContext";
-import { readSessionConnectedServiceBindings } from "@/sync/domains/connectedServices/readSessionConnectedServiceBindings";
+import { buildSessionModelDiscoveryContext } from "@/sync/ops/sessionModelDiscovery";
 import type { SessionModelOptionsContext } from "@/sync/domains/models/modelOptions";
 import { PendingNavigationPill } from "@/components/sessions/pendingNavigation/PendingNavigationPill";
 import { PendingNavigationSettledNotice } from "@/components/sessions/pendingNavigation/PendingNavigationSettledNotice";
 import { normalizeSessionAddress, type SessionAddress } from "@/sync/domains/session/sessionAddress";
 import { resolveWorkspaceTargetForSession } from "@/sync/domains/session/resolveWorkspaceTargetForSession";
 import type { AgentInputSendOptions } from "@/components/sessions/agentInput";
+import { buildSessionPermissionChoiceActionAnswer, getSessionPermissionChoiceKind, resolveSessionPermissionChoices, selectSessionPermissionChoiceForDecision } from '@/sync/ops/sessionPermissionChoices';
+import { resolveSessionPermissionBehavior } from '@/sync/ops/sessionPermissionAnswers';
+import { isPermissionAnswerUnconfirmed, markPermissionAnswerUnconfirmed, permissionAnswerRequestKey, readPermissionActionDisposition } from '@/components/tools/shell/permissions/permissionActionFailure';
+import { formatPermissionRequestDisplayHeadline, resolveRequestToolLabel } from '@/components/tools/shell/permissions/presentation/permissionRequestDisplaySummary';
+import { markTranscriptPromptAnswered } from '@/components/tools/shell/permissions/usePendingPromptPrimaryFocus';
+import { NO_PERMISSION_COMPOSER, NO_PERMISSION_REDIRECT_TARGETS, type PermissionComposerPlacement, type PermissionRedirectTarget } from './sessionPermissionComposer';
 import { resolveSessionComposerSendActions } from '@/sync/domains/session/control/submitMode';
-import { canUseDirectPendingDeliveryActions } from '@/components/sessions/pending/pendingMessageVisualState';
+import { canUseDirectPendingDeliveryActions, isLaunchOwnedPendingMessage, isNextTurnHostInput, offersPendingDeliverAndResume, readQueuedInputDeliverable, resolvePendingMessageContentPresentation } from '@/components/sessions/pending/pendingMessageVisualState';
+import { isPendingMessageInDelivery } from '@/sync/domains/pending/pendingTranscriptProjection';
 import { sendPendingMessageWithIntent } from '@/components/sessions/pending/pendingMessageSendActions';
-import { useComposerTextStore } from "@/components/sessions/agentInput/composerTextStore";
+import { useComposerTextStore, type ComposerTextSource } from "@/components/sessions/agentInput/composerTextStore";
 import { SessionComposerAgentInput } from "@/components/sessions/composer/SessionComposerAgentInput";
+import { readSessionBotFaceFacts } from '@/components/sessions/bots/face/sessionBotFaceFacts';
+import { useOpenSessionAgents } from '@/components/sessions/agents/navigation/useOpenSessionAgents';
+import { sessionDisplayActions } from '@/sync/ops/sessions/sessionDisplayActions';
+import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+import { sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import type { SessionInstrumentStripQuota } from "@/components/sessions/agentInput/instrumentStrip";
-import { computeExistingSessionComposerInputMaxHeight, computeExistingSessionComposerPanelMaxHeight } from "@/components/sessions/agentInput/inputMaxHeight";
-import { useComposerAvailablePanelHeight, useComposerKeyboardLayoutContext } from "@/components/sessions/keyboardAvoidance";
-import type { AgentInputExtraActionChip, AgentInputStatusBadge } from "@/components/sessions/agentInput/agentInputContracts";
+import type { AgentInputExtraActionChip, AgentInputStatusBadge, AgentInputStatusBadgeLabelSegment } from "@/components/sessions/agentInput/agentInputContracts";
 import { projectAgentInputAttachmentRowItems } from "@/components/sessions/agentInput/agentInputContracts";
 import { AttachmentFilePicker } from "@/components/sessions/attachments/AttachmentFilePicker";
+import { readSessionImageInputAvailability } from '@/sync/domains/session/media/sessionImageInputAvailability';
 import type { AttachmentDraft } from "@/components/sessions/attachments/attachmentDraftModel";
-import { openAttachmentFilePickerFiles, openAttachmentFilePickerImages } from "@/components/sessions/attachments/attachmentFilePickerActions";
+import { openAttachmentFilePickerFiles, openAttachmentFilePickerImages, takeAttachmentPhoto } from "@/components/sessions/attachments/attachmentFilePickerActions";
 import { useSessionAgentInputExtraActionChips } from "@/components/sessions/agentInput/sessionActions/useSessionAgentInputExtraActionChips";
 import { useSessionWorkflowRunChip } from "@/components/sessions/agents/launch/useSessionWorkflowRunChip";
 import { useSessionAccessComposerChip } from "@/components/sessions/access/useSessionAccessComposerChip";
@@ -43,11 +59,25 @@ import { type PluginContributedActionController, type PluginContributedActionDes
 import { useSessionConnectedServicesAuthSwitch } from "@/components/sessions/agentInput/hooks/useSessionConnectedServicesAuthSwitch";
 import { useExistingSessionCapabilitiesChip } from "@/components/sessions/capabilities/useSessionCapabilitiesChip";
 import { executeSessionLifecycleAction } from "@/components/sessions/actions/sessionActionExecution";
-import { type SessionConnectedServiceAuthSwitchResult, setSessionConnectedServiceAuthBinding } from "@/sync/ops/connectedServices/sessionAuthSwitch";
+import type { CurrentUiContextCommandInvocation } from "@/components/appShell/currentUiContext/CurrentUiContextCommands";
+import { type SessionConnectedServiceAuthSwitchResult, readSessionConnectedServiceAuthSwitchActionResult } from "@/sync/ops/connectedServices/sessionAuthSwitch";
+import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { getActionSpec, type PublicActionInputById, type PublicActionResultById } from '@happier-dev/protocol/actions/actionSpecs';
+import { callWorkflowAction } from '@/sync/domains/workflows/callWorkflowAction';
+import { SessionConnectedServiceAuthSwitchRoutingSchema } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
 import { resolveResumeFailurePresentation } from "@/sync/domains/session/resume/resolveResumeFailurePresentation";
+import { presentSessionCredentialReconnectFailure } from "@/sync/ops/actions/sessionSpawnFailurePresentation";
+import { buildPluginDetailRoute, storeMachineRouteParams } from "@/components/settings/plugins/model/pluginsSurfaceRoutes";
 import { resolvePortableServerIdentityForRoutingId } from "@/sync/domains/server/resolvePortableServerIdentityForRoutingId";
-import { alertActionFailure } from "@/utils/errors/alertActionFailure";
-import { readRpcErrorCode } from "@happier-dev/protocol/rpcErrors";
+import { alertActionFailure, showActionFailureDetails } from "@/utils/errors/alertActionFailure";
+import { readSessionAutoResumeRefusalV1 } from "@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1";
+import {
+    alertComposerActionResultFailure,
+    alertComposerError,
+    alertComposerRunnerRestartFailure,
+    alertComposerRuntimeStatusUnavailable,
+} from "./alertComposerFailure";
+import { readRpcErrorCode, RPC_ERROR_CODES } from "@happier-dev/protocol/rpcErrors";
 import { deriveSessionIntentionalRestartSignals, resolveSessionIntentionalRestartRecoveryEvidenceAtMs, type SessionIntentionalRestartSignal } from "@/components/sessions/agentInput/hooks/sessionIntentionalRestartSignal";
 import { useSessionIntentionalRestartSourceEvents } from "@/components/sessions/transcript/source/appSessionTranscriptSource";
 import { SESSION_COMPOSER_SUGGESTION_KINDS, type ComposerReferenceSearchHost } from "@/components/autocomplete/composerSuggestionKinds";
@@ -58,13 +88,15 @@ import { useComposerScopePluginPresentation } from "@/components/sessions/presen
 import { mergeAbortSignals } from "@/utils/runtime/abortSignals";
 import { useComposerPresentationInputEffects } from "@/components/sessions/presentation/useComposerPresentationInputEffects";
 import { presentSessionTeamCredentialDenial } from "@/components/sessions/presentation/sessionTeamCredentialDenialPresentation";
-import { applyComposerPresentationTransaction, flushPendingRegisteredSessionComposerActionChip, flushPendingRegisteredSessionComposerFocus, notifyComposerPresentationTargetChanged, notifySessionComposerPresentationTargetChanged, readComposerPresentationSnapshot, readReleasedComposerStagedMediaHandles, readSessionComposerPresentationTargetAtAddress, registerComposerPresentationTarget, registerSessionComposerPresentationTarget, releaseComposerStagedMedia, useStableComposerPresentationTarget, type ComposerPresentationDocumentMutation } from "@/components/sessions/presentation/sessionComposerPresentationTargets";
+import { SESSION_MODEL_PICKER_CHIP_KEY } from "@/components/sessions/presentation/useSessionModelPickerEntry";
+import { applyComposerPresentationTransaction, flushPendingRegisteredSessionComposerActionChip, flushPendingRegisteredSessionComposerFocus, notifyComposerPresentationTargetChanged, notifySessionComposerModelFavoritesChanged, notifySessionComposerPresentationTargetChanged, readComposerPresentationSnapshot, readReleasedComposerStagedMediaHandles, readSessionComposerPresentationTargetAtAddress, registerComposerPresentationTarget, registerSessionComposerPresentationTarget, releaseComposerStagedMedia, useStableComposerPresentationTarget, type ComposerPresentationDocumentMutation, type SessionComposerModelFavorite } from "@/components/sessions/presentation/sessionComposerPresentationTargets";
 import { COMPOSER_SOURCE_REF_PRIVATE_META_FIELD_V1, composerRefV1Key } from "@happier-dev/protocol/plugins/ui/composerRef";
 import { PluginContextualResourceStoreProvider } from "@/components/plugins/surfaces/PluginContextualResourceStoreProvider";
 import { projectComposerAttachmentRowItems } from "@/components/sessions/composer/composerAttachmentProjection";
 import { createExistingSessionComposerDocumentOwner } from "@/components/sessions/composer/existingSessionComposerDocumentOwner";
-import { insertMountedComposerAttachmentReferences, removeMountedComposerAttachmentReferences } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
+import { insertComposerAttachmentReferences, removeMountedComposerAttachmentReferences } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { createPendingMessageComposerDocumentOwner, withdrawPendingMessageToComposerWithActionApproval } from "@/components/sessions/composer/pendingMessageComposerDocumentOwner";
+import { executePendingMessageEditWithActionApproval } from "@/components/sessions/composer/pendingMessageEditAction";
 import { useActionApprovalContinuation } from "@/components/approvals/useActionApprovalContinuation";
 import type { ComposerDraftFieldCurrentness, MutableComposerDocumentOwner } from "@/components/sessions/composer/composerDocumentOwner";
 import { createEphemeralComposerDocumentOwner, sameComposerAttachmentViews } from "@/components/sessions/composer/composerDocumentOwner";
@@ -74,9 +106,11 @@ import { prepareComposerSubmissionSnapshot, submitComposerSnapshot, type Compose
 import type { PendingMessageEditRequest } from "@/components/sessions/pending/PendingMessagesTranscriptBlock";
 import { useDraft } from "@/hooks/session/useDraft";
 import { SessionDraftConflictResolution, useSessionDraftConflictComposerBanner } from "@/components/sessions/drafts/SessionDraftConflictResolution";
-import { buildSessionDraftSyncStatusBadge } from "@/components/sessions/drafts/sessionDraftStatusPresentation";
+import { PromptLinkComposerBanner, SessionPromptLinkOfferContext, usePromptLinkComposerBanner } from '@/components/sessions/composerBanners/PromptLinkComposerBanner';
+import { buildSessionDraftSyncStatusBadge, selectSessionDraftSyncBadgeStatus } from "@/components/sessions/drafts/sessionDraftStatusPresentation";
 import { captureComposerTransientInputStateForOutboundHandoff, clearComposerAfterOutboundHandoff, restoreComposerAfterFailedOutboundHandoff } from "@/hooks/session/sessionComposerSendCoordinator";
 import { useSessionAgentInputComposerPersistence } from "@/hooks/session/useSessionAgentInputComposerPersistence";
+import { useSessionGuardDraftActivity } from "@/hooks/session/useSessionGuardDraftActivity";
 import { useFeatureEnabled } from "@/hooks/server/useFeatureEnabled";
 import { useHomeTeamCredentialModelCatalog } from "@/hooks/teams/useHomeTeamCredentialModelCatalog";
 import { teamCredentialDetailPath } from "@/components/settings/teams/teamsRoutes";
@@ -91,25 +125,27 @@ import { resolveActionExecutionErrorMessage, resolveActionExecutionFailureMessag
 import { useTeamCredentialSelectionCoordinator } from "@/components/sessions/teamCredentials/useTeamCredentialSelectionCoordinator";
 import { resourceHasAvailableTeamCredentialProviderModel } from "@/components/sessions/teamCredentials/teamCredentialProviderModelCurrentness";
 import { useScmSessionAutoRefresh } from "@/scm/refresh/useScmSessionAutoRefresh";
-import { storage, useIsMachineListSettled, useLocalSetting, useProfile, useMachine, useServerScopedMachine, useSetting, useSocketStatus, useWorkspaceReviewCommentsDrafts } from "@/sync/domains/state/storage";
-import { useSettingsSelector } from "@/sync/store/hooks";
-import type { Settings } from "@/sync/domains/settings/settings";
-import { serverAccountScopeKeySuffix, type ServerAccountScopeLifetime } from "@/sync/domains/scope/serverAccountScope";
+import { storage, useStorage, useLocalSetting, useMachine, useServerScopedMachine, useSetting, useSocketStatus, useWorkspaceReviewCommentsDrafts } from "@/sync/domains/state/storage";
+import { useSettingsValues } from "@/sync/store/settingsReadHooks";
+import { PROVIDER_REASONING_EFFORT_OPTION_ID } from "@happier-dev/protocol/providers/catalog/reasoningEffort";
+import { readServerAccountScopeOwnerLifetime, serverAccountScopeKeySuffix } from "@/sync/domains/scope/serverAccountScope";
+import type { SubmitSessionUserMessageResult } from '@/sync/domains/session/input/types';
 import { readMessageDisplayText } from "@happier-dev/session-core/messages";
 import { isRecoveredHistoryTranscriptObservation } from "@happier-dev/session-core/messages";
 import { useWorkspaceScopeForSession } from "@/sync/domains/session/resolveWorkspaceScopeForSession";
-import { canContinueSessionWithFreshSpawn, canResumeSessionWithOptions } from "@/agents/runtime/resumeCapabilities";
+import { resolveSessionResumeEligibility } from "@/agents/runtime/resumeCapabilities";
 import { resolveConnectedServiceProfileActionRoute } from "@/sync/domains/connectedServices/resolveConnectedServiceProfileActionRoute";
 import { getConnectedServiceRegistrySnapshot } from "@/sync/domains/connectedServices/connectedServiceRegistry";
 import { getAgentCore, isBundledAgentId, resolveAgentIdFromFlavor } from "@/agents/catalog/catalog";
 import { formatAgentLikeIdForDisplay } from "@/agents/catalog/formatAgentLikeIdForDisplay";
 import { getResolvedBackendCatalogEntries } from "@/agents/backendCatalog/getResolvedBackendCatalogEntries";
 import { useAcpCatalogForServer } from "@/sync/store/useAcpCatalog";
-import { resolveBackendTargetKeyV2 } from "@/agents/backendCatalog/backendTargetKeyV2";
+import { readBackendTargetKeyV2, resolveBackendTargetKeyV2 } from "@/agents/backendCatalog/backendTargetKeyV2";
 import { buildRolesRailPickerOption } from "@/components/roles/rail/buildRolesRailPickerOption";
 import { useSessionRolesRailParams } from "@/components/roles/session/sessionRole";
 import { useDaemonMergedProjectionInputs } from "@/agents/backendCatalog/useDaemonMergedProjectionInputs";
-import { readCurrentProjectedAgentCapabilities, supportsAgentLifecycleCapability } from "@/agents/backendCatalog/currentAgentCapabilities";
+import { COMPOSER_HOST_PROJECTION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
+import { readAgentSessionCompactionAvailability, readAgentSessionUsageLimitRecoveryOperations, readCurrentProjectedAgentCapabilities, supportsAgentLifecycleCapability } from "@/agents/backendCatalog/currentAgentCapabilities";
 import { parsePermissionIntentAlias, readExternalSessionOperationState, resolveAgentIdFromSessionMetadata } from "@happier-dev/agents";
 import { useInSessionAgentPickerControls } from "@/components/sessions/agentPicker/useInSessionAgentPickerControls";
 import { isAskHappierStatusOfferState } from "@/components/sessions/bots/askHappierEntry";
@@ -117,16 +153,18 @@ import { useAskHappierOpener } from "@/components/sessions/bots/useAskHappierOff
 import { useResumeCapabilityOptions } from "@/agents/hooks/useResumeCapabilityOptions";
 import { Session } from "@/sync/domains/state/storageTypes";
 import { type Metadata } from "@happier-dev/session-core/state";
-import { readSessionOwnerMetadataView } from "@/sync/domains/session/readSessionOwnerMetadataView";
+import { readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from "@/sync/domains/session/readSessionOwnerMetadataView";
+import { registerSessionPendingMessageEdit } from "@/sync/domains/session/humanPresence/sessionHumanPresenceRuntime";
+import { usePendingMessageEditDrainHold } from "./usePendingMessageEditDrainHold";
 import { getSessionStorageKind } from "@/sync/domains/session/sessionStorageKind";
 import { readSessionPresentationAgentId } from "@/sync/domains/session/presentation/readSessionPresentationAgentId";
 import { sync } from "@/sync/sync";
-import { acceptPendingMessageComposerAdmission, abandonPendingMessageComposerAdmission, preparePendingMessageComposerAdmission } from "@/sync/ops/pendingMessageComposerAdmission";
 import { filterReviewCommentDraftsIncludedInPrompt } from "@/sync/domains/input/reviewComments/reviewCommentPrompt";
 import { buildReviewCommentsOutboundMessage } from "@/sync/domains/input/reviewComments/buildReviewCommentsOutboundMessage";
 import { buildReviewCommentsV1MetaPayload } from "@happier-dev/protocol/messages/structured/reviewCommentsInput";
 import { parseReviewCommentsV1 } from "@/sync/domains/input/reviewComments/reviewCommentMeta";
-import { resolveSessionComposerSend } from "@/sync/domains/input/slashCommands/resolveSessionComposerSend";
+import { useOpenExecutionRunLauncherDraft } from '@/components/sessions/runs/launcher/useOpenExecutionRunLauncherDraft';
+import { canInvokePromptTemplate, resolveSessionComposerSend } from "@/sync/domains/input/slashCommands/resolveSessionComposerSend";
 import { expandPromptTemplateInvocation } from "@/sync/domains/input/slashCommands/expandPromptTemplateInvocation";
 import { resolvePromptInvocationComposerSendAction } from "@/sync/domains/input/slashCommands/promptInvocationBehavior";
 import type { SessionArmedAgentContinuationSubmission, SessionDraftValueFieldId } from "@/sync/domains/input/draftValues/sessionDraftValueTypes";
@@ -135,20 +173,21 @@ import { readExecutionRunRequestedAction } from "@/sync/domains/input/participan
 import { captureSessionDraftCurrentness, getOrCreateSessionMessagingDraftMutationAttempt, clearSessionMessagingDraftMutationAttempt, flushSessionDraftLocally, clearSessionDraftCurrentnessLocal, flushSessionDraft, getSessionDraftSnapshot, readSessionDiscussionSelectionSourceFromDraft, readSessionNextPromptPermissionModeFromDraft, subscribeSessionDraft, writeExistingSessionDraft, type SessionDraftCurrentness } from "@/sync/ops/sessionDrafts/sessionDraftRepository";
 import { applyPermissionModeSelection } from "@/sync/domains/permissions/permissionModeApply";
 import { t, tLoose } from "@/text";
-import { isSessionAccessOwner } from "@/sync/engine/sessions/normalizeSessionAccessProjection";
+import { translateUsageLimitRecoveryPresentationKey } from "@/components/sessions/usageLimitRecovery/translateUsageLimitRecoveryPresentationKey";
+import { isSessionMachineAccessRemoved } from "@/components/sessions/access/sessionMachineAccessRemoved";
 import { trackMessageSent } from "@/track";
 import { randomUUID } from "@/platform/randomUUID";
 import { shouldShowAbortButtonForSessionState, useSessionStatus } from "@/utils/sessions/sessionUtils";
 import { useSessionTranscriptSource } from "@/components/sessions/transcript/source/SessionTranscriptSourceContext";
+import { isComposerTrayQuestion } from '@/components/tools/renderers/workflow/askUserQuestionCardState';
 import { fireAndForget } from "@/utils/system/fireAndForget";
-import { nativeReadClipboardImageAttachment } from "@/utils/files/nativeClipboardImageAttachment";
 import type { ModelMode, PermissionMode } from "@/sync/domains/permissions/permissionTypes";
 import { getPermissionModeOverrideForSpawn } from "@/sync/domains/permissions/permissionModeOverride";
 import { useSessionRecipientState } from "@/components/sessions/agentInput/routing/useSessionRecipientState";
 import { resolveParticipantRoutedSend } from "@/sync/domains/input/participants/resolveParticipantRoutedSend";
 import { useSessionAgentInputRoutingControls } from "@/components/sessions/agentInput/routing/useSessionAgentInputRoutingControls";
 import type { BrowserContextState } from "@/sync/domains/browser/context";
-import { mergeBrowserContextMessageMetaOverrides } from "@/sync/domains/session/input/browserContext";
+import { hasBrowserContextComposerAttachments, mergeBrowserContextMessageMetaOverrides } from "@/sync/domains/session/input/browserContext";
 import { type SessionBrowserContextRuntime } from "@/components/sessions/browser/sessionBrowserContextRuntime";
 import { tryBuildWorkspaceCacheKey } from "@/sync/domains/workspaces/workspaceScope";
 import { nowServerMs } from "@/sync/runtime/time";
@@ -171,14 +210,18 @@ import { SESSION_PROVIDER_LIMITS_SETTINGS } from "@/components/settings/session/
 import { useMountedActionExecution } from "@/components/approvals/useMountedActionExecution";
 import { isSessionLocallyAttached } from "@/sync/domains/session/control/sessionLocalControl";
 import { resolveSessionNativeGoalOwner } from "@/sync/domains/session/control/sessionGoalExecutionCapabilities";
-import { computeSessionModelConfigOptionControls, findModelOptionForEffectiveModelId, getModelOptionsForSession, isModelSelectableForSession, resolveCanonicalNativeModelSelectionRef, resolveSessionModelLabel } from "@/sync/domains/models/modelOptions";
+import { resolveSessionConfigOptionOverridesFromMetadata } from "@/sync/domains/sessionControl/configOptionsControl";
+import { computeSessionModelConfigOptionControls, getModelOptionsForSession, isModelSelectableForSession, resolveCanonicalNativeModelSelectionRef, resolveSessionModelLabel } from "@/sync/domains/models/modelOptions";
 import { isArmedModelOnlySessionChange } from "@/providers/session/resolveSessionRoutePresentation";
 import { readArmedRouteContinuationLabel } from "@/components/sessions/agentInput/components/agentContinuationSubmitPresentation";
 import { resolveSessionModelSelectionDisposition } from "@/sync/domains/models/resolveSessionModelSelectionDisposition";
 import { useDestinationRouter } from "@/components/appShell/workspace/DestinationInstanceHost";
+import { admitInternalRouteHref } from "@/utils/path/routeUtils";
 import * as React from "react";
+import { SessionBotFace } from "@/components/sessions/bots/face/SessionBotFace";
 import { useSessionFilePaneNavigation } from "@/components/sessions/panes/useSessionFileDetailsOpener";
-import { Platform, View, useWindowDimensions } from "react-native";
+import { Platform, View } from "react-native";
+import { SessionComposerCardStack, SessionComposerColumn } from "@/components/sessions/composer/SessionComposerColumn";
 import { useUnistyles } from "react-native-unistyles";
 import { shouldRequestRemoteControlAfterPendingEnqueue } from "@/sync/domains/session/control/localControlSwitch";
 import { readControlSwitchUiTimeoutMsFromEnv } from "@/sync/domains/session/control/controlSwitchUiTimeout";
@@ -187,6 +230,7 @@ import { getVoiceAdapterRegistry } from "@/voice/session/voiceAdapterRegistry";
 import { resolveVoiceSessionComposerRouting } from "@/voice/binding/voiceSessionComposerRouting";
 import { sendVoiceSessionComposerText } from "@/voice/binding/sendVoiceSessionComposerText";
 import { createDefaultActionExecutor } from "@/sync/ops/actions/defaultActionExecutor";
+import { openSessionAuthoringAction } from '@/sync/ops/actions/sessionAuthoringActions';
 import { createFrontDoorActionExecute } from "@/sync/ops/actions/frontDoorRuntimeActionExecutor";
 import { ActionApprovalRequestCreatedResultSchema } from "@happier-dev/protocol/actions/actionExecutionResult";
 import { PendingResetStartSetResultV1Schema } from "@happier-dev/protocol/sessions/pending/pendingRequestedActionV1";
@@ -195,10 +239,23 @@ import { executeSessionComposerResolution } from "@/sync/domains/input/slashComm
 import { SESSION_WORK_STATE_STATUS_BADGE_KEY } from "@/components/sessions/workState/sessionWorkStatePresentation";
 import { resolveSessionActivityStatusBadgePresentation, shouldRetainSessionActivityStatusBadge, summarizeSessionManagedWorkflowRuns } from "@/components/sessions/workState/sessionActivityPresentation";
 import { EMPTY_SESSION_WORKFLOW_ACTIVITY, IDLE_SESSION_MANAGED_WORKFLOW_RUNS, useSessionWorkSources } from "@/components/sessions/work/sessionWorkSources";
+import { groupWorkByState, type WorkItem } from "@/components/sessions/work/workProjection";
+
+const NO_WORK_WORKERS: Readonly<{ needsYou: readonly WorkItem[]; running: readonly WorkItem[] }> = Object.freeze({
+    needsYou: Object.freeze([]) as readonly WorkItem[],
+    running: Object.freeze([]) as readonly WorkItem[],
+});
+
+/** A running worker is a Session or an agent inside one; a running Workflow is listed by the Workflows section. */
+function isRunningWorker(item: WorkItem): boolean {
+    return item.kind === 'session' || item.kind === 'agent';
+}
+import { describeWorkPaneLine } from "@/components/sessions/work/workPaneLine";
+import { joinHappierFacts } from "@happier-dev/plugin-ui/presentation";
 import { STALE_SESSION_RUNNER_STATUS_BADGE_KEY, buildStaleSessionRunnerNoticePresentation, type StaleSessionRunnerOperationStatus } from "@/components/sessions/sessionRunner/staleSessionRunnerNoticePresentation";
 import { readStaleSessionRunnerRuntimeState } from "@/sync/domains/sessionRunnerRuntime/sessionRunnerRuntimeStatus";
 import type { SessionRunnerRuntimeStatusSnapshot } from "@/sync/domains/sessionRunnerRuntime/sessionRunnerRuntimeStatusRetention";
-import { getSessionRunnerRuntimeStatusSnapshot, restartSessionRunnerForProviderBindingChange, restartSessionRunnerOnCurrentRuntime } from "@/sync/ops/sessionRunnerRestart";
+import { RestartSessionRunnerResultV1Schema } from '@happier-dev/protocol/sessions/control/sessionRunnerRestartV1';
 import { readSessionWorkStateFromMetadata } from "@/sync/domains/session/workState/readSessionWorkState";
 import { SessionWorkStatePopover } from "@/components/sessions/workState/SessionWorkStatePopover";
 import type { SessionWorkStateGoalSetRequest, SessionWorkStateOperationResult } from "@/components/sessions/workState/SessionWorkStateContent";
@@ -206,19 +263,28 @@ import { isSessionGoalEditingAvailable } from "@/components/sessions/workState/s
 import { createGoalActionChip } from "@/components/sessions/agentInput/definitions/createGoalActionChip";
 import { resolveSessionActionDefaultBackend, resolveSessionActionDefaultTarget, resolveSessionActionDefaultTargetKey } from "@/sync/domains/session/resolveSessionActionDefaultBackend";
 import { resolveSessionActionDefaultBackendTitle } from "@/sync/domains/session/resolveSessionActionDefaultBackendTitle";
-import type { OpenApprovalArtifactForSession } from "@/sync/domains/artifacts/approvalArtifacts";
+import type { OpenApprovalAttentionArtifactForSession } from "@/sync/domains/artifacts/approvalArtifacts";
 import { resolveServerIdForSessionIdFromLocalCache } from "@/sync/runtime/orchestration/serverScopedRpc/resolveServerIdForSessionIdFromLocalCache";
 import { narrowSessionModelPickerToAllowedModels, readEffectiveAllowedModelRef, narrowEmbeddedComposerInputLock, resolveEmbeddedComposerControls, type SessionViewEmbeddedPresentation } from "@/components/sessions/shell/embedded/embeddedSessionPresentation";
 import { areServerProfileIdentifiersEquivalent, getServerProfileById } from "@/sync/domains/server/serverProfiles";
 import { useAttachmentsUploadConfig } from "@/components/sessions/attachments/useAttachmentsUploadConfig";
 import { useAttachmentDraftManager } from "@/components/sessions/attachments/useAttachmentDraftManager";
+import { SessionDraftAdmissionContext } from "@/components/sessions/drafts/sessionDraftAdmission";
 import { sendableAttachmentDrafts } from "@/components/sessions/attachments/attachmentDraftModel";
-import { clearSessionAttachmentDrafts, readSessionAttachmentDrafts, type SessionAttachmentDraftScope, writeSessionAttachmentDrafts } from "@/components/sessions/attachments/sessionAttachmentDraftStore";
-import { buildAttachmentMessageMeta, uploadAttachmentDraftsToSession } from "@/components/sessions/attachments/uploadAttachmentDraftsToSession";
+import { clearSessionAttachmentDrafts, readSessionAttachmentDrafts, resolveSessionAttachmentDraftScope, sessionAttachmentDraftKey, type SessionAttachmentDraftScope, writeSessionAttachmentDrafts } from "@/components/sessions/attachments/sessionAttachmentDraftStore";
+import {
+    AttachmentUploadCancelled,
+    buildSessionAttachmentIngressMeta,
+    recoverRejectedAttachmentDrafts,
+    uploadAttachmentDraftsToSession,
+    type IssuedUploadedAttachment,
+} from "@/components/sessions/attachments/uploadAttachmentDraftsToSession";
 import { describeUploadFailure } from '@/components/transfers/describeUploadFailure';
 import { classifyTransferFailure } from '@/sync/domains/transfers/runtime/transferRuntime';
 import { MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcTimeoutError';
-import { captureSessionMessageAttachmentDrafts, isAttachmentTargetUploadCheckpointFor, recordAttachmentTargetUploadCheckpoint } from "@/components/sessions/attachments/uploadSessionMessageAttachmentDrafts";
+import { captureSessionMessageAttachmentDrafts } from "@/components/sessions/attachments/uploadSessionMessageAttachmentDrafts";
+import { createSessionDraftMessageExecute, submitSessionDraft } from './submitSessionDraft';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { describeAttachmentUploadSource } from "@/components/sessions/attachments/uploadAttachmentDraftsToSession";
 import { formatAttachmentSelectionSummary } from "@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1";
 import { buildScopedSessionRouteHref } from "@/hooks/session/sessionRouteServerScope";
@@ -229,19 +295,25 @@ import { useEnabledAgentIds } from "@/agents/hooks/useEnabledAgentIds";
 import { resolveSessionGoalActionCapabilityProfile, supportsEditableSessionGoals } from "@/agents/registry/registryUiBehavior";
 import type { SessionParticipantTarget } from "@/sync/domains/session/participants/participantTargets";
 import type { PendingMessage } from "@/sync/domains/state/storageTypes";
-import { resolvePendingActivationBanner } from "@/components/sessions/pending/resolvePendingActivationBanner";
-import { SessionExchangeCheckInBanner } from "@/components/sessions/pending/ExchangeCheckInBanner";
-import { useManagedPendingWakeObservation } from "@/components/sessions/pending/useManagedPendingWakeObservation";
-import { useMachineListStatusForServer } from "@/sync/domains/state/storage";
-import { deriveManagedWakeProjection } from "@/sync/domains/pending/managedWakeProjection";
+import { useManagedWakeRecovery } from "@/components/sessions/pending/useManagedWakeRecovery";
+import type { SessionManagedRunPresentation } from "@/components/sessions/pending/ManagedRunTranscriptSurface";
+import { useSessionManagedCreation } from '@/components/settings/machines/managed/useSessionManagedCreation';
+import { useActionOperationStopControl } from '@/components/inbox/actionOperations/useActionOperationStopControl';
+import { formatActiveStepElapsed } from '@/components/projects/deployments/DeploymentStepStrip';
+import { submitPendingActivationRequest } from "@/components/sessions/pending/pendingActivationRequest";
+import { useSessionPendingActivationPresentation } from "@/components/sessions/pending/useSessionPendingActivationPresentation";
+import { pendingActivationLineCopy } from "@/components/sessions/pending/pendingActivationLineCopy";
+import { findExchangeCheckInRoot, SessionExchangeCheckInBanner } from "@/components/sessions/pending/ExchangeCheckInBanner";
+import type { SessionManagedWakePresentation } from "@/components/sessions/pending/useSessionManagedWakePresentation";
 import { ManagedWakePopover, describeManagedWakeLabel } from "@/components/sessions/pending/ManagedWakePopover";
-import { getMachineSentenceName } from "@/utils/sessions/machineDisplayNames";
+import { getMachineSentenceName, keepHyphenatedNameTogether } from "@/utils/sessions/machineDisplayNames";
 import { describeMachinePresenceLine } from "@/utils/sessions/machinePresenceLine";
 import { resolveHomeDisplayLabel } from "@/components/settings/server/homeDisplayName";
 import { machineCollectionHref } from "@/components/settings/machines/collection/machineCollectionModel";
-import { publishHomeAccountChange } from "@/sync/runtime/orchestration/homeAccountChange";
-import { classifyHomeActionOutcome } from "@/sync/ops/home/homeActionOutcome";
-import { createActionApprovalContinuation, resumeActionExecutionResult } from "@/components/approvals/actionApprovalContinuation";
+import { presentMachineAgentStartRefusal } from "@/components/machines/agents/presentMachineAgentStartRefusal";
+import { resumeActionExecutionResult } from "@/components/approvals/actionApprovalContinuation";
+import { buildApprovalHref } from "@/components/approvals/approvalNavigation";
+import { useOpenManagedMachineStartApprovalId } from "@/hooks/inbox/useOpenManagedMachineStartApprovalId";
 import type { ComposerStructuredInputMention } from "@/sync/domains/input/draftValues/sessionDraftValueTypes";
 import type { StorageState } from "@/sync/store/types";
 import { readSessionWorkStatePrimaryItemV1 } from "@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary";
@@ -249,19 +321,16 @@ import { ConnectedServiceIdSchema, type ConnectedAccountServiceKey } from "@happ
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from "@happier-dev/protocol/plugins/contribution-identity";
 import { RawIngressStructuredInputV1Schema, hasRawStructuredInputSemanticContentV1 } from "@happier-dev/protocol/runtime/input/structuredInputV1";
 import { SessionUpdatePostOutputV1Schema } from "@happier-dev/protocol/sessions/relations/workerUpdateV1";
-import { captureSessionComposerMessageAttachments, readSessionComposerMessageIntent, readSessionComposerMessagingOutcome } from "@/components/sessions/composer/sessionComposerMessaging";
+import { captureSessionComposerMessageAttachments, readSessionComposerMessageIntent, readSessionComposerMessagingOutcome, submitSessionComposerMessagingAction } from "@/components/sessions/composer/sessionComposerMessaging";
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from "@happier-dev/protocol/runtime/input/structuredInputV1";
 import { sanitizeSessionUserMessageSendMeta } from "@happier-dev/protocol/sessions/userMessageRpc";
 import type { ComposerAttachmentDraftV1, ComposerAttachmentInputV1 } from "@happier-dev/protocol/runtime/input/composerAttachmentV1";
-import type { SessionPendingMessageComposerAdmissionAbandonedRequestV1 } from "@happier-dev/protocol/sessions/userMessageRpc";
 import type { ComposerRefV1 } from "@happier-dev/protocol/plugins/ui/composerRef";
 import type { ComposerSnapshotV1, ComposerTransactionResultV1 } from "@happier-dev/protocol/plugins/ui/composer";
-import { SESSION_RUNNER_RUNTIME_METADATA_KEY, SessionRunnerRuntimeStateV1Schema } from "@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV1";
-import type { ConnectedServiceQuotaSnapshotV1 } from "@happier-dev/protocol/connect/connected-service-schemas";
-import { isHiddenSystemSession } from "@happier-dev/protocol/sessions/control/contract";
+import { SESSION_RUNNER_RUNTIME_METADATA_KEY } from "@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV1";
+import { isHiddenSystemSession } from '@happier-dev/protocol/sessions/metadata/systemSessionV1';
 import { readSessionProviderBindingMetadataV1 } from "@happier-dev/protocol/providers/sessions/bindingMetadataV1";
-import { removeSessionPendingQueueHoldV1FromMetadata, writeSessionPendingQueueHoldV1ToMetadata } from "@happier-dev/protocol/sessions/metadata/sessionPendingQueueHoldV1";
-import { SessionModelTransitionResultV1Schema } from "@happier-dev/protocol/sessions/control/modelTransitionV1";
+import { SessionModelTransitionResultV1Schema, type SessionModelTransitionResultV1 } from "@happier-dev/protocol/sessions/control/modelTransitionV1";
 import { sameStrictJsonValue, StrictJsonValueSchema } from "@happier-dev/protocol/json/strictJsonValue";
 import type { ProviderBoundModelRef } from "@happier-dev/protocol/providers/model-selection";
 import { useProviderSettings } from "@/providers/hooks/useProviderSettings";
@@ -269,31 +338,39 @@ import { useProviderBindingStatus } from "@/providers/hooks/useProviderBindingSt
 import { presentSessionProviderBinding } from "@/providers/session/presentation";
 import { useProviderModelProjection } from "@/providers/hooks/useProviderModelProjection";
 import { useConfirmExperimentalProviderModel } from "@/providers/hooks/useConfirmExperimentalProviderModel";
-import { SessionModelPicker } from "@/components/sessions/modelPicker/SessionModelPicker";
+import { ExistingSessionModelPicker } from "@/components/sessions/modelPicker/ExistingSessionModelPicker";
+import { readSessionConnectedServiceBindings } from '@/sync/domains/connectedServices/readSessionConnectedServiceBindings';
 import { SessionModelNativeSourceLabelContext } from "@/components/sessions/modelPicker/SessionModelSourceBrowseHandoff";
 import { hiddenModelVisibilityKeys, type SessionModelProjectionGroup } from "@/components/sessions/modelPicker/buildSessionModelPickerSections";
-import { isTeamCredentialProviderModelPickerValue, sessionModelSelectionKey, type SessionModelPickerOptionValue } from "@/components/sessions/modelPicker/sessionModelSelectionKey";
+import { isTeamCredentialProviderModelPickerValue, sessionModelPickerValueFromRef, sessionModelSelectionKey, type SessionModelPickerOptionValue } from "@/components/sessions/modelPicker/sessionModelSelectionKey";
+import { favoriteModelPickerKey, projectFavoriteModelEntries } from "@/components/sessions/modelPicker/favoriteModelEntries";
 import { hapticsLight } from "@/components/ui/theme/haptics";
 import { useSessionViewBootstrap } from "@/components/sessions/shell/view/useSessionViewBootstrap";
 import { type SessionPresentationIntentApplier } from "@/components/sessions/companion/presentation/SessionCompanionPresentationBridge";
 import { ComposerAuxiliaryFrame } from "@/components/sessions/shell/view/ComposerAuxiliaryFrame";
 import { COMPOSER_CONTENT_HORIZONTAL_INSET } from "@/components/sessions/agentInput/composerContentInset";
 import { WarningActionBanner } from "@/components/sessions/shell/view/WarningActionBanner";
+import { resolveSessionCliVersionNotice } from "@/components/sessions/sessionRunner/sessionCliVersionNotice";
+import { RowStatusLine } from '@/components/ui/status/RowStatusLine';
 import { useComposerBannerCollapse } from "@/components/sessions/composerBanners/ComposerBannerCollapseProvider";
-import { buildComposerBannerBadgeAccessibility } from "@/components/sessions/composerBanners/composerBannerCollapse";
+import { useClipboardWrite } from "@/hooks/ui/useClipboardWrite";
+import { buildCollapsedComposerBannerBadge, buildComposerBannerHideAction } from "@/components/sessions/composerBanners/composerBannerCollapse";
 import { readExternalSessionLink } from "@/sync/domains/session/external/readExternalSessionLink";
-import { createExternalSessionTranscriptLiveSourceKeyFromLink, resolveExternalSessionTranscriptAuthorityState } from "@/sync/runtime/external/externalSessionTranscriptAuthority";
+import { createExternalSessionTranscriptLiveSourceKeyFromLink, readExternalSessionTranscriptStorageState, resolveExternalSessionTranscriptAuthorityState } from "@/sync/runtime/external/externalSessionTranscriptAuthority";
 import { formatShortRelativeTimeAt } from "@/utils/time/formatShortRelativeTime";
 import { combineSessionViewExtraActionChips } from "@/components/sessions/shell/view/combineSessionViewExtraActionChips";
 import { resolveSessionViewModeOptionIds } from "@/components/sessions/shell/view/resolveSessionViewModeOptionIds";
-import { readSessionModesState } from "@/sync/domains/sessionControl/readSessionControlMetadata";
+import { readSessionModelSelectionForComposer, readSessionModesState } from "@/sync/domains/sessionControl/readSessionControlMetadata";
 import { computeSessionModePickerControl } from "@/sync/domains/sessionControl/sessionModeControl";
 import { useSessionListRuntimeNowMs } from "@/hooks/session/sessionListRuntimeClock";
 import { type ServerCredentialAccountScopeBinding } from "@/sync/domains/scope/useServerCredentialAccountScopes";
 import { presentExternalSessionOperationShell } from "@/components/sessions/shell/../external/progress/externalSessionOperationShellPresentation";
 import { readExternalSessionOperationPresentationFromMetadata } from "@/components/sessions/shell/../transcript/items/externalSessionOperationMetadata";
 import { resolveSessionViewRuntimeDisplayState } from "@/components/sessions/shell/view/resolveSessionViewRuntimeDisplayState";
-import { resolveSessionViewConnectionStatus, type SessionViewPendingQueueAction, type SessionViewPendingQueueLine, type SessionViewProviderBindingLine } from "@/components/sessions/shell/view/resolveSessionViewConnectionStatus";
+import { useSessionViewExternalControlFooter } from "@/components/sessions/shell/view/useSessionViewExternalControlFooter";
+import type { resolveExternalSessionRuntimePresentation } from "@/components/sessions/presentation/externalSessionRuntimePresentation";
+import type { resolveExternalSessionIdentityPresentation } from "@/components/sessions/presentation/externalSessionIdentityPresentation";
+import { resolvePermissionRequestWait, resolveSessionComposerNotice, resolveSessionViewConnectionStatus, type SessionViewPendingQueueAction, type SessionViewPendingQueueLine, type SessionViewProviderBindingLine } from "@/components/sessions/shell/view/resolveSessionViewConnectionStatus";
 import { isPendingMessageForRecipient } from "@/sync/domains/pending/pendingMessageRecipient";
 import { resolveSessionGuardComposerState } from "@/components/sessions/shell/view/resolveSessionGuardComposerState";
 import { readSessionListGuardState } from "@/sync/domains/session/listing/sessionListRenderable";
@@ -304,48 +381,43 @@ import { buildStructuredInputMetaOverrides, mergeMessageMetaOverrides } from "@/
 import { type SessionAuthSurfaceState } from "@/components/sessions/shell/sessionAuthSurfaceState";
 import { selectSessionViewShellSessionForRouteState } from "@/components/sessions/shell/sessionViewStableSession";
 import { useSessionRuntimeStatusSource } from "@/components/sessions/shell/useSessionRuntimeStatusSource";
-import { SESSION_USAGE_LIMIT_RECOVERY_BADGE_KEY, buildSessionUsageLimitRecoveryPresentation, resolveSessionUsageLimitRecoveryOperationStatus, isSessionUsageLimitRecoveryCheckNowAction, isSessionUsageLimitRecoveryCheckingOperationAction, readSessionUsageLimitRecoveryFromMetadata, type SessionUsageLimitRecoveryActionKind, type SessionUsageLimitRecoveryTranslate, type SessionUsageLimitRecoveryTranslationParams, type SessionUsageLimitRecoveryState, type UsageLimitRecoveryOperationStatus, type UsageLimitRecoverySettings } from "@/components/sessions/usageLimitRecovery/sessionUsageLimitRecoveryPresentation";
-import { hasMeaningfulActivityAfterRuntimeIssue } from "@/components/sessions/usageLimitRecovery/sessionUsageLimitActivityStaleness";
-import { SessionUsageLimitRecoveryBanner } from "@/components/sessions/usageLimitRecovery/SessionUsageLimitRecoveryBanner";
+import { SESSION_USAGE_LIMIT_RECOVERY_BADGE_KEY, buildSessionUsageLimitRecoveryPresentation, resolveSessionUsageLimitRecoveryOperationStatus, isSessionUsageLimitRecoveryCheckNowAction, isSessionUsageLimitRecoveryCheckingOperationAction, readSessionUsageLimitRecoveryFromMetadata, type SessionUsageLimitRecoveryActionKind, type SessionUsageLimitRecoveryState, type UsageLimitRecoveryOperationStatus, type UsageLimitRecoverySettings } from "@/components/sessions/usageLimitRecovery/sessionUsageLimitRecoveryPresentation";
+import { SessionUsageLimitRecoveryCard } from "@/components/sessions/usageLimitRecovery/SessionUsageLimitRecoveryBanner";
+import { buildMultiProviderPoolSettingsRoute } from "@/components/settings/connectedServices/collection/connectedServicesCollectionRoutes";
+import { resolveSessionStartFailureNotice } from "@/components/sessions/startFailure/sessionStartFailureNotice";
 import { buildSessionNearLimitPresentation, dismissSessionNearLimit, readDismissedSessionNearLimitKeys } from "@/components/sessions/usageLimitRecovery/sessionNearLimitPresentation";
 import { formatResetAtTime } from "@/utils/time/formatResetAtTime";
 import { formatUsageLimitRecoveryOperationError } from "@/components/sessions/usageLimitRecovery/formatUsageLimitRecoveryOperationError";
 import { buildSessionUsageLimitRecoveryOperationFailureAlert, type SessionUsageLimitRecoveryOperationFailureResult } from "@/components/sessions/usageLimitRecovery/sessionUsageLimitRecoveryOperationFailureAlert";
 import { handleReadyUsageLimitRecoveryResult } from "@/components/sessions/usageLimitRecovery/sessionUsageLimitRecoveryReadyResult";
 import { normalizeSessionUsageLimitRecoveryOperationResultV1, SessionUsageLimitRecoveryOperationResultV1Schema, type SessionUsageLimitRecoveryOperationResultV1 as SessionUsageLimitRecoveryOperationResult } from "@happier-dev/protocol/sessions/control/sessionUsageLimitRecoveryOperationResultV1";
-import { ConnectedServiceQuotaRecoveryCreditConsumeResponseV1Schema } from "@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc";
-import { computeConnectedServiceQuotaGaugeViewModel, selectConnectedServiceSessionProviderUsageSnapshot, type ConnectedServiceQuotaGaugeLabelFormatter, type ConnectedServiceQuotaGaugeWindowMode } from "@/sync/domains/connectedServices/connectedServiceQuotaGauge";
-import { resolveQualifiedConnectedAccountProfilePreference } from "@/sync/domains/connectedServices/connectedServiceProfilePreferences";
-import { resolveConnectedServiceQuotaRecoveryCreditReceiptNoticeKey } from "@/sync/domains/connectedServices/connectedServiceQuotaRecoveryCreditReceiptPresentation";
-import { useConnectedServiceQuotaSnapshots } from "@/hooks/server/connectedServices/useConnectedServiceQuotaSnapshots";
-import { useProviderAccountUsageSnapshots } from "@/hooks/server/connectedServices/useProviderAccountUsageSnapshots";
-import { resolveConnectedServiceQuotaProfileRefForSession } from "@/components/sessions/shell/resolveConnectedServiceQuotaProfileRefForSession";
-import { computeProviderAccountUsageGaugeViewModel, selectProviderUsageDisplaySource } from "@/sync/domains/connectedServices/accountUsage/providerAccountUsageSelectors";
-import { readProviderAccountUsageRecordIdsFromMetadata } from "@happier-dev/protocol/sessions/metadata/providerAccountUsageRefsV1";
+import { presentConnectedServiceQuotaFreshness } from '@/sync/domains/connectedServices/presentConnectedServiceQuotaFreshness';
+import { AccountUsageResetStatus, AccountUsageResetWait } from "@/components/settings/connectedServices/usage/AccountUsageResetStatus";
+import { quietQuotaGaugeForSessionFailure } from "@/sync/domains/connectedServices/connectedServiceQuotaGauge";
+import {
+    getConnectedServiceQuotaRecoveryCreditCheckInput,
+    hasNewRecoveryCreditObservation,
+    readFreshRecoveryCreditObservationTime,
+    readConnectedServiceQuotaRecoveryCreditActionPresentation,
+    resolveConnectedServiceQuotaRecoveryCreditReceiptNoticeKey,
+    type UnconfirmedAccountUsageReset,
+} from "@/sync/domains/connectedServices/connectedServiceQuotaRecoveryCreditReceiptPresentation";
+import { useSessionProviderUsage } from "@/components/sessions/usage/useSessionProviderUsage";
 import type { ComposerAgentContinuationIntentV1, SessionAgentTransitionResultV1 } from "@happier-dev/protocol/sessions/agentTransition";
 import { Icon, type IconName } from "@/components/ui/icons/Icon";
+import { useNewSessionDockBlocksComposerFocus } from '@/components/sessions/new/navigation/newSessionEntry';
 import type { SessionComposerModel } from "./sessionComposerModel";
+import { buildSideQuestionStatusBadge, SIDE_QUESTION_STATUS_BADGE_KEY, useSessionSideQuestion } from "@/components/sessions/sideQuestion/useSessionSideQuestion";
+
+// The open side question mounts the Run's transcript list; a composer without one never loads it.
+const SideQuestionSurface = React.lazy(() => import("@/components/sessions/sideQuestion/SideQuestionSurface")
+    .then((module) => ({ default: module.SideQuestionSurface })));
 
 
 const MAX_USAGE_LIMIT_RECOVERY_READY_TIMER_MS = 2_147_483_647;
-const PENDING_MESSAGE_EDIT_DRAIN_HOLD_TTL_MS = 2 * 60 * 1000;
-const PENDING_MESSAGE_EDIT_DRAIN_HOLD_REFRESH_MS = 30 * 1000;
 const EMPTY_SESSION_MODEL_PROJECTION_GROUPS: readonly SessionModelProjectionGroup[] = [];
 const EMPTY_TEAM_CREDENTIAL_RESOURCES: readonly never[] = [];
 const EMPTY_SESSION_ROUTE_HIDDEN_SOURCES: readonly never[] = [];
-
-// Full Agent Settings belong to the deferred detail readers. The retained
-// Session observes only the Account inputs its visible policy consumes.
-const selectSessionViewSettings = (settings: Settings) => ({
-    backendEnabledByTargetKey: settings.backendEnabledByTargetKey,
-    favoriteBackendTargetKeysV1: settings.favoriteBackendTargetKeysV1,
-    usageLimitRecoverySettingsV1: settings.usageLimitRecoverySettingsV1,
-    sessionPermissionModeApplyTiming: settings.sessionPermissionModeApplyTiming,
-    connectedServicesDefaultProfileByServiceId: settings.connectedServicesDefaultProfileByServiceId,
-    connectedServicesProviderStateSharingSettingsV1: settings.connectedServicesProviderStateSharingSettingsV1,
-    connectedServicesDefaultAuthByAgentIdV1: settings.connectedServicesDefaultAuthByAgentIdV1,
-    connectedServicesAdditionalDefaultAuthByAgentIdV1: settings.connectedServicesAdditionalDefaultAuthByAgentIdV1,
-});
 
 /**
  * Where one submitted localId has got to, canonically — the single reader for
@@ -438,30 +510,7 @@ function readUsageLimitRecoveryResetAtMs(params: Readonly<{
     return readFiniteNumber(usageLimit?.resetAtMs);
 }
 
-function connectedServiceQuotaSnapshotMatchesProfileRef(
-    snapshot: ConnectedServiceQuotaSnapshotV1 | null | undefined,
-    profileRef: Readonly<{ serviceId: string; profileId: string }> | null | undefined,
-): boolean {
-    return Boolean(
-        snapshot
-        && profileRef
-        && snapshot.serviceId === profileRef.serviceId
-        && snapshot.profileId === profileRef.profileId,
-    );
-}
-
-
 const EMPTY_AGENT_INPUT_STATUS_BADGES: readonly AgentInputStatusBadge[] = Object.freeze([]);
-
-const translateUsageLimitRecoveryPresentationKey: SessionUsageLimitRecoveryTranslate = (key, ...params) => {
-    if (key === 'session.usageLimitRecovery.banner.resetCreditSummary') {
-        const [resetCreditSummaryParams] = params as [
-            SessionUsageLimitRecoveryTranslationParams['session.usageLimitRecovery.banner.resetCreditSummary'],
-        ];
-        return t('session.usageLimitRecovery.banner.resetCreditSummary', resetCreditSummaryParams);
-    }
-    return tLoose(key);
-};
 
 function isUsageLimitRecoverySwitchAction(kind: SessionUsageLimitRecoveryActionKind): boolean {
     return kind === 'switch_fallback_now'
@@ -486,29 +535,20 @@ function readUsageLimitRecoveryDiagnosticProfileActionRoute(
     );
 }
 
-const connectedServiceQuotaGaugeFormatter: ConnectedServiceQuotaGaugeLabelFormatter = {
-    remaining: ({ percent }) => t('agentInput.providerUsage.remaining', { percent }),
-    remainingWithReset: ({ percent, reset }) => t('agentInput.providerUsage.remainingWithReset', { percent, reset }),
-    used: ({ used, limit }) => t('agentInput.providerUsage.usedCount', { used, limit }),
-    durationNow: () => t('agentInput.providerUsage.duration.now'),
-    durationOutdated: () => t('agentInput.providerUsage.duration.outdated'),
-    durationDaysHours: ({ days, hours }) => t('agentInput.providerUsage.duration.daysHours', { days, hours }),
-    durationHoursMinutes: ({ hours, minutes }) => t('agentInput.providerUsage.duration.hoursMinutes', { hours, minutes }),
-    durationHours: ({ hours }) => t('agentInput.providerUsage.duration.hours', { hours }),
-    durationMinutes: ({ minutes }) => t('agentInput.providerUsage.duration.minutes', { minutes }),
-};
-
-export function SessionAuthRecoveryBanner({ message }: Readonly<{ message: string }>) {
+/**
+ * A signed-out Account where no composer shows (the composer's status line says it otherwise). It says
+ * what happened in the person's words, never the transport's "Authentication required".
+ */
+export function SessionAuthRecoveryBanner() {
     const router = useDestinationRouter();
 
     return (
         <WarningActionBanner
             testID="session-auth-sync-error"
             actionTestID="session-auth-sync-error-restore"
-            title={t('connect.restoreAccount')}
-            body={message}
-            actionLabel={t('connect.restoreAccount')}
-            actionAccessibilityLabel={t('connect.restoreAccount')}
+            title={t('session.accountSignedOut.status')}
+            body={t('session.accountSignedOut.detail')}
+            actionLabel={t('session.accountSignedOut.action')}
             onActionPress={() => router.push('/restore')}
         />
     );
@@ -519,33 +559,6 @@ export function SessionAuthRecoveryBanner({ message }: Readonly<{ message: strin
  * Session view: the view reads the text when it acts (send, actions, persistence) and follows
  * only what the text means to it. A pending-message edit shows that edit's own text instead.
  */
-function normalizeComposerKeyboardHeight(height: number | null | undefined): number {
-    return typeof height === 'number' && Number.isFinite(height)
-        ? Math.max(0, Math.round(height))
-        : 0;
-}
-
-function useComposerKeyboardHeight(): number {
-    const layout = useComposerKeyboardLayoutContext();
-    const [keyboardHeight, setKeyboardHeight] = React.useState(
-        () => normalizeComposerKeyboardHeight(layout?.getKeyboardHeight?.()),
-    );
-
-    React.useEffect(() => {
-        if (!layout) {
-            setKeyboardHeight(0);
-            return undefined;
-        }
-
-        setKeyboardHeight(normalizeComposerKeyboardHeight(layout.getKeyboardHeight?.()));
-        return layout.subscribeKeyboardHeight?.((nextHeight) => {
-            const normalizedHeight = normalizeComposerKeyboardHeight(nextHeight);
-            setKeyboardHeight((current) => (current === normalizedHeight ? current : normalizedHeight));
-        });
-    }, [layout]);
-
-    return keyboardHeight;
-}
 
 function hasSessionWriteAccess(access: Session['access']): boolean {
     return access?.capabilities.submitAgentInput === true;
@@ -561,21 +574,25 @@ export type SessionComposerControllerOptions = Readonly<{
     pane: ReturnType<typeof useSessionViewBootstrap>['pane'];
     isMachineReachable: boolean;
     machineReachability: ReturnType<typeof useSessionViewBootstrap>['machineReachability'];
-    surfaceFocused: boolean;
-    surfacePresented: boolean;
+    /** This surface's focus and presentation, read when acting and followed by subscription (never a render input). */
+    presence: SessionSurfacePresenceSignal;
     isEncryptedSessionLocked: boolean;
     executionRunsEnabled: boolean;
     participantTargets: readonly SessionParticipantTarget[];
-    approvalRequests: ReadonlyArray<OpenApprovalArtifactForSession>;
+    approvalRequests: ReadonlyArray<OpenApprovalAttentionArtifactForSession>;
     initialAttachmentDrafts: readonly AttachmentDraft[] | null;
     attachmentsUploadsEnabled: boolean;
     attachmentsUploadsAvailable: boolean;
     browserContextStateForComposer: BrowserContextState | null;
     browserContextComposerContext: SessionBrowserContextRuntime['composerContext'] | null;
     pendingMessages: readonly PendingMessage[];
-    pendingMessagesLoaded: boolean;
-    pendingReadState: 'loading' | 'error' | undefined;
+    pendingMessagesLoaded?: boolean;
+    pendingReadState?: 'loading' | 'error';
+    showAutomations?: boolean;
+    managedWakePresentation: SessionManagedWakePresentation;
     externalSessionRuntime: ReturnType<typeof useExternalSessionRuntime>;
+    externalSessionRuntimePresentation: ReturnType<typeof resolveExternalSessionRuntimePresentation> | null;
+    externalSessionIdentityPresentation: ReturnType<typeof resolveExternalSessionIdentityPresentation>;
     sessionRunnerRuntimeStatus: SessionRunnerRuntimeStatusSnapshot | null;
     sessionRunnerRuntimeStatusMachineId: string | null;
     onSessionRunnerRuntimeStatusInvalidated: () => void;
@@ -598,8 +615,7 @@ export function useSessionComposerController({
     pane,
     isMachineReachable,
     machineReachability,
-    surfaceFocused,
-    surfacePresented,
+    presence,
     isEncryptedSessionLocked,
     executionRunsEnabled,
     participantTargets,
@@ -612,7 +628,11 @@ export function useSessionComposerController({
     pendingMessages,
     pendingMessagesLoaded,
     pendingReadState,
+    showAutomations,
+    managedWakePresentation,
     externalSessionRuntime,
+    externalSessionRuntimePresentation,
+    externalSessionIdentityPresentation,
     sessionRunnerRuntimeStatus,
     sessionRunnerRuntimeStatusMachineId,
     onSessionRunnerRuntimeStatusInvalidated,
@@ -621,20 +641,24 @@ export function useSessionComposerController({
     foldCollaborationHeaderEntry,
     openSessionAccess,
     openWorkStateRequestKey,
-    embedded
+    embedded,
 }: SessionComposerControllerOptions) {
     const embeddedComposerControls = React.useMemo(() => resolveEmbeddedComposerControls(embedded), [embedded]);
     const sessionAccountLifetime = accountBinding && (isEmbedWindowContext() || accountBinding.isCurrent())
         ? accountBinding
         : null;
     const sessionAccountScope = sessionAccountLifetime?.scope ?? null;
+    const sessionManagedCreation = useSessionManagedCreation({ serverId: sessionAccountScope?.serverId ?? routeServerId ?? null,
+        accountId: sessionAccountScope?.accountId ?? null, sessionId }, session);
+    const managedCreationStop = useActionOperationStopControl(sessionManagedCreation?.operation);
+    const acceptedSessionAccountLifetime = sessionAccountLifetime ? readServerAccountScopeOwnerLifetime(sessionAccountLifetime) : null;
     const presentSessionActionOutcome = React.useCallback((error: unknown, lifetime: typeof sessionAccountLifetime) => {
         if (!lifetime?.isCurrent() || !composerPresentationMountedRef.current) return;
         const pendingApproval = error instanceof HappyError
             && error.code === 'approval_request_created'
             && ActionApprovalRequestCreatedResultSchema.safeParse(error.details).success;
-        Modal.alert(pendingApproval ? t('approvals.title') : t('common.error'),
-            getErrorMessage(error) || t('errors.failedToSendMessage'));
+        if (pendingApproval) Modal.alert(t('approvals.title'), getErrorMessage(error) || t('errors.failedToSendMessage'));
+        else alertComposerError(error);
     }, []);
     const sessionAccountScopeKey = sessionAccountScope
         ? serverAccountScopeKeySuffix(sessionAccountScope)
@@ -645,7 +669,6 @@ export function useSessionComposerController({
     );
     const [pendingMessageEdit, setPendingMessageEdit] = React.useState<PendingMessageComposerEditState | null>(null);
     const pendingMessageEditRef = React.useRef(pendingMessageEdit);
-    pendingMessageEditRef.current = pendingMessageEdit;
     const activeComposerRef = React.useMemo<ComposerRefV1>(() => pendingMessageEdit
         ? { kind: 'pendingMessage', sessionId, localId: pendingMessageEdit.localId }
         : { kind: 'session', sessionId }, [pendingMessageEdit?.localId, sessionId]);
@@ -656,13 +679,23 @@ export function useSessionComposerController({
     const composerInputFocusedRef = React.useRef(false);
     const composerActionBarLayoutRef = React.useRef<ComposerSnapshotV1['layout']>('wrap');
     const composerFocusRequestRef = React.useRef<(() => void) | null>(null);
-    const promptPickerOpenRequestRef = React.useRef<(() => boolean) | null>(null);
+    const promptPickerOpenRequestRef = React.useRef<PromptPickerOpenRequest | null>(null);
     const composerPresentationAccountLifetime = sessionAccountLifetime;
-    const boardPresentationUndoCurrentRef = React.useRef(false);
-    boardPresentationUndoCurrentRef.current = composerPresentationMountedRef.current
-        && surfaceFocused
+    // Focus and presentation only gate what this composer does when it acts, and start or stop its work:
+    // they are read at that moment and followed by subscription, so a tab switch renders nothing here.
+    const readSurfaceFocused = React.useCallback(() => {
+        const current = presence.get();
+        return current.visible && current.focused;
+    }, [presence]);
+    const readSurfacePresented = React.useCallback(() => presence.get().presented, [presence]);
+    const surfaceFocusSignal = React.useMemo(() => ({ get: readSurfaceFocused, subscribe: presence.subscribe }),
+        [presence, readSurfaceFocused]);
+    const surfacePresentationSignal = React.useMemo(() => ({ get: readSurfacePresented, subscribe: presence.subscribe }),
+        [presence, readSurfacePresented]);
+    const isBoardPresentationUndoCurrent = React.useCallback(() => composerPresentationMountedRef.current
+        && readSurfaceFocused()
         && composerPresentationAccountLifetime !== null
-        && composerPresentationAccountLifetime.isCurrent();
+        && composerPresentationAccountLifetime.isCurrent(), [composerPresentationAccountLifetime, readSurfaceFocused]);
     const isActiveComposerPresentationCurrent = React.useCallback(() => (
         composerPresentationMountedRef.current
         && composerRefV1Key(activeComposerRefRef.current)
@@ -687,7 +720,9 @@ export function useSessionComposerController({
     React.useEffect(() => {
         notifyComposerPresentationTargetChanged(activeComposerRef);
     }, [activeComposerRef, embedded?.composerInputLocked]);
-    React.useLayoutEffect(() => {
+    // The phone cockpit freezes retained Chat without unmounting its Composer.
+    // Mount custody follows passive lifetime, not Suspense's layout disconnection.
+    React.useEffect(() => {
         composerPresentationMountedRef.current = true;
         return () => {
             composerPresentationMountedRef.current = false;
@@ -699,6 +734,7 @@ export function useSessionComposerController({
         });
         return () => retirement?.dispose();
     }, [composerInputEffects.retire, composerPresentationAccountLifetime]);
+    const openExecutionRunDraft = useOpenExecutionRunLauncherDraft();
     const onComposerFocusChange = React.useCallback((focused: boolean) => {
         if (!composerPresentationMountedRef.current) return;
         if (composerInputFocusedRef.current === focused) return;
@@ -738,8 +774,7 @@ export function useSessionComposerController({
             liveSourceKey: link
                 ? createExternalSessionTranscriptLiveSourceKeyFromLink(link)
                 : null,
-            currentStorageState: session.currentStorageState
-                ?? (link ? 'legacy_external_unknown' : 'hosted'),
+            currentStorageState: readExternalSessionTranscriptStorageState(session.currentStorageState, link !== null),
             acceptedThroughServerSeq: session.acceptedThroughServerSeq ?? null,
             publishedThroughServerSeq: session.publishedThroughServerSeq ?? null,
             materializedThroughSourceAt: session.materializedThroughSourceAt ?? null,
@@ -755,35 +790,7 @@ export function useSessionComposerController({
         externalTranscriptAuthority.kind === 'server_snapshot',
     );
     const router = useDestinationRouter();
-    const { width: windowWidth, height: windowHeight } = useWindowDimensions();
-    const scaffoldAvailablePanelHeight = useComposerAvailablePanelHeight();
-    const keyboardHeight = useComposerKeyboardHeight();
-    const composerAvailablePanelHeight = scaffoldAvailablePanelHeight ?? windowHeight;
-    const maxAgentInputPanelHeight = React.useMemo(
-        () => computeExistingSessionComposerPanelMaxHeight({
-            availablePanelHeight: composerAvailablePanelHeight,
-            viewportHeight: windowHeight,
-        }),
-        [composerAvailablePanelHeight, windowHeight],
-    );
-    const collapsedAgentInputTextHeight = React.useMemo(
-        () => computeExistingSessionComposerInputMaxHeight({
-            availablePanelHeight: composerAvailablePanelHeight,
-            expanded: false,
-            keyboardHeight,
-            viewportHeight: windowHeight,
-        }),
-        [composerAvailablePanelHeight, keyboardHeight, windowHeight],
-    );
-    const expandedAgentInputTextHeight = React.useMemo(
-        () => computeExistingSessionComposerInputMaxHeight({
-            availablePanelHeight: composerAvailablePanelHeight,
-            expanded: true,
-            keyboardHeight,
-            viewportHeight: windowHeight,
-        }),
-        [composerAvailablePanelHeight, keyboardHeight, windowHeight],
-    );
+    const draftsAdmitted = React.useContext(SessionDraftAdmissionContext);
     const composerTextStore = useComposerTextStore(() => {
         if (!isEmbedWindowContext() || !sessionAccountScope) return '';
         const draft = getSessionDraftSnapshot(sessionAccountScope, { kind: 'session', sessionId })?.document;
@@ -801,19 +808,26 @@ export function useSessionComposerController({
     });
     const isInputExpanded = inputComposerPersistence.expanded;
     const setInputExpanded = inputComposerPersistence.setExpanded;
-    const maxAgentInputTextHeight = isInputExpanded
-        ? expandedAgentInputTextHeight
-        : collapsedAgentInputTextHeight;
-    const inputExpansion = React.useMemo(() => ({
-        expanded: isInputExpanded,
-        ...(typeof collapsedAgentInputTextHeight === 'number'
-            ? { collapsedMaxHeight: collapsedAgentInputTextHeight }
-            : {}),
-        onToggle: () => {
-            setInputExpanded((current) => !current);
-        },
-    }), [collapsedAgentInputTextHeight, setInputExpanded, isInputExpanded]);
+    const inputExpansionState = React.useMemo(
+        () => ({ expanded: isInputExpanded, setExpanded: setInputExpanded }),
+        [isInputExpanded, setInputExpanded],
+    );
     const [isComposerSending, setIsComposerSending] = React.useState(false);
+    const [permissionRedirectFailure, setPermissionRedirectFailure] = React.useState<Readonly<{
+        sessionId: string;
+        scopeKey: string;
+        declined: readonly PermissionRedirectTarget[];
+        retry: readonly PermissionRedirectTarget[];
+        withholdRecovery: boolean;
+        result: Extract<ActionExecuteResult, { ok: false }>;
+    }> | null>(null);
+    const [modelAskFailure, setModelAskFailure] = React.useState<Readonly<{
+        sessionId: string; scopeKey: string; intentSignature: string; message: string;
+    }> | null>(null);
+    React.useEffect(() => {
+        if (!modelAskFailure) return;
+        return composerTextStore.subscribe(() => setModelAskFailure(null));
+    }, [composerTextStore, modelAskFailure]);
     const sessionComposerAdmissionReservationsRef = React.useRef(new Set<string>());
     const runWithSessionComposerAdmissionReservation = React.useCallback(<T,>(
         submit: () => Promise<T>,
@@ -834,21 +848,34 @@ export function useSessionComposerController({
     const transcriptSource = useSessionTranscriptSource();
     const pendingRequestLists = transcriptSource.usePendingRequests();
     const pendingPermissionRequests = pendingRequestLists.permissionRequests;
+    const pendingQuestionRequests = React.useMemo(() => pendingRequestLists.userActionRequests.filter(isComposerTrayQuestion),
+        [pendingRequestLists.userActionRequests]);
     const intentionalRestartSourceEvents = useSessionIntentionalRestartSourceEvents();
-    const reachableMachineTarget = useSessionReachableMachineTarget(sessionId);
-    const controlMachineTarget = useSessionMachineControlTarget(sessionId);
+    // One derivation of this Session's Home, used for routing and for every
+    // capability/feature scope below. `routeServerId` is already the outer view's
+    // resolved `currentSessionRouteServerId` (explicit route > local cache >
+    // active Home); the fallbacks here only cover a caller that renders this
+    // component without one. A second, shorter derivation beside this one could
+    // only disagree about which Home a Session belongs to.
+    const sessionRouteServerId = (routeServerId ?? '').trim()
+        || resolveServerIdForSessionIdFromLocalCache(sessionId)
+        || getActiveServerSnapshot().serverId;
+    const reachableMachineTarget = useSessionReachableMachineTarget(sessionId, sessionRouteServerId);
+    const controlMachineTarget = useSessionMachineControlTarget(sessionId, sessionRouteServerId);
     const machineId = reachableMachineTarget?.machineId ?? ownerMetadata?.machineId;
     const sessionAgentId = readSessionPresentationAgentId(session);
-    const liveAuthoringContext = buildLiveSessionAuthoringContext({
+    // Session metadata is read once per Session record, not on every composer render.
+    const liveAuthoringContext = React.useMemo(() => buildLiveSessionAuthoringContext({
         session,
-    });
-    const liveComposerState = resolveSessionComposerStateFromAuthoringContext(liveAuthoringContext, {
+    }), [session]);
+    const liveComposerState = React.useMemo(() => resolveSessionComposerStateFromAuthoringContext(liveAuthoringContext, {
         fallbackAgentId: sessionAgentId,
-    });
+    }), [liveAuthoringContext, sessionAgentId]);
     const agentId = liveComposerState.agentId ?? sessionAgentId;
     // A dynamic Agent's lifecycle identity is persisted with its runtime, not
     // inferred from the presentation/catalog projection used for labels.
-    const lifecycleAgentId = resolveAgentIdFromSessionMetadata(ownerMetadata)
+    const metadataLifecycleAgentId = React.useMemo(() => resolveAgentIdFromSessionMetadata(ownerMetadata), [ownerMetadata]);
+    const lifecycleAgentId = metadataLifecycleAgentId
         ?? (agentId && isBundledAgentId(agentId) ? agentId : null);
     const agentCore = agentId ? getAgentCore(agentId) : null;
     const sessionModeOptionIds = agentId
@@ -882,15 +909,6 @@ export function useSessionComposerController({
         subscribeToSession: false,
         subscribeToTranscript: false,
     });
-    // One derivation of this Session's Home, used for routing and for every
-    // capability/feature scope below. `routeServerId` is already the outer view's
-    // resolved `currentSessionRouteServerId` (explicit route > local cache >
-    // active Home); the fallbacks here only cover a caller that renders this
-    // component without one. A second, shorter derivation beside this one could
-    // only disagree about which Home a Session belongs to.
-    const sessionRouteServerId = (routeServerId ?? '').trim()
-        || resolveServerIdForSessionIdFromLocalCache(sessionId)
-        || getActiveServerSnapshot().serverId;
     const sessionComposerAddress = React.useMemo(() => ({
         serverId: sessionRouteServerId,
         sessionId,
@@ -899,7 +917,7 @@ export function useSessionComposerController({
         composerFocusRequestRef.current = request;
         if (request) flushPendingRegisteredSessionComposerFocus(sessionComposerAddress);
     }, [sessionComposerAddress]);
-    const onPromptPickerOpenRequestChange = React.useCallback((request: (() => boolean) | null) => {
+    const onPromptPickerOpenRequestChange = React.useCallback((request: PromptPickerOpenRequest | null) => {
         promptPickerOpenRequestRef.current = request;
     }, []);
     const providersFeatureEnabled = useFeatureEnabled('providers', { scopeKind: 'spawn', serverId: sessionRouteServerId });
@@ -908,23 +926,37 @@ export function useSessionComposerController({
         serverId: sessionRouteServerId,
     });
     const providerAgentTargetKey = resolveSessionActionDefaultTargetKey(sessionActionDefaultBackend);
+    // Shared Session presentation can name a bundled Agent while its private execution
+    // target is withheld (for example a frame). Its catalog still owns model display;
+    // this key is picker-only and never supplies execution/discovery authority.
+    const modelPickerAgentTargetKey = providerAgentTargetKey
+        ?? (agentId && isBundledAgentId(agentId)
+            ? readBackendTargetKeyV2({ kind: 'backend', backendId: agentId })
+            : null);
     const daemonMergedProjection = useDaemonMergedProjectionInputs({
+        // Visible Composer chips/regions need Actions and Composer selections;
+        // Settings, Voice, Automation and unrelated catalogues load at their consumers.
+        sections: COMPOSER_HOST_PROJECTION_SECTIONS,
         machineId,
         serverId: sessionRouteServerId,
         enabled: Boolean(machineId),
-        staleMs: 60_000,
     });
     const declarationProjection = daemonMergedProjection.phase === 'ready'
         ? daemonMergedProjection.inputs?.pluginProjectionV2 ?? null : null;
-    const declarationContext = React.useMemo(() => providerDeclarationContext(machineId, declarationProjection),
-        [machineId, declarationProjection]);
+    // Team discovery reads the exact declaration sections through the shared
+    // Machine cache while the rest of the composer catalog is still hydrating.
     const teamCredentialCatalog = useHomeTeamCredentialModelCatalog({
         serverId: sessionRouteServerId,
         machineId,
         agentTargetKey: providerAgentTargetKey,
-        declarationProjection,
         enabled: teamCredentialResourcesEnabled,
     });
+    const declarationContext = React.useMemo(
+        () => teamCredentialResourcesEnabled && providerAgentTargetKey && !embedded
+            ? teamCredentialCatalog.declarationContext
+            : providerDeclarationContext(machineId, declarationProjection),
+        [declarationProjection, embedded, machineId, providerAgentTargetKey, teamCredentialCatalog.declarationContext, teamCredentialResourcesEnabled],
+    );
     const coordinateTeamCredentialSelection = useTeamCredentialSelectionCoordinator(sessionRouteServerId);
     const teamCredentialSelectionCatalogRef = React.useRef(teamCredentialCatalog);
     teamCredentialSelectionCatalogRef.current = teamCredentialCatalog;
@@ -936,22 +968,31 @@ export function useSessionComposerController({
         [ownerMetadata],
     );
     const providerModelSelectionIntent = composerOptionsInput?.modelSelectionIntentV1 ?? null;
-    const providerModelSelection = providerModelSelectionIntent?.selection
+    const currentModelSelection = React.useMemo(() => readSessionModelSelectionForComposer(ownerMetadata, session.composerOptionsInput),
+        [ownerMetadata, session.composerOptionsInput]);
+    const providerModelSelection = React.useMemo(() => currentModelSelection
+        ? projectSessionModelSelectionV2ToV1(currentModelSelection)
+        : providerModelSelectionIntent?.selection
         ? { v: 1 as const, updatedAt: providerModelSelectionIntent.updatedAt, ref: providerModelSelectionIntent.selection }
-        : null;
+        : null, [currentModelSelection, providerModelSelectionIntent]);
     const providerBindingStatus = useProviderBindingStatus({
-        enabled: providersFeatureEnabled && surfaceFocused,
+        enabled: providersFeatureEnabled,
+        // A visible pane that is not focused keeps the status it last showed (P03 ORCH 2026-11-16).
+        active: surfaceFocusSignal,
         machineId: typeof machineId === 'string' ? machineId : null,
         serverId: sessionRouteServerId,
         selection: providerModelSelection,
-        selectionIntentPresent: providerModelSelectionIntent !== null,
+        selectionIntentPresent: currentModelSelection !== undefined || providerModelSelectionIntent !== null,
         launchBinding: providerLaunchBinding,
-        completedTurnObservedAt: session.latestTurnStatus === 'completed' ? session.latestTurnStatusObservedAt : null,
+        declarationContext,
+        completedTurnObservedAt: sessionRuntimeStatusSource.latestTurnStatus === 'completed' ? sessionRuntimeStatusSource.latestTurnStatusObservedAt : null,
+        bindingRefusalObservedAt: session.lastRuntimeIssue?.code === 'provider_binding_changed' ? session.lastRuntimeIssue.occurredAt : null,
     });
     const [providerModelPickerDemanded, setProviderModelPickerDemanded] = React.useState(false);
     const providerModelProjection = useProviderModelProjection({
         enabled: providersFeatureEnabled && providerAgentTargetKey !== null,
-        active: surfaceFocused && providerModelPickerDemanded,
+        // Demand is the open picker; a hidden surface's picker closes, so focus adds nothing here.
+        open: providerModelPickerDemanded,
         machineId: typeof machineId === 'string' ? machineId : null,
         serverId: sessionRouteServerId,
         agentTargetKey: providerAgentTargetKey,
@@ -1016,9 +1057,12 @@ export function useSessionComposerController({
             });
     }, [providerLaunchBinding]);
     const [sessionModelPickerRequestKey, setSessionModelPickerRequestKey] = React.useState<string | null>(null);
+    const openSessionModelPicker = React.useCallback(() => {
+        setSessionModelPickerRequestKey((current) => String((Number.parseInt(current ?? '0', 10) || 0) + 1));
+    }, []);
     // Another surface asking this composer to open one of its action chips (the Work tab opening the
     // Goal control through the presentation-target registry). The keys are this render's chips.
-    const [composerActionChipOpenRequest, setComposerActionChipOpenRequest] = React.useState<Readonly<{ chipKey: string; key: string }> | null>(null);
+    const [composerActionChipOpenRequest, setComposerActionChipOpenRequest] = React.useState<Readonly<{ chipKey: string; key: string; anchorRef?: React.RefObject<View | null> }> | null>(null);
     const composerActionChipKeysRef = React.useRef<ReadonlySet<string>>(new Set());
     /**
      * The one place a selection the Home accepted but the running runner has not
@@ -1033,7 +1077,34 @@ export function useSessionComposerController({
         status: 'armed' | 'restart_required' | 'reconciliation_required';
         requestedSelection: NonNullable<SessionModelPickerOptionValue>;
         intentBaselineUpdatedAt: number;
+        failureCause?: Extract<SessionModelTransitionResultV1, { status: 'reconciliation_required' }>['failureCause'];
+        activeSelection?: ProviderBoundModelRef | null;
     }> | null>(null);
+    const [modelTransitionFailure, setModelTransitionFailure] = React.useState<Readonly<{
+        sessionId: string;
+        scopeKey: string;
+        status: 'owner_unavailable';
+        details: unknown;
+    }> | null>(null);
+    const presentUnavailableModelTransition = React.useCallback((result: Readonly<{
+        errorCode?: unknown;
+        details?: unknown;
+    }>): boolean => {
+        if (result.errorCode !== 'owner_unavailable') return false;
+        if (sessionAccountLifetime?.isCurrent() && composerPresentationMountedRef.current) {
+            // Keep the typed refusal and its diagnostic reason. Presentation never
+            // turns an unavailable runtime owner into a metadata write or a send.
+            setModelTransitionFailure({ sessionId, scopeKey: sessionAccountScopeKey,
+                status: result.errorCode, details: result.details });
+        }
+        return true;
+    }, [sessionAccountLifetime, sessionAccountScopeKey, sessionId]);
+    const activeModelTransitionFailure = modelTransitionFailure?.sessionId === sessionId
+        && modelTransitionFailure.scopeKey === sessionAccountScopeKey
+        ? modelTransitionFailure : null;
+    React.useEffect(() => {
+        setModelTransitionFailure(null);
+    }, [sessionAccountScopeKey, sessionId]);
     const currentSessionRunnerRuntimeStatus = React.useMemo(() => {
         const targetMachineId = typeof sessionRunnerRuntimeStatusMachineId === 'string'
             ? sessionRunnerRuntimeStatusMachineId.trim()
@@ -1068,28 +1139,21 @@ export function useSessionComposerController({
         providerAgentTargetKey,
         session.active,
     ]);
-    const selectedTeamCredentialModel = React.useMemo<TeamCredentialProviderModelSelectionV1 | null>(() => {
-        const selection = modelSelectionDisposition?.proposedSelectionV2;
-        if (selection?.ref.source !== 'team_resource') return null;
-        return {
-            kind: 'team_credential_provider_model',
-            resourceId: selection.ref.resourceId,
-            teamId: selection.ref.teamId,
-            expectedResourceRevision: selection.ref.expectedResourceRevision,
-            deliveryMode: selection.ref.deliveryMode,
-            agentTargetKey: selection.ref.agentTargetKey,
-            modelId: selection.ref.modelId,
-        };
-    }, [modelSelectionDisposition?.proposedSelectionV2]);
+    const selectedTeamCredentialModel = modelSelectionDisposition?.selectedTeamCredentialModel ?? null;
+    const durableModelSelectionIntentUpdatedAt = Math.max(
+        modelSelectionDisposition?.proposedIntent?.updatedAt ?? 0,
+        modelSelectionDisposition?.proposedSelectionV2?.updatedAt ?? 0,
+    );
     const persistedModelTransitionActionRequired = React.useMemo(() => {
+        const durableRef = modelSelectionDisposition?.proposedSelectionV2?.ref;
         const requestedSelection = selectedTeamCredentialModel
+            ?? (durableRef?.source === 'connected_account' ? durableRef : null)
             ?? providerModelSelectionIntent?.selection
             ?? null;
         if (session.active !== true || !requestedSelection) return null;
         if (
             !isTeamCredentialProviderModelPickerValue(requestedSelection)
-            &&
-            requestedSelection.providerConnectionId !== null
+            && isSessionModelRefSourceBound(requestedSelection)
             && !providersFeatureEnabled
         ) {
             return null;
@@ -1112,7 +1176,7 @@ export function useSessionComposerController({
     const pendingTransitionNeedsProvidersFeature = pendingTransitionSelection === null
         || isTeamCredentialProviderModelPickerValue(pendingTransitionSelection)
         ? false
-        : pendingTransitionSelection.providerConnectionId !== null;
+        : isSessionModelRefSourceBound(pendingTransitionSelection);
     const visibleLocalModelTransitionActionRequired =
         pendingTransitionNeedsProvidersFeature && !providersFeatureEnabled
             ? null
@@ -1120,47 +1184,42 @@ export function useSessionComposerController({
     const effectiveModelTransitionActionRequired =
         visibleLocalModelTransitionActionRequired
         ?? persistedModelTransitionActionRequired;
+    const modelPublicationRequiresRestart = visibleLocalModelTransitionActionRequired?.status === 'reconciliation_required'
+        && visibleLocalModelTransitionActionRequired.failureCause?.retryable === false;
+    const observedSelectionAfterPublicationRefusal = modelPublicationRequiresRestart && session.active === true
+        ? visibleLocalModelTransitionActionRequired.activeSelection
+        : null;
     React.useEffect(() => {
         setModelTransitionActionRequired(null);
     }, [sessionId]);
     React.useEffect(() => {
         if (!modelTransitionActionRequired) return;
-        const durableIntent = providerModelSelectionIntent;
         if (
-            !durableIntent
-            || durableIntent.updatedAt
+            durableModelSelectionIntentUpdatedAt
                 <= modelTransitionActionRequired.intentBaselineUpdatedAt
-            || !durableIntent.selection
-            || sessionModelSelectionKey(durableIntent.selection)
-                === sessionModelSelectionKey(
-                    modelTransitionActionRequired.requestedSelection,
-                )
         ) {
             return;
         }
+        // A durable intent echo cannot settle the active-model publication refusal.
+        if (modelPublicationRequiresRestart && modelSelectionDisposition?.selectionTransitionPending) return;
+        // Once the durable echo arrives, the disposition owns whether the
+        // requested personal or Team route still needs a transition.
         setModelTransitionActionRequired(null);
-    }, [modelTransitionActionRequired, providerModelSelectionIntent]);
-    React.useEffect(() => {
-        const requested = modelTransitionActionRequired?.requestedSelection;
-        if (!requested) return;
-        const activeSelection = modelSelectionDisposition?.activeSelection ?? null;
-        if (
-            activeSelection
-            && sessionModelSelectionKey(activeSelection)
-                === sessionModelSelectionKey(requested)
-        ) {
-            setModelTransitionActionRequired(null);
-        }
-    }, [
-        modelSelectionDisposition,
-        modelTransitionActionRequired?.requestedSelection,
-    ]);
+    }, [durableModelSelectionIntentUpdatedAt, modelPublicationRequiresRestart, modelSelectionDisposition?.selectionTransitionPending, modelTransitionActionRequired]);
     const scmSessionAutoRefreshIntervalMsSetting = useSetting('scmSessionAutoRefreshIntervalMs' as any);
     const scmSessionAutoRefreshIntervalMs =
         typeof scmSessionAutoRefreshIntervalMsSetting === 'number' && Number.isFinite(scmSessionAutoRefreshIntervalMsSetting) && scmSessionAutoRefreshIntervalMsSetting >= 5_000
             ? scmSessionAutoRefreshIntervalMsSetting
             : 5 * 60 * 1000;
-    const settings = useSettingsSelector(selectSessionViewSettings);
+    // Full Agent Settings belong to deferred details; the retained Session reads its visible policy inputs.
+    const settings = useSettingsValues([
+        'backendEnabledByTargetKey',
+        'favoriteBackendTargetKeysV1',
+        'usageLimitRecoverySettingsV1',
+        'sessionPermissionModeApplyTiming',
+        'connectedServicesDefaultProfileByServiceId',
+        'connectedServicesProviderStateSharingSettingsV1',
+    ]);
     const currentLifecycleAgentCapabilities = React.useMemo(() => (
         daemonMergedProjection.phase === 'ready'
             ? readCurrentProjectedAgentCapabilities({
@@ -1174,6 +1233,11 @@ export function useSessionComposerController({
         lifecycleAgentId,
     ]);
     const pendingComposerDocumentOwnerRef = React.useRef<MutableComposerDocumentOwner | null>(null);
+    const pendingComposerDocumentOwner = pendingMessageEdit ? pendingComposerDocumentOwnerRef.current : null;
+    const pendingComposerTextSource = React.useMemo<ComposerTextSource | null>(() => pendingComposerDocumentOwner ? {
+        getPrompt: () => pendingComposerDocumentOwner.read().document.text,
+        subscribe: pendingComposerDocumentOwner.observe,
+    } : null, [pendingComposerDocumentOwner]);
     const sessionComposerRef = React.useMemo<Extract<ComposerRefV1, { kind: 'session' }>>(
         () => ({ kind: 'session', sessionId }),
         [sessionId],
@@ -1181,6 +1245,7 @@ export function useSessionComposerController({
     const existingSessionComposerOwner = React.useMemo(() => sessionAccountScope && sessionAccountLifetime
         ? createExistingSessionComposerDocumentOwner({
             scope: sessionAccountScope,
+            scopeLifetime: sessionAccountLifetime,
             ref: sessionComposerRef,
             isCurrent: sessionAccountLifetime.isCurrent,
         })
@@ -1206,7 +1271,7 @@ export function useSessionComposerController({
         }
         return existingSessionComposerOwner.read().revision;
     }, [existingSessionComposerOwner, sessionId]);
-    const actionExecutor = React.useMemo(() => createDefaultActionExecutor({
+    const actionExecutorOptions = React.useMemo<NonNullable<Parameters<typeof createDefaultActionExecutor>[0]>>(() => ({
         currentAgentCapabilities: currentLifecycleAgentCapabilities,
         ...(sessionAccountScope ? { currentSessionPresentationApply: {
             ...sessionAccountScope,
@@ -1214,7 +1279,7 @@ export function useSessionComposerController({
             isCurrent: () => composerPresentationMountedRef.current
                 && 'sessionId' in activeComposerRefRef.current
                 && activeComposerRefRef.current.sessionId === sessionId
-                && boardPresentationUndoCurrentRef.current
+                && isBoardPresentationUndoCurrent()
                 && sessionAccountLifetime?.isCurrent() === true
                 && sessionPresentationApplierRef.current !== null,
             apply: async ({ input, signal }) => {
@@ -1222,7 +1287,7 @@ export function useSessionComposerController({
                 const composerRef = activeComposerRefRef.current;
                 if (!composerPresentationMountedRef.current
                     || !('sessionId' in composerRef) || composerRef.sessionId !== sessionId
-                    || !boardPresentationUndoCurrentRef.current
+                    || !isBoardPresentationUndoCurrent()
                     || !sessionAccountLifetime?.isCurrent()) {
                     return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
                 }
@@ -1248,6 +1313,7 @@ export function useSessionComposerController({
         },
     }), [
         currentLifecycleAgentCapabilities,
+        isBoardPresentationUndoCurrent,
         readActiveComposerPresentationRevision,
         router,
         sessionAccountScope,
@@ -1255,6 +1321,29 @@ export function useSessionComposerController({
         sessionId,
         sessionRouteServerId,
     ]);
+    const actionExecutor = React.useMemo(() => createDefaultActionExecutor(actionExecutorOptions), [actionExecutorOptions]);
+    // This device's side question (`/btw`): its chip stands beside the Session's status and opens its surface.
+    const sideQuestion = useSessionSideQuestion({
+        sessionId, accountLifetime: sessionAccountLifetime, actionExecutor,
+        machineOffline: machineReachability === 'unreachable',
+    });
+    const sideQuestionRefusalMachineId = sideQuestion?.kind === 'refused'
+        ? (controlMachineTarget?.machineId ?? machineId ?? null)
+        : null;
+    const sideQuestionBadge = React.useMemo(() => sideQuestion ? buildSideQuestionStatusBadge(sideQuestion, ({ anchorRef, rowRef, onRequestClose }) => (
+        <React.Suspense fallback={null}>
+            <SideQuestionSurface
+                sideQuestion={sideQuestion}
+                sessionId={sessionId}
+                serverId={sessionRouteServerId}
+                refusalMachineId={sideQuestionRefusalMachineId}
+                anchorRef={rowRef ?? anchorRef}
+                chipRef={anchorRef}
+                onRequestClose={onRequestClose}
+            />
+        </React.Suspense>
+    )) : null, [sessionId, sessionRouteServerId, sideQuestion, sideQuestionRefusalMachineId]);
+    const resumeActions = useMountedActionExecution(sessionAccountScope ?? sessionRouteServerId, { executorOptions: actionExecutorOptions });
     // Reference search has no Account data, but it is still daemon work scoped to
     // the active Account. Borrow the incumbent lifetime as a currentness fence.
     const composerReferenceAccountLifetime = sessionAccountLifetime;
@@ -1266,8 +1355,7 @@ export function useSessionComposerController({
     const composerReferenceHost = React.useMemo<ComposerReferenceSearchHost | null>(() => {
         const projection = daemonMergedProjection.inputs?.pluginProjectionV2;
         if (
-            !surfaceFocused
-            || daemonMergedProjection.phase !== 'ready'
+            daemonMergedProjection.phase !== 'ready'
             || !projection
             || !machineId
         ) {
@@ -1279,8 +1367,10 @@ export function useSessionComposerController({
             serverId: sessionRouteServerId,
             projection,
             pluginUiProjection: daemonMergedProjection.inputs!.pluginUiProjection,
+            // Focus is checked when a result arrives: an unfocused surface's results are dropped.
             isCurrent: () => (
                 composerReferenceHostRef.current === host
+                && readSurfaceFocused()
                 && composerReferenceAccountLifetime?.isCurrent() !== false
             ),
         };
@@ -1292,8 +1382,8 @@ export function useSessionComposerController({
         daemonMergedProjection.inputs?.pluginUiProjection,
         daemonMergedProjection.phase,
         machineId,
+        readSurfaceFocused,
         sessionId,
-        surfaceFocused,
     ]);
     composerReferenceHostRef.current = composerReferenceHost;
     const composerDropReferenceHostRef = React.useRef<ComposerReferenceSearchHost | null>(null);
@@ -1303,19 +1393,19 @@ export function useSessionComposerController({
         const host: ComposerReferenceSearchHost = {
             machineId, serverId: sessionRouteServerId, projection, pluginUiProjection: daemonMergedProjection.inputs!.pluginUiProjection,
             isCurrent: () => composerDropReferenceHostRef.current === host
-                && isActiveComposerPresentationCurrent() && surfacePresented,
+                && isActiveComposerPresentationCurrent() && readSurfacePresented(),
         };
         return host;
     }, [daemonMergedProjection.inputs?.pluginProjectionV2, daemonMergedProjection.inputs?.pluginUiProjection, daemonMergedProjection.phase,
-        isActiveComposerPresentationCurrent, machineId, sessionRouteServerId, surfacePresented]);
+        isActiveComposerPresentationCurrent, machineId, readSurfacePresented, sessionRouteServerId]);
     composerDropReferenceHostRef.current = composerDropReferenceHost;
     const isSessionComposerPluginScopeCurrent = React.useCallback(() => (
         composerPresentationMountedRef.current
         && composerRefV1Key(activeComposerRefRef.current)
             === composerRefV1Key(activeComposerRef)
-        && surfaceFocused
+        && readSurfaceFocused()
         && (composerPresentationAccountLifetime === null || composerPresentationAccountLifetime.isCurrent())
-    ), [activeComposerRef, composerPresentationAccountLifetime, surfaceFocused]);
+    ), [activeComposerRef, composerPresentationAccountLifetime, readSurfaceFocused]);
     const openSessionComposerControlAction = React.useCallback((input: Readonly<{
         controller: PluginContributedActionController;
         action: PluginContributionIdentityV1;
@@ -1332,6 +1422,7 @@ export function useSessionComposerController({
         )), { tag: 'SessionView.openComposerControlAction' });
     }, [runWithSessionComposerAdmissionReservation]);
     const openSessionComposerContributedAction = React.useCallback(async (input: Readonly<{
+        anchor?: import('@/components/ui/popover').PopoverAnchor;
         controller: PluginContributedActionController;
         action: PluginContributedActionDescriptor;
         signal: AbortSignal;
@@ -1341,6 +1432,7 @@ export function useSessionComposerController({
                 controller: input.controller,
                 action: input.action,
                 signal: input.signal,
+                anchor: input.anchor,
             })
         ));
         return outcome ?? { kind: 'unavailable', reason: 'submission_in_flight' };
@@ -1400,7 +1492,6 @@ export function useSessionComposerController({
     // The embedded arm never mounts a voice surface or affordance, whatever the account enables.
     const reviewCommentsEnabled = useFeatureEnabled('files.reviewComments');
     const usageLimitRecoveryFeatureEnabled = useFeatureEnabled('sessions.usageLimitRecovery', { scopeKind: 'spawn', serverId: sessionRouteServerId });
-    const connectedServiceQuotasEnabled = useFeatureEnabled('connectedServices.quotas');
     // Generalized goal umbrella gate (provider-agnostic). The provider-specific discriminator is the
     // capability gate `supportsEditableSessionGoals` (Codex: app-server mode; Claude: live runner
     // goal-control registration), so this stays a single umbrella flag for all providers.
@@ -1414,6 +1505,20 @@ export function useSessionComposerController({
         [sessionWorkStateSnapshot],
     );
     const [activeStatusBadgeKey, setActiveStatusBadgeKey] = React.useState<string | null>(null);
+    // The side question's open/collapsed state is its own device state, not this local popover key: the strip
+    // shows it open by key, and pressing its chip or outside it (or opening another badge) collapses it.
+    const sideQuestionRef = React.useRef(sideQuestion);
+    sideQuestionRef.current = sideQuestion;
+    const changeActiveStatusBadgeKey = React.useCallback((key: string | null) => {
+        const current = sideQuestionRef.current;
+        if (key === SIDE_QUESTION_STATUS_BADGE_KEY) {
+            current?.setOpen(true);
+            setActiveStatusBadgeKey(null);
+            return;
+        }
+        if (current?.open) current.setOpen(false);
+        setActiveStatusBadgeKey(key);
+    }, []);
     const appliedWorkStateRequestKeyRef = React.useRef<number | null>(null);
     React.useEffect(() => {
         if (
@@ -1428,7 +1533,6 @@ export function useSessionComposerController({
     // account-level "remember" preference decides between session-scoped and device-persisted state.
     const usageLimitRecoveryBanner = useComposerBannerCollapse('usageLimitRecovery');
     const staleSessionRunnerBanner = useComposerBannerCollapse('staleSessionRunner');
-    const authRecoveryBanner = useComposerBannerCollapse('authRecovery');
     const externalTranscriptSnapshotBanner = useComposerBannerCollapse('externalTranscriptSnapshot');
     const agentTransitionOutcomeBanner = useComposerBannerCollapse('agentTransitionOutcome');
     // The last armed-switch outcome that still has something to say.
@@ -1469,63 +1573,43 @@ export function useSessionComposerController({
         fingerprint: string;
         status: StaleSessionRunnerOperationStatus;
     }> | null>(null);
-    const hasWriteAccess = hasSessionWriteAccess(session.access);
+    const hasWriteAccess = !session.historicalContentReadOnly && hasSessionWriteAccess(session.access);
     // Changing the model is its own capability: text submission, or an embed credential that grants
     // `session.model.set` on its own (Change model without Send). The server rechecks the exact Action.
-    const canSelectModel = hasWriteAccess || (embedded?.modelSelectionGranted === true && embedded.modelPicker === true);
+    const canSelectModel = hasWriteAccess
+        || (!session.historicalContentReadOnly && embedded?.modelSelectionGranted === true && embedded.modelPicker === true);
     const sessionMachineRecord = useServerScopedMachine(sessionRouteServerId, typeof machineId === 'string' ? machineId : '');
-    const sessionMachineInventorySettled = useIsMachineListSettled(sessionRouteServerId);
-    const sessionMachineAccessRemoved = Boolean(isSessionAccessOwner(session.access, session.accessLevel)
-        && machineId && sessionMachineInventorySettled && !sessionMachineRecord);
+    const creationManagedRef = sessionManagedCreation && !sessionManagedCreation.ready ? sessionMachineRecord?.managedMachineRef : null;
+    const creationMarkHomes = React.useMemo(() => creationManagedRef && sessionRouteServerId ? [sessionRouteServerId] : [],
+        [creationManagedRef, sessionRouteServerId]);
+    const creationMarkInventory = useManagedMachineInventory(creationMarkHomes, creationManagedRef?.managedId);
+    const creationManagedMachine = sessionRouteServerId && creationManagedRef
+        ? creationMarkInventory.machinesByServerId[sessionRouteServerId]?.find(row => row.id === creationManagedRef.managedId) : undefined;
+    const sessionMachineAccessRemoved = isSessionMachineAccessRemoved({ session });
     // Reconnect and the existing exact Home AccountChange edge reread native
     // observations; this does not submit Start or introduce a consumer timer.
     const socketConnectionGeneration = useSocketStatus().lastConnectedAt;
-    const managedWakeAuthorization = session.pendingActivationAuthorization
-        && session.pendingActivationAuthorization.requestedAt > session.activeAt
-        && session.pendingActivationAuthorization.managedWakeTargetV1
-        ? session.pendingActivationAuthorization : null;
-    const managedPendingObservation = useManagedPendingWakeObservation({
-        sessionId, authorization: managedWakeAuthorization,
-        accountLifetime: sessionAccountLifetime,
-        reconnectSignal: socketConnectionGeneration,
-    });
-    const managedPendingMachine = managedPendingObservation.machine;
-    const managedWakeInventoryStatus = useMachineListStatusForServer(sessionAccountScope?.serverId ?? '');
+    const managedWakeAuthorization = managedWakePresentation.authorization;
+    const managedPendingMachine = managedWakePresentation.observation.machine;
     const managedWakeController = useServerScopedMachine(sessionAccountScope?.serverId ?? '',
-        managedPendingMachine?.controller.machineId ?? managedWakeAuthorization?.managedWakeTargetV1?.controller.machineId ?? '');
-    const managedWakeProjection = React.useMemo(() => managedWakeAuthorization
-        ? deriveManagedWakeProjection({
-            managed: managedPendingMachine, activation: managedWakeAuthorization,
-            pending: pendingMessages.find((message) => message.localId === managedWakeAuthorization.requestId) ?? null,
-            runtimeResuming: sessionRuntimeStatusSource.resumingAt != null,
-            pendingLoaded: pendingMessagesLoaded,
-            pendingReadState,
-            managedReadState: managedPendingObservation.kind,
-            machineInventoryState: managedWakeInventoryStatus === 'loading' ? 'loading' : 'read',
-        })
-        : null, [managedPendingMachine, managedPendingObservation.kind, managedWakeInventoryStatus, managedWakeAuthorization, pendingMessages, pendingMessagesLoaded, pendingReadState, sessionRuntimeStatusSource.resumingAt]);
-    const autoResumeAdmission = resolveSessionAutoResumeAdmissionV1({ metadata: ownerMetadata,
-        archivedAt: session.archivedAt, machineAvailable: isMachineReachable, authorityAvailable: ownerMetadata !== null });
-    const pendingActivationPresentation = React.useMemo(() => {
-        // A Pending row can synchronize before an in-flight Agent transition
-        // answers. The composer already owns that live submission and shows its
-        // spinner, so the generic inactive-Session recovery must not compete with
-        // it or imply that the reader should resume the source Agent. Once the
-        // submission settles, the existing pending-activation owner resumes its
-        // normal role without any transition-specific recovery path.
-        if (isComposerSending) return null;
-        return resolvePendingActivationBanner({
-            authorization: session.pendingActivationAuthorization,
-            activeAt: session.activeAt,
-            active: session.active,
-            machineReachable: machineReachability === 'unknown' ? null : isMachineReachable,
-            canWrite: hasWriteAccess,
-            resumingAt: sessionRuntimeStatusSource.resumingAt,
-            pendingMessages,
-            managedWakeProjection,
-            autoResumeAdmission,
-        });
-    }, [autoResumeAdmission, hasWriteAccess, isComposerSending, isMachineReachable, machineReachability, managedWakeProjection, pendingMessages, session.active, session.activeAt, session.pendingActivationAuthorization, sessionRuntimeStatusSource.resumingAt]);
+        managedPendingMachine?.controller?.machineId ?? managedWakeAuthorization?.managedWakeTargetV1?.controller?.machineId ?? '');
+    // "Start waiting for you": a stopped Session on a created machine whose Start Ask is open (a Send or Resume filed
+    // it). The approval owner decides it; the line names it with Review, and Resume opens it instead of asking again.
+    const sessionStartApprovalId = useOpenManagedMachineStartApprovalId(session.active === true ? null
+        : managedWakeAuthorization?.managedWakeTargetV1 ?? sessionMachineRecord?.managedMachineRef ?? null);
+    const openSessionStartApproval = React.useCallback(() => {
+        if (sessionStartApprovalId && sessionRouteServerId) router.push(buildApprovalHref(sessionStartApprovalId, sessionRouteServerId));
+    }, [router, sessionRouteServerId, sessionStartApprovalId]);
+    // One owner for the managed wake projection, the explicit-stop hold and an in-flight resume: the Inbox's
+    // wake row reads the same presentation. A live composer submission owns the moment (`suppressed`).
+    const { presentation: pendingActivationPresentation, deliveryFailure: sessionDeliveryFailure, autoResumeAdmission } = useSessionPendingActivationPresentation({
+        sessionId, session, ownerMetadata,
+        machineReachable: machineReachability === 'unknown' ? null : isMachineReachable,
+        canWrite: hasWriteAccess, pendingMessages,
+        managedWakeProjection: managedWakePresentation.projection,
+        suppressed: isComposerSending,
+        machineAccessRemoved: sessionMachineAccessRemoved,
+    });
     const [pendingActivationActionBusy, setPendingActivationActionBusy] = React.useState(false);
     const goalControlMachineId = controlMachineTarget?.machineId ?? machineId;
     const goalControlMachineRecord = useMachine(typeof goalControlMachineId === 'string' ? goalControlMachineId : '');
@@ -1538,6 +1622,9 @@ export function useSessionComposerController({
         sessionPresent: true,
         retrySignal: socketConnectionGeneration,
     });
+    // Readable metadata that names no Machine is a settled fact about this Session;
+    // unreadable metadata is still resolving and keeps the rows asking.
+    const sessionNamesNoMachine = ownerMetadata !== null && !(typeof machineId === 'string' && machineId.length > 0);
     const agentContinuationSource = React.useMemo(() => ({
         currentBackendTargetKey: providerAgentTargetKey,
         // Whether THIS Session's transcript is Happier's or its Agent's own, from
@@ -1548,26 +1635,23 @@ export function useSessionComposerController({
         canEditSession: hasWriteAccess,
         machinePresence: machineReachability === 'unknown' ? 'unknown' as const
             : machineReachability === 'reachable' ? 'online' as const : 'offline' as const,
+        namesNoMachine: sessionNamesNoMachine,
         // The Session's transcript sequence, which only a written transcript
         // record advances. Zero is therefore the one state in which a switch
         // provably carries nothing — and it is read from the Session row the
         // screen already holds rather than from a transcript page that may not
         // be loaded.
         hasConversationToCarry: session.seq > 0,
-    }), [hasWriteAccess, machineReachability, providerAgentTargetKey, session]);
-    // `session.continuation.inspect` is answered by the machine hosting the
-    // Session, so an answer only holds for as long as BOTH runtimes behind it do:
-    // this realtime connection, and the daemon that answered. A daemon that
-    // restarts leaves the socket untouched, so its own generation — the machine
-    // record's daemon-state version, the same currentness fact CLI detection keys
-    // on — has to be part of the scope or the rail keeps offering targets the
-    // send path already refuses.
+    }), [hasWriteAccess, machineReachability, providerAgentTargetKey, session, sessionNamesNoMachine]);
+    // Reconnects and daemon replacement invalidate continuation answers;
+    // unrelated daemon publications and presence heartbeats do not.
+    const continuationDaemonGeneration = resolveSessionContinuationDaemonGeneration(sessionMachineRecord);
     const agentContinuationMachine = React.useMemo(() => ({
         machineId: typeof machineId === 'string' && machineId.length > 0 ? machineId : null,
         serverId: sessionRouteServerId,
         connectionGeneration: socketConnectionGeneration,
-        daemonGeneration: sessionMachineRecord?.daemonStateVersion ?? null,
-    }), [machineId, sessionMachineRecord?.daemonStateVersion, sessionRouteServerId, socketConnectionGeneration]);
+        daemonGeneration: continuationDaemonGeneration,
+    }), [machineId, continuationDaemonGeneration, sessionRouteServerId, socketConnectionGeneration]);
     // What a target Agent's own model/mode/config detail resolves against. Same
     // machine, server and folder as this Session, so the models offered for the
     // target are the models it would actually run with here.
@@ -1579,14 +1663,14 @@ export function useSessionComposerController({
         cwd: ownerMetadata?.path ?? null,
     }), [sessionRouteServerId, machineId, ownerMetadata?.path]);
     const currentAgentLabel = agentInputCore
-        ? t(agentInputCore.displayNameKey)
+        ? formatAgentLikeIdForDisplay(agentInputCore.id)
         : formatAgentLikeIdForDisplay(agentInputAgentType);
     const managedWakeNames = React.useMemo(() => ({
         controllerName: managedWakeController ? getMachineSentenceName(managedWakeController) : t('common.machine'),
-        machineName: managedPendingMachine?.launch.name ?? (sessionMachineRecord ? getMachineSentenceName(sessionMachineRecord) : t('common.machine')),
+        machineName: managedPendingMachine?.launch?.name ?? (sessionMachineRecord ? getMachineSentenceName(sessionMachineRecord) : t('common.machine')),
         homeName: resolveHomeDisplayLabel(getServerProfileById(sessionAccountScope?.serverId ?? ''), sessionAccountScope?.serverId ?? ''),
         agentName: currentAgentLabel,
-    }), [managedWakeController, managedPendingMachine?.launch.name, sessionMachineRecord, sessionAccountScope?.serverId, currentAgentLabel]);
+    }), [managedWakeController, managedPendingMachine?.launch?.name, sessionMachineRecord, sessionAccountScope?.serverId, currentAgentLabel]);
     // `sessions.agentSwitching` is server-represented and fails closed. The
     // canonical decision runtime reads the server bit as
     // `readServerEnabledBit(...) === true` and applies the catalog's dependency
@@ -1703,6 +1787,7 @@ export function useSessionComposerController({
             backendTargetKey: inSessionAgentPicker.agentPickerSelectedOptionId ?? undefined,
             label: entry?.title ?? intent.selection.agentId,
             agentCatalogEntry: entry?.agentCatalogEntry ?? null,
+            sessionModeDescriptor: agentCatalogEntry?.sessionModeDescriptor ?? null,
             agentIdentity: entry?.agentCatalogEntry?.identity ?? null,
             connectedAccounts: entry?.agentCatalogEntry?.connectedAccounts ?? [],
             // The picker's own words for the chosen model, so the composer's engine
@@ -1740,27 +1825,40 @@ export function useSessionComposerController({
     // The Goal control's continuation owner (FIN 04 §5.5): this session, the machine whose daemon owns
     // its triggers, and whether its opened runtime keeps going on its own.
     const sessionNativeGoalOwner = resolveSessionNativeGoalOwner(session);
-    const sessionGoalAgentLabel = agentCore ? t(agentCore.displayNameKey) : (agentId ? formatAgentLikeIdForDisplay(agentId) : '');
+    const sessionGoalAgentLabel = agentCore ? formatAgentLikeIdForDisplay(agentCore.id) : (agentId ? formatAgentLikeIdForDisplay(agentId) : '');
     const sessionGoalContinuation = React.useMemo(() => ({
         sessionId,
         machineId: typeof goalControlMachineId === 'string' ? goalControlMachineId : null,
         nativeGoalOwner: sessionNativeGoalOwner,
         agentLabel: sessionGoalAgentLabel,
     }), [goalControlMachineId, sessionGoalAgentLabel, sessionId, sessionNativeGoalOwner]);
+    // Retained workspace destinations stay mounted while hidden. Their observers retire with presentation,
+    // independently of keyboard focus. The caller keeps its identity across a hide and show: hiding aborts
+    // its current signal and showing starts a fresh one, so a switch renders nothing here. An operation
+    // keeps the signal it started with (`callerSignal`), so a later show never revives it.
     const sessionViewCaller = React.useMemo(() => {
-        const caller = new AbortController();
-        // Retained workspace destinations stay mounted while hidden. Their
-        // observers retire with presentation, independently of keyboard focus.
-        if (!surfacePresented) caller.abort();
-        return caller;
-    }, [sessionAccountLifetime, sessionId, surfacePresented]);
+        let controller = new AbortController();
+        let retired = false;
+        if (!presence.get().presented) controller.abort();
+        return {
+            get signal(): AbortSignal { return controller.signal; },
+            abort: () => { retired = true; controller.abort(); },
+            present: (presented: boolean) => {
+                if (retired) return;
+                if (!presented) controller.abort();
+                else if (controller.signal.aborted) controller = new AbortController();
+            },
+        };
+    }, [presence, sessionAccountLifetime, sessionId]);
     React.useEffect(() => {
         const retirement = sessionAccountLifetime?.onRetire(() => sessionViewCaller.abort());
+        const unfollow = followSignal(surfacePresentationSignal, sessionViewCaller.present);
         return () => {
+            unfollow();
             retirement?.dispose();
             sessionViewCaller.abort();
         };
-    }, [sessionAccountLifetime, sessionViewCaller]);
+    }, [sessionAccountLifetime, sessionViewCaller, surfacePresentationSignal]);
     const setSessionGoalForView = React.useCallback(
         async (request: SessionWorkStateGoalSetRequest, signal?: AbortSignal): Promise<SessionWorkStateOperationResult> => {
             if (!sessionAccountScope || !sessionAccountLifetime?.isCurrent()) {
@@ -1785,27 +1883,24 @@ export function useSessionComposerController({
         [actionExecutor, sessionAccountLifetime, sessionAccountScope, sessionViewCaller, sessionId],
     );
     const clearSessionGoalForView = React.useCallback(
-        async (signal?: AbortSignal): Promise<SessionWorkStateOperationResult> => {
+        async (): Promise<SessionWorkStateOperationResult> => {
             if (!sessionAccountScope || !sessionAccountLifetime?.isCurrent()) {
                 return {
                     ok: false as const,
                     error: 'Session Account authority is unavailable',
                 };
             }
-            const cancellation = mergeAbortSignals([sessionViewCaller.signal, signal]);
-            try {
-                const result = await actionExecutor.execute('session.goal.clear', { sessionId }, {
-                    surface: 'ui',
-                    defaultSessionId: sessionId,
-                    serverId: sessionAccountScope.serverId,
-                    signal: cancellation.signal,
-                });
-                return readGoalOperationResult(result.ok ? result.result : result);
-            } finally {
-                cancellation.dispose();
-            }
+            // Native Goal removal can retire the editor before this compound
+            // Action detaches Keep going. Presentation must not cancel it;
+            // the Action owns Account lifetime and the complete mutation.
+            const result = await actionExecutor.execute('session.goal.clear', { sessionId }, {
+                surface: 'ui',
+                defaultSessionId: sessionId,
+                serverId: sessionAccountScope.serverId,
+            });
+            return readGoalOperationResult(result.ok ? result.result : result);
         },
-        [actionExecutor, sessionAccountLifetime, sessionAccountScope, sessionViewCaller, sessionId],
+        [actionExecutor, sessionAccountLifetime, sessionAccountScope, sessionId],
     );
     // UIW1 live workflow activity and the managed Workflow Runs whose provenance is this Session
     // (`originSessionId` is the canonical Run-list filter; the Session does not own these Runs and they
@@ -1822,9 +1917,50 @@ export function useSessionComposerController({
         () => summarizeSessionManagedWorkflowRuns(sessionManagedWorkflowRuns),
         [sessionManagedWorkflowRuns],
     );
-    const openManagedWorkflowRun = React.useCallback((runId: string) => {
-        router.push(createWorkflowRunRoute(runId, sessionRouteServerId) as never);
-    }, [router, sessionRouteServerId]);
+    const openManagedWorkflowRun = React.useCallback((runId: string, invocationId?: string) => {
+        if (invocationId !== undefined && sessionAccountLifetime?.isCurrent() !== true) return;
+        router.push((invocationId === undefined
+            ? createWorkflowRunRoute(runId, sessionRouteServerId)
+            : createWorkflowInvocationRoute(runId, invocationId, sessionRouteServerId)) as never);
+    }, [router, sessionAccountLifetime, sessionRouteServerId]);
+    const botWorkFace = React.useMemo(() => readSessionBotFaceFacts(session, sessionRouteServerId), [session, sessionRouteServerId]);
+    const openSessionWork = useOpenSessionAgents({ target: { sessionId, serverId: sessionRouteServerId },
+        pane: embedded ? undefined : pane ?? undefined });
+    const workProjection = sessionWorkSources?.projection;
+    const workSummary = workProjection?.summary;
+    // The popover names the workers as Work groups them; Workflows keep their own section there.
+    const workWorkers = React.useMemo(() => {
+        if (!workProjection) return NO_WORK_WORKERS;
+        const groups = groupWorkByState(workProjection);
+        return { needsYou: groups.needsYou, running: groups.working.filter(isRunningWorker) };
+    }, [workProjection]);
+    const workScheduleAddress = React.useMemo(
+        () => showAutomations ? normalizeSessionAddress(sessionRouteServerId, sessionId) ?? undefined : undefined,
+        [sessionId, sessionRouteServerId, showAutomations],
+    );
+    const workOverview = React.useMemo(() => ({
+        needsYou: workWorkers.needsYou,
+        running: workWorkers.running,
+        onOpenWork: openSessionWork,
+        scheduleAddress: workScheduleAddress,
+    }), [openSessionWork, workScheduleAddress, workWorkers]);
+    const canPauseBot = botWorkFace !== null && isSessionAccessOwner(session.access, session.accessLevel);
+    const botPaused = botWorkFace?.monochrome === true;
+    const toggleBotPause = React.useCallback(() => {
+        fireAndForget(sessionDisplayActions.setBotPausedAt(sessionId, botPaused ? null : Date.now(), { serverId: sessionRouteServerId })
+            .then(result => {
+                if (!result.ok) alertActionFailure({ reason: result.error, code: result.errorCode ?? null });
+            }), { tag: 'SessionView.botPause' });
+    }, [botPaused, sessionId, sessionRouteServerId]);
+    const botWorkHeader = React.useMemo(() => {
+        if (!botWorkFace) return undefined;
+        const name = sessionDisplayTitle(session, sessionRouteServerId);
+        const summary = ownerMetadata?.summary?.text?.trim();
+        return { name, face: botWorkFace, paused: botPaused, onOpenWork: openSessionWork,
+            ...(summary && summary !== name ? { purpose: summary } : {}),
+            ...(canPauseBot ? { onTogglePause: toggleBotPause } : {}) };
+    }, [botPaused, botWorkFace, canPauseBot, openSessionWork, ownerMetadata?.summary?.text, session, sessionRouteServerId, toggleBotPause]);
+    const hasWorkOverview = botWorkHeader !== undefined || (workSummary?.outstanding ?? 0) > 0;
     // UIW2: the SINGLE compact above-AgentInput badge seam. Goal/task/todo priority is delegated to
     // the protocol resolver inside `resolveSessionActivityStatusBadgePresentation`; workflow headline
     // composition is layered on top. There is no second badge path that recomputes priority.
@@ -1851,22 +1987,37 @@ export function useSessionComposerController({
                 managedNeedsYou: () => t('workflows.run.needsYou'),
             },
         });
-        if (!presentation) return [];
-        const iconName: IconName = presentation.iconKind === 'goal'
+        if (!presentation && !hasWorkOverview) return [];
+        // Work's own line (lab S2 "2 need you · 2 still working"): the fact that needs the person keeps its attention ink.
+        const workSegments = workSummary && workSummary.outstanding > 0
+            ? describeWorkPaneLine(workSummary).map((segment): AgentInputStatusBadgeLabelSegment => typeof segment === 'string'
+                ? segment : 'attention' in segment ? { text: segment.text, attention: true } : segment.text)
+            : undefined;
+        const workLabel = workSegments
+            ? joinHappierFacts(...workSegments.map((segment) => typeof segment === 'string' ? segment : segment.text))
+            : undefined;
+        const iconName: IconName = presentation?.iconKind === 'goal'
             ? 'crosshair'
-            : presentation.iconKind === 'workflow'
+            : presentation?.iconKind === 'workflow'
                 ? 'graph'
-                : presentation.iconKind === 'permission'
+                : presentation?.iconKind === 'permission'
                     ? 'warning-circle'
                     : 'list';
         return [{
             key: SESSION_WORK_STATE_STATUS_BADGE_KEY,
-            label: presentation.label,
+            // A work item stands beside the status on the left, as in 0.2 (owner 2026-11-11).
+            placement: 'withStatus',
+            label: joinHappierFacts(presentation?.label, workLabel) || t('sessionWork.title'),
+            ...(workSegments ? { labelSegments: [...(presentation?.label ? [presentation.label] : []), ...workSegments] } : {}),
             testID: 'session-work-state-status-badge',
             accessibilityLabel: t('session.workState.accessibilityLabel'),
-            tone: presentation.tone,
-            emphasis: presentation.emphasis,
-            icon: (tint) => <Icon name={iconName} size={14} color={tint} />,
+            tone: presentation?.tone,
+            // Work's line alone reads as quiet text whose one attention fact speaks (lab S2); a goal or workflow keeps its own emphasis.
+            emphasis: presentation?.emphasis ?? (workSegments ? 'quiet' : undefined),
+            // A Bot's work line leads with its face (lab session-orchestration S2); other Sessions keep the glyph.
+            icon: botWorkHeader
+                ? () => <SessionBotFace facts={botWorkHeader.face} size={16} motion={false} />
+                : (tint) => <Icon name={iconName} size={14} color={tint} />,
             renderPopover: ({ open, anchorRef, onRequestClose }) => (
                 <SessionWorkStatePopover
                     open={open}
@@ -1876,6 +2027,9 @@ export function useSessionComposerController({
                     managedWorkflowRuns={sessionManagedWorkflowRuns}
                     onOpenManagedWorkflowRun={openManagedWorkflowRun}
                     editableGoal={canEditSessionGoals}
+                    anchorNamesGoalStatus={presentation?.namesGoalStatus === true}
+                    bot={botWorkHeader}
+                    work={workOverview}
                     goalActionCapabilityProfile={sessionGoalActionCapabilityProfile}
                     onRequestClose={onRequestClose}
                     onSetGoal={canEditSessionGoals ? setSessionGoalForView : undefined}
@@ -1883,7 +2037,7 @@ export function useSessionComposerController({
                 />
             ),
         }];
-    }, [activeStatusBadgeKey, canEditSessionGoals, clearSessionGoalForView, openManagedWorkflowRun, sessionGoalActionCapabilityProfile, sessionManagedWorkflowRuns, sessionManagedWorkflowSignal, sessionWorkStateSnapshot, sessionWorkflowActivity, setSessionGoalForView]);
+    }, [activeStatusBadgeKey, botWorkHeader, canEditSessionGoals, clearSessionGoalForView, hasWorkOverview, openManagedWorkflowRun, sessionGoalActionCapabilityProfile, sessionManagedWorkflowRuns, sessionManagedWorkflowSignal, sessionWorkStateSnapshot, sessionWorkflowActivity, setSessionGoalForView, workOverview, workSummary]);
     const usageLimitRecoverySettings: UsageLimitRecoverySettings = React.useMemo(() => {
         return normalizeUsageLimitRecoverySettings(settings.usageLimitRecoverySettingsV1);
     }, [settings.usageLimitRecoverySettingsV1]);
@@ -1936,25 +2090,14 @@ export function useSessionComposerController({
     const usageLimitRecoveryActionsDisabled = usageLimitRecoveryPendingAction !== null;
     const [resolvedUsageLimitRecoveryIssueFingerprint, setResolvedUsageLimitRecoveryIssueFingerprint] = React.useState<string | null>(null);
     const handleUsageLimitRecoveryResumeNowRef = React.useRef<((opts?: { silent?: boolean }) => Promise<boolean>) | null>(null);
-    const usageLimitRecoveryCheckNowAgentId = React.useMemo(() => (
-        resolveAgentIdFromFlavor(session.lastRuntimeIssue?.agentId)
-        ?? lifecycleAgentId
-        ?? null
-    ), [lifecycleAgentId, session.lastRuntimeIssue?.agentId]);
-    const usageLimitRecoveryCheckNowSupported = React.useMemo(() => (
-        supportsAgentLifecycleCapability({
-            agentId: usageLimitRecoveryCheckNowAgentId,
-            capability: 'usageLimitRecovery.checkNow',
-            metadata: ownerMetadata,
-            sessionActive: session.active === true,
-            currentAgentCapabilities: currentLifecycleAgentCapabilities,
-        })
-    ), [
-        currentLifecycleAgentCapabilities,
-        ownerMetadata,
-        session.active,
-        usageLimitRecoveryCheckNowAgentId,
-    ]);
+    const usageLimitRecoveryOperations = React.useMemo(() => readAgentSessionUsageLimitRecoveryOperations({
+        agentId: resolveAgentIdFromFlavor(session.lastRuntimeIssue?.agentId) ?? lifecycleAgentId,
+        metadata: ownerMetadata,
+        sessionActive: session.active === true,
+        currentAgentCapabilities: currentLifecycleAgentCapabilities,
+    }), [currentLifecycleAgentCapabilities, lifecycleAgentId, ownerMetadata, session.active, session.lastRuntimeIssue?.agentId]);
+    const canCheckUsageLimitNow = usageLimitRecoveryOperations.includes('checkNow');
+    const canConsumeRuntimeResetCredit = usageLimitRecoveryOperations.includes('consumeResetCredit');
     React.useEffect(() => {
         const refreshNow = () => setUsageLimitRecoveryNowMs(nowServerMs());
         refreshNow();
@@ -1972,143 +2115,81 @@ export function useSessionComposerController({
         session.active !== true
         || pendingMessages.length > 0
     ), [pendingMessages.length, session.active]);
-    const accountProfile = useProfile();
-    const sessionProviderUsageGaugeMode = useSetting('sessionProviderUsageGaugeMode');
-    const sessionProviderUsageGaugeWindowModeSetting = useSetting('sessionProviderUsageGaugeWindowMode');
-    const sessionProviderUsageGaugeWindowModes = useSetting('sessionProviderUsageGaugeWindowModes');
-    const connectedServicesQuotaPinnedMeterIdsByKey = useSetting('connectedServicesQuotaPinnedMeterIdsByKey');
-    const sessionProviderUsageGaugeWindowMode: ConnectedServiceQuotaGaugeWindowMode =
-        sessionProviderUsageGaugeWindowModeSetting === 'daily'
-        || sessionProviderUsageGaugeWindowModeSetting === 'weekly'
-        || sessionProviderUsageGaugeWindowModeSetting === 'primary'
-        || sessionProviderUsageGaugeWindowModeSetting === 'secondary'
-        || sessionProviderUsageGaugeWindowModeSetting === 'session'
-            ? sessionProviderUsageGaugeWindowModeSetting
-            : 'most_constrained';
-    const connectedServiceQuotaProfileRef = React.useMemo(() => (
-        resolveConnectedServiceQuotaProfileRefForSession({
-            metadata: ownerMetadata,
-            agentId: agentId ?? '',
-            accountProfileConnectedServicesV2: accountProfile?.connectedServicesV2 ?? [],
-            connectedAccounts: currentSessionAgentCatalogEntry?.connectedAccounts ?? [],
-        })
-    ), [accountProfile?.connectedServicesV2, agentId, currentSessionAgentCatalogEntry?.connectedAccounts, ownerMetadata]);
-    const connectedServiceQuotaSnapshots = useConnectedServiceQuotaSnapshots(
-        connectedServiceQuotaProfileRef
-            ? [{
-                serviceId: connectedServiceQuotaProfileRef.legacyServiceId,
-                profileId: connectedServiceQuotaProfileRef.profileId,
-            }]
-            : [],
-    );
-    /**
-     * The released scalar identity the session quota corridor consumes (V2/V3
-     * quota transports, the recovery-credit consume wire, V2 group facts). The
-     * resolver's canonical resolution is qualified; this is its typed local
-     * projection for the legacy quota surfaces.
-     */
-    const connectedServiceQuotaProfileIdentity = React.useMemo(() => (
-        connectedServiceQuotaProfileRef
-            ? {
-                serviceId: connectedServiceQuotaProfileRef.legacyServiceId,
-                profileId: connectedServiceQuotaProfileRef.profileId,
-            }
-            : null
-    ), [connectedServiceQuotaProfileRef]);
-    const connectedServiceQuotaProfileKey = connectedServiceQuotaSnapshots.profiles[0]?.key ?? null;
-    const connectedServiceQuotaPolledSnapshot = connectedServiceQuotaProfileKey
-        ? connectedServiceQuotaSnapshots.snapshotsByKey[connectedServiceQuotaProfileKey] ?? null
-        : null;
-    const [connectedServiceQuotaSnapshotOverride, setConnectedServiceQuotaSnapshotOverride] = React.useState<Readonly<{
-        profileKey: string;
-        snapshot: ConnectedServiceQuotaSnapshotV1;
-    }> | null>(null);
-    const connectedServiceQuotaSnapshot = connectedServiceQuotaSnapshotOverride
-        && connectedServiceQuotaSnapshotOverride.profileKey === connectedServiceQuotaProfileKey
-        && (!connectedServiceQuotaPolledSnapshot || connectedServiceQuotaSnapshotOverride.snapshot.fetchedAt >= connectedServiceQuotaPolledSnapshot.fetchedAt)
-        ? connectedServiceQuotaSnapshotOverride.snapshot
-        : connectedServiceQuotaPolledSnapshot;
-    const connectedServiceQuotaLimitSelection = React.useMemo(() => {
-        if (!connectedServiceQuotaProfileRef?.groupId) return undefined;
-        const service = parseQualifiedPluginContributionKey(connectedServiceQuotaProfileRef.serviceKey);
-        if (!service) return null;
-        const group = accountProfile?.connectedAccountGroupsV4?.find((group) => (
-            group.ref.groupId === connectedServiceQuotaProfileRef.groupId
-            && group.ref.service.pluginId === service.pluginId
-            && group.ref.service.localId === service.localId
-        ));
-        return group ? group.policy.quotaLimitSelection : null;
-    }, [
-        accountProfile?.connectedAccountGroupsV4,
-        connectedServiceQuotaProfileRef?.groupId,
-        connectedServiceQuotaProfileRef?.serviceKey,
-    ]);
-    const connectedServiceQuotaDisplaySnapshot = connectedServiceQuotaSnapshot;
-    React.useEffect(() => {
-        if (!connectedServiceQuotaSnapshotOverride) return;
-        if (connectedServiceQuotaSnapshotOverride.profileKey !== connectedServiceQuotaProfileKey) {
-            setConnectedServiceQuotaSnapshotOverride(null);
-            return;
-        }
-        if (connectedServiceQuotaPolledSnapshot && connectedServiceQuotaPolledSnapshot.fetchedAt >= connectedServiceQuotaSnapshotOverride.snapshot.fetchedAt) {
-            setConnectedServiceQuotaSnapshotOverride(null);
-        }
-    }, [
-        connectedServiceQuotaPolledSnapshot,
-        connectedServiceQuotaProfileKey,
-        connectedServiceQuotaSnapshotOverride,
-    ]);
-    const providerAccountUsageRecordIds = React.useMemo(
-        () => readProviderAccountUsageRecordIdsFromMetadata(ownerMetadata),
-        [ownerMetadata],
-    );
-    const providerAccountUsageSnapshots = useProviderAccountUsageSnapshots(providerAccountUsageRecordIds);
-    const providerUsageDisplaySource = React.useMemo(() => selectProviderUsageDisplaySource({
-        providerId: agentId,
-        metadataRecordIds: providerAccountUsageRecordIds,
-        accountUsageSnapshotsByRecordId: providerAccountUsageSnapshots.snapshotsByRecordId,
-        connectedServiceProfileRef: connectedServiceQuotaProfileIdentity,
-        connectedServiceQuotaView: connectedServiceQuotaDisplaySnapshot,
-    }), [
+    // The Session's provider usage (quota source, recovery credits, gauge) has one owner,
+    // shared with the Session Companion; the composer consumes its result.
+    const sessionProviderUsage = useSessionProviderUsage({
+        session,
+        serverId: sessionRouteServerId,
         agentId,
-        connectedServiceQuotaProfileIdentity,
-        connectedServiceQuotaDisplaySnapshot,
-        providerAccountUsageRecordIds,
-        providerAccountUsageSnapshots.snapshotsByRecordId,
-    ]);
-    const providerAccountUsageSnapshot = providerUsageDisplaySource?.kind === 'account_usage'
-        ? providerUsageDisplaySource.snapshot
-        : null;
-    const providerAccountUsageSnapshotStateByRecordId = providerAccountUsageSnapshots.stateByRecordId;
-    const usageLimitRecoveryCredits = connectedServiceQuotaProfileRef
-        ? connectedServiceQuotaSnapshot?.recoveryCredits ?? null
-        : providerAccountUsageSnapshot?.recoveryCredits
-            ?? usageLimitRecoveryState?.recoveryCredits
-            ?? null;
+        activeModelId: providerModelSelection?.ref.modelId ?? modelMode,
+    });
+    const {
+        quotaProfileIdentity: connectedServiceQuotaProfileIdentity,
+        quotaProfileKey: connectedServiceQuotaProfileKey,
+        quotaSnapshot: connectedServiceQuotaSnapshot,
+        accountUsageSnapshot: providerAccountUsageSnapshot,
+        recoveryCredits: usageLimitRecoveryCredits,
+        applyRecoveryCreditSnapshot,
+    } = sessionProviderUsage;
+    const [presentedAccountUsageReset, setPresentedAccountUsageReset] = React.useState<Readonly<{
+        caller: typeof sessionViewCaller;
+        profileKey: string;
+        machineId: string;
+        previousObservationAtMs: number | null;
+        outcome: UnconfirmedAccountUsageReset;
+    }> | null>(null);
+    const lastConnectedQuotaObservationAtMs = connectedServiceQuotaSnapshot?.fetchedAt ?? null;
+    const newestConnectedQuotaObservationAtMs = React.useRef(lastConnectedQuotaObservationAtMs);
+    React.useLayoutEffect(() => { newestConnectedQuotaObservationAtMs.current = lastConnectedQuotaObservationAtMs; }, [lastConnectedQuotaObservationAtMs]);
+    const currentAccountUsageReset = presentedAccountUsageReset?.caller === sessionViewCaller
+        && presentedAccountUsageReset.profileKey === connectedServiceQuotaProfileKey ? presentedAccountUsageReset : null;
+    const accountUsageResetQuotaUpdated = currentAccountUsageReset !== null && hasNewRecoveryCreditObservation(
+        readFreshRecoveryCreditObservationTime({
+            ...presentConnectedServiceQuotaFreshness(connectedServiceQuotaSnapshot, Date.now()),
+            recoveryCredits: connectedServiceQuotaSnapshot?.recoveryCredits,
+        }),
+        currentAccountUsageReset.previousObservationAtMs,
+    );
+    const accountUsageResetOutcome = accountUsageResetQuotaUpdated ? null : currentAccountUsageReset?.outcome ?? null;
+    const accountUsageResetUnconfirmed = accountUsageResetOutcome !== null;
+    React.useEffect(() => {
+        if (accountUsageResetQuotaUpdated) setPresentedAccountUsageReset(null);
+    }, [accountUsageResetQuotaUpdated]);
+    const [accountUsageResetWait, setAccountUsageResetWait] = React.useState<Readonly<{
+        caller: typeof sessionViewCaller;
+        controller: AbortController;
+    }> | null>(null);
+    const activeAccountUsageResetWait = accountUsageResetWait?.caller === sessionViewCaller ? accountUsageResetWait : null;
+    const accountUsageResetWaiting = activeAccountUsageResetWait !== null;
+    const canConsumeSessionResetCredit = !accountUsageResetUnconfirmed
+        && (canConsumeRuntimeResetCredit || Boolean(connectedServiceQuotaProfileIdentity && connectedServiceQuotaProfileKey));
+    // Runtime facts come from the live runtime source: the shell Session keeps its identity across a turn's activity.
     const baseUsageLimitRecoveryPresentation = React.useMemo(() => buildSessionUsageLimitRecoveryPresentation({
         machineReachable: isMachineReachable,
         featureEnabled: usageLimitRecoveryFeatureEnabled,
-        lastRuntimeIssue: session.lastRuntimeIssue ?? null,
-        latestTurnStatus: session.latestTurnStatus ?? null,
+        lastRuntimeIssue: sessionRuntimeStatusSource.lastRuntimeIssue ?? null,
+        latestTurnStatus: sessionRuntimeStatusSource.latestTurnStatus ?? null,
         recoveryState: usageLimitRecoveryState,
         operationStatus: null,
-        checkNowSupported: usageLimitRecoveryCheckNowSupported,
+        checkNowSupported: canCheckUsageLimitNow,
+        canConsumeResetCredit: canConsumeSessionResetCredit,
         recoveryCredits: usageLimitRecoveryCredits,
         runtimeWorking: sessionStatus.state === 'thinking',
-        hasActivityAfterRuntimeIssue: hasMeaningfulActivityAfterRuntimeIssue(session),
+        hasActivityAfterRuntimeIssue: sessionRuntimeStatusSource.hasActivityAfterRuntimeIssue,
         hasInterruptedWorkToResume,
         nowMs: usageLimitRecoveryNowMs,
         settings: usageLimitRecoverySettings,
         translate: translateUsageLimitRecoveryPresentationKey,
     }), [
         isMachineReachable,
-        session.lastRuntimeIssue,
-        session.latestTurnStatus,
-        session.latestTurnStatusObservedAt,
-        session.meaningfulActivityAt,
+        sessionRuntimeStatusSource.lastRuntimeIssue,
+        sessionRuntimeStatusSource.latestTurnStatus,
+        sessionRuntimeStatusSource.latestTurnStatusObservedAt,
+        sessionRuntimeStatusSource.hasActivityAfterRuntimeIssue,
         sessionStatus.state,
         hasInterruptedWorkToResume,
-        usageLimitRecoveryCheckNowSupported,
+        canCheckUsageLimitNow,
+        canConsumeSessionResetCredit,
         usageLimitRecoveryFeatureEnabled,
         usageLimitRecoveryNowMs,
         usageLimitRecoveryCredits,
@@ -2131,14 +2212,15 @@ export function useSessionComposerController({
     const usageLimitRecoveryPresentation = React.useMemo(() => buildSessionUsageLimitRecoveryPresentation({
         machineReachable: isMachineReachable,
         featureEnabled: usageLimitRecoveryFeatureEnabled && !usageLimitRecoveryIssueResolved,
-        lastRuntimeIssue: session.lastRuntimeIssue ?? null,
-        latestTurnStatus: session.latestTurnStatus ?? null,
+        lastRuntimeIssue: sessionRuntimeStatusSource.lastRuntimeIssue ?? null,
+        latestTurnStatus: sessionRuntimeStatusSource.latestTurnStatus ?? null,
         recoveryState: usageLimitRecoveryState,
         operationStatus: activeUsageLimitRecoveryOperationStatus,
-        checkNowSupported: usageLimitRecoveryCheckNowSupported,
+        checkNowSupported: canCheckUsageLimitNow,
+        canConsumeResetCredit: canConsumeSessionResetCredit,
         recoveryCredits: usageLimitRecoveryCredits,
         runtimeWorking: sessionStatus.state === 'thinking',
-        hasActivityAfterRuntimeIssue: hasMeaningfulActivityAfterRuntimeIssue(session),
+        hasActivityAfterRuntimeIssue: sessionRuntimeStatusSource.hasActivityAfterRuntimeIssue,
         hasInterruptedWorkToResume,
         nowMs: usageLimitRecoveryNowMs,
         settings: usageLimitRecoverySettings,
@@ -2146,13 +2228,14 @@ export function useSessionComposerController({
     }), [
         isMachineReachable,
         activeUsageLimitRecoveryOperationStatus,
-        session.lastRuntimeIssue,
-        session.latestTurnStatus,
-        session.latestTurnStatusObservedAt,
-        session.meaningfulActivityAt,
+        sessionRuntimeStatusSource.lastRuntimeIssue,
+        sessionRuntimeStatusSource.latestTurnStatus,
+        sessionRuntimeStatusSource.latestTurnStatusObservedAt,
+        sessionRuntimeStatusSource.hasActivityAfterRuntimeIssue,
         sessionStatus.state,
         hasInterruptedWorkToResume,
-        usageLimitRecoveryCheckNowSupported,
+        canCheckUsageLimitNow,
+        canConsumeSessionResetCredit,
         usageLimitRecoveryFeatureEnabled,
         usageLimitRecoveryIssueResolved,
         usageLimitRecoveryNowMs,
@@ -2204,137 +2287,70 @@ export function useSessionComposerController({
         : staleSessionRunnerPresentation;
     const staleSessionRunnerBadges = React.useMemo<ReadonlyArray<AgentInputStatusBadge>>(() => {
         if (!staleSessionRunnerPresentation) return [];
-        return [{
-            ...staleSessionRunnerPresentation.statusBadge,
-            ...buildComposerBannerBadgeAccessibility({
-                statusLabel: staleSessionRunnerPresentation.statusBadge.label,
-                collapsed: staleSessionRunnerBanner.collapsed,
-                expandHint: t('session.staleRunner.actions.showBanner'),
-                collapseHint: t('session.staleRunner.actions.hideBanner'),
-            }),
-            icon: (tint) => <Icon name="arrow-clockwise" size={14} color={tint} />,
-            onPress: staleSessionRunnerBanner.toggle,
-        }];
+        const badge = buildCollapsedComposerBannerBadge({
+            collapsed: staleSessionRunnerBanner.collapsed,
+            statusLabel: staleSessionRunnerPresentation.statusBadge.label,
+            expandHint: t('session.staleRunner.actions.showBanner'),
+            badge: {
+                ...staleSessionRunnerPresentation.statusBadge,
+                icon: (tint) => <Icon name="arrow-clockwise" size={14} color={tint} />,
+                onPress: staleSessionRunnerBanner.toggle,
+            },
+        });
+        return badge ? [badge] : [];
     }, [
         staleSessionRunnerBanner.collapsed,
         staleSessionRunnerBanner.toggle,
         staleSessionRunnerPresentation,
         t,
     ]);
+    // A CLI below the minimum is said once (owner 11-16 F3/F4): a status-row chip whose notice, closed by default
+    // through the one composer banner owner, carries Session Info's words and its command to copy. The stale-runner
+    // notice, which carries Restart runner, speaks for a runner that is only older than the Machine's CLI.
+    const cliVersionNotice = React.useMemo(() => (staleSessionRunnerPresentation === null
+        ? resolveSessionCliVersionNotice({
+            version: ownerMetadata?.version,
+            machineLabel: sessionMachineRecord ? getMachineSentenceName(sessionMachineRecord) : ownerMetadata?.host,
+        })
+        : null), [ownerMetadata?.host, ownerMetadata?.version, sessionMachineRecord, staleSessionRunnerPresentation]);
+    const cliVersionBanner = useComposerBannerCollapse('cliVersionOutdated');
+    const writeCliUpdateCommand = useClipboardWrite(sessionRouteServerId || null, { enabled: cliVersionNotice !== null && !cliVersionBanner.collapsed });
+    const cliVersionBadges = React.useMemo<ReadonlyArray<AgentInputStatusBadge>>(() => (cliVersionNotice ? [{
+        key: 'cli-version-outdated',
+        testID: 'session-cliVersion-status-badge',
+        label: t('sessionInfo.cliVersionOutdated'),
+        accessibilityLabel: cliVersionNotice.title,
+        accessibilityState: { expanded: !cliVersionBanner.collapsed },
+        tone: 'warning',
+        icon: (tint) => <Icon name="arrow-clockwise" size={14} color={tint} />,
+        onPress: cliVersionBanner.toggle,
+    }] : []), [cliVersionBanner.collapsed, cliVersionBanner.toggle, cliVersionNotice, t]);
     const usageLimitRecoveryBadges = React.useMemo<ReadonlyArray<AgentInputStatusBadge>>(() => {
         if (!usageLimitRecoveryPresentation) return [];
-        return [{
-            ...usageLimitRecoveryPresentation.statusBadge,
-            ...buildComposerBannerBadgeAccessibility({
-                statusLabel: usageLimitRecoveryPresentation.statusBadge.label,
-                collapsed: usageLimitRecoveryBanner.collapsed,
-                expandHint: t('session.usageLimitRecovery.actions.showBanner'),
-                collapseHint: t('session.usageLimitRecovery.actions.hideBanner'),
-            }),
-            icon: (tint) => <Icon name="clock" size={14} color={tint} />,
-            onPress: usageLimitRecoveryBanner.toggle,
-        }];
+        const badge = buildCollapsedComposerBannerBadge({
+            collapsed: usageLimitRecoveryBanner.collapsed,
+            statusLabel: usageLimitRecoveryPresentation.statusBadge.label,
+            expandHint: t('session.usageLimitRecovery.actions.showBanner'),
+            badge: {
+                ...usageLimitRecoveryPresentation.statusBadge,
+                icon: (tint) => <Icon name="clock" size={14} color={tint} />,
+                onPress: usageLimitRecoveryBanner.toggle,
+            },
+        });
+        return badge ? [badge] : [];
     }, [
         t,
         usageLimitRecoveryBanner.collapsed,
         usageLimitRecoveryBanner.toggle,
         usageLimitRecoveryPresentation,
     ]);
-    const providerUsageConnectedServiceQuotaSnapshot = connectedServiceQuotaProfileRef
-        ? providerUsageDisplaySource?.kind === 'connected_service_quota_view'
-            ? selectConnectedServiceSessionProviderUsageSnapshot({
-                connectedServiceSnapshot: providerUsageDisplaySource.snapshot,
-                recoveryCredits: usageLimitRecoveryCredits,
-                runtimeIssue: session.lastRuntimeIssue ?? null,
-            })
-            : null
-        : selectConnectedServiceSessionProviderUsageSnapshot({
-            connectedServiceSnapshot: connectedServiceQuotaSnapshot,
-            recoveryCredits: usageLimitRecoveryCredits,
-            runtimeIssue: session.lastRuntimeIssue ?? null,
-        });
-    const providerUsageConnectedServiceQuotaProfileRef = providerUsageDisplaySource?.kind === 'connected_service_quota_view'
-        && providerUsageConnectedServiceQuotaSnapshot
-        && connectedServiceQuotaSnapshotMatchesProfileRef(
-            providerUsageConnectedServiceQuotaSnapshot,
-            connectedServiceQuotaProfileIdentity,
-        )
-        ? connectedServiceQuotaProfileIdentity
-        : null;
-    const providerUsageGauge = React.useMemo(() => {
-        if (!connectedServiceQuotasEnabled || sessionProviderUsageGaugeMode === 'hidden') return null;
-        if (connectedServiceQuotaProfileRef) {
-            if (providerUsageDisplaySource?.kind !== 'connected_service_quota_view') {
-                return null;
-            }
-            const sourceAccount = providerUsageConnectedServiceQuotaSnapshot;
-            const pinnedService = sourceAccount?.serviceId === connectedServiceQuotaProfileRef.legacyServiceId
-                ? parseQualifiedPluginContributionKey(connectedServiceQuotaProfileRef.serviceKey)
-                : null;
-            const additionalMeterIds = pinnedService && sourceAccount
-                ? resolveQualifiedConnectedAccountProfilePreference({
-                    valuesByKey: connectedServicesQuotaPinnedMeterIdsByKey,
-                    service: pinnedService,
-                    legacyServiceId: connectedServiceQuotaProfileRef.legacyServiceId,
-                    accountId: sourceAccount.profileId,
-                })
-                : undefined;
-            return computeConnectedServiceQuotaGaugeViewModel({
-                snapshot: providerUsageConnectedServiceQuotaSnapshot,
-                activeModelId: providerModelSelection?.ref.modelId ?? modelMode,
-                additionalMeterIds,
-                quotaLimitSelection: connectedServiceQuotaLimitSelection,
-                windowMode: sessionProviderUsageGaugeWindowMode,
-                windowModes: sessionProviderUsageGaugeWindowModes,
-                nowMs: Date.now(),
-                formatter: connectedServiceQuotaGaugeFormatter,
-            });
-        }
-        const connectedServiceGauge = computeConnectedServiceQuotaGaugeViewModel({
-            snapshot: providerUsageConnectedServiceQuotaSnapshot,
-            activeModelId: providerModelSelection?.ref.modelId ?? modelMode,
-            quotaLimitSelection: connectedServiceQuotaLimitSelection,
-            windowMode: sessionProviderUsageGaugeWindowMode,
-            windowModes: sessionProviderUsageGaugeWindowModes,
-            nowMs: Date.now(),
-            formatter: connectedServiceQuotaGaugeFormatter,
-        });
-        if (connectedServiceGauge) return connectedServiceGauge;
-        return computeProviderAccountUsageGaugeViewModel({
-            snapshot: providerAccountUsageSnapshot,
-            activeModelId: providerModelSelection?.ref.modelId ?? modelMode,
-            // The snapshots hook already resolved this record's state, including the
-            // failed-refresh case its retained snapshot cannot express on its own.
-            state: providerAccountUsageSnapshot
-                ? providerAccountUsageSnapshotStateByRecordId[providerAccountUsageSnapshot.recordId]
-                    ?? 'not_loaded'
-                : 'not_loaded',
-            windowMode: sessionProviderUsageGaugeWindowMode,
-            windowModes: sessionProviderUsageGaugeWindowModes,
-            nowMs: Date.now(),
-            formatter: connectedServiceQuotaGaugeFormatter,
-        });
-    }, [
-        modelMode,
-        providerModelSelection?.ref.modelId,
-        connectedServiceQuotaProfileIdentity,
-        connectedServiceQuotaProfileRef,
-        connectedServiceQuotasEnabled,
-        connectedServiceQuotaLimitSelection,
-        connectedServicesQuotaPinnedMeterIdsByKey,
-        sessionProviderUsageGaugeWindowModes,
-        providerUsageConnectedServiceQuotaProfileRef,
-        providerUsageDisplaySource?.kind,
-        providerUsageConnectedServiceQuotaSnapshot,
-        providerAccountUsageSnapshot,
-        providerAccountUsageSnapshotStateByRecordId,
-        sessionProviderUsageGaugeMode,
-        sessionProviderUsageGaugeWindowMode,
-    ]);
-    const sessionStatusBadges = React.useMemo<ReadonlyArray<AgentInputStatusBadge>>(() => {
-        const badges = [...usageLimitRecoveryBadges, ...staleSessionRunnerBadges, ...sessionWorkStateBadges];
-        return badges.length > 0 ? badges : EMPTY_AGENT_INPUT_STATUS_BADGES;
-    }, [sessionWorkStateBadges, staleSessionRunnerBadges, usageLimitRecoveryBadges]);
+    const {
+        gauge: providerUsageGauge,
+        quotaReadFailed: providerUsageQuotaReadFailed,
+        retryQuotaRead: providerUsageRetryQuotaRead,
+        gaugeQuotaSnapshot: providerUsageConnectedServiceQuotaSnapshot,
+        gaugeQuotaProfileIdentity: providerUsageConnectedServiceQuotaProfileRef,
+    } = sessionProviderUsage;
     React.useEffect(() => {
         if (shouldRetainSessionActivityStatusBadge({
             activeStatusBadgeKey,
@@ -2345,6 +2361,7 @@ export function useSessionComposerController({
             // Session closed under them on the next render.
             hasManagedWorkflowRuns: sessionManagedWorkflowSignal.activeCount > 0
                 || sessionManagedWorkflowSignal.attentionCount > 0,
+            hasWorkOverview,
         })) return;
         if (usageLimitRecoveryPresentation && activeStatusBadgeKey === SESSION_USAGE_LIMIT_RECOVERY_BADGE_KEY) return;
         if (staleSessionRunnerPresentation && activeStatusBadgeKey === STALE_SESSION_RUNNER_STATUS_BADGE_KEY) return;
@@ -2352,14 +2369,28 @@ export function useSessionComposerController({
     }, [
         activeStatusBadgeKey,
         canEditSessionGoals,
+        hasWorkOverview,
         primaryWorkStateItem,
         sessionManagedWorkflowSignal,
         sessionWorkflowActivity.activeRuns.length,
         staleSessionRunnerPresentation,
         usageLimitRecoveryPresentation,
     ]);
+    const presentMachineAgentRefusal = useEventCallback((code: unknown, targetMachineId: string | null,
+        agentTitle: string = currentAgentLabel): boolean => presentMachineAgentStartRefusal({
+        code,
+        agentTitle,
+        machineName: getMachineSentenceName(sessionMachineRecord),
+        // A Machine this person cannot open, or a frame without app routes, has nowhere to lead.
+        setupTarget: targetMachineId && sessionMachineRecord && embedded?.navigation !== 'none'
+            ? { machineId: targetMachineId, serverId: sessionRouteServerId }
+            : null,
+        openSetup: (href) => router.push(admitInternalRouteHref(href)),
+    }));
     const handleStaleSessionRunnerRestart = React.useCallback(async () => {
-        if (sessionViewCaller.signal.aborted) return;
+        // This operation keeps the presentation it started under: a later show must not revive it.
+        const callerSignal = sessionViewCaller.signal;
+        if (callerSignal.aborted) return;
         if (!hasWriteAccess) {
             Modal.alert(t('common.error'), t('session.sharing.noEditPermission'));
             return;
@@ -2369,22 +2400,23 @@ export function useSessionComposerController({
             fingerprint: staleSessionRunnerPresentation.fingerprint,
             status: { kind: 'pending' },
         });
-        let result: Awaited<ReturnType<typeof restartSessionRunnerOnCurrentRuntime>>;
+        let actionResult: ActionExecuteResult;
         try {
-            result = await restartSessionRunnerOnCurrentRuntime({
-                runtimeState: staleSessionRunnerRuntimeState,
-                serverId: sessionRouteServerId,
-                signal: sessionViewCaller.signal,
-            });
+            actionResult = await actionExecutor.execute('session.runtime.refresh', {
+                sessionId, machineId: staleSessionRunnerRuntimeState.machineId ?? '',
+            }, { surface: 'ui', defaultSessionId: sessionId, serverId: sessionRouteServerId,
+                signal: callerSignal });
         } catch (error) {
-            if (sessionViewCaller.signal.aborted) return;
+            if (callerSignal.aborted) return;
             throw error;
         }
-        if (sessionViewCaller.signal.aborted) return;
-        if (!result) {
+        if (callerSignal.aborted) return;
+        if (!actionResult.ok) {
             setStaleSessionRunnerOperationStatus(null);
+            if (actionResult.errorCode !== 'cancelled') alertComposerActionResultFailure(actionResult);
             return;
         }
+        const result = RestartSessionRunnerResultV1Schema.parse(actionResult.result);
         if (result.status === 'restarted' || result.status === 'already_current') {
             // Resolving the issue removes the banner on its own. Collapse is a remembered user
             // preference per banner kind, so a successful restart must not silently re-expand it.
@@ -2393,15 +2425,22 @@ export function useSessionComposerController({
             onSessionRunnerRuntimeStatusInvalidated();
             return;
         }
+        if (presentMachineAgentRefusal(result.diagnostics?.errorCode, staleSessionRunnerRuntimeState.machineId ?? null)) {
+            setStaleSessionRunnerOperationStatus(null);
+            return;
+        }
         setStaleSessionRunnerOperationStatus({
             fingerprint: staleSessionRunnerPresentation.fingerprint,
             status: { kind: 'result', result },
         });
     }, [
+        actionExecutor,
         hasWriteAccess,
         onSessionRunnerRuntimeStatusInvalidated,
+        presentMachineAgentRefusal,
         sessionRouteServerId,
         sessionViewCaller,
+        sessionId,
         staleSessionRunnerPresentation,
         staleSessionRunnerRuntimeState,
     ]);
@@ -2432,7 +2471,7 @@ export function useSessionComposerController({
         markCurrentUsageLimitRecoveryOperationStatus(status);
         return true;
     }, [markCurrentUsageLimitRecoveryOperationStatus, markUsageLimitRecoveryIssueResolved]);
-    const { execute: executeRecoveryAction } = useMountedActionExecution(sessionAccountScope, { openOnRequest: true });
+    const executeRecoveryAction = resumeActions.execute;
     const executeUsageLimitRecoveryAction = React.useCallback(async (
         actionId: 'session.usageLimit.checkNow' | 'session.usageLimit.waitResume.enable'
             | 'session.usageLimit.waitResume.cancel' | 'session.usageLimit.consumeResetCredit',
@@ -2449,6 +2488,9 @@ export function useSessionComposerController({
         providerCreditId?: string | null;
         snapshotFetchedAtMs: number | null;
     }>): Promise<boolean> => {
+        if (accountUsageResetUnconfirmed || accountUsageResetWaiting) return false;
+        // This operation keeps the presentation it started under: a later show must not revive it.
+        const callerSignal = sessionViewCaller.signal;
         const targetMachineId = controlMachineTarget?.machineId
             ?? (typeof machineId === 'string' ? machineId : null);
         if (!targetMachineId) {
@@ -2465,37 +2507,48 @@ export function useSessionComposerController({
             return false;
         }
 
+        const waiter = new AbortController();
+        const cancellation = mergeAbortSignals([callerSignal, waiter.signal]);
+        setAccountUsageResetWait({ caller: sessionViewCaller, controller: waiter });
         const execution = await executeRecoveryAction('connectedServices.quota.reset', {
             machineId: targetMachineId,
             serviceId: serviceId.data,
             profileId: params.profileRef.profileId,
             sourceSnapshotFetchedAtMs: params.snapshotFetchedAtMs,
             ...(params.providerCreditId ? { providerCreditId: params.providerCreditId } : {}),
-        }, { defaultSessionId: sessionId, signal: sessionViewCaller.signal });
-        if (sessionViewCaller.signal.aborted) return false;
-        if (!execution.ok) {
-            await Modal.alert(t('common.error'), execution.error || execution.errorCode);
+        }, { defaultSessionId: sessionId, signal: cancellation.signal }).finally(() => {
+            cancellation.dispose();
+            setAccountUsageResetWait(current => current?.controller === waiter ? null : current);
+        });
+        if (callerSignal.aborted) return false;
+        const { outcome, failure, result } = readConnectedServiceQuotaRecoveryCreditActionPresentation(execution);
+        setPresentedAccountUsageReset(outcome?.kind === 'unknown' ? {
+            caller: sessionViewCaller, profileKey: params.profileKey, machineId: targetMachineId,
+            previousObservationAtMs: newestConnectedQuotaObservationAtMs.current, outcome,
+        } : null);
+        if (outcome?.kind === 'unknown') return false;
+        if (outcome?.kind === 'used') {
+            applyRecoveryCreditSnapshot(params.profileKey, result?.ok ? result.snapshot ?? null : null);
+            return true;
+        }
+        if (failure) {
+            if (waiter.signal.aborted && (failure.effectAttempted === false || failure.errorCode === 'cancelled'
+                || failure.errorCode === 'action_account_scope_changed')) return false;
+            await Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(failure, t('errors.operationFailed')));
             return false;
         }
-        const result = ConnectedServiceQuotaRecoveryCreditConsumeResponseV1Schema.parse(execution.result);
-        if (!result.ok) {
-            await Modal.alert(t('common.error'), result.error || result.errorCode);
+        if (!result?.ok) {
+            await Modal.alert(t('common.error'), t('errors.operationFailed'));
             return false;
         }
         const noticeKey = resolveConnectedServiceQuotaRecoveryCreditReceiptNoticeKey(result.receipt.status);
         if (noticeKey) await Modal.alert(t('common.info'), t(noticeKey));
-        if (result.snapshot) {
-            setConnectedServiceQuotaSnapshotOverride({
-                profileKey: params.profileKey,
-                snapshot: result.snapshot,
-            });
-        } else {
-            setConnectedServiceQuotaSnapshotOverride((current) => (
-                current?.profileKey === params.profileKey ? null : current
-            ));
-        }
+        applyRecoveryCreditSnapshot(params.profileKey, result.snapshot ?? null);
         return true;
     }, [
+        accountUsageResetUnconfirmed,
+        accountUsageResetWaiting,
+        applyRecoveryCreditSnapshot,
         controlMachineTarget?.machineId,
         machineId,
         sessionId,
@@ -2505,12 +2558,14 @@ export function useSessionComposerController({
         t,
     ]);
     const handleUsageLimitRecoveryAction = React.useCallback(async (kind: SessionUsageLimitRecoveryActionKind = usageLimitRecoveryPresentation?.banner.mode ?? 'enable') => {
+        // This operation keeps the presentation it started under: a later show must not revive it.
+        const callerSignal = sessionViewCaller.signal;
         if (!usageLimitRecoveryPresentation) return;
         if (usageLimitRecoveryPendingActionRef.current) return;
         const showUsageLimitRecoveryOperationFailure = async (
             result: SessionUsageLimitRecoveryOperationFailureResult,
         ): Promise<void> => {
-            if (sessionViewCaller.signal.aborted) return;
+            if (callerSignal.aborted) return;
             const profileActionRoute = readUsageLimitRecoveryDiagnosticProfileActionRoute(
                 result,
             );
@@ -2518,22 +2573,27 @@ export function useSessionComposerController({
                 result,
                 fallbackMessage: formatUsageLimitRecoveryOperationError(result),
                 translate: t,
+                onManagePool: sessionAccountScope && areServerAccountScopesEqual(sessionAccountScope, getActiveServerAccountScope()) ? poolId => {
+                    if (sessionAccountLifetime?.isCurrent() && areServerAccountScopesEqual(sessionAccountScope, getActiveServerAccountScope())) {
+                        router.push(buildMultiProviderPoolSettingsRoute(poolId) as never);
+                    }
+                } : undefined,
                 actions: {
                     retry: () => {
                         void handleUsageLimitRecoveryAction(kind);
                     },
                     openConnectedAccounts: () => {
-                        router.push('/settings/connected-services');
+                        router.push(admitInternalRouteHref('/settings/connected-services'));
                     },
                     reconnectProfile: () => {
                         if (profileActionRoute) {
-                            router.push(profileActionRoute);
+                            router.push(admitInternalRouteHref(profileActionRoute));
                             return;
                         }
-                        router.push('/settings/connected-services');
+                        router.push(admitInternalRouteHref('/settings/connected-services'));
                     },
                     enableStateSharing: () => {
-                        router.push('/settings/connected-services/provider-state-sharing');
+                        router.push(admitInternalRouteHref('/settings/connected-services/provider-state-sharing'));
                     },
                     dismiss: () => {},
                 },
@@ -2547,7 +2607,7 @@ export function useSessionComposerController({
                 markCurrentUsageLimitRecoveryOperationStatus('checking');
             }
             if (kind === 'resume_now') {
-                if (usageLimitRecoveryCheckNowSupported) {
+                if (canCheckUsageLimitNow) {
                     const result = await executeUsageLimitRecoveryAction('session.usageLimit.checkNow', {
                         sessionId,
                         ...(session.lastRuntimeIssue?.agentId ? { agentId: session.lastRuntimeIssue.agentId } : {}),
@@ -2584,7 +2644,6 @@ export function useSessionComposerController({
                 const result = await executeUsageLimitRecoveryAction('session.usageLimit.waitResume.enable', {
                     sessionId,
                     issueFingerprint: usageLimitRecoveryPresentation.issueFingerprint,
-                    remember: true,
                     resumePromptMode: usageLimitRecoverySettings.resumePromptMode ?? 'standard',
                 });
                 if (!result.ok) {
@@ -2593,7 +2652,7 @@ export function useSessionComposerController({
                 } else {
                     const saved = await executeRecoveryAction('settings.set', {
                         anchor: SESSION_PROVIDER_LIMITS_SETTINGS.settings.autoWait.anchor, value: true,
-                    }, { defaultSessionId: sessionId, signal: sessionViewCaller.signal });
+                    }, { defaultSessionId: sessionId, signal: callerSignal });
                     if (!saved.ok) await showUsageLimitRecoveryOperationFailure(saved);
                     if (!applyUsageLimitRecoveryOperationStatus(result)) setUsageLimitRecoveryOperationStatus(null);
                 }
@@ -2615,7 +2674,7 @@ export function useSessionComposerController({
                 }
                 const saved = await executeRecoveryAction('settings.set', {
                     anchor: SESSION_PROVIDER_LIMITS_SETTINGS.settings.autoWait.anchor, value: false,
-                }, { defaultSessionId: sessionId, signal: sessionViewCaller.signal });
+                }, { defaultSessionId: sessionId, signal: callerSignal });
                 if (!saved.ok) {
                     setUsageLimitRecoveryOperationStatus(null);
                     await showUsageLimitRecoveryOperationFailure(saved);
@@ -2663,12 +2722,13 @@ export function useSessionComposerController({
                             : await executeUsageLimitRecoveryAction('session.usageLimit.waitResume.enable', {
                                 sessionId,
                                 issueFingerprint: usageLimitRecoveryPresentation.issueFingerprint,
-                                remember: usageLimitRecoverySettings.mode === 'auto_wait',
                                 resumePromptMode: usageLimitRecoverySettings.resumePromptMode ?? 'standard',
                             });
             if (!result.ok) {
                 setUsageLimitRecoveryOperationStatus(null);
-                if (!applyUsageLimitRecoveryOperationStatus(result)) await showUsageLimitRecoveryOperationFailure(result);
+                if (!applyUsageLimitRecoveryOperationStatus(result) || result.multiProviderPoolRecoveryV1) {
+                    await showUsageLimitRecoveryOperationFailure(result);
+                }
                 return;
             }
             if (usageLimitRecoveryPresentation.banner.temporaryThrottle) {
@@ -2683,7 +2743,6 @@ export function useSessionComposerController({
             setUsageLimitRecoveryPendingAction(null);
         }
     }, [
-        accountProfile?.connectedServicesV2,
         markCurrentUsageLimitRecoveryOperationStatus,
         markUsageLimitRecoveryIssueResolved,
         applyUsageLimitRecoveryOperationStatus,
@@ -2697,15 +2756,36 @@ export function useSessionComposerController({
         executeRecoveryAction,
         executeUsageLimitRecoveryAction,
         router,
+        sessionAccountLifetime,
+        sessionAccountScope,
         sessionViewCaller,
         usageLimitRecoveryCredits,
-        usageLimitRecoveryCheckNowSupported,
+        canCheckUsageLimitNow,
         usageLimitRecoveryPresentation,
-        usageLimitRecoverySettings.mode,
         usageLimitRecoverySettings.resumePromptMode,
         usageLimitRecoverySettings.customResumePrompt,
     ]);
     const [providerUsageRecoveryCreditPending, setProviderUsageRecoveryCreditPending] = React.useState(false);
+    const checkAccountUsageReset = React.useCallback(async () => {
+        if (!accountUsageResetUnconfirmed || !currentAccountUsageReset || providerUsageRecoveryCreditPending || !connectedServiceQuotaProfileIdentity) return;
+        const signal = sessionViewCaller.signal;
+        if (signal.aborted) return;
+        const legacyServiceId = ConnectedServiceIdSchema.safeParse(connectedServiceQuotaProfileIdentity.serviceId);
+        if (!legacyServiceId.success) return;
+        const input = getConnectedServiceQuotaRecoveryCreditCheckInput(
+            legacyServiceId.data, connectedServiceQuotaProfileIdentity.profileId, currentAccountUsageReset.machineId,
+        );
+        if (!input) return;
+        setProviderUsageRecoveryCreditPending(true);
+        try {
+            await executeRecoveryAction('connectedServices.quota.refresh', input, { defaultSessionId: sessionId, signal });
+        } finally {
+            setProviderUsageRecoveryCreditPending(false);
+        }
+    }, [
+        accountUsageResetUnconfirmed, connectedServiceQuotaProfileIdentity, currentAccountUsageReset, executeRecoveryAction,
+        providerUsageRecoveryCreditPending, sessionId, sessionViewCaller,
+    ]);
     const handleProviderUsageRecoveryCreditPress = React.useCallback(async () => {
         if (!providerUsageGauge?.recoveryCreditSummary) return;
         if (providerUsageRecoveryCreditPending) return;
@@ -2764,8 +2844,8 @@ export function useSessionComposerController({
         baseUsageLimitRecoveryPresentation?.issueFingerprint,
         usageLimitRecoveryPresentation,
     ]);
-    const providerUsageRecoveryCreditAction = providerUsageGauge?.recoveryCreditSummary
-        && (providerUsageConnectedServiceQuotaProfileRef || usageLimitRecoveryCheckNowSupported)
+    const providerUsageRecoveryCreditAction = !accountUsageResetUnconfirmed && providerUsageGauge?.recoveryCreditSummary
+        && (providerUsageConnectedServiceQuotaProfileRef || canConsumeRuntimeResetCredit)
         ? handleProviderUsageRecoveryCreditPress
         : undefined;
     const providerUsageRecoveryCreditActionPending =
@@ -2794,12 +2874,15 @@ export function useSessionComposerController({
     const instrumentQuota = React.useMemo<SessionInstrumentStripQuota | null>(() => (
         providerUsageGauge
             ? {
-                viewModel: providerUsageGauge,
+                // The usage alarm speaks only for a usage failure: each failure's owner classifies it.
+                viewModel: quietQuotaGaugeForSessionFailure(providerUsageGauge,
+                    usageLimitRecoveryPresentation ? 'usage' : sessionDeliveryFailure ? 'other' : null),
                 onRecoveryCreditPress: providerUsageRecoveryCreditAction,
                 recoveryCreditPending: providerUsageRecoveryCreditActionPending,
             }
-            : null
-    ), [providerUsageGauge, providerUsageRecoveryCreditAction, providerUsageRecoveryCreditActionPending]);
+            // A failed first read is the usage owner's decision, the same one the Session Companion shows.
+            : providerUsageQuotaReadFailed ? { readFailed: true, onRetry: providerUsageRetryQuotaRead } : null
+    ), [providerUsageGauge, providerUsageQuotaReadFailed, providerUsageRetryQuotaRead, providerUsageRecoveryCreditAction, providerUsageRecoveryCreditActionPending, sessionDeliveryFailure, usageLimitRecoveryPresentation]);
     const reviewScope = useWorkspaceScopeForSession(sessionId, sessionRouteServerId);
     const reviewCommentDrafts = useWorkspaceReviewCommentsDrafts(reviewScope);
     const includedReviewCommentDrafts = React.useMemo(
@@ -2828,12 +2911,11 @@ export function useSessionComposerController({
         : null;
     const mainAttachmentDraftScope = React.useMemo<SessionAttachmentDraftScope | null>(() => (
         mainAttachmentDraftAccountId
-            ? {
+            ? resolveSessionAttachmentDraftScope({
                 serverId: sessionRouteServerId,
                 accountId: mainAttachmentDraftAccountId,
                 sessionId,
-                occurrenceId: composerRefV1Key({ kind: 'session', sessionId }),
-            }
+            })
             : null
     ), [mainAttachmentDraftAccountId, sessionId, sessionRouteServerId]);
     const readMainAttachmentDrafts = React.useCallback(() => (
@@ -2859,14 +2941,19 @@ export function useSessionComposerController({
     }, [initialAttachmentDrafts, readMainAttachmentDrafts]);
 
     const attachmentDraftManager = useAttachmentDraftManager({
+        pictureEditAddress: () => sessionAccountLifetime?.isCurrent()
+            ? { scope: sessionAccountLifetime.scope, ref: activeComposerRefRef.current } : null,
         enabled: attachmentsUploadsAvailable,
         maxFileBytes: attachmentsUploadConfig.maxFileBytes,
         initialDrafts: initialSessionAttachmentDrafts,
-        eagerUpload: { sessionId, config: attachmentsUploadConfig },
+        memoryKey: mainAttachmentDraftScope && sessionAccountLifetime?.isCurrent() ? sessionAttachmentDraftKey(mainAttachmentDraftScope) : null,
+        isCurrent: () => sessionAccountLifetime?.isCurrent() === true,
+        eagerUpload: sessionAccountLifetime ? { sessionId, config: attachmentsUploadConfig,
+            sessionTarget: { ...sessionAccountLifetime.scope, sessionId } } : undefined,
         onPickedDrafts: (drafts) => {
             if (!sessionAccountLifetime?.isCurrent()) return;
-            insertMountedComposerAttachmentReferences({ ref: activeComposerRefRef.current,
-                scope: sessionAccountLifetime.scope, drafts });
+            insertComposerAttachmentReferences({ ref: activeComposerRefRef.current,
+                scope: sessionAccountLifetime.scope, items: drafts.map(draft => ({ draft })) });
         },
         onRemoveDraft: (attachmentId) => {
             if (!sessionAccountLifetime?.isCurrent()) return;
@@ -2884,43 +2971,8 @@ export function useSessionComposerController({
     // Stable callback: feeds the transcript onEditPendingMessage chain, whose identity
     // gates ChatList/view-holder re-renders.
     const replaceAttachmentManagerDrafts = attachmentDraftManager.replaceDrafts;
-    const activeAttachmentDraftScopeRef = React.useRef(mainAttachmentDraftScope);
-
-    React.useEffect(() => {
-        // A SessionView can be retained while its qualified route changes. Do
-        // not project the previous Home's still-rendered drafts into the new
-        // scope during that transition; the following effect hydrates the
-        // manager from the new owner first.
-        if (activeAttachmentDraftScopeRef.current !== mainAttachmentDraftScope) return;
-        writeMainAttachmentDrafts(attachmentDrafts);
-    }, [attachmentDrafts, mainAttachmentDraftScope, writeMainAttachmentDrafts]);
-    React.useEffect(() => {
-        if (activeAttachmentDraftScopeRef.current === mainAttachmentDraftScope) return;
-        activeAttachmentDraftScopeRef.current = mainAttachmentDraftScope;
-        replaceAttachmentManagerDrafts(readMainAttachmentDrafts());
-    }, [mainAttachmentDraftScope, readMainAttachmentDrafts, replaceAttachmentManagerDrafts]);
-    const applyAttachmentDraftPatch = React.useCallback((
-        draftId: string,
-        patch: Partial<Omit<AttachmentDraft, 'id' | 'source'>>,
-        expectedSource?: AttachmentDraft['source'],
-    ) => {
-        patchAttachmentDraft(draftId, patch, expectedSource);
-        writeMainAttachmentDrafts(getAttachmentDraftsSnapshot());
-    }, [getAttachmentDraftsSnapshot, patchAttachmentDraft, writeMainAttachmentDrafts]);
-    const pasteAttachmentImage = React.useCallback(() => {
-        fireAndForget((async () => {
-            const picked = await nativeReadClipboardImageAttachment();
-            if (picked.length === 0) {
-                Modal.alert(t('attachments.alerts.noClipboardImageTitle'), t('attachments.alerts.noClipboardImageBody'));
-                return;
-            }
-            addPickedAttachments(picked);
-        })(), {
-            onError: () => {
-                Modal.alert(t('attachments.alerts.noClipboardImageTitle'), t('attachments.alerts.noClipboardImageBody'));
-            },
-        });
-    }, [addPickedAttachments]);
+    const applyAttachmentDraftPatch = patchAttachmentDraft;
+    const pasteAttachmentImage = attachmentDraftManager.pasteClipboardImage;
     const [isUploadingAttachments, setIsUploadingAttachments] = React.useState(false);
     const recipientState = useSessionRecipientState({
         targets: participantTargets,
@@ -3051,7 +3103,7 @@ export function useSessionComposerController({
     const armedContinuationInputLocalId = activeArmedContinuationOutcome?.kind === 'outcome'
         ? activeArmedContinuationOutcome.localId
         : inSessionAgentPicker.armedContinuationSubmission?.localId ?? null;
-    const armedContinuationInputCustody = storage(
+    const armedContinuationInputCustody = useStorage(
         React.useCallback(
             (state: StorageState) => selectCanonicalOutboundHandoffForLocalId(
                 state,
@@ -3118,13 +3170,17 @@ export function useSessionComposerController({
         enabled: !isSessionActive || supportsLocalControl,
     });
 
-    // A pre-start death (no vendor resume id ever persisted) stays continuable by fresh
-    // spawn instead of dead-ending in a "can't restore context" notice (QA A-F5).
-    const isResumable = React.useMemo(
-        () => canResumeSessionWithOptions(ownerMetadata, resumeCapabilityOptions)
-            || canContinueSessionWithFreshSpawn(ownerMetadata, resumeCapabilityOptions),
+    const resumeEligibility = React.useMemo(
+        () => resolveSessionResumeEligibility(ownerMetadata, resumeCapabilityOptions),
         [ownerMetadata, resumeCapabilityOptions],
     );
+    // A scoped recipient cannot read native identity. Send keeps its composer;
+    // the canonical resume Action still admits or refuses the actual resume.
+    const isResumable = resumeEligibility === 'eligible' || (resumeEligibility === 'unknown'
+        && hasWriteAccess
+        && sync.canExecuteEmbedSessionAction(sessionId, 'session.message.send'));
+    // Send keeps its composer, but an explicit Resume spends Open authority.
+    const canOpenSession = !isEmbedWindowContext() || sync.canExecuteEmbedSessionAction(sessionId, 'session.open');
     const isResuming = sessionStatus.state === 'resuming';
     const sessionSubmitPort = React.useMemo(() => createSyncBackedSubmitPort(sync), []);
     const readLatestSessionForSubmit = React.useCallback(() => {
@@ -3153,7 +3209,9 @@ export function useSessionComposerController({
         accountLifetime: sessionAccountLifetime,
         retainProjectionOnAccountRetirement: isEmbedWindowContext(),
         session,
-        active: surfacePresented,
+        // Custody (adopting, seeding initial prompts) waits for this Session's own draft read.
+        active: draftsAdmitted,
+        presented: surfacePresentationSignal,
     });
     const sessionDraftAddress = React.useMemo(() => ({
         kind: 'session' as const,
@@ -3176,7 +3234,7 @@ export function useSessionComposerController({
         [getCurrentSessionDraftSnapshot],
     );
     const readCurrentSessionDraftStatus = React.useCallback(
-        () => getCurrentSessionDraftSnapshot()?.status ?? 'clean',
+        () => selectSessionDraftSyncBadgeStatus(getCurrentSessionDraftSnapshot()),
         [getCurrentSessionDraftSnapshot],
     );
     const currentSessionDraftConflict = React.useSyncExternalStore(
@@ -3201,6 +3259,9 @@ export function useSessionComposerController({
             ?? selectedPermissionMode
         : selectedPermissionMode;
     const draftConflictBanner = useSessionDraftConflictComposerBanner(currentSessionDraftConflict);
+    const routedPromptLink = React.useContext(SessionPromptLinkOfferContext);
+    const promptLinkBanner = usePromptLinkComposerBanner(routedPromptLink?.address.sessionId === sessionId
+        && routedPromptLink.address.serverId === sessionAccountScope?.serverId ? routedPromptLink.offer : null);
     const draftSyncStatusBadge = React.useMemo(
         () => buildSessionDraftSyncStatusBadge(currentSessionDraftStatus),
         [currentSessionDraftStatus],
@@ -3250,7 +3311,11 @@ export function useSessionComposerController({
         const document = { ...candidate, revision };
         const next = { ...current, document };
         pendingMessageEditRef.current = next;
-        setPendingMessageEdit(next);
+        // Text is published by the document owner. The controller presents only
+        // the edit lifecycle and its structured fields.
+        if (document.mentions !== current.document.mentions || document.attachments !== current.document.attachments) {
+            setPendingMessageEdit(next);
+        }
         notifyComposerPresentationTargetChanged({
             kind: 'pendingMessage',
             sessionId,
@@ -3280,46 +3345,8 @@ export function useSessionComposerController({
             notifyComposerPresentationTargetChanged({ kind: 'session', sessionId });
         });
     }, [existingSessionComposerOwner, sessionId]);
-    const pendingMessageEditHoldPatchRef = React.useRef<Promise<unknown>>(Promise.resolve());
-    const patchPendingMessageEditHoldMetadata = React.useCallback((
-        updater: (metadata: Metadata) => Metadata,
-        tag: string,
-        accountLifetime: ServerAccountScopeLifetime | null,
-    ) => {
-        if (accountLifetime && !accountLifetime.isCurrent()) return;
-        const run = pendingMessageEditHoldPatchRef.current
-            .catch(() => undefined)
-            .then(() => {
-                if (accountLifetime && !accountLifetime.isCurrent()) return;
-                return sync.patchSessionMetadataWithRetry(sessionId, updater, {
-                    serverId: routeServerId,
-                    ...(accountLifetime ? { accountLifetime } : {}),
-                });
-            });
-        pendingMessageEditHoldPatchRef.current = run;
-        fireAndForget(run, { tag });
-    }, [routeServerId, sessionId]);
-    const publishPendingMessageEditDrainHold = React.useCallback((edit: PendingMessageComposerEditState) => {
-        const nowMs = Date.now();
-        patchPendingMessageEditHoldMetadata(
-            (metadata) => writeSessionPendingQueueHoldV1ToMetadata(metadata, {
-                holdId: edit.holdId,
-                localId: edit.pendingId,
-                updatedAtMs: nowMs,
-                expiresAtMs: nowMs + PENDING_MESSAGE_EDIT_DRAIN_HOLD_TTL_MS,
-            }) as Metadata,
-            'SessionView.pendingMessageEdit.hold.publish',
-            edit.accountLifetime,
-        );
-    }, [patchPendingMessageEditHoldMetadata]);
-    const clearPendingMessageEditDrainHold = React.useCallback((edit: PendingMessageComposerEditState) => {
-        if (edit.holdId.trim().length === 0) return;
-        patchPendingMessageEditHoldMetadata(
-            (metadata) => removeSessionPendingQueueHoldV1FromMetadata(metadata, edit.holdId) as Metadata,
-            'SessionView.pendingMessageEdit.hold.clear',
-            edit.accountLifetime,
-        );
-    }, [patchPendingMessageEditHoldMetadata]);
+    const { publish: publishPendingMessageEditDrainHold, clear: clearPendingMessageEditDrainHold }
+        = usePendingMessageEditDrainHold(sessionId, routeServerId);
     const captureComposerSemanticDraftSnapshot = React.useCallback((): ComposerSemanticDraftSnapshot => {
         const snapshot = {} as {
             [FieldId in SessionDraftValueFieldId]: ComposerSemanticDraftSnapshot[FieldId];
@@ -3369,7 +3396,7 @@ export function useSessionComposerController({
         options?: Readonly<{ repositoryFieldIds: readonly string[] }>,
     ): ComposerSemanticDraftClearResult => {
         const composerClear = existingSessionComposerOwner.clearAccepted(snapshot.composerCurrentness);
-        const changed = sessionAccountScope && sessionAccountLifetime?.isCurrent()
+        const changed = sessionAccountScope && acceptedSessionAccountLifetime?.isCurrent()
             ? clearSessionDraftCurrentnessLocal({
                 scope: sessionAccountScope,
                 address: { kind: 'session', sessionId },
@@ -3383,11 +3410,11 @@ export function useSessionComposerController({
                 ],
             })
             : false;
-        if (changed && sessionAccountScope && sessionAccountLifetime?.isCurrent()) {
-            void flushSessionDraft({
+        if (changed && sessionAccountScope && acceptedSessionAccountLifetime?.isCurrent()) {
+            fireAndForget(flushSessionDraft({
                 scope: sessionAccountScope,
                 address: { kind: 'session', sessionId },
-            });
+            }), { tag: 'composer.clearAcceptedSemanticDraft' });
         }
         const afterValues = captureComposerSemanticDraftSnapshot();
         const cleared: SessionDraftValueFieldId[] = [];
@@ -3408,11 +3435,11 @@ export function useSessionComposerController({
                 }
             }
         }
-        if (cleared.includes('structuredInput.composerAttachments')) {
+        if (composerPresentationMountedRef.current && cleared.includes('structuredInput.composerAttachments')) {
             setComposerDocumentRenderEpoch((current) => current + 1);
         }
         return { clearedFieldIds: cleared, textCleared: composerClear.changes.text };
-    }, [captureComposerSemanticDraftSnapshot, existingSessionComposerOwner, sessionAccountLifetime, sessionAccountScope, sessionId]);
+    }, [acceptedSessionAccountLifetime, captureComposerSemanticDraftSnapshot, existingSessionComposerOwner, sessionAccountScope, sessionId]);
     const restoreSemanticDraftValuesFromSnapshot = React.useCallback((input: Readonly<{
         snapshot: ComposerSemanticDraftCurrentnessSnapshot;
         clearedSnapshot: ComposerSemanticDraftCurrentnessSnapshot;
@@ -3598,7 +3625,7 @@ export function useSessionComposerController({
             })
             : false;
         if (didClearNextPromptPermissionMode && sessionAccountScope) {
-            void flushSessionDraft({ scope: sessionAccountScope, address: { kind: 'session', sessionId } });
+            fireAndForget(flushSessionDraft({ scope: sessionAccountScope, address: { kind: 'session', sessionId } }), { tag: 'composer.clearAcceptedPermissionDraft' });
         }
 
         let didClearAttachmentDrafts = false;
@@ -3652,7 +3679,7 @@ export function useSessionComposerController({
         writeMainAttachmentDrafts,
     ]);
     const appliedArmedContinuationDraftClearRef = React.useRef<string | null>(null);
-    const armedContinuationSubmissionCustody = storage(
+    const armedContinuationSubmissionCustody = useStorage(
         React.useCallback(
             (state: StorageState) => selectCanonicalOutboundHandoffForLocalId(
                 state,
@@ -3815,6 +3842,9 @@ export function useSessionComposerController({
         sessionId,
         updatePendingMessageComposerDocument,
     ]);
+    /** The words of an open pending-message edit, for a surface that outlives the editor (an ended Session's Continue). */
+    const readPendingMessageEditText = React.useCallback(
+        (): string | null => pendingMessageEditRef.current?.document.text ?? null, []);
     const cancelPendingMessageEdit = React.useCallback(() => {
         const edit = pendingMessageEditRef.current;
         if (!edit) return;
@@ -3875,7 +3905,7 @@ export function useSessionComposerController({
                     composerAttachments: attachmentHydration.attachments,
                 },
                 isCurrent: isActiveComposerPresentationCurrent,
-                actionExecutor,
+                actionExecutor: request.withdrawalConfirmed ? { execute: actionExecutor.executeConfirmed } : actionExecutor,
                 scope: accountLifetime.scope,
                 signal: cancellation.signal,
                 registerApproval: pendingRecoveryApproval.requestApproval,
@@ -3888,7 +3918,6 @@ export function useSessionComposerController({
                 context: {
                         surface: 'ui', defaultSessionId: sessionId, serverId: sessionRouteServerId,
                         ...(sessionAccountScope ? { expectedAccountId: sessionAccountScope.accountId } : {}),
-                        ...(request.withdrawalConfirmed ? { presentUserConfirmation: { actionId: 'session.pending.withdraw' as const } } : {}),
                 },
             }); } finally {
                 retirement.dispose();
@@ -3904,6 +3933,20 @@ export function useSessionComposerController({
             return recovery;
         }
         const previousEdit = pendingMessageEditRef.current;
+        if (!accountLifetime || !accountLifetime.isCurrent()) return;
+        const holdId = previousEdit?.pendingId === request.id ? previousEdit.holdId : randomUUID();
+        let releasePresence: () => void;
+        try {
+            releasePresence = previousEdit?.pendingId === request.id ? previousEdit.releasePresence
+                : await registerSessionPendingMessageEdit({ serverId: accountLifetime.scope.serverId, sessionId }, holdId, accountLifetime);
+        } catch {
+            Modal.alert(t('common.error'), t('session.pendingMessages.errors.updateFailed'));
+            return;
+        }
+        if (!accountLifetime.isCurrent() || pendingMessageEditRef.current !== previousEdit) {
+            releasePresence();
+            return;
+        }
         if (previousEdit && previousEdit.pendingId !== request.id) {
             clearPendingMessageEditDrainHold(previousEdit);
         }
@@ -3935,7 +3978,8 @@ export function useSessionComposerController({
         const nextEdit: PendingMessageComposerEditState = {
             pendingId: request.id,
             localId,
-            holdId: previousEdit?.pendingId === request.id ? previousEdit.holdId : randomUUID(),
+            holdId,
+            releasePresence,
             accountScope: accountLifetime?.scope ?? null,
             accountLifetime,
             document,
@@ -3980,11 +4024,6 @@ export function useSessionComposerController({
     React.useEffect(() => {
         if (!pendingMessageEdit) return;
         publishPendingMessageEditDrainHold(pendingMessageEdit);
-        const timer = setInterval(() => {
-            const edit = pendingMessageEditRef.current;
-            if (edit) publishPendingMessageEditDrainHold(edit);
-        }, PENDING_MESSAGE_EDIT_DRAIN_HOLD_REFRESH_MS);
-        return () => clearInterval(timer);
     }, [pendingMessageEdit?.holdId, pendingMessageEdit?.pendingId, publishPendingMessageEditDrainHold]);
     React.useEffect(() => () => {
         const edit = pendingMessageEditRef.current;
@@ -4047,56 +4086,69 @@ export function useSessionComposerController({
             serverId: sessionRouteServerId,
             mode,
             applyTiming: settings.sessionPermissionModeApplyTiming === 'next_prompt' ? 'next_prompt' : 'immediate',
-            draftScope: sessionAccountLifetime?.isCurrent() ? sessionAccountScope : null,
             executeAction: actionExecutor.execute,
         }).catch((error: unknown) => presentSessionActionOutcome(error, sessionAccountLifetime)), { tag: 'SessionView.updatePermissionMode' });
-    }, [actionExecutor, presentSessionActionOutcome, sessionAccountLifetime, sessionAccountScope, sessionId, sessionRouteServerId, settings.sessionPermissionModeApplyTiming]);
+    }, [actionExecutor, presentSessionActionOutcome, sessionAccountLifetime, sessionId, sessionRouteServerId, settings.sessionPermissionModeApplyTiming]);
 
     const updateAcpSessionModeOverride = React.useCallback((modeId: string) => {
-        const normalized = typeof modeId === 'string' ? modeId.trim() : '';
-        const publishModeId =
-            normalized === 'default' && !sessionModeOptionIds.includes('default')
-                ? ''
-                : normalized;
-        fireAndForget(actionExecutor.execute('session.mode.set', {
+        fireAndForget(actionExecutor.execute('session.mode.set', buildExistingSessionModeActionInput({
             sessionId,
-            modeId: publishModeId,
-        }, {
+            modeId,
+            availableModeIds: sessionModeOptionIds,
+        }), {
             surface: 'ui',
             defaultSessionId: sessionId,
             serverId: sessionRouteServerId,
         }).then(requireActionSuccess).catch((error: unknown) => presentSessionActionOutcome(error, sessionAccountLifetime)), { tag: 'SessionView.updateAcpSessionModeOverride' });
     }, [actionExecutor, presentSessionActionOutcome, sessionAccountLifetime, sessionId, sessionModeOptionIds, sessionRouteServerId]);
 
-    const updateAcpConfigOptionOverride = React.useCallback((configId: string, valueId: string) => {
-        fireAndForget(actionExecutor.execute('session.config_option.set', {
-            sessionId,
-            configId,
-            valueId,
-        }, {
-            surface: 'ui',
-            defaultSessionId: sessionId,
-            serverId: sessionRouteServerId,
-        }).then(requireActionSuccess).catch((error: unknown) => presentSessionActionOutcome(error, sessionAccountLifetime)), { tag: 'SessionView.updateAcpConfigOptionOverride' });
+    const publishAcpConfigOptionOverride = React.useCallback(async (configId: string, valueId: string) => {
+        try {
+            requireActionSuccess(await actionExecutor.execute(SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, buildExistingSessionConfigOptionActionInput({
+                sessionId,
+                configId,
+                valueId,
+            }), {
+                surface: 'ui',
+                defaultSessionId: sessionId,
+                serverId: sessionRouteServerId,
+            }));
+            return true;
+        } catch (error) {
+            presentSessionActionOutcome(error, sessionAccountLifetime);
+            return false;
+        }
     }, [actionExecutor, presentSessionActionOutcome, sessionAccountLifetime, sessionId, sessionRouteServerId]);
+    const updateAcpConfigOptionOverride = React.useCallback((configId: string, valueId: string) => {
+        fireAndForget(publishAcpConfigOptionOverride(configId, valueId), { tag: 'SessionView.updateAcpConfigOptionOverride' });
+    }, [publishAcpConfigOptionOverride]);
 
-    const publishModelSelection = React.useCallback(async (ref: ProviderBoundModelRef | null, modelOptionsContext?: SessionModelOptionsContext) => {
-        if (!agentId || !canSelectModel) return;
-        const failureFallback = t(ref?.providerConnectionId
+    const readSelectableModelActionInput = React.useCallback((ref: PersonalSessionModelRef | null, modelOptionsContext?: SessionModelOptionsContext) => {
+        if (!agentId || !canSelectModel) return null;
+        const mode = ref?.modelId ?? 'default';
+        if (ref && !('source' in ref) && ref.providerConnectionId === null
+            && !isModelSelectableForSession(agentId, composerOptionsInput, mode, modelOptionsContext)) return null;
+        return buildExistingSessionModelActionInput({
+            sessionId,
+            ...(ref && 'source' in ref ? { modelSelection: ref }
+                : { modelId: mode, providerConnectionId: ref?.providerConnectionId ?? null }),
+            applyTiming: session.active === true ? 'next_prompt' : 'immediate',
+        });
+    }, [agentId, canSelectModel, composerOptionsInput, sessionId, session.active]);
+
+    // Resolves whether the Session took the model (applied, armed for the next message, or awaiting
+    // its restart), so a card's option value is written only for a model the Session holds.
+    const publishModelSelection = React.useCallback(async (ref: PersonalSessionModelRef | null, modelOptionsContext?: SessionModelOptionsContext): Promise<boolean> => {
+        if (!agentId || !canSelectModel) return false;
+        setModelTransitionFailure(null);
+        const failureFallback = t(ref && isSessionModelRefSourceBound(ref)
             ? 'settingsProviders.models.connectionUnavailable'
             : 'common.requestFailed');
-        const mode = ref?.modelId ?? 'default';
-        const intentBaselineUpdatedAt =
-            providerModelSelectionIntent?.updatedAt ?? 0;
-        if (ref?.providerConnectionId === null
-            && !isModelSelectableForSession(agentId, composerOptionsInput, mode, modelOptionsContext)) return;
+        const intentBaselineUpdatedAt = durableModelSelectionIntentUpdatedAt;
+        const input = readSelectableModelActionInput(ref, modelOptionsContext);
+        if (!input) return false;
         try {
-            const result = await actionExecutor.execute('session.model.set', {
-                sessionId,
-                modelId: mode,
-                providerConnectionId: ref?.providerConnectionId ?? null,
-                applyTiming: session.active === true ? 'next_prompt' : 'immediate',
-            }, {
+            const result = await actionExecutor.execute('session.model.set', input, {
                 surface: 'ui',
                 defaultSessionId: sessionId,
                 serverId: sessionRouteServerId,
@@ -4110,11 +4162,12 @@ export function useSessionComposerController({
                         requestedSelection: 'requestedSelection' in value ? value.requestedSelection : null }
                     : null);
                 if (transition.success && transition.data.status === 'armed') {
-                    setModelTransitionActionRequired({ status: 'armed', requestedSelection: transition.data.requestedSelection, intentBaselineUpdatedAt });
-                    return;
+                    setModelTransitionActionRequired({ status: 'armed',
+                        requestedSelection: ref && 'source' in ref ? ref : transition.data.requestedSelection, intentBaselineUpdatedAt });
+                    return true;
                 }
                 setModelTransitionActionRequired(null);
-                return;
+                return true;
             }
             const transition = SessionModelTransitionResultV1Schema.safeParse({
                 ok: false,
@@ -4131,31 +4184,39 @@ export function useSessionComposerController({
             ) {
                 setModelTransitionActionRequired({
                     status: transition.data.status,
-                    requestedSelection: transition.data.requestedSelection,
+                    requestedSelection: ref && 'source' in ref ? ref : transition.data.requestedSelection,
                     intentBaselineUpdatedAt,
+                    ...(transition.data.status === 'reconciliation_required' ? {
+                        failureCause: transition.data.failureCause,
+                        activeSelection: transition.data.activeSelection,
+                    } : {}),
                 });
-                return;
+                return true;
             }
             setModelTransitionActionRequired(null);
+            if (presentUnavailableModelTransition(result)) return false;
             Modal.alert(t('common.error'), resolveActionExecutionFailureMessage(result, failureFallback) ?? failureFallback);
+            return false;
         } catch (error) {
             setModelTransitionActionRequired(null);
             Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(error, failureFallback));
+            return false;
         }
     }, [
         actionExecutor,
         agentId,
-        hasWriteAccess,
-        providerModelSelectionIntent?.updatedAt,
+        canSelectModel,
+        presentUnavailableModelTransition,
+        durableModelSelectionIntentUpdatedAt,
         sessionId,
-        session.active,
-        ownerMetadata,
         sessionRouteServerId,
-        composerOptionsInput,
+        readSelectableModelActionInput,
     ]);
     const publishTeamCredentialModelSelection = React.useCallback(async (
         teamCredentialModel: TeamCredentialProviderModelSelectionV1,
-    ) => {
+    ): Promise<boolean> => {
+        setModelTransitionFailure(null);
+        const intentBaselineUpdatedAt = durableModelSelectionIntentUpdatedAt;
         const resourceKey = `${teamCredentialModel.teamId}:${teamCredentialModel.resourceId}`;
         const selectedResource = teamCredentialCatalog.resources.find((resource) => (
             resource.id === teamCredentialModel.resourceId
@@ -4163,17 +4224,17 @@ export function useSessionComposerController({
             && resource.resourceRevision === teamCredentialModel.expectedResourceRevision
         ));
         if (teamCredentialResourcesEnabled && (!selectedResource
-            || !teamCredentialCatalog.currentResourceKeys.has(resourceKey)
+            || !(teamCredentialCatalog.resourceStatusByKey.get(resourceKey)?.kind === 'current')
             || !resourceHasAvailableTeamCredentialProviderModel(selectedResource, teamCredentialModel))) {
             Modal.alert(t('common.error'), t('settingsProviders.models.connectionUnavailable'));
-            return;
+            return false;
         }
         const selectionOutcome = selectedResource
             ? await coordinateTeamCredentialSelection({
                 resource: selectedResource,
                 deliveryMode: teamCredentialModel.deliveryMode,
                 selection: teamCredentialModel,
-                isCurrent: () => !teamCredentialResourcesEnabled || (teamCredentialSelectionCatalogRef.current.currentResourceKeys.has(resourceKey)
+                isCurrent: () => !teamCredentialResourcesEnabled || ((teamCredentialSelectionCatalogRef.current.resourceStatusByKey.get(resourceKey)?.kind === 'current')
                     && teamCredentialSelectionCatalogRef.current.resources.some((resource) => (
                         resource.id === teamCredentialModel.resourceId
                         && resource.teamId === teamCredentialModel.teamId
@@ -4181,78 +4242,69 @@ export function useSessionComposerController({
                     ))),
             })
             : { kind: 'continue' as const, selection: teamCredentialModel };
-        if (selectionOutcome.kind !== 'continue') return;
+        if (selectionOutcome.kind !== 'continue') return false;
         if (selectedResource?.sessionUsePolicy === 'team_visibility_required') {
             const confirmed = await Modal.confirm(
                 t('teams.credentials.usePolicy.label'),
                 t('teams.credentials.usePolicy.visibilityNote'),
                 { confirmText: t('common.continue'), cancelText: t('common.cancel') },
             );
-            if (!confirmed) return;
+            if (!confirmed) return false;
         }
-        const stillCurrent = !teamCredentialResourcesEnabled || (teamCredentialSelectionCatalogRef.current.currentResourceKeys.has(resourceKey)
+        const stillCurrent = !teamCredentialResourcesEnabled || ((teamCredentialSelectionCatalogRef.current.resourceStatusByKey.get(resourceKey)?.kind === 'current')
             && teamCredentialSelectionCatalogRef.current.resources.some((resource) => (
                 resource.id === teamCredentialModel.resourceId
                 && resource.teamId === teamCredentialModel.teamId
                 && resourceHasAvailableTeamCredentialProviderModel(resource, teamCredentialModel)
             )));
-        if (!stillCurrent) return;
-        const model = selectedResource?.providerModels.find(candidate => (
-            sessionModelSelectionKey(candidate.selection) === sessionModelSelectionKey(selectionOutcome.selection)
-        ));
-        if (!model) return;
-        await confirmExperimentalProviderModel.confirm({ kind: 'team-model', model }, async () => {
-            if (!teamCredentialSelectionCatalogRef.current.currentResourceKeys.has(resourceKey)
-                || !teamCredentialSelectionCatalogRef.current.resources.some(resource => (
-                    resourceHasAvailableTeamCredentialProviderModel(resource, selectionOutcome.selection)
-                ))) return;
-            try {
-                const result = await actionExecutor.execute('session.model.set', {
-                    sessionId,
-                    teamCredentialModel: selectionOutcome.selection,
-                    ...(selectedResource?.sessionUsePolicy === 'team_visibility_required'
-                        ? { teamVisibilityGrantConsent: { teamId: teamCredentialModel.teamId } }
-                        : {}),
-                }, {
-                    surface: 'ui',
-                    defaultSessionId: sessionId,
-                    serverId: sessionRouteServerId,
-                });
-                if (result.ok) {
-                    setModelTransitionActionRequired(null);
-                    return;
-                }
-                const details = result.details && typeof result.details === 'object'
-                    ? result.details as Record<string, unknown>
-                    : null;
-                if (details?.status === 'restart_required') {
-                    // The Home committed this Team selection; only the process that
-                    // is already running has not adopted it. That is the same fact
-                    // a personal Provider transition reports, so it reaches the same
-                    // explicit restart affordance instead of silently restarting
-                    // somebody's running session or being reported as a failure.
-                    setModelTransitionActionRequired({
-                        status: 'restart_required',
-                        requestedSelection: selectionOutcome.selection,
-                        intentBaselineUpdatedAt: providerModelSelectionIntent?.updatedAt ?? 0,
-                    });
-                    return;
-                }
+        if (!stillCurrent) return false;
+        try {
+            const result = await actionExecutor.execute('session.model.set', buildExistingSessionModelActionInput({
+                sessionId,
+                teamCredentialModel: selectionOutcome.selection,
+                ...(selectedResource?.sessionUsePolicy === 'team_visibility_required'
+                    ? { teamVisibilityGrantConsent: { teamId: teamCredentialModel.teamId } }
+                    : {}),
+            }), {
+                surface: 'ui',
+                defaultSessionId: sessionId,
+                serverId: sessionRouteServerId,
+            });
+            if (result.ok) {
                 setModelTransitionActionRequired(null);
-                if (details?.status === 'team_resource_active_transition_unsupported') {
-                    // Nothing was saved: the session started running between the
-                    // read and the write. Saying the connection is unavailable would
-                    // describe a different, unrecoverable problem.
-                    Modal.alert(t('common.error'), t('teams.credentials.selection.activeTransitionUnsupported'));
-                    return;
-                }
-                Modal.alert(t('common.error'), t('settingsProviders.models.connectionUnavailable'));
-            } catch {
-                setModelTransitionActionRequired(null);
-                Modal.alert(t('common.error'), t('settingsProviders.models.connectionUnavailable'));
+                return true;
             }
-        });
-    }, [actionExecutor, canSelectModel, confirmExperimentalProviderModel, coordinateTeamCredentialSelection, providerModelSelectionIntent?.updatedAt, sessionId, sessionRouteServerId, teamCredentialCatalog, teamCredentialResourcesEnabled]);
+            const details = result.details && typeof result.details === 'object'
+                ? result.details as Record<string, unknown>
+                : null;
+            if (details?.status === 'restart_required') {
+                // The Home committed this Team selection; only the process that
+                // is already running has not adopted it. That is the same fact
+                // a personal Provider transition reports, so it reaches the same
+                // explicit restart affordance instead of silently restarting
+                // somebody's running session or being reported as a failure.
+                setModelTransitionActionRequired({
+                    status: 'restart_required',
+                    requestedSelection: selectionOutcome.selection,
+                    intentBaselineUpdatedAt,
+                });
+                return true;
+            }
+            setModelTransitionActionRequired(null);
+            if (details?.status === 'team_resource_active_transition_unsupported') {
+                // Nothing was saved: the session started running between the
+                // read and the write. Saying the connection is unavailable would
+                // describe a different, unrecoverable problem.
+                Modal.alert(t('common.error'), t('teams.credentials.selection.activeTransitionUnsupported'));
+                return false;
+            }
+            Modal.alert(t('common.error'), t('settingsProviders.models.connectionUnavailable'));
+        } catch {
+            setModelTransitionActionRequired(null);
+            Modal.alert(t('common.error'), t('settingsProviders.models.connectionUnavailable'));
+        }
+        return false;
+    }, [actionExecutor, canSelectModel, coordinateTeamCredentialSelection, durableModelSelectionIntentUpdatedAt, sessionId, sessionRouteServerId, teamCredentialCatalog, teamCredentialResourcesEnabled]);
 
     // Function to update a native model mode (only for agents that expose model selection in the UI).
     const updateModelMode = React.useCallback((mode: ModelMode) => {
@@ -4264,33 +4316,59 @@ export function useSessionComposerController({
     const existingSessionNativeModels = React.useMemo(() => (
         agentId ? getModelOptionsForSession(agentId, composerOptionsInput) : []
     ), [agentId, composerOptionsInput]);
+    // The runner has accepted this intent for the next prompt. Use its receipt
+    // until the existing transition bridge yields to the durable metadata echo.
+    const armedPickerSelection = visibleLocalModelTransitionActionRequired?.status === 'armed'
+        ? visibleLocalModelTransitionActionRequired.requestedSelection
+        : null;
+    const armedModelRef = armedPickerSelection && !isTeamCredentialProviderModelPickerValue(armedPickerSelection)
+        ? armedPickerSelection
+        : null;
+    const pickerTeamCredentialModel = armedModelRef ? null : selectedTeamCredentialModel;
+    const armedConnectedAccountRef = armedModelRef && 'source' in armedModelRef ? armedModelRef : null;
+    const appliedRoute = modelSelectionDisposition?.activeRouteSelection ?? modelSelectionDisposition?.lastAppliedRouteSelection;
+    const proposedRoute = modelSelectionDisposition?.proposedSelectionV2?.ref;
+    const pickerRoute = proposedRoute ?? appliedRoute;
+    const selectedConnectedAccount = armedModelRef ? armedConnectedAccountRef
+        : !pickerTeamCredentialModel && pickerRoute && 'source' in pickerRoute && pickerRoute.source === 'connected_account'
+            ? pickerRoute : null;
+    const armedLegacyModelRef = armedModelRef && 'providerConnectionId' in armedModelRef ? armedModelRef : null;
     const existingSessionSelectedModelRef = React.useMemo<ProviderBoundModelRef | null>(() => (
-        providerModelSelection?.ref
+        armedLegacyModelRef
+        ?? providerModelSelection?.ref
         ?? (providerAgentTargetKey && modelMode !== 'default'
             ? { agentTargetKey: providerAgentTargetKey, providerConnectionId: null, modelId: modelMode }
             : null)
-    ), [modelMode, providerAgentTargetKey, providerModelSelection?.ref]);
+    ), [armedLegacyModelRef, modelMode, providerAgentTargetKey, providerModelSelection?.ref]);
+    const boundProviderModel = modelSelectionDisposition?.boundProviderModel;
     const existingSessionReportedModel = React.useMemo(() => {
+        if (observedSelectionAfterPublicationRefusal) {
+            return { ref: observedSelectionAfterPublicationRefusal, status: 'running' as const };
+        }
         const reportedSelection = modelSelectionDisposition?.reportedSelection ?? null;
         const reportedStatus = modelSelectionDisposition?.reportedSelectionStatus ?? null;
-        if (!reportedSelection || !reportedStatus) return null;
-        const canonicalReportedSelection = resolveCanonicalNativeModelSelectionRef(
+        if (!reportedStatus) return null;
+        const reportedRoute = modelSelectionDisposition?.lastAppliedRouteSelection;
+        if (reportedRoute && 'source' in reportedRoute && reportedRoute.source === 'connected_account') {
+            return { ref: reportedRoute, status: reportedStatus };
+        }
+        if (!reportedSelection) return null;
+        const canonicalReportedSelection = modelSelectionDisposition?.reportedTeamCredentialModel ?? resolveCanonicalNativeModelSelectionRef(
             existingSessionNativeModels,
             reportedSelection,
         );
         return {
             ref: canonicalReportedSelection,
-            ...(reportedSelection.providerConnectionId === providerLaunchBinding?.connectionId
-                && providerLaunchBinding?.model?.id === reportedSelection.modelId
-                && providerLaunchBinding.model.name
-                ? { label: providerLaunchBinding.model.name }
+            ...(boundProviderModel && sessionModelSelectionKey(boundProviderModel.ref) === sessionModelSelectionKey(reportedSelection)
+                ? { label: boundProviderModel.label }
                 : {}),
             status: reportedStatus,
         };
     }, [
         existingSessionNativeModels,
         modelSelectionDisposition,
-        providerLaunchBinding,
+        boundProviderModel,
+        observedSelectionAfterPublicationRefusal,
     ]);
     const providerSettings = useProviderSettings(sessionAccountScope);
     const existingSessionHiddenNativeModelKeys = React.useMemo(() => hiddenModelVisibilityKeys(
@@ -4306,54 +4384,66 @@ export function useSessionComposerController({
                 providerGroups: providerModelProjection.data?.groups ?? EMPTY_SESSION_MODEL_PROJECTION_GROUPS,
                 hiddenNativeModelKeys: existingSessionHiddenNativeModelKeys,
                 providerProjectionAuthoritative: providerModelProjection.status === 'success',
+                providerProjectionFailed: providerModelProjection.status === 'error',
                 selected: existingSessionSelectedModelRef,
+                boundProviderModel,
                 currentSelectionRecovery: providerModelProjection.data?.currentSelectionRecovery,
                 fallbackLabel: t('agentInput.model.unavailable'),
                 fieldLabel: t('newSession.selectModelTitle'),
             }
             : undefined
-    ), [declarationContext, existingSessionHiddenNativeModelKeys, existingSessionNativeModels, existingSessionSelectedModelRef,
+    ), [boundProviderModel, declarationContext, existingSessionHiddenNativeModelKeys, existingSessionNativeModels, existingSessionSelectedModelRef,
         providerAgentTargetKey, providerModelProjection.data, providerModelProjection.status, providersFeatureEnabled]);
-    const resolveSessionModelDiscoveryContext = React.useCallback((settings: Settings): SessionModelDiscoveryContext => {
+    const resolveSessionModelDiscoveryContext = React.useCallback((settings: Readonly<Record<string, unknown>>): SessionModelDiscoveryContext => {
         const target = resolveSessionActionDefaultTarget(sessionActionDefaultBackend);
-        const backendTarget = target ? resolveNewSessionOperationalBackendTarget({
-            backendTarget: target, runtimeCarrierAgentId: agentId,
-        }) : null;
         const selectedMachineId = controlMachineTarget?.machineId ?? machineId ?? null;
-        return {
-            backendTarget,
-            runtimeCarrierAgentId: agentId,
-            selectedMachineId,
-            capabilityServerId: sessionRouteServerId,
-            cwd: liveAuthoringContext.snapshot.directory,
+        return buildSessionModelDiscoveryContext({
+            target, agentId, machineId: selectedMachineId, serverId: sessionRouteServerId,
+            directory: liveAuthoringContext.snapshot.directory,
+            profileId: liveComposerState.profileId,
+            metadata: ownerMetadata, settings, accountScope: sessionAccountScope,
             enabled: canSelectModel,
-            probeContext: target ? resolveNewSessionModelCapabilityProbeContext({
-                backendTarget: target,
-                runtimeCarrierAgentId: agentId,
-                settings,
-                selectedProfileId: liveComposerState.profileId,
-                runtimeDescriptorV1: readRuntimeDescriptorV1FromMetadata(ownerMetadata),
-                machineId: selectedMachineId,
-                connectedServices: agentId ? readSessionConnectedServiceBindings({ metadata: ownerMetadata, agentId }) : null,
-            }) : null,
-        };
+        });
     }, [sessionActionDefaultBackend, agentId, controlMachineTarget?.machineId, machineId, sessionRouteServerId,
-        liveAuthoringContext.snapshot.directory, liveComposerState.profileId, canSelectModel, ownerMetadata]);
+        liveAuthoringContext.snapshot.directory, liveComposerState.profileId, canSelectModel, ownerMetadata, sessionAccountScope]);
+    const existingSessionModelOptionOverrides = React.useMemo(() => {
+        const overrides: Record<string, string> = {};
+        for (const [configId, override] of Object.entries(resolveSessionConfigOptionOverridesFromMetadata({
+            metadata: composerOptionsInput, configOptions: null,
+        }))) {
+            if (typeof override.value === 'string') overrides[configId] = override.value;
+        }
+        return overrides;
+    }, [composerOptionsInput]);
     const existingSessionSourceBrowse = React.useMemo(() => ({
         machineId: typeof machineId === 'string' ? machineId : null,
         serverId: sessionRouteServerId,
     }), [machineId, sessionRouteServerId]);
+    const publishFavoriteModelSelection = React.useCallback(async (
+        ref: PersonalSessionModelRef | null,
+        effort?: string,
+        modelOptionsContext?: SessionModelOptionsContext,
+    ) => {
+        hapticsLight();
+        if (!await publishModelSelection(ref, modelOptionsContext)) return false;
+        return effort === undefined || await publishAcpConfigOptionOverride(PROVIDER_REASONING_EFFORT_OPTION_ID, effort);
+    }, [publishAcpConfigOptionOverride, publishModelSelection]);
     const existingSessionModelPicker = React.useMemo(() => {
-        if (!agentId || !providerAgentTargetKey) return undefined;
+        if (!agentId || !modelPickerAgentTargetKey) return embedded?.allowedModels ? null : undefined;
+        const boundConnectedServices = readSessionConnectedServiceBindings({ metadata: ownerMetadata, agentId });
+        const includeProviderConnectedAccounts = providersFeatureEnabled && !embedded?.allowedModels && boundConnectedServices !== null;
         return <SessionModelDiscoveryDetail
             agentId={agentId}
+            machineId={controlMachineTarget?.machineId ?? machineId ?? null}
+            accountScope={sessionAccountScope}
             composerOptionsInput={composerOptionsInput}
             discovery={resolveSessionModelDiscoveryContext}
-            selectedModelId={existingSessionSelectedModelRef?.providerConnectionId ? undefined : existingSessionSelectedModelRef?.modelId ?? 'default'}
-            renderDetail={({ modelOptions: existingSessionNativeModels, modelOptionsContext, canEnterCustomModel, probe }) => {
+            selectedModelId={selectedConnectedAccount || existingSessionSelectedModelRef?.providerConnectionId
+                ? undefined : existingSessionSelectedModelRef?.modelId ?? 'default'}
+            renderDetail={({ modelOptions: existingSessionNativeModels, modelOptionsContext, canEnterCustomModel, probe, connectedServices }) => {
                 const existingSessionSelectedModelOptionControls = (() => {
                     if (!agentId) return null;
-                    if (existingSessionSelectedModelRef?.providerConnectionId) return null;
+                    if (selectedConnectedAccount || existingSessionSelectedModelRef?.providerConnectionId) return null;
                     return computeSessionModelConfigOptionControls({
                         agentId,
                         metadata: composerOptionsInput,
@@ -4368,7 +4458,7 @@ export function useSessionComposerController({
                 // keys the picker already applies; it never adds a model.
                 const embeddedModelNarrowing = narrowSessionModelPickerToAllowedModels({
                     allowedModels: embedded?.allowedModels,
-                    agentTargetKey: providerAgentTargetKey,
+                    agentTargetKey: modelPickerAgentTargetKey,
                     nativeModels: existingSessionNativeModels,
                     providerGroups: projectedProviderGroups,
                     hiddenNativeModelKeys: existingSessionHiddenNativeModelKeys,
@@ -4378,28 +4468,38 @@ export function useSessionComposerController({
                     existingSessionNativeModels,
                     existingSessionSelectedModelRef,
                 );
-                const selectedProviderRow = selectedRef?.providerConnectionId
-                    ? providerGroups.flatMap((group) => group.rows)
-                        .find((row) => sessionModelSelectionKey(row.ref) === sessionModelSelectionKey(selectedRef))
-                    : null;
-                const selectedModelId = selectedRef?.modelId ?? 'default';
-                const nativeLabel = findModelOptionForEffectiveModelId(existingSessionNativeModels, selectedModelId)?.label
-                    ?? selectedModelId;
+                const selectModel = (ref: PersonalSessionModelRef | null, effort?: string) => (
+                    publishFavoriteModelSelection(
+                        resolveCanonicalNativeModelSelectionRef(existingSessionNativeModels, ref),
+                        effort,
+                        modelOptionsContext,
+                    )
+                );
                 return (
-                    <SessionModelPicker
+                    <ExistingSessionModelPicker
+                        backend={sessionActionDefaultBackendEntry}
+                        sessionAccountScope={sessionAccountScope}
+                        canEditFavorites={hasWriteAccess && !embedded}
+                        fillAvailableSpace
                         multiColumn
-                        agentTargetKey={providerAgentTargetKey}
+                        agentTargetKey={modelPickerAgentTargetKey}
+                        connectedServices={includeProviderConnectedAccounts ? boundConnectedServices : connectedServices}
+                        includeProviderConnectedAccounts={includeProviderConnectedAccounts}
                         declarationContext={declarationContext}
                         nativeModels={existingSessionNativeModels}
                         providerGroups={providerGroups}
                         teamCredentialResources={embeddedModelNarrowing ? EMPTY_TEAM_CREDENTIAL_RESOURCES : teamCredentialCatalog.resources}
+                        teamCredentialDisplayNames={teamCredentialCatalog.displayNames}
                         teamNameById={teamCredentialCatalog.teamNameById}
                         homeNameByTeamId={teamCredentialCatalog.homeNameByTeamId}
-                        currentTeamCredentialResourceKeys={teamCredentialCatalog.currentResourceKeys}
+                        teamCredentialResourceStatusByKey={teamCredentialCatalog.resourceStatusByKey}
+                        teamCredentialCatalogCondition={teamCredentialCatalog.condition}
                         providerProjectionAuthoritative={providerModelProjection.status === 'success'}
+                        providerProjectionResolving={providerModelProjection.status === 'pending'}
                         projectionError={providersFeatureEnabled ? providerModelProjection.error : null}
                         projectionFailures={providersFeatureEnabled ? providerModelProjection.refreshFailures : []}
                         retryProjection={providersFeatureEnabled ? providerModelProjection.refresh : null}
+                        projectionApproval={providersFeatureEnabled ? providerModelProjection.pendingApproval : null}
                         currentSelectionRecovery={providersFeatureEnabled
                             ? providerModelProjection.data?.currentSelectionRecovery ?? null
                             : null}
@@ -4418,37 +4518,39 @@ export function useSessionComposerController({
                         selected={embeddedModelNarrowing && embedded?.allowedModels
                             // The model the next message runs on: the Session's own when allowed, else the
                             // first allowed one (the outgoing record applies the same protocol rule).
-                            ? providerAgentTargetKey
-                                ? readEffectiveAllowedModelRef(embedded.allowedModels, selectedRef, providerAgentTargetKey)
-                                : null
-                            : selectedRef ?? null}
-                        selectedTeamCredentialModel={selectedTeamCredentialModel}
-                        effectiveLabel={selectedProviderRow?.descriptor.name ?? nativeLabel}
+                            ? readEffectiveAllowedModelRef(embedded.allowedModels, selectedRef, modelPickerAgentTargetKey)
+                            : selectedConnectedAccount ?? selectedRef ?? null}
+                        selectedTeamCredentialModel={pickerTeamCredentialModel}
                         reportedModel={existingSessionReportedModel}
                         canEnterCustomNativeValue={canEnterCustomModel}
+                        onSelectFavoriteModel={canSelectModel ? selectModel : undefined}
                         // Model options (Thinking, effort) are Session settings, not the model grant.
                         selectedOptionControls={hasWriteAccess ? existingSessionSelectedModelOptionControls ?? undefined : undefined}
                         onSelectOptionControlValue={updateAcpConfigOptionOverride}
-                        probe={mergeOptionPickerProbes([probe, providersFeatureEnabled
+                        // The Session's option intent lets the selected card show the values it runs with.
+                        // Writing it needs write access, the same as the selected card's live controls.
+                        modelOptionOverrides={hasWriteAccess ? existingSessionModelOptionOverrides : undefined}
+                        probe={mergeOptionPickerProbes([probe, teamCredentialCatalog.probe, providersFeatureEnabled
                             ? providerModelProjection.loading
                                 ? { phase: 'loading' }
                                 : { phase: 'idle', onRefresh: () => { void providerModelProjection.refresh(); } }
                             : undefined])}
                         experimentalConfirmation={confirmExperimentalProviderModel}
-                        onSelect={(ref) => {
-                            hapticsLight();
-                            const canonicalRef = resolveCanonicalNativeModelSelectionRef(existingSessionNativeModels, ref);
-                            void publishModelSelection(canonicalRef, modelOptionsContext);
+                        onSelect={(ref, binding) => {
+                            if (ref && 'source' in ref) {
+                                return binding ? publishModelSelection(ref, modelOptionsContext) : false;
+                            }
+                            return selectModel(ref);
                         }}
                         onSelectTeamCredentialModel={(selection) => {
                             hapticsLight();
-                            void publishTeamCredentialModelSelection(selection);
+                            return publishTeamCredentialModelSelection(selection);
                         }}
                         onRecoverTeamCredentialResource={(resource) => {
-                            router.push(teamCredentialDetailPath({
+                            router.push(admitInternalRouteHref(teamCredentialDetailPath({
                                 serverId: sessionRouteServerId,
                                 teamId: resource.teamId,
-                            }, resource.id));
+                            }, resource.id)));
                         }}
                     />
                 );
@@ -4464,8 +4566,10 @@ export function useSessionComposerController({
         existingSessionReportedModel,
         existingSessionSelectedModelRef,
         existingSessionSourceBrowse,
-        selectedTeamCredentialModel,
+        selectedConnectedAccount,
+        pickerTeamCredentialModel,
         modelMode,
+        modelPickerAgentTargetKey,
         providerAgentTargetKey,
         providerModelProjection.data,
         providerModelProjection.error,
@@ -4477,24 +4581,35 @@ export function useSessionComposerController({
         router,
         sessionRouteServerId,
         publishTeamCredentialModelSelection,
-        publishModelSelection,
-        teamCredentialCatalog.currentResourceKeys,
+        teamCredentialCatalog.probe, teamCredentialCatalog.resourceStatusByKey,
         teamCredentialCatalog.homeNameByTeamId,
-        teamCredentialCatalog.resources,
+        teamCredentialCatalog.displayNames, teamCredentialCatalog.resources,
         teamCredentialCatalog.teamNameById,
         updateAcpConfigOptionOverride,
         ownerMetadata,
         embedded,
         composerOptionsInput,
         hasWriteAccess,
+        existingSessionModelOptionOverrides,
+        canSelectModel,
+        publishFavoriteModelSelection,
+        publishModelSelection,
+        sessionActionDefaultBackendEntry,
     ]);
 
-    const [directoryRecovery, setDirectoryRecovery] = React.useState<Readonly<{ scopeKey: string; busy: boolean }> | null>(null);
+    const [directoryRecovery, setDirectoryRecovery] = React.useState<Readonly<{
+        scopeKey: string;
+        busy: boolean;
+        failure: Extract<ReturnType<typeof resolveResumeFailurePresentation>, { kind: 'directory_missing' }>;
+        targetHome: ReturnType<typeof resolvePortableServerIdentityForRoutingId>;
+        invocation?: CurrentUiContextCommandInvocation;
+    }> | null>(null);
     const currentDirectoryRecovery = directoryRecovery?.scopeKey === sessionAccountScopeKey ? directoryRecovery : null;
 
     // Both explicit Resume and the queue control consume the banner owner's
     // current decision and rearm the same admitted input through its normal owner.
-    const handlePendingActivationRequest = React.useCallback(async (action: 'process_when_online' | 'keep_queued'): Promise<boolean> => {
+    const handlePendingActivationRequest = React.useCallback(async (action: 'process_when_online' | 'keep_queued',
+        invocation?: CurrentUiContextCommandInvocation): Promise<boolean> => {
         const lifetime = sessionAccountLifetime;
         const presentation = pendingActivationPresentation;
         const row = presentation?.row;
@@ -4504,20 +4619,10 @@ export function useSessionComposerController({
         const cancellation = new AbortController();
         const retirement = lifetime.onRetire(() => cancellation.abort());
         try {
-            const requestedAction = row.pendingRequestedAction;
-            const input = { sessionId, localId: row.localId, serverId: lifetime.scope.serverId,
-                requestedAction: action === 'keep_queued' && requestedAction?.kind === 'send_now'
-                    ? { v: 1, kind: 'enqueue' } : requestedAction ?? { v: 1, kind: 'enqueue' },
-                resumeWhenAvailable: action === 'process_when_online' };
-            const initial = await actionExecutor.execute('session.pending.action.set', input, {
-                surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
-                serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId, signal: cancellation.signal,
-            });
-            if (!lifetime.isCurrent()) return false;
-            requireActionSuccess(await resumeActionExecutionResult({ result: initial, actionId: 'session.pending.action.set',
-                actionInput: input, scope: lifetime.scope, signal: cancellation.signal,
-                onApprovalPending: pendingRecoveryApproval.requestApproval }));
-            return lifetime.isCurrent();
+            const executor = invocation ? { execute: (actionId: Parameters<typeof actionExecutor.execute>[0], input: unknown) =>
+                invocation.execute(resumeActions, actionId, input) } : actionExecutor;
+            return await submitPendingActivationRequest({ actionExecutor: executor, lifetime, sessionId, row: { ...row, localId: row.localId },
+                action, signal: cancellation.signal, onApprovalPending: pendingRecoveryApproval.requestApproval });
         } catch (error) {
             if (lifetime.isCurrent()) Modal.alert(t('common.error'), error instanceof Error ? error.message
                 : t(action === 'keep_queued' ? 'session.pendingMessages.errors.updateFailed' : 'session.pendingMessages.errors.sendFailed'));
@@ -4526,29 +4631,94 @@ export function useSessionComposerController({
             retirement.dispose();
             if (lifetime.isCurrent()) setPendingActivationActionBusy(false);
         }
-    }, [actionExecutor, pendingActivationActionBusy, pendingActivationPresentation, pendingRecoveryApproval.requestApproval, sessionAccountLifetime, sessionId]);
+    }, [actionExecutor, pendingActivationActionBusy, pendingActivationPresentation, pendingRecoveryApproval.requestApproval,
+        resumeActions.execute, resumeActions.executeForCaller, resumeActions.binding, sessionAccountLifetime, sessionId]);
+
+    // Continue from the transcript: the one replay continuation a stopped Session offers when
+    // its native conversation cannot be resumed. The child keeps this Session's approval rows.
+    const continueFromTranscript = React.useCallback(async (): Promise<boolean> => {
+        const outcome = await openNewSessionSourceContextNavigation({
+            sourceSessionId: sessionId,
+            forkPoint: { type: 'latest' },
+            serverId: sessionRouteServerId ?? null,
+            accountLifetime: sessionAccountLifetime,
+            continuation: true,
+            navigateToNewSession: route => router.push(route),
+        });
+        return outcome.kind === 'opened';
+    }, [router, sessionAccountLifetime, sessionId, sessionRouteServerId]);
+
+    // Explicit Resume and accepted input wake failures share the same recovery projection.
+    const presentResumeFailureRecovery = React.useCallback((presentation: ReturnType<typeof resolveResumeFailurePresentation>,
+        silent = false, targetHome = resolvePortableServerIdentityForRoutingId(sessionRouteServerId),
+        agentTitle = currentAgentLabel, invocation?: CurrentUiContextCommandInvocation,
+        diagnostic?: Pick<Parameters<typeof alertActionFailure>[0], 'failureCause' | 'requestId'>): boolean => {
+        if (presentation.kind === 'directory_missing') {
+            setDirectoryRecovery({ scopeKey: sessionAccountScopeKey, busy: false, failure: presentation, targetHome,
+                ...(invocation ? { invocation } : {}) });
+            return true;
+        }
+        if (presentation.kind === 'agent_setup') {
+            if (!silent) presentMachineAgentRefusal(presentation.errorCode,
+                reachableMachineTarget?.machineId ?? ownerMetadata?.machineId ?? null, agentTitle);
+            return true;
+        }
+        if (presentation.kind !== 'alert' || !presentation.recovery) return false;
+        // Continue is offered under the person's replay-resume preference, as a stopped Session's Resume offers it.
+        const canContinue = presentation.recovery === 'continue_from_transcript'
+            && resolveHappierReplayConfig(storage.getState().settings).enabled;
+        if (!silent) alertActionFailure({ ...diagnostic, reason: presentation.message, code: presentation.errorCode ?? null,
+            ...(presentation.recovery === 'continue_from_transcript' ? { title: t('session.resumeFailed') } : {}),
+            context: { phase: 'session.open', targetHome, reasonCode: presentation.reasonCode ?? null },
+            ...(presentation.recovery === 'connected_accounts' ? {
+                recovery: { label: t('connectedServices.title'), onPress: () => router.push('/(app)/settings/connected-services') },
+            } : canContinue ? {
+                recovery: { label: t('common.continue'), onPress: () => fireAndForget(continueFromTranscript().catch((error: unknown) => {
+                    Modal.alert(t('common.error'), error instanceof Error ? error.message : t('session.resumeFailed'));
+                    return false;
+                }), { tag: 'SessionComposer.resumeFailure.continue' }) },
+            } : {}),
+        });
+        return true;
+    }, [continueFromTranscript, currentAgentLabel, ownerMetadata?.machineId, presentMachineAgentRefusal, reachableMachineTarget?.machineId,
+        router, sessionAccountScopeKey, sessionRouteServerId]);
+
+    // A send that could not resume a stopped Session keeps the row queued behind
+    // "Stopped by you"; the banner cannot say why, so the true reason is presented here.
+    const presentSubmitWakeFailure = React.useCallback((result: Readonly<{
+        errorCode?: string; errorMessage?: string; errorDetail?: unknown; stopHoldResumeFailed?: true;
+    }>) => {
+        const presentation = resolveResumeFailurePresentation(result, t('session.resumeFailed'));
+        if (presentResumeFailureRecovery(presentation) || !result.stopHoldResumeFailed
+            || presentation.kind !== 'alert' || readSessionAutoResumeRefusalV1(result.errorDetail) === 'held_by_person') return;
+        alertActionFailure({ reason: presentation.message, code: null });
+    }, [presentResumeFailureRecovery]);
 
     // Handle resuming an inactive session
-    const handleResumeSession = React.useCallback(async (opts?: { silent?: boolean; approvedNewDirectoryCreation?: boolean }): Promise<boolean> => {
+    const handleResumeSession = React.useCallback(async (opts?: { silent?: boolean; approvedNewDirectoryCreation?: boolean;
+        invocation?: CurrentUiContextCommandInvocation; heldOriginalLocalId?: string }): Promise<boolean> => {
         const silent = opts?.silent === true;
         const resumeMachineId = reachableMachineTarget?.machineId ?? ownerMetadata?.machineId ?? null;
         const resumeDirectory = reachableMachineTarget?.basePath ?? ownerMetadata?.path ?? null;
         // Capture the attempted Home before asynchronous admission can change the selected profile.
         const targetHome = resolvePortableServerIdentityForRoutingId(sessionRouteServerId);
 
-        const maybeAlert = (message: string, code: string | null = null) => {
+        const maybeAlert = (message: string, code: string | null = null,
+            diagnostic?: Pick<Parameters<typeof alertActionFailure>[0], 'failureCause' | 'requestId'>) => {
             if (silent) return;
-            alertActionFailure({ reason: message, code, context: { phase: 'session.open', targetHome } });
+            // An unconfirmed Resume says it is the Resume that is unconfirmed, not a generic outcome.
+            alertActionFailure({ ...diagnostic, reason: message, code, context: { phase: 'session.open', targetHome },
+                ...(code === RPC_ERROR_CODES.OUTCOME_UNKNOWN ? { title: t('session.resumeOutcomeUnknown') } : {}) });
         };
 
-        if (sessionMachineAccessRemoved) return false;
-
-        if (!resumeMachineId || !resumeDirectory || !agentId) {
-            maybeAlert(t('session.resumeFailed'));
+        if (sessionMachineAccessRemoved || session.historicalContentReadOnly) return false;
+        // Its machine's Start already waits for the person: Resume opens that decision rather than leaving it behind.
+        if (sessionStartApprovalId && !silent) {
+            openSessionStartApproval();
             return false;
         }
 
-        if (!agentId) {
+        if (resumeEligibility !== 'unknown' && (!resumeMachineId || !resumeDirectory || !agentId)) {
             maybeAlert(t('session.resumeFailed'));
             return false;
         }
@@ -4557,7 +4727,7 @@ export function useSessionComposerController({
             if (silent) return false;
 
             const replayCfg = resolveHappierReplayConfig(storage.getState().settings);
-            if (replayCfg.enabled) {
+            if (replayCfg.enabled && resumeMachineId) {
                 if (!isMachineReachable) {
                     maybeAlert(t(machineReachability === 'unknown' ? 'newSession.machineUnavailableStatus' : 'session.machineOfflineCannotResume'));
                     return false;
@@ -4575,16 +4745,7 @@ export function useSessionComposerController({
                     // creates the child. The legacy `session.continueWithReplay`
                     // RPC stays a compatibility ingress with no UI product use.
                     try {
-                        const outcome = openNewSessionSourceContextNavigation({
-                            session,
-                            sourceSessionId: sessionId,
-                            forkPoint: { type: 'latest' },
-                            serverId: sessionRouteServerId ?? null,
-                            machineId: resumeMachineId,
-                            accountLifetime: sessionAccountLifetime,
-                            navigateToNewSession: route => router.push(route),
-                        });
-                        return outcome.kind === 'opened';
+                        return await continueFromTranscript();
                     } catch (e) {
                         maybeAlert(e instanceof Error ? e.message : t('session.resumeFailed'));
                         return false;
@@ -4596,9 +4757,9 @@ export function useSessionComposerController({
             return false;
         }
 
-        if (!isMachineReachable) {
+        if (resumeEligibility !== 'unknown' && !isMachineReachable) {
             if (pendingActivationPresentation?.primaryAction === 'process_when_online') {
-                return await handlePendingActivationRequest('process_when_online');
+                return await handlePendingActivationRequest('process_when_online', opts?.invocation);
             }
             maybeAlert(t(pendingActivationPresentation?.titleKey ?? (machineReachability === 'unknown'
                 ? 'newSession.machineUnavailableStatus' : 'session.machineOfflineCannotResume')));
@@ -4607,25 +4768,42 @@ export function useSessionComposerController({
 
         try {
             if (!sessionAccountLifetime?.isCurrent() || !sessionRouteServerId) return false;
-            const result = await actionExecutor.execute('session.open', {
+            const input = {
                 sessionId,
                 serverId: sessionRouteServerId,
-                intent: 'resume',
+                intent: 'resume' as const,
                 ...(opts?.approvedNewDirectoryCreation === true ? {
                     approvedNewDirectoryCreation: true,
                 } : {}),
-            }, {
-                serverId: sessionRouteServerId,
-                expectedAccountId: sessionAccountLifetime.scope.accountId,
-                surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
-            });
+            };
+            // A held Pending original's resume is that input's own request: its id is the resume's request id,
+            // which the resume owner carries as the user-request execution authorization.
+            const result = await (opts?.invocation ? opts.invocation.execute(resumeActions, 'session.open', input)
+                : resumeActions.execute('session.open', input,
+                    opts?.heldOriginalLocalId ? { actionRequestId: opts.heldOriginalLocalId } : undefined));
 
             if (!result.ok) {
-                const presentation = resolveResumeFailurePresentation({ errorCode: result.errorCode, errorMessage: result.error }, t('session.resumeFailed'));
-                if (presentation.kind === 'directory_missing') {
-                    setDirectoryRecovery({ scopeKey: sessionAccountScopeKey, busy: false });
-                } else {
-                    maybeAlert(presentation.message, presentation.errorCode ?? null);
+                const presentation = resolveResumeFailurePresentation({ errorCode: result.errorCode, errorMessage: result.error, details: result.details },
+                    t('session.resumeFailed'), resolveSessionActionDefaultTarget(sessionActionDefaultBackend));
+                const diagnostic = { failureCause: result.failureCause, requestId: result.requestId };
+                if (presentResumeFailureRecovery(presentation, silent, targetHome, undefined, opts?.invocation, diagnostic)) return false;
+                if (presentation.kind === 'plugin_disabled' && presentation.pluginId) {
+                    const pluginId = presentation.pluginId;
+                    if (!silent) alertActionFailure({ ...diagnostic, reason: presentation.message, code: presentation.errorCode,
+                        context: { phase: 'session.open', targetHome },
+                        recovery: { label: t('settingsPlugins.managePlugin'),
+                            onPress: () => {
+                                const route = buildPluginDetailRoute('settings', pluginId);
+                                router.push({ ...route, params: { ...route.params, ...storeMachineRouteParams(
+                                    resumeMachineId ? { serverId: sessionRouteServerId, machineId: resumeMachineId } : null,
+                                ) } });
+                            } },
+                    });
+                } else if (presentation.kind !== 'directory_missing' && presentation.kind !== 'agent_setup') {
+                    if (!silent && !presentSessionCredentialReconnectFailure(presentation,
+                        () => router.push('/(app)/settings/connected-services'), Modal.alert)) {
+                        maybeAlert(presentation.message, presentation.errorCode ?? null, diagnostic);
+                    }
                 }
                 return false;
             }
@@ -4638,68 +4816,29 @@ export function useSessionComposerController({
             maybeAlert(t('session.resumeFailed'), readRpcErrorCode(error));
             return false;
         }
-    }, [actionExecutor, agentId, handlePendingActivationRequest, pendingActivationPresentation, sessionAccountLifetime, sessionAccountScopeKey, sessionRouteServerId, executionRunsEnabled, isMachineReachable, machineReachability, isResumable, reachableMachineTarget, router, session, sessionActionDefaultBackend, sessionId, sessionMachineAccessRemoved]);
+    }, [resumeActions.execute, resumeActions.executeForCaller, resumeActions.binding, agentId, continueFromTranscript, handlePendingActivationRequest, pendingActivationPresentation, presentResumeFailureRecovery, sessionAccountLifetime, sessionAccountScopeKey, sessionRouteServerId, executionRunsEnabled, isMachineReachable, machineReachability, isResumable, resumeEligibility, reachableMachineTarget, router, session, sessionActionDefaultBackend, sessionId, sessionMachineAccessRemoved, sessionStartApprovalId, openSessionStartApproval]);
     handleUsageLimitRecoveryResumeNowRef.current = handleResumeSession;
 
-    const handleManagedWakeRecovery = React.useCallback(async (action: 'inspect' | 'retry' | 'resume' | 'withdraw') => {
-        const lifetime = sessionAccountLifetime;
-        const presentation = pendingActivationPresentation;
-        const projection = presentation?.managedWakeProjection;
-        const target = managedWakeAuthorization?.managedWakeTargetV1;
-        if (!lifetime?.isCurrent() || !presentation || !projection || !target || pendingActivationActionBusy) return;
-        const cancellation = new AbortController();
-        const retirement = lifetime.onRetire(() => cancellation.abort());
-        setPendingActivationActionBusy(true);
-        try {
-            if (action === 'retry') {
-                if ((presentation.primaryAction === 'retry' || presentation.primaryAction === 'process_when_online') && presentation.row) await handleResumeSession();
-            } else if (action === 'resume') {
-                if (projection.canResumeRuntime && presentation.row) await handleResumeSession();
-            } else if (action === 'withdraw') {
-                const row = presentation.row;
-                if (projection.canWithdraw && row) await handleEditPendingMessage({ id: row.id, text: row.text,
-                    displayText: row.displayText, message: row, mode: 'withdraw' });
-            } else {
-                const inspectInput = {
-                    homeId: target.homeId, managedId: target.managedId,
-                };
-                const result = await actionExecutor.execute('machines.managed.inspect', inspectInput,
-                    { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
-                    serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId,
-                    signal: cancellation.signal });
-                if (!lifetime.isCurrent() || cancellation.signal.aborted) return;
-                const refresh = () => {
-                    if (lifetime.isCurrent() && !cancellation.signal.aborted) publishHomeAccountChange(lifetime.scope.serverId, [target.managedId]);
-                };
-                const fail = () => {
-                    if (lifetime.isCurrent() && !cancellation.signal.aborted) Modal.alert(t('common.error'), t('managedMachines.detail.loadFailed'));
-                };
-                const outcome = classifyHomeActionOutcome(result);
-                if (outcome.kind === 'completed') refresh();
-                else if (outcome.kind === 'failed') fail();
-                else pendingRecoveryApproval.requestApproval(createActionApprovalContinuation<unknown, 'machines.managed.inspect'>({
-                    artifactId: outcome.artifactId, actionId: 'machines.managed.inspect', scope: lifetime.scope,
-                    expectedInput: inspectInput, signal: cancellation.signal, onSucceeded: refresh, onFailed: fail,
-                }));
-            }
-        } catch (error) {
-            if (lifetime.isCurrent() && !cancellation.signal.aborted) Modal.alert(t('common.error'),
-                error instanceof Error ? error.message : t('managedMachines.detail.loadFailed'));
-        } finally {
-            retirement.dispose();
-            if (lifetime.isCurrent()) setPendingActivationActionBusy(false);
-        }
-    }, [actionExecutor, handleEditPendingMessage, handleResumeSession, managedWakeAuthorization,
-        pendingActivationActionBusy, pendingActivationPresentation, pendingRecoveryApproval.requestApproval, sessionAccountLifetime]);
+    const withdrawManagedWakeInput = React.useCallback(async (row: PendingMessage) => {
+        await handleEditPendingMessage({ id: row.id, text: row.text,
+            displayText: row.displayText, message: row, mode: 'withdraw' });
+    }, [handleEditPendingMessage]);
+    const handleManagedWakeRecovery = useManagedWakeRecovery({
+        accountLifetime: sessionAccountLifetime, authorization: managedWakeAuthorization,
+        presentation: pendingActivationPresentation, actionExecutor,
+        busy: pendingActivationActionBusy, setBusy: setPendingActivationActionBusy,
+        requestApproval: pendingRecoveryApproval.requestApproval,
+        onResume: handleResumeSession, onWithdraw: withdrawManagedWakeInput,
+    });
 
     const handleContinueInFreshFolder = React.useCallback(async () => {
-        setDirectoryRecovery({ scopeKey: sessionAccountScopeKey, busy: true });
+        setDirectoryRecovery(current => current?.scopeKey === sessionAccountScopeKey ? { ...current, busy: true } : current);
         try {
-            await handleResumeSession({ approvedNewDirectoryCreation: true });
+            await handleResumeSession({ approvedNewDirectoryCreation: true, invocation: currentDirectoryRecovery?.invocation });
         } finally {
             setDirectoryRecovery((current) => current?.scopeKey === sessionAccountScopeKey ? { ...current, busy: false } : current);
         }
-    }, [handleResumeSession, sessionAccountScopeKey]);
+    }, [currentDirectoryRecovery?.invocation, handleResumeSession, sessionAccountScopeKey]);
 
     // The committed-but-inactive recovery. The banner offers it only once
     // canonical facts say the Session has no live runtime, and it does nothing
@@ -4716,7 +4855,8 @@ export function useSessionComposerController({
 
     useSessionResumeRequestListener(
         sessionId,
-        React.useCallback(() => handleResumeSession(), [handleResumeSession]),
+        React.useCallback((invocation, target) => handleResumeSession({ invocation, heldOriginalLocalId: target?.heldOriginalLocalId }),
+            [handleResumeSession]),
         sessionRouteServerId,
     );
 
@@ -4729,15 +4869,60 @@ export function useSessionComposerController({
                 : formatAgentLikeIdForDisplay(agentId),
         })
         ?? t('status.unknown');
-    const machineName = ownerMetadata?.host ?? t('status.unknown');
+    // Once access is withdrawn the Machine record is gone; the Session keeps the host it ran on, which the header
+    // names too, so the notices never fall back to "this machine" while the header says which one.
+    const retainedSessionHost = typeof ownerMetadata?.host === 'string' ? ownerMetadata.host.trim() : '';
+    const machineName = !sessionMachineRecord && retainedSessionHost
+        ? keepHyphenatedNameTogether(retainedSessionHost) : getMachineSentenceName(sessionMachineRecord);
+
+    const targetMachineHomeDir = typeof ownerMetadata?.homeDir === 'string'
+        ? ownerMetadata.homeDir
+        : null;
+    const targetMachinePlatform = typeof ownerMetadata?.platform === 'string'
+        ? ownerMetadata.platform
+        : null;
+    const externalSessionTakeover = useExternalSessionTakeover({
+        sessionId,
+        accountLifetime: sessionAccountLifetime,
+        hasWriteAccess,
+        externalSessionRuntime,
+        targetMachineHomeDir,
+        // The linked session path may describe provider/remote source context.
+        // Takeover always starts from a user-confirmed local target on this
+        // fixed machine, so only its local home directory seeds the picker.
+        targetDirectorySuggestion: targetMachineHomeDir,
+        targetMachinePlatform,
+    });
+    const externalControlFooter = useSessionViewExternalControlFooter({
+        sessionId,
+        session,
+        hasWriteAccess,
+        externalSessionRuntime,
+        externalSessionRuntimePresentation,
+        externalSessionIdentityPresentation,
+        materializeNeeded: externalTranscriptAuthorityState.sharing.kind === 'requires_persisted_import',
+        importPublished: externalTranscriptAuthorityState.sharing.kind === 'published_snapshot',
+        externalSessionOperationPresentation,
+        externalSessionOperationShell,
+        externalSessionTakeover,
+        isHiddenSystemSessionSession,
+        sessionRouteServerId,
+        machineId,
+        sessionAccountLifetime,
+        executionRunsEnabled,
+        router,
+    });
 
     const runtimeDisplayState = resolveSessionViewRuntimeDisplayState({
         session,
         isSessionActive,
-        isResumable,
+        isResumable: resumeEligibility === 'unknown' ? null : isResumable,
         isMachineReachable,
         machineReachability,
-        allowInputWhileInactive: persistedVoiceComposerRouting?.kind === 'adapter_text',
+        allowInputWhileInactive: persistedVoiceComposerRouting?.kind === 'adapter_text'
+            || (resumeEligibility === 'unknown' && isResumable),
+        externalOperationBlocksNewOperation: externalSessionOperationShell.blocksNewOperation,
+        externalControlFooter,
         providerName,
         machineName,
     });
@@ -4753,6 +4938,11 @@ export function useSessionComposerController({
         && !isEncryptedSessionLocked
         // Register only the input presentation that the render branch actually mounts.
         && (embedded === null || (embedded.composer !== 'none' && (!isReadOnly || embeddedComposerControlsOnly)));
+    const dockBlocksComposerFocus = useNewSessionDockBlocksComposerFocus();
+    const composerFocusAvailable = shouldShowInput && !dockBlocksComposerFocus;
+    React.useLayoutEffect(() => {
+        if (!composerFocusAvailable) composerInputFocusedRef.current = false;
+    }, [composerFocusAvailable]);
     /**
      * The one Composer mutability rule for this Session screen. Both public
      * snapshots and the host attachment row's mutation affordances read it, so
@@ -4777,15 +4967,162 @@ export function useSessionComposerController({
     );
     // Opens a chip only on the composer the person is looking at; otherwise the registry keeps the
     // request until this surface is focused and presented again.
-    const requestComposerActionChipOpen = (chipKey: string): boolean => {
-        if (!surfaceFocused || !surfacePresented || !composerActionChipKeysRef.current.has(chipKey)) return false;
+    const hasComposerActionChip = (chipKey: string): boolean => chipKey === SESSION_MODEL_PICKER_CHIP_KEY
+        ? canSelectModel : composerActionChipKeysRef.current.has(chipKey);
+    const readFavoriteModelKey = () => {
+        const requested = pickerTeamCredentialModel ?? selectedConnectedAccount
+            ?? resolveCanonicalNativeModelSelectionRef(existingSessionNativeModels, existingSessionSelectedModelRef);
+        const applied = sessionModelPickerValueFromRef(appliedRoute);
+        const sourceBound = [applied, requested].some(ref => isTeamCredentialProviderModelPickerValue(ref)
+            || (ref !== null && isSessionModelRefSourceBound(ref)));
+        const currentModel = session.active === true && sourceBound
+            ? sessionModelPickerValueFromRef(modelSelectionDisposition?.activeRouteSelection)
+            : requested;
+        return favoriteModelPickerKey(currentModel);
+    };
+    const readTeamFavoriteRows = () => {
+        const input = {
+            agentTargetKey: modelPickerAgentTargetKey ?? '',
+            declarationContext,
+            teamCredentialResources: teamCredentialCatalog.resources,
+            teamCredentialDisplayNames: teamCredentialCatalog.displayNames,
+            teamCredentialResourceStatusByKey: teamCredentialCatalog.resourceStatusByKey,
+            teamCredentialCatalogCondition: teamCredentialCatalog.condition,
+            teamNameById: teamCredentialCatalog.teamNameById,
+            homeNameByTeamId: teamCredentialCatalog.homeNameByTeamId,
+        };
+        const rows = new Map(buildTeamCredentialModelPickerSections(input)
+            .flatMap(section => section.options.map(row => [favoriteModelPickerKey(row.value), row] as const)));
+        return (key: string, ref: Parameters<typeof retainedTeamModelUnavailableReason>[0]) => {
+            const row = rows.get(key);
+            const selection = row?.value ?? null;
+            const sourceLabel = row?.source?.label ?? t('teams.credentials.title');
+            if (isTeamCredentialProviderModelPickerValue(selection) && row?.availability === 'available') {
+                return { sourceLabel, selection, reason: undefined };
+            }
+            return { sourceLabel, selection: null, reason: row?.unavailableReason ?? retainedTeamModelUnavailableReason(ref, input) };
+        };
+    };
+
+    // A Search row may outlive a catalog refresh or a runner change. Activation
+    // reads the same choice from the mounted composer before using it.
+    const readLiveTeamFavorite = useEventCallback((
+        address: typeof sessionComposerAddress,
+        accountLifetime: typeof sessionAccountLifetime,
+        key: string,
+        ref: Parameters<typeof retainedTeamModelUnavailableReason>[0],
+    ) => {
+        if (!composerPresentationMountedRef.current || address !== sessionComposerAddress
+            || accountLifetime !== sessionAccountLifetime
+            || !accountLifetime?.isCurrent() || !canSelectModel) return null;
+        const choice = readTeamFavoriteRows()(key, ref);
+        return {
+            ...choice,
+            alreadyActive: session.active === true && key === readFavoriteModelKey()
+                && !effectiveModelTransitionActionRequired && !modelSelectionDisposition?.selectionTransitionPending,
+            apply: publishTeamCredentialModelSelection,
+        };
+    });
+
+    // Search reads the Account favorites for this Session's Agent as it opens.
+    const readModelFavorites = (): readonly SessionComposerModelFavorite[] => {
+        if (!canSelectModel || !modelPickerAgentTargetKey) return [];
+        const { settings, settingsScope } = storage.getState();
+        if (!areServerAccountScopesEqual(settingsScope, sessionAccountScope)) return [];
+        const applied = sessionModelPickerValueFromRef(appliedRoute);
+        const selectedKey = readFavoriteModelKey();
+        const entries = projectFavoriteModelEntries(settings.currentFavoriteModelSelectionsV1 ?? [],
+            { backendTargetKey: modelPickerAgentTargetKey });
+        let readTeamFavorite: ReturnType<typeof readTeamFavoriteRows> | undefined;
+        return entries.map((entry): SessionComposerModelFavorite => {
+            const savedRef = entry.ref;
+            if ('source' in savedRef && savedRef.source === 'team_resource') {
+                readTeamFavorite ??= readTeamFavoriteRows();
+                const choice = readTeamFavorite(entry.key, savedRef);
+                const current = entry.key === selectedKey;
+                const readLive = () => readLiveTeamFavorite(sessionComposerAddress, sessionAccountLifetime, entry.key, savedRef);
+                return {
+                    key: entry.key,
+                    label: entry.label,
+                    sourceLabel: choice.sourceLabel,
+                    current,
+                    requiresRestart: session.active === true && !current && Boolean(choice.selection),
+                    unavailableReason: choice.reason,
+                    apply: async () => {
+                        const live = readLive();
+                        if (!live?.selection) {
+                            Modal.alert(t('common.unavailable'), live?.reason ?? t('common.unavailable'));
+                            return false;
+                        }
+                        if (live.alreadyActive) {
+                            Modal.alert(entry.label, t('commandPalette.commands.favoriteModelCurrent'));
+                            return true;
+                        }
+                        return live.apply(live.selection);
+                    },
+                    invokeAction: async ({ executeOrdinaryChildAction, serverId }) => {
+                        if (!executeOrdinaryChildAction || (serverId && serverId !== sessionRouteServerId)) {
+                            return { ok: false, errorCode: 'unsupported_action', error: 'command_palette_entry_unavailable' };
+                        }
+                        const live = readLive();
+                        if (!live?.selection) return { ok: false, errorCode: 'target_unavailable', error: live?.reason ?? 'model_selection_unavailable' };
+                        if (live.alreadyActive) return { ok: true, result: { status: 'already_active' } };
+                        return executeOrdinaryChildAction('session.model.set', buildExistingSessionModelActionInput({
+                            sessionId, teamCredentialModel: live.selection,
+                        }));
+                    },
+                };
+            }
+            const ref = resolveCanonicalNativeModelSelectionRef(existingSessionNativeModels, savedRef);
+            const effort = entry.reasoningEffort;
+            const current = sessionModelSelectionKey(ref) === selectedKey;
+            const requiresRestart = session.active === true && !current && (isTeamCredentialProviderModelPickerValue(applied) || (applied !== null && 'source' in applied) || 'source' in ref);
+            return {
+                key: entry.key,
+                label: entry.label,
+                ...(effort ? { reasoningEffort: effort } : {}),
+                sourceLabel: entry.sourceLabel ?? (requiresRestart && !isSessionModelRefSourceBound(ref)
+                    ? t('settingsProviders.models.builtIn') : null),
+                current,
+                requiresRestart,
+                apply: () => publishFavoriteModelSelection(ref, effort),
+                invokeAction: async ({ executeOrdinaryChildAction, serverId }) => {
+                    if (!executeOrdinaryChildAction || (serverId && serverId !== sessionRouteServerId)) {
+                        return { ok: false, errorCode: 'unsupported_action', error: 'command_palette_entry_unavailable' };
+                    }
+                    const input = readSelectableModelActionInput(ref);
+                    if (!input) return { ok: false, errorCode: 'target_unavailable', error: 'model_selection_unavailable' };
+                    const outcome = await executeOrdinaryChildAction('session.model.set', input);
+                    if (!outcome.ok || effort === undefined || ActionApprovalRequestCreatedResultSchema.safeParse(outcome.result).success) {
+                        return outcome;
+                    }
+                    return executeOrdinaryChildAction(SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, buildExistingSessionConfigOptionActionInput({
+                        sessionId,
+                        configId: PROVIDER_REASONING_EFFORT_OPTION_ID,
+                        valueId: effort,
+                    }));
+                },
+            };
+        });
+    };
+    const requestComposerActionChipOpen = (chipKey: string, anchorRef?: React.RefObject<View | null>): boolean => {
+        if (!readSurfaceFocused() || !readSurfacePresented() || !hasComposerActionChip(chipKey)) return false;
+        // The model picker is the status line's own picker; its entry is the one the banner's "Choose another" takes.
+        if (chipKey === SESSION_MODEL_PICKER_CHIP_KEY) {
+            openSessionModelPicker();
+            return true;
+        }
         setComposerActionChipOpenRequest((current) => ({
             chipKey,
+            ...(anchorRef ? { anchorRef } : {}),
             key: String((Number.parseInt(current?.key ?? '0', 10) || 0) + 1),
         }));
         return true;
     };
     const activeComposerPresentationTarget = useStableComposerPresentationTarget(activeComposerRef, {
+        submitDraft: options => activeComposerRefRef.current.kind === 'session' ? agentInputSendRef.current(options)
+            : Promise.resolve({ ok: false, errorCode: 'session_input_target_unavailable', error: 'session_input_target_unavailable' }),
+        readPickedAttachments: () => attachmentDraftManager,
         readScope: () => composerPresentationAccountLifetime?.scope ?? null,
         readReferenceWorkspace: () => companionAddress ? resolveWorkspaceTargetForSession(companionAddress) : null,
         readAttachmentComposition: () => !composerPluginActionScopeSignal.aborted && composerAttachmentAvailabilityEntriesById
@@ -4808,7 +5145,7 @@ export function useSessionComposerController({
             return {
                 ...snapshot,
                 state: {
-                    focused: surfaceFocused && composerInputFocusedRef.current,
+                    focused: composerFocusAvailable && readSurfaceFocused() && composerInputFocusedRef.current,
                     editable: isComposerMutationEditable(inputLock),
                     submittable: !isReadOnly && !externalSessionOperationShell.blocksNewOperation && !isComposerSending && inputLock === null,
                     submitting: isComposerSending,
@@ -4819,16 +5156,19 @@ export function useSessionComposerController({
         },
         commitDocument: (input) => commitSessionComposerDocument(input, activeComposerRef),
         applySessionPresentationIntent: applySessionPresentationIntentFromCommand,
+        applyDraftAgentIntent: inSessionAgentPicker.applyDraftAgentIntent,
+        applyDraftModelIntent: inSessionAgentPicker.applyDraftModelIntent,
         commitDocumentEmitsChange: true,
         createAttachmentInstanceId: randomUUID,
         setComposerDecorations: composerInputEffects.setComposerDecorations,
         acquireComposerInputLock: composerInputEffects.acquireComposerInputLock,
         isCurrent: () => shouldShowInput && isActiveComposerPresentationCurrent(),
         // A retained hidden surface stays registered but yields command targeting to a presented one.
-        isPresented: () => shouldShowInput && surfacePresented,
+        isPresented: () => composerFocusAvailable && readSurfacePresented(),
         focusComposer: () => {
             if (
-                !surfaceFocused
+                !composerFocusAvailable
+                || !readSurfaceFocused()
                 || !composerPresentationMountedRef.current
                 || composerRefV1Key(activeComposerRefRef.current)
                     !== composerRefV1Key(activeComposerRef)
@@ -4843,14 +5183,19 @@ export function useSessionComposerController({
         },
         openActionChip: requestComposerActionChipOpen,
         openPromptPicker: () => promptPickerOpenRequestRef.current?.() ?? false,
+        readPromptPicker: () => promptPickerOpenRequestRef.current?.read() ?? null,
         openAttachmentPicker: () => {
             if (!attachmentsUploadsAvailable || isUploadingAttachments || activeComposerRefRef.current.kind !== 'session' || !filePickerRef.current) return false;
             openAttachmentFilePickerFiles(filePickerRef.current);
             return true;
         },
-        hasActionChip: (chipKey) => composerActionChipKeysRef.current.has(chipKey),
+        hasActionChip: hasComposerActionChip,
+        readModelFavorites,
     });
     const sessionComposerPresentationTarget = useStableComposerPresentationTarget(sessionComposerRef, {
+        submitDraft: options => activeComposerRefRef.current.kind === 'session' ? agentInputSendRef.current(options)
+            : Promise.resolve({ ok: false, errorCode: 'session_input_target_unavailable', error: 'session_input_target_unavailable' }),
+        readPickedAttachments: () => attachmentDraftManager,
         readScope: () => composerPresentationAccountLifetime?.scope ?? null,
         readReferenceWorkspace: () => companionAddress ? resolveWorkspaceTargetForSession(companionAddress) : null,
         readAttachmentComposition: () => !composerPluginActionScopeSignal.aborted && composerAttachmentAvailabilityEntriesById
@@ -4876,7 +5221,7 @@ export function useSessionComposerController({
             return {
                 ...readSessionComposerSnapshot(),
                 state: {
-                    focused: surfaceFocused
+                    focused: composerFocusAvailable && readSurfaceFocused()
                         && activeComposerRefRef.current.kind === 'session'
                         && composerInputFocusedRef.current,
                     editable: isComposerMutationEditable(inputLock),
@@ -4889,6 +5234,8 @@ export function useSessionComposerController({
         },
         commitDocument: (input) => commitSessionComposerDocument(input, sessionComposerRef),
         applySessionPresentationIntent: applySessionPresentationIntentFromCommand,
+        applyDraftAgentIntent: inSessionAgentPicker.applyDraftAgentIntent,
+        applyDraftModelIntent: inSessionAgentPicker.applyDraftModelIntent,
         commitDocumentEmitsChange: true,
         createAttachmentInstanceId: randomUUID,
         setComposerDecorations: composerInputEffects.setComposerDecorations,
@@ -4899,9 +5246,11 @@ export function useSessionComposerController({
             && composerPresentationAccountLifetime !== null
             && composerPresentationAccountLifetime.isCurrent()
         ),
-        isPresented: () => shouldShowInput && surfacePresented,
+        // The ordinary draft remains writable by its background owner, but it
+        // is not the presented input while a queued message is being edited.
+        isPresented: () => composerFocusAvailable && readSurfacePresented() && activeComposerRefRef.current.kind === 'session',
         focusComposer: () => {
-            if (!surfaceFocused || activeComposerRefRef.current.kind !== 'session') return false;
+            if (!composerFocusAvailable || !readSurfaceFocused() || activeComposerRefRef.current.kind !== 'session') return false;
             const focus = composerFocusRequestRef.current;
             if (!focus) return false;
             focus();
@@ -4910,12 +5259,15 @@ export function useSessionComposerController({
         openActionChip: requestComposerActionChipOpen,
         openPromptPicker: () => activeComposerRefRef.current.kind === 'session'
             && (promptPickerOpenRequestRef.current?.() ?? false),
+        readPromptPicker: () => activeComposerRefRef.current.kind === 'session'
+            ? promptPickerOpenRequestRef.current?.read() ?? null : null,
         openAttachmentPicker: () => {
             if (!attachmentsUploadsAvailable || isUploadingAttachments || activeComposerRefRef.current.kind !== 'session' || !filePickerRef.current) return false;
             openAttachmentFilePickerFiles(filePickerRef.current);
             return true;
         },
-        hasActionChip: (chipKey) => composerActionChipKeysRef.current.has(chipKey),
+        hasActionChip: hasComposerActionChip,
+        readModelFavorites,
     });
     React.useEffect(() => !shouldShowInput ? undefined : activeComposerRef.kind === 'session'
         ? registerSessionComposerPresentationTarget(sessionComposerAddress, activeComposerPresentationTarget)
@@ -4929,19 +5281,26 @@ export function useSessionComposerController({
         if (!shouldShowInput || activeComposerRef.kind === 'session') return;
         return registerSessionComposerPresentationTarget(sessionComposerAddress, sessionComposerPresentationTarget);
     }, [activeComposerRef.kind, sessionComposerAddress, sessionComposerPresentationTarget, shouldShowInput]);
+    React.useEffect(() => {
+        if (shouldShowInput) notifySessionComposerModelFavoritesChanged(sessionComposerAddress);
+    }, [canSelectModel, declarationContext, modelPickerAgentTargetKey, sessionComposerAddress, shouldShowInput,
+        teamCredentialCatalog.condition, teamCredentialCatalog.displayNames, teamCredentialCatalog.homeNameByTeamId,
+        teamCredentialCatalog.resources, teamCredentialCatalog.resourceStatusByKey, teamCredentialCatalog.teamNameById]);
     // Catalog replacement and surface-focus transitions change the derived
     // view without changing the persisted document revision. Notify
     // presentation readers so an external composer transaction cannot observe
     // a stale ready view, and so an observer sees this Composer stop being
     // focused when its mounted surface is no longer the focused one.
-    React.useEffect(() => {
+    // Focus and presentation transitions reach this by subscription, not as render inputs.
+    React.useEffect(() => followSignal(presence, (current) => {
+        const focused = current.visible && current.focused;
         notifyComposerPresentationTargetChanged(activeComposerRef);
         if (activeComposerRef.kind === 'pendingMessage') {
             notifyComposerPresentationTargetChanged(sessionComposerRef);
         }
-        if (shouldShowInput && surfaceFocused) flushPendingRegisteredSessionComposerFocus(sessionComposerAddress);
-        if (shouldShowInput && surfaceFocused && surfacePresented) flushPendingRegisteredSessionComposerActionChip(sessionComposerAddress);
-    }, [activeComposerRef, composerAttachmentAvailabilityEntriesById, sessionComposerAddress, sessionComposerRef, shouldShowInput, surfaceFocused, surfacePresented]);
+        if (composerFocusAvailable && focused) flushPendingRegisteredSessionComposerFocus(sessionComposerAddress);
+        if (composerFocusAvailable && focused && current.presented) flushPendingRegisteredSessionComposerActionChip(sessionComposerAddress);
+    }), [activeComposerRef, composerAttachmentAvailabilityEntriesById, composerFocusAvailable, presence, sessionComposerAddress, sessionComposerRef]);
     const transcriptInteraction = transcriptSource.useInteraction();
 
     const isLocallyAttached = !isHiddenSystemSessionSession && isSessionLocallyAttached(session);
@@ -4978,29 +5337,12 @@ export function useSessionComposerController({
         }, timeoutMs);
         return () => clearTimeout(timeoutId);
     }, [controlSwitchTo]);
-    const targetMachineHomeDir = typeof ownerMetadata?.homeDir === 'string'
-        ? ownerMetadata.homeDir
-        : null;
-    const targetMachinePlatform = typeof ownerMetadata?.platform === 'string'
-        ? ownerMetadata.platform
-        : null;
-    const externalSessionTakeover = useExternalSessionTakeover({
-        sessionId,
-        accountLifetime: sessionAccountLifetime,
-        hasWriteAccess,
-        externalSessionRuntime,
-        targetMachineHomeDir,
-        // The linked session path may describe provider/remote source context.
-        // Takeover always starts from a user-confirmed local target on this
-        // fixed machine, so only its local home directory seeds the picker.
-        targetDirectorySuggestion: targetMachineHomeDir,
-        targetMachinePlatform,
-    });
 
     const [followBottomIntentSeq, setFollowBottomIntentSeq] = React.useState(0);
     const requestMountedTranscriptFollow = React.useCallback(() => {
         // The sync send boundary already established durable own-send tail intent before
         // optimistic projection. This key is only the mounted physical takeover command.
+        if (!composerPresentationMountedRef.current) return;
         setFollowBottomIntentSeq((current) => current + 1);
     }, []);
 
@@ -5030,7 +5372,6 @@ export function useSessionComposerController({
         const sessionWorkflowRunChip = useSessionWorkflowRunChip({
             sessionId,
             serverId: sessionRouteServerId || null,
-            readDraft: readVisibleComposerText,
             disabled: isReadOnly,
         });
         const sessionWorkflowRunChips = React.useMemo(() => [sessionWorkflowRunChip], [sessionWorkflowRunChip]);
@@ -5040,6 +5381,9 @@ export function useSessionComposerController({
         const pickComposerAttachmentImage = React.useCallback(() => {
             openAttachmentFilePickerImages(filePickerRef.current);
         }, [filePickerRef]);
+        const takeComposerAttachmentPhoto = React.useCallback(() => {
+            takeAttachmentPhoto(filePickerRef.current);
+        }, [filePickerRef]);
         const appendComposerLinkedPath = React.useCallback((path: string) => {
             setVisibleComposerDraftValue((prev) => {
                 const base = prev ?? '';
@@ -5047,6 +5391,7 @@ export function useSessionComposerController({
                 return `${base}${spacer}@${path} `;
             });
         }, [setVisibleComposerDraftValue]);
+        const imageInputAvailability = readSessionImageInputAvailability(armedContinuationTarget ? null : session);
         const sessionExtraActionPresentation = useSessionAgentInputExtraActionChips({
             sessionId,
             sessionAddress: companionAddress,
@@ -5056,10 +5401,14 @@ export function useSessionComposerController({
             sessionAccess: embedded ? null : sessionAccessChip,
             attachmentsUploadsEnabled,
             attachmentsUploadsAvailable,
+            imageInputDisabledReason: imageInputAvailability.available
+                ? undefined : t('common.imageInputUnsupported', { agent: currentAgentLabel }),
             isReadOnly,
             isUploadingAttachments,
             onPickAttachmentFile: pickComposerAttachmentFile,
             onPickAttachmentImage: pickComposerAttachmentImage,
+            onTakeAttachmentPhoto: takeComposerAttachmentPhoto,
+            onAttachmentsPicked: addPickedAttachments,
             onPasteAttachmentImage: pasteAttachmentImage,
             onAppendLinkedPath: appendComposerLinkedPath,
             reviewCommentsEnabled,
@@ -5142,16 +5491,43 @@ export function useSessionComposerController({
             });
         }, [composerPluginActionController, composerPluginActionScopeSignal, openSessionComposerContributedAction]);
         const composerPluginActionChips = composerPluginPresentation.extraActionChips;
+        const agentInputSendRef = React.useRef<(options?: AgentInputSendOptions) => Promise<ActionExecuteResult>>(async () => ({
+            ok: false, errorCode: 'session_input_target_unavailable', error: 'session_input_target_unavailable',
+        }));
+        const handleAgentInputSend = React.useCallback(
+            (options?: AgentInputSendOptions) => {
+                if (!sessionAccountLifetime) return;
+                const submission = activeComposerRefRef.current.kind === 'session' && !options?.permissionRedirect
+                    ? submitSessionDraft({ sessionTarget: { ...sessionAccountLifetime.scope, sessionId }, sendOptions: options })
+                    : agentInputSendRef.current(options);
+                fireAndForget(submission.then(result => {
+                    // This failure precedes mounted Send, which presents its own later failures.
+                    if (!options?.permissionRedirect && !result.ok && result.errorCode === 'attachment_persistence_failed') {
+                        alertComposerActionResultFailure(result);
+                    }
+                }), { tag: 'SessionView.composer.dispatch' });
+            },
+            [sessionAccountLifetime, sessionId],
+        );
+        const currentModelAskFailure = modelAskFailure && modelAskFailure.sessionId === sessionId
+            && modelAskFailure.scopeKey === sessionAccountScopeKey
+            && modelAskFailure.intentSignature === JSON.stringify(recipientState.sessionMessage) ? modelAskFailure : null;
         const sessionTalk = React.useMemo(() => ({
             sessionId, serverId: sessionRouteServerId ?? null,
             intent: recipientState.sessionMessage, onIntentChange: recipientState.setSessionMessage,
-        }), [sessionId, sessionRouteServerId, recipientState.sessionMessage, recipientState.setSessionMessage]);
+            ...(currentModelAskFailure ? { failure: { busy: isComposerSending, onRetry: handleAgentInputSend } } : {}),
+        }), [sessionId, sessionRouteServerId, recipientState.sessionMessage, recipientState.setSessionMessage,
+            currentModelAskFailure, isComposerSending, handleAgentInputSend]);
         const routingControls = useSessionAgentInputRoutingControls({
             isReadOnly,
             participantTargets,
             recipientState,
             sessionTalk,
+            sessionId,
+            serverId: sessionRouteServerId,
         });
+        const walkthroughRecipient = routingControls.walkthroughEngine !== undefined;
+        const walkthroughEngine = routingControls.walkthroughEngine ?? null;
         const sessionAttachmentRowItems = React.useMemo(() => (
             projectAgentInputAttachmentRowItems({
                 items: [
@@ -5168,16 +5544,17 @@ export function useSessionComposerController({
             routingControls.attachmentRowItems,
             sessionExtraActionPresentation.attachmentRowItems,
         ]);
-        const isRuntimeFreshActiveTurn =
-            sessionStatus.state === 'thinking'
-            || sessionStatus.state === 'permission_required'
-            || sessionStatus.state === 'action_required';
+        // The attention label also covers blocked input. Only the awareness
+        // owner's concurrent work/request facts prevent a route recovery restart.
+        const isRuntimeFreshActiveTurn = sessionStatus.awareness.operational.reasons.some(
+            reason => reason === 'working' || reason === 'permission_required' || reason === 'action_required',
+        );
         // "This session gets" (P8 U8.3): the capabilities chip and its one apply line share one P2 owner.
         const sessionCapabilitiesTarget = React.useMemo(() => ({
             kind: 'session' as const, sessionId, serverId: sessionRouteServerId ?? null, readOnly: isReadOnly,
         }), [sessionId, sessionRouteServerId, isReadOnly]);
         const stopSessionForCapabilities = React.useCallback(async () => (
-            await executeSessionLifecycleAction('session.stop', sessionId, { serverId: sessionRouteServerId })
+            await executeSessionLifecycleAction('session.stop', sessionId, { serverId: sessionRouteServerId, stopIntent: 'lifecycle_control' })
         ).success, [sessionId, sessionRouteServerId]);
         const resumeSessionForCapabilities = React.useCallback(() => handleResumeSession({ silent: true }), [handleResumeSession]);
         const sessionCapabilities = useExistingSessionCapabilitiesChip({
@@ -5196,23 +5573,19 @@ export function useSessionComposerController({
                 latestReadyEventAt: sessionRuntimeStatusSource.latestReadyEventAt,
                 latestTurnStatus: sessionRuntimeStatusSource.latestTurnStatus,
                 latestTurnStatusObservedAt: sessionRuntimeStatusSource.latestTurnStatusObservedAt,
-                meaningfulActivityAt: sessionRuntimeStatusSource.meaningfulActivityAt,
             })
         ), [
             sessionRuntimeStatusSource.activeAt,
             sessionRuntimeStatusSource.latestReadyEventAt,
             sessionRuntimeStatusSource.latestTurnStatus,
             sessionRuntimeStatusSource.latestTurnStatusObservedAt,
-            sessionRuntimeStatusSource.meaningfulActivityAt,
         ]);
         const intentionalRestartSignals = React.useMemo<ReadonlyArray<SessionIntentionalRestartSignal>>(() => (
             deriveSessionIntentionalRestartSignals({
                 runtimeIssue: sessionRuntimeStatusSource.lastRuntimeIssue ?? null,
                 events: intentionalRestartSourceEvents,
-                recoveryEvidenceAtMs: intentionalRestartRecoveryEvidenceAtMs,
             })
         ), [
-            intentionalRestartRecoveryEvidenceAtMs,
             intentionalRestartSourceEvents,
             sessionRuntimeStatusSource.lastRuntimeIssue,
         ]);
@@ -5225,9 +5598,9 @@ export function useSessionComposerController({
             hiddenSources: providerModelProjection.data?.hiddenSources ?? EMPTY_SESSION_ROUTE_HIDDEN_SOURCES,
         } : undefined, [embedded?.allowedModels, existingSessionSourceBrowse, providerAgentTargetKey, providerModelProjection.data, providersFeatureEnabled]);
         const applySessionConnectedServicesAuthBinding = React.useCallback(async (
-            input: Parameters<typeof setSessionConnectedServiceAuthBinding>[0],
+            input: PublicActionInputById[typeof SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1],
         ): Promise<SessionConnectedServiceAuthSwitchResult> => {
-            const initial = await actionExecutor.execute('session.connected_services_auth.set', input, {
+            const initial = await actionExecutor.execute(SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, input, {
                 surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
                 defaultSessionId: sessionId, serverId: sessionRouteServerId,
             });
@@ -5236,14 +5609,31 @@ export function useSessionComposerController({
             }
             const settled = await resumeActionExecutionResult({
                 result: initial,
-                actionId: 'session.connected_services_auth.set',
+                actionId: SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1,
                 actionInput: input,
                 scope: sessionAccountScope,
                 onApprovalPending: pendingRecoveryApproval.requestApproval,
             });
-            if (!settled.ok) throw new Error(settled.error);
-            return settled.result as SessionConnectedServiceAuthSwitchResult;
+            return readSessionConnectedServiceAuthSwitchActionResult(settled);
         }, [actionExecutor, pendingRecoveryApproval.requestApproval, sessionAccountLifetime, sessionAccountScope, sessionId, sessionRouteServerId]);
+        const readSessionConnectedServicesAuthOptions = React.useCallback(async () => {
+            const result = await callWorkflowAction({
+                actionId: ACTION_OPTIONS_RESOLVE_ACTION_ID_V1,
+                input: {
+                    actionId: SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, fieldPath: 'routing',
+                    draftInput: { sessionId, machineId: controlMachineTarget?.machineId },
+                },
+                context: { surface: 'ui', authority: 'present_user', defaultSessionId: sessionId, serverId: sessionRouteServerId },
+                execute: createFrontDoorActionExecute(actionExecutor),
+                accountLifetime: sessionAccountLifetime,
+                parseResult: value => getActionSpec(ACTION_OPTIONS_RESOLVE_ACTION_ID_V1).outputSchema!
+                    .parse(value) as PublicActionResultById[typeof ACTION_OPTIONS_RESOLVE_ACTION_ID_V1],
+            });
+            return result.options.flatMap(option => {
+                const routing = SessionConnectedServiceAuthSwitchRoutingSchema.safeParse(option.value);
+                return routing.success ? [routing.data] : [];
+            });
+        }, [actionExecutor, controlMachineTarget?.machineId, sessionAccountLifetime, sessionId, sessionRouteServerId]);
         const requestedRouteSelection = React.useMemo(() => {
             const requested = effectiveModelTransitionActionRequired?.requestedSelection;
             if (!requested) return null;
@@ -5251,45 +5641,53 @@ export function useSessionComposerController({
             const { kind: _kind, ...ref } = requested;
             return { source: 'team_resource' as const, ...ref };
         }, [effectiveModelTransitionActionRequired?.requestedSelection]);
+        // The requester-scoped status read can name the launch binding while the runner's
+        // applied-model observation is absent. This is presentation evidence only.
+        const confirmedProviderRoute = providerBindingStatus.status?.status === 'current' ? providerModelSelection?.ref : null;
         const sessionAuthRoute = React.useMemo<Parameters<typeof useSessionConnectedServicesAuthSwitch>[0]['route']>(() => ({
                 phase: session.active === true || (!modelSelectionDisposition?.proposedSelectionV2 && !modelSelectionDisposition?.contextSelection)
                     ? 'running' : 'draft',
                 selection: requestedRouteSelection ?? modelSelectionDisposition?.proposedSelectionV2?.ref ?? modelSelectionDisposition?.contextRouteSelection ?? null,
                 appliedSelection: modelSelectionDisposition?.activeRouteSelection ?? null,
-                reportedSelection: modelSelectionDisposition?.lastAppliedRouteSelection ?? null,
+                reportedSelection: modelSelectionDisposition?.lastAppliedRouteSelection ?? confirmedProviderRoute ?? null,
                 appliedProviderSource: providerLaunchBinding ? {
                     connectionId: providerLaunchBinding.connectionId, ...providerLaunchBinding.displaySnapshot,
                 } : null,
                 transitionPending: Boolean(requestedRouteSelection) || (modelSelectionDisposition?.selectionTransitionPending ?? false),
                 sources: providerModelProjection.data?.groups,
                 teamSources: teamCredentialCatalog.resources.map(resource => ({
-                    teamId: resource.teamId, resourceId: resource.id, displayName: resource.displayName,
+                    teamId: resource.teamId, resourceId: resource.id, displayName: teamCredentialCatalog.displayNames[resource.id] ?? t('common.unavailable'),
                 })),
-        }), [session.active, modelSelectionDisposition, requestedRouteSelection, providerLaunchBinding,
-            providerModelProjection.data?.groups, teamCredentialCatalog.resources]);
+        }), [session.active, modelSelectionDisposition, requestedRouteSelection, providerLaunchBinding, confirmedProviderRoute,
+            providerModelProjection.data?.groups, teamCredentialCatalog.displayNames, teamCredentialCatalog.resources]);
+        const activePoolPin = session[SESSION_OWNER_METADATA_PROJECTION]?.ownerMetadata.connectedServices?.multiProviderPoolPinV1;
         const sessionConnectedServicesAuthSwitch = useSessionConnectedServicesAuthSwitch({
+            pinnedPool: activePoolPin && sessionAccountLifetime ? { pin: activePoolPin, lifetime: sessionAccountLifetime } : undefined,
             sessionConfiguration: session,
             routeSources: sessionRouteSources,
             nativeAgentTargetKey: providerAgentTargetKey,
+            readRoutingOptions: readSessionConnectedServicesAuthOptions,
             route: sessionAuthRoute,
             sessionId,
             agentId,
             machineId: controlMachineTarget?.machineId ?? null,
             serverId: sessionRouteServerId,
             connectedAccounts: currentSessionAgentCatalogEntry?.connectedAccounts ?? [],
+            connectedToNativeSwitchUnsupported: currentLifecycleAgentCapabilities?.capabilities.connectedToNativeSwitchUnsupported,
             armedAuthoringTarget: armedContinuationTarget ? armedContinuationTarget.authoringTarget : undefined,
+            armedBindings: inSessionAgentPicker.armedContinuation?.selection.connectedServices,
+            setArmedBinding: inSessionAgentPicker.armedContinuationSubmission ? undefined : inSessionAgentPicker.setArmedBinding,
             agentIdentity: currentSessionAgentCatalogEntry
                 ? parseQualifiedPluginContributionKey(currentSessionAgentCatalogEntry.qualifiedId)
                 : null,
             teamCredentialResources: teamCredentialConnectedServiceResources,
-            teamCredentialResourceCurrentKeys: teamCredentialCatalog.currentResourceKeys,
+            teamCredentialDisplayNames: teamCredentialCatalog.displayNames,
+            teamCredentialResourceStatusByKey: teamCredentialCatalog.resourceStatusByKey,
             teamNameById: teamCredentialCatalog.teamNameById,
             sessionMetadata: ownerMetadata,
             settings: {
                 connectedServicesDefaultProfileByServiceId: settings.connectedServicesDefaultProfileByServiceId,
                 connectedServicesProviderStateSharingSettingsV1: settings.connectedServicesProviderStateSharingSettingsV1,
-                connectedServicesDefaultAuthByAgentIdV1: settings.connectedServicesDefaultAuthByAgentIdV1,
-                connectedServicesAdditionalDefaultAuthByAgentIdV1: settings.connectedServicesAdditionalDefaultAuthByAgentIdV1,
             },
             switchingDisabledReason: isReadOnly
                 ? 'read_only'
@@ -5298,12 +5696,23 @@ export function useSessionComposerController({
                     : null,
             sessionActive: session.active === true,
             intentionalRestartSignals,
+            intentionalRestartRecoveryEvidenceAtMs,
             passiveProviderRecoveryServiceId,
             applyBinding: applySessionConnectedServicesAuthBinding,
         });
         const connectedServicesRestartState = sessionConnectedServicesAuthSwitch.restartState;
+        const connectedServicesAuthRecoveryChip = sessionConnectedServicesAuthSwitch.connectedServicesAuthChip;
         const sessionStatusResuming = sessionStatus.state === 'resuming';
         const providerBindingBanner = React.useMemo(() => {
+            if (activeModelTransitionFailure) {
+                return {
+                    kind: 'unavailable' as const,
+                    action: 'choose-model' as const,
+                    title: t('session.providerBinding.modelChangeUnavailableTitle'),
+                    body: t('session.providerBinding.modelChangeUnavailableBody'),
+                    actionLabel: t('session.providerBinding.chooseModelAction'),
+                };
+            }
             const requestedTransitionSelection = effectiveModelTransitionActionRequired?.requestedSelection ?? null;
             // A Team resource is named by the Team's own resource, never by the
             // personal Provider connection this session happens to be launched
@@ -5314,7 +5723,7 @@ export function useSessionComposerController({
                 ? requestedTransitionSelection
                 : null;
             const requestedProviderSelection = requestedTransitionSelection !== null
-                && !isTeamCredentialProviderModelPickerValue(requestedTransitionSelection)
+                && 'providerConnectionId' in requestedTransitionSelection
                 ? requestedTransitionSelection
                 : null;
             const requestedProviderGroup = requestedProviderSelection?.providerConnectionId
@@ -5323,14 +5732,9 @@ export function useSessionComposerController({
                 ) ?? null
                 : null;
             const requestedTeamResourceName = requestedTeamSelection
-                ? teamCredentialCatalog.resources.find((resource) => (
-                    resource.id === requestedTeamSelection.resourceId
-                    && resource.teamId === requestedTeamSelection.teamId
-                ))?.displayName ?? null
+                ? teamCredentialCatalog.displayNames[requestedTeamSelection.resourceId] ?? null
                 : null;
-            // Active Sessions already present this exact selection as the D15 arm.
-            // Binding drift and unavailable bindings retain their own recovery below.
-            const transitionBanner = requestedTransitionSelection && session.active !== true
+            const transitionBanner = requestedTransitionSelection && (session.active !== true || modelPublicationRequiresRestart)
                 ? {
                     kind: 'changed' as const,
                     action: 'restart' as const,
@@ -5354,12 +5758,10 @@ export function useSessionComposerController({
             // Staleness is the usage-limit owner's rule, reused rather than
             // re-decided: once the runtime has done meaningful work after the
             // refusal, the refusal is history and its banner must go.
-            if (transitionBanner === null && !hasMeaningfulActivityAfterRuntimeIssue(sessionRuntimeStatusSource)) {
+            if (transitionBanner === null && !sessionRuntimeStatusSource.hasActivityAfterRuntimeIssue) {
                 const teamCredentialDenial = presentSessionTeamCredentialDenial({
                     issue: sessionRuntimeStatusSource.lastRuntimeIssue ?? null,
-                    resolveResourceDisplayName: (resourceId) => teamCredentialCatalog.resources.find(
-                        (resource) => resource.id === resourceId,
-                    )?.displayName ?? null,
+                    resolveResourceDisplayName: (resourceId) => teamCredentialCatalog.displayNames[resourceId] ?? null,
                 });
                 if (teamCredentialDenial) return teamCredentialDenial;
             }
@@ -5374,7 +5776,7 @@ export function useSessionComposerController({
                         ...banner,
                         title: t('session.providerBinding.changedTitle'),
                         body: t('session.providerBinding.changedBody', params),
-                        actionLabel: t('session.providerBinding.restartAction'),
+                        actionLabel: t('settingsProviders.errors.actions.reviewAndRestart'),
                     };
                 case 'unavailable':
                     return {
@@ -5406,8 +5808,10 @@ export function useSessionComposerController({
                     };
             }
         }, [
+            activeModelTransitionFailure,
             agentId,
             effectiveModelTransitionActionRequired,
+            modelPublicationRequiresRestart,
             pendingProviderSwitchBanner,
             providerBindingPresentation?.banner,
             providerLaunchBinding?.displaySnapshot.connectionName,
@@ -5418,8 +5822,8 @@ export function useSessionComposerController({
             sessionRuntimeStatusSource.lastRuntimeIssue,
             sessionRuntimeStatusSource.latestTurnStatus,
             sessionRuntimeStatusSource.latestTurnStatusObservedAt,
-            sessionRuntimeStatusSource.meaningfulActivityAt,
-            teamCredentialCatalog.resources,
+            sessionRuntimeStatusSource.hasActivityAfterRuntimeIssue,
+            teamCredentialCatalog.displayNames, teamCredentialCatalog.resources,
         ]);
         // The binding family speaks on the composer's one status line, never as a card: its short state,
         // its one recovery when the viewer can take it, and its body as the line's detail.
@@ -5436,34 +5840,90 @@ export function useSessionComposerController({
         // Queued input waiting on this Session to start speaks on the same line, never as a card: the
         // producer (`resolvePendingActivationBanner`) keeps the fact; the line states it with one recovery.
         // A managed wake keeps its own badge and popover, which own its observed stages.
+        const pendingQueueMachineName = getMachineSentenceName(sessionMachineRecord);
         const pendingQueueLine = React.useMemo<SessionViewPendingQueueLine | null>(() => {
+            // A queued message blocked by the Session's account is the one cause: the presenter's words,
+            // with the account chooser as its next action, instead of the activation's own failure title.
+            if (sessionDeliveryFailure && !pendingActivationPresentation?.managedWakeProjection) {
+                return {
+                    text: sessionDeliveryFailure.message,
+                    ...(sessionDeliveryFailure.detail ? { detail: sessionDeliveryFailure.detail } : {}),
+                    action: !hasWriteAccess ? null
+                        : sessionDeliveryFailure.recovery === 'new_session' || sessionDeliveryFailure.recovery === 'sign_in_again' || connectedServicesAuthRecoveryChip ? sessionDeliveryFailure.recovery : null,
+                    color: theme.colors.state.attention.textForeground,
+                };
+            }
+            // The machine's Start waits for the person: that is the one cause, with Review opening that exact approval.
+            if (sessionStartApprovalId) {
+                return { text: t('managedWake.startWaitingForYou'), action: 'review_start',
+                    color: theme.colors.state.attention.textForeground };
+            }
             const presentation = pendingActivationPresentation;
             if (!presentation || presentation.managedWakeProjection) return null;
             const action: SessionViewPendingQueueAction | null = presentation.primaryAction && presentation.row
                 ? presentation.primaryAction
                 : presentation.secondaryAction && presentation.row?.localId ? 'keep_queued' : null;
+            // Offline kinds name the Machine the message waits for.
+            const copy = pendingActivationLineCopy(presentation.kind, pendingQueueMachineName, presentation.primaryAction);
             return {
-                text: t(presentation.titleKey ?? `session.pendingActivation.${presentation.kind}.title`),
+                text: presentation.titleKey ? t(presentation.titleKey) : copy.text,
                 detail: presentation.holdReason === 'managed_power_required'
                     ? t('managedWake.refusedDetail')
-                    : t(`session.pendingActivation.${presentation.kind}.body`),
+                    : copy.detail,
                 action,
                 color: presentation.kind === 'failed' || presentation.holdReason === 'managed_power_required'
                     ? theme.colors.state.attention.textForeground : sessionStatus.statusColor,
             };
-        }, [pendingActivationPresentation, sessionStatus.statusColor, theme.colors.state.attention.textForeground]);
+        }, [connectedServicesAuthRecoveryChip, hasWriteAccess, pendingActivationPresentation, pendingQueueMachineName, sessionDeliveryFailure, sessionStartApprovalId, sessionStatus.statusColor, theme.colors.state.attention.textForeground]);
         // An agent exchange paused for the person (lab T1): the held input carries its exact original root.
-        const exchangeCheckInRoot = React.useMemo(() => pendingMessages.find((message) =>
-            message.pendingDeliveryBlockedReason === 'autonomous_check_in')?.pendingAutonomousExchangeRoot ?? null, [pendingMessages]);
+        const exchangeCheckInRoot = React.useMemo(() => findExchangeCheckInRoot(pendingMessages), [pendingMessages]);
         // The main transcript's queue size, said once on the line instead of a header over the queue.
-        const mainPendingCount = React.useMemo(
-            () => pendingMessages.filter((message) => isPendingMessageForRecipient(message, undefined)).length,
+        // A first message still owned by the New Session launch is not queued input, and neither is
+        // one already being delivered (its transcript slot is its committed row).
+        const mainQueuedMessages = React.useMemo(
+            () => pendingMessages.filter((message) => isPendingMessageForRecipient(message, undefined)
+                && !isLaunchOwnedPendingMessage(message) && !isPendingMessageInDelivery(message)),
             [pendingMessages],
         );
+        const mainPendingCount = mainQueuedMessages.length;
+        // While its launch is still starting, the Session is not a stopped one to resume: Resume would
+        // start a second runner for the same creation.
+        const launchStarting = React.useMemo(
+            () => pendingMessages.some((message) => isLaunchOwnedPendingMessage(message) && message.pendingLaunch?.state === 'starting'),
+            [pendingMessages],
+        );
+        // Its first message states the launch outcome (a Bot's quiet first-run seed does not).
+        const launchOutcomeShown = React.useMemo(
+            () => pendingMessages.some((message) => isLaunchOwnedPendingMessage(message)
+                && !resolvePendingMessageContentPresentation(message).hostOnboarding),
+            [pendingMessages],
+        );
+        // Only host updates in the queue (a worker's finish, told quietly): they wait for the next turn, not for a send.
+        const queuedAreNextTurnUpdates = React.useMemo(
+            () => mainQueuedMessages.length > 0 && mainQueuedMessages.every(isNextTurnHostInput),
+            [mainQueuedMessages],
+        );
+        // The account chooser the usage-limit card also opens ("Runs through"), not a second picker.
+        const openSessionAccountChooser = useEventCallback(() => {
+            if (connectedServicesAuthRecoveryChip) requestComposerActionChipOpen(connectedServicesAuthRecoveryChip.key);
+        });
         const handlePendingQueueAction = React.useCallback(async (action: SessionViewPendingQueueAction) => {
-            if (action === 'resume' || action === 'retry') await handleResumeSession();
+            if (action === 'review_start') openSessionStartApproval();
+            else if (action === 'resume' || action === 'retry') await handleResumeSession();
+            else if (action === 'new_session') {
+                if (!sessionAccountLifetime?.isCurrent() || !sessionAccountScope) return;
+                // The authoring owner shows a refusal or a waiting approval.
+                await openSessionAuthoringAction({ sourceSession: { sessionId, serverId: sessionAccountScope.serverId } },
+                    sessionAccountLifetime, { executeAction: (_actionId, input, invocation) => actionExecutor.execute('session.authoring.open', input, {
+                        serverId: sessionAccountScope.serverId, expectedAccountId: sessionAccountScope.accountId, surface: 'ui',
+                        ...(invocation?.signal ? { signal: invocation.signal } : {}) }) });
+            }
+            else if (action === 'choose_account') openSessionAccountChooser();
+            // Signing a refused account in again is the existing Connected services recovery.
+            else if (action === 'sign_in_again') router.push('/(app)/settings/connected-services');
             else await handlePendingActivationRequest(action);
-        }, [handlePendingActivationRequest, handleResumeSession]);
+        }, [actionExecutor, handlePendingActivationRequest, handleResumeSession, openSessionAccountChooser, openSessionStartApproval, router,
+            sessionAccountLifetime, sessionAccountScope, sessionId]);
         // The machine's guard is about to stop this Session, stopped it, or the next message is waking it.
         const guardPresentationKey = JSON.stringify(ownerMetadata?.sessionGuardStateV1 ?? null);
         const guardComposerState = React.useMemo(() => resolveSessionGuardComposerState({
@@ -5474,20 +5934,57 @@ export function useSessionComposerController({
         }), [autoResumeAdmission, guardPresentationKey, session.active, sessionStatusResuming]);
         const guardMachineId = controlMachineTarget?.machineId ?? null;
         const keepGuardedSessionRunning = React.useCallback(() => {
-            if (!guardMachineId) return;
+            if (!guardMachineId || !sessionAccountLifetime?.isCurrent()) return;
             fireAndForget((async () => {
                 const kept = await keepMachineGuardWorkRunningViaAction({ machineId: guardMachineId, serverId: sessionRouteServerId || null,
-                    expectedAccountId: null, sessionId });
+                    expectedAccountId: sessionAccountLifetime.scope.accountId, sessionId });
                 if (!kept.ok) Modal.alert(t('machineGuard.session.keepRunning'), t('machineGuard.session.keepRunningFailed'));
             })(), { tag: 'SessionView.guardKeepRunning' });
-        }, [guardMachineId, sessionId, sessionRouteServerId]);
+        }, [guardMachineId, sessionId, sessionRouteServerId, sessionAccountLifetime]);
+        useSessionGuardDraftActivity({ textStore: composerTextStore, keepRunning: keepGuardedSessionRunning,
+            active: surfaceFocusSignal,
+            warningKey: hasWriteAccess && guardMachineId && guardComposerState?.kind === 'warning'
+                ? JSON.stringify([sessionAccountScopeKey, sessionId, guardMachineId, guardComposerState.countdownTo]) : null });
+        // The approval cards' own source: an open ask there is said by its card, never as "Ready".
+        const approvalAskWaiting = approvalRequests.some(request => request.approval.status === 'open');
+        const startFailureNotice = React.useMemo(() => {
+            // Wait for the queue to settle so the notice points to the appropriate way to retry.
+            const queuedInputDeliverable = readQueuedInputDeliverable(pendingMessages, session,
+                pendingMessagesLoaded === true || pendingReadState === 'error');
+            return queuedInputDeliverable === null ? null : resolveSessionStartFailureNotice({
+                issue: session.lastRuntimeIssue,
+                sessionActive: session.active === true,
+                appliedProviderBinding: providerLaunchBinding,
+                queuedInputDeliverable,
+            });
+        }, [pendingMessages, pendingMessagesLoaded, pendingReadState, providerLaunchBinding, session]);
+        const composerNotice = resolveSessionComposerNotice({
+            blockingQuestionTrayShown: pendingQuestionRequests.length > 0,
+            startFailureNoticeShown: startFailureNotice !== null,
+            footerNoticeShown: externalControlFooter !== null || isLocallyAttached,
+        });
+        const sessionStatusBadges = React.useMemo<ReadonlyArray<AgentInputStatusBadge>>(() => {
+            const badges = [...usageLimitRecoveryBadges, ...staleSessionRunnerBadges, ...cliVersionBadges,
+                ...(composerNotice === null ? sessionWorkStateBadges : [])];
+            return badges.length > 0 ? badges : EMPTY_AGENT_INPUT_STATUS_BADGES;
+        }, [cliVersionBadges, composerNotice, sessionWorkStateBadges, staleSessionRunnerBadges, usageLimitRecoveryBadges]);
+        React.useEffect(() => {
+            if (composerNotice !== null && activeStatusBadgeKey === SESSION_WORK_STATE_STATUS_BADGE_KEY) setActiveStatusBadgeKey(null);
+        }, [activeStatusBadgeKey, composerNotice]);
         const connectionStatus = React.useMemo(() => resolveSessionViewConnectionStatus({
+            // The composer's status line is the one place a signed-out Account is said in the composer.
+            accountSignedOut: authSurfaceState ? {
+                text: t('session.accountSignedOut.status'),
+                detail: t('session.accountSignedOut.detail'),
+                color: theme.colors.state.attention.textForeground,
+            } : null,
             connectedServicesRestartState,
             restartingText: t('connectedServices.authSwitch.status.restarting'),
             switchFailedText: t('connectedServices.authSwitch.switchFailed'),
-            inactiveStatusText,
-            inactiveResumeAvailable: !isSessionActive && isResumable && isMachineReachable
-                && hasWriteAccess && !sessionMachineAccessRemoved,
+            inactiveStatusText: launchStarting ? t('newSession.startingSession') : inactiveStatusText,
+            endedReasonText: inactiveUi.inactiveStatusTextKey === 'session.accessWithdrawn' ? t('session.accessWithdrawn') : null,
+            inactiveResumeAvailable: !launchStarting && !isSessionActive && isResumable && isMachineReachable
+                && hasWriteAccess && canOpenSession && !sessionMachineAccessRemoved,
             // The inactive cause's explanation rides the line while the composer shows it.
             inactiveDetail: shouldShowInput ? bottomNotice?.body ?? null : null,
             sessionStatusResuming,
@@ -5501,21 +5998,47 @@ export function useSessionComposerController({
             providerBinding: providerBindingLine,
             pendingQueue: {
                 line: pendingQueueLine,
-                countText: mainPendingCount > 0 ? t('session.pendingMessages.indicator', { count: mainPendingCount }) : null,
+                countText: mainPendingCount > 0
+                    ? t(queuedAreNextTurnUpdates ? 'session.pendingMessages.updatesWaiting' : 'session.pendingMessages.indicator', { count: mainPendingCount }) : null,
             },
+            usageLimitRecoveryCardShown: visibleUsageLimitRecoveryPresentation !== null,
+            // One decision for the approval card and this line (an unknown reachability never claims "offline").
+            permissionRequest: resolvePermissionRequestWait({
+                statusSaysPermission: sessionStatus.state === 'permission_required',
+                presentedRequestCount: pendingPermissionRequests.length,
+                machineReachable: machineReachability === 'unknown' || isMachineReachable,
+            }),
+            permissionUnreachableLine: {
+                text: t('session.permissionUnreachable.status'),
+                detail: t('session.permissionUnreachable.detail'),
+            },
+            approvalAskWaiting,
+            composerNotice,
+            launchOutcomeShown,
         }), [
+            authSurfaceState,
+            composerNotice,
+            visibleUsageLimitRecoveryPresentation,
+            pendingPermissionRequests.length,
+            approvalAskWaiting,
             providerBindingLine,
             pendingQueueLine,
             mainPendingCount,
+            queuedAreNextTurnUpdates,
             guardComposerState,
             theme.colors.state.attention.textForeground,
             theme.colors.text.tertiary,
             connectedServicesRestartState,
             inactiveStatusText,
+            inactiveUi.inactiveStatusTextKey,
+            launchStarting,
+            launchOutcomeShown,
             isSessionActive,
             isResumable,
             isMachineReachable,
+            machineReachability,
             hasWriteAccess,
+            canOpenSession,
             sessionMachineAccessRemoved,
             shouldShowInput,
             bottomNotice?.body,
@@ -5538,56 +6061,48 @@ export function useSessionComposerController({
         const askHappierConnectionStatus = React.useMemo(() => (
             connectionStatus && askHappierStatusAction ? { ...connectionStatus, action: askHappierStatusAction } : null
         ), [askHappierStatusAction, connectionStatus]);
-        const openSessionModelPicker = React.useCallback(() => {
-            setSessionModelPickerRequestKey((current) => String((Number.parseInt(current ?? '0', 10) || 0) + 1));
-        }, []);
-        // Applies through the transition owner, restarting only when required:
-        // the binding banner's Restart and the next-Send armed route (D15).
+        // Applies through the transition owner for the binding banner's explicit Restart.
         // True only once the requested selection is ready; failures are presented.
         const restartSessionRunnerOnRequestedRoute = React.useCallback(async (): Promise<boolean> => {
-            if (sessionViewCaller.signal.aborted) return false;
+            // This operation keeps the presentation it started under: a later show must not revive it.
+            const callerSignal = sessionViewCaller.signal;
+            if (callerSignal.aborted) return false;
+            setModelTransitionFailure(null);
             try {
                 // Ask the same transition owner to apply at Send. Live model changes
-                // settle here; only its actual restart refusal enters runner restart.
+                // settle here; a restart refusal or a still-armed result needs runner restart.
                 const requested = effectiveModelTransitionActionRequired?.requestedSelection;
-                if (requested && !isTeamCredentialProviderModelPickerValue(requested)) {
-                    const result = await actionExecutor.execute('session.model.set', {
-                        sessionId, modelId: requested.modelId, providerConnectionId: requested.providerConnectionId,
+                if (!modelPublicationRequiresRestart && requested && !isTeamCredentialProviderModelPickerValue(requested)) {
+                    const result = await actionExecutor.execute('session.model.set', buildExistingSessionModelActionInput({
+                        sessionId,
+                        ...('source' in requested ? { modelSelection: requested }
+                            : { modelId: requested.modelId, providerConnectionId: requested.providerConnectionId }),
                         applyTiming: 'immediate',
-                    }, { surface: 'ui', defaultSessionId: sessionId, serverId: sessionRouteServerId, signal: sessionViewCaller.signal });
-                    if (sessionViewCaller.signal.aborted) return false;
-                    if (result.ok) { setModelTransitionActionRequired(null); return true; }
-                    const transition = SessionModelTransitionResultV1Schema.safeParse({ ok: false,
-                        ...(result.details && typeof result.details === 'object' ? result.details : {}) });
-                    if (!transition.success || transition.data.status !== 'restart_required') {
-                        Modal.alert(t('common.error'), resolveActionExecutionFailureMessage(result, t('common.requestFailed')) ?? t('common.requestFailed'));
-                        return false;
+                    }), { surface: 'ui', defaultSessionId: sessionId, serverId: sessionRouteServerId, signal: callerSignal });
+                    if (callerSignal.aborted) return false;
+                    if (result.ok) {
+                        // An arm is pending application, so empty Continue still needs the restart.
+                        if (!(typeof result.result === 'object' && result.result !== null
+                            && 'status' in result.result && result.result.status === 'armed')) {
+                            setModelTransitionActionRequired(null);
+                            return true;
+                        }
+                    } else {
+                        const transition = SessionModelTransitionResultV1Schema.safeParse({ ok: false,
+                            ...(result.details && typeof result.details === 'object' ? result.details : {}) });
+                        if (!transition.success || transition.data.status !== 'restart_required') {
+                            if (presentUnavailableModelTransition(result)) return false;
+                            alertComposerActionResultFailure(result);
+                            return false;
+                        }
                     }
                 }
                 const restartMachineId = typeof staleSessionRunnerMachineId === 'string'
                     ? staleSessionRunnerMachineId.trim()
                     : '';
-                const cachedRuntimeStatus = sessionRunnerRuntimeStatus
-                    && sessionRunnerRuntimeStatus.serverId === sessionRouteServerId
-                    && sessionRunnerRuntimeStatus.sessionId === sessionId
-                    && sessionRunnerRuntimeStatus.machineId === restartMachineId
-                    ? sessionRunnerRuntimeStatus
-                    : null;
-                const runtimeStatus = cachedRuntimeStatus
-                    ?? (
-                        restartMachineId
-                            ? await getSessionRunnerRuntimeStatusSnapshot({
-                                sessionId,
-                                machineId: restartMachineId,
-                                serverId: sessionRouteServerId,
-                                signal: sessionViewCaller.signal,
-                            })
-                            : null
-                    );
-                if (sessionViewCaller.signal.aborted) return false;
-                if (!runtimeStatus) {
+                if (!restartMachineId) {
                     if (effectiveModelTransitionActionRequired) {
-                        Modal.alert(t('common.error'), t('common.requestFailed'));
+                        alertComposerRuntimeStatusUnavailable();
                     } else {
                         openSessionModelPicker();
                     }
@@ -5596,36 +6111,43 @@ export function useSessionComposerController({
                 const exactBindingChange = providerBindingStatus.status?.status === 'changed'
                     ? providerBindingStatus.status
                     : null;
-                const result = await restartSessionRunnerForProviderBindingChange({
-                    runtimeState: SessionRunnerRuntimeStateV1Schema.parse(runtimeStatus.state),
-                    runnerProcessIdentity: runtimeStatus.runnerProcessIdentity,
-                    serverId: sessionRouteServerId,
-                    signal: sessionViewCaller.signal,
+                const actionResult = await actionExecutor.execute('session.runtime.refresh', {
+                    sessionId, machineId: restartMachineId, mode: 'force_current_cli',
                     ...(exactBindingChange && providerLaunchBinding ? {
-                        launchBinding: providerLaunchBinding,
-                        nextBindingSecurityFingerprint: exactBindingChange.nextBindingSecurityFingerprint,
+                        providerBindingSecurityChangeConfirmationV1: {
+                            v: 1, sessionId, connectionId: providerLaunchBinding.connectionId,
+                            previousBindingSecurityFingerprint: providerLaunchBinding.bindingSecurityFingerprint,
+                            nextBindingSecurityFingerprint: exactBindingChange.nextBindingSecurityFingerprint,
+                        },
                     } : {}),
-                });
-                if (sessionViewCaller.signal.aborted) return false;
-                if (!result) return false;
+                }, { surface: 'ui', defaultSessionId: sessionId, serverId: sessionRouteServerId,
+                    signal: callerSignal });
+                if (callerSignal.aborted) return false;
+                if (!actionResult.ok) {
+                    if (actionResult.errorCode !== 'cancelled') alertComposerActionResultFailure(actionResult);
+                    return false;
+                }
+                const result = RestartSessionRunnerResultV1Schema.parse(actionResult.result);
                 if (result.status === 'restarted') {
                     setModelTransitionActionRequired(null);
                     return true;
                 }
-                Modal.alert(t('common.error'), t('common.requestFailed'));
+                if (!presentMachineAgentRefusal(result.diagnostics?.errorCode, restartMachineId)) alertComposerRunnerRestartFailure(result);
                 return false;
             } catch (error) {
-                if (sessionViewCaller.signal.aborted) return false;
+                if (callerSignal.aborted) return false;
                 throw error;
             }
         }, [
             actionExecutor,
             effectiveModelTransitionActionRequired,
+            modelPublicationRequiresRestart,
             openSessionModelPicker,
+            presentMachineAgentRefusal,
+            presentUnavailableModelTransition,
             providerBindingStatus.status,
             providerLaunchBinding,
             sessionRouteServerId,
-            sessionRunnerRuntimeStatus,
             sessionViewCaller,
             sessionId,
             staleSessionRunnerMachineId,
@@ -5652,10 +6174,36 @@ export function useSessionComposerController({
             providerBindingStatus.refresh,
             restartSessionRunnerOnRequestedRoute,
         ]);
+        // One object per set of facts: the composer chrome is memoized, so a fresh line with a fresh
+        // action closure on every host render would re-render all of it.
+        const agentInputConnectionStatus = React.useMemo(() => (
+            connectionStatus
+                ? connectionStatus.accountAction === 'sign_in'
+                    ? { ...connectionStatus, action: { label: t('session.accountSignedOut.action'), onPress: () => router.push('/restore') } }
+                : connectionStatus.guardAction === 'keep_running' && guardMachineId
+                    ? { ...connectionStatus, action: { label: t('machineGuard.session.keepRunning'), onPress: keepGuardedSessionRunning } }
+                    : connectionStatus.providerBindingAction && providerBindingBanner
+                        ? { ...connectionStatus, action: { label: providerBindingBanner.actionLabel, onPress: handleProviderBindingAction } }
+                        : connectionStatus.pendingQueueAction
+                            ? { ...connectionStatus, action: {
+                                label: connectionStatus.pendingQueueAction === 'review_start' ? t('approvals.review')
+                                    : connectionStatus.pendingQueueAction === 'sign_in_again' ? t('connectionStatus.summary.signInAgain')
+                                    : connectionStatus.pendingQueueAction === 'new_session' ? t('sessionInfo.newSessionSameSetup')
+                                    : t(`session.pendingActivation.actions.${connectionStatus.pendingQueueAction === 'keep_queued' ? 'keepQueued' : connectionStatus.pendingQueueAction === 'choose_account' ? 'chooseAccount' : connectionStatus.pendingQueueAction}`),
+                                onPress: () => fireAndForget(handlePendingQueueAction(connectionStatus.pendingQueueAction!), { tag: 'SessionView.pendingQueueAction' }),
+                            } }
+                            : connectionStatus.inactiveAction === 'resume'
+                                ? { ...connectionStatus, action: {
+                                    label: t('session.pendingActivation.actions.resume'),
+                                    onPress: () => fireAndForget(handleResumeSession(), { tag: 'SessionView.resume' }),
+                                } }
+                                : askHappierConnectionStatus ?? connectionStatus
+                : undefined
+        ), [askHappierConnectionStatus, connectionStatus, guardMachineId, handlePendingQueueAction, handleProviderBindingAction, handleResumeSession, keepGuardedSessionRunning, providerBindingBanner, router]);
         // D15: a route or model picked while the session runs is armed for the next message, exactly
         // like an Agent switch — the send control names it and the send applies it before dispatch.
         // The arm IS the session's pending model selection; its explicit cancel is the un-arm Action below.
-        const routeChangeArmed = Boolean(effectiveModelTransitionActionRequired) && session.active === true;
+        const routeChangeArmed = Boolean(effectiveModelTransitionActionRequired) && session.active === true && !modelPublicationRequiresRestart;
         // A model picked from the source the session already runs through changes only the model:
         // the send control names that model, never the unchanged source as if it were switching.
         const armedRequestedSelection = effectiveModelTransitionActionRequired?.requestedSelection ?? null;
@@ -5665,7 +6213,7 @@ export function useSessionComposerController({
         const armedModelLabel = React.useMemo(() => {
             if (!routeChangeArmed || !armedRequestedSelection) return null;
             const modelId = armedRequestedSelection.modelId;
-            if (isTeamCredentialProviderModelPickerValue(armedRequestedSelection)) return modelId;
+            if (isTeamCredentialProviderModelPickerValue(armedRequestedSelection) || 'source' in armedRequestedSelection) return modelId;
             if (armedRequestedSelection.providerConnectionId !== null) {
                 return providerModelProjection.data?.groups
                     .find(group => group.connectionId === armedRequestedSelection.providerConnectionId)
@@ -5686,23 +6234,26 @@ export function useSessionComposerController({
         const { unarm: unarmSessionModel } = useSessionModelUnarm({ sessionId, serverId: sessionRouteServerId });
         const [unarmRoutePending, setUnarmRoutePending] = React.useState(false);
         const unarmRoute = React.useCallback(() => {
+            setModelTransitionFailure(null);
             setUnarmRoutePending(true);
             void unarmSessionModel().then((result) => {
                 if (!result.ok) {
-                    Modal.alert(t('common.error'), resolveActionExecutionFailureMessage(result, t('common.requestFailed')) ?? t('common.requestFailed'));
+                    if (presentUnavailableModelTransition(result)) return;
+                    alertComposerActionResultFailure(result);
                 }
             }).finally(() => setUnarmRoutePending(false));
-        }, [unarmSessionModel]);
+        }, [presentUnavailableModelTransition, unarmSessionModel]);
         // The picker is built before this hook resolves the Agent's own account, so its heading reads it here.
         const sessionNativeSourceLabel = sessionConnectedServicesAuthSwitch.nativeSourceLabel;
-        const existingSessionModelPickerWithNativeSource = React.useMemo(() => existingSessionModelPicker ? (
+        const existingSessionModelPickerWithNativeSource = React.useMemo(() => existingSessionModelPicker !== undefined ? (
             <SessionModelNativeSourceLabelContext.Provider value={sessionNativeSourceLabel}>
                 {existingSessionModelPicker}
             </SessionModelNativeSourceLabelContext.Provider>
         ) : undefined, [existingSessionModelPicker, sessionNativeSourceLabel]);
         const sessionCapabilitiesApplyBadge = sessionCapabilities.applyBadge;
         const managedWakeStatusBadge = React.useMemo<AgentInputStatusBadge | null>(() => {
-            if (!pendingActivationPresentation?.managedWakeProjection) return null;
+            // While its Start waits for the person, the line says so with Review; the wake stage would only repeat it.
+            if (sessionManagedCreation || !pendingActivationPresentation?.managedWakeProjection || sessionStartApprovalId) return null;
             return {
                 key: 'session-managedWake',
                 testID: `session.managedWake.${pendingActivationPresentation.managedWakeProjection.kind}.badge`,
@@ -5717,13 +6268,13 @@ export function useSessionComposerController({
                     {...managedWakeNames} busy={pendingActivationActionBusy || pendingRecoveryApproval.approvalPending}
                     controllerPresence={managedWakeController ? describeMachinePresenceLine(managedWakeController, undefined, undefined, sessionAccountScope).label : t('status.unknown')}
                     onOpenMachine={() => { const target = managedWakeAuthorization?.managedWakeTargetV1;
-                        if (target && sessionAccountScope) router.push(machineCollectionHref({ serverId: sessionAccountScope.serverId,
-                            machineId: target.enrolledMachineId })); }}
+                        if (target && sessionAccountScope) router.push(admitInternalRouteHref(machineCollectionHref({ serverId: sessionAccountScope.serverId,
+                            machineId: target.enrolledMachineId }))); }}
                     onOpenController={() => { const controller = managedPendingMachine?.controller ?? managedWakeAuthorization?.managedWakeTargetV1?.controller;
-                        if (controller && sessionAccountScope) router.push(machineCollectionHref({ serverId: sessionAccountScope.serverId,
-                            machineId: controller.machineId })); }}
+                        if (controller && sessionAccountScope) router.push(admitInternalRouteHref(machineCollectionHref({ serverId: sessionAccountScope.serverId,
+                            machineId: controller.machineId }))); }}
                     onCheckNow={() => fireAndForget(handleManagedWakeRecovery('inspect'), { tag: 'SessionView.managedWake.inspect' })}
-                    {...((pendingActivationPresentation.primaryAction === 'retry' || pendingActivationPresentation.primaryAction === 'process_when_online') && pendingActivationPresentation.row
+                    {...(pendingActivationPresentation.primaryAction === 'retry' && pendingActivationPresentation.row
                         ? { onRetry: () => fireAndForget(handleManagedWakeRecovery('retry'), { tag: 'SessionView.managedWake.retry' }) } : {})}
                     {...(pendingActivationPresentation.managedWakeProjection?.canResumeRuntime && pendingActivationPresentation.row
                         ? { onResume: () => fireAndForget(handleManagedWakeRecovery('resume'), { tag: 'SessionView.managedWake.resume' }) } : {})}
@@ -5732,16 +6283,124 @@ export function useSessionComposerController({
                         ? { onWithdraw: () => fireAndForget(handleManagedWakeRecovery('withdraw'), { tag: 'SessionView.managedWake.withdraw' }) } : {})}
                 />,
             };
-        }, [pendingActivationPresentation, managedWakeNames, pendingActivationActionBusy, pendingRecoveryApproval.approvalPending,
+        }, [sessionManagedCreation, pendingActivationPresentation, managedWakeNames, pendingActivationActionBusy, pendingRecoveryApproval.approvalPending,
             managedWakeController, sessionAccountScope, managedWakeAuthorization, managedPendingMachine,
-            router, handleManagedWakeRecovery, t]);
+            router, handleManagedWakeRecovery, sessionStartApprovalId, t]);
+        // One-stage work for the queued message (waking an asleep machine) also stands above that message in the
+        // transcript (machine-pick-1204 t-wake), from the same projection and recovery as the badge above.
+        const managedWakeProjection = pendingActivationPresentation?.managedWakeProjection;
+        const managedWakeRow = pendingActivationPresentation?.row ?? null;
+        // The banner and transcript consume the same failed-start recovery. Resume owns retrying the start.
+        const startFailureRetry = React.useMemo(() => inactiveUi.shouldShowInput && inactiveUi.noticeKind === 'none'
+            && !sessionMachineAccessRemoved && hasWriteAccess && !offersPendingDeliverAndResume(pendingMessages, session)
+            ? { busy: sessionStatus.state === 'resuming',
+                run: () => fireAndForget(handleResumeSession(), { tag: 'SessionView.startFailure.retry' }) }
+            : null, [inactiveUi.shouldShowInput, inactiveUi.noticeKind, sessionMachineAccessRemoved, hasWriteAccess,
+                pendingMessages, session, sessionStatus.state, handleResumeSession]);
+        const managedCreationStatusBadge = React.useMemo<AgentInputStatusBadge | null>(() => {
+            if (!sessionManagedCreation || sessionManagedCreation.operation.snapshot.state === 'succeeded') return null;
+            const presentation = sessionManagedCreation.presentation;
+            return { key: 'session-managedCreation', testID: 'session.managedCreation.badge',
+                label: presentation.line, accessibilityLabel: presentation.line, labelNumberOfLines: 0,
+                tone: presentation.failure ? 'warning' : 'neutral',
+                icon: tint => <MachineRowMark machineId={machineId ?? ''}
+                    serverId={sessionManagedCreation.operation.serverId} platform={sessionMachineRecord?.metadata?.platform}
+                    managedMachine={creationManagedMachine} size={14} color={tint} /> };
+        }, [sessionManagedCreation, machineId, sessionMachineRecord?.metadata?.platform, creationManagedMachine]);
+        const managedRun = React.useMemo<SessionManagedRunPresentation | null>(() => {
+            if (sessionManagedCreation) {
+                const { operation, presentation, ready } = sessionManagedCreation;
+                const firstTurnLocalId = operation.snapshot.domainRef?.kind === 'spawnAttempt'
+                    ? operation.snapshot.domainRef.firstTurnLocalId : undefined;
+                const row = pendingMessages.find(message => firstTurnLocalId
+                    ? message.localId === firstTurnLocalId : isLaunchOwnedPendingMessage(message));
+                if (!row) return null;
+                if (ready) return { kind: 'ready', rowId: row.id,
+                    text: t('managedMachines.creation.readyIn', { name: ready.machineName,
+                        time: formatActiveStepElapsed(ready.durationMs) }) };
+                const live = operation.snapshot.state === 'accepted' || operation.snapshot.state === 'running';
+                return { kind: 'run', rowId: row.id, ...presentation,
+                    mark: <MachineRowMark machineId={machineId ?? ''} serverId={operation.serverId}
+                        platform={sessionMachineRecord?.metadata?.platform} managedMachine={creationManagedMachine} size={16} />,
+                    busy: managedCreationStop.pending || managedCreationStop.stopRequested,
+                    ...(presentation.failure && startFailureRetry ? { onRetry: startFailureRetry.run,
+                        busy: startFailureRetry.busy,
+                        onChooseAnother: () => fireAndForget(openNewSessionSourceContextNavigation({
+                            sourceSessionId: sessionId, forkPoint: { type: 'latest' },
+                            serverId: sessionRouteServerId ?? null, accountLifetime: sessionAccountLifetime,
+                            restoredDraftText: row.text, openMachinePicker: true,
+                            navigateToNewSession: route => router.push(route),
+                        }), { tag: 'SessionView.startFailure.chooseMachine' }) } : {}),
+                    ...(live && operation.snapshot.cancellation === 'supported'
+                        ? { onCancel: managedCreationStop.requestStop } : {}) };
+            }
+            if (!managedWakeProjection || !managedWakeRow || sessionStartApprovalId) return null;
+            if (!['waiting', 'starting', 'connecting', 'resuming'].includes(managedWakeProjection.kind)) return null;
+            return {
+                kind: 'line',
+                rowId: managedWakeRow.id,
+                // The line carries its own time, so a start reads "Starting gpu-box · 0:04", without the badge's ellipsis.
+                label: managedWakeProjection.kind === 'starting'
+                    ? t('managedMachines.creation.starting', { name: managedWakeNames.machineName })
+                    : describeManagedWakeLabel(managedWakeProjection, managedWakeNames),
+                startedAtMs: managedWakeAuthorization?.requestedAt ?? null,
+                busy: pendingActivationActionBusy || pendingRecoveryApproval.approvalPending,
+                ...(managedWakeProjection.canWithdraw && managedWakeRow.pendingDecryption?.kind !== 'loading'
+                    ? { onCancel: () => fireAndForget(handleManagedWakeRecovery('withdraw'), { tag: 'SessionView.managedWake.withdraw' }) } : {}),
+            };
+        }, [sessionManagedCreation, pendingMessages, managedCreationStop.pending, managedCreationStop.stopRequested,
+            managedCreationStop.requestStop, startFailureRetry,
+            router, sessionId, sessionRouteServerId, sessionAccountLifetime,
+            machineId, sessionMachineRecord?.metadata?.platform, creationManagedMachine,
+            managedWakeProjection, managedWakeRow, sessionStartApprovalId, managedWakeNames, managedWakeAuthorization?.requestedAt,
+            pendingActivationActionBusy, pendingRecoveryApproval.approvalPending, handleManagedWakeRecovery]);
         const hasConnectedServicesAuthChip = Boolean(sessionConnectedServicesAuthSwitch.connectedServicesAuthChip);
         const agentInputStatusBadges = React.useMemo<ReadonlyArray<AgentInputStatusBadge>>(() => {
+            const agentTransitionOutcomeBadge = armedContinuationNotice
+                ? buildCollapsedComposerBannerBadge({
+                    collapsed: agentTransitionOutcomeBanner.collapsed,
+                    // The collapsed badge stands in for the banner, so it carries the
+                    // whole sentence to assistive tech.
+                    statusLabel: armedContinuationNotice.message,
+                    expandHint: t('session.composerBanners.showBannerAction'),
+                    badge: {
+                        key: 'session-agentTransition-outcome',
+                        testID: 'session.agentTransitionOutcome.badge',
+                        label: t('session.agentContinuation.transition.badgeLabel'),
+                        tone: armedContinuationNotice.tone === 'warning' ? 'warning' : 'neutral',
+                        icon: (tint) => (
+                            <Icon
+                                name={armedContinuationNotice.tone === 'warning' ? 'warning-circle' : 'info'}
+                                size={14}
+                                color={tint}
+                            />
+                        ),
+                        onPress: agentTransitionOutcomeBanner.toggle,
+                    },
+                })
+                : null;
+            const externalTranscriptSnapshotBadge = externalTranscriptAuthority?.kind === 'server_snapshot'
+                ? buildCollapsedComposerBannerBadge({
+                    collapsed: externalTranscriptSnapshotBanner.collapsed,
+                    statusLabel: t('externalSessions.sharingUpdateSharedCopy'),
+                    expandHint: t('session.composerBanners.showBannerAction'),
+                    badge: {
+                        key: 'session-externalTranscript-snapshot',
+                        testID: 'session.externalTranscript.snapshot.badge',
+                        label: t('externalSessions.sharingUpdateSharedCopy'),
+                        tone: 'neutral',
+                        emphasis: 'quiet',
+                        icon: (tint) => <Icon name="cloud-arrow-down" size={14} color={tint} />,
+                        onPress: externalTranscriptSnapshotBanner.toggle,
+                    },
+                })
+                : null;
             const badges: AgentInputStatusBadge[] = [
             ...(sessionCapabilitiesApplyBadge ? [sessionCapabilitiesApplyBadge] : []),
             ...sessionConnectedServicesAuthSwitch.statusBadges,
             ...(draftSyncStatusBadge ? [draftSyncStatusBadge] : []),
             ...(draftConflictBanner.statusBadge ? [draftConflictBanner.statusBadge] : []),
+            ...(promptLinkBanner.statusBadge ? [promptLinkBanner.statusBadge] : []),
             // The "Runs through" chip already names this Provider; the badge names it only where the Agent
             // has no route chip. A binding problem is the status line's cause, never said again here.
             ...(providerLaunchBinding && providerBindingPresentation
@@ -5757,64 +6416,11 @@ export function useSessionComposerController({
                     onPress: openSessionModelPicker,
                 } satisfies AgentInputStatusBadge]
                 : []),
-            ...(authSurfaceState
-                ? [{
-                    key: 'session-auth-recovery',
-                    testID: 'session.authRecovery.badge',
-                    label: t('connect.restoreAccount'),
-                    tone: 'warning',
-                    ...buildComposerBannerBadgeAccessibility({
-                        statusLabel: t('connect.restoreAccount'),
-                        collapsed: authRecoveryBanner.collapsed,
-                        expandHint: t('session.composerBanners.showBannerAction'),
-                        collapseHint: t('session.composerBanners.hideBannerAction'),
-                    }),
-                    icon: (tint: string) => <Icon name="key" size={14} color={tint} />,
-                    onPress: authRecoveryBanner.toggle,
-                } satisfies AgentInputStatusBadge]
-                : []),
             ...(managedWakeStatusBadge ? [managedWakeStatusBadge] : []),
-            ...(armedContinuationNotice
-                ? [{
-                    key: 'session-agentTransition-outcome',
-                    testID: 'session.agentTransitionOutcome.badge',
-                    label: t('session.agentContinuation.transition.badgeLabel'),
-                    tone: armedContinuationNotice.tone === 'warning' ? 'warning' : 'neutral',
-                    ...buildComposerBannerBadgeAccessibility({
-                        // Collapsing demotes the banner to this badge, so the badge
-                        // has to carry the whole sentence to assistive tech.
-                        statusLabel: armedContinuationNotice.message,
-                        collapsed: agentTransitionOutcomeBanner.collapsed,
-                        expandHint: t('session.composerBanners.showBannerAction'),
-                        collapseHint: t('session.composerBanners.hideBannerAction'),
-                    }),
-                    icon: (tint: string) => (
-                        <Icon
-                            name={armedContinuationNotice.tone === 'warning' ? 'warning-circle' : 'info'}
-                            size={14}
-                            color={tint}
-                        />
-                    ),
-                    onPress: agentTransitionOutcomeBanner.toggle,
-                } satisfies AgentInputStatusBadge]
-                : []),
-            ...(externalTranscriptAuthority?.kind === 'server_snapshot'
-                ? [{
-                    key: 'session-externalTranscript-snapshot',
-                    testID: 'session.externalTranscript.snapshot.badge',
-                    label: t('externalSessions.sharingUpdateSharedCopy'),
-                    tone: 'neutral',
-                    emphasis: 'quiet',
-                    ...buildComposerBannerBadgeAccessibility({
-                        statusLabel: t('externalSessions.sharingUpdateSharedCopy'),
-                        collapsed: externalTranscriptSnapshotBanner.collapsed,
-                        expandHint: t('session.composerBanners.showBannerAction'),
-                        collapseHint: t('session.composerBanners.hideBannerAction'),
-                    }),
-                    icon: (tint: string) => <Icon name="cloud-arrow-down" size={14} color={tint} />,
-                    onPress: externalTranscriptSnapshotBanner.toggle,
-                } satisfies AgentInputStatusBadge]
-                : []),
+            ...(managedCreationStatusBadge ? [managedCreationStatusBadge] : []),
+            ...(agentTransitionOutcomeBadge ? [agentTransitionOutcomeBadge] : []),
+            ...(externalTranscriptSnapshotBadge ? [externalTranscriptSnapshotBadge] : []),
+            ...(sideQuestionBadge ? [sideQuestionBadge] : []),
             ...(pendingMessageEdit
                 ? [{
                     key: 'pending-message-edit',
@@ -5833,17 +6439,16 @@ export function useSessionComposerController({
             agentTransitionOutcomeBanner.collapsed,
             agentTransitionOutcomeBanner.toggle,
             armedContinuationNotice,
-            authRecoveryBanner.collapsed,
-            authRecoveryBanner.toggle,
-            authSurfaceState,
             cancelPendingMessageEdit,
             draftConflictBanner.statusBadge,
+            promptLinkBanner.statusBadge,
             draftSyncStatusBadge,
             externalTranscriptAuthority?.kind,
             externalTranscriptSnapshotBanner.collapsed,
             externalTranscriptSnapshotBanner.toggle,
             pendingMessageEdit,
             managedWakeStatusBadge,
+            managedCreationStatusBadge,
             openSessionModelPicker,
             providerBindingPresentation,
             providerBindingLaunchLabel,
@@ -5852,6 +6457,7 @@ export function useSessionComposerController({
             sessionConnectedServicesAuthSwitch.statusBadges,
             sessionStatusBadges,
             sessionCapabilitiesApplyBadge,
+            sideQuestionBadge,
             t,
         ]);
         // AgentInput goal chip (D4): the first-goal entry point on a fresh active goal-capable session
@@ -5927,8 +6533,10 @@ export function useSessionComposerController({
         composerActionChipKeysRef.current = composerActionChipKeys;
         React.useEffect(() => {
             notifySessionComposerPresentationTargetChanged(sessionId);
-            if (surfaceFocused && surfacePresented) flushPendingRegisteredSessionComposerActionChip(sessionComposerAddress);
-        }, [composerActionChipKeys, sessionComposerAddress, sessionId, surfaceFocused, surfacePresented]);
+            return followSignal(presence, (current) => {
+                if (current.visible && current.focused && current.presented) flushPendingRegisteredSessionComposerActionChip(sessionComposerAddress);
+            });
+        }, [canSelectModel, composerActionChipKeys, presence, sessionComposerAddress, sessionId]);
 
     const { openFiles: openFileViewer } = useSessionFilePaneNavigation({
         scopeId: pane.scopeId,
@@ -5936,12 +6544,19 @@ export function useSessionComposerController({
         serverId: sessionRouteServerId,
     });
 
+    const publishedRuntimeCapabilities = ownerMetadata?.agentRuntimeCapabilitiesV1;
+    const sessionCompactionAvailability = React.useMemo(() => readAgentSessionCompactionAvailability({
+        agentId: lifecycleAgentId,
+        metadata: { agentRuntimeCapabilitiesV1: publishedRuntimeCapabilities },
+        currentAgentCapabilities: currentLifecycleAgentCapabilities,
+    }), [lifecycleAgentId, publishedRuntimeCapabilities, currentLifecycleAgentCapabilities]);
     const getAutocompleteSuggestions = useSessionComposerSuggestions({
         sessionId,
         kinds: SESSION_COMPOSER_SUGGESTION_KINDS,
         composerReferenceHost,
         actionController: composerPluginActionController,
         skillSource: sessionComposerSkillSource,
+        compactionAvailability: sessionCompactionAvailability,
     });
 
     // Stable identities for the memoized AgentInput (R1 churn fix). SessionView
@@ -5952,18 +6567,61 @@ export function useSessionComposerController({
     // handed a permanently stable wrapper that forwards to it.
     const composerSendMode = useSetting('sessionMessageSendMode');
     const composerBusySteerSendPolicy = useSetting('sessionBusySteerSendPolicy');
+    // Steer / queue alternatives follow the live turn state (the shell Session does not move with it).
     const composerSendActions = resolveSessionComposerSendActions({
-        configuredMode: composerSendMode, busySteerSendPolicy: composerBusySteerSendPolicy, session,
+        configuredMode: composerSendMode, busySteerSendPolicy: composerBusySteerSendPolicy, session: sessionRuntimeStatusSource,
     });
     const canChooseComposerSendActions = !pendingMessageEdit && !pendingComposerDocument
         && !recipientState.recipient && !recipientState.scmDiffSummaryDiscussion
-        && !armedContinuationTarget && !armedRouteContinuation
+        && !armedContinuationTarget && (!armedRouteContinuation || armedModelOnly)
         && resolveVoiceSessionComposerRouting({ conversationSessionId: sessionId, sessionMetadata: ownerMetadata })?.kind !== 'adapter_text';
-    const agentInputSendRef = React.useRef<(options?: AgentInputSendOptions) => void>(() => {});
-    const handleAgentInputSend = React.useCallback(
-        (options?: AgentInputSendOptions) => { agentInputSendRef.current(options); },
-        [],
-    );
+    const canRedirectPermission = canChooseComposerSendActions && !armedRouteContinuation && !recipientState.sessionMessage
+        && !embeddedComposerControlsOnly && !isReadOnly && !isResuming
+        && !externalSessionOperationShell.blocksNewOperation && composerInputEffects.composerInputLock === null
+        && transcriptInteraction.canApprovePermissions;
+    const permissionRedirectTargets = React.useMemo<readonly PermissionRedirectTarget[]>(() => {
+        if (!canRedirectPermission || pendingPermissionRequests.length === 0) return NO_PERMISSION_REDIRECT_TARGETS;
+        const targets = pendingPermissionRequests.flatMap(request => {
+            const turnId = request.turnId?.trim();
+            if (!turnId) return [];
+            const choices = resolveSessionPermissionChoices({ toolName: request.tool, toolInput: request.arguments,
+                source: request.source, nativeChoices: request.nativeChoices,
+                nativeChoiceAvailability: request.nativeChoiceAvailability, suggestions: request.permissionSuggestions,
+                permissionBehavior: request.nativeChoices === undefined
+                    ? resolveSessionPermissionBehavior({ agentId: sessionAgentId, metadata: ownerMetadata, accountScope: sessionAccountScope })
+                    : undefined });
+            const choice = selectSessionPermissionChoiceForDecision(choices, 'denied');
+            if (!choice || getSessionPermissionChoiceKind(choice) !== 'deny') return [];
+            const tool = { toolName: request.tool, toolInput: request.arguments, metadata: ownerMetadata };
+            const label = formatPermissionRequestDisplayHeadline(tool) ?? resolveRequestToolLabel(tool) ?? request.tool;
+            return [{ requestId: request.id, turnId, label, choice }];
+        });
+        return targets.length > 0 ? targets : NO_PERMISSION_REDIRECT_TARGETS;
+    }, [canRedirectPermission, ownerMetadata, pendingPermissionRequests, sessionAccountScope, sessionAgentId]);
+    const redirectPermissions = React.useCallback((targets: readonly PermissionRedirectTarget[]) => {
+        handleAgentInputSend({ permissionRedirect: targets });
+    }, [handleAgentInputSend]);
+    const currentPermissionRedirectFailure = permissionRedirectFailure?.sessionId === sessionId
+        && permissionRedirectFailure.scopeKey === sessionAccountScopeKey
+        ? permissionRedirectFailure : null;
+    const hasPermissionRedirectTargets = permissionRedirectTargets.length > 0;
+    const hasPermissionRedirectNonTextDraft = hasPermissionRedirectTargets && (attachmentDrafts.length > 0 || hasIncludedReviewCommentDrafts
+        || composerAttachmentViews.some(attachment => attachment.availability.status === 'ready'));
+    const uploadingPermissionAttachmentCount = hasPermissionRedirectTargets
+        ? attachmentDrafts.filter(draft => draft.status === 'uploading' || (isUploadingAttachments && draft.status === 'pending')).length
+        : 0;
+    const permissionRedirectAttachmentState = !hasPermissionRedirectTargets ? 'ready'
+        : uploadingPermissionAttachmentCount > 0 ? 'uploading'
+        : attachmentDrafts.length > 0 && (!attachmentsUploadsAvailable || attachmentDrafts.some(draft => draft.status === 'error')) ? 'unavailable' : 'ready';
+    const permissionRedirectRecovering = currentPermissionRedirectFailure?.retry.length === 0;
+    const permissionComposer = React.useMemo<PermissionComposerPlacement>(() => shouldShowInput && draftsAdmitted && !embeddedComposerControlsOnly && !isReadOnly
+        ? { kind: 'mounted', sessionId, targets: permissionRedirectTargets, textSource: composerTextStore,
+            hasNonTextDraft: hasPermissionRedirectNonTextDraft, attachmentState: permissionRedirectAttachmentState,
+            uploadingAttachmentCount: uploadingPermissionAttachmentCount,
+            recoveringDelivery: permissionRedirectRecovering, redirect: redirectPermissions }
+        : NO_PERMISSION_COMPOSER, [shouldShowInput, draftsAdmitted, embeddedComposerControlsOnly, isReadOnly, sessionId, permissionRedirectTargets,
+            composerTextStore, hasPermissionRedirectNonTextDraft, permissionRedirectAttachmentState, uploadingPermissionAttachmentCount,
+            permissionRedirectRecovering, redirectPermissions]);
     const handleAgentInputAbort = useEventCallback(async () => {
         const lifetime = sessionAccountLifetime;
         try {
@@ -5987,12 +6645,60 @@ export function useSessionComposerController({
         serverId: sessionRouteServerId,
         current: agentCatalogCurrent,
     } : undefined, [currentSessionAgentCatalogEntry, agentCatalogMachineId, sessionRouteServerId, agentCatalogCurrent]);
-    const input = shouldShowInput ? (
+    const hasComposerInput = shouldShowInput && draftsAdmitted;
+    const externalTranscriptSnapshotNotice = externalTranscriptAuthority?.kind === 'server_snapshot'
+        && (!hasComposerInput || !externalTranscriptSnapshotBanner.collapsed) ? (
+        <ComposerAuxiliaryFrame>
+            <WarningActionBanner
+                testID="session.externalTranscript.snapshot"
+                tone="neutral"
+                secondaryActions={hasComposerInput ? [buildComposerBannerHideAction({
+                    bannerTestID: 'session.externalTranscript.snapshot',
+                    accessibilityLabel: t('session.composerBanners.hideBannerAction'),
+                    onPress: externalTranscriptSnapshotBanner.toggle,
+                })] : undefined}
+                title={t('externalSessions.sharingSnapshotFrom', {
+                    time: formatShortRelativeTimeAt(
+                        externalTranscriptAuthority.materializedThroughSourceAt,
+                        externalTranscriptPresentationNowMs,
+                    ),
+                })}
+            />
+        </ComposerAuxiliaryFrame>
+    ) : null;
+    // The editor mounts once this Session's draft is hydrated, so nothing typed can race its first load.
+    const input = hasComposerInput ? (
         <PluginContextualResourceStoreProvider>
             <View>
-            {authSurfaceState && !authRecoveryBanner.collapsed ? (
+            {/* The cards above the input and the input share the column's room through one owner (SessionComposerColumn). */}
+            <SessionComposerColumn expansion={inputExpansionState}>
+            <SessionComposerCardStack testID="session-composer-cards">
+            {currentPermissionRedirectFailure ? (
                 <ComposerAuxiliaryFrame>
-                    <SessionAuthRecoveryBanner message={authSurfaceState.message} />
+                    <WarningActionBanner
+                        testID="session-permission-redirect-failure"
+                        tone="warning"
+                        title={currentPermissionRedirectFailure.declined.length > 0
+                            ? t('agentInput.permissionRedirect.declinedRequests', {
+                                requests: currentPermissionRedirectFailure.declined.map(request => request.label).join(', '),
+                            })
+                            : t('agentInput.permissionRedirect.failed')}
+                        body={resolveActionExecutionFailureMessage(currentPermissionRedirectFailure.result, t('common.requestFailed'),
+                            { closedCodesOnly: true }) ?? undefined}
+                        actionLabel={currentPermissionRedirectFailure.retry.length > 0 ? t('common.retry') : t('common.send')}
+                        actionAccessibilityLabel={currentPermissionRedirectFailure.retry.length > 0 ? t('common.retry') : t('common.send')}
+                        actionTestID={currentPermissionRedirectFailure.withholdRecovery ? undefined : 'session-permission-redirect-recover'}
+                        actionBusy={isComposerSending}
+                        disabled={isComposerSending || isUploadingAttachments}
+                        onActionPress={() => currentPermissionRedirectFailure.retry.length > 0
+                            ? redirectPermissions(currentPermissionRedirectFailure.retry)
+                            : handleAgentInputSend()}
+                    />
+                </ComposerAuxiliaryFrame>
+            ) : null}
+            {currentModelAskFailure ? (
+                <ComposerAuxiliaryFrame>
+                    <RowStatusLine testID="session-model-ask-failure" tone="bad" text={currentModelAskFailure.message} />
                 </ComposerAuxiliaryFrame>
             ) : null}
             {temporaryComputerRecovery.status === 'failed' ? (
@@ -6033,6 +6739,12 @@ export function useSessionComposerController({
                             accessibilityLabel: t('sessionDirectoryRecovery.notNow'),
                             disabled: currentDirectoryRecovery.busy,
                             onPress: () => setDirectoryRecovery(null),
+                        }, {
+                            key: 'technical-details', testID: 'session-directory-missing-details',
+                            label: t('approvals.technicalDetails'), variant: 'quiet',
+                            accessibilityLabel: t('approvals.technicalDetails'),
+                            onPress: () => showActionFailureDetails({ code: currentDirectoryRecovery.failure.errorCode,
+                                context: { phase: 'session.open', targetHome: currentDirectoryRecovery.targetHome } }),
                         }]}
                     />
                 </ComposerAuxiliaryFrame>
@@ -6043,6 +6755,11 @@ export function useSessionComposerController({
                         testID="session.agentTransitionOutcome.banner"
                         tone={armedContinuationNotice.tone}
                         title={armedContinuationNotice.message}
+                        secondaryActions={[buildComposerBannerHideAction({
+                            bannerTestID: 'session.agentTransitionOutcome.banner',
+                            accessibilityLabel: t('session.composerBanners.hideBannerAction'),
+                            onPress: agentTransitionOutcomeBanner.toggle,
+                        })]}
                         {...(armedContinuationNotice.recovery === 'resumeSession'
                             ? {
                                 actionTestID: 'session.agentTransitionOutcome.resume',
@@ -6060,9 +6777,24 @@ export function useSessionComposerController({
             ) : null}
             {visibleUsageLimitRecoveryPresentation ? (
                 <ComposerAuxiliaryFrame>
-                    <SessionUsageLimitRecoveryBanner
+                    <SessionUsageLimitRecoveryCard
+                        serverId={sessionRouteServerId}
+                        runtimeIssue={session.lastRuntimeIssue}
+                        deliveryRecovery={sessionDeliveryFailure?.recovery ?? null}
+                        hasPinnedPool={Boolean(activePoolPin)}
+                        onManagePool={visibleUsageLimitRecoveryPresentation.banner.multiProviderPoolId && sessionAccountScope
+                            && areServerAccountScopesEqual(sessionAccountScope, getActiveServerAccountScope()) ? () => {
+                                if (sessionAccountLifetime?.isCurrent() && areServerAccountScopesEqual(sessionAccountScope, getActiveServerAccountScope())) {
+                                    router.push(buildMultiProviderPoolSettingsRoute(visibleUsageLimitRecoveryPresentation.banner.multiProviderPoolId) as never);
+                                }
+                            } : undefined}
+                        onUseAnotherAccount={connectedServicesAuthRecoveryChip
+                            ? () => { requestComposerActionChipOpen(connectedServicesAuthRecoveryChip.key); }
+                            : undefined}
+                        accountRecoveryIsPrimary={visibleUsageLimitRecoveryPresentation.banner.mode === 'switch_account_now'}
                         temporaryThrottle={visibleUsageLimitRecoveryPresentation.banner.temporaryThrottle}
-                        surfaceFocused={surfaceFocused}
+                        quotaRetryAtMs={visibleUsageLimitRecoveryPresentation.banner.quotaRetryAtMs}
+                        surfaceFocus={surfaceFocusSignal}
                         testID={visibleUsageLimitRecoveryPresentation.banner.testID}
                         actionTestID={visibleUsageLimitRecoveryPresentation.banner.actionTestID}
                         title={visibleUsageLimitRecoveryPresentation.banner.title}
@@ -6071,14 +6803,36 @@ export function useSessionComposerController({
                         actionAccessibilityLabel={visibleUsageLimitRecoveryPresentation.banner.actionAccessibilityLabel}
                         disabled={usageLimitRecoveryActionsDisabled || !hasWriteAccess || visibleUsageLimitRecoveryPresentation.banner.actionsDisabled}
                         onActionPress={() => handleUsageLimitRecoveryAction(visibleUsageLimitRecoveryPresentation.banner.mode)}
-                        secondaryActions={visibleUsageLimitRecoveryPresentation.banner.secondaryActions.map((action) => ({
-                            key: action.kind,
-                            accessibilityLabel: action.accessibilityLabel,
-                            label: action.label,
-                            testID: action.testID,
-                            disabled: usageLimitRecoveryActionsDisabled || !hasWriteAccess || visibleUsageLimitRecoveryPresentation.banner.actionsDisabled,
-                            onPress: () => handleUsageLimitRecoveryAction(action.kind),
-                        }))}
+                        secondaryActions={[
+                            // The quiet Hide leads, farthest from the primary action, like "Not now".
+                            buildComposerBannerHideAction({
+                                bannerTestID: visibleUsageLimitRecoveryPresentation.banner.testID,
+                                accessibilityLabel: t('session.usageLimitRecovery.actions.hideBanner'),
+                                onPress: usageLimitRecoveryBanner.toggle,
+                            }),
+                            ...visibleUsageLimitRecoveryPresentation.banner.secondaryActions.map((action) => ({
+                                key: action.kind,
+                                accessibilityLabel: action.accessibilityLabel,
+                                label: action.label,
+                                testID: action.testID,
+                                disabled: usageLimitRecoveryActionsDisabled || !hasWriteAccess || visibleUsageLimitRecoveryPresentation.banner.actionsDisabled,
+                                onPress: () => handleUsageLimitRecoveryAction(action.kind),
+                            })),
+                        ]}
+                    />
+                </ComposerAuxiliaryFrame>
+            ) : null}
+            {activeAccountUsageResetWait ? (
+                <ComposerAuxiliaryFrame>
+                    <AccountUsageResetWait testID="session-account-usage-reset" onCancel={() => activeAccountUsageResetWait.controller.abort()} />
+                </ComposerAuxiliaryFrame>
+            ) : accountUsageResetOutcome ? (
+                <ComposerAuxiliaryFrame>
+                    <AccountUsageResetStatus
+                        outcome={accountUsageResetOutcome}
+                        pending={providerUsageRecoveryCreditPending}
+                        onCheck={checkAccountUsageReset}
+                        testID="session-account-usage-reset"
                     />
                 </ComposerAuxiliaryFrame>
             ) : null}
@@ -6130,23 +6884,32 @@ export function useSessionComposerController({
                         actionBusy={visibleStaleSessionRunnerPresentation.banner.actionBusy}
                         disabled={visibleStaleSessionRunnerPresentation.banner.disabled || !hasWriteAccess}
                         onActionPress={handleStaleSessionRunnerRestart}
+                        secondaryActions={[buildComposerBannerHideAction({
+                            bannerTestID: visibleStaleSessionRunnerPresentation.banner.testID,
+                            accessibilityLabel: t('session.staleRunner.actions.hideBanner'),
+                            onPress: staleSessionRunnerBanner.toggle,
+                        })]}
                     />
                 </ComposerAuxiliaryFrame>
             ) : null}
-            {externalTranscriptAuthority?.kind === 'server_snapshot' && !externalTranscriptSnapshotBanner.collapsed ? (
+            {cliVersionNotice && !cliVersionBanner.collapsed ? (
                 <ComposerAuxiliaryFrame>
                     <WarningActionBanner
-                        testID="session.externalTranscript.snapshot"
-                        tone="neutral"
-                        title={t('externalSessions.sharingSnapshotFrom', {
-                            time: formatShortRelativeTimeAt(
-                                externalTranscriptAuthority.materializedThroughSourceAt,
-                                externalTranscriptPresentationNowMs,
-                            ),
-                        })}
+                        testID="session-cliVersion-notice"
+                        title={cliVersionNotice.title}
+                        body={cliVersionNotice.reason}
+                        actionLabel={t('common.copy')}
+                        actionTestID="session-cliVersion-notice-copy"
+                        onActionPress={() => { void writeCliUpdateCommand(cliVersionNotice.command); }}
+                        secondaryActions={[buildComposerBannerHideAction({
+                            bannerTestID: 'session-cliVersion-notice',
+                            accessibilityLabel: t('session.composerBanners.hideBannerAction'),
+                            onPress: cliVersionBanner.toggle,
+                        })]}
                     />
                 </ComposerAuxiliaryFrame>
             ) : null}
+            {externalTranscriptSnapshotNotice}
             <CurrentSessionPresentationSurface
                 session={session}
                 placement="beforeComposer"
@@ -6162,25 +6925,46 @@ export function useSessionComposerController({
                         scope={sessionAccountScope}
                         address={sessionDraftAddress}
                         conflict={currentSessionDraftConflict}
+                        onHide={draftConflictBanner.hide}
                     />
                 </ComposerAuxiliaryFrame>
             ) : null}
+            {sessionAccountScope && promptLinkBanner.offer && !isReadOnly && activeComposerRef.kind === 'session' ? (
+                <PromptLinkComposerBanner
+                    key={promptLinkBanner.entryRevision}
+                    scope={sessionAccountScope}
+                    composerRef={sessionComposerRef}
+                    offer={promptLinkBanner.offer}
+                    blocked={currentSessionDraftConflict !== null}
+                    collapsed={promptLinkBanner.collapsed}
+                    onHide={promptLinkBanner.toggle}
+                    onDismiss={promptLinkBanner.dismiss}
+                />
+            ) : null}
             <PendingNavigationSettledNotice address={companionAddress} />
             <PendingNavigationPill address={companionAddress} presentation="composer" composerText={composerTextStore} />
+            </SessionComposerCardStack>
             <SessionComposerAgentInput
                 composerRef={activeComposerRef}
                 composerReferenceHost={composerDropReferenceHost}
                 composerFileScope={companionAddress ? reviewScope : null}
-                textStore={composerTextStore}
+                value={pendingComposerTextSource ?? composerTextStore}
                 structuredInputPersistence={inputComposerPersistence.structuredInputPersistence}
-                pendingText={pendingComposerDocument?.text ?? null}
                 placeholder={isReadOnly
                     ? t('session.sharing.viewOnlyMode')
                     : guardComposerState?.kind === 'stopped'
                         ? guardComposerState.placeholder
                     : externalSessionOperationShell.composerPlaceholderKey
                         ? t(externalSessionOperationShell.composerPlaceholderKey)
-                        : t('session.inputPlaceholder')}
+                        : walkthroughRecipient
+                            ? t('agentStart.pane.replyTo', { agent: t('walkthrough.eyebrow') })
+                        // A question waits in the tray above: typing here answers it too (lab R6 A1).
+                        : pendingQuestionRequests.length > 0
+                            ? t('tools.askUserQuestion.replyInOwnWords')
+                            // An open Session invites a reply to its agent (calm-shell C2); without a known agent it keeps the open question.
+                            : embedded?.composerPlaceholder ?? (agentInputAgentType
+                                ? t('agentStart.pane.replyTo', { agent: currentAgentLabel })
+                                : t('session.inputPlaceholder'))}
                 onChangeText={setVisibleComposerDraftValue}
                 onComposerFocusChange={onComposerFocusChange}
                 onComposerFocusRequestChange={onComposerFocusRequestChange}
@@ -6193,7 +6977,7 @@ export function useSessionComposerController({
                 resetStartEnabled={hasWriteAccess && !pendingComposerDocument
                     && !recipientState.recipient && !recipientState.scmDiffSummaryDiscussion
                     && resolveVoiceSessionComposerRouting({ conversationSessionId: sessionId, sessionMetadata: ownerMetadata })?.kind !== 'adapter_text'}
-                surfacePresented={surfacePresented}
+                surfacePresentation={surfacePresentationSignal}
                 sessionTypingPresence={sessionTypingPresence}
                 contentPaddingHorizontal={COMPOSER_CONTENT_HORIZONTAL_INSET}
                 agentType={agentInputAgentType ?? undefined}
@@ -6214,6 +6998,13 @@ export function useSessionComposerController({
                 {...(embeddedComposerControls ? {
                     voiceAffordance: embeddedComposerControls.voiceAffordance,
                     engineControls: embeddedComposerControls.engineControls,
+                    allowPlacementCustomization: embeddedComposerControls.allowPlacementCustomization,
+                } : {})}
+                // A walkthrough question is answered by the Run that wrote it (lab WT3-D1): its model is named, not
+                // chosen, and the Session's own engine, permission and mode controls do not apply to it.
+                {...(walkthroughRecipient ? {
+                    engineControls: 'none' as const,
+                    ...(walkthroughEngine ? { engineLabel: walkthroughEngine.label, engineAgentId: walkthroughEngine.agentId } : {}),
                 } : {})}
                 onAgentPickerVisibilityChange={onAgentPickerVisibilityChange}
                 agentPickerSelectedOptionId={inSessionAgentPicker.agentPickerSelectedOptionId}
@@ -6224,6 +7015,8 @@ export function useSessionComposerController({
                     || composerAttachmentViews.some((attachment) => attachment.availability.status === 'ready')
                 }
                 permissionRequests={pendingPermissionRequests}
+                permissionRedirect={permissionComposer.kind === 'mounted' ? permissionComposer : undefined}
+                questionRequests={pendingQuestionRequests}
                 approvalRequests={approvalRequests}
                 canApprovePermissions={transcriptInteraction.canApprovePermissions}
                 permissionDisabledReason={transcriptInteraction.permissionDisabledReason}
@@ -6231,8 +7024,8 @@ export function useSessionComposerController({
                 allowedPermissionModes={embedded?.permissionModePicker ?? null}
                 // Embedded: the mode stays a label unless the embed allows more than one mode (plan 04 §4.6).
                 // A controls-only composer offers only the granted model control.
-                onPermissionModeChange={!embeddedComposerControlsOnly && (!embedded || (embedded.permissionModePicker?.length ?? 0) > 1) ? updatePermissionMode : undefined}
-                onAcpSessionModeChange={!embedded && sessionModePickerControl ? updateAcpSessionModeOverride : undefined}
+                onPermissionModeChange={!walkthroughRecipient && !embeddedComposerControlsOnly && (!embedded || (embedded.permissionModePicker?.length ?? 0) > 1) ? updatePermissionMode : undefined}
+                onAcpSessionModeChange={!walkthroughRecipient && !embedded && sessionModePickerControl ? updateAcpSessionModeOverride : undefined}
                 onAcpConfigOptionChange={embeddedComposerControlsOnly ? undefined : updateAcpConfigOptionOverride}
                 modelMode={modelMode}
                 modelPickerPresentation={modelPickerPresentation}
@@ -6256,37 +7049,88 @@ export function useSessionComposerController({
                         `${t('profiles.sessionUses', { profile: profileInfo })}\n\n${t('profiles.profilesFixedPerSession')}`,
                     );
                 } : undefined}
-                connectionStatus={connectionStatus
-                    ? connectionStatus.guardAction === 'keep_running' && guardMachineId
-                        ? { ...connectionStatus, action: { label: t('machineGuard.session.keepRunning'), onPress: keepGuardedSessionRunning } }
-                        : connectionStatus.providerBindingAction && providerBindingBanner
-                            ? { ...connectionStatus, action: { label: providerBindingBanner.actionLabel, onPress: handleProviderBindingAction } }
-                            : connectionStatus.pendingQueueAction
-                                ? { ...connectionStatus, action: {
-                                    label: t(`session.pendingActivation.actions.${connectionStatus.pendingQueueAction === 'keep_queued' ? 'keepQueued' : connectionStatus.pendingQueueAction}`),
-                                    onPress: () => fireAndForget(handlePendingQueueAction(connectionStatus.pendingQueueAction!), { tag: 'SessionView.pendingQueueAction' }),
-                                } }
-                                : connectionStatus.inactiveAction === 'resume'
-                                    ? { ...connectionStatus, action: {
-                                        label: t('session.pendingActivation.actions.resume'),
-                                        onPress: () => fireAndForget(handleResumeSession(), { tag: 'SessionView.resume' }),
-                                    } }
-                                    : askHappierConnectionStatus ?? connectionStatus
-                    : undefined}
+                connectionStatus={agentInputConnectionStatus}
                 // Stable wrapper (handleAgentInputSend) so AgentInput's memo holds;
                 // the assignment refreshes the latest-send ref with this render's
                 // closure, then the expression evaluates to the stable wrapper (R1).
-                onSend={(agentInputSendRef.current = (sendOptions) => {
+                onSend={(agentInputSendRef.current = async (sendOptions) => {
+                    // This operation keeps the presentation it started under: a later show must not revive it.
+                    const callerSignal = sessionViewCaller.signal;
+                    let submissionResult: ActionExecuteResult = {
+                        ok: false, errorCode: 'session_input_target_unavailable', error: 'session_input_target_unavailable',
+                    };
                     if (!hasWriteAccess) {
                         Modal.alert(t('common.error'), t('session.sharing.noEditPermission'));
-                        return;
+                        return submissionResult;
                     }
                     const outboundAccountLifetime = sessionAccountLifetime;
-                    if (!outboundAccountLifetime?.isCurrent()) return;
-                    if (externalSessionOperationShell.blocksNewOperation) return;
-                    if (composerInputEffects.readComposerInputLock() !== null) return;
+                    if (!outboundAccountLifetime?.isCurrent()) return submissionResult;
+                    const acceptedOutboundAccountLifetime = readServerAccountScopeOwnerLifetime(outboundAccountLifetime);
+                    if (externalSessionOperationShell.blocksNewOperation) return submissionResult;
+                    if (composerInputEffects.readComposerInputLock() !== null) return submissionResult;
+                    const redirectTargets = sendOptions?.permissionRedirect;
+                    if (redirectTargets && (!canRedirectPermission || redirectTargets.length === 0)) return submissionResult;
+                    const redirectActionContext = redirectTargets && { expectedAccountId: outboundAccountLifetime.scope.accountId, signal: callerSignal };
+                    const declinedRedirectTargets: PermissionRedirectTarget[] = [];
+                    let canRetryRedirect = true;
+                    let nativeFeedback: Readonly<{
+                        target: PermissionRedirectTarget;
+                        answer: ReturnType<typeof buildSessionPermissionChoiceActionAnswer>;
+                    }> | undefined;
+                    let redirectDelivered = false;
+                    const presentDeliveryRefusal = (result: SubmitSessionUserMessageResult) => {
+                        if (!redirectTargets) {
+                            alertComposerActionResultFailure(result);
+                            return;
+                        }
+                        const errorCode = result.errorCode ?? result.type;
+                        submissionResult = { ok: false, errorCode, error: result.errorMessage ?? errorCode,
+                            failureCause: result.failureCause, details: result.details, requestId: result.requestId };
+                    };
+                    const declineRedirectTargets = async (feedback?: typeof nativeFeedback) => {
+                        if (!redirectTargets) return true;
+                        // Settle the other captured denials before delivering guidance.
+                        const targets = feedback && redirectTargets.length > 1
+                            ? [...redirectTargets.filter(target => target !== feedback.target), feedback.target]
+                            : redirectTargets;
+                        for (const target of targets) {
+                            if (callerSignal.aborted || !outboundAccountLifetime.isCurrent()) return false;
+                            const requestKey = permissionAnswerRequestKey({ originId: `session:${sessionId}`,
+                                serverId: transcriptSource.serverId ?? sessionRouteServerId,
+                                permissionId: target.requestId, turnId: target.turnId });
+                            if (isPermissionAnswerUnconfirmed(requestKey)) {
+                                canRetryRedirect = false;
+                                return false;
+                            }
+                            try {
+                                const answer = feedback && target === feedback.target
+                                    ? feedback.answer : buildSessionPermissionChoiceActionAnswer(target.choice);
+                                const result = await actionExecutor.execute('session.permission.respond', {
+                                    sessionId, requestId: target.requestId, turnId: target.turnId,
+                                    ...answer,
+                                }, { surface: 'ui', defaultSessionId: sessionId, serverId: sessionRouteServerId, ...redirectActionContext });
+                                if (!result.ok) submissionResult = result;
+                                requireActionSuccess(result);
+                                if (target === feedback?.target) submissionResult = result;
+                            } catch (error) {
+                                if (readPermissionActionDisposition(error) === 'outcomeUnknown') {
+                                    markPermissionAnswerUnconfirmed(requestKey, error);
+                                    canRetryRedirect = false;
+                                } else if (error instanceof HappyError && error.code === 'approval_request_created') {
+                                    canRetryRedirect = false;
+                                    submissionResult = { ok: false, errorCode: error.code, error: error.message };
+                                }
+                                return false;
+                            }
+                            declinedRedirectTargets.push(target);
+                            markTranscriptPromptAnswered(transcriptSource, target.requestId);
+                        }
+                        return feedback !== undefined || (!callerSignal.aborted && outboundAccountLifetime.isCurrent());
+                    };
 
-                    fireAndForget(runWithSessionComposerAdmissionReservation(async () => {
+                    await runWithSessionComposerAdmissionReservation(async () => {
+                    const releaseAttachmentDrafts = attachmentDraftManager.retainDraftsForSubmit();
+                    try {
                     const activePendingEdit = pendingMessageEditRef.current;
                     if (sendOptions?.resetStart && activePendingEdit) return;
                     const composerMessage = activePendingEdit?.document.text
@@ -6296,11 +7140,14 @@ export function useSessionComposerController({
                         const message = pendingMessages[0];
                         if (!canChooseComposerSendActions || activePendingEdit || composerMessage.trim()
                             || sendableAttachmentDrafts(getAttachmentDraftsSnapshot()).length > 0 || hasIncludedReviewCommentDrafts
-                            || !message || !canUseDirectPendingDeliveryActions(message)
+                            || !message || !canUseDirectPendingDeliveryActions(message, undefined, session)
                             || (sendOptions.deliveryIntent !== 'agent_queue' && sendOptions.deliveryIntent !== 'interrupt')) return;
                         setIsComposerSending(true);
                         try {
-                            await sendPendingMessageWithIntent({ sessionId, serverId: sessionRouteServerId ?? undefined, session, message,
+                            await sendPendingMessageWithIntent({ sessionId, serverId: sessionRouteServerId ?? undefined,
+                                // Decided at press time against the live row, not the shell Session.
+                                session: storage.getState().sessions[sessionId] ?? session, message,
+                                executor: actionExecutor, expectedAccountId: outboundAccountLifetime.scope.accountId,
                                 deliveryIntent: sendOptions.deliveryIntent === 'interrupt' ? 'interrupt_and_send' : 'steer_now',
                                 isCurrent: () => outboundAccountLifetime.isCurrent(),
                             });
@@ -6355,102 +7202,27 @@ export function useSessionComposerController({
                                                 mentions: snapshot.references,
                                                 composerAttachments: candidate.attachments,
                                             });
-                                            let preparedForAbandon: Extract<
-                                                import('@happier-dev/protocol').SessionPendingMessageComposerAdmissionPrepareResponseV1,
-                                                { ok: true }
-                                            > | null = null;
-                                            let pendingPatchAccepted = false;
-                                            let preparedAbandoned = false;
-                                            const abandonPrepared = async (): Promise<void> => {
-                                                if (preparedAbandoned || !preparedForAbandon?.sessionMediaCleanup) return;
-                                                if (pendingAccountLifetime && !pendingAccountLifetime.isCurrent()) return;
-                                                const abandonment: SessionPendingMessageComposerAdmissionAbandonedRequestV1 = {
-                                                    sessionId,
-                                                    localId: candidate.localId,
-                                                    structuredInput: preparedForAbandon.structuredInput,
-                                                    stagedMediaHandles: preparedForAbandon.stagedMediaHandles ?? [],
-                                                    ...(preparedForAbandon.stagedMediaReleaseIntents
-                                                        ? { stagedMediaReleaseIntents: preparedForAbandon.stagedMediaReleaseIntents }
-                                                        : {}),
-                                                    sessionMediaCleanup: preparedForAbandon.sessionMediaCleanup,
-                                                };
-                                                await abandonPendingMessageComposerAdmission(sessionId, abandonment, {
-                                                    serverId: sessionRouteServerId,
-                                                    ...(pendingAccountLifetime ? { accountLifetime: pendingAccountLifetime } : {}),
-                                                });
-                                                preparedAbandoned = true;
-                                            };
-                                            try {
-                                                const prepared = await preparePendingMessageComposerAdmission(sessionId, {
-                                                    localId: candidate.localId,
-                                                    text: snapshot.text,
-                                                    structuredInput: rawStructuredInput,
-                                                    sourceComposerRef: snapshot.ref,
-                                                }, {
-                                                    serverId: sessionRouteServerId,
-                                                    signal: composerPluginActionScopeSignal,
-                                                    ...(pendingAccountLifetime ? { accountLifetime: pendingAccountLifetime } : {}),
-                                                });
-                                                if (prepared.ok) preparedForAbandon = prepared;
-                                                if (!prepared.ok || !isStructuredInputCurrent()) {
-                                                    await abandonPrepared();
-                                                    return { status: 'rejected' };
-                                                }
-                                                const acceptedComposerAdmission = await sync.updatePendingMessage(
-                                                    sessionId,
-                                                    activePendingEdit.pendingId,
-                                                    prepared.text,
-                                                    prepared.structuredInput,
-                                                    {
-                                                        ...(candidate.replacementLocalId
-                                                            ? { replacementLocalId: candidate.replacementLocalId }
-                                                            : {}),
-                                                        preparedComposerAdmission: {
-                                                            stagedMediaHandles: prepared.stagedMediaHandles ?? [],
-                                                            ...(prepared.stagedMediaReleaseIntents
-                                                                ? { stagedMediaReleaseIntents: prepared.stagedMediaReleaseIntents }
-                                                                : {}),
-                                                            ...(prepared.sessionMediaMetadata
-                                                                ? { sessionMediaMetadata: prepared.sessionMediaMetadata }
-                                                                : {}),
-                                                        },
-                                                        serverId: sessionRouteServerId,
-                                                        ...(pendingAccountLifetime ? {
-                                                            accountLifetime: pendingAccountLifetime,
-                                                            session,
-                                                        } : {}),
-                                                    },
-                                                );
-                                                if (!acceptedComposerAdmission) {
-                                                    await abandonPrepared();
-                                                    throw new Error('Pending Composer PATCH accepted without its canonical admission fact');
-                                                }
-                                                pendingPatchAccepted = true;
-                                                acceptedReplacementLocalId = acceptedComposerAdmission.localId === activePendingEdit.localId
-                                                    ? null
-                                                    : acceptedComposerAdmission.localId;
-                                                acceptedPreparedAttachments = acceptedComposerAdmission.structuredInput.composerAttachments ?? [];
-                                                try {
-                                                    if (pendingAccountLifetime && !pendingAccountLifetime.isCurrent()) {
-                                                        return { status: 'accepted' };
-                                                    }
-                                                    await acceptPendingMessageComposerAdmission(sessionId, acceptedComposerAdmission, {
-                                                        serverId: sessionRouteServerId,
-                                                        ...(pendingAccountLifetime ? { accountLifetime: pendingAccountLifetime } : {}),
-                                                    });
-                                                } catch (error) {
-                                                    // The Pending PATCH is already authoritative. Keep
-                                                    // the accepted outcome while surfacing settlement/
-                                                    // notification failure to the user below.
-                                                    postAcceptanceError = error;
-                                                }
-                                                return { status: 'accepted' };
-                                            } catch (error) {
-                                                if (!pendingPatchAccepted) {
-                                                    await abandonPrepared().catch(() => undefined);
-                                                }
-                                                throw error;
-                                            }
+                                            const edited = await executePendingMessageEditWithActionApproval({
+                                                input: {
+                                                    sessionId, localId: activePendingEdit.localId,
+                                                    text: snapshot.text, structuredInput: rawStructuredInput,
+                                                    ...(candidate.replacementLocalId ? { replacementLocalId: candidate.replacementLocalId } : {}),
+                                                },
+                                                scope: (pendingAccountLifetime ?? outboundAccountLifetime).scope,
+                                                context: {
+                                                    surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                                                    serverId: sessionRouteServerId, defaultSessionId: sessionId,
+                                                    expectedAccountId: (pendingAccountLifetime ?? outboundAccountLifetime).scope.accountId,
+                                                },
+                                                isCurrent: isStructuredInputCurrent,
+                                                registerApproval: pendingRecoveryApproval.requestApproval,
+                                                signal: composerPluginActionScopeSignal,
+                                            });
+                                            if (edited.status !== 'accepted') return { status: 'rejected' };
+                                            acceptedReplacementLocalId = edited.localId === activePendingEdit.localId ? null : edited.localId;
+                                            acceptedPreparedAttachments = edited.structuredInput.composerAttachments ?? [];
+                                            if (edited.settlement === 'failed') postAcceptanceError = new Error(t('session.pendingMessages.errors.updateFailed'));
+                                            return { status: 'accepted' };
                                         },
                                     },
                                     clearAcceptedSnapshot: (snapshot) => {
@@ -6548,7 +7320,10 @@ export function useSessionComposerController({
                         // Capture all semantic fields before an asynchronous send-choice prompt.
                         // The canonical draft owner later clears only this exact value/revision snapshot.
                         const semanticDraftSnapshot = captureComposerSemanticDraftCurrentnessSnapshot();
-                        const submittedAttachmentDrafts = sendableAttachmentDrafts(getAttachmentDraftsSnapshot());
+                        const clearSubmittedDraft = (options?: Parameters<typeof clearSemanticDraftValuesAfterOutboundHandoff>[1]): ComposerSemanticDraftClearResult =>
+                            sendIntent?.preserveDraft ? { clearedFieldIds: [], textCleared: false }
+                                : clearSemanticDraftValuesAfterOutboundHandoff(semanticDraftSnapshot, options);
+                        const submittedAttachmentDrafts = await attachmentDraftManager.prepareDraftsForSubmit();
                         if (submittedAttachmentDrafts.length > 0 && !attachmentsUploadsAvailable) {
                             Modal.alert(t('common.error'), describeUploadFailure(
                                 classifyTransferFailure({ errorCode: MACHINE_RPC_TIMEOUT_ERROR_CODE }), t('common.machine'),
@@ -6575,20 +7350,21 @@ export function useSessionComposerController({
                                 Modal.alert(t('common.error'), t('session.participants.unsupportedAttachmentsOrReviewComments'));
                                 return;
                             }
+                            if (!outboundAccountLifetime.isCurrent()) return;
                             const operations = createScmDiffSummaryResultOperations({
                                 sessionId, serverId: sessionRouteServerId,
                                 accountId: outboundAccountLifetime.scope.accountId,
-                                shouldContinue: () => outboundAccountLifetime.isCurrent(),
-                                composerDraft: { scope: outboundAccountLifetime.scope },
+                                shouldContinue: outboundAccountLifetime.isCurrent,
+                                composerDraft: outboundAccountLifetime,
                             });
                             setIsComposerSending(true);
                             try {
                                 const response = await operations.discuss({ ...scmDiscussion, message: messageToSend });
-                                if (!outboundAccountLifetime.isCurrent()) return;
                                 if (!response.success) {
-                                    Modal.alert(t('common.error'), response.error);
+                                    if (outboundAccountLifetime.isCurrent()) Modal.alert(t('common.error'), response.error);
                                     return;
                                 }
+                                if (!acceptedOutboundAccountLifetime.isCurrent()) return;
                                 const scopeKey = serverAccountScopeKeySuffix(outboundAccountLifetime.scope);
                                 for (const entry of Object.values(getScmDiffSummaryState().entriesByKey)) {
                                     if (entry.scopeKey === scopeKey && entry.sessionId === sessionId
@@ -6596,11 +7372,11 @@ export function useSessionComposerController({
                                         applySavedScmDiffSummaryResult(entry.key, response.result);
                                     }
                                 }
-                                clearSemanticDraftValuesAfterOutboundHandoff(semanticDraftSnapshot);
+                                clearSubmittedDraft();
                                 trackMessageSent();
                                 requestMountedTranscriptFollow();
                             } finally {
-                                setIsComposerSending(false);
+                                if (composerPresentationMountedRef.current) setIsComposerSending(false);
                             }
                             return;
                         }
@@ -6659,6 +7435,7 @@ export function useSessionComposerController({
                         const sessionMessaging = readSessionComposerMessageIntent(composerSubmissionSnapshot,
                             sendIntent?.sessionMessage ?? recipientState.sessionMessage ?? undefined);
                         if (sessionMessaging) {
+                            if (redirectTargets) return;
                             if (resetStart || (sessionMessaging.kind === 'post_update' && (hasAttachments || hasIncludedReviewCommentDrafts))) {
                                 Modal.alert(t('common.error'), t('common.unavailable'));
                                 return;
@@ -6677,7 +7454,7 @@ export function useSessionComposerController({
                             const baseStructuredInput = rawStructuredInput === undefined ? undefined
                                 : RawIngressStructuredInputV1Schema.parse(rawStructuredInput);
                             const resolvedReviewDrafts = shouldSendReviewComments
-                                ? await resolveReviewCommentDraftAnchorsForPrompt({ drafts: includedReviewCommentDrafts, reviewScope, signal: sessionViewCaller.signal })
+                                ? await resolveReviewCommentDraftAnchorsForPrompt({ drafts: includedReviewCommentDrafts, reviewScope, signal: callerSignal })
                                 : null;
                             const structuredInput = resolvedReviewDrafts || hasAttachments ? {
                                 v: 1 as const,
@@ -6728,45 +7505,25 @@ export function useSessionComposerController({
                                             }) : null;
                                             if (attempt && !captured) return { status: 'rejected' };
                                             try {
-                                            const targetedExecutor = hasAttachments || captured?.structuredInput?.composerAttachments?.length
-                                                ? createDefaultActionExecutor({ sessionMessageComposerSubmission: {
+                                            const targetedExecute = hasAttachments || captured?.structuredInput?.composerAttachments?.length
+                                                ? createSessionDraftMessageExecute({
+                                                    sessionTarget: { ...outboundAccountLifetime.scope, sessionId },
                                                     sourceComposerRef: snapshot.ref, isCurrent: outboundAccountLifetime.isCurrent,
-                                                    ...(hasAttachments ? { legacyAttachments: { drafts: capturedLegacyDrafts,
-                                                        config: attachmentsUploadConfig, originalMessage: outboundMessage,
-                                                        onUploadedDraftCheckpoint: checkpoint => {
-                                                            if (!outboundAccountLifetime.isCurrent() || composerPluginActionScopeSignal.aborted) return;
-                                                            const submitted = submittedAttachmentDrafts.find(draft => draft.id === checkpoint.id);
-                                                            const current = getAttachmentDraftsSnapshot().find(draft => draft.id === checkpoint.id);
-                                                            if (!submitted || !current || submitted.source !== current.source) return;
-                                                            applyAttachmentDraftPatch(checkpoint.id, { targetUploadedCheckpoints:
-                                                                recordAttachmentTargetUploadCheckpoint(current.targetUploadedCheckpoints, checkpoint),
-                                                            }, submitted.source);
-                                                        },
-                                                        onUploadedDraftCheckpointStale: stale => {
-                                                            if (!outboundAccountLifetime.isCurrent() || composerPluginActionScopeSignal.aborted) return;
-                                                            const attemptedIds = new Set(stale.handles.map(handle => handle.id));
-                                                            for (const submitted of submittedAttachmentDrafts) {
-                                                                const current = getAttachmentDraftsSnapshot().find(draft => draft.id === submitted.id);
-                                                                if (!current || current.source !== submitted.source) continue;
-                                                                const previous = current.targetUploadedCheckpoints ?? [];
-                                                                const retained = previous.filter(checkpoint =>
-                                                                    !isAttachmentTargetUploadCheckpointFor(checkpoint, stale.target, stale.messageLocalId, stale.executionTarget)
-                                                                    || !checkpoint.attachmentHandle || !attemptedIds.has(checkpoint.attachmentHandle.id));
-                                                                if (retained.length !== previous.length) {
-                                                                    applyAttachmentDraftPatch(submitted.id, { targetUploadedCheckpoints: retained }, submitted.source);
-                                                                }
-                                                            }
-                                                        },
-                                                    } } : {}),
-                                                }, hostActionApprovalLifetime: { actionId: 'session.message.send',
-                                                    signal: composerPluginActionScopeSignal, surface: 'ui' } }) : actionExecutor;
+                                                    drafts: hasAttachments ? submittedAttachmentDrafts : [], config: attachmentsUploadConfig,
+                                                    originalMessage: outboundMessage, signal: composerPluginActionScopeSignal,
+                                                }) : createFrontDoorActionExecute(actionExecutor);
                                             const result = sessionMessaging.kind === 'post_update'
                                                 ? await createFrontDoorActionExecute(actionExecutor)('session.update.post', { summary: snapshot.text }, {
                                                     surface: 'ui', defaultSessionId: sessionId, serverId: sessionRouteServerId,
                                                     expectedAccountId: outboundAccountLifetime.scope.accountId, signal: composerPluginActionScopeSignal,
                                                 })
-                                                : await createFrontDoorActionExecute(targetedExecutor)('session.message.send', {
-                                                    sessionId: sessionMessaging.target, message: reviewedMessage,
+                                                : await submitSessionComposerMessagingAction({ execute: targetedExecute,
+                                                    scope: outboundAccountLifetime.scope, sessionId, localId: attempt!.localId,
+                                                    text: snapshot.text, intent: sessionMessaging,
+                                                    isCurrent: () => outboundAccountLifetime.isCurrent() && !composerPluginActionScopeSignal.aborted,
+                                                    isAccountCurrent: acceptedOutboundAccountLifetime.isCurrent,
+                                                    actionInput: {
+                                                    ...(sessionMessaging.kind !== 'ask_new_session' ? { sessionId: sessionMessaging.target } : {}), message: reviewedMessage,
                                                     ...(attempt ? { localId: attempt.localId } : {}),
                                                     requestedAction: { v: 1, kind: 'send_now' },
                                                     ...(submittedPermissionMode ? { permissionModeOverride: submittedPermissionMode } : {}),
@@ -6776,16 +7533,21 @@ export function useSessionComposerController({
                                                         ...((sessionMessaging.reply ?? 'return') === 'return' ? { returnToSessionId: sessionId } : {}),
                                                         ...(sessionMessaging.timeoutSeconds ? { timeoutSeconds: sessionMessaging.timeoutSeconds } : {}),
                                                     } : { reply: 'none' }),
-                                                }, { surface: 'ui', defaultSessionId: sessionId, serverId: sessionRouteServerId,
-                                                    expectedAccountId: outboundAccountLifetime.scope.accountId, signal: composerPluginActionScopeSignal });
-                                            if (!outboundAccountLifetime.isCurrent() || composerPluginActionScopeSignal.aborted) return { status: 'rejected' };
+                                                }, context: { surface: 'ui', defaultSessionId: sessionId, serverId: sessionRouteServerId,
+                                                    expectedAccountId: outboundAccountLifetime.scope.accountId, signal: composerPluginActionScopeSignal } });
+                                            submissionResult = result;
                                             const outcome = sessionMessaging.kind === 'post_update' ? null : readSessionComposerMessagingOutcome(result);
                                             const admitted = outcome === null
                                                 ? result.ok && SessionUpdatePostOutputV1Schema.safeParse(result.result).success
                                                 : outcome.kind === 'accepted';
                                             if (!admitted) {
+                                                if (!outboundAccountLifetime.isCurrent() || composerPluginActionScopeSignal.aborted) return { status: 'rejected' };
                                                 // The draft and its retry identity stay; say what actually happened.
-                                                if (outcome?.kind === 'partial') {
+                                                if (sessionMessaging.kind === 'ask_new_session' && outcome?.kind !== 'approval_pending') {
+                                                    setModelAskFailure({ sessionId, scopeKey: serverAccountScopeKeySuffix(outboundAccountLifetime.scope),
+                                                        intentSignature: JSON.stringify(sessionMessaging),
+                                                        message: (outcome?.kind === 'unaccepted' ? outcome.error : !result.ok ? result.error : null) ?? t('errors.failedToSendMessage') });
+                                                } else if (outcome?.kind === 'partial') {
                                                     Modal.alert(t('session.participants.talk.partialTitle'), t('session.participants.talk.partialBody', {
                                                         accepted: outcome.accepted, total: outcome.total }));
                                                 } else if (outcome?.kind === 'approval_pending') {
@@ -6795,6 +7557,8 @@ export function useSessionComposerController({
                                                 }
                                                 return { status: 'rejected' };
                                             }
+                                            if (!acceptedOutboundAccountLifetime.isCurrent()) return { status: 'rejected' };
+                                            setModelAskFailure(null);
                                             handoff.accept();
                                             if (attempt) clearSessionMessagingDraftMutationAttempt({ scope: outboundAccountLifetime.scope,
                                                 sessionId, localId: attempt.localId });
@@ -6805,8 +7569,8 @@ export function useSessionComposerController({
                                         },
                                     },
                                     clearAcceptedSnapshot: (acceptedSnapshot) => {
-                                        if (!outboundAccountLifetime.isCurrent()) return false;
-                                        const cleared = clearSemanticDraftValuesAfterOutboundHandoff(semanticDraftSnapshot, {
+                                        if (!acceptedOutboundAccountLifetime.isCurrent()) return false;
+                                        const cleared = clearSubmittedDraft({
                                             repositoryFieldIds: sessionMessaging.kind !== 'post_update' && submittedPermissionMode !== null
                                                 ? ['extensions.happier.nextPromptPermissionModeV1'] : [],
                                         });
@@ -6819,26 +7583,26 @@ export function useSessionComposerController({
                                                 releaseComposerStagedMedia(released.handle, released.claimant);
                                             }
                                         }
-                                        if (cleared.textCleared) transient.clearTransientInputState();
+                                        if (composerPresentationMountedRef.current && cleared.textCleared) transient.clearTransientInputState();
                                         if (shouldSendReviewComments) clearSentReviewCommentDrafts();
                                         let clearedLegacyAttachments = false;
                                         if (hasAttachments) {
                                             const before = getAttachmentDraftsSnapshot();
                                             const remaining = attachmentDraftManager.removeSubmittedDrafts(submittedAttachmentDrafts);
                                             clearedLegacyAttachments = remaining.length !== before.length;
-                                            if (remaining.length === 0) clearMainAttachmentDrafts();
-                                            else writeMainAttachmentDrafts(remaining);
                                         }
                                         return clearedLegacyAttachments || cleared.textCleared || cleared.clearedFieldIds.length > 0;
                                     },
                                 });
-                            } finally { setIsComposerSending(false); }
+                            } finally { if (composerPresentationMountedRef.current) setIsComposerSending(false); }
                             return;
                         }
 
                         const outboundBase = shouldSendReviewComments
                             ? { kind: 'review_comments' as const }
                             : { kind: 'plain' as const };
+                        const hasOutboundMessage = trimmedText.length > 0 || hasAttachments
+                            || hasComposerAttachments || shouldSendReviewComments;
                         // One destination fact for both the attachment and the plain send path.
                         // Recomputing it per branch is how the attachment branch silently kept
                         // addressing the parent Session's Agent.
@@ -6863,7 +7627,8 @@ export function useSessionComposerController({
                         ): SessionComposerSendDestination => resolveSessionComposerSendDestination({
                             route,
                             armedContinuation: inSessionAgentPicker.armedContinuation,
-                            armedRoute: armedRouteContinuation ? { turnActive: isRuntimeFreshActiveTurn } : null,
+                            armedRoute: armedRouteContinuation ? { turnActive: isRuntimeFreshActiveTurn, modelOnly: armedModelOnly } : null,
+                            hasMessage: hasOutboundMessage,
                             armedContinuationLocalId: inSessionAgentPicker.armedContinuationLocalId,
                             machineId: typeof machineId === 'string' ? machineId : null,
                             pendingTransitionOutcome,
@@ -6878,14 +7643,28 @@ export function useSessionComposerController({
                             return;
                         }
 
+                        // Native permission feedback carries the guidance text. Send payloads that also
+                        // contain attachments, context, or a staged permission change as messages.
+                        if (redirectTargets && trimmedText.length > 0 && !hasAttachments && !hasComposerAttachments
+                            && !shouldSendReviewComments && !submittedPermissionMode
+                            && !hasBrowserContextComposerAttachments(browserContextStateForComposer)
+                            && Object.keys(structuredInputMetaOverrides ?? {}).every(key => key === COMPOSER_SOURCE_REF_PRIVATE_META_FIELD_V1)) {
+                            for (const target of redirectTargets) {
+                                const answer = buildSessionPermissionChoiceActionAnswer(target.choice, trimmedText);
+                                if (answer.nativeChoice?.feedback === undefined) continue;
+                                nativeFeedback = { target, answer };
+                                break;
+                            }
+                        }
                         // G4 busy-send honesty: when the payload can't steer the active turn, ask the
                         // user (apply & steer / steer without applying / queue / interrupt) before any
                         // composer state is touched. Explicit intents and the 'off' setting skip this.
-                        const nonSteerablePlan: NonSteerableSendPlan = resetStart || outboundDestination.kind === 'armedAgentContinuation'
+                        const nonSteerablePlan: NonSteerableSendPlan = nativeFeedback || resetStart || outboundDestination.kind === 'armedAgentContinuation'
                             || outboundDestination.kind === 'armedRouteContinuation'
                             ? { kind: 'proceed' as const }
                             : await resolveNonSteerableSendPlan({
-                                session,
+                                // The busy-send prompt is decided at press time against the live row.
+                                session: storage.getState().sessions[sessionId] ?? session,
                                 agentId,
                                 text: trimmedText,
                                 configuredMode,
@@ -6933,6 +7712,52 @@ export function useSessionComposerController({
                             return;
                         }
 
+                        const presentRefusedArmedSend = (
+                            refused: Extract<SessionComposerSendDestination, { kind: 'refused' }>,
+                        ): ComposerSubmissionAdmissionOutcome => {
+                            // A refusal is a rejection before any effect: the draft and
+                            // the armed row both survive, and the ordinary send is the
+                            // retry once the reader has resolved the conflict. It reaches
+                            // the same composer banner as every other outcome instead of
+                            // a modal the reader has to dismiss before they can act on it.
+                            if (refused.reason !== 'unreconciledTransitionOutcome') {
+                                setArmedContinuationOutcome({
+                                    kind: 'refusal',
+                                    scopeKey: sessionAccountScopeKey,
+                                    message: refused.reason === 'conflictingDestination'
+                                        ? t('session.agentContinuation.transition.conflictingDestination', {
+                                            agent: armedContinuationTargetLabel,
+                                        })
+                                        : refused.reason === 'sourceNotIdle'
+                                            // Applying an armed route restarts the running Agent.
+                                            ? t('session.agentContinuation.transition.rejected.sourceNotIdle', {
+                                                agent: currentAgentLabel,
+                                            })
+                                            : t('session.agentContinuation.transition.rejected.targetUnavailable', {
+                                                agent: armedContinuationTargetLabel,
+                                            }),
+                                });
+                            }
+                            // `unreconciledTransitionOutcome` is the banner already on
+                            // screen saying the previous outcome is unestablished.
+                            // Overwriting it would replace a live fact with a
+                            // restatement — but a refused send has to be visible, so a
+                            // collapsed banner is re-expanded through the same collapse
+                            // owner rather than given a second announcement channel.
+                            if (
+                                refused.reason === 'unreconciledTransitionOutcome'
+                                && agentTransitionOutcomeBanner.collapsed
+                            ) {
+                                agentTransitionOutcomeBanner.toggle();
+                            }
+                            return { status: 'rejected' };
+                        };
+                        // Keep the route armed until the runner admits its first real input.
+                        if (!hasOutboundMessage && armedRouteContinuation && !armedContinuationTarget) {
+                            if (outboundDestination.kind === 'refused') presentRefusedArmedSend(outboundDestination);
+                            return;
+                        }
+
                         if (
                             outboundBase.kind === 'plain'
                             && trimmedText.length === 0
@@ -6944,9 +7769,11 @@ export function useSessionComposerController({
 
                         const mergeBrowserContextMetaForSend = (
                             metaOverrides?: Record<string, unknown>,
+                            uploadedAttachments?: Parameters<typeof mergeBrowserContextMessageMetaOverrides>[0]['uploadedAttachments'],
                         ): Record<string, unknown> | undefined | null => {
                             const result = mergeBrowserContextMessageMetaOverrides({
                                 state: browserContextStateForComposer,
+                                uploadedAttachments,
                                 metaOverrides: submittedPermissionMode
                                     ? { ...metaOverrides, permissionMode: submittedPermissionMode }
                                     : metaOverrides,
@@ -6961,6 +7788,12 @@ export function useSessionComposerController({
                             return;
                         }
 
+                        const ensureReadyForComposerSend = async () => {
+                            if (outboundDestination.kind === 'sessionAgent' && !isSessionActive && resumeEligibility === 'unknown'
+                                && !(await handleResumeSession())) return false;
+                            return await externalSessionTakeover.ensureReadyForSend();
+                        };
+
                         const submittedComposerText = composerTextBeforeSend;
                         const sendSnapshot = { sessionId, text: submittedComposerText };
                         let semanticDraftSnapshotAfterHandoffClear: ComposerSemanticDraftCurrentnessSnapshot | null = null;
@@ -6974,51 +7807,56 @@ export function useSessionComposerController({
                         let didClearTextAtOutboundHandoff = false;
                         let outboundHandoffLocalId: string | null = null;
                         let didRecordOutboundAccepted = false;
-                        const recordOutboundAccepted = () => {
+                        const recordOutboundAccepted = (localId = outboundHandoffLocalId) => {
+                            if (localId) submissionResult = { ok: true, result: { status: 'accepted', localId } };
                             if (didRecordOutboundAccepted) return;
                             didRecordOutboundAccepted = true;
+                            redirectDelivered = Boolean(redirectTargets);
+                            if (currentPermissionRedirectFailure) setPermissionRedirectFailure(null);
                             trackMessageSent();
                             requestMountedTranscriptFollow();
                         };
                         const clearAfterOutboundHandoff = () => {
-                            if (!outboundAccountLifetime.isCurrent()) return false;
+                            if (!acceptedOutboundAccountLifetime.isCurrent()) return false;
                             // Composer admission ends at the durable outbound handoff. Runtime
                             // wake and provider delivery continue through their canonical session/Pending
                             // projections and must not keep the submit button in a local sending state.
-                            setIsComposerSending(false);
-                            const clearResult = clearSemanticDraftValuesAfterOutboundHandoff(semanticDraftSnapshot);
+                            if (composerPresentationMountedRef.current) setIsComposerSending(false);
+                            const clearResult = clearSubmittedDraft();
                             semanticDraftFieldsClearedAtHandoff = clearResult.clearedFieldIds;
                             didClearTextAtOutboundHandoff = clearResult.textCleared;
-                            if (clearResult.textCleared) {
+                            if (composerPresentationMountedRef.current && clearResult.textCleared) {
                                 transientInputStateHandoff.clearTransientInputState();
                             }
                             const didClear = clearResult.textCleared
                                 || clearResult.clearedFieldIds.length > 0;
-                            if (didClear) {
+                            if (composerPresentationMountedRef.current && didClear) {
                                 semanticDraftSnapshotAfterHandoffClear = captureComposerSemanticDraftCurrentnessSnapshot();
                             }
                             didClearAtOutboundHandoff = didClearAtOutboundHandoff || didClear;
                             return didClear;
                         };
                         const admitResetStart = async (
-                            outbound: Readonly<{ text: string; displayText?: string; metaOverrides?: Record<string, unknown> }>,
+                            outbound: Readonly<{ text: string; displayText?: string; metaOverrides?: Record<string, unknown>; localId?: string }>,
                             onAccepted: () => void,
                         ): Promise<ComposerSubmissionAdmissionOutcome> => {
                             if (!resetStart || !outboundAccountLifetime.isCurrent() || composerPluginActionScopeSignal.aborted) {
                                 return { status: 'rejected' };
                             }
                             const cancellation = new AbortController();
-                            const retirement = outboundAccountLifetime.onRetire(() => cancellation.abort());
-                            const abort = () => cancellation.abort();
-                            composerPluginActionScopeSignal.addEventListener('abort', abort, { once: true });
+                            // An issued reset-start can settle after this view closes. The
+                            // Account owns the receipt and the captured draft it may clear.
+                            const retirement = acceptedOutboundAccountLifetime.onRetire(() => cancellation.abort());
                             try {
                                 const prepared = await sync.preparePendingResetStartInput(sessionId, outbound.text,
                                     outbound.displayText, outbound.metaOverrides, {
                                         serverId: sessionRouteServerId, accountLifetime: outboundAccountLifetime,
+                                        localId: outbound.localId,
                                         allowedModels: embedded?.allowedModels ?? null,
                                         allowedPermissionModes: embedded?.permissionModePicker ?? null,
                                     });
-                                if (!outboundAccountLifetime.isCurrent() || cancellation.signal.aborted) return { status: 'rejected' };
+                                if (!outboundAccountLifetime.isCurrent() || composerPluginActionScopeSignal.aborted
+                                    || cancellation.signal.aborted) return { status: 'rejected' };
                                 const result = await createFrontDoorActionExecute(actionExecutor)('session.pending.resetStart.set', {
                                     sessionId, localId: prepared.localId, reset: resetStart,
                                     initialInput: prepared.initialInput, serverId: sessionRouteServerId,
@@ -7026,29 +7864,31 @@ export function useSessionComposerController({
                                     surface: 'ui', defaultSessionId: sessionId, serverId: sessionRouteServerId,
                                     expectedAccountId: outboundAccountLifetime.scope.accountId, signal: cancellation.signal,
                                 });
-                                if (!outboundAccountLifetime.isCurrent() || cancellation.signal.aborted) return { status: 'rejected' };
+                                const applied = result.ok ? PendingResetStartSetResultV1Schema.safeParse(result.result) : null;
+                                if (applied?.success && applied.data.requestedAction.kind === 'reset_start'
+                                    && sameStrictJsonValue(applied.data.requestedAction.reset, resetStart)) {
+                                    if (!acceptedOutboundAccountLifetime.isCurrent()) return { status: 'rejected' };
+                                    outboundHandoffLocalId = prepared.localId;
+                                    onAccepted();
+                                    recordOutboundAccepted();
+                                    return { status: 'accepted' };
+                                }
+                                if (!outboundAccountLifetime.isCurrent() || composerPluginActionScopeSignal.aborted
+                                    || cancellation.signal.aborted) return { status: 'rejected' };
                                 if (result.ok && ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) {
                                     Modal.alert(t('usage.board.plans.resetStartTitle'), t('usage.board.plans.waitingApproval'));
                                     return { status: 'rejected' };
                                 }
-                                const applied = result.ok ? PendingResetStartSetResultV1Schema.safeParse(result.result) : null;
-                                if (!applied?.success || applied.data.requestedAction.kind !== 'reset_start'
-                                    || !sameStrictJsonValue(applied.data.requestedAction.reset, resetStart)) {
-                                    Modal.alert(t('common.error'), result.ok ? t('usage.board.plans.resetStartFailed') : usageResetStartFailureMessage(result));
-                                    return { status: 'rejected' };
-                                }
-                                outboundHandoffLocalId = prepared.localId;
-                                onAccepted();
-                                recordOutboundAccepted();
-                                return { status: 'accepted' };
+                                Modal.alert(t('common.error'), result.ok ? t('usage.board.plans.resetStartFailed') : usageResetStartFailureMessage(result));
+                                return { status: 'rejected' };
                             } catch (error) {
-                                if (outboundAccountLifetime.isCurrent() && !cancellation.signal.aborted) {
+                                if (outboundAccountLifetime.isCurrent() && !composerPluginActionScopeSignal.aborted
+                                    && !cancellation.signal.aborted) {
                                     Modal.alert(t('common.error'), error instanceof Error ? error.message : t('usage.board.plans.resetStartFailed'));
                                 }
                                 return { status: 'rejected' };
                             } finally {
                                 retirement.dispose();
-                                composerPluginActionScopeSignal.removeEventListener('abort', abort);
                             }
                         };
                         const startSessionComposerAdmission = (
@@ -7095,8 +7935,12 @@ export function useSessionComposerController({
                         const presentBlockedSessionComposerSubmission = (
                             result: ComposerSubmissionAdmissionOutcome | ComposerSubmissionResult,
                         ): void => {
+                            if (!redirectTargets && result.status === 'rejected' && result.reason?.errorCode) {
+                                submissionResult = { ok: false, errorCode: result.reason.errorCode,
+                                    error: result.reason.errorMessage ?? result.reason.errorCode };
+                            }
                             if (
-                                result.status === 'blocked'
+                                !redirectTargets && result.status === 'blocked'
                                 && (result.reason === 'attachmentUnavailable' || result.reason === 'mediaContentUnavailable')
                             ) {
                                 Modal.alert(t('common.error'), t('common.unavailable'));
@@ -7104,7 +7948,6 @@ export function useSessionComposerController({
                         };
                         const restoreAttachmentDraftsFromSnapshot = (drafts: readonly AttachmentDraft[]) => {
                             attachmentDraftManager.replaceDrafts(drafts);
-                            writeMainAttachmentDrafts(drafts);
                         };
                         const restoreAfterFailedOutboundHandoff = (attachmentDraftsForRestore?: readonly AttachmentDraft[]) => {
                             const didRestore = restoreComposerAfterFailedOutboundHandoff({
@@ -7174,46 +8017,6 @@ export function useSessionComposerController({
                         // The armed value is produced only behind the
                         // `sessions.agentSwitching` gate, so this inherits that decision
                         // rather than re-deriving it.
-                        const presentRefusedArmedSend = (
-                            refused: Extract<SessionComposerSendDestination, { kind: 'refused' }>,
-                        ): ComposerSubmissionAdmissionOutcome => {
-                            // A refusal is a rejection before any effect: the draft and
-                            // the armed row both survive, and the ordinary send is the
-                            // retry once the reader has resolved the conflict. It reaches
-                            // the same composer banner as every other outcome instead of
-                            // a modal the reader has to dismiss before they can act on it.
-                            if (refused.reason !== 'unreconciledTransitionOutcome') {
-                                setArmedContinuationOutcome({
-                                    kind: 'refusal',
-                                    scopeKey: sessionAccountScopeKey,
-                                    message: refused.reason === 'conflictingDestination'
-                                        ? t('session.agentContinuation.transition.conflictingDestination', {
-                                            agent: armedContinuationTargetLabel,
-                                        })
-                                        : refused.reason === 'sourceNotIdle'
-                                            // Applying an armed route restarts the running Agent.
-                                            ? t('session.agentContinuation.transition.rejected.sourceNotIdle', {
-                                                agent: currentAgentLabel,
-                                            })
-                                            : t('session.agentContinuation.transition.rejected.targetUnavailable', {
-                                                agent: armedContinuationTargetLabel,
-                                            }),
-                                });
-                            }
-                            // `unreconciledTransitionOutcome` is the banner already on
-                            // screen saying the previous outcome is unestablished.
-                            // Overwriting it would replace a live fact with a
-                            // restatement — but a refused send has to be visible, so a
-                            // collapsed banner is re-expanded through the same collapse
-                            // owner rather than given a second announcement channel.
-                            if (
-                                refused.reason === 'unreconciledTransitionOutcome'
-                                && agentTransitionOutcomeBanner.collapsed
-                            ) {
-                                agentTransitionOutcomeBanner.toggle();
-                            }
-                            return { status: 'rejected' };
-                        };
                         const dispatchArmedContinuation = async (
                             destination: Extract<
                                 SessionComposerSendDestination,
@@ -7266,8 +8069,8 @@ export function useSessionComposerController({
                                     },
                                 }
                                 : transitionSubmission;
-                            const prepared = await prepareArmedAgentContinuation(submissionForDispatch, readSessionOwnerMetadataView(storage.getState().sessions[sessionId]), { signal: sessionViewCaller.signal });
-                            if (!outboundAccountLifetime.isCurrent() || sessionViewCaller.signal.aborted) return { status: 'rejected' };
+                            const prepared = await prepareArmedAgentContinuation(submissionForDispatch, readSessionOwnerMetadataView(storage.getState().sessions[sessionId]), { signal: callerSignal });
+                            if (!outboundAccountLifetime.isCurrent() || callerSignal.aborted) return { status: 'rejected' };
                             if (prepared.status === 'refused') {
                                 setArmedContinuationOutcome({
                                     kind: 'refusal',
@@ -7281,10 +8084,9 @@ export function useSessionComposerController({
                             // retry therefore dispatches the first exact nested
                             // input rather than an edited composer projection.
                             if (!outboundAccountLifetime.isCurrent()) return { status: 'rejected' };
-                            const { disposition, result } = await continueSessionWithArmedAgent(prepared, {
-                                signal: sessionViewCaller.signal,
-                                isCurrent: () => outboundAccountLifetime.isCurrent(),
-                                onBeforeTransitionDispatch: () => inSessionAgentPicker.recordArmedContinuationSubmission({
+                            const issuedSubmission = existingSubmission?.localId === destination.localId
+                                ? existingSubmission
+                                : {
                                     localId: destination.localId,
                                     input: transitionInput,
                                     currentness: {
@@ -7297,21 +8099,31 @@ export function useSessionComposerController({
                                         nextPromptPermissionModeMutationId: semanticDraftSnapshot.repositoryCurrentness
                                             .mutationIds['extensions.happier.nextPromptPermissionModeV1'],
                                     },
-                                }),
+                                };
+                            const { disposition, result } = await continueSessionWithArmedAgent(prepared, {
+                                signal: callerSignal,
+                                isCurrent: () => outboundAccountLifetime.isCurrent(),
+                                onBeforeTransitionDispatch: () => inSessionAgentPicker.recordArmedContinuationSubmission(issuedSubmission),
                             });
-                            if (!outboundAccountLifetime.isCurrent() || sessionViewCaller.signal.aborted) return { status: 'rejected' };
+                            if (!outboundAccountLifetime.isCurrent() || callerSignal.aborted) return { status: 'rejected' };
                             if (result === null) {
                                 if (disposition.notice) setArmedContinuationOutcome({
                                     kind: 'refusal', scopeKey: sessionAccountScopeKey, message: disposition.notice.message,
                                 });
                                 return { status: 'rejected' };
                             }
+                            if (result.type === 'partially_applied' && result.applied === 'current_view_committed' && result.errorDetail) {
+                                presentResumeFailureRecovery(resolveResumeFailurePresentation({ errorDetail: result.errorDetail },
+                                    t('session.resumeFailed')), false, undefined, transitionSubmission.targetAgentLabel);
+                            }
                             // The armed row is dropped only once it stops being a
                             // truthful promise about the next message.
                             // Where canonical admission also clears the draft, keep
                             // the nested snapshot through the next effect so the one
                             // compare-clear owner can consume it before the arm goes.
-                            if (disposition.arm === 'clear' && disposition.draft !== 'clear') {
+                            if (result.type === 'rejected') {
+                                inSessionAgentPicker.clearArmedContinuationSubmissionIfCurrent(issuedSubmission, disposition.arm);
+                            } else if (disposition.arm === 'clear' && disposition.draft !== 'clear') {
                                 inSessionAgentPicker.clearArmedContinuation();
                             }
                             // The outcome itself is recorded, not its rendering: the
@@ -7355,13 +8167,22 @@ export function useSessionComposerController({
                                     return currentDrafts.length === 0
                                         || currentDrafts.every((draft) => submittedAttachmentDraftIds.has(draft.id));
                                 };
-                                let attachmentDraftsForRestore = readSubmittedAttachmentDraftsFromCurrent();
+                                let attachmentDraftsForRestore: readonly AttachmentDraft[] = readSubmittedAttachmentDraftsFromCurrent();
+                                let uploaded: readonly IssuedUploadedAttachment[] | undefined;
+                                const recoverAttachmentDraftsAfterRejection = (failure: unknown) => {
+                                    if (!uploaded) return;
+                                    const recover = recoverRejectedAttachmentDrafts(failure, submittedAttachmentDrafts, uploaded);
+                                    if (!recover) return;
+                                    attachmentDraftsForRestore = recover(attachmentDraftsForRestore);
+                                    const current = getAttachmentDraftsSnapshot();
+                                    const recovered = recover(current);
+                                    if (recovered !== current) attachmentDraftManager.replaceDrafts(recovered);
+                                };
                                 try {
-                                    const readyForSend = resetStart ? true : await externalSessionTakeover.ensureReadyForSend();
+                                    const readyForSend = resetStart ? true : await ensureReadyForComposerSend();
                                     if (!readyForSend || !outboundAccountLifetime.isCurrent()) {
                                         return { status: 'rejected' };
                                     }
-                                    const sessionForSubmit = readLatestSessionForSubmit();
                                     setIsUploadingAttachments(true);
 
                                     // The destination is decided before anything can
@@ -7379,31 +8200,32 @@ export function useSessionComposerController({
                                     if (attachmentSendDestination.kind === 'refused') {
                                         return presentRefusedArmedSend(attachmentSendDestination);
                                     }
-                                    // D15: apply the armed selection (restart only if required), then dispatch.
-                                    if (attachmentSendDestination.kind === 'armedRouteContinuation'
-                                        && (!(await restartSessionRunnerOnRequestedRoute()) || !outboundAccountLifetime.isCurrent())) {
-                                        return { status: 'rejected' };
-                                    }
                                     if (!resetStart && attachmentSendDestination.kind === 'sessionAgent'
-                                        && !isSessionActive && isResumable) {
+                                        && !isSessionActive && isResumable && resumeEligibility !== 'unknown') {
                                         const resumed = await handleResumeSession();
                                         if (!resumed || !outboundAccountLifetime.isCurrent()) {
                                             throw new Error(t('session.resumeFailed'));
                                         }
                                     }
 
-                                    const { uploaded } = await uploadAttachmentDraftsToSession({
+                                    const attachmentUpload = await uploadAttachmentDraftsToSession({
                                         sessionId,
+                                        sessionTarget: { ...outboundAccountLifetime.scope, sessionId },
                                         signal: composerPluginActionScopeSignal,
                                         drafts: submittedAttachmentDrafts,
+                                        ...(attachmentSendDestination.kind === 'armedAgentContinuation'
+                                            ? { messageLocalId: attachmentSendDestination.localId } : {}),
                                         config: attachmentsUploadConfig,
                                         applyDraftPatch: (id, patch) => {
                                             const submitted = submittedAttachmentDrafts.find((draft) => draft.id === id);
                                             if (submitted) applyAttachmentDraftPatch(id, patch, submitted.source);
                                         },
                                     });
+                                    uploaded = attachmentUpload.uploaded;
                                     if (!outboundAccountLifetime.isCurrent()) return { status: 'rejected' };
-                                    const attachmentsMetaOverrides = buildAttachmentMessageMeta(uploaded);
+                                    // Input admission consumes issued handles. The daemon alone
+                                    // resolves them into transcript attachment descriptions.
+                                    const attachmentsMetaOverrides = buildSessionAttachmentIngressMeta(uploaded);
 
                                     const outbound = shouldSendReviewComments
                                         ? buildReviewCommentsOutboundMessage({
@@ -7411,7 +8233,7 @@ export function useSessionComposerController({
                                             drafts: await resolveReviewCommentDraftAnchorsForPrompt({
                                                 drafts: includedReviewCommentDrafts,
                                                 reviewScope,
-                                                signal: sessionViewCaller.signal,
+                                                signal: callerSignal,
                                             }),
                                             additionalMessage,
                                             metaOverrides: attachmentsMetaOverrides,
@@ -7431,7 +8253,7 @@ export function useSessionComposerController({
                                         outbound.metaOverrides,
                                         admissionStructuredInputMetaOverrides,
                                     );
-                                    const outboundMetaOverridesWithBrowserContext = mergeBrowserContextMetaForSend(outboundMetaOverrides);
+                                    const outboundMetaOverridesWithBrowserContext = mergeBrowserContextMetaForSend(outboundMetaOverrides, uploaded);
                                     if (outboundMetaOverridesWithBrowserContext === null) {
                                         return { status: 'rejected' };
                                     }
@@ -7439,11 +8261,10 @@ export function useSessionComposerController({
                                     attachmentDraftsForRestore = readSubmittedAttachmentDraftsFromCurrent();
                                     let didClearForAttachmentHandoff = false;
                                     const removeSubmittedAttachmentDraftsFromCurrent = () => {
-                                        const nextDrafts = attachmentDraftManager.removeSubmittedDrafts(submittedAttachmentDrafts);
-                                        writeMainAttachmentDrafts(nextDrafts);
+                                        attachmentDraftManager.removeSubmittedDrafts(submittedAttachmentDrafts);
                                     };
                                     const clearAttachmentsAfterProjectionHandoff = () => {
-                                        if (!outboundAccountLifetime.isCurrent()) return;
+                                        if (!acceptedOutboundAccountLifetime.isCurrent()) return;
                                         if (didClearForAttachmentHandoff) return;
                                         removeSubmittedAttachmentDraftsFromCurrent();
                                         didClearForAttachmentHandoff = handoff.accept();
@@ -7470,7 +8291,8 @@ export function useSessionComposerController({
                                         );
                                     }
                                     if (resetStart) {
-                                        return await admitResetStart({ ...outbound, metaOverrides: outboundMetaOverridesWithBrowserContext }, () => {
+                                        return await admitResetStart({ ...outbound, metaOverrides: outboundMetaOverridesWithBrowserContext,
+                                            localId: attachmentUpload.messageLocalId }, () => {
                                             clearAttachmentsAfterProjectionHandoff();
                                             if (shouldSendReviewComments) clearSentReviewCommentDrafts();
                                         });
@@ -7478,8 +8300,12 @@ export function useSessionComposerController({
                                     const callerSurface = shouldSendReviewComments
                                         ? 'session_attachment_review_comment_composer' as const
                                         : 'session_attachment_composer' as const;
+                                    if (redirectTargets && !await declineRedirectTargets()) return { status: 'rejected' };
+                                    const sessionForSubmit = readLatestSessionForSubmit();
                                     const result = await submitAppSessionComposerMessage(sessionSubmitPort, {
+                                        ...(redirectActionContext ? { actionContext: { surface: 'ui', ...redirectActionContext } } : {}),
                                         sessionId,
+                                        localId: attachmentUpload.messageLocalId,
                                         session: sessionForSubmit,
                                         // Omitting the recipient keeps the main Session's exact fast
                                         // path; an attached run is the same canonical admission with
@@ -7523,7 +8349,7 @@ export function useSessionComposerController({
                                             : null,
                                         permissionOverride: getPermissionModeOverrideForSpawn(sessionForSubmit),
                                         serverId: sessionRouteServerId,
-                                        accountLifetime: outboundAccountLifetime,
+                                        accountLifetime: acceptedOutboundAccountLifetime,
                                         requestRemoteControlAfterPendingEnqueue: shouldRequestRemoteControlAfterPendingEnqueue(sessionForSubmit, cliAuthState),
                                         callerSurface,
                                         onOutboundHandoff: (handoff) => {
@@ -7537,20 +8363,21 @@ export function useSessionComposerController({
                                     if (!outboundAccountLifetime.isCurrent()) return { status: 'rejected' };
                                     clearReviewDraftsAfterSubmit(result);
                                     if (!composerPresentationMountedRef.current) return { status: 'rejected' };
-                                    if (result.type === 'wake_failed' && resolveResumeFailurePresentation(result, t('session.resumeFailed')).kind === 'directory_missing') {
-                                        setDirectoryRecovery({ scopeKey: sessionAccountScopeKey, busy: false });
-                                    }
+                                    if (result.type === 'wake_failed') presentSubmitWakeFailure(result);
                                     if (result.type === 'send_failed' || result.type === 'rejected') {
                                         // An unavailable ACK does not revoke custody already
                                         // published by canonical Pending or the transcript.
                                         if (acceptCanonicalOutboundHandoff(result.localId, clearAttachmentsAfterProjectionHandoff)) {
-                                            Modal.alert(t('common.error'), result.errorMessage ?? t('common.unavailable'));
+                                            alertComposerActionResultFailure(result);
                                             return { status: 'accepted' };
                                         }
-                                        if (result.persistence === 'none' && canRestoreFailedAttachmentHandoffSnapshot()) {
-                                            restoreAfterFailedOutboundHandoff(attachmentDraftsForRestore);
+                                        if (result.persistence === 'none') {
+                                            recoverAttachmentDraftsAfterRejection(result);
+                                            if (canRestoreFailedAttachmentHandoffSnapshot()) {
+                                                restoreAfterFailedOutboundHandoff(attachmentDraftsForRestore);
+                                            }
                                         }
-                                        Modal.alert(t('common.error'), result.errorMessage ?? t('errors.failedToSendMessage'));
+                                        presentDeliveryRefusal(result);
                                         return {
                                             status: 'rejected',
                                             reason: {
@@ -7565,13 +8392,21 @@ export function useSessionComposerController({
                                     if (!didClearForAttachmentHandoff) {
                                         clearAttachmentsAfterProjectionHandoff();
                                     }
-                                    recordOutboundAccepted();
+                                    recordOutboundAccepted(result.localId ?? undefined);
                                     return { status: 'accepted' };
                                 } catch (e) {
+                                    if (e instanceof AttachmentUploadCancelled) return { status: 'rejected' };
+                                    if (outboundAccountLifetime.isCurrent()
+                                        && !hasCanonicalOutboundHandoffForLocalId(sessionId, outboundHandoffLocalId)) {
+                                        recoverAttachmentDraftsAfterRejection(e);
+                                    }
                                     if (canRestoreFailedAttachmentHandoffSnapshot()) {
                                         restoreAfterFailedOutboundHandoff(attachmentDraftsForRestore);
                                     }
+                                    if (redirectTargets) throw e;
                                     presentSessionActionOutcome(e, outboundAccountLifetime);
+                                    const code = readRpcErrorCode(e);
+                                    if (code) submissionResult = { ok: false, errorCode: code, error: code };
                                     return { status: 'rejected' };
                                 } finally {
                                     setIsUploadingAttachments(false);
@@ -7588,7 +8423,8 @@ export function useSessionComposerController({
                             admissionHandoff: ComposerSubmissionAdmissionHandoff,
                         ): Promise<ComposerSubmissionAdmissionOutcome> => {
                             if (!outboundAccountLifetime.isCurrent()) return { status: 'rejected' };
-                            setIsComposerSending(true);
+                            // The admission reservation is already held. Painting the sending state can yield to dispatch.
+                            React.startTransition(() => setIsComposerSending(true));
                             const admissionStructuredInputMetaOverrides = shouldUseComposerSubmissionCoordinator
                                 ? buildDetachedComposerSubmissionMetaOverrides(submittedSnapshot)
                                 : structuredInputMetaOverrides;
@@ -7603,7 +8439,7 @@ export function useSessionComposerController({
                                         drafts: await resolveReviewCommentDraftAnchorsForPrompt({
                                             drafts: includedReviewCommentDrafts,
                                             reviewScope,
-                                            signal: sessionViewCaller.signal,
+                                            signal: callerSignal,
                                         }),
                                         additionalMessage,
                                     }) }
@@ -7613,7 +8449,7 @@ export function useSessionComposerController({
 
                                 if (!outbound) return { status: 'rejected' };
 
-                                const readyForSend = resetStart ? true : await externalSessionTakeover.ensureReadyForSend();
+                                const readyForSend = resetStart ? true : await ensureReadyForComposerSend();
                                 if (!readyForSend || !outboundAccountLifetime.isCurrent()) {
                                     return { status: 'rejected' };
                                 }
@@ -7708,11 +8544,6 @@ export function useSessionComposerController({
                                 if (sendDestination?.kind === 'refused') {
                                     return presentRefusedArmedSend(sendDestination);
                                 }
-                                // D15: apply the armed selection, then send through the ordinary path below.
-                                if (sendDestination?.kind === 'armedRouteContinuation'
-                                    && (!(await restartSessionRunnerOnRequestedRoute()) || !outboundAccountLifetime.isCurrent())) {
-                                    return { status: 'rejected' };
-                                }
                                 if (sendDestination?.kind === 'armedAgentContinuation') {
                                     return await dispatchArmedContinuation(
                                         sendDestination,
@@ -7733,7 +8564,6 @@ export function useSessionComposerController({
                                     );
                                 }
 
-                                const sessionForSubmit = readLatestSessionForSubmit();
                                 if (resetStart) {
                                     return await admitResetStart(outbound, () => {
                                         admissionHandoff.accept();
@@ -7743,7 +8573,15 @@ export function useSessionComposerController({
                                 const callerSurface = shouldSendReviewComments
                                     ? 'session_review_comment_composer' as const
                                     : 'session_composer' as const;
+                                if (redirectTargets && !await declineRedirectTargets(nativeFeedback)) return { status: 'rejected' };
+                                if (nativeFeedback) {
+                                    admissionHandoff.accept();
+                                    recordOutboundAccepted();
+                                    return { status: 'accepted' };
+                                }
+                                const sessionForSubmit = readLatestSessionForSubmit();
                                 const result = await submitAppSessionComposerMessage(sessionSubmitPort, {
+                                    ...(redirectActionContext ? { actionContext: { surface: 'ui', ...redirectActionContext } } : {}),
                                     sessionId,
                                     session: sessionForSubmit,
                                     // Omitting the recipient keeps the main Session's exact fast
@@ -7787,7 +8625,7 @@ export function useSessionComposerController({
                                         : null,
                                     permissionOverride: getPermissionModeOverrideForSpawn(sessionForSubmit),
                                     serverId: sessionRouteServerId,
-                                    accountLifetime: outboundAccountLifetime,
+                                    accountLifetime: acceptedOutboundAccountLifetime,
                                     requestRemoteControlAfterPendingEnqueue: shouldRequestRemoteControlAfterPendingEnqueue(sessionForSubmit, cliAuthState),
                                     callerSurface,
                                     onOutboundHandoff: (handoff) => {
@@ -7803,18 +8641,16 @@ export function useSessionComposerController({
                                 clearReviewDraftsAfterSubmit(result);
                                 if (!composerPresentationMountedRef.current) return { status: 'rejected' };
 
-                                if (result.type === 'wake_failed' && resolveResumeFailurePresentation(result, t('session.resumeFailed')).kind === 'directory_missing') {
-                                    setDirectoryRecovery({ scopeKey: sessionAccountScopeKey, busy: false });
-                                }
+                                if (result.type === 'wake_failed') presentSubmitWakeFailure(result);
                                 if (result.type === 'send_failed' || result.type === 'rejected') {
                                     if (acceptCanonicalOutboundHandoff(result.localId, () => admissionHandoff.accept())) {
-                                        Modal.alert(t('common.error'), result.errorMessage ?? t('common.unavailable'));
+                                        alertComposerActionResultFailure(result);
                                         return { status: 'accepted' };
                                     }
                                     if (result.persistence === 'none') {
                                         restoreAfterFailedOutboundHandoff();
                                     }
-                                    Modal.alert(t('common.error'), result.errorMessage ?? t('errors.failedToSendMessage'));
+                                    presentDeliveryRefusal(result);
                                     return {
                                         status: 'rejected',
                                         reason: {
@@ -7827,7 +8663,7 @@ export function useSessionComposerController({
                                     };
                                 }
 
-                                recordOutboundAccepted();
+                                recordOutboundAccepted(result.localId ?? undefined);
 
                                 return { status: 'accepted' };
                             } finally {
@@ -7840,11 +8676,12 @@ export function useSessionComposerController({
 
                     // Resolve commands/templates from the cleaned authoring text, before
                     // expansion moves its ranges. Custody still compares the original draft.
-                    const messageForResolution = prepareComposerSubmissionSnapshot(
+                    const composerForResolution = prepareComposerSubmissionSnapshot(
                         readSessionComposerSubmissionSnapshot(composerMessage),
                         getAttachmentDraftsSnapshot().map(draft => draft.id),
-                    ).text;
-                    if (sendOptions?.resetStart) {
+                    );
+                    const messageForResolution = composerForResolution.text;
+                    if (sendOptions?.resetStart || redirectTargets) {
                         await sendComposerText(messageForResolution, composerMessage, sendOptions);
                         return;
                     }
@@ -7852,13 +8689,24 @@ export function useSessionComposerController({
                         await sendComposerText(messageForResolution, composerMessage, sendOptions);
                         return;
                     }
+                    if (!messageForResolution.trim() && armedContinuationTarget === null && armedRouteContinuation !== null
+                        && getAttachmentDraftsSnapshot().length === 0
+                        && composerForResolution.attachments.length === 0 && !hasIncludedReviewCommentDrafts) {
+                        await sendComposerText(messageForResolution, composerMessage, sendOptions);
+                        return;
+                    }
                     const invocationScope = selectActiveServerAccountScopeForServer(getActiveServerAccountScope(), sessionRouteServerId);
-                    if (invocationScope) await refreshPromptLibraryCatalog(invocationScope);
+                    // Only a `/token` message reads invocations; the held row serves it until a wake marks it stale.
+                    const invocationCatalog = invocationScope && canInvokePromptTemplate(messageForResolution)
+                        ? await readCurrentPromptLibraryCatalogValue(invocationScope, 'invocations') : null;
                     if (invocationScope && !areServerAccountScopesEqual(invocationScope, getActiveServerAccountScope())) return;
-                    const invocationCatalog = getPromptLibraryCatalogValue(invocationScope, 'invocations');
-                    const promptInvocationsV1 = invocationCatalog.status === 'ready' && !invocationCatalog.stale ? invocationCatalog.value : null;
+                    const promptInvocationsV1 = invocationCatalog?.status === 'ready' && !invocationCatalog.stale ? invocationCatalog.value : null;
                     const resolved = resolveSessionComposerSend({
                         input: messageForResolution,
+                        emptyInputFallback: armedContinuationTarget !== null
+                            && getAttachmentDraftsSnapshot().length === 0
+                            && composerForResolution.attachments.length === 0 && !hasIncludedReviewCommentDrafts
+                            ? t('common.continue') : undefined,
                         sessionId,
                         executionRunsEnabled,
                         goalControlsAvailable: providerSupportsEditableSessionGoals,
@@ -7889,20 +8737,7 @@ export function useSessionComposerController({
                         return;
                     }
 
-                    if (
-                        resolved.kind === 'goal' ||
-                        (
-                            resolved.kind === 'action' &&
-                            (
-                                resolved.actionId === 'ui.voice_global.reset' ||
-                                resolved.actionId === 'ui.pet.choose' ||
-                                resolved.actionId === 'execution.run.list' ||
-                                resolved.actionId === 'review.start' ||
-                                resolved.actionId === 'subagents.plan.start' ||
-                                resolved.actionId === 'subagents.delegate.start'
-                            )
-                        )
-                    ) {
+                    if (resolved.kind === 'goal' || resolved.kind === 'action') {
                         if (!agentId && resolved.kind === 'action' && resolved.actionId !== 'ui.pet.choose') {
                             Modal.alert(t('common.error'), t('session.resumeFailed'));
                             return;
@@ -7913,11 +8748,16 @@ export function useSessionComposerController({
                             sessionId,
                             accountLifetime: sessionAccountLifetime,
                             accountScope: sessionAccountScope,
+                            openExecutionRunDraft,
                             agentId: agentId ?? '',
                             backendTarget: resolveSessionActionDefaultTarget(sessionActionDefaultBackend),
                             permissionMode,
                             actionExecutor,
                             previousMessage,
+                            isSideQuestionRunning: (runId) => {
+                                const current = sideQuestionRef.current;
+                                return current?.kind !== 'run' || current.run.runId !== runId || current.status.dismissStops;
+                            },
                             setMessage: setComposerDraftValue,
                             clearDraft,
                             clearTransientInputState: inputComposerPersistence.clearTransientInputState,
@@ -7941,7 +8781,23 @@ export function useSessionComposerController({
 
                     if (resolved.kind !== 'send') return;
                     await sendComposerText(resolved.text, composerMessage, sendOptions);
-                    }).catch((error: unknown) => presentSessionActionOutcome(error, outboundAccountLifetime)), { tag: 'SessionView.composer.dispatch' });
+                    } catch (error) {
+                        if (!redirectTargets) throw error;
+                        submissionResult = error instanceof HappyError && error.code ? {
+                            ok: false, errorCode: error.code, error: error.message, failureCause: error.failureCause,
+                            details: error.details, requestId: error.requestId, effectAttempted: error.effectAttempted,
+                        } : { ok: false, errorCode: readRpcErrorCode(error) ?? 'session_input_target_unavailable', error: getErrorMessage(error) };
+                    } finally {
+                        releaseAttachmentDrafts();
+                        if (redirectTargets && !redirectDelivered && !submissionResult.ok && outboundAccountLifetime.isCurrent() && !callerSignal.aborted) {
+                            const retry = canRetryRedirect && (nativeFeedback || declinedRedirectTargets.length === 0)
+                                ? redirectTargets.filter(target => !declinedRedirectTargets.includes(target)) : [];
+                            setPermissionRedirectFailure({ sessionId, scopeKey: sessionAccountScopeKey, declined: declinedRedirectTargets,
+                                retry, withholdRecovery: nativeFeedback !== undefined && !canRetryRedirect, result: submissionResult });
+                        }
+                    }
+                    }).catch((error: unknown) => presentSessionActionOutcome(error, outboundAccountLifetime));
+                    return submissionResult;
                 }, handleAgentInputSend)}
                 isSendDisabled={
                     !shouldShowInput
@@ -7952,7 +8808,7 @@ export function useSessionComposerController({
                     || composerInputEffects.composerInputLock !== null
                 }
                 onAbort={handleAgentInputAbort}
-                showAbortButton={shouldShowAbortButtonForSessionState(sessionStatus.state)}
+                showAbortButton={shouldShowAbortButtonForSessionState(sessionStatus.state, sessionStatus.actionRequiredReason)}
                 onFileViewerPress={openFileViewer}
                 // Autocomplete configuration
                 autocompleteKinds={SESSION_COMPOSER_SUGGESTION_KINDS}
@@ -7965,13 +8821,12 @@ export function useSessionComposerController({
                 }
                 instrumentQuota={instrumentQuota}
                 statusBadges={agentInputStatusBadges}
-                activeStatusBadgeKey={activeStatusBadgeKey}
-                onActiveStatusBadgeKeyChange={setActiveStatusBadgeKey}
+                statusRegions={composerPluginPresentation.statusRegions}
+                activeStatusBadgeKey={sideQuestion?.open ? SIDE_QUESTION_STATUS_BADGE_KEY : activeStatusBadgeKey}
+                onActiveStatusBadgeKeyChange={changeActiveStatusBadgeKey}
                 extraActionChips={agentInputExtraActionChips}
                 attachmentRowItems={sessionAttachmentRowItems}
                 isSending={isComposerSending}
-                inputMaxHeight={maxAgentInputTextHeight}
-                inputExpansion={inputExpansion}
                 inputPersistence={inputComposerPersistence.inputPersistence}
                 structuredInputMentions={pendingComposerDocument?.mentions}
                 onStructuredInputMentionsChange={pendingComposerDocument
@@ -7983,7 +8838,6 @@ export function useSessionComposerController({
                         ));
                     }
                     : inputComposerPersistence.structuredInputPersistence.onMentionsChange}
-                maxPanelHeight={maxAgentInputPanelHeight}
             />
             <CurrentSessionPresentationSurface
                 session={session}
@@ -7998,6 +8852,7 @@ export function useSessionComposerController({
                     multiple
                 />
             ) : null}
+            </SessionComposerColumn>
             </View>
         </PluginContextualResourceStoreProvider>
     ) : null;
@@ -8010,6 +8865,8 @@ export function useSessionComposerController({
         address: sessionComposerAddress,
         sending: isComposerSending,
         focus: focusComposer,
+        permissionComposer,
+        managedRun,
     };
     return { composer, view: {
         companionAddress,
@@ -8017,7 +8874,6 @@ export function useSessionComposerController({
         machineId,
         sessionRouteServerId,
         sessionAccountLifetime,
-        attachmentDraftManager,
         cliAuthState,
         currentSessionAgentCatalogEntry,
         controlSwitchAttemptIdRef,
@@ -8027,29 +8883,30 @@ export function useSessionComposerController({
         controlSwitchCallerRef,
         sessionViewCaller,
         executeRecoveryAction,
-        externalTranscriptAuthorityState,
-        externalSessionTakeover,
-        externalSessionOperationShell,
+        externalControlFooter,
+        externalTranscriptSnapshotNotice: hasComposerInput ? null : externalTranscriptSnapshotNotice,
+        hasComposerInput,
+        startFailureNotice,
+        startFailureRetry,
         isHiddenSystemSessionSession,
         sessionAccountScope,
         router,
         sessionMachineAccessRemoved,
         machineName,
         inactiveUi,
-        theme,
         isLocallyAttached,
         shouldShowInput,
         bottomNotice,
         followBottomIntentSeq,
-        setFollowBottomIntentSeq,
         handleEditPendingMessage,
-        boardPresentationUndoCurrentRef,
+        readPendingMessageEditText,
+        isBoardPresentationUndoCurrent,
         actionExecutor,
         presentSessionActionOutcome,
-        activeStatusBadgeKey,
         setActiveStatusBadgeKey,
         sessionPresentationApplierRef,
-        sessionStatus,
+        sessionStatusState: sessionStatus.state,
+        openModelPicker: canSelectModel ? openSessionModelPicker : undefined,
         handleResumeSession
     } };
 }

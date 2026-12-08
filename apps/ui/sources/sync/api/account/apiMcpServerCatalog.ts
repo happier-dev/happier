@@ -1,9 +1,10 @@
+import { isLaunchUsable, whenLaunchUsable } from '@/boot/launchCurtain';
+import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import {
     MCP_SERVER_CATALOG_ROWS_ROUTE_V1,
     McpServerCatalogRowReadResponseV1Schema,
     McpServerCatalogRowMutationV1Schema,
     McpServerCatalogRowMutationResponseV1Schema,
-    McpServerCatalogV1Schema,
     sealMcpServerCatalogContentV1,
     listMcpServerCatalogSavedSecretRefsV1,
     type McpServerCatalogV1,
@@ -11,14 +12,15 @@ import {
     type McpServerCatalogRowMutationResponseV1,
     type McpServerCatalogRowReadResponseV1,
 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
-import { loadMcpServerCatalogV1, commitMcpServerCatalogMutationV1, readRetainedMcpServerCatalogSourceV1,
+import { loadMcpServerCatalogV1, commitMcpServerCatalogMutationV1, readRetainedMcpServerCatalogSourceV1, extractRetainedMcpServerCatalogPolicyV1,
     type McpServerCatalogSnapshotV1, type McpServerCatalogMutationV1,
     type McpServerCatalogMutationResponseV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
 import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
-import { classifyAccountStorageReadFailure, resolveAccountStorageContext } from '@/sync/encryption/accountStorageContext';
+import { classifyAccountStorageReadFailure, resolveAccountStorageContext, resolveAccountStorageContextForDisclosure } from '@/sync/encryption/accountStorageContext';
 import { readAccountSettingsBaseline } from '@/sync/engine/settings/accountSettingsBaseline';
+import { readCurrentAccountSettingsRawSnapshot } from '@/sync/engine/settings/accountSettingsRawSnapshot';
 import { normalizeAccountSettingsHistoryAfterTransfer } from '@/sync/engine/settings/accountSettingsHistoryRestore';
 import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
 import { getRandomBytes } from '@/platform/cryptoRandom';
@@ -26,7 +28,6 @@ import { randomUUID } from '@/platform/randomUUID';
 import { captureSavedSecretReferenceRevisionsInContext } from './apiSavedSecretCatalog';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { applyAcknowledgedMcpServerCatalog } from '@/sync/store/settings/mcpServerCatalogSnapshot';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 
 export type McpServerCatalogAccountContext = Awaited<ReturnType<typeof import('@/sync/ops/actions/actionAccountContext').captureLazyActionAccountContext>>;
 
@@ -88,7 +89,7 @@ export function classifyMcpServerCatalogReadFailure(error: unknown, signal?: Abo
 async function checkMcpServerCatalogAccountMode(context: McpServerCatalogAccountContext, mode: 'plain' | 'e2ee',
     snapshot: McpServerCatalogSnapshotV1): Promise<McpServerCatalogSnapshotV1> {
     const { encryption } = await context.resolveAccountEncryption();
-    const current = await resolveAccountStorageContext(context.credentials, { encryption, request: context.request, usage: 'fresh-authority' });
+    const current = await resolveAccountStorageContextForDisclosure(context.credentials, { encryption, request: context.request });
     context.assertCurrent();
     return current.mode === mode ? snapshot : { status: 'unavailable', reason: 'account-mode-mismatch' };
 }
@@ -104,6 +105,11 @@ async function readMcpServerCatalogWithMaintenanceInContext(context: McpServerCa
     finishReady: (snapshot: McpServerCatalogSnapshotV1) => void): Promise<McpServerCatalogSnapshotV1> {
     try {
         return await admit(context, 'identity', async (mode, material) => {
+            const waitForMaintenance = async () => {
+                await whenLaunchUsable();
+                throwIfAborted(signal);
+                context.assertCurrent();
+            };
             const readSourceSnapshot = async () => {
                 const { encryption } = await context.resolveAccountEncryption();
                 const source = await readAccountSettingsBaseline({ credentials: context.credentials, encryption, accountMode: mode,
@@ -112,9 +118,38 @@ async function readMcpServerCatalogWithMaintenanceInContext(context: McpServerCa
                 return { raw: source.raw ?? {}, version: source.version };
             };
             let first: McpServerCatalogRowReadResponseV1 | undefined = await readMcpServerCatalogRowInContext(context, signal);
+            // An existing destination only checks whether source maintenance is due, once per pass, from
+            // Sync's current document. Activation and every reread after a source write stay genuine reads.
+            let maintenanceCheckPending = first.status !== 'absent';
+            let activationSource: Awaited<ReturnType<typeof readSourceSnapshot>> | undefined;
+            const readMaintenanceSourceSnapshot = async () => {
+                if (activationSource) {
+                    const source = activationSource;
+                    activationSource = undefined;
+                    return source;
+                }
+                if (!maintenanceCheckPending) return readSourceSnapshot();
+                maintenanceCheckPending = false;
+                if (publication?.onReady && !isLaunchUsable()) await waitForMaintenance();
+                const source = await readCurrentAccountSettingsRawSnapshot({ serverId: context.serverId, accountId: context.accountId },
+                    { credentials: context.credentials, request: context.request, signal, readBaseline: readSourceSnapshot });
+                context.assertCurrent();
+                return source;
+            };
             if (first.status === 'absent') {
-                const retained = readRetainedMcpServerCatalogSourceV1((await readSourceSnapshot()).raw);
+                activationSource = await readSourceSnapshot();
+                const retained = readRetainedMcpServerCatalogSourceV1(activationSource.raw);
                 if (retained.status === 'opened') {
+                    if (publication?.onReady && !isLaunchUsable() && Object.hasOwn(activationSource.raw, 'mcpServersSettingsV1')
+                        && extractRetainedMcpServerCatalogPolicyV1(activationSource.raw).status === 'ready') {
+                        const hasPendingCleanup = publication.hasPendingCleanup?.();
+                        const projection = await checkMcpServerCatalogAccountMode(context, mode, {
+                            status: 'ready', catalog: retained.catalog, revision: 'absent', authority: 'inactive', diagnostics: [],
+                        });
+                        publication.onReady(projection, context.accountLifetime.isCurrent);
+                        if (hasPendingCleanup || projection.status === 'unavailable') return projection;
+                        await waitForMaintenance();
+                    }
                     let needsPersonalImport: boolean;
                     try {
                         needsPersonalImport = listMcpServerCatalogSavedSecretRefsV1(retained.catalog)
@@ -125,6 +160,8 @@ async function readMcpServerCatalogWithMaintenanceInContext(context: McpServerCa
                         const imported = await importLegacySavedSecretsInContext(context, mode, { serverId: context.serverId, accountId: context.accountId });
                         context.assertCurrent();
                         if (imported.status !== 'complete') return { status: 'unavailable', reason: 'invalid-reference' };
+                        // Import can change both the Settings head and the destination row.
+                        activationSource = undefined;
                         first = await readMcpServerCatalogRowInContext(context, signal);
                     }
                 }
@@ -140,7 +177,7 @@ async function readMcpServerCatalogWithMaintenanceInContext(context: McpServerCa
                     publication?.onReady?.(admitted, context.accountLifetime.isCurrent);
                     finishReady(admitted);
                 }, transfer: {
-                    readSourceSnapshot,
+                    readSourceSnapshot: readMaintenanceSourceSnapshot,
                     initializeCatalog: input => writeMcpServerCatalogInContext(context, input, signal),
                     replaceSource: async input => {
                         context.assertCurrent();
@@ -195,7 +232,7 @@ export function prepareMcpServerCatalogMutationInContext(context: McpServerCatal
     input: McpServerCatalogWriteInput, signal?: AbortSignal): Promise<McpServerCatalogRowMutationV1> {
     return admit(context, 'fresh-authority', async (mode, material) => {
         if (input.expectedMode !== undefined && input.expectedMode !== mode) throw new McpServerCatalogOperationError('account-mode-mismatch');
-        const catalog = McpServerCatalogV1Schema.parse(input.catalog);
+        const catalog = input.catalog;
         const proofs = await captureSavedSecretReferenceRevisionsInContext(context, {
             references: listMcpServerCatalogSavedSecretRefsV1(catalog).map(reference => reference.secretId),
             savedSecretRevisions: input.savedSecretRevisions, pendingResourceIds: input.pendingResourceIds, signal,
@@ -219,7 +256,7 @@ export async function writeMcpServerCatalogInContext(context: McpServerCatalogAc
     const parsed = McpServerCatalogRowMutationResponseV1Schema.safeParse(await response.json().catch(() => null));
     if (!parsed.success) throw new McpServerCatalogOperationError(response.ok ? 'outcome_unknown' : `mcp_catalog_http_${response.status}`);
     if (parsed.data.status === 'updated') {
-        try { applyAcknowledgedMcpServerCatalog(context.accountLifetime.scope, McpServerCatalogV1Schema.parse(input.catalog),
+        try { applyAcknowledgedMcpServerCatalog(context.accountLifetime.scope, input.catalog,
             parsed.data.revision, context.accountLifetime.isCurrent()); }
         catch { /* Display publication cannot retract the durable row receipt. */ }
     }
@@ -230,10 +267,10 @@ export async function writeMcpServerCatalogAndPublishInContext(context: McpServe
     input: McpServerCatalogWriteInput, signal?: AbortSignal): Promise<McpServerCatalogRowMutationResponseV1> {
     const result = await writeMcpServerCatalogInContext(context, input, signal);
     if (result.status === 'updated') {
-        const { invalidateMcpServerCatalogAfterAcknowledgedMutation } = await import('@/sync/engine/settings/mcpServerCatalogEngine');
-        try { fireAndForget(invalidateMcpServerCatalogAfterAcknowledgedMutation(context.accountLifetime.scope, context.assertAccountCurrent),
-            { tag: 'mcpServerCatalog.afterAcknowledgedMutation' }); }
-        catch { /* A refresh failure cannot erase the durable authoring receipt. */ }
+        try {
+            const { retainAcknowledgedMcpServerCatalog } = await import('@/sync/engine/settings/mcpServerCatalogEngine');
+            if (context.accountLifetime.isCurrent()) retainAcknowledgedMcpServerCatalog(context.accountLifetime.scope);
+        } catch { /* Display publication cannot erase the durable authoring receipt. */ }
     }
     return result;
 }
@@ -249,15 +286,23 @@ export function requireUpdatedMcpServerCatalogMutation(result: McpServerCatalogR
 }
 
 export async function mutateMcpServerCatalogInContext(context: McpServerCatalogAccountContext,
-    input: Readonly<{ expectedRevision: number | 'absent'; change: McpServerCatalogMutationV1; pluginItemIds?: readonly string[] }>,
+    input: Readonly<{ expectedRevision: number | 'absent'; change: McpServerCatalogMutationV1; pluginItemIds?: readonly string[];
+        capturedSnapshot?: McpServerCatalogSnapshotV1 }>,
     signal?: AbortSignal): Promise<McpServerCatalogMutationResponseV1> {
+    const captured = input.capturedSnapshot;
+    const canReuseCaptured = captured?.status === 'ready' && captured.authority === 'active'
+        && captured.revision !== 'absent' && captured.revision === input.expectedRevision;
     let snapshot: McpServerCatalogSnapshotV1;
-    try {
-        snapshot = await admit(context, 'identity', async (mode, material) => checkMcpServerCatalogAccountMode(context, mode,
-            await loadMcpServerCatalogV1({ mode, material, signal,
-                readRow: () => readMcpServerCatalogRowInContext(context, signal) })));
-    } catch (error) {
-        throw new McpServerCatalogOperationError(classifyMcpServerCatalogReadFailure(error, signal).reason, error);
+    if (canReuseCaptured) {
+        snapshot = captured;
+    } else {
+        try {
+            snapshot = await admit(context, 'identity', async (mode, material) => checkMcpServerCatalogAccountMode(context, mode,
+                await loadMcpServerCatalogV1({ mode, material, signal,
+                    readRow: () => readMcpServerCatalogRowInContext(context, signal) })));
+        } catch (error) {
+            throw new McpServerCatalogOperationError(classifyMcpServerCatalogReadFailure(error, signal).reason, error);
+        }
     }
     if (snapshot.status !== 'ready' || snapshot.authority !== 'active' || snapshot.revision === 'absent') {
         throw new McpServerCatalogOperationError(snapshot.status === 'unavailable' ? snapshot.reason : 'authority-not-confirmed');

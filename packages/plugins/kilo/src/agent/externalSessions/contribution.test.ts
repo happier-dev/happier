@@ -141,6 +141,6 @@ describe('registered Kilo JSON history', () => {
     expect(await f.reader.listCandidates({ ...f.request, searchTarget: 'content', searchTerm: 'body-only' }))
       .toMatchObject({ ok: true, value: { candidates: [], contentCoverage: 'partial' } });
     expect(await f.reader.readAfterTranscript({ ...f.request, remoteSessionId: 'ses_fixture', cursor: initial.value.tailCursor! }))
-      .toMatchObject({ ok: true, value: { outcome: 'read_failed' } });
+      .toMatchObject({ ok: true, value: { outcome: 'read_failed', diagnostics: [{ code: 'unsupported_record', severity: 'required' }] } });
   });
 });

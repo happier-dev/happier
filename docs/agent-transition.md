@@ -1,7 +1,13 @@
 # Same-Session Agent transition
 
 One Happier Session keeps its identity and transcript while the Agent running it is replaced. The
-product name is **Continue with another Agent**; the machine RPC is `session.agentTransition`.
+product name is **Continue with another Agent**. In current 0.3 development source, mutation enters
+through the admitted `session.agent.transition` Account Action; the raw `session.agentTransition`
+machine mutation is retired. Inspection and brief preview retain read-only Machine RPC transport.
+The admitted transition also carries its source Stop's metadata retirement: the server accepts
+the same owner-tuple PATCH as standalone Stop, bound to the transition's exact Session. Inspection
+cannot use that mutation phase, and the existing metadata writer retains content and owner access
+admission.
 
 > **Release status.** Unreleased. This exists in the current development source of `dev` and
 > `../0.2`. Do not describe it as available in a
@@ -24,23 +30,81 @@ Adjacent concepts with their own owners:
 | Session handoff | the owning Machine | `apps/cli/src/session/handoff/**` |
 | Model selection | the model on the current Agent | `docs/providers.md` |
 
+An armed Agent, model or source continuation is a submit intent even with a blank composer.
+The composer controller supplies the localized `common.continue` prompt through
+`resolveSessionComposerSend` when no authored text, attachment or review comment exists.
+The original draft remains the compare-clear snapshot, and transition retries retain their
+first resolved input. Active dictation keeps its finish/cancel action until it settles.
+
+In current development source, the start-only title preference belongs to the Happier Session,
+not each fresh Agent conversation. The shared Protocol title-guidance owner omits initial naming
+instructions when Session metadata already has a usable title or legacy name. Native Agent title
+initialization uses the same title-presence reader through the canonical `display.title` binding.
+Explicit rename tools and ongoing title guidance remain available; created-as-Bot Sessions retain
+their conditional persona-name policy.
+
 ## Wire contract
 
-`packages/protocol/src/sessions/agentTransition.ts` is the single owner. Methods are declared in
-`packages/protocol/src/rpc/methods.ts`: `session.agentTransition` and
-`session.continuation.inspect`.
+In 0.3 development, selecting an Agent in the composer enters
+`session.draft.agent.set` with an exact Session composer reference. Agents and MCP
+use the same Action to arm the next message; `session.draft.model.set` edits an
+already armed choice. The mounted continuation picker owns eligibility and the
+Session draft write. Explicit Action demand awaits the inspection owner's exact
+selection without opening the picker. An unavailable inspection or stale Account
+scope leaves the choice unarmed. Sending later enters `session.agent.transition`.
 
-The request is strict: `{ v: 1, sessionId, expectedCurrentAgentId, selection, input }`. `selection`
-carries `agentId` plus optional `modelId`, `providerConnectionId`, `acpSessionModeId` and
-`sessionConfigOptionOverrides`, and a `superRefine` requires `modelId` whenever
-`providerConnectionId` is set. `input` extends the ordinary user-message send request with a
-**required** `localId` — the caller's message is part of the operation, not a follow-up.
+The cutover HTTP serializer keeps `legacy_v0` requests compatible with the moving
+0.2 server: it omits `usageTimingV1` from both the current view and divider, whose
+0.2 request objects reject unknown fields. Missing timing remains unknown to Usage.
+Envelope-layout requests retain timing through their existing owner patch and
+divider. This development compatibility path uses the existing layout discriminator;
+it adds no server feature bit or retry after a 400 response.
+
+`packages/protocol/src/sessions/agentTransition.ts` owns the request and coordinator result.
+`packages/protocol/src/actions/sessionAgentTransitionActionFamily.ts` declares the mutation Action.
+Its input uses the request below without `v`. The composer operation invokes the real UI Action
+executor, which selects the Session Machine and admits requester custody before daemon execution.
+In 0.3 development, picker inspection uses the read-only `session.continuation.inspect`
+Action without switch approval. It accepts either `selection` or `selections`; a batch
+returns ordered inspection queries through one Machine batch RPC. The hosting adapter
+retains `session.read` authorization and the existing single-target fallback for older
+daemons. Inspection never grants transition authority or decides eligibility in the UI.
+Action failures retain their typed owner code and use the existing Action failure presenter in the
+composer banner. Known refusals preserve the prompt and arm; the canonical Action unknown-outcome
+classification still blocks resend until reconciliation. No raw-RPC fallback is attempted.
+The daemon's input-permission capability follows its installed Account Action executor; it does
+not depend on the retired raw mutation handler. Session-process registration does not offer it.
+The transition uses that executor's effective `sessionStop` effect with `lifecycle_control` intent.
+An admitted requester therefore reaches the same native Stop owner as standalone Stop, without
+another raw Stop RPC to its own Machine or another Action admission. The Stop owner's existing
+confirmation predicate still decides when cutover may proceed; transition does not author an explicit-Stop hold.
+
+The request is strict: `{ v: 1, sessionId, expectedCurrentAgentId, selection, input? }`. `selection`
+carries `agentId` plus optional canonical `modelSelection`, `acpSessionModeId` and
+`sessionConfigOptionOverrides`. Current 0.3 development retains the exact V1/V2 model ref through
+armed draft persistence, inspection and cutover. Team refs keep their resource revision and delivery
+choice; cutover uses the existing V2 intent writer and Team slot-binding owner. Retained flat
+`modelId`/`providerConnectionId` inputs remain readable, requiring a model whenever a connection is
+set. Older strict readers reject the canonical field rather than silently dropping its source.
+`input` extends the ordinary user-message send request with a
+**required** `localId` when present. Ordinary composer continuations retain that exact first input.
+In unreleased 0.3, the [existing-Session planner](#existing-session-field-application)
+omits `input` from bulk Compose transitions. The coordinator stops the source and commits the target
+selection and divider without admitting a message or starting an empty runtime. If the person
+submitted text, the planner schedules delivery as a later `session.message.send` stage for that
+same Session. An input-free transition uses the admitted Action request id as its correlation
+identity. Retrying that cutover under the same id reconciles its existing divider. A transition with
+input uses the submitted message's `localId`.
+
+This settings-only form requires matching 0.3 Protocol and daemon readers. The prospective 0.2
+frontier still requires input on its raw transition RPC and does not expose the admitted
+`session.agent.transition` Account Action; the new flow does not add a raw-RPC fallback.
 
 The result union discriminates on `type` and has four arms:
 
 | Arm | Shape | Meaning |
 |---|---|---|
-| `accepted` | `{ localId }` | Cutover committed, divider appended, input admitted. |
+| `accepted` | `{ localId }` | Cutover committed and divider appended; input admitted when supplied. Without input, `localId` is the admitted Action request id. |
 | `rejected` | `{ code, sourceEffect: 'none' }` | Nothing happened. Codes: `unsupported_operation`, `forbidden`, `same_target`, `stale_selection`, `target_unavailable`, `source_not_idle`, `source_stop_failed`. |
 | `partially_applied` | `{ localId, applied, code }` | A definite partial effect. `applied: 'source_stopped'` (source confirmed stopped, nothing committed; codes `context_unavailable`, `cutover_conflict`) or `applied: 'current_view_committed'` (the Session **is** the target; codes `divider_unavailable`, `target_start_failed`, `input_admission_failed`, `input_rejected`). |
 | `outcome_unknown` | `{ localId }` | Genuinely indeterminate. Deliberately carries **no code**. |
@@ -63,17 +127,19 @@ protected-file read plus a `stat()` per offered target on every picker open.
 ## Configured ACP continuation
 
 The daemon and current-view producers below are implemented in development source.
-The configured picker/currentness projection remains incomplete on this line: its
-owner tests are blocked before dispatch by the canonical Protocol preparation gate.
-This section does not establish a usable configured continuation UI.
+In 0.3 development, Bulk Compose uses the definition ID for both the requested and
+expected current engine. Reselecting every recipient's current engine retains its
+settings and sends without a transition. The picker disables switches whose ID
+cannot be represented by the existing transition request.
 
 Configured targets use the existing open `agentId`, `acp:<backendId>`, on the request,
 inspection batch, armed draft, preview, and divider. Two configurations of the same executable
 remain distinct targets. There is no additional wire identity or configured-only RPC on this line.
 
 `resolveSessionContinuationTargetAgent` is the shared inspection/mutation owner. For a configured
-ID it resolves the exact Account definition through the existing configured ACP engine owner,
-including launch-environment materialization, before stopping the source. Bundled targets retain
+ID it resolves the exact definition from the current Account catalog row through the existing
+configured ACP engine owner, including launch-environment materialization, before stopping the
+source. Bundled targets retain
 catalog Sessions-surface inspection. Loading the configured engine is confined to that branch:
 bundled inspection does not activate the configured runtime composition path.
 
@@ -100,7 +166,8 @@ requested ID and preserves the ordinary current-view-committed recovery result.
 `packages/protocol/src/sessions/agentTransitionDivider.ts` owns the whole shape.
 
 - Reserved localId prefix `agent-transition:`; the divider's id is
-  `agent-transition:<submittedLocalId>`, which makes the operation idempotent by construction.
+  `agent-transition:<correlationId>`, using the input's `localId` when present or the admitted
+  Action request id for settings-only cutover, which makes the operation idempotent by construction.
 - Sidecar key `sessionAgentTransitionV1`, strict
   `{ v: 1, fromAgentId, toAgentId, sourceCutoffSeqInclusive }`.
 - `sourceCutoffSeqInclusive` is **required**. It is the transcript-visible input to the bounded
@@ -154,6 +221,12 @@ server owner. It does two things in sequence, not one:
    transaction: neither the target view nor the witness commits (`400`, `effect: none`).
 2. the divider, appended through the canonical message owner `createSessionMessage` as an ordered
    idempotent write.
+
+Current development source also clears the departed Agent's current turn and runtime-issue
+projection in that transaction, advancing the previous observation timestamp in the runner's
+clock domain. The canonical current-view publisher carries that clear in the same event as the
+target metadata for both layouts. Historical turn rows retain their failures; late historical
+bookkeeping cannot restore them as current. An exact retry leaves the target's new state intact.
 
 The split is deliberate and must not be "fixed" by writing the divider inside the transaction.
 `writeSessionTranscriptMessageInTx` already exists with two in-transaction callers, so the argument
@@ -266,8 +339,9 @@ fix is at the stop owner, not a machine guess in the coordinator.
    stored default through the one spawn-defaulting owner (a durable Team default that no longer
    resolves on the Home is `target_unavailable`, never a silent native launch), idle wait
    (`source_not_idle`).
-2. **Quiesce and stop.** The input fence is taken *before* the request, so every pre-stop exit
-   reopens it. Then `requestSessionStop`.
+2. **Quiesce and stop.** A live source takes an input fence before `requestSessionStop` and
+   reopens that fence on a pre-stop exit. An inactive source goes directly to the same stop
+   owner after the pre-stop read confirms it is still inactive.
 3. **Context.** Native eligibility is resolved before the brief; the bounded activation brief is
    built; `unavailable` is `partially_applied / source_stopped / context_unavailable`. An empty
    source is `available` with a `null` seed — collapsing it into `unavailable` stopped a fresh
@@ -275,7 +349,8 @@ fix is at the stop owner, not a machine guess in the coordinator.
 4. **Cutover.** Seal the target current view, call the server owner with the target's Team slot
    bindings the defaults owner resolved in preflight, retry a `version-mismatch` exactly once by
    refetch-and-rebuild; a second loss is `cutover_conflict`.
-5. **Custody, then activation.**
+5. **Custody, then activation when input is present.** Settings-only cutover settles after
+   clearing any admission fence. A transition request with input proceeds to custody and activation.
 
 ### "Confirmed stop" has an exact meaning
 
@@ -359,8 +434,8 @@ The brief is built by the existing replay owner: `resolveReplaySeedDraft` →
 in a window where the source is already stopped and the user is waiting.
 
 The current development Replay budget owner derives the writable preference minimum from the
-Session-reference dispatch reservation plus the smallest complete structural seed and one transcript
-line. The renderer consumes those same structural literals. Stored preferences below that minimum
+smallest complete structural seed and one transcript line. The renderer consumes those same
+structural literals; it reserves no guessed amount for future references. Stored preferences below that minimum
 read as the default; retained positive integer wire hints remain readable. No provider-sized ceiling
 is inferred. The transition composes its seed using the Account's
 `sessionReplayMaxSeedChars`, falling back to `configuration.replaySeedMaxChars` when no usable Account
@@ -370,11 +445,16 @@ budget is available; unlike fork, its request carries no `maxSeedChars` override
 The machine's operator cap remains authoritative at dispatch:
 `configuration.replaySeedMaxChars`, from `HAPPIER_REPLAY_MAX_SEED_CHARS` (default 120 000). Its configured
 usable integer is kept unchanged; an undersized operator setting uses the default. The seed's own
-framing and the Happier Session-reference block
+framing and the required current-input context frame
 count inside the **same** total; `fitHappierReplaySeedWithinTotalBudget` refits a sealed seed to the cap
-in force at dispatch. The reference block is never truncated, the transcript tail gives way, and an
-empty dispatch fit leaves the seed unsettled for the next dispatch. During composition, a nonempty
-source whose actual frame and reservation cannot fit returns `unavailable` with the typed
+in force at dispatch. Final dispatch and replay fitting share the same context renderer, including
+references, selected typed evidence, browser context, provenance and review notes. This is the
+existing replay operation's budget, not a mention or model-context ceiling: required current context
+is never truncated or refused to satisfy it. The transcript tail gives way; if no seed fits, current
+input still dispatches intact and the seed remains unsettled for the next dispatch. Without a
+selected-model context-window contract at its canonical owner, the Provider's own limit and error
+apply. During composition, a nonempty
+source whose structural frame and transcript cannot fit returns `unavailable` with the typed
 `seed_budget_too_small` reason, which the spawn recipe reports as a budget refusal; only a genuinely
 empty source returns `no_source_dialog`. No fixed minimum can establish feasibility for every frame
 and reservation.
@@ -383,20 +463,16 @@ The strict owner-metadata envelope carries the sealed seed without a separate `s
 The containing ciphertext and HTTP request admissions still apply; neither Account mode nor key
 ownership changes. These are development source contracts, not released or loaded-daemon certification.
 
-That total is counted in **UTF-16 code units**, and `packages/agents/.../happierReplayPrompt.ts` owns
-the unit: every length it measures and every slice it takes is `String.prototype.length`. The
-reservation `HAPPIER_REPLAY_SEED_DISPATCH_RESERVED_CHARS` is therefore equal to the reference block's
-bound only because the block's renderer enforces that bound in the same unit. The mention domain
-around it counts code points, so this is the one place the two meet: bounded in code points, a
-Session titled with emoji could render a block inside its own bound that still cost up to twice what
-was reserved, and the refit below — designed to be a no-op — would delete transcript the seed was
-entitled to. UTF-16 length dominates code-point length, so the stricter unit satisfies both
-contracts. The shared reference projection reports its bounded portion with
-`String.prototype.length`, keeping it in the reservation's unit.
+That replay total is counted in **UTF-16 code units**, and
+`packages/agents/.../happierReplayPrompt.ts` owns the unit: every length it measures and every slice
+it takes is `String.prototype.length`. Dispatch measures the actual rendered required context in
+that same unit, including its separator. There is no fixed reference reservation or separate
+reference-character charge. The former 2,000-character mention caps and their derived reservation
+were removed under the owner's 2026-11-10 correction and the standing no-invented-limits ruling;
+the cited D-27 concerned Claude UI synchronization, not mention context.
 
-That refit can still genuinely bite, and after the unit was settled that is the ONLY way it does: the
-seed is built against the budget of whichever ingress sealed it and fitted against the dispatching
-daemon's. A fork or UI `maxSeedChars` may be larger than this daemon's `replaySeedMaxChars`, and
+Refitting can give transcript space to the actual current context or to a smaller dispatching
+daemon budget. A fork or UI `maxSeedChars` may be larger than this daemon's `replaySeedMaxChars`, and
 because a sealed seed retires only on provider acceptance it also outlives a daemon restart — so an
 operator who lowers `HAPPIER_REPLAY_MAX_SEED_CHARS` makes the next dispatch of an already-sealed seed
 give way to the new, smaller total. That is the guard working rather than a defect: obeying the cap
@@ -487,8 +563,10 @@ Pending owner whether that exact row reached provider-accepted resolution. Accep
 lost retirement; rejected, blocked or still-owed leaves the seed live for the next dispatch; an
 unreadable durable status withholds the seed for that one input rather than guessing either way.
 This is not a second acceptance fact: the association records only where the seed went, and
-`readDurableProviderInputAcceptanceV1` derives the outcome from the committed transcript row and the
-server's own pending projection. An input that is accepted after the dispatch-time refit dropped the
+`readDurableProviderInputAcceptanceV1` reads the exact transcript message's explicit
+`provider_accepted` delivery resolution and the server's Pending projection. Host admission
+already publishes the user row; that row's presence or a `manual_handled` resolution does
+not establish native acceptance. An input that is accepted after the dispatch-time refit dropped the
 seed releases the association first, so that acceptance cannot retire a seed it never carried.
 
 While a retirement keeps failing, no further provider input is admitted. The park wakes on queue
@@ -565,6 +643,22 @@ Two dedupe owners for one concept caused the id/path pair to be dead on arrival 
 same-id republish carrying the path before the pair-aware subscriber ran. Both owners now dedupe on
 the pair. It is proven for the SDK launch mode only and has no live evidence.
 
+### Connected-account continuity
+
+Once you arm another Agent, the composer account picker chooses the destination
+login. The engine picker uses that choice for model and configuration discovery.
+The daemon admits an explicit connected login through the usual credential owner
+before stopping the source. A definite refusal leaves the composer and chosen
+login editable.
+
+A departure records the effective connected profile and local materialization
+identity alongside the conversation. On return, the native-return owner uses the
+same conversation and home only when the resolved destination bindings name
+those profiles. A different profile, a pool whose member is unresolved, or an
+older record without connected-account evidence uses a fresh conversation with
+the full bounded replay. The stored reader accepts the bundled service keys
+written by 0.2 and normalizes them to their qualified 0.3 keys.
+
 ### The delta boundary
 
 The record also carries `departureSeqInclusive`: the transcript head the Agent had already seen when
@@ -638,6 +732,20 @@ the existing Agent detail. The canonical destination decision precedes source bu
 an eligible armed destination bypasses that source-runtime choice. Other routes retain their existing
 preflight and refusal policies.
 
+The picker's `resolveSessionAgentContinuationEligibility` preserves checking and indeterminate
+inspection states separately from a positive refusal. Failed reads and an unavailable inspection
+operation keep candidate Agents visible and disabled across closing and reopening; their reason
+is supplied on the row as well as in its detail data. Only an established refusal can settle a
+target as unavailable. Later feature/catalog readiness can reveal alternatives in an already-open
+picker. These presentation states never authorize a transition; only an eligible target can arm one.
+
+Online Machine presence and `METHOD_NOT_AVAILABLE` do not establish a CLI version mismatch:
+RPC discovery can fail independently. The shared Protocol presentation owner reports an
+inconclusive check rather than recommending an update. Closing the picker releases inconclusive
+inspection answers, so reopening explicitly retries them; settled positive answers and refusals
+are retained. The selected Agent's routing hint also distinguishes a failed read from an answered
+unavailable order and explains its existing close/reopen retry. Neither path polls.
+
 Target auth is a read-only preview of the configured Account purpose defaults, resolved through
 `resolveAgentConnectedAccountPurposeDefaults` and projected with the existing binding owner. Requested
 profile, group and Team resource identity is preserved when unavailable. Team preview readiness uses
@@ -659,6 +767,10 @@ wire input remains frozen on retries; this does not promise frozen effective per
 admission path. The released `cli-v0.2.14` contract and the coordinator's post-stop metadata-sealing
 test establish this compatibility boundary.
 
+A definitive transition refusal with `sourceEffect: 'none'` releases the matching issued submission.
+The person can edit the draft and the armed choice and try again. An uncertain outcome retains the
+issued snapshot for reconciliation.
+
 Supporting CLI admission honors the explicit canonical input intent after cutover. Once canonical
 input custody is observed, `Sync.publishNextPromptPermissionModeAfterAdmission` applies the existing
 `next_prompt` publication policy shared with ordinary sends. It publishes the admitted frozen intent
@@ -667,23 +779,45 @@ newer different local selection stays pending. The existing metadata writer rech
 acquiring and publishing the owner tuple; best-effort publication does not delay arm cleanup or turn
 an already admitted message into a rejection.
 
+### Existing-Session field application
+
+In unreleased 0.3, Protocol owns the field-application map in
+`existingSessionFieldApplication.ts`. It describes whether a field travels
+with the message, through a settings Action or through a same-Session
+transition, and identifies fields available only for new Sessions. Workflow
+reuse applies its own policy to the shared map and input builders.
+
+`planExistingSessionChanges` turns pending edits into ordered stages grouped
+by Action and operands. Bulk Compose keeps other pending fields when the Agent
+choice changes. The Skills/MCP preview uses each recipient's effective Agent,
+including a staged Agent switch. Capability edits run after the transition stage,
+carry one Skill or MCP server item per Action and preserve other overrides. Bulk Compose applies staged permission
+through its settings Action even when the draft is empty. An Agent switch
+carries the staged model in the transition selection. A target that keeps its
+Agent gets the staged model through the model Action. Message delivery runs
+after the settings stages. A target that fails a stage or has a non-accepted
+transition is filtered out of later stages. The planner returns intent and
+skipped targets. Retry plans the submitted intent again for only the failed
+addresses, using current target facts so a completed Agent switch is recognized.
+The [Action executor](actions.md) owns admission and effects. Bulk Compose
+submits through its own-UI confirmed path. Send supplies confirmation, and any
+required UI confirmation stays inline without creating an approval Artifact.
+
 ## Compatibility
 
-**New client against an old daemon.** `session.agentTransition` is rejected with
-`RPC_ERROR_CODES.METHOD_NOT_AVAILABLE`, which the client op maps to the operation-scoped arm
-`rejected('unsupported_operation')` with `sourceEffect: 'none'`. Inspection maps the same code to
-`reason: 'operation_unavailable'`, and
-`resolveSessionContinuationUnavailablePresentationV1` disambiguates old-daemon from offline using
-Machine presence (`update_cli` / `machine_offline` / `update_or_reconnect`). The connection is never
-failed wholesale; only this operation degrades. **Every other transport failure, and any unparseable
-response, is `outcome_unknown` — never a rejection.**
+**Current 0.3 client.** Switching requires the admitted Account Action transport. A known Action
+refusal is presented with the Action owner's reason rather than flattened into an unknown cutover.
+Lost acknowledgement follows `isActionOutcomeUnknownErrorCodeV1`; it does not promise an untouched
+source. The older raw mutation transport is not retried. Read-only inspection still maps
+`RPC_ERROR_CODES.METHOD_NOT_AVAILABLE` to `operation_unavailable`, with Machine presence supplying
+the existing update/reconnect presentation.
 
 **Old client against a new daemon/server.** Unchanged: the divider rides the shipped passthrough
 event arm, and no existing fork/spawn/message vector changed shape.
 
-**No intermediate-shape compatibility.** Nothing of this feature is in any released build —
-`git grep sessionAgentTransitionV1` is empty at `cli-stable`, `cli-preview`, `server-stable` and
-`ui-web-stable` — so shapes written only by an intermediate development build are not obligations.
+**No intermediate-shape compatibility.** Transition registration shipped in `cli-v0.2.14`.
+Its released wire contracts remain compatibility obligations; shapes written only by an
+unreleased intermediate development build are not obligations.
 The divider's `sourceCutoffSeqInclusive` is therefore required rather than optional, and there is no
 "this divider recorded no bound" reader state. Do not reintroduce one.
 

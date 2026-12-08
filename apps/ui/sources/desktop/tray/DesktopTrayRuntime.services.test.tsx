@@ -246,4 +246,42 @@ describe('DesktopTrayRuntime — this computer\'s services (R16 c)', () => {
             storage.setState(previous, true);
         }
     });
+
+    it('suppresses redundant desktop_set_tray_state IPC pushes across unchanged status refreshes and pushes once on real change', async () => {
+        const screen = await mountTray();
+        try {
+            const pushesAfterMount = host.trayStates.length;
+            const readsAfterMount = bridge.statusReads;
+
+            // Ten tray refresh requests whose daemon status payload is semantically identical must
+            // not rebuild the native OS tray menu over IPC.
+            for (let i = 0; i < 10; i += 1) {
+                await act(async () => {
+                    host.listeners.get('desktop_tray_refresh_requested')?.(null);
+                });
+                await vi.waitFor(() => expect(bridge.statusReads).toBe(readsAfterMount + i + 1));
+            }
+            await act(async () => { for (let i = 0; i < 5; i += 1) await Promise.resolve(); });
+            expect(host.trayStates.length).toBe(pushesAfterMount);
+
+            // A real service state change pushes exactly once.
+            bridge.statusData = {
+                ...bridge.statusData,
+                serviceRows: [
+                    row('https://home.example.test', { serviceTargetMode: 'default-following' }),
+                    row('https://work.example.test', { state: 'connected', actions: ['restart', 'stop'] }),
+                ],
+            };
+            await act(async () => {
+                host.listeners.get('desktop_background_services_changed')?.(null);
+            });
+            await vi.waitFor(() => expect(host.trayStates.length).toBe(pushesAfterMount + 1));
+            expect(host.trayStates.at(-1)?.services.rows[1]).toMatchObject({
+                relayUrl: 'https://work.example.test',
+                state: 'connected',
+            });
+        } finally {
+            await act(async () => screen.tree.unmount());
+        }
+    });
 });

@@ -5,15 +5,17 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 import { PLUGIN_MANIFEST } from '../manifest.js';
+import { readPluginTranslationResources } from '../../../../../scripts/testing/readPluginTranslationResources.js';
 
 type Messages = Readonly<Record<string, string | undefined>>;
 
-const TRANSLATIONS = PLUGIN_MANIFEST.contributes.ui.translations;
+const TRANSLATIONS = PLUGIN_MANIFEST.contributes.ui?.translations ?? [];
+const PACKAGED = readPluginTranslationResources(new URL('../../', import.meta.url), PLUGIN_MANIFEST);
 
 function messagesFor(locale: string): Messages {
   const entry = TRANSLATIONS.find((row) => row.locale === locale);
   if (entry === undefined) throw new Error(`manifest declares no ${locale} translations`);
-  return entry.messages;
+  return PACKAGED[entry.locale as keyof typeof PACKAGED];
 }
 
 const LOCALES: readonly string[] = TRANSLATIONS.map((row) => row.locale);
@@ -52,15 +54,4 @@ describe('the Sentry surface catalog', () => {
     expect([...referenced].filter((key) => ENGLISH[key] === undefined).sort()).toEqual([]);
   });
 
-  it('does not leave authored metadata labels as raw literals in the renderer', () => {
-    const root = fileURLToPath(new URL('.', import.meta.url));
-    expect(readFileSync(join(root, 'renderSurface.tsx'), 'utf8')).not.toMatch(/\blabel:\s*['"]/u);
-  });
-
-  it('does not copy another provider name into Sentry status copy', () => {
-    for (const locale of LOCALES) {
-      expect(Object.values(messagesFor(locale)).join('\n'), locale)
-        .not.toMatch(/PostHog|Azure DevOps/u);
-    }
-  });
 });

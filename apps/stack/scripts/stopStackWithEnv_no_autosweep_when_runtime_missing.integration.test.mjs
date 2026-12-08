@@ -1,3 +1,4 @@
+import { sanitizeStackTestRunnerEnv } from './utils/test/test_env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
@@ -61,7 +62,7 @@ test('stopStackWithEnv does not auto-sweep when autoSweep=false and stack.runtim
 
   owned = spawnOwnedSleep({
     env: {
-      ...process.env,
+      ...sanitizeStackTestRunnerEnv(process.env),
       HAPPIER_STACK_STACK: stackName,
       HAPPIER_STACK_ENV_FILE: envPath,
     },
@@ -74,7 +75,7 @@ test('stopStackWithEnv does not auto-sweep when autoSweep=false and stack.runtim
     stackName,
     baseDir,
     env: {
-      ...process.env,
+      ...sanitizeStackTestRunnerEnv(process.env),
       HAPPIER_STACK_STACK: stackName,
       HAPPIER_STACK_ENV_FILE: envPath,
       HAPPIER_STACK_REPO_DIR: repoDir,

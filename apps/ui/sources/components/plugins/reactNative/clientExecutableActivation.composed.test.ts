@@ -1,17 +1,21 @@
-import { afterEach, expect, it, vi } from 'vitest';
-import { PluginContributesV2Schema } from '@happier-dev/protocol';
-import type { PluginClientApi } from '@happier-dev/plugin-sdk';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { createMachineFixture, createPlainMachineReadHttpResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { pluginArtifactTransferDaemonState } from '@/dev/testkit/harness/pluginArtifactTransferBoundary';
+import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { PluginContributesV2Schema } from '@happier-dev/protocol/plugins/contributions/v2';
 import { EMPTY_PLUGIN_UI_PROJECTION, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import { PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY } from '@/sync/domains/plugins/ui/projectionUnion';
 import { createPluginAccountAvailabilityReaderStore } from '@/sync/domains/plugins/availability/reader';
 import { BUNDLED_PLUGIN_UI_APP_ARTIFACTS } from '@/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { reconcileProjectedPluginUiClientExecutables, retainProjectedPluginUiClientExecutables } from './clientExecutableActivation';
+import { reconcileProjectedPluginUiClientExecutables } from './clientExecutableActivation';
 import { createPluginUiExecutableModuleHost } from './executableModuleHost';
 import { getPluginUiClientExecutableComposition } from './clientExecutableContributions';
 import { resolveProjectedPluginUiClientExecutables } from './clientExecutableProjection';
 import { createPluginUiCommonJsLoaderBackend } from './commonJsLoaderBackend';
 import { encodeBase64 } from '@/encryption/base64';
+import { log } from '@/log';
 import { PluginReleaseFactsV1Schema, PluginMachineMaterializationV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { DaemonPluginUiArtifactBytesReadRequestSchema, DaemonPluginUiArtifactBytesReadResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
@@ -20,19 +24,32 @@ const rpcIo = vi.hoisted(() => ({ request: vi.fn<(input: Readonly<{
     machineId: string; serverId?: string | null; method: string; payload: unknown;
 }>) => Promise<unknown>>(async () => ({ ok: false, code: 'artifact_unavailable', diagnostics: [] })) }));
 
+vi.mock('socket.io-client', async importOriginal => {
+    const { createSocketIoClientBoundary } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+    return createSocketIoClientBoundary(importOriginal);
+});
+
+// Each target co-declares a drop target, which consumers read synchronously,
+// so these targets keep eager complete-set preparation (Action-only targets load on first use).
+function executableBytes(id: number): Uint8Array {
+    return new TextEncoder().encode(`exports.activate = api => { api.actions.register('${id === 3 ? 'peer' : 'run'}', async () => 'acme.concurrent-${id}');
+        api.dropTargets.register('${id === 3 ? 'peer-drop' : 'drop'}', { resolve: () => ({ status: 'refused', reason: { code: 'fixture', message: 'fixture' } }) }); };`);
+}
+
 // Only packaged inventory and asset IO are replaced. Projection, Availability,
 // verification, cache materialization and complete-set registration stay real.
 vi.mock('@/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts', async () => {
     const { computePluginUiArtifactFileSetSha256DigestV1, computePluginUiArtifactSha256DigestV1,
         PluginUiArtifactsManifestEntryV2Schema } = await import('@happier-dev/protocol/plugins/ui');
-    return { BUNDLED_PLUGIN_BRAND_MARKS: [], BUNDLED_PLUGIN_UI_APP_DECLARATIONS: [], BUNDLED_PLUGIN_UI_APP_ARTIFACTS: [1, 2].map(id => {
-        const bytes = new TextEncoder().encode(`// target ${id}`);
-        const entry = 'react-native/action/entry.cjs.bundle';
+    return { BUNDLED_PLUGIN_BRAND_MARKS: [], BUNDLED_PLUGIN_UI_APP_DECLARATIONS: [], BUNDLED_PLUGIN_UI_APP_ARTIFACTS: [1, 2, 3].map(id => {
+        const bytes = executableBytes(id);
+        const artifactId = id === 3 ? 'peer' : 'action';
+        const entry = `react-native/${artifactId}/entry.cjs.bundle`;
         const digest = computePluginUiArtifactFileSetSha256DigestV1([{ relativePath: entry, bytes }]);
-        const artifactGraph = PluginUiArtifactsManifestEntryV2Schema.parse({ artifactId: 'action', tier: 'reactNative', entry,
+        const artifactGraph = PluginUiArtifactsManifestEntryV2Schema.parse({ artifactId, tier: 'reactNative', entry,
             files: [{ relativePath: entry, digest: computePluginUiArtifactSha256DigestV1(bytes), byteSize: bytes.byteLength }],
             digest, builtWith: { bundler: 'esbuild', version: '0.27.2' }, executable: { exports: ['activate'] }, hostUiApiRange: '^1.0.0' });
-        return { pluginId: `acme.concurrent-${id}`, artifactId: 'action', tier: 'reactNative', digest, releaseVersion: '1.0.0',
+        return { pluginId: `acme.concurrent-${id === 3 ? 1 : id}`, artifactId, tier: 'reactNative', digest, releaseVersion: '1.0.0',
             artifactGraph, files: [{ relativePath: entry, asset: id }] };
     }) };
 });
@@ -46,7 +63,12 @@ vi.mock('expo-file-system', () => ({ File: class {
 } }));
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () => {
     const { createServerScopedMachineRpcBoundaryMock } = await import('@/dev/testkit/mocks/serverScopedRpc');
-    return createServerScopedMachineRpcBoundaryMock(rpcIo.request);
+    const { createPluginArtifactTransferBoundary } = await import('@/dev/testkit/harness/pluginArtifactTransferBoundary');
+    const artifacts = createPluginArtifactTransferBoundary(input => rpcIo.request(input));
+    return createServerScopedMachineRpcBoundaryMock(input => {
+        if (artifacts.handles(input.method)) return artifacts.request(input);
+        throw new Error(`Unexpected executable Artifact RPC: ${input.method}`);
+    });
 });
 
 // Compile the maintained external author fixture once during collection. Its
@@ -65,7 +87,7 @@ const authoredAccountArtifact = await (async () => {
     const packages = await readWorkspacePackages(root);
     const compiled = await compileUniversalPluginUiCommonJs({ projectRoot,
         entryPath: resolve(projectRoot, packageJson.exports['./happier-plugin-ui/account-runtime']!),
-        artifactId: 'account-runtime', requestedExports: ['activate'], exportConditions: ['happier-source'],
+        artifactId: 'account-runtime', requestedExports: ['activateAccount'], exportConditions: ['happier-source'],
         resolveSourceImport: specifier => packages.has(packageNameOfSpecifier(specifier))
             ? resolveWorkspaceSource(packages, specifier, { conditions: ['react-native', 'browser'] }) : undefined,
     });
@@ -76,7 +98,7 @@ const authoredAccountArtifact = await (async () => {
     return { manifest, graph, bytes: compiled.bytes };
 })();
 
-function fixture() {
+function fixture(includePeer = false) {
     let current = true;
     const listeners = new Set<() => void>();
     const lifetime: ActiveServerAccountScopeLifetime = {
@@ -89,10 +111,14 @@ function fixture() {
     let installedPackagesById: PluginUiProjectionModel['installedPackagesById'] = {};
     let actionsById: PluginUiProjectionModel['actionsById'] = {};
     let reactNativeBundlesById: PluginUiProjectionModel['reactNativeBundlesById'] = {};
+    let dropTargetsById: PluginUiProjectionModel['dropTargetsById'] = {};
     for (const artifact of BUNDLED_PLUGIN_UI_APP_ARTIFACTS) {
+        if (artifact.artifactId === 'peer' && !includePeer) continue;
+        const actionId = artifact.artifactId === 'peer' ? 'peer' : 'run';
+        const dropId = artifact.artifactId === 'peer' ? 'peer-drop' : 'drop';
         const origin = { machineId: 'byte-supplier', serverId: lifetime.scope.serverId,
             interactionEnabled: true, phase: 'current' as const, executionOrigin: null };
-        const action = PluginContributesV2Schema.parse({ actions: [{ id: 'run', title: 'Run', scopes: ['session'],
+        const action = PluginContributesV2Schema.parse({ actions: [{ id: actionId, title: 'Run', scopes: ['session'],
             surfaces: ['ui'], placementBindings: ['detailsPanel'], dangerLevel: 'safe',
             execution: { target: 'client', client: { artifactId: artifact.artifactId, exportName: 'activate' }, platforms: ['web'] },
         }] }).actions[0]!;
@@ -100,31 +126,36 @@ function fixture() {
             id: artifact.pluginId, displayName: artifact.pluginId, version: '1.0.0', enabled: true,
             source: { kind: 'bundled', locator: artifact.pluginId },
         } };
-        actionsById = { ...actionsById, [`${artifact.pluginId}/run`]: {
+        actionsById = { ...actionsById, [`${artifact.pluginId}/${actionId}`]: {
             ...action, pluginId: artifact.pluginId, occurrenceId: `${artifact.pluginId}:current`, available: true,
             [PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY]: origin,
         } };
-        reactNativeBundlesById = { ...reactNativeBundlesById, [`reactNativeBundle:${artifact.pluginId}:run`]: {
-            id: `reactNativeBundle:${artifact.pluginId}:run`, pluginId: artifact.pluginId, contributionKind: 'reactNativeBundle',
-            contributionId: 'run', generatedOwnerKind: 'clientContribution', artifactGraph: artifact.artifactGraph,
-            executionOrigin: null, artifactSelectionOwner: 'daemonProjection',
-            runtime: { decision: { state: 'load' }, loadPolicy: { source: 'installedArtifact' }, cacheIdentity: { artifactDigest: artifact.digest } },
-            [PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY]: origin,
-        } };
+        const drop = PluginContributesV2Schema.parse({ dropTargets: [{ id: dropId, title: 'Drop', acceptedKinds: ['session'],
+            actions: [{ kind: 'host', actionId: 'session.open' }],
+            client: { artifactId: artifact.artifactId, exportName: 'activate' }, platforms: ['web'] }] }).dropTargets[0]!;
+        dropTargetsById = { ...dropTargetsById, [`${artifact.pluginId}/${dropId}`]: { id: `${artifact.pluginId}/${dropId}`,
+            pluginId: artifact.pluginId, pluginVersion: '1.0.0', occurrenceId: `${artifact.pluginId}:current`, definition: drop,
+            [PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY]: origin } };
+        for (const contributionId of [actionId, `dropTargets/${dropId}`]) {
+            reactNativeBundlesById = { ...reactNativeBundlesById, [`reactNativeBundle:${artifact.pluginId}:${contributionId}`]: {
+                id: `reactNativeBundle:${artifact.pluginId}:${contributionId}`, pluginId: artifact.pluginId, contributionKind: 'reactNativeBundle',
+                contributionId, generatedOwnerKind: 'clientContribution', artifactGraph: artifact.artifactGraph,
+                executionOrigin: null, artifactSelectionOwner: 'daemonProjection',
+                runtime: { decision: { state: 'load' }, loadPolicy: { source: 'installedArtifact' }, cacheIdentity: { artifactDigest: artifact.digest } },
+                [PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY]: origin,
+            } };
+        }
     }
     const model: PluginUiProjectionModel = { ...EMPTY_PLUGIN_UI_PROJECTION, generation: 1,
-        installedPackagesById, actionsById, reactNativeBundlesById };
+        installedPackagesById, actionsById, dropTargetsById, reactNativeBundlesById };
     const host = createPluginUiExecutableModuleHost();
-    const loaded: string[] = [];
     const input = { actionProjection: { projection: model }, platform: 'web' as const, executableHost: host,
-        reader: store.bind(lifetime.scope), accountLifetime: lifetime, loaderBackend: {
-            backendId: 'commonJs' as const, available: true,
-            loadInstalledBundle: async ({ identity }: { identity: { pluginId: string } }) => (api: PluginClientApi) => {
-                loaded.push(identity.pluginId);
-                api.actions.register('run', async () => identity.pluginId);
-            },
-        } };
-    return { input, loaded, composition: getPluginUiClientExecutableComposition(host), listeners,
+        reader: store.bind(lifetime.scope), accountLifetime: lifetime, loaderBackend: createPluginUiCommonJsLoaderBackend() };
+    const composition = getPluginUiClientExecutableComposition(host);
+    const targets = resolveProjectedPluginUiClientExecutables(input);
+    return { input, availability: store, get loaded() { return targets.filter(target => composition.read({ family: 'actions',
+        pluginId: target.pluginId, localId: target.cacheIdentity.artifactId === 'peer' ? 'peer' : 'run', occurrenceId: target.occurrenceId,
+        target: target.target, executionOrigin: target.executionOrigin })).map(target => target.pluginId); }, composition, listeners,
         retire: () => { current = false; for (const listener of [...listeners]) listener(); } };
 }
 
@@ -133,15 +164,34 @@ afterEach(() => {
     rpcIo.request.mockReset().mockImplementation(async () => ({ ok: false, code: 'artifact_unavailable', diagnostics: [] }));
 });
 
-it('registers a selected external Account release from its advertised byte supplier without a Machine execution target', async () => {
+it('admits unused Account callbacks without acquiring bytes and acquires once on the first Resource read', async () => {
     const { manifest, graph, bytes } = authoredAccountArtifact;
-    const scope = { serverId: 'account-byte-home', accountId: 'account-byte-owner' };
+    const connection = await restoreServerAccountForTest({ serverUrl: 'https://account-byte-home.test',
+        accountId: 'account-byte-owner', serverIdentityId: 'srv_account_byte_supplier',
+        configureSocket: configureConnectedServerSocketBoundary,
+        request: async (url, init) => {
+            const path = new URL(String(url)).pathname;
+            if (path === '/v1/features' || path === '/v1/features/authenticated') {
+                return Response.json(createRootLayoutFeaturesResponse({ features: {
+                    machines: { enabled: true, transfer: { enabled: true, directPeer: { enabled: false }, serverRouted: { enabled: false } } },
+                } }));
+            }
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+            return createPlainMachineReadHttpResponseFixture(path, init, 'account-byte-owner', { daemonState: pluginArtifactTransferDaemonState });
+        } });
+    onTestFinished(() => connection.dispose());
+    const scope = { serverId: connection.serverId, accountId: 'account-byte-owner' };
+    const { storage } = await import('@/sync/domains/state/storage');
+    storage.getState().applyMachines([createMachineFixture({ id: 'installed-byte-supplier', activeAt: Date.now(),
+        daemonState: pluginArtifactTransferDaemonState })], false, { sourceServerId: scope.serverId });
     let current = true;
     const cancellations = new Set<() => void>();
     const lifetime: ActiveServerAccountScopeLifetime = { scope, isCurrent: () => current,
         onRetire: cancel => { cancellations.add(cancel); return { dispose: () => { cancellations.delete(cancel); } }; } };
-    const slots = manifest.contributes.actions.flatMap(action => (['web', 'ios', 'android'] as const).map(platform => ({
-        contributionId: action.id, artifactId: graph.artifactId, tier: 'reactNative' as const, platform,
+    const contributionIds = [...manifest.contributes.actions.map(action => action.id), 'resources/personal-context'];
+    const slots = contributionIds.flatMap(contributionId => (['web', 'ios', 'android'] as const).map(platform => ({
+        contributionId, artifactId: graph.artifactId, tier: 'reactNative' as const, platform,
         artifactDigest: graph.digest, hostUiApiRange: graph.hostUiApiRange, artifactGraph: graph,
     })));
     const release = PluginReleaseFactsV1Schema.parse({ ref: { pluginId: manifest.id, version: manifest.version },
@@ -172,6 +222,7 @@ it('registers a selected external Account release from its advertised byte suppl
         files: graph.files.map(file => ({ ...file, bytesBase64: encodeBase64(bytes) })) });
     rpcIo.request.mockImplementation(async input => {
         expect(input.machineId).toBe(materialization.machineId);
+        expect(input.serverId).toBe(scope.serverId);
         const request = DaemonPluginUiArtifactBytesReadRequestSchema.parse(input.payload);
         expect(request.cacheIdentity.artifactDigest).toBe(graph.digest);
         return byteResponse;
@@ -181,14 +232,33 @@ it('registers a selected external Account release from its advertised byte suppl
     try {
         const attempts = await reconcileProjectedPluginUiClientExecutables({ actionProjection: { projection }, platform: 'web',
             accountLifetime: lifetime, reader, executableHost: host, loaderBackend: createPluginUiCommonJsLoaderBackend() });
-        expect(rpcIo.request).toHaveBeenCalled();
+        expect(rpcIo.request).not.toHaveBeenCalled();
         expect(attempts).toMatchObject([{ result: { ok: true } }]);
         for (const action of manifest.contributes.actions) {
             expect(composition.read({ family: 'actions', pluginId: manifest.id, localId: action.id,
                 occurrenceId: targets[0]!.occurrenceId, executionOrigin: null, target: targets[0]!.target }))
                 .toMatchObject({ authority: { kind: 'account' } });
         }
-        expect(rpcIo.request).toHaveBeenCalled();
+        expect(rpcIo.request).not.toHaveBeenCalled();
+        const resource = composition.read({ family: 'resources', pluginId: manifest.id, localId: 'personal-context',
+            occurrenceId: targets[0]!.occurrenceId, executionOrigin: null, target: targets[0]!.target });
+        expect(resource?.registration.family).toBe('resources');
+        if (resource?.registration.family !== 'resources') throw new Error('Missing Resource registration');
+        const runtime = resource.registration.value as import('@happier-dev/plugin-sdk/resources').PluginDynamicResourceRuntime;
+        const context = { kind: 'global' } as const;
+        const options: import('@happier-dev/plugin-sdk/resources').PluginDynamicResourceInvocationOptionsV1 = {
+            signal: new AbortController().signal, context,
+            resources: { describe() { throw new Error('Unused'); }, read: async () => { throw new Error('Unused'); },
+                watch: async () => { throw new Error('Unused'); } },
+            readAction: async () => { throw new Error('Unused'); }, observeAction: async () => { throw new Error('Unused'); },
+        };
+        expect(await runtime.read(options)).toBe(JSON.stringify(context));
+        const reads = rpcIo.request.mock.calls.length;
+        expect(reads).toBeGreaterThan(0);
+        const observation = await runtime.observe(() => {}, options);
+        expect(await runtime.read(options)).toBe(JSON.stringify(context));
+        expect(rpcIo.request).toHaveBeenCalledTimes(reads);
+        await observation.dispose();
     } finally {
         current = false;
         for (const cancel of [...cancellations]) cancel();
@@ -197,21 +267,50 @@ it('registers a selected external Account release from its advertised byte suppl
     }
 });
 
-it('starts both cold preparations before either completes and commits in target order', async () => {
+it('publishes a healthy target while unrelated bytes are parked, then withdraws it before a late result', async () => {
     const state = fixture();
     const releases = new Map<number, () => void>();
     assetIo.read.mockImplementation(async id => {
         await new Promise<void>(resolve => { releases.set(id, resolve); });
-        return new TextEncoder().encode(`// target ${id}`);
+        return executableBytes(id);
     });
-    const pending = reconcileProjectedPluginUiClientExecutables(state.input);
+    const pending = reconcileProjectedPluginUiClientExecutables({ ...state.input, retainCommittedActivation: true });
     try {
         await vi.waitFor(() => expect([...releases.keys()]).toEqual([1, 2]));
+        const target = resolveProjectedPluginUiClientExecutables(state.input).find(target => target.pluginId === 'acme.concurrent-2')!;
+        const ready = new Promise<void>((resolve, reject) => {
+            // Wait on publication under the case's existing deadline. The real
+            // SDK can initialize cold when this case runs in isolation.
+            const stop = state.composition.subscribe(() => {
+                const address = { family: 'actions' as const, pluginId: target.pluginId, localId: 'run',
+                    occurrenceId: target.occurrenceId, target: target.target, executionOrigin: target.executionOrigin };
+                const refusal = state.composition.readRefusal(address);
+                if (!state.composition.read(address) && !refusal) return;
+                stop();
+                if (refusal) reject(new Error(refusal.code));
+                else resolve();
+            });
+            onTestFinished(() => {
+                stop();
+                reject(new Error('Target did not publish before the test finished'));
+            });
+        });
         releases.get(2)!();
-        expect(state.loaded).toEqual([]);
+        await ready;
+        expect(state.loaded).toEqual(['acme.concurrent-2']);
+        const registration = state.composition.read({ family: 'actions', pluginId: target.pluginId, localId: 'run',
+            occurrenceId: target.occurrenceId, target: target.target, executionOrigin: target.executionOrigin });
+        expect(registration).not.toBeNull();
+        const handler = registration!.registration.value;
+        if (typeof handler !== 'function') throw new Error('Missing real Action handler');
+        expect(await Reflect.apply(handler, undefined, [{}])).toBe(target.pluginId);
+        await reconcileProjectedPluginUiClientExecutables({ ...state.input,
+            actionProjection: { projection: EMPTY_PLUGIN_UI_PROJECTION } });
+        expect(state.composition.read({ family: 'actions', pluginId: target.pluginId, localId: 'run',
+            occurrenceId: target.occurrenceId, target: target.target, executionOrigin: target.executionOrigin })).toBeNull();
         releases.get(1)!();
-        expect(await pending).toMatchObject([{ result: { ok: true } }, { result: { ok: true } }]);
-        expect(state.loaded).toEqual(['acme.concurrent-1', 'acme.concurrent-2']);
+        await pending;
+        expect(state.loaded).toEqual([]);
     } finally {
         state.retire();
         for (const release of releases.values()) release();
@@ -227,13 +326,13 @@ it.each(['superseded', 'account-retired'] as const)('releases all cold preparati
     let current = true;
     assetIo.read.mockImplementation(async id => {
         await new Promise<void>(resolve => { releases.set(id, resolve); });
-        return new TextEncoder().encode(`// target ${id}`);
+        return executableBytes(id);
     });
     const pending = reconcileProjectedPluginUiClientExecutables({ ...state.input, isCurrent: () => current });
     try {
         await vi.waitFor(() => expect(releases.size).toBe(2));
         releases.get(1)!();
-        await vi.waitFor(() => expect(state.listeners.size).toBeGreaterThan(1));
+        await vi.waitFor(() => expect(state.loaded).toEqual(['acme.concurrent-1']));
         if (retirement === 'superseded') current = false;
         else state.retire();
         releases.get(2)!();
@@ -248,11 +347,16 @@ it.each(['superseded', 'account-retired'] as const)('releases all cold preparati
     }
 });
 
-it('commits a successful target when the other target has corrupt bytes and no daemon fallback', async () => {
+it('attributes a byte refusal only to its target while a healthy peer commits', async () => {
     const state = fixture();
-    assetIo.read.mockImplementation(async id => new TextEncoder().encode(id === 2 ? 'corrupt' : `// target ${id}`));
+    assetIo.read.mockImplementation(async id => id === 2 ? new TextEncoder().encode('corrupt') : executableBytes(id));
     try {
-        expect(await reconcileProjectedPluginUiClientExecutables(state.input)).toMatchObject([{ result: { ok: true } }]);
+        expect(await reconcileProjectedPluginUiClientExecutables(state.input)).toMatchObject([
+            { activation: { pluginId: 'acme.concurrent-1' }, result: { ok: true } },
+            { activation: { pluginId: 'acme.concurrent-2' }, result: {
+                ok: false, code: 'artifact_source_integrity_invalid', layer: 'artifact', phase: 'preparation', retryable: false,
+            } },
+        ]);
         expect(state.loaded).toEqual(['acme.concurrent-1']);
     } finally {
         state.retire();
@@ -261,17 +365,54 @@ it('commits a successful target when the other target has corrupt bytes and no d
     }
 });
 
+it('propagates a genuine host publication fault instead of converting it into a contributor refusal', async () => {
+    const state = fixture();
+    assetIo.read.mockResolvedValue(new TextEncoder().encode('corrupt'));
+    const fault = new Error('host publication failed');
+    const unsubscribe = state.composition.subscribe(() => {
+        unsubscribe();
+        throw fault;
+    });
+    try {
+        await expect(reconcileProjectedPluginUiClientExecutables(state.input)).rejects.toBe(fault);
+        expect(state.loaded).toEqual([]);
+    } finally {
+        unsubscribe();
+        state.retire();
+        await state.composition.unload();
+        expect(state.listeners.size).toBe(0);
+    }
+});
+
+it('does not acquire or register unneeded visual bodies', async () => {
+    const state = fixture();
+    try {
+        const model = { ...state.input.actionProjection.projection, actionsById: {}, dropTargetsById: {} };
+        expect(await reconcileProjectedPluginUiClientExecutables({ ...state.input, actionProjection: { projection: model } })).toEqual([]);
+        expect(assetIo.read).not.toHaveBeenCalled();
+        expect(rpcIo.request).not.toHaveBeenCalled();
+        expect(state.loaded).toEqual([]);
+    } finally {
+        state.retire();
+        await state.composition.unload();
+    }
+});
+
 it('keeps retained predecessor registrations when a successor is superseded', async () => {
     const state = fixture();
-    assetIo.read.mockImplementation(async id => new TextEncoder().encode(`// target ${id}`));
+    assetIo.read.mockImplementation(async id => executableBytes(id));
     await reconcileProjectedPluginUiClientExecutables({ ...state.input, retainCommittedActivation: true });
-    await retainProjectedPluginUiClientExecutables(state.input);
+    const diagnosticsBeforeRefresh = log.getCount();
     let current = true;
     const pending = reconcileProjectedPluginUiClientExecutables({ ...state.input, retainCommittedActivation: true, isCurrent: () => current });
     current = false;
     expect(await pending).toEqual([]);
     expect(state.loaded).toEqual(['acme.concurrent-1', 'acme.concurrent-2']);
-    for (const artifact of BUNDLED_PLUGIN_UI_APP_ARTIFACTS) {
+    // AppShell supersedes a request when projection facts change, even if the
+    // complete-set owner still retains these exact targets. That is no revoke.
+    expect(log.getLogs().slice(diagnosticsBeforeRefresh)
+        .filter(message => message.includes('"kind":"artifact_preparation_refused"'))).toEqual([]);
+    for (const artifact of BUNDLED_PLUGIN_UI_APP_ARTIFACTS.filter(artifact => artifact.artifactId !== 'peer')) {
         expect(state.composition.read({ family: 'actions', pluginId: artifact.pluginId,
             occurrenceId: `${artifact.pluginId}:current`, localId: 'run',
             target: { artifactId: artifact.artifactId, exportName: 'activate', platform: 'web' },
@@ -281,4 +422,50 @@ it('keeps retained predecessor registrations when a successor is superseded', as
     state.retire();
     await state.composition.unload();
     expect(state.listeners.size).toBe(0);
+});
+
+
+it('keeps a current sibling executable when an older target lease revokes and re-adopts that target', async () => {
+    const state = fixture(true);
+    assetIo.read.mockImplementation(async id => executableBytes(id));
+    let predecessorCurrent = true;
+    const full = state.input.actionProjection.projection;
+    const withoutPeer = { ...full,
+        actionsById: Object.fromEntries(Object.entries(full.actionsById).filter(([id]) => !id.endsWith('/peer'))),
+        dropTargetsById: Object.fromEntries(Object.entries(full.dropTargetsById).filter(([id]) => !id.endsWith('/peer-drop'))),
+    };
+    try {
+        await reconcileProjectedPluginUiClientExecutables({ ...state.input,
+            actionProjection: { projection: withoutPeer }, isCurrent: () => predecessorCurrent });
+        await reconcileProjectedPluginUiClientExecutables(state.input);
+        const targets = resolveProjectedPluginUiClientExecutables(state.input);
+        const selected = (artifactId: string) => targets.find(target => target.pluginId === 'acme.concurrent-1'
+            && target.cacheIdentity.artifactId === artifactId)!;
+        const address = (artifactId: string, localId: string) => {
+            const target = selected(artifactId);
+            return { family: 'actions' as const, pluginId: target.pluginId, localId,
+                occurrenceId: target.occurrenceId, target: target.target, executionOrigin: target.executionOrigin };
+        };
+        expect(state.composition.read(address('action', 'run'))).not.toBeNull();
+        expect(state.composition.read(address('peer', 'peer'))).not.toBeNull();
+        predecessorCurrent = false;
+        state.availability.replace({ scope: state.input.accountLifetime.scope, snapshot: {
+            availabilityCursor: 2, intentReads: [], materializations: [], snapshots: [],
+        } });
+        expect(state.composition.read(address('action', 'run'))).toBeNull();
+        const peer = state.composition.read(address('peer', 'peer'));
+        expect(peer).not.toBeNull();
+        expect(state.composition.readRefusal(address('action', 'run'))).toMatchObject({
+            code: 'artifact_lease_revoked', layer: 'artifact', phase: 'activation',
+        });
+        const handler = peer!.registration.value;
+        if (typeof handler !== 'function') throw new Error('Missing peer Action');
+        expect(await Reflect.apply(handler, undefined, [{}])).toBe('acme.concurrent-3');
+        await reconcileProjectedPluginUiClientExecutables(state.input);
+        expect(state.composition.read(address('action', 'run'))).not.toBeNull();
+    } finally {
+        state.retire();
+        await state.composition.unload();
+        expect(state.listeners.size).toBe(0);
+    }
 });

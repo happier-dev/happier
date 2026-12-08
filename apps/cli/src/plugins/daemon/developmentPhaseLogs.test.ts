@@ -58,7 +58,7 @@ it('logs real candidate evaluation and adoption, then logs a failed edit while r
     try {
       await handlePluginsCommand(['reload', pluginId, '--json'], {
         ensureDaemon: async () => undefined,
-        controlPluginDevelopment: control,
+        controlPluginDevelopment: async (request, options) => await control(request, options?.signal),
       });
       expect(output.json()).toMatchObject({
         ok: false,

@@ -5,9 +5,9 @@ import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import type { PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
-import { defineUiSurface, Tabs } from '@happier-dev/plugin-ui';
+import { Button, defineUiSurface, Tabs } from '@happier-dev/plugin-ui';
 import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
-import { TriagePostMutationCompletionProvider } from '@happier-dev/triage-sources/ui';
+import { TriageActivityAgentProvider, TriageEvidenceDisclosureProvider, TriagePostMutationCompletionProvider } from '@happier-dev/triage-sources/ui';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { AZURE_DEVOPS_PLUGIN_ID } from '../../azureDevopsContracts.js';
@@ -60,6 +60,13 @@ const PAGE_REFUSED = {
 
 const changeInputs: unknown[] = [];
 const mounted: PluginUiTestkit[] = [];
+function RefreshPage({ children }: Readonly<{ children: React.ReactNode }>) {
+  const [refreshGeneration, setRefreshGeneration] = React.useState(0);
+  return <TriageActivityAgentProvider value={{ events: [], tail: null, refreshGeneration }}>
+    <Button title="Refresh page" onPress={() => setRefreshGeneration(value => value + 1)} />
+    {children}
+  </TriageActivityAgentProvider>;
+}
 /** Successive answers for the iteration-changes walk, by request order. */
 let changesAnswers: readonly JsonValue[] = [];
 /** The review threads read, when a case needs one. */
@@ -68,27 +75,39 @@ let threadsAnswer: JsonValue | undefined;
 async function mountDetail(panel?: string, policies?: JsonValue, commits?: JsonValue, rootOptions: Readonly<{
   visible: () => boolean;
   readIterations: (signal: AbortSignal) => Promise<JsonValue>;
-}> | null = null): Promise<PluginUiTestkit> {
+  readActivity?: (localId: string) => JsonValue | undefined;
+}> | null = null, withHeader = false): Promise<PluginUiTestkit> {
   let fixture!: PluginUiTestkit;
   await act(async () => {
     fixture = await createPluginUiTestkit({
       identity: { instanceId: 'fixture-instance-161', mountNonce: 'fixture-mount-161' },
       authorPlugin: { id: AZURE_DEVOPS_PLUGIN_ID, version: '0.0.0' },
       surface: defineUiSurface((context) => (
-        <TriagePostMutationCompletionProvider onComplete={async () => {}}>
-          {rootOptions === null ? renderSurface(context) : <Tabs value={rootOptions.visible() ? 'source' : 'session'}
+        <RefreshPage><TriagePostMutationCompletionProvider onComplete={async () => {}}>
+          {withHeader ? <TriageEvidenceDisclosureProvider disclosure={{
+            available: false, async disclose() { return { kind: 'inert' }; }, primaryWrite: { offer() {}, offerStatus() {} },
+          }}>{renderSurface(context)}</TriageEvidenceDisclosureProvider> : rootOptions === null ? renderSurface(context) : <Tabs value={rootOptions.visible() ? 'source' : 'session'}
             onValueChange={() => {}} ariaLabel="Detail planes" tabList="host">
             <Tabs.Item value="source" title="Source" retention="retain">{renderSurface(context)}</Tabs.Item>
             <Tabs.Item value="session" title="Session" />
           </Tabs>}
-        </TriagePostMutationCompletionProvider>
+        </TriagePostMutationCompletionProvider></RefreshPage>
       )),
       surfaceContext: createSurfaceContextFixture(),
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
-      launchInput: { ...FIXTURE.detailInput, ...(panel === undefined ? {} : { panel }) } as unknown as JsonValue,
+      launchInput: { ...FIXTURE.detailInput, ...(panel === undefined ? {} : { panel }),
+        ...(withHeader ? { observation: { ...FIXTURE.detailInput.observation, snapshot: {
+          ...FIXTURE.detailInput.observation.snapshot, facts: [
+            { id: 'azure-devops/merge-status', importance: 'primary', value: { kind: 'status', value: 'Succeeded', tone: 'success' } },
+            { id: 'azure-devops/tags', importance: 'secondary', value: { kind: 'text', value: 'infrastructure' } },
+          ],
+        } } } : {}),
+      } as unknown as JsonValue,
       handlers: {
         executeAction: async ({ action, input, signal }) => {
           const localId = (action as Readonly<{ localId?: string }>).localId ?? '';
+          const activityAnswer = rootOptions?.readActivity?.(localId);
+          if (activityAnswer !== undefined) return activityAnswer;
           if (localId === AZURE_DEVOPS_TRIAGE_DETAIL_ACTION_IDS.readIterations) {
             if (rootOptions !== null) return await rootOptions.readIterations(signal);
             return ITERATIONS_RESULT;
@@ -116,6 +135,16 @@ async function openFiles(detail: PluginUiTestkit): Promise<void> {
   });
 }
 
+const FILES_LIST = 'ul[aria-label="Files this Azure DevOps pull-request iteration changes"]';
+
+/** A file row of the shared Files frame; its path is drawn middle-ellipsized, so it is read from the list's text. */
+async function expectFile(path: string): Promise<void> {
+  for (let turn = 0; turn < 20 && !(document.querySelector(FILES_LIST)?.textContent ?? '').includes(path); turn += 1) {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+  }
+  expect(document.querySelector(FILES_LIST)?.textContent ?? '').toContain(path);
+}
+
 async function pressShowMore(detail: PluginUiTestkit): Promise<void> {
   await act(async () => {
     await detail.press(await detail.getByRole('button', { name: 'Show more files' }));
@@ -130,6 +159,42 @@ afterEach(async () => {
 });
 
 describe('the mounted Azure DevOps Files walk after a refused page', () => {
+  it.each([true, false])('retries cold Activity failures without claiming emptiness (both failed: %s)', async bothFailed => {
+    const reads = new Map<string, number>();
+    const detail = await mountDetail('activity', undefined, undefined, {
+      visible: () => true,
+      readIterations: async () => ({ kind: 'iterations', rows: [], omittedRowCount: 0, projectionTruncated: false }),
+      readActivity: localId => {
+        const kind = localId === AZURE_DEVOPS_TRIAGE_DETAIL_ACTION_IDS.listCommits ? 'commits'
+          : localId === AZURE_DEVOPS_TRIAGE_DETAIL_ACTION_IDS.readThreads ? 'threads' : null;
+        if (kind === null) return undefined;
+        const count = (reads.get(kind) ?? 0) + 1;
+        reads.set(kind, count);
+        return count === 1 && (bothFailed || kind === 'commits') ? PAGE_REFUSED
+          : { kind, rows: [], omittedRowCount: 0, projectionTruncated: false };
+      },
+    });
+    await expect(detail.getByText('The activity is unavailable')).resolves.toBeDefined();
+    await expect(detail.queryByText('No commits')).resolves.toBeUndefined();
+    await act(async () => { await detail.press(await detail.getByRole('button', { name: 'Refresh page' })); });
+    await expect(detail.getByText('No commits')).resolves.toBeDefined();
+    expect(Object.fromEntries(reads)).toEqual({ commits: 2, threads: 2 });
+  });
+  it.each(['checks', 'actions'])('does not read iterations for a framed %s panel', async (panel) => {
+    const reads: string[] = [];
+    const detail = await mountDetail(panel, undefined, undefined, {
+      visible: () => true,
+      readIterations: async () => {
+        reads.push('iterations');
+        return ITERATIONS_RESULT;
+      },
+    });
+    await act(async () => { await detail.updateSurface(createSurfaceContextFixture()); });
+    await act(async () => { await detail.press(await detail.getByRole('button', { name: 'Refresh page' })); });
+    await act(async () => { await detail.retire(); });
+    expect(reads).toEqual([]);
+  });
+
   it('keeps the settled shared root iteration while the source is hidden', async () => {
     let visible = true;
     let reads = 0;
@@ -233,6 +298,13 @@ describe('the mounted Azure DevOps Files walk after a refused page', () => {
     await expect(detail.getByText('· 1 passed')).resolves.toBeDefined();
     await expect(detail.getByText('Build validation')).resolves.toBeDefined();
   });
+  it('keeps tags in the story and leaves merge readiness to the hosting header', async () => {
+    const detail = await mountDetail('overview', undefined, undefined, null, true);
+    await expect(detail.getByText('infrastructure')).resolves.toBeDefined();
+    expect(document.body.textContent).toContain('Tags');
+    expect(document.body.textContent).not.toContain('Merge: Succeeded');
+  });
+
   it('renders the host Overview story from the current iteration, with no invented policy state', async () => {
     const detail = await mountDetail('overview');
     await expect(detail.getByRole('heading', { name: 'The ask' })).resolves.toBeDefined();
@@ -248,6 +320,41 @@ describe('the mounted Azure DevOps Files walk after a refused page', () => {
       await expect(detail.queryByText(chrome)).resolves.toBeUndefined();
     }
   });
+  it('draws the iteration through the shared Files rows, and a refused page through the shared partial read', async () => {
+    changesAnswers = [
+      {
+        kind: 'iterationChanges',
+        iterationId: 2,
+        rows: [
+          { path: '/src/added.ts', changeType: 'add', isFolder: false },
+          { path: '/src/edited.ts', changeType: 'edit', isFolder: false },
+        ],
+        omittedRowCount: 0,
+        projectionTruncated: false,
+        nextSkip: 30,
+        nextTop: 30,
+      } as unknown as JsonValue,
+      PAGE_REFUSED,
+    ];
+    const detail = await mountDetail();
+    await openFiles(detail);
+    await expectFile('/src/added.ts');
+    const list = document.querySelector(FILES_LIST);
+    expect(list).not.toBeNull();
+    // Azure's change type reads as a word, not its enum; a plain edit needs none. The tab counts the files.
+    expect(list!.textContent).toContain('Added');
+    expect(list!.textContent).not.toMatch(/\bedit\b/);
+    expect(document.body.textContent).not.toContain('Changed files');
+    // Each file keeps the shared row menu (Copy, Open), not a bare copy glyph.
+    expect(list!.querySelectorAll('[aria-label="More actions"]')).toHaveLength(2);
+
+    await pressShowMore(detail);
+    await expect(detail.getByText('Showing what was read so far')).resolves.toBeDefined();
+    // The shared partial read carries the diagnostics every forge shows.
+    await expect(detail.getByText('Details')).resolves.toBeDefined();
+    await expectFile('/src/added.ts');
+  });
+
   it('asks Azure again for the position it refused', async () => {
     changesAnswers = [
       changesPage('/src/first.ts', { nextSkip: 30, nextTop: 30 }),
@@ -256,11 +363,11 @@ describe('the mounted Azure DevOps Files walk after a refused page', () => {
     ];
     const detail = await mountDetail();
     await openFiles(detail);
-    await expect(detail.getByText('/src/first.ts')).resolves.toBeDefined();
+    await expectFile('/src/first.ts');
 
     await pressShowMore(detail);
     // Kept, not blanked: the failure sits beside the file already read.
-    await expect(detail.getByText('/src/first.ts')).resolves.toBeDefined();
+    await expectFile('/src/first.ts');
     expect(changeInputs).toHaveLength(2);
 
     await pressShowMore(detail);
@@ -269,7 +376,7 @@ describe('the mounted Azure DevOps Files walk after a refused page', () => {
     // reach it rather than being swallowed by the non-advancing guard.
     expect(changeInputs).toHaveLength(3);
     expect(changeInputs[2]).toMatchObject({ iterationId: 2, skip: 30, top: 30 });
-    await expect(detail.getByText('/src/second.ts')).resolves.toBeDefined();
+    await expectFile('/src/second.ts');
   });
 
   it('still stops a position Azure served once and then advertised again', async () => {
@@ -281,7 +388,7 @@ describe('the mounted Azure DevOps Files walk after a refused page', () => {
     await openFiles(detail);
     await pressShowMore(detail);
 
-    await expect(detail.getByText('/src/second.ts')).resolves.toBeDefined();
+    await expectFile('/src/second.ts');
     expect(changeInputs).toHaveLength(2);
     // That position DID answer. Re-following it is the loop the walk refuses,
     // and releasing failed positions must not release a consumed one: the walk

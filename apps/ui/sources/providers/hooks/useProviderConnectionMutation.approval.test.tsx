@@ -13,19 +13,24 @@ import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
 import { createProviderSettingsAccountHarness, createProviderConnectionViewFixture, installProviderConnectionsCatalogHttpBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { buildCustomProviderTemplate, createCustomProviderDraft } from '@/providers/authoring/state';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 
 const scopedAccount = createProviderSettingsAccountHarness();
 const harness = scopedAccount.home;
 installHomeGovernanceBoundaries(harness);
 const navigation = createExpoRouterMock();
 vi.doMock('expo-router', () => navigation.module);
-const machineRpc = vi.fn(async () => { throw new Error('Unexpected Machine transport in Account approval test'); });
+const machineRpc = vi.fn<() => Promise<unknown>>(async () => { throw new Error('Unexpected Machine transport in Account approval test'); });
 const providerHarness = createProviderSettingsHarness({ machines: [] });
 installProviderSettingsRpcBoundary(providerHarness);
 providerHarness.intercept(RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE, () => machineRpc());
+providerHarness.intercept(RPC_METHODS.DAEMON_PROVIDERS_PROBE, () => machineRpc());
 // Socket transport is the boundary; scoped routing, Action admission and Inbox execution stay real.
 await loadSyncSingletonForTests();
 const { useProviderConnectionMutation } = await import('./useProviderConnectionMutation');
+const { useProviderEndpointConfiguration } = await import('./useProviderEndpointConfiguration');
+const { useProviderGatewayConfiguration } = await import('./useProviderGatewayConfiguration');
 const { mutateProviderConnection } = await import('@/providers/actions/client');
 const { useProviderActionClient } = await import('@/providers/actions/useProviderActionClient');
 const { useActionApprovalContinuation } = await import('@/components/approvals/useActionApprovalContinuation');
@@ -49,8 +54,8 @@ function connectionCatalog() {
 }
 
 /** Stateful Home row transport; Account mutation, publication and receipt custody remain real. */
-function installWritableCatalog(serverId: string, respondAfter?: PromiseLike<void>) {
-    return installProviderConnectionsCatalogHttpBoundary({ home: harness, serverId, catalog: connectionCatalog(),
+function installWritableCatalog(serverId: string, respondAfter?: PromiseLike<void>, catalog = connectionCatalog()) {
+    return installProviderConnectionsCatalogHttpBoundary({ home: harness, serverId, catalog,
         reply: mutation => ({ respondAfter, body: { status: 'updated', revision: Number(mutation.expectedRevision) + 1, cursor: Number(mutation.expectedRevision) + 1 } }),
     });
 }
@@ -69,6 +74,62 @@ function observeApprovalHrefMaps() {
 }
 
 describe('Provider mutation deferred approval', () => {
+    it('keeps missing-key guidance through the real draft Action adapter', async () => {
+        const { serverId } = await scopedAccount.restore({ accountId: 'account-keyless-draft', catalog: connectionCatalog(),
+            machines: [createMachineFixture({ id: 'machine-a', active: true, activeAt: Date.now() })] });
+        const missingKey = createProviderErrorV1('provider_secret_missing', { connectionId: 'pc_draft', machineId: 'machine-a' });
+        machineRpc.mockResolvedValueOnce({ status: 'error', error: missingKey });
+        const hook = await renderHook(() => useProviderActionClient(serverId));
+        try {
+            await waitForHomeGovernance(() => expect(hook.getCurrent().ready).toBe(true));
+            let result: unknown;
+            await act(async () => { result = await hook.getCurrent().probeProviderDraft({ serverId, machineId: 'machine-a',
+                draftConnectionId: 'pc_draft', template: buildCustomProviderTemplate({ ...createCustomProviderDraft('openai-responses'),
+                    name: 'Keyless draft', baseUrl: 'https://models.example.test/v1', requiresApiKey: true }), savedSecretId: null }); });
+            expect(result).toEqual({ status: 'error', error: missingKey });
+        } finally { await hook.unmount(); }
+    });
+    it.each(['connection', 'endpoint', 'gateway'] as const)('settles a designed %s Confirm without asking again', async kind => {
+        const initialCatalog = connectionCatalog();
+        if (kind === 'gateway') initialCatalog.connections[0] = ProviderConnectionsCatalogV1Schema.parse({
+            ...initialCatalog, connections: [{ ...initialCatalog.connections[0],
+                source: { kind: 'contribution', contributionKey: 'happier.provider.cliproxyapi/cliproxyapi' },
+                deployment: { kind: 'managedLocal' },
+            }],
+        }).connections[0]!;
+        const { serverId } = await scopedAccount.restore({ accountId: 'account-confirm', catalog: initialCatalog, machines: [], waivedActions: [] });
+        const catalog = installWritableCatalog(serverId, undefined, initialCatalog);
+        const source = initialCatalog.connections[0]!.source;
+        const endpointTemplateId = source.kind === 'custom' ? source.template.endpointTemplates[0]!.id : '';
+        const resolveTarget = () => null;
+        const refresh = async () => {};
+        const connection = createProviderConnectionViewFixture({ connectionId: 'pc_a' });
+        const hook = await renderHook(() => {
+            const mutation = useProviderConnectionMutation({ serverId, resolveTarget, refresh });
+            return { mutation,
+                endpoint: useProviderEndpointConfiguration({ connection, machineId: null, mutation, onChange: refresh }),
+                gateway: useProviderGatewayConfiguration({ connection: catalog.catalog.connections[0]!, machineId: null, mutation }),
+                ready: useProviderActionClient(serverId).ready };
+        });
+        await waitForHomeGovernance(() => expect(hook.getCurrent().ready).toBe(true));
+        const { Modal } = await import('@/modal');
+        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(false);
+        let result: unknown;
+        await act(async () => {
+            const current = hook.getCurrent();
+            result = kind === 'connection'
+                ? await current.mutation.run({ action: 'delete', connectionId: 'pc_a' }, 'delete', { confirmed: true })
+                : kind === 'endpoint'
+                    ? await current.endpoint.patch({ scope: 'account', endpointTemplateId, publicHeaders: { 'x-policy': 'confirmed' } }, { confirmed: true })
+                    : await current.gateway.save({ roleModels: null }, { confirmed: true });
+        });
+        expect(result).toEqual(kind === 'connection' ? expect.objectContaining({ status: 'success' }) : true);
+        expect(catalog.writes).toBe(1);
+        expect(confirm).not.toHaveBeenCalled();
+        expect(harness.artifacts(serverId).list()).toEqual([]);
+        expect(navigation.spies.push).not.toHaveBeenCalled();
+    });
+
     it.each(['settlement', 'Account retirement', 'unmount'] as const)(
         'releases approval href custody at %s', async ending => {
             const { serverId } = await scopedAccount.restore({ accountId: 'account-href', catalog: connectionCatalog() });
@@ -87,6 +148,7 @@ describe('Provider mutation deferred approval', () => {
                 await waitForHomeGovernance(() => expect(harness.artifacts(serverId).list()).toHaveLength(1));
                 const artifactId = harness.artifacts(serverId).list()[0]!.id;
                 const href = `/inbox/approvals/${artifactId}?serverId=${encodeURIComponent(serverId)}`;
+                await waitForHomeGovernance(() => expect(hook.getCurrent().pendingApproval).toEqual({ artifactId, href }));
                 expect(hook.getCurrent().pendingApproval).toEqual({ artifactId, href });
                 const entries = observed.maps.get(artifactId);
                 expect(entries?.get(artifactId)).toBe(href);
@@ -115,7 +177,7 @@ describe('Provider mutation deferred approval', () => {
             enabled: true, machineId: null, serverId, resolveCurrentTarget }));
         await waitForHomeGovernance(() => expect(hook.getCurrent().initialLoading).toBe(false));
         await act(async () => { hook.getCurrent().onManualModelTextChange('manual-review-model'); });
-        await act(async () => { hook.getCurrent().onAddManualModels(); });
+        await act(async () => { hook.getCurrent().onSaveManualEditor(); });
         await waitForHomeGovernance(() => expect(harness.artifacts(serverId).list()).toHaveLength(1));
         const artifactId = harness.artifacts(serverId).list()[0]!.id;
         // This public page projection must retain the client/continuation's exact Review destination.
@@ -147,7 +209,7 @@ describe('Provider mutation deferred approval', () => {
                         ? client.probeProviderDraft({ serverId, machineId: 'machine-a', draftConnectionId: 'pc_draft',
                             template: buildCustomProviderTemplate({ ...createCustomProviderDraft('openai-responses'),
                                 name: 'Draft approval source', baseUrl: 'https://models.example.test/v1', requiresApiKey: false }),
-                            savedSecretId: null, actionNonce: 'probe-approval-nonce' })
+                            savedSecretId: null })
                         : client.probeProviderConnection({ serverId, machineId: 'machine-a', connectionId: 'pc_a' });
                 execution = pending.then(() => { throw new Error('Rejected Provider action executed'); }, caught => { failure = caught; });
             });

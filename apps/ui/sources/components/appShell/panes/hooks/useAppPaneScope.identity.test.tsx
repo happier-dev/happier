@@ -2,24 +2,112 @@ import * as React from 'react';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { storage } from '@/sync/domains/state/storage';
+import { paneUiState } from '@/sync/domains/state/filePaneUiState';
+import { replacePersistentUiStateForTest } from '@/dev/testkit/harness/persistentUiState';
 
 import { renderHook, renderScreen } from '@/dev/testkit';
 import { AppPaneProvider, useAppPaneContext } from '../AppPaneProvider';
-import { useAppPaneScope, type AppPaneScopeApi } from './useAppPaneScope';
+import { useAppPaneScope, useOptionalDetailsRegionTabOpener, type AppPaneScopeApi } from './useAppPaneScope';
+import { useLocalSettingPreview } from '@/sync/store/settingsPreview';
 import { createSessionBoardDetailsTab } from '@/components/sessions/panes/details/sessionDetailsTabBuilders';
+import { registerMountedTabUnsavedChangesGuard } from '@/utils/navigation/runGuardedNavigation';
+import { detailsTabNavigationKey } from '../details/workspace/detailsTabLifetime';
+import { selectedPaneDestinationTabKey } from '../model/selectedPaneDestination';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
 const SCOPE_ID = 'session:identity-probe';
 const initialStorageState = storage.getState();
-beforeEach(() => storage.setState(initialStorageState, true));
-afterEach(() => storage.setState(initialStorageState, true));
+beforeEach(() => {
+    storage.setState(initialStorageState, true);
+    replacePersistentUiStateForTest(paneUiState, {});
+});
+afterEach(() => {
+    storage.setState(initialStorageState, true);
+    replacePersistentUiStateForTest(paneUiState, {});
+});
 
 function PaneWrapper(props: React.PropsWithChildren) {
     return <AppPaneProvider>{props.children}</AppPaneProvider>;
 }
 
 describe('useAppPaneScope identity', () => {
+    it('retains the dirty Details overlay until its close or replacement is admitted', async () => {
+        const harness = await renderHook(() => useAppPaneScope(SCOPE_ID), { wrapper: PaneWrapper });
+        const { act } = await import('react-test-renderer');
+        let decision: 'keepEditing' | 'discard' = 'keepEditing';
+        const dirty = { current: false };
+        const release = registerMountedTabUnsavedChangesGuard(detailsTabNavigationKey(SCOPE_ID, selectedPaneDestinationTabKey('detailsOverlay')), {
+            isDirtyRef: dirty, requestDecision: async () => decision, onDiscard: () => { dirty.current = false; }, tag: 'overlay-unsaved-editor',
+        });
+        const original = { destination: { pluginId: 'acme.browser', localId: 'first' } };
+        const replacement = { destination: { pluginId: 'acme.browser', localId: 'second' } };
+        try {
+            await act(async () => { expect(await harness.getCurrent().openDetailsOverlay?.(original)).toBe(true); });
+            dirty.current = true;
+            await act(async () => { harness.getCurrent().closeDetailsOverlay?.(); });
+            expect(harness.getCurrent().scopeState?.details.overlay?.destination).toEqual(original.destination);
+            await act(async () => { expect(await harness.getCurrent().openDetailsOverlay?.(replacement)).toBe(false); });
+            expect(harness.getCurrent().scopeState?.details.overlay?.destination).toEqual(original.destination);
+            decision = 'discard';
+            await act(async () => { expect(await harness.getCurrent().openDetailsOverlay?.(replacement)).toBe(true); });
+            expect(harness.getCurrent().scopeState?.details.overlay?.destination).toEqual(replacement.destination);
+            dirty.current = true;
+            await act(async () => { harness.getCurrent().closeDetailsOverlay?.(); });
+            expect(harness.getCurrent().scopeState?.details.overlay).toBeNull();
+        } finally { release(); await harness.unmount(); }
+    });
+    it.each(['right', 'bottom'] as const)('preserves dirty %s pane edits when closing or replacing its selection is refused', async slot => {
+        const harness = await renderHook(() => useAppPaneScope(SCOPE_ID), { wrapper: PaneWrapper });
+        const { act } = await import('react-test-renderer');
+        let decision: 'keepEditing' | 'discard' = 'keepEditing';
+        const dirty = { current: true };
+        const release = registerMountedTabUnsavedChangesGuard(detailsTabNavigationKey(SCOPE_ID, selectedPaneDestinationTabKey(slot)), {
+            isDirtyRef: dirty,
+            requestDecision: async () => decision,
+            onDiscard: () => { dirty.current = false; },
+            tag: 'pane-unsaved-editor',
+        });
+        try {
+            const open = () => slot === 'right' ? harness.getCurrent().openRight({ tabId: 'git' }) : harness.getCurrent().openBottom({ tabId: 'git' });
+            const close = () => slot === 'right' ? harness.getCurrent().closeRight() : harness.getCurrent().closeBottom();
+            const select = () => slot === 'right' ? harness.getCurrent().selectRightDestination({ kind: 'builtin', id: 'find' })
+                : harness.getCurrent().selectBottomDestination({ kind: 'builtin', id: 'find' });
+            dirty.current = false;
+            await act(async () => open());
+            dirty.current = true;
+            await act(async () => close());
+            expect(harness.getCurrent().scopeState?.[slot].isOpen).toBe(true);
+            await act(async () => select());
+            expect(harness.getCurrent().scopeState?.[slot].selectedDestination).toEqual({ kind: 'builtin', id: 'git' });
+            decision = 'discard';
+            await act(async () => select());
+            expect(harness.getCurrent().scopeState?.[slot].selectedDestination).toEqual({ kind: 'builtin', id: 'find' });
+            dirty.current = true;
+            await act(async () => close());
+            expect(harness.getCurrent().scopeState?.[slot].isOpen).toBe(false);
+        } finally { release(); await harness.unmount(); }
+    });
+    it('keeps the Details command stable while reading the current stored and preview tab preference on invocation', async () => {
+        const harness = await renderHook(() => ({
+            open: useOptionalDetailsRegionTabOpener(),
+            pane: useAppPaneScope(SCOPE_ID),
+            preview: useLocalSettingPreview('detailsPaneTabsBehavior'),
+        }), { wrapper: PaneWrapper });
+        const { act } = await import('react-test-renderer');
+        try {
+            const open = harness.getCurrent().open;
+            await act(async () => { storage.getState().applyLocalSettings({ detailsPaneTabsBehavior: 'persistent' }, { persist: false }); });
+            expect(harness.getCurrent().open).toBe(open);
+            await act(async () => { open?.(SCOPE_ID, createSessionBoardDetailsTab({ kind: 'item', itemId: 'persistent' })); });
+            expect(harness.getCurrent().pane.scopeState?.details.tabs.find(tab => tab.key === 'board:persistent')).toMatchObject({ isPinned: true });
+            await act(async () => { harness.getCurrent().preview('preview'); });
+            expect(harness.getCurrent().open).toBe(open);
+            await act(async () => { open?.(SCOPE_ID, createSessionBoardDetailsTab({ kind: 'item', itemId: 'preview' })); });
+            expect(harness.getCurrent().pane.scopeState?.details.tabs.find(tab => tab.key === 'board:preview')).toMatchObject({ isPreview: true });
+        } finally { await harness.unmount(); }
+    });
+
     it('does not render a selected Right pane for File draft and pin publications in the same scope', async () => {
         let commands!: AppPaneScopeApi;
         let commits = 0;
@@ -34,7 +122,7 @@ describe('useAppPaneScope identity', () => {
             for (let index = 0; index < 20; index += 1) {
                 await act(async () => commands.patchDetailsTabState('file:a.ts', { accountId: 'alice', isEditingFile: true, editorText: `draft ${index}` }));
             }
-            await act(async () => commands.pinDetailsTab('file:a.ts'));
+            await act(async () => { commands.pinDetailsTab('file:a.ts'); });
             expect(commits - before).toBe(0);
             await act(async () => commands.setRightTab('find'));
             expect(commits - before).toBe(1);

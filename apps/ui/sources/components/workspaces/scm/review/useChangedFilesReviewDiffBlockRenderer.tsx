@@ -1,27 +1,37 @@
 import type { CodeLinesExternalScrollView } from '@/components/ui/code/view/CodeLinesViewCore';
 import * as React from 'react';
+import { View } from 'react-native';
 
 import type { ChangedFilesReviewLineTarget } from './ChangedFilesReviewNavigation';
 import type { ReviewCommentDraft } from '@/sync/domains/input/reviewComments/reviewCommentTypes';
+import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { ChangedFilesReviewDiffBlock, type ChangedFilesReviewDiffBlockProps } from '@/components/workspaces/scm/review/ChangedFilesReviewDiffBlock';
 import type { ChangedFilesReviewDiffStateSource } from '@/components/workspaces/scm/review/ChangedFilesReviewDiffStore';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import type { ChangedFilesReviewFindModel } from './useChangedFilesReviewFind';
+import type { ChangedFilesReviewHunkReviewSource } from './changedFilesReviewHunkReviewSource';
+import type { CapturedFileByPath } from '@/components/sessions/files/comparison/useCapturedFileByPath';
+import { ReviewCommentCard } from '@/components/reviews/ReviewCommentCard';
+import { ReviewFindingAnchor, ReviewFindingAnchorContext } from '@/components/reviews/ReviewFindingAnchor';
+import { buildReviewCommentLabels } from '@/components/reviews/sessionSurfaceLabels';
 
 const EMPTY_REVIEW_COMMENT_DRAFTS: readonly ReviewCommentDraft[] = [];
+const EMPTY_REVIEW_COMMENTS: readonly ReviewCommentV1[] = [];
 const EMPTY_REVIEW_COMMENT_DRAFTS_BY_FILE_PATH: ReadonlyMap<string, readonly ReviewCommentDraft[]> = new Map();
+
+type DiffFileFacts = Pick<ChangedFilesReviewDiffBlockProps, 'isBinaryContent' | 'estimatedChangedLines' | 'onOpenFile' | 'imageCompare' | 'snapshotSignature'>;
 
 export function useChangedFilesReviewDiffBlockRenderer(input: Readonly<{
     theme: any;
     sessionId: string;
-    snapshotSignature: string | null;
     workspaceScope?: WorkspaceScopeBase | null;
     diffStateSource: ChangedFilesReviewDiffStateSource;
-    binaryPaths?: ReadonlySet<string>;
-    getEstimatedChangedLines?: (path: string) => number | null;
+    onRetryDiff?: ChangedFilesReviewDiffBlockProps['onRetryDiff'];
     reviewCommentsEnabled?: boolean;
     reviewCommentDrafts?: readonly ReviewCommentDraft[];
-    onUpsertReviewCommentDraft?: (draft: ReviewCommentDraft) => void;
+    reviewComments?: readonly ReviewCommentV1[];
+    capturedFileByPath?: CapturedFileByPath | null;
+    onUpsertReviewCommentDraft?: (draft: ReviewCommentDraft) => void | Promise<void>;
     onDeleteReviewCommentDraft?: (commentId: string) => void;
     onReviewCommentError?: (message: string) => void;
     onScrollToLine?: (windowY: number) => void;
@@ -33,18 +43,12 @@ export function useChangedFilesReviewDiffBlockRenderer(input: Readonly<{
     flat?: boolean;
     evidenceOnly?: boolean;
     hunkNotes?: ChangedFilesReviewDiffBlockProps['hunkNotes'];
-    /** Before/after facts per changed image path, from the Review's comparison entries. */
-    getImageCompare?: (path: string) => ChangedFilesReviewDiffBlockProps['imageCompare'];
-    /** Opens a file's File page from inside its block (a changed recording plays there). */
-    onOpenFile?: (path: string) => void;
     /** Keep / Discard rows on every file's changes (one checkout, one discard owner). */
-    getHunkReview?: (path: string) => Readonly<{ hunks: NonNullable<ChangedFilesReviewDiffBlockProps['hunkReview']>;
-        reviewUnits: ChangedFilesReviewDiffBlockProps['reviewUnits'] }>;
-}>): (path: string) => React.ReactNode {
+    hunkReviewSource?: ChangedFilesReviewHunkReviewSource;
+}>): (path: string, fileFacts: DiffFileFacts) => React.ReactNode {
     const {
         theme,
         sessionId,
-        snapshotSignature,
         workspaceScope,
         diffStateSource,
         reviewCommentsEnabled,
@@ -55,9 +59,26 @@ export function useChangedFilesReviewDiffBlockRenderer(input: Readonly<{
         onScrollToLine,
         externalScrollView,
         lineTarget,
-        getEstimatedChangedLines,
     } = input;
     const flat = input.flat === true;
+    const openFinding = React.useContext(ReviewFindingAnchorContext);
+    const hunkReviewSource = input.hunkReviewSource;
+    const currentPathByPreviousPath = React.useMemo(() => new Map(
+        [...(input.capturedFileByPath?.values() ?? [])].flatMap(file => file.previousPath ? [[file.previousPath, file.path] as const] : []),
+    ), [input.capturedFileByPath]);
+    const commentsByPath = React.useMemo(() => {
+        const result = new Map<string, ReviewCommentV1[]>();
+        for (const comment of input.reviewComments ?? []) {
+            if (comment.parentCommentId || !('filePath' in comment.anchor)) continue;
+            const path = comment.anchor.kind === 'file' || ('side' in comment.anchor && comment.anchor.side === 'before')
+                ? currentPathByPreviousPath.get(comment.anchor.filePath) ?? comment.anchor.filePath
+                : comment.anchor.filePath;
+            const comments = result.get(path);
+            if (comments) comments.push(comment);
+            else result.set(path, [comment]);
+        }
+        return result;
+    }, [input.reviewComments, currentPathByPreviousPath]);
 
     const reviewCommentDraftsByDiffFilePath = React.useMemo(() => {
         if (reviewCommentsEnabled !== true || !reviewCommentDrafts || reviewCommentDrafts.length === 0) {
@@ -80,23 +101,26 @@ export function useChangedFilesReviewDiffBlockRenderer(input: Readonly<{
             : EMPTY_REVIEW_COMMENT_DRAFTS_BY_FILE_PATH;
     }, [reviewCommentDrafts, reviewCommentsEnabled]);
 
-    return React.useCallback((path: string) => {
-        const estimated = getEstimatedChangedLines ? getEstimatedChangedLines(path) : null;
+    return React.useCallback((path: string, fileFacts: DiffFileFacts) => {
         const fileReviewCommentDrafts = reviewCommentDraftsByDiffFilePath.get(path)
             ?? EMPTY_REVIEW_COMMENT_DRAFTS;
-        const review = input.getHunkReview?.(path);
-        return (
+        const imageCompare = fileFacts.imageCompare ?? null;
+        const fileComments = commentsByPath.get(path) ?? EMPTY_REVIEW_COMMENTS;
+        const block = (
             <ChangedFilesReviewDiffBlock
                 theme={theme}
                 sessionId={sessionId}
-                snapshotSignature={snapshotSignature}
+                snapshotSignature={fileFacts.snapshotSignature}
                 workspaceScope={workspaceScope ?? null}
                 filePath={path}
-                isBinaryContent={input.binaryPaths?.has(path)}
-                estimatedChangedLines={estimated}
+                previousFilePath={input.capturedFileByPath?.get(path)?.previousPath}
+                isBinaryContent={fileFacts.isBinaryContent}
+                estimatedChangedLines={fileFacts.estimatedChangedLines}
                 diffStateSource={diffStateSource}
+                onRetryDiff={input.onRetryDiff}
                 reviewCommentsEnabled={reviewCommentsEnabled === true}
                 reviewCommentDrafts={fileReviewCommentDrafts}
+                reviewComments={fileComments}
                 onUpsertReviewCommentDraft={onUpsertReviewCommentDraft}
                 onDeleteReviewCommentDraft={onDeleteReviewCommentDraft}
                 onReviewCommentError={onReviewCommentError}
@@ -108,24 +132,26 @@ export function useChangedFilesReviewDiffBlockRenderer(input: Readonly<{
                 flat={flat}
                 evidenceOnly={input.evidenceOnly}
                 hunkNotes={input.hunkNotes}
-                imageCompare={input.getImageCompare?.(path) ?? null}
-                onOpenFile={input.onOpenFile}
-                hunkReview={review?.hunks ?? null}
-                reviewUnits={review?.reviewUnits}
+                imageCompare={imageCompare}
+                onOpenFile={fileFacts.onOpenFile}
+                hunkReviewSource={hunkReviewSource}
             />
         );
+        const fileNotes = fileComments.filter(comment => comment.anchor.kind === 'file');
+        if (fileNotes.length === 0) return block;
+        const labels = buildReviewCommentLabels();
+        return <View>{fileNotes.map(comment => openFinding && comment.finding
+            ? <ReviewFindingAnchor key={comment.id} comment={comment} onOpen={openFinding} />
+            : <ReviewCommentCard key={comment.id} comment={comment} serverId={workspaceScope?.serverId} labels={labels} />)}{block}</View>;
     }, [
         diffStateSource,
         flat,
         input.evidenceOnly,
         input.hunkNotes,
-        input.getHunkReview,
-        input.getImageCompare,
-        input.onOpenFile,
+        hunkReviewSource,
         input.findModel,
         input.findActive,
-        input.binaryPaths,
-        getEstimatedChangedLines,
+        input.onRetryDiff,
         onDeleteReviewCommentDraft,
         onReviewCommentError,
         onScrollToLine,
@@ -133,9 +159,11 @@ export function useChangedFilesReviewDiffBlockRenderer(input: Readonly<{
         lineTarget,
         onUpsertReviewCommentDraft,
         reviewCommentDraftsByDiffFilePath,
+        commentsByPath,
+        openFinding,
+        input.capturedFileByPath,
         reviewCommentsEnabled,
         sessionId,
-        snapshotSignature,
         theme,
         workspaceScope,
     ]);

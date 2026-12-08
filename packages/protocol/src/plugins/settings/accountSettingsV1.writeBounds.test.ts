@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { getAccountScopedBlobCiphertextBase64LengthV1 } from '../../crypto/accountScopedCipher.js';
+import { getAccountScopedBlobCiphertextLengthV2 } from '../../crypto/accountScopedCipher.js';
 import {
   PLUGIN_ACCOUNT_SETTINGS_LIMITS_V1,
   PluginAccountSettingsContentV1Schema,
@@ -10,7 +10,7 @@ import {
 
 describe('Plugin Account Settings V1 encrypted write bounds', () => {
   it('keeps an oversized predecessor ciphertext readable while rejecting it as a current CAS write', () => {
-    const maximumCiphertextBytes = getAccountScopedBlobCiphertextBase64LengthV1(
+    const maximumCiphertextBytes = getAccountScopedBlobCiphertextLengthV2(
       PLUGIN_ACCOUNT_SETTINGS_LIMITS_V1.maximumRecordEncodedBytes,
     );
     const maximumEnvelope = {

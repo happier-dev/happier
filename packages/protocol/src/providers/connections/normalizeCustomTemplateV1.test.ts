@@ -101,9 +101,9 @@ describe('normalizeCustomProviderTemplateV1', () => {
       protocol: 'openai-chat',
       baseUrl: 'https://gateway.example/v1',
       catalog: 'probe',
-      modelsPath: '/api/tags',
-      catalogParser: 'ollama-tags',
-    }).catalog).toMatchObject({ probes: [{ parser: 'ollama-tags' }] });
+      modelsPath: '/v1/models',
+      catalogParser: 'anthropic-models',
+    }).catalog).toMatchObject({ probes: [{ parser: 'anthropic-models' }] });
 
     expect(defaultCustomProviderCatalogParserV1('openai-chat')).toBe('openai-models');
     expect(defaultCustomProviderCatalogParserV1('anthropic')).toBe('anthropic-models');

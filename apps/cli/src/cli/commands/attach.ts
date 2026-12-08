@@ -1,3 +1,4 @@
+import { readActiveMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import chalk from 'chalk';
 import { ATTACH_USAGE, printAttachHelp } from './attachHelp';
 import { spawn } from 'node:child_process';
@@ -10,28 +11,20 @@ import {
   type AttachSessionMetadataV1,
 } from '@happier-dev/agents';
 
-import { getSessionHostBridge } from '@/agent/runtime/bridges/session/SessionHostBridge';
-import { probeSessionRunnerPresence } from '@/daemon/sessions/isSessionRunnerActive';
 import type { CatalogAgentId } from '@/agent/catalog/ids';
 import { configuration } from '@/configuration';
-import { readSettings, readStoredCredentials, type Settings, type StoredCredentials } from '@/persistence';
-import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
-import { resolveSessionStartAccountSettingsContext } from '@/settings/accountSettings/resolveSessionStartAccountSettingsContext';
-import { resolveSessionIdOrPrefix } from '@/session/query/resolveSessionId';
-import { fetchSessionById, fetchSessionsPage, type RawSessionListRow, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
+import { readStoredCredentials, type StoredCredentials } from '@/persistence';
+import type { resolveSessionIdOrPrefix } from '@/session/query/resolveSessionId';
+import type { fetchSessionById, RawSessionListRow, RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { tryDecryptSessionOwnerMetadataView, resolveSessionEncryptionContextFromCredentials, resolveSessionStoredContentEncryptionMode } from '@/session/transport/encryption/sessionEncryptionContext';
-import { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
 import { createSessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { SessionTerminalMetadataSchema } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
 import type { SessionProviderCliAttachPrepareRequestV1 } from '@happier-dev/protocol';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { isHostProviderCliAttachSurface, attachObservedNativeClient } from '@/session/attach/providerCliAttach';
 import { resolveInheritedHerdrRuntime } from '@/terminal/runtime/inheritedHerdrRuntime';
 import { buildAttachSessionMetadata } from '@/session/attach/evaluateCliSessionAttachEligibility';
 import { resolveCliSessionAttachBackendId } from '@/session/attach/resolveCliSessionAttachBackendId';
-import {
-  fetchAccountEncryptionCurrentness,
-} from '@/api/client/connectedServiceCredentialApi';
+import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
 import {
   readTerminalAttachmentInfo,
@@ -44,13 +37,12 @@ import { isTmuxAvailable, normalizeExitCode } from '@/integrations/tmux';
 import { focusWindowsTerminalWindow } from '@/terminal/attachment/windowsTerminalAttach';
 import { focusWindowsConsoleWindow } from '@/terminal/attachment/windowsConsoleAttach';
 import { runHerdrAttach } from '@/terminal/attachment/herdrAttach';
+import { runPtyAttach } from '@/terminal/attachment/ptyAttach';
 import { runZellijAttach } from '@/terminal/attachment/zellijAttach';
 import { runTerminalHostAttach } from '@/terminal/attachment/runTerminalHostAttach';
 import { buildTerminalMetadataFromHostHandle } from '@/terminal/runtime/terminalMetadata';
 import { windowsHostedAttachmentMatchesRunner } from '@/daemon/platform/windows/windowsHostedSessionRuntime';
-import { canUseInkSelector, runSessionActionSelector } from '@/ui/ink/runSessionActionSelector';
 import type { SessionActionSelectorRow } from '@/ui/ink/SessionActionSelector';
-import { buildAttachSelectionModel, formatAttachIneligibilityFooter } from './attachInteractiveSelection';
 import { explainAttachIneligibility, type AgentAttachStrategyForExplainer } from '@/session/attach/explainAttachIneligibility';
 
 import type { CommandContext } from '@/cli/commandRegistry';
@@ -77,15 +69,16 @@ type SpawnTmuxFn = typeof spawnTmux;
 
 type AttachCommandDeps = Readonly<{
   terminalRuntime?: CommandContext['terminalRuntime'];
+  admittedForegroundMachineId?: string;
   readCredentialsFn?: () => Promise<StoredCredentials | null>;
-  readSettingsFn?: () => Promise<Settings>;
-  fetchSessionByIdFn?: (params: { token: string; sessionId: string }) => Promise<RawSessionRecord | null>;
+  readActiveMachineIdFn?: typeof readActiveMachineId;
+  fetchSessionByIdFn?: typeof fetchSessionById;
   fetchSessionsPageFn?: (params: { token: string; cursor?: string; limit?: number; activeOnly?: boolean; archivedOnly?: boolean }) => Promise<{
     sessions: RawSessionListRow[];
     nextCursor: string | null;
     hasNext: boolean;
   }>;
-  resolveSessionIdOrPrefixFn?: (params: { credentials: StoredCredentials; idOrPrefix: string }) => Promise<
+  resolveSessionIdOrPrefixFn?: (params: Parameters<typeof resolveSessionIdOrPrefix>[0]) => Promise<
     | { ok: true; sessionId: string }
     | { ok: false; code: string; candidates?: string[] }
   >;
@@ -106,6 +99,7 @@ type AttachCommandDeps = Readonly<{
     terminal: NonNullable<TerminalAttachmentInfo['terminal']>;
   }) => Promise<number>;
   runHerdrAttachFn?: typeof runHerdrAttach;
+  runPtyAttachFn?: typeof runPtyAttach;
   runZellijAttachFn?: typeof runZellijAttach;
   runProviderAttachFn?: (params: {
     agentId: CatalogAgentId;
@@ -277,30 +271,28 @@ function shouldRefreshRemoteControlOnAttach(metadata: Record<string, unknown> | 
 
 async function resolveAttachContext(
   sessionIdOrPrefix: string,
+  credentials: StoredCredentials | null,
   deps: AttachCommandDeps,
 ): Promise<ResolvedAttachContext | null> {
-  const readCredentialsFn = deps.readCredentialsFn ?? readStoredCredentials;
-  const fetchSessionByIdFn = deps.fetchSessionByIdFn ?? fetchSessionById;
-  const resolveSessionIdOrPrefixFn = deps.resolveSessionIdOrPrefixFn ?? resolveSessionIdOrPrefix;
+  if (!credentials) return null;
+  const fetchSessionByIdFn = deps.fetchSessionByIdFn ?? (await import('@/session/transport/http/sessionsHttp')).fetchSessionById;
   const tryDecryptSessionOwnerMetadataViewFn =
     deps.tryDecryptSessionOwnerMetadataViewFn ?? tryDecryptSessionOwnerMetadataView;
   const getAccountEncryptionCurrentnessFn = deps.getAccountEncryptionCurrentnessFn
     ?? (async (credentials: StoredCredentials) =>
-      await fetchAccountEncryptionCurrentness({ token: credentials.token }));
+      await readAccountEncryptionCurrentnessForRead({ credentials: credentials, token: credentials.token }));
 
-  const credentials = await readCredentialsFn();
-  if (!credentials) return null;
-
-  let rawSession = await fetchSessionByIdFn({ token: credentials.token, sessionId: sessionIdOrPrefix });
+  let rawSession = await fetchSessionByIdFn({ reason: 'session-control', token: credentials.token, sessionId: sessionIdOrPrefix });
   if (!rawSession) {
-    const resolved = await resolveSessionIdOrPrefixFn({ credentials, idOrPrefix: sessionIdOrPrefix });
+    const resolveSessionIdOrPrefixFn = deps.resolveSessionIdOrPrefixFn ?? (await import('@/session/query/resolveSessionId')).resolveSessionIdOrPrefix;
+    const resolved = await resolveSessionIdOrPrefixFn({ reason: 'session-control', credentials, idOrPrefix: sessionIdOrPrefix });
     if (!resolved.ok) {
       if (resolved.code === 'session_lookup_timeout') {
         throw new Error('Session lookup timed out; try again');
       }
       return null;
     }
-    rawSession = await fetchSessionByIdFn({ token: credentials.token, sessionId: resolved.sessionId });
+    rawSession = await fetchSessionByIdFn({ reason: 'session-control', token: credentials.token, sessionId: resolved.sessionId });
   }
   if (!rawSession) return null;
 
@@ -336,6 +328,7 @@ async function selectAttachableSessionId(params: Readonly<{
   | { type: 'none' }
 > {
   if (params.rows.length === 0) return { type: 'none' };
+  const { runSessionActionSelector } = await import('@/ui/ink/runSessionActionSelector');
   return await runSessionActionSelector({
     title: 'Attach to a running session',
     actionVerb: 'attach',
@@ -367,18 +360,20 @@ export async function handleAttachCommand(
 
   let sessionIdOrPrefix = argv[0]?.trim() ?? '';
   const readTerminalAttachmentInfoFn = deps.readTerminalAttachmentInfoFn ?? readTerminalAttachmentInfo;
-  const readSettingsFn = deps.readSettingsFn ?? readSettings;
-  const fetchSessionsPageFn = deps.fetchSessionsPageFn ?? fetchSessionsPage;
+  const readActiveMachineIdFn = deps.readActiveMachineIdFn ?? readActiveMachineId;
   const runTmuxAttachFn = deps.runTmuxAttachFn ?? (async (params) => await runTmuxAttach(params, {
     isTmuxAvailableFn: deps.isTmuxAvailableFn,
   }));
   const runWindowsTerminalAttachFn = deps.runWindowsTerminalAttachFn ?? defaultRunWindowsTerminalAttach;
   const runWindowsConsoleAttachFn = deps.runWindowsConsoleAttachFn ?? defaultRunWindowsConsoleAttach;
   const runHerdrAttachFn = deps.runHerdrAttachFn ?? runHerdrAttach;
+  const runPtyAttachFn = deps.runPtyAttachFn ?? runPtyAttach;
   const runZellijAttachFn = deps.runZellijAttachFn ?? runZellijAttach;
   const runProviderAttachFn = deps.runProviderAttachFn ?? (async ({ backendId, sessionId, metadata, managedObservation }) => {
+    const { getSessionHostBridge } = await import('@/agent/runtime/bridges/session/SessionHostBridge');
     const providerAttachSurface = (await getSessionHostBridge().resolveExecutionSurfaces(backendId)).attach;
     if (!providerAttachSurface) return 1;
+    const { isHostProviderCliAttachSurface, attachObservedNativeClient } = await import('@/session/attach/providerCliAttach');
     const result = managedObservation
       ? isHostProviderCliAttachSurface(providerAttachSurface)
         ? await attachObservedNativeClient({ surface: providerAttachSurface, request: { sessionId, metadata }, ...managedObservation })
@@ -388,11 +383,10 @@ export async function handleAttachCommand(
       ? result.value.exitCode
       : 1;
   });
-  const canUseInkSelectorFn = deps.canUseInkSelectorFn ?? canUseInkSelector;
   const selectAttachableSessionIdFn = deps.selectAttachableSessionIdFn ?? selectAttachableSessionId;
   const getAccountEncryptionCurrentnessFn = deps.getAccountEncryptionCurrentnessFn
     ?? (async (credentials: StoredCredentials) =>
-      await fetchAccountEncryptionCurrentness({ token: credentials.token }));
+      await readAccountEncryptionCurrentnessForRead({ credentials: credentials, token: credentials.token }));
   let commandAccountEncryptionCurrentnessPromise:
     Promise<AccountEncryptionCurrentnessResponse> | null = null;
   const getCommandAccountEncryptionCurrentness = (
@@ -404,10 +398,12 @@ export async function handleAttachCommand(
   };
 
   const isInteractive = sessionIdOrPrefix.length === 0;
+  const readCredentialsFn = deps.readCredentialsFn ?? readStoredCredentials;
   let credentialsForInteractive: StoredCredentials | null = null;
   let currentMachineId: string | null = null;
 
   if (isInteractive) {
+    const canUseInkSelectorFn = deps.canUseInkSelectorFn ?? (await import('@/ui/ink/runSessionActionSelector')).canUseInkSelector;
     if (!canUseInkSelectorFn()) {
       console.error(fail('Interactive attach is not available (raw TTY mode not supported).'));
       console.log('');
@@ -415,16 +411,19 @@ export async function handleAttachCommand(
       process.exit(1);
     }
 
-    credentialsForInteractive = await (deps.readCredentialsFn ?? readStoredCredentials)();
+    credentialsForInteractive = await readCredentialsFn();
     if (!credentialsForInteractive) {
       console.error(fail(`Not signed in. Run ${cmd('happier auth login')} first.`));
       process.exit(1);
     }
 
-    const settings = await readSettingsFn();
-    currentMachineId = typeof settings.machineId === 'string' && settings.machineId.trim().length > 0
-      ? settings.machineId.trim()
-      : null;
+    currentMachineId = await readActiveMachineIdFn();
+    const [{ bootstrapAccountSettingsContext }, { resolveSessionStartAccountSettingsContext }, selection] = await Promise.all([
+      import('@/settings/accountSettings/bootstrapAccountSettingsContext'),
+      import('@/settings/accountSettings/resolveSessionStartAccountSettingsContext'),
+      import('./attachInteractiveSelection'),
+    ]);
+    const fetchSessionsPageFn = deps.fetchSessionsPageFn ?? (await import('@/session/transport/http/sessionsHttp')).fetchSessionsPage;
     const accountSettingsSnapshot = await bootstrapAccountSettingsContext({
       credentials: credentialsForInteractive,
       mode: 'fast',
@@ -436,6 +435,7 @@ export async function handleAttachCommand(
     const accountEncryptionCurrentness = await getCommandAccountEncryptionCurrentness(
       credentialsForInteractive,
     );
+    const { buildAttachSelectionModel, formatAttachIneligibilityFooter } = selection;
     const selectionModel = await buildAttachSelectionModel({
       credentials: credentialsForInteractive,
       currentMachineId,
@@ -470,7 +470,8 @@ export async function handleAttachCommand(
     process.exit(1);
   }
 
-  const context = await resolveAttachContext(sessionIdOrPrefix, {
+  const credentials = isInteractive ? credentialsForInteractive : await readCredentialsFn();
+  const context = await resolveAttachContext(sessionIdOrPrefix, credentials, {
     ...deps,
     getAccountEncryptionCurrentnessFn:
       getCommandAccountEncryptionCurrentness,
@@ -482,15 +483,15 @@ export async function handleAttachCommand(
   });
 
   if (context) {
-    const settings = await readSettingsFn();
-    const effectiveMachineId = typeof settings.machineId === 'string' && settings.machineId.trim().length > 0
-      ? settings.machineId.trim()
-      : null;
+    const effectiveMachineId = deps.admittedForegroundMachineId
+      ?? (isInteractive ? currentMachineId : await readActiveMachineIdFn());
+    const { getSessionHostBridge } = await import('@/agent/runtime/bridges/session/SessionHostBridge');
     const eligibility = await getSessionHostBridge().evaluateAttachEligibility({
       credentials: context.credentials,
       rawSession: context.rawSession,
       accountEncryptionMode: context.accountEncryptionCurrentness.mode,
       currentMachineId: effectiveMachineId,
+      admittedForegroundMachineId: deps.admittedForegroundMachineId,
       currentMachineHost: hostname(),
       localAttachmentInfo: localInfo,
       insideTmux: Boolean(process.env.TMUX),
@@ -510,6 +511,12 @@ export async function handleAttachCommand(
       process.exit(1);
     }
 
+    if (eligibility.attachStrategy === 'agent_terminal') {
+      const exitCode = await runPtyAttachFn({ sessionId: resolvedSessionId });
+      if (exitCode !== 0) process.exit(exitCode);
+      return;
+    }
+
     const currentOwnerMetadata = createSessionOwnerMetadataV1({ metadata: context.metadata }, 'stored');
     const currentLocalControl = currentOwnerMetadata.ok
       ? currentOwnerMetadata.ownerMetadata.runtime?.agentRuntimeCapabilitiesV1?.localControl : null;
@@ -518,14 +525,14 @@ export async function handleAttachCommand(
     const sharedProviderLocal = currentLocalControl?.supported === true && currentLocalControl.topology === 'shared'
       && currentLocalControl.attachStrategy === 'provider_attach' && eligibility.attachScope === 'local';
     const runnerPresence = sharedProviderLocal
-      ? await probeSessionRunnerPresence({ sessionId: resolvedSessionId, trackedSessions: [] }) : null;
+      ? await (await import('@/daemon/sessions/isSessionRunnerActive')).probeSessionRunnerPresence({ sessionId: resolvedSessionId, trackedSessions: [] }) : null;
     // Opening the recorded pane is restoration intent, not controller custody.
     // A positively absent controller cannot service the managed Switch below.
     if (recordedTerminal.success && recordedTerminal.data.mode === 'herdr'
       && recorded?.paneId?.trim() && runnerPresence?.state === 'runner_absent') {
       const exitCode = await runTerminalHostAttach({ sessionId: resolvedSessionId, terminal: recordedTerminal.data,
         refreshRemoteControl: shouldRefreshRemoteControlOnAttach(context.metadata) },
-      { runTmuxAttachFn, runZellijAttachFn, runHerdrAttachFn });
+      { runTmuxAttachFn, runZellijAttachFn, runHerdrAttachFn, runPtyAttachFn });
       if (exitCode === null) throw new Error('The recorded restoration terminal is not attachable.');
       if (exitCode !== 0) process.exit(exitCode);
       return;
@@ -554,7 +561,7 @@ export async function handleAttachCommand(
         const code = await runProviderAttachFn({ agentId, backendId, sessionId: resolvedSessionId,
           metadata: buildAttachSessionMetadata(context.metadata), managedObservation: { providerSessionId: identity.vendorResumeId,
             herdr: { ...recorded, paneId: recorded.paneId, terminalId: inherited.herdrTerminalId },
-            observe: request => callSessionRpc({ token: context.credentials.token, sessionId: resolvedSessionId,
+            observe: async request => (await import('@/session/transport/rpc/sessionRpc')).callSessionRpc({ token: context.credentials.token, sessionId: resolvedSessionId,
               method: SESSION_RPC_METHODS.SESSION_PROVIDER_CLI_ATTACH_PREPARE, request,
               ...(mode === 'plain' ? { mode: 'plain' as const, ctx: null } : { mode: 'e2ee' as const, ctx: ctx! }),
             }),
@@ -580,6 +587,7 @@ export async function handleAttachCommand(
       const mode = resolveSessionStoredContentEncryptionMode(context.rawSession);
       const ctx = resolveSessionEncryptionContextFromCredentials(context.credentials, context.rawSession);
       if (mode === 'e2ee' && !ctx) throw new Error('Session encryption context is unavailable for terminal restoration.');
+      const { callSessionRpc } = await import('@/session/transport/rpc/sessionRpc');
       const restored = await callSessionRpc({ token: context.credentials.token, sessionId: resolvedSessionId,
         method: 'switch', request: { to: 'local' },
         ...(mode === 'plain' ? { mode: 'plain' as const, ctx: null } : { mode: 'e2ee' as const, ctx: ctx! }),
@@ -602,7 +610,7 @@ export async function handleAttachCommand(
     if (eligibility.attachStrategy === 'managed_provider_attach') {
       const terminal = await restoreManagedTerminal();
       const exitCode = await runTerminalHostAttach({ sessionId: resolvedSessionId, terminal, refreshRemoteControl: true },
-        { runTmuxAttachFn, runZellijAttachFn, runHerdrAttachFn });
+        { runTmuxAttachFn, runZellijAttachFn, runHerdrAttachFn, runPtyAttachFn });
       if (exitCode === null) throw new Error('The restored managed terminal is not attachable.');
       if (exitCode !== 0) process.exit(exitCode);
       return;
@@ -621,7 +629,7 @@ export async function handleAttachCommand(
       sessionId: resolvedSessionId,
       terminal,
       refreshRemoteControl: shouldRefreshRemoteControlOnAttach(eligibility.metadata),
-    }, { runTmuxAttachFn, runZellijAttachFn, runHerdrAttachFn });
+    }, { runTmuxAttachFn, runZellijAttachFn, runHerdrAttachFn, runPtyAttachFn });
     let exitCode = hostExitCode ?? 0;
     if (hostExitCode === null) {
       switch (terminal.mode) {
@@ -655,6 +663,7 @@ export async function handleAttachCommand(
     runTmuxAttachFn,
     runZellijAttachFn,
     runHerdrAttachFn,
+    runPtyAttachFn,
   });
   let exitCode = hostExitCode ?? 0;
   if (hostExitCode === null) {

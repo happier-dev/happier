@@ -1,9 +1,11 @@
 import { appendFile, mkdir, mkdtemp, readFile, rename, rm, stat, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { zstdCompressSync } from 'node:zlib';
 
 import { describe, expect, it } from 'vitest';
 import { AgentExternalSessionTranscriptRawRecordSchema } from '@happier-dev/plugin-sdk/sessions/external';
+import { createExternalSessionContentSearchControl } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { projectCodexExternalSessionTranscriptPageToAgent } from './models.js';
 
 import {
@@ -12,6 +14,8 @@ import {
   readAfterCodexExternalSessionTranscript,
   searchCodexExternalTranscript,
   CodexExternalTranscriptSourceUnavailableError,
+  CodexContentSearchYield,
+  type CodexContentSearchProgress,
 } from './transcriptSource.js';
 
 function jsonl(value: unknown): string {
@@ -135,6 +139,130 @@ function decodeSingleStreamCursor(cursor: string): Record<string, unknown> {
 }
 
 describe('Codex external transcript cursor generations', () => {
+  it('pages a compressed legacy rollout without modifying it or requiring SQLite history', async () => {
+    const fixture = await createFixture();
+    try {
+      const timestamp = '2026-07-23T10:00:00.000Z';
+      const path = join(fixture.dayDir, `rollout-2026-07-23T10-00-00-${fixture.remoteSessionId}.jsonl.zst`);
+      const compressed = zstdCompressSync(Buffer.from(rollout({
+        remoteSessionId: fixture.remoteSessionId, timestamp, messages: ['oldest from compressed history', 'latest from compressed history'],
+      })));
+      const plain = path.slice(0, -4);
+      const request = { ...sourceParams(fixture), direction: 'older' as const, maxBytes: 8_192, maxItems: 1 };
+      await writeFile(plain, rollout({
+        remoteSessionId: fixture.remoteSessionId, timestamp, messages: ['oldest from compressed history', 'latest from compressed history'],
+      }));
+      const original = await pageCodexExternalSessionTranscript(request);
+      await rm(plain);
+      await writeFile(path, compressed);
+      const before = await stat(path);
+      const latest = await pageCodexExternalSessionTranscript(request);
+      expect(latest.items.map(transcriptItemText)).toEqual(['latest from compressed history']);
+      expect(latest.items).toEqual(original.items);
+      expect(latest.nextCursor).toBeTruthy();
+      const older = await pageCodexExternalSessionTranscript({ ...request, cursor: latest.nextCursor! });
+      expect(older.items.map(transcriptItemText)).toEqual(['oldest from compressed history']);
+      expect(await readFile(path)).toEqual(compressed);
+      expect((await stat(path)).mtimeMs).toBe(before.mtimeMs);
+      await expect(stat(path.slice(0, -4))).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await rm(fixture.root, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps recorder-tagged compaction output out of append reads before the checkpoint', async () => {
+    const fixture = await createFixture();
+    try {
+      const filePath = join(fixture.dayDir, `rollout-2026-07-23T08-00-00-${fixture.remoteSessionId}.jsonl`);
+      await writeFile(filePath, rollout({ remoteSessionId: fixture.remoteSessionId,
+        timestamp: '2026-07-23T08:00:00.000Z', messages: ['Earlier answer'] }));
+      const params = { ...sourceParams(fixture), direction: 'older' as const, maxBytes: 64 * 1024, maxItems: 100 };
+      const tail = await readAfterCodexExternalSessionTranscript({ ...params, cursor: 'tail' });
+      await appendFile(filePath, [
+        { type: 'response_item', payload: { type: 'message', role: 'assistant',
+          content: [{ type: 'output_text', text: 'Your answer' }] }, metadata: { compaction_output: false } },
+        { type: 'response_item', payload: { type: 'message', role: 'assistant',
+          content: [{ type: 'output_text', text: 'Internal compaction context' }] }, metadata: { compaction_output: true } },
+      ].map((record, index) => jsonl({ timestamp: new Date(Date.parse('2026-07-23T08:00:02Z') + index * 1000).toISOString(), ...record })).join(''));
+
+      const after = await readAfterCodexExternalSessionTranscript({ ...params, cursor: tail.nextCursor! });
+      expect(after.items.map(transcriptItemText)).toEqual(['Your answer']);
+      const page = await pageCodexExternalSessionTranscript(params);
+      expect(page.items.map(transcriptItemText)).toEqual(['Earlier answer', 'Your answer']);
+      const search = await searchCodexExternalTranscript({ ...params, query: 'Internal compaction context',
+        ripgrep: { run: async () => ({ exitCode: 0, stdout: `${filePath}\0`, stderr: '' }) } });
+      expect(search.match).toBeUndefined();
+    } finally {
+      await rm(fixture.root, { recursive: true, force: true });
+    }
+  });
+
+  it('excludes native compaction output from pages, append reads and content search', async () => {
+    const fixture = await createFixture();
+    try {
+      const filePath = join(fixture.dayDir, `rollout-2026-07-23T08-00-00-${fixture.remoteSessionId}.jsonl`);
+      await writeFile(filePath, rollout({ remoteSessionId: fixture.remoteSessionId,
+        timestamp: '2026-07-23T08:00:00.000Z', messages: ['Earlier answer'] }));
+      const params = { ...sourceParams(fixture), direction: 'older' as const, maxBytes: 64 * 1024, maxItems: 100 };
+      const tail = await readAfterCodexExternalSessionTranscript({ ...params, cursor: 'tail' });
+      // Reconstructed from recorded Codex 0.162.1 incident rows 19–23.
+      // Text is replaced and optional fields omitted; record families and the
+      // observed exact native compaction suffix association are preserved.
+      await appendFile(filePath, [
+        { type: 'response_item', payload: { type: 'reasoning', summary: [] } },
+        { type: 'response_item', payload: { type: 'message', role: 'assistant',
+          content: [{ type: 'output_text', text: 'Internal compaction context' }] } },
+        { type: 'event_msg', payload: { type: 'token_count', info: {} } },
+        { type: 'compacted', payload: { message: 'Native wrapper\nInternal compaction context', replacement_history: [] } },
+        { type: 'response_item', payload: { type: 'message', role: 'assistant',
+          content: [{ type: 'output_text', text: 'Your answer' }] } },
+        // Constructed neighbouring control: a native marker alone cannot
+        // classify a genuine answer as its summary without matching content.
+        { type: 'compacted', payload: { message: 'A separate remote summary', replacement_history: [] } },
+      ].map((record, index) => jsonl({ timestamp: new Date(Date.parse('2026-07-23T08:00:02Z') + index * 1000).toISOString(), ...record })).join(''));
+      const page = await pageCodexExternalSessionTranscript(params);
+      expect(page.items.map(transcriptItemText)).toEqual(['Earlier answer', 'Your answer']);
+      const pagedText: string[] = [];
+      let cursor: string | undefined;
+      while (true) {
+        const smallerPage = await pageCodexExternalSessionTranscript({ ...params, maxItems: 1, cursor });
+        pagedText.unshift(...smallerPage.items.map(transcriptItemText));
+        if (!smallerPage.hasMore) break;
+        expect(smallerPage.nextCursor).not.toBe(cursor);
+        cursor = smallerPage.nextCursor ?? undefined;
+      }
+      expect(pagedText).toEqual(['Earlier answer', 'Your answer']);
+      const after = await readAfterCodexExternalSessionTranscript({ ...params, cursor: tail.nextCursor! });
+      expect(after.items.map(transcriptItemText)).toEqual(['Your answer']);
+      const search = await searchCodexExternalTranscript({ ...params, query: 'Internal compaction context',
+        ripgrep: { run: async () => ({ exitCode: 0, stdout: `${filePath}\0`, stderr: '' }) } });
+      expect(search.match).toBeUndefined();
+      // An already-expired cooperative clock yields after each committed native
+      // row. This crosses the compaction marker without mocking the decoder.
+      let progress: CodexContentSearchProgress | undefined;
+      const recordedText = await readFile(filePath, 'utf8');
+      const markerOffset = Buffer.byteLength(recordedText.slice(0,
+        recordedText.lastIndexOf('\n', recordedText.indexOf('"type":"compacted"')) + 1));
+      let yieldedAtMarker = false;
+      while (true) {
+        try {
+          const resumed = await searchCodexExternalTranscript({ ...params, query: 'Internal compaction context',
+            progress, contentSearchControl: createExternalSessionContentSearchControl({ deadlineAtMs: 0 }),
+            ripgrep: { run: async () => ({ exitCode: 0, stdout: `${filePath}\0`, stderr: '' }) } });
+          expect(resumed.match).toBeUndefined();
+          break;
+        } catch (error) {
+          if (!(error instanceof CodexContentSearchYield)) throw error;
+          progress = error.progress;
+          yieldedAtMarker ||= progress.streams[0]?.selectionEndOffsetBytes === markerOffset;
+        }
+      }
+      expect(yieldedAtMarker).toBe(true);
+    } finally {
+      await rm(fixture.root, { recursive: true, force: true });
+    }
+  });
+
   it('resumes inside one native row with semantic state from before that row', async () => {
     const fixture = await createFixture();
     try {
@@ -631,7 +759,7 @@ describe('Codex external transcript cursor generations', () => {
     }
   });
 
-  it('reports malformed rollout UTF-8 by byte offset without admitting replacement text', async () => {
+  it.each(['forward', 'backward'] as const)('reports malformed rollout UTF-8 by byte offset in the %s read', async (path) => {
     const fixture = await createFixture();
     try {
       const rolloutPath = join(
@@ -665,14 +793,16 @@ describe('Codex external transcript cursor generations', () => {
         Buffer.concat([prefix, Buffer.from([0xff]), Buffer.from('"}]}}\n', 'utf8')]),
       );
 
-      await expect(readAfterCodexExternalSessionTranscript({
+      const bounds = {
         ...sourceParams(fixture),
-        cursor: initial.tailCursor,
         maxBytes: 64 * 1024,
         maxItems: 20,
-      })).resolves.toMatchObject({
-        items: [],
-        nextCursor: expect.any(String),
+      };
+      const page = path === 'backward'
+        ? pageCodexExternalSessionTranscript({ ...bounds, direction: 'older' })
+        : readAfterCodexExternalSessionTranscript({ ...bounds, cursor: initial.tailCursor });
+      await expect(page).resolves.toMatchObject({
+        items: path === 'backward' ? initial.items : [],
         diagnostics: [{
           code: 'malformed_source_utf8',
           severity: 'required',

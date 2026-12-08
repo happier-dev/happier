@@ -2,8 +2,63 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { PromptInvocationsV1Schema } from '@happier-dev/protocol/prompts/library/promptInvocationsV1';
 
 import { storage } from '../state/storage';
+import { readAgentSessionCompactionAvailability } from '@/agents/backendCatalog/currentAgentCapabilities';
 
 describe('suggestionCommands', () => {
+    it('consumes the public availability answer for compact and preserves an advertised native command', async () => {
+        storage.setState({ sessions: {} });
+        const { getAllCommands, searchCommands } = await import('./suggestionCommands');
+        for (const [metadata, status] of [
+            [{ agentRuntimeCapabilitiesV1: { sessionCapabilities: { compaction: { events: true, manual: true } } } }, 'supported'],
+            [{ agentRuntimeCapabilitiesV1: { sessionCapabilities: {} } }, 'unsupported'],
+            [{}, 'unknown'],
+        ] as const) {
+            const compactionAvailability = readAgentSessionCompactionAvailability({ agentId: 'external/agent', metadata });
+            expect(compactionAvailability.status).toBe(status);
+            expect(getAllCommands(null, { compactionAvailability }).some(row => row.command === 'compact')).toBe(status === 'supported');
+            expect((await searchCommands(null, 'compact', { compactionAvailability })).some(row => row.command === 'compact')).toBe(status === 'supported');
+        }
+        const compactionAvailability = readAgentSessionCompactionAvailability({ agentId: 'external/agent',
+            metadata: { agentRuntimeCapabilitiesV1: { sessionCapabilities: {} } } });
+        expect(await searchCommands(null, 'compact', { compactionAvailability,
+            nativeCommands: [{ command: 'compact', description: 'Native command' }] })).toEqual([{ command: 'compact', description: 'Native command' }]);
+    });
+    it('offers Happier compact only for the opened runtime manual capability', async () => {
+        storage.setState({ sessions: {} });
+        const { getAllCommands, searchCommands } = await import('./suggestionCommands');
+        for (const compaction of [undefined, null, { events: true } as const]) {
+            expect(getAllCommands(null, { compaction }).some(row => row.command === 'compact')).toBe(false);
+            expect((await searchCommands(null, 'compact', { compaction })).some(row => row.command === 'compact')).toBe(false);
+        }
+        const compaction = { events: true, manual: true } as const;
+        expect(getAllCommands('s1', { compaction }).filter(row => row.command === 'compact')).toHaveLength(1);
+        expect((await searchCommands('s1', 'compact', { compaction })).filter(row => row.command === 'compact')).toHaveLength(1);
+        expect(getAllCommands(null).some(row => row.command === 'clear')).toBe(false);
+    });
+
+    it('preserves Agent compact commands and aliases without manual support and merges the default once', async () => {
+        const { getAllCommands, searchCommands } = await import('./suggestionCommands');
+        const nativeCommands = [
+            { command: 'compact', description: 'Agent compaction' },
+            { command: 'condense', description: 'Agent compaction alias' },
+        ];
+        for (const metadata of [
+            { slashCommandDetails: nativeCommands },
+            { slashCommands: nativeCommands.map(row => row.command) },
+        ]) {
+            // Storage boundary fixture supplies only the metadata this owner reads.
+            storage.setState({ sessions: { s1: { metadata } } } as any);
+            for (const compaction of [null, { events: true, manual: true } as const]) {
+                const commands = getAllCommands('s1', { compaction });
+                expect(commands.filter(row => row.command === 'compact')).toHaveLength(1);
+                expect(commands.filter(row => row.command === 'condense')).toHaveLength(1);
+            }
+        }
+        storage.setState({ sessions: {} });
+        expect((await searchCommands(null, '', { nativeCommands, limit: 100 }))
+            .filter(row => row.command === 'compact' || row.command === 'condense')).toEqual(nativeCommands);
+    });
+
     it('uses the admitted Account catalog and never resurrects stale Settings tokens', async () => {
         storage.setState({ sessions: {}, settings: { promptInvocationsV1: { v: 1, entries: [{
             id: 'stale', token: '/stale', title: 'Stale', target: { kind: 'doc', artifactId: 'stale-doc' },
@@ -28,7 +83,8 @@ describe('suggestionCommands', () => {
             { command: 'project-check', description: 'Check this project' },
             { command: 'init', description: 'Initialize this project' },
             { command: 'template', description: 'Provider template' },
-            { command: 'clear', description: 'Provider clear' },
+            { command: '/Clear', description: 'Provider clear' },
+            { command: 'clear', description: 'Duplicate provider clear' },
             { command: 'memory', description: 'Open project memory' },
         ];
 
@@ -36,7 +92,7 @@ describe('suggestionCommands', () => {
             .toEqual([{ command: 'project-check', description: 'Check this project' }]);
         const commands = await searchCommands(null, '', { nativeCommands, invocations, limit: 100 });
         expect(commands.filter((command) => command.command === 'clear')).toEqual([
-            { command: 'clear', description: 'Clear the conversation' },
+            { command: 'clear', description: 'Provider clear' },
         ]);
         expect(commands.filter((command) => command.command === 'init')).toEqual([
             { command: 'init', description: 'Initialize this project' },
@@ -49,7 +105,11 @@ describe('suggestionCommands', () => {
         ]);
         storage.setState({ sessions: { live: { metadata: { slashCommandDetails: nativeCommands } } } } as any);
         const liveCommands = await searchCommands('live', '', { invocations, limit: 100 });
-        expect(liveCommands).toEqual(commands);
+        expect(liveCommands.filter(command => /clear/i.test(command.command))).toEqual([
+            { command: 'clear', description: 'Clear the conversation' },
+        ]);
+        expect(liveCommands.filter(command => command.command !== 'clear'))
+            .toEqual(commands.filter(command => command.command !== 'clear'));
 
     });
 
@@ -79,6 +139,32 @@ describe('suggestionCommands', () => {
         expect(commands.some((c) => c.command === 'pet')).toBe(true);
         expect(commands.some((c) => c.command === 'h.pet')).toBe(true);
         expect(commands.some((c) => c.command === 'clear')).toBe(true);
+    });
+
+    it('describes every Happier command in the reader\'s language', async () => {
+        // Asserted in French: English copy would pass against a description that ignores the locale.
+        const { preloadTranslationsForSettings, setPreferredLanguageFromSettings, t } = await import('@/text');
+        await preloadTranslationsForSettings('fr');
+        storage.setState({
+            sessions: { s1: { metadata: undefined } },
+            settings: { experiments: true, featureToggles: { 'execution.runs': true, 'pets.companion': true } },
+        } as any);
+        setPreferredLanguageFromSettings('fr');
+        try {
+            const { getAllCommands } = await import('./suggestionCommands');
+            const describe = (command: string) => getAllCommands('s1', { compaction: { events: true, manual: true } })
+                .find((row) => row.command === command)?.description;
+            expect(describe('h.voice.reset')).toBe(t('commandPalette.commands.resetVoiceAgentTitle'));
+            expect(describe('h.plan')).toBe(t('commandPalette.commands.startPlanRunTitle'));
+            expect(describe('h.delegate')).toBe(t('actionPresentation.titles.subagents_delegate_start'));
+            expect(describe('h.voice')).toBe(t('actionPresentation.titles.voice_agent_start'));
+            expect(describe('h.runs')).toBe(t('actionPresentation.titles.execution_run_list'));
+            expect(describe('compact')).toBe(t('agentInput.commands.compact'));
+            expect(describe('clear')).toBe(t('agentInput.commands.clear'));
+            expect(describe('h.voice.reset')).not.toBe('Reset voice agent');
+        } finally {
+            setPreferredLanguageFromSettings(null);
+        }
     });
 
     it('omits execution-run slash commands when the execution runs feature is disabled', async () => {

@@ -1,0 +1,6 @@
+{
+    "name": "HappierNetworkPath",
+    "platforms": ["android", "ios"],
+    "android": { "modules": ["dev.happier.networkpath.HappierNetworkPathModule"] },
+    "ios": { "modules": ["HappierNetworkPathModule"] }
+}

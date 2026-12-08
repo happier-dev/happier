@@ -1,7 +1,9 @@
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -10,6 +12,7 @@ import {
   type ReactNode,
 } from 'react';
 import { Platform } from 'react-native';
+import { useHappierPrecisePointer } from '../presentation/interaction/precisePointer.js';
 
 import {
   HAPPIER_LIST_MULTI_SELECTION_INERT_ROW_SNAPSHOT,
@@ -30,10 +33,12 @@ import type { HappierTone } from '../presentation/semantics.js';
 import {
   HappierSelectionActionBar,
   type HappierSelectionActionBarHost,
+  type HappierSelectionActionBarAction,
   type HappierSelectionActionBarOverflowItem,
 } from '../presentation/interaction/SelectionActionBar.js';
 import { HappierText } from '../presentation/text/Text.js';
 import { useOptionalPluginUiPresentationHost } from '../presentationHost/context.js';
+import { PluginUiIconGlyph, type IconName } from './Icon.js';
 import { Menu } from './Overlay.js';
 import { usePluginTheme, usePluginTranslation } from './PluginUiProvider.js';
 
@@ -233,11 +238,19 @@ export type ListMultiSelectionRow = Readonly<{
  */
 export function useListMultiSelectionRow(key: ListMultiSelectionKey): ListMultiSelectionRow {
   const store = useContext(ListMultiSelectionContext);
-  const rowSnapshot = useSyncExternalStore(
-    store?.subscribe ?? subscribeInert,
-    () => store?.getRowSnapshot(key) ?? getInertRowSnapshot(),
-    () => store?.getRowSnapshot(key) ?? getInertRowSnapshot(),
+  const subscribe = useCallback(
+    (listener: () => void) => (
+      store?.subscribeRow
+        ? store.subscribeRow(key, listener)
+        : store ? store.subscribe(listener) : subscribeInert()
+    ),
+    [key, store],
   );
+  const readRowSnapshot = useCallback(
+    () => store?.getRowSnapshot(key) ?? getInertRowSnapshot(),
+    [key, store],
+  );
+  const rowSnapshot = useSyncExternalStore(subscribe, readRowSnapshot, readRowSnapshot);
   const { isSelectionMode, isSelected, isFocused } = parseHappierListMultiSelectionRowSnapshot(rowSnapshot);
   return useMemo(() => ({
     isSelectionMode,
@@ -258,14 +271,25 @@ export type ListBulkAction = Readonly<{
   labelKey?: string;
   /** Author-supplied fallback for `labelKey`, so a missing key never reaches a reader. */
   labelFallback?: string;
-  icon?: ReactNode;
+  /** The action's glyph from Plugin UI's icon set: drawn before its label, or alone when the bar's labels give way. */
+  glyph: IconName;
+  /** Existing host command whose keys are shown with this action. */
+  shortcutCommandId?: HappierSelectionActionBarAction['shortcutCommandId'];
+  /** Keep an infrequent action in the overflow menu. */
+  placement?: HappierSelectionActionBarAction['placement'];
   tone?: HappierTone;
+  /** Defaults to the existing tone-derived presentation. Offer one primary action per bar. */
+  emphasis?: 'primary' | 'secondary' | 'destructive';
   disabled?: boolean;
+  /** Reflects the action owner's in-flight operation and refuses repeated presses. */
+  busy?: boolean;
   testID?: string;
 }>;
 
 export type ListSelectionActionBarProps = Readonly<{
   actions: readonly ListBulkAction[];
+  /** A localized status from the acting owner; the bar does not track operation lifecycle. */
+  status?: string | null;
   /** The selected keys are handed to the action; the bar never resolves targets itself. */
   onAction: (actionId: string, keys: readonly ListMultiSelectionKey[]) => void;
   /** Replaces the default "Clear selection" behavior; the control is never removed. */
@@ -326,8 +350,12 @@ function usePluginSelectionBarHost(): HappierSelectionActionBarHost {
   const presentationHost = useOptionalPluginUiPresentationHost();
   return useMemo(() => ({
     Text: PluginSelectionBarText,
-    OverflowMenu: PluginSelectionBarOverflowMenu,
-    renderGlyph: (glyph: 'dismiss' | 'more', color: string, size: number) => presentationHost
+    VerbStrip: presentationHost?.selectionBarHost?.VerbStrip,
+    OverflowMenu: presentationHost?.selectionBarHost?.OverflowMenu ?? PluginSelectionBarOverflowMenu,
+    ActionHint: presentationHost?.selectionBarHost?.ActionHint,
+    // The plugin Menu draws its own trigger, so the count is never a chip here and has no chevron to draw.
+    // A plugin List's bar has no collapse control; only the count chip's chevron is absent here.
+    renderGlyph: (glyph: 'dismiss' | 'more' | 'expand' | 'collapse' | 'restore', color: string, size: number) => glyph !== 'dismiss' && glyph !== 'more' ? null : presentationHost
       ? presentationHost.renderIcon({ name: glyph === 'dismiss' ? 'close' : 'more', size, color })
       : <HappierText style={{ color, fontSize: size, lineHeight: size + 4 }}>{glyph === 'dismiss' ? '✕' : '⋯'}</HappierText>,
   }), [presentationHost]);
@@ -343,31 +371,92 @@ function usePluginSelectionBarHost(): HappierSelectionActionBarHost {
  * message selection) draw the same presentation owner, so there is one bar, not one per runtime.
  */
 export function ListSelectionActionBar(props: ListSelectionActionBarProps): ReactElement | null {
+  useListSelectionBarPresence(useContext(ListMultiSelectionContext));
+  return <ListSelectionActionBarView {...props} />;
+}
+
+/**
+ * Which stores have a selection bar mounted for them, so on a precise pointer (which has no Select/Done control) a
+ * list whose author mounted none draws the shared one itself: a live selection always shows its count and a way out.
+ */
+const mountedSelectionBars = new WeakMap<ListMultiSelectionStore, number>();
+const selectionBarListeners = new Set<() => void>();
+function subscribeSelectionBars(listener: () => void): () => void {
+  selectionBarListeners.add(listener);
+  return () => { selectionBarListeners.delete(listener); };
+}
+
+/** @internal Shared chrome defers its exit control to a mounted bar for the same selection store. */
+export function useListHasAuthoredSelectionBar(store: ListMultiSelectionStore | null): boolean {
+  return useSyncExternalStore(subscribeSelectionBars,
+    () => store !== null && (mountedSelectionBars.get(store) ?? 0) > 0,
+    () => false);
+}
+
+/** A host's own selection bar for `store` (one drawn outside `List.SelectionActionBar`) declares itself here. */
+export function useListSelectionBarPresence(store: ListMultiSelectionStore | null): void {
+  useLayoutEffect(() => {
+    if (store === null) return undefined;
+    mountedSelectionBars.set(store, (mountedSelectionBars.get(store) ?? 0) + 1);
+    for (const listener of selectionBarListeners) listener();
+    return () => {
+      mountedSelectionBars.set(store, (mountedSelectionBars.get(store) ?? 1) - 1);
+      for (const listener of selectionBarListeners) listener();
+    };
+  }, [store]);
+}
+
+/** @internal A Collection draws the one default bar for its store; a List it renders over that store draws none. */
+export const CollectionDrawsSelectionBarContext = createContext<ListMultiSelectionStore | null>(null);
+
+/** @internal The list's own bar: drawn only while no other bar is mounted for its store. */
+export function ListDefaultSelectionBar(props: Readonly<{ store: ListMultiSelectionStore | null; drawnByCollection?: boolean }>): ReactElement | null {
+  const collectionStore = useContext(CollectionDrawsSelectionBarContext);
+  // Touch keeps its Select/Done control as the way out; a precise pointer has none (it would move the rows).
+  const precisePointer = useHappierPrecisePointer();
+  const store = !precisePointer || (props.drawnByCollection !== true && collectionStore === props.store) ? null : props.store;
+  const authored = useListHasAuthoredSelectionBar(store);
+  return store === null || authored ? null : <ListSelectionActionBarView actions={NO_BAR_ACTIONS} onAction={ignoreBarAction} testID="happier-list-selection-bar" />;
+}
+const NO_BAR_ACTIONS: readonly ListBulkAction[] = Object.freeze([]);
+function ignoreBarAction(): void {}
+
+function ListSelectionActionBarView(props: ListSelectionActionBarProps): ReactElement | null {
   const translate = usePluginTranslation();
   const theme = usePluginTheme();
   const host = usePluginSelectionBarHost();
   const store = useContext(ListMultiSelectionContext);
   const snapshot = useListMultiSelectionSnapshot();
+  const visible = store !== null && snapshot.isSelectionMode && snapshot.count > 0;
+  const selectionHost = useOptionalPluginUiPresentationHost()?.selectionBarHost;
+  const claimsPhoneBottom = selectionHost?.useClaimsPhoneBottom?.(visible) ?? false;
   if (store === null) return null;
-  const visible = snapshot.isSelectionMode && snapshot.count > 0;
   const selectedKeys = Array.from(snapshot.selectedKeys);
-  return (
+  const bar = (
     <HappierSelectionActionBar
       visible={visible}
+      shape={claimsPhoneBottom ? 'capsule' : 'pill'}
       label={translate(SELECTION_COUNT_TRANSLATION_KEY, '{count} selected', { count: String(snapshot.count) })}
+      count={snapshot.count}
+      status={props.status}
       accessibilityLabel={props.accessibilityLabel ?? translate(SELECTION_ACTION_BAR_TRANSLATION_KEY, 'Selection actions')}
       testID={props.testID}
       style={props.style}
-      colors={{ background: theme.colors.text, foreground: theme.colors.canvas, destructive: theme.colors.danger }}
+      colors={{ foreground: theme.colors.text, background: theme.colors.surface,
+        primary: { background: theme.colors.text, foreground: theme.colors.canvas },
+        destructive: theme.colors.danger, destructiveText: theme.statusText?.danger }}
       host={host}
       moreLabel={translate(SELECTION_MORE_TRANSLATION_KEY, 'More actions')}
       actions={props.actions.map((action) => ({
         id: action.id,
         label: action.label ?? translate(action.labelKey ?? action.id, action.labelFallback ?? action.id),
         disabled: action.disabled,
+        busy: action.busy,
+        shortcutCommandId: action.shortcutCommandId,
+        placement: action.placement,
         testID: action.testID,
-        emphasis: action.tone === 'danger' ? 'destructive' : 'secondary',
-        ...(action.icon ? { renderIcon: () => action.icon } : {}),
+        emphasis: action.emphasis ?? (action.tone === 'danger' ? 'destructive' : 'secondary'),
+        renderIcon: (color: string, size: number) => <PluginUiIconGlyph name={action.glyph} size={size} color={color} />,
         onPress: () => props.onAction(action.id, selectedKeys),
       }))}
       dismiss={props.dismissLabel
@@ -378,4 +467,6 @@ export function ListSelectionActionBar(props: ListSelectionActionBarProps): Reac
         }}
     />
   );
+  const BarFrame = selectionHost?.BarFrame;
+  return BarFrame === undefined ? bar : <BarFrame active={claimsPhoneBottom} shown={visible} testID={props.testID}>{bar}</BarFrame>;
 }

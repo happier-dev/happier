@@ -1,9 +1,10 @@
 import { KeyChallengeV2IssueResponseSchema, canonicalizeKeyChallengeV2AudienceOrigin } from '@happier-dev/protocol/auth/keyChallenge';
-import { NATIVE_AUTH_EMAIL_PROVISION_PATH_V1, NativeEmailPasswordProvisionResponseV1Schema, type NativeAccountAdmissionV1, type NativeEmailPasswordProvisionResponseV1 } from '@happier-dev/protocol/auth/nativeAuthEmailRoutes';
+import { createNativeEmailProvisionContinuationV1, NATIVE_AUTH_EMAIL_PROVISION_PATH_V1, NativeEmailPasswordProvisionResponseV1Schema, type NativeAccountAdmissionV1, type NativeEmailPasswordProvisionResponseV1 } from '@happier-dev/protocol/auth/nativeAuthEmailRoutes';
 import { encodePasswordCredentialFieldV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
+import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { z } from 'zod/mini';
 
-import { authChallengeV2 } from '@/auth/flows/challenge';
+import { authChallengeProofV3 } from '@/auth/flows/challenge';
 import { confirmAlternateIssuedHomeAddress } from '@/auth/flows/homeAddressTrust';
 import type { ResolvedHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
 import { buildContentKeyBinding } from '@/auth/oauth/contentKeyBinding';
@@ -28,6 +29,7 @@ export type EmailPasswordProvisionInput = Readonly<{
     /** Exactly the mode the Home's effective `provision` action admits. */
     accountMode: 'plain' | 'e2ee';
     admission: NativeAccountAdmissionV1;
+    termsAcceptance?: HostedTermsAcceptance;
     signal?: AbortSignal;
     isCurrent?: () => boolean;
     /** Create the Account for account-service sign-in: the server answers with its Directory credential. */
@@ -95,6 +97,7 @@ export async function provisionEmailPasswordAccount(
             v: 1,
             email: input.email,
             admission: input.admission,
+            ...(input.termsAcceptance ? { termsAcceptance: input.termsAcceptance } : {}),
             account: { mode: 'plain', password: input.password },
             ...(input.credentialTarget ? { credentialTarget: input.credentialTarget } : {}),
         });
@@ -115,10 +118,13 @@ export async function provisionEmailPasswordAccount(
             ...(input.signal ? { signal: input.signal } : {}),
         });
         assertCurrent();
+        const operation = createNativeEmailProvisionContinuationV1(input);
+        if (!operation) throw new HappyError('Account creation failed', false, { kind: 'auth' });
+        const credentialKind = input.credentialTarget ?? 'account';
         const issueResponse = await request('/v1/auth/challenge', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({}),
+            body: JSON.stringify({ continuation: operation }),
         }, { includeAuth: false, retry: 'none' });
         if (!issueResponse.ok) {
             throw new HappyError('Account creation failed', issueResponse.status >= 500, {
@@ -136,9 +142,11 @@ export async function provisionEmailPasswordAccount(
                 expected: expectedAudience,
             });
         assertCurrent();
-        const assertion = authChallengeV2(secret, {
+        const assertion = await authChallengeProofV3(secret, {
+            proofSuite: "ed25519", purpose: operation.kind, credentialKind,
             challenge,
             expectedAudience,
+            continuation: { operation, credentialKind },
             ...(acceptAlternateOrigin ? { acceptAlternateOrigin: true } : {}),
         });
         const binding = await buildContentKeyBinding(secret);
@@ -147,12 +155,14 @@ export async function provisionEmailPasswordAccount(
             v: 1,
             email: input.email,
             admission: input.admission,
+            ...(input.termsAcceptance ? { termsAcceptance: input.termsAcceptance } : {}),
             account: {
                 mode: 'e2ee',
                 authKey: prepared.authKey,
                 envelope: prepared.envelope,
                 proof: {
                     challengeId: challenge.challengeId,
+                    proofSuite: 'ed25519',
                     publicKey: encodeBase64(assertion.publicKey),
                     signature: encodeBase64(assertion.signature),
                     contentPublicKey: binding.contentPublicKey,

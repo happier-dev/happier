@@ -4,6 +4,7 @@ import {
   isProviderBoundSessionMetadata,
   resolveAmbientProviderConnectionForModelIntent,
   resolveModelSelectionIntentFromSessionMetadata,
+  resolveSessionModelSelectionFromMetadata,
   readSessionModelSelectionV2FromMetadata,
 } from './metadataReaders.js';
 
@@ -18,6 +19,31 @@ describe('isProviderBoundSessionMetadata', () => {
       providerConnectionId: 'pc_work',
       modelId: 'provider-model',
     }))).toBe(true);
+  });
+
+  it('keeps a current Account Provider intent bound without its retired V1 carrier', () => {
+    expect(isProviderBoundSessionMetadata({
+      modelSelectionIntentV2: { v: 2, updatedAt: 12, ref: {
+        source: 'account_provider_connection', agentTargetKey: 'backend:codex',
+        providerConnectionId: 'pc_work', modelId: 'provider-model',
+      } },
+    })).toBe(true);
+  });
+
+  it('uses the current V2 source instead of a stale V1 Provider intent', () => {
+    for (const { ref, bound } of [
+      { ref: { source: 'native', agentTargetKey: 'backend:codex', modelId: 'model' }, bound: false },
+      { ref: { source: 'team_resource', agentTargetKey: 'backend:codex', modelId: 'model',
+        resourceId: 'resource', teamId: 'team', expectedResourceRevision: 1, deliveryMode: 'brokered' }, bound: true },
+    ]) {
+      expect(isProviderBoundSessionMetadata({
+        ...intent({ agentTargetKey: 'backend:codex', providerConnectionId: 'pc_old', modelId: 'old' }),
+        modelSelectionIntentV2: { v: 2, updatedAt: 12, ref },
+      })).toBe(bound);
+    }
+    expect(isProviderBoundSessionMetadata({
+      modelSelectionIntentV2: { ref: { source: 'account_provider_connection', providerConnectionId: 'pc_work' } },
+    })).toBe(true);
   });
 
   it('does not report a native selection, a cleared intent, or absent metadata', () => {
@@ -126,6 +152,47 @@ describe('resolveModelSelectionIntentFromSessionMetadata', () => {
   });
 });
 
+describe('resolveSessionModelSelectionFromMetadata', () => {
+  it('preserves a newer deployed override while keeping the effective V2 native choice source-bound', () => {
+    const selection = { v: 2, updatedAt: 7, ref: {
+      source: 'native', agentTargetKey: 'backend:codex', modelId: 'same-model',
+    } };
+    expect(resolveSessionModelSelectionFromMetadata({ modelSelectionIntentV2: selection,
+      modelOverrideV1: { v: 1, modelId: 'same-model', updatedAt: 6 },
+    }, 'backend:codex')).toEqual(selection);
+    expect(resolveSessionModelSelectionFromMetadata({ modelSelectionIntentV2: selection,
+      modelOverrideV1: { v: 1, modelId: 'same-model', updatedAt: 999 },
+    }, 'backend:codex')).toEqual({ v: 1, updatedAt: 999, ref: {
+      agentTargetKey: 'backend:codex', providerConnectionId: null, modelId: 'same-model',
+    } });
+  });
+
+  it.each([
+    { source: 'native', modelId: 'native-model' },
+    { source: 'account_provider_connection', providerConnectionId: 'pc_work', modelId: 'account-model' },
+    { source: 'team_resource', teamId: 'team', resourceId: 'resource', expectedResourceRevision: 2,
+      deliveryMode: 'vendor-native', modelId: 'team-model' },
+  ])('retains $source instead of a stale V1 carrier', ref => {
+    const selection = { v: 2, updatedAt: 12, ref: { ...ref, agentTargetKey: 'backend:codex' } };
+    expect(resolveSessionModelSelectionFromMetadata({ modelSelectionIntentV2: selection,
+      modelSelectionIntentV1: { v: 1, updatedAt: 99, selection: { agentTargetKey: 'backend:codex',
+        providerConnectionId: null, modelId: 'old-native' } },
+    }, 'backend:codex')).toEqual(selection);
+  });
+
+  it('retains deployed V1 metadata and refuses corrupted or differently targeted current selections', () => {
+    const ref = { agentTargetKey: 'backend:codex', providerConnectionId: null, modelId: 'native-model' };
+    const metadata = { modelSelectionIntentV1: { v: 1, updatedAt: 9, selection: ref } };
+    expect(resolveSessionModelSelectionFromMetadata(metadata, ref.agentTargetKey))
+      .toEqual({ v: 1, updatedAt: 9, ref });
+    expect(() => resolveSessionModelSelectionFromMetadata({ ...metadata, modelSelectionIntentV2: {} }, ref.agentTargetKey))
+      .toThrow(expect.objectContaining({ code: 'model_selection_session_provider_state_unreadable' }));
+    expect(() => resolveSessionModelSelectionFromMetadata({ modelSelectionIntentV2: {
+      v: 2, updatedAt: 12, ref: { source: 'native', agentTargetKey: 'backend:claude', modelId: 'other' },
+    } }, ref.agentTargetKey)).toThrow(expect.objectContaining({ code: 'model_selection_agent_target_mismatch' }));
+  });
+});
+
 describe('resolveAmbientProviderConnectionForModelIntent', () => {
   const validBinding = {
     v: 1,
@@ -194,6 +261,33 @@ describe('resolveAmbientProviderConnectionForModelIntent', () => {
       agentTargetKey: 'backend:codex',
       sessionActive: false,
     })).toEqual({ status: 'resolved', providerConnectionId: null });
+  });
+
+  it('uses the current Account Provider source for an inactive model-only edit', () => {
+    expect(resolveAmbientProviderConnectionForModelIntent({
+      metadata: {
+        modelSelectionIntentV2: { v: 2, updatedAt: 12, ref: {
+          source: 'account_provider_connection', agentTargetKey: 'backend:codex',
+          providerConnectionId: 'pc_persisted', modelId: 'persisted-model',
+        } },
+      },
+      agentTargetKey: 'backend:codex', sessionActive: false,
+    })).toEqual({ status: 'resolved', providerConnectionId: 'pc_persisted' });
+  });
+
+  it('refuses malformed or differently targeted V2 intent without falling back to V1', () => {
+    for (const ref of [
+      { source: 'account_provider_connection', providerConnectionId: 'pc_work' },
+      { source: 'native', agentTargetKey: 'backend:claude', modelId: 'model' },
+    ]) {
+      expect(resolveAmbientProviderConnectionForModelIntent({
+        metadata: {
+          modelSelectionIntentV2: { v: 2, updatedAt: 12, ref },
+          modelOverrideV1: { v: 1, updatedAt: 99, modelId: 'legacy-native' },
+        },
+        agentTargetKey: 'backend:codex', sessionActive: false,
+      })).toEqual({ status: 'unreadable', code: 'model_selection_session_provider_state_unreadable' });
+    }
   });
 
   it('refuses an inactive Session whose canonical intent is present but unreadable', () => {

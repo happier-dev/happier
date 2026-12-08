@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -14,13 +15,13 @@ import { resolveDaemonStartupSourceServiceManagedState } from '@/daemon/ownershi
 import { DaemonLocallyPersistedStateSchema, inspectDaemonLockOwner, readSettings, reclaimDeadDaemonPublication } from '@/persistence';
 import { logger } from '@/ui/logger';
 import { resolveDaemonServiceInstallationSnapshotFromEnv } from '@/daemon/service/cli';
-import { resolveMachineIdForServerFromSettings } from '@/daemon/resolveMachineIdForServerFromSettings';
+import { readMachineRegistration, resolveRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { resolveDaemonStateCandidatePaths } from '@/daemon/ownership/daemonOwnershipPaths';
-import { buildDaemonControlHttpHeaders } from '@/daemon/controlHttp';
-import { DaemonStopIncompleteError, inspectPublishedDaemonPresence, observePublishedDaemonOwner, type PublishedDaemonOwnerObservation } from '@/daemon/controlClient';
+import { buildDaemonControlHttpHeaders, DAEMON_CONTROL_TOKEN_HEADER } from '@/daemon/controlHttp';
+import { DaemonStopIncompleteError, observePublishedDaemonOwner, type PublishedDaemonOwnerObservation } from '@/daemon/controlClient';
+import { inspectPublishedDaemonPresence } from './controlLiveness';
 import { isLoopbackHttpServerUrl } from '@/server/serverUrlClassification';
 import { sanitizeServerIdForFilesystem } from '@/server/serverId';
-import { isPidPresent } from '@happier-dev/cli-common/process';
 import { selectServingDaemonService } from '@happier-dev/cli-common/systemTasks';
 import type { DaemonStartupSource } from '@/daemon/ownership/daemonOwnershipMetadata';
 type NormalizedDaemonState = Readonly<{
@@ -125,8 +126,8 @@ export async function readDaemonStateForServerId(serverId: string): Promise<Read
   running: boolean;
   state: NormalizedDaemonState;
 }> | null> {
-  const { state } = await resolveDaemonStateForServer(serverId);
-  return state ? { running: isPidPresent(state.pid), state } : null;
+  const { state, presence } = await resolveDaemonStateForServer(serverId);
+  return state ? { running: presence?.status === 'running', state } : null;
 }
 
 /**
@@ -144,8 +145,8 @@ export async function resolveLiveDaemonControlTargetForServer(serverId: string):
 }> | null> {
   const normalizedServerId = String(serverId ?? '').trim();
   if (!normalizedServerId) return null;
-  const { state } = await resolveDaemonStateForServer(normalizedServerId);
-  if (!state || state.httpPort === 0 || !isPidPresent(state.pid)) return null;
+  const { state, presence } = await resolveDaemonStateForServer(normalizedServerId);
+  if (!state || state.httpPort === 0 || presence?.status !== 'running') return null;
   return {
     pid: state.pid,
     httpPort: state.httpPort,
@@ -358,7 +359,8 @@ export async function listDaemonStatusesForAllKnownServers(): Promise<DaemonStat
     const serviceInstallation = resolveServiceInstallationForServer({ serverId, serverUrl, persistedActiveServerId });
     const token = await readAuthTokenForServerId(serverId);
     const accountId = token ? readAccountIdFromToken(token) : null;
-    const machineId = resolveMachineIdForServerFromSettings(settings, serverId, accountId);
+    const registration = await readMachineRegistration(serverId);
+    const machineId = resolveRegisteredMachineId(registration, accountId);
     const credentialState: CredentialReadinessState = token == null
       ? 'missing'
       : serverId === activeServerId && activeReadiness
@@ -366,7 +368,7 @@ export async function listDaemonStatusesForAllKnownServers(): Promise<DaemonStat
         : 'unknown';
     const machineRegistrationState: MachineRegistrationState = machineId == null
       ? 'no-local-id'
-      : settings.machineIdConfirmedByServerByServerId?.[serverId] === true
+      : registration.confirmedByServer === true
         ? 'server-confirmed'
         : 'local-only';
     const authenticated = credentialState === 'valid';
@@ -425,16 +427,17 @@ async function stopDaemonViaHttpBestEffort(state: NormalizedDaemonState, opts: S
     const timeout = Number.isFinite(parsedTimeout) && parsedTimeout > 0 ? parsedTimeout : 10_000;
     const headers = buildDaemonControlHttpHeaders(state.controlToken);
 
-    const response = await fetch(`http://127.0.0.1:${state.httpPort}/stop`, {
+    const response = await fetchWithCredentialRedirectRefusal(`http://127.0.0.1:${state.httpPort}/stop`, {
       method: 'POST',
       headers,
       body: JSON.stringify({
         ...(opts.stopSessions ? { stopSessions: true } : {}),
       }),
       signal: AbortSignal.timeout(timeout),
-    });
+    }, undefined, new Set([DAEMON_CONTROL_TOKEN_HEADER]));
     return response.ok;
-  } catch {
+  } catch (error) {
+    if (error instanceof CredentialRequestRedirectError) throw error;
     return false;
   }
 }

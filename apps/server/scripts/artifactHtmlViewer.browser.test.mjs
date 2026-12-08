@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { build } from 'esbuild';
 import { dirname, resolve } from 'node:path';
-import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { buildPublicShareViewerBundle } from './buildPublicShareViewer.mjs';
+import { loadPublicShareViewerBrowserFixture } from './publicShareViewerBrowserFixture.mjs';
 
 // Playwright is owned by the repository's browser test package. This script
 // exercises only the real browser boundary and source-generated viewer bytes.
@@ -14,10 +14,9 @@ const repoDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const requireTests = createRequire(resolve(repoDir, 'packages/tests/package.json'));
 const browserTypes = requireTests('@playwright/test');
 const { chromium } = browserTypes;
-const sourceDir = resolve(repoDir, 'apps/server/sources/app/api/routes/share');
 await buildPublicShareViewerBundle({ check: true });
-const asset = await readFile(resolve(sourceDir, 'publicShareViewerBundle.generated.ts'), 'utf8');
-const script = JSON.parse(asset.slice(asset.indexOf(' = ') + 3).trim().replace(/;$/u, ''));
+const { fulfillModule, moduleUrl } = await loadPublicShareViewerBrowserFixture();
+const legacyLoader = `void import(${JSON.stringify(moduleUrl)});`;
 // Encrypt network fixtures with the canonical writers; the served browser asset
 // must fetch and decrypt them itself. No viewer/parser/renderer is replaced.
 const fixtureCodecs = await build({ stdin: { contents: `
@@ -153,9 +152,11 @@ for (const engine of (process.env.HAPPIER_PUBLIC_SHARE_BROWSER_ENGINES ?? 'chrom
                 await route.fulfill({ contentType: 'text/html', headers: { 'content-security-policy': `${policy}; frame-ancestors 'none'`,
                     'referrer-policy': 'no-referrer', 'cache-control': 'no-store', 'cross-origin-opener-policy': 'same-origin' },
                     body: `<p id="account-state" hidden>parent-dom-sentinel</p><main id="public-share-viewer" data-public-share-delivery="main-origin"></main><script src="${url.pathname}/viewer.js"></script>` });
+            } else if (url.origin === origin && await fulfillModule(route, url.pathname)) {
+                return;
             } else if (url.origin === origin && /^\/s\/(?:lookup|session|pdf)\/viewer.js$/u.test(url.pathname)) {
                 navigationRequests.push(request);
-                await route.fulfill({ contentType: 'application/javascript', body: script });
+                await route.fulfill({ contentType: 'application/javascript', body: legacyLoader });
             } else if (url.origin === origin && /^\/v1\/public-shares\/(?:lookup|session|pdf)\/content$/u.test(url.pathname)) {
                 contentRequests.push(request);
                 await route.fulfill({ contentType: 'application/json', body: JSON.stringify(url.pathname.includes('/session/') ? sessionResponse
@@ -227,7 +228,7 @@ for (const engine of (process.env.HAPPIER_PUBLIC_SHARE_BROWSER_ENGINES ?? 'chrom
             assert.equal(await page.locator('iframe').count(), 0);
             assert.equal(contentRequests.length, requestsBeforeWrongKey + 1);
             await page.goto(`${origin}/s/session#k=${secret}`);
-            await page.getByRole('button', { name: 'Open visual attached to message 2' }).click();
+            await page.locator('[data-message-id="answer"]').scrollIntoViewIfNeeded();
             const attached = page.frameLocator('[data-message-id="answer"] iframe');
             await attached.locator('#rendered[data-bundle="yes"]').waitFor();
             assert.equal(await attached.locator('#rendered').textContent(), 'Attached bundled HTML visual');
@@ -314,7 +315,8 @@ test('real HTML bytes render Unicode bundle assets without application authority
                     blob: { blobId, content: { t: 'plain', v: bytes.toString('base64') } } },
             }) });
         }
-        else if (url.origin === isolatedOrigin && url.pathname.endsWith('/viewer.js')) await route.fulfill({ contentType: 'application/javascript', body: script });
+        else if (url.origin === isolatedOrigin && await fulfillModule(route, url.pathname)) return;
+        else if (url.origin === isolatedOrigin && url.pathname.endsWith('/viewer.js')) await route.fulfill({ contentType: 'application/javascript', body: legacyLoader });
         else if (url.origin === isolatedOrigin) await route.fulfill({ contentType: 'text/html', headers: { 'content-security-policy': policy }, body: '<main id="public-share-viewer" data-public-share-delivery="isolated-origin"></main><script src="/s/lookup/viewer.js"></script>' });
         else { externalNavigations++; await route.fulfill({ body: 'External request reached' }); }
     });

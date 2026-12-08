@@ -1,8 +1,11 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
+import { ActionFailureCauseV1Schema } from '../actions/actionExecutionResult.js';
+import { ScmCommitOidSchema } from './commitPublication.js';
+import { ScmBranchSourceRefSchema } from './remoteNormalization.js';
 
 import {
-  ScmWorkingSnapshotSchema,
+  ScmWorkingSnapshotSchema, type ScmWorkingSnapshot,
 } from './workingSnapshot.js';
 import { ScmOperationErrorCodeSchema } from './operationError.js';
 import {
@@ -47,7 +50,7 @@ export type ScmRepositoryCloneRepositorySelector =
   z.infer<typeof ScmRepositoryCloneRepositorySelectorSchema>;
 
 /** Durable repository selection excludes credentials and executable clone inputs. */
-function isCredentialFreeRepositoryLocator(value: string): boolean {
+export function isCredentialFreeRepositoryLocator(value: string): boolean {
   const normalized = value.trim();
   if (!normalized || /[\u0000-\u001f\u007f]/.test(normalized)) return false;
   // Git's SCP spelling carries a username, never a password, query or fragment.
@@ -76,6 +79,23 @@ export const ScmCredentialFreeRepositorySelectorV1Schema = lazyZodSchema(() => z
 }));
 export type ScmCredentialFreeRepositorySelectorV1 = z.infer<typeof ScmCredentialFreeRepositorySelectorV1Schema>;
 
+/** Finite source-folder projection; raw remote URLs and auth material never cross this seam. */
+export const ScmRepositoryCloneSourceV1Schema = lazyZodSchema(() => z.strictObject({
+  source: z.nullable(ScmCredentialFreeRepositorySelectorV1Schema),
+  branch: z.nullable(ScmBranchSourceRefSchema),
+}));
+export type ScmRepositoryCloneSourceV1 = z.infer<typeof ScmRepositoryCloneSourceV1Schema>;
+
+export function projectScmRepositoryCloneSourceV1(snapshot: ScmWorkingSnapshot): ScmRepositoryCloneSourceV1 {
+  const provider = snapshot.repo.isRepo ? snapshot.hostingProvider : null;
+  const source = provider?.nameWithOwner ? ScmCredentialFreeRepositorySelectorV1Schema.safeParse({
+    provider: { id: provider.id, kind: provider.kind, displayName: provider.displayName, baseUrl: provider.baseUrl },
+    repository: { nameWithOwner: provider.nameWithOwner }, protocol: 'https',
+  }) : null;
+  const branch = snapshot.repo.isRepo && !snapshot.branch.detached ? ScmBranchSourceRefSchema.safeParse(snapshot.branch.head) : null;
+  return { source: source?.success ? source.data : null, branch: branch?.success ? branch.data : null };
+}
+
 export const ScmHostingRepositoryGetRequestV1Schema = lazyZodSchema(() => z.strictObject({
   selector: ScmCredentialFreeRepositorySelectorV1Schema,
 }));
@@ -90,7 +110,8 @@ export const ScmHostingRepositoryGetResponseV1Schema = lazyZodSchema(() => z.dis
   z.strictObject({ success: z.literal(true), kind: z.literal('private') }),
   z.strictObject({ success: z.literal(true), kind: z.literal('unknown') }),
   z.strictObject({ success: z.literal(true), kind: z.literal('unsupported') }),
-  z.strictObject({ success: z.literal(false), kind: z.literal('failed'), code: z.literal('repository_unavailable') }),
+  z.strictObject({ success: z.literal(false), kind: z.literal('failed'), code: z.literal('repository_unavailable'),
+    failureCause: z.optional(ActionFailureCauseV1Schema) }),
 ]));
 export type ScmHostingRepositoryGetResponseV1 = z.infer<typeof ScmHostingRepositoryGetResponseV1Schema>;
 
@@ -111,12 +132,26 @@ export type ScmHostingRepositoryResolveAddressResponseV1 = z.infer<typeof ScmHos
 /** Source-contained folder selection shares clone's traversal boundary. */
 export const ScmRepositoryContainedSubdirV1Schema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.refine(value => !hasUnsafePathInput(value) && !/^(?:[/\\]|[A-Za-z]:)/.test(value), 'Repository subdirectory must be relative and contained')));
 
+export const ScmRepositoryCloneRevisionSchema = z.literal('latest-stable');
+
 export const ScmRepositoryCloneInputSchema = lazyZodSchema(() => z.strictObject({
     provider: ScmHostingProviderRefSchema,
     repository: ScmRepositoryCloneRepositorySelectorSchema,
     destinationParentPath: z.string().check(z.trim(), z.minLength(1), z.refine((value) => !hasUnsafePathInput(value), 'Destination parent path must not use home expansion or traversal segments')),
     destinationDirectoryName: z.string().check(z.trim(), z.minLength(1), z.refine((value) => value !== '.' && value !== '..' && !/[\/\\]/.test(value) && !hasUnsafePathInput(value), 'Destination directory name must be a single safe path segment')),
     protocol: SourceControlCloneProtocolSchema,
+    authentication: z.optional(z.literal('connected_account')),
+    initialCheckout: z.optional(z.union([
+      z.strictObject({ branch: z.nullable(z.literal('main')), commit: ScmCommitOidSchema }),
+      z.strictObject({ branch: z.literal('main'), revision: ScmRepositoryCloneRevisionSchema }),
+      z.strictObject({ branch: ScmBranchSourceRefSchema }),
+    ])),
+    /** Host-selected managed repository root and per-Session checkout. Never contains credentials. */
+    managedCheckout: z.optional(z.strictObject({
+      targetPath: z.string().check(z.trim(), z.minLength(1), z.refine(value => !hasUnsafePathInput(value))),
+      sessionBranchName: ScmBranchSourceRefSchema,
+      branch: ScmBranchSourceRefSchema,
+    })),
     confirmed: z.literal(true),
     authorizationToken: ScmRepositoryCloneAuthorizationTokenSchema,
   }));
@@ -135,6 +170,7 @@ export const ScmRepositoryCloneTargetDescriptionSchema = lazyZodSchema(() => z.l
     auth: z.optional(ScmHostingRepositoryAuthSummarySchema),
     repository: ScmHostingRepositorySummarySchema,
     targets: z.array(ScmRepositoryCloneTargetSchema).check(z.minLength(1)),
+    initialCheckoutRef: z.optional(z.string().check(z.minLength(1))),
   }));
 export type ScmRepositoryCloneTargetDescription =
   z.infer<typeof ScmRepositoryCloneTargetDescriptionSchema>;
@@ -147,11 +183,14 @@ export const ScmRepositoryCloneOutputSchema = lazyZodSchema(() => z.union([
       cloneUrl: z.string().check(z.minLength(1)),
       repository: ScmHostingRepositorySummarySchema,
       snapshot: z.optional(ScmWorkingSnapshotSchema),
+      repositoryReused: z.optional(z.boolean()),
+      worktreeReused: z.optional(z.boolean()),
       stdout: z.optional(z.string()),
       stderr: z.optional(z.string()),
     }),
   z.extend(ScmRepositoryProvisioningFailureResponseSchema, {
     errorCode: z.optional(ScmOperationErrorCodeSchema),
+    destinationPath: z.optional(z.string().check(z.minLength(1))),
   }),
 ]));
 export type ScmRepositoryCloneOutput =

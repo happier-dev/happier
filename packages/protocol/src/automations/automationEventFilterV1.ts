@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 
 export const MAX_AUTOMATION_EVENT_FILTER_CLAUSES = 32;
@@ -7,32 +7,52 @@ export const MAX_AUTOMATION_EVENT_FILTER_IN_VALUES = 64;
 export const MAX_AUTOMATION_EVENT_FILTER_VALUE_CODE_POINTS = 256;
 const MAX_AUTOMATION_EVENT_FILTER_POINTER_DEPTH = 32;
 
-const AutomationJsonScalarV1Schema = lazyZodSchema(() => z.union([
-  z.null(),
-  z.boolean(),
-  z.number(),
-  z.string().check(z.superRefine((value, context) => {
+export const AUTOMATION_EVENT_DECIMAL_V1_PATTERN = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/u;
+
+const AutomationJsonStringV1Schema = lazyZodSchema(() => z.string().check(z.superRefine((value, context) => {
     if (value !== value.normalize('NFC')) {
       context.addIssue({ code: "custom", message: 'Filter strings must be NFC-normalized' });
     }
     if (Array.from(value).length > MAX_AUTOMATION_EVENT_FILTER_VALUE_CODE_POINTS) {
       context.addIssue({ code: "custom", message: 'Filter strings exceed the code-point limit' });
     }
-  })),
+  })));
+
+const AutomationJsonScalarV1Schema = lazyZodSchema(() => z.union([
+  z.null(),
+  z.boolean(),
+  z.number(),
+  AutomationJsonStringV1Schema,
 ]));
 export type AutomationJsonScalarV1 = z.infer<typeof AutomationJsonScalarV1Schema>;
 
 export const AutomationJsonPointerV1Schema = lazyZodSchema(() => z.string().check(z.minLength(1), z.maxLength(1024), z.regex(/^\/(?:[^~]|~[01])*$/u, 'Expected one RFC 6901 JSON pointer'), z.superRefine((value, context) => {
     const segments = value.slice(1).split('/');
     if (segments.length > MAX_AUTOMATION_EVENT_FILTER_POINTER_DEPTH || segments.some((segment) => segment === '-')) {
-      context.addIssue({ code: "custom", message: 'Filter pointers must address one bounded scalar leaf' });
+      context.addIssue({ code: "custom", message: 'Filter pointers must address one bounded field' });
     }
   })));
 export type AutomationJsonPointerV1 = z.infer<typeof AutomationJsonPointerV1Schema>;
 
+export function readAutomationJsonPointerArrayIndexV1(segment: string): number | undefined {
+  if (!/^(?:0|[1-9][0-9]*)$/u.test(segment)) return undefined;
+  const index = Number(segment);
+  return Number.isSafeInteger(index) ? index : undefined;
+}
+
 const AutomationEventFilterClauseV1Schema = lazyZodSchema(() => z.discriminatedUnion('op', [
   z.strictObject({
+    op: z.enum(['gt', 'gte', 'lt', 'lte']),
+    field: AutomationJsonPointerV1Schema,
+    value: z.union([z.number(), AutomationJsonStringV1Schema.check(z.regex(AUTOMATION_EVENT_DECIMAL_V1_PATTERN))]),
+  }),
+  z.strictObject({
     op: z.literal('eq'),
+    field: AutomationJsonPointerV1Schema,
+    value: AutomationJsonScalarV1Schema,
+  }),
+  z.strictObject({
+    op: z.literal('contains'),
     field: AutomationJsonPointerV1Schema,
     value: AutomationJsonScalarV1Schema,
   }),

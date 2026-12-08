@@ -3,6 +3,40 @@ import { describe, expect, it, vi } from 'vitest';
 import { createVoiceRuntimeLevelStore } from './voiceRuntimeLevelStore';
 
 describe('createVoiceRuntimeLevelStore', () => {
+  it('shares a deadline timer across 60 streaming frames and expires after the last frame', () => {
+    vi.useFakeTimers();
+    try {
+      const setTimer = vi.fn((task: () => void, ms: number) => setTimeout(task, ms));
+      const clearTimer = vi.fn((timer: ReturnType<typeof setTimeout>) => clearTimeout(timer));
+      const store = createVoiceRuntimeLevelStore({ setTimer, clearTimer });
+      const writer = store.open({ channel: 'input', sourceId: 'stream' });
+      for (let frame = 0; frame < 60; frame++) {
+        writer.write(0.6);
+        vi.advanceTimersByTime(16.6);
+      }
+      expect(setTimer.mock.calls.length).toBeLessThanOrEqual(7);
+      expect(clearTimer).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(162);
+      expect(store.getSnapshot().inputLevel).toBeGreaterThan(0);
+      vi.advanceTimersByTime(2);
+      expect(store.getSnapshot().inputLevel).toBe(0);
+      writer.close();
+    } finally { vi.useRealTimers(); }
+  });
+  it('keeps room noise exactly silent without publishing per-sample changes, then admits speech', () => {
+    const store = createVoiceRuntimeLevelStore();
+    const input = store.open({ channel: 'input', sourceId: 'room' });
+    const changed = vi.fn();
+    store.subscribe('input', changed);
+    for (let i = 0; i < 60; i += 1) input.write(0.002);
+    expect(store.getSnapshot().inputLevel).toBe(0);
+    expect(changed).not.toHaveBeenCalled();
+    input.write(0.04);
+    expect(store.getSnapshot().inputLevel).toBeCloseTo(0.026);
+    input.write(0.002);
+    expect(store.getSnapshot().inputLevel).toBe(0);
+    input.close();
+  });
   it('keeps input and output ownership independent and clamps invalid samples', () => {
     const store = createVoiceRuntimeLevelStore();
     const input = store.open({ channel: 'input', sourceId: 'capture-a' });
@@ -100,5 +134,36 @@ describe('createVoiceRuntimeLevelStore', () => {
 
     output.close();
     expect(store.getSnapshot()).toMatchObject({ outputLevel: 0, outputSourceActive: false });
+  });
+
+  it('notifies subscriber presence only on 0-to-1 and 1-to-0 transitions per channel', () => {
+    const store = createVoiceRuntimeLevelStore();
+    const outputPresence = vi.fn();
+    const inputPresence = vi.fn();
+    const stopOutputPresence = store.subscribeHasSubscribers('output', outputPresence);
+    const stopInputPresence = store.subscribeHasSubscribers('input', inputPresence);
+
+    const offA = store.subscribe('output', () => {});
+    const offB = store.subscribe('output', () => {});
+    expect(outputPresence).toHaveBeenCalledTimes(1);
+    expect(outputPresence).toHaveBeenLastCalledWith(true);
+    expect(inputPresence).not.toHaveBeenCalled();
+
+    offA();
+    expect(outputPresence).toHaveBeenCalledTimes(1);
+
+    offB();
+    expect(outputPresence).toHaveBeenCalledTimes(2);
+    expect(outputPresence).toHaveBeenLastCalledWith(false);
+
+    // Repeating an already-detached unsubscribe does not re-notify.
+    offB();
+    expect(outputPresence).toHaveBeenCalledTimes(2);
+
+    stopOutputPresence();
+    stopInputPresence();
+    const offC = store.subscribe('output', () => {});
+    offC();
+    expect(outputPresence).toHaveBeenCalledTimes(2);
   });
 });

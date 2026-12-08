@@ -1,5 +1,5 @@
-import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { lazyZodSchema, lazyDefinition } from '../lazyZodSchema.js';
+import { z } from '../zodRuntimePolicy.js';
 
 import type { PluginJsonSchemaV2 } from '../plugins/contributions/publicTypes.js';
 import {
@@ -16,13 +16,15 @@ import {
   AutomationEventSourceOrOccurrenceIdV1Schema,
   boundedAutomationEventJsonValueV1,
 } from './automationEventJsonBoundsV1.js';
+import { AUTOMATION_CONVERSATION_ADMIT_REFUSAL_REASONS_V1 } from './automationConversationAdmitRefusalReasonsV1.js';
 import { AutomationOccurredAtV1Schema } from './automationOccurredAtV1.js';
 import { AutomationTriggerIdSchema, AutomationTriggerRevisionSchema } from './automationTriggerIdentity.js';
-import { AutomationPullRequestTriggerSchema } from './automationTriggerDefinition.js';
+import { AutomationPullRequestTriggerSchema } from './pullRequestTrigger.js';
 import { SessionIdSchema } from '../sessions/idsV1.js';
-import { asProtocolZod } from "../plugins/actions/internalProtocolZodAdapter.js";
+import { asProtocolZod, projectZodProtocolSchema } from "../plugins/actions/internalProtocolZodAdapter.js";
 import type { JsonValue } from '../json/strictJsonValue.js';
 import { defineProtocolJsonValue } from '../plugins/actions/protocolComposableSchema.js';
+import { PluginWebhookConversationOriginV1Schema } from '../plugins/webhooks/deliveryV1.js';
 
 export { AutomationIdV1Schema };
 export type { AutomationIdV1 } from './automationIdV1.js';
@@ -85,7 +87,7 @@ export type AutomationResultDeliveryActionRefV1 = PluginContributionIdentityV1;
 
 /** Portable projection so a plugin can declare the same ref in its manifest. */
 export const AutomationResultDeliveryActionRefV1JsonSchema: PluginJsonSchemaV2 =
-  PluginContributionIdentityV1JsonSchema;
+  lazyDefinition(() => PluginContributionIdentityV1JsonSchema);
 
 export const AutomationConversationResultDeliveryV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('none') }),
@@ -123,10 +125,25 @@ export const AutomationConversationScopedTriggerRefV1Schema = lazyZodSchema(() =
   triggerKind: z.enum(['prComment', 'ciFailed']),
   pullRequest: AutomationPullRequestTriggerSchema.shape.pullRequest,
 }));
+const conversationScopedActorV1Schema = lazyZodSchema(() => z.strictObject({
+  principalId: z.string().check(z.minLength(1)), repositoryWriteAccess: z.nullable(z.boolean()),
+}));
+const conversationEventActorsV1Schema = lazyZodSchema(() => z.array(z.strictObject({
+  occurrenceId: AutomationEventSourceOrOccurrenceIdV1Schema,
+  // This correspondence is also visible beside E2EE ciphertext. Display
+  // labels and other private sender content stay in the sealed input only.
+  sender: z.strictObject({ principalId: z.string().check(z.minLength(1)) }),
+  observationActorPrincipalId: z.string().check(z.minLength(1)),
+  actor: conversationScopedActorV1Schema,
+})));
+/** One parser supplies native input and the retaining association's declaration. */
+export const AutomationConversationEventActorsV1Schema = projectZodProtocolSchema(conversationEventActorsV1Schema);
 export const AutomationConversationScopedTriggerEvidenceV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(AutomationConversationScopedTriggerRefV1Schema, {
   bindingId: asProtocolZod(AutomationIdV1Schema),
   observationActorPrincipalId: z.string().check(z.minLength(1)),
-  actor: z.strictObject({ principalId: z.string().check(z.minLength(1)), repositoryWriteAccess: z.nullable(z.boolean()) }),
+  actor: conversationScopedActorV1Schema,
+  /** Ordered original senders of one composite admission; omission retains the single-event contract. */
+  eventActors: z.optional(asProtocolZod(AutomationConversationEventActorsV1Schema)),
 })));
 export type AutomationConversationScopedTriggerEvidenceV1 = z.infer<typeof AutomationConversationScopedTriggerEvidenceV1Schema>;
 export type AutomationConversationScopedTriggerRefV1 = z.infer<typeof AutomationConversationScopedTriggerRefV1Schema>;
@@ -148,27 +165,62 @@ export const AutomationConversationAdmitInputV1Schema = lazyZodSchema(() => z.st
   prUpdate: z.optional(asProtocolZod(defineProtocolJsonValue<JsonValue>())),
   resultDelivery: AutomationConversationResultDeliveryV1Schema,
   hostEvidence: z.optional(AutomationConversationScopedTriggerEvidenceV1Schema),
+  durableWebhook: z.optional(asProtocolZod(PluginWebhookConversationOriginV1Schema)),
 }));
 export type AutomationConversationAdmitInputV1 = z.infer<typeof AutomationConversationAdmitInputV1Schema>;
 
-/** Binds scoped permission evidence to the same semantic sender and binding. */
+/** Shared identity correspondence for plain input and the host's sealed projection. */
+export function isAutomationConversationScopedActorCorrespondenceV1(
+  evidence: Pick<AutomationConversationScopedTriggerEvidenceV1, 'actor' | 'observationActorPrincipalId' | 'eventActors'>,
+): boolean {
+  if (evidence.actor.principalId !== evidence.observationActorPrincipalId) return false;
+  const actors = evidence.eventActors;
+  if (actors === undefined) return true;
+  if (actors.length === 0 || actors[0]!.actor.principalId !== evidence.actor.principalId
+    || actors[0]!.actor.repositoryWriteAccess !== evidence.actor.repositoryWriteAccess) return false;
+  const occurrences = new Set<string>();
+  for (const entry of actors) {
+    if (occurrences.has(entry.occurrenceId) || entry.actor.principalId !== entry.observationActorPrincipalId
+      || !senderMatchesPrincipal(entry.sender, entry.actor.principalId)) return false;
+    occurrences.add(entry.occurrenceId);
+  }
+  return true;
+}
+
+function senderMatchesPrincipal(sender: JsonValue, principalId: string): boolean {
+  return typeof sender === 'object' && sender !== null && !Array.isArray(sender)
+    && 'principalId' in sender && sender.principalId === principalId;
+}
+
+/** Binds scoped permission evidence to the same semantic senders, events and binding. */
 export function isAutomationConversationAdmitScopedCorrespondenceV1(
   input: AutomationConversationAdmitInputV1,
 ): boolean {
   const evidence = input.hostEvidence;
   if (evidence === undefined) return true;
-  const sender = input.sender;
-  return evidence.bindingId === input.bindingId
-    && typeof sender === 'object' && sender !== null && !Array.isArray(sender)
-    && 'principalId' in sender
-    && sender.principalId === evidence.actor.principalId
-    && sender.principalId === evidence.observationActorPrincipalId;
+  if (evidence.bindingId !== input.bindingId || !isAutomationConversationScopedActorCorrespondenceV1(evidence)
+    || !senderMatchesPrincipal(input.sender, evidence.actor.principalId)) return false;
+  const actors = evidence.eventActors;
+  if (actors === undefined) return true;
+  const update = input.prUpdate;
+  if (actors[0]!.occurrenceId !== input.occurrenceId || typeof update !== 'object' || update === null
+    || Array.isArray(update) || !('events' in update) || !Array.isArray(update.events) || update.events.length !== actors.length) return false;
+  return update.events.every((event: unknown, index: number) => {
+    if (typeof event !== 'object' || event === null || Array.isArray(event) || !('author' in event)) return false;
+    const author = event.author;
+    // A native CI check is authored by a process, not the integration person
+    // whose measured repository permission admits that observation.
+    if ('kind' in event && event.kind === 'check' && typeof author === 'object' && author !== null
+      && 'kind' in author && author.kind === 'process' && 'principalId' in author && author.principalId === null) return true;
+    return typeof author === 'object' && author !== null && !Array.isArray(author)
+      && 'principalId' in author && author.principalId === actors[index]!.actor.principalId;
+  });
 }
 
 export const AutomationConversationAdmitResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({
     kind: z.literal('refused'),
-    reason: z.enum(['repositoryWriteAccessUnknown', 'repositoryWriteAccessDenied', 'scopedTriggerIdentityMismatch']),
+    reason: z.enum(AUTOMATION_CONVERSATION_ADMIT_REFUSAL_REASONS_V1),
     checkpointSafe: z.literal(true),
   }),
   z.strictObject({ kind: z.literal('admitted'), runId: asProtocolZod(AutomationIdV1Schema), checkpointSafe: z.literal(true) }),
@@ -198,6 +250,9 @@ export const AutomationResultDeliveryInputV1Schema = lazyZodSchema(() => z.stric
 }));
 export type AutomationResultDeliveryInputV1 = z.infer<typeof AutomationResultDeliveryInputV1Schema>;
 
+const AUTOMATION_RESULT_DELIVERY_BLOCKED_CODES = ['contractIncompatible', 'invalidCustodyRequest', 'unauthorizedCaller'] as const;
+export const AutomationResultDeliveryBlockedCodeV1Schema = lazyZodSchema(() => z.enum(AUTOMATION_RESULT_DELIVERY_BLOCKED_CODES));
+
 export const AutomationResultDeliveryResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('accepted'), custodyId: asProtocolZod(AutomationIdV1Schema) }),
   z.strictObject({ kind: z.literal('retired') }),
@@ -207,7 +262,7 @@ export const AutomationResultDeliveryResultV1Schema = lazyZodSchema(() => z.disc
     retryAfterMs: AutomationNonnegativeSafeIntegerV1Schema.check(z.maximum(MAX_AUTOMATION_SOURCE_RETRY_AFTER_MS)),
     code: z.enum(['temporarilyUnavailable', 'outcomeUnknown']),
   }),
-  z.strictObject({ kind: z.literal('blocked'), code: z.enum(['contractIncompatible', 'invalidCustodyRequest', 'unauthorizedCaller']) }),
+  z.strictObject({ kind: z.literal('blocked'), code: AutomationResultDeliveryBlockedCodeV1Schema }),
 ]));
 export type AutomationResultDeliveryResultV1 = z.infer<typeof AutomationResultDeliveryResultV1Schema>;
 
@@ -308,7 +363,7 @@ export const AutomationResultDeliveryResultV1JsonSchema: PluginJsonSchemaV2 = {
       additionalProperties: false,
       properties: {
         kind: { type: 'string', const: 'blocked' },
-        code: { type: 'string', enum: ['contractIncompatible', 'invalidCustodyRequest', 'unauthorizedCaller'] },
+        code: { type: 'string', enum: [...AUTOMATION_RESULT_DELIVERY_BLOCKED_CODES] },
       },
       required: ['kind', 'code'],
     },

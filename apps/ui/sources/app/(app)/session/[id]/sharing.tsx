@@ -1,4 +1,6 @@
 import { WorkspaceRouteEntry } from '@/components/appShell/workspace/createWorkspaceRouteEntry';
+import { readCurrentRouteAddress } from '@/components/appShell/workspace/currentRouteLocation';
+import { matchWorkspaceDestinationRoute } from '@/components/appShell/workspace/workspaceRoutes';
 import * as React from 'react';
 import { View } from 'react-native';
 import { useLocalSearchParams } from '@/components/appShell/workspace/destinationRoute';
@@ -26,17 +28,27 @@ import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
  */
 export function SessionSharingCompatibilityRoute() {
     const { theme } = useUnistyles();
-    const params = useLocalSearchParams<{ id: string; serverId?: string }>();
+    const params = useLocalSearchParams<{ id: string; serverId?: string; shareDirectory?: string }>();
     const sessionId = normalizeSessionId(params.id);
     const serverId = readSessionRouteServerId(params);
     const target = React.useMemo(
         () => (sessionId ? { sessionId, serverId } : null),
         [sessionId, serverId],
     );
-    const openCollaboration = useOpenSessionCollaboration({ target, replace: true, focusTarget: 'access' });
+    const openCollaboration = useOpenSessionCollaboration({
+        target, replace: true, focusTarget: 'access',
+        shareDirectory: params.shareDirectory === 'team' ? 'team' : undefined,
+    });
 
     React.useEffect(() => {
         if (!target) return;
+        // Expo can briefly render its stale Share scene as the browser leaves
+        // the workspace. Only the live link may request this redirect.
+        const address = readCurrentRouteAddress();
+        if (address) {
+            const route = matchWorkspaceDestinationRoute(address.pathname);
+            if (route?.routeKey !== 'session/[id]/sharing' || normalizeSessionId(route.params.id) !== target.sessionId) return;
+        }
         openCollaboration();
     }, [openCollaboration, target]);
 

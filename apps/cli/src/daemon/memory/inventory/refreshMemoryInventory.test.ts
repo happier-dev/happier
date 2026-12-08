@@ -1,5 +1,8 @@
+import v8 from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
+import * as accountScopedCipher from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createPlainSessionOwnerMetadataEnvelopeV1, sealSessionOwnerMetadataEnvelopeV1,
   SessionOwnerMetadataV1Schema, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { encodeBase64, encryptLegacy } from '@/api/encryption';
@@ -61,6 +64,23 @@ describe('resolveMemoryInventoryScopes', () => {
 });
 
 describe('refreshMemoryInventoryOnce', () => {
+  it('selects a scale-shaped page with work linear in its rows', async () => {
+    const count = 1_024;
+    let identityReads = 0;
+    const sessions = Array.from({ length: count }, (_, index) => {
+      const session = row(`session-${index}`);
+      Object.defineProperty(session, 'id', { get: () => { identityReads++; return `session-${index}`; } });
+      return session;
+    });
+    const { fetchSessionsPage } = createFetcher({ active: [{ sessions, nextCursor: null, hasNext: false }] });
+    const result = await refreshMemoryInventoryOnce({ ...BASE, backfillPolicy: 'all_history',
+      includeArchivedSessions: false, fetchSessionsPage });
+    expect(result.sessionIds).toHaveLength(count);
+    // Selection, indexing and eligibility may each read identity; no selected
+    // identity may rescan the whole page to recover its already-admitted row.
+    expect(identityReads).toBeLessThanOrEqual(6 * count);
+  });
+
   it('reuses unchanged legacy and foreign owner locality, but reopens changed access or content', () => {
     const secret = new Uint8Array(32).fill(19);
     const credentials: StoredCredentials = { token: 'test', encryption: { type: 'legacy', secret } };
@@ -92,8 +112,10 @@ describe('refreshMemoryInventoryOnce', () => {
     });
     const session = row('local', { encryptionMode: 'e2ee', metadataLayoutVersion: 1, ownerMetadata: envelope('here') });
     const read = createMemorySessionLocalityReader({ credentials, machineId: 'here' });
-    // Transparent measurement: actual authentication and schema parsing run.
-    const opens = vi.spyOn(nacl.secretbox, 'open');
+    // Measure the Account crypto boundary used by layout-one envelopes rather
+    // than the CLI's legacy cipher facade. This spy calls through, preserving
+    // real authentication and schema parsing.
+    const opens = vi.spyOn(accountScopedCipher, 'openAccountScopedBlobCiphertext');
     try {
       expect(read.isOnMachine(session, 'e2ee')).toBe(true);
       expect(read.isOnMachine({ ...session, updatedAt: 200, ownerMetadata: { ...session.ownerMetadata! } }, 'e2ee')).toBe(true);
@@ -117,6 +139,35 @@ describe('refreshMemoryInventoryOnce', () => {
       const foreignCredential = createMemorySessionLocalityReader({ machineId: 'here',
         credentials: { token: 'other', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(20) } } });
       expect(foreignCredential.isOnMachine(session, 'e2ee')).toBe(false);
+    } finally { opens.mockRestore(); }
+  });
+  it('remembers each paged Session with a fixed-size proof instead of a copy of its owner ciphertext', () => {
+    // The worker remembers every Session it pages (2,000 Sessions retained 6.3 MiB, P03-MEM-DAEMON).
+    v8.setFlagsFromString('--expose-gc');
+    const gc = runInNewContext('gc') as () => void;
+    const secret = new Uint8Array(32).fill(19);
+    const credentials: StoredCredentials = { token: 'test', encryption: { type: 'legacy', secret } };
+    const sessions = Array.from({ length: 2_000 }, (_, index) => row(`s${index}`, {
+      encryptionMode: 'e2ee', metadataLayoutVersion: 1,
+      ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+        ownerMetadata: SessionOwnerMetadataV1Schema.parse({ v: 1, workspace: { machineId: index % 2 ? 'here' : 'other', path: `/workspace/${'p'.repeat(2_000)}/${index}` } }),
+        material: { type: 'legacy', secret }, randomBytes: n => new Uint8Array(n).fill(7),
+      }),
+    }));
+    const read = createMemorySessionLocalityReader({ credentials, machineId: 'here' });
+    gc();
+    const before = process.memoryUsage().heapUsed;
+    const local = sessions.filter(session => read.isOnMachine(session, 'e2ee')).length;
+    gc();
+    const retainedBytes = process.memoryUsage().heapUsed - before;
+
+    expect(local).toBe(1_000);
+    expect(retainedBytes).toBeLessThan(1_000_000);
+    // Unchanged rows still reuse the remembered decision.
+    const opens = vi.spyOn(accountScopedCipher, 'openAccountScopedBlobCiphertext');
+    try {
+      expect(sessions.filter(session => read.isOnMachine(session, 'e2ee')).length).toBe(1_000);
+      expect(opens).toHaveBeenCalledTimes(0);
     } finally { opens.mockRestore(); }
   });
   it.each(['plain', 'e2ee'] as const)('reads layout-one locality without opening shared presentation metadata (%s)', mode => {

@@ -1,0 +1,132 @@
+import * as React from 'react';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import type { LlmTaskRunnerChoiceV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerConfigV1';
+
+import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
+import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
+import { useMachineMemorySettings } from '@/components/settings/memory/useMachineMemorySettings';
+import { MachineAdministrationTargetSelector } from '@/components/settings/machines/MachineAdministrationTargetSelector';
+import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
+import { SettingAnchor, SettingRow, SettingSection, useRequestedSettingAnchor } from '@/components/settings/shell/SettingRow';
+import { SettingTextInput } from '@/components/settings/shell/SettingTextInput';
+import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
+import { Icon } from '@/components/ui/icons/Icon';
+import { Item } from '@/components/ui/lists/Item';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ItemList } from '@/components/ui/lists/ItemList';
+import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
+import { useMachineAdministrationTargetSelection } from '@/sync/domains/machines/administration/useTargetSelection';
+import { useSetting } from '@/sync/domains/state/storage';
+import { t } from '@/text';
+
+import { BACKGROUND_RUNNER_SETTINGS, BACKGROUND_TASKS_SETTINGS } from './backgroundTasksSettings';
+import { LlmTaskRunnerPicker } from './LlmTaskRunnerPicker';
+import { backgroundRunnerSummary } from './backgroundRunnerSummary';
+
+const refs = BACKGROUND_TASKS_SETTINGS.settings;
+
+function MemoryRunnerEditor() {
+    const { administrationTargetSelection, executionTarget: target, access, settings, writeHintRunner } = useMachineMemorySettings({ enabled: true });
+    const { executeForPresentation, ready, approval } = useMountedActionExecution(target?.serverId);
+    const choice = settings.hints.summarizerRunner;
+    const disabled = !ready || approval.approvalPending;
+    function update(summarizerRunner: LlmTaskRunnerChoiceV1 | null | undefined) {
+        void writeHintRunner(summarizerRunner, executeForPresentation);
+    }
+    return <SettingAnchor settings={[refs.memoryModel, refs.memoryPermissions]}>
+        <>
+            <MachineAdministrationTargetSelector selection={administrationTargetSelection} testIDPrefix="background-tasks-memory-machine" presentation="chip" />
+            {access !== 'ready' ? <Item title={t(access === 'pending' ? 'common.loading' : 'common.unavailable')} /> : <>
+                <LlmTaskRunnerPicker task="memory_hints" value={choice} onChange={update} unsetMeansAuto={false} disabled={disabled}
+                    machineId={target?.machine.id ?? null} serverId={target?.serverId ?? null} engineFieldTitle={null}
+                    testIDPrefix="background-tasks-memory-runner" />
+                <Item title={t('settingsBackgroundTasks.useDefault')} selected={choice === undefined} disabled={disabled} onPress={() => update(undefined)} />
+                <Item title={t('settingsBackgroundTasks.turnOff')} selected={choice === null} disabled={disabled} onPress={() => update(null)} />
+                {approval.approvalPending ? <ActionApprovalPendingNotice message={t('secrets.catalog.approvalPending')}
+                    onOpenApproval={approval.openApproval} /> : null}
+            </>}
+        </>
+    </SettingAnchor>;
+}
+
+export function BackgroundTasksSettingsView() {
+    const router = useRouter();
+    const memoryEnabled = useFeatureEnabled('memory.search');
+    const scmEnabled = useFeatureEnabled('scm.writeOperations');
+    const selection = useMachineAdministrationTargetSelection(MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.agents);
+    const target = selection.resolveExecutionTarget();
+    const defaultRunner = useSetting('backgroundTasksDefaultRunnerV1');
+    const titleRunner = useSetting('sessionTitleRunnerV1');
+    const commitRunner = useSetting('scmCommitMessageGeneratorRunnerV1');
+    const voiceRunner = useSetting('voiceCleanupRunnerV1');
+    const instructions = useSetting('codingPromptBehaviorV1')?.sessionTitleInstructions;
+    const { setSetting } = useSettingActionFeedback();
+    const requested = useRequestedSettingAnchor();
+    const revealedRunner = requested === refs.memoryModel.anchor || requested === refs.memoryPermissions.anchor
+        ? refs.memoryRunner.anchor : requested;
+    const [expansion, setExpansion] = React.useState<{ request: string | null; anchor: string | null }>();
+    const expanded = expansion?.request === requested ? expansion.anchor : revealedRunner;
+
+    const visibleRunners = BACKGROUND_RUNNER_SETTINGS.filter(({ task }) =>
+        (task !== 'memory_hints' || memoryEnabled) && (task !== 'scm_commit_message' || scmEnabled));
+    const rows = [{ task: 'session_title' as const, setting: refs.defaultRunner }, ...visibleRunners];
+    const byAnchor: Record<string, LlmTaskRunnerChoiceV1 | null | undefined> = {
+        [refs.defaultRunner.anchor]: defaultRunner,
+        [refs.sessionTitleRunner.anchor]: titleRunner,
+        [refs.commitMessageRunner.anchor]: commitRunner,
+        [refs.voiceCleanupRunner.anchor]: voiceRunner === 'inherit' ? undefined : voiceRunner,
+    };
+    const renderRunner = ({ task, setting }: (typeof rows)[number]) => {
+        const open = expanded === setting.anchor;
+        const choice = byAnchor[setting.anchor];
+        const isDefault = setting === refs.defaultRunner;
+        const isVoice = task === 'voice_cleanup';
+        const isMemory = task === 'memory_hints';
+        const useDefaultForVoice = isVoice && voiceRunner === 'inherit';
+        const summaryChoice = useDefaultForVoice ? defaultRunner : choice;
+        const unset = isDefault ? 'auto' : isVoice && !useDefaultForVoice ? 'off' : 'inherit';
+        return <React.Fragment key={setting.anchor}>
+            <SettingRow setting={setting} testID={`background-tasks-${setting.anchor}`}
+                onPress={() => setExpansion({ request: requested, anchor: open ? null : setting.anchor })}
+                detail={isMemory ? t('settingsBackgroundTasks.perMachine') : backgroundRunnerSummary(summaryChoice, unset)} />
+            {open && (isMemory ? <MemoryRunnerEditor /> : <>
+                <LlmTaskRunnerPicker task={task} value={choice} unsetMeansAuto={isDefault}
+                    machineId={target?.machine.id ?? null} serverId={target?.serverId ?? null} engineFieldTitle={null}
+                    onChange={next => { void setSetting(setting, projectNativeJsonValueForTransport(next)); }}
+                    testIDPrefix={`background-tasks-${task}`} />
+                {isVoice && !useDefaultForVoice && <Item title={t('settingsBackgroundTasks.useDefault')}
+                    onPress={() => { void setSetting(setting, 'inherit'); }} />}
+                {(isVoice ? voiceRunner != null : choice != null) && <Item title={t(isVoice ? 'settingsBackgroundTasks.turnOff' : isDefault
+                    ? 'settingsBackgroundTasks.resetToAuto' : 'settingsBackgroundTasks.useDefault')}
+                    onPress={() => { void setSetting(setting, null); }} />}
+            </>)}
+        </React.Fragment>;
+    };
+    // Three sections, as a person reads the page: what runs every task by default, each task's own choice,
+    // and the instructions added to a task's prompt.
+    return <ItemList>
+        <SettingsPageHeader description={t('settingsBackgroundTasks.description')} />
+        <SettingSection section={BACKGROUND_TASKS_SETTINGS.sectionRefs.runners}>
+            <ItemGroup title={t('settingsBackgroundTasks.runsOnTitle')} description={t('settingsBackgroundTasks.runsOnDescription')}
+                action={<MachineAdministrationTargetSelector selection={selection} testIDPrefix="background-tasks-machine" presentation="chip" />}>
+                {rows.slice(0, 1).map(renderRunner)}
+            </ItemGroup>
+            <ItemGroup title={t('settingsBackgroundTasks.tasksTitle')} description={t('settingsBackgroundTasks.tasksDescription')}>
+                {rows.slice(1).map(renderRunner)}
+            </ItemGroup>
+            <ItemGroup title={t('settingsBackgroundTasks.instructionsTitle')} description={t('settingsBackgroundTasks.instructionsDescription')}>
+                <SettingRow setting={refs.sessionTitleInstructions} accessoryLayout="stacked" showChevron={false}
+                    rightElement={<SettingTextInput accessibilityLabel={t(refs.sessionTitleInstructions.titleKey)} value={instructions ?? ''}
+                        multiline autoCapitalize="sentences" onCommit={next => setSetting(refs.sessionTitleInstructions, next)} />} />
+            </ItemGroup>
+        </SettingSection>
+        {/* Where the runners' keys live: a destination, so it stands apart from the decisions above with its page's mark. */}
+        <ItemGroup>
+            <Item testID="background-tasks-open-credentials" icon={<Icon name="key" />} title={t('settingsBackgroundTasks.openCredentials')}
+                onPress={() => router.push(SETTINGS_ROUTES.connectedServices)} />
+        </ItemGroup>
+    </ItemList>;
+}

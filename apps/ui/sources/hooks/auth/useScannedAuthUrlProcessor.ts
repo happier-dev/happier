@@ -2,7 +2,7 @@ import * as React from 'react';
 import { useRouter } from 'expo-router';
 
 import { classifyPairingLink } from '@/auth/pairing/classifyPairingLink';
-import { buildHomeQrInviteRestoreRoutePath } from '@/auth/pairing/pairingUrl';
+import { buildExpiredHomeQrRestoreRoutePath, buildHomeQrInviteRestoreRoutePath } from '@/auth/pairing/pairingUrl';
 import type { HomeQrEntryIntent } from '@/auth/pairing/homeQrEntryIntent';
 import { promptLegacyPairingUpdateRequired } from '@/auth/pairing/legacyPairingUpdateRequired';
 import { promptAccountConnectApprovalRequired } from '@/components/account/restore/accountConnectApprovalGuidance';
@@ -11,8 +11,8 @@ import { Modal } from '@/modal';
 import { t } from '@/text';
 
 type UseScannedAuthUrlProcessorCallbacks = Readonly<{
-    onSuccess?: () => void;
     onError?: (error: unknown) => void;
+    onScanNewQr?: () => void;
 }>;
 
 type UseScannedAuthUrlProcessorOptions = UseScannedAuthUrlProcessorCallbacks & (
@@ -26,6 +26,8 @@ type UseScannedAuthUrlProcessorOptions = UseScannedAuthUrlProcessorCallbacks & (
         allowedUrlKind: 'terminal';
         homeQrEntryIntent?: never;
         onShowQrInstead?: never;
+        navigateToApproval?: NonNullable<Parameters<typeof useConnectTerminal>[0]>['navigateToApproval'];
+        onApprovalOpened?: () => void;
     }>
 );
 
@@ -54,9 +56,13 @@ export function useScannedAuthUrlProcessor(options: UseScannedAuthUrlProcessorOp
                     router.push(restorePath);
                     return true;
                 }
+                case 'expired_home_qr_invite':
+                    if (options.allowedUrlKind !== 'account') return await rejectAsInvalid();
+                    router.push(buildExpiredHomeQrRestoreRoutePath(options.homeQrEntryIntent));
+                    return true;
                 case 'terminal_connect':
                     if (options.allowedUrlKind !== 'terminal') return await rejectAsInvalid();
-                    return await terminalConnect.processAuthUrl(url);
+                    return await terminalConnect.openApproval(link.terminal);
                 case 'account_connect': {
                     if (options.allowedUrlKind !== 'account') return await rejectAsInvalid();
                     const onShowQrInstead = options.onShowQrInstead;
@@ -66,12 +72,13 @@ export function useScannedAuthUrlProcessor(options: UseScannedAuthUrlProcessorOp
                     return true;
                 }
                 case 'team_join':
+                case 'source_setup':
                     // A Team join link joins a Home through its Team; the join screen owns the rest.
                     if (options.allowedUrlKind !== 'account') return await rejectAsInvalid();
                     router.push(link.path);
                     return true;
                 case 'legacy_pairing':
-                    await promptLegacyPairingUpdateRequired();
+                    if (await promptLegacyPairingUpdateRequired() === 'scan_new_qr') options.onScanNewQr?.();
                     return true;
                 case 'unknown':
                     return await rejectAsInvalid();

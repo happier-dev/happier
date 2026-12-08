@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
 import {
+  formatHappierDataValue,
   HappierPressable,
   OutcomeScatter,
   RankedRows,
@@ -11,26 +12,32 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { usePageRowMetrics } from '@/components/ui/lists/useResolvedItemDensity';
 import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
-import { getAgentIdentityColor } from '@/agents/catalog/catalog';
-import { usageOtherColor, usageSeriesColor } from '../usageAccent';
+import { useUsageAgentColor, usageOtherColor, usageSeriesColor } from '../usageAccent';
 import { useUnistyles } from 'react-native-unistyles';
-import { t } from '@/text';
+import { getPreferredLanguage, t } from '@/text';
+import { useUsageWidgetPageHasCoverageDetail } from './usageWidgetBatch';
 import {
   UsageBodyInsufficient,
+  isUsagePeriodUnwitnessed,
   UsageCoverageLine,
   usageAgentTitle,
   useUsagePluginTheme,
   type UsageBodyProps,
   leadingUsageRows,
   UsageShowAllRows,
+  useUsageSessionPageHost,
+  useUsageSessionRecipient,
+  usageQuerySingleSession,
+  joinUsageCaption, useUsageCardCaptionFacts,
 } from './usageBodyKit';
-import { useUsageWork } from './useUsageWork';
+import { useUsageWork, useUsageWorkSessionCommands } from './useUsageWork';
 import { partitionUsageWorkMoneyRows, projectUsageSessionValuePlots, type UsageWorkSessionRow } from './usageWorkPresentation';
 import { UsageOutsideSessions } from './UsageExternalSessionCandidates';
-import { UsageWorkAutopsy } from './UsageWorkAutopsy';
+import { UsageWorkAutopsyBody } from './UsageWorkAutopsy';
 import {
   UsageWorkMarks,
   UsageWorkSectionTitle,
+  usageWorkLinksNotice,
   usageWorkSessionOutcomeLine,
 } from './UsageWorkParts';
 
@@ -47,52 +54,19 @@ export function UsageSessionValueWidget(props: UsageBodyProps) {
   const theme = useUsagePluginTheme();
   const [expandedGroups, setExpandedGroups] = React.useState<readonly string[]>([]);
   const { theme: appTheme } = useUnistyles();
+  const agentColor = useUsageAgentColor();
   const presentation = useWidgetPresentation();
   const rowMetrics = usePageRowMetrics('list');
+  // The host page decides it is a Session's own page; a Session filter on the query does not (J-B58).
+  const sessionPage = useUsageSessionPageHost() !== null;
+  const viewerOwn = useUsageSessionRecipient(usageQuerySingleSession(props.query), props.serverId);
   const outside = <UsageOutsideSessions serverId={props.serverId} query={props.query} testID={`${props.testID}.outside`} />;
-  const { summary, format, basisLabel, sessionLabel, openSession } = useUsageWork(
-    props.slice,
-    props.query,
-    props.serverId,
-  );
-  useWidgetFrameBodyCaption(
-    summary
-      ? t('usage.board.work.valueCaption', { count: summary.sessions.length })
-      : null,
-  );
-  if (!summary)
-    return (
-      <View style={styles.body}>
-        <UsageBodyInsufficient
-          testID={`${props.testID}.workUnavailable`}
-          replacesContent={false}
-          title={t('usage.board.work.workUnavailableTitle')}
-          reason={t('usage.board.work.workUnavailableReason')}
-        />
-        <UsageCoverageLine
-          slice={props.slice}
-          sources={['work']}
-          onRetry={props.model.refresh}
-          testID={`${props.testID}.coverage`}
-        />
-        {outside}
-        {/* The body has already said Work is unavailable; the autopsy keeps only its phases. */}
-        <UsageWorkAutopsy {...props} unavailableSaid testID={`${props.testID}.autopsy`} />
-      </View>
-    );
-  if (summary.sessions.length === 0)
-    return (
-      <View><UsageBodyInsufficient
-        testID={`${props.testID}.empty`}
-        replacesContent={false}
-        title={t('usage.board.work.emptyTitle')}
-        reason={t('usage.board.work.emptyReason')}
-      />{outside}<UsageWorkAutopsy {...props} testID={`${props.testID}.autopsy`} /></View>
-    );
+  const workPresentation = useUsageWork(props.slice, props.query, props.serverId);
+  const { summary, format, datum, basisLabel, captioned, sessionLabel, navigateSession } = workPresentation;
   const merged = (row: UsageWorkSessionRow) =>
     row.outcomes.filter((outcome) => outcome.pullRequest.state === 'merged')
       .length;
-  const groups = [
+  const groups = summary && !props.query.session ? [
     {
       id: 'merged',
       title: t('usage.board.work.linkedMergedTitle'),
@@ -111,7 +85,60 @@ export function UsageSessionValueWidget(props: UsageBodyProps) {
       rows: summary.sessions.filter((row) => row.outcomes.length === 0),
     },
   ].flatMap(group => partitionUsageWorkMoneyRows(group.rows, props.query.metric)
-    .map(part => ({ ...group, ...part, key: `${group.id}:${part.key}` })));
+    .map(part => ({ ...group, ...part, key: `${group.id}:${part.key}`, scaleKey: part.key,
+      lead: leadingUsageRows(part.rows, expandedGroups.includes(group.id)) }))) : [];
+  const openSession = useUsageWorkSessionCommands(groups.flatMap(group => group.lead.rows), sessionLabel, navigateSession);
+  // On a Session's own page the hero already reads "This session": the frame adds no caption ("1 session" says nothing)
+  // and holds no line for one (fix 19).
+  const { period } = useUsageCardCaptionFacts(props.query);
+  useWidgetFrameBodyCaption(
+    props.query.session !== null ? false
+      : summary
+        // Grouped in the app's language ("1,325 sessions", r230 #86); the copy owner takes the plural from the integer (J-B56).
+        ? t('usage.board.work.valueCaption', { count: summary.sessions.length,
+          shown: formatHappierDataValue(summary.sessions.length, getPreferredLanguage()) })
+        : joinUsageCaption(period),
+  );
+  const pageHasDetail = useUsageWidgetPageHasCoverageDetail();
+  if (!summary) {
+    const notice = usageWorkLinksNotice(props.slice, pageHasDetail);
+    return (
+      <View style={styles.body}>
+        <UsageBodyInsufficient
+          testID={`${props.testID}.workUnavailable`}
+          replacesContent={false}
+          title={notice.title}
+          reason={notice.cause ?? t('usage.board.work.workUnavailableReason')}
+        />
+        <UsageCoverageLine
+          slice={props.slice}
+          sources={['work']}
+          onRetry={props.model.refresh}
+          testID={`${props.testID}.coverage`}
+        />
+        {outside}
+        {/* The body has already said Work is unavailable; the autopsy keeps only its phases. */}
+        <UsageWorkAutopsyBody {...props} workPresentation={workPresentation} unavailableSaid testID={`${props.testID}.autopsy`} />
+      </View>
+    );
+  }
+  if (summary.sessions.length === 0)
+    return (
+      // A Session's own page, and a viewer given access reading their own zero, answer in the autopsy's figures: not with a
+      // dashboard's empty state (r226 #62, r230 #83). A Session-pinned widget elsewhere keeps the empty line (J-B58).
+      // An unread Session is not an empty one: its own figures say the one line for that (D308-1).
+      <View>{sessionPage || viewerOwn || isUsagePeriodUnwitnessed(props.slice.accounting) ? null : <UsageBodyInsufficient
+        testID={`${props.testID}.empty`}
+        replacesContent={false}
+        title={t('usage.board.work.emptyTitle')}
+        reason={t('usage.board.work.emptyReason')}
+      />}{outside}<UsageWorkAutopsyBody {...props} workPresentation={workPresentation} testID={`${props.testID}.autopsy`} /></View>
+    );
+  // One bar scale for every group of one unit, so a small PR-linked Session never draws the full bar a far larger
+  // unlinked one draws beneath it (r230 #82). Every row counts, shown or behind Show all, so expanding keeps the scale.
+  const barScales = new Map<string, number>();
+  for (const group of groups) for (const row of group.rows) if (row.amount !== null && Number.isFinite(row.amount))
+    barScales.set(group.scaleKey, Math.max(barScales.get(group.scaleKey) ?? 0, row.amount));
   const width = presentation?.geometry?.width ?? 0;
   const showScatter =
     width >= SCATTER_MIN_WIDTH_PX &&
@@ -127,18 +154,22 @@ export function UsageSessionValueWidget(props: UsageBodyProps) {
   // A Session several Agents worked on belongs to none of them alone.
   const slotOf = (row: UsageWorkSessionRow) =>
     row.agentIds.length === 1 && slots.includes(row.agentIds[0]!) ? row.agentIds[0]! : null;
-  const plots = projectUsageSessionValuePlots(summary.sessions, props.query.metric);
+  // One Session's page is its autopsy: no ranking of a list of one, no scatter of one point.
+  if (props.query.session) return (
+    <View style={styles.body} testID={`${props.testID}.value`}>
+      <UsageWorkAutopsyBody {...props} workPresentation={workPresentation} testID={`${props.testID}.autopsy`} />
+      <UsageCoverageLine slice={props.slice} sources={['work']} onRetry={props.model.refresh} testID={`${props.testID}.coverage`} />
+    </View>
+  );
   return (
     <View style={styles.body} testID={`${props.testID}.value`}>
-      {outside}
-      <UsageWorkAutopsy {...props} testID={`${props.testID}.autopsy`} />
-      {showScatter ? plots.map(plot => {
+      {/* The card starts with its rows; its promise is the gallery's description (design clarity 1203 #30). */}
+      <UsageWorkAutopsyBody {...props} workPresentation={workPresentation} testID={`${props.testID}.autopsy`} />
+      {showScatter ? projectUsageSessionValuePlots(summary.sessions, props.query.metric).map(plot => {
         const usedSlots = slots.filter(agentId => plot.rows.some(row => slotOf(row) === agentId));
         const costliest = plot.rows[0];
         const mostMerged = plot.rows.reduce<(typeof plot.rows)[number] | undefined>(
           (best, row) => merged(row) > (best ? merged(best) : 0) ? row : best, undefined);
-        const ordered = plot.rows.map(row => row.amount).sort((left, right) => left - right);
-        const median = ordered.length > 1 ? ordered[Math.floor((ordered.length - 1) / 2)]! : null;
         return (
         <OutcomeScatter
           key={plot.key}
@@ -153,22 +184,26 @@ export function UsageSessionValueWidget(props: UsageBodyProps) {
           yLabel={t('usage.board.work.yMerged')}
           unknownLabel={t('usage.board.work.noOutcome')}
           size="full"
-          formatX={value => format(value, plot.moneyBasis)}
+          formatX={value => captioned(value, plot.moneyBasis)}
+          formatY={count => t('usage.board.work.mergedCount', { count })}
           basis={basisLabel(plot.moneyBasis)}
+          annotationLabel={t('usage.board.work.linkedPrs')}
+          valuesLabel={t('usage.board.charts.showValues')}
+          valuesCollapseLabel={t('usage.board.charts.hideValues')}
           legend={[
             ...usedSlots.map((agentId) => ({
               id: agentId,
               label: usageAgentTitle(agentId),
-              color: getAgentIdentityColor(appTheme, agentId),
+              color: agentColor(agentId),
             })),
             ...(plot.rows.some((row) => slotOf(row) === null)
               ? [{ id: 'other', label: t('usage.board.work.otherAgents'), color: other }]
               : []),
           ]}
           xGuides={
-            median === null
+            plot.medianAmount === null
               ? undefined
-              : [{ id: 'median', value: median, label: t('usage.board.work.medianSession') }]
+              : [{ id: 'median', value: plot.medianAmount, label: t('usage.board.work.medianSession') }]
           }
           points={plot.rows.map((row) => {
             const slot = slotOf(row);
@@ -178,20 +213,20 @@ export function UsageSessionValueWidget(props: UsageBodyProps) {
               x: row.amount,
               // Unlinked Sessions stay in the ledger; an open witnessed outcome is zero merged.
               y: merged(row),
-              color: slot === null ? other : getAgentIdentityColor(appTheme, slot),
+              color: slot === null ? other : agentColor(slot),
               annotation: usageWorkSessionOutcomeLine(row),
               labelled: row === costliest || row === mostMerged,
             };
           })}
         />
       ); }) : null}
-      {groups.map((group) => {
-        // A caveat every row shares is said once under the group title, never repeated per row.
+      {groups.map((group, index) => {
+        // A caveat every row shares is said once under the group title.
         const notes = group.rows.map(row => [usageWorkSessionOutcomeLine(row)].filter(Boolean) as string[]);
         const shared = (notes[0] ?? []).filter(note => notes.every(rowNotes => rowNotes.includes(note)));
         // The group title may already be that caveat ("No linked outcome yet"); it is not said twice.
-        const said = shared.filter(note => note.toLocaleLowerCase() !== group.title.toLocaleLowerCase());
-        const lead = leadingUsageRows(group.rows, expandedGroups.includes(group.id));
+        const said = [...shared.filter(note => note.toLocaleLowerCase() !== group.title.toLocaleLowerCase())];
+        const { lead } = group;
         return (
         <View key={group.key} style={styles.group}>
           <UsageWorkSectionTitle quiet>{group.title}</UsageWorkSectionTitle>
@@ -200,12 +235,12 @@ export function UsageSessionValueWidget(props: UsageBodyProps) {
             theme={theme}
             label={group.title}
             size="tile"
-            valueFormatter={value => format(value, group.moneyBasis)}
+            valueFormatter={value => captioned(value, group.moneyBasis)}
             basis={basisLabel(group.moneyBasis)}
             unknownLabel={format(null)}
             testID={`${props.testID}.${group.id}`}
             leads={Object.fromEntries(
-              group.rows.map((row): [string, React.ReactNode] => [
+              lead.rows.map((row): [string, React.ReactNode] => [
                 row.sessionId,
                 <UsageWorkMarks
                   agentIds={row.agentIds}
@@ -218,6 +253,7 @@ export function UsageSessionValueWidget(props: UsageBodyProps) {
             barAppearance={{
               fillOpacity: group.id === 'unlinked' ? 0.35 : undefined,
             }}
+            barScale={barScales.get(group.scaleKey)}
             rows={lead.rows
               .map((row) => ({
                 id: row.sessionId,
@@ -228,7 +264,8 @@ export function UsageSessionValueWidget(props: UsageBodyProps) {
                   .filter((note): note is string => Boolean(note) && !shared.includes(note!))
                   .join(' · ') || undefined,
               }))}
-            renderRow={(row, visual) => (
+            rowDatums={lead.rows.map(row => datum(sessionLabel(row.sessionId), row.amount, group.moneyBasis))}
+            renderIdentity={(row, visual) => (
               <HappierPressable
                 accessibilityRole="button"
                 testID={`${props.testID}.open.${row.id}`}
@@ -249,9 +286,9 @@ export function UsageSessionValueWidget(props: UsageBodyProps) {
         </View>
         );
       })}
-      <Text style={[styles.note, sectionStyle]}>
-        {t('usage.board.work.judgement')}
-      </Text>
+      {/* Sessions this view has not counted yet follow the counted ones: Browse is the ledger's next step, not a
+          label above its value (sweep 1110 #25). */}
+      {outside}
       <UsageCoverageLine
         slice={props.slice}
         sources={['work']}

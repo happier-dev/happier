@@ -1,15 +1,22 @@
-import { projectLegacySessionAccessCapabilitiesV1 } from '@happier-dev/protocol';
+import { projectLegacySessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { describe, expect, it, vi } from 'vitest';
 import * as linkedSessionMetadata from '@happier-dev/protocol/sessions/external/linked-metadata';
 
+import { createSessionMessagesFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
 import { createSessionAccessFixture, createSessionFixture, createSessionViewerFixture } from '@/dev/testkit';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
+import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { storage } from '@/sync/domains/state/storageStore';
 import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization';
+import { settingsParse } from '@/sync/domains/settings/settings';
 
 import { createActivityAttentionStoreSourceSelector } from './createActivityAttentionStoreSourceSelector';
+import { buildNextSessionListRenderableDelta } from '@/sync/store/domains/sessionListIndexFinalization';
+import type { StorageState } from '@/sync/store/types';
 import { readActivitySessionRulePolicies } from './readActivitySessionRulePolicies';
+import { buildSessionTurnsProjectionV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
+import { listPendingSessionRequests } from '@/sync/domains/session/pending/listPendingSessionRequests';
 
 function expectNoObjectKeysOrValuesOnRecords(action: () => void, guardedRecords: readonly object[]): void {
     const originalObjectKeys = Object.keys.bind(Object);
@@ -36,6 +43,89 @@ function expectNoObjectKeysOrValuesOnRecords(action: () => void, guardedRecords:
 }
 
 describe('createActivityAttentionStoreSourceSelector', () => {
+    it('reads only explicitly demanded Session details and releases them when demand closes', () => {
+        const base = storage.getState();
+        const first = createSessionFixture({ id: 'detail-a', serverId: 'home-a' });
+        const other = createSessionFixture({ id: 'detail-b', serverId: 'home-b' });
+        const messages = createSessionMessagesFixture({ isLoaded: true, messagesVersion: 1 });
+        const state = { ...base, sessions: { [first.id]: first, [other.id]: other },
+            sessionMessages: { [first.id]: messages, [other.id]: messages } };
+        const selector = createActivityAttentionStoreSourceSelector({}, {
+            detailAddresses: [{ serverId: 'home-a', sessionId: first.id }],
+        });
+        const opened = selector(state);
+        expect(Object.keys(opened.sessionMessagesById ?? {})).toEqual([first.id]);
+        const unrelated = selector({ ...state, sessionMessages: { ...state.sessionMessages,
+            [other.id]: { ...messages, messagesVersion: 2 } } });
+        expect(unrelated).toBe(opened);
+        const relevant = selector({ ...state, sessionMessages: { ...state.sessionMessages,
+            [first.id]: { ...messages, messagesVersion: 2 } } });
+        expect(relevant).not.toBe(opened);
+        expect(relevant.sessionMessagesById?.[first.id]?.messagesVersion).toBe(2);
+        const closed = createActivityAttentionStoreSourceSelector({}, { includeSessionMessages: false });
+        expect(closed(state).sessionMessagesById).toBeUndefined();
+    });
+
+    it.each(['hydrated', 'list'] as const)('refreshes a %s rule-only read boundary and preserves unchanged source identity', kind => {
+        const base = storage.getState();
+        const viewer = createSessionViewerFixture({ ruleReadStates: [{ ruleId: 'personal', ruleVersion: 1,
+            readState: { state: 'tracking', lastViewedSessionSeq: 1, unreadSince: 10 } }] });
+        const session = createSessionFixture({ id: 'foreign', serverId: 'home-a', ownerAccountId: 'bob', seq: 2, viewer });
+        const stateFor = (next: typeof session): typeof base => ({ ...base,
+            sessions: kind === 'hydrated' ? { [session.id]: next } : {},
+            sessionListRowsByServerId: kind === 'list' ? { 'home-a': { [session.id]: buildSessionListRenderableFromSession(next) } } : {},
+            ordinarySessionListMembershipByServerId: {}, sessionListIndexByServerId: {}, concurrentSessionListCacheByServerId: {},
+        });
+        const selector = createActivityAttentionStoreSourceSelector({}, { includeSessionMessages: false, includeFollowRuleFacts: true,
+            ruleMembershipByServerId: { 'home-a': [session.id] } });
+        const first = selector(stateFor(session));
+        const read = { ...session, viewer: { ...viewer, ruleReadStates: [{ ruleId: 'personal', ruleVersion: 1,
+            readState: { state: 'tracking' as const, lastViewedSessionSeq: 2, unreadSince: null } }] } };
+        const changed = selector(stateFor(read));
+        expect(changed).not.toBe(first);
+        expect(selector(stateFor({ ...read }))).toBe(changed);
+    });
+
+    it('refreshes a changed row held only by the authorized rule query corpus', () => {
+        const base = storage.getState();
+        const session = createSessionFixture({ id: 'rule-query-source', serverId: 'home-a', ownerAccountId: 'alice' });
+        const row = buildSessionListRenderableFromSession(session);
+        const state = { ...base, sessions: {}, sessionListRowsByServerId: { 'home-a': { [session.id]: row } },
+            ordinarySessionListMembershipByServerId: {}, sessionListIndexByServerId: {}, concurrentSessionListCacheByServerId: {} };
+        const selector = createActivityAttentionStoreSourceSelector({}, { includeSessionMessages: false, includeFollowRuleFacts: true,
+            ruleMembershipByServerId: { 'home-a': [session.id] } });
+        const first = selector(state);
+        const changed = selector({ ...state, sessionListRowsByServerId: { 'home-a': { [session.id]: { ...row,
+            hasPendingUserActionRequests: true } } } });
+        expect(changed).not.toBe(first);
+        expect(changed.sessionListRowsByServerId['home-a']?.[session.id]?.hasPendingUserActionRequests).toBe(true);
+        expect(selector({ ...state, lastSyncAt: 99, sessionListRowsByServerId: changed.sessionListRowsByServerId })).toBe(changed);
+    });
+
+    it.each(['hydrated', 'list'] as const)('refreshes a %s Session after manager-only reassignment or detachment', kind => {
+        const session = createSessionFixture({ id: 'report-worker', serverId: 'home-a', manager: { sessionId: 'first-lead' } });
+        const base = storage.getState();
+        const sourceState = (next: typeof session): typeof base => ({ ...base,
+            sessions: kind === 'hydrated' ? { [session.id]: next } : {},
+            sessionListRowsByServerId: kind === 'list'
+                ? { 'home-a': { [session.id]: buildSessionListRenderableFromSession(next) } } : {},
+            ordinarySessionListMembershipByServerId: { 'home-a': [session.id] },
+            sessionListIndexByServerId: {}, concurrentSessionListCacheByServerId: {},
+        });
+        const selector = createActivityAttentionStoreSourceSelector({}, { includeSessionMessages: false });
+        const first = selector(sourceState(session));
+        const reassigned = selector(sourceState({ ...session, manager: { sessionId: 'next-lead' } }));
+        expect(reassigned).not.toBe(first);
+        const carried = kind === 'hydrated' ? reassigned.sessionsById[session.id]
+            : reassigned.sessionListRowsByServerId['home-a']?.[session.id];
+        expect(readSessionManagerSessionIdV1(carried)).toBe('next-lead');
+        const detached = selector(sourceState({ ...session, manager: null }));
+        expect(detached).not.toBe(reassigned);
+        const detachedSession = kind === 'hydrated' ? detached.sessionsById[session.id]
+            : detached.sessionListRowsByServerId['home-a']?.[session.id];
+        expect(readSessionManagerSessionIdV1(detachedSession)).toBeNull();
+    });
+
     it('uses held Section assignments for rule preview and invalidates only affected membership', () => {
         const base = storage.getState();
         const session = createSessionFixture({ id: 'section-source', serverId: 'home-a', ownerAccountId: 'alice',
@@ -94,7 +184,7 @@ describe('createActivityAttentionStoreSourceSelector', () => {
             ruleId: 'tagged', receiver: { kind: 'account' as const }, version: 0,
             definition: { v: 1 as const, enabled: true, policy: { preset: 'important' as const }, filter: normalizeSessionListFilterV1({
                 scope: 'all_accessible', homeServerIds: ['home-a'], startedBy: ['you', 'triggers', 'agents'],
-                tagIds: [{ serverId: 'home-a', tagId: 'urgent' }],
+                tagIds: { include: [{ serverId: 'home-a', tagId: 'urgent' }], exclude: [] },
             }) },
         }] } } };
         const address = { serverId: 'home-a', sessionId: session.id };
@@ -161,6 +251,38 @@ describe('createActivityAttentionStoreSourceSelector', () => {
             expect(next.sessionsById.linked.metadata?.externalSessionV1).toMatchObject({ remoteSessionId: 'remote-b' });
             expect(parse.mock.calls.filter(([input]) => input === updated)).toHaveLength(1);
         } finally { stop(); parse.mockRestore(); storage.setState(previous); }
+    });
+    it('reuses admitted linked metadata for optional Activity Agent predicates without reparsing', () => {
+        const session = createSessionFixture({ id: 'agent-demand', serverId: 'home-a', ownerAccountId: 'alice', origin: { kind: 'none' },
+            viewer: createSessionViewerFixture(), metadata: { path: '/repo', host: 'localhost', externalSessionV1: {
+                v: 1, agentId: 'codex', machineId: 'machine-a', remoteSessionId: 'remote-a',
+                source: { kind: 'codexHome', home: 'user' },
+            } } });
+        const source = { ...createActivityAttentionStoreSourceSelector()({ ...storage.getState(), sessions: { [session.id]: session } }),
+            personalFollowRulesByServerId: { 'home-a': { status: 'ready' as const, accountId: 'alice', rules: [{
+                ruleId: 'all', receiver: { kind: 'account' as const }, version: 0,
+                definition: { v: 1 as const, enabled: true, policy: { preset: 'important' as const },
+                    filter: normalizeSessionListFilterV1({ scope: 'all_accessible', homeServerIds: ['home-a'],
+                        startedBy: ['you', 'triggers', 'agents'] }) },
+            }] } },
+        };
+        const parse = vi.spyOn(linkedSessionMetadata, 'readNonAuthoritativeLinkedExternalSessionV1FromMetadata');
+        try {
+            expect(readActivitySessionRulePolicies(source, { serverId: 'home-a', sessionId: session.id }, session, 1_000))
+                .toEqual([{ preset: 'important' }]);
+            // The store source already admitted this immutable metadata, including an absent link.
+            expect(parse.mock.calls.filter(([metadata]) => metadata === session.metadata)).toHaveLength(0);
+            const selected = { ...source, personalFollowRulesByServerId: { 'home-a': {
+                ...source.personalFollowRulesByServerId['home-a'], rules: source.personalFollowRulesByServerId['home-a'].rules.map(rule => ({
+                    ...rule, definition: { ...rule.definition, filter: normalizeSessionListFilterV1({
+                        ...rule.definition.filter, agents: { include: ['agent:happier.agent.codex/codex'], exclude: [] },
+                    }) },
+                })),
+            } } };
+            expect(readActivitySessionRulePolicies(selected, { serverId: 'home-a', sessionId: session.id }, session, 1_000))
+                .toEqual([{ preset: 'important' }]);
+            expect(parse.mock.calls.filter(([metadata]) => metadata === session.metadata)).toHaveLength(0);
+        } finally { parse.mockRestore(); }
     });
     it.each(['hydrated', 'list'] as const)('updates pending-navigation eligibility when %s content availability changes', async (kind) => {
         const { buildPendingNavigationFromSource } = await import('./buildPendingNavigationFromSource');
@@ -279,7 +401,7 @@ describe('createActivityAttentionStoreSourceSelector', () => {
         expect(observationOnlyChange.concurrentSessionListCacheByServerId['server-b']?.listObservation?.phase).toBe('offline');
     });
 
-    it('projects workspace display settings and invalidates when their result changes', () => {
+    it('projects canonical workspace names and ignores the retired path-display setting', () => {
         const selector = createActivityAttentionStoreSourceSelector();
         const base = storage.getState();
         const workspaceRef = {
@@ -298,37 +420,37 @@ describe('createActivityAttentionStoreSourceSelector', () => {
             ...base,
             profileScope: scope,
             projectAccountRows: projectRows([workspaceRef]),
-            settings: {
+            settings: settingsParse({
                 ...base.settings,
                 workspacePathDisplayModeV1: 'name',
-            },
+            }),
         });
         const same = selector({
             ...base,
             profileScope: scope,
             projectAccountRows: projectRows([{ ...workspaceRef }]),
-            settings: {
+            settings: settingsParse({
                 ...base.settings,
                 workspacePathDisplayModeV1: 'name',
-            },
+            }),
         });
         const renamed = selector({
             ...base,
             profileScope: scope,
             projectAccountRows: projectRows([{ ...workspaceRef, label: 'Happier Core' }]),
-            settings: {
+            settings: settingsParse({
                 ...base.settings,
                 workspacePathDisplayModeV1: 'name',
-            },
+            }),
         });
         const pathMode = selector({
             ...base,
             profileScope: scope,
             projectAccountRows: projectRows([{ ...workspaceRef, label: 'Happier Core' }]),
-            settings: {
+            settings: settingsParse({
                 ...base.settings,
                 workspacePathDisplayModeV1: 'path',
-            },
+            }),
         });
 
         expect(first.workspaceRefsV1).toEqual([workspaceRef]);
@@ -336,8 +458,8 @@ describe('createActivityAttentionStoreSourceSelector', () => {
         expect(same).toBe(first);
         expect(renamed).not.toBe(first);
         expect(renamed.workspaceRefsV1?.[0]?.label).toBe('Happier Core');
-        expect(pathMode).not.toBe(renamed);
-        expect(pathMode.workspacePathDisplayModeV1).toBe('path');
+        expect(pathMode).toBe(renamed);
+        expect(pathMode.workspacePathDisplayModeV1).toBe('name');
     });
 
     it('does not swallow a changed safe audience when the Session sequence is unchanged', () => {
@@ -657,6 +779,23 @@ describe('createActivityAttentionStoreSourceSelector', () => {
         expect(second.sessionsById[secondSession.id]?.metadata?.summary?.text).toBe('After');
     });
 
+    it('refreshes pending attention when only a historical question Turn settles', () => {
+        const selector = createActivityAttentionStoreSourceSelector();
+        const base = storage.getState();
+        const waiting = createSessionFixture({ id: 'historical-question', active: false, archivedAt: null,
+            agentState: { requests: { question: { tool: 'AskUserQuestion', kind: 'user_action', arguments: {},
+                createdAt: 100, turnId: 'older-turn' } } },
+            latestTurnId: 'newer-turn', latestTurnStatus: 'completed',
+            sessionTurns: buildSessionTurnsProjectionV1({ sessionId: 'historical-question', updatedAt: 200,
+                turns: [{ turnId: 'older-turn', status: 'waiting', startedAt: 1, updatedAt: 200 }] }) });
+        const first = selector({ ...base, sessions: { [waiting.id]: waiting } });
+        expect(listPendingSessionRequests(first.sessionsById[waiting.id]!, [])).toHaveLength(1);
+        const settled = { ...waiting, sessionTurns: buildSessionTurnsProjectionV1({ sessionId: waiting.id, updatedAt: 300,
+            turns: [{ turnId: 'older-turn', status: 'cancelled', startedAt: 1, updatedAt: 300 }] }) };
+        const second = selector({ ...base, sessions: { [settled.id]: settled } });
+        expect(listPendingSessionRequests(second.sessionsById[settled.id]!, [])).toEqual([]);
+    });
+
     it('does not collapse distinct pending request fields that contain signature separators', () => {
         const selector = createActivityAttentionStoreSourceSelector();
         const baseState = storage.getState();
@@ -970,6 +1109,50 @@ describe('createActivityAttentionStoreSourceSelector', () => {
         expect(unrelatedOnly).toBe(first);
         expect(changedPersonal).not.toBe(first);
         expect(changedPersonal.sessionListRowsByServerId['server-a']?.[secondRow.id]?.seq).toBe(2);
+    });
+
+    it('signs only the Sessions a message publication names, whatever the loaded list size', () => {
+        const readsPerPublication = (loaded: number) => {
+            const counter = { reads: 0 };
+            const watch = <T extends object>(value: T): T => new Proxy(value, {
+                get(target, key, receiver) { if (typeof key === 'string' && key in target) counter.reads += 1; return Reflect.get(target, key, receiver); },
+                getOwnPropertyDescriptor(target, key) { counter.reads += 1; return Reflect.getOwnPropertyDescriptor(target, key); },
+            });
+            const sessions: Record<string, ReturnType<typeof createSessionFixture>> = {};
+            const rows: Record<string, ReturnType<typeof buildSessionListRenderableFromSession>> = {};
+            for (let index = 0; index < loaded; index += 1) {
+                const session = createSessionFixture({ id: `s-${index}`, serverId: 'home-a', seq: 1 });
+                sessions[session.id] = session;
+                rows[session.id] = buildSessionListRenderableFromSession(session);
+            }
+            const membership = Object.keys(rows);
+            const messages = createSessionMessagesFixture({ isLoaded: true, messagesVersion: 1 });
+            const base = storage.getState();
+            const first: StorageState = { ...base, sessions, sessionListRowsByServerId: { 'home-a': rows },
+                ordinarySessionListMembershipByServerId: { 'home-a': membership }, sessionListIndexByServerId: {},
+                sessionMessages: { 's-0': messages },
+                sessionListRenderableDelta: buildNextSessionListRenderableDelta({ previous: undefined, changedSessionIds: [],
+                    removedSessionIds: [], rebuiltSessionListIndex: false, ordinaryMembershipChanges: [] }) };
+            const selector = createActivityAttentionStoreSourceSelector({}, { includeSessionMessages: true });
+            const before = selector(first);
+            // One streamed message: the transcript, the Session and its row move; the writer names the Session.
+            const arrived = { ...sessions['s-0']!, seq: 2 };
+            const second: StorageState = { ...first,
+                sessions: watch({ ...sessions, 's-0': arrived }),
+                sessionListRowsByServerId: { 'home-a': watch({ ...rows, 's-0': buildSessionListRenderableFromSession(arrived) }) },
+                ordinarySessionListMembershipByServerId: { 'home-a': watch(membership) },
+                sessionMessages: { 's-0': { ...messages, messagesVersion: 2 } },
+                sessionListRenderableDelta: buildNextSessionListRenderableDelta({ previous: first.sessionListRenderableDelta,
+                    changedSessionIds: ['s-0'], removedSessionIds: [], rebuiltSessionListIndex: false, ordinaryMembershipChanges: [] }) };
+            const after = selector(second);
+            expect(after).not.toBe(before);
+            expect(after.sessionMessagesById?.['s-0']?.messagesVersion).toBe(2);
+            return counter.reads;
+        };
+        const small = readsPerPublication(100);
+        const large = readsPerPublication(2_000);
+        expect({ small, large }).toEqual({ small, large: small });
+        expect(small).toBeLessThan(20);
     });
 
     it('builds the source signature without Object.keys or Object.values over hot state records', () => {

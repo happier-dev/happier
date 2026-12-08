@@ -1,20 +1,21 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import type { WorkBoardV1 } from '@happier-dev/protocol';
+import type { WorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import type { WorkBoardArtifactSummaryV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 
 import { usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { Icon } from '@/components/ui/icons/Icon';
-import { CollectionList, CollectionNavigationRow, collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
+import { EmptyState } from '@/components/ui/empty/EmptyState';
+import { CollectionList, CollectionNavigationRow, CollectionRows, collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
 import { randomUUID } from '@/platform/randomUUID';
 import { t } from '@/text';
+import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 
 import { BoardsInboxBoundary } from './BoardsInboxBoundary';
 import { BOARDS_ROUTE, createBoardRoute, readOpenBoardId } from './boardsRoutes';
-import { describeBoardSummaryLine, hasWorkBoardContent } from './model/boardCards';
+import { describeBoardSummaryCounts, describeBoardSummaryLine, hasWorkBoardContent } from './model/boardCards';
 import { useBoardLiveSummary } from './model/useBoardContent';
-import { useDispatchWorkBoardIntent, useWorkBoardSaveState, useWorkBoardSummaries, useWorkBoards } from './model/useWorkBoards';
+import { useDispatchWorkBoardIntent, useWorkBoardReadState, useWorkBoardSaveState, useWorkBoardSummaries, useWorkBoards } from './model/useWorkBoards';
 import { resolveCollectionSaveFailure } from './model/boardSaveFailure';
 import { BoardSaveFailureLine } from './BoardSaveFailureLine';
 import { BoardReadState } from './BoardReadState';
@@ -22,8 +23,8 @@ import { BoardReadState } from './BoardReadState';
 /**
  * The Boards destination's column (lab `boards-B1`): your boards, the open one selected, with one live
  * line each — who needs you and how many items it holds ("3 need you · 9 items"); search finds a board
- * by name, and the last row makes a new board. Only the open destination's column is mounted. A board with no source reads
- * nothing; the others read their own membership/status summaries, sharing one Inbox model only while one of them shows
+ * by name behind its magnifier, and the title row's "+" (the phone bar's too) makes a new board. Only the open
+ * destination's column is mounted. A board with no source reads nothing; the others read their own membership/status summaries, sharing one Inbox work projection only while one of them shows
  * Needs you.
  */
 
@@ -40,7 +41,6 @@ const LiveBoardRow = React.memo(function LiveBoardRow(props: Readonly<{ board: W
             subtitleLeading={line.needYou > 0
                 ? <View testID={`boards-column:board:${props.board.id}:need-you`} style={collectionListStyles.troubleDot} />
                 : undefined}
-            icon={<Icon name="squares-four" />}
             selected={props.selected}
             onPress={props.onPress}
         />
@@ -51,16 +51,18 @@ const BoardRow = React.memo(function BoardRow(props: Readonly<{ summary: WorkBoa
     const router = useRouter();
     const { board, summary } = props;
     const onPress = React.useCallback(() => router.push(createBoardRoute(summary.id) as never), [summary.id, router]);
-    if (board && hasWorkBoardContent(board)) return <LiveBoardRow board={board} selected={props.selected} onPress={onPress} />;
+    const commands = useCurrentUiContextLocalCommands([{ key: 'open', title: summary.name, invoke: onPress }], { contextKey: summary.id, unbound: 'local' });
+    const open = React.useCallback(() => { void commands.invoke('open'); }, [commands.invoke]);
+    if (board && hasWorkBoardContent(board)) return <LiveBoardRow board={board} selected={props.selected} onPress={open} />;
     return (
         <CollectionNavigationRow
             testID={`boards-column:board:${summary.id}`}
             href={createBoardRoute(summary.id)}
             title={summary.name}
-            subtitle={board ? `${t('boards.meta.handPicked')} · ${t('boards.meta.empty')}` : undefined}
-            icon={<Icon name="squares-four" />}
+            // Unread, the row says what its saved layout holds; read and empty, that it is hand-picked and empty.
+            subtitle={board ? `${t('boards.meta.handPicked')} · ${t('boards.meta.empty')}` : describeBoardSummaryCounts(summary.counts, summary.source.sections)}
             selected={props.selected}
-            onPress={onPress}
+            onPress={open}
         />
     );
 });
@@ -76,6 +78,27 @@ export function useCreateBoard(): () => void {
     }, [dispatch, router]);
 }
 
+/**
+ * Boards with no board yet: the invitation to make one. Said once, wherever the destination's first screen is:
+ * the page beside the column, or the column itself when it is the page (a phone).
+ */
+export function BoardsEmptyState(props: Readonly<{ testID: string }>) {
+    const createBoard = useCreateBoard();
+    return (
+        <EmptyState
+            testID={props.testID}
+            layout="page"
+            scene="emptyBoard"
+            title={t('boards.index.title')}
+            subtitle={t('boards.index.body')}
+            primaryAction={{ label: t('boards.newBoard'), onPress: createBoard, testID: `${props.testID}:new`, shortcutCommandId: 'session.new' }}
+        />
+    );
+}
+
+// On the phone main screen each board is a page row led by the Boards mark (owner 11-11).
+const BOARDS_PHONE_PAGE = Object.freeze({ backTestID: 'boards-column:back', rowMark: 'squares-four' as const });
+
 export const BoardsColumn = React.memo(function BoardsColumn(props: Readonly<{
     /** `page`: the column is the destination's first screen (a phone, or a collapsed column). */
     surface?: 'plane' | 'page';
@@ -87,10 +110,14 @@ export const BoardsColumn = React.memo(function BoardsColumn(props: Readonly<{
     const needle = query.trim().toLowerCase();
     const matchingBoards = needle ? boards.filter(board => board.name.toLowerCase().includes(needle)) : boards;
     const createBoard = useCreateBoard();
-    const openId = readOpenBoardId(pathname) ?? (pathname === BOARDS_ROUTE ? boards[0]?.id ?? null : null);
+    // Beside a page, /boards shows the first board, so its row is selected; as the page itself (a phone main
+    // screen) nothing is open yet, so nothing is selected.
+    const openId = readOpenBoardId(pathname) ?? (pathname === BOARDS_ROUTE && props.surface !== 'page' ? boards[0]?.id ?? null : null);
     // A refused save for a board that is not open (a delete the person was sent back from) is said here;
     // the open board says its own.
     const failure = resolveCollectionSaveFailure(useWorkBoardSaveState(), openId);
+    const create = React.useMemo(() => ({ label: t('boards.newBoard'), testID: 'boards-column:new', onPress: createBoard }), [createBoard]);
+    const empty = useWorkBoardReadState().status === 'ready' && boards.length === 0;
     return (
         <View testID="boards-column" style={styles.column}>
             {failure ? (
@@ -101,22 +128,21 @@ export const BoardsColumn = React.memo(function BoardsColumn(props: Readonly<{
             <CollectionList
                 testID="boards-column:list"
                 surface={props.surface ?? 'plane'}
+                phonePage={props.surface === 'page' ? BOARDS_PHONE_PAGE : null}
                 title={t('boards.title')}
-                search={{ value: query, onChangeText: setQuery, placeholder: t('common.search'), testID: 'boards-column:search' }}
+                create={create}
+                search={{ value: query, onChangeText: setQuery, placeholder: t('common.search'), testID: 'boards-column:search', collapsible: true }}
             >
                 <BoardReadState place="column" size="line" retained={boards.length > 0} />
-                {/* The board rows' live lines share one Inbox model; the list itself never remounts for it. */}
+                {/* The board rows share Inbox membership without mounting its detail rows. */}
                 <BoardsInboxBoundary boards={matchingBoards}>
-                    {matchingBoards.map((summary) => <BoardRow key={summary.id} summary={summary}
-                        board={bodies.find(board => board.id === summary.id) ?? null} selected={openId === summary.id} />)}
+                    {matchingBoards.length > 0 ? <CollectionRows>
+                        {matchingBoards.map((summary) => <BoardRow key={summary.id} summary={summary}
+                            board={bodies.find(board => board.id === summary.id) ?? null} selected={openId === summary.id} />)}
+                    </CollectionRows> : null}
                 </BoardsInboxBoundary>
-                <CollectionNavigationRow
-                    testID="boards-column:new-row"
-                    title={t('boards.newBoard')}
-                    icon={<Icon name="plus" />}
-                    selected={false}
-                    onPress={createBoard}
-                />
+                {/* Beside the page, the page says it (BoardsIndex); as the page itself, the column does. */}
+                {empty && props.surface === 'page' ? <BoardsEmptyState testID="boards-column:empty" /> : null}
             </CollectionList>
         </View>
     );

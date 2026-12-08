@@ -15,8 +15,18 @@ on:
         description: "Confirm — Choose the exact deploy action (mobile-friendly)"
         required: true
         type: string
+      hosted_images:
+        description: "Exact GHCR image map for server/UI redeployment or rollback"
+        required: false
+        default: "{}"
+        type: string
   workflow_dispatch:
     inputs:
+      hosted_images:
+        description: "Exact GHCR image map for server/UI redeployment or rollback (from publisher output)"
+        required: false
+        default: "{}"
+        type: string
       environment:
         description: "Target — Environment (used for Environment-scoped vars/secrets)"
         required: true
@@ -25,6 +35,7 @@ on:
         options:
           - production
           - preview
+          - alpha
       component:
         description: "Target — Component to deploy (triggers the matching webhook list)"
         required: true
@@ -47,6 +58,8 @@ on:
           - deploy preview server
           - deploy preview website
           - deploy preview docs
+          - deploy alpha ui
+          - deploy alpha server
 
 permissions:
   contents: read
@@ -60,7 +73,8 @@ jobs:
     name: Trusted workflow ref guard
     permissions:
       contents: read
-    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    runs-on: ubuntu-24.04
     steps:
       - name: Admit trusted workflow control ref
         env:
@@ -68,22 +82,39 @@ jobs:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_REF: ${{ job.workflow_ref }}
           WORKFLOW_FILE: deploy.yml
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
           test "$CALLER_REPOSITORY" = "$WORKFLOW_REPOSITORY"
+          case "$EVENT_NAME" in
+            workflow_dispatch|workflow_call|push) ;;
+            *) echo "Unsupported deploy workflow event: $EVENT_NAME" >&2; exit 1 ;;
+          esac
+          # Hosted server/UI deploys are dispatched on their canonical deploy ref (dispatch-hosted-deploy.mjs).
           case "$WORKFLOW_REF" in
+            "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/v0.3"|\
             "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/dev"|\
             "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/preview"|\
-            "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/main") ;;
+            "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/main"|\
+            "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/deploy/preview/ui"|\
+            "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/deploy/preview/server"|\
+            "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/deploy/preview/website"|\
+            "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/deploy/preview/docs"|\
+            "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/deploy/production/ui"|\
+            "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/deploy/production/server"|\
+            "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/deploy/production/website"|\
+            "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/deploy/production/docs") ;;
             *) echo "Untrusted workflow control ref: $WORKFLOW_REF" >&2; exit 1 ;;
           esac
 
   release_actor_guard:
+    if: ${{ !(github.event_name == 'push' && github.workflow_ref == format('{0}/.github/workflows/deploy-on-deploy-branch.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/deploy/preview/ui","refs/heads/deploy/preview/server","refs/heads/deploy/preview/website","refs/heads/deploy/preview/docs","refs/heads/deploy/production/ui","refs/heads/deploy/production/server","refs/heads/deploy/production/website","refs/heads/deploy/production/docs"]'), github.ref)) }}
     needs: [trusted_ref_guard]
     name: Release actor guard
     permissions:
       contents: read
-    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout trusted workflow control bytes
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -100,9 +131,10 @@ jobs:
           private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
 
   deploy:
-    needs: [release_actor_guard]
-    runs-on: ubuntu-latest
-    if: ${{ needs.release_actor_guard.result == 'success' }}
+    needs: ["release_actor_guard","trusted_ref_guard"]
+    timeout-minutes: 30
+    runs-on: ubuntu-24.04
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.event_name == 'push' && github.workflow_ref == format('{0}/.github/workflows/deploy-on-deploy-branch.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/deploy/preview/ui","refs/heads/deploy/preview/server","refs/heads/deploy/preview/website","refs/heads/deploy/preview/docs","refs/heads/deploy/production/ui","refs/heads/deploy/production/server","refs/heads/deploy/production/website","refs/heads/deploy/production/docs"]'), github.ref)))) && needs.trusted_ref_guard.result == 'success' }}
     environment: ${{ inputs.environment }}
     steps:
       - name: Checkout trusted workflow control bytes
@@ -124,9 +156,12 @@ jobs:
             exit 0
           fi
           case "${GITHUB_REF_NAME}" in
-            dev|preview|main|deploy/*) ;;
+            v0.3|dev|preview|main|\
+            deploy/preview/ui|deploy/preview/server|deploy/preview/website|deploy/preview/docs|\
+            deploy/production/ui|deploy/production/server|deploy/production/website|deploy/production/docs|\
+            deploy/alpha/ui|deploy/alpha/server) ;;
             *)
-              echo "Refusing workflow_dispatch from untrusted ref '${GITHUB_REF_NAME}'. Use dev, preview, main, or deploy/*." >&2
+              echo "Refusing workflow_dispatch from untrusted ref '${GITHUB_REF_NAME}'. Use v0.3, dev, preview, main, or a canonical deploy ref." >&2
               exit 1
               ;;
           esac
@@ -158,7 +193,7 @@ jobs:
           fi
 
           case "$env_name" in
-            production|preview) ;;
+            production|preview|alpha) ;;
             *)
               echo "Unsupported environment: $env_name" >&2
               exit 1
@@ -173,6 +208,11 @@ jobs:
               ;;
           esac
 
+          if [ "$env_name" = alpha ] && [ "$component" != ui ] && [ "$component" != server ]; then
+            echo "Alpha deploy supports only Dokploy server and UI targets." >&2
+            exit 1
+          fi
+
           echo "environment=$env_name" >> "$GITHUB_OUTPUT"
           echo "component=$component" >> "$GITHUB_OUTPUT"
 
@@ -185,6 +225,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Trigger deploy webhook(s)
+        if: inputs.component != 'server' && inputs.component != 'ui'
         env:
           GH_TOKEN: ${{ github.token }}
           DEPLOY_ENVIRONMENT: ${{ steps.target.outputs.environment }}
@@ -206,3 +247,18 @@ jobs:
             --component "$DEPLOY_COMPONENT" \
             --repository "$DEPLOY_REPOSITORY" \
             --ref-name "$DEPLOY_REF_NAME"
+
+      - name: Deploy exact hosted images
+        if: inputs.component == 'server' || inputs.component == 'ui'
+        env:
+          HOSTED_IMAGES: ${{ inputs.hosted_images }}
+          DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
+          DOKPLOY_API_URL: ${{ vars[inputs.environment == 'alpha' && 'DOKPLOY_ALPHA_API_URL' || 'DOKPLOY_API_URL'] }}
+          DOKPLOY_UI_SERVER_URL: ${{ vars[format('HAPPIER_{0}_SERVER_URL', inputs.environment == 'production' && 'PRODUCTION' || inputs.environment == 'alpha' && 'ALPHA' || 'PREVIEW')] }}
+          DOKPLOY_API_KEY: ${{ secrets[inputs.environment == 'alpha' && 'DOKPLOY_ALPHA_API_KEY' || 'DOKPLOY_API_KEY'] }}
+          DOKPLOY_API_APPLICATION_ID: ${{ inputs.component == 'server' && vars[format('DOKPLOY_{0}_API_APPLICATION_ID', inputs.environment == 'production' && 'PRODUCTION' || inputs.environment == 'alpha' && 'ALPHA' || 'PREVIEW')] || '' }}
+          DOKPLOY_WORKER_APPLICATION_ID: ${{ inputs.component == 'server' && vars[format('DOKPLOY_{0}_WORKER_APPLICATION_ID', inputs.environment == 'production' && 'PRODUCTION' || inputs.environment == 'alpha' && 'ALPHA' || 'PREVIEW')] || '' }}
+          DOKPLOY_UI_APPLICATION_ID: ${{ inputs.component == 'ui' && vars[format('DOKPLOY_{0}_UI_APPLICATION_ID', inputs.environment == 'production' && 'PRODUCTION' || inputs.environment == 'alpha' && 'ALPHA' || 'PREVIEW')] || '' }}
+          CF_WEBHOOK_DEPLOY_CLIENT_ID: ${{ secrets.CF_WEBHOOK_DEPLOY_CLIENT_ID }}
+          CF_WEBHOOK_DEPLOY_CLIENT_SECRET: ${{ secrets.CF_WEBHOOK_DEPLOY_CLIENT_SECRET }}
+        run: node scripts/pipeline/deploy/deploy-hosted-images.mjs --images "$HOSTED_IMAGES"

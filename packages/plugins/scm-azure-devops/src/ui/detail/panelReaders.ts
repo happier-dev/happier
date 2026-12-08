@@ -1,3 +1,5 @@
+import type { PluginActionExecution } from '@happier-dev/plugin-ui';
+import { projectTriageSourceReadFailureV1 } from '@happier-dev/triage-sources/runtime';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { mergeAbortSignals } from '@happier-dev/plugin-sdk/async';
 import { useExecutePluginAction, useTabPanelActivity } from '@happier-dev/plugin-ui';
@@ -45,9 +47,8 @@ import {
  * Nothing here fetches on mount of the detail surface.
  *
  * The one exception is `useAzureIterations`, which belongs to the detail ROOT
- * rather than to a tab. `Activity` and `Files` both need to know which iteration
- * is current, and two readers would answer from two snapshots — so there is one
- * read, and its projection is passed down.
+ * rather than to a tab. Overview, Activity and Files share its projection
+ * so they agree on the current iteration.
  */
 
 /** A result the surface could not read is a contract break, not an empty read. */
@@ -56,16 +57,11 @@ const UNREADABLE_RESULT: TriageSourceFailureV1 = Object.freeze({
   code: 'azure-devops/detail-result-unreadable',
 });
 
-function dispatchFailure(status: string, code: string): TriageSourceFailureV1 {
-  return Object.freeze({
-    class: status === 'error' ? 'transient' : 'unknown',
-    code: status === 'idle' || status === 'pending'
-      ? 'azure-devops/detail-read-not-dispatched'
-      : code,
-  });
+function dispatchFailure(execution: ExecuteResult, fallbackCode: string): TriageSourceFailureV1 {
+  return projectTriageSourceReadFailureV1(execution, fallbackCode, 'azure-devops/detail-read-not-dispatched');
 }
 
-type ExecuteResult = Readonly<{ status: string; result?: unknown; code?: string }>;
+type ExecuteResult = PluginActionExecution;
 
 /**
  * The entry the mounted surface is about, as the three fields every source Action addresses it by.
@@ -187,14 +183,13 @@ export type AzureIterationsControllerV1 = Readonly<{
 /**
  * The ONE iteration read of a mounted detail body.
  *
- * It is called from the detail root, not from a tab, and it is deliberately not
- * scoped to a source panel's active interval: `Activity` and `Files` both consume its
- * projection, and a read that died when one tab was left would leave the other
- * comparing against nothing. The enclosing source interval aborts unfinished
- * work while Session hides it, retaining a settled projection on return.
+ * The root keeps the read active across switches between consuming panels.
+ * Leaving the last consumer aborts unfinished work and retains the settled
+ * projection for a later return.
  */
 export function useAzureIterations(
   input: TriageDetailSurfaceInputV1,
+  demanded: boolean,
 ): AzureIterationsControllerV1 {
   const { active, activeSignal } = useTabPanelActivity();
   const action = useMemo(
@@ -212,7 +207,7 @@ export function useAzureIterations(
     if (execution.status !== 'success') {
       return {
         kind: 'failed' as const,
-        failure: dispatchFailure(execution.status, execution.code ?? 'azure-devops/detail-read-failed'),
+        failure: dispatchFailure(execution, 'azure-devops/detail-read-failed'),
       };
     }
     const parsed = AzureIterationsResultV1Schema.safeParse(execution.result);
@@ -232,7 +227,7 @@ export function useAzureIterations(
     };
   }, [entry, execute]);
 
-  return useAzureSettledRead(read, active, activeSignal, true);
+  return useAzureSettledRead(read, active && demanded, activeSignal, true);
 }
 
 /* -------------------------------------------------------------- paged planes */
@@ -412,7 +407,7 @@ export function useAzureCommits(
     if (execution.status !== 'success') {
       return {
         kind: 'failed' as const,
-        failure: dispatchFailure(execution.status, execution.code ?? 'azure-devops/detail-read-failed'),
+        failure: dispatchFailure(execution, 'azure-devops/detail-read-failed'),
       };
     }
     const parsed = AzureCommitsResultV1Schema.safeParse(execution.result);
@@ -481,7 +476,7 @@ export function useAzureIterationChanges(
       if (execution.status !== 'success') {
         return {
           kind: 'failed' as const,
-          failure: dispatchFailure(execution.status, execution.code ?? 'azure-devops/detail-read-failed'),
+          failure: dispatchFailure(execution, 'azure-devops/detail-read-failed'),
         };
       }
       const parsed = AzureIterationChangesResultV1Schema.safeParse(execution.result);
@@ -526,6 +521,7 @@ export type AzurePoliciesViewV1 = Readonly<{
 
 export function useAzurePolicies(
   input: TriageDetailSurfaceInputV1,
+  mounted?: Readonly<{ active: boolean }>,
 ): Readonly<{ state: AzureReadStateV1<AzurePoliciesViewV1>; refresh: () => void }> {
   const action = useMemo(
     () => ({
@@ -543,7 +539,7 @@ export function useAzurePolicies(
     if (execution.status !== 'success') {
       return {
         kind: 'failed' as const,
-        failure: dispatchFailure(execution.status, execution.code ?? 'azure-devops/detail-read-failed'),
+        failure: dispatchFailure(execution, 'azure-devops/detail-read-failed'),
       };
     }
     const parsed = AzurePoliciesResultV1Schema.safeParse(execution.result);
@@ -564,7 +560,7 @@ export function useAzurePolicies(
     };
   }, [entry, execute]);
 
-  return useAzureSettledRead(read, active, activeSignal);
+  return useAzureSettledRead(read, active && mounted?.active !== false, activeSignal, mounted !== undefined);
 }
 
 /* ------------------------------------------------------------------- threads */
@@ -601,7 +597,7 @@ export function useAzureThreads(
     if (execution.status !== 'success') {
       return {
         kind: 'failed' as const,
-        failure: dispatchFailure(execution.status, execution.code ?? 'azure-devops/detail-read-failed'),
+        failure: dispatchFailure(execution, 'azure-devops/detail-read-failed'),
       };
     }
     const parsed = AzureThreadsResultV1Schema.safeParse(execution.result);

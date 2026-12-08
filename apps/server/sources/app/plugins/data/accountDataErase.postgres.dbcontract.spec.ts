@@ -16,6 +16,10 @@ import { buildPluginAccountStoragePhysicalKey } from '@/app/kv/accountScopedKv';
 import { createReleaseLessDeclarationV1 } from '@/app/plugins/availability/currentDeclaration';
 import { admitManagedAcquire } from '@/app/machines/managed/managedAcquire';
 import { submitManagedAcquire } from '@/app/machines/managed/managedMutations';
+import { readManagedResourceDependenciesInTx } from '@/app/machines/managed/managedRead';
+import { createNativeSessionTeamCredentialFixture, TEST_AUTHENTICATION } from '@/app/teams/credentials/sessionBinding.testkit';
+import { writeSessionTeamCredentialBindingsInTx, stampSessionTeamCredentialNativeDeliveryInTx,
+    submitSessionTeamCredentialNativeDeliveryInTx } from '@/app/teams/credentials/sessionBinding';
 
 import { deleteAccountForErasure, erasePluginAccountData } from './accountDataErase';
 
@@ -63,24 +67,39 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
     it.each(['plugin', 'owner-retirement'] as const)('commits %s erasure after a hot Account cursor advances', async shape => {
         const account = await db.account.create({ data: { encryptionMode: 'plain', homeRole: shape === 'owner-retirement' ? 'owner' : 'member' } });
         const survivor = shape === 'owner-retirement' ? await db.account.create({ data: { encryptionMode: 'plain', homeRole: 'owner' } }) : null;
+        if (survivor) await db.machine.create({ data: { id: randomUUID(), accountId: account.id, metadata: '{}' } });
         const pluginId = 'example.erasure-hot';
         const key = buildPluginAccountStoragePhysicalKey(pluginId);
         await db.userKVStore.create({ data: { accountId: account.id, key, version: 0, value: new TextEncoder().encode('erased fixture') } });
         const transaction = db.$transaction;
         let advances = 0;
+        const transactionElapsedMs: number[] = [];
+        const terminalDeleteElapsedMs: number[] = [];
         // Real concurrent commits invalidate every SSI attempt's Account view;
         // current admission under RC must still tombstone/retire exactly once.
         db.$transaction = new Proxy(transaction, { apply(target, receiver, args: unknown[]) {
             const callback = args[0];
             if (typeof callback !== 'function') return Reflect.apply(target, receiver, args);
-            return Reflect.apply(target, receiver, [async (tx: Tx) => {
+            const started = performance.now();
+            return Promise.resolve(Reflect.apply(target, receiver, [async (tx: Tx) => {
                 const current = await tx.account.findUnique({ where: { id: account.id }, select: { seq: true } });
                 if (current) {
                     advances += 1;
                     await db.account.update({ where: { id: account.id }, data: { seq: { increment: 1 } } });
                 }
-                return callback(tx);
-            }, ...args.slice(1)]);
+                return callback(new Proxy(tx, { get(inner, property, innerReceiver) {
+                    if (property !== 'account') return Reflect.get(inner, property, innerReceiver);
+                    return new Proxy(inner.account, { get(delegate, method, delegateReceiver) {
+                        const value = Reflect.get(delegate, method, delegateReceiver);
+                        if (method !== 'delete') return value;
+                        return new Proxy(value, { apply(deleteTarget, deleteReceiver, deleteArgs) {
+                            const deleteStarted = performance.now();
+                            return Promise.resolve(Reflect.apply(deleteTarget, deleteReceiver, deleteArgs))
+                                .finally(() => terminalDeleteElapsedMs.push(performance.now() - deleteStarted));
+                        } });
+                    } });
+                } }));
+            }, ...args.slice(1)])).finally(() => transactionElapsedMs.push(performance.now() - started));
         } });
         try {
             if (shape === 'plugin') {
@@ -90,12 +109,60 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
             } else {
                 expect(await deleteAccountForErasure({ accountId: account.id })).toEqual({ status: 'deleted' });
                 expect(await db.account.findUnique({ where: { id: account.id } })).toBeNull();
+                expect(await db.machine.count({ where: { accountId: account.id } })).toBe(0);
                 expect(await db.account.findUniqueOrThrow({ where: { id: survivor!.id }, select: { homeRole: true, status: true } }))
                     .toEqual({ homeRole: 'owner', status: 'active' });
+                // Descriptive measurements, never a second product deadline.
+                // Fixture matches the retained QA Account's one owned Machine.
+                console.info('account-erasure-phase-cost', { transactionElapsedMs, terminalDeleteElapsedMs,
+                    ownedMachines: 1, unrelatedSurvivingAccounts: 1 });
             }
         } finally {
             db.$transaction = transaction;
             await db.account.deleteMany({ where: { id: { in: [account.id, ...(survivor ? [survivor.id] : [])] } } });
+        }
+    });
+
+    it('resumes Home erasure of an active archived Session after Machine removal and preserves shared foreign history', async () => {
+        const admin = await db.account.create({ data: { encryptionMode: 'plain', homeRole: 'owner' } });
+        const account = await db.account.create({ data: { encryptionMode: 'plain', status: 'disabled' } });
+        const machineId = randomUUID();
+        const installationId = randomUUID();
+        const ownedId = randomUUID();
+        const foreignId = randomUUID();
+        try {
+            await db.machine.create({ data: { id: machineId, accountId: account.id, installationId, metadata: '{}' } });
+            await db.session.create({ data: {
+                id: ownedId, accountId: account.id, tag: randomUUID(), metadata: '{}', active: true,
+                runtimeMachineTarget: { homeId, sessionId: ownedId, accountId: account.id, machineId, installationId },
+            } });
+            await db.session.update({ where: { id: ownedId }, data: { archivedAt: new Date() } });
+            await db.machine.delete({ where: { id: machineId } });
+            await db.session.create({ data: { id: foreignId, accountId: admin.id, tag: randomUUID(), metadata: '{}' } });
+            await db.sessionGrant.createMany({ data: [
+                { principalKind: 'account', sessionId: ownedId, accountId: admin.id, accessLevel: 'view', createdByAccountId: account.id },
+                { principalKind: 'account', sessionId: foreignId, accountId: account.id, accessLevel: 'view', createdByAccountId: admin.id },
+            ] });
+            const ownedMessage = await db.sessionMessage.create({ data: { sessionId: ownedId, seq: 1, content: { t: 'encrypted', c: 'AA==' } } });
+            const foreignMessage = await db.sessionMessage.create({ data: { sessionId: foreignId, seq: 1, content: { t: 'encrypted', c: 'AQ==' } } });
+
+            await expect(deleteAccountForErasure({ accountId: account.id,
+                actor: { kind: 'home_administration', actorAccountId: admin.id } })).resolves.toEqual({ status: 'deleted' });
+
+            expect(await db.account.findUnique({ where: { id: account.id } })).toBeNull();
+            expect(await db.session.findUnique({ where: { id: ownedId } })).toBeNull();
+            expect(await db.sessionMessage.findUnique({ where: { id: ownedMessage.id } })).toBeNull();
+            expect(await db.accountChange.findFirst({ where: { accountId: admin.id, kind: 'session', entityId: ownedId },
+                select: { hint: true } })).toEqual({ hint: { v: 1, lifecycle: 'deleted' } });
+            expect(await db.session.findUnique({ where: { id: foreignId }, select: { accountId: true } })).toEqual({ accountId: admin.id });
+            expect(await db.sessionMessage.findUnique({ where: { id: foreignMessage.id }, select: { content: true } }))
+                .toEqual({ content: foreignMessage.content });
+            expect(await db.sessionGrant.count({ where: { sessionId: foreignId, accountId: account.id } })).toBe(0);
+        } finally {
+            await db.sessionMessage.deleteMany({ where: { sessionId: { in: [ownedId, foreignId] } } });
+            await db.session.deleteMany({ where: { id: { in: [ownedId, foreignId] } } });
+            await db.machine.deleteMany({ where: { id: machineId } });
+            await db.account.deleteMany({ where: { id: { in: [account.id, admin.id] } } });
         }
     });
 
@@ -176,7 +243,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
             uiArtifacts: [], enabled: true, trustState: 'trusted', observedAt: new Date() } });
         const requestId = randomUUID();
         const admitted = await admitManagedAcquire({ custodianAccountId: account.id, requesterAccountId: account.id,
-            requestEnvelopeDigest: 'erasure-admission-test', input: { requestId, continuationPresent: false, input: { selection: {
+            requestEnvelopeDigest: 'erasure-admission-test', input: { requestId, continuationPresent: false, input: { enrollmentIdentity: { kind: 'guestProcess', role: 'sandbox' }, selection: {
                 kind: 'one-off', homeId, controller, launch: { provider: { pluginId, localId: 'compute' }, schemaVersion: 1,
                     name: 'Guest', choices: { image: 'linux' } }, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
             } } } });
@@ -246,7 +313,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
                         id: `machine-${suffix}`, accountId: shape === 'owned-machine' ? accountId : ownerId, metadata: '{}',
                     } });
                     machineId = machine.id;
-                    await db.machineAccountGrant.create({ data: { machineId, accountId: recipientId,
+                    await db.machineGrant.create({ data: { principalKind: 'account' as const, machineId, accountId: recipientId,
                         createdByAccountId: accountId, accessLevel: 'view' } });
                 } else if (shape === 'authored-session') {
                     const session = await db.session.create({ data: {
@@ -254,8 +321,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
                     } });
                     sessionId = session.id;
                     // A previously delegated access but no longer has any access itself.
-                    await db.sessionShare.create({ data: { sessionId, sharedByUserId: accountId,
-                        sharedWithUserId: recipientId, accessLevel: 'view' } });
+                    await db.sessionGrant.create({ data: { principalKind: 'account', sessionId, createdByAccountId: accountId,
+                        accountId: recipientId, accessLevel: 'view' } });
                 } else {
                     const discussion = await db.discussion.create({ data: {
                         ownerAccountId: shape === 'owned-discussion' ? accountId : ownerId,
@@ -264,9 +331,9 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
                         titleContent: { t: 'plain', v: 'Retained discussion' }, lastMessageAt: new Date(),
                     } });
                     discussionId = discussion.id;
-                    await db.discussionAccountGrant.create({ data: { discussionId, accountId: recipientId,
+                    await db.discussionGrant.create({ data: { principalKind: 'account' as const, discussionId, accountId: recipientId,
                         createdByAccountId: accountId, accessLevel: 'view' } });
-                    if (shape === 'foreign-discussion') await db.discussionAccountGrant.create({ data: {
+                    if (shape === 'foreign-discussion') await db.discussionGrant.create({ data: { principalKind: 'account' as const,
                         discussionId, accountId, createdByAccountId: ownerId, accessLevel: 'edit',
                     } });
                 }
@@ -275,20 +342,20 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
                 if (machineId) {
                     expect(await db.machine.findUnique({ where: { id: machineId }, select: { accountId: true } }))
                         .toEqual(shape === 'owned-machine' ? null : { accountId: ownerId });
-                    expect(await db.machineAccountGrant.count({ where: { machineId } })).toBe(0);
+                    expect(await db.machineGrant.count({ where: { principalKind: 'account', machineId } })).toBe(0);
                 } else if (sessionId) {
                     expect(await db.session.findUniqueOrThrow({ where: { id: sessionId }, select: { accountId: true } }))
                         .toEqual({ accountId: ownerId });
-                    expect(await db.sessionShare.findUniqueOrThrow({ where: {
-                        sessionId_sharedWithUserId: { sessionId, sharedWithUserId: recipientId },
-                    }, select: { sharedByUserId: true, accessLevel: true } }))
-                        .toEqual({ sharedByUserId: ownerId, accessLevel: 'view' });
+                    expect(await db.sessionGrant.findUniqueOrThrow({ where: { principalKind: 'account',
+                        sessionId_accountId: { sessionId, accountId: recipientId },
+                    }, select: { createdByAccountId: true, accessLevel: true } }))
+                        .toEqual({ createdByAccountId: ownerId, accessLevel: 'view' });
                 } else if (shape === 'owned-discussion') {
                     expect(await db.discussion.findUnique({ where: { id: discussionId } })).toBeNull();
                 } else {
                     expect(await db.discussion.findUniqueOrThrow({ where: { id: discussionId }, select: { ownerAccountId: true } }))
                         .toEqual({ ownerAccountId: ownerId });
-                    expect(await db.discussionAccountGrant.findMany({ where: { discussionId },
+                    expect(await db.discussionGrant.findMany({ where: { principalKind: 'account', discussionId },
                         select: { accountId: true, createdByAccountId: true, accessLevel: true } }))
                         .toEqual([{ accountId: recipientId, createdByAccountId: ownerId, accessLevel: 'view' }]);
                 }
@@ -321,15 +388,15 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
         const erasedSession = await db.session.create({ data: {
             accountId: erasedAccountId, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}',
         } });
-        if (shape === 'received-session') await db.sessionShare.create({ data: {
-            sessionId: sharedSession.id, sharedByUserId: ownerAccountId,
-            sharedWithUserId: erasedAccountId, accessLevel: 'edit',
+        if (shape === 'received-session') await db.sessionGrant.create({ data: { principalKind: 'account',
+            sessionId: sharedSession.id, createdByAccountId: ownerAccountId,
+            accountId: erasedAccountId, accessLevel: 'edit',
         } });
         const erasedDiscussion = shape === 'owned-discussion' ? await db.discussion.create({ data: {
             ownerAccountId: erasedAccountId, encryptionMode: 'plain', dataEncryptionKey: new Uint8Array(),
             creationLocalId: fixtureId, creationEqualityEvidenceV1: {},
             titleContent: { t: 'plain', v: 'Shared before retirement' }, lastMessageAt: new Date(),
-            accountGrants: { create: { accountId: ownerAccountId, createdByAccountId: erasedAccountId, accessLevel: 'view' } },
+            grants: { create: { principalKind: 'account', accountId: ownerAccountId, createdByAccountId: erasedAccountId, accessLevel: 'view' } },
         } }) : null;
         const authorAccountId = shape === 'received-session' ? erasedAccountId : ownerAccountId;
         const localId = randomUUID();
@@ -380,7 +447,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
             // author specifically, not an incidental surviving-owner fence.
             if (shape === 'received-session') await expect(db.$transaction(tx => tx.$queryRawUnsafe(
                 'SELECT "id" FROM "Account" WHERE "id" = $1 FOR UPDATE NOWAIT', erasedAccountId,
-            ))).rejects.toMatchObject({ meta: { code: '55P03' } });
+            ))).rejects.toMatchObject({ meta: { driverAdapterError: { cause: { originalCode: '55P03' } } } });
 
             erasureOutcomes = Promise.allSettled([deleteAccountForErasure({ accountId: erasedAccountId })])
                 .then(outcomes => { erasureFinished = true; return outcomes; });
@@ -393,7 +460,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
 
             // No grant-removal or attribution cascade can become visible while
             // the other Account's complete entry cohort is holding erasure out.
-            expect(await db.sessionShare.count({ where: { sessionId: sharedSession.id, sharedWithUserId: erasedAccountId } }))
+            expect(await db.sessionGrant.count({ where: { principalKind: 'account', sessionId: sharedSession.id, accountId: erasedAccountId } }))
                 .toBe(shape === 'received-session' ? 1 : 0);
             expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: sharedSession.id, localId } },
                 select: { authorAccountId: true } })).toEqual({ authorAccountId });
@@ -425,7 +492,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
                 expect(await db.accountChange.count({ where: { accountId: ownerAccountId,
                     kind: 'discussion', entityId: erasedDiscussion.id } })).toBeGreaterThan(0);
             }
-            expect(await db.sessionShare.count({ where: { sessionId: sharedSession.id, sharedWithUserId: erasedAccountId } })).toBe(0);
+            expect(await db.sessionGrant.count({ where: { principalKind: 'account', sessionId: sharedSession.id, accountId: erasedAccountId } })).toBe(0);
             expect(await db.accountChange.count({ where: { accountId: ownerAccountId, entityId: sharedSession.id } })).toBeGreaterThan(0);
         } finally {
             releaseResource.resolve();
@@ -435,6 +502,78 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
             if (erasedDiscussion) await db.discussion.deleteMany({ where: { id: erasedDiscussion.id } });
             await db.session.deleteMany({ where: { id: { in: [sharedSession.id, erasedSession.id] } } });
             await db.account.deleteMany({ where: { id: { in: [erasedAccountId, ownerAccountId] } } });
+        }
+    });
+
+    it.each([
+        ['custodian', 'insertion'], ['custodian', 'submission'],
+        ['session_owner', 'insertion'], ['session_owner', 'submission'],
+    ] as const)('erases %s after a native %s race and publishes current-policy cleanup', async (subject, phase) => {
+        const previousFeature = process.env.HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED;
+        process.env.HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED = '1';
+        process.env.HAPPIER_SERVER_IDENTITY_ID = `srv_${'a'.repeat(32)}`;
+        const release = deferred();
+        const ready = deferred();
+        let holderPid = 0;
+        let holder: Promise<unknown> | undefined;
+        let erasure: ReturnType<typeof deleteAccountForErasure> | undefined;
+        try {
+            const f = await createNativeSessionTeamCredentialFixture();
+            if (subject === 'custodian') await db.teamMembership.update({ where: { id: f.membership.id }, data: { role: 'owner' } });
+            const accountId = subject === 'custodian' ? f.custodian.id : f.creator.id;
+            const dependencies = await inTx(tx => readManagedResourceDependenciesInTx(tx, {
+                kind: 'account', accountId,
+            }));
+            const managedResourceDispositions = dependencies.map(dependency => ({
+                managedId: dependency.managedId, expectedIntentRevision: dependency.intentRevision,
+                expectedAllocation: dependency.allocation, expectedResource: dependency.resource,
+                expectedNativeOperationRef: dependency.nativeOperationRef, expectedRecovery: dependency.recovery,
+                responsibility: 'manual' as const,
+            }));
+            const prepare = async (tx: Tx) => {
+                expect(await writeSessionTeamCredentialBindingsInTx(tx, { sessionId: f.session.id,
+                    accountId: f.creator.id, intents: [f.intent], authentication: TEST_AUTHENTICATION })).toEqual({ ok: true });
+                const prepared = await stampSessionTeamCredentialNativeDeliveryInTx(tx, { sessionId: f.session.id,
+                    accountId: f.creator.id, response: f.sourceResponse, authentication: TEST_AUTHENTICATION });
+                if (!prepared.ok) throw new Error('Expected prepared native delivery');
+                return prepared.binding.safeFacet.bindingKey;
+            };
+            const existingBindingKey = phase === 'submission' ? await inTx(prepare) : null;
+            holder = inTx(async tx => {
+                const [{ pid }] = await tx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;
+                holderPid = pid;
+                const bindingKey = existingBindingKey ?? await prepare(tx);
+                expect(await submitSessionTeamCredentialNativeDeliveryInTx(tx, { sessionId: f.session.id,
+                    accountId: f.creator.id, bindingKey, expectedResourceRevision: f.credential.revision,
+                    expectedSourceRevision: f.nativeSource.sourceRevision, expectedProviderTicket: f.nativeSource.providerTicket,
+                    operation: 'install', requestId: randomUUID(), authentication: TEST_AUTHENTICATION }))
+                    .toEqual({ ok: true, submitted: true });
+                ready.resolve();
+                await release.promise;
+            }, { isolationLevel: 'ReadCommitted' });
+            const holderOutcome = Promise.allSettled([holder]);
+            await Promise.race([ready.promise, holder.then(() => { throw new Error('Native acceptance missed rendezvous'); })]);
+            let finished = false;
+            erasure = deleteAccountForErasure({ accountId, managedResourceDispositions })
+                .finally(() => { finished = true; });
+            const erasureOutcome = Promise.allSettled([erasure]);
+            while (!finished) {
+                if ((await readBackendsBlockedBy(holderPid)).length > 0) break;
+            }
+            release.resolve();
+            await holderOutcome;
+            await holder;
+            await erasureOutcome;
+            await expect(erasure).resolves.toEqual({ status: 'deleted' });
+            expect(await db.account.findUnique({ where: { id: accountId }, select: { status: true } })).toBeNull();
+            expect(await db.sessionTeamCredentialBinding.findMany({ where: { sessionId: f.session.id },
+                select: { nativeManagedId: true } })).toEqual([]);
+        } finally {
+            release.resolve();
+            await Promise.allSettled([...(holder ? [holder] : []), ...(erasure ? [erasure] : [])]);
+            if (previousFeature === undefined) delete process.env.HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED;
+            else process.env.HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED = previousFeature;
+            process.env.HAPPIER_SERVER_IDENTITY_ID = homeId;
         }
     });
 });

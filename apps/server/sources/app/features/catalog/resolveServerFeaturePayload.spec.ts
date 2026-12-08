@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
 
 import { resolveMachineTransferFeature } from "../machineTransferFeature";
@@ -14,6 +14,7 @@ import { resolveServerFeatureBuildPolicy } from "./serverFeatureBuildPolicy";
 import { serverFeatureRegistry, type ServerFeatureResolver } from "./serverFeatureRegistry";
 import type { FeaturesPayloadDelta } from "../types";
 import { evaluateFeatureBuildPolicy, readServerEnabledBit } from "@happier-dev/protocol";
+import { FeatureGatesSchema } from "@happier-dev/protocol/features/payload/featureGatesSchema";
 import { accountUsageRoutePaths } from "@/app/api/routes/account/accountUsageRoutePaths";
 import {
     initializeSessionSystemRecordsProtocolV1Activation,
@@ -71,6 +72,17 @@ describe("resolveServerFeaturePayload", () => {
 
     it("advertises turn projection without operator activation", () => {
         expect(resolveServerFeaturePayload({}, serverFeatureRegistry).capabilities.session.messages.turns).toBe(true);
+        expect(resolveServerFeaturePayload({}, serverFeatureRegistry).capabilities.changes?.cursorHeaderVersion).toBe(1);
+    });
+
+    it('advertises compact Usage delivery through the existing Usage producer and Home feature registry', () => {
+        const direct = resolveServerFeaturePayload({}, [resolveServerUsageAnalyticsCapabilitiesFeature]);
+        const registered = resolveServerFeaturePayload({}, serverFeatureRegistry);
+        expect(readServerEnabledBit(direct, 'usage.compactBatch')).toBe(true);
+        expect(readServerEnabledBit(registered, 'usage.compactBatch')).toBe(true);
+        // Existing strict diagnostic children stay byte-shape compatible with incumbent readers.
+        expect(registered.capabilities.server.usageAnalytics).toEqual(direct.capabilities.server.usageAnalytics);
+        expect(registered.capabilities.server.usageAnalytics).not.toHaveProperty('compactBatch');
     });
 
     it('advertises public Account profiles by default with a live operator opt-out independent of Friends', () => {
@@ -80,7 +92,7 @@ describe("resolveServerFeaturePayload", () => {
             'account.publicProfiles')).toBe(false);
     });
 
-    it("advertises approved Workflow activation only while its Automations dependency is enabled", () => {
+    it("publishes the released Automations bit as an alias of the final Workflow decision", () => {
         expect(readServerEnabledBit(
             resolveServerFeaturePayload({}, serverFeatureRegistry),
             "workflows",
@@ -93,6 +105,19 @@ describe("resolveServerFeaturePayload", () => {
             resolveServerFeaturePayload({ HAPPIER_FEATURE_WORKFLOWS__ENABLED: "0" }, serverFeatureRegistry),
             "workflows",
         )).toBe(false);
+        for (const env of [
+            {},
+            { HAPPIER_FEATURE_WORKFLOWS__ENABLED: '0' },
+            { HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '0' },
+            { HAPPIER_BUILD_FEATURES_DENY: 'workflows' },
+            { HAPPIER_BUILD_FEATURES_DENY: 'automations' },
+        ]) {
+            const payload = resolveServerFeaturePayload(env, serverFeatureRegistry);
+            expect(payload.features.automations.enabled).toBe(payload.features.workflows.enabled);
+        }
+        expect(readServerEnabledBit(resolveServerFeaturePayload({
+            HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '0',
+        }, serverFeatureRegistry), 'workflows')).toBe(true);
     });
 
     it("publishes credential resources by default and keeps them dependent on Teams", () => {
@@ -184,6 +209,24 @@ describe("resolveServerFeaturePayload", () => {
         } })];
         expect(() => resolveServerFeaturePayload({}, invalid)).toThrow(/Invalid.*feature gates/);
         expect(() => resolveServerFeatureGate({}, invalid, "teams")).toThrow(/Invalid.*feature gates/);
+    });
+
+    it("validates the gate document once per distinct resolver output across repeated bit-only decisions", () => {
+        const parses = vi.spyOn(FeatureGatesSchema, "safeParse");
+        try {
+            const env: NodeJS.ProcessEnv = { HAPPIER_FEATURE_DEPLOYMENTS__ENABLED: "1" };
+            const decisions = Array.from({ length: 5 }, () => resolveServerFeatureGate(env, serverFeatureRegistry, "deployments"));
+            expect(decisions).toEqual([true, true, true, true, true]);
+            expect(parses).toHaveBeenCalledTimes(1);
+            // Different resolver output is a different document: validated and decided again.
+            env.HAPPIER_FEATURE_DEPLOYMENTS__ENABLED = "0";
+            expect(resolveServerFeatureGate(env, serverFeatureRegistry, "deployments")).toBe(false);
+            expect(parses).toHaveBeenCalledTimes(2);
+            expect(resolveServerFeatureGate(env, serverFeatureRegistry, "deployments"))
+                .toBe(readServerEnabledBit(resolveServerFeaturePayload(env, serverFeatureRegistry), "deployments") === true);
+        } finally {
+            parses.mockRestore();
+        }
     });
 
     it("does not apply build policy to the compatibility-only Connected Accounts master bit", () => {
@@ -431,6 +474,19 @@ describe("resolveServerFeaturePayload", () => {
         expect(readOptionalPath(withoutMachines, ["features", "sessions", "ephemeralRunner", "enabled"])).toBe(false);
     });
 
+    it("publishes Code Mode by default and applies the operator opt-out and Sessions dependency", () => {
+        const read = (payload: unknown) => readOptionalPath(payload, ["features", "sessions", "codeMode", "enabled"]);
+        expect(read(resolveServerFeaturePayload({}, serverFeatureRegistry))).toBe(true);
+        for (const raw of ["0", "false"]) {
+            expect(read(resolveServerFeaturePayload({
+                HAPPIER_FEATURE_SESSIONS_CODE_MODE__ENABLED: raw,
+            }, serverFeatureRegistry))).toBe(false);
+        }
+        expect(read(resolveServerFeaturePayload({}, [
+            ...serverFeatureRegistry, fromPartial({ features: { sessions: { enabled: false } } }),
+        ]))).toBe(false);
+    });
+
     it("enables agent switching from the server registry by default so the in-Session Agent rail can appear", () => {
         const payload = resolveServerFeaturePayload({} as NodeJS.ProcessEnv, serverFeatureRegistry);
 
@@ -455,7 +511,7 @@ describe("resolveServerFeaturePayload", () => {
         expect(readOptionalPath(payload, ["features", "sessions", "agentSwitching", "enabled"])).toBe(false);
     });
 
-    it("keeps server-routed tunnel relay disabled by default while advertising capped diagnostics", async () => {
+    it("keeps relay disabled by default and advertises transport bounds without concurrency defaults", async () => {
         const mod = await loadMachineTunnelFeatureModule();
         expect(mod?.resolveMachineTunnelFeature).toBeTypeOf("function");
 
@@ -464,15 +520,13 @@ describe("resolveServerFeaturePayload", () => {
         expect(payload.features.machines.tunnel.directPeer.enabled).toBe(true);
         expect(payload.features.machines.tunnel.serverRouted.enabled).toBe(false);
         expect(payload.capabilities.machines.tunnel.serverRouted).toMatchObject({
-            maxActiveTunnelsPerSocket: 8,
             maxFrameBytes: 64 * 1024,
             supportedEncodings: ["binary_frame_v2"],
             preferredEncoding: "binary_frame_v2",
-            substreams: {
-                maxConcurrentSubstreams: 32,
-            },
+            substreams: {},
             disabledReason: "relay_disabled_by_server_policy",
         });
+        expect(payload.capabilities.machines.tunnel.serverRouted.maxActiveTunnelsPerSocket).toBeUndefined();
     });
 
     it("does not emit retired channel bridge gates when historic env keys are set", () => {
@@ -726,7 +780,6 @@ describe("resolveServerFeaturePayload", () => {
                                 usageEvents: { mode: "keep_forever" },
                                 voiceSessionLeases: { mode: "keep_forever" },
                                 userFeedItems: { mode: "delete_older_than", days: 30 },
-                                sessionShareAccessLogs: { mode: "delete_older_than", days: 30 },
                                 publicShareAccessLogs: { mode: "delete_older_than", days: 30 },
                                 terminalAuthRequests: { mode: "delete_older_than", days: 7 },
                                 accountAuthRequests: { mode: "delete_older_than", days: 7 },

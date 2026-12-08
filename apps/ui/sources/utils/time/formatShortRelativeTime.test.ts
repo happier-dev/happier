@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { formatRelativeTimeShort, formatShortRelativeTime, formatShortRelativeTimeAt, readRelativeTimeShortRefreshAtMs, readShortRelativeTimeRefreshAtMs } from './formatShortRelativeTime';
+import { formatRelativeTimeOrAbsolute, formatRelativeTimeShort, formatShortRelativeTime, formatShortRelativeTimeAt, readRelativeTimeShortRefreshAtMs, readShortRelativeTimeRefreshAtMs } from './formatShortRelativeTime';
+import { preloadTranslationsForSettings, setPreferredLanguageFromSettings } from '@/text/i18n';
 
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
@@ -10,12 +11,14 @@ const DAY = 24 * HOUR;
 const NOW = new Date('2025-06-15T12:00:00.000Z').getTime();
 
 describe('compact localized age display boundaries', () => {
-    it.each([[-10_000, 70_000], [30_000, 30_000], [90_000, 30_000], [61 * MINUTE, 59 * MINUTE],
-        [25 * HOUR, 23 * HOUR]])('keeps age %sms until its next display boundary', (age, delay) => {
+    // Minute and hour ages change on the wall-clock minute (one shared wake for every due label); days stay exact.
+    it.each([[-10_000, 2 * MINUTE, MINUTE], [30_000, MINUTE, MINUTE], [90_000, MINUTE, MINUTE], [61 * MINUTE, 59 * MINUTE, MINUTE],
+        [25 * HOUR, 23 * HOUR, 1]])('keeps age %sms until its next display boundary', (age, delay, granularity) => {
         const at = NOW - age;
         const boundary = readRelativeTimeShortRefreshAtMs(at, NOW);
         expect(boundary).toBe(NOW + delay);
-        expect(formatRelativeTimeShort(at, boundary! - 1)).toBe(formatRelativeTimeShort(at, NOW));
+        expect(boundary! % granularity).toBe(0);
+        expect(formatRelativeTimeShort(at, boundary! - granularity)).toBe(formatRelativeTimeShort(at, NOW));
         expect(formatRelativeTimeShort(at, boundary!)).not.toBe(formatRelativeTimeShort(at, NOW));
     });
     it('does not register a deadline for an invalid timestamp', () => {
@@ -24,13 +27,35 @@ describe('compact localized age display boundaries', () => {
 });
 
 describe('formatShortRelativeTime', () => {
+    it('localizes Run column ages through the shared compact formatter', async () => {
+        await preloadTranslationsForSettings('de');
+        setPreferredLanguageFromSettings('de');
+        try {
+            expect(formatShortRelativeTimeAt(NOW, NOW)).toBe('jetzt');
+            expect(formatShortRelativeTimeAt(NOW - 4 * MINUTE, NOW)).toBe('4min');
+            expect(formatShortRelativeTimeAt(NOW - 2 * DAY, NOW)).toBe('2T');
+            expect(formatShortRelativeTimeAt(NOW - 14 * DAY, NOW)).toBe('2W');
+        } finally { setPreferredLanguageFromSettings(null); }
+    });
+    it('falls back to a date when RelativeTimeFormat is unavailable', () => {
+        const original = Intl.RelativeTimeFormat;
+        Object.defineProperty(Intl, 'RelativeTimeFormat', { configurable: true, value: undefined });
+        try {
+            expect(formatRelativeTimeOrAbsolute(NOW - DAY, -1, 'day', 'en-US')).toContain('Jun');
+        } finally {
+            Object.defineProperty(Intl, 'RelativeTimeFormat', { configurable: true, value: original });
+        }
+    });
     it.each([-SECOND, 30 * SECOND, 59 * MINUTE, 23 * HOUR, 6 * DAY, 34 * DAY,
-        59 * DAY, 359 * DAY, 364 * DAY, 729 * DAY])('reports the exact next display change for age %s', age => {
+        59 * DAY, 359 * DAY, 364 * DAY, 729 * DAY])('reports the next display change for age %s', age => {
         const at = NOW - age;
         const next = readShortRelativeTimeRefreshAtMs(at, NOW);
+        // Future, day and longer labels change at their exact instant; minute and hour labels on the wall-clock minute.
+        const granularity = age < 0 || age >= DAY ? 1 : MINUTE;
         expect(next).not.toBeNull();
         expect(next).toBeGreaterThan(NOW);
-        expect(formatShortRelativeTimeAt(at, next! - 1)).toBe(formatShortRelativeTimeAt(at, NOW));
+        expect(next! % granularity).toBe(0);
+        expect(formatShortRelativeTimeAt(at, next! - granularity)).toBe(formatShortRelativeTimeAt(at, NOW));
         expect(formatShortRelativeTimeAt(at, next!)).not.toBe(formatShortRelativeTimeAt(at, NOW));
     });
     afterEach(() => {

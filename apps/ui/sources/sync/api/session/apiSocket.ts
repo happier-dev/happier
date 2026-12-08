@@ -1,6 +1,16 @@
+import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
+import { uiRequestOrigin } from '@/sync/http/requestOrigin';
+import { dispatchDemoRpc } from '@/sync/runtime/demoDispatchSlots';
+import { fireAndForget } from '@/utils/system/fireAndForget';
+import Constants from 'expo-constants';
+import { Platform } from 'react-native';
+import { resolveLocalDeviceLabel } from '@/utils/platform/resolveLocalDeviceLabel';
+import { clearMachineRpcDirectRouteGrants } from '@/sync/domains/machines/peer/mediation/rpc/routeGrant';
 import { attachManagedSessionHumanPresenceSocket } from '@/sync/domains/session/humanPresence/attachManagedSessionHumanPresenceSocket';
 import { attachManagedSessionConsumptionSocket } from '@/sync/runtime/attachManagedSessionConsumptionSocket';
 import { notifyExecutionRunActivityReconnect } from '@/sync/runtime/executionRuns/executionRunActivityBus';
+import { applyUiActionAutomationUpdateV1, reconnectUiActionAutomationsV1 } from '@/sync/ops/actions/actionAutomations';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { Socket } from 'socket.io-client';
 import {
     callSocketRpc,
@@ -19,11 +29,11 @@ import { getRandomBytes } from '@/platform/cryptoRandom';
 import { createPrivateContinuationTransportError } from '@/sync/domains/machines/peer/mediation/rpc/client';
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { Encryption } from '@/sync/encryption/encryption';
+import { createOpaqueTokenCacheKey } from '@/sync/runtime/opaqueTokenCacheKey';
+import { createRpcCallError } from '@/sync/runtime/rpcErrors';
 import { observeServerTimestamp } from '@/sync/runtime/time';
 import { MACHINE_LIVE_STREAM_SOCKET_EVENT, type MachineLiveStreamRelayEnvelopeV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
-import { TRANSFER_RELAY_V2_SOCKET_EVENT } from '@happier-dev/protocol/transfers/relay/v2/socketEvents';
 import { CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION, buildAccountStoredContentCompatibilitySocketAuthV1 } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
-import type { TransferRelayV2SendEnvelope } from '@happier-dev/protocol/transfers/relay/v2/transferRelayEnvelopeSchema';
 import { uiBrowserAutomationDispatchMethod } from '@happier-dev/protocol/browser/automation/reverseDispatchV1';
 import { SOCKET_RPC_EVENTS, SocketRpcCancellationPayloadSchema, SocketRpcRequestIdSchema, type SessionTransferRoutingV1 } from '@happier-dev/protocol/socketRpc';
 import {
@@ -33,6 +43,14 @@ import {
     type SocketRpcAuthorizationContext,
 } from '@happier-dev/protocol/rpc';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { ActionFailureCauseV1Schema, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { resolveDesktopUiActionClientRpcMethod, type UiActionDispatchRequestV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
+import {
+    SocketRpcAnsweringClientCandidatesV1Schema,
+    type SocketRpcAnsweringClientCandidateV1,
+    type SocketRpcAnsweringClientV1,
+} from '@happier-dev/protocol/rpc/answeringClient';
+import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { handleUiBrowserRecordingCaptureFrameRequest } from '@/sync/domains/browser/recording/reverseCaptureHandler';
 import {
     createServerFetchAtEndpoint,
@@ -44,6 +62,7 @@ import {
     type ServerFetchOptions,
 } from '@/sync/http/client';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import {
     areServerProfileIdentifiersEquivalent,
     getServerProfileById,
@@ -57,6 +76,7 @@ import {
     canonicalizeServerUrl,
 } from '@/sync/domains/server/url/serverUrlCanonical';
 import {
+    isRetryOfKnownFailure,
     type ManagedConnectionState,
     type ManagedConnectionSupervisor,
     type ManagedConnectionTransport,
@@ -89,13 +109,15 @@ import {
     withdrawMachinePresenceForScope,
     type MachineReachabilityScope,
 } from '@/sync/domains/machines/reachability/machineReachability';
-import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { isHomeCredentialCurrent, subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { userRequestLeaseOwner } from '@/sync/runtime/connectivity/userRequestLease';
-import { SERVER_PEER_LIVENESS_WINDOW_MS } from '@/sync/runtime/connectivity/serverReachabilityTuning';
+import { FOREGROUND_SOCKET_VERIFICATION_GRACE_MS, SERVER_PEER_LIVENESS_WINDOW_MS } from '@/sync/runtime/connectivity/serverReachabilityTuning';
+import { withTimeout } from '@/utils/timing/time';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { runAdmittedMachineRpcRead, type MachineRpcReadAdmission } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcReadAdmission';
+import type { ScopedSocketClient } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcTypes';
 import { createSocketAccountEncryptionObservation, invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
-import { bindAccountEncryptionObservation, matchesAccountEncryptionObservationCredentials, type AccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
+import { bindCurrentAccountEncryptionObservation, matchesAccountEncryptionObservationCredentials, type AccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
 
 const STATIC_EXPO_PUBLIC_HAPPIER_SOCKET_ACK_AUTH_SETTLE_TIMEOUT_MS =
     process.env.EXPO_PUBLIC_HAPPIER_SOCKET_ACK_AUTH_SETTLE_TIMEOUT_MS;
@@ -143,6 +165,61 @@ function readMachineStorageModeFromLocalState(machineId: string): 'plain' | 'e2e
     } catch {
         return null;
     }
+}
+
+type StoredMachineRow = ReturnType<typeof storage.getState>['machines'][string] | undefined;
+
+function isSameMachinePublishedKey(captured: StoredMachineRow, current: StoredMachineRow): boolean {
+    return (captured?.dataEncryptionKey === undefined || current?.dataEncryptionKey === captured.dataEncryptionKey)
+        && (captured?.keyBasis?.dataEncryptionKey === undefined || current?.keyBasis?.dataEncryptionKey === captured.keyBasis.dataEncryptionKey);
+}
+
+/**
+ * Sync's canonical Machine list read opens each Machine's key. While that read is still loading
+ * and this Machine's key is not open yet, content (RPC or live stream) waits for the list rather
+ * than treating the missing key as absent. Settled locks, changed keys and missing keys after the
+ * list settles fall through to the caller's own fail-closed checks.
+ */
+function awaitMachineListHydration(input: Readonly<{
+    machineId: string;
+    serverId: string;
+    machine: StoredMachineRow;
+    encryption: Encryption;
+    signal?: AbortSignal;
+}>): Promise<void> {
+    const { machineId, serverId, machine, encryption, signal } = input;
+    const hydrationPending = () => {
+        const state = storage.getState();
+        const current = state.machines[machineId];
+        // No first list publication is pending too; only the list reader can
+        // settle it. A cold route can arrive before the first Machine rows.
+        if ((state.machineListStatusByServerId[serverId] ?? 'loading') !== 'loading' || !isSameMachinePublishedKey(machine, current)
+            || (current?.access && current.access.accessState !== 'ready')
+            || (current?.availability?.kind === 'locked' && current.availability.reason !== 'encryption_material_unavailable')) return false;
+        const mode = readMachineStorageModeFromLocalState(machineId);
+        return mode === null || (mode === 'e2ee' && !encryption.getMachineEncryption(machineId));
+    };
+    if (!hydrationPending()) return Promise.resolve();
+    return new Promise<void>((resolve, reject) => {
+        let unsubscribe = () => {};
+        const finish = () => {
+            unsubscribe();
+            signal?.removeEventListener('abort', check);
+        };
+        const check = () => {
+            if (signal?.aborted) {
+                finish();
+                reject(createSocketRpcAbortError());
+                return;
+            }
+            if (hydrationPending()) return;
+            finish();
+            resolve();
+        };
+        unsubscribe = storage.subscribe(check, { machines: [machineId], machineListStatusByServerId: [serverId] });
+        signal?.addEventListener('abort', check, { once: true });
+        check();
+    });
 }
 
 const GLOBAL_IN_FLIGHT_HTTP_REQUESTS_KEY = '__HAPPIER_GLOBAL_IN_FLIGHT_HTTP_REQUESTS_BY_KEY__';
@@ -199,11 +276,7 @@ function getOrCreateTokenCacheKey(token: string): string {
         return key;
     }
 
-    const cryptoAny = (globalThis as any).crypto as { randomUUID?: () => string } | undefined;
-    key =
-        typeof cryptoAny?.randomUUID === 'function'
-            ? cryptoAny.randomUUID()
-            : `tk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`;
+    key = createOpaqueTokenCacheKey();
     tokenCacheKeyByToken.set(token, key);
 
     while (tokenCacheKeyByToken.size > GLOBAL_TOKEN_CACHE_KEY_MAX_ENTRIES) {
@@ -258,9 +331,16 @@ type PreparedSocketRequestTarget = Readonly<
     & { serverId: string; generation: number }
 >;
 
+/**
+ * `paused`: we stopped listening on purpose (a hidden web tab or backgrounded app) while the socket was
+ * connected. It is not evidence that the Home is unreachable; consumers keep presenting what they showed.
+ * The resume's reconnect attempt stays `paused` until it settles (`connected`, or a real failure).
+ */
+export type ApiSocketStatus = 'disconnected' | 'connecting' | 'connected' | 'error' | 'paused';
+
 export interface SyncSocketState {
     isConnected: boolean;
-    connectionStatus: 'disconnected' | 'connecting' | 'connected' | 'error';
+    connectionStatus: ApiSocketStatus;
     lastError: Error | null;
 }
 
@@ -271,13 +351,32 @@ export type SyncSocketMessageContext = Readonly<{
     serverId: string | null;
 }>;
 
-type SyncSocketMessageHandler = (data: any, context: SyncSocketMessageContext) => void;
+type SyncSocketMessageHandler = (data: any, context: SyncSocketMessageContext) => void | Promise<unknown>;
 
 /**
  * Inbound machine-scoped reverse-RPC handler. Receives the already-decrypted request params and
  * returns the response payload that this socket will re-encrypt (machine-scoped e2ee) for the ack.
  */
-export type InboundMachineRpcHandler = (params: unknown, context?: Readonly<{ signal: AbortSignal }>) => Promise<unknown> | unknown;
+export type InboundMachineRpcContext = Readonly<{
+    signal: AbortSignal;
+    /** The admitted effect may retire the socket only after sending its acceptance. */
+    afterResponse?: (effect: () => Promise<void>) => void;
+}>;
+export type InboundMachineRpcHandler = (params: unknown, context?: InboundMachineRpcContext) => Promise<unknown> | unknown;
+
+/** Sync's applied Machine content for one bound scoped RPC (see `captureBoundMachineRpcContent`). */
+export type BoundMachineRpcContent =
+    | Readonly<{ kind: 'locked' }>
+    | Readonly<{
+        kind: 'ready';
+        installationId: string | null;
+        installationPublicKey: string | null;
+        /** Read-admission sharing key parts: generation, mode and projected envelope identity. */
+        bindingKey: readonly unknown[];
+        readScope: readonly object[];
+        /** Binding, projection and cipher are all still the ones captured here. */
+        isCurrent: () => boolean;
+    } & ({ mode: 'plain'; cipher: null } | { mode: 'e2ee'; cipher: NonNullable<ReturnType<Encryption['getMachineEncryption']>> })>;
 
 //
 // Main Class
@@ -295,12 +394,12 @@ class ApiSocket {
     private encryption: Encryption | null = null;
     private liveStreamTransport: ReturnType<typeof createMachineLiveStreamSocketTransport> | null = null;
     private messageHandlers: Map<string, Set<SyncSocketMessageHandler>> = new Map();
-    private reconnectedListeners: Set<() => void> = new Set();
+    private reconnectedListeners: Set<() => void | Promise<unknown>> = new Set();
     private sessionConsumptionAdmittedListeners = new Set<(event: Readonly<{ serverId: string; sessionIds: readonly string[] }>) => void>();
-    private statusListeners: Set<(status: 'disconnected' | 'connecting' | 'connected' | 'error') => void> = new Set();
+    private statusListeners: Set<(status: ApiSocketStatus) => void> = new Set();
     private connectionStateListeners: Set<(state: ManagedConnectionState) => void> = new Set();
     private errorListeners: Set<(error: Error | null) => void> = new Set();
-    private currentStatus: 'disconnected' | 'connecting' | 'connected' | 'error' = 'disconnected';
+    private currentStatus: ApiSocketStatus = 'disconnected';
     private currentConnectionState: ManagedConnectionState = {
         phase: 'idle',
         reason: null,
@@ -321,6 +420,15 @@ class ApiSocket {
     private scopedConnectionSupervisor: ManagedConnectionSupervisor | null = null;
     private activeConnectionSupervisor: ManagedConnectionSupervisor | null = null;
     private detachSocketTransportListeners: Array<() => void> = [];
+    /**
+     * An intentional visibility pause is our own choice to stop listening, not a transport, Account or auth loss:
+     * retained Machine presence and the admitted Account mode stay until fresh transport revalidates them.
+     */
+    private visibilityPauseOnDetach = false;
+    /** A paused user-scoped transport without an observation revalidates the Account mode on its next connect. */
+    private accountModeRevalidationOnConnect = false;
+    /** Sockets whose own (possibly async) disconnect notification belongs to an intentional pause. */
+    private readonly pausedSockets = new WeakSet<object>();
     // Inbound machine-scoped reverse-RPC handlers, keyed by the FULL prefixed method
     // (`<machineId>:<method>`). The daemon for `<machineId>` calls this method over its machine
     // socket; the server forwards it to whichever client joined the matching rpc room. Registering
@@ -350,10 +458,14 @@ class ApiSocket {
     // Connection Management
     //
 
-    connect() {
+    connect(options?: Readonly<{ verifyExisting: true; signal?: AbortSignal }>) {
         if (!this.config) {
             return;
         }
+        // A Home whose Account left never reconnects on the credential it left with;
+        // the connection owner re-initializes this socket for the Home's current one.
+        if (!this.isConfiguredCredentialRetained()) return;
+        if (options?.verifyExisting && this.verifyOnlineAccountSocket(options.signal)) return;
         // Intentional disconnect cancels issued HTTP reads. Reconnecting the
         // same prepared Home admits new reads without reviving those requests.
         if (this.requestConfigurationAbortController.signal.aborted) {
@@ -374,13 +486,6 @@ class ApiSocket {
                         } catch (error) {
                             return { status: 'server_unreachable', errorMessage: error instanceof Error ? error.message : String(error) };
                         }
-                    },
-                    classifyTransportErrorToProbeResult: (error) => {
-                        // The canonical server Socket.IO rejection carries this structured data.
-                        if (!error || typeof error !== 'object' || !('data' in error)) return null;
-                        const data = error.data;
-                        if (!data || typeof data !== 'object' || !('statusCode' in data) || data.statusCode !== 401) return null;
-                        return { status: 'auth_failed', statusCode: 401 };
                     },
                     onAuthFailed: () => { if (this.config === config && config.isCurrent?.() !== false) config.onCredentialRejected?.(); },
                     onStateChange: (state) => { if (this.config === config) this.applyManagedConnectionState(state); },
@@ -497,12 +602,20 @@ class ApiSocket {
         });
     }
 
-    disconnect(options?: Readonly<{ preserveHttpRequests?: boolean }>) {
+    disconnect(options?: Readonly<{ preserveHttpRequests?: boolean; visibilityPause?: boolean }>) {
+        clearMachineRpcDirectRouteGrants();
+        // Pausing a connected socket is not a loss: publish `paused` once, and keep it through this teardown.
+        const pausesConnected = options?.visibilityPause === true
+            && (this.currentStatus === 'connected' || this.currentStatus === 'paused');
+        if (pausesConnected) this.updateStatus('paused');
+        this.visibilityPauseOnDetach = options?.visibilityPause === true;
+        if (this.visibilityPauseOnDetach && this.socketTransport) this.pausedSockets.add(this.socketTransport);
         if (this.accountEncryptionObservation) {
-            this.accountEncryptionObservation.dispose('transport-withdrawal');
+            this.accountEncryptionObservation.dispose('transport-withdrawal', { retainAdmitted: this.visibilityPauseOnDetach });
             this.accountEncryptionObservation = null;
         } else if (this.socketClientType === 'user-scoped') {
-            invalidateAccountEncryptionModeCache({ serverId: this.config?.serverId, reason: 'transport-withdrawal' });
+            if (this.visibilityPauseOnDetach) this.accountModeRevalidationOnConnect = true;
+            else invalidateAccountEncryptionModeCache({ serverId: this.config?.serverId, reason: 'transport-withdrawal' });
         }
         const scopedSupervisor = this.scopedConnectionSupervisor;
         this.scopedConnectionSupervisor = null;
@@ -528,14 +641,14 @@ class ApiSocket {
         // Reset these flags so the next successful connect becomes a new baseline (no onReconnected callback).
         this.hasConnectedOnce = false;
         this.pendingReconnectNotification = false;
-        for (const detach of this.detachSocketTransportListeners.splice(0)) {
-            detach();
-        }
+        for (const detach of this.detachSocketTransportListeners.splice(0)) detach();
         const transport = this.socketTransport;
         this.socketTransport = null;
         this.socketTransportKey = null;
+        // The transport's own disconnect notification is part of this intentional pause.
         void transport?.disconnect({ intentional: true });
         void transport?.destroy();
+        this.visibilityPauseOnDetach = false;
         this.socket = null;
         this.socketClientType = null;
         // Unsubscribing above means the supervisor's own teardown state can no longer reach our listeners, so the
@@ -549,7 +662,7 @@ class ApiSocket {
                 lastDisconnectedAt: Date.now(),
             });
         }
-        this.updateStatus('disconnected');
+        if (!pausesConnected) this.updateStatus('disconnected');
     }
 
     /** Cancel direct HTTP that belongs to a retired socket configuration. */
@@ -598,7 +711,7 @@ class ApiSocket {
     // Listener Management
     //
 
-    onReconnected = (listener: () => void) => {
+    onReconnected = (listener: () => void | Promise<unknown>) => {
         this.reconnectedListeners.add(listener);
         return () => this.reconnectedListeners.delete(listener);
     };
@@ -608,7 +721,7 @@ class ApiSocket {
         return () => { this.sessionConsumptionAdmittedListeners.delete(listener); };
     };
 
-    onStatusChange = (listener: (status: 'disconnected' | 'connecting' | 'connected' | 'error') => void) => {
+    onStatusChange = (listener: (status: ApiSocketStatus) => void) => {
         this.statusListeners.add(listener);
         // Immediately notify with current status
         listener(this.currentStatus);
@@ -648,15 +761,7 @@ class ApiSocket {
         }
     }
 
-    onTransferRelayV2Envelope(handler: (payload: TransferRelayV2SendEnvelope) => void) {
-        return this.onMessage(TRANSFER_RELAY_V2_SOCKET_EVENT, handler);
-    }
-
-    sendTransferRelayV2Envelope(payload: TransferRelayV2SendEnvelope) {
-        this.send(TRANSFER_RELAY_V2_SOCKET_EVENT, payload);
-    }
-
-    onMachineLiveStreamRelayEnvelope(handler: (payload: MachineLiveStreamRelayEnvelopeV1) => void) {
+    onMachineLiveStreamRelayEnvelope(handler: (payload: MachineLiveStreamRelayEnvelopeV1) => void | Promise<unknown>) {
         return this.onMessage(MACHINE_LIVE_STREAM_SOCKET_EVENT, handler);
     }
 
@@ -673,8 +778,11 @@ class ApiSocket {
         sessionId: string,
         method: string,
         params: A,
-        options?: { timeoutMs?: number | null; onIssued?: () => void; signal?: AbortSignal; transferRouting?: SessionTransferRoutingV1 },
+        options?: { timeoutMs?: number | null; onIssued?: () => void; signal?: AbortSignal; transferRouting?: SessionTransferRoutingV1; requestOrigin?: RequestOriginDeclaration },
     ): Promise<R> {
+        const local = dispatchDemoRpc<R>({ target: { kind: 'session', id: sessionId }, method,
+            payload: params, signal: options?.signal, onIssued: options?.onIssued });
+        if (local) return local;
         const releaseRequestLease = userRequestLeaseOwner.acquire();
         try {
             if (options?.signal?.aborted) throw createSocketRpcAbortError();
@@ -686,6 +794,7 @@ class ApiSocket {
             if (!usePlaintextParams && !sessionEncryption) throw new Error(`Session encryption not found for ${sessionId}`);
             return await callSocketRpc<R>({
                 socket: this.requireRpcSocket(),
+                origin: uiRequestOrigin(options?.requestOrigin),
                 randomBytes: getRandomBytes,
                 target: { kind: 'session', id: sessionId },
                 method,
@@ -702,6 +811,83 @@ class ApiSocket {
         }
     }
 
+    /** Sync's push-maintained Machine content selection, captured once per RPC. */
+    private captureProjectedMachineContent(machineId: string) {
+        const usePlaintextParams = readMachineStorageModeFromLocalState(machineId) === 'plain';
+        const machineEncryption = usePlaintextParams
+            ? null
+            : this.encryption?.getMachineEncryption(machineId) ?? null;
+        const capturedMachine = storage.getState().machines[machineId];
+        const capturedEncryption = this.encryption;
+        const isMachineCurrent = () => {
+            const current = storage.getState().machines[machineId];
+            if (current?.availability?.kind === 'locked' || (current?.access && current.access.accessState !== 'ready')) return false;
+            if (current?.dataEncryptionKey !== capturedMachine?.dataEncryptionKey || current?.keyBasis?.dataEncryptionKey !== capturedMachine?.keyBasis?.dataEncryptionKey) return false;
+            return this.encryption === capturedEncryption && (usePlaintextParams
+                ? readMachineStorageModeFromLocalState(machineId) === 'plain'
+                : capturedEncryption?.getMachineEncryption(machineId) === machineEncryption);
+        };
+        return { usePlaintextParams, machineEncryption, capturedMachine, capturedEncryption, isMachineCurrent };
+    }
+
+    /**
+     * Sync's projected content for a scoped Machine RPC whose Home, Account and credential are
+     * exactly this applied Account runtime. `null`: the caller is not that binding, or Sync holds
+     * no projection it can vouch for (absent, Runner, key not yet opened), so the caller reads the
+     * Home row. `locked`: Sync refused this Machine (lock, downgrade pin, non-ready access); the
+     * caller refuses and never re-reads the row, which the same Home serves.
+     */
+    async captureBoundMachineRpcContent(
+        binding: Readonly<{ serverId: string; accountId: string | undefined; credentials: AuthCredentials }>,
+        machineId: string,
+        signal?: AbortSignal,
+    ): Promise<BoundMachineRpcContent | null> {
+        const config = this.config;
+        const serverId = config?.serverId;
+        if (!config || !serverId || config.request || config.generation === undefined || config.isCurrent?.() === false) return null;
+        const capturedToken = config.token;
+        const controller = this.requestConfigurationAbortController;
+        const isBindingCurrent = () => {
+            const applied = getAppliedActiveServerSnapshot();
+            return this.config === config && config.token === capturedToken
+                && this.requestConfigurationAbortController === controller && !controller.signal.aborted
+                && isAppliedActiveServerRuntimeAvailable()
+                && areServerProfileIdentifiersEquivalent(applied.serverId, serverId) && applied.generation === config.generation;
+        };
+        if (!isBindingCurrent() || !areServerProfileIdentifiersEquivalent(binding.serverId, serverId)) return null;
+        let accountId: string;
+        try { accountId = parseToken(config.token); } catch { return null; }
+        if (!binding.accountId || binding.accountId !== accountId
+            || resolveAuthCredentialsScopeKey(binding.credentials) !== resolveAuthCredentialsScopeKey({ ...config.credentials, token: config.token })) {
+            return null;
+        }
+        // A scoped read on Sync's applied Home must wait for the same pending
+        // Machine hydration as an active RPC before capturing a settled lock.
+        if (this.encryption) {
+            await awaitMachineListHydration({ machineId,
+                serverId: resolveServerProfileScopeIdForIdentifier(serverId),
+                machine: storage.getState().machines[machineId], encryption: this.encryption, signal });
+        }
+        if (!isBindingCurrent()) return { kind: 'locked' };
+        const machine = storage.getState().machines[machineId];
+        // Runner key bindings are not projected; those rows keep the exact row read.
+        if (!machine || machine.kind === 'ephemeral_session_runner') return null;
+        const projected = this.captureProjectedMachineContent(machineId);
+        if (!projected.isMachineCurrent()) return { kind: 'locked' };
+        const isCurrent = () => isBindingCurrent() && projected.isMachineCurrent();
+        const shared = {
+            kind: 'ready' as const,
+            installationId: machine.installationId ?? null,
+            installationPublicKey: machine.installationPublicKey ?? null,
+            bindingKey: [config.generation, projected.usePlaintextParams ? 'plain' : 'e2ee',
+                machine.dataEncryptionKey ?? null, machine.keyBasis?.dataEncryptionKey ?? null],
+            readScope: [controller, projected.capturedEncryption?.getMachineEncryptionContext(machineId) ?? machine],
+            isCurrent,
+        };
+        if (projected.usePlaintextParams) return { ...shared, mode: 'plain', cipher: null };
+        return projected.machineEncryption ? { ...shared, mode: 'e2ee', cipher: projected.machineEncryption } : null;
+    }
+
     /**
      * RPC call for machines using the Machine's persisted content mode.
      */
@@ -713,45 +899,61 @@ class ApiSocket {
             timeoutMs?: number | null;
             authorization?: SocketRpcAuthorizationContext;
             onIssued?: () => void;
-            onResponse?: () => void;
+            onResponse?: (response: unknown) => void;
+            answeringClient?: SocketRpcAnsweringClientV1;
             signal?: AbortSignal;
             waitForResultOnCancel?: boolean;
             requestId?: string;
             readAdmission?: MachineRpcReadAdmission;
+            requestOrigin?: RequestOriginDeclaration;
             decodeResult?: (raw: unknown) => R;
+            /** Reports the content mode this exact call is sealed with. */
+            onContentMode?: (mode: 'plain' | 'e2ee') => void;
+            /** The Account the caller named; this socket sends only while it still serves that Account. */
+            accountId?: string;
         },
     ): Promise<R> {
+        const origin = uiRequestOrigin(options?.requestOrigin, options?.requestId);
+        const local = dispatchDemoRpc<R>({ target: { kind: 'machine', id: machineId }, method,
+            payload: params, signal: options?.signal, onIssued: options?.onIssued }, options?.decodeResult);
+        if (local) return local;
         const releaseRequestLease = userRequestLeaseOwner.acquire();
         let physicalReadOwnsCustody = false;
         try {
             if (options?.signal?.aborted) throw createSocketRpcAbortError();
             if (this.getSessionScopedTarget()) throw new Error('Machine RPC is unavailable to a Session-scoped viewer');
-            const usePlaintextParams =
-                readMachineStorageModeFromLocalState(machineId) === 'plain';
-            const machineEncryption = usePlaintextParams
-                ? null
-                : this.encryption?.getMachineEncryption(machineId) ?? null;
-            const capturedMachine = storage.getState().machines[machineId];
-            const capturedEncryption = this.encryption;
-            const isMachineCurrent = () => {
-                const current = storage.getState().machines[machineId];
-                if (current?.availability?.kind === 'locked' || (current?.access && current.access.accessState !== 'ready')) return false;
-                if (current?.dataEncryptionKey !== capturedMachine?.dataEncryptionKey || current?.keyBasis?.dataEncryptionKey !== capturedMachine?.keyBasis?.dataEncryptionKey) return false;
-                return this.encryption === capturedEncryption && (usePlaintextParams
-                    ? readMachineStorageModeFromLocalState(machineId) === 'plain'
-                    : capturedEncryption?.getMachineEncryption(machineId) === machineEncryption);
-            };
-            if (!isMachineCurrent()) throw new Error(`Machine encryption not found for ${machineId}`);
-            if (!usePlaintextParams && !machineEncryption) {
-                throw new Error(`Machine encryption not found for ${machineId}`);
+            // Early RPCs (a Project favicon at first paint) can arrive while Sync's Machine list is
+            // still opening keys. Wait for that read on this socket instead of reporting the key
+            // missing, which would send the caller to a second, scoped connection to the same Home.
+            const hydratingEncryption = this.encryption;
+            if (hydratingEncryption && this.config) {
+                await awaitMachineListHydration({
+                    machineId,
+                    serverId: resolveServerProfileScopeIdForIdentifier(this.config.serverId ?? getActiveServerSnapshot().serverId),
+                    machine: storage.getState().machines[machineId],
+                    encryption: hydratingEncryption,
+                    signal: options?.signal,
+                });
             }
+            if (options?.accountId !== undefined && this.getMachineRequestScope()?.accountId !== options.accountId) {
+                // The socket switched Account between selection and send: refuse unsent, never
+                // deliver this Account's request through another Account's connection.
+                throw createRpcCallError({ error: 'Machine RPC Account changed before send', errorCode: 'MACHINE_ENCRYPTION_UNAVAILABLE' });
+            }
+            const { usePlaintextParams, machineEncryption, capturedMachine, capturedEncryption, isMachineCurrent } =
+                this.captureProjectedMachineContent(machineId);
+            if (!isMachineCurrent()) throw createRpcCallError({ error: `Machine encryption not found for ${machineId}`, errorCode: 'MACHINE_ENCRYPTION_UNAVAILABLE' });
+            if (!usePlaintextParams && !machineEncryption) {
+                throw createRpcCallError({ error: `Machine encryption not found for ${machineId}`, errorCode: 'MACHINE_ENCRYPTION_UNAVAILABLE' });
+            }
+            options?.onContentMode?.(usePlaintextParams ? 'plain' : 'e2ee');
             const socket = this.requireRpcSocket();
             const config = this.config;
             if (!config) throw createNotAuthenticatedError();
             const controller = this.requestConfigurationAbortController;
             const capturedToken = config.token;
             const machineContext = capturedEncryption?.getMachineEncryptionContext(machineId) ?? capturedMachine ?? config;
-            const { readAdmission, decodeResult, ...rpcOptions } = options ?? {};
+            const { readAdmission, decodeResult, onContentMode: _onContentMode, accountId: _accountId, ...rpcOptions } = options ?? {};
             const assertCurrent = () => {
                 if (this.config !== config || config.token !== capturedToken || this.requestConfigurationAbortController !== controller || controller.signal.aborted
                     || !isMachineCurrent()) throw new StaleServerGenerationError();
@@ -775,17 +977,18 @@ class ApiSocket {
                 },
                 resolve: async sharedSignal => await callSocketRpc<R>({
                 socket,
+                origin,
                 randomBytes: getRandomBytes,
                 target: { kind: 'machine', id: machineId },
                 method,
                 params,
                 content: usePlaintextParams
                     ? { mode: 'plain' }
-                    : { mode: 'e2ee', cipher: machineEncryption! },
+                    : { mode: 'e2ee', responseContentVersion: 1, cipher: machineEncryption! },
                 ...rpcOptions,
                 signal: sharedSignal,
                 onIssued: () => {
-                    if (!isMachineCurrent()) throw new Error(`Machine encryption context changed for ${machineId}`);
+                    if (!isMachineCurrent()) throw createRpcCallError({ error: `Machine encryption context changed for ${machineId}`, errorCode: 'MACHINE_ENCRYPTION_UNAVAILABLE' });
                     options?.onIssued?.();
                 },
                 }),
@@ -796,6 +999,28 @@ class ApiSocket {
         } finally {
             if (!physicalReadOwnsCustody) releaseRequestLease();
         }
+    }
+
+    /** App-to-app Actions use the same Machine content and answering-client carrier as reverse RPC. */
+    async callClientAction(input: Readonly<{
+        machineId: string;
+        request: UiActionDispatchRequestV1;
+        answeringClient?: SocketRpcAnsweringClientV1;
+        signal?: AbortSignal;
+    }>): Promise<Readonly<{ result: unknown; answeringClients?: readonly SocketRpcAnsweringClientCandidateV1[] }>> {
+        let answeringClients: readonly SocketRpcAnsweringClientCandidateV1[] | undefined;
+        const method = resolveDesktopUiActionClientRpcMethod(input.request.actionId, input.request.input) ?? RPC_METHODS.UI_ACTION_EXECUTE;
+        const result = await this.machineRPC(input.machineId, method, input.request, {
+            answeringClient: input.answeringClient ?? {},
+            signal: input.signal,
+            onResponse: response => {
+                const candidates = SocketRpcAnsweringClientCandidatesV1Schema.safeParse(
+                    response && typeof response === 'object' && 'answeringClients' in response ? response.answeringClients : undefined,
+                );
+                if (candidates.success) answeringClients = candidates.data;
+            },
+        });
+        return { result, ...(answeringClients === undefined ? {} : { answeringClients }) };
     }
 
     send(event: string, data: any) {
@@ -815,6 +1040,56 @@ class ApiSocket {
      */
     getSocketId(): string {
         return this.socket?.id ?? '';
+    }
+
+    /**
+     * Lend this connected Account socket to a scoped caller that names the same Home with the
+     * same bearer, so a page keeps one user-scoped socket per Account and Home. A second one
+     * would receive the Account's whole update stream for nobody. The lent client is pinned to
+     * this socket installation and credential: once either is replaced it reports disconnected
+     * and refuses to emit, so a captured caller can never be retargeted to another Home.
+     */
+    lendScopedSocketClient(target: Readonly<{ serverUrl: string; reachabilityServerUrl?: string; token: string }>): ScopedSocketClient | null {
+        const config = this.config;
+        const socket = this.socket;
+        if (!config || !socket?.connected || config.request || config.isCurrent?.() === false) return null;
+        if (this.socketClientType !== 'user-scoped' || this.currentConnectionState.phase === 'auth_failed') return null;
+        const token = config.token;
+        const endpointKey = createServerUrlComparableKey(config.endpoint);
+        if (!token || token !== target.token || !endpointKey
+            || endpointKey !== createServerUrlComparableKey(target.reachabilityServerUrl ?? target.serverUrl)) return null;
+        const isCurrent = () => this.socket === socket && this.config === config && config.token === token
+            && config.isCurrent?.() !== false;
+        const listeners: Array<readonly [string, (...args: any[]) => void]> = [];
+        let released = false;
+        const requireUsable = () => {
+            if (released || !isCurrent() || !socket.connected) {
+                throw createRpcCallError({ error: 'Socket not connected', errorCode: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE });
+            }
+            return socket;
+        };
+        return {
+            get connected() { return !released && isCurrent() && socket.connected; },
+            emitWithAck: (event, payload) => requireUsable().emitWithAck(event, payload),
+            timeout: (ms) => requireUsable().timeout(ms),
+            emit: (event, payload) => { requireUsable().emit(event, payload); },
+            on: (event, listener) => {
+                if (released) return;
+                socket.on(event, listener);
+                listeners.push([event, listener]);
+            },
+            off: (event, listener) => {
+                socket.off(event, listener);
+                const index = listeners.findIndex(([e, l]) => e === event && l === listener);
+                if (index >= 0) listeners.splice(index, 1);
+            },
+            getSocketId: () => !released && isCurrent() && socket.connected ? socket.id ?? '' : '',
+            // The connection owner keeps the socket; a caller's disconnect only drops its listeners.
+            disconnect: () => {
+                released = true;
+                for (const [event, listener] of listeners.splice(0)) socket.off(event, listener);
+            },
+        };
     }
 
     /**
@@ -940,7 +1215,7 @@ class ApiSocket {
         }
         const socket = this.socket;
         if (!socket || socket.connected === false) {
-            throw new Error('Socket not connected');
+            throw createRpcCallError({ error: 'Socket not connected', errorCode: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE });
         }
         return socket;
     }
@@ -966,20 +1241,32 @@ class ApiSocket {
         }
         const credentials = this.config?.credentials;
         if (!credentials || !this.isPreparedRequestTargetCurrent(target)) return request;
-        const binding = this.getAccountEncryptionObservationBinding(credentials);
-        if (!binding) return request;
-        const isCurrent = () => !signal.aborted && socket.isPreparedRequestTargetCurrent(target)
-            && socket.getAccountEncryptionObservationBinding(credentials) === binding;
-        return bindAccountEncryptionObservation(request, {
-            ...binding,
-            isCurrent,
-            read: async readerSignal => {
-                if (!isCurrent()) throw new StaleServerGenerationError();
-                const identity = await waitForAccountEncryptionObservation(binding.read(readerSignal), signal);
-                if (!isCurrent()) throw new StaleServerGenerationError();
-                return identity;
-            },
-            peek: () => isCurrent() ? binding.peek() : null,
+        // Sync prepares its request during restore, before the Account socket
+        // may have connected. Borrow the observation of this same configuration
+        // when a reader actually asks for it.
+        return bindCurrentAccountEncryptionObservation(request, () => {
+            if (signal.aborted || !socket.isPreparedRequestTargetCurrent(target)) return null;
+            const binding = socket.getAccountEncryptionObservationBinding(credentials);
+            if (!binding) return null;
+            const isCurrent = () => !signal.aborted && socket.isPreparedRequestTargetCurrent(target)
+                && socket.getAccountEncryptionObservationBinding(credentials) === binding;
+            return {
+                ...binding,
+                isCurrent,
+                read: async readerSignal => {
+                    if (!isCurrent()) throw new StaleServerGenerationError();
+                    const identity = await waitForAccountEncryptionObservation(binding.read(readerSignal), signal);
+                    if (!isCurrent()) throw new StaleServerGenerationError();
+                    return identity;
+                },
+                readWitness: async readerSignal => {
+                    if (!isCurrent()) throw new StaleServerGenerationError();
+                    const witness = await waitForAccountEncryptionObservation(binding.readWitness(readerSignal), signal);
+                    if (!isCurrent()) throw new StaleServerGenerationError();
+                    return witness;
+                },
+                peek: () => isCurrent() ? binding.peek() : null,
+            };
         });
     }
 
@@ -1027,12 +1314,15 @@ class ApiSocket {
 
     private isPreparedRequestTargetCurrent(target: PreparedSocketRequestTarget): boolean {
         const config = this.config;
+        // The runtime origin is the lease's current loopback listener, not the target: a
+        // same-generation republication (a native listener restart) moves it in place and
+        // every request below is issued through the moved origin. Pinning it here left a
+        // prepared Sync target refusing every request after the first restart.
         return Boolean(
             config
             && config.endpoint === target.endpoint
             && config.serverId === target.serverId
             && config.generation === target.generation
-            && config.runtimeOrigin === target.runtimeOrigin
             && config.carrier === target.carrier
             && (config.homeCarrier ?? null) === (target.homeCarrier ?? null),
         );
@@ -1373,11 +1663,21 @@ class ApiSocket {
     // Private Methods
     //
 
-    private updateStatus(status: 'disconnected' | 'connecting' | 'connected' | 'error') {
+    private updateStatus(status: ApiSocketStatus) {
+        if (status !== 'connected') clearMachineRpcDirectRouteGrants();
+        // The resume's reconnect attempt continues the pause; only a settled result ends it.
+        if (this.currentStatus === 'paused' && status === 'connecting') return;
         if (this.currentStatus !== status) {
             this.currentStatus = status;
             this.statusListeners.forEach(listener => listener(status));
         }
+    }
+
+    /** The Account socket's credential is still the one its Home holds (a same-Account refresh is). */
+    private isConfiguredCredentialRetained(): boolean {
+        const config = this.config;
+        if (!config || config.request || !config.serverId || !config.credentials) return true;
+        return isHomeCredentialCurrent(config.serverId, { ...config.credentials, token: config.token });
     }
 
     private handleReachabilityStateChange(state: ManagedConnectionState): void {
@@ -1396,6 +1696,7 @@ class ApiSocket {
             return;
         }
 
+        if (!this.isConfiguredCredentialRetained()) return;
         const previousTransport = this.socketTransport;
         try {
             if (this.activeConnectionSupervisor) this.ensureSocketTransport();
@@ -1423,8 +1724,12 @@ class ApiSocket {
                 },
                 onStateChange: (socketState) => {
                     if (this.activeConnectionSupervisor !== supervisor || this.config !== config || config.isCurrent?.() === false) return;
-                    if (socketState.lastErrorMessage) this.setError(new Error(socketState.lastErrorMessage));
-                    if (socketState.phase === 'connecting') this.updateStatus('connecting');
+                    if (socketState.phase !== 'online' && socketState.lastErrorMessage) {
+                        this.setError(new Error(socketState.lastErrorMessage));
+                    }
+                    if (socketState.phase === 'connecting') {
+                        if (!isRetryOfKnownFailure(socketState, this.currentStatus === 'disconnected')) this.updateStatus('connecting');
+                    }
                     else if (socketState.phase === 'online') this.updateStatus('connected');
                     else this.updateStatus(socketState.phase === 'auth_failed' ? 'error' : 'disconnected');
                 },
@@ -1439,72 +1744,188 @@ class ApiSocket {
         });
     }
 
-    private ensureSocketTransport(forceNew = false): void {
-        if (!this.config) return;
-        const snapshot = this.config.request ? { serverId: this.config.serverId ?? this.config.endpoint,
-            serverUrl: this.config.endpoint, generation: this.config.generation ?? 0,
-            carrier: 'https' as const, runtimeOrigin: this.config.endpoint } : getActiveServerSnapshot();
+    private readSocketTransportTarget(config: SyncSocketConfig) {
+        const snapshot = config.request ? { serverId: config.serverId ?? config.endpoint,
+            serverUrl: config.endpoint, generation: config.generation ?? 0,
+            carrier: 'https' as const, runtimeOrigin: config.endpoint } : getActiveServerSnapshot();
         const hasCapturedServerTarget = Boolean(
-            this.config.serverId && this.config.generation !== undefined,
+            config.serverId && config.generation !== undefined,
         );
-        if (!this.config.request && !isServerRuntimeTransportPublished({
-            serverId: this.config.serverId ?? snapshot.serverId,
-            carrier: this.config.carrier ?? (hasCapturedServerTarget ? undefined : snapshot.carrier),
+        const carrier = config.carrier ?? (hasCapturedServerTarget ? undefined : snapshot.carrier);
+        if (!config.request && !isServerRuntimeTransportPublished({
+            serverId: config.serverId ?? snapshot.serverId,
+            carrier,
         })) throw new ServerScopedTransportUnavailableError();
-        const transportEndpoint = this.config.runtimeOrigin
+        const transportEndpoint = config.runtimeOrigin
             || (hasCapturedServerTarget ? null : resolveActiveServerRuntimeOrigin(snapshot))
-            || this.config.endpoint;
+            || config.endpoint;
         // A replaced carrier is a replaced transport even when the endpoint URL
         // is unchanged — which is exactly the browser Iroh case, where the URL is
         // always the canonical Home URL — so it belongs in the identity key.
-        const homeCarrier = 'homeCarrier' in this.config
-            ? this.config.homeCarrier ?? null
-            : this.config.request ? null : getActiveServerHomeCarrier();
-        const socketRole: HappierSocketRole = this.config.socketRole ?? { clientType: 'user-scoped' };
+        const homeCarrier = 'homeCarrier' in config
+            ? config.homeCarrier ?? null
+            : config.request ? null : getActiveServerHomeCarrier();
+        const socketRole: HappierSocketRole = config.socketRole ?? { clientType: 'user-scoped' };
         const roleKey = socketRole.clientType === 'user-scoped'
             ? socketRole.clientType
             : socketRole.clientType === 'session-scoped'
                 ? JSON.stringify([socketRole.clientType, socketRole.sessionId, socketRole.machineId ?? null])
                 : JSON.stringify([socketRole.clientType, socketRole.machineId]);
-        const key = `${transportEndpoint}|${this.config.token}|${homeCarrier?.endpointId ?? ''}|${roleKey}`;
+        const key = `${transportEndpoint}|${config.token}|${homeCarrier?.endpointId ?? ''}|${roleKey}`;
+        return { key, socketRole, transportEndpoint, homeCarrier, carrier, token: config.token };
+    }
+
+    private verifyOnlineAccountSocket(signal?: AbortSignal): boolean {
+        const config = this.config;
+        const incumbent = this.socket;
+        const supervisor = this.activeConnectionSupervisor;
+        const credentials = config?.credentials;
+        if (!config || !credentials || !incumbent?.connected || !supervisor?.verifyOnlineTransport
+            || !this.getAccountEncryptionObservationBinding(credentials) || this.socketClientType !== 'user-scoped') return false;
+        const isCurrent = () => this.config === config && this.socket === incumbent
+            && this.activeConnectionSupervisor === supervisor && config.isCurrent?.() !== false
+            && this.isConfiguredCredentialRetained();
+        const key = this.socketTransportKey;
+        const verify = async (socket: Socket) => { await socket.timeout(SERVER_PEER_LIVENESS_WINDOW_MS).emitWithAck('ping'); };
+        supervisor.verifyOnlineTransport({
+            signal,
+            graceMs: FOREGROUND_SOCKET_VERIFICATION_GRACE_MS,
+            isCurrent: () => {
+                if (!isCurrent()) return false;
+                try { return this.readSocketTransportTarget(config).key === key; }
+                catch { return false; } // The carrier owner withdrew admission while probing.
+            },
+            verifyIncumbent: () => verify(incumbent),
+            createCandidate: () => {
+                const target = this.readSocketTransportTarget(config);
+                console.info('[socket-resume]', { event: 'candidate-dial', graceMs: FOREGROUND_SOCKET_VERIFICATION_GRACE_MS });
+                const candidate = this.createSocketTransport(target);
+                const observation = this.createAccountObservationForSocket(config, target, credentials,
+                    () => this.socket === candidate.socket
+                        ? this.isInstalledAccountSocketCurrent(config, target, candidate.socket)
+                        : isCurrent(), true);
+                // During preparation only the candidate's Account witness may
+                // consume updates. The incumbent retains application delivery.
+                const observeCurrentness = (raw: unknown) => observation.update(raw);
+                candidate.socket.on('update', observeCurrentness);
+                const detachCurrentness = () => { candidate.socket.off('update', observeCurrentness); };
+                return {
+                    transport: candidate.transport,
+                    verify: async (verifySignal) => {
+                        // The server holds packets until credential currentness,
+                        // protected rooms and handlers are installed. This ACK
+                        // fences admission of the candidate's Account snapshot.
+                        observation.connected();
+                        await verify(candidate.socket);
+                        if (verifySignal.aborted) return;
+                        await withTimeout(
+                            observation.binding.readWitness(verifySignal),
+                            SERVER_PEER_LIVENESS_WINDOW_MS,
+                            'Resume Account currentness',
+                        );
+                    },
+                    isReady: () => observation.binding.peek() !== null,
+                    activate: () => {
+                        detachCurrentness();
+                        this.installSocketTransport(config, target, { ...candidate, observation });
+                    },
+                    discard: () => {
+                        detachCurrentness();
+                        observation.dispose();
+                    },
+                };
+            },
+        });
+        return true;
+    }
+
+    private ensureSocketTransport(forceNew = false): void {
+        if (!this.config) return;
+        const target = this.readSocketTransportTarget(this.config);
         // A managed reconnect asks for a new disposable transport after retiring
         // the previous one, even when its captured Session authority is unchanged.
-        if (!forceNew && this.socketTransport && this.socketTransportKey === key && this.socket) {
+        if (!forceNew && this.socketTransport && this.socketTransportKey === target.key && this.socket) {
             return;
         }
+        this.installSocketTransport(this.config, target);
+    }
 
-        for (const detach of this.detachSocketTransportListeners.splice(0)) {
-            detach();
-        }
-        this.accountEncryptionObservation?.dispose('transport-withdrawal');
-        this.accountEncryptionObservation = null;
-        void this.socketTransport?.disconnect({ intentional: true });
-        void this.socketTransport?.destroy();
-        this.socketTransport = null;
-        this.socket = null;
-        this.socketClientType = null;
-
-        const { socket, transport } = createHappierSocket({
+    private createSocketTransport(target: ReturnType<ApiSocket['readSocketTransportTarget']>) {
+        const { transportEndpoint, token, socketRole, carrier, homeCarrier } = target;
+        return createHappierSocket({
             endpoint: transportEndpoint,
             connectTimeoutMs: SERVER_PEER_LIVENESS_WINDOW_MS,
-            token: this.config.token,
+            token,
             ...socketRole,
             clientPurpose: 'sync',
-            authExtras: buildAccountStoredContentCompatibilitySocketAuthV1(
-                CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
-            ),
-            transports: resolveSocketIoTransportsForCarrier(
-                this.config.carrier ?? (hasCapturedServerTarget ? undefined : snapshot.carrier),
-            ),
+            authExtras: {
+                ...buildAccountStoredContentCompatibilitySocketAuthV1(
+                    CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+                ),
+                ...(socketRole.clientType === 'user-scoped' ? {
+                    deviceLabel: resolveLocalDeviceLabel({ deviceName: Constants.deviceName, platform: Platform.OS }),
+                } : {}),
+            },
+            transports: resolveSocketIoTransportsForCarrier(carrier),
             ...(homeCarrier ? { websocketFactory: homeCarrier.createWebSocket } : {}),
         });
+    }
+
+    private isInstalledAccountSocketCurrent(
+        config: SyncSocketConfig, target: ReturnType<ApiSocket['readSocketTransportTarget']>, socket: Socket,
+    ): boolean {
+        return this.socket === socket && this.config === config && config.isCurrent?.() !== false
+            && this.socketTransportKey === target.key
+            && (config.runtimeOrigin || config.endpoint) === target.transportEndpoint
+            && ((config.homeCarrier ?? getActiveServerHomeCarrier())?.endpointId ?? null) === (target.homeCarrier?.endpointId ?? null);
+    }
+
+    private createAccountObservationForSocket(
+        config: SyncSocketConfig,
+        target: ReturnType<ApiSocket['readSocketTransportTarget']>,
+        credentials: AuthCredentials,
+        isCurrent: () => boolean,
+        staged?: true,
+    ) {
+        const { homeCarrier, transportEndpoint } = target;
+        return createSocketAccountEncryptionObservation({
+            credentials,
+            serverId: config.serverId,
+            endpointUrl: config.endpoint,
+            runtimeOrigin: transportEndpoint,
+            homeCarrierEndpointId: homeCarrier?.endpointId ?? null,
+            request: createServerFetchAtEndpoint({ endpointUrl: config.endpoint,
+                credentials, serverId: config.serverId, runtimeOrigin: config.runtimeOrigin,
+                recoverStoredCredentials: true,
+                ...(homeCarrier ? { homeCarrier } : {}),
+            }),
+            isCurrent,
+            staged,
+        });
+    }
+
+    private installSocketTransport(
+        transportConfig: SyncSocketConfig,
+        target: ReturnType<ApiSocket['readSocketTransportTarget']>,
+        candidate?: ReturnType<typeof createHappierSocket> & Readonly<{
+            observation: ReturnType<typeof createSocketAccountEncryptionObservation>;
+        }>,
+    ): void {
+        for (const detach of this.detachSocketTransportListeners.splice(0)) detach();
+        this.accountEncryptionObservation?.dispose('transport-withdrawal', { retainAdmitted: candidate !== undefined });
+        if (!candidate) {
+            void this.socketTransport?.disconnect({ intentional: true });
+            void this.socketTransport?.destroy();
+        }
+        const { socket, transport } = candidate ?? this.createSocketTransport(target);
+        const { key, socketRole } = target;
         this.socket = socket;
         this.socketClientType = socketRole.clientType;
         this.socketTransport = transport;
         this.socketTransportKey = key;
         const accountScoped = socketRole.clientType === 'user-scoped';
         const statusDemandTransport = accountScoped ? registerExternalSessionStatusDemandTransport(
-            this.config.serverId ?? getActiveServerSnapshot().serverId,
+            transportConfig.serverId ?? getActiveServerSnapshot().serverId,
             (event, payload) => {
                 if (socket.connected) {
                     socket.emit(event, payload);
@@ -1512,40 +1933,55 @@ class ApiSocket {
             },
         ) : null;
         const messageContext: SyncSocketMessageContext = Object.freeze({
-            serverId: String(this.config.serverId ?? '').trim() || null,
+            serverId: String(transportConfig.serverId ?? '').trim() || null,
         });
         const machineRequestScope = accountScoped ? this.getMachineRequestScope() : null;
         const detachInboundRequests = this.installSocketEventHandlers(socket, statusDemandTransport?.observeEphemeral ?? (() => {}), messageContext, socketRole, machineRequestScope);
-        const transportConfig = this.config;
         const credentials = transportConfig.credentials;
-        const accountEncryptionObservation = accountScoped && credentials && credentials.token === transportConfig.token
-            ? createSocketAccountEncryptionObservation({
-                credentials,
-                serverId: transportConfig.serverId,
-                endpointUrl: transportConfig.endpoint,
-                runtimeOrigin: transportEndpoint,
-                homeCarrierEndpointId: homeCarrier?.endpointId ?? null,
-                request: createServerFetchAtEndpoint({ endpointUrl: transportConfig.endpoint,
-                    credentials, serverId: transportConfig.serverId, runtimeOrigin: transportConfig.runtimeOrigin,
-                    ...(homeCarrier ? { homeCarrier } : {}),
-                }),
-                isCurrent: () => this.socket === socket && this.config === transportConfig
-                    && transportConfig.token === credentials.token && transportConfig.isCurrent?.() !== false
-                    && this.socketTransportKey === key
-                    && (transportConfig.runtimeOrigin || transportConfig.endpoint) === transportEndpoint
-                    && ((transportConfig.homeCarrier ?? getActiveServerHomeCarrier())?.endpointId ?? null) === (homeCarrier?.endpointId ?? null),
-            }) : null;
+        const accountEncryptionObservation = candidate?.observation
+            ?? (accountScoped && credentials && credentials.token === transportConfig.token
+                ? this.createAccountObservationForSocket(transportConfig, target, credentials,
+                    () => this.isInstalledAccountSocketCurrent(transportConfig, target, socket))
+                : null);
         this.accountEncryptionObservation = accountEncryptionObservation;
         const consumptionServerId = transportConfig.serverId ?? getActiveServerSnapshot().serverId;
+        const onConnected = () => {
+            if (this.socket !== socket || this.config !== transportConfig || transportConfig.isCurrent?.() === false) return;
+            if (candidate) candidate.observation.publish();
+            else if (accountEncryptionObservation) accountEncryptionObservation.connected();
+            else if (accountScoped && this.accountModeRevalidationOnConnect) {
+                invalidateAccountEncryptionModeCache({ serverId: transportConfig.serverId, reason: 'transport-withdrawal' });
+            }
+            this.accountModeRevalidationOnConnect = false;
+            this.clearError();
+            this.updateStatus('connected');
+            if (accountScoped) syncPerformanceTelemetry.recordAppPhase('socket-connected');
+            if (machineRequestScope) clearMachineRequestReachabilityForScope(machineRequestScope);
+            if (accountScoped) notifyExecutionRunActivityReconnect(consumptionServerId);
+            // Reverse-RPC subscriptions belong to the concrete socket.
+            if (accountScoped) {
+                for (const prefixedMethod of this.inboundMachineRpcHandlers.keys()) {
+                    socket.emit(SOCKET_RPC_EVENTS.REGISTER, { method: prefixedMethod });
+                }
+            }
+            statusDemandTransport?.resend();
+            if (this.hasConnectedOnce && (this.pendingReconnectNotification || candidate)) {
+                if (accountScoped) reconnectUiActionAutomationsV1({ serverId: consumptionServerId,
+                    accountId: parseToken(transportConfig.token) });
+                this.reconnectedListeners.forEach((listener) => this.observeSubscriberResult(listener()));
+            }
+            this.hasConnectedOnce = true;
+            this.pendingReconnectNotification = false;
+        };
 
         this.detachSocketTransportListeners = [
             detachInboundRequests,
             // Replacement/backgrounding retires observation of this captured
             // scope even when the transport's disconnect listener is detached.
-            () => { if (machineRequestScope) withdrawMachinePresenceForScope(machineRequestScope); },
+            () => { if (machineRequestScope && !this.visibilityPauseOnDetach) withdrawMachinePresenceForScope(machineRequestScope); },
             ...(accountScoped ? [attachManagedSessionHumanPresenceSocket({
-                serverId: this.config.serverId ?? getActiveServerSnapshot().serverId,
-                token: this.config.token, socket, transport,
+                serverId: consumptionServerId,
+                token: transportConfig.token, socket, transport,
             })] : []),
             ...(accountScoped ? [attachManagedSessionConsumptionSocket({
                 serverId: consumptionServerId,
@@ -1556,32 +1992,16 @@ class ApiSocket {
                     for (const listener of this.sessionConsumptionAdmittedListeners) listener(event);
                 },
             })] : []),
-            transport.onConnected(() => {
-                if (this.socket !== socket || this.config !== transportConfig || transportConfig?.isCurrent?.() === false) return;
-                accountEncryptionObservation?.connected();
-                this.clearError();
-                this.updateStatus('connected');
-                if (machineRequestScope) clearMachineRequestReachabilityForScope(machineRequestScope);
-                if (accountScoped) notifyExecutionRunActivityReconnect(transportConfig.serverId ?? getActiveServerSnapshot().serverId);
-                // Reconnect-safe: re-join every inbound reverse-RPC room on each (re)connect so a
-                // dropped socket does not silently stop answering daemon reverse calls.
-                if (accountScoped) {
-                    for (const prefixedMethod of this.inboundMachineRpcHandlers.keys()) {
-                        socket.emit(SOCKET_RPC_EVENTS.REGISTER, { method: prefixedMethod });
-                    }
-                }
-                statusDemandTransport?.resend();
-                if (this.hasConnectedOnce && this.pendingReconnectNotification) {
-                    this.reconnectedListeners.forEach((listener) => listener());
-                }
-                this.hasConnectedOnce = true;
-                this.pendingReconnectNotification = false;
-            }),
+            transport.onConnected(onConnected),
             transport.onDisconnected((event: TransportDisconnectEvent) => {
                 if (this.socket !== socket || this.config !== transportConfig || transportConfig?.isCurrent?.() === false) return;
-                if (machineRequestScope) withdrawMachinePresenceForScope(machineRequestScope);
-                if (accountEncryptionObservation) accountEncryptionObservation.disconnected();
-                else if (accountScoped) invalidateAccountEncryptionModeCache({ serverId: transportConfig.serverId, reason: 'transport-withdrawal' });
+                const visibilityPause = this.visibilityPauseOnDetach || this.pausedSockets.has(transport);
+                if (machineRequestScope && !visibilityPause) withdrawMachinePresenceForScope(machineRequestScope);
+                // A paused transport keeps the admitted Account mode; the next transport's connected() revalidates it.
+                if (!visibilityPause) {
+                    if (accountEncryptionObservation) accountEncryptionObservation.disconnected();
+                    else if (accountScoped) invalidateAccountEncryptionModeCache({ serverId: transportConfig.serverId, reason: 'transport-withdrawal' });
+                }
                 if (!event.intentional && event.reason === 'io server disconnect' && transportConfig?.request) {
                     // Revocation and expiry are server-forced disconnects, not transient transport loss.
                     const supervisor = this.scopedConnectionSupervisor;
@@ -1592,22 +2012,16 @@ class ApiSocket {
                     }
                     return;
                 }
-                this.updateStatus('disconnected');
+                // The paused socket's own close notification is the pause, already published.
+                if (!visibilityPause || this.currentStatus !== 'paused') this.updateStatus('disconnected');
                 if (event.intentional) {
                     return;
                 }
                 this.pendingReconnectNotification = true;
             }),
-            transport.onError((error: unknown) => {
-                if (this.socket !== socket || this.config !== transportConfig || transportConfig?.isCurrent?.() === false) return;
-                if (machineRequestScope) withdrawMachinePresenceForScope(machineRequestScope);
-                if (accountEncryptionObservation) accountEncryptionObservation.disconnected();
-                else if (accountScoped) invalidateAccountEncryptionModeCache({ serverId: transportConfig.serverId, reason: 'transport-withdrawal' });
-                this.setError(error instanceof Error ? error : new Error(String(error)));
-                this.updateStatus('error');
-            }),
             () => statusDemandTransport?.dispose(),
         ];
+        if (candidate) onConnected();
     }
 
     private installSocketEventHandlers(
@@ -1623,7 +2037,7 @@ class ApiSocket {
             emit: (wire) => socket.emit(MACHINE_LIVE_STREAM_SOCKET_EVENT, wire),
             deliver: (decoded) => {
                 for (const handler of Array.from(this.messageHandlers.get(MACHINE_LIVE_STREAM_SOCKET_EVENT) ?? [])) {
-                    handler(decoded, messageContext);
+                    this.observeSubscriberResult(handler(decoded, messageContext));
                 }
             },
             isCurrent: () => this.socket === socket && this.config === installedConfig && installedConfig?.isCurrent?.() !== false,
@@ -1640,44 +2054,13 @@ class ApiSocket {
                         && readMachineStorageModeFromLocalState(machineId) === initialMode };
                 const serverId = resolveServerProfileScopeIdForIdentifier(installedConfig.serverId ?? getActiveServerSnapshot().serverId);
                 const machine = storage.getState().machines[machineId];
-                const samePublishedKey = () => {
-                    const current = storage.getState().machines[machineId];
-                    return (machine?.dataEncryptionKey === undefined || current?.dataEncryptionKey === machine.dataEncryptionKey)
-                        && (machine?.keyBasis?.dataEncryptionKey === undefined || current?.keyBasis?.dataEncryptionKey === machine.keyBasis.dataEncryptionKey);
-                };
-                const hydrationPending = () => {
-                    const state = storage.getState();
-                    const current = state.machines[machineId];
-                    if (state.machineListStatusByServerId[serverId] !== 'loading' || !samePublishedKey()
-                        || (current?.access && current.access.accessState !== 'ready')
-                        || (current?.availability?.kind === 'locked' && current.availability.reason !== 'encryption_material_unavailable')) return false;
-                    const mode = readMachineStorageModeFromLocalState(machineId);
-                    return mode === null || (mode === 'e2ee' && !encryption?.getMachineEncryption(machineId));
-                };
+                const samePublishedKey = () => isSameMachinePublishedKey(machine, storage.getState().machines[machineId]);
                 // A display shell can still carry its pre-hydration missing-material lock, or a
                 // retained availability fact without this process's cipher. Await the canonical
                 // list read before admitting content; settled locks and missing keys fail closed.
-                if (encryption && hydrationPending()) {
-                    await new Promise<void>((resolve, reject) => {
-                        let unsubscribe = () => {};
-                        const finish = () => {
-                            unsubscribe();
-                            liveStreamLifetime.signal.removeEventListener('abort', check);
-                        };
-                        const check = () => {
-                            if (liveStreamLifetime.signal.aborted) {
-                                finish();
-                                reject(new MachineLiveStreamPayloadErrorV1('stream_transport_unavailable'));
-                                return;
-                            }
-                            if (hydrationPending()) return;
-                            finish();
-                            resolve();
-                        };
-                        unsubscribe = storage.subscribe(check);
-                        liveStreamLifetime.signal.addEventListener('abort', check, { once: true });
-                        check();
-                    });
+                if (encryption) {
+                    await awaitMachineListHydration({ machineId, serverId, machine, encryption, signal: liveStreamLifetime.signal })
+                        .catch(() => { throw new MachineLiveStreamPayloadErrorV1('stream_transport_unavailable'); });
                 }
                 if (liveStreamLifetime.signal.aborted || this.socket !== socket || this.config !== installedConfig
                     || this.encryption !== encryption || installedConfig.isCurrent?.() === false) {
@@ -1703,6 +2086,7 @@ class ApiSocket {
                     machineId, targetServerId: serverId, targetServerUrl: installedConfig.endpoint,
                     targetAccountId: parseToken(installedConfig.token), token: installedConfig.token,
                     credentials, encryption, runtimeOrigin: installedConfig.runtimeOrigin,
+                    accountEncryptionObservation: this.getAccountEncryptionObservationBinding(credentials) ?? undefined,
                     homeCarrier: installedConfig.homeCarrier ?? undefined,
                     ...(!installedConfig.request && installedConfig.credentials && installedConfig.serverId
                         && typeof installedConfig.generation === 'number' ? {
@@ -1723,7 +2107,12 @@ class ApiSocket {
                 if (request.socket === socket) controller.abort('rpc-target-disconnected');
             }
         };
-        socket.on?.('server:restarting', (payload: unknown) => {
+        const detachHandlers: Array<() => void> = [];
+        const listen = <Args extends unknown[]>(event: string, handler: (...args: Args) => void) => {
+            socket.on(event, handler);
+            detachHandlers.push(() => { socket.off(event, handler); });
+        };
+        listen('server:restarting', (payload: unknown) => {
             const config = this.config;
             if (!config || this.socket !== socket || config !== installedConfig || config.isCurrent?.() === false) return;
             if (config.request) {
@@ -1736,8 +2125,8 @@ class ApiSocket {
             reportServerRestarting(config.endpoint, readPlannedRestartRetryAfterMs(payload), config.token);
         });
         if (socketRole.clientType === 'user-scoped') {
-            socket.on('disconnect', abortInboundRequests);
-            socket.on(SOCKET_RPC_EVENTS.CANCEL, (payload: unknown) => {
+            listen('disconnect', abortInboundRequests);
+            listen(SOCKET_RPC_EVENTS.CANCEL, (payload: unknown) => {
                 if (this.socket !== socket || this.config !== installedConfig) return;
                 const parsed = SocketRpcCancellationPayloadSchema.safeParse(payload);
                 if (!parsed.success) return;
@@ -1745,7 +2134,7 @@ class ApiSocket {
                     if (request.socket === socket && request.requestId === parsed.data.requestId) controller.abort('rpc-caller-canceled');
                 }
             });
-            socket.on(
+            listen(
                 SOCKET_RPC_EVENTS.REQUEST,
                 async (
                     data: Readonly<{ method?: unknown; params?: unknown; requestId?: unknown }>,
@@ -1761,7 +2150,17 @@ class ApiSocket {
                         method: typeof data.method === 'string' ? data.method : '',
                         ...(requestId.success ? { requestId: requestId.data } : {}),
                     });
-                    try { callback(await this.handleInboundMachineRpcRequest(data, { signal: controller.signal })); }
+                    try {
+                        const accepted: { effect?: () => Promise<void> } = {};
+                        const response = await this.handleInboundMachineRpcRequest(data, {
+                            signal: controller.signal,
+                            afterResponse: effect => { accepted.effect = effect; },
+                        });
+                        callback(response);
+                        if (this.socket === socket && !controller.signal.aborted && accepted.effect) {
+                            fireAndForget(accepted.effect(), { tag: 'apiSocket.afterInboundMachineRpcResponse' });
+                        }
+                    }
                     finally {
                         const request = this.activeInboundMachineRpcRequests.get(controller);
                         this.activeInboundMachineRpcRequests.delete(controller);
@@ -1770,15 +2169,26 @@ class ApiSocket {
                 },
             );
         }
-        socket.onAny((event, data) => {
+        const onApplicationMessage = (event: string, data: unknown) => {
             if (this.socket !== socket || this.config !== installedConfig || installedConfig?.isCurrent?.() === false) return;
-            if (event === 'update') this.accountEncryptionObservation?.update(data);
+            if (event === 'update') {
+                this.accountEncryptionObservation?.update(data);
+                if (socketRole.clientType === 'user-scoped' && installedConfig) {
+                    let accountId: string | undefined;
+                    try { accountId = parseToken(installedConfig.token); } catch { /* No Account binding. */ }
+                    if (accountId && messageContext.serverId) applyUiActionAutomationUpdateV1({
+                        serverId: messageContext.serverId, accountId, body: readRecord(data).body,
+                    });
+                }
+            }
             if (event === MACHINE_LIVE_STREAM_SOCKET_EVENT) {
                 liveStreamTransport.receive(data);
                 return;
             }
             if (event === 'ephemeral') {
-                if (machineRequestScope) {
+                // Only a machine-activity ephemeral can heal Machine reachability; stream and activity
+                // ephemerals arrive per token/heartbeat and are parsed by their own consumers.
+                if (machineRequestScope && (data as { type?: unknown } | null)?.type === 'machine-activity') {
                     const update = EphemeralUpdateSchema.safeParse(data);
                     if (update.success && update.data.type === 'machine-activity'
                         && update.data.active === true && update.data.reconnected === true) {
@@ -1796,12 +2206,15 @@ class ApiSocket {
                         return;
                     }
                     for (const handler of Array.from(handlers)) {
-                        handler(data, messageContext);
+                        this.observeSubscriberResult(handler(data, messageContext));
                     }
                 },
             );
-        });
+        };
+        socket.onAny(onApplicationMessage);
         return () => {
+            socket.offAny(onApplicationMessage);
+            for (const detach of detachHandlers) detach();
             liveStreamLifetime.abort();
             abortInboundRequests();
         };
@@ -1818,7 +2231,7 @@ class ApiSocket {
      */
     private async handleInboundMachineRpcRequest(
         request: Readonly<{ method?: unknown; params?: unknown }>,
-        context?: Readonly<{ signal: AbortSignal }>,
+        context?: InboundMachineRpcContext,
     ): Promise<unknown> {
         const method = typeof request?.method === 'string' ? request.method : '';
         const separatorIndex = method.indexOf(':');
@@ -1876,12 +2289,21 @@ class ApiSocket {
             if (this.inboundMachineRpcHandlers.get(method) !== handler) {
                 return await respond({ error: RPC_ERROR_MESSAGES.METHOD_NOT_FOUND, errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND });
             }
-            const result = await handler(decryptedParams, context);
-            return await respond(result);
+            const accepted: { effect?: () => Promise<void> } = {};
+            const result = await handler(decryptedParams, context?.afterResponse
+                ? { signal: context.signal, afterResponse: effect => { accepted.effect = effect; } }
+                : context);
+            const response = await respond(result);
+            if (accepted.effect) context?.afterResponse?.(accepted.effect);
+            return response;
         } catch (error) {
+            const forwardedCause = ActionFailureCauseV1Schema.safeParse(
+                error && typeof error === 'object' && 'failureCause' in error ? error.failureCause : undefined,
+            );
             const response = {
-                error: error instanceof Error ? error.message : 'Unknown error',
+                error: redactBugReportSensitiveText(error instanceof Error ? error.message : 'Unknown error'),
                 ...(readRpcErrorCode(error) ? { errorCode: readRpcErrorCode(error) } : {}),
+                failureCause: forwardedCause.success ? forwardedCause.data : projectActionFailureCauseV1(error, 'rpc.handler'),
             };
             return await respond(response);
         }
@@ -1894,7 +2316,7 @@ class ApiSocket {
         }
         switch (state.phase) {
             case 'connecting':
-                this.updateStatus('connecting');
+                if (!isRetryOfKnownFailure(state, this.currentStatus === 'disconnected')) this.updateStatus('connecting');
                 return;
             case 'auth_failed':
                 if (this.socketClientType === 'user-scoped') {
@@ -1909,14 +2331,26 @@ class ApiSocket {
                     this.updateStatus('connecting');
                 }
                 return;
-            case 'offline':
             case 'idle':
             case 'shutting_down':
+                // Our own stopped or not-yet-started supervision, not a server observation: a pause stays paused.
+                if (this.currentStatus !== 'paused') this.updateStatus('disconnected');
+                return;
+            case 'offline':
                 this.updateStatus('disconnected');
                 return;
             default:
                 this.updateStatus('disconnected');
         }
+    }
+
+    private observeSubscriberResult(result: void | Promise<unknown>): void {
+        if (!result) return;
+        // Preserve typed refusals on the existing error channel. Unexpected failures
+        // are published there too, so settling a subscriber never hides its failure.
+        void result.catch((error: unknown) => {
+            this.setError(error instanceof Error ? error : new Error(String(error)));
+        });
     }
 
     private clearError() {

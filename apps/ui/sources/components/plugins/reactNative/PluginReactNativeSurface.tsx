@@ -30,6 +30,9 @@ import {
     type PluginReactNativeModuleRegistryWriteFence,
 } from './moduleRegistry';
 import { PluginReactNativeUnavailable } from './PluginReactNativeUnavailable';
+import { t } from '@/text';
+import { useIsWidgetFrameBody } from '@/components/widgets/frame/widgetFrameBody';
+import { WidgetFrameLoadingBody } from '@/components/widgets/frame/WidgetFrameLoadingBody';
 import type { SurfaceStateAction } from '@/components/ui/surfaces/SurfaceStateCard';
 import {
     PluginSurfaceFallback,
@@ -49,12 +52,11 @@ import {
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import {
     createPluginReactNativeWatchdog,
+    type PluginReactNativeLocalFailure,
     type PluginReactNativeWatchdog,
 } from './watchdog';
 import { PLUGIN_UI_PRIVATE_SURFACE_ENTRY_PROVIDER_KEY } from '@/components/plugins/pluginUiPrivateCarrierKeys';
 import { useWidgetFrameResourceStoreActivity } from '@/components/widgets/frame/widgetFrameResourceActivity';
-
-type PluginReactNativeLocalFailure = 'render_error' | 'invalid_surface_module' | 'load_error';
 
 /**
  * Cooperative host-private carrier bindings for the bundled `defineUiSurface`
@@ -117,6 +119,8 @@ type PluginReactNativeSurfaceProps = Readonly<{
     decision: PluginReactNativeCompatibilityDecision;
     module?: PluginReactNativeSurfaceModule | null;
     load?: (signal: AbortSignal) => PluginReactNativeSurfaceModule | Promise<PluginReactNativeSurfaceModule>;
+    /** The host is still resolving the source of this renderer's loader. */
+    loaderPending?: boolean;
     loadPolicy?: PluginReactNativeLoaderPolicyInput;
     cacheKey?: string;
     renderContext: RenderContext;
@@ -124,6 +128,8 @@ type PluginReactNativeSurfaceProps = Readonly<{
     interactionEnabled?: boolean;
     /** Layout/route presentation eligibility; distinct from availability. */
     focusEligible?: boolean;
+    /** An embedded `content` mount is sized by what it draws instead of taking the owner's free space. */
+    embeddedPresentation?: 'content' | 'fill';
     /**
      * Exact host-admitted bytes identity. It is stamped only on the enabled
      * boundary below, after the verified loader has produced a renderable
@@ -137,14 +143,10 @@ type PluginReactNativeSurfaceProps = Readonly<{
         machineId?: string | null;
         serverId?: string | null;
     }>;
-    /** Targeted caller fallback, consumed only for a contributor render crash. */
+    /** Targeted caller crash fallback; a nonempty fallback also reserves the embedded slot while loading. */
     targetedFallback?: React.ReactNode;
-    /**
-     * A caller that owns the chrome (a Composer chip's own icon and label) draws this in place of
-     * every host state card. Each card carries an action button, which would nest a button in
-     * the caller's pressable. The loading placeholder is not a card and stays.
-     */
-    stateFallback?: React.ReactNode;
+    /** Compact control states carry cause copy without nested recovery buttons. */
+    statePresentation?: 'control';
     onCrash?: (surfaceId: string, error: Error) => void;
     watchdog?: PluginReactNativeWatchdog;
     /** Existing route-owned recovery callback for settings/update/enable actions. */
@@ -161,6 +163,10 @@ type PendingPluginReactNativeModuleState = LoadedPluginReactNativeModuleState & 
     writeFence: PluginReactNativeModuleRegistryWriteFence | null;
 }>;
 
+function isEphemeralInputMount(mount: PluginReactNativeSurfaceProps['renderContext']['surface']['mount']): boolean {
+    return mount.kind === 'embedded' && mount.role === 'ephemeralInput';
+}
+
 const loadedModuleRegistry = getInstalledPluginReactNativeModuleRegistry();
 let nextPluginReactNativeMountOwnerId = 0;
 const defaultWatchdog = createPluginReactNativeWatchdog();
@@ -168,6 +174,13 @@ const defaultWatchdog = createPluginReactNativeWatchdog();
 const resetFeedbackStyles = StyleSheet.create({
     surface: {
         flex: 1,
+        minWidth: 0,
+        minHeight: 0,
+        position: 'relative',
+    },
+    // As the targeted root: content-sized under a scroller, it grows into a bounded region (QB-55/81).
+    contentSurface: {
+        flexGrow: 1,
         minWidth: 0,
         minHeight: 0,
         position: 'relative',
@@ -280,16 +293,21 @@ function withCurrentPresentation(
     return { ...retained, surface: { ...retained.surface, ...facts } };
 }
 
+/** `onReady` promotes a pending module from the tree that rendered it, after its first commit. */
 function PluginReactNativeSurfaceRenderer({
     module,
     renderContext,
     privateHostBindings,
-}: PluginReactNativeSurfaceRendererProps): React.ReactElement | null {
+    onReady,
+}: PluginReactNativeSurfaceRendererProps & Readonly<{ onReady?: () => void }>): React.ReactElement | null {
     const element = React.useMemo(
         () => module.renderSurface(renderContext),
         [module, renderContext],
     );
     const bindings = useNativeResourceHostBindings(privateHostBindings, renderContext, element);
+    React.useLayoutEffect(() => {
+        onReady?.();
+    }, [onReady]);
     return React.useMemo(
         () => installPluginUiPrivateHostBindings(element, bindings),
         [element, bindings],
@@ -324,15 +342,6 @@ function useNativeResourceHostBindings(
     const resourceStore = useWidgetFrameResourceStoreActivity(bindings?.resourceStore ?? fallback);
     return React.useMemo(() => resourceStore && resourceStore !== bindings?.resourceStore
         ? { ...bindings, resourceStore } : bindings, [bindings, resourceStore]);
-}
-
-function PluginReactNativeCandidateRenderer(props: PluginReactNativeSurfaceRendererProps & Readonly<{
-    onReady: () => void;
-}>): React.ReactElement | null {
-    const element = props.module.renderSurface(props.renderContext);
-    const bindings = useNativeResourceHostBindings(props.privateHostBindings, props.renderContext, element);
-    React.useLayoutEffect(props.onReady, [props.onReady]);
-    return installPluginUiPrivateHostBindings(element, bindings);
 }
 
 /**
@@ -382,9 +391,9 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
     const retainedModule = loadedModuleState.cacheKey !== props.cacheKey
         ? loadedModuleState.module
         : null;
-    const [loadFailed, setLoadFailed] = React.useState(false);
+    const [localFailure, setLocalFailure] = React.useState<readonly string[] | null>(null);
+    const loadFailed = localFailure !== null;
     const [targetedFallbackMountAttemptId, setTargetedFallbackMountAttemptId] = React.useState<string | null>(null);
-    const [loadFailureDiagnostics, setLoadFailureDiagnostics] = React.useState<readonly string[]>([]);
     const [retryGeneration, setRetryGeneration] = React.useState(0);
     const [retrying, setRetrying] = React.useState(false);
     const loadPolicy = props.load && !props.loadPolicy
@@ -422,9 +431,8 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
     ]);
     const resetMountAttemptIdRef = React.useRef(mountAttemptId);
     const resetMountSignalRef = React.useRef(props.renderContext.signal);
-    const pendingQuarantine = artifactDigest
-        ? watchdog.isContained({ artifactDigest })
-        : false;
+    const quarantinedFailure = artifactDigest ? watchdog.readFailure({ artifactDigest }) : null;
+    const pendingQuarantine = quarantinedFailure !== null;
 
     React.useLayoutEffect(() => {
         const changedMountAttempt = resetMountAttemptIdRef.current !== mountAttemptId
@@ -432,9 +440,8 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
         resetMountAttemptIdRef.current = mountAttemptId;
         resetMountSignalRef.current = props.renderContext.signal;
         if (changedMountAttempt) {
-            setLoadFailed(false);
+            setLocalFailure(null);
             setTargetedFallbackMountAttemptId(null);
-            setLoadFailureDiagnostics([]);
         }
     }, [mountAttemptId, props.renderContext.signal]);
 
@@ -447,6 +454,7 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
     const recordLocalFailure = React.useCallback((
         failure: PluginReactNativeLocalFailure,
         error?: unknown,
+        diagnostics: readonly string[] = [],
     ) => {
         logPluginSurfaceDiagnostic(
             {
@@ -459,8 +467,9 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
                 error: readPluginSurfaceDiagnosticError(error),
             },
         );
+        setLocalFailure([...diagnostics, failure]);
         if (artifactDigest) {
-            watchdog.recordFailure({ artifactDigest });
+            watchdog.recordFailure({ artifactDigest, failure });
         }
     }, [
         artifactDigest,
@@ -499,8 +508,7 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
             .then(() => !signal.aborted ? load?.(signal) : undefined)
             .then((nextModule) => {
                 if (!cancelled && !signal.aborted && isPluginReactNativeSurfaceModule(nextModule)) {
-                    setLoadFailureDiagnostics([]);
-                    setLoadFailed(false);
+                    setLocalFailure(null);
                     setPendingModuleState({
                         cacheKey: props.cacheKey,
                         module: nextModule,
@@ -509,16 +517,12 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
                     setRetrying(false);
                 } else if (!cancelled && !signal.aborted) {
                     recordLocalFailure('invalid_surface_module');
-                    setLoadFailureDiagnostics(['invalid_surface_module']);
-                    setLoadFailed(true);
                     setRetrying(false);
                 }
             })
             .catch((error: unknown) => {
                 if (!cancelled && !signal.aborted) {
-                    recordLocalFailure('load_error', error);
-                    setLoadFailureDiagnostics(readLoaderErrorDiagnostics(error));
-                    setLoadFailed(true);
+                    recordLocalFailure('load_error', error, readLoaderErrorDiagnostics(error));
                     setRetrying(false);
                 }
             });
@@ -547,8 +551,7 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
             ? { cacheKey: props.cacheKey, module: null }
             : current);
         setPendingModuleState(null);
-        setLoadFailureDiagnostics([]);
-        setLoadFailed(false);
+        setLocalFailure(null);
         setRetrying(true);
         setRetryGeneration((generation) => generation + 1);
     }, [
@@ -569,7 +572,6 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
         if (props.targetedFallback !== undefined) {
             setTargetedFallbackMountAttemptId(mountAttemptId);
         }
-        setLoadFailed(true);
         setRetrying(false);
         props.onCrash?.(surfaceId, error);
     }, [mountAttemptId, props.onCrash, props.targetedFallback, recordLocalFailure]);
@@ -586,8 +588,7 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
         }
         setLoadedModuleState({ cacheKey: pending.cacheKey, module: pending.module });
         setPendingModuleState(null);
-        setLoadFailureDiagnostics([]);
-        setLoadFailed(false);
+        setLocalFailure(null);
         setRetrying(false);
     }, [pendingModuleState, props.cacheKey]);
     const failPendingModule = React.useCallback((surfaceId: string, error: Error) => {
@@ -606,10 +607,7 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
     const lastInteractiveRenderStateRef = React.useRef<Readonly<{
         renderContext: RenderContext;
         privateHostBindings?: PluginReactNativeSurfacePrivateHostBindings;
-    }>>({
-        renderContext: currentRenderContext,
-        privateHostBindings: props.privateHostBindings,
-    });
+    }> | null>(null);
     React.useLayoutEffect(() => {
         if (interactionEnabled) {
             lastInteractiveRenderStateRef.current = Object.freeze({
@@ -620,7 +618,10 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
             });
         }
     }, [currentRenderContext, interactionEnabled, props.privateHostBindings]);
-    const renderState = interactionEnabled
+    // A new mount has no interactive generation to retain yet. Follow its
+    // commit-bound shared scope while revalidation is still pending, so a
+    // reopened surface can present the rows that scope already owns.
+    const renderState = interactionEnabled || lastInteractiveRenderStateRef.current === null
         ? { renderContext: currentRenderContext, privateHostBindings: props.privateHostBindings }
         : lastInteractiveRenderStateRef.current;
     const retainedRenderContext = renderState.renderContext;
@@ -669,14 +670,12 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
         // This is only the targeted render-failure latch. Loader and daemon
         // fault state retain their existing owner/currentness rules.
         setTargetedFallbackMountAttemptId(null);
-        setLoadFailed(false);
-        setLoadFailureDiagnostics([]);
+        setLocalFailure(null);
         setRetrying(false);
     }, [launchInputResetKey, mountAttemptId, targetedFallbackMountAttemptId]);
 
     const unavailableDiagnostics = Object.freeze([
-        ...loadFailureDiagnostics,
-        ...(pendingQuarantine ? ['local_artifact_failure'] : []),
+        ...(localFailure ?? (quarantinedFailure ? [quarantinedFailure] : [])),
         ...props.decision.diagnostics,
         ...loadPolicy.diagnostics,
         ...(canonicalRenderContextDiagnostic ? [canonicalRenderContextDiagnostic] : []),
@@ -686,6 +685,14 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
         && (Boolean(props.load) || isPluginReactNativeSurfaceModule(props.module));
     const shouldOfferRetry = canRetryCurrentArtifact
         && (loadFailed || pendingQuarantine);
+    const previousInteractionEnabled = React.useRef(interactionEnabled);
+    React.useEffect(() => {
+        const reconnected = !previousInteractionEnabled.current && interactionEnabled;
+        previousInteractionEnabled.current = interactionEnabled;
+        if (reconnected && shouldOfferRetry) handleRetry();
+    }, [handleRetry, interactionEnabled, shouldOfferRetry]);
+    // Inside a widget card the first load draws the frame's rows (see the initial-load branch below).
+    const widgetFrameBody = useIsWidgetFrameBody();
     const animationEnabled = props.renderContext.surface.reducedMotion !== true;
     // Content settles in with one calm opacity fade the first time this mount
     // has something to draw, so the loading placeholder never hard-cuts to the
@@ -696,7 +703,7 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
     const contentReveal = useSharedValue(animationEnabled ? 0 : 1);
     React.useEffect(() => {
         if (!hasRenderableModule) return;
-        if (!animationEnabled) {
+        if (!animationEnabled || presentationActive === false) {
             cancelAnimation(contentReveal);
             contentReveal.value = 1;
             return;
@@ -705,7 +712,8 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
             duration: reanimatedMotionTokens.durationMs.base,
             easing: reanimatedMotionTokens.easing.standard,
         });
-    }, [animationEnabled, contentReveal, hasRenderableModule]);
+        return () => cancelAnimation(contentReveal);
+    }, [animationEnabled, contentReveal, hasRenderableModule, presentationActive]);
     const contentRevealStyle = useAnimatedStyle(() => ({ opacity: contentReveal.value }));
     const hasCurrentTargetedFallback = props.targetedFallback !== undefined
         && targetedFallbackMountAttemptId === mountAttemptId;
@@ -718,7 +726,7 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
                 fallback={null}
                 onCrash={failPendingModule}
             >
-                <PluginReactNativeCandidateRenderer
+                <PluginReactNativeSurfaceRenderer
                     module={pendingModule}
                     renderContext={renderContext}
                     privateHostBindings={privateHostBindings}
@@ -727,10 +735,19 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
             </PluginUiBoundary>
         </View>
     ) : null;
+    // The hidden probe protects an incumbent tree from a replacement that
+    // cannot render. With no incumbent, the pending module renders in the
+    // visible tree and promotes there, so its author tree mounts once.
+    const incumbentModule = isPluginReactNativeSurfaceModule(props.module)
+        ? props.module
+        : cachedModule ?? retainedModule;
+    const promotesInPlace = incumbentModule === null && pendingModule !== null;
+    const replacementProbe = promotesInPlace ? null : candidateProbe;
 
     if (canonicalRenderContextDiagnostic) {
-        return props.stateFallback !== undefined ? <>{props.stateFallback}</> : (
+        return (
             <PluginReactNativeUnavailable
+                statePresentation={props.statePresentation}
                 diagnostics={unavailableDiagnostics}
                 recoveryAction={props.recoveryAction}
                 subjectName={props.subjectName}
@@ -748,8 +765,8 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
     ) {
         return (
             <>
-            {props.stateFallback !== undefined ? props.stateFallback : (
-                <PluginReactNativeUnavailable
+            <PluginReactNativeUnavailable
+                    statePresentation={props.statePresentation}
                     diagnostics={unavailableDiagnostics}
                     onRetry={shouldOfferRetry ? handleRetry : undefined}
                     retrying={retrying}
@@ -757,27 +774,35 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
                     recoveryAction={props.recoveryAction}
                     subjectName={props.subjectName}
                     offline={props.interactionEnabled === false}
-                />
-            )}
+            />
             {candidateProbe}
             </>
         );
     }
 
-    const module = isPluginReactNativeSurfaceModule(props.module)
-        ? props.module
-        : cachedModule ?? retainedModule;
+    const module = incumbentModule ?? pendingModule;
     if (!module) {
-        // The first load (or a candidate still proving itself) is not a failure:
-        // show the destination-shaped placeholder, not an "unavailable" card. A
-        // user-pressed retry keeps its acknowledgement on the card it came from.
-        const initialLoadInFlight = !retrying && (Boolean(props.load) || pendingModule !== null);
+        // The first load is not a failure: show the destination-shaped
+        // placeholder, not an "unavailable" card. A user-pressed retry keeps
+        // its acknowledgement on the card it came from. The host owns loader
+        // readiness. Machine readiness describes a different phase.
+        const initialLoadInFlight = !retrying && (props.loaderPending === true || hasLoader);
         return (
             <>
             {initialLoadInFlight ? (
-                <PluginSurfaceFallback testID="plugin-rn-ui-loading" state="loading" />
-            ) : props.stateFallback !== undefined ? props.stateFallback : (
+                // Optional content stays quiet until it can render. A caller with a fallback reserves a visible
+                // slot, so keep that slot visible while loading too. Composer-owned chrome keeps its placeholder.
+                // A widget's body is the card's content, not optional chrome: it takes the frame's one first-load look,
+                // so a card never stands empty while its view arrives (owner 2026-11-11, OWNER-1330-COAT 01).
+                // An ephemeral input (an Action field's picker) is its modal's whole body, so it keeps the placeholder too.
+                widgetFrameBody ? <WidgetFrameLoadingBody testID="plugin-rn-ui-loading" accessibilityLabel={t('common.loading')} />
+                : props.embeddedPresentation === 'content' && props.targetedFallback == null
+                    && !isEphemeralInputMount(props.renderContext.surface.mount)
+                    ? null
+                    : <PluginSurfaceFallback testID="plugin-rn-ui-loading" state="loading" />
+            ) : (
                 <PluginReactNativeUnavailable
+                    statePresentation={props.statePresentation}
                     diagnostics={unavailableDiagnostics}
                     retrying={retrying}
                     animationEnabled={animationEnabled}
@@ -786,7 +811,6 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
                     offline={props.interactionEnabled === false}
                 />
             )}
-            {candidateProbe}
             </>
         );
     }
@@ -799,6 +823,7 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
             mountInstanceKey={props.mountInstanceKey}
             fallback={props.targetedFallback === undefined ? (
                 <PluginReactNativeUnavailable
+                    statePresentation={props.statePresentation}
                     diagnostics={unavailableDiagnostics}
                     onRetry={shouldOfferRetry ? handleRetry : undefined}
                     retrying={retrying}
@@ -807,7 +832,7 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
                     subjectName={props.subjectName}
                 />
             ) : props.targetedFallback}
-            onCrash={handleCrash}
+            onCrash={promotesInPlace ? failPendingModule : handleCrash}
         >
             <PluginSurfaceInteractionBoundary
                 surfaceId={props.surfaceId}
@@ -817,17 +842,18 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
                 focusEligible={props.focusEligible}
                 loadedRuntimeIdentity={props.loadedRuntimeIdentity}
             >
-                <Animated.View style={[resetFeedbackStyles.surface, contentRevealStyle]}>
+                <Animated.View style={[props.embeddedPresentation === 'content' ? resetFeedbackStyles.contentSurface : resetFeedbackStyles.surface, contentRevealStyle]}>
                     <PluginReactNativeSurfaceRenderer
                         module={module}
                         renderContext={renderContext}
                         privateHostBindings={privateHostBindings}
+                        onReady={promotesInPlace ? commitPendingModule : undefined}
                     />
                 </Animated.View>
             </PluginSurfaceInteractionBoundary>
         </PluginUiBoundary>
     );
-    if (!loadFailed || !retainedModule) return <>{surface}{candidateProbe}</>;
+    if (!loadFailed || !retainedModule) return <>{surface}{replacementProbe}</>;
 
     const retainedPresentation = resolvePluginSurfaceStatePresentation({
         state: 'failedRetry',
@@ -836,7 +862,9 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
     });
     const retainedNotice = retainedPresentation.contentNotice;
     // A caller that owns the chrome draws no status block, whose action is another button.
-    if (!retainedNotice || props.stateFallback !== undefined) return surface;
+    if (!retainedNotice) return surface;
+    if (props.statePresentation === 'control') return <PluginSurfaceFallback
+        testID="plugin-rn-ui-unavailable" reasonCode={unavailableDiagnostics[0]} statePresentation="control" />;
     const retainedAction = resolvePluginSurfaceStateAction({
         recoveryAction: retainedPresentation.recoveryAction,
         onRetry: shouldOfferRetry ? handleRetry : undefined,

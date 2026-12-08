@@ -1,13 +1,14 @@
 import { HAPPIER_COLLECTION_LIST_METRICS } from '@happier-dev/plugin-ui/presentation';
-import { HAPPIER_COLLECTION_RAIL_WIDTH_PX } from '@happier-dev/plugin-ui/presentation/pageMetrics';
+import { HAPPIER_SHELL_COLUMN_DEFAULT_WIDTH_PX } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import {
     SESSION_LIST_ROW_IDENTITY_METRICS,
     SESSION_LIST_ROW_WIDTH_METRICS,
     resolveSessionListRowTitleTextMetrics,
 } from '@/components/sessions/shell/resolveSessionListDensityViewState';
 import { BUILTIN_COLUMN_MINIMUM_WIDTH_PX } from './appRail/appShellColumnSizing';
+import type { WindowFoldMetrics } from '@/utils/platform/windowFoldMetrics';
 
-export const SIDEBAR_DEFAULT_WIDTH_PX = HAPPIER_COLLECTION_RAIL_WIDTH_PX.standard;
+export const SIDEBAR_DEFAULT_WIDTH_PX = HAPPIER_SHELL_COLUMN_DEFAULT_WIDTH_PX;
 
 const sessionRowDemands = (['default', 'compact', 'minimal'] as const).map(density => {
     const metrics = SESSION_LIST_ROW_WIDTH_METRICS;
@@ -27,4 +28,25 @@ export function resolveSidebarDockMaxWidthPx(windowWidthPx: number): number {
     if (!Number.isFinite(windowWidthPx) || windowWidthPx <= 0) return SIDEBAR_BASE_MAX_PX;
     const pctMax = Math.floor(windowWidthPx * SIDEBAR_MAX_PCT);
     return Math.max(SIDEBAR_BASE_MAX_PX, Math.min(SIDEBAR_MAX_PX_CAP, pctMax));
+}
+
+/**
+ * Keep the expanded navigation column's trailing edge on a single full-height vertical crease.
+ * The start includes the window's leading safe inset and the app rail; derived geometry never
+ * changes the saved sidebar preference. Native floating-point edges compare at whole-point precision.
+ */
+export function resolveFoldAlignedSidebarWidthPx(params: Readonly<{
+    foldMetrics: WindowFoldMetrics | null;
+    sidebarStartPx: number;
+}>): number | null {
+    const metrics = params.foldMetrics;
+    if (!metrics || metrics.divisions.length !== 1) return null;
+    const division = metrics.divisions[0];
+    if (Math.round(division.y) !== 0
+        || Math.round(division.y + division.height) !== Math.round(metrics.height)
+        || division.width >= division.height) return null;
+
+    const widthPx = division.x - params.sidebarStartPx;
+    if (widthPx < SIDEBAR_DOCK_MIN_WIDTH_PX || widthPx > resolveSidebarDockMaxWidthPx(metrics.width)) return null;
+    return widthPx;
 }

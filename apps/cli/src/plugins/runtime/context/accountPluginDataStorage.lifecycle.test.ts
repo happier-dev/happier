@@ -361,7 +361,7 @@ describe('Account plugin Data collection watch lifecycle', () => {
         try {
             await Promise.resolve();
             expect(listener).toHaveBeenCalledExactlyOnceWith({
-                kind: 'changed',
+                kind: 'reset',
                 changeCursor: initialCursor + 1,
             });
         } finally {

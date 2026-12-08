@@ -10,9 +10,12 @@ export type MachineLiveStreamRegisteredCaptureSource = Readonly<{
     sourceId: string;
     streamFamily: string;
     adapter: MachineLiveStreamCaptureAdapter;
-    capabilities: MachineLiveStreamCaptureSourceV1;
+    /** Metadata-only sources have no media or input capabilities to advertise. */
+    capabilities?: MachineLiveStreamCaptureSourceV1;
     /** Native target lifecycle and control share this exact registered capture source. */
     computer?: ComputerCaptureSource;
+    /** Browser owner identity, supplied by capture registration rather than viewer input. */
+    browser?: Readonly<{ browserSessionId: string; viewId: string }>;
     /** Supplied only by manifest-backed activation, never renderer input. */
     plugin?: Readonly<{ pluginId: string; localId: string; occurrenceId: string }>;
     /** Retired when this exact source is unregistered or replaced. */
@@ -55,11 +58,8 @@ export function createMachineLiveStreamCaptureRegistry(): MachineLiveStreamCaptu
     const retirements = new Map<string, AbortController>();
     const describeViewing: MachineLiveStreamCaptureRegistry['describeViewing'] = (input) => {
         const reference = input.reference;
-        if (reference.kind === 'plugin' && reference.source.pluginId !== input.pluginId) {
-            return { ok: false, reasonCode: 'capture_source_denied' };
-        }
         const source = reference.kind === 'host' ? sourcesById.get(reference.sourceId)
-            : [...sourcesById.values()].find(candidate => candidate.plugin?.pluginId === input.pluginId
+            : [...sourcesById.values()].find(candidate => candidate.plugin?.pluginId === reference.source.pluginId
                 && candidate.plugin.localId === reference.source.localId);
         if (!source || source.retirementSignal?.aborted) return { ok: false, reasonCode: 'capture_source_unavailable' };
         if (reference.kind === 'host' && source.plugin) return { ok: false, reasonCode: 'capture_source_denied' };
@@ -68,7 +68,7 @@ export function createMachineLiveStreamCaptureRegistry(): MachineLiveStreamCaptu
 
     return {
         register: (source) => {
-            const capabilities = MachineLiveStreamCaptureSourceV1Schema.parse(source.capabilities);
+            const capabilities = source.capabilities && MachineLiveStreamCaptureSourceV1Schema.parse(source.capabilities);
             retirements.get(source.sourceId)?.abort();
             const retirement = new AbortController();
             retirements.set(source.sourceId, retirement);

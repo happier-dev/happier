@@ -1,8 +1,11 @@
 import * as React from 'react';
-import type { AtmosphereSurface } from './resolveAtmosphere';
+import type { HomeAtmosphere } from '@happier-dev/protocol/account/settings/accountSettings';
+import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
+import type { AtmosphereBackdrop } from './atmosphereBandBoundary';
+import { atmosphereSurfaceKey, type AtmosphereSurface } from './resolveAtmosphere';
 
 /**
- * The surface on screen that carries the atmosphere (Home now; new session and projects later) tells the
+ * The presented destination that carries the atmosphere tells the
  * shell's one atmosphere layer where it is and how its hero is laid out. The layer draws the picture at
  * the shell, under the planes; the surface keeps its content. Scroll and send are high-frequency or
  * transient facts, so they live here rather than in either component's state.
@@ -26,15 +29,20 @@ export type AtmosphereStage = Readonly<{
   id: number;
   surface: AtmosphereSurface;
   geometry: AtmosphereStageGeometry | null;
+  /** The frame’s resolved bytes; floating surfaces never acquire the picture again. */
+  backdrop?: AtmosphereBackdrop | null;
 }>;
 type Snapshot = Readonly<{
   stage: AtmosphereStage | null;
   panes: readonly AtmosphereStage[];
+  /** Visible panes whose owner excluded the artwork; the shell paints their page backing. */
+  excludedPanes: readonly AtmosphereStage[];
   sending: boolean;
+  sendDissolving: boolean;
   pictureShown: boolean;
 }>;
 
-let snapshot: Snapshot = { stage: null, panes: [], sending: false, pictureShown: false };
+let snapshot: Snapshot = { stage: null, panes: [], excludedPanes: [], sending: false, sendDissolving: false, pictureShown: false };
 const scrollOffsets = new Map<number, number>();
 let nextStageId = 1;
 const stages = new Map<number, Readonly<{ stage: AtmosphereStage; focused: boolean; carriesAtmosphere: boolean }>>();
@@ -52,11 +60,14 @@ function publishStage() {
     ?? candidates[0];
   const stage = selected?.stage ?? null;
   const panes = [...stages.values()].map(value => value.stage);
+  const excludedPanes = [...stages.values()].filter(value => !value.carriesAtmosphere).map(value => value.stage);
   if (stage === snapshot.stage && panes.length === snapshot.panes.length
-    && panes.every((pane, index) => pane === snapshot.panes[index])) return;
+    && panes.every((pane, index) => pane === snapshot.panes[index])
+    && excludedPanes.length === snapshot.excludedPanes.length
+    && excludedPanes.every((pane, index) => pane === snapshot.excludedPanes[index])) return;
   // Surface cleanup/re-registration can be batched while the shell keeps its ready canvas. Only
   // the picture layer's readiness/unmount publishes pictureShown; stage selection cannot erase it.
-  emit({ ...snapshot, stage, panes });
+  emit({ ...snapshot, stage, panes, excludedPanes });
 }
 
 export const atmosphereStageStore = {
@@ -90,7 +101,11 @@ export const atmosphereStageStore = {
   },
   /** A session start from the composer on an atmosphere surface; false again when it settles. */
   setSending(sending: boolean) {
-    if (snapshot.sending !== sending) emit({ ...snapshot, sending });
+    if (snapshot.sending !== sending) emit({ ...snapshot, sending, sendDissolving: sending });
+  },
+  /** The one-shot animation ended; an unfinished launch must leave its source pane intact. */
+  finishSendDissolve() {
+    if (snapshot.sendDissolving) emit({ ...snapshot, sendDissolving: false });
   },
   /** The layer reports when its picture is on screen, so Home can hand the planet over to it. */
   setPictureShown(pictureShown: boolean) {
@@ -123,17 +138,16 @@ export function useAtmosphereStage(
   geometry: AtmosphereStageGeometry | null,
   focused = true,
   carriesAtmosphere = true,
+  backdrop: AtmosphereBackdrop | null = null,
 ) {
   const [id] = React.useState(() => nextStageId++);
   const surfaceKey =
     surface === null
       ? null
-      : typeof surface === 'string'
-        ? surface
-        : `${surface.project.serverId}/${surface.project.projectKey}`;
+      : atmosphereSurfaceKey(surface);
   React.useEffect(() => {
     if (surface === null) return;
-    atmosphereStageStore.setStage({ id, surface, geometry }, focused, carriesAtmosphere);
+    atmosphereStageStore.setStage({ id, surface, geometry, backdrop }, focused, carriesAtmosphere);
     return () => atmosphereStageStore.clearStage(id);
     // The surface identity is its key; a new object for the same surface keeps the stage.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -141,11 +155,11 @@ export function useAtmosphereStage(
   React.useEffect(() => {
     if (!surface) return;
     const current = stages.get(id);
-    if (current?.focused === focused && current.carriesAtmosphere === carriesAtmosphere && sameGeometry(current.stage.geometry, geometry)) return;
-    atmosphereStageStore.setStage({ id, surface, geometry }, focused, carriesAtmosphere);
+    if (current?.focused === focused && current.carriesAtmosphere === carriesAtmosphere && current.stage.backdrop === backdrop && sameGeometry(current.stage.geometry, geometry)) return;
+    atmosphereStageStore.setStage({ id, surface, geometry, backdrop }, focused, carriesAtmosphere);
     // The stable surface key owns identity, rather than the object allocated by its caller.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [geometry, id, focused, carriesAtmosphere, surfaceKey]);
+  }, [geometry, id, focused, carriesAtmosphere, surfaceKey, backdrop]);
   return id;
 }
 
@@ -175,6 +189,10 @@ export function useAtmosphereSendSignal(sending: boolean) {
 /** Narrow reads for a surface: it re-renders when a send starts or the picture lands, never on geometry. */
 export function useAtmosphereSending(): boolean {
     return React.useSyncExternalStore(atmosphereStageStore.subscribe, () => snapshot.sending, () => false);
+}
+/** The send's decorative departure, independently of the actual creation activity. */
+export function useAtmosphereSendDissolving(): boolean {
+    return React.useSyncExternalStore(atmosphereStageStore.subscribe, () => snapshot.sendDissolving, () => false);
 }
 export function useAtmospherePictureShown(): boolean {
     return React.useSyncExternalStore(atmosphereStageStore.subscribe, () => snapshot.pictureShown, () => false);
@@ -222,6 +240,19 @@ let resettle: AtmosphereResettle | null = null;
 let nextResettleId = 1;
 let resettlePaused = true;
 const resettleListeners = new Set<() => void>();
+export type AtmosphereRotationAnchor = Readonly<{ epochMs: number }>;
+type AtmosphereDisplaySample = Readonly<{ anchor: AtmosphereRotationAnchor; nowMs: number }>;
+// Navigation can end the display sample while the current choice keeps its epoch.
+let displayChoice: { selection: string; anchor: AtmosphereRotationAnchor; sample: AtmosphereDisplaySample | null } | null = null;
+const displayListeners = new Set<() => void>();
+function subscribeDisplaySample(listener: () => void) {
+  displayListeners.add(listener);
+  return () => {
+    displayListeners.delete(listener);
+    if (displayListeners.size === 0 && displayChoice) displayChoice.sample = null;
+  };
+}
+const subscribeNoDisplaySample = () => () => {};
 function subscribeResettle(listener: () => void) {
   resettleListeners.add(listener);
   return () => { resettleListeners.delete(listener); };
@@ -230,6 +261,9 @@ export const atmosphereResettleFact = {
   get: () => resettle,
   announce(localId: string, reducedMotion: boolean) {
     resettle = { id: nextResettleId++, localId, reducedMotion };
+    if (displayChoice?.sample) displayChoice.sample = { anchor: displayChoice.anchor, nowMs: Date.now() };
+    displayListeners.forEach(listener => listener());
+    resettleListeners.forEach(listener => listener());
   },
   clear() {
     resettle = null;
@@ -240,6 +274,25 @@ export const atmosphereResettleFact = {
     resettleListeners.forEach(listener => listener());
   },
 };
+
+/** Selection changes and admitted resettles advance the shared sample; previews and later mounts do not. */
+export function useAtmosphereDisplaySample(home: HomeAtmosphere, scope: AccountSettingsScope | null, shown: boolean): AtmosphereDisplaySample | null {
+  const ref = home.picture.ref;
+  const selection = JSON.stringify([scope?.serverId, scope?.accountId, home.source, ref.kind,
+    ref.kind === 'builtin' ? ref.id : ref.localId]);
+  const demanded = shown && home.source === 'picture' && ref.kind === 'builtin';
+  const read = React.useCallback(() => {
+    if (displayChoice && displayChoice.selection !== selection) displayChoice = null;
+    if (!demanded) return null;
+    if (!displayChoice) {
+      const nowMs = Date.now();
+      const anchor = { epochMs: nowMs };
+      displayChoice = { selection, anchor, sample: { anchor, nowMs } };
+    }
+    return displayChoice.sample ??= { anchor: displayChoice.anchor, nowMs: Date.now() };
+  }, [selection, demanded]);
+  return React.useSyncExternalStore(demanded ? subscribeDisplaySample : subscribeNoDisplaySample, read, read);
+}
 
 /** Home's current playback posture; this stays paused when its admission leaf leaves Home. */
 export function useAtmosphereResettlePaused(): boolean {

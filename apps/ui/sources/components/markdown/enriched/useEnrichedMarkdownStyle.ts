@@ -5,6 +5,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { happierPageTextMetrics, resolveHappierTypeScale } from '@happier-dev/plugin-ui/presentation';
 
 import { Typography } from '@/constants/Typography';
+import { resolveTranscriptPaint } from '@/components/sessions/transcript/transcriptPaint';
 import { useLocalSetting } from '@/sync/domains/state/storage';
 import { scaleTextStyle } from '@/components/ui/text/uiFontScale';
 import type { MarkdownRenderingProfile } from '../rendering/MarkdownRenderingProfile';
@@ -79,11 +80,24 @@ function flattenTextStyle(style: unknown, context?: UnistylesContext): TextStyle
         return {};
     }
 
+    // Fast path for plain style objects (no unistyles_* secret keys): avoid Object.entries/fromEntries churn.
+    const ownNames = Object.getOwnPropertyNames(style);
+    let hasUnistylesKey = false;
+    for (let index = 0; index < ownNames.length; index += 1) {
+        if (ownNames[index]!.startsWith('unistyles_')) {
+            hasUnistylesKey = true;
+            break;
+        }
+    }
+    if (!hasUnistylesKey) {
+        return style as TextStyle;
+    }
+
     // Unistyles 3.2 web entries retain stylesheet/key/arguments behind their
     // CSS classes. Native entries expose the same values through uni__getStyles.
     // Resolve before spreading arrays or scaling, which would lose hidden metrics.
     let resolved: TextStyle = {};
-    for (const key of Object.getOwnPropertyNames(style)) {
+    for (const key of ownNames) {
         if (!key.startsWith('unistyles_')) continue;
         const secret: unknown = Reflect.get(style, key);
         if (!isRecord(secret)) continue;
@@ -140,7 +154,8 @@ export function buildEnrichedMarkdownStyle(params: Readonly<{
     const baseFontSize = readNumber(flattenedTextStyle.fontSize, roundTo2((embeddedBase?.fontSize ?? 16) * uiFontScale));
     const baseLineHeight = readNumber(flattenedTextStyle.lineHeight, roundTo2((embeddedBase?.lineHeight ?? 24) * uiFontScale));
     const inlineCodeFontSize = roundTo2(baseFontSize * 0.88);
-    const baseColor = readString(flattenedTextStyle.color, params.colors.text.primary);
+    const baseColor = resolveTranscriptPaint({ colors: params.colors }, 'user-bubble', 'text',
+        typeof flattenedTextStyle.color === 'string' && flattenedTextStyle.color.length > 0 ? flattenedTextStyle.color : undefined).foreground.color;
     const roleMetric = (role: 'heading' | 'label' | 'reading') => {
         const step = resolveHappierTypeScale(role, Platform.OS);
         return { fontSize: roundTo2(step.fontSize * uiFontScale), lineHeight: roundTo2(step.lineHeight * uiFontScale) };
@@ -339,20 +354,120 @@ export function buildEnrichedMarkdownStyle(params: Readonly<{
     };
 }
 
+const MAX_ENRICHED_MARKDOWN_STYLE_CACHE_ENTRIES = 32;
+const enrichedMarkdownStyleCache = new Map<string, EnrichedMarkdownStyleBundle>();
+
+function readOrBuildCachedEnrichedMarkdownStyle(params: Readonly<{
+    textPrimary: string;
+    textSecondary: string;
+    textLink: string;
+    surfaceInset: string;
+    surfaceElevated: string;
+    surfaceSelected: string;
+    borderDefault: string;
+    profile: MarkdownRenderingProfile;
+    uiFontScale: number;
+    fontSize: number | undefined;
+    lineHeight: number | undefined;
+    color: TextStyle['color'];
+}>): EnrichedMarkdownStyleBundle {
+    const colorKey = typeof params.color === 'string' ? params.color : '';
+    const cacheKey = [
+        Platform.OS,
+        params.profile,
+        params.uiFontScale,
+        params.fontSize ?? '',
+        params.lineHeight ?? '',
+        colorKey,
+        params.textPrimary,
+        params.textSecondary,
+        params.textLink,
+        params.surfaceInset,
+        params.surfaceElevated,
+        params.surfaceSelected,
+        params.borderDefault,
+    ].join('\u0000');
+
+    const cached = enrichedMarkdownStyleCache.get(cacheKey);
+    if (cached) {
+        enrichedMarkdownStyleCache.delete(cacheKey);
+        enrichedMarkdownStyleCache.set(cacheKey, cached);
+        return cached;
+    }
+
+    const built = buildEnrichedMarkdownStyle({
+        colors: {
+            text: {
+                primary: params.textPrimary,
+                secondary: params.textSecondary,
+                link: params.textLink,
+            },
+            surface: {
+                inset: params.surfaceInset,
+                elevated: params.surfaceElevated,
+                selected: params.surfaceSelected,
+            },
+            border: {
+                default: params.borderDefault,
+            },
+        },
+        profile: params.profile,
+        textStyle: { fontSize: params.fontSize, lineHeight: params.lineHeight, color: params.color },
+        uiFontScale: params.uiFontScale,
+    });
+
+    enrichedMarkdownStyleCache.set(cacheKey, built);
+    if (enrichedMarkdownStyleCache.size > MAX_ENRICHED_MARKDOWN_STYLE_CACHE_ENTRIES) {
+        const oldestKey = enrichedMarkdownStyleCache.keys().next().value;
+        if (typeof oldestKey === 'string') {
+            enrichedMarkdownStyleCache.delete(oldestKey);
+        }
+    }
+    return built;
+}
+
 export function useEnrichedMarkdownStyle(params: Readonly<{
     profile: MarkdownRenderingProfile;
     textStyle?: StyleProp<TextStyle>;
 }>): EnrichedMarkdownStyleBundle {
     const { theme, rt } = useUnistyles();
     const uiFontScale = useLocalSetting('uiFontScale') ?? 1;
-    // Unistyles returns fresh proxies each render. Read through them to subscribe
-    // to stylesheet dependencies, then memoize the bundle by the metrics it consumes.
+    // Unistyles returns fresh proxies each render. Read the exact leaf colors and metrics
+    // to subscribe to stylesheet dependencies, then share one cached bundle across rows.
     const { fontSize, lineHeight, color } = flattenTextStyle(params.textStyle, { theme, rt });
+    const textPrimary = theme.colors.text.primary;
+    const textSecondary = theme.colors.text.secondary;
+    const textLink = theme.colors.text.link;
+    const surfaceInset = theme.colors.surface.inset;
+    const surfaceElevated = theme.colors.surface.elevated;
+    const surfaceSelected = theme.colors.surface.selected;
+    const borderDefault = theme.colors.border.default;
 
-    return React.useMemo(() => buildEnrichedMarkdownStyle({
-        colors: theme.colors,
+    return React.useMemo(() => readOrBuildCachedEnrichedMarkdownStyle({
+        textPrimary,
+        textSecondary,
+        textLink,
+        surfaceInset,
+        surfaceElevated,
+        surfaceSelected,
+        borderDefault,
         profile: params.profile,
-        textStyle: { fontSize, lineHeight, color },
+        fontSize,
+        lineHeight,
+        color,
         uiFontScale,
-    }), [params.profile, fontSize, lineHeight, color, theme.colors, uiFontScale]);
+    }), [
+        params.profile,
+        fontSize,
+        lineHeight,
+        color,
+        textPrimary,
+        textSecondary,
+        textLink,
+        surfaceInset,
+        surfaceElevated,
+        surfaceSelected,
+        borderDefault,
+        uiFontScale,
+    ]);
 }

@@ -4,10 +4,18 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
 import { z } from 'zod/mini';
 
-import { resolveSessionNativeToolDescriptors } from './resolveSessionNativeToolBridge';
+import { isSessionAgentToolAvailable, resolveSessionNativeToolDescriptors } from './resolveSessionNativeToolBridge';
+import { Session } from 'node:inspector';
+import { HAPPIER_BUILT_IN_TOOL_NAMES } from './catalog';
+import { listBuiltInHappierTools } from './listBuiltInHappierTools';
+import { resolveActionsSettingsWithEnvironmentOverride } from '@/settings/actionsSettings';
+import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
 import { projectMcpToolInputJsonSchema } from '@/mcp/server/projectMcpToolInputJsonSchema';
 import { projectSessionBoundActionToolInputSchema } from './actionToolContext';
 import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCatalog';
+import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { accountSettingsParse } from '@happier-dev/protocol';
 
 const originalActionsSettingsEnv = process.env.HAPPIER_ACTIONS_SETTINGS_V1;
 
@@ -20,8 +28,74 @@ afterEach(() => {
   else process.env.HAPPIER_ACTIONS_SETTINGS_V1 = originalActionsSettingsEnv;
 });
 
+describe('isSessionAgentToolAvailable', () => {
+  it('isolates native tool environment overrides while preserving credential-scoped Account policy', async () => {
+    const read = (enabled: boolean) => runAddedHostedSession({
+      environment: { HAPPIER_ACTIONS_SETTINGS_V1: JSON.stringify({ v: 1, actions: { 'session.title.set': { enabled } } }) },
+      workingDirectory: '/session', end: () => {},
+    }, async () => {
+      await Promise.resolve();
+      const accountSettings = accountSettingsParse({ actionsSettingsV1: { v: 1,
+        actions: { 'session.title.set': { enabled: false } } } });
+      return {
+        native: isSessionAgentToolAvailable({ toolName: 'change_title', accountSettings }),
+        account: createActionSettingsProvider({ scopeKey: 'owning-account', accountSettings })
+          .getActionsSettings().actions['session.title.set']?.enabled,
+      };
+    });
+    expect(await Promise.all([read(false), read(true)])).toEqual([
+      { native: false, account: false }, { native: true, account: false },
+    ]);
+  });
+
+  it('evaluates only the named tool, matching membership in the whole admitted catalog', async () => {
+    const accountSettings = { actionsSettingsV1: { v: 1, actions: { 'session.title.set': { enabled: false } } } };
+    const whole = (settings: Readonly<Record<string, unknown>>) => {
+      const actionsSettings = resolveActionsSettingsWithEnvironmentOverride(settings);
+      return listBuiltInHappierTools({
+        surface: 'agent', actionsSettings,
+        isActionEnabled: id => isActionEnabledByActionsSettings(id, actionsSettings, { surface: 'agent', placement: null }),
+      }).map(tool => tool.name);
+    };
+    for (const settings of [{}, accountSettings]) {
+      const listed = new Set(whole(settings));
+      // Every candidate name, listed or not, must answer exactly as the full catalog does.
+      for (const toolName of [...HAPPIER_BUILT_IN_TOOL_NAMES, 'no_such_tool']) {
+        expect([toolName, isSessionAgentToolAvailable({ toolName, accountSettings: settings, codingPromptBehavior: undefined })])
+          .toEqual([toolName, listed.has(toolName)]);
+      }
+    }
+
+    const inspector = new Session();
+    const post = <T,>(method: string, params?: Record<string, unknown>) => new Promise<T>((resolve, reject) => {
+      inspector.post(method, params ?? {}, (error, result) => error ? reject(error) : resolve(result as T));
+    });
+    inspector.connect();
+    try {
+      await post('Profiler.enable');
+      await post('Profiler.startPreciseCoverage', { callCount: true, detailed: false });
+      await post('Profiler.takePreciseCoverage');
+      isSessionAgentToolAvailable({ toolName: 'session_compact', accountSettings: {} });
+      const coverage = await post<{ result: Array<{ functions: Array<{ functionName: string; ranges: Array<{ count: number }> }> }> }>('Profiler.takePreciseCoverage');
+      const evaluated = coverage.result.flatMap(script => script.functions)
+        .filter(fn => fn.functionName === 'isDirectManualToolAvailable')
+        .reduce((total, fn) => total + (fn.ranges[0]?.count ?? 0), 0);
+      expect(evaluated).toBe(1);
+    } finally {
+      await post('Profiler.stopPreciseCoverage').catch(() => undefined);
+      inspector.disconnect();
+    }
+  });
+});
+
 describe('resolveSessionNativeToolDescriptors', () => {
-  it('projects an external daemon Action tool from the admitted catalog and fails closed when it is omitted', () => {
+  it('omits the native extension inventory when built-in Happier tools are disabled', () => {
+    expect(resolveSessionNativeToolDescriptors({ accountSettings: {}, sessionId: 'restricted-session',
+      happierToolsEnabled: false, memoryRecallGuidanceEnabled: true,
+      sessionMemoryEnabled: true, isServerFeatureEnabled: () => true }).map(tool => tool.name)).toEqual([]);
+  });
+
+  it('applies shared exposure settings to admitted external daemon Action tools and fails closed on omission', () => {
     const pluginToolCatalog: readonly ProjectedPluginToolCatalogEntry[] = [{
       toolId: 'dev.leads-fixture/record-analysis',
       actionId: 'dev.leads-fixture/actions/record-analysis',
@@ -36,15 +110,24 @@ describe('resolveSessionNativeToolDescriptors', () => {
       },
       surfaces: ['agent'],
     }];
-    const resolve = (catalog: readonly ProjectedPluginToolCatalogEntry[]) => resolveSessionNativeToolDescriptors({
-      accountSettings: {}, sessionId: 'embed-created-session', sessionMachineId: 'machine-1',
+    const resolve = (catalog: readonly ProjectedPluginToolCatalogEntry[], accountSettings: Readonly<Record<string, unknown>> = {}) => resolveSessionNativeToolDescriptors({
+      accountSettings, sessionId: 'embed-created-session', sessionMachineId: 'machine-1',
       memoryRecallGuidanceEnabled: false, pluginToolCatalog: catalog,
     });
-
-    expect(resolve(pluginToolCatalog)).toEqual(expect.arrayContaining([
+    const directSettings = { actionsSettingsV1: { v: 1, actions: {
+      'dev.leads-fixture/actions/record-analysis': { toolExposureModes: { agent: 'direct' } },
+    } } };
+    const authoredDirectCatalog = pluginToolCatalog.map(tool => ({ ...tool, toolExposure: { agent: 'direct' as const } }));
+    expect(resolve(pluginToolCatalog).map(tool => tool.name)).not.toContain('leads_record_analysis');
+    expect(resolve(pluginToolCatalog).map(tool => tool.name)).toContain('action_execute');
+    expect(resolve(pluginToolCatalog, directSettings)).toEqual(expect.arrayContaining([
       expect.objectContaining({ name: 'leads_record_analysis', title: 'Record lead analysis' }),
     ]));
-    expect(resolve([]).map((tool) => tool.name)).not.toContain('leads_record_analysis');
+    expect(resolve(authoredDirectCatalog).map(tool => tool.name)).toContain('leads_record_analysis');
+    expect(resolve(authoredDirectCatalog, { actionsSettingsV1: { v: 1, actions: {
+      'dev.leads-fixture/actions/record-analysis': { toolExposureModes: { agent: 'discoverable_only' } },
+    } } }).map(tool => tool.name)).not.toContain('leads_record_analysis');
+    expect(resolve([], directSettings).map((tool) => tool.name)).not.toContain('leads_record_analysis');
   });
 
   it('reuses repeated Board input definitions in the native Agent descriptor', () => {
@@ -53,7 +136,7 @@ describe('resolveSessionNativeToolDescriptors', () => {
     if (!example) throw new Error('Expected the canonical Board authoring example');
     const input: unknown = JSON.parse(example);
     expect(spec.inputSchema.safeParse(input).success).toBe(true);
-    const tool = resolveSessionNativeToolDescriptors({ accountSettings: {}, sessionId: 'session-1',
+    const tool = resolveSessionNativeToolDescriptors({ accountSettings: { actionsSettingsV1: { v: 1, actions: {"session.board.item.upsert": { toolExposureModes: { agent: 'direct' } }} } }, sessionId: 'session-1',
       memoryRecallGuidanceEnabled: false, isServerFeatureEnabled: () => true,
     }).find(candidate => candidate.name === 'session_board_item_upsert');
     if (!tool?.inputSchema || typeof tool.inputSchema !== 'object') throw new Error('Expected the native Board tool');
@@ -112,7 +195,6 @@ describe('resolveSessionNativeToolDescriptors', () => {
       'change_title',
       'action_spec_search',
       'action_spec_get',
-      'action_options_resolve',
       'action_execute',
     ]));
     expect(base.map((tool) => tool.name)).not.toContain('memory_search');
@@ -142,7 +224,7 @@ describe('resolveSessionNativeToolDescriptors', () => {
 
   it('exposes the current-Session presentation Action to the real native Agent tool catalog', () => {
     const tools = resolveSessionNativeToolDescriptors({
-      accountSettings: {},
+      accountSettings: { actionsSettingsV1: { v: 1, actions: {"session.presentation.apply": { toolExposureModes: { agent: 'direct' } }} } },
       profileId: null,
       sessionId: 'session-1',
       sessionMachineId: 'machine-1',
@@ -154,7 +236,7 @@ describe('resolveSessionNativeToolDescriptors', () => {
 
   it('projects settings parity and mounted tab opening into the real Session Agent tool catalog', () => {
     const tools = resolveSessionNativeToolDescriptors({
-      accountSettings: {},
+      accountSettings: { actionsSettingsV1: { v: 1, actions: {"settings.list": { toolExposureModes: { agent: 'direct' } },"settings.get": { toolExposureModes: { agent: 'direct' } },"settings.set": { toolExposureModes: { agent: 'direct' } },"settings.reset": { toolExposureModes: { agent: 'direct' } },"workspace.tabs.open": { toolExposureModes: { agent: 'direct' } }} } },
       profileId: null,
       sessionId: 'session-1',
       sessionMachineId: 'machine-1',
@@ -173,7 +255,7 @@ describe('resolveSessionNativeToolDescriptors', () => {
   it('admits Board tools only when the exact Home feature and shared Action policy both allow them', () => {
     const resolve = (overrides: Partial<Parameters<typeof resolveSessionNativeToolDescriptors>[0]> = {}) => (
       resolveSessionNativeToolDescriptors({
-        accountSettings: {},
+        accountSettings: { actionsSettingsV1: { v: 1, actions: {"session.board.get": { toolExposureModes: { agent: 'direct' } },"session.board.item.upsert": { toolExposureModes: { agent: 'direct' } },"session.board.item.remove": { toolExposureModes: { agent: 'direct' } },"session.board.layout.update": { toolExposureModes: { agent: 'direct' } },"session.presentation.apply": { toolExposureModes: { agent: 'direct' } }} } },
         profileId: null,
         sessionId: 'session-1',
         sessionMachineId: 'machine-1',

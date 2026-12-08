@@ -6,13 +6,13 @@ import { AccountSettingsV2GetResponseSchema, AccountSettingsV2UpdateResponseSche
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { AgentExecutionTargetV1Schema } from '@happier-dev/protocol/agents/executionTargetV1';
 import { classifyHomeDomainHttpMutationFailureV1, readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
-import { loadConnectedMetadataCatalogV1, type ConnectedMetadataCatalogV1, type ConnectedMetadataSourceTransferV1 } from '@happier-dev/protocol/connect/connectedMetadataCatalogV1';
+import { loadConnectedMetadataCatalogV1, connectedMetadataDiagnosticsForRootsV1, type ConnectedMetadataCatalogV1, type ConnectedMetadataSourceTransferV1 } from '@happier-dev/protocol/connect/connectedMetadataCatalogV1';
 import {
   ConnectedPresentationRowReadResponseV1Schema, ConnectedAcknowledgementsRowReadResponseV1Schema,
   ConnectedPresentationRowMutationV1Schema, ConnectedAcknowledgementsRowMutationV1Schema,
   ConnectedMetadataRowMutationResponseV1Schema, sealConnectedPresentationContentV1, sealConnectedAcknowledgementsContentV1,
   applyConnectedPresentationMutationV1, applyConnectedSubscriptionPriceMutationV1, applyConnectedAcknowledgementMutationV1, removeConnectedMetadataSubjectV1,
-  removeLegacyConnectedMetadataSubjectV1,
+  removeLegacyConnectedMetadataSubjectV1, readLegacyConnectedMetadataV1, CONNECTED_PRESENTATION_SOURCE_ROOTS_V1,
   CONNECTED_PRESENTATION_ROWS_ROUTE_V1, CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1,
   connectedEntitySubjectKeyV1, type ConnectedPresentationRecordV1, type ConnectedAcknowledgementsRecordV1,
   type QualifiedConnectedEntityRef, type QualifiedAcknowledgementSubject, type LegacyConnectedMetadataInventoryV1,
@@ -100,7 +100,7 @@ export function createCliConnectedMetadataStore(input: MetadataStoreInput) {
     else commitActiveAccountSettingsSnapshot(snapshot);
   };
   const readSourceSnapshot = async () => {
-    const context = await readStorageContext();
+    const context = await readStorageContext('identity');
     const source = await readAccountSettingsV2Raw({ credentials, signal: input.signal, deps: {
       resolveAccountEncryptionMode: async () => context.mode,
       fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse(await request('/v2/account/settings')),
@@ -157,10 +157,11 @@ export function createCliConnectedMetadataStore(input: MetadataStoreInput) {
     if (!result.success) throw Object.assign(new Error('Connected metadata mutation outcome is unknown'), { code: 'outcome_unknown' });
     return result.data;
   };
-  const readCatalog = async (onReady?: (catalog: ConnectedMetadataCatalogV1) => void, transferSource = true) => {
-    const context = await readStorageContext('identity');
-    const assertMode = async () => {
-      const current = await readStorageContext();
+  const readCatalog = async (onReady?: (catalog: ConnectedMetadataCatalogV1) => void, transferSource = true,
+    admittedStorage?: Awaited<ReturnType<typeof readStorageContext>>) => {
+    const context = admittedStorage ?? await readStorageContext('identity');
+    const assertMode = async (usage: 'identity' | 'fresh-authority' = 'fresh-authority') => {
+      const current = await readStorageContext(usage);
       if (current.mode !== context.mode) throw Object.assign(new Error('Account mode changed'), { code: 'account-mode-mismatch' });
       return current;
     };
@@ -184,7 +185,7 @@ export function createCliConnectedMetadataStore(input: MetadataStoreInput) {
       readAcknowledgementsRow: async () => ConnectedAcknowledgementsRowReadResponseV1Schema.parse(await request(acknowledgementsPath)),
       ...(onReady ? { onReadyBeforeCleanup: async (ready: ConnectedMetadataCatalogV1) => { await assertMode(); onReady(ready); } } : {}),
       ...(transferSource ? { transfer } : {}) });
-    await assertMode();
+    await assertMode(onReady ? 'identity' : 'fresh-authority');
     return catalog;
   };
   const requirePresentation = (catalog: ConnectedMetadataCatalogV1) => {
@@ -214,7 +215,7 @@ export function createCliConnectedMetadataStore(input: MetadataStoreInput) {
   };
   return {
     assertCurrent, readCatalog: (onReady?: (catalog: ConnectedMetadataCatalogV1) => void) => readCatalog(onReady),
-    readAdmittedCatalog: () => readCatalog(undefined, false), readInventory,
+    readAdmittedCatalog: (admittedStorage?: Awaited<ReturnType<typeof readStorageContext>>) => readCatalog(undefined, false, admittedStorage), readInventory,
     prepareCleanup: async (subject: QualifiedConnectedEntityRef): Promise<PreparedCleanup> => {
       // Establish row authority before the credential/group identity can disappear.
       const catalog = await readCatalog();
@@ -245,12 +246,24 @@ export function createCliConnectedMetadataStore(input: MetadataStoreInput) {
         throw Object.assign(new Error('Connected metadata subject unavailable'), { code: 'connected_metadata_subject_unavailable' });
       }
       const admitted = await readCatalog(undefined, false);
-      const catalog = requirePresentation(admitted.presentation.status === 'unavailable' && admitted.presentation.reason === 'authority-not-confirmed'
-        ? await readCatalog() : admitted);
-      const record = applyConnectedSubscriptionPriceMutationV1(catalog.record, { account: value.account,
+      let mutation: WriteInput<ConnectedPresentationRecordV1>;
+      if (admitted.presentation.status === 'unavailable' && admitted.presentation.reason === 'authority-not-confirmed') {
+        const source = await readSourceSnapshot();
+        const retained = readLegacyConnectedMetadataV1(source.raw, await readInventory());
+        if (connectedMetadataDiagnosticsForRootsV1(retained.diagnostics, CONNECTED_PRESENTATION_SOURCE_ROOTS_V1).length) {
+          throw Object.assign(new Error('Connected presentation catalog unavailable'), { code: 'connected_metadata_catalog_incomplete' });
+        }
+        // Initialize the canonical projection and this finite effect together.
+        // Raw Settings/acknowledgement/history maintenance belongs to hydration.
+        mutation = { record: retained.presentation, expectedRevision: 'absent', sourceSettingsVersion: source.version };
+      } else {
+        const catalog = requirePresentation(admitted);
+        mutation = { record: catalog.record, expectedRevision: catalog.revision };
+      }
+      const record = applyConnectedSubscriptionPriceMutationV1(mutation.record, { account: value.account,
         price: value.price ? { ...value.price, enteredAtMs: Date.now() } : null });
-      if (isDeepStrictEqual(record, catalog.record)) return;
-      requireUpdated(await writePresentation({ record, expectedRevision: catalog.revision }));
+      if (isDeepStrictEqual(record, mutation.record)) return;
+      requireUpdated(await writePresentation({ ...mutation, record }));
       await publishAfterMutation();
     },
     setAcknowledgement: async (value: Readonly<{ subject: QualifiedAcknowledgementSubject; acknowledged: boolean | null }>) => {

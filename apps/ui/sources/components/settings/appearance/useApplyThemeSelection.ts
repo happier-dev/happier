@@ -2,24 +2,18 @@ import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
 
 import type { ThemePreference } from '@/components/ui/layout/statusBarStyle';
-import { useLocalSettingMutable } from '@/sync/domains/state/storage';
-import { DEFAULT_THEME_PROFILES_LOCAL_STATE } from '@/theme/profiles/themeProfilePersistence';
-import type { ThemeProfilesLocalStateV1 } from '@/theme/profiles/themeProfileTypes';
 import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
 import { SettingsDeclarationValueV1Schema } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 
-export { commitThemeSelection, previewThemeSelection } from '@/theme/profiles/themeProfileRuntime';
-
-/** Admit the complete selection; its existing local owner applies storage, transition and runtime. */
+/** The declared mode owner writes preference; the shared runtime observer applies it. */
 export function useApplyThemeSelection(beforeCommit?: () => void): (
     nextThemePreference: ThemePreference,
-    nextThemeProfiles: ThemeProfilesLocalStateV1,
 ) => Promise<boolean> {
     const { setSetting } = useSettingActionFeedback({ beforeLocalCommit: beforeCommit });
-    return React.useCallback(async (nextThemePreference, nextThemeProfiles) => {
+    return React.useCallback(async nextThemePreference => {
         beforeCommit?.();
         return await setSetting({ anchor: 'appearance.themeMode' }, SettingsDeclarationValueV1Schema.parse({
-            themePreference: nextThemePreference, themeProfiles: nextThemeProfiles,
+            themePreference: nextThemePreference,
         }));
     }, [beforeCommit, setSetting]);
 }
@@ -36,10 +30,9 @@ export function resolveThemeMode(themePreference: unknown): ThemePreference {
  */
 export function useToggleThemeMode(): () => Promise<void> {
     const { theme } = useUnistyles();
-    const [themeProfiles] = useLocalSettingMutable('themeProfiles');
     const applyThemeSelection = useApplyThemeSelection();
     const screenDark = theme.dark;
     return React.useCallback(async () => {
-        await applyThemeSelection(screenDark ? 'light' : 'dark', themeProfiles ?? DEFAULT_THEME_PROFILES_LOCAL_STATE);
-    }, [applyThemeSelection, screenDark, themeProfiles]);
+        await applyThemeSelection(screenDark ? 'light' : 'dark');
+    }, [applyThemeSelection, screenDark]);
 }

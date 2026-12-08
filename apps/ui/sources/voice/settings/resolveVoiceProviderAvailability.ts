@@ -1,6 +1,7 @@
 import { Platform } from 'react-native';
 
-import type { VoiceReadinessRole } from '@happier-dev/protocol';
+import type { VoiceReadinessRole } from '@happier-dev/protocol/voice/realtime/capabilities';
+import type { FeatureAvailabilityArm } from '@/hooks/server/resolveFeatureAvailabilityArm';
 
 import type { DeviceSpeechRecognitionAvailability } from '@/voice/input/deviceSpeechRecognitionAvailability';
 
@@ -94,17 +95,24 @@ export type VoiceDaemonRouteAvailability = 'direct' | 'relay' | 'relay_disabled'
 export type VoiceDaemonModelAvailability = 'ready' | 'missing' | 'installing' | 'error' | 'unknown';
 export type VoiceDaemonRuntimeAvailability = 'available' | 'unavailable' | 'unknown';
 export type VoiceDaemonPcmCaptureAvailability = 'available' | 'unavailable' | 'unknown';
+export type VoiceDaemonSpeechAvailability = Readonly<Partial<Record<'stt' | 'tts', Readonly<{
+    modelState: VoiceDaemonModelAvailability;
+    runtimeState: VoiceDaemonRuntimeAvailability;
+}>>>>;
 
 export type ResolveVoiceProviderAvailabilityInput = Readonly<{
     happierVoiceSupported: boolean;
     platformOs?: string;
     local?: Readonly<{
+        hostedVoiceEnabled?: boolean;
         browserSpeech?: VoiceBrowserSpeechCapability;
         daemon?: Readonly<{
             featureEnabled: boolean;
+            featureAvailability?: FeatureAvailabilityArm;
             route: VoiceDaemonRouteAvailability;
             modelState: VoiceDaemonModelAvailability;
             runtimeState?: VoiceDaemonRuntimeAvailability;
+            speech?: VoiceDaemonSpeechAvailability;
             pcmCapture?: VoiceDaemonPcmCaptureAvailability;
         }>;
         nativeDevice?: Readonly<{
@@ -116,6 +124,7 @@ export type ResolveVoiceProviderAvailabilityInput = Readonly<{
 
 function createDefaultLocalInput(platformOs: string): Required<NonNullable<ResolveVoiceProviderAvailabilityInput['local']>> {
     return {
+        hostedVoiceEnabled: false,
         browserSpeech: platformOs === 'web'
             ? { support: 'unknown', onDevice: 'unknown' }
             : { support: 'unavailable' },

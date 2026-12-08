@@ -1,11 +1,12 @@
 import { describeLinkedIdsInTx } from "@/app/auth/providers/identityProviderCatalog";
 import { isAccountIdentityEligibleForGenericPresentation } from "@/app/auth/methods/registry";
+import type { HomeGovernancePolicyRecord } from "@/app/home/governance/governancePolicy";
 import type { Tx } from "@/storage/inTx";
 import type { LinkedProvider } from '@happier-dev/protocol/account/profile';
 
 export type { LinkedProvider } from '@happier-dev/protocol/account/profile';
 
-interface LinkedIdentityPresentationRow {
+export interface LinkedIdentityPresentationRow {
     accountId: string;
     provider: string;
     providerLogin: string | null;
@@ -63,7 +64,21 @@ export async function fetchLinkedProvidersForAccounts(params: {
 export async function fetchLinkedProvidersForAccount(params: {
     tx: Tx;
     accountId: string;
+    /** Already loaded AccountIdentity rows in the same snapshot, avoiding a duplicate read. */
+    preloadedIdentities?: readonly Omit<LinkedIdentityPresentationRow, "accountId">[];
+    homeGovernancePolicy?: HomeGovernancePolicyRecord;
 }): Promise<LinkedProvider[]> {
+    if (params.preloadedIdentities !== undefined) {
+        const eligible = params.preloadedIdentities.filter((identity) =>
+            isAccountIdentityEligibleForGenericPresentation(process.env, identity.provider));
+        if (eligible.length === 0) return [];
+        const presentation = await describeLinkedIdsInTx(params.tx, {
+            env: process.env,
+            providerIds: eligible.map((identity) => identity.provider),
+            ...(params.homeGovernancePolicy ? { homeGovernancePolicy: params.homeGovernancePolicy } : {}),
+        });
+        return eligible.map((identity) => projectLinkedProvider(identity, presentation));
+    }
     const linkedProvidersByAccountId = await fetchLinkedProvidersForAccounts({
         tx: params.tx,
         accountIds: [params.accountId],

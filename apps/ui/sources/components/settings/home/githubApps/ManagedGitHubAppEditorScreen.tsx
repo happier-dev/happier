@@ -1,12 +1,11 @@
 import * as React from 'react';
 import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { AppState } from 'react-native';
 import type {
     ManagedGitHubAppCreateOutputV1,
     ManagedGitHubAppManifestSetupStartOutputV1,
     ManagedGitHubAppRegistrationV1,
     ManagedGitHubAppUpdateOutputV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/identity/githubApps';
 
 import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
 import {
@@ -15,13 +14,13 @@ import {
 } from '@/components/settings/identity/revisionedSettingsDraft';
 import { CopiedPill } from '@/components/ui/copy/CopiedPill';
 import { useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
-import { setClipboardStringSafe } from '@/utils/ui/clipboard';
-import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
+import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { SettingAnchor, SettingRow, SettingSection } from "@/components/settings/shell/SettingRow";
 import { HOME_GITHUB_APP_EDITOR_SETTINGS, TEAM_GITHUB_APP_EDITOR_SETTINGS } from "@/components/settings/identity/identitySettings";
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { useUnsavedChangesBeforeRemoveGuard } from '@/utils/navigation/useUnsavedChangesBeforeRemoveGuard';
@@ -35,6 +34,8 @@ import type { HomeAdministrationContext } from '../governance/homeAdministration
 import { useManagedGitHubApps, useManagedGitHubAppsClient } from './useManagedGitHubApps';
 import type { ManagedGitHubAppSurface } from './managedGitHubAppSurface';
 import {
+    GITHUB_APP_FIELDS_REQUIRED,
+    GITHUB_MANIFEST_FIELDS_REQUIRED,
     ManagedGitHubAppFailureRecovery,
     managedGitHubAppFailureMessage,
 } from './ManagedGitHubAppFailure';
@@ -44,6 +45,7 @@ import {
     recordPendingGitHubAppManifestSetup,
     type PendingGitHubAppManifestSetup,
 } from './githubAppOAuthReturn';
+import { subscribeAppStateChange } from '@/utils/runtime/isRuntimeActive';
 
 type Draft = Readonly<{
     githubHost: string;
@@ -99,7 +101,7 @@ export const ManagedGitHubAppEditorContent = React.memo(function ManagedGitHubAp
     const { owner, scope } = props.surface;
     const settings = owner.kind === "home" ? HOME_GITHUB_APP_EDITOR_SETTINGS : TEAM_GITHUB_APP_EDITOR_SETTINGS;
     const client = useManagedGitHubAppsClient(scope);
-    const apps = useManagedGitHubApps(scope, owner);
+    const apps = useManagedGitHubApps(scope, owner, props.registrationId);
     const refreshApps = apps.refresh;
     const registration = props.registrationId && apps.state.kind === 'ready'
         ? apps.state.registrations.find((item) => item.id === props.registrationId) ?? null
@@ -166,13 +168,13 @@ export const ManagedGitHubAppEditorContent = React.memo(function ManagedGitHubAp
         adoptRegistration();
     }, [adoptRegistration, draftDirty, draftOrigin, registration]);
     React.useEffect(() => {
-        const subscription = AppState.addEventListener('change', (nextState) => {
+        const subscription = subscribeAppStateChange((nextState) => {
             if (nextState === 'active') return;
             setDraft((current) => current.clientSecret || current.privateKey || current.webhookSecret
                 ? { ...current, clientSecret: '', privateKey: '', webhookSecret: '' }
                 : current);
         });
-        return () => subscription.remove();
+        return subscription;
     }, []);
     const update = React.useCallback(<K extends keyof Draft>(key: K, value: Draft[K]) => {
         setDraft((current) => ({ ...current, [key]: value }));
@@ -182,7 +184,7 @@ export const ManagedGitHubAppEditorContent = React.memo(function ManagedGitHubAp
     const save = React.useCallback(async (): Promise<boolean> => {
         if (operationInFlightRef.current !== null || revisionConflict || !props.surface.mutationsAvailable) return false;
         if (validateManagedGitHubAppDraft(draft, !props.registrationId)) {
-            setError(t('identityAdministration.githubRequired'));
+            setError(GITHUB_APP_FIELDS_REQUIRED);
             return false;
         }
         const operationIdentity = Symbol('save-managed-github-app');
@@ -269,7 +271,7 @@ export const ManagedGitHubAppEditorContent = React.memo(function ManagedGitHubAp
     const startManifestSetup = React.useCallback(async (): Promise<boolean> => {
         if (operationInFlightRef.current !== null || !props.surface.mutationsAvailable) return false;
         if (!manifestAppName.trim() || (manifestForOrganization && !manifestOrganization.trim())) {
-            setError(t('identityAdministration.required')); return false;
+            setError(GITHUB_MANIFEST_FIELDS_REQUIRED); return false;
         }
         const operationIdentity = Symbol('start-managed-github-app-manifest');
         operationInFlightRef.current = operationIdentity;
@@ -298,13 +300,14 @@ export const ManagedGitHubAppEditorContent = React.memo(function ManagedGitHubAp
     }, [client, finishManifestSetup, manifestAppName, manifestForOrganization, manifestOrganization, owner, props.surface.mutationsAvailable, reportApprovalFailure, reportApprovalPending]);
 
     const copyFeedback = useHappierCopyFeedback();
+    const writeClipboard = useClipboardWrite(props.surface.scope);
     const copyCallbackUrl = React.useCallback(async (url: string) => {
-        if (!await setClipboardStringSafe(url)) {
+        if (!await writeClipboard(url)) {
             await Modal.alertAsync(t('common.error'), t('items.failedToCopyToClipboard'));
             return;
         }
         copyFeedback.markCopied();
-    }, [copyFeedback]);
+    }, [copyFeedback, writeClipboard]);
 
     const saveBeforeLeave = React.useCallback(
         async () => manifestDirty && !draftDirty ? await startManifestSetup() : await save(),
@@ -332,8 +335,24 @@ export const ManagedGitHubAppEditorContent = React.memo(function ManagedGitHubAp
         tag: 'ManagedGitHubAppEditorScreen.beforeRemove',
     });
 
-    if (props.registrationId && apps.state.kind === 'loading') return <ItemGroup><Item title={t('common.loading')} leftElement={<ActivitySpinner />} showChevron={false} /></ItemGroup>;
-    if (props.registrationId && !registration) return <ItemGroup><Item title={t('identityAdministration.error')} showChevron={false} /></ItemGroup>;
+    if (props.registrationId && apps.state.kind === 'loading') return <ItemGroup><ItemLoadStateRows testID="github-app-editor-loading" state={{ kind: 'loading' }} rows={2} accessibilityLabel={t('identityAdministration.githubAppEditTitle')} /></ItemGroup>;
+    if (props.registrationId && apps.state.kind === 'unavailable') {
+        // The People page's failed-read row: a read that failed says what could not be read.
+        return (
+            <ItemGroup>
+                <ItemLoadStateRows
+                    testID="github-app-editor"
+                    state={{
+                        kind: 'failed',
+                        reason: t('identityAdministration.githubAppsReadFailed'),
+                        onRetry: apps.state.failure.retryable ? refreshApps : undefined,
+                        homeServerIds: [scope.serverId],
+                    }}
+                />
+            </ItemGroup>
+        );
+    }
+    if (props.registrationId && !registration) return <ItemGroup><Item testID="github-app-missing" title={t('identityAdministration.errorMissing')} mode="info" showChevron={false} /></ItemGroup>;
     const edit = Boolean(registration);
     // Manual setup is the only path that needs this: the manifest flow writes its
     // own `redirect_url`. The Home derives the value and never persists it, so it

@@ -90,6 +90,7 @@ export function useAgentInputSelectionOverlayController(params: Readonly<{
     extraActionChips?: ReadonlyArray<AgentInputExtraActionChip>;
     retainKeyboardLift?: () => () => void;
     onSelectionOverlayDismiss?: (id: AgentInputSelectionOverlayId) => void;
+    onSelectionOverlayOpen?: (id: AgentInputSelectionOverlayId) => void;
 }>): Readonly<{
     activeSelectionOverlay: AgentInputSelectionOverlayState | null;
     isSelectionOverlayOpen: (id: AgentInputSelectionOverlayId) => boolean;
@@ -112,13 +113,16 @@ export function useAgentInputSelectionOverlayController(params: Readonly<{
     const activeSelectionOverlayRef = React.useRef<AgentInputSelectionOverlayState | null>(null);
     const onSelectionOverlayDismissRef = React.useRef(params.onSelectionOverlayDismiss);
     onSelectionOverlayDismissRef.current = params.onSelectionOverlayDismiss;
+    const onSelectionOverlayOpenRef = React.useRef(params.onSelectionOverlayOpen);
+    onSelectionOverlayOpenRef.current = params.onSelectionOverlayOpen;
     const releaseKeyboardLiftRef = React.useRef<(() => void) | null>(null);
 
     const replaceActiveSelectionOverlay = React.useCallback((next: AgentInputSelectionOverlayState | null) => {
         const previous = activeSelectionOverlayRef.current;
         activeSelectionOverlayRef.current = next;
-        if (previous && !hasSameOverlayIdentity(previous, next)) {
-            onSelectionOverlayDismissRef.current?.(previous.id);
+        if (!hasSameOverlayIdentity(previous, next)) {
+            if (previous) onSelectionOverlayDismissRef.current?.(previous.id);
+            if (next) onSelectionOverlayOpenRef.current?.(next.id);
         }
         setActiveSelectionOverlay(next);
     }, []);

@@ -47,7 +47,7 @@ describe('Voice settings intent index', () => {
     ]) {
       expect(screen.findByTestId(testID)).toBeTruthy();
     }
-    expect(screen.findByTestId('settings.voice.provider.off')).toBeNull();
+    expect(screen.findByTestId('settings.voice.mode.off')).toBeNull();
   });
 
   it.each([

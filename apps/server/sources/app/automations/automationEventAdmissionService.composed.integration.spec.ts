@@ -1,6 +1,9 @@
+import { readIndexedBundledDeclarationManifest } from '../../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { createHash, randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
+import { createPluginHttpFixture } from "@happier-dev/plugin-sdk/testing";
+import { buildAutomationRunSummaryChangeEntityIdV1 } from "@happier-dev/protocol/changes";
 
 import {
     signAccountContentKeyBindingV1,
@@ -15,7 +18,6 @@ import {
     AutomationEventStoredDefinitionsReadHttpRequestV1Schema,
     AutomationSourceSelectorIdV1Schema,
     AutomationTriggerIdSchema,
-    MAX_NON_TERMINAL_EVENT_CONVERSATION_RUNS_PER_ACCOUNT,
     PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1,
     buildAutomationPluginEventOccurrenceEvidenceV1,
     convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1,
@@ -26,8 +28,10 @@ import {
     freezeAutomationRunPluginEventExecutionRecipeV1,
     normalizePluginReleaseFactsV1,
     parseAutomationRunExecutionRecipeV1,
+    materializeAutomationRunExecutionRecipeV1,
     serializeAutomationRunExecutionRecipeV1,
     serializeAutomationStoredDefinitionExecutionRecipeV1,
+    serializeAutomationStoredWorkflowDefinitionRecipeV2,
     sealAccountScopedBlobCiphertext,
     sealAutomationOccurrenceTriggerEvidenceEnvelopeV1,
     sealAutomationRunTriggerEvidenceEnvelopeV1,
@@ -40,26 +44,42 @@ import {
     type PluginJsonValueV2,
 } from "@happier-dev/protocol";
 import { createPluginEventAutomationSetupResultV1JsonSchema } from "@happier-dev/protocol/automations/event-setup-result";
+import { AutomationObservationOnlyDefinitionV1Schema } from "@happier-dev/protocol/automations/automationWorkflowRecipeV2";
+import { HEALTH_CHECK_EVENT_REFS_V1 } from "@happier-dev/protocol/deployments/healthCheckV1";
+import {
+    HealthCheckSourceConfigV1ProtocolSchema,
+    HealthCheckTransitionV1ProtocolSchema,
+} from "@happier-dev/protocol/deployments/healthCheckSourceV1";
+import { createHealthCheckSourceInstanceIdV1 } from "@happier-dev/protocol/deployments/healthCheckSubjectV1";
+import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1, DeploymentFailedEventV1Schema, DeploymentReceiptEventSourceConfigV1Schema } from "@happier-dev/protocol/deployments/deploymentReceiptEventsV1";
+import { projectTriageEntryAutomationSubjectV1, type AutomationSubjectV1, type AutomationSubjectContextV1 } from "@happier-dev/protocol/automations/automationSubjectV1";
 
 import { eventRouter } from "@/app/events/eventRouter";
+import { readStoredPluginManifestV2 } from "@/app/plugins/availability/currentDeclaration";
 import { registerAutomationEventRoutes } from "@/app/api/routes/automations/registerAutomationEventRoutes";
+import { registerAutomationV3Routes } from "@/app/api/routes/automations/registerAutomationV3Routes";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { validateCurrentPluginWebhookInvocationReferenceTxV1 } from "@/app/plugins/webhooks/claimStore";
 import { retargetPluginWebhookEndpointV1 } from "@/app/plugins/webhooks/endpointStore";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import {
     createLightSqliteHarness,
     type LightSqliteHarness,
 } from "@/testkit/lightSqliteHarness";
+import { createAutomationWorkflowRecipeFixture } from "@/testkit/automationWorkflowRecipe";
+import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
+import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
 
 import {
     AutomationEventAdmissionError,
     admitAutomationEventV1 as admitAutomationEventV1Impl,
 } from "./automationEventAdmissionService";
 import { claimAutomationRun } from "./automationClaimService";
-import { setAutomationEnabled } from "./automationCrudService";
+import { decodeAutomationRunCause } from "./automationRunCauseCodec";
+import { createAutomation, setAutomationEnabled } from "./automationCrudService";
 import { startAutomationRun } from "./automationRunService";
 
 const ACCOUNT_ID = "account-automation-event-admission";
@@ -404,6 +424,8 @@ function createSignedPublisherHeader(params: Readonly<{
 
 function releaseFacts(params: Readonly<{
     archiveDigestSha256?: string;
+    healthObservation?: boolean;
+    pluginSubject?: boolean;
     payloadSchema?: PluginJsonSchemaV2;
     sourceContractVersion?: number;
     supportedObservationTransports?: readonly ("checkpointedPull" | "durablePush")[];
@@ -414,19 +436,26 @@ function releaseFacts(params: Readonly<{
     const supportedObservationTransports = params.supportedObservationTransports
         ?? ["checkpointedPull"];
     const supportsDurablePush = supportedObservationTransports.includes("durablePush");
-    const sourceConfigSchema = { type: "object", additionalProperties: false } as const;
+    const eventRef = params.healthObservation
+        ? HEALTH_CHECK_EVENT_REFS_V1.failed
+        : { pluginId: PLUGIN_ID, localId: EVENT_LOCAL_ID };
+    const sourceConfigSchema = params.healthObservation
+        ? HealthCheckSourceConfigV1ProtocolSchema.jsonSchema
+        : { type: "object", additionalProperties: false } as const;
     return normalizePluginReleaseFactsV1({
-        ref: { pluginId: PLUGIN_ID, version },
+        ref: { pluginId: eventRef.pluginId, version },
         archiveDigestSha256: params.archiveDigestSha256 ?? `sha256:${"a".repeat(64)}`,
         normalizedManifest: {
             schemaVersion: 2,
-            id: PLUGIN_ID,
+            id: eventRef.pluginId,
             version,
             displayName: "Automation Event admission fixture",
             engines: { happier: "^1.0.0" },
             runtime: { apiVersion: 1 },
             entrypoints: { daemon: "./dist/index.js" },
             contributes: {
+                ...(params.pluginSubject ? { subjectKinds: [{ id: "repository", label: "Repository",
+                    identitySchema: { type: "string" as const }, listAction: "list-repositories" }] } : {}),
                 actions: [{
                     id: SETUP_ACTION_LOCAL_ID,
                     title: "Set up repository source",
@@ -439,7 +468,9 @@ function releaseFacts(params: Readonly<{
                         sourceContractVersion,
                         sourceConfigSchema,
                     ),
-                }, ...(supportsDurablePush ? [{
+                }, ...(params.pluginSubject ? [{ id: "list-repositories", title: "List repositories",
+                    scopes: ["global"], surfaces: ["plugin"], dangerLevel: "safe", readOnly: true,
+                    execution: { target: "daemon" } }] : []), ...(supportsDurablePush ? [{
                     id: "receive-repository-events",
                     title: "Receive repository events",
                     scopes: ["global"],
@@ -448,15 +479,19 @@ function releaseFacts(params: Readonly<{
                     execution: { target: "daemon" },
                 }] : [])],
                 events: [{
-                    id: EVENT_LOCAL_ID,
+                    id: eventRef.localId,
                     kind: "event",
                     title: "Repository event",
-                    payloadSchema: params.payloadSchema ?? EVENT_PAYLOAD_SCHEMA,
+                    payloadSchema: params.payloadSchema ?? (params.healthObservation
+                        ? HealthCheckTransitionV1ProtocolSchema.jsonSchema
+                        : EVENT_PAYLOAD_SCHEMA),
                     automation: {
                         v: 1,
                         eligible: true,
+                        ...(params.pluginSubject ? { subjects: [{ kind: "plugin", subjectKindId: "repository", identityField: "action" }] } : {}),
                         source: {
                             sourceContractVersion,
+                            ...(params.healthObservation ? { observationOnly: { kind: "observationOnly" } } : {}),
                             supportedObservationTransports,
                             ...(supportsDurablePush ? {
                                 webhookContributionRef: {
@@ -465,7 +500,7 @@ function releaseFacts(params: Readonly<{
                                 },
                             } : {}),
                             sourceConfigSchema,
-                            setupActionRef: { pluginId: PLUGIN_ID, localId: SETUP_ACTION_LOCAL_ID },
+                            setupActionRef: { pluginId: eventRef.pluginId, localId: SETUP_ACTION_LOCAL_ID },
                         },
                     },
                 }],
@@ -563,33 +598,6 @@ function strictEventDefinitionRecipe(params: Readonly<{
     return serialized.serialized;
 }
 
-function strictExecutionRunEventDefinitionRecipe(params: Readonly<{
-    prompt: string;
-    templateVersion?: number;
-}>): string {
-    const serialized = serializeAutomationStoredDefinitionExecutionRecipeV1({
-        v: 1,
-        templateVersion: params.templateVersion ?? 1,
-        template: { t: "plain", v: { v: 1, prompt: params.prompt } },
-        triggerEvidence: null,
-        target: {
-            kind: "executionRun",
-            request: {
-                intent: "task",
-                backendTarget: { kind: "builtInAgent", agentId: "codex" },
-                permissionMode: "read_only",
-                retentionPolicy: "ephemeral",
-                runClass: "bounded",
-                ioMode: "request_response",
-            },
-        },
-    });
-    if (serialized.kind !== "available") {
-        throw new Error("Event admission fixture must use a valid execution Run recipe");
-    }
-    return serialized.serialized;
-}
-
 function encryptedStrictEventDefinitionRecipe(params: Readonly<{
     snapshot: ReturnType<typeof createAccountScopedCryptoMaterialSnapshotV1>;
     prompt: string;
@@ -601,6 +609,7 @@ function encryptedStrictEventDefinitionRecipe(params: Readonly<{
         template: {
             t: "encrypted",
             c: sealAccountScopedBlobCiphertext({
+                writeRule: 'predecessor',
                 kind: "automation_template_payload",
                 material: params.snapshot.material,
                 payload: { v: 1, prompt: params.prompt },
@@ -771,6 +780,7 @@ function triggerDefinitionEnvelope(params: Readonly<{
     sourceSelectorId?: AutomationSourceSelectorIdV1;
     sourceInstanceId?: string;
     webhookRoutingSourceInstanceId?: string;
+    subject?: AutomationSubjectV1;
 }> = {}): string {
     return JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
         mode: "plain",
@@ -785,6 +795,7 @@ function triggerDefinitionEnvelope(params: Readonly<{
         },
         definition: {
             v: 1,
+            ...(params.subject === undefined ? {} : { subject: params.subject }),
             sourceInstanceId: params.sourceInstanceId ?? "repository-happier-example",
             ...(params.webhookRoutingSourceInstanceId === undefined
                 ? {}
@@ -886,6 +897,8 @@ async function admitAutomationEventV1Raw(params: Readonly<{
     caller: Parameters<typeof admitAutomationEventV1Impl>[0]["caller"] & Readonly<{ occurrenceId: string }>;
     input: unknown;
     hostEvidence?: unknown;
+    io?: Parameters<typeof admitAutomationEventV1Impl>[0]['io'];
+    forwardRpcForUser?: Parameters<typeof admitAutomationEventV1Impl>[0]['forwardRpcForUser'];
 }>) {
     const hostEvidence = AutomationEventAdmitHostEvidenceV1Schema.parse(
         params.hostEvidence ?? await plainHostEvidence(),
@@ -893,6 +906,8 @@ async function admitAutomationEventV1Raw(params: Readonly<{
     const response = await admitAutomationEventV1Impl({
         accountId: params.accountId,
         caller: params.caller,
+        ...(params.io ? { io: params.io } : {}),
+        ...(params.forwardRpcForUser ? { forwardRpcForUser: params.forwardRpcForUser } : {}),
         request: hostEvidence.t === "encrypted"
             ? {
                 v: 1,
@@ -974,6 +989,7 @@ async function configureE2eeAccount() {
 
 function encryptedHostEvidence(params: Readonly<{
     adoptedRevision?: string;
+    sourceInstanceId?: string;
     eventDeclarationRelease?: AutomationEventDeclarationReleaseV1;
     event: unknown;
     snapshot: ReturnType<typeof createAccountScopedCryptoMaterialSnapshotV1>;
@@ -1035,7 +1051,7 @@ function encryptedHostEvidence(params: Readonly<{
                 material: params.snapshot.material,
                 evidence: {
                     ...evidence,
-                    sourceInstanceId: "repository-happier-example",
+                    sourceInstanceId: params.sourceInstanceId ?? "repository-happier-example",
                     sourceContractVersion: 1,
                     observationReceivedAt: event.observationReceivedAt,
                     filter: { version: null, result: "matched" as const },
@@ -1077,6 +1093,12 @@ describe("Automation Event admission", () => {
             () => db.automationRun.deleteMany(),
             () => db.automationAssignment.deleteMany(),
             () => db.automation.deleteMany(),
+            () => db.managedMachinePreset.deleteMany(),
+            () => db.machinePoolMember.deleteMany(),
+            () => db.machinePool.deleteMany(),
+            () => db.teamMembership.deleteMany(),
+            () => db.team.deleteMany(),
+            () => db.session.deleteMany(),
             () => db.pluginWebhookDelivery.deleteMany(),
             () => db.pluginWebhookEndpoint.deleteMany(),
             () => db.pluginWebhookRoute.deleteMany(),
@@ -1090,12 +1112,21 @@ describe("Automation Event admission", () => {
 
     async function seed(params: Readonly<{
         filter?: PluginJsonValueV2;
+        healthObservation?: boolean;
+        pluginSubject?: boolean;
+        payloadSchema?: PluginJsonSchemaV2;
         maximumObservationAgeMs?: number | null;
         supportedObservationTransports?: readonly ("checkpointedPull" | "durablePush")[];
     }> = {}): Promise<void> {
         const release = releaseFacts({
+            healthObservation: params.healthObservation,
+            pluginSubject: params.pluginSubject,
+            payloadSchema: params.payloadSchema,
             supportedObservationTransports: params.supportedObservationTransports,
         });
+        const eventRef = params.healthObservation
+            ? HEALTH_CHECK_EVENT_REFS_V1.failed
+            : { pluginId: PLUGIN_ID, localId: EVENT_LOCAL_ID };
         await db.account.create({
             data: { id: ACCOUNT_ID, publicKey: null, encryptionMode: "plain" },
         });
@@ -1114,7 +1145,7 @@ describe("Automation Event admission", () => {
         await db.accountPluginIntent.create({
             data: {
                 accountId: ACCOUNT_ID,
-                pluginId: PLUGIN_ID,
+                pluginId: eventRef.pluginId,
                 desiredVersion: PLUGIN_VERSION,
                 enabled: true,
                 writableCollections: [],
@@ -1123,7 +1154,7 @@ describe("Automation Event admission", () => {
         await db.accountPluginRelease.create({
             data: {
                 accountId: ACCOUNT_ID,
-                pluginId: PLUGIN_ID,
+                pluginId: eventRef.pluginId,
                 version: PLUGIN_VERSION,
                 archiveDigestSha256: release.archiveDigestSha256,
                 normalizedManifest: release.normalizedManifest,
@@ -1138,7 +1169,7 @@ describe("Automation Event admission", () => {
                 serverIdentityId: SERVER_IDENTITY_ID,
                 machineId: MACHINE_ID,
                 materializationId: MATERIALIZATION_ID,
-                pluginId: PLUGIN_ID,
+                pluginId: eventRef.pluginId,
                 version: PLUGIN_VERSION,
                 sourceClass: "registryPackage",
                 portableRelease: true,
@@ -1164,14 +1195,14 @@ describe("Automation Event admission", () => {
                         kind: "pluginEvent",
                         enabled: true,
                         revision: 1,
-                        eventPluginId: PLUGIN_ID,
-                        eventLocalId: EVENT_LOCAL_ID,
+                        eventPluginId: eventRef.pluginId,
+                        eventLocalId: eventRef.localId,
                         sourceSelectorId: SOURCE_SELECTOR_ID,
                         sourceContractVersion: 1,
                         observationTransport: "checkpointedPull",
                         watcherMachineId: MACHINE_ID,
                         watcherMachineInstallationId: MACHINE_INSTALLATION_ID,
-                        watcherPluginId: PLUGIN_ID,
+                        watcherPluginId: eventRef.pluginId,
                         watcherMaterializationId: MATERIALIZATION_ID,
                         definitionEnvelope: triggerDefinitionEnvelope(params),
                     },
@@ -1611,6 +1642,103 @@ describe("Automation Event admission", () => {
         } as const;
     }
 
+    it.each([
+        { label: 'any visible source', subject: undefined, machineId: 'other-machine', serverId: SERVER_IDENTITY_ID, matched: true },
+        { label: 'matching source Machine', subject: { kind: 'machine', serverId: SERVER_IDENTITY_ID, machineId: 'source-machine' },
+            machineId: 'source-machine', serverId: SERVER_IDENTITY_ID, matched: true },
+        { label: 'another source Machine', subject: { kind: 'machine', serverId: SERVER_IDENTITY_ID, machineId: 'source-machine' },
+            machineId: 'other-machine', serverId: SERVER_IDENTITY_ID, matched: false },
+        { label: 'same local identity on another Home', subject: { kind: 'machine', serverId: SERVER_IDENTITY_ID, machineId: 'source-machine' },
+            machineId: 'source-machine', serverId: 'another-home', matched: false },
+    ] satisfies ReadonlyArray<Readonly<{ label: string; subject: AutomationSubjectV1 | undefined;
+        machineId: string; serverId: string; matched: boolean }>>)('admits Event subjects using $label', async testCase => {
+        await seed();
+        await db.automationTrigger.update({ where: { id: TRIGGER_ID }, data: {
+            definitionEnvelope: triggerDefinitionEnvelope({ subject: testCase.subject }),
+        } });
+        const subjectContexts: AutomationSubjectContextV1[] = [{ role: 'context', subject: {
+            kind: 'machine', serverId: testCase.serverId, machineId: testCase.machineId,
+        } }];
+        const result = await admitAutomationEventV1({ accountId: ACCOUNT_ID, caller,
+            input: { ...input(), subjectContexts }, hostEvidence: await plainHostEvidence() });
+        expect(result.results).toMatchObject([testCase.matched ? { kind: 'admitted' } : { kind: 'skipped', reason: 'filtered' }]);
+        expect(await db.automationRun.count({ where: { automationId: AUTOMATION_ID } })).toBe(testCase.matched ? 1 : 0);
+        if (testCase.matched) {
+            const run = await db.automationRun.findFirstOrThrow({ where: { automationId: AUTOMATION_ID },
+                select: { executionInputEnvelope: true } });
+            const frozen = parseAutomationRunExecutionRecipeV1(run.executionInputEnvelope);
+            if (frozen.kind !== 'available') throw new Error('Expected the admitted Run recipe');
+            expect(frozen.recipe.triggerEvidence)
+                .toMatchObject({ t: 'plain', v: { subjectContexts } });
+        }
+    });
+
+    it("derives declared plugin Event subjects from payload rather than caller contexts", async () => {
+        await seed({ pluginSubject: true });
+        const selectedSubject = { kind: "plugin" as const, serverId: SERVER_IDENTITY_ID,
+            pluginId: PLUGIN_ID, subjectKindId: "repository", identity: "opened" };
+        await db.automationTrigger.update({ where: { id: TRIGGER_ID }, data: {
+            definitionEnvelope: triggerDefinitionEnvelope({ subject: selectedSubject }),
+        } });
+        const spoofed = await admitAutomationEventV1({ accountId: ACCOUNT_ID, caller,
+            input: { ...input(), payload: { action: "closed" },
+                subjectContexts: [{ role: "operand", subject: selectedSubject }] },
+            hostEvidence: await plainHostEvidence() });
+        expect(spoofed.results).toMatchObject([{ kind: "skipped", reason: "filtered" }]);
+        expect(await db.automationRun.count({ where: { automationId: AUTOMATION_ID } })).toBe(0);
+
+        const admitted = await admitAutomationEventV1({ accountId: ACCOUNT_ID, caller,
+            input: { ...input(), subjectContexts: [{ role: "operand", subject: {
+                ...selectedSubject, identity: "closed",
+            } }] }, hostEvidence: await plainHostEvidence() });
+        expect(admitted.results).toMatchObject([{ kind: "admitted" }]);
+        const run = await db.automationRun.findFirstOrThrow({ where: { automationId: AUTOMATION_ID },
+            select: { executionInputEnvelope: true } });
+        const frozen = parseAutomationRunExecutionRecipeV1(run.executionInputEnvelope);
+        if (frozen.kind !== "available") throw new Error("Expected the admitted Run recipe");
+        expect(frozen.recipe.triggerEvidence).toMatchObject({ t: "plain", v: {
+            subjectContexts: [{ role: "operand", subject: selectedSubject }],
+        } });
+    });
+
+    it.each(["checkpointedPull", "durablePush"] as const)("admits %s Event delivery to a contributed Action with frozen payload", async transport => {
+        await seed({ supportedObservationTransports: [transport] });
+        const recipe = serializeAutomationStoredDefinitionExecutionRecipeV1({
+            v: 1, templateVersion: 1, triggerEvidence: null,
+            target: { kind: "contributedAction", action: { pluginId: PLUGIN_ID, localId: "refresh" } },
+            template: { t: "plain", v: { v: 1, prompt: "", actionInput: { kind: "eventPayload" } } },
+        });
+        if (recipe.kind !== "available") throw new Error("Invalid Action fixture");
+        await db.automation.update({ where: { id: AUTOMATION_ID }, data: {
+            targetType: null, templateCiphertext: recipe.serialized,
+            managedTargetIndexed: true,
+        } });
+        const webhookInvocationReference = transport === "durablePush" ? await seedCurrentDurablePushDelivery() : undefined;
+        if (webhookInvocationReference) await db.automationTrigger.update({ where: { id: TRIGGER_ID }, data: {
+            observationTransport: "durablePush", webhookEndpointId: DURABLE_PUSH_ENDPOINT_ID,
+            observationStartsAt: new Date(1_723_247_200_000),
+            watcherMachineId: null, watcherMachineInstallationId: null, watcherPluginId: null, watcherMaterializationId: null,
+            definitionEnvelope: triggerDefinitionEnvelope({ sourceInstanceId: "repository-private-source",
+                webhookRoutingSourceInstanceId: "repository-happier-example" }),
+        } });
+        const request = { accountId: ACCOUNT_ID, caller, input: input(),
+            hostEvidence: { ...await plainHostEvidence(), ...(webhookInvocationReference ? { webhookInvocationReference } : {}) } };
+        const admitted = await admitAutomationEventV1(request);
+        expect(admitted.results).toEqual([expect.objectContaining({ kind: "admitted" })]);
+        await expect(admitAutomationEventV1(request)).resolves.toMatchObject({ results: [{ kind: "rejoined" }] });
+        const claimed = await claimAutomationRun({ accountId: ACCOUNT_ID, machineId: MACHINE_ID,
+            leaseDurationMs: 30_000, scope: "execution" });
+        expect(claimed.run?.recipeKind).toBe("action-v1");
+        if (!claimed.run) throw new Error("Action was not claimed");
+        const frozen = parseAutomationRunExecutionRecipeV1(claimed.run.executionInputEnvelope);
+        if (frozen.kind !== "available") throw new Error("Action was not frozen");
+        expect(materializeAutomationRunExecutionRecipeV1({ recipe: frozen.recipe, cause: decodeAutomationRunCause(claimed.run),
+            accountCurrentness: claimed.accountCurrentness, runId: claimed.run.id })).toEqual({
+            kind: "available", target: { kind: "contributedAction",
+                action: { pluginId: PLUGIN_ID, localId: "refresh" }, input: { action: "opened" } },
+        });
+    });
+
     it("rejoins committed durable-push evidence before mutable target checks while rejecting net-new retargeted work", async () => {
         await seed({ supportedObservationTransports: ["durablePush"] });
         const webhookInvocationReference = await seedCurrentDurablePushDelivery();
@@ -2002,6 +2130,37 @@ describe("Automation Event admission", () => {
         await expect(db.automationRun.count({ where: { automationId: AUTOMATION_ID } })).resolves.toBe(0);
     });
 
+    it("settles a paused Bot Event as bot_paused and admits only fresh input after resume", async () => {
+        await seed();
+        const source = await db.session.create({
+            data: { accountId: ACCOUNT_ID, tag: randomUUID(), encryptionMode: "plain", metadata: "{}",
+                botPausedAt: BigInt(input().occurredAt - 1) },
+        });
+        await db.automation.update({ where: { id: AUTOMATION_ID }, data: { scopeSessionId: source.id } });
+        const event = input({ occurrenceId: "paused-bot-event" });
+        const publish = async (request: typeof event) => AutomationEventAdmitResultV1Schema.parse(
+            await admitAutomationEventV1({ accountId: ACCOUNT_ID, caller, input: request }),
+        );
+        const paused = { results: [{ kind: "skipped", reason: "bot_paused", checkpointSafe: true }] };
+        await expect(publish(event)).resolves.toEqual(paused);
+        const skipped = await db.automationRun.findFirstOrThrow({
+            where: { automationId: AUTOMATION_ID },
+            select: { id: true, state: true, errorCode: true, finishedAt: true },
+        });
+        expect(skipped).toMatchObject({ state: "skipped", errorCode: "bot_paused", finishedAt: expect.any(Date) });
+        await expect(db.automationRunEvent.findMany({
+            where: { runId: skipped.id },
+            select: { type: true, payload: true },
+        })).resolves.toEqual([{ type: "run_skipped", payload: { errorCode: "bot_paused" } }]);
+
+        await db.session.update({ where: { id: source.id }, data: { botPausedAt: null } });
+        await expect(publish(event)).resolves.toEqual(paused);
+        await expect(db.automationRun.count({ where: { automationId: AUTOMATION_ID } })).resolves.toBe(1);
+        await expect(publish(input({ occurrenceId: "fresh-bot-event" }))).resolves.toEqual({
+            results: [{ kind: "admitted", runId: expect.any(String), checkpointSafe: true }],
+        });
+    });
+
     it("rejoins committed plain evidence before current definition retirement while rejecting net-new work", async () => {
         await seed();
         const originalInput = input({ occurrenceId: "plain-rejoin-before-retirement" });
@@ -2285,8 +2444,12 @@ describe("Automation Event admission", () => {
         })).toBe(5);
     });
 
-    it("fails closed before durable effects when private Account currentness is stale", async () => {
+    it("admits unchanged Event content after an unrelated Account publication", async () => {
         await seed();
+        const account = await db.account.findUniqueOrThrow({ where: { id: ACCOUNT_ID }, select: { seq: true } });
+        await inTx(async tx => {
+            await markAccountChanged(tx, { accountId: ACCOUNT_ID, kind: "kv", entityId: "unrelated-event-admission" });
+        });
 
         await expect(admitAutomationEventV1({
             accountId: ACCOUNT_ID,
@@ -2297,18 +2460,14 @@ describe("Automation Event admission", () => {
                 t: "plain",
                 accountCurrentness: {
                     mode: "plain",
-                    version: 999,
+                    version: account.seq,
                     contentKeyFingerprint: null,
                 },
             },
-        })).resolves.toEqual({
-            results: [{
-                kind: "blocked",
-                reason: "temporarilyUnavailable",
-                checkpointSafe: false,
-            }],
+        })).resolves.toMatchObject({
+            results: [{ kind: "admitted", checkpointSafe: true }],
         });
-        expect(await db.automationRun.count({ where: { accountId: ACCOUNT_ID } })).toBe(0);
+        expect(await db.automationRun.count({ where: { accountId: ACCOUNT_ID } })).toBe(1);
     });
 
     async function configureE2eeEventAutomation() {
@@ -2378,6 +2537,87 @@ describe("Automation Event admission", () => {
         expect((admitted.results[0] as { runId: string }).runId)
             .toBe((admitted.results[1] as { runId: string }).runId);
         expect(await db.automationRun.count({ where: { accountId: ACCOUNT_ID } })).toBe(1);
+    });
+
+    it("admits an encrypted Event through a delegated Team pool while its source Machine is offline", async () => {
+        await seed();
+        const { e2ee } = await configureE2eeEventAutomation();
+        const ownerId = `event-pool-owner-${randomUUID()}`;
+        await db.account.create({ data: { id: ownerId, encryptionMode: 'plain' } });
+        const team = await db.team.create({ data: { name: 'Encrypted Event pool' } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: ownerId, role: 'admin' },
+            { teamId: team.id, accountId: ACCOUNT_ID, role: 'member' },
+        ] });
+        const controller = await db.machine.create({ data: {
+            id: `event-pool-controller-${randomUUID()}`, accountId: ownerId,
+            metadata: encodePlainMachineStoredContent({}),
+            dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+            installationId: randomUUID(), installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            pluginMaterializationRevision: BigInt(1),
+        } });
+        const poolId = randomUUID();
+        await db.machinePool.create({ data: { id: poolId, accountId: ownerId, teamId: team.id,
+            name: storedPlainPrivateLabel('Encrypted Event pool'),
+            members: { create: { machineId: controller.id, priorityTier: 0 } },
+        } });
+        const preset = await db.managedMachinePreset.create({ data: {
+            homeId: SERVER_IDENTITY_ID, teamId: team.id, teamAcquireDelegated: true, name: 'Pool',
+            launch: { contentEncryptionMode: 'plain', content: { t: 'plain', v: { v: 1, name: 'Pool',
+                launch: { provider: { pluginId: 'fixture.machine', localId: 'sandbox' },
+                    schemaVersion: 1, name: 'Pool', choices: {} },
+            } }, recipients: [], controllerPoolId: poolId },
+        } });
+        const workflow = createAutomationWorkflowRecipeFixture({ templateVersion: 1,
+            directory: '/repo', prompt: 'Handle encrypted Event' });
+        if (workflow.workflow.t !== 'plain') throw new Error('Expected plain Workflow fixture');
+        const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({
+            ...workflow,
+            workflow: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+                writeRule: 'predecessor',
+                kind: 'automation_template_payload', material: e2ee.snapshot.material,
+                payload: workflow.workflow.v,
+                randomBytes: (length) => Uint8Array.from({ length }, (_, index) => index + 31),
+            }) },
+            presetTarget: { homeId: SERVER_IDENTITY_ID, presetId: preset.id },
+        });
+        if (recipe.kind !== 'available') throw new Error('Expected encrypted pool Workflow recipe');
+        await db.automation.update({ where: { id: AUTOMATION_ID }, data: {
+            templateCiphertext: recipe.serialized, targetType: null,
+        } });
+        const io = { in: () => ({ fetchSockets: async () => [{ data: {
+            clientType: 'machine-scoped', userId: ownerId, machineId: controller.id,
+        } }] }) } as Parameters<typeof admitAutomationEventV1Impl>[0]['io'];
+        const event = input({ occurrenceId: 'encrypted-pool-delivery' });
+        const admitted = await admitAutomationEventV1Raw({
+            accountId: ACCOUNT_ID, caller, input: event,
+            hostEvidence: encryptedHostEvidence({ event, snapshot: e2ee.snapshot,
+                accountCurrentness: e2ee.accountCurrentness }),
+            io,
+            forwardRpcForUser: (async () => { throw new Error('No repository locality request expected'); }) as NonNullable<Parameters<typeof admitAutomationEventV1Impl>[0]['forwardRpcForUser']>,
+        });
+        expect(admitted.results).toMatchObject([{ kind: 'admitted' }]);
+        const run = await db.automationRun.findFirstOrThrow({ where: { automationId: AUTOMATION_ID } });
+        expect(run).toMatchObject({ accountId: ACCOUNT_ID,
+            admittedPresetPlacement: { kind: 'controller', homeId: SERVER_IDENTITY_ID, presetId: preset.id,
+                controllerMachineId: controller.id, controllerInstallationId: controller.installationId },
+        });
+        const retryEvent = input({ occurrenceId: 'encrypted-pool-retry' });
+        const retryHostEvidence = encryptedHostEvidence({ event: retryEvent, snapshot: e2ee.snapshot,
+            accountCurrentness: e2ee.accountCurrentness });
+        const offline = await admitAutomationEventV1Raw({
+            accountId: ACCOUNT_ID, caller, input: retryEvent, hostEvidence: retryHostEvidence,
+            io: { in: () => ({ fetchSockets: async () => [] }) } as typeof io,
+            forwardRpcForUser: (async () => { throw new Error('No repository locality request expected'); }) as NonNullable<Parameters<typeof admitAutomationEventV1Impl>[0]['forwardRpcForUser']>,
+        });
+        expect(offline.results).toMatchObject([{ kind: 'blocked', reason: 'controller_unavailable', checkpointSafe: false }]);
+        expect(await db.automationRun.count({ where: { automationId: AUTOMATION_ID } })).toBe(1);
+        const retried = await admitAutomationEventV1Raw({
+            accountId: ACCOUNT_ID, caller, input: retryEvent, hostEvidence: retryHostEvidence, io,
+            forwardRpcForUser: (async () => { throw new Error('No repository locality request expected'); }) as NonNullable<Parameters<typeof admitAutomationEventV1Impl>[0]['forwardRpcForUser']>,
+        });
+        expect(retried.results).toMatchObject([{ kind: 'admitted' }]);
+        expect(await db.automationRun.count({ where: { automationId: AUTOMATION_ID } })).toBe(2);
     });
 
     it("refuses one encrypted occurrence claimed twice with disagreeing evidence before writing any Run", async () => {
@@ -2709,9 +2949,8 @@ describe("Automation Event admission", () => {
             select: { eventSourceDefinitionsRevision: true },
         })).resolves.toEqual({ eventSourceDefinitionsRevision: 2n });
 
-        // Immutable equality rejoin remains deliberately ahead of release and
-        // schema currentness for a previously admitted occurrence, while the
-        // stale frozen Account witness terminates any later bounded suffix.
+        // Immutable equality rejoin remains ahead of release/schema currentness.
+        // An unrelated Account sequence cannot stop the remaining request sequence.
         await expect(admitAutomationEventV1Raw({
             accountId: ACCOUNT_ID,
             caller,
@@ -2719,7 +2958,7 @@ describe("Automation Event admission", () => {
             hostEvidence,
         })).resolves.toEqual({
             results: [{ kind: "rejoined", runId: existingRunId, checkpointSafe: true }],
-            continuation: { kind: "stopped", reason: "accountCurrentnessMoved" },
+            continuation: { kind: "ready", accountCurrentness: hostEvidence.accountCurrentness },
         });
 
         // Both outcomes were prepared by E3 with schema A at revision 2. The
@@ -2823,6 +3062,35 @@ describe("Automation Event admission", () => {
         })).resolves.toEqual({ automationId: SECOND_AUTOMATION_ID });
     });
 
+    it("indexes the qualified entry when the admitted Event creates a Workflow Run", async () => {
+        await seed({ payloadSchema: { type: "object", properties: { reviewTarget: { type: "object" } },
+            required: ["reviewTarget"], additionalProperties: false } });
+        const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2(
+            createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: "/repo", prompt: "Review change" }));
+        if (recipe.kind !== "available") throw new Error("Expected a Workflow fixture");
+        await db.automation.update({ where: { id: AUTOMATION_ID }, data: {
+            templateCiphertext: recipe.serialized, targetType: null,
+        } });
+        const entryRef = { source: { pluginId: PLUGIN_ID, localId: "forge" },
+            kindId: "pull-request", collisionScope: "repository:77", entryId: "12" };
+        const event = input({ payload: { reviewTarget: { entryRef } } });
+        const request = { accountId: ACCOUNT_ID, caller, input: event };
+        const result = await admitAutomationEventV1(request);
+        const first = result.results[0];
+        expect(first).toMatchObject({ kind: "admitted" });
+        if (first?.kind !== "admitted") throw new Error("Expected the Event to create a Workflow Run");
+        const index = projectTriageEntryAutomationSubjectV1(SERVER_IDENTITY_ID, entryRef);
+        const subjectWhere = { id: first.runId, accountId: ACCOUNT_ID };
+        const readSubject = () => db.automationRun.findUniqueOrThrow({
+            where: subjectWhere, select: { subjectKind: true, subjectKey: true },
+        });
+        await expect(readSubject()).resolves.toEqual(index);
+        await expect(admitAutomationEventV1(request)).resolves.toMatchObject({
+            results: [{ kind: "rejoined", runId: first.runId }],
+        });
+        await expect(readSubject()).resolves.toEqual(index);
+    });
+
     it("commits an Event Run wake and hands its initial revision to the incumbent claim owner", async () => {
         await seed();
         const emitUpdate = vi.spyOn(eventRouter, "emitUpdate").mockImplementation(() => {});
@@ -2849,7 +3117,7 @@ describe("Automation Event admission", () => {
                 accountId_kind_entityId: {
                     accountId: ACCOUNT_ID,
                     kind: "automation",
-                    entityId: AUTOMATION_ID,
+                    entityId: buildAutomationRunSummaryChangeEntityIdV1(AUTOMATION_ID, runId),
                 },
             },
             select: { cursor: true },
@@ -2896,7 +3164,8 @@ describe("Automation Event admission", () => {
             }),
             accountCurrentness: {
                 mode: "plain",
-                version: 2,
+                // Admission published once; claim returns that pre-claim Account witness.
+                version: 1,
                 contentKeyFingerprint: null,
             },
         });
@@ -2904,58 +3173,6 @@ describe("Automation Event admission", () => {
             where: { id: runId },
             select: { revision: true },
         })).resolves.toEqual({ revision: 1 });
-    });
-
-    it("initializes an admitted execution Run before the canonical start transition", async () => {
-        await seed();
-        await db.automation.update({
-            where: { id: AUTOMATION_ID },
-            data: {
-                targetType: "execution_run",
-                templateCiphertext: strictExecutionRunEventDefinitionRecipe({
-                    prompt: "Run the admitted detached task.",
-                }),
-            },
-        });
-        const admitted = await admitAutomationEventV1({
-            accountId: ACCOUNT_ID,
-            caller,
-            input: input({ occurrenceId: "execution-run-startable-admission" }),
-        });
-        const admittedItem = admitted.results[0];
-        if (admittedItem?.kind !== "admitted") {
-            throw new Error("Expected Event admission to create an execution Run");
-        }
-
-        const claimed = await claimAutomationRun({
-            accountId: ACCOUNT_ID,
-            machineId: MACHINE_ID,
-            leaseDurationMs: 30_000,
-            expectedTriggerKind: "pluginEvent",
-        });
-        if (!claimed.run || !claimed.accountCurrentness) {
-            throw new Error("Expected the newly admitted execution Run to be claimed");
-        }
-
-        await expect(startAutomationRun({
-            accountId: ACCOUNT_ID,
-            runId: admittedItem.runId,
-            machineId: MACHINE_ID,
-            attempt: claimed.run.attempt,
-            accountCurrentness: claimed.accountCurrentness,
-        })).resolves.toEqual(expect.objectContaining({
-            run: expect.objectContaining({
-                id: admittedItem.runId,
-                state: "running",
-                executionDispatchState: "dispatchPermitted",
-                executionAttempt: 1,
-            }),
-        }));
-
-        await expect(db.automationRun.findUniqueOrThrow({
-            where: { id: admittedItem.runId },
-            select: { executionDispatchState: true },
-        })).resolves.toEqual({ executionDispatchState: "dispatchPermitted" });
     });
 
     it("turns same-key immutable evidence mismatch into a non-checkpoint-safe conflict without another Run", async () => {
@@ -3060,7 +3277,7 @@ describe("Automation Event admission", () => {
         expect(await db.automationRun.count({ where: { accountId: ACCOUNT_ID } })).toBe(1);
     });
 
-    it("keeps Event capacity with an admitted Run after its Definition is disabled", async () => {
+    it("reclaims admitted Event work after disabling its Automation", async () => {
         await seed();
         await db.automation.create({
             data: {
@@ -3121,22 +3338,6 @@ describe("Automation Event admission", () => {
             enabled: false,
         });
 
-        const now = new Date();
-        const futureDueAt = new Date(now.getTime() + 60 * 60 * 1_000);
-        await db.automationRun.createMany({
-            data: Array.from({ length: MAX_NON_TERMINAL_EVENT_CONVERSATION_RUNS_PER_ACCOUNT - 1 }, (_, index) => (
-                pluginEventCapacityRunSeed({
-                    id: `retired-capacity-run-${index}`,
-                    automationId: SECOND_AUTOMATION_ID,
-                    triggerId: `${SECOND_AUTOMATION_ID}-trigger`,
-                    sourceSelectorId: SECOND_SOURCE_SELECTOR_ID,
-                    occurrenceId: `retired-capacity-occurrence-${index}`,
-                    scheduledAt: now,
-                    dueAt: futureDueAt,
-                })
-            )),
-        });
-
         const capacityAdmission = await admitAutomationEventV1({
             accountId: ACCOUNT_ID,
             caller,
@@ -3146,9 +3347,9 @@ describe("Automation Event admission", () => {
             },
         });
         expect(capacityAdmission.results).toEqual([{
-            kind: "blocked",
-            reason: "capacity",
-            checkpointSafe: false,
+            kind: "admitted",
+            runId: expect.any(String),
+            checkpointSafe: true,
         }]);
 
         await expect(claimAutomationRun({
@@ -3178,23 +3379,13 @@ describe("Automation Event admission", () => {
             },
         });
         expect(stillAtCapacity.results).toEqual([{
-            kind: "blocked",
-            reason: "capacity",
-            checkpointSafe: false,
+            kind: "admitted",
+            runId: expect.any(String),
+            checkpointSafe: true,
         }]);
-        await expect(db.automationRun.count({
-            where: {
-                accountId: ACCOUNT_ID,
-                OR: [
-                    { causeKind: "conversation" },
-                    { causeKind: "trigger", causeTriggerKind: "pluginEvent" },
-                ],
-                state: { in: ["queued", "claimed", "running"] },
-            },
-        })).resolves.toBe(MAX_NON_TERMINAL_EVENT_CONVERSATION_RUNS_PER_ACCOUNT);
     });
 
-    it("retains admitted Event capacity when disabling their Automation", async () => {
+    it("retains admitted Event and Conversation work when disabling their Automation", async () => {
         await seed();
         await db.automation.create({
             data: {
@@ -3278,19 +3469,6 @@ describe("Automation Event admission", () => {
                     scheduledAt: now,
                     dueAt,
                 },
-                ...Array.from(
-                    { length: MAX_NON_TERMINAL_EVENT_CONVERSATION_RUNS_PER_ACCOUNT - 2 },
-                    (_, index) => pluginEventCapacityRunSeed({
-                        id: `disabled-capacity-retained-${index}`,
-                        automationId: SECOND_AUTOMATION_ID,
-                        triggerId: `${SECOND_AUTOMATION_ID}-trigger`,
-                        sourceSelectorId: SECOND_SOURCE_SELECTOR_ID,
-                        occurrenceId: `disabled-capacity-retained-occurrence-${index}`,
-                        scheduledAt: now,
-                        dueAt,
-                        prompt: "frozen retained capacity seed",
-                    }),
-                ),
             ],
         });
 
@@ -3303,9 +3481,9 @@ describe("Automation Event admission", () => {
             },
         });
         expect(capacityAdmission.results).toEqual([{
-            kind: "blocked",
-            reason: "capacity",
-            checkpointSafe: false,
+            kind: "admitted",
+            runId: expect.any(String),
+            checkpointSafe: true,
         }]);
 
         await expect(setAutomationEnabled({
@@ -3338,359 +3516,42 @@ describe("Automation Event admission", () => {
             },
         });
         expect(retainedCapacityAdmission.results).toEqual([{
-            kind: "blocked",
-            reason: "capacity",
-            checkpointSafe: false,
+            kind: "admitted",
+            runId: expect.any(String),
+            checkpointSafe: true,
         }]);
-        await expect(db.automationRun.count({
-            where: {
-                accountId: ACCOUNT_ID,
-                OR: [
-                    { causeKind: "conversation" },
-                    { causeKind: "trigger", causeTriggerKind: "pluginEvent" },
-                ],
-                state: { in: ["queued", "claimed", "running"] },
-            },
-        })).resolves.toBe(MAX_NON_TERMINAL_EVENT_CONVERSATION_RUNS_PER_ACCOUNT);
     });
 
-    it("blocks checkpoint advancement without creating a Run when Event capacity is exhausted", async () => {
+    it("admits and rejoins Event occurrences beyond the former Account capacity without counting occupancy", async () => {
         await seed();
         const now = new Date();
-        await db.automationRun.createMany({
-            data: Array.from({ length: MAX_NON_TERMINAL_EVENT_CONVERSATION_RUNS_PER_ACCOUNT }, (_, index) => (
-                pluginEventCapacityRunSeed({
-                    id: `capacity-run-${index}`,
-                    automationId: AUTOMATION_ID,
-                    triggerId: TRIGGER_ID,
-                    sourceSelectorId: SOURCE_SELECTOR_ID,
-                    occurrenceId: `capacity-occurrence-${index}`,
-                    scheduledAt: now,
-                    dueAt: now,
-                })
-            )),
-        });
-
-        const capacityAdmission = await admitAutomationEventV1({
-            accountId: ACCOUNT_ID,
-            caller,
-            input: input({ occurrenceId: "capacity-next" }),
-        });
-        expect(capacityAdmission.results).toEqual([{
-            kind: "blocked",
-            reason: "capacity",
-            checkpointSafe: false,
-        }]);
-        expect(await db.automationRun.count({ where: { accountId: ACCOUNT_ID } }))
-            .toBe(MAX_NON_TERMINAL_EVENT_CONVERSATION_RUNS_PER_ACCOUNT);
-
-        await db.automationRun.update({
-            where: { id: "capacity-run-9999" },
-            data: {
-                state: "failed",
-                executionDispatchState: "settled",
-                executionAttempt: 3,
-                executionDispatchDueAt: null,
-                executionNativeRunId: null,
-                executionNativeCallId: null,
-                executionNativeSidechainId: null,
-                claimedByMachineId: null,
-                leaseExpiresAt: null,
-                finishedAt: now,
-                errorCode: "execution_run_retry_exhausted",
-            },
-        });
-
-        await expect(admitAutomationEventV1({
-            accountId: ACCOUNT_ID,
-            caller,
-            input: input({ occurrenceId: "capacity-after-exhaustion" }),
-        })).resolves.toEqual({
-            results: [{
-                kind: "admitted",
-                runId: expect.any(String),
-                checkpointSafe: true,
-            }],
-        });
-        await expect(db.automationRun.count({
-            where: {
-                accountId: ACCOUNT_ID,
-                OR: [
-                    { causeKind: "conversation" },
-                    { causeKind: "trigger", causeTriggerKind: "pluginEvent" },
-                ],
-                state: { in: ["queued", "claimed", "running"] },
-            },
-        })).resolves.toBe(MAX_NON_TERMINAL_EVENT_CONVERSATION_RUNS_PER_ACCOUNT);
-        await expect(db.automationRun.findUnique({
-            where: { id: "capacity-run-9999" },
-            select: {
-                state: true,
-                executionDispatchState: true,
-                executionAttempt: true,
-                errorCode: true,
-            },
-        })).resolves.toEqual({
-            state: "failed",
-            executionDispatchState: "settled",
-            executionAttempt: 3,
-            errorCode: "execution_run_retry_exhausted",
-        });
+        const retainedCount = 10_001; // Exceeds the removed 10,000-Run admission ceiling.
+        await db.automationRun.createMany({ data: Array.from({ length: retainedCount }, (_, index) =>
+            pluginEventCapacityRunSeed({ id: 'uncapped-event-' + index, automationId: AUTOMATION_ID,
+                triggerId: TRIGGER_ID, sourceSelectorId: SOURCE_SELECTOR_ID, occurrenceId: 'uncapped-seed-' + index,
+                scheduledAt: now, dueAt: now })) });
+        const counts: string[] = [];
+        const stop = observeSqliteRequests({ before: request => {
+            if (request.model === 'AutomationRun' && request.action === 'aggregate') counts.push(request.action);
+        } });
+        try {
+            const request = { ...input({ occurrenceId: 'uncapped-next' }), definitions: [input().definitions[0]!, input().definitions[0]!] };
+            const result = await admitAutomationEventV1({ accountId: ACCOUNT_ID, caller, input: request });
+            expect(result.results).toEqual([
+                { kind: 'admitted', runId: expect.any(String), checkpointSafe: true },
+                { kind: 'admitted', runId: expect.any(String), checkpointSafe: true },
+            ]);
+            const runId = (result.results[0] as { runId: string }).runId;
+            expect(result.results[1]).toMatchObject({ runId });
+            await expect(admitAutomationEventV1({ accountId: ACCOUNT_ID, caller, input: request })).resolves.toEqual({ results: [
+                { kind: 'rejoined', runId, checkpointSafe: true }, { kind: 'rejoined', runId, checkpointSafe: true },
+            ] });
+            expect(counts).toEqual([]);
+        } finally { stop(); }
+        expect(await db.automationRun.count({ where: { accountId: ACCOUNT_ID } })).toBe(retainedCount + 1);
     });
 
-    it("admits the ordered net-new Event prefix up to remaining capacity and returns capacity for the rest of one request", async () => {
-        await seed();
-        await db.automationTrigger.create({
-            data: {
-                id: SECOND_TRIGGER_ID,
-                automationId: AUTOMATION_ID,
-                kind: "pluginEvent",
-                enabled: true,
-                revision: 1,
-                eventPluginId: PLUGIN_ID,
-                eventLocalId: EVENT_LOCAL_ID,
-                sourceSelectorId: SOURCE_SELECTOR_ID,
-                sourceContractVersion: 1,
-                observationTransport: "checkpointedPull",
-                watcherMachineId: MACHINE_ID,
-                watcherMachineInstallationId: MACHINE_INSTALLATION_ID,
-                watcherPluginId: PLUGIN_ID,
-                watcherMaterializationId: MATERIALIZATION_ID,
-                definitionEnvelope: triggerDefinitionEnvelope({
-                    triggerId: SECOND_TRIGGER_ID,
-                    sourceSelectorId: SOURCE_SELECTOR_ID,
-                }),
-            },
-        });
-        const now = new Date();
-        await db.automationRun.createMany({
-            data: Array.from({ length: MAX_NON_TERMINAL_EVENT_CONVERSATION_RUNS_PER_ACCOUNT - 1 }, (_, index) => (
-                pluginEventCapacityRunSeed({
-                    id: `batch-capacity-run-${index}`,
-                    automationId: AUTOMATION_ID,
-                    triggerId: TRIGGER_ID,
-                    sourceSelectorId: SOURCE_SELECTOR_ID,
-                    occurrenceId: `batch-capacity-occurrence-${index}`,
-                    scheduledAt: now,
-                    dueAt: now,
-                })
-            )),
-        });
-
-        const result = await admitAutomationEventV1({
-            accountId: ACCOUNT_ID,
-            caller,
-            input: {
-                ...input({ occurrenceId: "batch-capacity-next" }),
-                definitions: [
-                    input().definitions[0]!,
-                    {
-                        automationId: AUTOMATION_ID,
-                        triggerId: SECOND_TRIGGER_ID,
-                        triggerRevision: 1,
-                        sourceSelectorId: SOURCE_SELECTOR_ID,
-                    },
-                ],
-            },
-        });
-
-        // Deterministic prefix admission: one net-new slot remains, so the
-        // first ordered candidate fills it and the second returns typed
-        // capacity as the request's retryable checkpoint-unsafe remainder.
-        expect(result.results).toEqual([
-            { kind: "admitted", runId: expect.any(String), checkpointSafe: true },
-            { kind: "blocked", reason: "capacity", checkpointSafe: false },
-        ]);
-        await expect(db.automationRun.count({ where: { accountId: ACCOUNT_ID } }))
-            .resolves.toBe(MAX_NON_TERMINAL_EVENT_CONVERSATION_RUNS_PER_ACCOUNT);
-    });
-
-    it("rejoins the committed prefix on retry and admits the capacity-blocked suffix once capacity frees", async () => {
-        await seed();
-        await db.automationTrigger.create({
-            data: {
-                id: SECOND_TRIGGER_ID,
-                automationId: AUTOMATION_ID,
-                kind: "pluginEvent",
-                enabled: true,
-                revision: 1,
-                eventPluginId: PLUGIN_ID,
-                eventLocalId: EVENT_LOCAL_ID,
-                sourceSelectorId: SOURCE_SELECTOR_ID,
-                sourceContractVersion: 1,
-                observationTransport: "checkpointedPull",
-                watcherMachineId: MACHINE_ID,
-                watcherMachineInstallationId: MACHINE_INSTALLATION_ID,
-                watcherPluginId: PLUGIN_ID,
-                watcherMaterializationId: MATERIALIZATION_ID,
-                definitionEnvelope: triggerDefinitionEnvelope({
-                    triggerId: SECOND_TRIGGER_ID,
-                    sourceSelectorId: SOURCE_SELECTOR_ID,
-                }),
-            },
-        });
-        const now = new Date();
-        await db.automationRun.createMany({
-            data: Array.from({ length: MAX_NON_TERMINAL_EVENT_CONVERSATION_RUNS_PER_ACCOUNT - 1 }, (_, index) => (
-                pluginEventCapacityRunSeed({
-                    id: `retry-capacity-run-${index}`,
-                    automationId: AUTOMATION_ID,
-                    triggerId: TRIGGER_ID,
-                    sourceSelectorId: SOURCE_SELECTOR_ID,
-                    occurrenceId: `retry-capacity-occurrence-${index}`,
-                    scheduledAt: now,
-                    dueAt: now,
-                })
-            )),
-        });
-        const batchInput = {
-            ...input({ occurrenceId: "retry-capacity-next" }),
-            definitions: [
-                input().definitions[0]!,
-                {
-                    automationId: AUTOMATION_ID,
-                    triggerId: SECOND_TRIGGER_ID,
-                    triggerRevision: 1,
-                    sourceSelectorId: SOURCE_SELECTOR_ID,
-                },
-            ],
-        };
-
-        const first = await admitAutomationEventV1({
-            accountId: ACCOUNT_ID,
-            caller,
-            input: batchInput,
-        });
-        expect(first.results).toEqual([
-            { kind: "admitted", runId: expect.any(String), checkpointSafe: true },
-            { kind: "blocked", reason: "capacity", checkpointSafe: false },
-        ]);
-        const admittedRunId = (first.results[0] as { runId: string }).runId;
-
-        // The retry rejoins the committed prefix through the canonical
-        // occurrence owner; the rejoined row consumes no capacity, so the
-        // blocked suffix stays blocked at zero remaining.
-        const retryAtCapacity = await admitAutomationEventV1({
-            accountId: ACCOUNT_ID,
-            caller,
-            input: batchInput,
-        });
-        expect(retryAtCapacity.results).toEqual([
-            { kind: "rejoined", runId: admittedRunId, checkpointSafe: true },
-            { kind: "blocked", reason: "capacity", checkpointSafe: false },
-        ]);
-        await expect(db.automationRun.count({ where: { accountId: ACCOUNT_ID } }))
-            .resolves.toBe(MAX_NON_TERMINAL_EVENT_CONVERSATION_RUNS_PER_ACCOUNT);
-
-        // Ordinary terminal recovery frees one slot. The same retry now
-        // rejoins the prefix and admits the suffix, and only the genuinely new
-        // suffix row consumes the freed slot.
-        await db.automationRun.update({
-            where: { id: "retry-capacity-run-9998" },
-            data: {
-                state: "failed",
-                executionDispatchState: "settled",
-                executionAttempt: 3,
-                executionDispatchDueAt: null,
-                executionNativeRunId: null,
-                executionNativeCallId: null,
-                executionNativeSidechainId: null,
-                claimedByMachineId: null,
-                leaseExpiresAt: null,
-                finishedAt: now,
-                errorCode: "execution_run_retry_exhausted",
-            },
-        });
-        const retryAfterRelease = await admitAutomationEventV1({
-            accountId: ACCOUNT_ID,
-            caller,
-            input: batchInput,
-        });
-        expect(retryAfterRelease.results).toEqual([
-            { kind: "rejoined", runId: admittedRunId, checkpointSafe: true },
-            { kind: "admitted", runId: expect.any(String), checkpointSafe: true },
-        ]);
-        const suffixRunId = (retryAfterRelease.results[1] as { runId: string }).runId;
-        expect(suffixRunId).not.toEqual(admittedRunId);
-        await expect(db.automationRun.count({ where: { accountId: ACCOUNT_ID } }))
-            .resolves.toBe(MAX_NON_TERMINAL_EVENT_CONVERSATION_RUNS_PER_ACCOUNT + 1);
-        await expect(db.automationRun.count({
-            where: {
-                accountId: ACCOUNT_ID,
-                OR: [
-                    { causeKind: "conversation" },
-                    { causeKind: "trigger", causeTriggerKind: "pluginEvent" },
-                ],
-                state: { in: ["queued", "claimed", "running"] },
-            },
-        })).resolves.toBe(MAX_NON_TERMINAL_EVENT_CONVERSATION_RUNS_PER_ACCOUNT);
-    });
-
-    it("admits every net-new Event candidate in one request when remaining capacity holds them all", async () => {
-        await seed();
-        await db.automationTrigger.create({
-            data: {
-                id: SECOND_TRIGGER_ID,
-                automationId: AUTOMATION_ID,
-                kind: "pluginEvent",
-                enabled: true,
-                revision: 1,
-                eventPluginId: PLUGIN_ID,
-                eventLocalId: EVENT_LOCAL_ID,
-                sourceSelectorId: SOURCE_SELECTOR_ID,
-                sourceContractVersion: 1,
-                observationTransport: "checkpointedPull",
-                watcherMachineId: MACHINE_ID,
-                watcherMachineInstallationId: MACHINE_INSTALLATION_ID,
-                watcherPluginId: PLUGIN_ID,
-                watcherMaterializationId: MATERIALIZATION_ID,
-                definitionEnvelope: triggerDefinitionEnvelope({
-                    triggerId: SECOND_TRIGGER_ID,
-                    sourceSelectorId: SOURCE_SELECTOR_ID,
-                }),
-            },
-        });
-        const now = new Date();
-        await db.automationRun.createMany({
-            data: Array.from({ length: MAX_NON_TERMINAL_EVENT_CONVERSATION_RUNS_PER_ACCOUNT - 2 }, (_, index) => (
-                pluginEventCapacityRunSeed({
-                    id: `exact-fit-capacity-run-${index}`,
-                    automationId: AUTOMATION_ID,
-                    triggerId: TRIGGER_ID,
-                    sourceSelectorId: SOURCE_SELECTOR_ID,
-                    occurrenceId: `exact-fit-capacity-occurrence-${index}`,
-                    scheduledAt: now,
-                    dueAt: now,
-                })
-            )),
-        });
-
-        const result = await admitAutomationEventV1({
-            accountId: ACCOUNT_ID,
-            caller,
-            input: {
-                ...input({ occurrenceId: "exact-fit-capacity-next" }),
-                definitions: [
-                    input().definitions[0]!,
-                    {
-                        automationId: AUTOMATION_ID,
-                        triggerId: SECOND_TRIGGER_ID,
-                        triggerRevision: 1,
-                        sourceSelectorId: SOURCE_SELECTOR_ID,
-                    },
-                ],
-            },
-        });
-
-        expect(result.results).toEqual([
-            { kind: "admitted", runId: expect.any(String), checkpointSafe: true },
-            { kind: "admitted", runId: expect.any(String), checkpointSafe: true },
-        ]);
-        await expect(db.automationRun.count({ where: { accountId: ACCOUNT_ID } }))
-            .resolves.toBe(MAX_NON_TERMINAL_EVENT_CONVERSATION_RUNS_PER_ACCOUNT);
-    });
-
-    it("rejoins an already admitted Event occurrence at full capacity while blocking the net-new remainder", async () => {
+    it("rejoins an admitted Event occurrence while admitting a new matching trigger", async () => {
         await seed();
         await db.automationTrigger.create({
             data: {
@@ -3736,23 +3597,6 @@ describe("Automation Event admission", () => {
         ]);
         const admittedRunId = (first.results[0] as { runId: string }).runId;
 
-        const now = new Date();
-        await db.automationRun.createMany({
-            data: Array.from({ length: MAX_NON_TERMINAL_EVENT_CONVERSATION_RUNS_PER_ACCOUNT - 1 }, (_, index) => (
-                pluginEventCapacityRunSeed({
-                    id: `rejoin-capacity-run-${index}`,
-                    automationId: AUTOMATION_ID,
-                    triggerId: TRIGGER_ID,
-                    sourceSelectorId: SOURCE_SELECTOR_ID,
-                    occurrenceId: `rejoin-capacity-occurrence-${index}`,
-                    scheduledAt: now,
-                    dueAt: now,
-                })
-            )),
-        });
-
-        // Exact rejoin is decided before capacity: an already committed
-        // occurrence is not net-new work and stays checkpoint-safe.
         const replay = await admitAutomationEventV1({
             accountId: ACCOUNT_ID,
             caller,
@@ -3760,10 +3604,223 @@ describe("Automation Event admission", () => {
         });
         expect(replay.results).toEqual([
             { kind: "rejoined", runId: admittedRunId, checkpointSafe: true },
-            { kind: "blocked", reason: "capacity", checkpointSafe: false },
+            { kind: "admitted", runId: expect.any(String), checkpointSafe: true },
         ]);
         await expect(db.automationRun.count({ where: { accountId: ACCOUNT_ID } }))
-            .resolves.toBe(MAX_NON_TERMINAL_EVENT_CONVERSATION_RUNS_PER_ACCOUNT);
+            .resolves.toBe(2);
+    });
+
+    it.each(["plain", "e2ee"] as const)("settles a valid %s health observation without a recipe, assignment, or Run", async (mode) => {
+        await seed({ healthObservation: true });
+        const eventRef = HEALTH_CHECK_EVENT_REFS_V1.failed;
+        const subject = { kind: "machineService" as const, machineId: MACHINE_ID, serviceId: "health-service" };
+        const sourceInstanceId = createHealthCheckSourceInstanceIdV1(subject);
+        const sourceConfig = HealthCheckSourceConfigV1ProtocolSchema.parse({
+            v: 1,
+            subject,
+            checks: [{
+                checkId: "http",
+                kind: { pluginId: eventRef.pluginId, localId: "http" },
+                binding: { kind: "healthCheck" },
+                config: { endpoint: "http://127.0.0.1:8080/health", expectStatus: 200 },
+                periodMs: 300_000,
+                consecutiveFailuresBeforeAlerting: 1,
+            }],
+        });
+        const e2ee = mode === "e2ee" ? await configureE2eeAccount() : null;
+        const definition = {
+            binding: {
+                v: 1 as const,
+                automationId: AUTOMATION_ID,
+                triggerId: TRIGGER_ID,
+                triggerRevision: 1,
+                triggerKind: "pluginEvent" as const,
+                eventRef,
+                sourceSelectorId: SOURCE_SELECTOR_ID,
+            },
+            definition: {
+                v: 1 as const,
+                sourceInstanceId,
+                sourceConfig,
+                displayLabel: "Saved health check",
+                filter: null,
+                maximumObservationAgeMs: null,
+            },
+        };
+        const envelope = e2ee
+            ? sealAutomationTriggerDefinitionStoredEnvelopeV1({
+                ...definition,
+                mode: "e2ee",
+                material: e2ee.snapshot.material,
+                randomBytes: (length) => new Uint8Array(length).fill(3),
+            })
+            : sealAutomationTriggerDefinitionStoredEnvelopeV1({ ...definition, mode: "plain" });
+        await db.automation.update({
+            where: { id: AUTOMATION_ID },
+            data: { templateCiphertext: JSON.stringify(AutomationObservationOnlyDefinitionV1Schema.parse({
+                kind: "observationOnly", templateVersion: 1,
+            })) },
+        });
+        await db.automationAssignment.deleteMany({ where: { automationId: AUTOMATION_ID } });
+        await db.automationTrigger.update({
+            where: { id: TRIGGER_ID },
+            data: { definitionEnvelope: JSON.stringify(envelope) },
+        });
+        // Raw producer shape from QA-M-NATIVE/r137-health-occurrence-approved.json;
+        // watched identities and their source id are rebuilt for this fixture.
+        const payload = { sourceInstanceId, subject, checkId: "http", transition: "failed", observedAt: 1_794_503_173_573 };
+        const event = {
+            ...input({
+                occurrenceId: "2uoK1M72jwdUJTamycKdbd8LXdao9vh0kM5n9QDrd9s",
+                occurredAt: 1_794_503_173_573,
+                payload,
+            }),
+            eventRef,
+            observationReceivedAt: 1_794_503_173_381,
+        };
+        const healthCaller = { ...caller, pluginId: eventRef.pluginId };
+        const hostEvidence = e2ee
+            ? encryptedHostEvidence({ ...e2ee, event, sourceInstanceId })
+            : undefined;
+        await expect(admitAutomationEventV1({
+            accountId: ACCOUNT_ID,
+            caller: healthCaller,
+            input: event,
+            hostEvidence,
+        })).resolves.toEqual({ results: [{ kind: "observed", checkpointSafe: true }] });
+        expect(await db.automationRun.count({ where: { accountId: ACCOUNT_ID } })).toBe(0);
+
+        const invalidEvent = {
+            ...event,
+            occurrenceId: "health-invalid-payload",
+            payload: { ...payload, transition: "invalid" },
+        };
+        const invalidHostEvidence = e2ee
+            ? encryptedHostEvidence({ ...e2ee, event: invalidEvent, sourceInstanceId })
+            : undefined;
+        // The trusted host owns private payload validation for E2EE Accounts.
+        await expect(admitAutomationEventV1({
+            accountId: ACCOUNT_ID,
+            caller: healthCaller,
+            input: invalidEvent,
+            hostEvidence: invalidHostEvidence === undefined ? undefined : {
+                ...invalidHostEvidence,
+                definitions: invalidHostEvidence.definitions.map(item => ({
+                    ...item,
+                    outcome: { kind: "skipped", reason: "occurrenceRejected" },
+                })),
+            },
+        })).resolves.toEqual({ results: [{ kind: "skipped", reason: "occurrenceRejected", checkpointSafe: true }] });
+        expect(await db.automationRun.count({ where: { accountId: ACCOUNT_ID } })).toBe(0);
+    });
+
+    it("saves an exact Environment deployment listener through the real trigger validator", async () => {
+        await seed({ healthObservation: true });
+        const eventRef = DEPLOYMENT_RECEIPT_EVENT_REFS_V1.failed;
+        const setupId = `${eventRef.localId}/setup`;
+        const base = releaseFacts({ healthObservation: true });
+        const manifest = readStoredPluginManifestV2(readIndexedBundledDeclarationManifest(new URL(
+            "../../../../cli/assets/bundled-plugin-manifests/machine-services.json", import.meta.url,
+        )), eventRef.pluginId);
+        if (!manifest) throw new Error("Expected the generated Machine services manifest");
+        const release = normalizePluginReleaseFactsV1({ ...base, normalizedManifest: {
+            ...base.normalizedManifest, contributes: {
+                actions: manifest.contributes.actions?.filter(action => action.id === setupId),
+                events: manifest.contributes.events?.filter(event => event.id === eventRef.localId),
+            },
+        } });
+        await db.accountPluginRelease.update({
+            where: { accountId_pluginId_version: { accountId: ACCOUNT_ID, pluginId: eventRef.pluginId, version: PLUGIN_VERSION } },
+            data: { normalizedManifest: release.normalizedManifest },
+        });
+        const automation = await createAutomation({ accountId: ACCOUNT_ID, input: {
+            automationId: randomUUID(), name: "Selected deployment", enabled: true, triggers: [], assignments: [],
+            observationOnly: { kind: "observationOnly", templateVersion: 1 },
+        } });
+        const subject = { kind: "environment" as const, serverId: SERVER_IDENTITY_ID, environmentId: "selected-environment" };
+        const trigger = { kind: "pluginEvent", enabled: true, eventRef,
+            sourceInstanceId: "deployment:selected-environment", sourceContractVersion: 1,
+            sourceConfig: DeploymentReceiptEventSourceConfigV1Schema.parse({ v: 1, serverId: subject.serverId,
+                environmentId: subject.environmentId, observingSince: 1_794_503_170_000 }),
+            displayLabel: "Selected Environment", filter: null, maximumObservationAgeMs: null,
+            observationTransport: { kind: "checkpointedPull", watcherMaterializationRef: {
+                machineId: MACHINE_ID, materializationId: MATERIALIZATION_ID, pluginId: eventRef.pluginId,
+            } },
+        };
+        const app = createAuthenticatedTestApp();
+        registerAutomationV3Routes(app);
+        try {
+            const create = (selected?: typeof subject) => app.inject({ method: "POST",
+                url: `/v3/automations/${automation.id}/triggers`, headers: { "x-test-user-id": ACCOUNT_ID },
+                payload: { triggerId: randomUUID(), trigger: { ...trigger, ...(selected ? { subject: selected } : {}) } },
+            });
+            const any = await create();
+            expect(any.statusCode, any.body).toBe(200);
+            const exact = await create(subject);
+            expect(exact.statusCode, exact.body).toBe(200);
+            const retained = await db.automationTrigger.findFirstOrThrow({ where: { automationId: automation.id,
+                eventLocalId: eventRef.localId, subjectKind: "environment" } });
+            expect(JSON.parse(retained.definitionEnvelope!)).toMatchObject({ t: "plain", v: { definition: { subject } } });
+        } finally { await app.close(); }
+    });
+
+    it("rejoins the post-creation deployment Run and skips the older receipt on reconnect", async () => {
+        await seed({ healthObservation: true });
+        const eventRef = DEPLOYMENT_RECEIPT_EVENT_REFS_V1.failed;
+        const setupId = `${eventRef.localId}/setup`;
+        const base = releaseFacts({ healthObservation: true });
+        const machineServicesManifest = readStoredPluginManifestV2(JSON.parse(readFileSync(new URL(
+            "../../../../cli/assets/bundled-plugin-manifests/machine-services.json", import.meta.url,
+        ), "utf8")), eventRef.pluginId);
+        if (!machineServicesManifest) throw new Error("Expected the generated Machine services manifest");
+        // Use the same real producer declarations as the CLI composed watcher.
+        const release = normalizePluginReleaseFactsV1({ ...base, normalizedManifest: {
+            ...base.normalizedManifest, contributes: {
+                actions: machineServicesManifest.contributes.actions?.filter(action => action.id === setupId),
+                events: machineServicesManifest.contributes.events?.filter(event => event.id === eventRef.localId),
+            },
+        } });
+        await db.accountPluginRelease.update({
+            where: { accountId_pluginId_version: { accountId: ACCOUNT_ID, pluginId: eventRef.pluginId, version: PLUGIN_VERSION } },
+            data: { normalizedManifest: release.normalizedManifest },
+        });
+        // The reconnect capture retained a failure between source setup and trigger commit.
+        const setupAt = 1_795_778_436_147;
+        const olderFailure = 1_795_778_555_205;
+        const createdAt = 1_795_779_137_934;
+        const newFailure = 1_795_779_223_421;
+        const sourceConfig = DeploymentReceiptEventSourceConfigV1Schema.parse({
+            v: 1, serverId: SERVER_IDENTITY_ID, observingSince: setupAt,
+        });
+        await db.automationTrigger.update({ where: { id: TRIGGER_ID }, data: {
+            eventLocalId: eventRef.localId, createdAt: new Date(createdAt),
+            definitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
+                mode: "plain", binding: { v: 1, automationId: AUTOMATION_ID, triggerId: TRIGGER_ID, triggerRevision: 1,
+                    triggerKind: "pluginEvent", eventRef, sourceSelectorId: SOURCE_SELECTOR_ID },
+                definition: { v: 1, sourceInstanceId: "deployment:all-environments", sourceConfig,
+                    displayLabel: "All Environments", filter: null, maximumObservationAgeMs: null },
+            })),
+        } });
+        const deliver = (occurrenceId: string, occurredAt: number, observationReceivedAt: number) => {
+            const payload = DeploymentFailedEventV1Schema.parse({ environmentId: "cloudflare-environment",
+                deploymentId: occurrenceId, targetLinkId: "cloudflare-link", receiptRevision: 3,
+                observedAt: occurredAt, operation: "deploy", state: "failed", phase: "send", failureCode: "deployment_failed" });
+            return admitAutomationEventV1({ accountId: ACCOUNT_ID, caller: { ...caller, pluginId: eventRef.pluginId },
+                input: { ...input({ occurrenceId, occurredAt, payload }), eventRef, observationReceivedAt },
+            });
+        };
+        const first = await deliver("new-failure", newFailure, newFailure);
+        expect(first.results).toEqual([{ kind: "admitted", checkpointSafe: true, runId: expect.any(String) }]);
+        const run = await db.automationRun.findFirstOrThrow({ where: { accountId: ACCOUNT_ID } });
+
+        // A fresh receipt listing on reconnect delivers both receipts at the current time.
+        expect(await deliver("new-failure", newFailure, newFailure + 1)).toEqual({
+            results: [{ kind: "rejoined", checkpointSafe: true, runId: run.id }],
+        });
+        expect(await deliver("older-failure", olderFailure, newFailure + 1)).toEqual({
+            results: [{ kind: "skipped", reason: "beforeObservationStart", checkpointSafe: true }],
+        });
+        expect(await db.automationRun.count({ where: { accountId: ACCOUNT_ID } })).toBe(1);
     });
 
     it("rejects a payload outside the current Event schema before creating a Run", async () => {
@@ -3812,6 +3869,23 @@ describe("Automation Event admission", () => {
         expect(await db.automationRun.count({ where: { accountId: ACCOUNT_ID } })).toBe(0);
     });
 
+    it("admits a Plain Event after the Account retains public verification keys", async () => {
+        await seed();
+        await configureE2eeAccount();
+        // Switching to Plain preserves the public verification binding.
+        await db.account.update({ where: { id: ACCOUNT_ID }, data: { encryptionMode: "plain" } });
+
+        await expect(admitAutomationEventV1Raw({
+            accountId: ACCOUNT_ID,
+            caller,
+            input: input(),
+        })).resolves.toMatchObject({
+            results: [{ kind: "admitted", checkpointSafe: true }],
+            continuation: { kind: "ready" },
+        });
+        expect(await db.automationRun.count({ where: { accountId: ACCOUNT_ID } })).toBe(1);
+    });
+
     it("rejects a plain private witness after the Account changes to E2EE", async () => {
         await seed();
         await configureE2eeAccount();
@@ -3831,7 +3905,7 @@ describe("Automation Event admission", () => {
         expect(await db.automationRun.count({ where: { accountId: ACCOUNT_ID } })).toBe(0);
     });
 
-    it("carries the server-derived successor witness across one complete >15-definition composed admission request", async () => {
+    it("admits one complete >15-definition composed request without a successor witness", async () => {
         const sources = await loadCurrentAutomationAdmissionSources();
         const publisherKeyPair = tweetnacl.sign.keyPair();
         const definitions = await seedGithubBoundedAdmissionDefinitions({
@@ -3862,7 +3936,7 @@ describe("Automation Event admission", () => {
                 kind: "ready",
                 accountCurrentness: {
                     mode: "plain",
-                    version: Number(committed.seq),
+                    version: Number(initial.seq),
                     contentKeyFingerprint: null,
                 },
             },
@@ -3878,7 +3952,7 @@ describe("Automation Event admission", () => {
         expect(await db.automationRun.count({ where: { accountId: ACCOUNT_ID } })).toBe(31);
     });
 
-    it("preserves all-rejoin results but stops the remaining suffix when the frozen initial witness moved", async () => {
+    it("preserves all-rejoin results and a ready continuation after unrelated Account publication", async () => {
         const sources = await loadCurrentAutomationAdmissionSources();
         const publisherKeyPair = tweetnacl.sign.keyPair();
         const definitions = await seedGithubBoundedAdmissionDefinitions({
@@ -3908,7 +3982,7 @@ describe("Automation Event admission", () => {
 
         expect(execution.admitRouteCalls).toBe(1);
         expect(execution.continuations).toEqual([
-            { kind: "stopped", reason: "accountCurrentnessMoved" },
+            expect.objectContaining({ kind: "ready" }),
         ]);
         expect(execution.result.results).toHaveLength(31);
         expect(execution.result.results).toEqual(expect.arrayContaining(
@@ -4124,6 +4198,7 @@ describe("Automation Event admission", () => {
                 ) {
                     if (observerServices === null) throw new Error("observer action context unavailable");
                     const sourceAttemptContext = {
+                        materialization: githubMaterialization,
                         plugin: { id: github.pluginId, version: PLUGIN_VERSION },
                         contribution: {
                             id: github.sourceAttemptActionId,
@@ -4163,13 +4238,15 @@ describe("Automation Event admission", () => {
             };
             observerServices = {
                 actions: { execute: dispatchAction },
+                // Host event delivery is a boundary; this one-cycle replay has no invalidation.
+                events: { host: { subscribe: () => ({ dispose() {} }) } },
                 connectedAccounts: {
                     materialize: async () => ({
                         kind: "httpHeaders" as const,
                         headers: { Authorization: "Bearer GitHub checkpoint fixture" },
                     }),
                 },
-                http: {
+                http: createPluginHttpFixture({
                     request: async () => ({
                         status: 200,
                         headers: { etag: "composed-github-etag" },
@@ -4198,7 +4275,7 @@ describe("Automation Event admission", () => {
                             },
                         ])),
                     }),
-                },
+                }),
                 storage: {
                     account: {
                         collection: () => checkpoints.collection,
@@ -4206,6 +4283,7 @@ describe("Automation Event admission", () => {
                 },
             };
             const observerContext = {
+                materialization: githubMaterialization,
                 plugin: { id: github.pluginId, version: PLUGIN_VERSION },
                 contribution: {
                     id: github.backgroundServiceId,

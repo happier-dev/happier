@@ -92,4 +92,19 @@ describe("Global lock persistence contract", () => {
         await replacementOwners[0]!.release();
         expect(await db.globalLock.findUnique({ where: { key } })).toBeNull();
     });
+
+    it("lets a standby take over at expiry and refuses to renew expired ownership", async () => {
+        const key = lockKey();
+        const now = new Date("2026-10-25T17:30:00Z");
+        const ttlMs = 60_000;
+        const owner = await acquireGlobalLock({ key, ttlMs, now });
+        expect(owner).not.toBeNull();
+        const expiry = new Date(now.getTime() + ttlMs);
+        expect(await owner?.renew({ ttlMs, now: expiry })).toBe(false);
+        const replacement = await acquireGlobalLock({ key, ttlMs, now: expiry });
+        expect(replacement).not.toBeNull();
+        await owner?.release();
+        expect(await db.globalLock.count({ where: { key } })).toBe(1);
+        await replacement?.release();
+    });
 });

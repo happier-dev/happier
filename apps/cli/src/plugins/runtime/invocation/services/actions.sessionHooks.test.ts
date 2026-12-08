@@ -1,3 +1,6 @@
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
+import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { describe, expect, it, vi } from 'vitest';
 import {
     createActionExecutor,
@@ -86,14 +89,15 @@ function createManagementVertical() {
         return execution.ok ? execution.result : execution;
     };
     const executor = createActionExecutor({
+    readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"plugins.sessionHooks.status.get": Object.keys(ActionSurfaceSchema.shape), "plugins.sessionHooks.install": Object.keys(ActionSurfaceSchema.shape), "plugins.sessionHooks.disable": Object.keys(ActionSurfaceSchema.shape), "plugins.sessionHooks.enable": Object.keys(ActionSurfaceSchema.shape), "plugins.sessionHooks.uninstall": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }),
         pluginSessionHookManagementAction,
-        isActionApprovalRequired: () => false,
+
     } as unknown as ActionExecutorDeps);
     return { executor, calls };
 }
 
 describe('plugin invocation ActionsService session-hook management vertical', () => {
-    it('reads its own hook status with host-stamped identity and refuses background lifecycle mutations', async () => {
+    it('uses the host-stamped Agent identity for status and explicitly waived lifecycle mutations', async () => {
         const vertical = createManagementVertical();
         const retirement = new AbortController();
         const service = createPluginInvocationActionsService({
@@ -119,22 +123,27 @@ describe('plugin invocation ActionsService session-hook management vertical', ()
         await expect(service.execute('plugins.sessionHooks.install', {
             agent: { localId: callerAgent.localId },
             expectedPreviewId: previewId,
-        })).rejects.toMatchObject({ code: 'present_user_required' });
+        })).resolves.toMatchObject({ ok: true, status: { state: 'installed_enabled' } });
         await expect(service.execute('plugins.sessionHooks.disable', {
             agent: { localId: callerAgent.localId },
             installationId: 'installation-1',
-        })).rejects.toMatchObject({ code: 'present_user_required' });
+        })).resolves.toMatchObject({ ok: true, status: { state: 'installed_disabled' } });
         await expect(service.execute('plugins.sessionHooks.enable', {
             agent: { localId: callerAgent.localId },
             installationId: 'installation-1',
-        })).rejects.toMatchObject({ code: 'present_user_required' });
+        })).resolves.toMatchObject({ ok: true, status: { state: 'installed_enabled' } });
         await expect(service.execute('plugins.sessionHooks.uninstall', {
             agent: { localId: callerAgent.localId },
             installationId: 'installation-1',
-        })).rejects.toMatchObject({ code: 'present_user_required' });
+        })).resolves.toMatchObject({ ok: true, status: { state: 'not_installed' } });
 
         const effectCalls = vertical.calls.filter((call) => call.operation !== 'status');
-        expect(effectCalls).toEqual([]);
+        expect(effectCalls).toMatchObject([
+            { operation: 'install', input: { agent: callerAgent, expectedPreviewId: previewId } },
+            { operation: 'disable', input: { agent: callerAgent, installationId: 'installation-1' } },
+            { operation: 'enable', input: { agent: callerAgent, installationId: 'installation-1' } },
+            { operation: 'uninstall', input: { agent: callerAgent, installationId: 'installation-1' } },
+        ]);
         for (const call of vertical.calls) {
             expect(call.input).toMatchObject({
                 machineId: 'host-machine',

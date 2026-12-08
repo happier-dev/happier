@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol';
+import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
 import { DiscussionMessageV1Schema } from '@happier-dev/protocol/discussions/models';
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 
@@ -28,6 +28,21 @@ const message = (input: Readonly<{
 };
 
 describe('prepareDiscussionSelectionHandoff', () => {
+    it.each(['Connection custodian', null])('keeps an external sender as the selected speaker (Account label=%s)', accountLabel => {
+        const selected = message({ id: 'email', seq: 1, authorAccountId: 'alice', content: {
+            v: 1, parts: [{ t: 'text', text: 'Please check the invoice' }],
+            externalSource: { kind: 'channel', providerPluginId: 'happier.channel.email',
+                conversationDisplayName: 'Billing', senderDisplayName: 'Jordan from Acme' },
+        } });
+        const result = prepareDiscussionSelectionHandoff({
+            serverId: 'home-a', discussionId: 'discussion-a', selectedMessageIds: [selected.id], messages: [selected],
+            resolveAccountLabel: () => accountLabel, format: 'markdown_labeled',
+            roleLabels: { user: 'User', assistant: 'Assistant' }, agentAttributionLabel: 'Via Agent',
+        });
+        expect(result).toMatchObject({ text: '**Jordan from Acme:**\n\nPlease check the invoice',
+            source: { messageIds: ['email'] } });
+    });
+
     it('copies an attachment summary with committed provenance without leaking a private locator', () => {
         const attachment = { kind: 'folder' as const, id: '63d77628-40c9-48c5-93f6-d197c2783ad5',
             name: 'Empty designs', entries: [], directories: ['drafts'] };
@@ -100,6 +115,7 @@ describe('prepareDiscussionSelectionHandoff', () => {
                 message({ id: 'unavailable', seq: 4, authorAccountId: 'alice', content: null }),
             ],
             resolveAccountLabel: (accountId) => labels.get(accountId) ?? null,
+            resolveSessionLabel: (sessionId) => sessionId === 'session-a' ? 'Payments reviewer' : null,
             format: 'markdown_labeled',
             roleLabels: { user: 'User', assistant: 'Assistant' },
             agentAttributionLabel: 'Via Agent',
@@ -108,7 +124,7 @@ describe('prepareDiscussionSelectionHandoff', () => {
         // A trusted Agent-posted row is a collaborator row with attribution, not
         // assistant output and not an excluded row.
         expect(result).toEqual({
-            text: '**Alice Example:**\n\nFirst\n\n**Alice Example · Via Agent:**\n\nagent\n\n**Bob Example:**\n\nHi @Carol Example',
+            text: '**Alice Example:**\n\nFirst\n\n**Payments reviewer · Via Agent:**\n\nagent\n\n**Bob Example:**\n\nHi @Carol Example',
             source: {
                 kind: 'discussion',
                 serverId: 'home-a',
@@ -120,7 +136,7 @@ describe('prepareDiscussionSelectionHandoff', () => {
         expect(result?.source).not.toHaveProperty('draftCorrelationId');
     });
 
-    it('returns null instead of leaking Account ids when an author or mention label is unresolved', () => {
+    it('uses the canonical unknown speaker without leaking Account ids, and refuses unresolved mentions', () => {
         const base = {
             serverId: 'home-a',
             discussionId: 'discussion-a',
@@ -129,11 +145,17 @@ describe('prepareDiscussionSelectionHandoff', () => {
             roleLabels: { user: 'User', assistant: 'Assistant' },
             agentAttributionLabel: 'Via Agent',
         };
-        expect(prepareDiscussionSelectionHandoff({
+        // FIN-REVIEW-1107A row 6: the speaker owner supplies its safe fallback;
+        // absence of a custodian label is not a second selection decision.
+        const unknownSpeaker = prepareDiscussionSelectionHandoff({
             ...base,
+            format: 'markdown_labeled',
             messages: [message({ id: 'm1', seq: 1, authorAccountId: 'alice' })],
             resolveAccountLabel: () => null,
-        })).toBeNull();
+        });
+        expect(unknownSpeaker).toMatchObject({ source: { messageIds: ['m1'] } });
+        expect(unknownSpeaker?.text).toContain('m1');
+        expect(unknownSpeaker?.text).not.toContain('alice');
         expect(prepareDiscussionSelectionHandoff({
             ...base,
             messages: [message({ id: 'm1', seq: 1, authorAccountId: 'alice', content: { v: 1, parts: [{ t: 'mention', participant: { kind: 'account', accountId: 'bob' } }] } })],
@@ -158,9 +180,9 @@ describe('prepareDiscussionSelectionHandoff', () => {
 });
 
 describe('projectWorkflowRunPublishedAnswerIds', () => {
-    const published = (id: string, seq: number, runId: string, outcome: 'answer' | 'pass' | 'failed') => message({ id, seq, authorAccountId: 'alice',
+    const published = (id: string, seq: number, runId: string, outcome: 'answer' | 'pass' | 'failed', actionId = 'review.verdict') => message({ id, seq, authorAccountId: 'alice',
         producerV1: { v: 1, kind: 'workflow', runId, invocationRecordId: `invocation-${id}`, invocationAttempt: '0',
-            execution: { kind: 'action', actionId: 'review.verdict' }, outcome } });
+            execution: { kind: 'action', actionId }, outcome } });
 
     it('lists each Run\'s answers in thread order and leaves out passes, failures and other producers', () => {
         const byRun = projectWorkflowRunPublishedAnswerIds([
@@ -170,6 +192,8 @@ describe('projectWorkflowRunPublishedAnswerIds', () => {
             published('passed', 3, 'run-a', 'pass'),
             published('stopped', 4, 'run-a', 'failed'),
             published('other-run', 6, 'run-b', 'answer'),
+            // A retained pre-fix projection is not an answer or capture source.
+            published('internal-projection', 7, 'run-a', 'answer', 'workflow.discussion.round.project'),
         ]);
         expect(Object.fromEntries(byRun)).toEqual({ 'run-a': ['early', 'late'], 'run-b': ['other-run'] });
     });

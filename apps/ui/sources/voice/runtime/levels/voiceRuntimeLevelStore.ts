@@ -33,13 +33,22 @@ export type VoiceRuntimeLevelStore = Readonly<{
   open(args: Readonly<{ channel: VoiceRuntimeLevelChannel; sourceId: string }>): VoiceRuntimeLevelWriter;
   getSnapshot(): VoiceRuntimeLevelSnapshot;
   getSourceActivitySnapshot(): VoiceRuntimeLevelSourceActivity;
+  hasSubscribers(channel: VoiceRuntimeLevelChannel): boolean;
   subscribe(channel: VoiceRuntimeLevelChannel, listener: (snapshot: VoiceRuntimeLevelChannelSnapshot) => void): () => void;
+  subscribeHasSubscribers(channel: VoiceRuntimeLevelChannel, listener: (hasSubscribers: boolean) => void): () => void;
   subscribeSourceActivity(listener: (snapshot: VoiceRuntimeLevelSourceActivity) => void): () => void;
 }>;
 
 const DEFAULT_STALE_AFTER_MS = 180;
 const ATTACK = 0.65;
 const RELEASE = 0.25;
+
+/** The shared -48 dBFS room-noise floor, also used to settle visual energy. */
+export const VOICE_LEVEL_NOISE_FLOOR = 0.004;
+
+export function normalizeVoiceRuntimeLevel(value: number): number {
+  return value < VOICE_LEVEL_NOISE_FLOOR ? 0 : clampLevel(value);
+}
 
 function clampLevel(value: number): number {
   if (!Number.isFinite(value)) return 0;
@@ -64,11 +73,19 @@ export function createVoiceRuntimeLevelStore(
     input: new Set(),
     output: new Set(),
   };
+  const subscriberPresenceListeners: Record<VoiceRuntimeLevelChannel, Set<(hasSubscribers: boolean) => void>> = {
+    input: new Set(),
+    output: new Set(),
+  };
+  const notifySubscriberPresence = (channel: VoiceRuntimeLevelChannel, hasSubscribers: boolean): void => {
+    for (const listener of subscriberPresenceListeners[channel]) listener(hasSubscribers);
+  };
   const sourceActivityListeners = new Set<(snapshot: VoiceRuntimeLevelSourceActivity) => void>();
   const activeToken: Record<VoiceRuntimeLevelChannel, symbol | null> = {
     input: null,
     output: null,
   };
+  const lastWriteAt = { input: 0, output: 0 };
   const staleTimer: Record<VoiceRuntimeLevelChannel, ReturnType<typeof setTimeout> | null> = {
     input: null,
     output: null,
@@ -129,14 +146,18 @@ export function createVoiceRuntimeLevelStore(
       return Object.freeze({
         write: (sample: number) => {
           if (activeToken[channel] !== token) return;
-          cancelStaleTimer(channel);
-          const next = smoothLevel(read(channel).level, clampLevel(sample));
+          lastWriteAt[channel] = Date.now();
+          const next = smoothLevel(read(channel).level, normalizeVoiceRuntimeLevel(sample));
           publish(channel, { level: next, sourceActive: true });
-          if (next > 0) {
-            staleTimer[channel] = setTimer(() => {
+          if (next > 0 && staleTimer[channel] === null) {
+            const expire = (): void => {
               staleTimer[channel] = null;
-              if (activeToken[channel] === token) publish(channel, { level: 0, sourceActive: true });
-            }, staleAfterMs);
+              if (activeToken[channel] !== token) return;
+              const remaining = staleAfterMs - (Date.now() - lastWriteAt[channel]);
+              if (remaining > 0) staleTimer[channel] = setTimer(expire, remaining);
+              else publish(channel, { level: 0, sourceActive: true });
+            };
+            staleTimer[channel] = setTimer(expire, staleAfterMs);
           }
         },
         reset: () => resetIfOwned(channel, token),
@@ -150,9 +171,25 @@ export function createVoiceRuntimeLevelStore(
     },
     getSnapshot: () => snapshot,
     getSourceActivitySnapshot: () => sourceActivitySnapshot,
+    hasSubscribers: (channel) => listeners[channel].size > 0,
     subscribe: (channel, listener) => {
+      const hadSubscribers = listeners[channel].size > 0;
       listeners[channel].add(listener);
-      return () => listeners[channel].delete(listener);
+      if (!hadSubscribers && listeners[channel].size > 0) {
+        notifySubscriberPresence(channel, true);
+      }
+      return () => {
+        const removed = listeners[channel].delete(listener);
+        if (removed && listeners[channel].size === 0) {
+          notifySubscriberPresence(channel, false);
+        }
+      };
+    },
+    subscribeHasSubscribers: (channel, listener) => {
+      subscriberPresenceListeners[channel].add(listener);
+      return () => {
+        subscriberPresenceListeners[channel].delete(listener);
+      };
     },
     subscribeSourceActivity: (listener) => {
       sourceActivityListeners.add(listener);

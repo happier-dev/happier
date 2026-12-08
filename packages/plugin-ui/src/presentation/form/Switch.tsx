@@ -1,10 +1,13 @@
-import { Pressable as ReactNativePressable, Switch as ReactNativeSwitch, View, type ViewStyle } from 'react-native';
+import { resolveThemeSurfaceState, useThemeSurfaceBinder, useThemeSurfaceBinding } from '../themeSurfaceBinding.js';
+import { Pressable as ReactNativePressable, Switch as ReactNativeSwitch, View, type StyleProp, type ViewStyle } from 'react-native';
 
 import { HappierPressable } from '../interaction/Pressable.js';
 import { useHappierHitArea } from '../interaction/hitArea.js';
 import { HAPPIER_FOCUS_RING_DELEGATED_STYLE, happierFocusRingStyle } from '../interaction/focusVisible.js';
 import { HAPPIER_MOTION_V1 } from '../interaction/motion.js';
+import { HAPPIER_SWITCH_METRICS } from './switchMetrics.js';
 import type { HappierFocusable, HappierStyleProp } from '../portableTypes.js';
+import type { HappierHitReach } from '../../environment/interactiveTarget.js';
 
 /**
  * The one switch owner for Happier core and plugin surfaces (D6).
@@ -22,18 +25,7 @@ import type { HappierFocusable, HappierStyleProp } from '../portableTypes.js';
  * reduced-motion fact; core picks the host through its platform file split,
  * the plugin `Toggle` through the platform it runs on.
  */
-export const HAPPIER_SWITCH_METRICS = Object.freeze({
-  default: Object.freeze({ trackWidth: 40, trackHeight: 24, thumbSize: 20, padding: 2 }),
-  compact: Object.freeze({ trackWidth: 32, trackHeight: 18, thumbSize: 14, padding: 2 }),
-  /**
-   * While pressed, the thumb widens toward the track's centre (the physical
-   * squash of a switch about to move), by this much, and settles back on release.
-   */
-  pressStretchPx: 4,
-  /** The web control's hit region around the drawn track; it overhangs and takes no layout. */
-  webTargetPx: 44,
-  disabledOpacity: 0.6,
-});
+export { HAPPIER_SWITCH_METRICS };
 
 export type HappierSwitchSize = 'default' | 'compact';
 
@@ -41,6 +33,8 @@ export type HappierSwitchColors = Readonly<{
   trackOn: string;
   trackOff: string;
   thumb: string;
+  /** Off-state thumb; absent, custom callers retain their shared thumb. */
+  thumbOff?: string;
   /** The keyboard focus ring (web). */
   focusRing: string;
 }>;
@@ -68,6 +62,12 @@ export type HappierSwitchProps = Readonly<{
   controlRef?: (instance: HappierFocusable | null) => void;
   /** Caller layout for the control box; the switch's own target floor always applies over it. */
   style?: HappierStyleProp;
+  /**
+   * How far the hit area may reach past the drawn switch on each side (the shared hit-area owner's
+   * reach): half the gap to a neighbour, `0` toward a control that owns that space (the row above a
+   * trigger's actions line).
+   */
+  hitReach?: HappierHitReach;
   /**
    * The row this switch sits in owns its press (tap anywhere on the row toggles it): the switch draws
    * its state only — no press, focus or accessibility node of its own — so a tap is counted once.
@@ -105,7 +105,8 @@ function isToggleKey(key: string): boolean {
  */
 export function HappierSwitchNative(props: HappierSwitchProps) {
   const { colors } = props;
-  const hitArea = useHappierHitArea({ restingStyle: () => null, hitTarget: props.minimumTouchTarget });
+  const rootSurface = useThemeSurfaceBinding({ surface: 'switch', part: 'root', state: resolveThemeSurfaceState('switch', { disabled: props.disabled, checked: props.value }) });
+  const hitArea = useHappierHitArea({ restingStyle: () => null, hitTarget: props.minimumTouchTarget, hitReach: props.hitReach });
   const toggle = props.onValueChange;
   const control = (
     <ReactNativeSwitch
@@ -118,11 +119,12 @@ export function HappierSwitchNative(props: HappierSwitchProps) {
       accessibilityRole="switch"
       accessibilityLabel={props.accessibilityLabel}
       accessibilityHint={props.accessibilityHint}
-      style={props.style as ViewStyle | undefined}
+      {...{ dataSet: rootSurface.dataSet }}
+      style={[props.style, rootSurface.style] as StyleProp<ViewStyle>}
       onLayout={hitArea.onLayout}
       trackColor={{ false: colors.trackOff, true: colors.trackOn }}
       ios_backgroundColor={colors.trackOff}
-      thumbColor={colors.thumb}
+      thumbColor={props.value ? colors.thumb : colors.thumbOff ?? colors.thumb}
     />
   );
   if (!props.presentational) {
@@ -150,14 +152,18 @@ export function HappierSwitchNative(props: HappierSwitchProps) {
 /** The drawn switch: the web control (see the module note). */
 export function HappierSwitch(props: HappierSwitchProps) {
   const { value, onValueChange, disabled, colors } = props;
+  const rootSurface = useThemeSurfaceBinding({ surface: 'switch', part: 'root', state: resolveThemeSurfaceState('switch', { disabled: props.disabled, checked: props.value }) });
+  const bindSurface = useThemeSurfaceBinder();
   const metrics = HAPPIER_SWITCH_METRICS[props.size ?? 'default'];
   const thumbTravel = (thumbWidth: number) => (value ? metrics.trackWidth - thumbWidth - metrics.padding * 2 : 0);
   const toggle = () => { onValueChange?.(!value); };
-  const hitWidth = Math.max(HAPPIER_SWITCH_METRICS.webTargetPx, metrics.trackWidth);
-  const hitHeight = Math.max(HAPPIER_SWITCH_METRICS.webTargetPx, metrics.trackHeight);
   const renderTrack = (pressed: boolean, focused: boolean) => {
+    const surfaceState = resolveThemeSurfaceState('switch', { disabled, checked: value });
+    const trackSurface = bindSurface({ surface: 'switch', part: 'track', state: surfaceState });
+    const thumbSurface = bindSurface({ surface: 'switch', part: 'thumb', state: surfaceState });
     const thumbWidth = metrics.thumbSize + (pressed && disabled !== true ? HAPPIER_SWITCH_METRICS.pressStretchPx : 0);
     return <View
+      {...{ dataSet: trackSurface.dataSet }}
       style={[
         {
           width: metrics.trackWidth,
@@ -170,21 +176,24 @@ export function HappierSwitch(props: HappierSwitchProps) {
         // The ring follows the drawn track, not the larger hit box around it.
         happierFocusRingStyle({ visible: focused, color: colors.focusRing }),
         props.reducedMotion ? null : TRACK_TRANSITION,
+        trackSurface.style,
       ]}
     >
       <View
+        {...{ dataSet: thumbSurface.dataSet }}
         style={[
           {
             width: thumbWidth,
             height: metrics.thumbSize,
             borderRadius: metrics.thumbSize / 2,
-            backgroundColor: colors.thumb,
+            backgroundColor: value ? colors.thumb : colors.thumbOff ?? colors.thumb,
             // A soft, close shadow lifts the thumb off either track colour (white on a light-grey
             // off track otherwise reads as a hole, not a knob).
             boxShadow: THUMB_SHADOW,
             transform: [{ translateX: thumbTravel(thumbWidth) }],
           },
           props.reducedMotion ? null : THUMB_TRANSITION,
+          thumbSurface.style,
         ]}
       />
     </View>;
@@ -193,12 +202,13 @@ export function HappierSwitch(props: HappierSwitchProps) {
     // The enclosing row is the control; this is only its picture (no role, focus or press).
     return (
       <View
+        {...{ dataSet: rootSurface.dataSet }}
         pointerEvents="none"
         aria-hidden
         importantForAccessibility="no-hide-descendants"
         accessibilityElementsHidden
         testID={props.testID}
-        style={[props.style as ViewStyle | undefined, { opacity: disabled ? HAPPIER_SWITCH_METRICS.disabledOpacity : 1, alignSelf: 'flex-start' }]}
+        style={[props.style as ViewStyle | undefined, { opacity: disabled ? HAPPIER_SWITCH_METRICS.disabledOpacity : 1, alignSelf: 'flex-start' }, rootSurface.style]}
       >
         {renderTrack(false, false)}
       </View>
@@ -206,6 +216,7 @@ export function HappierSwitch(props: HappierSwitchProps) {
   }
   return (
     <HappierPressable
+      themeSurface={{ surface: 'switch', part: 'root' }}
       accessibilityRole="switch"
       accessibilityLabel={props.accessibilityLabel}
       accessibilityHint={props.accessibilityHint}
@@ -220,6 +231,9 @@ export function HappierSwitch(props: HappierSwitchProps) {
       // A switch settles synchronously: the press returns nothing, so the
       // shared pending lifecycle never disables it mid-change.
       onPress={toggle}
+      // The switch is drawn at its track; its hit area reaches the target past it, within the caller's reach.
+      hitTarget={HAPPIER_SWITCH_METRICS.webTargetPx}
+      hitReach={props.hitReach}
       onKeyDown={(key) => {
         if (disabled === true || !isToggleKey(key)) return false;
         toggle();
@@ -228,15 +242,13 @@ export function HappierSwitch(props: HappierSwitchProps) {
       style={(state) => [
         props.style,
         {
-          // The hit region is the full target, but it overhangs the drawn track instead of taking
-          // layout: in flow the switch is exactly its track, so it never makes a row taller.
-          width: hitWidth,
-          height: hitHeight,
-          marginHorizontal: -(hitWidth - metrics.trackWidth) / 2,
-          marginVertical: -(hitHeight - metrics.trackHeight) / 2,
+          // In flow the switch is exactly its track, so it never makes a row taller.
+          width: metrics.trackWidth,
+          height: metrics.trackHeight,
           alignItems: 'center',
           justifyContent: 'center',
-          alignSelf: 'flex-start',
+          // Placement belongs to the parent: a row's centre line, or the start of a column (the fixed
+          // size never stretches). A self-pinned top edge sat the switch above its row's text.
           ...HAPPIER_FOCUS_RING_DELEGATED_STYLE,
           // The thumb's squash is the press feedback; the control never dims on press.
           opacity: disabled ? HAPPIER_SWITCH_METRICS.disabledOpacity : 1,

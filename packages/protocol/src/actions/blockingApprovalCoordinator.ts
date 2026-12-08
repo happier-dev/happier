@@ -1,9 +1,15 @@
+import { isApprovalRequestExecutionApproved } from '../approvals/approvalAutomaticChecks.js';
 import type { ApprovalRequest } from '../approvals/approvalRequestV1.js';
+import { resolveApprovalExecutor } from '../approvals/resolveApprovalExecutor.js';
+import { ApprovalRequestConflict, decideApprovalRequestTransition } from '../approvals/approvalRequestTransition.js';
 import type { ExecutionRunHostActionApprovalRequestV1 } from '../approvals/executionRunHostActionApprovalRequestV1.js';
+import { executionRunHostActionApprovalSubjectsEqual } from '../approvals/executionRunHostActionApprovalRequestV1.js';
 import type { TargetActionApprovalRequestV1 } from '../approvals/targetActionApprovalRequestV1.js';
+import { targetActionApprovalSubjectsEqual } from '../approvals/targetActionApprovalRequestTransition.js';
 import type { ActionRequiredAuthority } from './metadata.js';
 import type { ActionExecuteResult } from './actionExecutionResult.js';
 import type { ActionExecutorContext } from './executor/types.js';
+import type { ApprovalRequestPublicRead } from '../approvals/approvalRequestPublicRead.js';
 
 type RequesterApprovalDecision = NonNullable<ActionExecutorContext['requesterApprovalDecision']>;
 
@@ -39,14 +45,19 @@ export type BlockingApprovalCoordinator = Readonly<{
     signal?: AbortSignal;
     readRequest?: (() => Promise<BlockingApprovalRequest | null>) | null;
     subscribeChanges?: BlockingApprovalChangeSubscription;
+    /** A private waiter can receive an admitted decision before its Artifact is observable. */
+    observeAfter?: Promise<void>;
   }>) => Promise<BlockingApprovalWaitDecision>;
   notifyApprovalUpdated: (args: Readonly<{
     artifactId: string;
     request: BlockingApprovalRequest;
+    /** A write lost the durable basis. The request identifies the family, not the result. */
+    invalidateOnly?: true;
   }>) => void;
   subscribeApprovalChanges: (listener: (change: Readonly<{
     artifactId: string;
     request: BlockingApprovalRequest;
+    invalidateOnly?: true;
   }>) => void) => Readonly<{ dispose(): void }>;
   resolveBlockingDecision: (args: Readonly<{
     artifactId: string;
@@ -64,6 +75,7 @@ export type BlockingApprovalCoordinator = Readonly<{
 }>;
 
 type Waiter = {
+  request: BlockingApprovalRequest;
   resolve: (value: BlockingApprovalWaitDecision) => void;
   reject: (error: Error) => void;
   cleanup: () => void | Promise<void>;
@@ -77,12 +89,32 @@ function createCoordinatorError(reason: unknown, fallback: string): Error {
   return new Error(typeof reason === 'string' && reason.trim().length > 0 ? reason.trim() : fallback);
 }
 
+/** An unavailable Artifact projection is not an approval decision. */
+export function isArtifactReadUnavailable(error: unknown): boolean {
+  return error instanceof Error && 'code' in error && error.code === 'artifact_read_unavailable'
+    || typeof error === 'object' && error !== null && 'ok' in error && error.ok === false
+      && 'errorCode' in error && error.errorCode === 'artifact_read_unavailable';
+}
+
+type TargetApprovalRead = TargetActionApprovalRequestV1
+  | Extract<ApprovalRequestPublicRead, { kind: 'plugin_target_action' }>;
+
+function isTargetApproval(request: BlockingApprovalRequest): request is TargetActionApprovalRequestV1;
+function isTargetApproval(request: BlockingApprovalRequest | ApprovalRequestPublicRead): request is TargetApprovalRead;
+function isTargetApproval(request: BlockingApprovalRequest | ApprovalRequestPublicRead): request is TargetApprovalRead {
+  return 'kind' in request && request.kind === 'plugin_target_action';
+}
+
+function isHostApproval(request: BlockingApprovalRequest): request is ExecutionRunHostActionApprovalRequestV1 {
+  return 'kind' in request && request.kind === 'execution_run_host_action';
+}
+
 function readDecision(request: BlockingApprovalRequest): BlockingApprovalWaitDecision | null {
   if (
     (request.status === 'approved'
       || request.status === 'executed'
-      || (request.status === 'failed' && 'execution' in request && request.execution))
-    && request.decision?.kind === 'approve'
+      || ((request.status === 'failed' || request.status === 'outcome_unknown') && 'execution' in request && request.execution))
+    && isApprovalRequestExecutionApproved(request)
   ) {
     return { decision: 'approve', request };
   }
@@ -95,19 +127,17 @@ function readDecision(request: BlockingApprovalRequest): BlockingApprovalWaitDec
   return null;
 }
 
-function readDurableDecision(request: BlockingApprovalRequest): BlockingApprovalWaitDecision | null {
+/** Observation of history never supplies a live approval witness or claims execution. */
+export function readRecordedApprovalDecision<Request extends BlockingApprovalRequest | ApprovalRequestPublicRead>(request: Request):
+  | Readonly<{ decision: 'approve'; request: Request }>
+  | Readonly<{ decision: 'reject'; request: Request }>
+  | Readonly<{ decision: 'canceled'; request: Request }>
+  | null {
   // A persisted person label is history, never a live decision witness. The
   // original waiter must receive the authenticated ingress's currentness check.
-  if ('requesterConfirmation' in request && request.requesterConfirmation
-    && request.status === 'approved' && request.decision?.kind === 'approve') return null;
-  if ('kind' in request
-    && (request.kind === 'plugin_target_action' || request.kind === 'execution_run_host_action')
-    && request.status === 'approved'
-    && request.decision?.kind === 'approve') {
-    return { decision: 'approve', request };
-  }
-  if ((request.status === 'executed' || request.status === 'failed')
-    && request.decision?.kind === 'approve'
+  if ((request.status === 'executed' || request.status === 'failed' || request.status === 'outcome_unknown')
+    && (isApprovalRequestExecutionApproved(request)
+      || (request.v === 2 || isTargetApproval(request)) && request.automaticChecks?.phase === 'refused')
     && 'execution' in request
     && request.execution) {
     return { decision: 'approve', request };
@@ -148,7 +178,7 @@ export function createBlockingApprovalCoordinator(): BlockingApprovalCoordinator
   };
 
   return {
-    waitForDecision: ({ artifactId: rawArtifactId, signal, readRequest, subscribeChanges }) => {
+    waitForDecision: ({ artifactId: rawArtifactId, request, signal, readRequest, subscribeChanges, observeAfter }) => {
       const artifactId = normalizeId(rawArtifactId);
       if (!artifactId) return Promise.reject(new Error('approval_artifact_id_required'));
       if (signal?.aborted) {
@@ -160,6 +190,7 @@ export function createBlockingApprovalCoordinator(): BlockingApprovalCoordinator
         let settled = false;
         let subscription: ReturnType<BlockingApprovalChangeSubscription> | undefined;
         const waiter: Waiter = {
+          request,
           resolve: (value) => {
             if (settled) { if (value.decision === 'approve') void value.tokenExecution?.dispose(); return; }
             if (value.decision === 'approve' && value.tokenExecution) {
@@ -214,7 +245,7 @@ export function createBlockingApprovalCoordinator(): BlockingApprovalCoordinator
                 const latest = await readRequest();
                 if (settled) return;
                 if (latest) {
-                  const decision = readDurableDecision(latest);
+                  const decision = readRecordedApprovalDecision(latest);
                   if (decision) {
                     waiter.resolve(decision);
                     return;
@@ -222,27 +253,38 @@ export function createBlockingApprovalCoordinator(): BlockingApprovalCoordinator
                 }
               }
             } catch (error) {
+              // An unavailable projection is non-decision evidence. Keep the
+              // waiter's existing signal/direct-decision lifetime so the
+              // authenticated command racing the read can still reach it. This
+              // does not retry or treat a persisted approval label as authority.
+              if (isArtifactReadUnavailable(error)) return;
               waiter.reject(error instanceof Error ? error : createCoordinatorError(error, 'approval_read_failed'));
             } finally {
               reading = false;
             }
           })();
         };
-        try {
-          subscription = subscribeChanges?.(invalidate, (error) => {
-            waiter.reject(error instanceof Error ? error : createCoordinatorError(error, 'approval_feed_failed'));
-          });
-          // Subscribe first so changes racing the initial durable read remain pending.
-          invalidate();
-        } catch (error) {
+        const observationFailed = (error: unknown) => {
           waiter.reject(error instanceof Error ? error : createCoordinatorError(error, 'approval_feed_failed'));
-        }
+        };
+        const observe = () => {
+          if (settled) return;
+          try {
+            subscription = subscribeChanges?.(invalidate, observationFailed);
+            // Subscribe first so changes racing the initial durable read remain pending.
+            invalidate();
+          } catch (error) {
+            observationFailed(error);
+          }
+        };
+        if (observeAfter) void observeAfter.then(observe, observationFailed);
+        else observe();
       });
     },
-    notifyApprovalUpdated: ({ artifactId: rawArtifactId, request }) => {
+    notifyApprovalUpdated: ({ artifactId: rawArtifactId, request, invalidateOnly }) => {
       const artifactId = normalizeId(rawArtifactId);
       if (!artifactId) return;
-      const change = Object.freeze({ artifactId, request });
+      const change = Object.freeze({ artifactId, request, ...(invalidateOnly ? { invalidateOnly } : {}) });
       for (const listener of [...approvalChangeListeners]) {
         try {
           listener(change);
@@ -250,7 +292,8 @@ export function createBlockingApprovalCoordinator(): BlockingApprovalCoordinator
           // Queue delivery listeners are isolated; their owner records diagnostics.
         }
       }
-      const decision = readDurableDecision(request);
+      if (invalidateOnly) return;
+      const decision = readRecordedApprovalDecision(request);
       if (!decision) return;
 
       const waiters = waitersByArtifactId.get(artifactId);
@@ -276,6 +319,24 @@ export function createBlockingApprovalCoordinator(): BlockingApprovalCoordinator
       if (!artifactId) return { resolved: false };
       const waiters = waitersByArtifactId.get(artifactId);
       if (!waiters || waiters.size === 0) return { resolved: false };
+
+      // A generic Artifact writer cannot substitute the subject whose private
+      // input this waiter retains. Refuse before releasing any waiter; treating
+      // a mismatch as absent custody would relay back into this same origin.
+      for (const waiter of waiters) {
+        if (isTargetApproval(waiter.request)) {
+          if (!isTargetApproval(request) || !targetActionApprovalSubjectsEqual(waiter.request, request)) throw new ApprovalRequestConflict();
+          continue;
+        }
+        if (isHostApproval(waiter.request)) {
+          if (!isHostApproval(request) || !executionRunHostActionApprovalSubjectsEqual(waiter.request, request)) throw new ApprovalRequestConflict();
+          continue;
+        }
+        if (resolveApprovalExecutor(waiter.request).kind !== 'live_invocation') continue;
+        if ('kind' in request || !decideApprovalRequestTransition(waiter.request, request).ok) {
+          throw new ApprovalRequestConflict();
+        }
+      }
 
       const resolvedDecision = readDecision(request) ?? { decision, request };
       if (resolvedDecision.decision === 'approve' && 'requesterConfirmation' in request

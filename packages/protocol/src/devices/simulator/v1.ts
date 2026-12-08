@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
 import {
   MachineLiveStreamInputControlKindV1Schema,
@@ -9,7 +9,8 @@ import {
 import {
   MachineLiveStreamCodecIdV1Schema,
 } from '../../machines/peer/mediation/stream/codecsV1.js';
-import { BACKABLE_SIMULATOR_STREAM_CONTROLS_V1 } from './runtimeActionBacking.js';
+import { BACKABLE_SIMULATOR_STREAM_CONTROLS_V1 } from './streamControlBacking.js';
+import { SimulatorDeviceHardwareButtonV1Schema, SimulatorDeviceOperationKindV1Schema } from './operationKindsV1.js';
 
 export const SimulatorPlatformV1Schema = lazyZodSchema(() => z.enum(['ios', 'android']));
 
@@ -55,7 +56,13 @@ export const SimulatorDeviceResourceV1Schema = lazyZodSchema(() => z.strictObjec
     platform: SimulatorPlatformV1Schema,
     deviceId: z.string().check(z.minLength(1)),
     displayName: z.string().check(z.minLength(1)),
+    state: z.optional(z.enum(['running', 'stopped', 'unavailable'])),
+    runtimeId: z.optional(z.string().check(z.minLength(1))),
+    avdName: z.optional(z.string().check(z.minLength(1))),
+    supportedDeviceOperations: z.optional(z.array(SimulatorDeviceOperationKindV1Schema)),
+    supportedHardwareButtons: z.optional(z.array(SimulatorDeviceHardwareButtonV1Schema)),
     appId: z.optional(z.string().check(z.minLength(1))),
+    pool: z.optional(z.strictObject({ displayName: z.string().check(z.minLength(1)) })),
     capture: SimulatorCaptureV1Schema,
     unavailableReason: z.optional(z.string().check(z.minLength(1))),
   }));
@@ -66,6 +73,16 @@ export type SimulatorCaptureCapabilitiesV1 = z.infer<typeof SimulatorCaptureCapa
 export type SimulatorCaptureUnavailableV1 = z.infer<typeof SimulatorCaptureUnavailableV1Schema>;
 export type SimulatorCaptureV1 = z.infer<typeof SimulatorCaptureV1Schema>;
 export type SimulatorDeviceResourceV1 = z.infer<typeof SimulatorDeviceResourceV1Schema>;
+
+const POOLED_SIMULATOR_RESOURCE_ID_PREFIX_V1 = 'device-pool:';
+
+export function qualifyPooledSimulatorResourceIdV1(qualifiedIdentity: string): string {
+  return `${POOLED_SIMULATOR_RESOURCE_ID_PREFIX_V1}${qualifiedIdentity}`;
+}
+
+export function isPooledSimulatorResourceIdV1(id: string): boolean {
+  return id.startsWith(POOLED_SIMULATOR_RESOURCE_ID_PREFIX_V1);
+}
 
 const UNBACKED_VISIBLE_INPUT_KINDS_V1 = new Set<MachineLiveStreamInputControlKindV1>([
   'orientation',

@@ -4,6 +4,8 @@ import { createVoiceConversationRuntimeMachine } from './VoiceConversationRuntim
 import { createVoiceMachineError } from './voiceMachineError';
 import { ensureInterruptionWordSegmentationAvailable } from '../input/segmentInterruptionWords';
 import { deriveLocalVoiceSessionSnapshot } from './deriveLocalVoiceSessionSnapshot';
+import { resolveVoiceSurfaceState } from '@/components/voice/surface/resolveVoiceSurfaceState';
+import { resolveVoiceSurfaceStatusPresentation } from '@/components/voice/surface/resolveVoiceSurfaceStatusPresentation';
 
 function createDeferred<T>() {
     let resolve!: (value: T | PromiseLike<T>) => void;
@@ -16,6 +18,51 @@ function createDeferred<T>() {
 }
 
 describe('VoiceConversationRuntimeMachine', () => {
+    it('ends cleanly after capture recovered while preserving real terminal failures', () => {
+        const machine = createVoiceConversationRuntimeMachine();
+        const target = { controlSessionId: 'recovered' };
+        machine.transitionToConnecting(target);
+        machine.transitionToListening(target);
+        machine.setReconnecting({
+            ...target,
+            reconnecting: false,
+            recoveryNotice: createVoiceMachineError({ kind: 'transport_disconnect', reason: 'voice_capture_recovered' }),
+        });
+        expect(machine.getSnapshot().error?.reason).toBe('voice_capture_recovered');
+        machine.transitionToEnding(target);
+        machine.transitionToDisconnected({ ...target, error: machine.getSnapshot().error });
+        const ended = deriveLocalVoiceSessionSnapshot('local_conversation', 'local', machine.getSnapshot());
+        expect(resolveVoiceSurfaceState(ended)).toBe('idle');
+        expect(ended.errorCode).toBeUndefined();
+
+        machine.transitionToConnecting(target);
+        machine.transitionToListening(target);
+        const failure = createVoiceMachineError({ kind: 'transport_disconnect', reason: 'transport_lost' });
+        machine.transitionToEnding(target);
+        machine.transitionToDisconnected({ ...target, error: failure });
+        expect(resolveVoiceSurfaceState(deriveLocalVoiceSessionSnapshot('local_conversation', 'local', machine.getSnapshot())))
+            .toBe('error');
+    });
+
+    it('projects admitted Agent readiness only for its owning attempt and withdraws it on failure', () => {
+        const machine = createVoiceConversationRuntimeMachine();
+        const agentRuntime = { serverId: 'home', machineId: 'machine',
+            backendTarget: { kind: 'builtInAgent' as const, agentId: 'codex' }, ready: false };
+        machine.transitionToConnecting({ controlSessionId: 'a', attemptId: 1 });
+        machine.setAgentRuntime({ controlSessionId: 'a', attemptId: 1, agentRuntime });
+        machine.transitionToListening({ controlSessionId: 'a', attemptId: 1 });
+        expect(deriveLocalVoiceSessionSnapshot('local_conversation', 'local', machine.getSnapshot()).agentRuntime).toEqual(agentRuntime);
+        machine.setAgentRuntime({ controlSessionId: 'a', attemptId: 1, agentRuntime: { ...agentRuntime, ready: true } });
+        expect(deriveLocalVoiceSessionSnapshot('local_conversation', 'local', machine.getSnapshot()).agentRuntime?.ready).toBe(true);
+        machine.setError({ controlSessionId: 'a', attemptId: 1, error: createVoiceMachineError({
+            kind: 'provider_error', reason: 'runtime_unavailable',
+        }) });
+        expect(machine.getSnapshot().agentRuntime).toBeUndefined();
+        machine.transitionToDisconnected({ controlSessionId: 'a' });
+        machine.transitionToConnecting({ controlSessionId: 'a', attemptId: 2 });
+        machine.setAgentRuntime({ controlSessionId: 'a', attemptId: 1, agentRuntime: { ...agentRuntime, ready: true } });
+        expect(machine.getSnapshot().agentRuntime).toBeUndefined();
+    });
     it('projects delivered instructions only for their current attempt and retires them on End', () => {
         const machine = createVoiceConversationRuntimeMachine();
         const receipt = { serverId: 'home', sessionId: 'target' };
@@ -48,12 +95,13 @@ describe('VoiceConversationRuntimeMachine', () => {
         expect(machine.getSnapshot().inUseVoice).toBeUndefined();
     });
 
-    it('keeps missing installed word segmentation visible through listening startup', async () => {
+    it.each([false, true])('keeps missing installed word segmentation visible through listening startup (connected: %s)', async (connected) => {
         const unavailableIntl = Object.create(Intl);
         Object.defineProperty(unavailableIntl, 'Segmenter', { value: undefined });
         vi.stubGlobal('Intl', unavailableIntl);
         try {
             const machine = createVoiceConversationRuntimeMachine();
+            if (connected) machine.transitionToSpeaking({ controlSessionId: 's1' });
             await machine.rearmListening({
                 controlSessionId: 's1',
                 startListening: async () => ensureInterruptionWordSegmentationAvailable(),
@@ -68,9 +116,16 @@ describe('VoiceConversationRuntimeMachine', () => {
         }
     });
 
-    it('waits for listening start confirmation before entering listening', async () => {
+    it('keeps an established call connected until listening start confirmation', async () => {
         const deferred = createDeferred<void>();
         const machine = createVoiceConversationRuntimeMachine();
+        const readPresentation = () => resolveVoiceSurfaceStatusPresentation(resolveVoiceSurfaceState(
+            deriveLocalVoiceSessionSnapshot('local_conversation', 'local', machine.getSnapshot()),
+        ));
+
+        machine.transitionToConnecting({ controlSessionId: 's1' });
+        machine.transitionToConnected({ controlSessionId: 's1' });
+        expect(readPresentation().labelKey).toBe('voiceAssistant.connected');
 
         const rearmPromise = machine.rearmListening({
             controlSessionId: 's1',
@@ -79,8 +134,9 @@ describe('VoiceConversationRuntimeMachine', () => {
 
         expect(machine.getSnapshot()).toMatchObject({
             controlSessionId: 's1',
-            state: 'acquiring_mic',
+            state: 'connected',
         });
+        expect(readPresentation().labelKey).toBe('voiceAssistant.connected');
 
         deferred.resolve();
         await rearmPromise;
@@ -90,6 +146,43 @@ describe('VoiceConversationRuntimeMachine', () => {
             state: 'listening',
             error: null,
         });
+        expect(readPresentation().labelKey).toBe('voiceAssistant.listening');
+        machine.transitionToEnding({ controlSessionId: 's1' });
+        machine.transitionToDisconnected({ controlSessionId: 's1' });
+        expect(readPresentation().labelKey).toBe('voiceAssistant.label');
+    });
+
+    it('retiring input to connected cancels its pending listening attempt', async () => {
+        const machine = createVoiceConversationRuntimeMachine();
+        machine.transitionToConnected({ controlSessionId: 's1' });
+        const capture = createDeferred<void>();
+        let signal: AbortSignal | undefined;
+        const starting = machine.rearmListening({ controlSessionId: 's1', startListening: next => {
+            signal = next;
+            return capture.promise;
+        } });
+        machine.transitionToConnected({ controlSessionId: 's1' });
+        expect(signal?.aborted).toBe(true);
+        capture.resolve();
+        await starting;
+        expect(machine.getSnapshot()).toMatchObject({ controlSessionId: 's1', state: 'connected' });
+    });
+
+    it('keeps three consecutive turn rearms connected until capture is ready', async () => {
+        const machine = createVoiceConversationRuntimeMachine();
+        machine.transitionToListening({ controlSessionId: 's1' });
+        for (let turn = 0; turn < 3; turn++) {
+            machine.transitionToSpeaking({ controlSessionId: 's1' });
+            const captureReady = createDeferred<void>();
+            const rearming = machine.rearmListening({ controlSessionId: 's1', startListening: () => captureReady.promise });
+            const pendingCapture = deriveLocalVoiceSessionSnapshot('local_conversation', 'local', machine.getSnapshot());
+            expect(pendingCapture.status).toBe('connected');
+            expect(pendingCapture.canCommitInput).not.toBe(true);
+            captureReady.resolve();
+            await rearming;
+            expect(deriveLocalVoiceSessionSnapshot('local_conversation', 'local', machine.getSnapshot()))
+                .toMatchObject({ status: 'connected', mode: 'listening', canCommitInput: true });
+        }
     });
 
     it('keeps a bounded provider-owned start acquiring beyond the former blanket timeout, then listens', async () => {
@@ -483,8 +576,9 @@ describe('VoiceConversationRuntimeMachine', () => {
         });
     });
 
-    it('aborts the in-flight provider start when the owning session disconnects', async () => {
+    it.each([false, true])('aborts the in-flight provider start when the owning session disconnects (connected: %s)', async (connected) => {
         const machine = createVoiceConversationRuntimeMachine();
+        if (connected) machine.transitionToSpeaking({ controlSessionId: 's1' });
         let observedSignal: AbortSignal | undefined;
         const rearmPromise = machine.rearmListening({
             controlSessionId: 's1',
@@ -519,7 +613,7 @@ describe('VoiceConversationRuntimeMachine', () => {
         expect(startListening).toHaveBeenCalledTimes(1);
         expect(machine.getSnapshot()).toMatchObject({
             controlSessionId: 's1',
-            state: 'acquiring_mic',
+            state: 'connected',
             error: null,
         });
 

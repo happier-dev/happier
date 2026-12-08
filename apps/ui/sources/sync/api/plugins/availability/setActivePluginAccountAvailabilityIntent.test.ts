@@ -24,12 +24,13 @@ function createPublishedSetter(request: (path: string, init?: RequestInit) => Pr
     let intent: ReturnType<typeof PluginAvailabilityIntentSetActionOutputV1Schema.parse>['intent'] | null = null;
     const store = createPluginAccountAvailabilityReaderStore();
     const read = async (path: string, init?: RequestInit): Promise<Response> => {
-        if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.set']) {
+        const pathname = new URL(path, 'https://test.invalid').pathname;
+        if (pathname === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.set']) {
             const response = await request(path, init);
             intent = PluginAvailabilityIntentSetActionOutputV1Schema.parse(await response.clone().json()).intent;
             return response;
         }
-        if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
+        if (pathname === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
             return Response.json({ availabilityCursor: 2, snapshots: [] });
         }
         return Response.json({ availabilityCursor: 2, pluginIds: intent ? [intent.pluginId] : [], failedPluginIds: [],
@@ -67,13 +68,14 @@ describe('active Account Availability intent setter', () => {
         // Only the authenticated HTTP boundary is substituted. The mutation,
         // queue, strict hydrator and bound reader remain their real owners.
         const request = async (path: string, init?: RequestInit): Promise<Response> => {
-            if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.set']) {
+            const pathname = new URL(path, 'https://test.invalid').pathname;
+            if (pathname === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.set']) {
                 const { expectedRevision: _expectedRevision, ...input } = PluginAvailabilityIntentSetActionInputV1Schema.parse(JSON.parse(String(init?.body)));
                 const result = PluginAvailabilityIntentSetActionOutputV1Schema.parse({ intent: { ...input, revision: 'selected-1' } });
                 intent = result.intent;
                 return Response.json(result);
             }
-            if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
+            if (pathname === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
                 if (projectionRead === 'unavailable') return Response.json({ error: 'temporarily_unavailable' }, { status: 503 });
                 if (projectionRead === 'held') await projectionGate.promise;
                 return Response.json({ availabilityCursor: 2, snapshots: [] });

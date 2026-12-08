@@ -1,0 +1,1063 @@
+// @happier-test-preparation source-condition
+import assert from 'node:assert/strict';
+import { execFile, execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import test from 'node:test';
+import { promisify } from 'node:util';
+import { finalizeGatedCommit, runCommitGate } from './commitGate.mjs';
+import { checkCommitBundledPluginManifestFreshness, commitTreeEntryLoads, regenerateCommitOutputs, selectCommitTreeEntryGraphs } from './commitTreeEntryLoads.mjs';
+
+// A miniature shared checkout: this repository's HEAD objects (alternates, no copy), a full working
+// tree of HEAD with the installation mounted the way captured trees mount it, and uncommitted edits
+// on top. Entry loads of that working tree are what the gate used to judge.
+// The repository that owns the installation (through apps/, so a scratch copy of this file resolves it too).
+const real = path.dirname(fs.realpathSync(fileURLToPath(new URL('../../apps', import.meta.url))));
+const ENTRY = 'packages/protocol/src/actions/specs/projectServicePlacement.ts';
+const PRODUCER = 'packages/protocol/src/actions/specs/projectWorkersActionIdsV1.ts';
+const BROKEN = 'packages/protocol/src/machines/managed/credentialDeliveryV1.ts';
+
+test('commit gate catches a missing Prisma runtime binding inside an uncalled request handler', async t => {
+  const c = await sharedCheckout(t);
+  const path = 'apps/server/sources/flavors/light/main.ts';
+  const broken = c.packet({ [path]: c.read(path) + '\nexport function gateQuery() { return prismaRuntime.empty; }\n' });
+  const result = await runCommitGate({ repo: c.dir, base: c.head, tree: broken });
+  assert.equal(result.verdict, 'refused');
+  assert.match(result.findings.join('\n'), /prismaRuntime.*storage\/prisma/u);
+
+  const external = c.packet({ [path]: c.git(['show', `${c.head}:${path}`])
+    + '\nimport { Prisma as ClientPrisma } from "@prisma/client";\nexport function gateWrongOwner() { return ClientPrisma.empty; }\n' });
+  const wrongOwner = await runCommitGate({ repo: c.dir, base: c.head, tree: external });
+  assert.equal(wrongOwner.verdict, 'refused');
+  assert.match(wrongOwner.findings.join('\n'), /ClientPrisma.*storage\/prisma/u);
+
+  const canonical = c.packet({ [path]: c.git(['show', `${c.head}:${path}`])
+    + '\nimport { getActivePrismaRuntime } from "@/storage/db";\nexport function gateGoodOwner() { return getActivePrismaRuntime().empty; }\n' });
+  assert.equal((await runCommitGate({ repo: c.dir, base: c.head, tree: canonical })).verdict, 'pass');
+});
+
+test('pre-publish refuses a changed bundled manifest input with the old generated asset', async t => {
+  const c = await sharedCheckout(t);
+  // The generator imports apps/cli workspace dependencies no plugin declares (transfers, 12-03).
+  const base = c.head;
+  const input = 'packages/plugins/machine-railway/src/manifest.ts';
+  const source = c.read(input);
+  const edited = source.replace("displayName: 'Railway Machines'", "displayName: 'Railway gate fixture'");
+  assert.notEqual(source, edited);
+  const tree = c.packet({ [input]: edited }, base);
+  c.write(input, source); // A clean working file cannot mask stale bytes in the packet.
+  const result = await runCommitGate({ repo: c.dir, base, tree });
+  const timing = verdict => verdict.notes.find(note => note.startsWith('bundled plugin manifest freshness:'));
+  t.diagnostic(`stale candidate: ${timing(result)}`);
+  assert.equal(result.verdict, 'refused', JSON.stringify(result));
+  assert.equal(result.check, 'bundled plugin manifest freshness');
+  assert.match(result.findings.join('\n'), /assets\/bundled-plugin-manifests\/machine-railway\.json/u);
+
+  // The scoped check passes an unchanged projection even if a different plugin's
+  // published asset is already broken in the base.
+  const unrelated = 'apps/cli/assets/bundled-plugin-manifests/deploy-cloudflare.json';
+  const dirtyBase = c.packet({ [unrelated]: 'fixture stale unrelated asset\n' }, base);
+  const sameManifest = c.packet({ [input]: `${source}\n// A source-only comment.\n` }, dirtyBase);
+  const accepted = await runCommitGate({ repo: c.dir, base: dirtyBase, tree: sameManifest });
+  t.diagnostic(`current candidate: ${timing(accepted)}`);
+  assert.equal(accepted.verdict, 'pass', JSON.stringify(accepted));
+
+  // Claude's daemon projection loads apps/cli modules whose own workspace dependencies no plugin declares.
+  const claude = 'packages/plugins/claude/src/manifest.ts';
+  const daemonProjection = c.packet({ [claude]: `${c.git(['show', `${c.head}:${claude}`])}\n// A source-only comment.\n` });
+  const projected = await runCommitGate({ repo: c.dir, base: c.head, tree: daemonProjection });
+  assert.equal(projected.verdict, 'pass', JSON.stringify(projected));
+});
+
+test('a Protocol-only declaration change checks its bundled manifest at the candidate tree', async t => {
+  const declaration = 'packages/protocol/src/plugins/webhooks/deliveryV1.ts';
+  const asset = 'apps/cli/assets/bundled-plugin-manifests/channel-telegram.json';
+  const { repo, write } = miniatureRevision(t, {
+    'apps/cli/package.json': '{"name":"@fixture/cli","dependencies":{"@happier-dev/protocol":"workspace:*"}}',
+    'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+    'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
+    'packages/plugins/channel-telegram/package.json': '{"name":"@happier-dev/plugins-channel-telegram","dependencies":{"@happier-dev/protocol":"workspace:*"}}',
+    'packages/plugins/channel-telegram/src/manifest.ts': 'export {};',
+    'packages/plugins/standalone/package.json': '{"name":"@happier-dev/plugins-standalone","happier":{"bundled":false}}',
+    [declaration]: 'legacy',
+    [asset]: 'legacy',
+    'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': `
+      import { readFileSync } from 'node:fs';
+      const selected = process.argv.flatMap((arg, index) => arg === '--workspace' ? [process.argv[index + 1]] : []);
+      if (selected.includes('plugins-standalone')) throw new Error('an independently published plugin was selected');
+      if (selected.includes('plugins-channel-telegram') &&
+        readFileSync(${JSON.stringify(declaration)}, 'utf8') !== readFileSync(${JSON.stringify(asset)}, 'utf8')) {
+        class BundledManifestDriftError extends Error {
+          name = 'BundledManifestDriftError';
+        }
+        throw new BundledManifestDriftError(${JSON.stringify(asset)});
+      }
+    `,
+  });
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  write(declaration, 'standard_webhooks_v1');
+  git('add', '--', declaration);
+  git('commit', '-qm', 'Protocol-only change');
+  const stale = git('rev-parse', 'HEAD');
+  const judge = (tree, paths) => checkCommitBundledPluginManifestFreshness({ repo, tree, paths, env: process.env });
+  assert.deepEqual(await judge(stale, [declaration]), [asset]);
+  write(asset, 'standard_webhooks_v1');
+  git('add', '--', asset);
+  git('commit', '-qm', 'refresh manifest');
+  assert.deepEqual(await judge(git('rev-parse', 'HEAD'), [declaration, asset]), []);
+});
+
+function manifestParityFixture(t) {
+  const probeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'p03-manifest-probes-'));
+  t.after(() => fs.rmSync(probeDir, { recursive: true, force: true }));
+  const probes = path.join(probeDir, 'probes.jsonl');
+  const input = 'packages/protocol/src/plugins/projection.ts';
+  const telegramAsset = 'apps/cli/assets/bundled-plugin-manifests/channel-telegram.json';
+  const designAsset = 'apps/cli/assets/bundled-plugin-manifests/design.json';
+  const { repo, write } = miniatureRevision(t, {
+    'apps/cli/package.json': '{"name":"@fixture/cli","dependencies":{"@happier-dev/protocol":"workspace:*"}}',
+    'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+    'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
+    'packages/plugins/channel-telegram/package.json': '{"name":"@happier-dev/plugins-channel-telegram"}',
+    'packages/plugins/channel-telegram/src/manifest.ts': 'export {};',
+    'packages/plugins/design/package.json': '{"name":"@happier-dev/plugins-design"}',
+    'packages/plugins/design/src/manifest.ts': 'export {};',
+    [input]: '["legacy", "legacy"]',
+    [telegramAsset]: 'legacy',
+    [designAsset]: 'legacy',
+    'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': `
+      import { appendFileSync, readFileSync } from 'node:fs';
+      import { createHash } from 'node:crypto';
+      const read = path => readFileSync(path, 'utf8');
+      const projection = read(${JSON.stringify(input)});
+      appendFileSync(${JSON.stringify(probes)}, JSON.stringify(projection) + '\\n');
+      const expected = JSON.parse(projection);
+      const assets = ${JSON.stringify([telegramAsset, designAsset])};
+      const findings = assets.flatMap((asset, index) => {
+        const plugin = 'plugins-' + asset.split('/').at(-1).slice(0, -5);
+        if (!process.argv.includes(plugin) || read(asset) === expected[index]) return [];
+        return [asset + ' ' + createHash('sha256').update(expected[index]).digest('hex')];
+      });
+      if (findings.length) {
+        class BundledManifestDriftError extends Error {
+          name = 'BundledManifestDriftError';
+        }
+        const reported = projection.startsWith('  ') ? findings.slice(0, 1) : findings;
+        throw new BundledManifestDriftError(reported.map(finding => 'generated manifest is stale: ' + finding).join('\\n- '));
+      }
+    `,
+  });
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  const packet = (contents, subject) => {
+    write(input, contents);
+    git('commit', '-qam', subject);
+    return git('rev-parse', 'HEAD');
+  };
+  return { repo, git, packet, input, telegramAsset, designAsset, probeDir, probes };
+}
+
+test('bundled manifest freshness batches exact-parent parity and refuses new drift without reading history', async t => {
+  const { repo, git, packet, input, telegramAsset, designAsset, probes } = manifestParityFixture(t);
+  const introduced = packet('["telegram v2", "legacy"]', 'introduce Telegram drift');
+  const base = packet(' ["telegram v2", "legacy"]', 'preserve Telegram projection');
+  const unchanged = packet('["telegram v2", "legacy"] ', 'unrelated Protocol edit');
+  const bothStale = packet('["telegram v2", "design v2"]', 'also stale Design');
+  const changedDrift = packet('["telegram v3", "legacy"]', 'introduce a different stale Telegram projection');
+  const judge = async (tree, parent = base) => {
+    const preexisting = [];
+    const findings = await checkCommitBundledPluginManifestFreshness({ repo, base: parent, tree, paths: [input],
+      env: process.env, reportPreexisting: fault => preexisting.push(fault) });
+    return { findings, preexisting };
+  };
+  const ref = 'refs/heads/admission';
+  git('update-ref', ref, base);
+  const tree = git('rev-parse', unchanged + '^{tree}');
+  const message = 'fix: preserve inherited manifest drift';
+  const createCommit = ({ tree, base }) => git('commit-tree', tree, '-p', base, '-m', message);
+  const { commit } = await finalizeGatedCommit({ repo, ref, message, label: 'manifest fixture',
+    packet: { base, tree }, createCommit });
+  assert.equal(git('rev-parse', ref), commit);
+  assert.deepEqual(fs.readFileSync(probes, 'utf8').trim().split('\n').map(JSON.parse), [
+    '["telegram v2", "legacy"] ',
+    ' ["telegram v2", "legacy"]',
+  ], 'admission probes only the candidate and exact parent');
+
+  const { reportInheritedBundledManifestDrift } = await import('./commitPackageTypecheck.mjs');
+  const posts = [];
+  const report = () => reportInheritedBundledManifestDrift({ repo,
+    env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: path.join(repo, 'rolling-state') },
+    post: entry => posts.push(entry),
+  });
+  await report();
+  assert.equal(posts.length, 1);
+  assert.ok(posts[0].includes(telegramAsset));
+  assert.ok(posts[0].includes(introduced));
+  await report();
+  assert.equal(posts.length, 1);
+  assert.deepEqual((await judge(bothStale)).findings, [`generated manifest is stale: ${designAsset}`]);
+  assert.deepEqual((await judge(changedDrift)).findings, [`generated manifest is stale: ${telegramAsset}`]);
+
+  const legacyParent = packet('  ["telegram v2", "design v2"]', 'historical first-finding manifest check');
+  const bothInherited = packet('["telegram v2", "design v2"] ', 'preserve both stale projections');
+  fs.writeFileSync(probes, '');
+  const batched = await judge(bothInherited, bothStale);
+  assert.deepEqual(batched.findings, []);
+  assert.deepEqual(batched.preexisting.map(fault => fault.path), [telegramAsset, designAsset]);
+  const captured = () => fs.readFileSync(probes, 'utf8').trim().split('\n').map(JSON.parse);
+  assert.deepEqual(captured(), [
+    '["telegram v2", "design v2"] ',
+    '["telegram v2", "design v2"]',
+  ], 'both inherited assets share one exact-parent probe');
+
+  fs.writeFileSync(probes, '');
+  assert.deepEqual(await judge(bothInherited, legacyParent), batched);
+  assert.deepEqual(captured(), [
+    '["telegram v2", "design v2"] ',
+    '  ["telegram v2", "design v2"]',
+    '  ["telegram v2", "design v2"]',
+  ], 'a historical first-finding parent only needs a fallback for the omitted asset');
+});
+
+test('bundled manifest parent verdict is shared by writers and changes with generator inputs', async t => {
+  const { repo, git, packet, input, telegramAsset, designAsset, probeDir, probes } = manifestParityFixture(t);
+  const { publishDependencyRefreshMarker } = await import('../../apps/stack/scripts/utils/proc/dependency_refresh.mjs');
+  await publishDependencyRefreshMarker({ installDir: repo, identity: 'manifest fixture installation' });
+  const parentBytes = ' ["telegram v2", "design v2"]';
+  const parent = packet(parentBytes, 'inherited Telegram and Design drift');
+  const first = packet('["telegram v2", "design v2"] ', 'first writer');
+  const second = packet('["telegram v2", "design v2"]  ', 'second writer');
+  const runNode = promisify(execFile);
+  let writer = 0;
+  const judge = async (base, tree, selected = input) => {
+    const source = `
+      import { checkCommitBundledPluginManifestFreshness } from ${JSON.stringify(new URL('./commitTreeEntryLoads.mjs', import.meta.url).href)};
+      const [repo, base, tree, selected] = process.argv.slice(1);
+      const inherited = [];
+      const findings = await checkCommitBundledPluginManifestFreshness({ repo, base, tree, paths: [selected],
+        env: process.env, reportPreexisting: ({ path }) => inherited.push(path) });
+      console.log(JSON.stringify({ findings, inherited }));`;
+    const { stdout } = await runNode(process.execPath, ['--input-type=module', '-e', source, repo, base, tree, selected],
+      { env: { ...process.env, P03_COMMIT_TREE_HOST_TMP: probeDir, P03_CP_ARRIVED_AT: String(++writer) } });
+    return JSON.parse(stdout);
+  };
+  const inherited = { findings: [], inherited: [telegramAsset, designAsset] };
+  const count = bytes => fs.readFileSync(probes, 'utf8').trim().split('\n').map(JSON.parse).filter(line => line === bytes).length;
+  assert.deepEqual(await Promise.all([judge(parent, first), judge(parent, second)]), [inherited, inherited]);
+  assert.equal(count(parentBytes), 1, 'separate writers share one parent generator run');
+  const sameTree = git('commit-tree', git('rev-parse', parent + '^{tree}'), '-m', 'same parent tree, different commit');
+  assert.deepEqual(await judge(sameTree, first), inherited);
+  assert.equal(count(parentBytes), 1);
+
+  const telegramInput = 'packages/plugins/channel-telegram/src/manifest.ts';
+  assert.deepEqual(await judge(parent, first, telegramInput), { findings: [], inherited: [telegramAsset] });
+  assert.equal(count(parentBytes), 2, 'a different selected generator input set is checked');
+
+  const changedBytes = ' ["telegram v3", "design v2"]';
+  const changedParent = packet(changedBytes, 'changed generator input on parent');
+  assert.deepEqual(await judge(changedParent, first, telegramInput), { findings: [`generated manifest is stale: ${telegramAsset}`], inherited: [] });
+  assert.equal(count(changedBytes), 1, 'tracked input changes invalidate the parent verdict');
+});
+
+test('a generated manifest repair earns priority only for a named active fault', { skip: process.platform === 'win32' }, async t => {
+  const projection = 'packages/protocol/src/plugins/projection.ts';
+  const telegram = 'apps/cli/assets/bundled-plugin-manifests/channel-telegram.json';
+  const design = 'apps/cli/assets/bundled-plugin-manifests/design.json';
+  const launcher = 'apps/stack/bin/hstack-exec';
+  const reportWriter = pathToFileURL(path.join(real, 'scripts/workspaces/bundledPluginPublicationFailure.mjs')).href;
+  const { repo, tree: clean, write } = miniatureRevision(t, {
+    'apps/cli/package.json': '{"name":"@fixture/cli","dependencies":{"@happier-dev/protocol":"workspace:*"}}',
+    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+    'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
+    'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+    'packages/protocol/scripts/generate-embedded-feature-policies.mjs': `
+      export const EMBEDDED_FEATURE_POLICIES_OUTPUT = 'packages/protocol/src/features/embeddedFeaturePolicies.generated.ts';
+      export function writeEmbeddedFeaturePolicies() {}
+    `,
+    'packages/plugins/channel-telegram/package.json': '{"name":"@happier-dev/plugins-channel-telegram"}',
+    'packages/plugins/design/package.json': '{"name":"@happier-dev/plugins-design"}',
+    [projection]: '["legacy", "legacy"]',
+    [telegram]: 'legacy',
+    [design]: 'legacy',
+    'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': `
+      import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+      import { dirname, join } from 'node:path';
+      import { writeBundledPluginPublicationFailures } from ${JSON.stringify(reportWriter)};
+      const expected = JSON.parse(readFileSync(${JSON.stringify(projection)}, 'utf8'));
+      const assets = ${JSON.stringify([telegram, design])};
+      const mode = process.argv[process.argv.indexOf('--mode') + 1];
+      if (mode === 'write') {
+        const root = process.argv[process.argv.indexOf('--daemon-output-root') + 1];
+        for (const [index, path] of assets.entries()) {
+          const output = join(root, path);
+          mkdirSync(dirname(output), { recursive: true });
+          writeFileSync(output, expected[index]);
+        }
+        writeBundledPluginPublicationFailures(root, []);
+      } else {
+        for (const [index, path] of assets.entries()) {
+          const workspace = 'plugins-' + path.split('/').at(-1).slice(0, -5);
+          if (!process.argv.includes(workspace) || readFileSync(path, 'utf8') === expected[index]) continue;
+          class BundledManifestDriftError extends Error { name = 'BundledManifestDriftError'; }
+          throw new BundledManifestDriftError('generated manifest is stale: ' + path);
+        }
+      }
+    `,
+  });
+  const launcherDir = fs.mkdtempSync(path.join('/tmp', 'happier-fixture-admission-'));
+  t.after(() => fs.rmSync(launcherDir, { recursive: true, force: true }));
+  const admission = path.join(launcherDir, 'hstack-exec');
+  fs.writeFileSync(admission, '#!/bin/sh\nwhile [ "$1" != -- ]; do shift; done\nshift\nexec "$@"\n', { mode: 0o755 });
+  fs.mkdirSync(path.join(repo, 'apps/stack/bin'), { recursive: true });
+  fs.symlinkSync(admission, path.join(repo, launcher));
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  write(projection, '["telegram v2", "legacy"]');
+  git('commit', '-qam', 'introduce Telegram drift');
+  const breaking = git('rev-parse', 'HEAD');
+  write('README.md', 'A later unrelated change.\n');
+  git('add', 'README.md');
+  git('commit', '-qm', 'move HEAD after drift');
+  const head = git('rev-parse', 'HEAD');
+
+  async function publish({ claim, addDrift }) {
+    const ref = `refs/heads/repair-${claim.slice(0, 7)}-${Boolean(addDrift)}`;
+    git('update-ref', ref, head);
+    write(telegram, 'telegram v2');
+    write(projection, addDrift ? '["telegram v2", "design v2"]' : '["telegram v2", "legacy"]');
+    git('add', '--', telegram, projection);
+    const tree = git('write-tree');
+    const message = `fix: refresh Telegram manifest\n\nRestores-HEAD: ${claim}\n`;
+    const createCommit = ({ tree, base }) => git('commit-tree', tree, '-p', base, '-m', message);
+    const candidate = createCommit({ tree, base: head });
+    const result = await finalizeGatedCommit({ repo, ref, label: 'manifest fixture', packet: { base: head, tree },
+      createCommit, message, candidate });
+    const ledger = fs.readFileSync(path.join(repo, '.project/tmp/commit-tree-gate/queue-head.jsonl'), 'utf8');
+    const tickets = ledger.trim().split('\n').map(JSON.parse).filter(event => event.ref === ref).map(event => event.ticket);
+    assert.ok(tickets.length > 0);
+    return { result, priority: tickets.some(ticket => ticket.startsWith('0000000000000000-')) };
+  }
+
+  const repaired = await publish({ claim: breaking });
+  assert.equal(git('show', `${repaired.result.commit}:${telegram}`), 'telegram v2');
+  assert.equal(repaired.priority, true);
+  assert.equal((await publish({ claim: clean })).priority, false);
+  const regressed = await publish({ claim: breaking, addDrift: true });
+  assert.equal(regressed.priority, false);
+  assert.equal(regressed.result.gate?.verdict, 'refused');
+});
+
+test('bundled manifest regeneration reports the failure from its private projection root', async t => {
+  const asset = 'apps/cli/assets/bundled-plugin-manifests/devcontainer.json';
+  const diagnostic = `generated manifest is stale: ${asset}`;
+  const failureWriter = pathToFileURL(path.join(real, 'scripts/workspaces/bundledPluginPublicationFailure.mjs')).href;
+  const { repo, tree } = miniatureRevision(t, {
+    'apps/cli/package.json': '{"name":"@fixture/cli"}',
+    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+    'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
+    'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+    'packages/protocol/scripts/generate-embedded-feature-policies.mjs': `
+      export const EMBEDDED_FEATURE_POLICIES_OUTPUT = 'packages/protocol/src/features/embeddedFeaturePolicies.generated.ts';
+      export function writeEmbeddedFeaturePolicies() {}
+    `,
+    [asset]: '{}',
+    'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': `
+      import { writeBundledPluginPublicationFailures } from ${JSON.stringify(failureWriter)};
+      const output = process.argv[process.argv.indexOf('--daemon-output-root') + 1];
+      writeBundledPluginPublicationFailures(output, [{
+        packageName: '@happier-dev/plugins-devcontainer',
+        pluginId: 'happier.devcontainer',
+        diagnostic: { code: 'plugin_manifest_invalid', message: ${JSON.stringify(diagnostic)} },
+      }]);
+    `,
+  });
+  await assert.rejects(regenerateCommitOutputs({ repo, tree, outputs: [asset], env: process.env, recordInputs() {} }),
+    error => error.message.includes('@happier-dev/plugins-devcontainer') && error.message.includes(diagnostic));
+  assert.equal(fs.existsSync(path.join(repo, 'apps/cli/.project/tmp/bundled-plugin-publication/failures.json')), false);
+});
+
+test('scoped bundled manifest freshness captures plugin dependencies without judging their assets', async t => {
+  const c = await sharedCheckout(t);
+  const input = 'packages/plugins/seo-dataforseo/src/manifest.ts';
+  const dependencyAsset = 'apps/cli/assets/bundled-plugin-manifests/seo.json';
+  const tree = c.packet({ [input]: `${c.read(input)}\n// A source-only comment.\n`,
+    [dependencyAsset]: 'fixture stale dependency asset\n' });
+  let inputs;
+  try {
+    assert.deepEqual(await checkCommitBundledPluginManifestFreshness({
+      repo: c.dir, tree, paths: [input], env: process.env, recordInputs: captured => { inputs = captured; },
+    }), []);
+  } finally {
+    assert.ok(inputs?.includes('packages/plugins/seo'), 'capture must include the selected plugin dependency');
+    assert.ok(!inputs.includes('packages/plugins/deploy-cloudflare'), 'capture must exclude unrelated plugins');
+  }
+});
+
+test('scoped bundled manifest freshness reports the writer package failure', async t => {
+  const c = await sharedCheckout(t);
+  const input = 'packages/plugins/seo-dataforseo/src/manifest.ts';
+  const tree = c.packet({ [input]: `${c.read(input)}\nthrow new Error('fixture manifest evaluation failed');\n` });
+  await assert.rejects(checkCommitBundledPluginManifestFreshness({
+    repo: c.dir, tree, paths: [input], env: process.env,
+  }), /Bundled plugin package validation failed:\n- @happier-dev\/plugins-seo-dataforseo: .*fixture manifest evaluation failed/u);
+});
+
+test('pre-publish requires current website Actions and bundled plugin projections', async t => {
+  const c = await sharedCheckout(t);
+  const generator = 'apps/website/scripts/generate-actions-catalog.mjs';
+  const { writeEmbeddedFeaturePolicies } = await import('../../packages/protocol/scripts/generate-embedded-feature-policies.mjs');
+  await writeEmbeddedFeaturePolicies({ repoRoot: c.dir });
+  const generate = () => execFileSync(process.execPath, ['--conditions=happier-source',
+    '--import', './packages/cli-common/registerSourceRuntime.mjs', generator], { cwd: c.dir });
+  const output = name => `apps/website/src/r11/generated/${name}`;
+  const outputPaths = [output('actions-catalog.js'), output('actions-catalog-entries.js'), output('bundled-plugins.ts')];
+  const generated = () => Object.fromEntries(outputPaths.map(file => [file, c.read(file)]));
+  generate();
+  const base = c.packet(generated());
+
+  const action = 'packages/protocol/src/actions/specs/session/reads.ts';
+  const originalAction = c.read(action);
+  const changedAction = originalAction.replace("title: 'List sessions'", "title: 'List sessions fixture'");
+  assert.notEqual(changedAction, originalAction);
+  const withStaleActions = c.packet({ [action]: changedAction }, base);
+  c.write(action, originalAction); // Shared bytes are irrelevant to the exact candidate.
+  const staleActions = await runCommitGate({ repo: c.dir, base, tree: withStaleActions });
+  assert.equal(staleActions.verdict, 'refused', JSON.stringify(staleActions));
+  assert.ok(staleActions.findings.includes(output('actions-catalog-entries.js')));
+
+  const locators = 'apps/cli/src/plugins/projection/registry/sources/generatedBundledPluginManifests.ts';
+  const originalLocators = c.read(locators);
+  const changedLocators = originalLocators.replace(/  Object\.freeze\(\{\n    pluginId: "happier\.agent\.antigravity",\n[\s\S]*?^  \}\),\n/mu, '');
+  assert.notEqual(changedLocators, originalLocators);
+  const withStalePlugins = c.packet({ [locators]: changedLocators }, base);
+  const stalePlugins = await runCommitGate({ repo: c.dir, base, tree: withStalePlugins });
+  assert.equal(stalePlugins.verdict, 'refused', JSON.stringify(stalePlugins));
+  assert.ok(stalePlugins.findings.includes(output('bundled-plugins.ts')));
+  assert.ok(!stalePlugins.findings.includes(output('actions-catalog-entries.js')));
+
+  c.write(action, changedAction);
+  generate();
+  const fresh = c.packet({ [action]: changedAction, [locators]: changedLocators, ...generated() }, base);
+  const accepted = await runCommitGate({ repo: c.dir, base, tree: fresh });
+  assert.equal(accepted.verdict, 'pass', JSON.stringify(accepted));
+});
+
+test('pre-publish refuses stale SDK projections from the exact candidate', { timeout: 900_000 }, async t => {
+  const c = await sharedCheckout(t);
+  const files = [
+    'packages/plugin-sdk/src/index.browser.ts',
+    'packages/plugin-sdk/API.md',
+    'packages/plugin-sdk/src/ui/build/publicToolchainCompatibility.generated.ts',
+  ];
+  const originals = Object.fromEntries(files.map(file => [file, c.read(file)]));
+  const tree = c.packet(Object.fromEntries(files.map(file => [file, originals[file] + '\n'])));
+  for (const file of files) c.write(file, originals[file]);
+  const result = await runCommitGate({ repo: c.dir, base: c.head, tree });
+  assert.equal(result.verdict, 'refused', JSON.stringify(result));
+  assert.equal(result.check, 'generated output freshness');
+  for (const file of files) assert.ok(result.findings.includes(file), JSON.stringify(result));
+
+  const dto = 'packages/plugin-sdk/src/actions/dtos/pluginActionDtoShapes.generated.ts';
+  const originalDto = c.read(dto);
+  const dtoTree = c.packet({ [dto]: originalDto + '\n' });
+  c.write(dto, originalDto);
+  const dtoResult = await runCommitGate({ repo: c.dir, base: c.head, tree: dtoTree });
+  assert.equal(dtoResult.verdict, 'refused', JSON.stringify(dtoResult));
+  assert.equal(dtoResult.check, 'generated output freshness');
+  assert.ok(dtoResult.findings.includes(dto), JSON.stringify(dtoResult));
+});
+
+test('the catalog entry prepares ignored UI assets from the captured source before importing native leaves', async t => {
+  const c = await sharedCheckout(t);
+  const { ENTRY_GRAPHS, loadEntryGraph } = await import('../../apps/stack/scripts/perf/entry-load.mjs');
+  const graph = ENTRY_GRAPHS.find(graph => graph.id === 'ui-catalog');
+  assert.ok(graph);
+  // Match the exact-tree harness's existing Protocol input preparation.
+  const { writeEmbeddedFeaturePolicies } = await import(path.join(c.dir,
+    'packages/protocol/scripts/generate-embedded-feature-policies.mjs'));
+  await writeEmbeddedFeaturePolicies({ repoRoot: c.dir });
+  assert.equal(fs.existsSync(path.join(c.dir,
+    'apps/ui/sources/components/atmosphere/backdropWorkletCore.generated.js')), false);
+  // Voice has its own registry assertions; this regression exercises the catalog import graph.
+  const result = await loadEntryGraph({ ...graph, testFiles: ['sources/agents/catalog/catalog.test.ts'] },
+    { repoDir: c.dir, signal: t.signal });
+  assert.equal(result.status, 'passed', JSON.stringify(result));
+});
+
+async function sharedCheckout(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'commit-tree-checkout-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const env = { ...process.env };
+  delete env.GIT_INDEX_FILE;
+  const git = (args, input) => execFileSync('git', args, { cwd: dir, env, input, encoding: 'utf8', maxBuffer: 2 ** 30 });
+  git(['init', '-q']);
+  const objects = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: real, encoding: 'utf8' }).trim();
+  fs.writeFileSync(path.join(dir, '.git/objects/info/alternates'), `${path.join(objects, 'objects')}\n`);
+  const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: real, encoding: 'utf8' }).trim();
+  git(['update-ref', 'HEAD', head]);
+  git(['read-tree', head]);
+  const { extractRevision } = await import('../../apps/stack/scripts/build/source_revision_install.mjs');
+  const { mountCapturedWorkspaceDependencies } = await import('./buildInputConvergence.mjs');
+  const { readWorkspacePackages } = await import('../../packages/cli-common/sourceRuntimeEntries.mjs');
+  await extractRevision({ repoDir: dir, revision: head, outputDir: dir });
+  const workspaceDirs = [...(await readWorkspacePackages(dir)).values()].map(w => path.relative(dir, w.root)).filter(Boolean);
+  await mountCapturedWorkspaceDependencies({ sourceDir: real, captureDir: dir, workspaceDirs });
+  const read = name => fs.readFileSync(path.join(dir, name), 'utf8');
+  const write = (name, value) => fs.writeFileSync(path.join(dir, name), value);
+  // A lane's packet: its own working-tree edits, committed from HEAD in a private index (no worktree).
+  const packet = (files, from = head) => {
+    for (const [name, value] of Object.entries(files)) write(name, value);
+    const index = path.join(dir, '.git', `packet-${process.hrtime.bigint()}`);
+    const penv = { ...env, GIT_INDEX_FILE: index };
+    execFileSync('git', ['read-tree', from], { cwd: dir, env: penv });
+    for (const [name, value] of Object.entries(files)) {
+      const blob = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: dir, input: value, encoding: 'utf8' }).trim();
+      execFileSync('git', ['update-index', '--add', '--cacheinfo', `100644,${blob},${name}`], { cwd: dir, env: penv });
+    }
+    const tree = execFileSync('git', ['write-tree'], { cwd: dir, env: penv, encoding: 'utf8' }).trim();
+    fs.rmSync(index, { force: true });
+    return tree;
+  };
+  return { dir, head, git, read, write, packet };
+}
+
+test('refuses a packet that needs a producer existing only as an uncommitted edit in the shared checkout', { timeout: 900_000 }, async (t) => {
+  const c = await sharedCheckout(t);
+  // The uncommitted producer edit (the 1f986f64d8a shape: a consumer reads a registration only the
+  // checkout has). A namespace read is invisible to the textual producer-closure check.
+  c.write(PRODUCER, `${c.read(PRODUCER)}\nexport const GATE_TREE_PRODUCER = 'uncommitted';\n`);
+  const tree = c.packet({ [ENTRY]: `${c.read(ENTRY)}
+import * as gateTreeProducer from './projectWorkersActionIdsV1.js';
+if (!('GATE_TREE_PRODUCER' in gateTreeProducer)) throw new Error('GATE_TREE_PRODUCER is not committed');
+` });
+  const result = await commitTreeEntryLoads({ repo: c.dir, base: c.head, tree, installDir: c.dir, graphIds: ['protocol-service-placement-actions'] });
+  assert.deepEqual(result.selected, ['protocol-service-placement-actions']);
+  assert.equal(result.findings.length, 1, JSON.stringify(result));
+  assert.match(result.findings[0], /^protocol-service-placement-actions: .*GATE_TREE_PRODUCER is not committed/);
+});
+
+test('accepts a packet unrelated to a broken uncommitted edit elsewhere in the shared checkout', { timeout: 900_000 }, async (t) => {
+  const c = await sharedCheckout(t);
+  c.write(BROKEN, `${c.read(BROKEN)}\nexport const = ;\n`);
+  const tree = c.packet({ [ENTRY]: `${c.read(ENTRY)}\n// An unrelated packet.\n` });
+  const result = await commitTreeEntryLoads({ repo: c.dir, base: c.head, tree, installDir: c.dir,
+    graphIds: ['protocol-managed-credential-delivery', 'protocol-service-placement-actions'] });
+  assert.deepEqual(result.findings, [], JSON.stringify(result));
+  assert.deepEqual(result.results.map(r => r.status), ['passed', 'passed']);
+});
+
+test('does not blame a packet for an entry graph its base already fails', { timeout: 900_000 }, async (t) => {
+  const c = await sharedCheckout(t);
+  const brokenBase = c.git(['commit-tree', c.packet({ [BROKEN]: `${c.read(BROKEN)}\nexport const = ;\n` }), '-p', c.head, '-m', 'broken base']).trim();
+  const tree = c.packet({ [ENTRY]: `${c.read(ENTRY)}\n// An unrelated packet on a broken HEAD.\n` }, brokenBase);
+  const result = await commitTreeEntryLoads({ repo: c.dir, base: brokenBase, tree, installDir: c.dir, graphIds: ['protocol-managed-credential-delivery'] });
+  assert.deepEqual(result.findings, [], JSON.stringify(result));
+  assert.equal(result.preexisting.length, 1, JSON.stringify(result));
+  assert.match(result.preexisting[0], /^protocol-managed-credential-delivery: /);
+});
+
+test('refuses the 1f986f64d8a tree: a server route names an Action spec its Protocol lacks', { timeout: 900_000 }, async () => {
+  // The real incident: the route consumed the uncommitted review.get spec; every HEAD server died at boot.
+  const result = await commitTreeEntryLoads({ repo: real, base: '1f986f64d8a~1', tree: '1f986f64d8a', graphIds: ['server-routes'] });
+  assert.equal(result.findings.length, 1, JSON.stringify(result));
+  assert.match(result.findings[0], /^server-routes: .*Unknown action spec: review\.get/);
+  const selection = await selectCommitTreeEntryGraphs({ repo: real, base: '1f986f64d8a~1', tree: '1f986f64d8a' });
+  assert.ok(selection.selected.includes('server-routes'), JSON.stringify(selection));
+});
+
+test('selects only the entry graphs whose workspace closure owns a changed path', async () => {
+  const git = (...args) => execFileSync('git', args, { cwd: real, encoding: 'utf8' }).trim();
+  const head = git('rev-parse', 'HEAD');
+  const docs = await selectCommitTreeEntryGraphs({ repo: real, base: `${head}~1`, tree: `${head}~1` });
+  assert.deepEqual(docs.selected, []);
+  // A changed UI file reaches the UI graphs, never the server or the Protocol entries.
+  const ui = await selectCommitTreeEntryGraphs({ repo: real, base: head, tree: (() => {
+    const index = path.join(os.tmpdir(), `select-index-${process.pid}`);
+    const env = { ...process.env, GIT_INDEX_FILE: index };
+    execFileSync('git', ['read-tree', head], { cwd: real, env });
+    const blob = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: real, input: '// ui\n', encoding: 'utf8' }).trim();
+    execFileSync('git', ['update-index', '--add', '--cacheinfo', `100644,${blob},apps/ui/sources/gateTreeSelection.ts`], { cwd: real, env });
+    const tree = execFileSync('git', ['write-tree'], { cwd: real, env, encoding: 'utf8' }).trim();
+    fs.rmSync(index, { force: true });
+    return tree;
+  })() });
+  assert.ok(ui.selected.includes('ui-catalog'), JSON.stringify(ui));
+  assert.ok(!ui.selected.includes('server'), JSON.stringify(ui));
+  assert.ok(!ui.selected.includes('server-routes'), JSON.stringify(ui));
+  assert.ok(!ui.selected.includes('protocol-service-placement-actions'), JSON.stringify(ui));
+});
+
+
+function miniatureRevision(t, files) {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'p03-revision-'));
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
+  const env = { ...process.env };
+  for (const name of ['GIT_INDEX_FILE', 'GIT_DIR', 'GIT_WORK_TREE']) delete env[name];
+  const git = (...args) => execFileSync('git', args, { cwd: repo, env, encoding: 'utf8' }).trim();
+  const write = (name, bytes) => {
+    fs.mkdirSync(path.dirname(path.join(repo, name)), { recursive: true });
+    fs.writeFileSync(path.join(repo, name), bytes);
+  };
+  git('init', '-q');
+  git('config', 'user.name', 'fixture');
+  git('config', 'user.email', 'fixture@example.invalid');
+  write('package.json', '{"private":true,"type":"module"}');
+  write('.gitignore', 'node_modules/\ndist/\n');
+  write('pnpm-workspace.yaml', 'packages:\n  - "apps/*"\n  - "packages/*"\n  - "packages/plugins/*"\n');
+  for (const [name, bytes] of Object.entries(files)) write(name, bytes);
+  git('add', '.');
+  git('commit', '-qm', 'selected revision');
+  return { repo, tree: git('rev-parse', 'HEAD'), write };
+}
+
+test('revision bundles resolve candidate-only entry points and never load primary workspace dist', async t => {
+  const entry = 'packages/plugins/machine-ssh/src/index.ts';
+  const stale = 'packages/plugins/machine-ssh/dist/stale.js';
+  const { repo, tree, write } = miniatureRevision(t, {
+    [entry]: "import { value } from '@happier-dev/protocol'; export default value;",
+    'packages/protocol/package.json': '{"name":"@happier-dev/protocol","exports":{".":{"happier-source":"./src/index.ts","default":"./dist/index.js"}}}',
+    'packages/protocol/src/index.ts': 'export const value = "judged revision";',
+    'packages/plugins/machine-ssh/src/stale.ts': "export { value } from '../dist/stale.js';",
+    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+  });
+  fs.rmSync(path.join(repo, entry));
+  write('packages/protocol/src/index.ts', 'export const value = "primary checkout";');
+  write(stale, 'export const value = "primary dist only";');
+  const require = createRequire(import.meta.url);
+  fs.mkdirSync(path.join(repo, 'node_modules'));
+  fs.symlinkSync(path.dirname(require.resolve('esbuild/package.json')), path.join(repo, 'node_modules/esbuild'), 'junction');
+  // The resolver used to be imported from the primary checkout. The implementation
+  // is the same production module, supplied through its real path in this fixture.
+  fs.symlinkSync(path.join(real, 'packages/cli-common/sourceRuntimeEntries.mjs'),
+    path.join(repo, 'packages/cli-common/sourceRuntimeEntries.mjs'), 'file');
+  const { revisionSourceBundler } = await import('./revisionSourceBundle.mjs');
+  const bundle = await revisionSourceBundler({ repo, rev: tree, preloadRoots: ['packages'] });
+  const build = name => bundle.esbuild.build({ absWorkingDir: repo, entryPoints: [path.join(repo, name)],
+    bundle: true, write: false, format: 'esm', logLevel: 'silent', plugins: [bundle.plugin] });
+  const selected = await build(entry);
+  assert.match(selected.outputFiles[0].text, /judged revision/);
+  assert.doesNotMatch(selected.outputFiles[0].text, /primary checkout/);
+  await build('packages/plugins/machine-ssh/src/stale.ts').catch(() => {});
+  assert.ok(bundle.missing.some(line => line.includes(stale)), 'a primary dist file cannot satisfy an import');
+});
+
+test('entry graph generation and workspace resolution stay inside the judged tree', async t => {
+  const { repo, tree, write } = miniatureRevision(t, {
+    'apps/stack/scripts/perf/entry-graphs.mjs': "export const ENTRY_GRAPHS = [{ id: 'isolated', entry: 'packages/protocol/src/index.mjs' }];",
+    'apps/stack/scripts/perf/entry-load.mjs': `
+      import { readFile } from 'node:fs/promises';
+      export { ENTRY_GRAPHS } from './entry-graphs.mjs';
+      export async function loadEntryGraph() {
+        const { selected } = await import('@happier-dev/protocol');
+        const generated = await readFile('generated-by-tree', 'utf8').catch(() => 'missing');
+        const absent = await import('@happier-dev/primary-only').then(() => false, () => true);
+        const status = selected === 'judged' && generated === 'judged' && absent ? 'passed' : 'failed';
+        return { graph: 'isolated', status, entry: 'packages/protocol/src/index.mjs', elapsedMs: 1,
+          loadError: { message: JSON.stringify({ selected, generated, absent }) } };
+      }
+    `,
+    'apps/stack/scripts/build/source_revision.mjs': `
+      import { writeFile } from 'node:fs/promises';
+      import { join } from 'node:path';
+      import { selected } from '@happier-dev/protocol';
+      export async function deriveRevisionGeneratedInputs({ captureDir }) {
+        await writeFile(join(captureDir, 'generated-by-tree'), selected);
+      }
+    `,
+    'packages/cli-common/registerSourceRuntime.mjs': '',
+    'packages/protocol/package.json': '{"name":"@happier-dev/protocol","type":"module","exports":"./src/index.mjs"}',
+    'packages/protocol/src/index.mjs': "export const selected = 'judged';",
+  });
+  write('node_modules/@happier-dev/primary-only/package.json', '{"type":"module","exports":"./index.mjs"}');
+  write('node_modules/@happier-dev/primary-only/index.mjs', "export const selected = 'primary';");
+  write('packages/protocol/src/index.mjs', "export const selected = 'primary';");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'p03-isolated-load-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const result = await commitTreeEntryLoads({ repo, base: tree, tree, graphIds: ['isolated'], root });
+  assert.deepEqual(result.results.map(row => row.status), ['passed'], JSON.stringify(result));
+});
+
+test('overlaps the daemon and CLI probes only when admission covers both', async t => {
+  const harness = 'apps/stack/scripts/perf/entry-load.mjs';
+  const graphIds = ['daemon', 'cli', 'voice-inference-worker'];
+  const { repo, tree: base, write } = miniatureRevision(t, {
+    'apps/cli/package.json': '{"name":"@fixture/cli"}',
+    'apps/stack/bin/hstack-exec': '#!/bin/sh\nwhile [ "$1" != -- ]; do shift; done\nshift\nexec "$@"\n',
+    'apps/stack/scripts/build/source_revision.mjs': 'export async function deriveRevisionGeneratedInputs() {}',
+    'packages/cli-common/registerSourceRuntime.mjs': '',
+    'apps/stack/scripts/perf/entry-graphs.mjs': `export const ENTRY_GRAPHS = ${JSON.stringify(
+      graphIds.map(id => ({ id, entry: 'apps/cli/src/index.mjs' })))};
+    `,
+    [harness]: `
+      import { setImmediate } from 'node:timers/promises';
+      export { ENTRY_GRAPHS } from './entry-graphs.mjs';
+      let active = new Set();
+      let observed;
+      export async function loadEntryGraph({ id, entry }, { env = process.env } = {}) {
+        active.add(id);
+        await setImmediate();
+        observed ??= active.size === 2 && active.has('daemon') && active.has('cli');
+        const overlap = observed;
+        const expected = id !== 'voice-inference-worker' && process.env.EXPECT_CORE_GRAPH_OVERLAP === '1';
+        active.delete(id);
+        if (active.size === 0) observed = undefined;
+        const pass = overlap === expected && (!expected || env.GOMAXPROCS === '1');
+        return { graph: id, entry, status: pass ? 'passed' : 'failed', elapsedMs: 1,
+          loadError: { message: 'Expected overlap ' + expected + ', saw ' + overlap } };
+      }
+    `,
+  });
+  fs.chmodSync(path.join(repo, 'apps/stack/bin/hstack-exec'), 0o755);
+  write('apps/cli/src/index.mjs', 'export {};');
+  execFileSync('git', ['add', 'apps/cli/src/index.mjs'], { cwd: repo });
+  execFileSync('git', ['commit', '-qm', 'CLI change'], { cwd: repo });
+  for (const [workers, floor, expected] of [[2, 3145728, 1], [1, 3145728, 0], [2, 1572864, 0]]) {
+    const env = { ...process.env, HAPPIER_ADMISSION_WORKERS: String(workers),
+      HAPPIER_HEAVYWEIGHT_ADMISSION_FLOOR_KIB: String(floor), EXPECT_CORE_GRAPH_OVERLAP: String(expected) };
+    const result = await commitTreeEntryLoads({ repo, base, tree: 'HEAD', graphIds, env, root: path.join(repo, '.git') });
+    assert.deepEqual(result.results.map(({ graph, status }) => [graph, status]),
+      graphIds.map(id => [id, 'passed']), JSON.stringify(result));
+  }
+});
+
+test('the synchronous scope ignores a UI-only packet for CLI and daemon and keeps both for a CLI input', async t => {
+  const registry = [
+    { id: 'cli', entry: 'apps/cli/src/index.ts' },
+    { id: 'daemon', entry: 'apps/cli/src/daemon/startDaemon.ts' },
+    { id: 'ui-catalog', entry: 'apps/ui/sources/catalog.test.ts', testFiles: ['sources/catalog.test.ts'] },
+  ];
+  const { repo, tree, write } = miniatureRevision(t, {
+    'apps/stack/scripts/perf/entry-graphs.mjs': `export const ENTRY_GRAPHS = ${JSON.stringify(registry)};`,
+    'apps/cli/package.json': '{"name":"@fixture/cli"}',
+    'apps/ui/package.json': '{"name":"@fixture/ui"}',
+    'apps/cli/src/index.ts': 'export {};\n',
+    'apps/cli/src/daemon/startDaemon.ts': 'export {};\n',
+    'apps/ui/sources/catalog.test.ts': 'export {};\n',
+  });
+  const commit = (path, value) => {
+    write(path, value);
+    execFileSync('git', ['add', '--', path], { cwd: repo });
+    execFileSync('git', ['commit', '-qm', path], { cwd: repo });
+    return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
+  };
+  const ui = commit('apps/ui/sources/ui.ts', 'export {};\n');
+  assert.deepEqual((await selectCommitTreeEntryGraphs({ repo, base: tree, tree: ui, phase: 'commit' })).selected, []);
+  const cli = commit('apps/cli/src/index.ts', 'export const cli = 1;\n');
+  assert.deepEqual((await selectCommitTreeEntryGraphs({ repo, base: ui, tree: cli, phase: 'commit' })).selected, ['cli', 'daemon']);
+});
+
+test('routes bundled manifest projection inputs through the synchronous gate only', async t => {
+  const graphId = 'bundled-plugin-manifests';
+  const protocolInput = 'packages/protocol/src/usage/usageAnalyticsContracts.ts';
+  const pluginInput = 'packages/plugins/telemetry/src/manifest.ts';
+  const output = 'apps/cli/src/plugins/projection/registry/sources/generatedBundledActionCliHelp.ts';
+  const registry = 'apps/stack/scripts/perf/entry-graphs.mjs';
+  const { repo, tree: base, write } = miniatureRevision(t, {
+    [registry]: fs.readFileSync(path.join(real, registry)),
+    'apps/cli/package.json': '{"name":"@fixture/cli"}',
+    'apps/cli/src/index.ts': 'export {};\n',
+    'apps/cli/src/daemon/startDaemon.ts': 'export {};\n',
+    'packages/protocol/package.json': '{"name":"@fixture/protocol","dependencies":{"@fixture/schema":"workspace:*"}}',
+    'packages/schema/package.json': '{"name":"@fixture/schema"}',
+  });
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  const selected = async file => {
+    const tree = git('rev-parse', 'HEAD');
+    write(file, '// fixture input\n');
+    git('add', '--', file);
+    git('commit', '-qm', file);
+    return (await selectCommitTreeEntryGraphs({ repo, base: tree, tree: 'HEAD', phase: 'commit' })).selected;
+  };
+
+  for (const file of [protocolInput, pluginInput, output, 'packages/schema/src/result.ts']) {
+    assert.ok((await selected(file)).includes(graphId), file);
+  }
+  assert.ok(!(await selected('apps/cli/src/daemon/other.ts')).includes(graphId));
+  assert.ok(!(await selected('apps/ui/sources/other.ts')).includes(graphId));
+  assert.ok(!(await selected('packages/plugins/telemetry/src/manifest.test.ts')).includes(graphId));
+  assert.ok(!(await selectCommitTreeEntryGraphs({ repo, base, tree: 'HEAD', phase: 'deferred' })).selected.includes(graphId));
+});
+
+test('exact-tree entry loads and their descendants run in a capped Linux scope',
+  { skip: process.platform !== 'linux' || process.env.HAPPIER_TEST_USER_SYSTEMD !== '1' }, async t => {
+    const entry = 'packages/sample/src/index.mjs';
+    const { repo, tree: base, write } = miniatureRevision(t, {
+      'apps/stack/scripts/perf/entry-graphs.mjs': `export const ENTRY_GRAPHS = [{ id: 'sample', entry: '${entry}' }];`,
+      'apps/stack/scripts/perf/entry-load.mjs': `
+        import { readFileSync } from 'node:fs';
+        import { execFileSync } from 'node:child_process';
+        export { ENTRY_GRAPHS } from './entry-graphs.mjs';
+        export function loadEntryGraph(graph) {
+          const cgroup = execFileSync('cat', ['/proc/self/cgroup'], { encoding: 'utf8' });
+          const location = cgroup.trim().split('::')[1];
+          const cap = readFileSync('/sys/fs/cgroup' + location + '/memory.max', 'utf8').trim();
+          return { graph: graph.id, entry: graph.entry, status: Number(cap) === 6 * 1024 ** 3 ? 'passed' : 'failed', elapsedMs: 1,
+            loadError: { message: 'expected 6 GiB in descendant memory.max, got ' + cap + ' at ' + location } };
+        }
+      `,
+      'apps/stack/scripts/build/source_revision.mjs': 'export function deriveRevisionGeneratedInputs() {}',
+      'packages/cli-common/registerSourceRuntime.mjs': '',
+      'packages/sample/package.json': '{"name":"@fixture/sample"}',
+      [entry]: 'export const value = 1;',
+    });
+    write(entry, 'export const value = 2;');
+    execFileSync('git', ['commit', '-qam', 'candidate'], { cwd: repo });
+    const result = await commitTreeEntryLoads({ repo, base, tree: 'HEAD', phase: 'commit', root: path.join(repo, '.git') });
+    assert.deepEqual(result.findings, []);
+    assert.deepEqual(result.results.map(({ graph, status }) => [graph, status]), [['sample', 'passed']], JSON.stringify(result));
+  });
+
+test('reports the exact entry graph when its Linux memory cap kills a child',
+  { skip: process.platform !== 'linux' || process.env.HAPPIER_TEST_USER_SYSTEMD !== '1' }, async t => {
+    const entry = 'packages/sample/src/index.mjs';
+    const { repo, tree: base, write } = miniatureRevision(t, {
+      'apps/stack/scripts/perf/entry-graphs.mjs': `export const ENTRY_GRAPHS = [
+        { id: 'before-memory-sample', entry: '${entry}' },
+        { id: 'memory-sample', entry: '${entry}' },
+        { id: 'after-memory-sample', entry: '${entry}' },
+      ];`,
+      'apps/stack/scripts/perf/entry-load.mjs': `
+        import { readFileSync } from 'node:fs';
+        import { execFileSync } from 'node:child_process';
+        import { basename } from 'node:path';
+        export { ENTRY_GRAPHS } from './entry-graphs.mjs';
+        export function loadEntryGraph(graph) {
+          if (graph.id !== 'memory-sample') return { graph: graph.id, entry: graph.entry, status: 'passed', elapsedMs: 1 };
+          const location = readFileSync('/proc/self/cgroup', 'utf8').trim().split('::')[1];
+          const unit = basename(location);
+          if (!/^happier-jobs-\\d+-[a-f0-9-]{36}\\.scope$/.test(unit)) throw new Error('Expected private gate scope');
+          execFileSync('systemctl', ['--user', 'set-property', '--runtime', unit, 'MemoryMax=192M'], { stdio: 'pipe' });
+          execFileSync(process.execPath, ['-e', 'Buffer.alloc(256 * 1024 ** 2, 5);'], { stdio: 'pipe' });
+          return { graph: graph.id, entry: graph.entry, status: 'passed', elapsedMs: 1 };
+        }
+      `,
+      'apps/stack/scripts/build/source_revision.mjs': 'export function deriveRevisionGeneratedInputs() {}',
+      'packages/cli-common/registerSourceRuntime.mjs': '',
+      'packages/sample/package.json': '{"name":"@fixture/sample"}',
+      [entry]: 'export const value = 1;',
+    });
+    write(entry, 'export const value = 2;');
+    execFileSync('git', ['commit', '-qam', 'candidate'], { cwd: repo });
+    await assert.rejects(commitTreeEntryLoads({ repo, base, tree: 'HEAD', phase: 'commit', root: path.join(repo, '.git') }),
+      { message: 'entry-load memory limit exceeded while checking memory-sample' });
+  });
+
+test('post-commit entry loads attribute only newly failed entries and retain actionable diagnostics', async t => {
+  const entry = 'packages/protocol/src/index.mjs';
+  const stale = 'apps/cli/assets/bundled-plugin-manifests/database-workbench.json';
+  const { repo, tree: base, write } = miniatureRevision(t, {
+    'apps/stack/scripts/perf/entry-graphs.mjs': `export const ENTRY_GRAPHS = ${JSON.stringify([
+      { id: 'bundled-manifests', entry, args: ['--check'] },
+      { id: 'other-entry', entry, args: ['--check'] },
+    ])};`,
+    'apps/stack/scripts/perf/entry-load.mjs': `
+      import { readFileSync } from 'node:fs';
+      export { ENTRY_GRAPHS } from './entry-graphs.mjs';
+      export function loadEntryGraph(graph) {
+        const n = Number(readFileSync(graph.entry, 'utf8'));
+        if (graph.id === 'other-entry' && n === 10) {
+          return { graph: graph.id, status: 'passed', entry: graph.entry, elapsedMs: n };
+        }
+        const progress = 'bundled-plugins: phase=generation-and-publication deltaMs=' + n;
+        const usage = 'worker resourceUsage={"pid":' + process.pid + '}';
+        const failure = graph.id === 'bundled-manifests'
+          ? 'generated output differs: ${stale}' : 'unrelated entry cannot load';
+        return { graph: graph.id, status: 'failed', entry: graph.entry, elapsedMs: n,
+          firstFailingModule: n === 10 ? '${stale}' : '${entry}',
+          loadError: { message: n === 10 ? failure : [progress, usage, failure].join('\\n') } };
+      }
+    `,
+    'apps/stack/scripts/build/source_revision.mjs': 'export function deriveRevisionGeneratedInputs() {}',
+    'packages/cli-common/registerSourceRuntime.mjs': '',
+    [entry]: '10',
+  });
+  write(entry, '20');
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  git('add', '--', entry);
+  git('commit', '-qm', 'candidate');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'p03-stable-entry-failure-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const result = await commitTreeEntryLoads({ repo, base, tree: git('rev-parse', 'HEAD'), phase: 'deferred', root });
+  assert.deepEqual(result.findings, [`other-entry: ${entry}: unrelated entry cannot load`]);
+  assert.deepEqual(result.preexisting, [`bundled-manifests: ${entry}: generated output differs: ${stale}`]);
+});
+
+test('route composition subsumes standalone server startup and defers preparation probes', async t => {
+  const server = 'apps/server/sources/flavors/light/main.ts';
+  const routes = 'apps/server/sources/app/api/api.ts';
+  const producer = 'apps/server/scripts/prepare.mjs';
+  const registry = [
+    { id: 'server', entry: server },
+    { id: 'prepare-fixture', entry: producer, preparationComponent: 'apps/server' },
+  ];
+  const { repo, tree: base, write } = miniatureRevision(t, {
+    'apps/stack/scripts/perf/entry-graphs.mjs': `export const ENTRY_GRAPHS = ${JSON.stringify(registry)};`,
+    'apps/server/package.json': '{"name":"@fixture/server"}',
+    [server]: 'export {};\n',
+    [routes]: 'export {};\n',
+    [producer]: 'export {};\n',
+  });
+  write(routes, 'export const routes = 1;\n');
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  git('add', '--', routes);
+  git('commit', '-qm', 'candidate');
+  const tree = git('rev-parse', 'HEAD');
+  assert.deepEqual((await selectCommitTreeEntryGraphs({ repo, base, tree, phase: 'commit' })).selected, ['server-routes']);
+  assert.deepEqual((await selectCommitTreeEntryGraphs({ repo, base: tree, tree, phase: 'commit', fullCommitScope: true })).selected, ['server-routes']);
+  assert.deepEqual((await selectCommitTreeEntryGraphs({ repo, base, tree, phase: 'deferred' })).selected, ['prepare-fixture']);
+});
+
+test('rolling Action DTO drift is attributed to the introducing commit, reused across roots, and incomplete on a crash', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const { rollingBroadReport } = await import('./commitPackageTypecheck.mjs');
+  const { publishDependencyRefreshMarker } = await import('../../apps/stack/scripts/utils/proc/dependency_refresh.mjs');
+  const graph = 'plugin-sdk-action-type-map';
+  const producer = 'packages/plugin-sdk/scripts/generateActionTypeMap.mjs';
+  const schema = 'packages/protocol/src/home/governance/projection.ts';
+  const generated = 'packages/plugin-sdk/src/actions/dtos/accountApiTokensActionDtos.generated.ts';
+  const unrelated = 'apps/ui/sources/fixture.ts';
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'p03-action-dto-verdict-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const probe = new URL('../../apps/stack/scripts/utils/proc/runtimeImportProbe.mjs', import.meta.url).href;
+  const { repo, tree: base, write } = miniatureRevision(t, {
+    'apps/stack/scripts/perf/entry-graphs.mjs': `export const ENTRY_GRAPHS = [
+      { id: '${graph}', entry: '${producer}', args: ['--check'], postCommitPaths: /^packages.protocol.src.actions./u }
+    ];`,
+    'apps/stack/scripts/perf/entry-load.mjs': `
+      import { resolve } from 'node:path';
+      import { probeRuntimeImport } from ${JSON.stringify(probe)};
+      export { ENTRY_GRAPHS } from './entry-graphs.mjs';
+      export async function loadEntryGraph(graph, { env = process.env } = {}) {
+        return { graph: graph.id, entry: graph.entry,
+          ...await probeRuntimeImport({ entrypoint: resolve(graph.entry), args: graph.args, env }) };
+      }
+    `,
+    'apps/stack/scripts/build/source_revision.mjs': 'export function deriveRevisionGeneratedInputs() {}',
+    'packages/cli-common/registerSourceRuntime.mjs': '',
+    'packages/protocol/package.json': '{"name":"@fixture/protocol"}',
+    'packages/plugin-sdk/package.json': '{"name":"@fixture/sdk","dependencies":{"@fixture/protocol":"workspace:*"}}',
+    [producer]: `
+      import { appendFileSync, readFileSync } from 'node:fs';
+      appendFileSync(process.env.ACTION_DTO_TEST_RUNS, 'projected\\n');
+      const schema = readFileSync('${schema}', 'utf8');
+      if (schema.includes('CRASH')) process.kill(process.pid, 'SIGTERM');
+      if (schema !== readFileSync('${generated}', 'utf8')) {
+        if (process.env.HAPPIER_ACTION_DTO_PROBE !== '1') throw new Error('missing Action DTO probe mode');
+        console.error('ActionDtoDriftError: is stale ' + Buffer.from('${generated}').toString('hex'));
+        process.exitCode = 1;
+      }
+    `,
+    [schema]: 'export type Value = string;',
+    [generated]: 'export type Value = string;',
+    [unrelated]: 'export const other = 1;',
+  });
+  const gitAt = cwd => (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  const git = gitAt(repo);
+  const commit = (file, value) => {
+    write(file, value);
+    git('commit', '-qam', file);
+    return git('rev-parse', 'HEAD');
+  };
+  const entryLoads = fileURLToPath(new URL('./commitTreeEntryLoads.mjs', import.meta.url));
+  write('scripts/workspaces/runCommitPostChecks.sh', `exec "$ACTION_DTO_TEST_NODE" "$ACTION_DTO_TEST_CONTROLLER" --post-commit --base "$1" --tree "$2" --ledger "$HAPPIER_COMMIT_TYPECHECK_DIR/entry-loads.jsonl"
+`);
+  const state = path.join(root, 'report');
+  fs.mkdirSync(state);
+  const runs = path.join(root, 'runs');
+  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state, P03_COMMIT_TREE_HOST_TMP: root, ACTION_DTO_TEST_RUNS: runs,
+    ACTION_DTO_TEST_NODE: process.execPath, ACTION_DTO_TEST_CONTROLLER: entryLoads };
+  const post = message => posts.push(message);
+  const posts = [];
+  await publishDependencyRefreshMarker({ installDir: repo, identity: 'fixture dependency install' });
+  const green = commit(unrelated, 'export const other = 2;');
+  const drift = commit(schema, 'export type Value = number;');
+  const head = commit(unrelated, 'export const other = 3;');
+  for (const phase of ['commit', 'report']) {
+    assert.ok(!(await selectCommitTreeEntryGraphs({ repo, base, tree: head, phase })).selected.includes(graph));
+  }
+
+  assert.equal(await rollingBroadReport({ repo, env, recorded: base, head, post }), 10);
+  assert.equal(posts.length, 1);
+  assert.match(posts[0], new RegExp(`exact commit ${drift} adds.*parent ${green}`));
+  assert.ok(posts[0].includes(generated));
+  assert.equal(fs.readFileSync(runs, 'utf8'), 'projected\n'.repeat(2));
+
+  const clone = path.join(root, 'clone');
+  git('clone', '-q', repo, clone);
+  await publishDependencyRefreshMarker({ installDir: clone, identity: 'fixture dependency install' });
+  const cached = await commitTreeEntryLoads({ repo: clone, base: green, tree: head, root: path.join(root, 'happier-commit-tree'),
+    env, phase: 'deferred' });
+  assert.equal(cached.findings.length, 1);
+  assert.equal(fs.readFileSync(runs, 'utf8'), 'projected\n'.repeat(2));
+
+  const crash = commit(schema, 'export type Value = "CRASH";');
+  assert.equal(await rollingBroadReport({ repo, env, recorded: head, head: crash, post }), 75);
+  assert.match(fs.readFileSync(path.join(state, 'verdicts.log'), 'utf8'), new RegExp(`BROAD-REPORT-incomplete commit=${crash} exit=75`));
+  assert.equal(fs.readFileSync(path.join(state, 'rolling-head-broad'), 'utf8'), head);
+  assert.equal(posts.length, 1);
+});
+
+test('a non-runtime local import closure finding refuses the exact tree before entry probes', async t => {
+  const entry = 'packages/protocol/src/index.ts';
+  const { repo, tree: base, write } = miniatureRevision(t, {
+    'packages/protocol/package.json': '{"name":"@fixture/protocol"}',
+    [entry]: 'export const supported = 1;\n',
+  });
+  write(entry, "export { missing } from './missing.js';\n");
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  git('add', '--', entry);
+  git('commit', '-qm', 'candidate');
+  const tree = git('rev-parse', 'HEAD');
+  const fast = await runCommitGate({ repo, base, tree });
+  assert.equal(fast.verdict, 'refused', JSON.stringify(fast));
+  assert.equal(fast.check, 'local import closure');
+  assert.ok(fast.findings.some(finding => finding.includes('./missing.js')));
+  const deferred = await runCommitGate({ repo, base, tree, phase: 'post-commit' });
+  assert.equal(deferred.check, 'producer closure');
+  assert.ok(deferred.findings.some(finding => finding.includes('missing')));
+});
+
+test('verified graph inputs skip repeat probes across unrelated commits and invalidate when an input changes', async t => {
+  const entry = 'packages/protocol/src/index.mjs';
+  const unrelated = 'packages/unrelated/src/index.mjs';
+  const graph = 'fixture';
+  const { repo, tree: initial, write } = miniatureRevision(t, {
+    'apps/stack/scripts/perf/entry-graphs.mjs': `export const ENTRY_GRAPHS = [{ id: '${graph}', entry: '${entry}' }];`,
+    'packages/protocol/package.json': '{"name":"@fixture/protocol"}',
+    'packages/unrelated/package.json': '{"name":"@fixture/unrelated"}',
+    [entry]: 'export const value = 1;',
+    [unrelated]: 'export const other = 1;',
+  });
+  const { publishDependencyRefreshMarker } = await import('../../apps/stack/scripts/utils/proc/dependency_refresh.mjs');
+  await publishDependencyRefreshMarker({ installDir: repo, identity: 'fixture installed dependency generation' });
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'p03-entry-reuse-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  let probes = 0;
+  const run = async (base, tree) => commitTreeEntryLoads({ repo, base, tree, graphIds: [graph], phase: 'commit', root,
+    compareAdmittedEntryLoads: async ({ selected }) => {
+      probes += selected.length;
+      return { findings: [], preexisting: [], results: selected.map(graph => ({ graph, status: 'passed', elapsedMs: 10 })), timings: {} };
+    },
+  });
+  const commit = (name, value) => {
+    write(name, value);
+    git('add', '--', name);
+    git('commit', '-qm', name);
+    return git('rev-parse', 'HEAD');
+  };
+  await run(initial, initial);
+  const unrelatedTree = commit(unrelated, 'export const other = 2;');
+  assert.equal((await run(initial, unrelatedTree)).results[0]?.status, 'passed');
+  assert.equal(probes, 1);
+  const changed = commit(entry, 'export const value = 2;');
+  await run(unrelatedTree, changed);
+  assert.equal(probes, 2);
+  await publishDependencyRefreshMarker({ installDir: repo, identity: 'refreshed dependency generation' });
+  await run(unrelatedTree, changed);
+  assert.equal(probes, 3);
+});

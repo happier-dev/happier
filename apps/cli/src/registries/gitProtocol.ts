@@ -1,8 +1,10 @@
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, isAbsolute } from 'node:path';
 import { removeHappierTempDir } from '@happier-dev/cli-common/tempDirs';
 import { runScmCommand } from '@/scm/runtime';
+import { appendGitConfigEnvironment } from '@/scm/gitConfigEnvironment';
 import {
   RegistryFetchErrorV1, computeGitBlobShaV1, computeGitTreeShaV1, type RegistryFetchContextV1, type RegistrySourceV1,
   type RegistrySkillSourceV1, type RegistrySkillFileBytesV1, type RegistryContentRefV1
@@ -23,7 +25,11 @@ function admitPath(path: string): string {
 type GitProtocol = NonNullable<RegistryFetchContextV1['git']>;
 type GitReadOptions = Pick<Parameters<typeof runScmCommand>[0], 'maxOutputBytes' | 'stdoutConsumer'>;
 type Repository = Readonly<{ commit: string; run: (args: string[], options?: GitReadOptions) => Promise<string> }>;
-export function createRegistryGitProtocolV1(input: Readonly<{ signal?: AbortSignal; resolveToken?: (source: RegistrySourceV1) => Promise<string | null> }>): NonNullable<RegistryFetchContextV1['git']> {
+type GitCheckout = Readonly<{ sourceRootPath: string; commit: string }>;
+type CheckoutGitProtocol = GitProtocol & Readonly<{
+  withCheckout: <T>(source: RegistrySourceV1, subdirectory: string | undefined, consume: (checkout: GitCheckout) => Promise<T>) => Promise<T>;
+}>;
+export function createRegistryGitProtocolV1(input: Readonly<{ signal?: AbortSignal; resolveToken?: (source: RegistrySourceV1) => Promise<string | null> }>): CheckoutGitProtocol {
   async function repositoryEnv(source: RegistrySourceV1): Promise<Record<string, string>> {
     admitRepository(source.url);
     const env: Record<string, string> = { GIT_TERMINAL_PROMPT: '0' };
@@ -35,30 +41,30 @@ export function createRegistryGitProtocolV1(input: Readonly<{ signal?: AbortSign
       try { header = registryTokenHeader(source, value); } catch { throw new RegistryFetchErrorV1({ state: 'auth_failed' }); }
       // Git matches scoped headers against the original URL, not redirect URLs.
       // A credentialed repository must therefore use its final HTTPS destination.
-      const rawCount = process.env.GIT_CONFIG_COUNT ?? '';
-      const inheritedCount = rawCount === '' ? 0 : /^[ \t\n\r\f\v]*[+-]?\d+$/.test(rawCount) ? Number(rawCount) : NaN;
-      // Preserve operator config (including scoped TLS trust) and its errors;
-      // derive exact indices only, leaving Git's own config limits unchanged.
-      if (inheritedCount < 0 || !Number.isSafeInteger(inheritedCount + 3)) throw new RegistryFetchErrorV1({ state: 'unreachable' });
-      env.GIT_CONFIG_COUNT = String(inheritedCount + 3);
       // extraHeader is multi-valued. Reset it at this exact source before adding
       // its managed credential, so an inherited header cannot change identity.
-      env[`GIT_CONFIG_KEY_${inheritedCount}`] = `http.${source.url}.extraHeader`; env[`GIT_CONFIG_VALUE_${inheritedCount}`] = '';
-      env[`GIT_CONFIG_KEY_${inheritedCount + 1}`] = `http.${source.url}.extraHeader`; env[`GIT_CONFIG_VALUE_${inheritedCount + 1}`] = `${header.name}: ${header.value}`;
-      env[`GIT_CONFIG_KEY_${inheritedCount + 2}`] = `http.${source.url}.followRedirects`; env[`GIT_CONFIG_VALUE_${inheritedCount + 2}`] = 'false';
+      const config = appendGitConfigEnvironment(sessionProcessEnvironment(), [
+        [`http.${source.url}.extraHeader`, ''],
+        [`http.${source.url}.extraHeader`, `${header.name}: ${header.value}`],
+        [`http.${source.url}.followRedirects`, 'false'],
+      ]);
+      if (!config) throw new RegistryFetchErrorV1({ state: 'unreachable' });
+      Object.assign(env, config);
     }
     return env;
   }
-  async function withOperation<T>(consume: (git: GitProtocol) => Promise<T>): Promise<T> {
+  async function withOperation<T>(consume: (git: CheckoutGitProtocol) => Promise<T>): Promise<T> {
     const directories: string[] = [];
     const repositories = new Map<string, Promise<Repository>>();
     const pending: Promise<unknown>[] = [];
     const keyFor = (source: RegistrySourceV1, ref: string) => JSON.stringify([source.url, source.token ?? null, ref]);
     async function acquireRepository(source: RegistrySourceV1, version: string | undefined): Promise<Repository> {
       const env = await repositoryEnv(source);
-      const pinnedRef = source.ref && /^[a-f0-9]{40}$/i.test(source.ref) ? source.ref : undefined;
+      const pinnedRef = source.ref && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/i.test(source.ref) ? source.ref.toLowerCase() : undefined;
       const pin = version ?? pinnedRef;
-      if (pin && !/^[a-f0-9]{40}$/i.test(pin)) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
+      if (pin && !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/i.test(pin)) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
+      const qualifiedRef = source.ref?.startsWith('refs/') ? source.ref : undefined;
+      const branchOrTag = !pinnedRef && !qualifiedRef && source.ref !== 'HEAD' ? source.ref : undefined;
       input.signal?.throwIfAborted();
       const cwd = await mkdtemp(join(tmpdir(), 'happier-registry-git-'));
       directories.push(cwd);
@@ -69,13 +75,24 @@ export function createRegistryGitProtocolV1(input: Readonly<{ signal?: AbortSign
         if (!result.success) throw new RegistryFetchErrorV1({ state: 'unreachable' });
         return result.stdout;
       }
-      // Even local sources use upload-pack so filtering does not copy every object by hardlink.
-      await command(cwd, ['clone', '--depth', '1', '--filter=blob:none', '--no-local', '--no-checkout', ...(source.ref && !pinnedRef ? ['--branch', source.ref] : []), '--', source.url, join(cwd, 'repo')]);
       const repoCwd = join(cwd, 'repo');
       const run: Repository['run'] = (args, options) => command(repoCwd, args, options);
+      if (qualifiedRef && !pin) {
+        await command(cwd, ['check-ref-format', qualifiedRef]);
+        await command(cwd, ['init', '--quiet', '--', repoCwd]);
+        await run(['remote', 'add', 'origin', '--', source.url]);
+        await run(['fetch', '--depth', '1', '--filter=blob:none', '--no-tags', '--', 'origin', qualifiedRef]);
+        const commit = (await run(['rev-parse', 'FETCH_HEAD^{commit}'])).trim();
+        return { commit, run };
+      }
+      // Even local sources use upload-pack so filtering does not copy every object by hardlink.
+      await command(cwd, ['clone', '--depth', '1', '--filter=blob:none', '--no-local', '--no-checkout', ...(branchOrTag ? ['--branch', branchOrTag] : []), '--', source.url, repoCwd]);
       const head = (await run(['rev-parse', 'HEAD'])).trim();
-      if (pin && head !== pin) await run(['fetch', '--depth', '1', '--filter=blob:none', 'origin', pin]);
-      const commit = (await run(['rev-parse', pin ?? 'HEAD'])).trim();
+      let commit = head;
+      if (pin && pin !== head) {
+        await run(['fetch', '--depth', '1', '--filter=blob:none', '--', 'origin', pin]);
+        commit = (await run(['rev-parse', 'FETCH_HEAD^{commit}'])).trim();
+      }
       return { commit, run };
     }
     function withRepository<T>(source: RegistrySourceV1, version: string | undefined, read: (repository: Repository) => Promise<T>): Promise<T> {
@@ -92,9 +109,9 @@ export function createRegistryGitProtocolV1(input: Readonly<{ signal?: AbortSign
       pending.push(result);
       return result;
     }
-    async function tree(repository: Repository, path?: string) {
+    async function tree(repository: Repository, path?: string, includeSizes = path !== undefined) {
       // Listing names needs trees only. Blob sizes are read only inside the selected folder.
-      const output = await repository.run(['ls-tree', '-r', '-z', ...(path === undefined ? [] : ['-l']), repository.commit,
+      const output = await repository.run(['ls-tree', '-r', '-z', ...(includeSizes ? ['-l'] : []), repository.commit,
         ...(path ? ['--', `:(literal)${admitPath(path)}/`] : [])]);
       return output.split('\0').filter(Boolean).map(line => { const match = /^(\d+) (\w+) ([a-f0-9]+)(?: +(-|\d+))?\t([\s\S]+)$/.exec(line); if (!match) throw new RegistryFetchErrorV1({ state: 'invalid_source' }); return { mode: match[1]!, type: match[2]!, sha: match[3]!, size: !match[4] || match[4] === '-' ? 0 : Number(match[4]), path: match[5]! }; });
     }
@@ -115,8 +132,23 @@ export function createRegistryGitProtocolV1(input: Readonly<{ signal?: AbortSign
       const files: RegistrySkillFileBytesV1[] = settled.map(result => { if (result.status === 'rejected') throw result.reason; return result.value; });
       if (computeGitTreeShaV1(files) !== ref.treeSha) throw new Error('registry_tree_sha_mismatch'); return files;
     }); };
-    const git: GitProtocol = {
+    const git: CheckoutGitProtocol = {
       files,
+      async withCheckout(source, subdirectory, consume) {
+        return withRepository(source, undefined, async repository => {
+          const { commit } = repository;
+          const folder = subdirectory ? admitPath(subdirectory) : '';
+          const entries = await tree(repository, folder, false);
+          if (!entries.length || entries.some(entry => entry.mode === '120000' || entry.mode === '160000')) {
+            throw new RegistryFetchErrorV1({ state: 'invalid_source' });
+          }
+          const checkout = await mkdtemp(join(tmpdir(), 'happier-plugin-git-checkout-'));
+          directories.push(checkout);
+          if (folder) await repository.run(['--work-tree', checkout, 'checkout', commit, '--', `:(literal)${folder}`]);
+          else await repository.run(['--work-tree', checkout, 'checkout', commit, '--', '.']);
+          return consume({ sourceRootPath: folder ? join(checkout, folder) : checkout, commit });
+        });
+      },
       async list(_ctx, req) {
         return withRepository(req.source, undefined, async repository => {
           const { commit } = repository;
@@ -203,6 +235,7 @@ export function createRegistryGitProtocolV1(input: Readonly<{ signal?: AbortSign
   }
   return {
     withOperation,
+    withCheckout: (...args) => withOperation(git => git.withCheckout(...args)),
     list: (...args) => withOperation(git => git.list(...args)),
     read: (...args) => withOperation(git => git.read(...args)),
     files: (...args) => withOperation(git => git.files(...args)),

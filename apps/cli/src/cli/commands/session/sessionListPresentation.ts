@@ -1,12 +1,9 @@
 import { gray, yellow } from '@happier-dev/cli-common/output';
-import { SessionAwarenessListResultV1Schema } from '@happier-dev/protocol/sessions/awareness/action';
-import { SessionListResultSchema } from '@happier-dev/protocol/sessions/control/listResult';
 
 import type { ActionCliPresentation } from '@/cli/actions/commandPresentation';
 import { ACTION_CLI_ENVELOPE_KINDS } from '@/cli/actions/commandPresentationMetadata';
 import { printJsonEnvelope } from '@/cli/output/jsonEnvelope';
 import type { CliSessionRowModel } from '@/cli/output/session/buildCliSessionRowModel';
-import { renderSessionListTable } from '@/ui/renderSessionListTable';
 
 function isAwarenessRequest(input: Readonly<Record<string, unknown>>): boolean {
   return input.view === 'awareness';
@@ -46,6 +43,7 @@ export const SESSION_LIST_PRESENTATION: ActionCliPresentation = {
   envelopeKind: () => ACTION_CLI_ENVELOPE_KINDS['session.list'],
   presentSuccess: async (payload, context) => {
     if (isAwarenessRequest(context.input)) {
+      const { SessionAwarenessListResultV1Schema } = await import('@happier-dev/protocol/sessions/awareness/action');
       const awareness = SessionAwarenessListResultV1Schema.parse(payload);
       if (context.json) {
         await printJsonEnvelope({ ok: true, kind: 'session_list', data: awareness });
@@ -54,14 +52,22 @@ export const SESSION_LIST_PRESENTATION: ActionCliPresentation = {
         warnIfBotMetadataUnavailable(awareness.botFilterUnavailableCount);
         const plain = context.callerInput.plain === true;
         for (const session of awareness.sessions) {
-          console.log(plain
-            ? session.sessionId
-            : `${session.sessionId}  ${session.title ?? ''}  ${session.operational.primary}  ${session.runtime}  ${session.freshness}`);
+          if (plain) {
+            console.log(session.sessionId);
+            continue;
+          }
+          const progress = session.progress;
+          const count = progress ? `${progress.done}/${progress.total}${progress.label ? ` ${progress.label}` : ''}` : null;
+          console.log([
+            session.sessionId, session.title ?? '', session.operational.primary, session.runtime, session.freshness,
+            ...(session.nowLine ? [session.nowLine] : []), ...(count ? [count] : []),
+          ].join('  '));
         }
       }
       return true;
     }
 
+    const { SessionListResultSchema } = await import('@happier-dev/protocol/sessions/control/listResult');
     const result = SessionListResultSchema.parse(payload);
     const sessions = result.sessions;
     const rows = Array.isArray(result.rows) && result.rows.every(isCliSessionRowModel)
@@ -105,6 +111,7 @@ export const SESSION_LIST_PRESENTATION: ActionCliPresentation = {
       return true;
     }
 
+    const { renderSessionListTable } = await import('@/ui/renderSessionListTable');
     for (const line of renderSessionListTable({ rows })) console.log(line);
     return true;
   },

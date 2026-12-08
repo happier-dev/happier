@@ -1,25 +1,30 @@
+import { projectUsageLimitWaitChange } from '@/session/usageLimitRecoveryControls/projectUsageLimitWait';
+import { resolveCatalogAgentRequestCoverageOptions } from '@/agent/catalog/registry';
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { readSessionModelSelectionV2FromMetadata, resolveModelSelectionIntentFromSessionMetadata } from '@happier-dev/agents/session/state/metadataReaders';
+import { sessionModelSelectionV2TeamBindingIntent } from '@happier-dev/protocol/providers/selection/v2';
+
+import { SessionModelSelectionIntentV1Schema } from '@happier-dev/protocol/providers/model-selection';
 
 import {
   prepareSessionMetadataTuplePatchV1,
   updateSessionMetadataTupleWithRetry,
-  type SessionMetadataLegacyOwnerMutationRequestV1,
   type SessionMetadataLegacyOwnerTupleMutationSnapshotV1,
   type SessionMetadataOwnerTupleMutationSnapshotV1,
   type SessionMetadataSharedEditorTupleMutationSnapshotV1,
-  type SessionMetadataTupleMutationSnapshotV1,
   type SessionMetadataTupleMutationV1,
   type SessionMetadataTupleMutationCryptoV1,
 } from '@happier-dev/cli-common/sessionMetadata';
-import { createPlainSessionOwnerMetadataEnvelopeV1, projectSessionMetadataAgentVocabularyWriteCompatibilityV1, projectSessionOwnerCompatibilityViewV1, SESSION_METADATA_LAYOUT_VERSION_V1, StoredSessionOwnerMetadataEnvelopeV1Schema, StoredSessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { createPlainSessionOwnerMetadataEnvelopeV1, projectSessionMetadataAgentVocabularyWriteCompatibilityV1, projectSessionOwnerCompatibilityViewV1, SESSION_METADATA_LAYOUT_VERSION_V1, StoredSessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { openSessionOwnerMetadataEnvelopeV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
-import { SessionDisplayProjectionV1Schema, sealSessionSharedDisplayEnvelopeV1Sync, sealSessionOwnerDisplayEnvelopeV1,
-  openSessionSharedDisplayEnvelopeV1Sync, openSessionOwnerDisplayEnvelopeV1, type SessionOwnerDisplayV1 } from '@happier-dev/protocol';
+import { SessionDisplayProjectionV1Schema, type SessionOwnerDisplayV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
+import { sealSessionSharedDisplayEnvelopeV1Sync, sealSessionOwnerDisplayEnvelopeV1, openSessionSharedDisplayEnvelopeV1Sync, openSessionOwnerDisplayEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplayEnvelopesV1';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
-import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createAccountScopedCryptoMaterialSnapshotV1, type AccountScopedWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
-import { projectSessionMetadataForWire, normalizeSessionMetadataForRead } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
-import type { SessionMetadataInactiveModelIntentExpectationV1, SessionMetadataInactiveModelIntentOwnerPatchV1, AccountScopedCryptoMaterial, SessionOwnerMetadataEnvelopeV1, SessionOwnerMetadataV1, SessionMetadataOwnerPatchV1, SessionMetadataPublisherPreconditionV1, SessionMetadataTuplePatchV1, AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
+import { normalizeSessionMetadataForRead } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
+import type { SessionMetadataInactiveModelIntentExpectationV1, SessionMetadataInactiveModelIntentOwnerPatchV1, SessionOwnerMetadataEnvelopeV1, SessionOwnerMetadataV1, SessionMetadataOwnerPatchV1, SessionMetadataPublisherPreconditionV1, SessionMetadataTuplePatchV1, AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
 import type {
   SessionTeamCredentialBindingIntentListV1,
   SessionTeamCredentialBindingMutationOperationV1,
@@ -39,32 +44,24 @@ import {
   resolveSessionEncryptionContextFromCredentials,
   resolveSessionStoredContentEncryptionMode,
   tryDecryptSessionOwnerMetadata,
+  tryOpenSessionOwnerMetadata,
   type SessionStoredContentCryptoContext,
   type SessionStoredContentEncryptionMode,
 } from '@/session/transport/encryption/sessionEncryptionContext';
 import {
   fetchSessionByIdCompat,
-  patchSessionMetadata,
   patchSessionMetadataEnvelopeTuple,
 } from '@/session/transport/http/sessionsHttp';
-import { delay, delayUnrefAbortable } from '@/utils/time';
 import { logger } from '@/ui/logger';
 import { readSessionMetadataLayoutVersion } from './sessionMetadataLayout';
-
-type MetadataUpdateErrorCode =
-  | 'unsupported'
-  | 'unknown_error'
-  | 'conflict'
-  | 'metadata_privacy_upgrade_required'
-  | 'session_publisher_authority_lost'
-  | 'session_team_credential_binding_rejected'
-  | 'session_active'
-  | 'session_not_found';
+import { readSessionMetadataMutationFailureCodeV1, type SessionMetadataMutationFailureCodeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { readSessionMetadataFailureDiagnostic } from './failureDiagnostic';
+import { readPredecessorSessionOwnerContentMaterial, resolveSessionOwnerContentReadScope, resolveSessionOwnerContentWriteScope, withSessionOwnerContentMaterial } from './sessionOwnerContentMaterial';
 
 function createMetadataUpdateError(
   message: string,
-  code: MetadataUpdateErrorCode,
-): Error & { code: MetadataUpdateErrorCode; retryable: false } {
+  code: SessionMetadataMutationFailureCodeV1,
+): Error & { code: SessionMetadataMutationFailureCodeV1; retryable: false } {
   return Object.assign(new Error(message), { code, retryable: false as const });
 }
 
@@ -81,19 +78,11 @@ function readNonNegativeInteger(value: unknown): number | null {
     : null;
 }
 
-function resolveLegacyMaxAttempts(value: number | undefined): number {
-  return typeof value === 'number'
-    && Number.isFinite(value)
-    && value > 0
-      ? Math.min(10, Math.floor(value))
-      : 6;
-}
-
 function isAmbiguousTupleCommitError(error: unknown): boolean {
   const failure = classifyServerEndpointError(error);
   // An HTTP failure can follow a committed tuple, just like a lost response.
   // The tuple owner reconciles exact results and replays only an unchanged
-  // source within its existing budget and publisher-currentness checks.
+  // source within its containing operation's lifetime/currentness checks.
   // Explicit 409 responses are handled by the tuple protocol above; an
   // unexpected conflict envelope must retain its protocol failure.
   return failure.retryable && failure.kind !== 'generation_conflict';
@@ -158,35 +147,21 @@ export async function verifySessionMetadataMutationCurrentness(
   assertSessionMetadataMutationCurrentness(currentness);
 }
 
-async function waitForSessionMetadataRetry(params: Readonly<{
-  delayMs: number;
-  currentness: SessionMetadataMutationCurrentness | undefined;
-}>): Promise<void> {
-  assertSessionMetadataMutationCurrentness(params.currentness);
-  if (params.currentness?.signal) {
-    await delayUnrefAbortable(params.delayMs, params.currentness.signal);
-  } else {
-    await delay(params.delayMs);
-  }
-  assertSessionMetadataMutationCurrentness(params.currentness);
-}
+/** Non-content accepted-selection facts acquired with metadata on this exact CAS attempt. */
+export type SessionMetadataMutationContext = Readonly<{
+  metadataRevision?: number;
+  acceptedTeamCredentialBinding?: SessionTeamCredentialBindingIntentListV1[number] | null;
+}>;
 
+type MetadataTupleMutation = SessionMetadataTupleMutationV1<Metadata, AgentState>;
 export type SessionMetadataEnvelopeTupleMutation =
-  SessionMetadataTupleMutationV1<Metadata, AgentState>;
-
-function toSharedTupleSnapshot(
-  snapshot: SessionMetadataWriterSnapshot,
-): SessionMetadataTupleMutationSnapshotV1<Metadata, AgentState> {
-  return snapshot;
-}
-
-function fromSharedTupleSnapshot(
-  snapshot: SessionMetadataOwnerTupleMutationSnapshotV1<Metadata, AgentState>,
-): SessionMetadataEnvelopeTupleSnapshot {
-  return snapshot;
-}
+  | Exclude<MetadataTupleMutation, { kind: 'metadata' }>
+  | (Omit<Extract<MetadataTupleMutation, { kind: 'metadata' }>, 'update'> & Readonly<{
+      update: (metadata: Metadata, context?: SessionMetadataMutationContext) => Metadata | Promise<Metadata>;
+    }>);
 
 type LayoutAwareRawSession = Readonly<{
+  acceptedTeamCredentialBinding?: SessionTeamCredentialBindingIntentListV1[number] | null;
   metadata: string;
   metadataLayoutVersion?: unknown;
   metadataVersion: number;
@@ -223,15 +198,6 @@ function resolveStoredSessionCryptoContext(params: Readonly<{
   return { mode: 'e2ee', ctx: context };
 }
 
-function resolveAccountEncryptionMaterial(
-  credentials: StoredCredentials,
-): AccountScopedCryptoMaterial {
-  const encryption = requireAccountEncryptionCredentials(credentials).encryption;
-  return encryption.type === 'legacy'
-    ? { type: 'legacy', secret: encryption.secret }
-    : { type: 'dataKey', machineKey: encryption.machineKey };
-}
-
 function resolveOwnerMigrationCurrentness(params: Readonly<{
   credentials: StoredCredentials;
   accountEncryptionCurrentness: AccountEncryptionCurrentnessResponse;
@@ -244,9 +210,11 @@ function resolveOwnerMigrationCurrentness(params: Readonly<{
   }
   const encryption =
     requireAccountEncryptionCredentials(params.credentials).encryption;
+  const material = readPredecessorSessionOwnerContentMaterial(params.credentials);
+  if (!material) throw createMetadataUpdateError('Predecessor Account material is unavailable for owner migration', 'metadata_privacy_upgrade_required');
   const snapshot = createAccountScopedCryptoMaterialSnapshotV1({
     accountEncryptionMode: 'e2ee',
-    material: resolveAccountEncryptionMaterial(params.credentials),
+    material,
     ...(encryption.type === 'dataKey'
       ? { dataKeyPublicKey: encryption.publicKey }
       : {}),
@@ -274,16 +242,21 @@ function encodeSessionOwnerMetadataEnvelope(params: Readonly<{
   credentials: StoredCredentials;
   accountEncryptionMode: AccountEncryptionCurrentnessResponse['mode'];
   ownerMetadata: SessionOwnerMetadataV1;
-}>): SessionOwnerMetadataEnvelopeV1 {
+}> & AccountScopedWritePolicy): SessionOwnerMetadataEnvelopeV1 {
   if (params.accountEncryptionMode === 'plain') {
     return createPlainSessionOwnerMetadataEnvelopeV1(
       params.ownerMetadata,
     );
   }
-  return sealSessionOwnerMetadataEnvelopeV1({
-    material: resolveAccountEncryptionMaterial(params.credentials),
-    ownerMetadata: params.ownerMetadata,
-    randomBytes: (length) => nodeRandomBytes(length),
+  const scope = resolveSessionOwnerContentWriteScope(params.accountEncryptionMode, params);
+  return withSessionOwnerContentMaterial(params.credentials, scope, material => {
+    if (!material) throw createMetadataUpdateError('Owner Session metadata material is unavailable', 'metadata_privacy_upgrade_required');
+    return sealSessionOwnerMetadataEnvelopeV1({
+      material,
+      ownerMetadata: params.ownerMetadata,
+      randomBytes: length => nodeRandomBytes(length),
+      accountScopedWriteV2At: params.accountScopedWriteV2At,
+    });
   });
 }
 
@@ -293,7 +266,7 @@ function createSessionMetadataTupleCrypto(params: Readonly<{
   readOwnerAuthority?: () => Readonly<{
     credentials: StoredCredentials;
     accountEncryptionMode: AccountEncryptionCurrentnessResponse['mode'];
-  }> | null;
+  }> & AccountScopedWritePolicy | null;
 }>): SessionMetadataTupleMutationCryptoV1 {
   const requireOwnerAuthority = () => {
     const owner = params.readOwnerAuthority?.();
@@ -312,12 +285,16 @@ function createSessionMetadataTupleCrypto(params: Readonly<{
     },
     ...(params.readOwnerAuthority ? { encodeOwnerDisplay: (display: SessionOwnerDisplayV1) => {
       const owner = requireOwnerAuthority();
-      const sealed = sealSessionOwnerDisplayEnvelopeV1({
-        accountMode: owner.accountEncryptionMode, display,
-        ...(owner.accountEncryptionMode === 'e2ee' ? { material: resolveAccountEncryptionMaterial(owner.credentials) } : {}),
-        randomBytes: length => nodeRandomBytes(length) });
-      if (!sealed.ok) throw createMetadataUpdateError(`Owner display encryption unavailable: ${sealed.reason}`, 'metadata_privacy_upgrade_required');
-      return sealed.envelope;
+      const scope = resolveSessionOwnerContentWriteScope(owner.accountEncryptionMode, owner);
+      return withSessionOwnerContentMaterial(owner.credentials, scope, material => {
+        const sealed = sealSessionOwnerDisplayEnvelopeV1({
+          accountMode: owner.accountEncryptionMode, display, material,
+          accountScopedWriteV2At: owner.accountScopedWriteV2At,
+          randomBytes: length => nodeRandomBytes(length),
+        });
+        if (!sealed.ok) throw createMetadataUpdateError(`Owner display encryption unavailable: ${sealed.reason}`, 'metadata_privacy_upgrade_required');
+        return sealed.envelope;
+      });
     } } : {}),
   };
 }
@@ -427,24 +404,21 @@ function readLayout1TupleSnapshot(params: Readonly<{
     value: String(params.rawSession.metadata ?? '').trim(),
   });
   const sharedMetadata = StoredSessionSharedMetadataV1Schema.safeParse(sharedPlaintext);
-  const ownerMetadata = tryDecryptSessionOwnerMetadata({
+  const owner = tryOpenSessionOwnerMetadata({
     credentials: params.credentials,
     accountEncryptionMode: params.accountEncryptionCurrentness.mode,
     rawSession: params.rawSession,
   });
-  const ownerMetadataEnvelope = StoredSessionOwnerMetadataEnvelopeV1Schema.safeParse(
-    params.rawSession.ownerMetadata,
-  );
   if (
     !sharedMetadata.success
-    || !ownerMetadata
-    || !ownerMetadataEnvelope.success
+    || !owner
   ) {
     throw createMetadataUpdateError(
       'Owner session metadata is unavailable',
       'metadata_privacy_upgrade_required',
     );
   }
+  const { ownerMetadata, ownerMetadataEnvelope } = owner;
 
   let agentState: AgentState | null = null;
   const rawAgentState = typeof params.rawSession.agentState === 'string'
@@ -479,7 +453,7 @@ function readLayout1TupleSnapshot(params: Readonly<{
     sharedMetadataCiphertext:
       String(params.rawSession.metadata ?? '').trim(),
     ...readDisplayProjectionField(params.rawSession),
-    ownerMetadataEnvelope: ownerMetadataEnvelope.data,
+    ownerMetadataEnvelope,
     agentStateVersion,
     agentStateCiphertext: rawAgentState || null,
     value: {
@@ -628,11 +602,11 @@ function attachDisplayProjectionAvailability(params: Readonly<{
     sessionMode: params.cryptoContext.mode, envelope: projection.shared,
     decryptPayload: value => decryptStoredSessionPayload({ ...params.cryptoContext, value }),
   }).ok;
-  const owner = linked && openSessionOwnerDisplayEnvelopeV1({
-    accountMode: params.accountEncryptionCurrentness.mode, envelope: projection.owner,
-    ...(params.accountEncryptionCurrentness.mode === 'e2ee'
-      ? { material: resolveAccountEncryptionMaterial(params.credentials) } : {}),
-  }).ok;
+  const owner = linked && withSessionOwnerContentMaterial(params.credentials,
+    resolveSessionOwnerContentReadScope(params.accountEncryptionCurrentness.mode, projection.owner),
+    material => openSessionOwnerDisplayEnvelopeV1({
+      accountMode: params.accountEncryptionCurrentness.mode, envelope: projection.owner, material,
+    }).ok);
   return { ...snapshot, displayProjectionV1Availability: { shared, owner } };
 }
 
@@ -668,7 +642,7 @@ export async function ensureSessionDisplayProjectionAfterOwnerRead(params: Reado
   } catch (error) {
     params.signal?.throwIfAborted();
     logger.infoFile('[API] session_display_projection_ensure_unavailable', {
-      sessionId: params.sessionId,
+      sessionId: params.sessionId, code: readSessionMetadataMutationFailureCodeV1(error),
       classification: classifyServerEndpointError(error),
     });
   }
@@ -709,7 +683,8 @@ export async function prepareSessionMetadataTuplePatchForTransaction(
         await params.updater(metadata as Record<string, unknown>) as Metadata,
     },
     crypto: createSessionMetadataTupleCrypto({ cryptoContext,
-      readOwnerAuthority: () => ({ credentials: params.credentials, accountEncryptionMode: params.accountEncryptionCurrentness.mode }) }),
+      readOwnerAuthority: () => ({ credentials: params.credentials, accountEncryptionMode: params.accountEncryptionCurrentness.mode,
+        accountScopedWriteV2At: params.accountEncryptionCurrentness.accountScopedWriteV2At }) }),
   });
   if (!patch) {
     throw createMetadataUpdateError(
@@ -726,147 +701,6 @@ export async function prepareSessionMetadataTuplePatchForTransaction(
   return patch;
 }
 
-async function updateLegacyMetadataWithHttpRetry(params: Readonly<{
-  token: string;
-  resolveAuthorizationHeaders?: (request: Readonly<{
-    method: 'GET' | 'POST' | 'PATCH'; path: string; body?: unknown;
-  }>) => Readonly<Record<string, string>> | null;
-  sessionId: string;
-  request: SessionMetadataLegacyOwnerMutationRequestV1<
-    Metadata,
-    AgentState
-  >;
-  sessionExpectation?:
-    SessionMetadataInactiveModelIntentExpectationV1;
-  currentness?: SessionMetadataMutationCurrentness;
-  maxAttempts: number;
-}> & SessionStoredContentCryptoContext): Promise<SessionMetadataLegacyOwnerSnapshot> {
-  const cryptoContext: SessionStoredContentCryptoContext = params;
-  if (params.request.kind !== 'metadata') {
-    throw createMetadataUpdateError(
-      'Legacy Session Agent-state mutation requires its socket owner',
-      'metadata_privacy_upgrade_required',
-    );
-  }
-
-  const apply = async (
-    request: Extract<
-      SessionMetadataLegacyOwnerMutationRequestV1<Metadata, AgentState>,
-      Readonly<{ kind: 'metadata' }>
-    >,
-    attempt: number,
-  ): Promise<SessionMetadataLegacyOwnerSnapshot> => {
-    assertSessionMetadataMutationCurrentness(params.currentness);
-    const wireMetadata =
-      projectSessionMetadataForWire(projectSessionMetadataAgentVocabularyWriteCompatibilityV1(
-        request.updatedMetadata,
-      ));
-    const ciphertext = encryptStoredSessionPayload({
-      ...cryptoContext,
-      payload: wireMetadata,
-    });
-    assertSessionMetadataMutationCurrentness(params.currentness);
-    await verifySessionMetadataMutationCurrentness(params.currentness);
-    const result = await patchSessionMetadata({
-      token: params.token,
-      ...(params.currentness?.signal ? { signal: params.currentness.signal } : {}),
-      ...(params.resolveAuthorizationHeaders
-        ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders }
-        : {}),
-      sessionId: params.sessionId,
-      ciphertext,
-      expectedVersion: request.current.metadataVersion,
-      sessionExpectation: params.sessionExpectation,
-    });
-    if (result.success) {
-      return {
-        ...request.current,
-        metadataVersion: result.version,
-        metadataCiphertext: ciphertext,
-        value: {
-          ...request.current.value,
-          metadata: request.updatedMetadata,
-        },
-      };
-    }
-    assertSessionMetadataMutationCurrentness(params.currentness);
-    if (result.error === 'session_active') {
-      throw createMetadataUpdateError(
-        'Session became active before its model intent could be recorded',
-        'session_active',
-      );
-    }
-    if (attempt >= params.maxAttempts) {
-      throw createMetadataUpdateError(
-        'Metadata update conflict',
-        'conflict',
-      );
-    }
-    const currentCiphertext = result.current.value;
-    const currentMetadata = currentCiphertext === null
-      ? null
-      : asRecord(decryptStoredSessionPayload({
-          ...cryptoContext,
-          value: currentCiphertext,
-        }));
-    if (currentCiphertext === null || !currentMetadata) {
-      throw createMetadataUpdateError(
-        'Legacy Session metadata conflict snapshot is unavailable',
-        'metadata_privacy_upgrade_required',
-      );
-    }
-    const current: SessionMetadataLegacyOwnerSnapshot = {
-      ...request.current,
-      metadataVersion: result.current.version,
-      metadataCiphertext: currentCiphertext,
-      value: {
-        ...request.current.value,
-        metadata: normalizeSessionMetadataForRead(currentMetadata) as Metadata,
-      },
-    };
-    await waitForSessionMetadataRetry({
-      delayMs: Math.min(50 * attempt, 250),
-      currentness: params.currentness,
-    });
-    const reapplied = await updateSessionMetadataTupleWithRetry<
-      Metadata,
-      AgentState
-    >({
-      initialSnapshot: current,
-      mutation: request.mutation,
-      crypto: {
-        encryptPayload: async () => {
-          throw new Error('legacy metadata retry must not build a tuple');
-        },
-        encodeOwnerMetadata: () => {
-          throw new Error('legacy metadata retry must not seal owner metadata');
-        },
-      },
-      commit: async () => {
-        throw new Error('legacy metadata retry must not commit a tuple');
-      },
-      mutateLegacy: async (nextRequest) => {
-        if (nextRequest.kind !== 'metadata') {
-          throw createMetadataUpdateError(
-            'Legacy Session mutation kind changed during retry',
-            'metadata_privacy_upgrade_required',
-          );
-        }
-        return await apply(nextRequest, attempt + 1);
-      },
-    });
-    if (reapplied.mode !== 'legacy_owner') {
-      throw createMetadataUpdateError(
-        'Legacy Session metadata mutation changed layout',
-        'metadata_privacy_upgrade_required',
-      );
-    }
-    return reapplied;
-  };
-
-  return await apply(params.request, 1);
-}
-
 export async function updateSessionMetadataEnvelopeTupleWithRetry(
   params: Readonly<{
     token: string;
@@ -877,21 +711,23 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
     sessionId: string;
     initialSnapshot: SessionMetadataWriterSnapshot;
     mutation: SessionMetadataEnvelopeTupleMutation;
-    projectKey?: string;
+    projectKey?: string | null;
+    workspaceId?: string | null;
+    botPausedAt?: number | null;
     publisherPrecondition?: SessionMetadataPublisherPreconditionV1;
     sessionExpectation?:
       SessionMetadataInactiveModelIntentExpectationV1;
     teamCredentialBindings?: SessionTeamCredentialBindingIntentListV1;
+    acceptedTeamCredentialBinding?: SessionTeamCredentialBindingIntentListV1[number] | null;
+    /** Carries validated refreshes and committed binding facts to a retaining writer. */
+    onOwnerSnapshotContextChanged?: (admission: Readonly<{
+      accountEncryptionCurrentness: AccountEncryptionCurrentnessResponse;
+      acceptedTeamCredentialBinding: NonNullable<Awaited<ReturnType<typeof fetchSessionByIdCompat>>>['acceptedTeamCredentialBinding'];
+      rawSession?: NonNullable<Awaited<ReturnType<typeof fetchSessionByIdCompat>>>;
+    }>) => void;
     teamCredentialBindingOperation?: SessionTeamCredentialBindingMutationOperationV1;
     teamVisibilityGrantConsent?: Readonly<{ teamId: string }>;
-    mutateLegacy?: (
-      request: SessionMetadataLegacyOwnerMutationRequestV1<
-        Metadata,
-        AgentState
-      >,
-    ) => Promise<SessionMetadataLegacyOwnerSnapshot>;
     currentness?: SessionMetadataMutationCurrentness;
-    maxAttempts?: number;
   }> & SessionStoredContentCryptoContext,
 ): Promise<SessionMetadataWriterSnapshot> {
   try {
@@ -904,15 +740,21 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
       );
     }
     let accountEncryptionCurrentness = owner?.accountEncryptionCurrentness;
+    let usageLimitWaitV1: SessionMetadataOwnerPatchV1['usageLimitWaitV1'];
     let activitySummaryV1: SessionMetadataOwnerPatchV1['activitySummaryV1'];
     let sharedActionConfirmationSummaryV1: SessionMetadataOwnerPatchV1['sharedActionConfirmationSummaryV1'];
+    let teamCredentialBindings = params.teamCredentialBindings;
+    let acceptedTeamCredentialBinding = params.acceptedTeamCredentialBinding;
     const mutation = params.mutation;
-    const mutationWithSummary: SessionMetadataEnvelopeTupleMutation = mutation.kind === 'agentState'
+    const requestCoverage = mutation.kind === 'agentState'
+      ? resolveCatalogAgentRequestCoverageOptions({ metadata: params.initialSnapshot.value.metadata })
+      : undefined;
+    const mutationWithSummary: MetadataTupleMutation = mutation.kind === 'agentState'
       ? {
           ...mutation,
           update: async (previous: AgentState) => {
             const next = await mutation.update(previous);
-            const summary = deriveActivitySummaryFromAgentState(next, previous);
+            const summary = deriveActivitySummaryFromAgentState(next, previous, requestCoverage);
             activitySummaryV1 = {
               pendingPermissionRequestCount: summary.pendingPermissionRequestCount,
               pendingUserActionRequestCount: summary.pendingUserActionRequestCount,
@@ -926,8 +768,44 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
         }
       : mutation.kind === 'metadata' ? {
           ...mutation,
-          update: async (previous: Metadata) => {
-            const next = await mutation.update(previous);
+          update: async (previous: Metadata, metadataRevision?: number) => {
+            const next = await mutation.update(previous, { acceptedTeamCredentialBinding, metadataRevision });
+            usageLimitWaitV1 = owner ? projectUsageLimitWaitChange(previous, next) : undefined;
+            // Recompute on each tuple CAS attempt, from the transition that
+            // actually won. Active and inactive model owners share this writer.
+            teamCredentialBindings = params.teamCredentialBindings;
+            const previousModelIntentV2 = readSessionModelSelectionV2FromMetadata(previous);
+            const nextModelIntentV2 = readSessionModelSelectionV2FromMetadata(next);
+            if (!teamCredentialBindings && nextModelIntentV2
+              && !isDeepStrictEqual(previousModelIntentV2?.ref, nextModelIntentV2.ref)
+              && (nextModelIntentV2.ref.source === 'team_resource'
+                || previousModelIntentV2?.ref.source === 'team_resource'
+                || acceptedTeamCredentialBinding?.resourceId != null)) {
+              const nextBinding = sessionModelSelectionV2TeamBindingIntent(nextModelIntentV2);
+              const nextSource = { ...nextBinding, providerModelSelection: undefined };
+              const acceptedSource = { ...acceptedTeamCredentialBinding, providerModelSelection: undefined };
+              const previousModel = previousModelIntentV2?.ref
+                ?? resolveModelSelectionIntentFromSessionMetadata(previous, nextModelIntentV2.ref.agentTargetKey)?.selection;
+              // Startup can normalize a V1 model tuple using the source Home
+              // already accepted. That projection does not admit a new choice.
+              if (!isDeepStrictEqual(nextSource, acceptedSource)
+                || previousModel?.agentTargetKey !== nextModelIntentV2.ref.agentTargetKey
+                || previousModel.modelId !== nextModelIntentV2.ref.modelId) {
+                teamCredentialBindings = [nextBinding];
+              }
+            }
+            if (!teamCredentialBindings && next.modelSelectionIntentV2 === undefined
+              && (previous.modelSelectionIntentV2 !== undefined || acceptedTeamCredentialBinding?.resourceId != null)) {
+              const previousIntent = SessionModelSelectionIntentV1Schema.safeParse(previous.modelSelectionIntentV1);
+              const nextIntent = SessionModelSelectionIntentV1Schema.safeParse(next.modelSelectionIntentV1);
+              const ordinaryIntentChanged = nextIntent.success && (!previousIntent.success
+                || JSON.stringify(previousIntent.data) !== JSON.stringify(nextIntent.data));
+              const removedTeamIntent = readSessionModelSelectionV2FromMetadata(previous)?.ref.source === 'team_resource';
+              if (nextIntent.success && (removedTeamIntent
+                || (acceptedTeamCredentialBinding?.resourceId != null && ordinaryIntentChanged))) {
+                teamCredentialBindings = [{ v: 1, slot: { kind: 'provider_model' }, resourceId: null }];
+              }
+            }
             if (previous.actionConfirmationsV1 !== undefined || next.actionConfirmationsV1 !== undefined) {
               const confirmations = next.actionConfirmationsV1 === undefined
                 ? null : SessionActionConfirmationsV1Schema.parse(next.actionConfirmationsV1);
@@ -943,12 +821,15 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
       Metadata,
       AgentState
     >({
-      initialSnapshot: toSharedTupleSnapshot(params.initialSnapshot),
+      initialSnapshot: params.initialSnapshot,
       mutation: mutationWithSummary,
       ...(params.projectKey !== undefined ? { projectKey: params.projectKey } : {}),
+      ...(params.workspaceId !== undefined ? { workspaceId: params.workspaceId } : {}),
+      botPausedAt: params.botPausedAt,
       crypto: createSessionMetadataTupleCrypto({ cryptoContext,
         ...(owner ? { readOwnerAuthority: () => accountEncryptionCurrentness
-          ? { credentials: owner.credentials, accountEncryptionMode: accountEncryptionCurrentness.mode } : null } : {}) }),
+          ? { credentials: owner.credentials, accountEncryptionMode: accountEncryptionCurrentness.mode,
+            accountScopedWriteV2At: accountEncryptionCurrentness.accountScopedWriteV2At } : null } : {}) }),
       commit: async (patch) => {
         assertSessionMetadataMutationCurrentness(params.currentness);
         let transportPatch:
@@ -980,7 +861,7 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
             sessionExpectation: params.sessionExpectation,
           } satisfies SessionMetadataInactiveModelIntentOwnerPatchV1;
         }
-        if (params.teamCredentialBindings) {
+        if (teamCredentialBindings) {
           if (patch.mode !== 'owner') {
             throw createMetadataUpdateError(
               'Team credential binding requires owner metadata authority',
@@ -991,16 +872,20 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
             ...patch,
             mode: 'owner_team_credential_binding',
             operation: params.teamCredentialBindingOperation ?? 'session.model.set',
-            teamCredentialBindings: params.teamCredentialBindings,
+            teamCredentialBindings,
+            ...(params.publisherPrecondition ? { publisherPrecondition: params.publisherPrecondition } : {}),
             ...(params.teamVisibilityGrantConsent ? { teamVisibilityGrantConsent: params.teamVisibilityGrantConsent } : {}),
             ...(params.sessionExpectation ? { sessionExpectation: params.sessionExpectation } : {}),
           };
         }
-        if (activitySummaryV1 && (transportPatch.mode === 'owner' || transportPatch.mode === 'owner_migration')) {
+        if (usageLimitWaitV1 && transportPatch.mode === 'owner') {
+          transportPatch = { ...transportPatch, usageLimitWaitV1 };
+        }
+        if (activitySummaryV1 && transportPatch.mode === 'owner') {
           transportPatch = { ...transportPatch, activitySummaryV1 };
         }
         if (sharedActionConfirmationSummaryV1 && (transportPatch.mode === 'owner'
-          || transportPatch.mode === 'owner_migration' || transportPatch.mode === 'shared_editor')) {
+          || transportPatch.mode === 'shared_editor')) {
           transportPatch = { ...transportPatch, sharedActionConfirmationSummaryV1 };
         }
         await verifySessionMetadataMutationCurrentness(params.currentness);
@@ -1014,6 +899,11 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
           patch: transportPatch,
         });
         if (result.success) {
+          if (teamCredentialBindings && accountEncryptionCurrentness) {
+            acceptedTeamCredentialBinding = teamCredentialBindings.find(binding => binding.slot.kind === 'provider_model')
+              ?? acceptedTeamCredentialBinding;
+            params.onOwnerSnapshotContextChanged?.({ accountEncryptionCurrentness, acceptedTeamCredentialBinding });
+          }
           // A shared-editor commit never carries an Agent-state version because
           // the server's shared-editor tuple mode does not write that value.
           if (transportPatch.mode === 'shared_editor') {
@@ -1126,6 +1016,7 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
           );
         }
         accountEncryptionCurrentness = refreshedAccountCurrentness;
+        acceptedTeamCredentialBinding = authoritativeRaw.acceptedTeamCredentialBinding;
         const authoritativeMode =
           resolveSessionStoredContentEncryptionMode(authoritativeRaw);
         const authoritativeContext = resolveStoredSessionCryptoContext({
@@ -1162,16 +1053,12 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
             accountEncryptionCurrentness: refreshedAccountCurrentness,
             rawSession: authoritativeRaw,
           });
-        return toSharedTupleSnapshot(params.mutation.kind === 'ensureDisplayProjection'
+        params.onOwnerSnapshotContextChanged?.({ accountEncryptionCurrentness: refreshedAccountCurrentness,
+          acceptedTeamCredentialBinding: authoritativeRaw.acceptedTeamCredentialBinding, rawSession: authoritativeRaw });
+        return params.mutation.kind === 'ensureDisplayProjection'
           ? attachDisplayProjectionAvailability({ snapshot: authoritativeSnapshot,
             credentials: owner.credentials, accountEncryptionCurrentness: refreshedAccountCurrentness,
-            cryptoContext: authoritativeContext }) : authoritativeSnapshot);
-      },
-      waitBeforeRetry: async ({ attempt }) => {
-        await waitForSessionMetadataRetry({
-          delayMs: Math.min(50 * attempt, 250),
-          currentness: params.currentness,
-        });
+            cryptoContext: authoritativeContext }) : authoritativeSnapshot;
       },
       isAmbiguousCommitError: isAmbiguousTupleCommitError,
       ...(owner
@@ -1182,12 +1069,10 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
               accountEncryptionCurrentness:
                 accountEncryptionCurrentness ?? owner.accountEncryptionCurrentness,
             }),
-          mutateLegacy: params.mutateLegacy,
         }
         : {}),
       assertCurrent: () =>
         assertSessionMetadataMutationCurrentness(params.currentness),
-      maxAttempts: params.maxAttempts,
     });
     if (updated.mode === 'shared_editor') {
       if (owner) {
@@ -1205,7 +1090,7 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
       );
     }
     if (updated.mode === 'owner') {
-      return fromSharedTupleSnapshot(updated);
+      return updated;
     }
     if (updated.mode !== 'legacy_owner') {
       throw createMetadataUpdateError(
@@ -1224,6 +1109,9 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
         phase: 'terminal_failure',
         operation: 'update-metadata',
         sessionId: params.sessionId,
+        code: readSessionMetadataMutationFailureCodeV1(error),
+        classification: classifyServerEndpointError(error),
+        ...readSessionMetadataFailureDiagnostic(error),
       });
     }
     throw error;
@@ -1240,9 +1128,12 @@ export async function updateSessionMetadataWithRetry(params: Readonly<{
   sessionId: string;
   rawSession: LayoutAwareRawSession;
   /** Accepted non-content Project relationship, written only by the owner tuple. */
-  projectKey?: string;
+  projectKey?: string | null;
+  workspaceId?: string | null;
+  botPausedAt?: number | null;
   updater: (
     metadata: Record<string, unknown>,
+    context?: SessionMetadataMutationContext,
   ) => Record<string, unknown> | Promise<Record<string, unknown>>;
   expectedMetadataRevision?: number;
   sessionExpectation?:
@@ -1251,7 +1142,6 @@ export async function updateSessionMetadataWithRetry(params: Readonly<{
   teamCredentialBindingOperation?: SessionTeamCredentialBindingMutationOperationV1;
   teamVisibilityGrantConsent?: Readonly<{ teamId: string }>;
   currentness?: SessionMetadataMutationCurrentness;
-  maxAttempts?: number;
 }>): Promise<{ version: number; metadata: Record<string, unknown> }> {
   await verifySessionMetadataMutationCurrentness(params.currentness);
   const accountEncryptionCurrentness = params.accountEncryptionCurrentness
@@ -1286,16 +1176,16 @@ export async function updateSessionMetadataWithRetry(params: Readonly<{
   }
   // Migration has its own strict wire shape. Publish the accepted relationship
   // only after the canonical migration has produced a layout-one owner tuple.
-  if (params.projectKey !== undefined && initialSnapshot.mode === 'legacy_owner') {
+  if ((params.projectKey !== undefined || params.workspaceId !== undefined || params.botPausedAt !== undefined) && initialSnapshot.mode === 'legacy_owner') {
     const migrated = await updateSessionMetadataEnvelopeTupleWithRetry({
       token: params.token,
       ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
       authority: { kind: 'owner', credentials: params.credentials, accountEncryptionCurrentness },
       sessionId: params.sessionId, ...cryptoContext, initialSnapshot,
-      mutation: { kind: 'ownerMigration' }, currentness: params.currentness, maxAttempts: params.maxAttempts,
+      mutation: { kind: 'ownerMigration' }, currentness: params.currentness,
     });
     if (migrated.mode !== 'owner') {
-      throw createMetadataUpdateError('Project publication requires owner metadata authority', 'metadata_privacy_upgrade_required');
+      throw createMetadataUpdateError('Session routing metadata requires owner metadata authority', 'metadata_privacy_upgrade_required');
     }
     initialSnapshot = migrated;
   }
@@ -1314,31 +1204,20 @@ export async function updateSessionMetadataWithRetry(params: Readonly<{
     ...cryptoContext,
     initialSnapshot,
     ...(params.projectKey !== undefined ? { projectKey: params.projectKey } : {}),
+    ...(params.workspaceId !== undefined ? { workspaceId: params.workspaceId } : {}),
+    botPausedAt: params.botPausedAt,
     currentness: params.currentness,
     sessionExpectation: params.sessionExpectation,
     teamCredentialBindings: params.teamCredentialBindings,
+    acceptedTeamCredentialBinding: params.rawSession.acceptedTeamCredentialBinding,
     teamCredentialBindingOperation: params.teamCredentialBindingOperation,
     teamVisibilityGrantConsent: params.teamVisibilityGrantConsent,
     mutation: {
       kind: 'metadata',
       ...(params.expectedMetadataRevision !== undefined ? { expectedMetadataRevision: params.expectedMetadataRevision } : {}),
-      update: async (metadata) =>
-        await params.updater(metadata) as Metadata,
+      update: async (metadata, context) =>
+        await params.updater(metadata, context) as Metadata,
     },
-    mutateLegacy: async (request) =>
-      await updateLegacyMetadataWithHttpRetry({
-        token: params.token,
-        ...(params.resolveAuthorizationHeaders
-          ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders }
-          : {}),
-        sessionId: params.sessionId,
-        ...cryptoContext,
-        request,
-        sessionExpectation: params.sessionExpectation,
-        currentness: params.currentness,
-        maxAttempts: resolveLegacyMaxAttempts(params.maxAttempts),
-      }),
-    maxAttempts: params.maxAttempts,
   });
   return {
     version: updated.metadataVersion,

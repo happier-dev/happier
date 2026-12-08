@@ -56,7 +56,7 @@ describe('Antigravity external-session pure leaf', () => {
       await appendFile(file, JSON.stringify({ id: 'oversized', type: 'PLANNER_RESPONSE', text: 'after', padding: 'x'.repeat(9 * 1024 * 1024) }) + '\n');
       const result = operation === 'page' ? await contribution.pageTranscript({ ...request, direction: 'older' })
         : await contribution.readAfterTranscript({ ...request, cursor: initial.value.tailCursor });
-      expect(result).toMatchObject({ ok: false, code: 'agent_error', retryable: false, message: expect.stringContaining('JSONL') });
+      expect(result).toMatchObject({ ok: false, code: 'JSONL_RECORD_TOO_LARGE', retryable: false, message: expect.stringContaining('JSONL') });
     } finally { await rm(home, { recursive: true, force: true }); }
   });
   it('preserves literal whitespace in a content query', async () => {
@@ -210,113 +210,6 @@ describe('Antigravity external-session pure leaf', () => {
       }
     },
   );
-
-  it('bounds the first candidate scan chunk and rejects continuation across a brain generation change', async () => {
-    const home = await mkdir(join(tmpdir(), `antigravity-external-large-candidates-${Date.now()}-`), { recursive: true });
-    const brainDir = join(home, '.gemini', 'antigravity-cli', 'brain');
-    await Promise.all(Array.from({ length: 128 }, async (_, index) => {
-      await createConversation(brainDir, `conversation-${String(index).padStart(3, '0')}`, [
-        JSON.stringify({ id: `entry-${index}`, type: 'USER_INPUT', text: `entry ${index}` }),
-      ]);
-    }));
-    const contribution = createAntigravityExternalSessionsContribution({ env: { HOME: home } });
-    const source = { kind: 'antigravityCliPrint' };
-
-    const firstPage = await contribution.listCandidates({
-      ...invocation(),
-      source,
-      maxItems: 3,
-    });
-    expect(firstPage).toMatchObject({
-      ok: true,
-      value: {
-        candidates: expect.any(Array),
-        nextCursor: expect.any(String),
-      },
-    });
-    if (!firstPage.ok || !firstPage.value.nextCursor) {
-      throw new Error('candidate scan continuation unexpectedly missing');
-    }
-    expect(firstPage.value).toMatchObject({
-      preparation: { kind: 'building_candidate_index', scanned: 3 },
-    });
-    expect(firstPage.value.candidates.length).toBeLessThanOrEqual(3);
-
-    await createConversation(brainDir, 'conversation-added-after-page-one', [
-      '{"id":"new","type":"USER_INPUT","text":"new"}',
-    ]);
-    await expect(contribution.listCandidates({
-      ...invocation(),
-      source,
-      cursor: firstPage.value.nextCursor,
-      maxItems: 3,
-    })).resolves.toMatchObject({
-      ok: false,
-      code: 'source_invalid',
-      retryable: true,
-    });
-  });
-
-  it('hands a newer candidate discovered in a later filesystem chunk to canonical index preparation', async () => {
-    const home = await mkdir(join(tmpdir(), `antigravity-external-traversal-${Date.now()}-`), { recursive: true });
-    const brainDir = join(home, '.gemini', 'antigravity-cli', 'brain');
-    const firstPath = await createConversation(brainDir, 'conversation-traversal-first', [
-      '{"id":"first","type":"USER_INPUT","text":"first"}',
-    ]);
-    const laterPath = await createConversation(brainDir, 'conversation-traversal-later', [
-      '{"id":"later","type":"USER_INPUT","text":"later"}',
-    ]);
-    const directory = await opendir(brainDir);
-    const traversal = [] as string[];
-    for await (const entry of directory) {
-      if (entry.isDirectory()) traversal.push(entry.name);
-    }
-    const newestId = traversal.at(-1) === 'conversation-traversal-first'
-      ? 'conversation-traversal-first'
-      : 'conversation-traversal-later';
-    const newestPath = newestId === 'conversation-traversal-first' ? firstPath : laterPath;
-    const newestTimestamp = new Date('2026-07-22T10:00:00.000Z');
-    const olderTimestamp = new Date('2026-07-20T10:00:00.000Z');
-    await Promise.all([
-      utimes(firstPath, olderTimestamp, firstPath === newestPath ? newestTimestamp : olderTimestamp),
-      utimes(laterPath, olderTimestamp, laterPath === newestPath ? newestTimestamp : olderTimestamp),
-    ]);
-
-    const contribution = createAntigravityExternalSessionsContribution({ env: { HOME: home } });
-    const source = { kind: 'antigravityCliPrint' as const };
-    const first = await contribution.listCandidates({
-      ...invocation(),
-      source,
-      maxItems: 1,
-    });
-    expect(first).toMatchObject({
-      ok: true,
-      value: {
-        candidates: [expect.any(Object)],
-        nextCursor: expect.any(String),
-        preparation: { kind: 'building_candidate_index', scanned: 1 },
-      },
-    });
-    if (!first.ok || !first.value.nextCursor) throw new Error('expected later traversal cursor');
-    expect(first.value.candidates[0]?.remoteSessionId).not.toBe(newestId);
-
-    const second = await contribution.listCandidates({
-      ...invocation(),
-      source,
-      cursor: first.value.nextCursor,
-      maxItems: 1,
-    });
-    expect(second).toMatchObject({
-      ok: true,
-      value: {
-        candidates: [expect.objectContaining({
-          remoteSessionId: newestId,
-          updatedAtMs: newestTimestamp.getTime(),
-        })],
-        preparation: { kind: 'building_candidate_index', scanned: 2 },
-      },
-    });
-  });
 
   // A full search reads one bounded directory chunk per public call. The first
   // call must not drain later chunks to answer with a globally ordered page: it
@@ -1363,7 +1256,7 @@ describe('Antigravity external-session pure leaf', () => {
     });
   });
 
-  it('reports malformed source UTF-8 with exact aggregate and bounded byte positions', async () => {
+  it.each(['forward', 'backward'] as const)('reports malformed source UTF-8 with bounded byte positions in the %s read', async (path) => {
     const home = await mkdir(join(tmpdir(), `antigravity-external-malformed-utf8-${Date.now()}-`), { recursive: true });
     const brainDir = join(home, '.gemini', 'antigravity-cli', 'brain');
     const transcriptPath = await createConversation(brainDir, 'conversation-malformed-utf8', [
@@ -1394,19 +1287,22 @@ describe('Antigravity external-session pure leaf', () => {
     malformedLine[malformedByteOffset] = 0xff;
     await appendFile(transcriptPath, malformedLine);
 
-    await expect(contribution.readAfterTranscript({
+    const request = {
       ...invocation(),
       source: identity.value.source,
       remoteSessionId: 'conversation-malformed-utf8',
-      cursor: initial.value.tailCursor,
       maxItems: 10,
-    })).resolves.toMatchObject({
+    };
+    const result = path === 'backward'
+      ? contribution.pageTranscript({ ...request, direction: 'older' })
+      : contribution.readAfterTranscript({ ...request, cursor: initial.value.tailCursor });
+    await expect(result).resolves.toMatchObject({
       ok: true,
       value: {
-        outcome: 'advanced',
-        items: [],
+        ...(path === 'forward' ? { outcome: 'advanced', items: [] } : { items: initial.value.items }),
         diagnostics: [{
           code: 'malformed_source_utf8',
+          severity: 'required',
           count: 1,
           positions: [appendOffset + malformedByteOffset],
         }],

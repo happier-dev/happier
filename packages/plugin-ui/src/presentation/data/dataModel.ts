@@ -1,4 +1,20 @@
 import { resolveHappierCollectionTableColumns } from '../collection/collectionTable.js';
+import { createNumberFormatter } from './numberFormatter.js';
+
+const MIN_EXACT_SHARE_DIGITS = 4;
+const MAX_EXACT_SHARE_DIGITS = 15;
+const formatInteger = createNumberFormatter({ maximumFractionDigits: 0 });
+const formatDecimal = createNumberFormatter({ maximumSignificantDigits: MAX_EXACT_SHARE_DIGITS });
+const formatMilliseconds = createNumberFormatter({
+  style: 'unit', unit: 'millisecond', unitDisplay: 'short', maximumFractionDigits: 0,
+});
+const formatSeconds = createNumberFormatter({
+  style: 'unit', unit: 'second', unitDisplay: 'short', minimumSignificantDigits: 3, maximumSignificantDigits: 3,
+});
+const formatCompactPercent = createNumberFormatter({ maximumFractionDigits: 2 });
+const formatWholeShare = createNumberFormatter({ style: 'percent', maximumFractionDigits: 0 });
+const exactPercentFormatters = Array.from({ length: MAX_EXACT_SHARE_DIGITS - MIN_EXACT_SHARE_DIGITS },
+  (_, index) => createNumberFormatter({ maximumSignificantDigits: index + MIN_EXACT_SHARE_DIGITS }));
 
 /**
  * The pure rules of the shared data presentation (lab `dashboards` DP/DPp): how a value reads, how a
@@ -17,6 +33,17 @@ export type HappierDataColumn = Readonly<{
   priority?: HappierDataColumnPriority;
   /** A numeric column drawn as a share of its largest value (a funnel step, top errors). */
   proportion?: boolean;
+  /**
+   * In rows, the one value the rows are compared by (a route's mean time), drawn at the row's end in the
+   * glance weight rather than in the quiet second line. Tables already end on their last column.
+   */
+  trailing?: boolean;
+  /**
+   * In a table, the column that draws each row's `rowTrails` (who worked on it: "Agents used", lab d2work) in place of
+   * a text cell, so the marks line up instead of trailing the name. Its cells are what assistive technology reads (the
+   * names); it is sized by its header. Rows keep the marks after the title and leave its cells out of the quiet line.
+   */
+  marks?: boolean;
 }>;
 
 /**
@@ -24,23 +51,67 @@ export type HappierDataColumn = Readonly<{
  * retain every digit. Fractional readings keep the existing fifteen-significant-digit suppression of
  * binary accumulation noise ("0.30000000000000004" reads as "0.3").
  */
-export function formatHappierDataValue(value: HappierDataValue, locale?: string): string {
+export function formatHappierDataValue(value: HappierDataValue | null, locale?: string, missingMeasurementText = '—'): string {
+  if (value === null) return missingMeasurementText;
   if (typeof value !== 'number') return String(value);
   try {
-    return new Intl.NumberFormat(locale === undefined ? undefined : [locale], Number.isInteger(value)
-      ? { maximumFractionDigits: 0 }
-      : { maximumSignificantDigits: 15 }).format(value);
+    return (Number.isInteger(value) ? formatInteger : formatDecimal)(value, locale);
   } catch {
     return String(value);
   }
 }
 
+/**
+ * A duration (a request, a span, a p95) in the reader's locale, the same everywhere it is read: whole milliseconds
+ * under a second ("412 ms"), then seconds to three figures ("1.42 sec", "1.40 sec", "12.0 sec"), so a column of times
+ * keeps one precision. The unit word is the locale's own short form.
+ */
+export function formatHappierDuration(ms: number, locale?: string): string {
+  // Rounded first, so 999.6 ms reads "1.00 sec" rather than "1,000 ms".
+  if (Math.abs(Math.round(ms)) < 1000) {
+    return formatMilliseconds(Math.round(ms), locale);
+  }
+  return formatSeconds(ms / 1000, locale);
+}
+
+/** Retain caller-owned units and wording alongside any precision its visible formatter hides. */
+export function formatHappierDataValueWithPrecision(exact: string, formatted: string): string {
+  return formatted.includes(exact) ? formatted : `${exact} (${formatted})`;
+}
+
 export { formatHappierDataBytes, formatHappierDataBytesParts, type HappierDataBytesKind } from './formatBytes.js';
 
-/** A whole-number percentage in the reader's locale ("63%"). */
-export function formatHappierDataShare(share: number, locale?: string): string {
+/**
+ * Value popovers use four significant digits, with extra precision to distinguish a partial share from 100%.
+ * A compact table can use up to two decimal places when it shows the exact counts beside the shares.
+ */
+export function formatHappierDataExactShare(
+  share: number,
+  locale?: string,
+  precision?: 'compact',
+): string {
+  const percent = share * 100;
+  if (precision === 'compact') {
+    try {
+      return `${formatCompactPercent(percent, locale)}%`;
+    } catch {
+      return `${Number(percent.toFixed(2))}%`;
+    }
+  }
+  let digits = MIN_EXACT_SHARE_DIGITS;
+  while (digits < MAX_EXACT_SHARE_DIGITS && percent < 100 && Number(percent.toPrecision(digits)) >= 100) digits += 1;
   try {
-    return new Intl.NumberFormat(locale === undefined ? undefined : [locale], { style: 'percent', maximumFractionDigits: 0 }).format(share);
+    return `${(exactPercentFormatters[digits - MIN_EXACT_SHARE_DIGITS] ?? formatDecimal)(percent, locale)}%`;
+  } catch {
+    return `${Number(percent.toPrecision(digits))}%`;
+  }
+}
+
+/** A whole-number percentage; a positive part below one percent never reads as zero. */
+export function formatHappierDataShare(share: number, locale?: string): string {
+  if (share > 0 && share < 0.01) return `<${formatHappierDataShare(0.01, locale)}`;
+  try {
+    return formatWholeShare(share, locale);
   } catch {
     return `${Math.round(share * 100)}%`;
   }
@@ -84,6 +155,8 @@ type HappierDataTableInput = Readonly<{
    * wide glyphs ("Copper"), so a measured label widens its column; it never narrows below the estimate.
    */
   measuredLabelWidths?: readonly (number | undefined)[];
+  /** Room a column draws beside its text (a proportion bar before the figure), added to its estimate. */
+  extraWidths?: readonly (number | undefined)[];
 }>;
 
 /**
@@ -92,12 +165,18 @@ type HappierDataTableInput = Readonly<{
  */
 export function estimateHappierDataColumnWidths(input: HappierDataTableInput): readonly number[] {
   return input.columns.map((column, index) => {
-    let longest = column.label.length * HEADER_WEIGHT_ALLOWANCE;
-    for (const row of input.rows) {
+    const label = column.label.length * HEADER_WEIGHT_ALLOWANCE;
+    let longestCell = 0;
+    if (!column.marks) for (const row of input.rows) {
       const cell = row[index];
-      if (cell !== undefined) longest = Math.max(longest, formatHappierDataValue(cell, input.locale).length);
+      if (cell === undefined) continue;
+      const reading = formatHappierDataValue(cell, input.locale);
+      // The trailing percent sign advances wider than the tabular digit used by the width estimate.
+      longestCell = Math.max(longestCell, reading.length + Number(reading.endsWith('%')));
     }
-    const estimated = Math.ceil(Math.min(longest, READABLE_COLUMN_CHARACTERS) * input.characterWidth);
+    const width = (characters: number) => Math.ceil(Math.min(characters, READABLE_COLUMN_CHARACTERS) * input.characterWidth);
+    // What a column draws beside its cells' text (a proportion bar) widens the cells, never the header label.
+    const estimated = Math.max(width(label), width(longestCell) + (input.extraWidths?.[index] ?? 0));
     const measured = input.measuredLabelWidths?.[index];
     return measured === undefined ? estimated : Math.max(estimated, Math.ceil(measured));
   });
@@ -109,13 +188,17 @@ export function estimateHappierDataColumnWidths(input: HappierDataTableInput): r
  * always stays. Before the first measurement every column is kept, so a wide card never flashes a
  * narrow table. Every row is still drawn — this decides columns, never how many rows show.
  */
-export function resolveHappierDataTableColumns(input: HappierDataTableInput & Readonly<{
+type HappierDataTableColumnsInput = HappierDataTableInput & Readonly<{
   availableWidth: number | null;
   gap: number;
-}>): readonly number[] {
+  /** A table reuses this owner-produced measurement while only its available width changes. */
+  columnWidths?: readonly number[];
+}>;
+
+export function resolveHappierDataTableColumns(input: HappierDataTableColumnsInput): readonly number[] {
   const all = input.columns.map((_, index) => index);
+  const widths = input.columnWidths ?? estimateHappierDataColumnWidths(input);
   if (input.availableWidth === null || input.columns.length <= 1) return all;
-  const widths = estimateHappierDataColumnWidths(input);
   const kept = resolveHappierCollectionTableColumns({
     availableWidth: input.availableWidth,
     gap: input.gap,
@@ -143,33 +226,51 @@ export function describeHappierDataChart(label: string, points: readonly Happier
 }
 
 
+/**
+ * The light wash under a single history line (`HappierSeries.fillOpacity`): a whisper on light, a little more on
+ * dark. One value for every history area, Happier's own vitals and checks and plugin metrics alike.
+ */
+export function resolveHappierSeriesAreaWash(colorScheme: 'light' | 'dark'): number {
+  return colorScheme === 'dark' ? 0.16 : 0.08;
+}
+
 /** `id` is a semantic bucket identity shared across series, not a series-local point index. */
 export type HappierSeriesPoint = Readonly<{ id: string; x: string | number; y: number | null; label?: string; annotation?: string; color?: string; opacity?: number }>;
+export type HappierSeriesAxis = 'left' | 'right';
 /**
  * `fillOpacity` washes an area ribbon in its colour at that opacity and draws the ribbon's upper edge as a
  * line, so a single history reads as a line over its own light fill rather than a solid block.
  */
 export type HappierSeries = Readonly<{ id: string; label: string; color?: string; detail?: string; lineStyle?: 'solid' | 'dashed' | 'dotted'; fillPattern?: 'hatch'; fillOpacity?: number;
+  /** A wash fades down to the baseline instead of a flat tint, so two washed histories on one plot stay legible. */
+  fillFade?: boolean;
+  /** Series on each axis share a scale and stack only with others on that axis. */
+  axis?: HappierSeriesAxis;
   /** An observed comparison line in line/area charts, excluded from stacked totals/fills. */
   overlay?: boolean;
+  /** Members combined into this mark. Values reads the member amounts instead of the combined mark. */
+  foldedMembers?: readonly Readonly<{ id: string; label: string; valueByBucket: ReadonlyMap<string, number | null> }>[];
   points: readonly HappierSeriesPoint[] }>;
 export type HappierSeriesBucket = Readonly<{
   id: string; x: string | number; label: string; annotation?: string;
   values: readonly Readonly<{ seriesId: string; label: string; value: number | null; lower: number; upper: number; color?: string; opacity?: number }>[];
 }>;
 
-/** One semantic bucket alignment and scale for bars, ribbons, lines and their exact-value alternatives. */
-export function resolveHappierSeriesGeometry(series: readonly HappierSeries[], options: Readonly<{
+type HappierSeriesGeometryOptions = Readonly<{
   width: number; height: number; variant: 'bar' | 'line' | 'area'; normalized?: boolean; fitLine?: boolean; minimumMaximum?: number;
   /** A fixed value scale (a zoomed line with a labelled floor, a mirrored rate scale); it must hold every value. */
   domain?: Readonly<{ min: number; max: number }>;
-}>) {
-  const points = new Map<string, HappierSeriesPoint>();
-  for (const entry of series) for (const point of entry.points) if (!points.has(point.id)) points.set(point.id, point);
+}>;
+
+function resolveHappierSeriesScale(
+  series: readonly HappierSeries[],
+  points: readonly HappierSeriesPoint[],
+  options: HappierSeriesGeometryOptions,
+) {
   const lookup = series.map((entry) => new Map(entry.points.map((point) => [point.id, point])));
   let largest = 0;
   let overflowingStack = false;
-  for (const point of points.values()) {
+  for (const point of points) {
     let positive = 0;
     let negative = 0;
     for (const [index, entry] of lookup.entries()) {
@@ -184,7 +285,7 @@ export function resolveHappierSeriesGeometry(series: readonly HappierSeries[], o
   const coordinateUnit = options.variant !== 'line' && !options.normalized && overflowingStack ? largest : 1;
   let min = 0;
   let max = options.normalized ? 1 : 0;
-  const buckets: HappierSeriesBucket[] = [...points.values()].map((point) => {
+  const valuesByBucket = points.map((point) => {
     const raw = lookup.map((entry) => { const y = entry.get(point.id)?.y; return typeof y === 'number' && Number.isFinite(y) ? y : null; });
     const normalizationUnit = options.normalized ? raw.reduce<number>((maxValue, value, index) =>
       series[index]!.overlay ? maxValue : Math.max(maxValue, value ?? 0), 0) : 1;
@@ -203,10 +304,10 @@ export function resolveHappierSeriesGeometry(series: readonly HappierSeries[], o
       return { seriesId: entry.id, label: entry.label, value, lower, upper,
         ...(ink?.color ? { color: ink.color } : {}), ...(ink?.opacity === undefined ? {} : { opacity: ink.opacity }) };
     });
-    return { id: point.id, x: point.x, label: point.label ?? String(point.x), ...(point.annotation ? { annotation: point.annotation } : {}), values };
+    return values;
   });
   if (options.variant === 'line' && options.fitLine) {
-    const values = buckets.flatMap((bucket) => bucket.values.flatMap((entry) => entry.value === null ? [] : [entry.value]));
+    const values = valuesByBucket.flatMap((values) => values.flatMap((entry) => entry.value === null ? [] : [entry.value]));
     if (values.length) { min = Math.min(...values); max = Math.max(...values); }
   }
   if (!options.normalized && options.minimumMaximum !== undefined && Number.isFinite(options.minimumMaximum)) {
@@ -219,21 +320,60 @@ export function resolveHappierSeriesGeometry(series: readonly HappierSeries[], o
   // An empty/zero bar rests at the baseline; flat lines still retain their centered fallback.
   if (options.variant === 'bar' && min === 0 && max === 0) max = 1 / coordinateUnit;
   const yAt = (value: number) => options.height * (1 - (resolveHappierDataDomainFraction(value, min, max) ?? 0.5));
+  return { valuesByBucket, min, max, yAt };
+}
+
+/** One bucket alignment, with independent value scales when a series opts into the right axis. */
+export function resolveHappierSeriesGeometry(series: readonly HappierSeries[], options: HappierSeriesGeometryOptions) {
+  const pointsById = new Map<string, HappierSeriesPoint>();
+  for (const entry of series) for (const point of entry.points) if (!pointsById.has(point.id)) pointsById.set(point.id, point);
+  const points = [...pointsById.values()];
+  const rightSeries = series.filter(entry => entry.axis === 'right');
+  const left = resolveHappierSeriesScale(rightSeries.length ? series.filter(entry => entry.axis !== 'right') : series, points, options);
+  // A fixed domain and minimum maximum label the primary axis.
+  const right = rightSeries.length ? resolveHappierSeriesScale(rightSeries, points, {
+    width: options.width, height: options.height, variant: options.variant, normalized: options.normalized, fitLine: options.fitLine,
+  }) : undefined;
+  let leftIndex = 0;
+  let rightIndex = 0;
+  const axisIndexes = right ? series.map(entry => entry.axis === 'right'
+    ? { scale: right, index: rightIndex++ }
+    : { scale: left, index: leftIndex++ }) : undefined;
+  const buckets: HappierSeriesBucket[] = points.map((point, index) => ({
+    id: point.id, x: point.x, label: point.label ?? String(point.x),
+    ...(point.annotation ? { annotation: point.annotation } : {}),
+    values: axisIndexes ? axisIndexes.map(entry => entry.scale.valuesByBucket[index]![entry.index]!) : left.valuesByBucket[index]!,
+  }));
+  const { min, max } = left;
+  const yAt = (value: number, axis: HappierSeriesAxis = 'left') => (axis === 'right' && right ? right : left).yAt(value);
   const numericX = buckets.flatMap((bucket) => typeof bucket.x === 'number' && Number.isFinite(bucket.x) ? [bucket.x] : []);
-  const allNumeric = numericX.length === buckets.length;
+  const allNumeric = options.variant !== 'bar' && numericX.length === buckets.length;
   const minX = allNumeric ? Math.min(...numericX) : 0;
   const maxX = allNumeric ? Math.max(...numericX) : 0;
   const xAt = (index: number) => buckets.length === 1 ? options.width / 2
     : allNumeric && minX !== maxX ? options.width * (resolveHappierDataDomainFraction(numericX[index]!, minX, maxX) ?? 0.5)
     : index * options.width / Math.max(1, buckets.length - 1);
-  const orderedX = buckets.map((_, index) => ({ index, x: xAt(index) })).sort((a, b) => a.x - b.x);
-  const hitRanges = new Map(orderedX.map((point, index) => {
-    const left = index === 0 ? 0 : (orderedX[index - 1]!.x + point.x) / 2;
-    const right = index === orderedX.length - 1 ? options.width : (point.x + orderedX[index + 1]!.x) / 2;
+  const plotOrder = buckets.map((_, index) => ({ index, x: xAt(index) }));
+  if (allNumeric) plotOrder.sort((a, b) => numericX[a.index]! - numericX[b.index]!);
+  const hitRanges = new Map(plotOrder.map((point, index) => {
+    const left = index === 0 ? 0 : (plotOrder[index - 1]!.x + point.x) / 2;
+    const right = index === plotOrder.length - 1 ? options.width : (point.x + plotOrder[index + 1]!.x) / 2;
     return [point.index, { left, width: Math.max(0, right - left) }];
   }));
   const hitRangeAt = (index: number) => hitRanges.get(index) ?? { left: 0, width: 0 };
-  return { buckets, min, max, yAt, xAt, hitRangeAt };
+  const indexAt = (x: number) => {
+    if (!plotOrder.length || !Number.isFinite(x)) return null;
+    let left = 0;
+    let right = plotOrder.length - 1;
+    while (left < right) {
+      const middle = Math.floor((left + right) / 2);
+      const boundary = (plotOrder[middle]!.x + plotOrder[middle + 1]!.x) / 2;
+      if (x <= boundary) right = middle;
+      else left = middle + 1;
+    }
+    return plotOrder[left]!.index;
+  };
+  return { buckets, plotOrder, min, max, rightScale: right && { min: right.min, max: right.max }, yAt, xAt, hitRangeAt, indexAt };
 }
 
 /**
@@ -265,8 +405,12 @@ export function describeHappierSeriesBucket(bucket: HappierSeriesBucket, unknown
  * every sample, never overshoots the range between two neighbours (so a peak or a dip is never invented),
  * and keeps one tangent where segments join. `smoothing` scales the tangents; 0 draws straight segments.
  * Samples run in x order either way, so a ribbon's lower edge can be drawn backwards.
+ * `tangents: 'level'` draws every sample with a level tangent: edges of one stack then share one easing between two
+ * samples, so a band's upper edge never dips under the edge beneath it (two monotone edges with their own tangents
+ * cross where a band thins out; acceptance 78 N10).
  */
-export function buildHappierSeriesPath(points: readonly Readonly<{ x: number; y: number }>[], smoothing = 0): string {
+export function buildHappierSeriesPath(points: readonly Readonly<{ x: number; y: number }>[], smoothing = 0,
+  tangentMode: 'monotone' | 'level' = 'monotone'): string {
   const round = (value: number) => Math.round(value * 100) / 100;
   if (!points.length) return '';
   const segments = [`M${round(points[0]!.x)} ${round(points[0]!.y)}`];
@@ -279,6 +423,7 @@ export function buildHappierSeriesPath(points: readonly Readonly<{ x: number; y:
     return run === 0 ? 0 : (to.y - from.y) / run;
   });
   const tangents = points.map((point, index) => {
+    if (tangentMode === 'level') return 0;
     if (index === 0) return slopes[0]!;
     if (index === points.length - 1) return slopes[index - 1]!;
     const before = slopes[index - 1]!; const after = slopes[index]!;

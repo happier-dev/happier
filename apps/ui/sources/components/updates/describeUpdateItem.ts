@@ -70,6 +70,9 @@ function describeStatus(item: UpdateItem): string {
             if (item.step === 'reconnecting') return t('updates.row.waitingReconnect');
             return item.latestVersion ? t('updates.row.updatingTo', { version: item.latestVersion }) : t('updates.row.updating');
         case 'ready':
+            if (item.restartRequiredVersion) {
+                return t('updates.row.cliRestartRequired', { version: item.restartRequiredVersion });
+            }
             return item.latestVersion ? t('updates.row.readyVersion', { version: item.latestVersion }) : t('updates.row.ready');
         case 'failed':
             return describeFailure(item);
@@ -105,15 +108,24 @@ function describeActionLabel(item: UpdateItem): string | null {
 export function describeUpdateItem(item: UpdateItem, context: Readonly<{ sessionsRunning?: boolean }> = {}): UpdateItemPresentation {
     const actionLabel = describeActionLabel(item);
     const command = item.action.kind === 'manual' ? item.action.command : null;
-    const subtitle = item.action.kind === 'manual' && !command && item.state !== 'upToDate'
+    // A manual Happier CLI row says how to update in its note; the status line keeps only the facts.
+    const status = item.action.kind === 'manual' && !command && item.state !== 'upToDate' && item.subject.kind !== 'happier-cli'
         ? [describeStatus(item), t('updates.row.updateItYourWay')].join(' · ')
         : describeStatus(item);
+    const cachedRelease = item.cachedRelease;
+    const subtitle = cachedRelease && !item.restartRequiredVersion
+        ? [status, cachedRelease.channel
+            ? t('updates.row.cachedReleaseChannel', { channel: cachedRelease.channel })
+            : t('updates.row.cachedRelease')].join(' · ')
+        : status;
     const sizingLabel = item.subject.kind === 'app'
         ? t('updates.action.restart')
         : t('updates.action.update').length >= t('common.retry').length ? t('updates.action.update') : t('common.retry');
     // A machine's Happier CLI update restarts its background service; its sessions reconnect.
-    const note = context.sessionsRunning === true && item.subject.kind === 'happier-cli' && item.action.kind === 'run'
-        ? t('updates.row.restartsService')
-        : null;
+    const note = item.subject.kind === 'happier-cli' && item.action.kind === 'manual'
+        ? t('updates.row.manualUpdateInterruptsSessions')
+        : context.sessionsRunning === true && item.subject.kind === 'happier-cli' && item.action.kind === 'run'
+            ? t('updates.row.restartsService')
+            : null;
     return { subtitle, command, actionLabel, sizingLabel, note };
 }

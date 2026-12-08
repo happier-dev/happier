@@ -6,7 +6,7 @@ import { AutomationPullRequestTriggerSchema } from '@happier-dev/protocol/automa
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
-import { inTx, type Tx } from "@/storage/inTx";
+import { inReadSnapshot, type Tx } from "@/storage/inTx";
 
 import { loadAutomationTx } from "./automationCrudService";
 import type { AutomationTargetType } from "./automationTypes";
@@ -115,7 +115,7 @@ export async function verifyAutomationConversationTargetV1(params: Readonly<{
     const input = AutomationConversationActionHttpRequestSchemasV1['automation.conversation.target.verify'].shape.input.parse(params.input);
     const serverIdentityId = await getOrCreateServerIdentityId(process.env);
 
-    return await inTx(async (tx) => {
+    return await inReadSnapshot(async (tx) => {
         await assertCurrentAutomationConversationTargetCallerTx({
             tx,
             accountId: params.accountId,
@@ -172,7 +172,7 @@ export async function listAutomationConversationTargetsV1(params: Readonly<{
     const limit = input.limit ?? 100;
     const serverIdentityId = await getOrCreateServerIdentityId(process.env);
 
-    return await inTx(async (tx) => {
+    return await inReadSnapshot(async (tx) => {
         await assertCurrentAutomationConversationTargetCallerTx({
             tx,
             accountId: params.accountId,

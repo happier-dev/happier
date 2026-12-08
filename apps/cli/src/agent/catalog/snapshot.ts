@@ -1,6 +1,14 @@
-import { getResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES, isBundledAgentId } from '@happier-dev/agents/agent-ids';
+import { getResolvedContributionRegistry, getResolvedContributionRegistryForPlugin } from '@/plugins/projection/registry/builtIn/snapshot';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+
+function readAdmittedContributions(): ResolvedContributionRegistry | undefined {
+  const activeRegistry = pluginReloadController.getState().activeRegistry;
+  if (activeRegistry && pluginReloadController.isRuntimeRegistryCurrent(activeRegistry)) {
+    return activeRegistry.contributes;
+  }
+}
 
 /**
  * The one active-first reader for the current contribution registry.
@@ -13,12 +21,9 @@ import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
  * cold snapshot alone makes an externally contributed contribution invisible,
  * and a retained active registry can outlive its generation.
  */
-export function readCurrentContributionRegistry(): ResolvedContributionRegistry {
-  const activeRegistry = pluginReloadController.getState().activeRegistry;
-  if (activeRegistry && pluginReloadController.isRuntimeRegistryCurrent(activeRegistry)) {
-    return activeRegistry.contributes;
-  }
-  return getResolvedContributionRegistry();
+export function readCurrentContributionRegistry(pluginId?: string): ResolvedContributionRegistry {
+  return readAdmittedContributions()
+    ?? (pluginId === undefined ? getResolvedContributionRegistry() : getResolvedContributionRegistryForPlugin(pluginId));
 }
 
 /**
@@ -28,10 +33,19 @@ export function readCurrentContributionRegistry(): ResolvedContributionRegistry 
  * that declares an Agent a review engine is contributed by the same plugin as
  * the Agent, and splitting the two readers would let an installed Agent and its
  * profiles come from different registry generations.
+ * An exact selection limits the bundled fallback. An admitted runtime registry
+ * remains authoritative for all callers.
  */
-export function readAgentCatalogSnapshot(): Pick<
+export function readAgentCatalogSnapshot(selection?: Readonly<{ agentId: string } | { pluginId: string }>): Pick<
   ResolvedContributionRegistry,
-  'agentDefinitionsById' | 'catalogEntriesById' | 'executionRunProfiles'
+  'agentDefinitionsById' | 'catalogEntriesById' | 'executionRunProfiles' | 'pluginEnablementById'
 > {
-  return readCurrentContributionRegistry();
+  const pluginId = selection && ('pluginId' in selection ? selection.pluginId
+    : isBundledAgentId(selection.agentId) ? BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[selection.agentId].pluginId : undefined);
+  return readCurrentContributionRegistry(pluginId);
+}
+
+/** Read the daemon's admitted catalog for a new request. */
+export async function readAdmittedAgentCatalogSnapshotForRequest(): Promise<ResolvedContributionRegistry | undefined> {
+  return readAdmittedContributions();
 }

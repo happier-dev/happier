@@ -1,0 +1,12 @@
+{
+  "id": "open-storage",
+  "intent": "Open Account Storage and wait for its usage summary.",
+  "prepare": [
+    { "op": "open", "path": "/?happier_hmr=0" },
+    { "op": "browser", "args": ["wait", "[data-testid=\"app-rail\"]"] }
+  ],
+  "steps": [
+    { "op": "open", "path": "/settings/storage?happier_hmr=0" },
+    { "op": "browser", "args": ["wait", "[data-testid=\"storage:say\"]"] }
+  ]
+}

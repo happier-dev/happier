@@ -22,17 +22,19 @@ export async function updateSessionMetadataForTarget(params: Readonly<{
   expectedSessionId?: string;
   updater: Parameters<typeof updateSessionMetadataWithRetry>[0]['updater'];
   expectedMetadataRevision?: number;
+  botPausedAt?: number | null;
   currentness?: SessionMetadataMutationCurrentness;
-  maxAttempts?: number;
   serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
 }>): Promise<UpdateSessionMetadataForTargetResult> {
   assertSessionMetadataMutationCurrentness(params.currentness);
   const sessionTarget = await resolveSessionTransportContext({
+    reason: 'waitForMetadataUpdate',
     credentials: params.credentials,
     ...(params.resolveAuthorizationHeaders
       ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders }
       : {}),
     idOrPrefix: params.idOrPrefix,
+    ...(params.expectedSessionId !== undefined ? { exact: true } : {}),
     ...(params.currentness?.signal ? { signal: params.currentness.signal } : {}),
     ...(params.serverFeaturesSnapshot ? { serverFeaturesSnapshot: params.serverFeaturesSnapshot } : {}),
   });
@@ -63,8 +65,8 @@ export async function updateSessionMetadataForTarget(params: Readonly<{
     accountEncryptionCurrentness: sessionTarget.accountEncryptionCurrentness,
     updater: params.updater,
     expectedMetadataRevision: params.expectedMetadataRevision,
+    botPausedAt: params.botPausedAt,
     currentness: params.currentness,
-    ...(typeof params.maxAttempts === 'number' ? { maxAttempts: params.maxAttempts } : {}),
   });
 
   return {

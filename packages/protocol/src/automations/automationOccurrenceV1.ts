@@ -2,8 +2,12 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { hmac } from '@noble/hashes/hmac';
 import { asProtocolZod } from "../plugins/actions/internalProtocolZodAdapter.js";
 import { sha256 } from '@noble/hashes/sha2';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
+import { AutomationOccurrenceKeyV1Schema, AutomationOccurrenceEvidenceEqualityTagV1Schema,
+  type AutomationOccurrenceKeyV1, type AutomationOccurrenceEvidenceEqualityTagV1 } from './automationOccurrenceKeyV1.js';
+export { AutomationOccurrenceKeyV1Schema, AutomationOccurrenceEvidenceEqualityTagV1Schema } from './automationOccurrenceKeyV1.js';
+export type { AutomationOccurrenceKeyV1, AutomationOccurrenceEvidenceEqualityTagV1 } from './automationOccurrenceKeyV1.js';
 
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import {
@@ -48,8 +52,10 @@ import {
 import {
   AutomationSessionLifecycleEventSchema,
   AutomationSessionLifecycleRequestKindSchema,
+  AutomationSessionLifecycleFactsSchema,
 } from './automationSessionLifecycle.js';
 import { AutomationRunLifecycleOccurrenceEvidenceV1Schema } from './automationRunLifecycle.js';
+import { AutomationActionOccurrenceEvidenceV1Schema } from './automationActionOccurrenceV1.js';
 import { WorkflowRunIdV1Schema } from '../workflows/workflowIdsV1.js';
 import type { JsonValue } from '../json/strictJsonValue.js';
 
@@ -89,7 +95,7 @@ function boundedNfcString(maxUtf8Bytes: number, label: string) {
   }));
 }
 
-const OCCURRENCE_ID_SCHEMA = AutomationEventSourceOrOccurrenceIdV1Schema;
+const OCCURRENCE_ID_SCHEMA = lazyZodSchema(() => AutomationEventSourceOrOccurrenceIdV1Schema);
 export const AutomationConversationBindingIdV1Schema = boundedNfcString(
   256,
   'Conversation binding identifiers',
@@ -107,20 +113,6 @@ export const AutomationConversationAdmissionCallerIdentityV1Schema = lazyZodSche
 export type AutomationConversationAdmissionCallerIdentityV1 = z.infer<
   typeof AutomationConversationAdmissionCallerIdentityV1Schema
 >;
-const BASE64_URL_SHA_256_SCHEMA = z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u), z.refine((value) => {
-    try {
-      const decoded = decodeBase64(value, 'base64url');
-      return decoded.byteLength === 32 && encodeBase64(decoded, 'base64url') === value;
-    } catch {
-      return false;
-    }
-  }, 'Expected one canonical unpadded base64url SHA-256 value'));
-
-export const AutomationOccurrenceKeyV1Schema = BASE64_URL_SHA_256_SCHEMA.brand<
-  'AutomationOccurrenceKeyV1'
->();
-export type AutomationOccurrenceKeyV1 = z.infer<typeof AutomationOccurrenceKeyV1Schema>;
-
 export const AutomationManualIdempotencyKeyV1Schema = boundedNfcString(
   191,
   'Manual idempotency keys',
@@ -145,12 +137,6 @@ export function deriveAutomationManualOccurrenceKeyV1(params: Readonly<{
     ),
   );
 }
-
-export const AutomationOccurrenceEvidenceEqualityTagV1Schema =
-  BASE64_URL_SHA_256_SCHEMA.brand<'AutomationOccurrenceEvidenceEqualityTagV1'>();
-export type AutomationOccurrenceEvidenceEqualityTagV1 = z.infer<
-  typeof AutomationOccurrenceEvidenceEqualityTagV1Schema
->;
 
 export const AutomationPluginEventOccurrenceEvidenceV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
@@ -181,6 +167,7 @@ const SESSION_LIFECYCLE_OCCURRENCE_SHAPE = {
   kind: z.literal('sessionLifecycle'),
   sourceSessionId: boundedNfcString(256, 'Source Session identifiers'),
   occurredAt: AutomationOccurredAtV1Schema,
+  facts: z.optional(lazyZodSchema(() => AutomationSessionLifecycleFactsSchema)),
 } as const;
 export const AutomationSessionLifecycleOccurrenceEvidenceV1Schema = lazyZodSchema(() => z.discriminatedUnion('event', [
   z.strictObject({
@@ -211,6 +198,7 @@ export type AutomationSessionLifecycleOccurrenceEvidenceV1 = z.infer<
 >;
 
 export const AutomationTriggerOccurrenceEvidenceV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  AutomationActionOccurrenceEvidenceV1Schema,
   AutomationScheduleOccurrenceEvidenceV1Schema,
   AutomationPluginEventOccurrenceEvidenceV1Schema,
   AutomationSessionLifecycleOccurrenceEvidenceV1Schema,
@@ -316,6 +304,7 @@ export function buildAutomationConversationOccurrenceEvidenceV1(params: Readonly
 }
 
 export const AutomationOccurrenceEvidenceV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  AutomationActionOccurrenceEvidenceV1Schema,
   AutomationScheduleOccurrenceEvidenceV1Schema,
   AutomationPluginEventOccurrenceEvidenceV1Schema,
   AutomationSessionLifecycleOccurrenceEvidenceV1Schema,
@@ -348,6 +337,10 @@ function occurrenceKeyParts(input:
   | AutomationConversationOccurrenceEvidenceV1,
 ): readonly string[] {
   if ('triggerId' in input) {
+    if (input.evidence.kind === 'action') {
+      return ['1', input.evidence.kind, input.triggerId, input.evidence.actionId,
+        input.evidence.requestId, input.evidence.phase];
+    }
     if (input.evidence.kind === 'schedule') {
       return [
         '1',

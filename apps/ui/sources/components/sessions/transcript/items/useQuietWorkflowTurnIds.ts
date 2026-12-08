@@ -2,7 +2,7 @@ import * as React from 'react';
 import { workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 import { useShallow } from 'zustand/react/shallow';
 import type { Message } from '@happier-dev/session-core/messages';
-import { getStorage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { useSessionTranscriptSource } from '../source/SessionTranscriptSourceContext';
 import type { ChatTranscriptListItem } from '../chatListTypes';
@@ -33,7 +33,7 @@ export function useQuietWorkflowTurnIds(items: readonly ChatTranscriptListItem[]
     const runFoldIds = React.useMemo(() => items.flatMap((item) => (
         item.kind === 'turn' && item.workflowRun && !revealsTurn(item.turn) ? [item.id] : []
     )).join('\u0000'), [items, revealsTurn]);
-    const ids = getStorage()(useShallow((state) => {
+    const ids = useStorage(useShallow((state) => {
         // Static/public or another Home's transcript must not consume private Account facts.
         if (source.kind !== 'app' || (source.serverId && (!state.profileScope
             || !areServerProfileIdentifiersEquivalent(state.profileScope.serverId, source.serverId)))) return [];

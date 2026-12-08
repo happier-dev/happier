@@ -1,8 +1,12 @@
+import { UpdateFactsBackgroundRuntime } from '@/updates/UpdateFactsBackgroundRuntime';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useOptionalScreenIsFocused } from '@/utils/navigation/useOptionalScreenIsFocused';
 import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { RoundButton, RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
+import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { CountedDisclosureItem } from '@/components/ui/lists/CountedDisclosureItem';
@@ -15,6 +19,8 @@ import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { formatLastSeen } from '@/utils/sessions/sessionUtils';
 import type { UpdatesContentModel, UpdatesGroup } from '@/updates/useUpdatesContentModel';
+import { StoreUpdateRow, useStoreUpdateRowHost, type StoreUpdateRowHost } from '@/components/store/updates/StoreUpdateRow';
+import { isStoreUpdateActionable } from '@/components/store/updates/storeUpdatesModel';
 
 import { describeUpdatesHeader } from './describeUpdatesSummary';
 import { describeUpdatesGroupRow, partitionUncheckedItems, partitionUpdatesPageGroups, updatesGroupTitle } from './describeUpdatesGroupRow';
@@ -35,12 +41,13 @@ const SummaryActions = React.memo(function SummaryActions(props: Readonly<{ mode
     const { model } = props;
     const header = describeUpdatesHeader(model.summary, model.batch, model);
     return (
-        <View style={styles.headerActions}>
+        <View accessibilityState={{ busy: Boolean(model.batch) || model.summary.runningCount > 0 || model.checking }} style={styles.headerActions}>
+            {model.batch || model.summary.runningCount > 0 ? <ActivitySpinner size={16} testID="updates.updateAll.spinner" /> : null}
             {!model.batch && props.presentation === 'screen' ? (
-                <UpdatesTextButton label={t('updates.action.checkNow')} onPress={model.checkNow} testID="updates.checkNow" />
+                <UpdatesTextButton label={t('updates.action.checkNow')} onPress={model.checkNow} busy={model.checking} testID="updates.checkNow" />
             ) : null}
             {header.showUpdateAll ? (
-                <RoundButton size="small" title={t('updates.action.updateAll')} onPress={() => void model.updateAll()} testID="updates.updateAll" />
+                <RoundButton title={t('updates.action.updateAll')} onPress={() => void model.updateAll()} testID="updates.updateAll" />
             ) : header.showStop ? (
                 <UpdatesTextButton label={t('updates.action.stopAfterThis')} onPress={model.stopAfterCurrent} testID="updates.stopAfterThis" />
             ) : null}
@@ -95,7 +102,8 @@ const SummaryHeader = React.memo(function SummaryHeader(props: Readonly<{ model:
                     {header.meta}
                 </Text>
             </View>
-            <SummaryActions model={model} presentation="popover" />
+            {/* No page header scopes these here: the popover is dense. */}
+            <RoundButtonSizeScope size="small"><SummaryActions model={model} presentation="popover" /></RoundButtonSizeScope>
         </View>
     );
 });
@@ -104,6 +112,7 @@ const UpdatesGroupSection = React.memo(function UpdatesGroupSection(props: Reado
     model: UpdatesContentModel;
     group: UpdatesGroup;
     secondaryActions: boolean;
+    storeHost: StoreUpdateRowHost;
 }>) {
     const { theme } = useUnistyles();
     const { model, group } = props;
@@ -148,6 +157,10 @@ const UpdatesGroupSection = React.memo(function UpdatesGroupSection(props: Reado
                         ))}
                     </CountedDisclosureItem>
                 ) : null}
+                {/* What the Store installed on this Machine: the Store's own row, opening each item's owner review. */}
+                {group.storeItems?.map((entry) => (
+                    <StoreUpdateRow key={entry.key} entry={entry} host={props.storeHost} testID={`updates.section.${group.id}.store.${entry.key}`} />
+                ))}
                 {skipVersion ? (
                     <Item
                         title={t('updates.action.skipVersion')}
@@ -223,17 +236,22 @@ export const UpdatesContent = React.memo(function UpdatesContent(props: Readonly
     presentation: Presentation;
 }>) {
     const { model, presentation } = props;
+    const layoutPresented = useLayoutPresentationActive();
+    const screenFocused = useOptionalScreenIsFocused() !== false;
     const compact = presentation === 'popover';
     // Only one filled button is the primary: when "Update all" shows, row buttons are secondary.
     const secondaryActions = model.summary.actionableCount >= 2 && !model.batch;
     // The calm empty state only when every row proved it is current (the header's own decision).
     const pageGroups = React.useMemo(() => partitionUpdatesPageGroups(model.groups), [model.groups]);
+    const storeHost = useStoreUpdateRowHost(model.storeRows);
     const nothingToShow = compact
         && describeUpdatesHeader(model.summary, model.batch, model).empty
-        && !model.whatsNewUnread;
+        && !model.whatsNewUnread
+        && !model.groups.some((group) => group.storeItems?.some(isStoreUpdateActionable));
 
     return (
         <View style={[styles.content, compact ? styles.compactContent : null]} testID={`updates.content.${presentation}`}>
+            <UpdateFactsBackgroundRuntime enabled={layoutPresented && screenFocused} />
             {nothingToShow ? (
                 <View style={[styles.empty, compact ? styles.emptyCompact : null]}>
                     <EmptyState
@@ -245,7 +263,7 @@ export const UpdatesContent = React.memo(function UpdatesContent(props: Readonly
                             : model.summary.status === 'offline'
                                 ? t('updates.summary.offlineDescription')
                                 : t('updates.summary.upToDateDescription')}
-                        action={<UpdatesTextButton label={t('updates.action.checkNow')} onPress={model.checkNow} testID="updates.empty.checkNow" />}
+                        action={<UpdatesTextButton label={t('updates.action.checkNow')} onPress={model.checkNow} busy={model.checking} testID="updates.empty.checkNow" />}
                     />
                 </View>
             ) : (
@@ -257,7 +275,7 @@ export const UpdatesContent = React.memo(function UpdatesContent(props: Readonly
                 ) : (
                     <>
                         <SettingsPageHeader
-                            description={t('updates.pageDescription')}
+                            description={[t('updates.pageDescription'), model.homeLabel].filter(Boolean).join(' · ')}
                             actions={<SummaryActions model={model} presentation={presentation} />}
                             details={<ScreenSummary model={model} />}
                             detailsPlacement="column"
@@ -268,6 +286,7 @@ export const UpdatesContent = React.memo(function UpdatesContent(props: Readonly
                                 model={model}
                                 group={group}
                                 secondaryActions={secondaryActions}
+                                storeHost={storeHost}
                             />
                         ))}
                         {pageGroups.quiet.length > 0 ? <MachineFoldSection kind="quiet" groups={pageGroups.quiet} /> : null}
@@ -295,7 +314,7 @@ const styles = StyleSheet.create((theme) => ({
     },
     // The summary line starts on the menu rows' text edge and sits one menu rhythm above them.
     headerCompact: {
-        paddingHorizontal: MENU_ROW_METRICS.insetPx + MENU_ROW_METRICS.paddingHorizontalPx,
+        paddingHorizontal: MENU_ROW_METRICS.paddingHorizontalPx,
         paddingTop: MENU_ROW_METRICS.sectionPaddingVerticalPx + MENU_ROW_METRICS.paddingVerticalPx,
         paddingBottom: MENU_ROW_METRICS.paddingVerticalPx,
     },

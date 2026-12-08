@@ -2,11 +2,12 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { t } from '@/text';
 
-import { renderScreen } from '@/dev/testkit';
+import { flushHookEffects, renderScreen } from '@/dev/testkit';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
 import {
   createHomeGovernanceHarness,
   installHomeGovernanceBoundaries,
@@ -34,9 +35,9 @@ vi.mock('@/modal', async () => {
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
 const { ModalProvider } = await import('@/modal');
-const { primeServerFeaturesSnapshot } =
+const { deleteServerFeaturesSnapshot, primeServerFeaturesSnapshot } =
   await import('@/sync/api/capabilities/serverFeaturesClient');
-const { BrowserLocalPreviewPublicLinkControls } =
+const { BrowserLocalPreviewElsewhere, BrowserLocalPreviewPublicLinkControls } =
   await import('./BrowserLocalPreviewElsewhere');
 
 type Rpc = Readonly<{ method: string; payload?: Record<string, unknown> }>;
@@ -62,6 +63,59 @@ afterEach(async () => {
 });
 
 describe('BrowserLocalPreviewPublicLinkControls', () => {
+  it('loads public-link features only for a presented Session-bound preview', async () => {
+    const serverId = await home.addHome({ name: 'Preview Demand Home', serverUrl: 'https://browser-public-link-demand.test',
+      accountId: 'owner', currentAccount: true });
+    const features = createRootLayoutFeaturesResponse({ features: { localServices: {
+      enabled: true, inventory: { enabled: true }, managed: { enabled: true }, launcher: { enabled: true },
+      actions: { enabled: true, terminate: { enabled: true } }, preview: { enabled: true }, publicPreview: { enabled: true },
+    } } });
+    home.answer(serverId, '/v1/features', { body: features });
+    home.answer(serverId, '/v1/features/authenticated', { body: features });
+    transport.rpc.mockImplementation(async (rpc: Rpc) => rpc.method === RPC_METHODS.DAEMON_LOCAL_SERVICES_PUBLIC_PREVIEW_STATUS
+      ? { protocolVersion: 1, snapshot: { v: 1, machineId: target.machineId, sessionId: target.sessionId,
+        previewId: target.targetId, generatedAt: 1_000, refreshState: 'idle',
+        policy: { enabled: true, allowedModes: ['secret_link'] }, exposures: [], diagnostics: [] } }
+      : new Promise(() => {}));
+    const featureReads = () => home.requests.filter(request => request.serverId === serverId && request.path === '/v1/features').length;
+    const statusReads = () => transport.rpc.mock.calls.filter(([rpc]: readonly unknown[]) => typeof rpc === 'object' && rpc !== null
+      && 'method' in rpc && rpc.method === RPC_METHODS.DAEMON_LOCAL_SERVICES_PUBLIC_PREVIEW_STATUS).length;
+    const baseline = featureReads();
+    const renderControls = (presented: boolean, sessionBound: boolean, pageShown = true) => <ModalProvider>
+      <PluginSurfaceFocusEligibilityProvider active={presented} presentationActive={presented}>
+        <BrowserLocalPreviewPublicLinkControls
+          target={sessionBound ? target : { kind: 'localServicePreview', targetId: target.targetId, machineId: target.machineId }}
+          pageShown={pageShown} serviceTitle="web" serverId={serverId} testID="browser-public-demand" />
+      </PluginSurfaceFocusEligibilityProvider>
+    </ModalProvider>;
+    const screen = await renderScreen(renderControls(true, false));
+    try {
+      await flushHookEffects({ cycles: 4, turns: 4 });
+      expect(featureReads()).toBe(baseline);
+      expect(statusReads()).toBe(0);
+      // An ended or unreachable page offers no link to it: sharing what cannot open reads wrong.
+      await screen.update(renderControls(true, true, false));
+      await flushHookEffects({ cycles: 4, turns: 4 });
+      expect(screen.findByTestId('browser-public-demand-target:preview-1-create')).toBeNull();
+      expect(statusReads()).toBe(0);
+      await screen.update(renderControls(true, true));
+      await waitForHomeGovernance(() => expect(screen.findByTestId('browser-public-demand-target:preview-1-create')).not.toBeNull());
+      expect(featureReads()).toBe(baseline + 1);
+      expect(statusReads()).toBe(1);
+      await screen.update(renderControls(false, true));
+      await act(async () => { deleteServerFeaturesSnapshot({ serverId }); });
+      await flushHookEffects({ cycles: 4, turns: 4 });
+      expect(featureReads()).toBe(baseline + 1);
+      expect(statusReads()).toBe(1);
+      await screen.update(renderControls(true, true));
+      await waitForHomeGovernance(() => expect(screen.findByTestId('browser-public-demand-target:preview-1-create')).not.toBeNull());
+      expect(featureReads()).toBe(baseline + 2);
+      expect(statusReads()).toBe(2);
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('waits for the approval its Action requires before a public link is created', async () => {
     const serverId = await home.addHome({
       name: 'Preview Home',
@@ -124,6 +178,7 @@ describe('BrowserLocalPreviewPublicLinkControls', () => {
       <ModalProvider>
         <BrowserLocalPreviewPublicLinkControls
           target={target}
+          pageShown
           serviceTitle="web"
           serverId={serverId}
           testID="browser-public-link"
@@ -149,36 +204,51 @@ describe('BrowserLocalPreviewPublicLinkControls', () => {
     await act(async () => {
       screen.pressByTestId('local-service-exposure-sheet:preview-1-commit');
     });
-    // Ask first: the create becomes an approval request, and nothing reaches the machine.
+    // Native product review keeps the create pending before any Machine effect.
     await vi.waitFor(
       () => {
         expect(creates).toHaveLength(0);
-        expect(home.artifacts(serverId).list()).toHaveLength(1);
+        expect(home.artifacts(serverId).list()).toHaveLength(0);
+        expect(screen.findByTestId('actions.confirmation-review.decision-reject')).toBeTruthy();
       },
       { timeout: 15_000 },
     );
-    const artifactId = home.artifacts(serverId).list()[0]!.id;
     const creating = () =>
       screen
         .findAllByTestId('browser-public-link-target:preview-1-create')
         .some((node) => node.props.loading === true);
-    // Ask first holds: nothing reaches the machine, and the link stays "creating" while it waits.
-    // The mounted approval continuation reads the request's Artifact until it is decided.
-    await vi.waitFor(
-      () =>
-        expect(
-          home.requests.some((request) =>
-            request.path.startsWith(`/v1/artifacts/${artifactId}`),
-          ),
-        ).toBe(true),
-      { timeout: 30_000 },
-    );
+    // The link stays creating until the person answers its mounted review.
     expect(creating()).toBe(true);
     expect(creates).toHaveLength(0);
-    await expect(
-      decideApprovalAsInbox(serverId, artifactId, 'reject'),
-    ).resolves.toMatchObject({ ok: true });
+    await screen.pressByTestIdAsync('actions.confirmation-review.decision-reject');
     await waitForHomeGovernance(() => expect(creating()).toBe(false));
     expect(creates).toHaveLength(0);
+  });
+});
+
+describe('BrowserLocalPreviewElsewhere', () => {
+  // The recovery line names a way that exists: sharing is offered only when this Home allows public links.
+  it.each([
+    [true, 'browserShell.unavailable.previewElsewhere'],
+    [false, 'browserShell.unavailable.previewElsewhereSharingOff'],
+  ] as const)('qualifies its recovery by Home public-preview availability (enabled: %s)', async (publicPreview, reason) => {
+    const serverId = await home.addHome({ name: `Elsewhere Home ${publicPreview}`,
+      serverUrl: `https://browser-elsewhere-${publicPreview}.test`, accountId: 'owner', currentAccount: true });
+    const features = createRootLayoutFeaturesResponse({ features: { localServices: {
+      enabled: true, inventory: { enabled: true }, managed: { enabled: true }, launcher: { enabled: true },
+      actions: { enabled: true, terminate: { enabled: true } }, preview: { enabled: true }, publicPreview: { enabled: publicPreview },
+    } } });
+    home.answer(serverId, '/v1/features', { body: features });
+    home.answer(serverId, '/v1/features/authenticated', { body: features });
+    const screen = await renderScreen(
+      <BrowserLocalPreviewElsewhere testID="browser-elsewhere" serviceTitle="web" machineId="machine" serverId={serverId} />,
+    );
+    try {
+      const shownReason = () => screen.findAllByTestId('browser-elsewhere-elsewhere')
+        .map(node => node.props.reason).find(value => typeof value === 'string');
+      await waitForHomeGovernance(() => expect(shownReason()).toBe(t(reason)));
+    } finally {
+      await screen.unmount();
+    }
   });
 });

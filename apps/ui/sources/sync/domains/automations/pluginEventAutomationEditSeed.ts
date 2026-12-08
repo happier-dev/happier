@@ -5,9 +5,14 @@ import { PluginEventAutomationSetupResultV1Schema, type PluginEventAutomationSet
 import { PluginWebhookEndpointIdV1Schema, type PluginWebhookEndpointIdV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { openAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import type { AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
+import { HomeMonitorStoredAutomationDefinitionV1Schema, type AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
 import type { AutomationEventFilterV1 } from '@happier-dev/protocol/automations/automationEventFilterV1';
-import type { AutomationPluginEventDefinitionTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
+import { AutomationPluginEventDefinitionTriggerSchema, type AutomationPluginEventDefinitionTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
+import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import {
+    HealthCheckSourceConfigV1Schema, isHomeMonitorEventSourceV1,
+    type HealthCheckDefinitionV1, type HomeMonitorDefinitionV1,
+} from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 
 import type { AutomationDefinition } from './automationTypes';
@@ -58,6 +63,16 @@ export type PluginEventAutomationEditSeed = Readonly<{
     maximumObservationAgeMs: number | null;
 }>;
 
+export type HealthCheckMonitorPlacementEditSeed = Readonly<{
+    automationId: string;
+    triggerId: AutomationTriggerId;
+    expectedRevision: AutomationTriggerRevision;
+    enabled: boolean;
+}> & (
+    | Readonly<{ placement: 'home'; definition: HomeMonitorDefinitionV1; machineTrigger?: AutomationPluginEventDefinitionTrigger }>
+    | Readonly<{ placement: 'machine'; check: HealthCheckDefinitionV1; trigger: AutomationPluginEventDefinitionTrigger }>
+);
+
 export type PluginEventAutomationStoredContentAccess =
     | Readonly<{ mode: 'plain' }>
     | Readonly<{ mode: 'e2ee'; material?: AccountScopedCryptoMaterial }>;
@@ -75,12 +90,10 @@ function parseStoredEnvelope(value: string): unknown | null {
     }
 }
 
-/** Opens one exact trigger-scoped private definition; no representative row exists. */
-export function readPluginEventAutomationPrivateDetail(
+function readCurrentPluginEventTrigger(
     definition: AutomationDefinition | null,
     triggerId: string,
-    access: PluginEventAutomationStoredContentAccess,
-): PluginEventAutomationPrivateDetail | null {
+): PluginEventTriggerDetail | null {
     const id = AutomationTriggerIdSchema.safeParse(triggerId);
     if (
         !id.success
@@ -105,6 +118,14 @@ export function readPluginEventAutomationPrivateDetail(
         || trigger.sourceContractVersion !== summary.sourceContractVersion
     ) return null;
 
+    return trigger;
+}
+
+function openPluginEventAutomationPrivateDetail(
+    automationId: string,
+    trigger: PluginEventTriggerDetail,
+    access: PluginEventAutomationStoredContentAccess,
+): PluginEventAutomationPrivateDetail | null {
     const revision = AutomationTriggerRevisionSchema.safeParse(trigger.revision);
     const sourceSelectorId = AutomationSourceSelectorIdV1Schema.safeParse(trigger.sourceSelectorId);
     const envelope = parseStoredEnvelope(trigger.triggerDefinitionEnvelope);
@@ -114,8 +135,8 @@ export function readPluginEventAutomationPrivateDetail(
         ...(access.mode === 'e2ee' && access.material ? { material: access.material } : {}),
         binding: {
             v: 1,
-            automationId: detail.id,
-            triggerId: id.data,
+            automationId,
+            triggerId: trigger.id,
             triggerRevision: revision.data,
             triggerKind: 'pluginEvent',
             eventRef: trigger.eventRef,
@@ -127,6 +148,57 @@ export function readPluginEventAutomationPrivateDetail(
     const storedDefinition = createStoredReadSchema(AutomationEventTriggerDefinitionStoredPayloadV1Schema).safeParse(opened.definition);
     if (!storedDefinition.success) return null;
     return Object.freeze({ trigger, storedDefinition: storedDefinition.data });
+}
+
+/** Opens one exact trigger-scoped private definition; no representative row exists. */
+export function readPluginEventAutomationPrivateDetail(
+    definition: AutomationDefinition | null,
+    triggerId: string,
+    access: PluginEventAutomationStoredContentAccess,
+): PluginEventAutomationPrivateDetail | null {
+    const trigger = readCurrentPluginEventTrigger(definition, triggerId);
+    return definition && trigger ? openPluginEventAutomationPrivateDetail(definition.id, trigger, access) : null;
+}
+
+const storedHealthCheckSource = createStoredReadSchema(HealthCheckSourceConfigV1Schema);
+
+/** Reads placement without presenting a Home probe as a Machine-hosted plugin Event. */
+export function readHealthCheckMonitorPlacementEditSeed(
+    definition: AutomationDefinition | null,
+    triggerId: string,
+    access: PluginEventAutomationStoredContentAccess,
+): HealthCheckMonitorPlacementEditSeed | null {
+    const trigger = readCurrentPluginEventTrigger(definition, triggerId);
+    if (!definition || !trigger) return null;
+    const { eventRef, observation, sourceContractVersion } = trigger;
+    const identity = {
+        automationId: definition.id, triggerId: trigger.id, expectedRevision: trigger.revision, enabled: trigger.enabled,
+    };
+    if (isHomeMonitorEventSourceV1(trigger)) {
+        const parsed = HomeMonitorStoredAutomationDefinitionV1Schema.safeParse(parseStoredEnvelope(trigger.triggerDefinitionEnvelope));
+        if (!parsed.success) return null;
+        const { definition: monitor, machineTrigger } = parsed.data;
+        return { ...identity, placement: 'home', definition: monitor, ...(machineTrigger && { machineTrigger }) };
+    }
+    // The placement Action can move a Machine source to Home only for a plain Account.
+    const status = HEALTH_CHECK_EVENT_REFS_V1.status;
+    if (access.mode !== 'plain' || eventRef.pluginId !== status.pluginId || eventRef.localId !== status.localId
+        || observation.kind === 'durablePush' || !observation.watcher) return null;
+
+    const privateDetail = openPluginEventAutomationPrivateDetail(definition.id, trigger, access);
+    if (!privateDetail) return null;
+    const { v: _version, webhookRoutingSourceInstanceId: _routing, ...source } = privateDetail.storedDefinition;
+    const parsedSource = storedHealthCheckSource.safeParse(source.sourceConfig);
+    if (!parsedSource.success || parsedSource.data.checks.length !== 1) return null;
+    const check = parsedSource.data.checks[0];
+    if (!check) return null;
+
+    const { machineInstallationId: _installation, ...watcherMaterializationRef } = observation.watcher;
+    const machine = AutomationPluginEventDefinitionTriggerSchema.safeParse({
+        ...source, kind: 'pluginEvent', eventRef, sourceContractVersion,
+        observationTransport: { kind: observation.kind, watcherMaterializationRef },
+    });
+    return machine.success ? { ...identity, placement: 'machine', check, trigger: machine.data } : null;
 }
 
 function readEditSeedObservation(
@@ -173,6 +245,7 @@ export function readPluginEventAutomationEditSeed(
         sourceContractVersion: trigger.sourceContractVersion,
         sourceConfig: storedDefinition.sourceConfig,
         displayLabel: storedDefinition.displayLabel,
+        ...(detail.observationOnly ? { observationOnly: { kind: 'observationOnly' } } : {}),
     });
     if (!source.success) return null;
     return Object.freeze({
@@ -208,6 +281,7 @@ export function pluginEventAutomationEditSeedFromCurrentInput(
             sourceContractVersion: value.sourceContractVersion,
             sourceConfig: value.sourceConfig,
             displayLabel: value.displayLabel,
+            ...(seed.source.observationOnly ? { observationOnly: seed.source.observationOnly } : {}),
         }),
         observation: value.observationTransport.kind !== 'durablePush'
             ? Object.freeze({

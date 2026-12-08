@@ -1,4 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { AGENT_SIGN_IN_PREPARE_RPC_METHOD } from '../../../../daemon/agentSignIn.js';
+
+import beforeEffectiveAccess from './fixtures/routePolicyV1.effective-access-before.json';
 
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, ExternalActionExecutionAuthorizationV1Schema } from '../../../../actions/externalActionApi.js';
 import { API_TOKEN_FULL_GRANT_V1 } from '../../../../auth/apiTokenGrant.js';
@@ -9,16 +12,347 @@ import {
 } from '../../../../rpc/index.js';
 import { PeerFlowKindV1Schema } from '../flowKind.js';
 import { resolveMachineRpcGovernance } from './governanceV1.js';
-import { getActionSpec } from '../../../../actions/actionSpecs.js';
+import { getActionSpec, isReadOnlyMachineRpcMethod } from '../../../../actions/actionSpecs.js';
 import { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2 } from '../../../../actions/operations/v1.js';
 import { CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD } from '../../../../connect/connectedServicePoolSelection.js';
+import { CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD } from '../../../../connect/connectedAccountDaemonRpcV1.js';
 import { resolveSocketRpcSessionAuthorization } from '../../../../rpc/socket.js';
+import { ACTION_IDS, isWorkspaceSyncRelationshipWriteActionId } from '../../../../actions/actionIds.js';
+import { MACHINE_CAPABILITIES_DETECT_ACTION_ID } from '../../../../actions/specs/machineConnectionActionIdsV1.js';
 
 async function importRpcPolicy() {
   return await import('./index').catch((error: unknown) => ({ importError: error }));
 }
 
 describe('MachineRpcRoutePolicyV1', () => {
+  it('keeps Provider preparation and verification under their exact admitted root and installation', async () => {
+    const { resolveMachineRpcExternalActionEffectV1: resolve } = await import('./routePolicyV1');
+    const binding = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'provider-root', binding: {
+      accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
+      serverIdentityId: 'home', machineId: 'machine', installationId: 'installation',
+      actionId: 'providers.connections.endpoint.set', requestId: 'set-endpoint', requestEnvelopeDigest: 'a'.repeat(43),
+      target: { kind: 'machine', machineId: 'machine' },
+    } }).binding;
+    const describe = RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE;
+    // Control: an existing direct command spends its original signed root.
+    expect(resolve(RPC_METHODS.BASH, { ...binding, actionId: 'machines.command.run' })).toBe('machines.command.run');
+    expect(resolve(describe, { ...binding, actionId: 'machines.command.run' })).not.toBe('machines.command.run');
+    expect(resolve(describe, binding)).toBe(binding.actionId);
+    // Standalone reads keep their own purpose.
+    expect(resolve(describe, { ...binding, actionId: 'providers.connections.describe' })).toBe('providers.connections.describe');
+    const foreign = { ...binding, accountId: 'requester' };
+    expect(resolve(describe, { ...foreign, actionId: 'providers.connections.describe' })).toBeNull();
+    expect(resolve(RPC_METHODS.DAEMON_PROVIDERS_CONNECTION_MUTATE,
+      { ...foreign, actionId: 'providers.connections.enabled.set' })).toBeNull();
+    expect(resolve(RPC_METHODS.DAEMON_PROVIDERS_MODELS,
+      { ...foreign, actionId: 'providers.models.list' })).toBeNull();
+    expect(resolve(RPC_METHODS.DAEMON_PROVIDERS_PROBE,
+      { ...foreign, actionId: 'providers.probe' })).toBeNull();
+    expect(resolve(RPC_METHODS.DAEMON_PROVIDERS_BINDING_STATUS,
+      { ...foreign, actionId: 'providers.binding.status' })).toBeNull();
+    expect(resolve(RPC_METHODS.DAEMON_PROVIDERS_CONNECTION_MUTATE, binding)).toBe(binding.actionId);
+    expect(resolve(RPC_METHODS.DAEMON_PROVIDERS_PROBE, binding)).toBeNull();
+    expect(resolve(describe, binding, { machineId: 'machine', installationId: 'other' })).toBeNull();
+    expect(resolve(describe, binding, { machineId: 'other', installationId: 'installation' })).toBeNull();
+    expect(resolve(describe, { ...binding, target: { kind: 'machine', machineId: 'other' } })).toBeNull();
+    for (const actionId of ['providers.connections.create_custom', 'providers.connections.create_contribution'] as const) {
+      const created = { ...binding, actionId };
+      expect(resolve(describe, created)).toBe(actionId);
+      expect(resolve(RPC_METHODS.DAEMON_PROVIDERS_PROBE, created)).toBe(actionId);
+      expect(resolve(RPC_METHODS.DAEMON_PROVIDERS_MODELS, created)).not.toBe(actionId);
+    }
+  });
+  it('retains each native sign-in root on only its declared terminal phases', async () => {
+    const { resolveMachineRpcExternalActionEffectV1: resolve, resolveMachineRpcRoutePolicy } = await import('./routePolicyV1');
+    const binding = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'sign-in-root', binding: {
+      accountId: 'member', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
+      serverIdentityId: 'home', machineId: 'machine', installationId: 'installation',
+      actionId: 'machines.agents.signIn.start', requestId: 'start', requestEnvelopeDigest: 'a'.repeat(43),
+      target: { kind: 'machine', machineId: 'machine' },
+    } }).binding;
+    expect(resolveMachineRpcRoutePolicy(AGENT_SIGN_IN_PREPARE_RPC_METHOD).sharedMachineAccess).toBe('use');
+    for (const method of [AGENT_SIGN_IN_PREPARE_RPC_METHOD, RPC_METHODS.DAEMON_TERMINAL_ENSURE, RPC_METHODS.DAEMON_TERMINAL_CLOSE]) {
+      expect(resolve(method, binding)).toBe(binding.actionId);
+      expect(resolve(method, binding, { machineId: 'machine', installationId: 'other' })).not.toBe(binding.actionId);
+    }
+    const cancel = { ...binding, actionId: 'machines.agents.signIn.cancel' };
+    expect(resolve(CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, binding)).toBe(binding.actionId);
+    expect(resolve(CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD, binding)).toBeNull();
+    expect(resolve(CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, cancel)).toBeNull();
+    expect(resolve(RPC_METHODS.DAEMON_TERMINAL_LIST, cancel)).toBe(cancel.actionId);
+    expect(resolve(RPC_METHODS.DAEMON_TERMINAL_CLOSE, cancel)).toBe(cancel.actionId);
+    expect(resolve(RPC_METHODS.DAEMON_TERMINAL_ENSURE, cancel)).not.toBe(cancel.actionId);
+    expect(resolve(RPC_METHODS.DAEMON_TERMINAL_INPUT, binding)).not.toBe(binding.actionId);
+    const restart = { ...binding, actionId: 'machines.agents.signIn.restart' };
+    expect(resolve(CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, restart)).toBeNull();
+    for (const method of [AGENT_SIGN_IN_PREPARE_RPC_METHOD, RPC_METHODS.DAEMON_TERMINAL_LIST,
+      RPC_METHODS.DAEMON_TERMINAL_CLOSE, RPC_METHODS.DAEMON_TERMINAL_ENSURE]) {
+      expect(resolve(method, restart)).toBe(restart.actionId);
+    }
+    expect(resolve(AGENT_SIGN_IN_PREPARE_RPC_METHOD, { ...binding, target: { kind: 'machine', machineId: 'other' } })).toBeNull();
+  });
+
+  it('limits a protected setup decision to its repository inspection RPC', async () => {
+    const { resolveMachineRpcExternalActionEffectV1: resolve } = await import('./routePolicyV1');
+    const { PROJECT_DEFINITION_ACTION_RPC_METHODS_V1: methods } = await import('../../../../actions/projectDefinitionActionIdsV1.js');
+    const binding = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'setup-root', binding: {
+      accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
+      serverIdentityId: 'home', machineId: 'machine', installationId: 'installation', actionId: 'projects.setup.set',
+      requestId: 'accept', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
+    } }).binding;
+    expect(resolve(methods['projects.inspect'], binding)).toBe('projects.inspect');
+    expect(resolve(methods['projects.manifest.update'], binding)).toBeNull();
+  });
+  it.each(['execution.run.start', 'execution.run.ensure', 'execution.run.ensure_or_start'] as const)(
+    'retains %s only for passive preflight on its installed Machine', async actionId => {
+      const { resolveMachineRpcExternalActionEffectV1: resolve } = await import('./routePolicyV1');
+      const binding = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'run-root', binding: {
+        accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
+        serverIdentityId: 'home', machineId: 'machine', installationId: 'installation', actionId,
+        requestId: 'start', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
+      } }).binding;
+      expect(resolve(RPC_METHODS.CAPABILITIES_DESCRIBE, binding,
+        { machineId: 'machine', installationId: 'installation' })).toBe(actionId);
+      expect(resolve(RPC_METHODS.CAPABILITIES_DESCRIBE)).toBeNull();
+      expect(resolve(RPC_METHODS.CAPABILITIES_DESCRIBE, binding,
+        { machineId: 'other', installationId: 'installation' })).toBeNull();
+      expect(resolve(RPC_METHODS.CAPABILITIES_DESCRIBE, binding,
+        { machineId: 'machine', installationId: 'other' })).toBeNull();
+      expect(resolve(RPC_METHODS.CAPABILITIES_DETECT, binding)).not.toBe(actionId);
+    });
+  it('retains the exact model-list requester on selected-account catalog discovery', async () => {
+    const { resolveMachineRpcExternalActionEffectV1: resolve } = await import('./routePolicyV1');
+    const binding = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'models-root', binding: {
+      accountId: 'member', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
+      serverIdentityId: 'home', machineId: 'machine', installationId: 'installation',
+      actionId: 'agents.models.list', requestId: 'models', requestEnvelopeDigest: 'a'.repeat(43),
+      target: { kind: 'machine', machineId: 'machine' },
+    } }).binding;
+    const method = RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION;
+    expect(resolve(method, binding)).toBe('agents.models.list');
+    expect(resolve(method)).toBeNull();
+    expect(resolve(method, { ...binding, actionId: 'agents.config_options.list' })).toBeNull();
+    expect(resolve(method, { ...binding, target: { kind: 'machine', machineId: 'other' } })).toBeNull();
+    expect(resolve(method, binding, { machineId: 'machine', installationId: 'other' })).toBeNull();
+  });
+  it('spends only the exact fresh-spawn root on its private directory preflight', async () => {
+    const { resolveMachineRpcExternalActionEffectV1: resolve } = await import('./routePolicyV1');
+    const binding = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'spawn-root', binding: {
+      accountId: 'member', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
+      serverIdentityId: 'home', machineId: 'machine', installationId: 'installation',
+      actionId: 'session.spawn_new', requestId: 'start', requestEnvelopeDigest: 'a'.repeat(43),
+      target: { kind: 'machine', machineId: 'machine' },
+    } }).binding;
+    const method = RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT;
+    expect(resolve(method, binding)).toBe('session.spawn_new');
+    expect(resolve(method)).toBeNull();
+    expect(resolve(method, { ...binding, actionId: 'session.open' })).toBeNull();
+    expect(resolve(method, { ...binding, target: { kind: 'machine', machineId: 'other' } })).toBeNull();
+    expect(resolve(method, binding, { machineId: 'machine', installationId: 'other' })).toBeNull();
+    expect(resolve(RPC_METHODS.DAEMON_SESSION_CREATION_PREPARE, binding)).toBeNull();
+    expect(resolve(RPC_METHODS.SPAWN_HAPPY_SESSION, binding)).toBeNull();
+  });
+  it('spends the admitted capability-refresh Action on its native detection effect', async () => {
+    const { resolveMachineRpcExternalActionEffectV1, resolveMachineRpcRoutePolicy } = await import('./routePolicyV1');
+    const binding = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'refresh-root', binding: {
+      accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
+      serverIdentityId: 'home', machineId: 'machine', installationId: 'installation',
+      actionId: MACHINE_CAPABILITIES_DETECT_ACTION_ID, requestId: 'refresh', requestEnvelopeDigest: 'a'.repeat(43),
+      target: { kind: 'machine', machineId: 'machine' },
+    } }).binding;
+    expect(resolveMachineRpcExternalActionEffectV1(RPC_METHODS.CAPABILITIES_DETECT, binding)).toBe(binding.actionId);
+    expect(resolveMachineRpcRoutePolicy(RPC_METHODS.CAPABILITIES_DETECT)).toMatchObject({
+      actionSpecId: MACHINE_CAPABILITIES_DETECT_ACTION_ID, rpcClassification: 'action_spec_bound',
+      sharedMachineAccess: 'use', requesterExecutionIsolationRequired: true,
+    });
+    expect(getActionSpec(MACHINE_CAPABILITIES_DETECT_ACTION_ID).sideEffectClass).toBe('read');
+    expect(isReadOnlyMachineRpcMethod(RPC_METHODS.CAPABILITIES_DETECT)).toBe(true);
+  });
+  it('requires the custodian Account and a native Session origin for Copy readiness detection', async () => {
+    const { resolveMachineRpcExternalActionEffectV1: resolve } = await import('./routePolicyV1');
+    const { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } = await import('../../../../bots/templates/botTemplateActionIdsV1.js');
+    const target = { machineId: 'machine', installationId: 'installation' };
+    const binding = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'copy-root', binding: {
+      ...target, accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
+      serverIdentityId: 'home', actionId: BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, requestId: 'copy',
+      requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: target.machineId },
+      sessionActionSource: target,
+      sessionActionOrigin: { v: 1, requestId: 'copy', caller: { kind: 'session', sessionId: 'session', starterDepth: 1, turnDepth: 2 },
+        sourceTurnId: 'turn', callerPermissionMode: 'default',
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' } },
+    } }).binding;
+    const method = RPC_METHODS.CAPABILITIES_DETECT;
+    expect(resolve(method, binding, target)).toBe(BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1);
+    expect(resolve(method, { ...binding, accountId: 'team-member' }, target)).toBeNull();
+    // Home refuses this effect under a Copy root because it requires a separate Action.
+    expect(resolve(method, { ...binding, sessionActionOrigin: undefined }, target)).toBe(MACHINE_CAPABILITIES_DETECT_ACTION_ID);
+  });
+  it('keeps held Agent terminal attachment on the authenticated Session-owner route', async () => {
+    const { resolveMachineRpcRoutePolicy } = await import('./routePolicyV1');
+    for (const method of [SESSION_RPC_METHODS.SESSION_AGENT_TERMINAL_OPEN,
+      SESSION_RPC_METHODS.SESSION_AGENT_TERMINAL_READ, SESSION_RPC_METHODS.SESSION_AGENT_TERMINAL_INPUT,
+      SESSION_RPC_METHODS.SESSION_AGENT_TERMINAL_DETACH]) {
+      expect(resolveSocketRpcSessionAuthorization(method)).toMatchObject({ authority: 'sessionOwner', routeToSessionOwnerDaemon: true });
+      const policy = resolveMachineRpcRoutePolicy(method);
+      expect(policy).toMatchObject({ routeClass: 'server_required', serverRequiredReason: 'auth',
+        sharedMachineAccess: 'custodian_only', scope: { accountRequired: true, machineRequired: true, serverRequired: true } });
+      expect(policy.ephemeralRunnerAuthority).toBeUndefined();
+    }
+  });
+
+  it('preserves declared methods and effective access through declaration consolidation', async () => {
+    const { MACHINE_RPC_ROUTE_POLICIES, resolveMachineRpcRoutePolicy } = await import('./routePolicyV1');
+    // Captured from the public table before removing access overlays, including
+    // duplicate rows and their order; independent of the rewritten declarations.
+    // Includes later reviewed declarations: install Use, managed rollout/resize,
+    // Project definitions, legacy Sync Manage and private managed-service custody.
+    expect(MACHINE_RPC_ROUTE_POLICIES.map(({ method, sharedMachineAccess }) => [method, sharedMachineAccess]))
+      .toEqual(beforeEffectiveAccess);
+    expect(resolveMachineRpcRoutePolicy('unknown.method')).toMatchObject({
+      routeClass: 'server_required', sharedMachineAccess: 'custodian_only', serverRequiredReason: 'unclassified',
+    });
+  });
+
+  it.each([CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD])(
+    'explicitly classifies custodian Account connected-account access for %s', async method => {
+      const { MACHINE_RPC_ROUTE_POLICIES, resolveMachineRpcRoutePolicy } = await import('./routePolicyV1');
+      expect(MACHINE_RPC_ROUTE_POLICIES.some(policy => policy.method === method)).toBe(true);
+      expect(resolveMachineRpcRoutePolicy(method)).toMatchObject({
+        routeClass: 'server_required', sharedMachineAccess: 'custodian_only', serverRequiredReason: 'auth',
+      });
+    },
+  );
+  it('keeps isolation Preview and Set as distinct signed effects', async () => {
+    const { resolveMachineRpcExternalActionEffectV1: resolve } = await import('./routePolicyV1');
+    const binding = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'set-proof', binding: {
+      accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
+      serverIdentityId: 'home', machineId: 'guest', installationId: 'guest-installation',
+      actionId: 'machines.agentIsolation.set', requestId: 'first-set', requestEnvelopeDigest: 'a'.repeat(43),
+      target: { kind: 'machine', machineId: 'guest' },
+    } }).binding;
+    expect(resolve('machines.agentIsolation.preview', binding)).toBe('machines.agentIsolation.preview');
+    expect(resolve('machines.agentIsolation.preview')).toBe('machines.agentIsolation.preview');
+    expect(resolve('machines.agentIsolation.set', { ...binding, actionId: 'machines.agentIsolation.preview' }))
+      .toBe('machines.agentIsolation.set'); // Caller still must match the returned effect to its signed binding.
+  });
+  it('admits Workflow Start only through its server-required requester execution policy', async () => {
+    const { resolveMachineRpcRoutePolicy: resolve } = await import('./routePolicyV1');
+    expect(resolve('workflow.run.start')).toMatchObject({ routeClass: 'server_required',
+      serverRequiredReason: 'auth', sharedMachineAccess: 'use', rpcClassification: 'action_spec_bound',
+      actionSpecId: 'workflow.run.start', requesterExecutionIsolationRequired: true,
+      scope: { accountRequired: true, machineRequired: true, serverRequired: true } });
+    for (const method of ['not.registered', RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE]) {
+      expect(resolve(method)).toMatchObject({ sharedMachineAccess: 'custodian_only' });
+    }
+  });
+
+  it('admits requester-owned Sync controls while preserving isolation and separate raw target custody', async () => {
+    const { resolveMachineRpcRoutePolicy: resolve } = await import('./routePolicyV1');
+    for (const method of [RPC_METHODS.DAEMON_WORKSPACE_SYNC_GET, RPC_METHODS.DAEMON_WORKSPACE_SYNC_LIST,
+      RPC_METHODS.DAEMON_WORKSPACE_SYNC_WATCH, RPC_METHODS.DAEMON_WORKSPACE_SYNC_FLUSH,
+      RPC_METHODS.DAEMON_WORKSPACE_SYNC_PAUSE, RPC_METHODS.DAEMON_WORKSPACE_SYNC_RESUME,
+      RPC_METHODS.DAEMON_WORKSPACE_SYNC_TERMINATE, RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATE,
+      RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATION_OBSERVE, RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICTS_LIST,
+      RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIPS_LIST, RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_INSPECT,
+      RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_RESOLVE, RPC_METHODS.DAEMON_WORKSPACE_SYNC_FILE_READ]) {
+      expect(resolve(method), method).toMatchObject({ sharedMachineAccess: 'use',
+        requesterExecutionIsolationRequired: true, routeClass: 'server_required' });
+    }
+    expect(resolve(RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_CONFLICT_RECOVER)).toMatchObject({
+      sharedMachineAccess: 'use', requesterExecutionIsolationRequired: true, routeClass: 'server_required',
+    });
+    expect(resolve(RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT)).toMatchObject({
+      sharedMachineAccess: 'manage', routeClass: 'server_required',
+    });
+    for (const method of [RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_CONFLICT_STAGE,
+      RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_CONFLICT_APPLY, RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_CONFLICT_STAGE_DISCARD,
+      RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE, RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE]) {
+      expect(resolve(method).sharedMachineAccess).toBe('custodian_only');
+    }
+  });
+  it('retains the exact Sync write Action root for create and observe without accepting another Action', async () => {
+    const { resolveMachineRpcExternalActionEffectV1: resolve } = await import('./routePolicyV1');
+    const binding = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'sync-write-root', binding: {
+      accountId: 'requester', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
+      serverIdentityId: 'home', machineId: 'guest', installationId: 'guest-installation',
+      actionId: 'workspace.sync.relationship.create', requestId: 'sync-create', requestEnvelopeDigest: 'a'.repeat(43),
+      target: { kind: 'machine', machineId: 'guest' },
+    } }).binding;
+    for (const method of [RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATE,
+      RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATION_OBSERVE]) {
+      for (const actionId of ACTION_IDS.filter(isWorkspaceSyncRelationshipWriteActionId)) {
+        expect(resolve(method, { ...binding, actionId })).toBe(actionId);
+      }
+      expect(resolve(method, { ...binding, actionId: 'machines.terminal.open' })).toBeNull();
+      expect(resolve(method, { ...binding, target: { kind: 'machine', machineId: 'another-machine' } })).toBeNull();
+      expect(resolve(method)).toBeNull();
+    }
+  });
+  it('maps workspace.sync.conflict.resolve to DAEMON_WORKSPACE_SYNC_CONFLICT_RESOLVE only for its exact target machine', async () => {
+    const { resolveMachineRpcExternalActionEffectV1: resolve } = await import('./routePolicyV1');
+    const binding = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'sync-conflict-resolve-root', binding: {
+      accountId: 'requester', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
+      serverIdentityId: 'home', machineId: 'controller-machine', installationId: 'controller-installation',
+      actionId: 'workspace.sync.conflict.resolve', requestId: 'sync-conflict-resolve', requestEnvelopeDigest: 'a'.repeat(43),
+      target: { kind: 'machine', machineId: 'controller-machine' },
+    } }).binding;
+    const selected = { machineId: 'controller-machine', installationId: 'controller-installation' };
+    expect(resolve(RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_RESOLVE, binding)).toBe('workspace.sync.conflict.resolve');
+    expect(resolve(RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_RESOLVE, binding, selected)).toBe('workspace.sync.conflict.resolve');
+    expect(resolve(RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_RESOLVE, { ...binding, actionId: 'workspace.sync.relationship.create' })).toBeNull();
+    expect(resolve(RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_RESOLVE, { ...binding, actionId: 'machines.terminal.open' })).toBeNull();
+    expect(resolve(RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_RESOLVE, { ...binding, target: { kind: 'machine', machineId: 'other-machine' } })).toBeNull();
+    expect(resolve(RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_RESOLVE, binding, { ...selected, machineId: 'other-machine' })).toBeNull();
+    expect(resolve(RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_RESOLVE, binding, { ...selected, installationId: 'other-installation' })).toBeNull();
+    expect(resolve(RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_RESOLVE)).toBeNull();
+  });
+  it.each(['machines.agents.list', 'review.engines.list'])('spends the exact %s inventory root on both inventory observation phases', async actionId => {
+    const { resolveMachineRpcExternalActionEffectV1: resolve } = await import('./routePolicyV1');
+    const binding = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'inventory-root', binding: {
+      accountId: 'requester', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
+      serverIdentityId: 'home', machineId: 'guest', installationId: 'guest-installation',
+      actionId, requestId: 'inventory', requestEnvelopeDigest: 'a'.repeat(43),
+      target: { kind: 'machine', machineId: 'guest' },
+    } }).binding;
+    const selected = { machineId: 'guest', installationId: 'guest-installation' };
+    for (const method of [RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE,
+      RPC_METHODS.CAPABILITIES_DETECT]) {
+      expect(resolve(method, binding, selected)).toBe(actionId);
+      expect(resolve(method, { ...binding, accountId: 'owner' }, selected)).toBe(actionId);
+      // A native detection call has its own Action identity. The inventory
+      // composite above retains its exact root; unrelated roots cannot match it.
+      const nativeEffect = method === RPC_METHODS.CAPABILITIES_DETECT ? MACHINE_CAPABILITIES_DETECT_ACTION_ID : null;
+      expect(resolve(method)).toBe(nativeEffect);
+      expect(resolve(method, { ...binding, actionId: 'machines.agents.install' }, selected)).toBe(nativeEffect);
+      expect(resolve(method, { ...binding, target: { kind: 'machine', machineId: 'foreign' } }, selected)).toBeNull();
+      expect(resolve(method, binding, { ...selected, machineId: 'foreign' })).toBeNull();
+      expect(resolve(method, binding, { ...selected, installationId: 'replacement' })).toBeNull();
+    }
+    expect(resolve(RPC_METHODS.CAPABILITIES_INVOKE, binding, selected)).toBeNull();
+  });
+  it('admits personal desktop controls with Use while retaining Manage for the host desktop', async () => {
+    const { resolveMachineRpcRoutePolicy } = await import('./routePolicyV1');
+    expect(resolveMachineRpcRoutePolicy('daemon.computer.personal.actions.execute')).toMatchObject({
+      sharedMachineAccess: 'use', requesterExecutionIsolationRequired: true, rpcClassification: 'internal_only',
+    });
+    expect(resolveMachineRpcRoutePolicy('daemon.machines.liveStream.source.admit')).toMatchObject({
+      sharedMachineAccess: 'use', requesterExecutionIsolationRequired: true, rpcClassification: 'internal_only',
+    });
+    expect(resolveMachineRpcRoutePolicy(RPC_METHODS.DAEMON_MACHINE_LIVE_STREAM_PERSONAL_RELAY_START)).toMatchObject({
+      sharedMachineAccess: 'use', requesterExecutionIsolationRequired: true, rpcClassification: 'internal_only',
+    });
+    expect(resolveMachineRpcRoutePolicy(RPC_METHODS.DAEMON_LIVE_STREAM_RELAY_START)).toMatchObject({ sharedMachineAccess: 'manage' });
+    expect(resolveMachineRpcRoutePolicy(RPC_METHODS.DAEMON_COMPUTER_ACTION_EXECUTE)).toMatchObject({ sharedMachineAccess: 'manage' });
+  });
+  it('admits private native vault operations only with Machine Manage authority', async () => {
+    const { resolveMachineRpcRoutePolicy, validateMachineRpcGrantAllowedMethods } = await import('./routePolicyV1');
+    expect(validateMachineRpcGrantAllowedMethods([RPC_METHODS.DAEMON_SECRET_SOURCE_INVOKE])).toEqual({ ok: true });
+    expect(resolveMachineRpcGovernance(RPC_METHODS.DAEMON_SECRET_SOURCE_INVOKE)).toEqual({ rpcClassification: 'internal_only' });
+    expect(resolveMachineRpcRoutePolicy(RPC_METHODS.DAEMON_SECRET_SOURCE_INVOKE)).toMatchObject({
+      routeClass: 'direct_ephemeral', sharedMachineAccess: 'manage',
+      scope: { accountRequired: true, machineRequired: true, serverRequired: false },
+    });
+  });
   it('routes revision file reads through the server under their SCM Action', async () => {
     const protocol = await importRpcPolicy();
     if ('importError' in protocol) throw protocol.importError;
@@ -58,6 +392,26 @@ describe('MachineRpcRoutePolicyV1', () => {
         rpcClassification: 'internal_only', scope: { accountRequired: true, machineRequired: true, serverRequired: true } });
     }
   });
+  it('spends install status and cancellation only on their exact admitted Machine root', async () => {
+    const { resolveMachineRpcExternalActionEffectV1: resolve } = await import('./routePolicyV1');
+    const binding = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-job', binding: {
+      accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
+      serverIdentityId: 'home', machineId: 'machine', installationId: 'installation',
+      actionId: 'machines.agents.install.status', requestId: 'status', requestEnvelopeDigest: 'a'.repeat(43),
+      target: { kind: 'machine', machineId: 'machine' },
+    } }).binding;
+    for (const [method, actionId] of [
+      [RPC_METHODS.DAEMON_AGENTS_INSTALL_READ, 'machines.agents.install.status'],
+      [RPC_METHODS.DAEMON_AGENTS_INSTALL_CANCEL, 'machines.agents.install.cancel'],
+    ] as const) {
+      const root = { ...binding, actionId };
+      expect(resolve(method, root)).toBe(actionId);
+      expect(resolve(method)).toBeNull();
+      expect(resolve(method, { ...root, actionId: 'machines.agents.install' })).toBeNull();
+      expect(resolve(method, { ...root, target: { kind: 'machine', machineId: 'other-machine' } })).toBeNull();
+      expect(resolve(method, root, { machineId: 'machine', installationId: 'replaced' })).toBeNull();
+    }
+  });
   it('spends only an exact Found root on the existing download transport', async () => {
     const { resolveMachineRpcExternalActionEffectV1 } = await import('./routePolicyV1');
     for (const actionId of ['skills.found.read', 'skills.found.adopt'] as const) {
@@ -78,7 +432,7 @@ describe('MachineRpcRoutePolicyV1', () => {
         expect(resolveMachineRpcExternalActionEffectV1(method, { ...binding, actionId: 'skills.list' })).toBeNull();
         expect(resolveMachineRpcExternalActionEffectV1(method, { ...binding, target: { kind: 'machine', machineId: 'another' } })).toBeNull();
       }
-      expect(resolveMachineRpcExternalActionEffectV1(RPC_METHODS.DAEMON_PROMPT_ASSETS_UPLOAD_INIT, binding)).toBeNull();
+      expect(resolveMachineRpcExternalActionEffectV1(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT, binding)).toBeNull();
       expect(resolveMachineRpcExternalActionEffectV1(RPC_METHODS.DAEMON_REGISTRIES_DOWNLOAD_INIT, binding)).toBeNull();
     }
   });
@@ -112,7 +466,7 @@ describe('MachineRpcRoutePolicyV1', () => {
       expect(resolveMachineRpcGovernance(method)).toEqual({ rpcClassification: 'action_spec_bound', actionSpecId: actionId });
       expect(resolveMachineRpcRoutePolicy(method)).toMatchObject({ routeClass: 'server_required',
         serverRequiredReason: 'destructive_or_recovery_mutation', rpcClassification: 'action_spec_bound',
-        actionSpecId: actionId, sharedMachineAccess: 'custodian_only', commandReceiptRequired: false });
+        actionSpecId: actionId, sharedMachineAccess: 'manage' });
       expect(resolveMachineRpcExternalActionEffectV1(method)).toBe(actionId);
     }
   });
@@ -155,7 +509,7 @@ describe('MachineRpcRoutePolicyV1', () => {
     const method = RPC_METHODS.DAEMON_SESSION_GOAL_SET_V2;
     expect(resolveMachineRpcGovernance(method)).toEqual({ rpcClassification: 'action_spec_bound', actionSpecId: 'session.goal.set' });
     expect(resolveMachineRpcRoutePolicy(method)).toMatchObject({ routeClass: 'server_required',
-      serverRequiredReason: 'durable_session_write', commandReceiptRequired: false });
+      serverRequiredReason: 'durable_session_write' });
     expect(resolveMachineRpcExternalActionEffectV1(method)).toBe('session.goal.set');
   });
   it('binds committed-copy review to the public read without granting shared Machine access or removal', async () => {
@@ -164,11 +518,11 @@ describe('MachineRpcRoutePolicyV1', () => {
     expect(resolveMachineRpcGovernance(method)).toEqual({ rpcClassification: 'action_spec_bound',
       actionSpecId: 'projects.worker.copy.inspect' });
     expect(resolveMachineRpcRoutePolicy(method)).toMatchObject({ routeClass: 'server_required',
-      sharedMachineAccess: 'custodian_only', commandReceiptRequired: false });
+      sharedMachineAccess: 'custodian_only' });
     expect(resolveMachineRpcExternalActionEffectV1(method)).toBe('projects.worker.copy.inspect');
     expect(resolveMachineRpcExternalActionEffectV1(RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_REMOVE)).toBeNull();
   });
-  it('restricts handoff preflight authority to read-only methods on its exact admitted peers', async () => {
+  it('restricts handoff preflight authority to its read-only checks and the TARGET workspace capture on its exact admitted peers', async () => {
     const { resolveMachineRpcRoutePolicy, resolveMachineRpcExternalActionEffectV1 } = await import('./routePolicyV1');
     const binding = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued-preflight', binding: {
       accountId: 'requester', principalId: 'requester', credentialId: '11111111-1111-4111-8111-111111111111',
@@ -182,7 +536,9 @@ describe('MachineRpcRoutePolicyV1', () => {
     } }).binding;
     const check = RPC_METHODS.DAEMON_SESSION_HANDOFF_EXISTING_STATE_CHECK_V3;
     const capability = RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET;
-    for (const method of [check, capability]) {
+    // The workspace capture is the family's one effectful phase, admitted on the TARGET only.
+    const capture = RPC_METHODS.DAEMON_SESSION_HANDOFF_WORKSPACE_CAPTURE_V3;
+    for (const method of [check, capability, capture]) {
       expect(resolveMachineRpcRoutePolicy(method)).toMatchObject({ routeClass: 'server_required',
         rpcClassification: 'internal_only', sharedMachineAccess: 'use' });
       expect(resolveMachineRpcExternalActionEffectV1(method, binding)).toBe('session.handoff');
@@ -194,6 +550,7 @@ describe('MachineRpcRoutePolicyV1', () => {
       target: { kind: 'machine' as const, machineId: 'source' } };
     expect(resolveMachineRpcExternalActionEffectV1(capability, source)).toBe('session.handoff');
     expect(resolveMachineRpcExternalActionEffectV1(check, source)).toBeNull();
+    expect(resolveMachineRpcExternalActionEffectV1(capture, source)).toBeNull();
     for (const method of [RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3,
       RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_V3, RPC_METHODS.DAEMON_SESSION_HANDOFF_COMMIT_V3,
       RPC_METHODS.SPAWN_HAPPY_SESSION]) {
@@ -223,8 +580,8 @@ describe('MachineRpcRoutePolicyV1', () => {
     expect(resolveMachineRpcRoutePolicy(CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD)).toMatchObject({
       routeClass: 'server_required', serverRequiredReason: 'auth',
       rpcClassification: 'action_spec_bound', actionSpecId: 'connectedServices.pools.selection.get',
-      sharedMachineAccess: 'custodian_only', commandReceiptRequired: false,
-      scope: { accountRequired: true, machineRequired: true, serverRequired: true, sessionRequired: false },
+      sharedMachineAccess: 'custodian_only',
+      scope: { accountRequired: true, machineRequired: true, serverRequired: true },
     });
     expect(resolveMachineRpcExternalActionEffectV1(CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD)).toBe('connectedServices.pools.selection.get');
   });
@@ -243,7 +600,10 @@ describe('MachineRpcRoutePolicyV1', () => {
     for (const method of [RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT,
       RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE, RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE]) {
       expect(resolveMachineRpcExternalActionEffectV1(method, binding)).toBe('session.handoff.prepare_target');
-      expect(resolveMachineRpcRoutePolicy(method).sharedMachineAccess).toBe('custodian_only');
+      // Machine Manage covers inspection of the selected destination (owner ruling 2026-10-31).
+      // Bootstrap continuations retain their private custody.
+      expect(resolveMachineRpcRoutePolicy(method).sharedMachineAccess).toBe(
+        method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT ? 'manage' : 'custodian_only');
       expect(resolveMachineRpcExternalActionEffectV1(method)).toBeNull();
       expect(resolveMachineRpcExternalActionEffectV1(method, { ...binding, handoffContinuation: undefined })).toBeNull();
       expect(resolveMachineRpcExternalActionEffectV1(method, { ...binding, machineId: 'foreign-target' })).toBeNull();
@@ -251,6 +611,43 @@ describe('MachineRpcRoutePolicyV1', () => {
       expect(resolveMachineRpcExternalActionEffectV1(method, { ...binding, actionId: 'session.handoff.commit' })).toBeNull();
     }
     expect(resolveMachineRpcExternalActionEffectV1(RPC_METHODS.DAEMON_WORKSPACE_SYNC_HANDOFF_SOURCE_PHASE, binding)).toBeNull();
+  });
+
+  it('projects Home-minted session.handoff source roots onto target bootstrap prepare/release while keeping replacement preflight continuation-only and raw RPCs custodian_only', async () => {
+    const { resolveMachineRpcExternalActionEffectV1, resolveMachineRpcRoutePolicy } = await import('./routePolicyV1');
+    const sourceRoot = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued-handoff-root', binding: {
+      accountId: 'requester', authentication: { kind: 'account', tokenEpoch: 1 },
+      serverIdentityId: `srv_${'a'.repeat(32)}`,
+      machineId: 'original-source', installationId: 'source-installation', custodianAccountId: 'requester',
+      actionId: 'session.handoff', requestId: 'original-request', requestEnvelopeDigest: 'a'.repeat(43),
+      target: { kind: 'machine', machineId: 'original-source' },
+      handoffAdmission: { sessionId: 'moved-session', sourceMachineId: 'original-source', targetMachineId: 'shared-target-child',
+        sourceInstallationId: 'source-installation', targetInstallationId: 'target-installation' },
+    } }).binding;
+    const selectedTarget = { machineId: 'shared-target-child', installationId: 'target-installation' };
+    for (const method of [RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE,
+      RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE]) {
+      expect(resolveMachineRpcRoutePolicy(method).sharedMachineAccess).toBe('custodian_only');
+      expect(resolveMachineRpcExternalActionEffectV1(method)).toBeNull();
+      expect(resolveMachineRpcExternalActionEffectV1(method, sourceRoot, selectedTarget)).toBe('session.handoff.prepare_target');
+      expect(resolveMachineRpcExternalActionEffectV1(method, sourceRoot)).toBeNull();
+      expect(resolveMachineRpcExternalActionEffectV1(method, sourceRoot, { ...selectedTarget, machineId: 'foreign-target' })).toBeNull();
+      expect(resolveMachineRpcExternalActionEffectV1(method, sourceRoot, { ...selectedTarget, installationId: 'wrong-target-installation' })).toBeNull();
+      expect(resolveMachineRpcExternalActionEffectV1(method, { ...sourceRoot, handoffAdmission: undefined }, selectedTarget)).toBeNull();
+      expect(resolveMachineRpcExternalActionEffectV1(method, { ...sourceRoot, machineId: 'foreign-source' }, selectedTarget)).toBeNull();
+      expect(resolveMachineRpcExternalActionEffectV1(method, { ...sourceRoot, installationId: 'wrong-source-installation' }, selectedTarget)).toBeNull();
+      expect(resolveMachineRpcExternalActionEffectV1(method, {
+        ...sourceRoot,
+        handoffContinuation: { rootRequestId: 'original-request', rootRequestEnvelopeDigest: 'a'.repeat(43), handoffId: 'accepted-handoff' },
+      }, selectedTarget)).toBeNull();
+      expect(resolveMachineRpcExternalActionEffectV1(method, {
+        ...sourceRoot,
+        handoffPreflight: { rootRequestId: 'original-request', rootRequestEnvelopeDigest: 'a'.repeat(43) },
+      }, selectedTarget)).toBeNull();
+    }
+    expect(resolveMachineRpcExternalActionEffectV1(
+      RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT, sourceRoot, selectedTarget,
+    )).toBeNull();
   });
 
   it('maps native approved replay only to the exact fresh reviewer decision root', async () => {
@@ -273,6 +670,25 @@ describe('MachineRpcRoutePolicyV1', () => {
       expect(resolve(method, unsafe)).toBeNull();
     }
   });
+  it('admits terminal withdrawal roots without granting approval or changing their requester', async () => {
+    const { resolveMachineRpcExternalActionEffectV1: resolve } = await import('./routePolicyV1');
+    const binding = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'withdraw-root', binding: {
+      accountId: 'requester', custodianAccountId: 'custodian', authentication: { kind: 'terminal', tokenEpoch: 1 },
+      serverIdentityId: 'home', machineId: 'machine', installationId: 'installation',
+      actionId: 'approval.request.decide', requestId: 'withdraw', requestEnvelopeDigest: 'a'.repeat(43),
+      target: { kind: 'machine', machineId: 'machine' },
+    } }).binding;
+    const method = RPC_METHODS.APPROVAL_REQUEST_DECIDE;
+    for (const decision of ['reject', 'cancel'] as const) {
+      const withdrawal = { ...binding, approvalDecisionAdmission: { artifactId: 'own-pending', decision } };
+      expect(resolve(method, withdrawal)).toBe('approval.request.decide');
+      expect(resolve(RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED, withdrawal)).toBeNull();
+      expect(resolve(method, { ...withdrawal, workflowActionOrigin: { runId: 'run', requestId: 'withdraw' } })).toBeNull();
+      expect(resolve(method, { ...withdrawal, target: { kind: 'machine', machineId: 'another-machine' } })).toBeNull();
+    }
+    expect(resolve(method, binding)).toBeNull();
+    expect(resolve(method, { ...binding, approvalDecisionAdmission: { artifactId: 'own-pending', decision: 'approve' } })).toBeNull();
+  });
   it('maps private handoff resume and custody observation only with the captured target continuation', async () => {
     const protocol = await import('./routePolicyV1');
     const resolve = Reflect.get(protocol, 'resolveMachineRpcExternalActionEffectV1') as (
@@ -294,18 +710,18 @@ describe('MachineRpcRoutePolicyV1', () => {
     expect(resolve(RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE, binding)).toBeNull();
     expect(resolve(RPC_METHODS.DAEMON_SPAWN_SESSION_ABANDON, binding)).toBeNull();
   });
-  it('admits repository-address checks as the canonical read Action through shared Machine Use', async () => {
+  it.each(['scm.hostingRepository.resolveAddress', 'scm.repository.discover'] as const)('admits %s as the canonical read Action through shared Machine Use', async actionSpecId => {
     const protocol = await importRpcPolicy();
     if ('importError' in protocol) throw protocol.importError;
-    const method = getActionSpec('scm.hostingRepository.resolveAddress').bindings!.rpcMethod!;
+    const method = getActionSpec(actionSpecId).bindings!.rpcMethod!;
     expect(Object.values(RPC_METHODS)).toContain(method);
     expect(resolveMachineRpcGovernance(method)).toEqual({
-      rpcClassification: 'action_spec_bound', actionSpecId: 'scm.hostingRepository.resolveAddress',
+      rpcClassification: 'action_spec_bound', actionSpecId,
     });
     expect(protocol.resolveMachineRpcRoutePolicy(method)).toMatchObject({
       routeClass: 'server_required', serverRequiredReason: 'ambiguous', sharedMachineAccess: 'use',
-      rpcClassification: 'action_spec_bound', actionSpecId: 'scm.hostingRepository.resolveAddress',
-      scope: { accountRequired: true, machineRequired: true, sessionRequired: false, serverRequired: true },
+      rpcClassification: 'action_spec_bound', actionSpecId,
+      scope: { accountRequired: true, machineRequired: true, serverRequired: true },
     });
     expect(protocol.resolveEphemeralRunnerMachineRpcAuthority(method)).toBeNull();
   });
@@ -318,7 +734,7 @@ describe('MachineRpcRoutePolicyV1', () => {
         expect(protocol.resolveMachineRpcRoutePolicy(methods[key])).toMatchObject({
           routeClass: 'server_required', serverRequiredReason: 'auth', sharedMachineAccess: 'use',
           rpcClassification: 'action_spec_bound', actionSpecId,
-          scope: { accountRequired: true, machineRequired: true, sessionRequired: false, serverRequired: true },
+          scope: { accountRequired: true, machineRequired: true, serverRequired: true },
         });
         expect(protocol.resolveEphemeralRunnerMachineRpcAuthority(methods[key])).toBeNull();
       }
@@ -370,7 +786,7 @@ describe('MachineRpcRoutePolicyV1', () => {
     expect(protocol.resolveMachineRpcRoutePolicy(method)).toMatchObject({
       routeClass: 'server_required', serverRequiredReason: 'auth', rpcClassification: 'internal_only',
       sharedMachineAccess: 'use',
-      scope: { accountRequired: true, machineRequired: true, sessionRequired: false, serverRequired: true },
+      scope: { accountRequired: true, machineRequired: true, serverRequired: true },
     });
     expect(protocol.resolveEphemeralRunnerMachineRpcAuthority(method)).toBeNull();
   });
@@ -382,7 +798,7 @@ describe('MachineRpcRoutePolicyV1', () => {
       expect(protocol.resolveMachineRpcRoutePolicy(method)).toMatchObject({
         routeClass: 'server_required', serverRequiredReason: 'auth', rpcClassification: 'action_spec_bound',
         actionSpecId: 'projects.open', sharedMachineAccess: method === RPC_METHODS.PROJECTS_OPEN ? 'use' : 'custodian_only',
-        scope: { accountRequired: true, machineRequired: true, sessionRequired: false, serverRequired: true },
+        scope: { accountRequired: true, machineRequired: true, serverRequired: true },
       });
       expect(protocol.resolveEphemeralRunnerMachineRpcAuthority(method)).toBeNull();
     }
@@ -403,7 +819,7 @@ describe('MachineRpcRoutePolicyV1', () => {
     const protocol = await importRpcPolicy();
     if ('importError' in protocol) throw protocol.importError;
     for (const method of [RPC_METHODS.DAEMON_TERMINAL_ENSURE, RPC_METHODS.DAEMON_TERMINAL_LIST,
-      RPC_METHODS.DAEMON_TERMINAL_STREAM_READ, RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES,
+      RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES,
       RPC_METHODS.DAEMON_TERMINAL_STREAM_ACK, RPC_METHODS.DAEMON_TERMINAL_STREAM_INPUT,
       RPC_METHODS.DAEMON_TERMINAL_INPUT, RPC_METHODS.DAEMON_TERMINAL_RESIZE,
       RPC_METHODS.DAEMON_TERMINAL_CLOSE, RPC_METHODS.DAEMON_TERMINAL_RESTART]) {
@@ -416,14 +832,79 @@ describe('MachineRpcRoutePolicyV1', () => {
     expect(protocol.resolveMachineRpcRoutePolicy(RPC_METHODS.DAEMON_VOICE_CLIENT_RAW_CREDENTIAL_MATERIALIZE)).toMatchObject({ sharedMachineAccess: 'custodian_only' });
     expect(protocol.resolveMachineRpcRoutePolicy(RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE)).toMatchObject({ sharedMachineAccess: 'custodian_only' });
     expect(protocol.resolveMachineRpcRoutePolicy(RPC_METHODS.DAEMON_EXTERNAL_SESSIONS_CANDIDATES_LIST)).toMatchObject({ sharedMachineAccess: 'custodian_only' });
-    expect(protocol.resolveMachineRpcRoutePolicy(RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST)).toMatchObject({ sharedMachineAccess: 'custodian_only' });
-    expect(protocol.resolveMachineRpcRoutePolicy(RPC_METHODS.DAEMON_WORKSPACE_SYNC_GET)).toMatchObject({ sharedMachineAccess: 'custodian_only' });
+    expect(protocol.resolveMachineRpcRoutePolicy(RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST)).toMatchObject({ sharedMachineAccess: 'use', actionSpecId: 'machines.runs.list' });
+    expect(protocol.resolveMachineRpcRoutePolicy(RPC_METHODS.DAEMON_WORKSPACE_SYNC_GET)).toMatchObject({ sharedMachineAccess: 'use' });
     expect(protocol.resolveMachineRpcRoutePolicy(RPC_METHODS.SPAWN_HAPPY_SESSION)).toMatchObject({ sharedMachineAccess: 'custodian_only' });
     expect(protocol.resolveMachineRpcRoutePolicy(RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE)).toMatchObject({ sharedMachineAccess: 'custodian_only' });
     expect(protocol.resolveMachineRpcRoutePolicy(RPC_METHODS.DAEMON_SESSION_CREATION_PREPARE)).toMatchObject({ sharedMachineAccess: 'custodian_only' });
     expect(protocol.resolveMachineRpcRoutePolicy(RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT)).toMatchObject({ sharedMachineAccess: 'use', routeClass: 'server_required', rpcClassification: 'internal_only' });
     expect(protocol.resolveMachineRpcRoutePolicy(RPC_METHODS.SESSION_FORK_PROVIDER_SAFE)).toMatchObject({ sharedMachineAccess: 'custodian_only' });
     expect(protocol.resolveMachineRpcRoutePolicy('not.registered')).toMatchObject({ sharedMachineAccess: 'custodian_only' });
+  });
+  it('requires Manage for Machine execution and control without upgrading Project execution or private Account access', async () => {
+    const { resolveMachineRpcRoutePolicy } = await import('./routePolicyV1');
+    for (const method of [RPC_METHODS.BASH, 'machines.command.run', RPC_METHODS.MACHINES_SERVICE_EXEC, RPC_METHODS.MACHINES_SERVICE_CONTROL,
+      RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_EXECUTE, RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_TERMINATE_DETECTED,
+      RPC_METHODS.MACHINES_REBOOT, RPC_METHODS.MACHINE_ADMIN_ACCESS_SET, RPC_METHODS.MACHINES_REACHABILITY_CONFIGURE,
+      RPC_METHODS.MACHINES_GUARD_ACTIVITY_UNDO, RPC_METHODS.MACHINES_GUARD_SESSION_CEILING_SET,
+      RPC_METHODS.MACHINES_RESOURCES_POLICY_SET, 'machines.setup.plan', 'machines.setup.apply', 'machines.setup.remove',
+      RPC_METHODS.DAEMON_COMPUTER_ACTION_EXECUTE]) {
+      expect(resolveMachineRpcRoutePolicy(method), method).toMatchObject({ sharedMachineAccess: 'manage' });
+    }
+    for (const method of [RPC_METHODS.DAEMON_PROJECTS_SCRIPT_RUN, RPC_METHODS.DAEMON_PROJECTS_COMPUTE_EXEC,
+      RPC_METHODS.DAEMON_TERMINAL_ENSURE,
+      RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_OPEN_PREVIEW, RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_FORGET,
+      RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_COPY_URL]) {
+      expect(resolveMachineRpcRoutePolicy(method), method).toMatchObject({ sharedMachineAccess: 'use' });
+    }
+    for (const method of [RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE]) {
+      expect(resolveMachineRpcRoutePolicy(method), method).toMatchObject({ sharedMachineAccess: 'custodian_only' });
+    }
+  });
+  it('admits requester-scoped Agent installation at Use while preserving internal Action routing', async () => {
+    const { resolveMachineRpcRoutePolicy } = await import('./routePolicyV1');
+    expect(resolveMachineRpcRoutePolicy(RPC_METHODS.DAEMON_AGENTS_INSTALL_START))
+      .toMatchObject({ sharedMachineAccess: 'use', rpcClassification: 'internal_only' });
+    expect(resolveMachineRpcRoutePolicy(RPC_METHODS.DAEMON_AGENTS_INSTALL_CANCEL))
+      .toMatchObject({ sharedMachineAccess: 'use', rpcClassification: 'internal_only' });
+    expect(resolveMachineRpcRoutePolicy(RPC_METHODS.CAPABILITIES_INVOKE)).toMatchObject({ sharedMachineAccess: 'use' });
+    for (const actionId of ['machines.agents.install', 'machines.agents.uninstall'] as const) {
+      expect(getActionSpec(actionId).bindings?.rpcMethod).toBe(RPC_METHODS.DAEMON_AGENTS_INSTALL_START);
+    }
+    expect(getActionSpec('machines.capabilities.install').bindings?.rpcMethod).toBe(RPC_METHODS.CAPABILITIES_INVOKE);
+  });
+  it('keeps shared execution methods bound to their exact original Action and Machine', async () => {
+    const { resolveMachineRpcExternalActionEffectV1: resolve } = await import('./routePolicyV1');
+    const original = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'installed-root', binding: {
+      accountId: 'requester', custodianAccountId: 'owner', authentication: { kind: 'terminal', tokenEpoch: 1 },
+      serverIdentityId: 'home', machineId: 'machine', installationId: 'installation',
+      actionId: 'machines.agents.install', requestId: 'install', requestEnvelopeDigest: 'a'.repeat(43),
+      target: { kind: 'machine', machineId: 'machine' },
+    } }).binding;
+    for (const [method, actionId] of [[RPC_METHODS.DAEMON_AGENTS_INSTALL_START, 'machines.agents.install'],
+      [RPC_METHODS.DAEMON_AGENTS_INSTALL_START, 'machines.agents.uninstall'],
+      [RPC_METHODS.CAPABILITIES_INVOKE, 'machines.capabilities.install'],
+      [RPC_METHODS.CAPABILITIES_INVOKE, 'action.operations.task.respond'],
+      [RPC_METHODS.BASH, 'machines.command.run']] as const) {
+      const binding = { ...original, actionId };
+      expect(resolve(method, binding), actionId).toBe(actionId);
+      expect(resolve(method)).toBeNull();
+      expect(resolve(method, { ...binding, actionId: 'machines.setup.apply' })).toBeNull();
+      expect(resolve(method, { ...binding, target: { kind: 'machine', machineId: 'foreign' } })).toBeNull();
+      expect(resolve(method, binding, { machineId: 'machine', installationId: 'replacement' })).toBeNull();
+    }
+  });
+  it('declares passive service reads separately from saved watches and raw Deployment execution', async () => {
+    const { resolveMachineRpcRoutePolicy: resolve } = await import('./routePolicyV1');
+    for (const method of [RPC_METHODS.MACHINES_SERVICE_LIST, RPC_METHODS.MACHINES_SERVICE_DISCOVERY, RPC_METHODS.MACHINES_SERVICE_DETAIL]) {
+      expect(resolve(method), method).toMatchObject({ sharedMachineAccess: 'use', rpcClassification: 'action_spec_bound' });
+    }
+    for (const method of [RPC_METHODS.MACHINES_SERVICE_WATCH, RPC_METHODS.MACHINES_SERVICE_UNWATCH]) {
+      expect(resolve(method), method).toMatchObject({ sharedMachineAccess: 'manage', rpcClassification: 'action_spec_bound' });
+    }
+    expect(resolve(RPC_METHODS.DAEMON_DEPLOYMENT_CHILD)).toMatchObject({ routeClass: 'server_required',
+      sharedMachineAccess: 'manage', rpcClassification: 'internal_only' });
+    expect(resolve(RPC_METHODS.DAEMON_DEPLOYMENT_CHILD).actionSpecId).toBeUndefined();
   });
   it('keeps session role, notes and runtime mutations on the exact Session server route without granting Runner Machine access', async () => {
     const protocol = await importRpcPolicy();
@@ -441,7 +922,7 @@ describe('MachineRpcRoutePolicyV1', () => {
     ]) {
       expect(protocol.resolveMachineRpcRoutePolicy(method)).toMatchObject({
         routeClass: 'server_required', serverRequiredReason: 'durable_session_write',
-        scope: { accountRequired: true, machineRequired: true, sessionRequired: true, serverRequired: true },
+        scope: { accountRequired: true, machineRequired: true, serverRequired: true },
       });
       expect(protocol.resolveEphemeralRunnerMachineRpcAuthority(method)).toBeNull();
     }
@@ -454,8 +935,8 @@ describe('MachineRpcRoutePolicyV1', () => {
     const policy = protocol.resolveMachineRpcRoutePolicy(method);
     expect(policy).toMatchObject({
       routeClass: 'server_required', serverRequiredReason: 'auth',
-      sharedMachineAccess: 'custodian_only', commandReceiptRequired: false,
-      scope: { accountRequired: true, machineRequired: true, sessionRequired: true, serverRequired: true },
+      sharedMachineAccess: 'custodian_only',
+      scope: { accountRequired: true, machineRequired: true, serverRequired: true },
     });
     expect(protocol.isMachineRpcDirectRoutePolicy(policy)).toBe(false);
     expect(protocol.validateMachineRpcGrantAllowedMethods([method])).toEqual({
@@ -504,6 +985,23 @@ describe('MachineRpcRoutePolicyV1', () => {
       scope: { accountRequired: true, machineRequired: true, serverRequired: true },
     });
     expect(protocol.resolveEphemeralRunnerMachineRpcAuthority('daemon.session.log.tail')).toBeNull();
+    for (const method of [RPC_METHODS.DAEMON_SESSION_LOG_TAIL, RPC_METHODS.SESSION_LOG_TAIL,
+      RPC_METHODS.BUGREPORT_GET_LOG_TAIL, RPC_METHODS.BUGREPORT_COLLECT_DIAGNOSTICS]) {
+      expect(protocol.resolveMachineRpcRoutePolicy(method)).toMatchObject({
+        routeClass: 'server_required', requesterExecutionIsolationRequired: true,
+      });
+    }
+  });
+
+  it('requires requester enforcement for the executable and file-mutating capability invocation family', async () => {
+    const { resolveMachineRpcRoutePolicy } = await import('./routePolicyV1');
+    for (const method of [RPC_METHODS.CAPABILITIES_INVOKE, RPC_METHODS.CAPABILITIES_DETECT]) {
+      expect(resolveMachineRpcRoutePolicy(method)).toMatchObject({
+        routeClass: 'server_required', requesterExecutionIsolationRequired: true,
+      });
+    }
+    expect(resolveMachineRpcRoutePolicy(RPC_METHODS.CAPABILITIES_DESCRIBE).requesterExecutionIsolationRequired)
+      .not.toBe(true);
   });
 
   it('admits session-filtered browser view discovery through exact-machine internal transport', async () => {
@@ -511,8 +1009,8 @@ describe('MachineRpcRoutePolicyV1', () => {
     if ('importError' in protocol) throw protocol.importError;
     expect(resolveMachineRpcGovernance(RPC_METHODS.DAEMON_BROWSER_VIEW_LIST)).toEqual({ rpcClassification: 'internal_only' });
     expect(protocol.resolveMachineRpcRoutePolicy(RPC_METHODS.DAEMON_BROWSER_VIEW_LIST)).toMatchObject({
-      routeClass: 'direct_ephemeral', rpcClassification: 'internal_only', commandReceiptRequired: false,
-      scope: { accountRequired: true, machineRequired: true, sessionRequired: false, serverRequired: false },
+      routeClass: 'direct_ephemeral', rpcClassification: 'internal_only',
+      scope: { accountRequired: true, machineRequired: true, serverRequired: false },
     });
   });
   it('keeps daemon_voice_audio as an RPC fallback classification outside peer media flows', () => {
@@ -526,7 +1024,7 @@ describe('MachineRpcRoutePolicyV1', () => {
     expect(resolveMachineRpcGovernance(SESSION_RPC_METHODS.SESSION_GUARD_NOTICE)).toEqual({ rpcClassification: 'internal_only' });
     expect(protocol.resolveMachineRpcRoutePolicy(SESSION_RPC_METHODS.SESSION_GUARD_NOTICE)).toMatchObject({
       routeClass: 'server_required', serverRequiredReason: 'durable_session_write', rpcClassification: 'internal_only',
-      scope: { accountRequired: true, machineRequired: true, sessionRequired: true, serverRequired: true },
+      scope: { accountRequired: true, machineRequired: true, serverRequired: true },
     });
     expect(protocol.resolveEphemeralRunnerMachineRpcAuthority(SESSION_RPC_METHODS.SESSION_GUARD_NOTICE)).toBeNull();
   });
@@ -571,6 +1069,15 @@ describe('MachineRpcRoutePolicyV1', () => {
       routeClass: 'server_required', serverRequiredReason: 'destructive_or_recovery_mutation',
       rpcClassification: 'action_spec_bound', actionSpecId: 'code.restart',
     });
+    for (const [method, actionSpecId] of [
+      ['daemon.lsp.format.apply.v1', 'code.format.apply'],
+      ['daemon.lsp.imports.organize.apply.v1', 'code.imports.organize'],
+    ]) {
+      expect(protocol.resolveMachineRpcRoutePolicy(method)).toMatchObject({
+        routeClass: 'server_required', serverRequiredReason: 'destructive_or_recovery_mutation',
+        rpcClassification: 'action_spec_bound', actionSpecId,
+      });
+    }
   });
 
   it('keeps durable session writes and unknown methods server-routed by default', async () => {
@@ -581,7 +1088,6 @@ describe('MachineRpcRoutePolicyV1', () => {
     expect(protocol.resolveMachineRpcRoutePolicy(SESSION_RPC_METHODS.SESSION_USER_MESSAGE_SEND)).toMatchObject({
       routeClass: 'server_required',
       serverRequiredReason: 'durable_session_write',
-      commandReceiptRequired: false,
     });
     for (const method of [
       RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE,
@@ -590,12 +1096,20 @@ describe('MachineRpcRoutePolicyV1', () => {
       expect(protocol.resolveMachineRpcRoutePolicy(method)).toMatchObject({
         routeClass: 'server_required',
         serverRequiredReason: 'durable_session_write',
-        commandReceiptRequired: false,
       });
     }
     expect(protocol.resolveMachineRpcRoutePolicy('not.registered')).toMatchObject({
       routeClass: 'server_required',
       serverRequiredReason: 'unclassified',
+    });
+    expect(protocol.resolveMachineRpcRoutePolicy('not.registered').requesterExecutionIsolationRequired).toBeUndefined();
+    // The supported predecessor registered this retired raw Session method.
+    // Protection does not restore registration or grant shared/direct access.
+    expect(protocol.resolveMachineRpcRoutePolicy('ripgrep')).toMatchObject({
+      routeClass: 'server_required',
+      serverRequiredReason: 'unclassified',
+      sharedMachineAccess: 'custodian_only',
+      requesterExecutionIsolationRequired: true,
     });
   });
 
@@ -609,11 +1123,9 @@ describe('MachineRpcRoutePolicyV1', () => {
       routeClass: 'server_required',
       serverRequiredReason: 'auth',
       rpcClassification: 'internal_only',
-      commandReceiptRequired: false,
       scope: {
         accountRequired: true,
         machineRequired: true,
-        sessionRequired: false,
         serverRequired: true,
       },
     });
@@ -630,11 +1142,9 @@ describe('MachineRpcRoutePolicyV1', () => {
       expect(protocol.resolveMachineRpcRoutePolicy(method)).toMatchObject({
         routeClass: 'server_required',
         serverRequiredReason: 'durable_session_write',
-        commandReceiptRequired: false,
         scope: expect.objectContaining({
           accountRequired: true,
           machineRequired: true,
-          sessionRequired: true,
           serverRequired: true,
         }),
       });
@@ -655,11 +1165,9 @@ describe('MachineRpcRoutePolicyV1', () => {
         serverRequiredReason: 'ambiguous',
         rpcClassification: 'internal_only',
         sharedMachineAccess: 'custodian_only',
-        commandReceiptRequired: false,
         scope: {
           accountRequired: true,
           machineRequired: true,
-          sessionRequired: false,
           serverRequired: true,
         },
       });
@@ -675,11 +1183,9 @@ describe('MachineRpcRoutePolicyV1', () => {
     )).toMatchObject({
       routeClass: 'server_required',
       serverRequiredReason: 'destructive_or_recovery_mutation',
-      commandReceiptRequired: false,
       scope: expect.objectContaining({
         accountRequired: true,
         machineRequired: true,
-        sessionRequired: false,
         serverRequired: true,
       }),
     });
@@ -694,11 +1200,9 @@ describe('MachineRpcRoutePolicyV1', () => {
     )).toMatchObject({
       routeClass: 'server_required',
       serverRequiredReason: 'destructive_or_recovery_mutation',
-      commandReceiptRequired: false,
       scope: {
         accountRequired: true,
         machineRequired: true,
-        sessionRequired: false,
         serverRequired: true,
       },
     });
@@ -713,11 +1217,9 @@ describe('MachineRpcRoutePolicyV1', () => {
     )).toMatchObject({
       routeClass: 'server_required',
       serverRequiredReason: 'auth',
-      commandReceiptRequired: false,
       scope: {
         accountRequired: true,
         machineRequired: true,
-        sessionRequired: true,
         serverRequired: true,
       },
     });
@@ -753,7 +1255,18 @@ describe('MachineRpcRoutePolicyV1', () => {
       serverRequiredReason: 'durable_session_write',
       rpcClassification: 'action_spec_bound',
       actionSpecId: 'session.spawn_new',
-      commandReceiptRequired: false,
+    });
+  });
+
+  it('routes Workflow requester custody for Machine Use without opening raw Session spawn', async () => {
+    const protocol = await importRpcPolicy();
+    if ('importError' in protocol) throw protocol.importError;
+
+    expect(protocol.resolveMachineRpcRoutePolicy('daemon.workflowRequesterCustody.v1')).toMatchObject({
+      routeClass: 'server_required', sharedMachineAccess: 'use', rpcClassification: 'internal_only',
+    });
+    expect(protocol.resolveMachineRpcRoutePolicy(RPC_METHODS.SESSION_SPAWN_NEW)).toMatchObject({
+      sharedMachineAccess: 'custodian_only',
     });
   });
 
@@ -767,7 +1280,6 @@ describe('MachineRpcRoutePolicyV1', () => {
     )).toMatchObject({
       routeClass: 'server_required',
       serverRequiredReason: 'server_persistence',
-      commandReceiptRequired: false,
       scope: expect.objectContaining({
         accountRequired: true,
         machineRequired: true,
@@ -789,7 +1301,6 @@ describe('MachineRpcRoutePolicyV1', () => {
       expect(protocol.resolveMachineRpcRoutePolicy(method)).toMatchObject({
         routeClass: 'server_required',
         serverRequiredReason: 'server_persistence',
-        commandReceiptRequired: false,
         scope: expect.objectContaining({
           accountRequired: true,
           machineRequired: true,
@@ -822,7 +1333,6 @@ describe('MachineRpcRoutePolicyV1', () => {
       RPC_METHODS.DAEMON_LOCAL_SERVICES_PREVIEW_SNAPSHOT,
       RPC_METHODS.DAEMON_LOCAL_SERVICES_PUBLIC_PREVIEW_STATUS,
       RPC_METHODS.DAEMON_LOCAL_SERVICES_PUBLIC_PREVIEW_COPY_URL,
-      RPC_METHODS.DAEMON_TERMINAL_STREAM_READ,
       RPC_METHODS.DAEMON_TERMINAL_LIST,
       RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES,
       RPC_METHODS.DAEMON_TERMINAL_STREAM_ACK,
@@ -901,9 +1411,7 @@ describe('MachineRpcRoutePolicyV1', () => {
       expect(protocol.resolveMachineRpcRoutePolicy(method)).toMatchObject({
         routeClass: 'server_required',
         serverRequiredReason: 'auth',
-        commandReceiptRequired: false,
         scope: expect.objectContaining({
-          sessionRequired: true,
           serverRequired: true,
         }),
       });
@@ -916,9 +1424,7 @@ describe('MachineRpcRoutePolicyV1', () => {
       expect(protocol.resolveMachineRpcRoutePolicy(method)).toMatchObject({
         routeClass: 'server_required',
         serverRequiredReason: 'billing',
-        commandReceiptRequired: false,
         scope: expect.objectContaining({
-          sessionRequired: true,
           serverRequired: true,
         }),
       });
@@ -929,9 +1435,7 @@ describe('MachineRpcRoutePolicyV1', () => {
       serverRequiredReason: 'destructive_or_recovery_mutation',
       rpcClassification: 'action_spec_bound',
       actionSpecId: 'session.terminalComposer.clear',
-      commandReceiptRequired: false,
       scope: expect.objectContaining({
-        sessionRequired: true,
         serverRequired: true,
       }),
     });
@@ -943,9 +1447,7 @@ describe('MachineRpcRoutePolicyV1', () => {
       serverRequiredReason: 'destructive_or_recovery_mutation',
       rpcClassification: 'action_spec_bound',
       actionSpecId: 'session.pendingInput.interruptAndRun',
-      commandReceiptRequired: false,
       scope: expect.objectContaining({
-        sessionRequired: true,
         serverRequired: true,
       }),
     });
@@ -956,9 +1458,7 @@ describe('MachineRpcRoutePolicyV1', () => {
       routeClass: 'server_required',
       serverRequiredReason: 'billing',
       sharedMachineAccess: 'custodian_only',
-      commandReceiptRequired: false,
       scope: expect.objectContaining({
-        sessionRequired: false,
         serverRequired: true,
       }),
     });
@@ -973,7 +1473,6 @@ describe('MachineRpcRoutePolicyV1', () => {
       routeClass: 'direct_ephemeral',
       rpcClassification: 'action_spec_bound',
       actionSpecId: 'memory.status',
-      commandReceiptRequired: false,
       scope: expect.objectContaining({
         machineRequired: true,
         accountRequired: true,
@@ -1006,11 +1505,9 @@ describe('MachineRpcRoutePolicyV1', () => {
       expect(protocol.resolveMachineRpcRoutePolicy(method)).toMatchObject({
         routeClass: 'direct_ephemeral',
         rpcClassification: 'internal_only',
-        commandReceiptRequired: false,
         scope: expect.objectContaining({
           accountRequired: true,
           machineRequired: true,
-          sessionRequired: false,
           serverRequired: false,
         }),
       });
@@ -1029,35 +1526,31 @@ describe('MachineRpcRoutePolicyV1', () => {
     )).toMatchObject({
       routeClass: 'direct_ephemeral',
       rpcClassification: 'internal_only',
-      commandReceiptRequired: false,
       scope: {
         accountRequired: true,
         machineRequired: true,
-        sessionRequired: false,
         serverRequired: false,
       },
     });
   });
 
-  it('keeps browser context dispatch direct internal and command-receipted', async () => {
+  it('keeps browser context dispatch direct and internal', async () => {
     const protocol = await importRpcPolicy();
     expect(protocol).toHaveProperty('resolveMachineRpcRoutePolicy');
     if ('importError' in protocol) throw protocol.importError;
 
     expect(protocol.resolveMachineRpcRoutePolicy(RPC_METHODS.DAEMON_BROWSER_CONTEXT_DISPATCH)).toMatchObject({
-      routeClass: 'direct_medium_risk_receipted',
+      routeClass: 'direct_ephemeral',
       rpcClassification: 'internal_only',
-      commandReceiptRequired: true,
       scope: expect.objectContaining({
         accountRequired: true,
         machineRequired: true,
-        sessionRequired: false,
         serverRequired: false,
       }),
     });
   });
 
-  it('routes daemon-local plugin settings reads and revision watches directly and receipts settings writes', async () => {
+  it('routes daemon-local plugin settings reads and revision watches and writes directly', async () => {
     const protocol = await importRpcPolicy();
     expect(protocol).toHaveProperty('resolveMachineRpcRoutePolicy');
     if ('importError' in protocol) throw protocol.importError;
@@ -1065,79 +1558,65 @@ describe('MachineRpcRoutePolicyV1', () => {
     expect(protocol.resolveMachineRpcRoutePolicy(RPC_METHODS.DAEMON_PLUGIN_SETTINGS_GET)).toMatchObject({
       routeClass: 'direct_ephemeral',
       rpcClassification: 'internal_only',
-      commandReceiptRequired: false,
       scope: expect.objectContaining({
         accountRequired: true,
         machineRequired: true,
-        sessionRequired: false,
         serverRequired: false,
       }),
     });
     expect(protocol.resolveMachineRpcRoutePolicy(RPC_METHODS.DAEMON_PLUGIN_SETTINGS_WATCH)).toMatchObject({
       routeClass: 'direct_ephemeral',
       rpcClassification: 'internal_only',
-      commandReceiptRequired: false,
       scope: expect.objectContaining({
         accountRequired: true,
         machineRequired: true,
-        sessionRequired: false,
         serverRequired: false,
       }),
     });
     expect(protocol.resolveMachineRpcRoutePolicy(RPC_METHODS.DAEMON_PLUGIN_SETTINGS_SET)).toMatchObject({
-      routeClass: 'direct_medium_risk_receipted',
+      routeClass: 'direct_ephemeral',
       rpcClassification: 'internal_only',
-      commandReceiptRequired: true,
       scope: expect.objectContaining({
         accountRequired: true,
         machineRequired: true,
-        sessionRequired: false,
         serverRequired: false,
       }),
     });
     expect(protocol.resolveMachineRpcRoutePolicy(
       RPC_METHODS.DAEMON_PLUGIN_COLLECTION_CANDIDATE_PREPARATION_EXECUTE,
     )).toMatchObject({
-      routeClass: 'direct_medium_risk_receipted',
+      routeClass: 'direct_ephemeral',
       rpcClassification: 'internal_only',
-      commandReceiptRequired: true,
       scope: expect.objectContaining({
         accountRequired: true,
         machineRequired: true,
-        sessionRequired: false,
         serverRequired: false,
       }),
     });
     expect(protocol.resolveMachineRpcRoutePolicy(RPC_METHODS.DAEMON_PLUGIN_SECRET_STATUS)).toMatchObject({
       routeClass: 'direct_ephemeral',
       rpcClassification: 'internal_only',
-      commandReceiptRequired: false,
       scope: expect.objectContaining({
         accountRequired: true,
         machineRequired: true,
-        sessionRequired: false,
         serverRequired: false,
       }),
     });
     expect(protocol.resolveMachineRpcRoutePolicy(RPC_METHODS.DAEMON_PLUGIN_SECRET_SET)).toMatchObject({
-      routeClass: 'direct_medium_risk_receipted',
+      routeClass: 'direct_ephemeral',
       rpcClassification: 'internal_only',
-      commandReceiptRequired: true,
       scope: expect.objectContaining({
         accountRequired: true,
         machineRequired: true,
-        sessionRequired: false,
         serverRequired: false,
       }),
     });
     expect(protocol.resolveMachineRpcRoutePolicy(RPC_METHODS.DAEMON_PLUGIN_SECRET_DELETE)).toMatchObject({
-      routeClass: 'direct_medium_risk_receipted',
+      routeClass: 'direct_ephemeral',
       rpcClassification: 'internal_only',
-      commandReceiptRequired: true,
       scope: expect.objectContaining({
         accountRequired: true,
         machineRequired: true,
-        sessionRequired: false,
         serverRequired: false,
       }),
     });
@@ -1156,11 +1635,9 @@ describe('MachineRpcRoutePolicyV1', () => {
     )).toMatchObject({
       routeClass: 'direct_ephemeral',
       rpcClassification: 'internal_only',
-      commandReceiptRequired: false,
       scope: {
         accountRequired: true,
         machineRequired: true,
-        sessionRequired: false,
         serverRequired: false,
       },
     });
@@ -1180,7 +1657,7 @@ describe('MachineRpcRoutePolicyV1', () => {
     });
   });
 
-  it('routes daemon-local plugin discovery and rendering reads directly while receipting mutations and actions', async () => {
+  it('routes daemon-local plugin discovery and rendering reads, mutations and actions directly', async () => {
     const protocol = await importRpcPolicy();
     expect(protocol).toHaveProperty('resolveMachineRpcRoutePolicy');
     if ('importError' in protocol) throw protocol.importError;
@@ -1191,11 +1668,9 @@ describe('MachineRpcRoutePolicyV1', () => {
       expect(protocol.resolveMachineRpcRoutePolicy(method)).toMatchObject({
         routeClass: 'direct_ephemeral',
         rpcClassification: 'internal_only',
-        commandReceiptRequired: false,
         scope: expect.objectContaining({
           accountRequired: true,
           machineRequired: true,
-          sessionRequired: false,
           serverRequired: false,
         }),
       });
@@ -1206,20 +1681,18 @@ describe('MachineRpcRoutePolicyV1', () => {
       RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE,
     ]) {
       expect(protocol.resolveMachineRpcRoutePolicy(method)).toMatchObject({
-        routeClass: 'direct_medium_risk_receipted',
+        routeClass: 'direct_ephemeral',
         rpcClassification: 'internal_only',
-        commandReceiptRequired: true,
         scope: expect.objectContaining({
           accountRequired: true,
           machineRequired: true,
-          sessionRequired: false,
           serverRequired: false,
         }),
       });
     }
   });
 
-  it('routes exact-machine Voice diagnostics reads directly and receipts local policy, deletion, and export lifecycle mutations', async () => {
+  it('routes exact-machine Voice diagnostics reads and local policy, deletion, and export lifecycle mutations directly', async () => {
     const protocol = await importRpcPolicy();
     expect(protocol).toHaveProperty('resolveMachineRpcRoutePolicy');
     if ('importError' in protocol) throw protocol.importError;
@@ -1231,11 +1704,9 @@ describe('MachineRpcRoutePolicyV1', () => {
       expect(protocol.resolveMachineRpcRoutePolicy(method)).toMatchObject({
         routeClass: 'direct_ephemeral',
         rpcClassification: 'internal_only',
-        commandReceiptRequired: false,
         scope: expect.objectContaining({
           accountRequired: true,
           machineRequired: true,
-          sessionRequired: false,
           serverRequired: false,
         }),
       });
@@ -1250,13 +1721,11 @@ describe('MachineRpcRoutePolicyV1', () => {
       RPC_METHODS.DAEMON_VOICE_DIAGNOSTICS_ARTIFACT_DOWNLOAD_ABORT,
     ]) {
       expect(protocol.resolveMachineRpcRoutePolicy(method)).toMatchObject({
-        routeClass: 'direct_medium_risk_receipted',
+        routeClass: 'direct_ephemeral',
         rpcClassification: 'internal_only',
-        commandReceiptRequired: true,
         scope: expect.objectContaining({
           accountRequired: true,
           machineRequired: true,
-          sessionRequired: false,
           serverRequired: false,
         }),
       });
@@ -1275,18 +1744,16 @@ describe('MachineRpcRoutePolicyV1', () => {
       expect(protocol.resolveMachineRpcRoutePolicy(method)).toMatchObject({
         routeClass: 'server_required',
         serverRequiredReason: 'pending_queue',
-        commandReceiptRequired: false,
         scope: expect.objectContaining({
           accountRequired: true,
           machineRequired: true,
-          sessionRequired: true,
           serverRequired: true,
         }),
       });
     }
   });
 
-  it('keeps managed-service endpoint reads on the authenticated exact-session route', async () => {
+  it('keeps managed-service reads and custody on the authenticated exact-session route', async () => {
     const protocol = await importRpcPolicy();
     expect(protocol).toHaveProperty('resolveMachineRpcRoutePolicy');
     if ('importError' in protocol) throw protocol.importError;
@@ -1300,30 +1767,36 @@ describe('MachineRpcRoutePolicyV1', () => {
         routeClass: 'server_required',
         serverRequiredReason: 'auth',
         rpcClassification: 'internal_only',
-        commandReceiptRequired: false,
         scope: expect.objectContaining({
           accountRequired: true,
           machineRequired: true,
-          sessionRequired: true,
           serverRequired: true,
         }),
       });
     }
+    const custodyMethod = SESSION_RPC_METHODS.SESSION_MANAGED_SERVICES_CUSTODY_V1;
+    expect(protocol.resolveMachineRpcRoutePolicy(custodyMethod)).toMatchObject({
+      routeClass: 'server_required', serverRequiredReason: 'auth',
+      rpcClassification: 'internal_only', sharedMachineAccess: 'custodian_only',
+      scope: { accountRequired: true, machineRequired: true, serverRequired: true },
+    });
+    expect(protocol.resolveEphemeralRunnerMachineRpcAuthority(custodyMethod)).toBeNull();
+    expect(resolveSocketRpcSessionAuthorization(`session-1:${custodyMethod}`)).toEqual({
+      method: custodyMethod, authority: 'sessionOwner', routeToSessionOwnerDaemon: true,
+    });
   });
 
-  it('routes signed live-stream relay start directly only with a command receipt', async () => {
+  it('routes signed live-stream relay start directly under signed authority', async () => {
     const protocol = await importRpcPolicy();
     expect(protocol).toHaveProperty('resolveMachineRpcRoutePolicy');
     if ('importError' in protocol) throw protocol.importError;
 
     expect(protocol.resolveMachineRpcRoutePolicy(RPC_METHODS.DAEMON_LIVE_STREAM_RELAY_START)).toMatchObject({
-      routeClass: 'direct_medium_risk_receipted',
+      routeClass: 'direct_ephemeral',
       rpcClassification: 'internal_only',
-      commandReceiptRequired: true,
       scope: expect.objectContaining({
         accountRequired: true,
         machineRequired: true,
-        sessionRequired: false,
         serverRequired: false,
       }),
     });
@@ -1337,17 +1810,15 @@ describe('MachineRpcRoutePolicyV1', () => {
     expect(protocol.resolveMachineRpcRoutePolicy(RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART)).toMatchObject({
       routeClass: 'server_required',
       rpcClassification: 'internal_only',
-      commandReceiptRequired: false,
       scope: expect.objectContaining({
         accountRequired: true,
         machineRequired: true,
-        sessionRequired: true,
         serverRequired: true,
       }),
     });
   });
 
-  it('keeps Local Services reads ephemeral and launcher/action execution command-receipted', async () => {
+  it('keeps Local Services reads and launcher/action execution direct', async () => {
     const protocol = await importRpcPolicy();
     expect(protocol).toHaveProperty('resolveMachineRpcRoutePolicy');
     if ('importError' in protocol) throw protocol.importError;
@@ -1364,16 +1835,14 @@ describe('MachineRpcRoutePolicyV1', () => {
       expect(protocol.resolveMachineRpcRoutePolicy(method)).toMatchObject({
         routeClass: 'direct_ephemeral',
         rpcClassification: 'internal_only',
-        commandReceiptRequired: false,
       });
     }
 
     expect(protocol.resolveMachineRpcRoutePolicy(
       RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_EXECUTE,
     )).toMatchObject({
-      routeClass: 'direct_medium_risk_receipted',
+      routeClass: 'direct_ephemeral',
       rpcClassification: 'internal_only',
-      commandReceiptRequired: true,
       scope: expect.objectContaining({
         accountRequired: true,
         machineRequired: true,
@@ -1390,9 +1859,8 @@ describe('MachineRpcRoutePolicyV1', () => {
       RPC_METHODS.DAEMON_LOCAL_SERVICES_PUBLIC_PREVIEW_REVOKE,
     ]) {
       expect(protocol.resolveMachineRpcRoutePolicy(method)).toMatchObject({
-        routeClass: 'direct_medium_risk_receipted',
+        routeClass: 'direct_ephemeral',
         rpcClassification: 'internal_only',
-        commandReceiptRequired: true,
         scope: expect.objectContaining({
           accountRequired: true,
           machineRequired: true,
@@ -1402,7 +1870,7 @@ describe('MachineRpcRoutePolicyV1', () => {
     }
   });
 
-  it('keeps private preview lifecycle mutations direct internal and command-receipted', async () => {
+  it('keeps private preview lifecycle mutations direct and internal', async () => {
     const protocol = await importRpcPolicy();
     expect(protocol).toHaveProperty('resolveMachineRpcRoutePolicy');
     if ('importError' in protocol) throw protocol.importError;
@@ -1412,13 +1880,11 @@ describe('MachineRpcRoutePolicyV1', () => {
       RPC_METHODS.DAEMON_LOCAL_SERVICES_PREVIEW_REVOKE,
     ]) {
       expect(protocol.resolveMachineRpcRoutePolicy(method)).toMatchObject({
-        routeClass: 'direct_medium_risk_receipted',
+        routeClass: 'direct_ephemeral',
         rpcClassification: 'internal_only',
-        commandReceiptRequired: true,
         scope: expect.objectContaining({
           accountRequired: true,
           machineRequired: true,
-          sessionRequired: false,
           serverRequired: false,
         }),
       });
@@ -1436,11 +1902,9 @@ describe('MachineRpcRoutePolicyV1', () => {
       rationale: 'fixture direct route with missing A.12.0 governance',
       ownerPacket: 'PMS-5',
       rpcClassification: 'advisory_unclassified',
-      commandReceiptRequired: false,
       scope: {
         accountRequired: true,
         machineRequired: true,
-        sessionRequired: false,
         serverRequired: false,
       },
     } as const;
@@ -1462,11 +1926,9 @@ describe('MachineRpcRoutePolicyV1', () => {
       rationale: 'fixture direct route with missing A.12.0 governance',
       ownerPacket: 'PMS-5',
       rpcClassification: 'advisory_unclassified',
-      commandReceiptRequired: false,
       scope: {
         accountRequired: true,
         machineRequired: true,
-        sessionRequired: false,
         serverRequired: false,
       },
     } as const;
@@ -1516,7 +1978,6 @@ describe('MachineRpcRoutePolicyV1', () => {
         serverRequiredReason: 'destructive_or_recovery_mutation',
         rpcClassification: 'action_spec_bound',
         actionSpecId: 'sessions.external.candidate.delete',
-        commandReceiptRequired: false,
       });
     }
 
@@ -1579,7 +2040,6 @@ describe('MachineRpcRoutePolicyV1', () => {
       expect(protocol.resolveMachineRpcRoutePolicy(compatibilityMethod)).toMatchObject({
         routeClass: canonicalPolicy.routeClass,
         serverRequiredReason: canonicalPolicy.serverRequiredReason,
-        commandReceiptRequired: canonicalPolicy.commandReceiptRequired,
         scope: canonicalPolicy.scope,
       });
     }
@@ -1615,7 +2075,6 @@ describe('MachineRpcRoutePolicyV1', () => {
       scope: expect.objectContaining({
         accountRequired: true,
         machineRequired: true,
-        sessionRequired: false,
         serverRequired: true,
       }),
     });
@@ -1627,11 +2086,9 @@ describe('MachineRpcRoutePolicyV1', () => {
     if ('importError' in protocol) throw protocol.importError;
 
     const methods = [
-      RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_INSTALL,
-      RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_LICENSE_ACCEPT,
-      RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_WARM,
-      RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_ABORT,
-      RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_CANCEL,
+      RPC_METHODS.DAEMON_INFERENCE_MODELS_INSTALL,
+      RPC_METHODS.DAEMON_INFERENCE_MODELS_LICENSE_ACCEPT,
+      RPC_METHODS.DAEMON_INFERENCE_MODELS_WARM,
       RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_ACK,
       RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_CANCEL,
       RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_ABORT,
@@ -1647,18 +2104,14 @@ describe('MachineRpcRoutePolicyV1', () => {
     }
   });
 
-  it('promotes safe heavy daemon voice audio operations only as direct receipted routes with relay caps metadata', async () => {
+  it('promotes safe heavy daemon voice audio operations only as direct routes with relay caps metadata', async () => {
     const protocol = await importRpcPolicy();
     expect(protocol).toHaveProperty('resolveMachineRpcRoutePolicy');
     if ('importError' in protocol) throw protocol.importError;
 
     const methods = [
-      RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_SYNTHESIZE,
-      RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_CHUNK,
-      RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_FINALIZE,
       RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_START,
       RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_NEXT,
-      RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_STATUS,
       RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_INIT,
       RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_CHUNK,
       RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_FINALIZE,
@@ -1666,18 +2119,15 @@ describe('MachineRpcRoutePolicyV1', () => {
       RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_STREAM_START,
       RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_STREAM_CHUNK,
       RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_STREAM_FINISH,
-      RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_STREAM_STATUS,
     ];
 
     for (const method of methods) {
       expect(protocol.resolveMachineRpcRoutePolicy(method)).toMatchObject({
-        routeClass: 'direct_medium_risk_receipted',
+        routeClass: 'direct_ephemeral',
         rpcClassification: 'internal_only',
-        commandReceiptRequired: true,
         scope: expect.objectContaining({
           accountRequired: true,
           machineRequired: true,
-          sessionRequired: false,
           serverRequired: false,
         }),
         relayFallback: {
@@ -1708,9 +2158,8 @@ describe('MachineRpcRoutePolicyV1', () => {
       RPC_METHODS.DAEMON_VOICE_SPEECH_DOWNLOAD_FINALIZE,
     ]) {
       expect(protocol.resolveMachineRpcRoutePolicy(method)).toMatchObject({
-        routeClass: 'direct_medium_risk_receipted',
+        routeClass: 'direct_ephemeral',
         rpcClassification: 'internal_only',
-        commandReceiptRequired: true,
         relayFallback: expect.objectContaining({
           flowKind: 'daemon_voice_audio',
           defaultSharedServerMode: 'disabled',
@@ -1735,9 +2184,13 @@ describe('MachineRpcRoutePolicyV1', () => {
     const protocol = await importRpcPolicy();
     expect(protocol).toHaveProperty('resolveMachineRpcRoutePolicy');
     if ('importError' in protocol) throw protocol.importError;
+    expect(protocol.resolveMachineRpcRoutePolicy(RPC_METHODS.DAEMON_PROVIDERS_USAGE_REFRESH))
+      .toEqual({ ...protocol.resolveMachineRpcRoutePolicy(RPC_METHODS.DAEMON_PROVIDERS_PROBE),
+        method: RPC_METHODS.DAEMON_PROVIDERS_USAGE_REFRESH });
 
     for (const method of [
       RPC_METHODS.DAEMON_PROVIDERS_PROBE,
+      RPC_METHODS.DAEMON_PROVIDERS_USAGE_REFRESH,
       RPC_METHODS.DAEMON_PROVIDERS_MODELS,
       RPC_METHODS.DAEMON_PROVIDERS_MODEL_LOAD,
       RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE,
@@ -1835,34 +2288,43 @@ describe('MachineRpcRoutePolicyV1', () => {
     expect(protocol).toHaveProperty('validateMachineRpcRoutePolicies');
     if ('importError' in protocol) throw protocol.importError;
 
-    const unsafeVoiceRelayPolicy = {
+    const voiceRelayPolicy = {
       method: RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_STREAM_CHUNK,
-      routeClass: 'direct_medium_risk_receipted',
-      rationale: 'fixture unsafe voice relay row',
+      routeClass: 'direct_ephemeral',
+      rationale: 'fixture voice relay row',
       ownerPacket: 'PMS-5',
       rpcClassification: 'internal_only',
-      commandReceiptRequired: true,
+      sharedMachineAccess: 'use',
       scope: {
         accountRequired: true,
         machineRequired: true,
-        sessionRequired: false,
         serverRequired: false,
       },
       relayFallback: {
         flowKind: 'daemon_voice_audio',
-        defaultSharedServerMode: 'enabled',
-        authorizationRequired: false,
-        relayCapsRequired: false,
-        meteringRequired: false,
-        lifecycleReceiptRequired: false,
+        defaultSharedServerMode: 'disabled',
+        authorizationRequired: true,
+        relayCapsRequired: true,
+        meteringRequired: true,
+        lifecycleReceiptRequired: true,
         capProfile: 'machine_live_stream_relay_caps_v1',
       },
     } as const;
 
-    const result = protocol.validateMachineRpcRoutePolicies([unsafeVoiceRelayPolicy]);
-
-    expect(result.ok).toBe(false);
-    expect(result.invalidMethods).toContain(RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_STREAM_CHUNK);
+    expect(protocol.validateMachineRpcRoutePolicies([voiceRelayPolicy]).invalidMethods).toEqual([]);
+    for (const invalid of [
+      { defaultSharedServerMode: 'enabled' },
+      { authorizationRequired: false },
+      { relayCapsRequired: false },
+      { meteringRequired: false },
+      { lifecycleReceiptRequired: false },
+    ] as const) {
+      const result = protocol.validateMachineRpcRoutePolicies([{
+        // @ts-expect-error Deliberately exercise an unsupported runtime relay mode.
+        ...voiceRelayPolicy, relayFallback: { ...voiceRelayPolicy.relayFallback, ...invalid },
+      }]);
+      expect(result.invalidMethods).toContain(RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_STREAM_CHUNK);
+    }
   });
 
   it('rejects daemon voice relay fallback metadata on non-voice direct methods', async () => {
@@ -1872,15 +2334,13 @@ describe('MachineRpcRoutePolicyV1', () => {
 
     const nonVoiceRelayPolicy = {
       method: RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_START,
-      routeClass: 'direct_medium_risk_receipted',
+      routeClass: 'direct_ephemeral',
       rationale: 'fixture non-voice direct method with daemon voice relay metadata',
       ownerPacket: 'PMS-5',
       rpcClassification: 'internal_only',
-      commandReceiptRequired: true,
       scope: {
         accountRequired: true,
         machineRequired: true,
-        sessionRequired: false,
         serverRequired: false,
       },
       relayFallback: {
@@ -1940,7 +2400,7 @@ describe('MachineRpcRoutePolicyV1', () => {
     // The follow lease and its release are one lifecycle: whatever route class serves
     // `transcript.follow` must also serve `transcript.unfollow`, or the lease is created on one
     // route and released on another. `transcript.unfollow` is additionally a `write`
-    // (`actionSpecs.ts` `sideEffectClass`), so it is not eligible for a receipt-free direct class.
+    // (`actionSpecs.ts` `sideEffectClass`), so it is not eligible for direct routing.
     for (const [method, actionSpecId] of [
       [RPC_METHODS.TRANSCRIPT_FOLLOW, 'transcript.follow'],
       [RPC_METHODS.TRANSCRIPT_UNFOLLOW, 'transcript.unfollow'],
@@ -1950,7 +2410,6 @@ describe('MachineRpcRoutePolicyV1', () => {
         serverRequiredReason: 'ambiguous',
         rpcClassification: 'action_spec_bound',
         actionSpecId,
-        commandReceiptRequired: false,
       });
     }
   });

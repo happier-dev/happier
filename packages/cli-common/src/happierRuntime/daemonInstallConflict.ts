@@ -5,6 +5,7 @@ import type {
     HappierServiceTargetMode,
 } from './types.js';
 import type { PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
+import { resolveDaemonServiceNamespace } from '../service/daemonServiceNamespace.js';
 import { createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 
 export type DaemonServiceInstallStrategy = 'require-explicit' | 'add' | 'replace-ring' | 'replace-all';
@@ -53,6 +54,7 @@ export function normalizeHomeDir(
 }
 
 export function daemonServiceMatchesInstallTarget(service: HappierService, target: DaemonServiceInstallTarget): boolean {
+    if (!sharesDaemonServiceNamespace(service, target)) return false;
     const serviceTargetMode = service.targetMode ?? 'pinned';
     if (serviceTargetMode !== target.targetMode) {
         return false;
@@ -82,6 +84,10 @@ export function daemonServiceMatchesInstallTarget(service: HappierService, targe
 export function happierHomeDirsMatch(left: string | null | undefined, right: string | null | undefined, platform: HappierServicePlatform): boolean {
     const leftKey = normalizeHomeDir(left, platform);
     return leftKey !== null && leftKey === normalizeHomeDir(right, platform);
+}
+
+function sharesDaemonServiceNamespace(service: HappierService, target: DaemonServiceInstallTarget): boolean {
+    return resolveDaemonServiceNamespace(service.ring) === resolveDaemonServiceNamespace(target.ring);
 }
 
 function isVerifiedDaemonService(service: HappierService): boolean {
@@ -165,9 +171,10 @@ export function resolveDaemonServiceInstallConflictPlan(params: Readonly<{
     strategy: DaemonServiceInstallStrategy;
     services: readonly HappierService[];
 }>): DaemonServiceInstallConflictPlan {
-    const verifiedDaemons = params.services.filter(isVerifiedDaemonService);
-    const exactTargetServices = params.services.filter((service) => service.serviceType === 'daemon' && daemonServiceMatchesInstallTarget(service, params.target));
-    const unverifiedConflicts = params.services.filter((service) => service.serviceType === 'daemon' && service.installed && service.verification !== 'verified'
+    const services = params.services.filter((service) => sharesDaemonServiceNamespace(service, params.target));
+    const verifiedDaemons = services.filter(isVerifiedDaemonService);
+    const exactTargetServices = services.filter((service) => service.serviceType === 'daemon' && daemonServiceMatchesInstallTarget(service, params.target));
+    const unverifiedConflicts = services.filter((service) => service.serviceType === 'daemon' && service.installed && service.verification !== 'verified'
         && (daemonServiceMatchesInstallTarget(service, params.target) || isCompetingService(service, params.target)));
     const exactTargetExists = exactTargetServices.length > 0;
     const exactTargetRunning = exactTargetServices.some((service) => service.running);

@@ -1,3 +1,5 @@
+import type { TriageListSortV1 } from '@happier-dev/triage-protocol/v1';
+import { TriageListSortV1Schema } from '@happier-dev/triage-protocol/v1';
 import { normalizePluginUiSubPathV1, type PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/plugin-sdk/manifest';
 import { buildTriageEntryRouteSegmentV1, readTriageEntryRouteSegmentV1, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
@@ -9,14 +11,19 @@ import {
 } from '../../corpus/query/smartPolicy.js';
 import {
   TRIAGE_LIST_NO_FILTERS_V1,
+    TRIAGE_LIST_ORDERS_V1 as ORDERS,
+    TRIAGE_STATE_FILTER_VALUES_V1 as STATES,
+    TRIAGE_ATTENTION_FILTER_VALUES_V1 as ATTENTION,
   type CorpusAttentionFilterValueV1,
   type CorpusStateFilterValueV1,
   type SurfaceFilterSelectionV1,
 } from '../../projection/listWindow.js';
 import { sameTriageFilterValueV1, type TriageSurfaceStateV1 } from '../state/surface.js';
+import { TRIAGE_APP_PAGE_LOCAL_ID_V1, TRIAGE_TASKS_PAGE_LOCAL_ID_V1 } from '../../composer/openEntryDetails.js';
 import {
   TriageListCollisionScopeV1Schema,
   TriageListKindIdV1Schema,
+  TriageListLabelFilterValueV1Schema,
   TriageListSourceFilterValueV1Schema,
   TriageListScopeFilterValueV1Schema,
 } from '../../actions/listEntriesProtocol.js';
@@ -55,19 +62,19 @@ import {
  * entry than the one the user copied.
  *
  * A facet whose value has several components takes **one segment per value**
- * (`fs`/`ft`/`fp`), for the same componentwise reason and with a fixed arity per
+ * (`fs`/`ft`/`fi`/`fu`/`fp`), for the same componentwise reason and with a fixed arity per
  * key, so a truncated value is refused rather than read as a shorter one. The
  * two closed single-token facets (`fst`/`fa`) take one segment carrying their
  * values, because each value is already one component.
+ * Source and scope facets carry contribution identity and source-owned unit or
+ * collision identity only. Optional configured-instance narrowing stays local;
+ * sharing the lens applies the same facet across that source's connections.
  */
-
-const ORDERS = ['newest', 'oldest', 'smart'] as const;
-const STATES = ['open', 'done', 'absent', 'unresolved'] as const;
-const ATTENTION = ['required', 'suggested', 'none'] as const;
 
 /** The route-carried lens. Pagination and cursor depth are never in it. */
 export type TriageRouteLensV1 = Readonly<{
   order: TriageSurfaceStateV1['order'];
+  sort?: TriageListSortV1;
   /**
    * Carried on every lens, not only a `smart` one, because the reducer retains
    * it across an order switch: a copied link that dropped it would reproduce a
@@ -171,11 +178,14 @@ function readClosedTokens<TValue extends string>(
  */
 export function parseTriageRouteSubPathV1(subPath: string | undefined): TriageRouteLensV1 {
   let order = TRIAGE_ROUTE_DEFAULT_LENS_V1.order;
+  let sort: TriageListSortV1 | undefined;
   let smartPolicy = TRIAGE_ROUTE_DEFAULT_LENS_V1.smartPolicy;
   let query = TRIAGE_ROUTE_DEFAULT_LENS_V1.query;
   let selectedViewId = TRIAGE_ROUTE_DEFAULT_LENS_V1.selectedViewId;
   let selection: TriageEntryRefV1 | null = null;
   let tasks: SurfaceFilterSelectionV1['tasks'];
+  let ready: SurfaceFilterSelectionV1['ready'];
+  const labels = new Set<string>();
   const facets: FacetDraft = { sources: [], types: [], scopes: [], states: [], attention: [] };
 
   for (const segment of (subPath ?? '').split('/')) {
@@ -202,6 +212,11 @@ export function parseTriageRouteSubPathV1(subPath: string | undefined): TriageRo
       }
       continue;
     }
+    if (key === 's' && components.length === 2) {
+      const parsed = TriageListSortV1Schema.safeParse({ field: decode(components[0] ?? ''), direction: decode(components[1] ?? '') });
+      if (parsed.success) sort = parsed.data;
+      continue;
+    }
     if (key === 'sp' && components.length === 1) {
       // The ladder is closed to two tuples, so its first predicate names the
       // whole policy. Encoding both would let a route spell a ladder the one
@@ -211,20 +226,18 @@ export function parseTriageRouteSubPathV1(subPath: string | undefined): TriageRo
       if (tuple !== undefined) smartPolicy = Object.freeze({ v: 1, precedence: tuple });
       continue;
     }
-    if (key === 'fs' && (components.length === 2 || components.length === 3)) {
+    if (key === 'fs' && components.length === 2) {
       const source = readSourceIdentity(components);
-      const parsed = TriageListSourceFilterValueV1Schema.safeParse({ source,
-        ...(components.length === 3 ? { sourceInstanceId: decode(components[2] ?? '') } : {}),
-      });
+      const parsed = TriageListSourceFilterValueV1Schema.safeParse({ source });
       if (parsed.success) admitFacetValue(facets, 'sources', parsed.data);
       continue;
     }
-    if ((key === 'fu' && (components.length === 4 || components.length === 5))
-      || (key === 'fi' && components.length === 3)) {
+    if ((key === 'fu' && (components.length === 3 || components.length === 4))
+      || (key === 'fi' && components.length === 2)) {
       const parsed = TriageListScopeFilterValueV1Schema.safeParse({
-        source: readSourceIdentity(components), sourceInstanceId: decode(components[2] ?? ''),
-        ...(key === 'fu' ? { unitId: decode(components[3] ?? '') } : {}),
-        ...(components.length === 5 ? { collisionScope: decode(components[4] ?? '') } : {}),
+        source: readSourceIdentity(components),
+        ...(key === 'fu' ? { unitId: decode(components[2] ?? '') } : {}),
+        ...(components.length === 4 ? { collisionScope: decode(components[3] ?? '') } : {}),
       });
       if (parsed.success) admitFacetValue(facets, 'scopes', parsed.data);
       continue;
@@ -238,14 +251,12 @@ export function parseTriageRouteSubPathV1(subPath: string | undefined): TriageRo
       }
       continue;
     }
-    if (key === 'fp' && (components.length === 3 || components.length === 4)) {
+    if (key === 'fp' && components.length === 3) {
       const source = readSourceIdentity(components);
       const collisionScope = decode(components[2] ?? '');
       const parsedScope = TriageListCollisionScopeV1Schema.safeParse(collisionScope);
       if (source !== null && parsedScope.success) {
-        const parsed = TriageListScopeFilterValueV1Schema.safeParse({ source, collisionScope: parsedScope.data,
-          ...(components.length === 4 ? { sourceInstanceId: decode(components[3] ?? '') } : {}),
-        });
+        const parsed = TriageListScopeFilterValueV1Schema.safeParse({ source, collisionScope: parsedScope.data });
         if (parsed.success) admitFacetValue(facets, 'scopes', parsed.data);
       }
       continue;
@@ -258,6 +269,17 @@ export function parseTriageRouteSubPathV1(subPath: string | undefined): TriageRo
       readClosedTokens(components, ATTENTION, (value) => admitFacetValue(facets, 'attention', value));
       continue;
     }
+    if (key === 'fl') {
+      for (const component of components) {
+        const parsed = TriageListLabelFilterValueV1Schema.safeParse(decode(component));
+        if (parsed.success) labels.add(parsed.data);
+      }
+      continue;
+    }
+    if (key === 'fr' && components.length === 1) {
+      if (components[0] === '1' || components[0] === '0') ready = components[0] === '1';
+      continue;
+    }
     if (key === 'q' && components.length === 1) {
       const value = decode(components[0] ?? '');
       if (value !== null) query = value;
@@ -268,6 +290,7 @@ export function parseTriageRouteSubPathV1(subPath: string | undefined): TriageRo
 
   return Object.freeze({
     order,
+    ...(sort === undefined ? {} : { sort }),
     smartPolicy,
     filters: Object.freeze({
       ...(tasks === undefined ? {} : { tasks }),
@@ -276,6 +299,8 @@ export function parseTriageRouteSubPathV1(subPath: string | undefined): TriageRo
       scopes: Object.freeze(facets.scopes),
       states: Object.freeze(facets.states),
       attention: Object.freeze(facets.attention),
+      ...(labels.size === 0 ? {} : { labels: Object.freeze([...labels]) }),
+      ...(ready === undefined ? {} : { ready }),
     }),
     query,
     selectedViewId,
@@ -286,6 +311,7 @@ export function parseTriageRouteSubPathV1(subPath: string | undefined): TriageRo
 /** Build the canonical location for one lens. Absent fields stay absent. */
 export function buildTriageRouteSubPathV1(lens: TriageRouteLensV1): string {
   const segments: string[] = [];
+  if (lens.sort !== undefined) segments.push(`s,${lens.sort.field},${lens.sort.direction}`);
   if (lens.filters.tasks !== undefined) segments.push(`tasks,${lens.filters.tasks}`);
   if (lens.selectedViewId !== null) segments.push(`sv,${encode(lens.selectedViewId)}`);
   if (lens.order !== TRIAGE_ROUTE_DEFAULT_LENS_V1.order) {
@@ -296,23 +322,33 @@ export function buildTriageRouteSubPathV1(lens: TriageRouteLensV1): string {
   if (lens.smartPolicy.precedence[0] !== CORPUS_DEFAULT_SMART_POLICY_V1.precedence[0]) {
     segments.push(`sp,${encode(lens.smartPolicy.precedence[0])}`);
   }
+  // Configured instance identifiers qualify client-local view state, never
+  // shareable identity. Reuse facet identity/deduplication after omitting only that part.
+  const facets: FacetDraft = { sources: [], types: [], scopes: [], states: [], attention: [] };
   for (const value of lens.filters.sources) {
-    segments.push(['fs', value.source.pluginId, value.source.localId,
-      ...(value.sourceInstanceId === undefined ? [] : [value.sourceInstanceId])].map(encode).join(','));
+    admitFacetValue(facets, 'sources', { source: value.source });
+  }
+  for (const value of lens.filters.scopes) {
+    admitFacetValue(facets, 'scopes', { source: value.source,
+      ...(value.unitId === undefined ? {} : { unitId: value.unitId }),
+      ...(value.collisionScope === undefined ? {} : { collisionScope: value.collisionScope }),
+    });
+  }
+  for (const value of facets.sources) {
+    segments.push(['fs', value.source.pluginId, value.source.localId].map(encode).join(','));
   }
   for (const value of lens.filters.types) {
     segments.push(`ft,${encode(value.source.pluginId)},${encode(value.source.localId)},${encode(value.kindId)}`);
   }
-  for (const value of lens.filters.scopes) {
+  for (const value of facets.scopes) {
     const source = [value.source.pluginId, value.source.localId];
     if (value.unitId !== undefined) {
-      segments.push(['fu', ...source, value.sourceInstanceId, value.unitId,
+      segments.push(['fu', ...source, value.unitId,
         ...(value.collisionScope === undefined ? [] : [value.collisionScope])].map(encode).join(','));
     } else if (value.collisionScope !== undefined) {
-      segments.push(['fp', ...source, value.collisionScope,
-        ...(value.sourceInstanceId === undefined ? [] : [value.sourceInstanceId])].map(encode).join(','));
+      segments.push(['fp', ...source, value.collisionScope].map(encode).join(','));
     } else {
-      segments.push(['fi', ...source, value.sourceInstanceId].map(encode).join(','));
+      segments.push(['fi', ...source].map(encode).join(','));
     }
   }
   if (lens.filters.states.length > 0) {
@@ -321,17 +357,20 @@ export function buildTriageRouteSubPathV1(lens: TriageRouteLensV1): string {
   if (lens.filters.attention.length > 0) {
     segments.push(['fa', ...lens.filters.attention.map(encode)].join(','));
   }
+  if (lens.filters.labels?.length) segments.push(['fl', ...lens.filters.labels.map(encode)].join(','));
+  if (lens.filters.ready !== undefined) segments.push(`fr,${lens.filters.ready ? '1' : '0'}`);
   if (lens.query.length > 0) segments.push(`q,${encode(lens.query)}`);
-  if (lens.selection) {
-    segments.push(buildTriageEntryRouteSegmentV1(lens.selection));
-  }
+  if (lens.selection) segments.push(buildTriageEntryRouteSegmentV1(lens.selection));
   return segments.join('/');
 }
 
 /** The route-carried view of the reducer's current state. */
-export function readTriageRouteLensV1(state: TriageSurfaceStateV1): TriageRouteLensV1 {
+export function readTriageRouteLensV1(state: Pick<TriageSurfaceStateV1,
+  'order' | 'sort' | 'smartPolicy' | 'filters' | 'selectedViewId' | 'selection'
+> & Readonly<{ search: Pick<TriageSurfaceStateV1['search'], 'query'> }>): TriageRouteLensV1 {
   return Object.freeze({
     order: state.order,
+    ...(state.sort === undefined ? {} : { sort: state.sort }),
     smartPolicy: state.smartPolicy,
     filters: state.filters,
     // The settled query only. An IME-intermediate composition reaches neither
@@ -340,23 +379,6 @@ export function readTriageRouteLensV1(state: TriageSurfaceStateV1): TriageRouteL
     selectedViewId: state.selectedViewId,
     selection: state.selection?.entryRef ?? null,
   });
-}
-
-/**
- * Whether a location names a LENS of its own, as opposed to only a selection.
- *
- * `core/SURFACE.md` §6.5: on restart an explicit valid route lens wins without
- * mutating Account KV, and otherwise the canonical selected saved view restores
- * its exact facets, order and policy. That decision needs exactly this fact, and
- * it is answered by the canonical builder rather than by a second field-by-field
- * comparison — a location is at its default lens precisely when this owner would
- * write no lens segment for it.
- *
- * A bare `e,` selection is deliberately not a lens: it names one entry to open
- * and says nothing about what the page should be listing.
- */
-export function hasTriageRouteLensV1(lens: TriageRouteLensV1): boolean {
-  return buildTriageRouteSubPathV1({ ...lens, selection: null }).length > 0;
 }
 
 export type TriageRoutePreflightV1 =
@@ -408,7 +430,7 @@ export type TriageRouteWriteResultV1 =
 export async function writeTriageRouteLensV1(
   hostApi: PluginUiHostApi,
   lens: TriageRouteLensV1,
-  options?: Readonly<{ signal?: AbortSignal }>,
+  options?: Readonly<{ signal?: AbortSignal; omitBackLocation?: boolean }>,
 ): Promise<TriageRouteWriteResultV1> {
   if (!hostApi.version().methods.includes('replacePageLocation')) {
     return { kind: 'refused', reason: 'unavailable' };
@@ -418,12 +440,14 @@ export async function writeTriageRouteLensV1(
   const preflight = preflightTriageRouteLensV1(lens);
   if (preflight.kind === 'refused') return { kind: 'refused', reason: 'tooLong' };
   const subPath = preflight.subPath;
-  const backLocation = lens.selection === null
+  const backLocation = lens.selection === null || options?.omitBackLocation === true
     ? undefined
     : buildTriageRouteSubPathV1({ ...lens, selection: null });
   try {
     const settled = await hostApi.replacePageLocation(subPath, {
       ...(backLocation === undefined ? {} : { backLocation }),
+      // Tasks and PRs & Issues are two declared views one lens apart (owner ruling Q1): the host titles the one shown.
+      view: lens.filters.tasks === undefined ? TRIAGE_APP_PAGE_LOCAL_ID_V1 : TRIAGE_TASKS_PAGE_LOCAL_ID_V1,
       ...(options?.signal === undefined ? {} : { signal: options.signal }),
     });
     return { kind: 'settled', subPath: settled.subPath };
@@ -437,7 +461,16 @@ export type TriageRouteWriteQueueV1 = Readonly<{
   write: (
     lens: TriageRouteLensV1,
     onSettled?: (settlement: TriageRouteQueueSettlementV1) => void,
+    options?: Readonly<{ omitBackLocation?: boolean }>,
   ) => void;
+  /** Retire pending intent on external navigation; true for an older self-publication. */
+  adoptHostLocation: (subPath: string) => boolean;
+  /**
+   * Another of this mount's choices is still heading to the host (queued, or in flight and not retired by an outside
+   * move), or the host last answered somewhere else. A choice equal to the settled location must then still be
+   * written, or the older one lands last (QB-82).
+   */
+  headingElsewhere: (subPath: string) => boolean;
   /** Test/coordination seam: resolves once the in-flight write and latest queued intent settle. */
   whenSettled: () => Promise<void>;
   dispose: () => void;
@@ -445,15 +478,16 @@ export type TriageRouteWriteQueueV1 = Readonly<{
 
 export type TriageRouteQueueSettlementV1 = Readonly<{
   requested: TriageRouteLensV1;
-  /** `null` means this not-yet-started intent was replaced before a host write. */
+  /** `null` means the request was replaced before dispatch or its queue was disposed. */
   result: TriageRouteWriteResultV1 | null;
-  /** A newer complete intent owns visible settlement. */
+  /** A newer intent or queue retirement prevents this request from owning visible settlement. */
   superseded: boolean;
 }>;
 
 type PendingTriageRouteWriteV1 = Readonly<{
   lens: TriageRouteLensV1;
   onSettled?: (settlement: TriageRouteQueueSettlementV1) => void;
+  omitBackLocation?: boolean;
 }>;
 
 /**
@@ -467,70 +501,118 @@ type PendingTriageRouteWriteV1 = Readonly<{
  */
 export function createTriageRouteWriteQueueV1(
   hostApi: PluginUiHostApi,
+  /** The location the host showed when this queue was made; a write of it publishes no change to echo. */
+  hostSubPath?: string,
 ): TriageRouteWriteQueueV1 {
   let pending: PendingTriageRouteWriteV1 | null = null;
-  let running = false;
   let disposed = false;
-  let activeController: AbortController | null = null;
+  let active: Readonly<{ controller: AbortController; subPath: string }> | null = null;
   let settlers: Array<() => void> = [];
+  /**
+   * The locations this queue asked the host for, oldest first, since the host last moved on its own. The host can
+   * publish one after its write has finished, so an active-write check alone mistakes a late echo of an older
+   * choice for an outside move (QB-82). Each echo trims the list to the oldest request it answers.
+   */
+  const issued: string[] = [];
+  /** Where the host is, as far as this queue last heard: a write of it publishes nothing to echo. */
+  let hostAt = hostSubPath;
 
   const settleWaiters = () => {
-    if (running || pending !== null) return;
+    if (active !== null || pending !== null) return;
     const current = settlers;
     settlers = [];
     for (const settle of current) settle();
   };
 
+  const supersedePending = (replacement: PendingTriageRouteWriteV1 | null) => {
+    const replaced = pending;
+    pending = replacement;
+    // Saved-view operations await this callback before touching Account KV.
+    replaced?.onSettled?.({ requested: replaced.lens, result: null, superseded: true });
+  };
+
   const drain = async (): Promise<void> => {
-    if (running || disposed) return;
-    running = true;
+    if (active !== null || disposed) return;
     try {
       while (!disposed && pending !== null) {
         const intent = pending;
         pending = null;
         const controller = new AbortController();
-        activeController = controller;
-        const result = await writeTriageRouteLensV1(hostApi, intent.lens, { signal: controller.signal });
-        if (activeController === controller) activeController = null;
-        if (!disposed) {
-          intent.onSettled?.({
-            requested: intent.lens,
-            result,
-            superseded: pending !== null,
-          });
+        const issuedSubPath = buildTriageRouteSubPathV1(intent.lens);
+        active = { controller, subPath: issuedSubPath };
+        const expectsPublication = issuedSubPath !== hostAt && issued.at(-1) !== issuedSubPath;
+        if (expectsPublication) issued.push(issuedSubPath);
+        const result = await writeTriageRouteLensV1(hostApi, intent.lens, {
+          signal: controller.signal,
+          ...(intent.omitBackLocation === true ? { omitBackLocation: true } : {}),
+        });
+        const retired = controller.signal.aborted;
+        if (!retired) {
+          if (result.kind === 'settled') hostAt = result.subPath;
+          if (expectsPublication && (result.kind === 'refused' || result.subPath !== issuedSubPath)
+            && issued.at(-1) === issuedSubPath) issued.pop();
         }
+        intent.onSettled?.({
+          requested: intent.lens,
+          result: retired ? null : result,
+          superseded: retired || pending !== null,
+        });
       }
     } finally {
-      activeController = null;
-      running = false;
+      active = null;
       settleWaiters();
     }
   };
 
   return Object.freeze({
-    write(lens, onSettled) {
-      if (disposed) return;
-      const replaced = pending;
-      pending = { lens, ...(onSettled === undefined ? {} : { onSettled }) };
-      // Latest-intent coalescing must still settle the operation it replaces.
-      // Saved-view mutations await this callback before they touch Account KV;
-      // dropping it here would leave that explicit operation pending forever.
-      replaced?.onSettled?.({
-        requested: replaced.lens,
-        result: null,
-        superseded: true,
+    write(lens, onSettled, options) {
+      if (disposed) {
+        onSettled?.({ requested: lens, result: null, superseded: true });
+        return;
+      }
+      supersedePending({
+        lens,
+        ...(onSettled === undefined ? {} : { onSettled }),
+        ...(options?.omitBackLocation === true ? { omitBackLocation: true } : {}),
       });
       void drain();
     },
+    adoptHostLocation(subPath) {
+      const echo = issued.indexOf(subPath);
+      // The host can publish where it ends up rather than each step. Once every request is answered, the newest
+      // one's echo answers the earlier ones too and the list empties (QB-82).
+      if (pending === null && issued.at(-1) === subPath && (active === null || echo === issued.length - 1)) {
+        hostAt = subPath;
+        issued.length = 0;
+        return active !== null;
+      }
+      // An older request's late echo: a newer one has already moved the host on, so it does not say where the host
+      // is. The host publishes in the order it was asked, so it answers the oldest matching request.
+      if (echo !== -1) {
+        issued.splice(0, echo + 1);
+        return true;
+      }
+      hostAt = subPath;
+      issued.length = 0;
+      // Back/navigation has superseded the local successor, not queued a new
+      // host write. Let the issued operation finish without draining old intent.
+      active?.controller.abort();
+      supersedePending(null);
+      return false;
+    },
+    headingElsewhere: (subPath) => (pending !== null && buildTriageRouteSubPathV1(pending.lens) !== subPath)
+      || (active !== null && !active.controller.signal.aborted && active.subPath !== subPath)
+      // A late echo of an older choice can name this location while the host already answered a newer one.
+      || (hostAt !== undefined && hostAt !== subPath),
     whenSettled() {
-      if (!running && pending === null) return Promise.resolve();
+      if (active === null && pending === null) return Promise.resolve();
       return new Promise<void>((resolve) => { settlers.push(resolve); });
     },
     dispose() {
       if (disposed) return;
       disposed = true;
-      pending = null;
-      activeController?.abort();
+      supersedePending(null);
+      active?.controller.abort();
       settleWaiters();
     },
   });

@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { storage } from '@/sync/domains/state/storageStore';
-import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import type { Machine } from '@/sync/domains/state/storageTypes';
@@ -14,6 +13,7 @@ import { settingsParse } from '@/sync/domains/settings/settings';
 import { machinesRailSeenState } from '@/sync/domains/state/machineAdministrationUiState';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { replacePersistentUiStateForTest } from '@/dev/testkit/harness/persistentUiState';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 
 const vitalsRpc = vi.hoisted(() => vi.fn(async (_input: { machineId: string }) => ({ state: 'not_reported', sample: null,
     series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] } })));
@@ -46,6 +46,7 @@ afterEach(async () => {
 });
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+const destination = { href: '/machines', onOpen: () => {} };
 
 /** A machine's published resource summary (plan 20's daemonState `resources`), as the daemon writes it. */
 function published(level: 'calm' | 'look' | 'needs_you', reasons: readonly unknown[]) {
@@ -66,6 +67,7 @@ function machine(id: string, overrides: Partial<Machine> = {}): Machine {
         updatedAt: 1000,
         active: true,
         activeAt: Date.now(),
+        presenceProtocolVersion: 1,
         metadata: { host: id, platform: 'darwin', happyCliVersion: '1', happyHomeDir: '.happy', homeDir: '/home' },
         metadataVersion: 1,
         daemonState: null,
@@ -75,17 +77,17 @@ function machine(id: string, overrides: Partial<Machine> = {}): Machine {
     };
 }
 
-function setHomeMachines(machines: readonly Machine[]) {
-    const activeServerId = String(getActiveServerSnapshot().serverId ?? '').trim() || 'server-active';
+async function setHomeMachines(machines: readonly Machine[], accountId = 'rail-account') {
+    const activeServerId = servedHome!.homes.rail!.id;
+    const revisions = storage.getState().machines;
     storage.setState((state) => ({
-        ...state,
         settings: settingsParse({ ...state.settings,
             actionsSettingsV1: { v: 1, actions: { 'settings.set': { disabledSurfaces: ['ui'] } } } }),
-        profileScope: state.profileScope?.serverId === activeServerId && state.profileScope.accountId === 'rail-account'
-            ? state.profileScope : { serverId: activeServerId, accountId: 'rail-account' },
-        machines: {},
-        machineListByServerId: { ...state.machineListByServerId, [activeServerId]: [...machines] },
     }));
+    await publishMachineInventoryForTest({ serverId: activeServerId, accountId }, machines.map(machine => ({
+        ...machine,
+        daemonStateVersion: (revisions[machine.id]?.daemonStateVersion ?? 0) + 1,
+    })));
 }
 
 function railScopeKey() {
@@ -93,6 +95,42 @@ function railScopeKey() {
 }
 
 describe('AppRailMachines', () => {
+    it('names the latest reachable Guard event and does no fleet re-read on unrelated Machine arrivals', async () => {
+        const previous = storage.getState();
+        const acted = (id: string, at: number) => machine(id, { daemonState: { resources: { ...published('calm', []),
+            lastAutomaticAction: { kind: 'stopped_session', at, entryId: id, undoable: true,
+                facts: { rule: 'idle_sessions' } },
+        } } });
+        const now = Date.now();
+        const online = acted('reachable-guard', now - 2000);
+        const offline = { ...acted('offline-guard', now - 1000), active: false, activeAt: 1 };
+        const others = Array.from({ length: 146 }, (_, index) => machine(`quiet-${index}`));
+        try {
+            const { AppRailMachines } = await import('./AppRailMachines');
+            const sentences = await import('@/components/machines/summary/machineResourceSentences');
+            const read = vi.spyOn(sentences, 'readMachinePublishedResources');
+            const scope = { serverId: servedHome!.homes.rail!.id, accountId: 'rail-account' };
+            await publishMachineInventoryForTest(scope, [online, offline, ...others]);
+            const screen = await renderScreen(<AppRailMachines destination={destination} />);
+            expect(screen.findByTestId('app-rail-machines-badge')).not.toBeNull();
+            const link = screen.findHostByTestId('app-rail-machines');
+            expect(link?.props.role ?? link?.props.accessibilityRole).toBe('link');
+            const name = String(link?.props['aria-label'] ?? link?.props.accessibilityLabel);
+            expect(name).toContain('settings.machines');
+            expect(name).toContain(online.id);
+            read.mockClear();
+            for (let index = 0; index < 20; index += 1) {
+                await act(async () => storage.setState(state => ({ machines: {
+                    ...state.machines, [others[0].id]: { ...others[0], metadataVersion: index + 2 },
+                } })));
+            }
+            expect(read).not.toHaveBeenCalled();
+        } finally {
+            vi.restoreAllMocks();
+            storage.setState(previous);
+        }
+    });
+
     it('keeps guard acknowledgements local to the exact Account and Home without writing settings', async () => {
         const previous = storage.getState();
         const acted = machine('guard-machine', { daemonState: { resources: { ...published('calm', []),
@@ -100,18 +138,18 @@ describe('AppRailMachines', () => {
                 facts: { rule: 'idle_sessions' } },
         } } as never });
         try {
-            setHomeMachines([acted]);
+            await setHomeMachines([acted]);
             const { AppRailMachines } = await import('./AppRailMachines');
             const { SidebarFooterPopoverButton } = await import('../sidebarFooter/SidebarFooterPopoverButton');
-            const screen = await renderScreen(<AppRailMachines />);
+            const screen = await renderScreen(<AppRailMachines destination={destination} />);
             expect(screen.findByTestId('app-rail-machines-badge')).not.toBeNull();
             const before = storage.getState().localSettings;
             await act(async () => screen.root.findByType(SidebarFooterPopoverButton).props.onOpenIntent?.());
             expect(screen.findByTestId('app-rail-machines-badge')).toBeNull();
-            await act(async () => storage.setState(state => ({ profileScope: { ...state.profileScope!, accountId: 'unseen-guard-account' } })));
+            await act(async () => setHomeMachines([acted], 'unseen-guard-account'));
             expect(screen.findByTestId('app-rail-machines-badge')).not.toBeNull();
             expect(storage.getState().localSettings).toBe(before);
-            await act(async () => storage.setState(state => ({ profileScope: { ...state.profileScope!, accountId: 'rail-account' } })));
+            await act(async () => setHomeMachines([acted]));
             expect(screen.findByTestId('app-rail-machines-badge')).toBeNull();
         } finally { storage.setState(previous); }
     });
@@ -121,12 +159,12 @@ describe('AppRailMachines', () => {
             volumeId: 'data', volumeLabel: 'Data', nextStep: 'free_up_space' };
         const look = machine('edge-1', { daemonState: { resources: published('look', [reason]) } as never });
         try {
-            setHomeMachines([look]);
+            await setHomeMachines([look]);
             const key = railScopeKey();
             machinesRailSeenState.set(key, { look: { '["another-home","other"]': ['memory'] }, guardSeenAt: 0 });
             const { AppRailMachines } = await import('./AppRailMachines');
             const { SidebarFooterPopoverButton } = await import('../sidebarFooter/SidebarFooterPopoverButton');
-            const screen = await renderScreen(<AppRailMachines />);
+            const screen = await renderScreen(<AppRailMachines destination={destination} />);
             expect(screen.findByTestId('app-rail-machines-badge')).not.toBeNull();
             await act(async () => screen.root.findByType(SidebarFooterPopoverButton).props.onOpenIntent?.());
             expect(screen.findByTestId('app-rail-machines-badge')).toBeNull();
@@ -151,18 +189,17 @@ describe('AppRailMachines', () => {
             volumeId: 'data', volumeLabel: 'Data' };
         const look = machine('edge-1', { daemonState: { resources: published('look', [reason]) } as never });
         try {
-            setHomeMachines([look]);
+            await setHomeMachines([look]);
             const key = railScopeKey();
             const { AppRailMachines } = await import('./AppRailMachines');
             const { SidebarFooterPopoverButton } = await import('../sidebarFooter/SidebarFooterPopoverButton');
-            const screen = await renderScreen(<AppRailMachines />);
+            const screen = await renderScreen(<AppRailMachines destination={destination} />);
             await act(async () => screen.root.findByType(SidebarFooterPopoverButton).props.onOpenIntent?.());
             const seen = machinesRailSeenState.read(key);
             await act(async () => {
                 if (condition === 'account_switch') {
-                    setHomeMachines([machine('edge-1', { daemonState: { resources: published('calm', []) } as never })]);
-                    storage.setState(state => ({ profileScope: { ...state.profileScope!, accountId: 'another-account' } }));
-                } else setHomeMachines([condition === 'offline' ? { ...look, active: false, activeAt: 1 }
+                    await setHomeMachines([machine('edge-1', { daemonState: { resources: published('calm', []) } as never })], 'another-account');
+                } else await setHomeMachines([condition === 'offline' ? { ...look, active: false, activeAt: 1 }
                     : condition === 'missing_publication' ? { ...look, daemonState: null }
                     : { ...look, daemonState: { resources: { ...published('calm', []), vitals: { state: 'unavailable', reason: 'reader_failed', since: 1 } } } as never }]);
             });
@@ -183,7 +220,7 @@ describe('AppRailMachines', () => {
         recordMachineRequestFailed({ serverId, accountId: 'rail-account', machineId: failed.id });
         const { AppRailMachines } = await import('./AppRailMachines');
         const { SidebarFooterPopoverButton } = await import('../sidebarFooter/SidebarFooterPopoverButton');
-        const screen = await renderScreen(<AppRailMachines />);
+        const screen = await renderScreen(<AppRailMachines destination={destination} />);
         await act(async () => screen.root.findByType(SidebarFooterPopoverButton).props.onWarmIntent?.());
         await flushHookEffects();
         expect(vitalsRpc).not.toHaveBeenCalled();
@@ -194,7 +231,7 @@ describe('AppRailMachines', () => {
     it('names the counts on the closed icon, draws no badge for machines that are merely offline, and stays still on heartbeats', async () => {
         const previousState = storage.getState();
         try {
-            setHomeMachines([
+            await setHomeMachines([
                 machine('laptop'),
                 machine('devbox'),
                 machine('studio', { active: false, activeAt: Date.now() - 2 * DAY_MS }),
@@ -203,7 +240,7 @@ describe('AppRailMachines', () => {
             let commits = 0;
             const screen = await renderScreen(
                 <React.Profiler id="rail-machines" onRender={() => { commits += 1; }}>
-                    <AppRailMachines />
+                    <AppRailMachines destination={destination} />
                 </React.Profiler>,
             );
             await flushHookEffects({ cycles: 2 });
@@ -218,7 +255,7 @@ describe('AppRailMachines', () => {
 
             const commitsBefore = commits;
             await act(async () => {
-                setHomeMachines([
+                await setHomeMachines([
                     machine('laptop', { activeAt: Date.now(), metadataVersion: 2 }),
                     machine('devbox', { activeAt: Date.now() }),
                     machine('studio', { active: false, activeAt: Date.now() - 2 * DAY_MS, updatedAt: 2000 }),
@@ -234,7 +271,7 @@ describe('AppRailMachines', () => {
         const previousState = storage.getState();
         const edge = { resources: published('needs_you', [memoryReason('memory:critical')]) } as never;
         try {
-            setHomeMachines([
+            await setHomeMachines([
                 machine('edge-1', { metadata: { host: 'edge-1', displayName: 'edge-1', platform: 'linux', happyCliVersion: '1', happyHomeDir: '.happy', homeDir: '/home' },
                     daemonState: edge }),
                 machine('laptop', { daemonState: { resources: published('calm', []) } as never }),
@@ -243,7 +280,7 @@ describe('AppRailMachines', () => {
             let commits = 0;
             const screen = await renderScreen(
                 <React.Profiler id="rail-machines" onRender={() => { commits += 1; }}>
-                    <AppRailMachines />
+                    <AppRailMachines destination={destination} />
                 </React.Profiler>,
             );
             await flushHookEffects({ cycles: 2 });
@@ -255,7 +292,7 @@ describe('AppRailMachines', () => {
 
             const commitsBefore = commits;
             await act(async () => {
-                setHomeMachines([
+                await setHomeMachines([
                     machine('edge-1', { metadata: { host: 'edge-1', displayName: 'edge-1', platform: 'linux', happyCliVersion: '1', happyHomeDir: '.happy', homeDir: '/home' },
                         daemonState: edge }),
                     // An unrelated machine's state moves on: the closed icon renders nothing.
@@ -272,9 +309,9 @@ describe('AppRailMachines', () => {
         const { AppRailMachines } = await import('./AppRailMachines');
         const selectedButtons = (screen: Awaited<ReturnType<typeof renderScreen>>) => screen.findAll((node) =>
             node.props?.testID === 'app-rail-machines' && node.props?.selected === true);
-        const closed = await renderScreen(<AppRailMachines />);
+        const closed = await renderScreen(<AppRailMachines destination={destination} />);
         expect(selectedButtons(closed)).toHaveLength(0);
-        const open = await renderScreen(<AppRailMachines selected />);
+        const open = await renderScreen(<AppRailMachines destination={destination} selected />);
         expect(selectedButtons(open).length).toBeGreaterThan(0);
         expect(open.findByTestId('sidebar-machines-popover-content')).toBeNull();
     });
@@ -282,7 +319,7 @@ describe('AppRailMachines', () => {
     it('previews its popover on hover like the Usage icon', async () => {
         const { AppRailMachines } = await import('./AppRailMachines');
         const { SidebarFooterPopoverButton } = await import('../sidebarFooter/SidebarFooterPopoverButton');
-        const screen = await renderScreen(<AppRailMachines />);
+        const screen = await renderScreen(<AppRailMachines destination={destination} />);
         expect(screen.root.findByType(SidebarFooterPopoverButton).props.hoverPreview).toBe(true);
     });
 });

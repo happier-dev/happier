@@ -8,25 +8,32 @@ import type { TrackedSession } from '../types';
 import type { SessionEligibility, SessionEligibilityReason } from './sessionEligibility';
 import { readSessionActivityEligibility } from './sessionEligibility';
 import type { MachineGuardLadderV1 } from '@happier-dev/protocol/machines/guard/guardViewV1';
+import type { ProcessCensusRow } from '@/processes/census/processCensus';
 import { isSustainedV1 } from '@happier-dev/protocol/machines/vitals/isSustainedV1';
 
 export type GuardOwnership = Awaited<ReturnType<ReturnType<typeof createProcessOwnershipRuntime>['readOwners']>>;
 export type GuardRung = 'browsers' | 'devServers' | 'idleSessions';
 export type GuardConnectionMinute = Readonly<{ t: number; quiet: boolean | null; quietSince?: number }>;
-type TargetBase = Readonly<{ root: HappierProcessRoot; label: string;
+type TargetBase = Readonly<{ root: HappierProcessRoot;
   wayBack?: MachineGuardActivityEntryV1['wayBack'] }>;
 /** Facts are projected by the incumbent launch/Service/Session owners, never inferred from names. */
 export type GuardTarget = TargetBase & (
-  | Readonly<{ kind: 'browser'; ownerRef: unknown; idle: boolean | null; settledAt?: number }>
-  | Readonly<{ kind: 'service'; ownerRef: unknown; scope?: 'project' | 'session'; workspacePath?: string;
+  | Readonly<{ kind: 'browser'; label: string; ownerRef: unknown; idle: boolean | null; settledAt?: number }>
+  | Readonly<{ kind: 'service'; label: string; ownerRef: unknown; scope?: 'project' | 'session'; workspacePath?: string;
     workspaceIdle?: boolean | null; attribution?: MachineGuardActivityEntryV1['attribution'];
     connectionMinutes?: readonly GuardConnectionMinute[];
     listeners: readonly Readonly<{ establishedConnections: number | null }>[] }>
-  | Readonly<{ kind: 'session'; tracked: TrackedSession; eligibility: SessionEligibility }>
+  | Readonly<{ kind: 'session'; label: string | null; tracked: TrackedSession; eligibility: SessionEligibility }>
 );
 export type GuardCandidate = Readonly<{ kind: GuardTarget['kind']; rung: GuardRung; step: 1 | 2 | 3;
   root: HappierProcessRoot; target: GuardTarget; footprintBytes: number; settledAt: number;
   attribution: MachineGuardActivityEntryV1['attribution'] }>;
+/** The daemon's shared cache has its own stop admission and no user-facing rung. */
+export type GuardSessionHost = Readonly<{ pid: number; stop(signal: AbortSignal): Promise<boolean> }>;
+export type GuardSessionHostCandidate = Readonly<{
+  kind: 'session_host'; root: Pick<HappierProcessRoot, 'pid' | 'start'>;
+  footprintBytes: number; stop: GuardSessionHost['stop'];
+}>;
 export type GuardExclusionReason = SessionEligibilityReason['kind'] | 'identity_changed' | 'ownership_unknown'
   | 'not_happier' | 'footprint_unknown' | 'browser_in_use' | 'connections_unknown' | 'visitors'
   | 'unsupported_target' | 'stop_failed';
@@ -38,6 +45,8 @@ export type GuardLadderPreview = Readonly<{
     workingSessions: number; notHappiersBytes: number; leftAloneSessions: number }>;
 }>;
 export type GuardFacts = Readonly<{ ownership: GuardOwnership; inventory: LiveWorkInventoryV1; targets: readonly GuardTarget[];
+  sessionHost?: GuardSessionHost;
+  sessionPssByPid?: ReadonlyMap<number, number>;
   /** Machine facts, not the requester's stop-eligible subset or summed process RSS. */
   memoryUsage?: Readonly<{ inUseBytes: number; notHappiersBytes: number | null }> }>;
 export type IdleSessionCandidate = Readonly<{
@@ -47,8 +56,15 @@ export type IdleSessionCandidate = Readonly<{
 export type IdleSessionDecision = Readonly<{ candidate: IdleSessionCandidate; anchor: number;
   warnAt: number; stopAt: number; signature: string }>;
 
+/** Hosted Sessions own their Agent trees while the shared host remains live. */
+export function isSharedGuardRoot(ownership: GuardOwnership, root: HappierProcessRoot): boolean {
+  const key = processOwnerKey(root.owner);
+  return ownership.status === 'ok' && ownership.roots.some(item => item.live && item.pid === root.pid
+    && equalProcessStart(item.start, root.start) && processOwnerKey(item.owner) !== key);
+}
+
 /** Identity, ownership and optional measured footprint have one projection for both rules. */
-function createTargetCustodyReader(ownership: GuardOwnership) {
+function createTargetCustodyReader(ownership: GuardOwnership, sessionPssByPid?: ReadonlyMap<number, number>) {
   const nativeByPid = ownership.status === 'ok' ? new Map(ownership.snapshot.rows.map(row => [row.pid, row])) : null;
   const ownershipByPid = ownership.status === 'ok' ? new Map(ownership.rows.map(row => [row.pid, row])) : null;
   return { nativeByPid, read: (target: GuardTarget) => {
@@ -57,28 +73,51 @@ function createTargetCustodyReader(ownership: GuardOwnership) {
     const owned = ownershipByPid?.get(root.pid);
     const key = processOwnerKey(root.owner);
     const sameOwnerRoots = ownership.status === 'ok' ? ownership.roots.filter(item => processOwnerKey(item.owner) === key && item.live) : [];
+    const sharedHost = isSharedGuardRoot(ownership, root);
     const members = ownership.status === 'ok' ? ownership.rows.filter(row => row.owner && processOwnerKey(row.owner) === key
       && (target.kind === 'session' && sameOwnerRoots.length <= 1 || row.chain.some(item => item.pid === root.pid))) : [];
-    const memories = members.map(row => nativeByPid?.get(row.pid)?.memory?.bytes);
-    const footprintBytes = memories.length && memories.every((bytes): bytes is number => bytes !== undefined && Number.isFinite(bytes) && bytes >= 0)
-      ? memories.reduce((sum, bytes) => sum + bytes, 0) : null;
     let reason: GuardExclusionReason | undefined;
     if (!root.live || !native || !equalProcessStart(root.start, native.start)) reason = 'identity_changed';
-    else if (owned?.level === 'not_happier') reason = 'not_happier';
-    else if (!owned?.owner || processOwnerKey(owned.owner) !== key || owned.ownerEnded
-      || owned.level !== 'proven' && owned.level !== 'likely'
+    else if (!sharedHost && owned?.level === 'not_happier') reason = 'not_happier';
+    else if (!sharedHost && (!owned?.owner || processOwnerKey(owned.owner) !== key || owned.ownerEnded
+      || owned.level !== 'proven' && owned.level !== 'likely')
       || members.some(member => member.level !== 'proven' && member.level !== 'likely')) reason = 'ownership_unknown';
-    return { reason, footprintBytes };
+    const nativeMembers = members.map(row => {
+      const current = nativeByPid?.get(row.pid);
+      return current && equalProcessStart(row.start, current.start) ? current : undefined;
+    });
+    const memories = nativeMembers.map(process => {
+      if (!process) return undefined;
+      return target.kind === 'session' && sessionPssByPid !== undefined
+        ? sessionPssByPid.get(process.pid) : process.memory?.bytes;
+    });
+    const footprintBytes = memories.length && memories.every((bytes): bytes is number => bytes !== undefined && Number.isFinite(bytes) && bytes >= 0)
+      ? memories.reduce((sum, bytes) => sum + bytes, 0) : null;
+    return { reason, footprintBytes, nativeMembers };
   } };
 }
 
-/** The idle timer consumes canonical eligibility, not pressure or the memory ladder's RSS requirement. */
+export type ReadSessionPss = (members: readonly Pick<ProcessCensusRow, 'pid' | 'start'>[]) => Promise<ReadonlyMap<number, number>>;
+
+export async function readGuardSessionPss(ownership: GuardOwnership, targets: readonly GuardTarget[], read: ReadSessionPss) {
+  const custody = createTargetCustodyReader(ownership);
+  const selected = new Map<number, Pick<ProcessCensusRow, 'pid' | 'start'>>();
+  for (const target of targets) {
+    if (target.kind !== 'session') continue;
+    const { reason, nativeMembers } = custody.read(target);
+    if (reason) continue;
+    for (const member of nativeMembers) if (member) selected.set(member.pid, member);
+  }
+  return read([...selected.values()]);
+}
+
+/** The idle timer consumes Session eligibility independently of the memory-pressure ladder. */
 export function planIdleSessions(input: GuardFacts & Readonly<{ policy: MachineGuardPolicyV1['idleSessions']; now: number;
   keepRunningAnchors: ReadonlyMap<string, number>; blocked?: ReadonlyMap<string, Readonly<{ signature: string }>> }>): Readonly<{
     items: readonly IdleSessionDecision[]; nextAt?: number;
   }> {
   if (!input.policy.enabled) return { items: [] };
-  const custody = createTargetCustodyReader(input.ownership);
+  const custody = createTargetCustodyReader(input.ownership, input.sessionPssByPid);
   const items: IdleSessionDecision[] = [];
   for (const target of input.targets) {
     if (target.kind !== 'session' || !target.eligibility.eligible || target.root.owner.kind !== 'session'
@@ -103,8 +142,8 @@ export function planIdleSessions(input: GuardFacts & Readonly<{ policy: MachineG
 }
 
 /** Read-only ref; any later Action re-admits its own exact target independently. */
-export function guardTargetRef(target: Pick<GuardTarget, 'kind' | 'root'>): string {
-  return `${target.kind}:${target.root.pid}:${target.root.start.startTimeMs}:${target.root.start.native ?? ''}`;
+export function guardTargetRef(target: Readonly<{ root: Pick<HappierProcessRoot, 'pid' | 'start'> }>): string {
+  return processRef(target.root.pid, target.root.start);
 }
 export function projectGuardLadderV1(ladder: GuardLadderPreview): MachineGuardLadderV1 {
   return { steps: ladder.steps.map(step => ({ ...step, candidates: step.candidates.map(candidate => ({
@@ -119,11 +158,11 @@ export function projectGuardLadderV1(ladder: GuardLadderPreview): MachineGuardLa
 /** One ladder supplies both the read preview and the next execution decision. */
 export function planGuard(input: GuardFacts & Readonly<{ policy: MachineGuardPolicyV1['memoryGuard']; now: number;
   failedTargets?: ReadonlySet<string> }>):
-  Readonly<{ candidate?: GuardCandidate; ladder: GuardLadderPreview }> {
+  Readonly<{ candidate?: GuardCandidate; next?: GuardCandidate | GuardSessionHostCandidate; ladder: GuardLadderPreview }> {
   const candidates: GuardCandidate[] = [];
   const excluded: Array<GuardLadderPreview['excluded'][number]> = [];
   const ownership = input.ownership;
-  const custody = createTargetCustodyReader(ownership);
+  const custody = createTargetCustodyReader(ownership, input.sessionPssByPid);
   let workingBytes = 0;
   let workingSessions = 0;
   let leftAloneSessions = 0;
@@ -191,7 +230,16 @@ export function planGuard(input: GuardFacts & Readonly<{ policy: MachineGuardPol
     return { rung, enabled, status: !enabled ? 'off' as const : candidate?.rung === rung ? 'next' as const : 'skip' as const,
       freesAboutBytes: enabled ? items.reduce((sum, item) => sum + item.footprintBytes, 0) : 0, candidates: items };
   });
-  return { ...(candidate ? { candidate } : {}), ladder: { steps, excluded, summary: {
+  // Reclaim a measured, idle host before any user resource. Its stop still
+  // requires admission by that same process and a fresh native identity.
+  const host = input.sessionHost;
+  const hostRow = host && input.policy.enabled ? custody.nativeByPid?.get(host.pid) : undefined;
+  const hostBytes = hostRow?.memory?.bytes;
+  const sessionHost: GuardSessionHostCandidate | undefined =
+    host && hostRow && hostBytes !== undefined && Number.isFinite(hostBytes) && hostBytes > 0
+      && !input.failedTargets?.has(guardTargetRef({ root: hostRow }))
+      ? { kind: 'session_host', root: hostRow, footprintBytes: hostBytes, stop: host.stop } : undefined;
+  return { candidate, next: sessionHost ?? candidate, ladder: { steps, excluded, summary: {
     candidatesBytes: steps.reduce((sum, step) => sum + step.freesAboutBytes, 0), inUseBytes: input.memoryUsage?.inUseBytes ?? 0, workingBytes,
     workingSessions, notHappiersBytes: input.memoryUsage?.notHappiersBytes ?? 0, leftAloneSessions,
   } } };

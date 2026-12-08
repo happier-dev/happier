@@ -1,3 +1,5 @@
+import type { EncryptedDataKeyPurpose } from '@happier-dev/protocol/crypto/keyDerivation';
+
 export const NATIVE_CRYPTO_WORKER_OPERATION = {
     decryptDataKeyEnvelopeV1: 'decryptDataKeyEnvelopeV1',
     decryptSecretboxJson: 'decryptSecretboxJson',
@@ -94,10 +96,18 @@ export type NativeCryptoWorkerBatchDropped = Readonly<{
 
 export type NativeCryptoWorkerBatchResult<T> = NativeCryptoWorkerBatchOk<T> | NativeCryptoWorkerBatchDropped;
 
-export type NativeCryptoWorkerDataKeyEnvelopeItem = Readonly<{
-    envelopeBase64: string;
-    recipientSecretKeyOrSeedBase64: string;
+export type NativeCryptoWorkerDataKeyEnvelopeItem = Readonly<{ envelopeBase64: string }>;
+
+export type NativeCryptoWorkerDataKeyEnvelopeMaterial = Readonly<{
+    recipientSecretKeyOrSeedBase64?: string;
+    selfWrappingKeyBase64?: string;
 }>;
+
+export type NativeCryptoWorkerDataKeyEnvelopeRequest = CryptoWorkerBatchRequest<NativeCryptoWorkerDataKeyEnvelopeItem>
+    & Readonly<{
+        material: NativeCryptoWorkerDataKeyEnvelopeMaterial;
+        other?: Readonly<{ recipientSeedBase64: string; purpose: Exclude<EncryptedDataKeyPurpose, 'transfer-key'> }>;
+    }>;
 
 export type NativeCryptoWorkerSecretboxJsonItem = Readonly<{
     ciphertextBase64: string;
@@ -112,7 +122,7 @@ export type NativeCryptoWorkerAesGcmJsonItem = Readonly<{
 export interface NativeCryptoWorker {
     probe(): Promise<NativeCryptoWorkerCapability>;
     decryptDataKeyEnvelopeV1(
-        request: CryptoWorkerBatchRequest<NativeCryptoWorkerDataKeyEnvelopeItem>,
+        request: NativeCryptoWorkerDataKeyEnvelopeRequest,
     ): Promise<NativeCryptoWorkerBatchResult<string | null>>;
     decryptSecretboxJson(
         request: CryptoWorkerBatchRequest<NativeCryptoWorkerSecretboxJsonItem>,

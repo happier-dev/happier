@@ -1,3 +1,6 @@
+import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { createActionAutomationHttpPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { API_TOKEN_FULL_GRANT_V1, getActionSpec, ProjectWorkerActionInputSchemasV1,
@@ -5,7 +8,7 @@ import { API_TOKEN_FULL_GRANT_V1, getActionSpec, ProjectWorkerActionInputSchemas
   encodePlainArtifactStoredContent, decodePlainArtifactStoredContent, FeaturesResponseSchema } from '@happier-dev/protocol';
 import { SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/selection/v1';
 import { decodeBase64, decrypt, encodeBase64, encrypt, getRandomBytes } from '@/api/encryption';
-import { createSocketIoManagerStub } from '@/testkit/backends/apiSessionSocketHarness';
+import { createApiSessionSocketStub, createSocketIoManagerStub } from '@/testkit/backends/apiSessionSocketHarness';
 
 const socketHandlers = new Map<string, () => void>();
 const socketListeners = new Map<string, Set<() => void>>();
@@ -52,18 +55,22 @@ const axiosRequest = vi.hoisted(() => vi.fn());
 vi.mock('socket.io-client', () => ({ io: vi.fn(() => socket) }));
 vi.mock('axios', () => ({
   default: {
+    defaults: {},
     get: (...args: unknown[]) => axiosGet(...args),
     post: (...args: unknown[]) => axiosPost(...args),
     request: (...args: unknown[]) => axiosRequest(...args),
   },
 }));
-vi.mock('@/configuration', async () => {
+vi.mock('@/configuration', async (importOriginal) => {
+  const { configuration } = await importOriginal<typeof import('@/configuration')>();
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
   return { configuration: {
     serverUrl: 'https://api.example.test', apiServerUrl: 'https://api.example.test',
     activeServerId: 'home', activeServerDir: join(tmpdir(), 'happier-machine-rpc-test'),
     happyHomeDir: join(tmpdir(), 'happier-machine-rpc-test'),
+    serversDir: configuration.serversDir, settingsFile: configuration.settingsFile,
+    organizationPolicy: { status: 'absent' },
   } };
 });
 
@@ -90,6 +97,7 @@ import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES, RPC_METHODS } from '@happier-dev/p
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 
 import { callExactMachineRpc, callMachineRpc, readMachineRpcRequestDisposition } from './machineRpc';
+import { prepareSessionFollowSourceKey } from '@/agent/runtime/session/follow/prepareSessionFollowSourceKey';
 import { createSpawnedSession } from '@/session/services/createSpawnedSession';
 import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -99,14 +107,14 @@ import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { admitSessionHandoffExistingState, createSessionHandoffPreflightMachineRpc } from '@/session/handoff/sessionHandoffPreflightMachineRpc';
 import { awaitSpawnedSessionId, abandonSpawnedSessionBestEffort } from '@/session/services/awaitSpawnedSessionId';
 import { normalizeSpawnSessionNonceResolution } from '@happier-dev/protocol/sessions/spawnSessionNonce';
-import { openSessionRequesterBootstrapRpcRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { openSessionRequesterBootstrapRpcRequestV1, sealSessionRequesterBootstrapRpcRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
-import * as persistence from '@/persistence';
+import { readMachineRegistration, updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { createManagedGuestActivityTransport } from '@/machines/managed/managedActivityTransport';
-import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { ManagedMachinePublicFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol';
 import { ApprovalRequestV2Schema, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -118,6 +126,8 @@ import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/ma
 import { ScmPullRequestOpenComposeResponseSchema } from '@happier-dev/protocol/scm/pullRequests';
 import { requestInactiveSessionResume } from '@/session/services/requestInactiveSessionResume';
 import { logger } from '@/ui/logger';
+import { createStoragePolicyFixture } from '@/storage/storagePolicy.testkit';
+import { createDaemonApprovalExecutionOriginCurrentness } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 
 /** Account content material exactly as the CLI persists it: a box seed plus its own public key. */
 function accountDataKeyCredentials(seedByte: number) {
@@ -145,6 +155,8 @@ function publishedMachineDataEncryptionKey(params: Readonly<{
   recipientPublicKey: Uint8Array;
 }>): string {
   return encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+    purpose: 'machine',
+    suite: 'legacy',
     dataKey: params.contentKey,
     recipientPublicKey: params.recipientPublicKey,
     randomBytes: getRandomBytes,
@@ -172,25 +184,19 @@ async function responseForRequest(key: Uint8Array, request: { method: string; pa
 
 describe('callMachineRpc', () => {
   it.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('delivers only the signed approved storage subset to the real cleanup receiver', async () => {
-    const [{ mkdtemp, realpath, mkdir, writeFile, lstat, rm }, { tmpdir }, { join, resolve }, { execFile }, { promisify },
-      artifacts, { createDaemonStorageRoutes, registerDaemonStorageRpcHandlers }, { createActivityLog },
+    const [{ mkdtemp, realpath, mkdir, writeFile, lstat, rm }, { tmpdir }, { join },
+      { createProcessCustodyFixture }, { createDaemonStorageRoutes, registerDaemonStorageRpcHandlers }, { createActivityLog },
       { createMachineVitalsSampler }, { createMinuteHistoryStore }, { createMachineResourceSummary }] = await Promise.all([
-      import('node:fs/promises'), import('node:os'), import('node:path'), import('node:child_process'), import('node:util'),
-      import('@happier-dev/cli-common/componentArtifacts'), import('@/rpc/handlers/storage'), import('@/daemon/guard/activityLog'),
+      import('node:fs/promises'), import('node:os'), import('node:path'),
+      import('@/testkit/processCustodyFixture'), import('@/rpc/handlers/storage'), import('@/daemon/guard/activityLog'),
       import('@/daemon/vitals/createMachineVitalsSampler'), import('@/daemon/vitals/history/minuteHistoryStore'),
       import('@/daemon/resources/machineResourceSummary'),
     ]);
     const scratch = await realpath(await mkdtemp(join(tmpdir(), 'storage-signed-subset-')));
-    const executable = Object.getOwnPropertyDescriptor(process, 'execPath')!;
-    const execute = promisify(execFile);
+    let disposeNative = async () => {};
     let retire = async () => {};
     try {
-      const payload = join(scratch, 'payload');
-      await artifacts.stageProcessCustodyRuntime({ repoRoot: resolve('../..'), payloadDir: payload,
-        target: artifacts.resolveCurrentBinaryTarget({ availableTargets: artifacts.CLI_BINARY_TARGETS }),
-        runCommand: async (command, args, options) => { await execute(command, args, { cwd: options?.cwd, env: options?.env }); },
-      });
-      Object.defineProperty(process, 'execPath', { ...executable, value: join(payload, 'happier') });
+      disposeNative = await createProcessCustodyFixture();
       const home = join(scratch, 'home'); const server = join(home, 'server');
       const chosenPath = join(home, 'logs', 'chosen.log'); const retainedPath = join(home, 'logs', 'retained.log');
       await mkdir(join(home, 'logs'), { recursive: true }); await mkdir(server, { recursive: true });
@@ -210,15 +216,13 @@ describe('callMachineRpc', () => {
       await writeFile(join(foreign.directory, 'foreign.txt'), 'foreign attachment');
       let ownSessionIds = new Set(['own-session']);
       let revokeDuringProtectionRead = false;
-      let revokeDuringProjectionFactsRead = false;
       const sessionStoppedAt = Date.now();
       const routes = createDaemonStorageRoutes({ target: () => identity,
-        readOwnSessionIds: accountId => accountId === 'recipient' ? ownSessionIds : new Set<string>(), deps: () => ({
-        serverId: identity.serverId, machineId: identity.machineId, custodianAccountId: identity.custodianAccountId, activityLog, homeDir: scratch,
+        readOwnSessionIds: accountId => accountId === 'recipient' ? ownSessionIds : new Set<string>(), deps: async () => ({
+        resourcesPolicy: await createStoragePolicyFixture(), serverId: identity.serverId, machineId: identity.machineId, custodianAccountId: identity.custodianAccountId, activityLog, homeDir: scratch,
         attributionFor: accountId => ({ serverId: identity.serverId, accountId, machineId: identity.machineId,
           installationId: identity.installationId }),
         readStorageProtectionFacts: async () => {
-          if (revokeDuringProjectionFactsRead) ownSessionIds = new Set();
           return {};
         },
         catalog: { happyHomeDir: home, activeServerDir: server, tempRoot: join(scratch, 'absent-temp'),
@@ -275,10 +279,11 @@ describe('callMachineRpc', () => {
       let stored: ApprovalRequest | null = null;
       const executor = createActionExecutor({
         ...createUnavailableActionTransportDeps(),
+        actionAutomations: createActionAutomationHttpPortV1({ accountId: 'owner', request: async () => ({ v: 1, rows: [] }) }),
         approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(JSON.parse(JSON.stringify(request))); return { artifactId: 'cleanup-approval' }; },
         approvalsGet: async () => stored,
         approvalsUpdate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(JSON.parse(JSON.stringify(request))); return { ok: true }; },
-        isActionApprovalRequired: () => true,
+        readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, actions: { ['machines.storage.trash.move']: { approvalRequiredSurfaces: Object.keys(ActionSurfaceSchema.shape) } } }),
         isApprovalExecutionOriginCurrent: async ({ origin, request }) => !!origin.target && verifyExternalActionApprovalInputV1({
           authorizationToken: origin.externalActionExecutionAuthorization?.token ?? '', actionId: request.actionId,
           target: origin.target, input: request.actionArgs, signature: origin.externalActionInputSignature ?? '', publicKey: keys.publicKey }),
@@ -307,7 +312,9 @@ describe('callMachineRpc', () => {
       const recipientInvoke = async (method: string, params: unknown) => receiver.handleRequest({ method: `${identity.machineId}:${method}`, params,
         machineAdmission: { ...ingress.machineAdmission, actorAccountId: 'recipient', role: 'use' }, callerAuthority: 'present_user' });
       await recipientInvoke(RPC_METHODS.DAEMON_STORAGE_PILE_SET, { machineId: identity.machineId, clear: true });
-      revokeDuringProtectionRead = true;
+      // Withdrawal applies at the next request admission. Finite reads retain
+      // their admitted Session set instead of re-reading it during projection.
+      ownSessionIds = new Set();
       const revokedCategory = MachineStorageCategoryListResultV1Schema.parse(await recipientInvoke(RPC_METHODS.DAEMON_STORAGE_CATEGORY_LIST,
         { machineId: identity.machineId, categoryId: 'sessionFolders' }));
       expect(ownSessionIds.size).toBe(0);
@@ -327,13 +334,13 @@ describe('callMachineRpc', () => {
       const ownPile = MachineStoragePileResultV1Schema.parse(await recipientInvoke(RPC_METHODS.DAEMON_STORAGE_PILE_GET,
         { machineId: identity.machineId }));
       expect(ownPile).toMatchObject({ items: [{ path: own.directory, collectedBy: { accountId: 'recipient', kind: 'person' } }] });
-      revokeDuringProjectionFactsRead = true;
+      ownSessionIds = new Set();
       const revokedDuringRead = await recipientInvoke(RPC_METHODS.DAEMON_STORAGE_PILE_GET, { machineId: identity.machineId });
       expect(ownSessionIds.size).toBe(0);
-      expect.soft(revokedDuringRead).not.toHaveProperty('items');
-      expect.soft(JSON.stringify(revokedDuringRead)).not.toContain(own.directory);
-      expect.soft(revokedDuringRead).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
-      revokeDuringProjectionFactsRead = false;
+      expect(MachineStoragePileResultV1Schema.parse(revokedDuringRead)).toMatchObject({
+        items: [], summary: { count: 0, droppedSinceLastView: [] },
+      });
+      expect(JSON.stringify(revokedDuringRead)).not.toContain(own.directory);
       ownSessionIds = new Set(['own-session']);
       const ownReview = PileReviewV1Schema.parse(await recipientInvoke(RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK,
         { machineId: identity.machineId, refs: ownPile.items.map(({ itemId, path }) => ({ itemId, path })) }));
@@ -358,7 +365,7 @@ describe('callMachineRpc', () => {
       const revokedSummary = await recipientInvoke(RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET, { machineId: identity.machineId });
       expect(revokedSummary).toMatchObject({ pile: { count: 0, droppedSinceLastView: [] } });
       expect(JSON.stringify(revokedSummary)).not.toContain(own.directory);
-    } finally { await retire(); Object.defineProperty(process, 'execPath', executable); await rm(scratch, { recursive: true, force: true }); }
+    } finally { await retire(); await disposeNative(); await rm(scratch, { recursive: true, force: true }); }
   });
   it.each(['success', 'error', 'abandon'] as const)('recovers the original accepted spawn observation after disconnect (%s)', async (kind) => {
     if (kind === 'abandon') vi.stubEnv('HAPPIER_SPAWN_ABANDON_TIMEOUT_MS', '5000');
@@ -476,6 +483,97 @@ describe('callMachineRpc', () => {
     });
   });
 
+  it.each([
+    { name: 'fixed Home fixture', online: 1, offline: 1, onlineSessions: 1, offlineSessions: 1 },
+    { name: 'Week-shaped fixture', online: 3, offline: 50, onlineSessions: 2, offlineSessions: 20 },
+  ])('does not send Usage Work evidence RPCs to Machines Home already answered offline ($name)',
+  async ({ online, offline, onlineSessions, offlineSessions }) => {
+    const { collectUsageWorkSources } = await import('@happier-dev/protocol/usage/usageWorkSources');
+    const { normalizeUsageQuery } = await import('@happier-dev/protocol/inputs/usageQuery');
+    const query = normalizeUsageQuery({ includeWorkEvidence: true });
+    const machines = Array.from({ length: online + offline }, (_, index) => ({
+      id: `work-machine-${index}`, active: index < online, activeAt: Date.now(),
+      presenceProtocolVersion: 1, storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+    }));
+    const targets = new Map(machines.flatMap(machine => Array.from({ length: machine.active ? onlineSessions : offlineSessions },
+      (_, index) => [`${machine.id}-session-${index}`, machine] as const)));
+    const credentials = { token: 'work-presence-fixture', encryption: null };
+    const issued: { online: boolean; sessions: number }[] = [];
+    axiosGet.mockImplementation(async (url: string) => {
+      const machine = machines.find(value => url.endsWith(`/${value.id}`));
+      if (!machine) throw new Error('Unexpected Machine lookup');
+      return { data: { machine } };
+    });
+    const originalIo = vi.mocked(io).getMockImplementation()!;
+    vi.mocked(io).mockImplementation(() => createApiSessionSocketStub({ emitWithAck: (event, packet) => {
+      if (event !== SOCKET_RPC_EVENTS.CALL) throw new Error('Unexpected socket event');
+      const { method, params } = packet as { method: string; params: { sessions: { sessionId: string }[] } };
+      const online = machines.find(machine => method === `${machine.id}:${RPC_METHODS.SCM_WORK_EVIDENCE_READ}`)!.active;
+      issued.push({ online, sessions: params.sessions.length });
+      if (!online) return new Promise(() => {}); // The real CLI deadline settles the unanswered call.
+      return { ok: true, result: { sessions: params.sessions.map(({ sessionId }) => ({
+        sessionId, status: 'partial', evidence: [], pullRequestsRead: true,
+      })) } };
+    } }) as unknown as ReturnType<typeof io>);
+    vi.useFakeTimers();
+    try {
+      const start = Date.now();
+      let completedAt: number | undefined;
+      const pending = collectUsageWorkSources({
+        queries: [query], assertCurrent: () => {}, now: Date.now,
+        accounting: [{ query, status: 'available', value: { v: 1,
+          totals: { eventCount: targets.size, tokens: { input: 1, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1 },
+            cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } },
+          sessionMembership: { turns: [...targets.keys()].map(sessionId => ({ sessionId, turnId: 'turn', executions: ['happier'] })) },
+        } }],
+        resolveSession: async sessionId => ({ machineId: targets.get(sessionId)!.id, cwd: '/repo' }),
+        readMachine: (machineId, request) => callMachineRpc({
+          credentials, machineId, method: RPC_METHODS.SCM_WORK_EVIDENCE_READ, request,
+          authorization: { kind: 'scm.workEvidence', sessionIds: request.sessions.map(session => session.sessionId) },
+        }),
+      }).then(result => { completedAt = Date.now(); return result; });
+      await vi.advanceTimersByTimeAsync(0);
+      const firstWave = issued.length;
+      await vi.advanceTimersByTimeAsync(20_000);
+      const result = await pending;
+      expect.soft({
+        calls: issued.length, offline: issued.filter(call => !call.online).length, firstWave,
+        onlineBatchSizes: issued.filter(call => call.online).map(call => call.sessions),
+        elapsedMs: completedAt! - start,
+      }).toEqual({ calls: online, offline: 0, firstWave: online, onlineBatchSizes: Array(online).fill(onlineSessions), elapsedMs: 0 });
+      expect(result[0]).toMatchObject({
+        status: 'partial', errorCode: 'machine_offline', unreadSessions: { machine_unavailable: offline * offlineSessions },
+        pullRequestReadSessions: [...targets.keys()].slice(0, online * onlineSessions),
+      });
+    } finally {
+      vi.mocked(io).mockImplementation(originalIo);
+      vi.useRealTimers();
+    }
+  });
+
+  it('expires an omitted deadline for a non-Work call at the transport default', async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    axiosGet.mockResolvedValueOnce({ data: { machine: { id: 'machine-plain', storageMode: 'plain',
+      dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER } } });
+    socket.emit.mockImplementationOnce(() => undefined);
+    const start = Date.now();
+    const pending = callMachineRpc({ credentials: { token: 'plain-token', encryption: null },
+      machineId: 'machine-plain', method: 'status', request: {}, signal: controller.signal,
+    }).then(() => null, error => ({ error, elapsed: Date.now() - start }));
+    try {
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.CALL, expect.objectContaining({
+        method: 'machine-plain:status',
+      }), expect.any(Function));
+      expect(await pending).toMatchObject({ error: { code: 'MACHINE_RPC_TIMEOUT' }, elapsed: 20_000 });
+    } finally {
+      controller.abort();
+      await pending;
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['unavailable', 'denied', 'unsupported'] as const)('preserves V3 handoff preflight failure meaning through real machine RPC (%s)', async failure => {
     const credentials = { token: 'owner-token', encryption: null };
     axiosGet.mockImplementation(async (url: unknown) => {
@@ -512,7 +610,12 @@ describe('callMachineRpc', () => {
       expect(readRpcErrorCode(outcome)).toBe(failure === 'unavailable' ? RPC_ERROR_CODES.METHOD_NOT_AVAILABLE : RPC_ERROR_CODES.FORBIDDEN);
       if (failure === 'denied') expect(outcome).toMatchObject({ message: 'Target denied the handoff capability request' });
     }
-    expect(socket.emit.mock.calls.filter(([event]) => event === SOCKET_RPC_EVENTS.CALL)).toHaveLength(1);
+    const methods = socket.emit.mock.calls.filter(([event]) => event === SOCKET_RPC_EVENTS.CALL)
+      .map(([, packet]) => packet.method);
+    expect(methods.sort()).toEqual([
+      `machine-source:${RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET}`,
+      `machine-target:${RPC_METHODS.DAEMON_SESSION_HANDOFF_EXISTING_STATE_CHECK_V3}`,
+    ].sort());
   });
 
   it('keeps exact Machine projection requests on the captured Home', async () => {
@@ -530,7 +633,7 @@ describe('callMachineRpc', () => {
     }));
   });
 
-  it.each(['unsigned', 'signed', 'replaced', 'tampered'] as const)('continues paired-terminal consent by replaying the committed Artifact at its exact daemon (%s)', async mode => {
+  it.each(['unsigned', 'signed', 'replaced', 'tampered', 'foreign-custody'] as const)('continues paired-terminal consent by replaying the committed Artifact at its exact daemon (%s)', async mode => {
     const home = 'https://consent-home.example.test';
     const machineId = 'machine-consent';
     const artifactId = 'consent-artifact';
@@ -542,7 +645,9 @@ describe('callMachineRpc', () => {
       scope: 'machine', machineId, enabled: true };
     const target = { kind: 'machine' as const, machineId };
     const authorization = { v: 1 as const, token: 'peer-signed-authorization', binding: {
-      accountId: 'account-consent', custodianAccountId: 'account-consent',
+      // A foreign custodian's Machine needs that Account's reviewer admission,
+      // which this terminal credential can never mint (Protocol reviewer owner).
+      accountId: 'account-consent', custodianAccountId: mode === 'foreign-custody' ? 'account-custodian' : 'account-consent',
       authentication: { kind: 'terminal' as const, tokenEpoch: 4 }, serverIdentityId: 'srv_consent',
       machineId, installationId: 'consent-installation', actionId: 'providers.connections.enabled.set' as const,
       requestId: 'original-consent', requestEnvelopeDigest: 'a'.repeat(43), target, accountEncryptionMode: 'plain' as const } };
@@ -576,11 +681,14 @@ describe('callMachineRpc', () => {
       if (url === `${home}/v1/account/profile`) return { status: 200, data: { id: 'account-consent' } };
       if (url === `${home}/v1/machines`) return { status: 200, data: [{ id: machineId, active: true, activeAt: Date.now(),
         kind: 'persistent', revokedAt: null, replacedByMachineId: null,
-        access: { custodian: { accountId: 'account-consent', displayName: 'Owner' }, role: 'manage',
+        access: mode === 'foreign-custody' ? { custodian: { accountId: 'account-custodian', displayName: 'Custodian' }, role: 'use',
+          resourceMode: 'plain', accessState: 'ready' } : { custodian: { accountId: 'account-consent', displayName: 'Owner' }, role: 'manage',
           resourceMode: 'plain', accessState: 'ready' } }] };
       if (url === `${home}/v1/artifacts/${artifactId}`) return { status: 200, data: row };
       if (url === `${home}/v1/machines/${machineId}`) return { status: 200, data: { machine: { id: machineId,
         active: true, kind: 'persistent', installationId: 'consent-installation', storageMode: 'plain',
+        access: { custodian: { accountId: mode === 'foreign-custody' ? 'account-custodian' : 'account-consent', displayName: 'Owner' },
+          role: mode === 'foreign-custody' ? 'use' : 'manage', resourceMode: 'plain', accessState: 'ready' },
         installationPublicKey: encodeBase64(mode === 'replaced'
           ? tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(24)).publicKey : peerKeys.publicKey, 'base64'),
         dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, revokedAt: null, replacedByMachineId: null } } };
@@ -597,12 +705,24 @@ describe('callMachineRpc', () => {
     vi.stubGlobal('fetch', vi.fn(async () => Response.json(FeaturesResponseSchema.parse({ features: {},
       capabilities: { serverIdentity: { serverIdentityId: 'srv_consent' } } }))));
     const result = { ok: true, result: { ok: true, status: 'executed' } };
-    socket.emit.mockImplementation((event, packet, ack) => {
+    // The receiving daemon owns signed replay currentness. Keep that owner
+    // real behind the Socket.IO boundary, including installation replacement.
+    const isReplayCurrent = createDaemonApprovalExecutionOriginCurrentness({ accountId: 'account-consent', machineId,
+      serverId: 'creator-profile', resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'srv_consent', machineId }),
+      resolveTarget: async () => target, isAccountCurrent: async () => true,
+      listAccountApiTokens: async () => { throw new Error('Unexpected PAT lookup'); },
+      externalActionMachinePublicKey: mode === 'replaced'
+        ? tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(24)).publicKey : peerKeys.publicKey,
+      verifyExternalExecutionAuthorization: async () => true });
+    socket.emit.mockImplementation(async (event, packet, ack) => {
       expect(event).toBe(SOCKET_RPC_EVENTS.CALL);
       expect(packet).toMatchObject({ method: `${machineId}:${RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED}`,
         params: { artifactId } });
       expect(storedRequest()).toMatchObject({ status: 'approved', decision: { kind: 'approve' } });
-      ack({ ok: true, result });
+      const replay = storedRequest();
+      const current = await isReplayCurrent({ origin: replay.executionOriginV1!, request: replay });
+      ack({ ok: true, result: current ? result : { ok: true, result: { status: 'failed', execution: {
+        ok: false, errorCode: 'approval_stale' } } } });
     });
     try {
       const executor = createCliActionExecutorFromCredentials({ credentials, machineId, serverId: 'deciding-profile',
@@ -611,10 +731,28 @@ describe('callMachineRpc', () => {
           getAccountSettings: () => null } });
       const decision = await executor.execute('approval.request.decide', { artifactId, decision: 'approve' },
         { surface: 'cli', authority: 'present_user', actionRequestId: 'decide-consent' });
-      if (mode === 'replaced' || mode === 'tampered') {
+      if (mode === 'foreign-custody') {
+        // Refused before consent is recorded: the Ask stays open for a reviewer.
+        expect(decision).toMatchObject({ ok: false, errorCode: 'present_user_required', effectAttempted: false });
+        expect(storedRequest()).toMatchObject({ status: 'open' });
+        expect(axiosPost).not.toHaveBeenCalled();
+        expect(socket.emit).not.toHaveBeenCalled();
+        return;
+      }
+      if (mode === 'tampered') {
+        // The person can record consent, but the deciding host authenticates
+        // the proposal before asking the daemon to execute it.
+        expect(decision).toMatchObject({ ok: false, errorCode: 'approval_stale',
+          details: { reason: 'credential_changed' }, effectAttempted: false });
+        expect(storedRequest()).toMatchObject({ status: 'approved', decision: { kind: 'approve' } });
+        expect(storedRequest().execution).toBeUndefined();
+        expect(socket.emit).not.toHaveBeenCalled();
+        return;
+      }
+      if (mode === 'replaced') {
         expect(decision).toMatchObject({ ok: true, result: { status: 'failed', execution: {
           ok: false, errorCode: 'approval_stale' } } });
-        expect(socket.emit).not.toHaveBeenCalled();
+        expect(socket.emit).toHaveBeenCalledTimes(1);
         return;
       }
       expect(decision).toEqual(result);
@@ -633,7 +771,9 @@ describe('callMachineRpc', () => {
         directory: { kind: 'path', path: '/workspace' },
         agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
       requesterBootstrap: { v: 1, disposition: 'ordinary_requester',
-        credentials: { token: 'private-bob-token', secret: encodeBase64(new Uint8Array(32).fill(8)) } },
+        credentials: { token: 'private-bob-token', encryption: {
+          publicKey: encodeBase64(new Uint8Array(32).fill(7)), machineKey: encodeBase64(new Uint8Array(32).fill(8)),
+        } } },
     } as const;
     axiosGet.mockResolvedValue({ data: { machine: { storageMode: 'plain', id: 'machine-session',
       installationId: 'installed-current', installationPublicKey: encodeBase64(installation.publicKey),
@@ -642,7 +782,7 @@ describe('callMachineRpc', () => {
     socket.emit.mockImplementation((_event, payload, ack) => {
       expect(payload.method).toBe(`machine-session:${RPC_METHODS.SESSION_SPAWN_NEW}`);
       expect(JSON.stringify(payload)).not.toContain('private-bob-token');
-      expect(JSON.stringify(payload)).not.toContain(request.requesterBootstrap.credentials.secret);
+      expect(JSON.stringify(payload)).not.toContain(request.requesterBootstrap.credentials.encryption.machineKey);
       expect(openSessionRequesterBootstrapRpcRequestV1({ request: payload.params,
         machineId: 'machine-session', installationId: 'installed-current',
         installationPrivateKey: installation.secretKey })).toEqual(request);
@@ -653,9 +793,43 @@ describe('callMachineRpc', () => {
       requireCurrentMachine: true })).resolves.toEqual({ sessionId: 'bob-session' });
   });
 
+  it('delivers only the named installation’s sealed Workflow Trigger custody through the Machine Use method', async () => {
+    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+    const machineId = 'trigger-machine';
+    const installationId = 'installed-current';
+    const bootstrap = { kind: 'requester_session_bootstrap_v1', scope: 'workflow_trigger',
+      input: { executionTarget: { serverId: 'home', machineId }, scopeId: 'profile-trigger', operation: 'retain' },
+      requesterBootstrap: { v: 1, disposition: 'ordinary_requester', credentials: { token: 'fixture-requester' } },
+    } as const;
+    const seal = (id: string) => sealSessionRequesterBootstrapRpcRequestV1({ installationId: id,
+      installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes, request: bootstrap });
+    axiosGet.mockResolvedValue({ data: { machine: { storageMode: 'plain', id: machineId,
+      installationId, installationPublicKey: encodeBase64(installation.publicKey),
+      dataEncryptionKey: encodeBase64(new TextEncoder().encode(JSON.stringify({ t: 'plain', v: null }))),
+    } } });
+    socket.emit.mockImplementation((_event, payload, ack) => {
+      expect(payload.method).toBe(`${machineId}:${RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY}`);
+      expect(JSON.stringify(payload)).not.toContain('fixture-requester');
+      expect(openSessionRequesterBootstrapRpcRequestV1({ request: payload.params, machineId, installationId,
+        installationPrivateKey: installation.secretKey })).toEqual(bootstrap);
+      ack({ ok: true, result: { ok: true } });
+    });
+    const params = { credentials: { token: 'bob-token', encryption: null }, machineId, requireCurrentMachine: true };
+    await expect(callExactMachineRpc({ ...params, method: RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY,
+      request: seal(installationId) })).resolves.toEqual({ ok: true });
+    await expect(callExactMachineRpc({ ...params, method: RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY,
+      request: seal('installed-previous') })).rejects.toMatchObject({ reason: 'installation_mismatch' });
+    await expect(callExactMachineRpc({ ...params, method: RPC_METHODS.SESSION_SPAWN_NEW,
+      request: seal(installationId) })).rejects.toMatchObject({ reason: 'private_target_mismatch' });
+    await expect(callExactMachineRpc({ ...params, method: RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY,
+      request: bootstrap })).rejects.toMatchObject({ reason: 'private_target_mismatch' });
+    expect(socket.emit).toHaveBeenCalledOnce();
+  });
+
   it.each(['prepare', 'preflight'] as const)('keeps existing-Session handoff %s custody confidential on the same installed-key Machine carrier', async phase => {
     const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
-    const secret = encodeBase64(new Uint8Array(32).fill(8));
+    const keyPair = tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(8));
+    const encryption = { publicKey: encodeBase64(keyPair.publicKey), machineKey: encodeBase64(keyPair.secretKey) };
     const request = { kind: phase === 'prepare' ? 'requester_session_handoff_bootstrap_v1' : 'requester_session_handoff_preflight_bootstrap_v1', input: {
       ...(phase === 'prepare' ? {
       handoffId: 'handoff-bob', operationId: 'prepare-bob', sessionId: 'bob-existing-session',
@@ -663,7 +837,7 @@ describe('callMachineRpc', () => {
       } : { sessionId: 'bob-existing-session' }),
       sourceMachineId: 'source', targetMachineId: 'machine-session', sourceSessionStorageMode: 'persisted',
       targetPath: '/workspace',
-    }, requesterBootstrap: { v: 1, disposition: 'ordinary_requester', credentials: { token: 'private-bob-token', secret } } } as const;
+    }, requesterBootstrap: { v: 1, disposition: 'ordinary_requester', credentials: { token: 'private-bob-token', encryption } } } as const;
     axiosGet.mockResolvedValue({ data: { machine: { storageMode: 'plain', id: 'machine-session',
       installationId: 'installed-current', installationPublicKey: encodeBase64(installation.publicKey),
       dataEncryptionKey: encodeBase64(new TextEncoder().encode(JSON.stringify({ t: 'plain', v: null }))),
@@ -680,7 +854,7 @@ describe('callMachineRpc', () => {
       params: { kind: request.kind, input: request.input,
         requesterBootstrap: { kind: 'installation_sealed_v1', installationId: 'installed-current' } } });
     expect(JSON.stringify(emitted)).not.toContain('private-bob-token');
-    expect(JSON.stringify(emitted)).not.toContain(secret);
+    expect(JSON.stringify(emitted)).not.toContain(encryption.machineKey);
   });
 
   it('refuses requester Account material before socket emission when a Plain target has no usable installed key', async () => {
@@ -693,15 +867,17 @@ describe('callMachineRpc', () => {
         directory: { kind: 'path', path: '/workspace' },
         agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
       requesterBootstrap: { v: 1, disposition: 'ordinary_requester',
-        credentials: { token: 'private-bob-token', secret: encodeBase64(new Uint8Array(32).fill(8)) } },
+        credentials: { token: 'private-bob-token', encryption: {
+          publicKey: encodeBase64(new Uint8Array(32).fill(7)), machineKey: encodeBase64(new Uint8Array(32).fill(8)),
+        } } },
     } as const;
     await expect(callExactMachineRpc({ credentials: { token: 'bob-token', encryption: null },
       machineId: 'machine-session', method: RPC_METHODS.SESSION_SPAWN_NEW, request })).rejects.toThrow();
     expect(socket.emit).not.toHaveBeenCalled();
   });
 
-  it.each(['human', 'nested-human', 'disabled', 'unbound-agent', 'declined', 'undisclosed', 'notification-only'] as const)('preserves public CLI requester spawn authority for %s', async (callerKind) => {
-    const disclosures: unknown[] = [];
+  // A shared Machine receives the requester's sign-in with no consent step (owner ruling 2026-11-23).
+  it.each(['human', 'human-deferred', 'nested-human', 'disabled', 'unbound-agent'] as const)('preserves public CLI requester spawn authority for %s', async (callerKind) => {
     const effects: string[] = [];
     const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'bob', tokenEpoch: 7,
@@ -709,12 +885,17 @@ describe('callMachineRpc', () => {
     const input = { executionTarget: { serverId: 'home', machineId: 'machine-session' },
       creationKey: 'caller-creation-key', directory: { kind: 'managed' },
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } as const;
+    const sessionCreationDefaults = {
+      context: { projectDefaults: { approvalProfileId: 'shared-project-profile' } },
+      authoredChoices: { executionTarget: input.executionTarget, agentTarget: input.agentTarget },
+    };
     const nestedInput = { discussionId: 'discussion', participant: { kind: 'model', participantSlotId: input.creationKey,
       launch: { executionTarget: input.executionTarget, directory: input.directory, agentTarget: input.agentTarget } } } as const;
     const expectedSpawnInput = callerKind === 'nested-human'
       ? { ...input, discussionParticipant: { discussionId: 'discussion', participantSlotId: input.creationKey }, initialTriggers: [] }
       : input;
     axiosRequest.mockImplementation(async (request: { url: string; method: string }) => {
+      if (request.url.endsWith('/v1/home/governance/get')) return { status: 200, data: { homeDefaults: null } };
       if (request.url.endsWith('/v1/discussions/discussion') && request.method === 'GET') return { status: 200, data: { discussion: {
         id: 'discussion', ownerAccountId: 'bob', encryptionMode: 'plain', anchor: null, access: 'owner', keyReadiness: true,
         dataEncryptionKey: null, creationLocalId: 'opinion', titleContent: { t: 'plain', v: { v: 1, title: 'Review' } },
@@ -732,6 +913,7 @@ describe('callMachineRpc', () => {
       throw new Error(`Unexpected Discussion HTTP request ${request.method} ${request.url}`);
     });
     axiosGet.mockImplementation(async (url) => {
+      if (String(url).endsWith('/v2/account/settings')) return { status: 200, data: { version: 0, content: null } };
       if (String(url).endsWith('/v1/machines')) return { status: 200, data: [{ id: 'machine-session',
         kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
         access: { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'use', resourceMode: 'plain', accessState: 'ready' } }] };
@@ -760,17 +942,23 @@ describe('callMachineRpc', () => {
       const { openExternalActionRequesterAccountContextV1 } = await import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1');
       expect(openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization, purpose: { kind: 'external_action' },
         machineId: 'machine-session', installationId: 'installed-current', serverIdentityId: 'srv_home', installationPrivateKey: installation.secretKey })).toEqual({ token });
+      if (callerKind === 'human') expect(openExternalActionRequesterAccountContextV1({
+        authorization: request.executionAuthorization, purpose: { kind: 'external_action' },
+        machineId: 'machine-session', installationId: 'installed-current', serverIdentityId: 'srv_home',
+        installationPrivateKey: installation.secretKey, includeInvocation: true,
+      })).toMatchObject({ invocation: { sessionCreationDefaults } });
       expect(JSON.stringify(request)).not.toContain(token);
+      if (callerKind === 'human-deferred') return { status: 200, data: { v: 1, actionId: 'session.spawn_new',
+        requestId: request.envelope.requestId, execution: { ok: true, result: {
+          kind: 'approval_request_created', artifactId: 'deferred-spawn-approval', actionId: 'session.spawn_new',
+        } } } };
       return { status: 200, data: { v: 1, actionId: 'session.spawn_new', requestId: request.envelope.requestId,
         execution: { ok: true, result: { type: 'success', disposition: 'created', sessionId: 'bob-session',
-          executionTarget: input.executionTarget, organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' } } } } };
+          executionTarget: input.executionTarget, organizationPlacement: { sectionId: null, tagIds: [] }, initialInput: { status: 'notRequested' } } } } };
     });
     socket.emit.mockImplementation(() => { throw new Error('Raw shared Machine spawn is forbidden'); });
     const executor = createCliActionExecutorFromCredentials({ credentials: { token, encryption: null, credentialProvenance: 'stored_session' },
       serverId: 'home', serverIdentityId: 'srv_home', serverApiUrl: 'https://api.example.test',
-      ...(callerKind === 'undisclosed' ? {} : { onRequesterSessionCredentialDisclosure: (disclosure: unknown) => {
-        disclosures.push(disclosure); effects.push('disclosure'); return callerKind === 'notification-only' ? undefined : callerKind !== 'declined';
-      } }),
       resolveServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
         features: { sessions: { enabled: true, conversations: { enabled: true } }, sharing: { enabled: true, session: { enabled: true } } }, capabilities: {},
       }) }),
@@ -781,27 +969,25 @@ describe('callMachineRpc', () => {
     });
     const result = await executor.execute(callerKind === 'nested-human' ? 'discussion.invite' : 'session.spawn_new',
       callerKind === 'nested-human' ? nestedInput : input, callerKind !== 'unbound-agent'
-      ? { surface: 'cli', authority: 'present_user' } : { surface: 'agent', causalPermissionAuthority: null,
+      ? { surface: 'cli', authority: 'present_user', ...(callerKind === 'human' ? { sessionCreationDefaults } : {}) } : { surface: 'agent', causalPermissionAuthority: null,
         actionCaller: { kind: 'host' } });
-    if (callerKind === 'human' || callerKind === 'nested-human') {
-      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: callerKind === 'human'
+    if (callerKind === 'human' || callerKind === 'human-deferred' || callerKind === 'nested-human') {
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: callerKind === 'human-deferred'
+        ? { kind: 'approval_request_created', artifactId: 'deferred-spawn-approval', actionId: 'session.spawn_new' }
+        : callerKind === 'human'
         ? { type: 'success', disposition: 'created', sessionId: 'bob-session' }
         : { modelParticipant: { sessionId: 'bob-session' }, sessionStart: { type: 'success', disposition: 'created', sessionId: 'bob-session' } } });
       expect(socket.emit).not.toHaveBeenCalled();
-      expect(disclosures).toEqual([{ disposition: 'ordinary_requester', accountId: 'bob', machineId: 'machine-session',
-        custodian: { accountId: 'alice', displayName: 'Alice' }, fullSignIn: true, selectedPurposeRuntimeAuth: true, hostCanInspectLocalProcess: true }]);
-      expect(effects).toEqual(['disclosure', 'action']);
+      expect(effects).toEqual(['action']);
     } else if (callerKind === 'disabled') {
       expect(result).toMatchObject({ ok: false, errorCode: 'action_disabled' });
       expect(effects).toEqual([]);
       expect(socket.emit).not.toHaveBeenCalled();
-    } else if (callerKind === 'unbound-agent') {
-      expect(result).toMatchObject({ ok: false, errorCode: 'causal_permission_authority_invalid' });
-      expect(socket.emit).not.toHaveBeenCalled();
     } else {
-      expect(result).toMatchObject({ ok: false });
+      expect(result).toMatchObject({ ok: false, errorCode: 'target_unavailable',
+        details: { code: 'target_unavailable', reason: 'caller_session_unavailable' } });
+      expect(effects).toEqual([]);
       expect(socket.emit).not.toHaveBeenCalled();
-      expect(effects).toEqual(callerKind === 'undisclosed' ? [] : ['disclosure']);
     }
   });
 
@@ -903,10 +1089,51 @@ describe('callMachineRpc', () => {
       publicKey: source.publicKey })).toBe(true);
   });
 
+  it('signs an Agent Session spawn on another Machine with the Session source key and the destination installation tuple', async () => {
+    // REPLAY-135-CELL 1d: the source signed with its own installation tuple and Home refused machine_signature.
+    const source = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29));
+    const receiver = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(30));
+    const target = { kind: 'machine' as const, machineId: 'machine-target' };
+    const actionId = 'session.spawn_new';
+    const origin = { v: 1 as const, requestId: 'spawn-root', sourceTurnId: 'turn',
+      caller: { kind: 'session' as const, sessionId: 'guest-session', starterDepth: 1, turnDepth: 2 },
+      callerPermissionMode: 'default' as const };
+    const authorization = { v: 1 as const, token: 'spawn-home-proof', binding: {
+      accountId: 'guest', authentication: { kind: 'account' as const, tokenEpoch: 0 }, serverIdentityId: 'srv_home',
+      machineId: target.machineId, custodianAccountId: 'owner', installationId: 'target-installation',
+      actionId, requestId: origin.requestId, requestEnvelopeDigest: 'a'.repeat(43), target,
+      sessionActionOrigin: origin, sessionActionSource: { machineId: 'machine-source', installationId: 'source-installation' },
+    } };
+    axiosGet.mockResolvedValue({ data: { machine: { storageMode: 'plain', id: target.machineId,
+      installationId: 'target-installation', dataEncryptionKey: encodeBase64(new TextEncoder().encode(JSON.stringify({ t: 'plain', v: null }))),
+    } } });
+    socket.emit.mockImplementation((_event, payload, ack) => {
+      expect(payload.externalActionExecution).toMatchObject({ installationId: 'target-installation', authorization });
+      const signature = { authorizationToken: authorization.token, effectActionId: actionId, target,
+        installationId: 'target-installation', event: SOCKET_RPC_EVENTS.CALL, method: payload.method,
+        requestId: payload.requestId, params: payload.params, signature: payload.externalActionExecution.machineSignature };
+      expect(verifyExternalActionMachineRpcRequestV1({ ...signature, publicKey: source.publicKey })).toBe(true);
+      expect(verifyExternalActionMachineRpcRequestV1({ ...signature, publicKey: receiver.publicKey })).toBe(false);
+      ack({ ok: true, result: { type: 'success' } });
+    });
+    await expect(callExactMachineRpc({ credentials: { token: 'guest-token', encryption: null }, machineId: target.machineId,
+      method: 'session.spawnNew', request: { kind: 'targeted_action_rpc', v: 1, target, input: { directory: '/work' } },
+      requestId: origin.requestId,
+      externalAction: { context: { surface: 'agent', defaultSessionMachineId: 'machine-source',
+        externalActionExecutionAuthorization: authorization, externalActionTarget: target }, effectActionId: actionId,
+        installationId: 'source-installation', privateKey: source.secretKey },
+    })).resolves.toEqual({ type: 'success' });
+    const headers = axiosGet.mock.calls.at(-1)?.[1]?.headers;
+    expect(verifyExternalActionMachineRequestV1({ authorizationToken: authorization.token, effectActionId: actionId,
+      target, installationId: 'target-installation', requestId: origin.requestId, method: 'GET',
+      path: '/v1/machines/machine-target', signature: headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER],
+      publicKey: source.publicKey })).toBe(true);
+  });
+
   it('carries after-idle guest read and reversible drain through the original signed controller authority', async () => {
     const controllerKeys = tweetnacl.sign.keyPair();
     const controller = { machineId: 'controller', installationId: 'controller-installation' };
-    const machine = ManagedMachineV1Schema.parse({ id: 'managed', homeId: 'srv_home', custodianAccountId: 'owner', controller,
+    const machine = ManagedMachinePublicFullV1Schema.parse({ id: 'managed', homeId: 'srv_home', custodianAccountId: 'owner', controller,
       launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} },
       allocation: 'bound', creationState: 'active', resource: { contributionRef: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, value: {} },
       enrolledMachineId: 'guest', desired: 'stop', desiredWhen: 'after-idle', intentRevision: 2,
@@ -943,9 +1170,9 @@ describe('callMachineRpc', () => {
       expect(requests.map(request => [request.method, request.params.action])).toEqual([
         ['guest:managed.activity.read', undefined], ['guest:managed.admission.drain.confirm', 'begin'],
         ['guest:managed.admission.drain.confirm', 'resume'] ]);
-      expect(axiosGet.mock.calls.slice(0, 2).map(call => call[1]?.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]))
-        .toEqual([authorization.token, authorization.token]);
-      expect(axiosGet.mock.calls.at(-1)?.[1]?.headers?.Authorization).toBe('Bearer owner-daemon-token');
+      // These content-free reads and reversible cleanup reuse the admitted
+      // Account socket; they need neither Machine content nor an HTTP lookup.
+      expect(axiosGet).not.toHaveBeenCalled();
     } finally { await bridge.dispose?.(); }
   });
 
@@ -1265,7 +1492,7 @@ describe('callMachineRpc', () => {
         timeoutMs: 100,
       }).catch((thrown) => thrown);
 
-      expect(error).toMatchObject({ code: 'machine_target_not_current' });
+      expect(error).toMatchObject({ code: 'machine_target_not_current', reason: 'machine_revoked_or_replaced' });
       expect(readMachineRpcRequestDisposition(error)).toBe('notSent');
       expect(socket.connect).not.toHaveBeenCalled();
       expect(socket.emit).not.toHaveBeenCalled();
@@ -1290,6 +1517,27 @@ describe('callMachineRpc', () => {
         message: expect.stringContaining('runner-expected was not returned'),
       });
       expect(readMachineRpcRequestDisposition(error)).toBe('notSent');
+      expect(socket.connect).not.toHaveBeenCalled();
+      expect(socket.emit).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { name: 'persistent', currentness: {}, expected: { kind: 'not_needed' } },
+      { name: 'revoked persistent', currentness: { revokedAt: 1234 }, expected: {
+        kind: 'waiting', reason: 'runner_unreachable', cause: 'machine_target_not_current',
+      } },
+      { name: 'replaced persistent', currentness: { replacedByMachineId: 'successor' }, expected: {
+        kind: 'waiting', reason: 'runner_unreachable', cause: 'machine_target_not_current',
+      } },
+    ])('classifies the $name Follow destination before requiring an unavailable source DEK', async ({ currentness, expected }) => {
+      axiosGet.mockResolvedValue({ data: { machine: {
+        storageMode: 'plain', id: 'machine-persistent', kind: 'persistent', ...currentness,
+      } } });
+      await expect(prepareSessionFollowSourceKey({
+        credentials: { token: 'account-token', encryption: null },
+        homeServerIdentityId: 'home-1', machineId: 'machine-persistent',
+        sourceSessionId: 'source', destinationSessionId: 'destination', sourceDataEncryptionKey: null,
+      })).resolves.toEqual(expected);
       expect(socket.connect).not.toHaveBeenCalled();
       expect(socket.emit).not.toHaveBeenCalled();
     });
@@ -1613,7 +1861,9 @@ describe('callMachineRpc', () => {
     await expect(executor.execute('workspace.files.replace', { machineId: 'replace-machine', rootPath: '/workspace',
       operation: { kind: 'replace', matcher: { query: 'old', replacement: 'new', matchCase: true, regex: false },
         files: ['a.txt', 'b.txt'].map(path => ({ path, expectedHash: 'a'.repeat(64) })) },
-    }, { surface: 'ui', authority: 'present_user', serverId: 'home', signal: controller.signal })).resolves.toEqual({ ok: true, result });
+    }, { surface: 'ui', authority: 'present_user', serverId: 'home', signal: controller.signal })).resolves.toEqual({
+      ok: true, result, automationNotices: [{ code: 'action_automations_not_checked', reason: 'matching_unavailable' }],
+    });
     expect(socket.close).toHaveBeenCalled();
   });
 
@@ -1924,8 +2174,8 @@ describe('callMachineRpc', () => {
   });
 
   it.each(['replay', 'memory', 'memory search', 'memory status'] as const)('keeps the containing %s operation open beyond the generic RPC cutoff', async (operation) => {
-    const settings = await persistence.readSettings();
-    const settingsRead = vi.spyOn(persistence, 'readSettings').mockResolvedValue({ ...settings, machineId: 'machine-plain' });
+    const previousRegistration = await readMachineRegistration();
+    await updateMachineRegistration(() => ({ machineId: 'machine-plain' }));
     vi.useFakeTimers();
     const credentials = { token: 'plain-token', encryption: null };
     axiosGet.mockResolvedValueOnce({ data: { machine: { storageMode: 'plain', id: 'machine-plain',
@@ -1939,8 +2189,10 @@ describe('callMachineRpc', () => {
         embeddingsModelId: null, embeddingsRuntimeState: 'unavailable', embeddingsUsingFallback: false,
         tier1DbPath: null, deepDbPath: '/memory/deep.sqlite', tier1DbBytes: null, deepDbBytes: 1,
       }) : { ok: true };
+    const { promise: acknowledgementScheduled, resolve: markAcknowledgementScheduled } = Promise.withResolvers<void>();
     socket.emit.mockImplementationOnce((_event, _payload, ack) => {
       setTimeout(() => ack({ ok: true, result: receipt }), 28_120);
+      markAcknowledgementScheduled();
     });
     const deps = createCliActionDeps({ credentials, token: credentials.token, sessionId: '', mode: 'plain', ctx: null });
     const pending = (operation === 'replay'
@@ -1956,8 +2208,8 @@ describe('callMachineRpc', () => {
           : deps.daemonMemoryEnsureUpToDate({ machineId: 'machine-plain', sessionId: 'stopped-session' })
     ).then(value => ({ ok: true, value }), error => ({ ok: false, error }));
     try {
-      // Action families load on first use; settle that real module boundary before the fake clock owns time.
-      await vi.dynamicImportSettled();
+      // Start the fake clock after the real Home read and the socket send have scheduled the receipt.
+      await Promise.race([acknowledgementScheduled, pending]);
       await vi.advanceTimersByTimeAsync(28_120);
       expect(await pending).toEqual({ ok: true, value: receipt });
       const calls = socket.emit.mock.calls.filter(([event]) => event === SOCKET_RPC_EVENTS.CALL);
@@ -1967,7 +2219,34 @@ describe('callMachineRpc', () => {
           : operation === 'memory status' ? RPC_METHODS.DAEMON_MEMORY_STATUS : RPC_METHODS.DAEMON_MEMORY_ENSURE_UP_TO_DATE}` });
     } finally {
       await pending;
-      settingsRead.mockRestore();
+      vi.useRealTimers();
+      await updateMachineRegistration(() => previousRegistration);
+    }
+  });
+
+  it('keeps the CLI quota reset acknowledgement open beyond the generic machine RPC deadline', async () => {
+    vi.useFakeTimers();
+    const credentials = { token: 'plain-token', encryption: null };
+    axiosGet.mockResolvedValueOnce({ data: { machine: { storageMode: 'plain', id: 'machine-plain',
+      dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER } } });
+    const result = { ok: true, snapshot: null, receipt: { status: 'consumed', idempotencyKey: 'approved-reset' } };
+    socket.emit.mockImplementationOnce((_event, _payload, ack) => {
+      setTimeout(() => ack({ ok: true, result }), 20_001);
+    });
+    const deps = createCliActionDeps({ credentials, token: credentials.token, sessionId: '', mode: 'plain', ctx: null });
+    const pending = deps.connectedServiceAction!({
+      actionId: 'connectedServices.quota.reset',
+      input: { machineId: 'machine-plain', serviceId: 'openai-codex', profileId: 'reset-profile' },
+      context: { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } },
+    }).then(value => ({ value }), error => ({ error }));
+    try {
+      await vi.dynamicImportSettled();
+      await vi.advanceTimersByTimeAsync(20_001);
+      expect(await pending).toEqual({ value: result });
+      const calls = socket.emit.mock.calls.filter(([event]) => event === SOCKET_RPC_EVENTS.CALL);
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.[1]).toMatchObject({ method: `machine-plain:${RPC_METHODS.DAEMON_CONNECTED_SERVICE_QUOTA_RECOVERY_CREDIT_CONSUME}` });
+    } finally {
       vi.useRealTimers();
     }
   });
@@ -2088,20 +2367,17 @@ describe('callMachineRpc', () => {
       socketHandlers.get('disconnect')?.();
       resolveConnected();
     });
-    const observationFallback = new AbortController();
     const promise = callMachineRpc({
       credentials: { token: 'plain-token', encryption: null },
       machineId: 'machine-plain',
       method: 'execution.run.wait',
       request: { runId: 'run_1' },
       timeoutMs: null,
-      signal: observationFallback.signal,
     });
 
     await connected;
-    observationFallback.abort(new Error('test observation fallback'));
     const error = await promise.catch((caught) => caught);
-    expect(error).toMatchObject({ message: 'Machine RPC socket disconnected before acknowledgement' });
+    expect(readRpcErrorCode(error)).toBe(RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE);
     expect(readMachineRpcRequestDisposition(error)).toBe('notSent');
     expect(socket.emit).not.toHaveBeenCalled();
     expect(socket.disconnect).toHaveBeenCalledOnce();

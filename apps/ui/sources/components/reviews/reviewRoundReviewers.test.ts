@@ -1,0 +1,155 @@
+import { expect, it } from 'vitest';
+import { ExecutionRunPublicStateSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ReviewArtifactBodyV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import settledRound from '@/dev/testkit/fixtures/settledReviewRound.json';
+import historicalRound from '@/dev/testkit/fixtures/historicalReviewRound.json';
+import twoStepRound from '@/dev/testkit/fixtures/twoStepPartialReviewRound.json';
+import nativeModelReviewer from '@/dev/testkit/fixtures/nativeModelReviewReviewer.json';
+import { ReviewStartInputSchema, reviewReviewerIdentitiesForStartV1 } from '@happier-dev/protocol/reviews/reviewStart';
+import { projectReviewRoundReviewers, reviewRosterOf, reviewRoundReviewerName, reviewRoundReviewerOutcomeLabel, reviewRoundReviewerReasonWords, reviewRoundReviewerStateLabel,
+  reviewRoundReviewerRowCount, reviewRoundUnfinishedReviewers } from './reviewRoundReviewers';
+
+it('shows the settled reviewer owner refusal rather than a generic launch failure', () => {
+  expect(reviewRoundReviewerReasonWords({ run: 'launch_failed', errorCode: 'review_engine_not_available',
+    error: 'Enable this reviewer on the selected Machine before starting a new round.', requestId: 'settled-refusal',
+    details: { reason: 'engine_disabled' }, failureCause: { phase: 'review.start', errorClass: 'HttpStatusError',
+      errorCode: 'review_engine_not_available', httpStatus: 409 } })).toBe('Enable this reviewer on the selected Machine before starting a new round.');
+});
+
+it('keeps an explicit native model reviewer identified by its Agent and mark across steps (U8 R7 NM1)', () => {
+  // Captured SHIP-02 1123-mixed-workflow-terminal accepted launch; only Home, Machine and path are anonymized.
+  const input = ReviewStartInputSchema.parse({ reviewers: [nativeModelReviewer], instructions: 'Review.', steps: [
+    { kind: 'review', instructions: 'Review.', reviewers: [nativeModelReviewer] },
+    { kind: 'verify', instructions: 'Verify.', reviewers: [nativeModelReviewer] },
+  ] });
+  const round = ReviewArtifactBodyV1Schema.parse(twoStepRound).rounds[0]!;
+  // Current producer writes both fields, as captured on fresh mixed Review 760595ab (2026-11-23).
+  const named = { ...round, reviewerOutcomes: undefined, ...reviewReviewerIdentitiesForStartV1(input) };
+  expect(projectReviewRoundReviewers(named, undefined).map(({ name, agentId }) => ({ name, agentId }))).toEqual([
+    { name: 'Claude · step 1', agentId: 'claude' }, { name: 'Claude · step 2', agentId: 'claude' },
+  ]);
+  // Another plugin's identically named local contribution is not the bundled Claude Agent.
+  const other = ReviewStartInputSchema.parse({ reviewers: [{ ...nativeModelReviewer, launch: {
+    ...nativeModelReviewer.launch, agentTarget: { kind: 'agent', identity: { pluginId: 'other.agent', localId: 'claude' } },
+  } }], instructions: 'Review.' });
+  const otherNamed = { ...named, reviewerIds: ['step-1-reviewer-1'], ...reviewReviewerIdentitiesForStartV1(other) };
+  expect(projectReviewRoundReviewers(otherNamed, undefined)[0]?.agentId).toBeNull();
+});
+
+it.each(['running', 'completed'] as const)('keeps a titled Session reviewer and its recorded Agent mark while %s (U8 R8 NM1b)', state => {
+  // b9002f44's titled Session slot, augmented with P03A's admitted NM1b identity contract.
+  const captured = ReviewArtifactBodyV1Schema.parse(settledRound).rounds[0]!;
+  const round = { ...captured, state, reviewerIds: ['step-1-reviewer-1'], runs: [],
+    reviewerDisplayNames: { 'step-1-reviewer-1': 'NM1 Security double-check' },
+    reviewerAgentIds: { 'step-1-reviewer-1': 'happier.agent.claude/claude' },
+    reviewerOutcomes: state === 'running' ? undefined : [{ reviewerId: 'step-1-reviewer-1',
+      displayName: 'NM1 Security double-check', agentId: 'happier.agent.claude/claude', outcome: 'completed' as const }],
+  };
+  expect(projectReviewRoundReviewers(round, undefined)).toMatchObject([
+    { name: 'NM1 Security double-check', agentId: 'claude', outcome: state },
+  ]);
+});
+
+it('keeps settled and retried Session identity authoritative without guessing from a Session title', () => {
+  const captured = ReviewArtifactBodyV1Schema.parse(settledRound).rounds[0]!;
+  const first = { ...captured, reviewerIds: ['session'], reviewerDisplayNames: { session: 'Security double-check' },
+    reviewerAgentIds: { session: 'happier.agent.codex/codex' }, reviewerOutcomes: [{ reviewerId: 'session',
+      displayName: 'Security double-check', agentId: 'happier.agent.claude/claude', outcome: 'completed' as const }],
+  };
+  const roster = reviewRosterOf([first]);
+  expect(projectReviewRoundReviewers(first, undefined, roster)[0]).toMatchObject({ name: 'Security double-check', agentId: 'claude' });
+  const retry = { ...first, state: 'running' as const, reviewerOutcomes: undefined, reviewerDisplayNames: undefined, reviewerAgentIds: undefined };
+  expect(projectReviewRoundReviewers(retry, undefined, roster)[0]).toMatchObject({ name: 'Security double-check', agentId: 'claude' });
+  // A titled historical round without Agent identity cannot borrow a later round's mark.
+  const historical = { ...retry, reviewerDisplayNames: first.reviewerDisplayNames };
+  expect(projectReviewRoundReviewers(historical, undefined, roster)[0]).toMatchObject({ name: 'Security double-check', agentId: null });
+  // A Session can be titled like an Agent; another plugin's local id still cannot claim that mark.
+  const other = { ...retry, reviewerDisplayNames: { session: 'claude' }, reviewerAgentIds: { session: 'other.agent/claude' } };
+  expect(projectReviewRoundReviewers(other, undefined, roster)[0]).toMatchObject({ name: 'claude', agentId: null });
+});
+
+it('uses the sealed reviewer result and timing after settlement, even while its continued execution still runs', () => {
+  // Captured real createReviewRecordPortV1.start/settle output (P02 producer e, 2026-11-22).
+  const round = ReviewArtifactBodyV1Schema.parse(settledRound).rounds[0]!;
+  const run = ExecutionRunPublicStateSchema.parse({ runId: 'claude', callId: 'call', sidechainId: 'side', intent: 'review',
+    backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'default', retentionPolicy: 'resumable',
+    runClass: 'long_lived', ioMode: 'streaming', status: 'running', startedAtMs: 5000 });
+  expect(projectReviewRoundReviewers(round, new Map([['claude', { run, findingsCount: 99 }]]))).toMatchObject([
+    { reviewerId: 'first', name: 'Claude reviewer', outcome: 'partial', runId: 'claude', startedAt: 2000,
+      finishedAt: 9000, findingsCount: null, run: null },
+    { reviewerId: 'second', name: 'Codex reviewer', outcome: 'completed' },
+  ]);
+});
+
+it('keeps captured historical Review A names without inventing individual results or timing from its running marker', () => {
+  // Captured Review A, 2026-11-22T02:15:33Z: b1-refetched.json. Individual facts cannot be recovered from Partial.
+  const round = ReviewArtifactBodyV1Schema.parse(historicalRound).rounds[0]!;
+  const runId = round.runs[0]!.runId;
+  const run = ExecutionRunPublicStateSchema.parse({ runId, callId: 'call', sidechainId: 'side', intent: 'review',
+    backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'default', retentionPolicy: 'resumable',
+    runClass: 'long_lived', ioMode: 'streaming', status: 'running', startedAtMs: round.startedAt });
+  expect(projectReviewRoundReviewers(round, new Map([[runId, { run, findingsCount: 99 }]]))).toEqual([
+    { reviewerId: 'step-1-reviewer-1', name: 'Claude', named: true, agentId: 'claude', outcome: null, reason: null, findingsCount: null, run: null },
+  ]);
+  // The older completed neighbor also has no individual facts, even if its execution has since succeeded.
+  expect(projectReviewRoundReviewers({ ...round, state: 'completed' }, new Map([[runId, {
+    run: { ...run, status: 'succeeded', finishedAtMs: round.finishedAt! }, findingsCount: 99,
+  }]]))).toEqual([
+    { reviewerId: 'step-1-reviewer-1', name: 'Claude', named: true, agentId: 'claude', outcome: null, reason: null, findingsCount: null, run: null },
+  ]);
+  // A producer explicitly recording no outcomes is authoritative; only an absent field preserves the older roster.
+  expect(projectReviewRoundReviewers({ ...round, reviewerOutcomes: [] }, undefined)).toEqual([]);
+});
+
+it('names same-Agent reviewers through the catalog with their mark and step, with one outcome word (captured Review 5bee0f3e)', async () => {
+  // Captured public artifact body of the U8 R4 two-step Partial (two sequential Review steps, one Claude each).
+  const round = ReviewArtifactBodyV1Schema.parse(twoStepRound).rounds[0]!;
+  const { t } = await import('@/text');
+  const reviewers = projectReviewRoundReviewers(round, undefined);
+  expect(reviewers.map(reviewer => [reviewer.name, reviewer.agentId])).toEqual([
+    [t('reviewWalkthrough.detail.reviewerInStep', { name: 'Claude', step: 1 }), 'claude'],
+    [t('reviewWalkthrough.detail.reviewerInStep', { name: 'Claude', step: 2 }), 'claude'],
+  ]);
+  expect(reviewRoundReviewerOutcomeLabel('partial')).toBe(t('reviewWalkthrough.collection.statePartial'));
+  // The Runs tab counts the rows it draws: one per reviewer, not the round's one Workflow run reference.
+  expect(reviewRoundReviewerRowCount(round)).toBe(2);
+  // Two reviewers of one step with the same Agent are told apart by their place, never by a raw id.
+  const parallel = { ...round, reviewerIds: ['step-1-reviewer-1', 'step-1-reviewer-2'],
+    reviewerDisplayNames: { 'step-1-reviewer-1': 'claude', 'step-1-reviewer-2': 'claude' }, reviewerOutcomes: undefined };
+  expect(projectReviewRoundReviewers(parallel, undefined).map(reviewer => reviewer.name)).toEqual([
+    t('reviewWalkthrough.detail.reviewerOrdinal', { name: 'Claude', count: 1 }),
+    t('reviewWalkthrough.detail.reviewerOrdinal', { name: 'Claude', count: 2 }),
+  ]);
+  // A recorded name that is not an Agent (an engine label) stays as recorded, with no mark.
+  expect(reviewRoundReviewerName({ reviewerIds: ['a'], reviewerDisplayNames: { a: 'CodeRabbit' } }, 'a')).toBe('CodeRabbit');
+});
+
+it('names a reviewer once per Review across rounds, names a lone unfinished reviewer, and says why it did not finish (U8 R5 P7, P8, reason)', async () => {
+  const { t } = await import('@/text');
+  const first = ReviewArtifactBodyV1Schema.parse(twoStepRound).rounds[0]!;
+  // Round 2 from "Retry Claude · step 2": the same roster slot, alone, settled with P02's typed reason (887367bc64d).
+  const second = ReviewArtifactBodyV1Schema.parse({ v: 1, rounds: [{ ...first, ordinal: 2, reviewerIds: ['step-2-reviewer-1'],
+    reviewerDisplayNames: { 'step-2-reviewer-1': 'claude' }, reviewerOutcomes: [{ reviewerId: 'step-2-reviewer-1', displayName: 'claude',
+      outcome: 'partial', reason: { run: 'failed', runtimeIssue: { source: 'usage_limit', code: 'usage_limit' } } }] }] }).rounds[0]!;
+  const [only] = projectReviewRoundReviewers(second, undefined, reviewRosterOf([first, second]));
+  expect(only!.name).toBe(t('reviewWalkthrough.detail.reviewerInStep', { name: 'Claude', step: 2 }));
+  expect(reviewRoundReviewerName(second, 'step-2-reviewer-1', reviewRosterOf([first, second]))).toBe(only!.name);
+  // The reason in words from the runtime-issue owner, never its code; one with no typed cause names how the run ended.
+  expect(only!.reason).toEqual(expect.any(String));
+  expect(only!.reason).not.toContain('usage_limit');
+  expect(reviewRoundReviewerReasonWords({ run: 'launch_failed' })).toBe(t('reviewWalkthrough.detail.reasonLaunchFailed'));
+  expect(reviewRoundReviewerReasonWords(undefined)).toBeNull();
+  // An older one-reviewer Partial round has no individual result, yet its only reviewer is the one that didn't finish.
+  const historical = ReviewArtifactBodyV1Schema.parse(historicalRound).rounds[0]!;
+  expect(reviewRoundUnfinishedReviewers(historical, projectReviewRoundReviewers(historical, undefined)).map(reviewer => reviewer.name))
+    .toEqual(['Claude']);
+  expect(reviewRoundUnfinishedReviewers({ ...historical, state: 'completed' }, projectReviewRoundReviewers(historical, undefined))).toEqual([]);
+});
+
+it('keeps a scored partial distinct from a failed reviewer and names the typed provider cause', async () => {
+  const { t } = await import('@/text');
+  expect(reviewRoundReviewerStateLabel({ outcome: 'partial', reason: 'Stopped early' })).toBe(t('reviewWalkthrough.collection.statePartial'));
+  const reason = reviewRoundReviewerReasonWords({ run: 'failed', errorCode: 'provider_model_not_found', runtimeIssue: { source: 'agent_status_error', code: 'provider_model_not_found' } });
+  expect(reason).toBe(t('settingsProviders.errors.modelNotFoundTitle'));
+  expect(reviewRoundReviewerStateLabel({ outcome: 'failed', reason })).toBe(reason);
+});

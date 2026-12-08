@@ -1,15 +1,15 @@
 import type {
-  VoiceProviderSettingsEnvelopeV1,
+  VoiceProviderSettingsEnvelopeV1} from '@happier-dev/protocol/voice/realtime/providerSettings';
+import type {
   VoiceRuntimePlatform,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/voice/realtime/capabilities';
 
 import {
-  parseLocalVoiceSttSettings,
-  resolveLocalSttProvider,
-  resolveLocalVoiceAdapterSettings,
+  resolveLocalVoiceAdapterSettingsFromVoice,
 } from '@/voice/local/localVoiceSettings';
 import {
   projectVoiceProviderRequirements,
+  projectVoiceReadinessRequirement,
   resolveVoiceRoleReadiness,
   type VoiceReadinessFact,
   type VoiceRoleReadiness,
@@ -37,7 +37,7 @@ import {
 } from '@/voice/runtime/daemonInference/daemonVoiceInferencePolicy';
 
 import {
-  createVoiceDictationRuntimeSettingsSnapshot,
+  projectVoiceDictationRuntimeSettings,
 } from './voiceDictationRuntimeSettings';
 
 type VoiceDictationProviderProjection = Readonly<{
@@ -59,11 +59,13 @@ function projectVoiceDictationProvider(input: Readonly<{
   settings: any;
   platform: VoiceRuntimePlatform | 'unknown';
 }>): VoiceDictationProviderProjection {
-  const runtimeSettings = createVoiceDictationRuntimeSettingsSnapshot(input.settings);
-  const providerId = resolveLocalSttProvider(runtimeSettings);
-  const localStt = parseLocalVoiceSttSettings(
-    resolveLocalVoiceAdapterSettings(runtimeSettings).config.stt,
-  );
+  const { source, settings: runtimeSettings } = projectVoiceDictationRuntimeSettings(input.settings, input.registry);
+  if (source === 'hosted') return {
+    providerId: 'hosted', providerEnvelope: null, entry: null, settingsProjection: null,
+    usesDaemonLocalNeural: false, nativeLocalNeuralPackId: null,
+  };
+  const localStt = resolveLocalVoiceAdapterSettingsFromVoice(runtimeSettings.voice).config.stt;
+  const providerId = localStt.provider;
   const providerEnvelope = runtimeSettings.voice.providers[providerId] ?? null;
   const entry = input.registry.get(providerId);
   const settingsProjection = entry
@@ -142,6 +144,7 @@ export function resolveVoiceDictationReadiness(input: Readonly<{
   settings: any;
   platform: VoiceRuntimePlatform | 'unknown';
   executionMachineId: string | null;
+  hostedVoiceEnabled?: boolean;
   executionMachineSelectionKind?: VoiceExecutionMachineSelection['kind'];
   localAvailability: VoiceProviderLocalAvailability;
   /** Passive installed-pack fact for the exact native Local Neural STT selection. */
@@ -153,6 +156,12 @@ export function resolveVoiceDictationReadiness(input: Readonly<{
 }>): VoiceRoleReadiness {
   const projection = projectVoiceDictationProvider(input);
   const { providerId, providerEnvelope, settingsProjection } = projection;
+  if (providerId === 'hosted') {
+    const enabled = input.hostedVoiceEnabled ?? input.localAvailability.hostedVoiceEnabled;
+    return projectVoiceReadinessRequirement('dictation_stt', providerId, 'server_feature',
+      enabled === true ? 'ready' : enabled === false ? 'missing' : 'unknown')
+      ?? { role: 'dictation_stt', providerId, status: 'ready', code: 'ready', reasonKey: 'voice.readiness.ready', recoveryAction: 'none' };
+  }
   const daemonPrerequisiteReadiness = projection.usesDaemonLocalNeural
     ? resolveVoiceDaemonHeavyAudioReadiness({
         role: 'dictation_stt',

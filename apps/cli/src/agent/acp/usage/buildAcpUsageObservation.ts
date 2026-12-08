@@ -8,6 +8,7 @@ function asRecord(value: unknown): Record<string, unknown> | null {
     return value as Record<string, unknown>;
 }
 
+/** ACP amount is a reported monetary fact; retain its currency and remaining cost metadata. */
 function normalizeAcpUsageUpdateCost(raw: unknown): unknown {
     const record = asRecord(raw);
     if (!record) return raw;
@@ -35,6 +36,10 @@ function normalizeAcpUsageUpdateCost(raw: unknown): unknown {
     };
 }
 
+/**
+ * Normalize ACP usage without inventing inference identity. Cumulative updates
+ * keep their stream key; keyless deltas defer to the publishing event's identity.
+ */
 export function buildAcpUsageUpdateObservation(params: Readonly<{
     provider: string;
     update: unknown;
@@ -48,13 +53,13 @@ export function buildAcpUsageUpdateObservation(params: Readonly<{
         body: {
             ...record,
             ...(record.cost !== undefined ? { cost: normalizeAcpUsageUpdateCost(record.cost) } : {}),
-            key: 'acp-usage-update',
+            key: record.key ?? (record.scope === 'turn_delta' ? null : 'acp-usage-update'),
             source: 'acp-usage-update',
-            scope: 'session_cumulative',
         },
     });
 }
 
+/** Embedded session-update usage describes one turn, unlike ACP's default cumulative usage_update. */
 export function buildAcpSessionUpdateUsageObservation(params: Readonly<{
     provider: string;
     usage: unknown;
@@ -74,21 +79,21 @@ export function buildAcpSessionUpdateUsageObservation(params: Readonly<{
     });
 }
 
-export function buildAcpPromptUsageObservation(params: Readonly<{
+/** Read direct or metadata-envelope prompt usage after any provider-owned counter projection. */
+export async function buildAcpPromptUsageObservation(params: Readonly<{
     provider: string;
     promptResponse: unknown;
     projectUsage?: (input: Readonly<{
         usage: unknown;
         promptResponse: unknown;
     }>) => unknown;
-}>): UsageObservation | null {
+}>): Promise<UsageObservation | null> {
     const promptResponse = asRecord(params.promptResponse);
     if (!promptResponse) return null;
     const metadata = asRecord(promptResponse._meta);
     const usage = asRecord(promptResponse.usage) ?? asRecord(metadata?.usage);
-    if (!usage) return null;
     const projectedUsage = params.projectUsage
-        ? asRecord(params.projectUsage({ usage, promptResponse }))
+        ? asRecord(await params.projectUsage({ usage, promptResponse }))
         : usage;
     if (!projectedUsage) return null;
     return extractUsageObservationFromTokenCountMessage({
@@ -98,7 +103,7 @@ export function buildAcpPromptUsageObservation(params: Readonly<{
         body: {
             ...projectedUsage,
             key: 'acp-prompt-usage',
-            modelId: promptResponse.modelId ?? promptResponse.model,
+            modelId: promptResponse.modelId ?? promptResponse.model ?? projectedUsage.modelId ?? projectedUsage.model,
             source: 'acp-prompt-usage',
             scope: 'turn_delta',
         },

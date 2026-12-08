@@ -1,5 +1,5 @@
 import React from 'react';
-import { View, Pressable, type GestureResponderEvent, Platform } from 'react-native';
+import { View, type GestureResponderEvent, Platform } from 'react-native';
 import { usePresentationWindowDimensions } from '@/utils/platform/responsive';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { ITEM_ROW_ACTIONS_COMPACT_THRESHOLD_PX, type ItemAction } from '@/components/ui/lists/itemActions';
@@ -11,12 +11,25 @@ import { normalizeNodeForView } from '@/components/ui/rendering/normalizeNodeFor
 import { runAfterInteractionsWithFallback } from '@/utils/timing/runAfterInteractionsWithFallback';
 import { Icon } from '@/components/ui/icons/Icon';
 import type { FocusReturnTarget } from '@/keyboard/focusReturn';
-import { resolveHappierFocusRingVisible, useHappierHitArea, useHappierItemOverflowState } from '@happier-dev/plugin-ui/presentation';
+import { HappierPressable, type HappierPressableProps, useHappierItemOverflowState } from '@happier-dev/plugin-ui/presentation';
+import { useActionTooltip, WebActionTooltip } from '@/components/ui/buttons/ActionTooltip';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
+import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+
+/** The owning frame names the options trigger, with the row title available as a fallback. */
+export const ItemRowActionsOverflowLabelContext = React.createContext<((rowTitle: string) => string) | null>(null);
 
 export interface ItemRowActionsProps {
     title: string;
+    /** Widget/page chrome opts into its containing current-context owner. */
+    currentUiContext?: boolean;
     actions: ItemAction[];
+    /**
+     * The overflow's entries, built only while it is open; they replace `actions` there. `actions` still decides the
+     * inline entries and whether a trigger shows. A widget card's group destinations walk its whole layout, so the
+     * card offers them here instead of building them on every render with the menu closed.
+     */
+    openActions?: (() => ItemAction[]) | undefined;
     /**
      * Optional override for the layout width used to decide whether the row is in "compact" mode.
      * When omitted, the current window width from `useWindowDimensions()` is used.
@@ -40,7 +53,7 @@ export interface ItemRowActionsProps {
      * by the row it acts on, with this quiet line under the title (a file's folder).
      */
     overflowPhoneSheet?: Readonly<{ subtitle?: string }>;
-    /** A wider menu for rows with inline controls (a group's Width, Frame, Dividers); default 260. */
+    /** A wider menu for rows with inline controls (a group's Width, Frame, Dividers); default 320. */
     overflowMaxWidthCap?: number;
     /** A taller menu where every entry should show without scrolling; default 280. */
     overflowMaxHeightCap?: number;
@@ -106,6 +119,23 @@ type OverflowTriggerKeyEvent = Readonly<{
 const DEFAULT_ACTION_CONTROL_SIZE = 28;
 
 export function ItemRowActions(props: ItemRowActionsProps) {
+    const overflow = useHappierItemOverflowState({ open: props.overflowOpen, onOpenChange: props.onOverflowOpenChange });
+    return props.currentUiContext ? <CurrentContextItemRowActions {...props} overflow={overflow} />
+        : <ItemRowActionsContent {...props} overflow={overflow} />;
+}
+
+type ItemRowActionsContentProps = ItemRowActionsProps & Readonly<{ overflow: ReturnType<typeof useHappierItemOverflowState> }>;
+
+function CurrentContextItemRowActions(props: ItemRowActionsContentProps) {
+    const key = React.useId();
+    const commands = useCurrentUiContextLocalCommands(props.actions.length ? [{ key, title: props.title,
+        invoke: value => props.overflow.setOpen(typeof value === 'boolean' ? value : !props.overflow.open) }] : [], { unbound: 'local' });
+    return <ItemRowActionsContent {...props} overflow={{ open: props.overflow.open,
+        setOpen: next => { void commands.invoke(key, typeof next === 'function' ? next(props.overflow.open) : next); } }} />;
+}
+
+function ItemRowActionsContent(props: ItemRowActionsContentProps) {
+    const nameFrameOptions = React.useContext(ItemRowActionsOverflowLabelContext);
     const { theme } = useUnistyles();
     const styles = stylesheet;
     const { width: windowWidth } = usePresentationWindowDimensions();
@@ -117,16 +147,18 @@ export function ItemRowActions(props: ItemRowActionsProps) {
             : windowWidth;
     const compact = props.overflowOnly === true
         || widthForCompact < (props.compactThreshold ?? ITEM_ROW_ACTIONS_COMPACT_THRESHOLD_PX);
-    const { open: showOverflow, setOpen: setShowOverflow } = useHappierItemOverflowState({
-        open: props.overflowOpen, onOpenChange: props.onOverflowOpenChange,
-    });
+    const { open: showOverflow, setOpen: setShowOverflow } = props.overflow;
     const overflowAnchorRef = React.useRef<View>(null);
     const requestPopoverCloseRef = React.useRef<PopoverRenderProps['requestClose']>(() => setShowOverflow(false));
-    const onOverflowTriggerKeyDown = React.useCallback((event: OverflowTriggerKeyEvent) => {
-        if (event.target !== event.currentTarget || !props.onOverflowTriggerKeyDown?.(event.key)) return;
-        event.preventDefault();
-        event.stopPropagation();
-    }, [props.onOverflowTriggerKeyDown]);
+    const handleOverflowTriggerKey = React.useCallback((key: string, event: unknown) => {
+        const { target, currentTarget } = event as OverflowTriggerKeyEvent;
+        if (target !== currentTarget) return false;
+        if (key === 'Enter' || key === ' ') {
+            setShowOverflow(true);
+            return true;
+        }
+        return props.onOverflowTriggerKeyDown?.(key) === true;
+    }, [props.onOverflowTriggerKeyDown, setShowOverflow]);
 
     const compactIds = React.useMemo(() => new Set(props.compactActionIds ?? []), [props.compactActionIds]);
     const pinnedIds = React.useMemo(() => new Set(props.pinnedActionIds ?? []), [props.pinnedActionIds]);
@@ -146,10 +178,11 @@ export function ItemRowActions(props: ItemRowActionsProps) {
         if (!compact) return inlineActions;
         return inlineActions.filter((a) => !pinnedIds.has(a.id));
     }, [compact, inlineActions, pinnedIds]);
+    const openActions = props.openActions;
     const overflowActions = React.useMemo(() => {
         if (!compact) return [];
-        return props.actions.filter((a) => !compactIds.has(a.id));
-    }, [compact, compactIds, props.actions]);
+        return (showOverflow && openActions ? openActions() : props.actions).filter((a) => !compactIds.has(a.id));
+    }, [compact, compactIds, openActions, props.actions, showOverflow]);
 
     const closeThen = React.useCallback((fn: () => void) => {
         if (props.renderOverflowSurface) setShowOverflow(false);
@@ -159,7 +192,9 @@ export function ItemRowActions(props: ItemRowActionsProps) {
         runAfterInteractionsWithFallback(fn, { fallbackDelayMs: 0 });
     }, [props.renderOverflowSurface, setShowOverflow]);
 
+    // The rows exist only while the overflow is open; closed, the trigger needs only whether it has entries.
     const overflowActionItems = React.useMemo((): ActionListItem[] => {
+        if (!showOverflow) return [];
         return overflowActions.map((action) => {
             const color = action.color ?? (action.destructive ? theme.colors.state.danger.foreground : theme.colors.button.secondary.tint);
             const iconNode =
@@ -174,14 +209,16 @@ export function ItemRowActions(props: ItemRowActionsProps) {
                 accessibilityLabel: action.accessibilityLabel,
                 subtitle: action.subtitle,
                 icon: iconNode,
-                onPress: onPress ? () => closeThen(onPress) : undefined,
+                onPress: onPress ? () => closeThen(() => onPress(undefined, {
+                    anchor: { kind: 'view', ref: overflowAnchorRef },
+                })) : undefined,
                 disabled: action.disabled,
                 selected: action.selected,
                 // Icon and words together: a destructive row is never ink text beside a rose glyph.
                 destructive: action.destructive,
             };
         });
-    }, [closeThen, overflowActions, theme.colors.button.secondary.tint, theme.colors.state.danger.foreground]);
+    }, [closeThen, overflowActions, showOverflow, theme.colors.button.secondary.tint, theme.colors.state.danger.foreground]);
 
     const overflowActionSections = React.useMemo(() => {
         const sections: Array<Readonly<{
@@ -190,6 +227,7 @@ export function ItemRowActions(props: ItemRowActionsProps) {
             actions: ActionListItem[];
         }>> = [];
         const sectionById = new Map<string, (typeof sections)[number]>();
+        if (!showOverflow) return sections;
 
         overflowActions.forEach((action, index) => {
             // Ungrouped menus preserve their incumbent single heading and row order.
@@ -204,7 +242,7 @@ export function ItemRowActions(props: ItemRowActionsProps) {
         });
 
         return sections;
-    }, [overflowActionItems, overflowActions, props.title]);
+    }, [overflowActionItems, overflowActions, props.title, showOverflow]);
 
     const iconSize = props.iconSize ?? 20;
     const actionControlSize = Math.max(props.actionControlSizePx ?? DEFAULT_ACTION_CONTROL_SIZE, iconSize);
@@ -226,10 +264,6 @@ export function ItemRowActions(props: ItemRowActionsProps) {
         // The ring follows the drawn control.
         borderRadius: actionControlSize / 2,
     }), [actionControlSize]);
-    const actionHitArea = useHappierHitArea({
-        restingStyle: () => actionControlFrame,
-        hitReach: { left: gap / 2, right: gap / 2 },
-    });
     // An anchored ⋯ menu is non-blocking (DESIGN.md: never dim the world for parallel work; lab
     // wgmenu M): it opens below its trigger with its trailing edge on the trigger's, flips above near
     // the window's foot, and leaves the page sharp. An outside tap still closes it.
@@ -257,45 +291,29 @@ export function ItemRowActions(props: ItemRowActionsProps) {
                 : action.icon;
 
         return (
-            <Pressable
+            <RowActionControl
                 key={action.id}
                 testID={action.inlineTestID}
                 disabled={action.disabled || !action.onPress}
-                hitSlop={actionHitArea.hitSlop}
-                onPressIn={() => props.onActionPressIn?.()}
-                onPress={(e: GestureResponderEvent) => {
-                    e?.stopPropagation?.();
-                    action.onPress?.(e);
-                }}
-                style={(interactionState) => {
-                    const webState = interactionState as typeof interactionState & { focused?: boolean };
-                    return [
-                        styles.actionControl,
-                        actionControlFrame,
-                        actionFocusRing(webState.focused, theme.colors.border.focus),
-                    ];
-                }}
-                accessibilityRole="button"
+                frame={actionControlFrame}
+                gap={gap}
+                focusColor={theme.colors.border.focus}
+                onPressIn={props.onActionPressIn}
+                onPress={(event) => action.onPress?.(event as GestureResponderEvent | undefined)}
                 accessibilityLabel={action.accessibilityLabel ?? action.title}
-                accessibilityState={{
-                    ...(action.disabled || !action.onPress ? { disabled: true } : null),
-                    ...(action.expanded !== undefined ? { expanded: action.expanded } : null),
-                    ...(action.selected !== undefined ? { selected: action.selected } : null),
-                }}
-                {...(Platform.OS === 'web' && action.selected !== undefined
-                    ? { 'aria-pressed': action.selected }
-                    : {})}
+                expanded={action.expanded}
+                selected={action.selected}
             >
-                {actionHitArea.frame}
-                {normalizeNodeForView(
-                    iconNode,
-                )}
-            </Pressable>
+                {normalizeNodeForView(iconNode)}
+            </RowActionControl>
         );
-    }, [actionControlFrame, actionHitArea, iconSize, props, theme.colors.border.focus, theme.colors.button.secondary.tint, theme.colors.state.danger.foreground]);
+    }, [actionControlFrame, gap, iconSize, props.onActionPressIn, theme.colors.border.focus, theme.colors.button.secondary.tint, theme.colors.state.danger.foreground]);
 
     const renderOverflow = React.useCallback(() => {
-        const accessibilityLabel = props.overflowTriggerAccessibilityLabel ?? t('common.moreActions');
+        // A caller can name the object its menu governs. Otherwise a frame names its own trigger,
+        // and an ordinary row names the item it acts on.
+        const accessibilityLabel = props.overflowTriggerAccessibilityLabel ?? nameFrameOptions?.(props.title)
+            ?? t('common.moreActionsFor', { title: props.title });
         const accessibilityHint = t('common.moreActionsHint');
         const toggleOverflow = () => setShowOverflow((v) => !v);
         const onRequestClose = () => setShowOverflow(false);
@@ -317,60 +335,52 @@ export function ItemRowActions(props: ItemRowActionsProps) {
                             testID: props.overflowTriggerTestID,
                             accessibilityLabel,
                             accessibilityHint,
-                            ...(Platform.OS === 'web' ? { onKeyDown: onOverflowTriggerKeyDown } : {}),
+                            ...(Platform.OS === 'web' ? { onKeyDown: (event: OverflowTriggerKeyEvent) => {
+                                if (!handleOverflowTriggerKey(event.key, event)) return;
+                                event.preventDefault();
+                                event.stopPropagation();
+                            } } : {}),
                         })
                         : (
-                            <Pressable
-                                ref={(target) => props.onOverflowTriggerFocusTargetChange?.(target)}
+                            <RowActionControl
+                                controlRef={props.onOverflowTriggerFocusTargetChange}
                                 testID={props.overflowTriggerTestID}
-                                hitSlop={actionHitArea.hitSlop}
-                                style={(interactionState) => {
-                                    const webState = interactionState as typeof interactionState & { focused?: boolean };
-                                    return [
-                                        styles.actionControl,
-                                        actionControlFrame,
-                                        showOverflow && !props.renderOverflowSurface ? { opacity: 0 } : null,
-                                        actionFocusRing(webState.focused, theme.colors.border.focus),
-                                    ];
-                                }}
-                                onPressIn={() => props.onActionPressIn?.()}
-                                onPress={(e: GestureResponderEvent) => {
-                                    e?.stopPropagation?.();
-                                    toggleOverflow();
-                                }}
-                                accessibilityRole="button"
+                                frame={actionControlFrame}
+                                gap={gap}
+                                focusColor={theme.colors.border.focus}
+                                visuallyHidden={showOverflow && !props.renderOverflowSurface}
+                                onPressIn={props.onActionPressIn}
+                                onPress={toggleOverflow}
                                 accessibilityLabel={accessibilityLabel}
                                 accessibilityHint={accessibilityHint}
-                                accessibilityState={{ expanded: showOverflow }}
-                                {...(Platform.OS === 'web' ? { onKeyDown: onOverflowTriggerKeyDown } : {})}
-                                // @ts-expect-error - react-native types do not model the web-only `title` attribute; RN Web forwards it.
-                                title={accessibilityLabel}
+                                expanded={showOverflow}
+                                onKeyDown={handleOverflowTriggerKey}
                             >
-                                {actionHitArea.frame}
-                                {normalizeNodeForView(
-                                    <Icon
-                                        name="dots-three"
-                                        size={iconSize + 2}
-                                        color={theme.colors.button.secondary.tint}
-                                    />,
-                                )}
-                            </Pressable>
+                                <Icon
+                                    name="dots-three"
+                                    size={iconSize + 2}
+                                    color={theme.colors.button.secondary.tint}
+                                />
+                            </RowActionControl>
                         )}
                 </View>
 
                 {showOverflow && props.renderOverflowSurface ? props.renderOverflowSurface({ children: content, onRequestClose }) : showOverflow ? (
                     <Popover
                         open={showOverflow}
+                        autoFocusOnOpen
                         anchorRef={overflowAnchorRef}
                         placement={overflowPlacement}
                         gap={10}
                         maxHeightCap={props.overflowMaxHeightCap ?? 280}
-                        maxWidthCap={props.overflowMaxWidthCap ?? 260}
+                        // The menu sizes to its rows up to this width: a one-line consequence ("A copy on another Home or
+                        // project", "This widget only · Home uses Card") reads whole instead of ending in "…".
+                        maxWidthCap={props.overflowMaxWidthCap ?? 320}
                         edgePadding={{ vertical: 8, horizontal: 8 }}
                         portal={overflowPortal}
                         boundaryRef={props.popoverBoundaryRef}
                         onRequestClose={onRequestClose}
-                        backdrop={{ effect: 'none', closeOnPan: true }}
+                        backdrop={{ effect: 'blur', closeOnPan: true }}
                         {...(props.overflowPhoneSheet ? { phonePresentation: 'sheet' as const, accessibilityLabel: props.title,
                             ...(props.overflowPhoneSheet.subtitle ? { sheetSubtitle: props.overflowPhoneSheet.subtitle } : {}) } : {})}
                     >
@@ -391,7 +401,7 @@ export function ItemRowActions(props: ItemRowActionsProps) {
                 ) : null}
             </View>
         );
-    }, [actionControlFrame, actionHitArea, iconSize, onOverflowTriggerKeyDown, overflowActionSections, overflowPlacement, overflowPortal, props, showOverflow, theme.colors.border.focus, theme.colors.button.secondary.tint]);
+    }, [actionControlFrame, gap, handleOverflowTriggerKey, iconSize, nameFrameOptions, overflowActionSections, overflowPlacement, overflowPortal, props, showOverflow, theme.colors.border.focus, theme.colors.button.secondary.tint]);
 
     return (
         <View style={[styles.container, { gap }]}>
@@ -434,12 +444,54 @@ export function ItemRowActions(props: ItemRowActionsProps) {
     );
 }
 
-/**
- * Inset: the action frames grow into the row's target band and meet their neighbours edge to edge,
- * so an outset ring would overlap the next action and the next row.
- */
-function actionFocusRing(focused: boolean | undefined, color: string) {
-    return focusRingStyle({ focused: resolveHappierFocusRingVisible(focused), color, placement: 'inset' });
+type RowActionControlProps = Pick<HappierPressableProps,
+    'testID' | 'disabled' | 'selected' | 'expanded' | 'accessibilityHint' | 'controlRef' | 'onKeyDown' | 'onPress' | 'onPressIn'
+> & Readonly<{
+    accessibilityLabel: string;
+    frame: Readonly<{ width: number; height: number; borderRadius: number }>;
+    gap: number;
+    focusColor: string;
+    visuallyHidden?: boolean;
+    children: React.ReactNode;
+}>;
+
+/** Keep the row's circular inset ring and gap-bounded press frame. */
+function RowActionControl({ frame, gap, focusColor, visuallyHidden, children, ...props }: RowActionControlProps) {
+    const tooltip = useActionTooltip(props.expanded);
+    return (
+        <HappierPressable
+            {...props}
+            accessibilityRole="button"
+            hitReach={{ left: gap / 2, right: gap / 2 }}
+            style={({ focused }) => [
+                stylesheet.actionControl,
+                frame,
+                visuallyHidden ? { opacity: 0 } : null,
+                focusRingStyle({ focused, color: focusColor, placement: 'inset' }),
+            ]}
+            onPress={(event) => {
+                event?.stopPropagation?.();
+                props.onPress(event);
+            }}
+            onPressIn={(event) => {
+                if (Platform.OS === 'web') tooltip.onPressIn();
+                props.onPressIn?.(event);
+            }}
+            onHoverChange={(hovered) => { if (!hovered) tooltip.onHoverOut(); }}
+            overlay={Platform.OS === 'web' ? ({ hovered, focused }) => (
+                tooltip.isVisible({ hovered, focused }) ? (
+                    <WebActionTooltip hovered={hovered} focused={focused}
+                        activationKey={`${hovered}:${focused}`}
+                        size={frame.width}
+                        label={props.accessibilityLabel}
+                        testID={props.testID ? `${props.testID}-tooltip` : undefined}
+                    />
+                ) : null
+            ) : undefined}
+        >
+            {children}
+        </HappierPressable>
+    );
 }
 
 const stylesheet = StyleSheet.create({

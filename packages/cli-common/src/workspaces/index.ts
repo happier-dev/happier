@@ -31,6 +31,7 @@ import {
   omitWorkspaceSourceCondition,
   parsePackageNameSegments,
   publishStagedDirectoryMountedSync,
+  resolveInstalledRuntimeDependency,
   resolveInstalledRuntimePackage,
   resolveInternalWorkspacePackageNameClosure as resolveInternalWorkspacePackageNameClosureCanonical,
   resolveWorkspaceSourceDir as resolveWorkspaceSourceDirCanonical,
@@ -140,9 +141,7 @@ export function sanitizeBundledPackageJson(raw: any): any {
     engines,
   } = raw ?? {};
   const preservesPrepublicationAuthoringMetadata = isPrepublicationAuthorPackage(raw);
-  const prepublicationAuthoringFiles = preservesPrepublicationAuthoringMetadata
-    ? collectPrepublicationAuthoringFileEntries(raw)
-    : undefined;
+  const declaredFiles = collectBundledPackageFileEntries(raw);
 
   // `bin` is runtime input, not source-only package metadata: a bundled
   // workspace package whose executable entrypoint ships inside `dist` is
@@ -171,11 +170,13 @@ export function sanitizeBundledPackageJson(raw: any): any {
       ? optionalDependencies
       : stripInternalBundledWorkspaceDependencies(optionalDependencies),
     engines,
+    // Private runtime siblings must survive a second materialization, including
+    // dependencies nested beneath a public SDK author package.
+    ...(declaredFiles === undefined ? {} : { files: declaredFiles }),
     ...(preservesPrepublicationAuthoringMetadata
       ? {
           happier: { publicSdkRelease: raw.happier.publicSdkRelease },
           bundledDependencies: readBundledDependencyNames(raw),
-          ...(prepublicationAuthoringFiles === undefined ? {} : { files: prepublicationAuthoringFiles }),
         }
       : {}),
   };
@@ -596,7 +597,7 @@ function collectWorkspacePackageReferencedFiles(rawPackageJson: any, includeType
   return referencedFiles;
 }
 
-function collectPrepublicationAuthoringFileEntries(rawPackageJson: any): string[] | undefined {
+function collectBundledPackageFileEntries(rawPackageJson: any): string[] | undefined {
   if (rawPackageJson?.files === undefined) return undefined;
 
   // The workspace copier already owns the relative-path/pattern validation for
@@ -629,6 +630,11 @@ function copyBundledWorkspacePackageContents(params: Readonly<{
   const bundledPluginManifestCopied = copyIfExists(
     resolve(params.srcDir, '.happier-plugin'),
     resolve(params.tempDir, '.happier-plugin'),
+  );
+
+  copyIfExists(
+    resolve(params.srcDir, '.happier-plugin-build'),
+    resolve(params.tempDir, '.happier-plugin-build'),
   );
 
   const declaredFiles = new Set(resolveWorkspacePackageDeclaredFileEntries(params.srcDir));
@@ -674,12 +680,10 @@ function copyBundledWorkspacePackageContents(params: Readonly<{
 }
 
 /**
- * The resources a plugin manifest declares are runtime input for the same reason the manifest
- * itself is, and the `files` selection above cannot carry them across a second generation:
- * `sanitizeBundledPackageJson` strips `files` from every package tree this bundler writes, so
- * re-bundling an already-published tree — which is exactly how the daemon artifact payload is
- * produced — selects nothing. Shipping the manifest without its declared bytes produces an
- * artifact the runtime correctly refuses to start from.
+ * Plugin manifest resources are runtime input. Older sanitized package trees may
+ * lack `files`, so retain manifest-declared resources when rebundling those trees
+ * into daemon payloads as well. Shipping a manifest without its declared bytes
+ * produces an artifact the runtime correctly refuses to start from.
  */
 function copyBundledPluginManifestResources(srcDir: string, destDir: string): void {
   for (const relativePath of readBundledPluginPackageResourceRelativePaths(srcDir)) {
@@ -1315,6 +1319,11 @@ export function hasBundledWorkspaceRuntimeDependencyTreeHealthy(
   opts?: { visited?: Set<string> },
 ): boolean {
   if (!existsSync(packageJsonPath)) return false;
+  try {
+    packageJsonPath = realpathSync(packageJsonPath);
+  } catch {
+    return false;
+  }
 
   const visited = opts?.visited ?? new Set<string>();
   if (visited.has(packageJsonPath)) return true;
@@ -1331,33 +1340,24 @@ export function hasBundledWorkspaceRuntimeDependencyTreeHealthy(
     return false;
   }
 
-  const packageDir = dirname(packageJsonPath);
   const deps = collectExternalRuntimeDependencies(pkg);
 
   for (const dep of deps) {
-    const depPackageDir = resolve(packageDir, 'node_modules', ...dep.name.split('/'));
-    if (!existsSync(depPackageDir)) {
-      if (dep.optional) continue;
-      return false;
-    }
-
-    const depPackageJsonPath = resolve(depPackageDir, 'package.json');
-    if (!existsSync(depPackageJsonPath)) {
-      if (dep.optional) continue;
-      return false;
-    }
-
     try {
+      const resolvedPackage = resolveInstalledRuntimeDependency({
+        dependency: dep,
+        resolveFromPackageJsonPath: packageJsonPath,
+      });
+      if (!resolvedPackage) continue;
       assertResolvedRuntimeDependencyMatchesDeclaration({
         dependency: dep,
-        resolvedPackageJsonPath: depPackageJsonPath,
-        resolvedPackageJson: readJson(depPackageJsonPath),
+        resolvedPackageJsonPath: resolvedPackage.packageJsonPath,
+        resolvedPackageJson: resolvedPackage.packageJson,
       });
+      if (!hasBundledWorkspaceRuntimeDependencyTreeHealthy(resolvedPackage.packageJsonPath, { visited })) {
+        return false;
+      }
     } catch {
-      return false;
-    }
-
-    if (!hasBundledWorkspaceRuntimeDependencyTreeHealthy(depPackageJsonPath, { visited })) {
       return false;
     }
   }

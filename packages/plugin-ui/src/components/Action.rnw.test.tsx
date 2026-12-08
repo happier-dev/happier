@@ -1,16 +1,23 @@
 import type { ActionContract } from '@happier-dev/plugin-sdk/actions';
-import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginUiHostApi, SurfaceContext } from '@happier-dev/plugin-sdk/ui';
+import { PLUGIN_UI_HOST_API_VERSION_V1 } from '@happier-dev/protocol/plugins/ui/client';
 import type { ReactNode } from 'react';
-import { act } from 'react';
+import { act, Suspense, useLayoutEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 
 import { mountThroughReactNativeWeb } from '../rnwMount.testSupport.js';
 import { createHostApiStub, createSurfaceContext } from '../surfaceFixture.testSupport.js';
 import { Action, ActionPanel } from './Action.js';
-import { useExecutePluginAction } from '../hostApi/executeAction.js';
+import { projectPluginActionRejectionV1, projectPluginActionControlExecutionV1, useExecutePluginAction } from '../hostApi/executeAction.js';
 import { PluginUiProvider } from './PluginUiProvider.js';
+import { createPluginUiHostApiClientFromTransport } from '../../../plugin-sdk/src/ui/clientTransport.js';
+import { createPluginTestkit, createPluginUiTestkit, type PluginUiTestkitHostHandlers } from '@happier-dev/plugin-sdk/testing';
+import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
+import { LinkedSessionFacts, sessionLinkPlugin } from '../../../plugin-sdk/fixtures/authoring-inference/sessionLinkAuthoring.js';
+import { defineUiSurface } from '../surfaceEntry.js';
+import { useSurfaceContext } from './PluginUiProvider.js';
 
 declare const updateReview: ActionContract;
 declare const completeReview: ActionContract;
@@ -83,6 +90,189 @@ async function press(element: HTMLElement): Promise<void> {
 }
 
 describe('plugin-ui Action family dispatches through the canonical host API', () => {
+  it('preserves a short Action.Control title while its accessible identity updates', async () => {
+    type HostInput = Parameters<NonNullable<PluginUiTestkitHostHandlers['actionControl']>>[0];
+    const requests: HostInput['request'][] = [];
+    const controller = { prepare: () => null, onSettled() {} };
+    const context = createSurfaceContext();
+    function AuthorControl() {
+      const { locale } = useSurfaceContext();
+      if (locale === context.locale) return null;
+      return <Action.Control action="projects.compute.exec" title="Resolve"
+        accessibilityLabel={locale === 'de-CH' ? 'Resolve comment #123' : 'Resolve comment #456'} controller={controller} />;
+    }
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'action-control-label', mountNonce: 'action-control-label-mount' },
+      authorPlugin: { id: 'com.acme.action-control', version: '1.0.0' },
+      surface: defineUiSurface(AuthorControl), surfaceContext: context,
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { actionControl(input) { requests.push(input.request); } },
+    });
+    try {
+      await act(async () => { await fixture.updateSurface({ ...context, locale: 'de-CH' }); });
+      await vi.waitFor(() => expect(requests.find(request => request.kind === 'bind')).toMatchObject({
+        presentation: { title: 'Resolve', accessibilityLabel: 'Resolve comment #123' },
+      }));
+      await act(async () => { await fixture.updateSurface({ ...context, locale: 'fr-CH' }); });
+      await vi.waitFor(() => expect(requests.at(-1)).toMatchObject({ kind: 'update',
+        presentation: { title: 'Resolve', accessibilityLabel: 'Resolve comment #456' },
+      }));
+    } finally { await fixture.dispose(); }
+  });
+
+  it.each([true, false])('registers and updates Action.Control through the public testkit when optional presentation props are omitted (%s)', async omitted => {
+    type HostInput = Parameters<NonNullable<PluginUiTestkitHostHandlers['actionControl']>>[0];
+    const requests: HostInput['request'][] = [];
+    let publish: HostInput['publish'] | undefined;
+    const onUnavailable = vi.fn();
+    const onSettled = vi.fn();
+    const execution = { ok: true as const, result: { operationId: 'original' } };
+    const controller = { prepare: () => ({ input: { reviewed: true } }), onSettled };
+    function AuthorControl() {
+      const { locale } = useSurfaceContext();
+      if (locale === context.locale) return null;
+      return <Action.Control action="projects.compute.exec" title={`Run (${locale})`} controller={controller} onUnavailable={onUnavailable}
+        {...(omitted ? {} : { disabled: false, variant: 'plain' as const })} />;
+    }
+    const context = createSurfaceContext();
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'action-control-author', mountNonce: 'action-control-author-mount' },
+      authorPlugin: { id: 'com.acme.action-control', version: '1.0.0' },
+      surface: defineUiSurface(AuthorControl), surfaceContext: context,
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { actionControl(input) {
+        requests.push(input.request);
+        if (input.request.kind === 'bind') publish = input.publish;
+        if (input.request.kind === 'prepared') input.publish({ kind: 'settled', requestId: input.request.requestId, execution });
+      } },
+    });
+    try {
+      await act(async () => { await fixture.updateSurface({ ...context, locale: 'de-CH' }); });
+      await vi.waitFor(() => expect(requests.find(request => request.kind === 'bind')).toMatchObject({
+        presentation: { title: 'Run (de-CH)' },
+      }));
+      expect(onUnavailable).not.toHaveBeenCalled();
+      await act(async () => { publish!({ kind: 'prepare', requestId: 'host-press' }); });
+      await vi.waitFor(() => expect(onSettled).toHaveBeenCalledExactlyOnceWith(execution));
+      expect(requests).toContainEqual(expect.objectContaining({ kind: 'prepared', preparation: { input: { reviewed: true } } }));
+      await act(async () => { await fixture.updateSurface({ ...context, locale: 'fr-CH' }); });
+      await vi.waitFor(() => expect(requests.at(-1)).toMatchObject({ kind: 'update', presentation: { title: 'Run (fr-CH)' } }));
+      expect(onUnavailable).not.toHaveBeenCalled();
+    } finally { await fixture.dispose(); }
+  });
+  it('ignores a retired presentation failure after the Action reference changes', async () => {
+    let rejectOldUpdate: ((error: Error) => void) | undefined;
+    const onUnavailable = vi.fn();
+    const controller = { prepare: () => null, onSettled() {} };
+    const host = createHostApiStub(createSurfaceContext(), {
+      version: () => ({ apiVersion: '1.0.0', wireVersion: 1, methods: ['actionControl'] }),
+      actionControl: async control => ({ dispose() {}, update: async presentation => {
+        if (control.action === 'projects.compute.exec' && presentation.title === 'Again') {
+          await new Promise<void>((_resolve, reject) => { rejectOldUpdate = reject; });
+        }
+      } }),
+    });
+    const renderControl = (action: 'projects.compute.exec' | 'projects.worker.preferences.set', title: string) =>
+      <Action.Control action={action} title={title} controller={controller} onUnavailable={onUnavailable} fallback={<output>Unavailable</output>} />;
+    const mount = mountSurface(renderControl('projects.compute.exec', 'Run'), host);
+    try {
+      await act(async () => {});
+      await mount.render(<PluginUiProvider hostApi={host} context={createSurfaceContext()}>{renderControl('projects.compute.exec', 'Again')}</PluginUiProvider>);
+      expect(rejectOldUpdate).toBeTypeOf('function');
+      await mount.render(<PluginUiProvider hostApi={host} context={createSurfaceContext()}>{renderControl('projects.worker.preferences.set', 'Again')}</PluginUiProvider>);
+      await act(async () => { rejectOldUpdate!(new Error('retired')); });
+      expect(onUnavailable).not.toHaveBeenCalled();
+      expect(mount.container.querySelector('output')).toBeNull();
+    } finally { mount.unmount(); }
+  });
+  it('withdraws the old host Action before a changed reference can receive a commit-time gesture', async () => {
+    const offered = new Map<string, import('@happier-dev/plugin-sdk/ui').PluginUiActionControlController>();
+    const oldAction = 'projects.compute.exec';
+    const nextAction = 'projects.worker.preferences.set';
+    const prepared = vi.fn(() => ({ input: null }));
+    const controller = { prepare: prepared, onSettled() {} };
+    const host = createHostApiStub(createSurfaceContext(), {
+      version: () => ({ apiVersion: '1.0.0', wireVersion: 1, methods: ['actionControl'] }),
+      actionControl: async (control, binding) => {
+        const key = String(control.action);
+        offered.set(key, binding);
+        return { dispose: () => { offered.delete(key); }, update: async () => {} };
+      },
+    });
+    function CommitGesture({ changed }: { changed: boolean }) {
+      useLayoutEffect(() => {
+        if (changed) void offered.get(oldAction)?.prepare({ signal: new AbortController().signal });
+      }, [changed]);
+      return null;
+    }
+    const mount = mountSurface(<><Action.Control action={oldAction} title="Run" controller={controller} /><CommitGesture changed={false} /></>, host);
+    try {
+      await act(async () => {});
+      await mount.render(<PluginUiProvider hostApi={host} context={createSurfaceContext()}>
+        <Action.Control action={nextAction} title="Allow" controller={controller} /><CommitGesture changed />
+      </PluginUiProvider>);
+      expect(prepared).not.toHaveBeenCalled();
+    } finally { mount.unmount(); }
+  });
+  it('never prepares a host control from an uncommitted suspended controller', async () => {
+    let bound: import('@happier-dev/plugin-sdk/ui').PluginUiActionControlController | undefined;
+    const host = createHostApiStub(createSurfaceContext(), {
+      version: () => ({ apiVersion: '1.0.0', wireVersion: 1, methods: ['actionControl'] }),
+      actionControl: async (_control, controller) => {
+        bound = controller;
+        return { dispose() {}, update: async () => {} };
+      },
+    });
+    const stalled = new Promise<void>(() => {});
+    function Suspend({ pending }: { pending: boolean }) { if (pending) throw stalled; return null; }
+    const first = { prepare: () => ({ input: 'committed' }), onSettled() {} };
+    const second = { prepare: () => ({ input: 'uncommitted' }), onSettled() {} };
+    const mount = mountSurface(<Suspense fallback={null}>
+      <Action.Control action="projects.compute.exec" title="Run" controller={first} /><Suspend pending={false} />
+    </Suspense>, host);
+    try {
+      await act(async () => {});
+      await mount.render(<PluginUiProvider hostApi={host} context={createSurfaceContext()}><Suspense fallback={null}>
+        <Action.Control action="projects.compute.exec" title="Run" controller={second} /><Suspend pending />
+      </Suspense></PluginUiProvider>);
+      expect(await bound!.prepare({ signal: new AbortController().signal })).toEqual({ input: 'committed' });
+    } finally { mount.unmount(); }
+  });
+  it('binds a host-rendered control without adding an author gesture entry and retains the preparing controller', async () => {
+    expect(Action).toHaveProperty('Control');
+    let bound: import('@happier-dev/plugin-sdk/ui').PluginUiActionControlController | undefined;
+    let bindings = 0;
+    let releases = 0;
+    const updates: string[] = [];
+    const firstSettled = vi.fn();
+    const secondSettled = vi.fn();
+    const first = { prepare: () => ({ input: { reviewed: 1 } }), onSettled: firstSettled };
+    const second = { prepare: () => ({ input: { reviewed: 2 } }), onSettled: secondSettled };
+    const host = createHostApiStub(createSurfaceContext(), {
+      version: () => ({ apiVersion: '1.0.0', wireVersion: 1, methods: ['actionControl'] }),
+      actionControl: async (_control, controller) => {
+        bindings += 1;
+        bound = controller;
+        return { dispose: () => { releases += 1; }, update: async presentation => { updates.push(presentation.title); } };
+      },
+    });
+    const mount = mountSurface(<Action.Control action="projects.compute.exec" title="Run" controller={first} />, host);
+    try {
+      await act(async () => {});
+      expect(mount.container.querySelector('[role="button"]')).toBeNull();
+      const signal = new AbortController().signal;
+      expect(await bound!.prepare({ signal })).toEqual({ input: { reviewed: 1 } });
+      await mount.render(<PluginUiProvider hostApi={host} context={createSurfaceContext()}>
+        <Action.Control action="projects.compute.exec" title="Run again" controller={second} />
+      </PluginUiProvider>);
+      bound!.onSettled({ ok: true, result: { operationId: 'original' } });
+      expect(firstSettled).toHaveBeenCalledWith({ ok: true, result: { operationId: 'original' } });
+      expect(secondSettled).not.toHaveBeenCalled();
+      expect(bindings).toBe(1);
+      expect(updates).toContain('Run again');
+    } finally { mount.unmount(); }
+    expect(releases).toBe(1);
+  });
   it('exposes the host mount approval fact while an Action is pending and clears it at settlement', async () => {
     let settle: ((value: JsonValue) => void) | undefined;
     let publish: ((context: SurfaceContext) => void) | undefined;
@@ -224,7 +414,7 @@ describe('plugin-ui Action family dispatches through the canonical host API', ()
     await press(pressableByLabel(mount.container, 'Refresh review'));
 
     expect(executeAction).toHaveBeenCalledOnce();
-    expect(executeAction).toHaveBeenCalledWith('review.refresh');
+    expect(executeAction).toHaveBeenCalledWith('review.refresh', undefined, expect.any(Object));
 
     mount.unmount();
   });
@@ -248,7 +438,7 @@ describe('plugin-ui Action family dispatches through the canonical host API', ()
       await Promise.resolve();
     });
 
-    expect(executeAction).toHaveBeenCalledWith('review.refresh', null);
+    expect(executeAction).toHaveBeenCalledWith('review.refresh', null, expect.any(Object));
     mount.unmount();
   });
 
@@ -359,7 +549,9 @@ describe('plugin-ui Action family dispatches through the canonical host API', ()
 
   it('surfaces a failed execution without retrying it', async () => {
     const executeAction = vi.fn(async () => {
-      throw Object.assign(new Error('The review service refused.'), { code: 'denied', retryable: false });
+      throw new PluginError({ code: 'denied', retryable: false, message: 'The review service refused.',
+        details: { requestId: 'review-request-1', privatePayload: 'must not be projected' },
+        diagnostics: [{ code: 'plugin_action_scope_denied', severity: 'error' }] });
     });
     const onSettled = vi.fn();
     const mount = mountSurface(
@@ -371,16 +563,22 @@ describe('plugin-ui Action family dispatches through the canonical host API', ()
 
     expect(executeAction).toHaveBeenCalledTimes(1);
     expect(onSettled).toHaveBeenCalledTimes(1);
-    expect(onSettled.mock.calls[0]?.[0]).toMatchObject({ status: 'error', code: 'denied' });
+    expect(onSettled.mock.calls[0]?.[0]).toMatchObject({ status: 'error', code: 'denied', retryable: false,
+      requestId: 'review-request-1',
+      diagnostics: [{ code: 'plugin_action_scope_denied', severity: 'error' }] });
+    // PLUGIN-REFUSAL-ADAPTERS-1112: preserve author data; the host presenter owns safe disclosure.
+    expect(onSettled.mock.calls[0]?.[0]).toHaveProperty('details', { privatePayload: 'must not be projected', requestId: 'review-request-1' });
 
     mount.unmount();
   });
 
-  it('settles an exact host confirmation decline quietly and preserves a real permission denial', async () => {
+  it.each(['strings', 'sdk'] as const)('settles an exact host confirmation decline quietly and preserves a real permission denial (%s)', async representation => {
     // The mounted host's Action transport reports a declined prompt as denied
     // with this exact diagnostic; ordinary permission denial has another cause.
     const refusals = [
-      Object.assign(new Error('denied'), { code: 'denied', diagnostics: ['plugin_action_current_intent_rejected'] }),
+      representation === 'strings'
+        ? Object.assign(new Error('denied'), { code: 'denied', diagnostics: ['plugin_action_current_intent_rejected'] })
+        : new PluginError({ code: 'denied', diagnostics: [{ code: 'plugin_action_current_intent_rejected', severity: 'error' }] }),
       Object.assign(new Error('denied'), { code: 'denied', diagnostics: ['plugin_action_scope_denied'] }),
     ];
     const executeAction = vi.fn(async () => { throw refusals.shift(); });
@@ -396,6 +594,16 @@ describe('plugin-ui Action family dispatches through the canonical host API', ()
       await press(pressableByLabel(mount.container, 'Run review'));
       expect(onSettled.mock.calls[1]?.[0]).toMatchObject({ status: 'error', code: 'denied' });
     } finally { mount.unmount(); }
+  });
+
+  it('preserves the typed host decline code for domain outcome projections', () => {
+    const execution = projectPluginActionRejectionV1(new PluginError({ code: 'denied',
+      diagnostics: [{ code: 'plugin_action_current_intent_rejected', severity: 'error' }] }),
+    (_key, fallback) => fallback ?? 'Host refusal');
+    expect(execution).toMatchObject({ status: 'error', code: 'plugin_action_current_intent_rejected' });
+    expect(projectPluginActionRejectionV1(new PluginError({ code: 'denied',
+      diagnostics: [{ code: 'plugin_action_scope_denied', severity: 'error' }] }),
+    (_key, fallback) => fallback ?? 'Host refusal')).toMatchObject({ status: 'error', code: 'denied' });
   });
 
   it('keeps a superseded mount pending until the current projection rebinds its host, without replaying the Action', async () => {
@@ -447,6 +655,49 @@ describe('plugin-ui Action family dispatches through the canonical host API', ()
     expect(authorRefusal).toMatchObject({ status: 'error', code: 'denied', message: 'The review service refused.' });
 
     mount.unmount();
+  });
+
+  it.each([
+    { authorMessage: undefined, hostReason: undefined, title: 'Something went wrong' },
+    { authorMessage: 'Choose a different deployment.', hostReason: undefined, title: 'Choose a different deployment.' },
+    { authorMessage: undefined, hostReason: 'The deployment has no read role.', title: 'The deployment has no read role.' },
+  ])('discloses an unknown refusal code with $title', async ({ authorMessage, hostReason, title }) => {
+    const code = 'deployment_target_role_unavailable';
+    const details = { providerStatus: 403, privatePayload: 'opaque diagnostic' };
+    const context = createSurfaceContext();
+    const executeAction = vi.fn(async () => { throw new PluginError({ code, message: authorMessage, details }); });
+    const presentActionFailure = vi.fn<NonNullable<PluginUiHostApi['presentActionFailure']>>(async () => ({
+      reason: hostReason ?? title, nextStep: null, technicalDetails: [
+        { key: 'code', label: 'Code', value: code },
+        { key: 'providerStatus', label: 'Provider status', value: '403' },
+      ],
+    }));
+    const host = createHostApiStub(context, {
+      executeAction,
+      ...(hostReason === undefined ? {} : {
+        version: () => ({ apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, wireVersion: 1, methods: ['presentActionFailure'] }),
+        presentActionFailure,
+      }),
+    });
+    function Surface() {
+      const { execution, execute } = useExecutePluginAction('review.refresh');
+      return <><button onClick={() => void execute()}>Run review</button>
+        <Action.Failure execution={execution} /></>;
+    }
+    const mount = mountSurface(<Surface />, host, context);
+    try {
+      await press(mount.container.querySelector('button')!);
+      expect(mount.container.textContent).toContain(title);
+      expect(mount.container.textContent).not.toContain(code);
+      await press(pressableByLabel(mount.container, 'Details'));
+      expect(mount.container.textContent).toContain(code);
+      if (hostReason !== undefined) {
+        expect(presentActionFailure.mock.calls[0]?.[0]).toMatchObject({ errorCode: code, details });
+        // Each disclosed value keeps the label its presenter gave it; a bare "403" names nothing.
+        expect(mount.container.textContent).toContain('Provider status: 403');
+      }
+      expect(mount.container.textContent).not.toContain(details.privatePayload);
+    } finally { mount.unmount(); }
   });
 
   it.each(['invalid_response_method', 'transport_unavailable'])('keeps a code-only %s rejection outcome-neutral without replay', async (code) => {
@@ -525,37 +776,133 @@ describe('plugin-ui Action family dispatches through the canonical host API', ()
     mount.unmount();
   });
 
+  it('retains the real transport request identity with a successful typed unavailable read', async () => {
+    const context = createSurfaceContext();
+    const identity = { instanceId: 'source-read', mountNonce: 'source-read-nonce' };
+    let receive: ((value: unknown) => void) | undefined;
+    let issuedId: string | undefined;
+    const result = { kind: 'unavailable', failure: { class: 'rateLimited', code: 'provider-rate-limited' } };
+    const hostApi = await createPluginUiHostApiClientFromTransport({ identity, transport: {
+      subscribe(listener) { receive = listener; return { dispose() { receive = undefined; } }; },
+      send(message) {
+        if (message.kind === 'negotiate') receive?.({ wireVersion: 1, kind: 'negotiated', identity,
+          apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: ['context', 'watchContext', 'executeAction'] });
+        if (message.kind === 'subscribe') receive?.({ wireVersion: 1, kind: 'result', identity,
+          requestId: message.requestId, method: message.method, result: {} });
+        if (message.kind !== 'request') return;
+        if (message.method === 'executeAction') issuedId = message.requestId;
+        receive?.({ wireVersion: 1, kind: 'result', identity, requestId: message.requestId,
+          method: message.method, result: message.method === 'executeAction' ? result : { surface: context, activity: { active: true } } });
+      },
+    } });
+    const onSettled = vi.fn();
+    const mount = mountSurface(<Action.Execute action="review.refresh" title="Read source" onSettled={onSettled} />, hostApi, context);
+    try {
+      await press(pressableByLabel(mount.container, 'Read source'));
+      expect(issuedId).toBeTruthy();
+      expect(onSettled.mock.calls[0]?.[0]).toEqual({ status: 'success', result, requestId: issuedId });
+    } finally { mount.unmount(); }
+  });
+
+  it('keeps a lost post-issue receipt outcome-unknown from the real SDK transport without replay', async () => {
+    const context = createSurfaceContext();
+    const identity = { instanceId: 'lost-receipt', mountNonce: 'lost-receipt-nonce' };
+    let receive: ((value: unknown) => void) | undefined;
+    let issued = 0;
+    const hostApi = await createPluginUiHostApiClientFromTransport({ identity, transport: {
+      subscribe(listener) { receive = listener; return { dispose() { receive = undefined; } }; },
+      send(message) {
+        if (message.kind === 'negotiate') receive?.({ wireVersion: 1, kind: 'negotiated', identity,
+          apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: ['context', 'watchContext', 'executeAction'] });
+        if (message.kind === 'subscribe') receive?.({ wireVersion: 1, kind: 'result', identity,
+          requestId: message.requestId, method: message.method, result: {} });
+        if (message.kind !== 'request') return;
+        if (message.method === 'executeAction') {
+          issued++;
+          receive?.({ wireVersion: 1, kind: 'disconnected', identity, reason: 'daemon_offline' });
+        } else receive?.({ wireVersion: 1, kind: 'result', identity, requestId: message.requestId,
+          method: message.method, result: { surface: context, activity: { active: true } } });
+      },
+    } });
+    const onSettled = vi.fn();
+    const mount = mountSurface(<Action.Execute action="review.refresh" title="Run review" onSettled={onSettled} />, hostApi, context);
+    try {
+      await press(pressableByLabel(mount.container, 'Run review'));
+      expect(onSettled.mock.calls[0]?.[0]).toMatchObject({ status: 'outcomeUnknown', code: 'daemon_offline' });
+      expect(issued).toBe(1);
+    } finally { mount.unmount(); }
+  });
+
   it('routes copy, external link, surface navigation and refresh to their own host owners', async () => {
     const writeClipboard = vi.fn(async () => undefined);
     const openExternalLink = vi.fn(async () => undefined);
-    const openSurface = vi.fn(async () => undefined);
     const onRefresh = vi.fn();
     const mount = mountSurface(
       <ActionPanel title="Row actions">
         <Action.Copy value="sha256:abcd" title="Copy digest" />
         <Action.OpenExternal url="https://happier.dev/docs" title="Open docs" />
-        <Action.OpenSurface view={{ pluginId: 'acme.review', localId: 'detail' }} input={{ id: '7' }} title="Open detail" />
         <Action.Refresh onRefresh={onRefresh} title="Refresh" />
       </ActionPanel>,
       createHostApiStub(createSurfaceContext(), {
         writeClipboard,
         openExternalLink,
-        openSurface,
       } as unknown as Partial<PluginUiHostApi>),
     );
 
     await press(pressableByLabel(mount.container, 'Copy digest'));
     await press(pressableByLabel(mount.container, 'Open docs'));
-    await press(pressableByLabel(mount.container, 'Open detail'));
     await press(pressableByLabel(mount.container, 'Refresh'));
 
     expect(writeClipboard).toHaveBeenCalledWith('sha256:abcd');
     expect(openExternalLink).toHaveBeenCalledWith('https://happier.dev/docs');
-    expect(openSurface.mock.calls[0]?.[0]).toEqual({ pluginId: 'acme.review', localId: 'detail' });
-    expect(openSurface.mock.calls[0]?.[1]).toEqual({ id: '7' });
     expect(onRefresh).toHaveBeenCalledTimes(1);
 
     mount.unmount();
+  });
+
+  it('opens a window destination through the public testkit host, as an author tests it', async () => {
+    type OpenSurfaceInput = Parameters<NonNullable<PluginUiTestkitHostHandlers['openSurface']>>[0];
+    const opened: Omit<OpenSurfaceInput, 'signal'>[] = [];
+    const context = createSurfaceContext();
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'action-open-surface-author', mountNonce: 'action-open-surface-author-mount' },
+      authorPlugin: { id: 'com.acme.action-open-surface', version: '1.0.0' },
+      surface: defineUiSurface(() => (
+        <Action.OpenSurface view={{ pluginId: 'acme.review', localId: 'detail' }} input={{ id: '7' }} presentation="window" title="Open detail" />
+      )),
+      surfaceContext: context,
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { openSurface: ({ signal: _signal, ...request }) => { opened.push(request); } },
+    });
+    try {
+      await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Open detail' })); });
+      expect(opened).toEqual([{ view: { pluginId: 'acme.review', localId: 'detail' }, input: { id: '7' }, presentation: 'window' }]);
+    } finally { await fixture.dispose(); }
+  });
+
+  it.each([
+    ['session-42', 'session-42'],
+    ['session-withdrawn', 'Choose another Session to link.'],
+  ])('shows the authored link outcome for %s through the mounted Action hook', async (sessionId, outcomeText) => {
+    const host = await createPluginTestkit({ manifest: sessionLinkPlugin.manifest, module: sessionLinkPlugin });
+    try {
+      const page = await createPluginUiTestkit({
+        identity: { instanceId: 'session-link', mountNonce: 'session-link-mount' },
+        authorPlugin: { id: sessionLinkPlugin.manifest.id, version: sessionLinkPlugin.manifest.version },
+        surface: defineUiSurface(() => <LinkedSessionFacts selectedSessionId={sessionId} />),
+        surfaceContext: createSurfaceContext(),
+        adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+        handlers: { async executeAction({ action, input, signal }) {
+          const contract = sessionLinkPlugin.actionContracts['link-session'];
+          expect(action).toEqual({ pluginId: contract.pluginId, localId: contract.localId });
+          return (await host.invokeAction(contract.localId, input ?? null, { surface: 'ui', signal })) ?? null;
+        } },
+      });
+      try {
+        await act(async () => { await page.press(await page.getByRole('button', { name: 'Link Session' })); });
+        await expect(page.getByText(outcomeText)).resolves.toBeDefined();
+      } finally { await page.dispose(); }
+    } finally { await host.dispose(); }
   });
 
   it('resolves a declared translation key for the action label and falls back to author text', () => {
@@ -606,4 +953,24 @@ describe('plugin-ui Action family dispatches through the canonical host API', ()
 
     mount.unmount();
   });
+});
+
+it('keeps typed refusal metadata available to the existing host presenter', () => {
+  const failureCause = { phase: 'execution_authorization', errorClass: 'Error', errorCode: null, httpStatus: null } as const;
+  const error = new PluginError({ code: 'credential_scope_denied', message: 'Choose another credential',
+    details: { requestId: 'issued-refusal', effectAttempted: false }, failureCause, remediation: { kind: 'retry' } });
+  expect(projectPluginActionRejectionV1(error, (_key, fallback) => fallback ?? '')).toMatchObject({
+    status: 'error', code: error.code, requestId: 'issued-refusal', effectAttempted: false,
+    details: error.details, failureCause, remediation: { kind: 'retry' },
+  });
+});
+
+it('preserves the same typed Action failure in control settlements', () => {
+  const failureCause = { phase: 'execution_authorization', errorClass: 'Error', errorCode: null, httpStatus: null } as const;
+  expect(projectPluginActionControlExecutionV1({ ok: false, errorCode: 'credential_scope_denied',
+    error: 'Choose another credential', requestId: 'control-refusal', effectAttempted: false,
+    failureCause, details: { reason: 'credential_scope_denied' } }, (_key, fallback) => fallback ?? '')).toMatchObject({
+      status: 'error', code: 'credential_scope_denied', requestId: 'control-refusal', effectAttempted: false,
+      failureCause, details: { reason: 'credential_scope_denied' },
+    });
 });

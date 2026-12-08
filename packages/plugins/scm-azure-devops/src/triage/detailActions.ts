@@ -1,4 +1,4 @@
-import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import {
   fitActionResultPageV1,
   fitActionResultSequenceV1,
@@ -138,6 +138,24 @@ function unavailable(failure: TriageSourceFailureV1): Readonly<{
   return Object.freeze({ kind: 'unavailable' as const, failure });
 }
 
+type AuthorizedInvocation =
+  | Readonly<{
+    ok: true;
+    address: Readonly<{ project: string; repositoryId: string; pullRequestId: number }>;
+    client: AzureDevOpsApiClient;
+    dependencies: AzureDetailReadDependenciesV1;
+    origin: NonNullable<ReturnType<typeof resolveAzureConfiguredOrigin>>;
+    localRef: TriageSourceEntryLocalRefV1;
+    route: NonNullable<ReturnType<typeof readAzurePullRequestLocatorRoute>>;
+    signal: AbortSignal;
+    dispose(): void;
+  }>
+  | Readonly<{ ok: false; failure: TriageSourceFailureV1 }>;
+
+type PullRequestProof =
+  | Readonly<{ ok: true; row: AzurePullRequestRow; scope: AzurePullRequestScope }>
+  | Readonly<{ ok: false; failure: TriageSourceFailureV1 }>;
+
 type AdmittedInvocation =
   | Readonly<{
     ok: true;
@@ -151,22 +169,20 @@ type AdmittedInvocation =
   | Readonly<{ ok: false; failure: TriageSourceFailureV1 }>;
 
 /**
- * Admits one detail invocation against the exact configured base.
+ * Authorizes one detail invocation against the exact configured base and parses its locator route.
  *
- * The locator is decoded by the same owner `get` uses, then one exact pull-request read proves its
- * returned repository GUID/number against the public ref before any subresource is addressed.
- * A ref minted against a different deployment or a stale/unusable locator therefore cannot route
- * through this instance. The account is rematerialized on every invocation and grants no standing
- * authority.
+ * Subresource reads whose route is fully determined by the parsed `address` overlap
+ * `proveAzureDetailPullRequest` with the read-only subresource GET and discard the subresource
+ * response if the pull-request proof fails.
  */
-async function admitAzureDetailInvocation(
+async function authorizeAzureDetailInvocation(
   request: Readonly<{
     instance: TriageConfiguredSourceInstanceV1;
     localRef: TriageSourceEntryLocalRefV1;
     routingToken: string;
   }>,
-  context: PluginInvocationContext,
-): Promise<AdmittedInvocation> {
+  context: PluginAccountActionContext,
+): Promise<AuthorizedInvocation> {
   const origin = resolveAzureConfiguredOrigin(request.instance.configuration);
   if (origin === null) return { ok: false, failure: undecodableConfiguration() };
 
@@ -205,21 +221,6 @@ async function admitAzureDetailInvocation(
     return { ok: false, failure: authorized.failure };
   }
 
-  const exact = await rereadAzurePullRequest({
-    client: authorized.client,
-    origin,
-    localRef: request.localRef,
-    route,
-    signal: bounded.signal,
-  });
-  if (exact.kind !== 'resolved') {
-    bounded.dispose();
-    return {
-      ok: false,
-      failure: exact.kind === 'unavailable' ? exact.failure : malformedPullRequest(),
-    };
-  }
-
   return {
     ok: true,
     dispose: bounded.dispose,
@@ -230,8 +231,64 @@ async function admitAzureDetailInvocation(
     },
     client: authorized.client,
     dependencies: Object.freeze({ client: authorized.client, signal: bounded.signal }),
-    row: exact.row,
-    scope: exact.scope,
+    origin,
+    localRef: request.localRef,
+    route,
+    signal: bounded.signal,
+  };
+}
+
+async function proveAzureDetailPullRequest(
+  authorized: Extract<AuthorizedInvocation, { ok: true }>,
+): Promise<PullRequestProof> {
+  const exact = await rereadAzurePullRequest({
+    client: authorized.client,
+    origin: authorized.origin,
+    localRef: authorized.localRef,
+    route: authorized.route,
+    signal: authorized.signal,
+  });
+  if (exact.kind !== 'resolved') {
+    return {
+      ok: false,
+      failure: exact.kind === 'unavailable' ? exact.failure : malformedPullRequest(),
+    };
+  }
+  return { ok: true, row: exact.row, scope: exact.scope };
+}
+
+/**
+ * Admits one detail invocation against the exact configured base.
+ *
+ * The locator is decoded by the same owner `get` uses, then one exact pull-request read proves its
+ * returned repository GUID/number against the public ref before any subresource is addressed.
+ * A ref minted against a different deployment or a stale/unusable locator therefore cannot route
+ * through this instance. The account is rematerialized on every invocation and grants no standing
+ * authority.
+ */
+async function admitAzureDetailInvocation(
+  request: Readonly<{
+    instance: TriageConfiguredSourceInstanceV1;
+    localRef: TriageSourceEntryLocalRefV1;
+    routingToken: string;
+  }>,
+  context: PluginAccountActionContext,
+): Promise<AdmittedInvocation> {
+  const authorized = await authorizeAzureDetailInvocation(request, context);
+  if (!authorized.ok) return authorized;
+  const proof = await proveAzureDetailPullRequest(authorized);
+  if (!proof.ok) {
+    authorized.dispose();
+    return proof;
+  }
+  return {
+    ok: true,
+    dispose: authorized.dispose,
+    address: authorized.address,
+    client: authorized.client,
+    dependencies: authorized.dependencies,
+    row: proof.row,
+    scope: proof.scope,
   };
 }
 
@@ -246,24 +303,26 @@ async function admitAzureDetailInvocation(
  */
 export async function readAzureDevOpsIterations(
   input: unknown,
-  context: PluginInvocationContext,
+  context: PluginAccountActionContext,
 ): Promise<AzureIterationsResultV1> {
   const parsed = AzureIterationsInputV1Schema.safeParse(input);
   if (!parsed.success) return unavailable(invalidInput());
 
-  const admitted = await admitAzureDetailInvocation({
+  const authorized = await authorizeAzureDetailInvocation({
     instance: parsed.data.instance,
     localRef: parsed.data.localRef,
     routingToken: parsed.data.routingToken,
   }, context);
-  if (!admitted.ok) return unavailable(admitted.failure);
+  if (!authorized.ok) return unavailable(authorized.failure);
   try {
-
-  if (admitted.row.supportsIterations !== true) {
-    return unavailable(iterationsUnavailable(admitted.row.supportsIterations));
+  const [proof, read] = await Promise.all([
+    proveAzureDetailPullRequest(authorized),
+    readAzureIterations(authorized.address, authorized.dependencies),
+  ]);
+  if (!proof.ok) return unavailable(proof.failure);
+  if (proof.row.supportsIterations !== true) {
+    return unavailable(iterationsUnavailable(proof.row.supportsIterations));
   }
-
-  const read = await readAzureIterations(admitted.address, admitted.dependencies);
   if (!read.ok) return unavailable(projectAzureSourceFailure(read.failure));
 
   const { currentIterationId } = read.value;
@@ -274,7 +333,7 @@ export async function readAzureDevOpsIterations(
     omittedRowCount: read.value.omittedRowCount + omittedByEnvelope,
     projectionTruncated: read.value.projectionTruncated || omittedByEnvelope > 0,
   })).result;
-  } finally { admitted.dispose(); }
+  } finally { authorized.dispose(); }
 }
 
 /* ------------------------------------------------------------------- commits */
@@ -282,23 +341,26 @@ export async function readAzureDevOpsIterations(
 /** One page of the pull request's commits, positioned only by Azure's own token. */
 export async function listAzureDevOpsCommits(
   input: unknown,
-  context: PluginInvocationContext,
+  context: PluginAccountActionContext,
 ): Promise<AzureCommitsResultV1> {
   const parsed = AzureCommitsInputV1Schema.safeParse(input);
   if (!parsed.success) return unavailable(invalidInput());
 
-  const admitted = await admitAzureDetailInvocation({
+  const authorized = await authorizeAzureDetailInvocation({
     instance: parsed.data.instance,
     localRef: parsed.data.localRef,
     routingToken: parsed.data.routingToken,
   }, context);
-  if (!admitted.ok) return unavailable(admitted.failure);
+  if (!authorized.ok) return unavailable(authorized.failure);
   try {
-
-  const read = await readAzureCommitsPage({
-    ...admitted.address,
-    continuationToken: parsed.data.continuationToken ?? null,
-  }, admitted.dependencies);
+  const [proof, read] = await Promise.all([
+    proveAzureDetailPullRequest(authorized),
+    readAzureCommitsPage({
+      ...authorized.address,
+      continuationToken: parsed.data.continuationToken ?? null,
+    }, authorized.dependencies),
+  ]);
+  if (!proof.ok) return unavailable(proof.failure);
   if (!read.ok) return unavailable(projectAzureSourceFailure(read.failure));
 
   const continuationToken = read.value.continuationToken ?? undefined;
@@ -321,7 +383,7 @@ export async function listAzureDevOpsCommits(
       projectionTruncated: read.value.projectionTruncated || omittedByEnvelope > 0,
     }),
   ).result;
-  } finally { admitted.dispose(); }
+  } finally { authorized.dispose(); }
 }
 
 /* --------------------------------------------------------- iteration changes */
@@ -336,25 +398,28 @@ export async function listAzureDevOpsCommits(
  */
 export async function listAzureDevOpsIterationChanges(
   input: unknown,
-  context: PluginInvocationContext,
+  context: PluginAccountActionContext,
 ): Promise<AzureIterationChangesResultV1> {
   const parsed = AzureIterationChangesInputV1Schema.safeParse(input);
   if (!parsed.success) return unavailable(invalidInput());
 
-  const admitted = await admitAzureDetailInvocation({
+  const authorized = await authorizeAzureDetailInvocation({
     instance: parsed.data.instance,
     localRef: parsed.data.localRef,
     routingToken: parsed.data.routingToken,
   }, context);
-  if (!admitted.ok) return unavailable(admitted.failure);
+  if (!authorized.ok) return unavailable(authorized.failure);
   try {
-
-  const read = await readAzureIterationChangesPage({
-    ...admitted.address,
-    iterationId: parsed.data.iterationId,
-    skip: 'skip' in parsed.data ? parsed.data.skip : 0,
-    top: 'top' in parsed.data ? parsed.data.top : AZURE_CHANGES_PAGE_SIZE_V1,
-  }, admitted.dependencies);
+  const [proof, read] = await Promise.all([
+    proveAzureDetailPullRequest(authorized),
+    readAzureIterationChangesPage({
+      ...authorized.address,
+      iterationId: parsed.data.iterationId,
+      skip: 'skip' in parsed.data ? parsed.data.skip : 0,
+      top: 'top' in parsed.data ? parsed.data.top : AZURE_CHANGES_PAGE_SIZE_V1,
+    }, authorized.dependencies),
+  ]);
+  if (!proof.ok) return unavailable(proof.failure);
   if (!read.ok) return unavailable(projectAzureSourceFailure(read.failure));
 
   const { next } = read.value;
@@ -368,7 +433,7 @@ export async function listAzureDevOpsIterationChanges(
     omittedRowCount: read.value.omittedRowCount + omittedByEnvelope,
     projectionTruncated: read.value.projectionTruncated || omittedByEnvelope > 0,
   })).result;
-  } finally { admitted.dispose(); }
+  } finally { authorized.dispose(); }
 }
 
 /* ------------------------------------------------------------------ policies */
@@ -383,7 +448,7 @@ export async function listAzureDevOpsIterationChanges(
  */
 export async function readAzureDevOpsPolicies(
   input: unknown,
-  context: PluginInvocationContext,
+  context: PluginAccountActionContext,
 ): Promise<AzurePoliciesResultV1> {
   const parsed = AzurePoliciesInputV1Schema.safeParse(input);
   if (!parsed.success) return unavailable(invalidInput());
@@ -437,7 +502,7 @@ export async function readAzureDevOpsPolicies(
  */
 export async function readAzureDevOpsThreads(
   input: unknown,
-  context: PluginInvocationContext,
+  context: PluginAccountActionContext,
 ): Promise<AzureThreadsResultV1> {
   const parsed = AzureThreadsInputV1Schema.safeParse(input);
   if (!parsed.success) return unavailable(invalidInput());
@@ -449,20 +514,23 @@ export async function readAzureDevOpsThreads(
     return unavailable(invalidInput());
   }
 
-  const admitted = await admitAzureDetailInvocation({
+  const authorized = await authorizeAzureDetailInvocation({
     instance: parsed.data.instance,
     localRef: parsed.data.localRef,
     routingToken: parsed.data.routingToken,
   }, context);
-  if (!admitted.ok) return unavailable(admitted.failure);
+  if (!authorized.ok) return unavailable(authorized.failure);
   try {
-
-  const read = await readAzureThreads({
-    ...admitted.address,
-    iterationLens: iteration === undefined || baseIteration === undefined
-      ? null
-      : { iteration, baseIteration },
-  }, admitted.dependencies);
+  const [proof, read] = await Promise.all([
+    proveAzureDetailPullRequest(authorized),
+    readAzureThreads({
+      ...authorized.address,
+      iterationLens: iteration === undefined || baseIteration === undefined
+        ? null
+        : { iteration, baseIteration },
+    }, authorized.dependencies),
+  ]);
+  if (!proof.ok) return unavailable(proof.failure);
   if (!read.ok) return unavailable(projectAzureSourceFailure(read.failure));
 
   return fitActionResultSequenceV1(read.value.rows, (rows, omittedByEnvelope) => Object.freeze({
@@ -471,5 +539,5 @@ export async function readAzureDevOpsThreads(
     omittedRowCount: read.value.omittedRowCount + omittedByEnvelope,
     projectionTruncated: read.value.projectionTruncated || omittedByEnvelope > 0,
   })).result;
-  } finally { admitted.dispose(); }
+  } finally { authorized.dispose(); }
 }

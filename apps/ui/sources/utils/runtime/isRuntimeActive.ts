@@ -1,16 +1,41 @@
-import { AppState, Platform } from 'react-native';
+import { AppState, Platform, type AppStateStatus } from 'react-native';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { isWebMobileHost } from '@/utils/platform/webMobileHeuristics';
-import { readHostWindowFocus } from './readHostWindowFocus';
+import { readHostWindowFocus, subscribeToHostWindowFocus } from './readHostWindowFocus';
 
-export function isRuntimeActive(): boolean {
-    if (isDesktopHost()) {
-        return true;
+type AppStateChangeListener = (state: AppStateStatus) => void;
+const appStateChangeListeners = new Set<AppStateChangeListener>();
+let appStateChangeSubscription: ReturnType<typeof AppState.addEventListener> | undefined;
+
+/** Share one host listener with all consumers in this renderer. */
+export function subscribeAppStateChange(listener: AppStateChangeListener): () => void {
+    if (appStateChangeListeners.size === 0) {
+        try {
+            appStateChangeSubscription = AppState.addEventListener?.('change', (state) => {
+                for (const notify of [...appStateChangeListeners]) notify(state);
+            });
+        } catch {
+            // Some hosts have no AppState bridge.
+        }
+        if (!appStateChangeSubscription) return () => {};
     }
 
+    // Two subscriptions for the same callback still have independent lifetimes.
+    const notify: AppStateChangeListener = (state) => listener(state);
+    appStateChangeListeners.add(notify);
+    return () => {
+        if (!appStateChangeListeners.delete(notify) || appStateChangeListeners.size > 0) return;
+        const subscription = appStateChangeSubscription;
+        appStateChangeSubscription = undefined;
+        subscription?.remove();
+    };
+}
+
+export function isRuntimeActive(): boolean {
     try {
         const appState = String(AppState.currentState ?? '').trim();
-        if (appState && appState !== 'active' && appState !== 'unknown') {
+        // Desktop webviews can report a native background state while their document is visible.
+        if (!isDesktopHost() && appState && appState !== 'active' && appState !== 'unknown') {
             return false;
         }
     } catch {
@@ -81,21 +106,34 @@ export function subscribeToRuntimeActiveChange(listener: () => void, options?: R
             hostWindow.removeEventListener('blur', listener);
         });
     }
-
-    try {
-        const subscription = AppState.addEventListener?.('change', listener);
-        if (subscription && typeof subscription.remove === 'function') {
-            detach.push(() => subscription.remove());
-        }
-    } catch {
-        // ignore
+    if (options?.includeWindowFocus === true && isDesktopHost()) {
+        // A desktop shell's native window focus can change without a document focus event.
+        detach.push(subscribeToHostWindowFocus(listener));
     }
+
+    detach.push(subscribeAppStateChange(listener));
 
     return () => {
         for (const stop of detach.splice(0)) {
             stop();
         }
     };
+}
+
+/** Waits for an active runtime or for the caller's lifetime to end. */
+export function waitForRuntimeActive(signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted || isRuntimeActive()) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+        const settle = () => {
+            stopListening();
+            signal?.removeEventListener('abort', settle);
+            resolve();
+        };
+        const stopListening = subscribeToRuntimeActiveChange(() => {
+            if (isRuntimeActive()) settle();
+        });
+        signal?.addEventListener('abort', settle, { once: true });
+    });
 }
 
 /** Unknown physical focus cannot suppress another device's alert. */

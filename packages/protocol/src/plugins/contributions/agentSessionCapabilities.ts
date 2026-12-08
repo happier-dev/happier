@@ -1,8 +1,33 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
 import { asProtocolZod } from '../actions/internalProtocolZodAdapter.js';
 import { PluginContributionLocalIdSchema } from '../contributionIdentity.js';
+
+/** Declared Session-mode behavior, shared by bundled and contributed Agents. */
+export const AgentSessionModeDescriptorSchema = lazyZodSchema(() => z.strictObject({
+  source: z.enum(['none', 'acp', 'provider-native']),
+  semantics: z.enum(['none', 'policy-presets', 'agent-modes']),
+  runtimeSwitch: z.enum(['none', 'metadata-gating', 'acp-setSessionMode', 'provider-native']),
+  /**
+   * Native modes that change what kind of turn runs (for example `plan`), declared when every other
+   * advertised mode is an approval level owned by the permission mapping. Mode then offers Build
+   * (the mapped permission mode) plus these; without it, Mode lists every advertised mode.
+   */
+  agentModeIds: z.optional(z.readonly(z.array(z.string().check(z.trim(), z.minLength(1))).check(z.minLength(1)))),
+  /** Exact native Session mode ID whose Happier Actions use the Plan ceiling. */
+  planModeId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+}));
+export type AgentSessionModeDescriptor = Readonly<z.infer<typeof AgentSessionModeDescriptorSchema>>;
+
+/** Agent-owned facts consumed by the shared request-completion comparator. */
+export const AgentStateRequestCoverageOptionsSchema = lazyZodSchema(() => z.readonly(z.strictObject({
+  equivalentSources: z.optional(z.readonly(z.array(z.string()))),
+  equivalentCompletedStatuses: z.optional(z.readonly(z.array(z.string()))),
+  equivalentCompletedReasons: z.optional(z.readonly(z.array(z.string()))),
+  equivalentCompletionWindowMs: z.optional(z.number()),
+})));
+export type AgentStateRequestCoverageOptions = z.infer<typeof AgentStateRequestCoverageOptionsSchema>;
 
 /**
  * The one declared Agent Session capability set.
@@ -27,13 +52,39 @@ const PluginAgentGoalsV2Schema = lazyZodSchema(() => z.strictObject({
   source: z.string().check(z.trim(), z.minLength(1)),
 }).check(z.refine((value) => value.active !== undefined || value.inactive !== undefined, 'At least one activity capability is required.')));
 
+export const PluginAgentSessionCompactionCapabilityV2Schema = lazyZodSchema(() => z.strictObject({
+  events: z.literal(true),
+  manual: z.optional(z.literal(true)),
+  idle: z.optional(z.discriminatedUnion('mode', [
+    z.strictObject({
+      mode: z.literal('host'),
+      defaultEnabled: z.boolean(),
+      defaultMinContextTokens: z.optional(z.number().check(z.int(), z.gte(0))),
+    }),
+    z.strictObject({
+      mode: z.literal('native'),
+      defaultEnabled: z.boolean(),
+      defaultMinContextTokens: z.optional(z.number().check(z.int(), z.gte(0))),
+      nativeHonorsMinimum: z.optional(z.literal(true)),
+    }).check(z.refine((value) => value.defaultMinContextTokens === undefined || value.nativeHonorsMinimum === true,
+      'A native minimum default requires nativeHonorsMinimum.')),
+  ])),
+}));
+export type PluginAgentSessionCompactionCapabilityV2 = z.infer<typeof PluginAgentSessionCompactionCapabilityV2Schema>;
+export type AgentSessionCompactionCapability = PluginAgentSessionCompactionCapabilityV2;
+export type AgentSessionCompactionIdleCapability = NonNullable<AgentSessionCompactionCapability['idle']>;
+
 export const PluginAgentSessionCapabilitiesV2Schema = lazyZodSchema(() => z.strictObject({
   open: z.array(z.enum(['create', 'resume', 'fork'])).check(z.minLength(1), z.refine((values) => new Set(values).size === values.length, 'Entries must be unique.')),
   delivery: z.array(z.enum(['newTurn', 'steer', 'followUp'])).check(z.minLength(1), z.refine((values) => new Set(values).size === values.length, 'Entries must be unique.')),
   cancel: z.boolean(), configuration: z.optional(z.boolean()),
+  /** Delivers AgentSessionOpenRequest.functionTools when creating a native Session. */
+  functionTools: z.optional(z.literal(true)),
   /** Native filesystem enforcement of configuration.workspaceWrites='deny'. Absence is unsupported. */
   workspaceWrites: z.optional(z.literal('deny')),
-  compaction: z.optional(z.strictObject({ events: z.literal(true), manual: z.optional(z.literal(true)) })),
+  /** Native fork keeps the source workspace and cannot open in a separate allocation. */
+  forkWorkspace: z.optional(z.literal('source')),
+  compaction: z.optional(PluginAgentSessionCompactionCapabilityV2Schema),
   conversationRollback: z.optional(z.literal(true)),
   goals: z.optional(PluginAgentGoalsV2Schema),
   /** Publishes token usage to Happier's Session accounting. Omission is undeclared. */
@@ -54,3 +105,18 @@ export const PluginAgentSessionCapabilitiesV2Schema = lazyZodSchema(() => z.stri
   })),
 }));
 export type PluginAgentSessionCapabilitiesV2 = z.infer<typeof PluginAgentSessionCapabilitiesV2Schema>;
+
+/** Declares native function delivery for a freshly created Agent Session. */
+export function supportsAgentNativeFunctionTools(capabilities: Readonly<{
+  sessions?: Readonly<{ open?: readonly string[] | null; functionTools?: boolean }> | null;
+}> | null | undefined): boolean {
+  return capabilities?.sessions?.functionTools === true
+    && capabilities.sessions.open?.includes('create') === true;
+}
+
+/** Whether the selected native execution surface can enforce workspace-write denial. */
+export function supportsAgentWorkspaceWriteDenial(
+  capabilities: Readonly<{ workspaceWrites?: 'deny' }> | null | undefined,
+): boolean {
+  return capabilities?.workspaceWrites === 'deny';
+}

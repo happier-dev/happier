@@ -1,20 +1,24 @@
+import { deleteTeamCredentialUsageCountersInTx } from './teamCredentialUsageCounters';
 import { isDeepStrictEqual } from "node:util";
 import { z } from 'zod/mini';
-import { TeamCredentialDisclosureCeilingV1Schema, TeamCredentialSessionUsePolicyV1Schema, TeamCredentialRequestPolicyV1Schema, TeamCredentialBrokerPlacementV1Schema, TeamCredentialResourceReplacementV1Schema, TeamCredentialResourceUpdateInputV1Schema, TeamCredentialDeliveryModeV1Schema, narrowTeamCredentialDeliveryModeToBrokeredOnlyV1, type TeamCredentialDeliveryModeV1, type TeamCredentialDisclosureCeilingV1, type TeamCredentialSessionUsePolicyV1, type TeamCredentialRequestPolicyV1, type TeamCredentialBrokerPlacementV1, type TeamCredentialResourceReplacementV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { TeamCredentialSessionUsePolicyV1Schema, TeamCredentialRequestPolicyV1Schema, TeamCredentialResourceReplacementV1Schema, TeamCredentialResourceUpdateInputV1Schema, type TeamCredentialDeliveryPolicyV1, type TeamCredentialResourceUpdateInputV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { readTeamCredentialSourceBinding } from './sourceBindingRead';
+import { narrowTeamCredentialAudience, readTeamCredentialAudience, readTeamCredentialDeliveryConfiguration, serializeTeamCredentialAudience } from './resourceDeliveryRead';
 import { TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { acquireTeamMembershipAccountAdmissionInTx } from "../memberships/membershipService";
 import { AccountStatus } from "@/storage/enums.generated";
 import { acquireTeamMutationLockInTx, resolveTeamActorContextInTx, type TeamOperationAuthenticationContext } from "../actorContext";
+import { isTeamCredentialResourceOutsider } from "./resourceAccess";
 import { resolveTeamCredentialCapabilities } from "../capabilities";
 import { publishTeamChangedInTx } from "../teamChanges";
-import { recordTeamCredentialActivityInTx } from "./resourceActivity";
+import { publishNativeCredentialPolicyChangesInTx, readNativeCredentialPolicyPublicationAccountIdsInTx } from "./nativePolicyChanges";
+import { recordTeamCredentialResourceActivityInTx } from "./resourceActivity";
 import { readTeamCredentialBrokerPlacement, validateTeamCredentialBrokerPlacementForSaveInTx } from "./brokerPlacementResolver";
 import { qualifyTeamCredentialOperationInTx } from "./resourceRead";
 import { resolveTeamCredentialResourceSourceInTx } from "./resourceSourceResolver";
 import { validateTeamCredentialAudienceDraftInTx } from "./resourceAudience";
 import { retainEntitledTeamCredentialRecipientMaterialInTx } from "./recipientMaterial";
-import { validateTeamCredentialUsageLimitDraftInTx } from "./resourceLimits";
+import { readTeamCredentialUsageLimitSubjectsInTx, validateTeamCredentialUsageLimitDraftInTx } from "./resourceLimits";
 import {
     findTeamCredentialUsageLimitCapabilityRefusal,
     resolveCurrentTeamCredentialUsageCapabilitiesForResource,
@@ -24,19 +28,114 @@ import {
     normalizeTeamCredentialRequestPolicyForPersistence,
     type TeamCredentialRequestPolicySupportEvidence,
 } from "./resourceRequestPolicySupport";
+import {
+    prepareTeamCredentialResourceDisplayNameForWriteInTx,
+    readTeamCredentialResourceDisplayNameStored,
+} from './privateLabels';
 
-export type UpdateTeamCredentialResourceInput = Readonly<{
-    resourceId: string; expectedRevision: number; displayName?: string; enabled?: boolean;
-    disclosureCeiling?: TeamCredentialDisclosureCeilingV1;
-    sessionUsePolicy?: TeamCredentialSessionUsePolicyV1;
-    brokerPlacement?: TeamCredentialBrokerPlacementV1 | null;
-    requestPolicy?: TeamCredentialRequestPolicyV1 | null;
-    replacement?: TeamCredentialResourceReplacementV1;
-}>;
+export type UpdateTeamCredentialResourceInput = TeamCredentialResourceUpdateInputV1;
 
 export type UpdateTeamCredentialResourceResult =
+    | Readonly<{ ok: false; error: 'access_only_expiry_unavailable'; message?: string }>
     | Readonly<{ ok: true; resourceId: string; revision: number }>
     | Readonly<{ ok: false; error: "resource_not_found" | "resource_forbidden" | "resource_changed" | "invalid_resource_input" | "invalid_audience" | "invalid_limit" | "subject_not_in_team" | "token_limit_unavailable" | "cost_limit_unavailable" | "source_replaced_or_missing" | "disclosure_not_allowed" | "broker_unavailable" | "update_required" | "resource_corrupt" | "team_authentication_required" | "team_authentication_policy_unavailable" }>;
+
+type TeamCredentialAuthorityRefusal = Readonly<{
+    ok: false;
+    error: "resource_forbidden" | "team_authentication_required" | "team_authentication_policy_unavailable";
+}>;
+type TeamCredentialAuthorityResult = Readonly<{ ok: true }> | TeamCredentialAuthorityRefusal;
+type TeamCredentialActor = NonNullable<Awaited<ReturnType<typeof resolveTeamActorContextInTx>>>;
+
+/**
+ * A custodian's consent to expand or retarget their own credential (widen
+ * route consent, select another source or broker location, run the saved test)
+ * is current Team participation: the custodian may offer credentials in this
+ * unarchived Team and satisfies its authentication policy.
+ */
+export async function authorizeTeamCredentialCustodianConsentInTx(
+    tx: Tx,
+    input: Readonly<{ teamId: string; actorAccountId: string; authentication: TeamOperationAuthenticationContext; actor?: TeamCredentialActor | null }>,
+): Promise<TeamCredentialAuthorityResult> {
+    const actor = input.actor !== undefined ? input.actor : await resolveTeamActorContextInTx(tx, {
+        teamId: input.teamId,
+        actorAccountId: input.actorAccountId,
+    });
+    if (actor === null || !resolveTeamCredentialCapabilities({ ...actor, teamArchivedAt: actor.team.archivedAt }).offerOwnCredential) {
+        return { ok: false, error: "resource_forbidden" };
+    }
+    const qualification = await qualifyTeamCredentialOperationInTx(tx, actor, input.authentication);
+    return qualification.ok ? { ok: true } : qualification;
+}
+
+/**
+ * The one update authority decision shared by patch and replacement.
+ *
+ * Withdrawal (disabling the resource or narrowing route consent) stays
+ * available to the active source custodian even after they leave the Team, so
+ * they can always take their own credential out of service. Every expanding or
+ * retargeting custodian change needs current custodian consent, and every
+ * manager-owned change needs a qualified Team manager. Only an active custodian
+ * or a qualified manager is admitted to read stored row state.
+ */
+async function resolveTeamCredentialUpdateAuthorityInTx(
+    tx: Tx,
+    input: Readonly<{
+        resource: Readonly<{ teamId: string; custodianAccountId: string }>;
+        actorAccountId: string;
+        authentication: TeamOperationAuthenticationContext;
+    }>,
+) {
+    const actor = await resolveTeamActorContextInTx(tx, {
+        teamId: input.resource.teamId,
+        actorAccountId: input.actorAccountId,
+    });
+    const canManageStructurally = actor !== null
+        && resolveTeamCredentialCapabilities({ ...actor, teamArchivedAt: actor.team.archivedAt }).manageCredentials;
+    const isCustodian = input.resource.custodianAccountId === input.actorAccountId;
+    const custodianAccount = isCustodian
+        ? await tx.account.findUnique({ where: { id: input.actorAccountId }, select: { status: true } })
+        : null;
+    const isActiveCustodian = custodianAccount?.status === AccountStatus.active;
+    let manager: Promise<TeamCredentialAuthorityResult> | undefined;
+    let consent: Promise<TeamCredentialAuthorityResult> | undefined;
+    const requireManager = (): Promise<TeamCredentialAuthorityResult> => manager ??= actor === null || !canManageStructurally
+        ? Promise.resolve({ ok: false, error: "resource_forbidden" })
+        : qualifyTeamCredentialOperationInTx(tx, actor, input.authentication)
+            .then((result): TeamCredentialAuthorityResult => result.ok ? { ok: true } : result);
+    const requireCustodianConsent = (): Promise<TeamCredentialAuthorityResult> => consent ??= !isActiveCustodian
+        ? Promise.resolve({ ok: false, error: "resource_forbidden" })
+        : authorizeTeamCredentialCustodianConsentInTx(tx, {
+            teamId: input.resource.teamId,
+            actorAccountId: input.actorAccountId,
+            authentication: input.authentication,
+            actor,
+        });
+    const requireWithdrawal = (): Promise<TeamCredentialAuthorityResult> => isActiveCustodian
+        ? Promise.resolve({ ok: true })
+        : requireManager();
+    if (!canManageStructurally && !isActiveCustodian) {
+        return { ok: false as const, error: isTeamCredentialResourceOutsider({
+            actor, custodianAccountId: input.resource.custodianAccountId, actorAccountId: input.actorAccountId,
+        }) ? "resource_not_found" as const : "resource_forbidden" as const };
+    }
+    // An actor admitted only as a manager qualifies before any stored-row
+    // state is disclosed; the active custodian may read its own resource.
+    if (!isActiveCustodian) {
+        const qualified = await requireManager();
+        if (!qualified.ok) return qualified;
+    }
+    return { ok: true as const, isCustodian, requireManager, requireCustodianConsent, requireWithdrawal };
+}
+
+/** Keeping or removing routes in their stored order withdraws; adding or reordering is consent. */
+function withdrawsRouteConsent(
+    stored: TeamCredentialDeliveryPolicyV1,
+    next: TeamCredentialDeliveryPolicyV1,
+): boolean {
+    const kept = stored.preferredAllowedModes.filter(route => next.preferredAllowedModes.includes(route));
+    return isDeepStrictEqual(kept, next.preferredAllowedModes);
+}
 
 function parseJson(value: string | null): unknown {
     if (value === null) return null;
@@ -48,26 +147,6 @@ function sortedAudience<T extends { deliveryMode: string }>(rows: readonly T[], 
         .sort(([left], [right]) => left.localeCompare(right));
 }
 
-type ResourceAudience = Pick<TeamCredentialResourceReplacementV1, "allMembersDeliveryMode" | "groupGrants" | "memberGrants">;
-
-/**
- * Applies the protocol's one narrowing rule to a whole audience: the direct
- * half of every grant ends and the broker half stays, so a replacement that
- * narrows the ceiling withdraws exactly what the source-owner PATCH below
- * withdraws. Deliberately authored broker grants pass through unchanged.
- */
-function narrowAudienceToBrokeredOnly(audience: ResourceAudience): ResourceAudience {
-    const narrowGrant = <T extends { deliveryMode: TeamCredentialDeliveryModeV1 }>(grant: T): T[] => {
-        const deliveryMode = narrowTeamCredentialDeliveryModeToBrokeredOnlyV1(grant.deliveryMode);
-        return deliveryMode === null ? [] : [{ ...grant, deliveryMode }];
-    };
-    return {
-        allMembersDeliveryMode: narrowTeamCredentialDeliveryModeToBrokeredOnlyV1(audience.allMembersDeliveryMode),
-        groupGrants: audience.groupGrants.flatMap(narrowGrant),
-        memberGrants: audience.memberGrants.flatMap(narrowGrant),
-    };
-}
-
 async function applyResourceReplacementInTx(
     tx: Tx,
     input: Readonly<{
@@ -75,45 +154,26 @@ async function applyResourceReplacementInTx(
         authentication: TeamOperationAuthenticationContext;
         resource: NonNullable<Awaited<ReturnType<Tx["teamCredentialResource"]["findUnique"]>>>;
         expectedRevision: number;
-        replacement: TeamCredentialResourceReplacementV1;
+        replacement: NonNullable<TeamCredentialResourceUpdateInputV1['replacement']>;
+        quotaVisible: boolean | undefined;
+        authority: Extract<Awaited<ReturnType<typeof resolveTeamCredentialUpdateAuthorityInTx>>, { ok: true }>;
         requestPolicySupport?: TeamCredentialRequestPolicySupportEvidence;
     }>,
 ): Promise<UpdateTeamCredentialResourceResult> {
-    const parsedReplacement = TeamCredentialResourceReplacementV1Schema.safeParse(input.replacement);
-    if (!parsedReplacement.success) return { ok: false, error: "invalid_resource_input" };
-    const replacement = parsedReplacement.data;
     const resource = input.resource;
+    const { authority } = input;
     if (resource.revision !== input.expectedRevision) return { ok: false, error: "resource_changed" };
 
     const storedSource = readTeamCredentialSourceBinding(resource.sourceBindingJson);
     const storedPolicy = parseJson(resource.requestPolicyJson);
-    const storedCeiling = TeamCredentialDisclosureCeilingV1Schema.safeParse(resource.disclosureCeiling);
+    const storedDelivery = readTeamCredentialDeliveryConfiguration(resource.disclosureCeiling);
     const storedSessionPolicy = TeamCredentialSessionUsePolicyV1Schema.safeParse(resource.sessionUsePolicy);
     const storedRequestPolicy = z.nullable(TeamCredentialRequestPolicyV1Schema).safeParse(storedPolicy);
     const storedPlacement = readTeamCredentialBrokerPlacement(resource);
-    if (!storedSource.success || !storedCeiling.success || !storedSessionPolicy.success
-        || !storedRequestPolicy.success || !storedPlacement.ok) {
+    const storedDisplayName = readTeamCredentialResourceDisplayNameStored(resource.displayName);
+    if (!storedSource.success || !storedDelivery.success || !storedSessionPolicy.success
+        || !storedRequestPolicy.success || !storedPlacement.ok || storedDisplayName === null) {
         return { ok: false, error: "resource_corrupt" };
-    }
-
-    const actor = await resolveTeamActorContextInTx(tx, {
-        teamId: resource.teamId,
-        actorAccountId: input.actorAccountId,
-    });
-    const capabilities = actor === null
-        ? null
-        : resolveTeamCredentialCapabilities({ ...actor, teamArchivedAt: actor.team.archivedAt });
-    const canManageStructurally = capabilities?.manageCredentials === true;
-    const isCustodian = resource.custodianAccountId === input.actorAccountId;
-    const custodianAccount = isCustodian
-        ? await tx.account.findUnique({ where: { id: input.actorAccountId }, select: { status: true } })
-        : null;
-    const isActiveCustodian = custodianAccount?.status === AccountStatus.active;
-    const canActAsCustodian = isCustodian
-        && isActiveCustodian
-        && capabilities?.offerOwnCredential === true;
-    if (!canManageStructurally && !canActAsCustodian) {
-        return { ok: false, error: "resource_forbidden" };
     }
 
     const [currentGroups, currentMembers, currentLimits] = await Promise.all([
@@ -127,17 +187,38 @@ async function applyResourceReplacementInTx(
         }),
         tx.teamCredentialUsageLimit.findMany({ where: { resourceId: resource.id } }),
     ]);
-    const audienceChanged = resource.allMembersDeliveryMode !== replacement.allMembersDeliveryMode
+    const currentAudience = readTeamCredentialAudience({ allMembersDeliveryMode: resource.allMembersDeliveryMode,
+        groupGrants: currentGroups, memberGrants: currentMembers });
+    if (!currentAudience.success) return { ok: false, error: "resource_corrupt" };
+    const storedCurrentAudience = serializeTeamCredentialAudience(currentAudience.data);
+    // The public summary masks manager-owned fields for custodians. Complete
+    // omitted fields from locked storage, never from those presentation values.
+    const parsedReplacement = TeamCredentialResourceReplacementV1Schema.safeParse({
+        enabled: input.replacement.enabled ?? resource.enabled,
+        displayName: input.replacement.displayName ?? storedDisplayName,
+        sessionUsePolicy: input.replacement.sessionUsePolicy ?? storedSessionPolicy.data,
+        requestPolicy: input.replacement.requestPolicy === undefined ? storedRequestPolicy.data : input.replacement.requestPolicy,
+        allMembersAllowedRoutes: input.replacement.allMembersAllowedRoutes === undefined
+            ? currentAudience.data.allMembersAllowedRoutes : input.replacement.allMembersAllowedRoutes,
+        groupGrants: input.replacement.groupGrants ?? currentAudience.data.groupGrants,
+        memberGrants: input.replacement.memberGrants ?? currentAudience.data.memberGrants,
+        usageLimitDelta: input.replacement.usageLimitDelta ?? { upserts: [], deleteIds: [] },
+        custodian: input.replacement.custodian,
+    });
+    if (!parsedReplacement.success) return { ok: false, error: "resource_corrupt" };
+    const replacement = parsedReplacement.data;
+    const requestedAudience = serializeTeamCredentialAudience(replacement);
+    const audienceChanged = storedCurrentAudience.allMembersDeliveryMode !== requestedAudience.allMembersDeliveryMode
         || !isDeepStrictEqual(
-            sortedAudience(currentGroups, "teamGroupId"),
-            sortedAudience(replacement.groupGrants, "teamGroupId"),
+            sortedAudience(storedCurrentAudience.groupGrants, "teamGroupId"),
+            sortedAudience(requestedAudience.groupGrants, "teamGroupId"),
         )
         || !isDeepStrictEqual(
-            sortedAudience(currentMembers, "teamMembershipId"),
-            sortedAudience(replacement.memberGrants, "teamMembershipId"),
+            sortedAudience(storedCurrentAudience.memberGrants, "teamMembershipId"),
+            sortedAudience(requestedAudience.memberGrants, "teamMembershipId"),
         );
-    const managerOwnedChanged = resource.enabled !== replacement.enabled
-        || resource.displayName !== replacement.displayName.trim()
+    const managerOwnedChanged = (!resource.enabled && replacement.enabled)
+        || input.replacement.displayName !== undefined
         || resource.sessionUsePolicy !== replacement.sessionUsePolicy
         || !isDeepStrictEqual(storedRequestPolicy.data, replacement.requestPolicy)
         || audienceChanged
@@ -145,57 +226,64 @@ async function applyResourceReplacementInTx(
         || replacement.usageLimitDelta.deleteIds.length > 0;
     const requestPolicyChanged = !isDeepStrictEqual(storedRequestPolicy.data, replacement.requestPolicy);
 
-    type QualificationResult = Awaited<ReturnType<typeof qualifyTeamCredentialOperationInTx>>
-        | Readonly<{ ok: false; error: "resource_forbidden" }>;
-    let qualification: QualificationResult | undefined;
-    const qualify = async (): Promise<QualificationResult> => {
-        if (qualification !== undefined) return qualification;
-        qualification = actor === null
-            ? { ok: false as const, error: "resource_forbidden" as const }
-            : await qualifyTeamCredentialOperationInTx(tx, actor, input.authentication);
-        return qualification;
-    };
     if (managerOwnedChanged) {
-        if (!canManageStructurally) return { ok: false, error: "resource_forbidden" };
-        const managerQualification = await qualify();
-        if (!managerQualification.ok) return managerQualification;
+        const managerAuthority = await authority.requireManager();
+        if (!managerAuthority.ok) return managerAuthority;
+    }
+    if (resource.enabled && !replacement.enabled) {
+        const withdrawal = await authority.requireWithdrawal();
+        if (!withdrawal.ok) return withdrawal;
     }
 
     const custodianBlock = replacement.custodian;
     if (custodianBlock !== undefined) {
-        if (!canActAsCustodian || actor === null) {
-            return { ok: false, error: "resource_forbidden" };
-        }
-        const custodianQualification = await qualify();
-        if (!custodianQualification.ok) return custodianQualification;
+        if (!authority.isCustodian) return { ok: false, error: "resource_forbidden" };
+        const withdrawsOnly = isDeepStrictEqual(storedSource.data, custodianBlock.source)
+            && isDeepStrictEqual(storedPlacement.placement, custodianBlock.brokerPlacement)
+            && withdrawsRouteConsent(storedDelivery.data.policy, custodianBlock.deliveryPolicy);
+        const custodianAuthority = withdrawsOnly
+            ? await authority.requireWithdrawal()
+            : await authority.requireCustodianConsent();
+        if (!custodianAuthority.ok) return custodianAuthority;
     }
+    const displayName = input.replacement.displayName === undefined
+        ? { kind: 'ready' as const, label: storedDisplayName, serialized: resource.displayName }
+        : await prepareTeamCredentialResourceDisplayNameForWriteInTx({
+            tx,
+            ownerAccountId: input.actorAccountId,
+            teamId: resource.teamId,
+            label: replacement.displayName,
+        });
+    if (displayName.kind !== 'ready') return { ok: false, error: 'invalid_resource_input' };
     const nextSource = custodianBlock?.source ?? storedSource.data;
-    const nextCeiling = custodianBlock?.disclosureCeiling ?? storedCeiling.data;
+    const nextDeliveryPolicy = custodianBlock?.deliveryPolicy ?? storedDelivery.data.policy;
+    const deliveryPolicyChanged = !isDeepStrictEqual(storedDelivery.data.policy, nextDeliveryPolicy);
     const nextPlacement = custodianBlock === undefined ? storedPlacement.placement : custodianBlock.brokerPlacement;
-    // The audience a custodian cannot edit arrives unchanged, so narrowing is
-    // applied here rather than trusted to the caller: the persisted audience is
-    // the one this narrowing leaves, never a direct grant under brokered_only.
-    const nextAudience = storedCeiling.data === "direct_allowed" && nextCeiling === "brokered_only"
-        ? narrowAudienceToBrokeredOnly(replacement)
+    const removesAllowedRoute = storedDelivery.data.policy.preferredAllowedModes.some(route => !nextDeliveryPolicy.preferredAllowedModes.includes(route));
+    const nextAudience = removesAllowedRoute
+        ? narrowTeamCredentialAudience(replacement, nextDeliveryPolicy.preferredAllowedModes)
         : replacement;
-    const nextAudienceChanged = resource.allMembersDeliveryMode !== nextAudience.allMembersDeliveryMode
+    const storedNextAudience = serializeTeamCredentialAudience(nextAudience);
+    const nextAudienceChanged = storedCurrentAudience.allMembersDeliveryMode !== storedNextAudience.allMembersDeliveryMode
         || !isDeepStrictEqual(
-            sortedAudience(currentGroups, "teamGroupId"),
-            sortedAudience(nextAudience.groupGrants, "teamGroupId"),
+            sortedAudience(storedCurrentAudience.groupGrants, "teamGroupId"),
+            sortedAudience(storedNextAudience.groupGrants, "teamGroupId"),
         )
         || !isDeepStrictEqual(
-            sortedAudience(currentMembers, "teamMembershipId"),
-            sortedAudience(nextAudience.memberGrants, "teamMembershipId"),
+            sortedAudience(storedCurrentAudience.memberGrants, "teamMembershipId"),
+            sortedAudience(storedNextAudience.memberGrants, "teamMembershipId"),
         );
     const source = await resolveTeamCredentialResourceSourceInTx(tx, {
         custodianAccountId: resource.custodianAccountId,
         source: nextSource,
     });
     if (source.status !== "current") return { ok: false, error: "source_replaced_or_missing" };
-    // Widening brokered_only -> direct_allowed is the active custodian's own
-    // consent (it only arrives inside the custodian block), so the one rule
-    // left is the source's ability to export direct material at all.
-    if (resource.disclosureCeiling === "brokered_only" && nextCeiling === "direct_allowed"
+    if (nextDeliveryPolicy.preferredAllowedModes.includes('direct') && source.directExportFailure) {
+        return { ok: false, error: source.directExportFailure.code, message: source.directExportFailure.message };
+    }
+    if ((!storedDelivery.data.policy.preferredAllowedModes.includes('direct')
+            || (nextSource.kind === 'connected_account' && nextSource.providerPurpose !== undefined))
+        && nextDeliveryPolicy.preferredAllowedModes.includes('direct')
         && source.directExportSupport === "unsupported") {
         return { ok: false, error: "disclosure_not_allowed" };
     }
@@ -215,18 +303,18 @@ async function applyResourceReplacementInTx(
     if (replacement.requestPolicy !== null && nextRequestPolicy === null) {
         return { ok: false, error: "update_required" };
     }
-    const requestedModes = [
-        nextAudience.allMembersDeliveryMode,
-        ...nextAudience.groupGrants.map((grant) => grant.deliveryMode),
-        ...nextAudience.memberGrants.map((grant) => grant.deliveryMode),
+    const requestedRoutes = [
+        ...(nextAudience.allMembersAllowedRoutes === null ? [] : [nextAudience.allMembersAllowedRoutes]),
+        ...nextAudience.groupGrants.map((grant) => grant.allowedRoutes),
+        ...nextAudience.memberGrants.map((grant) => grant.allowedRoutes),
     ];
     if (source.directExportSupport === "unsupported"
-        && requestedModes.some((mode) => mode === "direct" || mode === "both")) {
+        && requestedRoutes.some((routes) => routes.includes('direct'))) {
         return { ok: false, error: "disclosure_not_allowed" };
     }
     const audience = await validateTeamCredentialAudienceDraftInTx(tx, {
         teamId: resource.teamId,
-        disclosureCeiling: nextCeiling,
+        deliveryPolicy: nextDeliveryPolicy,
         brokerPlacement: nextPlacement,
         audience: nextAudience,
     });
@@ -234,7 +322,7 @@ async function applyResourceReplacementInTx(
     // Retained direct-only placement does not block withdrawal or repair, but
     // selecting another location is always validated, even without brokered grants.
     if (!isDeepStrictEqual(nextPlacement, storedPlacement.placement)
-        || requestedModes.some(mode => mode !== null && mode !== "direct")) {
+        || requestedRoutes.some(routes => routes.includes('brokered'))) {
         const placement = await validateTeamCredentialBrokerPlacementForSaveInTx(tx, {
             custodianAccountId: resource.custodianAccountId,
             placement: nextPlacement,
@@ -260,11 +348,10 @@ async function applyResourceReplacementInTx(
         enabled: boolean;
     }>> = [];
     const usageCapabilities = resolveCurrentTeamCredentialUsageCapabilitiesForResource({
-        allMembersDeliveryMode: nextAudience.allMembersDeliveryMode,
-        groupGrants: nextAudience.groupGrants,
-        memberGrants: nextAudience.memberGrants,
+        ...storedNextAudience,
         sessionUsePolicy: replacement.sessionUsePolicy,
     });
+    const limitSubjects = await readTeamCredentialUsageLimitSubjectsInTx(tx, resource.teamId, replacement.usageLimitDelta.upserts);
     for (const limit of replacement.usageLimitDelta.upserts) {
         const identity = limitIdentity(limit);
         if (seenUpsertIdentities.has(identity) || (limit.id !== undefined && seenUpsertIds.has(limit.id))) {
@@ -283,6 +370,7 @@ async function applyResourceReplacementInTx(
             teamId: resource.teamId,
             limit,
             usageCapabilities,
+            subjects: limitSubjects,
         });
         if (!validated.ok) {
             if (validated.error === "subject_not_in_team") {
@@ -315,36 +403,37 @@ async function applyResourceReplacementInTx(
 
     const sourceChanged = !isDeepStrictEqual(storedSource.data, nextSource);
     const directAuthorityChanged = sourceChanged
-        || resource.disclosureCeiling !== nextCeiling
+        || storedDelivery.data.policy.preferredAllowedModes.includes('direct') !== nextDeliveryPolicy.preferredAllowedModes.includes('direct')
         || (resource.enabled && !replacement.enabled);
     // `revision` is the authority revision: selection mutations and fresh
     // broker opens use it as their CAS precondition, and every request presents
     // the revision it evaluated against the current resource. Accepted Session
     // bindings and established operations are not locked to it. It advances
-    // only when an authority fact changes; a display-name edit keeps it (the CAS
-    // precondition still applies).
+    // only when an authority fact changes; a display-name or usage-limit edit
+    // keeps it (the CAS precondition still applies). Limits are enforced by
+    // usage admission, so an edit must not retire admitted broker jobs.
     const authorityChanged = sourceChanged
-        || resource.disclosureCeiling !== nextCeiling
+        || deliveryPolicyChanged
         || !isDeepStrictEqual(storedPlacement.placement, nextPlacement)
         || resource.enabled !== replacement.enabled
         || resource.sessionUsePolicy !== replacement.sessionUsePolicy
         || requestPolicyChanged
-        || nextAudienceChanged
-        || replacement.usageLimitDelta.upserts.length > 0
-        || replacement.usageLimitDelta.deleteIds.length > 0;
+        || nextAudienceChanged;
     const nextRevision = authorityChanged ? input.expectedRevision + 1 : input.expectedRevision;
     const updated = await tx.teamCredentialResource.updateMany({
         where: { id: resource.id, revision: input.expectedRevision },
         data: {
             enabled: replacement.enabled,
-            displayName: replacement.displayName.trim(),
+            quotaVisible: input.quotaVisible,
+            displayName: displayName.serialized,
             sourceBindingJson: JSON.stringify(nextSource),
-            disclosureCeiling: nextCeiling,
+            disclosureCeiling: JSON.stringify({ ...storedDelivery.data, policy: nextDeliveryPolicy }),
             sessionUsePolicy: replacement.sessionUsePolicy,
-            requestPolicyJson: nextRequestPolicy === null ? null : JSON.stringify(nextRequestPolicy),
+            requestPolicyJson: !requestPolicyChanged ? resource.requestPolicyJson
+                : nextRequestPolicy === null ? null : JSON.stringify(nextRequestPolicy),
             brokerMachineId: nextPlacement?.kind === "machine" ? nextPlacement.machineId : null,
             brokerPoolId: nextPlacement?.kind === "machine_pool" ? nextPlacement.poolId : null,
-            allMembersDeliveryMode: nextAudience.allMembersDeliveryMode,
+            allMembersDeliveryMode: storedNextAudience.allMembersDeliveryMode,
             ...(directAuthorityChanged ? { directSourceVersionsJson: null } : {}),
             revision: nextRevision,
         },
@@ -355,14 +444,14 @@ async function applyResourceReplacementInTx(
             tx.teamCredentialGroupGrant.deleteMany({ where: { resourceId: resource.id } }),
             tx.teamCredentialMemberGrant.deleteMany({ where: { resourceId: resource.id } }),
         ]);
-        if (nextAudience.groupGrants.length > 0) {
+        if (storedNextAudience.groupGrants.length > 0) {
             await tx.teamCredentialGroupGrant.createMany({
-                data: nextAudience.groupGrants.map((grant) => ({ resourceId: resource.id, ...grant })),
+                data: storedNextAudience.groupGrants.map((grant) => ({ resourceId: resource.id, ...grant })),
             });
         }
-        if (nextAudience.memberGrants.length > 0) {
+        if (storedNextAudience.memberGrants.length > 0) {
             await tx.teamCredentialMemberGrant.createMany({
-                data: nextAudience.memberGrants.map((grant) => ({ resourceId: resource.id, ...grant })),
+                data: storedNextAudience.memberGrants.map((grant) => ({ resourceId: resource.id, ...grant })),
             });
         }
     }
@@ -370,6 +459,9 @@ async function applyResourceReplacementInTx(
         await tx.teamCredentialUsageLimit.deleteMany({
             where: { resourceId: resource.id, id: { in: [...deleteIds] } },
         });
+        for (const limitId of deleteIds) {
+            await deleteTeamCredentialUsageCountersInTx(tx, resource.custodianAccountId, limitId);
+        }
     }
     for (const limit of validatedUpserts) {
         if (limit.existingId !== null) {
@@ -394,16 +486,20 @@ async function applyResourceReplacementInTx(
     } else if (nextAudienceChanged) {
         await retainEntitledTeamCredentialRecipientMaterialInTx(tx, { resourceId: resource.id });
     }
-    await recordTeamCredentialActivityInTx(tx, {
+    // Vendor-native rules keep serving until their controller re-reads the
+    // authority, so an authority change wakes it like resource deletion does.
+    if (authorityChanged) await publishNativeCredentialPolicyChangesInTx(tx, { resourceIds: [resource.id] });
+    await recordTeamCredentialResourceActivityInTx(tx, {
         teamId: resource.teamId,
         resourceId: resource.id,
         kind: "resource_updated",
         actor: { kind: "account", accountId: input.actorAccountId },
-        subjectDisplayName: replacement.displayName.trim(),
+        subjectDisplayName: displayName.label,
     });
     await publishTeamChangedInTx(tx, {
         teamId: resource.teamId,
         additionalAccountIds: [resource.custodianAccountId, input.actorAccountId],
+        discussions: 'unchanged',
     });
     return { ok: true, resourceId: resource.id, revision: nextRevision };
 }
@@ -420,11 +516,7 @@ export async function updateTeamCredentialResourceInTx(
     const parsedPatch = TeamCredentialResourceUpdateInputV1Schema.safeParse(input.patch);
     if (!parsedPatch.success) return { ok: false, error: "invalid_resource_input" };
     const patch = parsedPatch.data;
-    if (!Number.isSafeInteger(patch.expectedRevision) || patch.expectedRevision < 0
-        || (patch.displayName !== undefined && (!patch.displayName.trim() || patch.displayName.trim().length > 120))
-        || (patch.disclosureCeiling !== undefined && !TeamCredentialDisclosureCeilingV1Schema.safeParse(patch.disclosureCeiling).success)
-        || (patch.sessionUsePolicy !== undefined && !TeamCredentialSessionUsePolicyV1Schema.safeParse(patch.sessionUsePolicy).success)
-        || (patch.requestPolicy !== undefined && !z.nullable(TeamCredentialRequestPolicyV1Schema).safeParse(patch.requestPolicy).success)) {
+    if (!Number.isSafeInteger(patch.expectedRevision) || patch.expectedRevision < 0) {
         return { ok: false, error: "invalid_resource_input" };
     }
     const resourceIdentity = await tx.teamCredentialResource.findUnique({ where: { id: patch.resourceId }, select: { custodianAccountId: true, teamId: true } });
@@ -433,9 +525,11 @@ export async function updateTeamCredentialResourceInTx(
         where: { resourceId: patch.resourceId }, select: { recipientAccountId: true }, distinct: ["recipientAccountId"],
     });
     const recheckAdmission = await acquireTeamMembershipAccountAdmissionInTx(tx, {
+        discussions: 'unchanged',
         teamId: resourceIdentity.teamId,
-        accountIds: [input.actorAccountId, resourceIdentity.custodianAccountId, ...materializedRecipients.map(row => row.recipientAccountId)],
-        membershipIds: patch.replacement?.memberGrants.map(grant => grant.teamMembershipId) ?? [],
+        accountIds: [input.actorAccountId, resourceIdentity.custodianAccountId, ...materializedRecipients.map(row => row.recipientAccountId),
+            ...await readNativeCredentialPolicyPublicationAccountIdsInTx(tx, { resourceIds: [patch.resourceId] })],
+        membershipIds: patch.replacement?.memberGrants?.map(grant => grant.teamMembershipId) ?? [],
     });
     await acquireTeamMutationLockInTx(tx, resourceIdentity.teamId);
     await recheckAdmission();
@@ -444,6 +538,19 @@ export async function updateTeamCredentialResourceInTx(
     if (resource.custodianAccountId !== resourceIdentity.custodianAccountId) {
         throw new TransactionReplayRequiredError("transaction-account-audience-changed");
     }
+    const authority = await resolveTeamCredentialUpdateAuthorityInTx(tx, {
+        resource,
+        actorAccountId: input.actorAccountId,
+        authentication: input.authentication,
+    });
+    if (!authority.ok) return authority;
+    if (patch.quotaVisible !== undefined) {
+        if (!authority.isCustodian) return { ok: false, error: "resource_forbidden" };
+        const visibilityAuthority = patch.quotaVisible
+            ? await authority.requireCustodianConsent()
+            : await authority.requireWithdrawal();
+        if (!visibilityAuthority.ok) return visibilityAuthority;
+    }
     if (patch.replacement !== undefined) {
         return applyResourceReplacementInTx(tx, {
             actorAccountId: input.actorAccountId,
@@ -451,71 +558,90 @@ export async function updateTeamCredentialResourceInTx(
             resource,
             expectedRevision: patch.expectedRevision,
             replacement: patch.replacement,
+            quotaVisible: patch.quotaVisible,
+            authority,
             requestPolicySupport: input.requestPolicySupport,
         });
     }
-    const isCustodian = resource.custodianAccountId === input.actorAccountId;
-    const actor = await resolveTeamActorContextInTx(tx, { teamId: resource.teamId, actorAccountId: input.actorAccountId });
-    const canManageStructurally = actor !== null
-        && resolveTeamCredentialCapabilities({ ...actor, teamArchivedAt: actor.team.archivedAt }).manageCredentials;
-    const custodianAccount = isCustodian
-        ? await tx.account.findUnique({ where: { id: input.actorAccountId }, select: { status: true } })
-        : null;
-    const isActiveCustodian = custodianAccount?.status === AccountStatus.active;
-    if (!canManageStructurally && !isActiveCustodian) return { ok: false, error: "resource_forbidden" };
-    // A broker Machine is part of the private source binding. Team managers may
-    // administer policy and audience, but they neither receive nor set another
-    // Account's Machine identity.
-    if (patch.brokerPlacement !== undefined && !isCustodian) {
+    // A broker Machine is part of the private source binding, and delivery
+    // allowance and preference are the custodian's consent. Team managers may
+    // administer policy and audience within that allowance, but they neither
+    // receive nor set another Account's Machine identity or route consent.
+    if ((patch.brokerPlacement !== undefined || patch.deliveryPolicy !== undefined) && !authority.isCustodian) {
         return { ok: false, error: "resource_forbidden" };
     }
-    // The ceiling is consent owned by the source custodian. Team management
-    // may shape audiences within it, but may neither widen nor narrow the
-    // source owner's permanent disclosure decision.
-    if (patch.disclosureCeiling !== undefined && !isCustodian) {
-        return { ok: false, error: "resource_forbidden" };
-    }
-    const requiresManagerAuthority = !isCustodian
-        || patch.displayName !== undefined
+    if (patch.displayName !== undefined
         || patch.requestPolicy !== undefined
         || patch.sessionUsePolicy !== undefined
-        || patch.enabled === true;
-    if (requiresManagerAuthority && !canManageStructurally) return { ok: false, error: "resource_forbidden" };
-    const qualification = requiresManagerAuthority
-        ? actor === null
-            ? { ok: false as const, error: "resource_forbidden" as const }
-            : await qualifyTeamCredentialOperationInTx(tx, actor, input.authentication)
-        : { ok: true as const };
-    if (!qualification.ok) return qualification;
-    const canManage = canManageStructurally && qualification.ok;
+        || patch.enabled === true) {
+        const managerAuthority = await authority.requireManager();
+        if (!managerAuthority.ok) return managerAuthority;
+    }
+    if (patch.enabled === false) {
+        const withdrawal = await authority.requireWithdrawal();
+        if (!withdrawal.ok) return withdrawal;
+    }
+    const requestedPlacement = patch.brokerPlacement;
+    if (requestedPlacement !== undefined && (
+        (requestedPlacement?.kind === "machine" ? requestedPlacement.machineId : null) !== resource.brokerMachineId
+        || (requestedPlacement?.kind === "machine_pool" ? requestedPlacement.poolId : null) !== resource.brokerPoolId)) {
+        const consent = await authority.requireCustodianConsent();
+        if (!consent.ok) return consent;
+    }
     if (resource.revision !== patch.expectedRevision) return { ok: false, error: "resource_changed" };
-    const ceiling = TeamCredentialDisclosureCeilingV1Schema.safeParse(patch.disclosureCeiling ?? resource.disclosureCeiling);
-    const sessionPolicy = TeamCredentialSessionUsePolicyV1Schema.safeParse(patch.sessionUsePolicy ?? resource.sessionUsePolicy);
-    const storedRequestPolicy = (() => {
-        if (resource.requestPolicyJson === null) return null;
-        try { return JSON.parse(resource.requestPolicyJson) as unknown; } catch { return undefined; }
-    })();
-    const requestPolicy = z.nullable(TeamCredentialRequestPolicyV1Schema).safeParse(
-        patch.requestPolicy === undefined ? storedRequestPolicy : patch.requestPolicy,
-    );
-    if (!ceiling.success || !sessionPolicy.success || !requestPolicy.success) return { ok: false, error: "resource_corrupt" };
-    if (sessionPolicy.data !== resource.sessionUsePolicy) {
-        const [groupGrants, memberGrants, limits] = await Promise.all([
-            tx.teamCredentialGroupGrant.findMany({ where: { resourceId: resource.id }, select: { deliveryMode: true } }),
-            tx.teamCredentialMemberGrant.findMany({ where: { resourceId: resource.id }, select: { deliveryMode: true } }),
-            tx.teamCredentialUsageLimit.findMany({ where: { resourceId: resource.id }, select: { metric: true, enabled: true } }),
-        ]);
+    const storedDisplayName = readTeamCredentialResourceDisplayNameStored(resource.displayName);
+    if (storedDisplayName === null) return { ok: false, error: 'resource_corrupt' };
+    const storedDelivery = readTeamCredentialDeliveryConfiguration(resource.disclosureCeiling);
+    if (!storedDelivery.success) return { ok: false, error: "resource_corrupt" };
+    let sessionUsePolicy = patch.sessionUsePolicy;
+    if (sessionUsePolicy === undefined) {
+        const storedSessionPolicy = TeamCredentialSessionUsePolicyV1Schema.safeParse(resource.sessionUsePolicy);
+        if (!storedSessionPolicy.success) return { ok: false, error: "resource_corrupt" };
+        sessionUsePolicy = storedSessionPolicy.data;
+    }
+
+    let requestPolicy = patch.requestPolicy;
+    let requestPolicyChanged: boolean;
+    if (requestPolicy === undefined) {
+        const storedRequestPolicy = parseJson(resource.requestPolicyJson);
+        const parsed = z.nullable(TeamCredentialRequestPolicyV1Schema).safeParse(storedRequestPolicy);
+        if (!parsed.success) return { ok: false, error: "resource_corrupt" };
+        requestPolicy = parsed.data;
+        requestPolicyChanged = !isDeepStrictEqual(storedRequestPolicy, requestPolicy);
+    } else if (requestPolicy === null) {
+        requestPolicyChanged = resource.requestPolicyJson !== null
+            && !/^[\t\r\n ]*null[\t\r\n ]*$/.test(resource.requestPolicyJson);
+    } else {
+        // Identical admitted bytes are already valid. Noncanonical historical
+        // JSON still needs structural equality for no-op revision semantics.
+        requestPolicyChanged = resource.requestPolicyJson !== JSON.stringify(requestPolicy)
+            && !isDeepStrictEqual(parseJson(resource.requestPolicyJson), requestPolicy);
+    }
+    const nextDeliveryPolicy = patch.deliveryPolicy ?? storedDelivery.data.policy;
+    const deliveryPolicyChanged = !isDeepStrictEqual(storedDelivery.data.policy, nextDeliveryPolicy);
+    if (!withdrawsRouteConsent(storedDelivery.data.policy, nextDeliveryPolicy)) {
+        const consent = await authority.requireCustodianConsent();
+        if (!consent.ok) return consent;
+    }
+    const [currentGroups, currentMembers] = await Promise.all([
+        tx.teamCredentialGroupGrant.findMany({ where: { resourceId: resource.id }, select: { teamGroupId: true, deliveryMode: true } }),
+        tx.teamCredentialMemberGrant.findMany({ where: { resourceId: resource.id }, select: { teamMembershipId: true, deliveryMode: true } }),
+    ]);
+    const currentAudience = readTeamCredentialAudience({ allMembersDeliveryMode: resource.allMembersDeliveryMode,
+        groupGrants: currentGroups, memberGrants: currentMembers });
+    if (!currentAudience.success) return { ok: false, error: 'resource_corrupt' };
+    if (sessionUsePolicy !== resource.sessionUsePolicy) {
+        const limits = await tx.teamCredentialUsageLimit.findMany({ where: { resourceId: resource.id }, select: { metric: true, enabled: true } });
         const limitRefusal = findTeamCredentialUsageLimitCapabilityRefusal(limits, resolveCurrentTeamCredentialUsageCapabilitiesForResource({
             allMembersDeliveryMode: resource.allMembersDeliveryMode,
-            groupGrants,
-            memberGrants,
-            sessionUsePolicy: sessionPolicy.data,
+            groupGrants: currentGroups,
+            memberGrants: currentMembers,
+            sessionUsePolicy,
         }));
         if (limitRefusal) return { ok: false, error: limitRefusal };
     }
-    const requestPolicyChanged = !isDeepStrictEqual(storedRequestPolicy, requestPolicy.data);
-    let nextRequestPolicy = requestPolicy.data;
-    if (requestPolicyChanged && requestPolicy.data !== null) {
+    let nextRequestPolicy = requestPolicy;
+    if (requestPolicyChanged && requestPolicy !== null) {
         const storedSource = readTeamCredentialSourceBinding(resource.sourceBindingJson);
         if (!storedSource.success) return { ok: false, error: "resource_corrupt" };
         const currentSource = await resolveTeamCredentialResourceSourceInTx(tx, {
@@ -530,24 +656,16 @@ export async function updateTeamCredentialResourceInTx(
                 sourceCurrentness: currentSource.requestPolicyCurrentness,
             })
             ? normalizeTeamCredentialRequestPolicyForPersistence({
-                policy: requestPolicy.data,
+                policy: requestPolicy,
                 models: input.requestPolicySupport.models,
             })
             : null;
         if (nextRequestPolicy === null) return { ok: false, error: "update_required" };
     }
-    if (!canManage) {
-        const changesManagerOwnedField = patch.displayName !== undefined
-            || patch.requestPolicy !== undefined
-            || patch.sessionUsePolicy !== undefined
-            || patch.enabled === true;
-        if (changesManagerOwnedField) return { ok: false, error: "resource_forbidden" };
-    }
-    const isWideningDisclosure = resource.disclosureCeiling === "brokered_only" && ceiling.data === "direct_allowed";
+    const isWideningDisclosure = nextDeliveryPolicy.preferredAllowedModes.some(route => !storedDelivery.data.policy.preferredAllowedModes.includes(route));
     if (isWideningDisclosure) {
-        // Widening is the active source custodian's own consent; the source
-        // must still be current and able to export direct material.
-        if (!isActiveCustodian) return { ok: false, error: "resource_forbidden" };
+        // Widening was consented above; the source must still be current and
+        // able to export direct material.
         const storedSource = readTeamCredentialSourceBinding(resource.sourceBindingJson);
         if (!storedSource.success) return { ok: false, error: "resource_corrupt" };
         const currentSource = await resolveTeamCredentialResourceSourceInTx(tx, {
@@ -555,96 +673,103 @@ export async function updateTeamCredentialResourceInTx(
             source: storedSource.data,
         });
         if (currentSource.status !== "current") return { ok: false, error: "source_replaced_or_missing" };
-        if (currentSource.directExportSupport === "unsupported") return { ok: false, error: "disclosure_not_allowed" };
+        if (nextDeliveryPolicy.preferredAllowedModes.includes('direct') && currentSource.directExportFailure) {
+            return { ok: false, error: currentSource.directExportFailure.code, message: currentSource.directExportFailure.message };
+        }
+        if (!storedDelivery.data.policy.preferredAllowedModes.includes('direct')
+            && nextDeliveryPolicy.preferredAllowedModes.includes('direct')
+            && currentSource.directExportSupport === "unsupported") return { ok: false, error: "disclosure_not_allowed" };
     }
-    const isLoweringDisclosure = resource.disclosureCeiling === "direct_allowed"
-        && ceiling.data === "brokered_only";
-    const storedAllMembersDeliveryMode = z.nullable(TeamCredentialDeliveryModeV1Schema)
-        .safeParse(resource.allMembersDeliveryMode);
-    if (isLoweringDisclosure && !storedAllMembersDeliveryMode.success) return { ok: false, error: "resource_corrupt" };
+    const isLoweringDisclosure = storedDelivery.data.policy.preferredAllowedModes.some(route => !nextDeliveryPolicy.preferredAllowedModes.includes(route));
+    const nextAudience = isLoweringDisclosure
+        ? narrowTeamCredentialAudience(currentAudience.data, nextDeliveryPolicy.preferredAllowedModes)
+        : currentAudience.data;
+    const storedNextAudience = serializeTeamCredentialAudience(nextAudience);
     const storedPlacement = readTeamCredentialBrokerPlacement(resource);
     if (!storedPlacement.ok) return { ok: false, error: "resource_corrupt" };
-    const parsedPlacement = z.nullable(TeamCredentialBrokerPlacementV1Schema).safeParse(
-        patch.brokerPlacement === undefined ? storedPlacement.placement : patch.brokerPlacement,
-    );
-    if (!parsedPlacement.success) return { ok: false, error: "resource_corrupt" };
-    const brokerMachineId = parsedPlacement.data?.kind === "machine" ? parsedPlacement.data.machineId : null;
-    const brokerPoolId = parsedPlacement.data?.kind === "machine_pool" ? parsedPlacement.data.poolId : null;
-    const existingBrokerAudience = resource.allMembersDeliveryMode !== null && resource.allMembersDeliveryMode !== "direct"
-        || (await tx.teamCredentialGroupGrant.count({ where: { resourceId: resource.id, deliveryMode: { in: ["brokered", "both"] } } })) > 0
-        || (await tx.teamCredentialMemberGrant.count({ where: { resourceId: resource.id, deliveryMode: { in: ["brokered", "both"] } } })) > 0;
+    const nextPlacement = patch.brokerPlacement === undefined ? storedPlacement.placement : patch.brokerPlacement;
+    const brokerMachineId = nextPlacement?.kind === "machine" ? nextPlacement.machineId : null;
+    const brokerPoolId = nextPlacement?.kind === "machine_pool" ? nextPlacement.poolId : null;
+    const existingBrokerAudience = nextAudience.allMembersAllowedRoutes?.includes('brokered') === true
+        || nextAudience.groupGrants.some(grant => grant.allowedRoutes.includes('brokered'))
+        || nextAudience.memberGrants.some(grant => grant.allowedRoutes.includes('brokered'));
     // Save readiness answers "may this placement be selected", so it is asked of
     // a placement this patch actually selects. A patch that only takes authority
     // away — disabling the resource, or narrowing its ceiling — keeps whatever
     // placement is already stored, and must not be blocked by that placement's
     // Machine having been revoked, replaced or removed: withdrawal is exactly
     // the custodian's recovery when the broker is gone, and `resourceDelete`
-    // already works. Every other patch, and any newly selected placement, is
-    // validated normally.
+    // already works. A visibility change also leaves broker authority alone.
+    // Any newly selected placement is validated normally.
     const keepsStoredPlacement = brokerMachineId === resource.brokerMachineId
         && brokerPoolId === resource.brokerPoolId;
-    const reducesAuthorityOnly = keepsStoredPlacement
+    const keepsBrokerAuthority = keepsStoredPlacement
         && !isWideningDisclosure
         && !(patch.enabled === true && !resource.enabled)
-        && sessionPolicy.data === resource.sessionUsePolicy
+        && sessionUsePolicy === resource.sessionUsePolicy
         && !requestPolicyChanged
-        && (patch.enabled === false || isLoweringDisclosure);
-    if (!reducesAuthorityOnly) {
+        && (patch.enabled === false || isLoweringDisclosure || patch.quotaVisible !== undefined);
+    if (!keepsBrokerAuthority) {
         if (existingBrokerAudience && brokerMachineId === null && brokerPoolId === null) return { ok: false, error: "broker_unavailable" };
-        const placement = await validateTeamCredentialBrokerPlacementForSaveInTx(tx, {
-            custodianAccountId: resource.custodianAccountId,
-            placement: parsedPlacement.data,
-        });
-        if (!placement.ok) return placement;
+        if (!keepsStoredPlacement || existingBrokerAudience) {
+            const placement = await validateTeamCredentialBrokerPlacementForSaveInTx(tx, {
+                custodianAccountId: resource.custodianAccountId,
+                placement: nextPlacement,
+            });
+            if (!placement.ok) return placement;
+        }
     }
+    const displayName = patch.displayName === undefined
+        ? { kind: 'ready' as const, label: storedDisplayName, serialized: resource.displayName }
+        : await prepareTeamCredentialResourceDisplayNameForWriteInTx({
+            tx,
+            ownerAccountId: input.actorAccountId,
+            teamId: resource.teamId,
+            label: patch.displayName,
+        });
+    if (displayName.kind !== 'ready') return { ok: false, error: 'invalid_resource_input' };
     // See applyResourceReplacementInTx: only authority facts advance `revision`.
     const authorityChanged = (patch.enabled !== undefined && patch.enabled !== resource.enabled)
-        || ceiling.data !== resource.disclosureCeiling
-        || sessionPolicy.data !== resource.sessionUsePolicy
+        || deliveryPolicyChanged
+        || sessionUsePolicy !== resource.sessionUsePolicy
         || requestPolicyChanged
         || brokerMachineId !== resource.brokerMachineId
         || brokerPoolId !== resource.brokerPoolId;
     const nextRevision = authorityChanged ? patch.expectedRevision + 1 : patch.expectedRevision;
     const updated = await tx.teamCredentialResource.updateMany({ where: { id: resource.id, revision: patch.expectedRevision }, data: {
-        ...(patch.displayName === undefined ? {} : { displayName: patch.displayName.trim() }),
+        ...(patch.displayName === undefined ? {} : { displayName: displayName.serialized }),
         ...(patch.enabled === undefined ? {} : { enabled: patch.enabled }),
-        disclosureCeiling: ceiling.data, sessionUsePolicy: sessionPolicy.data,
+        quotaVisible: patch.quotaVisible,
+        disclosureCeiling: JSON.stringify({ ...storedDelivery.data, policy: nextDeliveryPolicy }), sessionUsePolicy,
         requestPolicyJson: nextRequestPolicy === null ? null : JSON.stringify(nextRequestPolicy),
         brokerMachineId, brokerPoolId, revision: nextRevision,
-        // Narrowing the ceiling withdraws consent to direct disclosure through
-        // the protocol's one narrowing rule: it keeps the broker half of a
-        // `both` audience and ends a direct-only one, and never mints broker
-        // authority the custodian never granted.
-        ...(isLoweringDisclosure && storedAllMembersDeliveryMode.success
-            ? { allMembersDeliveryMode: narrowTeamCredentialDeliveryModeToBrokeredOnlyV1(storedAllMembersDeliveryMode.data) }
-            : {}),
+        allMembersDeliveryMode: storedNextAudience.allMembersDeliveryMode,
     } });
     if (updated.count !== 1) return { ok: false, error: "resource_changed" };
     if (isLoweringDisclosure) {
-        // Every stored grant mode moves exactly where the same rule sends it.
-        await Promise.all(TeamCredentialDeliveryModeV1Schema.options.flatMap((deliveryMode) => {
-            const narrowed = narrowTeamCredentialDeliveryModeToBrokeredOnlyV1(deliveryMode);
-            if (narrowed === deliveryMode) return [];
-            const where = { resourceId: resource.id, deliveryMode };
-            return narrowed === null
-                ? [tx.teamCredentialGroupGrant.deleteMany({ where }), tx.teamCredentialMemberGrant.deleteMany({ where })]
-                : [
-                    tx.teamCredentialGroupGrant.updateMany({ where, data: { deliveryMode: narrowed } }),
-                    tx.teamCredentialMemberGrant.updateMany({ where, data: { deliveryMode: narrowed } }),
-                ];
-        }));
+        await Promise.all([
+            tx.teamCredentialGroupGrant.deleteMany({ where: { resourceId: resource.id } }),
+            tx.teamCredentialMemberGrant.deleteMany({ where: { resourceId: resource.id } }),
+        ]);
+        if (storedNextAudience.groupGrants.length) await tx.teamCredentialGroupGrant.createMany({
+            data: storedNextAudience.groupGrants.map(grant => ({ resourceId: resource.id, ...grant })),
+        });
+        if (storedNextAudience.memberGrants.length) await tx.teamCredentialMemberGrant.createMany({
+            data: storedNextAudience.memberGrants.map(grant => ({ resourceId: resource.id, ...grant })),
+        });
     }
-    if (patch.enabled === false || isLoweringDisclosure) {
+    if (patch.enabled === false || (isLoweringDisclosure && !nextDeliveryPolicy.preferredAllowedModes.includes('direct'))) {
         await tx.teamCredentialRecipientMaterial.deleteMany({ where: { resourceId: resource.id } });
         await tx.teamCredentialResource.update({
             where: { id: resource.id },
             data: { directSourceVersionsJson: null },
         });
     }
-    await recordTeamCredentialActivityInTx(tx, {
+    if (authorityChanged) await publishNativeCredentialPolicyChangesInTx(tx, { resourceIds: [resource.id] });
+    await recordTeamCredentialResourceActivityInTx(tx, {
         teamId: resource.teamId, resourceId: resource.id, kind: "resource_updated",
-        actor: { kind: "account", accountId: input.actorAccountId }, subjectDisplayName: patch.displayName?.trim() ?? resource.displayName,
+        actor: { kind: "account", accountId: input.actorAccountId }, subjectDisplayName: displayName.label,
     });
-    await publishTeamChangedInTx(tx, { teamId: resource.teamId, additionalAccountIds: [resource.custodianAccountId, input.actorAccountId] });
+    await publishTeamChangedInTx(tx, { teamId: resource.teamId, additionalAccountIds: [resource.custodianAccountId, input.actorAccountId], discussions: 'unchanged' });
     return { ok: true, resourceId: resource.id, revision: nextRevision };
 }

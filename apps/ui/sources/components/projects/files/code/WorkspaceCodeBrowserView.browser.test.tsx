@@ -3,9 +3,11 @@ import { UniversalSearchRuntimeProvider } from '@/components/appShell/search/Uni
 import { act } from 'react-test-renderer';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { standardCleanup } from '@/dev/testkit';
+import type { ScmWorkspaceWatchResponse } from '@happier-dev/protocol/scm';
+import { createDeferred, flushHookEffects, standardCleanup } from '@/dev/testkit';
 import { createSessionFilesViewFixture, fileViewSnapshot, installSessionFilesViewBoundaries, prepareSessionFilesViewTestkit } from '@/components/sessions/files/views/sessionFilesViewTestkit';
 import type { WorkspaceCodeLocation } from './WorkspaceCodeBrowserView';
+import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { toTestIdSafeValue } from '@/utils/ui/toTestIdSafeValue';
 import type { CapturingLegendListMockState } from '@/dev/testkit/mocks/legendList';
 
@@ -23,14 +25,92 @@ describe('Code consumes the qualified browser and real entry-history batch', () 
     beforeAll(prepareSessionFilesViewTestkit);
     afterEach(async () => { standardCleanup(); vi.useRealTimers(); await fixture?.dispose(); });
 
+    it.each([500, 501])('keeps all admitted entries and the completeness fact for a %i-file directory', async (count) => {
+        const rootPath = `/code-listing-${count}`;
+        const files = Array.from({ length: count }, (_, index) => ({ name: `f${String(index + 1).padStart(4, '0')}.txt`,
+            type: 'file', size: 1 }));
+        fixture = await createSessionFilesViewFixture({ rootPath, rpc: request => {
+            if (request.method === RPC_METHODS.LIST_DIRECTORY) return { success: true,
+                truncated: count > 500, entries: files.slice(0, 500) };
+            if (request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT) return { success: true, snapshot: fileViewSnapshot({ rootPath }) };
+            if (request.method === RPC_METHODS.SCM_HISTORY_ENTRIES) return { success: true, headOid: 'a'.repeat(40), entries: [] };
+            return { success: false, errorCode: 'FEATURE_UNSUPPORTED', error: 'Unavailable boundary operation' };
+        } });
+        await fixture.render(<WorkspaceCodeBrowserView paneScopeId={`code-listing-test-${count}`} scope={fixture.scope}
+            rootLabel="Code" location={{ path: '', kind: 'folder' }} onNavigate={() => {}} onOpenFile={() => {}} />);
+        await vi.waitFor(() => {
+            const nodes: readonly { type: string; name: string; infoKind?: string; entryCount?: number }[] = recycler.props.data;
+            expect(nodes.filter(node => node.type === 'file')).toHaveLength(500);
+            expect(nodes.filter(node => node.type === 'file').at(-1)?.name).toBe('f0500.txt');
+            expect(nodes.filter(node => node.type === 'info')).toEqual(count > 500
+                ? [expect.objectContaining({ infoKind: 'truncated', entryCount: 500 })] : []);
+        });
+    });
+
+    it('presents the existing directory incompleteness notice through the real Code tree', async () => {
+        const rootPath = '/code-truncated-folder';
+        fixture = await createSessionFilesViewFixture({ rootPath, rpc: request => {
+            if (request.method === RPC_METHODS.LIST_DIRECTORY) return { success: true,
+                truncated: true, entries: [{ name: 'first.txt', type: 'file' }] };
+            if (request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT) return { success: true, snapshot: fileViewSnapshot({ rootPath }) };
+            if (request.method === RPC_METHODS.SCM_HISTORY_ENTRIES) return { success: true, headOid: 'a'.repeat(40), entries: [] };
+            return { success: false, errorCode: 'FEATURE_UNSUPPORTED', error: 'Unavailable boundary operation' };
+        } });
+        const screen = await fixture.render(<WorkspaceCodeBrowserView paneScopeId="code-truncated-test" scope={fixture.scope}
+            rootLabel="Code" location={{ path: '', kind: 'folder' }} onNavigate={() => {}} onOpenFile={() => {}} />);
+        await vi.waitFor(() => expect(screen.root.findAllByProps({ title: 'newSession.pathPicker.truncatedDirectoryInfo' }).length).toBeGreaterThan(0));
+    });
+
+    it('shows the managed checkout commit and its entry history through the controller', async () => {
+        const rootPath = '/home/member/repo';
+        const controller = { machineId: 'm1', installationId: 'test-installation' };
+        const serverUrl = 'https://managed-code-history.test';
+        const serverId = `srv_${Buffer.from(serverUrl).toString('base64url')}`;
+        const workspace = { v: 2, kind: 'managed', serverId, workspaceId: 'guest-checkout',
+            managedId: 'guest', controller, rootPath } as const;
+        const headOid = 'a'.repeat(40);
+        fixture = await createSessionFilesViewFixture({ rootPath, serverUrl, rpc: request => {
+            if (request.method === RPC_METHODS.LIST_DIRECTORY) return { success: true,
+                entries: [{ name: 'a.ts', type: 'file' }] };
+            if (request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT) {
+                const snapshot = fileViewSnapshot({ rootPath });
+                return { success: true, snapshot: { ...snapshot, branch: { ...snapshot.branch, headOid } } };
+            }
+            if (request.method === RPC_METHODS.SCM_HISTORY_ENTRIES) {
+                const payload = request.payload as { target?: typeof workspace; input?: { paths: string[] } };
+                if (payload.target?.managedId === workspace.managedId && payload.input) {
+                    return { success: true, headOid, entries: payload.input.paths.map(path => ({ path, kind: 'commit',
+                        commit: { oid: headOid, subject: path ? 'Latest guest file commit' : 'Latest guest checkout commit',
+                            authorName: 'Member', committedAt: 1000 },
+                    })) };
+                }
+                return { success: false, errorCode: 'NOT_REPOSITORY', error: 'Controller has no repository here' };
+            }
+            return { success: false, errorCode: 'FEATURE_UNSUPPORTED', error: 'Unavailable boundary operation' };
+        } });
+        const screen = await fixture.render(<WorkspaceCodeBrowserView paneScopeId="code-guest" scope={{ ...fixture.scope, workspace }}
+            rootLabel="Guest" location={{ path: '', kind: 'folder' }} onNavigate={() => {}} onOpenFile={() => {}} />);
+        await vi.waitFor(() => expect(fixture?.requests.some(request => request.method === RPC_METHODS.SCM_HISTORY_ENTRIES)).toBe(true));
+        const history = fixture.requests.filter(request => request.method === RPC_METHODS.SCM_HISTORY_ENTRIES);
+        for (const request of history) {
+            expect(request).toMatchObject({ targetId: controller.machineId, payload: { target: workspace } });
+        }
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Latest guest checkout commit'));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Latest guest file commit'));
+    });
+
     it('mounts and demands only the large folder viewport, then reveals an off-screen row through the shared keyboard owner', async () => {
         const rootPath = '/code-large-folder';
         const entries = [...Array.from({ length: 1000 }, (_, index) => ({ name: `file-${String(index).padStart(4, '0')}.ts`,
-            path: `${rootPath}/file-${String(index).padStart(4, '0')}.ts`, type: 'file' })),
-            { name: 'README.md', path: `${rootPath}/README.md`, type: 'file' }];
+            type: 'file' })),
+            { name: 'README.md', type: 'file' }];
+        let branch = 'main';
         fixture = await createSessionFilesViewFixture({ rootPath, rpc: request => {
-            if (request.method === RPC_METHODS.DAEMON_FILESYSTEM_LIST_DIRECTORY) return { ok: true, path: rootPath, truncated: false, entries };
-            if (request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT) return { success: true, snapshot: fileViewSnapshot({ rootPath }) };
+            if (request.method === RPC_METHODS.LIST_DIRECTORY) return { success: true, truncated: false, entries };
+            if (request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT) {
+                const snapshot = fileViewSnapshot({ rootPath });
+                return { success: true, snapshot: { ...snapshot, branch: { ...snapshot.branch, head: branch } } };
+            }
             if (request.method === RPC_METHODS.SCM_HISTORY_ENTRIES) return { success: true, headOid: 'a'.repeat(40),
                 entries: (request.payload as { paths: string[] }).paths.map(path => ({ path, kind: 'none' })) };
             return { success: false, errorCode: 'FEATURE_UNSUPPORTED', error: 'Unavailable boundary operation' };
@@ -51,6 +131,10 @@ describe('Code consumes the qualified browser and real entry-history batch', () 
             && (request.payload as { paths: string[] }).paths.length === 9)).toBe(true));
         expect(fixture.requests.filter(request => request.method === RPC_METHODS.SCM_HISTORY_ENTRIES)
             .every(request => (request.payload as { paths: string[] }).paths.every(path => path === '' || visiblePaths.includes(path)))).toBe(true);
+        expect(fixture.requests.filter(request => request.method === RPC_METHODS.LIST_DIRECTORY)).toEqual([
+            expect.objectContaining({ targetId: fixture.scope.machineId,
+                payload: expect.objectContaining({ rootPath, path: rootPath, includeGitIgnore: true }) }),
+        ]);
 
         recycler.refHandle.scrollToIndex.mockClear();
         await screen.update(fixture.wrap(page({ path: entries[900].name })));
@@ -61,13 +145,40 @@ describe('Code consumes the qualified browser and real entry-history batch', () 
         await vi.waitFor(() => expect(onVisibleEntriesChange).toHaveBeenLastCalledWith([entries[900].name]));
         await vi.waitFor(() => expect(fixture!.requests.some(request => request.method === RPC_METHODS.SCM_HISTORY_ENTRIES
             && (request.payload as { paths: string[] }).paths.includes(entries[900].name))).toBe(true));
+        // Scrolling changes history demand, not the already admitted directory listing.
+        expect(fixture.requests.filter(request => request.method === RPC_METHODS.LIST_DIRECTORY)).toHaveLength(1);
+
+        // A real checkout change still invalidates the listing once and reaches the mounted tree.
+        entries.push({ name: 'release-only.ts', type: 'file' });
+        branch = 'release';
+        const { scmStatusSync } = await import('@/scm/scmStatusSync');
+        await act(async () => { await scmStatusSync.invalidateFromUserAndAwait(fixture!.scope); });
+        await vi.waitFor(() => expect(recycler.props.data.some((node: { path: string }) => node.path === 'release-only.ts')).toBe(true));
+        expect(fixture.requests.filter(request => request.method === RPC_METHODS.LIST_DIRECTORY)).toHaveLength(2);
     });
 
-    it('retires history and filesystem effects at heartbeat expiry without a second Machine update', async () => {
+    // Owner 11-15 (MOBILE-FIX-1115 H4): an offline Machine's Code card kept an empty body under its header (58 px web,
+    // ~72 pt iOS). With nothing ever listed, the widget keeps only its header; the page's line says why.
+    it('draws no tree in the Overview widget while its Machine is offline and nothing was listed', async () => {
+        const rootPath = '/code-widget-offline';
+        fixture = await createSessionFilesViewFixture({ rootPath, rpc: () => ({ success: false, errorCode: 'FEATURE_UNSUPPORTED', error: 'Unavailable boundary operation' }) });
+        const screen = await fixture.render(<WorkspaceCodeBrowserView paneScopeId="code-widget-offline" scope={fixture.scope}
+            rootLabel="Code" location={{ path: '', kind: 'folder' }} onNavigate={() => {}} onOpenFile={() => {}} presentation="widget" />);
+        await act(async () => {
+            fixture!.storage.getState().applyMachineActivityUpdates([
+                { id: fixture!.scope.machineId, active: false, activeAt: Date.now() },
+            ], { sourceServerId: fixture!.scope.serverId });
+        });
+        await vi.waitFor(() => expect(screen.findHostByTestId('workspace-code-offline')).toBeTruthy());
+        expect(screen.findHostByTestId('repository-tree-drop-zone')).toBeNull();
+        expect(screen.findHostByTestId('workspace-code-table')).toBeNull();
+    });
+
+    it('retires history and filesystem effects on pushed presence withdrawal without replacing the Machine row', async () => {
         const rootPath = '/code-presence-expiry';
         fixture = await createSessionFilesViewFixture({ rootPath, rpc: request => {
-            if (request.method === RPC_METHODS.DAEMON_FILESYSTEM_LIST_DIRECTORY) return { ok: true, path: rootPath, truncated: false,
-                entries: [{ name: 'LICENSE', path: `${rootPath}/LICENSE`, type: 'file' }] };
+            if (request.method === RPC_METHODS.LIST_DIRECTORY) return { success: true, truncated: false,
+                entries: [{ name: 'LICENSE', type: 'file' }] };
             if (request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT) return { success: true, snapshot: fileViewSnapshot({ rootPath }) };
             if (request.method === RPC_METHODS.SCM_HISTORY_ENTRIES) return { success: true, headOid: 'a'.repeat(40),
                 entries: (request.payload as { paths: string[] }).paths.map(path => ({ path, kind: 'none' })) };
@@ -78,31 +189,143 @@ describe('Code consumes the qualified browser and real entry-history batch', () 
             rootLabel="Code" location={{ path: '', kind: 'folder' }} onNavigate={() => {}} onOpenFile={() => {}} />);
         await vi.waitFor(() => expect(screen.findByTestId('repository-tree-row-LICENSE')).toBeTruthy());
         expect(screen.findByTestId('workspace-code-offline')).toBeNull();
-        const readsBeforeExpiry = fixture.requests.filter(request => request.method === RPC_METHODS.DAEMON_FILESYSTEM_LIST_DIRECTORY
+        const readsBeforeExpiry = fixture.requests.filter(request => request.method === RPC_METHODS.LIST_DIRECTORY
             || request.method === RPC_METHODS.SCM_HISTORY_ENTRIES).length;
         await act(async () => { vi.advanceTimersByTime(60_001); });
+        // The server owns presence expiry; elapsed client time cannot withdraw it.
+        expect(screen.findHostByTestId('workspace-code-offline')).toBeNull();
+        await act(async () => {
+            fixture!.storage.getState().applyMachineActivityUpdates([
+                { id: fixture!.scope.machineId, active: false, activeAt: Date.now() },
+            ], { sourceServerId: fixture!.scope.serverId });
+        });
         // Said once, by the Code page: the folder and its history don't repeat the cause.
         expect(screen.findHostByTestId('workspace-code-offline')).toBeTruthy();
         expect(screen.findHostByTestId('repository-tree-offline')).toBeNull();
         expect(screen.findHostByTestId('workspace-code-history-stale')).toBeNull();
         expect(screen.findByTestId('repository-tree-row-LICENSE')).toBeTruthy();
         await act(async () => { vi.advanceTimersByTime(10_000); });
-        expect(fixture.requests.filter(request => request.method === RPC_METHODS.DAEMON_FILESYSTEM_LIST_DIRECTORY
+        expect(fixture.requests.filter(request => request.method === RPC_METHODS.LIST_DIRECTORY
             || request.method === RPC_METHODS.SCM_HISTORY_ENTRIES)).toHaveLength(readsBeforeExpiry);
+    });
+
+    it('does not call a stopped workspace a changed checkout: no history drift line under the kept rows (lab project-stopped)', async () => {
+        const rootPath = '/home/member/stopped';
+        const controller = { machineId: 'm1', installationId: 'test-installation' };
+        const serverUrl = 'https://managed-code-stopped.test';
+        const serverId = `srv_${Buffer.from(serverUrl).toString('base64url')}`;
+        const workspace = { v: 2, kind: 'managed', serverId, workspaceId: 'stopped-checkout',
+            managedId: 'stopped', controller, rootPath } as const;
+        const headOid = 'c'.repeat(40);
+        let stopped = false;
+        const powerRequired = { success: false, errorCode: 'managed_power_required', error: 'Workspace is stopped' };
+        fixture = await createSessionFilesViewFixture({ rootPath, serverUrl, rpc: request => {
+            if (request.method === RPC_METHODS.LIST_DIRECTORY) return stopped ? powerRequired : { success: true,
+                entries: [{ name: 'LICENSE', type: 'file' }] };
+            if (request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT) {
+                if (stopped) return powerRequired;
+                const snapshot = fileViewSnapshot({ rootPath });
+                return { success: true, snapshot: { ...snapshot, branch: { ...snapshot.branch, headOid } } };
+            }
+            if (request.method === RPC_METHODS.SCM_HISTORY_ENTRIES) {
+                if (stopped) return powerRequired;
+                const payload = request.payload as { input?: { paths: string[] } };
+                return { success: true, headOid, entries: (payload.input?.paths ?? []).map(path => ({ path, kind: 'commit',
+                    commit: { oid: headOid, subject: 'Refresh tokens before they expire', authorName: 'Ana Ruiz', committedAt: 1000 } })) };
+            }
+            return { success: false, errorCode: 'FEATURE_UNSUPPORTED', error: 'Unavailable boundary operation' };
+        } });
+        const screen = await fixture.render(<WorkspaceCodeBrowserView paneScopeId="code-stopped-drift" scope={{ ...fixture.scope, workspace }}
+            rootLabel="Code" location={{ path: '', kind: 'folder' }} onNavigate={() => {}} onOpenFile={() => {}} />);
+        await vi.waitFor(() => expect(screen.findByTestId('workspace-code-history-LICENSE')).toBeTruthy());
+        stopped = true;
+        // The tree's own Refresh (the one its View options menu runs): it re-reads the listing, the snapshot and history.
+        const tree = screen.root.findAll(node => typeof node.props?.onRequestRefresh === 'function')[0];
+        await act(async () => { tree!.props.onRequestRefresh(); });
+        // The tree says it once over its kept rows; history waits under that line instead of calling the checkout changed.
+        await vi.waitFor(() => expect(screen.findHostByTestId('repository-tree-stopped')).toBeTruthy());
+        await vi.waitFor(() => expect(fixture!.requests.filter(request => request.method === RPC_METHODS.SCM_HISTORY_ENTRIES).length).toBeGreaterThan(1));
+        await flushHookEffects({ cycles: 10 });
+        expect(screen.findHostByTestId('workspace-code-history-stale')).toBeNull();
+    });
+
+    it('shows a stopped managed workspace over kept Code rows when the source watch ends', async () => {
+        const rootPath = '/home/member/pushed-stop';
+        const serverUrl = 'https://managed-code-pushed-stop.test';
+        const serverId = `srv_${Buffer.from(serverUrl).toString('base64url')}`;
+        const workspace = { v: 2, kind: 'managed', serverId, workspaceId: 'guest-checkout', managedId: 'guest',
+            controller: { machineId: 'm1', installationId: 'test-installation' }, rootPath } as const;
+        const watch = createDeferred<ScmWorkspaceWatchResponse>();
+        fixture = await createSessionFilesViewFixture({ rootPath, serverUrl, rpc: request => {
+            if (request.method === RPC_METHODS.LIST_DIRECTORY) return { success: true, entries: [{ name: 'LICENSE', type: 'file' }] };
+            if (request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT) return { success: true, snapshot: fileViewSnapshot({ rootPath }) };
+            if (request.method === RPC_METHODS.SCM_WORKSPACE_WATCH) {
+                const payload = request.payload as { observationOnly?: true; sinceRevision?: number };
+                if (payload.observationOnly || payload.sinceRevision !== undefined) return watch.promise;
+                return { status: 'ready', revision: 1 };
+            }
+            return { success: false, errorCode: 'FEATURE_UNSUPPORTED', error: 'Unavailable boundary operation' };
+        } });
+        const scope = { ...fixture.scope, workspace };
+        const screen = await fixture.render(<WorkspaceCodeBrowserView paneScopeId="code-pushed-stop" scope={scope}
+            rootLabel="Guest" location={{ path: '', kind: 'folder' }} onNavigate={() => {}} onOpenFile={() => {}} />);
+        await vi.waitFor(() => {
+            expect(screen.findByTestId('repository-tree-row-LICENSE')).toBeTruthy();
+            expect(fixture!.requests.some(request => request.method === RPC_METHODS.SCM_WORKSPACE_WATCH)).toBe(true);
+        });
+        expect(screen.findHostByTestId('repository-tree-stopped')).toBeNull();
+        const listingReads = () => fixture!.requests.filter(request => request.method === RPC_METHODS.LIST_DIRECTORY).length;
+        const initialListingReads = listingReads();
+        await act(async () => watch.resolve({ status: 'unavailable', reason: {
+            code: 'managed_power_required', message: 'Workspace is stopped',
+        } }));
+        await vi.waitFor(() => expect(fixture!.storage.getState().getWorkspaceScmSnapshotError(scope))
+            .toMatchObject({ errorCode: 'managed_power_required', nextAction: { kind: 'start_workspace' } }));
+        expect(listingReads()).toBe(initialListingReads);
+        expect(screen.findByTestId('repository-tree-row-LICENSE')).toBeTruthy();
+        expect(screen.findHostByTestId('repository-tree-stopped')).toBeTruthy();
+    });
+
+    it('keeps the latest commit it knew above the retained rows while its Machine is offline (lab project-offline)', async () => {
+        const rootPath = '/code-offline-commit';
+        const headOid = 'b'.repeat(40);
+        fixture = await createSessionFilesViewFixture({ rootPath, rpc: request => {
+            if (request.method === RPC_METHODS.LIST_DIRECTORY) return { success: true, truncated: false,
+                entries: [{ name: 'LICENSE', type: 'file' }] };
+            if (request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT) {
+                const snapshot = fileViewSnapshot({ rootPath });
+                return { success: true, snapshot: { ...snapshot, branch: { ...snapshot.branch, headOid } } };
+            }
+            if (request.method === RPC_METHODS.SCM_HISTORY_ENTRIES) return { success: true, headOid,
+                entries: (request.payload as { paths: string[] }).paths.map(path => ({ path, kind: 'commit',
+                    commit: { oid: headOid, subject: 'Refresh tokens before they expire', authorName: 'Ana Ruiz', committedAt: 1000 } })) };
+            return { success: false, errorCode: 'FEATURE_UNSUPPORTED', error: 'Unavailable boundary operation' };
+        } });
+        const screen = await fixture.render(<WorkspaceCodeBrowserView paneScopeId="code-offline-commit" scope={fixture.scope}
+            rootLabel="Code" location={{ path: '', kind: 'folder' }} onNavigate={() => {}} onOpenFile={() => {}} />);
+        await vi.waitFor(() => expect(screen.findHostByTestId('workspace-code-strip')).toBeTruthy());
+        await act(async () => {
+            fixture!.storage.getState().applyMachineActivityUpdates([
+                { id: fixture!.scope.machineId, active: false, activeAt: Date.now() },
+            ], { sourceServerId: fixture!.scope.serverId });
+        });
+        expect(screen.findHostByTestId('workspace-code-offline')).toBeTruthy();
+        expect(screen.findByTestId('repository-tree-row-LICENSE')).toBeTruthy();
+        expect(screen.findHostByTestId('workspace-code-strip')).toBeTruthy();
     });
 
     it('is one column: folder entries, then the bounded file reader in their place', async () => {
         const rootPath = '/code-aside-consumer';
         fixture = await createSessionFilesViewFixture({ rootPath, rpc: request => {
-            if (request.method === RPC_METHODS.DAEMON_FILESYSTEM_LIST_DIRECTORY) return { ok: true, path: rootPath, truncated: false,
-                entries: [{ name: 'LICENSE', path: `${rootPath}/LICENSE`, type: 'file' }] };
+            if (request.method === RPC_METHODS.LIST_DIRECTORY) return { success: true, truncated: false,
+                entries: [{ name: 'LICENSE', type: 'file' }] };
             return { success: false, errorCode: 'FEATURE_UNSUPPORTED', error: 'Unavailable boundary operation' };
         } });
         // Go to file is quick open (P3 §3.6): the page hands Search its own workspace, Files scope.
         const searchRuntime = { open: vi.fn(), buildCommands: () => [] };
-        const renderPage = (location: WorkspaceCodeLocation) => <UniversalSearchRuntimeProvider value={searchRuntime}>
+        const renderPage = (location: WorkspaceCodeLocation, scope: WorkspaceScopeBase = fixture!.scope) => <UniversalSearchRuntimeProvider value={searchRuntime}>
             <WorkspaceCodeBrowserView paneScopeId="code-aside-test"
-                scope={fixture!.scope} rootLabel="Code" location={location} onNavigate={() => {}} onOpenFile={() => {}} history={null} />
+                scope={scope} rootLabel="Code" location={location} onNavigate={() => {}} onOpenFile={() => {}} history={null} />
         </UniversalSearchRuntimeProvider>;
         const screen = await fixture.render(renderPage({ path: '', kind: 'folder' }));
         await vi.waitFor(() => expect(screen.findByTestId('repository-tree-row-LICENSE')).toBeTruthy());
@@ -113,21 +336,30 @@ describe('Code consumes the qualified browser and real entry-history batch', () 
         expect(reader.props).toMatchObject({ scope: fixture.scope, filePath: 'LICENSE', presentation: 'screen' });
         expect(screen.findByTestId('workspace-code-bar-goto')).toBeTruthy();
         expect(screen.findByTestId('workspace-code')?.props.scrollEnabled).toBe(false);
+        const workspace = { v: 2 as const, kind: 'managed' as const, serverId: fixture.scope.serverId,
+            workspaceId: 'checkout-a', managedId: 'guest-a', controller: { machineId: fixture.scope.machineId,
+                installationId: 'installation' }, rootPath };
+        for (const address of [workspace, { ...workspace, workspaceId: 'checkout-b', managedId: 'guest-b' }]) {
+            await screen.update(fixture.wrap(renderPage({ path: 'LICENSE', kind: 'file' }, { ...fixture.scope, workspace: address })));
+            await screen.pressByTestIdAsync('workspace-code-bar-goto');
+            expect(searchRuntime.open).toHaveBeenLastCalledWith(undefined,
+                expect.objectContaining({ workspace: address, sessionId: null }), { source: 'files' });
+        }
     });
 
     it('discloses inline without navigating, navigates by real entry kind, and demands the actual folder', async () => {
         const rootPath = '/code-consumer-browser';
         fixture = await createSessionFilesViewFixture({ rootPath, rpc: request => {
-            if (request.method === RPC_METHODS.DAEMON_FILESYSTEM_LIST_DIRECTORY) {
+            if (request.method === RPC_METHODS.LIST_DIRECTORY) {
                 const path = (request.payload as { path: string }).path;
                 const folderPath = `${rootPath}/nested`;
-                return { ok: true, path, truncated: false, entries: path === folderPath ? [
-                    { name: 'folder.ts', path: `${path}/folder.ts`, type: 'directory' },
-                    { name: 'LICENSE', path: `${path}/LICENSE`, type: 'file' },
-                    { name: 'name ', path: `${path}/name `, type: 'file' },
-                    { name: ' leading', path: `${path}/ leading`, type: 'file' },
-                    { name: 'line\nbreak ', path: `${path}/line\nbreak `, type: 'directory' },
-                ] : path === `${folderPath}/folder.ts` ? [{ name: 'child', path: `${path}/child`, type: 'file' }] : [] };
+                return { success: true, truncated: false, entries: path === folderPath ? [
+                    { name: 'folder.ts', type: 'directory' },
+                    { name: 'LICENSE', type: 'file' },
+                    { name: 'name ', type: 'file' },
+                    { name: ' leading', type: 'file' },
+                    { name: 'line\nbreak ', type: 'directory' },
+                ] : path === `${folderPath}/folder.ts` ? [{ name: 'child', type: 'file' }] : [] };
             }
             if (request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT) return { success: true, snapshot: fileViewSnapshot({ rootPath }) };
             if (request.method === RPC_METHODS.SCM_HISTORY_ENTRIES) {
@@ -167,7 +399,7 @@ describe('Code consumes the qualified browser and real entry-history batch', () 
     it('keeps an inaccessible directory unavailable even when history reports no commits', async () => {
         const rootPath = '/unavailable-code-consumer';
         fixture = await createSessionFilesViewFixture({ rootPath, rpc: request => {
-            if (request.method === RPC_METHODS.DAEMON_FILESYSTEM_LIST_DIRECTORY) return { ok: false, error: 'EACCES' };
+            if (request.method === RPC_METHODS.LIST_DIRECTORY) return { success: false, error: 'EACCES' };
             if (request.method === RPC_METHODS.SCM_HISTORY_ENTRIES) return { success: true, headOid: null, entries: [{ path: '', kind: 'none' }] };
             if (request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT) return { success: true, snapshot: fileViewSnapshot({ rootPath }) };
             return { success: false, errorCode: 'FEATURE_UNSUPPORTED', error: 'Unavailable boundary operation' };
@@ -175,7 +407,7 @@ describe('Code consumes the qualified browser and real entry-history batch', () 
         const screen = await fixture.render(<WorkspaceCodeBrowserView paneScopeId="code-test" scope={fixture.scope} rootLabel="Code"
             location={{ path: '', kind: 'folder' }} onNavigate={() => {}} onOpenFile={() => {}} presentation="widget" />);
         await vi.waitFor(() => expect(screen.findByTestId('repository-tree-root-error')).toBeTruthy());
-        expect(fixture.requests.some(request => request.method === RPC_METHODS.DAEMON_FILESYSTEM_LIST_DIRECTORY)).toBe(true);
+        expect(fixture.requests.some(request => request.method === RPC_METHODS.LIST_DIRECTORY)).toBe(true);
         expect(screen.findByTestId('workspace-code-empty-repository')).toBeNull();
     });
     it('waits for the repository read instead of calling history unavailable, and holds the rows of a listing in flight', async () => {
@@ -183,7 +415,7 @@ describe('Code consumes the qualified browser and real entry-history batch', () 
         let answerSnapshot: (value: unknown) => void = () => {};
         let answerListing: (value: unknown) => void = () => {};
         fixture = await createSessionFilesViewFixture({ rootPath, rpc: request => {
-            if (request.method === RPC_METHODS.DAEMON_FILESYSTEM_LIST_DIRECTORY) return new Promise(resolve => { answerListing = resolve; });
+            if (request.method === RPC_METHODS.LIST_DIRECTORY) return new Promise(resolve => { answerListing = resolve; });
             if (request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT) return new Promise(resolve => { answerSnapshot = resolve; });
             if (request.method === RPC_METHODS.SCM_HISTORY_ENTRIES) return { success: true, headOid: 'a'.repeat(40),
                 entries: (request.payload as { paths: string[] }).paths.map(path => ({ path, kind: 'none' })) };
@@ -195,19 +427,22 @@ describe('Code consumes the qualified browser and real entry-history batch', () 
         expect(screen.findHostByTestId('workspace-code-strip-pending')).toBeTruthy();
         expect(screen.findHostByTestId('workspace-code-strip-unavailable')).toBeNull();
         await act(async () => {
-            answerListing({ ok: true, path: rootPath, truncated: false, entries: [{ name: 'LICENSE', path: `${rootPath}/LICENSE`, type: 'file' }] });
+            answerListing({ success: true, truncated: false, entries: [{ name: 'LICENSE', type: 'file' }] });
             answerSnapshot({ success: true, snapshot: fileViewSnapshot({ rootPath }) });
         });
         await vi.waitFor(() => expect(screen.findByTestId('repository-tree-row-LICENSE')).toBeTruthy());
         expect(screen.findHostByTestId('workspace-code-listing-pending')).toBeNull();
         await vi.waitFor(() => expect(screen.findHostByTestId('workspace-code-strip-none')).toBeTruthy());
+        // The strip says "No commits yet" once; no row repeats it.
+        expect(screen.findHostByTestId('workspace-code-history-LICENSE')).toBeNull();
+        expect(screen.root.findAll(node => node.props.children === 'projects.code.noEntryCommit')).toHaveLength(0);
     });
     it('previews a large folder in the Overview widget: the first rows, every entry counted, the way into Code', async () => {
         const rootPath = '/code-widget-preview';
         const entries = Array.from({ length: 64 }, (_, index) => ({ name: `entry-${String(index).padStart(2, '0')}`,
-            path: `${rootPath}/entry-${String(index).padStart(2, '0')}`, type: 'file' }));
+            type: 'file' }));
         fixture = await createSessionFilesViewFixture({ rootPath, rpc: request => {
-            if (request.method === RPC_METHODS.DAEMON_FILESYSTEM_LIST_DIRECTORY) return { ok: true, path: rootPath, truncated: false, entries };
+            if (request.method === RPC_METHODS.LIST_DIRECTORY) return { success: true, truncated: false, entries };
             return { success: false, errorCode: 'FEATURE_UNSUPPORTED', error: 'Unavailable boundary operation' };
         } });
         const screen = await fixture.render(<WorkspaceCodeBrowserView paneScopeId="code-widget-test" scope={fixture.scope}
@@ -222,11 +457,12 @@ describe('Code consumes the qualified browser and real entry-history batch', () 
     it('stacks rows on a narrow table so names keep their width, and keeps columns on a wide one', async () => {
         const rootPath = '/code-narrow-rows';
         fixture = await createSessionFilesViewFixture({ rootPath, rpc: request => {
-            if (request.method === RPC_METHODS.DAEMON_FILESYSTEM_LIST_DIRECTORY) return { ok: true, path: rootPath, truncated: false,
-                entries: [{ name: 'apps', path: `${rootPath}/apps`, type: 'directory' }] };
+            if (request.method === RPC_METHODS.LIST_DIRECTORY) return { success: true, truncated: false,
+                entries: [{ name: 'apps', type: 'directory' }] };
             return { success: false, errorCode: 'FEATURE_UNSUPPORTED', error: 'Unavailable boundary operation' };
         } });
-        const history = { current: { kind: 'none' as const }, entry: () => ({ kind: 'none' as const }), revision: 1 };
+        const commit = { kind: 'commit' as const, commit: { oid: 'a'.repeat(40), subject: 'Add apps', authorName: 'Ada', committedAt: 0 } };
+        const history = { current: commit, entry: () => commit, revision: 1 };
         const screen = await fixture.render(<WorkspaceCodeBrowserView paneScopeId="code-narrow-test" scope={fixture.scope}
             rootLabel="Code" location={{ path: '', kind: 'folder' }} onNavigate={() => {}} onOpenFile={() => {}} history={history}
             presentation="widget" onOpenInCode={() => {}} />);
@@ -246,8 +482,8 @@ describe('Code consumes the qualified browser and real entry-history batch', () 
         const rootPath = '/code-readme-refresh';
         let readme: { success: true; content: string } | { success: false; error: string } = { success: false, error: 'EIO' };
         fixture = await createSessionFilesViewFixture({ rootPath, serverIdentityId: 'srv_code_readme_refresh', rpc: request => {
-            if (request.method === RPC_METHODS.DAEMON_FILESYSTEM_LIST_DIRECTORY) return { ok: true, path: rootPath, truncated: false,
-                entries: [{ name: 'README.md', path: `${rootPath}/README.md`, type: 'file' }] };
+            if (request.method === RPC_METHODS.LIST_DIRECTORY) return { success: true, truncated: false,
+                entries: [{ name: 'README.md', type: 'file' }] };
             if (request.method === 'daemon.filesystem.readFile') return readme;
             return { success: false, errorCode: 'FEATURE_UNSUPPORTED', error: 'Unavailable boundary operation' };
         } });

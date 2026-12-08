@@ -9,6 +9,7 @@ import {
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { SessionServerStartSpawnDraftV1Schema } from '@happier-dev/plugin-sdk/sessions';
 import type { PluginUiSessionPlacementCandidateV1 } from '@happier-dev/plugin-sdk/ui';
+import { readTriageActionExecutionPlacementV1 } from '../../sessions/actionLaunch.js';
 import type {
     TriageActionCheckoutResolutionV1,
     TriageActionExecutionPlacementV1,
@@ -72,12 +73,11 @@ export type TriageNewSessionPlacementSeedV1 = Readonly<{
 export type TriageNewSessionDraftActionContextV1 = Readonly<{
     profileId?: string;
     checkoutIntent: TriageActionCheckoutResolutionV1;
-    candidates?: readonly PluginUiSessionPlacementCandidateV1[];
 }>;
 
 /**
- * Projects the placement owner's candidate unchanged into the public New
- * Session seed grammar.
+ * Projects the placement owner's candidate into the host's saved-project
+ * selector grammar.
  *
  * Both the single-entry and bulk authoring paths reach this one conversion so
  * neither invents a second candidate shape or drops the project identity that
@@ -97,12 +97,11 @@ export function projectTriageSessionPlacementCandidateV1(
     });
 }
 
-/** Choice and saved-project evidence travel separately, including Ask and fixed placement. */
-export function projectTriageActionPlacementCandidatesV1(
+export function projectTriageMatchedPlacementCandidatesV1(
     placement: TriageActionPlacementV1,
 ): readonly PluginUiSessionPlacementCandidateV1[] {
-    return (placement.kind === 'launch' ? [placement.candidate] : placement.candidates)
-        .map(projectTriageSessionPlacementCandidateV1);
+    const matched = placement.kind === 'launch' ? [placement.candidate] : placement.candidates;
+    return matched.map(projectTriageSessionPlacementCandidateV1);
 }
 
 /**
@@ -140,35 +139,19 @@ export function triageNewSessionDraftSeedV1(
     const resolved = placement === undefined
         ? undefined
         : 'checkoutIntent' in placement
-            ? placement.placement.kind === 'pinned'
-                ? {
-                    executionTarget: placement.placement.target,
-                    directory: placement.placement.directory,
-                }
-                : placement.placement.kind === 'launch'
-                    ? {
-                        executionTarget: {
-                            serverId: placement.placement.candidate.serverId,
-                            machineId: placement.placement.candidate.machineId,
-                        },
-                        directory: placement.placement.candidate.rootPath,
-                    }
-                    : undefined
+            ? readTriageActionExecutionPlacementV1(placement.placement) ?? undefined
             : placement;
     const directory = pinnedDirectory || resolved?.directory?.trim();
     const executionTarget = pinnedDirectory ? undefined : resolved?.executionTarget;
     const actionSeed = actionContext
         ?? (placement !== undefined && 'checkoutIntent' in placement ? placement : undefined);
-    const candidates = actionContext?.candidates ?? (actionSeed === undefined || !('placement' in actionSeed)
-        ? undefined
-        : projectTriageActionPlacementCandidatesV1(actionSeed.placement));
     const seed = {
         ...(agentId ? { agentId } : {}),
         ...(actionSeed?.profileId === undefined ? {} : { profileId: actionSeed.profileId }),
         ...(actionSeed === undefined ? {} : { checkoutIntent: actionSeed.checkoutIntent }),
         ...(directory ? { directory } : {}),
+        ...(pinnedDirectory || resolved?.directoryIntent === undefined ? {} : { directoryIntent: resolved.directoryIntent }),
         ...(executionTarget === undefined ? {} : { executionTarget }),
-        ...(candidates === undefined ? {} : { candidates }),
     };
     return Object.keys(seed).length === 0 ? null : Object.freeze(seed);
 }
@@ -215,6 +198,8 @@ export function projectTriageNewSessionDestinationV1(input: Readonly<{
      * prompt — is resolved there, never here.
      */
     profileId?: string;
+    /** Initial source recommendation; an explicit settled choice takes precedence. */
+    permissionMode?: ReturnType<typeof SessionServerStartSpawnDraftV1Schema.parse>['permissionMode'];
     /** Exact selected-PR facts, supplied only for the pull-request mode. */
     reviewWorkspace?: TriageReviewWorkspacePreparationV1;
     /** Saved project identities already admitted by the canonical placement owner. */
@@ -222,37 +207,36 @@ export function projectTriageNewSessionDestinationV1(input: Readonly<{
 }>): TriageNewSessionDestinationV1 {
     const kind = TRIAGE_WORKSPACE_MODE_MATERIALIZATION_V1[input.workspaceMode];
 
-    // Consume the host's current draft before projecting its selected path into
-    // the incumbent Triage materialization grammar. Managed placement has no
-    // explicit path for this flow and must not be guessed by the plugin.
+    // Keep managed scratch as an intent. Only the target Session owner may
+    // allocate its path; repository and review materialization need a checkout.
     const selected = SessionServerStartSpawnDraftV1Schema.safeParse(input.settlement);
-    if (!selected.success || selected.data.directory.kind !== 'path') {
+    if (!selected.success || (selected.data.directory.kind !== 'path' && kind !== 'referenceOnly')) {
         return { status: 'refused', reason: 'draftUnusable' };
     }
     const draft = TriageStartEntrySessionSettledDraftV1Schema.safeParse(selected.data);
     if (!draft.success) return { status: 'refused', reason: 'draftUnusable' };
-    const directory = draft.data.directory.path;
+    const directory = draft.data.directory.kind === 'path' ? draft.data.directory.path : draft.data.directory;
 
     if (kind === 'reviewWorkspace' && input.reviewWorkspace === undefined) {
         return { status: 'refused', reason: 'preparedWorkspaceUnsupported' };
     }
 
-    const materialization = kind === 'reviewWorkspace'
-        ? {
+    let materialization: Extract<TriageStartEntrySessionInputV1['destination'], { kind: 'new' }>['materialization'];
+    if (kind === 'referenceOnly') materialization = { kind, directory };
+    else {
+        if (typeof directory !== 'string') return { status: 'refused', reason: 'draftUnusable' };
+        materialization = kind === 'reviewWorkspace' ? {
             kind,
             request: {
-                ...input.reviewWorkspace!,
-                workflowSubject: 'pullRequest' as const,
-                workspace: selectedWorkspaceScope({
-                    executionTarget: draft.data.executionTarget,
-                    directory,
-                }, input.placementCandidates ?? []),
+                ...input.reviewWorkspace!, workflowSubject: 'pullRequest',
+                workspace: selectedWorkspaceScope({ executionTarget: draft.data.executionTarget, directory }, input.placementCandidates ?? []),
             },
-        }
-        : { kind, directory };
+        } : { kind, directory };
+    }
 
     const { directory: _directory, ...settledSpawn } = draft.data;
     const spawn = {
+        ...(input.permissionMode === undefined ? {} : { permissionMode: input.permissionMode }),
         ...settledSpawn,
         ...(settledSpawn.profileId === undefined && input.profileId !== undefined
             ? { profileId: input.profileId }

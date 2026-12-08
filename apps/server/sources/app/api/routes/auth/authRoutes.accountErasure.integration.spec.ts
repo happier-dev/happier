@@ -14,6 +14,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 
 import { authRoutes } from "./authRoutes";
+import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 
 /**
  * Erasure cases that involve encrypted access seal real envelopes to a real
@@ -37,6 +38,8 @@ async function createE2eeAccount() {
 
 function sealFor(recipientPublicKey: Uint8Array, dataKey: Uint8Array): Uint8Array {
     return sealEncryptedDataKeyEnvelopeV1({
+        purpose: 'session',
+        suite: 'legacy',
         dataKey,
         recipientPublicKey,
         randomBytes: (length) => tweetnacl.randomBytes(length),
@@ -68,10 +71,9 @@ describe("authRoutes (Account erasure) (integration)", () => {
     afterEach(async () => {
         harness.resetEnv();
         await harness.resetDbTables([
-            () => db.sessionShareAccessLog.deleteMany(),
             () => db.publicShareAccessLog.deleteMany(),
             () => db.sessionDataKeyEnvelope.deleteMany(),
-            () => db.sessionShare.deleteMany(),
+            () => db.sessionGrant.deleteMany({ where: { principalKind: 'account' } }),
             () => db.publicSessionShare.deleteMany(),
             () => db.session.deleteMany(),
             () => db.teamMembership.deleteMany(),
@@ -82,6 +84,26 @@ describe("authRoutes (Account erasure) (integration)", () => {
     });
 
     afterAll(async () => await harness.close());
+
+    it("confirms erasure of a fresh Account with no Teams or Machines", async () => {
+        const account = await createE2eeAccount();
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+        const app = createTestApp();
+        try {
+            const response = await app.inject({
+                method: "POST",
+                url: "/v1/auth/account/delete",
+                headers: { authorization: `Bearer ${token}` },
+                payload: { confirmation: "DELETE" },
+            });
+            expect({ status: response.statusCode, body: response.json() }).toEqual({
+                status: 200, body: { status: "deleted" },
+            });
+            expect(await db.account.findUnique({ where: { id: account.id } })).toBeNull();
+        } finally {
+            await app.close();
+        }
+    });
 
     it("preserves grants authored on surviving Sessions while erasing recipient grants and owned Sessions", async () => {
         const { deleteAccountForErasure } = await import("@/app/plugins/data/accountDataErase");
@@ -101,21 +123,19 @@ describe("authRoutes (Account erasure) (integration)", () => {
             { sessionId: surviving.id, recipientAccountId: author.id, encryptedDataKey: Buffer.from(sealFor(author.contentPublicKey, survivingDataKey)) },
             { sessionId: owned.id, recipientAccountId: recipient.id, encryptedDataKey: Buffer.from(sealFor(recipient.contentPublicKey, tweetnacl.randomBytes(32))) },
         ] });
-        const authored = await db.sessionShare.create({ data: {
-            sessionId: surviving.id, sharedByUserId: author.id, sharedWithUserId: recipient.id,
+        const authored = await db.sessionGrant.create({ data: { principalKind: 'account',
+            sessionId: surviving.id, createdByAccountId: author.id, accountId: recipient.id,
             accessLevel: "edit", canApprovePermissions: true,
         } });
-        await db.sessionShare.create({ data: {
-            sessionId: surviving.id, sharedByUserId: owner.id, sharedWithUserId: author.id, accessLevel: "admin",
+        await db.sessionGrant.create({ data: { principalKind: 'account',
+            sessionId: surviving.id, createdByAccountId: owner.id, accountId: author.id, accessLevel: "admin",
         } });
         const team = await db.team.create({ data: { name: "Erased Session recipients" } });
         await db.teamMembership.createMany({ data: [
             { teamId: team.id, accountId: recipient.id, role: "owner" },
             { teamId: team.id, accountId: author.id, role: "member" },
         ] });
-        await db.sessionTeamGrant.create({ data: { sessionId: owned.id, teamId: team.id, accessLevel: "view", effectiveAt: new Date() } });
-        const retainedLog = await db.sessionShareAccessLog.create({ data: { sessionShareId: authored.id, userId: recipient.id } });
-        await db.sessionShareAccessLog.create({ data: { sessionShareId: authored.id, userId: author.id } });
+        await db.sessionGrant.create({ data: { principalKind: 'team', sessionId: owned.id, teamId: team.id, accessLevel: "view", effectiveAt: new Date() } });
         const publicShare = await db.publicSessionShare.create({ data: {
             sessionId: surviving.id, createdByUserId: owner.id, tokenHash: new Uint8Array(32),
         } });
@@ -154,8 +174,8 @@ describe("authRoutes (Account erasure) (integration)", () => {
         } });
 
         await expect(deleteAccountForErasure({ accountId: author.id })).resolves.toEqual({ status: "deleted" });
-        await expect.soft(db.sessionShare.findUnique({ where: { id: authored.id } })).resolves.toMatchObject({
-            sharedByUserId: owner.id, sharedWithUserId: recipient.id, accessLevel: "edit",
+        await expect.soft(db.sessionGrant.findUnique({ where: { principalKind: 'account', id: authored.id } })).resolves.toMatchObject({
+            createdByAccountId: owner.id, accountId: recipient.id, accessLevel: "edit",
             canApprovePermissions: true, createdAt: authored.createdAt,
         });
         const preservedEnvelope = await db.sessionDataKeyEnvelope.findUnique({
@@ -165,7 +185,7 @@ describe("authRoutes (Account erasure) (integration)", () => {
         expect.soft(preservedEnvelope && Uint8Array.from(preservedEnvelope.encryptedDataKey)).toEqual(Uint8Array.from(recipientEnvelope));
         await expect.soft(db.sessionDataKeyEnvelope.count({ where: { recipientAccountId: author.id } })).resolves.toBe(0);
         await expect.soft(db.sessionDataKeyEnvelope.count({ where: { sessionId: owned.id } })).resolves.toBe(0);
-        await expect(db.sessionShare.count({ where: { sharedWithUserId: author.id } })).resolves.toBe(0);
+        await expect(db.sessionGrant.count({ where: { principalKind: 'account', accountId: author.id } })).resolves.toBe(0);
         await expect(db.session.findUnique({ where: { id: owned.id } })).resolves.toBeNull();
         await expect(db.account.findUnique({ where: { id: author.id } })).resolves.toBeNull();
         await expect(db.discussion.findUnique({ where: { id: retainedDiscussion.id } })).resolves.toMatchObject({
@@ -180,7 +200,6 @@ describe("authRoutes (Account erasure) (integration)", () => {
         await expect(db.discussionReadState.count({
             where: { discussionId: retainedDiscussion.id, accountId: author.id },
         })).resolves.toBe(0);
-        await expect.soft(db.sessionShareAccessLog.findMany({ select: { id: true } })).resolves.toEqual([{ id: retainedLog.id }]);
         await expect(db.publicShareAccessLog.findMany({ select: { id: true } })).resolves.toEqual([{ id: retainedPublicLog.id }]);
         await expect(db.accountChange.findFirst({ where: { accountId: recipient.id, kind: "session", entityId: owned.id } })).resolves.toMatchObject({
             hint: { v: 1, lifecycle: "deleted" },
@@ -201,14 +220,14 @@ describe("authRoutes (Account erasure) (integration)", () => {
             accountId: owner.id, responsibleAccountId: assignee.id, tag: "assigned", metadata: "{}",
             encryptionMode: "plain", currentStorageState: "hosted",
         } });
-        await db.sessionTeamGrant.create({ data: { sessionId: session.id, teamId: team.id, accessLevel: "view", effectiveAt: new Date() } });
+        await db.sessionGrant.create({ data: { principalKind: 'team', sessionId: session.id, teamId: team.id, accessLevel: "view", effectiveAt: new Date() } });
 
         await expect(deleteAccountForErasure({ accountId: assignee.id })).resolves.toEqual({ status: "deleted" });
         await expect(db.session.findUnique({ where: { id: session.id } })).resolves.toMatchObject({ responsibleAccountId: null });
         await expect(db.accountChange.findFirst({ where: { accountId: owner.id, kind: "session", entityId: session.id } })).resolves.toMatchObject({
             hint: { responsibleAccountId: null },
         });
-        await expect(db.sessionTeamGrant.count({ where: { sessionId: session.id } })).resolves.toBe(1);
+        await expect(db.sessionGrant.count({ where: { principalKind: 'team', sessionId: session.id } })).resolves.toBe(1);
     });
 
     it("requires present-user authority and exact confirmation, then deletes only that Account", async () => {
@@ -219,8 +238,8 @@ describe("authRoutes (Account erasure) (integration)", () => {
             data: { id: "account-erasure-machine", accountId: account.id, metadata: "fixture" },
         });
         const [signedToken, pat] = await Promise.all([
-            auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" }),
-            auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(), label: "Automation cannot erase Accounts" }),
+            auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" }),
+            auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(account.id, "Automation cannot erase Accounts") }),
         ]);
         const app = createTestApp();
         await app.ready();

@@ -1,11 +1,33 @@
-import { describe, expect, it } from 'vitest';
-import { projectUsageWorkIntervals, summarizeUsageRunLengthObservations, type UsageWorkIntervalFact } from './usageWorkIntervals.js';
+import { describe, expect, it, vi } from 'vitest';
+import { projectUsageWorkIntervals, summarizeUsageConcurrency, summarizeUsageRunLengthObservations, type UsageWorkIntervalFact } from './usageWorkIntervals.js';
 
 const at = (value: string) => Date.parse(value);
 const period = { startMs: at('2026-07-01T22:00:00Z'), endMs: at('2026-07-02T22:00:00Z') };
 const busy = (workId: string, start: string, end: string | null, machineId = 'a'): UsageWorkIntervalFact => ({
     workId, machineId, agentId: 'agent', evidenceId: workId, kind: 'busy',
     startMs: at(start), endMs: end === null ? null : at(end),
+});
+
+it('sweeps concurrency without allocating an entry pair for every boundary', () => {
+    const spans = Array.from({ length: 1_000 }, (_, index) => ({ startMs: index, endMs: index + 2 }));
+    let entryPairs = 0;
+    const entries = Map.prototype.entries;
+    // Allocation measurement only: keep the native iterator and every value.
+    const observed = vi.spyOn(Map.prototype, 'entries').mockImplementation(function (this: Map<unknown, unknown>) {
+        const iterator = entries.call(this);
+        const next = iterator.next.bind(iterator);
+        iterator.next = () => {
+            const step = next();
+            if (!step.done) entryPairs++;
+            return step;
+        };
+        return iterator;
+    });
+    let result: ReturnType<typeof summarizeUsageConcurrency>;
+    try { result = summarizeUsageConcurrency(spans); }
+    finally { observed.mockRestore(); }
+    expect(result).toEqual({ maxParallel: 2, parallelBusyMs: 999, peakAtMs: 1 });
+    expect(entryPairs, 'sorting instants needs no copied key/value pairs').toBe(0);
 });
 
 describe('anonymous run-length observations', () => {
@@ -39,6 +61,45 @@ describe('anonymous run-length observations', () => {
 });
 
 describe('projectUsageWorkIntervals', () => {
+    it('reuses immutable facts across equal option wrappers and alternating period views, then responds to changed facts', () => {
+        let factPasses = 0;
+        const observed = busy('one', '2026-07-02T08:00:00Z', '2026-07-02T10:00:00Z');
+        const facts = [{ ...observed, get evidenceId() { factPasses += 1; return observed.evidenceId; } }];
+        const activityAtMs = [at('2026-07-02T08:30:00Z')];
+        // These two admitted views own their periods; fresh option wrappers do
+        // not give the source facts ownership of every historical range.
+        const fullPeriod = { ...period };
+        const todayPeriod = { startMs: at('2026-07-02T00:00:00Z'), endMs: period.endMs };
+        const full = () => projectUsageWorkIntervals({ period: fullPeriod, timeZoneOffsetMinutes: 120,
+            facts, activityAtMs, nightHours: { startHour: 8, endHour: 10 } });
+        const today = () => projectUsageWorkIntervals({ period: todayPeriod,
+            timeZoneOffsetMinutes: 120, facts });
+        const firstFull = full();
+        const firstToday = today();
+        expect(factPasses).toBe(2);
+        for (let repeat = 0; repeat < 3; repeat += 1) {
+            expect(full()).toBe(firstFull);
+            expect(today()).toBe(firstToday);
+        }
+        expect(factPasses).toBe(2);
+        const changed = projectUsageWorkIntervals({ period: { ...period }, timeZoneOffsetMinutes: 120,
+            facts: [{ ...facts[0]!, endMs: at('2026-07-02T09:00:00Z') }], activityAtMs,
+            nightHours: { startHour: 8, endHour: 10 } });
+        expect(changed.agentTimeMs).toBe(3_600_000);
+        expect(firstFull.agentTimeMs).toBe(7_200_000);
+        expect(full()).toBe(firstFull);
+        expect(factPasses).toBe(3); // Constructing the changed witness reads the original once.
+        expect(firstFull.night?.activityCount).toBe(0);
+        expect(projectUsageWorkIntervals({ period: { ...period }, timeZoneOffsetMinutes: 120, facts, activityAtMs,
+            nightHours: { startHour: 10, endHour: 12 } }).night?.activityCount).toBe(1);
+        expect(projectUsageWorkIntervals({ period: { ...period }, timeZoneOffsetMinutes: 0, facts, activityAtMs,
+            nightHours: { startHour: 8, endHour: 10 } }).night?.activityCount).toBe(1);
+        expect(projectUsageWorkIntervals({ period: { ...period }, timeZoneOffsetMinutes: 120, facts,
+            activityAtMs: [...activityAtMs], nightHours: { startHour: 8, endHour: 10 } })).not.toBe(firstFull);
+        expect(full()).toBe(firstFull);
+        expect(today()).toBe(firstToday);
+    });
+
     it('clips spanning work to the range and distinguishes agent sum from parallel elapsed union', () => {
         const result = projectUsageWorkIntervals({ period, timeZoneOffsetMinutes: 120, facts: [
             busy('one', '2026-07-01T21:00:00Z', '2026-07-02T00:00:00Z'),

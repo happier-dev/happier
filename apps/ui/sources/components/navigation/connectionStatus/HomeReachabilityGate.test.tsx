@@ -68,7 +68,7 @@ describe('HomeReachabilityGate', () => {
         const { useSettlingHomeServerId } = await import('./HomeReachabilityGate');
         const hook = await renderHook(useSettlingHomeServerId);
         const failed = buildOrdinarySessionListHomeState({ serverId: appliedHomeId, requestedQueryKey: 'ordinary', sessionIds: [],
-            observation: { phase: 'error', lastSuccessAt: null }, online: true,
+            observation: { phase: 'error', lastSuccessAt: null, failure: { reason: 'network', code: null } }, online: true,
             lifecycle: { serverId: appliedHomeId, hasFetchedSnapshot: false, fetchInFlight: false, fetchMoreInFlight: false,
                 frontier: { nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false } },
         });
@@ -120,6 +120,22 @@ describe('HomeReachabilityGate', () => {
 
         expect(screen.findAllByType('SkeletonRows' as never)).toHaveLength(0);
         expect(screen.findAllByTestId('home-unreachable-retry').length).toBeGreaterThan(0);
+    });
+
+    // WAVE-ACCEPT-1117C (UI refinements ruling): a column states an unreachable Home in one quiet state line, its Retry
+    // beside the sentence, never the bordered freshness strip.
+    it('draws the line as one quiet state line beside a list that keeps its own rows', async () => {
+        setHealth('server_unreachable');
+        const { HomeReachabilityGate } = await import('./HomeReachabilityGate');
+        const { SurfaceFreshnessLine } = await import('@/components/ui/surfaces/SurfaceFreshnessLine');
+        const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+        const screen = await renderScreen(<HomeReachabilityGate variant="line">{null}</HomeReachabilityGate>);
+
+        expect(screen.findAllByType(SurfaceFreshnessLine as never)).toHaveLength(0);
+        expect(screen.findAllByType(SurfaceStateCard as never).map((node) => node.props.size)).toEqual(['line']);
+        expect(screen.findAllByTestId('home-unreachable-retry').length).toBeGreaterThan(0);
+        await act(async () => { storage.setState({ endpointStatus: 'online', socketStatus: 'connected' }); });
+        expect(screen.findAllByType(SurfaceStateCard as never)).toHaveLength(0);
     });
 
     it('does not report the active Home for a list scoped only to another Home', async () => {

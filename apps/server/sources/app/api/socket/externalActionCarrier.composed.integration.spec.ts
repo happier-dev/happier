@@ -1,3 +1,5 @@
+import { SessionSpawnNewApiInputSchema } from '@happier-dev/protocol/actions/specs/session/lifecycle';
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { Buffer } from "node:buffer";
 import { randomUUID } from "node:crypto";
 
@@ -5,7 +7,12 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { io as ioClient } from "socket.io-client";
 import { Server } from "socket.io";
 import nacl from 'tweetnacl';
-import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol';
+import {
+    API_TOKEN_FULL_GRANT_V1,
+    MACHINE_PLAIN_DATA_KEY_MARKER,
+    encodePlainMachineStoredContent,
+} from '@happier-dev/protocol';
+import { decodeBase64 } from 'privacy-kit';
 
 const protocolSerializerSpy = vi.hoisted(() => vi.fn());
 const protocolPrepareSpy = vi.hoisted(() => vi.fn());
@@ -45,7 +52,11 @@ import {
     EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
     EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
     EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
+    ExternalActionExecutionAuthorizationV1Schema,
+    bindExternalActionExecutionAuthorizationHttpPathV1,
+    createExternalActionDaemonDispatchResponseV1,
 } from "@happier-dev/protocol/actions";
+import { RPC_METHODS } from "@happier-dev/protocol/rpc/methods";
 import {
     SOCKET_RPC_EVENTS,
     type SocketRpcRequestPayload,
@@ -53,15 +64,21 @@ import {
 
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { db } from "@/storage/db";
+import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { captureSqliteTransactionModes } from '@/testkit/observeSqliteRequests';
 import { auth } from '@/app/auth/auth';
+import { resolveExternalActionExecutionMachineAdmissionInTx } from '@/app/auth/externalActionExecutionAuthorization';
+import { setMachineAccessGrantInTx } from '@/app/machines/machineAccess';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { reconcileExternalActionTarget } from '../../../../../cli/src/daemon/externalActions/reconcileExternalActionTarget';
 
 import { createExternalActionDaemonDispatcher } from "./externalActionDispatcher";
 import { DEFAULT_SOCKET_MAX_HTTP_BUFFER_SIZE } from "../socket";
+import { registerSocketRpcHandlers } from "./rpc/registerSocketRpcHandlers";
 import { buildRpcMethodRoom } from "./rpc/rpcMethodRoom";
 import { registerExternalActionRoutes } from "../routes/actions/registerExternalActionRoutes";
+import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 
 const machineId = "machine-external-action-carrier";
 const expectedHttpBodyLimitBytes = 33_554_432;
@@ -71,7 +88,7 @@ const expectedResponseCarrierLimitBytes = 25_000_000;
 type RelayedRequestSummary = Readonly<{
     actionId: string;
     socketPayloadBytes: number;
-    inputBlobBytes: number | null;
+    inputTextBytes: number | null;
     inputHasMultibyteCharacter: boolean;
 }>;
 
@@ -95,14 +112,23 @@ function waitForConnection(socket: ReturnType<typeof ioClient>): Promise<void> {
     });
 }
 
+// Spawn admission has consumed the canonical public operands since 6324db8cb34a.
+function sessionSpawnInput(text: string) {
+    return SessionSpawnNewApiInputSchema.parse({
+        directory: { kind: 'path', path: '/workspace' },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'native.agent', localId: 'agent' } },
+        initialInput: { text },
+    });
+}
+
 function externalActionJsonPayloadWithByteLength(byteLength: number): string {
-    const prefix = '{"v":1,"requestId":"carrier-boundary","target":{"kind":"machine","machineId":"machine-external-action-carrier"},"input":{"blob":"';
-    const suffix = '"}}';
-    const multibyteCharacter = "é";
-    const paddingLength = byteLength - Buffer.byteLength(prefix + multibyteCharacter + suffix, "utf8");
+    const envelope = { v: 1, requestId: 'carrier-boundary', target: { kind: 'machine', machineId },
+        input: sessionSpawnInput('é') };
+    const paddingLength = byteLength - Buffer.byteLength(JSON.stringify(envelope), 'utf8');
     if (paddingLength < 0) throw new Error("Requested payload is too small");
 
-    const payload = prefix + "x".repeat(paddingLength) + multibyteCharacter + suffix;
+    envelope.input = sessionSpawnInput('x'.repeat(paddingLength) + 'é');
+    const payload = JSON.stringify(envelope);
     if (Buffer.byteLength(payload, "utf8") !== byteLength) {
         throw new Error("External Action payload did not reach the requested byte length");
     }
@@ -133,22 +159,15 @@ function summarizeRelayedRequest(rawRequest: unknown): Readonly<{
     if (dispatch.envelope.v !== 1) {
         throw new TypeError("Expected the V1 carrier branch");
     }
-    const input = dispatch.envelope.input;
-    const blob = (
-        typeof input === "object"
-        && input !== null
-        && !Array.isArray(input)
-        && typeof (input as Record<string, unknown>).blob === "string"
-    )
-        ? (input as Record<string, unknown>).blob as string
-        : null;
+    const input = SessionSpawnNewApiInputSchema.parse(dispatch.envelope.input);
+    const text = input.initialInput?.text;
 
     return {
         summary: {
             actionId: dispatch.actionId,
             socketPayloadBytes: Buffer.byteLength(JSON.stringify(request), "utf8"),
-            inputBlobBytes: blob === null ? null : Buffer.byteLength(blob, "utf8"),
-            inputHasMultibyteCharacter: blob?.includes("é") ?? false,
+            inputTextBytes: text === undefined ? null : Buffer.byteLength(text, "utf8"),
+            inputHasMultibyteCharacter: text?.includes("é") ?? false,
         },
         dispatch,
     };
@@ -169,11 +188,206 @@ describe("external Action server-to-daemon request carrier", () => {
         await db.accessKey.deleteMany();
         await db.session.deleteMany();
         await db.machine.deleteMany();
+        await db.teamMembership.deleteMany();
+        await db.team.deleteMany();
         await db.account.deleteMany();
     });
 
     afterAll(async () => {
         await harness.close();
+    });
+
+    it.each([
+        { description: 'retains a shared Machine Resource watch for the signed Account', ownerUseWatch: false },
+        { description: 'updates the mounted request count for a Use watch on an owned Machine', ownerUseWatch: true },
+    ])('$description and refuses another Account holding the same packet', async ({ ownerUseWatch }) => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const requester = ownerUseWatch ? owner : await db.account.create({ data: { encryptionMode: 'plain' } });
+        const other = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const installationId = randomUUID();
+        await db.machine.create({ data: {
+            id: machineId, accountId: owner.id, installationId, installationPublicKey: nacl.sign.keyPair().publicKey,
+            metadata: encodePlainMachineStoredContent({ host: 'services', platform: 'linux', happyCliVersion: 'test',
+                homeDir: '/home/services', happyHomeDir: '/home/services/.happier' }),
+            dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+            active: true, operationProtocolCapabilitiesRevision: 1,
+            operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
+        } });
+        if (!ownerUseWatch) {
+            const team = await db.team.create({ data: { name: 'Service observers' } });
+            await db.teamMembership.createMany({ data: [owner.id, requester.id].map(accountId => ({
+                teamId: team.id, accountId, role: 'member',
+            })) });
+            const grant = await inTx(tx => setMachineAccessGrantInTx(tx, {
+                actorAccountId: owner.id, machineId, principal: { kind: 'team', teamId: team.id }, level: 'view',
+            }));
+            expect(grant).toMatchObject({ kind: 'saved', readiness: 'ready' });
+        }
+        const actionId = 'machines.services.list';
+        const serverId = await getOrCreateServerIdentityId();
+        const actionInput = { serverId, machineId };
+        const request = { v: 1, machineId, envelope: { v: 1, requestId: 'services-watch', target: { kind: 'machine', machineId },
+            input: actionInput, resourceContinuation: { method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN,
+                params: { machineId, subscriptionId: 'services', resource: { hostRead: actionId, input: actionInput } } } } };
+        const app = createAuthenticatedTestApp({ authentication: 'real' });
+        const io = new Server(app.server, { path: '/v1/updates', transports: ['websocket'] });
+        let retainedRequests = 5;
+        let mountedRequests = retainedRequests;
+        const forwardRpc = vi.fn(async ({ targetUserId, callParams, cancellation, continuationReturn }) => {
+            expect(targetUserId).toBe(owner.id);
+            const received = ExternalActionDaemonDispatchRequestSchema.parse(callParams);
+            expect(received.principal.accountId).toBe(requester.id);
+            expect(received.executionAuthorization?.binding.installationId).toBe(installationId);
+            expect(received.executionAuthorization?.binding.admittedMachineRole).toBe('use');
+            if (ownerUseWatch) {
+                expect(continuationReturn).toBeDefined();
+                const daemonSocketId = 'collector-daemon';
+                cancellation.onTargetSelected({ id: daemonSocketId });
+                io.to(continuationReturn.socketId).emit(SOCKET_RPC_EVENTS.CONTINUATION, {
+                    requestId: continuationReturn.requestId, senderSocketId: daemonSocketId,
+                    notification: true, params: { count: retainedRequests },
+                });
+            }
+            const prepared = prepareExternalActionResponseEnvelopeV1({ v: 1, actionId, requestId: received.envelope.requestId,
+                execution: { ok: true, result: { ok: true, subscriptionId: 'services', digest: `sha256:${'a'.repeat(64)}` } } });
+            return { ok: true as const, result: createExternalActionDaemonDispatchResponseV1(prepared) };
+        });
+        const dispatch = createExternalActionDaemonDispatcher({ io, forwardRpc });
+        registerExternalActionRoutes(app, { dispatch });
+        io.use(async (socket, next) => {
+            const credential = await auth.verifyToken(socket.handshake.auth.token);
+            if (!credential) return next(new Error('No Account'));
+            Object.assign(socket.data, { userId: credential.userId, clientType: 'user-scoped',
+                authTokenKind: credential.authTokenKind, authAuthority: credential.authority, tokenEpoch: credential.tokenEpoch });
+            registerSocketRpcHandlers({ userId: credential.userId, io, socket, forwardExternalActionToMachine: dispatch });
+            next();
+        });
+        const sockets: ReturnType<typeof ioClient>[] = [];
+        try {
+            const token = await auth.createToken(requester.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+            const otherToken = await auth.createToken(other.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+            const minted = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                headers: { authorization: `Bearer ${token}` }, payload: request });
+            expect(minted.statusCode, minted.body).toBe(200);
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
+            // Collector reads sign Use even when the same Account owns the hosting Machine.
+            const executionAuthorization = ownerUseWatch
+                ? await auth.mintExternalActionExecutionAuthorization({ ...authorization.binding, admittedMachineRole: 'use' })
+                : authorization;
+            const endpoint = await app.listen({ host: '127.0.0.1', port: 0 });
+            for (const bearer of [token, otherToken]) {
+                const socket = ioClient(endpoint, { path: '/v1/updates', transports: ['websocket'], auth: { token: bearer } });
+                sockets.push(socket);
+                await waitForConnection(socket);
+            }
+            const packet = { method: `${machineId}:${RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW}`,
+                requestId: 'parked-resource', continuation: true, timeoutMs: null, params: { ...request, executionAuthorization } };
+            sockets[0]!.on(SOCKET_RPC_EVENTS.CONTINUATION, frame => {
+                if (frame.requestId === packet.requestId && frame.notification) mountedRequests = frame.params.count;
+            });
+            retainedRequests += 1;
+            const { result: acknowledgement, readSnapshots, writeTransactions } = await captureSqliteTransactionModes('Machine',
+                () => sockets[0]!.timeout(5_000).emitWithAck(SOCKET_RPC_EVENTS.CALL, packet));
+            if (ownerUseWatch) expect({ mountedRequests, retainedRequests }, JSON.stringify(acknowledgement))
+                .toEqual({ mountedRequests: 6, retainedRequests: 6 });
+            expect(acknowledgement).toMatchObject({ ok: true });
+            await expect(sockets[1]!.timeout(5_000).emitWithAck(SOCKET_RPC_EVENTS.CALL, packet)).resolves
+                .toMatchObject({ ok: false, errorCode: 'RPC_FORBIDDEN' });
+            await db.account.update({ where: { id: requester.id }, data: { tokenEpoch: { increment: 1 } } });
+            await expect(sockets[0]!.timeout(5_000).emitWithAck(SOCKET_RPC_EVENTS.CALL, packet)).resolves
+                .toMatchObject({ ok: false, errorCode: 'RPC_FORBIDDEN' });
+            expect(forwardRpc).toHaveBeenCalledTimes(1);
+            expect({ readSnapshots, writeTransactions }).toEqual({ readSnapshots: 1, writeTransactions: 0 });
+        } finally {
+            sockets.forEach(socket => socket.disconnect());
+            await io.close();
+            await app.close();
+        }
+    });
+
+    it('relays a present-user approval decision to a Team-granted Machine through production placement', async () => {
+        const owner = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+        const reader = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+        const team = await db.team.create({ data: { name: 'Approval reviewers' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: reader.id, role: 'member' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'member' } });
+        const installationId = randomUUID();
+        const installation = nacl.sign.keyPair();
+        await db.machine.create({ data: {
+            id: machineId,
+            accountId: owner.id,
+            installationId,
+            installationPublicKey: installation.publicKey,
+            metadata: encodePlainMachineStoredContent({ host: 'approval-owner', platform: 'linux', happyCliVersion: 'test',
+                homeDir: '/home/approval-owner', happyHomeDir: '/home/approval-owner/.happier' }),
+            dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+            active: true,
+            operationProtocolCapabilitiesRevision: 1,
+            operationProtocolCapabilities: {
+                externalActionExecutionAuthorization: { protocolVersions: [1] },
+            },
+        } });
+        await inTx(tx => setMachineAccessGrantInTx(tx, {
+            actorAccountId: owner.id,
+            machineId,
+            principal: { kind: 'team', teamId: team.id },
+            level: 'view',
+        }));
+        const admission = await resolveExternalActionExecutionMachineAdmissionInTx(db, {
+            actorAccountId: reader.id,
+            machineId,
+            actionId: 'approval.request.decide',
+        });
+        expect(admission, JSON.stringify(admission)).toMatchObject({
+            kind: 'admitted', custodianAccountId: owner.id, installationId,
+        });
+
+        const token = await auth.createToken(reader.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+        const serverIdentityId = await getOrCreateServerIdentityId();
+        const envelope = {
+            v: 1 as const,
+            requestId: 'team-granted-approval-replay',
+            target: { kind: 'machine' as const, machineId },
+            input: { artifactId: 'deferred-layout-approval', decision: 'approve' as const, serverIdentityId },
+        };
+        const app = createAuthenticatedTestApp({ authentication: 'real' });
+        const io = new Server(app.server, { path: '/v1/updates', transports: ['websocket'] });
+        let received = 0;
+        const forwardRpc = vi.fn(async ({ callParams, targetUserId }) => {
+            received += 1;
+            expect(targetUserId).toBe(owner.id);
+            const dispatch = ExternalActionDaemonDispatchRequestSchema.parse(callParams);
+            const prepared = prepareExternalActionResponseEnvelopeV1({
+                v: 1,
+                actionId: dispatch.actionId,
+                requestId: dispatch.envelope.requestId,
+                execution: { ok: true, result: { status: 'approved' } },
+            });
+            return { ok: true as const, result: createExternalActionDaemonDispatchResponseV1(prepared) };
+        });
+        registerExternalActionRoutes(app, { dispatch: createExternalActionDaemonDispatcher({ io, forwardRpc }) });
+        try {
+            const headers = { authorization: `Bearer ${token}` };
+            const issued = await app.inject({
+                method: 'POST',
+                url: bindExternalActionExecutionAuthorizationHttpPathV1('approval.request.decide'),
+                headers,
+                payload: { v: 1, machineId, envelope },
+            });
+            expect(issued.statusCode, issued.body).toBe(200);
+            const executionAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse(issued.json());
+            const relayed = await app.inject({
+                method: 'POST',
+                url: '/v1/actions/approval.request.decide',
+                headers,
+                payload: { v: 1, machineId, envelope, executionAuthorization },
+            });
+            expect(relayed.statusCode, relayed.body).toBe(200);
+            expect(received).toBe(1);
+        } finally {
+            await io.close();
+            await app.close();
+        }
     });
 
     it.each(['account', 'terminal'] as const)('relays opaque Machine-targeted Session input for an original %s credential and checks the resolved Session', async (kind) => {
@@ -191,7 +405,7 @@ describe("external Action server-to-daemon request carrier", () => {
         const foreign = await db.session.create({ data: { accountId: other.id, tag: `qa7-foreign-${kind}`, metadata: 'opaque' } });
         const unbound = await db.session.create({ data: { accountId: account.id, tag: `qa7-unbound-${kind}`, metadata: 'opaque' } });
         await db.accessKey.create({ data: { accountId: account.id, machineId, sessionId: session.id, data: 'opaque' } });
-        const token = await auth.createToken(account.id, undefined, { kind,
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind,
             authority: kind === 'account' ? 'present_user' : 'account_automation' });
         const homeId = await getOrCreateServerIdentityId();
         const app = createAuthenticatedTestApp({ authentication: 'real' });
@@ -223,15 +437,16 @@ describe("external Action server-to-daemon request carrier", () => {
             const request = ExternalActionDaemonDispatchRequestSchema.parse(raw.params);
             if (request.envelope.v !== 2 || !request.envelope.requestId || !request.executionAuthorization) throw new Error('Expected protected dispatch');
             const binding = bindingFor(request.envelope.requestId);
-            const opened = openExternalActionRequestV2({ envelope: request.envelope, binding, material });
+            const opened = openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: request.envelope, binding, material });
             const parsed = getActionSpec('session.message.send').inputSchema.parse(opened?.input);
             const reconciled = reconcileExternalActionTarget({ actionId: 'session.message.send', rawInput: parsed,
                 target: request.envelope.target, currentMachineId: machineId });
             if (reconciled.kind !== 'ready' || reconciled.target?.kind !== 'session') throw new Error('Session target was not reconciled');
             const target = reconciled.target;
             const path = bindExternalActionExecutionAuthorizationVerifyHttpPathV1(request.actionId);
-            const body = { v: 1 };
             const authorized = request.executionAuthorization;
+            // Mirror the signed currentness producer (06c73e2df3b0).
+            const body = { v: 1, admittedMachineRole: authorized.binding.admittedMachineRole };
             const verified = await app.inject({ method: 'POST', url: path, payload: body, headers: {
                 [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorized.token,
                 [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: request.actionId,
@@ -249,8 +464,8 @@ describe("external Action server-to-daemon request carrier", () => {
         });
         const relay = async (sessionId: string, requestId: string) => {
             const binding = bindingFor(requestId);
-            const envelope = sealExternalActionRequestV2({ binding, material, randomBytes: length => new Uint8Array(length).fill(4), input: {
-                sessionId, message: 'Reply without tools', localId: requestId, permissionModeOverride: 'read_only', wait: false,
+            const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material, randomBytes: length => new Uint8Array(length).fill(4), input: {
+                sessionId, message: 'Reply without tools', localId: requestId, permissionModeOverride: 'read_only', reply: 'none',
             } });
             const response = await app.inject({ method: 'POST', url: '/v1/actions/session.message.send',
                 headers: { authorization: `Bearer ${token}`, 'x-happier-authority-ceiling': 'account_automation' }, payload: envelope });
@@ -317,7 +532,7 @@ describe("external Action server-to-daemon request carrier", () => {
         });
 
         const credential = await auth.createApiToken({ accountId: account.id, tokenId: randomUUID(),
-            label: 'Carrier boundary', grant: API_TOKEN_FULL_GRANT_V1 });
+            label: await preparePlainAccountApiTokenLabel(account.id, 'Carrier boundary'), grant: API_TOKEN_FULL_GRANT_V1 });
         const requestHeaders = { authorization: `Bearer ${credential.token}`, 'content-type': 'application/json' };
         const app = createAuthenticatedTestApp({ authentication: 'real' });
         const io = new Server(app.server, {
@@ -367,7 +582,7 @@ describe("external Action server-to-daemon request carrier", () => {
             const dispatch = ExternalActionDaemonDispatchRequestSchema.parse((request as SocketRpcRequestPayload).params);
             if (dispatch.envelope.v === 2) {
                 privateRequestBytes = Buffer.byteLength(JSON.stringify(request), 'utf8');
-                const opened = openExternalActionRequestV2({ envelope: dispatch.envelope, binding: privateBinding, material });
+                const opened = openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: dispatch.envelope, binding: privateBinding, material });
                 expect(opened).not.toBeNull();
                 const prepared = prepareExternalActionResponseV2({ binding: privateBinding, request: dispatch.envelope,
                     executedMachineId: machineId, execution: { ok: true, result: responseResult }, material,
@@ -415,7 +630,7 @@ describe("external Action server-to-daemon request carrier", () => {
             expect(relayedRequests).toEqual([{
                 actionId: "session.spawn_new",
                 socketPayloadBytes: expect.any(Number),
-                inputBlobBytes: expect.any(Number),
+                inputTextBytes: expect.any(Number),
                 inputHasMultibyteCharacter: true,
             }]);
             expect(relayedRequests[0]?.socketPayloadBytes).toBeGreaterThan(expectedHttpBodyLimitBytes);
@@ -447,7 +662,7 @@ describe("external Action server-to-daemon request carrier", () => {
                 payload: {
                     v: 1,
                     target: { kind: "machine", machineId },
-                    input: { relay: "still-usable" },
+                    input: sessionSpawnInput("still-usable"),
                 },
             });
 
@@ -463,7 +678,7 @@ describe("external Action server-to-daemon request carrier", () => {
                     v: 1,
                     requestId: "carrier-response-boundary",
                     target: { kind: "machine", machineId },
-                    input: {},
+                    input: sessionSpawnInput("response-boundary"),
                 },
             };
             const exactResponseResult = createExactLimitMultibyteResponseResult();
@@ -520,8 +735,8 @@ describe("external Action server-to-daemon request carrier", () => {
             expect(daemonSocket.connected).toBe(true);
 
             // The real socket must carry base64-expanded V2 bodies above V1's wire ceiling.
-            const privateInput = { blob: 'x'.repeat(EXTERNAL_ACTION_HTTP_BODY_LIMIT_BYTES - 1024) };
-            const privateRequest = sealExternalActionRequestV2({ binding: privateBinding, input: privateInput,
+            const privateInput = sessionSpawnInput('x'.repeat(EXTERNAL_ACTION_HTTP_BODY_LIMIT_BYTES - 1024));
+            const privateRequest = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: privateBinding, input: privateInput,
                 material, randomBytes: (length) => new Uint8Array(length).fill(2) });
             responseResult = exactResponseResult;
             const privateResponse = await app.inject({ ...responseBoundaryRequest,

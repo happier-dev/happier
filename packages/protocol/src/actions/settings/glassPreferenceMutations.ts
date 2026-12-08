@@ -12,7 +12,8 @@ export const GLASS_BLUR_INTENSITY = { off: 0, light: 25, regular: 50, strong: 80
 /** Strong matches the reference's 24px frost through the existing blur control. */
 export const GLASS_BLUR_RADIUS_PX = { off: 0, light: 5, regular: 10, strong: 24 } as const;
 /** Lab coats are defaults only. Custom opacity is never clamped for legibility. */
-const PRESET_OPACITY = { light: 0.62, regular: 0.70, strong: 0.80 } as const;
+// Owner, 2026-10-25: Regular and Strong shell glass stay 70–75 % opaque, so the picture shows through the title bar.
+const PRESET_OPACITY = { light: 0.62, regular: 0.70, strong: 0.75 } as const;
 const CONTENT_OPACITY = { light: 0.78, regular: 0.84, strong: 0.90 } as const;
 
 export type GlassMaterialSettings = Readonly<{
@@ -25,10 +26,10 @@ export type GlassMaterialSettings = Readonly<{
 export function glassPresetMaterials(preset: GlassPreset, intensity: 'light' | 'regular' | 'strong' = 'regular'): GlassSurfaceMaterials {
     const solid: GlassSurfaceMaterial = { blur: 'off', opacity: 1 };
     const glass: GlassSurfaceMaterial = { blur: intensity, opacity: PRESET_OPACITY[intensity] };
-    // Floating tasks need the reference's frost even when surrounding planes use Light.
+    // Floating tasks keep a strong frost even when surrounding planes use Light.
     const floating: GlassSurfaceMaterial = { blur: 'strong', opacity: 0.02 };
     // Elements only turn glass where something shows through (a background or the desktop). Their coat
-    // is faint, as in the monocode reference: the heavy blur and the backdrop tone carry the material.
+    // is faint: the heavy blur and the backdrop tone carry the material.
     const card: GlassSurfaceMaterial = { blur: 'strong', opacity: 0.25 };
     if (preset === 'solid') return { chrome: solid, sidebar: solid, content: solid, card: solid, floating: solid };
     if (preset === 'everywhere') return { chrome: glass, sidebar: glass, content: glass, card, floating };
@@ -39,11 +40,11 @@ export function glassPresetMaterials(preset: GlassPreset, intensity: 'light' | '
         card: { blur: 'strong', opacity: 0.15 },
         floating,
     };
-    // W3: the sidebar's 18% paper lift over chrome is represented as its own
-    // equivalent coat, so callers never need to compose or repeat the tint.
+    // The sidebar column stands on the chrome coat: no separate lighter plate under the title bar (owner
+    // 2026-11-11, desktop #25a; replaces W3's 18% paper lift). Stored Auto tables with the old lift read as Custom.
     return {
         chrome: glass,
-        sidebar: { blur: intensity, opacity: 1 - (1 - glass.opacity) * 0.82 },
+        sidebar: glass,
         content: { blur: intensity, opacity: CONTENT_OPACITY[intensity] },
         card,
         floating,

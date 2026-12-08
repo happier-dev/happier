@@ -5,10 +5,11 @@ import { z as zMini } from 'zod/mini';
 
 import { AgentExternalSessionTranscriptRawRecordSchema, ExternalSessionUserProjectionSchema } from '@happier-dev/protocol/sessions/messages/agentExternalSessionTranscriptRawRecord';
 import { AgentIdV1Schema } from '@happier-dev/protocol/agents/agentIdV1';
-import { ExternalSessionTranscriptItemIdV1Schema, ExternalSessionTerminalSourceObservationV1Schema, ExternalSessionTranscriptSourceTimestampV1Schema } from '@happier-dev/protocol/sessions/external/sourceTranscriptItemV1';
+import { ExternalSessionToolResultMediaReferenceV1Schema, ExternalSessionTranscriptItemIdV1Schema, ExternalSessionTranscriptMediaReadRootsSchema, ExternalSessionTerminalSourceObservationV1Schema, ExternalSessionTranscriptSourceTimestampV1Schema } from '@happier-dev/protocol/sessions/external/sourceTranscriptItemV1';
 import { SidechainIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { ExternalSessionOperationStateV1Schema } from '@happier-dev/protocol/sessions/external/operationV1';
 import { ExternalSessionTranscriptRawMessageV1Schema } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
+import { ExternalSessionProducerReadDiagnosticsSchema } from '@happier-dev/protocol/sessions/external/secureRefreshV1';
 import { ExternalSessionsSourceSchema } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { PluginSourceCustodyV1Schema } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
@@ -66,6 +67,7 @@ export const RunnerAgentDaemonExternalSessionRefV1Schema = lazyZodSchema(() => z
 
 const ExternalSessionTranscriptItemSchema = lazyZodSchema(() => z.strictObject({
   id: ExternalSessionTranscriptItemIdV1Schema,
+  toolResultMedia: zMini.optional(ExternalSessionToolResultMediaReferenceV1Schema),
   localId: zMini.optional(ExternalSessionTranscriptItemIdV1Schema),
   sidechainId: zMini.optional(zMini.nullable(SidechainIdSchema)),
   userProjection: zMini.optional(ExternalSessionUserProjectionSchema),
@@ -125,6 +127,7 @@ export const AgentRuntimeDaemonExternalSessionFollowEventV1Schema =
       kind: z.literal('data'),
       phase: z.optional(z.literal('initial_replay')),
       providerSessionId: zMini.optional(ExternalSessionRemoteIdSchema),
+      source: z.optional(ExternalSessionsSourceSchema),
       items: z.array(z.union([ExternalSessionTranscriptItemSchema, ExternalSessionTerminalObservationSchema])).check(z.maxLength(200)),
       fromCursor:
         z.nullable(RunnerAgentDaemonExternalSessionCursorV1Schema),
@@ -163,6 +166,7 @@ export const AgentRuntimeDaemonExternalSessionFollowOpenResultV1Schema =
     z.strictObject({
       status: z.literal('unavailable'),
       code: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
+      retryable: z.optional(z.boolean()),
     }),
   ]));
 
@@ -180,10 +184,6 @@ const FollowTargetSchema = lazyZodSchema(() => z.discriminatedUnion('kind', [
     ),
   }),
 ]));
-
-const ExternalSessionTranscriptMediaReadRootsSchema = lazyZodSchema(() => z.optional(z.array(
-  z.string().check(z.minLength(1), z.maxLength(4_096)),
-).check(z.maxLength(16))));
 
 const ExternalSessionSourceValidationResultSchema = lazyZodSchema(() => z.discriminatedUnion(
   'ok',
@@ -304,6 +304,7 @@ const ExternalSessionTranscriptPageSchema = lazyZodSchema(() => z.strictObject({
     z.nullable(RunnerAgentDaemonExternalSessionCursorV1Schema),
   hasMore: z.boolean(),
   truncated: z.boolean(),
+  diagnostics: ExternalSessionProducerReadDiagnosticsSchema,
 }));
 
 const ExternalSessionTranscriptReadAfterSchema = lazyZodSchema(() => z.discriminatedUnion(
@@ -316,12 +317,7 @@ const ExternalSessionTranscriptReadAfterSchema = lazyZodSchema(() => z.discrimin
       nextCursor: RunnerAgentDaemonExternalSessionCursorV1Schema,
       boundary: BoundedIdSchema,
       hasMore: z.boolean(),
-      diagnostics: z.optional(z.array(z.strictObject({
-        code: BoundedIdSchema,
-        severity: z.enum(['benign', 'required']),
-        count: z.number().check(z.int(), z.nonnegative()),
-        positions: z.array(z.number().check(z.int(), z.nonnegative())).check(z.maxLength(5_000)),
-      })).check(z.maxLength(128))),
+      diagnostics: ExternalSessionProducerReadDiagnosticsSchema,
     }),
     z.strictObject({ outcome: z.literal('gap_or_cursor_expired') }),
     z.strictObject({ outcome: z.literal('source_replaced') }),

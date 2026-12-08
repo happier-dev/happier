@@ -11,10 +11,10 @@ import { SettingsFilesAndSourceControlSection } from '@/components/settings/Sett
 import { SettingsCatalogOverviewGroup } from '@/components/settings/SettingsCatalogOverviewGroup';
 import { SettingsSystemSection } from '@/components/settings/SettingsSystemSection';
 import { SettingsSessionsBehaviorSection } from '@/components/settings/SettingsSessionsBehaviorSection';
-import { useResolvedSettingsPageCatalog } from '@/components/settings/catalog/runtime/useResolvedSettingsPageCatalog';
+import { useResolvedSettingsPageNavigation } from '@/components/settings/catalog/runtime/useResolvedSettingsPageIdentity';
 import type { ResolvedSettingsPageNode } from '@/components/settings/catalog/types';
 import type { SettingsBelowFoldSectionsProps } from '@/components/settings/settingsBelowFoldSectionTypes';
-import { useMachinePresenceCounts } from '@/sync/domains/state/storage';
+import { useHomeMachineCollectionPresence } from '@/components/settings/machines/collection/useMachineCollection';
 
 function rootGroups(tree: readonly ResolvedSettingsPageNode[]): readonly ResolvedSettingsPageNode[] {
     return tree.find((node) => node.id === 'settings')?.children ?? [];
@@ -38,7 +38,7 @@ function resolveProfileAndAccountSubtitle(page: ResolvedSettingsPageNode, defaul
  */
 const SettingsMachinesRowPresence = React.memo(function SettingsMachinesRowPresence() {
     const { theme } = useUnistyles();
-    const counts = useMachinePresenceCounts();
+    const counts = useHomeMachineCollectionPresence();
     const needingYou = summarizeMachinesNeedingAttention(useMachinesNeedingAttention());
     if (needingYou) {
         return <Text testID="settings-machines-row-attention" style={{ color: theme.colors.state.attention.textForeground }} numberOfLines={1}>{needingYou.title}</Text>;
@@ -91,16 +91,27 @@ function SettingsCatalogRootGroup(props: SettingsBelowFoldSectionsProps & Readon
     }
 }
 
-export const SettingsBelowFoldSections = React.memo(function SettingsBelowFoldSections(props: SettingsBelowFoldSectionsProps) {
-    const catalog = useResolvedSettingsPageCatalog();
+/**
+ * The Settings pages as a list, grouped as the rail groups them and from the same catalog owner. Where the rail
+ * shows it is the index; on a phone this list is the Settings home (owner 11-06, as in 0.2).
+ */
+export const SettingsCatalogGroups = React.memo(function SettingsCatalogGroups(props: SettingsBelowFoldSectionsProps) {
+    const catalog = useResolvedSettingsPageNavigation();
     const groups = React.useMemo(() => rootGroups(catalog.tree), [catalog.tree]);
     return (
         <>
-            {props.showCatalogGroups ? groups.map((group, index) => (
+            {groups.map((group, index) => (
                 props.stage >= minimumStageForRootGroup(index) ? (
                     <SettingsCatalogRootGroup key={group.id} {...props} groupId={group.id} />
                 ) : null
-            )) : null}
+            ))}
+        </>
+    );
+});
+
+export const SettingsBelowFoldSections = React.memo(function SettingsBelowFoldSections(props: SettingsBelowFoldSectionsProps) {
+    return (
+        <>
             {props.stage >= 3 ? (
                 <SettingsDeveloperSection devModeEnabled={props.devModeEnabled} router={props.router} />
             ) : null}
@@ -111,7 +122,6 @@ export const SettingsBelowFoldSections = React.memo(function SettingsBelowFoldSe
                     handleVersionClick={props.handleVersionClick}
                     router={props.router}
                     showChangelog={props.showChangelog}
-                    showRateUs={props.showRateUs}
                     supportUs={props.supportUs}
                 />
             ) : null}

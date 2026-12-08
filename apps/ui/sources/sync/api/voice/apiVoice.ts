@@ -1,5 +1,12 @@
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { serverFetch, type ServerFetch } from '@/sync/http/client';
+import {
+    hostedVoiceBalanceSchema,
+    hostedVoicePurposeSchema,
+    type HappierVoicePersonaId,
+    type HostedVoiceBalance,
+    type HostedVoicePurpose,
+} from '@happier-dev/protocol/voice/hostedVoice';
 
 export type VoiceTokenResponse =
     | {
@@ -8,6 +15,9 @@ export type VoiceTokenResponse =
         leaseId: string;
         bindingNonce: string;
         expiresAtMs: number;
+        endpointUrl?: string;
+        reservedSeconds?: number;
+        purpose?: HostedVoicePurpose;
     }
     | {
         allowed: false;
@@ -16,24 +26,30 @@ export type VoiceTokenResponse =
 
 function isVoiceTokenResponse(value: unknown): value is VoiceTokenResponse {
     if (!value || typeof value !== 'object') return false;
-    const allowed = (value as any).allowed;
+    const response = value as Record<string, unknown>;
+    const { allowed, endpointUrl, reservedSeconds } = response;
     if (allowed === true) {
         return (
-            typeof (value as any).token === 'string' &&
-            typeof (value as any).leaseId === 'string' &&
-            typeof (value as any).bindingNonce === 'string' &&
-            typeof (value as any).expiresAtMs === 'number'
+            typeof response.token === 'string' &&
+            typeof response.leaseId === 'string' &&
+            typeof response.bindingNonce === 'string' &&
+            typeof response.expiresAtMs === 'number' &&
+            (response.purpose === undefined || hostedVoicePurposeSchema.safeParse(response.purpose).success) &&
+            (endpointUrl === undefined || typeof endpointUrl === 'string') &&
+            (reservedSeconds === undefined ||
+                (typeof reservedSeconds === 'number' && Number.isSafeInteger(reservedSeconds) && reservedSeconds > 0))
         );
     }
     if (allowed === false) {
-        return typeof (value as any).reason === 'string';
+        return typeof response.reason === 'string';
     }
     return false;
 }
 
 export async function fetchHappierVoiceToken(
     credentials: AuthCredentials,
-    opts?: { sessionId?: string | null; signal?: AbortSignal; timeoutMs?: number; request?: ServerFetch },
+    opts?: { sessionId?: string | null; purpose?: HostedVoicePurpose; personaId?: HappierVoicePersonaId;
+        signal?: AbortSignal; timeoutMs?: number; request?: ServerFetch },
 ): Promise<VoiceTokenResponse> {
     const timeoutMs = opts?.timeoutMs ?? 10_000;
     const controller = new AbortController();
@@ -52,7 +68,11 @@ export async function fetchHappierVoiceToken(
     let response: Response;
     try {
         const sessionId = typeof opts?.sessionId === 'string' ? opts.sessionId.trim() : '';
-        const body = sessionId ? { sessionId } : {};
+        const body = {
+            ...(sessionId ? { sessionId } : {}),
+            ...(opts?.purpose ? { purpose: opts.purpose } : {}),
+            ...(opts?.personaId ? { personaId: opts.personaId } : {}),
+        };
 
         response = await (opts?.request ?? serverFetch)('/v1/voice/token', {
             method: 'POST',
@@ -85,6 +105,28 @@ export async function fetchHappierVoiceToken(
 
     throw new Error(`Voice token request failed: ${response.status}`);
 }
+
+export class HostedVoiceBalanceRequestError extends Error {
+    constructor(readonly status: number) {
+        super(`Voice balance request failed: ${status}`);
+        this.name = 'HostedVoiceBalanceRequestError';
+    }
+}
+
+export async function fetchHostedVoiceBalance(
+    credentials?: AuthCredentials,
+    options?: { signal?: AbortSignal; request?: ServerFetch },
+): Promise<HostedVoiceBalance> {
+    const response = await (options?.request ?? serverFetch)('/v1/voice/balance', {
+        method: 'GET',
+        ...(credentials ? { headers: { Authorization: `Bearer ${credentials.token}` } } : {}),
+        signal: options?.signal,
+    }, { includeAuth: credentials === undefined, retry: 'none' });
+    if (!response.ok) throw new HostedVoiceBalanceRequestError(response.status);
+    return hostedVoiceBalanceSchema.parse(await response.json());
+}
+
+export { fetchHostedVoiceBalance as fetchHappierVoiceBalance };
 
 async function postHappierVoiceSessionLifecycle(
     credentials: AuthCredentials,

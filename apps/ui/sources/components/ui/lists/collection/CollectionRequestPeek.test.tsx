@@ -4,10 +4,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 
-// The primary pointer is a browser boundary read once: a phone browser reports touch points and no hover,
-// stubbed before any module of the slot loads.
-vi.hoisted(() => { Object.defineProperty(globalThis, 'navigator', { value: { maxTouchPoints: 1 }, configurable: true }); });
-
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
@@ -16,7 +12,7 @@ vi.mock('@/components/ui/popover', async importOriginal =>
     (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal,
         { maxHeight: 600, maxWidth: 400, placement: 'bottom' }));
 
-const { CollectionRequestPeek } = await import('./CollectionRequestPeek');
+const { CollectionRequestPeek, PeekState } = await import('./CollectionRequestPeek');
 
 afterEach(() => { standardCleanup(); vi.unstubAllGlobals(); });
 
@@ -24,6 +20,7 @@ const request = { kind: 'permission', serverId: 'home-unknown', sessionId: 'sess
 
 describe('CollectionRequestPeek', () => {
     it('keeps a phone request slot at the glyph and reaches the touch target with the shared hit frame', async () => {
+        vi.stubGlobal('navigator', { maxTouchPoints: 1 });
         const screen = await renderScreen(<CollectionRequestPeek request={request} testID="touch-slot"><View /></CollectionRequestPeek>);
         const button = screen.findHostByTestId('touch-slot')!;
         const raw = typeof button.props.style === 'function'
@@ -45,5 +42,13 @@ describe('CollectionRequestPeek', () => {
 
         await screen.pressByTestIdAsync('slot');
         expect(screen.findByTestId('slot:peek')).toBeNull();
+    });
+    it('says an unopenable request in the shared inline notice and reads it again from its Retry', async () => {
+        const retry = vi.fn();
+        const screen = await renderScreen(<PeekState state={{ kind: 'unavailable', retry }} onReviewReplacement={vi.fn()} />);
+        expect(screen.findHostByTestId('collection-request-peek.unavailable')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('sessionsList.requestPeekUnavailable');
+        await screen.pressByTestIdAsync('collection-request-peek.retry');
+        expect(retry).toHaveBeenCalledTimes(1);
     });
 });

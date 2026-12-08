@@ -15,6 +15,8 @@ type AcpSessionModeProbeState = Readonly<{
 type AcpConfigOptionsProbeState = Readonly<{
     phase: AcpConfigOptionsProbe['phase'];
     onRefresh: AcpConfigOptionsProbe['onRefresh'];
+    failed?: boolean;
+    refreshErrorMessage?: string;
 }>;
 
 export function useNewSessionScreenWizardProps(params: Readonly<{
@@ -75,6 +77,8 @@ export function useNewSessionScreenWizardProps(params: Readonly<{
         | 'onAgentPickerSelect'
         | 'selectedBackendEntry'
         | 'modelOptions'
+        | 'onModelPickerOpenChange'
+        | 'onAgentPickerVisibilityChange'
         | 'modelPickerPresentation'
         | 'favoriteModelSelections'
         | 'setFavoriteModelSelections'
@@ -82,30 +86,41 @@ export function useNewSessionScreenWizardProps(params: Readonly<{
         | 'acpSessionModeId'
         | 'setAcpSessionModeId'
         | 'acpConfigOptions'
+        | 'acpModelConfigOptionId'
         | 'acpConfigOptionOverrides'
         | 'setAcpConfigOptionOverride'
         | 'modelMode'
         | 'modelSelection'
         | 'setModelMode'
         | 'setModelSelection'
+        | 'modelSourceBrowse'
+        | 'modelCatalogConnectedServices'
+        | 'selectedProviderModelGroups'
         | 'teamCredentialResources'
+        | 'teamCredentialDisplayNames'
         | 'teamNameById'
         | 'homeNameByTeamId'
-        | 'currentTeamCredentialResourceKeys'
+        | 'teamCredentialResourceStatusByKey'
         | 'selectedTeamCredentialModel'
         | 'onSelectTeamCredentialModel'
         | 'providerModelGroups'
         | 'declarationContext'
         | 'providerModelProjectionAuthoritative'
+        | 'providerModelProjectionResolving'
         | 'providerModelProjectionError'
         | 'providerModelProjectionFailures'
         | 'retryProviderModelProjection'
+        | 'providerModelProjectionApproval'
         | 'providerCurrentSelectionRecovery'
         | 'hiddenNativeModelKeys'
         | 'experimentalModelConfirmation'
         | 'selectedIndicatorColor'
         | 'profileMap'
         | 'permissionMode'
+        | 'nativeSandbox'
+        | 'permissionModeLock'
+        | 'allowedPermissionModes'
+        | 'permissionModeAttribution'
         | 'handlePermissionModeChange'
     > & Readonly<{
         selectedBackendTargetKey: string;
@@ -132,7 +147,6 @@ export function useNewSessionScreenWizardProps(params: Readonly<{
         | 'setSelectedPath'
         | 'setDraftSelectedPath'
         | 'favoriteMachines'
-        | 'setFavoriteMachines'
         | 'selectedPath'
         | 'recentPaths'
         | 'usePathPickerSearch'
@@ -148,6 +162,7 @@ export function useNewSessionScreenWizardProps(params: Readonly<{
         | 'composerFileScope'
         | 'setSessionPrompt'
         | 'handleCreateSession'
+        | 'newSessionAfterSendMode'
         | 'registerTemporaryComputerReplacementLaunch'
         | 'canCreate'
         | 'isCreating'
@@ -173,6 +188,7 @@ export function useNewSessionScreenWizardProps(params: Readonly<{
         | 'attachmentFlowId'
         | 'statusBadges'
         | 'composerTopContent'
+        | 'composerPickerRequest'
         | 'composerBottomContent'
         | 'statusTrailingActions'
     >;
@@ -205,6 +221,7 @@ export function useNewSessionScreenWizardProps(params: Readonly<{
             onRefresh: acpSessionModeProbeState.onRefresh,
         },
         acpConfigOptionsProbe: {
+            ...acpConfigOptionsProbeState,
             phase: acpConfigOptionsProbeState.phase,
             onRefresh: acpConfigOptionsProbeState.onRefresh,
         },

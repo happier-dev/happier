@@ -34,9 +34,15 @@ export function TabbedExplorer() {
                     />
                 </div>
 
-                <div className="mx-auto flex justify-center">
+                {/* Translated labels (French, Russian) made the strip wider than a
+                    360px column, and centred with justify-center it widened the
+                    document. Phones get tighter tabs so every locale fits today; the
+                    row is still a bounded swipe row for a longer one: `mx-auto`
+                    centres the strip while it fits and starts it at the left edge,
+                    scrollable, when it does not. */}
+                <div className="no-scrollbar flex overflow-x-auto">
                     <div
-                        className="mb-8 inline-flex gap-1 rounded-full border p-1"
+                        className="mx-auto mb-8 inline-flex shrink-0 gap-1 rounded-full border p-1"
                         style={{ borderColor: 'var(--card-border)' }}
                     >
                         {EXPLORER_TABS.map((tab) => (
@@ -55,7 +61,7 @@ export function TabbedExplorer() {
                                         detail: tab.id,
                                     });
                                 }}
-                                className="rounded-full px-5 py-2 text-[14px] font-medium transition-all"
+                                className="shrink-0 whitespace-nowrap rounded-full px-3 py-2 text-[13px] font-medium transition-all sm:px-5 sm:text-[14px]"
                                 style={{
                                     background: tab.id === activeTab ? 'var(--fg)' : 'transparent',
                                     color: tab.id === activeTab ? 'var(--bg)' : 'var(--muted)',

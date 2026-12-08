@@ -12,6 +12,7 @@ import {
 
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
+import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import {
   executeMachineProcessesActionV1,
@@ -20,13 +21,14 @@ import {
   type MachineProcessesActionScope,
 } from '@/sync/domains/machines/processes/machineProcessesActions';
 import { createFrontDoorRuntimeActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { setClipboardStringSafe } from '@/utils/ui/clipboard';
 
 import { showLeftBehindReview } from './LeftBehindReview';
+import { describeEndedOwner } from './processOwnerIdentity';
 import {
   showProcessConfirmDialog,
   type ProcessConfirmContent,
@@ -38,7 +40,7 @@ import {
   formatProcessCpu,
   formatProcessMemory,
 } from './processesCollectionAnatomy';
-import { PROCESS_ROW_EXIT_MS, PROCESSES_MOTION } from './processesMotion';
+import { PROCESSES_MOTION, useProcessRowExit } from './processesMotion';
 import type {
   ProcessesItem,
   ProcessesLeftBehindItem,
@@ -134,6 +136,7 @@ export function useProcessesController(
 ): ProcessesController {
   const reducedMotion = useReducedMotionPreference();
   const navigateToSession = useNavigateToSession();
+  const writeClipboard = useClipboardWrite(input.serverId);
   const [leaving, setLeaving] = React.useState<ReadonlySet<string>>(
     () => new Set(),
   );
@@ -165,11 +168,13 @@ export function useProcessesController(
     }
   }, [capturedAt]);
 
-  const scope = React.useCallback((): MachineProcessesActionScope | null => {
-    const accountId = latest.current.expectedAccountId;
-    return accountId
-      ? { serverId: latest.current.serverId, expectedAccountId: accountId }
-      : null;
+  const captureTarget = React.useCallback(() => {
+    const { machineId, serverId, expectedAccountId } = latest.current;
+    if (!expectedAccountId) return null;
+    const actionScope = { serverId, expectedAccountId };
+    const isCurrent = () => latest.current.isCurrent() && latest.current.machineId === machineId
+      && latest.current.serverId === serverId && latest.current.expectedAccountId === expectedAccountId;
+    return { machineId, actionScope, isCurrent };
   }, []);
 
   const add = (set: ReadonlySet<string>, key: string) => new Set([...set, key]);
@@ -179,6 +184,8 @@ export function useProcessesController(
     return next;
   };
 
+  const scheduleExit = useProcessRowExit();
+
   /** The row lets go: it fades, its height closes, then it is gone; reduced motion removes it at once. */
   const leave = React.useCallback(
     (key: string, delayMs = 0) => {
@@ -187,15 +194,15 @@ export function useProcessesController(
         setHidden((current) => add(current, key));
         return;
       }
-      setTimeout(() => {
-        setLeaving((current) => add(current, key));
-        setTimeout(() => {
+      scheduleExit(delayMs,
+        () => setLeaving((current) => add(current, key)),
+        () => {
           setHidden((current) => add(current, key));
           setLeaving((current) => remove(current, key));
-        }, PROCESS_ROW_EXIT_MS);
-      }, delayMs);
+        },
+      );
     },
-    [reducedMotion],
+    [reducedMotion, scheduleExit],
   );
 
   const comeBack = React.useCallback((key: string, note: string) => {
@@ -216,27 +223,26 @@ export function useProcessesController(
 
   const startAgain = React.useCallback(
     (ref: string, name: string) => {
-      const actionScope = scope();
-      if (!actionScope) return;
+      const captured = captureTarget();
+      if (!captured) return;
+      const { machineId, actionScope, isCurrent } = captured;
       setMeterNote(null);
       fireAndForget(
         (async () => {
           const outcome = await executeMachineProcessesStartAgainV1(
-            { machineId: latest.current.machineId, ref },
+            { machineId, ref },
             actionScope,
             {
               runtimeActionExecute: createFrontDoorRuntimeActionExecutor(),
-              isCurrent: latest.current.isCurrent,
+              isCurrent,
             },
           );
+          if (!isCurrent()) return;
           const result = readActionResult(outcome.processAction, (value) =>
             MachineProcessesStartAgainResultV1Schema.safeParse(value),
           );
           if (result.kind === 'declined') return;
-          const started =
-            result.kind === 'ok' &&
-            (result.value.status === 'started' ||
-              outcome.serviceStartResponse !== undefined);
+          const started = result.kind === 'ok' && result.value.status === 'started';
           const wakes =
             result.kind === 'ok' &&
             result.value.status === 'already_wakes_on_next_message';
@@ -249,20 +255,20 @@ export function useProcessesController(
                 ? t('machineProcesses.results.resumesOnMessage')
                 : result.kind === 'approval'
                   ? t('machineProcesses.results.approvalPending')
-                  : t('machineProcesses.results.startAgainFailed', { name }),
+                  : resolveActionExecutionErrorMessage(outcome.processAction, t('machineProcesses.results.startAgainFailed', { name })),
           });
         })(),
         { tag: 'MachineProcesses.startAgain' },
       );
     },
-    [scope],
+    [captureTarget],
   );
 
   const runStop = React.useCallback(
     (item: ProcessesOwnerItem, confirmation?: MachineProcessesActionScope['confirmation']) => {
-      const actionScope = scope();
-      if (!item.rootRef || !actionScope || latest.current.unavailableReason)
-        return;
+      const captured = captureTarget();
+      if (!item.rootRef || !captured || latest.current.unavailableReason) return;
+      const { machineId, actionScope, isCurrent } = captured;
       const name = describeProcessesItemTitle(item, latest.current.titles);
       const optimistic = item.memoryBytes ?? 0;
       setMeterNote(null);
@@ -279,9 +285,10 @@ export function useProcessesController(
         (async () => {
           const outcome = await executeMachineProcessesActionV1(
             'machines.processes.stop',
-            { machineId: latest.current.machineId, targets: [target] },
+            { machineId, targets: [target] },
             { ...actionScope, confirmation },
           );
+          if (!isCurrent()) return;
           const result = readActionResult(outcome, (value) =>
             MachineProcessesActionResultV1Schema.safeParse(value),
           );
@@ -311,13 +318,13 @@ export function useProcessesController(
               ? t('machineProcesses.results.approvalPending')
               : first?.outcome === 'survived'
                 ? t('machineProcesses.results.survived', { name })
-                : t('machineProcesses.results.failedReason');
+                : resolveActionExecutionErrorMessage(outcome, t('machineProcesses.results.failedReason'));
           comeBack(item.key, note);
         })(),
         { tag: 'MachineProcesses.stop' },
       );
     },
-    [comeBack, leave, scope, startAgain],
+    [captureTarget, comeBack, leave, startAgain],
   );
 
   /**
@@ -346,31 +353,33 @@ export function useProcessesController(
   const recheck = React.useCallback(
     (ref: string): (() => Promise<ProcessRecheck>) =>
       async () => {
-        const actionScope = scope();
-        if (!actionScope)
+        const captured = captureTarget();
+        if (!captured)
           return {
             kind: 'blocked',
             line: t('machineProcesses.kill.recheckedChanged'),
           };
+        const { machineId, actionScope } = captured;
         const [outcome, detail] = await Promise.all([executeMachineProcessesActionV1(
           'machines.processes.check',
-          { machineId: latest.current.machineId, refs: [ref] },
+          { machineId, refs: [ref] },
           actionScope,
         ),
-        executeMachineProcessesActionV1('machines.processes.get', { machineId: latest.current.machineId, ref }, actionScope),
+        executeMachineProcessesActionV1('machines.processes.get', { machineId, ref }, actionScope),
       ]);
         const result = readActionResult(outcome, (value) =>
           MachineProcessesCheckResultV1Schema.safeParse(value),
         );
-        const check =
-          result.kind === 'ok'
-            ? result.value.checks.find((entry) => entry.ref === ref)
-            : undefined;
+        const check = result.kind === 'ok' ? result.value.checks.find((entry) => entry.ref === ref) : undefined;
+        if (!check) {
+          const fallback = t('common.requestFailed');
+          return { kind: 'blocked', line: outcome.ok ? fallback : resolveActionExecutionErrorMessage(outcome, fallback) };
+        }
         const fresh = readActionResult(detail, (value) => MachineProcessesGetResultV1Schema.safeParse(value));
         const freshRow = fresh.kind === 'ok' && fresh.value.row && 'level' in fresh.value.row ? fresh.value.row : null;
         const met = freshRow?.evidence?.find((entry) => entry.state === 'met');
         const evidence = met ? { title: t(`machineProcesses.detail.evidence.${met.kind}`), detail: t(`machineProcesses.detail.reasons.${met.reason}`) } : null;
-        if (!check || !check.present)
+        if (!check.present)
           return {
             kind: 'blocked',
             line: t('machineProcesses.kill.recheckedGone'),
@@ -395,7 +404,7 @@ export function useProcessesController(
           }),
         };
       },
-    [scope],
+    [captureTarget],
   );
 
   const runKill = React.useCallback(
@@ -408,11 +417,9 @@ export function useProcessesController(
       content: ProcessConfirmContent,
       alternative?: () => void,
     ) => {
-      const actionScope = scope();
-      if (!actionScope) return;
-      const machineId = latest.current.machineId;
-      const isCurrent = () => latest.current.isCurrent() && latest.current.machineId === machineId
-        && latest.current.serverId === actionScope.serverId && latest.current.expectedAccountId === actionScope.expectedAccountId;
+      const captured = captureTarget();
+      if (!captured) return;
+      const { machineId, actionScope, isCurrent } = captured;
       fireAndForget(
         (async () => {
           // Identity and evidence remain required input validation even when approval is waived.
@@ -434,6 +441,7 @@ export function useProcessesController(
               return decision === 'confirm';
             } },
           );
+          if (!isCurrent()) return;
           const result = readActionResult(outcome, (value) =>
             MachineProcessesActionResultV1Schema.safeParse(value),
           );
@@ -461,13 +469,13 @@ export function useProcessesController(
                 ? t('machineProcesses.results.approvalPending')
                 : first?.outcome === 'survived'
                   ? t('machineProcesses.results.survived', { name })
-                  : t('machineProcesses.results.refused', { name }),
+                  : resolveActionExecutionErrorMessage(outcome, t('machineProcesses.results.refused', { name })),
           });
         })(),
         { tag: 'MachineProcesses.kill' },
       );
     },
-    [leave, scope],
+    [captureTarget, leave],
   );
 
   const killProcess = React.useCallback(
@@ -515,7 +523,7 @@ export function useProcessesController(
         item.kind === 'leftBehind' ? item.row.owner : item.owner.owner;
       const ownerTitle = owner
         ? (titles.get(owner.rowId) ?? '')
-        : t('machineProcesses.endedOwner');
+        : describeEndedOwner(ownerRef);
       const proven = row.level === 'proven';
       const facts: ProcessConfirmFact[] = [
         ...(row.command
@@ -554,7 +562,7 @@ export function useProcessesController(
         proven
           ? t('machineProcesses.kill.processBody', { owner: ownerTitle })
           : row.level === 'left_behind'
-            ? t('machineProcesses.kill.leftBehindBody', { owner: ownerTitle })
+            ? t('machineProcesses.kill.leftBehindBody')
             : t('machineProcesses.kill.likelyBody', {
                 owner: ownerTitle,
                 platform: PLATFORM_NAMES[answer?.platform ?? 'darwin'],
@@ -639,18 +647,14 @@ export function useProcessesController(
 
   const cleanUp = React.useCallback(
     (items: readonly ProcessesLeftBehindItem[]) => {
-      const actionScope = scope();
-      if (
-        !actionScope ||
-        items.length === 0 ||
-        latest.current.unavailableReason
-      )
-        return;
+      const captured = captureTarget();
+      if (!captured || items.length === 0 || latest.current.unavailableReason) return;
+      const { machineId, actionScope, isCurrent } = captured;
       fireAndForget(
         (async () => {
           const rows = items.map((item) => ({
             row: item.row,
-            ownerTitle: t('machineProcesses.endedOwner'),
+            ownerTitle: describeEndedOwner(item.row.owner),
             when: formatRelativeTimeShort(item.row.confirmedAtMs, Date.now()),
           }));
           const selectedRefs = await showLeftBehindReview({
@@ -659,11 +663,12 @@ export function useProcessesController(
           });
           if (!selectedRefs) return;
           const outcome = await executeMachineProcessesLeftBehindCleanUpV1(
-            latest.current.machineId,
+            machineId,
             items.map((item) => item.row),
             { selectedRefs },
             actionScope,
           );
+          if (!isCurrent()) return;
           const result = readActionResult(outcome, (value) =>
             MachineProcessesCleanUpResultV1Schema.safeParse(value),
           );
@@ -675,7 +680,7 @@ export function useProcessesController(
               message:
                 result.kind === 'approval'
                   ? t('machineProcesses.results.approvalPending')
-                  : t('machineProcesses.results.failedReason'),
+                  : resolveActionExecutionErrorMessage(outcome, t('machineProcesses.results.failedReason')),
             });
             return;
           }
@@ -721,7 +726,7 @@ export function useProcessesController(
         { tag: 'MachineProcesses.cleanUp' },
       );
     },
-    [leave, scope],
+    [captureTarget, leave],
   );
 
   const openSession = React.useCallback(
@@ -736,7 +741,7 @@ export function useProcessesController(
 
   const copy = React.useCallback((text: string) => {
     fireAndForget(
-      setClipboardStringSafe(text).then((copied) => {
+      writeClipboard(text).then((copied) => {
         if (copied)
           publishPresentationNotice({
             key: 'machine-processes:copied',
@@ -746,7 +751,7 @@ export function useProcessesController(
       }),
       { tag: 'MachineProcesses.copy' },
     );
-  }, []);
+  }, [writeClipboard]);
 
   const titleOf = React.useCallback((item: ProcessesItem) => describeProcessesItemTitle(item, latest.current.titles), []);
 

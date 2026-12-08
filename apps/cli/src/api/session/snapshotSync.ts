@@ -1,8 +1,12 @@
+import { readSessionProjectKeyProjection } from '@/session/metadata/readSessionProjectKeyProjection';
 import type { AgentState, Metadata } from '../types';
 import type { StoredCredentials } from '@/persistence';
 import { decodeBase64, decrypt } from '../encryption';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
+import { SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION } from '@happier-dev/protocol/sessions/control/contract';
 import { isDeepStrictEqual } from 'node:util';
+import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import { projectAccountEncryptionIdentity, sameAccountEncryptionIdentity, type AccountEncryptionIdentity } from '@happier-dev/sync-client';
 import { tryParseJsonRecord } from '@/utils/tryParseJsonRecord';
 import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { AccountEncryptionCurrentnessResponse, V2SessionByIdResponse } from '@happier-dev/protocol';
@@ -17,7 +21,7 @@ import {
     type SessionMetadataSharedEditorSnapshot,
 } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { readKnownPendingQueueState, readPendingExecutionRunIds, type KnownPendingQueueState } from './pendingQueueState';
-import type { SessionSnapshotRefreshReason } from './sessionSnapshotRefreshReason';
+import { resolveSessionSnapshotRequestCoalescingReason, type SessionSnapshotRefreshReason } from './sessionSnapshotRefreshReason';
 import {
     readLatestTurnStatusSnapshot,
     type LatestTurnStatusSnapshot,
@@ -61,20 +65,67 @@ export function shouldSyncSessionSnapshotOnConnect(opts: { metadataVersion: numb
 
 type RawSessionSnapshot = Awaited<ReturnType<typeof fetchSessionByIdCompat>>;
 
-const rawSessionSnapshotInFlight = new Map<string, Promise<RawSessionSnapshot>>();
+type SessionOwnerTupleReadBasis = Readonly<{
+    sessionId: string;
+    encryptionMode: NonNullable<RawSessionSnapshot>['encryptionMode'];
+    dataEncryptionKey: NonNullable<RawSessionSnapshot>['dataEncryptionKey'];
+    credentials: StoredCredentials;
+    accountIdentity: AccountEncryptionIdentity;
+}>;
 
-function rawSessionSnapshotInFlightKey(opts: { token: string; sessionId: string; reason?: SessionSnapshotRefreshReason }): string {
-    return `${opts.token}\u0000${opts.sessionId}\u0000${opts.reason ?? 'legacy-compat-proof'}`;
+export type AppliedSessionOwnerTuple = Readonly<{
+    basis: SessionOwnerTupleReadBasis;
+    snapshot: SessionMetadataEnvelopeTupleSnapshot;
+}>;
+
+export function readSessionOwnerTupleBasis(
+    raw: NonNullable<RawSessionSnapshot>,
+    credentials: StoredCredentials,
+    currentness: AccountEncryptionCurrentnessResponse,
+): SessionOwnerTupleReadBasis | null {
+    if (readSessionAccessProjectionRoleV1(raw) !== 'owner') return null;
+    return {
+        sessionId: raw.id,
+        encryptionMode: raw.encryptionMode,
+        dataEncryptionKey: raw.dataEncryptionKey,
+        credentials,
+        accountIdentity: projectAccountEncryptionIdentity(currentness),
+    };
 }
 
-async function fetchRawSessionSnapshotOnce(opts: { token: string; sessionId: string; reason?: SessionSnapshotRefreshReason }): Promise<RawSessionSnapshot> {
+function canReuseAppliedSessionOwnerTuple(
+    raw: NonNullable<RawSessionSnapshot>,
+    basis: SessionOwnerTupleReadBasis,
+    applied: AppliedSessionOwnerTuple,
+): boolean {
+    return applied.basis.sessionId === basis.sessionId
+        && applied.basis.encryptionMode === basis.encryptionMode
+        && applied.basis.dataEncryptionKey === basis.dataEncryptionKey
+        && isDeepStrictEqual(applied.basis.credentials, basis.credentials)
+        && sameAccountEncryptionIdentity(applied.basis.accountIdentity, basis.accountIdentity)
+        && applied.snapshot.metadataVersion === raw.metadataVersion
+        && applied.snapshot.agentStateVersion === raw.agentStateVersion
+        && applied.snapshot.sharedMetadataCiphertext === raw.metadata
+        && isDeepStrictEqual(applied.snapshot.ownerMetadataEnvelope, raw.ownerMetadata)
+        && applied.snapshot.agentStateCiphertext === (raw.agentState ?? null);
+}
+
+const rawSessionSnapshotInFlight = new Map<string, Promise<RawSessionSnapshot>>();
+
+function rawSessionSnapshotInFlightKey(opts: { token: string; sessionId: string; reason: SessionSnapshotRefreshReason }): string {
+    return `${opts.token}\u0000${opts.sessionId}\u0000${resolveSessionSnapshotRequestCoalescingReason(opts.reason)}`;
+}
+
+async function fetchRawSessionSnapshotOnce(opts: { token: string; sessionId: string; reason: SessionSnapshotRefreshReason }): Promise<RawSessionSnapshot> {
     const key = rawSessionSnapshotInFlightKey(opts);
     const existing = rawSessionSnapshotInFlight.get(key);
     if (existing) {
         return await existing;
     }
 
-    const promise = fetchSessionByIdCompat({ token: opts.token, sessionId: opts.sessionId, reason: opts.reason });
+    // This snapshot consumes only shared Session state: the server skips the viewer's personal and the owner's launch facts.
+    const promise = fetchSessionByIdCompat({ token: opts.token, sessionId: opts.sessionId, reason: opts.reason,
+        projection: SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION });
     rawSessionSnapshotInFlight.set(key, promise);
     try {
         return await promise;
@@ -83,6 +134,11 @@ async function fetchRawSessionSnapshotOnce(opts: { token: string; sessionId: str
             rawSessionSnapshotInFlight.delete(key);
         }
     }
+}
+
+export async function readSessionWorkflowOriginBinding(opts: { token: string; sessionId: string }): Promise<boolean | undefined> {
+    const snapshot = await fetchRawSessionSnapshotOnce({ ...opts, reason: 'connect' });
+    return snapshot?.workflowOriginBound;
 }
 
 export async function fetchSessionSnapshotUpdateFromServer(opts: {
@@ -100,17 +156,20 @@ export async function fetchSessionSnapshotUpdateFromServer(opts: {
      * read Account-scoped encryption state with its Session runtime token.
      */
     accountEncryptionCurrentness: AccountEncryptionCurrentnessResponse | null;
+    appliedOwnerTuple?: AppliedSessionOwnerTuple;
     currentMetadataLayoutVersion?: number;
     currentMetadataVersion: number;
     currentAgentStateVersion: number;
     currentMetadata?: Metadata | null;
     currentAgentState?: AgentState | null;
-    reason?: SessionSnapshotRefreshReason;
+    reason: SessionSnapshotRefreshReason;
 } & SessionStoredContentCryptoContext): Promise<{
     archivedAt?: number | null;
+    projectKey?: V2SessionByIdResponse['session']['projectKey'];
     organization?: Pick<V2SessionByIdResponse['session'], 'manager' | 'origin'>;
     metadataLayoutVersion?: number;
     metadataTuple?: SessionMetadataEnvelopeTupleSnapshot;
+    ownerTupleBasis?: SessionOwnerTupleReadBasis;
     sharedMetadataTuple?: SessionMetadataSharedEditorSnapshot;
     metadata?: { metadata: Metadata | null; metadataVersion: number };
     agentState?: { agentState: AgentState | null; agentStateVersion: number };
@@ -127,9 +186,11 @@ export async function fetchSessionSnapshotUpdateFromServer(opts: {
 
     const out: {
         archivedAt?: number | null;
+        projectKey?: V2SessionByIdResponse['session']['projectKey'];
         organization?: Pick<V2SessionByIdResponse['session'], 'manager' | 'origin'>;
         metadataLayoutVersion?: number;
         metadataTuple?: SessionMetadataEnvelopeTupleSnapshot;
+        ownerTupleBasis?: SessionOwnerTupleReadBasis;
         sharedMetadataTuple?: SessionMetadataSharedEditorSnapshot;
         metadata?: { metadata: Metadata | null; metadataVersion: number };
         agentState?: { agentState: AgentState | null; agentStateVersion: number };
@@ -139,6 +200,7 @@ export async function fetchSessionSnapshotUpdateFromServer(opts: {
         latestTurnStatusObservedAt?: number;
     } = {};
     if (raw.archivedAt !== undefined) out.archivedAt = raw.archivedAt;
+    out.projectKey = readSessionProjectKeyProjection(raw);
     out.organization = {
         ...(raw.manager ? { manager: raw.manager } : {}),
         ...(raw.origin ? { origin: raw.origin } : {}),
@@ -204,11 +266,21 @@ export async function fetchSessionSnapshotUpdateFromServer(opts: {
             );
         }
         out.metadataLayoutVersion = SESSION_METADATA_LAYOUT_VERSION_V1;
+        const basis = readSessionOwnerTupleBasis(raw, opts.credentials, opts.accountEncryptionCurrentness);
+        const applied = opts.appliedOwnerTuple;
+        if (basis?.sessionId === opts.sessionId && applied
+            && opts.currentMetadataLayoutVersion === applied.snapshot.metadataLayoutVersion
+            && opts.currentMetadataVersion === applied.snapshot.metadataVersion
+            && opts.currentAgentStateVersion === applied.snapshot.agentStateVersion
+            && canReuseAppliedSessionOwnerTuple(raw, basis, applied)) {
+            return out;
+        }
         out.metadataTuple = readSessionMetadataEnvelopeTupleSnapshot({
             credentials: opts.credentials,
             rawSession: raw,
             accountEncryptionCurrentness: opts.accountEncryptionCurrentness,
         });
+        if (basis?.sessionId === opts.sessionId) out.ownerTupleBasis = basis;
         return out;
     }
 

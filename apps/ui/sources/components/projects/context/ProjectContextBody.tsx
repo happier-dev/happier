@@ -5,7 +5,6 @@ import * as React from 'react';
 import { View } from 'react-native';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { createArtifactActionsClient } from '@/components/artifacts/artifactActionsClient';
 import { ContextMemorySection } from '@/components/settings/prompts/context/ContextMemorySection';
 import { PromptStackDocumentMenu } from '@/components/settings/prompts/stacks/PromptStackDocumentMenu';
 import { PromptStackEntryRow } from '@/components/settings/prompts/stacks/PromptStackEntryRow';
@@ -14,7 +13,8 @@ import {
   promptStackEntryTitle,
   usePromptStackEntryPresentations,
 } from '@/components/settings/prompts/stacks/promptStackEntryPresentation';
-import { showDocumentShareSheet } from '@/components/sharing/documents/showDocumentShareSheet';
+import { usePrivateAttachedDocumentShareOffer } from '@/components/sharing/documents/usePrivateAttachedDocumentShareOffer';
+import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
 import {
   PageHeader,
   type PageHeaderMetaFact,
@@ -28,16 +28,12 @@ import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { Modal } from '@/modal';
 import { randomUUID } from '@/platform/randomUUID';
-import { readArtifactAudience } from '@/sync/domains/artifacts/artifactAudience';
-import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { getStorage } from '@/sync/domains/state/storage';
-import { subscribeHomeAccountChange, subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { CheckoutReachabilityLine } from '@/components/workspaces/reachability/checkoutReachability';
+import { checkoutMachineScopeOfProject } from '@/components/workspaces/reachability/checkoutReachabilityModel';
 import { resolveWorkspaceRefDisplayName } from '../resolveWorkspaceRefDisplayName';
 import { ProjectCapabilitiesSection } from './ProjectCapabilitiesSection';
 import { selectProjectMemoryEntry } from './projectMemoryEntry';
@@ -47,11 +43,6 @@ import {
 } from './useProjectContext';
 
 type Layer = 'shared' | 'personal';
-type ShareOffer = Readonly<{
-  artifactId: string;
-  kind: string | null;
-  title: string;
-}>;
 
 /**
  * Project → Context (plan 65 §2, lab `c-ctx` P/R): what sessions and workers in this Project read
@@ -76,32 +67,22 @@ export const ProjectContextBody = React.memo(function ProjectContextBody(
   const entries = React.useMemo(() => [...shared.entries, ...personal.entries], [shared.entries, personal.entries]);
   const presentations = usePromptStackEntryPresentations(entries, projectRef.serverId);
   const projectName = resolveWorkspaceRefDisplayName(props.workspaceRef);
-  const [shareOffer, setShareOffer] = React.useState<(ShareOffer & Readonly<{
-    projectRef: typeof projectRef;
-    isCurrent: () => boolean;
-  }>) | null>(null);
+  const shareOffers = usePrivateAttachedDocumentShareOffer({
+    serverId: projectRef.serverId,
+    hostKey: JSON.stringify([projectRef.serverId, projectRef.projectKey]),
+    sheetSubtitle: t('contextPages.project.attachedTo', { project: projectName }),
+  });
+  const shareOffer = shareOffers.offer;
   const [picking, setPicking] = React.useState<Layer | null>(null);
   // A change that did not land says so on the page until the next attempt (never a dialog).
   const [refusal, setRefusal] = React.useState<'conflict' | 'refused' | null>(null);
   const sharedAddRef = React.useRef<View>(null);
   const personalAddRef = React.useRef<View>(null);
 
-  React.useEffect(() => {
-    if (!shareOffer) return;
-    const stopAccount = subscribeHomeAccountChange(event => {
-      if (!areServerProfileIdentifiersEquivalent(event.serverId, shareOffer.projectRef.serverId)) return;
-      if (event.changeKinds && !event.changeKinds.includes('artifact')) return;
-      if (event.entityIds && !event.entityIds.includes(shareOffer.artifactId)) return;
-      setShareOffer(null);
-    });
-    const stopCredential = subscribeHomeCredentialChange(event => {
-      if (areServerProfileIdentifiersEquivalent(event.serverId, shareOffer.projectRef.serverId)) setShareOffer(null);
-    });
-    return () => { stopAccount(); stopCredential(); };
-  }, [shareOffer]);
 
   const hasSource = shared.status !== 'none';
-  const { entry: memory, layer: memoryLayer, resolved: memoryResolved } = React.useMemo(
+  const { entry: memory, layer: memoryLayer, resolved: memoryResolved,
+    attachmentStatus: memoryAttachmentStatus } = React.useMemo(
     () => selectProjectMemoryEntry({ hasSource, sharedEntries: shared.entries, personalEntries: personal.entries, presentations }),
     [hasSource, personal.entries, presentations, shared.entries],
   );
@@ -144,61 +125,23 @@ export const ProjectContextBody = React.memo(function ProjectContextBody(
         return;
       }
       setRefusal(null);
-      setShareOffer(null);
-      const lifetime = captureActiveServerAccountScopeLifetime();
-      const client = lifetime?.isCurrent()
-        && areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, projectRef.serverId)
-        && areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, ref.serverId ?? projectRef.serverId)
-        ? createArtifactActionsClient(lifetime.scope) : null;
+      // Captured before the writer, so the "only yours" check reads the same Account's audience.
+      const pending = shareOffers.beginAttach(ref);
       fireAndForget(
         shared
           .update({ kind: 'attach', attachment: { purpose: 'context', entry } })
           .then(async (outcome) => {
             if (outcome === 'conflict' || outcome === 'refused') setRefusal(outcome);
-            if (outcome !== 'applied' || !teamName || !client || !lifetime?.isCurrent()) return;
-            const artifact = getStorage().getState().artifacts[ref.artifactId];
-            if (!artifact?.isDecrypted || artifact.access !== 'owner' || artifact.ownerAccountId !== lifetime.scope.accountId) return;
-            const audience = await readArtifactAudience({
-              current: { artifactId: artifact.id, header: artifact.header ?? {}, access: artifact.access,
-                ownerAccountId: artifact.ownerAccountId, publicAudience: artifact.publicAudience },
-              readGrants: async () => {
-                const outcome = await client.listAccessGrants(artifact.id);
-                if (!outcome.ok) throw new Error(outcome.failure.code);
-                return outcome.value;
-              },
-            });
-            const isCurrent = () => lifetime.isCurrent()
-              && getStorage().getState().artifacts[artifact.id] === artifact;
-            // Attachment grants nothing; only the admitted audience can establish that this Doc is private.
-            if (isCurrent() && audience?.shared === false) {
-              setShareOffer({
-                artifactId: ref.artifactId,
-                kind: presentations(entry).headerKind,
-                title,
-                projectRef,
-                isCurrent,
-              });
-            }
+            if (outcome !== 'applied' || !teamName || !pending) return;
+            await pending.afterApplied({ title, kind: presentations(entry).headerKind });
           }),
         { tag: 'ProjectContext.attachShared' },
       );
     },
-    [presentations, personal, projectRef, settle, shared, teamName],
+    [presentations, personal, settle, shareOffers.beginAttach, shared, teamName],
   );
 
-  const openShare = React.useCallback(
-    (offer: ShareOffer) => {
-      showDocumentShareSheet({
-        artifactId: offer.artifactId,
-        kind: offer.kind,
-        name: offer.title,
-        subtitle: t('contextPages.project.attachedTo', {
-          project: projectName,
-        }),
-      });
-    },
-    [projectName],
-  );
+  const openShare = shareOffers.open;
 
   const remove = React.useCallback(
     (layer: Layer, entry: PromptStackEntryV1, title: string) => {
@@ -213,8 +156,7 @@ export const ProjectContextBody = React.memo(function ProjectContextBody(
             },
           );
           if (!confirmed) return;
-          if (shareOffer?.artifactId === entry.ref.artifactId)
-            setShareOffer(null);
+          shareOffers.clear(entry.ref.artifactId);
           settle(
             layer === 'shared'
               ? shared.update({
@@ -229,7 +171,7 @@ export const ProjectContextBody = React.memo(function ProjectContextBody(
         { tag: 'ProjectContext.remove' },
       );
     },
-    [personal, settle, shareOffer?.artifactId, shared],
+    [personal, settle, shareOffers.clear, shared],
   );
 
   const move = React.useCallback(
@@ -300,9 +242,10 @@ export const ProjectContextBody = React.memo(function ProjectContextBody(
   ) =>
     documents.map((entry, index) => {
       const presentation = presentations(entry);
+      const presentationStatus = presentations.status(entry);
       const rowTestID = `${testID}.${layer}.${entry.id}`;
       // A document this viewer was not granted: one honest row, without its title or contents.
-      if (presentation.kind === 'unknown') {
+      if (presentationStatus === 'unavailable') {
         return (
           <PromptStackEntryRow
             key={entry.id}
@@ -337,19 +280,20 @@ export const ProjectContextBody = React.memo(function ProjectContextBody(
           entry={entry}
           title={title}
           access={describeAccess(entry)}
+          loading={presentationStatus === 'loading'}
           disabled={layer === 'shared' && shared.busy}
-          onOpen={() => {
+          onOpen={presentationStatus === 'ready' ? () => {
             const href = promptStackEntryHref(entry, presentations(entry).kind, projectRef.serverId);
             if (href) router.push(href as never);
-          }}
+          } : undefined}
           onShare={
             layer === 'shared' && owned && teamName
-              ? () =>
+              ? (anchor) =>
                   openShare({
                     artifactId: entry.ref.artifactId,
                     kind: presentation.headerKind,
                     title,
-                  })
+                  }, anchor)
               : undefined
           }
           onMove={
@@ -411,7 +355,7 @@ export const ProjectContextBody = React.memo(function ProjectContextBody(
         })}
         meta={meta}
       />
-      <CheckoutReachabilityLine scope={props.workspaceRef} testID="project-checkout-reachability" />
+      <CheckoutReachabilityLine scope={checkoutMachineScopeOfProject(props.workspaceRef)} testID="project-checkout-reachability" />
       {refusal ? (
         <SurfaceFreshnessLine
           testID={`${testID}.${refusal}`}
@@ -425,8 +369,9 @@ export const ProjectContextBody = React.memo(function ProjectContextBody(
         description={t('contextPages.project.memoryDescription')}
         serverId={model.serverId}
         entry={memory}
-        attachmentStatus={!memoryResolved ? 'unavailable' : shared.status === 'none' ? personal.status : shared.status}
+        attachmentStatus={!memoryResolved ? memoryAttachmentStatus : shared.status === 'none' ? personal.status : shared.status}
         searchScope={memorySearchScope}
+        searchScopeName={projectName}
         scopeTarget={(!hasSource && personal.available) || (hasSource && shared.canManage)
           ? { scope: 'project', projectRef }
           : undefined}
@@ -508,9 +453,7 @@ export const ProjectContextBody = React.memo(function ProjectContextBody(
           ) : null}
         </ItemGroup>
       ) : null}
-      {shareOffer && teamName && shareOffer.isCurrent()
-        && shareOffer.projectRef.serverId === projectRef.serverId
-        && shareOffer.projectRef.projectKey === projectRef.projectKey ? (
+      {shareOffer && teamName ? (
         <AttentionBanner
           testID={`${testID}.shareOffer`}
           tone="neutral"
@@ -521,9 +464,9 @@ export const ProjectContextBody = React.memo(function ProjectContextBody(
           })}
           action={{
             label: t('contextPages.project.shareWith', { team: teamName }),
-            onPress: () => openShare(shareOffer),
+            onPress: (event?: unknown) => openShare(shareOffer, resolvePressTriggerAnchor(event)),
           }}
-          onDismiss={() => setShareOffer(null)}
+          onDismiss={shareOffers.dismiss}
         />
       ) : null}
       {/* "Only yours" is a teammate's own layer beside the team's (lab `c-ctx R`). Whoever manages the

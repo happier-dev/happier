@@ -1,5 +1,9 @@
+import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import * as React from 'react';
-import type { AccountApiTokenSummaryV1 } from '@happier-dev/protocol';
+import { CollectionRowSelectionScope } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
+import { ApiTokenListSelection, useApiTokenListSelection } from '@/components/settings/apiTokens/ApiTokenListSelection';
+import { SelectionActionBarReserve } from '@/components/ui/selection/SelectionActionBar';
+import type { ApiTokenSettingsToken } from '@/components/settings/apiTokens/apiTokenSettingsController';
 import { usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 
 import { useApiTokenSettingsScopeController } from '@/components/settings/apiTokens/collection/ApiTokenSettingsScope';
@@ -23,6 +27,7 @@ export const EmbedsCollectionRail = React.memo(function EmbedsCollectionRail() {
     const controller = useApiTokenSettingsScopeController();
     const state = useApiTokenSettingsControllerState(controller);
     const embeds = React.useMemo(() => state.tokens.filter(isEmbedToken), [state.tokens]);
+    const selection = useApiTokenListSelection(embeds);
     const presentation = resolveApiTokenListPresentation({ ...state, tokens: embeds });
     const stale = presentation === 'listWithRetry' || presentation === 'emptyWithRetry';
     const router = useRouter();
@@ -34,9 +39,12 @@ export const EmbedsCollectionRail = React.memo(function EmbedsCollectionRail() {
         const result = runGuardedNavigation(() => router.replace(href as never));
         if (result !== true) fireAndForget(result, { tag });
     }, [router]);
-    const open = React.useCallback((token: AccountApiTokenSummaryV1) => navigate(embedDetailPath(token.tokenId), 'EmbedsCollectionRail.open'), [navigate]);
+    const addEmbed = () => navigate(EMBEDS_NEW_PATH, 'EmbedsCollectionRail.create');
+    usePublishPageCreateAction({ label: t('settingsEmbeds.newEmbed'), testID: 'settings-embeds-rail-create', onPress: addEmbed });
+    const open = React.useCallback((token: ApiTokenSettingsToken) => navigate(embedDetailPath(token.tokenId), 'EmbedsCollectionRail.open'), [navigate]);
 
     return (
+        <CollectionRowSelectionScope store={selection}>
         <CollectionList
             testID="settings-embeds-rail"
             title={t('settingsEmbeds.title')}
@@ -44,11 +52,12 @@ export const EmbedsCollectionRail = React.memo(function EmbedsCollectionRail() {
             headerAction={(
                 <IconButton
                     testID="settings-embeds-rail-create"
+                    shortcutCommandId="session.new"
                     iconName="plus"
                     variant="plain"
                     accessibilityLabel={t('settingsEmbeds.newEmbed')}
                     tooltip={t('settingsEmbeds.newEmbed')}
-                    onPress={() => navigate(EMBEDS_NEW_PATH, 'EmbedsCollectionRail.create')}
+                    onPress={addEmbed}
                 />
             )}
         >
@@ -63,7 +72,7 @@ export const EmbedsCollectionRail = React.memo(function EmbedsCollectionRail() {
             {embeds.map((token) => (
                 <EmbedRow
                     key={token.tokenId}
-                    token={token}
+                    token={token} multiSelection={selection}
                     names={names}
                     nowMs={nowMs}
                     variant="rail"
@@ -71,6 +80,9 @@ export const EmbedsCollectionRail = React.memo(function EmbedsCollectionRail() {
                     onPress={open}
                 />
             ))}
+            <SelectionActionBarReserve store={selection} />
         </CollectionList>
+        <ApiTokenListSelection controller={controller} store={selection} tokens={embeds} testID="settings-embeds-selection" />
+        </CollectionRowSelectionScope>
     );
 });

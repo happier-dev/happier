@@ -20,7 +20,11 @@ import {
     SESSION_ACTION_UNARCHIVE_ID,
 } from './sessionActionIds';
 import { executeSessionAction } from './sessionActionExecution';
+import { readFilteredBoardRoute } from '@/components/boards/boardsRoutes';
 import { readPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import * as React from 'react';
+import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { emitSessionResumeRequest, useSessionResumeRequestListener } from '@/components/sessions/model/sessionResumeRequests';
 
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 
@@ -55,6 +59,18 @@ function createTarget(overrides: Partial<SessionListRenderableSession> = {}) {
 }
 
 describe('executeSessionAction', () => {
+    it('preserves a declined exact-Home composer Resume without reporting an applied operation', async () => {
+        function ComposerListener() {
+            useSessionResumeRequestListener('session_1', async () => false, 'server_1');
+            return null;
+        }
+        const composer = await renderScreen(React.createElement(ComposerListener));
+        try {
+            expect(await executeSessionAction({ actionId: 'ui.session.resume', target: createTarget(), context: {
+                operations: { resumeSession: sessionId => emitSessionResumeRequest(sessionId, 'server_1') },
+            } })).toBe(false);
+        } finally { await composer.unmount(); }
+    });
     it('forwards the direct-report choice in the one archive request', async () => {
         const requests: unknown[] = [];
         await executeSessionAction({ actionId: SESSION_ACTION_ARCHIVE_ID, target: createTarget(),
@@ -73,10 +89,10 @@ describe('executeSessionAction', () => {
             await executeSessionAction({
                 actionId: SESSION_ACTION_DELETE_ID,
                 target: createSessionActionTarget({ session, serverId: 'server_1', isConnected: false }),
-                context: { presentUserConfirmation: { actionId: 'session.delete' }, operations: { deleteSession } },
+                context: { confirmed: true, operations: { deleteSession } },
             });
             expect(deleteSession).toHaveBeenCalledWith('session_1', {
-                serverId: 'server_1', presentUserConfirmation: { actionId: 'session.delete' },
+                serverId: 'server_1', confirmed: true,
             });
         } finally {
             storage.setState(previousState, true);
@@ -120,6 +136,20 @@ describe('executeSessionAction', () => {
         expect(route.searchParams.get('right')).toBe('collaboration');
         expect(route.searchParams.get('collaborationFocus')).toBe('following');
     });
+    it('opens the coordinator as a live Board filtered to its Home and everything under it', async () => {
+        const { router } = await import('expo-router');
+        const push = vi.mocked(router.push);
+        push.mockClear();
+        await executeSessionAction({ actionId: 'ui.session.coordinator.board', target: createTarget() });
+        const route = new URL(String(push.mock.calls[0]?.[0]), 'https://happier.test');
+        expect(route.pathname).toBe('/boards');
+        expect(readFilteredBoardRoute(route.searchParams.get('filter'))).toMatchObject({
+            homeServerIds: ['server_1'], underSessionId: 'session_1' });
+        push.mockClear();
+        await executeSessionAction({ actionId: 'ui.session.coordinator.board', target: { ...createTarget(), serverId: null } })
+            .catch(() => undefined);
+        expect(push).not.toHaveBeenCalled();
+    });
     it('opens Follow for the captured Home and preserves archived state without permitting unqualified or disabled targets', async () => {
         const opened: Array<{ address: { serverId: string; sessionId: string }; archived: boolean }> = [];
         const context = { operations: { openFollowEditor: (target: typeof opened[number]) => { opened.push(target); } } };
@@ -129,17 +159,17 @@ describe('executeSessionAction', () => {
         await executeSessionAction({ actionId: 'ui.session.follow', target: { ...target, followEnabled: false }, context });
         expect(opened).toEqual([{ address: { serverId: 'home_b', sessionId: 'session_1' }, archived: true }]);
     });
-    it('archives an active session through the stop/archive flow', async () => {
+    it('archives when Home accepts Archive but the browser still shows the offline Session as active', async () => {
         const effects: string[] = [];
         await executeSessionAction({
             actionId: SESSION_ACTION_ARCHIVE_ID,
             target: createTarget({ active: true }),
             context: { hideInactiveSessions: true, operations: {
-                stopSession: async () => { effects.push('stop'); return { success: true }; },
+                stopSession: async () => { effects.push('stop'); return { success: false, code: 'session_stop_control_unavailable' }; },
                 archiveSession: async () => { effects.push('archive'); return { success: true }; },
             } },
         });
-        expect(effects).toEqual(['stop', 'archive']);
+        expect(effects).toEqual(['archive']);
         expect(readSessionArchivePending(storage.getState(), { serverId: 'server_1', sessionId: 'session_1' })).toBe(false);
     });
 
@@ -332,7 +362,7 @@ describe('executeSessionAction', () => {
 
     it('does not silently ignore local action ids without an injected operation', async () => {
         await expect(executeSessionAction({
-            actionId: SESSION_ACTION_PIN_ID,
+            actionId: SESSION_ACTION_EDIT_TAGS_ID,
             target: createTarget(),
         })).rejects.toBeInstanceOf(HappyError);
     });

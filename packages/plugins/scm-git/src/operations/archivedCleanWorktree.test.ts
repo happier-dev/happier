@@ -1,0 +1,87 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, mkdir, writeFile, rm, access } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { runWithRealGitScmRuntime } from '../testkit/scmRuntime.test-support.js';
+import { createGitBackend } from '../backend.js';
+
+const removeArchivedClean = (input: Parameters<NonNullable<ReturnType<typeof createGitBackend>['worktreeRemoveArchivedClean']>>[0]) =>
+  createGitBackend().worktreeRemoveArchivedClean?.(input) ?? Promise.resolve({ status: 'unavailable' as const });
+
+const roots: string[] = [];
+const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+afterEach(async () => { await Promise.all(roots.splice(0).map(path => rm(path, { recursive: true, force: true }))); });
+
+async function fixture() {
+  const root = await mkdtemp(join(tmpdir(), 'happier-archive-git-')); roots.push(root);
+  const remote = join(root, 'remote.git'); const repo = join(root, 'repository'); const path = join(root, 'session-checkout');
+  await mkdir(repo);
+  git(root, 'init', '--bare', remote);
+  git(repo, 'init', '-b', 'main');
+  git(repo, 'config', 'user.name', 'Fixture'); git(repo, 'config', 'user.email', 'fixture@example.invalid');
+  await writeFile(join(repo, 'tracked'), 'original');
+  await writeFile(join(repo, '.gitignore'), 'ignored\n');
+  git(repo, 'add', '.'); git(repo, 'commit', '-m', 'initial');
+  git(repo, 'remote', 'add', 'origin', `file://${remote}`); git(repo, 'push', '-u', 'origin', 'main');
+  git(repo, 'fetch', 'origin'); git(repo, 'worktree', 'add', '-b', 'session-exact', path, 'main');
+  git(repo, 'remote', 'set-url', 'origin', 'https://github.com/acme/repo.git');
+  const context = { cwd: repo, projectKey: repo, detection: { isRepo: true, rootPath: repo, mode: '.git' as const },
+    beforeFilesystemMutation: async () => {} };
+  const request = { worktreePath: path, expectedBranchName: 'session-exact', expectedRemoteUrl: 'https://github.com/acme/repo.git' };
+  return { root, remote, repo, path, context, request };
+}
+
+describe('archived Session Git worktree cleanup', () => {
+  it('retires from the exact checkout when its repository root is not carried by the target', async () => {
+    const f = await fixture();
+    const result = await runWithRealGitScmRuntime(() => removeArchivedClean({
+      context: { ...f.context, cwd: f.path }, request: f.request,
+    }));
+    expect(result).toEqual({ status: 'removed' });
+    await expect(access(f.path)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('removes only a clean exact linked checkout and preserves its branch', async () => {
+    const f = await fixture();
+    const result = await runWithRealGitScmRuntime(() => removeArchivedClean({ context: f.context, request: f.request }));
+    expect(result).toEqual({ status: 'removed' });
+    await expect(access(f.path)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(git(f.repo, 'rev-parse', '--verify', 'refs/heads/session-exact')).toBeTruthy();
+  });
+
+  it.each(['tracked', 'untracked', 'ignored', 'unpublished', 'occupied', 'foreign'] as const)('retains %s user work', async kind => {
+    const f = await fixture();
+    if (kind === 'tracked') await writeFile(join(f.path, 'tracked'), 'changed');
+    if (kind === 'untracked') await writeFile(join(f.path, 'new-file'), 'saved');
+    if (kind === 'ignored') await writeFile(join(f.path, 'ignored'), 'saved');
+    if (kind === 'unpublished') { await writeFile(join(f.path, 'tracked'), 'commit'); git(f.path, 'add', '.'); git(f.path, 'commit', '-m', 'unpublished'); }
+    const request = kind === 'foreign' ? { ...f.request, expectedRemoteUrl: 'https://other.invalid/repository' }
+      : kind === 'occupied' ? { ...f.request, expectedBranchName: 'another-session' } : f.request;
+    const result = await runWithRealGitScmRuntime(() => removeArchivedClean({ context: f.context, request }));
+    expect(result.status).toBe('retained');
+    await expect(access(f.path)).resolves.toBeUndefined();
+  });
+
+  it('retains a checkout after archive authority withdraws or ignored files appear at the final effect boundary', async () => {
+    const f = await fixture();
+    const denied = await runWithRealGitScmRuntime(() => removeArchivedClean({
+      context: { ...f.context, beforeFilesystemMutation: async () => { throw new Error('in use'); } }, request: f.request,
+    }));
+    expect(denied).toEqual({ status: 'retained', reason: 'in_use' });
+    const changed = await runWithRealGitScmRuntime(() => removeArchivedClean({
+      context: { ...f.context, beforeFilesystemMutation: async () => { await writeFile(join(f.path, 'ignored'), 'late user work'); } },
+      request: f.request,
+    }));
+    expect(changed).toEqual({ status: 'retained', reason: 'changed_files' });
+    await expect(access(join(f.path, 'ignored'))).resolves.toBeUndefined();
+  });
+
+  it('refuses another repository worktree even when its branch and remote match', async () => {
+    const source = await fixture(); const foreign = await fixture();
+    const result = await runWithRealGitScmRuntime(() => removeArchivedClean({ context: source.context,
+      request: { ...source.request, worktreePath: foreign.path } }));
+    expect(result).toEqual({ status: 'retained', reason: 'checkout_mismatch' });
+    await expect(access(foreign.path)).resolves.toBeUndefined();
+  });
+});

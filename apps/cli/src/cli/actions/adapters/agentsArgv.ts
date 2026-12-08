@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod/mini';
+import { resolveCanonicalAgentIdFromFlavor } from '@happier-dev/agents';
 import { DaemonAgentInstallStartResponseSchema, DaemonAgentInstallReadResponseSchema } from '@happier-dev/protocol/daemon/agent-install-jobs';
 import type {
   AgentInstallJobOutcome,
@@ -16,9 +17,9 @@ import { AgentsBackendsListOutputSchema } from '@happier-dev/protocol/actions/ag
 import { readRegistryAgentCliLocatorV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { configuration } from '@/configuration';
-import { readSettings, readStoredCredentials, readStoredCredentialsForServerId, sameStoredCredentials } from '@/persistence';
+import { readStoredCredentials, readStoredCredentialsForServerId, sameStoredCredentials } from '@/persistence';
 import { getServerProfile } from '@/server/serverProfiles';
-import { resolveMachineIdForServerFromSettings } from '@/daemon/resolveMachineIdForServerFromSettings';
+import { readRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { findCatalogEntry } from '@/agent/catalog/registry';
 import { argvBeforeOptionTerminator } from '@/cli/commands/shared/argvFlags';
@@ -129,8 +130,11 @@ export async function tryHandleAgentCliCommand(params: AgentCliOptions): Promise
       signal: params.signal, deps: scopedDeps, consumeSuccess: payload => { consume(payload); return true; } });
   };
   let caller = parsed.callerOverlay;
+  const canonicalAgentId = typeof caller.agentId === 'string' ? resolveCanonicalAgentIdFromFlavor(caller.agentId) : null;
+  if (!parsed.canonicalBase && machineAction && typeof caller.agentId === 'string' && !caller.definitionId
+    && canonicalAgentId && !findCatalogEntry(caller.agentId)) caller = { ...caller, agentId: canonicalAgentId };
   if (!parsed.canonicalBase && (definitionDelete || machineAction && typeof caller.agentId === 'string'
-    && !caller.definitionId && !findCatalogEntry(caller.agentId))) {
+    && !caller.definitionId && !canonicalAgentId && !findCatalogEntry(caller.agentId))) {
     let inventory: ReturnType<typeof AgentsBackendsListOutputSchema.parse> | undefined;
     await runRead(['agents', 'backends', 'list'], { includeDisabled: true }, value => { inventory = AgentsBackendsListOutputSchema.parse(value); });
     if (!inventory) return true;
@@ -230,7 +234,7 @@ export async function tryHandleAgentCliCommand(params: AgentCliOptions): Promise
     }
   } else {
     const machineId = parsed.canonicalBase?.machineId ?? caller.machineId
-      ?? resolveMachineIdForServerFromSettings(await readSettings(), capturedHomeId, readAccountIdFromToken(captured.credentials.token));
+      ?? await readRegisteredMachineId(capturedHomeId, readAccountIdFromToken(captured.credentials.token));
     if (typeof machineId !== 'string' || !machineId) throw Object.assign(new Error('This computer has no registered Machine for this Account. Supply --machine.'), { code: 'machine_not_registered' });
     const composed = parsed.canonicalBase ? { ok: true as const, input: parsed.canonicalBase }
       : composeActionCliInput({ parsed: { ...parsed, callerOverlay: { ...caller, machineId } },

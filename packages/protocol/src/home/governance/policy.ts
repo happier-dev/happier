@@ -1,11 +1,12 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { CanonicalGitHubHostV1Schema } from '../../identity/githubApps.js';
 
 import {
   AccountEncryptionModeSchema,
   EncryptionStoragePolicySchema,
 } from '../../features/payload/capabilities/encryptionCapabilities.js';
+import { ManagedSessionDefaultsV1Schema } from '../../teams/managedDefaults.js';
 
 /**
  * Who may create a Team on this Home. This can only narrow a deployed Teams
@@ -136,6 +137,12 @@ export const ManagedIdentityProviderKindV1Schema = lazyZodSchema(() => z.enum([
 ]));
 export type ManagedIdentityProviderKindV1 = z.infer<typeof ManagedIdentityProviderKindV1Schema>;
 
+export const MANAGED_IDENTITY_PROVIDER_KIND_LABELS = {
+  workos_sso: 'WorkOS',
+  oidc: 'OpenID Connect',
+  github_app_identity: 'GitHub',
+} as const satisfies Record<ManagedIdentityProviderKindV1, string>;
+
 const UniqueManagedIdentityProviderKindsV1Schema = lazyZodSchema(() => z.array(ManagedIdentityProviderKindV1Schema).check(z.superRefine((values, ctx) => {
   if (new Set(values).size !== values.length) {
     ctx.addIssue({ code: "custom", message: 'Managed identity-provider kinds must be unique.' });
@@ -217,6 +224,7 @@ export const HomeGovernancePolicySetInputV1Schema = lazyZodSchema(() => z.strict
   authenticationPolicy: z.optional(z.nullable(HomeAuthenticationPolicyV1Schema)),
   teamProviderPolicy: z.optional(z.nullable(HomeTeamProviderPolicyV1Schema)),
   identityNetworkPolicy: z.optional(z.nullable(HomeIdentityNetworkPolicyV1Schema)),
+  sessionDefaults: z.optional(z.nullable(ManagedSessionDefaultsV1Schema)),
   /**
    * The owner saw and accepted the consequence of widening sign-in, admission or
    * storage policy. A widening patch without it is refused with
@@ -227,6 +235,7 @@ export const HomeGovernancePolicySetInputV1Schema = lazyZodSchema(() => z.strict
     || input.teamsVisibleToMembers !== undefined
     || input.authenticationPolicy !== undefined
     || input.teamProviderPolicy !== undefined
-    || input.identityNetworkPolicy !== undefined, { message: 'A Home policy patch must change at least one field.' })));
+    || input.identityNetworkPolicy !== undefined
+    || input.sessionDefaults !== undefined, { message: 'A Home policy patch must change at least one field.' })));
 
 export type HomeGovernancePolicySetInputV1 = z.infer<typeof HomeGovernancePolicySetInputV1Schema>;

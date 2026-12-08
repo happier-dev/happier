@@ -8,6 +8,8 @@ import type { CapabilitiesDetectRequest, CapabilitiesDetectResponse, CapabilityD
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
+import { compareCodeUnits } from '@/utils/strings/compareCodeUnits';
 
 export type MachineCapabilitiesSnapshot = {
     response: CapabilitiesDetectResponse;
@@ -18,11 +20,13 @@ export type MachineCapabilitiesCacheState =
     | { status: 'loading'; snapshot?: MachineCapabilitiesSnapshot }
     | { status: 'loaded'; snapshot: MachineCapabilitiesSnapshot }
     | { status: 'not-supported' }
-    | { status: 'error'; snapshot?: MachineCapabilitiesSnapshot };
+    | { status: 'error'; snapshot?: MachineCapabilitiesSnapshot;
+        error?: Extract<MachineCapabilitiesDetectResult, { supported: false }>['error'] };
 
 type CacheEntry = {
     state: MachineCapabilitiesCacheState;
     updatedAt: number;
+    inputKey?: string;
     inFlightToken?: number;
     /** Successful requests can omit optional facts; mounting again is not an invalidation. */
     settledRequestKeys?: ReadonlySet<string>;
@@ -44,6 +48,7 @@ const DEFAULT_ERROR_BACKOFF_MS = 60_000;
 
 type ScheduledFetch = Readonly<{
     requestKey: string;
+    inputKey?: string;
     promise: Promise<void>;
     isCurrent(): boolean;
     retainReader(params: MachineCapabilitiesFetchParams): Promise<void>;
@@ -139,20 +144,24 @@ function recordLatestAnswers(cacheKey: string, state: MachineCapabilitiesCacheSt
     const snapshot = 'snapshot' in state ? state.snapshot : undefined;
     if (!snapshot) return;
     const parsed = JSON.parse(cacheKey) as [string, string | null, string, unknown, string | null];
+    const notifications = new Set<() => void>();
     for (const capabilityId of Object.keys(snapshot.response.results ?? {})) {
         const latestKey = toLatestKey(parsed[2], parsed[1], capabilityId, parsed[4]);
         latestKeyByCapability.set(latestKey, cacheKey);
-        for (const listener of latestListeners.get(latestKey) ?? []) listener();
+        for (const listener of latestListeners.get(latestKey) ?? []) notifications.add(listener);
     }
+    for (const notify of notifications) notify();
 }
 
 function setEntry(cacheKey: string, entry: CacheEntry) {
     if (entry.state.status !== 'error') {
         observedErrorRetryByCacheKey.get(cacheKey)?.suspend();
     }
-    cache.set(cacheKey, entry);
-    notify(cacheKey);
-    recordLatestAnswers(cacheKey, entry.state);
+    const previous = cache.get(cacheKey);
+    const state = retainDeep(previous?.state, entry.state);
+    cache.set(cacheKey, { ...entry, state });
+    if (state !== previous?.state) notify(cacheKey);
+    recordLatestAnswers(cacheKey, state);
 }
 
 /** The newest answer in the requested Account namespace, whatever salt it was asked under. */
@@ -336,7 +345,7 @@ function detectRequestKey(request: CapabilitiesDetectRequest): string {
             params: isPlainObject((r as any)?.params) ? (r as any).params : null,
         }))
         .filter((r) => r.id.trim().length > 0)
-        .sort((a, b) => a.id.localeCompare(b.id) || stableJsonStringify(a.params).localeCompare(stableJsonStringify(b.params)));
+        .sort((a, b) => compareCodeUnits(a.id, b.id) || compareCodeUnits(stableJsonStringify(a.params), stableJsonStringify(b.params)));
 
     const overridesRaw = isPlainObject(request.overrides) ? (request.overrides as Record<string, any>) : {};
     const normalizedOverrides = Object.keys(overridesRaw)
@@ -447,12 +456,18 @@ function shouldRefetchEntry(params: Readonly<{ entry: CacheEntry | null; staleMs
 }
 
 type MachineCapabilitiesFetchParams = {
+    fresh?: boolean;
     machineId: string;
     serverId?: string | null;
     cacheKeySalt?: string | number | null;
     request: CapabilitiesDetectRequest;
     timeoutMs?: number;
     accountLifetime?: ServerAccountScopeLifetime;
+    /** Domain inputs for this answer, excluding unrelated registry revisions.
+     * A completed response establishes its own installation facts: normalize
+     * those into the same entry rather than invalidating the first acquisition.
+     */
+    cacheInputKey?: (response?: CapabilitiesDetectResponse) => string;
     signal?: AbortSignal;
     /**
      * Explicit recurring detection demand, not merely cancellation of this finite
@@ -540,8 +555,10 @@ async function fetchAndMerge(params: MachineCapabilitiesFetchParams): Promise<vo
     const cacheKey = toCacheKey(params.machineId, params.serverId, params.cacheKeySalt, params.accountLifetime?.scope.accountId);
     retainObservedErrorRetryDemand(cacheKey, [params]);
     const requestKey = detectRequestKey(params.request);
+    const inputKey = params.cacheInputKey?.();
     const scheduled = scheduledFetchByCacheKey.get(cacheKey);
-    if (scheduled && scheduled.requestKey === requestKey && scheduled.isCurrent()) {
+    // An admitted Check again gets its own fresh probe; passive readers still share one.
+    if (!params.fresh && scheduled && scheduled.requestKey === requestKey && scheduled.inputKey === inputKey && scheduled.isCurrent()) {
         return await scheduled.retainReader(params);
     }
 
@@ -601,8 +618,11 @@ async function fetchAndMerge(params: MachineCapabilitiesFetchParams): Promise<vo
                         : undefined;
 
         setEntry(cacheKey, {
-            state: { status: 'loading', ...(prevSnapshot ? { snapshot: prevSnapshot } : {}) },
+            // Revalidation retains settled readiness; only a first acquisition is loading.
+            state: existing?.state.status === 'loaded' ? existing.state
+                : { status: 'loading', ...(prevSnapshot ? { snapshot: prevSnapshot } : {}) },
             updatedAt: Date.now(),
+            inputKey: existing?.inputKey,
             inFlightToken: token,
             settledRequestKeys: existing?.settledRequestKeys,
         });
@@ -626,6 +646,7 @@ async function fetchAndMerge(params: MachineCapabilitiesFetchParams): Promise<vo
             setEntry(cacheKey, {
                 state: prevSnapshot ? ({ status: 'error', snapshot: prevSnapshot } as const) : ({ status: 'error' } as const),
                 updatedAt: failedAt,
+                inputKey,
                 settledRequestKeys: existing?.settledRequestKeys,
             });
             retainObservedErrorRetryDemand(cacheKey, currentReaders(), failedAt);
@@ -654,15 +675,16 @@ async function fetchAndMerge(params: MachineCapabilitiesFetchParams): Promise<vo
                 return { status: 'idle' } as const;
             }
 
-            return prevSnapshot
-                ? ({ status: 'error', snapshot: prevSnapshot } as const)
-                : ({ status: 'error' } as const);
+            return { status: 'error' as const,
+                ...(prevSnapshot ? { snapshot: prevSnapshot } : {}),
+                ...(result.error ? { error: result.error } : {}) };
         })();
 
         const updatedAt = Date.now();
         setEntry(cacheKey, {
             state: nextState,
             updatedAt,
+            inputKey: result.supported ? params.cacheInputKey?.(result.response) : inputKey,
             settledRequestKeys: result.supported
                 ? new Set([...(existing?.settledRequestKeys ?? []), requestKey])
                 : existing?.settledRequestKeys,
@@ -680,6 +702,7 @@ async function fetchAndMerge(params: MachineCapabilitiesFetchParams): Promise<vo
 
     scheduledFetchByCacheKey.set(cacheKey, {
         requestKey,
+        inputKey,
         promise: finalPromise,
         isCurrent,
         retainReader,
@@ -698,13 +721,15 @@ export function prefetchMachineCapabilitiesIfStale(params: MachineCapabilitiesFe
     retainObservedErrorRetryDemand(cacheKey, [params]);
     const scheduled = scheduledFetchByCacheKey.get(cacheKey);
     const existing = getEntry(cacheKey);
-    if (scheduled?.isCurrent() && (scheduled.requestKey === detectRequestKey(params.request)
+    const inputKey = params.cacheInputKey?.();
+    if (scheduled?.isCurrent() && scheduled.inputKey === inputKey && (scheduled.requestKey === detectRequestKey(params.request)
         || (existing?.state.status === 'loading' && !requestNeedsRefetchFromState(existing.state, params.request)))) {
         return scheduled.retainReader(params);
     }
     if (!existing || existing.state.status === 'idle') {
         return fetchAndMerge(params);
     }
+    if (existing.inputKey !== inputKey) return fetchAndMerge(params);
     if (existing.state.status !== 'error'
         && requestNeedsRefetchFromState(existing.state, params.request,
             existing.settledRequestKeys?.has(detectRequestKey(params.request)))) {
@@ -727,9 +752,12 @@ export function useMachineCapabilitiesCache(params: {
     staleMs?: number;
     request: CapabilitiesDetectRequest;
     timeoutMs?: number;
+    accountLifetime?: ServerAccountScopeLifetime;
 }): { state: MachineCapabilitiesCacheState; refresh: (next?: { request?: CapabilitiesDetectRequest; timeoutMs?: number; bypassCache?: boolean }) => void } {
     const { machineId, enabled, staleMs = DEFAULT_STALE_MS, serverId, cacheKeySalt } = params;
-    const cacheKey = machineId ? toCacheKey(machineId, serverId, cacheKeySalt) : null;
+    const accountLifetime = params.accountLifetime;
+    const accountId = accountLifetime?.scope.accountId;
+    const cacheKey = machineId ? toCacheKey(machineId, serverId, cacheKeySalt, accountId) : null;
 
     // Keep the refresh function referentially stable even when callers pass a new request
     // object each render. This prevents effect churn (and, in extreme cases, navigation
@@ -739,16 +767,16 @@ export function useMachineCapabilitiesCache(params: {
     const timeoutMsRef = React.useRef<number | undefined>(params.timeoutMs);
     timeoutMsRef.current = params.timeoutMs;
     const consumerControllerRef = React.useRef<{ controller: AbortController } | null>(null);
+    const currentCacheKeyRef = React.useRef(cacheKey);
+    currentCacheKeyRef.current = cacheKey;
 
-    const [state, setState] = React.useState<MachineCapabilitiesCacheState>(() => {
-        if (!cacheKey) return { status: 'idle' };
-        const entry = getEntry(cacheKey);
-        return entry?.state ?? { status: 'idle' };
-    });
+    const [observed, setObserved] = React.useState(() => ({ cacheKey,
+        state: (cacheKey ? getEntry(cacheKey)?.state : undefined) ?? { status: 'idle' as const } }));
 
     const refresh = React.useCallback((next?: { request?: CapabilitiesDetectRequest; timeoutMs?: number; bypassCache?: boolean }) => {
         const consumer = consumerControllerRef.current;
-        if (!machineId || !consumer) return;
+        if (currentCacheKeyRef.current !== cacheKey || !machineId || !consumer
+            || (accountLifetime && !accountLifetime.isCurrent())) return;
         const previousController = consumer.controller;
         const controller = new AbortController();
         consumer.controller = controller;
@@ -762,15 +790,16 @@ export function useMachineCapabilitiesCache(params: {
                 : (next?.request ?? requestRef.current),
             timeoutMs: typeof next?.timeoutMs === 'number' ? next.timeoutMs : timeoutMsRef.current,
             signal: controller.signal,
+            accountLifetime,
             ...(enabled ? { retryWhileObserved: controller.signal } : {}),
         });
-        const entry = getEntry(toCacheKey(machineId, serverId, cacheKeySalt));
-        if (entry) setState(entry.state);
-    }, [cacheKeySalt, enabled, machineId, serverId]);
+        const entry = getEntry(toCacheKey(machineId, serverId, cacheKeySalt, accountId));
+        if (entry) setObserved({ cacheKey, state: entry.state });
+    }, [cacheKeySalt, enabled, machineId, serverId, accountLifetime, accountId, cacheKey]);
 
     React.useEffect(() => {
         if (!cacheKey || !machineId) {
-            setState({ status: 'idle' });
+            setObserved({ cacheKey, state: { status: 'idle' } });
             return;
         }
 
@@ -779,7 +808,7 @@ export function useMachineCapabilitiesCache(params: {
         consumerControllerRef.current = consumer;
         let subscribed = true;
         const unsubscribeState = subscribe(cacheKey, (nextState) => {
-            setState(nextState);
+            setObserved({ cacheKey, state: nextState });
             // A server switch interrupted the read and left the entry `idle` (unanswered). A later
             // ask retries at once; a mounted reader is that ask, so once the interrupted read has
             // settled it asks again instead of idling.
@@ -797,7 +826,7 @@ export function useMachineCapabilitiesCache(params: {
         };
 
         const entry = getEntry(cacheKey);
-        if (entry) setState(entry.state);
+        setObserved({ cacheKey, state: entry?.state ?? { status: 'idle' } });
 
         if (!enabled) {
             return unsubscribe;
@@ -806,11 +835,14 @@ export function useMachineCapabilitiesCache(params: {
         void prefetchMachineCapabilitiesIfStale({
             machineId, serverId, cacheKeySalt, staleMs,
             request: requestRef.current, timeoutMs: timeoutMsRef.current, signal: controller.signal,
+            accountLifetime,
             retryWhileObserved: controller.signal,
         });
 
         return unsubscribe;
-    }, [cacheKey, enabled, refresh, staleMs]);
+    }, [cacheKey, enabled, refresh, staleMs, accountLifetime]);
 
+    const state = accountLifetime && !accountLifetime.isCurrent() ? { status: 'idle' as const }
+        : observed.cacheKey === cacheKey ? observed.state : (cacheKey ? getEntry(cacheKey)?.state : undefined) ?? { status: 'idle' as const };
     return { state, refresh };
 }

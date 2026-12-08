@@ -7,17 +7,24 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 
+/** One line of the disclosure's words; a host sizing its slot by lines counts in this. */
+export const RELAY_RETENTION_LINE_PX = Typography.variant('body').lineHeight ?? 0;
+
 /**
  * What the pre-sign-in disclosure can say about a Home's data retention: what it deletes, from a
  * policy that answered, or that it could not be checked (with a retry). It never falls silent on a
  * failed read, since silence would read as "nothing is deleted".
  */
-export type RelayRetentionDisclosureState =
+export type RelayRetentionDisclosureModel =
     | Readonly<{ kind: 'summary'; summary: string }>
+    | Readonly<{ kind: 'unreadable' }>;
+
+export type RelayRetentionDisclosureState =
+    | Extract<RelayRetentionDisclosureModel, { kind: 'summary' }>
     | Readonly<{ kind: 'unreadable'; retry: () => void }>;
 
 export type RelayRetentionDisclosureProps = Readonly<{
-    disclosure: RelayRetentionDisclosureState;
+    disclosure: RelayRetentionDisclosureModel & Readonly<{ retry?: () => void }>;
     testID?: string;
 }>;
 
@@ -46,6 +53,7 @@ export const RelayRetentionDisclosure = React.memo(function RelayRetentionDisclo
                     <Text
                         testID={`${testID}-retry`}
                         accessibilityRole="button"
+                        accessibilityState={{ disabled: !props.disclosure.retry }}
                         onPress={props.disclosure.retry}
                         style={styles.retry}
                     >

@@ -8,6 +8,7 @@ import type { ActionCliExecutionDeps } from '@/cli/actions/executeCommand';
 import { executePluginDevLoopAction } from '@/plugins/devLoop/actions';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ApprovalRequestV2Schema, type ApprovalRequest, type CurrentApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 
 const daemon = vi.hoisted(() => ({
   ensureRunning: vi.fn(async () => undefined),
@@ -28,6 +29,10 @@ vi.mock('@/daemon/controlClient', async (importOriginal) => ({
   requestDaemonPluginChange: daemon.requestChange,
   decideDaemonPluginChange: daemon.decideChange,
   readDaemonPluginChangeStatus: daemon.readStatus,
+}));
+
+vi.mock('@/plugins/daemon/controlClient', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/plugins/daemon/controlClient')>(),
   readDaemonPluginCatalog: daemon.readCatalog,
   listDaemonPluginChanges: daemon.listChanges,
 }));
@@ -39,7 +44,7 @@ vi.mock('@/terminal/prompts/promptConfirmYesNo', () => ({
 import { handlePluginsCommand } from './plugins';
 
 function authenticatedActionDeps(options: Readonly<{ approve?: boolean }> = {}): Partial<ActionCliExecutionDeps> {
-  let storedRequest: Parameters<NonNullable<Parameters<typeof createActionExecutor>[0]['approvalsCreate']>>[0]['request'] | null = null;
+  let storedRequest: CurrentApprovalRequest | ApprovalRequest | null = null;
   const executor = createActionExecutor({
     ...createUnavailableActionTransportDeps(),
     pluginsDevLoopAction: async (args) => await executePluginDevLoopAction(args),
@@ -54,7 +59,8 @@ function authenticatedActionDeps(options: Readonly<{ approve?: boolean }> = {}):
       storedRequest = request;
       return { artifactId: 'plugins-command-approval' };
     },
-    approvalsGet: async () => storedRequest,
+    // The artifact store returns its persisted body through the canonical approval parser.
+    approvalsGet: async () => storedRequest && ApprovalRequestV2Schema.parse(storedRequest),
     approvalsUpdate: async ({ request }) => {
       storedRequest = request;
       return { ok: true };
@@ -827,10 +833,8 @@ describe('plugins command daemon mutations', () => {
       expect(output.json()).toMatchObject({
         ok: false,
         error: {
-          code: 'failed',
+          code,
           message,
-          causeCode: code,
-          causeMessage: message,
         },
       });
     } finally {

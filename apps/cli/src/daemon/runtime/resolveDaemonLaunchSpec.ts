@@ -1,16 +1,19 @@
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, isAbsolute, join, relative, sep } from 'node:path';
 
+import { IROH_RELAY_POLICY_ENV_KEY, IROH_RELAY_URLS_ENV_KEY } from '@happier-dev/iroh-native/node';
 import { parseOptionalBooleanEnv } from '@happier-dev/protocol/env/parseBooleanEnv';
+import { assertSourceRuntimeDependenciesCurrent } from '@happier-dev/cli-common/sourceRuntimeEntries';
 
 import { projectPath } from '@/projectPath';
 import { resolvePackagedRuntimeEntrypoint } from '@/packagedRuntime/resolvePackagedRuntimeEntrypoint';
 import { ensureJavaScriptRuntimeExecutable } from '@/packagedRuntime/js/ensureJavaScriptRuntimeExecutable';
 import { isEmbeddedBunBundlePath } from '@/packagedRuntime/js/isEmbeddedBunBundlePath';
 import {
+  buildCurrentProcessSourceInvocation,
   buildHappyCliSubprocessLaunchSpec,
+  resolveCliSourceRuntimeFlags,
   resolveCliTsxTsconfigPath,
-  resolveTsxImportHookSpecifier,
 } from '@/utils/spawnHappyCLI';
 
 export type DaemonLaunchSpec = Readonly<{
@@ -126,13 +129,9 @@ function resolveDaemonTsxSourceLaunchSpec(
   const sourceEntrypoint = resolveSourceEntrypoint();
   if (!existsSync(sourceEntrypoint)) return null;
 
-  const tsxHookSpecifier = resolveTsxImportHookSpecifier();
-  if (!tsxHookSpecifier) {
-    throw new Error('Daemon launch requires tsx for source fallback, but tsx could not be resolved');
-  }
   return {
     filePath: runtimeExecutable,
-    args: ['--no-warnings', '--no-deprecation', '--import', tsxHookSpecifier, sourceEntrypoint, ...cliArgs],
+    args: ['--no-warnings', '--no-deprecation', ...resolveCliSourceRuntimeFlags(), sourceEntrypoint, ...cliArgs],
     env: {
       TSX_TSCONFIG_PATH: resolveCliTsxTsconfigPath(),
     },
@@ -177,19 +176,18 @@ function resolveWindowsSiblingPackagedBinary(packagedEntrypoint: string): string
   return siblingBinaryNativeSeparators;
 }
 
-async function resolveSelectedStackSourceRestart(
+async function resolveSelectedStackSourceLaunch(
   cliArgs: readonly string[],
   env: NodeJS.ProcessEnv,
 ): Promise<DaemonLaunchSpec | null> {
   const statePath = String(env.HAPPIER_STACK_RUNTIME_STATE_PATH ?? '').trim();
   if (!statePath || !hasDaemonStackContext(env)
-    || env.HAPPIER_DAEMON_STARTUP_SOURCE !== 'self-restart'
     || cliArgs[0] !== 'daemon' || cliArgs[1] !== 'start-sync'
     || parseOptionalBooleanEnv(env.HAPPIER_CLI_SUBPROCESS_RUNTIME_BACKED) === true
     || String(env.HAPPIER_CLI_SUBPROCESS_DAEMON_DIST_CLOSURE_FINGERPRINT ?? '').trim()) return null;
 
-  // Stack already owns this retained selection. Read it at successor launch,
-  // rather than letting the incumbent's inherited entrypoint choose its code.
+  // Stack owns both initial startup and restart selection. A promoted managed
+  // payload serves isolation effects and must not choose this daemon's code.
   const state: unknown = JSON.parse(readFileSync(statePath, 'utf8'));
   if (!state || typeof state !== 'object' || !('sourceRuntimeLaunch' in state)
     || state.sourceRuntimeLaunch == null) return null;
@@ -206,6 +204,7 @@ async function resolveSelectedStackSourceRestart(
     || selectedRelativePath.startsWith(`..${sep}`) || isAbsolute(selectedRelativePath)) {
     throw new Error('The selected Stack source daemon launch is unavailable outside its CLI root.');
   }
+  await assertSourceRuntimeDependenciesCurrent({ entrypoint: launch.entrypoint, env });
   const runtimeExecutable = await ensureJavaScriptRuntimeExecutable({
     isBunRuntime: false, processEnv: env, currentExecPath: process.execPath,
   });
@@ -213,13 +212,17 @@ async function resolveSelectedStackSourceRestart(
   const commandEnv: Record<string, string> = {};
   if ('env' in launch && launch.env !== null && typeof launch.env === 'object') {
     for (const [name, value] of Object.entries(launch.env)) {
-      if (/^(PATH|PATHEXT)$/i.test(name) && typeof value === 'string') commandEnv[name] = value;
+      if ((/^(PATH|PATHEXT)$/i.test(name) || name === 'HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT'
+        || name === 'HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_METADATA'
+        || name === IROH_RELAY_POLICY_ENV_KEY || name === IROH_RELAY_URLS_ENV_KEY)
+        && typeof value === 'string') commandEnv[name] = value;
     }
   }
   return {
     filePath: runtimeExecutable,
     args: ['--no-warnings', '--no-deprecation', launch.entrypoint, ...cliArgs],
-    // Stack publishes shell-command exposure. Root/entry fields still derive
+    // Stack publishes shell-command exposure, guest CLI payload and validated relay settings.
+    // Root/entry fields still derive
     // from the validated selection so no incumbent support root survives.
     env: {
       ...commandEnv,
@@ -236,8 +239,8 @@ export async function resolveDaemonLaunchSpec(
   cliArgs: readonly string[],
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<DaemonLaunchSpec> {
-  const selectedSourceRestart = await resolveSelectedStackSourceRestart(cliArgs, env);
-  if (selectedSourceRestart) return selectedSourceRestart;
+  const selectedSourceLaunch = await resolveSelectedStackSourceLaunch(cliArgs, env);
+  if (selectedSourceLaunch) return selectedSourceLaunch;
   // The Stack-admitted closure decides which code a stack daemon runs. It must win over reusing
   // this process's own entrypoint: a daemon started from a last-green pinned runner would
   // otherwise relaunch that same stale runner on every self-restart, while its environment
@@ -297,6 +300,15 @@ export async function resolveDaemonLaunchSpec(
   });
   if (!runtimeExecutable) {
     throw new Error('Daemon launch requires a JavaScript runtime, but none could be resolved');
+  }
+
+  const currentProcessSourceInvocation = buildCurrentProcessSourceInvocation([...cliArgs], env);
+  if (currentProcessSourceInvocation) {
+    return {
+      filePath: runtimeExecutable,
+      args: currentProcessSourceInvocation.argv,
+      env: currentProcessSourceInvocation.env,
+    };
   }
 
   if (shouldPreferDaemonTsxSourceEntrypoint(env)) {

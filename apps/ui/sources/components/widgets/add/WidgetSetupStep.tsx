@@ -1,8 +1,10 @@
 import * as React from 'react';
+import { useCurrentUiContextLocalCommands, type CurrentUiContextLocalCommand } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { AccessibilityInfo, Platform, ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { WidgetSizePicker, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
-import type { JsonValue } from '@happier-dev/protocol';
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { resolveEffectiveInputFields } from '@happier-dev/protocol/inputs';
 
@@ -14,8 +16,9 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ITEM_GROUP_HEADER_NO_TITLE_PADDING_TOP_PX } from '@/components/ui/lists/itemGroupSpacing';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { Text } from '@/components/ui/text/Text';
-import { getWidgetSizeFootprintV1 } from '@happier-dev/protocol/widgets';
+import { getWidgetSizeFootprintV1, WidgetBindingResolutionV1Schema, type WidgetBindingResolutionV1 } from '@happier-dev/protocol/widgets';
 import { Typography } from '@/constants/Typography';
+import { useRetainedPlacement } from '@/modal/components/RetainedModalFrame';
 import { t } from '@/text';
 import { WidgetPreviewWell, WidgetFlowPanel } from '@/components/widgets/flow/WidgetFlowPanel';
 import { WidgetPreviewStage } from '@/components/widgets/flow/WidgetPreviewStage';
@@ -24,18 +27,20 @@ import { WidgetSizeControl } from '@/components/widgets/frame/WidgetSizeControl'
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
-import { WidgetSetupFieldRow, type WidgetSetupFieldChange } from './WidgetSetupFieldRow';
+import { WidgetSetupFieldRow, WidgetSetupOptionsNotice, type WidgetSetupFieldChange } from './WidgetSetupFieldRow';
 import {
     describeWidgetSetupBlocker,
     describeWidgetSetupRow,
     isLiteralWidgetSetupField,
     setWidgetSetupBinding,
     widgetSetupBlockingIssues,
-    type WidgetSetup,
+    type WidgetSetupStepModel,
+    type WidgetSetupAdmissionResult,
     type WidgetSetupDraft,
     type WidgetSetupValue,
     type WidgetSetupSubmitResult,
 } from './widgetSetupModel';
+import { isNothingToChoose } from './optionSourceEmptyState';
 
 /** The preview well keeps one height while inputs change, so the step never jumps under the pointer. */
 const PREVIEW_MIN_HEIGHT_PX = 168;
@@ -47,6 +52,8 @@ const PHONE_PREVIEW_HEIGHT_PX = 168;
 const SIDE_BY_SIDE_MIN_WIDTH_PX = POPOVER_PREVIEW_WIDTH_PX + 260;
 
 const NO_OPTIONS: readonly WidgetSetupValue[] = Object.freeze([]);
+const UNRESOLVED_ADMISSION: WidgetBindingResolutionV1 = { status: 'unavailable', fields: [] };
+const ADMITTED_GROUP: WidgetBindingResolutionV1 = { status: 'ready', input: {} };
 /** Cancels the untitled group's top spacer, so its sheet starts at the pane's top edge. The pane owns its own
  * sides (a contained list scope), so the sheet adds no inset there to cancel with a negative margin. */
 const PANE_SHEET_FLUSH = {
@@ -64,12 +71,12 @@ const PANE_SHEET_FLUSH = {
  *
  * On phones the inputs come first and a compact preview follows. The button says where it goes
  * ("Add to Home") or "Save"; while something is still needed it stays off and the line says what is
- * left. The step owns only the draft. Admission is the binder's (`setup.resolve`, run on every change)
- * and the write is the canonical Action behind `setup.submit`; leaving writes nothing. The live body
+ * left. The step owns only the draft. It reads readiness from the setup's binder or placement Action.
+ * The write is the canonical Action behind `setup.submit`; leaving writes nothing. The live body
  * mounts only while the step is open and the draft resolves.
  */
 export function WidgetSetupStep(props: Readonly<{
-    setup: WidgetSetup;
+    setup: WidgetSetupStepModel;
     phone: boolean;
     presentation?: 'pane' | 'popover';
     /** Back to the list (the narrow Add surface and phones); absent for Edit inputs and in-card repair. */
@@ -103,6 +110,8 @@ export function WidgetSetupStep(props: Readonly<{
     /** Exact Home/session identity for option reads (never ambient). */
     serverId?: string | null;
     sessionId?: string | null;
+    /** Admission of the opener's initial choices; subsequent draft changes own their reads. */
+    callerContext?: ActionExecutorContext;
     /** Opened by a repair: that input's choices start open. */
     focusPath?: string;
     testID: string;
@@ -112,17 +121,45 @@ export function WidgetSetupStep(props: Readonly<{
     const [draft, setDraft] = React.useState<WidgetSetupDraft>(setup.initial);
     const [pickedOptions, setPickedOptions] = React.useState<Readonly<Record<string, readonly WidgetSetupValue[]>>>({});
     const [busy, setBusy] = React.useState(false);
-    const [error, setError] = React.useState<string | null>(null);
+    const [refusal, setRefusal] = React.useState<Extract<WidgetSetupSubmitResult, { ok: false }> | null>(null);
     // Gallery counts and server echoes rebuild entries. The unresolved invocation
     // keeps custody until its own receipt; a rebuilt entry cannot turn Retry into Add.
-    const submission = React.useRef<WidgetSetup['submit'] | null>(null);
+    const submission = React.useRef<WidgetSetupStepModel['submit'] | null>(null);
     // The Add pane stays open after acknowledgement. Approval keeps custody of
     // this request; only an applied Add offers an intentional additional copy.
     const [completion, setCompletion] = React.useState<'added' | 'approvalPending' | null>(null);
-    const resolution = React.useMemo(() => setup.resolve(draft), [draft, setup]);
-    const blocker = describeWidgetSetupBlocker(setup.fields, resolution);
+    const { readAdmission, readInherited, resolve } = setup;
+    const [review, setReview] = React.useState<Readonly<{
+        read: NonNullable<WidgetSetupStepModel['readAdmission']>; draft: WidgetSetupDraft; result: WidgetSetupAdmissionResult;
+    }> | null>(null);
+    React.useEffect(() => {
+        if (!readAdmission) return;
+        const controller = new AbortController();
+        void readAdmission(draft, controller.signal).then(result => {
+            if (!controller.signal.aborted) setReview({ read: readAdmission, draft, result });
+        });
+        return () => controller.abort();
+    }, [draft, readAdmission]);
+    const admission = review && review.read === readAdmission && review.draft === draft ? review.result : undefined;
+    const resolution = React.useMemo(() => {
+        if (resolve) return resolve(draft);
+        if (admission?.ok) return ADMITTED_GROUP;
+        const details = admission?.details;
+        if (details && typeof details === 'object' && 'status' in details && 'fields' in details) {
+            const parsed = WidgetBindingResolutionV1Schema.safeParse({ status: details.status, fields: details.fields });
+            if (parsed.success && parsed.data.status !== 'ready') return parsed.data;
+        }
+        return UNRESOLVED_ADMISSION;
+    }, [admission, draft, resolve]);
+    const { bindings } = draft;
+    const inherited = React.useMemo(() => readInherited?.(bindings), [readInherited, bindings]);
+    const admissionDetails = admission?.ok === false ? admission.details : undefined;
+    const decidingPath = admissionDetails && typeof admissionDetails === 'object' && 'blockingFieldPath' in admissionDetails
+        && typeof admissionDetails.blockingFieldPath === 'string' ? admissionDetails.blockingFieldPath : undefined;
+    const blocker = describeWidgetSetupBlocker(setup.fields, resolution, decidingPath);
     // Finishable once nothing blocks; a per-viewer input is each viewer's own and never blocks.
-    const finishable = completion !== 'approvalPending' && widgetSetupBlockingIssues(setup.fields, resolution).length === 0
+    const finishable = completion !== 'approvalPending'
+        && (readAdmission ? admission === null || admission?.ok === true : widgetSetupBlockingIssues(setup.fields, resolution).length === 0)
         && (!props.blockedReason || submission.current !== null);
     const pane = props.presentation === 'pane';
     const offersAnother = pane && completion === 'added' && props.onAddAnother !== undefined;
@@ -131,7 +168,11 @@ export function WidgetSetupStep(props: Readonly<{
     const discoveryContext = React.useMemo(() => setup.optionsContext?.(draft), [draft, setup]);
     const consumer = discoveryContext?.consumer;
     const selectedSession = consumer?.kind === 'widget' ? consumer.selectedSession : undefined;
-    const appRuntime = useAppShellPluginUiProjection();
+    const appRuntime = useAppShellPluginUiProjection(value => ({
+        machineId: value.machineId,
+        pluginUiProjection: value.pluginUiProjection,
+        accountLifetime: value.accountLifetime,
+    }));
     const optionServerId = selectedSession?.serverId ?? props.serverId;
     const requests = React.useMemo<InputFieldOptionsRequest[]>(() => setup.fields.map(({ field, viewer }) => ({
         ...setup.optionsContext?.(draft, field),
@@ -143,6 +184,7 @@ export function WidgetSetupStep(props: Readonly<{
     const options = useInputFieldOptions({
         requests,
         enabled: true,
+        initialCallerContext: draft === setup.initial ? props.callerContext : undefined,
         ...(optionServerId ? { serverId: optionServerId } : {}),
         ...(selectedSession ? { sessionId: selectedSession.sessionId } : {}),
         ...(!selectedSession ? { pluginUiMachineId: appRuntime.machineId, pluginUiProjection: appRuntime.pluginUiProjection,
@@ -150,7 +192,7 @@ export function WidgetSetupStep(props: Readonly<{
     });
 
     const change = React.useCallback((path: string, next: WidgetSetupFieldChange) => {
-        setError(null);
+        setRefusal(null);
         const request = requests.find(request => request.field.path === path);
         const offered = request ? options.state(request.field, request).options : [];
         setPickedOptions(current => ({ ...current, [path]: next.kind === 'pin'
@@ -165,7 +207,7 @@ export function WidgetSetupStep(props: Readonly<{
         if (offersAnother) { props.onAddAnother?.(); return; }
         if (busy || !finishable) return;
         setBusy(true);
-        setError(null);
+        setRefusal(null);
         try {
             submission.current ??= setup.submit;
             const result = await submission.current(draft);
@@ -176,11 +218,11 @@ export function WidgetSetupStep(props: Readonly<{
                 props.onDone(result);
                 return;
             }
-            setError(result.message);
+            setRefusal(result);
             props.onRefused?.(result.message);
         } catch (error) {
             const message = resolveActionExecutionErrorMessage(error, t('widgetAdd.saveFailed'));
-            setError(message);
+            setRefusal({ ok: false, message });
             props.onRefused?.(message);
         } finally {
             setBusy(false);
@@ -205,27 +247,58 @@ export function WidgetSetupStep(props: Readonly<{
     const effective = React.useMemo(() => new Map(resolveEffectiveInputFields(
         { inputHints: { fields: setup.fields.map(({ field }) => field) } }, draftInput ?? {}, { includeHidden: true, contextSlots: setup.contextSlots },
     ).map((field) => [field.path, field])), [draftInput, setup.fields, setup.contextSlots]);
+    const fields = setup.fields.flatMap((entry, index) => {
+        const facts = effective.get(entry.field.path);
+        return facts && !facts.visible ? [] : [{ entry, index, facts }];
+    });
+    const sizes = setup.sizeChoices;
+    const widths = setup.widthChoices;
+    const draftCommands: CurrentUiContextLocalCommand[] = fields.flatMap(({ entry, facts }) => {
+        if (busy || facts?.disabled || entry.viewer) return [];
+        const { path } = entry.field;
+        const title = `${setup.title}: ${entry.field.prompt ?? entry.field.title}`;
+        return [
+            { key: `field:${path}`, title, invoke: value => {
+                if (value === undefined) return false;
+                change(path, { kind: 'pin', value });
+            } },
+            { key: `clear:${path}`, title: `${t('selectionList.clearInput')}: ${title}`, invoke: () => change(path, { kind: 'clear' }) },
+            ...(entry.follow ? [{ key: `follow:${path}`, title: `${entry.follow.label}: ${title}`,
+                invoke: () => change(path, { kind: 'follow', slot: entry.follow!.slot }) }] : []),
+        ];
+    });
+    const commands = useCurrentUiContextLocalCommands([
+        ...draftCommands,
+        ...(!busy && sizes && draft.size ? [{ key: 'size', title: `${setup.title}: ${t('widgetAdd.size')}`,
+            invoke: (value?: import('@happier-dev/protocol/plugins/ui').PluginUiJsonValueV1) => {
+                const size = sizes.sizes.find(size => size === value);
+                if (!size) return false;
+                setRefusal(null); setDraft(current => ({ ...current, size }));
+            } }] : []),
+        ...(!busy && widths && draft.width ? [{ key: 'width', title: `${setup.title}: ${t('widgetFrame.groupWidth')}`,
+            invoke: (value?: import('@happier-dev/protocol/plugins/ui').PluginUiJsonValueV1) => {
+                const choice = widths.find(choice => choice.width === value && !choice.unavailableReason);
+                if (!choice) return false;
+                setRefusal(null); setDraft(current => ({ ...current, width: choice.width }));
+            } }] : []),
+    ], { unbound: 'local' });
 
-    // The values the draft is bound to, as their rows name them, for the line that says what Add does.
-    const boundValues = setup.describeOutcome ? setup.fields.flatMap((entry, index) => {
+    // The inputs share one choices read: a failure is said once, above them, with the one Retry.
+    const optionsFailed = fields.some(({ index }) => {
         const request = requests[index]!;
-        const row = describeWidgetSetupRow({ entry, draft, resolution, pickedOptions: pickedOptions[entry.field.path], options: options.state(request.field, request).options.map((option): WidgetSetupValue => ({
-            value: option.value as JsonValue, label: option.label })) });
-        const label = row.kind === 'pinned' ? row.value?.label ?? row.label : row.kind === 'follows' ? row.valueLabel ?? row.label : null;
-        return label ? [label] : [];
-    }) : [];
-
+        return options.state(request.field, request).status === 'failed';
+    });
     const inputs = (
         <InputTypePickerHostProvider enabled={setup.fields.some(({ field }) => field.inputType !== undefined)}
             {...options.resolveOptions.pickerContext}
             contextKey={JSON.stringify([consumer, draft, options.snapshot])}>
         <CoreCollectionScope>
         <ListPresentationProvider value="page" {...(pane ? { pageInsets: 'contained' as const } : {})}>
+            {optionsFailed ? <WidgetSetupOptionsNotice label={setup.title} onRetry={options.retry} disabled={busy}
+                testID={`${props.testID}.optionsFailed`} /> : null}
             {/* In the Add pane the inputs' sheet shares the title's and the preview's edges (lab A2/A2p). */}
             <ItemGroup surface={pane ? 'sheet' : 'none'} density="compact" {...(pane ? { style: PANE_SHEET_FLUSH } : {})}>
-                {setup.fields.map((entry, index) => {
-                    const facts = effective.get(entry.field.path);
-                    if (facts && !facts.visible) return null;
+                {fields.map(({ entry, index, facts }) => {
                     const request = requests[index]!;
                     const state = options.state(request.field, request);
                     const values = state.options.length === 0 ? NO_OPTIONS : state.options.map((option): WidgetSetupValue => ({
@@ -234,24 +307,26 @@ export function WidgetSetupStep(props: Readonly<{
                         ...(option.description ? { description: option.description } : {}),
                         ...(option.disabled ? { disabled: true } : {}),
                     }));
-                    const row = describeWidgetSetupRow({ entry, draft, resolution, options: values, pickedOptions: pickedOptions[entry.field.path] });
                     const binding = draft.bindings[entry.field.path];
                     const field = facts ? { ...entry.field, required: facts.required } : entry.field;
+                    const reading = inherited?.get(field.path);
+                    const setupField = field === entry.field && !reading ? entry : { ...entry, field, ...(reading ? { inherited: reading } : {}) };
+                    const row = describeWidgetSetupRow({ entry: setupField, draft, resolution, options: values, pickedOptions: pickedOptions[field.path] });
                     return (
                         <WidgetSetupFieldRow
                             key={entry.field.path}
                             testID={`${props.testID}.field.${entry.field.path}`}
-                            entry={field === entry.field ? entry : { ...entry, field }}
+                            entry={setupField}
                             row={row}
                             options={values}
                             optionsStatus={state.status}
-                            onRetryOptions={options.retry}
                             plainValue={binding?.kind === 'value' ? binding.value : undefined}
                             phone={props.phone}
                             autoOpen={props.focusPath === entry.field.path}
                             {...(focusRequest?.path === entry.field.path ? { focusRequest: focusRequest.count } : {})}
                             disabled={busy || facts?.disabled === true}
-                            onChange={(next) => change(entry.field.path, next)}
+                            onChange={next => { void commands.invoke(`${next.kind === 'pin' ? 'field' : next.kind}:${entry.field.path}`,
+                                next.kind === 'pin' ? next.value : undefined); }}
                         />
                     );
                 })}
@@ -265,17 +340,29 @@ export function WidgetSetupStep(props: Readonly<{
     // only preview with its own authority returns nothing for another target, and a per-viewer input
     // only resolves for each viewer once added; the card then says what it waits for rather than
     // drawing someone else's data.
-    const live = resolution.status === 'ready' && setup.renderPreview ? setup.renderPreview({ input: resolution.input, draft }) : null;
-    const waitingText = finishable || props.blockedReason ? t('widgetAdd.previewAfterAdd')
+    const live = resolution.status === 'ready' && setup.renderPreview
+        ? setup.renderPreview({ input: resolution.input, draft, ...(refusal ? { refusal } : {}) }) : null;
+    // The input that blocks may have nothing to choose yet: its row says so, and the preview and footer say nothing
+    // more (one message per state; DESIGN-1118-B Delta 1). The footer's Add stays disabled.
+    const blockerIndex = blocker ? setup.fields.findIndex((entry) => entry.field.path === blocker.path) : -1;
+    const blockerEntry = blockerIndex >= 0 ? setup.fields[blockerIndex] : undefined;
+    const blockerRequest = blockerIndex >= 0 ? requests[blockerIndex] : undefined;
+    const blockerState = blockerEntry && blockerRequest ? options.state(blockerRequest.field, blockerRequest) : null;
+    const blockerBinding = blockerEntry ? draft.bindings[blockerEntry.field.path] : undefined;
+    const blockerSaidOnRow = !!blockerEntry && !!blockerState && isNothingToChoose({ field: blockerEntry.field,
+        optionsStatus: blockerState.status, optionCount: blockerState.options.length,
+        value: blockerBinding?.kind === 'value' ? blockerBinding.value : undefined, follows: blockerBinding?.kind === 'context' });
+    const admissionNotice = readAdmission && admission === undefined ? t('common.loading') : admission?.ok === false ? admission.message : null;
+    const neededNotice = blocker && (blocker.status === 'selection_required' || !admissionNotice)
+        ? t('widgetAdd.stillNeeded', { field: blocker.title }) : null;
+    const waitingText = blockerSaidOnRow ? '' : admissionNotice && !blocker ? admissionNotice : finishable || props.blockedReason ? t('widgetAdd.previewAfterAdd')
         : t('widgetAdd.previewWaiting', { field: blocker?.title ?? setup.fields[0]?.field.title ?? '' });
-    const sizes = setup.sizeChoices;
-    const widths = setup.widthChoices;
     // A group's width as the same footprint a size has: one or both of the surface's two columns.
     const widthFootprint = (width: 'half' | 'full') => ({ columns: 2, columnSpan: width === 'half' ? 1 : 2, rowSpan: 1 });
     const unavailableWidth = widths?.find(choice => choice.unavailableReason);
     const sizePicker = sizes && draft.size ? <WidgetSizeControl
         testID={`${props.testID}.size`} showLabel={!pane} flush={!pane} surface={sizes.surface} sizes={sizes.sizes}
-        size={draft.size} disabled={busy} onSet={size => { setError(null); setDraft(current => ({ ...current, size })); }} />
+        size={draft.size} disabled={busy} onSet={size => { void commands.invoke('size', size); }} />
         // A saved group offers its width only (lab wgsaved A): the same picker, Half | Full.
         : widths && draft.width ? <View style={styles.widthPicker}>
             <WidgetSizePicker testID={`${props.testID}.width`} accessibilityLabel={t('widgetFrame.groupWidth')} value={draft.width} disabled={busy}
@@ -283,12 +370,7 @@ export function WidgetSetupStep(props: Readonly<{
                     footprint: widthFootprint(choice.width), ...(choice.unavailableReason ? { unavailable: true } : {}) }))}
                 colors={{ track: theme.colors.segmentedControl.trackBackground, thumb: theme.colors.segmentedControl.activeBackground,
                     label: theme.colors.text.secondary, activeLabel: theme.colors.text.primary, focusRing: theme.colors.border.focus }}
-                onChange={key => {
-                    const choice = widths.find(entry => entry.width === key);
-                    if (!choice || choice.unavailableReason) return;
-                    setError(null);
-                    setDraft(current => ({ ...current, width: choice.width }));
-                }} />
+                onChange={key => { void commands.invoke('width', key); }} />
             {unavailableWidth?.unavailableReason ? <Text style={styles.waiting} testID={`${props.testID}.width.unavailable`}>{unavailableWidth.unavailableReason}</Text> : null}
         </View> : null;
     const widgetTitle = setup.widget?.title ?? setup.title;
@@ -319,18 +401,19 @@ export function WidgetSetupStep(props: Readonly<{
                 children: (
                     <View style={styles.waitingBody}>
                         <Icon name={setup.widget?.mark ?? 'squares-four'} size={ICON_SIZE.md} color={theme.colors.text.tertiary} />
-                        <Text style={styles.waiting} testID={`${props.testID}.previewWaiting`}>{waitingText}</Text>
+                        {waitingText ? <Text style={styles.waiting} testID={`${props.testID}.previewWaiting`}>{waitingText}</Text> : null}
                     </View>
                 ),
             }}
         />
     ) : null;
+    const retainedPreview = useRetainedPlacement<null>(() => card);
     const preview = card ? (
         pane && !props.phone ? (
             // A mounted preview can still be loading or refused. Its body owns the read state.
             <WidgetPreviewStage testID={`${props.testID}.preview`} surface={sizes?.surface ?? null} size={draft.size}
                 {...(widths && draft.width ? { footprint: widthFootprint(draft.width), alone: true } : {})}
-                caption={t('widgetAdd.preview')} accessibilityLabel={widgetTitle}>{card}</WidgetPreviewStage>
+                caption={t('widgetAdd.preview')} accessibilityLabel={widgetTitle}>{retainedPreview.mount(null)}</WidgetPreviewStage>
         ) : (
             <WidgetPreviewWell
                 testID={`${props.testID}.preview`}
@@ -340,14 +423,16 @@ export function WidgetSetupStep(props: Readonly<{
                 // The Add pane on a phone shows the whole compact card; Edit inputs keeps its fixed room.
                 {...(props.phone ? (pane ? {} : { height: PHONE_PREVIEW_HEIGHT_PX }) : { minHeight: PREVIEW_MIN_HEIGHT_PX })}
             >
-                {card}
+                {retainedPreview.mount(null)}
             </WidgetPreviewWell>
         )
     ) : null;
     // What Add will do, until an outcome takes the line (lab wsplit A1).
-    const consequence = pane && finishable && setup.describeOutcome ? setup.describeOutcome({ draft, values: boundValues })
-        : pane && finishable && draft.size ? t('widgetAdd.addsAtSize', { size: t(`widgetAdd.sizes.${draft.size}`) })
-        : pane && finishable && draft.width ? t('widgetFrame.addsAtWidth', { width: t(draft.width === 'half' ? 'widgetFrame.widthHalf' : 'widgetFrame.widthFull') }) : null;
+    const { describeOutcome } = setup;
+    const outcome = React.useMemo(() => pane && finishable ? describeOutcome?.(draft) : undefined,
+        [pane, finishable, describeOutcome, draft]);
+    const consequence = outcome ?? (pane && finishable && draft.size ? t('widgetAdd.addsAtSize', { size: t(`widgetAdd.sizes.${draft.size}`) })
+        : pane && finishable && draft.width ? t('widgetFrame.addsAtWidth', { width: t(draft.width === 'half' ? 'widgetFrame.widthHalf' : 'widgetFrame.widthFull') }) : null);
 
     const panel = {
         testID: props.testID,
@@ -360,8 +445,8 @@ export function WidgetSetupStep(props: Readonly<{
         ...(props.onCancel ? { onCancel: props.onCancel } : {}),
         ...(props.footerAccessory && finishable ? { footerAccessory: props.footerAccessory } : {}),
         noteTestID: `${props.testID}.why`,
-        error,
-        note: blocker ? t('widgetAdd.stillNeeded', { field: blocker.title }) : props.blockedReason ?? props.notice ?? consequence,
+        error: refusal?.message ?? null,
+        note: blockerSaidOnRow ? null : neededNotice ?? admissionNotice ?? props.blockedReason ?? props.notice ?? consequence,
         ...(props.backLabel ? { backLabel: props.backLabel } : {}),
         primary: {
             testID: `${props.testID}.submit`,
@@ -378,40 +463,25 @@ export function WidgetSetupStep(props: Readonly<{
         // Inputs first, then the stage with the size under the card (lab wsplit A1/A2).
         return (
             <WidgetFlowPanel {...panel}>
-                {props.phone ? (
-                    <View style={styles.bodyPhone}>
-                        {setup.fields.length > 0 ? inputs : null}
-                        {preview}
-                        {sizePicker}
-                    </View>
-                ) : (
-                    // One scroller for the pane: every input is whole, the stage keeps its room, and
-                    // more inputs than fit scroll with the preview instead of being cut (lab wsplit A).
-                    <ScrollView style={styles.paneScroll} contentContainerStyle={styles.paneBody} keyboardShouldPersistTaps="always"
-                        testID={`${props.testID}.scroll`}>
-                        {setup.fields.length > 0 ? inputs : null}
-                        {preview}
-                        {sizePicker ? <View style={styles.paneSize}>{sizePicker}</View> : null}
-                    </ScrollView>
-                )}
+                {retainedPreview.body}
+                <ScrollView style={styles.paneScroll} contentContainerStyle={props.phone ? styles.bodyPhone : styles.paneBody}
+                    keyboardShouldPersistTaps="always" testID={`${props.testID}.scroll`}>
+                    {setup.fields.length > 0 ? inputs : null}
+                    {preview}
+                    {sizePicker ? <View style={props.phone ? undefined : styles.paneSize}>{sizePicker}</View> : null}
+                </ScrollView>
             </WidgetFlowPanel>
         );
     }
     const aside = preview && sizePicker ? <View style={{ gap: theme.space.s12 }}>{preview}{sizePicker}</View> : preview ?? sizePicker;
     return (
         <WidgetFlowPanel {...panel}>
-            {/* A copy that asks for nothing is its preview and size alone: no empty inputs column beside or above them. */}
-            {stacked || setup.fields.length === 0 ? (
-                <View style={styles.bodyPhone} onLayout={(event) => setBodyWidth(Math.round(event.nativeEvent.layout.width))}>
-                    {setup.fields.length > 0 ? inputs : null}
-                    {aside}
-                </View>
-            ) : aside ? (
-                <View style={styles.body} onLayout={(event) => setBodyWidth(Math.round(event.nativeEvent.layout.width))}>
-                    <View style={styles.inputs}>{inputs}</View>
-                    <View style={styles.previewColumn}>{aside}</View>
-                </View>
-            ) : inputs}
+            {retainedPreview.body}
+            <View style={stacked || setup.fields.length === 0 || !aside ? styles.bodyPhone : styles.body}
+                onLayout={(event) => setBodyWidth(Math.round(event.nativeEvent.layout.width))}>
+                {setup.fields.length > 0 ? <View style={stacked || !aside ? undefined : styles.inputs}>{inputs}</View> : null}
+                {aside ? <View style={stacked || setup.fields.length === 0 ? undefined : styles.previewColumn}>{aside}</View> : null}
+            </View>
         </WidgetFlowPanel>
     );
 }

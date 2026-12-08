@@ -5,7 +5,8 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
  * lets protocol roots use the canonical schema constructors without a module
  * initialization cycle through contribution identity.
  */
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
+import { ProtocolValueConstraintsSchema, type ProtocolValueConstraint } from '../actions/protocolValueConstraints.js';
 
 /** Shared portable declaration rule: every object remains closed, including union arms. */
 export function isRecursivelyClosedPluginJsonSchemaV2(schema: PluginJsonSchemaV2): boolean {
@@ -13,7 +14,9 @@ export function isRecursivelyClosedPluginJsonSchemaV2(schema: PluginJsonSchemaV2
   return Object.values(schema.properties ?? {}).every(isRecursivelyClosedPluginJsonSchemaV2)
     && Object.values(schema.definitions ?? {}).every(isRecursivelyClosedPluginJsonSchemaV2)
     && Object.values(schema.$defs ?? {}).every(isRecursivelyClosedPluginJsonSchemaV2)
-    && (!schema.items || isRecursivelyClosedPluginJsonSchemaV2(schema.items))
+    && (Array.isArray(schema.items) ? schema.items.every(isRecursivelyClosedPluginJsonSchemaV2)
+      : !schema.items || isRecursivelyClosedPluginJsonSchemaV2(schema.items))
+    && (typeof schema.additionalItems !== 'object' || isRecursivelyClosedPluginJsonSchemaV2(schema.additionalItems))
     && (!schema.not || isRecursivelyClosedPluginJsonSchemaV2(schema.not))
     && [...(schema.anyOf ?? []), ...(schema.oneOf ?? []), ...(schema.allOf ?? [])].every(isRecursivelyClosedPluginJsonSchemaV2);
 }
@@ -103,7 +106,7 @@ export type PluginJsonSchemaV2 = {
   definitions?: Record<string, PluginJsonSchemaV2>;
   $defs?: Record<string, PluginJsonSchemaV2>;
   type?: 'null' | 'boolean' | 'number' | 'integer' | 'string' | 'array' | 'object';
-  format?: 'date-time' | 'time' | 'date' | 'duration' | 'uri' | 'uri-reference' | 'uri-template' | 'url' | 'email' | 'hostname' | 'ipv4' | 'ipv6' | 'regex' | 'uuid' | 'json-pointer' | 'relative-json-pointer';
+  format?: 'date-time' | 'time' | 'date' | 'duration' | 'uri' | 'uri-reference' | 'uri-template' | 'url' | 'email' | 'hostname' | 'ipv4' | 'ipv6' | 'regex' | 'uuid' | 'json-pointer' | 'relative-json-pointer' | 'byte';
   title?: string;
   description?: string;
   default?: PluginJsonValueV2;
@@ -113,7 +116,8 @@ export type PluginJsonSchemaV2 = {
   propertyNames?: PluginJsonSchemaV2;
   required?: string[];
   additionalProperties?: boolean | PluginJsonSchemaV2;
-  items?: PluginJsonSchemaV2;
+  items?: PluginJsonSchemaV2 | PluginJsonSchemaV2[];
+  additionalItems?: boolean | PluginJsonSchemaV2;
   minItems?: number;
   maxItems?: number;
   uniqueItems?: boolean;
@@ -126,6 +130,8 @@ export type PluginJsonSchemaV2 = {
   maxLength?: number;
   'x-happier-max-utf8-bytes'?: number;
   'x-happier-max-serialized-utf8-bytes'?: number;
+  'x-happier-length-multiple-of'?: number;
+  'x-happier-value-constraints'?: readonly ProtocolValueConstraint[];
   pattern?: string;
   anyOf?: PluginJsonSchemaV2[];
   oneOf?: PluginJsonSchemaV2[];
@@ -133,18 +139,31 @@ export type PluginJsonSchemaV2 = {
   not?: PluginJsonSchemaV2;
 };
 
+// Keep the normalizer's existing lifetime proof at this leaf: admission must
+// not import the composable-schema owner back through a module cycle.
+/** @internal Mutable inputs map to snapshots; only a self-entry proves admission. */
+export const normalizedPluginJsonSchemas = new WeakMap<object, PluginJsonSchemaV2>();
+
+/** @internal Only the normalizer's immutable documents may bypass structural copying. */
+export function isNormalizedPluginJsonSchema(schema: unknown): schema is PluginJsonSchemaV2 {
+  return schema !== null && typeof schema === 'object'
+    && normalizedPluginJsonSchemas.get(schema) === schema;
+}
+
 const PluginJsonSchemaV2Definition: z.ZodMiniType<PluginJsonSchemaV2> = lazyZodSchema(() => z.strictObject({
   $schema: z.optional(z.literal('http://json-schema.org/draft-07/schema#')),
   $ref: z.optional(z.string().check(z.regex(/^#(?:\/.*)?$/u, 'Schema references must be document-local JSON Pointers'))),
   definitions: z.optional(z.record(z.string(), PluginJsonSchemaV2Schema)),
   $defs: z.optional(z.record(z.string(), PluginJsonSchemaV2Schema)),
   type: z.optional(z.enum(['null', 'boolean', 'number', 'integer', 'string', 'array', 'object'])),
-  format: z.optional(z.enum(['date-time', 'time', 'date', 'duration', 'uri', 'uri-reference', 'uri-template', 'url', 'email', 'hostname', 'ipv4', 'ipv6', 'regex', 'uuid', 'json-pointer', 'relative-json-pointer'])),
+  format: z.optional(z.enum(['date-time', 'time', 'date', 'duration', 'uri', 'uri-reference', 'uri-template', 'url', 'email', 'hostname', 'ipv4', 'ipv6', 'regex', 'uuid', 'json-pointer', 'relative-json-pointer', 'byte'])),
   title: z.optional(z.string()), description: z.optional(z.string()),
   default: z.optional(PluginJsonValueV2Schema), enum: z.optional(z.array(PluginJsonValueV2Schema)), const: z.optional(PluginJsonValueV2Schema),
   properties: z.optional(z.record(z.string(), PluginJsonSchemaV2Schema)), required: z.optional(z.array(z.string())),
   propertyNames: z.optional(PluginJsonSchemaV2Schema),
-  additionalProperties: z.optional(z.union([z.boolean(), PluginJsonSchemaV2Schema])), items: z.optional(PluginJsonSchemaV2Schema),
+  additionalProperties: z.optional(z.union([z.boolean(), PluginJsonSchemaV2Schema])),
+  items: z.optional(z.union([PluginJsonSchemaV2Schema, z.array(PluginJsonSchemaV2Schema)])),
+  additionalItems: z.optional(z.union([z.boolean(), PluginJsonSchemaV2Schema])),
   minItems: z.optional(z.number().check(z.int(), z.nonnegative())), maxItems: z.optional(z.number().check(z.int(), z.nonnegative())),
   uniqueItems: z.optional(z.boolean()),
   minimum: z.optional(z.number()), maximum: z.optional(z.number()),
@@ -153,10 +172,102 @@ const PluginJsonSchemaV2Definition: z.ZodMiniType<PluginJsonSchemaV2> = lazyZodS
   minLength: z.optional(z.number().check(z.int(), z.nonnegative())), maxLength: z.optional(z.number().check(z.int(), z.nonnegative())), pattern: z.optional(z.string()),
   'x-happier-max-utf8-bytes': z.optional(z.number().check(z.int(), z.positive(), z.maximum(Number.MAX_SAFE_INTEGER))),
   'x-happier-max-serialized-utf8-bytes': z.optional(z.number().check(z.int(), z.positive(), z.maximum(Number.MAX_SAFE_INTEGER))),
+  'x-happier-length-multiple-of': z.optional(z.number().check(z.int(), z.positive(), z.maximum(Number.MAX_SAFE_INTEGER))),
+  'x-happier-value-constraints': z.optional(ProtocolValueConstraintsSchema),
   anyOf: z.optional(z.array(PluginJsonSchemaV2Schema)), oneOf: z.optional(z.array(PluginJsonSchemaV2Schema)), allOf: z.optional(z.array(PluginJsonSchemaV2Schema)),
   not: z.optional(PluginJsonSchemaV2Schema),
 }));
 
-// Native projection revisits recursive getters; construct this declaration
-// once while retaining the public lazy root and its recursive admission.
-export const PluginJsonSchemaV2Schema: z.ZodMiniType<PluginJsonSchemaV2> = z.lazy(() => PluginJsonSchemaV2Definition);
+const decodedSchemaAdmission = Symbol('decoded-schema-admission');
+type DecodedSchemaAdmissionContext = z.core.ParseContext<z.core.$ZodIssue> & {
+  [decodedSchemaAdmission]?: {
+    documents: Map<string, PluginJsonSchemaV2>;
+    yieldToHost: () => Promise<void>;
+    enqueue: <T>(admit: () => T | Promise<T>) => Promise<T>;
+  };
+};
+
+/** @internal Reuse exact structural admission within one JSON-decoded transport batch. */
+export function createDecodedPluginJsonSchemaAdmissionContext(
+  yieldToHost: () => Promise<void>,
+): DecodedSchemaAdmissionContext {
+  let pending: Promise<unknown> = Promise.resolve();
+  return {
+    [decodedSchemaAdmission]: {
+      documents: new Map(),
+      yieldToHost,
+      enqueue(admit) {
+        // Zod starts sibling parses eagerly. Start the next document only after
+        // the previous one settles so each has its own host event-loop turn.
+        const next = pending.then(async () => {
+          await yieldToHost();
+          return admit();
+        });
+        pending = next;
+        return next;
+      },
+    },
+  };
+}
+
+/** @internal The scheduler belongs to the decoded claim that admitted these documents. */
+export function readDecodedPluginSchemaAdmissionYield(
+  context: Pick<z.core.ParseContextInternal<never>, 'async' | 'skipChecks' | 'direction'>
+    & Pick<DecodedSchemaAdmissionContext, typeof decodedSchemaAdmission>,
+) {
+  return context.async && !context.skipChecks && context.direction !== 'backward'
+    ? context[decodedSchemaAdmission]?.yieldToHost : undefined;
+}
+
+function decodedSchemaText(value: unknown): string | undefined {
+  // Only JSON-decoded data reaches this path, so there are no getters, holes,
+  // aliases or toJSON functions. JSON.parse can still produce these numbers,
+  // which JSON.stringify would conflate with different input values.
+  let exact = true;
+  try {
+    const text = JSON.stringify(value, (_key, member: unknown) => {
+      if (typeof member === 'number' && (!Number.isFinite(member) || Object.is(member, -0))) exact = false;
+      return member;
+    });
+    return exact ? text : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// Keep admission in the pipeline's shared inner schema so contribution
+// schemas that add their own checks reuse it too.
+const PluginJsonSchemaDocumentV2Schema = z.lazy(() => PluginJsonSchemaV2Definition);
+PluginJsonSchemaDocumentV2Schema._zod.run = PluginJsonSchemaDocumentV2Schema._zod.parse = (payload, context) => {
+  if (isNormalizedPluginJsonSchema(payload.value)) return payload;
+  const { [decodedSchemaAdmission]: admission } = context as DecodedSchemaAdmissionContext;
+  if (!admission || !context.async || context.skipChecks || context.direction === 'backward') {
+    return PluginJsonSchemaV2Definition._zod.run(payload, context);
+  }
+  return admission.enqueue(async () => {
+    const text = decodedSchemaText(payload.value);
+    const existing = text === undefined ? undefined : admission.documents.get(text);
+    if (existing) {
+      payload.value = structuredClone(existing);
+      return payload;
+    }
+    // The recursive grammar uses one parse context without re-queuing or
+    // re-keying the document's subtrees.
+    const documentContext = { ...context, [decodedSchemaAdmission]: undefined };
+    const parsed = await PluginJsonSchemaV2Definition._zod.run(payload, documentContext);
+    if (text !== undefined && parsed.issues.length === 0) {
+      // Zod exposes the internal payload as unknown even after this typed grammar succeeds.
+      admission.documents.set(text, parsed.value as PluginJsonSchemaV2);
+    }
+    return parsed;
+  });
+};
+export const PluginJsonSchemaV2Schema: z.ZodMiniType<PluginJsonSchemaV2> = z.pipe(
+  z.unknown(), PluginJsonSchemaDocumentV2Schema,
+);
+// Keep the published definition identity and references independent of the
+// runtime delegation used above.
+PluginJsonSchemaV2Schema._zod.processJSONSchema = (context, _json, params) => {
+  z.core.process(PluginJsonSchemaV2Definition, context, params);
+  context.seen.get(PluginJsonSchemaV2Schema)!.ref = PluginJsonSchemaV2Definition;
+};

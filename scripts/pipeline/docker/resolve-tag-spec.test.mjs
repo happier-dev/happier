@@ -11,18 +11,22 @@ test('resolveDockerTagSpec returns stable tag spec', () => {
   });
 });
 
-test('resolveDockerTagSpec returns preview tag spec', () => {
-  assert.deepEqual(resolveDockerTagSpec('preview'), {
-    channelTag: 'preview',
-    floatTag: 'preview',
-    policyEnv: 'preview',
-  });
+test('resolveDockerTagSpec refuses retired preview publication', () => {
+  assert.throws(() => resolveDockerTagSpec('preview'));
 });
 
 test('resolveDockerTagSpec returns dev tag spec', () => {
   assert.deepEqual(resolveDockerTagSpec('dev'), {
     channelTag: 'dev',
     floatTag: 'dev',
+    policyEnv: 'preview',
+  });
+});
+
+test('resolveDockerTagSpec gives alpha its own floating tag and uses preview policy', () => {
+  assert.deepEqual(resolveDockerTagSpec('alpha'), {
+    channelTag: 'alpha',
+    floatTag: 'alpha',
     policyEnv: 'preview',
   });
 });

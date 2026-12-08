@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import type { SessionForkVisualContextV1 } from '@happier-dev/protocol/sessions/board/forkVisualCopies';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
@@ -10,20 +11,24 @@ import { useSessionAwareness } from '@/sync/domains/session/awareness/useSession
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
+import { EMPTY_TRANSCRIPT_EVENT_EMPHASIS } from '@/sync/domains/session/input/transcriptEventEmphasis';
 import { areSessionValuesDeepEqual } from '@/sync/store/domains/areStoredSessionsEqual';
-import { getForkedTranscriptSnapshotCached } from '@/sync/domains/sessionFork/forkedTranscriptSnapshot';
+import { getForkedTranscriptSnapshotCached, readForkedTranscriptLineage } from '@/sync/domains/sessionFork/forkedTranscriptSnapshot';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { sync } from '@/sync/sync';
+import { readSessionToolOutput } from '@/sync/api/session/sessionToolOutput';
 import {
-    getStorage, storage, useForkedTranscriptSnapshot, useMessagesByRefs,
+    useStorage, storage, useForkedTranscriptSnapshot, useMessagesByRefs,
     readSessionMessagesSnapshot,
     useSessionForkSupportSource, useSessionInteractionSource,
     useSessionMessages, useSessionMessagesById, useSessionMessagesReducerState,
-    useSessionTranscriptIds, useSessionWorkspacePath, useSocketStatus,
+    useSessionTranscriptIds, useSessionTranscriptLoaded, useSessionWorkspacePath, useSocketStatus,
     type MessageStoreRef,
 } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
+import { useSessionSelector } from '@/sync/store/hooks';
 import type { StorageState } from '@/sync/store/types';
+import type { MessagesByRefsSelectorOptions } from '@/sync/store/messageSelection';
 import { deriveTranscriptInteractionFromSession, type TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
 import { useSessionMessageAuthorshipScope } from '../useSessionMessageAuthorshipScope';
 import { deriveReadOnlyTranscriptInteraction } from '../forkContext/deriveReadOnlyTranscriptInteraction';
@@ -32,6 +37,7 @@ export { useTranscriptVisualContext } from './SessionTranscriptSourceContext';
 import type { SessionTranscriptSource, TranscriptHistoryState } from './types';
 import type { SessionMessagesWindowState } from '@/sync/runtime/sessionMessagesWindowState';
 import { createAppSessionTranscriptActions } from './appSessionTranscriptActions';
+import { TranscriptNicknameReferences } from '../references/TranscriptNicknameReferences';
 
 const EMPTY_IDS: readonly string[] = [];
 const EMPTY_MESSAGES: readonly Message[] = [];
@@ -42,6 +48,27 @@ function useSourceTargetWindow(sessionId: string, enabled = true): SessionMessag
     const subscribe = React.useCallback((listener: () => void) => sync.subscribeSessionTargetWindowState(sessionId, listener), [sessionId]);
     const read = React.useCallback(() => enabled ? sync.getSessionTargetWindowState(sessionId) : null, [enabled, sessionId]);
     return React.useSyncExternalStore(subscribe, read, read);
+}
+
+function useSourceOlderHistoryAvailability(id: string, enabled = true): boolean | null {
+    const sessionId = normalizeSessionId(id);
+    // Only forks need to react to possible changes anywhere along the Session lineage.
+    // Transcript and history events themselves are scoped to the currently known members.
+    const forked = useStorage(
+        (state) => enabled && readForkedTranscriptLineage(state, sessionId) !== null,
+        { sessions: enabled ? [sessionId] : EMPTY_IDS },
+    );
+    const forkIds = useStorage(useShallow((state) => forked
+        ? readForkedTranscriptLineage(state, sessionId)?.map(segment => segment.sessionId) ?? EMPTY_IDS
+        : EMPTY_IDS), { sessions: forked ? true : EMPTY_IDS });
+    const sessionIds = !enabled ? EMPTY_IDS : forkIds.length > 0 ? forkIds : [sessionId];
+    return useStorage(() => enabled ? sync.getSessionOlderMessagesAvailability(sessionId) : null, {
+        sessions: sessionIds,
+        // External transcript cursors live in sync and can change with an admitted page.
+        sessionMessages: sessionIds,
+        sessionMessagesHistoryStartLoaded: sessionIds,
+        sessionTailContiguousBoundary: enabled ? [sessionId] : EMPTY_IDS,
+    });
 }
 
 function projectHistoryFrontiers(state: TranscriptHistoryState, window: SessionMessagesWindowState | null): TranscriptHistoryState {
@@ -65,6 +92,10 @@ function readScopedSession(state: StorageState, sessionId: string, serverId: str
     return selectHomeQualifiedSession(state, sessionId, serverId ?? undefined, activeServerId);
 }
 
+function shouldReadSourcePendingRequests(session: Session | null): boolean {
+    return session !== null && shouldReadTranscriptForPendingRequestList(readPendingRequestFactsFromSession(session));
+}
+
 type TranscriptIntentionalRestartEvent = Readonly<{ event: AgentEvent; createdAtMs: number }>;
 
 /** Switch recovery consumes event evidence, not a subscription to every streamed row. */
@@ -75,29 +106,30 @@ export function useSessionIntentionalRestartSourceEvents(): readonly TranscriptI
         const byId = source.useMessagesById();
         return React.useMemo(() => selectIntentionalRestartEvents(ids.flatMap((id) => byId[id] ? [byId[id]] : [])), [byId, ids]);
     }
+    const sessionId = normalizeSessionId(source.sessionId);
     const activeServerId = useActiveServerSnapshot(Boolean(source.serverId)).serverId;
     const selector = React.useMemo(() => {
         let current: readonly TranscriptIntentionalRestartEvent[] = [];
         let messagesRef: readonly Message[] | null = null;
         let structureVersion: number | undefined;
         let previousTranscript: StorageState['sessionMessages'][string] | undefined;
-        let previousScoped: boolean | undefined;
-        let previousFork: ReturnType<typeof getForkedTranscriptSnapshotCached> | undefined;
+        let previousReadsMessages: boolean | undefined;
         return (state: StorageState) => {
             const scoped = !source.serverId || readScopedSession(state, source.sessionId, source.serverId, activeServerId) !== null;
-            const transcript = state.sessionMessages[source.sessionId];
-            const fork = scoped ? getForkedTranscriptSnapshotCached(state, source.sessionId, { textUpdates: false }) : null;
+            const transcript = state.sessionMessages[sessionId];
+            const ids = transcript?.messageIdsOldestFirst ?? EMPTY_IDS;
+            // Restart recovery consumes the child's own evidence. A fork with no child
+            // rows cannot revive a retained pre-fork messages snapshot.
+            const readsMessages = scoped && (ids.length > 0 || readForkedTranscriptLineage(state, sessionId) === null);
             const version = transcript?.transcriptStructureVersion ?? transcript?.messagesVersion ?? 0;
-            if (previousScoped === scoped && previousFork === fork && previousTranscript?.reducerState === transcript?.reducerState
+            if (previousReadsMessages === readsMessages && previousTranscript?.reducerState === transcript?.reducerState
                 && previousTranscript?.messageIdsOldestFirst === transcript?.messageIdsOldestFirst
                 && previousTranscript?.isLoaded === transcript?.isLoaded && structureVersion === version) return current;
-            previousScoped = scoped;
-            previousFork = fork;
+            previousReadsMessages = readsMessages;
             previousTranscript = transcript;
             structureVersion = version;
-            const ids = transcript?.messageIdsOldestFirst ?? EMPTY_IDS;
-            const messages = scoped && (!fork || ids.length > 0)
-                ? readSessionMessagesSnapshot(source.sessionId, ids, transcript?.messagesById ?? EMPTY_MESSAGES_BY_ID, transcript?.messagesVersion ?? 0, transcript?.isLoaded ?? false)
+            const messages = readsMessages
+                ? readSessionMessagesSnapshot(sessionId, ids, transcript?.messagesById ?? EMPTY_MESSAGES_BY_ID, transcript?.messagesVersion ?? 0, transcript?.isLoaded ?? false)
                 : EMPTY_MESSAGES;
             if (messages === messagesRef) return current;
             messagesRef = messages;
@@ -105,14 +137,15 @@ export function useSessionIntentionalRestartSourceEvents(): readonly TranscriptI
             if (next.length !== current.length || next.some((item, index) => item.event !== current[index].event || item.createdAtMs !== current[index].createdAtMs)) current = next;
             return current;
         };
-    }, [activeServerId, source]);
-    return getStorage()(selector);
+    }, [activeServerId, sessionId, source]);
+    return useStorage(selector, { sessions: [sessionId], sessionMessages: [sessionId] });
 }
 
 function selectIntentionalRestartEvents(messages: readonly Message[]): readonly TranscriptIntentionalRestartEvent[] {
     const events: TranscriptIntentionalRestartEvent[] = [];
     for (const message of messages) {
-        if (message.kind === 'agent-event' && message.event.type === 'connected-service-account-switch') {
+        if (message.kind === 'agent-event' && (message.event.type === 'connected-service-account-switch'
+            || message.event.type === 'connected-service-account-switch-attempt')) {
             events.push({ event: message.event, createdAtMs: message.createdAt });
         }
     }
@@ -123,22 +156,23 @@ function selectIntentionalRestartEvents(messages: readonly Message[]): readonly 
 export function useTranscriptMachineId(): string | null {
     const source = useSessionTranscriptSource();
     if (source.kind !== 'app') return source.useMetadata()?.machineId ?? null;
-    const activeServerId = useActiveServerSnapshot(Boolean(source.serverId)).serverId;
-    return getStorage()((state) => {
-        const session = readScopedSession(state, source.sessionId, source.serverId, activeServerId);
-        return session ? readSessionOwnerMetadataView(session)?.machineId ?? null : null;
-    });
+    return useSessionSelector(source.sessionId, source.serverId ?? undefined,
+        (session) => session ? readSessionOwnerMetadataView(session)?.machineId ?? null : null);
 }
 
 /** Ancestor rows belong to this presentation but legitimately read another Session (plan I1). */
-export function useTranscriptMessage(messageId: string, originSessionId?: string): Message | null {
+export function useTranscriptMessage(
+    messageId: string,
+    originSessionId?: string,
+    options?: MessagesByRefsSelectorOptions,
+): Message | null {
     const source = useSessionTranscriptSource();
     if (source.kind !== 'app') return source.useMessage(messageId);
     const foreign = Boolean(originSessionId && originSessionId !== source.sessionId);
     const ownIds = React.useMemo(() => foreign ? EMPTY_IDS : [messageId], [foreign, messageId]);
     const foreignRefs = React.useMemo(() => foreign && originSessionId ? [{ sessionId: originSessionId, messageId }] : [], [foreign, messageId, originSessionId]);
-    const ownMessages = source.useMessagesByIds(ownIds);
-    const foreignMessages = useMessagesByRefs(foreignRefs);
+    const ownMessages = source.useMessagesByIds(ownIds, options);
+    const foreignMessages = useMessagesByRefs(foreignRefs, options);
     return (foreign ? foreignMessages[0] : ownMessages[0]) ?? null;
 }
 
@@ -174,16 +208,15 @@ export function useTranscriptMessagesByRefs(refs: readonly MessageStoreRef[]): r
 /** Live roots and ancestry share the same narrow app data readers. */
 function createAppSessionTranscriptReads(sessionId: string, serverId: string | null) {
     function useSessionField<T>(select: (session: Session | null) => T): T {
-        const activeServerId = useActiveServerSnapshot(Boolean(serverId)).serverId;
-        return getStorage()((state) => select(readScopedSession(state, sessionId, serverId, activeServerId)));
+        return useSessionSelector(sessionId, serverId ?? undefined, select);
     }
     function useMessageScope(): boolean {
         return useSessionField((session) => !serverId || session !== null);
     }
-    function useSelectedMessages(ids: readonly string[]): readonly (Message | null)[] {
+    function useSelectedMessages(ids: readonly string[], options?: MessagesByRefsSelectorOptions): readonly (Message | null)[] {
         const scoped = useMessageScope();
         const refs = React.useMemo(() => scoped ? ids.map((messageId) => ({ sessionId, messageId })) : [], [ids, scoped]);
-        const selected = useMessagesByRefs(refs);
+        const selected = useMessagesByRefs(refs, options);
         // Live rows keep their revision-local subscription. Only a row absent
         // from the live map reads the same retained snapshot as the list's ids.
         const needsRetained = scoped && selected.some((message) => message === null);
@@ -210,6 +243,26 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
             return React.useMemo(() => scoped && !fork && ids.length === 0 && messages.length > 0
                 ? Object.fromEntries(messages.map((message) => [message.id, message])) : byId, [byId, fork, ids, messages, scoped]);
         },
+        useEventEmphasis: (ids, active) => {
+            const scoped = useMessageScope();
+            const normalizedSessionId = normalizeSessionId(sessionId);
+            return useStorage((state) => {
+                if (!active) return EMPTY_TRANSCRIPT_EVENT_EMPHASIS;
+                const transcript = state.sessionMessages[normalizedSessionId];
+                return scoped && ids !== null && transcript?.messageIdsOldestFirst === ids
+                    ? transcript.eventEmphasis?.emphasis : undefined;
+            }, { sessionMessages: scoped && active && ids !== null ? [normalizedSessionId] : EMPTY_IDS });
+        },
+        useHasWorkflowPrompt: () => {
+            const scoped = useMessageScope();
+            const normalizedSessionId = normalizeSessionId(sessionId);
+            return useStorage(state => {
+                const transcript = scoped ? state.sessionMessages[normalizedSessionId] : undefined;
+                // Empty live content may still be presenting retained history.
+                return transcript?.messageIdsOldestFirst.length && transcript.workflowPromptMessageIds
+                    ? transcript.workflowPromptMessageIds.size > 0 : undefined;
+            }, { sessionMessages: scoped ? [normalizedSessionId] : EMPTY_IDS });
+        },
         useMessage: (id) => {
             const ids = React.useMemo(() => [id], [id]);
             return useSelectedMessages(ids)[0] ?? null;
@@ -222,12 +275,21 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
         },
         useMetadata: () => useSessionField((session) => session ? readSessionOwnerMetadataView(session) : null),
         useAgentState: () => useSessionField((session) => session?.agentState ?? null),
+        useAgentStateSelection: <T,>(select: (agentState: Session['agentState']) => T) =>
+            useSessionSelector(sessionId, serverId, session => select(session?.agentState ?? null)),
+        useArchivedAt: () => useSessionField((session) => session?.archivedAt ?? null),
+        useSessionTurns: () => useSessionField((session) => session?.sessionTurns?.turns ?? null),
         useWorkspacePath: () => useSessionWorkspacePath(sessionId, serverId),
         useForkSupportSource: () => useSessionForkSupportSource(sessionId, serverId),
         useAuthorship: () => useSessionMessageAuthorshipScope(sessionId, serverId),
+        loadToolOutput: (target) => readSessionToolOutput({ ...target, sessionId }),
         usePendingRequests: () => {
             const normalizedSessionId = normalizeSessionId(sessionId);
             const activeServerId = useActiveServerSnapshot(Boolean(serverId)).serverId;
+            const readsTranscript = useStorage(
+                (state) => shouldReadSourcePendingRequests(readScopedSession(state, sessionId, serverId, activeServerId)),
+                { sessions: [normalizedSessionId] },
+            );
             const selector = React.useMemo(() => {
                 let current: ReturnType<SessionTranscriptSource['usePendingRequests']> = EMPTY_PENDING;
                 let previousSession: Session | null | undefined;
@@ -237,7 +299,7 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
                     const session = selectHomeQualifiedSession(state, sessionId, serverId ?? undefined, activeServerId);
                     if (session === previousSession
                         && (!previousReadsTranscript || state.sessionMessages[normalizedSessionId] === previousTranscript)) return current;
-                    const readTranscript = session !== null && shouldReadTranscriptForPendingRequestList(readPendingRequestFactsFromSession(session));
+                    const readTranscript = shouldReadSourcePendingRequests(session);
                     const transcript = readTranscript ? state.sessionMessages[normalizedSessionId] : undefined;
                     previousSession = session;
                     previousTranscript = transcript;
@@ -252,14 +314,59 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
                     return current;
                 };
             }, [activeServerId]);
-            return getStorage()(selector);
+            return useStorage(selector, {
+                sessions: [normalizedSessionId], sessionMessages: readsTranscript ? [normalizedSessionId] : EMPTY_IDS,
+            });
+        },
+        usePendingPermissionRequest: (requestId: string | null) => {
+            const normalizedSessionId = normalizeSessionId(sessionId);
+            const activeServerId = useActiveServerSnapshot(Boolean(serverId) && requestId !== null).serverId;
+            const readsTranscript = useStorage(
+                (state) => requestId !== null && shouldReadSourcePendingRequests(readScopedSession(state, sessionId, serverId, activeServerId)),
+                { sessions: requestId !== null ? [normalizedSessionId] : EMPTY_IDS },
+            );
+            const selector = React.useMemo(() => {
+                type PendingPermissionItem = ReturnType<SessionTranscriptSource['usePendingRequests']>['permissionRequests'][number];
+                let current: PendingPermissionItem | null = null;
+                let previousSession: Session | null | undefined;
+                let previousTranscript: StorageState['sessionMessages'][string] | undefined;
+                let previousReadsTranscript = false;
+                return (state: StorageState): PendingPermissionItem | null => {
+                    if (requestId === null) return null;
+                    const session = selectHomeQualifiedSession(state, sessionId, serverId ?? undefined, activeServerId);
+                    if (session === previousSession
+                        && (!previousReadsTranscript || state.sessionMessages[normalizedSessionId] === previousTranscript)) return current;
+                    const readTranscript = shouldReadSourcePendingRequests(session);
+                    const transcript = readTranscript ? state.sessionMessages[normalizedSessionId] : undefined;
+                    previousSession = session;
+                    previousTranscript = transcript;
+                    previousReadsTranscript = readTranscript;
+                    const messages = readTranscript ? readSessionMessagesSnapshot(
+                        normalizedSessionId, transcript?.messageIdsOldestFirst ?? EMPTY_IDS,
+                        transcript?.messagesById ?? EMPTY_MESSAGES_BY_ID,
+                        transcript?.messagesVersion ?? 0, transcript?.isLoaded ?? false,
+                    ) : EMPTY_MESSAGES;
+                    const next = session
+                        ? listPendingRequestListsFromSession(session, messages).permissionRequests.find(request => request.id === requestId) ?? null
+                        : null;
+                    if (!areSessionValuesDeepEqual(current, next)) current = next;
+                    return current;
+                };
+            }, [activeServerId, requestId]);
+            return useStorage(selector, {
+                sessions: requestId !== null ? [normalizedSessionId] : EMPTY_IDS,
+                sessionMessages: requestId !== null && readsTranscript ? [normalizedSessionId] : EMPTY_IDS,
+            });
         },
         useAwareness: () => useSessionAwareness(sessionId, serverId).awareness,
-        useRuntimeLastObservedAt: () => useSessionField((session) => typeof session?.activeAt === 'number' && Number.isFinite(session.activeAt) ? session.activeAt : null),
+        useRuntimeLastObservedAt: (enabled = true) => useSessionField((session) => (
+            enabled && typeof session?.activeAt === 'number' && Number.isFinite(session.activeAt) ? session.activeAt : null
+        )),
     } satisfies Pick<SessionTranscriptSource,
-        | 'useMessageIdsOldestFirst' | 'useMessagesById' | 'useMessage' | 'useMessagesByIds'
-        | 'useReducerState' | 'useMetadata' | 'useAgentState' | 'useWorkspacePath'
-        | 'useForkSupportSource' | 'useAuthorship' | 'usePendingRequests' | 'useAwareness' | 'useRuntimeLastObservedAt'>;
+        | 'useMessageIdsOldestFirst' | 'useMessagesById' | 'useHasWorkflowPrompt' | 'useEventEmphasis' | 'useMessage' | 'useMessagesByIds'
+        | 'useReducerState' | 'useMetadata' | 'useAgentState' | 'useAgentStateSelection' | 'useWorkspacePath'
+        | 'useArchivedAt' | 'useSessionTurns'
+        | 'useForkSupportSource' | 'useAuthorship' | 'loadToolOutput' | 'usePendingRequests' | 'usePendingPermissionRequest' | 'useAwareness' | 'useRuntimeLastObservedAt'>;
 }
 
 type AppSourceProviderProps = Readonly<{
@@ -293,6 +400,9 @@ export function TranscriptOriginSourceProvider(props: Readonly<{
         : <TranscriptOriginAppSourceRoot key={`app:${source.serverId ?? ''}:${props.originSessionId ?? source.sessionId}`} source={source} sessionId={props.originSessionId ?? source.sessionId}>
             {props.children}
         </TranscriptOriginAppSourceRoot>;
+    // Without its own fork visual context a row inherits the transcript's: a provider here would only
+    // re-publish that value, one more layer and one origin parse per mounted row.
+    if (props.visualContext === undefined) return children;
     return <TranscriptVisualContextProvider visualContext={props.visualContext}>{children}</TranscriptVisualContextProvider>;
 }
 
@@ -319,9 +429,9 @@ function TranscriptOriginAppSourceRoot(props: Readonly<{ source: SessionTranscri
             useConnectionState: parent.useConnectionState,
             history: {
                 useState: () => {
-                    const { isLoaded } = useSessionTranscriptIds(sessionId);
+                    const isLoaded = useSessionTranscriptLoaded(sessionId);
                     const window = useSourceTargetWindow(sessionId);
-                    const available = getStorage()(() => sync.getSessionOlderMessagesAvailability(sessionId));
+                    const available = useSourceOlderHistoryAvailability(sessionId);
                     return React.useMemo(() => projectHistoryFrontiers({ isLoaded, hasOlder: available ?? true, isLoadingOlder: false }, window), [available, isLoaded, window]);
                 },
                 loadOlder: null, loadTargetWindow: null,
@@ -361,12 +471,12 @@ function AppSessionTranscriptSourceRoot(props: AppSourceProviderProps) {
             },
             history: {
                 useState: () => {
-                    const { isLoaded } = useSessionTranscriptIds(sessionId);
+                    const isLoaded = useSessionTranscriptLoaded(sessionId);
                     const window = useSourceTargetWindow(sessionId, loadOlderOverride == null);
                     const loading = React.useSyncExternalStore(subscribe, () => olderLoadCount > 0, () => olderLoadCount > 0);
                     const loadingNewer = React.useSyncExternalStore(subscribe, () => newerLoadCount > 0, () => newerLoadCount > 0);
                     const more = React.useSyncExternalStore(subscribe, () => overrideHasOlder, () => overrideHasOlder);
-                    const available = getStorage()(() => loadOlderOverride ? null : sync.getSessionOlderMessagesAvailability(sessionId));
+                    const available = useSourceOlderHistoryAvailability(sessionId, loadOlderOverride == null);
                     return React.useMemo(() => projectHistoryFrontiers({ isLoaded, hasOlder: available ?? more, isLoadingOlder: loading, isLoadingNewer: loadingNewer }, window), [available, isLoaded, loading, loadingNewer, more, window]);
                 },
                 loadOlder: props.readOnly === true ? null : async (options) => {
@@ -438,5 +548,7 @@ function AppSessionTranscriptSourceRoot(props: AppSourceProviderProps) {
         } };
     });
     React.useLayoutEffect(() => { cell.update(props); }, [cell, props.interaction, props.loadOlder]);
-    return <SessionTranscriptSourceProvider source={cell.source}>{props.children}</SessionTranscriptSourceProvider>;
+    return <SessionTranscriptSourceProvider source={cell.source}>
+        <TranscriptNicknameReferences source={cell.source}>{props.children}</TranscriptNicknameReferences>
+    </SessionTranscriptSourceProvider>;
 }

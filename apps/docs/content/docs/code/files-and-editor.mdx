@@ -16,70 +16,6 @@ the repository, or open the file it just mentioned, without leaving the session.
   still load file data through the machine-level workspace APIs.
 </Callout>
 
-## Syntax highlighting (0.3 development)
-
-In the unreleased 0.3 development version, file View and diff views default to
-advanced syntax highlighting on web and desktop. Native clients use the simple
-tokenizer. An explicitly saved Off, Simple or Advanced preference keeps its
-meaning, including preferences saved by 0.2; only an unset preference picks up
-the new default.
-
-The existing tokenization budgets still govern large files and long lines.
-Content remains readable when highlighting is skipped.
-
-## AI code suggestions (0.3 development)
-
-The unreleased 0.3 development editor includes opt-in AI suggestions. In
-**Settings → Source control**, under **Editor · AI suggestions**, choose an existing provider
-connection and a compatible model before enabling **Suggest code**. Enabling
-it sends context from the open file to that provider. It does not add other
-files, clipboard content or repository history.
-
-Choose **While typing** or **On request**; on request uses Alt+\\. The delay
-presets change how long the editor waits after typing, rather than setting a
-model timeout. Excluded-file patterns and disabled language ids apply before
-the machine resolves credentials or sends a request. The defaults exclude
-`.env*`, secrets directories and `secrets.*` files. Patterns support `*`, `**`
-and `?`, with `/` as the separator.
-
-The usage row shows requests on this device today for the signed-in Account,
-and cost only when the provider reports it. Usage counts do not collect source
-text or enable training or telemetry. A quiet editor status links back to
-settings when suggestions are off, sign-in is needed, the provider rate-limits
-requests or the selected model is unavailable. No source is substituted
-automatically. This work remains under integration and is not part of the
-current stable release.
-
-## Replace in files and blame (0.3 development)
-
-The unreleased Files & Editor work brings replacement review into **Text in
-files** and line attribution into the File page. These surfaces are under
-integration and are not part of the current stable release.
-
-Replacement reviews a proposed change per file and per match before writing.
-Files already holding unsaved editor drafts are excluded from replacement. If a selected file
-changes on disk or acquires an editor draft after preview, replacement refuses
-the whole selection before writing. Refresh the preview before trying again.
-Undo restores replaced
-regions only while the file still matches the successful replacement. Literal
-replacement keeps dollar signs literal; regex replacement uses JavaScript
-capture syntax. Both operate within individual lines and preserve existing
-line endings. Binary files and text that is not valid UTF-8 are skipped.
-
-Regex preview uses the same JavaScript matcher as replacement, including
-look-around and capture syntax. Cancelling stops between files; the result
-still includes completed changes and their Undo data. A lost connection can
-leave the outcome unknown, so it is not a reason to repeat the replacement.
-
-Blame combines commit authorship with evidence from the Session whose File page
-is open. Committed lines name their commit author. Uncommitted lines name a
-Session turn only when its recorded edit still matches the displayed line;
-otherwise they remain **Uncommitted**. Team-session attribution uses the same
-requester identity and visibility rules as the transcript. A project page
-without Session context shows repository attribution only.
-
-## Where it appears
-
 ## Desktop layout: sidebar + details pane
 
 The workspace UI is designed around two complementary surfaces:
@@ -289,7 +225,7 @@ The toolbar upload menu includes an upload destination selector.
 Typical use cases:
 
 - send generated assets into `docs/assets`
-- upload logs into `.project/logs/...`
+- upload logs into `logs/`
 - drop a folder directly into `src/components`
 
 ### Upload conflict handling
@@ -355,6 +291,12 @@ Depending on the file type, Happier can show:
 - an image preview
 - a binary-file placeholder when inline rendering is not appropriate
 
+### Save a file as an Artifact in 0.3 development
+
+Use **Save as Artifact…** in the file menu to copy it into your Happier library.
+The copy has its own access and history. See [Save a document](/organize/artifacts#save-a-document)
+for audience selection and saving HTML folders.
+
 ### Image and binary handling
 
 Happier now treats image previews as a first-class workflow:
@@ -364,9 +306,8 @@ Happier now treats image previews as a first-class workflow:
 - true binary files stay safe and do not try to render through the text diff pipeline
 
 <Callout type="info">
-  The shared Media stage, PDF/audio bodies and Markdown image rendering described
-  below are under integration for unreleased 0.3. They are not yet mounted in the
-  current file views; this describes the intended development behavior.
+  The shared Media stage, PDF/audio bodies, and Markdown image rendering described
+  below are **unreleased 0.3 development** behavior.
 </Callout>
 
 The shared Media stage keeps the gallery from the surface you opened, supports zoom and pan,
@@ -374,15 +315,46 @@ and returns to the thumbnail when dismissed. Use the arrow keys to move between
 items, `0` to fit, `1` for actual size and Esc to close. Background selection is
 manual: Checkerboard, Light or Dark, remembered on this device for the file kind.
 
-PDFs use the same PDF implementation in the file view and Artifacts, with page
-navigation, zoom and the shared Find controls. Password-protected PDFs need an
-external app where you can enter the password. Native previews can be degraded
-when a document needs fonts or image decoders that are not embedded; Download
-and the platform's open/share options remain available.
+PDFs use the same viewer in Files and Artifacts, with page navigation, zoom and
+Find. Enter a protected PDF’s password in the viewer. You can try again without
+downloading the file again. Closing the preview forgets the password. If the
+viewer can’t open the document’s protection, use Download or the platform’s
+open and share options. Some native previews need embedded fonts or image
+decoders.
 
 Audio opens with playback and seeking controls. Video downloads before playback
 and reports transfer progress; codec support still depends on the device.
 Opaque binaries show their kind and size with Download and Open as text options.
+
+In the unreleased 0.3 development build, **Files** previews Word documents
+(`.docx`), Excel workbooks (`.xlsx`), PowerPoint slides (`.pptx`), EPUB books
+(`.epub`) and ZIP archives (`.zip`). Use the tabs to switch sheets, slides or
+chapters. Open a ZIP entry to view its text or image inside the archive.
+
+The preview reads up to 10 MB. For larger files, use **Download** or your
+platform’s **Open in default app** option in the file menu.
+
+HTML files (`.html`, `.htm`) open in **Preview**, rendered as a page, with
+**Source** one tap away. The page runs in the same isolated sandbox as HTML
+Artifacts: its scripts run, but it cannot reach Happier's session, storage or
+credentials, and it has no network access. Files it links to, such as a
+separate stylesheet or image, are not loaded in this preview.
+
+To leave Happier with a file:
+
+- In a browser, a PDF offers **Open in new tab**, which shows it in the
+  browser's PDF viewer once the file has arrived. When the browser holds
+  back the tab because the file took a while, Happier asks you to open it
+  with one more tap. Other kinds use Download.
+- On iOS, **Open in default app** shows the file in Quick Look, which previews
+  HTML, PDF, Office and media files; its share button sends the file to Safari,
+  Files or another app. An app build without Quick Look support shows the share
+  sheet instead.
+- In the Happier 0.3 desktop app, a Session on this computer opens the
+  original workspace file with **Open in default app**. Use **Show in Finder**,
+  **Show in Explorer**, or **Show in file manager** to locate it.
+  For a Session on another machine, Happier downloads a copy before opening it.
+- On Android, the file opens in your default app.
 Artifact previews share the file-preview budget, including the browser's 50 MB
 whole-file buffering budget.
 
@@ -412,11 +384,9 @@ This matters when you:
 ### The 0.3 editing workflow
 
 <Callout type="info">
-  The editor workflow below is being integrated for **unreleased Happier 0.3**.
-  It describes the development target, including conflict resolution, draft
-  recovery and phone controls; it does not promise those controls in a released
-  stable or preview client. Development builds may contain only part of this
-  workflow while integration and live validation are in progress.
+  The editor workflow below is **unreleased 0.3 development** behavior, including
+  conflict resolution, draft recovery, and phone controls; it is not part of a
+  released stable or preview client.
 </Callout>
 
 Open a text file and choose **Edit**. You can also start from **Changes** at the
@@ -428,6 +398,10 @@ returns to reading. The header shows whether you are editing, have unsaved
 changes, are saving, or have just saved. Saving your own edit uses the ordinary
 file write and does not ask for a second confirmation by default. An explicit
 approval preference can instead leave the save waiting for approval.
+
+In 0.3 development source, **Saved** means the Machine acknowledged the write.
+You can edit and save again while change markers refresh; a slow display refresh
+does not keep Save waiting. File writes still run one at a time.
 
 In the desktop app, use <kbd>⌘</kbd>+<kbd>S</kbd> on macOS or
 <kbd>Ctrl</kbd>+<kbd>S</kbd> on Windows and Linux. In a web browser, use
@@ -521,8 +495,7 @@ revert that no longer matches rather than guessing where it belongs.
 ### Review, Ask and Track (0.3 development)
 
 <Callout type="info">
-  These controls are under integration in unreleased 0.3 source. Their live
-  desktop and phone journeys are still being validated.
+  These controls are **unreleased 0.3 development** behavior.
 </Callout>
 
 The File page Changes model uses **This turn**, **This session** and
@@ -559,10 +532,8 @@ agent's tool call, so it shows the edit location rather than individual keystrok
 ### Code navigation and outline
 
 <Callout type="info">
-  Language features below are under integration in **unreleased Happier 0.3
-  development source**. Their desktop and phone surfaces and composed live
-  journey are not yet verified. They are not promised in released stable or
-  preview clients.
+  Language features below are **unreleased 0.3 development** behavior and are not
+  part of released stable or preview clients.
 </Callout>
 
 Language servers run on the Machine holding the workspace, not on the device
@@ -721,6 +692,78 @@ On wide layouts, the path and actions share one horizontal row. On narrow layout
   in the tree; **Open Changes** returns to source control.
 </Callout>
 
+## Syntax highlighting (0.3 development)
+
+In unreleased 0.3 development builds, file View and diff views default to
+advanced syntax highlighting on web and desktop, while native clients use the
+simple tokenizer. An explicitly saved Off, Simple, or Advanced preference keeps
+its meaning (including preferences saved by 0.2); only an unset preference picks
+up the new default. Tokenization budgets still govern large files and long lines,
+and content remains readable when highlighting is skipped.
+
+## AI code suggestions (0.3 development)
+
+The unreleased 0.3 development editor includes opt-in AI suggestions. In
+**Settings → Source control**, under **Editor · AI suggestions**, choose an
+existing provider connection and a compatible model before enabling **Suggest
+code**. Enabling it sends context from the open file to that provider without
+adding other files, clipboard content, or repository history.
+
+A model without a declared output allowance needs an explicit allowance before
+it can be selected in that picker. The bundled DeepSeek FIM model uses its
+[documented 4096-token ceiling](https://api-docs.deepseek.com/guides/fim_completion/)
+without a manual setting; Ollama base models have no guessed allowance. Open
+**Settings → Providers**, choose the connection, then **Models**, open the
+model's menu, choose **Generation settings**, enter a positive **Output
+allowance** within its context and provider limits, and save. The missing-allowance
+row in the picker opens the same editor. Clear removes the explicit override and
+restores any declared catalog allowance, keeping the model's other settings. Agents can apply
+the same revision-checked override through the
+[Host Actions reference](/plugins/api/host-actions).
+
+Choose **While typing** or **On request** (Alt+\\). Delay presets control how
+long the editor waits after typing rather than setting a model timeout.
+Excluded-file patterns (`.env*`, secrets directories, and `secrets.*` by default,
+supporting `*`, `**`, and `?` with `/`) and disabled language IDs apply before
+the machine resolves credentials or sends a request. The usage row shows
+requests for the signed-in Account on this device today and cost only when the
+provider reports it. Local usage counts contain no source text. A
+quiet editor status links back to settings when suggestions are off, sign-in is
+needed, the provider rate-limits requests, or the selected model is unavailable;
+no source is substituted automatically.
+
+**Next-edit suggestions** are a separate opt-in preference in the same section
+(off by default). They use recent changes in the open file to predict a related
+edit, including a call site far from the caret, and require a model that
+explicitly supports next-edit prediction and fits the whole file in its context
+budget. Turn on **Next-edit suggestions** and choose a **Next-edit model** on
+the same provider. A predicted edit shows a **Tab · Next edit · line N** hint:
+press Tab once to jump and preview the diff, Tab again to apply it as one undo
+step, or Escape to dismiss it. On phones, the key row offers **Go to next
+edit**, **Apply next edit**, and **Dismiss**. Screen readers announce the target line and read the proposed replacement when you open the preview.
+
+## Replace in files and blame (0.3 development)
+
+Unreleased 0.3 builds add replacement review in **Text in files** and line
+attribution on the File page.
+
+Replacement previews every proposed change per file and per match before writing
+and excludes files with unsaved editor drafts. If a selected file changes on
+disk after preview, replacement skips that file and reports it as changed while
+applying the rest; if a file acquires an editor draft after preview, replacement
+refuses the whole selection before writing. Undo restores replaced regions only
+while the file still matches the replacement. Literal replacement keeps dollar
+signs literal; regex replacement uses JavaScript capture syntax (matching
+preview, including look-around). Both operate within individual lines, preserve
+line endings, and skip binary or non-UTF-8 files. Cancelling stops between
+files while keeping Undo data for completed changes. Refresh the preview after a file changes. If a connection failure leaves the result unknown, check the files and build a new preview before retrying.
+
+Blame combines commit authorship with evidence from the open session. Committed
+lines name their commit author; uncommitted lines name a session turn only when
+its recorded edit still matches the displayed line (otherwise **Uncommitted**).
+Team-session attribution follows transcript visibility rules, and a Project page
+without session context shows repository attribution only.
+
 ## Link project files from the session composer
 
 The session composer includes a **Link file** chip.
@@ -743,19 +786,30 @@ You can also use `@`-style file search in the composer where supported. The goal
 
 ## Open workspace file links from the transcript
 
-When an assistant response includes a markdown link to a file in the current workspace, Happier can turn that link into in-app file navigation instead of sending you to a broken browser URL.
+In unreleased 0.3 development source, Markdown file links in an assistant response
+open the file on the Session's Machine, including readable files outside the
+Session workspace. For example, a Session in `/work/repo` can open
+`/work/repo-task/.scratch/report.md` or `/work/artifacts/report.md`.
 
 Supported link shapes include:
 
 - workspace-relative links such as `src/index.ts`
 - links with line and column suffixes such as `src/index.ts:12` or `src/index.ts:12:4`
-- absolute local paths inside the workspace
-- `file://` URLs inside the workspace
+- parent-relative links such as `../artifacts/report.md`
+- absolute local paths, including files outside the workspace
+- `file://` URLs
 - loopback-expanded links from the web app, such as `http://localhost:18829/Users/alice/project/src/index.ts:12`
 - Windows drive paths such as `C:\Users\Alice\project\src\index.ts`
-- Windows `file:///C:/...` links and UNC-style file URLs inside the workspace
+- Windows `file:///C:/...` links and UNC-style file URLs
 
-Happier only opens links that resolve inside the current workspace. Links outside the workspace, traversal paths, and arbitrary non-loopback `http`/`https` URLs stay external or are ignored for workspace navigation.
+Normal Machine filesystem access still applies. Missing or denied files show a
+read error. File links open in View; available editing, review and download
+actions use that file's retained base and the usual Action permissions. Binary
+files can be downloaded even when an inline preview is unavailable.
+
+Arbitrary non-loopback `http`/`https` URLs remain external links.
+Public or shared transcripts without Machine file access cannot open local files.
+Links inside a rendered Markdown file remain confined to its workspace.
 
 On desktop, opening a workspace file link opens the right sidebar/details pane. On phone-sized layouts, it opens the file in the **Tabs** surface with the session header still visible.
 

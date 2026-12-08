@@ -1,5 +1,4 @@
 import type { CommandContext } from '@/cli/commandRegistry';
-import { handleSelfCliCommand } from '@/cli/commands/self';
 
 export async function handleSelfUpdateCliCommand(context: CommandContext): Promise<void> {
   const passthrough = context.args.slice(1);
@@ -7,6 +6,7 @@ export async function handleSelfUpdateCliCommand(context: CommandContext): Promi
   const args = wantsCheck
     ? ['self', 'check', ...passthrough.filter((arg) => arg !== '--check')]
     : ['self', 'update', ...passthrough];
+  const { handleSelfCliCommand } = await import('@/cli/commands/self');
   await handleSelfCliCommand({
     ...context,
     args,

@@ -1,12 +1,15 @@
+import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
 import type { SocketRpcAuthorizationContext } from '@happier-dev/protocol/rpc';
+import type { SocketRpcContinuationHandler } from '@happier-dev/sync-client';
 
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
-import type { Encryption, EncryptionGenerationScopeAuthority, EncryptionScopeInput } from '@/sync/encryption/encryption';
+import type { Encryption, EncryptionGenerationScope, EncryptionGenerationScopeAuthority, EncryptionScopeInput } from '@/sync/encryption/encryption';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import type { Metadata } from '@happier-dev/session-core/state';
 import type { CapturedServerReadTransport } from './capturedServerReadTransport';
 import type { AccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
 import type { MachineRpcReadAdmission } from './machineRpcReadAdmission';
+import type { MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 
 /**
  * Default connection/setup budget for server-scoped RPC.
@@ -16,10 +19,23 @@ import type { MachineRpcReadAdmission } from './machineRpcReadAdmission';
  */
 export const DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS = 30_000;
 
+export function resolveMachineRpcTimeoutMs(timeoutMs: number | undefined): number {
+    return typeof timeoutMs === 'number' && timeoutMs > 0 ? timeoutMs : DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS;
+}
+
+export type ExactHomeMachineAdmission = Readonly<{
+    credentials: AuthCredentials;
+    readRow: (signal: AbortSignal) => Promise<MachinePublishedRowV1 | null | undefined>;
+    onRejected: (error: unknown) => void;
+}>;
+
 export type ServerScopedMachineRpcParams<A, R = unknown> = Readonly<{
     machineId: string;
     method: string;
+    requestOrigin?: RequestOriginDeclaration;
     payload: A;
+    /** Admit online presence using the exact Home row, and reuse it to open scoped transport. */
+    exactHomeMachineAdmission?: ExactHomeMachineAdmission;
     /** Materialize domain budgets after route/setup, before encoding or signing the request. */
     preparePayload?: (remainingTimeoutMs: number) => A;
     /** Original admitted invocation identity, consumed by the existing RPC owner. */
@@ -35,6 +51,7 @@ export type ServerScopedMachineRpcParams<A, R = unknown> = Readonly<{
     /** Account key material requires Machine encryption or the private installed-key sealed carrier. */
     requireEncryptedPayload?: true;
     authorization?: SocketRpcAuthorizationContext;
+    onContinuation?: SocketRpcContinuationHandler;
     signal?: AbortSignal;
     /** Cancel remote work cooperatively while retaining its own acknowledgement. */
     waitForResultOnCancel?: boolean;
@@ -42,6 +59,12 @@ export type ServerScopedMachineRpcParams<A, R = unknown> = Readonly<{
     onIssued?: () => void;
     /** Transport dispatch hook; unlike exact-action issuance, preserves peer routing. */
     onDispatched?: () => void;
+    /**
+     * Reports the Machine content mode this call is sealed with (plain or E2EE),
+     * so a caller binds its own payload privacy to this owner's decision. Such a
+     * call uses the content-bearing transport; the host-local direct route has none.
+     */
+    onContentMode?: (mode: 'plain' | 'e2ee') => void;
     /** Read-only consumers may join acquisition only after per-borrower admission. */
     readAdmission?: MachineRpcReadAdmission;
     /** Stable pure decoder, applied once inside the admitted physical read. */
@@ -73,7 +96,8 @@ export type ScopedServerRpcContext = Readonly<{
     /** Borrow-safe HTTP reads from this captured Home/credential selection. */
     readTransport?: CapturedServerReadTransport;
     accountEncryptionObservation?: AccountEncryptionObservationBinding;
-    encryption: ScopedRpcEncryptionContext | null;
+    /** The Account encryption owner: Machine material plus the Session reader a Session-scoped stream opens. */
+    encryption: (ScopedRpcEncryptionContext & ScopedRpcSessionEncryptionContext) | null;
 }>;
 
 export type ResolvedServerRpcContext = ActiveServerRpcContext | ScopedServerRpcContext;
@@ -95,7 +119,7 @@ export type ScopedRpcEncryptionContext = Readonly<{
  */
 export type ScopedRpcSessionEncryptionContext = Readonly<{
     anonID?: string;
-    decryptEncryptionKey: (value: string) => Promise<Uint8Array | null>;
+    decryptEncryptionKey: Encryption['decryptEncryptionKey'];
     /**
      * The batch opener, declared for the same reason as the generation methods: the producer is the
      * Account encryption owner, which owns native-worker routing and cooperative opening, so a
@@ -108,7 +132,7 @@ export type ScopedRpcSessionEncryptionContext = Readonly<{
     initializeSessions: (
         keys: Map<string, Uint8Array | null>,
         scope?: EncryptionScopeInput,
-    ) => Promise<void>;
+    ) => Promise<EncryptionGenerationScope | null | void>;
     getSessionEncryption: (sessionId: string) => ScopedSessionEncryption | null | undefined;
 }> & EncryptionGenerationScopeAuthority;
 
@@ -127,6 +151,8 @@ export type ScopedSessionEncryption = Readonly<{
 export type ScopedSocketConnectParams = Readonly<{
     /** Actual verified Socket.IO origin. */
     serverUrl: string;
+    /** A live Session consumer is ready only after this exact Session is admitted on its socket. */
+    sessionId?: string;
     /** Exact, profile-proven Home identity for local foreground reach history. */
     homeIdentityId?: string;
     /** Stable Home identity/auth audience and reachability key. */
@@ -159,7 +185,7 @@ export type ScopedSocketConnectParams = Readonly<{
 }>;
 
 export type ScopedSocketClient = Readonly<{
-    /** Current physical transport readiness, not the logical holder's retention. */
+    /** Current transport readiness, including declared Session consumption admission. */
     connected?: boolean;
     /** Additional physical-entry use owned by the shared RPC issuer's native ACK. */
     retain?: () => () => void;

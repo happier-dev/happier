@@ -1,3 +1,4 @@
+import type { StablePluginDaemonDatabaseHost } from '../context/daemonDatabase';
 import {
     activatePluginRuntimeRegistry,
     type ActivatedPluginRuntimeRegistry,
@@ -10,6 +11,7 @@ import {
 type ActivationRegistryLeasePayload = Readonly<{
     registry: ActivatedPluginRuntimeRegistry;
     pluginIds: ReadonlySet<string>;
+    daemonDatabase?: Pick<StablePluginDaemonDatabaseHost, 'bind' | 'readCapability'>;
 }>;
 
 export type PluginRuntimeActivationRegistryLease = RefCountedLease<
@@ -18,6 +20,7 @@ export type PluginRuntimeActivationRegistryLease = RefCountedLease<
 >;
 
 type ActivationRegistryLeaseOwner = Readonly<{
+    pluginIds: ReadonlySet<string>;
     retain(): PluginRuntimeActivationRegistryLease;
 }>;
 
@@ -27,12 +30,14 @@ function createActivationRegistryLeaseOwner(
     dispose: (options?: Parameters<ActivatedPluginRuntimeRegistry['dispose']>[0]) => Promise<void> = async (options) => {
         await registry.dispose(options);
     },
+    daemonDatabase?: ActivationRegistryLeasePayload['daemonDatabase'],
 ): ActivationRegistryLeaseOwner {
-    return createRefCountedLeaseOwner({
-        payload: Object.freeze({ registry, pluginIds }),
+    const owner = createRefCountedLeaseOwner({
+        payload: Object.freeze({ registry, pluginIds, daemonDatabase }),
         disposedError: 'Plugin runtime activation registry lease is already disposed',
         dispose,
     });
+    return Object.freeze({ pluginIds, retain: () => owner.retain() });
 }
 
 export async function settlePluginRuntimeCompositionCleanup(
@@ -63,16 +68,19 @@ export async function assemblePluginRuntimeActivation(input: Readonly<{
     scopedPluginIds?: readonly string[];
     retainedLeases?: readonly PluginRuntimeActivationRegistryLease[];
     preparedLeases?: readonly PluginRuntimeActivationRegistryLease[];
+    daemonDatabase?: ActivationRegistryLeasePayload['daemonDatabase'];
     disposeInvocationServices(): Promise<void>;
 }>): Promise<Readonly<{
     activatedRegistry: ActivatedPluginRuntimeRegistry;
     activationRegistryLease: PluginRuntimeActivationRegistryLease;
     retainedActivationRegistryLeases: PluginRuntimeActivationRegistryLease[];
+    retainComponent(lease: PluginRuntimeActivationRegistryLease): void;
     preparedActivationRegistryLeaseOwners: ActivationRegistryLeaseOwner[];
 }>> {
     const retainedActivationRegistryLeases = [...(input.retainedLeases ?? [])];
     const preparedActivationRegistryLeaseOwners: ActivationRegistryLeaseOwner[] =
         (input.preparedLeases ?? []).map((lease) => Object.freeze({
+            pluginIds: lease.pluginIds,
             retain: () => lease.retain(),
         }));
     const invocationServicesOwner = createRefCountedLeaseOwner({
@@ -92,6 +100,7 @@ export async function assemblePluginRuntimeActivation(input: Readonly<{
                 registry.dispose(options),
                 invocationServicesLease.release(),
             ], 'Failed to dispose plugin activation component'),
+            input.daemonDatabase,
         );
     };
     let preparingActivationComponents = (input.scopedPluginIds?.length ?? 0) > 0;
@@ -141,6 +150,10 @@ export async function assemblePluginRuntimeActivation(input: Readonly<{
         activatedRegistry,
         activationRegistryLease: composedOwner.retain(),
         retainedActivationRegistryLeases,
+        retainComponent(lease) {
+            retainedActivationRegistryLeases.push(lease);
+            activatedRegistry.retainActivatedComponent(lease.registry);
+        },
         preparedActivationRegistryLeaseOwners,
     });
 }

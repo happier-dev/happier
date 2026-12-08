@@ -1,41 +1,41 @@
 import * as React from 'react';
 import { Redirect, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useHappierCollectionIndexView } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_COLLECTION_LIST_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { List } from '@happier-dev/plugin-ui/components';
+import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { useFocusEffect } from '@/components/appShell/workspace/destinationRoute';
-import type { TeamMembersListFilterV1, TeamMembershipV1 } from '@happier-dev/protocol/teams';
-import { Platform } from 'react-native';
+import { TEAM_MEMBERS_PAGE_LIMIT_DEFAULT_V1, type TeamMembersListFilterV1 } from '@happier-dev/protocol/teams';
 import { useUnistyles } from 'react-native-unistyles';
 
-import { Avatar } from '@/components/ui/avatar/Avatar';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { CollectionRows } from '@/components/ui/lists/collection/CollectionList';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
-import { VirtualizedList } from '@/components/ui/lists/virtualized';
-import { StatusPill } from '@/components/ui/status/StatusPill';
-import { useTeamMembersRoster } from '@/hooks/teams/useTeamMembersRoster';
-import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
+import { VirtualizedItemList } from '@/components/ui/lists/VirtualizedItemList';
+import { DestinationBodyLoading } from '@/components/appShell/workspace/DestinationBodyLoading';
+import { useTeamBinding } from '@/hooks/teams/useTeamBinding';
+import { useTeamMembersRoster, type TeamMembersRoster } from '@/hooks/teams/useTeamMembersRoster';
 import { getPreferredLanguage, t } from '@/text';
-import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
 
 import { TeamSection } from '../TeamSection';
 import type { TeamSectionContext } from '../teamSectionContext';
 import { teamMemberDetailPath } from '../teamsRoutes';
+import { resolveTeamMembersCollectionLanding } from '../collection/teamsCollection';
 import { TeamOwnerRequiredNotice } from './TeamOwnerRequiredNotice';
-import { TeamMemberAddAction } from './TeamMemberAddAction';
-import { TeamLeaveAction } from './TeamLeaveAction';
-import { teamMemberRowSubtitle } from './teamMemberPresentation';
+import { TeamMemberAddAction, teamMemberAddWays } from './TeamMemberAddAction';
+import { TeamMemberRow } from './TeamMemberRow';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
-import { usePageListBottomPadding } from '@/components/ui/lists/pageListBottomPadding';
 import { teamReadFailureLabel } from '../teamMutationPresentation';
 import { useTeamReadFailureAction } from '../useTeamReadFailureAction';
+import { useMemberRemovalSelection } from './useMemberRemovalSelection';
 
-const MEMBER_AVATAR_SIZE = 36;
-const MEMBER_CHUNK_SIZE = 12;
+const MEMBER_PAGE_LAYOUT = { estimatedRowHeight: HAPPIER_COLLECTION_LIST_METRICS.describedRowMinHeight };
 
 type MemberVirtualizedRow = Readonly<{
     key: string;
@@ -93,84 +93,46 @@ const MemberFilterRow = React.memo(function MemberFilterRow(props: Readonly<{
     );
 });
 
-const MemberRow = React.memo(function MemberRow(props: Readonly<{
-    membership: TeamMembershipV1;
-    viewerAccountId: string;
-    language: string;
-    leaveContext?: TeamSectionContext;
-    onOpen: (membershipId: string) => void;
-}>) {
-    const { membership, leaveContext } = props;
-    const person = resolveAccountDisplayName({ profile: membership.account, accountId: membership.accountId, viewerAccountId: props.viewerAccountId });
-    return (
-        <Item
-            testID={`team-members-row:${membership.id}`}
-            title={person.name}
-            subtitle={teamMemberRowSubtitle(membership, person, t('teams.members.joined', {
-                when: formatCalendarDate(membership.joinedAt, props.language),
-            }))}
-            leftElement={<Avatar id={membership.accountId} size={MEMBER_AVATAR_SIZE} imageUrl={membership.account.avatarUrl} />}
-            accessoryLayout="adaptive"
-            rightElement={membership.status === 'suspended' || leaveContext ? <>
-                {membership.status === 'suspended' ? <StatusPill
-                    testID={`team-members-status:${membership.id}`}
-                    variant="warning"
-                    label={t('teams.status.suspended')}
-                    labelVariant="phrase"
-                /> : null}
-                {leaveContext ? <TeamLeaveAction context={leaveContext} presentation="button" testID={`team-members-leave:${membership.id}`} /> : null}
-            </> : undefined}
-            onPress={() => props.onOpen(membership.id)}
-        />
-    );
-});
-
-const MemberRoster = React.memo(function MemberRoster(props: Readonly<{
+/** The complete roster presentation; the route retains authenticated reads and focus refresh. */
+export const TeamMembersView = React.memo(function TeamMembersView(props: Readonly<{
     context: TeamSectionContext;
     header?: React.ReactNode;
+    roster: TeamMembersRoster;
+    filter: TeamMembersListFilterV1;
+    setFilter: (filter: TeamMembersListFilterV1) => void;
+    query: string;
+    setQuery: (query: string) => void;
 }>) {
     const { theme } = useUnistyles();
-    const bottomPadding = usePageListBottomPadding();
     const router = useRouter();
-    const readFailureAction = useTeamReadFailureAction();
     const view = useHappierCollectionIndexView();
-    const { context } = props;
+    const { context, roster, filter, setFilter, query, setQuery } = props;
+    const removal = useMemberRemovalSelection({ scope: context.scope, address: context.address,
+        teamName: context.team.name, canMutate: context.canMutate && !context.approvalPending,
+        rows: roster.rows, reload: roster.reload });
+    const readFailureAction = useTeamReadFailureAction(context.address);
     const language = getPreferredLanguage();
     const addressServerId = context.address.serverId;
     const teamId = context.address.teamId;
     const openMember = React.useCallback((membershipId: string) => {
         router.push(teamMemberDetailPath({ serverId: addressServerId, teamId }, membershipId));
     }, [router, addressServerId, teamId]);
-    const [filter, setFilter] = React.useState<TeamMembersListFilterV1>('all');
-    const [query, setQuery] = React.useState('');
-
-    // The Home authorizes this roster on `viewTeam`, so every viewer it would
-    // answer sees it. Management is a separate question, asked per control and
-    // per row below: an ordinary member reads the roster and is offered nothing.
+    const renderMember = React.useCallback((membership: TeamMembersRoster['rows'][number]) => (
+        <TeamMemberRow membership={membership} selectable viewerAccountId={context.scope.accountId}
+            language={language}
+            leaveContext={membership.accountId === context.scope.accountId && context.team.capabilities.leave ? context : undefined}
+            onOpen={openMember} />
+    ), [context, language, openMember]);
     const canRead = context.team.capabilities.viewRoster;
+    const addWays = teamMemberAddWays(context);
+    const addOffered = addWays.add || addWays.invite;
     const searchTerm = query.trim();
-    const roster = useTeamMembersRoster({
-        scope: context.scope,
-        address: context.address,
-        filter,
-        query: searchTerm,
-        enabled: canRead,
-    });
-    const hasFocused = React.useRef(false);
-
-    // The Add member route sits above this roster in the navigation stack. Its
-    // successful mutation returns a canonical membership and then comes back;
-    // re-reading this retained pager on that focus transition makes the new row
-    // visible without waiting for the independent AccountChange catch-up. The
-    // first focus is already covered by the pager's initial read, so it does not
-    // issue a duplicate request.
-    useFocusEffect(React.useCallback(() => {
-        if (!hasFocused.current) {
-            hasFocused.current = true;
-            return;
-        }
-        void roster.reload();
-    }, [roster.reload]));
+    // While the first page is read, the people the Team summary counts hold their place (every membership, as the
+    // whole roster lists them), at most the roster's first page. A narrowed or searched roster, or a Team whose
+    // summary withholds its counts, reserves nothing rather than a guess.
+    const reservedPeople = filter === 'all' && searchTerm === ''
+        ? Math.min(context.team.counts?.members ?? 0, TEAM_MEMBERS_PAGE_LIMIT_DEFAULT_V1)
+        : 0;
 
     // The recovery candidates are exactly the rows the Home says may be given a
     // role — never a role comparison made here. "No candidate" is claimed only
@@ -212,11 +174,13 @@ const MemberRoster = React.memo(function MemberRoster(props: Readonly<{
         }
 
         // The roster section opens with its own controls — find someone, narrow by role — and
-        // continues into the member chunks as one sheet.
+        // continues into the member chunks as one flat list (a browse list lies flat, LISTS-BUILD).
         add('controls', () => (
             <ItemGroup
+                surface="none"
                 title={t('teams.tabs.members')}
-                action={<TeamMemberAddAction context={context} presentation="section" />}
+                // Only a way to add someone takes the action's place; an empty one would still stack under a narrow title.
+                action={addOffered ? <TeamMemberAddAction context={context} presentation="section" /> : undefined}
                 virtualizedSegment={{ first: true, last: roster.rows.length === 0 && roster.status !== 'loading' && roster.status !== 'ready' }}
             >
                 <SectionContentRow>
@@ -233,13 +197,15 @@ const MemberRoster = React.memo(function MemberRoster(props: Readonly<{
 
         // The roster's known rows hold their place while the first page is read; an answered
         // roster with nobody to show says so on one line, where the rows would be.
-        if (roster.status === 'loading' && roster.rows.length === 0) {
+        if (roster.status === 'loading' && roster.rows.length === 0 && reservedPeople > 0) {
             add('loading', () => (
-                <ItemGroup virtualizedSegment={{ first: false, last: true }}>
+                <ItemGroup surface="none" virtualizedSegment={{ first: false, last: true }}>
                     <ItemLoadStateRows
                         testID="team-members-loading"
                         state={{ kind: 'loading' }}
-                        rows={4}
+                        rows={reservedPeople}
+                        // Every person's row carries their avatar, so the bars start where the names will.
+                        leadingMark="avatar"
                         accessibilityLabel={t('teams.loading')}
                     />
                 </ItemGroup>
@@ -248,7 +214,7 @@ const MemberRoster = React.memo(function MemberRoster(props: Readonly<{
 
         if (roster.rows.length === 0 && roster.status === 'ready') {
             add('empty', () => (
-                <ItemGroup virtualizedSegment={{ first: false, last: true }}>
+                <ItemGroup surface="none" virtualizedSegment={{ first: false, last: true }}>
                     <SurfaceStateCard
                         testID="team-members-empty"
                         kind="empty"
@@ -260,24 +226,17 @@ const MemberRoster = React.memo(function MemberRoster(props: Readonly<{
             ));
         }
 
-        for (let start = 0; start < roster.rows.length; start += MEMBER_CHUNK_SIZE) {
-            const chunk = roster.rows.slice(start, start + MEMBER_CHUNK_SIZE);
-            const last = start + MEMBER_CHUNK_SIZE >= roster.rows.length;
-            add(`members:${chunk[0]!.id}`, () => (
-                <ItemGroup virtualizedSegment={{ first: false, last }}>
-                    {chunk.map((membership) => {
-                        const leavesOwnMembership = membership.accountId === context.scope.accountId && context.team.capabilities.leave;
-                        return (
-                            <MemberRow
-                                key={membership.id}
-                                membership={membership}
-                                viewerAccountId={context.scope.accountId}
-                                language={language}
-                                leaveContext={leavesOwnMembership ? context : undefined}
-                                onOpen={openMember}
-                            />
-                        );
-                    })}
+        if (roster.rows.length > 0) {
+            add('members', () => (
+                <ItemGroup surface="none" virtualizedSegment={{ first: false, last: true }}>
+                    <CollectionRows>
+                    <CorePluginUiPresentationScope>
+                    <List items={roster.rows} keyForItem={membership => membership.id}
+                        pageLayout={MEMBER_PAGE_LAYOUT} density="flush"
+                        accessibilityLabel={t('teams.tabs.members')} accessibilityPattern="grid"
+                        selection={removal.selection} renderItem={renderMember} />
+                    </CorePluginUiPresentationScope>
+                    </CollectionRows>
                 </ItemGroup>
             ));
         }
@@ -287,7 +246,7 @@ const MemberRoster = React.memo(function MemberRoster(props: Readonly<{
                 <AttentionBanner
                     testID="team-members-unavailable"
                     title={teamReadFailureLabel(roster.error!)}
-                    action={readFailureAction(roster.error!, { onPress: roster.reload, testIDPrefix: 'team-members' })}
+                    action={readFailureAction(roster.error!, { onPress: roster.reload, testIDPrefix: 'team-members', reloadsFirstPage: true })}
                 />
             ));
         } else if (roster.hasMore && roster.rows.length > 0) {
@@ -310,10 +269,16 @@ const MemberRoster = React.memo(function MemberRoster(props: Readonly<{
         canRead,
         context,
         filter,
+        setFilter,
         noOwnerCandidate,
         query,
+        setQuery,
+        reservedPeople,
+        addOffered,
         roster,
         openMember,
+        renderMember,
+        removal.selection,
         language,
         theme.colors.text.secondary,
     ]);
@@ -323,19 +288,18 @@ const MemberRoster = React.memo(function MemberRoster(props: Readonly<{
         [],
     );
 
-    if (view === 'pending') return null;
+    if (view === 'pending') return <DestinationBodyLoading routeServerId={context.address.serverId} />;
     if (view === 'land') {
-        const firstMember = roster.rows[0];
-        if (canRead && firstMember) return <Redirect href={teamMemberDetailPath(context.address, firstMember.id) as never} />;
+        const landing = canRead ? resolveTeamMembersCollectionLanding(roster.rows.map((row) => row.id), context.address) : null;
+        if (landing) return <>
+            <DestinationBodyLoading routeServerId={context.address.serverId} />
+            <Redirect href={teamMemberDetailPath(context.address, landing) as never} />
+        </>;
         return (
             <ItemList>
                 {props.header}
                 {!canRead ? (
                     <SurfaceStateCard kind="denied" size="line" title={t('teams.denied.title')} />
-                ) : roster.error ? (
-                    <SurfaceStateCard kind={roster.error.retryable ? 'error' : 'denied'} size="line"
-                        title={teamReadFailureLabel(roster.error)}
-                        action={readFailureAction(roster.error, { onPress: roster.reload, testIDPrefix: 'team-members' })} />
                 ) : roster.status === 'ready' ? (
                     <SurfaceStateCard kind="empty" size="line" title={t('teams.members.emptyTitle')}
                         reason={t('teams.members.emptyBody')} />
@@ -345,18 +309,14 @@ const MemberRoster = React.memo(function MemberRoster(props: Readonly<{
     }
 
     return (
-        <VirtualizedList
+        <VirtualizedItemList
             testID="team-members-virtualized-list"
             data={rows}
             keyExtractor={(item) => item.key}
             renderItem={renderRow}
             ListHeaderComponent={props.header === undefined ? null : <>{props.header}</>}
-            style={{
-                flex: 1,
-                backgroundColor: theme.colors.surface.base,
-                ...(Platform.OS === 'web' ? { minHeight: 0 } : {}),
-            }}
-            contentContainerStyle={{ paddingBottom: bottomPadding }}
+            ListFooterComponent={removal.outcomeRows}
+            bottomOverlay={removal.bar}
             initialNumToRender={6}
             maxToRenderPerBatch={4}
             windowSize={7}
@@ -366,7 +326,45 @@ const MemberRoster = React.memo(function MemberRoster(props: Readonly<{
     );
 });
 
-export const TeamMembersScreen = React.memo(function TeamMembersScreen(props: Readonly<{
+const MemberRoster = React.memo(function MemberRoster(props: Readonly<{
+    context: TeamSectionContext;
+    header?: React.ReactNode;
+}>) {
+    const { context } = props;
+    const [filter, setFilter] = React.useState<TeamMembersListFilterV1>('all');
+    const [query, setQuery] = React.useState('');
+
+    // The Home authorizes this roster on `viewTeam`, so every viewer it would
+    // answer sees it. Management is a separate question, asked per control and
+    // per row below: an ordinary member reads the roster and is offered nothing.
+    const roster = useTeamMembersRoster({
+        scope: context.scope,
+        address: context.address,
+        filter,
+        query: query.trim(),
+        enabled: context.team.capabilities.viewRoster,
+    });
+    const hasFocused = React.useRef(false);
+
+    // The Add member route sits above this roster in the navigation stack. Its
+    // successful mutation returns a canonical membership and then comes back;
+    // re-reading this retained pager on that focus transition makes the new row
+    // visible without waiting for the independent AccountChange catch-up. The
+    // first focus is already covered by the pager's initial read, so it does not
+    // issue a duplicate request.
+    useFocusEffect(React.useCallback(() => {
+        if (!hasFocused.current) {
+            hasFocused.current = true;
+            return;
+        }
+        void roster.reload();
+    }, [roster.reload]));
+
+    return <TeamMembersView {...props} roster={roster} filter={filter} setFilter={setFilter}
+        query={query} setQuery={setQuery} />;
+});
+
+const TeamMembersPage = React.memo(function TeamMembersPage(props: Readonly<{
     serverId: string;
     teamId: string;
 }>) {
@@ -381,4 +379,50 @@ export const TeamMembersScreen = React.memo(function TeamMembersScreen(props: Re
             {(context, header) => <MemberRoster context={context} header={header} />}
         </TeamSection>
     );
+});
+
+/**
+ * Beside the Members rail a person is always open, so the index lands on one, decided as the Teams collection decides
+ * its landing: from the rows the roster already holds (last-known on a return), before anything of the index paints.
+ * Keep the route's body frame visible while choosing a person and while the redirect loads their route. The Team
+ * index never takes the person's header. A Team with nobody to land on, or an unreadable roster, shows the roster page.
+ */
+const TeamMembersLanding = React.memo(function TeamMembersLanding(props: Readonly<{
+    serverId: string;
+    teamId: string;
+}>) {
+    const binding = useTeamBinding(props.serverId, props.teamId);
+    const projection = binding.kind === 'bound' ? binding : binding.kind === 'resolving' ? binding.retained : undefined;
+    const state = projection?.state.kind === 'ready' ? projection.state : null;
+    const canRead = state?.team.capabilities.viewRoster === true;
+    const roster = useTeamMembersRoster({
+        scope: state?.scope ?? null,
+        address: projection?.address ?? null,
+        filter: 'all',
+        enabled: canRead,
+    });
+    const landing = projection && canRead
+        ? resolveTeamMembersCollectionLanding(roster.rows.map((row) => row.id), projection.address)
+        : null;
+    // Still reading: the binding (or the Team) has not answered, or the roster's first page has not.
+    const waiting = landing === null && (
+        (binding.kind === 'resolving' && !projection)
+        || projection?.state.kind === 'loading'
+        || projection?.state.kind === 'unobserved'
+        || (canRead && roster.status === 'loading' && roster.error === null));
+    if (landing || waiting) return <>
+        <DestinationBodyLoading routeServerId={props.serverId} />
+        {landing && projection ? <Redirect href={teamMemberDetailPath(projection.address, landing) as never} /> : null}
+    </>;
+    return <TeamMembersPage serverId={props.serverId} teamId={props.teamId} />;
+});
+
+export const TeamMembersScreen = React.memo(function TeamMembersScreen(props: Readonly<{
+    serverId: string;
+    teamId: string;
+}>) {
+    const view = useHappierCollectionIndexView();
+    if (view === 'pending') return <DestinationBodyLoading routeServerId={props.serverId} />;
+    if (view === 'land') return <TeamMembersLanding serverId={props.serverId} teamId={props.teamId} />;
+    return <TeamMembersPage serverId={props.serverId} teamId={props.teamId} />;
 });

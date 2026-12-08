@@ -1,12 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import {
   assertStackServerProfileReconciled,
+  classifyStackServerProfileFailure,
   buildStackServerProfileSetArgs,
+  readStackOwnServerIdentity,
+  stackOwnsServerProfile,
 } from './server_profile_reconciliation.mjs';
 
 function readFlag(args, flag) {
@@ -121,4 +124,47 @@ test('reconciliation refuses to write a profile without both URLs', () => {
     () => buildStackServerProfileSetArgs({ serverId: 'stack_x', internalServerUrl: '', publicServerUrl: 'http://localhost:1' }),
     /requires an id and both server URLs/,
   );
+});
+
+test('profile refusal preserves auth reason and stops worker retries without copying child payload', () => {
+  const error = new Error('child failed\n[stdout] '+JSON.stringify({v:1,ok:false,kind:'server_set',error:{code:'not_authenticated',message:'private child payload'}}));
+  error.exitCode = 1;
+  const refusal = classifyStackServerProfileFailure(error);
+  assert.equal(refusal.code, 'not_authenticated');
+  assert.equal(refusal.retryable, false);
+  assert.equal(refusal.phase, 'home-profile');
+  assert.equal(refusal.entryGraph, 'cli');
+  assert.ok(!refusal.message.includes('private child payload'));
+  assert.equal(classifyStackServerProfileFailure(new Error('transport failed')), null);
+  error.exitCode = 2;
+  assert.equal(classifyStackServerProfileFailure(error), null);
+});
+
+test('an explicit --server naming a profile of the stack public URL is the stack endpoint, a foreign profile is not', async () => {
+  const homeDir = await mkdtemp(join(tmpdir(), 'hstack-profile-own-'));
+  const profile = (id, serverUrl) => ({ id, serverUrl, localServerUrl: 'http://127.0.0.1:15836', webappUrl: serverUrl });
+  await writeFile(join(homeDir, 'settings.json'), JSON.stringify({
+    schemaVersion: 5,
+    activeServerId: 'stack_qa__id_d',
+    servers: {
+      'qa.localhost-3039': profile('qa.localhost-3039', 'http://qa.localhost:3039'),
+      cloud: profile('cloud', 'https://api.example.com'),
+    },
+  }));
+  const publicServerUrl = 'http://qa.localhost:3039';
+
+  assert.equal(stackOwnsServerProfile({ homeDir, serverId: 'qa.localhost-3039', publicServerUrl }), true);
+  assert.equal(stackOwnsServerProfile({ homeDir, serverId: 'cloud', publicServerUrl }), false);
+  assert.equal(stackOwnsServerProfile({ homeDir, serverId: 'missing', publicServerUrl }), false);
+});
+
+test('the stack reads its own server identity record with the server parser and refuses a malformed one', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'hstack-own-identity-'));
+  const env = { HAPPIER_STACK_SHARED_DB_SOURCE_STACK: 'main', HAPPIER_SERVER_LIGHT_DATA_DIR: dataDir };
+  assert.equal(readStackOwnServerIdentity(env), null);
+  await mkdir(join(dataDir, 'runtime'), { recursive: true });
+  await writeFile(join(dataDir, 'runtime', 'server.identity'), 'srv_stack_own\n');
+  assert.equal(readStackOwnServerIdentity(env), 'srv_stack_own');
+  await writeFile(join(dataDir, 'runtime', 'server.identity'), 'not-a-home-identity\n');
+  assert.throws(() => readStackOwnServerIdentity(env), /server\.identity/);
 });

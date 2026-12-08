@@ -2,12 +2,25 @@ import * as React from 'react';
 
 import { useOptionalAuth } from '@/auth/context/AuthContext';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import {
     fetchAccountEncryptionMode,
     getAccountEncryptionModeCacheRevision,
     getCachedAccountEncryptionMode,
     subscribeAccountEncryptionModeCacheInvalidation,
 } from '@/sync/api/account/apiAccountEncryptionMode';
+
+/**
+ * The mode owner's withdrawal revision for one Home. Every mounted mode reader
+ * re-reads through the owner when it changes, so each conversion or push the
+ * owner publishes reaches the presentation without a remount.
+ */
+export function useAccountEncryptionModeRevision(serverId: string | null | undefined): number {
+    const subscribe = React.useCallback((listener: () => void) =>
+        subscribeAccountEncryptionModeCacheInvalidation(listener, serverId), [serverId]);
+    const getRevision = React.useCallback(() => getAccountEncryptionModeCacheRevision(serverId), [serverId]);
+    return React.useSyncExternalStore(subscribe, getRevision, getRevision);
+}
 
 /**
  * The focused Account's persisted `encryptionMode` (the authority for "End-to-end encrypted"; key
@@ -17,11 +30,8 @@ import {
 export function useAccountEncryptionMode(options: Readonly<{ enabled?: boolean }> = {}): 'e2ee' | 'plain' | null {
     const enabled = options.enabled !== false;
     const credentials = useOptionalAuth()?.credentials ?? null;
-    const revision = React.useSyncExternalStore(
-        subscribeAccountEncryptionModeCacheInvalidation,
-        getAccountEncryptionModeCacheRevision,
-        getAccountEncryptionModeCacheRevision,
-    );
+    const { serverId } = useActiveServerSnapshot(enabled && credentials !== null);
+    const revision = useAccountEncryptionModeRevision(serverId);
     const [projection, setProjection] = React.useState<Readonly<{
         credentials: AuthCredentials;
         revision: number;

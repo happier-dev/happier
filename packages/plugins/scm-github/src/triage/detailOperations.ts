@@ -1,66 +1,85 @@
-import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { isExternalActionResultWithinResponseEnvelopeLimitV1 } from '@happier-dev/plugin-sdk/actions';
+import { tryReadGithubPositiveDecimal } from '../observations/githubProviderContracts.js';
+import { PluginError } from '@happier-dev/plugin-sdk';
+import type { GithubTriageInvocationContext, GithubTriageObservationContext } from './invocation.js';
+import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { isExternalActionResultWithinResponseEnvelopeLimitV1, type PluginActionReadObserver } from '@happier-dev/plugin-sdk/actions';
 import {
   MAX_TRIAGE_TEXT_UTF8_BYTES_V1,
   projectTriageDisplayTextV1,
   TriageSourceCredentialInputsV1,
   TriagePullRequestStatusResultV1Schema,
   type TriagePullRequestStatusResultV1,
+  type TriagePullRequestStatusV1,
   type TriageSourceFailureV1,
+  type TriageConfiguredSourceCredentialInstanceV1,
 } from '@happier-dev/triage-protocol/v1';
 import {
   fitActionResultPageV1,
   fitActionResultSequenceV1,
 } from '@happier-dev/triage-sources/projection/actionResultSequence';
+import { hasExplicitMergeMessage } from '@happier-dev/triage-sources/runtime';
 
-import { admitGithubDetailInvocation, admitGithubEntryInvocation } from './admission.js';
+import { admitGithubDetailInvocation, admitGithubEntryInvocation, type GithubAdmittedInvocationV1 } from './admission.js';
 import {
   GithubCapabilitiesInputV1Schema,
   GithubChangedFilesInputV1Schema,
   GithubChecksInputV1Schema,
   GithubFeedbackInputV1Schema,
-  GithubFeedbackResultV1Schema,
-  GithubOverviewInputV1Schema,
+  GithubOverviewActionInputV1Schema,
   GithubTimelineInputV1Schema,
   type GithubChangedFilesResultV1,
   type GithubCapabilitiesResultV1,
   type GithubChecksResultV1,
   type GithubFeedbackResultV1,
+  type GithubOverviewActionResultV1,
   type GithubOverviewResultV1,
   type GithubTimelineResultV1,
 } from './detail/contracts.js';
+import type { GithubPullRequestOverviewV1 } from './detail/overview.js';
+import { fitGithubPropertyChoices, githubPropertyChoicesEnvelopeFallback, readGithubPropertyChoices } from './detail/propertyChoices.js';
 import { projectGithubRepositoryCapabilities } from './capabilities.js';
 import {
   readGithubFeedbackConnection,
   type GithubFeedbackCommentV1,
 } from './feedback.js';
-import { readGithubRepositoryIdFromCollisionScope } from './identity.js';
+import { buildGithubCollisionScope, readGithubRepositoryIdFromCollisionScope } from './identity.js';
 import {
   decodeGithubDetailContinuation,
   encodeGithubDetailContinuation,
 } from './detail/continuation.js';
+import { fitGithubChangedFilesPage } from './detail/fitChangedFiles.js';
 import {
   GITHUB_DETAIL_BOUNDS_V1,
   projectGithubCheckRows,
   projectGithubDetailIdentifierV1,
+  projectGithubDetailWebUrlV1,
 } from './detail/projection.js';
 import {
   readGithubChangedFilesPage,
   readGithubPullRequestComparisonEndpoints,
   readGithubPullRequestComparisonBeforeOid,
-  readGithubChecksSurface,
   readGithubTimelinePage,
   type GithubDetailPageV1,
 } from './detail/reads.js';
 import { toTriageFailure, toTriageFacts } from './mapping/protocol.js';
-import { mapGithubMergeability, readGithubIssue, readGithubPullRequest } from './get.js';
+import { readGithubIssue, readGithubPullRequest, type GithubPullRequestReadV1 } from './get.js';
+import { mapGithubMergeability } from './mapping/state.js';
 import { createGithubRepositoryReader } from './repositories.js';
 import { readGithubPullRequestChecks } from './checks.js';
 import { readGithubCheckOutcomeV1 } from './checkOutcome.js';
 import { buildGithubStateRowFactsV1 } from './mapping/facts.js';
 import { readLatestGithubReviewsV1 } from './mapping/reviews.js';
-import { classifyGithubTransportFailure } from './errors.js';
-import { buildGithubRepositoryKey } from './locator.js';
+import { classifyGithubTransportFailure, classifyGithubResponseFailure, GITHUB_ROUTE_BODY_MISMATCH_FAILURE } from './errors.js';
+import { buildGithubApiUrl, buildGithubRepositoryKey } from './locator.js';
+import { decodeGithubJsonResponse } from '../observations/githubApiClient.js';
+import { withGithubReadCadence } from '../observations/githubChannelPollCadence.js';
+import { readValidatedGithubFollowUpPage } from './scan/link.js';
+import { GITHUB_MAX_PAGE_SIZE_V1 } from './types.js';
+import { resolveGithubTriageInstance } from './operations.js';
+import { GITHUB_CONNECTED_ACCOUNT_PURPOSE } from '../observations/githubProviderContracts.js';
+import { buildGithubPullRequestOperationsV1 } from './pullRequestOperations.js';
+import { projectGithubPullRequestFixResolution } from './pullRequestFixResolution.js';
+import { readGithubDefaultMergeMessage } from './mutations/mergeMessage.js';
 
 /**
  * The seven bound source-native detail operations.
@@ -153,7 +172,7 @@ function unavailable(failure: TriageSourceFailureV1): Readonly<{
 
 export async function readGithubCapabilities(
   input: unknown,
-  context: PluginInvocationContext,
+  context: GithubTriageInvocationContext,
 ): Promise<GithubCapabilitiesResultV1> {
   const parsed = GithubCapabilitiesInputV1Schema.safeParse(input);
   if (!parsed.success) return unavailable(INVALID_INPUT_FAILURE);
@@ -167,7 +186,7 @@ export async function readGithubCapabilities(
   if (!admitted.ok) return unavailable(admitted.failure);
   return Object.freeze({
     kind: 'capabilities' as const,
-    ...projectGithubRepositoryCapabilities(admitted.repository),
+    ...projectGithubRepositoryCapabilities(admitted.repository, admitted.kindId),
   });
 }
 
@@ -186,10 +205,21 @@ const ENTRY_NOT_OBSERVED_FAILURE: TriageSourceFailureV1 = Object.freeze({
 /** One explicit exact entity reread; the launched observation remains the initial view. */
 export async function readGithubOverview(
   input: unknown,
-  context: PluginInvocationContext,
-): Promise<GithubOverviewResultV1> {
-  const parsed = GithubOverviewInputV1Schema.safeParse(input);
+  context: GithubTriageInvocationContext,
+): Promise<GithubOverviewActionResultV1> {
+  const parsed = GithubOverviewActionInputV1Schema.safeParse(input);
   if (!parsed.success) return unavailable(INVALID_INPUT_FAILURE);
+  if ('prepareMergeMessage' in parsed.data) {
+    const request = parsed.data;
+    if (request.stripAgentCoAuthorTrailers !== true || request.preparedMessage !== undefined || request.commitMessagePreview !== undefined
+      || hasExplicitMergeMessage(request)) return unavailable(INVALID_INPUT_FAILURE);
+    const admitted = await admitGithubEntryInvocation({ ...request, admissibleKinds: ['pull-request'] }, context);
+    if (!admitted.ok) return unavailable(admitted.failure);
+    const result = await readGithubDefaultMergeMessage({ route: admitted.route, localRef: admitted.localRef,
+      headRevision: request.headRevision, mergeMethod: request.mergeMethod,
+    }, { client: admitted.client, signal: admitted.signal, now: Date.now });
+    return result.kind === 'headAdvanced' ? unavailable({ class: 'unknown', code: 'head_advanced' }) : result;
+  }
   const request = parsed.data;
   const admitted = await admitGithubEntryInvocation({
     instance: request.instance,
@@ -206,6 +236,11 @@ export async function readGithubOverview(
     repositories: createGithubRepositoryReader({ client: admitted.client, now: Date.now }),
   });
   if (admitted.kindId === 'pull-request') {
+    const propertyChoicesRead = request.includePropertyChoices === true
+      ? readGithubPropertyChoices({ route: admitted.route,
+        repositoryId: readGithubRepositoryIdFromCollisionScope(admitted.localRef.collisionScope) }, admitted.client)
+      : undefined;
+    propertyChoicesRead?.catch(() => undefined);
     const read = await readGithubPullRequest(
       admitted.localRef,
       admitted.route,
@@ -219,28 +254,65 @@ export async function readGithubOverview(
     if (read.observation.kind !== 'present' || read.overview === null) {
       return unavailable(ENTRY_NOT_OBSERVED_FAILURE);
     }
-    // Reuse the required-only condition owner, not historical REST rows or
-    // Feedback bodies. Its head pin prevents a moved PR's green checks from
-    // describing the exact overview above. Missing summary never erases it.
-    const surface = read.facts?.headRevision == null ? null : await readGithubPullRequestChecks({
-      route: admitted.route,
-      headSha: read.facts.headRevision,
-      observation: { pullRequestNumber: read.facts.number, selection: 'required' },
-    }, dependencies);
-    const condition = surface?.observation;
-    const countsKnown = condition !== undefined && condition.state !== 'unknown' && condition.state !== 'superseded';
-    return Object.freeze({
-      kind: 'overview' as const,
-      kindId: 'pull-request' as const,
-      observedAtMs: Date.now(),
-      ...read.overview,
-      requiredChecks: {
-        state: condition?.state ?? 'unknown',
-        failingCount: countsKnown ? surface?.failingCount ?? null : null,
-        pendingCount: countsKnown ? surface?.runningCount ?? null : null,
-      },
-      reviewDecision: surface?.reviewDecision ?? null,
-    });
+    const overview = read.overview;
+    const projectOverview = (status: TriagePullRequestStatusV1,
+      capabilities?: Extract<GithubCapabilitiesResultV1, { kind: 'capabilities' }>,
+      surface?: Awaited<ReturnType<typeof readGithubPullRequestChecks>> | null): Extract<GithubOverviewResultV1, { kind: 'overview'; kindId: 'pull-request' }> => {
+      const checks = status.checks;
+      const required = checks?.rows.filter((row) => row.required === true) ?? [];
+      const superseded = status.branch?.headRevision !== undefined
+        && read.facts?.headRevision !== status.branch.headRevision;
+      const countsKnown = checks !== null && checks.state === 'complete' && !checks.incomplete
+        && checks.rows.every((row) => typeof row.required === 'boolean');
+      const requiredState: NonNullable<GithubPullRequestOverviewV1['requiredChecks']>['state'] = superseded ? 'superseded' : checks?.state === 'none' ? 'none' : !countsKnown ? 'unknown'
+        : required.length === 0 ? 'none' : required.some((row) => row.state === 'unknown') ? 'unknown'
+          : required.some((row) => row.state === 'failed') ? 'failed' : required.some((row) => row.state === 'pending') ? 'pending'
+            : required.every((row) => row.state === 'passed') ? 'passed' : 'neutral';
+      const decision = status.review?.decision;
+      // The detail's one checks answer: the same rollup read this status came from, with
+      // exactly the rows the fitted status carries, so the envelope measures them once.
+      const statusHead = read.facts?.headRevision;
+      const includedChecks = new Set(checks?.rows.map((row) => row.id));
+      const checkObservations = surface?.observations.filter((observation) =>
+        includedChecks.has(projectGithubDetailIdentifierV1(observation.key)?.value ?? '')) ?? [];
+      const projectedChecks = surface === undefined || surface === null || statusHead === null || statusHead === undefined ? null
+        : projectGithubCheckRows(checkObservations, GITHUB_DETAIL_BOUNDS_V1);
+      const checksView = projectedChecks === null || surface === undefined || surface === null || !statusHead ? undefined
+        : projectGithubChecksView(surface, statusHead, projectedChecks.rows,
+          projectedChecks.omittedRowCount + surface.observations.length - checkObservations.length,
+          projectedChecks.projectionTruncated || checkObservations.length < surface.observations.length);
+      return Object.freeze({
+        kind: 'overview' as const,
+        kindId: 'pull-request' as const,
+        observedAtMs: status.observedAtMs,
+        ...overview,
+        ...(propertyChoicesRead === undefined ? {} : { propertyChoices: githubPropertyChoicesEnvelopeFallback() }),
+        ...(surface?.nativePullRequest?.viewerSubscription === undefined ? {}
+          : { viewerSubscription: surface.nativePullRequest.viewerSubscription }),
+        pullRequestStatus: status,
+        ...(capabilities === undefined ? {} : { capabilities }),
+        ...(checksView === undefined ? {} : { checks: checksView }),
+        requiredChecks: {
+          state: requiredState,
+          failingCount: countsKnown && required.length > 0 ? required.filter((row) => row.state === 'failed').length : null,
+          pendingCount: countsKnown && required.length > 0 ? required.filter((row) => row.state === 'pending').length : null,
+        },
+        reviewDecision: decision === 'changesRequested' ? 'changes-requested'
+          : decision === 'reviewRequired' ? 'review-required' : decision ?? null,
+      });
+    };
+    // One fitting walk measures the real outer response, including its exact
+    // Markdown. Its required subset still comes from provider-labelled rows.
+    const [acquired, propertyChoices] = await Promise.all([
+      readGithubPullRequestStatusEvidenceForAdmittedEntry(admitted, read, {
+        instance: request.instance,
+        includeBranchRules: request.includeBranchRules === true, includeCheckOutput: true, projectEnvelope: projectOverview,
+      }),
+      propertyChoicesRead,
+    ]);
+    if (acquired.status.kind === 'unavailable') return acquired.status;
+    const result = projectOverview(acquired.status, acquired.capabilities, acquired.surface);
+    return propertyChoices === undefined ? result : fitGithubPropertyChoices(result, propertyChoices);
   }
 
   const read = await readGithubIssue(
@@ -269,7 +341,7 @@ export async function readGithubOverview(
 /** One bounded page of the event timeline of a pull request or an issue. */
 export async function listGithubTimeline(
   input: unknown,
-  context: PluginInvocationContext,
+  context: GithubTriageInvocationContext,
 ): Promise<GithubTimelineResultV1> {
   const parsed = GithubTimelineInputV1Schema.safeParse(input);
   if (!parsed.success) return unavailable(INVALID_INPUT_FAILURE);
@@ -277,21 +349,33 @@ export async function listGithubTimeline(
   const position = resolvePage(request.continuation, request.limit);
   if (!position.ok) return unavailable(CONTINUATION_UNREADABLE_FAILURE);
 
-  const admitted = await admitGithubDetailInvocation({
+  const admitted = await admitGithubEntryInvocation({
     instance: request.instance,
     localRef: request.localRef,
     routingToken: request.routingToken,
     admissibleKinds: ['pull-request', 'issue'],
   }, context);
   if (!admitted.ok) return unavailable(admitted.failure);
+  const expectedRepositoryId = readGithubRepositoryIdFromCollisionScope(admitted.localRef.collisionScope);
+  if (expectedRepositoryId === null) return unavailable(INVALID_INPUT_FAILURE);
 
-  const page = await readGithubTimelinePage({
-    route: admitted.route,
-    repositoryId: admitted.repository.repositoryId,
-    entryNumber: admitted.entryNumber,
-    perPage: request.limit,
-    page: position.page,
-  }, { client: admitted.client, now: Date.now });
+  // Overlap repository-identity verification with the timeline page read.
+  // Any repository failure or repositoryId mismatch discards the page before returning.
+  const dependencies = { client: admitted.client, now: Date.now };
+  const [repoRead, page] = await Promise.all([
+    createGithubRepositoryReader(dependencies).read(admitted.route),
+    readGithubTimelinePage({
+      route: admitted.route,
+      repositoryId: expectedRepositoryId,
+      entryNumber: admitted.entryNumber,
+      perPage: request.limit,
+      page: position.page,
+    }, dependencies),
+  ]);
+  if (repoRead.kind !== 'readable') return unavailable(toTriageFailure(repoRead.failure));
+  if (buildGithubCollisionScope(repoRead.repositoryId) !== admitted.localRef.collisionScope) {
+    return unavailable(GITHUB_ROUTE_BODY_MISMATCH_FAILURE);
+  }
   if (!page.ok) return unavailable(toTriageFailure(page.failure));
 
   return Object.freeze({
@@ -305,7 +389,7 @@ export async function listGithubTimeline(
 /** One bounded page of the changed files of a pull request. */
 export async function listGithubChangedFiles(
   input: unknown,
-  context: PluginInvocationContext,
+  context: GithubTriageInvocationContext,
 ): Promise<GithubChangedFilesResultV1> {
   const parsed = GithubChangedFilesInputV1Schema.safeParse(input);
   if (!parsed.success) return unavailable(INVALID_INPUT_FAILURE);
@@ -314,7 +398,7 @@ export async function listGithubChangedFiles(
   const position = resolvePage(request.continuation, request.limit);
   if (!position.ok) return unavailable(CONTINUATION_UNREADABLE_FAILURE);
 
-  const admitted = await admitGithubDetailInvocation({
+  const admitted = await admitGithubEntryInvocation({
     instance: request.instance,
     localRef: request.localRef,
     routingToken: request.routingToken,
@@ -323,11 +407,13 @@ export async function listGithubChangedFiles(
     admissibleKinds: ['pull-request'],
   }, context);
   if (!admitted.ok) return unavailable(admitted.failure);
+  const expectedRepositoryId = readGithubRepositoryIdFromCollisionScope(admitted.localRef.collisionScope);
+  if (expectedRepositoryId === null) return unavailable(INVALID_INPUT_FAILURE);
 
   const frontier = request.continuation === undefined ? null : decodeGithubDetailContinuation(request.continuation);
   if (request.comparison !== true && frontier?.comparison !== undefined) return unavailable(CONTINUATION_UNREADABLE_FAILURE);
   const dependencies = { client: admitted.client, now: Date.now };
-  const endpointInput = { route: admitted.route, entryNumber: admitted.entryNumber, repositoryId: admitted.repository.repositoryId };
+  const endpointInput = { route: admitted.route, entryNumber: admitted.entryNumber, repositoryId: expectedRepositoryId };
   const binding = JSON.stringify([request.instance.instance, request.instance.binding, admitted.localRef, admitted.route]);
   const previous = frontier?.comparison;
   if (request.comparison === true && request.continuation !== undefined && (previous === undefined || previous.binding !== binding)) return unavailable(CONTINUATION_UNREADABLE_FAILURE);
@@ -348,22 +434,36 @@ export async function listGithubChangedFiles(
     });
   }
 
-  const before = captured?.ok
-    ? previous !== undefined ? { ok: true as const, value: previous.beforeOid }
-      : await readGithubPullRequestComparisonBeforeOid({ route: admitted.route, ...captured.value }, dependencies)
-    : null;
+  // Overlap repository-identity verification with the changed-files page read
+  // when comparison did not already verify repositoryId via GET /pulls/{n}.
+  // Any repositoryId mismatch discards the page before returning.
+  const [repoRead, before, page] = await Promise.all([
+    request.comparison === true
+      ? null
+      : createGithubRepositoryReader({ client: admitted.client, now: Date.now }).read(admitted.route),
+    captured?.ok
+      ? previous !== undefined ? { ok: true as const, value: previous.beforeOid }
+        : readGithubPullRequestComparisonBeforeOid({ route: admitted.route, ...captured.value }, dependencies)
+      : null,
+    readGithubChangedFilesPage({
+      route: admitted.route,
+      repositoryId: expectedRepositoryId,
+      entryNumber: admitted.entryNumber,
+      perPage: request.limit,
+      page: position.page,
+      ...(request.comparison === true ? { comparison: true as const } : {}),
+      ...(request.filePath === undefined ? {} : { filePath: request.filePath }),
+    }, dependencies),
+  ]);
+  if (repoRead !== null) {
+    if (repoRead.kind !== 'readable') return unavailable(toTriageFailure(repoRead.failure));
+    if (buildGithubCollisionScope(repoRead.repositoryId) !== admitted.localRef.collisionScope) {
+      return unavailable(GITHUB_ROUTE_BODY_MISMATCH_FAILURE);
+    }
+  }
   if (before !== null && !before.ok) return unavailable(toTriageFailure(before.failure));
   const endpoints = captured?.ok && before?.ok ? { ...captured.value, beforeOid: before.value } : null;
 
-  const page = await readGithubChangedFilesPage({
-    route: admitted.route,
-    repositoryId: admitted.repository.repositoryId,
-    entryNumber: admitted.entryNumber,
-    perPage: request.limit,
-    page: position.page,
-    ...(request.comparison === true ? { comparison: true as const } : {}),
-    ...(request.filePath === undefined ? {} : { filePath: request.filePath }),
-  }, dependencies);
   if (!page.ok) {
     if (endpoints) return Object.freeze({ kind: 'changedFiles', rows: Object.freeze([]), omittedRowCount: 0, projectionTruncated: false,
       comparison: Object.freeze({ ...endpoints, locator, enumeratedFileCount: previous?.enumeratedFileCount ?? 0,
@@ -400,7 +500,8 @@ export async function listGithubChangedFiles(
     });
     const continuation = freshness === 'current' && page.value.nextPage !== null
       ? encodeGithubDetailContinuation({ v: 1, page: page.value.nextPage, perPage: request.limit, comparison: {
-        binding, ...endpoints, enumeratedFileCount,
+        binding, beforeOid: endpoints.beforeOid, baseOid: endpoints.baseOid, headOid: endpoints.headOid,
+        totalFileCount: endpoints.totalFileCount, enumeratedFileCount,
         inventoryIncomplete: page.value.omittedRowCount > 0 || page.value.projectionTruncated || previous?.inventoryIncomplete === true,
         contentIncomplete,
       } }) : null;
@@ -412,46 +513,10 @@ export async function listGithubChangedFiles(
     return fitGithubChangedFilesPage(result, request.limit);
   }
 
-  return Object.freeze({
+  return fitGithubChangedFilesPage(Object.freeze({
     kind: 'changedFiles' as const,
     ...shapePage(page.value, request.limit),
-  });
-}
-
-/** Preserve inventory when exact text cannot cross the existing Action envelope. */
-function fitGithubChangedFilesPage(
-  result: Extract<GithubChangedFilesResultV1, { kind: 'changedFiles' }>,
-  perPage: number,
-): GithubChangedFilesResultV1 {
-  if (isExternalActionResultWithinResponseEnvelopeLimitV1(result)) return result;
-  const comparison = result.comparison;
-  const rows = [...result.rows];
-  const order = rows.map((row, index) => ({ index, size: row.evidence !== undefined && 'patch' in row.evidence ? row.evidence.patch.length : 0 }))
-    .sort((a, b) => b.size - a.size);
-  const frontier = result.continuation === undefined ? null : decodeGithubDetailContinuation(result.continuation);
-  const continuation = frontier?.comparison === undefined ? null : encodeGithubDetailContinuation({ ...frontier,
-    comparison: { ...frontier.comparison, contentIncomplete: true },
-  });
-  const shape = () => Object.freeze({ ...result, rows: Object.freeze([...rows]),
-    ...(comparison === undefined ? {} : { comparison: Object.freeze({ ...comparison, content: 'incomplete' as const, reasons: Object.freeze([...comparison.reasons, 'transport_limit']) }) }),
-    ...(continuation === null ? {} : { continuation }),
-  });
-  for (const item of order) {
-    if (item.size === 0) continue;
-    rows[item.index] = { ...rows[item.index]!, evidence: { state: 'unavailable', reason: 'transport_limit' } };
-    const fitted = shape();
-    if (isExternalActionResultWithinResponseEnvelopeLimitV1(fitted)) return fitted;
-  }
-  // Path/inventory bytes themselves can exceed the same transport contract. The
-  // existing sequence fitter keeps a usable prefix and states omitted evidence.
-  return fitActionResultSequenceV1(rows, (included, omitted) => ({ ...shape(), rows: included,
-    omittedRowCount: result.omittedRowCount + omitted, projectionTruncated: true,
-    ...(comparison === undefined ? {} : { comparison: { ...comparison, content: 'incomplete' as const,
-      reasons: [...comparison.reasons, 'transport_limit'], inventory: 'incomplete' as const } }),
-    ...(frontier?.comparison === undefined ? {} : { continuation: encodeGithubDetailContinuation({ ...frontier, perPage,
-      comparison: { ...frontier.comparison, contentIncomplete: true, inventoryIncomplete: true },
-    }) ?? undefined }),
-  })).result;
+  }), request.limit);
 }
 
 /* ------------------------------------------------------------------- feedback */
@@ -459,13 +524,15 @@ function fitGithubChangedFilesPage(
 /** Reads one independently paged feedback connection; issues expose comments only. */
 export async function readGithubFeedback(
   input: unknown,
-  context: PluginInvocationContext,
+  context: GithubTriageInvocationContext,
 ): Promise<GithubFeedbackResultV1> {
   const parsed = GithubFeedbackInputV1Schema.safeParse(input);
   if (!parsed.success) return unavailable(INVALID_INPUT_FAILURE);
   const request = parsed.data;
 
-  const admitted = await admitGithubDetailInvocation({
+  if (request.connection === 'all' && request.cursor !== undefined) return unavailable(INVALID_INPUT_FAILURE);
+
+  const admitted = await admitGithubEntryInvocation({
     instance: request.instance,
     localRef: request.localRef,
     routingToken: request.routingToken,
@@ -510,9 +577,168 @@ export async function readGithubFeedback(
     ...(row.createdAtMs !== null ? { createdAtMs: row.createdAtMs } : {}),
     ...(row.url !== null ? { url: row.url } : {}),
     ...(row.truncated === true ? { truncated: true as const } : {}),
+    ...(row.editable === true ? { editable: true as const } : {}),
+    ...(row.suggestions ? { suggestions: row.suggestions } : {}),
   });
+  if (result.kind === 'all') {
+    const projectedComments = result.comments.rows.map(shapeComment);
+    const projectedThreads = result.threads.rows.map((row) => ({
+      id: row.id,
+      isResolved: row.isResolved,
+      ...(row.firstReply === null ? {} : { firstReply: shapeComment(row.firstReply) }),
+      replyCount: row.replyCount,
+      replies: row.replies.map(shapeComment),
+      ...(row.path === null ? {} : { path: row.path }),
+      ...(row.line === null ? {} : { line: row.line }),
+      ...(row.previousRepliesCursor === null ? {} : { previousRepliesCursor: row.previousRepliesCursor }),
+      ...(row.truncated === true ? { truncated: true as const } : {}),
+    }));
+    const projectedReviews = result.reviews.rows.map((row) => ({
+      id: row.id,
+      body: row.body,
+      state: row.state,
+      ...(row.author === null ? {} : { author: row.author }),
+      ...(row.submittedAtMs === null ? {} : { submittedAtMs: row.submittedAtMs }),
+      ...(row.commitRevision === undefined ? {} : { commitRevision: row.commitRevision }),
+      ...(row.url === null ? {} : { url: row.url }),
+      ...(row.truncated === true ? { truncated: true as const } : {}),
+      ...(row.editable === true ? { editable: true as const } : {}),
+    }));
+    const projectedRequests = result.requests.rows.map((row) => ({ ...row }));
+    const lengths = [
+      projectedComments.length,
+      projectedThreads.length,
+      projectedReviews.length,
+      projectedRequests.length,
+    ] as const;
+    const totalRows = lengths[0] + lengths[1] + lengths[2] + lengths[3];
+    const maxLen = Math.max(...lengths);
+
+    /**
+     * Exact drop counts `[comments, threads, reviews, requests]` after `dropCount`
+     * iterations of dropping 1 item from the largest remaining bucket (ties broken
+     * in bucket order `comments`, `threads`, `reviews`, `requests`).
+     */
+    const computeDropCounts = (dropCount: number): readonly [number, number, number, number] => {
+      if (dropCount <= 0) return [0, 0, 0, 0];
+      if (dropCount >= totalRows) return [lengths[0], lengths[1], lengths[2], lengths[3]];
+      let loH = 0;
+      let hiH = maxLen;
+      while (loH < hiH) {
+        const midH = Math.ceil((loH + hiH) / 2);
+        const droppedAtMid = Math.max(0, lengths[0] - midH)
+          + Math.max(0, lengths[1] - midH)
+          + Math.max(0, lengths[2] - midH)
+          + Math.max(0, lengths[3] - midH);
+        if (droppedAtMid >= dropCount) loH = midH;
+        else hiH = midH - 1;
+      }
+      const ceiling = loH;
+      const baseDropped = Math.max(0, lengths[0] - (ceiling + 1))
+        + Math.max(0, lengths[1] - (ceiling + 1))
+        + Math.max(0, lengths[2] - (ceiling + 1))
+        + Math.max(0, lengths[3] - (ceiling + 1));
+      let extra = dropCount - baseDropped;
+      const omitted: [number, number, number, number] = [0, 0, 0, 0];
+      for (let i = 0; i < 4; i += 1) {
+        const len = lengths[i]!;
+        if (len >= ceiling + 1) {
+          const targetLen = extra > 0 ? ceiling : ceiling + 1;
+          if (extra > 0) extra -= 1;
+          omitted[i] = len - targetLen;
+        }
+      }
+      return omitted;
+    };
+
+    const cursors = {
+      comments: result.comments.previousCursor ?? undefined,
+      threads: result.threads.previousCursor ?? undefined,
+      reviews: result.reviews.previousCursor ?? undefined,
+      requests: result.requests.nextCursor ?? undefined,
+      commentsOmitted: false,
+      threadsOmitted: false,
+      reviewsOmitted: false,
+      requestsOmitted: false,
+    };
+
+    const buildAllAt = (dropCount: number) => {
+      const [cOmit, tOmit, rOmit, qOmit] = computeDropCounts(dropCount);
+      const cRows = cOmit === 0 ? projectedComments : projectedComments.slice(cOmit);
+      const tRows = tOmit === 0 ? projectedThreads : projectedThreads.slice(tOmit);
+      const rRows = rOmit === 0 ? projectedReviews : projectedReviews.slice(rOmit);
+      const qRows = qOmit === 0 ? projectedRequests : projectedRequests.slice(0, projectedRequests.length - qOmit);
+      return Object.freeze({
+        kind: 'all' as const,
+        comments: Object.freeze({
+          rows: cRows,
+          omittedRowCount: cOmit,
+          projectionTruncated: cOmit > 0 || cRows.some((row) => row.truncated === true),
+          ...(cursors.comments === undefined ? {} : { previousCursor: cursors.comments }),
+          ...(cursors.commentsOmitted ? { incomplete: 'continuationUnavailable' as const } : {}),
+        }),
+        threads: Object.freeze({
+          rows: tRows,
+          omittedRowCount: tOmit,
+          projectionTruncated: tOmit > 0 || tRows.some((row) => row.truncated === true),
+          ...(cursors.threads === undefined ? {} : { previousCursor: cursors.threads }),
+          ...(cursors.threadsOmitted ? { incomplete: 'continuationUnavailable' as const } : {}),
+        }),
+        reviews: Object.freeze({
+          rows: rRows,
+          ...(result.reviews.reviewDecision === null ? {} : { reviewDecision: result.reviews.reviewDecision }),
+          omittedRowCount: rOmit,
+          projectionTruncated: rOmit > 0 || rRows.some((row) => row.truncated === true),
+          ...(cursors.reviews === undefined ? {} : { previousCursor: cursors.reviews }),
+          ...(cursors.reviewsOmitted ? { incomplete: 'continuationUnavailable' as const } : {}),
+        }),
+        requests: Object.freeze({
+          rows: qRows,
+          omittedRowCount: qOmit,
+          projectionTruncated: qOmit > 0 || qRows.some((row) => row.truncated === true),
+          ...(cursors.requests === undefined ? {} : { nextCursor: cursors.requests }),
+          ...(cursors.requestsOmitted ? { incomplete: 'continuationUnavailable' as const } : {}),
+        }),
+      });
+    };
+
+    let candidate = buildAllAt(0);
+    if (!isExternalActionResultWithinResponseEnvelopeLimitV1(candidate)) {
+      if (totalRows > 0) {
+        let lo = 1;
+        let hi = totalRows;
+        let fitted: typeof candidate | null = null;
+        while (lo <= hi) {
+          const mid = (lo + hi) >>> 1;
+          const probe = buildAllAt(mid);
+          if (isExternalActionResultWithinResponseEnvelopeLimitV1(probe)) {
+            fitted = probe;
+            hi = mid - 1;
+          } else {
+            lo = mid + 1;
+          }
+        }
+        candidate = fitted ?? buildAllAt(totalRows);
+      }
+      while (!isExternalActionResultWithinResponseEnvelopeLimitV1(candidate)) {
+        if (cursors.comments !== undefined) {
+          cursors.comments = undefined; cursors.commentsOmitted = true;
+        } else if (cursors.threads !== undefined) {
+          cursors.threads = undefined; cursors.threadsOmitted = true;
+        } else if (cursors.reviews !== undefined) {
+          cursors.reviews = undefined; cursors.reviewsOmitted = true;
+        } else if (cursors.requests !== undefined) {
+          cursors.requests = undefined; cursors.requestsOmitted = true;
+        } else {
+          break;
+        }
+        candidate = buildAllAt(totalRows);
+      }
+    }
+    return candidate;
+  }
   if (result.kind === 'requests') {
-    return GithubFeedbackResultV1Schema.parse(fitActionResultPageV1(
+    return fitActionResultPageV1(
       result.rows,
       result.nextCursor ?? undefined,
       (rows, omittedRowCount, nextCursor, continuationOmitted) => Object.freeze({
@@ -524,7 +750,7 @@ export async function readGithubFeedback(
         ...(nextCursor === undefined ? {} : { nextCursor }),
         ...(continuationOmitted ? { incomplete: 'continuationUnavailable' as const } : {}),
       }),
-    ).result);
+    ).result;
   }
   if (result.kind === 'reviews') {
     const projectedRows = result.rows.map((row) => ({
@@ -533,10 +759,12 @@ export async function readGithubFeedback(
         state: row.state,
         ...(row.author === null ? {} : { author: row.author }),
         ...(row.submittedAtMs === null ? {} : { submittedAtMs: row.submittedAtMs }),
+        ...(row.commitRevision === undefined ? {} : { commitRevision: row.commitRevision }),
         ...(row.url === null ? {} : { url: row.url }),
         ...(row.truncated === true ? { truncated: true as const } : {}),
+        ...(row.editable === true ? { editable: true as const } : {}),
       }));
-    return GithubFeedbackResultV1Schema.parse(fitActionResultPageV1(
+    return fitActionResultPageV1(
       projectedRows,
       result.previousCursor ?? undefined,
       (rows, omittedRowCount, previousCursor, continuationOmitted) => Object.freeze({
@@ -549,7 +777,7 @@ export async function readGithubFeedback(
         ...(previousCursor === undefined ? {} : { previousCursor }),
         ...(continuationOmitted ? { incomplete: 'continuationUnavailable' as const } : {}),
       }),
-    ).result);
+    ).result;
   }
   if (result.kind === 'threads') {
     const projectedRows = result.rows.map((row) => ({
@@ -563,7 +791,7 @@ export async function readGithubFeedback(
         ...(row.previousRepliesCursor === null ? {} : { previousRepliesCursor: row.previousRepliesCursor }),
         ...(row.truncated === true ? { truncated: true as const } : {}),
       }));
-    return GithubFeedbackResultV1Schema.parse(fitActionResultPageV1(
+    return fitActionResultPageV1(
       projectedRows,
       result.previousCursor ?? undefined,
       (rows, omittedRowCount, previousCursor, continuationOmitted) => Object.freeze({
@@ -575,44 +803,57 @@ export async function readGithubFeedback(
         ...(previousCursor === undefined ? {} : { previousCursor }),
         ...(continuationOmitted ? { incomplete: 'continuationUnavailable' as const } : {}),
       }),
-    ).result);
+    ).result;
   }
   const projectedRows = result.rows.map(shapeComment);
-  return GithubFeedbackResultV1Schema.parse(fitActionResultPageV1(
+  return fitActionResultPageV1(
     projectedRows,
     result.previousCursor ?? undefined,
-    (rows, omittedRowCount, previousCursor, continuationOmitted) => Object.freeze({
-      kind: result.kind,
-      ...('threadId' in result ? { threadId: result.threadId } : {}),
-      rows,
-      omittedRowCount,
-      projectionTruncated: omittedRowCount > 0
-        || rows.some((row) => row.truncated === true),
-      ...(previousCursor === undefined ? {} : { previousCursor }),
-      ...(continuationOmitted ? { incomplete: 'continuationUnavailable' as const } : {}),
-    }),
-  ).result);
+    (rows, omittedRowCount, previousCursor, continuationOmitted): GithubFeedbackResultV1 => {
+      const common = {
+        rows,
+        omittedRowCount,
+        projectionTruncated: omittedRowCount > 0
+          || rows.some((row) => row.truncated === true),
+        ...(previousCursor === undefined ? {} : { previousCursor }),
+        ...(continuationOmitted ? { incomplete: 'continuationUnavailable' as const } : {}),
+      };
+      return result.kind === 'threadReplies'
+        ? Object.freeze({ kind: 'threadReplies' as const, threadId: result.threadId, ...common })
+        : Object.freeze({ kind: 'comments' as const, ...common });
+    },
+  ).result;
 }
 
 /* --------------------------------------------------------------------- checks */
 
+/** A pull request whose head cannot be read has no commit to ask about; it is not one with no checks. */
+const HEAD_REVISION_UNREADABLE_FAILURE: TriageSourceFailureV1 = Object.freeze({
+  class: 'unsupportedContract',
+  code: 'github_head_revision_unreadable',
+});
+
 /**
  * The whole check surface of one pull request, at its current head revision.
  *
- * The two provider collections are read together because their rollup is one
- * answer: one of them failing renders the other's rows beside a failure that
- * names which read could not be made, and neither is ever presented as "no
- * checks configured".
+ * Agents, MCP and CLI read exactly the checks the UI states: this Action uses the
+ * Overview's head-qualified GraphQL rollup (with per-check `isRequired` and output),
+ * so there is one reader and one projector. Accepted tradeoff (P03-FORGE-GITHUB
+ * batch 3): the rollup is slower at GitHub than the REST check-runs and status lists
+ * (measured 1.67–1.76 s vs 0.80–1.02 s on one PR), and it carries only each check's
+ * latest attempt, so earlier attempts are not listed, as in the UI. Do not add a
+ * second reader for speed; the REST collection reader serves only the automation
+ * event observer, which needs exact Check Run rows.
  */
 export async function readGithubChecks(
   input: unknown,
-  context: PluginInvocationContext,
+  context: GithubTriageInvocationContext,
 ): Promise<GithubChecksResultV1> {
   const parsed = GithubChecksInputV1Schema.safeParse(input);
   if (!parsed.success) return unavailable(INVALID_INPUT_FAILURE);
   const request = parsed.data;
 
-  const admitted = await admitGithubDetailInvocation({
+  const admitted = await admitGithubEntryInvocation({
     instance: request.instance,
     localRef: request.localRef,
     routingToken: request.routingToken,
@@ -620,17 +861,41 @@ export async function readGithubChecks(
   }, context);
   if (!admitted.ok) return unavailable(admitted.failure);
 
-  const read = await readGithubChecksSurface({
-    route: admitted.route,
-    entryNumber: admitted.entryNumber,
-    repositoryId: admitted.repository.repositoryId,
-  }, { client: admitted.client, now: Date.now, signal: admitted.signal });
-  if (!read.ok) return unavailable(toTriageFailure(read.failure));
-
-  const { headRevision, surface } = read.value;
+  // Check runs and statuses are keyed by commit, so the head is read now. The
+  // canonical pull-request read is also this Action's one repository identity
+  // proof: its body's numeric repository id must build this entry's collision
+  // scope (a separate repository read only when the body omits it) before any
+  // check collection is requested, exactly as for Overview and PR writes.
+  const dependencies = { client: admitted.client, now: Date.now, signal: admitted.signal };
+  const read = await readGithubPullRequest(admitted.localRef, admitted.route,
+    createGithubRepositoryReader(dependencies), dependencies);
+  if (read.observation.kind === 'unresolved') return unavailable(toTriageFailure(read.observation.failure));
+  if (read.observation.kind === 'absent') return unavailable(ENTRY_ABSENT_FAILURE);
+  if (read.observation.kind !== 'present' || read.facts === null) return unavailable(ENTRY_NOT_OBSERVED_FAILURE);
+  const headRevision = read.facts.headRevision;
+  if (headRevision === null) return unavailable(HEAD_REVISION_UNREADABLE_FAILURE);
+  // The same head-qualified rollup read, with each check's output, that the Overview
+  // states as the detail's checks: one reader and one projector for agents and the UI.
+  const surface = await readGithubPullRequestChecks({ route: admitted.route, headSha: headRevision,
+    repositoryId: readGithubRepositoryIdFromCollisionScope(admitted.localRef.collisionScope),
+    includeOutput: true, observation: { pullRequestNumber: read.facts.number, selection: 'all' } }, dependencies);
   const projected = projectGithubCheckRows(surface.observations, GITHUB_DETAIL_BOUNDS_V1);
   return fitActionResultSequenceV1(projected.rows, (rows, omittedByEnvelope) => Object.freeze({
     kind: 'checks' as const,
+    ...projectGithubChecksView(surface, headRevision, rows, projected.omittedRowCount + omittedByEnvelope,
+      projected.projectionTruncated || omittedByEnvelope > 0),
+  })).result;
+}
+
+/** The one checks view projection, for the Checks Action and the Overview's own rollup read. */
+function projectGithubChecksView(
+  surface: Awaited<ReturnType<typeof readGithubPullRequestChecks>>,
+  headRevision: string,
+  rows: ReturnType<typeof projectGithubCheckRows>['rows'],
+  omittedRowCount: number,
+  projectionTruncated: boolean,
+) {
+  return Object.freeze({
     headRevision,
     state: surface.state,
     // The row-fact state this suite projects to, computed by `checks.ts` over
@@ -651,17 +916,45 @@ export async function readGithubChecks(
     ...(surface.commitStatusFailure === null
       ? {}
       : { commitStatusFailure: toTriageFailure(surface.commitStatusFailure) }),
-    omittedRowCount: projected.omittedRowCount + omittedByEnvelope,
-    projectionTruncated: projected.projectionTruncated || omittedByEnvelope > 0,
-  })).result;
+    omittedRowCount,
+    projectionTruncated,
+  });
 }
 
 /* -------------------------------------------------------------------- reviews */
 
+/** The host binds this declared purpose to the Action's exact configured source.
+ * Observation admits that lifetime only; it does not acquire provider status or credentials. */
+export const observeGithubPullRequestStatus: PluginActionReadObserver<JsonValue, GithubTriageObservationContext> = (input, _invalidate, context) => {
+  context.signal.throwIfAborted();
+  const parsed = TriageSourceCredentialInputsV1.readPullRequestStatus.safeParse(input);
+  if (!parsed.success || !resolveGithubTriageInstance(parsed.data.instance).ok || parsed.data.localRef.kindId !== 'pull-request') {
+    throw new PluginError({ code: 'plugin_action_read_observation_unavailable', message: 'The configured PR source cannot be observed.' });
+  }
+  if (context.services.connectedAccounts.watch === undefined) {
+    // The Account host privately owns this captured purpose's retirement.
+    return { dispose() {} };
+  }
+  let cleanup: Promise<void> | undefined;
+  const subscription = context.services.connectedAccounts.watch(GITHUB_CONNECTED_ACCOUNT_PURPOSE, () => {
+    // Metadata resync is not a PR status change. The host retires this exact
+    // purpose's observer lifetime privately when its credential authority changes.
+  });
+  const cleanupSubscription = async () => { await subscription.dispose(); };
+  const dispose = (): Promise<void> => {
+    context.signal.removeEventListener('abort', onAbort);
+    return cleanup ??= cleanupSubscription();
+  };
+  const onAbort = () => { void dispose().catch(() => {}); };
+  context.signal.addEventListener('abort', onAbort, { once: true });
+  if (context.signal.aborted) onAbort();
+  return { dispose };
+};
+
 /** Detail-on-open summary; scan/get never fan out into these provider reads. */
 export async function readGithubPullRequestStatus(
   input: unknown,
-  context: PluginInvocationContext,
+  context: GithubTriageInvocationContext,
 ): Promise<TriagePullRequestStatusResultV1> {
   const parsed = TriageSourceCredentialInputsV1.get.safeParse(input);
   if (!parsed.success) return unavailable(INVALID_INPUT_FAILURE);
@@ -673,30 +966,170 @@ export async function readGithubPullRequestStatus(
     admissibleKinds: ['pull-request'],
   }, context);
   if (!admitted.ok) return unavailable(admitted.failure);
+  return withGithubReadCadence(admitted.client, Date.now(), 'pullRequestStatus', (client, readRefreshAfterMs) =>
+    readGithubPullRequestStatusForAdmittedEntry({ ...admitted, client }, undefined, {
+      instance: request.instance, readRefreshAfterMs,
+    }));
+}
+
+type AdmittedStatusEntry = Pick<Extract<GithubAdmittedInvocationV1, { ok: true }>, 'route' | 'localRef' | 'client' | 'signal'>;
+
+type StatusBranchRules = NonNullable<NonNullable<TriagePullRequestStatusV1['merge']>['branchRules']>;
+
+/** Active applicable rules explain the base branch; they never label check rows. */
+async function readGithubBranchRulesForStatus(admitted: AdmittedStatusEntry, repositoryId: string, baseBranch: string): Promise<Readonly<{
+  value: StatusBranchRules;
+  queueRequired: true | null;
+  upToDateRequired: true | null;
+  projectionTruncated: boolean;
+}>> {
+  const rows: Array<StatusBranchRules['rows'][number]> = [];
+  let queueRequired: true | null = null;
+  let upToDateRequired: true | null = null;
+  let projectionTruncated = false;
+  let incomplete = false;
+  const result = (state: StatusBranchRules['state'], failure?: TriageSourceFailureV1) => ({
+    value: { state, rows, ...(failure === undefined ? {} : { failure }) },
+    queueRequired, upToDateRequired, projectionTruncated,
+  });
+  const record = (value: unknown): Readonly<Record<string, unknown>> | null => value !== null
+    && typeof value === 'object' && !Array.isArray(value) ? value as Readonly<Record<string, unknown>> : null;
+  let url: string | null = `${buildGithubApiUrl(['repos', admitted.route.owner, admitted.route.name,
+    'rules', 'branches', baseBranch])}?per_page=${GITHUB_MAX_PAGE_SIZE_V1}`;
+  while (url !== null) {
+    admitted.signal.throwIfAborted();
+    const requestedUrl: string = url;
+    let response;
+    try { response = await admitted.client.request({ url: requestedUrl }); }
+    catch (error) {
+      admitted.signal.throwIfAborted();
+      return result(rows.length === 0 ? 'unknown' : 'incomplete', toTriageFailure(classifyGithubTransportFailure(error)));
+    }
+    admitted.signal.throwIfAborted();
+    if (response.status !== 200) return result(rows.length === 0 ? 'unknown' : 'incomplete',
+      toTriageFailure(classifyGithubResponseFailure(response, Date.now())));
+    let body: unknown;
+    try { body = decodeGithubJsonResponse(response); }
+    catch (error) { return result(rows.length === 0 ? 'unknown' : 'incomplete', toTriageFailure(classifyGithubTransportFailure(error))); }
+    if (!Array.isArray(body)) return result(rows.length === 0 ? 'unknown' : 'incomplete',
+      { class: 'unsupportedContract', code: 'github_branch_rules_invalid' });
+    for (const raw of body) {
+      const rule = record(raw);
+      if (!rule || typeof rule.type !== 'string') { incomplete = true; continue; }
+      const type = projectTriageDisplayTextV1(rule.type, MAX_TRIAGE_TEXT_UTF8_BYTES_V1);
+      if (!type.value || type.truncated) { projectionTruncated = true; incomplete = true; continue; }
+      const nativeRulesetId = typeof rule.ruleset_id === 'string' && rule.ruleset_id !== rule.ruleset_id.trim()
+        ? null : tryReadGithubPositiveDecimal(rule.ruleset_id);
+      const rulesetId = nativeRulesetId === null ? null : projectGithubDetailIdentifierV1(nativeRulesetId);
+      if (rulesetId?.truncated) { projectionTruncated = true; incomplete = true; }
+      const sourceUrl = projectGithubDetailWebUrlV1(record(record(rule._links)?.html)?.href);
+      const parameters = record(rule.parameters);
+      rows.push({ type: type.value,
+        ...(rulesetId === null || rulesetId.truncated ? {} : { rulesetId: rulesetId.value }),
+        ...(sourceUrl === null ? {} : { sourceUrl }),
+        ...(rule.type === 'pull_request' ? { reviewThreadResolutionRequired:
+          typeof parameters?.required_review_thread_resolution === 'boolean' ? parameters.required_review_thread_resolution : null,
+        } : {}),
+      });
+      if (rule.type === 'merge_queue') queueRequired = true;
+      // GitHub documents strictness as effective only with configured checks.
+      if (rule.type === 'required_status_checks' && parameters?.strict_required_status_checks_policy === true
+        && Array.isArray(parameters.required_status_checks) && parameters.required_status_checks.length > 0) upToDateRequired = true;
+    }
+    const next = readValidatedGithubFollowUpPage(response.headers, requestedUrl, repositoryId);
+    if (next.kind === 'invalid') return result('incomplete', { class: 'unsupportedContract', code: 'github_branch_rules_link_invalid' });
+    url = next.kind === 'next' ? next.url : null;
+  }
+  // Rulesets do not establish traditional branch protection or viewer exemptions.
+  return result(incomplete ? 'incomplete' : 'complete');
+}
+
+type GithubPullRequestStatusReadOptionsV1 = Readonly<{ instance?: TriageConfiguredSourceCredentialInstanceV1;
+  includeBranchRules?: boolean;
+  /** The Overview's checks view needs each check's own output; status-only reads do not. */
+  includeCheckOutput?: boolean;
+  readRefreshAfterMs?: () => number | undefined;
+  projectEnvelope?: (status: TriagePullRequestStatusV1, capabilities?: Extract<GithubCapabilitiesResultV1, { kind: 'capabilities' }>,
+    surface?: Awaited<ReturnType<typeof readGithubPullRequestChecks>> | null) => unknown }>;
+
+/** Public status and fresh writes consume the same acquisition as Overview. */
+export async function readGithubPullRequestStatusForAdmittedEntry(
+  admitted: AdmittedStatusEntry,
+  freshRead?: GithubPullRequestReadV1,
+  options: GithubPullRequestStatusReadOptionsV1 = {},
+): Promise<TriagePullRequestStatusResultV1> {
+  return (await readGithubPullRequestStatusEvidenceForAdmittedEntry(admitted, freshRead, options)).status;
+}
+
+/** One assembler; repository facts never travel through the generic status wire contract. */
+async function readGithubPullRequestStatusEvidenceForAdmittedEntry(
+  admitted: AdmittedStatusEntry,
+  freshRead: GithubPullRequestReadV1 | undefined,
+  options: GithubPullRequestStatusReadOptionsV1,
+): Promise<Readonly<{ status: TriagePullRequestStatusResultV1;
+  surface?: Awaited<ReturnType<typeof readGithubPullRequestChecks>> | null;
+  capabilities?: Extract<GithubCapabilitiesResultV1, { kind: 'capabilities' }> }>> {
   const dependencies = { client: admitted.client, now: Date.now, signal: admitted.signal };
-  const repositories = createGithubRepositoryReader(dependencies);
-  const read = await readGithubPullRequest(admitted.localRef, admitted.route, repositories, dependencies);
-  if (read.observation.kind === 'unresolved') return unavailable(toTriageFailure(read.observation.failure));
-  if (read.observation.kind === 'absent') return unavailable(ENTRY_ABSENT_FAILURE);
+  const read = freshRead ?? await readGithubPullRequest(admitted.localRef, admitted.route,
+    createGithubRepositoryReader(dependencies), dependencies);
+  if (read.observation.kind === 'unresolved') return { status: unavailable(toTriageFailure(read.observation.failure)) };
+  if (read.observation.kind === 'absent') return { status: unavailable(ENTRY_ABSENT_FAILURE) };
   if (read.observation.kind !== 'present' || read.overview === null || read.facts === null) {
-    return unavailable(ENTRY_NOT_OBSERVED_FAILURE);
+    return { status: unavailable(ENTRY_NOT_OBSERVED_FAILURE) };
   }
+  const pullRequestFacts = read.facts;
   const repositoryId = readGithubRepositoryIdFromCollisionScope(admitted.localRef.collisionScope);
-  if (repositoryId === null) return unavailable(INVALID_INPUT_FAILURE);
-  const feedbackInput = {
-    route: admitted.route, repositoryId, number: admitted.entryNumber,
-    kindId: 'pull-request' as const, cursor: null,
+  if (repositoryId === null) return { status: unavailable(INVALID_INPUT_FAILURE) };
+  const baseBranch = read.overview.baseBranch;
+  const readBranchRulesSafe = async (branch: string): Promise<
+    | Readonly<{ kind: 'rules'; value: Awaited<ReturnType<typeof readGithubBranchRulesForStatus>> }>
+    | Readonly<{ kind: 'unavailable'; failure: TriageSourceFailureV1 }>
+  > => {
+    try {
+      const value = await readGithubBranchRulesForStatus(admitted, repositoryId, branch);
+      if (value.value.failure?.class === 'authentication') return { kind: 'unavailable', failure: value.value.failure };
+      return { kind: 'rules', value };
+    } catch (error) {
+      const failure = toTriageFailure(classifyGithubTransportFailure(error));
+      if (admitted.signal.aborted || failure.class === 'authentication') return { kind: 'unavailable', failure };
+      return {
+        kind: 'rules',
+        value: { value: { state: 'unknown', rows: [], failure }, queueRequired: null, upToDateRequired: null, projectionTruncated: false },
+      };
+    }
   };
-  const [surface, reviews, requests] = await Promise.all([
-    read.facts.headRevision === null ? null : readGithubPullRequestChecks({
-      route: admitted.route, headSha: read.facts.headRevision, repositoryId,
-    }, dependencies),
-    readGithubFeedbackConnection({ ...feedbackInput, connection: 'reviews' }, dependencies),
-    readGithubFeedbackConnection({ ...feedbackInput, connection: 'requests' }, dependencies),
+  const preflightBranchRules = options.includeBranchRules === true && typeof baseBranch === 'string' && baseBranch.length > 0;
+  const [checksOutcome, preflightRulesOutcome] = await Promise.all([
+    (async () => {
+      try {
+        const value = pullRequestFacts.headRevision === null ? null : await readGithubPullRequestChecks({
+          route: admitted.route, headSha: pullRequestFacts.headRevision, repositoryId,
+          includeStatus: true, includeOutput: options.includeCheckOutput === true,
+          observation: { pullRequestNumber: pullRequestFacts.number, selection: 'all' },
+        }, dependencies);
+        return { ok: true as const, value };
+      } catch (error) {
+        return { ok: false as const, failure: toTriageFailure(classifyGithubTransportFailure(error)) };
+      }
+    })(),
+    preflightBranchRules ? readBranchRulesSafe(baseBranch) : Promise.resolve(null),
   ]);
-  if (admitted.signal.aborted) {
-    return unavailable(toTriageFailure(classifyGithubTransportFailure(admitted.signal.reason)));
+  let surface: Awaited<ReturnType<typeof readGithubPullRequestChecks>> | null;
+  let requirementsFailure: TriageSourceFailureV1 | null = null;
+  if (!checksOutcome.ok) {
+    if (admitted.signal.aborted || checksOutcome.failure.class === 'authentication') return { status: unavailable(checksOutcome.failure) };
+    // Requirements may be unreadable after exact PR admission. Preserve the
+    // already-observed REST block/draft/conflict instead of erasing it.
+    surface = null;
+    requirementsFailure = checksOutcome.failure;
+  } else {
+    surface = checksOutcome.value;
   }
+  if (admitted.signal.aborted) {
+    return { status: unavailable(toTriageFailure(classifyGithubTransportFailure(admitted.signal.reason))) };
+  }
+  if (surface?.checkRunsFailure?.class === 'authentication') return { status: unavailable(toTriageFailure(surface.checkRunsFailure)) };
+  requirementsFailure ??= surface?.checkRunsFailure ? toTriageFailure(surface.checkRunsFailure) : null;
 
   let projectionTruncated = false;
   const text = (value: string) => {
@@ -704,6 +1137,8 @@ export async function readGithubPullRequestStatus(
     projectionTruncated ||= projected.truncated;
     return projected.value;
   };
+  const title = read.overview.title === undefined ? undefined : text(read.overview.title) || undefined;
+  const sourceUrl = projectGithubDetailWebUrlV1(read.overview.webUrl);
   type Status = Extract<TriagePullRequestStatusResultV1, { kind: 'status' }>;
   type CheckRow = NonNullable<Status['checks']>['rows'][number];
   type Reviewer = NonNullable<Status['review']>['reviewers'][number];
@@ -713,49 +1148,107 @@ export async function readGithubPullRequestStatus(
     const id = identifier?.value;
     projectionTruncated ||= identifier?.truncated === true;
     const name = text(observation.name);
-    if (!id || !name) { projectionTruncated = true; continue; }
+    if (!id || !name || identifier?.truncated) { projectionTruncated = true; continue; }
     const state = readGithubCheckOutcomeV1(observation);
-    checkRows.push({ id, name, state,
+    const detailsUrl = projectGithubDetailWebUrlV1(observation.detailsUrl);
+    checkRows.push({ id, name, state, required: observation.required ?? null,
+      ...(detailsUrl === null ? {} : { detailsUrl }),
       ...(observation.startedAtMs === null ? {} : { startedAtMs: observation.startedAtMs }),
       ...(observation.completedAtMs === null ? {} : { completedAtMs: observation.completedAtMs }),
     });
   }
   const reviewers = new Map<string, Reviewer>();
-  let reviewIncomplete = reviews.kind !== 'reviews' || requests.kind !== 'requests';
-  if (reviews.kind === 'reviews') {
-    reviewIncomplete ||= reviews.previousCursor !== null || reviews.rows.some((row) => row.author === null);
-    for (const [author, row] of readLatestGithubReviewsV1(reviews.rows)) {
+  const native = surface?.nativePullRequest;
+  const fixSnapshot = projectGithubPullRequestFixResolution({ headRevision: read.facts.headRevision ?? '',
+    draft: read.facts.draft, mergeable: read.facts.mergeable, mergeableState: read.facts.mergeableState, surface });
+  let reviewIncomplete = native?.reviewIncomplete ?? true;
+  if (native) {
+    for (const [author, row] of readLatestGithubReviewsV1(native.reviews)) {
       const verb: Reviewer['verb'] | null = row.state === 'APPROVED' ? 'approved'
         : row.state === 'CHANGES_REQUESTED' ? 'changesRequested'
         : row.state === 'COMMENTED' ? 'commented'
         : row.state === 'DISMISSED' ? 'dismissed' : row.state === 'PENDING' ? 'pending' : null;
       const name = text(author);
       if (verb === null || !name) { reviewIncomplete = true; continue; }
-      reviewers.set(`user:${author}`, { name, verb });
+      const id = projectGithubDetailIdentifierV1(`user:${author}`);
+      if (id === null || id.truncated) { projectionTruncated = true; reviewIncomplete = true; continue; }
+      reviewers.set(id.value, { id: id.value, name, verb });
     }
-  }
-  if (requests.kind === 'requests') {
-    reviewIncomplete ||= requests.nextCursor !== null;
-    for (const row of requests.rows) {
+    for (const row of native.requests) {
       const name = text(row.subject);
       if (!name) { reviewIncomplete = true; continue; }
-      reviewers.set(`${row.kind}:${row.subject}`, { name, verb: 'pending' });
+      const id = projectGithubDetailIdentifierV1(`${row.kind}:${row.subject}`);
+      if (id === null || id.truncated) { projectionTruncated = true; reviewIncomplete = true; continue; }
+      reviewers.set(id.value, { id: id.value, name, verb: 'pending' });
     }
   }
-  const decision = reviews.kind === 'reviews' ? reviews.reviewDecision : null;
+  const decision = surface?.reviewDecision ?? null;
   const facts = toTriageFacts(buildGithubStateRowFactsV1({
     reviewDecision: decision, checks: surface?.rowState ?? null,
   }));
-  const nativeMerge = mapGithubMergeability({ mergeable: read.facts.mergeable, mergeable_state: read.facts.mergeableState });
+  const nativeState = native?.mergeStateStatus === null || native?.mergeStateStatus === undefined ? null : text(native.mergeStateStatus) || null;
+  const nativeMerge = mapGithubMergeability({ draft: read.facts.draft,
+    mergeable: read.facts.mergeable, mergeable_state: read.facts.mergeableState });
+  const structuralDraft = read.facts.draft || nativeState === 'DRAFT';
+  const conflicts = fixSnapshot.conflicts === true;
+  const stateAllowed = nativeState === 'CLEAN' || nativeState === 'HAS_HOOKS' || nativeState === 'UNSTABLE';
+  const restBlocked = nativeMerge === 'blocked' && !stateAllowed;
+  const superseded = surface?.observation?.state === 'superseded';
+  const requiredCheckBlocker = surface?.observations.some((row) => {
+    if (row.required !== true) return false;
+    const outcome = readGithubCheckOutcomeV1(row);
+    return outcome === 'pending' || outcome === 'failed';
+  }) ?? false;
+  const reviewBlocker = decision === 'review-required' || decision === 'changes-requested';
+  const knownBlocker = requiredCheckBlocker || reviewBlocker;
+  let rules: Awaited<ReturnType<typeof readGithubBranchRulesForStatus>> | null = null;
+  if (baseBranch && surface?.observation?.state !== 'superseded') {
+    if (preflightRulesOutcome !== null) {
+      if (preflightRulesOutcome.kind === 'unavailable') return { status: unavailable(preflightRulesOutcome.failure) };
+      rules = preflightRulesOutcome.value;
+    } else if (options.includeBranchRules === true || (!knownBlocker && !structuralDraft && !conflicts
+      && (stateAllowed || nativeState === 'BLOCKED' || nativeState === 'BEHIND' || restBlocked))) {
+      const outcome = await readBranchRulesSafe(baseBranch);
+      if (outcome.kind === 'unavailable') return { status: unavailable(outcome.failure) };
+      rules = outcome.value;
+    }
+  }
+  const queueId = native?.queue ? projectGithubDetailIdentifierV1(native.queue.id) : null;
+  const nodeId = projectGithubDetailIdentifierV1(read.facts.nodeId ?? native?.nodeId ?? '');
+  projectionTruncated ||= queueId?.truncated === true || nodeId?.truncated === true || rules?.projectionTruncated === true;
+  const strictBehind = nativeState === 'BEHIND' && rules?.upToDateRequired === true;
+  const blocked = nativeState === 'BLOCKED' || restBlocked
+    || knownBlocker || strictBehind || rules?.queueRequired === true;
   const merge: Status['merge'] = {
-    state: nativeMerge === 'computing' ? 'unknown'
-      : nativeMerge ?? (read.facts.mergeable === true ? 'mergeable' : 'unknown'),
-    blocker: nativeMerge === 'blocked' || nativeMerge === 'conflicts'
-      ? text(read.facts.mergeableState ?? nativeMerge) || null : null,
+    state: superseded ? 'unknown' : structuralDraft ? 'blocked' : conflicts ? 'conflicts' : blocked ? 'blocked'
+      : stateAllowed && surface?.state !== 'unknown' && surface?.state !== 'knownIncomplete' ? 'mergeable' : 'unknown',
+    blocker: superseded ? null : structuralDraft ? 'Draft pull request' : conflicts ? 'Merge conflicts'
+      : requiredCheckBlocker ? 'Required checks have not passed' : reviewBlocker
+        ? decision === 'changes-requested' ? 'Changes requested' : 'Review required'
+        : strictBehind ? 'Branch must be up to date' : rules?.queueRequired === true ? 'Merge queue required'
+          : blocked ? 'Blocked on GitHub' : null,
+    draft: superseded ? null : read.facts.draft, nativeState,
+    conflicts: fixSnapshot.conflicts,
+    nodeId: nodeId === null || nodeId.truncated ? null : nodeId.value,
+    canMergeWithoutWaiting: native?.canMergeWithoutWaiting ?? null,
+    viewerCanUpdate: native?.viewerCanUpdate ?? null,
+    viewerCanEnableAutoMerge: native?.viewerCanEnableAutoMerge ?? null,
+    viewerCanDisableAutoMerge: native?.viewerCanDisableAutoMerge ?? null,
+    queueRequired: rules?.queueRequired ?? null,
+    upToDateRequired: rules?.upToDateRequired ?? null,
+    ...(native?.queue === null ? { queue: null } : queueId && !queueId.truncated && native?.queue
+      ? { queue: { ...native.queue, id: queueId.value, state: native.queue.state === null ? null : text(native.queue.state) || null } } : {}),
+    autoMerge: superseded ? null : read.facts.autoMerge ?? null,
+    ...(rules === null ? {} : { branchRules: rules.value }),
   };
   const head = text(read.overview.headBranch ?? '');
   const base = text(read.overview.baseBranch ?? '');
-  const branch: Status['branch'] = head && base ? { head, base,
+  const observedHead = projectGithubDetailIdentifierV1(surface?.observation?.currentHeadSha ?? read.facts.headRevision ?? '');
+  projectionTruncated ||= observedHead?.truncated === true;
+  const branch: Status['branch'] = head || base || observedHead !== null && !observedHead.truncated ? {
+    ...(head ? { head } : {}),
+    ...(base ? { base } : {}),
+    ...(observedHead === null || observedHead.truncated ? {} : { headRevision: observedHead.value }),
     ...(read.overview.additions === undefined ? {} : { additions: read.overview.additions }),
     ...(read.overview.deletions === undefined ? {} : { deletions: read.overview.deletions }),
   } : null;
@@ -764,28 +1257,72 @@ export async function readGithubPullRequestStatus(
   const checkIncomplete = state === 'incomplete' || state === 'unknown'
     || checkRows.length < (surface?.observations.length ?? 0);
   const reviewRows = [...reviewers.values()];
+  const threadRows = fixSnapshot.threads.rows;
   const observedAtMs = Date.now();
+  const entryState = read.observation.snapshot.state;
+  const refreshAfterMs = entryState.presentation === 'active' ? options.readRefreshAfterMs?.() : undefined;
+  const overview = read.overview;
+  const headRevision = read.facts.headRevision ?? undefined;
+  const repositoryKey = buildGithubRepositoryKey(admitted.route);
+  const capabilities = projectGithubRepositoryCapabilities({
+    kind: 'readable', repositoryId, repositoryKey,
+    hasIssues: native?.repository.hasIssues ?? null, archived: native?.repository.archived ?? null,
+    mergeSettings: native?.repository.mergeSettings ?? { merge: null, squash: null, rebase: null },
+  }, 'pull-request');
+  // These GraphQL fields are non-null booleans. An omitted/denied field cannot
+  // prove parity with the repository read; its existing reader remains needed.
+  const repository = native?.repository;
+  const sharedCapabilities = repository !== undefined && typeof repository.hasIssues === 'boolean'
+    && typeof repository.archived === 'boolean'
+    && Object.values(repository.mergeSettings).every(value => typeof value === 'boolean')
+    ? { kind: 'capabilities' as const, ...capabilities } : undefined;
   const rows = [
     ...checkRows.map((row) => ({ kind: 'check' as const, row })),
     ...reviewRows.map((row) => ({ kind: 'reviewer' as const, row })),
+    ...threadRows.map((row) => ({ kind: 'thread' as const, row })),
+    ...(rules?.value.rows.map((row) => ({ kind: 'branchRule' as const, row })) ?? []),
   ];
   const fitted = fitActionResultSequenceV1(rows, (included, omittedCount): Status => {
     const checks = included.flatMap((item) => item.kind === 'check' ? [item.row] : []);
     const includedReviewers = included.flatMap((item) => item.kind === 'reviewer' ? [item.row] : []);
-    return {
+    const threads = included.flatMap((item) => item.kind === 'thread' ? [item.row] : []);
+    const status: Status = {
       kind: 'status', observedAtMs,
+      ...(refreshAfterMs === undefined ? {} : { refreshAfterMs }),
+      ...(title === undefined ? {} : { title }),
+      ...(sourceUrl === null ? {} : { sourceUrl }),
       checks: { state, passed: surface?.passingCount ?? null, failed: surface?.failingCount ?? null,
         pending: surface?.runningCount ?? null,
         total: state === 'complete' || state === 'none' ? surface?.observations.length ?? null : null,
         rows: checks, incomplete: checkIncomplete || checks.length < checkRows.length,
+        ...(requirementsFailure === null ? {} : { failure: requirementsFailure }),
       },
       review: { decision: decision === 'changes-requested' ? 'changesRequested'
         : decision === 'review-required' ? 'reviewRequired' : decision,
         reviewers: includedReviewers, incomplete: reviewIncomplete || includedReviewers.length < reviewRows.length,
+        threads: { rows: threads,
+          incomplete: fixSnapshot.threads.incomplete || requirementsFailure !== null || threads.length < threadRows.length,
+          ...(requirementsFailure === null ? {} : { failure: requirementsFailure }),
+        },
       },
-      merge, branch, facts: facts.facts,
+      merge: rules === null ? merge : { ...merge, branchRules: { ...rules.value,
+        rows: included.flatMap((item) => item.kind === 'branchRule' ? [item.row] : []),
+        state: included.filter((item) => item.kind === 'branchRule').length < rules.value.rows.length ? 'incomplete' : rules.value.state,
+      } }, branch, facts: facts.facts,
       ...(projectionTruncated || facts.dropped || omittedCount > 0 ? { projectionTruncated: true } : {}),
     };
-  });
-  return TriagePullRequestStatusResultV1Schema.parse(fitted.result);
+    // Offers are sized with the same returned candidate. An omitted requirement
+    // makes its acknowledgement incomplete before any bypass variant is emitted.
+    if (options.instance !== undefined && !superseded && repositoryKey !== null) {
+      const operations = buildGithubPullRequestOperationsV1({
+        target: { instance: options.instance, localRef: admitted.localRef,
+          routingToken: repositoryKey },
+        state: entryState, headRevision, overview: { kindId: 'pull-request', ...overview }, capabilities, status,
+      });
+      if (operations !== undefined) return { ...status, operations };
+    }
+    return status;
+  }, options.projectEnvelope === undefined ? undefined : status => options.projectEnvelope!(status, sharedCapabilities, surface));
+  return { status: TriagePullRequestStatusResultV1Schema.parse(fitted.result), surface,
+    ...(sharedCapabilities === undefined ? {} : { capabilities: sharedCapabilities }) };
 }

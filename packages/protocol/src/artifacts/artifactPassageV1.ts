@@ -1,9 +1,24 @@
 import { PromptDocArtifactRefV1Schema, type PromptDocArtifactRefV1 } from '../prompts/library/promptArtifactRefsV1.js';
 import { DocEditProposalV1Schema, DocPassageRefV1Schema, type DocPassageRefV1 } from './artifactCollaborationV1.js';
 import type { ArtifactRevisionV1 } from './artifactRevisionV1.js';
+import type { DiscussionOpenedMessageV1 } from '../discussions/actions.js';
 
 type DocSourceV1 = Readonly<{ ref: PromptDocArtifactRefV1; revision: ArtifactRevisionV1; source: string }>;
 type PassageRangeV1 = DocPassageRefV1['range'];
+
+/** Reattachment is a later passage comment; suggestions retain their own immutable review basis. */
+export function selectDocPassageThreadAnchorMessageV1<M extends Pick<DiscussionOpenedMessageV1,
+  'seq' | 'content' | 'replyTarget'>>(messages: readonly M[]): M | null {
+  let anchor: M | null = null;
+  for (const message of messages) {
+    if (message.replyTarget?.kind !== 'doc_passage') continue;
+    const content = message.content;
+    if (content !== null && (!('kind' in content)
+      || (content.kind !== 'doc_passage_comment' && !(message.seq === 1 && content.kind === 'doc_edit_proposal')))) continue;
+    if (!anchor || message.seq > anchor.seq) anchor = message;
+  }
+  return anchor;
+}
 
 function refuse(code: string): never { throw Object.assign(new Error(code), { code }); }
 
@@ -17,14 +32,82 @@ function contextMatches(source: string, target: DocPassageRefV1, start: number):
 /** Called only with source already opened under current Artifact access and Account mode. */
 export function captureDocPassageV1(input: DocSourceV1 & Readonly<{ range: PassageRangeV1 }>): DocPassageRefV1 {
   if (!input.ref.serverId) refuse('server_target_required');
-  return DocPassageRefV1Schema.parse({ ref: input.ref, revision: input.revision,
+  const passage = DocPassageRefV1Schema.parse({ ref: input.ref, revision: input.revision,
     range: input.range, quote: input.source.slice(input.range.start, input.range.end) });
+  // Markdown paragraphs contain complete prose without guessing at abbreviations
+  // or treating soft-wrapped lines as sentence boundaries. Keep separators outside.
+  let start = 0;
+  let end = input.source.length;
+  for (const separator of input.source.matchAll(/\r?\n(?:[\t ]*\r?\n)+/g)) {
+    const nextStart = separator.index + separator[0].length;
+    if (nextStart <= input.range.start) start = nextStart;
+    if (separator.index >= input.range.end) { end = separator.index; break; }
+  }
+  return { ...passage, prefix: input.source.slice(start, input.range.start), suffix: input.source.slice(input.range.end, end) };
+}
+
+/** Capture retains the highlight; only a suggested edit replaces the containing paragraphs. */
+export function docPassageEditTargetV1(passage: DocPassageRefV1): DocPassageRefV1 {
+  const prefix = passage.prefix ?? '';
+  const suffix = passage.suffix ?? '';
+  return { ...passage, range: { start: passage.range.start - prefix.length, end: passage.range.end + suffix.length },
+    quote: prefix + passage.quote + suffix, prefix: '', suffix: '' };
 }
 
 export type DocPassageLocationV1 = Readonly<{ state: 'exact' | 'relocated'; range: PassageRangeV1 }>
   | Readonly<{ state: 'detached' }>;
 
-/** Relocation is display-only and never changes the immutable acceptance basis. */
+export type DocPassageThreadLocationV1 = DocPassageLocationV1
+  | Readonly<{ state: 'revised'; range: PassageRangeV1 }>;
+
+/** One placement owner; new proposals may recover the retained selection after surrounding edits or Undo. */
+export function locateDocPassageThreadV1<M extends Pick<DiscussionOpenedMessageV1,
+  'seq' | 'content' | 'replyTarget' | 'docEditProposalDispositionV1'>>(input: Readonly<{
+    target: DocPassageRefV1; source: string; revision: ArtifactRevisionV1; messages: readonly M[];
+    purpose?: 'display' | 'propose';
+  }>): Readonly<{ location: DocPassageThreadLocationV1; quote: string; quoteRevision: ArtifactRevisionV1; acceptedProposal: M | null }> {
+  const anchor = selectDocPassageThreadAnchorMessageV1(input.messages);
+  let acceptedProposal: M | null = null;
+  for (const message of input.messages) {
+    const disposition = message.docEditProposalDispositionV1;
+    if (message.content && 'kind' in message.content && message.content.kind === 'doc_edit_proposal'
+      && disposition?.state === 'accepted'
+      && message.seq >= (anchor?.seq ?? 0)
+      && disposition.acceptedRevision.headerVersion <= input.revision.headerVersion
+      && disposition.acceptedRevision.bodyVersion <= input.revision.bodyVersion
+      && (!acceptedProposal || message.seq > acceptedProposal.seq)) acceptedProposal = message;
+  }
+  const content = acceptedProposal?.content;
+  const disposition = acceptedProposal?.docEditProposalDispositionV1;
+  if (content && 'kind' in content && content.kind === 'doc_edit_proposal' && disposition?.state === 'accepted') {
+    const { target, after } = content.proposal;
+    const start = target.range.start;
+    if (after.length > 0) {
+      const location = locateDocPassageV1({ source: input.source, revision: input.revision,
+        target: { ...target, revision: disposition.acceptedRevision,
+          range: { start, end: start + after.length }, quote: after } });
+      if (location.state !== 'detached' || input.purpose !== 'propose') {
+        return { location: location.state === 'detached' ? location : { state: 'revised', range: location.range },
+          quote: after, quoteRevision: disposition.acceptedRevision, acceptedProposal };
+      }
+    }
+    // Display retains an accepted deletion's receipt even though it has no remaining range.
+    if (input.purpose !== 'propose') {
+      return { location: { state: 'detached' }, quote: after, quoteRevision: disposition.acceptedRevision, acceptedProposal };
+    }
+  }
+  let location = locateDocPassageV1(input);
+  if (location.state === 'detached' && input.purpose === 'propose'
+    && (input.target.revision.headerVersion !== input.revision.headerVersion
+      || input.target.revision.bodyVersion !== input.revision.bodyVersion)) {
+    // Context is a capture of the old paragraph, not part of the person's selection.
+    // The locator still refuses missing or ambiguous quotes; Accept never uses this recovery.
+    location = locateDocPassageV1({ ...input, target: { ...input.target, prefix: undefined, suffix: undefined } });
+  }
+  return { location, quote: input.target.quote, quoteRevision: input.target.revision, acceptedProposal };
+}
+
+/** Locating a passage never changes a proposal's immutable acceptance basis. */
 export function locateDocPassageV1(input: Readonly<{ target: DocPassageRefV1; source: string; revision: ArtifactRevisionV1 }>): DocPassageLocationV1 {
   const target = DocPassageRefV1Schema.parse(input.target);
   if (target.revision.headerVersion === input.revision.headerVersion && target.revision.bodyVersion === input.revision.bodyVersion) {

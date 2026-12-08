@@ -14,17 +14,16 @@ import renderer, { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import {
-  createRecipientContractDigestV1,
   VoiceProviderContributionSchema,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/plugins/contributions/voice';
 import type {
-  PluginSettingsActionDeclarationV2,
+  PluginSettingsActionDeclarationV2} from '@happier-dev/protocol/plugins/contributions/settings';
+import type {
   VoiceProviderSettingsActionDeclaration,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/plugins/contributions/voice';
 import { PLUGIN_MANIFEST } from '@happier-dev/plugins-elevenlabs/manifest';
 import { ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS } from '@happier-dev/plugins-elevenlabs/protocol/voice';
 
-import { createBundledVoiceRecipientContract } from '@/voice/credentials/voiceRecipientContract';
 import { storage } from '@/sync/domains/state/storageStore';
 import { settingsParse, type Settings } from '@/sync/domains/settings/settings';
 import { normalizeVoiceSettingsLocalDelta } from '@/sync/domains/settings/voiceSettingsPersistence';
@@ -61,6 +60,12 @@ async function settleMountedOperation() {
 }
 async function waitForConfirmation(count: number) {
   await waitForTestEvent(modalTree.subscribe, () => modalTree.root.findAll(node => typeof node.type === 'string'
+    && (node.props.testID === 'app-shell-confirmation-confirm'
+      || node.props.testID === 'actions.confirmation-review.decision-approve')).at(-1), control => Boolean(control));
+  const approval = modalTree.root.findAll(node => typeof node.type === 'string'
+    && node.props.testID === 'actions.confirmation-review.decision-approve').at(-1);
+  if (approval) await act(async () => { approval.props.onPress(); });
+  await waitForTestEvent(modalTree.subscribe, () => modalTree.root.findAll(node => typeof node.type === 'string'
     && node.props.testID === 'app-shell-confirmation-confirm').at(-1), control => Boolean(control));
   const control = modalTree.root.findAll(node => typeof node.type === 'string' && node.props.testID === 'app-shell-confirmation-confirm').at(-1);
   expect(control).toBeTruthy();
@@ -73,11 +78,9 @@ function hasConfirmation() {
 }
 async function saveCredential() {
   const declaration = VoiceProviderContributionSchema.parse(PLUGIN_MANIFEST.contributes.voiceProviders?.[0]);
-  const recipient = createBundledVoiceRecipientContract({ pluginId: PLUGIN_MANIFEST.id, declaration });
-  if (!recipient) throw new Error('Expected ElevenLabs recipient contract');
   accountFixture.replaceSettings(await withVoiceSettingsCredentialResource(accountFixture, {
     settings: accountFixture.settings, declaration, pluginId: PLUGIN_MANIFEST.id,
-    resourceId: 'elevenlabs-secret', recipientContractDigest: createRecipientContractDigestV1(recipient),
+    resourceId: 'elevenlabs-secret',
   }));
   await refreshSavedSecretCatalog(accountFixture.scope);
   // Admit the operation only after the real material catalog is current.
@@ -320,7 +323,7 @@ describe('VoiceProviderSettingsActions', () => {
   });
 
   it('does not expose plugin-supplied failure text through an operation result', async () => {
-    provider.fetch.mockRejectedValueOnce({ code: 'private_provider_payload', message: 'private_provider_payload' });
+    provider.fetch.mockRejectedValueOnce(Object.assign(new TypeError('private_provider_payload'), { code: 'private_provider_payload' }));
     const { invokeVoiceProviderSettingsAction } = await import('@/voice/settings/voiceProviderSettingsActionInvoker');
     let pending!: ReturnType<typeof invokeVoiceProviderSettingsAction>;
     await act(async () => { pending = invokeVoiceProviderSettingsAction({ providerId: PROVIDER_ID, owner, declaration: action }); });
@@ -328,7 +331,27 @@ describe('VoiceProviderSettingsActions', () => {
     await act(async () => humanConfirmations[0]!());
     const result = await pending;
     expect(result).toMatchObject({ status: 'unavailable', reason: 'internal_error' });
+    expect(result).toMatchObject({ value: { failureCause: {
+      phase: 'voice.settings.list_agents', errorClass: 'TypeError', errorCode: null, httpStatus: null,
+    } } });
     expect(JSON.stringify(result)).not.toContain('private_provider_payload');
+    expect(state.mutationApplied).toBe(false);
+  });
+
+  it('shows a safe native cause for a failed create press without exposing vendor prose', async () => {
+    provider.fetch.mockRejectedValueOnce(new TypeError('private vendor prompt'));
+    const { VoiceProviderSettingsActions } = await import('./VoiceProviderSettingsActions');
+    let tree!: renderer.ReactTestRenderer;
+    await act(async () => { tree = await mountActionView(<VoiceProviderSettingsActions providerId={PROVIDER_ID}
+      owner={owner} actions={[action]} placement={{ kind: 'afterField', fieldId: 'agentId' }} />); });
+    await act(async () => { tree.root.findByProps({ testID: 'voice-settings-action-create-agent' }).props.onPress(); });
+    await waitForConfirmation(1);
+    await act(async () => { humanConfirmations[0]!(); await settleMountedOperation(); });
+    const surfaced = JSON.stringify([nativeAlert.mock.calls, log.getLogs()]);
+    expect(surfaced).toContain('voice.settings.list_agents');
+    expect(surfaced).toContain('TypeError');
+    expect(surfaced).not.toContain('private vendor prompt');
+    expect(nativeAlert.mock.calls.map(call => call[1])).toContainEqual(expect.stringContaining('voice.settings.list_agents'));
     expect(state.mutationApplied).toBe(false);
   });
 
@@ -411,7 +434,7 @@ describe('VoiceProviderSettingsActions', () => {
     });
   });
 
-  it('fails closed when a settings-action registration has no producer occurrence', async () => {
+  it('keeps a declared control visible without admitting an unregistered producer', async () => {
     // Malformed external plugin registration exercises the host's runtime admission guard.
     state.registration = Object.freeze({
       ...state.registration,
@@ -427,7 +450,8 @@ describe('VoiceProviderSettingsActions', () => {
         placement={{ kind: 'afterField', fieldId: 'agentId' }}
       />);
     });
-    expect(tree.toJSON()).toBeNull();
+    expect(tree.root.findByProps({ testID: 'voice-settings-action-create-agent' })).toBeDefined();
+    expect(provider.fetch).not.toHaveBeenCalled();
   });
 
   it('enables a declared nonempty action only after its setting has a value', async () => {
@@ -663,12 +687,14 @@ describe('VoiceProviderSettingsActions', () => {
     );
   });
 
-  it('surfaces the failing stage and status while stripping provider prose from the log and the alert', async () => {
+  it.each([false, true])('surfaces structural failure details while stripping provider prose (validation: %s)', async (validation) => {
     const http = provider.fetch.getMockImplementation()!;
     provider.fetch.mockImplementation(async (input, init) => {
       if (providerUrl(input).pathname !== '/v1/convai/agents/create') return await http(input, init);
-      return new Response(JSON.stringify({ detail:
-        'HAPPIER_PROVIDER_PROSE_SENTINEL private-agent-id secret credential: tool ids must be owned by this workspace' }), {
+      const prose = 'HAPPIER_PROVIDER_PROSE_SENTINEL private-agent-id secret credential';
+      return new Response(JSON.stringify({ detail: validation
+        ? [{ loc: ['body', 'tool_config', 'parameters', 'additionalProperties'], type: 'extra_forbidden', msg: prose, input: prose }]
+        : prose }), {
         status: 422,
         headers: { 'content-type': 'application/json', authorization: 'secret credential', 'x-provider-request-id': 'private-agent-id' },
       });
@@ -696,15 +722,16 @@ describe('VoiceProviderSettingsActions', () => {
 
     expect(log.getLogs().filter(message => message.startsWith('[VoiceProviderSettingsActions]'))).toHaveLength(1);
     expect(log.getLogs()).toContain(
-      '[VoiceProviderSettingsActions] settings action failed {"actionId":"create-agent","code":"provider_response_invalid","stage":"create_agent","responseFailure":{"kind":"http_status","status":422,"statusClass":"4xx"}}',
+      '[VoiceProviderSettingsActions] settings action failed ' + JSON.stringify({ actionId: 'create-agent', code: 'provider_response_invalid', stage: 'create_agent', responseFailure: {
+        kind: 'http_status', status: 422, statusClass: '4xx',
+        ...(validation ? { validation: [{ path: 'body.tool_config.parameters.additionalProperties', code: 'extra_forbidden' }] } : {}),
+      }, failureCause: { phase: 'voice.settings.create_agent', errorClass: 'Error', errorCode: 'provider_response_invalid', httpStatus: 422 } }),
     );
     // The press is still actionable: the alert names the failing step and the
     // provider status without repeating a single character of provider prose.
     expect(nativeAlert.mock.calls.map(call => call.slice(0, 2))).toContainEqual([
       t('common.error'),
-      t('settingsVoice.realtimeProviders.operationFailedUnsaved')
-        + '\n\n' + t('settingsVoice.realtimeProviders.operationFailedStage', { stage: 'create_agent' })
-        + '\n' + t('settingsVoice.realtimeProviders.operationFailedStatus', { status: 422 }),
+      expect.stringMatching(/voice\.settings\.create_agent[\s\S]*422/),
     ]);
     const surfaced = JSON.stringify([log.getLogs(), nativeAlert.mock.calls]);
     expect(surfaced).not.toContain('HAPPIER_PROVIDER_PROSE_SENTINEL');
@@ -732,7 +759,7 @@ describe('VoiceProviderSettingsActions', () => {
             ? input.href
             : input.url,
       );
-      if (request.pathname === '/v1/voices') {
+      if (request.pathname === '/v2/voices') {
         return new Response(JSON.stringify({
           voices: [{ voice_id: 'hpp4J3VqNfWAUOO0d1Us', name: 'Default Happier Voice' }],
         }), { status: 200, headers: { 'content-type': 'application/json' } });
@@ -794,7 +821,7 @@ describe('VoiceProviderSettingsActions', () => {
     expect(log.getLogs()).toContain(
       '[VoiceProviderSettingsActions] settings action failed'
       + ' {"actionId":"update-agent","code":"provider_response_invalid","stage":"update_agent"'
-      + ',"responseFailure":{"kind":"http_status","status":400,"statusClass":"4xx"}}',
+      + ',"responseFailure":{"kind":"http_status","status":400,"statusClass":"4xx"},"failureCause":{"phase":"voice.settings.update_agent","errorClass":"Error","errorCode":"provider_response_invalid","httpStatus":400}}',
     );
     const providerMutations = provider.fetch.mock.calls.filter(([, init]) => init?.method === 'PATCH');
     expect(providerMutations).toHaveLength(1);
@@ -804,9 +831,7 @@ describe('VoiceProviderSettingsActions', () => {
     expect(cancelBody).toHaveBeenCalledOnce();
     expect(nativeAlert.mock.calls.map(call => call.slice(0, 2))).toContainEqual([
       t('common.error'),
-      t('settingsVoice.realtimeProviders.operationFailedUnsaved')
-        + '\n\n' + t('settingsVoice.realtimeProviders.operationFailedStage', { stage: 'update_agent' })
-        + '\n' + t('settingsVoice.realtimeProviders.operationFailedStatus', { status: 400 }),
+      expect.stringMatching(/voice\.settings\.update_agent[\s\S]*400/),
     ]);
     const surfaced = JSON.stringify([log.getLogs(), nativeAlert.mock.calls]);
     expect(surfaced).not.toContain('HAPPIER_PROVIDER_PROSE_SENTINEL');
@@ -816,7 +841,7 @@ describe('VoiceProviderSettingsActions', () => {
 
   it('tells the user which setting to fix when the provider reports a typed unusable-voice code', async () => {
     const http = provider.fetch.getMockImplementation()!;
-    provider.fetch.mockImplementation(async (input, init) => providerUrl(input).pathname === '/v1/voices'
+    provider.fetch.mockImplementation(async (input, init) => providerUrl(input).pathname === '/v2/voices'
       ? provider.response({ voices: [{ voice_id: 'another-voice', name: 'HAPPIER_PROVIDER_PROSE_SENTINEL private-request-id' }] })
       : await http(input, init));
     const { VoiceProviderSettingsActions } = await import('./VoiceProviderSettingsActions');
@@ -845,12 +870,11 @@ describe('VoiceProviderSettingsActions', () => {
     // user is told the selected voice is the thing to change.
     expect(nativeAlert.mock.calls.map(call => call.slice(0, 2))).toContainEqual([
       t('common.error'),
-      t('settingsVoice.realtimeProviders.operationFailedVoiceNotFound')
-        + '\n\n' + t('settingsVoice.realtimeProviders.operationFailedStage', { stage: 'validate_voice' }),
+      expect.stringContaining('voice.settings.validate_voice'),
     ]);
     expect(log.getLogs()).toContain(
       '[VoiceProviderSettingsActions] settings action failed'
-      + ' {"actionId":"create-agent","code":"voice_not_found","stage":"validate_voice"}',
+      + ' {"actionId":"create-agent","code":"voice_not_found","stage":"validate_voice","failureCause":{"phase":"voice.settings.validate_voice","errorClass":"Error","errorCode":"voice_not_found","httpStatus":null}}',
     );
     const surfaced = JSON.stringify([log.getLogs(), nativeAlert.mock.calls]);
     expect(surfaced).not.toContain('HAPPIER_PROVIDER_PROSE_SENTINEL');
@@ -891,8 +915,7 @@ describe('VoiceProviderSettingsActions', () => {
     expect(nativeAlert).not.toHaveBeenCalled();
   });
 
-  it('names a confirmation that could not be presented instead of doing nothing', async () => {
-    await act(async () => modalTree.unmount());
+  it('names a confirmation whose presentation host disappears instead of doing nothing', async () => {
     const { VoiceProviderSettingsActions } = await import('./VoiceProviderSettingsActions');
     let tree!: renderer.ReactTestRenderer;
     await act(async () => {
@@ -905,6 +928,14 @@ describe('VoiceProviderSettingsActions', () => {
     });
     await act(async () => {
       tree.root.findByProps({ testID: 'voice-settings-action-create-agent' }).props.onPress();
+    });
+    await waitForConfirmation(1);
+    await act(async () => {
+      // Losing an actual presentation host settles its mounted provider prompt
+      // as unavailable; a prompt queued before any host exists remains queued.
+      modalTree.unmount();
+    });
+    await act(async () => {
       await settleMountedOperation();
       expect(nativeAlert).toHaveBeenCalled();
     });

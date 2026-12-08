@@ -3,7 +3,7 @@ import { ManagedSshHostKeyEvidenceV1Schema, type ManagedSshHostKeyEvidenceV1 } f
 import { HomeOwnerClaimAccountIdV1Schema } from '@happier-dev/protocol/home/governance/claim';
 import { SystemTaskJsonValueSchema } from '@happier-dev/protocol/system/tasks/spec';
 import type { HomeConnectionDescriptorV1, SystemTaskJsonValue } from '@happier-dev/protocol';
-import { normalizePublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
+import { normalizePublicReleaseRingLabel, type PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 
 import { SystemTaskExecutionError } from '../runSystemTask.js';
 import { type InteractiveSystemTaskKind } from '../interactiveTaskKinds.js';
@@ -37,9 +37,19 @@ export interface SystemTaskSshConnectionConfig {
   hostKeyEvidence?: ManagedSshHostKeyEvidenceV1;
 }
 
+type RelayRuntimeTaskChannel = Exclude<PublicReleaseRingLabel, 'alpha'>;
+
+export function readRelayRuntimeTaskChannel(raw: unknown): RelayRuntimeTaskChannel | '' {
+  const channel = normalizePublicReleaseRingLabel(raw);
+  if (channel === 'alpha') {
+    throw new SystemTaskExecutionError('unsupported', 'Alpha is unavailable in the relay runtime task contract.');
+  }
+  return channel;
+}
+
 export interface RelayRuntimeTaskParams {
   target: Readonly<{ kind: 'local' }> | Readonly<{ kind: 'ssh'; ssh: SystemTaskSshConnectionConfig }>;
-  channel?: 'stable' | 'preview' | 'dev';
+  channel?: RelayRuntimeTaskChannel;
   mode?: 'user' | 'system';
   env?: Record<string, string>;
   selfHostRelayBinaryOverride?: string;
@@ -71,7 +81,7 @@ export interface RelayRuntimeStatusSnapshot {
 }
 
 type RelayRuntimeStatusResult = Readonly<{
-  channel: 'stable' | 'preview' | 'dev';
+  channel: RelayRuntimeTaskChannel;
   mode: 'user' | 'system';
   installed: boolean;
   version: string | null;
@@ -99,7 +109,7 @@ export type RelayRuntimeKindDeps = Readonly<{
 
 export type PersonalHomeTaskBaseParams = Readonly<{
   target: Readonly<{ kind: 'local' }>;
-  channel: 'stable' | 'preview' | 'dev';
+  channel: RelayRuntimeTaskChannel;
   mode: 'user' | 'system';
   purpose: Extract<ManagedRelayPurpose, { kind: 'personal-home' }>;
 }>;
@@ -579,8 +589,8 @@ function parsePersonalHomeTaskBase(params: unknown, allowedKeys: readonly string
   if (params.target.kind !== 'local') {
     throw new SystemTaskExecutionError('invalid_params', 'Personal Home data operations require a local target.');
   }
-  const channel = normalizePublicReleaseRingLabel(params.channel);
-  if (channel !== 'stable' && channel !== 'preview' && channel !== 'dev') {
+  const channel = readRelayRuntimeTaskChannel(params.channel);
+  if (!channel) {
     throw new SystemTaskExecutionError('invalid_params', 'Personal Home data operations require an explicit runtime channel.');
   }
   if (params.mode !== 'user' && params.mode !== 'system') {
@@ -817,7 +827,7 @@ export function parseRelayRuntimeTaskParams(params: unknown): RelayRuntimeTaskPa
 
   const targetRecord = target as Record<string, unknown>;
   const kind = targetRecord.kind === 'ssh' ? 'ssh' : 'local';
-  const channel = normalizePublicReleaseRingLabel(value.channel) || 'stable';
+  const channel = readRelayRuntimeTaskChannel(value.channel) || 'stable';
   const mode = value.mode === 'system' ? 'system' : 'user';
   const env = typeof value.env === 'object' && value.env && !Array.isArray(value.env)
     ? Object.fromEntries(Object.entries(value.env as Record<string, unknown>).map(([key, innerValue]) => [key, String(innerValue ?? '')]))

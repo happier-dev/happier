@@ -1,5 +1,13 @@
+import { CORPUS_SOURCE_INSTANCES_COLLECTION } from '../../corpus/collections/definitions.js';
+import type { AccountDataSourceRecordV1 } from '../../corpus/configuration/accountDataSources.js';
+import {
+  projectActiveConfiguredSourceRows,
+  readStoredActiveConfiguredSourceRows,
+} from '../../corpus/configuration/readConfiguredSourceRows.js';
+import { internalTaskLocalRefV1, INTERNAL_TASK_SOURCE_V1 } from '../../internalTasks/identity.js';
+import { sameTriageSourceIdentity } from '../../corpus/identity/components.js';
 import type { JsonValue, PluginCancellationOptions } from '@happier-dev/plugin-sdk';
-import type { PluginUiEphemeralSharedScope, PluginUiHostReadiness } from '@happier-dev/plugin-ui';
+import type { PluginUiEphemeralSharedScope, PluginUiHostReadiness, PluginUiDataClient } from '@happier-dev/plugin-ui';
 
 import {
   TRIAGE_LIST_ENTRIES_ACTION_LOCAL_ID_V1,
@@ -7,11 +15,13 @@ import {
   type TriageListEntriesInputV1,
   type TriageListEntriesResultV1,
 } from '../../actions/listEntriesProtocol.js';
+import { reobserveTriagePostMutationRow } from '../detail/postMutationReobservation.js';
 import type { TriageListLensV1 } from '../../projection/listWindow.js';
 import { TRIAGE_TASKS_LIST_ACTION_LOCAL_ID_V1 } from '../../actions/tasksProtocol.js';
 import {
   createTriageListWindowStore,
   type TriageListWindowSnapshotV1,
+  type TriageListWindowChangeV1,
   type TriageListWindowStoreV1,
 } from '../../projection/listWindowStore.js';
 import type { TriageRefreshTriggerV1 } from '../../refresh/refreshEligibility.js';
@@ -25,8 +35,8 @@ import type { TriageRefreshTriggerV1 } from '../../refresh/refreshEligibility.js
  * and Composer picker therefore share rows, continuations, pacing and
  * single-flight even though their JavaScript modules are separate realms.
  *
- * The scope is intentionally opaque: Triage receives no Account id and cannot
- * accidentally key one Account's rows into another's. There is no `globalThis`
+ * The scope supplies opaque isolation; change notifications carry the receiver
+ * Account only to normalize personal versus shared Task addresses. There is no `globalThis`
  * fallback, durable corpus, second cache, or second scheduler. A renderer that
  * cannot provide the host scope stays cold at that real platform boundary.
  */
@@ -49,10 +59,61 @@ export type TriageListWindowHostV1 = Readonly<{
 /** A live acquisition. Releasing is the only thing a consumer may do to it. */
 export type TriageListWindowLeaseV1 = Readonly<{ release(): void }>;
 
+type AccountDataObserver = Pick<PluginUiDataClient, 'watchAccountData'>
+  & Partial<Pick<PluginUiDataClient, 'collection'>>;
+
+type ConfiguredSourcesReadListener = (read: ReturnType<typeof readStoredActiveConfiguredSourceRows>) => void;
+
+export type TriageDurableSourceRosterEntryV1 = Readonly<{
+  sourceInstanceId: string;
+  configurationRowId: string;
+  configurationRevision?: number;
+  source: Readonly<{ pluginId: string; localId: string }>;
+  /** Built-in Account-data targets have no stored connection row to add or remove. */
+  removable?: boolean;
+}>;
+
+/**
+ * Compare the mounted list window's configured-source roster against durable
+ * `source-instances` rows. Ignores the built-in internal-tasks source, which
+ * has its own `internalTasks` watch and is never stored in `source-instances`.
+ */
+export function hasConfiguredSourceRosterChanged(
+  snapshotSources: TriageListEntriesResultV1['configuredSources'],
+  durableSources: readonly TriageDurableSourceRosterEntryV1[],
+  options?: Readonly<{ taskScoped?: boolean }>,
+): boolean {
+  const durableById = new Map(
+    durableSources.map(source => [source.sourceInstanceId, source] as const),
+  );
+  const snapshotIds = new Set(snapshotSources.map(source => source.sourceInstanceId));
+  const removedOrChanged = snapshotSources.some(source => {
+    if (sameTriageSourceIdentity(source.source, INTERNAL_TASK_SOURCE_V1)) return false;
+    const durable = durableById.get(source.sourceInstanceId);
+    if (durable === undefined) return true;
+    if (durable.configurationRowId !== source.configurationRowId) return true;
+    if (
+      durable.configurationRevision !== undefined
+      && source.configurationRevision !== undefined
+      && durable.configurationRevision !== source.configurationRevision
+    ) {
+      return true;
+    }
+    return false;
+  });
+  if (removedOrChanged) return true;
+  if (options?.taskScoped === true) return false;
+  return durableSources.some(source =>
+    source.removable !== false
+    && !sameTriageSourceIdentity(source.source, INTERNAL_TASK_SOURCE_V1)
+    && !snapshotIds.has(source.sourceInstanceId),
+  );
+}
+
 type MountedWindow = {
   readonly shared: SharedMountedWindow;
   readonly sharedLease: Readonly<{ release(): void }>;
-  readonly unregisterClient: () => void;
+  readState: TriageMountedWindowReadState;
   /** Live acquisitions in this artifact realm for this exact Host API. */
   leases: number;
 };
@@ -63,12 +124,19 @@ const mountedByHost = new Map<
 >();
 const TRIAGE_LIST_WINDOW_SHARED_KEY_V1 = 'triage.list-window.v1';
 
+export type TriageListClientReadinessV1 = PluginUiHostReadiness & Readonly<{ sourceMachine?: PluginUiHostReadiness }>;
+
 type SharedMountedWindow = Readonly<{
   store: TriageListWindowStoreV1;
-  registerClient(host: TriageListWindowHostV1, readiness: PluginUiHostReadiness): () => void;
-  setClientReadiness(host: TriageListWindowHostV1, readiness: PluginUiHostReadiness): void;
-  readState(): TriageMountedWindowReadState;
-  subscribeReadiness(listener: () => void): () => void;
+  registerClient(host: TriageListWindowHostV1, readiness: TriageListClientReadinessV1 | undefined,
+    data: AccountDataObserver | null, scope: PluginUiEphemeralSharedScope,
+    accountDataSources?: readonly AccountDataSourceRecordV1[]): () => void;
+  // Older v1 artifact producers expose only store/registerClient.
+  setClientReadiness?(host: TriageListWindowHostV1, readiness: TriageListClientReadinessV1): void;
+  setClientAccountDataSources?(host: TriageListWindowHostV1, accountDataSources: readonly AccountDataSourceRecordV1[]): void;
+  readState?(): TriageMountedWindowReadState;
+  subscribeReadiness?(listener: () => void): () => void;
+  subscribeConfiguredSources?(listener: ConfiguredSourcesReadListener): () => void;
 }>;
 
 export type TriageMountedWindowReadState = Readonly<{
@@ -134,7 +202,10 @@ async function readEntriesThrough(
 export function acquireTriageListWindow(
   host: TriageListWindowHostV1,
   scope: PluginUiEphemeralSharedScope | null,
-  readiness: PluginUiHostReadiness = UNSPECIFIED_READINESS,
+  readiness: TriageListClientReadinessV1 = UNSPECIFIED_READINESS,
+  data: AccountDataObserver | null = null,
+  active = true,
+  accountDataSources?: readonly AccountDataSourceRecordV1[],
 ): TriageListWindowLeaseV1 {
   if (scope === null) return Object.freeze({ release() {} });
   const byScope = mountedByHost.get(host);
@@ -145,17 +216,21 @@ export function acquireTriageListWindow(
     const sharedLease = scope?.acquire<SharedMountedWindow>(
       TRIAGE_LIST_WINDOW_SHARED_KEY_V1,
       () => {
-        const clients = new Map<TriageListWindowHostV1, { leases: number; readiness: PluginUiHostReadiness }>();
+        const clients = new Map<TriageListWindowHostV1, { leases: number; readiness: TriageListClientReadinessV1 | null;
+          data: AccountDataObserver | null; scope: PluginUiEphemeralSharedScope;
+          accountDataSources: readonly AccountDataSourceRecordV1[] }>();
         const readinessListeners = new Set<() => void>();
-        let activeReadiness = readiness;
+        const configuredSourceListeners = new Set<ConfiguredSourcesReadListener>();
+        let activeReadiness: TriageListClientReadinessV1 | null = null;
         let readState = UNMOUNTED_READ_STATE;
         const publishReadiness = () => {
           // Follow the exact first client the transport below uses. These are
           // shared-owner facts, not another readiness decision. Retiring the
           // final client supplies no new host observation.
-          const next = clients.values().next().value?.readiness;
-          if (next === undefined || next === activeReadiness) return;
-          activeReadiness = next;
+          const next = clients.values().next().value;
+          if (next === undefined || next.readiness === activeReadiness) return;
+          activeReadiness = next.readiness;
+          store.setSourceMachineReadiness(activeReadiness?.sourceMachine ?? UNSPECIFIED_READINESS);
           for (const listener of [...readinessListeners]) listener();
         };
         let executionOriginEpoch = 0;
@@ -192,6 +267,126 @@ export function acquireTriageListWindow(
           },
           nowMs: () => Date.now(),
         });
+        let observedClient: AccountDataObserver | null = null;
+        let observation: AbortController | null = null;
+        // Scoped strictly to the live `watchAccountData` observation so subscribers
+        // share one initial/watched read and idle or watch changes always read fresh.
+        let activeConfiguredSourcesRead: ReturnType<typeof readStoredActiveConfiguredSourceRows> | null = null;
+        const startConfiguredSourcesRead = (
+          client: AccountDataObserver,
+          signal: AbortSignal,
+        ): ReturnType<typeof readStoredActiveConfiguredSourceRows> | null => {
+          if (typeof client.collection !== 'function') return null;
+          const read = readStoredActiveConfiguredSourceRows(
+            client.collection(CORPUS_SOURCE_INSTANCES_COLLECTION),
+            { signal },
+          );
+          activeConfiguredSourcesRead = read;
+          void read.catch(() => {
+            if (activeConfiguredSourcesRead === read) activeConfiguredSourcesRead = null;
+          });
+          return read;
+        };
+        const observeChanges = () => {
+          // Transport-only artifacts still share the window, but must not
+          // suppress the live observation offered by another mounted surface.
+          const next = [...clients.values()].find(client => client.data !== null)?.data ?? null;
+          if (next === observedClient) return;
+          observation?.abort();
+          observation = null;
+          activeConfiguredSourcesRead = null;
+          observedClient = next;
+          if (!next) return;
+          const controller = new AbortController();
+          observation = controller;
+          const selections: Parameters<AccountDataObserver['watchAccountData']>[0][] = [
+            { kind: 'internalTasks' },
+            { kind: 'collection', collectionId: CORPUS_SOURCE_INSTANCES_COLLECTION.id },
+          ];
+          for (const selection of selections) void next.watchAccountData(selection, change => {
+            if (controller.signal.aborted) return;
+            if (selection.kind === 'collection') {
+              const snapshot = store.getSnapshot();
+              if (
+                (configuredSourceListeners.size > 0
+                  || (snapshot.window !== undefined && snapshot.configuredSourcesReady === true))
+                && typeof next.collection === 'function'
+              ) {
+                const read = startConfiguredSourcesRead(next, controller.signal)!;
+                // The shell uses the same rows for its source controls and roster
+                // reconciliation. Without a shell, reconcile the retained window here.
+                const listeners = [...configuredSourceListeners];
+                for (const listener of listeners) listener(read);
+                void read.then(records => {
+                  if (controller.signal.aborted) return;
+                  if (listeners.some(listener => configuredSourceListeners.has(listener))) return;
+                  const latest = store.getSnapshot();
+                  if (latest.window === undefined || latest.configuredSourcesReady !== true) {
+                    void store.refresh('view');
+                    return;
+                  }
+                  const accountDataSources = [...clients.values()].find(
+                    client => client.accountDataSources.length > 0,
+                  )?.accountDataSources ?? [];
+                  const result = projectActiveConfiguredSourceRows(records, { accountDataSources });
+                  const durableEntries: TriageDurableSourceRosterEntryV1[] = result.records.map(record => ({
+                    sourceInstanceId: record.value.configured.instance.sourceInstanceId,
+                    configurationRowId: record.rowId,
+                    configurationRevision: record.revision,
+                    source: record.value.configured.instance.source,
+                    removable: !result.automaticSourceInstanceIds.includes(
+                      record.value.configured.instance.sourceInstanceId,
+                    ),
+                  }));
+                  if (hasConfiguredSourceRosterChanged(latest.configuredSources, durableEntries)) {
+                    void store.refresh('view');
+                  }
+                }).catch(() => {
+                  if (controller.signal.aborted) return;
+                  void store.refresh('view');
+                });
+              } else {
+                void store.refresh('view');
+              }
+            } else if (change?.kind === 'internalTasks') {
+              const source = store.getSnapshot().configuredSources.find(source => sameTriageSourceIdentity(source.source, INTERNAL_TASK_SOURCE_V1));
+              if (source === undefined || change.tasks.length === 0) return;
+              if (change.tasks.length > 1) {
+                // Batch changes (reorder, bulk status change, reconnect catch-up) coalesce into
+                // one source refresh pass (1 list read, 1 settled publication) instead of 2N exact reads.
+                void store.refreshSources([source.sourceInstanceId]);
+                return;
+              }
+              const current = clients.entries().next().value;
+              if (current === undefined) return;
+              const [client, { scope: clientScope }] = current;
+              const task = change.tasks[0]!;
+              const entryRef = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(task.taskId,
+                task.ownerAccountId === change.accountId ? undefined : task.ownerAccountId) };
+              void reobserveTriagePostMutationRow(client, { entryRef }, store.getSnapshot().window?.lanes ?? [], source.sourceInstanceId, {
+                // The retained window outlives its creator's mount facade.
+                // Exact reads borrow the same live client's scope as transport.
+                signal: controller.signal, sharedScope: clientScope,
+                publishObservation: observation => store.publishObservation(observation, false, { reconcileMembership: true }),
+              }).catch(() => {
+                // Keep the retained row on transport failure; explicit Refresh remains recovery.
+              });
+            } else void store.refreshSources(store.getSnapshot().configuredSources
+              .filter(source => sameTriageSourceIdentity(source.source, INTERNAL_TASK_SOURCE_V1))
+              .map(source => source.sourceInstanceId));
+          }, { signal: controller.signal }).then(watch => {
+            if (controller.signal.aborted) watch.dispose();
+            else controller.signal.addEventListener('abort', () => watch.dispose(), { once: true });
+          }).catch((error: unknown) => {
+            if (controller.signal.aborted) return;
+            if (selection.kind === 'collection' && configuredSourceListeners.size > 0) {
+              const failedRead = Promise.reject(error);
+              for (const listener of configuredSourceListeners) listener(failedRead);
+            }
+            // Retired/unavailable Data cannot admit a live observation; the
+            // incumbent read path remains available for explicit recovery.
+          });
+        };
         const value: SharedMountedWindow = Object.freeze({
           store,
           readState() {
@@ -205,14 +400,36 @@ export function acquireTriageListWindow(
             readinessListeners.add(listener);
             return () => { readinessListeners.delete(listener); };
           },
+          subscribeConfiguredSources(listener) {
+            configuredSourceListeners.add(listener);
+            if (observedClient !== null && observation !== null && !observation.signal.aborted) {
+              const read = activeConfiguredSourcesRead
+                ?? startConfiguredSourcesRead(observedClient, observation.signal);
+              if (read !== null) listener(read);
+            }
+            return () => { configuredSourceListeners.delete(listener); };
+          },
           setClientReadiness(client, next) {
             const current = clients.get(client);
             if (!current || current.readiness === next) return;
             current.readiness = next;
             publishReadiness();
           },
-          registerClient(client, next) {
-            clients.set(client, { leases: (clients.get(client)?.leases ?? 0) + 1, readiness: next });
+          setClientAccountDataSources(client, next) {
+            const current = clients.get(client);
+            if (!current || current.accountDataSources === next) return;
+            current.accountDataSources = next;
+          },
+          registerClient(client, next, data, clientScope, clientAccountDataSources) {
+            const existingClient = clients.get(client);
+            clients.set(client, {
+              leases: (existingClient?.leases ?? 0) + 1,
+              readiness: next ?? null,
+              data: data ?? null,
+              scope: clientScope,
+              accountDataSources: clientAccountDataSources ?? existingClient?.accountDataSources ?? [],
+            });
+            observeChanges();
             publishReadiness();
             let registered = true;
             return () => {
@@ -222,6 +439,7 @@ export function acquireTriageListWindow(
               const remaining = (current?.leases ?? 1) - 1;
               if (remaining > 0 && current) current.leases = remaining;
               else clients.delete(client);
+              observeChanges();
               publishReadiness();
             };
           },
@@ -230,8 +448,8 @@ export function acquireTriageListWindow(
           value,
           // Kept by the host while no surface shows it, so Home ↔ page
           // cycling draws the last rows at once and revalidates them. Idle
-          // holds no live work: the store has no timer or subscription of its
-          // own, every artifact unregisters its client on release, and a read
+          // holds no live work: every artifact unregisters its client on release,
+          // releasing the shared Data observation, and a read
           // still in flight settles without a client and cannot page further.
           // The host retires the value with its Account or plugin occurrence.
           retainWhenIdle: true,
@@ -241,7 +459,9 @@ export function acquireTriageListWindow(
           },
           dispose() {
             clients.clear();
+            observeChanges();
             readinessListeners.clear();
+            configuredSourceListeners.clear();
             store.dispose();
           },
         });
@@ -253,10 +473,13 @@ export function acquireTriageListWindow(
     mounted = {
       shared: sharedLease.value,
       sharedLease,
-      unregisterClient: sharedLease.value.registerClient(host, readiness),
+      readState: UNMOUNTED_READ_STATE,
       leases: 0,
     };
   }
+  const unregisterClient = active
+    ? mounted.shared.registerClient(host, readiness, data, scope, accountDataSources)
+    : undefined;
   mounted.leases += 1;
   if (existing === undefined) {
     const target = byScope ?? new Map<PluginUiEphemeralSharedScope, MountedWindow>();
@@ -269,43 +492,66 @@ export function acquireTriageListWindow(
     release() {
       if (released) return;
       released = true;
+      unregisterClient?.();
       mounted.leases -= 1;
       if (mounted.leases > 0) return;
       const currentByScope = mountedByHost.get(host);
       if (currentByScope?.get(scope) === mounted) currentByScope.delete(scope);
       if (currentByScope?.size === 0) mountedByHost.delete(host);
-      mounted.unregisterClient();
       mounted.sharedLease.release();
     },
   });
 }
 
+/** Share the mounted window's pushed configured-source read with its shell. */
+export function subscribeToTriageConfiguredSources(
+  host: TriageListWindowHostV1,
+  scope: PluginUiEphemeralSharedScope | null,
+  listener: ConfiguredSourcesReadListener,
+): (() => void) | undefined {
+  return mountedFor(host, scope)?.shared.subscribeConfiguredSources?.(listener);
+}
+
 /** Observe the shared window through this artifact's lease. */
 export function subscribeToTriageListWindow(
   host: TriageListWindowHostV1,
-  listener: () => void,
+  listener: (change?: TriageListWindowChangeV1) => void,
   scope: PluginUiEphemeralSharedScope | null,
 ): () => void {
   const shared = mountedFor(host, scope)?.shared;
   if (shared === undefined) return () => {};
   const unsubscribe = shared.store.subscribe(listener);
-  const unsubscribeReadiness = shared.subscribeReadiness(listener);
-  return () => { unsubscribe(); unsubscribeReadiness(); };
+  const unsubscribeReadiness = shared.subscribeReadiness?.(listener);
+  return () => { unsubscribe(); unsubscribeReadiness?.(); };
 }
 
 export function setTriageListWindowReadiness(host: TriageListWindowHostV1,
-  scope: PluginUiEphemeralSharedScope | null, readiness: PluginUiHostReadiness): void {
-  mountedFor(host, scope)?.shared.setClientReadiness(host, readiness);
+  scope: PluginUiEphemeralSharedScope | null, readiness: TriageListClientReadinessV1): void {
+  mountedFor(host, scope)?.shared.setClientReadiness?.(host, readiness);
+}
+
+export function setTriageListWindowAccountDataSources(host: TriageListWindowHostV1,
+  scope: PluginUiEphemeralSharedScope | null, accountDataSources: readonly AccountDataSourceRecordV1[]): void {
+  mountedFor(host, scope)?.shared.setClientAccountDataSources?.(host, accountDataSources);
 }
 
 export function readTriageMountedWindowReadState(host: TriageListWindowHostV1,
   scope: PluginUiEphemeralSharedScope | null): TriageMountedWindowReadState {
-  return mountedFor(host, scope)?.shared.readState() ?? UNMOUNTED_READ_STATE;
+  const mounted = mountedFor(host, scope);
+  if (mounted === undefined) return UNMOUNTED_READ_STATE;
+  if (mounted.shared.readState !== undefined) return mounted.shared.readState();
+  const snapshot = mounted.shared.store.getSnapshot();
+  if (mounted.readState.snapshot !== snapshot) {
+    // The original v1 producer owns the same store but has no shared client
+    // readiness. Null leaves that fact with the consuming mount's host.
+    mounted.readState = Object.freeze({ snapshot, readiness: null });
+  }
+  return mounted.readState;
 }
 
 /** The existing store also identifies windows created by older artifact realms. */
 export function readTriageListWindowReadOwner(host: TriageListWindowHostV1,
-  scope: PluginUiEphemeralSharedScope | null): object | null {
+  scope: PluginUiEphemeralSharedScope | null): TriageListWindowStoreV1 | null {
   return mountedFor(host, scope)?.shared.store ?? null;
 }
 

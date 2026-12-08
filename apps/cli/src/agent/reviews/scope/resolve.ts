@@ -1,6 +1,11 @@
-import { ReviewScmScopeV1Schema } from '@happier-dev/protocol/reviews/scope';
-import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
-import type { ReviewBase, ReviewChangeType, ReviewScmScopeBaseRefV1, ReviewScmScopeDiagnosticCodeV1, ReviewScmScopeDiagnosticV1, ReviewScmScopePathV1, ReviewScmScopeV1, ScmWorkingEntry, ScmWorkingSnapshot } from '@happier-dev/protocol';
+import { ReviewScmScopeV1Schema, readReviewSelectedPathsV1, resolveCapturedReviewScmScopeV1, unsupportedReviewScmScopeV1 } from '@happier-dev/protocol/reviews/scope';
+import { sep } from 'node:path';
+import { hasConflictingReviewScope, ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
+import { ScmComparisonSchema, ScmRevisionRangeV1Schema } from '@happier-dev/protocol/scm/comparison';
+import { resolveScmPullRequestReviewScope } from '@happier-dev/protocol/reviews/scmPullRequestScope';
+import { resolveReviewBaseRefV1, resolveReviewComparisonSourceV1 } from '@happier-dev/protocol/reviews/prepareReviewRoundV1';
+import { captureScmComparison } from '@/scm/comparisons/captureScmComparison';
+import type { ReviewBase, ReviewChangeType, ReviewScmScopePathV1, ReviewScmScopeV1, ScmWorkingEntry, ScmWorkingSnapshot } from '@happier-dev/protocol';
 
 import { resolveScmSelection } from '@/scm/resolveScmSelection';
 import { runWithScmBackendRegistryLease } from '@/scm/scmBackendCatalog';
@@ -24,46 +29,15 @@ function readString(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
 }
 
-function readStringArray(value: unknown): readonly string[] {
-  return Array.isArray(value)
-    ? value.filter((entry): entry is string => typeof entry === 'string')
-    : [];
-}
-
-function unsupportedScope(input: Readonly<{
-  code: ReviewScmScopeDiagnosticCodeV1;
-  message: string;
-  severity?: ReviewScmScopeDiagnosticV1['severity'];
-}>): ReviewScmScopeV1 {
-  return ReviewScmScopeV1Schema.parse({
-    kind: 'review_scm_scope.v1',
-    status: 'unsupported',
-    scmBackendId: null,
-    scmMode: null,
-    repositoryRoot: null,
-    worktreeRoot: null,
-    baseRef: { source: 'unavailable', ref: null },
-    selectedPaths: [],
-    committedPaths: [],
-    uncommittedPaths: [],
-    changedPaths: [],
-    diff: { committedAvailable: false, uncommittedAvailable: false },
-    diagnostics: [{
-      code: input.code,
-      severity: input.severity ?? 'error',
-      message: input.message,
-    }],
-  });
-}
-
 function parseReviewInput(intentInput: unknown): Readonly<{
   record: ReviewInputRecord;
   changeType: ReviewChangeType;
   base: ReviewBase;
+  headRef?: string;
 }> {
   const raw = isRecord(intentInput) ? intentInput : {};
   const parsed = ReviewStartInputSchema.safeParse({
-    engineIds: ['review-scope'],
+    reviewers: [{ kind: 'engine', engineId: 'review-scope' }],
     instructions: 'Review.',
     ...raw,
   });
@@ -72,6 +46,7 @@ function parseReviewInput(intentInput: unknown): Readonly<{
       record: parsed.data,
       changeType: parsed.data.changeType,
       base: parsed.data.base,
+      headRef: parsed.data.headRef,
     };
   }
   return {
@@ -92,34 +67,6 @@ function uniqueSafePaths(paths: readonly string[]): readonly string[] {
     out.push(normalized.relativePath);
   }
   return out;
-}
-
-function explicitSelectedPaths(record: ReviewInputRecord): readonly string[] {
-  return uniqueSafePaths([
-    ...readStringArray(record.selectedPaths),
-    ...readStringArray(record.selectedFiles),
-  ]);
-}
-
-function resolveBaseRef(input: Readonly<{
-  base: ReviewBase;
-  snapshot: ScmWorkingSnapshot;
-}>): ReviewScmScopeBaseRefV1 {
-  if (input.base.kind === 'branch') {
-    return { source: 'explicit', ref: input.base.baseBranch };
-  }
-  if (input.base.kind === 'commit') {
-    return { source: 'explicit', ref: input.base.baseCommit };
-  }
-  const upstream = readString(input.snapshot.branch.upstream);
-  if (upstream) {
-    return { source: 'branch_upstream', ref: upstream };
-  }
-  const defaultBranch = readString(input.snapshot.repo.defaultBranch);
-  if (defaultBranch) {
-    return { source: 'default_branch', ref: defaultBranch };
-  }
-  return { source: 'unavailable', ref: null };
 }
 
 function diffAvailable(input: Readonly<{
@@ -165,14 +112,10 @@ function toReviewScopePath(input: Readonly<{
 function selectPathsForChangeType(input: Readonly<{
   explicitPaths: readonly string[];
   changeType: ReviewChangeType;
-  committedPaths: readonly ReviewScmScopePathV1[];
   uncommittedPaths: readonly ReviewScmScopePathV1[];
   changedPaths: readonly ReviewScmScopePathV1[];
 }>): readonly string[] {
   if (input.explicitPaths.length > 0) return input.explicitPaths;
-  if (input.changeType === 'committed') {
-    return input.committedPaths.map((entry) => entry.path);
-  }
   if (input.changeType === 'all') {
     return input.changedPaths.map((entry) => entry.path);
   }
@@ -183,10 +126,45 @@ export async function resolveReviewScmScope(input: ResolveReviewScmScopeInput): 
   const workingDirectory = input.workingDirectory ?? input.cwd;
   const resolvedCwd = resolveCwd(input.cwd, workingDirectory);
   if (!resolvedCwd.ok) {
-    return unsupportedScope({
+    return unsupportedReviewScmScopeV1({
       code: 'invalid_path',
       message: resolvedCwd.error,
     });
+  }
+
+  const record = isRecord(input.intentInput) ? input.intentInput : {};
+  if (hasConflictingReviewScope(record)) {
+    return unsupportedReviewScmScopeV1({ code: 'scm_status_unavailable', message: 'Repository review scope conflicts with the selected comparison or pull request.' });
+  }
+  const pullRequest = resolveScmPullRequestReviewScope(record);
+  if (pullRequest.status === 'scope_malformed') {
+    return unsupportedReviewScmScopeV1({ code: 'scm_status_unavailable', message: 'The selected pull request scope is unreadable.' });
+  }
+  if (record.comparison !== undefined || record.comparisonId !== undefined) {
+    const captured = ScmComparisonSchema.safeParse(record.comparison);
+    if (!captured.success || captured.data.id !== record.comparisonId) {
+      return unsupportedReviewScmScopeV1({ code: 'scm_status_unavailable', message: 'The selected captured comparison is unavailable.' });
+    }
+    return resolveCapturedReviewScmScopeV1(captured.data, record);
+  }
+
+  const requestedPaths = readReviewSelectedPathsV1(record, sep === '\\' ? 'win32' : 'posix');
+  if (!requestedPaths) {
+    return unsupportedReviewScmScopeV1({ code: 'invalid_path', message: 'Selected review paths must be repository-relative paths.' });
+  }
+
+  if (pullRequest.status === 'scope_present') {
+    const observed = pullRequest.scope.observed;
+    const range = ScmRevisionRangeV1Schema.safeParse({ kind: 'revisionRange',
+      baseOid: observed.baseSha, headOid: observed.headSha });
+    if (!range.success) {
+      return unsupportedReviewScmScopeV1({ code: 'scm_status_unavailable', message: 'The selected pull request has no supported revision range.' });
+    }
+    return ReviewScmScopeV1Schema.parse({ kind: 'review_scm_scope.v1', scope: 'changes', status: 'supported',
+      scmBackendId: 'git', scmMode: '.git', repositoryRoot: resolvedCwd.cwd, worktreeRoot: resolvedCwd.cwd,
+      baseRef: { source: 'explicit', ref: range.data.baseOid }, revisionRange: range.data,
+      selectedPaths: requestedPaths, changedPaths: [], committedPaths: [], uncommittedPaths: [],
+      diff: { committedAvailable: true, uncommittedAvailable: false }, diagnostics: [] });
   }
 
   return runWithScmBackendRegistryLease(input.registry, async (registry) => {
@@ -196,47 +174,54 @@ export async function resolveReviewScmScope(input: ResolveReviewScmScopeInput): 
       registry,
     });
     if (!selected) {
-      return unsupportedScope({
+      return unsupportedReviewScmScopeV1({
         code: 'not_repository',
         message: 'Review scope requires a source-control repository in the current session directory.',
       });
     }
 
+    const reviewInput = parseReviewInput(input.intentInput);
+    const scope = reviewInput.record.scope === 'repository' ? 'repository' : 'changes';
+    const capturesCommittedBranch = scope === 'changes' && reviewInput.changeType === 'committed';
     const status = await selected.selection.backend.statusSnapshot({
       context: selected.context,
-      request: { cwd: resolvedCwd.cwd, includeWorktreeStatus: true },
+      request: { cwd: resolvedCwd.cwd, includeWorktreeStatus: !capturesCommittedBranch },
     });
     if (!status.success || !status.snapshot || !status.snapshot.repo.isRepo) {
-      return unsupportedScope({
+      return unsupportedReviewScmScopeV1({
         code: status.errorCode === 'INVALID_PATH' ? 'invalid_path' : 'scm_status_unavailable',
         message: status.error || 'SCM status snapshot is unavailable for the current review scope.',
       });
     }
 
-    const reviewInput = parseReviewInput(input.intentInput);
+    if (capturesCommittedBranch) {
+      const source = await resolveReviewComparisonSourceV1({ ...reviewInput, source: reviewInput.record.source }, async () => status.snapshot);
+      const captured = await captureScmComparison({ cwd: resolvedCwd.cwd, source: source!, registry });
+      return resolveCapturedReviewScmScopeV1(captured.comparison, reviewInput.record);
+    }
     const changedPaths = status.snapshot.entries.map((entry) => toReviewScopePath({
       entry,
       snapshot: status.snapshot!,
     }));
     const committedPaths = changedPaths.filter((entry) => entry.hasCommittedDelta);
     const uncommittedPaths = changedPaths.filter((entry) => entry.hasUncommittedDelta);
-    const explicitPaths = explicitSelectedPaths(reviewInput.record);
-    const selectedPaths = uniqueSafePaths(selectPathsForChangeType({
+    const explicitPaths = requestedPaths;
+    const selectedPaths = scope === 'repository' ? [] : uniqueSafePaths(selectPathsForChangeType({
       explicitPaths,
       changeType: reviewInput.changeType,
-      committedPaths,
       uncommittedPaths,
       changedPaths,
     }));
 
     return ReviewScmScopeV1Schema.parse({
       kind: 'review_scm_scope.v1',
+      scope,
       status: 'supported',
       scmBackendId: status.snapshot.repo.backendId ?? selected.selection.backend.id,
       scmMode: status.snapshot.repo.mode ?? selected.selection.mode,
       repositoryRoot: status.snapshot.repo.rootPath ?? selected.context.detection.rootPath,
       worktreeRoot: status.snapshot.repo.rootPath ?? selected.context.detection.rootPath,
-      baseRef: resolveBaseRef({ base: reviewInput.base, snapshot: status.snapshot }),
+      baseRef: resolveReviewBaseRefV1(reviewInput.base, status.snapshot),
       selectedPaths,
       committedPaths,
       uncommittedPaths,

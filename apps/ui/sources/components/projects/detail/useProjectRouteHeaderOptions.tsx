@@ -1,5 +1,4 @@
 import * as React from 'react';
-import { Pressable } from 'react-native';
 import { useNavigation } from '@/components/appShell/workspace/destinationRoute';
 import { useUnistyles } from 'react-native-unistyles';
 
@@ -7,11 +6,13 @@ import { t } from '@/text';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 
-import { ProjectHeaderActions } from './ProjectHeaderActions';
+import { ProjectHeaderActions, type ProjectHeaderActionsProps } from './ProjectHeaderActions';
 import { resolveProjectRouteHeaderTitle } from './projectRouteState';
 import { useProjectRouteRouterRef } from './useProjectRouteRouterRef';
 import { Icon } from '@/components/ui/icons/Icon';
 import { useDeviceType } from '@/utils/platform/responsive';
+import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { useDetailBottomBarPresented } from '@/components/navigation/mobile/chrome/presentedBottomChrome';
 
 export function useProjectRouteHeaderOptions(params: Readonly<{
     workspaceRef: WorkspaceRefV1 | null;
@@ -25,6 +26,11 @@ export function useProjectRouteHeaderOptions(params: Readonly<{
     onToggleWorktrees?: () => void;
     onOpenBrowser?: () => void;
     onOpenTerminal: () => void;
+    /**
+     * A phone page's own head (owner P1 11-15, `ProjectPhoneHead`): it draws the bar's controls around the
+     * launchers, and the page draws the Project's name as its large title, so the bar carries none.
+     */
+    phoneHead?: (launchers: ProjectHeaderActionsProps) => React.ReactNode;
 }>): Readonly<Record<string, unknown>> {
     const routerRef = useProjectRouteRouterRef();
     const navigation = useNavigation();
@@ -33,9 +39,13 @@ export function useProjectRouteHeaderOptions(params: Readonly<{
     // header (`ProjectShellHeader`), whose tab bar owns the checkout (branch) and Terminal; lending
     // these too drew a second Back/branch/terminal row beside the page title (DA R-12).
     const phoneBar = useDeviceType() === 'phone';
+    // Where the Project cockpit bar is on screen, Browser and Terminal live in it and its ⋯ (owner 11-10); the
+    // File page has no bar and keeps them here (lab FV1p). The bottom-chrome host decides which bar shows.
+    const barHoldsTools = useDetailBottomBarPresented('project');
     const navigationRef = React.useRef(navigation);
     navigationRef.current = navigation;
     const onBack = params.onBack;
+    const phoneHead = phoneBar ? params.phoneHead : undefined;
 
     const handleBack = React.useCallback(() => {
         if (onBack) {
@@ -51,11 +61,11 @@ export function useProjectRouteHeaderOptions(params: Readonly<{
 
     return React.useMemo(() => ({
         headerShown: true,
-        headerTitle: params.workspaceRef && params.activeRootPath
+        headerTitle: phoneHead ? '' : params.workspaceRef && params.activeRootPath
             ? resolveProjectRouteHeaderTitle(params.workspaceRef, params.activeRootPath)
             : t('projects.detail.groupTitle'),
         // The repository under the name (lab `p-overview` HOMEp); a folder without one stays name-only.
-        headerSubtitle: params.workspaceRef?.repositoryIdentity?.repository,
+        headerSubtitle: phoneHead ? undefined : params.workspaceRef?.repositoryIdentity?.repository,
         headerBackTitle: t('common.back'),
         headerBackVisible: false,
         headerStyle: {
@@ -68,32 +78,33 @@ export function useProjectRouteHeaderOptions(params: Readonly<{
         headerShadowVisible: false,
         ...(phoneBar ? {
         headerLeft: () => (
-            <Pressable
+            <HappierPressable
                 testID={`${params.testIdPrefix}-back`}
                 onPress={handleBack}
-                hitSlop={15}
                 accessibilityRole="button"
                 accessibilityLabel={t('common.back')}
                 style={{ paddingHorizontal: theme.space.s12, paddingVertical: theme.space.s6 }}
             >
                 <Icon name="arrow-left" size={24} color={theme.colors.chrome.header.foreground} />
-            </Pressable>
+            </HappierPressable>
         ),
-        headerRight: () => (
-            <ProjectHeaderActions
-                testIdPrefix={params.testIdPrefix}
-                showWorktreesButton={params.showWorktreesButton}
-                showWorkspaceExperienceButton={params.showWorkspaceExperienceButton}
-                workspaceExperienceToggleA11yLabel={params.workspaceExperienceToggleA11yLabel}
-                onToggleWorkspaceExperience={params.onToggleWorkspaceExperience}
-                onOpenWorktrees={params.onToggleWorktrees}
-                onOpenBrowser={params.onOpenBrowser}
-                onOpenTerminal={params.onOpenTerminal}
-            />
-        ),
+        headerRight: () => {
+            const launchers: ProjectHeaderActionsProps = {
+                testIdPrefix: params.testIdPrefix,
+                showWorktreesButton: params.showWorktreesButton,
+                showWorkspaceExperienceButton: params.showWorkspaceExperienceButton,
+                workspaceExperienceToggleA11yLabel: params.workspaceExperienceToggleA11yLabel,
+                onToggleWorkspaceExperience: params.onToggleWorkspaceExperience,
+                onOpenWorktrees: params.onToggleWorktrees,
+                onOpenBrowser: barHoldsTools ? undefined : params.onOpenBrowser,
+                onOpenTerminal: barHoldsTools ? undefined : params.onOpenTerminal,
+            };
+            return phoneHead ? phoneHead(launchers) : <ProjectHeaderActions {...launchers} />;
+        },
         } : {}),
     }), [
         phoneBar,
+        barHoldsTools,
         handleBack,
         params.activeRootPath,
         params.onBack,
@@ -101,6 +112,7 @@ export function useProjectRouteHeaderOptions(params: Readonly<{
         params.onOpenTerminal,
         params.onToggleWorkspaceExperience,
         params.onToggleWorktrees,
+        phoneHead,
         params.showWorktreesButton,
         params.showWorkspaceExperienceButton,
         params.testIdPrefix,

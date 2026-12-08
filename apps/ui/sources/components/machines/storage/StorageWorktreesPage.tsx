@@ -22,7 +22,8 @@ import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
 
-import { StoragePageHead, StorageSayLine } from './StoragePageHead';
+import { StorageSayLine } from '@/components/storage/StorageSayLine';
+import { StoragePageHead } from './StoragePageHead';
 import {
   StorageCollectToggle,
   useStorageCollect,
@@ -31,11 +32,12 @@ import {
 import { StorageItemRow } from './StorageItemRow';
 import { StoragePileDock } from './StoragePileDock';
 import { StoragePolicyNotice } from './StoragePolicyNotice';
+import { StorageReadNotice } from './StorageReadNotice';
 import { describeStorageVerdict, storageEvidenceLabel } from './storageReasonPresentation';
 import { toStorageItemRef } from '@/sync/domains/machines/storage/pileRef';
 import { storageVerdictStartsTicked } from '@/sync/domains/machines/storage/storageVerdictSelection';
 import { StorageVolumeRow } from './StorageVolumes';
-import { selectStorageHeadlineVolume } from './storageViewModel';
+import { describeStorageFailure, selectStorageHeadlineVolume } from './storageViewModel';
 
 type Filter = 'all' | 'canDelete' | 'keep';
 type Sort = 'size' | 'used' | 'name';
@@ -65,6 +67,7 @@ export const StorageWorktreesPage = React.memo(function StorageWorktreesPage(
     machineId: string;
     machineName: string;
     onBack: () => void;
+    onOpenAdminAccess?: () => void;
   }>,
 ) {
   const language = usePreferredLanguage();
@@ -149,6 +152,7 @@ export const StorageWorktreesPage = React.memo(function StorageWorktreesPage(
           />
         ) : null}
       </StoragePageHead>
+      <StorageReadNotice issues={list.page?.incomplete} onRetry={list.retry} onOpenRemedy={props.onOpenAdminAccess} />
       {headline ? (
         <ItemGroup header="none">
           <StorageVolumeRow volume={headline} compact={layout.compact} />
@@ -229,9 +233,10 @@ export const StorageWorktreesPage = React.memo(function StorageWorktreesPage(
                     })
                   : t('machineStorage.page.loading')
             }
+            {...describeStorageFailure(list.failure)}
             action={
               list.status === 'error' && !list.offline
-                ? { label: t('machineStorage.tryAgain'), onPress: list.retry }
+                ? { label: t('machineStorage.tryAgain'), onPress: list.retry, testID: 'machine-storage-worktrees-retry' }
                 : undefined
             }
           />

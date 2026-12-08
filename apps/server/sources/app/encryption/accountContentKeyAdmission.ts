@@ -1,11 +1,33 @@
+import { completeAccountContentRootUpgradeInTx } from "./completeAccountContentRootUpgrade";
+import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { timingSafeEqual } from "node:crypto";
 
+import {
+    ACCOUNT_CONTENT_KEY_BINDING_SIGNATURE_BYTES_V1,
+    ACCOUNT_CONTENT_PUBLIC_KEY_BYTES_V1,
+    ACCOUNT_SIGNING_PUBLIC_KEY_BYTES_V1,
+} from '@happier-dev/protocol/crypto/accountContentKeyBindingFormatV1';
 import { verifyAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { type ContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
-import tweetnacl from "tweetnacl";
+
+import {
+    AccountPqEnrollmentV1Schema,
+    computeAccountPqEnrollmentPredecessorInstallationId,
+    verifyAccountPqEnrollmentV1,
+    type AccountPqEnrollmentFactsV1,
+    type AccountPqEnrollmentV1,
+    type AccountPqEnrollmentMutationRequestV1,
+    type AccountPqEnrollmentMutationResponseV1,
+} from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { verifyAccountPqCurrentBinding, type AccountPqCurrentBindingProof } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
+import { AccountRecoveryRotationBindingV1Schema, computeAccountRecoveryHistoryDigestV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance';
 
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
 import type { Tx } from "@/storage/inTx";
+import { LRUTtlMap } from "@/utils/collections/lru";
 import { publishAccountEncryptionCurrentnessAfterTx } from './accountEncryptionCurrentness';
 import {
     acquireAccountSessionOwnerMetadataFenceInTx,
@@ -75,7 +97,7 @@ function decodeAccountSigningPublicKey(
 ): Uint8Array<ArrayBuffer> | null {
     if (
         typeof publicKeyHex !== "string"
-        || publicKeyHex.length !== tweetnacl.sign.publicKeyLength * 2
+        || publicKeyHex.length !== ACCOUNT_SIGNING_PUBLIC_KEY_BYTES_V1 * 2
         || !/^[0-9a-f]+$/iu.test(publicKeyHex)
     ) {
         return null;
@@ -83,22 +105,14 @@ function decodeAccountSigningPublicKey(
     return copyBytes(Buffer.from(publicKeyHex, "hex"));
 }
 
-// Repeated admissions often carry the same public proof. Keep only the last
-// successful tuple, with owned bytes: its cryptographic relationship cannot
-// expire, while Account mode, current binding and access remain fresh decisions
-// at their existing owners. A different tuple still uses the Protocol verifier.
-let lastVerifiedBinding: Readonly<{
-    accountSigningPublicKey: Uint8Array;
-    binding: VerifiedAccountContentKeyBinding;
-}> | null = null;
-
-function copyVerifiedBinding(binding: VerifiedAccountContentKeyBinding): VerifiedAccountContentKeyBinding {
-    return {
-        contentPublicKey: copyBytes(binding.contentPublicKey),
-        contentPublicKeySignature: copyBytes(binding.contentPublicKeySignature),
-        contentPublicKeyFingerprint: binding.contentPublicKeyFingerprint,
-    };
-}
+// This cache belongs to the V1 verifier and its fixed signing domain. It holds
+// deterministic positive Ed25519 binding verification results for up to 4,096
+// concurrent active accounts per replica (matching auth's active-account cache),
+// never caches invalid bindings, and keys on the exact fixed-size public bytes.
+const VERIFIED_CONTENT_KEY_BINDINGS_V1_MAX_ENTRIES = 4_096;
+const verifiedBindingsV1 = new LRUTtlMap<string, ContentPublicKeyFingerprint>({
+    maxSize: VERIFIED_CONTENT_KEY_BINDINGS_V1_MAX_ENTRIES,
+});
 
 /**
  * Server-side adapter over the canonical Protocol binding verifier. Protocol
@@ -112,27 +126,33 @@ export function verifyAccountContentKeyBinding(params: Readonly<{
     contentPublicKeySignature: Uint8Array;
 }>): VerifiedAccountContentKeyBinding | null {
     if (
-        lastVerifiedBinding
-        && bytesEqual(lastVerifiedBinding.accountSigningPublicKey, params.accountSigningPublicKey)
-        && bytesEqual(lastVerifiedBinding.binding.contentPublicKey, params.contentPublicKey)
-        && bytesEqual(lastVerifiedBinding.binding.contentPublicKeySignature, params.contentPublicKeySignature)
-    ) {
-        return copyVerifiedBinding(lastVerifiedBinding.binding);
-    }
+        params.accountSigningPublicKey.byteLength !== ACCOUNT_SIGNING_PUBLIC_KEY_BYTES_V1
+        || params.contentPublicKey.byteLength !== ACCOUNT_CONTENT_PUBLIC_KEY_BYTES_V1
+        || params.contentPublicKeySignature.byteLength !== ACCOUNT_CONTENT_KEY_BINDING_SIGNATURE_BYTES_V1
+    ) return null;
+
+    // Snapshot once so the bytes used as the key are the bytes verified.
     const accountSigningPublicKey = copyBytes(params.accountSigningPublicKey);
-    const verified = verifyAccountContentKeyBindingV1({
-        accountSigningPublicKey,
-        contentPublicKey: params.contentPublicKey,
-        signature: params.contentPublicKeySignature,
-    });
+    const contentPublicKey = copyBytes(params.contentPublicKey);
+    const signature = copyBytes(params.contentPublicKeySignature);
+    // Fixed-length base64 segments (44 + 44 + 88 chars) are injective over the exact byte tuple.
+    const key = Buffer.from(accountSigningPublicKey.buffer).toString('base64')
+        + Buffer.from(contentPublicKey.buffer).toString('base64')
+        + Buffer.from(signature.buffer).toString('base64');
+    const cachedFingerprint = verifiedBindingsV1.get(key);
+    if (cachedFingerprint) {
+        return { contentPublicKey, contentPublicKeySignature: signature, contentPublicKeyFingerprint: cachedFingerprint };
+    }
+
+    const verified = verifyAccountContentKeyBindingV1({ accountSigningPublicKey, contentPublicKey, signature });
     if (!verified) return null;
     const binding = {
         contentPublicKey: verified.contentPublicKey,
         contentPublicKeySignature: verified.signature,
         contentPublicKeyFingerprint: verified.contentPublicKeyFingerprint,
     };
-    lastVerifiedBinding = { accountSigningPublicKey, binding };
-    return copyVerifiedBinding(binding);
+    verifiedBindingsV1.set(key, binding.contentPublicKeyFingerprint);
+    return binding;
 }
 
 export function verifyAccountContentKeyBindingForAccountPublicKey(
@@ -171,6 +191,128 @@ function verifyStoredAccountContentKeyBinding(account: Readonly<{
     });
 }
 
+const accountPqEnrollmentSelect = {
+    publicKey: true, status: true, encryptionMode: true,
+    pqSigningPublicKey: true, xWingContentPublicKey: true,
+    pqEnrollmentIncumbentSignature: true, pqEnrollmentPossessionSignature: true,
+    pqEnrollmentPredecessorInstallations: true, pqRecoveryRotationProofV1: true,
+} as const;
+
+async function readAccountPqEnrollmentStateInTx(tx: Tx, accountId: string) {
+    const account = await tx.account.findUnique({ where: { id: accountId }, select: accountPqEnrollmentSelect });
+    const homeId = await readCurrentServerIdentityId(process.env, tx);
+    const locator = decodeAccountSigningPublicKey(account?.publicKey ?? null);
+    if (!account || !isActiveHomeAccountStatus(account.status) || !homeId || !locator) return null;
+    const expected = { homeId, accountId, ed25519Pk: encodeBase64(locator, 'base64url') };
+    const { pqSigningPublicKey, xWingContentPublicKey, pqEnrollmentIncumbentSignature,
+        pqEnrollmentPossessionSignature, pqEnrollmentPredecessorInstallations } = account;
+    if (account.pqRecoveryRotationProofV1 !== null) {
+        const stored = AccountRecoveryRotationBindingV1Schema.safeParse(account.pqRecoveryRotationProofV1);
+        if (!stored.success || !pqSigningPublicKey || !xWingContentPublicKey) return null;
+        const { binding, possessionSignature } = stored.data;
+        if (binding.mlDsa65Pk !== encodeBase64(pqSigningPublicKey, 'base64url')
+            || binding.xWingDraft11Pk !== encodeBase64(xWingContentPublicKey, 'base64url')) return null;
+        const proof = await verifyAccountPqCurrentBinding({ binding, possessionSignature }, expected);
+        return proof ? { status: "rotated" as const, expected, proof, mode: account.encryptionMode } : null;
+    }
+    if (pqSigningPublicKey === null && xWingContentPublicKey === null && pqEnrollmentIncumbentSignature === null
+        && pqEnrollmentPossessionSignature === null && pqEnrollmentPredecessorInstallations === null) {
+        return { status: "unenrolled" as const, expected, mode: account.encryptionMode };
+    }
+    if (!pqSigningPublicKey || !xWingContentPublicKey || !pqEnrollmentIncumbentSignature || !pqEnrollmentPossessionSignature) return null;
+    const stored = AccountPqEnrollmentV1Schema.safeParse({
+        binding: { v: 1, ...expected, predecessorInstallations: pqEnrollmentPredecessorInstallations,
+            mlDsa65Pk: encodeBase64(pqSigningPublicKey, 'base64url'),
+            xWingDraft11Pk: encodeBase64(xWingContentPublicKey, 'base64url') },
+        incumbentSignature: encodeBase64(pqEnrollmentIncumbentSignature, 'base64url'),
+        possessionSignature: encodeBase64(pqEnrollmentPossessionSignature, 'base64url'),
+    });
+    return stored.success ? { status: "enrolled" as const, expected, enrollment: stored.data, mode: account.encryptionMode } : null;
+}
+
+/** Read the admitted binding for a current E2EE Account within the caller's Account fence. */
+export async function readAdmittedAccountPqEnrollmentInTx(tx: Tx, accountId: string): Promise<AccountPqEnrollmentV1 | null> {
+    const state = await readAccountPqEnrollmentStateInTx(tx, accountId);
+    return state?.status === "enrolled" && state.mode === "e2ee" ? state.enrollment : null;
+}
+
+/** Return only the exact persisted, signed binding for current recipient and rotation admission. */
+export async function readCurrentAccountPqBindingInTx(tx: Tx, accountId: string): Promise<Readonly<{
+    binding: AccountPqCurrentBindingProof['binding'];
+    proof: AccountPqCurrentBindingProof;
+}> | null> {
+    const state = await readAccountPqEnrollmentStateInTx(tx, accountId);
+    if (!state || state.mode !== "e2ee" || state.status === "unenrolled") return null;
+    if (state.status === "rotated") return { binding: state.proof.binding, proof: state.proof };
+    const proof = await verifyAccountPqCurrentBinding(state.enrollment, state.expected);
+    return proof ? { binding: proof.binding, proof } : null;
+}
+
+/** Rotation and exact historical demand share this authenticated capsule read. */
+export async function readAccountRecoveryHistoryInTx(
+    tx: Tx,
+    proof: AccountPqCurrentBindingProof,
+): Promise<Uint8Array | null> {
+    if (proof.binding.v !== 2) return null;
+    const row = await tx.account.findUnique({
+        where: { id: proof.binding.accountId },
+        select: { pqRecoveryHistoryCapsule: true },
+    });
+    const capsule = row?.pqRecoveryHistoryCapsule;
+    return capsule && proof.binding.historyDigest === computeAccountRecoveryHistoryDigestV1(capsule) ? capsule : null;
+}
+
+export async function readAccountPqRecipientEnrollmentInTx(tx: Tx, accountId: string): Promise<AccountPqCurrentBindingProof | null> {
+    return (await readCurrentAccountPqBindingInTx(tx, accountId))?.proof ?? null;
+}
+
+export async function admitAccountPqEnrollmentInTx(
+    tx: Tx,
+    accountId: string,
+    request: AccountPqEnrollmentMutationRequestV1,
+): Promise<AccountPqEnrollmentMutationResponseV1 | Readonly<{ status: "conflict" }>> {
+    try {
+        await acquireAccountSessionOwnerMetadataFenceInTx(tx, accountId, "exclusive");
+    } catch (error) {
+        if (error instanceof AccountSessionOwnerMetadataFenceAccountNotFoundError) return { status: "conflict" };
+        throw error;
+    }
+    const state = await readAccountPqEnrollmentStateInTx(tx, accountId);
+    if (!state || state.mode !== "e2ee" || state.status === "rotated") return { status: "conflict" };
+    const { expected } = state;
+    if (state.status === "enrolled") {
+        if (request.operation === "enroll_pq") {
+            const { binding } = state.enrollment;
+            if (request.mlDsa65Pk !== binding.mlDsa65Pk || request.xWingDraft11Pk !== binding.xWingDraft11Pk
+                || !await verifyAccountPqEnrollmentV1({ binding, incumbentSignature: request.incumbentSignature,
+                    possessionSignature: request.possessionSignature }, expected)) return { status: "conflict" };
+        }
+        return { status: "enrolled", enrollment: state.enrollment };
+    }
+    const { readMachinePredecessorInstallationsInTx } = await import('@/app/machines/machinePredecessorInstallations');
+    const cohort = await readMachinePredecessorInstallationsInTx(tx, accountId);
+    const predecessorInstallations = [...new Set(cohort.map(({ machineId, installationPublicKey }) =>
+        computeAccountPqEnrollmentPredecessorInstallationId(machineId, installationPublicKey)))].sort();
+    const facts: AccountPqEnrollmentFactsV1 = { ...expected, predecessorInstallations };
+    if (request.operation === "prepare_pq_enrollment") return { status: "ready", ...facts };
+    const { mlDsa65Pk, xWingDraft11Pk, incumbentSignature, possessionSignature } = request;
+    const enrollment = await verifyAccountPqEnrollmentV1({
+        binding: { v: 1, ...facts, mlDsa65Pk, xWingDraft11Pk }, incumbentSignature, possessionSignature,
+    }, expected);
+    if (!enrollment) return { status: "conflict" };
+    await tx.account.update({ where: { id: accountId }, data: {
+        pqSigningPublicKey: copyBytes(decodeBase64(mlDsa65Pk, 'base64url')),
+        xWingContentPublicKey: copyBytes(decodeBase64(xWingDraft11Pk, 'base64url')),
+        pqEnrollmentIncumbentSignature: copyBytes(decodeBase64(incumbentSignature, 'base64url')),
+        pqEnrollmentPossessionSignature: copyBytes(decodeBase64(possessionSignature, 'base64url')),
+        pqEnrollmentPredecessorInstallations: predecessorInstallations,
+    } });
+    await markAccountChanged(tx, { accountId, kind: "account", entityId: "self", hint: { pqEnrollmentAvailable: true } });
+    const completed = await completeAccountContentRootUpgradeInTx(tx, accountId, enrollment);
+    if (!completed) await publishAccountEncryptionCurrentnessAfterTx(tx, accountId);
+    return { status: "enrolled", enrollment };
+}
+
 export async function admitAccountContentKey(
     client: AccountContentKeyClient,
     params: Readonly<{
@@ -185,10 +327,22 @@ export async function admitAccountContentKey(
             publicKey: true,
             contentPublicKey: true,
             contentPublicKeySig: true,
+            pqSigningPublicKey: true,
         },
     });
+    const readStoredBinding = (
+        current: NonNullable<Awaited<ReturnType<typeof readAccount>>>,
+    ): AccountContentKeyAdmissionResult => {
+        if (current.contentPublicKey === null || current.contentPublicKeySig === null) return { status: "invalid_binding" };
+        if (!bytesEqual(current.contentPublicKey, params.contentPublicKey)) return { status: "key_mismatch" };
+        const storedBinding = verifyStoredAccountContentKeyBinding(current);
+        return storedBinding ? { status: "unchanged", binding: storedBinding } : { status: "invalid_binding" };
+    };
     let account = await readAccount();
     if (!account) return { status: "account_not_found" };
+    // An enrolled rejoin projects the stored predecessor binding without
+    // giving the request's Ed25519 attestation authority to repair it.
+    if (account.pqSigningPublicKey !== null) return readStoredBinding(account);
 
     let binding = verifyAccountContentKeyBindingForAccountPublicKey({
         accountPublicKeyHex: account.publicKey,
@@ -200,9 +354,7 @@ export async function admitAccountContentKey(
     // A complete stored binding is a read-only rejoin, linearized at the
     // Account read. It neither initializes keys nor publishes currentness.
     if (account.contentPublicKey !== null && account.contentPublicKeySig !== null) {
-        if (!bytesEqual(account.contentPublicKey, binding.contentPublicKey)) return { status: "key_mismatch" };
-        const storedBinding = verifyStoredAccountContentKeyBinding(account);
-        return storedBinding ? { status: "unchanged", binding: storedBinding } : { status: "invalid_binding" };
+        return readStoredBinding(account);
     }
 
     try {
@@ -217,6 +369,7 @@ export async function admitAccountContentKey(
     // always decides from the newly fenced Account, never the optimistic read.
     account = await readAccount();
     if (!account) return { status: "account_not_found" };
+    if (account.pqSigningPublicKey !== null) return readStoredBinding(account);
     binding = verifyAccountContentKeyBindingForAccountPublicKey({
         accountPublicKeyHex: account.publicKey,
         contentPublicKey: params.contentPublicKey,
@@ -225,6 +378,7 @@ export async function admitAccountContentKey(
     if (!binding) return { status: "invalid_binding" };
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
+        if (account.pqSigningPublicKey !== null) return readStoredBinding(account);
         if (account.contentPublicKey === null) {
             const initialized = await client.account.updateMany({
                 where: {
@@ -314,7 +468,7 @@ export function deriveAccountEncryptionCurrentnessFromRow(
             : null;
 
     if (mode.mode === "e2ee") {
-        if (!decodeAccountSigningPublicKey(account.publicKey)) {
+        if (!verifiedBinding && !decodeAccountSigningPublicKey(account.publicKey)) {
             return {
                 status: "inconsistent",
                 reason: "missing_or_invalid_signing_key",

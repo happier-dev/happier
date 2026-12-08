@@ -1,10 +1,17 @@
-import { ArtifactActionInputSchemasV1, projectArtifactHeaderV1, type ArtifactActionInputV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
-import { artifactSavedByFromActionContextV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { ArtifactActionInputSchemasV1, STORAGE_INVENTORY_READ_ACTION_ID_V1, ArtifactQuotaExceededV1Schema, projectArtifactDocumentV1, projectArtifactHeaderV1, type ArtifactActionInputV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { artifactSavedByFromActionContextV1, artifactWriteAuthorityCeilingFromActionContextV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { getArtifactKindPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
+import { artifactActionListSelectionV1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
+import { projectMachineActionRpcFailure, readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { PROJECT_SETUP_SET_ACTION_ID_V1, isProjectSetupSetChildActionIdV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
+import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { ActionExecutorContext, ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol';
+import type { ArtifactSignedInLinkOpenedV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
 import { DocEditAcceptHostInputV1Schema, DocEditDeclineInputV1Schema, type ArtifactHostActionInvocationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import type { createAccountArtifactStore, ArtifactRequestAuthorizationHeaders } from '@/api/artifacts/accountArtifactStore';
+import { getRandomBytes } from '@/api/encryption';
+import { prepareScheduledMediaKeyHandoff } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
 import { publishArtifactFromWorkspaceFile, readArtifactWorkspaceFile, writeArtifactWorkspaceFile,
   type ArtifactWorkspaceCaller } from './publishArtifactFromWorkspaceFile';
 
@@ -13,11 +20,13 @@ type WorkspaceSource = NonNullable<ArtifactActionInputV1<'artifact.publish_from_
 /** Account content stays in the existing Artifact store; only the host resolves publication authority. */
 export function createCliArtifactActions(params: Readonly<{
   store: ReturnType<typeof createAccountArtifactStore>;
-  beforeDelete: (input: Readonly<{ artifactId: string; signal?: AbortSignal }>) => Promise<void>;
+  beforeDelete: (input: Readonly<{ artifactId: string; expectedRevision: WorkflowArtifactRevisionV1; signal?: AbortSignal }>) => Promise<void>;
   resolvePublishCaller: (context: ActionExecutorContext, workspace?: WorkspaceSource) => Promise<ArtifactWorkspaceCaller | null>;
   forwardWorkspacePublication?: (input: ArtifactActionInputV1<'artifact.publish_from_file'> & Readonly<{ workspace: WorkspaceSource }>,
     context: ActionExecutorContext, signal?: AbortSignal) => Promise<unknown>;
   onPublicLinkIssued?: (link: ArtifactPublicLinkIssuedV1) => void | Promise<void>;
+  consumeArtifactSignedInLinkSecret?: (lookupId: string) => Promise<string | null>;
+  onArtifactSignedInLinkOpened?: (opened: ArtifactSignedInLinkOpenedV1) => void | Promise<void>;
   authorizationHeaders?: (context: ActionExecutorContext, effectActionId: string) => ArtifactRequestAuthorizationHeaders;
 }>) {
   const readUpload = async (context: ActionExecutorContext, input: Readonly<{ uploadPath: string; mime?: string; header: Readonly<Record<string, unknown>> }>, signal?: AbortSignal) => {
@@ -33,6 +42,25 @@ export function createCliArtifactActions(params: Readonly<{
     const resolveAuthorization = args.actionId === 'doc.edit.accept' || args.actionId === 'doc.edit.decline'
       || args.context.externalActionCredential || args.context.externalActionExecutionAuthorization
       ? params.authorizationHeaders : undefined;
+    // A Bot handles ordinary agent reads with its own Account key material. The
+    // requester proof is effect authority only after the approval owner has
+    // admitted this exact replay; using it for an earlier read selects the
+    // requester's E2EE envelope, which the Bot cannot and must not open.
+    const approvedReplayActionId = args.context.approvedActionReplay
+      ? args.context.externalActionExecutionAuthorization?.binding.actionId : undefined;
+    const setupDecision = args.context.externalActionExecutionAuthorization?.binding.actionId === PROJECT_SETUP_SET_ACTION_ID_V1;
+    const useRequesterEffectAuthorization = Boolean(args.context.externalActionCredential)
+      || Boolean(args.context.externalActionExecutionAuthorization
+        && (args.context.surface !== 'agent' || args.context.approvedActionReplay
+          || setupDecision || args.context.artifactBinaryTransfer?.expectedHomeServerId !== undefined));
+    const effectAuthorization = args.actionId === 'doc.edit.accept' || args.actionId === 'doc.edit.decline'
+      || useRequesterEffectAuthorization ? resolveAuthorization : undefined;
+    const setupReplayChild = approvedReplayActionId === PROJECT_SETUP_SET_ACTION_ID_V1
+      && isProjectSetupSetChildActionIdV1(args.actionId);
+    const readAuthorization = args.context.artifactBinaryTransfer?.scheduledMediaHandoff
+      || args.context.artifactBinaryTransfer?.expectedHomeServerId !== undefined ? effectAuthorization
+      : args.actionId === 'artifact.get' && approvedReplayActionId
+      && approvedReplayActionId !== args.actionId && !setupReplayChild ? undefined : effectAuthorization;
     signal?.throwIfAborted();
     try {
       if ((args.context.externalActionCredential || args.context.externalActionExecutionAuthorization) && !resolveAuthorization) {
@@ -50,26 +78,66 @@ export function createCliArtifactActions(params: Readonly<{
         case 'artifact.public_link.list':
         case 'artifact.public_link.revoke':
         case 'artifact.public_link.audit':
-          return await params.store.publicLinks({ actionId: args.actionId, input: args.input, signal }, params.onPublicLinkIssued);
+          return await params.store.publicLinks({ actionId: args.actionId, input: args.input, signal }, params.onPublicLinkIssued,
+            effectAuthorization?.(args.context, args.actionId));
+        case 'artifact.public_link.join':
+          if (!params.consumeArtifactSignedInLinkSecret || !params.onArtifactSignedInLinkOpened)
+            return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+          return await params.store.joinSignedInLink({ input: args.input, signal }, {
+            consumeSecret: params.consumeArtifactSignedInLinkSecret, onOpened: params.onArtifactSignedInLinkOpened });
         case 'artifact.create': {
           const input = ArtifactActionInputSchemasV1[args.actionId].parse(args.input);
-          if ('uploadPath' in input) {
-            return await params.store.create({ artifactId: input.artifactId, header: input.header,
-              ...await readUpload(args.context, input, signal), savedBy, ...(signal ? { signal } : {}) });
+          let content: ArtifactWriteContent;
+          if ('uploadHandle' in input) {
+            const binary = args.context.artifactBinaryTransfer?.consume?.(input);
+            if (!binary) return { ok: false, errorCode: 'artifact_blob_stage_unavailable', error: 'artifact_blob_stage_unavailable' };
+            content = { binary };
+          } else {
+            content = 'uploadPath' in input ? await readUpload(args.context, input, signal) : { body: input.body };
           }
-          return await params.store.create({ ...input, savedBy, ...(signal ? { signal } : {}) });
+          return await params.store.create({ artifactId: input.artifactId, header: input.header, ...content, savedBy, ...(signal ? { signal } : {}),
+            ...(effectAuthorization ? { authorizationHeaders: effectAuthorization(args.context, args.actionId) } : {}) });
         }
         case 'artifact.get': {
           const input = ArtifactActionInputSchemasV1[args.actionId].parse(args.input);
+          const handoff = args.context.artifactBinaryTransfer?.scheduledMediaHandoff;
+          if (handoff && (input.artifactId !== handoff.request.artifactId || !input.revision
+            || input.revision.headerVersion !== handoff.request.revision.headerVersion
+            || input.revision.bodyVersion !== handoff.request.revision.bodyVersion)) {
+            throw Object.assign(new Error('artifact_revision_unavailable'), { code: 'artifact_revision_unavailable' });
+          }
+          const opened = args.context.artifactBinaryTransfer?.opened;
+          if (opened || input.revision) {
+            const result = await params.store.readRevisionContent(input.artifactId, {
+              signal, projectSourceId: input.projectSourceId,
+              bodyVersion: input.revision?.bodyVersion, minimumHeaderVersion: input.revision?.headerVersion, openBinary: !!opened,
+              ...(readAuthorization ? { authorizationHeaders: readAuthorization(args.context, args.actionId) } : {}),
+            });
+            const artifact = result ? projectArtifactDocumentV1(result.artifact) : null;
+            if (input.revision && !result) throw Object.assign(new Error('The exact Artifact revision is unavailable.'), { code: 'artifact_revision_unavailable' });
+            if (handoff && artifact) {
+              const resource = await params.store.readKeyholdingContent(input.artifactId, { signal,
+                ...(readAuthorization ? { authorizationHeaders: readAuthorization(args.context, args.actionId) } : {}) });
+              if (!resource) throw Object.assign(new Error('artifact_content_unavailable'), { code: 'artifact_content_unavailable' });
+              const recipient = await params.store.readScheduledMediaRecipient({ signal,
+                ...(readAuthorization ? { authorizationHeaders: readAuthorization(args.context, args.actionId) } : {}) });
+              handoff.prepared(prepareScheduledMediaKeyHandoff({ handoff,
+                accountId: args.context.externalActionExecutionAuthorization?.binding.accountId ?? args.context.runtimeAccountId ?? '',
+                artifact: { ...resource, body: artifact.body }, recipient, randomBytes: getRandomBytes }));
+            }
+            if (artifact && result?.bytes) opened?.(artifact.artifactId, result.bytes);
+            return { artifact };
+          }
           const artifact = await params.store.read(input.artifactId, { signal, includeSharedAudience: false,
-            ...('readOnly' in args && args.readOnly ? { prepareRecipients: false } : {}),
-            ...(resolveAuthorization ? { authorizationHeaders: resolveAuthorization(args.context, args.actionId) } : {}) });
-          return { artifact };
+            projectSourceId: input.projectSourceId,
+            ...(setupDecision || 'readOnly' in args && args.readOnly ? { prepareRecipients: false } : {}),
+            ...(readAuthorization ? { authorizationHeaders: readAuthorization(args.context, args.actionId) } : {}) });
+          return { artifact: artifact ? projectArtifactDocumentV1(artifact) : null };
         }
         case 'artifact.export': {
           const input = ArtifactActionInputSchemasV1[args.actionId].parse(args.input);
-          // Portable save/share belongs to the connected answering client, selected by the catalog.
-          if ('portable' in input) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:artifact.export' };
+          // Client downloads and portable save/share belong to the answering client selected by the catalog.
+          if ('portable' in input || 'destination' in input) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:artifact.export' };
           const caller = await params.resolvePublishCaller(args.context);
           if (!caller?.sessionId) throw Object.assign(new Error('artifact_source_unavailable'), { code: 'artifact_source_unavailable' });
           const artifact = await params.store.read(input.artifactId, { signal, includeSharedAudience: false });
@@ -86,46 +154,93 @@ export function createCliArtifactActions(params: Readonly<{
         }
         case 'artifact.list': {
           const input = ArtifactActionInputSchemasV1[args.actionId].parse(args.input);
-          const page = await params.store.list({ ...input, sort: input.sort ?? 'updated_desc', ...(signal ? { signal } : {}) });
+          if (input.artifactIds !== undefined) {
+            const results = await params.store.readHeaders(input.artifactIds, { signal, prepareRecipients: false,
+              ...(readAuthorization ? { authorizationHeaders: readAuthorization(args.context, args.actionId) } : {}) });
+            return { items: results.flatMap(result => {
+              if (result.status === 'rejected') throw result.reason;
+              return result.value ? [projectArtifactHeaderV1(result.value)] : [];
+            }) };
+          }
+          const page = await params.store.list({ ...artifactActionListSelectionV1({ ...input, ...(signal ? { signal } : {}) }), includeStoredSize: true });
           const items = page.items.map(projectArtifactHeaderV1);
           return { items, ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}) };
         }
         case 'artifact.update': {
           const input = ArtifactActionInputSchemasV1[args.actionId].parse(args.input);
-          const content = 'uploadPath' in input ? await readUpload(args.context, input, signal) : { body: input.body };
+          let content: ArtifactWriteContent;
+          if ('uploadHandle' in input) {
+            const binary = args.context.artifactBinaryTransfer?.consume?.(input);
+            if (!binary) return { ok: false, errorCode: 'artifact_blob_stage_unavailable', error: 'artifact_blob_stage_unavailable' };
+            content = { binary };
+          } else {
+            content = 'uploadPath' in input ? await readUpload(args.context, input, signal) : { body: input.body };
+          }
           const result = await params.store.update({ artifactId: input.artifactId, header: input.header,
-            expectedRevision: input.expectedRevision, ...content, savedBy, ...(signal ? { signal } : {}) });
+            expectedRevision: input.expectedRevision, ...content, savedBy, ...(signal ? { signal } : {}),
+            authorityCeiling: artifactWriteAuthorityCeilingFromActionContextV1(args.context),
+            ...(effectAuthorization ? { mutationAuthorizationHeaders: effectAuthorization(args.context, args.actionId) } : {}) });
           return result.ok ? { artifactId: input.artifactId, revision: result.revision } : result;
         }
         case 'artifact.delete': {
           const input = ArtifactActionInputSchemasV1[args.actionId].parse(args.input);
-          await params.beforeDelete({ artifactId: input.artifactId, ...(signal ? { signal } : {}) });
+          await params.beforeDelete({ artifactId: input.artifactId, expectedRevision: input.expectedRevision, ...(signal ? { signal } : {}) });
           const result = await params.store.delete(input.artifactId, { expectedRevision: input.expectedRevision, ...(signal ? { signal } : {}) });
           return result.ok ? { artifactId: input.artifactId, deleted: true } : result;
         }
         case 'artifact.publish_from_file': {
           const input = ArtifactActionInputSchemasV1[args.actionId].parse(args.input);
           const caller = await params.resolvePublishCaller(args.context, input.workspace);
-          if (!caller && input.workspace && params.forwardWorkspacePublication)
-            return await params.forwardWorkspacePublication({ ...input, workspace: input.workspace }, args.context, signal);
+          if (!caller && input.workspace && params.forwardWorkspacePublication) {
+            let result: unknown;
+            try {
+              result = await params.forwardWorkspacePublication({ ...input, workspace: input.workspace }, args.context, signal);
+            } catch (error) {
+              const failure = readActionFailureEnvelope(error);
+              if (!failure) throw error;
+              return projectMachineActionRpcFailure(failure);
+            }
+            const failure = readActionFailureEnvelope(result);
+            if (!failure) return result;
+            // The Artifact owner already declares this closed quota shape; opaque
+            // Machine details have no such declaration and stay off the public Action.
+            const quota = ArtifactQuotaExceededV1Schema.safeParse(failure.errorCode === 'quota_exceeded'
+              && failure.details && typeof failure.details === 'object'
+              ? { ...failure.details, error: failure.errorCode } : null);
+            const projected = projectMachineActionRpcFailure(failure);
+            if (!quota.success) return projected;
+            const { error: _quotaCode, ...details } = quota.data;
+            return { ...projected, details };
+          }
           if (!caller) return { ok: false, errorCode: 'artifact_source_unavailable', error: 'artifact_source_unavailable' };
           return await publishArtifactFromWorkspaceFile({ store: params.store, caller, input, savedBy, ...(signal ? { signal } : {}) });
         }
         case 'artifact.revisions.list': {
-          return await params.store.revisions.list(ArtifactActionInputSchemasV1[args.actionId].parse(args.input), signal);
+          const input = ArtifactActionInputSchemasV1[args.actionId].parse(args.input);
+          const retained = args.context.artifactBinaryTransfer?.retained;
+          return input.projection === 'headers'
+            ? await params.store.listRevisionHeaders(input.artifactId, signal)
+            : await params.store.revisions.list(input, signal, retained ? {
+              retained, ...(readAuthorization ? { authorizationHeaders: readAuthorization(args.context, args.actionId) } : {}),
+            } : undefined);
         }
         case 'artifact.revisions.restore': {
           const input = ArtifactActionInputSchemasV1[args.actionId].parse(args.input);
           const result = await params.store.revisions.restore({ ...input, savedBy }, signal);
           return result.ok ? { artifactId: input.artifactId, revision: result.revision } : result;
         }
-        case 'artifact.storage.usage': {
-          ArtifactActionInputSchemasV1[args.actionId].parse(args.input);
-          return await params.store.storageUsage(signal);
+        case 'artifact.revisions.trim': {
+          const input = ArtifactActionInputSchemasV1[args.actionId].parse(args.input);
+          return await params.store.trimRevisions(input.artifactId, signal);
+        }
+        case STORAGE_INVENTORY_READ_ACTION_ID_V1: {
+          return await params.store.storageInventory(ArtifactActionInputSchemasV1[args.actionId].parse(args.input), signal);
         }
       }
     } catch (error) {
       signal?.throwIfAborted();
+      const failure = readActionFailureEnvelope(error);
+      if (failure) return failure;
       const code = error && typeof error === 'object' && typeof Reflect.get(error, 'code') === 'string'
         ? String(Reflect.get(error, 'code')) : 'artifact_action_failed';
       return { ok: false, errorCode: code, error: code,

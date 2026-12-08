@@ -1,8 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import axios from 'axios';
+import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 
 import { createEnvKeyScope } from '@/testkit/env/envScope';
+
+import { archiveSession } from './sessionsHttp';
 
 function createLegacyCredentials() {
   return {
@@ -41,6 +44,26 @@ describe('sessionControl.sessionsHttp authentication status handling', () => {
     vi.unstubAllGlobals();
   });
 
+  it.each([
+    { status: 401, phase: 'verification_purpose' },
+    { status: 403, phase: 'effect_family' },
+  ] as const)('keeps a signed archive refusal definite and sends one request (%j)', async ({ status, phase }) => {
+    const send = vi.spyOn(axios, 'post').mockResolvedValueOnce({
+      status,
+      data: { error: status === 401 ? 'invalid_token' : 'credential_scope_denied', authorizationRefusal: phase },
+    });
+    await expect(archiveSession({
+      token: 'unused-bearer',
+      sessionId: 'session',
+      resolveAuthorizationHeaders: () => ({ [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: 'fixture' }),
+    })).rejects.toMatchObject({
+      errorCode: 'action_forbidden',
+      error: `action_forbidden (home_signed_authorization_rejected:${phase})`,
+      failureCause: { phase: `home.authorization.${phase}`, httpStatus: status },
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
   it('throws a stable auth status error for fetchSessionById', async () => {
     process.env.HAPPIER_SERVER_URL = 'http://server.example.test';
     vi.resetModules();
@@ -48,11 +71,21 @@ describe('sessionControl.sessionsHttp authentication status handling', () => {
 
     vi.spyOn(axios, 'get').mockResolvedValueOnce({ status: 401, data: {} } as never);
 
-    await expect(fetchSessionById({ token: 'token-1', sessionId: 'sess-1' })).rejects.toMatchObject({
+    await expect(fetchSessionById({ reason: 'session-query', token: 'token-1', sessionId: 'sess-1' })).rejects.toMatchObject({
       name: 'HttpStatusError',
       response: { status: 401 },
       code: 'not_authenticated',
     });
+  });
+
+  it('retains the Home refusal when a Session metadata patch needs authentication', async () => {
+    const { patchSessionMetadata } = await import('./sessionsHttp');
+    vi.spyOn(axios, 'patch').mockResolvedValueOnce({
+      status: 403, data: { error: 'session_access_authentication_required' },
+    });
+
+    await expect(patchSessionMetadata({ token: 'token-1', sessionId: 'sess-1', ciphertext: 'ciphertext', expectedVersion: 1 }))
+      .rejects.toMatchObject({ response: { status: 403 }, code: 'session_access_authentication_required' });
   });
 
   it('throws a stable auth status error for fetchSessionsPage', async () => {
@@ -371,6 +404,18 @@ describe('sessionControl.sessionsHttp authentication status handling', () => {
       code: 'session_active',
     });
   });
+
+  it('retains the pending physical Stop when Archive is recorded on an offline Machine', async () => {
+    vi.resetModules();
+    const { setSessionArchivedStateById } = await import('../../services/sessionArchivedStateById');
+    const stopOutcome = { status: 'physical_stop_unconfirmed', reason: 'target_daemon_unavailable' };
+    vi.spyOn(axios, 'post').mockResolvedValueOnce({
+      status: 200, data: { success: true, archivedAt: 1234, stopOutcome },
+    });
+
+    await expect(setSessionArchivedStateById({ token: 'token-1', sessionId: 'sess-1', archived: true }))
+      .resolves.toEqual({ archivedAt: 1234, stopOutcome });
+  }, 120_000);
 
   it('does not treat an unclassified archive server error as proof that the mutation failed', async () => {
     vi.resetModules();

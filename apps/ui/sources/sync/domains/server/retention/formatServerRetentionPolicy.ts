@@ -10,10 +10,20 @@ type RetentionRow = Readonly<{
     detail: string;
 }>;
 
-function formatPolicy(policy: ReturnType<typeof normalizeServerRetentionPolicy>['domains'][number]['policy']): string {
+function formatCloudCopyRetention(inactivityDays: number): string {
+    return t('server.retention.relayCleanupAfterDays', {
+        domain: t('server.retention.inactiveSessionCloudCopies'),
+        count: inactivityDays,
+    });
+}
+
+export function formatRetentionDomainPolicy(policy: ReturnType<typeof normalizeServerRetentionPolicy>['domains'][number]['policy']): string {
     if (policy.mode === 'keep_forever') return t('server.retention.keepForever');
     if (policy.mode === 'delete_inactive') {
         return t('server.retention.deleteInactiveSessionsDays', { count: policy.inactivityDays });
+    }
+    if (policy.mode === 'remove_cloud_copy') {
+        return t('server.retention.relayCleanupSummary', { policies: formatCloudCopyRetention(policy.inactivityDays) });
     }
     return t('server.retention.deleteOlderThanDays', { count: policy.days });
 }
@@ -26,6 +36,7 @@ export function formatSessionRetentionSummary(policy: ServerRetentionPolicy | nu
     if (sessions?.mode === 'delete_inactive') {
         return t('server.retention.sessionNotice', { count: sessions.inactivityDays });
     }
+    if (sessions?.mode === 'remove_cloud_copy') return formatRetentionDomainPolicy(sessions);
     if (view.domains.some(({ policy: domainPolicy }) => domainPolicy.mode !== 'keep_forever')) {
         return t('server.retention.automaticDeletionEnabled');
     }
@@ -39,7 +50,7 @@ export function formatSavedServerRetentionSummary(policy: ServerRetentionPolicy 
     const view = normalizeServerRetentionPolicy(policy);
     if (!view.enabled) return null;
     const finite = view.domains.find(({ policy: domainPolicy }) => domainPolicy.mode !== 'keep_forever');
-    return finite ? formatPolicy(finite.policy) : null;
+    return finite ? formatRetentionDomainPolicy(finite.policy) : null;
 }
 
 export function formatServerRetentionRows(policy: ServerRetentionPolicy | null | undefined): RetentionRow[] {
@@ -50,7 +61,7 @@ export function formatServerRetentionRows(policy: ServerRetentionPolicy | null |
         title: getServerRetentionDomainMetadata(id)?.titleKey
             ? t(getServerRetentionDomainMetadata(id)!.titleKey)
             : id,
-        detail: view.enabled ? formatPolicy(domainPolicy) : t('server.retention.keepForever'),
+        detail: view.enabled ? formatRetentionDomainPolicy(domainPolicy) : t('server.retention.keepForever'),
     }));
 }
 
@@ -66,6 +77,7 @@ export function formatServerRetentionDisclosure(policy: ServerRetentionPolicy | 
                 count: domain.policy.inactivityDays,
             })];
         }
+        if (domain.policy.mode === 'remove_cloud_copy') return [formatCloudCopyRetention(domain.policy.inactivityDays)];
         if (domain.policy.mode !== 'delete_older_than') return [];
         const title = rowsById.get(domain.id)?.title ?? domain.id;
         const firstCharacter = Array.from(title)[0] ?? '';

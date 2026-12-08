@@ -7,13 +7,19 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import * as React from 'react';
+import { act } from 'react-test-renderer';
+import type { Message } from '@happier-dev/session-core/messages';
 
-import { createToolCallMessageFixture, renderHook } from '@/dev/testkit';
+import { createToolCallMessageFixture, renderHook, renderScreen } from '@/dev/testkit';
+import { createCapturingLegendListMock } from '@/dev/testkit/mocks/legendList';
+import { buildChatListItems, buildChatListItemsCached } from '@/components/sessions/chatListItems';
+import { buildTranscriptTurnsCached } from '../turnGrouping/buildTranscriptTurns';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
+const { TranscriptEventRow } = await import('../events/TranscriptEventRow');
 const { useTranscriptItemsPipeline, useTranscriptToolAutoExpandEffect } = await import('./useTranscriptItemsPipeline');
 const { AppSessionTranscriptSourceProvider } = await import('../source/appSessionTranscriptSource');
 
@@ -22,6 +28,8 @@ function Source(props: React.PropsWithChildren) {
 }
 
 type ItemsPipelineDeps = Parameters<typeof useTranscriptItemsPipeline>[0];
+
+const NO_TRANSCRIPT_MARKERS = Object.freeze({ newDividerAfterSeq: null, viewerScope: null, turnEnds: Object.freeze([]) });
 
 function createRef<T>(current: T): { current: T } {
     return { current };
@@ -66,7 +74,6 @@ function createStableMembers() {
         renderWindowIndexMapRef: createRef(null),
         resolveThinkingExpanded: vi.fn(() => false),
         targetWindowActiveRef: createRef(false),
-        resolveActionDraftFieldOptions: () => [],
     };
 }
 
@@ -86,11 +93,83 @@ function buildDeps(members: ReturnType<typeof createStableMembers>): ItemsPipeli
         sessionId: 's1',
         sessionThinking: false,
         targetWindowState: inactiveWindowState,
+        toolRowsAreRuns: true,
         transcriptToolCallsCollapsedPreviewCountSetting: 3,
+        transcriptMarkers: NO_TRANSCRIPT_MARKERS,
     } satisfies ItemsPipelineDeps;
 }
 
 describe('useTranscriptItemsPipeline identity stability', () => {
+    it.each(['full', 'cached-rebuild', 'cached-append', 'turns'] as const)(
+        'idleCompaction.F2 keeps one mounted lifecycle row and quiet neighbors through %s projection',
+        async (path) => {
+            for (const terminalPhase of ['completed', 'failed', 'cancelled'] as const) {
+                const lifecycleId = `idle-${terminalPhase}`;
+                const beforeMessage: Message = { kind: 'user-text', id: 'before', localId: null, createdAt: 1, seq: 1, text: 'Before' };
+                const afterMessage: Message = { kind: 'user-text', id: 'after', localId: null, createdAt: 3, seq: 3, text: 'After' };
+                const started: Message = { kind: 'agent-event', id: 'started', localId: null, createdAt: 2, seq: 2,
+                    event: { type: 'context-compaction', lifecycleId, trigger: 'idle', phase: 'started' } };
+                const terminal: Message = { kind: 'agent-event', id: terminalPhase, localId: null, createdAt: 4, seq: 4,
+                    event: { type: 'context-compaction', lifecycleId, trigger: 'idle', phase: terminalPhase } };
+                const messagesById = Object.fromEntries([beforeMessage, started, afterMessage, terminal].map((message) => [message.id, message]));
+                const initialIds = ['before', 'started', 'after'];
+                const finalIds = [...initialIds, terminalPhase];
+                const initial = buildChatListItemsCached({ cache: null, messageIdsOldestFirst: initialIds, messagesById, pendingMessages: [] });
+                const project = (ids: string[], next: boolean) => {
+                    if (path === 'turns') {
+                        return buildTranscriptTurnsCached({ cache: null, messageIdsOldestFirst: ids, messagesById,
+                            groupToolCalls: true, toolCallsGroupStrategy: 'consecutive_tools' }).turns.map((turn) => ({ kind: 'turn' as const, id: turn.id, turn }));
+                    }
+                    if (path === 'full') return buildChatListItems({ messageIdsOldestFirst: ids, messagesById, pendingMessages: [] });
+                    return buildChatListItemsCached({ cache: next && path === 'cached-append' ? initial.cache : null,
+                        messageIdsOldestFirst: ids, messagesById, pendingMessages: [] }).items;
+                };
+                const members = createStableMembers();
+                const counts = new Map<string, { mounts: number; commits: number; unmounts: number }>();
+                const Row = React.memo(function Row({ message }: { message: Message }) {
+                    const identity = message.kind === 'agent-event' ? lifecycleId : message.id;
+                    const count = counts.get(identity) ?? { mounts: 0, commits: 0, unmounts: 0 };
+                    counts.set(identity, count);
+                    React.useLayoutEffect(() => { count.commits += 1; });
+                    React.useEffect(() => { count.mounts += 1; return () => { count.unmounts += 1; }; }, [count]);
+                    return message.kind === 'agent-event' ? <TranscriptEventRow event={message.event} /> : null;
+                });
+                const { module: { LegendList } } = createCapturingLegendListMock({ memoizeItems: true });
+                let advance = () => {};
+                let visibleIds: string[] = [];
+                function List() {
+                    const [next, setNext] = React.useState(false);
+                    advance = () => setNext(true);
+                    const items = React.useMemo(() => project(next ? finalIds : initialIds, next), [next]);
+                    const pipeline = useTranscriptItemsPipeline({ ...buildDeps(members), items, messagesById,
+                        groupingMode: path === 'turns' ? 'turns' : 'linear', committedMessagesCount: next ? 4 : 3,
+                        getMessageById: (id) => messagesById[id] ?? null });
+                    const renderItem = React.useCallback(({ item }: { item: (typeof pipeline.listData)[number] }) => item.kind === 'message'
+                        ? <Row message={messagesById[item.messageId]!} /> : null, []);
+                    visibleIds = pipeline.listData.map(pipeline.keyExtractor);
+                    return <LegendList data={pipeline.listData} keyExtractor={pipeline.keyExtractor}
+                        renderItem={renderItem} />;
+                }
+                const screen = await renderScreen(<Source><List /></Source>);
+                const originalIds = [...visibleIds];
+                expect(new Set(originalIds).size).toBe(3);
+                expect(originalIds).toContain('msg:before');
+                expect(originalIds).toContain('msg:after');
+                const mountedRow = screen.findByType(TranscriptEventRow);
+                const beforeCounts = { ...counts.get('before')! };
+                const afterCounts = { ...counts.get('after')! };
+                await act(async () => { advance(); });
+                expect(visibleIds).toHaveLength(3);
+                expect(new Set(visibleIds)).toEqual(new Set(originalIds));
+                expect(screen.findByType(TranscriptEventRow)).toBe(mountedRow);
+                expect(screen.findByType(TranscriptEventRow).props.event.phase).toBe(terminalPhase);
+                expect(counts.get(lifecycleId)).toEqual({ mounts: 1, commits: 2, unmounts: 0 });
+                expect(counts.get('before')).toEqual(beforeCounts);
+                expect(counts.get('after')).toEqual(afterCounts);
+                await screen.unmount();
+            }
+        },
+    );
     it.each(['linear', 'turns'])('hides previews in %s without dropping tools and reveals all rows locally', async (groupingMode) => {
         const messages = ['tool-1', 'tool-2'].map((id) => createToolCallMessageFixture({ id }));
         const deps = { ...buildDeps(createStableMembers()), groupingMode, showToolCalls: false,
@@ -98,6 +177,7 @@ describe('useTranscriptItemsPipeline identity stability', () => {
             getMessageById: (id: string) => messages.find((m) => m.id === id) ?? null };
         const hook = await renderHook((value: typeof deps) => useTranscriptItemsPipeline(value), { initialProps: deps, wrapper: Source });
         expect(hook.getCurrent().decomposedItems.map((item) => item.kind)).toEqual(['tool-group-header', 'tool-group-footer']);
+        expect(hook.getCurrent().decomposedItems[1]).toMatchObject({ hasVisibleTools: false });
         expect(hook.getCurrent().decomposedItems[0]).toMatchObject({
             toolMessageIds: ['tool-1', 'tool-2'], hiddenCount: 2,
         });
@@ -105,6 +185,40 @@ describe('useTranscriptItemsPipeline identity stability', () => {
         expect(hook.getCurrent().decomposedItems.map((item) => item.kind)).toEqual([
             'tool-group-header', 'tool-group-tool', 'tool-group-tool', 'tool-group-footer',
         ]);
+        await hook.unmount();
+    });
+
+    it('keeps transcript markers and their rows stable while nothing changes, and patches only the turn that settled', async () => {
+        const text = (id: string, seq: number, kind: 'user-text' | 'agent-text'): Message => ({ kind, id, localId: null, createdAt: seq, seq, text: id } as Message);
+        const messages = [text('m1', 1, 'user-text'), text('m2', 2, 'agent-text'), text('m3', 3, 'user-text'), text('m4', 4, 'agent-text'),
+            text('m5', 5, 'user-text'), text('m6', 6, 'agent-text')];
+        const byId = Object.fromEntries(messages.map((message) => [message.id, message]));
+        const rowsFor = (count: number) => messages.slice(0, count).map((message) => ({ kind: 'message' as const, id: `msg:${message.id}`,
+            messageId: message.id, seq: message.seq ?? null, createdAt: message.createdAt }));
+        const turnEnd = (turnId: string, startSeq: number, endSeq: number) => ({ turnId, startSeq, endSeq, promptSeqs: [startSeq], nextTurnStartSeq: endSeq + 1,
+            outcome: 'worked' as const, durationMs: 72_000, endedAtMs: 72_000 });
+        const base = { ...buildDeps(createStableMembers()), getMessageById: (id: string) => byId[id] ?? null };
+        const depsWith = (count: number, turnEnds: ReturnType<typeof turnEnd>[]) => ({ ...base, items: rowsFor(count),
+            transcriptMarkers: { newDividerAfterSeq: 2, viewerScope: null, turnEnds } });
+        const initialItems = rowsFor(4);
+        const initial = { ...depsWith(4, [turnEnd('a', 1, 2), turnEnd('b', 3, 4)]), items: initialItems };
+        const hook = await renderHook((value: typeof initial) => useTranscriptItemsPipeline(value), { initialProps: initial, wrapper: Source });
+        const first = hook.getCurrent().decomposedItems;
+        expect(first.map((item) => item.id)).toEqual(['msg:m1', 'msg:m2', 'transcript-marker:turn-end:a', 'transcript-marker:new',
+            'msg:m3', 'msg:m4', 'transcript-marker:turn-end:b']);
+
+        // Unrelated renders, and a turns refresh that carries equal facts in new objects: nothing is re-published.
+        for (let pass = 0; pass < 5; pass += 1) {
+            await hook.rerender({ ...initial, transcriptMarkers: { ...initial.transcriptMarkers, turnEnds: [turnEnd('a', 1, 2), turnEnd('b', 3, 4)] } });
+            expect(hook.getCurrent().decomposedItems).toBe(first);
+        }
+
+        // A third turn settles: its line is the only new marker; every earlier row and marker keeps its identity.
+        await hook.rerender({ ...depsWith(6, [turnEnd('a', 1, 2), turnEnd('b', 3, 4), turnEnd('c', 5, 6)]) });
+        const next = hook.getCurrent().decomposedItems;
+        const previousById = new Map(first.map((item) => [item.id, item]));
+        const replaced = next.filter((item) => previousById.get(item.id) !== item).map((item) => item.id);
+        expect(replaced).toEqual(['msg:m5', 'msg:m6', 'transcript-marker:turn-end:c']);
         await hook.unmount();
     });
 

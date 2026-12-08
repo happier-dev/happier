@@ -37,6 +37,7 @@ import { createExternalSessionPersistedTakeoverPhaseRunner } from './takeoverPha
 import { logger } from '@/ui/logger';
 import { writeJsonAtomic } from '@/utils/fs/writeJsonAtomic';
 import { garbageCollectUncommittedSessionMedia } from '@/session/media/garbageCollect';
+import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 
 import {
   createExternalSessionMaterializeActionExecutor as createExternalSessionMaterializeActionExecutorProduction,
@@ -47,10 +48,14 @@ import {
   acknowledgeExternalSessionOperationProgressProjection,
   compactExternalSessionOperationRecordToTerminalReceipt,
   listExternalSessionOperationRecords,
+  mutateExternalSessionOperationRecordAtRevision,
   readExternalSessionOperationRecord,
   readExternalSessionOperationStoredEntry,
+  resolveExternalSessionOperationAccountScope,
+  resolveExternalSessionOperationRecordsDirectory,
   writeExternalSessionOperationRecord,
 } from './operationRecordStore';
+import { recoverExternalSessionTakeoverPrecommitAdmission } from './takeoverPrecommitAdmissionRecovery';
 import {
   repairExternalSessionOperationProgressProjections,
   selectExternalSessionOperationProgressMetadata,
@@ -62,6 +67,16 @@ import {
 type MaterializeExecutorDependencies = Parameters<
   typeof createExternalSessionMaterializeActionExecutorProduction
 >[0];
+
+const credentialBoundary = vi.hoisted(() => ({
+  read: vi.fn<() => Promise<StoredCredentials | null>>(async () => null),
+}));
+
+// Stored credential acquisition is the Account-selection system boundary.
+vi.mock('@/persistence', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/persistence')>(),
+  readStoredCredentials: credentialBoundary.read,
+}));
 
 function createExternalSessionMaterializeActionExecutor(
   dependencies: Omit<MaterializeExecutorDependencies, 'revalidateSource'>
@@ -316,6 +331,7 @@ async function* noFinalCatchUpPages() {
 afterEach(async () => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+  credentialBoundary.read.mockReset().mockResolvedValue(null);
   await Promise.all(roots.splice(0).map(async (root) => {
     await rm(root, { recursive: true, force: true });
   }));
@@ -344,10 +360,6 @@ describe('external session materialize action', () => {
       operationExclusion,
       staging: createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       }),
       describeSource: async () => ({
         capturedSource: {
@@ -384,6 +396,68 @@ describe('external session materialize action', () => {
     expect(records[0]).toMatchObject({ authorIntent });
   });
 
+  it.each(['retry', 'discard'] as const)(
+    'releases process ownership when the fenced record read fails during %s',
+    async (intent) => {
+      const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-materialize-read-failure-'));
+      roots.push(activeServerDir);
+      const { terminalResult: _terminalResult, ...withoutTerminal } = terminalMaterializeRecord('discarded');
+      const initial: ExternalSessionOperationRecordV1 = intent === 'discard'
+        ? terminalMaterializeRecord('discarded')
+        : {
+          ...withoutTerminal,
+          status: 'awaiting_user_resume',
+          phase: 'validating',
+          retryTargetPhase: 'validating',
+        };
+      await writeExternalSessionOperationRecord(activeServerDir, initial);
+      const recordsDirectory = await resolveExternalSessionOperationRecordsDirectory(
+        activeServerDir,
+        initial.operationId,
+      );
+      const recordPath = join(recordsDirectory,
+        `${createHash('sha256').update(initial.operationId, 'utf8').digest('hex')}.json`);
+      const exclusion = createExternalSessionOperationExclusion({
+        activeServerDir,
+        ownerId: 'record-read-failure',
+      });
+      const operationRequest = {
+        kind: 'materialize' as const,
+        sessionId: initial.request.sessionId,
+        requestId: initial.request.idempotencyKey,
+        sourceIdentity: JSON.stringify(initial.request.source.qualifiedIdentity),
+        sourceGeneration: initial.request.source.sourceGeneration,
+      };
+      const executor = createExternalSessionMaterializeActionExecutor({
+        activeServerDir,
+        operationExclusion: {
+          acquire: async (request, input) => {
+            const result = await exclusion.acquire(request, input);
+            // Filesystem failure after real ownership admission exercises the
+            // record read that must remain inside the release lifetime.
+            if (result.status === 'acquired') await writeFile(recordPath, '{');
+            return result;
+          },
+        },
+        staging: createExternalSessionOperationPrivateStagingStore({
+          activeServerDir,
+        }),
+        describeSource: async () => { throw new Error('unexpected source read'); },
+        readNewestFirstPages: async function* () {},
+        readFinalCatchUpPages: noFinalCatchUpPages,
+        sendHistoricalCommand: async () => { throw new Error('unexpected import command'); },
+      });
+      await executor[intent]({
+        sessionId: initial.request.sessionId,
+        operationId: initial.operationId,
+        revision: initial.revision,
+      }).catch(() => undefined);
+      const replacement = await exclusion.acquire(operationRequest);
+      if (replacement.status === 'acquired') await replacement.claim.release();
+      expect(replacement.status).toBe('acquired');
+    },
+  );
+
   it('releases a described source capture when admission fails before the page generator starts', async () => {
     const activeServerDir = await mkdtemp(join(
       tmpdir(),
@@ -400,10 +474,6 @@ describe('external session materialize action', () => {
       }),
       staging: createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       }),
       describeSource: async () => ({
         capturedSource: {
@@ -428,7 +498,7 @@ describe('external session materialize action', () => {
     });
     expect(readNewestFirstPages).not.toHaveBeenCalled();
     expect(releaseSourceCapture).toHaveBeenCalledOnce();
-    expect(releaseSourceCapture).toHaveBeenCalledWith(request());
+    expect(releaseSourceCapture).toHaveBeenCalledWith(request(), undefined);
   });
 
   it('fails a converged-owner wait error without reacquiring or starting effects', async () => {
@@ -451,8 +521,6 @@ describe('external session materialize action', () => {
           sourceGeneration: request().source.sourceGeneration,
         },
         acquiredAtMs: 1,
-        renewedAtMs: 1,
-        expiresAtMs: 2,
       },
       waitForRelease: async () => ({
         status: 'failed' as const,
@@ -465,10 +533,6 @@ describe('external session materialize action', () => {
       operationExclusion: { acquire },
       staging: createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       }),
       describeSource: async () => {
         effect();
@@ -513,8 +577,6 @@ describe('external session materialize action', () => {
             sourceGeneration: request().source.sourceGeneration,
           },
           acquiredAtMs: 1,
-          renewedAtMs: 1,
-          expiresAtMs: 2,
         },
         waitForRelease: async () => ({ status: 'ready' as const }),
       })
@@ -529,10 +591,6 @@ describe('external session materialize action', () => {
       operationExclusion: { acquire },
       staging: createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       }),
       describeSource: async () => {
         effect();
@@ -559,7 +617,7 @@ describe('external session materialize action', () => {
     expect(effect).not.toHaveBeenCalled();
   });
 
-  it('fails receipt-backed exact-owner actions as invalid state without effects', async () => {
+  it('reads a receipt while refusing exact-owner recovery actions without effects', async () => {
     const activeServerDir = await mkdtemp(join(
       tmpdir(),
       'happier-materialize-compacted-receipt-actions-',
@@ -605,10 +663,6 @@ describe('external session materialize action', () => {
       operationExclusion,
       staging: createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       }),
       describeSource: async () => {
         effect();
@@ -629,8 +683,12 @@ describe('external session materialize action', () => {
       revision: completed.revision,
     };
 
+    await expect(executor.status(reference)).resolves.toMatchObject({
+      ok: true,
+      operation: reference,
+      presentation: { status: 'completed', phase: 'finalizing' },
+    });
     for (const run of [
-      () => executor.status(reference),
       () => executor.cancel(reference),
       () => executor.resume(reference),
       () => executor.retry(reference),
@@ -666,10 +724,6 @@ describe('external session materialize action', () => {
       operationExclusion: { acquire: vi.fn() },
       staging: createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       }),
       describeSource: async () => {
         effect();
@@ -724,10 +778,6 @@ describe('external session materialize action', () => {
       operationExclusion: { acquire: vi.fn() },
       staging: createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       }),
       describeSource: vi.fn(),
       readNewestFirstPages: async function* () {},
@@ -767,10 +817,6 @@ describe('external session materialize action', () => {
     await writeExternalSessionOperationRecord(activeServerDir, abandoned);
     const durableStaging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 20, maxBytes: 50_000 },
-        aggregate: { maxItems: 40, maxBytes: 100_000 },
-      },
     });
     await durableStaging.beginOperation({
       operationId: abandoned.operationId,
@@ -848,10 +894,6 @@ describe('external session materialize action', () => {
       operationExclusion,
       staging: createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       }),
       describeSource: vi.fn(),
       readNewestFirstPages: async function* () {},
@@ -916,29 +958,51 @@ describe('external session materialize action', () => {
     });
   });
 
-  it('compacts a discarded materialization record after canonical staging cleanup', async () => {
+  it('cleans discarded workspace media and compacts the record in its admitted Account partition', async () => {
     const activeServerDir = await mkdtemp(join(
       tmpdir(),
       'happier-materialize-discarded-cleanup-receipt-',
     ));
     roots.push(activeServerDir);
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: 'discarded-account-a' })).toString('base64url')}.`;
+    const accountScope = resolveExternalSessionOperationAccountScope(activeServerDir, token)!;
     const discarded = terminalMaterializeRecord('discarded');
-    await writeExternalSessionOperationRecord(activeServerDir, discarded);
+    await writeExternalSessionOperationRecord(activeServerDir, discarded, { accountScope });
     await acknowledgeExternalSessionOperationProgressProjection({
       activeServerDir,
       operationId: discarded.operationId,
       projectedRevision: discarded.revision,
+      accountScope,
     });
+    const createStaging = () => createExternalSessionOperationPrivateStagingStore({
+      activeServerDir,
+    });
+    const admittedStaging = createStaging();
+    await admittedStaging.beginOperation({
+      operationId: discarded.operationId,
+      accountScope,
+      representation: 'content',
+      capturedSource: {
+        sourceIdentity: 'source-identity-1',
+        sourceGeneration: 'source-1',
+        revision: 'revision-1',
+        boundary: 'boundary-1',
+      },
+    });
+    const media = [{
+      workingDirectory: '/workspace',
+      candidateWorkspaceRelativePath: '.happier/uploads/discarded.png',
+    }];
+    await admittedStaging.recordCreatedWorkspaceMedia({ operationId: discarded.operationId, media });
+    await admittedStaging.pauseOperation({ operationId: discarded.operationId, expiresAtMs: 1 });
+    await admittedStaging.markExpiredPausedWorkDiscardRequired({ operationId: discarded.operationId, nowMs: 1 });
+    const garbageCollectWorkspaceMedia = vi.fn(async () => ({ deletedFiles: 1, deletedBytes: 1 }));
     const executor = createExternalSessionMaterializeActionExecutor({
       activeServerDir,
       operationExclusion: { acquire: vi.fn() },
-      staging: createExternalSessionOperationPrivateStagingStore({
-        activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
-      }),
+      // Passive repair can begin in a fresh store with another ambient Account.
+      staging: createStaging(),
+      garbageCollectWorkspaceMedia,
       describeSource: vi.fn(),
       readNewestFirstPages: async function* () {},
       readFinalCatchUpPages: noFinalCatchUpPages,
@@ -949,10 +1013,17 @@ describe('external session materialize action', () => {
     // its durable idempotency evidence lives in the existing receipt.
     await expect(executor.cleanupTerminalStaging?.(
       discarded.operationId,
-    )).resolves.toBe('missing');
+      accountScope,
+    )).resolves.toBe('cleaned');
+    expect(garbageCollectWorkspaceMedia).toHaveBeenCalledWith({
+      workingDirectory: '/workspace',
+      candidateWorkspaceRelativePaths: ['.happier/uploads/discarded.png'],
+      reason: 'interrupted_ingestion',
+    });
     await expect(readExternalSessionOperationStoredEntry(
       activeServerDir,
       discarded.operationId,
+      accountScope,
     )).resolves.toMatchObject({
       kind: 'terminal_receipt',
       receipt: {
@@ -967,13 +1038,127 @@ describe('external session materialize action', () => {
     });
   });
 
+  it.each([
+    { action: 'cancel', forwarded: false },
+    { action: 'discard', forwarded: false },
+    { action: 'cancel', forwarded: true },
+    { action: 'discard', forwarded: true },
+  ] as const)(
+    'keeps admitted $action in Account A after selection changes and denies a fresh Account B request (forwarded=$forwarded)',
+    async ({ action, forwarded }) => {
+      const activeServerDir = await mkdtemp(join(tmpdir(), `happier-materialize-${action}-account-`));
+      roots.push(activeServerDir);
+      const credentialsFor = (subject: string): StoredCredentials => ({
+        token: `e30.${Buffer.from(JSON.stringify({ sub: subject })).toString('base64url')}.`,
+        encryption: null,
+      });
+      const credentialsA = credentialsFor('control-account-a');
+      const credentialsB = credentialsFor('control-account-b');
+      const accountScope = resolveExternalSessionOperationAccountScope(activeServerDir, credentialsA.token)!;
+      const base = cancelledInitialPartialMaterializeRecord();
+      const { terminalResult: _terminalResult, cancellation: _cancellation, ...withoutTerminal } = base;
+      const initial = action === 'discard' ? base : ExternalSessionOperationRecordV1Schema.parse({
+        ...withoutTerminal,
+        status: 'running',
+      });
+      await writeExternalSessionOperationRecord(activeServerDir, initial, { accountScope });
+      const createStaging = () => createExternalSessionOperationPrivateStagingStore({
+        activeServerDir,
+      });
+      const admittedStaging = createStaging();
+      await admittedStaging.beginOperation({
+        operationId: initial.operationId,
+        accountScope,
+        representation: 'content',
+        capturedSource: {
+          sourceIdentity: 'source-identity-1',
+          sourceGeneration: 'source-1',
+          revision: 'revision-1',
+          boundary: 'boundary-1',
+        },
+      });
+      await admittedStaging.recordCreatedWorkspaceMedia({
+        operationId: initial.operationId,
+        media: [{ workingDirectory: '/workspace', candidateWorkspaceRelativePath: '.happier/uploads/control.png' }],
+      });
+      // The first credential acquisition returns A, but ambient selection is B
+      // before the first locked mutation (or Discard's physical acquisition).
+      credentialBoundary.read.mockResolvedValue(credentialsB);
+      if (!forwarded) credentialBoundary.read.mockResolvedValueOnce(credentialsA);
+      const publishProgress = vi.fn<NonNullable<MaterializeExecutorDependencies['publishProgress']>>(async (input) => {
+        expect(input.credentials).toEqual(credentialsA);
+        expect(input.accountScope).toEqual(accountScope);
+        return await acknowledgeExternalSessionOperationProgressProjection({
+          activeServerDir,
+          operationId: input.progress.operationId,
+          projectedRevision: input.progress.revision,
+          accountScope: input.accountScope,
+        });
+      });
+      const garbageCollectWorkspaceMedia = vi.fn(async () => ({ deletedFiles: 1, deletedBytes: 1 }));
+      const executor = createExternalSessionMaterializeActionExecutor({
+        activeServerDir,
+        captureAccount: async () => {
+          const credentials = await readStoredCredentials();
+          if (!credentials) throw new Error('credentials unavailable');
+          return {
+            credentials,
+            accountScope: resolveExternalSessionOperationAccountScope(activeServerDir, credentials.token)!,
+          };
+        },
+        operationExclusion: createExternalSessionOperationExclusion({ activeServerDir, ownerId: `account-${action}` }),
+        staging: createStaging(),
+        garbageCollectWorkspaceMedia,
+        publishProgress,
+        describeSource: vi.fn(),
+        readNewestFirstPages: async function* () {},
+        readFinalCatchUpPages: noFinalCatchUpPages,
+        sendHistoricalCommand: async (command) => {
+          if (command.kind === 'discard') return {
+            v: 1, kind: 'discarded', claim: command.claim, revision: command.expectedRevision,
+          };
+          if (command.kind === 'resume') return {
+            v: 1, kind: 'ready', claim: command.claim, revision: command.expectedRevision,
+            historicalImportJobId: 'initial-partial-job', priorStableStorage: machineOnlyPriorStableStorage,
+            limits: { maxItems: 200, maxSerializedBytes: 524_288 },
+            acceptedThroughServerSeq: 3,
+          };
+          throw new Error(`Unexpected control command: ${command.kind}`);
+        },
+      });
+      const input = { sessionId: initial.request.sessionId, operationId: initial.operationId, revision: initial.revision };
+
+      const context = forwarded ? { accountAdmission: { credentials: credentialsA, accountScope } } : undefined;
+      await expect(executor[action](input, context)).resolves.toMatchObject({
+        ok: true,
+        progress: { status: action === 'cancel' ? 'awaiting_user_resume' : 'discarded' },
+      });
+      expect(credentialBoundary.read).toHaveBeenCalledTimes(forwarded ? 0 : 1);
+      expect(publishProgress).toHaveBeenCalled();
+      if (action === 'discard') {
+        expect(garbageCollectWorkspaceMedia).toHaveBeenCalledWith({
+          workingDirectory: '/workspace',
+          candidateWorkspaceRelativePaths: ['.happier/uploads/control.png'],
+          reason: 'interrupted_ingestion',
+        });
+        await expect(readExternalSessionOperationStoredEntry(activeServerDir, initial.operationId, accountScope))
+          .resolves.toMatchObject({ kind: 'terminal_receipt' });
+      } else {
+        await expect(readExternalSessionOperationRecord(activeServerDir, initial.operationId, accountScope))
+          .resolves.toMatchObject({ status: 'awaiting_user_resume', fence: { kind: 'initial_server_partial' } });
+      }
+      const published = publishProgress.mock.calls.length;
+      await expect(executor[action](input)).resolves.toMatchObject({ ok: false, error: { code: 'operation_not_found' } });
+      expect(publishProgress).toHaveBeenCalledTimes(published);
+    },
+  );
+
   it('cancels Start behind passive repair without beginning a claim or source effect after release', async () => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-materialize-start-barrier-cancel-'));
     roots.push(activeServerDir);
     const operationExclusion = createExternalSessionOperationExclusion({
       activeServerDir,
       ownerId: 'materialize-start-barrier-cancel',
-      claimMutationLockAcquisitionTimeoutMs: 10_000,
     });
     let signalRepairStarted!: () => void;
     const repairStarted = new Promise<void>((resolve) => {
@@ -999,10 +1184,6 @@ describe('external session materialize action', () => {
       operationExclusion,
       staging: createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       }),
       describeSource,
       readNewestFirstPages: async function* () {
@@ -1094,10 +1275,6 @@ describe('external session materialize action', () => {
       operationExclusion: { acquire },
       staging: createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       }),
       describeSource,
       readNewestFirstPages: async function* () {
@@ -1135,10 +1312,6 @@ describe('external session materialize action', () => {
       operationExclusion: { acquire },
       staging: createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       }),
       describeSource,
       readNewestFirstPages: async function* () {
@@ -1196,10 +1369,6 @@ describe('external session materialize action', () => {
       operationExclusion,
       staging: createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       }),
       describeSource,
       validateProgressSelection,
@@ -1248,10 +1417,6 @@ describe('external session materialize action', () => {
       operationExclusion,
       staging: createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       }),
       describeSource,
       readNewestFirstPages: async function* () {
@@ -1309,10 +1474,6 @@ describe('external session materialize action', () => {
       operationExclusion,
       staging: createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       }),
       describeSource: async () => ({
         capturedSource: {
@@ -1423,10 +1584,6 @@ describe('external session materialize action', () => {
     });
     const staging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 20, maxBytes: 50_000 },
-        aggregate: { maxItems: 40, maxBytes: 100_000 },
-      },
     });
     const serverOrder: string[] = [];
     let observedCommittedCheckpointBeforeNextGroup = false;
@@ -1647,7 +1804,81 @@ describe('external session materialize action', () => {
     });
     expect(sendHistoricalCommand).toHaveBeenCalledTimes(callsAfterCompletion);
     expect(releaseSourceCapture).toHaveBeenCalledOnce();
-    expect(releaseSourceCapture).toHaveBeenCalledWith(request());
+    expect(releaseSourceCapture).toHaveBeenCalledWith(request(), undefined);
+  });
+
+  it.each(['none', 'batch', 'finalize'] as const)('retains the Account partition and refusal cause for final catch-up (%s)', async (refusal) => {
+    const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-materialize-catch-up-account-'));
+    roots.push(activeServerDir);
+    const tokenFor = (sub: string) => `e30.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.`;
+    const credentials = { token: tokenFor('catch-up-account-a'), encryption: null };
+    const accountScope = resolveExternalSessionOperationAccountScope(activeServerDir, credentials.token)!;
+    credentialBoundary.read.mockResolvedValue({ token: tokenFor('catch-up-account-b'), encryption: null });
+    const sourceRead = {
+      availability: 'reachable', sourceIdentity: 'source-identity-1', sourceGeneration: 'source-1',
+      revision: 'revision-1', relationshipToCapture: 'same', eof: true,
+    } as const;
+    let catchUpRead = false;
+    const imported: string[] = [];
+    const executor = createExternalSessionMaterializeActionExecutor({
+      activeServerDir,
+      operationExclusion: createExternalSessionOperationExclusion({ activeServerDir, ownerId: 'catch-up-account' }),
+      staging: createExternalSessionOperationPrivateStagingStore({
+        activeServerDir,
+      }),
+      describeSource: async () => ({
+        capturedSource: { sourceIdentity: 'source-identity-1', sourceGeneration: 'source-1', revision: 'revision-1', boundary: 'boundary-1' },
+        linkedSessionRevision: 1,
+      }),
+      readNewestFirstPages: async function* () {
+        yield { groupId: 'initial', items: [item('initial')], sourceRead };
+      },
+      readFinalCatchUpPages: async function* () {
+        if (catchUpRead) return;
+        catchUpRead = true;
+        yield {
+          groupId: 'extension', items: [item('extension')],
+          sourceRead: { ...sourceRead, revision: 'revision-2', relationshipToCapture: 'appended' },
+        };
+      },
+      sendHistoricalCommand: async (command) => {
+        const authority = inspectAuthorityResponse(command, machineOnlyPriorStableStorage);
+        if (authority) return authority;
+        if (command.kind === 'begin' || command.kind === 'resume') return {
+          v: 1, kind: 'ready', claim: command.claim, revision: command.expectedRevision,
+          historicalImportJobId: 'catch-up-job', priorStableStorage: machineOnlyPriorStableStorage,
+          limits: { maxItems: 1, maxSerializedBytes: 524_288 },
+        };
+        if (command.kind === 'batch') {
+          if (refusal === 'batch' && imported.length > 0) return { v: 1, kind: 'error', errorCode: 'batch_conflict', message: 'private boundary detail' };
+          imported.push(...command.items.map(entry => entry.localId));
+          return {
+            v: 1, kind: 'batch_accepted', claim: command.claim, revision: command.expectedRevision,
+            batchId: command.batchId, acceptedThroughServerSeq: imported.length,
+          };
+        }
+        if (command.kind === 'finalize' && refusal === 'finalize') return { v: 1, kind: 'error', errorCode: 'invalid_state', message: 'private boundary detail' };
+        if (command.kind === 'finalize') return {
+          v: 1, kind: 'finalized', claim: command.claim, revision: command.expectedRevision,
+          acceptedThroughServerSeq: command.expectedAcceptedThroughServerSeq,
+          publication: { materializationPublicationId: 'catch-up-publication', materializedThroughSourceAt: 1, publishedThroughServerSeq: imported.length },
+        };
+        throw new Error(`Unexpected catch-up command: ${command.kind}`);
+      },
+    });
+
+    const result = await executor.start({ request: request() }, { accountAdmission: { credentials, accountScope } });
+
+    if (refusal !== 'none') {
+      expect(result).toMatchObject({ ok: true, progress: { status: 'awaiting_user_resume', error: { code: 'historical_import_failed', publicationErrorCode: refusal === 'batch' ? 'batch_conflict' : 'invalid_state' } } });
+      return;
+    }
+    expect(result).toMatchObject({ ok: true, progress: { status: 'completed', checkpoint: { importedItemCount: 2 } } });
+    expect(imported).toEqual(['history:initial', 'history:extension']);
+    if (!result.ok) throw new Error('Expected scoped catch-up completion');
+    await expect(readExternalSessionOperationRecord(activeServerDir, result.progress.operationId, accountScope))
+      .resolves.toMatchObject({ status: 'completed', canonicalOwnerEvidence: { sourceSnapshotEvidenceRef: 'revision-2' } });
+    await expect(readExternalSessionOperationRecord(activeServerDir, result.progress.operationId)).resolves.toBeNull();
   });
 
   it('recovers a durably completed final catch-up capture before replaying it after restart', async () => {
@@ -1662,10 +1893,6 @@ describe('external session materialize action', () => {
     });
     const durableStaging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 20, maxBytes: 50_000 },
-        aggregate: { maxItems: 40, maxBytes: 100_000 },
-      },
     });
     let completeCaptureCalls = 0;
     const crashingStaging: ExternalSessionOperationPrivateStagingStore = {
@@ -1860,13 +2087,8 @@ describe('external session materialize action', () => {
       revision: 'revision-1',
       boundary: 'boundary-1',
     } as const;
-    const limits = {
-      perOperation: { maxItems: 20, maxBytes: 50_000 },
-      aggregate: { maxItems: 40, maxBytes: 100_000 },
-    } as const;
     const durableStaging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits,
     });
     const stagingReference = await durableStaging.beginOperation({
       operationId,
@@ -1896,7 +2118,6 @@ describe('external session materialize action', () => {
     let failHeaderFoldOnce = true;
     const crashingStaging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits,
       persistence: {
         writeJsonAtomic: async (path, value) => {
           const normalized = path.replaceAll('\\', '/');
@@ -2044,10 +2265,6 @@ describe('external session materialize action', () => {
     roots.push(activeServerDir);
     const staging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 20, maxBytes: 50_000 },
-        aggregate: { maxItems: 40, maxBytes: 100_000 },
-      },
     });
     let rejectedCheckpointPublication = false;
     const publishProgress = vi.fn(async ({
@@ -2181,10 +2398,6 @@ describe('external session materialize action', () => {
     });
     const staging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 20, maxBytes: 50_000 },
-        aggregate: { maxItems: 40, maxBytes: 100_000 },
-      },
     });
     const sendHistoricalCommand = vi.fn(async (
       command: ExternalSessionOperationSocketCommandV1,
@@ -2293,84 +2506,166 @@ describe('external session materialize action', () => {
       .toEqual(['begin', 'resume']);
   });
 
-  it('presents a declared staging-capacity error when durable page staging refuses the capture', async () => {
-    const activeServerDir = await mkdtemp(join(
-      tmpdir(),
-      'happier-materialize-staging-capacity-',
-    ));
-    roots.push(activeServerDir);
-    let secondPageRequested = false;
-    const executor = createExternalSessionMaterializeActionExecutor({
-      activeServerDir,
-      operationExclusion: createExternalSessionOperationExclusion({
+  it.runIf(process.env.HAPPIER_RUN_EXTERNAL_SESSION_BENCHMARK === '1')(
+    'completes a capture over 512 MiB by resuming its historical job and replaying oldest first',
+    async () => {
+      const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-materialize-large-capture-'));
+      roots.push(activeServerDir);
+      const oldStagingByteCap = 512 * 1024 * 1024;
+      const itemsPerPage = 32;
+      const text = 'x'.repeat(255 * 1024);
+      const pageCount = Math.floor(oldStagingByteCap / (itemsPerPage * text.length)) + 1;
+      const itemCount = pageCount * itemsPerPage;
+      const capturedSource = {
+        sourceIdentity: 'large-capture-source',
+        sourceGeneration: 'source-1',
+        revision: 'revision-1',
+        boundary: 'boundary-1',
+      } as const;
+      const staging = createExternalSessionOperationPrivateStagingStore({ activeServerDir });
+      const jobId = 'large-capture-job';
+      const accepted: string[] = [];
+      const commands: string[] = [];
+      let captureCount = 0;
+      let paused = false;
+      const executor = createExternalSessionMaterializeActionExecutor({
         activeServerDir,
-        ownerId: 'materialize-staging-capacity-owner',
-      }),
-      staging: createExternalSessionOperationPrivateStagingStore({
-        activeServerDir,
-        limits: {
-          perOperation: { maxItems: 1, maxBytes: 50_000 },
-          aggregate: { maxItems: 10, maxBytes: 100_000 },
+        operationExclusion: createExternalSessionOperationExclusion({
+          activeServerDir,
+          ownerId: 'large-capture-owner',
+        }),
+        staging,
+        describeSource: async () => ({
+          capturedSource,
+          priorStableStorage: machineOnlyPriorStableStorage,
+          linkedSessionRevision: 1,
+        }),
+        readNewestFirstPages: async function* () {
+          captureCount += 1;
+          for (let pageIndex = pageCount - 1; pageIndex >= 0; pageIndex -= 1) {
+            yield {
+              groupId: `source-page-${pageIndex}`,
+              items: Array.from({ length: itemsPerPage }, (_, itemIndex) => {
+                const id = pageIndex * itemsPerPage + itemIndex;
+                const message = item(String(id));
+                return { ...message, content: { ...message.content, v: { role: 'user', text } } };
+              }),
+              sourceRead: {
+                availability: 'reachable',
+                sourceIdentity: capturedSource.sourceIdentity,
+                sourceGeneration: capturedSource.sourceGeneration,
+                revision: capturedSource.revision,
+                relationshipToCapture: 'same',
+                eof: pageIndex === 0,
+              },
+            } as const;
+          }
         },
-      }),
-      describeSource: async () => ({
-        capturedSource: {
-          sourceIdentity: 'source-identity-staging-capacity',
-          sourceGeneration: 'source-1',
-          revision: 'revision-1',
-          boundary: 'boundary-1',
+        readFinalCatchUpPages: noFinalCatchUpPages,
+        sendHistoricalCommand: async (command) => {
+          const authority = inspectAuthorityResponse(command, machineOnlyPriorStableStorage);
+          if (authority) return authority;
+          if (command.kind === 'begin' || command.kind === 'resume') {
+            commands.push(command.kind);
+            return {
+              v: 1,
+              kind: 'ready',
+              claim: command.claim,
+              revision: command.expectedRevision,
+              historicalImportJobId: jobId,
+              limits: { maxItems: 200, maxSerializedBytes: 524_288 },
+              priorStableStorage: machineOnlyPriorStableStorage,
+              ...(command.kind === 'resume' ? { acceptedThroughServerSeq: accepted.length } : {}),
+            };
+          }
+          if (command.kind === 'batch') {
+            if (accepted.length === itemsPerPage && !paused) {
+              paused = true;
+              return {
+                v: 1,
+                kind: 'error',
+                errorCode: 'internal_error',
+                message: 'Temporary transport failure after the first oldest-first group.',
+              };
+            }
+            accepted.push(...command.items.map((entry) => entry.localId));
+            return {
+              v: 1,
+              kind: 'batch_accepted',
+              claim: command.claim,
+              revision: command.expectedRevision,
+              batchId: command.batchId,
+              acceptedThroughServerSeq: accepted.length,
+            };
+          }
+          if (command.kind === 'finalize') {
+            commands.push(command.kind);
+            return {
+              v: 1,
+              kind: 'finalized',
+              claim: command.claim,
+              revision: command.expectedRevision,
+              acceptedThroughServerSeq: command.expectedAcceptedThroughServerSeq,
+              publication: {
+                materializationPublicationId: 'large-capture-publication',
+                materializedThroughSourceAt: 2,
+                publishedThroughServerSeq: accepted.length,
+              },
+            };
+          }
+          throw new Error(`Unexpected historical import command: ${command.kind}`);
         },
-        priorStableStorage: machineOnlyPriorStableStorage,
-        linkedSessionRevision: 1,
-      }),
-      readNewestFirstPages: async function* () {
-        yield {
-          groupId: 'oversize-capacity-page',
-          items: [item('one'), item('two')],
-          sourceRead: {
-            availability: 'reachable',
-            sourceIdentity: 'source-identity-staging-capacity',
-            sourceGeneration: 'source-1',
-            revision: 'revision-1',
-            relationshipToCapture: 'same',
-            eof: true,
-          },
-        } as const;
-        secondPageRequested = true;
-        yield {
-          groupId: 'must-not-be-buffered-after-capacity-refusal',
-          items: [item('three')],
-          sourceRead: {
-            availability: 'reachable',
-            sourceIdentity: 'source-identity-staging-capacity',
-            sourceGeneration: 'source-1',
-            revision: 'revision-1',
-            relationshipToCapture: 'same',
-            eof: true,
-          },
-        } as const;
-      },
-      readFinalCatchUpPages: noFinalCatchUpPages,
-      sendHistoricalCommand: inspectOnlyCommandHandler(
-        machineOnlyPriorStableStorage,
-      ),
-    });
+      });
 
-    await expect(executor.start({
-      request: {
-        ...request(),
-        idempotencyKey: 'materialize-staging-capacity',
-      },
-    })).resolves.toMatchObject({
-      ok: true,
-      progress: {
-        status: 'awaiting_user_resume',
-        phase: 'staging',
-        error: { code: 'staging_capacity_exceeded', retryable: true },
-      },
-    });
-    expect(secondPageRequested).toBe(false);
-  });
+      const started = await executor.start({
+        request: { ...request(), idempotencyKey: 'materialize-large-capture' },
+      });
+      expect(started).toMatchObject({
+        ok: true,
+        progress: {
+          status: 'awaiting_user_resume',
+          phase: 'importing',
+          error: { code: 'historical_import_failed', publicationErrorCode: 'internal_error' },
+          checkpoint: {
+            sourcePagesRead: pageCount,
+            stagedItemCount: itemCount,
+            importedItemCount: itemsPerPage,
+          },
+        },
+      });
+      if (!started.ok) throw new Error('Expected the staged import to be resumable.');
+      const operationId = started.progress.operationId;
+      await staging.pauseOperation({ operationId, expiresAtMs: Number.MAX_SAFE_INTEGER });
+      await expect(staging.readReplayState(operationId)).resolves.toMatchObject({
+        status: 'ready',
+        lifecycle: 'paused',
+        acknowledgedItemCount: itemsPerPage,
+      });
+      await expect(readExternalSessionOperationRecord(activeServerDir, operationId))
+        .resolves.toMatchObject({ bindings: { historicalImportJobId: jobId } });
+
+      const resumed = await executor.resume(operationReference(started));
+
+      expect(resumed).toMatchObject({
+        ok: true,
+        progress: {
+          operationId,
+          status: 'completed',
+          checkpoint: {
+            stagedItemCount: itemCount,
+            importedItemCount: itemCount,
+            acceptedThroughServerSeq: itemCount,
+          },
+        },
+      });
+      await expect(readExternalSessionOperationRecord(activeServerDir, operationId))
+        .resolves.toMatchObject({ bindings: { historicalImportJobId: jobId } });
+      expect(captureCount).toBe(1);
+      expect(commands).toEqual(['begin', 'resume', 'finalize']);
+      expect(accepted).toEqual(Array.from({ length: itemCount }, (_, id) => `history:${id}`));
+    },
+    120_000,
+  );
 
   it('revalidates and rebuilds only private capture on correction Resume, while an unchanged bad source remains blocked', async () => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-materialize-correction-resume-'));
@@ -2381,10 +2676,6 @@ describe('external session materialize action', () => {
     });
     const staging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 20, maxBytes: 50_000 },
-        aggregate: { maxItems: 40, maxBytes: 100_000 },
-      },
     });
     let sourceCorrected = false;
     let captureAttempts = 0;
@@ -2552,10 +2843,6 @@ describe('external session materialize action', () => {
       });
       const staging = createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       });
       const priorPublication = {
         materializationPublicationId: 'publication-before-post-ack-change',
@@ -2672,10 +2959,6 @@ describe('external session materialize action', () => {
     });
     const staging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 20, maxBytes: 50_000 },
-        aggregate: { maxItems: 40, maxBytes: 100_000 },
-      },
     });
     const commandKinds: string[] = [];
     const executor = createExternalSessionMaterializeActionExecutor({
@@ -2775,10 +3058,6 @@ describe('external session materialize action', () => {
     });
     const durableStaging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 20, maxBytes: 50_000 },
-        aggregate: { maxItems: 40, maxBytes: 100_000 },
-      },
     });
     let interruptAfterAcknowledgement = true;
     const staging: ExternalSessionOperationPrivateStagingStore = {
@@ -2886,10 +3165,6 @@ describe('external session materialize action', () => {
     });
     const durableStaging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 20, maxBytes: 50_000 },
-        aggregate: { maxItems: 40, maxBytes: 100_000 },
-      },
     });
     let interruptAfterAcknowledgement = true;
     const interruptedStaging: ExternalSessionOperationPrivateStagingStore = {
@@ -3096,10 +3371,6 @@ describe('external session materialize action', () => {
     });
     const staging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 100, maxBytes: 100_000 },
-        aggregate: { maxItems: 200, maxBytes: 200_000 },
-      },
       persistence: {
         writeJsonAtomic: async (path, value) => {
           // Atomic replacement is covered by the staging owner suite; this case
@@ -3276,10 +3547,6 @@ describe('external session materialize action', () => {
       });
       const staging = createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       });
       const sendHistoricalCommand = vi.fn(
         inspectOnlyCommandHandler(machineOnlyPriorStableStorage),
@@ -3360,10 +3627,6 @@ describe('external session materialize action', () => {
     });
     const staging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 20, maxBytes: 50_000 },
-        aggregate: { maxItems: 40, maxBytes: 100_000 },
-      },
     });
     const priorPublication = {
       materializationPublicationId: 'publication-prior',
@@ -3538,10 +3801,6 @@ describe('external session materialize action', () => {
       });
       const staging = createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       });
       let rejectNextBatch = true;
       const commands: ExternalSessionOperationSocketCommandV1[] = [];
@@ -3638,7 +3897,7 @@ describe('external session materialize action', () => {
         progress: {
           status: 'awaiting_user_resume',
           phase: 'importing',
-          error: { code: 'historical_import_failed', retryable: true },
+          error: { code: 'historical_import_failed', retryable: true, publicationErrorCode: 'internal_error' },
         },
       });
       if (!interrupted.ok) throw new Error('Expected interrupted operation claim.');
@@ -3690,10 +3949,6 @@ describe('external session materialize action', () => {
     });
     const durableStaging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 20, maxBytes: 50_000 },
-        aggregate: { maxItems: 40, maxBytes: 100_000 },
-      },
     });
     const resumeOperation = vi.fn(async (
       input: Parameters<ExternalSessionOperationPrivateStagingStore['resumeOperation']>[0],
@@ -3869,10 +4124,6 @@ describe('external session materialize action', () => {
     });
     const durableStaging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 20, maxBytes: 50_000 },
-        aggregate: { maxItems: 40, maxBytes: 100_000 },
-      },
     });
     const resumeOperation = vi.fn(async (
       input: Parameters<ExternalSessionOperationPrivateStagingStore['resumeOperation']>[0],
@@ -4032,18 +4283,11 @@ describe('external session materialize action', () => {
     });
     const durableStaging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 20, maxBytes: 50_000 },
-        aggregate: { maxItems: 40, maxBytes: 100_000 },
-      },
     });
     let failCleanup = true;
-    let inspectCurrentOperation:
-      | (() => Promise<ExternalSessionOperationActionResponseV1>)
-      | undefined;
-    let progressObservedDuringFailedCleanup:
-      | ExternalSessionOperationActionResponseV1
-      | undefined;
+    type StatusResponse = ReturnType<ReturnType<typeof createExternalSessionMaterializeActionExecutor>['status']>;
+    let inspectCurrentOperation: (() => StatusResponse) | undefined;
+    let progressObservedDuringFailedCleanup: Awaited<StatusResponse> | undefined;
     let latestPublishedReference:
       | Readonly<{ sessionId: string; operationId: string; revision: number }>
       | undefined;
@@ -4216,7 +4460,7 @@ describe('external session materialize action', () => {
         currentStorageState: 'snapshot_complete',
       },
     });
-    if (!completed.ok) throw new Error('Expected recovered completion.');
+    if (!completed.ok || !('progress' in completed)) throw new Error('Expected recovered completion progress.');
     await expect(durableStaging.readReplayState(completed.progress.operationId)).resolves.toEqual({
       status: 'missing',
     });
@@ -4224,88 +4468,7 @@ describe('external session materialize action', () => {
     },
   );
 
-  it.each([
-    ['lost ownership', async (): Promise<boolean> => false],
-    ['renewal error', async (): Promise<boolean> => {
-      throw new Error('claim storage unavailable');
-    }],
-  ] as const)(
-    'fails typed before staging or import when claim renewal reports %s',
-    async (_case, renew) => {
-      vi.useFakeTimers();
-      const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-materialize-claim-loss-'));
-      roots.push(activeServerDir);
-      const staging = createExternalSessionOperationPrivateStagingStore({
-        activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
-      });
-      const release = vi.fn(async () => undefined);
-      const sendHistoricalCommand = vi.fn();
-      let markDescribeStarted!: () => void;
-      const describeStarted = new Promise<void>((resolve) => {
-        markDescribeStarted = resolve;
-      });
-      const executor = createExternalSessionMaterializeActionExecutor({
-        activeServerDir,
-        operationExclusion: {
-          acquire: async () => ({
-            status: 'acquired',
-            claim: {
-              renew: vi.fn(renew),
-              release,
-              record: { claimId: 'materialize-claim-1' },
-            },
-          }),
-        } as never,
-        staging,
-        describeSource: async () => {
-          markDescribeStarted();
-          return await new Promise((resolve) => {
-            setTimeout(() => resolve({
-              capturedSource: {
-                sourceIdentity: 'source-identity-claim-loss',
-                sourceGeneration: 'source-1',
-                revision: 'revision-claim-loss',
-                boundary: 'boundary-claim-loss',
-              },
-              linkedSessionRevision: 1,
-            }), 60_000);
-          });
-        },
-        readNewestFirstPages: async function* () {
-          return;
-        },
-        readFinalCatchUpPages: noFinalCatchUpPages,
-        sendHistoricalCommand,
-      });
 
-      const resultPromise = executor.start({
-        request: {
-          ...request(),
-          idempotencyKey: `materialize-claim-loss-${_case}`,
-        },
-      });
-      let earlyResult: Awaited<typeof resultPromise> | null = null;
-      void resultPromise.then((result) => {
-        earlyResult = result;
-      });
-      await describeStarted;
-      await vi.advanceTimersByTimeAsync(20_000);
-
-      expect(earlyResult).toEqual({
-        ok: false,
-        error: {
-          code: 'operation_conflict',
-          message: 'external_session_operation_claim_lost',
-        },
-      });
-      expect(sendHistoricalCommand).not.toHaveBeenCalled();
-      expect(release).toHaveBeenCalledOnce();
-    },
-  );
 
   it('retries the same validating operation only before staging or server acceptance', async () => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-materialize-validating-retry-'));
@@ -4316,10 +4479,6 @@ describe('external session materialize action', () => {
     });
     const durableStaging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 20, maxBytes: 50_000 },
-        aggregate: { maxItems: 40, maxBytes: 100_000 },
-      },
     });
     let failFirstBegin = true;
     const staging = {
@@ -4446,10 +4605,6 @@ describe('external session materialize action', () => {
     });
     const staging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 20, maxBytes: 50_000 },
-        aggregate: { maxItems: 40, maxBytes: 100_000 },
-      },
     });
     const readNewestFirstPages = vi.fn(async function* () {
       yield {
@@ -4516,10 +4671,6 @@ describe('external session materialize action', () => {
     roots.push(activeServerDir);
     const staging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 20, maxBytes: 50_000 },
-        aggregate: { maxItems: 40, maxBytes: 100_000 },
-      },
     });
     const sendHistoricalCommand = vi.fn(
       inspectOnlyCommandHandler(machineOnlyPriorStableStorage),
@@ -4591,10 +4742,7 @@ describe('external session materialize action', () => {
     });
     await expect(executor.cancel(
       operationReference(interrupted, staleRevision),
-    )).resolves.toMatchObject({
-      ok: false,
-      error: { code: 'stale_revision' },
-    });
+    )).resolves.toEqual(cancelled);
 
     const restartedExecutor = createExecutor('materialize-cancel-restart-owner');
     const discarded = await restartedExecutor.discard(operationReference(cancelled));
@@ -4643,7 +4791,7 @@ describe('external session materialize action', () => {
     expect(successor.progress.operationId).not.toBe(cancelled.progress.operationId);
   });
 
-  it('cooperatively stops an active capture after durable cancel intent without beginning the next staging effect', async () => {
+  it.each(['page returned', 'page rejected', 'import begin rejected'] as const)('settles active Cancel when the %s after the cancel intent', async (outcome) => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-materialize-active-cancel-'));
     roots.push(activeServerDir);
     const operationExclusion = createExternalSessionOperationExclusion({
@@ -4652,10 +4800,6 @@ describe('external session materialize action', () => {
     });
     const staging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 20, maxBytes: 50_000 },
-        aggregate: { maxItems: 40, maxBytes: 100_000 },
-      },
     });
     let markWaitingForNextPage!: () => void;
     const waitingForNextPage = new Promise<void>((resolve) => {
@@ -4665,9 +4809,16 @@ describe('external session materialize action', () => {
     const nextPage = new Promise<void>((resolve) => {
       releaseNextPage = resolve;
     });
-    const sendHistoricalCommand = vi.fn(
-      inspectOnlyCommandHandler(machineOnlyPriorStableStorage),
-    );
+    const inspect = inspectOnlyCommandHandler(machineOnlyPriorStableStorage);
+    const sendHistoricalCommand = vi.fn(async (command: ExternalSessionOperationSocketCommandV1) => {
+      if (outcome === 'import begin rejected' && command.kind === 'begin') {
+        markWaitingForNextPage();
+        await nextPage;
+        throw new Error('External session historical import command timed out.');
+      }
+      return inspect(command);
+    });
+    const phase = outcome === 'import begin rejected' ? 'importing' : 'staging';
     const semanticRequest = {
       ...request(),
       idempotencyKey: 'materialize-active-cancel',
@@ -4696,11 +4847,15 @@ describe('external session materialize action', () => {
             sourceGeneration: 'source-1',
             revision: 'revision-1',
             relationshipToCapture: 'same',
-            eof: false,
+            eof: outcome === 'import begin rejected',
           },
         } as const;
+        if (outcome === 'import begin rejected') return;
         markWaitingForNextPage();
         await nextPage;
+        if (outcome === 'page rejected') {
+          throw new ExternalSessionMaterializeSourceInterruptionError('source_unavailable', 'Source read ended.');
+        }
         yield {
           groupId: 'must-not-be-staged',
           items: [item('must-not-be-staged')],
@@ -4723,7 +4878,7 @@ describe('external session materialize action', () => {
     const observed = await executor.start({ request: semanticRequest });
     expect(observed).toMatchObject({
       ok: true,
-      progress: { status: 'running', phase: 'staging' },
+      progress: { status: 'running', phase },
     });
     if (!observed.ok) throw new Error('Expected active operation claim.');
 
@@ -4735,17 +4890,20 @@ describe('external session materialize action', () => {
     if (!cancelRequested.ok) throw new Error('Expected durable active cancellation intent.');
     await expect(executor.cancel(operationReference(cancelRequested)))
       .resolves.toEqual(cancelRequested);
+    if (outcome === 'import begin rejected') {
+      expect(cancelRequested.progress.revision).toBe(3);
+    }
     releaseNextPage();
     const cancelled = await runningPromise;
     expect(cancelled).toMatchObject({
       ok: true,
-      progress: { status: 'cancelled', phase: 'staging' },
+      progress: { status: 'cancelled', phase },
     });
     if (!cancelled.ok) throw new Error('Expected active cancellation to settle.');
     await expect(staging.readReplayState(cancelled.progress.operationId)).resolves.toMatchObject({
       status: 'discard_required',
     });
-    expect(sendHistoricalCommand).toHaveBeenCalledOnce();
+    expect(sendHistoricalCommand).toHaveBeenCalledTimes(outcome === 'import begin rejected' ? 2 : 1);
     expect(sendHistoricalCommand.mock.calls[0]?.[0]).toMatchObject({ kind: 'inspect' });
   });
 
@@ -4812,10 +4970,6 @@ describe('external session materialize action', () => {
       }),
       staging: createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       }),
       describeSource,
       readNewestFirstPages,
@@ -4841,10 +4995,7 @@ describe('external session materialize action', () => {
         phase: 'staging',
       },
     });
-    await expect(executor.cancel(ref)).resolves.toMatchObject({
-      ok: false,
-      error: { code: 'stale_revision' },
-    });
+    await expect(executor.cancel(ref)).resolves.toEqual(cancelled);
     expect(describeSource).not.toHaveBeenCalled();
     expect(readNewestFirstPages).not.toHaveBeenCalled();
     expect(sendHistoricalCommand).not.toHaveBeenCalled();
@@ -4859,10 +5010,6 @@ describe('external session materialize action', () => {
     roots.push(activeServerDir);
     const staging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 20, maxBytes: 50_000 },
-        aggregate: { maxItems: 40, maxBytes: 100_000 },
-      },
     });
     const semanticRequest = {
       ...request(),
@@ -4975,7 +5122,12 @@ describe('external session materialize action', () => {
     });
   });
 
-  it('reconciles an in-flight accepted batch before settling active Cancel as server_partial', async () => {
+  it.each([
+    ['resume initial', false, false],
+    ['discard initial', false, false],
+    ['resume catch-up', true, false],
+    ['resume catch-up before begin settles', true, true],
+  ] as const)('settles Cancel and can %s', async (recovery, isCatchUp, cancelBeforeBegin) => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-materialize-import-cancel-'));
     roots.push(activeServerDir);
     const operationExclusion = createExternalSessionOperationExclusion({
@@ -4984,25 +5136,38 @@ describe('external session materialize action', () => {
     });
     const staging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 20, maxBytes: 50_000 },
-        aggregate: { maxItems: 40, maxBytes: 100_000 },
-      },
     });
-    let markBatchInFlight!: () => void;
-    const batchInFlight = new Promise<void>((resolve) => {
-      markBatchInFlight = resolve;
+    let markImportInFlight!: () => void;
+    const importInFlight = new Promise<void>((resolve) => {
+      markImportInFlight = resolve;
     });
-    let releaseBatch!: () => void;
-    const batchRelease = new Promise<void>((resolve) => {
-      releaseBatch = resolve;
+    let releaseImport!: () => void;
+    const importRelease = new Promise<void>((resolve) => {
+      releaseImport = resolve;
     });
-    const commands: ExternalSessionOperationSocketCommandV1[] = [];
+    const priorPublication = {
+      materializationPublicationId: 'publication-before-cancel',
+      materializedThroughSourceAt: 100,
+      publishedThroughServerSeq: 20,
+    } as const;
+    const priorStorage = isCatchUp
+      ? snapshotCompletePriorStableStorage(priorPublication)
+      : machineOnlyPriorStableStorage;
+    const baseSeq = isCatchUp ? priorPublication.publishedThroughServerSeq : 0;
+    const acceptedIds = new Set<string>();
+    const resumedJobIds: string[] = [];
+    const publication = {
+      materializationPublicationId: 'publication-after-resume',
+      materializedThroughSourceAt: 200,
+      publishedThroughServerSeq: baseSeq + 2,
+    } as const;
+    let discardCount = 0;
+    let beginInterrupted = false;
     const semanticRequest = {
       ...request(),
       idempotencyKey: 'materialize-import-cancel',
     };
-    const executor = createExternalSessionMaterializeActionExecutor({
+    const dependencies: Parameters<typeof createExternalSessionMaterializeActionExecutor>[0] = {
       activeServerDir,
       operationExclusion,
       staging,
@@ -5013,7 +5178,7 @@ describe('external session materialize action', () => {
           revision: 'revision-1',
           boundary: 'boundary-1',
         },
-        priorStableStorage: { state: 'machine_only' },
+        priorStableStorage: priorStorage,
         linkedSessionRevision: 1,
       }),
       readNewestFirstPages: async function* () {
@@ -5044,10 +5209,16 @@ describe('external session materialize action', () => {
       },
       readFinalCatchUpPages: noFinalCatchUpPages,
       sendHistoricalCommand: async (command) => {
-        const authority = inspectAuthorityResponse(command, machineOnlyPriorStableStorage);
+        const authority = inspectAuthorityResponse(command, priorStorage);
         if (authority) return authority;
-        commands.push(command);
         if (command.kind === 'begin' || command.kind === 'resume') {
+          if (command.kind === 'begin' && cancelBeforeBegin && !beginInterrupted) {
+            markImportInFlight();
+            await importRelease;
+            beginInterrupted = true;
+            throw new Error('Historical import transport stopped before opening the job.');
+          }
+          if (command.kind === 'resume') resumedJobIds.push(command.claim.operationId);
           return {
             v: 1,
             kind: 'ready',
@@ -5055,38 +5226,51 @@ describe('external session materialize action', () => {
             revision: command.expectedRevision,
             historicalImportJobId: 'job-import-cancel',
             limits: { maxItems: 200, maxSerializedBytes: 524_288 },
-            priorStableStorage: machineOnlyPriorStableStorage,
-            ...(command.kind === 'resume' ? { acceptedThroughServerSeq: 2 } : {}),
+            priorStableStorage: priorStorage,
+            ...(command.kind === 'resume' ? { acceptedThroughServerSeq: baseSeq + acceptedIds.size } : {}),
           };
         }
         if (command.kind === 'batch') {
-          if (command.items[0]?.localId === 'history:accepted-before-cancel') {
-            return {
-              v: 1,
-              kind: 'batch_accepted',
-              claim: command.claim,
-              revision: command.expectedRevision,
-              batchId: command.batchId,
-              acceptedThroughServerSeq: 1,
-            };
+          const isSecondBatch = command.items[0]?.localId === 'history:accepted-during-cancel-second';
+          if (!cancelBeforeBegin && isSecondBatch && acceptedIds.size === 1) {
+            markImportInFlight();
+            await importRelease;
           }
-          markBatchInFlight();
-          await batchRelease;
+          for (const entry of command.items) acceptedIds.add(entry.localId);
           return {
             v: 1,
             kind: 'batch_accepted',
             claim: command.claim,
             revision: command.expectedRevision,
             batchId: command.batchId,
-            acceptedThroughServerSeq: 2,
+            acceptedThroughServerSeq: baseSeq + acceptedIds.size,
           };
+        }
+        if (command.kind === 'finalize') {
+          return {
+            v: 1,
+            kind: 'finalized',
+            claim: command.claim,
+            revision: command.expectedRevision,
+            acceptedThroughServerSeq: baseSeq + acceptedIds.size,
+            publication,
+          };
+        }
+        if (command.kind === 'discard') {
+          discardCount++;
+          acceptedIds.clear();
+          return { v: 1, kind: 'discarded', claim: command.claim, revision: command.expectedRevision };
         }
         return { v: 1, kind: 'error', errorCode: 'invalid_state', message: 'unexpected terminal command' };
       },
-    });
+    };
+    const executor = createExternalSessionMaterializeActionExecutor(dependencies);
 
     const runningPromise = executor.start({ request: semanticRequest });
-    await batchInFlight;
+    await Promise.race([
+      importInFlight,
+      runningPromise.then(() => { throw new Error('Import settled before the cancellation boundary.'); }),
+    ]);
     const observed = await executor.start({ request: semanticRequest });
     expect(observed).toMatchObject({
       ok: true,
@@ -5094,8 +5278,8 @@ describe('external session materialize action', () => {
         status: 'running',
         phase: 'importing',
         checkpoint: {
-          importedItemCount: 1,
-          acceptedThroughServerSeq: 1,
+          importedItemCount: cancelBeforeBegin ? 0 : 1,
+          ...(cancelBeforeBegin ? {} : { acceptedThroughServerSeq: baseSeq + 1 }),
         },
       },
     });
@@ -5105,27 +5289,171 @@ describe('external session materialize action', () => {
       ok: true,
       progress: { status: 'cancel_requested' },
     });
-    releaseBatch();
+    releaseImport();
     const cancelled = await runningPromise;
     expect(cancelled).toMatchObject({
       ok: true,
       progress: {
-        status: 'cancelled',
+        status: 'awaiting_user_resume',
         phase: 'importing',
-        currentStorageState: 'server_partial',
+        currentStorageState: priorStorage.state === 'machine_only' ? 'server_partial' : 'snapshot_complete',
+        retryTargetPhase: 'importing',
         checkpoint: {
-          importedItemCount: 1,
-          acceptedThroughServerSeq: 2,
+          importedItemCount: cancelBeforeBegin ? 0 : 1,
+          ...(cancelBeforeBegin ? {} : { acceptedThroughServerSeq: baseSeq + 2 }),
         },
-        fence: { kind: 'initial_server_partial', acceptedThroughServerSeq: 2 },
+        fence: isCatchUp
+          ? { kind: 'incomplete_update', publication: priorPublication }
+          : { kind: 'initial_server_partial', acceptedThroughServerSeq: baseSeq + 2 },
+        ...(isCatchUp ? { publication: priorPublication } : {}),
       },
     });
-    expect(commands.map((command) => command.kind)).toEqual([
-      'begin',
-      'batch',
-      'batch',
-      'resume',
-    ]);
+    if (!cancelled.ok) throw new Error('Expected durable cancellation settlement.');
+    const importIds = ['history:accepted-before-cancel', 'history:accepted-during-cancel-second'];
+    expect([...acceptedIds]).toEqual(cancelBeforeBegin ? [] : importIds);
+
+    // Reconstruct the daemon owner before making either recovery choice.
+    const restarted = createExternalSessionMaterializeActionExecutor(dependencies);
+    const ref = operationReference(cancelled);
+    if (recovery === 'discard initial') {
+      await expect(restarted.discard(ref)).resolves.toMatchObject({
+        ok: true, progress: { status: 'discarded' },
+      });
+      expect(acceptedIds.size).toBe(0);
+      expect(discardCount).toBe(1);
+    } else {
+      if (isCatchUp) {
+        await expect(restarted.discard(ref)).resolves.toMatchObject({
+          ok: false, error: { code: 'not_allowed' },
+        });
+      }
+      await expect(restarted.resume(ref)).resolves.toMatchObject({
+        ok: true,
+        progress: {
+          operationId: ref.operationId,
+          status: 'completed',
+          checkpoint: { importedItemCount: 2, acceptedThroughServerSeq: baseSeq + 2 },
+          publication,
+        },
+      });
+      expect(resumedJobIds).toEqual(cancelBeforeBegin ? [] : [ref.operationId, ref.operationId]);
+      expect([...acceptedIds]).toEqual(importIds);
+      expect(discardCount).toBe(0);
+    }
+  });
+
+  it('keeps the initial partial discardable when the server committed a batch before the daemon received its receipt', async () => {
+    const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-materialize-lost-ack-'));
+    roots.push(activeServerDir);
+    const operationExclusion = createExternalSessionOperationExclusion({
+      activeServerDir,
+      ownerId: 'materialize-lost-ack-owner',
+    });
+    const staging = createExternalSessionOperationPrivateStagingStore({
+      activeServerDir,
+    });
+    let acceptedThroughServerSeq: number | undefined;
+    const historicalImportJobId = 'job-lost-ack';
+    const sourceIdentity = 'source-identity-lost-ack';
+    const dependencies: MaterializeExecutorDependencies = {
+      activeServerDir,
+      operationExclusion,
+      staging,
+      describeSource: async () => ({
+        capturedSource: {
+          sourceIdentity,
+          sourceGeneration: 'source-1',
+          revision: 'revision-1',
+          boundary: 'boundary-1',
+        },
+        priorStableStorage: machineOnlyPriorStableStorage,
+        linkedSessionRevision: 1,
+      }),
+      revalidateSource: async () => undefined,
+      readNewestFirstPages: async function* () {
+        yield {
+          groupId: 'first-page',
+          items: [item('accepted-before-disconnect')],
+          sourceRead: {
+            availability: 'reachable',
+            sourceIdentity,
+            sourceGeneration: 'source-1',
+            revision: 'revision-1',
+            relationshipToCapture: 'same',
+            eof: true,
+          },
+        } as const;
+      },
+      readFinalCatchUpPages: noFinalCatchUpPages,
+      sendHistoricalCommand: async (command) => {
+        const authority = inspectAuthorityResponse(command, machineOnlyPriorStableStorage);
+        if (authority) return authority;
+        if (command.kind === 'begin' || command.kind === 'resume') {
+          return {
+            v: 1,
+            kind: 'ready',
+            claim: command.claim,
+            revision: command.expectedRevision,
+            historicalImportJobId,
+            limits: { maxItems: 200, maxSerializedBytes: 524_288 },
+            priorStableStorage: machineOnlyPriorStableStorage,
+            ...(acceptedThroughServerSeq === undefined ? {} : { acceptedThroughServerSeq }),
+          };
+        }
+        if (command.kind === 'batch') {
+          expect(acceptedThroughServerSeq).toBeUndefined();
+          acceptedThroughServerSeq = command.items.length;
+          return {
+            v: 1,
+            kind: 'error',
+            errorCode: 'internal_error',
+            message: 'Provider daemon did not receive the committed batch response.',
+          };
+        }
+        if (command.kind === 'discard') {
+          acceptedThroughServerSeq = undefined;
+          return { v: 1, kind: 'discarded', claim: command.claim, revision: command.expectedRevision };
+        }
+        throw new Error(`Unexpected historical import command: ${command.kind}`);
+      },
+    };
+    const executor = createExternalSessionMaterializeActionExecutor(dependencies);
+    const interrupted = await executor.start({ request: request() });
+    expect(acceptedThroughServerSeq).toBe(1);
+    expect(interrupted).toMatchObject({
+      ok: true,
+      progress: { status: 'awaiting_user_resume', phase: 'importing', currentStorageState: 'machine_only' },
+    });
+    if (!interrupted.ok) throw new Error('Expected interrupted initial import.');
+
+    const restarted = createExternalSessionMaterializeActionExecutor({
+      ...dependencies,
+      revalidateSource: async () => {
+        throw new ExternalSessionMaterializeSourceInterruptionError(
+          'source_changed',
+          'Source was rewritten after the server committed the batch.',
+        );
+      },
+    });
+    const sourceChanged = await restarted.resume(operationReference(interrupted));
+    expect(sourceChanged).toMatchObject({
+      ok: true,
+      progress: {
+        operationId: interrupted.progress.operationId,
+        status: 'awaiting_user_resume',
+        phase: 'importing',
+        currentStorageState: 'server_partial',
+        checkpoint: { importedItemCount: 0, acceptedThroughServerSeq: 1 },
+        fence: { kind: 'initial_server_partial', acceptedThroughServerSeq: 1 },
+        error: { code: 'source_changed' },
+      },
+    });
+    if (!sourceChanged.ok) throw new Error('Expected a recoverable source refusal.');
+    await expect(restarted.discard(operationReference(sourceChanged))).resolves.toMatchObject({
+      ok: true,
+      progress: { status: 'discarded', currentStorageState: 'machine_only' },
+    });
+    expect(acceptedThroughServerSeq).toBeUndefined();
   });
 
   it('recovers an acknowledged initial partial from staging before source fencing and permits Discard', async () => {
@@ -5137,10 +5465,6 @@ describe('external session materialize action', () => {
     });
     const durableStaging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 20, maxBytes: 50_000 },
-        aggregate: { maxItems: 40, maxBytes: 100_000 },
-      },
     });
     let recordObservedDuringDiscardCleanup:
       | ExternalSessionOperationRecordV1
@@ -5563,10 +5887,6 @@ describe('external session materialize action', () => {
       });
       const staging = createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       });
       const validating = persistedTakeoverValidatingRecord();
       const semanticRequest = scenario === 'persisted_takeover_resume'
@@ -5727,10 +6047,6 @@ describe('external session materialize action', () => {
     });
     const staging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 20, maxBytes: 50_000 },
-        aggregate: { maxItems: 40, maxBytes: 100_000 },
-      },
     });
     const validating = persistedTakeoverValidatingRecord();
     const initial: ExternalSessionOperationRecordV1 = initialPhase === 'validating'
@@ -5808,6 +6124,22 @@ describe('external session materialize action', () => {
         },
       } as const;
     });
+    let appended = false;
+    const readFinalCatchUpPages = async function* (_request: unknown, cursor: string) {
+      if (!appended || cursor !== 'takeover-source-revision-1') return;
+      yield {
+        groupId: 'takeover-append-page',
+        items: [item('last-native-turn')],
+        sourceRead: {
+          availability: 'reachable' as const,
+          sourceIdentity: 'takeover-source-identity',
+          sourceGeneration: initial.request.source.sourceGeneration,
+          revision: 'takeover-source-revision-2',
+          relationshipToCapture: 'appended' as const,
+          eof: true,
+        },
+      };
+    };
     const executor = createExternalSessionMaterializeActionExecutor({
       activeServerDir,
       operationExclusion,
@@ -5824,7 +6156,7 @@ describe('external session materialize action', () => {
         linkedSessionRevision: 1,
       }),
       readNewestFirstPages,
-      readFinalCatchUpPages: noFinalCatchUpPages,
+      readFinalCatchUpPages,
       sendHistoricalCommand: async (command) => {
         const authority = inspectAuthorityResponse(command, machineOnlyPriorStableStorage);
         if (authority) return authority;
@@ -5837,7 +6169,8 @@ describe('external session materialize action', () => {
             revision: command.expectedRevision,
             historicalImportJobId: 'takeover-import-job',
             limits: { maxItems: 200, maxSerializedBytes: 524_288 },
-            priorStableStorage: machineOnlyPriorStableStorage,
+            priorStableStorage: command.expectedPriorStableStorage,
+            ...(appended ? { acceptedThroughServerSeq: 1 } : {}),
           };
         }
         if (command.kind === 'batch') {
@@ -5859,9 +6192,9 @@ describe('external session materialize action', () => {
             revision: command.expectedRevision,
             acceptedThroughServerSeq: command.expectedAcceptedThroughServerSeq,
             publication: {
-              materializationPublicationId: 'takeover-publication-1',
-              materializedThroughSourceAt: 101,
-              publishedThroughServerSeq: 1,
+              materializationPublicationId: `takeover-publication-${command.expectedAcceptedThroughServerSeq}`,
+              materializedThroughSourceAt: 100 + command.expectedAcceptedThroughServerSeq,
+              publishedThroughServerSeq: command.expectedAcceptedThroughServerSeq,
             },
           };
         }
@@ -5919,10 +6252,12 @@ describe('external session materialize action', () => {
         operationId: initial.operationId,
         revision: initial.revision,
       }),
+      undefined,
     );
     expect(readNewestFirstPages).toHaveBeenCalledWith(
       initial.request,
       takeoverWorkingDirectory,
+      undefined,
     );
     expect(resumeFollowOnFailure).not.toHaveBeenCalled();
     await expect(readExternalSessionOperationRecord(
@@ -5949,6 +6284,45 @@ describe('external session materialize action', () => {
     });
     expect(commands).toHaveLength(commandCountAfterResume);
     expect(resumeFollowOnFailure).not.toHaveBeenCalled();
+    if (initialPhase === 'validating') {
+      const admission = await mutateExternalSessionOperationRecordAtRevision(
+        activeServerDir, initial.operationId, result.progress.revision,
+        ({ retryTargetPhase: _retry, ...current }) => ({
+          ...current,
+          bindings: { ...current.bindings, targetRuntimeAttemptId: 'rejected-attempt' },
+          revision: current.revision + 1,
+          status: 'running',
+        }),
+      );
+      if (!admission.ok) throw new Error('Expected to start an admission attempt');
+      const catchUp = await recoverExternalSessionTakeoverPrecommitAdmission({
+        activeServerDir,
+        targetStorageMode: 'persisted',
+        sessionId: initial.request.sessionId,
+        operationId: initial.operationId,
+        attemptId: 'rejected-attempt',
+        operationClaimId: admission.record.bindings.operationClaimId,
+        message: 'A new native turn was verified before admission.',
+        sourceAdvanced: true,
+        nowMs: admission.record.updatedAtMs,
+      });
+      if (catchUp.status !== 'recovered') throw new Error('Expected a recoverable catch-up');
+      appended = true;
+      const extended = await executor.resumePersistedTakeover({
+        sessionId: initial.request.sessionId,
+        operationId: initial.operationId,
+        revision: catchUp.record.revision,
+      });
+      expect(extended).toMatchObject({ ok: true, progress: {
+        operationId: initial.operationId,
+        status: 'awaiting_user_resume',
+        phase: 'admitting',
+        publication: { materializationPublicationId: 'takeover-publication-2', publishedThroughServerSeq: 2 },
+        fence: { kind: 'none' },
+      } });
+      expect(commands.slice(commandCountAfterResume).map(command => command.kind)).toEqual(['begin', 'batch', 'finalize']);
+      expect(serverOrder).toEqual(['history:takeover-history', 'history:last-native-turn']);
+    }
     },
   );
 
@@ -5964,10 +6338,6 @@ describe('external session materialize action', () => {
     });
     const staging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 20, maxBytes: 50_000 },
-        aggregate: { maxItems: 40, maxBytes: 100_000 },
-      },
     });
     const validating = persistedTakeoverValidatingRecord();
     const capturedSource = {
@@ -6210,10 +6580,6 @@ describe('external session materialize action', () => {
       }),
       staging: createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       }),
       preparePersistedTakeover: async () => {
         throw new ExternalSessionPersistedTakeoverPreflightError(
@@ -6270,10 +6636,6 @@ describe('external session materialize action', () => {
       }),
       staging: createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       }),
       preparePersistedTakeover: async () => ({
         destructiveQuiescence: createStoppedTakeoverQuiescenceFixture(initial),
@@ -6314,6 +6676,7 @@ describe('external session materialize action', () => {
       initial.request,
       expect.objectContaining({ revision: 'replacement-source-cursor-b' }),
       'takeover-source-cursor-1',
+      undefined,
     );
     expect(readNewestFirstPages).not.toHaveBeenCalled();
     expect(sendHistoricalCommand).toHaveBeenCalledOnce();
@@ -6347,10 +6710,6 @@ describe('external session materialize action', () => {
       }),
       staging: createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       }),
       describeSource: vi.fn(),
       readNewestFirstPages: async function* () {

@@ -1,10 +1,16 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
+import { PluginIdSchema } from '../plugins/pluginId.js';
+import { PluginContributionLocalIdSchema } from '../plugins/contributionIdentity.js';
+import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
+import { ManagedWorkspaceAddressV2Schema } from '../workspaces/workspaceRefV1.js';
 
 import {
   ExternalActionTargetV1Schema,
   type ExternalActionTargetV1,
 } from './externalActionApi.js';
+
+export { listActionSpecRpcRegistrations, type ActionSpecRpcRegistration } from './actionRpcRegistrations.generated.js';
 
 /**
  * Strict host-to-daemon Action request wrapper for transport-owned routing
@@ -17,6 +23,11 @@ export const TargetedActionRpcRequestV1Schema = lazyZodSchema(() => z.strictObje
   kind: z.literal('targeted_action_rpc'),
   input: z.unknown(),
   target: ExternalActionTargetV1Schema,
+  /** Invoking host attribution; only the Account-authenticated Session route consumes it. */
+  pluginCaller: z.optional(z.strictObject({
+    pluginId: asProtocolZod(PluginIdSchema),
+    contributionLocalId: asProtocolZod(PluginContributionLocalIdSchema),
+  })),
   /** The caller's invoking Session (host context `defaultSessionId`), e.g. a Run's origin. */
   defaultSessionId: z.optional(z.string().check(z.trim(), z.minLength(1))),
 }).check(z.superRefine((value, context) => {
@@ -27,14 +38,37 @@ export const TargetedActionRpcRequestV1Schema = lazyZodSchema(() => z.strictObje
       message: 'input is required',
     });
   }
+  if (value.pluginCaller && value.target.kind !== 'session') {
+    context.addIssue({ code: 'custom', path: ['pluginCaller'], message: 'Plugin attribution requires a Session target' });
+  }
 })));
 
 export type TargetedActionRpcRequestV1 = z.infer<typeof TargetedActionRpcRequestV1Schema>;
 
+/** SCM reads address a guest directly. Older targeted RPC readers reject this target arm. */
+export const ManagedWorkspaceScmRpcRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1),
+  kind: z.literal('targeted_action_rpc'),
+  input: z.unknown(),
+  target: ManagedWorkspaceAddressV2Schema,
+}));
+
+/**
+ * The semantic input of a Machine-targeted Action RPC. A requester's admitted Action arrives
+ * wrapped; a direct call arrives bare. Machine admission is the RPC ingress's, not this reader's.
+ */
+export function readMachineTargetedActionRpcInputV1(raw: unknown): unknown {
+  const envelope = TargetedActionRpcRequestV1Schema.safeParse(raw);
+  return envelope.success && envelope.data.target.kind === 'machine' ? envelope.data.input : raw;
+}
+
 export function createTargetedActionRpcRequestV1(
   input: unknown,
   target: ExternalActionTargetV1,
-  context: Readonly<{ defaultSessionId?: string | null }> = {},
+  context: Readonly<{
+    defaultSessionId?: string | null;
+    pluginCaller?: TargetedActionRpcRequestV1['pluginCaller'];
+  }> = {},
 ): TargetedActionRpcRequestV1 {
   return TargetedActionRpcRequestV1Schema.parse({
     v: 1,
@@ -42,5 +76,6 @@ export function createTargetedActionRpcRequestV1(
     input,
     target,
     ...(context.defaultSessionId ? { defaultSessionId: context.defaultSessionId } : {}),
+    ...(context.pluginCaller ? { pluginCaller: context.pluginCaller } : {}),
   });
 }

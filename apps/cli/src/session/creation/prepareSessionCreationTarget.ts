@@ -1,12 +1,16 @@
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
+import type { ScmBackendRegistry } from '@/scm/registry';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
 import { SessionCreationTargetPreparationRequestV1Schema, SessionCreationTargetPreparationResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
 import type { ScmWorktreeCreateResponse, SessionCreationTargetPreparationRequestV1, SessionCreationTargetPreparationResultV1 } from '@happier-dev/protocol';
 
 import { realizeWorkspaceCheckoutWithScmWorkspaceSource } from '@/scm/workspace';
 import { ensureSessionDirectory } from '@/daemon/startup/ensureSessionDirectory';
-import { createManagedSessionDirectories } from './managedSessionDirectories';
+import { createManagedSessionDirectories, predictManagedSessionCreationDirectory } from './managedSessionDirectories';
 import { resolveCanonicalAbsolutePath } from '@/utils/path/expandHomeDirPath';
 import { DirectoryInCheckoutError, resolveDirectoryInCheckout } from '@/workspaces/activation/resolveDirectoryInCheckout';
+import { recordDirectoryPreflightRefusal, type DirectoryPreflightRefusal } from './directoryPreflightDiagnostic';
 
 type SessionCheckoutCreationResult = ScmWorktreeCreateResponse & Readonly<{
   created?: boolean;
@@ -20,9 +24,9 @@ type CreateSessionCheckout = (input: Readonly<{
   signal?: AbortSignal;
 }>) => Promise<SessionCheckoutCreationResult>;
 
-async function createSessionCheckoutWithScm(input: Parameters<CreateSessionCheckout>[0]): Promise<SessionCheckoutCreationResult> {
+async function createSessionCheckoutWithScm(input: Parameters<CreateSessionCheckout>[0], registry?: ScmBackendRegistry): Promise<SessionCheckoutCreationResult> {
   const resolved = await realizeWorkspaceCheckoutWithScmWorkspaceSource({
-    sourcePath: input.sourceDirectory,
+    sourcePath: input.sourceDirectory, registry,
     checkoutCreation: {
       kind: 'git_worktree',
       displayName: input.displayName,
@@ -63,16 +67,36 @@ export async function prepareSessionCreationTarget(input: Readonly<{
   platform?: NodeJS.Platform;
   /** Target-daemon configuration boundary; absent uses the active server namespace. */
   activeServerDir?: string;
+  /** Already admitted requester placement; predicting a path does not materialize it. */
+  managedWorkspaceRoot?: string;
   signal?: AbortSignal;
   /** Test seam; production always delegates through the canonical SCM owner. */
   createCheckout?: CreateSessionCheckout;
+  /** Native worker consumes its already admitted SCM projection. */
+  scmRegistry?: ScmBackendRegistry;
+  /** Native workers return this observation through their existing private reply. */
+  onDirectoryPreflightRefused?: (diagnostic: DirectoryPreflightRefusal) => void;
 }>): Promise<SessionCreationTargetPreparationResultV1> {
   const request = SessionCreationTargetPreparationRequestV1Schema.parse(input.request);
+  const invalidDirectory = (branch: DirectoryPreflightRefusal['branch'], directory?: string) => {
+    try {
+      (input.onDirectoryPreflightRefused ?? recordDirectoryPreflightRefusal)({
+        branch, directoryKind: request.directory.kind,
+        ...(request.directory.kind === 'path' ? { requestedDirectory: request.directory.path } : {}),
+        ...(directory ? { directory } : {}),
+        ...(process.geteuid ? { effectiveUid: process.geteuid() } : {}),
+      });
+    } catch { /* File diagnostics never replace the original refusal. */ }
+    return { ok: false as const, code: 'invalid_directory' as const };
+  };
   if (request.directory.kind === 'managed') {
-    if (!request.sessionCreationTag) return { ok: false, code: 'invalid_directory' };
-    const target = createManagedSessionDirectories({ activeServerDir: input.activeServerDir, platform: input.platform }).prepareForCreation({
-      sessionCreationTag: request.sessionCreationTag,
-    });
+    if (!request.sessionCreationTag) return invalidDirectory('managed_tag');
+    const target = input.managedWorkspaceRoot
+      ? predictManagedSessionCreationDirectory({ root: input.managedWorkspaceRoot,
+        sessionCreationTag: request.sessionCreationTag, platform: input.platform })
+      : createManagedSessionDirectories({ activeServerDir: input.activeServerDir, platform: input.platform }).prepareForCreation({
+        sessionCreationTag: request.sessionCreationTag,
+      });
     return SessionCreationTargetPreparationResultV1Schema.parse({
       ok: true, directory: target.directory, directoryKind: 'managed', directoryCreationRequired: false, checkout: null,
     });
@@ -82,7 +106,7 @@ export async function prepareSessionCreationTarget(input: Readonly<{
     platform: input.platform,
   });
   if (!canonicalSource) {
-    return { ok: false, code: 'invalid_directory' };
+    return invalidDirectory('canonical_path');
   }
 
   const draft = request.checkoutCreationDraft;
@@ -93,6 +117,11 @@ export async function prepareSessionCreationTarget(input: Readonly<{
       approvedNewDirectoryCreation: false,
     });
     input.signal?.throwIfAborted();
+    if (!directoryReadiness.ok && directoryReadiness.response.type === 'error') {
+      const refusal = invalidDirectory('directory_readiness', canonicalSource.path);
+      const launchError = directoryReadiness.response.errorDetail;
+      return launchError?.kind === 'launch_error' ? { ...refusal, launchError } : refusal;
+    }
     return SessionCreationTargetPreparationResultV1Schema.parse({
       ok: true,
       directory: canonicalSource.path,
@@ -105,7 +134,8 @@ export async function prepareSessionCreationTarget(input: Readonly<{
   input.signal?.throwIfAborted();
   let checkoutResult: SessionCheckoutCreationResult;
   try {
-    checkoutResult = await (input.createCheckout ?? createSessionCheckoutWithScm)({
+    const createCheckout = input.createCheckout ?? (request => createSessionCheckoutWithScm(request, input.scmRegistry));
+    checkoutResult = await createCheckout({
       sourceDirectory: canonicalSource.path,
       displayName: draft.displayName,
       baseRef: draft.baseRef ?? null,
@@ -114,15 +144,13 @@ export async function prepareSessionCreationTarget(input: Readonly<{
     });
   } catch (error) {
     input.signal?.throwIfAborted();
-    return { ok: false, code: 'checkout_failed' };
+    throw createRpcCallError({ error: 'checkout_failed', errorCode: 'checkout_failed',
+      failureCause: projectActionFailureCauseV1(error, 'session.target_preparation') });
   }
   if (!checkoutResult.success) {
-    return {
-      ok: false,
-      code: isCheckoutUnavailable(checkoutResult.errorCode)
-        ? 'checkout_unavailable'
-        : 'checkout_failed',
-    };
+    const code = isCheckoutUnavailable(checkoutResult.errorCode) ? 'checkout_unavailable' : 'checkout_failed';
+    throw createRpcCallError({ error: code, errorCode: code,
+      failureCause: projectActionFailureCauseV1({ code: checkoutResult.errorCode }, 'session.target_preparation') });
   }
 
   const canonicalFinal = resolveCanonicalAbsolutePath(checkoutResult.worktreePath, {
@@ -142,7 +170,7 @@ export async function prepareSessionCreationTarget(input: Readonly<{
       platform: input.platform,
     });
   } catch (error) {
-    if (error instanceof DirectoryInCheckoutError) return { ok: false, code: 'invalid_directory' };
+    if (error instanceof DirectoryInCheckoutError) return invalidDirectory('checkout_directory', canonicalFinal.path);
     throw error;
   }
   return SessionCreationTargetPreparationResultV1Schema.parse({

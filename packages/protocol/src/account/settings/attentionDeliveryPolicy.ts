@@ -1,7 +1,7 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
-import { PUSH_NOTIFICATION_SOUND_IDS } from '../../push/pushNotificationActions.js';
+import { PUSH_NOTIFICATION_SOUND_IDS, type PushNotificationBundledSoundId } from '../../push/pushNotificationActions.js';
 import type { InboxItemAttentionTypeV1, ResolveFollowDeliveryV1Params } from '../../sessions/follow/sessionFollowPolicyV1.js';
 
 const ATTENTION_DELIVERY_EVENT_DEFINITIONS = [
@@ -10,11 +10,12 @@ const ATTENTION_DELIVERY_EVENT_DEFINITIONS = [
   { id: 'user_action_request', remoteAlert: true },
   { id: 'follow_update', remoteAlert: true },
   { id: 'machine_offline', remoteAlert: true },
+  { id: 'service_health', remoteAlert: true },
   { id: 'notify_me', remoteAlert: false },
   { id: 'session_started', remoteAlert: false },
   { id: 'task_acknowledged', remoteAlert: false },
   { id: 'task_completed', remoteAlert: false },
-  { id: 'task_failed', remoteAlert: false },
+  { id: 'task_failed', remoteAlert: true },
   { id: 'resource_limit', remoteAlert: false },
   { id: 'guard_stop_warning', remoteAlert: false },
   { id: 'guard_attention', remoteAlert: false },
@@ -39,6 +40,20 @@ const ATTENTION_DELIVERY_EVENT_IDS = ATTENTION_DELIVERY_EVENT_DEFINITIONS
 
 export const AttentionDeliveryEventIdSchema = lazyZodSchema(() => z.enum(ATTENTION_DELIVERY_EVENT_IDS));
 export type AttentionDeliveryEventId = z.infer<typeof AttentionDeliveryEventIdSchema>;
+
+export const HAPPIER_NOTIFICATION_SOUNDS_BY_EVENT = {
+  ready: PUSH_NOTIFICATION_SOUND_IDS.soft,
+  permission_request: PUSH_NOTIFICATION_SOUND_IDS.urgent,
+  user_action_request: PUSH_NOTIFICATION_SOUND_IDS.urgent,
+  task_failed: PUSH_NOTIFICATION_SOUND_IDS.drop,
+  follow_update: PUSH_NOTIFICATION_SOUND_IDS.soft,
+} as const satisfies Partial<Record<AttentionDeliveryEventId, PushNotificationBundledSoundId>>;
+
+export function resolveHappierNotificationSoundId(event: string): PushNotificationBundledSoundId {
+  return Object.hasOwn(HAPPIER_NOTIFICATION_SOUNDS_BY_EVENT, event)
+    ? HAPPIER_NOTIFICATION_SOUNDS_BY_EVENT[event as keyof typeof HAPPIER_NOTIFICATION_SOUNDS_BY_EVENT]
+    : PUSH_NOTIFICATION_SOUND_IDS.soft;
+}
 
 /**
  * The remote-alert projection is derived from the one canonical event
@@ -172,10 +187,25 @@ const ChannelMapSchema = lazyZodSchema(() => z.pipe((<I extends z.core.$ZodType,
 
 const LocalTimeSchema = lazyZodSchema(() => z.string().check(z.regex(/^([01]\d|2[0-3]):[0-5]\d$/)));
 
-const QuietHoursWindowSchema = lazyZodSchema(() => z.looseObject({
+/** Current schedule authoring uses the existing local-time and weekday contract. */
+export const AttentionQuietHoursWindowInputSchema = lazyZodSchema(() => z.strictObject({
     startLocalTime: LocalTimeSchema,
     endLocalTime: LocalTimeSchema,
-    days: z.catch(z.optional(z.array(z.enum(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']))), undefined),
+    days: z.optional(z.array(z.enum(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']))),
+  }));
+export const AttentionQuietHoursInputSchema = lazyZodSchema(() => z.strictObject({
+    enabled: z.boolean(),
+    timezone: z.string().check(z.trim(), z.minLength(1), z.refine(timezone => {
+      try { new Intl.DateTimeFormat('en-GB', { timeZone: timezone }); return true; }
+      catch { return false; }
+    })),
+    windows: z.array(AttentionQuietHoursWindowInputSchema),
+  }));
+export type AttentionQuietHoursInput = z.infer<typeof AttentionQuietHoursInputSchema>;
+
+const QuietHoursWindowSchema = lazyZodSchema(() => z.looseObject({
+    ...AttentionQuietHoursWindowInputSchema.shape,
+    days: z.catch(AttentionQuietHoursWindowInputSchema.shape.days, undefined),
   }));
 
 const QuietHoursSchema = lazyZodSchema(() => z.catch(z.looseObject({
@@ -199,10 +229,10 @@ const SoundsSchema = lazyZodSchema(() => z.catch(z.looseObject({
   }));
 
 const PrivacySchema = lazyZodSchema(() => z.catch(z.looseObject({
-    defaultPreviewBehavior: z._default(AttentionPreviewBehaviorSchema, 'include_preview'),
+    defaultPreviewBehavior: z._default(AttentionPreviewBehaviorSchema, 'status_only'),
     surfaces: z.catch(z._default(z.record(z.string(), AttentionPreviewBehaviorSchema), {}), {}),
   }), {
-    defaultPreviewBehavior: 'include_preview',
+    defaultPreviewBehavior: 'status_only',
     surfaces: {},
   }));
 
@@ -257,6 +287,7 @@ export type AttentionDeliveryDecision = {
   sound: {
     kind: 'none' | 'system_default' | 'bundled' | 'custom';
     id?: string;
+    fallbackSoundId?: PushNotificationBundledSoundId;
     volume: number;
   };
   foregroundBehavior: 'full' | 'silent' | 'off';

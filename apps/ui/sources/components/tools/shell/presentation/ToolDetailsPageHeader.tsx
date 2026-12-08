@@ -8,6 +8,8 @@ import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
+import { formatApprovalStatusLabel, formatToolPermissionDecisionLabel } from '@/components/approvals/approvalStatusLabel';
+import { useCopyToolApproval } from '../approvals/CopyToolApproval';
 import { buildToolHeaderModel } from './buildToolHeaderModel';
 import { toolActionOutcomeLabel } from './resolveToolActionFailure';
 import type { DeclinedApprovalDisposition, ToolStatusIndicatorKind } from './resolveToolStatusIndicatorKind';
@@ -19,6 +21,8 @@ function outcomeWord(kind: ToolStatusIndicatorKind): string | null {
   switch (kind) {
     case 'completed':
       return t('toolView.outcome.completed');
+    case 'stopped':
+      return t('machineGuard.session.stopped');
     case 'running':
       return t('toolView.outcome.running');
     case 'permission_pending':
@@ -43,7 +47,7 @@ export const ToolDetailsPageHeader = React.memo(function ToolDetailsPageHeader(
     metadata: Metadata | null;
     /** The Session whose Agent asked, named when a manager Session handles its question (an Agent-raised question). */
     askedBy?: string | null;
-    /** How the person answered this call's Action approval, when they declined it: the call reads as refused. */
+    /** How the person answered this call's Action approval. */
     declinedApproval?: DeclinedApprovalDisposition | null;
   }>,
 ) {
@@ -61,13 +65,26 @@ export const ToolDetailsPageHeader = React.memo(function ToolDetailsPageHeader(
   const tool = model.toolForRendering;
   // One outcome owner for this header and the page's Result section.
   const declinedApproval = props.declinedApproval ?? null;
+  const decisionLabel = formatToolPermissionDecisionLabel(tool.permission)
+    ?? (declinedApproval ? formatApprovalStatusLabel(declinedApproval) : null);
   const result = React.useMemo(() => resolveToolCallOutcome(tool, declinedApproval), [declinedApproval, tool]);
+  const copyStatus = useCopyToolApproval()?.status;
   let outcome: React.ReactNode;
-  if (result.kind === 'status' && result.indicator === 'permission_blocked' && declinedApproval) {
-    // The same quiet mark and word a typed refusal gets.
+  if (copyStatus && copyStatus !== 'open') {
+    const mark = copyStatus === 'failed' ? { glyph: 'warning-circle', tone: 'danger' } as const
+      : copyStatus === 'executed' ? { glyph: 'check', tone: 'quiet' } as const
+        : copyStatus === 'approved' || copyStatus === 'executing' ? { glyph: 'clock', tone: 'quiet' } as const
+          : { glyph: 'minus-circle', tone: 'quiet' } as const;
     outcome = (
       <View style={styles.outcome}>
-        <ToolOutcomeStatus testID="tool-details-outcome" label={toolActionOutcomeLabel('refused')} glyph="minus-circle" tone="quiet" />
+        <ToolOutcomeStatus testID="tool-details-outcome" label={formatApprovalStatusLabel(copyStatus)} {...mark} />
+      </View>
+    );
+  } else if (result.kind === 'status' && result.indicator === 'permission_blocked' && decisionLabel) {
+    // A person's decision uses the request's vocabulary and quiet mark.
+    outcome = (
+      <View style={styles.outcome}>
+        <ToolOutcomeStatus testID="tool-details-outcome" label={decisionLabel} glyph="minus-circle" tone="quiet" />
       </View>
     );
   } else if (result.kind === 'status') {
@@ -94,7 +111,7 @@ export const ToolDetailsPageHeader = React.memo(function ToolDetailsPageHeader(
     const mark =
       result.kind === 'failure'
         ? result.failure.outcome === 'refused'
-          ? { label: toolActionOutcomeLabel('refused'), glyph: 'minus-circle' as const, tone: 'quiet' as const }
+          ? { label: toolActionOutcomeLabel('refused', result.failure.code), glyph: 'minus-circle' as const, tone: 'quiet' as const }
           : { label: toolActionOutcomeLabel('failed'), glyph: 'warning-circle' as const, tone: 'danger' as const }
         : result.kind === 'approval_requested'
           ? { label: t('toolView.approvalRequested.title'), glyph: 'paper-plane-tilt' as const, tone: 'quiet' as const }

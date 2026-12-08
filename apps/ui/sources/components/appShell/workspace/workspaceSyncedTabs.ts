@@ -1,5 +1,5 @@
-import type { WorkspaceTabsV1 } from '@happier-dev/protocol';
-import { createWorkspaceEmptyTab, reduceWorkspaceState, type WorkspaceAction, type WorkspaceState, type WorkspaceTab } from './workspaceState';
+import type { WorkspaceTabsV1 } from '@happier-dev/protocol/workspace/workspaceTabsV1';
+import type { WorkspaceAction, WorkspaceState, WorkspaceTab } from './workspaceState';
 import { collectSplitCanvasLeaves } from '../splitCanvas/model/splitCanvasTree';
 
 export type SharedWorkspaceTab = Readonly<WorkspaceTabsV1['tabsById'][string]>;
@@ -42,17 +42,19 @@ export function projectWorkspaceSharedTabs(state: WorkspaceState, pairs: SharedW
 
 /** Replay only accepted edits, never infer a remote deletion from an older local snapshot. */
 export function applyWorkspaceTabIntents(record: SharedWorkspaceTabs, intents: readonly WorkspaceTabIntent[]): SharedWorkspaceTabs {
+    if (!intents.length) return record;
     const tabsById = { ...record.tabsById };
-    let order = [...record.order];
+    // A reorder replays one move per tab, so order edits are O(1) each on a linked order, read back once.
+    const order = createLinkedOrder(record.order);
     let pairs = record.pairs;
     for (const intent of intents) {
         switch (intent.type) {
             case 'open':
-                if (!tabsById[intent.tab.id]) { tabsById[intent.tab.id] = intent.tab; order.push(intent.tab.id); }
+                if (!tabsById[intent.tab.id]) { tabsById[intent.tab.id] = intent.tab; order.insertBefore(intent.tab.id, null); }
                 break;
             case 'close':
                 delete tabsById[intent.tabId];
-                order = order.filter(id => id !== intent.tabId);
+                order.remove(intent.tabId);
                 break;
             case 'patch': {
                 const tab = tabsById[intent.tabId];
@@ -64,21 +66,74 @@ export function applyWorkspaceTabIntents(record: SharedWorkspaceTabs, intents: r
             }
             case 'move':
                 if (!tabsById[intent.tabId] || intent.beforeId === intent.tabId) break;
-                order = order.filter(id => id !== intent.tabId);
+                order.remove(intent.tabId);
                 // The ordinary insertion fallback for a closed anchor is append.
-                const index = intent.beforeId === null ? -1 : order.indexOf(intent.beforeId);
-                order.splice(index < 0 ? order.length : index, 0, intent.tabId);
+                order.insertBefore(intent.tabId, intent.beforeId !== null && order.has(intent.beforeId) ? intent.beforeId : null);
                 break;
             case 'pairs': pairs = intent.pairs; break;
         }
     }
     pairs = pruneWorkspaceTabPairs(pairs, tabsById);
-    const result: SharedWorkspaceTabs = { v: 1, tabsById, order, pairs };
+    const result: SharedWorkspaceTabs = { v: 1, tabsById, order: order.read(), pairs };
     return same(result, record) ? record : result;
 }
 
+/** An order as a doubly linked list keyed by id; ids are unique, as in every shared order. */
+function createLinkedOrder(ids: readonly string[]) {
+    const previous = new Map<string, string | null>();
+    const next = new Map<string, string | null>();
+    let head: string | null = null;
+    let tail: string | null = null;
+    const insertBefore = (id: string, beforeId: string | null) => {
+        const prior = beforeId === null ? tail : previous.get(beforeId)!;
+        previous.set(id, prior);
+        next.set(id, beforeId);
+        if (prior === null) head = id; else next.set(prior, id);
+        if (beforeId === null) tail = id; else previous.set(beforeId, id);
+    };
+    for (const id of ids) insertBefore(id, null);
+    return {
+        has: (id: string) => next.has(id),
+        insertBefore,
+        remove: (id: string) => {
+            if (!next.has(id)) return;
+            const prior = previous.get(id)!;
+            const after = next.get(id)!;
+            if (prior === null) head = after; else next.set(prior, after);
+            if (after === null) tail = prior; else previous.set(after, prior);
+            previous.delete(id);
+            next.delete(id);
+        },
+        read: () => {
+            const result: string[] = [];
+            for (let id = head; id !== null; id = next.get(id)!) result.push(id);
+            return result;
+        },
+    };
+}
+
+/**
+ * Whether two states share every input of {@link projectWorkspaceSharedTabs}: the tab table, the pairs, and each
+ * pane's member list in canvas order. A tab switch moves only the active tab and focus, so it projects nothing.
+ */
+function sameSharedTabInputs(before: WorkspaceState, after: WorkspaceState): boolean {
+    if (before.tabs !== after.tabs || before.tabPairs !== after.tabPairs) return false;
+    if (before.root === after.root && before.groups === after.groups) return true;
+    const previous = collectSplitCanvasLeaves(before.root);
+    const next = collectSplitCanvasLeaves(after.root);
+    if (previous.length !== next.length) return false;
+    for (let index = 0; index < next.length; index++) {
+        const groupId = next[index]!.payload.groupId;
+        if (previous[index]!.payload.groupId !== groupId || before.groups[groupId]?.tabIds !== after.groups[groupId]?.tabIds) return false;
+    }
+    return true;
+}
+
 export function collectWorkspaceTabIntents(before: WorkspaceState, after: WorkspaceState, action?: WorkspaceAction): WorkspaceTabIntent[] {
-    if (before === after) return [];
+    // Route changes belong to the device's retained instance. Both shared sync
+    // and sync-off handoff consume this classification of deliberate tab edits.
+    if (action?.type === 'setTarget') return [];
+    if (before === after || sameSharedTabInputs(before, after)) return [];
     const previous = projectWorkspaceSharedTabs(before);
     const next = projectWorkspaceSharedTabs(after);
     const intents: WorkspaceTabIntent[] = [];
@@ -102,37 +157,46 @@ export function collectWorkspaceTabIntents(before: WorkspaceState, after: Worksp
     return intents;
 }
 
-/** Import membership through the reducer; focus, surviving geometry and previews stay local. */
-export function reconcileWorkspaceSyncedTabs(state: WorkspaceState, record: SharedWorkspaceTabs, createId: () => string): WorkspaceState {
-    let next = state;
-    for (const tab of Object.values(state.tabs)) {
-        if (!intentional(tab) || record.tabsById[tab.id]) continue;
-        const group = Object.values(next.groups).find(group => group.tabIds.includes(tab.id));
-        // Shared membership is not presentation authority. A remote close may
-        // retire a background tab, but cannot replace a device's visible pane.
-        // Keep its existing instance until local navigation leaves it; importing
-        // this record produces no open intent or write back to the shared set.
-        if (group?.activeTabId === tab.id) continue;
-        if (group) next = reduceWorkspaceState(next, { type: 'closeTab', groupId: group.id, tabId: tab.id, newTab: createWorkspaceEmptyTab(createId()), remember: false });
-    }
-    for (const id of record.order) {
-        const shared = record.tabsById[id];
-        const existing = next.tabs[id];
-        if (!existing) next = reduceWorkspaceState(next, { type: 'openTab', groupId: next.focusedGroupId, tab: { ...shared, preview: false } });
-        else {
-            // An already-open destination belongs to this window. In particular,
-            // singleton Workflows route params may name a consumed local handoff;
-            // another client's navigation must not replace that mounted document.
-            if (existing.pinned !== shared.pinned) next = reduceWorkspaceState(next, { type: 'setPinned', tabId: id, pinned: shared.pinned });
-            if (existing.preview) next = reduceWorkspaceState(next, { type: 'promoteTab', tabId: id });
+/** Apply one shared record without replaying local navigation for each membership change. */
+export function reconcileWorkspaceSyncedTabs(state: WorkspaceState, record: SharedWorkspaceTabs): WorkspaceState {
+    let tabs: Record<string, WorkspaceTab> | undefined;
+    let fallbackTitles: Record<string, string> | undefined;
+    const groupByTabId = new Map<string, string>();
+    for (const group of Object.values(state.groups)) {
+        for (const id of group.tabIds) {
+            const tab = state.tabs[id];
+            // A remote close can retire a background tab, but the device still owns every visible pane.
+            if (id !== group.activeTabId && intentional(tab) && !record.tabsById[id]) {
+                delete (tabs ??= { ...state.tabs })[id];
+                if (Object.hasOwn(state.fallbackTitlesByTabId, id)) {
+                    delete (fallbackTitles ??= { ...state.fallbackTitlesByTabId })[id];
+                }
+            } else {
+                groupByTabId.set(id, group.id);
+            }
         }
     }
-    const groups = { ...next.groups };
-    for (const group of Object.values(next.groups)) {
-        const sharedIds = record.order.filter(id => group.tabIds.includes(id));
-        // Shared order fills the existing shared slots; previews and empty tabs keep
-        // their device-local positions. New remote tabs precede trailing local tabs.
-        const tabIds = group.tabIds.filter(id => !record.tabsById[id] || state.tabs[id]);
+
+    const sharedIdsByGroup = new Map<string, string[]>();
+    for (const id of record.order) {
+        const shared = record.tabsById[id];
+        const existing = state.tabs[id];
+        if (!existing) (tabs ??= { ...state.tabs })[id] = { ...shared, preview: false };
+        // The local destination and presentation stay with the mounted instance.
+        else if (existing.preview || existing.pinned !== shared.pinned) {
+            (tabs ??= { ...state.tabs })[id] = { ...existing, pinned: shared.pinned, preview: false };
+        }
+        const groupId = groupByTabId.get(id) ?? state.focusedGroupId;
+        const ids = sharedIdsByGroup.get(groupId);
+        if (ids) ids.push(id);
+        else sharedIdsByGroup.set(groupId, [id]);
+    }
+
+    let groups: Record<string, WorkspaceState['groups'][string]> | undefined;
+    for (const group of Object.values(state.groups)) {
+        const sharedIds = sharedIdsByGroup.get(group.id) ?? [];
+        // Shared order fills existing shared slots, then extends ahead of trailing device-local tabs.
+        const tabIds = group.tabIds.filter(id => groupByTabId.has(id));
         let sharedIndex = 0;
         let insertionIndex = 0;
         for (let index = 0; index < tabIds.length; index++) {
@@ -140,15 +204,17 @@ export function reconcileWorkspaceSyncedTabs(state: WorkspaceState, record: Shar
             tabIds[index] = sharedIds[sharedIndex++];
             insertionIndex = index + 1;
         }
-        tabIds.splice(insertionIndex, 0, ...sharedIds.slice(sharedIndex));
-        const old = state.groups[group.id];
-        const activeTabId = old && tabIds.includes(old.activeTabId) ? old.activeTabId : group.activeTabId;
-        const mru = [...(old?.mru ?? group.mru).filter(id => tabIds.includes(id)), ...tabIds.filter(id => !(old?.mru ?? group.mru).includes(id))];
-        if (!same(tabIds, group.tabIds) || activeTabId !== group.activeTabId || !same(mru, group.mru)) groups[group.id] = { ...group, tabIds, activeTabId, mru };
+        if (sharedIndex < sharedIds.length) {
+            tabIds.splice(insertionIndex, 0, ...sharedIds.slice(sharedIndex));
+        }
+        if (same(tabIds, group.tabIds)) continue;
+        const keptTabIds = new Set(tabIds);
+        const previousMruIds = new Set(group.mru);
+        const mru = [...group.mru.filter(id => keptTabIds.has(id)), ...tabIds.filter(id => !previousMruIds.has(id))];
+        (groups ??= { ...state.groups })[group.id] = { ...group, tabIds, mru: same(mru, group.mru) ? group.mru : mru };
     }
-    const focusedGroupId = groups[state.focusedGroupId] ? state.focusedGroupId : next.focusedGroupId;
-    const maximizedGroupId = state.maximizedGroupId && groups[state.maximizedGroupId] ? state.maximizedGroupId : null;
     const tabPairs = same(state.tabPairs, record.pairs) ? state.tabPairs : record.pairs;
-    const result = { ...next, groups, focusedGroupId, maximizedGroupId, tabPairs };
-    return same(result, state) ? state : result;
+    if (!tabs && !groups && tabPairs === state.tabPairs) return state;
+    return { ...state, tabs: tabs ?? state.tabs, groups: groups ?? state.groups,
+        fallbackTitlesByTabId: fallbackTitles ?? state.fallbackTitlesByTabId, tabPairs };
 }

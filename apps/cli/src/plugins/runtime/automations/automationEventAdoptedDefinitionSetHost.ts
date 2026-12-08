@@ -1,5 +1,8 @@
-import axios from 'axios';
+import { AUTOMATION_EVENT_WORKFLOW_SUBJECT_INDEX_HEADER_V1 } from '@happier-dev/protocol/automations/event';
+import axios from '@/api/client/credentialAxios';
+import { isPluginAutomationEventSubjectV1, readPluginAutomationSubjectV1 } from '@happier-dev/protocol/automations/automationPluginSubjectV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 
 import { AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1, AutomationEventStoredDefinitionsReadHttpRequestV1Schema, AutomationEventStoredDefinitionsReadResultV1Schema, AutomationEventTriggerDefinitionStoredPayloadV1Schema } from '@happier-dev/protocol/automations/event';
 import { AutomationEventSourceDefinitionV1Schema } from '@happier-dev/protocol/automations/automationActionSpecsV1';
@@ -8,7 +11,9 @@ import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/p
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import type { AccountEncryptionCurrentnessResponse, AccountScopedCryptoMaterialSnapshotV1, AutomationEventActionHttpCallerV1, AutomationEventDeclarationReleaseV1, AutomationEventStoredDefinitionProjectionV1, AutomationEventSourcesListInputV1, AutomationEventSourcesListTransportV1, PluginJsonSchemaValidator, PluginMachineMaterializationRefV1, PluginWebhookInvocationReferenceV1 } from '@happier-dev/protocol';
 
-import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
+import { readAccountEncryptionCurrentnessForRead, readObservedAccountEncryptionCurrentnessWitness } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
+import { admitCliReportedAccountMode } from '@/api/client/accountModeAdmission';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { configuration } from '@/configuration';
 import { createDefaultPluginInstallationPublisherHeader } from '@/plugins/installations/publisherProof';
@@ -22,10 +27,15 @@ import type { StoredCredentials } from '@/persistence';
 import { resolveServerHttpBaseUrl } from '@/session/transport/http/serverHttpBaseUrl';
 
 import {
+  AutomationEventStoredDefinitionsConflictError,
   createAutomationEventAdoptedDefinitionSetV1,
+  automationEventWorkflowSubjectIndexSupport,
+  extractStoredDefinitionsConflictCode,
   type AutomationEventAdoptedDefinitionForAdmissionV1,
   type AutomationEventAdoptedDefinitionSetWithHistoryGapRecoveryV1,
 } from './automationEventAdoptedDefinitionSet';
+
+export { AutomationEventStoredDefinitionsConflictError };
 
 export type AutomationEventStoredDefinitionsHttpTransportV1 = Readonly<{
   read(params: Readonly<{
@@ -42,7 +52,8 @@ export type AutomationEventStoredDefinitionsHttpTransportV1 = Readonly<{
  * create this body.
  */
 export function createAutomationEventStoredDefinitionsHttpTransportV1(params: Readonly<{
-  credentials: StoredCredentials;
+  credentials: Pick<StoredCredentials, 'token'>;
+  requesterOperation?: AutomationEventActionHttpCallerV1['requesterOperation'];
   revalidateCaller(caller: AutomationEventActionHttpCallerV1, signal?: AbortSignal): Promise<boolean>;
 }>): AutomationEventStoredDefinitionsHttpTransportV1 {
   return Object.freeze({
@@ -54,6 +65,7 @@ export function createAutomationEventStoredDefinitionsHttpTransportV1(params: Re
           occurrenceId: request.caller.occurrenceId,
           sourceCustody: request.caller.sourceCustody,
           materialization: request.caller.materialization,
+          ...(params.requesterOperation ? { requesterOperation: params.requesterOperation } : {}),
         },
         input: request.input,
         ...(request.webhookInvocationReference === undefined
@@ -71,21 +83,35 @@ export function createAutomationEventStoredDefinitionsHttpTransportV1(params: Re
         throw new Error('automation_event_caller_not_current');
       }
       request.signal?.throwIfAborted();
-      const response = await axios.post(
-        `${resolveServerHttpBaseUrl()}${AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1}`,
-        body,
-        {
-          headers: {
-            ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
-            Authorization: `Bearer ${params.credentials.token}`,
-            [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: publisherHeader,
+      let response;
+      try {
+        response = await axios.post(
+          `${resolveServerHttpBaseUrl()}${AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1}`,
+          body,
+          {
+            headers: {
+              ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
+              Authorization: `Bearer ${params.credentials.token}`,
+              [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: publisherHeader,
+            },
+            timeout: configuration.sessionControlHttpTimeoutMs,
+            validateStatus: (status) => status >= 200 && status < 300,
+            ...(request.signal ? { signal: request.signal } : {}),
           },
-          timeout: configuration.sessionControlHttpTimeoutMs,
-          validateStatus: (status) => status >= 200 && status < 300,
-          ...(request.signal ? { signal: request.signal } : {}),
-        },
-      );
-      return AutomationEventStoredDefinitionsReadResultV1Schema.parse(response.data);
+        );
+      } catch (error) {
+        if (axios.isAxiosError(error) && error.response?.status === 409) {
+          throw new AutomationEventStoredDefinitionsConflictError(
+            extractStoredDefinitionsConflictCode(error.response.data),
+          );
+        }
+        throw error;
+      }
+      const result = AutomationEventStoredDefinitionsReadResultV1Schema.parse(response.data);
+      if (response.headers?.[AUTOMATION_EVENT_WORKFLOW_SUBJECT_INDEX_HEADER_V1] === '1') {
+        Object.defineProperty(result, automationEventWorkflowSubjectIndexSupport, { value: true });
+      }
+      return result;
     },
   });
 }
@@ -105,6 +131,7 @@ async function projectStoredDefinition(params: Readonly<{
   eventDeclarationRelease: AutomationEventDeclarationReleaseV1;
   transport: AutomationEventSourcesListTransportV1;
   accountEncryption: AvailableAutomationAccountEncryptionV1;
+  compilePayloadValidator?: (payloadSchema: object) => PluginJsonSchemaValidator;
   signal?: AbortSignal;
 }>): Promise<AutomationEventAdoptedDefinitionForAdmissionV1 | null> {
   const signal = params.signal ?? createEmptySignal();
@@ -133,14 +160,28 @@ async function projectStoredDefinition(params: Readonly<{
     opened.definition,
   );
   if (!payload.success) return null;
+  const subjectDeclaration = { subjectServerId: params.storedDefinition.subjectServerId,
+    subjectProjections: params.storedDefinition.subjectProjections, subjectKinds: params.storedDefinition.subjectKinds };
+  if (accountEncryption.witness.mode === 'e2ee' && payload.data.subject?.kind === 'plugin') {
+    const subject = payload.data.subject;
+    const admitted = readPluginAutomationSubjectV1({ ...subject,
+      subjectKinds: (subjectDeclaration.subjectKinds ?? []).map(definition => ({ pluginId: params.storedDefinition.eventRef.pluginId, definition })),
+    });
+    if (!admitted.ok || admitted.subject.serverId !== subjectDeclaration.subjectServerId
+      || !isPluginAutomationEventSubjectV1(admitted.subject, {
+        pluginId: params.storedDefinition.eventRef.pluginId, subjectProjections: subjectDeclaration.subjectProjections,
+      })) return null;
+  }
   let payloadValidator: PluginJsonSchemaValidator;
   try {
-    payloadValidator = compilePluginJsonSchema(params.storedDefinition.payloadSchema);
+    payloadValidator = (params.compilePayloadValidator ?? compilePluginJsonSchema)(params.storedDefinition.payloadSchema);
   } catch {
     return null;
   }
   if (params.transport.kind !== params.storedDefinition.observationTransport.kind) return null;
   const projected = AutomationEventSourceDefinitionV1Schema.safeParse({
+    ...(params.storedDefinition.observationOnly ? { observationOnly: params.storedDefinition.observationOnly } : {}),
+    ...(params.storedDefinition.deploymentPreview ? { deploymentPreview: params.storedDefinition.deploymentPreview } : {}),
     automationId: params.storedDefinition.automationId,
     triggerId: params.storedDefinition.triggerId,
     triggerRevision: params.storedDefinition.triggerRevision,
@@ -149,19 +190,24 @@ async function projectStoredDefinition(params: Readonly<{
     sourceSelectorId: params.storedDefinition.sourceSelectorId,
     sourceContractVersion: params.storedDefinition.sourceContractVersion,
     sourceConfig: payload.data.sourceConfig,
+    ...(payload.data.subject === undefined ? {} : { subject: payload.data.subject }),
     observationTransport: params.storedDefinition.observationTransport,
     filter: payload.data.filter,
     maximumObservationAgeMs: payload.data.maximumObservationAgeMs,
   });
   if (!projected.success) return null;
   if (projected.data.observationTransport.kind === 'durablePush') {
-    if (payload.data.webhookRoutingSourceInstanceId === undefined) return null;
+    const routingSource = payload.data.webhookRoutingSourceInstanceId ?? (
+      params.storedDefinition.managedRepositoryHook ? payload.data.sourceInstanceId : undefined
+    );
+    if (routingSource === undefined) return null;
     return {
       definition: {
         ...projected.data,
-        webhookRoutingSourceInstanceId: payload.data.webhookRoutingSourceInstanceId,
+        webhookRoutingSourceInstanceId: routingSource,
       },
       payloadValidator,
+      subjectDeclaration,
       eventDeclarationRelease: params.eventDeclarationRelease,
     };
   }
@@ -169,6 +215,7 @@ async function projectStoredDefinition(params: Readonly<{
     ? {
       definition: projected.data,
       payloadValidator,
+      subjectDeclaration,
       eventDeclarationRelease: params.eventDeclarationRelease,
     }
     : null;
@@ -189,6 +236,7 @@ export function createAutomationEventAdoptedDefinitionSetHostV1(params: Readonly
   transport: AutomationEventSourcesListTransportV1;
   occurrenceSignal: AbortSignal;
   isOccurrenceCurrent(): boolean;
+  onAdopted?(): void;
   revalidateCallerMaterialization(
     caller: PluginMachineMaterializationRefV1,
     signal?: AbortSignal,
@@ -198,6 +246,8 @@ export function createAutomationEventAdoptedDefinitionSetHostV1(params: Readonly
     signal?: AbortSignal,
   ): Promise<boolean>;
   readStoredDefinitions?: AutomationEventStoredDefinitionsHttpTransportV1['read'];
+  beforeReadStoredDefinitions?: (signal?: AbortSignal) => Promise<void>;
+  onStoredDefinitionsReadStart?: () => (result: unknown) => void;
   resolveAccountEncryptionCurrentness?: (
     signal?: AbortSignal,
   ) => Promise<AccountEncryptionCurrentnessResponse>;
@@ -218,24 +268,53 @@ export function createAutomationEventAdoptedDefinitionSetHostV1(params: Readonly
         && params.isOccurrenceCurrent()
       ),
     }).read;
+  // Opening stored definitions is a read: borrow the held Account observation.
   const resolveAccountEncryptionCurrentness = params.resolveAccountEncryptionCurrentness
-    ?? (async (signal?: AbortSignal) => await fetchAccountEncryptionCurrentness({
-      token: params.credentials.token,
+    ?? (async (signal?: AbortSignal) => await readAccountEncryptionCurrentnessForRead({
+      credentials: params.credentials, token: params.credentials.token,
       ...(signal ? { signal } : {}),
     }));
+  const resolveAdmissionAccountEncryptionCurrentness = async (
+    mode: AccountEncryptionCurrentnessResponse['mode'],
+    signal?: AbortSignal,
+  ) => {
+    if (params.resolveAccountEncryptionCurrentness) return await params.resolveAccountEncryptionCurrentness(signal);
+    if (mode !== 'plain') return await resolveAccountEncryptionCurrentness(signal);
+    // Refresh through the active owner so its next read sees the exact Plain admission.
+    const request = { token: params.credentials.token, serverBaseUrl: resolveServerHttpBaseUrl(),
+      ...(signal ? { signal } : {}) };
+    const observed = readObservedAccountEncryptionCurrentnessWitness(request, { refresh: true });
+    if (!observed) return await fetchAccountEncryptionCurrentness({ ...request, credentials: params.credentials });
+    const witness = await observed;
+    await admitCliReportedAccountMode(witness.mode, params.credentials);
+    return witness;
+  };
   const resolveAccountEncryptionMaterial = params.resolveAccountEncryptionMaterial
     ?? (async (_signal?: AbortSignal) =>
       createAutomationAccountEncryptionMaterialSnapshotV1(params.credentials));
-  // One Account crypto/currentness owner for every boundary this set has.
-  const resolveAccountEncryption = async (
-    signal?: AbortSignal,
-  ): Promise<AvailableAutomationAccountEncryptionV1 | null> => {
+  // One Account crypto/currentness owner for every boundary this set has;
+  // only the currentness source differs between reads and admission.
+  const resolveAccountEncryptionFrom = (
+    readCurrentness: typeof resolveAccountEncryptionCurrentness,
+  ) => async (signal?: AbortSignal): Promise<AvailableAutomationAccountEncryptionV1 | null> => {
     const accountEncryption = await resolveValidatedAutomationAccountEncryptionV1({
       signal: signal ?? createEmptySignal(),
-      resolveAccountEncryptionCurrentness,
+      resolveAccountEncryptionCurrentness: readCurrentness,
       resolveAccountEncryptionMaterial,
     });
     return accountEncryption.kind === 'available' ? accountEncryption : null;
+  };
+  const resolveAccountEncryption = resolveAccountEncryptionFrom(resolveAccountEncryptionCurrentness);
+
+  const compiledValidators = new Map<string, PluginJsonSchemaValidator>();
+  params.occurrenceSignal.addEventListener('abort', () => compiledValidators.clear(), { once: true });
+  const compileCachedPayloadValidator = (payloadSchema: object): PluginJsonSchemaValidator => {
+    const key = createCanonicalJsonSigningInput(payloadSchema);
+    const cached = compiledValidators.get(key);
+    if (cached) return cached;
+    const compiled = compilePluginJsonSchema(payloadSchema);
+    compiledValidators.set(key, compiled);
+    return compiled;
   };
 
   return createAutomationEventAdoptedDefinitionSetV1({
@@ -243,17 +322,29 @@ export function createAutomationEventAdoptedDefinitionSetHostV1(params: Readonly
     transport: params.transport,
     occurrenceSignal: params.occurrenceSignal,
     isOccurrenceCurrent: params.isOccurrenceCurrent,
+    onAdopted: params.onAdopted,
     revalidateCallerMaterialization: params.revalidateCallerMaterialization,
     resolveAccountEncryption,
-    readStoredDefinitions: async (request) => await readStoredDefinitions({
-      ...request,
-      caller: {
-        pluginId: params.caller.pluginId,
-        occurrenceId: params.occurrenceId,
-        sourceCustody: params.sourceCustody,
-        materialization: params.caller,
-      },
-    }),
+    resolveAdmissionAccountEncryption: (mode, signal) =>
+      resolveAccountEncryptionFrom((currentnessSignal) => resolveAdmissionAccountEncryptionCurrentness(mode, currentnessSignal))(signal),
+    readStoredDefinitions: async (request) => {
+      if (params.beforeReadStoredDefinitions) {
+        await params.beforeReadStoredDefinitions(request.signal);
+        request.signal?.throwIfAborted();
+      }
+      const observeReadResult = params.onStoredDefinitionsReadStart?.();
+      const result = await readStoredDefinitions({
+        ...request,
+        caller: {
+          pluginId: params.caller.pluginId,
+          occurrenceId: params.occurrenceId,
+          sourceCustody: params.sourceCustody,
+          materialization: params.caller,
+        },
+      });
+      observeReadResult?.(result);
+      return result;
+    },
     projectStoredDefinition: async ({
       storedDefinition,
       eventDeclarationRelease,
@@ -264,6 +355,7 @@ export function createAutomationEventAdoptedDefinitionSetHostV1(params: Readonly
       eventDeclarationRelease,
       accountEncryption,
       transport: params.transport,
+      compilePayloadValidator: compileCachedPayloadValidator,
       ...(signal ? { signal } : {}),
     }),
   });

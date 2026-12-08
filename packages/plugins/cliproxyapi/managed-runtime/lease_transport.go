@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
+	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
 
 type QualifiedAccountRef struct {
@@ -30,15 +30,15 @@ type RequestAuthCredentialContext struct {
 	FailingAccessTokenFingerprint string                   `json:"failingAccessTokenFingerprint,omitempty"`
 }
 
-type OAuthBearerLease struct {
-	AccessToken       string                       `json:"accessToken"`
-	RequiredHeaders   map[string]string            `json:"requiredHeaders,omitempty"`
+type RequestAuthHeaders struct {
+	Headers           map[string]string            `json:"headers"`
+	Facts             map[string]any               `json:"facts"`
 	ExpiresAt         int64                        `json:"expiresAt,omitempty"`
 	CredentialContext RequestAuthCredentialContext `json:"credentialContext"`
 }
 
 type RequestAuthBroker interface {
-	LookupRequestAuth(ctx context.Context, purpose QualifiedPurpose) (OAuthBearerLease, error)
+	LookupRequestAuth(ctx context.Context, purpose QualifiedPurpose) (RequestAuthHeaders, error)
 	ReportAuthFailure(ctx context.Context, request ConnectedAccountAuthFailureRequest) (RequestAuthFailureOutcome, error)
 	ReportQuotaFailure(ctx context.Context, request ConnectedAccountQuotaFailureRequest) (RequestAuthFailureOutcome, error)
 }
@@ -85,8 +85,19 @@ type RequestAuthFailureOutcome struct {
 	Status FailureStatus `json:"status"`
 }
 
+var managedStripHeaderNamesLower = func() map[string]struct{} {
+	seen := make(map[string]struct{})
+	for _, family := range managedFamilies {
+		for _, name := range family.StripHeaderNames {
+			seen[strings.ToLower(name)] = struct{}{}
+		}
+	}
+	return seen
+}()
+
 type leaseRoundTripperProvider struct {
 	entries                map[string]AuthEntry
+	allowedHostsByEntryID  map[string]map[string]struct{}
 	broker                 RequestAuthBroker
 	base                   http.RoundTripper
 	consumerAccessRequired bool
@@ -104,6 +115,7 @@ func newLeaseRoundTripperProvider(
 		base = http.DefaultTransport
 	}
 	byID := make(map[string]AuthEntry, len(entries))
+	allowedHostsByEntryID := make(map[string]map[string]struct{}, len(entries))
 	for _, entry := range entries {
 		if entry.ID == "" {
 			return nil, fmt.Errorf("auth entry id is required")
@@ -112,20 +124,27 @@ func newLeaseRoundTripperProvider(
 			return nil, fmt.Errorf("auth entry id %q is duplicated", entry.ID)
 		}
 		byID[entry.ID] = entry
+		allowedHostsByEntryID[entry.ID] = allowedHTTPSHosts(entry.AllowedHTTPSOrigins)
 	}
-	return &leaseRoundTripperProvider{entries: byID, broker: broker, base: base}, nil
+	return &leaseRoundTripperProvider{
+		entries:               byID,
+		allowedHostsByEntryID: allowedHostsByEntryID,
+		broker:                broker,
+		base:                  base,
+	}, nil
 }
 
 func (p *leaseRoundTripperProvider) RoundTripperFor(auth *coreauth.Auth) http.RoundTripper {
 	if p == nil || auth == nil {
 		return errorRoundTripper{err: fmt.Errorf("managed auth entry is missing")}
 	}
-	entry, ok := p.entries[auth.ID]
+	entry, ok := managedEntryForAuth(p.entries, auth)
 	if !ok || strings.TrimSpace(auth.Provider) != string(entry.Provider) {
 		return errorRoundTripper{err: fmt.Errorf("managed auth entry is not authorized")}
 	}
 	return &leaseRoundTripper{
 		entry:                  entry,
+		allowedHosts:           p.allowedHostsByEntryID[entry.ID],
 		broker:                 p.broker,
 		base:                   p.base,
 		consumerAccessRequired: p.consumerAccessRequired,
@@ -134,6 +153,7 @@ func (p *leaseRoundTripperProvider) RoundTripperFor(auth *coreauth.Auth) http.Ro
 
 type leaseRoundTripper struct {
 	entry                  AuthEntry
+	allowedHosts           map[string]struct{}
 	broker                 RequestAuthBroker
 	base                   http.RoundTripper
 	consumerAccessRequired bool
@@ -147,10 +167,10 @@ func (t *leaseRoundTripper) roundTrip(request *http.Request, allowAuthRetry bool
 	if request == nil {
 		return nil, fmt.Errorf("upstream request is missing")
 	}
-	if err := requireAllowedHTTPSOrigin(request.URL, t.entry.AllowedHTTPSOrigin); err != nil {
+	if err := requireAllowedHTTPSOrigin(request, t.allowedHosts); err != nil {
 		return nil, err
 	}
-	if err := t.requireCurrentConsumer(request.Context()); err != nil {
+	if err := t.requireAdmittedConsumer(request.Context()); err != nil {
 		return nil, err
 	}
 	lease, err := t.broker.LookupRequestAuth(request.Context(), t.entry.Purpose)
@@ -164,35 +184,32 @@ func (t *leaseRoundTripper) roundTrip(request *http.Request, allowAuthRetry bool
 		}
 		return refusal.providerResponse(request), nil
 	}
-	if err := validateLease(lease, time.Now()); err != nil {
-		return nil, err
-	}
-	// Borrowing can await a refresh. Consumer withdrawal during that await
-	// must refuse the newly returned credential before the final upstream hop.
-	if err := t.requireCurrentConsumer(request.Context()); err != nil {
+	// Finite admitted work retains its selected scope across a credential
+	// borrow. Caller cancellation still wins before the upstream effect.
+	if err := request.Context().Err(); err != nil {
 		return nil, err
 	}
 
 	outbound := request.Clone(request.Context())
 	outbound.Header = request.Header.Clone()
-	// These are the bounded credential/account identity headers the pinned
-	// Codex and Claude executors can derive from registration-time auth data.
-	// Re-derive this list against the upstream whenever go.mod moves the pin.
-	for _, name := range []string{
-		"Authorization",
-		"Chatgpt-Account-Id",
-		"X-Api-Key",
-		"X-Claude-Code-Session-Id",
-	} {
-		outbound.Header.Del(name)
+	// Strip SDK-derived credential headers using the plugin's family owner,
+	// including stale headers from another family on a reused request.
+	for wireName := range outbound.Header {
+		if _, strip := managedStripHeaderNamesLower[strings.ToLower(wireName)]; strip {
+			delete(outbound.Header, wireName)
+		}
 	}
-	outbound.Header.Set("Authorization", "Bearer "+lease.AccessToken)
-	for name, value := range lease.RequiredHeaders {
+	for name, value := range lease.Headers {
 		outbound.Header.Set(name, value)
 	}
 	response, err := t.base.RoundTrip(outbound)
 	if err != nil || response == nil {
 		return response, err
+	}
+	if t.entry.Provider == ProviderMeta {
+		if err := normalizeMetaQuotaResponse(response); err != nil {
+			return nil, err
+		}
 	}
 	status := response.StatusCode
 	switch status {
@@ -230,7 +247,7 @@ func (t *leaseRoundTripper) roundTrip(request *http.Request, allowAuthRetry bool
 	return response, nil
 }
 
-func (t *leaseRoundTripper) requireCurrentConsumer(ctx context.Context) error {
+func (t *leaseRoundTripper) requireAdmittedConsumer(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -241,8 +258,7 @@ func (t *leaseRoundTripper) requireCurrentConsumer(ctx context.Context) error {
 	if !ok {
 		return fmt.Errorf("consumer access is required")
 	}
-	access, err := scope.current()
-	if err != nil || !access.admits(t.entry.Purpose) {
+	if !scope.access.admits(t.entry.Purpose) {
 		return fmt.Errorf("consumer purpose is not authorized")
 	}
 	return nil
@@ -312,9 +328,12 @@ var (
 	tokenFingerprintPattern   = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 )
 
-func validateLease(lease OAuthBearerLease, now time.Time) error {
-	if len(lease.AccessToken) == 0 || len(lease.AccessToken) > 128*1024 {
-		return fmt.Errorf("request-auth lease access token is invalid")
+func validateRequestAuthHeaders(lease RequestAuthHeaders, now time.Time) error {
+	if lease.Headers == nil {
+		return fmt.Errorf("request-auth headers are missing")
+	}
+	if err := validateRequestAuthFacts(lease.Facts); err != nil {
+		return err
 	}
 	if lease.ExpiresAt < 0 {
 		return fmt.Errorf("request-auth lease expiry is invalid")
@@ -322,15 +341,12 @@ func validateLease(lease OAuthBearerLease, now time.Time) error {
 	if lease.ExpiresAt > 0 && now.UnixMilli() >= lease.ExpiresAt {
 		return fmt.Errorf("request-auth lease is expired")
 	}
-	if len(lease.RequiredHeaders) > 32 {
+	if len(lease.Headers) > 32 {
 		return fmt.Errorf("request-auth lease has too many required headers")
 	}
-	seen := make(map[string]struct{}, len(lease.RequiredHeaders))
-	for name, value := range lease.RequiredHeaders {
+	seen := make(map[string]struct{}, len(lease.Headers))
+	for name, value := range lease.Headers {
 		normalized := strings.ToLower(name)
-		if normalized == "authorization" {
-			return fmt.Errorf("request-auth lease required headers cannot include Authorization")
-		}
 		if _, exists := seen[normalized]; exists {
 			return fmt.Errorf("request-auth lease required header names must be unique case-insensitively")
 		}
@@ -338,7 +354,12 @@ func validateLease(lease OAuthBearerLease, now time.Time) error {
 		if len(name) == 0 || len(name) > 128 || !headerNamePattern.MatchString(name) {
 			return fmt.Errorf("request-auth lease contains an invalid required header name")
 		}
-		if len(value) > 16*1024 || strings.ContainsAny(value, "\r\n") {
+		maxValueBytes := 16 * 1024
+		if normalized == "authorization" {
+			// Preserve the former token bound plus its Bearer scheme prefix.
+			maxValueBytes = 128*1024 + len("Bearer ")
+		}
+		if len(value) > maxValueBytes || strings.ContainsAny(value, "\r\n") {
 			return fmt.Errorf("request-auth lease contains an invalid required header value")
 		}
 	}
@@ -363,6 +384,20 @@ func validateLease(lease OAuthBearerLease, now time.Time) error {
 	if fingerprint := context.FailingAccessTokenFingerprint; fingerprint != "" &&
 		!tokenFingerprintPattern.MatchString(fingerprint) {
 		return fmt.Errorf("request-auth lease token fingerprint is invalid")
+	}
+	return nil
+}
+
+func validateRequestAuthFacts(facts map[string]any) error {
+	if facts == nil {
+		return fmt.Errorf("request-auth facts are missing")
+	}
+	for _, value := range facts {
+		switch value.(type) {
+		case string, bool, float64:
+		default:
+			return fmt.Errorf("request-auth fact must be scalar")
+		}
 	}
 	return nil
 }

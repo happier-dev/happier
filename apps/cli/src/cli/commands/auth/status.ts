@@ -2,9 +2,9 @@ import os from 'node:os';
 
 import { formatRelayAccountIdentity } from '@/auth/formatRelayAccountIdentity';
 import { resolveActiveServerAuthReadiness } from '@/auth/resolveActiveServerAuthReadiness';
+import { validateStoredAuthTokenAgainstActiveServer } from '@/auth/validateStoredAuthTokenAgainstActiveServer';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { configuration } from '@/configuration';
-import { checkIfDaemonRunningAndCleanupStaleState } from '@/daemon/controlClient';
 import { printJsonEnvelope, wantsJson } from '@/cli/output/jsonEnvelope';
 import { applyServerSelectionFromArgs } from '@/server/serverSelection';
 import { cmd, definitionList, fail, gray, neutral, ok, sectionTitle, warn } from '@happier-dev/cli-common/output';
@@ -13,11 +13,23 @@ export async function handleAuthStatus(argv: string[] = [], signal?: AbortSignal
   signal?.throwIfAborted();
   const resolvedArgv = await applyServerSelectionFromArgs(argv);
   const json = wantsJson(resolvedArgv);
-  const readiness = await resolveActiveServerAuthReadiness({ ...(signal ? { signal } : {}) });
+  let daemonStatus: Promise<boolean> | undefined;
+  const readiness = await resolveActiveServerAuthReadiness({
+    ...(signal ? { signal } : {}),
+    validateTokenFn: (token, validationSignal) => {
+      daemonStatus = import('@/daemon/controlClient')
+        .then(({ checkIfDaemonRunningAndCleanupStaleState }) => checkIfDaemonRunningAndCleanupStaleState())
+        .catch(() => false);
+      return validateStoredAuthTokenAgainstActiveServer(token, validationSignal);
+    },
+  });
   const credentials = readiness.credentials;
 
   if (json && !credentials) {
-    await printJsonEnvelope({ ok: false, kind: 'auth_status', error: { code: 'not_authenticated' } });
+    // credentialState separates a fresh Machine (`missing`) from rejected credentials (`invalid`).
+    await printJsonEnvelope({ ok: false, kind: 'auth_status', error: {
+      code: 'not_authenticated', credentialState: readiness.credentialState, ...(readiness.credentialReason ? { reason: readiness.credentialReason } : {}),
+    } });
     return;
   }
 
@@ -27,6 +39,7 @@ export async function handleAuthStatus(argv: string[] = [], signal?: AbortSignal
 
   if (!credentials) {
     console.log(fail('Not authenticated'));
+    if (readiness.credentialReason) console.log(gray(`  Reason: ${readiness.credentialReason}`));
     console.log(gray(`  Run ${cmd('happier auth login')} to sign in.`));
     return;
   }
@@ -37,18 +50,25 @@ export async function handleAuthStatus(argv: string[] = [], signal?: AbortSignal
         await printJsonEnvelope({
           ok: false,
           kind: 'auth_status',
-          error: { code: 'auth_status_unavailable', message: 'Stored credentials could not be verified against the selected server.' },
+          error: {
+            code: 'auth_status_unavailable',
+            ...(readiness.credentialReason ? { reason: readiness.credentialReason } : {}),
+            message: 'Stored credentials could not be verified against the selected server.',
+          },
         });
         return;
       }
 
       console.log(warn('Stored credentials found, but server validation is unavailable'));
+      if (readiness.credentialReason) console.log(gray(`  Reason: ${readiness.credentialReason}`));
       console.log('  Your local credentials were kept. Try again when the selected server is reachable.');
       return;
     }
 
     if (json) {
-      await printJsonEnvelope({ ok: false, kind: 'auth_status', error: { code: 'not_authenticated' } });
+      await printJsonEnvelope({ ok: false, kind: 'auth_status', error: {
+        code: 'not_authenticated', credentialState: readiness.credentialState,
+      } });
       return;
     }
 
@@ -60,13 +80,7 @@ export async function handleAuthStatus(argv: string[] = [], signal?: AbortSignal
 
   const machineId = readiness.machineId;
   const machineRegistered = readiness.machineRegistered;
-
-  let daemonRunning = false;
-  try {
-    daemonRunning = await checkIfDaemonRunningAndCleanupStaleState();
-  } catch {
-    daemonRunning = false;
-  }
+  const daemonRunning = await (daemonStatus ?? false);
 
   if (json) {
     await printJsonEnvelope({

@@ -1,9 +1,14 @@
 import * as React from 'react';
 import renderer from 'react-test-renderer';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { renderScreen } from '@/dev/testkit';
+import { createDeferred, renderScreen } from '@/dev/testkit';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installMachinesSettingsCommonModuleMocks } from '@/components/settings/machines/machinesSettingsTestHelpers';
+import { storage } from '@/sync/domains/state/storageStore';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { publishAppliedActiveServerSnapshot, publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 
 (
     globalThis as typeof globalThis & {
@@ -23,6 +28,12 @@ installMachinesSettingsCommonModuleMocks({
         });
     },
 });
+const homes = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(homes);
+vi.mock('socket.io-client', async original =>
+    (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
+installDisconnectedServerSocketBoundary();
+vi.mock('expo-router/build/link/href', () => ({ resolveHref: vi.fn() }));
 
 const LOCAL_PARAMS = {
     target: { kind: 'local' },
@@ -32,9 +43,14 @@ const LOCAL_PARAMS = {
     channel: 'stable',
 };
 
+// Load the real UI graph after installing its platform boundaries, outside a test's effect deadline.
+const { LocalCliPathExposureSection } = await import('./LocalCliPathExposureSection');
+const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
+await loadSyncSingletonForTests();
+
 async function createHarness() {
     const { createSystemTaskRunner } = await import('@/components/systemTasks/createSystemTaskRunner');
-    const { SystemTaskSpecSchema } = await import('@happier-dev/protocol');
+    const { SystemTaskSpecSchema} = await import('@happier-dev/protocol/system/tasks/spec');
 
     let nextTaskId = 1;
     const listeners = new Map<string, {
@@ -61,12 +77,20 @@ async function createHarness() {
         },
     });
 
-    const { LocalCliPathExposureSection } = await import('./LocalCliPathExposureSection');
     const screen = await renderScreen(React.createElement(LocalCliPathExposureSection, { runner }));
+    const pressPath = async (op: 'add' | 'remove') => {
+        const previous = starts.length;
+        await screen.pressByTestIdAsync(`settings.localCliPath.${op}`);
+        await renderer.act(async () => {
+            await vi.waitFor(() => expect(listeners.size).toBeGreaterThan(0));
+            expect(starts.length).toBe(previous + 1);
+        });
+    };
 
     return {
         screen,
         starts,
+        pressPath,
         /** The props this section hands the canonical `Item` primitive. */
         row(testID: string): Record<string, unknown> {
             const match = screen.findAllByTestId(testID)
@@ -78,6 +102,13 @@ async function createHarness() {
             const match = screen.findAllByTestId(testID)
                 .find((node) => typeof node.type !== 'string' && node.props?.title !== undefined);
             return match?.props.subtitle;
+        },
+        async pressRow(testID: string) {
+            const match = screen.findAllByTestId(testID)
+                .find((node) => typeof node.type !== 'string' && node.props?.title !== undefined);
+            const onPress: unknown = match?.props.onPress;
+            if (typeof onPress !== 'function') throw new Error(`no action for ${testID}`);
+            await onPress();
         },
         async resolve(taskId: string, data: Record<string, unknown>) {
             await renderer.act(async () => {
@@ -98,11 +129,109 @@ async function createHarness() {
 }
 
 describe('LocalCliPathExposureSection', () => {
+    let Modal: (typeof import('@/modal'))['Modal'];
+    beforeEach(async () => {
+        await homes.reset();
+        const serverId = await homes.addHome({ name: 'PATH Home', serverUrl: 'https://path-home.test', accountId: 'alice' });
+        storage.setState({ settingsScope: { serverId, accountId: 'alice' }, profileScope: { serverId, accountId: 'alice' } });
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), true);
+        ({ Modal } = await import('@/modal'));
+        vi.mocked(Modal.confirm).mockReset();
+        vi.mocked(Modal.confirm).mockResolvedValue(false);
+    });
+
+    afterEach(() => { publishAppliedActiveServerRuntimeAvailability(false); vi.unstubAllGlobals(); });
+
+    it('shows Desktop cleanup only inside the native Desktop app', async () => {
+        const browser = await createHarness();
+        expect(browser.screen.findByTestId('settings.localDesktop.cleanup')).toBeNull();
+        vi.stubGlobal('__TAURI_INTERNALS__', { invoke: vi.fn() });
+        // Electron shares the command transport, but does not implement this Tauri cleanup action.
+        vi.stubGlobal('navigator', { userAgent: 'Electron/37.0' });
+        const electron = await createHarness();
+        expect(electron.screen.findByTestId('settings.localDesktop.cleanup')).toBeNull();
+        vi.stubGlobal('navigator', { userAgent: '' });
+        const desktop = await createHarness();
+        expect(desktop.screen.findByTestId('settings.localDesktop.cleanup')).not.toBeNull();
+    });
+
+    it('leaves Desktop components untouched when cleanup is cancelled', async () => {
+        const invoke = vi.fn();
+        vi.stubGlobal('__TAURI_INTERNALS__', { invoke });
+        const harness = await createHarness();
+        await harness.screen.pressByTestIdAsync('settings.localDesktop.cleanup');
+        expect(Modal.confirm).toHaveBeenCalledWith(
+            'machine.cliPath.cleanupConfirmTitle', 'machine.cliPath.cleanupConfirmBody',
+            expect.objectContaining({ destructive: true }),
+        );
+        expect(invoke).not.toHaveBeenCalled();
+        expect(harness.row('settings.localDesktop.cleanup')?.disabled).toBe(false);
+    });
+
+    it('cleans up on explicit confirmation and quits only after cleanup succeeds', async () => {
+        const cleanup = createDeferred<void>();
+        const invoke = vi.fn(async (command: string) => {
+            if (command === 'desktop_uninstall_components') await cleanup.promise;
+        });
+        vi.stubGlobal('__TAURI_INTERNALS__', { invoke });
+        vi.mocked(Modal.confirm).mockResolvedValue(true);
+        const harness = await createHarness();
+        let press: Promise<void> | undefined;
+        await renderer.act(async () => {
+            press = harness.pressRow('settings.localDesktop.cleanup');
+        });
+        await vi.waitFor(() => expect(invoke.mock.calls.map(([command]) => command)).toEqual(['desktop_uninstall_components']));
+        expect(harness.row('settings.localDesktop.cleanup')?.disabled).toBe(true);
+        expect(harness.row('settings.localCliPath.add')?.disabled).toBe(true);
+        await renderer.act(async () => {
+            cleanup.resolve();
+            await press;
+        });
+        await vi.waitFor(() => expect(invoke.mock.calls.map(([command]) => command)).toEqual(['desktop_uninstall_components', 'desktop_finish_shutdown']));
+    });
+
+    it('keeps failures visible and allows retry without quitting', async () => {
+        const invoke = vi.fn().mockRejectedValueOnce('Cannot remove Desktop service: access denied').mockResolvedValue(undefined);
+        vi.stubGlobal('__TAURI_INTERNALS__', { invoke });
+        vi.mocked(Modal.confirm).mockResolvedValue(true);
+        const harness = await createHarness();
+        await harness.screen.pressByTestIdAsync('settings.localDesktop.cleanup');
+        expect(harness.row('settings.localDesktop.cleanupStatus')?.subtitle)
+            .toContain('Cannot remove Desktop service: access denied');
+        expect(harness.row('settings.localDesktop.cleanup')?.disabled).toBe(false);
+        expect(invoke.mock.calls.map(([command]) => command)).toEqual(['desktop_uninstall_components']);
+        await harness.screen.pressByTestIdAsync('settings.localDesktop.cleanup');
+        expect(invoke.mock.calls.map(([command]) => command))
+            .toEqual(['desktop_uninstall_components', 'desktop_uninstall_components', 'desktop_finish_shutdown']);
+    });
+
+    it('admits one confirmation at a time and blocks cleanup during a PATH task', async () => {
+        const confirmation = createDeferred<boolean>();
+        const invoke = vi.fn();
+        vi.stubGlobal('__TAURI_INTERNALS__', { invoke });
+        vi.mocked(Modal.confirm).mockReturnValue(confirmation.promise);
+        const harness = await createHarness();
+        let first: Promise<void> | undefined;
+        await renderer.act(async () => {
+            first = harness.pressRow('settings.localDesktop.cleanup');
+            await harness.pressRow('settings.localDesktop.cleanup');
+        });
+        expect(Modal.confirm).toHaveBeenCalledTimes(1);
+        await renderer.act(async () => {
+            confirmation.resolve(false);
+            await first;
+        });
+        await harness.pressPath('add');
+        await harness.pressRow('settings.localDesktop.cleanup');
+        expect(Modal.confirm).toHaveBeenCalledTimes(1);
+        expect(invoke).not.toHaveBeenCalled();
+    });
+
     it('starts the ensure task from the add row and shows the returned reload hint', async () => {
         const harness = await createHarness();
 
         expect(harness.starts).toEqual([]);
-        await harness.screen.pressByTestIdAsync('settings.localCliPath.add');
+        await harness.pressPath('add');
 
         expect(harness.starts).toEqual([{ kind: 'cli.pathExposure.ensure.v1', params: LOCAL_PARAMS }]);
 
@@ -124,7 +253,7 @@ describe('LocalCliPathExposureSection', () => {
     it('reports an already-present entry without claiming a change', async () => {
         const harness = await createHarness();
 
-        await harness.screen.pressByTestIdAsync('settings.localCliPath.add');
+        await harness.pressPath('add');
         await harness.resolve('task_1:cli.pathExposure.ensure.v1', { changed: false, shellReloadHint: null, failure: null });
 
         expect(harness.subtitleOf('settings.localCliPath.status')).toBe('machine.cliPath.alreadyPresent');
@@ -135,7 +264,7 @@ describe('LocalCliPathExposureSection', () => {
     it('starts the remove task from the remove row and reports what the owner removed', async () => {
         const harness = await createHarness();
 
-        await harness.screen.pressByTestIdAsync('settings.localCliPath.remove');
+        await harness.pressPath('remove');
 
         expect(harness.starts).toEqual([{ kind: 'cli.pathExposure.remove.v1', params: LOCAL_PARAMS }]);
 
@@ -148,7 +277,7 @@ describe('LocalCliPathExposureSection', () => {
 
         expect(harness.row('settings.localCliPath.remove').disabled).toBe(false);
 
-        await harness.screen.pressByTestIdAsync('settings.localCliPath.remove');
+        await harness.pressPath('remove');
         await harness.resolve('task_1:cli.pathExposure.remove.v1', { removed: false, failure: null });
 
         expect(harness.subtitleOf('settings.localCliPath.status')).toBe('machine.cliPath.nothingToRemove');
@@ -157,7 +286,7 @@ describe('LocalCliPathExposureSection', () => {
         expect(harness.row('settings.localCliPath.add').disabled).toBe(false);
 
         // Adding the entry back makes it removable again — both facts come from the owner.
-        await harness.screen.pressByTestIdAsync('settings.localCliPath.add');
+        await harness.pressPath('add');
         await harness.resolve('task_2:cli.pathExposure.ensure.v1', { changed: true, shellReloadHint: null, failure: null });
         expect(harness.row('settings.localCliPath.remove').disabled).toBe(false);
     });
@@ -165,7 +294,7 @@ describe('LocalCliPathExposureSection', () => {
     it('surfaces a task failure as the repair affordance and keeps both actions available', async () => {
         const harness = await createHarness();
 
-        await harness.screen.pressByTestIdAsync('settings.localCliPath.add');
+        await harness.pressPath('add');
         await harness.fail('task_1:cli.pathExposure.ensure.v1', 'Could not update shell profile /home/me/.profile: EACCES');
 
         expect(harness.subtitleOf('settings.localCliPath.status'))
@@ -177,7 +306,7 @@ describe('LocalCliPathExposureSection', () => {
     it('announces the outcome politely and labels every row', async () => {
         const harness = await createHarness();
 
-        await harness.screen.pressByTestIdAsync('settings.localCliPath.add');
+        await harness.pressPath('add');
         await harness.resolve('task_1:cli.pathExposure.ensure.v1', { changed: true, shellReloadHint: null, failure: null });
 
         const status = harness.row('settings.localCliPath.status');

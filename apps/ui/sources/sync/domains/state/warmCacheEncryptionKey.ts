@@ -17,9 +17,9 @@ import { readStorageScopeFromEnv, scopedStorageId } from '@/utils/system/storage
  * `warmCachePersistence.ts` for why the cache is deliberately plaintext there.
  *
  * Resolution is async and the warm-cache accessor is synchronous, so boot starts this once in
- * parallel with the credential read and the accessor only ever reads the settled answer. A pending
- * keystore operation leaves the optional cache unavailable; it never blocks rendering or schedules
- * a later Account hydration. The key is device-local, not Account encryption material.
+ * parallel with the credential read. Returning native boots wait for the settled answer before
+ * local hydration. A keystore failure leaves the optional cache unavailable. The key is
+ * device-local, not Account encryption material.
  *
  * Rejections resolve to `unavailable` rather than throwing: the warm cache is derived state, so
  * "no key" must degrade to a cold boot. A keystore operation may also remain pending, during which

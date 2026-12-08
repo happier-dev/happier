@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import { HappierBodyEdgeContext } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
@@ -34,8 +35,14 @@ export type ScmComparisonHeaderProps = Readonly<{
     reviewed?: React.ReactNode;
     /** The Explain switch, offered once a walkthrough exists (U3). */
     accessory?: React.ReactNode;
+    /** Files whose Viewed mark a newer change cleared ("2 files changed since you viewed them"); 0 or absent says nothing. */
+    changedSinceViewedCount?: number;
     /** Narrow widths: one coverage fact per line, the accessory row under them. */
     stacked?: boolean;
+    /** Place the accessory below coverage when a floating stream index occupies the top-right corner. */
+    accessoryPlacement?: 'trailing' | 'below';
+    /** Inside a page that already names and counts the comparison (a Review): no eyebrow and no source fact. */
+    hosted?: boolean;
     testID?: string;
 }>;
 
@@ -48,12 +55,13 @@ export const ScmComparisonHeader = React.memo(function ScmComparisonHeader(props
     const testID = props.testID ?? 'scm-comparison-header';
     const title = typeof props.title === 'string' && props.title.trim().length > 0 ? props.title.trim() : null;
     const coverage = props.coverage;
-    const source = <ScmComparisonSourceFact coverage={coverage} changeCount={props.changeCount} testID={`${testID}-source`} />;
+    const source = props.hosted ? null : <ScmComparisonSourceFact coverage={coverage} changeCount={props.changeCount} testID={`${testID}-source`} />;
 
+    const accessoryBelow = props.accessoryPlacement ? props.accessoryPlacement === 'below' : Boolean(props.stacked);
     return (
         <View testID={testID} style={[styles.header, props.stacked ? styles.headerStacked : null]}>
             <View style={styles.main}>
-                {props.stacked ? null : (
+                {props.stacked || props.hosted ? null : (
                     <ScmComparisonEyebrow icon="files" viewLabel={props.viewLabel} scope={props.scopeLabel} detail={props.scopeDetail} />
                 )}
                 {title ? <Text accessibilityRole="header" style={styles.title}>{title}</Text> : null}
@@ -62,12 +70,32 @@ export const ScmComparisonHeader = React.memo(function ScmComparisonHeader(props
                     {props.analysis ?? null}
                     {props.reviewed ?? null}
                 </View>
-                {props.stacked && props.accessory ? <View style={styles.accessoryRow}>{props.accessory}</View> : null}
+                {props.changedSinceViewedCount ? (
+                    <View style={[styles.coverage, props.stacked ? styles.coverageStacked : null]}>
+                        <ScmComparisonFact testID="scm-comparison-changed-since-viewed" icon="clock-counter-clockwise" tone="warning">
+                            <ScmComparisonFactSentence sentence={t('hunkReview.viewedChangedCount', { count: props.changedSinceViewedCount })}
+                                counts={[props.changedSinceViewedCount]} />
+                        </ScmComparisonFact>
+                    </View>
+                ) : null}
+                {accessoryBelow && props.accessory ? <View testID={`${testID}-accessory-row`} style={styles.accessoryRow}>{props.accessory}</View> : null}
             </View>
-            {!props.stacked && props.accessory ? <View style={styles.accessory}>{props.accessory}</View> : null}
+            {!accessoryBelow && props.accessory ? <View testID={`${testID}-accessory-trailing`} style={styles.accessory}>{props.accessory}</View> : null}
         </View>
     );
 });
+
+/**
+ * A line that stands under the header on its content edge (Hide viewed's "N viewed files hidden · Show"): the header's
+ * own horizontal inset, so the line's glyph lines up with the facts above it.
+ */
+export function ScmComparisonHeaderEdge(props: Readonly<{ stacked?: boolean; children: React.ReactNode }>) {
+    return (
+        <View style={props.stacked ? styles.edgeStacked : styles.edge}>
+            <HappierBodyEdgeContext.Provider value>{props.children}</HappierBodyEdgeContext.Provider>
+        </View>
+    );
+}
 
 /**
  * The source fact of a comparison ("9 files · 14 changes · +118 −21"): what changes exist, independent
@@ -188,6 +216,8 @@ const styles = StyleSheet.create((theme) => ({
         borderBottomWidth: StyleSheet.hairlineWidth,
         borderBottomColor: theme.colors.border.default,
     },
+    edge: { paddingHorizontal: theme.space.s24 },
+    edgeStacked: { paddingHorizontal: theme.space.s16 },
     headerStacked: {
         paddingHorizontal: theme.space.s16,
         paddingTop: 14,

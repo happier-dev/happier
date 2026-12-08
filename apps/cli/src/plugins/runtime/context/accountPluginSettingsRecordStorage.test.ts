@@ -9,12 +9,14 @@ import {
 } from '@happier-dev/protocol';
 
 import type { StoredCredentials } from '@/persistence';
+import { projectExecutionRunError, sanitizeExecutionRunError } from '@/agent/runtime/bridges/executionRun/errors';
 import {
     clearActiveAccountSettingsSnapshot,
     setActiveAccountSettingsSnapshot,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import {
     createAccountSettingsBackedSettingsRecordStore,
+    createPluginStorageBackedSettingsRecordStore,
     createStablePluginSettingsModel,
     parseCanonicalPluginSettingsRecord,
     type StablePluginSettingsModel,
@@ -58,6 +60,40 @@ const settingsModel = createStablePluginSettingsModel({ pluginId: 'example.tasks
 describe('Account plugin Settings record storage', () => {
     afterEach(() => clearActiveAccountSettingsSnapshot());
 
+    it.each([
+        ['record-http', 'plugin_settings_record_http_error', 503],
+        ['mode-http', 'plugin_settings_mode_http_error', 401],
+        ['mode-invalid', 'plugin_settings_mode_invalid_response', 200],
+        ['record-invalid', 'plugin_settings_record_invalid', 200],
+        ['envelope', 'plugin_settings_mode_envelope_mismatch', 200],
+        ['transport', 'plugin_settings_transport_error', undefined],
+    ] as const)('retains %s failure through detached Run error projection without response content', async (scenario, code, status) => {
+        // Detached Runs borrow the daemon's Settings host. Keep its record
+        // adapter/store real and replace only credential and HTTP boundaries.
+        const get = vi.fn(async (url: string) => {
+            if (scenario === 'transport') throw new Error('PRIVATE_RESPONSE_CONTENT');
+            if (url.endsWith('/encryption')) return {
+                status: scenario === 'mode-http' ? 401 : 200,
+                data: scenario === 'mode-invalid' ? { private: 'PRIVATE_RESPONSE_CONTENT' }
+                    : { mode: scenario === 'envelope' ? 'e2ee' : 'plain', updatedAt: 1 },
+            };
+            return { status: scenario === 'record-http' ? 503 : 200,
+                data: scenario === 'record-invalid' ? { private: 'PRIVATE_RESPONSE_CONTENT' }
+                    : { status: 'present', revision: 4,
+                        content: { t: 'plain', v: { v: 1, values: { theme: 'PRIVATE_RESPONSE_CONTENT' } } } } };
+        });
+        const store = createAccountSettingsBackedSettingsRecordStore(createAccountPluginSettingsRecordStorage({
+            readCredentials: async () => plainCredentials, isCurrentAccount: () => true,
+            resolveBaseUrl: () => 'https://server.example', http: { get, post: vi.fn() },
+        }));
+        const error = await store.read(settingsModel).catch((error: unknown) => error);
+        const projected = projectExecutionRunError(sanitizeExecutionRunError(error, value => value));
+        expect(projected).toMatchObject({ code });
+        if (status !== undefined) expect(projected.message).toContain(`HTTP ${status}`);
+        expect(JSON.stringify(projected)).not.toContain('PRIVATE_RESPONSE_CONTENT');
+        expect(get).toHaveBeenCalledTimes(scenario === 'record-http' || scenario === 'transport' ? 1 : 2);
+    });
+
     it.each(['beforeRead', 'duringRecord', 'duringMode'] as const)(
         'fails closed when asynchronous captured authority retires %s', async phase => {
             let current = true;
@@ -76,15 +112,21 @@ describe('Account plugin Settings record storage', () => {
             });
             const access = await adapter.bindOperation();
             if (phase === 'beforeRead') current = false;
-            await expect(access.readRecord(settingsModel)).resolves.toEqual({ status: 'unavailable' });
+            await expect(access.readRecord(settingsModel)).resolves.toMatchObject({ status: 'unavailable', error: expect.objectContaining({ code: expect.any(String) }) });
             expect(get).toHaveBeenCalledTimes(phase === 'beforeRead' ? 0 : phase === 'duringRecord' ? 1 : 2);
         },
     );
 
-    it.each(['plain', 'e2ee'] as const)('drops retired Settings carrier fields on %s stored reads', async mode => {
-        const credentials = mode === 'plain' ? plainCredentials : e2eeCredentials;
+    it.each(['plain', 'e2ee', 'rotated'] as const)('drops retired Settings carrier fields on %s stored reads', async storage => {
+        const mode = storage === 'plain' ? 'plain' : 'e2ee';
+        const credentials: StoredCredentials = storage === 'plain' ? plainCredentials : storage === 'e2ee' ? e2eeCredentials : {
+            token: 'rotated-token',
+            encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9), recoveryLocator: new Uint8Array(32).fill(10),
+                legacyContentKey: e2eeMaterial.machineKey },
+        };
         const payload = { v: 1, values: { theme: 'dark', authorData: { retained: true } }, retired: true };
         const content = mode === 'plain' ? { t: 'plain', v: payload } : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+            writeRule: 'predecessor',
             kind: PLUGIN_ACCOUNT_SETTINGS_ACCOUNT_SCOPED_BLOB_KIND_V1, material: e2eeMaterial, payload,
             randomBytes: length => new Uint8Array(length).fill(3),
         }) };
@@ -150,6 +192,7 @@ describe('Account plugin Settings record storage', () => {
                     : { status: 200, data: { status: 'present', revision: 4, content: mode === 'plain'
                         ? { t: 'plain', v: values }
                         : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+                            writeRule: 'predecessor',
                             kind: PLUGIN_ACCOUNT_SETTINGS_ACCOUNT_SCOPED_BLOB_KIND_V1,
                             material: e2eeMaterial, payload: values, randomBytes: (size) => new Uint8Array(size).fill(9),
                         }) } } },
@@ -164,7 +207,7 @@ describe('Account plugin Settings record storage', () => {
             expect(record.values.opaque).toBe('Account A private value');
             current = accountB;
             return { record: { ...record, revision: 5, values: { ...record.values, theme: 'light' } }, result: 'updated' };
-        })).rejects.toMatchObject({ code: 'plugin_settings_persistence_unavailable' });
+        })).rejects.toMatchObject({ code: 'plugin_settings_account_context_changed' });
         expect(calls).toBe(1);
         expect(post).not.toHaveBeenCalled();
     });
@@ -234,9 +277,9 @@ describe('Account plugin Settings record storage', () => {
         });
         const access = await adapter.bindOperation();
         if (phase === 'beforeRead') reselect();
-        await expect(access.readRecord(settingsModel)).resolves.toEqual({ status: 'unavailable' });
+        await expect(access.readRecord(settingsModel)).resolves.toMatchObject({ status: 'unavailable', error: expect.objectContaining({ code: expect.any(String) }) });
         await expect(access.writeRecord(settingsModel, { expectedRevision: 4, values: { theme: 'light' } }))
-            .resolves.toEqual({ status: 'unavailable' });
+            .resolves.toMatchObject({ status: 'unavailable', error: expect.objectContaining({ code: expect.any(String) }) });
         expect(get).toHaveBeenCalledTimes(phase === 'beforeRead' ? 0 : 1);
         expect(post).not.toHaveBeenCalled();
     });
@@ -251,9 +294,9 @@ describe('Account plugin Settings record storage', () => {
         });
         const access = await adapter.bindOperation();
         baseUrl = 'https://server-b.example';
-        await expect(access.readRecord(settingsModel)).resolves.toEqual({ status: 'unavailable' });
+        await expect(access.readRecord(settingsModel)).resolves.toMatchObject({ status: 'unavailable', error: expect.objectContaining({ code: expect.any(String) }) });
         await expect(access.writeRecord(settingsModel, { expectedRevision: 4, values: { theme: 'light' } }))
-            .resolves.toEqual({ status: 'unavailable' });
+            .resolves.toMatchObject({ status: 'unavailable', error: expect.objectContaining({ code: expect.any(String) }) });
         expect(get).not.toHaveBeenCalled();
         expect(post).not.toHaveBeenCalled();
     });
@@ -292,6 +335,43 @@ describe('Account plugin Settings record storage', () => {
         }
     });
 
+    it('serves repeated reads (one per model probe) from the held record until its change notice', async () => {
+        let notify: ((hint: { kind: 'record'; pluginId: string; revision: number } | { kind: 'full' }) => void) | undefined;
+        let theme = 'dark';
+        const get = vi.fn(async (url: string) => url.endsWith('/encryption')
+            ? { status: 200, data: { mode: 'plain', updatedAt: 1 } }
+            : { status: 200, data: { status: 'present', revision: theme === 'dark' ? 4 : 5,
+                content: { t: 'plain', v: { v: 1, values: { theme } } } } });
+        const store = createAccountSettingsBackedSettingsRecordStore(createAccountPluginSettingsRecordStorage({
+            readCredentials: async () => plainCredentials, isCurrentAccount: () => true,
+            resolveBaseUrl: () => 'https://server.example', http: { get, post: vi.fn() },
+            subscribeChanges: (listener) => { notify = listener; return () => { notify = undefined; }; },
+            holdReads: true,
+        }));
+        for (let probe = 0; probe < 3; probe++) {
+            expect(await store.read(settingsModel)).toMatchObject({ values: { theme: 'dark' } });
+        }
+        // One record read and one encryption-mode read, for the first probe only.
+        expect(get).toHaveBeenCalledTimes(2);
+        theme = 'light';
+        notify?.({ kind: 'record', pluginId: 'example.tasks', revision: 5 });
+        expect(await store.read(settingsModel)).toMatchObject({ values: { theme: 'light' } });
+        expect(get).toHaveBeenCalledTimes(4);
+    });
+
+    it('reads requester-custody records from the server every time', async () => {
+        const get = vi.fn(async (url: string) => url.endsWith('/encryption')
+            ? { status: 200, data: { mode: 'plain', updatedAt: 1 } }
+            : { status: 200, data: { status: 'present', revision: 4, content: { t: 'plain', v: { v: 1, values: { theme: 'dark' } } } } });
+        const store = createAccountSettingsBackedSettingsRecordStore(createAccountPluginSettingsRecordStorage({
+            readCredentials: async () => plainCredentials, isCurrentAccount: () => true,
+            resolveBaseUrl: () => 'https://server.example', http: { get, post: vi.fn() },
+        }));
+        await store.read(settingsModel);
+        await store.read(settingsModel);
+        expect(get).toHaveBeenCalledTimes(4);
+    });
+
     it('fails closed when the Account encryption mode and returned record envelope disagree', async () => {
         const get = vi.fn(async (url: string) => {
             if (url.endsWith('/v1/account/encryption')) {
@@ -316,7 +396,7 @@ describe('Account plugin Settings record storage', () => {
             resolveBaseUrl: () => 'https://server.example',
         });
 
-        await expect((await adapter.bindOperation()).readRecord(model)).resolves.toEqual({ status: 'unavailable' });
+        await expect((await adapter.bindOperation()).readRecord(model)).resolves.toMatchObject({ status: 'unavailable', error: expect.objectContaining({ code: expect.any(String) }) });
         expect(get).toHaveBeenCalledWith(
             'https://server.example/v1/account/encryption',
             expect.any(Object),
@@ -407,7 +487,7 @@ describe('Account plugin Settings record storage', () => {
         };
 
         await expect((await adapter.bindOperation()).writeRecord(model, request)).resolves.toEqual({ status: 'outcomeUnknown' });
-        await expect((await adapter.bindOperation()).writeRecord(model, request)).resolves.toEqual({ status: 'unavailable' });
+        await expect((await adapter.bindOperation()).writeRecord(model, request)).resolves.toMatchObject({ status: 'unavailable', error: expect.objectContaining({ code: expect.any(String) }) });
         await expect((await adapter.bindOperation()).writeRecord(model, request)).resolves.toEqual({ status: 'outcomeUnknown' });
     });
 
@@ -515,6 +595,27 @@ describe('Account plugin Settings record storage', () => {
             },
             resolveBaseUrl: () => 'https://server.example',
         });
-        await expect((await locked.bindOperation()).readRecord(model)).resolves.toEqual({ status: 'unavailable' });
+        await expect((await locked.bindOperation()).readRecord(model)).resolves.toMatchObject({ status: 'unavailable', error: expect.objectContaining({ code: expect.any(String) }) });
+    });
+});
+
+describe('daemon plugin Settings storage failures', () => {
+    it.each(['read', 'write'] as const)('preserves a typed %s failure with a content-free diagnostic', async (operation) => {
+        const cause = Object.assign(new Error('PRIVATE_STORAGE_PATH'), { code: 'EIO' });
+        const store = createPluginStorageBackedSettingsRecordStore({
+            storageForPlugin: () => { throw cause; },
+        });
+        const model = { ...settingsModel, scope: 'daemon' } as const;
+        const result = operation === 'read' ? store.read(model) : store.update(model, () => {
+            throw new Error('The mutation must not run when storage acquisition fails');
+        });
+        const error = await result.catch((caught: unknown) => caught);
+        expect(error).toMatchObject({
+            code: 'plugin_settings_persistence_unavailable',
+            cause,
+            diagnostics: [{ code: 'EIO', severity: 'error' }],
+        });
+        expect(error).toHaveProperty('message', expect.stringContaining(operation));
+        expect(JSON.stringify(error)).not.toContain('PRIVATE_STORAGE_PATH');
     });
 });

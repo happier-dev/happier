@@ -5,7 +5,7 @@ import { ensureMachineRegistered } from '@/api/machine/ensureMachineRegistered';
 import type { DaemonState, MachineMetadata } from '@/api/types';
 import { computeRestartDelayMs } from '@/subprocess/supervision/backoff';
 import { logger } from '@/ui/logger';
-import { isMachineContentPublicKeyMismatchError } from '@/api/machine/machineRegistrationErrors';
+import { isMachineContentPublicKeyMismatchError, isMachineSignInRePairRequiredError } from '@/api/machine/machineRegistrationErrors';
 import { shouldRetryMachineRegistrationError } from '../machineRegistrationRetryPolicy';
 import { classifyDaemonServerWorkError } from '../serverWork/classifyDaemonServerWorkError';
 
@@ -38,6 +38,7 @@ export type StartMachineRegistrationRetryLoopParams = Readonly<{
   isQuiescing?: () => boolean;
   machineRegistrationRetryWakeSource?: MachineRegistrationRetryWakeSource | null;
   onMachineRegistered: (input: OnMachineRegisteredInput) => Promise<void>;
+  onRegistrationSettled?: () => void;
 }>;
 
 export type MachineRegistrationRetryLoopHandle = Readonly<{
@@ -121,7 +122,7 @@ async function sleepUntilRetryOrShutdown(
 export function startMachineRegistrationRetryLoop(
   params: StartMachineRegistrationRetryLoopParams,
 ): MachineRegistrationRetryLoopHandle {
-  let preflightMachineRegistration = params.initialPreflightMachineRegistration;
+  let registeredMachine = params.initialPreflightMachineRegistration;
   let attempts = 0;
   let pausedForQuiescence = false;
   let resumeRequestedAfterCurrentRun = false;
@@ -134,6 +135,7 @@ export function startMachineRegistrationRetryLoop(
   const stopRetryWakeSourceOnce = async (): Promise<void> => {
     if (didStopRetryWakeSource) return;
     didStopRetryWakeSource = true;
+    params.onRegistrationSettled?.();
     await stopMachineRegistrationRetryWakeSource(params.machineRegistrationRetryWakeSource);
   };
 
@@ -152,7 +154,7 @@ export function startMachineRegistrationRetryLoop(
         }
         try {
           const ensured =
-            preflightMachineRegistration ??
+            registeredMachine ??
             await ensureMachineRegistered({
               api: params.api,
               machineId: params.resolveMachineId(),
@@ -162,7 +164,8 @@ export function startMachineRegistrationRetryLoop(
               caller: 'startDaemon',
               isShuttingDown: isRegistrationBlocked,
             });
-          preflightMachineRegistration = ensured;
+          // Sync bootstrap can retry after Home already confirmed this registration.
+          registeredMachine = ensured;
 
           if (params.isShuttingDown()) {
             completed = true;
@@ -172,8 +175,6 @@ export function startMachineRegistrationRetryLoop(
             pausedForQuiescence = true;
             return;
           }
-          preflightMachineRegistration = null;
-
           const machineId = ensured.machineId;
           params.setMachineId(machineId);
           const machine = ensured.machine;
@@ -199,7 +200,10 @@ export function startMachineRegistrationRetryLoop(
             return;
           }
           if (!shouldRetryMachineRegistrationError(error)) {
-            logger.warn('[DAEMON RUN] Machine registration rejected (non-retryable); giving up', {
+            const message = isMachineSignInRePairRequiredError(error)
+              ? error.message
+              : 'Machine registration rejected (non-retryable); giving up';
+            logger.warn(`[DAEMON RUN] ${message}`, {
               ...(isMachineContentPublicKeyMismatchError(error) ? { reason: error.reason } : {}),
               ...(serializeAxiosErrorForLog(error) as Record<string, unknown>),
             });

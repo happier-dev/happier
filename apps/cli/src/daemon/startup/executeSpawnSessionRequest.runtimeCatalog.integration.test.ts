@@ -4,8 +4,10 @@ import { z } from 'zod/mini';
 import { access, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { ManagedSessionTarget, ManagedSessionTargetRequest } from '@/machines/managed/acquire';
 
 import {
+  ScmBackendContributionSchema,
   CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES,
   ConnectedServiceBindingsV2IngressSchema,
   DEFAULT_PROVIDER_SETTINGS_V1,
@@ -14,16 +16,26 @@ import {
   createProviderBindingSecurityFingerprintV1,
   createProviderErrorV1,
   deriveSessionCreationTagV1,
+  ScmHostingProviderContributionSchema,
   isConnectedServiceUxDiagnosticSpawnErrorDetail,
+  type QualifiedConnectedAccountPurposeBindingsV1,
   type ProviderRuntimeBindingBasisV1,
 } from '@happier-dev/protocol';
+import {
+  GITHUB_SCM_HOSTING_PROVIDER_ID,
+  PLUGIN_MANIFEST as GITHUB_PLUGIN_MANIFEST,
+} from '@happier-dev/plugins-scm-github';
+import { manifest as GIT_PLUGIN_MANIFEST } from '@happier-dev/plugins-scm-git';
 import type { VendorResumeSupportParams } from '@/agent/catalog/types';
 import { SPAWN_SESSION_ERROR_CODES } from '@/rpc/handlers/registerSessionHandlers';
 import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY } from '../connectedServices/connectedServiceChildEnvironment';
 import { consumeProviderBindingLaunchHandoffFromEnvironments } from '@/plugins/runtime/providerBindings/handoff';
 import type { ProviderSpawnAuthorizationAttempt } from '@/providers/spawn/authorize';
 import type { TrackedSession } from '../types';
-import { createConnectedAccountPurposeBindingOwner } from '../connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
+import {
+  createConnectedAccountPurposeBindingOwner,
+  type ConnectedAccountPurposeBindingOwnerDependencies,
+} from '../connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { AcpCatalogRecordV1Schema, type AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
@@ -33,11 +45,15 @@ import { createResolvedContributionRegistry } from '@/plugins/projection/registr
 import { splitProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { writeExecutableShim } from '@/testkit/fs/executableShim';
+import { withTempDir } from '@/testkit/fs/tempDir';
+import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams';
 import { TeamsPageV1Schema, resolveTeamAdmissionProjectionV1 } from '@happier-dev/protocol/teams/projections';
 import { TeamCredentialResourceEntitledPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 const HAPPIER_SESSION_CONNECTED_SERVICE_MATERIALIZATION_IDENTITY_ENV_KEY =
   'HAPPIER_SESSION_CONNECTED_SERVICE_MATERIALIZATION_IDENTITY_V1_JSON';
@@ -286,14 +302,14 @@ function createParams() {
     connectedServiceRefreshCoordinator: null,
     connectedServiceQuotasCoordinator: null,
     connectedServiceRuntimeRegistry: { registerTarget: vi.fn() },
-    pidToTrackedSession: new Map(),
-    pidToAwaiter: new Map(),
-    pidToSpawnResultResolver: new Map(),
-    pidToSpawnWebhookTimeout: new Map(),
+    trackedSessionsByKey: new Map(),
+    spawnAwaiterByKey: new Map(),
+    spawnResultResolverByKey: new Map(),
+    spawnWebhookTimeoutByKey: new Map(),
     resolveCanonicalTrackedSessionId: vi.fn(() => 'tracked-session-1'),
     onChildExited: vi.fn(),
-    spawnResourceCleanupByPid: new Map(),
-    sessionAttachCleanupByPid: new Map(),
+    spawnResourceCleanupByKey: new Map(),
+    sessionAttachCleanupByKey: new Map(),
     processEnv: {},
   } as const;
 }
@@ -307,6 +323,7 @@ async function setAccountSnapshot(input: Readonly<{
   settingsVersion?: number;
   acpCatalog?: AcpCatalogSnapshotV1;
   providerConnectionsCatalog?: ActiveAccountSettingsSnapshot['providerConnectionsCatalog'];
+  secretBindingsByProfileId?: Readonly<Record<string, Readonly<Record<string, string>>>>;
 }>) {
   const { profiles, ...settings } = input.settings;
   // The Account HTTP boundary stores destination rows. Settings is no longer
@@ -317,7 +334,7 @@ async function setAccountSnapshot(input: Readonly<{
     content: { t: 'plain', v: { v: 1,
       id: profile && typeof profile === 'object' ? Reflect.get(profile, 'id') : '',
       definition: { kind: 'inline', profile }, enabled: true,
-      promptStack: [], skillSeeds: [], secretBindings: {},
+      promptStack: [], skillSeeds: [], secretBindings: input.secretBindingsByProfileId?.[String(Reflect.get(Object(profile), 'id'))] ?? {},
     } },
   }));
   fixtureAcpCatalog = input.acpCatalog;
@@ -422,7 +439,7 @@ function createAdmittedRuntimeRegistry(
         new Set(['agents' as const, 'sessionHooks' as const]),
       ]),
     ),
-    activateContributionsOnDemand: vi.fn(async () => []),
+    activateContributionsOnDemand: vi.fn<ResolvedExecutablePluginRuntimeRegistry['activateContributionsOnDemand']>(async () => []),
   };
 }
 
@@ -759,7 +776,7 @@ describe('executeSpawnSessionRequest', () => {
       const path = new URL(String(url)).pathname;
       if (path === '/v1/account/encryption/currentness') return homeResponse(createAccountEncryptionCurrentnessFixture({ mode: 'plain' }));
       if (path === '/v1/account/encryption') return homeResponse({ mode: 'plain', updatedAt: 1 });
-      if (path === '/v1/artifacts') return homeResponse([]);
+      if (path === '/v1/artifacts') return homeResponse(artifactListResponse(String(url), []));
       if (path === '/v1/account/entity-rows/profiles') return homeResponse({ status: 'listed', rows: profileRows,
         nextCursor: null, complete: true, referenceGuardRevision: 1, transferControl: { status: 'absent' }, diagnostics: [] });
       if (path === '/v1/account/entity-rows/profiles/reference-guard') return homeResponse({ status: 'ready', revision: 1 });
@@ -832,8 +849,8 @@ describe('executeSpawnSessionRequest', () => {
       const sessionCreationTag = deriveSessionCreationTagV1({ callerCreationNamespace: 'spawn-test', creationKey: 'accepted-managed-bind' });
       const allocation = owner.prepareForCreation({ sessionCreationTag });
       const sessionId = 'accepted-managed-session';
-      const tracked = { startedBy: 'daemon', pid: 4123, happySessionId: sessionId } satisfies TrackedSession;
-      const pidToTrackedSession = new Map<number, TrackedSession>();
+      const tracked = { startedBy: 'daemon', trackingKey: legacyPidSessionTrackingKey(4123), pid: 4123, happySessionId: sessionId } satisfies TrackedSession;
+      const trackedSessionsByKey = new Map<SessionTrackingKey, TrackedSession>();
       hoisted.requireCatalogEntry.mockReturnValue({});
       hoisted.resolveSpawnBackendIdentity.mockResolvedValueOnce({
         ok: true,
@@ -850,19 +867,19 @@ describe('executeSpawnSessionRequest', () => {
       });
       const { routeSpawnModeAndWaitForWebhook } = await import('../spawn/routeSpawnModeAndWaitForWebhook');
       vi.mocked(routeSpawnModeAndWaitForWebhook).mockImplementationOnce(async (input) => {
-        input.pidToTrackedSession.set(tracked.pid, tracked);
+        input.trackedSessionsByKey.set(tracked.trackingKey, tracked);
         hoisted.refusedManagedOwnerRecordPath = join(activeServerDir, 'session-directories', '.owners', `${allocation.allocationId}.json`);
         return { type: 'success', sessionId };
       });
       const { executeSpawnSessionRequest } = await import('./executeSpawnSessionRequest');
       const params = createParams();
       const result = await executeSpawnSessionRequest({
-        ...params, pidToTrackedSession,
+        ...params, trackedSessionsByKey,
         options: { ...params.options, resume: undefined, directory: allocation.directory,
           directoryKind: 'managed', sessionCreationTag },
       });
       expect(result).toEqual({ type: 'success', sessionId });
-      expect(pidToTrackedSession.get(tracked.pid)).toBe(tracked);
+      expect(trackedSessionsByKey.get(tracked.trackingKey)).toBe(tracked);
       expect(params.onChildExited).not.toHaveBeenCalled();
       await expect(access(allocation.directory)).resolves.toBeUndefined();
       expect(await owner.listRecords()).toMatchObject([{ allocationId: allocation.allocationId, sessionId: null }]);
@@ -876,6 +893,85 @@ describe('executeSpawnSessionRequest', () => {
       expect(await owner.listRecords()).toMatchObject([{ allocationId: allocation.allocationId, sessionId }]);
     } finally {
       hoisted.refusedManagedOwnerRecordPath = null;
+      hoisted.activeServerDir = null;
+      await rm(activeServerDir, { recursive: true, force: true });
+    }
+  });
+
+  it('opens the exact accepted guest checkout from the private Session runner directory', async () => {
+    const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-spawn-in-place-'));
+    hoisted.activeServerDir = activeServerDir;
+    try {
+      const { createManagedSessionDirectories } = await import('@/session/creation/managedSessionDirectories');
+      const { buildSessionCreationCorrespondence } = await import('@/session/shared/sessionCreationCorrespondence');
+      const { resolveSessionAgentPath } = await import('@/subprocess/supervision/sessionTargetRelay');
+      const { runInHostedSessionScope } = await import('@/agent/runtime/lifecycle/hostedSessionScope');
+      const workspace = { v: 2 as const, kind: 'managed' as const, serverId: 'fixture-home',
+        workspaceId: 'checkout', managedId: 'guest', rootPath: '/home/coder/project',
+        controller: { machineId: 'controller', installationId: 'controller-installation' } };
+      const correspondence = buildSessionCreationCorrespondence({
+        identity: { callerCreationNamespace: 'spawn-test', creationKey: 'in-place' },
+        recipe: { execution: { machineId: workspace.controller.machineId, directory: { kind: 'managed' } },
+          organization: { folderId: null, tagIds: [] }, inPlaceWorkspace: workspace,
+          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
+      });
+      const owner = createManagedSessionDirectories({ activeServerDir });
+      const sessionId = 'accepted-in-place-session';
+      const { sessionCreationTag } = correspondence;
+      const allocation = await owner.materializeForFreshSpawn({ sessionCreationTag });
+      await owner.bind({ allocationId: allocation.allocationId, sessionId });
+      const ownerMetadata = { v: 1, workspace: { path: allocation.directory, sessionDirectoryV1: { v: 1, kind: 'managed' } },
+        system: { sessionCreationCorrespondenceV1: correspondence } } as const;
+      hoisted.requireCatalogEntry.mockReturnValue({});
+      hoisted.resolveSpawnBackendIdentity.mockResolvedValueOnce({
+        ok: true, normalizedExistingSessionId: sessionId, effectiveResume: '',
+        existingSessionWorkspacePath: allocation.directory, ownerMetadata,
+        effectiveBackendTargetV2: { kind: 'backend', sourceKind: 'built_in', backendId: 'codex' },
+        sessionAttachPayload: { v: 2, encryptionMode: 'plain', snapshot: {
+          metadata: { v: 1 }, metadataVersion: 1, agentState: null, agentStateVersion: 1, ownerMetadata,
+        } },
+        catalogAgentId: 'codex',
+      });
+      const { createSessionAttachFile } = await import('../sessionAttachFile');
+      vi.mocked(createSessionAttachFile).mockResolvedValueOnce({
+        filePath: '/tmp/happier-in-place-session-attach.json',
+        cleanup: vi.fn(async () => undefined),
+      });
+      const { resolveSpawnChildEnvironment } = await import('../spawn/resolveSpawnChildEnvironment');
+      vi.mocked(resolveSpawnChildEnvironment).mockResolvedValueOnce({
+        ok: true, cleanupOnFailure: null, cleanupOnExit: null,
+        expandedEnvironmentVariables: {}, extraEnvForChild: {},
+      });
+      const { routeSpawnModeAndWaitForWebhook } = await import('../spawn/routeSpawnModeAndWaitForWebhook');
+      let runnerCwd: string | undefined;
+      let runnerEnvironment: NodeJS.ProcessEnv = {};
+      vi.mocked(routeSpawnModeAndWaitForWebhook).mockImplementationOnce(async (input) => {
+        runnerCwd = input.directory;
+        runnerEnvironment = input.extraEnvForChildWithMessage;
+        // Stop before starting an OS runner. The refused launch releases its relay.
+        return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED, errorMessage: 'fixture runner boundary' };
+      });
+      const { executeSpawnSessionRequest } = await import('./executeSpawnSessionRequest');
+      const params = createParams();
+      const token = `header.${Buffer.from(JSON.stringify({ sub: 'host-account' })).toString('base64url')}.signature`;
+      const result = await executeSpawnSessionRequest({
+        ...params, credentials: { ...params.credentials, token },
+        options: { ...params.options, resume: undefined, existingSessionId: sessionId, directory: allocation.directory },
+        openManagedSessionTarget: async ({ lifetime }) => ({
+          id: 'managed:guest', lifetime, holderPath: '/guest/holder', helperPath: '/guest/helper',
+          socketDirectory: '/guest/run', home: '/home/coder',
+          platform: { os: 'linux', arch: 'x64', home: '/home/coder' },
+          exec: async () => ({ status: 0, stdout: '', stderr: '' }),
+          putFile: async () => { throw new Error('An in-place launch must not copy project files'); },
+          ensureWorkspaceRuntime: async () => ({ binaryPath: '/guest/happier' }),
+          openChannel: () => { throw new Error('The test stops at the runner boundary'); },
+        }),
+      });
+      expect(result).toMatchObject({ type: 'error', errorMessage: 'fixture runner boundary' });
+      expect(runnerCwd).toBe(allocation.directory);
+      expect(runInHostedSessionScope({ environment: runnerEnvironment },
+        () => resolveSessionAgentPath(runnerCwd ?? ''))).toBe(workspace.rootPath);
+    } finally {
       hoisted.activeServerDir = null;
       await rm(activeServerDir, { recursive: true, force: true });
     }
@@ -1037,7 +1133,7 @@ describe('executeSpawnSessionRequest', () => {
     });
   });
 
-  it('keeps the persisted Provider resume selection authoritative over a profile model default', async () => {
+  it.each(['explicit', 'persisted'] as const)('keeps the persisted Provider resume selection with a %s profile', async (profileSource) => {
     const setup = await configureProviderBoundExistingSessionSpawn();
     const proposal = {
       v: 1 as const,
@@ -1062,6 +1158,7 @@ describe('executeSpawnSessionRequest', () => {
         encryptionMode: 'plain',
         snapshot: {
           metadata: {
+            profileId: 'focused',
             providerBindingV1: setup.sessionBindingMetadata,
             modelSelectionIntentV1: {
               v: 1,
@@ -1082,7 +1179,7 @@ describe('executeSpawnSessionRequest', () => {
           v: 2,
           id: 'focused',
           name: 'Focused',
-          extraEnvironmentVariables: [],
+          extraEnvironmentVariables: [{ name: 'TEAM_FLAG', value: 'profile' }],
           defaultPermissionModeByTargetKey: {},
           defaultPersistenceModeByTargetKey: {},
           compatibilityByTargetKey: { 'agent:happier.agent.codex/codex': true },
@@ -1113,6 +1210,8 @@ describe('executeSpawnSessionRequest', () => {
     );
     vi.mocked(routeSpawnModeAndWaitForWebhook).mockImplementationOnce(
       async (input) => {
+        expect(input.trackedSpawnOptions.profileId).toBe('focused');
+        expect(input.trackedSpawnOptions.environmentVariables).toMatchObject({ TEAM_FLAG: 'profile' });
         expect(input.modelSelection).toEqual(proposal);
         expect(input.trackedSpawnOptions.modelSelection).toEqual(proposal);
         expect(resolveDaemonSessionModelTransitionAuthority({
@@ -1138,7 +1237,7 @@ describe('executeSpawnSessionRequest', () => {
         ...createParams().options,
         resume: undefined,
         existingSessionId: 'existing-session-1',
-        profileId: 'focused',
+        ...(profileSource === 'explicit' ? { profileId: 'focused' } : {}),
         machineId: 'machine-a',
         backendTarget: {
           kind: 'backend',
@@ -1263,7 +1362,7 @@ describe('executeSpawnSessionRequest', () => {
     expect(routeSpawnModeAndWaitForWebhook).not.toHaveBeenCalled();
   });
 
-  it('uses static support without an adapter for a safe native V2 profile and releases after spawn commit', async () => {
+  it.each([false, true])('uses static support for a native V2 profile with Saved Secret binding=%s and releases after spawn commit', async (withSecret) => {
     const events: string[] = [];
     hoisted.requireCatalogEntry.mockReturnValue({});
     hoisted.resolveSpawnBackendIdentity.mockResolvedValueOnce({
@@ -1276,15 +1375,35 @@ describe('executeSpawnSessionRequest', () => {
     });
     hoisted.ensureSessionDirectory.mockResolvedValueOnce({ ok: true, directoryCreated: false });
     await setAccountSnapshot({
+      secretBindingsByProfileId: withSecret ? { focused: { PROFILE_SECRET: 'happier:shared-secret:v1:spawn-fixture' } } : {},
       settings: {
         profiles: [{
           v: 2, id: 'focused', name: 'Focused',
-          extraEnvironmentVariables: [{ name: 'TEAM_FLAG', value: '1' }],
+          extraEnvironmentVariables: [{ name: 'TEAM_FLAG', value: '1' }, ...(withSecret ? [{ name: 'PROFILE_SECRET', value: '' }] : [])],
+          envVarRequirements: withSecret ? [{ name: 'PROFILE_SECRET', kind: 'secret', required: true }] : [],
           defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {},
           createdAt: 1, updatedAt: 1,
         }],
       },
     });
+    if (withSecret) {
+      // OS credential-store boundary supplies the same synthetic Account as admission.
+      const persistence = await import('@/persistence');
+      vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(createParams().credentials);
+      const { sealSavedSecretResourceStoredContentV1 } = await import('@happier-dev/protocol');
+      const { SavedSecretResourceMaterialsResponseV1Schema } = await import('@happier-dev/protocol/account/settings/savedSecretCatalogV1');
+      const materials = SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: [{
+        resourceId: 'spawn-fixture', encryptionMode: 'plain', recipientEnvelope: null,
+        entry: { ref: 'happier:shared-secret:v1:spawn-fixture', source: 'shared_resource', relationship: 'owner',
+          ownerAccountId: 'owner', name: 'Spawn fixture', kind: 'token', revision: 1, materialStatus: 'ready',
+          capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+        storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: 'spawn-fixture', mode: 'plain',
+          content: { v: 1, name: 'Spawn fixture', kind: 'token', value: 'synthetic-spawn-material' } }),
+      }] });
+      const ordinaryGet = vi.mocked(axios.get).getMockImplementation()!;
+      vi.mocked(axios.get).mockImplementation(async (url, config) => new URL(String(url)).pathname === '/v1/account/saved-secrets/resources/materials'
+        ? homeResponse(materials) : ordinaryGet(url, config));
+    }
     const release = vi.fn(async () => { events.push('release'); });
     const contributes = createRegistryWithBackendOwners({ codex: 'happier.agent.codex' });
     const codexContribution = contributes.agentDefinitionsById.get('codex')!;
@@ -1313,18 +1432,78 @@ describe('executeSpawnSessionRequest', () => {
       ok: true, cleanupOnFailure: null, cleanupOnExit: null,
       expandedEnvironmentVariables: {}, extraEnvForChild: {},
     });
-    vi.mocked(routeSpawnModeAndWaitForWebhook).mockImplementationOnce(async () => {
+    let runnerTranscriptSecretValues: readonly string[] | undefined;
+    vi.mocked(routeSpawnModeAndWaitForWebhook).mockImplementationOnce(async (input) => {
+      runnerTranscriptSecretValues = input.runnerAgentSessionBootstrapAuthorization?.bootstrap?.transcriptSecretValues;
       events.push('spawn');
       return { type: 'success', sessionId: 'session-1' };
     });
 
-    await expect(executeSpawnSessionRequest({
+    const result = await executeSpawnSessionRequest({
       ...createParams(),
       options: { ...createParams().options, resume: '', profileId: 'focused', environmentVariables: { TEAM_FLAG: '1' } },
-    })).resolves.toMatchObject({ type: 'success' });
+    });
+    expect({ type: result.type, errorCode: result.type === 'error' ? result.errorCode : undefined })
+      .toEqual({ type: 'success', errorCode: undefined });
     expect(events).toEqual(['spawn', 'release']);
+    if (withSecret) {
+      const childInput = vi.mocked(resolveSpawnChildEnvironment).mock.calls.at(-1)?.[0];
+      expect(childInput?.profileEnvironmentVariables.PROFILE_SECRET === 'synthetic-spawn-material').toBe(true);
+    }
+    // The runner writes this Session's transcript: the daemon hands it the saved-secret value it injected.
+    expect(runnerTranscriptSecretValues?.includes('synthetic-spawn-material') ?? false).toBe(withSecret);
     expect(release).toHaveBeenCalledTimes(1);
     expect(hoisted.createRuntimeProviderSpawnAuthorizationAttempt).not.toHaveBeenCalled();
+  });
+
+  it('hands native Connected Account launch credentials to the runner bootstrap for transcript redaction', async () => {
+    hoisted.requireCatalogEntry.mockReturnValue({});
+    hoisted.resolveSpawnBackendIdentity.mockResolvedValueOnce({
+      ok: true, normalizedExistingSessionId: '', effectiveResume: '',
+      effectiveBackendTargetV2: { kind: 'backend', sourceKind: 'built_in', backendId: 'codex' },
+      sessionAttachPayload: null, catalogAgentId: 'codex',
+    });
+    hoisted.ensureSessionDirectory.mockResolvedValueOnce({ ok: true, directoryCreated: false });
+    await setAccountSnapshot({ settings: {} });
+    const release = vi.fn(async () => undefined);
+    hoisted.acquireAuthoritativePluginRuntimeRegistryLease.mockResolvedValueOnce({
+      registry: createAdmittedRuntimeRegistry({ codex: 'happier.agent.codex' }),
+      source: 'active',
+      release,
+    });
+    const { executeSpawnSessionRequest } = await import('./executeSpawnSessionRequest');
+    const { resolveSpawnChildEnvironment } = await import('../spawn/resolveSpawnChildEnvironment');
+    const { routeSpawnModeAndWaitForWebhook } = await import('../spawn/routeSpawnModeAndWaitForWebhook');
+    const { resolveConnectedServiceAuthForSpawn } = await import('../connectedServices/resolveConnectedServiceAuthForSpawn');
+    const { shouldResolveConnectedServiceAuthForSpawn } = await import('../connectedServices/shouldResolveConnectedServiceAuthForSpawn');
+    // Dummy credentials: one injected into the Agent env, one written into a runtime-home secretEntries file.
+    const envCredential = 'dummy-connected-env-api-key';
+    const fileCredential = 'dummy-runtime-home-oauth-token';
+    vi.mocked(shouldResolveConnectedServiceAuthForSpawn).mockReturnValueOnce(true);
+    vi.mocked(resolveConnectedServiceAuthForSpawn).mockResolvedValueOnce({
+      env: { OPENAI_API_KEY: envCredential },
+      secretValues: [envCredential, fileCredential],
+      cleanupOnFailure: null,
+      cleanupOnExit: null,
+      connectedServicesBindings: { v: 2, bindingsByServiceId: {} },
+      qualifiedPurposeBindingSnapshot: null,
+    });
+    vi.mocked(resolveSpawnChildEnvironment).mockResolvedValueOnce({
+      ok: true, cleanupOnFailure: null, cleanupOnExit: null,
+      expandedEnvironmentVariables: {}, extraEnvForChild: {},
+    });
+    let runnerTranscriptSecretValues: readonly string[] | undefined;
+    vi.mocked(routeSpawnModeAndWaitForWebhook).mockImplementationOnce(async (input) => {
+      runnerTranscriptSecretValues = input.runnerAgentSessionBootstrapAuthorization?.bootstrap?.transcriptSecretValues;
+      return { type: 'success', sessionId: 'session-1' };
+    });
+
+    const result = await executeSpawnSessionRequest({
+      ...createParams(),
+      options: { ...createParams().options, resume: '' },
+    });
+    expect(result.type).toBe('success');
+    expect(runnerTranscriptSecretValues).toEqual(expect.arrayContaining([envCredential, fileCredential]));
   });
 
   it('rejects a stale deterministic legacy overlay after its terminal migration outcome', async () => {
@@ -1646,6 +1825,11 @@ describe('executeSpawnSessionRequest', () => {
   it('defers managed Provider sessionDemand to a current runner bootstrap without daemon allocation', async () => {
     const events: string[] = [];
     const connectionId = ProviderConnectionIdSchema.parse('pc_managed_gateway');
+    await setAccountSnapshot({ settings: {} });
+    const projectionTransport = await import('@/session/transport/rpc/machineRpc');
+    const projectionResponse = { status: 'success' as const, agentTargetKey: 'agent:happier.agent.codex/codex', groups: [] };
+    const projectProviderModelsForAccount = vi.fn(async () => projectionResponse);
+    const machineRpc = vi.spyOn(projectionTransport, 'callExactMachineRpc').mockResolvedValue(projectionResponse);
     const providerIdentity = {
       pluginId: 'happier.provider.cliproxyapi',
       localId: 'cliproxyapi',
@@ -1879,8 +2063,11 @@ describe('executeSpawnSessionRequest', () => {
         return cleanupOnExit;
       },
     };
-    hoisted.createRuntimeProviderSpawnAuthorizationAttempt.mockImplementationOnce(async () => {
+    hoisted.createRuntimeProviderSpawnAuthorizationAttempt.mockImplementationOnce(async (input) => {
       events.push('provider-authorize');
+      await input.readModelProjection?.({ machineId: 'machine-a', agentTargetKey: projectionResponse.agentTargetKey,
+        mode: 'management', sourceCatalog: true,
+        providerConnection: { connectionId, expectedConnectionSecurityFingerprint: 'connection-security' } }, new AbortController().signal);
       return { ok: true, attempt: managedAttempt };
     });
     const { executeSpawnSessionRequest } = await import('./executeSpawnSessionRequest');
@@ -1957,6 +2144,10 @@ describe('executeSpawnSessionRequest', () => {
 
     const result = await executeSpawnSessionRequest({
       ...createParams(),
+      machineId: 'machine-a',
+      projectProviderModelsForAccount,
+      organizationPolicy: { status: 'absent' },
+      resolveManagedPurposeBindingIntent: async ({ purpose, target }) => ({ purpose, target }),
       connectedAccountRequestAuthHttpPort: 18_765,
       resolveProvidersFeatureEnabled: async () => true,
       activateSessionPurposeBindings: vi.fn((input: Parameters<ReturnType<typeof createSpawnPurposeBindingOwner>['activateSessionPurposeBindings']>[0]) => {
@@ -1991,6 +2182,9 @@ describe('executeSpawnSessionRequest', () => {
       errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
       errorMessage: 'fixture launch refusal after runner handoff',
     });
+    expect(machineRpc).not.toHaveBeenCalled();
+    expect(projectProviderModelsForAccount).toHaveBeenCalledTimes(1);
+    machineRpc.mockRestore();
     expect(events).toEqual([
       'provider-authorize',
       'connected-services',
@@ -2006,14 +2200,18 @@ describe('executeSpawnSessionRequest', () => {
     expect(cleanupOnExit).toHaveBeenCalledOnce();
   });
 
-  it('removes a pending session-attach file when final Provider commit revalidation refuses the spawn', async () => {
+  it.each(['removed', 'left behind'] as const)('preserves the final Provider refusal when the pending session-attach file is %s', async (cleanup) => {
     const setup = await configureProviderBoundExistingSessionSpawn();
+    if (cleanup === 'left behind') {
+      setup.attachCleanup.mockRejectedValueOnce(new Error('session attach removal failed'));
+    }
+    const error = createProviderErrorV1('provider_authorization_changed', {
+      connectionId: setup.connectionId,
+      machineId: 'machine-a',
+    });
     setup.revalidateBeforeCommit.mockResolvedValueOnce({
       ok: false,
-      error: createProviderErrorV1('provider_authorization_changed', {
-        connectionId: setup.connectionId,
-        machineId: 'machine-a',
-      }),
+      error,
     });
     const { executeSpawnSessionRequest } = await import('./executeSpawnSessionRequest');
     const { routeSpawnModeAndWaitForWebhook } = await import('../spawn/routeSpawnModeAndWaitForWebhook');
@@ -2049,11 +2247,16 @@ describe('executeSpawnSessionRequest', () => {
       type: 'error',
       errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
       errorMessage: 'provider_authorization_changed',
+      errorDetail: { providerError: error },
     });
     expect(setup.attachCleanup).toHaveBeenCalledTimes(1);
     expect(setup.providerCleanupOnFailure).toHaveBeenCalledTimes(1);
     expect(setup.providerCleanupOnExit).not.toHaveBeenCalled();
     expect(setup.releaseRuntimeRegistryLease).toHaveBeenCalledTimes(1);
+    if (cleanup === 'left behind') {
+      const { logger } = await import('@/ui/logger');
+      expect(logger.warn).toHaveBeenCalledWith(expect.any(String), { error: 'session attach removal failed' });
+    }
   });
 
   it('retains launch resources when tmux cannot reconcile an untracked possibly-live child', async () => {
@@ -2114,6 +2317,7 @@ describe('executeSpawnSessionRequest', () => {
 
     const result = await executeSpawnSessionRequest({
       ...createParams(),
+      organizationPolicy: { status: 'absent' },
       resolveProvidersFeatureEnabled: async () => true,
       options: {
         ...createParams().options,
@@ -2166,6 +2370,7 @@ describe('executeSpawnSessionRequest', () => {
 
     const result = await executeSpawnSessionRequest({
       ...createParams(),
+      organizationPolicy: { status: 'absent' },
       resolveProvidersFeatureEnabled: async () => true,
       options: {
         ...createParams().options,
@@ -2273,7 +2478,7 @@ describe('executeSpawnSessionRequest', () => {
     expect(release).toHaveBeenCalledTimes(1);
   });
 
-  it('refuses a workspace-creation failure with a bounded log once the Provider decision admits the spawn', async () => {
+  it('keeps the typed workspace cause and path-free log when launch retirement also fails', async () => {
     hoisted.requireCatalogEntry.mockReturnValue({});
     hoisted.resolveSpawnBackendIdentity.mockResolvedValueOnce({
       ok: true,
@@ -2287,15 +2492,9 @@ describe('executeSpawnSessionRequest', () => {
       sessionAttachPayload: { v: 2, encryptionMode: 'plain' },
       catalogAgentId: 'codex',
     });
-    hoisted.ensureSessionDirectory.mockResolvedValueOnce({
-      ok: false,
-      response: {
-        type: 'error',
-        errorCode: SPAWN_SESSION_ERROR_CODES.DIRECTORY_CREATE_FAILED,
-        errorMessage: "Unable to create directory at '/private/customer-workspace'.",
-      },
-    });
-    const release = vi.fn(async () => undefined);
+    const { ensureSessionDirectory } = await vi.importActual<typeof import('./ensureSessionDirectory')>('./ensureSessionDirectory');
+    hoisted.ensureSessionDirectory.mockImplementationOnce(ensureSessionDirectory);
+    const release = vi.fn(async () => { throw new Error('Unable to release registry'); });
     hoisted.acquireAuthoritativePluginRuntimeRegistryLease.mockResolvedValueOnce({
       registry: createAdmittedRuntimeRegistry({ codex: 'happier.agent.codex' }),
       source: 'active',
@@ -2305,24 +2504,25 @@ describe('executeSpawnSessionRequest', () => {
     const { routeSpawnModeAndWaitForWebhook } = await import('../spawn/routeSpawnModeAndWaitForWebhook');
     const { logger } = await import('@/ui/logger');
 
-    const result = await executeSpawnSessionRequest({
-      ...createParams(),
-      options: { ...createParams().options, resume: undefined },
-    });
-
-    expect(result).toMatchObject({
-      type: 'error',
-      errorCode: SPAWN_SESSION_ERROR_CODES.DIRECTORY_CREATE_FAILED,
-    });
-    expect(vi.mocked(logger.debug)).toHaveBeenCalledWith(
-      '[DAEMON RUN] Session directory setup failed',
-      {
-        resultType: 'error',
+    await withTempDir('happier-workspace-refusal-', async root => {
+      const workspace = join(root, 'PRIVATE_WORKSPACE');
+      await (await import('node:fs/promises')).writeFile(workspace, '');
+      const base = createParams();
+      const result = await executeSpawnSessionRequest({
+        ...base,
+        organizationPolicy: { status: 'absent' },
+        options: { ...base.options, directory: workspace, resume: undefined },
+      });
+      expect(result).toMatchObject({
+        type: 'error',
         errorCode: SPAWN_SESSION_ERROR_CODES.DIRECTORY_CREATE_FAILED,
-      },
-    );
-    expect(JSON.stringify(vi.mocked(logger.debug).mock.calls))
-      .not.toContain('/private/customer-workspace');
+        errorDetail: { failureCause: { phase: 'workspace', code: 'workspace_not_directory' } },
+      });
+      expect(vi.mocked(logger.infoFile)).toHaveBeenCalledWith(
+        '[DAEMON RUN] Workspace preparation refused', { phase: 'workspace', code: 'workspace_not_directory' },
+      );
+      expect(JSON.stringify([result, vi.mocked(logger.infoFile).mock.calls])).not.toContain('PRIVATE_WORKSPACE');
+    });
     expect(routeSpawnModeAndWaitForWebhook).not.toHaveBeenCalled();
     expect(release).toHaveBeenCalledTimes(1);
   });
@@ -2988,6 +3188,296 @@ describe('executeSpawnSessionRequest', () => {
     }));
   });
 
+  it.each([
+    'enrolled', 'enrolled without the selected account', 'managed', 'managed existing clone',
+    'managed local seed', 'managed explicit Copy once', 'managed explicit Sync',
+    'missing managed owner', 'foreign managed requester',
+  ] as const)('binds the Git account from the retained Session recipe for %s', async placement => {
+    const existingClone = placement === 'managed existing clone';
+    const localSeed = placement === 'managed local seed';
+    const explicitSource = placement === 'managed explicit Copy once' || placement === 'managed explicit Sync';
+    const hostingProvider = (GITHUB_PLUGIN_MANIFEST.contributes.scmHostingProviders ?? [])[0]!;
+    const gitAccount = {
+      service: {
+        pluginId: GITHUB_PLUGIN_MANIFEST.id,
+        localId: 'github-account',
+      },
+      accountId: 'enrolled-git-account',
+    };
+    const purpose = {
+      consumer: {
+        pluginId: GITHUB_PLUGIN_MANIFEST.id,
+        localId: hostingProvider.id,
+      },
+      purpose: 'authentication',
+    };
+    const durableDefaultAccount = {
+      service: gitAccount.service,
+      accountId: 'durable-default-account',
+    };
+    let durableBindings: QualifiedConnectedAccountPurposeBindingsV1 = {
+      v: 1,
+      bindings: [{
+        purpose,
+        target: {
+          kind: 'account',
+          account: durableDefaultAccount,
+        },
+      }],
+    };
+    const materializeAccount: ConnectedAccountPurposeBindingOwnerDependencies['materializeAccount'] = vi.fn(async ({ account, request }) => {
+      if (request.kind !== 'environment') throw new Error('Expected environment materialization');
+      return {
+        kind: 'environment' as const,
+        env: Object.fromEntries(request.keys.map(key => [key, `token:${account.accountId}`])),
+      };
+    });
+    const resolveTarget: ConnectedAccountPurposeBindingOwnerDependencies['resolveTarget'] = vi.fn(async target =>
+      target.kind === 'account' && placement !== 'enrolled without the selected account'
+        ? { displayName: target.account.accountId, account: target.account }
+        : null);
+    const purposeBindingOwner = createConnectedAccountPurposeBindingOwner({
+      store: {
+        read: async () => durableBindings,
+        update: async mutate => {
+          durableBindings = mutate(durableBindings);
+          return durableBindings;
+        },
+        subscribe: () => ({ dispose() {} }),
+      },
+      selectTarget: async () => {
+        throw new Error('The Session recipe supplies the explicit Git account');
+      },
+      resolveTarget,
+      materializeAccount,
+      projectTargetAccounts: async () => {
+        throw new Error('The selected Git account does not need a list operation');
+      },
+      assertTargetAccountMaterializable: async () => undefined,
+    });
+    const contributes = {
+      ...createRegistryWithBackendOwners({ codex: 'happier.agent.codex' }),
+      scmBackends: (GIT_PLUGIN_MANIFEST.contributes.scmBackends ?? []).map(backend => ({
+        id: backend.id,
+        provenance: 'first_party' as const,
+        source: { kind: 'bundled' as const },
+        pluginId: GIT_PLUGIN_MANIFEST.id,
+        definition: ScmBackendContributionSchema.parse(backend),
+      })),
+      scmHostingProviders: [{
+        id: hostingProvider.id,
+        provenance: 'first_party' as const,
+        source: { kind: 'bundled' as const },
+        pluginId: GITHUB_PLUGIN_MANIFEST.id,
+        definition: ScmHostingProviderContributionSchema.parse(hostingProvider),
+      }],
+    };
+    hoisted.requireCatalogEntry.mockReturnValue({});
+    hoisted.resolveSpawnBackendIdentity.mockResolvedValueOnce({
+      ok: true,
+      normalizedExistingSessionId: 'enrolled-session-1',
+      effectiveResume: '',
+      effectiveBackendTargetV2: {
+        kind: 'backend',
+        sourceKind: 'built_in',
+        backendId: 'codex',
+      },
+      sessionAttachPayload: {
+        v: 2,
+        encryptionMode: 'plain',
+        snapshot: {
+          metadata: {},
+          metadataVersion: 1,
+          agentState: null,
+          agentStateVersion: 1,
+          ownerMetadata: {
+            v: 1,
+            system: {
+              sessionCreationCorrespondenceV1: {
+                v: 1,
+                recipe: {
+                  projectFiles: {
+                    kind: 'git_clone',
+                    branch: 'main',
+                    source: {
+                      provider: {
+                        id: GITHUB_SCM_HOSTING_PROVIDER_ID,
+                        kind: 'github',
+                        displayName: 'GitHub',
+                        baseUrl: 'https://github.com',
+                      },
+                      repository: {
+                        nameWithOwner: 'owner/enrolled-project',
+                        cloneUrl: 'https://github.com/owner/enrolled-project.git',
+                      },
+                      protocol: 'https',
+                    },
+                    gitAccount,
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      catalogAgentId: 'codex',
+    });
+    hoisted.ensureSessionDirectory.mockResolvedValueOnce({
+      ok: true,
+      directoryCreated: false,
+    });
+    const registry = createAdmittedRuntimeRegistry({ codex: 'happier.agent.codex' }, contributes);
+    hoisted.acquireAuthoritativePluginRuntimeRegistryLease.mockResolvedValueOnce({
+      registry,
+      source: 'active',
+      release: vi.fn(async () => undefined),
+    });
+
+    const { executeSpawnSessionRequest } = await import('./executeSpawnSessionRequest');
+    const { createSessionAttachFile } = await import('../sessionAttachFile');
+    const { resolveSpawnChildEnvironment } = await import('../spawn/resolveSpawnChildEnvironment');
+    const { routeSpawnModeAndWaitForWebhook } = await import('../spawn/routeSpawnModeAndWaitForWebhook');
+    vi.mocked(createSessionAttachFile).mockResolvedValueOnce({
+      filePath: '/tmp/enrolled-session-1-attach.json',
+      cleanup: vi.fn(async () => undefined),
+    });
+    vi.mocked(resolveSpawnChildEnvironment).mockResolvedValueOnce({
+      ok: true,
+      cleanupOnFailure: null,
+      cleanupOnExit: null,
+      expandedEnvironmentVariables: {},
+      extraEnvForChild: {},
+    });
+    vi.mocked(routeSpawnModeAndWaitForWebhook).mockImplementationOnce(async () => {
+      if (existingClone || localSeed) return { type: 'success', sessionId: 'enrolled-session-1' };
+      const signal = new AbortController().signal;
+      expect(await purposeBindingOwner.getBinding({
+        purpose,
+        serviceRefs: [gitAccount.service],
+        sessionId: 'enrolled-session-1',
+        signal,
+      })).toMatchObject({ account: gitAccount });
+      await expect(purposeBindingOwner.materialize({
+        purpose,
+        serviceRefs: [gitAccount.service],
+        sessionId: 'enrolled-session-1',
+        request: { kind: 'environment', keys: ['TOKEN'] },
+        signal,
+      })).resolves.toMatchObject({ env: { TOKEN: 'token:enrolled-git-account' } });
+      expect(materializeAccount).toHaveBeenCalledWith(expect.objectContaining({
+        account: gitAccount,
+      }));
+      expect(durableBindings).toEqual({
+        v: 1,
+        bindings: [{
+          purpose,
+          target: { kind: 'account', account: durableDefaultAccount },
+        }],
+      });
+      return {
+        type: 'error',
+        errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
+        errorMessage: 'fixture launch refusal',
+      };
+    });
+
+    const managed = placement !== 'enrolled' && placement !== 'enrolled without the selected account';
+    const ownerAccountId = 'host-account';
+    const hostToken = `header.${Buffer.from(JSON.stringify({ sub: ownerAccountId })).toString('base64url')}.signature`;
+    // A new guest workspace needs a clone. Stop at the native clone-parent
+    // boundary, after the production spawn and SCM dispatch select its account.
+    const nativeExec: ManagedSessionTarget['exec'] = vi.fn(async command => {
+      if (command.startsWith('if [ -L ')) return { status: 0, stdout: existingClone || localSeed ? 'reused' : 'copy', stderr: '' };
+      if (existingClone || localSeed) return { status: 0, stdout: '', stderr: '' };
+      expect(command).toContain('mkdir -p');
+      return { status: 1, stdout: '', stderr: '' };
+    });
+    const result = await executeSpawnSessionRequest({
+      ...createParams(),
+      organizationPolicy: { status: 'absent' },
+      ...(managed ? {
+        credentials: { ...createParams().credentials, token: hostToken },
+        openManagedSessionTarget: async ({ lifetime }: ManagedSessionTargetRequest): Promise<ManagedSessionTarget> => ({
+          id: 'managed:guest',
+          lifetime,
+          holderPath: '/guest/holder',
+          helperPath: '/guest/helper',
+          socketDirectory: '/guest/run',
+          home: '/guest',
+          platform: { os: 'linux' as const, arch: 'x64' as const, home: '/guest' },
+          exec: nativeExec,
+          putFile: async () => undefined,
+          ensureWorkspaceRuntime: async () => ({ binaryPath: '/guest/happier' }),
+          openChannel: () => { throw new Error('The test stops at the native clone-parent boundary'); },
+        }),
+        ...(placement === 'missing managed owner' ? {} : {
+          prepareConnectedAccountOperationSelection: purposeBindingOwner.prepareOperationSelection,
+        }),
+      } : {}),
+      options: {
+        ...createParams().options,
+        existingSessionId: 'enrolled-session-1',
+        resume: undefined,
+        ...(localSeed ? { directory: tmpdir() } : {}),
+        ...(managed ? { managedTargetPlacement: { managedId: 'guest', workspaceRoot: '/guest/project',
+          ...(localSeed || explicitSource ? { projectFiles: placement === 'managed explicit Sync'
+            ? { kind: 'sync' as const, mode: 'keep_synced' as const } : { kind: 'copy_once' as const } } : {}),
+          ...(explicitSource ? { projectFilesSourceWorkspace: {
+            serverId: 'fixture-home', machineId: 'source-machine', workspaceId: 'source-workspace', rootPath: '/source/project',
+          } } : {}),
+        } } : {}),
+        ...(placement === 'foreign managed requester' ? { requesterWorkAttributionV1: {
+          serverId: 'fixture-home', machineId: 'fixture-machine', installationId: 'fixture-installation',
+          accountId: 'other-account',
+        } } : {}),
+      },
+      resolveManagedPurposeBindingIntentSelection:
+        purposeBindingOwner.resolveBindingIntentSelection,
+      activateSessionPurposeBindings:
+        purposeBindingOwner.activateSessionPurposeBindings,
+    });
+    if (placement === 'enrolled without the selected account') {
+      expect(result).toMatchObject({
+        type: 'error',
+        errorDetail: {
+          kind: 'launch_error',
+          code: 'connected_account_session_binding_unavailable',
+          failureCause: { actionCause: { errorCode: 'plugin_host_access_resource_not_selected' } },
+        },
+      });
+      return;
+    }
+    if (managed) {
+      const scmActivations = registry.activateContributionsOnDemand.mock.calls.flatMap(([demands]) =>
+        demands.filter(({ family }) => family === 'scmHostingProviders' || family === 'scmBackends').map(({ family }) => family));
+      expect(scmActivations).toEqual(placement === 'managed' ? ['scmHostingProviders', 'scmBackends'] : localSeed ? ['scmBackends'] : []);
+      if (existingClone || localSeed) {
+        expect(result).toEqual({ type: 'success', sessionId: 'enrolled-session-1' });
+        expect(routeSpawnModeAndWaitForWebhook).toHaveBeenCalledOnce();
+        return;
+      }
+      if (explicitSource) {
+        expect(result).toMatchObject({ type: 'error', errorDetail: { kind: 'launch_error', code: 'workspace_sync_unavailable' } });
+        return;
+      }
+      expect(result).toMatchObject({ type: 'error', errorDetail: { kind: 'launch_error',
+        code: placement === 'managed' ? 'workspace_source_operation_unavailable'
+          : 'project_files_connected_account_selection_unavailable',
+      } });
+      expect(nativeExec).toHaveBeenCalledTimes(placement === 'managed' ? 2 : 0);
+      if (placement === 'managed') {
+        expect(resolveTarget).toHaveBeenLastCalledWith(
+          { kind: 'account', account: gitAccount }, expect.anything());
+      }
+      return;
+    }
+    expect(result).toEqual({
+      type: 'error',
+      errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
+      errorMessage: 'fixture launch refusal',
+    });
+  });
+
   // The legacy service-keyed request-auth certificate is host-private and
   // belongs only to the retained first-party legacy adapter. Production
   // projects that fact as the catalog entry's declared legacy
@@ -3503,6 +3993,29 @@ describe('executeSpawnSessionRequest', () => {
       return { getOrCreateSession, processEnv: { HAPPIER_CODEX_PATH: codexPath, PATH: '' } };
     }
 
+    it('records one typed Team refusal before Session creation without logging launch content', async () => {
+      const { getOrCreateSession, processEnv } = await arrangeCommittedLaunch();
+      const { executeSpawnSessionRequest } = await import('./executeSpawnSessionRequest');
+      const { logger } = await import('@/ui/logger');
+      const result = await executeSpawnSessionRequest({
+        ...createParams(), api: { getOrCreateSession } as never, processEnv,
+        options: { ...directTeamOptions, teamCredentialBindings: [...directTeamOptions.teamCredentialBindings,
+          { v: 1, slot: { kind: 'provider_model' }, resourceId: 'resource-1', teamId: 'team-1',
+            expectedResourceRevision: 3, deliveryMode: 'direct' }],
+        },
+      });
+      expect(result).toMatchObject({ type: 'error', errorCode: 'SPAWN_VALIDATION_FAILED',
+        errorMessage: 'team_credential_model_selection_required' });
+      expect(getOrCreateSession).not.toHaveBeenCalled();
+      const records = vi.mocked(logger.infoFile).mock.calls.filter(([label, data]) =>
+        label === '[DAEMON RUN] Spawn preparation phase' && data && typeof data === 'object'
+        && 'phase' in data && data.phase === 'team_credential');
+      expect(records).toHaveLength(1);
+      expect(records[0]?.[1]).toMatchObject({ operation: 'spawn_session', phase: 'team_credential', outcome: 'refused',
+        failurePhase: 'model_selection', code: 'team_credential_model_selection_required' });
+      expect(records[0]?.[1]).not.toHaveProperty('options');
+    });
+
     it('commits the Session with its Team binding before launch material is opened, and launches as an attach to it', async () => {
       const { getOrCreateSession, processEnv } = await arrangeCommittedLaunch();
       const { executeSpawnSessionRequest } = await import('./executeSpawnSessionRequest');
@@ -3594,6 +4107,7 @@ describe('executeSpawnSessionRequest', () => {
         archived: true,
       }));
     });
+
   });
 
   it('propagates canonicalized connected-service group bindings into the spawn environment and tracked state', async () => {
@@ -4002,7 +4516,7 @@ describe('executeSpawnSessionRequest', () => {
     expect(result).toMatchObject({
       type: 'error',
       errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
-      errorMessage: 'claude_subscription_missing_claude_code_scope',
+      errorMessage: 'connected_service_credential_scope_missing',
     });
     if (result.type !== 'error') throw new Error('expected spawn error');
     expect(isConnectedServiceUxDiagnosticSpawnErrorDetail(result.errorDetail)).toBe(true);
@@ -4010,7 +4524,7 @@ describe('executeSpawnSessionRequest', () => {
       throw new Error('expected connected-service ux diagnostic detail');
     }
     expect(result.errorDetail.uxDiagnostic).toMatchObject({
-      code: 'claude_subscription_missing_claude_code_scope',
+      code: 'connected_service_credential_scope_missing',
       failurePhase: 'materialization',
       source: 'spawn_resume',
       agentId: 'claude',

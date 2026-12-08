@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import React, { act } from 'react';
+import { defineUiSurface } from '@happier-dev/plugin-ui';
+import { TriageActivityAgentProvider } from '@happier-dev/triage-sources/ui';
+import type { PluginUiActionControlEventV1, RenderContext } from '@happier-dev/plugin-sdk/ui';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import { createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
-import type { PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
+import { createPluginUiActionControlTestHost, createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
+import type { PluginUiTestkit, PluginUiTestkitExecuteActionInput } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
-import { formatTriageTimestampV1 } from '@happier-dev/triage-protocol/v1';
+import { formatTriageTimestampV1, TriageDetailSurfaceInputV1Schema } from '@happier-dev/triage-protocol/v1';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -16,10 +19,15 @@ import {
   GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1,
 } from '../../triage/contribution.js';
 
+import type { GithubFeedbackResultV1 } from '../../triage/detail/contracts.js';
 import { renderSurface } from '../renderSurface.js';
+import { sendGithubGraphqlRequest } from '../../triage/mutations/graphql.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean })
   .IS_REACT_ACT_ENVIRONMENT = true;
+
+let declineSuggestion = false;
+let refuseSuggestion = false;
 
 const SOURCE_CONTRIBUTION = Object.freeze({
   pluginId: GITHUB_PLUGIN_ID,
@@ -106,6 +114,16 @@ const answers: {
 const dispatched: string[] = [];
 const mutationInputs: unknown[] = [];
 const mounted: PluginUiTestkit[] = [];
+const pageRefreshes = new WeakMap<PluginUiTestkit, () => void>();
+const githubControls = new WeakMap<PluginUiTestkit, ReturnType<typeof createPluginUiActionControlTestHost>>();
+const suggestionControls = new WeakMap<PluginUiTestkit, ReturnType<typeof createPluginUiActionControlTestHost>>();
+const publishControls = new WeakMap<PluginUiTestkit, () => {
+  publish(event: PluginUiActionControlEventV1): void;
+  presentation: { title: string; disabled?: boolean };
+} | undefined>();
+const deviceDrafts = new Map<string, JsonValue>();
+let reviewRefusal = false;
+let subscriptionFailure: JsonValue | null = null;
 let nextChecksGate: Promise<JsonValue> | null = null;
 
 function withFeedbackPageEvidence(value: JsonValue): JsonValue {
@@ -123,16 +141,24 @@ async function mountFeedback(
   platform: 'web' | 'ios' = 'web',
 ): Promise<PluginUiTestkit> {
   let fixture!: PluginUiTestkit;
-  await act(async () => {
-    fixture = await createPluginUiTestkit({
-      identity: { instanceId: 'fixture-instance-201', mountNonce: 'fixture-mount-201' },
-      authorPlugin: { id: GITHUB_PLUGIN_ID, version: '0.0.0' },
-      surface: renderSurface,
-      surfaceContext: createSurfaceContextFixture({ platform }),
-      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
-      launchInput: input,
-      handlers: {
-        executeAction: async ({ action, input: actionInput }) => {
+  let refreshPage = () => {};
+  function MountedPage({ context }: { context: RenderContext }): React.ReactElement {
+    const [generation, setGeneration] = React.useState(0);
+    refreshPage = () => setGeneration((value) => value + 1);
+    const body = renderSurface(context);
+    if (body !== null && !React.isValidElement(body)) throw new Error('Expected a native GitHub surface');
+    return <TriageActivityAgentProvider value={{ events: [], tail: null, refreshGeneration: generation }}>
+      {body}
+    </TriageActivityAgentProvider>;
+  }
+  const executeBoundary = async ({ action, input: actionInput }: Pick<PluginUiTestkitExecuteActionInput, 'action' | 'input'>): Promise<JsonValue> => {
+          if (action === 'scm.suggestion.apply') {
+            mutationInputs.push({ localId: action, input: actionInput });
+            return { success: false, files: [
+              { path: 'src/pump.ts', status: 'applied' },
+              { path: 'src/tail.ts', status: 'refused', errorCode: 'suggestion_outdated', error: 'changed' },
+            ] };
+          }
           if (action === 'reviews.comments.list') {
             dispatched.push(action);
             return {
@@ -180,19 +206,62 @@ async function mountFeedback(
             } as JsonValue;
           }
           if (localId === GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readFeedback) {
-            const connection = (actionInput as { connection: keyof typeof answers }).connection;
+            const connection = (actionInput as { connection: keyof typeof answers | 'all' }).connection;
             dispatched.push(`${localId}:${connection}`);
+            if (connection === 'all') {
+              const slice = (value: JsonValue) => {
+                const shaped = withFeedbackPageEvidence(value) as Record<string, JsonValue>;
+                if (shaped.kind === 'unavailable') return shaped;
+                const { kind: _kind, ...rest } = shaped;
+                return rest;
+              };
+              return {
+                kind: 'all',
+                comments: slice(answers.comments),
+                threads: slice(answers.threads),
+                reviews: slice(answers.reviews),
+                requests: slice(answers.requests),
+              } as JsonValue;
+            }
             return withFeedbackPageEvidence(answers[connection]);
           }
           dispatched.push(localId);
-          if (localId === GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readChecks) {
+          if (localId === GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readOverview) {
+            // The Overview read states the detail's checks from its own rollup.
             const gate = nextChecksGate;
             nextChecksGate = null;
-            return gate === null ? answers.checks : await gate;
+            const answer = (gate === null ? answers.checks : await gate) as Record<string, JsonValue>;
+            if (answer.kind !== 'checks') return answer as JsonValue;
+            const { kind: _kind, ...checks } = answer;
+            return { kind: 'overview', kindId: 'pull-request', observedAtMs: 1_760_000_800_000,
+              headRevision: checks.headRevision, branchUpdateEligibility: 'not-behind', checks,
+              ...(subscriptionFailure === null ? {} : { viewerSubscription: 'SUBSCRIBED' }) } as JsonValue;
           }
           if (localId === GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestThreadResolution) {
             mutationInputs.push(actionInput);
             return { kind: 'applied', effect: 'changed' };
+          }
+          if (localId === GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.commentEdit) {
+            mutationInputs.push(actionInput);
+            const edit = actionInput as { target: { id: string }; body: string };
+            return { kind: 'applied', effect: 'changed', comment: { id: edit.target.id, body: edit.body } };
+          }
+          if (localId === GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.entryUnsubscribe && subscriptionFailure !== null) {
+            return subscriptionFailure;
+          }
+          if (localId === GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pendingReviewCreate) {
+            mutationInputs.push({ localId, input: actionInput });
+            const request = actionInput as { body?: string };
+            answers.reviews = { kind: 'reviews', rows: [{ id: 'PRR_created', author: 'me',
+              body: request.body ?? '', state: 'PENDING', editable: true }] };
+            return { kind: 'applied', effect: 'changed', review: { id: 'PRR_created', state: 'PENDING', body: request.body ?? '' } };
+          }
+          if (localId === GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.reviewDismiss
+            || localId === GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pendingReviewSubmit
+            || localId === GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pendingReviewDelete) {
+            mutationInputs.push({ localId, input: actionInput });
+            const review = actionInput as { reviewId: string };
+            return { kind: 'applied', effect: 'changed', review: { id: review.reviewId, state: 'DISMISSED' } };
           }
           if (localId === GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestThreadReply) {
             mutationInputs.push(actionInput);
@@ -210,12 +279,113 @@ async function mountFeedback(
             };
           }
           throw new Error(`unexpected action ${localId}`);
+  };
+  const githubHost = createPluginUiActionControlTestHost(async request => {
+    if (reviewRefusal && typeof request.action !== 'string'
+      && request.action.localId === GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pendingReviewCreate) {
+      return { ok: false, errorCode: 'contributed_action_unavailable', error: 'contributed_action_unavailable' };
+    }
+    return { ok: true, result: await executeBoundary(request) };
+  });
+  const githubSlots = new Set<string>();
+  const suggestionHost = createPluginUiActionControlTestHost(async ({ action, input }) => {
+    if (declineSuggestion) { declineSuggestion = false; return { ok: false, errorCode: 'approval_rejected', error: 'Declined' }; }
+    if (refuseSuggestion) {
+      refuseSuggestion = false;
+      return {
+        ok: false, errorCode: 'session_not_found', error: 'The linked Session is unavailable.',
+        requestId: 'suggestion-apply-request',
+        failureCause: { phase: 'scm.suggestion.apply', errorClass: 'Error', errorCode: 'session_not_found', httpStatus: null },
+      };
+    }
+    mutationInputs.push({ localId: action, input });
+    return { ok: true, result: { success: false, files: [
+      { path: 'src/pump.ts', status: 'applied' },
+      { path: 'src/tail.ts', status: 'refused', errorCode: 'suggestion_outdated', error: 'changed' },
+    ] } };
+  });
+  const suggestionSlots = new Set<string>();
+  let boundPublish: { publish(event: PluginUiActionControlEventV1): void; presentation: { title: string; disabled?: boolean } } | undefined;
+  await act(async () => {
+    fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'fixture-instance-201', mountNonce: 'fixture-mount-201' },
+      authorPlugin: { id: GITHUB_PLUGIN_ID, version: '0.0.0' },
+      surface: defineUiSurface((context) => <MountedPage context={context} />),
+      surfaceContext: createSurfaceContextFixture({ platform }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      launchInput: input,
+      handlers: {
+        actionControl: async (hostInput) => {
+          const { request, publish } = hostInput;
+          if (request.kind === 'bind' && request.action === 'scm.suggestion.apply') suggestionSlots.add(request.subscriptionId);
+          if (suggestionSlots.has(request.subscriptionId)) return suggestionHost.handler(hostInput);
+          if (request.kind === 'bind' && typeof request.action !== 'string'
+            && request.action.localId !== GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.commentCreate) githubSlots.add(request.subscriptionId);
+          if (githubSlots.has(request.subscriptionId)) return githubHost.handler(hostInput);
+          if (request.kind === 'bind') {
+            expect(request.action).toEqual({ pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.commentCreate });
+            boundPublish = { publish, presentation: request.presentation };
+            return;
+          }
+          if (request.kind === 'update') {
+            if (boundPublish) boundPublish.presentation = request.presentation;
+            return;
+          }
+          if (request.preparation === null) return;
+          const actionInput = request.preparation.input;
+          mutationInputs.push(actionInput);
+          publish({ kind: 'settled', requestId: request.requestId, execution: { ok: true, result: {
+            kind: 'applied', effect: 'changed', comment: {
+              id: 'IC_posted', body: (actionInput as { body: string }).body, author: 'me', createdAtMs: OBSERVED_AT_MS,
+            },
+          } } });
+        },
+        executeAction: executeBoundary,
+        presentActionFailure({ failure }) {
+          if (failure.errorCode === 'session_not_found') {
+            return {
+              reason: failure.message ?? failure.error ?? failure.errorCode,
+              nextStep: null,
+              technicalDetails: [
+                ...(failure.requestId ? [{ key: 'requestId', label: 'Request ID', value: failure.requestId }] : []),
+                ...(failure.failureCause ? [{ key: 'causePhase', label: 'Cause phase', value: failure.failureCause.phase }] : []),
+              ],
+            };
+          }
+          expect(failure.errorCode).toBe('contributed_action_unavailable');
+          return { reason: 'This action is unavailable. Check the plugin and machine connection.', nextStep: null, technicalDetails: [] };
+        },
+        deviceState(request) {
+          // The web device adapter rejects backslashes in its namespaced key.
+          if (JSON.stringify([request.key]).includes('\\')) {
+            return { status: 'unavailable', reason: 'storage_unavailable' };
+          }
+          if (request.operation === 'write') deviceDrafts.set(request.key, request.value);
+          if (request.operation === 'remove') deviceDrafts.delete(request.key);
+          return { status: 'ready', value: deviceDrafts.get(request.key) ?? null };
         },
       },
     }) as PluginUiTestkit;
   });
+  pageRefreshes.set(fixture, () => refreshPage());
+  // Binding happens when Activity opens, after this mount returns.
+  suggestionControls.set(fixture, suggestionHost);
+  githubControls.set(fixture, githubHost);
+  publishControls.set(fixture, () => boundPublish);
   mounted.push(fixture);
   return fixture;
+}
+
+async function refreshPage(detail: PluginUiTestkit): Promise<void> {
+  await act(async () => { pageRefreshes.get(detail)!(); });
+}
+
+/** The inline remark editor's real field, apart from the Actions panel's own text areas. */
+function editorField(): HTMLTextAreaElement | undefined {
+  return [...document.querySelectorAll('textarea')]
+    .find((area) => ['Comment', 'Review summary'].includes(area.getAttribute('aria-label') ?? '')
+      // The shared comment box at the end of Activity is not the inline editor.
+      && area.getAttribute('placeholder') !== 'Write a comment');
 }
 
 async function openFeedback(detail: PluginUiTestkit): Promise<void> {
@@ -240,10 +410,14 @@ function resetAnswers(): void {
 }
 
 afterEach(async () => {
+  refuseSuggestion = false;
   dispatched.splice(0);
   mutationInputs.splice(0);
   nextChecksGate = null;
   resetAnswers();
+  reviewRefusal = false;
+  subscriptionFailure = null;
+  deviceDrafts.clear();
   for (const fixture of mounted.splice(0)) await fixture.dispose();
 });
 
@@ -264,13 +438,17 @@ describe('the mounted GitHub Feedback plane', () => {
     await expect(detail.queryByRole('tab', { name: 'Comments' })).resolves.toBeUndefined();
   });
 
-  it('offers an issue Comments, and does not offer it Feedback', async () => {
+  it.each([
+    [[], 'Show earlier comments'],
+    [[{ id: 'github/comments', importance: 'supplementary', value: { kind: 'number', value: 4, format: 'compact' } }],
+      'Show 3 earlier comments'],
+  ] satisfies [JsonValue[], string][])('offers issue Comments with a truthful continuation (%j)', async (facts, title) => {
     answers.comments = {
       kind: 'comments',
-      rows: [],
+      rows: [{ id: 'IC_4', author: 'hubber', body: 'Latest comment.', createdAtMs: OBSERVED_AT_MS - 20_000 }],
       previousCursor: 'issue-comments-before',
     };
-    const detail = await mountFeedback(launchInput('issue'));
+    const detail = await mountFeedback(launchInput('issue', facts));
 
     await expect(detail.getByRole('tab', { name: 'Comments' }))
       .resolves.toMatchObject({ role: 'tab' });
@@ -282,8 +460,323 @@ describe('the mounted GitHub Feedback plane', () => {
     expect(dispatched).toEqual([
       `${GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readFeedback}:comments`,
     ]);
-    await expect(detail.getByRole('button', { name: 'Show 40 earlier comments' }))
+    await expect(detail.getByRole('button', { name: title }))
       .resolves.toMatchObject({ role: 'button' });
+  });
+
+  it('keeps a complete issue conversation quiet: no read counts and no pull-request-only Feedback pointer', async () => {
+    answers.comments = {
+      kind: 'comments',
+      rows: [{ id: 'IC_1', author: 'hubber', body: 'Is this ready?', createdAtMs: OBSERVED_AT_MS - 20_000 }],
+    };
+    const detail = await mountFeedback(launchInput('issue'));
+    await act(async () => {
+      await detail.press(await detail.getByRole('tab', { name: 'Comments' }));
+    });
+    await expect(detail.getByText('Is this ready?')).resolves.toBeDefined();
+    expect(document.body.textContent).not.toContain('comment(s) read');
+    expect(document.body.textContent).not.toContain('Line-anchored review conversations');
+  });
+
+  it('edits only the comments GitHub lets this viewer update, in place, through the confirmed edit Action', async () => {
+    answers.comments = {
+      kind: 'comments',
+      rows: [
+        { id: 'IC_mine', author: 'me', body: 'The tail is droped.', createdAtMs: OBSERVED_AT_MS - 20_000, editable: true },
+        { id: 'IC_theirs', author: 'hubber', body: 'Agreed.', createdAtMs: OBSERVED_AT_MS - 10_000 },
+      ],
+    };
+    const detail = await mountFeedback(launchInput('issue'));
+    await act(async () => {
+      await detail.press(await detail.getByRole('tab', { name: 'Comments' }));
+    });
+
+    const names = (await detail.getAllByRole('button')).map((button) => button.name);
+    expect(names).toContain('Edit me · Commented');
+    expect(names.filter((name) => name?.startsWith('Edit ') === true)).toHaveLength(1);
+
+    await act(async () => { await detail.press(await detail.getByRole('button', { name: 'Edit me · Commented' })); });
+    const textarea = editorField();
+    if (!textarea) throw new Error('Expected the inline comment editor');
+    expect(textarea.value).toBe('The tail is droped.');
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+    await act(async () => {
+      setter.call(textarea, 'The tail is dropped.');
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => { await githubControls.get(detail)!.press('Save'); });
+
+    expect(mutationInputs).toEqual([{
+      v: 1,
+      instance: expect.any(Object),
+      localRef: { kindId: 'issue', collisionScope: 'github:1296269', entryId: '1284' },
+      routingToken: 'octo-org/example-app',
+      target: { kind: 'issue-comment', id: 'IC_mine' },
+      body: 'The tail is dropped.',
+    }]);
+    await expect(detail.getByText('The tail is dropped.')).resolves.toMatchObject({ content: 'The tail is dropped.' });
+    expect(editorField()).toBeUndefined();
+    // The other comments of this conversation are never re-read for an edit.
+    expect(dispatched.filter((action) => action.endsWith(':comments'))).toHaveLength(1);
+  });
+
+  it('posts a new comment from the box at the end of Activity and shows it without re-reading', async () => {
+    answers.comments = {
+      kind: 'comments',
+      rows: [{ id: 'IC_1', author: 'hubber', body: 'Is this ready?', createdAtMs: OBSERVED_AT_MS - 20_000 }],
+    };
+    const detail = await mountFeedback(launchInput('issue'));
+    await act(async () => {
+      await detail.press(await detail.getByRole('tab', { name: 'Comments' }));
+    });
+    const field = () => [...document.querySelectorAll('textarea')]
+      .find((area) => area.getAttribute('placeholder') === 'Write a comment');
+    const box = field();
+    if (!box) throw new Error('Expected the comment box');
+    expect(publishControls.get(detail)!()?.presentation).toMatchObject({ disabled: true });
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+    await act(async () => {
+      setter.call(box, 'Yes, merging after CI.');
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(publishControls.get(detail)!()?.presentation.disabled).not.toBe(true);
+    await act(async () => {
+      publishControls.get(detail)!()!.publish({ kind: 'prepare', requestId: 'publish-comment' });
+    });
+
+    expect(mutationInputs).toEqual([{
+      v: 1,
+      instance: expect.any(Object),
+      localRef: { kindId: 'issue', collisionScope: 'github:1296269', entryId: '1284' },
+      routingToken: 'octo-org/example-app',
+      body: 'Yes, merging after CI.',
+    }]);
+    await expect(detail.getByText('Yes, merging after CI.')).resolves.toMatchObject({ content: 'Yes, merging after CI.' });
+    expect(field()?.value).toBe('');
+    // The posted comment is the viewer's own, so it can be edited at once.
+    await expect(detail.getByRole('button', { name: 'Edit me · Commented' })).resolves.toMatchObject({ role: 'button' });
+    expect(dispatched.filter((action) => action.endsWith(':comments'))).toHaveLength(1);
+  });
+
+  it('edits a review summary and a line reply as their own GitHub kinds', async () => {
+    answers.reviews = {
+      kind: 'reviews',
+      rows: [{ id: 'PRR_mine', author: 'me', body: 'Looks good.', state: 'COMMENTED', submittedAtMs: OBSERVED_AT_MS - 5_000, editable: true }],
+    };
+    answers.threads = {
+      kind: 'threads',
+      rows: [{
+        id: 'PRRT_1',
+        isResolved: false,
+        path: 'src/pump.ts',
+        line: 42,
+        firstReply: { id: 'PRRC_mine', author: 'me', body: 'The tail is dropped.', editable: true },
+        replyCount: 1,
+        replies: [{ id: 'PRRC_mine', author: 'me', body: 'The tail is dropped.', editable: true }],
+      }],
+    };
+    const detail = await mountFeedback(launchInput('pull-request'));
+    await openFeedback(detail);
+
+    const save = async (button: string, next: string) => {
+      await act(async () => { await detail.press(await detail.getByRole('button', { name: button })); });
+      const textarea = editorField()!;
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+      await act(async () => {
+        setter.call(textarea, next);
+        textarea.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await act(async () => { await githubControls.get(detail)!.press('Save'); });
+    };
+    await save('Edit me · Commented', 'Looks good once the tail is kept.');
+    await save('Edit me', 'The tail is dropped at line 42.');
+
+    expect(mutationInputs.map((input) => (input as { target: unknown }).target)).toEqual([
+      { kind: 'review', id: 'PRR_mine' },
+      { kind: 'review-comment', id: 'PRRC_mine' },
+    ]);
+  });
+
+  it('dismisses a submitted review with the reason the reader wrote, and only a submitted one', async () => {
+    answers.reviews = {
+      kind: 'reviews',
+      rows: [
+        { id: 'PRR_ok', author: 'octocat', body: '', state: 'APPROVED', submittedAtMs: OBSERVED_AT_MS - 5_000 },
+        { id: 'PRR_note', author: 'hubot', body: 'A note.', state: 'COMMENTED', submittedAtMs: OBSERVED_AT_MS - 4_000 },
+      ],
+    };
+    const detail = await mountFeedback(launchInput('pull-request'));
+    await openFeedback(detail);
+    // GitHub dismisses approvals and change requests; a plain comment review has nothing to dismiss.
+    expect(await detail.queryByRole('button', { name: 'Dismiss hubot · Commented' })).toBeUndefined();
+
+    await act(async () => { await detail.press(await detail.getByRole('button', { name: 'Dismiss octocat · Approved' })); });
+    const field = [...document.querySelectorAll('textarea')].find((area) => area.getAttribute('aria-label') === 'Reason for dismissing')!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+    await act(async () => {
+      setter.call(field, 'Approved before the rebase.');
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => { await githubControls.get(detail)!.press('Dismiss review'); });
+
+    expect(mutationInputs).toEqual([{ localId: GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.reviewDismiss,
+      input: expect.objectContaining({ reviewId: 'PRR_ok', message: 'Approved before the rebase.' }) }]);
+  });
+
+  it('starts a GitHub-owned pending review at the observed head and replaces creation with its lifecycle', async () => {
+    const launch = TriageDetailSurfaceInputV1Schema.parse(launchInput('pull-request'));
+    const input = { ...launch, observation: { ...launch.observation, snapshot: { ...launch.observation.snapshot,
+      reviewRevision: { baseSha: 'a'.repeat(40), headSha: HEAD_REVISION, nativeRevision: HEAD_REVISION } } } };
+    const openDraft = async () => {
+      const detail = await mountFeedback(input as unknown as JsonValue);
+      await openFeedback(detail);
+      await act(async () => { await detail.press(await detail.getByRole('button', { name: 'Start a review' })); });
+      return detail;
+    };
+    let detail = await openDraft();
+    const summaryField = () => [...document.querySelectorAll('textarea')]
+      .find((area) => area.getAttribute('aria-label') === 'Summary (optional)')!;
+    const field = summaryField();
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+    await act(async () => {
+      setter.call(field, 'The lifecycle needs one correction.');
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => { await detail.dispose(); });
+    mounted.splice(mounted.indexOf(detail), 1);
+    detail = await openDraft();
+    expect(summaryField().value).toBe('The lifecycle needs one correction.');
+    await act(async () => { await githubControls.get(detail)!.press('Start review'); });
+    expect(deviceDrafts.size).toBe(0);
+    expect(mutationInputs).toEqual([{ localId: GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pendingReviewCreate,
+      input: expect.objectContaining({ headRevision: HEAD_REVISION, body: 'The lifecycle needs one correction.' }) }]);
+    // The containing Triage page publishes its ordinary post-mutation refresh signal.
+    await refreshPage(detail);
+    expect(await detail.queryByRole('button', { name: 'Start a review' })).toBeUndefined();
+    expect(githubControls.get(detail)!.presentation('Delete draft review')).toMatchObject({ disabled: false });
+    expect(await detail.getByRole('button', { name: 'Submit me · Not submitted yet' })).toMatchObject({ role: 'button' });
+  });
+
+  it('describes an unavailable Start review Action in words', async () => {
+    reviewRefusal = true;
+    const launch = TriageDetailSurfaceInputV1Schema.parse(launchInput('pull-request'));
+    const input = { ...launch, observation: { ...launch.observation, snapshot: { ...launch.observation.snapshot,
+      reviewRevision: { baseSha: 'a'.repeat(40), headSha: HEAD_REVISION, nativeRevision: HEAD_REVISION } } } };
+    const detail = await mountFeedback(input as unknown as JsonValue);
+    await openFeedback(detail);
+    await act(async () => { await detail.press(await detail.getByRole('button', { name: 'Start a review' })); });
+    await act(async () => { await githubControls.get(detail)!.press('Start review'); });
+    expect(document.body.textContent).toContain('Check the plugin and machine connection.');
+    expect(document.body.textContent).not.toContain('contributed_action_unavailable');
+  });
+
+  it('keeps the retry instruction from a GraphQL rate limit carried in an HTTP 200', async () => {
+    const payload = { data: null, errors: [{ type: 'RATE_LIMITED' }] };
+    const result = await sendGithubGraphqlRequest({ query: 'mutation Subscription { __typename }', variables: {} }, {
+      now: () => OBSERVED_AT_MS,
+      client: { request: async () => ({ status: 200, headers: { 'retry-after': '120' },
+        body: new TextEncoder().encode(JSON.stringify(payload)) }) },
+    });
+    expect(result).toMatchObject({ ok: false, mayHaveChanged: false,
+      failure: { class: 'rateLimit', retryNotBeforeMs: OBSERVED_AT_MS + 120_000 } });
+  });
+
+  it.each(['failed', 'uncertain'] as const)('explains a rate-limited unsubscribe (%s) and keeps the last observed subscription', async (kind) => {
+    const retryNotBeforeMs = OBSERVED_AT_MS + 120_000;
+    subscriptionFailure = { kind, failure: { class: 'rateLimit', code: 'github_rate_limited', retryNotBeforeMs } };
+    const detail = await mountFeedback(launchInput('pull-request'));
+    await act(async () => { await detail.press(await detail.getByRole('button', { name: 'Re-read this overview from GitHub' })); });
+    const toggle = await detail.getByRole('switch', { name: 'Subscribed' });
+    expect(toggle.state?.checked).toBe(true);
+    await act(async () => { await detail.press(toggle); });
+    expect((await detail.getByRole('switch', { name: 'Subscribed' })).state?.checked).toBe(true);
+    expect(document.body.textContent).toContain('GitHub is limiting requests');
+    expect(document.body.textContent).toContain(formatTriageTimestampV1(SURFACE_LOCALE, retryNotBeforeMs, 'absolute', retryNotBeforeMs));
+    if (kind === 'uncertain') {
+      expect(document.body.textContent).toContain('Outcome unknown');
+      expect(document.body.textContent).toContain('This change may not have gone through. Open this entry again to check.');
+      expect(document.body.textContent).not.toContain('The request was accepted');
+    } else {
+      expect(document.body.textContent).toContain('Not carried out');
+      expect(document.body.textContent).not.toContain('This change may not have gone through');
+    }
+  });
+
+  it.each<Partial<Pick<Extract<GithubFeedbackResultV1, { kind: 'reviews' }>,
+    'previousCursor' | 'incomplete' | 'omittedRowCount'>>>([
+    { previousCursor: 'earlier-reviews' },
+    { incomplete: 'continuationUnavailable' },
+    { omittedRowCount: 1 },
+  ])('withholds review creation when review history does not establish draft absence: %j', async (coverage) => {
+    answers.reviews = { kind: 'reviews', rows: [], ...coverage };
+    const detail = await mountFeedback(launchInput('pull-request'));
+    await openFeedback(detail);
+    expect(await detail.queryByRole('button', { name: 'Start a review' })).toBeUndefined();
+  });
+
+  it('submits or deletes the viewer\'s pending review by its own id', async () => {
+    answers.reviews = {
+      kind: 'reviews',
+      rows: [{ id: 'PRR_draft', author: 'me', body: 'Two notes.', state: 'PENDING' }],
+    };
+    // Submitting names the head the reader saw, so the observation carries one.
+    const launch = launchInput('pull-request') as { observation: { snapshot: Record<string, JsonValue> } };
+    launch.observation.snapshot.reviewRevision = { baseSha: 'a'.repeat(40), headSha: 'b'.repeat(40), nativeRevision: 'b'.repeat(40) };
+    const detail = await mountFeedback(launch as unknown as JsonValue);
+    await openFeedback(detail);
+
+    expect(await detail.queryByRole('button', { name: 'Start a review' })).toBeUndefined();
+
+    await act(async () => { await githubControls.get(detail)!.press('Delete draft review'); });
+    await act(async () => { await detail.press(await detail.getByRole('button', { name: 'Submit me · Not submitted yet' })); });
+    await act(async () => { await detail.press(await detail.getByRole('radio', { name: 'Approve' })); });
+    // The Actions panel also owns a disabled control with this title; press the enabled lifecycle form.
+    const submit = githubControls.get(detail)!.getSnapshot()
+      .find(control => control.presentation.title === 'Submit review' && !control.presentation.disabled);
+    expect(submit).toBeDefined();
+    await act(async () => { await githubControls.get(detail)!.pressById(submit!.id); });
+
+    expect(mutationInputs).toEqual([
+      { localId: GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pendingReviewDelete, input: expect.objectContaining({ reviewId: 'PRR_draft' }) },
+      { localId: GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pendingReviewSubmit,
+        input: expect.objectContaining({ reviewId: 'PRR_draft', verdict: 'approve', headRevision: 'b'.repeat(40) }) },
+    ]);
+  });
+
+  it('applies a conversation\'s suggestions in the linked Session and reports each file honestly', async () => {
+    const suggestion = { path: 'src/pump.ts', commitOid: 'c'.repeat(40), startLine: 42, endLine: 42,
+      originalLines: ['  drop(tail);'], replacement: '  keep(tail);', outdated: false };
+    const outdated = { ...suggestion, path: 'src/tail.ts', outdated: true };
+    answers.threads = {
+      kind: 'threads',
+      rows: [{
+        id: 'PRRT_s', isResolved: false, path: 'src/pump.ts', line: 42,
+        firstReply: { id: 'PRRC_s', author: 'octocat', body: 'Keep it.', suggestions: [suggestion, outdated] },
+        replyCount: 1,
+        replies: [{ id: 'PRRC_s', author: 'octocat', body: 'Keep it.', suggestions: [suggestion, outdated] }],
+      }],
+    };
+    const detail = await mountFeedback(launchInput('pull-request', [],
+      [{ sessionId: 'session-fix-1', displayTitle: 'Fix the pump' }]));
+    await openFeedback(detail);
+    declineSuggestion = true;
+    await act(async () => { await suggestionControls.get(detail)!.press('Apply 2 suggestions in Fix the pump'); });
+    expect(await detail.queryByText("Check the Session's changes to see what was applied.")).toBeUndefined();
+    expect(suggestionControls.get(detail)!.presentation('Apply 2 suggestions in Fix the pump')?.disabled).not.toBe(true);
+    await act(async () => { await suggestionControls.get(detail)!.press('Apply 2 suggestions in Fix the pump'); });
+
+    expect(mutationInputs).toEqual([{ localId: 'scm.suggestion.apply',
+      input: { sessionId: 'session-fix-1', suggestions: [suggestion, outdated] } }]);
+    await expect(detail.getByText('Applied 1 of 2 files. src/tail.ts: the file changed since this suggestion.'))
+      .resolves.toMatchObject({ content: expect.any(String) });
+
+    refuseSuggestion = true;
+    await act(async () => { await suggestionControls.get(detail)!.press('Apply 2 suggestions in Fix the pump'); });
+    await expect(detail.getByText('The linked Session is unavailable.')).resolves.toBeDefined();
+    expect(document.body.textContent).not.toContain('suggestion-apply-request');
+    await act(async () => { await detail.press(await detail.getByRole('button', { name: 'Details' })); });
+    expect(document.body.textContent).toContain('Request ID: suggestion-apply-request');
+    expect(document.body.textContent).toContain('Cause phase: scm.suggestion.apply');
   });
 
   it('renders envelope omissions and an unavailable continuation as partial evidence', async () => {
@@ -371,6 +864,9 @@ describe('the mounted GitHub Feedback plane', () => {
     await expect(detail.getByText('Review: Changes requested'))
       .resolves.toEqual({ content: 'Review: Changes requested' });
     await expect(detail.getByText('Reviewed')).resolves.toEqual({ content: 'Reviewed' });
+    // Who reviewed scrolls with the stream as its first entry, never as chrome pinned above it.
+    expect([...document.querySelectorAll('[role="list"]')]
+      .some((stream) => stream.textContent?.includes('Reviewed') && stream.textContent.includes('The tail is dropped.'))).toBe(true);
     await expect(detail.getByText('Needs a smaller owner.'))
       .resolves.toEqual({ content: 'Needs a smaller owner.' });
     // The reviewer row carries GitHub's own review state AND the instant that
@@ -385,10 +881,8 @@ describe('the mounted GitHub Feedback plane', () => {
     );
     await expect(detail.getByText(`Changes requested \u00b7 ${submittedAt}`))
       .resolves.toEqual({ content: `Changes requested \u00b7 ${submittedAt}` });
-    await expect(detail.getByText('Review requested from'))
-      .resolves.toEqual({ content: 'Review requested from' });
-    await expect(detail.getByText('Client Platform'))
-      .resolves.toEqual({ content: 'Client Platform' });
+    // Who is still awaited is said once, by the Overview's facts and the rail's own request event: no block above the rail.
+    await expect(detail.queryByText('Review requested from')).resolves.toBeUndefined();
     await expect(detail.getByText('src/pump.ts:42'))
       .resolves.toEqual({ content: 'src/pump.ts:42' });
     await expect(detail.getByText('The tail is dropped.'))
@@ -397,11 +891,8 @@ describe('the mounted GitHub Feedback plane', () => {
     await expect(detail.getByText('hubber')).resolves.toEqual({ content: 'hubber' });
 
     expect([...dispatched].sort()).toEqual([
-      GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readChecks,
-      `${GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readFeedback}:comments`,
-      `${GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readFeedback}:requests`,
-      `${GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readFeedback}:reviews`,
-      `${GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readFeedback}:threads`,
+      GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readOverview,
+      `${GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readFeedback}:all`,
     ].sort());
   });
 
@@ -422,9 +913,7 @@ describe('the mounted GitHub Feedback plane', () => {
     await openFeedback(detail);
 
     await act(async () => {
-      await detail.press(await detail.getByRole('button', {
-        name: 'Resolve conversation at src/pump.ts:42',
-      }));
+      await githubControls.get(detail)!.press('Resolve conversation at src/pump.ts:42');
     });
 
     expect(mutationInputs).toEqual([{
@@ -470,7 +959,7 @@ describe('the mounted GitHub Feedback plane', () => {
     await expect(detail.findByRole('radio', { name: 'Please keep the returned error.' }))
       .resolves.toMatchObject({ state: { checked: true } });
     await act(async () => {
-      await detail.press(await detail.getByRole('button', { name: 'Post selected reply' }));
+      await githubControls.get(detail)!.press('Post selected reply');
     });
 
     expect(mutationInputs.at(-1)).toMatchObject({
@@ -514,13 +1003,9 @@ describe('the mounted GitHub Feedback plane', () => {
     const detail = await mountFeedback(launchInput('pull-request'));
     await openFeedback(detail);
 
-    const buttons = await detail.getAllByRole('button');
-    const reopen = buttons
-      .find((button) => button.name?.startsWith('Reopen conversation') === true);
-    expect(buttons.map((button) => button.name)).toContain(
-      'Reopen conversation at Review conversation',
-    );
-    await act(async () => { await detail.press(reopen!); });
+    expect(githubControls.get(detail)!.presentation('Reopen conversation at Review conversation'))
+      .toMatchObject({ disabled: false });
+    await act(async () => { await githubControls.get(detail)!.press('Reopen conversation at Review conversation'); });
 
     expect(mutationInputs).toEqual([expect.objectContaining({
       threadId: 'PRRT_2',
@@ -586,10 +1071,9 @@ describe('the mounted GitHub Feedback plane', () => {
     const detail = await mountFeedback(launchInput('pull-request'));
     await openFeedback(detail);
 
-    await expect(detail.getByText(
-      'GitHub\'s current reviews read did not report a review decision, so nothing here says'
-        + ' whether it is approved.',
-    )).resolves.toMatchObject({ content: expect.any(String) });
+    // An unanswered decision stays quiet; it must not invent either verdict.
+    await expect(detail.queryByText('Review: Approved')).resolves.toBeUndefined();
+    await expect(detail.queryByText('Review: Changes requested')).resolves.toBeUndefined();
     await expect(detail.queryByText('Approved')).resolves.toBeUndefined();
     await expect(detail.queryByText('Reviewed')).resolves.toBeUndefined();
     await expect(detail.queryByText('Review requested from')).resolves.toBeUndefined();
@@ -610,9 +1094,7 @@ describe('the mounted GitHub Feedback plane', () => {
       kind: 'unavailable',
       failure: { class: 'permission', code: 'github_forbidden' },
     };
-    await act(async () => {
-      await detail.press(await detail.getByRole('button', { name: 'Re-read this feedback from GitHub' }));
-    });
+    await refreshPage(detail);
 
     await expect(detail.getByText('Review: Approved'))
       .resolves.toEqual({ content: 'Review: Approved' });
@@ -641,9 +1123,7 @@ describe('the mounted GitHub Feedback plane', () => {
       kind: 'unavailable',
       failure: { class: 'permission', code: 'github_forbidden' },
     };
-    await act(async () => {
-      await detail.press(await detail.getByRole('button', { name: 'Re-read this feedback from GitHub' }));
-    });
+    await refreshPage(detail);
 
     await expect(detail.getByText('1 failing')).resolves.toEqual({ content: '1 failing' });
     await expect(detail.getByText('Part of this feedback could not be read'))
@@ -724,29 +1204,23 @@ describe('the mounted GitHub Feedback plane', () => {
 
   it('re-reads each feedback connection and checks through their existing reader owners', async () => {
     const detail = await mountFeedback(launchInput('pull-request'));
+    expect(dispatched).toEqual([]);
     await openFeedback(detail);
-    await act(async () => {
-      await detail.press(await detail.getByRole('button', { name: 'Re-read this feedback from GitHub' }));
-    });
+    expect(dispatched).toHaveLength(2);
+    await refreshPage(detail);
 
     expect([...dispatched].sort()).toEqual([
-      GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readChecks,
-      GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readChecks,
-      `${GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readFeedback}:comments`,
-      `${GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readFeedback}:comments`,
-      `${GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readFeedback}:requests`,
-      `${GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readFeedback}:requests`,
-      `${GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readFeedback}:reviews`,
-      `${GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readFeedback}:reviews`,
-      `${GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readFeedback}:threads`,
-      `${GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readFeedback}:threads`,
+      GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readOverview,
+      GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readOverview,
+      `${GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readFeedback}:all`,
+      `${GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readFeedback}:all`,
     ].sort());
   });
 
   it.each([
     ['Checks', 'Re-read the checks from GitHub'],
     ['Feedback', 'Re-read this feedback from GitHub'],
-  ] as const)('keeps the %s refresh inert while its warm checks read is pending', async (
+  ] as const)('re-reads %s through the page refresh only, once per press while its warm read is pending', async (
     tabName,
     refreshName,
   ) => {
@@ -759,27 +1233,20 @@ describe('the mounted GitHub Feedback plane', () => {
     nextChecksGate = new Promise<JsonValue>((resolve) => {
       settleChecks = resolve;
     });
-    await act(async () => {
-      await detail.press(await detail.getByRole('button', { name: refreshName }));
-    });
+    await refreshPage(detail);
 
-    const pendingRefresh = await detail.getByRole('button', {
-      name: refreshName,
-      state: { disabled: true },
-    });
-    await expect(detail.press(pendingRefresh)).rejects.toMatchObject({ code: 'stale_surface' });
+    // The page's one refresh reaches the panel; the panel draws no second refresh of its own.
+    await expect(detail.queryByRole('button', { name: refreshName })).resolves.toBeUndefined();
+    await refreshPage(detail);
     expect(dispatched.filter(
-      (action) => action === GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readChecks,
+      (action) => action === GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readOverview,
     )).toHaveLength(2);
 
     await act(async () => {
       settleChecks(answers.checks);
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
-    await expect(detail.queryByRole('button', {
-      name: refreshName,
-      state: { disabled: true },
-    })).resolves.toBeUndefined();
-    await expect(detail.getByRole('button', { name: refreshName })).resolves.toBeDefined();
+    await refreshPage(detail);
+    expect(dispatched.filter((action) => action === GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readOverview)).toHaveLength(3);
   });
 });

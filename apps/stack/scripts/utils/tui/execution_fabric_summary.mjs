@@ -1,6 +1,12 @@
-import { readFile, readdir } from 'node:fs/promises';
-import { cpus, freemem, loadavg, totalmem } from 'node:os';
+import { open, readFile, readdir } from 'node:fs/promises';
+import { availableParallelism, freemem, loadavg, totalmem } from 'node:os';
 import { join } from 'node:path';
+import {
+  EXECUTION_PROVENANCE_FILENAME,
+  readExecutionDurationSummaries,
+  readExecutionProvenanceTail,
+  readSealedExecutionProvenanceSince,
+} from '../dev_targets/execution_provenance.mjs';
 
 const HISTORY_WINDOW_MS = 60 * 60 * 1000;
 
@@ -56,13 +62,16 @@ function processIsAlive(pid) {
   }
 }
 
-async function readActiveReservations(cacheDir, targetName) {
-  let names = [];
+async function listCacheDir(cacheDir) {
   try {
-    names = await readdir(cacheDir);
+    return await readdir(cacheDir);
   } catch (error) {
     if (error?.code !== 'ENOENT') throw error;
+    return [];
   }
+}
+
+async function readActiveReservations(cacheDir, targetName, names) {
   const prefix = `${targetName}.active.`;
   let active = 0;
   const classes = new Map();
@@ -76,11 +85,11 @@ async function readActiveReservations(cacheDir, targetName) {
   return { active, classes: Object.fromEntries(classes) };
 }
 
-async function readTargetSnapshot(cacheDir, targetName, now) {
+async function readTargetSnapshot(cacheDir, targetName, now, names) {
   const [telemetryRaw, cacheRaw, reservations] = await Promise.all([
     readText(join(cacheDir, `${targetName}.telemetry`)),
     readText(join(cacheDir, `${targetName}.cache`)),
-    readActiveReservations(cacheDir, targetName),
+    readActiveReservations(cacheDir, targetName, names),
   ]);
   const telemetry = parseTelemetry(telemetryRaw);
   return {
@@ -93,88 +102,117 @@ async function readTargetSnapshot(cacheDir, targetName, now) {
   };
 }
 
-function parseProvenanceFiles(rawFiles, now) {
-  const admissions = [];
-  for (const raw of rawFiles) {
-    for (const line of String(raw ?? '').split(/\r?\n/)) {
-      if (!line.trim()) continue;
-      try {
-        const record = JSON.parse(line);
-        if (record?.schemaVersion === 1 && record.phase === 'admitted' && record.target) {
-          admissions.push(record);
-        }
-      } catch {
-        // A concurrently appended final line is incomplete until the next refresh.
-      }
-    }
+function parseAdmission(line) {
+  if (!line.trim()) return null;
+  try {
+    const record = JSON.parse(line);
+    return Number.isFinite(record?.timestamp) ? record : null;
+  } catch {
+    return null;
   }
+}
 
-  const summarize = (records) => {
-    const grouped = new Map();
-    for (const record of records) {
-      const target = String(record.target);
-      const current = grouped.get(target) ?? { target, count: 0, loads: [] };
-      current.count += 1;
-      if (Number.isFinite(record.normalizedLoad)) current.loads.push(record.normalizedLoad);
-      grouped.set(target, current);
-    }
-    const total = records.length;
-    return [...grouped.values()].map((entry) => ({
-      target: entry.target,
-      count: entry.count,
-      share: total > 0 ? entry.count / total : 0,
-      averageNormalizedLoad: entry.loads.length > 0
-        ? entry.loads.reduce((sum, value) => sum + value, 0) / entry.loads.length
-        : null,
-    }));
-  };
+/** The active audit log grows through each UTC day (execution_provenance.mjs
+ * seals it at the boundary), so the "last 60m" pane keeps a
+ * retained byte offset: the first read scans backward from EOF only until a
+ * record older than the window, later reads parse only appended bytes. A
+ * shrunk or replaced file restarts the scan. */
+function createRecentAdmissionsWindow(directory) {
+  const path = join(directory, EXECUTION_PROVENANCE_FILENAME);
+  let identity = null;
+  let offset = 0;
+  let admissions = [];
 
-  const recent = admissions.filter((record) => (
-    Number.isFinite(record.timestamp) && record.timestamp >= now - HISTORY_WINDOW_MS
-  ));
+  const keep = (record) => record.schemaVersion === 1 && record.phase === 'admitted' && record.target;
+
   return {
-    retainedAdmissions: admissions.length,
-    retainedByTarget: summarize(admissions),
-    recentAdmissions: recent.length,
-    recentByTarget: summarize(recent),
+    async read(now) {
+      const cutoff = now - HISTORY_WINDOW_MS;
+      let handle;
+      try {
+        handle = await open(path, 'r');
+      } catch (error) {
+        if (error?.code === 'ENOENT') { identity = null; offset = 0; admissions = []; return admissions; }
+        throw error;
+      }
+      try {
+        const stat = await handle.stat();
+        if (!stat.isFile()) return admissions = [];
+        const current = `${stat.dev}:${stat.ino}`;
+        let bytes;
+        if (current !== identity || stat.size < offset) {
+          identity = current;
+          admissions = [];
+          bytes = await readExecutionProvenanceTail(handle, stat.size, cutoff);
+          offset = stat.size - bytes.length;
+          // A log sealed at the day boundary within the window still holds recent rows.
+          if (offset === 0) admissions = (await readSealedExecutionProvenanceSince(directory, cutoff)).filter(keep);
+        } else {
+          const length = stat.size - offset;
+          bytes = Buffer.alloc(length);
+          const { bytesRead } = length > 0 ? await handle.read(bytes, 0, length, offset) : { bytesRead: 0 };
+          bytes = bytes.subarray(0, bytesRead);
+        }
+        // Retain an incomplete final line for the next read.
+        const complete = bytes.lastIndexOf(10) + 1;
+        offset += complete;
+        for (const line of bytes.subarray(0, complete).toString('utf8').split('\n')) {
+          const record = parseAdmission(line);
+          if (record && keep(record)) admissions.push(record);
+        }
+        admissions = admissions.filter((record) => record.timestamp >= cutoff);
+        return admissions;
+      } finally {
+        await handle.close();
+      }
+    },
   };
+}
+
+function summarizeByTarget(records) {
+  const grouped = new Map();
+  for (const record of records) {
+    const target = String(record.target);
+    grouped.set(target, (grouped.get(target) ?? 0) + 1);
+  }
+  return [...grouped].map(([target, count]) => ({ target, count, share: count / records.length }));
 }
 
 function defaultLocalSample() {
   return {
     name: 'primary',
     platform: process.platform === 'darwin' ? 'darwin' : 'linux',
-    capacity: cpus().length,
+    // availableParallelism, not cpus().length: cpus() parses per-core /proc data on every 1 Hz sample.
+    capacity: availableParallelism(),
     load: loadavg()[0],
     memAvailableKiB: Math.floor(freemem() / 1024),
     memTotalKiB: Math.floor(totalmem() / 1024),
   };
 }
 
+/** Live load comes from per-target cache files, run time from the compact
+ * per-class duration projection, and recent dispatches from a bounded tail of
+ * the audit log segments, never a whole-file read. */
 export function createExecutionFabricSummaryReader({
   stackBaseDir,
   targetNames,
-  historyRefreshMs = 15_000,
   sampleLocal = defaultLocalSample,
+  readDurations = readExecutionDurationSummaries,
 }) {
   const cacheDir = join(stackBaseDir, 'dev-target-command-load-native');
-  let cachedHistory = null;
-  let historySampledAt = 0;
+  const recentAdmissions = createRecentAdmissionsWindow(cacheDir);
   return {
     async read({ now = Date.now() } = {}) {
-      const [local, ...targets] = await Promise.all([
+      // One listing serves every target: the directory also holds per-command cache files.
+      const names = targetNames.length > 0 ? listCacheDir(cacheDir) : Promise.resolve([]);
+      const [local, durations, recent, ...targets] = await Promise.all([
         Promise.resolve(sampleLocal()),
-        ...targetNames.map((targetName) => readTargetSnapshot(cacheDir, targetName, now)),
+        readDurations(stackBaseDir),
+        recentAdmissions.read(now),
+        ...targetNames.map(async (targetName) => readTargetSnapshot(cacheDir, targetName, now, await names)),
       ]);
-      if (!cachedHistory || now - historySampledAt >= historyRefreshMs) {
-        const rawFiles = await Promise.all([
-          readText(join(cacheDir, 'provenance.jsonl.previous')),
-          readText(join(cacheDir, 'provenance.jsonl')),
-        ]);
-        cachedHistory = parseProvenanceFiles(rawFiles, now);
-        historySampledAt = now;
-      }
-      return { live: [local, ...targets], history: cachedHistory };
+      return { live: [local, ...targets], durations: durations ?? [],
+        history: { recentAdmissions: recent.length, recentByTarget: summarizeByTarget(recent) } };
     },
   };
 }
@@ -221,13 +259,14 @@ export function formatExecutionFabricSummaryLines(summary) {
     lines.push(`  ${target.target.padEnd(12)} ${bar(target.share)} ${String(target.count).padStart(4)} ${percent(target.share)}`);
   }
 
-  const retained = summary.history?.retainedByTarget ?? [];
-  lines.push(`retained dispatches: ${summary.history?.retainedAdmissions ?? 0}`);
-  for (const target of retained) {
-    const average = Number.isFinite(target.averageNormalizedLoad)
-      ? ` avg load ${percent(target.averageNormalizedLoad)}`
-      : '';
-    lines.push(`  ${target.target.padEnd(12)} ${bar(target.share)} ${String(target.count).padStart(4)} ${percent(target.share)}${average}`);
+  const durations = summary.durations ?? [];
+  if (durations.length > 0) {
+    lines.push('');
+    lines.push('run time p99 by class:');
+    for (const entry of durations) {
+      const seconds = Number.isFinite(entry.p99DurationMs) ? `${Math.round(entry.p99DurationMs / 1000)}s` : 'n/a';
+      lines.push(`  ${String(entry.commandClass).padEnd(22)} ${seconds.padStart(7)} n=${entry.samples ?? 0}`);
+    }
   }
   return lines;
 }

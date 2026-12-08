@@ -1,36 +1,59 @@
 import type { ActiveSelectionMachineGroup } from '../hooks/useActiveSelectionMachineGroups';
-import { describeMachinePresenceLine } from '@/utils/sessions/machinePresenceLine';
-import { describeMachineLockedReason, getMachineDisplayName, isMachineDisplayHydrating, resolveMachineDisplayNameParts } from '@/utils/sessions/machineDisplayNames';
+import { describeMachineRuntimePresence, projectMachineManagedPresence, type MachineManagedPresence } from '@/utils/sessions/machinePresenceLine';
+import { resolveMachineFleetPresence, partitionMachineFleetPresence, type MachineFleetPresence } from '@/sync/domains/machines/reachability/machineReachability';
+import { describeMachineLockedReason, formatMachineDisplayNameParts, getMachineDisplayName, isMachineDisplayHydrating, resolveMachineDisplayNameParts } from '@/utils/sessions/machineDisplayNames';
 import { formatOSPlatform } from '@/utils/sessions/sessionUtils';
 import { buildMachineOwnershipGroups, describeMachineSharedOwnership, describeMachineSharedGroupTitle } from '@/sync/domains/machines/machineOwnershipGroups';
 import { t } from '@/text';
+import { reconcileStableRows } from '@/hooks/session/reconcileStableRows';
+import { linkMachineActivity, readMachineActivity } from '@/sync/domains/machines/machineActivity';
+import { compareMachineListOrder } from '@/sync/domains/machines/machineListOrder';
+import { readMachineEnrollmentRecovery, type MachineEnrollmentRecovery } from '@/sync/domains/machines/machineDaemonRpcErrors';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
-import { describeManagedCreation } from '../managed/managedCreationPresentation';
+import type { ManagedMachinePresetListEntryV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
+import { describeManagedCreation, isManagedMachineListArchived, managedMachineEnrolledDetailId } from '../managed/managedCreationPresentation';
+import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import type { MachinesDoor } from '@/components/machines/page/machinesDoor';
 import { isMachineSubPageId } from '@/components/machines/page/machineSubPages';
 import { MACHINES_COLLECTION_ROOT, MACHINES_RAIL_ROOT, machinesIndexHref, machinePageHref } from '@/components/machines/page/machinePageHref';
+import type { MachineAddRoutePath } from '@/components/machines/add/machineAddPaths';
+import { projectHostMachineSandboxCounts, readHostMachineSandboxCount } from '../managed/hostMachineSandboxes';
 export { MACHINES_COLLECTION_ROOT, MACHINES_RAIL_ROOT, machinesIndexHref, machinePageHref, type MachinePageTarget } from '@/components/machines/page/machinePageHref';
 
 export const MACHINES_THIS_COMPUTER_ROUTE = '/settings/machines/this-computer';
 export const MACHINES_ADD_ROUTE = '/settings/machines/add';
 export const MACHINE_PRESETS_ROUTE = `${MACHINES_COLLECTION_ROOT}/presets`;
 
-/** The ways the add-a-machine form offers (`useMachineAddPaths` decides which this device can run). */
-export type MachineAddRoutePath = 'thisComputer' | 'ssh' | 'anotherComputer';
+/**
+ * The ways the add-a-machine form offers (`useMachineAddPaths` decides which this device can run), plus
+ * `create`: Create one (in the cloud), open from the start.
+ */
+export type { MachineAddRoutePath };
 
 /**
  * Add a machine: the Machines collection's draft (lab `add-flows` M4). `path` opens that way first when
  * this device offers it — "set up this computer" entry points ask for `thisComputer`.
  */
-export function buildMachineAddHref(options: Readonly<{ path?: MachineAddRoutePath }> = {}): typeof MACHINES_ADD_ROUTE | `${typeof MACHINES_ADD_ROUTE}?${string}` {
-    return options.path ? `${MACHINES_ADD_ROUTE}?path=${encodeURIComponent(options.path)}` : MACHINES_ADD_ROUTE;
+export function buildMachineAddHref(options: Readonly<{ path?: MachineAddRoutePath; serverId?: string }> = {}): typeof MACHINES_ADD_ROUTE | `${typeof MACHINES_ADD_ROUTE}?${string}` {
+    const query = [options.path ? `path=${encodeURIComponent(options.path)}` : null,
+        options.serverId ? `serverId=${encodeURIComponent(options.serverId)}` : null].filter(Boolean).join('&');
+    return query ? `${MACHINES_ADD_ROUTE}?${query}` : MACHINES_ADD_ROUTE;
 }
 
 type MachineCollectionRowPresentation = Readonly<{
     serverId: string;
+    /** The existing activity owner backs each row's independently subscribed presence. */
+    presenceSource?: Readonly<{
+        machine: Parameters<typeof describeMachineRuntimePresence>[0] & Parameters<typeof resolveMachineFleetPresence>[1];
+        managedPresence: MachineManagedPresence | null;
+        scope?: Parameters<typeof describeMachineRuntimePresence>[3];
+    }>;
+    /** Absent for a creation without an enrolled Machine; history is retained with member=false. */
+    fleetPresence?: MachineFleetPresence;
     /** The name the user gave the machine, else its host; told apart when two share it. */
     title: string;
+    /** Reserve this Machine's row while its display metadata is being decrypted. */
+    hydrating?: true;
     /**
      * The title in its two parts, for a one-line row that shortens the name and keeps what tells it apart
      * whole: `name` and the suffix `hint` (`null` when the name is already unique).
@@ -39,22 +62,30 @@ type MachineCollectionRowPresentation = Readonly<{
     /** The host, when the title is a different display name. */
     host: string | null;
     platformLabel: string;
+    /** The published OS platform (`metadata.platform`), for the machine's kind glyph; `null` when unknown. */
+    platform: string | null;
     online: boolean;
     status: 'online' | 'offline' | 'unknown';
     /** "Online", or "Offline · last seen …", from the shared presence owner. */
     presence: string;
+    /** Compact native lifecycle word from the same presence projection. */
+    presenceWord?: string;
+    /** Live last-seen timestamp when the roster presents its offline group. */
+    lastSeenAt?: number;
     /** Why this device cannot read the machine, when it is locked. */
     reason: string | null;
+    enrollmentRecovery?: MachineEnrollmentRecovery;
     ownership: string | null;
     /** Whose machine it is, when someone shared it with you (their display name). */
     ownerName: string | null;
+    /** Nonarchived resource-bound sandboxes hosted by this exact Machine installation. */
+    sandboxCount?: number;
 }>;
 
 export type MachineCollectionRow = MachineCollectionRowPresentation & (
     | Readonly<{ kind: 'machine'; machineId: string; managedId?: never }>
     | Readonly<{ kind: 'managed'; managedId: string; machineId?: never; enrolledMachineId?: string;
-        /** The rail's one word for its state ("Ended"), where `presence` would truncate beside the name. */
-        presenceWord?: string }>
+    }>
 );
 
 export type MachineCollectionTarget = Readonly<{ serverId: string }> & (
@@ -68,13 +99,15 @@ export type MachinePresetCollectionRow = Readonly<{
     presetId: string;
     serverId: string;
     title: string;
-    preset: ManagedMachinePresetV1;
+    preset: ManagedMachinePresetListEntryV1;
     audience: string;
     teamName?: string;
 }>;
 
 export type MachinePresetCollectionSection = Omit<MachineCollectionSection, 'rows'> & Readonly<{
     rows: readonly MachinePresetCollectionRow[];
+    /** Archived presets, folded under the section's Archive as retired Machines are (TH D-G). */
+    archivedRows: readonly MachinePresetCollectionRow[];
 }>;
 
 export type MachineCollectionSection = Readonly<{
@@ -88,28 +121,90 @@ export type MachineCollectionSection = Readonly<{
 }>;
 
 export type MachineCollection = Readonly<{
-    /** Every row the search can match: machines, retired created machines and recipes. */
+    /** Every row the search can match: machines, retired created machines and presets. */
     count: number;
-    /** The machines the header counts: yours, shared and created ones; never recipes or retired creations. */
+    /** The machines the header counts: yours, shared and created ones; never presets or retired creations. */
     machineCount: number;
-    /** A listed machine has not read its name yet: the list is still arriving, not a row named "Loading…". */
-    namesPending: boolean;
+    /** Membership has not answered or no Machine name is readable; unread arrivals reserve only their own row. */
+    firstAnswerPending: boolean;
     sections: readonly MachineCollectionSection[];
     presetSections: readonly MachinePresetCollectionSection[];
 }>;
 
-/** Long rails fold offline rows within each ownership/Home section; short rails keep them inline. */
-export function partitionMachineCollectionRailRows(rows: readonly MachineCollectionRow[], foldOffline: boolean): Readonly<{
-    inline: readonly MachineCollectionRow[];
-    offline: readonly MachineCollectionRow[];
+/**
+ * Collection surfaces fold offline rows within each ownership/Home section; short rails keep them inline. A row whose name
+ * is still being read already knows its presence, so its reserved slot sits in its final group and never moves.
+ */
+export function partitionMachineCollectionRailRows<Row extends MachineCollectionRow>(rows: readonly Row[], foldOffline: boolean): Readonly<{
+    inline: readonly Row[];
+    offline: readonly Row[];
 }> {
-    const offline = foldOffline ? rows.filter(row => row.status === 'offline') : [];
+    if (!foldOffline) return { inline: rows, offline: [] };
+    const { offline } = partitionMachineFleetPresence(rows, row => row.presenceSource?.managedPresence?.offline ? null : row.fleetPresence);
     if (offline.length === 0) return { inline: rows, offline: [] };
-    return { inline: rows.filter(row => row.status !== 'offline'), offline };
+    const folded = new Set(offline);
+    return { inline: rows.filter(row => !folded.has(row)), offline };
 }
 
 export function managedMachineConsentKey(serverId: string, managedId: string): string {
     return JSON.stringify([serverId, managedId]);
+}
+
+/** Join enrollment and managed inventory before exposing any collection rows or counts. */
+export function selectMachineCollectionMembership(
+    machines: ActiveSelectionMachineGroup['machines'],
+    inventory: readonly ManagedMachineV1[] = [],
+) {
+    const sandboxIds = new Set<string>();
+    const endedIds = new Set<string>();
+    const currentManaged: ManagedMachineV1[] = [];
+    const archivedManaged: ManagedMachineV1[] = [];
+    const managedByMachineId = new Map<string, ManagedMachineV1>();
+    for (const managed of inventory) {
+        const id = managed.enrolledMachineId;
+        if (managed.acquisitionMode === 'resource-bound' || managed.creationScopeRetention) {
+            // Sandboxes belong to their host, including kept and archived ones.
+            if (id) sandboxIds.add(id);
+        } else if (isManagedMachineListArchived(managed)) {
+            if (id) endedIds.add(id);
+            archivedManaged.push(managed);
+        } else {
+            if (id) managedByMachineId.set(id, managed);
+            currentManaged.push(managed);
+        }
+    }
+    for (const id of endedIds) managedByMachineId.delete(id);
+    const enrolled = sandboxIds.size > 0 ? machines.filter(machine => !sandboxIds.has(machine.id)) : machines;
+    const enrolledIds = new Set(enrolled.map(machine => machine.id));
+    // An ended Machine keeps its recovery receipt in Archive.
+    const currentEnrolled = endedIds.size > 0 ? enrolled.filter(machine => !endedIds.has(machine.id)) : enrolled;
+    const standaloneManaged = currentManaged.filter(machine => !machine.enrolledMachineId || !enrolledIds.has(machine.enrolledMachineId));
+    return { currentEnrolled, enrolledIds, managedByMachineId, standaloneManaged, archivedManaged,
+        count: currentEnrolled.length + standaloneManaged.length };
+}
+
+type MachinePresetCollectionInput = Readonly<{
+    groups: readonly Pick<ActiveSelectionMachineGroup, 'serverId' | 'serverName' | 'status'>[];
+    groupedByHome: boolean;
+    presetsByServerId?: Readonly<Record<string, readonly ManagedMachinePresetListEntryV1[]>>;
+    teamNamesByServerId?: Readonly<Record<string, Readonly<Record<string, string>>>>;
+}>;
+
+/** Project a Home's preset inventory independently of its Machine membership. */
+export function buildMachinePresetCollectionSections(input: MachinePresetCollectionInput): readonly MachinePresetCollectionSection[] {
+    return input.groups.map((group): MachinePresetCollectionSection => {
+        const rows = (input.presetsByServerId?.[group.serverId] ?? [])
+            .map((preset): MachinePresetCollectionRow => ({ kind: 'preset', presetId: preset.id,
+                serverId: group.serverId, title: preset.name ?? t('common.machine'), preset,
+                audience: preset.owner.kind === 'account' ? t('machinePresets.ownerPersonal')
+                    : input.teamNamesByServerId?.[group.serverId]?.[preset.owner.teamId] ?? t('common.loading'),
+                ...(preset.owner.kind === 'team' ? { teamName: input.teamNamesByServerId?.[group.serverId]?.[preset.owner.teamId] } : {}) }))
+            .sort((a, b) => a.title.localeCompare(b.title) || machinePresetCollectionRowKey(a).localeCompare(machinePresetCollectionRowKey(b)));
+        return { key: JSON.stringify([group.serverId, 'presets']), serverId: group.serverId,
+            title: input.groupedByHome ? group.serverName : null, status: group.status,
+            rows: rows.filter(row => row.preset.archivedAt === undefined),
+            archivedRows: rows.filter(row => row.preset.archivedAt !== undefined) };
+    });
 }
 
 /**
@@ -117,85 +212,127 @@ export function managedMachineConsentKey(serverId: string, managedId: string): s
  * Home, one section per Home otherwise (a Home without machines keeps its section and its status),
  * each sorted by the name the user sees.
  */
-export function buildMachineCollection(input: Readonly<{
+export function buildMachineCollection(input: Omit<MachinePresetCollectionInput, 'groups'> & Readonly<{
     groups: readonly ActiveSelectionMachineGroup[];
-    groupedByHome: boolean;
     query?: string;
     nowMs?: number;
     managedByServerId?: Readonly<Record<string, readonly ManagedMachineV1[]>>;
-    presetsByServerId?: Readonly<Record<string, readonly ManagedMachinePresetV1[]>>;
-    teamNamesByServerId?: Readonly<Record<string, Readonly<Record<string, string>>>>;
+    /** The managed inventory has not answered with the membership needed to partition enrolled rows. */
+    managedFirstAnswerPending?: boolean;
     /** Managed creations whose installer is waiting on the user's consent, as `managedMachineConsentKey`. */
     awaitingConsent?: ReadonlySet<string>;
+    /**
+     * Observed creation operations by `managedMachineConsentKey`, so a row reads its creation the way the machine's
+     * page does (the lifecycle owner decides; without one, an unconfirmed resource stays "May exist").
+     */
+    creationOperations?: ReadonlyMap<string, ActionOperationProjection>;
 }>): MachineCollection {
-    const query = input.query?.trim().toLocaleLowerCase() ?? '';
+    // An enrolled roster alone cannot decide "Your machines" versus "Created
+    // by Happier" or their count. Every collection surface reserves that first
+    // answer rather than publishing a group it will immediately replace.
+    if (input.managedFirstAnswerPending) {
+        return { count: 0, machineCount: 0, firstAnswerPending: true, sections: [], presetSections: [] };
+    }
     const nowMs = input.nowMs ?? Date.now();
     let count = 0;
     let machineCount = 0;
-    const namesPending = input.groups.some(group => group.machines.some(isMachineDisplayHydrating));
     const sections = input.groups.flatMap((group): MachineCollectionSection[] => {
-        const names = resolveMachineDisplayNameParts(group.machines);
-        const enrolledIds = new Set(group.machines.map(machine => machine.id));
-        const managedByMachineId = new Map((input.managedByServerId?.[group.serverId] ?? [])
-            .flatMap(machine => machine.archivedAt === undefined && machine.enrolledMachineId ? [[machine.enrolledMachineId, machine] as const] : []));
-        const managedMachines = (input.managedByServerId?.[group.serverId] ?? [])
-            .filter(machine => machine.archivedAt !== undefined || !machine.enrolledMachineId || !enrolledIds.has(machine.enrolledMachineId));
+        const inventory = input.managedByServerId?.[group.serverId] ?? [];
+        const sandboxCounts = projectHostMachineSandboxCounts(inventory);
+        const membership = selectMachineCollectionMembership(group.machines, inventory);
+        const { currentEnrolled, enrolledIds, managedByMachineId, standaloneManaged, archivedManaged } = membership;
+        machineCount += membership.count;
+        const names = resolveMachineDisplayNameParts([
+            ...currentEnrolled.map(machine => ({ ...machine,
+                managedName: managedByMachineId.get(machine.id)?.launch?.name })),
+            ...[...standaloneManaged, ...archivedManaged].map(machine => ({ id: machine.id, managedName: machine.launch?.name })),
+        ]);
         // Your machines, then the ones Happier created for you, then each Home member's shared machines (lab `R`);
         // retired created machines close the list.
-        const ownership = buildMachineOwnershipGroups(group.machines).filter(ownershipGroup => managedMachines.length === 0 || ownershipGroup.machines.length > 0);
-        const created = (key: 'managed' | 'managedArchived') => managedMachines.some(machine =>
-            (machine.archivedAt !== undefined) === (key === 'managedArchived')) ? [{ key, custodian: null, machines: [] }] : [];
+        const classified = buildMachineOwnershipGroups(currentEnrolled);
+        // Managed provenance never overrides shared custody. Partition only the ownership owner's own-Machine group.
+        const joinedCreations = classified.flatMap(ownershipGroup => ownershipGroup.key === 'owned'
+            ? ownershipGroup.machines.filter(machine => managedByMachineId.has(machine.id)) : []);
+        const ownership = classified.map(ownershipGroup => ownershipGroup.key === 'owned'
+            ? { ...ownershipGroup, machines: ownershipGroup.machines.filter(machine => !managedByMachineId.has(machine.id)) } : ownershipGroup)
+            .filter(ownershipGroup => standaloneManaged.length === 0 && archivedManaged.length === 0 && joinedCreations.length === 0
+                || ownershipGroup.machines.length > 0);
         const ownershipGroups = [
             ...ownership.filter(ownershipGroup => !ownershipGroup.key.startsWith('shared:')),
-            ...created('managed'),
+            ...(standaloneManaged.length > 0 || joinedCreations.length > 0
+                ? [{ key: 'managed', custodian: null, machines: joinedCreations }] : []),
             ...ownership.filter(ownershipGroup => ownershipGroup.key.startsWith('shared:')),
-            ...created('managedArchived'),
+            ...(archivedManaged.length > 0 ? [{ key: 'managedArchived', custodian: null, machines: [] }] : []),
         ];
-        return ownershipGroups.map((ownershipGroup) => {
+        return ownershipGroups.map((ownershipGroup): MachineCollectionSection => {
             const rows = ownershipGroup.machines
                 .map((machine): MachineCollectionRow => {
                 const host = machine.metadata?.host?.trim() || null;
                 const name = getMachineDisplayName(machine) ?? machine.id;
-                const presence = describeMachinePresenceLine(machine, nowMs, managedByMachineId.get(machine.id), group.accountScope);
+                const managedMachine = managedByMachineId.get(machine.id);
+                const managedPresence = projectMachineManagedPresence(machine, managedMachine);
+                const fleetPresence = resolveMachineFleetPresence(group.accountScope, machine, nowMs);
+                const presence = describeMachineRuntimePresence(machine, nowMs, managedPresence, group.accountScope, fleetPresence.reachability);
+                // A daemon publication must not become part of this presentation row's equality.
+                // Retain only the facts this leaf renders, linked to the existing activity owner.
+                const presenceMachine = {
+                    id: machine.id,
+                    ...readMachineActivity(machine),
+                    revokedAt: machine.revokedAt,
+                    kind: machine.kind,
+                    replacedByMachineId: machine.replacedByMachineId,
+                    replacedAt: machine.replacedAt,
+                    presenceProtocolVersion: machine.presenceProtocolVersion,
+                    managedInputRuntime: machine.managedInputRuntime,
+                    ...('presence' in machine && machine.presence === null ? { presence: null } : {}),
+                };
+                linkMachineActivity(machine, presenceMachine);
                 const titleParts = names.get(machine.id) ?? { name, hint: null };
                 return {
-                    kind: 'machine',
-                    machineId: machine.id,
+                    ...(managedMachine && !managedMachineEnrolledDetailId(managedMachine, true)
+                        ? { kind: 'managed' as const, managedId: managedMachine.id }
+                        : { kind: 'machine' as const, machineId: machine.id }),
                     serverId: group.serverId,
-                    title: titleParts.hint ? `${titleParts.name} · ${titleParts.hint}` : titleParts.name,
+                    presenceSource: { machine: presenceMachine, managedPresence, scope: group.accountScope },
+                    fleetPresence,
+                    ...(presence.showStatus ? { presenceWord: presence.label } : {}),
+                    ...(isMachineDisplayHydrating(machine) ? { hydrating: true as const } : {}),
+                    title: formatMachineDisplayNameParts(titleParts),
                     titleParts,
-                    host: host && host !== name ? host : null,
+                    host: !managedMachine && host && host !== name ? host : null,
                     platformLabel: formatOSPlatform(machine.metadata?.platform),
+                    platform: machine.metadata?.platform ?? null,
                     online: presence.online,
                     status: presence.status,
                     presence: presence.label,
                     reason: describeMachineLockedReason(machine),
+                    enrollmentRecovery: readMachineEnrollmentRecovery(machine.operationProtocolCapabilities) ?? undefined,
                     ownership: describeMachineSharedOwnership(machine),
                     ownerName: machine.isShared ? machine.access?.custodian?.displayName ?? null : null,
+                    ...(machine.installationId ? { sandboxCount: readHostMachineSandboxCount(sandboxCounts,
+                        { machineId: machine.id, installationId: machine.installationId }) } : {}),
                 };
                 })
-                .filter((row) => !query
-                    || row.title.toLocaleLowerCase().includes(query)
-                    || (row.host?.toLocaleLowerCase().includes(query) ?? false))
                 .sort(compareMachineCollectionRows);
             if (ownershipGroup.key === 'managed' || ownershipGroup.key === 'managedArchived') {
-                const managedRows = managedMachines
-                    .filter(machine => (machine.archivedAt !== undefined) === (ownershipGroup.key === 'managedArchived'))
+                const managedRows = (ownershipGroup.key === 'managed' ? standaloneManaged : archivedManaged)
                     .map((machine): MachineCollectionRow => {
                         const awaitingConsent = input.awaitingConsent?.has(managedMachineConsentKey(group.serverId, machine.id)) === true;
-                        const creation = describeManagedCreation(machine);
+                        const creation = describeManagedCreation(machine, {
+                            operation: input.creationOperations?.get(managedMachineConsentKey(group.serverId, machine.id)) ?? null });
+                        const enrolledMachineId = managedMachineEnrolledDetailId(machine, enrolledIds.has(machine.enrolledMachineId ?? ''));
+                        const titleParts = names.get(machine.id)!;
                         return { kind: 'managed', managedId: machine.id,
-                        serverId: group.serverId, title: machine.launch.name, titleParts: { name: machine.launch.name, hint: null }, host: null, platformLabel: '', online: false, status: 'offline',
-                        presence: awaitingConsent ? t('approvals.waitingForYou') : creation.line,
+                        serverId: group.serverId, title: formatMachineDisplayNameParts(titleParts), titleParts, host: null, platformLabel: '', platform: null, online: false, status: 'offline',
+                        // A row's status cell holds the state's one word; its sentence stays on the machine's page (TH D3).
+                        presence: awaitingConsent ? t('approvals.waitingForYou') : creation.word ?? creation.line,
                         ...(!awaitingConsent && creation.word ? { presenceWord: creation.word } : {}), reason: null, ownership: null, ownerName: null,
-                        ...(machine.enrolledMachineId && machine.archivedAt === undefined ? { enrolledMachineId: machine.enrolledMachineId } : {}) };
-                    })
-                    .filter(row => !query || row.title.toLocaleLowerCase().includes(query));
+                        ...(enrolledMachineId ? { enrolledMachineId } : {}) };
+                    });
                 rows.push(...managedRows);
                 rows.sort(compareMachineCollectionRows);
             }
             count += rows.length;
-            if (ownershipGroup.key !== 'managedArchived') machineCount += rows.length;
             const ownershipTitle = ownershipGroup.key.startsWith('shared:')
                 ? describeMachineSharedGroupTitle(ownershipGroup.custodian)
                 : ownershipGroup.key === 'managed' ? t('machines.destinations.created')
@@ -216,36 +353,93 @@ export function buildMachineCollection(input: Readonly<{
             };
         });
     });
-    const presetSections = input.groups.map((group): MachinePresetCollectionSection => {
-        const rows = (input.presetsByServerId?.[group.serverId] ?? [])
-            .filter(preset => !query || preset.name.toLocaleLowerCase().includes(query))
-            .map((preset): MachinePresetCollectionRow => ({ kind: 'preset', presetId: preset.id,
-                serverId: group.serverId, title: preset.name, preset,
-                audience: preset.owner.kind === 'account' ? t('machinePresets.ownerPersonal')
-                    : input.teamNamesByServerId?.[group.serverId]?.[preset.owner.teamId] ?? t('common.loading'),
-                ...(preset.owner.kind === 'team' ? { teamName: input.teamNamesByServerId?.[group.serverId]?.[preset.owner.teamId] } : {}) }))
-            .sort((a, b) => Number(a.preset.archivedAt !== undefined) - Number(b.preset.archivedAt !== undefined)
-                || a.title.localeCompare(b.title) || machinePresetCollectionRowKey(a).localeCompare(machinePresetCollectionRowKey(b)));
+    const presetSections = buildMachinePresetCollectionSections(input);
+    for (const section of presetSections) count += section.rows.length + section.archivedRows.length;
+    return filterMachineCollection({ count, machineCount, firstAnswerPending: hasOnlyHydratingRows(sections, machineCount),
+        sections, presetSections }, input.query);
+}
+
+function hasOnlyHydratingRows(sections: readonly MachineCollectionSection[], machineCount: number): boolean {
+    return machineCount > 0 && sections.some(section => section.rows.length > 0)
+        && sections.every(section => section.rows.every(row => row.hydrating));
+}
+
+/** Search the already ordered rows. Membership and the unfiltered fleet total belong to the input. */
+export function filterMachineCollection(collection: MachineCollection, rawQuery: string | undefined): MachineCollection {
+    const query = normalizeMachineCollectionQuery(rawQuery);
+    if (!query || collection.count === 0) return collection;
+    let count = 0;
+    const sections = collection.sections.map(section => {
+        const rows = section.rows.filter(row => matchesMachineCollectionQuery(query, row.title, row.host));
         count += rows.length;
-        return { key: JSON.stringify([group.serverId, 'presets']), serverId: group.serverId,
-            title: input.groupedByHome ? group.serverName : null, status: group.status, rows };
+        return rows.length === section.rows.length ? section : { ...section, rows };
     });
-    return { count, machineCount, namesPending, sections, presetSections };
+    const presetSections = collection.presetSections.map(section => {
+        const matches = (row: MachinePresetCollectionRow) => matchesMachineCollectionQuery(query, row.title);
+        const rows = section.rows.filter(matches);
+        const archivedRows = section.archivedRows.filter(matches);
+        count += rows.length + archivedRows.length;
+        return rows.length === section.rows.length && archivedRows.length === section.archivedRows.length
+            ? section : { ...section, rows, archivedRows };
+    });
+    return { ...collection, count, presetSections,
+        sections: count > 0 ? sections.filter(section => section.rows.length > 0) : sections,
+        firstAnswerPending: hasOnlyHydratingRows(sections, collection.machineCount) };
+}
+
+/**
+ * Carry the previous collection's row, section and preset identities into `next` wherever a key's content
+ * is unchanged, so a one-Machine change replaces one row object and every other consumer row stays quiet.
+ * Returns `previous` itself when nothing differs.
+ */
+export function reconcileMachineCollection(previous: MachineCollection | null, next: MachineCollection): MachineCollection {
+    if (!previous) return next;
+    const sections = reconcileStableRows(previous.sections, next.sections.map(section => {
+        const before = previous.sections.find(candidate => candidate.key === section.key);
+        if (!before) return section;
+        const beforeByKey = new Map(before.rows.map(row => [machineCollectionRowKey(row), row]));
+        const presentationRows = section.rows.map(row => {
+            const held = beforeByKey.get(machineCollectionRowKey(row));
+            if (!held?.presenceSource || !row.presenceSource) return row;
+            // The leaf reads current activity from its linked owner. Clock-only arrivals
+            // must not replace its presentation row; status and wording still compare normally.
+            const machine = { ...row.presenceSource.machine,
+                active: held.presenceSource.machine.active, activeAt: held.presenceSource.machine.activeAt };
+            linkMachineActivity(row.presenceSource.machine, machine);
+            return { ...row, presenceSource: { ...row.presenceSource, machine } };
+        });
+        const rows = reconcileStableRows(before.rows, presentationRows, machineCollectionRowKey);
+        rows.forEach((row, index) => {
+            const current = section.rows[index]!;
+            if (row !== current && row.presenceSource && current.presenceSource) {
+                linkMachineActivity(current.presenceSource.machine, row.presenceSource.machine);
+            }
+        });
+        return { ...section, rows };
+    }), section => section.key);
+    const presetSections = reconcileStableRows(previous.presetSections, next.presetSections.map(section => {
+        const before = previous.presetSections.find(candidate => candidate.key === section.key);
+        return before ? { ...section, rows: reconcileStableRows(before.rows, section.rows, machinePresetCollectionRowKey),
+            archivedRows: reconcileStableRows(before.archivedRows, section.archivedRows, machinePresetCollectionRowKey) } : section;
+    }), section => section.key);
+    return sections === previous.sections && presetSections === previous.presetSections
+        && previous.count === next.count && previous.machineCount === next.machineCount && previous.firstAnswerPending === next.firstAnswerPending
+        ? previous : { ...next, sections, presetSections };
 }
 
 /**
  * Online machines first, then the ones that are not, each by the name the user sees (lab `R`): a fleet
- * with dozens of retired or sleeping machines still opens on the ones that can work.
+ * with dozens of retired or sleeping machines still opens on the ones that can work. A live Machine whose
+ * presence is still resolving keeps its place among them, so nothing moves when the answer lands.
  */
 function compareMachineCollectionRows(a: MachineCollectionRow, b: MachineCollectionRow): number {
-    return Number(b.online) - Number(a.online)
-        || a.title.localeCompare(b.title)
+    return compareMachineListOrder(a.status !== 'offline', a.title, b.status !== 'offline', b.title)
         || machineCollectionRowKey(a).localeCompare(machineCollectionRowKey(b));
 }
 
 /**
  * A collection row's page, scoped to the Home it belongs to, in `door`. Rows outside Settings pass
- * `'rail'`; recipes are configuration and always open in Settings.
+ * `'rail'`; presets are configuration and always open in Settings.
  */
 export function machineCollectionHref(row: MachineCollectionTarget, door: MachinesDoor = 'settings'): `/settings/machines/${string}` | `/machines/${string}` {
     if (row.kind === 'preset') return machinePresetCollectionHref(row);
@@ -263,6 +457,16 @@ export function machinePresetCollectionHref(row: Readonly<{ serverId: string; pr
 
 export function machinePresetCollectionRowKey(row: Readonly<{ serverId: string; presetId: string }>): string {
     return `preset:${row.serverId}:${row.presetId}`;
+}
+
+/** The collection's search as typed, trimmed and case-folded once: machines, presets and pools all match against it. */
+export function normalizeMachineCollectionQuery(raw: string | null | undefined): string {
+    return raw?.trim().toLocaleLowerCase() ?? '';
+}
+
+/** The collection's one query match (machines, presets, pools): an empty search keeps everything. */
+export function matchesMachineCollectionQuery(query: string, ...texts: ReadonlyArray<string | null | undefined>): boolean {
+    return !query || texts.some(text => text?.toLocaleLowerCase().includes(query) ?? false);
 }
 
 /** A machine pool's detail inside the collection, scoped to the Home it belongs to. */
@@ -287,6 +491,7 @@ export function resolveSelectedMachineCollectionKey(
     const segments = normalized.slice(root.length + 1).split('/').map(decodeSegment);
     const serverId = params.serverId?.trim() ?? '';
     if (segments[0] === 'presets') {
+        if (segments.length === 1) return 'presets';
         if (segments[1] === 'new') return `presetDraft:${serverId}`;
         return segments.length === 2 && segments[1] ? `preset:${serverId}:${segments[1]}` : null;
     }
@@ -299,6 +504,8 @@ export function resolveSelectedMachineCollectionKey(
     if (segments.length !== 1 || !segments[0]) return null;
     if (segments[0] === 'this-computer') return 'thisComputer';
     if (segments[0] === 'defaults') return 'defaults';
+    if (segments[0] === 'updates') return 'updates';
+    if (segments[0] === 'activity') return 'activity';
     if (segments[0] === 'add') return 'machineDraft';
     return `machine:${serverId}:${segments[0]}`;
 }

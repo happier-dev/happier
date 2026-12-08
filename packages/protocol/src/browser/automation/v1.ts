@@ -1,12 +1,35 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { BrowserActiveTargetV1Schema } from '../events/activeTarget.js';
 import { SecretFillScopeV1Schema } from '../../computer/v1.js';
+import {
+  BrowserDialogInputEventV1Schema,
+  BrowserDownloadInputEventV1Schema,
+  BrowserFileChooserInputEventV1Schema,
+  BrowserFileDropInputEventV1Schema,
+  BrowserUploadFileV1Schema,
+} from '../input/v1.js';
 
 import { BrowserSemanticAdapterKindV1Schema } from '../adapters/kinds.js';
 import { BrowserDiagnosticsEvalRequestV1Schema } from '../diagnostics/v1.js';
 import { BrowserAutomationErrorCodeV1Schema } from './errors.js';
 import { BrowserAutomationFidelityV1Schema } from './fidelity.js';
+import {
+  BrowserAutomationActionKindV1Schema,
+  BrowserAutomationMutatingActionKindV1Schema,
+  BrowserAutomationReadOnlyActionKindV1Schema,
+  type BrowserAutomationActionKindV1,
+  type BrowserAutomationMutatingActionKindV1,
+  type BrowserAutomationReadOnlyActionKindV1,
+} from './kinds.js';
+export {
+  BrowserAutomationActionKindV1Schema,
+  BrowserAutomationMutatingActionKindV1Schema,
+  BrowserAutomationReadOnlyActionKindV1Schema,
+  type BrowserAutomationActionKindV1,
+  type BrowserAutomationMutatingActionKindV1,
+  type BrowserAutomationReadOnlyActionKindV1,
+} from './kinds.js';
 import { rejectUnsafeBrowserEgressKeys } from '../diagnostics/egress/keyRejection.js';
 import {
   redactBrowserAutomationActionResultDetails,
@@ -26,10 +49,9 @@ export {
   redactBrowserAutomationTimelineDetails,
 } from './redaction.js';
 
-const IdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(256)));
+const IdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
 const NonNegativeIntSchema = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative()));
-export const BROWSER_AUTOMATION_MAX_ACTION_TIMEOUT_MS = 60_000;
-const PositiveTimeoutMsSchema = lazyZodSchema(() => z.number().check(z.int(), z.positive(), z.maximum(BROWSER_AUTOMATION_MAX_ACTION_TIMEOUT_MS)));
+const PositiveTimeoutMsSchema = lazyZodSchema(() => z.number().check(z.int(), z.positive()));
 
 /** Exact observed browser field; never the generic automation payload/value bag. */
 export const BrowserAutomationSecretFillRequestV1Schema = lazyZodSchema(() => z.extend(SecretFillScopeV1Schema, {
@@ -49,49 +71,6 @@ export const BrowserAutomationSecretFillRequestV1Schema = lazyZodSchema(() => z.
   submit: z.optional(z.strictObject({ controlId: IdSchema, locator: IdSchema, label: IdSchema, consequence: IdSchema })),
 }));
 export type BrowserAutomationSecretFillRequestV1 = z.infer<typeof BrowserAutomationSecretFillRequestV1Schema>;
-
-export const BrowserAutomationReadOnlyActionKindV1Schema = lazyZodSchema(() => z.enum([
-  'getStatus',
-  'snapshot',
-  'semanticSnapshot',
-  'queryElements',
-  'getDiagnosticsSummary',
-  'getActionTimeline',
-  'waitFor',
-]));
-export type BrowserAutomationReadOnlyActionKindV1 = z.infer<
-  typeof BrowserAutomationReadOnlyActionKindV1Schema
->;
-
-export const BrowserAutomationMutatingActionKindV1Schema = lazyZodSchema(() => z.enum([
-  'navigate',
-  'reload',
-  'goBack',
-  'goForward',
-  'click',
-  'tap',
-  'type',
-  'press',
-  'scroll',
-  'hover',
-  'focus',
-  'select',
-  'setValue',
-  'upload',
-  'drag',
-  'evaluate',
-  'startElementPicker',
-  'cancelElementPicker',
-]));
-export type BrowserAutomationMutatingActionKindV1 = z.infer<
-  typeof BrowserAutomationMutatingActionKindV1Schema
->;
-
-export const BrowserAutomationActionKindV1Schema = lazyZodSchema(() => z.enum([
-  ...BrowserAutomationReadOnlyActionKindV1Schema.options,
-  ...BrowserAutomationMutatingActionKindV1Schema.options,
-]));
-export type BrowserAutomationActionKindV1 = z.infer<typeof BrowserAutomationActionKindV1Schema>;
 
 export const BrowserAutomationAdapterCapabilityKindV1Schema = lazyZodSchema(() => z.enum([
   'snapshot',
@@ -144,7 +123,7 @@ export function resolveBrowserAutomationActionRequester(
 }
 
 export const BrowserAutomationRequesterRefV1Schema = lazyZodSchema(() => z.strictObject({
-    kind: z.string().check(z.trim(), z.minLength(1), z.maxLength(64)),
+    kind: z.string().check(z.trim(), z.minLength(1)),
     id: IdSchema,
   }));
 export type BrowserAutomationRequesterRefV1 = z.infer<typeof BrowserAutomationRequesterRefV1Schema>;
@@ -167,6 +146,31 @@ export const BrowserAutomationJavaScriptDialogResponseV1Schema = lazyZodSchema((
   { message: 'Prompt text is only valid when accepting a prompt' })));
 export type BrowserAutomationJavaScriptDialogResponseV1 = z.infer<typeof BrowserAutomationJavaScriptDialogResponseV1Schema>;
 
+// These new payloads share the human-input operands; legacy automation payloads keep their
+// established shapes. Executable operands remain closed at the request admission boundary.
+const interactionPayloadSchemas: Readonly<Partial<Record<BrowserAutomationActionKindV1, z.ZodMiniType>>> = {
+  clipboardRead: z.strictObject({}),
+  clipboardCut: z.strictObject({}),
+  clipboardWrite: z.strictObject({ text: z.string() }),
+  answerDialog: z.omit(BrowserDialogInputEventV1Schema, { kind: true, target: true, sequence: true }),
+  download: z.omit(BrowserDownloadInputEventV1Schema, { kind: true, target: true, sequence: true }),
+  getInteractionState: z.strictObject({}),
+};
+const chooserUploadPayloadSchema = z.omit(BrowserFileChooserInputEventV1Schema, {
+  kind: true, target: true, sequence: true,
+});
+const dropUploadPayloadSchema = z.extend(z.omit(BrowserFileDropInputEventV1Schema, {
+  kind: true, target: true, sequence: true,
+}), {
+  x: z.number().check(z.nonnegative()), y: z.number().check(z.nonnegative()),
+});
+
+export function browserAutomationInteractionPayloadSchema(actionKind: BrowserAutomationActionKindV1, payload: Readonly<Record<string, unknown>>) {
+  return actionKind === 'upload'
+    ? 'chooserId' in payload ? chooserUploadPayloadSchema : 'x' in payload ? dropUploadPayloadSchema : undefined
+    : interactionPayloadSchemas[actionKind];
+}
+
 export const BrowserAutomationActionRequestV1Schema = lazyZodSchema(() => z.strictObject({
     v: z.literal(1),
     automationRequestId: IdSchema,
@@ -178,8 +182,20 @@ export const BrowserAutomationActionRequestV1Schema = lazyZodSchema(() => z.stri
     actionKind: BrowserAutomationActionKindV1Schema,
     payload: z._default(z.optional(z.record(z.string(), z.unknown())), {}),
     dialogResponse: z.optional(BrowserAutomationJavaScriptDialogResponseV1Schema),
-    timeoutMs: PositiveTimeoutMsSchema,
+    timeoutMs: z.optional(PositiveTimeoutMsSchema),
   }).check(z.superRefine((request, context) => {
+    if (request.timeoutMs === undefined && request.requestedBy !== 'user') {
+      context.addIssue({ code: 'custom', path: ['timeoutMs'], message: 'Automation requires a caller deadline.' });
+    }
+    const payloadSchema = browserAutomationInteractionPayloadSchema(request.actionKind, request.payload);
+    if (payloadSchema) {
+      const parsed = payloadSchema.safeParse(request.payload);
+      if (!parsed.success) {
+        for (const issue of parsed.error.issues) {
+          context.addIssue({ code: 'custom', path: ['payload', ...issue.path], message: issue.message });
+        }
+      }
+    }
     if (request.dialogResponse && !isBrowserAutomationMutatingActionKind(request.actionKind)) {
       context.addIssue({ code: 'custom', path: ['dialogResponse'], message: 'Dialog responses require a mutating Browser Action' });
     }
@@ -249,6 +265,20 @@ export type BrowserAutomationJavaScriptDialogSummaryV1 = z.infer<
   typeof BrowserAutomationJavaScriptDialogSummaryV1Schema
 >;
 
+/** Explicitly approved content reads; never copied into timeline/diagnostic summaries. */
+export const BrowserInteractionResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('clipboard'), text: z.string() }),
+  z.strictObject({
+    kind: z.literal('download'),
+    downloadId: BrowserDownloadInputEventV1Schema.shape.downloadId,
+    name: z.string(),
+    offset: BrowserDownloadInputEventV1Schema.shape.offset,
+    dataBase64: BrowserUploadFileV1Schema.shape.dataBase64,
+    eof: z.boolean(),
+  }),
+]));
+export type BrowserInteractionResultV1 = z.infer<typeof BrowserInteractionResultV1Schema>;
+
 export const BrowserAutomationActionResultV1Schema = lazyZodSchema(() => z.strictObject({
     v: z.literal(1),
     automationRequestId: IdSchema,
@@ -264,6 +294,7 @@ export const BrowserAutomationActionResultV1Schema = lazyZodSchema(() => z.stric
     errorCode: z.optional(BrowserAutomationErrorCodeV1Schema),
     diagnostics: z._default(z.optional(TimelineDetailsSchema), {}),
     resultSummary: z._default(z.optional(TimelineDetailsSchema), {}),
+    interactionResult: z.optional(BrowserInteractionResultV1Schema),
   }));
 export type BrowserAutomationActionResultV1 = z.infer<typeof BrowserAutomationActionResultV1Schema>;
 
@@ -341,10 +372,11 @@ export const BrowserAutomationTimelineV1Schema = lazyZodSchema(() => z.strictObj
     v: z.literal(1),
     browserSessionId: IdSchema,
     viewId: IdSchema,
-    maxEntries: z._default(z.optional(z.number().check(z.int(), z.positive(), z.maximum(500))), 500),
-    entries: z.array(BrowserAutomationTimelineEntryV1Schema).check(z.maxLength(500)),
+    // When present, retention is reported by the producer, not chosen on the wire.
+    maxEntries: z.optional(z.number().check(z.int(), z.positive())),
+    entries: z.array(BrowserAutomationTimelineEntryV1Schema),
   }).check(z.superRefine((timeline, context) => {
-    if (timeline.entries.length > timeline.maxEntries) {
+    if (timeline.maxEntries !== undefined && timeline.entries.length > timeline.maxEntries) {
       context.addIssue({
         code: "custom",
         path: ['entries'],
@@ -459,9 +491,9 @@ export const BrowserInjectedRuntimeCommandMessageV1Schema = lazyZodSchema(() => 
     navigationGeneration: NonNegativeIntSchema,
     frameId: z.optional(IdSchema),
     commandId: IdSchema,
-    capabilityVersion: z.string().check(z.trim(), z.minLength(1), z.maxLength(64)),
+    capabilityVersion: z.string().check(z.trim(), z.minLength(1)),
     module: BrowserInjectedRuntimeModuleV1Schema,
-    commandName: z.string().check(z.trim(), z.minLength(1), z.maxLength(128)),
+    commandName: z.string().check(z.trim(), z.minLength(1)),
     payload: z._default(z.optional(z.record(z.string(), z.unknown())), {}),
   }));
 export type BrowserInjectedRuntimeCommandMessageV1 = z.infer<
@@ -481,7 +513,7 @@ export const BrowserInjectedRuntimeResultMessageV1Schema = lazyZodSchema(() => z
     navigationGeneration: NonNegativeIntSchema,
     frameId: z.optional(IdSchema),
     commandId: IdSchema,
-    capabilityVersion: z.string().check(z.trim(), z.minLength(1), z.maxLength(64)),
+    capabilityVersion: z.string().check(z.trim(), z.minLength(1)),
     module: BrowserInjectedRuntimeModuleV1Schema,
     ok: z.boolean(),
     fidelity: z.literal('injectedPage'),

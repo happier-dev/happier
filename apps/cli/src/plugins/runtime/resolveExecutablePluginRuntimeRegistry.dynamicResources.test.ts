@@ -1,15 +1,24 @@
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import axios from 'axios';
+import fastify from 'fastify';
+import nacl from 'tweetnacl';
 
 import { describe, expect, it, vi } from 'vitest';
 import { transform } from 'esbuild';
 import { ConversationProvidersContributionProtocolV1 } from '@happier-dev/channels-protocol/v1';
 import { buildQualifiedPluginContributionKey, PluginCollectionMutationRequestV1Schema } from '@happier-dev/protocol';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1 } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { UsageCoachFindingSchema } from '@happier-dev/protocol/usage/coach/coachFinding';
 import { DaemonPluginUiResourceReadResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { RpcHandler, RpcHandlerRegistrar } from '@/api/rpc/types';
+import { prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { registerDaemonContributionRegistryProjectionHandler } from '@/rpc/handlers/daemonContributionRegistryProjection';
 
 import {
@@ -18,17 +27,20 @@ import {
 } from '../../../../../packages/plugin-sdk/examples/public-authoring/usageCoach';
 
 import * as persistence from '@/persistence';
+import { absentAccountPluginAvailabilityHttpResponse } from '@/testkit/http/accountPluginAvailability';
+import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { loadInstalledPlugins } from '@/plugins/discovery/load/installed';
 import {
     createResolvedContributionRegistry,
     resolveMergedContributionRegistry,
 } from '@/plugins/projection/registry/createResolvedContributionRegistry';
-import { projectLoadedPluginContributes } from '@/plugins/projection/registry/resolvePluginContributions';
+import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
 import { seedCurrentLocalPathPluginFixture } from '@/plugins/store/registry/currentState.testkit';
 import { readCurrentCommittedPluginGenerations } from '@/plugins/store/registry/generationStore';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
 
-import { resolveExecutablePluginRuntimeRegistry as resolveExecutablePluginRuntimeRegistryProduction } from './resolveExecutablePluginRuntimeRegistry';
+import { resolveExecutablePluginRuntimeRegistry as resolveExecutablePluginRuntimeRegistryProduction, type ResolvedExecutablePluginRuntimeRegistry } from './resolveExecutablePluginRuntimeRegistry';
 import type { AccountPluginDataStorageHostDependencies } from './context/accountPluginDataStorage';
 import { createPluginReloadController } from './reload/controller';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from './reload/runtimeLease';
@@ -36,10 +48,14 @@ import { createCommittedInputTypeDeps } from './invocation/actions/createCommitt
 import { executeContributedAction } from './invocation/actions/executeContributedAction';
 import type { ResolveSessionResourceAccess } from './invocation/services/resources';
 
+// Load the real fixture before registering the filesystem mock: its policy module also imports fs.
+const { createBundledPluginPublicationFsFixture } = await vi.hoisted(
+    () => import('@/plugins/projection/registry/builtIn/locators.testkit'),
+);
+
 // Only replace the packaged-publication filesystem read; all catalog and runtime owners remain real.
 vi.mock('node:fs', async (importOriginal) => {
     const actual = await importOriginal<typeof import('node:fs')>();
-    const { createBundledPluginPublicationFsFixture } = await import('@/plugins/projection/registry/builtIn/locators.testkit');
     return createBundledPluginPublicationFsFixture(actual);
 });
 
@@ -60,7 +76,21 @@ const PEER_RESOURCE_ID = 'peer-status';
 const BUNDLED_CHANNELS_PLUGIN_ID = 'happier.channels';
 const CHANNELS_PLUGIN_ID = BUNDLED_CHANNELS_PLUGIN_ID;
 const CHANNELS_PROVIDER_FIXTURE_ID = 'acme.channel.resource-test';
-const FIXTURE_HAPPIER_ENGINE = '^0.2.10';
+const FIXTURE_HAPPIER_ENGINE = '^0.3.0';
+const REQUESTER_COLLECTION = {
+    id: 'mounted-connections',
+    schemaVersion: 1,
+    schema: {
+        type: 'object',
+        properties: { id: { type: 'string', maxLength: 256 }, title: { type: 'string', maxLength: 256 } },
+        required: ['id', 'title'],
+        additionalProperties: false,
+    },
+    rowIdField: 'id',
+    serverReadable: ['id', 'title'],
+    indexes: [],
+};
+const REQUESTER_SECRET_REF = formatSharedSavedSecretRefV1('dynamic-resource-fixture');
 const CHANNELS_PROVIDER_OPERATIONS = ConversationProvidersContributionProtocolV1.operations;
 
 function resolveExecutablePluginRuntimeRegistry(
@@ -91,7 +121,12 @@ function requirePluginOccurrenceId(
 type DynamicResourceFixtureControl = {
     value: string;
     inputTypeActionInvocations?: number;
+    dynamicReads?: number;
+    readQuery?: (query: unknown) => string;
     observedAccountStorage?: boolean;
+    factoryCreations?: number;
+    producerDisposals?: number;
+    producerSignal?: AbortSignal;
     invalidate?: () => void;
     publish(next: string): void;
 };
@@ -110,6 +145,9 @@ async function seedFixture(options: Readonly<{
     admissionFailure?: string;
     activationFailure?: boolean;
     dormantAction?: boolean;
+    contextProducer?: boolean;
+    requesterCustody?: boolean;
+    requesterCollection?: boolean;
 }> = {}): Promise<Readonly<{ happyHomeDir: string; pluginRoot: string }>> {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-live-resources-home-'));
     const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-live-resources-plugin-'));
@@ -121,7 +159,7 @@ async function seedFixture(options: Readonly<{
         id: PLUGIN_ID,
         version: '1.0.0',
         displayName: 'Live resources fixture',
-        engines: { happier: '^0.2.0' },
+        engines: { happier: '^0.3.0' },
         runtime: { apiVersion: 1 },
         entrypoints: { daemon: './daemon.mjs' },
         ...(options.dormantAction ? {} : { activation: { events: [{ kind: 'startup' }] } }),
@@ -137,6 +175,7 @@ async function seedFixture(options: Readonly<{
             }
             : { required: [], optional: [] },
         contributes: {
+            ...(options.requesterCollection ? { accountCollections: [REQUESTER_COLLECTION] } : {}),
             ...(options.dormantAction ? { actions: [{
                 id: 'inspect', title: 'Inspect', scopes: ['global'], surfaces: ['cli'],
                 execution: { target: 'daemon' }, placementBindings: ['commandPalette'], dangerLevel: 'safe',
@@ -162,7 +201,7 @@ async function seedFixture(options: Readonly<{
                     source: 'dynamic',
                     kind: 'config',
                     contentType: 'application/json',
-                    ...(options.sessionScoped ? { scope: 'session' } : {}),
+                    ...(options.contextProducer ? { scope: 'surface' } : options.sessionScoped ? { scope: 'session' } : {}),
                     ...(options.accountStorage ? { hostAccess: ['account-storage'] } : {}),
                 },
             ],
@@ -175,7 +214,7 @@ async function seedFixture(options: Readonly<{
             loader: 'ts',
             format: 'esm',
         })).code
-        : `${options.admissionFailure ? "import { PluginError } from '@happier-dev/plugin-sdk';" : ''}
+        : `${options.admissionFailure || options.contextProducer ? "import { PluginError } from '@happier-dev/plugin-sdk';" : ''}
         export function activate(api) {
         ${options.activationFailure ? "throw new Error('Resource fixture activation refused');" : ''}
         const usesAccountStorage = ${options.accountStorage === true ? 'true' : 'false'};
@@ -202,7 +241,10 @@ async function seedFixture(options: Readonly<{
         if (registersDynamicResource) {
             api.resources.registerDynamicResource('live-status', {
                 read: async (options) => {
+                    control.dynamicReads = (control.dynamicReads ?? 0) + 1;
+                    ${options.contextProducer ? "throw new PluginError({ code: 'fixture_context_producer_required' });" : ''}
                     ${options.admissionFailure ? `throw new PluginError({ code: ${JSON.stringify(options.admissionFailure)} });` : ''}
+                    if (control.readQuery && options.query) return control.readQuery(options.query);
                     return sessionScoped
                     ? JSON.stringify({
                         sessionId: options.context.kind === 'session' ? options.context.sessionId : null,
@@ -217,6 +259,7 @@ async function seedFixture(options: Readonly<{
                         : control.value;
                 },
                 observe: (invalidate, options) => {
+                    ${options.contextProducer ? "throw new PluginError({ code: 'fixture_context_producer_required' });" : ''}
                     control.invalidate = invalidate;
                     control.observedAccountStorage = usesAccountStorage
                         ? options.accountStorage !== undefined
@@ -224,6 +267,27 @@ async function seedFixture(options: Readonly<{
                     listeners.add(invalidate);
                     return { dispose: () => { listeners.delete(invalidate); } };
                 },
+                ${options.contextProducer ? `createProducer(options) {
+                    control.factoryCreations = (control.factoryCreations ?? 0) + 1;
+                    control.producerSignal = options.signal;
+                    ${options.requesterCustody ? `if (!options.requesterAccount || !options.secrets) {
+                        throw new PluginError({ code: 'plugin_resource_demand_unavailable' });
+                    }` : ''}
+                    return {
+                        ${options.requesterCollection ? `async read() {
+                            const connection = await options.accountStorage?.collection(${JSON.stringify(REQUESTER_COLLECTION)})
+                                .sharing.get({ ownerAccountId: 'connection-owner', rowId: 'connection-1' });
+                            return JSON.stringify({ accountId: options.requesterAccount.accountId,
+                                connection: connection?.value.title ?? null });
+                        },` : options.requesterCustody ? `async read() {
+                            const value = await options.secrets.readSavedSecret(${JSON.stringify(REQUESTER_SECRET_REF)});
+                            return JSON.stringify({ accountId: options.requesterAccount.accountId,
+                                usesRequesterMaterial: value === 'requester-fixture-material' });
+                        },` : 'read: () => control.value,'}
+                        observe(invalidate) { listeners.add(invalidate); return { dispose() { listeners.delete(invalidate); } }; },
+                        dispose() { control.producerDisposals = (control.producerDisposals ?? 0) + 1; },
+                    };
+                },` : ''}
             });
         }
     }`;
@@ -248,7 +312,7 @@ async function seedScopedDynamicResourcePeerFixture(
         id: PEER_PLUGIN_ID,
         version: '1.0.0',
         displayName: 'Scoped dynamic Resource peer',
-        engines: { happier: '^0.2.0' },
+        engines: { happier: '^0.3.0' },
         runtime: { apiVersion: 1 },
         entrypoints: { daemon: './daemon.mjs' },
         activation: { events: [{ kind: 'startup' }] },
@@ -306,10 +370,211 @@ function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
 }
 
 describe('executable plugin dynamic resource observation (EU-4b)', () => {
+    it('serves first-party locale bytes over the daemon RPC without an installed-store generation', async () => {
+        const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-bundled-locale-home-'));
+        let runtime: ResolvedExecutablePluginRuntimeRegistry | null = null;
+        try {
+            const locales = [
+                { pluginId: 'happier.triage', packageName: 'triage', locale: 'en' },
+                { pluginId: 'happier.triage', packageName: 'triage', locale: 'de' },
+                { pluginId: 'happier.triage', packageName: 'triage', locale: 'ja' },
+                { pluginId: 'happier.scm.forge.github', packageName: 'scm-github', locale: 'en' },
+            ];
+            runtime = await resolveExecutablePluginRuntimeRegistry({ happyHomeDir, pluginIds: [...new Set(locales.map(({ pluginId }) => pluginId))] });
+            const handlers = new Map<string, RpcHandler>();
+            registerDaemonContributionRegistryProjectionHandler({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, {
+                resolveRuntimeRegistry: async () => runtime!,
+            });
+            for (const { pluginId, packageName, locale } of locales) {
+                const localId = `i18n-${locale}`;
+                const bytes = await readFile(new URL(`../../../../../packages/plugins/${packageName}/assets/i18n/${locale}.json`, import.meta.url));
+                const response = DaemonPluginUiResourceReadResponseSchema.parse(await handlers.get(RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ)!({
+                    machineId: 'machine-resource-test',
+                    expectedCallerOccurrenceId: requirePluginOccurrenceId(runtime, pluginId),
+                    callerPluginId: pluginId, resource: { pluginId, localId },
+                }));
+                if (!response.ok) throw new Error(`${pluginId}/${localId}: ${response.code}`);
+                expect(response).toMatchObject({ resource: { pluginId, localId }, contentType: 'application/json' });
+                expect(Buffer.from(response.bytesBase64, 'base64')).toEqual(bytes);
+            }
+        } finally {
+            await runtime?.dispose();
+            await rm(happyHomeDir, { recursive: true, force: true });
+        }
+    }, 60_000);
+
+    it.each([
+        { service: 'Saved Secrets', requesterCollection: false },
+        { service: 'Collection access', requesterCollection: true },
+    ])('retains the admitted requester and $service until its declared Resource watch closes', async ({ requesterCollection }) => {
+        const { happyHomeDir, pluginRoot } = await seedFixture({
+            contextProducer: true, requesterCustody: true, accountStorage: requesterCollection, requesterCollection,
+        });
+        const channel = await createRequesterCurrentnessSocketHarness();
+        const ingress = new AbortController();
+        const accountId = 'resource-requester';
+        const collectionRequests: Array<{ url: string; asRequester: boolean }> = [];
+        const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+        const currentness = { mode: 'plain', version: 1, settingsVersion: 1,
+            signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 };
+        const resource = { resourceId: 'dynamic-resource-fixture', encryptionMode: 'plain', recipientEnvelope: null,
+            storedContent: { t: 'plain', v: { v: 1, name: 'Fixture', kind: 'apiKey', value: 'requester-fixture-material' } },
+            entry: { ref: REQUESTER_SECRET_REF, source: 'shared_resource', relationship: 'owner', ownerAccountId: accountId,
+                name: 'Fixture', kind: 'apiKey', revision: 1, materialStatus: 'ready',
+                capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } };
+        // Stub Home HTTP only. The requester projection, installed Resource factory and saved-secret reader are real.
+        const reads = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+            switch (new URL(String(url)).pathname) {
+                case '/v1/account/profile': return { status: 200, data: { id: accountId } };
+                case '/v2/account/settings': return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
+                case '/v1/account/encryption/currentness': return { status: 200, data: currentness };
+                case '/v1/account/encryption': return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+                case '/v2/changes': return { status: 200, data: { changes: [], nextCursor: 0 } };
+                case '/v1/account/saved-secrets/resources/materials':
+                    expect(config?.headers?.Authorization === `Bearer ${token}`).toBe(true);
+                    return { status: 200, data: { resources: [resource] } };
+                default: throw new Error(`Unexpected Home read: ${new URL(String(url)).pathname}`);
+            }
+        });
+        const verify = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { ok: true } });
+        let runtime: ResolvedExecutablePluginRuntimeRegistry | undefined;
+        let prepared: Awaited<ReturnType<typeof prepareRequesterAccountActionContext>> = null;
+        try {
+            prepared = await prepareRequesterAccountActionContext({
+                authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-root', binding: {
+                    accountId, custodianAccountId: accountId, authentication: { kind: 'account', tokenEpoch: 1 },
+                    accountEncryptionMode: 'plain', serverIdentityId: 'fixture-home', machineId: 'fixture-machine',
+                    installationId: 'fixture-installation', actionId: 'projects.context.update', requestId: 'fixture-request',
+                    requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'fixture-machine' },
+                } }),
+                purpose: { kind: 'external_action' }, machineId: 'fixture-machine', installationId: 'fixture-installation',
+                installationPrivateKey: nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31)).secretKey,
+                serverId: 'fixture-profile', serverIdentityId: 'fixture-home', serverHttpBaseUrl: 'https://resource-home.test',
+                ownCredentials: { token, encryption: null, credentialProvenance: 'stored_session' },
+                isCurrent: async () => !ingress.signal.aborted, isRetainedCustodyCurrent: async () => true, signal: ingress.signal,
+                createExecutor: () => ({ execute: async () => ({ ok: false, errorCode: 'unused', error: 'unused' }) }),
+            });
+            const requester = readRequesterAccountActionContext(prepared?.authorization);
+            if (!prepared || !requester) throw new Error('Missing admitted requester');
+            runtime = await resolveExecutablePluginRuntimeRegistry({
+                happyHomeDir,
+                contributes: await resolveScopedDynamicResourceFixtureContributes(happyHomeDir),
+                ...(requesterCollection ? { accountStorageDependencies: {
+                    readCredentials: async () => ({ token: 'daemon-installed-account', encryption: null }),
+                    resolveAccountScopeKey: () => 'daemon-installed-account',
+                    resolveBaseUrl: () => 'https://installed-home.test',
+                    http: {
+                        async get() { throw new Error('Expected the sharing endpoint'); },
+                        async post(url, _body, config) {
+                            const authorization = (config.headers as Record<string, string>).Authorization;
+                            collectionRequests.push({ url, asRequester: authorization === `Bearer ${token}` });
+                            return { status: 200, data: {
+                                ownerAccountId: 'connection-owner', pluginId: PLUGIN_ID,
+                                collectionId: REQUESTER_COLLECTION.id, rowId: 'connection-1',
+                                access: 'view', encryptionMode: 'plain', encryptedDataKey: null,
+                                row: { rowId: 'connection-1', revision: 1, content: { t: 'plain', v: {} },
+                                    projection: { id: 'connection-1', title: 'Shared connection' } },
+                            } };
+                        },
+                    },
+                } } : {}),
+            });
+            const request = { expectedCallerOccurrenceId: requirePluginOccurrenceId(runtime, PLUGIN_ID),
+                callerPluginId: PLUGIN_ID, resourceId: 'live-status', requesterAccountId: accountId,
+                context: { kind: 'surface' as const, mountInstanceKey: 'requester-custody', launchInput: null } };
+            const requesterContext = { approvalContext: { surface: 'ui' as const, signal: ingress.signal,
+                externalActionExecutionAuthorization: prepared.authorization } };
+            const admissions = verify.mock.calls.length;
+            expect(admissions).toBeGreaterThan(0);
+            await runtime.openUiResourceWatch!({ ...request, subscriptionId: 'original', requesterContext });
+            await expect(runtime.openUiResourceWatch!({ ...request, subscriptionId: 'foreign',
+                requesterAccountId: 'another-account', requesterContext }))
+                .rejects.toMatchObject({ code: 'plugin_resource_demand_unavailable' });
+            await expect(runtime.openUiResourceWatch!({ ...request, subscriptionId: 'foreign',
+                requesterAccountId: 'another-account', requesterContext,
+                context: { ...request.context, mountInstanceKey: 'foreign-custody' },
+            })).rejects.toMatchObject({ code: 'plugin_resource_demand_unavailable' });
+            ingress.abort();
+            await prepared.dispose();
+            expect(control().producerSignal?.aborted).toBe(false);
+            // Read through the live producer after ingress cleanup, including its private SDK service.
+            const value = await runtime.readUiResource!(request);
+            expect(JSON.parse(new TextDecoder().decode(value.bytes))).toEqual({
+                accountId,
+                ...(requesterCollection ? { connection: 'Shared connection' } : { usesRequesterMaterial: true }),
+            });
+            if (requesterCollection) {
+                expect(collectionRequests.length).toBeGreaterThan(0);
+                for (const request of collectionRequests) {
+                    expect(request).toEqual({
+                        url: 'https://resource-home.test' + PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1.get,
+                        asRequester: true,
+                    });
+                }
+            }
+            expect(verify.mock.calls).toHaveLength(admissions);
+            expect(control().factoryCreations).toBe(1);
+            expect(runtime.closeUiResourceWatch!({ callerPluginId: PLUGIN_ID, requesterAccountId: accountId,
+                subscriptionId: 'original' })).toBe(true);
+            expect(control().producerSignal?.aborted).toBe(true);
+            await vi.waitFor(async () => {
+                const release = (() => {
+                    try { return requester.retain(); }
+                    catch (error) {
+                        expect(error).toMatchObject({ errorCode: 'requester_account_context_unavailable' });
+                        return null;
+                    }
+                })();
+                if (release) await release();
+                expect(release).toBeNull();
+            });
+        } finally {
+            ingress.abort();
+            await runtime?.dispose();
+            await prepared?.dispose();
+            await channel.close();
+            reads.mockRestore();
+            verify.mockRestore();
+            delete globalThis.__HAPPIER_LIVE_RESOURCE_FIXTURE__;
+            await rm(happyHomeDir, { recursive: true, force: true });
+            await rm(pluginRoot, { recursive: true, force: true });
+        }
+    }, 60_000);
+
+    it.each([false, true])('preserves a cold registered context factory through the daemon Resource consumer (watch first: %s)', async watchFirst => {
+        const { happyHomeDir, pluginRoot } = await seedFixture({ dormantAction: true, contextProducer: true });
+        let runtime: ResolvedExecutablePluginRuntimeRegistry | null = null;
+        try {
+            runtime = await resolveExecutablePluginRuntimeRegistry({ happyHomeDir,
+                contributes: await resolveScopedDynamicResourceFixtureContributes(happyHomeDir) });
+            expect(runtime.activatedPluginIds.has(PLUGIN_ID)).toBe(false);
+            expect(globalThis.__HAPPIER_LIVE_RESOURCE_FIXTURE__).toBeUndefined();
+            const request = { expectedCallerOccurrenceId: requirePluginOccurrenceId(runtime, PLUGIN_ID),
+                callerPluginId: PLUGIN_ID, resourceId: 'live-status',
+                context: { kind: 'surface' as const, mountInstanceKey: 'factory-consumer', launchInput: null } };
+            if (watchFirst) await runtime.openUiResourceWatch?.({ ...request, subscriptionId: 'factory-watch' });
+            const value = await runtime.readUiResource?.(request);
+            expect(new TextDecoder().decode(value?.bytes)).toBe(JSON.stringify({ revision: 0 }));
+            expect(control().factoryCreations).toBe(1);
+            if (watchFirst) {
+                expect(control().producerSignal?.aborted).toBe(false);
+                expect(control().producerDisposals ?? 0).toBe(0);
+                expect(runtime.closeUiResourceWatch?.({ callerPluginId: PLUGIN_ID, subscriptionId: 'factory-watch' })).toBe(true);
+            }
+            expect(control().producerSignal?.aborted).toBe(true);
+            await vi.waitFor(() => expect(control().producerDisposals).toBe(1));
+        } finally {
+            await runtime?.dispose();
+            delete globalThis.__HAPPIER_LIVE_RESOURCE_FIXTURE__;
+            await rm(happyHomeDir, { recursive: true, force: true });
+            await rm(pluginRoot, { recursive: true, force: true });
+        }
+    }, 60_000);
+
     it.each([false, true])('describes and reads a dormant external dynamic Resource from its first demanded Action (scoped replacement: %s)', async (scopedReplacement) => {
         const { happyHomeDir, pluginRoot } = await seedFixture({ dormantAction: true });
-        let runtime: Awaited<ReturnType<typeof resolveExecutablePluginRuntimeRegistry>> | null = null;
-        let firstRuntime: Awaited<ReturnType<typeof resolveExecutablePluginRuntimeRegistry>> | null = null;
+        let runtime: ResolvedExecutablePluginRuntimeRegistry | null = null;
+        let firstRuntime: ResolvedExecutablePluginRuntimeRegistry | null = null;
         let peer: Awaited<ReturnType<typeof seedScopedDynamicResourcePeerFixture>> | null = null;
         try {
             if (scopedReplacement) peer = await seedScopedDynamicResourcePeerFixture(happyHomeDir);
@@ -359,7 +624,7 @@ describe('executable plugin dynamic resource observation (EU-4b)', () => {
 
     it('preserves a refused Resource producer reason through public registration and the daemon RPC', async () => {
         const { happyHomeDir, pluginRoot } = await seedFixture({ admissionFailure: 'plugin_collection_contract_conflict' });
-        let runtime: Awaited<ReturnType<typeof resolveExecutablePluginRuntimeRegistry>> | null = null;
+        let runtime: ResolvedExecutablePluginRuntimeRegistry | null = null;
         try {
             runtime = await resolveExecutablePluginRuntimeRegistry({
                 happyHomeDir, contributes: await resolveScopedDynamicResourceFixtureContributes(happyHomeDir),
@@ -385,7 +650,7 @@ describe('executable plugin dynamic resource observation (EU-4b)', () => {
     }, 60_000);
     it('admits a public-author Coach finding Resource and Action and retires their occurrence', async () => {
         const { happyHomeDir, pluginRoot } = await seedFixture({ usageCoach: true });
-        let runtime: Awaited<ReturnType<typeof resolveExecutablePluginRuntimeRegistry>> | null = null;
+        let runtime: ResolvedExecutablePluginRuntimeRegistry | null = null;
         try {
             runtime = await resolveExecutablePluginRuntimeRegistry({
                 happyHomeDir,
@@ -446,6 +711,30 @@ describe('executable plugin dynamic resource observation (EU-4b)', () => {
                 expect(control().inputTypeActionInvocations).toBe(1);
             } finally { await runtime.release(); }
             await expect(deps.readInputTypeResource!({ type, resource, context })).resolves.toEqual(choices);
+            const pages: unknown[] = [];
+            control().readQuery = query => {
+                pages.push(query);
+                const cursor = query && typeof query === 'object' && 'cursor' in query ? query.cursor : undefined;
+                return JSON.stringify(cursor === 'repositories-next'
+                    ? { options: [{ value: { repositoryId: 'repository-two' }, label: 'Two' }] }
+                    : { options: choices, nextCursor: 'repositories-next' });
+            };
+            const pagedRuntime = await controller.acquireRuntimeRegistry();
+            try {
+                await expect(pagedRuntime.registry.targetActionInvocations!.invoke({ pluginId: PLUGIN_ID,
+                    localId: 'choose-repository', surface: 'cli', input: { repository: { repositoryId: 'repository-two' } } }))
+                    .resolves.toMatchObject({ status: 'executed', value: { accepted: true } });
+                expect(pages).toMatchObject([{ fieldPath: 'repository', draftInput: { repository: { repositoryId: 'repository-two' } } },
+                    { fieldPath: 'repository', cursor: 'repositories-next' }]);
+            } finally { await pagedRuntime.release(); delete control().readQuery; }
+
+            control().readQuery = () => { throw new PluginError({ code: 'deployment_access_denied', details: { phase: 'link' } }); };
+            try {
+                await expect(deps.readInputTypeResource!({ type, resource, context,
+                    query: { fieldPath: 'repository', draftInput: { account: 'denied' } } }))
+                    .resolves.toMatchObject({ ok: false, errorCode: 'deployment_access_denied', details: { phase: 'link' } });
+            } finally { delete control().readQuery; }
+
             await expect(deps.readInputTypeResource!({ type, resource: { pluginId: PLUGIN_ID, localId: 'style-guide' },
                 context })).resolves.toMatchObject({ ok: false, errorCode: 'input_type_options_unavailable' });
             control().publish('not JSON');
@@ -460,7 +749,7 @@ describe('executable plugin dynamic resource observation (EU-4b)', () => {
     }, 60_000);
     it('keeps the bundled Channels dynamic Resource declaration cold when external install activation is scoped', async () => {
         const { happyHomeDir, pluginRoot } = await seedFixture();
-        let runtime: Awaited<ReturnType<typeof resolveExecutablePluginRuntimeRegistry>> | null = null;
+        let runtime: ResolvedExecutablePluginRuntimeRegistry | null = null;
 
         try {
             const fullContributes = await resolveMergedContributionRegistry({ happyHomeDir });
@@ -553,7 +842,7 @@ describe('executable plugin dynamic resource observation (EU-4b)', () => {
     it('keeps unrelated dynamic Resource producers cold for a scoped external install', async () => {
         const { happyHomeDir, pluginRoot } = await seedFixture();
         let peer: Awaited<ReturnType<typeof seedScopedDynamicResourcePeerFixture>> | null = null;
-        let runtime: Awaited<ReturnType<typeof resolveExecutablePluginRuntimeRegistry>> | null = null;
+        let runtime: ResolvedExecutablePluginRuntimeRegistry | null = null;
 
         try {
             peer = await seedScopedDynamicResourcePeerFixture(happyHomeDir);
@@ -596,7 +885,7 @@ describe('executable plugin dynamic resource observation (EU-4b)', () => {
 
     it.each([false, true])('isolates a missing dynamic producer at its plugin boundary while a healthy peer keeps serving (activation throws: %s)', async (activationFailure) => {
         const { happyHomeDir, pluginRoot } = await seedFixture({ registerDynamicProducer: false, activationFailure });
-        let runtime: Awaited<ReturnType<typeof resolveExecutablePluginRuntimeRegistry>> | null = null;
+        let runtime: ResolvedExecutablePluginRuntimeRegistry | null = null;
         let controller: ReturnType<typeof createPluginReloadController> | null = null;
         let lease: Awaited<ReturnType<ReturnType<typeof createPluginReloadController>['acquireRuntimeRegistry']>> | null = null;
         let peer: Awaited<ReturnType<typeof seedScopedDynamicResourcePeerFixture>> | null = null;
@@ -664,8 +953,8 @@ describe('executable plugin dynamic resource observation (EU-4b)', () => {
     it('reuses a retained dynamic Resource producer for a scoped external replacement', async () => {
         const { happyHomeDir, pluginRoot } = await seedFixture();
         let peer: Awaited<ReturnType<typeof seedScopedDynamicResourcePeerFixture>> | null = null;
-        let firstRuntime: Awaited<ReturnType<typeof resolveExecutablePluginRuntimeRegistry>> | null = null;
-        let secondRuntime: Awaited<ReturnType<typeof resolveExecutablePluginRuntimeRegistry>> | null = null;
+        let firstRuntime: ResolvedExecutablePluginRuntimeRegistry | null = null;
+        let secondRuntime: ResolvedExecutablePluginRuntimeRegistry | null = null;
 
         try {
             peer = await seedScopedDynamicResourcePeerFixture(happyHomeDir);
@@ -719,7 +1008,7 @@ describe('executable plugin dynamic resource observation (EU-4b)', () => {
 
     it('joins manifest HostAccess to the real Resource callbacks without a general invocation context', async () => {
         const { happyHomeDir, pluginRoot } = await seedFixture({ accountStorage: true });
-        let runtime: Awaited<ReturnType<typeof resolveExecutablePluginRuntimeRegistry>> | null = null;
+        let runtime: ResolvedExecutablePluginRuntimeRegistry | null = null;
         const accountDataRequests: string[] = [];
         const currentAccountChecks: string[] = [];
         const resolveAccountEncryptionCurrentness = vi.fn(async () => ({
@@ -802,7 +1091,7 @@ describe('executable plugin dynamic resource observation (EU-4b)', () => {
 
     it('uses exact server Session proof for production UI reads and watches', async () => {
         const { happyHomeDir, pluginRoot } = await seedFixture({ sessionScoped: true });
-        let runtime: Awaited<ReturnType<typeof resolveExecutablePluginRuntimeRegistry>> | null = null;
+        let runtime: ResolvedExecutablePluginRuntimeRegistry | null = null;
         const resolveSessionResourceAccess = vi.fn<ResolveSessionResourceAccess>(async (input) => ({
             accountId: input.accountId,
             throughCursor: 2,
@@ -855,9 +1144,9 @@ describe('executable plugin dynamic resource observation (EU-4b)', () => {
         }
     }, 60_000);
 
-    it('delivers a real producer invalidation to a parked host poll and re-reads the new snapshot', async () => {
+    it('delivers a real producer invalidation to a parked host poll and serves the admitted snapshot', async () => {
         const { happyHomeDir, pluginRoot } = await seedFixture();
-        let runtime: Awaited<ReturnType<typeof resolveExecutablePluginRuntimeRegistry>> | null = null;
+        let runtime: ResolvedExecutablePluginRuntimeRegistry | null = null;
         try {
             runtime = await resolveExecutablePluginRuntimeRegistry({ happyHomeDir });
             expect(runtime.pluginDiagnosticsByPluginId[PLUGIN_ID]).toEqual([]);
@@ -883,14 +1172,16 @@ describe('executable plugin dynamic resource observation (EU-4b)', () => {
                 event: { kind: 'invalidated', subscriptionId: 'surface-1' },
             });
 
-            // The signal carries no bytes: the observer re-reads through the
-            // single snapshot authority and gets the CURRENT value.
+            const readsAfterInvalidation = control().dynamicReads;
+            expect(readsAfterInvalidation).toBeGreaterThan(0);
+            // The owner settled the invalidation before waking the UI.
             const reread = await runtime.readUiResource?.({
                 expectedCallerOccurrenceId,
                 callerPluginId: PLUGIN_ID,
                 resourceId: 'live-status',
             });
             expect(new TextDecoder().decode(reread?.bytes)).toEqual(JSON.stringify({ revision: 1 }));
+            expect(control().dynamicReads).toBe(readsAfterInvalidation);
 
             expect(runtime.closeUiResourceWatch?.({
                 callerPluginId: PLUGIN_ID,
@@ -910,10 +1201,16 @@ describe('executable plugin dynamic resource observation (EU-4b)', () => {
         // still carries the re-read instruction immediately rather than parking.
         // A silent stale view is what this refutes.
         const { happyHomeDir, pluginRoot } = await seedFixture();
-        let runtime: Awaited<ReturnType<typeof resolveExecutablePluginRuntimeRegistry>> | null = null;
+        let runtime: ResolvedExecutablePluginRuntimeRegistry | null = null;
         try {
             runtime = await resolveExecutablePluginRuntimeRegistry({ happyHomeDir });
             const expectedCallerOccurrenceId = requirePluginOccurrenceId(runtime, PLUGIN_ID);
+            // Startup activation registers the producer but does not eagerly
+            // observe its bytes. Establish the real old client baseline before
+            // moving them; otherwise the first demanded value is already 9.
+            const previous = await runtime.readUiResource?.({ expectedCallerOccurrenceId,
+                callerPluginId: PLUGIN_ID, resourceId: 'live-status' });
+            expect(new TextDecoder().decode(previous?.bytes)).toBe(JSON.stringify({ revision: 0 }));
             control().publish(JSON.stringify({ revision: 9 }));
 
             const opened = await runtime.openUiResourceWatch?.({
@@ -951,7 +1248,7 @@ describe('executable plugin dynamic resource observation (EU-4b)', () => {
 
     it('reads the packaged resource in the same plugin and refuses to advertise a watch for it', async () => {
         const { happyHomeDir, pluginRoot } = await seedFixture();
-        let runtime: Awaited<ReturnType<typeof resolveExecutablePluginRuntimeRegistry>> | null = null;
+        let runtime: ResolvedExecutablePluginRuntimeRegistry | null = null;
         try {
             runtime = await resolveExecutablePluginRuntimeRegistry({ happyHomeDir });
             const expectedCallerOccurrenceId = requirePluginOccurrenceId(runtime, PLUGIN_ID);
@@ -978,7 +1275,7 @@ describe('executable plugin dynamic resource observation (EU-4b)', () => {
 
     it('exposes only the Resource owner capability for the current runtime generation', async () => {
         const { happyHomeDir, pluginRoot } = await seedFixture();
-        let runtime: Awaited<ReturnType<typeof resolveExecutablePluginRuntimeRegistry>> | null = null;
+        let runtime: ResolvedExecutablePluginRuntimeRegistry | null = null;
         try {
             runtime = await resolveExecutablePluginRuntimeRegistry({ happyHomeDir });
 
@@ -1006,8 +1303,8 @@ describe('executable plugin dynamic resource observation (EU-4b)', () => {
         // expires — the observer sits on a stale view for up to a minute and the
         // old generation's producers stay subscribed behind it.
         const { happyHomeDir, pluginRoot } = await seedFixture();
-        let firstRuntime: Awaited<ReturnType<typeof resolveExecutablePluginRuntimeRegistry>> | null = null;
-        let secondRuntime: Awaited<ReturnType<typeof resolveExecutablePluginRuntimeRegistry>> | null = null;
+        let firstRuntime: ResolvedExecutablePluginRuntimeRegistry | null = null;
+        let secondRuntime: ResolvedExecutablePluginRuntimeRegistry | null = null;
         let reloadController: ReturnType<typeof createPluginReloadController> | null = null;
         let firstLease: Awaited<ReturnType<ReturnType<typeof createPluginReloadController>['acquireRuntimeRegistry']>> | null = null;
         try {
@@ -1091,6 +1388,15 @@ describe('executable plugin dynamic resource observation (EU-4b)', () => {
     it('registers the bundled Channels global Resources before strict owner projection', async () => {
         const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-channels-resource-home-'));
         const providerPluginRoot = await mkdtemp(join(tmpdir(), 'happier-channels-resource-provider-'));
+        const accountOrigin = 'https://data.example.test';
+        const accountHttp = fastify();
+        accountHttp.post('*', async (request, reply) => {
+            const response = absentAccountPluginAvailabilityHttpResponse(new URL(request.url, accountOrigin).href, request.body);
+            if (!response) throw new Error('Unexpected Channels fixture Account request');
+            return reply.code(response.status).send(response.data);
+        });
+        await accountHttp.ready();
+        const restoreAccountHttp = installAxiosFastifyAdapter({ app: accountHttp, origin: accountOrigin });
         type AccountDataWireRow = Readonly<{
             rowId: string;
             revision: number;
@@ -1116,7 +1422,7 @@ describe('executable plugin dynamic resource observation (EU-4b)', () => {
         const accountScopeKey = 'channels-resource-account';
         let changeCursor = 0;
         let accountDataAvailable = false;
-        let runtime: Awaited<ReturnType<typeof resolveExecutablePluginRuntimeRegistry>> | null = null;
+        let runtime: ResolvedExecutablePluginRuntimeRegistry | null = null;
         let runtimeLease: Awaited<ReturnType<ReturnType<typeof createPluginReloadController>['acquireRuntimeRegistry']>> | null = null;
         let reloadController: ReturnType<typeof createPluginReloadController> | null = null;
         const readStoredCredentials = vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue({
@@ -1142,7 +1448,7 @@ describe('executable plugin dynamic resource observation (EU-4b)', () => {
                 return credentials.token === 'channels-resource-test-token';
             },
             resolveAccountScopeKey: () => accountScopeKey,
-            resolveBaseUrl: () => 'https://data.example.test',
+            resolveBaseUrl: () => accountOrigin,
             resolveAccountEncryptionCurrentness: async () => ({
                 mode: 'plain' as const,
                 version: 1,
@@ -1341,6 +1647,7 @@ describe('executable plugin dynamic resource observation (EU-4b)', () => {
                         id: 'resource-test-provider',
                         target: { pluginId: CHANNELS_PLUGIN_ID, pointId: 'providers' },
                         protocol: { id: 'happier.channels/providers', version: 1 },
+                        descriptor: { v: 1, displayName: 'Resource test provider' },
                         operations: {
                             setup: 'resource/prepare-provider',
                             connectionTest: 'resource/test-provider-connection',
@@ -1384,7 +1691,7 @@ describe('executable plugin dynamic resource observation (EU-4b)', () => {
             });
 
             const installed = await loadInstalledPlugins({ happyHomeDir });
-            const contributes = await resolveMergedContributionRegistry({ happyHomeDir });
+            const contributes = await resolveMergedContributionRegistry({ happyHomeDir, accountStorageDependencies });
             expect(installed.diagnosticsByPluginId).toEqual({
                 [CHANNELS_PROVIDER_FIXTURE_ID]: [],
             });
@@ -1420,7 +1727,6 @@ describe('executable plugin dynamic resource observation (EU-4b)', () => {
             runtimeLease = await reloadController.acquireRuntimeRegistry();
             runtime = runtimeLease.registry;
             expect(runtime.pluginDiagnosticsByPluginId[CHANNELS_PROVIDER_FIXTURE_ID] ?? []).toEqual([]);
-            expect(runtime.activatedPluginIds.has(CHANNELS_PLUGIN_ID)).toBe(true);
             const expectedCallerOccurrenceId = requirePluginOccurrenceId(runtime, CHANNELS_PLUGIN_ID);
             const readUiResource = runtime.readUiResource;
             if (!readUiResource) throw new Error('Expected the Channels Resource reader');
@@ -1429,6 +1735,7 @@ describe('executable plugin dynamic resource observation (EU-4b)', () => {
                 callerPluginId: CHANNELS_PLUGIN_ID,
                 resourceId: 'connections-v1',
             })).rejects.toMatchObject({ code: 'collection_unavailable' });
+            expect(runtime.activatedPluginIds.has(CHANNELS_PLUGIN_ID)).toBe(true);
 
             accountDataAvailable = true;
             const initialConnections = await readUiResource({
@@ -1455,6 +1762,8 @@ describe('executable plugin dynamic resource observation (EU-4b)', () => {
             await runtimeLease?.release();
             await reloadController?.shutdown();
             if (!reloadController) await runtime?.dispose();
+            restoreAccountHttp();
+            await accountHttp.close();
             await rm(happyHomeDir, { recursive: true, force: true });
             await rm(providerPluginRoot, { recursive: true, force: true });
         }

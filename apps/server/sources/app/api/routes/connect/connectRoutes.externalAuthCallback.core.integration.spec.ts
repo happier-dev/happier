@@ -1,5 +1,8 @@
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+
+// The GitHub endpoints and avatar host are faked through the global fetch stub below.
+vi.mock("@/app/net/outboundIdentityFetch", () => import("@/testkit/outboundFetchViaGlobalFetch"));
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
 
 import { db } from "@/storage/db";
@@ -67,17 +70,21 @@ describe("connectRoutes (GitHub callback) external auth flow (integration)", () 
     it("defers normal connect completion to the authenticated finalizer and adopts merged credential evidence", async () => {
         applyGithubExternalAuthCallbackEnv(harness);
         const account = await db.account.create({
-            data: { publicKey: `pk-connect-adoption-${Date.now()}`, username: "account-owner", terminalPresentUserPolicy: "disallowed" },
+            data: { publicKey: `pk-connect-adoption-${Date.now()}`, username: "account-owner" },
             select: { id: true },
         });
-        const initiating = await auth.createToken(account.id, undefined, {
+        const initiating = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
             kind: "account",
             authority: "present_user",
             authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
         });
-        const terminal = await auth.createToken(account.id, { session: "terminal-connect-authority" }, {
+        const terminal = await auth.createToken(account.id, { session: "terminal-connect-authority" }, { signIn: { none: "readiness" },
             kind: "terminal",
             authority: "account_automation",
+        });
+        const directory = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
+            kind: "account_directory",
+            authority: "present_user",
         });
         const profile = {
             id: 4815,
@@ -101,11 +108,18 @@ describe("connectRoutes (GitHub callback) external auth flow (integration)", () 
         const deniedStart = await app.inject({
             method: "GET",
             url: "/v1/connect/external/github/params?connectFinalization=credential_adoption_v1",
-            headers: { authorization: `Bearer ${terminal}` },
+            headers: { authorization: `Bearer ${directory}` },
         });
-        expect(deniedStart.statusCode, deniedStart.body).toBe(403);
+        expect(deniedStart.statusCode).toBe(403);
         expect(deniedStart.json()).toEqual({ error: "present_user_required" });
         expect(await db.repeatKey.count()).toBe(0);
+
+        const terminalStart = await app.inject({
+            method: "GET",
+            url: "/v1/connect/external/github/params?connectFinalization=credential_adoption_v1",
+            headers: { authorization: `Bearer ${terminal}` },
+        });
+        expect(terminalStart.statusCode).toBe(200);
 
         const paramsRes = await app.inject({
             method: "GET",
@@ -132,7 +146,7 @@ describe("connectRoutes (GitHub callback) external auth flow (integration)", () 
         const deniedFinalize = await app.inject({
             method: "POST",
             url: "/v1/connect/external/github/finalize",
-            headers: { authorization: `Bearer ${terminal}` },
+            headers: { authorization: `Bearer ${directory}` },
             payload: { pending, username: "account-owner" },
         });
         expect(deniedFinalize.statusCode, deniedFinalize.body).toBe(403);
@@ -166,7 +180,7 @@ describe("connectRoutes (GitHub callback) external auth flow (integration)", () 
         const deniedDisconnect = await app.inject({
             method: "DELETE",
             url: "/v1/connect/external/github",
-            headers: { authorization: `Bearer ${terminal}` },
+            headers: { authorization: `Bearer ${directory}` },
         });
         expect(deniedDisconnect.statusCode, deniedDisconnect.body).toBe(403);
         expect(deniedDisconnect.json()).toEqual({ error: "present_user_required" });
@@ -188,7 +202,7 @@ describe("connectRoutes (GitHub callback) external auth flow (integration)", () 
             data: { publicKey: `pk-connect-legacy-${Date.now()}`, username: "legacy-owner" },
             select: { id: true },
         });
-        const initiating = await auth.createToken(account.id, undefined, {
+        const initiating = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
             kind: "account",
             authority: "present_user",
         });
@@ -530,7 +544,7 @@ describe("connectRoutes (GitHub callback) external auth flow (integration)", () 
         await app.close();
     });
 
-    it("binds the account_directory purpose and exact Account Service target through signed state, pending storage, and callback redirect", async () => {
+    it.each([undefined, "happier-preview", "https://untrusted.example"])("binds the Account Service target through OAuth with desktop scheme %s", async (desktopCallbackScheme) => {
         const endpointUrl = "https://accounts.example.test";
         applyGithubExternalAuthCallbackEnv(harness, {
             HAPPIER_PUBLIC_SERVER_URL: endpointUrl,
@@ -567,6 +581,7 @@ describe("connectRoutes (GitHub callback) external auth flow (integration)", () 
             endpointServerIdentityId,
             canonicalServerUrl: endpointUrl,
         });
+        if (desktopCallbackScheme) query.set("desktopCallbackScheme", desktopCallbackScheme);
         const paramsRes = await app.inject({
             method: "GET",
             url: `/v1/auth/external/github/params?${query.toString()}`,
@@ -607,6 +622,15 @@ describe("connectRoutes (GitHub callback) external auth flow (integration)", () 
         });
         expect(callbackRes.statusCode).toBe(302);
         const redirect = new URL(callbackRes.headers.location as string);
+        if (desktopCallbackScheme === "happier-preview") {
+            expect(redirect.protocol).toBe(`${desktopCallbackScheme}:`);
+            expect(redirect.host + redirect.pathname).toBe("oauth/github");
+            expect(paramsBody.desktopAttemptId).toBeTruthy();
+            expect(redirect.searchParams.get("desktopAttemptId")).toBe(paramsBody.desktopAttemptId);
+        } else {
+            expect(redirect.origin).toBe("https://app.example.test");
+            expect(paramsBody).not.toHaveProperty("desktopAttemptId");
+        }
         expect(redirect.searchParams.get("flow")).toBe("auth");
         expect(redirect.searchParams.get("purpose")).toBe("account_directory");
         expect(redirect.searchParams.get("credentialTarget")).toBe("account_directory");

@@ -1,16 +1,29 @@
+import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { describe, expect, it, vi } from 'vitest';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { logger } from '@/ui/logger';
 import {
     ApiTokenGrantV1Schema,
     AutomationRunCauseSchema,
     StrictJsonValueSchema,
     createActionExecutor,
+    formatQualifiedPluginActionId,
     normalizeActionsSettingsV1,
     type ActionExecutorContext,
     type ActionExecutorDeps,
+    type ActionDefinitionV1,
 } from '@happier-dev/protocol';
 import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams';
-import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
+import { PluginError, readPluginErrorRequestIdV1, type JsonValue } from '@happier-dev/plugin-sdk';
 import { buildAcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/overrides';
+import { resolveActionSessionTargets } from '@happier-dev/protocol/actions/executor/sessionTargets';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createExternalActionHeaderRefusalError, refuseExternalActionHeaders } from '@/api/externalActionHeaderRefusal';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { createHostReviewedChildPortV1, readHostAdmittedReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { GITHUB_EVENT_SETUP_ACTIONS_V1 } from '@happier-dev/protocol/automations/event-setup-result';
 
 import { createBrowserDaemonRuntimeActionExecutor } from '@/daemon/browser/actions/runtimeActionExecutor';
 import { createBrowserDaemonControlBroker } from '@/daemon/browser/control/broker';
@@ -28,6 +41,7 @@ import {
     type InvokeContributedAction,
 } from './actions';
 import { createPluginActionCallerMaterializationFixture } from './actionCaller.testkit';
+import { createManagedPluginSourceCustody } from '@/plugins/runtime/lifecycle/contributions/runtimeIdentity.testkit';
 import { createProductionPluginInvocationServiceOwners } from './production';
 import { resolvePluginMachineExecutionOrigin } from '@/plugins/runtime/resolvePluginMachineExecutionOrigin';
 import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
@@ -53,11 +67,21 @@ type TestActionExecutorOverrides = Partial<Pick<
     | 'sessionList'
     | 'approvalsCreate'
     | 'sessionSendMessage'
+    | 'resolveSessionReference'
+    | 'subagentsList'
+    | 'subagentsGet'
+    | 'subagentsWatch'
+    | 'subagentsUpsert'
+    | 'subagentsUpdateStatus'
+    | 'subagentsComplete'
     | 'invokeContributedAction'
+    | 'readActionsSettings'
+    | 'listContributedActionDefinitions'
 >>;
 
 function createActionExecutorForTest(overrides: TestActionExecutorOverrides = {}) {
     const deps: ActionExecutorDeps = {
+    readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"agents.backends.list": Object.keys(ActionSurfaceSchema.shape), "execution.run.permission.respond": Object.keys(ActionSurfaceSchema.shape), "session.message.send": Object.keys(ActionSurfaceSchema.shape), "session.list": Object.keys(ActionSurfaceSchema.shape), "action.invoke": Object.keys(ActionSurfaceSchema.shape), "workflow.run.start": Object.keys(ActionSurfaceSchema.shape), "wait": Object.keys(ActionSurfaceSchema.shape), "teams.archive": Object.keys(ActionSurfaceSchema.shape), "teams.identity.connections.test.start": Object.keys(ActionSurfaceSchema.shape), "identity.providers.test.start": Object.keys(ActionSurfaceSchema.shape), "identity.providers.test.consume": Object.keys(ActionSurfaceSchema.shape), "teams.identity.connections.test.consume": Object.keys(ActionSurfaceSchema.shape), "teams.identity.workos.adminPortalLink.create": Object.keys(ActionSurfaceSchema.shape), "teams.directory.sources.remove.preview": Object.keys(ActionSurfaceSchema.shape), "identity.githubApps.list": Object.keys(ActionSurfaceSchema.shape), "teams.credentials.list": Object.keys(ActionSurfaceSchema.shape), "teams.credentials.sources.list": Object.keys(ActionSurfaceSchema.shape), "teams.credentials.entitled.list": Object.keys(ActionSurfaceSchema.shape), "teams.credentials.externalKeys.list": Object.keys(ActionSurfaceSchema.shape), "secrets.shared.list": Object.keys(ActionSurfaceSchema.shape), "secrets.shared.update": Object.keys(ActionSurfaceSchema.shape), "execution.run.start": Object.keys(ActionSurfaceSchema.shape), "memory.search": Object.keys(ActionSurfaceSchema.shape), "session.user_action.answer": Object.keys(ActionSurfaceSchema.shape), "plugin.webhook.endpoint.read": Object.keys(ActionSurfaceSchema.shape), "plugin.webhook.endpoint.retarget": Object.keys(ActionSurfaceSchema.shape), "plugin.webhook.endpoint.checkCorrespondence": Object.keys(ActionSurfaceSchema.shape), "plugin.webhook.endpoint.convergeTarget": Object.keys(ActionSurfaceSchema.shape), "browser.navigate": Object.keys(ActionSurfaceSchema.shape), "session.permission.respond": Object.keys(ActionSurfaceSchema.shape), "session.transcript.get": Object.keys(ActionSurfaceSchema.shape), "plugins.permissions.grants.request": Object.keys(ActionSurfaceSchema.shape), "plugins.permissions.grants.revoke": Object.keys(ActionSurfaceSchema.shape), "plugins.permissions.grants.grant": Object.keys(ActionSurfaceSchema.shape), "sessions.external.takeover.start": Object.keys(ActionSurfaceSchema.shape), "sessions.subagents.list": Object.keys(ActionSurfaceSchema.shape), "sessions.subagents.get": Object.keys(ActionSurfaceSchema.shape), "sessions.subagents.watch": Object.keys(ActionSurfaceSchema.shape), "sessions.subagents.upsert": Object.keys(ActionSurfaceSchema.shape), "sessions.subagents.updateStatus": Object.keys(ActionSurfaceSchema.shape), "sessions.subagents.complete": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }),
         executionRunStart: async () => ({}),
         executionRunList: async () => ({}),
         executionRunGet: async () => ({}),
@@ -93,7 +117,7 @@ function createActionExecutorForTest(overrides: TestActionExecutorOverrides = {}
         daemonMemoryGetWindow: async () => ({ v: 1, snippets: [], citations: [] }),
         daemonMemoryEnsureUpToDate: async () => ({}),
         resetGlobalVoiceAgent: async () => {},
-        isActionApprovalRequired: () => false,
+
         ...overrides,
     };
     return createActionExecutor(deps);
@@ -137,12 +161,354 @@ function createContributedActionServiceForTest(params: Omit<Parameters<typeof cr
         actionExecutor: createContributedActionExecutorForTest(params.invokeContributedAction, params.seed) });
 }
 
+/** The CLI host stamps its Account Actions settings on each execution, as the real harness does. */
+function withHostActionsSettings(executor: ReturnType<typeof createActionExecutor>,
+    actionsSettings: ReturnType<typeof normalizeActionsSettingsV1>): ReturnType<typeof createActionExecutor> {
+    return { ...executor, execute: (actionId, input, context) => executor.execute(actionId, input, { ...context, actionsSettings }) };
+}
+
 describe('plugin invocation ActionsService', () => {
+    it('admits only the repository and Team credential from a local deployment setup press as a reviewed child', async () => {
+        const { pluginId, deploymentReview, repository } = GITHUB_EVENT_SETUP_ACTIONS_V1;
+        const parentAction = { pluginId, localId: deploymentReview };
+        const childAction = { pluginId, localId: repository };
+        const credentialRef = { teamId: 'fixture-team', selection: {
+            source: 'team_resource', resourceId: 'fixture-resource', deliveryMode: 'brokered',
+        } };
+        const root = { action: parentAction, input: { repository: 'acme/widgets', credentialRef } };
+        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-execution', binding: {
+            serverIdentityId: 'srv_home', accountId: 'owner', principalId: 'owner', credentialId: 'fixture-credential',
+            grant: API_TOKEN_FULL_GRANT_V1, accountEncryptionMode: 'plain', machineId: 'monitor', installationId: 'fixture-installation',
+            actionId: 'action.invoke', custodianAccountId: 'owner', requestId: 'fixture-request', requestEnvelopeDigest: 'a'.repeat(43),
+            target: { kind: 'machine', machineId: 'monitor' },
+        } });
+        const context: ActionExecutorContext = { runtimeAccountId: 'owner', externalActionTarget: authorization.binding.target,
+            externalActionExecutionAuthorization: authorization };
+        const seen: Array<ReturnType<typeof readHostAdmittedReviewedChildV1>> = [];
+        const service = createPluginInvocationActionsService({
+            seed: { plugin: { id: pluginId, version: '1.0.0' }, occurrenceId: 'github-fixture', surface: 'ui',
+                contribution: { id: deploymentReview, qualifiedId: formatQualifiedPluginActionId(parentAction) },
+                sourceCustody: { kind: 'development', registeredRootId: 'github-fixture' },
+                resolveCurrentPluginMaterializationRef: createPluginActionCallerMaterializationFixture(pluginId).resolveCurrentPluginMaterializationRef,
+                approvalContext: context, reviewedParentByPress: true,
+                reviewedParent: createHostReviewedChildPortV1({ actionId: 'action.invoke', input: root, context, reviewAdmitted: true }).parent,
+                signal: new AbortController().signal, isOccurrenceCurrent: () => true },
+            actionExecutor: { async execute(_action, _input, executionContext) {
+                seen.push(readHostAdmittedReviewedChildV1(executionContext));
+                return { ok: true, result: { ok: true } };
+            } },
+            invokeContributedAction: async () => { throw new Error('Unexpected direct dispatch'); },
+        });
+        await service.execute(childAction, root.input);
+        await service.execute(childAction, { ...root.input, repository: 'acme/other' });
+        await service.execute(childAction, { ...root.input, credentialRef: { ...credentialRef,
+            selection: { ...credentialRef.selection, resourceId: 'other-resource' } } });
+        await service.execute(parentAction, root.input);
+        expect(seen).toEqual([expect.objectContaining({ actionId: formatQualifiedPluginActionId(childAction), input: root.input }), null, null, null]);
+    });
+
+    it('uses the current Run attachment once per new Action and detaches without inheriting the Session profile', async () => {
+        let approvalProfileId: string | null = 'ask-backends';
+        let reads = 0;
+        let sessionReads = 0;
+        let effects = 0;
+        const pluginId = 'example.run-agent';
+        const service = createPluginInvocationActionsService({
+            seed: {
+                plugin: { id: pluginId, version: '1.0.0' },
+                contribution: { id: 'agent', qualifiedId: `${pluginId}/agents/agent` },
+                occurrenceId: 'run-agent-occurrence', surface: 'agent',
+                session: { id: 'run-session' },
+                sourceCustody: { kind: 'development', registeredRootId: 'run-agent-root' },
+                resolveCurrentPluginMaterializationRef: createPluginActionCallerMaterializationFixture(pluginId).resolveCurrentPluginMaterializationRef,
+                approvalContext: { serverId: 'home', runtimeAccountId: 'alice', approvalProfileId: 'unrelated-caller-profile' },
+                readApprovalProfileSelection: () => { reads++; return { approvalProfileId,
+                    approvalProfileTeamOrGroupDerived: approvalProfileId !== null }; },
+                signal: new AbortController().signal, isOccurrenceCurrent: () => true,
+            },
+            actionExecutor: withHostActionsSettings(createActionExecutor({
+                ...createUnavailableActionTransportDeps(),
+                readActionApprovalProfileId: async () => { sessionReads++; return { approvalProfileId: 'ask-backends', approvalProfileTeamOrGroupDerived: false }; },
+                readApprovalProfile: () => ({ profile: { id: 'ask-backends', name: 'Ask before listing',
+                    actions: { 'agents.backends.list': { approvalRequiredSurfaces: ['agent', 'plugin'] } } },
+                    resolution: { status: 'available', requestedId: 'ask-backends' } }),
+                approvalsCreate: async () => ({ artifactId: 'run-profile-approval' }),
+                agentsBackendsList: async () => { effects++; return { items: [] }; },
+            }), normalizeActionsSettingsV1({ v: 1 })),
+            invokeContributedAction: async () => { throw new Error('Unexpected contributed Action'); },
+        });
+        await expect(service.execute('agents.backends.list', {})).resolves.toMatchObject({
+            kind: 'approval_request_created', artifactId: 'run-profile-approval',
+            approvalProfile: { status: 'available', requestedId: 'ask-backends' },
+        });
+        expect(effects).toBe(0);
+        approvalProfileId = null;
+        await expect(service.execute('agents.backends.list', {})).resolves.toMatchObject({ items: [] });
+        expect(effects).toBe(1);
+        expect(reads).toBe(2);
+        expect(sessionReads).toBe(0);
+    });
+
+    it.each(['workflow', 'unrelated-detached'] as const)('binds the typed requester refusal only to a detached Workflow turn (%s)', async scope => {
+        let cards = 0;
+        let effects = 0;
+        const failures: Error[] = [];
+        const pluginId = 'example.workflow-agent';
+        const seed = {
+            plugin: { id: pluginId, version: '1.0.0' },
+            contribution: { id: 'agent', qualifiedId: `${pluginId}/agents/agent` },
+            occurrenceId: 'workflow-agent-occurrence',
+            sourceCustody: { kind: 'development' as const, registeredRootId: 'workflow-agent-root' },
+            correlationId: 'detached-agent-run', surface: 'agent' as const,
+            resolveCurrentPluginMaterializationRef: createPluginActionCallerMaterializationFixture(pluginId).resolveCurrentPluginMaterializationRef,
+            workflowActionContext: { readRunId: () => scope === 'workflow' ? 'workflow-1' : undefined,
+                fail: (error: Error) => { failures.push(error); } },
+            approvalContext: { serverId: 'home', runtimeAccountId: 'alice' },
+            signal: new AbortController().signal, isOccurrenceCurrent: () => true,
+        };
+        const service = createPluginInvocationActionsService({ seed,
+            actionExecutor: createActionExecutor({
+                ...createUnavailableActionTransportDeps(),
+                approvalsCreate: async () => { cards++; return { artifactId: 'must-not-create' }; },
+                executionRunPermissionRespond: async () => { effects++; return { ok: true }; },
+            }),
+            invokeContributedAction: async () => { throw new Error('Unexpected contributed Action'); },
+        });
+        const pending = service.execute('execution.run.permission.respond', {
+            runId: 'other-run', requestId: 'permission-1', approved: true,
+        });
+        if (scope === 'workflow') {
+            await expect(pending).rejects.toMatchObject({ code: 'approval_requester_unavailable' });
+            expect(failures).toEqual([expect.objectContaining({ code: 'approval_requester_unavailable' })]);
+        } else {
+            await expect(pending).resolves.toMatchObject({ kind: 'approval_request_created', artifactId: 'must-not-create' });
+            expect(failures).toEqual([]);
+        }
+        expect(cards).toBe(scope === 'workflow' ? 0 : 1);
+        expect(effects).toBe(0);
+    });
+
+    it.each(['bound', 'missing'] as const)('does not turn an exact Session routing address into current-Session authority (%s)', async anchor => {
+        let sends = 0;
+        const pluginId = 'example.session-bound-author';
+        const service = createPluginInvocationActionsService({
+            seed: {
+                plugin: { id: pluginId, version: '1.0.0' },
+                contribution: { id: 'send', qualifiedId: `${pluginId}/actions/send` },
+                occurrenceId: 'session-bound-current', sourceCustody: { kind: 'development', registeredRootId: 'session-bound-root' },
+                resolveCurrentPluginMaterializationRef: createPluginActionCallerMaterializationFixture(pluginId).resolveCurrentPluginMaterializationRef,
+                surface: 'background', signal: new AbortController().signal, isOccurrenceCurrent: () => true,
+                ...(anchor === 'bound' ? { session: { id: 'caller-session' } } : {}), sessionListAccess: 'current_session',
+                approvalContext: { serverId: 'bound-home', runtimeAccountId: 'bound-account' },
+            },
+            actionExecutor: createActionExecutorForTest({
+                resolveSessionReference: async ({ sessionId, context }) => ({ kind: 'unique', address: {
+                    serverId: context.serverId!, sessionId: sessionId!,
+                } }),
+                sessionSendMessage: async () => {
+                sends++;
+                return { status: 'accepted', localId: 'must-not-send' };
+            } }),
+            invokeContributedAction: async () => { throw new Error('Unexpected contributed dispatch'); },
+        });
+        const input = { sessionId: 'other-session', message: 'Outside the bound Session', idempotencyKey: 'bound-session-input' };
+        await expect(service.execute('session.message.send', input)).rejects.toMatchObject({ code: 'unsupported_action' });
+        const options = { sessionAddress: { serverId: 'bound-home', sessionId: input.sessionId } };
+        await expect(service.execute('session.message.send', input, options)).rejects.toMatchObject({ code: 'session_target_unavailable' });
+        expect(sends).toBe(0);
+    });
+
+    it.each([
+        { surface: 'ui', first: 'accepted' },
+        { surface: 'plugin', first: 'held' },
+    ] as const)('spends the confirmed daemon Session Send authority at most once on $surface', async ({ surface, first }) => {
+        const address = { serverId: 'bound-home', sessionId: 'pressed-session' };
+        const pluginId = 'example.session-author';
+        const resolveSessionReference: NonNullable<ActionExecutorDeps['resolveSessionReference']> = async ({ sessionId }) => ({
+            kind: 'unique', address: { ...address, sessionId: sessionId! },
+        });
+        const sessionTargetsV1 = await resolveActionSessionTargets({
+            ...createUnavailableActionTransportDeps(), resolveSessionReference,
+        }, {
+            actionId: 'action.invoke', declaration: { field: 'input.sessionId', cardinality: 'one' },
+            input: { action: { pluginId, localId: 'send' }, input: { sessionId: address.sessionId } },
+            context: { surface: 'ui', authority: 'present_user',
+                serverId: address.serverId, expectedSessionAddress: address },
+        });
+        if (!sessionTargetsV1 || 'ok' in sessionTargetsV1) throw new Error('Expected a host-admitted Session');
+        const service = createPluginInvocationActionsService({
+            seed: {
+                plugin: { id: pluginId, version: '1.0.0' },
+                contribution: { id: 'send', qualifiedId: `${pluginId}/actions/send` },
+                occurrenceId: 'confirmed-session-send',
+                sourceCustody: { kind: 'development', registeredRootId: 'session-send-root' },
+                resolveCurrentPluginMaterializationRef: createPluginActionCallerMaterializationFixture(pluginId).resolveCurrentPluginMaterializationRef,
+                surface, signal: new AbortController().signal, isOccurrenceCurrent: () => true,
+                presentUserIntent: 'confirmed',
+                approvalContext: { serverId: address.serverId, runtimeAccountId: 'bound-account', sessionTargetsV1 },
+            },
+            actionExecutor: createActionExecutorForTest({
+                resolveSessionReference,
+                sessionSendMessage: async ({ context }) => context.presentUserSessionSend === address.sessionId
+                    ? { status: 'accepted', localId: 'first-send' }
+                    : { status: 'held', code: 'session_input_target_unavailable', localId: 'second-send' },
+            }),
+            invokeContributedAction: async () => { throw new Error('Unexpected contributed dispatch'); },
+        });
+        const send = (idempotencyKey: string) => service.execute('session.message.send', {
+            sessionId: address.sessionId, message: 'Continue this Session', idempotencyKey,
+        }, { sessionAddress: address });
+        await expect(send('daemon-first-send')).resolves.toMatchObject({ status: first });
+        await expect(send('daemon-second-send')).resolves.toMatchObject({ status: 'held' });
+    });
+
+    it('retains exact Session address scope on bound host Actions and refuses unsupported routing before effects', async () => {
+        const sent: Parameters<NonNullable<ActionExecutorDeps['sessionSendMessage']>>[0][] = [];
+        const controller = new AbortController();
+        const pluginId = 'example.session-author';
+        const service = createPluginInvocationActionsService({
+            seed: {
+                plugin: { id: pluginId, version: '1.0.0' },
+                contribution: { id: 'start', qualifiedId: `${pluginId}/actions/start` },
+                occurrenceId: 'session-author-current', sourceCustody: { kind: 'development', registeredRootId: 'session-author-root' },
+                resolveCurrentPluginMaterializationRef: createPluginActionCallerMaterializationFixture(pluginId).resolveCurrentPluginMaterializationRef,
+                surface: 'background', signal: controller.signal, isOccurrenceCurrent: () => true,
+                approvalContext: { serverId: 'bound-home', runtimeAccountId: 'bound-account', expectedAccountId: 'bound-account' },
+            },
+            actionExecutor: createActionExecutorForTest({
+                // The Home reference read is a transport boundary; prefix behavior
+                // is exercised through the real CLI adapter in its composed suite.
+                resolveSessionReference: async ({ sessionId, context }) => ({ kind: 'unique', address: {
+                    serverId: context.serverId!, sessionId: sessionId!,
+                } }),
+                sessionSendMessage: async request => {
+                sent.push(request);
+                return { status: 'accepted', localId: 'addressed-input' };
+            } }),
+            // Cross-plugin dispatch is a process boundary, but an explicit
+            // Session address may not be silently discarded at that boundary.
+            invokeContributedAction: async () => { throw new Error('Unsupported contributed scope reached a target'); },
+        });
+        const address = { serverId: 'bound-home', sessionId: 'created-session' };
+        const options = { signal: controller.signal, sessionAddress: address };
+        await expect(service.execute('session.message.send', {
+            sessionId: address.sessionId, message: 'Continue the created Session', idempotencyKey: 'addressed-input',
+        }, options)).resolves.toMatchObject({ status: 'accepted', localId: 'addressed-input' });
+        expect(sent).toHaveLength(1);
+        expect(sent[0]).toMatchObject({ sessionId: 'created-session', context: {
+            serverId: 'bound-home', runtimeAccountId: 'bound-account',
+            expectedAccountId: 'bound-account', authority: 'account_automation',
+            actionCaller: { kind: 'plugin', pluginId },
+        } });
+        expect(sent[0]!.context.defaultSessionId).toBeUndefined();
+        for (const { sessionAddress, code } of [
+            { sessionAddress: { serverId: 'foreign-home', sessionId: address.sessionId }, code: 'plugin_action_session_address_unavailable' },
+            { sessionAddress: { serverId: address.serverId, sessionId: 'different-session' }, code: 'session_address_mismatch' },
+        ]) {
+            await expect(service.execute('session.message.send', {
+                sessionId: address.sessionId, message: 'Must not send elsewhere', idempotencyKey: 'must-not-send',
+            }, { ...options, sessionAddress })).rejects.toMatchObject({ name: 'PluginError', code });
+        }
+        await expect(service.execute('session.message.send', {
+            sessionId: { selector: 'workers' }, message: 'Must not fan out', idempotencyKey: 'must-not-fan-out',
+        }, options)).rejects.toMatchObject({ name: 'PluginError', code: 'session_address_mismatch' });
+        await expect(service.execute('session.list', {}, options)).rejects.toMatchObject({ name: 'PluginError', code: 'session_address_unsupported' });
+        await expect(service.execute({ pluginId: 'example.other', localId: 'write' }, {}, options))
+            .rejects.toMatchObject({ name: 'PluginError', code: 'session_address_unsupported' });
+        expect(sent).toHaveLength(1);
+        controller.abort();
+        await expect(service.execute('session.message.send', {
+            sessionId: address.sessionId, message: 'Must not send after cancellation', idempotencyKey: 'must-not-send-after-cancel',
+        }, options)).rejects.toMatchObject({ name: 'PluginError' });
+        expect(sent).toHaveLength(1);
+    });
+
+    it('admits contributed exact Session addresses only from host targets and resolves the child declaration independently', async () => {
+        const address = { serverId: 'bound-home', sessionId: 'admitted-session' };
+        const pluginId = 'example.session-author';
+        const child = { pluginId: 'example.session-recipient', localId: 'update' };
+        const definition: ActionDefinitionV1 = {
+            kindVersion: 1, id: 'example.session-recipient/actions/update', title: 'Update', description: 'Update one Session',
+            safety: 'safe', sideEffectClass: 'write', placements: [], slash: null, bindings: null, examples: null, inputHints: null,
+            surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false, api: true, plugin: true },
+            sessionTarget: { field: 'recipient.sessionId', cardinality: 'one' },
+            inputSchema: { type: 'object' },
+        };
+        const resolveSessionReference: NonNullable<ActionExecutorDeps['resolveSessionReference']> = async ({ sessionId, context }) => ({
+            kind: 'unique', address: { serverId: context.serverId!, sessionId: sessionId! },
+        });
+        const admitted = await resolveActionSessionTargets({ ...createUnavailableActionTransportDeps(), resolveSessionReference }, {
+            actionId: 'session.message.send', declaration: { field: 'sessionId', cardinality: 'many' },
+            input: { sessionId: address.sessionId }, context: { surface: 'plugin', authority: 'account_automation',
+                serverId: address.serverId, expectedSessionAddress: address },
+        });
+        if (!admitted || 'ok' in admitted) throw new Error('Host target admission must succeed');
+        const effects: Parameters<InvokeContributedAction>[0][] = [];
+        const invokeContributedAction: InvokeContributedAction = async request => {
+            effects.push(request);
+            return { status: 'executed', value: { updated: true } };
+        };
+        const service = (options: {
+            admission?: typeof admitted | null;
+            home?: string;
+            definition?: ActionDefinitionV1;
+            currentSessionOnly?: boolean;
+        } = {}) => {
+            const admission = options.admission === undefined ? admitted : options.admission;
+            const seed: Parameters<typeof createPluginInvocationActionsService>[0]['seed'] = {
+                plugin: { id: pluginId, version: '1.0.0' },
+                contribution: { id: 'update', qualifiedId: pluginId + '/actions/update' },
+                occurrenceId: 'session-address-occurrence',
+                sourceCustody: { kind: 'development', registeredRootId: 'session-address-root' },
+                resolveCurrentPluginMaterializationRef: createPluginActionCallerMaterializationFixture(pluginId).resolveCurrentPluginMaterializationRef,
+                surface: 'background', signal: new AbortController().signal, isOccurrenceCurrent: () => true,
+                approvalContext: { serverId: options.home ?? address.serverId, runtimeAccountId: 'bound-account',
+                    ...(admission ? { sessionTargetsV1: admission } : {}) },
+                ...(options.currentSessionOnly ? { session: { id: 'caller-session' }, sessionListAccess: 'current_session' } : {}),
+            };
+            return createPluginInvocationActionsService({ seed, invokeContributedAction,
+                actionExecutor: createActionExecutorForTest({
+                    listContributedActionDefinitions: () => [options.definition ?? definition],
+                    resolveSessionReference,
+                    invokeContributedAction: createHostContributedActionInvoker({ invokeContributedAction,
+                        revalidatePluginActionCallerMaterialization: async () => true,
+                        revalidatePluginActionCallerOccurrence: async () => true,
+                    }),
+                }),
+            });
+        };
+        const input = { recipient: { sessionId: address.sessionId }, message: 'Continue admitted work' };
+        await expect(service().execute(child, input, { sessionAddress: address })).resolves.toEqual({ updated: true });
+        expect(effects).toHaveLength(1);
+        expect(effects[0]).toMatchObject({ input, approvalContext: { expectedSessionAddress: address,
+            sessionTargetsV1: { actionId: 'action.invoke', field: 'input.recipient.sessionId', targets: [address] },
+        } });
+        // A parent's admitted target permits the routing option, never an inherited child operand or authority.
+        expect(effects[0]!.approvalContext!.sessionTargetsV1!.actionId).not.toBe(admitted.actionId);
+        await expect(service({ admission: null }).execute(child, input, { sessionAddress: address }))
+            .rejects.toMatchObject({ code: 'session_address_unsupported' });
+        await expect(service().execute(child, input, { sessionAddress: { ...address, sessionId: 'unadmitted-session' } }))
+            .rejects.toMatchObject({ code: 'session_address_unsupported' });
+        await expect(service({ home: 'foreign-home' }).execute(child, input, { sessionAddress: address }))
+            .rejects.toMatchObject({ code: 'plugin_action_session_address_unavailable' });
+        for (const sessionId of ['different-session', { selector: 'self', of: address.sessionId }]) {
+            await expect(service().execute(child, { ...input, recipient: { sessionId } }, { sessionAddress: address }))
+                .rejects.toMatchObject({ code: 'session_address_mismatch' });
+        }
+        const { sessionTarget: omitted, ...withoutSessionTarget } = definition;
+        await expect(service({ definition: withoutSessionTarget }).execute(child, input, { sessionAddress: address }))
+            .rejects.toMatchObject({ code: 'session_address_unsupported' });
+        await expect(service({ currentSessionOnly: true }).execute(child, input, { sessionAddress: address }))
+            .rejects.toMatchObject({ code: 'session_target_unavailable' });
+        expect(effects).toHaveLength(1);
+    });
+
     it.each(['source', 'source-machine', 'source-with-materialization', 'materialization'] as const)('stamps the exact %s origin through production services and the real target handler', async (kind) => {
         const sourceCustody = { kind: 'development' as const, registeredRootId: 'caller-root' };
         let machineId = 'machine-1';
         let currentSource = sourceCustody;
         let changeDuringHandler = false;
+        let handlerCalls = 0;
         const resolveOrigin = () => resolvePluginMachineExecutionOrigin({
             pluginId: 'acme.caller', context: { serverIdentityId: 'srv_home-1', machineId },
             ...(kind === 'materialization' ? { materializationId: 'caller-materialization' } : { sourceCustody: currentSource }),
@@ -163,11 +529,12 @@ describe('plugin invocation ActionsService', () => {
             resolveCurrentPluginExecutionOrigin: async () => resolveOrigin(),
         });
         const occurrenceId = createPluginRuntimeOccurrenceId('acme.provider');
-        targets = createTargetActionInvocationRegistry({
+        targets = createTargetActionInvocationRegistry({ readMachineLocalDatabaseAgentLevel: async () => undefined,
             actions: [{ pluginId: 'acme.provider', pluginVersion: '1.0.0', occurrenceId,
                 sourceCustody: { kind: 'development', registeredRootId: 'provider-root' }, localId: 'read-caller',
                 definition: { id: 'read-caller', dangerLevel: 'safe', scopes: ['global'], surfaces: ['plugin'], inputSchema: { type: 'object' }, resultSchema: {} },
                 handler: async (_input, context) => {
+                    handlerCalls += 1;
                     const caller = StrictJsonValueSchema.parse(context.caller);
                     if (changeDuringHandler) {
                         if (kind === 'source' || kind === 'source-with-materialization') currentSource = { ...sourceCustody, registeredRootId: 'replacement-root' };
@@ -202,13 +569,22 @@ describe('plugin invocation ActionsService', () => {
             await expect(service.execute({ pluginId: 'acme.provider', localId: 'read-caller' }, {}))
                 .resolves.toMatchObject({ executionOrigin: resolveOrigin(),
                     contribution: { id: 'caller', qualifiedId: 'acme.caller/caller' }, originSurface: 'background' });
+            const admittedOrigin = resolveOrigin();
             changeDuringHandler = true;
+            // The caller is admitted before dispatch: the settled effect keeps
+            // its admitted origin, and the change applies at the next call.
             await expect(service.execute({ pluginId: 'acme.provider', localId: 'read-caller' }, {}))
-                .rejects.toMatchObject({ code: 'plugin_action_caller_unavailable' });
+                .resolves.toMatchObject({ executionOrigin: admittedOrigin });
+            changeDuringHandler = false;
             await expect(service.getCurrentExecutionRouting?.()).resolves.toEqual(
                 kind === 'source' || kind === 'source-with-materialization' ? null
                     : { serverIdentityId: 'srv_home-1', machineId: 'replacement-machine', pluginId: 'acme.caller' },
             );
+            if (kind === 'source' || kind === 'source-with-materialization') {
+                await expect(service.execute({ pluginId: 'acme.provider', localId: 'read-caller' }, {}))
+                    .rejects.toMatchObject({ code: 'plugin_action_caller_unavailable' });
+                expect(handlerCalls).toBe(2);
+            }
         } finally {
             targets.dispose();
             await owners.dispose();
@@ -234,6 +610,7 @@ describe('plugin invocation ActionsService', () => {
         const runId = '99999999-9999-4999-8999-999999999999';
         let acceptedEnvelope: string | undefined;
         const run = WorkflowRunSummaryV1Schema.parse({ id: runId, sourceArtifactId: null,
+            attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false, attentionSeenFailureAt: null, finishedAt: null,
             ownerAccountId: 'account-1', visibleTeamId: null, origin: { kind: 'direct' }, state: 'queued', revision: 0,
             machineId: 'machine-1', workflowCustodyState: 'pending', originDeliveryAckRevision: null,
             availability: { pause: true, resumeBoundary: false, restoreWorkspace: false, cancel: true, inspectExecution: false, disabledReasons: [] },
@@ -304,7 +681,7 @@ describe('plugin invocation ActionsService', () => {
         }
         const services = createProductionPluginInvocationServiceOwners({ actionExecutor, invokeContributedAction });
         const targetOccurrenceId = createPluginRuntimeOccurrenceId('acme.background');
-        const targetActionInvocations = createTargetActionInvocationRegistry({
+        const targetActionInvocations = createTargetActionInvocationRegistry({ readMachineLocalDatabaseAgentLevel: async () => undefined,
             actions: [{ pluginId: 'acme.background', pluginVersion: '1.0.0', occurrenceId: targetOccurrenceId,
                 sourceCustody: { kind: 'development', registeredRootId: 'background-root' }, localId: 'start',
                 definition: { id: 'start', dangerLevel: 'safe', scopes: ['global'], surfaces: ['cli'], inputSchema: { type: 'object' }, resultSchema: {} },
@@ -885,6 +1262,7 @@ describe('plugin invocation ActionsService', () => {
             name: 'PluginError',
             code: 'resource_changed',
             message: 'The Saved Secret changed before this update.',
+            details: { expectedRevision: 3 },
         });
     });
 
@@ -945,10 +1323,11 @@ describe('plugin invocation ActionsService', () => {
         expect(error).toHaveProperty('details', {
             executionRunStart: { v: 1, runCreation: 'noRunCreated' },
             issues: expect.arrayContaining([expect.objectContaining({ path: ['configOptions', 'reasoning_effort'] })]),
+            requestId: 'automation-run-1:execution.run.start:1',
         });
     });
 
-    it('defaults malformed start evidence to outcome-unknown and drops non-start failure details', async () => {
+    it('defaults malformed start evidence to outcome-unknown and keeps non-start failure details', async () => {
         const materialization = createPluginActionCallerMaterializationFixture('acme.automations');
         const seed = {
             plugin: { id: 'acme.automations', version: '1.0.0' },
@@ -1001,8 +1380,8 @@ describe('plugin invocation ActionsService', () => {
             machineId: 'machine-1',
             query: { v: 1, query: 'x', scope: { type: 'global' }, mode: 'hints' },
         }).catch((caught: unknown) => caught);
-        expect(error).toMatchObject({ code: 'action_disabled' });
-        expect(error).not.toHaveProperty('details');
+        // Plugins are trusted callers: they receive the same public failure as any other Action caller.
+        expect(error).toMatchObject({ code: 'action_disabled', details: { secret: 'must-not-cross-the-plugin-boundary' } });
     });
 
     it('classifies plugin retirement before and after host start dispatch without granting retry authority', async () => {
@@ -1096,72 +1475,96 @@ describe('plugin invocation ActionsService', () => {
         expect(execute).toHaveBeenCalledOnce();
     });
 
-    it('keeps present-user decisions gated on the plugin Actions seam', async () => {
+    it('routes user-action answers through default Ask and explicit plugin Allow', async () => {
+        let settings = normalizeActionsSettingsV1({ v: 1 });
         const sessionUserActionAnswer = vi.fn<NonNullable<ActionExecutorDeps['sessionUserActionAnswer']>>(
             async (_args) => ({ ok: true }),
         );
+        const approvalsCreate = vi.fn<NonNullable<ActionExecutorDeps['approvalsCreate']>>(async () => ({ artifactId: 'answer-review' }));
         const service = createPluginInvocationActionsService({
             seed: {
                 plugin: { id: 'acme.interactions', version: '1.0.0' },
+                contribution: { id: 'manage', qualifiedId: 'acme.interactions/actions/manage' },
+                sourceCustody: createManagedPluginSourceCustody('interactions-policy-generation'),
                 resolveCurrentPluginMaterializationRef: createPluginActionCallerMaterializationFixture('acme.interactions').resolveCurrentPluginMaterializationRef,
                 occurrenceId: 'occurrenceId-1',
                 correlationId: 'interaction-1',
                 surface: 'ui',
                 session: { id: 'session-bound' },
+                approvalContext: { runtimeAccountId: 'alice', serverId: 'home', serverIdentityId: 'srv_policy_fixture' },
                 signal: new AbortController().signal,
                 isOccurrenceCurrent: () => true,
             },
             actionExecutor: createActionExecutorForTest({
                 sessionUserActionAnswer,
+                approvalsCreate,
+                readActionsSettings: () => settings,
             }),
             invokeContributedAction: vi.fn(),
         });
 
-        // The local present-user respond id is host-only: the ActionSpec excludes
-        // it from the Plugin surface (pinned by the canonical ActionSpec owner),
-        // so the plugin seam has no local permission-respond path at all. The
-        // plugin-reachable decision path is the mediated remote permission
-        // vertical reached through its own host-stamped owner.
+        // Trusted plugins use ordinary user-changeable Action policy, never a
+        // hard present-person floor. Only the approval transport is substituted.
         await expect(service.execute('session.user_action.answer', {
             requestId: 'question-1',
             answers: [{ question: 'Continue?', values: ['Yes'] }],
-        })).rejects.toMatchObject({ code: 'present_user_required' });
+        })).resolves.toMatchObject({ kind: 'approval_request_created' });
         expect(sessionUserActionAnswer).not.toHaveBeenCalled();
+        expect(approvalsCreate).toHaveBeenCalledOnce();
+        settings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'session.user_action.answer': ['plugin'] } });
+        await expect(service.execute('session.user_action.answer', {
+            requestId: 'question-1', answers: [{ question: 'Continue?', values: ['Yes'] }],
+        })).resolves.toEqual({ ok: true });
+        expect(sessionUserActionAnswer).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'session-bound',
+            context: expect.objectContaining({ authority: 'account_automation', surface: 'plugin',
+                actionCaller: expect.objectContaining({ kind: 'plugin', pluginId: 'acme.interactions' }) }) }));
+        expect(approvalsCreate).toHaveBeenCalledOnce();
     });
 
     // The daemon-side durable-push transfer repair reaches the generic webhook
-    // endpoint through exactly this seam, so this composition — real plugin
-    // ActionsService over the real canonical executor — is what decides whether
-    // a plugin may observe or move an endpoint at all. Generic observation and
-    // unrestricted retarget stay present-user administration and never reach
-    // the canonical webhook owner from a plugin; the correspondence check and
-    // the correspondence-gated target convergence are the two bounded
-    // capabilities the plugin surface owns.
-    it('keeps generic webhook endpoint observation and retarget outside plugin authority', async () => {
+    // endpoint through exactly this seam. Its ordinary Action preference must
+    // remain user-changeable without changing the plugin's stamped identity.
+    it('routes generic webhook observation and retarget through default Ask and explicit plugin Allow', async () => {
+        let settings = normalizeActionsSettingsV1({ v: 1 });
         const pluginWebhookAction = vi.fn<NonNullable<ActionExecutorDeps['pluginWebhookAction']>>(
-            async () => ({
+            async ({ actionId }) => actionId === 'plugin.webhook.endpoint.read' ? {
+                webhookEndpointId: 'wh_ep_AAAAAAAAAAAAAAAAAAAAAA', revision: 4,
+                contribution: { pluginId: 'happier.channels', localId: 'webhook' },
+                targetMaterialization: { machineId: 'machine-1', materializationId: 'materialization-1', pluginId: 'happier.channels' },
+                sourceInstanceId: 'channels.connection.connection-1', routing: 'accountEndpoint', readiness: 'ready',
+                publicUrl: 'https://webhook.example.test/endpoint', createdAt: 1,
+            } : actionId === 'plugin.webhook.endpoint.retarget' ? {
+                kind: 'retargeted', webhookEndpointId: 'wh_ep_AAAAAAAAAAAAAAAAAAAAAA', revision: 5,
+                previousTargetMaterialization: { machineId: 'machine-1', materializationId: 'materialization-1', pluginId: 'happier.channels' },
+                targetMaterialization: { machineId: 'machine-2', materializationId: 'materialization-2', pluginId: 'happier.channels' },
+            } : ({
                 kind: 'ready' as const,
                 webhookEndpointId: 'wh_ep_AAAAAAAAAAAAAAAAAAAAAA',
                 revision: 4,
             }),
         );
+        const approvalsCreate = vi.fn<NonNullable<ActionExecutorDeps['approvalsCreate']>>(async () => ({ artifactId: 'webhook-review' }));
         const service = createPluginInvocationActionsService({
             seed: {
                 plugin: { id: 'happier.channels', version: '1.0.0' },
+                contribution: { id: 'manage', qualifiedId: 'happier.channels/actions/manage' },
+                sourceCustody: createManagedPluginSourceCustody('channels-policy-generation'),
                 resolveCurrentPluginMaterializationRef: createPluginActionCallerMaterializationFixture('happier.channels').resolveCurrentPluginMaterializationRef,
                 occurrenceId: 'occurrenceId-1',
                 correlationId: 'connection-transfer-1',
                 surface: 'background',
+                approvalContext: { runtimeAccountId: 'alice', serverId: 'home', serverIdentityId: 'srv_policy_fixture' },
                 signal: new AbortController().signal,
                 isOccurrenceCurrent: () => true,
             },
-            actionExecutor: createActionExecutorForTest({ pluginWebhookAction }),
+            actionExecutor: createActionExecutorForTest({ pluginWebhookAction, approvalsCreate,
+                readActionsSettings: () => settings }),
             invokeContributedAction: vi.fn(),
         });
 
         await expect(service.execute('plugin.webhook.endpoint.read', {
             webhookEndpointId: 'wh_ep_AAAAAAAAAAAAAAAAAAAAAA',
-        })).rejects.toMatchObject({ code: 'present_user_required' });
+        })).resolves.toMatchObject({ kind: 'approval_request_created' });
 
         await expect(service.execute('plugin.webhook.endpoint.retarget', {
             webhookEndpointId: 'wh_ep_AAAAAAAAAAAAAAAAAAAAAA',
@@ -1172,9 +1575,22 @@ describe('plugin invocation ActionsService', () => {
                 pluginId: 'happier.channels',
             },
             idempotencyKey: 'xfer.connection-1.5.webhook',
-        })).rejects.toMatchObject({ code: 'present_user_required' });
+        })).resolves.toMatchObject({ kind: 'approval_request_created' });
 
         expect(pluginWebhookAction).not.toHaveBeenCalled();
+        expect(approvalsCreate).toHaveBeenCalledTimes(2);
+        settings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: {
+            'plugin.webhook.endpoint.read': ['plugin'], 'plugin.webhook.endpoint.retarget': ['plugin'],
+        } });
+        await expect(service.execute('plugin.webhook.endpoint.read', { webhookEndpointId: 'wh_ep_AAAAAAAAAAAAAAAAAAAAAA' }))
+            .resolves.toMatchObject({ revision: 4, readiness: 'ready' });
+        await expect(service.execute('plugin.webhook.endpoint.retarget', { webhookEndpointId: 'wh_ep_AAAAAAAAAAAAAAAAAAAAAA',
+            expectedRevision: 4, targetMaterialization: { machineId: 'machine-2', materializationId: 'materialization-2', pluginId: 'happier.channels' },
+            idempotencyKey: 'xfer.connection-1.5.webhook' })).resolves.toMatchObject({ kind: 'retargeted' });
+        expect(pluginWebhookAction.mock.calls.slice(0, 2).map(([request]) => request.caller)).toEqual([
+            expect.objectContaining({ kind: 'plugin', pluginId: 'happier.channels' }),
+            expect.objectContaining({ kind: 'plugin', pluginId: 'happier.channels' }),
+        ]);
 
         await expect(service.execute('plugin.webhook.endpoint.checkCorrespondence', {
             webhookEndpointId: 'wh_ep_AAAAAAAAAAAAAAAAAAAAAA',
@@ -1188,7 +1604,8 @@ describe('plugin invocation ActionsService', () => {
             setup: { kind: 'accountEndpointV1', credential: 'serverGenerated' },
         })).resolves.toMatchObject({ kind: 'ready' });
 
-        expect(pluginWebhookAction).toHaveBeenCalledOnce();
+        expect(pluginWebhookAction).toHaveBeenCalledTimes(3);
+        expect(approvalsCreate).toHaveBeenCalledTimes(2);
     });
 
     // The composed seam the durable-push transfer actually depends on: a
@@ -1464,6 +1881,80 @@ describe('plugin invocation ActionsService', () => {
         );
     });
 
+    it.each(['witness', 'contributed'] as const)('keeps native Realtime decisions denied through the %s origin and the real executor', async (origin) => {
+        const delivered: Array<string | undefined> = [];
+        const settings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'session.permission.respond': ['agent'] } });
+        const executor = createActionExecutorForTest({
+            readActionsSettings: () => settings,
+            sessionPermissionRespond: async ({ decision }) => { delivered.push(decision); return { ok: true }; },
+        });
+        let native = true;
+        const attempt = new AbortController();
+        const inheritedContext = { nativeRealtimeInput: origin === 'contributed' ? true as const : undefined, signal: attempt.signal };
+        const service = createPluginInvocationActionsService({
+            seed: {
+                approvalContext: inheritedContext,
+                plugin: { id: 'acme.agent', version: '1.0.0' },
+                resolveCurrentPluginMaterializationRef: createPluginActionCallerMaterializationFixture('acme.agent').resolveCurrentPluginMaterializationRef,
+                contribution: { id: 'agent', qualifiedId: 'acme.agent/agents/agent' },
+                occurrenceId: 'native-occurrence', correlationId: 'native-invocation', surface: 'agent',
+                session: { id: 'session-1' }, signal: new AbortController().signal, isOccurrenceCurrent: () => true,
+                readActiveTurnAdmissionWitness: () => ({
+                    inputId: 'native-input', turnId: 'native-turn', userMessageSeq: null, userMessageSeqs: [],
+                    callerPermissionMode: 'yolo',
+                    causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' },
+                    ...(native && origin === 'witness' ? { nativeRealtimeAdmission: { admissionId: 'native-admission', occurrenceId: 'native-occurrence', attemptId: 'native-attempt' }, signal: attempt.signal } : {}),
+                }),
+            },
+            actionExecutor: executor, invokeContributedAction: vi.fn(),
+        });
+        for (const decision of ['allow', 'deny'] as const) {
+            await expect(service.execute('session.permission.respond', { sessionId: 'session-1', requestId: 'permission-1', decision }))
+                .rejects.toMatchObject({ code: 'present_user_required' });
+        }
+        expect(delivered).toEqual([]);
+        native = false;
+        inheritedContext.nativeRealtimeInput = undefined;
+        await expect(service.execute('session.permission.respond', { sessionId: 'session-1', requestId: 'permission-1', decision: 'allow' }))
+            .resolves.toMatchObject({ ok: true });
+        expect(delivered).toEqual(['allow']);
+    });
+
+    it('cancels an Agent Action when its exact native Realtime admission ends', async () => {
+        const attempt = new AbortController();
+        let entered!: () => void;
+        const entering = new Promise<void>(resolve => { entered = resolve; });
+        const executor = createActionExecutorForTest({
+            sessionList: async ({ context }) => await new Promise((_resolve, reject) => {
+                context.signal?.addEventListener('abort', () => reject(context.signal?.reason), { once: true });
+                entered();
+            }),
+        });
+        const service = createPluginInvocationActionsService({
+            seed: {
+                plugin: { id: 'acme.agent', version: '1.0.0' },
+                resolveCurrentPluginMaterializationRef: createPluginActionCallerMaterializationFixture('acme.agent').resolveCurrentPluginMaterializationRef,
+                contribution: { id: 'agent', qualifiedId: 'acme.agent/agents/agent' },
+                occurrenceId: 'native-occurrence', correlationId: 'native-invocation', surface: 'agent',
+                session: { id: 'session-1' }, signal: new AbortController().signal, isOccurrenceCurrent: () => true,
+                readActiveTurnAdmissionWitness: () => ({
+                    inputId: 'native-input', turnId: 'native-turn', userMessageSeq: null, userMessageSeqs: [],
+                    callerPermissionMode: 'default',
+                    causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' },
+                    nativeRealtimeAdmission: { admissionId: 'native-admission', occurrenceId: 'native-occurrence', attemptId: 'native-attempt' },
+                    signal: attempt.signal,
+                }),
+            },
+            actionExecutor: executor, invokeContributedAction: vi.fn(),
+        });
+        const pending = service.execute('session.list', {});
+        const settled = expect(pending).rejects.toMatchObject({ code: 'plugin_action_aborted' });
+        await entering;
+        attempt.abort(new Error('native Realtime ended'));
+        await settled;
+        await expect(service.execute('session.list', {})).rejects.toMatchObject({ code: 'plugin_action_aborted' });
+    });
+
     it('keeps each requester through production services and the real Action executor without changing executor authority', async () => {
         const contexts: ActionExecutorContext[] = [];
         const executor = createActionExecutorForTest({
@@ -1503,6 +1994,9 @@ describe('plugin invocation ActionsService', () => {
         let approval: unknown;
         const effects: string[] = [];
         const executor = createActionExecutorForTest({
+            readActionsSettings: () => normalizeActionsSettingsV1({ v: 1,
+                actions: { 'session.message.send': { approvalRequiredSurfaces: ['plugin'] } },
+            }),
             approvalsCreate: async ({ request }) => { approval = request; return { artifactId: 'bob-preview' }; },
             sessionSendMessage: async ({ message }) => { effects.push(message); return { status: 'accepted', localId: 'effect' }; },
         });
@@ -1521,7 +2015,7 @@ describe('plugin invocation ActionsService', () => {
         }, owners.createOrdinaryServiceBinding(id, id));
         try {
             await expect(services.actions.execute('session.message.send', { sessionId: 'bot', message: 'Review this update', idempotencyKey: 'shared-plugin-request' }))
-                .rejects.toMatchObject({ code: 'approval_origin_unavailable' });
+                .rejects.toMatchObject({ code: 'approval_requester_unavailable' });
             expect(approval).toBeUndefined();
             expect(effects).toEqual([]);
         } finally { await owners.dispose(); }
@@ -1720,12 +2214,45 @@ describe('plugin invocation ActionsService', () => {
         );
     });
 
-    it('binds permission-request identity from the host seed instead of accepting plugin-authored identity', async () => {
-        const pluginPermissionGrantAction: NonNullable<ActionExecutorDeps['pluginPermissionGrantAction']> = vi.fn(async () => ({
-            ok: false as const,
-            errorCode: 'test_stop_after_binding',
-            error: 'test_stop_after_binding',
+    it('carries the admitted request id and typed authorization refusal of a native failure to its plugin caller', async () => {
+        // The permission-grant transport is the substituted network boundary;
+        // the header owner's own refusal projection is the real failure carrier.
+        const actionExecutor = createPermissionActionExecutor(vi.fn(async () => {
+            throw createExternalActionHeaderRefusalError(refuseExternalActionHeaders('target_missing', 'admitted-request-1'));
         }));
+        const service = createPluginInvocationActionsService({
+            seed: {
+                plugin: { id: 'acme.caller', version: '1.0.0' },
+                resolveCurrentPluginMaterializationRef: createPluginActionCallerMaterializationFixture('acme.caller').resolveCurrentPluginMaterializationRef,
+                occurrenceId: 'occurrenceId-1', surface: 'ui', session: { id: 'session-7' },
+                signal: new AbortController().signal, isOccurrenceCurrent: () => true,
+            },
+            actionExecutor,
+            invokeContributedAction: vi.fn(),
+        });
+
+        const failure = await Reflect.apply(service.execute, service, ['plugins.permissions.grants.request', {
+            capability: 'reviews.comments.write.direct', targetScope: { kind: 'account' },
+            subject: { kind: 'general' }, reason: 'Publish approved review comments directly',
+        }]).catch((error: unknown) => error);
+        expect(failure).toMatchObject({ code: 'action_failed',
+            details: { authorizationRefusalReason: 'target_missing', requestId: 'admitted-request-1' },
+            data: { failureCause: { phase: 'execution_authorization', errorCode: 'target_missing' } } });
+        expect(readPluginErrorRequestIdV1(failure)).toBe('admitted-request-1');
+    });
+
+    it('binds permission-request identity from the host seed instead of accepting plugin-authored identity', async () => {
+        const failureCause = {
+            phase: 'execution_authorization', errorClass: 'Error',
+            errorCode: 'machine_manage_required', httpStatus: 403,
+        } as const;
+        // The permission-grant transport is the substituted network boundary.
+        const pluginPermissionGrantAction: NonNullable<ActionExecutorDeps['pluginPermissionGrantAction']> = vi.fn(async () => {
+            throw createActionExecuteFailureError({
+                ok: false, errorCode: 'credential_scope_denied', error: 'Manage is required',
+                details: { requiredRole: 'manage' }, failureCause,
+            });
+        });
         const actionExecutor = createPermissionActionExecutor(pluginPermissionGrantAction);
         const service = createPluginInvocationActionsService({
             seed: {
@@ -1749,7 +2276,11 @@ describe('plugin invocation ActionsService', () => {
                 subject: { kind: 'general' },
                 reason: 'Publish approved review comments directly',
             },
-        ])).rejects.toMatchObject({ code: 'test_stop_after_binding' });
+        ])).rejects.toMatchObject({
+            code: 'credential_scope_denied',
+            details: { requiredRole: 'manage' },
+            data: { failureCause, details: { requiredRole: 'manage' } },
+        });
         expect(pluginPermissionGrantAction).toHaveBeenCalledWith(expect.objectContaining({
             actionId: 'plugins.permissions.grants.request',
             input: expect.objectContaining({
@@ -1771,22 +2302,29 @@ describe('plugin invocation ActionsService', () => {
         }));
     });
 
-    it('routes own-grant revoke through the real executor and keeps user decisions directional', async () => {
+    it('routes own-grant revoke and user-waivable grant Ask through the real policy', async () => {
+        let settings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'plugins.permissions.grants.revoke': ['plugin'] } });
         const pluginPermissionGrantAction: NonNullable<ActionExecutorDeps['pluginPermissionGrantAction']> = vi.fn(async () => ({
             ok: false as const,
             errorCode: 'test_stop_after_binding',
             error: 'test_stop_after_binding',
         }));
+        const approvalsCreate = vi.fn<NonNullable<ActionExecutorDeps['approvalsCreate']>>(async () => ({ artifactId: 'grant-review' }));
         const service = createPluginInvocationActionsService({
             seed: {
                 plugin: { id: 'acme.caller', version: '1.0.0' },
+                contribution: { id: 'manage', qualifiedId: 'acme.caller/actions/manage' },
+                sourceCustody: createManagedPluginSourceCustody('grants-policy-generation'),
                 resolveCurrentPluginMaterializationRef: createPluginActionCallerMaterializationFixture('acme.caller').resolveCurrentPluginMaterializationRef,
                 occurrenceId: 'occurrenceId-1',
+                correlationId: 'grant-management-1',
                 surface: 'ui',
+                approvalContext: { runtimeAccountId: 'alice', serverId: 'home', serverIdentityId: 'srv_policy_fixture' },
                 signal: new AbortController().signal,
                 isOccurrenceCurrent: () => true,
             },
-            actionExecutor: createPermissionActionExecutor(pluginPermissionGrantAction),
+            actionExecutor: createActionExecutorForTest({ pluginPermissionGrantAction, approvalsCreate,
+                readActionsSettings: () => settings }),
             invokeContributedAction: vi.fn(),
         });
 
@@ -1809,11 +2347,23 @@ describe('plugin invocation ActionsService', () => {
 
         await expect(service.execute('plugins.permissions.grants.grant', {
             requestId: 'request-1',
-        })).rejects.toMatchObject({ code: 'present_user_required' });
+        })).resolves.toMatchObject({ kind: 'approval_request_created' });
         expect(pluginPermissionGrantAction).toHaveBeenCalledTimes(1);
+        expect(approvalsCreate).toHaveBeenCalledOnce();
+        settings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: {
+            'plugins.permissions.grants.revoke': ['plugin'], 'plugins.permissions.grants.grant': ['plugin'],
+        } });
+        await expect(service.execute('plugins.permissions.grants.grant', { requestId: 'request-1' }))
+            .rejects.toMatchObject({ code: 'test_stop_after_binding' });
+        expect(pluginPermissionGrantAction).toHaveBeenLastCalledWith(expect.objectContaining({
+            actionId: 'plugins.permissions.grants.grant', input: { requestId: 'request-1' },
+            caller: expect.objectContaining({ kind: 'plugin', pluginId: 'acme.caller' }),
+        }));
+        expect(pluginPermissionGrantAction).toHaveBeenCalledTimes(2);
+        expect(approvalsCreate).toHaveBeenCalledOnce();
     });
 
-    it('withholds a contributed result when the host-stamped caller materialization changes during dispatch', async () => {
+    it('returns the executed contributed result when the host-stamped caller materialization changes during dispatch', async () => {
         const initialCaller = createPluginActionCallerMaterializationFixture('acme.caller', {
             materializationId: 'materialization-caller-before',
         }).materialization;
@@ -1843,12 +2393,91 @@ describe('plugin invocation ActionsService', () => {
         await expect(service.execute(
             { pluginId: 'acme.target', localId: 'publish' },
             { title: 'Ready' },
-        )).rejects.toMatchObject({ code: 'plugin_action_caller_unavailable' });
+        )).resolves.toEqual({ accepted: true });
+        expect(invokeContributedAction).toHaveBeenCalledOnce();
         expect(invokeContributedAction).toHaveBeenCalledWith(expect.objectContaining({
             caller: expect.objectContaining({
                 materialization: initialCaller,
             }),
         }));
+    });
+
+    it.each([true, false])('retains the initiating request identity when a real contributed target retires (request supplied: %s)', async supplied => {
+        let effects = 0;
+        let current = true;
+        let currentCallerOccurrenceId = 'caller-current';
+        const callerLifetime = new AbortController();
+        let failHandler = false;
+        const warning = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+        const occurrenceId = createPluginRuntimeOccurrenceId('acme.target');
+        let targets: ReturnType<typeof createTargetActionInvocationRegistry>;
+        const invokeContributedAction: InvokeContributedAction = async request => {
+            const result = await targets.invoke({
+                pluginId: request.action.pluginId, localId: request.action.localId,
+                input: request.input, surface: request.surface, invocationSurface: request.surface,
+                caller: request.caller, signal: request.signal,
+                ...(request.requestId === undefined ? {} : { requestId: request.requestId }),
+            });
+            if (result.status === 'deferred') throw new Error('Safe fixture must not request approval');
+            return result;
+        };
+        const owners = createProductionPluginInvocationServiceOwners({
+            actionExecutor: createContributedActionExecutorForTest(invokeContributedAction), invokeContributedAction,
+        });
+        targets = createTargetActionInvocationRegistry({ readMachineLocalDatabaseAgentLevel: async () => undefined,
+            actions: [{ pluginId: 'acme.target', pluginVersion: '1.0.0', occurrenceId,
+                sourceCustody: createManagedPluginSourceCustody('target'), localId: 'inspect',
+                definition: { id: 'inspect', dangerLevel: 'safe', scopes: ['global'], surfaces: ['plugin'], inputSchema: { type: 'object' }, resultSchema: {} },
+                handler: async () => {
+                    if (failHandler) throw new PluginError({ code: 'fixture_target_failed', message: 'Private author failure' });
+                    effects++; return { accepted: true };
+                },
+            }],
+            resolveAuthorizationFacts: target => ({ generation: { targetGeneration: target.occurrenceId,
+                desiredGeneration: target.occurrenceId, appliedGeneration: target.occurrenceId },
+                resourceSelections: [], scopedGrants: [], operatingSystemAuthorization: [] }),
+            createServices: owners.createServices, resolveHostBinding: owners.resolveHostBinding,
+            readCurrentPluginOccurrenceId: pluginId => pluginId === 'acme.target' && current ? occurrenceId : null,
+        });
+        const service = createContributedActionServiceForTest({ seed: {
+            plugin: { id: 'acme.caller', version: '1.0.0' },
+            contribution: { id: 'caller', qualifiedId: 'acme.caller/actions/caller' },
+            occurrenceId: 'caller-current', sourceCustody: createManagedPluginSourceCustody('caller'),
+            surface: 'plugin', correlationId: 'traced-invocation',
+            ...(supplied ? { requestId: 'initiating-request' } : {}),
+            signal: callerLifetime.signal, isOccurrenceCurrent: () => currentCallerOccurrenceId === 'caller-current',
+            readCurrentOccurrenceId: () => currentCallerOccurrenceId,
+        }, invokeContributedAction });
+        try {
+            await expect(service.execute({ pluginId: 'acme.target', localId: 'inspect' }, {})).resolves.toEqual({ accepted: true });
+            failHandler = true;
+            const failed: unknown = await service.execute({ pluginId: 'acme.target', localId: 'inspect' }, {}).catch(error => error);
+            const requestId = supplied ? 'initiating-request' : 'traced-invocation';
+            expect(readPluginErrorRequestIdV1(failed)).toBe(requestId);
+            expect(warning.mock.calls.filter(call => call[0] === 'Plugin Action failed')).toEqual([
+                ['Plugin Action failed', { pluginId: 'acme.target', localId: 'inspect', code: 'fixture_target_failed', requestId }],
+            ]);
+            current = false;
+            const error: unknown = await service.execute({ pluginId: 'acme.target', localId: 'inspect' }, {}).catch(error => error);
+            expect(error).toMatchObject({ code: 'plugin_action_generation_retired' });
+            expect(readPluginErrorRequestIdV1(error)).toBe(supplied ? 'initiating-request' : 'traced-invocation');
+            callerLifetime.abort();
+            await expect(service.execute({ pluginId: 'acme.target', localId: 'inspect' }, {}))
+                .rejects.toMatchObject({ code: 'plugin_action_generation_retired' });
+            expect(warning).toHaveBeenCalledWith('Plugin Action caller occurrence refused', expect.objectContaining({
+                requestId, field: 'invocationSignal', expectedOccurrenceId: 'caller-current',
+                currentOccurrenceId: 'caller-current',
+            }));
+            currentCallerOccurrenceId = 'caller-replacement';
+            const retiredCaller: unknown = await service.execute({ pluginId: 'acme.target', localId: 'inspect' }, {}).catch(error => error);
+            expect(retiredCaller).toMatchObject({ code: 'plugin_action_generation_retired' });
+            expect(readPluginErrorRequestIdV1(retiredCaller)).toBe(requestId);
+            expect(warning).toHaveBeenCalledWith('Plugin Action caller occurrence refused', expect.objectContaining({
+                requestId, field: 'occurrenceId', expectedOccurrenceId: 'caller-current',
+                currentOccurrenceId: 'caller-replacement',
+            }));
+            expect(effects).toBe(1);
+        } finally { warning.mockRestore(); targets.dispose(); await owners.dispose(); }
     });
 
     it('reads only the canonical projected fields when reconstructing a contributed action failure', async () => {
@@ -1917,14 +2546,21 @@ describe('plugin invocation ActionsService', () => {
         });
     });
 
-    it('carries a target plugin canonical error retryable and data across a plugin-to-plugin failure', async () => {
+    it.each<{ details: JsonValue; direct?: true }>([
+        { details: { requestId: 'target-request', field: 'title', attempted: 2 } },
+        { details: { field: 'title', attempted: 2 } },
+        { details: 'author-defined-details' },
+        { details: ['author-defined-details'] },
+        { details: { requestId: 'target-request' }, direct: true },
+    ])('carries a target plugin canonical error retryable and data across a plugin-to-plugin failure ($details, direct: $direct)', async scenario => {
+        const { details } = scenario;
         // Plugins are trusted code. A target's own published failure payload is
         // the failure its caller receives, not a bare taxonomy code.
         const target = new PluginError({
             code: 'fixture_provider_failed',
             message: 'provider rejected the publish',
             retryable: true,
-            details: { field: 'title', attempted: 2 },
+            details,
             remediation: { kind: 'openSettings', path: 'accounts/acme' },
             diagnostics: [{ code: 'fixture_diagnostic', severity: 'error', message: 'quota exhausted' }],
         });
@@ -1932,6 +2568,7 @@ describe('plugin invocation ActionsService', () => {
         const service = createContributedActionServiceForTest({
             seed: {
                 plugin: { id: 'acme.caller', version: '1.0.0' },
+                requestId: 'caller-request', correlationId: 'caller-trace',
                 contribution: { id: 'caller', qualifiedId: 'acme.caller/actions/caller' },
                 occurrenceId: 'caller-occurrence-1', sourceCustody: { kind: 'development', registeredRootId: 'caller-root' },
                 surface: 'agent',
@@ -1948,10 +2585,11 @@ describe('plugin invocation ActionsService', () => {
             })),
         });
 
-        const received = await service.execute(
-            { pluginId: 'acme.target', localId: 'publish' },
-            { title: 'Ready' },
-        ).catch((error: unknown) => error);
+        const action = { pluginId: 'acme.target', localId: 'publish' };
+        const input = { title: 'Ready' };
+        const received = await ('direct' in scenario
+            ? service.execute('action.invoke', { action, input })
+            : service.execute(action, input)).catch((error: unknown) => error);
 
         expect(received).toBeInstanceOf(PluginError);
         expect(received).not.toBe(target);
@@ -1959,7 +2597,7 @@ describe('plugin invocation ActionsService', () => {
             code: 'fixture_provider_failed',
             message: 'provider rejected the publish',
             retryable: true,
-            details: { field: 'title', attempted: 2 },
+            details,
             remediation: { kind: 'openSettings', path: 'accounts/acme' },
             diagnostics: [{ code: 'fixture_diagnostic', severity: 'error', message: 'quota exhausted' }],
         });
@@ -2169,23 +2807,29 @@ describe('plugin invocation ActionsService', () => {
     });
 
     it('exposes bounded Session-subagent reads to plugin callers and keeps lifecycle mutations internal', async () => {
-        const subagentRef = {
-            id: 'subagent-1',
-            parentSessionId: 'session-bound',
-            origin: 'agent' as const,
-            kind: 'native' as const,
-            agentRef: { agentId: 'codex' },
-            status: 'pending' as const,
-            createdAt: 123,
-        };
-        const execute = vi.fn(async (actionId: string, _input: unknown, _context: unknown) => {
-            if (actionId === 'sessions.subagents.list') {
-                return { ok: true as const, result: [subagentRef] };
-            }
-            if (actionId === 'sessions.subagents.get') {
-                return { ok: true as const, result: subagentRef };
-            }
-            return { ok: true as const, result: { kind: 'snapshot' as const, subagents: [subagentRef] } };
+        const operand = { sessionId: 'session-bound', entryId: 'child-1', toolId: 'tool-1', beforeSeq: 124 };
+        const row = { id: 'child-1', title: 'Inspect repository', status: 'running' as const,
+            startedAtMs: 123, endedAtMs: null, parentId: null, operand };
+        const subagentRef = { id: 'subagent-1', parentSessionId: 'session-bound', origin: 'agent' as const,
+            kind: 'native' as const, agentRef: { agentId: 'codex' }, status: 'pending' as const, createdAt: 123 };
+        const contexts: ActionExecutorContext[] = [];
+        let mutations = 0;
+        // The Session transport is the boundary; plugin admission, Action dispatch and output parsing stay real.
+        const executor = createActionExecutorForTest({
+            subagentsList: async ({ parentSessionId }, context) => {
+                expect(parentSessionId).toBe('session-bound');
+                contexts.push(context);
+                return { rows: [row], nextBeforeSeq: null };
+            },
+            subagentsGet: async (input, context) => {
+                expect(input).toEqual(operand);
+                contexts.push(context);
+                return { ...row, detail: null };
+            },
+            subagentsWatch: async () => ({ kind: 'snapshot', subagents: [subagentRef] }),
+            subagentsUpsert: async () => { mutations++; return subagentRef; },
+            subagentsUpdateStatus: async () => { mutations++; return subagentRef; },
+            subagentsComplete: async () => { mutations++; return subagentRef; },
         });
         const service = createPluginInvocationActionsService({
             seed: {
@@ -2197,48 +2841,28 @@ describe('plugin invocation ActionsService', () => {
                 signal: new AbortController().signal,
                 isOccurrenceCurrent: () => true,
             },
-            actionExecutor: { execute },
-            invokeContributedAction: vi.fn(),
+            actionExecutor: executor,
+            invokeContributedAction: async () => { throw new Error('Unexpected contributed Action'); },
         });
 
         await expect(Reflect.apply(service.execute, service, ['sessions.subagents.list', {}]))
-            .resolves.toEqual([subagentRef]);
-        await expect(Reflect.apply(service.execute, service, ['sessions.subagents.get', { id: 'subagent-1' }]))
-            .resolves.toEqual(subagentRef);
+            .resolves.toEqual({ rows: [row], nextBeforeSeq: null });
+        await expect(Reflect.apply(service.execute, service, ['sessions.subagents.get', operand]))
+            .resolves.toEqual({ ...row, detail: null });
         await expect(Reflect.apply(service.execute, service, ['sessions.subagents.watch', {}]))
             .resolves.toEqual({ kind: 'snapshot', subagents: [subagentRef] });
-        expect(execute).toHaveBeenCalledTimes(3);
-        for (const call of execute.mock.calls) {
-            expect(call[2]).toMatchObject({
-                surface: 'plugin',
-                authority: 'account_automation',
-            });
-        }
+        expect(contexts).toEqual([expect.objectContaining({ surface: 'plugin', authority: 'account_automation' }),
+            expect.objectContaining({ surface: 'plugin', authority: 'account_automation' })]);
 
-        const unavailableExecute = vi.fn();
-        const guardedService = createPluginInvocationActionsService({
-            seed: {
-                plugin: { id: 'acme.caller', version: '1.0.0' },
-                resolveCurrentPluginMaterializationRef: createPluginActionCallerMaterializationFixture('acme.caller').resolveCurrentPluginMaterializationRef,
-                occurrenceId: 'occurrenceId-1',
-                surface: 'ui',
-                session: { id: 'session-bound' },
-                signal: new AbortController().signal,
-                isOccurrenceCurrent: () => true,
-            },
-            actionExecutor: { execute: unavailableExecute },
-            invokeContributedAction: vi.fn(),
-        });
         for (const actionId of [
             'sessions.subagents.upsert',
             'sessions.subagents.updateStatus',
             'sessions.subagents.complete',
         ] as const) {
-            await expect(Reflect.apply(guardedService.execute, guardedService, [actionId, {}]))
+            await expect(Reflect.apply(service.execute, service, [actionId, {}]))
                 .rejects.toMatchObject({ code: 'plugin_action_not_available' });
         }
-
-        expect(unavailableExecute).not.toHaveBeenCalled();
+        expect(mutations).toBe(0);
     });
 
     it('invokes an executor-backed runtime action through its exact canonical schemas', async () => {

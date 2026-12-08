@@ -1,9 +1,12 @@
 import type { OpenCodeRuntimeEvent } from './runtimeEvents.js';
+import type { AgentSessionCompactRequest, AgentSessionModelsSnapshot } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { OpenCodePreflightModel } from '../../preflight/models.js';
 
 export type OpenCodeModelCatalogSnapshot = Readonly<{
   observedAt: number;
   models: readonly OpenCodePreflightModel[] | null;
+  currentModelId?: string | null;
+  catalogConfidence?: AgentSessionModelsSnapshot['catalogConfidence'];
 }>;
 
 export type OpenCodeModeCatalogSnapshot = Readonly<{
@@ -41,22 +44,17 @@ export type OpenCodeRuntimeTurnOperations = Readonly<{
     meta?: OpenCodePromptSendMeta,
   ): Promise<Readonly<{
     providerUserMessageId: string | null;
-    effectiveModelId?: string | null;
   }>>;
   steerInFlightTurn(
     message: string,
     meta?: OpenCodePromptSendMeta,
   ): Promise<Readonly<{
     providerUserMessageId: string | null;
-    effectiveModelId?: string | null;
   }>>;
   waitForTurnCompletion(): Promise<void>;
   subscribeRuntimeEvents(handler: (message: OpenCodeRuntimeEvent) => void): () => void;
   cancelTurn(): Promise<void>;
-  compactContext(request: Readonly<{
-    compactionId: string;
-    instructions?: string;
-  }>): Promise<void>;
+  compactContext(request: Readonly<AgentSessionCompactRequest>): Promise<void>;
   listSkills(input?: Readonly<{ directory?: string | null }>): Promise<unknown>;
   readSessionIdentity(): Readonly<{ sessionId: string | null }>;
   readModelCatalog(): OpenCodeModelCatalogSnapshot;

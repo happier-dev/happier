@@ -2,15 +2,19 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { DaemonLocalServiceLauncherStartResponseV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import type {
-    LocalServiceLauncherSnapshotV1,
-    RuntimeActionExecute,
+    LocalServiceLauncherSnapshotV1} from '@happier-dev/protocol/local/services/launcher/v1';
+import type {
     ApprovalRequestV2,
-} from '@happier-dev/protocol';
-import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol';
+} from '@happier-dev/protocol/approvals/approvalRequestV1';
+import type { FrontDoorRuntimeActionExecute as RuntimeActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import type { ActionApprovalRegistration, ActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
 import { renderHook } from '@/dev/testkit';
 import type { LocalServiceLaunchTarget } from '@/sync/domains/local/services/launch';
 import { areServerProfileIdentifiersEquivalent, removeServerProfile, setServerProfileIdentityForUrl, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
+
+// Load the real Action graph during collection, outside each behavior case's clock.
+await import('./launcherStartAction');
 
 const startedSnapshot = {
     v: 1,
@@ -53,6 +57,17 @@ type StartActionContextWithSnapshotApply = Readonly<{
 }>;
 
 describe('launcher start action helpers', () => {
+    it('does not dispatch Start for history with declaration metadata but no owner start action', async () => {
+        const { useLocalServiceLauncherStartAction } = await import('./launcherStartAction');
+        const runtimeActionExecute = vi.fn(async () => ({})) satisfies RuntimeActionExecute;
+        const target = { ...startableTarget, actions: [],
+            workspace: { serverId: 'server-a', machineId: 'machine-a', workspaceId: 'workspace-a', rootPath: '/accepted' },
+            declaration: { workspaceRefId: 'workspace-a', selection: { kind: 'manifest' as const, name: 'worker' } } };
+        const hook = await renderHook(() => useLocalServiceLauncherStartAction({ runtimeActionExecute, serverId: 'server-a' }));
+        expect(await hook.getCurrent()!(target)).toBeUndefined();
+        expect(runtimeActionExecute).not.toHaveBeenCalled();
+        await hook.unmount();
+    });
     it.each(['accept', 'decline', 'retire'] as const)('continues an already-returned native effect review without a pre-consent retry (%s)', async decision => {
         const { executeLocalServiceLauncherStartWithReview } = await import('./launcherStartAction');
         const cancellation = new AbortController();
@@ -221,7 +236,7 @@ describe('launcher start action helpers', () => {
         const reviewEffect = vi.fn(async (_review: unknown) => accepted);
         const context = { runtimeActionExecute, serverId: 'server-a', expectedAccountId: 'initiating-account', reviewEffect };
         const hook = await renderHook(() => useLocalServiceLauncherStartAction(context));
-        const result = await hook.getCurrent()?.(target);
+        const result = await hook.getCurrent()?.(target, { kind: 'primary' });
         expect(reviewEffect).toHaveBeenCalledWith(expect.objectContaining({ target, reviewedEffect, reviewedEffectDigest: digest }));
         expect(requests).toHaveLength(accepted ? 2 : 1);
         expect(requests[0]?.input).not.toHaveProperty('expectedEffectDigest');
@@ -251,12 +266,12 @@ describe('launcher start action helpers', () => {
         expect(requests).toHaveLength(1);
     });
 
-    it('preserves the actual accepted Project address, declaration and reviewed digest without guessing from cwd', async () => {
+    it('preserves a stopped retained Service’s accepted Project address, declaration and reviewed digest without guessing from cwd', async () => {
         const { buildLocalServiceLauncherStartRequest } = await import('./launcherStartAction');
         const workspace = { serverId: 'server-a', machineId: 'machine-a', workspaceId: 'workspace-a', rootPath: '/accepted-root' };
         const declaration = { workspaceRefId: 'workspace-a', selection: { kind: 'native' as const,
             source: { kind: 'native' as const, tool: 'package_script' as const, file: 'web/package.json', target: 'dev' } } };
-        const input = { target: { ...startableTarget, workspace, declaration, cwd: '/accepted-root/web' }, expectedEffectDigest: 'a'.repeat(64) };
+        const input = { target: { ...startableTarget, serviceState: 'stopped' as const, workspace, declaration, cwd: '/accepted-root/web' }, expectedEffectDigest: 'a'.repeat(64) };
         expect(buildLocalServiceLauncherStartRequest(input)).toMatchObject({ workspace, declaration, expectedEffectDigest: 'a'.repeat(64) });
     });
 
@@ -283,7 +298,7 @@ describe('launcher start action helpers', () => {
         const { useLocalServiceLauncherStartAction } = await import('./launcherStartAction');
         const runtimeActionExecute = vi.fn(async () => undefined) satisfies RuntimeActionExecute;
         const hook = await renderHook(() => useLocalServiceLauncherStartAction({ runtimeActionExecute, serverId: 'server-a', machineId: 'machine-a' }));
-        const packageTarget = { ...startableTarget, source: 'package_script' as const,
+        const packageTarget = { ...startableTarget, source: 'package_script' as const, actions: [],
             sourceClass: { kind: 'package_script' as const, runTargetId: 'legacy-package', packageName: 'web', scriptName: 'dev' } };
         expect(await hook.getCurrent()?.(packageTarget)).toBeUndefined();
         expect(await hook.getCurrent()?.({ ...startableTarget,
@@ -306,7 +321,7 @@ describe('launcher start action helpers', () => {
                 declaration: { workspaceRefId: 'workspace-a', selection: { kind: 'manifest' as const, name: 'web' } },
             };
             const hook = await renderHook(() => useLocalServiceLauncherStartAction({ runtimeActionExecute, serverId: home.id }));
-            expect(await hook.getCurrent()?.(target)).toBe(receipt);
+            expect(await hook.getCurrent()?.(target, { kind: 'primary' })).toBe(receipt);
             expect(requests[0]).toMatchObject({ actionId: 'localServices.launcher.start',
                 input: { workspace: target.workspace, declaration: target.declaration }, context: { serverId: 'srv_service_start_home' } });
             expect(requests[0]?.input).not.toHaveProperty('sessionId');

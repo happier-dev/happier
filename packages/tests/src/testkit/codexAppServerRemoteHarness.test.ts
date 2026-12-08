@@ -1,176 +1,109 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { spawn as spawnChild } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface, type Interface } from 'node:readline';
+import { existsSync } from 'node:fs';
+import { parseCodexCliStableVersion } from '../../../plugins/codex/src/agent/cli/detect';
+import { assertCodexToolRestrictionRuntimeSupported } from '../../../plugins/codex/src/agent/runtime/appServer/client/toolRestriction';
+import { buildCodexAppServerConfigOverrides } from '../../../plugins/codex/src/agent/runtime/appServer/config/overrides';
+import { connectManagedJsonRpcTestClient, createManagedJsonRpcTestClient } from '../../../../apps/cli/src/testkit/process/managedJsonRpc';
+import { waitFor } from './timing';
 
-import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol';
-
-import type { TestAuth } from './auth';
-
-const events: string[] = [];
-let spawned = false;
-let fetchCount = 0;
-let createdAuth: TestAuth | null = null;
-let seededAuth: TestAuth | null = null;
-let seededAuthMode: 'legacy' | 'dataKey' | 'tokenOnly' | null = null;
-let metadataEncryptionSecret: Uint8Array | null = null;
-
-function encodeMetadata(value: Record<string, unknown>): string {
-  return Buffer.from(JSON.stringify(value), 'utf8').toString('base64');
-}
-
-vi.mock('./auth', () => ({
-  createTestAuth: async () => {
-    events.push('create-auth');
-    const accountSigningSeed = new Uint8Array(32).fill(1);
-    createdAuth = {
-      token: 'token-1',
-      publicKeyBase64: 'pk-1',
-      accountSigningSeed,
-      accountMachineKey: deriveAccountMachineKeyFromRecoverySecret(accountSigningSeed),
-    };
-    return createdAuth;
-  },
-}));
-
-vi.mock('./cliAuth', () => ({
-  seedCliAuthForTestAccount: async (params: {
-    auth: TestAuth;
-    mode: 'legacy' | 'dataKey' | 'tokenOnly';
-  }) => {
-    events.push('seed-auth');
-    seededAuth = params.auth;
-    seededAuthMode = params.mode;
-  },
-}));
-
-vi.mock('./cliAttachFile', () => ({
-  writeCliSessionAttachFile: async () => {
-    events.push('write-attach');
-    return '/tmp/attach.json';
-  },
-}));
-
-vi.mock('./daemon/daemon', () => ({
-  stopDaemonFromHomeDir: async () => {
-    events.push('stop-daemon');
-  },
-}));
-
-vi.mock('./manifestForServer', () => ({
-  writeTestManifestForServer: () => {
-    events.push('write-manifest');
-  },
-}));
-
-vi.mock('./messageCrypto', () => ({
-  encryptLegacyBase64: (value: unknown, secret: Uint8Array) => {
-    metadataEncryptionSecret = secret;
-    return Buffer.from(JSON.stringify(value), 'utf8').toString('base64');
-  },
-}));
-
-vi.mock('./decryptLegacyBase64Normalized', () => ({
-  decryptLegacyBase64Normalized: (value: string) => JSON.parse(Buffer.from(value, 'base64').toString('utf8')),
-}));
-
-vi.mock('./process/serverLight', () => ({
-  startServerLight: async () => {
-    events.push('start-server');
-    return {
-      baseUrl: 'http://127.0.0.1:31735',
-      stop: async () => {
-        events.push('stop-server');
-      },
-    };
-  },
-}));
-
-vi.mock('./process/spawnProcess', () => ({
-  spawnLoggedProcess: (params: { stdoutPath: string; stderrPath: string }) => {
-    events.push('spawn');
-    spawned = true;
-    return {
-      child: { pid: 123 } as never,
-      stdoutPath: params.stdoutPath,
-      stderrPath: params.stderrPath,
-      stop: async () => {
-        events.push('stop-proc');
-      },
-    };
-  },
-}));
-
-vi.mock('./process/commands', () => ({
-  pnpmCommand: () => 'pnpm',
-}));
-
-vi.mock('./sessions', () => ({
-  createSessionWithCiphertexts: async () => {
-    events.push('create-session');
-    return { sessionId: 'session-1', tag: 'tag-1' };
-  },
-  fetchSessionV2: async () => {
-    fetchCount += 1;
-    events.push(`fetch-${fetchCount}-${spawned ? 'after-spawn' : 'before-spawn'}`);
-    return {
-      active: false,
-      agentStateVersion: spawned ? 2 : 1,
-      seq: 0,
-      metadata: encodeMetadata(
-        spawned
-          ? { codexBackendMode: 'appServer', codexSessionId: 'session-1' }
-          : { codexBackendMode: 'appServer' },
-      ),
-    };
-  },
-}));
-
-vi.mock('./timing', () => ({
-  waitFor: async (fn: () => Promise<boolean>) => {
-    events.push('wait-for');
-    const result = await fn();
-    if (!result) {
-      throw new Error('waitFor failed');
-    }
-  },
-}));
-
-describe('startCodexAppServerRemoteHarness', () => {
-  beforeEach(() => {
-    vi.resetModules();
-    events.length = 0;
-    spawned = false;
-    fetchCount = 0;
-    createdAuth = null;
-    seededAuth = null;
-    seededAuthMode = null;
-    metadataEncryptionSecret = null;
+describe('native Codex app-server boundary fixture', () => {
+  it('reports the native CLI version and tool-mode catalog required by confinement admission', async () => {
+    const { writeFakeCodexAppServerScript } = await import('./codexAppServerRemoteHarness');
+    const testDir = await mkdtemp(join(tmpdir(), 'happier-codex-app-server-version-'));
+    const scriptPath = await writeFakeCodexAppServerScript({ dir: testDir, requestLogPath: join(testDir, 'requests.jsonl') });
+    const child = spawnChild(process.execPath, [scriptPath, '--version'], {
+      cwd: testDir,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
+    child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+    const [exitCode] = await once(child, 'exit');
+    expect(exitCode, stderr).toBe(0);
+    expect(() => assertCodexToolRestrictionRuntimeSupported(parseCodexCliStableVersion(stdout)?.value)).not.toThrow();
+    const catalog = spawnChild(process.execPath, [scriptPath, 'debug', 'models'], {
+      cwd: testDir, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let models = '';
+    catalog.stdout.setEncoding('utf8').on('data', chunk => { models += chunk; });
+    const [catalogExit] = await once(catalog, 'exit');
+    expect(catalogExit).toBe(0);
+    expect(JSON.parse(models)).toMatchObject({ models: [{ slug: 'gpt-5.4', tool_mode: 'code_mode_only' }] });
   });
 
-  it('captures the pre-spawn session baseline before launching the CLI', async () => {
-    const { startCodexAppServerRemoteHarness } = await import('./codexAppServerRemoteHarness');
-    const testDir = await mkdtemp(join(tmpdir(), 'happier-codex-app-server-harness-'));
-
-    const harness = await startCodexAppServerRemoteHarness({
-      testDir,
-      runId: 'run-1',
-      testName: 'codex-app-server-harness-race',
-    });
-
+  it.skipIf(process.platform === 'win32')('serves native initialization, confinement config and turns through Unix and raw proxy transports', async () => {
+    const { writeFakeCodexAppServerScript } = await import('./codexAppServerRemoteHarness');
+    const testDir = await mkdtemp(join(tmpdir(), 'cx-socket-'));
+    const scriptPath = await writeFakeCodexAppServerScript({ dir: testDir, requestLogPath: join(testDir, 'requests.jsonl') });
+    const socketPath = join(testDir, 'private', 'app-server.sock');
+    const { processOverrides } = buildCodexAppServerConfigOverrides({}, { unlistedTools: 'deny', allowedTools: [] });
+    const server = spawnChild(process.execPath, [scriptPath, 'app-server', '--listen', `unix://${socketPath}`,
+      ...processOverrides.flatMap(override => ['-c', override])], { cwd: testDir, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stderr = '';
+    server.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
     try {
-      expect(seededAuth).toBe(createdAuth);
-      expect(seededAuthMode).toBe('legacy');
-      expect(metadataEncryptionSecret).toBe(createdAuth?.accountSigningSeed);
-      expect(events).not.toContain('wait-for');
-      expect(events).not.toContain('fetch-1-before-spawn');
-      expect(events.indexOf('spawn')).toBeLessThan(events.indexOf('fetch-1-after-spawn'));
-      expect(harness.readySession.agentStateVersion).toBe(2);
+      await waitFor(() => {
+        if (server.exitCode !== null) throw new Error(`Fake app-server exited ${server.exitCode}: ${stderr}`);
+        return existsSync(socketPath);
+      }, { failFast: true, context: 'fake native Unix control socket' });
+      for (const transport of ['unix', 'proxy'] as const) {
+        const connection = transport === 'unix'
+          ? await connectManagedJsonRpcTestClient({ cwd: testDir, socketPath })
+          : await createManagedJsonRpcTestClient({ cwd: testDir, command: process.execPath,
+            args: [scriptPath, 'app-server', 'proxy', '--sock', socketPath] });
+        try {
+          expect(await connection.client.request('initialize', {})).toMatchObject({ userAgent: expect.stringMatching(/^codex-cli\/\d+\.\d+\.\d+$/) });
+          await connection.client.notify('initialized');
+          expect(await connection.client.request('config/read', { includeLayers: false })).toMatchObject({
+            config: { features: { code_mode: { excluded_tool_namespaces: ['functions'] } }, mcp_servers: {} },
+          });
+          expect(await connection.client.request('thread/start', {})).toMatchObject({ threadId: 'thread-started' });
+          const completed: unknown[] = [];
+          const subscription = connection.client.onNotification(message => {
+            if (message.method === 'turn/completed') completed.push(message.params);
+          });
+          try {
+            const started = await connection.client.request('turn/start', { threadId: 'thread-started',
+              input: [{ type: 'text', text: 'explain' }] });
+            expect(started).toMatchObject({ turn: { id: expect.stringMatching(/^turn-/), status: 'inProgress', itemsView: 'notLoaded' } });
+            await waitFor(() => completed.length > 0, { context: 'native turn completion' });
+            expect(completed).toContainEqual({
+              threadId: 'thread-started',
+              turn: expect.objectContaining({ id: expect.stringMatching(/^turn-/), status: 'completed', items: [
+                expect.objectContaining({ type: 'agentMessage', text: 'reply:explain:done' }),
+              ], itemsView: 'summary', rootTurnId: expect.stringMatching(/^turn-/), error: null }),
+            });
+            const review = await connection.client.request('review/start', {
+              threadId: 'thread-started', target: { type: 'uncommittedChanges' },
+            });
+            expect(review).toMatchObject({ reviewThreadId: 'thread-started',
+              turn: { id: expect.stringMatching(/^review-turn-/), status: 'inProgress', items: [
+                expect.objectContaining({ type: 'userMessage', content: [
+                  expect.objectContaining({ type: 'text', text: 'current changes' }),
+                ] }),
+              ] } });
+            await waitFor(() => completed.length > 1, { context: 'native review completion' });
+            expect(completed[1]).toMatchObject({ threadId: 'thread-started',
+              turn: { id: expect.stringMatching(/^review-turn-/), status: 'completed', itemsView: 'summary',
+                items: [expect.objectContaining({ type: 'exitedReviewMode' })] } });
+          } finally {
+            await subscription.dispose();
+          }
+        } finally { await connection.dispose(); }
+      }
     } finally {
-      await harness.stop();
+      if (server.exitCode === null && server.signalCode === null) {
+        const exited = once(server, 'exit');
+        server.kill();
+        await exited;
+      }
     }
   });
 
@@ -209,9 +142,12 @@ describe('startCodexAppServerRemoteHarness', () => {
         error: expect.objectContaining({ code: -32602 }),
       });
     } finally {
-      child.kill();
+      if (child.exitCode === null && child.signalCode === null) {
+        const exited = once(child, 'exit');
+        child.kill();
+        await exited.catch(() => {});
+      }
       lines.close();
-      await once(child, 'exit').catch(() => {});
     }
   });
 
@@ -255,6 +191,7 @@ describe('startCodexAppServerRemoteHarness', () => {
     };
 
     try {
+      expect(await send(0, 'thread/name/set', { threadId: 'thread-started', name: 'Native Goal journey' })).toEqual({ id: 0, result: {} });
       expect(await send(1, 'thread/goal/get', { threadId: 'thread-started' })).toMatchObject({
         result: {
           objective: 'Ship the import',
@@ -317,9 +254,12 @@ describe('startCodexAppServerRemoteHarness', () => {
       await writeFile(modelListStatePath, JSON.stringify({ error: true }));
       expect(await send(9, 'model/list')).toMatchObject({ error: { code: -32000 } });
     } finally {
-      child.kill();
+      if (child.exitCode === null && child.signalCode === null) {
+        const exited = once(child, 'exit');
+        child.kill();
+        await exited.catch(() => {});
+      }
       lines.close();
-      await once(child, 'exit').catch(() => {});
     }
   });
 
@@ -368,7 +308,7 @@ describe('startCodexAppServerRemoteHarness', () => {
         threadId: 'thread-started',
         input: [{ type: 'text', text: 'first prompt' }],
       })).toMatchObject({
-        result: { turn: { id: 'turn-1' }, threadId: 'thread-started' },
+        result: { turn: { id: 'turn-1', rootTurnId: 'turn-1', status: 'inProgress' } },
       });
       expect(await send(3, 'turn/steer', {
         threadId: 'thread-started',
@@ -382,7 +322,7 @@ describe('startCodexAppServerRemoteHarness', () => {
         threadId: 'thread-started',
         input: [{ type: 'text', text: 'second prompt' }],
       })).toMatchObject({
-        result: { turn: { id: 'turn-2' }, threadId: 'thread-started' },
+        result: { turn: { id: 'turn-2', rootTurnId: 'turn-2', status: 'inProgress' } },
       });
       await new Promise((resolve) => setTimeout(resolve, 160));
 
@@ -418,28 +358,13 @@ describe('startCodexAppServerRemoteHarness', () => {
         },
       });
     } finally {
-      child.kill();
+      if (child.exitCode === null && child.signalCode === null) {
+        const exited = once(child, 'exit');
+        child.kill();
+        await exited.catch(() => {});
+      }
       lines.close();
-      await once(child, 'exit').catch(() => {});
     }
   });
 
-  it('can stop only the spawned Codex runtime while keeping the test server alive', async () => {
-    const { startCodexAppServerRemoteHarness } = await import('./codexAppServerRemoteHarness');
-    const testDir = await mkdtemp(join(tmpdir(), 'happier-codex-app-server-harness-runtime-stop-'));
-
-    const harness = await startCodexAppServerRemoteHarness({
-      testDir,
-      runId: 'run-1',
-      testName: 'codex-app-server-harness-runtime-stop',
-    });
-
-    try {
-      await harness.stopRuntime();
-      expect(events).toContain('stop-proc');
-      expect(events).not.toContain('stop-server');
-    } finally {
-      await harness.stop();
-    }
-  });
 });

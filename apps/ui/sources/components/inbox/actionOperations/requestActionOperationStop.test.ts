@@ -1,6 +1,7 @@
 import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
+import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { decideApprovalAsInbox, installOwnMachineApprovalReplayBoundary } from '@/dev/testkit/harness/approvalInbox';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
@@ -17,8 +18,12 @@ import { reportPopoverContentLayout, withPopoverWebGlobals } from '@/dev/testkit
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 
 import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
+import { readActionFailureDetails } from '@/dev/testkit/fixtures/actionFailureDetails';
+import { Modal } from '@/modal';
+import { t } from '@/text';
 
 const rpc = vi.hoisted(() => ({ machine: vi.fn(), session: vi.fn() }));
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 vi.mock('react-native', async () =>
@@ -46,6 +51,7 @@ await loadSyncSingletonForTests();
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
 const { requestActionOperationStop, requestAcceptedActionOperationStop } = await import('./requestActionOperationStop');
 const { useActionOperationStopControl } = await import('./useActionOperationStopControl');
+const { submitActionOperationTaskAnswer } = await import('./useActionOperationTaskQuestion');
 const { ActionOperationLedgerView } = await import('./ActionOperationLedger');
 const { ActionOperationDetailControls } = await import('./ActionOperationDetailControls');
 const { projectActionOperationDetail } = await import('./actionOperationDetailPresentation');
@@ -109,11 +115,43 @@ async function addOriginHome(options: Parameters<typeof harness.addHome>[0], mou
 }
 
 describe('requestActionOperationStop', () => {
-    beforeEach(async () => { await harness.reset(); actionOperationStore.reset(); rpc.machine.mockReset(); rpc.session.mockReset(); });
+    beforeEach(async () => { await harness.reset(); actionOperationStore.reset(); rpc.machine.mockReset(); rpc.session.mockReset(); vi.mocked(Modal.alert).mockClear(); });
     afterEach(async () => {
         standardCleanup();
         await connection?.dispose(); connection = null;
         installHomeGovernanceBoundaries(harness);
+    });
+
+    it('answers only the current operation task through its original Home and never replays a cleared question', async () => {
+        const serverId = await addOriginHome({ name: 'Origin', serverUrl: 'https://origin.test', accountId: 'alice' });
+        const snapshot = { ...operation(serverId).snapshot, actionId: 'machines.setup.adminAccess.set', state: 'running' as const,
+            domainRef: { kind: 'machineSetup' as const, serverId, machineId: 'machine-1', setupTask: {
+                id: 'actual-task', taskKind: 'machine.setup.apply.v1' as const,
+                prompt: { kind: 'sudo.password' as const, adminUsername: 'ops.admin' },
+            } } };
+        const held = { serverId, snapshot };
+        actionOperationStore.mergeSnapshots({ serverId, snapshots: [snapshot] });
+        await harness.addHome({ name: 'Ambient', serverUrl: 'https://ambient.test', accountId: 'alice' });
+        let current: ActionOperationSnapshotV1 = snapshot;
+        rpc.machine.mockImplementation(async ({ method }) => method === 'actionOperation.get.v2'
+            ? { kind: 'found', operation: current } : { ok: true, result: { ok: true } });
+        const responses = () => rpc.machine.mock.calls.map(([request]) => request).filter(request => request.method === 'capabilities.invoke');
+        await expect(submitActionOperationTaskAnswer(held, { password: 'one-use-password' })).resolves.toEqual({ ok: true });
+        expect(responses()).toHaveLength(1);
+        expect(responses()[0]).toMatchObject({ serverId, machineId: 'machine-1',
+            payload: { id: 'tool.systemTasks', method: 'respond', params: {
+                taskId: 'actual-task', expectedPromptKind: 'sudo.password', answer: { password: 'one-use-password' },
+            } } });
+        expect(responses()[0].payload.params).not.toHaveProperty('responseAuthorization');
+        current = { ...snapshot, scope: { ...snapshot.scope, accountId: 'another-account' } };
+        await expect(submitActionOperationTaskAnswer(held, { password: 'another-password' })).resolves.toEqual({ ok: false, errorCode: 'action_operation_unavailable' });
+        expect(responses()).toHaveLength(1);
+        const cleared = { ...snapshot, revision: snapshot.revision + 1,
+            domainRef: { ...snapshot.domainRef, setupTask: { id: 'actual-task', taskKind: 'machine.setup.apply.v1' as const } } };
+        actionOperationStore.mergeSnapshots({ serverId, snapshots: [cleared] });
+        current = cleared;
+        await expect(submitActionOperationTaskAnswer(held, { password: 'another-password' })).resolves.toEqual({ ok: false, errorCode: 'action_operation_unavailable' });
+        expect(responses()).toHaveLength(1);
     });
 
     it('routes through the operation transport Home rather than ambient focus', async () => {
@@ -138,6 +176,41 @@ describe('requestActionOperationStop', () => {
         const result = await requestActionOperationStop(operation(serverId));
         expect(result).toMatchObject({ kind: 'approval_request_created', actionId: 'action.operations.cancel' });
         expect(rpc.machine).not.toHaveBeenCalled();
+    });
+
+    it.each(['detail', 'row'] as const)('reveals the original Stop failure through %s Technical details', async surface => {
+        const serverId = await addOriginHome({ name: 'Origin', serverUrl: 'https://origin.test', accountId: 'alice' });
+        harness.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: {
+            actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: { 'action.operations.cancel': ['ui'] } },
+        } }, version: 1 } });
+        const failure = { ok: false, errorCode: 'machine_rpc_failed', error: 'private transport text',
+            requestId: 'stop-request-id', effectAttempted: false,
+            details: { reasonCode: 'daemon_unavailable', path: '/private/operation', token: 'private-secret' },
+            failureCause: { phase: 'action.operations.cancel', errorClass: 'HttpStatusError',
+                errorCode: 'machine_socket_unavailable', httpStatus: 503 } } as const;
+        rpc.machine.mockResolvedValue(failure);
+        const target = operation(serverId);
+        const screen = await renderScreen(surface === 'detail'
+            ? React.createElement(ActionOperationDetailControls, { operation: target, terminal: false, canCancel: true, onClose: () => {} })
+            : React.createElement(ActionOperationLedgerView, { operations: [target], onOpenOperation: () => {},
+                onCancelOperation: requestAcceptedActionOperationStop }));
+        try {
+            await screen.pressByTestIdAsync(surface === 'detail' ? 'action-operation-cancel' : 'action-operation-stop.operation-1');
+            await waitForHomeGovernance(() => expect(Modal.alert).toHaveBeenCalled());
+            const alert = vi.mocked(Modal.alert).mock.calls.at(-1);
+            expect(String(alert?.[1])).not.toContain(failure.requestId);
+            expect(String(alert?.[1])).not.toContain('private');
+            const technical = alert?.[2]?.find(button => button.text === t('approvals.technicalDetails'));
+            expect(technical).toBeDefined();
+            technical?.onPress?.();
+            const details = readActionFailureDetails(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1]);
+            expect(details).toMatchObject({ code: failure.errorCode, requestId: expect.any(String),
+                effectAttempted: 'false', reasonCode: 'daemon_unavailable', causePhase: failure.failureCause.phase,
+                errorClass: 'HttpStatusError', causeCode: 'machine_socket_unavailable', httpStatus: '503' });
+            expect(JSON.stringify(details)).not.toContain('private');
+            expect(target.snapshot.state).toBe('running');
+            expect(harness.artifacts(serverId).list()).toHaveLength(0);
+        } finally { await screen.unmount(); }
     });
 
     it.each(['unsupported', 'not_found'] as const)('keeps native %s feedback after an Ask-first Stop refusal', async kind => {

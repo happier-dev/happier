@@ -125,11 +125,12 @@ test('release-validation registry exposes the immutable relay upgrade direction'
   ]);
 });
 
-test('release-validation registry owns the integrated, stable, and deep release profiles', () => {
-  assert.deepEqual(RELEASE_VALIDATION_PROFILE_IDS, ['integrated', 'stable', 'deep']);
+test('release-validation registry owns the integrated, stable, hotfix, and deep release profiles', () => {
+  assert.deepEqual(RELEASE_VALIDATION_PROFILE_IDS, ['integrated', 'stable', 'hotfix', 'deep']);
 
   const integrated = resolveReleaseValidationProfile(' integrated ');
   const stable = resolveReleaseValidationProfile('stable');
+  const hotfix = resolveReleaseValidationProfile('hotfix');
   const deep = resolveReleaseValidationProfile('deep');
 
   assert.deepEqual(integrated?.automaticSuiteIds, INTEGRATED_AUTOMATIC_RELEASE_VALIDATION_SUITES);
@@ -138,6 +139,9 @@ test('release-validation registry owns the integrated, stable, and deep release 
     ...INTEGRATED_AUTOMATIC_RELEASE_VALIDATION_SUITES,
   ]);
   assert.equal(stable?.checksProfile, 'full');
+  assert.equal(hotfix?.normalRelease, true);
+  assert.equal(hotfix?.checksProfile, 'full');
+  assert.deepEqual(hotfix?.automaticSuiteIds, stable?.automaticSuiteIds);
   assert.equal(deep?.normalRelease, false);
   assert.equal(deep?.checksProfile, null);
   assert.equal(deep?.manualEntrypoint, '.agents/skills/happier-release-validation/SKILL.md');

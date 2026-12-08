@@ -11,7 +11,6 @@ import {
   accountSettingsParse,
   projectSessionMetadataForWire,
   buildConnectedServiceCredentialRecord,
-  deserializeSessionModelSelectionV1,
   ProviderConnectionIdSchema,
   sealAccountScopedBlobCiphertext,
   sealEncryptedDataKeyEnvelopeV1,
@@ -20,10 +19,10 @@ import {
   ConnectedServiceBindingsV2IngressSchema,
   AgentNativeResumeIdentityV1Schema,
 } from '@happier-dev/protocol';
+import { deserializeSessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 
 import { reloadConfiguration } from '@/configuration';
-import type { Credentials, Settings } from '@/persistence';
-import { SUPPORTED_SCHEMA_VERSION } from '@/persistence';
+import type { Credentials } from '@/persistence';
 import { encodeBase64, encrypt } from '@/api/encryption';
 import { readSessionAttachFromFile } from '@/agent/runtime/sessionAttach';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -160,7 +159,7 @@ describe('happier resume', () => {
       getAccountEncryptionCurrentnessFn: async () => createAccountEncryptionCurrentnessFixture(),
       resolveAgentHandlerFn,
       attachDeps: {
-        readSettingsFn: async (): Promise<Settings> => ({ machineId: 'machine-local' } as Settings),
+        readActiveMachineIdFn: async () => 'machine-local',
         readTerminalAttachmentInfoFn: async () => ({ version: 1, sessionId: rawSession.id, terminal, updatedAt: Date.now() }),
         runHerdrAttachFn: async () => { throw new Error('Herdr terminal is no longer available'); },
       },
@@ -203,7 +202,7 @@ describe('happier resume', () => {
           resolveContributionRegistryFn: async () => null,
           getAccountEncryptionCurrentnessFn: async () => createAccountEncryptionCurrentnessFixture({ mode: 'plain' }),
           chdirFn,
-          attachDeps: { readSettingsFn: async () => ({ schemaVersion: SUPPORTED_SCHEMA_VERSION, onboardingCompleted: true, machineId: 'this-machine' }),
+          attachDeps: { readActiveMachineIdFn: async () => 'this-machine',
             runHerdrAttachFn: async input => { attached.push(input.terminal.herdr?.paneId ?? ''); return 0; } },
         });
         if (runner === 'absent') {
@@ -347,7 +346,7 @@ describe('happier resume', () => {
     expect(resolveAgentHandlerFn).not.toHaveBeenCalled();
   });
 
-  it('restores layout-v1 owner Provider state and fails closed on unreadable owner metadata', async () => {
+  it.each([1, 2] as const)('restores layout-v1 owner Provider state (selection V%s) and fails closed on unreadable owner metadata', async (selectionVersion) => {
     accountEncryptionMode = 'plain';
     const home = await mkdtemp(join(tmpdir(), 'happier-resume-provider-'));
     const directory = await mkdtemp(join(tmpdir(), 'happier-resume-provider-dir-'));
@@ -357,6 +356,7 @@ describe('happier resume', () => {
     const credentials = {
       token: 'native-credentials-deliberately-present',
       encryption: { type: 'legacy', secret: new Uint8Array(32).fill(11) },
+      accountE2eeCustody: 'historical',
     } satisfies Credentials;
     const ownerMetadata = SessionOwnerMetadataV1Schema.parse({
       v: 1,
@@ -374,6 +374,9 @@ describe('happier resume', () => {
         },
       },
       runtime: {
+        ...(selectionVersion === 2 ? { modelSelectionIntentV2: { v: 2, updatedAt: 123,
+          ref: { source: 'account_provider_connection', agentTargetKey: 'agent:happier.agent.codex/codex',
+            providerConnectionId: 'pc_gateway', modelId: 'vendor/model' } } } : {}),
         modelSelectionIntentV1: {
           v: 1,
           updatedAt: 123,
@@ -419,10 +422,11 @@ describe('happier resume', () => {
     const agentHandler: CommandHandler = vi.fn(async (context) => {
       const flagIndex = context.args.indexOf('--model-selection-v1');
       expect(flagIndex).toBeGreaterThan(0);
-      expect(deserializeSessionModelSelectionV1(context.args[flagIndex + 1]!)).toEqual({
-        v: 1,
+      expect(deserializeSessionModelSelection(context.args[flagIndex + 1]!)).toEqual({
+        v: selectionVersion,
         updatedAt: 123,
         ref: {
+          ...(selectionVersion === 2 ? { source: 'account_provider_connection' } : {}),
           agentTargetKey: 'agent:happier.agent.codex/codex',
           providerConnectionId: 'pc_gateway',
           modelId: 'vendor/model',
@@ -544,6 +548,8 @@ describe('happier resume', () => {
 
       const sessionEncryptionKey = new Uint8Array(32).fill(5);
       const envelope = sealEncryptedDataKeyEnvelopeV1({
+        purpose: 'session',
+        suite: 'legacy',
         dataKey: sessionEncryptionKey,
         recipientPublicKey: publicKey,
         randomBytes: deterministicRandomBytesFactory(),
@@ -692,7 +698,7 @@ describe('happier resume', () => {
             version: '1.0.0',
             displayName: 'Acme Resume',
             description: 'Plugin resume coverage',
-            engines: { happier: '^0.2.0' },
+            engines: { happier: '^0.3.0' },
             entrypoints: {},
             hostAccess: {
               required: [{
@@ -831,6 +837,7 @@ describe('happier resume', () => {
       },
     });
     const credentialCiphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: credentialRecord,

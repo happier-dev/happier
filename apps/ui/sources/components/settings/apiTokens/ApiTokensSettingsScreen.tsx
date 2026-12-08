@@ -1,5 +1,8 @@
+import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import * as React from 'react';
-import type { AccountApiTokenSummaryV1 } from '@happier-dev/protocol';
+import { CollectionRowSelectionScope } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
+import { ApiTokenListSelection, useApiTokenListSelection } from '@/components/settings/apiTokens/ApiTokenListSelection';
+import { SelectionActionBarReserve } from '@/components/ui/selection/SelectionActionBar';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { RefreshControl, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -23,7 +26,7 @@ import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
-import type { ApiTokenSettingsController, ApiTokenSettingsErrorCode } from './apiTokenSettingsController';
+import type { ApiTokenSettingsController, ApiTokenSettingsErrorCode, ApiTokenSettingsToken } from './apiTokenSettingsController';
 import {
     resolveApiTokenListPresentation,
     resolveApiTokenOperationErrorMessageKey,
@@ -37,13 +40,10 @@ import { useApiTokenSettingsClock } from './useApiTokenSettingsClock';
 import { useApiTokenSettingsControllerState } from './useApiTokenSettingsControllerState';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { SettingAnchor } from '@/components/settings/shell/SettingRow';
-import { ApiTokensCliPolicy } from './ApiTokensCliPolicySection';
 import { API_TOKEN_SETTINGS } from './apiTokensSettings';
 
-function resolveOperationNotice(notice: 'revoked' | 'revokedAll' | 'signedOutEverywhere'): string {
-    if (notice === 'revoked') return t('settingsApiTokens.notices.revoked');
-    if (notice === 'revokedAll') return t('settingsApiTokens.notices.revokedAll');
-    return t('settingsApiTokens.notices.signedOutEverywhere');
+function resolveOperationNotice(notice: 'revoked' | 'revokedAll'): string {
+    return notice === 'revoked' ? t('settingsApiTokens.notices.revoked') : t('settingsApiTokens.notices.revokedAll');
 }
 
 const stylesheet = StyleSheet.create((theme) => ({
@@ -55,10 +55,10 @@ const stylesheet = StyleSheet.create((theme) => ({
         ...Typography.variant('body'),
     },
     error: {
-        color: theme.colors.state.danger.foreground,
+        color: theme.colors.state.danger.textForeground,
     },
     notice: {
-        color: theme.colors.state.success.foreground,
+        color: theme.colors.state.success.textForeground,
     },
     listErrorContainer: {
         paddingVertical: theme.space.s20,
@@ -155,9 +155,10 @@ const ApiTokensListPage = React.memo(function ApiTokensListPage(props: Readonly<
     const styles = stylesheet;
     const controller = props.controller;
     const state = useApiTokenSettingsControllerState(controller);
+    const selection = useApiTokenListSelection(state.tokens);
     const presentation = resolveApiTokenListPresentation(state);
     const hostActivelyViewed = useHostActivelyViewed();
-    const names = useApiTokenGrantNames();
+    const names = useApiTokenGrantNames(state.tokens.some(token => token.grant.automationIds?.length === 1));
     const operations = useApiTokenOperations(controller);
     const tokenListTransitionKey = state.tokens.map((token) => token.tokenId).join(',') || 'empty';
     const showsTokenList = presentation === 'list' || presentation === 'listWithRetry';
@@ -185,12 +186,14 @@ const ApiTokensListPage = React.memo(function ApiTokensListPage(props: Readonly<
 
     const revokeAll = operations.revokeAll;
     const openCreate = operations.create;
-    const openToken = React.useCallback((token: AccountApiTokenSummaryV1) => {
-        const result = runGuardedNavigation(() => router.push(apiTokenRowHref(token) as never));
+    usePublishPageCreateAction(actionsPending ? null : { label: t('settingsApiTokens.create.button'), testID: 'settings-api-tokens-create', onPress: openCreate });
+    const openToken = React.useCallback((token: ApiTokenSettingsToken) => {
+        const result = runGuardedNavigation(() => router.push(apiTokenRowHref(token)));
         if (result !== true) fireAndForget(result, { tag: 'ApiTokensSettingsScreen.openToken' });
     }, [router]);
 
     return (
+        <CollectionRowSelectionScope store={selection}>
         <ItemList
             style={{ paddingTop: 0 }}
             refreshControl={(
@@ -212,7 +215,7 @@ const ApiTokensListPage = React.memo(function ApiTokensListPage(props: Readonly<
                 primaryAction={!showsEmptyState ? {
                     title: t('settingsApiTokens.create.button'),
                     icon: 'plus',
-                    testID: 'settings-api-tokens-create',
+                    testID: 'settings-api-tokens-create', shortcutCommandId: 'session.new',
                     disabled: actionsPending,
                     onPress: openCreate,
                 } : undefined}
@@ -246,7 +249,7 @@ const ApiTokensListPage = React.memo(function ApiTokensListPage(props: Readonly<
                                 subtitle={t('settingsApiTokens.emptyBody')}
                                 primaryAction={{
                                     label: t('settingsApiTokens.create.button'),
-                                    testID: 'settings-api-tokens-empty-create',
+                                    testID: 'settings-api-tokens-empty-create', shortcutCommandId: 'session.new',
                                     disabled: actionsPending,
                                     onPress: openCreate,
                                 }}
@@ -258,6 +261,7 @@ const ApiTokensListPage = React.memo(function ApiTokensListPage(props: Readonly<
                                 <ApiTokenRow
                                     key={token.tokenId}
                                     token={token}
+                                    multiSelection={selection}
                                     names={names}
                                     nowMs={nowMs}
                                     variant="page"
@@ -300,9 +304,6 @@ const ApiTokensListPage = React.memo(function ApiTokensListPage(props: Readonly<
                 </ItemGroup>
             ) : null}
 
-            {/* What commands on this account's computers may do with its sign-in (plan 01 §6.1). */}
-            <ApiTokensCliPolicy />
-
             {/* Leaving and destroying close the page as a quiet button row, and only when there is
                 something to revoke (a control over an empty set is not offered). */}
             {state.tokens.length > 0 ? (
@@ -326,6 +327,9 @@ const ApiTokensListPage = React.memo(function ApiTokensListPage(props: Readonly<
                     </SettingAnchor>
                 </ItemGroup>
             ) : null}
+            <SelectionActionBarReserve store={selection} />
         </ItemList>
+        <ApiTokenListSelection controller={controller} store={selection} tokens={state.tokens} testID="settings-api-tokens-selection" />
+        </CollectionRowSelectionScope>
     );
 });

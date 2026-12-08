@@ -1,5 +1,6 @@
 import * as React from 'react';
-import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol';
+import { useLocalSearchParams } from '@/components/appShell/workspace/destinationRoute';
+import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
 
 import {
     MACHINE_ADMINISTRATION_SELECTION_KEYS_V1,
@@ -7,16 +8,22 @@ import {
 import {
     isMachineAdministrationCandidateSelectable,
     machineAdministrationTargetsEqual,
+    readMachineAdministrationTargetRouteParams,
 } from '@/sync/domains/machines/administration/targetSelection';
 import {
+    useMachineAdministrationTargetRows,
     useMachineAdministrationTargetSelection,
+    useOpenTargetSelectionChoices,
     type MachineAdministrationTargetSelectionV1,
 } from '@/sync/domains/machines/administration/useTargetSelection';
 import {
     captureActiveServerAccountScopeLifetime,
 } from '@/sync/domains/scope/activeServerAccountScope';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { resolveServerProfileForPortableIdentity } from '@/sync/domains/server/serverProfiles';
+
+export type ProviderTargetIntent = 'provider-grant';
 
 /**
  * One machine a Provider route may address, carrying the full Administration
@@ -61,7 +68,9 @@ export type ProviderSettingsTargetV1 = Readonly<{
      * identity are both reused by the next Account on the same server, so only
      * that lifetime can refuse an Account-A callback resolved after the switch.
      */
-    resolveCurrentTarget: () => Readonly<{ machineId: string; serverId: string }> | null;
+    resolveCurrentTarget: (intent?: ProviderTargetIntent) => Readonly<{ machineId: string; serverId: string }> | null;
+    /** The selected Machine is addressable for a grant through Home. */
+    machineGrantTargetReady: boolean;
 }>;
 
 const NO_MACHINE_ROWS: readonly ProviderSettingsMachineRowV1[] = Object.freeze([]);
@@ -75,15 +84,67 @@ export function providerSettingsMachineRowKey(target: MachineAdministrationTarge
     return `${target.serverIdentityId}\u0000${target.machineId}`;
 }
 
+function useProviderSettingsMachineRows(
+    pickerRows: MachineAdministrationTargetSelectionV1['pickerRows'],
+    serverIdentityId: string | null,
+): readonly ProviderSettingsMachineRowV1[] {
+    return React.useMemo(() => {
+        if (!serverIdentityId) return NO_MACHINE_ROWS;
+        const rows = (pickerRows ?? [])
+            .filter((row) => areServerProfileIdentifiersEquivalent(row.candidate.target.serverIdentityId, serverIdentityId))
+            .map((row) => Object.freeze({
+                target: row.candidate.target,
+                serverId: row.serverId,
+                displayName: row.candidate.displayName,
+                online: isMachineAdministrationCandidateSelectable(row.candidate),
+            }));
+        return rows.length === 0 ? NO_MACHINE_ROWS : Object.freeze(rows);
+    }, [pickerRows, serverIdentityId]);
+}
+
+export function useProviderSettingsMachineChoices(
+    selection: MachineAdministrationTargetSelectionV1,
+    scope: ServerAccountScope | null,
+) {
+    const choices = useOpenTargetSelectionChoices(selection, {
+        enabled: scope !== null,
+        ...(scope ? { accountScope: scope } : {}),
+    });
+    const rows = useProviderSettingsMachineRows(choices.pickerRows, scope?.serverId ?? null);
+    return { rows, selectTarget: choices.selectTarget };
+}
+
+/** A saved placement reads its own row. The open placement chooser reads the Home's choices. */
+export function useProviderGatewayMachineRows(scope: ServerAccountScope | null, machineId: string | null, open: boolean) {
+    const { pickerRows } = useMachineAdministrationTargetRows({
+        enabled: scope !== null && (open || machineId !== null),
+        accountScope: scope ?? undefined,
+        onlyMachineId: open ? undefined : machineId ?? undefined,
+        managedInventoryDemand: open,
+    });
+    return useProviderSettingsMachineRows(pickerRows, scope?.serverId ?? null);
+}
+
 /**
  * One Provider Settings target owner. Every Provider route reads the same
  * Account-portable Machine Administration selection, so index, detail,
  * authoring, model management, writes, and refresh all address the exact
  * machine the user chose rather than each screen re-deriving its own.
  */
-export function useProviderSettingsTarget(): ProviderSettingsTargetV1 {
+export function useProviderSettingsTarget(
+    options?: Readonly<{ rows?: 'choices' | 'selected' }>,
+): ProviderSettingsTargetV1 {
+    const route = useLocalSearchParams<{ machineId?: string | string[]; serverIdentityId?: string | string[] }>();
+    const initialTarget = React.useMemo(() => readMachineAdministrationTargetRouteParams(route),
+        [route.machineId, route.serverIdentityId]);
     const selection = useMachineAdministrationTargetSelection(
         MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.providers,
+        initialTarget || options?.rows
+            ? {
+                ...(initialTarget ? { initialTarget } : {}),
+                ...(options?.rows ? { rows: options.rows } : {}),
+            }
+            : undefined,
     );
     const executionTarget = React.useMemo(() => {
         const selectedTarget = selection.selectedTarget;
@@ -101,22 +162,11 @@ export function useProviderSettingsTarget(): ProviderSettingsTargetV1 {
     const homeServerId = homeIdentifier ? getServerProfileById(homeIdentifier)?.id ?? homeIdentifier : null;
     const selectedServerIdentityId = selection.selectedTarget?.serverIdentityId ?? homeServerId;
     const pickerRows = selection.pickerRows;
-    const machineRows = React.useMemo<readonly ProviderSettingsMachineRowV1[]>(() => {
-        if (!selectedServerIdentityId) return NO_MACHINE_ROWS;
-        const rows = (pickerRows ?? [])
-            .filter((row) => areServerProfileIdentifiersEquivalent(row.candidate.target.serverIdentityId, selectedServerIdentityId))
-            .map((row) => Object.freeze({
-                target: row.candidate.target,
-                serverId: row.serverId,
-                displayName: row.candidate.displayName,
-                online: isMachineAdministrationCandidateSelectable(row.candidate),
-            }));
-        return rows.length === 0 ? NO_MACHINE_ROWS : Object.freeze(rows);
-    }, [pickerRows, selectedServerIdentityId]);
+    const machineRows = useProviderSettingsMachineRows(pickerRows, selectedServerIdentityId);
     // Identity, not object identity: the candidate projection rebuilds on every
     // machine heartbeat, and a resolver that churned with it would restart the
     // mutation scope — discarding the result of a write already in flight.
-    const expectedMachineId = executionTarget?.machine.id ?? null;
+    const expectedMachineId = selection.selectedTarget?.machineId ?? null;
     const resolveExecutionTarget = selection.resolveExecutionTarget;
     // The sole active-Account lifetime, not a Provider-owned epoch. It is
     // stable while one Account is mounted, so binding the resolver to it does
@@ -128,9 +178,9 @@ export function useProviderSettingsTarget(): ProviderSettingsTargetV1 {
         ? accountProfile.kind === 'resolved' ? accountProfile.profile.id : null
         : accountLifetime?.isCurrent() ? accountLifetime.scope.serverId : null;
     const accountAddressAvailable = accountServerId !== null;
-    const resolveCurrentTarget = React.useCallback(() => {
+    const resolveCurrentTarget = React.useCallback((intent?: ProviderTargetIntent) => {
         if (accountLifetime && !accountLifetime.isCurrent()) return null;
-        const resolvedTarget = resolveExecutionTarget();
+        const resolvedTarget = resolveExecutionTarget(intent ? { intent } : undefined);
         if (
             !selectedServerIdentityId
             || !expectedMachineId
@@ -157,5 +207,6 @@ export function useProviderSettingsTarget(): ProviderSettingsTargetV1 {
             : selection.selectedTargetServerMatchesActiveAccount,
         machineRows,
         resolveCurrentTarget,
+        machineGrantTargetReady: resolveCurrentTarget('provider-grant') !== null,
     }), [accountAddressAvailable, accountLifetime, accountServerId, executionTarget, machineRows, resolveCurrentTarget, selection]);
 }

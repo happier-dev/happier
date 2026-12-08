@@ -1,8 +1,13 @@
-import { type SessionMessageObservationFactsV1, type SessionMessageV1 } from '@happier-dev/protocol';
-import { readSessionFullPublicationUpdatedAt } from '@/sync/domains/session/sessionRuntimeObservation';
+import { sessionRuntimeScheduledWakesEqual } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
+import { resolveLastViewedSessionSeq } from '@/sync/domains/session/readCursor/resolveLastViewedSessionSeq';
+import { notifyLocalServicePublicPreviewChange } from '@/sync/domains/local/services/publicPreview/changes';
+import { type SessionMessageObservationFactsV1} from '@happier-dev/protocol/sessions';
+import { type SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import { didSessionRuntimeObservationRecover, readSessionFullPublicationUpdatedAt, sessionRuntimeObservations } from '@/sync/domains/session/sessionRuntimeObservation';
 import { resolveSessionViewerProjectionUpdate } from '@/sync/domains/session/readState/sessionViewer';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { resolveRunnerMachineContentKeyTrustV1 } from '@/sync/domains/machines/runnerMachineContentKeyTrust';
+import { readMachineInventoryRowReadiness, readObservedMachineDaemonStateVersion } from '@/sync/domains/machines/resolveServerScopedMachines';
 import { isTokenOnlyAuthCredentials } from '@/auth/storage/tokenStorage';
 import {
     isSessionAccessOwner,
@@ -11,6 +16,7 @@ import {
 import type { ApiEphemeralActivityUpdate, ApiUpdateContainer } from '@/sync/api/types/apiTypes';
 import type { Encryption } from '@/sync/encryption/encryption';
 import { areMachineEncryptionContextInputsEqual, readMachineEncryptionContextInput } from '@/sync/encryption/machineEncryption';
+import { isDataKeyOpeningCancelled } from '@/sync/encryption/dataKeyOpenings';
 import { AccessibleMachineAccessStoredReadV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { MachineKeyBasisStoredReadV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { parseToken } from '@/utils/auth/parseToken';
@@ -20,7 +26,7 @@ import {
     type RawMessageNormalizationSequenceState,
 } from "@happier-dev/session-core/raw";
 import type { EphemeralUpdate } from '@happier-dev/protocol/updates';
-import type { ActionOperationRevisionEphemeralV1 } from '@happier-dev/protocol';
+import type { ActionOperationRevisionEphemeralV1 } from '@happier-dev/protocol/actions/operations/v1';
 import {
     isPlainMachineDataKeyMarker,
     resolvePublishedMachineDataEncryptionKeyV1,
@@ -40,13 +46,15 @@ import {
 import type { DeferredTranscriptMarker } from '@/sync/domains/session/realtime/deferredTranscriptState';
 import { computeNextSessionSeqFromUpdate } from '@/sync/domains/session/sequence/realtimeSessionSeq';
 import {
+    applySessionListRenderablePatch,
     deriveSessionListRenderableHasUnreadMessagesFromMetadataPatch,
     summarizeSessionListReadableActivityFromMessageRecords,
     type SessionListRenderableSession,
 } from '@/sync/domains/session/listing/sessionListRenderable';
 import { storedSessionMessageAttentionImpactOrNull } from "@happier-dev/session-core/messages";
-import type { MachineActivityUpdate } from "../activity/machineActivityAccumulator.js";
+import type { MachineActivityUpdate } from '@/sync/domains/machines/machineActivity';
 import { storage } from '@/sync/domains/state/storage';
+import { publishMachineWorkSummaryChanged } from '@/sync/store/domains/machines';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import {
@@ -58,10 +66,11 @@ import { classifySessionTupleApplyCurrentness, reconcileSessionRequestProjection
 import { reconcileSessionLifecycleProjection } from '@/sync/domains/session/sessionLifecycleProjection';
 import { projectManager } from '@/sync/runtime/orchestration/projectManager';
 import { notifyExecutionRunActivityFromUpdate } from '@/sync/runtime/executionRuns/executionRunActivityBus';
+import { notifyScmDiffSummaryResultActivity } from '@/sync/ops/scmDiffSummary/resultActivity';
 import { notifyTeamCredentialUsageChanged } from '@/sync/engine/teams/teamCredentialUsageChanges';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
-import { PROVIDER_ACCOUNT_USAGE_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
+import type { SessionListLatestMessageUpdateConsumer } from '@/sync/runtime/sessionListLatestMessage';
 import { resolveSessionLiveConsumption } from '@/sync/runtime/sessionLiveConsumption';
 import { classifySessionEventDelivery } from '@happier-dev/protocol/sessions';
 import { scmStatusSync } from '@/scm/scmStatusSync';
@@ -70,13 +79,14 @@ import { deliverHiddenSessionScmMutationSignal } from '@/sync/engine/sessions/hi
 import { voiceHooks } from '@/voice/context/voiceHooks';
 import { reportNewAgentRequestsFromSessionTransition } from '@/voice/context/reportNewAgentRequestsFromSessionTransition';
 import { deriveNewAgentRequests } from '@/sync/domains/permissions/deriveNewAgentRequests';
-import { notifyActivityAgentRequest, notifyActivitySessionUpdate } from '@/activity/notifications/runtime/activityLocalNotificationBus';
+import { notifyActivityAgentRequest, notifyActivityReady, notifyActivitySessionUpdate } from '@/activity/notifications/runtime/activityLocalNotificationBus';
+import { compareSessionMetadataRevisions } from '@/sync/engine/sessions/parsePlainSessionPayload';
+import { SESSION_LIST_DOCUMENT_ADMISSION, observeSessionListDocumentVersions } from '@/sync/domains/session/sessionDocumentAdmission';
 import { presentSessionPersonalEvent } from '@/activity/notifications/presentSessionPersonalEvent';
 import { didControlReturnToMobile } from '@/sync/domains/session/control/controlledByUserTransitions';
 import { writeSyncDebugLog } from '@/sync/runtime/syncDebugLogging';
 import {
     resolveSessionRuntimePresenceFields,
-    SESSION_RUNTIME_STATUS_STALE_SIGNAL_MS,
 } from '@/sync/domains/session/attention/runtimePresentation';
 import {
     createSessionApplyCoalescer,
@@ -85,6 +95,7 @@ import {
 import { createSessionListRenderableProjectionPatchCoalescer } from '@/sync/engine/sessions/sessionListRenderableProjectionPatchCoalescer';
 import type { SessionListRowPatchOperation } from '@/sync/store/domains/sessions';
 import { createSessionMessageApplyCoalescer, type SessionMessageApplyCallbacks } from '@/sync/engine/sessions/sessionMessageApplyCoalescer';
+import { socketApplyFrame } from '@/sync/engine/sessions/socketApplyFrame';
 import {
     setReceivedSessionMessageApplier,
     settleReceivedSessionMessages,
@@ -119,8 +130,6 @@ import {
     type TranscriptStreamSegmentSocketQueueEntry,
 } from './transcriptStreamSegmentSocketQueue';
 import {
-    buildMachineActivityPlaceholder,
-    buildMachineFromMachineActivityEphemeralUpdate,
     buildUpdatedMachineFromSocketUpdate,
 } from '@/sync/engine/machines/syncMachines';
 import { handleUpdateAccountSocketUpdate } from '@/sync/engine/account/syncAccount';
@@ -136,11 +145,13 @@ import {
 } from '@/sync/engine/social/syncFeed';
 import { dispatchKvBatchUpdate } from './kvUpdateDispatcher';
 import { applyAutomationSocketUpdate } from '@/sync/engine/automations/automationSocketApply';
+import type { AutomationRefreshOptions } from '@/sync/engine/automations/syncAutomations';
 import { normalizeRelationshipUpdatedUpdateBody } from '@/sync/engine/social/relationshipUpdate';
 import { notifySessionPublicLinkInvalidated } from '@/sync/domains/social/sessionPublicLinkInvalidation';
 import { parseEphemeralUpdate, parseUpdateContainer } from './socketParse';
 import { publishSessionMessageReplyInvalidation } from '@/sync/runtime/sessionMessageReplyInvalidation';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
+import { applyUsageSocketUpdate } from './usageUpdates';
 import type { ExternalSessionTranscriptUpdatedEphemeralUpdate } from './socketParse';
 import { FeedBodySchema } from '@/sync/domains/social/feedTypes';
 export { parseEphemeralUpdate, parseUpdateContainer } from './socketParse';
@@ -159,6 +170,7 @@ type DurableMessageProjectionPatchPayload = Readonly<{
 }>;
 
 type CacheOnlySessionUpdateProjectionPatchPayload = Readonly<{
+    updateCreatedAt: number | undefined;
     patch: Readonly<Partial<Omit<SessionListRenderableSession, 'id'>>>;
     updateSeq: number;
     requestMetadataLayoutVersion: number | undefined;
@@ -180,15 +192,13 @@ type ActivityRenderablePatch = Readonly<{
     activeAt: number;
     thinking: boolean;
     thinkingAt: number;
-    presence: 'online' | number;
+    presence: 'online' | number | undefined;
     updatedAt: number;
 }>;
 
 type ActivityRenderableProjectionPatchPayload = Readonly<{
     patch: ActivityRenderablePatch;
 }>;
-
-const CACHE_ONLY_ACTIVITY_TIMESTAMP_PATCH_MIN_INTERVAL_MS = Math.floor(SESSION_RUNTIME_STATUS_STALE_SIGNAL_MS / 2);
 
 let socketSessionApplyHandlers: { applySessions: ApplySessions } | null = null;
 const socketSessionApplyTuning = loadSyncTuning();
@@ -267,14 +277,30 @@ const cacheOnlySessionUpdateProjectionPatchCoalescer = createSessionListRenderab
     buildPatch: ({ address, renderable, payload }) => {
         const key = sessionAddressKey(address);
         const previousSeq = cacheOnlySessionUpdateSeqByAddress.get(key) ?? 0;
+        const patchUpdatedAt = finiteNumber(payload.updateCreatedAt);
+        const currentUpdatedAt = finiteNumber(renderable.updatedAt) ?? 0;
+        const patchSeq = finiteNumber(payload.patch.seq);
+        const acceptsUnversionedFields = patchUpdatedAt === null
+            || patchUpdatedAt > currentUpdatedAt
+            || (patchUpdatedAt === currentUpdatedAt && (
+                payload.updateSeq > previousSeq
+                || (patchSeq !== null && patchSeq > renderable.seq)
+            ));
         cacheOnlySessionUpdateSeqByAddress.set(key, Math.max(previousSeq, Math.trunc(payload.updateSeq)));
-        if (payload.patch.agentStateVersion === undefined) return payload.patch;
+        let patch = payload.patch;
+        if (!acceptsUnversionedFields) {
+            patch = applySessionListRenderablePatch(renderable, patch, {
+                preserveUnversionedFields: true,
+                readableActivity: readCacheOnlyRenderablePatchReadableActivity(renderable.id),
+            });
+        }
+        if (payload.patch.agentStateVersion === undefined) return patch;
         // Keep the producer's layout through coalescing: legacy frames omit it,
         // and must not inherit a newer recipient layout from the cached row.
         const requestProjection = reconcileSessionRequestProjection(renderable, {
             ...renderable, ...payload.patch, metadataLayoutVersion: payload.requestMetadataLayoutVersion,
         });
-        return { ...payload.patch,
+        return { ...patch,
             agentStateVersion: requestProjection.agentStateVersion,
             hasPendingPermissionRequests: requestProjection.hasPendingPermissionRequests,
             hasPendingUserActionRequests: requestProjection.hasPendingUserActionRequests,
@@ -310,9 +336,6 @@ function getSocketMessageApplyConfig() {
 }
 
 function setSocketSessionApplyHandler(applySessions: ApplySessions): void {
-    if (socketSessionApplyHandlers && socketSessionApplyHandlers.applySessions !== applySessions) {
-        socketSessionApplyCoalescer.flushAll();
-    }
     socketSessionApplyHandlers = { applySessions };
 }
 
@@ -330,13 +353,29 @@ function enqueueSocketSessionApplyGuarded(
     applySessions: ApplySessions,
     sessions: SessionApplyCoalescerSession[],
     shouldContinue: () => boolean,
-    options?: Readonly<{ deferLeadingBatch?: boolean }>,
 ): void {
     setSocketSessionApplyHandler(applySessions);
-    socketSessionApplyCoalescer.enqueue(sessions, {
-        shouldContinue,
-        deferLeadingBatch: options?.deferLeadingBatch,
-    });
+    // Each update's own callback applies its sessions (it carries that update's context), so a
+    // new callback per update still shares the frame flush instead of flushing what is queued.
+    socketSessionApplyCoalescer.enqueue(sessions, { shouldContinue, apply: applySessions });
+}
+
+function countSessionRequests(session: Pick<Session, 'agentState' | 'pendingPermissionRequestCount' | 'pendingUserActionRequestCount'>): Readonly<{
+    ids: readonly string[];
+    pending: number;
+}> {
+    return {
+        ids: Object.keys(session.agentState?.requests ?? {}),
+        pending: (session.pendingPermissionRequestCount ?? 0) + (session.pendingUserActionRequestCount ?? 0),
+    };
+}
+
+function isTurnEndOrNewRequest(previous: Session, next: Session): boolean {
+    if (previous.thinking === true && next.thinking === false) return true;
+    const before = countSessionRequests(previous);
+    const after = countSessionRequests(next);
+    if (after.pending > before.pending) return true;
+    return after.ids.some((id) => !before.ids.includes(id));
 }
 
 function flushQueuedSocketSessionApplies(applySessions: ApplySessions, sessionIds: readonly string[]): void {
@@ -372,17 +411,6 @@ function isStaleTimestampOnlyActivityPatch(
     return getActivityRuntimeTimestamp(patch) <= getActivityRuntimeTimestamp(current);
 }
 
-function shouldSkipFreshTimestampOnlyRenderableActivityPatch(
-    renderable: SessionListRenderableSession,
-    patch: ActivityRenderablePatch,
-): boolean {
-    if (!isTimestampOnlyActivityPatch(renderable, patch)) return false;
-    const previousRuntimeTimestamp = getActivityRuntimeTimestamp(renderable);
-    const nextRuntimeTimestamp = getActivityRuntimeTimestamp(patch);
-    return nextRuntimeTimestamp <= previousRuntimeTimestamp
-        || nextRuntimeTimestamp - previousRuntimeTimestamp < CACHE_ONLY_ACTIVITY_TIMESTAMP_PATCH_MIN_INTERVAL_MS;
-}
-
 function shouldApplyActivityPatch(
     current: Pick<SessionListRenderableSession, 'id' | 'serverId' | 'active' | 'activeAt' | 'thinking' | 'thinkingAt' | 'presence' | 'updatedAt'>,
     patch: ActivityRenderablePatch,
@@ -408,7 +436,7 @@ function shouldApplyActivityPatch(
         : patch.activeAt >= publicationUpdatedAt;
 }
 
-function shouldApplyCacheOnlyActivityRenderablePatch(
+function shouldApplyActivityRenderablePatch(
     address: SessionAddress,
     patch: ActivityRenderablePatch,
 ): boolean {
@@ -421,7 +449,8 @@ function shouldApplyCacheOnlyActivityRenderablePatch(
     if (!renderable) return false;
 
     return shouldApplyActivityPatch(renderable, patch)
-        && !shouldSkipFreshTimestampOnlyRenderableActivityPatch(renderable, patch);
+        && (!isTimestampOnlyActivityPatch(renderable, patch)
+            || didSessionRuntimeObservationRecover(renderable, { ...renderable, ...patch }, Date.now()));
 }
 
 function createSocketMessageApplyCallbacks(
@@ -569,6 +598,7 @@ export function dropSocketSessionWork(
     dropSocketRawMessageNormalizationState(normalizedSessionId, sourceServerId);
     const address = resolveSocketProjectionAddress(normalizedSessionId, sourceServerId);
     if (address) {
+        sessionRuntimeObservations.forget(address);
         durableMessageProjectionPatchCoalescer.dropAddresses([address]);
         cacheOnlySessionUpdateProjectionPatchCoalescer.dropAddresses([address]);
         activityRenderableProjectionPatchCoalescer.dropAddresses([address]);
@@ -672,8 +702,10 @@ function requestTargetedSessionHydration(params: Readonly<{
     sessionId: string | null | undefined;
     sourceServerId?: string | null;
     reason: SocketSessionHydrationReason;
+    heldProjectionDemand?: boolean;
     hydrateSessionById?: (sessionId: string, reason: SocketSessionHydrationReason) => void;
     invalidateSessions: () => void;
+    refreshSessionRows?: (sessionIds: readonly string[]) => void;
 }>): void {
     const sessionId = typeof params.sessionId === 'string' && params.sessionId.trim().length > 0
         ? params.sessionId.trim()
@@ -682,9 +714,12 @@ function requestTargetedSessionHydration(params: Readonly<{
         params.invalidateSessions();
         return;
     }
-    if (!isCacheOnlySessionHydrationAnchorActive(sessionId, params.sourceServerId)) {
-        // A socket hint may invalidate list truth without admitting a full content read.
-        params.invalidateSessions();
+    if (!params.heldProjectionDemand && !isCacheOnlySessionHydrationAnchorActive(sessionId, params.sourceServerId)) {
+        // A known Session without a content consumer is a row-level change: the canonical batch
+        // row owner reads and places that row. Only a caller without that owner keeps the
+        // conservative list refresh; an unknown Session (no id) stays structural above.
+        if (params.refreshSessionRows) params.refreshSessionRows([sessionId]);
+        else params.invalidateSessions();
         return;
     }
     if (params.hydrateSessionById) {
@@ -696,7 +731,7 @@ function requestTargetedSessionHydration(params: Readonly<{
 
 function isCacheOnlySessionHydrationAnchorActive(sessionId: string, sourceServerId?: string | null): boolean {
     if (isSessionFullContentConsumerActiveForRealtime(sessionId, sourceServerId)) return true;
-    if (isSessionListRowVisible(sessionId, sourceServerId)) return true;
+    if (isSessionListRowVisible(sessionId, sourceServerId, 'session')) return true;
     const routeAnchor = getRouteAnchorSessionAddress();
     if (routeAnchor?.sessionId === sessionId && areServerProfileIdentifiersEquivalent(
         routeAnchor.serverId,
@@ -740,11 +775,19 @@ function isTerminalProjectionStatus(value: unknown): boolean {
 
 function shouldHydrateTurnsProjectionForSessionUpdate(params: Readonly<{
     updateBody: unknown;
+    currentArchivedAt: number | null | undefined;
     fullContentConsumerActive: boolean;
+    heldTurnsNeedRefresh: boolean;
 }>): boolean {
-    if (!params.fullContentConsumerActive) return false;
     if (!params.updateBody || typeof params.updateBody !== 'object') return false;
-    const update = params.updateBody as { latestTurnStatus?: unknown; rollbackEligibleTurnStarts?: unknown };
+    const update = params.updateBody as { archivedAt?: unknown; latestTurnStatus?: unknown; rollbackEligibleTurnStarts?: unknown };
+    // Archive cancels historical waiting turns too. Refresh only on a genuine archive/unarchive
+    // transition for the target Session, and only when full-content or waiting/question turns need it.
+    if ((typeof update.archivedAt === 'number' || update.archivedAt === null)
+        && update.archivedAt !== (params.currentArchivedAt ?? null)) {
+        return params.fullContentConsumerActive || params.heldTurnsNeedRefresh;
+    }
+    if (!params.fullContentConsumerActive) return false;
     // Rollback projection updates carry committed end anchors, including for an older turn
     // while the latest turn is already running. Full-content consumers need that turn too.
     return isTerminalProjectionStatus(update.latestTurnStatus) || Array.isArray(update.rollbackEligibleTurnStarts);
@@ -835,7 +878,12 @@ function buildCacheOnlySessionProjectionPatch(params: Readonly<{
         typeof updateBody.lastViewedSessionSeq === 'number'
         || typeof updateBody.latestReadyEventSeq === 'number'
         || isTerminalProjectionStatus(updateBody.latestTurnStatus);
+    const documentAdmission = observeSessionListDocumentVersions(renderable[SESSION_LIST_DOCUMENT_ADMISSION], {
+        metadataVersion: updateBody.metadataDocument === 'omitted' ? updateBody.metadataVersion : updateBody.metadata?.version,
+        metadataLayoutVersion: updateBody.metadataLayoutVersion,
+    });
     return {
+        ...(documentAdmission ? { [SESSION_LIST_DOCUMENT_ADMISSION]: documentAdmission } : {}),
         viewer,
         ...(updateBody.agentState && (typeof updateBody.pendingPermissionRequestCount === 'number'
             || typeof updateBody.pendingUserActionRequestCount === 'number')
@@ -908,6 +956,7 @@ function buildCacheOnlySessionProjectionPatch(params: Readonly<{
             nextLatestReadyEventSeq,
             readableActivity: readCacheOnlyRenderablePatchReadableActivity(renderable.id),
             previousHasUnreadMessages: renderable.hasUnreadMessages,
+            previousLastViewedSessionSeq: resolveLastViewedSessionSeq(renderable),
             recomputeUnread: shouldRecomputeUnread,
         }),
     };
@@ -959,7 +1008,7 @@ function pruneUnchangedSessionRenderablePatch(
     patch: Readonly<Partial<Omit<SessionListRenderableSession, 'id'>>>,
 ): Readonly<Partial<Omit<SessionListRenderableSession, 'id'>>> {
     const pruned: Partial<Omit<SessionListRenderableSession, 'id'>> = {};
-    for (const key of Object.keys(patch) as Array<keyof Omit<SessionListRenderableSession, 'id'>>) {
+    for (const key of Reflect.ownKeys(patch) as Array<keyof Omit<SessionListRenderableSession, 'id'>>) {
         const nextValue = patch[key];
         if (renderable[key] === nextValue) continue;
         pruned[key] = nextValue as never;
@@ -980,6 +1029,7 @@ function shouldApplyCacheOnlySessionUpdateProjectionPatchImmediately(params: Rea
         || patchNullableFieldChanged(renderable, patch, 'archivedAt')
         || patchNullableFieldChanged(renderable, patch, 'lastRuntimeIssue')
         || patchNumberFieldChanged(renderable, patch, 'runtimeActivityActiveCount')
+        || (hasPatchField(patch, 'runtimeActivityScheduledWake') && !sessionRuntimeScheduledWakesEqual(renderable.runtimeActivityScheduledWake, patch.runtimeActivityScheduledWake))
         || patchNullableFieldChanged(renderable, patch, 'runtimeActivityState')
         || patchNullableFieldChanged(renderable, patch, 'latestTurnStatus')
         || patchBooleanFieldChanged(renderable, patch, 'hasUnreadMessages')
@@ -996,34 +1046,16 @@ function applyCacheOnlySessionUpdateProjectionPatch(params: Readonly<{
     shouldContinue?: () => boolean;
 }>): void {
     const patch = pruneUnchangedSessionRenderablePatch(params.renderable, params.patch);
-    if (Object.keys(patch).length === 0) return;
+    if (Reflect.ownKeys(patch).length === 0) return;
     const forceImmediate = shouldApplyCacheOnlySessionUpdateProjectionPatchImmediately({
         renderable: params.renderable,
         patch,
     });
-    const patchUpdatedAt = finiteNumber(patch.updatedAt);
-    const patchSeq = finiteNumber(patch.seq);
-    const shouldContinue = () => {
-        if (params.shouldContinue && !params.shouldContinue()) return false;
-        if (patchUpdatedAt === null) return true;
-        const currentRenderable = readSessionListRenderable(params.address);
-        if (currentRenderable && patch.agentStateVersion !== undefined
-            && patch.agentStateVersion !== currentRenderable.agentStateVersion
-            && !shouldPreserveSessionRequestProjection(currentRenderable, { ...currentRenderable, ...patch, metadataLayoutVersion: params.requestMetadataLayoutVersion })) return true;
-        const currentUpdatedAt = finiteNumber(currentRenderable?.updatedAt) ?? 0;
-        if (currentUpdatedAt < patchUpdatedAt) return true;
-        if (currentUpdatedAt > patchUpdatedAt) return false;
-        const currentUpdateSeq = cacheOnlySessionUpdateSeqByAddress.get(sessionAddressKey(params.address)) ?? 0;
-        if (currentUpdateSeq < params.updateSeq) return true;
-        if (patchSeq === null) return false;
-        const currentSeq = finiteNumber(currentRenderable?.seq) ?? 0;
-        return currentSeq < patchSeq;
-    };
     cacheOnlySessionUpdateProjectionPatchCoalescer.enqueue(
         params.address,
-        { patch, updateSeq: params.updateSeq, requestMetadataLayoutVersion: params.requestMetadataLayoutVersion },
+        { patch, updateCreatedAt: params.patch.updatedAt, updateSeq: params.updateSeq, requestMetadataLayoutVersion: params.requestMetadataLayoutVersion },
         {
-            shouldContinue,
+            shouldContinue: params.shouldContinue,
             deferLeadingPatch: !forceImmediate,
             forceImmediate,
         },
@@ -1114,7 +1146,7 @@ export async function handleSocketUpdate(params: {
     settingsScope?: AccountSettingsScope | null;
     sourceServerId?: string | null;
     shouldContinue?: () => boolean;
-    onAccountChangeWake?: () => void;
+    onAccountChangeWake?: (wake: Extract<ApiUpdateContainer['body'], { t: 'account-change' | 'account-settings-changed' }>) => void;
     artifactDataKeys: ArtifactDataKeyCache;
     applySessions: ApplySessions;
     fetchSessions: () => void;
@@ -1135,14 +1167,15 @@ export async function handleSocketUpdate(params: {
     onMessageGapDetected: (sessionId: string, info: { prevMaterializedMaxSeq: number; messageSeq: number | null }) => void;
     assumeUsers: (userIds: string[]) => Promise<void>;
     applyTodoSocketUpdates: (changes: any[]) => Promise<void>;
-    invalidateMachines: () => void;
+    invalidateMachines: (machineId?: string) => void;
     invalidateSessions: () => void;
-    invalidateArtifacts: () => void;
+    /** Read and place known Session rows through the canonical batch row owner instead of re-reading the list. */
+    refreshSessionRows?: (sessionIds: readonly string[]) => void;
+    invalidateArtifacts: (artifactIds: readonly string[]) => void;
     invalidateFriends: () => void;
-    invalidateFriendRequests: () => void;
     invalidateFeed: () => void;
-    invalidateAutomations: () => void;
-    invalidateAutomationsCoalesced?: () => void;
+    invalidateAutomations: (options?: AutomationRefreshOptions) => void;
+    invalidateAutomationsCoalesced?: (options?: AutomationRefreshOptions) => void;
     invalidateTodos: () => void;
     onTaskLifecycleEvent?: (sessionId: string, event: import('@/sync/engine/sessions/taskLifecycle').TaskLifecycleEvent) => void;
     /** Exact-target Pending refresh: the receipt for a Run-scoped `pending-changed` body. */
@@ -1178,9 +1211,9 @@ export async function handleSocketUpdate(params: {
         applyTodoSocketUpdates,
         invalidateMachines,
         invalidateSessions,
+        refreshSessionRows,
         invalidateArtifacts,
         invalidateFriends,
-        invalidateFriendRequests,
         invalidateFeed,
         invalidateAutomations,
         invalidateAutomationsCoalesced,
@@ -1227,9 +1260,9 @@ export async function handleSocketUpdate(params: {
         applyTodoSocketUpdates,
         invalidateMachines,
         invalidateSessions,
+        refreshSessionRows,
         invalidateArtifacts,
         invalidateFriends,
-        invalidateFriendRequests,
         invalidateFeed,
         invalidateAutomations,
         invalidateAutomationsCoalesced,
@@ -1242,6 +1275,7 @@ export async function handleSocketUpdate(params: {
 
 export async function handleUpdateContainer(params: {
     updateData: ApiUpdateContainer;
+    onSessionListMessage?: SessionListLatestMessageUpdateConsumer;
     encryption: Encryption | null;
     credentials?: AuthCredentials | null;
     readAccountMode?: () => Promise<'plain' | 'e2ee'>;
@@ -1250,7 +1284,7 @@ export async function handleUpdateContainer(params: {
     settingsScope?: AccountSettingsScope | null;
     sourceServerId?: string | null;
     shouldContinue?: () => boolean;
-    onAccountChangeWake?: () => void;
+    onAccountChangeWake?: (wake: Extract<ApiUpdateContainer['body'], { t: 'account-change' | 'account-settings-changed' }>) => void;
     artifactDataKeys: ArtifactDataKeyCache;
     applySessions: ApplySessions;
     fetchSessions: () => void;
@@ -1271,14 +1305,15 @@ export async function handleUpdateContainer(params: {
     onMessageGapDetected: (sessionId: string, info: { prevMaterializedMaxSeq: number; messageSeq: number | null }) => void;
     assumeUsers: (userIds: string[]) => Promise<void>;
     applyTodoSocketUpdates: (changes: any[]) => Promise<void>;
-    invalidateMachines: () => void;
+    invalidateMachines: (machineId?: string) => void;
     invalidateSessions: () => void;
-    invalidateArtifacts: () => void;
+    /** Read and place known Session rows through the canonical batch row owner instead of re-reading the list. */
+    refreshSessionRows?: (sessionIds: readonly string[]) => void;
+    invalidateArtifacts: (artifactIds: readonly string[]) => void;
     invalidateFriends: () => void;
-    invalidateFriendRequests: () => void;
     invalidateFeed: () => void;
-    invalidateAutomations: () => void;
-    invalidateAutomationsCoalesced?: () => void;
+    invalidateAutomations: (options?: AutomationRefreshOptions) => void;
+    invalidateAutomationsCoalesced?: (options?: AutomationRefreshOptions) => void;
     invalidateTodos: () => void;
     onTaskLifecycleEvent?: (sessionId: string, event: import('@/sync/engine/sessions/taskLifecycle').TaskLifecycleEvent) => void;
     refreshPendingForRecipient?: (sessionId: string, recipient: NonNullable<PendingMessage['recipient']>) => Promise<void>;
@@ -1286,6 +1321,7 @@ export async function handleUpdateContainer(params: {
 }): Promise<void> {
     const {
         updateData,
+        onSessionListMessage,
         encryption,
         settingsScope,
         sourceServerId,
@@ -1313,9 +1349,9 @@ export async function handleUpdateContainer(params: {
         applyTodoSocketUpdates,
         invalidateMachines,
         invalidateSessions,
+        refreshSessionRows,
         invalidateArtifacts,
         invalidateFriends,
-        invalidateFriendRequests,
         invalidateFeed,
         invalidateAutomations,
         invalidateAutomationsCoalesced,
@@ -1327,6 +1363,7 @@ export async function handleUpdateContainer(params: {
 
     if (!shouldContinue()) return;
     const projectionServerId = resolveSocketProjectionServerId(sourceServerId);
+    let deletedWorkflowDefinitionIds: readonly string[] | undefined;
     const getProjectionAddress = (sessionId: string) => normalizeSessionAddress(projectionServerId, sessionId);
     const getSessionProjection = (sessionId: string) => {
         const address = getProjectionAddress(sessionId);
@@ -1341,7 +1378,7 @@ export async function handleUpdateContainer(params: {
     const messageSessionId = updateData.body.t === 'new-message' || updateData.body.t === 'message-updated'
         ? updateData.body.sid : null;
     const requiresContentCarrier = messageSessionId !== null
-        && 'delivery' in updateData.body && updateData.body.delivery === 'full'
+        && 'delivery' in updateData.body && updateData.body.delivery !== 'hint'
         && isSessionFullContentConsumerActiveForRealtime(messageSessionId, sourceServerId)
         && Boolean(getSessionApplyBaseForSource(messageSessionId));
     const shouldContinueMessage = () => {
@@ -1370,8 +1407,8 @@ export async function handleUpdateContainer(params: {
         return mode !== 'e2ee';
     };
 
-    if (updateData.body.t === 'account-change') {
-        onAccountChangeWake?.();
+    if (updateData.body.t === 'account-change' || updateData.body.t === 'account-settings-changed') {
+        onAccountChangeWake?.(updateData.body);
         return;
     }
 
@@ -1393,9 +1430,7 @@ export async function handleUpdateContainer(params: {
             getSessionProjection,
             applySessions: (sessions) => {
                 if (!shouldContinueMessage()) return;
-                enqueueSocketSessionApplyGuarded(applySessions, sessions, shouldContinueMessage, {
-                    deferLeadingBatch: sessions.every((session) => !isSessionFullContentConsumerActiveForRealtime(session.id, sourceServerId)),
-                });
+                enqueueSocketSessionApplyGuarded(applySessions, sessions, shouldContinueMessage);
             },
             fetchSessions: () => {
                 if (!shouldContinue()) return;
@@ -1404,7 +1439,7 @@ export async function handleUpdateContainer(params: {
             requestSessionShellRefresh: (sessionId) => {
                 if (!shouldContinue()) return;
                 requestTargetedSessionHydration({ sessionId, sourceServerId,
-                    reason: 'socket-update-attention-unknown', hydrateSessionById, invalidateSessions: fetchSessions });
+                    reason: 'socket-update-attention-unknown', hydrateSessionById, invalidateSessions: fetchSessions, refreshSessionRows });
             },
             applyCacheOnlySessionProjectionPatch: ({ sessionId, updateData, rawMessage, messageSeq }) => {
                 if (!shouldContinue()) return false;
@@ -1423,11 +1458,12 @@ export async function handleUpdateContainer(params: {
                 applyMessages(sessionId, messages);
             },
             enqueueMessages: (sessionId, messages) => socketMessageApplyCoalescer.enqueue(sessionId, messages, {
-                deferLeadingBatch: !isSessionFullContentConsumerActiveForRealtime(sessionId, sourceServerId),
                 shouldContinue: shouldContinueMessage,
                 callbacks: messageApplyCallbacks,
             }),
+            onSessionListMessage,
             rawMessageNormalizationState: getSocketRawMessageNormalizationState(updateData.body.sid, sourceServerId),
+            transcriptStreamSegmentAssembler: socketTranscriptStreamSegmentAssembler,
             isMutableToolCall: (sessionId, toolUseId) => storage.getState().isMutableToolCall(sessionId, toolUseId),
             invalidateScmStatus: (sessionId) => scmStatusSync.invalidateFromMutation(sessionId, sourceServerId),
             isSessionMessagesLoaded,
@@ -1476,20 +1512,7 @@ export async function handleUpdateContainer(params: {
             getSessionProjection,
             applySessions: (sessions) => {
                 if (!shouldContinueMessage()) return;
-                const hiddenProjectionSessions = sessions.filter((session) => (
-                    !isSessionFullContentConsumerActiveForRealtime(session.id, sourceServerId)
-                ));
-                const liveTranscriptSessions = sessions.filter((session) => (
-                    isSessionFullContentConsumerActiveForRealtime(session.id, sourceServerId)
-                ));
-                if (hiddenProjectionSessions.length > 0) {
-                    enqueueSocketSessionApplyGuarded(applySessions, hiddenProjectionSessions, shouldContinueMessage, {
-                        deferLeadingBatch: true,
-                    });
-                }
-                if (liveTranscriptSessions.length > 0) {
-                    applySessionsAfterFlushingQueued(applySessions, liveTranscriptSessions);
-                }
+                enqueueSocketSessionApplyGuarded(applySessions, sessions, shouldContinueMessage);
             },
             fetchSessions: () => {
                 if (!shouldContinue()) return;
@@ -1498,7 +1521,7 @@ export async function handleUpdateContainer(params: {
             requestSessionShellRefresh: (sessionId) => {
                 if (!shouldContinue()) return;
                 requestTargetedSessionHydration({ sessionId, sourceServerId,
-                    reason: 'socket-update-attention-unknown', hydrateSessionById, invalidateSessions: fetchSessions });
+                    reason: 'socket-update-attention-unknown', hydrateSessionById, invalidateSessions: fetchSessions, refreshSessionRows });
             },
             applyCacheOnlySessionProjectionPatch: ({ sessionId, updateData, rawMessage, messageSeq }) => {
                 if (!shouldContinue()) return false;
@@ -1518,7 +1541,9 @@ export async function handleUpdateContainer(params: {
             },
             sessionReceivedMessages,
             onNormalizedMessagesApplied: (sessionId, messages) => ingestWorkspaceMutationMessages(sessionId, messages, sourceServerId),
+            onSessionListMessage,
             rawMessageNormalizationState: getSocketRawMessageNormalizationState(updateData.body.sid, sourceServerId),
+            transcriptStreamSegmentAssembler: socketTranscriptStreamSegmentAssembler,
             isMutableToolCall: (sessionId, toolUseId) => storage.getState().isMutableToolCall(sessionId, toolUseId),
             invalidateScmStatus: (sessionId) => scmStatusSync.invalidateFromMutation(sessionId, sourceServerId),
             isSessionMessagesLoaded,
@@ -1557,7 +1582,14 @@ export async function handleUpdateContainer(params: {
         if (!shouldContinue()) return;
         const socketSessionId = readSocketSessionId(updateData.body);
         if (!socketSessionId || !isCacheOnlySessionHydrationAnchorActive(socketSessionId, sourceServerId)) {
-            invalidateSessions();
+            // Without a content consumer the new row is gathered and placed by the row owner.
+            requestTargetedSessionHydration({
+                sessionId: socketSessionId,
+                sourceServerId,
+                reason: 'socket-update-missing-session',
+                invalidateSessions,
+                refreshSessionRows,
+            });
             return;
         }
         const wasSessionKnown = Boolean(socketSessionId && getSocketSessionApplyBase(socketSessionId));
@@ -1583,6 +1615,7 @@ export async function handleUpdateContainer(params: {
             reason: 'socket-update-missing-session',
             hydrateSessionById,
             invalidateSessions,
+            refreshSessionRows,
         });
     } else if (updateData.body.t === 'delete-session') {
         log.log('🗑️ Delete session update received');
@@ -1631,6 +1664,7 @@ export async function handleUpdateContainer(params: {
                     reason: 'socket-update-missing-session',
                     hydrateSessionById,
                     invalidateSessions,
+                    refreshSessionRows,
                 });
             }
         } else {
@@ -1664,6 +1698,23 @@ export async function handleUpdateContainer(params: {
     } else if (updateData.body.t === 'update-session') {
         const state = storage.getState();
         const session = getSocketSessionApplyBase(updateData.body.id);
+        const metadataOmitted = updateData.body.metadataDocument === 'omitted';
+        const projectionAddress = getProjectionAddress(updateData.body.id);
+        const projection = session ?? (projectionAddress ? readSessionListRenderable(projectionAddress) : undefined);
+        const observed = projection?.[SESSION_LIST_DOCUMENT_ADMISSION];
+        const metadataObservationAdvances = metadataOmitted && compareSessionMetadataRevisions({
+            incomingLayoutVersion: updateData.body.metadataLayoutVersion,
+            incomingMetadataVersion: updateData.body.metadataVersion,
+            storedLayoutVersion: observed?.observedMetadataLayoutVersion ?? projection?.metadataLayoutVersion,
+            storedMetadataVersion: observed?.observedMetadataVersion ?? projection?.metadataVersion,
+        }) > 0;
+        if (metadataObservationAdvances) {
+            markSessionStateHydrationDeferred?.(updateData.body.id);
+            if (projection && (isSessionListRowVisible(updateData.body.id, sourceServerId)
+                || isCacheOnlySessionHydrationAnchorActive(updateData.body.id, sourceServerId))) {
+                hydrateSessionById?.(updateData.body.id, 'socket-update-owner-metadata');
+            }
+        }
         const runtimeActivitySessionId = typeof updateData.body.id === 'string' ? updateData.body.id : null;
         const onRuntimeActivityResyncRequired: SessionRuntimeActivityResyncHandler = () => {
             if (!shouldContinue()) return;
@@ -1673,6 +1724,7 @@ export async function handleUpdateContainer(params: {
                 reason: 'socket-update-runtime-activity-conflict',
                 hydrateSessionById,
                 invalidateSessions,
+                refreshSessionRows,
             });
         };
         const onResponsibilityResyncRequired = () => {
@@ -1683,6 +1735,7 @@ export async function handleUpdateContainer(params: {
                 reason: 'socket-update-responsibility-invalid',
                 hydrateSessionById,
                 invalidateSessions,
+                refreshSessionRows,
             });
         };
         if (!session) {
@@ -1696,6 +1749,7 @@ export async function handleUpdateContainer(params: {
                     reason: 'socket-update-missing-session',
                     hydrateSessionById,
                     invalidateSessions,
+                    refreshSessionRows,
                 });
                 return;
             }
@@ -1726,7 +1780,7 @@ export async function handleUpdateContainer(params: {
             const hasStatePayload = Boolean(updateData.body.metadata || updateData.body.agentState);
             const contentDemanded = isCacheOnlySessionHydrationAnchorActive(updateData.body.id, sourceServerId);
             const sessionEncryption = encryption?.getSessionEncryption(updateData.body.id) ?? null;
-            if (contentDemanded && hasStatePayload && sessionEncryption && updateData.body.metadata == null) {
+            if (!metadataOmitted && contentDemanded && hasStatePayload && sessionEncryption && updateData.body.metadata == null) {
                 if (!shouldContinue()) return;
                 requestTargetedSessionHydration({
                     sessionId: updateData.body.id,
@@ -1734,6 +1788,7 @@ export async function handleUpdateContainer(params: {
                     reason: 'socket-update-unpatchable',
                     hydrateSessionById,
                     invalidateSessions,
+                    refreshSessionRows,
                 });
                 return;
             }
@@ -1771,8 +1826,15 @@ export async function handleUpdateContainer(params: {
             if ((!contentDemanded && hasStatePayload) || updateData.body.agentState != null) {
                 markSessionStateHydrationDeferred?.(updateData.body.id);
             }
-            if (!contentDemanded && updateData.body.metadata != null) invalidateSessions();
-            requestVisibleCacheOnlySessionHydration({
+            // Undemanded encrypted metadata is re-read for this row alone by the row owner.
+            if (!contentDemanded && updateData.body.metadata != null) requestTargetedSessionHydration({
+                sessionId: updateData.body.id,
+                sourceServerId,
+                reason: 'socket-update-missing-session',
+                invalidateSessions,
+                refreshSessionRows,
+            });
+            if (!metadataOmitted) requestVisibleCacheOnlySessionHydration({
                 sessionId: updateData.body.id,
                 sourceServerId,
                 hydrateSessionById,
@@ -1815,7 +1877,7 @@ export async function handleUpdateContainer(params: {
                 fullContentConsumerActive
                 // Visible metadata/awareness consumers need request identities and settlements,
                 // even when the public counters stay zero. This does not consume a transcript.
-                || isSessionListRowVisible(updateData.body.id, sourceServerId)
+                || isSessionListRowVisible(updateData.body.id, sourceServerId, 'session')
                 || shouldHydrateAgentStateForHiddenSession({
                     session,
                     updateBody: updateData.body,
@@ -1868,6 +1930,12 @@ export async function handleUpdateContainer(params: {
         const tupleApplyCurrentness = classifySessionTupleApplyCurrentness(currentSession, sourceRequestTuple);
         let nextSession = reconcileSessionLifecycleProjection(currentSession,
             reconcileSessionTupleProjection(currentSession, resolvedUpdate.nextSession));
+        if (updateData.body.metadataDocument === 'omitted') {
+            const admission = observeSessionListDocumentVersions(nextSession[SESSION_LIST_DOCUMENT_ADMISSION], {
+                metadataVersion: updateData.body.metadataVersion, metadataLayoutVersion: updateData.body.metadataLayoutVersion,
+            });
+            if (admission) nextSession = { ...nextSession, [SESSION_LIST_DOCUMENT_ADMISSION]: admission };
+        }
         if (shouldPreserveSessionRequestProjection(currentSession, sourceRequestTuple)) {
             nextSession = { ...nextSession,
                 agentState: currentSession.agentState, agentStateVersion: currentSession.agentStateVersion,
@@ -1903,8 +1971,15 @@ export async function handleUpdateContainer(params: {
         const agentState = nextSession.agentState;
         const readySeq = shouldReportReadyProjectionAdvance(currentSession, nextSession.latestReadyEventSeq);
         enqueueSocketSessionApplyGuarded(applySessions, [nextSession], shouldContinue);
+        if (readySeq !== null || isTurnEndOrNewRequest(currentSession, nextSession)) {
+            // The user acts on these at once: publish them, and everything queued before them,
+            // without waiting for the streaming frame.
+            socketApplyFrame.flushNow();
+        }
+        // An omitted owner envelope carried forward at the next revision is already current.
         const shouldRefreshLayout1OwnerMetadata =
             updateData.body.metadata != null
+            && !('ownerMetadataCarried' in resolvedUpdate && resolvedUpdate.ownerMetadataCarried)
             && isCacheOnlySessionHydrationAnchorActive(updateData.body.id, sourceServerId)
             && isSessionAccessOwner(session.access, session.accessLevel)
             && (
@@ -1914,7 +1989,15 @@ export async function handleUpdateContainer(params: {
         const shouldRefreshTurnsProjection =
             shouldHydrateTurnsProjectionForSessionUpdate({
                 updateBody: updateData.body,
+                currentArchivedAt: currentSession.archivedAt,
                 fullContentConsumerActive,
+                heldTurnsNeedRefresh: nextSession.sessionTurns?.turns.some(turn => turn.status === 'waiting') === true
+                    || Object.values(nextSession.agentState?.requests ?? {}).some(request => {
+                        const turnId = typeof request.turnId === 'string' ? request.turnId.trim() : '';
+                        if (!turnId) return false;
+                        if (nextSession.latestTurnId === turnId && nextSession.latestTurnStatus === 'cancelled') return false;
+                        return !nextSession.sessionTurns?.turns.some(turn => turn.turnId === turnId && turn.status === 'cancelled');
+                    }),
             });
         const shouldRefreshCurrentLayout1OwnerMetadata =
             shouldRefreshLayout1OwnerMetadata
@@ -1923,11 +2006,13 @@ export async function handleUpdateContainer(params: {
             requestTargetedSessionHydration({
                 sessionId: updateData.body.id,
                 sourceServerId,
+                heldProjectionDemand: shouldRefreshTurnsProjection,
                 reason: shouldRefreshCurrentLayout1OwnerMetadata
                     ? 'socket-update-owner-metadata'
                     : 'socket-update-turn-projection',
                 hydrateSessionById,
                 invalidateSessions,
+                refreshSessionRows,
             });
         }
         if (readySeq !== null) {
@@ -1981,6 +2066,7 @@ export async function handleUpdateContainer(params: {
             updateCreatedAt: updateData.createdAt,
             currentProfile,
             encryption,
+            credentials: params.credentials,
             settingsSecretsKey: params.settingsSecretsKey,
             settingsSecretsReadKeys: params.settingsSecretsReadKeys,
             settingsScope,
@@ -1994,10 +2080,10 @@ export async function handleUpdateContainer(params: {
             },
             applySettings: (settings, version) => {
                 if (!shouldContinue()) return;
-                storage.getState().applySettings(settings, version);
+                storage.getState().applySettings(settings, version, accountUpdate.remoteAlertPolicyStatus);
             },
             applySettingsForScope: (scope, settings, version) =>
-                shouldContinue() ? storage.getState().applySettingsForScope(scope, settings, version) : undefined,
+                shouldContinue() ? storage.getState().applySettingsForScope(scope, settings, version, accountUpdate.remoteAlertPolicyStatus) : undefined,
             getLocalSettings: () => storage.getState().settings,
             log,
         });
@@ -2007,8 +2093,8 @@ export async function handleUpdateContainer(params: {
         const machineId = machineUpdate.machineId;
         const existingMachine = storage.getState().machines[machineId];
         if (existingMachine && (machineUpdate.metadataVersion < existingMachine.metadataVersion
-            || machineUpdate.daemonStateVersion < existingMachine.daemonStateVersion)) {
-            invalidateMachines();
+            || machineUpdate.daemonStateVersion < readObservedMachineDaemonStateVersion(existingMachine))) {
+            invalidateMachines(machineId);
             return;
         }
 
@@ -2048,8 +2134,12 @@ export async function handleUpdateContainer(params: {
                     ...updatedMachine,
                     ...(access.success ? { access: access.data, isShared: access.data.custodian.accountId !== viewerAccountId } : {}),
                 }], false, { sourceServerId });
+                if ((updatedMachine.storageMode === 'plain' && readMachineInventoryRowReadiness(updatedMachine) === 'available')
+                    || encryption?.getMachineEncryption(machineId)) {
+                    return;
+                }
             }
-            invalidateMachines();
+            invalidateMachines(machineId);
             return;
         }
         let decryptedDataKey: Uint8Array | null = null;
@@ -2059,8 +2149,19 @@ export async function handleUpdateContainer(params: {
             && !isPlainMachineDataKeyMarker(publishedDataEncryptionKey)
         ) {
             try {
-                decryptedDataKey = await encryption.decryptEncryptionKey(publishedDataEncryptionKey);
-            } catch {
+                decryptedDataKey = await encryption.decryptEncryptionKey(publishedDataEncryptionKey, {
+                    serverId: params.sourceServerId,
+                    accountId: viewerAccountId ?? undefined,
+                    dataKeyPurpose: 'machine',
+                    shouldContinue: isMachineCurrent,
+                });
+            } catch (error) {
+                // A cancelled opening publishes no locked placeholder for a key nobody
+                // refused; the canonical refresh owns this Machine's row.
+                if (isDataKeyOpeningCancelled(error)) {
+                    invalidateMachines(machineId);
+                    return;
+                }
                 // A present envelope is authoritative. The full Machine refresh
                 // may recover it, but this socket hint must never fall back.
             }
@@ -2127,11 +2228,13 @@ export async function handleUpdateContainer(params: {
             updatedAt: machineUpdate.updatedAt,
             active: machineUpdate.active,
             activeAt: machineUpdate.activeAt,
+            ...(machineUpdate.presenceProtocolVersion === 1 ? { presenceProtocolVersion: 1 as const } : {}),
             revokedAt: null,
             metadata: null,
             metadataVersion: machineUpdate.metadataVersion,
             daemonState: null,
-            daemonStateVersion: machineUpdate.daemonStateVersion,
+            // The placeholder opens nothing; the published revision stays in `keyBasis`.
+            daemonStateVersion: 0,
             dataEncryptionKey: typeof publishedDataEncryptionKey === 'string' ? publishedDataEncryptionKey : null,
             ...(access.success ? { access: access.data, isShared: access.data.custodian.accountId !== viewerAccountId } : {}),
             ...(keyBasis.success ? { keyBasis: keyBasis.data } : {}),
@@ -2142,7 +2245,7 @@ export async function handleUpdateContainer(params: {
         }], false, { sourceServerId });
 
         // Hydrate machine details + encryption keys via the existing machines sync pipeline.
-        invalidateMachines();
+        invalidateMachines(machineId);
     } else if (updateData.body.t === 'update-machine') {
         const machineUpdate = updateData.body;
         const machineId = machineUpdate.machineId; // Changed from .id to .machineId
@@ -2153,8 +2256,8 @@ export async function handleUpdateContainer(params: {
         const daemonStateVersion = hintBasis.success ? hintBasis.data.daemonStateVersion : machineUpdate.daemonState?.version;
         if (machine && ('dataEncryptionKey' in machineUpdate || 'keyBasis' in machineUpdate || 'access' in machineUpdate)
             && ((metadataVersion !== undefined && metadataVersion < machine.metadataVersion)
-            || (daemonStateVersion !== undefined && daemonStateVersion < machine.daemonStateVersion))) {
-            invalidateMachines();
+            || (daemonStateVersion !== undefined && daemonStateVersion < readObservedMachineDaemonStateVersion(machine)))) {
+            invalidateMachines(machineId);
             return;
         }
 
@@ -2175,7 +2278,7 @@ export async function handleUpdateContainer(params: {
                     ...machine, metadata: null, daemonState: null,
                     availability: { kind: 'locked', reason: 'encryption_material_unavailable' },
                 }], false, { sourceServerId });
-                invalidateMachines();
+                invalidateMachines(machineId);
                 return;
             }
         }
@@ -2189,13 +2292,13 @@ export async function handleUpdateContainer(params: {
             getMachineEncryption: (id) => encryption?.getMachineEncryption(id) ?? null,
         });
         if (!updatedMachine) {
-            invalidateMachines();
+            invalidateMachines(machineId);
             return;
         }
         if (!shouldContinue()) return;
         // A neighboring socket update or snapshot may have committed during decryption.
         if (storage.getState().machines[machineId] !== machine) {
-            invalidateMachines();
+            invalidateMachines(machineId);
             return;
         }
 
@@ -2206,8 +2309,11 @@ export async function handleUpdateContainer(params: {
             ...updatedMachine,
             ...(access.success ? { access: access.data } : {}),
         }], false, { sourceServerId });
-        if (!encryption?.getMachineEncryption(machineId)) {
-            invalidateMachines();
+        // Opened plaintext content needs no encryptor; only unresolved content
+        // still needs the census recovery path after its socket patch applies.
+        if (!(updatedMachine.storageMode === 'plain' && readMachineInventoryRowReadiness(updatedMachine) === 'available')
+            && !encryption?.getMachineEncryption(machineId)) {
+            invalidateMachines(machineId);
         }
     } else if (updateData.body.t === 'relationship-updated') {
         log.log('👥 Received relationship-updated update');
@@ -2216,7 +2322,6 @@ export async function handleUpdateContainer(params: {
         });
         if (!normalized) {
             invalidateFriends();
-            invalidateFriendRequests();
             invalidateFeed();
             return;
         }
@@ -2225,7 +2330,6 @@ export async function handleUpdateContainer(params: {
             relationshipUpdate: normalized,
             applyRelationshipUpdate: (update) => storage.getState().applyRelationshipUpdate(update),
             invalidateFriends,
-            invalidateFriendRequests,
             invalidateFeed,
         });
     } else if (updateData.body.t === 'new-artifact') {
@@ -2274,6 +2378,10 @@ export async function handleUpdateContainer(params: {
         log.log('📦 Received delete-artifact update');
         const artifactUpdate = updateData.body;
         const artifactId = artifactUpdate.artifactId;
+        const opened = storage.getState().artifacts[artifactId];
+        if (opened?.sourceServerId && sourceServerId
+            && areServerProfileIdentifiersEquivalent(opened.sourceServerId, sourceServerId)
+            && opened.rawHeader?.kind === 'workflow-definition.v1') deletedWorkflowDefinitionIds = [artifactId];
 
         handleDeleteArtifactSocketUpdate({
             artifactId,
@@ -2307,6 +2415,7 @@ export async function handleUpdateContainer(params: {
         await dispatchKvBatchUpdate({
             kvUpdate,
             credentials: params.credentials,
+            cursor: updateData.seq,
             shouldContinue,
             applyTodoSocketUpdates,
             invalidateTodosSync: invalidateTodos,
@@ -2314,6 +2423,7 @@ export async function handleUpdateContainer(params: {
         });
     } else if (applyAutomationSocketUpdate({
         updateType: updateData.body.t,
+        automationId: updateData.body.t === 'automation-run-updated' ? updateData.body.automationId : undefined,
         invalidateAutomations,
         invalidateAutomationsCoalesced,
     })) {
@@ -2343,6 +2453,7 @@ export async function handleUpdateContainer(params: {
                     reason: 'share-visibility-change',
                     hydrateSessionById,
                     invalidateSessions,
+                    refreshSessionRows,
                 });
             }
             return;
@@ -2363,6 +2474,7 @@ export async function handleUpdateContainer(params: {
                     reason: 'share-visibility-change',
                     hydrateSessionById,
                     invalidateSessions,
+                    refreshSessionRows,
                 });
             }
             return;
@@ -2374,6 +2486,7 @@ export async function handleUpdateContainer(params: {
             reason: 'share-visibility-change',
             hydrateSessionById,
             invalidateSessions,
+            refreshSessionRows,
         });
     } else if (updateData.body.t === 'session-share-revoked') {
         const sessionId = readShareSessionId(updateData.body);
@@ -2405,15 +2518,16 @@ export async function handleUpdateContainer(params: {
         }
         invalidateSessions();
     }
+
     if (sourceServerId && shouldContinue() && (
         updateData.body.t === 'new-artifact'
         || updateData.body.t === 'update-artifact'
         || updateData.body.t === 'delete-artifact'
     )) {
-        // A committed receipt must wake captured Artifact readers even when
-        // AccountChange catch-up has not reached this mutation yet.
-        publishHomeAccountChange(sourceServerId, [updateData.body.artifactId], { changeKinds: ['artifact'],
-            ...(updateData.body.t === 'delete-artifact' ? { deletedArtifactIds: [updateData.body.artifactId] } : {}) });
+        // Keep early/deletion observers immediate; feed-backed readers consume the planned page once.
+        publishHomeAccountChange(sourceServerId, [updateData.body.artifactId], {
+            source: 'socket', ...(onAccountChangeWake ? { changesCatchUp: true as const } : {}), changeKinds: ['artifact'],
+            ...(deletedWorkflowDefinitionIds ? { deletedWorkflowDefinitionIds } : {}) });
     }
 }
 
@@ -2423,8 +2537,10 @@ export function flushActivityUpdates(params: {
     sourceServerId?: string | null;
     shouldContinue?: () => boolean;
     hydrateSessionById?: (sessionId: string, reason: SocketSessionHydrationReason) => void;
+    observePresence?: boolean;
+    recoveryCandidateSessionIds?: ReadonlySet<string>;
 }): void {
-    const { updates, applySessions, sourceServerId, shouldContinue = () => true, hydrateSessionById } = params;
+    const { updates, applySessions, sourceServerId, shouldContinue = () => true, hydrateSessionById, observePresence = true, recoveryCandidateSessionIds } = params;
     if (!shouldContinue()) return;
     const projectionServerId = resolveSocketProjectionServerId(sourceServerId);
 
@@ -2433,10 +2549,17 @@ export function flushActivityUpdates(params: {
         address: SessionAddress;
         patch: ActivityRenderablePatch;
     }> = [];
-    let renderableTimestampOnlyPatchCount = 0;
-    let renderableTimestampOnlySkippedFreshPatchCount = 0;
 
     for (const [sessionId, update] of updates) {
+        const address = normalizeSessionAddress(projectionServerId, sessionId);
+        const previousObservation = address ? sessionRuntimeObservations.read(address) : undefined;
+        if (address) sessionRuntimeObservations.observe(address, {
+            active: update.active, activeAt: update.activeAt,
+            ...(observePresence ? { thinking: update.thinking ?? false,
+                presence: update.active ? 'online' as const : update.activeAt } : {}),
+        });
+        const recoveryCandidate = recoveryCandidateSessionIds?.has(sessionId) === true || didSessionRuntimeObservationRecover(
+            previousObservation, address ? sessionRuntimeObservations.read(address) : undefined, Date.now());
         const session = storage.getState().sessions[sessionId];
         const sessionMatchesSource = session && (
             !session.serverId || !projectionServerId
@@ -2444,7 +2567,7 @@ export function flushActivityUpdates(params: {
         );
         if (sessionMatchesSource) {
             const runtimePresence = resolveSessionRuntimePresenceFields({
-                thinking: update.thinking ?? false,
+                thinking: update.thinking ?? session.thinking,
                 thinkingAt: update.activeAt,
                 latestTurnStatus: session.latestTurnStatus,
                 latestTurnStatusObservedAt: session.latestTurnStatusObservedAt,
@@ -2455,10 +2578,12 @@ export function flushActivityUpdates(params: {
                 activeAt: update.activeAt,
                 thinking: nextThinking,
                 thinkingAt: runtimePresence.thinkingAt,
-                presence: update.active ? 'online' as const : update.activeAt,
+                presence: update.active ? observePresence ? 'online' as const : session.presence : update.activeAt,
                 updatedAt: update.activeAt,
             };
-            if (shouldApplyActivityPatch(session, patch)) sessions.push({
+            // Observation has advanced above; unchanged runtime state is not content.
+            if (shouldApplyActivityPatch(session, patch) && (!isTimestampOnlyActivityPatch(session, patch)
+                || (recoveryCandidate && didSessionRuntimeObservationRecover(session, { ...session, ...patch }, Date.now())))) sessions.push({
                 ...session,
                 active: update.active,
                 activeAt: update.activeAt,
@@ -2468,14 +2593,13 @@ export function flushActivityUpdates(params: {
             });
         }
 
-        const address = normalizeSessionAddress(projectionServerId, sessionId);
         const renderable = address ? readSessionListRenderable(address) : undefined;
         if (address && renderable) {
             if (!sessionMatchesSource && isCacheOnlySessionHydrationAnchorActive(sessionId, sourceServerId)) {
                 hydrateSessionById?.(sessionId, 'socket-update-missing-session');
             }
             const runtimePresence = resolveSessionRuntimePresenceFields({
-                thinking: update.thinking ?? false,
+                thinking: update.thinking ?? renderable.thinking,
                 thinkingAt: update.activeAt,
                 latestTurnStatus: renderable.latestTurnStatus,
                 latestTurnStatusObservedAt: renderable.latestTurnStatusObservedAt,
@@ -2486,18 +2610,13 @@ export function flushActivityUpdates(params: {
                 activeAt: update.activeAt,
                 thinking: nextThinking,
                 thinkingAt: runtimePresence.thinkingAt,
-                presence: update.active ? 'online' as const : update.activeAt,
-                updatedAt: Math.max(finiteNumber(renderable.updatedAt) ?? update.activeAt, update.activeAt),
+                presence: update.active ? observePresence ? 'online' as const : renderable.presence : update.activeAt,
+                updatedAt: renderable.updatedAt,
             };
             const isTimestampOnlyPatch = isTimestampOnlyActivityPatch(renderable, patch);
             if (!shouldApplyActivityPatch(renderable, patch)) continue;
-            if (isTimestampOnlyPatch && shouldSkipFreshTimestampOnlyRenderableActivityPatch(renderable, patch)) {
-                renderableTimestampOnlySkippedFreshPatchCount += 1;
-                continue;
-            }
-            if (isTimestampOnlyPatch) {
-                renderableTimestampOnlyPatchCount += 1;
-            }
+            if (isTimestampOnlyPatch
+                && !(recoveryCandidate && didSessionRuntimeObservationRecover(renderable, { ...renderable, ...patch }, Date.now()))) continue;
             renderablePatches.push({
                 address,
                 patch,
@@ -2505,14 +2624,11 @@ export function flushActivityUpdates(params: {
         }
     }
 
-    if (sessions.length > 0 || renderablePatches.length > 0 || renderableTimestampOnlySkippedFreshPatchCount > 0) {
+    if (sessions.length > 0 || renderablePatches.length > 0) {
         syncPerformanceTelemetry.count('sync.socket.sessions.activity.flush', {
             updates: updates.size,
             sessions: sessions.length,
             renderablePatches: renderablePatches.length,
-            renderableTimestampOnlyPatches: renderableTimestampOnlyPatchCount,
-            renderableTimestampOnlySkippedFreshPatches: renderableTimestampOnlySkippedFreshPatchCount,
-            renderableStateChangePatches: renderablePatches.length - renderableTimestampOnlyPatchCount,
         });
     }
     if (sessions.length > 0) {
@@ -2527,7 +2643,7 @@ export function flushActivityUpdates(params: {
                 { patch },
                 {
                     shouldContinue: () => shouldContinue()
-                        && shouldApplyCacheOnlyActivityRenderablePatch(address, patch),
+                        && shouldApplyActivityRenderablePatch(address, patch),
                     deferLeadingPatch: true,
                 },
             );
@@ -2537,29 +2653,18 @@ export function flushActivityUpdates(params: {
 
 export function flushMachineActivityUpdates(params: {
     updates: Map<string, MachineActivityUpdate>;
-    applyMachines: (machines: Machine[], options?: { sourceServerId?: string | null }) => void;
     sourceServerId?: string | null;
     shouldContinue?: () => boolean;
 }): void {
-    const { updates, applyMachines, sourceServerId, shouldContinue = () => true } = params;
+    const { updates, sourceServerId, shouldContinue = () => true } = params;
     if (!shouldContinue()) return;
-    const machines: Machine[] = [];
-
-    for (const [, updateData] of updates) {
-        const existing = storage.getState().machines[updateData.id];
-        const machine = existing ?? buildMachineActivityPlaceholder(updateData);
-        machines.push(buildMachineFromMachineActivityEphemeralUpdate({ machine, updateData }));
-    }
-
-    if (machines.length > 0) {
-        if (!shouldContinue()) return;
-        applyMachines(machines, { sourceServerId });
-    }
+    storage.getState().applyMachineActivityUpdates([...updates.values()], { sourceServerId });
 }
 
 export function handleEphemeralSocketUpdate(params: {
     update: unknown;
     sourceServerId?: string | null;
+    sourceAccountId?: string | null;
     shouldContinue?: () => boolean;
     addActivityUpdate: (update: ApiEphemeralActivityUpdate) => void;
     addMachineActivityUpdate: (update: MachineActivityUpdate) => void;
@@ -2572,6 +2677,7 @@ export function handleEphemeralSocketUpdate(params: {
     const {
         update,
         sourceServerId = null,
+        sourceAccountId = null,
         shouldContinue = () => true,
         addActivityUpdate,
         addMachineActivityUpdate,
@@ -2586,6 +2692,13 @@ export function handleEphemeralSocketUpdate(params: {
     if (!updateData) return Promise.resolve();
     if (!shouldContinue()) return Promise.resolve();
 
+    if (updateData.type === 'local-service-public-preview-changed') {
+        if (sourceServerId && sourceAccountId) {
+            notifyLocalServicePublicPreviewChange({ serverId: sourceServerId, accountId: sourceAccountId, change: updateData });
+        }
+        return Promise.resolve();
+    }
+
     if (updateData.type === 'session-message-reply-pending-v1') {
         const scope = getActiveServerAccountScope();
         if (scope && (!sourceServerId || areServerProfileIdentifiersEquivalent(scope.serverId, sourceServerId)))
@@ -2598,7 +2711,10 @@ export function handleEphemeralSocketUpdate(params: {
     if (updateData.type === 'session-personal-event') {
         const address = normalizeSessionAddress(sourceServerId, updateData.sessionId);
         if (address) {
-            if (updateData.event === 'source_unavailable') {
+            if (updateData.event === 'ready') {
+                notifyActivityReady(address, undefined, { sequenceDomain: 'session_transcript',
+                    sequence: updateData.occurrence.messageSeq }, updateData.occurrence.localId);
+            } else if (updateData.event === 'source_unavailable') {
                 notifyActivitySessionUpdate({ address, event: updateData.event,
                     ...(updateData.stalledOccurrence ? { stalledOccurrence: updateData.stalledOccurrence } : {}) });
             } else if (updateData.event === 'failed' || updateData.event === 'cancelled') {
@@ -2623,17 +2739,21 @@ export function handleEphemeralSocketUpdate(params: {
         // Handle machine activity updates through batching accumulator
         if (!shouldContinue()) return Promise.resolve();
         addMachineActivityUpdate({ id: updateData.id, active: updateData.active, activeAt: updateData.activeAt });
+    } else if (updateData.type === 'machine-work-summary-changed') {
+        if (!shouldContinue()) return Promise.resolve();
+        if (sourceServerId) publishMachineWorkSummaryChanged(sourceServerId, updateData.machineId);
+    } else if (updateData.type === 'scm-diff-summary-result-updated') {
+        if (!shouldContinue()) return Promise.resolve();
+        notifyScmDiffSummaryResultActivity(sourceServerId, updateData);
     } else if (updateData.type === 'execution-run-updated') {
         if (!shouldContinue()) return Promise.resolve();
         notifyExecutionRunActivityFromUpdate(sourceServerId, updateData);
     } else if (updateData.type === 'usage' || updateData.type === 'usage-sources-invalidated') {
         if (!shouldContinue() || !sourceServerId) return Promise.resolve();
-        // Committed accounting and settled capture both wake canonical readers;
-        // neither payload is admitted as a second accounting/source projection.
-        publishHomeAccountChange(sourceServerId, [PROVIDER_ACCOUNT_USAGE_ACCOUNT_CHANGE_ENTITY_ID_V1]);
+        applyUsageSocketUpdate(updateData, sourceServerId, sourceAccountId);
     } else if (updateData.type === 'team-credential-usage-changed') {
         if (!shouldContinue() || !sourceServerId) return Promise.resolve();
-        notifyTeamCredentialUsageChanged({ serverId: sourceServerId, resourceId: updateData.resourceId });
+        notifyTeamCredentialUsageChanged({ serverId: sourceServerId, ...updateData });
     } else if (updateData.type === 'external-session-transcript-invalidated') {
         if (!shouldContinue()) return Promise.resolve();
         return Promise.resolve(updateExternalSessionTranscript?.(updateData as ExternalSessionTranscriptUpdatedEphemeralUpdate));

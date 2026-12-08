@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { asProtocolZod } from "../actions/internalProtocolZodAdapter.js";
 
 import { PluginContributionLocalIdSchema } from '../contributionIdentity.js';
@@ -110,7 +110,13 @@ export type ParsedPluginSettingSecretDeclaration =
 export const PluginDirectSecretDeclarationV1Schema = lazyZodSchema(() => z.strictObject({
   id: PluginSettingFieldIdV2Schema,
   custody: z._default(PluginSecretCustodyV1Schema, 'account'),
-}));
+  /** Allows the admitted parent Action to save a shared resource for this id. */
+  saveShared: z.optional(z.literal(true)),
+}).check(z.superRefine((declaration, context) => {
+  if (declaration.saveShared && declaration.custody !== 'account') {
+    context.addIssue({ code: 'custom', path: ['saveShared'], message: 'Shared save requires Account custody' });
+  }
+})));
 export type PluginDirectSecretDeclarationV1 =
   z.input<typeof PluginDirectSecretDeclarationV1Schema>;
 export type ParsedPluginDirectSecretDeclarationV1 =
@@ -317,6 +323,8 @@ export const PluginSettingFieldPresentationV2Schema = lazyZodSchema(() => z.stri
   step: z.optional(z.number().check(z.positive())),
   binding: z.optional(PluginSettingFieldBindingV2Schema),
   hidden: z.optional(z.boolean()),
+  /** Folded under the form's Advanced row until opened; meant for optional fields most people skip. */
+  advanced: z.optional(z.literal(true)),
   order: z.optional(z.number().check(z.int())),
 }));
 
@@ -334,6 +342,8 @@ const PluginSettingFieldBaseV2Schema = lazyZodSchema(() => z.object({
   title: PluginLocalizedStringV2Schema,
   description: z.optional(PluginLocalizedStringV2Schema),
   schema: PluginSettingFieldSchemaV2Schema,
+  /** Show a setup step when this field's owning store reports no value. */
+  required: z.optional(z.literal(true)),
   availability: z.optional(PluginAvailabilityDescriptorV2Schema),
   presentation: z.optional(PluginSettingFieldPresentationV2Schema),
   analytics: z.optional(PluginSettingAnalyticsV2Schema),
@@ -446,7 +456,7 @@ export const PluginSettingsContributionV2Schema = lazyZodSchema(() => z.strictOb
     const options = field.presentation?.options;
     if (options) {
       const schemaOptions = field.schema.type === 'array'
-        ? field.schema.items?.enum
+        ? (Array.isArray(field.schema.items) ? undefined : field.schema.items?.enum)
         : field.schema.enum;
       options.forEach((option, optionIndex) => {
         if (!schemaOptions || !containsEquivalentPluginJsonValue(schemaOptions, option.value)) {

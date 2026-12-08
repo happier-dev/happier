@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
 import { SERVER_IDENTITY_ID_PATTERN } from '../../features/payload/capabilities/serverIdentityCapabilities.js';
 import {
@@ -60,7 +60,7 @@ export function arePluginMachineExecutionRoutingsEqual(
     && left.pluginId === right.pluginId;
 }
 
-export const PluginMachineExecutionRoutingV1JsonSchema: PluginJsonSchemaV2 = PluginMachineExecutionRoutingV1Schema.jsonSchema;
+export const PluginMachineExecutionRoutingV1JsonSchema: PluginJsonSchemaV2 = /* @__PURE__ */ (() => PluginMachineExecutionRoutingV1Schema.jsonSchema)();
 
 export function getPluginMachineExecutionOriginRef(
   origin: PluginMachineExecutionOriginV1,

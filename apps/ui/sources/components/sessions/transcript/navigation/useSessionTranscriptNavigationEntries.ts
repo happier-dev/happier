@@ -13,15 +13,18 @@ import { useUserMessageHistoryRemoteEntries } from '@/hooks/session/useUserMessa
 import {
     readPersistedSessionMessagePins,
     readSessionMessagePinsRevision,
-    savePersistedSessionMessagePins,
     subscribeSessionMessagePinsChanges,
 } from '@/sync/domains/state/sessionMessagePinsPersistence';
 import {
-    toggleSessionMessagePin,
+    sessionMessagePinRowsMatch,
     type PersistedSessionMessagePinV1,
 } from "@happier-dev/session-core/pins";
 import type { Message } from "@happier-dev/session-core/messages";
 import { useActiveServerAccountScope } from '@/sync/store/hooks';
+import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
+import { projectTranscriptTurnEnds, type TranscriptTurnEndFact } from '../markers/transcriptMarkers';
+import type { ForkAwareMessageDescriptors } from '../forkContext/buildForkAwareMessageDescriptors';
 
 export type TranscriptNavigationServerAccountScope = Readonly<{
     serverId: string;
@@ -59,23 +62,25 @@ export type SessionTranscriptNavigationEntriesState = Readonly<{
 export function useSessionTranscriptNavigationEntriesFromMessages(params: Readonly<{
     activeServerAccountScope: TranscriptNavigationServerAccountScope;
     forkedTranscriptEnabled: boolean;
+    forkMetadataByMessageId?: ForkAwareMessageDescriptors['metadataByMessageId'];
     messageIdsOldestFirst: readonly string[];
     messagesById: Record<string, Message>;
     sessionId: string;
-    /**
-     * Whether a surface can display these entries. Defaults to true so the demand-opened
-     * navigation pane is unchanged; the always-mounted transcript host passes the rail's
-     * own platform rule, because on native the rail never appears.
-     */
+    turnEnds?: readonly TranscriptTurnEndFact[];
+    /** The navigation pane is opened explicitly. The inline rail supplies its interaction demand. */
     remoteBackfillEnabled?: boolean;
 }>): SessionTranscriptNavigationEntriesState {
     const remoteBackfillEnabled = params.remoteBackfillEnabled !== false;
+    const presentation = useLayoutPresentationSignal();
+    const transcriptHistory = useSessionTranscriptSource().history.useState();
     const {
         activeServerAccountScope,
         forkedTranscriptEnabled,
+        forkMetadataByMessageId,
         messageIdsOldestFirst,
         messagesById,
         sessionId,
+        turnEnds,
     } = params;
     // The canonical pin-change seam: the out-of-band route-id reconcile writer (fired while
     // messages apply) notifies here too, so every mounted consumer agrees on the same revision.
@@ -94,19 +99,25 @@ export function useSessionTranscriptNavigationEntriesFromMessages(params: Readon
         transcriptNavigationLoadedMessagesCacheRef.current = createTranscriptNavigationLoadedMessagesCache();
     }
     const transcriptNavigationLoadedMessagesCache = transcriptNavigationLoadedMessagesCacheRef.current;
-    const togglePersistedSessionMessagePin = React.useCallback((pin: PersistedSessionMessagePinV1) => {
+    const togglePersistedSessionMessagePin = React.useCallback(async (pin: PersistedSessionMessagePinV1) => {
+        if (!activeServerAccountScope || pin.sessionId !== sessionId) return;
         const currentPins = readPersistedSessionMessagePins(sessionId, activeServerAccountScope);
-        const nextPins = toggleSessionMessagePin(currentPins, pin);
-        savePersistedSessionMessagePins(sessionId, nextPins, activeServerAccountScope);
+        const op = currentPins.some(existing => sessionMessagePinRowsMatch(existing, pin)) ? 'unpin' : 'pin';
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        await createDefaultActionExecutor().execute('session.messages.pins', { op, sessionId, pin }, {
+            surface: 'ui', authority: 'present_user', serverId: activeServerAccountScope.serverId,
+            expectedAccountId: activeServerAccountScope.accountId,
+        });
     }, [activeServerAccountScope, sessionId]);
     const transcriptNavigationLoadedMessages = React.useMemo(() => (
         buildTranscriptNavigationLoadedMessages({
             cache: transcriptNavigationLoadedMessagesCache,
             messageIdsOldestFirst,
             messagesById,
+            forkMetadataByMessageId,
             sessionId,
         })
-    ), [messageIdsOldestFirst, messagesById, sessionId, transcriptNavigationLoadedMessagesCache]);
+    ), [forkMetadataByMessageId, messageIdsOldestFirst, messagesById, sessionId, transcriptNavigationLoadedMessagesCache]);
     /**
      * Cursor for the backfill: the oldest seq the loaded window already holds, so paging resumes
      * below it instead of re-downloading it.
@@ -170,6 +181,9 @@ export function useSessionTranscriptNavigationEntriesFromMessages(params: Readon
     // it; measured on remote-dev 2026-08-18 this ran to its 12-page ceiling during session open
     // and decrypted hundreds of messages the transcript never needed.
     React.useEffect(() => {
+        // The transcript owner supplies both readiness and its retained frontier.
+        // Wait for that first page, then request only genuinely older history.
+        if (!transcriptHistory.isLoaded || !transcriptHistory.hasOlder) return;
         if (!shouldRequestTranscriptNavigationRemotePage({
             hasMore: remoteHistoryHasMore,
             pagesLoaded: remoteHistoryPagesLoaded,
@@ -177,15 +191,23 @@ export function useSessionTranscriptNavigationEntriesFromMessages(params: Readon
             remoteUserTurnCount: remoteUserRowCount,
             hasVisibleConsumer: remoteBackfillEnabled,
         })) return;
-        requestRemoteHistoryNextPage();
+        const requestWhilePresented = () => {
+            if (presentation.get()) requestRemoteHistoryNextPage();
+        };
+        const unsubscribe = presentation.subscribe(requestWhilePresented);
+        requestWhilePresented();
+        return unsubscribe;
     }, [
         loadedUserTurnCount,
+        presentation,
         remoteHistoryHasMore,
         remoteBackfillEnabled,
         remoteHistoryPagesLoaded,
         remoteUserRowCount,
         requestRemoteHistoryNextPage,
         transcriptNavigationLoadedMessages,
+        transcriptHistory.isLoaded,
+        transcriptHistory.hasOlder,
     ]);
 
     const transcriptNavigationEntries = React.useMemo<TranscriptNavigationEntry[]>(() => {
@@ -196,14 +218,15 @@ export function useSessionTranscriptNavigationEntriesFromMessages(params: Readon
             loadedMessages: transcriptNavigationLoadedMessages,
             remoteMessages: transcriptNavigationRemoteMessages,
             pins: sessionMessagePins,
+            turnEnds,
         });
-    }, [sessionId, sessionMessagePins, transcriptNavigationLoadedMessages, transcriptNavigationLoadedMessagesCache, transcriptNavigationRemoteMessages]);
+    }, [sessionId, sessionMessagePins, transcriptNavigationLoadedMessages, transcriptNavigationLoadedMessagesCache, transcriptNavigationRemoteMessages, turnEnds]);
 
     return {
         sessionMessagePins,
         togglePersistedSessionMessagePin,
         transcriptNavigationEntries,
-        historyComplete: !remoteHistoryHasMore,
+        historyComplete: transcriptHistory.isLoaded && (!transcriptHistory.hasOlder || !remoteHistoryHasMore),
         requestEarlierHistory: requestRemoteHistoryNextPage,
     };
 }
@@ -213,6 +236,8 @@ export type SessionTranscriptNavigationEntriesResult = SessionTranscriptNavigati
     isLoaded: boolean;
 }>;
 
+const useNoSessionTurns = () => null;
+
 /**
  * Session-scoped entry point: reads the transcript rows and the account scope from the stores,
  * so the navigation pane can render a complete timeline on a surface where the transcript
@@ -220,18 +245,24 @@ export type SessionTranscriptNavigationEntriesResult = SessionTranscriptNavigati
  */
 export function useSessionTranscriptNavigationEntries(sessionId: string): SessionTranscriptNavigationEntriesResult {
     const {
+        forkAwareMessageDescriptors,
         forkedTranscriptEnabled,
         isLoaded,
         messageIdsOldestFirst,
         messagesById,
     } = useTranscriptRootMessages(sessionId, { liveText: true });
+    const useSessionTurns = useSessionTranscriptSource().useSessionTurns ?? useNoSessionTurns;
+    const turns = useSessionTurns();
+    const turnEnds = React.useMemo(() => projectTranscriptTurnEnds(turns), [turns]);
     const activeServerAccountScope = useActiveServerAccountScope();
     const state = useSessionTranscriptNavigationEntriesFromMessages({
         activeServerAccountScope,
         forkedTranscriptEnabled,
+        forkMetadataByMessageId: forkAwareMessageDescriptors?.metadataByMessageId,
         messageIdsOldestFirst,
         messagesById,
         sessionId,
+        turnEnds,
     });
     return {
         ...state,

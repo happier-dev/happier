@@ -120,14 +120,10 @@ export async function runLoggedAgentCommand(params: Readonly<{
   }
   const timeoutMs = resolveVendorInstallTimeoutMs(env);
   const childEnv = {
-    ...process.env,
     ...env,
     // Only POSIX recipes add user install directories. Preserve Windows Path
     // instead of shadowing the case-insensitive key with an empty PATH.
-    ...(process.platform === 'win32' ? {} : { PATH: buildVendorRecipePath(runtimeSpec, {
-      ...process.env,
-      ...env,
-    }) }),
+    ...(process.platform === 'win32' ? {} : { PATH: buildVendorRecipePath(runtimeSpec, env) }),
     ...(vendorScratchDir ? { TMPDIR: vendorScratchDir, TMP: vendorScratchDir, TEMP: vendorScratchDir } : {}),
   };
   const invocation = resolveWindowsCommandInvocation({
@@ -215,6 +211,8 @@ export async function runVendorRecipeInstall(params: Readonly<{
   runCommand: typeof execFileWithDeadline;
   appendCommandLog: AppendCommandLogFn;
   appendLogLine: AppendLogLineFn;
+  /** Native updates must succeed independently of any already-installed executable. */
+  acceptResolvedAfterFailure?: boolean;
   signal?: AbortSignal;
   onProgress?: AgentInstallProgressCallback;
 }>): Promise<VendorRecipeInstallResult> {
@@ -224,3 +222,4 @@ export async function runVendorRecipeInstall(params: Readonly<{
   }
   return { ok: true };
 }
+

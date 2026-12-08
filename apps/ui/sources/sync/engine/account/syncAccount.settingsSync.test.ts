@@ -1,14 +1,14 @@
+import { Encryption } from '@/sync/encryption/encryption';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 
 import { profileDefaults } from '@/sync/domains/profiles/profile';
 import { createAccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
-import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol';
+import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 
-const pushAccessMocks = vi.hoisted(() => ({
-    readPushPermission: vi.fn(async () => ({
-        ok: true as const,
-        permission: { granted: false, status: 'denied' as const, canAskAgain: true },
+const notificationBoundary = vi.hoisted(() => ({
+    getPermissionsAsync: vi.fn(async () => ({
+        granted: false, status: 'denied' as const, canAskAgain: true, expires: 'never' as const,
     })),
 }));
 
@@ -17,7 +17,7 @@ vi.mock('expo-constants', () => ({
 }));
 
 vi.mock('expo-notifications', () => ({
-    getPermissionsAsync: vi.fn(),
+    getPermissionsAsync: notificationBoundary.getPermissionsAsync,
     requestPermissionsAsync: vi.fn(),
     getExpoPushTokenAsync: vi.fn(),
 }));
@@ -26,19 +26,9 @@ vi.mock('@/config', () => ({
     config: { enableDevPushTokenRegistration: true },
 }));
 
-vi.mock('@/activity/notifications/permission/pushNotificationAccess', () => ({
-    readPushPermission: pushAccessMocks.readPushPermission,
-    readExpoPushToken: vi.fn(),
-    subscribeExpoPushTokenChanges: vi.fn(async () => null),
-}));
-
-vi.mock('@/sync/encryption/secretSettings', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@/sync/encryption/secretSettings')>();
-    return {
-        ...actual,
-        deriveSettingsSecretsKey: async () => new Uint8Array(32).fill(9),
-        sealSecretsDeep: (value: unknown) => value,
-    };
+vi.mock('react-native', async () => {
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock({ Platform: { OS: 'ios' } });
 });
 
 const settingsState: { current: Record<string, unknown> } = {
@@ -54,7 +44,7 @@ const settingsState: { current: Record<string, unknown> } = {
 
 describe('handleUpdateAccountSocketUpdate settings merge', () => {
     beforeEach(() => {
-        pushAccessMocks.readPushPermission.mockClear();
+        notificationBoundary.getPermissionsAsync.mockClear();
         settingsState.current = {
             lastUsedAgent: 'codex',
             serverSelectionGroups: [
@@ -90,13 +80,14 @@ describe('handleUpdateAccountSocketUpdate settings merge', () => {
                 updateCreatedAt: 123,
                 currentProfile: { ...profileDefaults },
                 encryption: null,
+                credentials: { token: 'plain-account' },
                 applyProfile: vi.fn(),
                 applySettings: vi.fn(),
                 getLocalSettings: () => settingsState.current,
                 log: { log: vi.fn() },
             });
 
-            await vi.waitFor(() => expect(pushAccessMocks.readPushPermission).toHaveBeenCalledTimes(1));
+            await vi.waitFor(() => expect(notificationBoundary.getPermissionsAsync).toHaveBeenCalledTimes(1));
         } finally {
             stopPushTokenReconciliation();
         }
@@ -116,7 +107,7 @@ describe('handleUpdateAccountSocketUpdate settings merge', () => {
                 ...before,
                 deviceRemoteAlertsEnabled: !before.deviceRemoteAlertsEnabled,
             });
-            await vi.waitFor(() => expect(pushAccessMocks.readPushPermission).toHaveBeenCalledTimes(1));
+            await vi.waitFor(() => expect(notificationBoundary.getPermissionsAsync).toHaveBeenCalledTimes(1));
         } finally {
             stopPushTokenReconciliation();
             saveLocalSettings(before);
@@ -124,12 +115,11 @@ describe('handleUpdateAccountSocketUpdate settings merge', () => {
     });
 
     it('coalesces local policy mutations during a failed in-flight pass into one fresh reconciliation', async () => {
-        const firstPermissionRead = createDeferred<Awaited<ReturnType<typeof pushAccessMocks.readPushPermission>>>();
-        pushAccessMocks.readPushPermission
+        const firstPermissionRead = createDeferred<Awaited<ReturnType<typeof notificationBoundary.getPermissionsAsync>>>();
+        notificationBoundary.getPermissionsAsync
             .mockImplementationOnce(() => firstPermissionRead.promise)
             .mockResolvedValue({
-                ok: true,
-                permission: { granted: false, status: 'denied', canAskAgain: true },
+                granted: false, status: 'denied', canAskAgain: true, expires: 'never',
             });
         const {
             startPushTokenReconciliation,
@@ -144,7 +134,7 @@ describe('handleUpdateAccountSocketUpdate settings merge', () => {
                 ...before,
                 deviceRemoteAlertsEnabled: !before.deviceRemoteAlertsEnabled,
             });
-            await vi.waitFor(() => expect(pushAccessMocks.readPushPermission).toHaveBeenCalledTimes(1));
+            await vi.waitFor(() => expect(notificationBoundary.getPermissionsAsync).toHaveBeenCalledTimes(1));
 
             saveLocalSettings({
                 ...before,
@@ -162,9 +152,9 @@ describe('handleUpdateAccountSocketUpdate settings merge', () => {
             });
             firstPermissionRead.reject(new Error('transient permission boundary failure'));
 
-            await vi.waitFor(() => expect(pushAccessMocks.readPushPermission).toHaveBeenCalledTimes(2));
+            await vi.waitFor(() => expect(notificationBoundary.getPermissionsAsync).toHaveBeenCalledTimes(2));
             await new Promise((resolve) => setTimeout(resolve, 0));
-            expect(pushAccessMocks.readPushPermission).toHaveBeenCalledTimes(2);
+            expect(notificationBoundary.getPermissionsAsync).toHaveBeenCalledTimes(2);
         } finally {
             stopPushTokenReconciliation();
             saveLocalSettings(before);
@@ -199,19 +189,18 @@ describe('handleUpdateAccountSocketUpdate settings merge', () => {
                 },
             }, 4);
 
-            await vi.waitFor(() => expect(pushAccessMocks.readPushPermission).toHaveBeenCalledTimes(1));
+            await vi.waitFor(() => expect(notificationBoundary.getPermissionsAsync).toHaveBeenCalledTimes(1));
         } finally {
             stopPushTokenReconciliation();
         }
     });
 
     it('coalesces persisted Account quiet-hours mutations during an in-flight pass into one fresh reconciliation', async () => {
-        const firstPermissionRead = createDeferred<Awaited<ReturnType<typeof pushAccessMocks.readPushPermission>>>();
-        pushAccessMocks.readPushPermission
+        const firstPermissionRead = createDeferred<Awaited<ReturnType<typeof notificationBoundary.getPermissionsAsync>>>();
+        notificationBoundary.getPermissionsAsync
             .mockImplementationOnce(() => firstPermissionRead.promise)
             .mockResolvedValue({
-                ok: true,
-                permission: { granted: false, status: 'denied', canAskAgain: true },
+                granted: false, status: 'denied', canAskAgain: true, expires: 'never',
             });
         const {
             startPushTokenReconciliation,
@@ -226,7 +215,7 @@ describe('handleUpdateAccountSocketUpdate settings merge', () => {
         startPushTokenReconciliation();
         try {
             saveAccountSettings(scope, settingsDefaults, 4);
-            await vi.waitFor(() => expect(pushAccessMocks.readPushPermission).toHaveBeenCalledTimes(1));
+            await vi.waitFor(() => expect(notificationBoundary.getPermissionsAsync).toHaveBeenCalledTimes(1));
 
             saveAccountSettings(scope, {
                 ...settingsDefaults,
@@ -240,13 +229,12 @@ describe('handleUpdateAccountSocketUpdate settings merge', () => {
                 },
             }, 4);
             firstPermissionRead.resolve({
-                ok: true,
-                permission: { granted: false, status: 'denied', canAskAgain: true },
+                granted: false, status: 'denied', canAskAgain: true, expires: 'never',
             });
 
-            await vi.waitFor(() => expect(pushAccessMocks.readPushPermission).toHaveBeenCalledTimes(2));
+            await vi.waitFor(() => expect(notificationBoundary.getPermissionsAsync).toHaveBeenCalledTimes(2));
             await new Promise((resolve) => setTimeout(resolve, 0));
-            expect(pushAccessMocks.readPushPermission).toHaveBeenCalledTimes(2);
+            expect(notificationBoundary.getPermissionsAsync).toHaveBeenCalledTimes(2);
         } finally {
             stopPushTokenReconciliation();
         }
@@ -259,17 +247,13 @@ describe('handleUpdateAccountSocketUpdate settings merge', () => {
         const applySettings = vi.fn();
         const machineKey = new Uint8Array(32).fill(7);
         const ciphertext = sealAccountScopedBlobCiphertext({
+            writeRule: 'predecessor',
             kind: 'account_settings',
             material: { type: 'dataKey', machineKey },
             payload: { analyticsOptOut: true },
             randomBytes: () => new Uint8Array(24).fill(1),
         });
-        const encryption = {
-            getContentPrivateKey: () => machineKey,
-            decryptRaw: vi.fn().mockResolvedValue({
-                analyticsOptOut: true,
-            }),
-        } as any;
+        const encryption = await Encryption.createFromContentKeyPair({ machineKey, publicKey: new Uint8Array(32) });
 
         await handleUpdateAccountSocketUpdate({
             accountUpdate: {
@@ -281,13 +265,13 @@ describe('handleUpdateAccountSocketUpdate settings merge', () => {
             updateCreatedAt: 123,
             currentProfile: { ...profileDefaults },
             encryption,
+            credentials: { token: 'e2ee-account', secret: 'fixture' },
             applyProfile,
             applySettings,
             getLocalSettings: () => settingsState.current,
             log: { log: vi.fn() },
         });
 
-        expect(encryption.decryptRaw).not.toHaveBeenCalled();
         expect(applySettings).toHaveBeenCalledWith(
             expect.objectContaining({
                 analyticsOptOut: true,
@@ -310,11 +294,6 @@ describe('handleUpdateAccountSocketUpdate settings merge', () => {
         const applyProfile = vi.fn();
         const applySettings = vi.fn();
         const applySettingsForScope = vi.fn();
-        const machineKey = new Uint8Array(32).fill(7);
-        const encryption = {
-            getContentPrivateKey: () => machineKey,
-            decryptRaw: vi.fn(),
-        } as any;
 
         await handleUpdateAccountSocketUpdate({
             accountUpdate: {
@@ -325,7 +304,8 @@ describe('handleUpdateAccountSocketUpdate settings merge', () => {
             },
             updateCreatedAt: 123,
             currentProfile: { ...profileDefaults },
-            encryption,
+            encryption: null,
+            credentials: { token: 'plain-account' },
             settingsScope,
             applyProfile,
             applySettings,

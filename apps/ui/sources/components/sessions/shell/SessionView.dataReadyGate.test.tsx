@@ -3,8 +3,8 @@ import { createReactNavigationNativeMock } from '@/dev/testkit/mocks/reactNaviga
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import 'fake-indexeddb/auto';
-import type { ComposerAttachmentDraftV1 } from '@happier-dev/protocol';
-import { PluginProjectedActionV2Schema } from '@happier-dev/protocol';
+import type { ComposerAttachmentDraftV1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
+import { PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { DEFAULT_SESSION_CAPABILITIES } from '@happier-dev/protocol/features/payload/capabilities/sessionCapabilities';
 
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
@@ -62,6 +62,13 @@ vi.mock('@/agents/backendCatalog/useDaemonMergedProjectionInputs', () => ({
         return state.inputs
             ? { ...state, inputs: { mergedProviderProjectionById: {}, mergedBackendProjectionById: {}, connectedAccountProjection: null, ...state.inputs } }
             : state;
+    },
+    // Inert chrome reads the same fixture through the cache owner's summary.
+    useDaemonMergedProjectionSummary: () => {
+        const state = daemonMergedProjectionState.value as { inputs: Record<string, unknown> | null; phase: string };
+        return state.inputs
+            ? { inputs: { mergedProviderProjectionById: {}, mergedBackendProjectionById: {}, agentDeclarationsById: null, ...state.inputs }, current: state.phase === 'ready' }
+            : { inputs: null, current: false };
     },
 }));
 vi.mock('@/components/plugins/actions/pluginContributedActionComposerChips', async (importOriginal) => ({
@@ -307,8 +314,8 @@ vi.mock('@react-navigation/native', () => ({
     useIsFocused: () => true,
 }));
 
-vi.mock('@/components/sessions/transcript/ChatHeaderView', () => ({
-    ChatHeaderView: (props: any) => React.createElement(
+vi.mock('@/components/sessions/shell/view/SessionPaneHeader', () => ({
+    SessionPaneHeader: (props: any) => React.createElement(
         React.Fragment,
         null,
         React.createElement('Text', { testID: 'session-header-title' }, props.title ?? ''),
@@ -345,9 +352,7 @@ vi.mock('@/components/ui/empty/EmptyMessages', () => ({
 vi.mock('@/components/ui/forms/Deferred', () => ({
     Deferred: (props: any) => React.createElement(React.Fragment, null, props.children),
 }));
-vi.mock('@/components/voice/surface/VoiceSurface', () => ({
-    VoiceSurface: () => null,
-}));
+
 vi.mock('@/components/sessions/attachments/AttachmentFilePicker', () => ({
     AttachmentFilePicker: () => null,
 }));
@@ -379,18 +384,11 @@ vi.mock(
         });
     },
 );
-vi.mock('@/components/appShell/panes/useRegisterSessionPaneDriver', () => ({
-    useRegisterSessionPaneDriver: () => 'session:s1',
-}));
+
 vi.mock('@/components/sessions/panes/url/useSessionPaneUrlSync', () => ({
     useSessionPaneUrlSync: () => {},
 }));
-vi.mock('@/sync/domains/session/activeViewingSession', () => ({
-    setActiveViewingSessionId: () => {},
-    clearActiveViewingSessionId: () => {},
-    markSessionVisible: () => {},
-    markSessionHidden: () => {},
-}));
+
 
 
 // Draft custody and Agent delivery policy remain real beneath the external transport.
@@ -554,16 +552,13 @@ describe('SessionView (data ready gating)', () => {
                 await sync.fetchPendingMessages('s1', lifetime.scope);
             });
             const initialComposerRenders = agentInputPropsSpy.mock.calls.length;
+            const { rememberLastNewSessionAgentPickerView, rememberLastUsedBackendSelection } = await import('@/sync/domains/state/newSessionTargetUiState');
             await act(async () => {
-                canonicalStorage.getState().applySettingsLocal({
-                    lastNewSessionAgentPickerViewV1: { kind: 'favoriteModels' },
-                });
+                rememberLastNewSessionAgentPickerView(lifetime.scope, { kind: 'favoriteModels' });
             });
             expect(agentInputPropsSpy.mock.calls.length).toBe(initialComposerRenders);
             await act(async () => {
-                canonicalStorage.getState().applySettingsLocal({
-                    lastUsedBackendTarget: { kind: 'backend', backendId: 'codex' },
-                });
+                rememberLastUsedBackendSelection(lifetime.scope, { lastUsedBackendTarget: { kind: 'backend', backendId: 'codex' } });
             });
             expect(agentInputPropsSpy.mock.calls.length).toBe(initialComposerRenders);
 
@@ -905,6 +900,7 @@ describe('SessionView (data ready gating)', () => {
             extraActionChips: [sharedChip],
             beforeComposer: null,
             afterComposer: null,
+            statusRegions: [],
             renderAttachmentSurface: () => undefined,
             resolveAttachmentInteraction: () => undefined,
         };
@@ -942,8 +938,6 @@ describe('SessionView (data ready gating)', () => {
                     installedPackagesById: {},
                     agentsById: {},
                     actionsById: {},
-                    toolsById: {},
-                    commandsById: {},
                     resourcesById: {},
                     settingsById: {},
                     familiesById: {
@@ -1086,8 +1080,6 @@ describe('SessionView (data ready gating)', () => {
                     installedPackagesById: {},
                     agentsById: {},
                     actionsById: { 'acme.compose/refresh-context': projectedAction },
-                    toolsById: {},
-                    commandsById: {},
                     resourcesById: {},
                     settingsById: {},
                     familiesById: {},
@@ -1200,8 +1192,6 @@ describe('SessionView (data ready gating)', () => {
                     installedPackagesById: {},
                     agentsById: {},
                     actionsById: { 'acme.compose/refresh-context': projectedAction },
-                    toolsById: {},
-                    commandsById: {},
                     resourcesById: {},
                     settingsById: {},
                     familiesById: {},
@@ -1414,8 +1404,6 @@ describe('SessionView (data ready gating)', () => {
                     installedPackagesById: {},
                     agentsById: {},
                     actionsById: {},
-                    toolsById: {},
-                    commandsById: {},
                     resourcesById: {},
                     settingsById: {},
                     familiesById: {
@@ -1578,8 +1566,6 @@ describe('SessionView (data ready gating)', () => {
                     installedPackagesById: {},
                     agentsById: {},
                     actionsById: {},
-                    toolsById: {},
-                    commandsById: {},
                     resourcesById: {},
                     settingsById: {},
                     familiesById: {
@@ -1813,7 +1799,7 @@ describe('SessionView (data ready gating)', () => {
         expect(canonicalStorage.getState().settings.mobileWorkspaceExperienceV1).toBe('classic');
     });
 
-    it('surfaces auth sync errors as a restore-account action instead of generic retry', async () => {
+    it('says an Account sign-out on the composer status line, with Sign in, instead of a banner and a chip', async () => {
         syncErrorState = {
             message: 'Authentication required',
             retryable: false,
@@ -1832,14 +1818,18 @@ describe('SessionView (data ready gating)', () => {
             </AppPaneProvider>,
         );
 
-        expect(screen.findByTestId('session-auth-sync-error')).toBeTruthy();
-        expect(screen.findByTestId('session-auth-sync-error-restore')).toBeTruthy();
-        expect(screen.findByTestId('session-auth-sync-error-retry')).toBeNull();
+        // One message: the composer's status line says it; no composer banner, no collapsed chip, no raw error.
+        const composer = agentInputPropsSpy.mock.calls.at(-1)?.[0] as {
+            connectionStatus?: { text: string; action?: { label: string; onPress: () => void } };
+            statusBadges?: ReadonlyArray<{ key: string }>;
+        };
+        expect(composer.connectionStatus?.text).toBe('session.accountSignedOut.status');
+        expect(composer.connectionStatus?.action?.label).toBe('session.accountSignedOut.action');
+        expect(composer.statusBadges?.map((badge) => badge.key) ?? []).not.toContain('session-auth-recovery');
+        expect(screen.findByTestId('session-auth-sync-error')).toBeNull();
+        expect(screen.getTextContent()).not.toContain('Authentication required');
 
-        await pressTestInstanceAsync(
-            screen.findByTestId('session-auth-sync-error-restore'),
-            'session auth sync error restore action',
-        );
+        await act(async () => composer.connectionStatus?.action?.onPress());
 
         expect(routerPushSpy).toHaveBeenCalledWith('/restore');
     });
@@ -1865,7 +1855,7 @@ describe('SessionView (data ready gating)', () => {
         expect(screen.findByTestId('session-auth-sync-error')).toBeNull();
     });
 
-    it('surfaces endpoint auth_failed as a restore-account action even when syncError is clear', async () => {
+    it('says an endpoint auth_failed on the composer status line even when syncError is clear', async () => {
         endpointConnectivityStatus = 'auth_failed';
         const { SessionView } = await sessionViewModulePromise;
 
@@ -1876,8 +1866,10 @@ describe('SessionView (data ready gating)', () => {
         );
 
         expect(screen.findByTestId('session-composer-input')).toBeTruthy();
-        expect(screen.findByTestId('session-auth-sync-error')).toBeTruthy();
-        expect(screen.findByTestId('session-auth-sync-error-restore')).toBeTruthy();
+        expect(screen.findByTestId('session-auth-sync-error')).toBeNull();
+        const composer = agentInputPropsSpy.mock.calls.at(-1)?.[0] as { connectionStatus?: { text: string; action?: unknown } };
+        expect(composer.connectionStatus?.text).toBe('session.accountSignedOut.status');
+        expect(composer.connectionStatus?.action).toBeTruthy();
     });
 
     it('shows the auth recovery surface instead of the deleted shell when auth fails and the session is missing', async () => {

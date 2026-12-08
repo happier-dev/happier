@@ -1,6 +1,9 @@
 import { MMKV } from 'react-native-mmkv';
 
-const mmkv = new MMKV();
+let mmkv: MMKV | null = null;
+function getStorage(): MMKV {
+    return (mmkv ??= new MMKV());
+}
 
 const LAST_SEEN_RELEASE_ID_KEY = 'release-notes-last-seen-release-id';
 const MIGRATION_SEEDED_RELEASE_ID_KEY = 'release-notes-migration-seeded-release-id';
@@ -29,16 +32,16 @@ function emitLastSeenReleaseIdChanged(): void {
 }
 
 export function getLastSeenReleaseId(): string | null {
-    return mmkv.getString(LAST_SEEN_RELEASE_ID_KEY) ?? null;
+    return getStorage().getString(LAST_SEEN_RELEASE_ID_KEY) ?? null;
 }
 
 export function setLastSeenReleaseId(releaseId: string): void {
-    mmkv.set(LAST_SEEN_RELEASE_ID_KEY, releaseId);
+    getStorage().set(LAST_SEEN_RELEASE_ID_KEY, releaseId);
     emitLastSeenReleaseIdChanged();
 }
 
 export function clearLastSeenReleaseId(): void {
-    mmkv.delete(LAST_SEEN_RELEASE_ID_KEY);
+    getStorage().delete(LAST_SEEN_RELEASE_ID_KEY);
     emitLastSeenReleaseIdChanged();
 }
 
@@ -52,59 +55,63 @@ export function subscribeLastSeenReleaseId(listener: () => void): () => void {
 export const subscribeReleaseNotesRuntime = subscribeLastSeenReleaseId;
 
 export function getMigrationSeededReleaseId(): string | null {
-    return mmkv.getString(MIGRATION_SEEDED_RELEASE_ID_KEY) ?? null;
+    return getStorage().getString(MIGRATION_SEEDED_RELEASE_ID_KEY) ?? null;
 }
 
 export function setMigrationSeededReleaseId(releaseId: string): void {
-    mmkv.set(MIGRATION_SEEDED_RELEASE_ID_KEY, releaseId);
+    getStorage().set(MIGRATION_SEEDED_RELEASE_ID_KEY, releaseId);
     emitReleaseNotesRuntimeChanged();
 }
 
 export function getLegacyChangelogAutoSeenBaseline(): string | null {
-    return mmkv.getString(LEGACY_CHANGELOG_AUTO_SEEN_BASELINE_KEY) ?? null;
+    return getStorage().getString(LEGACY_CHANGELOG_AUTO_SEEN_BASELINE_KEY) ?? null;
 }
 
 export function setLegacyChangelogAutoSeenBaseline(baseline: string): void {
-    mmkv.set(LEGACY_CHANGELOG_AUTO_SEEN_BASELINE_KEY, baseline);
+    getStorage().set(LEGACY_CHANGELOG_AUTO_SEEN_BASELINE_KEY, baseline);
 }
 
 export function getCachedManifestRaw(): string | null {
-    return mmkv.getString(CACHED_MANIFEST_KEY) ?? null;
+    return getStorage().getString(CACHED_MANIFEST_KEY) ?? null;
 }
 
 export function setCachedManifestRaw(rawJson: string): void {
-    mmkv.set(CACHED_MANIFEST_KEY, rawJson);
-    mmkv.set(CACHED_MANIFEST_FETCHED_AT_KEY, Date.now());
+    const storage = getStorage();
+    storage.set(CACHED_MANIFEST_KEY, rawJson);
+    storage.set(CACHED_MANIFEST_FETCHED_AT_KEY, Date.now());
     emitReleaseNotesRuntimeChanged();
 }
 
 export function getCachedManifestFetchedAt(): number | null {
-    return mmkv.getNumber(CACHED_MANIFEST_FETCHED_AT_KEY) ?? null;
+    return getStorage().getNumber(CACHED_MANIFEST_FETCHED_AT_KEY) ?? null;
 }
 
 export function clearCachedManifest(): void {
-    mmkv.delete(CACHED_MANIFEST_KEY);
-    mmkv.delete(CACHED_MANIFEST_FETCHED_AT_KEY);
+    const storage = getStorage();
+    storage.delete(CACHED_MANIFEST_KEY);
+    storage.delete(CACHED_MANIFEST_FETCHED_AT_KEY);
     emitReleaseNotesRuntimeChanged();
 }
 
 export function getCachedAssetIndexRaw(): string | null {
-    return mmkv.getString(CACHED_ASSET_INDEX_KEY) ?? null;
+    return getStorage().getString(CACHED_ASSET_INDEX_KEY) ?? null;
 }
 
 export function setCachedAssetIndexRaw(rawJson: string): void {
-    mmkv.set(CACHED_ASSET_INDEX_KEY, rawJson);
-    mmkv.set(CACHED_ASSET_INDEX_FETCHED_AT_KEY, Date.now());
+    const storage = getStorage();
+    storage.set(CACHED_ASSET_INDEX_KEY, rawJson);
+    storage.set(CACHED_ASSET_INDEX_FETCHED_AT_KEY, Date.now());
     emitReleaseNotesRuntimeChanged();
 }
 
 export function getCachedAssetIndexFetchedAt(): number | null {
-    return mmkv.getNumber(CACHED_ASSET_INDEX_FETCHED_AT_KEY) ?? null;
+    return getStorage().getNumber(CACHED_ASSET_INDEX_FETCHED_AT_KEY) ?? null;
 }
 
 export function clearCachedAssetIndex(): void {
-    mmkv.delete(CACHED_ASSET_INDEX_KEY);
-    mmkv.delete(CACHED_ASSET_INDEX_FETCHED_AT_KEY);
+    const storage = getStorage();
+    storage.delete(CACHED_ASSET_INDEX_KEY);
+    storage.delete(CACHED_ASSET_INDEX_FETCHED_AT_KEY);
     emitReleaseNotesRuntimeChanged();
 }
 

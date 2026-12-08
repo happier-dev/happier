@@ -14,13 +14,18 @@ vi.mock('@/platform/cryptoRandom', async (importOriginal) => ({
     getRandomBytesAsync,
 }));
 const boundary = vi.hoisted(() => ({ request: vi.fn<(endpoint: string, path: string, init?: RequestInit) => Promise<Response>>() }));
-vi.mock('@/utils/system/runtimeFetch', async (importOriginal) => ({
+vi.mock('@/utils/system/runtimeFetch', async (importOriginal) => {
+    // Named first so the getter's `this` is this object, not vi.mock's Partial<unknown> factory type.
+    const mocked = {
     ...await importOriginal<typeof import('@/utils/system/runtimeFetch')>(),
     runtimeFetch: (input: RequestInfo | URL, init?: RequestInit) => {
         const url = new URL(input instanceof Request ? input.url : String(input));
         return boundary.request(url.origin, `${url.pathname}${url.search}`, init);
     },
-}));
+    get runtimeFetchManualResponse(): typeof import('@/utils/system/runtimeFetch').runtimeFetchManualResponse { return this.runtimeFetch; },
+};
+    return mocked;
+});
 
 import { digestAccountDirectoryCredentialToken, TokenStorage } from '@/auth/storage/tokenStorage';
 import { createAccountDirectoryServiceKey } from '@/sync/domains/accountDirectory/accountDirectorySession';
@@ -90,7 +95,7 @@ describe('supplied Account key operation', () => {
     });
 
     it('authenticates a supplied key into a Directory session holding only the restricted credential', async () => {
-        serveKeyChallenge(() => json({ token: 'directory-token' }));
+        serveKeyChallenge(() => json({ token: fixture.directoryToken }));
         const { service } = fixture;
         const target = { endpoint: service.endpointUrl, serverIdentityId: service.serverIdentityId };
 
@@ -100,9 +105,9 @@ describe('supplied Account key operation', () => {
             kind: 'authenticated',
             service,
             serviceKey: createAccountDirectoryServiceKey(target),
-            credentialTokenDigest: await digestAccountDirectoryCredentialToken('directory-token'),
+            credentialTokenDigest: await digestAccountDirectoryCredentialToken(fixture.directoryToken),
         });
-        await expect(TokenStorage.accountDirectoryAuthCredentials.get(target)).resolves.toEqual({ token: 'directory-token' });
+        await expect(TokenStorage.accountDirectoryAuthCredentials.get(target)).resolves.toEqual({ token: fixture.directoryToken });
     });
 
     it('authenticates a Plain Account by email and password without holding an Account key', async () => {

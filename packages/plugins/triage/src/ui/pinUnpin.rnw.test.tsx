@@ -15,7 +15,8 @@ import {
     type TriageEntryRefV1,
     type TriageScanResultV1,
 } from '@happier-dev/triage-protocol/v1';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { PluginError } from '@happier-dev/plugin-sdk';
 
 import {
     listTriageEntries,
@@ -36,12 +37,15 @@ import type { CorpusSourceInstanceRowV1 } from '../corpus/collections/rows.js';
 import { createTestkitCorpusCollections } from '../corpus/testkit/corpusCollections.test-support.js';
 import { createTestkitAccountKv } from '../settings/testkit/accountKv.test-support.js';
 import { linkEntryToSession } from '../sessions/entrySessionLinks.js';
+import { readTestkitSourceSessionLinks } from '../sessions/testkit/entrySessionTestkit.test-support.js';
+import { TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1 } from '../actions/sessionLinksProtocol.js';
 import {
     testkitLocator,
     testkitSnapshot,
     testkitViewer,
 } from '../corpus/testkit/observations.test-support.js';
-import { refreshTriageListWindow } from './window/mountedWindow.js';
+import { TRIAGE_LIST_DEFAULT_LENS_V1 } from '../projection/listWindow.js';
+import { projectTriageListWindow, refreshTriageListWindow } from './window/mountedWindow.js';
 import { createTriageEphemeralSharedScopeFixture } from './window/ephemeralSharedScope.test-support.js';
 import { renderSurface as renderShellSurface } from './surface.js';
 
@@ -93,7 +97,7 @@ function instanceRow(): CorpusSourceInstanceRowV1 {
     };
 }
 
-function createHarness(options: Readonly<{ withRowFacts?: boolean }> = {}) {
+function createHarness(options: Readonly<{ withRowFacts?: boolean; entryIds?: readonly string[] }> = {}) {
     const { collections, control } = createTestkitCorpusCollections({ accountEncryptionMode: 'e2ee' });
     control.sourceInstances.seed(toCorpusStoredValue(instanceRow()));
 
@@ -119,41 +123,49 @@ function createHarness(options: Readonly<{ withRowFacts?: boolean }> = {}) {
         surfaces: { detail: {} },
     } as unknown as TriageAdmittedSourceV1];
 
-    const state = { marksUnreachable: false, includeEntry: true, scanGate: null as Promise<void> | null };
+    const state = { marksUnreachable: false, includeEntry: true, scanGate: null as Promise<void> | null,
+        failEntryId: null as string | null, pinReads: 0, notifications: [] as string[] };
 
     const executeScan: TriageAdmittedOperationExecutorV1 = async () => {
         await state.scanGate;
         return ({
             kind: 'complete',
-            observations: state.includeEntry ? [{
+            observations: state.includeEntry ? (options.entryIds ?? ['17']).map(entryId => ({
                 kind: 'present',
-                localRef: { kindId: 'pull-request', collisionScope: 'example/repository', entryId: '17' },
+                localRef: { kindId: 'pull-request', collisionScope: 'example/repository', entryId },
                 locator: testkitLocator(),
-                snapshot: testkitSnapshot({ title: 'Replace the duplicated normalizer',
+                snapshot: testkitSnapshot({ title: entryId === '17' ? 'Replace the duplicated normalizer' : `Entry ${entryId}`,
                     ...(options.withRowFacts ? { facts: [{ id: 'checks', label: 'Checks', importance: 'primary',
                         value: { kind: 'status', value: 'Checks passing', tone: 'success' } }] } : {}),
                 }),
                 viewer: testkitViewer(),
                 sourceUpdatedAtMs: 3_000,
-            }] : [],
+            })) : [],
             evidence: { kind: 'walkFinished' },
         } satisfies TriageScanResultV1);
     };
 
     async function executeAction(request: Readonly<{ action: unknown; input: unknown }>) {
         const action = String(request.action);
+        if (action === TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1) {
+            return await readTestkitSourceSessionLinks(request.input, { collections, contributions: admitted });
+        }
         const marksAction = action === TRIAGE_SET_ENTRY_PINNED_ACTION_LOCAL_ID_V1
             || action === TRIAGE_LIST_PINNED_ENTRIES_ACTION_LOCAL_ID_V1;
         if (marksAction && state.marksUnreachable) {
             throw new Error('The account store is unreachable.');
         }
         if (action === TRIAGE_SET_ENTRY_PINNED_ACTION_LOCAL_ID_V1) {
+            const parsed = TriageSetEntryPinnedInputV1Schema.parse(request.input);
+            if (parsed.entryRef.entryId === state.failEntryId) throw new PluginError({ code: 'denied',
+                details: { requestId: 'pin-refusal-18' } });
             return await setTriageEntryPinned(
-                TriageSetEntryPinnedInputV1Schema.parse(request.input),
+                parsed,
                 { collections, nowMs: () => 2_000 },
             );
         }
         if (action === TRIAGE_LIST_PINNED_ENTRIES_ACTION_LOCAL_ID_V1) {
+            state.pinReads += 1;
             return await listTriagePinnedEntries(
                 TriageListPinnedEntriesInputV1Schema.parse(request.input),
                 { collections, nowMs: () => 2_000 },
@@ -161,7 +173,7 @@ function createHarness(options: Readonly<{ withRowFacts?: boolean }> = {}) {
         }
         return await listTriageEntries(TriageListEntriesInputV1Schema.parse(request.input), {
             sourceInstances: collections.sourceInstances,
-            readAdmittedSources: async () => admitted,
+            readSourceSnapshot: async () => ({ contributions: admitted }),
             executeScan,
             nowMs: () => Date.now(),
         });
@@ -179,6 +191,7 @@ function createHarness(options: Readonly<{ withRowFacts?: boolean }> = {}) {
             return collection;
         },
         async openCollectionQuery() { throw new Error('No declared UI query is opened by this surface.'); },
+        async watchAccountData() { return { dispose() {} }; },
         accountKv: createTestkitAccountKv().kv,
     } as unknown as PluginUiDataClient : undefined;
 
@@ -240,6 +253,12 @@ async function mountShell(harness: Harness): Promise<PluginUiTestkit> {
                 },
             },
             handlers: {
+                notify: ({ message }) => { harness.state.notifications.push(message); },
+                presentActionFailure: async ({ failure }) => ({ reason: 'Pin was refused', nextStep: null,
+                    technicalDetails: [
+                        { key: 'code', label: 'Code', value: failure.errorCode },
+                        ...(failure.requestId === undefined ? [] : [{ key: 'requestId', label: 'Request ID', value: failure.requestId }]),
+                    ] }),
                 publishCurrentUiContext: () => undefined,
                 executeAction: async ({ action, input }) => await harness.executeAction({ action, input }),
                 readSession: ({ sessionId }) => ({
@@ -284,6 +303,81 @@ async function unpinFromRowMenu(shell: PluginUiTestkit, title: string): Promise<
 }
 
 describe('the mounted Pin/Unpin affordance', () => {
+    it.each(['Pin', 'Unpin'] as const)('%s runs on the keyboard selection through one bar and clears successful rows', async verb => {
+        const harness = createHarness({ entryIds: ['17', '18', '19'] });
+        if (verb === 'Unpin') {
+            for (const id of ['17', '18']) await seedPin(harness, entryRef(id), {
+                title: id === '17' ? 'Replace the duplicated normalizer' : `Entry ${id}`,
+                scopeLabel: 'example/repository',
+            });
+        }
+        const shell = await mountShell(harness);
+        const selectTwo = async () => {
+            const rows = Array.from(document.querySelectorAll<HTMLElement>('[role="grid"] [role="row"]'))
+                .filter(row => row.closest('[data-testid^="triage-entry-drag:"]'));
+            const primary = rows[0]!.querySelector<HTMLElement>('[role="gridcell"] [role="button"]')!;
+            await act(async () => { primary.focus(); });
+            await act(async () => { primary.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true, cancelable: true })); });
+            await act(async () => { primary.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', shiftKey: true, bubbles: true, cancelable: true })); });
+            expect(document.querySelectorAll('[data-testid="triage-bulk-action-bar"]')).toHaveLength(1);
+            expect(document.body.textContent).toContain('2 selected');
+        };
+        await selectTwo();
+        const reads = harness.state.pinReads;
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: `${verb} selected` })); });
+        await vi.waitFor(async () => { expect(await liveMarkCount(harness)).toBe(verb === 'Pin' ? 2 : 0); });
+        expect(harness.state.pinReads - reads).toBe(1);
+        expect(document.querySelector('[data-testid="triage-bulk-action-bar"]')).toBeNull();
+        await selectTwo();
+        const opposite = verb === 'Pin' ? 'Unpin' : 'Pin';
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: `${opposite} selected` })); });
+        await vi.waitFor(async () => { expect(await liveMarkCount(harness)).toBe(verb === 'Pin' ? 0 : 2); });
+        expect(document.querySelector('[data-testid="triage-bulk-action-bar"]')).toBeNull();
+    });
+
+    it('keeps only refused rows selected and presents their typed cause beside the entry name', async () => {
+        const harness = createHarness({ entryIds: ['17', '18', '19'] });
+        const shell = await mountShell(harness);
+        harness.state.failEntryId = '18';
+        const mode = document.querySelector<HTMLElement>('[data-testid="happier-list-selection-mode"]')!;
+        await act(async () => { mode.click(); });
+        for (const row of document.querySelectorAll<HTMLElement>('[role="grid"] [role="row"]')) {
+            if (row.closest('[data-testid^="triage-entry-drag:"]')) {
+                await act(async () => { row.querySelector<HTMLElement>('[role="gridcell"] [role="button"]')!.click(); });
+            }
+        }
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Pin selected' })); });
+        await vi.waitFor(async () => { expect(await liveMarkCount(harness)).toBe(2); });
+        expect(document.body.textContent).toContain('1 selected');
+        expect(harness.state.notifications.join('\n')).toContain('Entry 18');
+        expect(harness.state.notifications.join('\n')).toContain('denied');
+        expect(harness.state.notifications.join('\n')).toContain('pin-refusal-18');
+        harness.state.failEntryId = null;
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Pin selected' })); });
+        await vi.waitFor(async () => { expect(await liveMarkCount(harness)).toBe(3); });
+        expect(document.querySelector('[data-testid="triage-bulk-action-bar"]')).toBeNull();
+    });
+
+    it('unpins selected entries hidden by search, including a pin with no materialized source row', async () => {
+        const harness = createHarness({ entryIds: ['17', '18', '19'] });
+        for (const id of ['17', '99']) await seedPin(harness, entryRef(id), {
+            title: `Retained ${id}`, scopeLabel: 'example/repository',
+        });
+        const shell = await mountShell(harness);
+        await act(async () => { document.querySelector<HTMLElement>('[data-testid="happier-list-selection-mode"]')!.click(); });
+        const rows = Array.from(document.querySelectorAll<HTMLElement>('[role="grid"] [role="row"]'))
+            .filter(row => row.textContent?.includes('Retained 99') || row.textContent?.includes('Replace the duplicated normalizer'));
+        expect(rows).toHaveLength(2);
+        for (const row of rows) await act(async () => { row.querySelector<HTMLElement>('[role="gridcell"] [role="button"]')!.click(); });
+        expect(document.body.textContent).toContain('2 selected');
+        await act(async () => { await shell.updatePageLocation('q,Entry%2019'); });
+        expect(document.body.textContent).toContain('2 selected');
+        expect(document.querySelectorAll('[role="grid"] [role="row"][aria-selected="true"]')).toHaveLength(0);
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Unpin selected' })); });
+        await vi.waitFor(async () => { expect(await liveMarkCount(harness)).toBe(0); });
+        expect(document.querySelector('[data-testid="triage-bulk-action-bar"]')).toBeNull();
+    });
+
     it('retains a pinned row, source kind, Session activity and signal while a manual refresh is still reading', async () => {
         const harness = createHarness({ withRowFacts: true });
         await seedPin(harness, entryRef('17'), {
@@ -359,16 +453,23 @@ describe('the mounted Pin/Unpin affordance', () => {
         // Dropping it would strand durable intent the reader could not remove.
         await expect(shell.getByText('A change this device has not read'))
             .resolves.toEqual({ content: 'A change this device has not read' });
-        await expect(shell.getByText('Not yet synchronized'))
-            .resolves.toEqual({ content: 'Not yet synchronized' });
+        await expect(shell.getByText('· Open to read details')).resolves.toBeDefined();
 
         // The pin is removed from the row's one menu, like every other row: no inline control sits beside it.
         await expect(shell.queryByRole('button', { name: 'Unpin A change this device has not read' })).resolves.toBeUndefined();
-        await unpinFromRowMenu(shell, 'A change this device has not read');
+        await act(async () => {
+            await shell.press(await shell.getByRole('button', { name: 'More actions for A change this device has not read' }));
+        });
+        await expect(shell.queryByRole('menuitem', { name: 'Pin' })).resolves.toBeUndefined();
+        await act(async () => {
+            await shell.press(await shell.getByRole('menuitem', { name: 'Unpin' }));
+        });
 
         // Settled at the writer, not optimistically in this mount.
         expect(await liveMarkCount(harness)).toBe(0);
         await expect(shell.queryByText('A change this device has not read')).resolves.toBeUndefined();
+        await expect(shell.queryByRole('button', { name: 'More actions for A change this device has not read' }))
+            .resolves.toBeUndefined();
         // The row leaving is the confirmation; a settled pin leaves no lingering line in the page header.
         await expect(shell.queryByText('Unpinned')).resolves.toBeUndefined();
     });
@@ -413,7 +514,15 @@ describe('the mounted Pin/Unpin affordance', () => {
                 name: 'Pin Replace the duplicated normalizer',
             }));
         });
-        expect(await liveMarkCount(harness)).toBe(1);
+        const marks = await harness.collections.userMarks.query({
+            index: CORPUS_USER_MARKS_INDEX_ID.byPinned,
+            prefix: [true],
+            order: 'asc',
+        });
+        expect(marks.rows.map(row => row.value)).toEqual([expect.objectContaining({
+            entryRef: entryRef('17'),
+            displayAtMark: { title: 'Replace the duplicated normalizer', scopeLabel: 'example/repository' },
+        })]);
 
         await act(async () => {
             await shell.press(await shell.getByRole('button', {
@@ -436,7 +545,8 @@ describe('the mounted Pin/Unpin affordance', () => {
         await act(async () => {
             await refreshTriageListWindow('manual', shell.context.hostApi, harness.ephemeralSharedScope);
         });
-        await expect(shell.getByText('This entry is no longer in the list')).resolves.toBeDefined();
+        const current = projectTriageListWindow(TRIAGE_LIST_DEFAULT_LENS_V1, shell.context.hostApi, harness.ephemeralSharedScope);
+        expect(current?.rows.map(row => row.entryRef)).toEqual([]);
 
         await act(async () => {
             await shell.press(await shell.getByRole('button', {

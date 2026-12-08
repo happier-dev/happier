@@ -37,7 +37,7 @@ vi.mock('./PendingMessagesDragReorderList', () => ({
                 }),
             )
             : null;
-        return React.createElement('PendingMessagesDragReorderList', props, children);
+        return React.createElement('PendingMessagesDragReorderList', props, children, props.footer);
     },
 }));
 

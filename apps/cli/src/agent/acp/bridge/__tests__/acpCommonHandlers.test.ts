@@ -51,12 +51,12 @@ describe('normalizePermissionRequestOptionsForAcp', () => {
 
   it('preserves non-empty input', () => {
     const options = normalizePermissionRequestOptionsForAcp({
-      toolName: 'read',
-      input: { locations: [{ path: '/tmp/x' }] },
-      toolCall: { kind: 'read', title: 'ignored' },
+      toolName: 'edit',
+      input: { file_path: '/tmp/x', old_string: 'before', new_string: 'after' },
+      toolCall: { kind: 'edit', locations: [{ path: '/tmp/x' }] },
     });
 
-    expect((options as any).input).toEqual({ locations: [{ path: '/tmp/x' }] });
+    expect(options).toMatchObject({ input: { file_path: '/tmp/x', old_string: 'before', new_string: 'after' } });
   });
 
   it('backfills input.filepath from toolCall.rawInput without retaining circular references', () => {

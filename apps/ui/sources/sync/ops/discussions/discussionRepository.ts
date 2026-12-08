@@ -1,38 +1,46 @@
 import type {
-    SessionDraftAddressV2,
+    SessionDraftAddressV2} from '@happier-dev/protocol/drafts/sessionDraftsV2';
+import type {
     DiscussionCreateResultV1,
     DiscussionDetailsResultV1,
     DiscussionListInputV1,
     DiscussionListResultV1,
-    DiscussionMessageContentV1,
     DiscussionOpenedMessageV1,
     DiscussionOpenedSummaryV1,
     DiscussionPostResultV1,
     DiscussionReadStateResultV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/discussions/actions';
+import type {
+    DiscussionMessageContentV1} from '@happier-dev/protocol/discussions/content';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { SessionDraftCurrentness } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
-import type { createDiscussionClient, DiscussionClientOutcome } from '@/sync/api/discussions/discussionActions';
-import { watchMountedDiscussions, type MountedDiscussionChangeWatch } from '@/sync/domains/discussions/discussionChangeWatch';
+import type { createDiscussionClient, DiscussionClientOutcome, DiscussionMutationKeyContext, DiscussionPostOutcome } from '@/sync/api/discussions/discussionActions';
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { watchMountedDiscussions, type DiscussionMessageChanges, type MountedDiscussionChangeWatch } from '@/sync/domains/discussions/discussionChangeWatch';
 import type { DiscussionAnchorV1, DiscussionReplyTargetV1 } from '@happier-dev/protocol/discussions/replyTargets';
 import type { DiscussionCreateInputV1 } from '@happier-dev/protocol/discussions/actions';
 import type { DiscussionInitialParticipantV1 } from '@happier-dev/protocol/discussions/participants';
+import type { DiscussionAttachmentRemovedV1 } from '@happier-dev/protocol/discussions/attachments';
 import { DISCUSSION_NOT_TRACKED_CODE_V1 } from '@happier-dev/protocol/discussions/api';
 import type { DiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import type { DiscussionAttentionResultV1 } from '@happier-dev/protocol/discussions/actions';
 import type { DiscussionAttentionQueryV1 } from '@happier-dev/protocol/discussions/api';
-import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
+import { classifyAccountActorLabelV1 } from '@happier-dev/protocol/account/accountDisplayProfileV1';
+import { DISCUSSION_ITEM_COMMENT_ANCHOR_KINDS_V1, matchesDiscussionListAnchorKindV1 } from '@happier-dev/protocol/discussions/listing/discussionListFilterV1';
 import type { PreparedAttachmentSource } from '@/sync/domains/attachments/prepareAttachmentPayloads';
+import { DISCUSSION_RECENT_AUTHOR_AVATAR_STACK_V1 } from '@happier-dev/protocol/discussions/models';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 
 export type DiscussionRepositoryClient = Readonly<Pick<ReturnType<typeof createDiscussionClient>,
     'participants' | 'setParticipantPolicy' | 'invite' | 'inviteExecutableParticipant' | 'removeParticipant' | 'leave' | 'transferOwner' | 'listGrants' | 'setGrant' | 'removeGrant' | 'getSettings' | 'setSettings'> & {
+    readBatch: ReturnType<typeof createDiscussionClient>['readBatch'];
     attention(input?: DiscussionAttentionQueryV1, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionAttentionResultV1>>;
     list(input?: DiscussionListInputV1, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionListResultV1>>;
     get(discussionId: string, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionDetailsResultV1>>;
     read: ReturnType<typeof createDiscussionClient>['read'];
     create(input: Readonly<{ creationLocalId: string; messageLocalId: string; title: string; content: DiscussionMessageContentV1; mentionedAccountIds?: readonly string[]; mentionedSessionIds?: readonly string[]; anchor?: DiscussionAnchorV1; participants?: readonly NonNullable<DiscussionCreateInputV1['participants']>[number][]; onResolvedParticipants?: (participants: readonly DiscussionInitialParticipantV1[]) => void; replyTarget?: DiscussionReplyTargetV1; attachmentSources?: readonly PreparedAttachmentSource[] }>, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionCreateResultV1>>;
-    post(input: Readonly<{ discussionId: string; localId: string; content: DiscussionMessageContentV1; mentionedAccountIds?: readonly string[]; mentionedSessionIds?: readonly string[]; replyTarget?: DiscussionReplyTargetV1; attachmentSources?: readonly PreparedAttachmentSource[] }>, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionPostResultV1>>;
-    rename(discussionId: string, title: string, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionDetailsResultV1>>;
+    post(input: Readonly<{ discussionId: string; localId: string; content: DiscussionMessageContentV1; mentionedAccountIds?: readonly string[]; mentionedSessionIds?: readonly string[]; replyTarget?: DiscussionReplyTargetV1; attachmentSources?: readonly PreparedAttachmentSource[] }>, signal?: AbortSignal, keyContext?: DiscussionMutationKeyContext): Promise<DiscussionPostOutcome>;
+    rename(discussionId: string, title: string, signal?: AbortSignal, keyContext?: DiscussionMutationKeyContext): Promise<DiscussionClientOutcome<DiscussionDetailsResultV1>>;
     archive(discussionId: string, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionDetailsResultV1>>;
     restore(discussionId: string, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionDetailsResultV1>>;
     readState(discussionId: string, lastReadSeq: number, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionReadStateResultV1>>;
@@ -91,6 +99,7 @@ export type DiscussionRepositoryMutation = Readonly<{
     status: DiscussionMutationStatus;
     artifactId?: string;
     errorCode?: string;
+    failureCause?: ActionFailureCauseV1;
     recovery?: DiscussionMutationRecovery;
     content: DiscussionMessageContentV1;
     mentionedAccountIds?: readonly string[];
@@ -98,18 +107,38 @@ export type DiscussionRepositoryMutation = Readonly<{
     draftSubmission: DiscussionDraftSubmission;
 }>;
 
+/** A dismissable refusal keeps its reason visible but no longer holds the composer. */
+export function discussionMutationBlocksComposer(mutation: DiscussionRepositoryMutation | null): boolean {
+    return mutation !== null && !(mutation.status === 'failed' && mutation.recovery === 'dismiss');
+}
+
 type ListPage = Readonly<{
     requestCursor: string | null;
+    hasArchived?: boolean;
     rows: readonly DiscussionOpenedSummaryV1[];
     nextCursor: string | null;
     incomplete: boolean;
 }>;
 
-// Strings preserve the incumbent Session query API; Doc queries use the same
-// retained pages, admission and mounted invalidation owner.
-type ListAnchor = string | Readonly<{ anchorDocArtifactId: string }>;
-const listAnchorKey = (anchor: ListAnchor) => JSON.stringify(typeof anchor === 'string' ? ['session', anchor] : ['doc', anchor.anchorDocArtifactId]);
-const listAnchorInput = (anchor?: ListAnchor) => anchor === undefined ? {} : typeof anchor === 'string' ? { anchorSessionId: anchor } : anchor;
+// Session, Doc and item comment lists share retained pages and invalidation.
+export const ITEM_COMMENTS_DISCUSSION_LIST_SCOPE = Object.freeze({ commentsOnItems: true } as const);
+type DocListAnchor = Readonly<{ anchorDocArtifactId: string }>;
+export type DiscussionListScope = string | DocListAnchor | typeof ITEM_COMMENTS_DISCUSSION_LIST_SCOPE;
+type ListAnchor = DiscussionListScope;
+const isDocListAnchor = (anchor?: ListAnchor): anchor is DocListAnchor => typeof anchor === 'object' && 'anchorDocArtifactId' in anchor;
+const listAnchorKey = (anchor: ListAnchor) => JSON.stringify(typeof anchor === 'string' ? ['session', anchor]
+    : isDocListAnchor(anchor) ? ['doc', anchor.anchorDocArtifactId] : ['itemComments']);
+function listAnchorInput(anchor?: ListAnchor): Pick<DiscussionListInputV1, 'anchorSessionId' | 'anchorDocArtifactId' | 'anchorKinds'> {
+    if (anchor === undefined) return {};
+    if (typeof anchor === 'string') return { anchorSessionId: anchor };
+    if (isDocListAnchor(anchor)) return anchor;
+    return { anchorKinds: [...DISCUSSION_ITEM_COMMENT_ANCHOR_KINDS_V1] };
+}
+function matchesListAnchor(row: DiscussionOpenedSummaryV1, anchor?: ListAnchor): boolean {
+    if (typeof anchor === 'string') return row.anchor?.kind === 'session' && row.anchor.sessionId === anchor;
+    if (isDocListAnchor(anchor)) return row.anchor?.kind === 'doc' && row.anchor.doc.ref.artifactId === anchor.anchorDocArtifactId && row.archivedAt === null;
+    return matchesDiscussionListAnchorKindV1(row.anchor?.kind, anchor ? DISCUSSION_ITEM_COMMENT_ANCHOR_KINDS_V1 : undefined);
+}
 
 export type DiscussionRepositoryListSnapshot = Readonly<{
     items: readonly DiscussionOpenedSummaryV1[];
@@ -129,8 +158,10 @@ export function selectDiscussionListSearch(
     const needle = query.trim().toLocaleLowerCase();
     if (!needle) return list;
     const matches = list.items.filter(row => [row.title,
-        ...(row.participantAccounts ?? []).flatMap(actor => actor.profile
-            ? [formatAccountDisplayName(actor.profile), actor.profile.username] : []),
+        ...(row.participantAccounts ?? []).flatMap(actor => {
+            const classification = classifyAccountActorLabelV1(actor, false);
+            return classification.kind === 'profile' ? [classification.label, actor.profile?.username] : [];
+        }),
         ...(sourceLabels.get(row.id) ?? []),
     ].some(label => label?.toLocaleLowerCase().includes(needle)));
     const sameItems = (items: readonly DiscussionOpenedSummaryV1[]) => items.length === matches.length
@@ -144,6 +175,8 @@ export function selectDiscussionListSearch(
 
 export type DiscussionRepositoryThreadSnapshot = Readonly<{
     summary: DiscussionOpenedSummaryV1 | null;
+    /** AccountChange revision admitted by the shared exact-summary reader. */
+    changeRevision?: number;
     messages: readonly DiscussionOpenedMessageV1[];
     hasMoreOlder: boolean;
     /** The oldest ordinary history-page row; independently opened rows do not advance paging. */
@@ -205,26 +238,66 @@ function emptyThread(): DiscussionRepositoryThreadSnapshot {
     return { summary: null, messages: [], hasMoreOlder: false, messageSeq: 0, status: 'idle', errorCode: null, incomplete: false };
 }
 
-function stableJsonEqual(left: unknown, right: unknown): boolean {
-    return JSON.stringify(left) === JSON.stringify(right);
-}
-
-function retainStableRow<T extends Readonly<{ id: string }>>(current: T | undefined, incoming: T): T {
-    return current && (current === incoming || stableJsonEqual(current, incoming)) ? current : incoming;
+function hasSameThreadFacts(
+    previous: DiscussionRepositoryThreadSnapshot,
+    next: DiscussionRepositoryThreadSnapshot,
+): boolean {
+    const previousKeys = Object.keys(previous) as (keyof DiscussionRepositoryThreadSnapshot)[];
+    const nextKeys = Object.keys(next) as (keyof DiscussionRepositoryThreadSnapshot)[];
+    return previousKeys.length === nextKeys.length
+        && previousKeys.every(key => Object.hasOwn(next, key) && previous[key] === next[key]);
 }
 
 function flattenListPages(pages: readonly ListPage[], previous: readonly DiscussionOpenedSummaryV1[]): readonly DiscussionOpenedSummaryV1[] {
-    const previousById = new Map(previous.map((row) => [row.id, row]));
     const seen = new Set<string>();
     const rows: DiscussionOpenedSummaryV1[] = [];
     for (const page of pages) {
         for (const row of page.rows) {
             if (seen.has(row.id)) continue;
             seen.add(row.id);
-            rows.push(retainStableRow(previousById.get(row.id), row));
+            rows.push(row);
         }
     }
     return rows.length === previous.length && rows.every((row, index) => row === previous[index]) ? previous : rows;
+}
+
+/** Reconcile newly opened boundary facts before publishing them to any consumer. */
+function reconcileAttentionFacts<T>(previous: T | undefined, incoming: T): T {
+    if (previous === incoming) return incoming;
+    if (!previous || !incoming || typeof previous !== 'object' || typeof incoming !== 'object'
+        || Array.isArray(previous) !== Array.isArray(incoming)) return incoming;
+    const before = previous as Readonly<Record<string, unknown>>;
+    const after = incoming as Readonly<Record<string, unknown>>;
+    const keys = Object.keys(after);
+    let unchanged = keys.length === Object.keys(before).length;
+    const values: [string, unknown][] = [];
+    for (const key of keys) {
+        const value = reconcileAttentionFacts(before[key], after[key]);
+        values.push([key, value]);
+        if (!Object.hasOwn(before, key) || value !== before[key]) unchanged = false;
+    }
+    return unchanged ? previous : (Array.isArray(incoming) ? values.map(([, value]) => value) : Object.fromEntries(values)) as T;
+}
+
+type AttentionEntry = DiscussionAttentionResultV1['discussions'][number];
+
+function reconcileAttentionEntry(previous: AttentionEntry | undefined, incoming: AttentionEntry): AttentionEntry {
+    if (!previous || previous === incoming) return incoming;
+    const discussion = reconcileAttentionFacts(previous.discussion, incoming.discussion);
+    // Occurrences are identified by both role and original message, independent of page/order.
+    const byIdentity = new Map(previous.occurrences.map(occurrence => [`${occurrence.type}:${occurrence.message.id}`, occurrence]));
+    const reconciled = incoming.occurrences.map(occurrence => {
+        const current = byIdentity.get(`${occurrence.type}:${occurrence.message.id}`);
+        const message = reconcileAttentionFacts(current?.message, occurrence.message);
+        return current && message === current.message ? current : { ...occurrence, message };
+    });
+    const occurrences = reconciled.length === previous.occurrences.length
+        && reconciled.every((occurrence, index) => occurrence === previous.occurrences[index]) ? previous.occurrences : reconciled;
+    return discussion === previous.discussion && occurrences === previous.occurrences ? previous : { discussion, occurrences };
+}
+
+function hasUnreadableSummaryContent(rows: readonly DiscussionOpenedSummaryV1[]): boolean {
+    return rows.some(row => row.title === null || row.latestMessage.content === null);
 }
 
 export function mergeDiscussionMessages(
@@ -240,9 +313,18 @@ export function mergeDiscussionMessages(
         // Decisions close once. A response captured before that commit cannot
         // reopen the proposal or restore content hidden by the settled projection.
         // Incoming null content still hides; a current terminal read can reopen it.
-        const reconciled = decision && decision.state !== 'open' && row.docEditProposalDispositionV1?.state === 'open'
+        let reconciled = decision && decision.state !== 'open' && row.docEditProposalDispositionV1?.state === 'open'
             ? { ...row, content: current?.content === null ? null : row.content, docEditProposalDispositionV1: decision } : row;
-        const retained = retainStableRow(current, reconciled);
+        const retainedRemovals = current?.removedAttachments;
+        if (retainedRemovals?.length) {
+            // A read captured before a removal may arrive after its receipt. Removed bytes cannot be restored.
+            const newRemovals = row.removedAttachments?.filter(removal =>
+                !retainedRemovals.some(retained => retained.blobId === removal.blobId));
+            reconciled = { ...reconciled, removedAttachments: newRemovals?.length ? [...retainedRemovals, ...newRemovals] : retainedRemovals };
+        }
+        // Overlapping history pages can repeat immutable messages, and their
+        // mutable admission/disposition projection can change without a new seq.
+        const retained = current && (current === reconciled || JSON.stringify(current) === JSON.stringify(reconciled)) ? current : reconciled;
         if (retained !== current) { byId.set(row.id, retained); changed = true; }
     }
     return changed ? [...byId.values()].sort((left, right) => left.seq - right.seq || left.id.localeCompare(right.id)) : previous;
@@ -295,9 +377,12 @@ function isExplicitAccessLoss(errorCode: string): boolean {
  */
 function isDefinitiveMutationRefusal(errorCode: string): boolean {
     return errorCode === 'discussion_post_denied'
+        || errorCode === 'discussion_access_forbidden'
         || errorCode === 'discussion_manage_denied'
         || errorCode === 'discussion_invalid_content'
         || errorCode === 'discussion_invalid_mention'
+        || errorCode === 'discussion_invalid_reply_target'
+        || errorCode === 'doc_passage_mismatch'
         || errorCode === 'discussion_archived'
         || errorCode === 'discussion_encryption_mode_mismatch'
         || errorCode === 'discussion_idempotency_conflict'
@@ -322,21 +407,34 @@ export function createDiscussionRepository(options: Readonly<{
 }>) {
     const findOwnMessage = (messages: readonly DiscussionOpenedMessageV1[], localId: string) => messages.find(row =>
         row.localId === localId && row.authorAccountId === options.scope.accountId);
+    const canRetryDelivery = (message: DiscussionOpenedMessageV1 | undefined): message is DiscussionOpenedMessageV1
+        & Readonly<{ localId: string; content: DiscussionMessageContentV1 }> => Boolean(message?.localId && message.content
+            && message.producerV1 === null && message.authorAccountId === options.scope.accountId);
     const listeners = new Set<() => void>();
     const listPages: Record<'active' | 'archived', ListPage[]> = { active: [], archived: [] };
     const anchorPages = new Map<string, { anchor: ListAnchor; pages: Record<'active' | 'archived', ListPage[]> }>();
     const retainedAnchors = () => [...anchorPages.values()].map(entry => entry.anchor);
     const listInFlight = new Map<string, Promise<void>>();
+    const summaryInFlight = new Map<string, Promise<boolean>>();
     const mountedAnchors = new Map<string, { anchor: ListAnchor; count: number }>();
     const mountedThreads = new Map<string, number>();
     const mountedSummaries = new Map<string, number>();
+    const summaryObservers = new Map<string, Set<() => void>>();
+    const settingsObservers = new Map<string, Set<() => void>>();
+    const notifySummaryObservers = (discussionId: string) => {
+        for (const listener of [...summaryObservers.get(discussionId) ?? []]) listener();
+    };
     const intents = new Map<string, MutationIntent>();
     let client = options.client;
     let mountedWatch: MountedDiscussionChangeWatch | null = null;
     let mountReferences = 0;
     let homeMountReferences = 0;
     let attentionMountReferences = 0;
+    let attentionDemand: AbortController | null = null;
+    let demandRead: AbortController | null = null;
     let attentionInFlight: Promise<void> | null = null;
+    let attentionFrontierInFlight: Promise<void> | null = null;
+    const exactAttentionInFlight = new Map<string, Promise<void>>();
     let attentionPages: DiscussionAttentionResultV1[] = [];
     let accessLossEpoch = 0;
     const resourceEpochs = new Map<string, number>();
@@ -344,24 +442,88 @@ export function createDiscussionRepository(options: Readonly<{
         resource: discussionId === undefined ? 0 : resourceEpochs.get(discussionId) ?? 0 });
     const isCurrentOperation = (operation: ReturnType<typeof captureOperation>) => operation.home === accessLossEpoch
         && (operation.discussionId === undefined || operation.resource === (resourceEpochs.get(operation.discussionId) ?? 0));
+    let homeCollection = EMPTY_COLLECTION;
     let snapshot: DiscussionRepositorySnapshot = {
         address: options.address,
-        lists: { active: EMPTY_LIST, archived: EMPTY_LIST },
-        archivedExistence: 'unknown',
+        ...homeCollection,
         anchors: {},
         threads: {},
         mutations: {},
         attention: EMPTY_ATTENTION,
     };
 
-    const publish = (next: DiscussionRepositorySnapshot) => {
-        if (next === snapshot) return;
-        snapshot = next;
+    const observedDocs = new Map<string, { members: Set<string>; listeners: Set<() => void> }>();
+    const pendingDocNotifications = new Set<() => void>();
+    const getDocListSnapshot = (artifactId: string) => getListSnapshot({ anchorDocArtifactId: artifactId }).lists.active;
+    const notifyDocList = (artifactId: string, previous: DiscussionRepositoryListSnapshot) => {
+        const observed = observedDocs.get(artifactId);
+        if (!observed) return;
+        const query = getDocListSnapshot(artifactId);
+        if (query === previous) return;
+        if (query.items !== previous.items) observed.members = new Set(query.items.map(row => row.id));
+        for (const listener of observed.listeners) pendingDocNotifications.add(listener);
+    };
+    const notifyDocThread = (discussionId: string, previous: DiscussionRepositoryThreadSnapshot | undefined) => {
+        const next = snapshot.threads[discussionId];
+        if (previous?.summary === next?.summary && previous?.messages === next?.messages
+            && (previous?.status === 'revoked') === (next?.status === 'revoked')) return;
+        for (const doc of observedDocs.values()) {
+            if (doc.members.has(discussionId)) for (const listener of doc.listeners) pendingDocNotifications.add(listener);
+        }
+    };
+    let publicationBatchDepth = 0;
+    let hasPendingPublication = false;
+    const notifyListeners = () => {
+        const docNotifications = pendingDocNotifications.size ? [...pendingDocNotifications] : null;
+        if (docNotifications) pendingDocNotifications.clear();
         for (const listener of listeners) listener();
+        if (docNotifications) for (const listener of docNotifications) listener();
+    };
+    const publish = (next: DiscussionRepositorySnapshot, change?:
+        { doc: string; before: DiscussionRepositoryListSnapshot } | { thread: string } | { resetDocs: true }) => {
+        if (next === snapshot) return;
+        const previous = snapshot;
+        if (next.lists !== homeCollection.lists || next.archivedExistence !== homeCollection.archivedExistence) {
+            homeCollection = { lists: next.lists, archivedExistence: next.archivedExistence };
+        }
+        snapshot = next;
+        if (previous.lists !== next.lists && !change && observedDocs.size) {
+            const fallback = (lists: typeof previous.lists) => lists.active.status === 'revoked' && lists.archived.status === 'revoked'
+                ? lists.active : EMPTY_LIST;
+            const before = fallback(previous.lists);
+            if (before !== fallback(next.lists)) {
+                for (const artifactId of observedDocs.keys()) {
+                    if (!previous.anchors[listAnchorKey({ anchorDocArtifactId: artifactId })]) notifyDocList(artifactId, before);
+                }
+            }
+        }
+        if (change) {
+            if ('doc' in change) notifyDocList(change.doc, change.before);
+            else if ('thread' in change) notifyDocThread(change.thread, previous.threads[change.thread]);
+            else for (const doc of observedDocs.values()) {
+                doc.members.clear();
+                for (const listener of doc.listeners) pendingDocNotifications.add(listener);
+            }
+        }
+        if (publicationBatchDepth > 0) hasPendingPublication = true;
+        else notifyListeners();
+    };
+    const batchPublications = <T>(operation: () => T): T => {
+        publicationBatchDepth += 1;
+        try {
+            return operation();
+        } finally {
+            publicationBatchDepth -= 1;
+            if (publicationBatchDepth === 0 && hasPendingPublication) {
+                hasPendingPublication = false;
+                notifyListeners();
+            }
+        }
     };
     const purgeAccessLost = (errorCode: string) => {
         accessLossEpoch += 1;
         listInFlight.clear();
+        summaryInFlight.clear();
         attentionPages = [];
         listPages.active = [];
         listPages.archived = [];
@@ -378,11 +540,12 @@ export function createDiscussionRepository(options: Readonly<{
             threads: {},
             mutations: {},
             attention: { ...EMPTY_ATTENTION, status: 'revoked', errorCode },
-        });
+        }, { resetDocs: true });
+        for (const id of summaryObservers.keys()) notifySummaryObservers(id);
     };
     const getListSnapshot = (anchorSessionId?: ListAnchor): DiscussionRepositoryCollectionSnapshot => anchorSessionId === undefined
-        ? snapshot : snapshot.anchors[listAnchorKey(anchorSessionId)]
-            ?? (snapshot.lists.active.status === 'revoked' && snapshot.lists.archived.status === 'revoked' ? snapshot : EMPTY_COLLECTION);
+        ? homeCollection : snapshot.anchors[listAnchorKey(anchorSessionId)]
+            ?? (snapshot.lists.active.status === 'revoked' && snapshot.lists.archived.status === 'revoked' ? homeCollection : EMPTY_COLLECTION);
     const pagesFor = (anchorSessionId?: ListAnchor) => {
         if (anchorSessionId === undefined) return listPages;
         const key = listAnchorKey(anchorSessionId);
@@ -391,7 +554,9 @@ export function createDiscussionRepository(options: Readonly<{
         return entry.pages;
     };
     const updateCollection = (value: DiscussionRepositoryCollectionSnapshot, anchorSessionId?: ListAnchor) => publish(anchorSessionId === undefined
-        ? { ...snapshot, ...value } : { ...snapshot, anchors: { ...snapshot.anchors, [listAnchorKey(anchorSessionId)]: value } });
+        ? { ...snapshot, ...value } : { ...snapshot, anchors: { ...snapshot.anchors, [listAnchorKey(anchorSessionId)]: value } },
+        isDocListAnchor(anchorSessionId) && observedDocs.has(anchorSessionId.anchorDocArtifactId)
+            ? { doc: anchorSessionId.anchorDocArtifactId, before: getListSnapshot(anchorSessionId).lists.active } : undefined);
     const updateList = (state: 'active' | 'archived', value: DiscussionRepositoryListSnapshot, anchorSessionId?: ListAnchor) => {
         const current = getListSnapshot(anchorSessionId);
         const previous = current.lists[state];
@@ -400,10 +565,14 @@ export function createDiscussionRepository(options: Readonly<{
         updateCollection({ ...current, lists: { ...current.lists, [state]: value } }, anchorSessionId);
     };
     const updateThread = (discussionId: string, value: DiscussionRepositoryThreadSnapshot) => {
+        const previous = snapshot.threads[discussionId];
         const firstMessage = value.summary?.firstMessage;
         const canonicalRoot = firstMessage && value.messages.find(row => row.id === firstMessage.id);
         const summary = canonicalRoot && canonicalRoot !== firstMessage ? { ...value.summary!, firstMessage: canonicalRoot } : value.summary;
-        publish({ ...snapshot, threads: { ...snapshot.threads, [discussionId]: { ...value, summary } } });
+        const next = summary === value.summary ? value : { ...value, summary };
+        if (!previous || !hasSameThreadFacts(previous, next)) {
+            publish({ ...snapshot, threads: { ...snapshot.threads, [discussionId]: next } }, { thread: discussionId });
+        }
         if (summary !== value.summary && canonicalRoot) {
             // Scoped discovery and ordinary lists retain the same summary facts;
             // an updated root must not leave a second readable body/disposition there.
@@ -427,7 +596,7 @@ export function createDiscussionRepository(options: Readonly<{
     const markMutationObservedSuccess = (localId: string) => {
         const current = snapshot.mutations[localId];
         if (!current) return;
-        const { artifactId: _artifactId, errorCode: _errorCode, recovery: _recovery, ...retained } = current;
+        const { artifactId: _artifactId, errorCode: _errorCode, failureCause: _failureCause, recovery: _recovery, ...retained } = current;
         updateMutation(localId, { ...retained, status: 'observed_success' });
     };
     const updateArchivedExistence = (value: DiscussionArchivedExistence, anchorSessionId?: ListAnchor) => {
@@ -453,14 +622,22 @@ export function createDiscussionRepository(options: Readonly<{
             updateArchivedExistence(items.length > 0 ? 'present' : pages.at(-1)?.nextCursor ? 'unknown' : 'empty', anchorSessionId);
         }
     };
-    const purgeDiscussion = (discussionId: string, errorCode: string) => {
+    const purgeDiscussion = (discussionId: string, errorCode: string, input: Readonly<{ docAdmissionKnown?: boolean }> = {}) => {
         resourceEpochs.set(discussionId, (resourceEpochs.get(discussionId) ?? 0) + 1);
         for (const anchor of [undefined, ...retainedAnchors()]) {
             const pages = pagesFor(anchor);
             for (const state of ['active', 'archived'] as const) {
-                pages[state] = pages[state].map(page => ({ ...page, rows: page.rows.filter(row => row.id !== discussionId) }));
+                const lostDocAdmission = isDocListAnchor(anchor) && !input.docAdmissionKnown
+                    && pages[state].some(page => page.rows.some(row => row.id === discussionId));
+                pages[state] = pages[state].map(page => ({ ...page,
+                    rows: page.rows.filter(row => row.id !== discussionId),
+                    incomplete: page.incomplete || lostDocAdmission,
+                }));
                 const current = getListSnapshot(anchor).lists[state];
-                applyListPages(state, current.status, current.errorCode, anchor);
+                // An exact refusal withdraws content, but does not prove a new
+                // complete Doc count. Only scoped discovery can establish zero.
+                applyListPages(state, lostDocAdmission ? 'locked' : current.status,
+                    lostDocAdmission ? errorCode : current.errorCode, anchor);
             }
             if (pages.archived.length === 0) updateArchivedExistence('unknown', anchor);
         }
@@ -473,59 +650,108 @@ export function createDiscussionRepository(options: Readonly<{
         attentionPages = attentionPages.map(page => ({ ...page, discussions: page.discussions.filter(entry => entry.discussion.id !== discussionId) }));
         publish({ ...snapshot, mutations, attention: { ...snapshot.attention,
             discussions: snapshot.attention.discussions.filter(entry => entry.discussion.id !== discussionId) }, threads: { ...snapshot.threads,
-            [discussionId]: { ...emptyThread(), status: errorCode === 'discussion_content_unavailable' ? 'locked' : 'revoked', errorCode } } });
+            [discussionId]: { ...emptyThread(), status: errorCode === 'discussion_content_unavailable' ? 'locked' : 'revoked', errorCode } } },
+            { thread: discussionId });
+        notifySummaryObservers(discussionId);
     };
-    const applySummary = (incoming: DiscussionOpenedSummaryV1) => {
+    const applySummary = (incoming: DiscussionOpenedSummaryV1, summaryRead?: Readonly<{ changeRevision?: number }>) => batchPublications(() => {
         const current = snapshot.threads[incoming.id];
         const firstMessage = incoming.firstMessage === undefined ? current?.summary?.firstMessage : incoming.firstMessage;
-        const messages = firstMessage
-            ? mergeDiscussionMessages(current?.messages ?? [], [firstMessage]) : current?.messages;
+        const loadedLatestMessage = current?.messages.find(message => message.id === incoming.latestMessage.id);
+        // A list preview can carry a relationship-only actor change for a
+        // message already opened in the thread. Reconcile that projection, but
+        // never hydrate an unopened or partial history from summary data.
+        const projectedLatestMessage = loadedLatestMessage ? {
+            ...loadedLatestMessage,
+            accountActor: incoming.latestMessage.accountActor,
+            ...(incoming.latestMessage.requesterAccountActor === undefined ? {} : {
+                requesterAccountActor: incoming.latestMessage.requesterAccountActor,
+            }),
+        } : undefined;
+        const summaryMessages = [firstMessage, projectedLatestMessage]
+            .filter((message): message is DiscussionOpenedMessageV1 => message !== null && message !== undefined);
+        const messages = summaryMessages.length > 0
+            ? mergeDiscussionMessages(current?.messages ?? [], summaryMessages) : current?.messages;
         const root = firstMessage && messages?.find(message => message.id === firstMessage.id);
-        const row = root && root !== incoming.firstMessage ? { ...incoming, firstMessage: root } : incoming;
+        const candidate = root && root !== incoming.firstMessage ? { ...incoming, firstMessage: root } : incoming;
+        // One admitted summary can itself be unchanged (e.g. a deliberate warm
+        // detail refresh). Preserve that fact here, never by comparing a whole
+        // inventory again each time a changed row is patched.
+        let row = candidate;
+        if (current?.summary) {
+            // Scoped summaries contain this optional field in schema order;
+            // an exact get omits it and the retained root is appended above.
+            // Compare the canonical root separately, not its property position.
+            const { firstMessage: previousRoot, ...previousFacts } = current.summary;
+            const { firstMessage: nextRoot, ...nextFacts } = candidate;
+            if (previousRoot === nextRoot && JSON.stringify(previousFacts) === JSON.stringify(nextFacts)) row = current.summary;
+        }
         for (const anchorSessionId of [undefined, ...retainedAnchors()]) {
             const pages = pagesFor(anchorSessionId);
-            // A Doc's scoped query owns its admitted membership/projection.
-            // Unscoped detail reads must not backfill it or replace its roots
-            // with a broader latest-message projection. Closed membership can
-            // still be removed immediately; canonical root changes reconcile
-            // through updateThread below.
-            if (typeof anchorSessionId === 'object' && row.archivedAt === null) continue;
-            const admitted = anchorSessionId === undefined || (typeof anchorSessionId === 'string'
-                ? row.anchor?.kind === 'session' && row.anchor.sessionId === anchorSessionId
-                : row.anchor?.kind === 'doc' && row.anchor.doc.ref.artifactId === anchorSessionId.anchorDocArtifactId && row.archivedAt === null);
-            if (!admitted && ![...pages.active, ...pages.archived].some(page => page.rows.some(item => item.id === row.id))) continue;
+            const docScoped = isDocListAnchor(anchorSessionId);
+            const existing = [...pages.active, ...pages.archived].flatMap(page => page.rows).find(item => item.id === row.id);
+            // Only scoped discovery can add a Doc root. An exact resource read
+            // can update an admitted row, retaining that root until its own read.
+            const admitted = matchesListAnchor(row, anchorSessionId) && (!docScoped || existing !== undefined);
+            if (!admitted && !existing) continue;
             const state = row.archivedAt === null ? 'active' : 'archived';
             const other = state === 'active' ? 'archived' : 'active';
-            pages[other] = pages[other].map((page) => ({
-                ...page,
-                rows: page.rows.filter((item) => item.id !== row.id),
-            }));
-            let replacedExisting = false;
-            pages[state] = pages[state].map((page) => ({
-                ...page,
-                rows: page.rows.filter(item => admitted || item.id !== row.id).map((item) => {
-                    if (item.id !== row.id) return item;
-                    replacedExisting = true;
-                    return row;
-                }),
-                incomplete: page.incomplete || row.title === null,
-            }));
-            if (admitted && pages[state].length === 0) {
-                pages[state].push({ requestCursor: null, rows: [row], nextCursor: null, incomplete: row.title === null });
-            } else if (admitted && !replacedExisting) {
-                const first = pages[state][0]!;
-                pages[state][0] = { ...first, rows: [row, ...first.rows], incomplete: first.incomplete || row.title === null };
+            pages[other] = pages[other].map(page => {
+                if (!page.rows.some(item => item.id === row.id)) return page;
+                const rows = page.rows.filter(item => item.id !== row.id);
+                return { ...page, rows, incomplete: docScoped ? page.incomplete : hasUnreadableSummaryContent(rows) };
+            });
+            const target = getListSnapshot(anchorSessionId).lists[state];
+            const edge = target.items.at(-1);
+            const withinLoadedWindow = !target.nextCursor || !edge
+                || row.latestMessage.createdAt > edge.latestMessage.createdAt
+                || row.latestMessage.createdAt === edge.latestMessage.createdAt && row.id >= edge.id;
+            const items = [...target.items];
+            const index = items.findIndex(item => item.id === row.id);
+            const previous = index < 0 ? undefined : items[index];
+            if (index >= 0) items.splice(index, 1);
+            if (admitted && withinLoadedWindow) {
+                const projected = docScoped && existing?.firstMessage && row.firstMessage !== existing.firstMessage
+                    ? { ...row, firstMessage: existing.firstMessage } : row;
+                const reordered = !previous || previous.latestMessage.createdAt !== row.latestMessage.createdAt;
+                const position = reordered ? items.findIndex(item => row.latestMessage.createdAt > item.latestMessage.createdAt
+                    || row.latestMessage.createdAt === item.latestMessage.createdAt && row.id > item.id) : index;
+                items.splice(position < 0 ? items.length : position, 0, projected);
             }
-            const current = getListSnapshot(anchorSessionId);
-            applyListPages(other, current.lists[other].status, current.lists[other].errorCode, anchorSessionId);
-            // A proven resource updates retained rows, not the query's freshness
-            // or completeness: an unopened list must still fetch its membership.
-            applyListPages(state, current.lists[state].status, current.lists[state].errorCode, anchorSessionId);
+            if (pages[state].length === 0 && items.length > 0) pages[state] = [{
+                requestCursor: null, rows: items, nextCursor: null,
+                incomplete: docScoped ? row.title === null : hasUnreadableSummaryContent(items) }];
+            else {
+                let offset = 0;
+                pages[state] = pages[state].map((page, pageIndex) => {
+                    const end = pageIndex === pages[state].length - 1 ? items.length : offset + page.rows.length;
+                    const rows = items.slice(offset, end);
+                    offset = end;
+                    return { ...page, rows, incomplete: docScoped
+                        ? page.incomplete || admitted && withinLoadedWindow && row.title === null
+                        : hasUnreadableSummaryContent(rows) };
+                });
+            }
+            // Exact reads repair the readability of admitted rows without proving
+            // query membership, paging completeness, or recovery from a failed read.
+            // Doc discovery retains its separate root-admission incompleteness.
+            for (const listState of [other, state] as const) {
+                const current = getListSnapshot(anchorSessionId).lists[listState];
+                const status = !docScoped && current.errorCode === null
+                    && (current.status === 'ready' || current.status === 'locked')
+                    ? pages[listState].some(page => page.incomplete) ? 'locked' : 'ready'
+                    : current.status;
+                applyListPages(listState, status, current.errorCode, anchorSessionId);
+            }
         }
         const thread = snapshot.threads[row.id];
-        if (thread || row.firstMessage) updateThread(row.id, { ...(thread ?? emptyThread()), summary: row,
-            ...(messages ? { messages } : {}), messageSeq: Math.max(thread?.messageSeq ?? 0, row.messageSeq) });
-    };
+        // A first summary opens its label, not its history. Only the message read settles that empty thread.
+        if (thread || row.firstMessage || summaryRead) updateThread(row.id, { ...(thread ?? emptyThread()), summary: row,
+            ...(messages ? { messages } : {}), messageSeq: Math.max(thread?.messageSeq ?? 0, row.messageSeq),
+            ...(summaryRead ? { errorCode: null, status: !thread || thread.status === 'idle' ? 'idle' : thread.status === 'loading' ? 'loading'
+                : thread?.incomplete || row.title === null ? 'locked' : 'ready',
+                ...(summaryRead.changeRevision === undefined ? {} : { changeRevision: summaryRead.changeRevision }) } : {}) });
+    });
 
     /** Admit scoped discovery and its opened roots under the same custody as thread reads. */
     const readList = async (input: DiscussionListInputV1, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionListResultV1>> => {
@@ -550,31 +776,41 @@ export function createDiscussionRepository(options: Readonly<{
                     || root.messageRef.discussion.discussionId !== row.id || root.messageRef.discussion.serverId !== options.scope.serverId));
         })) return { kind: 'failed', errorCode: 'discussion_invalid_content' };
         for (const row of outcome.value.discussions) {
-            if (row.firstMessage === null) purgeDiscussion(row.id, 'discussion_content_unavailable');
+            if (row.firstMessage === null) purgeDiscussion(row.id, 'discussion_content_unavailable', { docAdmissionKnown: true });
             else applySummary(row);
         }
         return { kind: 'succeeded', value: { ...outcome.value,
             discussions: outcome.value.discussions.map(row => snapshot.threads[row.id]?.summary ?? row) } };
     };
 
-    const loadListPage = async (state: 'active' | 'archived', cursor: string | null, signal?: AbortSignal, anchorSessionId?: ListAnchor) => {
+    const loadListPage = async (state: 'active' | 'archived', cursor: string | null,
+        previous: ReadonlyMap<string, DiscussionOpenedSummaryV1>, anchorSessionId?: ListAnchor) => {
         const operationEpoch = accessLossEpoch;
         const epochs = new Map(resourceEpochs);
         const input = { state, ...(cursor ? { cursor } : {}), ...listAnchorInput(anchorSessionId) };
-        const docScoped = typeof anchorSessionId === 'object';
-        const outcome = await (docScoped ? readList(input, signal) : client.list(input, signal));
-        if (signal?.aborted) return { kind: 'failed' as const, errorCode: 'canceled' };
+        const docScoped = isDocListAnchor(anchorSessionId);
+        // The accepted page belongs to all joined readers, even when search demand ends.
+        const outcome = await (docScoped ? readList(input, undefined) : client.list(input, undefined));
         if (operationEpoch !== accessLossEpoch) return { kind: 'failed' as const, errorCode: 'discussion_read_denied' };
         if (outcome.kind !== 'succeeded') return outcome;
-        const rows = outcome.value.discussions.filter(row => (epochs.get(row.id) ?? 0) === (resourceEpochs.get(row.id) ?? 0));
+        // A genuine full-query refresh can return unchanged facts. Reconcile
+        // those rows once at admission, not during every targeted list patch.
+        const rows = outcome.value.discussions.filter(row => (epochs.get(row.id) ?? 0) === (resourceEpochs.get(row.id) ?? 0)).map(row => {
+            const retained = previous.get(row.id);
+            return retained && JSON.stringify(retained) === JSON.stringify(row) ? retained : row;
+        });
+        // Ids in every loaded projection, gathered once per page instead of rescanned per arriving row.
+        let loadedIds: Set<string> | undefined;
+        const isLoaded = (id: string) => (loadedIds ??= new Set([listPages, ...[...anchorPages.values()].map(entry => entry.pages)]
+            .flatMap(pages => [...pages.active, ...pages.archived]).flatMap(page => page.rows.map(item => item.id)))).has(id);
         for (const row of rows) {
             // Query pages own membership/cursors, while a resource observed in
             // another loaded projection must not retain a divergent summary.
-            if (snapshot.threads[row.id]?.summary || [listPages, ...[...anchorPages.values()].map(entry => entry.pages)].some(pages =>
-                [...pages.active, ...pages.archived].some(page => page.rows.some(item => item.id === row.id)))) applySummary(row);
+            if (snapshot.threads[row.id]?.summary || isLoaded(row.id)) applySummary(row);
         }
         return { kind: 'succeeded' as const, value: {
             requestCursor: cursor,
+            hasArchived: outcome.value.hasArchived,
             rows,
             nextCursor: outcome.value.nextCursor,
             // Scoped roots, not an unreadable title/latest preview, establish
@@ -585,27 +821,6 @@ export function createDiscussionRepository(options: Readonly<{
                     || (row.firstMessage !== null && row.firstMessage.content === null))
                 : outcome.value.incomplete,
         } satisfies ListPage };
-    };
-
-    /**
-     * One bounded archived read taken beside the active refresh, so a reader can
-     * tell whether an archived Discussion exists before deciding to offer the
-     * archived disclosure. It loads no page: the archived list stays lazy and
-     * keeps its own pagination for when the reader actually opens it.
-     */
-    const probeArchivedExistence = async (signal?: AbortSignal, anchorSessionId?: ListAnchor): Promise<void> => {
-        if (typeof anchorSessionId === 'object') return;
-        if (pagesFor(anchorSessionId).archived.length > 0) return;
-        const operationEpoch = accessLossEpoch;
-        const epochs = new Map(resourceEpochs);
-        const outcome = await client.list({ state: 'archived', limit: 1, ...(anchorSessionId === undefined ? {} : { anchorSessionId }) }, signal);
-        if (operationEpoch !== accessLossEpoch || signal?.aborted) return;
-        if (outcome.kind !== 'succeeded') {
-            if (outcome.kind === 'failed' && isExplicitAccessLoss(outcome.errorCode)) purgeAccessLost(outcome.errorCode);
-            return;
-        }
-        const visible = outcome.value.discussions.some(row => (epochs.get(row.id) ?? 0) === (resourceEpochs.get(row.id) ?? 0));
-        updateArchivedExistence(visible ? 'present' : outcome.value.discussions.length > 0 ? 'unknown' : 'empty', anchorSessionId);
     };
 
     const listReadKey = (state: 'active' | 'archived', anchorSessionId?: ListAnchor) => JSON.stringify([anchorSessionId ?? null, state]);
@@ -622,7 +837,8 @@ export function createDiscussionRepository(options: Readonly<{
         let cursor = append ? queryPages[state].at(-1)?.nextCursor ?? null : null;
         if (append && !cursor) return Promise.resolve();
         const pageCount = append ? 1 : Math.max(1, queryPages[state].length);
-        const firstPage = loadListPage(state, cursor, undefined, anchorSessionId);
+        const previous = new Map(retained.items.map(row => [row.id, row]));
+        const firstPage = loadListPage(state, cursor, previous, anchorSessionId);
         const pending = Promise.resolve().then(async () => {
             if (operationEpoch !== accessLossEpoch) return;
             let replacement: ListPage[] = append ? [...queryPages[state]] : [];
@@ -635,7 +851,7 @@ export function createDiscussionRepository(options: Readonly<{
                 visited.add(cursor);
                 // The accepted page belongs to every joined reader. Canceling
                 // search demand stops further traversal, not shared page custody.
-                const outcome = await (index === 0 ? firstPage : loadListPage(state, cursor, undefined, anchorSessionId));
+                const outcome = await (index === 0 ? firstPage : loadListPage(state, cursor, previous, anchorSessionId));
                 if (operationEpoch !== accessLossEpoch) return;
                 if (outcome.kind === 'failed' && outcome.errorCode === 'canceled') {
                     const current = getListSnapshot(anchorSessionId).lists[state];
@@ -656,7 +872,7 @@ export function createDiscussionRepository(options: Readonly<{
                     else replacement.push(outcome.value);
                 } else replacement.push(outcome.value);
                 cursor = outcome.value.nextCursor;
-                if (input.complete && typeof anchorSessionId !== 'object') {
+                if (input.complete && !isDocListAnchor(anchorSessionId)) {
                     queryPages[state] = replacement.map(page => ({ ...page,
                         rows: page.rows.filter(row => (epochs.get(row.id) ?? 0) === (resourceEpochs.get(row.id) ?? 0)),
                     }));
@@ -668,10 +884,28 @@ export function createDiscussionRepository(options: Readonly<{
                 rows: page.rows.filter(row => (epochs.get(row.id) ?? 0) === (resourceEpochs.get(row.id) ?? 0)),
             }));
             applyListPages(state, replacement.some((page) => page.incomplete) ? 'locked' : 'ready', null, anchorSessionId);
-            if (state === 'active' && !append && !signal?.aborted) await probeArchivedExistence(signal, anchorSessionId);
+            if (isDocListAnchor(anchorSessionId) && input.complete && !cursor) {
+                const admittedIds = new Set(queryPages[state].flatMap(page => page.rows.map(row => row.id)));
+                const absent = retained.items.filter(row => !admittedIds.has(row.id) && row.firstMessage);
+                // An absent row may have been archived. Revalidate resource access
+                // together, then recheck the exact source of each still-active root.
+                const readable = await readSummaryBatch(absent.map(row => row.id), signal);
+                for (const row of absent) {
+                    if (row.firstMessage && readable.has(row.id) && snapshot.threads[row.id]?.summary?.archivedAt === null) {
+                        await readExactMessage(row.id, row.firstMessage.id, signal);
+                    }
+                }
+            }
+            const hasArchived = replacement[0]?.hasArchived;
+            if (state === 'active' && !append && !signal?.aborted && !isDocListAnchor(anchorSessionId)
+                && queryPages.archived.length === 0) {
+                const archivedRowHeld = getListSnapshot(anchorSessionId).lists.archived.items.length > 0;
+                updateArchivedExistence(archivedRowHeld || hasArchived === true ? 'present'
+                    : hasArchived === false ? 'empty' : 'unknown', anchorSessionId);
+            }
         }).finally(() => { if (listInFlight.get(key) === pending) listInFlight.delete(key); });
         listInFlight.set(key, pending);
-        updateList(state, { ...retained, status: typeof anchorSessionId === 'object' && retained.status === 'ready' ? 'ready' : 'loading', errorCode: null }, anchorSessionId);
+        updateList(state, { ...retained, status: retained.status === 'ready' || retained.status === 'locked' ? retained.status : 'loading', errorCode: null }, anchorSessionId);
         return pending;
     };
 
@@ -694,10 +928,13 @@ export function createDiscussionRepository(options: Readonly<{
         } else if (current.nextCursor) await loadMoreList(state, signal, anchorSessionId, { complete: true });
     };
 
-    const refreshMessages = async (discussionId: string, signal?: AbortSignal): Promise<void> => {
+    const refreshMessages = async (discussionId: string, signal?: AbortSignal, refreshedRootId?: string,
+        changedMessageSeqs?: ReadonlySet<number>): Promise<Readonly<{ status: DiscussionRepositoryStatus; errorCode: string }> | null> => {
         const operationEpoch = captureOperation(discussionId);
         const retained = snapshot.threads[discussionId] ?? emptyThread();
-        updateThread(discussionId, { ...retained, status: 'loading', errorCode: null });
+        if (retained.oldestHistorySeq === undefined && retained.newestHistorySeq === undefined) {
+            updateThread(discussionId, { ...retained, status: 'loading', errorCode: null });
+        }
         const messages = retained.messages;
         let messageSeq = retained.messageSeq;
         let observedHasMoreOlder: boolean | null = null;
@@ -715,28 +952,32 @@ export function createDiscussionRepository(options: Readonly<{
             : newestHistorySeq;
         for (;;) {
             const outcome = await client.read(discussionId, afterSeq === undefined ? {} : { afterSeq }, signal);
-            if (!isCurrentOperation(operationEpoch)) return;
+            if (!isCurrentOperation(operationEpoch)) return null;
             if (outcome.kind !== 'succeeded') {
                 const code = outcome.kind === 'failed' ? outcome.errorCode : outcome.kind;
-                if (isExplicitAccessLoss(code)) purgeDiscussion(discussionId, code);
-                else if (statusForFailure(code) === 'revoked') {
-                    updateThread(discussionId, { ...emptyThread(), status: 'revoked', errorCode: code });
-                } else {
-                    // Reporting this read's failure must not republish the thread as it
-                    // looked before the await: another surface may have loaded newer
-                    // messages, and the pages this read did receive are still valid.
-                    const failed = mergeDiscussionMessages(
-                        (snapshot.threads[discussionId] ?? retained).messages,
-                        received,
-                    );
-                    updateThread(discussionId, {
-                        ...(snapshot.threads[discussionId] ?? retained),
-                        messages: failed,
-                        incomplete: failed.some((row) => row.content === null),
-                        status: statusForFailure(code), errorCode: code,
-                    });
+                if (isExplicitAccessLoss(code)) {
+                    purgeDiscussion(discussionId, code);
+                    return null;
                 }
-                return;
+                if (statusForFailure(code) === 'revoked') {
+                    updateThread(discussionId, { ...emptyThread(), status: 'revoked', errorCode: code });
+                    return null;
+                }
+                // Reporting this read's failure must not republish the thread as it
+                // looked before the await: another surface may have loaded newer
+                // messages, and the pages this read did receive are still valid.
+                const failed = mergeDiscussionMessages(
+                    (snapshot.threads[discussionId] ?? retained).messages,
+                    received,
+                );
+                const status = statusForFailure(code);
+                updateThread(discussionId, {
+                    ...(snapshot.threads[discussionId] ?? retained),
+                    messages: failed,
+                    incomplete: failed.some((row) => row.content === null),
+                    status, errorCode: code,
+                });
+                return { status, errorCode: code };
             }
             received.push(...outcome.value.messages);
             if (afterSeq === undefined) {
@@ -772,6 +1013,16 @@ export function createDiscussionRepository(options: Readonly<{
             errorCode: null,
             incomplete,
         });
+        // Delivery and changed attachments are projected onto their originals
+        // without appending a message. Reopen only originals the tail did not read;
+        // a scoped root may have been admitted by the invalidation owner above.
+        const receivedIds = new Set(received.map(row => row.id));
+        for (const row of messages) {
+            if ((!row.addressingV1?.participantSessionIds.length && !changedMessageSeqs?.has(row.seq))
+                || receivedIds.has(row.id) || row.id === refreshedRootId) continue;
+            await readExactMessage(discussionId, row.id, signal);
+            if (!isCurrentOperation(operationEpoch) || signal?.aborted) return null;
+        }
         for (const intent of intents.values()) {
             if (intent.kind === 'post'
                 && intent.discussionId === discussionId
@@ -779,38 +1030,158 @@ export function createDiscussionRepository(options: Readonly<{
                 markMutationObservedSuccess(intent.localId);
             }
         }
+        return null;
     };
 
-    const refreshSummary = async (discussionId: string, signal?: AbortSignal): Promise<boolean> => {
+    const settleSummaryRead = (discussionId: string, outcome: DiscussionClientOutcome<DiscussionOpenedSummaryV1>,
+        retained: DiscussionRepositoryThreadSnapshot, changeRevision?: number) => {
+        if (outcome.kind !== 'succeeded') {
+            const code = outcome.kind === 'failed' ? outcome.errorCode : outcome.kind;
+            if (isExplicitAccessLoss(code)) {
+                purgeDiscussion(discussionId, code);
+                return { ok: false as const };
+            }
+            const status = statusForFailure(code);
+            updateThread(discussionId, { ...(snapshot.threads[discussionId] ?? retained), status, errorCode: code });
+            if (changeRevision !== undefined) notifySummaryObservers(discussionId);
+            return { ok: false as const, failure: { status, errorCode: code } };
+        }
+        applySummary(outcome.value, { changeRevision });
+        if (changeRevision !== undefined || retained.errorCode) notifySummaryObservers(discussionId);
+        return { ok: true as const };
+    };
+
+    const trackSummaryRead = (discussionId: string, pending: Promise<boolean>) => {
+        const tracked = pending.finally(() => {
+            if (summaryInFlight.get(discussionId) === tracked) summaryInFlight.delete(discussionId);
+        });
+        summaryInFlight.set(discussionId, tracked);
+    };
+
+    const refreshSummaryInternal = (
+        discussionId: string,
+        signal?: AbortSignal,
+        changeRevision?: number,
+    ): Promise<Readonly<{ ok: true }> | Readonly<{ ok: false; failure?: Readonly<{ status: DiscussionRepositoryStatus; errorCode: string }> }>> => {
         const operationEpoch = captureOperation(discussionId);
-        const retained = snapshot.threads[discussionId] ?? emptyThread();
-        const outcome = await client.get(discussionId, signal);
-        if (!isCurrentOperation(operationEpoch)) return false;
+        const preceding = summaryInFlight.get(discussionId);
+        // Each invalidation needs a fresh authoritative read, but an older HTTP
+        // snapshot must not settle after the next one and overwrite its preview.
+        const pending = (async () => {
+            if (preceding) await preceding;
+            if (!isCurrentOperation(operationEpoch) || signal?.aborted) return { ok: false as const };
+            const retained = snapshot.threads[discussionId] ?? emptyThread();
+            const outcome = await client.get(discussionId, signal);
+            if (!isCurrentOperation(operationEpoch)) return { ok: false as const };
+            return settleSummaryRead(discussionId, outcome.kind === 'succeeded'
+                ? { kind: 'succeeded', value: outcome.value.discussion } : outcome, retained, changeRevision);
+        })();
+        trackSummaryRead(discussionId, pending.then(result => result.ok));
+        return pending;
+    };
+
+    const refreshSummary = (discussionId: string, signal?: AbortSignal, changeRevision?: number): Promise<boolean> =>
+        refreshSummaryInternal(discussionId, signal, changeRevision).then(result => result.ok);
+
+    const readSummaryBatch = async (discussionIds: readonly string[], signal?: AbortSignal): Promise<ReadonlySet<string>> => {
+        if (discussionIds.length === 0 || signal?.aborted) return new Set();
+        if (discussionIds.length === 1) {
+            const id = discussionIds[0]!;
+            return new Set(await refreshSummary(id, signal) ? [id] : []);
+        }
+        const operations = discussionIds.map(id => ({ id, epoch: captureOperation(id), preceding: summaryInFlight.get(id) }));
+        const pending = (async () => {
+            await Promise.all(operations.map(operation => operation.preceding));
+            const ids = operations.filter(operation => isCurrentOperation(operation.epoch)).map(operation => operation.id);
+            const readable = new Set<string>();
+            if (ids.length === 0 || signal?.aborted) return readable;
+            const outcome = await client.readBatch(ids, signal);
+            const summaries = new Map(outcome.kind === 'succeeded' ? outcome.value.discussions.map(row => [row.id, row]) : []);
+            return batchPublications(() => {
+                for (const { id, epoch } of operations) {
+                    if (!isCurrentOperation(epoch)) continue;
+                    const summary = summaries.get(id);
+                    const resolution: DiscussionClientOutcome<DiscussionOpenedSummaryV1> = outcome.kind !== 'succeeded' ? outcome
+                        : summary ? { kind: 'succeeded', value: summary }
+                            : { kind: 'failed', errorCode: outcome.value.refusals.get(id) ?? 'discussion_not_found' };
+                    const result = settleSummaryRead(id, resolution, snapshot.threads[id] ?? emptyThread());
+                    if (result.ok) readable.add(id);
+                }
+                return readable;
+            });
+        })();
+        for (const id of discussionIds) trackSummaryRead(id, pending.then(readable => readable.has(id)));
+        return pending;
+    };
+
+    const refreshSummaries = async (discussionIds: readonly string[], signal?: AbortSignal): Promise<void> => {
+        const cold: string[] = [];
+        const existing: Promise<boolean>[] = [];
+        for (const id of new Set(discussionIds)) {
+            if (snapshot.threads[id]) continue;
+            const pending = summaryInFlight.get(id);
+            if (pending) existing.push(pending);
+            else cold.push(id);
+        }
+        await Promise.all([readSummaryBatch(cold, signal), ...existing]);
+    };
+
+    const refreshDiscussion = async (
+        discussionId: string,
+        signal?: AbortSignal,
+        demand?: Readonly<{ includeFirstMessage?: boolean; initialSummary?: DiscussionOpenedSummaryV1 }>,
+    ): Promise<void> => {
+        if (demand?.initialSummary && demand.initialSummary.id === discussionId) {
+            applySummary(demand.initialSummary, {});
+            const messagesFailure = await refreshMessages(discussionId, signal);
+            if (messagesFailure) return;
+        } else {
+            const [summaryResult, messagesFailure] = await Promise.all([
+                refreshSummaryInternal(discussionId, signal),
+                refreshMessages(discussionId, signal),
+            ]);
+            const failure = messagesFailure ?? (!summaryResult.ok ? summaryResult.failure : undefined);
+            if (failure) {
+                const settled = snapshot.threads[discussionId];
+                if (settled && settled.status !== 'revoked' && settled.errorCode === null) {
+                    updateThread(discussionId, { ...settled, status: failure.status, errorCode: failure.errorCode });
+                }
+                return;
+            }
+            if (!summaryResult.ok) return;
+        }
+        const thread = snapshot.threads[discussionId];
+        if (demand?.includeFirstMessage && !thread?.summary?.firstMessage && (thread?.status === 'ready' || thread?.status === 'locked')
+            && !thread.messages.some(message => message.seq === 1)) {
+            await readMessagePage(discussionId, { afterSeq: 0 }, signal);
+        }
+    };
+
+    /** Isolated message demand shares the history owner without moving its paging cursors. */
+    const readMessagePage = async (discussionId: string, query: Parameters<DiscussionRepositoryClient['read']>[1], signal?: AbortSignal): Promise<readonly DiscussionOpenedMessageV1[] | null> => {
+        const operationEpoch = captureOperation(discussionId);
+        const outcome = await client.read(discussionId, query, signal);
+        if (!isCurrentOperation(operationEpoch)) return null;
+        const current = snapshot.threads[discussionId] ?? emptyThread();
         if (outcome.kind !== 'succeeded') {
             const code = outcome.kind === 'failed' ? outcome.errorCode : outcome.kind;
             if (isExplicitAccessLoss(code)) purgeDiscussion(discussionId, code);
-            else updateThread(discussionId, {
-                ...(statusForFailure(code) === 'revoked' ? emptyThread() : retained),
-                status: statusForFailure(code), errorCode: code,
-            });
-            return false;
+            else updateThread(discussionId, { ...current, status: statusForFailure(code), errorCode: code });
+            return null;
         }
-        applySummary(outcome.value.discussion);
-        // `applySummary` only refreshes a thread that already exists. A reader opening
-        // an existing Discussion for the first time in this repository lifetime has no
-        // thread yet, so the summary this get just proved must seed it; otherwise the
-        // following message read creates an empty thread and the Discussion renders
-        // unavailable after a successful load. Other summary producers (list rows,
-        // lifecycle results) deliberately do not create threads.
-        if (!snapshot.threads[discussionId]) {
-            updateThread(discussionId, { ...emptyThread(), summary: outcome.value.discussion });
-        }
-        return true;
+        const messages = mergeDiscussionMessages(current.messages, outcome.value.messages);
+        const incomplete = messages.some(row => row.content === null);
+        const root = outcome.value.messages.find(message => message.seq === 1);
+        const summary = root && current.summary ? { ...current.summary, firstMessage: root } : current.summary;
+        updateThread(discussionId, { ...current, summary, messages, messageSeq: Math.max(current.messageSeq, outcome.value.messageSeq),
+            status: incomplete ? 'locked' : 'ready', errorCode: null, incomplete });
+        return outcome.value.messages;
     };
 
-    const refreshDiscussion = async (discussionId: string, signal?: AbortSignal): Promise<void> => {
-        if (!await refreshSummary(discussionId, signal)) return;
-        await refreshMessages(discussionId, signal);
+    const readExactMessage = async (discussionId: string, messageId: string, signal?: AbortSignal): Promise<DiscussionOpenedMessageV1 | null> => {
+        const messages = await readMessagePage(discussionId, { messageId }, signal);
+        return messages?.some(row => row.id === messageId)
+            ? snapshot.threads[discussionId]?.messages.find(row => row.id === messageId && row.content !== null) ?? null : null;
     };
 
     const loadOlderMessages = async (discussionId: string, signal?: AbortSignal): Promise<void> => {
@@ -846,7 +1217,7 @@ export function createDiscussionRepository(options: Readonly<{
         });
     };
 
-    const recordMutation = (intent: MutationIntent, status: DiscussionMutationStatus, detail?: Readonly<{ artifactId?: string; errorCode?: string; recovery?: DiscussionMutationRecovery }>) => {
+    const recordMutation = (intent: MutationIntent, status: DiscussionMutationStatus, detail?: Pick<DiscussionRepositoryMutation, 'artifactId' | 'errorCode' | 'failureCause' | 'recovery'>) => {
         const localId = intent.kind === 'create' ? intent.creationLocalId : intent.localId;
         intents.set(localId, intent);
         updateMutation(localId, {
@@ -879,18 +1250,29 @@ export function createDiscussionRepository(options: Readonly<{
         markMutationObservedSuccess(intent.creationLocalId);
     };
 
-    const completePost = (intent: PostIntent, value: DiscussionPostResultV1) => {
+    const completePost = (intent: PostIntent, value: DiscussionPostResultV1) => batchPublications(() => {
         const retained = snapshot.threads[intent.discussionId] ?? emptyThread();
+        const summary = retained.summary;
+        const { id, localId, seq, authorAccountId, accountActor, requesterAccountActor, producerV1, content, createdAt } = value.message;
+        const contiguous = retained.newestHistorySeq !== undefined && seq === retained.newestHistorySeq + 1;
+        if (summary && value.messageSeq === seq && seq === summary.messageSeq + 1 && authorAccountId === options.scope.accountId && producerV1 === null) {
+            applySummary({ ...summary, messageSeq: seq, latestMessage: { id, localId, seq, authorAccountId, accountActor,
+                requesterAccountActor, producerV1, content, createdAt },
+                recentAuthorAccountIds: [authorAccountId, ...summary.recentAuthorAccountIds.filter(id => id !== authorAccountId)]
+                    .slice(0, DISCUSSION_RECENT_AUTHOR_AVATAR_STACK_V1),
+            });
+        }
         updateThread(intent.discussionId, {
-            ...retained,
+            ...(snapshot.threads[intent.discussionId] ?? retained),
             messages: mergeDiscussionMessages(retained.messages, [value.message]),
-            messageSeq: value.messageSeq,
-            status: value.message.content === null ? 'locked' : 'ready',
+            ...(contiguous ? { newestHistorySeq: seq } : {}),
+            messageSeq: Math.max(retained.messageSeq, value.messageSeq),
+            status: retained.incomplete || value.message.content === null ? 'locked' : 'ready',
             errorCode: null,
             incomplete: retained.incomplete || value.message.content === null,
         });
         markMutationObservedSuccess(intent.localId);
-    };
+    });
 
     const findCreatedDiscussionInList = async (
         intent: CreateIntent,
@@ -1006,7 +1388,7 @@ export function createDiscussionRepository(options: Readonly<{
 
         const retained = snapshot.mutations[localId];
         if (retained?.status === 'checking' || retained?.status === 'outcome_unknown') {
-            recordMutation(intent, 'outcome_unknown', { errorCode: 'outcome_unknown' });
+            recordMutation(intent, 'outcome_unknown', { errorCode: 'outcome_unknown', failureCause: retained.failureCause });
         }
         return false;
     };
@@ -1032,20 +1414,44 @@ export function createDiscussionRepository(options: Readonly<{
             return { kind: 'approval_request_created', artifactId: outcome.artifactId };
         }
         if (outcome.errorCode === 'outcome_unknown') {
-            recordMutation(intent, 'checking');
+            recordMutation(intent, 'checking', { failureCause: outcome.failureCause });
             void reconcileRecordedIntent(intent, signal);
             return { kind: 'checking' };
         }
         // This proposed resource/participant set can be refused without losing
         // Account-wide access. Home retirement belongs to the lifetime owner.
-        recordMutation(intent, 'failed', { errorCode: outcome.errorCode, recovery: recoveryForFailure(outcome.errorCode) });
+        recordMutation(intent, 'failed', { errorCode: outcome.errorCode, failureCause: outcome.failureCause, recovery: recoveryForFailure(outcome.errorCode) });
         return outcome;
     };
 
+    // A Home wake can arrive before the corresponding HTTP response.
+    const pendingPosts = new Map<string, Set<Promise<DiscussionPostOutcome>>>();
+    const readMutationKeyContext = (discussionId: string): DiscussionMutationKeyContext | undefined => {
+        const row = snapshot.threads[discussionId]?.summary;
+        if (row?.keyReadiness && (row.encryptionMode === 'plain' || row.dataEncryptionKey !== null)) return row;
+    };
+    const invalidateMutationKeyContext = (discussionId: string, context: DiscussionMutationKeyContext | undefined, code: string) => {
+        const thread = snapshot.threads[discussionId];
+        const summary = thread?.summary;
+        if (context && thread && summary && context.encryptionMode === summary.encryptionMode && context.dataEncryptionKey === summary.dataEncryptionKey
+            && (code === 'discussion_data_key_changed' || code === 'discussion_encryption_mode_mismatch')) {
+            updateThread(discussionId, { ...thread, summary: { ...summary, dataEncryptionKey: null, keyReadiness: false } });
+        }
+    };
     const executePost = async (intent: PostIntent, signal?: AbortSignal): Promise<DiscussionRepositoryMutationOutcome<DiscussionPostResultV1>> => {
         const operationEpoch = captureOperation(intent.discussionId);
         recordMutation(intent, 'sending');
-        const outcome = await client.post(intent, signal);
+        const context = readMutationKeyContext(intent.discussionId);
+        const pending = client.post(intent, signal, context);
+        const posts = pendingPosts.get(intent.discussionId) ?? new Set();
+        posts.add(pending);
+        pendingPosts.set(intent.discussionId, posts);
+        let outcome: DiscussionPostOutcome;
+        try { outcome = await pending; }
+        finally {
+            posts.delete(pending);
+            if (posts.size === 0) pendingPosts.delete(intent.discussionId);
+        }
         if (!isCurrentOperation(operationEpoch)) return { kind: 'failed', errorCode: 'discussion_read_denied' };
         if (outcome.kind === 'succeeded') {
             completePost(intent, outcome.value);
@@ -1056,12 +1462,17 @@ export function createDiscussionRepository(options: Readonly<{
             return { kind: 'approval_request_created', artifactId: outcome.artifactId };
         }
         if (outcome.errorCode === 'outcome_unknown') {
-            recordMutation(intent, 'checking');
+            recordMutation(intent, 'checking', { failureCause: outcome.failureCause });
             void reconcileRecordedIntent(intent, signal);
             return { kind: 'checking' };
         }
-        if (isExplicitAccessLoss(outcome.errorCode)) purgeDiscussion(intent.discussionId, outcome.errorCode);
-        else recordMutation(intent, 'failed', { errorCode: outcome.errorCode, recovery: recoveryForFailure(outcome.errorCode) });
+        // An invitation refusal denies the proposed participant, not the loaded
+        // thread. Retain the submitted draft and its definite failed attempt.
+        if (outcome.stage !== 'participant_invitation' && isExplicitAccessLoss(outcome.errorCode)) purgeDiscussion(intent.discussionId, outcome.errorCode);
+        else {
+            if (outcome.stage !== 'participant_invitation') invalidateMutationKeyContext(intent.discussionId, context, outcome.errorCode);
+            recordMutation(intent, 'failed', { errorCode: outcome.errorCode, failureCause: outcome.failureCause, recovery: recoveryForFailure(outcome.errorCode) });
+        }
         return outcome;
     };
 
@@ -1102,26 +1513,112 @@ export function createDiscussionRepository(options: Readonly<{
         return outcome;
     };
 
-    const refreshLoaded = async (discussionIds: readonly string[]): Promise<void> => {
-        const work: Promise<void>[] = [];
-        if (attentionMountReferences > 0) work.push(refreshAttentionAfterChange());
-        for (const anchor of [...(homeMountReferences > 0 ? [undefined] : []), ...[...mountedAnchors.values()].map(entry => entry.anchor)]) {
-            const reread = async (state: 'active' | 'archived') => {
+    const refreshLoaded = async (discussionIds: readonly string[], revisions: ReadonlyMap<string, number>, refresh?: Readonly<{
+        readStateOnlyIds?: ReadonlySet<string>;
+        docArtifactIds?: ReadonlySet<string>;
+        attentionAlreadyRefreshed?: boolean;
+        messageChanges?: ReadonlyMap<string, DiscussionMessageChanges>;
+    }>): Promise<void> => {
+        const { readStateOnlyIds, docArtifactIds, messageChanges } = refresh ?? {};
+        const work: Promise<unknown>[] = [];
+        const anchors = [...(homeMountReferences > 0 ? [undefined] : []), ...[...mountedAnchors.values()].map(entry => entry.anchor)];
+        if (attentionMountReferences > 0 && !refresh?.attentionAlreadyRefreshed && !docArtifactIds?.size) {
+            for (const id of discussionIds) {
+                if (!readStateOnlyIds?.has(id) && !messageChanges?.get(id)?.exactOnly) work.push(refreshAttentionDiscussion(id));
+            }
+        }
+        // Doc discovery is qualified by its source; attention membership still
+        // belongs to its own query when an Artifact changes.
+        if (docArtifactIds?.size) {
+            if (attentionMountReferences > 0 && !refresh?.attentionAlreadyRefreshed) work.push(refreshAttentionAfterChange());
+            for (const anchor of anchors) if (isDocListAnchor(anchor) && docArtifactIds.has(anchor.anchorDocArtifactId)) work.push((async () => {
                 const epoch = accessLossEpoch;
-                const pending = listInFlight.get(listReadKey(state, anchor));
+                const pending = listInFlight.get(listReadKey('active', anchor));
                 if (pending) await pending;
-                if (epoch === accessLossEpoch) await refreshList(state, undefined, anchor, { complete: typeof anchor === 'object' });
-            };
-            work.push(reread('active'));
-            if (pagesFor(anchor).archived.length > 0) work.push(reread('archived'));
+                if (epoch === accessLossEpoch) await refreshList('active', undefined, anchor, { complete: true });
+            })());
         }
         for (const discussionId of discussionIds) {
-            if (mountedThreads.has(discussionId)) work.push(refreshDiscussion(discussionId));
-            else if (snapshot.threads[discussionId] || mountedSummaries.has(discussionId)) {
-                // A changed retained resource still rechecks current access and
-                // withdraws revoked content. A list/title is not message demand.
-                work.push((async () => { await refreshSummary(discussionId); })());
+            const changed = messageChanges?.get(discussionId);
+            const summary = snapshot.threads[discussionId]?.summary;
+            const docSourceChanged = summary?.anchor?.kind === 'doc' && docArtifactIds?.has(summary.anchor.doc.ref.artifactId);
+            if (changed?.exactOnly && !docSourceChanged) {
+                if (mountedThreads.has(discussionId)) {
+                    const retained = snapshot.threads[discussionId]?.messages ?? [];
+                    for (const row of retained) {
+                        if (changed.seqs.has(row.seq)) work.push(readExactMessage(discussionId, row.id));
+                    }
+                }
+                continue;
             }
+            if (anchors.length === 0 && attentionMountReferences === 0 && !mountedThreads.has(discussionId)
+                && !mountedSummaries.has(discussionId) && !snapshot.threads[discussionId]) continue;
+            work.push((async () => {
+                const epoch = accessLossEpoch;
+                await Promise.all(anchors.flatMap(anchor => (['active', 'archived'] as const)
+                    .map(state => listInFlight.get(listReadKey(state, anchor)))));
+                if (epoch !== accessLossEpoch) return;
+                if (changed?.appendedSeq !== undefined && !docSourceChanged) {
+                    const seq = changed.appendedSeq;
+                    const covered = () => {
+                        const thread = snapshot.threads[discussionId];
+                        return thread?.summary && thread.summary.messageSeq >= seq && (thread.newestHistorySeq ?? 0) >= seq
+                            && thread.messages.some(message => message.seq === seq && message.authorAccountId === options.scope.accountId && message.producerV1 === null);
+                    };
+                    const pending = pendingPosts.get(discussionId);
+                    if (!covered() && pending) await Promise.allSettled(pending);
+                    if (epoch !== accessLossEpoch) return;
+                    if (covered()) {
+                        const thread = snapshot.threads[discussionId]!;
+                        const revision = revisions.get(discussionId);
+                        if (revision !== undefined && revision > (thread.changeRevision ?? 0)) {
+                            updateThread(discussionId, { ...thread, changeRevision: revision });
+                            notifySummaryObservers(discussionId);
+                        }
+                        return;
+                    }
+                }
+                const retained = anchors.map(anchor => ({ anchor, collection: getListSnapshot(anchor) }));
+                const retainedSummary = snapshot.threads[discussionId]?.summary;
+                const root = retainedSummary?.anchor?.kind === 'doc' ? retainedSummary.firstMessage : undefined;
+                if (!await refreshSummary(discussionId, undefined, revisions.get(discussionId))) return;
+                const row = snapshot.threads[discussionId]?.summary;
+                if (!row) return;
+                if (readStateOnlyIds?.has(discussionId) && !docArtifactIds?.size) {
+                    const operation = captureOperation(discussionId);
+                    if (attentionInFlight) await attentionInFlight;
+                    if (!isCurrentOperation(operation)) return;
+                    const current = snapshot.threads[discussionId]?.summary ?? row;
+                    const entry = snapshot.attention.discussions.find(entry => entry.discussion.id === discussionId);
+                    if (entry) {
+                        const occurrences = entry.occurrences.filter(occurrence => occurrence.type === 'decision'
+                            || current.lastReadSeq !== null && occurrence.message.seq > current.lastReadSeq);
+                        replaceAttentionDiscussion(discussionId, occurrences.length ? { discussion: current, occurrences } : null);
+                    }
+                    return;
+                }
+                // Detail admission alone cannot prove continued Doc-root access.
+                // The exact root read withdraws all retained content on refusal.
+                if (root) await readExactMessage(discussionId, root.id);
+                if (epoch !== accessLossEpoch || snapshot.threads[discussionId]?.summary === null) return;
+                const reads: Promise<unknown>[] = [];
+                if (mountedThreads.has(discussionId)) reads.push(refreshMessages(discussionId, undefined, root?.id, changed?.seqs));
+                for (const { anchor, collection } of retained) {
+                    const known = [...collection.lists.active.items, ...collection.lists.archived.items].find(item => item.id === discussionId);
+                    if (!matchesListAnchor(row, anchor)) continue;
+                    const state = row.archivedAt === null ? 'active' : 'archived';
+                    const list = collection.lists[state];
+                    // A summary can prove archived existence without opening a
+                    // disclosure the reader has not requested. Its list remains lazy.
+                    if (state === 'archived' && list.status === 'idle') continue;
+                    const edge = list.items.at(-1);
+                    const beyondLoadedEdge = known && known.latestMessage.createdAt !== row.latestMessage.createdAt
+                        && list.nextCursor !== null && edge && (row.latestMessage.createdAt < edge.latestMessage.createdAt
+                            || row.latestMessage.createdAt === edge.latestMessage.createdAt && row.id < edge.id);
+                    if (!known || beyondLoadedEdge) reads.push(refreshList(state, undefined, anchor, { complete: isDocListAnchor(anchor) }));
+                }
+                await Promise.all(reads);
+            })());
         }
         await Promise.all(work);
         await Promise.all([...intents.values()].map(async (intent) => {
@@ -1133,10 +1630,21 @@ export function createDiscussionRepository(options: Readonly<{
         }));
     };
 
+    const publishAttention = (incoming: DiscussionRepositoryAttentionSnapshot): void => {
+        const previous = snapshot.attention;
+        const byId = new Map(previous.discussions.map(entry => [entry.discussion.id, entry]));
+        const reconciled = incoming.discussions.map(entry => reconcileAttentionEntry(byId.get(entry.discussion.id), entry));
+        const discussions = reconciled.length === previous.discussions.length
+            && reconciled.every((entry, index) => entry === previous.discussions[index]) ? previous.discussions : reconciled;
+        if (discussions === previous.discussions && incoming.nextCursor === previous.nextCursor
+            && incoming.incomplete === previous.incomplete && incoming.status === previous.status && incoming.errorCode === previous.errorCode) return;
+        publish({ ...snapshot, attention: { ...incoming, discussions } });
+    };
+
     const readAttentionPages = async (append: boolean, signal?: AbortSignal): Promise<void> => {
         const operation = captureOperation();
         const previous = snapshot.attention;
-        publish({ ...snapshot, attention: { ...previous, status: 'loading', errorCode: null } });
+        if (previous.status !== 'ready') publishAttention({ ...previous, status: 'loading', errorCode: null });
         const pages = append ? [...attentionPages] : [];
         const pageCount = append ? 1 : Math.max(1, attentionPages.length);
         let cursor = append ? previous.nextCursor : null;
@@ -1144,7 +1652,7 @@ export function createDiscussionRepository(options: Readonly<{
             const outcome = await client.attention(cursor ? { cursor } : {}, signal);
             if (!isCurrentOperation(operation)) return;
             if (signal?.aborted || (outcome.kind === 'failed' && outcome.errorCode === 'canceled')) {
-                publish({ ...snapshot, attention: previous });
+                if (previous.status !== 'ready') publishAttention(previous);
                 return;
             }
             if (outcome.kind !== 'succeeded' || outcome.value.serverId !== options.scope.serverId) {
@@ -1164,16 +1672,19 @@ export function createDiscussionRepository(options: Readonly<{
         }
         const discussions = [...byDiscussion.values()];
         attentionPages = pages;
-        const stable = stableJsonEqual(snapshot.attention.discussions, discussions) ? snapshot.attention.discussions : discussions;
-        publish({ ...snapshot, attention: { discussions: stable, nextCursor: cursor,
-            incomplete: pages.some(page => page.incomplete), status: 'ready', errorCode: null } });
+        publishAttention({ discussions, nextCursor: cursor,
+            incomplete: pages.some(page => page.incomplete), status: 'ready', errorCode: null });
     };
-    const refreshAttention = (signal?: AbortSignal): Promise<void> => {
-        if (attentionInFlight) return attentionInFlight;
-        const pending = readAttentionPages(false, signal).finally(() => { if (attentionInFlight === pending) attentionInFlight = null; });
-        attentionInFlight = pending;
+    const startAttentionWindowRead = (append: boolean, signal?: AbortSignal): Promise<void> => {
+        const pending = readAttentionPages(append, signal).finally(() => {
+            if (attentionInFlight === pending) attentionInFlight = null;
+            if (attentionFrontierInFlight === pending) attentionFrontierInFlight = null;
+        });
+        attentionFrontierInFlight = attentionInFlight = pending;
         return pending;
     };
+    const refreshAttention = (signal?: AbortSignal): Promise<void> =>
+        attentionInFlight ?? startAttentionWindowRead(false, signal);
     // A change may commit after a pending HTTP read took its snapshot. Share
     // demanded reads, but reread after that snapshot before settling a change.
     const refreshAttentionAfterChange = async (signal?: AbortSignal): Promise<void> => {
@@ -1182,12 +1693,173 @@ export function createDiscussionRepository(options: Readonly<{
         if (isCurrentOperation(operation)) await refreshAttention(signal);
     };
 
-    return {
+    const replaceAttentionDiscussion = (discussionId: string,
+        replacement: DiscussionAttentionResultV1['discussions'][number] | null, incomplete = false): void => {
+        const previous = snapshot.attention;
+        const current = previous.discussions.find(entry => entry.discussion.id === discussionId);
+        if (replacement) replacement = reconcileAttentionEntry(current, replacement);
+        const nextIncomplete = previous.incomplete || incomplete;
+        if ((replacement === current || replacement === null && current === undefined)
+            && nextIncomplete === previous.incomplete && previous.status === 'ready' && previous.errorCode === null) return;
+        const discussions = snapshot.attention.discussions.filter(entry => entry.discussion.id !== discussionId);
+        if (replacement) {
+            const newest = replacement.occurrences[0]!.message;
+            const position = discussions.findIndex(entry => {
+                const other = entry.occurrences[0]!.message;
+                return newest.createdAt > other.createdAt || newest.createdAt === other.createdAt && newest.id > other.id;
+            });
+            discussions.splice(position < 0 ? discussions.length : position, 0, replacement);
+        }
+        // Keep page custody coherent for the next older-page demand too.
+        attentionPages = attentionPages.map(page => ({ ...page,
+            discussions: page.discussions.filter(entry => entry.discussion.id !== discussionId) }));
+        if (replacement && attentionPages[0]) attentionPages[0] = { ...attentionPages[0],
+            discussions: [replacement, ...attentionPages[0].discussions] };
+        publishAttention({ ...snapshot.attention, discussions,
+            incomplete: nextIncomplete, status: 'ready', errorCode: null });
+    };
+
+    // The global cursor describes the retained occurrence window, not a count
+    // of Discussions. Refresh one id inside that window without moving its edge.
+    const refreshAttentionDiscussion = (discussionId: string, signal?: AbortSignal): Promise<void> => {
+        const preceding = attentionInFlight;
+        const frontier = attentionFrontierInFlight;
+        const precedingExact = exactAttentionInFlight.get(discussionId);
+        const operation = captureOperation(discussionId);
+        const read = (async () => {
+            if (frontier || precedingExact) await Promise.all([frontier, precedingExact]);
+            if (!isCurrentOperation(operation) || signal?.aborted) return;
+            const afterCursor = snapshot.attention.nextCursor;
+            const entries: DiscussionAttentionResultV1['discussions'][number][] = [];
+            let cursor: string | null = null;
+            let incomplete = false;
+            do {
+                const outcome = await client.attention({ discussionId, ...(afterCursor ? { afterCursor } : {}), ...(cursor ? { cursor } : {}) }, signal);
+                if (!isCurrentOperation(operation) || signal?.aborted) return;
+                if (outcome.kind !== 'succeeded' || outcome.value.serverId !== options.scope.serverId
+                    || outcome.value.discussions.some(entry => entry.discussion.id !== discussionId)) {
+                    const code = outcome.kind === 'failed' ? outcome.errorCode : 'discussion_invalid_content';
+                    if (isExplicitAccessLoss(code)) {
+                        purgeDiscussion(discussionId, code);
+                        return;
+                    }
+                    return { kind: 'failed' as const, code };
+                }
+                entries.push(...outcome.value.discussions);
+                incomplete ||= outcome.value.incomplete;
+                cursor = outcome.value.nextCursor;
+            } while (cursor);
+            const occurrences = entries.flatMap(entry => entry.occurrences);
+            const first = entries[0];
+            const replacement = first && occurrences.length > 0 ? { ...first, occurrences } : null;
+            return { kind: 'succeeded' as const, replacement, incomplete };
+        })();
+        // Reads for different ids share the frontier. Settle in admission order
+        // so failure publication and the next older page keep their existing custody.
+        const pending = Promise.all([preceding, read]).then(([, result]) => {
+            if (!result || !isCurrentOperation(operation) || signal?.aborted) return;
+            if (result.kind === 'succeeded') replaceAttentionDiscussion(discussionId, result.replacement, result.incomplete);
+            else if (result.code !== 'canceled') publish({ ...snapshot, attention: {
+                ...snapshot.attention, status: statusForFailure(result.code), errorCode: result.code } });
+        }).finally(() => {
+            if (attentionInFlight === pending) attentionInFlight = null;
+            if (exactAttentionInFlight.get(discussionId) === pending) exactAttentionInFlight.delete(discussionId);
+        });
+        exactAttentionInFlight.set(discussionId, pending);
+        attentionInFlight = pending;
+        return pending;
+    };
+
+    const refreshMountedSnapshot = async (): Promise<void> => {
+        const epoch = accessLossEpoch;
+        const anchors = [...(homeMountReferences > 0 ? [undefined] : []), ...[...mountedAnchors.values()].map(entry => entry.anchor)];
+        await Promise.all([
+            ...anchors.flatMap(anchor => (['active', 'archived'] as const)
+                .filter(state => state === 'active' || getListSnapshot(anchor).lists[state].status !== 'idle')
+                .map(state => refreshList(state, undefined, anchor, { complete: isDocListAnchor(anchor) }))),
+            ...(attentionMountReferences > 0 ? [refreshAttentionAfterChange()] : []),
+        ]);
+        if (epoch !== accessLossEpoch) return;
+        await refreshLoaded([...new Set([...mountedThreads.keys(), ...mountedSummaries.keys()])], new Map(),
+            { attentionAlreadyRefreshed: true });
+    };
+
+    const repository = {
         scope: options.scope,
         getSnapshot: () => snapshot,
         getListSnapshot,
-        getDocListSnapshot: (artifactId: string) => getListSnapshot({ anchorDocArtifactId: artifactId }).lists.active,
+        getDocListSnapshot,
+        subscribeDoc(artifactId: string, listener: () => void): () => void {
+            let doc = observedDocs.get(artifactId);
+            if (!doc) {
+                doc = { members: new Set(getDocListSnapshot(artifactId).items.map(row => row.id)), listeners: new Set() };
+                observedDocs.set(artifactId, doc);
+            }
+            doc.listeners.add(listener);
+            return () => {
+                doc.listeners.delete(listener);
+                pendingDocNotifications.delete(listener);
+                if (!doc.listeners.size) observedDocs.delete(artifactId);
+            };
+        },
         subscribe(listener: () => void) { listeners.add(listener); return () => listeners.delete(listener); },
+        /** Share the settled window only while attention demand has stayed mounted. */
+        acquireAttention(): () => void {
+            const cold = attentionDemand === null;
+            const demand = attentionDemand ??= new AbortController();
+            const unmount = repository.mount({ attention: true });
+            if (cold || snapshot.attention.status !== 'ready' || snapshot.attention.incomplete || !attentionPages.length) {
+                fireAndForget((async () => {
+                    // A previous mount may still be settling its cancellation.
+                    if (demandRead?.signal.aborted && attentionInFlight) await attentionInFlight;
+                    if (demand.signal.aborted) return;
+                    if (attentionInFlight) return await attentionInFlight;
+                    demandRead = demand;
+                    try { await refreshAttention(demand.signal); }
+                    finally { if (demandRead === demand) demandRead = null; }
+                })(), { tag: 'Inbox.discussions.refresh' });
+            }
+            return () => {
+                unmount();
+                if (attentionDemand !== demand || attentionMountReferences !== 0) return;
+                attentionDemand = null;
+                demand.abort();
+            };
+        },
+        /** Plugin observations borrow canonical summary custody, never a second loader. */
+        async readSummaryObservation(discussionId: string, signal?: AbortSignal): Promise<DiscussionClientOutcome<Readonly<{ discussionId: string; revision: number }>>> {
+            const operation = captureOperation(discussionId);
+            if (signal?.aborted) return { kind: 'failed', errorCode: 'canceled' };
+            const pending = summaryInFlight.get(discussionId);
+            if (pending) await pending;
+            else {
+                const thread = snapshot.threads[discussionId];
+                // Mounted demand receives push freshness. A new unobserved read
+                // or an explicit retry after a transport refusal needs a fresh
+                // canonical read; concurrent consumers join its in-flight owner.
+                const observed = mountedThreads.has(discussionId) || mountedSummaries.has(discussionId);
+                if (!observed || !thread?.summary && !thread?.errorCode
+                    || thread?.errorCode && !isExplicitAccessLoss(thread.errorCode)) await refreshSummary(discussionId);
+            }
+            if (!isCurrentOperation(operation)) return { kind: 'failed', errorCode: snapshot.threads[discussionId]?.errorCode ?? 'discussion_read_denied' };
+            if (signal?.aborted) return { kind: 'failed', errorCode: 'canceled' };
+            const thread = snapshot.threads[discussionId];
+            return thread?.summary && !thread.errorCode
+                ? { kind: 'succeeded', value: { discussionId, revision: thread.changeRevision ?? 0 } }
+                : { kind: 'failed', errorCode: thread?.errorCode ?? 'discussion_not_found' };
+        },
+        subscribeSummaryObservation(discussionId: string, listener: () => void) {
+            const observers = summaryObservers.get(discussionId) ?? new Set<() => void>();
+            summaryObservers.set(discussionId, observers);
+            observers.add(listener);
+            return () => { observers.delete(listener); if (!observers.size) summaryObservers.delete(discussionId); };
+        },
+        subscribeSettingsChanges(discussionId: string, listener: () => void) {
+            const observers = settingsObservers.get(discussionId) ?? new Set<() => void>();
+            settingsObservers.set(discussionId, observers);
+            observers.add(listener);
+            return () => { observers.delete(listener); if (!observers.size) settingsObservers.delete(discussionId); };
+        },
         /** Dependent private reads share the resource's existing currentness and access-loss owner. */
         captureReadOperation(discussionId: string) {
             const operation = captureOperation(discussionId);
@@ -1211,13 +1883,12 @@ export function createDiscussionRepository(options: Readonly<{
         async loadMoreAttention(signal?: AbortSignal) {
             while (attentionInFlight) await attentionInFlight;
             if (!snapshot.attention.nextCursor) return;
-            const pending = readAttentionPages(true, signal).finally(() => { if (attentionInFlight === pending) attentionInFlight = null; });
-            attentionInFlight = pending;
-            return pending;
+            return startAttentionWindowRead(true, signal);
         },
         loadMoreList,
         loadCompleteList,
         refreshSummary,
+        refreshSummaries,
         refreshAnchoredList(anchorSessionId: string, state: 'active' | 'archived', signal?: AbortSignal) { return refreshList(state, signal, anchorSessionId); },
         loadMoreAnchoredList(anchorSessionId: string, state: 'active' | 'archived', signal?: AbortSignal) { return loadMoreList(state, signal, anchorSessionId); },
         refreshDiscussion,
@@ -1226,27 +1897,37 @@ export function createDiscussionRepository(options: Readonly<{
             if (ref.discussion.serverId !== options.address.serverId) return null;
             const discussionId = ref.discussion.discussionId;
             if (!await refreshSummary(discussionId, signal)) return null;
-            const operationEpoch = captureOperation(discussionId);
-            const outcome = await client.read(discussionId, { messageId: ref.messageId }, signal);
-            if (!isCurrentOperation(operationEpoch)) return null;
-            const current = snapshot.threads[discussionId] ?? emptyThread();
-            if (outcome.kind !== 'succeeded') {
-                const code = outcome.kind === 'failed' ? outcome.errorCode : outcome.kind;
-                if (isExplicitAccessLoss(code)) purgeDiscussion(discussionId, code);
-                else updateThread(discussionId, { ...current, status: statusForFailure(code), errorCode: code });
-                return null;
-            }
-            const messages = mergeDiscussionMessages(current.messages, outcome.value.messages);
-            const incomplete = messages.some(row => row.content === null);
-            updateThread(discussionId, { ...current, messages, messageSeq: Math.max(current.messageSeq, outcome.value.messageSeq),
-                status: incomplete ? 'locked' : 'ready', errorCode: null, incomplete });
-            return outcome.value.messages.some(row => row.id === ref.messageId)
-                ? messages.find(row => row.id === ref.messageId && row.content !== null) ?? null : null;
+            return readExactMessage(discussionId, ref.messageId, signal);
         },
-        refreshMessages,
+        /** Apply an admitted removal to a message already held by this Account's projection. */
+        recordAttachmentRemoval(discussionId: string, messageId: string, removal: DiscussionAttachmentRemovedV1): void {
+            const thread = snapshot.threads[discussionId];
+            const message = thread?.messages.find(row => row.id === messageId);
+            if (!thread || !message) return;
+            const messages = mergeDiscussionMessages(thread.messages, [{ ...message, removedAttachments: [removal] }]);
+            updateThread(discussionId, { ...thread, messages });
+        },
+        refreshMessages: (discussionId: string, signal?: AbortSignal, refreshedRootId?: string, changedMessageSeqs?: ReadonlySet<number>) =>
+            refreshMessages(discussionId, signal, refreshedRootId, changedMessageSeqs).then(() => undefined),
         loadOlderMessages,
         create(input: Omit<CreateIntent, 'kind'>, signal?: AbortSignal) { return executeCreate({ kind: 'create', ...input }, signal); },
         post(input: Omit<PostIntent, 'kind'>, signal?: AbortSignal) { return executePost({ kind: 'post', ...input }, signal); },
+        canRetryDelivery,
+        /** Replay the author's committed Post Action; never allocate a second ask or disturb the draft. */
+        async retryDelivery(discussionId: string, messageId: string, signal?: AbortSignal): Promise<DiscussionPostOutcome> {
+            const message = snapshot.threads[discussionId]?.messages.find(message => message.id === messageId);
+            if (!canRetryDelivery(message)) return { kind: 'failed', errorCode: 'discussion_read_denied' };
+            const operation = captureOperation(discussionId);
+            const outcome = await client.post({ discussionId, localId: message.localId, content: message.content,
+                mentionedAccountIds: message.mentionedAccountIds, replyTarget: message.replyTarget }, signal);
+            if (!isCurrentOperation(operation)) return { kind: 'failed', errorCode: 'discussion_read_denied' };
+            if (outcome.kind === 'succeeded') {
+                const retained = snapshot.threads[discussionId] ?? emptyThread();
+                updateThread(discussionId, { ...retained, messages: mergeDiscussionMessages(retained.messages, [outcome.value.message]),
+                    messageSeq: Math.max(retained.messageSeq, outcome.value.messageSeq) });
+            }
+            return outcome;
+        },
         retry,
         adoptPendingIntent,
         acknowledgeObservedSuccess(localId: string) {
@@ -1268,7 +1949,10 @@ export function createDiscussionRepository(options: Readonly<{
         },
         async rename(discussionId: string, title: string, signal?: AbortSignal) {
             const operationEpoch = captureOperation(discussionId);
-            return applyLifecycleOutcome(discussionId, await client.rename(discussionId, title, signal), operationEpoch);
+            const context = readMutationKeyContext(discussionId);
+            const outcome = await client.rename(discussionId, title, signal, context);
+            if (outcome.kind === 'failed' && isCurrentOperation(operationEpoch)) invalidateMutationKeyContext(discussionId, context, outcome.errorCode);
+            return applyLifecycleOutcome(discussionId, outcome, operationEpoch);
         },
         async archive(discussionId: string, signal?: AbortSignal) {
             const operationEpoch = captureOperation(discussionId);
@@ -1297,8 +1981,16 @@ export function createDiscussionRepository(options: Readonly<{
                 return { kind: 'stopped', errorCode: 'discussion_read_denied' };
             }
             if (outcome.kind === 'succeeded') {
-                if (attentionMountReferences > 0) await refreshAttentionAfterChange(signal);
-                return { kind: 'succeeded', lastReadSeq: outcome.value.cursor.lastReadSeq };
+                const confirmedCursor = outcome.value.cursor.lastReadSeq;
+                const attention = snapshot.attention;
+                const retained = attentionMountReferences > 0 && outcome.value.cursor.didChange === false
+                    && attention.status === 'ready' && !attention.incomplete && !attentionFrontierInFlight
+                    && !exactAttentionInFlight.has(discussionId)
+                    ? attention.discussions.find(entry => entry.discussion.id === discussionId) : undefined;
+                const alreadyCurrent = retained?.discussion.lastReadSeq === confirmedCursor
+                    && retained.occurrences.every(occurrence => occurrence.type === 'decision' || occurrence.message.seq > confirmedCursor);
+                if (attentionMountReferences > 0 && !alreadyCurrent) await refreshAttentionDiscussion(discussionId, signal);
+                return { kind: 'succeeded', lastReadSeq: confirmedCursor };
             }
             if (outcome.kind === 'approval_request_created') {
                 return { kind: 'stopped', errorCode: 'approval_request_created' };
@@ -1308,9 +2000,10 @@ export function createDiscussionRepository(options: Readonly<{
                 ? { kind: 'stopped', errorCode: outcome.errorCode }
                 : { kind: 'retryable', errorCode: outcome.errorCode };
         },
-        mount(input?: Readonly<{ anchorSessionId?: string; anchorDocArtifactId?: string; discussionId?: string; projection?: 'summary'; attention?: boolean }>) {
+        mount(input?: Readonly<{ anchorSessionId?: string; anchorDocArtifactId?: string; commentsOnItems?: true; discussionId?: string; projection?: 'summary'; attention?: boolean }>) {
             mountReferences += 1;
-            const anchor: ListAnchor | undefined = input?.anchorDocArtifactId === undefined ? input?.anchorSessionId : { anchorDocArtifactId: input.anchorDocArtifactId };
+            const anchor: ListAnchor | undefined = input?.anchorDocArtifactId !== undefined ? { anchorDocArtifactId: input.anchorDocArtifactId }
+                : input?.commentsOnItems ? ITEM_COMMENTS_DISCUSSION_LIST_SCOPE : input?.anchorSessionId;
             const threadId = input?.discussionId;
             const threadMounts = input?.projection === 'summary' ? mountedSummaries : mountedThreads;
             if (input?.attention) attentionMountReferences += 1;
@@ -1319,12 +2012,29 @@ export function createDiscussionRepository(options: Readonly<{
             else { const key = listAnchorKey(anchor); mountedAnchors.set(key, { anchor, count: (mountedAnchors.get(key)?.count ?? 0) + 1 }); }
             if (!mountedWatch) {
                 mountedWatch = watchMountedDiscussions({ scope: options.scope, address: options.address,
-                    includeDocSourceChanges: () => attentionMountReferences > 0 || [...mountedAnchors.values()].some(entry => typeof entry.anchor === 'object'),
-                    onInvalidated: discussionIds => { void refreshLoaded(discussionIds); } });
+                    includeDocSourceChanges: artifactId => artifactId === undefined
+                        ? attentionMountReferences > 0 || [...mountedAnchors.values()].some(entry => isDocListAnchor(entry.anchor))
+                        : mountedAnchors.has(listAnchorKey({ anchorDocArtifactId: artifactId })),
+                    onSnapshotInvalidated: () => { void refreshMountedSnapshot(); },
+                    readNotCurrent: () => {
+                        const failed = (status: DiscussionRepositoryStatus | undefined) => status === 'offline' || status === 'error';
+                        if (attentionMountReferences > 0 && failed(snapshot.attention.status)) return true;
+                        const anchors = [...(homeMountReferences > 0 ? [undefined] : []), ...[...mountedAnchors.values()].map(entry => entry.anchor)];
+                        if (anchors.some(anchor => failed(getListSnapshot(anchor).lists.active.status)
+                            || failed(getListSnapshot(anchor).lists.archived.status))) return true;
+                        return [...mountedThreads.keys(), ...mountedSummaries.keys()].some(id => failed(snapshot.threads[id]?.status));
+                    },
+                    onSettingsInvalidated: discussionId => {
+                        for (const listener of settingsObservers.get(discussionId) ?? []) listener();
+                    },
+                    onInvalidated: (discussionIds, revisions, readStateOnlyIds, docArtifactIds, messageChanges) => {
+                        void refreshLoaded(discussionIds, revisions, { readStateOnlyIds, docArtifactIds, messageChanges });
+                    } });
             }
+            const watch = mountedWatch;
             let released = false;
             return () => {
-                if (released) return;
+                if (released || mountedWatch !== watch) return;
                 released = true;
                 mountReferences -= 1;
                 if (input?.attention) attentionMountReferences -= 1;
@@ -1354,9 +2064,15 @@ export function createDiscussionRepository(options: Readonly<{
             mountReferences = 0;
             homeMountReferences = 0;
             attentionMountReferences = 0;
+            attentionDemand?.abort();
+            attentionDemand = null;
+            demandRead = null;
             attentionPages = [];
             attentionInFlight = null;
+            attentionFrontierInFlight = null;
+            exactAttentionInFlight.clear();
             listInFlight.clear();
+            summaryInFlight.clear();
             mountedAnchors.clear();
             mountedThreads.clear();
             mountedSummaries.clear();
@@ -1366,9 +2082,11 @@ export function createDiscussionRepository(options: Readonly<{
             resourceEpochs.clear();
             intents.clear();
             publish({ address: options.address, lists: { active: EMPTY_LIST, archived: EMPTY_LIST }, archivedExistence: 'unknown',
-                attention: EMPTY_ATTENTION, anchors: {}, threads: {}, mutations: {} });
+                attention: EMPTY_ATTENTION, anchors: {}, threads: {}, mutations: {} }, { resetDocs: true });
+            for (const id of summaryObservers.keys()) notifySummaryObservers(id);
         },
     };
+    return repository;
 }
 
 export type DiscussionRepository = ReturnType<typeof createDiscussionRepository>;

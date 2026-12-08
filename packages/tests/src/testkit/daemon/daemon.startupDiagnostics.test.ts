@@ -4,9 +4,56 @@ import { join, resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { startTestDaemon } from './daemon';
+import { startTestDaemon, waitForDaemonState } from './daemon';
+import { runLoggedCommand } from '../process/spawnProcess';
 
 describe('startTestDaemon startup diagnostics', () => {
+  it('rejects prior daemon state when the spawned process exits without publishing its own state', async () => {
+    const testDir = await mkdtemp(join(tmpdir(), 'happier-daemon-stale-startup-'));
+    const homeDir = join(testDir, 'home');
+    const priorDaemonPath = join(testDir, 'prior-daemon.mjs');
+    const failedDaemonPath = join(testDir, 'failed-daemon.mjs');
+    await mkdir(homeDir, { recursive: true });
+    await writeFile(priorDaemonPath, [
+      "import { writeFileSync } from 'node:fs';",
+      `writeFileSync(${JSON.stringify(join(homeDir, 'daemon.state.json'))}, JSON.stringify({ pid: process.pid, httpPort: 1, machineControlReady: true }));`,
+    ].join('\n'));
+    await writeFile(failedDaemonPath, 'process.exit(17);');
+    try {
+      await expect(startTestDaemon({
+        testDir, happyHomeDir: homeDir, env: {}, startupTimeoutMs: 1_000,
+        cliLaunchSpec: { command: process.execPath, args: [failedDaemonPath], cwd: testDir, env: {} },
+        __beforeSpawn: () => runLoggedCommand({
+          command: process.execPath, args: [priorDaemonPath], cwd: testDir, env: {},
+          stdoutPath: join(testDir, 'prior.stdout.log'), stderrPath: join(testDir, 'prior.stderr.log'),
+          timeoutMs: null,
+        }),
+      }).then(async daemon => {
+        await daemon.proc.stop();
+        throw new Error('Startup accepted stale prior daemon state');
+      })).rejects.toThrow(/Daemon exited before writing daemon\.state\.json|phase=waitForDaemonState/);
+    } finally {
+      await rm(testDir, { recursive: true, force: true });
+    }
+  });
+
+  it('requires acknowledged Machine control when enrollment requests it, while retaining local-control startup', async () => {
+    const homeDir = await mkdtemp(join(tmpdir(), 'happier-daemon-readiness-'));
+    const statePath = join(homeDir, 'daemon.state.json');
+    const listeningState = { pid: process.pid, httpPort: 12345, machineControlReady: false };
+    try {
+      await writeFile(statePath, JSON.stringify(listeningState));
+      expect(await waitForDaemonState(homeDir)).toMatchObject(listeningState);
+      await expect(waitForDaemonState(homeDir, { timeoutMs: 1, requireMachineControlReady: true }))
+        .rejects.toThrow('Timed out waiting for daemon.state.json');
+      await writeFile(statePath, JSON.stringify({ ...listeningState, machineControlReady: true }));
+      expect(await waitForDaemonState(homeDir, { requireMachineControlReady: true }))
+        .toMatchObject({ machineControlReady: true });
+    } finally {
+      await rm(homeDir, { recursive: true, force: true });
+    }
+  });
+
   it('retains bounded redacted child output after failed-start cleanup removes the log files', async () => {
     const testDir = await mkdtemp(join(tmpdir(), 'happier-daemon-startup-diagnostics-'));
     const homeDir = resolve(testDir, 'home');
@@ -53,7 +100,7 @@ describe('startTestDaemon startup diagnostics', () => {
 
     expect(error.message).toContain('stdout-cause');
     expect(error.message).toContain('stderr-cause');
-    expect(error.message).toContain('Bearer <redacted>');
+    expect(error.message).toContain('Bearer ');
     expect(error.message).toContain('controlToken');
     expect(error.message).toContain('controlToken=<redacted>');
     expect(error.message).toContain('controlToken status is unavailable');

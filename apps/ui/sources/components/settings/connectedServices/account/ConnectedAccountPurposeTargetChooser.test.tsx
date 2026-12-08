@@ -1,11 +1,14 @@
 import * as React from 'react';
+import * as purposeChoices from '@/sync/domains/connectedServices/connectedAccountPurposeTargetChoices';
+import * as metadataEngine from '@/sync/engine/settings/connectedMetadataCatalogEngine';
+import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Item } from '@/components/ui/lists/Item';
 import { act } from 'react-test-renderer';
 import { View } from 'react-native';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen as renderBaseScreen } from '@/dev/testkit';
-import { AccountProfileSchema } from '@happier-dev/protocol';
+import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { storage } from '@/sync/domains/state/storageStore';
 import { profileDefaults } from '@/sync/domains/profiles/profile';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
@@ -23,11 +26,7 @@ const featureRuntimeState = vi.hoisted(() => ({
 const connectedAccountState = vi.hoisted(() => ({
   additionalAccounts: [] as Array<Record<string, unknown>>,
   profileId: 'account-a' as string,
-}));
-const modalSpies = vi.hoisted(() => ({
-  show: vi.fn((_config: unknown) => 'purpose-target-modal'),
-  hide: vi.fn(),
-  update: vi.fn((_id: string, _props: Record<string, unknown>) => undefined),
+  serverId: 'server-a',
 }));
 const localizationSpies = vi.hoisted(() => ({ resolve: vi.fn((_pluginId: string, value: string | { key: string; fallback: string }) => (
   typeof value === 'string' ? value : `localized:${value.key}`
@@ -49,14 +48,6 @@ vi.mock('expo-router', async () => {
   return createExpoRouterMock({ pathname: () => routeState.pathname }).module;
 });
 
-vi.mock('@/modal', () => ({
-  Modal: {
-    show: modalSpies.show,
-    hide: modalSpies.hide,
-    update: modalSpies.update,
-  },
-}));
-
 vi.mock('@expo/vector-icons', () => ({
   Ionicons: (props: Record<string, unknown>) => React.createElement('Ionicons', props),
 }));
@@ -64,7 +55,7 @@ vi.mock('@expo/vector-icons', () => ({
 
 function seedAccountProfile() {
   storage.setState({
-    profileScope: { serverId: 'server-a', accountId: 'account-a' },
+    profileScope: { serverId: connectedAccountState.serverId, accountId: 'account-a' },
     profile: AccountProfileSchema.parse({
       ...profileDefaults,
       id: connectedAccountState.profileId,
@@ -94,13 +85,29 @@ async function renderScreen(element: React.ReactElement) {
   seedAccountProfile();
   return renderBaseScreen(element);
 }
-vi.mock('@/components/appShell/plugins/AppShellPluginUiProjection', () => ({
-  useProjectedConnectedServicesRegistry: () => ({
-    scopeKey: 'server-a', status: descriptorSource.status, errorReason: null, entries: connectedServiceRegistryState.entries,
-  }),
-  useProjectedPluginLocalizedTextResolver: () => localizationSpies.resolve,
-  useAppShellPluginUiProjection: () => ({ reloadConnectedAccountProjection: descriptorReload }),
-}));
+vi.mock('@/components/appShell/plugins/AppShellPluginUiProjection', async () => {
+  const { ConnectedAccountUiProjectionEntryV1Schema } = await import('@happier-dev/protocol/connect/connectedAccountUiProjectionV1');
+  const descriptor = ConnectedAccountUiProjectionEntryV1Schema.parse({
+    id: 'gateway', serviceId: 'gateway', pluginId: 'acme.managed.provider',
+    provenance: 'external', sourceKind: 'test', title: 'Acme Gateway account',
+    authentication: { defaultModeId: 'oauth', modes: [{
+      id: 'oauth', kind: 'oauthAuthorizationCode', callbackUrl: 'http://127.0.0.1:4000/auth/callback',
+      pkce: 'required', outcomeReconciliation: 'none',
+    }] },
+    capabilities: [], availability: { state: 'available', reason: 'ready' }, diagnostics: [],
+  });
+  return {
+    useProjectedConnectedServicesRegistry: () => ({
+      scopeKey: 'server-a', status: descriptorSource.status, errorReason: null,
+      entries: connectedServiceRegistryState.entries.map(entry => ({ ...entry,
+        ...(descriptorSource.readable ? { projectedDescriptor: descriptor } : {}),
+      })),
+    }),
+    useProjectedPluginLocalizedTextResolver: () => localizationSpies.resolve,
+    useAppShellPluginUiProjection: <T,>(select: (value: { reloadConnectedAccountProjection: () => void }) => T) =>
+      select({ reloadConnectedAccountProjection: descriptorReload }),
+  };
+});
 vi.mock('@/sync/domains/features/featureDecisionRuntime', () => ({
   useServerFeaturesRuntimeSnapshot: () => ({
     status: featureRuntimeState.status,
@@ -109,63 +116,57 @@ vi.mock('@/sync/domains/features/featureDecisionRuntime', () => ({
     } } },
   }),
 }));
-vi.mock('@/sync/domains/connectedServices/connectedServiceRegistry', () => ({
-  getConnectedAccountAuthentication: () => (descriptorSource.readable ? {
-    defaultModeId: 'oauth',
-    modes: [{
-      id: 'oauth',
-      kind: 'oauthAuthorizationCode',
-      callbackUrl: 'http://127.0.0.1:4000/auth/callback',
-      pkce: 'required',
-      outcomeReconciliation: 'none',
-    }],
-  } : null),
-  getQualifiedConnectedServiceRegistryEntry: () => null,
-  getGeneratedLegacyConnectedServiceRegistryFallback: () => null,
-  getLegacyConnectedServiceRegistryEntry: () => ({
-    serviceId: 'acme-gateway-account',
-    connectCommand: 'happier connect acme-gateway-account',
-    supportsOauth: true,
-  }),
-}));
 
-afterEach(() => {
+afterEach(async () => {
   storage.setState(initialStorageState, true);
   featureRuntimeState.status = 'ready';
   featureRuntimeState.qualifiedAccounts = true;
   routeState.pathname = '/settings/providers/cpx-moving';
   connectedAccountState.additionalAccounts = [];
   connectedAccountState.profileId = 'account-a';
-  modalSpies.show.mockClear();
-  modalSpies.hide.mockClear();
-  modalSpies.update.mockClear();
+  connectedAccountState.serverId = 'server-a';
   localizationSpies.resolve.mockClear();
   descriptorReload.mockReset();
   descriptorSource.readable = true;
   descriptorSource.status = 'ready';
 });
 
-type CapturedPurposeTargetModalConfig = Readonly<{
-  props: Readonly<{
-    rootStep: Readonly<{
-      sections: readonly [Readonly<{
-        virtualization?: string;
-        options: ReadonlyArray<Readonly<{
-          id: string;
-          label: string;
-          subtitle?: string;
-          accessibilityLabel?: string;
-          disabled?: boolean;
-        }>>;
-      }>];
-    }>;
-  }>;
-}>;
+type Screen = Awaited<ReturnType<typeof renderBaseScreen>>;
 
-function latestPurposeTargetModalConfig(): CapturedPurposeTargetModalConfig {
-  const config = modalSpies.show.mock.calls.at(-1)?.[0];
-  if (!config) throw new Error('Expected the purpose-target modal to be shown');
-  return config as CapturedPurposeTargetModalConfig;
+function openMenuNode(screen: Screen) {
+  const menu = screen.findAllByType(DropdownMenu).find(node => node.props.open === true);
+  if (!menu) throw new Error('Expected the purpose-target menu to be open');
+  return menu;
+}
+
+function hasOpenMenu(screen: Screen) {
+  return screen.findAllByType(DropdownMenu).some(node => node.props.open === true);
+}
+
+/** The open menu's choices and Refresh, read through the shared DropdownMenu's own item and select contract. */
+function purposeMenu(screen: Screen) {
+  const items: ReadonlyArray<DropdownMenuItem> = openMenuNode(screen).props.items;
+  const options = items.filter(item => item.category === 'targets').map(item => ({
+    id: item.id, label: item.title, subtitle: item.subtitle, accessibilityLabel: item.accessibilityLabel,
+    disabled: item.disabled === true, checked: item.checked === true,
+  }));
+  const reload = items.find(item => item.testID?.endsWith(':reload'));
+  return {
+    options,
+    select: async (id: string) => { await act(async () => { openMenuNode(screen).props.onSelect(id); }); },
+    refresh: reload ? {
+      status: reload.subtitle,
+      refreshing: reload.loading === true,
+      onRefresh: () => { openMenuNode(screen).props.onSelect(reload.id); },
+    } : null,
+  };
+}
+
+/** DropdownMenu opens on the next frame after its trigger's press (its own scheduling). */
+const nextFrame = () => new Promise<void>((resolve) => { setTimeout(resolve, 0); });
+
+async function closePurposeMenu(screen: Screen) {
+  await act(async () => { openMenuNode(screen).props.onOpenChange(false); });
 }
 
 function findItemByTestId(screen: Awaited<ReturnType<typeof renderScreen>>, testID: string) {
@@ -173,6 +174,87 @@ function findItemByTestId(screen: Awaited<ReturnType<typeof renderScreen>>, test
 }
 
 describe('ConnectedAccountPurposeTargetChooser', () => {
+  it('keeps eight closed slots free of option builds and label demand across a 200-account update', async () => {
+    const choices = vi.spyOn(purposeChoices, 'buildConnectedAccountPurposeTargetChoices');
+    const observe = metadataEngine.observeConnectedMetadataCatalog;
+    const released = vi.fn();
+    // Observe the real demand lifecycle; both acquisition and release still run their owner.
+    const demand = vi.spyOn(metadataEngine, 'observeConnectedMetadataCatalog').mockImplementation(scope => {
+      const release = observe(scope);
+      return () => { released(); release(); };
+    });
+    const { ConnectedAccountPurposeTargetChooser } = await import('./ConnectedAccountPurposeTargetChooser');
+    const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+    const runtime = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+    const previousApplied = runtime.getAppliedActiveServerSnapshot();
+    const previousAvailable = runtime.isAppliedActiveServerRuntimeAvailable();
+    const activeServer = getActiveServerSnapshot();
+    connectedAccountState.serverId = activeServer.serverId;
+    runtime.publishAppliedActiveServerSnapshot(activeServer);
+    connectedAccountState.additionalAccounts = Array.from({ length: 199 }, (_, index) => ({
+      ref: { service: { pluginId: 'acme.managed.provider', localId: 'gateway' }, accountId: `account-${index}` },
+      status: 'connected', authenticationModeId: 'oauth', revisionSemantics: 'revisioned',
+      credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa', configurationReady: true,
+      configurationRevision: null, displayName: `Other ${index}`, scopes: [],
+    }));
+    const commits = vi.fn();
+    const screen = await renderScreen(<View>{Array.from({ length: 8 }, (_, index) => (
+      <React.Profiler key={index} id={`slot-${index}`} onRender={commits}>
+        <ConnectedAccountPurposeTargetChooser testID={`slot-${index}`} localizedTextPluginId="acme.provider.author"
+          declaration={{ purpose: `slot-${index}`, service: { pluginId: 'acme.managed.provider', localId: 'gateway' } }}
+          value={{ kind: 'account', account: {
+            service: { pluginId: 'acme.managed.provider', localId: 'gateway' },
+            accountId: '35f1d8ec-633c-4bda-9e0d-7055ac95b8af',
+          } }} onChange={() => undefined} />
+      </React.Profiler>
+    ))}</View>);
+    let unmounted = false;
+    try {
+      expect(choices).toHaveBeenCalledTimes(0);
+      expect(demand).toHaveBeenCalledTimes(0);
+      commits.mockClear();
+      await act(async () => {
+        const profile = storage.getState().profile;
+        storage.setState({ profile: { ...profile, connectedAccountsV4: (profile.connectedAccountsV4 ?? []).map((account, index) =>
+          index === 199 ? { ...account, displayName: 'Changed unrelated account' } : account) } });
+      });
+      expect(commits).toHaveBeenCalledTimes(0);
+      expect(choices).toHaveBeenCalledTimes(0);
+      expect(demand).toHaveBeenCalledTimes(0);
+      await act(async () => { findItemByTestId(screen, 'slot-0')?.props.onPress(); await nextFrame(); });
+      expect(choices).toHaveBeenCalledTimes(1);
+      expect(demand).toHaveBeenCalledTimes(1);
+      expect(purposeMenu(screen).options).toHaveLength(201);
+      await act(async () => {
+        const profile = storage.getState().profile;
+        storage.setState({ profile: { ...profile, connectedAccountsV4: (profile.connectedAccountsV4 ?? []).map((account, index) =>
+          index === 0 ? { ...account, displayName: 'Current personal account' } : account) } });
+      });
+      expect(purposeMenu(screen).options.some(option => option.label === 'Current personal account')).toBe(true);
+      expect(findItemByTestId(screen, 'slot-0')?.props.detail).toBe('Current personal account');
+      await closePurposeMenu(screen);
+      expect(hasOpenMenu(screen)).toBe(false);
+      expect(released).toHaveBeenCalledTimes(1);
+      choices.mockClear();
+      await act(async () => {
+        const profile = storage.getState().profile;
+        storage.setState({ profile: { ...profile, connectedAccountsV4: [...(profile.connectedAccountsV4 ?? [])] } });
+      });
+      expect(choices).toHaveBeenCalledTimes(0);
+      expect(demand).toHaveBeenCalledTimes(1);
+      await act(async () => { findItemByTestId(screen, 'slot-0')?.props.onPress(); await nextFrame(); });
+      expect(demand).toHaveBeenCalledTimes(2);
+      expect(purposeMenu(screen).options.some(option => option.label === 'Current personal account')).toBe(true);
+      await screen.unmount();
+      unmounted = true;
+      expect(released).toHaveBeenCalledTimes(2);
+    } finally {
+      if (!unmounted) await screen.unmount();
+      choices.mockRestore(); demand.mockRestore();
+      runtime.publishAppliedActiveServerSnapshot(previousApplied, previousAvailable);
+    }
+  });
+
   it('keeps an Account-scoped purpose target inert when its enclosing Administration target is foreign', async () => {
     const { ConnectedAccountPurposeTargetChooser } = await import('./ConnectedAccountPurposeTargetChooser');
     const onChange = vi.fn();
@@ -198,11 +280,11 @@ describe('ConnectedAccountPurposeTargetChooser', () => {
       subtitle: 'Switch server Accounts to continue',
       onPress: undefined,
     });
-    expect(modalSpies.show).not.toHaveBeenCalled();
+    expect(hasOpenMenu(screen)).toBe(false);
     expect(onChange).not.toHaveBeenCalled();
   });
 
-  it('closes its portal-backed menu when a retained settings screen changes route', async () => {
+  it('names its purpose and choices in words, never by routing identity', async () => {
     const { ConnectedAccountPurposeTargetChooser } = await import('./ConnectedAccountPurposeTargetChooser');
     const props = {
       testID: 'provider-connection-managed-purpose-chooser:openai-upstream',
@@ -224,6 +306,9 @@ describe('ConnectedAccountPurposeTargetChooser', () => {
     expect(trigger?.props).toEqual(expect.objectContaining({
       title: 'localized:managed.openaiPurpose',
       accessibilityLabel: 'localized:managed.openaiPurpose · Choose an account or group',
+      // One message per state: the value says what to do, the row does not repeat it (DESIGN-ACCEPT-OWNED-1202 §3 Vercel a).
+      detail: 'Choose an account or group',
+      subtitle: undefined,
     }));
     expect(localizationSpies.resolve).toHaveBeenCalledWith('acme.provider.author', props.declaration.title);
     expect(trigger?.props.title).not.toContain('openai-upstream');
@@ -232,8 +317,9 @@ describe('ConnectedAccountPurposeTargetChooser', () => {
     expect(trigger?.props.title).not.toContain('gateway');
     await act(async () => {
       trigger?.props.onPress();
+      await nextFrame();
     });
-    const options = latestPurposeTargetModalConfig().props.rootStep.sections[0].options;
+    const options = purposeMenu(screen).options;
     expect(options).toEqual(expect.arrayContaining([
       expect.objectContaining({
         label: 'Personal OpenAI',
@@ -249,14 +335,6 @@ describe('ConnectedAccountPurposeTargetChooser', () => {
       expect(item.subtitle ?? '').not.toContain('35f1d8ec-633c-4bda-9e0d-7055ac95b8af');
       expect(item.accessibilityLabel ?? '').not.toContain('35f1d8ec-633c-4bda-9e0d-7055ac95b8af');
     }
-    expect(modalSpies.show).toHaveBeenCalledTimes(1);
-
-    routeState.pathname = '/settings/connected-services';
-    await act(async () => {
-      screen.tree.update(<ConnectedAccountPurposeTargetChooser {...props} />);
-    });
-
-    expect(modalSpies.hide).toHaveBeenCalledWith('purpose-target-modal');
   });
 
   it('offers the entitled Team selections only when its surface supplies the Team catalog', async () => {
@@ -266,7 +344,7 @@ describe('ConnectedAccountPurposeTargetChooser', () => {
     const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
       id: 'resource-pool',
       teamId: 'team-acme',
-      displayName: 'Acme shared pool',
+      displayName: { content: { t: 'plain', v: 'Acme shared pool' }, recipientEnvelope: null },
       resourceRevision: 3,
       readiness: { kind: 'available' },
       recoveryAction: null,
@@ -291,33 +369,29 @@ describe('ConnectedAccountPurposeTargetChooser', () => {
     const withoutCatalog = await renderScreen(<ConnectedAccountPurposeTargetChooser {...props} />);
     await act(async () => {
       findItemByTestId(withoutCatalog, props.testID)?.props.onPress();
+      await nextFrame();
     });
-    expect(latestPurposeTargetModalConfig().props.rootStep.sections[0].options
+    expect(purposeMenu(withoutCatalog).options
       .some((option) => option.label === 'Acme shared pool')).toBe(false);
 
     const screen = await renderScreen(<ConnectedAccountPurposeTargetChooser
       {...props}
       teamCredentialCatalog={{
         resources: [resource],
+        displayNames: { [resource.id]: 'Acme shared pool' },
         teamNameById: { 'team-acme': 'Acme' },
-        currentResourceKeys: new Set(['team-acme:resource-pool']),
+        resourceStatusByKey: new Map([['team-acme:resource-pool', { kind: 'current' as const }]]),
       }}
     />);
     await act(async () => {
       findItemByTestId(screen, props.testID)?.props.onPress();
+      await nextFrame();
     });
-    const config = modalSpies.show.mock.calls.at(-1)?.[0] as Readonly<{
-      props: Readonly<{
-        rootStep: CapturedPurposeTargetModalConfig['props']['rootStep'];
-        onSelect: (id: string) => void;
-      }>;
-    }>;
-    const teamOption = config.props.rootStep.sections[0].options
+    const teamOption = purposeMenu(screen).options
       .find((option) => option.label === 'Acme shared pool');
     expect(teamOption).toEqual(expect.objectContaining({ disabled: false }));
-    await act(async () => {
-      config.props.onSelect(teamOption!.id);
-    });
+    if (!teamOption) throw new Error('Expected the entitled Team option');
+    await purposeMenu(screen).select(teamOption.id);
     // The Team choice reaches the writer as the canonical Team selection of
     // its Team, never as a purpose target (lane 10 child 02 :271).
     expect(onChange).toHaveBeenCalledWith(null, {
@@ -434,8 +508,8 @@ describe('ConnectedAccountPurposeTargetChooser', () => {
 
     expect(findItemByTestId(screen, 'provider-connection-managed-purpose-chooser:legacy')?.props).toEqual(
       expect.objectContaining({
-        subtitle: 'This server cannot show connected-account targets yet',
-        detail: 'This server cannot show connected-account targets yet',
+        subtitle: undefined,
+        detail: t('connectedServices.purposeTargets.legacyUnavailable'),
       }),
     );
 
@@ -458,7 +532,7 @@ describe('ConnectedAccountPurposeTargetChooser', () => {
     expect(findItemByTestId(screen, 'provider-connection-managed-purpose-chooser:legacy')?.props.detail).toBe('Unavailable');
   });
 
-  it('keeps Refresh inside its picker sheet and reflects the reload there', async () => {
+  it('keeps Refresh inside its menu and reflects the reload there', async () => {
     const { ConnectedAccountPurposeTargetChooser } = await import('./ConnectedAccountPurposeTargetChooser');
     let finishReload: () => void = () => undefined;
     const onReload = vi.fn(() => new Promise<void>((resolve) => { finishReload = resolve; }));
@@ -482,26 +556,25 @@ describe('ConnectedAccountPurposeTargetChooser', () => {
 
     await act(async () => {
       findItemByTestId(screen, testID)?.props.onPress();
+      await nextFrame();
     });
-    type RefreshProps = Readonly<{ refresh?: Readonly<{ status?: string; refreshing: boolean; onRefresh: () => void }> | null }>;
-    const shown = (modalSpies.show.mock.calls.at(-1)?.[0] as { props: RefreshProps }).props.refresh;
+    const shown = purposeMenu(screen).refresh;
     expect(shown).toEqual(expect.objectContaining({ status: 'Ready', refreshing: false }));
+    expect(openMenuNode(screen).props.items.find((item: DropdownMenuItem) => item.testID === `${testID}:reload`)?.keepMenuOpen).toBe(true);
 
     await act(async () => {
       shown?.onRefresh();
     });
     expect(onReload).toHaveBeenCalledTimes(1);
-    const latestUpdate = () => modalSpies.update.mock.calls.at(-1)?.[1] as RefreshProps | undefined;
-    expect(modalSpies.update.mock.calls.at(-1)?.[0]).toBe('purpose-target-modal');
-    expect(latestUpdate()?.refresh?.refreshing).toBe(true);
+    expect(purposeMenu(screen).refresh?.refreshing).toBe(true);
 
     await act(async () => {
       finishReload();
     });
-    expect(latestUpdate()?.refresh?.refreshing).toBe(false);
+    expect(purposeMenu(screen).refresh?.refreshing).toBe(false);
   });
 
-  it('re-reads the connected-account descriptors together with the owner reload from the same open sheet', async () => {
+  it('re-reads the connected-account descriptors together with the owner reload from the same open menu', async () => {
     const { ConnectedAccountPurposeTargetChooser } = await import('./ConnectedAccountPurposeTargetChooser');
     const onReload = vi.fn(async () => undefined);
     const testID = 'agent-connected-account-purpose:primary';
@@ -513,14 +586,14 @@ describe('ConnectedAccountPurposeTargetChooser', () => {
       onChange={vi.fn()}
       onReload={onReload}
     />);
-    await act(async () => { findItemByTestId(screen, testID)?.props.onPress(); });
-    const shown = (modalSpies.show.mock.calls.at(-1)?.[0] as { props: { refresh: { onRefresh: () => void } } }).props.refresh;
+    await act(async () => { findItemByTestId(screen, testID)?.props.onPress(); await nextFrame(); });
+    const shown = purposeMenu(screen).refresh!;
     await act(async () => { shown.onRefresh(); });
     expect(onReload).toHaveBeenCalledTimes(1);
     expect(descriptorReload).toHaveBeenCalledTimes(1);
   });
 
-  it('turns an unreadable-descriptor choice usable in the same open sheet once Refresh re-reads a recovered source', async () => {
+  it('turns an unreadable-descriptor choice usable in the same open menu once Refresh re-reads a recovered source', async () => {
     const { ConnectedAccountPurposeTargetChooser } = await import('./ConnectedAccountPurposeTargetChooser');
     descriptorSource.readable = false;
     descriptorReload.mockImplementation(() => { descriptorSource.readable = true; });
@@ -533,18 +606,14 @@ describe('ConnectedAccountPurposeTargetChooser', () => {
       onChange={vi.fn()}
       onReload={() => new Promise<void>((resolve) => { setTimeout(resolve, 0); })}
     />);
-    await act(async () => { findItemByTestId(screen, testID)?.props.onPress(); });
-    type Opts = Readonly<{ rootStep: { sections: ReadonlyArray<{ options: ReadonlyArray<{ id: string; subtitle?: string; disabled?: boolean }> }> };
-      refresh: { onRefresh: () => void } }>;
-    const account = (props: Opts) => props.rootStep.sections[0]!.options.find((option) => option.subtitle?.includes('Personal OpenAI') || option.id.includes('35f1d8ec'))!;
-    const opened = modalSpies.show.mock.calls.at(-1)?.[0] as { props: Opts };
-    expect(account(opened.props).disabled).toBe(true);
-    expect(account(opened.props).subtitle).toContain(t('connectedServices.purposeTargets.serviceLookupFailed'));
-    await act(async () => { opened.props.refresh.onRefresh(); });
+    await act(async () => { findItemByTestId(screen, testID)?.props.onPress(); await nextFrame(); });
+    const account = () => purposeMenu(screen).options.find((option) => option.subtitle?.includes('Personal OpenAI') || option.id.includes('35f1d8ec'))!;
+    expect(account().disabled).toBe(true);
+    expect(account().subtitle).toContain(t('connectedServices.purposeTargets.serviceLookupFailed'));
+    await act(async () => { purposeMenu(screen).refresh!.onRefresh(); });
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
-    const refreshed = modalSpies.update.mock.calls.at(-1)?.[1] as Opts;
-    expect(account(refreshed).disabled).toBe(false);
-    expect(modalSpies.show).toHaveBeenCalledTimes(1);
+    // The same menu stays open and its row turns usable.
+    expect(account().disabled).toBe(false);
   });
 
   it('says Loading, not a failed check, while the descriptor registry is still answering', async () => {
@@ -559,9 +628,8 @@ describe('ConnectedAccountPurposeTargetChooser', () => {
       value={null}
       onChange={vi.fn()}
     />);
-    await act(async () => { findItemByTestId(screen, testID)?.props.onPress(); });
-    const opened = modalSpies.show.mock.calls.at(-1)?.[0] as { props: { rootStep: { sections: ReadonlyArray<{ options: ReadonlyArray<{ subtitle?: string }> }> } } };
-    const subtitles = opened.props.rootStep.sections[0]!.options.map((option) => option.subtitle ?? '').join('|');
+    await act(async () => { findItemByTestId(screen, testID)?.props.onPress(); await nextFrame(); });
+    const subtitles = purposeMenu(screen).options.map((option) => option.subtitle ?? '').join('|');
     expect(subtitles).toContain(t('common.loading'));
     expect(subtitles).not.toContain(t('connectedServices.purposeTargets.serviceLookupFailed'));
   });
@@ -578,8 +646,8 @@ describe('ConnectedAccountPurposeTargetChooser', () => {
       onReload={vi.fn(async () => undefined)}
       registry={{ scopeKey: 'other', status: 'ready', errorReason: null, entries: [] }}
     />);
-    await act(async () => { findItemByTestId(screen, testID)?.props.onPress(); });
-    const shown = (modalSpies.show.mock.calls.at(-1)?.[0] as { props: { refresh: { onRefresh: () => void } } }).props.refresh;
+    await act(async () => { findItemByTestId(screen, testID)?.props.onPress(); await nextFrame(); });
+    const shown = purposeMenu(screen).refresh!;
     await act(async () => { shown.onRefresh(); });
     expect(descriptorReload).not.toHaveBeenCalled();
   });
@@ -590,7 +658,7 @@ describe('ConnectedAccountPurposeTargetChooser', () => {
     const service = { pluginId: 'acme.managed.provider', localId: 'gateway' };
     const pool = (groupId: string, displayName: string, members: string[]) => ({
       v: 1, ref: { service, groupId }, incarnation: `row-${groupId}`, displayName,
-      policy: { v: 1, strategy: 'expiry_first', autoSwitch: true },
+      policy: { v: 2, strategy: 'expiry_first', autoSwitch: true },
       activeConnectedAccountId: members[0] ?? null, generation: 1, runtimeStateRevision: 1, state: { status: 'ready' },
       createdAt: 1, updatedAt: 1,
       members: members.map((connectedAccountId) => ({ v: 1, connectedAccountId, priority: 1, enabled: true, state: {}, createdAt: 1, updatedAt: 1 })),
@@ -619,8 +687,46 @@ describe('ConnectedAccountPurposeTargetChooser', () => {
     // A saved pool that cannot serve (D14) keeps its value and says what fixes it.
     await act(async () => { screen.tree.update(render('codex')); });
     expect(row().props.subtitle).toBe(t('connectedServices.purposeTargets.poolEmpty'));
-    await act(async () => { row().props.onPress(); });
-    expect(latestPurposeTargetModalConfig().props.rootStep.sections[0].options.length).toBeGreaterThan(0);
+    await act(async () => { row().props.onPress(); await nextFrame(); });
+    expect(purposeMenu(screen).options.length).toBeGreaterThan(0);
+  });
+
+  it('offers accounts only, and asks for an account, when its consumer stores one exact account', async () => {
+    const { ConnectedAccountPurposeTargetChooser } = await import('./ConnectedAccountPurposeTargetChooser');
+    const service = { pluginId: 'acme.managed.provider', localId: 'gateway' };
+    const testID = 'relay-access:credential:tunnel.manage';
+    const render = (accountsOnly: boolean) => (
+      <ConnectedAccountPurposeTargetChooser testID={testID} localizedTextPluginId="acme.provider.author"
+        declaration={{ purpose: 'tunnel.manage', service, required: true }}
+        value={null} onChange={vi.fn()} accountsOnly={accountsOnly} />
+    );
+    seedAccountProfile();
+    const screen = await renderBaseScreen(<View />);
+    await act(async () => {
+      storage.setState({ profile: { ...storage.getState().profile,
+        connectedAccountGroupsV4: [{
+          v: 1, ref: { service, groupId: 'work' }, incarnation: 'row-work', displayName: 'Work pool',
+          policy: { v: 2, strategy: 'expiry_first', autoSwitch: true },
+          activeConnectedAccountId: '35f1d8ec-633c-4bda-9e0d-7055ac95b8af', generation: 1, runtimeStateRevision: 1,
+          state: { status: 'ready' }, createdAt: 1, updatedAt: 1,
+          members: [{ v: 1, connectedAccountId: '35f1d8ec-633c-4bda-9e0d-7055ac95b8af', priority: 1, enabled: true, state: {}, createdAt: 1, updatedAt: 1 }],
+        }] } as never });
+      screen.tree.update(render(false));
+    });
+    const row = () => findItemByTestId(screen, testID)!;
+    const offeredLabels = async () => {
+      await act(async () => { row().props.onPress(); await nextFrame(); });
+      const labels = purposeMenu(screen).options.map((option) => option.label);
+      await closePurposeMenu(screen);
+      return labels;
+    };
+    expect(await offeredLabels()).toEqual(expect.arrayContaining(['Personal OpenAI', 'Work pool']));
+
+    await act(async () => { screen.tree.update(render(true)); });
+    expect(row().props.subtitle).toBe(t('connectedServices.purposeTargets.requiredAccountPrompt'));
+    const accountsOnly = await offeredLabels();
+    expect(accountsOnly).toContain('Personal OpenAI');
+    expect(accountsOnly).not.toContain('Work pool');
   });
 
   it('names an unset optional purpose in words, from the consumer when it knows what unset means', async () => {
@@ -653,8 +759,9 @@ describe('ConnectedAccountPurposeTargetChooser', () => {
     expect(findItemByTestId(screen, testID)?.props.detail).toBe('Claude’s own sign-in');
     await act(async () => {
       findItemByTestId(screen, testID)?.props.onPress();
+      await nextFrame();
     });
-    const options = latestPurposeTargetModalConfig().props.rootStep.sections[0].options;
+    const options = purposeMenu(screen).options;
     expect(options[0]).toEqual(expect.objectContaining({ id: 'none', label: 'Claude’s own sign-in' }));
   });
 
@@ -711,12 +818,13 @@ describe('ConnectedAccountPurposeTargetChooser', () => {
 
     await act(async () => {
       findItemByTestId(screen, testID)?.props.onPress();
+      await nextFrame();
     });
 
-    const section = latestPurposeTargetModalConfig().props.rootStep.sections[0];
-    expect(section.options).toHaveLength(601);
-    expect(section.virtualization).toBeUndefined();
-    expect(section.options[0]?.label).toBe('Personal OpenAI');
-    expect(section.options.map((option) => option.label)).toContain('Scale account 599');
+    // Every choice reaches the menu, whose list owner windows a long inventory itself.
+    const options = purposeMenu(screen).options;
+    expect(options).toHaveLength(601);
+    expect(options[0]?.label).toBe('Personal OpenAI');
+    expect(options.map((option) => option.label)).toContain('Scale account 599');
   });
 });

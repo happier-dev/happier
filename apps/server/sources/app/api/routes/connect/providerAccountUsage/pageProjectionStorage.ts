@@ -8,8 +8,9 @@ import { ProviderAccountUsagePayloadInvariantError } from './types';
 import { readProviderAccountUsageRecordWithCurrentGuard, updateProviderAccountUsageRecordMetadataIfCurrent } from './recordStorage';
 import { isAccountScopedBlobCiphertextForKind } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
 import { log } from '@/utils/logging/log';
+import { readProviderAccountUsageHistoryCoverage, sameProviderAccountUsageHistoryCoverage as sameCoverage } from './historyCoverage';
 
-type ProjectionStorage = Pick<TransactionClient, 'providerAccountUsageRecord' | 'providerAccountUsageHistory'>;
+type ProjectionStorage = Pick<TransactionClient, 'providerAccountUsageRecord' | 'providerAccountUsageHistory' | '$queryRaw'>;
 type ProjectionWrite = z.infer<typeof ProviderAccountUsagePageProjectionWriteV1Schema>;
 type StoredProjection = z.infer<typeof StoredProviderAccountUsagePageProjectionV1Schema>;
 
@@ -19,7 +20,7 @@ export async function readProviderAccountUsagePageProjection(
     storage: ProjectionStorage,
     admittedRecord?: Readonly<{ metadata?: unknown }>,
 ): Promise<{ projection: StoredProjection | null; complete: boolean; prefix?: z.infer<typeof ProviderAccountUsagePageProjectionPrefixReadV1Schema> }> {
-    const missing = (reason: 'absent' | 'superseded' | 'range' | 'prefix') => {
+    const missing = (reason: 'absent' | 'range' | 'prefix') => {
         // The HTTP null is deliberately unchanged. Record only the admission
         // branch: protected content and Account credentials never enter logs.
         log({ module: 'provider-account-usage', event: 'page_projection_read',
@@ -32,8 +33,7 @@ export async function readProviderAccountUsagePageProjection(
     const metadata = row?.metadata;
     if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata) || !('pageProjection' in metadata) || !metadata.pageProjection) return missing('absent');
     const parsed = ProviderAccountUsagePageProjectionMetadataV1Schema.safeParse(metadata.pageProjection);
-    if (!parsed.success) throw new ProviderAccountUsagePayloadInvariantError('Invalid B page projection');
-    if (!parsed.data) return missing('superseded');
+    if (!parsed.success || !parsed.data) throw new ProviderAccountUsagePayloadInvariantError('Invalid B page projection');
     if (parsed.data.recordId !== params.recordId) throw new ProviderAccountUsagePayloadInvariantError('Invalid B page projection');
     const projection = parsed.data;
     // A document read validates its own stored range. A demand read additionally
@@ -65,8 +65,7 @@ export async function readProviderAccountUsagePageProjection(
         && held.demand.range.startAtMs === projection.demand.range.startAtMs
         && held.observationCount <= projection.observationCount
         && (held.demand.range.endAtMs === projection.demand.range.endAtMs
-            && sameCoverage(held, projection.observationCount, frontier
-                ? { id: frontier.id, observedAt: new Date(frontier.observedAtMs) } : null)
+            && sameCoverage(held, projection)
             || await hasAcceptedPrefix(params, held, storage))
         ? { held, complete: complete && held.observationCount === projection.observationCount,
             published: { demand: projection.demand, frontier: projection.frontier,
@@ -77,17 +76,9 @@ export async function readProviderAccountUsagePageProjection(
 
 async function hasAcceptedPrefix(params: Readonly<{ accountId: string; recordId: string }>,
     value: Pick<ProjectionWrite, 'demand' | 'frontier' | 'observationCount'>, storage: ProjectionStorage) {
-    const where = { accountId: params.accountId, recordId: params.recordId,
-        observedAt: { gte: new Date(value.demand.range.startAtMs), lt: new Date(value.demand.range.endAtMs) },
-        ...(value.frontier ? { OR: [
-            { observedAt: { lt: new Date(value.frontier.observedAtMs) } },
-            { observedAt: new Date(value.frontier.observedAtMs), id: { lte: value.frontier.id } },
-        ] } : {}) };
-    const [count, last] = await Promise.all([
-        storage.providerAccountUsageHistory.count({ where }),
-        storage.providerAccountUsageHistory.findFirst({ where, orderBy: [{ observedAt: 'desc' }, { id: 'desc' }], select: { id: true, observedAt: true } }),
-    ]);
-    return sameCoverage(value, count, last);
+    const coverage = await readProviderAccountUsageHistoryCoverage({ ...params,
+        range: value.demand.range, through: value.frontier ?? undefined }, storage);
+    return sameCoverage(value, coverage);
 }
 
 /** Called only after qualified source/Account-mode admission, in that transaction. */
@@ -100,13 +91,9 @@ export async function writeProviderAccountUsagePageProjection(
     // metadata writer changes this same full-content guard before we publish.
     const captured = await readProviderAccountUsageRecordWithCurrentGuard({ accountId: params.accountId, recordId: value.recordId }, storage);
     if (!captured) return null;
-    const where = { accountId: params.accountId, recordId: value.recordId,
-        observedAt: { gte: new Date(value.demand.range.startAtMs), lt: new Date(value.demand.range.endAtMs) } };
-    const [count, last] = await Promise.all([
-        storage.providerAccountUsageHistory.count({ where }),
-        storage.providerAccountUsageHistory.findFirst({ where, orderBy: [{ observedAt: 'desc' }, { id: 'desc' }], select: { id: true, observedAt: true } }),
-    ]);
-    if (!sameCoverage(value, count, last)) return null;
+    const coverage = await readProviderAccountUsageHistoryCoverage({ accountId: params.accountId,
+        recordId: value.recordId, range: value.demand.range }, storage);
+    if (!sameCoverage(value, coverage)) return null;
     const metadata = captured.rawMetadata && typeof captured.rawMetadata === 'object' && !Array.isArray(captured.rawMetadata) ? captured.rawMetadata : {};
     const retained = 'pageProjection' in metadata ? StoredProviderAccountUsagePageProjectionV1Schema.safeParse(metadata.pageProjection) : null;
     if (retained?.success && retained.data.encoding === value.encoding && retained.data.content.t === value.content.t
@@ -117,7 +104,7 @@ export async function writeProviderAccountUsagePageProjection(
         if (retained.data.recordId === value.recordId
             && retained.data.demand.range.startAtMs === value.demand.range.startAtMs
             && retained.data.demand.range.endAtMs === value.demand.range.endAtMs
-            && sameCoverage(retained.data, count, last)) return retained.data;
+            && sameCoverage(retained.data, coverage)) return retained.data;
         const existing = await readProviderAccountUsagePageProjection({ accountId: params.accountId,
             recordId: value.recordId, projection: value.demand }, storage, { metadata: captured.rawMetadata });
         if (existing.complete && existing.projection) return existing.projection;
@@ -127,9 +114,4 @@ export async function writeProviderAccountUsagePageProjection(
         metadata: { ...metadata, pageProjection: value } as Prisma.InputJsonValue,
     }, captured.guard, storage);
     return updated ? value : null;
-}
-
-function sameCoverage(value: Pick<ProjectionWrite, 'observationCount' | 'frontier'>, count: number, last: { id: string; observedAt: Date } | null) {
-    return count === value.observationCount && (last ? last.id === value.frontier?.id
-        && last.observedAt.getTime() === value.frontier.observedAtMs : value.frontier === null);
 }

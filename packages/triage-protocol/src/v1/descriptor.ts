@@ -1,12 +1,15 @@
 import {
     defineProtocolArray,
     defineProtocolLiteral,
+    defineProtocolNumber,
     defineProtocolObject,
     defineProtocolUnion,
+    defineProtocolUniqueArray,
 } from '@happier-dev/plugin-sdk/protocol';
 
 import {
     MAX_TRIAGE_ROW_FACT_VALUE_UTF8_BYTES_V1,
+    MAX_TRIAGE_LIST_WINDOW_ROWS_V1,
     TRIAGE_DETAIL_ACTIONS_PANEL_V1,
     TRIAGE_DETAIL_SHARED_TABS_V1,
 } from './bounds.js';
@@ -15,9 +18,12 @@ import {
     TriageSourceWorkflowSubjectV1Schema,
     TriageTextV1ProtocolSchema,
 } from './identity.js';
-import { defineTriageSingleLineStringV1 } from './strings.js';
+import { TriageSourceInstanceDraftV1Schema } from './instances.js';
+import { TriageSourceInstanceIdV1Schema } from './identity.js';
+import { defineTriageStringUnionV1, defineTriageSingleLineStringV1 } from './strings.js';
 import { TriageTaskCapabilitiesV1Schema } from './observations.js';
 import { TriageSourceScopeUnitDescriptorV1Schema } from './scopeSelection.js';
+import { TriageListSortFieldsV1Schema } from './sorting.js';
 
 /**
  * One tab a source's detail offers for an entry kind (r0.42).
@@ -37,16 +43,19 @@ import { TriageSourceScopeUnitDescriptorV1Schema } from './scopeSelection.js';
  */
 const triageDetailTabSummaryFactV1 = defineTriageSingleLineStringV1(MAX_TRIAGE_ROW_FACT_VALUE_UTF8_BYTES_V1).optional();
 
+/** Presentation only: a List fills the bounded panel; other content scrolls in the frame. */
+export const TriageDetailPanelScrollOwnerV1Schema = defineProtocolUnion([
+    defineProtocolLiteral('scrollArea'),
+    defineProtocolLiteral('list'),
+]);
+export type TriageDetailPanelScrollOwnerV1 = ReturnType<typeof TriageDetailPanelScrollOwnerV1Schema.parse>;
+
 export const TriageSourceDetailTabV1Schema = defineProtocolUnion([
     defineProtocolObject({
         kind: defineProtocolLiteral('shared'),
-        id: defineProtocolUnion([
-            defineProtocolLiteral(TRIAGE_DETAIL_SHARED_TABS_V1[0]),
-            defineProtocolLiteral(TRIAGE_DETAIL_SHARED_TABS_V1[1]),
-            defineProtocolLiteral(TRIAGE_DETAIL_SHARED_TABS_V1[2]),
-            defineProtocolLiteral(TRIAGE_DETAIL_SHARED_TABS_V1[3]),
-        ]),
+        id: defineTriageStringUnionV1(TRIAGE_DETAIL_SHARED_TABS_V1),
         summaryFact: triageDetailTabSummaryFactV1,
+        scrollOwner: TriageDetailPanelScrollOwnerV1Schema.optional(),
     }, { policy: 'closed' }),
     defineProtocolObject({
         kind: defineProtocolLiteral('source'),
@@ -55,6 +64,7 @@ export const TriageSourceDetailTabV1Schema = defineProtocolUnion([
         /** Resolved through the source's admitted translation projection; title is the fallback. */
         titleKey: TriageTextV1ProtocolSchema.optional(),
         summaryFact: triageDetailTabSummaryFactV1,
+        scrollOwner: TriageDetailPanelScrollOwnerV1Schema.optional(),
     }, { policy: 'closed' }),
 ]);
 export type TriageSourceDetailTabV1 = ReturnType<typeof TriageSourceDetailTabV1Schema.parse>;
@@ -64,9 +74,14 @@ export type TriageSourceDetailTabV1 = ReturnType<typeof TriageSourceDetailTabV1S
  * kind carries routing and admission authority because every emitted local ref
  * is validated against this declared vocabulary (`CONTRACT.md` §3).
  */
+export const TriageSourceKindGlyphV1Schema = defineProtocolLiteral('shield');
+export type TriageSourceKindGlyphV1 = 'shield';
+
 export const TriageSourceKindDescriptorV1ProtocolSchema = defineProtocolObject({
     id: TriageIdentifierV1ProtocolSchema,
     workflowSubject: TriageSourceWorkflowSubjectV1Schema,
+    /** The kind's own mark where its subject's would mislead: a security alert is an `errorIssue` that wears a shield. */
+    glyph: TriageSourceKindGlyphV1Schema.optional(),
     displayName: TriageTextV1ProtocolSchema,
     pluralDisplayName: TriageTextV1ProtocolSchema.optional(),
     task: defineProtocolLiteral(true).optional(),
@@ -103,6 +118,13 @@ export const TriageSourceDescriptorV1Schema = defineProtocolObject({
     kinds: defineProtocolArray(TriageSourceKindDescriptorV1ProtocolSchema, {
         minItems: 1,
     }),
+    /** Native provider pages cannot be smaller than this source-owned geometry.
+     * It must fit one existing transport window; omission permits any positive limit. */
+    minimumScanPageSize: defineProtocolNumber({
+        integer: true, minimum: 1, maximum: MAX_TRIAGE_LIST_WINDOW_ROWS_V1,
+    }).optional(),
+    /** Fields this source can order server-side before returning each page. */
+    sortFields: TriageListSortFieldsV1Schema.optional(),
     /**
      * The local id of the source's OWN `settingsPages[]` entry for putting
      * itself into PRs & Issues.
@@ -125,13 +147,32 @@ export const TriageSourceDescriptorV1Schema = defineProtocolObject({
      * when it is present.
      */
     settingsPageId: TriageIdentifierV1ProtocolSchema.optional(),
+    /** The source publishes Issue Watch transitions by scanning or on commit. */
+    issueWatch: defineProtocolObject({
+        publication: defineProtocolUnion([defineProtocolLiteral('scan'), defineProtocolLiteral('commit')]),
+    }, { policy: 'closed' }).optional(),
+    /** One immutable, setup-free instance in the invoking Account. Contributor
+     * identity comes from admission, never from descriptor bytes. */
+    accountDataInstance: defineProtocolObject({
+        sourceInstanceId: TriageSourceInstanceIdV1Schema,
+        configurationRowId: TriageIdentifierV1ProtocolSchema,
+        draft: TriageSourceInstanceDraftV1Schema,
+    }, { policy: 'closed' }).optional(),
+    /** This source's own client Action accepting TriagePullRequestLocalFormInputV1.
+     * It opens an unsent local form without executing a job or reading the provider. */
+    pullRequestLocalFormActionId: TriageIdentifierV1ProtocolSchema.optional(),
     scopeUnit: TriageSourceScopeUnitDescriptorV1Schema.optional(),
+    /** Declares relationship ownership independently of executable availability.
+     * Omitted kindIds retains the source's legacy all-kind relation scope. */
+    sessionRelations: defineProtocolObject({
+        kindIds: defineProtocolUniqueArray(TriageIdentifierV1ProtocolSchema, { minItems: 1 }).optional(),
+    }, { policy: 'closed' }).optional(),
 }, { policy: 'additive-open/drop' });
 export type TriageSourceDescriptorV1 = ReturnType<typeof TriageSourceDescriptorV1Schema.parse>;
 
 export type TriageSourceDescriptorAdmissionV1 =
     | Readonly<{ ok: true; descriptor: TriageSourceDescriptorV1 }>
-    | Readonly<{ ok: false; reason: 'invalid' | 'duplicateKindId' | 'duplicateDetailTabId' }>;
+    | Readonly<{ ok: false; reason: 'invalid' | 'duplicateKindId' | 'duplicateDetailTabId' | 'invalidSessionRelationKindIds' }>;
 
 /**
  * The target-owned semantic admission for one source descriptor.
@@ -144,9 +185,18 @@ export type TriageSourceDescriptorAdmissionV1 =
 export function admitTriageSourceDescriptorV1(input: unknown): TriageSourceDescriptorAdmissionV1 {
     const parsed = TriageSourceDescriptorV1Schema.safeParse(input);
     if (!parsed.success) return Object.freeze({ ok: false, reason: 'invalid' });
+    const automatic = parsed.data.accountDataInstance?.draft;
+    if (automatic && (!('source' in automatic.binding) || automatic.binding.source !== 'accountData'
+        || automatic.binding.purpose !== parsed.data.purpose || automatic.keyStability !== 'stable')) {
+        return Object.freeze({ ok: false, reason: 'invalid' });
+    }
     const kindIds = parsed.data.kinds.map((kind) => kind.id);
     if (new Set(kindIds).size !== kindIds.length) {
         return Object.freeze({ ok: false, reason: 'duplicateKindId' });
+    }
+    const relationKinds = parsed.data.sessionRelations?.kindIds;
+    if (relationKinds !== undefined && relationKinds.some((kindId) => !kindIds.includes(kindId))) {
+        return Object.freeze({ ok: false, reason: 'invalidSessionRelationKindIds' });
     }
     // A tab id is what a `panel` request names, so one kind's tab ids must be
     // one unambiguous set: shared and source ids share the namespace.

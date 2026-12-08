@@ -7,7 +7,57 @@ import {
     projectClaudeJsonlLineToRawMessage,
 } from './projection.js';
 
+it('projects a native REPL and explicitly attributed inner calls as Script transcript facts', () => {
+    const lineValue = {
+        type: 'assistant', uuid: 'repl-row', sessionId: 'native', timestamp: '2026-11-26T12:00:00Z',
+        message: { role: 'assistant', content: [
+            { type: 'tool_use', id: 'script', name: 'REPL', input: { code: 'await tools.Read({});' } },
+            { type: 'tool_use', id: 'toolu_cc_child', name: 'Read', input: {}, parent_tool_use_id: 'script' },
+        ] },
+    };
+    const result = projectClaudeJsonlLineRecord({ fileRelPath: 'session.jsonl', lineStartOffsetBytes: 0, lineValue });
+    expect(result.items.map(item => item.raw.content)).toEqual([
+        expect.objectContaining({ type: 'acp', data: expect.objectContaining({
+            type: 'tool-call', callId: 'script', name: 'Script', input: { code: 'await tools.Read({});', language: 'javascript', origin: 'native' },
+        }) }),
+        expect.objectContaining({ type: 'acp', data: expect.objectContaining({
+            type: 'tool-call', callId: 'toolu_cc_child', name: 'Read', sidechainId: 'script',
+        }) }),
+    ]);
+});
+
 describe('Claude JSONL projection', () => {
+    it.each([
+        { body: 'command output\n'.repeat(100), native: { stdout: 'command output\n'.repeat(100), stderr: '', exitCode: 0, backgroundTaskId: 'job-1' } },
+        { body: 'Task report\n'.repeat(100), native: { content: [{ type: 'text', text: 'Task report\n'.repeat(100) }], status: 'completed', agentId: 'child-1', totalTokens: 42 } },
+    ])('stores an exact repeated native body once and retains its structured facts', ({ body, native }) => {
+        const [item] = projectClaudeJsonlLineToDirectMessages({ fileRelPath: 'session.jsonl', lineStartOffsetBytes: 42,
+            lineValue: { type: 'user', uuid: 'result', message: { content: [
+                { type: 'tool_result', tool_use_id: 'call', content: [{ type: 'text', text: body }] },
+            ] }, toolUseResult: native },
+        });
+        expect(item?.raw).toMatchObject({ content: { data: { type: 'tool-result', callId: 'call', output: native } } });
+        expect(JSON.stringify(item).split(JSON.stringify(body).slice(1, -1))).toHaveLength(2);
+    });
+
+    it('retains different native text and native diff facts with the canonical result', () => {
+        const native = { stdout: 'separate output', structuredPatch: [{ oldStart: 1, newStart: 1, lines: ['-old', '+new'] }] };
+        const [item] = projectClaudeJsonlLineToDirectMessages({ fileRelPath: 'session.jsonl', lineStartOffsetBytes: 42,
+            lineValue: { type: 'user', uuid: 'result', message: { content: [
+                { type: 'tool_result', tool_use_id: 'call', content: 'canonical output' },
+            ] }, toolUseResult: native },
+        });
+        expect(item?.raw).toMatchObject({ content: { data: { output: { content: 'canonical output', tool_use_result: native } } } });
+    });
+    it('keeps canonical text-block facts that are absent from the native body', () => {
+        const content = [{ type: 'text', text: 'body', citations: [{ source: 'file.txt' }] }];
+        const [item] = projectClaudeJsonlLineToDirectMessages({ fileRelPath: 'session.jsonl', lineStartOffsetBytes: 42,
+            lineValue: { type: 'user', uuid: 'result', message: { content: [
+                { type: 'tool_result', tool_use_id: 'call', content },
+            ] }, toolUseResult: { stdout: 'body' } },
+        });
+        expect(item?.raw).toMatchObject({ content: { data: { output: { content, tool_use_result: { stdout: 'body' } } } } });
+    });
     it('summarizes searchable text and exact ordinals without transporting tool payloads', () => {
         const params = { fileRelPath: 'session.jsonl', lineStartOffsetBytes: 42,
             lineValue: { type: 'user', uuid: 'mixed-result', message: { role: 'user', content: [
@@ -50,7 +100,7 @@ describe('Claude JSONL projection', () => {
             match: matchedItem ? { itemIndex: matchingItemIndex, sourceItemId: matchedItem.id, snippet: expect.stringContaining(query) } : null });
         expect(summary.itemCount).toBe(full.items.length);
     });
-    it('projects image tool results without inline bytes while retaining text, tool correlation and the visible unsupported image', () => {
+    it('projects image tool results without inline bytes while retaining text, tool correlation and the image placeholder', () => {
         const bytes = 'A'.repeat(628_392);
         const projection = projectClaudeJsonlLineRecord({ fileRelPath: 'session.jsonl', lineStartOffsetBytes: 42,
             lineValue: { type: 'user', uuid: 'result', message: { role: 'user', content: [
@@ -61,21 +111,20 @@ describe('Claude JSONL projection', () => {
             ] }, toolUseResult: { type: 'image', file: { base64: bytes, type: 'image/png', width: 20, height: 10 } } },
         });
         expect(JSON.stringify(projection).includes(bytes)).toBe(false);
-        expect(projection.disposition).toBe('unsupported');
-        expect(projection.items).toEqual(expect.arrayContaining([
+        expect(projection.disposition).toBe('mapped');
+        expect(projection.items).toEqual([
             expect.objectContaining({ messageRole: 'event', raw: { role: 'agent', content: {
                 type: 'acp', agentId: 'claude', data: expect.objectContaining({ type: 'tool-result', callId: 'read-image',
-                    output: expect.objectContaining({ content: expect.arrayContaining([{ type: 'text', text: 'Image caption' }]),
+                    output: expect.objectContaining({ content: [{ type: 'text', text: 'Image caption' }, { type: 'image' }],
                         tool_use_result: { type: 'image', file: { type: 'image/png', width: 20, height: 10 } } }) }),
             } } }),
-            expect.objectContaining({ messageRole: 'agent', raw: { role: 'agent', content: {
-                type: 'acp', agentId: 'claude', data: { type: 'message', message: 'Claude emitted an unsupported image content block.' },
-            } } }),
-        ]));
+        ]);
     });
     it.each([
         { type: 'cost-state', sessionId: 'native', totalCostUSD: 0, modelUsage: {}, hasUnknownModelCost: false },
         { type: 'atis-latch', sessionId: 'native', atis: 'fixture bookkeeping' },
+        // Observed READY176 native JSONL: tool-name bookkeeping emitted a visible unsupported-content warning.
+        { type: 'tools-used', tools: ['ToolSearch'], sessionId: 'qa-native-session' },
     ])('recognizes observed native bookkeeping without losing transcript continuity: $type', lineValue => {
         expect(projectClaudeJsonlLineRecord({ fileRelPath: 'session.jsonl', lineStartOffsetBytes: 42, lineValue }))
             .toEqual({ disposition: 'known_non_transcript', items: [] });
@@ -286,15 +335,19 @@ describe('Claude JSONL projection', () => {
         }
     });
 
-    it('projects plain root user messages to direct text transcript rows', () => {
+    it.each([
+        { entrypoint: 'cli', content: 'hello' },
+        { entrypoint: 'sdk-ts', content: [{ type: 'text', text: 'hello' }] },
+    ])('projects root user prompts from $entrypoint to direct text transcript rows', ({ entrypoint, content }) => {
         const projected = projectClaudeJsonlLineToDirectMessages({
             fileRelPath: 'session.jsonl',
             lineStartOffsetBytes: 42,
             lineValue: {
                 type: 'user',
                 uuid: 'user-1',
+                entrypoint,
                 timestamp: '2026-06-06T00:00:00.000Z',
-                message: { content: 'hello' },
+                message: { content },
             },
         });
 
@@ -426,27 +479,22 @@ describe('Claude JSONL projection', () => {
                 message: { content: '<local-command-stdout>local command visible</local-command-stdout>' },
             },
         });
-        const projected = [assistant, compact, localCommand];
+        expect(compact).toBeUndefined();
+        const projected = [assistant, localCommand];
 
         expect(projected).not.toContain(undefined);
         expect(projected.map((item) => item?.id)).toEqual([
             'claude:000000000011',
-            'claude:000000000012',
             'claude:000000000013',
         ]);
         expect(projected.map((item) => item?.localId)).toEqual([
             'claude-jsonl:main:assistant:assistant-1',
-            'claude-jsonl:main:user:compact-1',
             'claude-jsonl:main:user:local-command-1',
         ]);
         expect(projected.map((item) => item?.raw)).toEqual([
             {
                 role: 'agent',
                 content: { type: 'acp', agentId: 'claude', data: { type: 'message', message: 'assistant visible' } },
-            },
-            {
-                role: 'agent',
-                content: { type: 'acp', agentId: 'claude', data: { type: 'message', message: 'compact visible' } },
             },
             {
                 role: 'agent',
@@ -458,7 +506,7 @@ describe('Claude JSONL projection', () => {
         expect(JSON.stringify(projected)).not.toContain('nativeEnvelope');
     });
 
-    it('projects command and compact artifacts as sanitized visible direct transcript rows', () => {
+    it('withholds compact summaries while projecting command artifacts as sanitized visible rows', () => {
         const compactSummary = projectClaudeJsonlLineToDirectMessages({
             fileRelPath: 'session.jsonl',
             lineStartOffsetBytes: 1,
@@ -493,14 +541,7 @@ describe('Claude JSONL projection', () => {
             },
         });
 
-        expect(compactSummary[0]?.raw).toEqual({
-            role: 'agent',
-            content: {
-                type: 'acp',
-                agentId: 'claude',
-                data: { type: 'message', message: 'This session is being continued from a previous conversation.' },
-            },
-        });
+        expect(compactSummary).toEqual([]);
         expect(slashCommand[0]?.raw).toEqual({
             role: 'user',
             content: { type: 'text', text: '/compact' },

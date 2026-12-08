@@ -167,6 +167,16 @@ function key(target: Element, value: string) {
 }
 
 describe('FloatingFrame', () => {
+  it('is a named region on the web, so its chrome and footer stay reachable by landmark navigation above the page', () => {
+    // Hosts present the frame in a layer above the router, outside the page's main landmark.
+    const { view, byId } = mount();
+    const frame = byId('frame');
+    expect(frame.getAttribute('role')).toBe('region');
+    expect(frame.getAttribute('aria-label')).toBe('Watching Browser on fly-bot-1');
+    expect(byId('frame-controls').closest('[role="region"]')).toBe(frame);
+    view.unmount();
+  });
+
   it('reveals its controls on hover for a pointer that hovers, and keeps them shown for one that cannot', () => {
     const hovering = mount();
     expect(hovering.byId('frame-controls').style.opacity).toBe('0');
@@ -182,6 +192,27 @@ describe('FloatingFrame', () => {
       touch.view.unmount();
     } finally {
       window.matchMedia = matchMedia;
+    }
+  });
+
+  it('updates mounted controls when the primary pointer changes in either direction', () => {
+    let coarse = false;
+    const listeners = new Set<() => void>();
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      get matches() { return query === '(pointer: coarse)' || query === '(hover: none)' ? coarse : !coarse; },
+      addEventListener: (_event: string, listener: () => void) => listeners.add(listener),
+      removeEventListener: (_event: string, listener: () => void) => listeners.delete(listener),
+    }));
+    const frame = mount();
+    try {
+      expect(frame.byId('frame-controls').style.opacity).toBe('0');
+      act(() => { coarse = true; for (const listener of listeners) listener(); });
+      expect(frame.byId('frame-controls').style.opacity).toBe('1');
+      act(() => { coarse = false; for (const listener of listeners) listener(); });
+      expect(frame.byId('frame-controls').style.opacity).toBe('0');
+    } finally {
+      frame.view.unmount();
+      vi.unstubAllGlobals();
     }
   });
 
@@ -209,8 +240,9 @@ describe('FloatingFrame', () => {
     expect(samples.every((value, index) => value <= 1 && (index === 0 || value >= samples[index - 1]!))).toBe(true);
     const { view, byId } = mount();
     expect(byId('frame').style.transitionTimingFunction).toBe(settle.easingCss);
-    // Its place is a compositor transform (lab `b-watch`: travel, not layout); only a size change lays out.
-    expect(settle.properties).toBe('transform, width, height');
+    // Its place is a compositor transform (lab `b-watch`: travel, not layout). Its size is never interpolated:
+    // a growing frame would reflow its content every frame (DESIGN-ACCEPT-140 item 13), so size lays out once.
+    expect(settle.properties).toBe('transform');
     expect(byId('frame').style.transitionProperty).toBe(settle.properties);
     expect(byId('frame').style.left).toBe('0px');
     expect(byId('frame').style.transform).toBe(`translateX(${START.x}px) translateY(${START.y}px)`);

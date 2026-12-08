@@ -1,0 +1,225 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { spawn } from 'node:child_process';
+import { parseEnv } from 'node:util';
+
+// Real loopback HTTP is the external Dokploy boundary. Never use real credentials.
+async function scenario(t, { sourceType = 'docker', failure = '', images, overrides = {},
+  rollout = {}, env = 'DATABASE_URL=must-not-be-logged\nREDIS_URL=redis://retained\nRUN_MIGRATIONS=0' } = {}) {
+  const calls = [];
+  const deployed = new Set();
+  let observations = 0;
+  const server = http.createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const url = new URL(req.url, 'http://localhost');
+    calls.push({ route: url.pathname, body: body ? JSON.parse(body) : null });
+    assert.equal(req.headers['x-api-key'], 'fixture-secret');
+    res.setHeader('content-type', 'application/json');
+    if (url.pathname.endsWith(failure) && failure) {
+      res.writeHead(500).end(JSON.stringify({ secret: 'must-not-be-logged' }));
+    } else if (url.pathname.endsWith('application.one')) {
+      res.end(JSON.stringify({ sourceType, password: 'must-not-be-logged', env, appName: url.searchParams.get('applicationId'), serverId: 'host-id' }));
+    } else if (url.pathname.endsWith('docker.getConfig')) {
+      assert.equal(url.searchParams.get('serverId'), 'host-id');
+      const id = url.searchParams.get('containerId');
+      const image = (images ?? { api: 'ghcr.io/happier-dev/relay-server:0.2.0-preview-abc', worker: 'ghcr.io/happier-dev/relay-server:0.2.0-preview-abc' })[id?.startsWith('worker') ? 'worker' : 'api'];
+      if (rollout.readDenied) res.writeHead(403).end('{}');
+      else if (id?.endsWith('-container')) res.end(JSON.stringify({ Config: { Image: image }, State: { Running: true, Health: rollout.noHealth || rollout.noServiceHealthcheck ? undefined : { Status: rollout.unhealthy && id.endsWith('-2-container') ? 'unhealthy' : rollout.starting && observations === 1 ? 'starting' : 'healthy' } } }));
+      else if (id?.endsWith('-task')) res.end(JSON.stringify({ Spec: { ContainerSpec: { Image: rollout.mixed && id.endsWith('-2-task') ? 'ghcr.io/happier-dev/relay-server:old' : image } }, Status: { State: 'running', ContainerStatus: { ContainerID: id.replace('-task', '-container') } } }));
+      else {
+        if (deployed.has(id)) observations++;
+        const deployedImage = deployed.has(id) && (!rollout.pending || observations > 1) ? image : 'ghcr.io/happier-dev/relay-server:previous';
+        res.end(JSON.stringify({ Version: { Index: deployed.has(id) ? 2 : 1 }, Spec: { TaskTemplate: { ContainerSpec: { Image: deployedImage, ...(rollout.noServiceHealthcheck ? {} : { Healthcheck: { Interval: 1000000 } }) } }, ...(rollout.noServiceHealthcheck ? { UpdateConfig: { Monitor: 1000000 } } : {}), Mode: { Replicated: { Replicas: rollout.scaledZero ? 0 : 2 } } }, UpdateStatus: { State: deployed.has(id) && rollout.rollback ? 'rollback_completed' : observations === 1 && rollout.pending ? 'updating' : 'completed' } }));
+      }
+    } else if (url.pathname.endsWith('docker.getServiceContainersByAppName')) {
+      const id = url.searchParams.get('appName');
+      res.end(JSON.stringify([1, 2].map(n => ({ containerId: `${id}-${n}-task`, state: 'running', currentState: 'Running' }))));
+    } else if (url.pathname.endsWith('application.deploy')) { deployed.add(JSON.parse(body).applicationId); res.end(); }
+    else res.end('true');
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const child = spawn(process.execPath, [
+    'scripts/pipeline/deploy/deploy-hosted-images.mjs', '--images', JSON.stringify(images ?? {
+      api: 'ghcr.io/happier-dev/relay-server:0.2.0-preview-abc',
+      worker: 'ghcr.io/happier-dev/relay-server:0.2.0-preview-abc',
+    }),
+  ], { env: { ...process.env, DOKPLOY_API_URL: `http://127.0.0.1:${server.address().port}`,
+    DOKPLOY_API_KEY: 'fixture-secret', DOKPLOY_API_APPLICATION_ID: 'api-id',
+    DOKPLOY_WORKER_APPLICATION_ID: 'worker-id', DOKPLOY_UI_APPLICATION_ID: 'ui-id',
+    DOKPLOY_UI_SERVER_URL: 'https://api.example.test', ...overrides }, stdio: ['ignore', 'pipe', 'pipe'] });
+  let output = '';
+  child.stdout.on('data', (chunk) => { output += chunk; });
+  child.stderr.on('data', (chunk) => { output += chunk; });
+  const code = await new Promise((resolve) => child.on('close', resolve));
+  assert.doesNotMatch(output, /fixture-secret|must-not-be-logged/);
+  return { calls, code, output };
+}
+
+test('alpha routes only exact alpha images to alpha Dokploy applications', async (t) => {
+  const images = { api: `ghcr.io/happier-dev/relay-server:0.3.0-alpha-${'a'.repeat(40)}` };
+  const accepted = await scenario(t, { images, overrides: { DEPLOY_ENVIRONMENT: 'alpha' } });
+  assert.equal(accepted.code, 0);
+  assert.ok(accepted.calls.some(({ route }) => route.endsWith('application.deploy')));
+  const legacy = await scenario(t, { images, overrides: { DEPLOY_ENVIRONMENT: 'preview' } });
+  assert.equal(legacy.code, 1);
+  assert.deepEqual(legacy.calls, []);
+  const wrongRing = await scenario(t, { overrides: { DEPLOY_ENVIRONMENT: 'alpha' } });
+  assert.equal(wrongRing.code, 1);
+  assert.deepEqual(wrongRing.calls, []);
+});
+
+test('deploys API and worker exact images while retaining Dokploy registry credentials', async (t) => {
+  const { calls, code, output } = await scenario(t);
+  assert.equal(code, 0, output);
+  const updates = calls.filter((call) => call.route.endsWith('application.update')).map((call) => call.body);
+  assert.equal(updates.length, 2);
+  for (const [index, role] of ['api', 'worker'].entries()) {
+    assert.equal(updates[index].dockerImage, 'ghcr.io/happier-dev/relay-server:0.2.0-preview-abc');
+    assert.match(updates[index].env, /DATABASE_URL=must-not-be-logged/);
+    assert.match(updates[index].env, /RUN_MIGRATIONS=0/);
+    const env = parseEnv(updates[index].env);
+    assert.equal(env.HAPPIER_SERVER_FLAVOR, 'full');
+    assert.equal(env.HAPPIER_DB_PROVIDER, 'postgres');
+    assert.equal(env.HAPPIER_SERVER_UI_REQUIRED, '0');
+    assert.equal(env.SERVER_ROLE, role);
+  }
+  assert.deepEqual(calls.filter((call) => call.route.endsWith('application.deploy')).map((call) => call.body.applicationId), ['api-id', 'worker-id']);
+});
+
+test('an unmigrated Git source refuses deployment before any write', async (t) => {
+  const { calls, code } = await scenario(t, { sourceType: 'github' });
+  assert.notEqual(code, 0);
+  assert.ok(calls.length > 0);
+  assert.ok(calls.every((call) => call.body === null));
+});
+
+test('redeployment preserves env added after a previous runtime override block', async (t) => {
+  const rollout = {}, env = 'DATABASE_URL=must-not-be-logged\n# Happier image runtime configuration\nSERVER_ROLE=old\n# End Happier image runtime configuration\nADDED_LATER=retained\n';
+  const result = await scenario(t, { env });
+  assert.equal(result.code, 0, result.output);
+  for (const call of result.calls.filter((call) => call.route.endsWith('application.update'))) {
+    assert.equal(parseEnv(call.body.env).ADDED_LATER, 'retained');
+    assert.equal(call.body.env.split('# Happier image runtime configuration').length, 2);
+  }
+});
+
+test('UI uses the public generic webapp image and runtime server URL', async (t) => {
+  const result = await scenario(t, { images: { ui: 'ghcr.io/happier-dev/webapp:0.2.0-preview-abc' } });
+  assert.equal(result.code, 0, result.output);
+  const update = result.calls.find((call) => call.route.endsWith('application.update')).body;
+  assert.equal(update.applicationId, 'ui-id');
+  assert.equal(parseEnv(update.env).HAPPIER_WEBAPP_SERVER_URL, 'https://api.example.test');
+  assert.equal(parseEnv(update.env).DATABASE_URL, 'must-not-be-logged');
+});
+
+test('an image update failure stops before triggering deployment and redacts response bodies', async (t) => {
+  const { calls, code, output } = await scenario(t, { failure: 'application.update' });
+  assert.notEqual(code, 0);
+  assert.match(output, /500/);
+  assert.ok(!calls.some((call) => call.route.endsWith('application.deploy')));
+});
+
+test('manual rollback deploys API before worker regardless of JSON key order', async (t) => {
+  const result = await scenario(t, { images: {
+    worker: 'ghcr.io/happier-dev/relay-server:0.2.0-preview-abc',
+    api: 'ghcr.io/happier-dev/relay-server:0.2.0-preview-abc',
+  } });
+  assert.equal(result.code, 0, result.output);
+  assert.deepEqual(result.calls.filter((call) => call.route.endsWith('application.deploy')).map((call) => call.body.applicationId), ['api-id', 'worker-id']);
+});
+
+test('missing operator credentials fails visibly before any request', async (t) => {
+  const result = await scenario(t, { overrides: { DOKPLOY_API_KEY: '' } });
+  assert.notEqual(result.code, 0);
+  assert.match(result.output, /DOKPLOY_API_KEY/);
+  assert.deepEqual(result.calls, []);
+});
+
+test('missing target UI URL fails before writing application configuration', async (t) => {
+  const result = await scenario(t, { images: { ui: 'ghcr.io/happier-dev/webapp:0.2.0-preview-abc' },
+    overrides: { DOKPLOY_UI_SERVER_URL: '' } });
+  assert.notEqual(result.code, 0);
+  assert.match(result.output, /DOKPLOY_UI_SERVER_URL/);
+  assert.ok(result.calls.every((call) => call.body === null));
+});
+
+const unconfigured = { DOKPLOY_API_URL: '', DOKPLOY_API_KEY: '', DOKPLOY_API_APPLICATION_ID: '', DOKPLOY_WORKER_APPLICATION_ID: '', DOKPLOY_UI_APPLICATION_ID: '' };
+
+test('a non-production environment without hosted applications skips deployment like the webhook path', async (t) => {
+  const { calls, code, output } = await scenario(t, { overrides: { ...unconfigured, DEPLOY_ENVIRONMENT: 'preview' } });
+  assert.equal(code, 0, output);
+  assert.equal(calls.length, 0);
+  assert.match(output, /::notice::/);
+});
+
+test('production without hosted applications still fails instead of silently skipping', async (t) => {
+  for (const environment of ['production', undefined]) {
+    const overrides = { ...unconfigured, ...(environment ? { DEPLOY_ENVIRONMENT: environment } : {}) };
+    const { calls, code } = await scenario(t, { overrides });
+    assert.equal(code, 1);
+    assert.equal(calls.length, 0);
+  }
+});
+
+
+test('server rollout waits for the old image to change and observes every replica health and exact image', async (t) => {
+  const result = await scenario(t, { rollout: { pending: true } });
+  assert.equal(result.code, 0, result.output);
+  assert.match(result.output, /rollout pending: api/);
+  assert.match(result.output, /rollout confirmed: api/);
+  assert.match(result.output, /rollout confirmed: worker/);
+});
+
+test('a Swarm rollback fails deployment instead of reporting the accepted trigger as success', async (t) => {
+  const result = await scenario(t, { rollout: { rollback: true } });
+  assert.equal(result.code, 1, result.output);
+  assert.match(result.output, /rollback_completed/);
+  assert.equal(result.calls.filter(call => call.route.endsWith('application.deploy')).length, 1);
+});
+
+test('missing Dokploy rollout read permission refuses before mutating application configuration', async (t) => {
+  const result = await scenario(t, { rollout: { readDenied: true } });
+  assert.equal(result.code, 1, result.output);
+  assert.match(result.output, /docker.getConfig.*403/);
+  assert.ok(result.calls.every(call => call.body === null));
+});
+
+test('a completed rollout with a stale replica fails exact-image verification', async (t) => {
+  const result = await scenario(t, { rollout: { mixed: true } });
+  assert.equal(result.code, 1, result.output);
+  assert.match(result.output, /replica.*image/);
+});
+
+test('unhealthy replicas and missing health checks fail visibly', async (t) => {
+  for (const rollout of [{ unhealthy: true }, { noHealth: true }]) {
+    const result = await scenario(t, { rollout });
+    assert.equal(result.code, 1, result.output);
+    assert.match(result.output, /health/);
+  }
+});
+
+
+test('a service without a health check is confirmed by its completed Swarm update on the exact image', async (t) => {
+  // Production worker (2026-12-07): no service or image health check; Swarm's update monitor owns liveness.
+  const result = await scenario(t, { rollout: { noServiceHealthcheck: true, pending: true } });
+  assert.equal(result.code, 0, result.output);
+  assert.match(result.output, /rollout confirmed: api/);
+  assert.match(result.output, /rollout confirmed: worker/);
+});
+
+test('container health starting keeps the rollout pending until healthy', async (t) => {
+  const result = await scenario(t, { rollout: { starting: true } });
+  assert.equal(result.code, 0, result.output);
+  assert.match(result.output, /rollout pending: api/);
+  assert.match(result.output, /rollout confirmed: api/);
+});
+
+test('a scaled-to-zero server refuses live confirmation before any write', async (t) => {
+  const result = await scenario(t, { rollout: { scaledZero: true } });
+  assert.equal(result.code, 1, result.output);
+  assert.match(result.output, /running replicas/);
+  assert.ok(result.calls.every(call => call.body === null));
+});

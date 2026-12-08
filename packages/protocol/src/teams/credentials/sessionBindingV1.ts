@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { SessionMetadataOwnerPatchV1Schema } from '../../sessions/metadata/sessionMetadataSchemasV1.js';
 import { SessionMetadataInactiveModelIntentExpectationV1Schema } from '../../sessions/metadata/sessionMetadataSchemasV1.js';
 import {
@@ -22,7 +22,7 @@ export type SessionTeamCredentialBindingMutationOperationV1 = z.infer<
  * witness-only operation.
  */
 export const SessionTeamCredentialBindingMetadataPatchV1Schema =
-  lazyZodSchema(() => z.extend(z.omit(SessionMetadataOwnerPatchV1Schema, { projectKey: true, publisherPrecondition: true, activitySummaryV1: true, sharedActionConfirmationSummaryV1: true }), {
+  lazyZodSchema(() => z.extend(z.omit(SessionMetadataOwnerPatchV1Schema, { usageLimitWaitV1: true, projectKey: true, activitySummaryV1: true, sharedActionConfirmationSummaryV1: true }), {
     mode: z.literal('owner_team_credential_binding'),
     operation: SessionTeamCredentialBindingMutationOperationV1Schema,
     teamCredentialBindings: SessionTeamCredentialBindingIntentsV1Schema.check(z.minLength(1)),
@@ -30,6 +30,10 @@ export const SessionTeamCredentialBindingMetadataPatchV1Schema =
     teamVisibilityGrantConsent: z.optional(z.strictObject({ teamId: z.string().check(z.minLength(1)) })),
     sessionExpectation: z.optional(SessionMetadataInactiveModelIntentExpectationV1Schema),
   }).check(z.superRefine((value, context) => {
+    if (value.publisherPrecondition && value.sessionExpectation) {
+      context.addIssue({ code: 'custom', path: ['publisherPrecondition'],
+        message: 'Current publisher and inactive Session conditions are mutually exclusive.' });
+    }
     const expectedOperation = value.teamCredentialBindings[0]?.slot.kind === 'provider_model'
       ? 'session.model.set'
       : 'session.connected_service.switch';
@@ -63,30 +67,4 @@ export type SessionTeamCredentialBindingMetadataPatchV1 = z.infer<
   typeof SessionTeamCredentialBindingMetadataPatchV1Schema
 >;
 
-export const SessionTeamCredentialBindingRejectionV1Schema = lazyZodSchema(() => z.enum([
-  'invalid_input',
-  'feature_disabled',
-  'session_missing',
-  'session_owner_mismatch',
-  'resource_missing',
-  'resource_changed',
-  'access_removed',
-  'disabled',
-  'resource_corrupt',
-  'source_owner_required',
-  'source_replaced_or_missing',
-  'team_context_required',
-  'team_visibility_required',
-  'broker_unavailable',
-  'update_required',
-  'authentication_required',
-  'authentication_unavailable',
-]));
-export type SessionTeamCredentialBindingRejectionV1 = z.infer<
-  typeof SessionTeamCredentialBindingRejectionV1Schema
->;
-
-export const SessionTeamCredentialBindingMutationRejectionV1Schema = lazyZodSchema(() => z.strictObject({
-  code: z.literal('session_team_credential_binding_rejected'),
-  reason: SessionTeamCredentialBindingRejectionV1Schema,
-}));
+export * from './sessionBindingRejectionV1.js';

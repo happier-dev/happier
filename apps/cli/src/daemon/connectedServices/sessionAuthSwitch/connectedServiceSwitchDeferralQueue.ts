@@ -1,3 +1,5 @@
+import type { ConnectedAccountServiceKey } from '@happier-dev/protocol';
+
 type ConnectedServiceSwitchDeferralPolicy =
     | 'defer_until_turn_boundary'
     | 'defer_until_idle';
@@ -6,7 +8,6 @@ type ConnectedServiceSwitchSource = 'manual' | 'automatic';
 
 type ConnectedServiceSwitchDeferralCompletionReason =
     | 'completed_at_boundary'
-    | 'aborted_after_timeout'
     | 'switch_cancelled'
     | 'session_terminated'
     | 'daemon_shutdown';
@@ -29,17 +30,18 @@ type ConnectedServiceSwitchRequest = Readonly<{
     policy: ConnectedServiceSwitchDeferralPolicy;
     source: ConnectedServiceSwitchSource;
     target: ConnectedServiceSwitchTarget;
+    signal?: AbortSignal;
     runSwitch: (signal?: AbortSignal) => Promise<unknown>;
 }>;
 
 type ConnectedServiceSwitchDeferralQueueParams = Readonly<{
-    timeoutMs: number;
     disableDeferral: boolean;
     emitSessionEvent?: (sessionId: string, event: unknown) => void | Promise<void>;
-    nowMs?: () => number;
 }>;
 
 type DeferredRequest = Readonly<{
+    signal?: AbortSignal;
+    matchesTarget: boolean;
     resolve: (result: unknown) => void;
     reject: (error: unknown) => void;
 }>;
@@ -51,8 +53,6 @@ type PendingSwitch = {
     target: ConnectedServiceSwitchTarget;
     runSwitch: (signal?: AbortSignal) => Promise<unknown>;
     executionCancellation: AbortController;
-    requestedAtMs: number;
-    timer: ReturnType<typeof setTimeout> | null;
     requests: DeferredRequest[];
     settled: boolean;
     // Claimed synchronously when execution begins (before the runSwitch await) so a second terminal
@@ -61,8 +61,7 @@ type PendingSwitch = {
     // POST-EFFECT SETTLEMENT: set once runSwitch has RESOLVED, i.e. the switch already produced its
     // (possibly irreversible) effect — for a planned runner restart that is the emitted signal. From
     // that moment the request can only be applied or applied-with-incomplete-evidence, never
-    // rollback-safe-failed, so `settlePending` refuses to reject it. A still-pending runSwitch
-    // (execution timeout, CL-1) is NOT proven applied and keeps rejecting.
+    // rollback-safe-failed, so `settlePending` refuses to reject it.
     effectApplied: boolean;
     selectedResult: unknown;
     admissionTail: Promise<void>;
@@ -72,10 +71,6 @@ type SessionTurnState = {
     inFlight: boolean;
     lastEvent: ConnectedServiceTurnLifecycleEvent | null;
     hasProviderActivityThisTurn: boolean;
-    // True when a deferred switch's forced-boundary timeout closed a LIVE turn (the switch genuinely
-    // interrupted in-flight work). Consumed by the continuation replay plan, which resolves AFTER the
-    // forced close (inFlight already false there). Cleared when the next turn starts.
-    forcedSwitchInterruptedLiveTurn: boolean;
 };
 
 export type ConnectedServiceSwitchTurnLifecycleState = Readonly<SessionTurnState>;
@@ -84,7 +79,6 @@ export class ConnectedServiceSwitchDeferralConflictError extends Error {
     public readonly code:
         | 'group_generation_conflict'
         | 'switch_cancelled'
-        | 'switch_execution_timeout'
         | 'session_terminated'
         | 'daemon_shutdown';
 
@@ -135,7 +129,7 @@ function shouldReplacePending(input: Readonly<{
     return true;
 }
 
-function createDeferredPromise(): Readonly<{
+function createDeferredPromise(signal: AbortSignal | undefined, matchesTarget: boolean): Readonly<{
     promise: Promise<unknown>;
     request: DeferredRequest;
 }> {
@@ -148,6 +142,8 @@ function createDeferredPromise(): Readonly<{
     return {
         promise,
         request: {
+            signal,
+            matchesTarget,
             resolve: (result) => resolve?.(result),
             reject: (error) => reject?.(error),
         },
@@ -170,8 +166,6 @@ export type ConnectedServiceSwitchDeferralQueue = Readonly<{
 export function createConnectedServiceSwitchDeferralQueue(
     params: ConnectedServiceSwitchDeferralQueueParams,
 ): ConnectedServiceSwitchDeferralQueue {
-    const timeoutMs = Number.isFinite(params.timeoutMs) ? Math.max(1_000, Math.trunc(params.timeoutMs)) : 60_000;
-    const nowMs = params.nowMs ?? Date.now;
     const turnStateBySessionId = new Map<string, SessionTurnState>();
     const pendingBySessionId = new Map<string, PendingSwitch>();
 
@@ -186,28 +180,20 @@ export function createConnectedServiceSwitchDeferralQueue(
             inFlight: false,
             lastEvent: null,
             hasProviderActivityThisTurn: false,
-            forcedSwitchInterruptedLiveTurn: false,
         };
         turnStateBySessionId.set(sessionId, created);
         return created;
-    };
-
-    const clearPendingTimer = (pending: PendingSwitch): void => {
-        if (!pending.timer) return;
-        clearTimeout(pending.timer);
-        pending.timer = null;
     };
 
     const settlePending = (pending: PendingSwitch, action: 'resolve' | 'reject', error?: unknown): void => {
         if (pending.settled) return;
         pending.settled = true;
         pending.executionCancellation.abort();
-        clearPendingTimer(pending);
         if (pendingBySessionId.get(pending.sessionId) === pending) {
             pendingBySessionId.delete(pending.sessionId);
         }
         // Once the switch effect has landed, every later failure (completion-event admission,
-        // execution deadline, session teardown, daemon shutdown) is missing EVIDENCE, not an
+        // session teardown, daemon shutdown) is missing EVIDENCE, not an
         // un-happened switch. Rejecting here would tell the caller the switch can be rolled back
         // over an effect it can no longer undo, so the post-effect witness wins at this one seam.
         const settledAction = pending.effectApplied ? 'resolve' : action;
@@ -235,37 +221,10 @@ export function createConnectedServiceSwitchDeferralQueue(
         pending: PendingSwitch,
         reason: ConnectedServiceSwitchDeferralCompletionReason,
     ): Promise<void> => {
-        if (pending.settled || pending.executing) return;
+        if (pending.settled || pending.executing || pending.executionCancellation.signal.aborted) return;
         // Claim execution synchronously, before the first await, so concurrent terminal events (or a
-        // timeout racing a terminal event) cannot both pass the guard and double-invoke runSwitch.
+        // cancellation racing a terminal event) cannot both pass the guard and double-invoke runSwitch.
         pending.executing = true;
-        clearPendingTimer(pending);
-        // CL-1: the deferral-window timer cleared above only bounds the WAIT for a boundary. Bound the
-        // runSwitch execution itself too, so a hung switch (stuck materialization, wedged restart signal)
-        // rejects the deferred callers instead of stranding them until session teardown. A late runSwitch
-        // outcome after the deadline is ignored via the settled guard; the switch machinery downstream is
-        // generation-guarded against a stale completion racing a newer request. The completion event
-        // reuses the existing wire reason 'aborted_after_timeout' — no new wire enum member.
-        const executionDeadline = setTimeout(() => {
-            if (pending.settled) return;
-            pending.executionCancellation.abort();
-            void (async () => {
-                try {
-                    admitPendingEvent(pending, {
-                        type: 'connected_service_account_switch_deferral_completed',
-                        policy: pending.policy,
-                        reason: 'aborted_after_timeout',
-                    });
-                    await pending.admissionTail;
-                    settlePending(pending, 'reject', new ConnectedServiceSwitchDeferralConflictError({
-                        code: 'switch_execution_timeout',
-                        message: `Connected-service deferred switch execution exceeded ${timeoutMs}ms`,
-                    }));
-                } catch (error) {
-                    settlePending(pending, 'reject', error);
-                }
-            })();
-        }, timeoutMs);
         try {
             pending.selectedResult = await pending.runSwitch(pending.executionCancellation.signal);
             pending.effectApplied = true;
@@ -280,8 +239,6 @@ export function createConnectedServiceSwitchDeferralQueue(
         } catch (error) {
             if (pending.settled) return;
             settlePending(pending, 'reject', error);
-        } finally {
-            clearTimeout(executionDeadline);
         }
     };
 
@@ -304,6 +261,11 @@ export function createConnectedServiceSwitchDeferralQueue(
         settlePending(pending, 'reject', error);
     };
 
+    const switchCancelled = () => new ConnectedServiceSwitchDeferralConflictError({
+        code: 'switch_cancelled',
+        message: 'Connected-service deferred switch was cancelled',
+    });
+
     const rejectSupersededPending = async (pending: PendingSwitch): Promise<void> => {
         if (pending.settled) return;
         pending.executionCancellation.abort();
@@ -313,33 +275,7 @@ export function createConnectedServiceSwitchDeferralQueue(
             reason: 'switch_cancelled',
         });
         await pending.admissionTail;
-        const error = new ConnectedServiceSwitchDeferralConflictError({
-            code: 'switch_cancelled',
-            message: 'Connected-service deferred switch was superseded by a newer request',
-        });
-        settlePending(pending, 'reject', error);
-    };
-
-    const schedulePendingTimeout = (pending: PendingSwitch): void => {
-        clearPendingTimer(pending);
-        pending.timer = setTimeout(() => {
-            // The boundary never arrived in time. Force the turn to a closed boundary BEFORE running
-            // the forced switch so `isTurnInFlight` stops reporting it as live — otherwise the
-            // managed-server release guard would keep deferring this now-forced switch (which would
-            // leave the prior-fingerprint server pinned). The forced close is observable as
-            // turn_cancelled; the switch still emits its `aborted_after_timeout` completion event.
-            const state = turnStateBySessionId.get(pending.sessionId);
-            if (state?.inFlight === true) {
-                state.inFlight = false;
-                state.lastEvent = 'turn_cancelled';
-                // The forced boundary interrupted a LIVE turn: record the fact for the continuation
-                // replay plan, which runs after this close and can no longer observe inFlight
-                // (idle-session manual switches must NOT send continuation prompts; genuinely
-                // interrupted ones must).
-                state.forcedSwitchInterruptedLiveTurn = true;
-            }
-            void executePendingSwitch(pending, 'aborted_after_timeout');
-        }, timeoutMs);
+        settlePending(pending, 'reject', switchCancelled());
     };
 
     const shouldRunImmediately = (input: ConnectedServiceSwitchRequest): boolean => {
@@ -351,88 +287,94 @@ export function createConnectedServiceSwitchDeferralQueue(
         return state.inFlight !== true;
     };
 
+    const joinPending = async (pending: PendingSwitch, signal: AbortSignal | undefined, matchesTarget: boolean): Promise<unknown> => {
+        const { promise, request } = createDeferredPromise(signal, matchesTarget);
+        pending.requests.push(request);
+        const withdraw = () => {
+            if (pending.settled || pending.effectApplied) return;
+            if (!pending.executing) {
+                pending.requests.splice(pending.requests.indexOf(request), 1);
+                request.reject(switchCancelled());
+            }
+            // Only requests for this target can keep its switch alive. An automatic
+            // request waiting behind a different manual target is a passive join.
+            if (pending.requests.some(waiter => waiter.matchesTarget && !waiter.signal?.aborted)) return;
+            if (pending.executing) {
+                // Let the selected callback settle. The restart owner observes the signal
+                // at the effect boundary and keeps its resulting receipt if it committed.
+                pending.executionCancellation.abort();
+            } else {
+                settlePending(pending, 'reject', switchCancelled());
+                admitPendingEvent(pending, {
+                    type: 'connected_service_account_switch_deferral_completed',
+                    policy: pending.policy,
+                    reason: 'switch_cancelled',
+                });
+            }
+        };
+        signal?.addEventListener('abort', withdraw, { once: true });
+        try {
+            return await promise;
+        } finally {
+            signal?.removeEventListener('abort', withdraw);
+        }
+    };
+
     const requestSwitch = async (input: ConnectedServiceSwitchRequest): Promise<unknown> => {
         const sessionId = String(input.sessionId ?? '').trim();
         if (!sessionId) return;
+        if (input.signal?.aborted) throw switchCancelled();
         const target = normalizeTarget(input.target);
         if (shouldRunImmediately(input)) {
-            return await input.runSwitch();
+            return await input.runSwitch(input.signal);
         }
 
-        const deferred = createDeferredPromise();
         const pending = pendingBySessionId.get(sessionId);
-        if (!pending) {
-            const created: PendingSwitch = {
-                sessionId,
-                policy: input.policy,
-                source: input.source,
-                target,
-                runSwitch: input.runSwitch,
-                executionCancellation: new AbortController(),
-                requestedAtMs: nowMs(),
-                timer: null,
-                requests: [deferred.request],
-                settled: false,
-                executing: false,
-                effectApplied: false,
-                selectedResult: undefined,
-                admissionTail: Promise.resolve(),
-            };
-            pendingBySessionId.set(sessionId, created);
-            schedulePendingTimeout(created);
-            admitPendingEvent(created, {
-                type: 'connected_service_account_switch_deferred',
-                policy: input.policy,
-                awaitingBoundary: input.policy === 'defer_until_turn_boundary',
-                timeoutMs,
-            });
-            return await deferred.promise;
+        if (pending && isSameConnectedServiceSwitchTarget(pending.target, target)) {
+            return await joinPending(pending, input.signal, true);
         }
-
-        if (isSameConnectedServiceSwitchTarget(pending.target, target)) {
-            pending.requests.push(deferred.request);
-            return await deferred.promise;
-        }
-
-        if (isOlderGeneration({ pending: pending.target, next: target })) {
+        if (pending && isOlderGeneration({ pending: pending.target, next: target })) {
             throw new ConnectedServiceSwitchDeferralConflictError({
                 code: 'group_generation_conflict',
                 message: 'Connected-service switch generation is older than pending deferred switch',
             });
         }
-
-        if (!shouldReplacePending({ pendingSource: pending.source, nextSource: input.source })) {
-            pending.requests.push(deferred.request);
-            return await deferred.promise;
+        if (pending && !shouldReplacePending({ pendingSource: pending.source, nextSource: input.source })) {
+            return await joinPending(pending, input.signal, false);
         }
 
-        const replacement: PendingSwitch = {
+        const selected: PendingSwitch = {
             sessionId,
             policy: input.policy,
             source: input.source,
             target,
             runSwitch: input.runSwitch,
             executionCancellation: new AbortController(),
-            requestedAtMs: nowMs(),
-            timer: null,
-            requests: [deferred.request],
+            requests: [],
             settled: false,
             executing: false,
             effectApplied: false,
             selectedResult: undefined,
             admissionTail: Promise.resolve(),
         };
-        pendingBySessionId.set(sessionId, replacement);
-        schedulePendingTimeout(replacement);
-        admitPendingEvent(pending, {
-            type: 'connected_service_account_switch_deferral_superseded',
-            policy: input.policy,
-            timeoutMs,
-        });
-        void rejectSupersededPending(pending).catch((error) => {
-            settlePending(pending, 'reject', error);
-        });
-        return await deferred.promise;
+        pendingBySessionId.set(sessionId, selected);
+        const result = joinPending(selected, input.signal, true);
+        if (pending) {
+            admitPendingEvent(pending, {
+                type: 'connected_service_account_switch_deferral_superseded',
+                policy: input.policy,
+            });
+            void rejectSupersededPending(pending).catch((error) => {
+                settlePending(pending, 'reject', error);
+            });
+        } else {
+            admitPendingEvent(selected, {
+                type: 'connected_service_account_switch_deferred',
+                policy: input.policy,
+                awaitingBoundary: input.policy === 'defer_until_turn_boundary',
+            });
+        }
+        return await result;
     };
 
     const recordTurnLifecycleEvent = (input: Readonly<{
@@ -448,8 +390,6 @@ export function createConnectedServiceSwitchDeferralQueue(
             state.inFlight = input.event === 'prompt_or_steer'
                 ? input.activeTurnIdWitness !== null
                 : true;
-            // A new turn supersedes any recorded forced-boundary interruption of a previous turn.
-            state.forcedSwitchInterruptedLiveTurn = false;
             if (input.event === 'prompt_or_steer') {
                 state.hasProviderActivityThisTurn = false;
             }
@@ -461,8 +401,8 @@ export function createConnectedServiceSwitchDeferralQueue(
         state.inFlight = false;
         const pending = pendingBySessionId.get(sessionId);
         if (!pending) return;
-        if (input.event === 'assistant_message_end') {
-            void executePendingSwitch(pending, 'completed_at_boundary');
+        if (input.event === 'turn_cancelled' && !pending.executing) {
+            void rejectSupersededPending(pending).catch((error) => settlePending(pending, 'reject', error));
             return;
         }
         void executePendingSwitch(pending, 'completed_at_boundary');
@@ -481,7 +421,6 @@ export function createConnectedServiceSwitchDeferralQueue(
                 inFlight: false,
                 lastEvent: null,
                 hasProviderActivityThisTurn: false,
-                forcedSwitchInterruptedLiveTurn: false,
             };
         }
         const state = readTurnState(normalizedSessionId);
@@ -489,7 +428,6 @@ export function createConnectedServiceSwitchDeferralQueue(
             inFlight: state.inFlight,
             lastEvent: state.lastEvent,
             hasProviderActivityThisTurn: state.hasProviderActivityThisTurn,
-            forcedSwitchInterruptedLiveTurn: state.forcedSwitchInterruptedLiveTurn,
         };
     };
 
@@ -500,10 +438,7 @@ export function createConnectedServiceSwitchDeferralQueue(
         const normalizedSessionId = String(sessionId ?? '').trim();
         if (!normalizedSessionId) return;
         if (reason === 'session_restarting') {
-            // The runner is going away BECAUSE this switch restarted it. The old process's turn is
-            // over, but the fact that a forced boundary interrupted a LIVE turn is the evidence the
-            // continuation replay plan consumes AFTER the exit — dropping it here silently loses the
-            // user's turn. Close the turn, keep the interruption witness until the next turn starts.
+            // Runner retirement closes its turn while the selected switch settles.
             const state = turnStateBySessionId.get(normalizedSessionId);
             if (state) {
                 state.inFlight = false;
@@ -539,4 +474,3 @@ export function createConnectedServiceSwitchDeferralQueue(
         cancelAll,
     };
 }
-import type { ConnectedAccountServiceKey } from '@happier-dev/protocol';

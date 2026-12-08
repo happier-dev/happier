@@ -1,3 +1,4 @@
+import { isLaunchUsable, whenLaunchUsable } from '@/boot/launchCurtain';
 import { REMOTE_HOST_ROWS_ROUTE_V1, RemoteHostCatalogRecordV1Schema, RemoteHostCatalogRowReadResponseV1Schema, loadRemoteHostCatalogV1,
     RemoteHostCatalogRowMutationV1Schema, RemoteHostCatalogRowMutationResponseV1Schema, sealRemoteHostCatalogContentV1,
     type RemoteHostCatalogRowReadResponseV1, type RemoteHostCatalogSnapshotV1, type RemoteHostRecordV1,
@@ -13,7 +14,7 @@ import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/a
 import type { ServerFetch } from '@/sync/http/client';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { withProfileAccount, type ProfileAccountContext } from './apiProfileCatalog';
-import { classifyAccountStorageReadFailure, resolveAccountStorageContext } from '@/sync/encryption/accountStorageContext';
+import { classifyAccountStorageReadFailure, resolveAccountStorageContext, resolveAccountStorageContextForDisclosure } from '@/sync/encryption/accountStorageContext';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { captureSavedSecretReferenceRevisionsInContext, readSavedSecretCatalogInContext, readSavedSecretReferenceInContext,
     type SavedSecretReferenceRevisionProof } from './apiSavedSecretCatalog';
@@ -24,7 +25,6 @@ import { normalizeAccountSettingsHistoryAfterTransfer } from '@/sync/engine/sett
 import { randomUUID } from '@/platform/randomUUID';
 import { SavedSecretCatalogReferenceCensusV1Schema, type SavedSecretCatalogReferenceCensusV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { applyAcknowledgedRemoteHostCatalog } from '@/sync/store/settings/remoteHostCatalogSnapshot';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 
 export type RemoteHostAccountContext = Pick<ProfileAccountContext,
     'request' | 'assertCurrent' | 'credentials' | 'resolveAccountMode' | 'resolveAccountEncryption' | 'serverId' | 'accountId' | 'accountLifetime' | 'mutateRawSettings'>;
@@ -79,7 +79,7 @@ async function readAdmittedRemoteHostCatalog(context: RemoteHostAccountContext, 
             try { context.assertCurrent(); return true; } catch { return false; }
         } }, signal) });
     const { encryption } = await context.resolveAccountEncryption();
-    const current = await resolveAccountStorageContext(context.credentials, { encryption, request: context.request, usage: 'fresh-authority' });
+    const current = await resolveAccountStorageContextForDisclosure(context.credentials, { encryption, request: context.request });
     context.assertCurrent();
     return current.mode === mode ? catalog : { status: 'unavailable', reason: 'account-mode-mismatch' };
 }
@@ -124,7 +124,7 @@ async function readCapturedRemoteHostCatalogProjection(context: RemoteHostAccoun
     publication?: Readonly<{ onReady?(catalog: RemoteHostCatalogSnapshotV1, current: () => boolean): void; hasPendingCleanup?(): boolean }>): Promise<RemoteHostCatalogSnapshotV1> {
     const assertModeCurrent = async () => {
         const { encryption } = await context.resolveAccountEncryption();
-        const current = await resolveAccountStorageContext(context.credentials, { encryption, request: context.request, usage: 'fresh-authority' });
+        const current = await resolveAccountStorageContextForDisclosure(context.credentials, { encryption, request: context.request });
         context.assertCurrent();
         if (current.mode !== mode) throw new RemoteHostCatalogOperationError('account-mode-mismatch');
     };
@@ -136,6 +136,7 @@ async function readCapturedRemoteHostCatalogProjection(context: RemoteHostAccoun
     };
     return loadRemoteHostCatalogProjectionV1({ mode, material, signal, assertCurrent: context.assertCurrent,
         hasPendingCleanup: publication?.hasPendingCleanup,
+        ...(publication?.onReady && !isLaunchUsable() ? { beforeMaintenance: whenLaunchUsable } : {}),
         readRow: () => readRemoteHostCatalogRowInContext(context, signal), readSource,
         prepareSource: async (_source, hosts) => {
             const resources: NonNullable<RemoteHostActionInputByIdV1['remote_hosts.save']['savedSecretResources']> = [];
@@ -304,9 +305,8 @@ async function mutateRemoteHostCatalogInContext(context: RemoteHostAccountContex
                 const scope = context.accountLifetime.scope;
                 if (context.accountLifetime.isCurrent()) {
                     applyAcknowledgedRemoteHostCatalog(scope, record.hosts, result.revision, true);
-                    fireAndForget(import('@/sync/engine/settings/remoteHostCatalogEngine').then(engine =>
-                        context.accountLifetime.isCurrent() ? engine.invalidateRemoteHostCatalogProjection(scope) : undefined),
-                        { tag: 'remoteHostCatalog.afterAcknowledgedMutation' });
+                    const { retainAcknowledgedRemoteHostCatalog } = await import('@/sync/engine/settings/remoteHostCatalogEngine');
+                    if (context.accountLifetime.isCurrent()) retainAcknowledgedRemoteHostCatalog(scope);
                 }
             } catch { /* Display publication cannot retract the durable row receipt. */ }
             return { ok: true, revision: result.revision };

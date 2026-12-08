@@ -1,11 +1,15 @@
 import {
-    projectSessionAwarenessV1,
+    projectSessionAwarenessV1} from '@happier-dev/protocol/sessions/awareness/projectV1';
+import {
     type ProjectSessionAwarenessV1Input,
-    type SessionContentAvailabilityInputV1,
+    type SessionContentAvailabilityInputV1} from '@happier-dev/protocol/sessions/awareness/inputV1';
+import {
     type SessionViewerProjectionV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/sessions/personal/viewer';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { afterEach, describe, expect, it } from 'vitest';
-import { NO_TEAM_GROUP_CAPABILITIES_V1 } from '@happier-dev/protocol/teams';
+import { teamGroupFixture } from '@/dev/testkit/fixtures/teamFixtures';
+import { t } from '@/text';
 import { applyTeamGroupProjection, resetTeamsSnapshotsForTests } from '@/sync/store/teams/teamsSnapshots';
 import type { SessionListHomeObservation } from '@/sync/domains/session/listing/sessionListHomeObservation';
 
@@ -15,6 +19,7 @@ import {
     resolveSessionContextLine,
     readSessionHomeLastUpdatedRefreshAtMs,
     readSessionHomeLastUpdatedLabelRefreshAtMs,
+    retainPresentedSessionHomeObservations,
 } from './sessionContextPresentation';
 
 function makeAwareness(params: Readonly<{
@@ -56,6 +61,28 @@ const VIEWER_SHARED_DIRECTLY: SessionViewerProjectionV1 = {
 };
 
 describe('sessionContextPresentation', () => {
+    it('retains a current Home across success-clock refetches and republishes once its time is shown', () => {
+        const current = { 'home-a': { phase: 'ready', lastSuccessAt: 1_000 } } as const;
+        const refetched = retainPresentedSessionHomeObservations(current, { 'home-a': { phase: 'ready', lastSuccessAt: 9_000 } });
+        expect(refetched).toBe(current);
+
+        const offline = { 'home-a': { phase: 'offline', lastSuccessAt: 9_000 } } as const;
+        expect(retainPresentedSessionHomeObservations(refetched, offline)).toEqual(offline);
+        const offlineAdvanced = { 'home-a': { phase: 'offline', lastSuccessAt: 12_000 } } as const;
+        expect(retainPresentedSessionHomeObservations(offline, offlineAdvanced)).toEqual(offlineAdvanced);
+        expect(retainPresentedSessionHomeObservations(offline, { ...offline, 'home-b': { phase: 'ready', lastSuccessAt: 1 } }))
+            .toEqual({ ...offline, 'home-b': { phase: 'ready', lastSuccessAt: 1 } });
+    });
+
+    it('retains a first-loading Home once it turns current: both present no freshness', () => {
+        // A Sessions list remount re-demands its Home: loading with no success yet, then current. Measured live:
+        // republishing that redrew every mounted row although no row shows anything different.
+        const loading = { 'home-a': { phase: 'loading', lastSuccessAt: null } } as const;
+        expect(retainPresentedSessionHomeObservations(loading, { 'home-a': { phase: 'ready', lastSuccessAt: 9_000 } })).toBe(loading);
+        const failed = { 'home-a': { phase: 'error', lastSuccessAt: 9_000 } } as const;
+        expect(retainPresentedSessionHomeObservations(loading, failed)).toEqual(failed);
+    });
+
     it('schedules stale Home age changes without adding a freshness expiry to a reachable Home', () => {
         expect(readSessionHomeLastUpdatedRefreshAtMs({ phase: 'offline', lastSuccessAt: 1_000 }, 91_000)).toBe(121_000);
         expect(readSessionHomeLastUpdatedRefreshAtMs({ phase: 'error', lastSuccessAt: 1_000 }, 91_000)).toBe(121_000);
@@ -75,6 +102,7 @@ describe('sessionContextPresentation', () => {
     it('uses the canonical Home label rather than a relay-derived profile or caller name', () => {
         const host = 'happier-agent-qa-orc.localhost:3017';
         const facts = buildSessionContextFacts({ address: { serverId: 'home-a', sessionId: 'session-1' }, homeName: host,
+            currentServerId: 'home-a',
             serverProfile: { id: 'home-a', name: host, serverUrl: `http://${host}`, createdAt: 1, updatedAt: 1, lastUsedAt: 1, source: 'manual' } });
         expect(facts.home?.name).toBe('This Home');
     });
@@ -87,13 +115,13 @@ describe('sessionContextPresentation', () => {
         ]) {
             applyTeamGroupProjection({
                 scope: { serverId, accountId }, address: { serverId, teamId: 'team' }, observedAt: 1,
-                group: { v: 1, id: 'group', teamId: 'team', name, description: null, archivedAt: null,
-                    memberCount: 1, management: { kind: 'native' }, capabilities: NO_TEAM_GROUP_CAPABILITIES_V1 },
+                group: teamGroupFixture({ id: 'group', teamId: 'team', name }),
             });
         }
         const facts = buildSessionContextFacts({
             address: { serverId: 'home-b', sessionId: 'same-session' }, audienceContext,
             audienceScope: { serverId: 'home-b', accountId: 'viewer' },
+            audienceLabel: 'B group',
             awareness: makeAwareness({ content: { mode: 'e2ee', keyState: 'access_pending' } }),
         });
         expect(facts.audience).toEqual({ kind: 'group', label: 'B group' });
@@ -105,6 +133,21 @@ describe('sessionContextPresentation', () => {
         expect(buildSessionContextFacts({
             address: facts.address, audienceScope: { serverId: 'home-b', accountId: 'viewer' },
         }).audience).toBeNull();
+    });
+
+    it('uses the Group unavailable wording when a private audience label cannot be opened', () => {
+        const scope = { serverId: 'home', accountId: 'viewer' };
+        applyTeamGroupProjection({
+            scope, address: { serverId: scope.serverId, teamId: 'team' }, observedAt: 1,
+            group: teamGroupFixture({ id: 'group', teamId: 'team', name: { kind: 'available', label: {
+                content: { t: 'encrypted', c: encodeBase64(new Uint8Array(40), 'base64') }, recipientEnvelope: null,
+            } } }),
+        });
+        const facts = buildSessionContextFacts({
+            address: { serverId: scope.serverId, sessionId: 'session' }, audienceScope: scope,
+            audienceContext: { kind: 'group', teamId: 'team', groupId: 'group' }, audienceLabel: null,
+        });
+        expect(facts.audience).toEqual({ kind: 'group', label: t('common.unavailable') });
     });
 
     it('keeps missing audience, responsibility and content availability unknown while retaining structural workspace context', () => {
@@ -251,8 +294,7 @@ describe('sessionContextPresentation', () => {
         const scope = { serverId: 'home-b', accountId: 'viewer' };
         applyTeamGroupProjection({
             scope, address: { serverId: 'home-b', teamId: 'team' }, observedAt: 1,
-            group: { v: 1, id: 'group', teamId: 'team', name: 'Developers', description: null, archivedAt: null,
-                memberCount: 2, management: { kind: 'native' }, capabilities: NO_TEAM_GROUP_CAPABILITIES_V1 },
+            group: teamGroupFixture({ id: 'group', teamId: 'team', name: 'Developers', memberCount: 2 }),
         });
 
         const locked = projectSessionContextPresentation(buildSessionContextFacts({
@@ -262,6 +304,7 @@ describe('sessionContextPresentation', () => {
             viewer: VIEWER_RESPONSIBLE,
             audienceContext,
             audienceScope: scope,
+            audienceLabel: 'Developers',
             // Supplied by the incumbent Session workspace-display owner from metadata this device
             // decrypted; a locked transcript does not make the Session's location secret.
             workspaceLabel: '~/project',

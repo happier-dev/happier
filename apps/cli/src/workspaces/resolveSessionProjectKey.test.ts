@@ -1,23 +1,24 @@
 import axios from 'axios';
 import { afterEach, expect, it, vi } from 'vitest';
 import { withdrawActiveProjectAccountRowsSnapshot } from './projectAccountRows';
-import { resolveSessionProjectKey } from './resolveSessionProjectKey';
+import { createSessionBirthProjectLookup, resolveSessionProjectKey } from './resolveSessionProjectKey';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { reloadConfiguration } from '@/configuration';
 import { addServerProfile, adoptServerProfileHomeConnectionDescriptor } from '@/server/serverProfiles';
 import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetadata';
+import { createPlainProjectAccountRefRow, mockProjectAccountRowsHttpBoundary } from './projectAccountRows.testkit';
+
+import { accountSettingsParse, createScmCapabilities } from '@happier-dev/protocol';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 
 const serverId = 'association-home';
 const input = { credentials: { token: 'association-token', encryption: null }, serverId, machineId: 'machine', directory: '/repo',
   metadata: { workspaceId: 'checkout', projectId: 'project', path: '/repo' } };
 const workspaceRef = { id: 'checkout', serverId, machineId: 'machine', rootPath: '/repo', projectKey: 'project', createdAtMs: 1 };
 function readRows(refs = [workspaceRef]) {
-  vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode: 'plain', updatedAt: 0 } });
-  return vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { status: 'listed', coverage: 'complete', rows: refs.map(ref => {
-    const key = { kind: 'workspace-ref', serverId: ref.serverId, id: ref.id };
-    return { key, revision: 1, content: { t: 'plain', v: { key, value: ref } } };
-  }) } });
+  return mockProjectAccountRowsHttpBoundary(refs.map(ref => createPlainProjectAccountRefRow(ref, 1)));
 }
 afterEach(() => { vi.restoreAllMocks(); withdrawActiveProjectAccountRowsSnapshot(); });
 it('resolves the exact Account workspace reference and Project key', async () => {
@@ -38,7 +39,7 @@ it('checks a legacy Project marker against the accepted exact-directory ref inst
 });
 it('resolves a directory-only Session through its exact Account checkout', async () => {
   readRows();
-  const metadata = buildCommittedLaunchMetadata({ directory: '/repo', options: { directory: '/repo', machineId: 'machine', memoryEnabled: true } });
+  const metadata = buildCommittedLaunchMetadata({ directory: '/repo', options: { machineId: 'machine', memoryEnabled: true } });
   expect(metadata).not.toHaveProperty('workspaceId');
   expect(metadata).not.toHaveProperty('projectId');
   await expect(resolveSessionProjectKey({ ...input, metadata })).resolves.toMatchObject({
@@ -119,4 +120,66 @@ it('preserves cancellation rather than converting it to pending', async () => {
   const reason = new Error('cancelled');
   readRows().mockImplementation(async () => { controller.abort(reason); throw reason; });
   await expect(resolveSessionProjectKey({ ...input, signal: controller.signal })).rejects.toBe(reason);
+});
+
+function birthLookup(isCurrent = async () => true) {
+  const token = `e30.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.signature`;
+  const serverHttpBaseUrl = 'https://requester.example.test';
+  const credentials = { token, encryption: null, requesterSessionCredentialScope: { serverId, serverHttpBaseUrl } };
+  const operationContext = createInvocationSavedSecretOperationContextV1({
+    credentials, serverHttpBaseUrl, isCurrent,
+    snapshot: { source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 1,
+      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(token) },
+  });
+  const lookup = createSessionBirthProjectLookup({ credentials, operationContext, serverId, machineId: 'machine' });
+  return { lookup, credentials, operationContext };
+}
+
+it('shares the exact requester checkout lookup with plugin admission and withholds a stale placement', async () => {
+  const requests = readRows();
+  let current = true;
+  const { lookup } = birthLookup(async () => current);
+  await expect(lookup.readAssociation('/repo')).resolves.toMatchObject({ kind: 'resolved', projectKey: 'project', workspaceRef });
+  await expect(lookup.readPlacement('/repo', async () => ({ kind: 'not_a_repository' }))).resolves.toEqual({
+    projectKey: 'project', workspaceId: 'checkout',
+  });
+  expect(requests).toHaveBeenCalledTimes(1);
+  expect(requests.mock.calls[0]?.[0]).toBe('https://requester.example.test/v1/account/project-rows/list');
+  current = false;
+  await expect(lookup.readPlacement('/repo', async () => ({ kind: 'not_a_repository' }))).resolves.toBeUndefined();
+});
+
+it('uses the retained exact SCM root for birth from a subdirectory without a second Project read', async () => {
+  const requests = readRows();
+  const { lookup } = birthLookup();
+  await expect(lookup.readAssociation('/repo/child')).resolves.toEqual({ kind: 'none' });
+  await expect(lookup.readPlacement('/repo/child', async () => ({
+    kind: 'inspected',
+    location: {
+      backendId: 'git', mode: '.git', capabilities: createScmCapabilities(),
+      inspection: { rootPath: '/repo' }, checkoutDiscovery: [], checkoutProviderKinds: [],
+    },
+  }))).resolves.toEqual({ projectKey: 'project', workspaceId: 'checkout' });
+  expect(requests).toHaveBeenCalledTimes(1);
+});
+
+it('classifies a complete negative only for the exact workspace and authoritative no-SCM outcome', async () => {
+  const requests = readRows();
+  const { lookup } = birthLookup();
+  await expect(lookup.readPlacement('/other', async () => ({ kind: 'not_a_repository' }))).resolves.toBeUndefined();
+  expect(requests).not.toHaveBeenCalled();
+  await expect(lookup.readAssociation('/other')).resolves.toEqual({ kind: 'none' });
+  await expect(lookup.readPlacement('/other', async () => ({ kind: 'undetermined' }))).resolves.toBeUndefined();
+  await expect(lookup.readPlacement('/other', async () => ({ kind: 'not_a_repository' }))).resolves.toEqual({ projectKey: null });
+});
+
+it('does not borrow a lookup from a different bearer or Home', async () => {
+  const requests = readRows();
+  const { credentials, operationContext } = birthLookup();
+  for (const mismatch of [{ credentials: { ...credentials, token: input.credentials.token }, serverId },
+    { credentials, serverId: 'other-home' }]) {
+    const lookup = createSessionBirthProjectLookup({ ...mismatch, operationContext, machineId: 'machine' });
+    await expect(lookup.readPlacement('/repo', async () => ({ kind: 'not_a_repository' }))).resolves.toBeUndefined();
+  }
+  expect(requests).not.toHaveBeenCalled();
 });

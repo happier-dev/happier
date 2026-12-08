@@ -1,0 +1,14 @@
+name: Install signing dependencies
+description: Install the trusted signing tools from the repository frozen lockfile
+runs:
+  using: composite
+  steps:
+    - name: Set up pinned build package manager
+      shell: bash
+      run: node scripts/ci/setup-pnpm.mjs
+    - name: Install only the signing workspace closure
+      shell: bash
+      run: pnpm --filter @happier-dev/cli-common... --filter @happier-dev/release-runtime... install --frozen-lockfile --ignore-scripts
+    - name: Generate the Protocol embedded policies
+      shell: bash
+      run: node packages/protocol/scripts/generate-embedded-feature-policies.mjs

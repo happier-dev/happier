@@ -4,13 +4,13 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 
 import { CopiedPill } from '@/components/ui/copy/CopiedPill';
 import { useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
-import { setClipboardStringSafe } from '@/utils/ui/clipboard';
+import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { SettingAnchor, SettingRow, SettingSection } from '@/components/settings/shell/SettingRow';
 import { HOME_GITHUB_APP_SETTINGS, TEAM_GITHUB_APP_SETTINGS } from '@/components/settings/identity/identitySettings';
@@ -23,6 +23,9 @@ import type { ActionApprovalRegistration } from '@/components/approvals/actionAp
 import { HomeAdministrationSection } from '../governance/HomeAdministrationSection';
 import type { ManagedGitHubAppSurface } from './managedGitHubAppSurface';
 import {
+    GITHUB_INSTALLATION_ID_REQUIRED,
+    GITHUB_INSTALLATION_IDS_REQUIRED,
+    GITHUB_ORGANIZATION_ID_REQUIRED,
     ManagedGitHubAppFailureRecovery,
     managedGitHubAppFailureMessage,
 } from './ManagedGitHubAppFailure';
@@ -47,20 +50,21 @@ export const ManagedGitHubAppDetailContent = React.memo(function ManagedGitHubAp
     const { owner, scope } = props.surface;
     const settings = owner.kind === 'home' ? HOME_GITHUB_APP_SETTINGS : TEAM_GITHUB_APP_SETTINGS;
     const client = useManagedGitHubAppsClient(scope);
-    const { state, refresh } = useManagedGitHubApps(scope, owner);
+    const { state, refresh } = useManagedGitHubApps(scope, owner, props.registrationId);
     const [installationId, setInstallationId] = React.useState('');
     const [organizationId, setOrganizationId] = React.useState('');
     const [pending, setPending] = React.useState<string | null>(null);
     const [error, setError] = React.useState<string | null>(null);
     const [notice, setNotice] = React.useState<string | null>(null);
     const copyFeedback = useHappierCopyFeedback();
+    const writeClipboard = useClipboardWrite(scope);
     const copyCallbackUrl = React.useCallback(async (url: string) => {
-        if (!await setClipboardStringSafe(url)) {
+        if (!await writeClipboard(url)) {
             await Modal.alertAsync(t('common.error'), t('items.failedToCopyToClipboard'));
             return;
         }
         copyFeedback.markCopied();
-    }, [copyFeedback]);
+    }, [copyFeedback, writeClipboard]);
     const reportApprovalFailure = (code: string) => {
         setNotice(null);
         setError(code);
@@ -71,20 +75,38 @@ export const ManagedGitHubAppDetailContent = React.memo(function ManagedGitHubAp
         setNotice(message);
         announceAccessibilityMessage(message);
     };
-    if (state.kind === 'loading') return <ItemGroup><Item title={t('common.loading')} leftElement={<ActivitySpinner />} showChevron={false} /></ItemGroup>;
+    if (state.kind === 'loading') return <ItemGroup><ItemLoadStateRows testID="github-app-loading" state={{ kind: 'loading' }} rows={2} accessibilityLabel={t('identityAdministration.githubApps')} /></ItemGroup>;
     if (state.kind === 'unavailable') {
-        const message = managedGitHubAppFailureMessage(state.failure.code);
-        return <ItemGroup description={message}><Item title={message} detail={state.failure.retryable ? t('common.retry') : undefined} onPress={state.failure.retryable ? refresh : undefined} showChevron={false} /></ItemGroup>;
+        // The People page's failed-read row: a read that failed says what could not be read.
+        return (
+            <ItemGroup>
+                <ItemLoadStateRows
+                    testID="github-app"
+                    state={{
+                        kind: 'failed',
+                        reason: t('identityAdministration.githubAppsReadFailed'),
+                        onRetry: state.failure.retryable ? refresh : undefined,
+                        homeServerIds: [scope.serverId],
+                    }}
+                />
+            </ItemGroup>
+        );
     }
     const registration = state.registrations.find((item) => item.id === props.registrationId);
-    if (!registration) return <ItemGroup><Item title={t('identityAdministration.error')} showChevron={false} /></ItemGroup>;
+    if (!registration) return <ItemGroup><Item testID="github-app-missing" title={t('identityAdministration.errorMissing')} mode="info" showChevron={false} /></ItemGroup>;
     const installations = state.installations.filter((item) => item.registrationId === registration.id);
     const verify = async () => {
         if (!props.surface.mutationsAvailable || pending !== null) return;
         const githubInstallationId = installationId.trim();
         const githubOrganizationId = organizationId.trim();
-        if (!/^[1-9][0-9]*$/u.test(githubInstallationId) || !/^[1-9][0-9]*$/u.test(githubOrganizationId)) {
-            setError(t('identityAdministration.githubRequired')); return;
+        const installationMissing = !/^[1-9][0-9]*$/u.test(githubInstallationId);
+        const organizationMissing = !/^[1-9][0-9]*$/u.test(githubOrganizationId);
+        if (installationMissing || organizationMissing) {
+            setNotice(null);
+            setError(installationMissing && organizationMissing
+                ? GITHUB_INSTALLATION_IDS_REQUIRED
+                : installationMissing ? GITHUB_INSTALLATION_ID_REQUIRED : GITHUB_ORGANIZATION_ID_REQUIRED);
+            return;
         }
         setPending('verify'); setError(null); setNotice(null);
         try {
@@ -96,7 +118,11 @@ export const ManagedGitHubAppDetailContent = React.memo(function ManagedGitHubAp
                 if (!await openExternalUrl(value.authorizeUrl)) {
                     consumePendingGitHubAppVerification(registration.id);
                     setError('github_verification_open_failed');
+                    return;
                 }
+                // GitHub opens beside this page; say where the verification continues so the
+                // finished request does not read like nothing happened.
+                setNotice(t('identityAdministration.githubVerificationOpened'));
             };
             const result = await client.execute('identity.githubApps.verifyInstallation', {
                 owner, registrationId: registration.id,
@@ -139,6 +165,10 @@ export const ManagedGitHubAppDetailContent = React.memo(function ManagedGitHubAp
             }
             refresh();
         } finally { setPending(null); }
+    };
+    const editVerificationId = (setValue: (value: string) => void) => (value: string) => {
+        setValue(value);
+        setError(null);
     };
     const busy = pending !== null || !props.surface.mutationsAvailable;
     const directoryRoute = props.surface.routes.directory;
@@ -333,11 +363,13 @@ export const ManagedGitHubAppDetailContent = React.memo(function ManagedGitHubAp
                 </ItemGroup>
             ) : null}
             <SettingSection section={settings.sectionRefs.verification}>
-                <ItemGroup title={t('identityAdministration.githubVerifyInstallation')}>
-                    <SettingRow setting={settings.settings.githubInstallationId} accessoryLayout="adaptive" showChevron={false} rightElement={<FieldTextInput testID="github-installation-id" accessibilityLabel={t('identityAdministration.githubInstallationId')} value={installationId} editable={props.surface.mutationsAvailable} keyboardType="number-pad" onChangeText={setInstallationId} />} />
-                    <SettingRow setting={settings.settings.githubOrganizationId} accessoryLayout="adaptive" showChevron={false} rightElement={<FieldTextInput testID="github-organization-id" accessibilityLabel={t('identityAdministration.githubOrganizationId')} value={organizationId} editable={props.surface.mutationsAvailable} keyboardType="number-pad" onChangeText={setOrganizationId} />} />
+                <ItemGroup title={t('identityAdministration.githubVerifyInstallation')} description={t('identityAdministration.githubVerifyInstallationHint')}>
+                    <SettingRow setting={settings.settings.githubInstallationId} accessoryLayout="adaptive" showChevron={false} rightElement={<FieldTextInput testID="github-installation-id" accessibilityLabel={t('identityAdministration.githubInstallationId')} value={installationId} editable={props.surface.mutationsAvailable} keyboardType="number-pad" onChangeText={editVerificationId(setInstallationId)} />} />
+                    <SettingRow setting={settings.settings.githubOrganizationId} accessoryLayout="adaptive" showChevron={false} rightElement={<FieldTextInput testID="github-organization-id" accessibilityLabel={t('identityAdministration.githubOrganizationId')} value={organizationId} editable={props.surface.mutationsAvailable} keyboardType="number-pad" onChangeText={editVerificationId(setOrganizationId)} />} />
                 </ItemGroup>
-                <ItemGroup surface="none">
+                {/* One place answers the press: the opened-on-GitHub notice, an approval wait, or the
+                    failure, with its recovery row when one exists. */}
+                <ItemGroup surface="none" description={notice ?? (error ? managedGitHubAppFailureMessage(error) : undefined)}>
                     <SectionButtonRow>
                         <SettingAnchor setting={settings.settings.verify}>
                             <RoundButton
@@ -353,15 +385,9 @@ export const ManagedGitHubAppDetailContent = React.memo(function ManagedGitHubAp
                             />
                         </SettingAnchor>
                     </SectionButtonRow>
+                    {error ? <ManagedGitHubAppFailureRecovery code={error} surface={props.surface} /> : null}
                 </ItemGroup>
             </SettingSection>
-            {notice ? <ItemGroup><Item testID="github-app-notice" title={notice} showChevron={false} /></ItemGroup> : null}
-            {error ? (
-                <ItemGroup description={managedGitHubAppFailureMessage(error)}>
-                    <Item title={t('identityAdministration.error')} showChevron={false} />
-                    <ManagedGitHubAppFailureRecovery code={error} surface={props.surface} />
-                </ItemGroup>
-            ) : null}
             <SettingSection section={settings.sectionRefs.actions}>
                 <ItemGroup title={t('identityAdministration.actions')}><SettingRow setting={settings.settings.edit} testID="github-app-edit" disabled={busy} onPress={() => router.push(props.surface.routes.edit(registration.id))} /></ItemGroup>
             </SettingSection>

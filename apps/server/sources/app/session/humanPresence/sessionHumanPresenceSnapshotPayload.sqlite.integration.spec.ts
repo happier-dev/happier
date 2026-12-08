@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import type { Server, Socket } from "socket.io";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { db } from "@/storage/db";
@@ -110,19 +111,24 @@ describe("human presence snapshot is not bounded by the inbound transport limit"
         const session = await db.session.create({
             data: { accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: "plain", metadata: "{}" },
         });
-        await Promise.all([first, second].map(account => db.sessionShare.create({ data: {
-            sessionId: session.id, sharedByUserId: owner.id, sharedWithUserId: account.id, accessLevel: "view",
+        await Promise.all([first, second].map(account => db.sessionGrant.create({ data: { principalKind: 'account',
+            sessionId: session.id, createdByAccountId: owner.id, accountId: account.id, accessLevel: "view",
         } })));
         const sockets = [owner, first, second].map((account, index) =>
             createAdmittedPresenceSocketFixture({ id: `payload-socket-${index}`, accountId: account.id, sessionId: session.id }));
         const { io, emissions } = createFixtureIo(sockets);
         const presence = createSessionHumanPresenceService({ io });
+        const delegate = db.session;
+        const findUnique = delegate.findUnique.bind(delegate);
+        const pointReads = vi.spyOn(delegate, "findUnique").mockImplementation(findUnique);
         try {
             notifySessionHumanPresenceAccessChanged({ sessionId: session.id });
             // The full deduplicated observation must leave the process as one
             // replacement regardless of its byte size: the engine's inbound
             // maxHttpBufferSize is not an outbound presence ceiling.
             await expect.poll(() => snapshotPayloads(emissions).at(-1)?.viewers).toHaveLength(3);
+            // One shared access read and one shared check immediately before emit.
+            expect(pointReads).toHaveBeenCalledTimes(2);
             const lastSnapshot = snapshotPayloads(emissions).at(-1)!;
             expect(lastSnapshot.sessionId).toBe(session.id);
             expect(lastSnapshot.viewers.map(value => value.account.accountId).sort())
@@ -135,6 +141,116 @@ describe("human presence snapshot is not bounded by the inbound transport limit"
             await new Promise(resolve => setTimeout(resolve, 300));
             expect(snapshotPayloads(emissions)).toHaveLength(convergedEmissionCount);
         } finally {
+            delegate.findUnique = findUnique;
+            presence.close();
+        }
+    }, 30_000);
+
+    it("drops a queued presence snapshot when a Direct grant is revoked after its access read", async () => {
+        const [owner, viewer] = await Promise.all(["Revocation Owner", "Revoked Viewer"].map(name =>
+            db.account.create({ data: { publicKey: crypto.randomUUID(), name, encryptionMode: "plain" } })));
+        const session = await db.session.create({
+            data: { accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: "plain", metadata: "{}" },
+        });
+        const grant = await db.sessionGrant.create({
+            data: { principalKind: "account", sessionId: session.id, createdByAccountId: owner.id, accountId: viewer.id, accessLevel: "view" },
+        });
+        const ownerSocket = createAdmittedPresenceSocketFixture({ id: "revocation-owner", accountId: owner.id, sessionId: session.id });
+        const viewerSocket = createAdmittedPresenceSocketFixture({ id: "revocation-viewer", accountId: viewer.id, sessionId: session.id });
+        const { io, emissions } = createFixtureIo([ownerSocket, viewerSocket]);
+        const presence = createSessionHumanPresenceService({ io });
+        const delegate = db.session;
+        const findUnique = delegate.findUnique.bind(delegate);
+        let release = () => {};
+        const held = new Promise<void>(resolve => { release = resolve; });
+        let capture = () => {};
+        const captured = new Promise<void>(resolve => { capture = resolve; });
+        try {
+            presence.schedule([session.id]);
+            await expect.poll(() => emissions.at(-1)?.socketIds).toEqual([ownerSocket.id, viewerSocket.id]);
+            emissions.length = 0;
+            vi.spyOn(delegate, "findUnique").mockImplementation(findUnique).mockImplementationOnce(args => {
+                const query = findUnique(args);
+                // Pause only the first real read after it has loaded its grants.
+                return new Proxy(query, {
+                    get(target, property, receiver) {
+                        if (property !== "then") return Reflect.get(target, property, receiver);
+                        return (...callbacks: Parameters<typeof query.then>) => query.then(async row => {
+                            capture();
+                            await held;
+                            return row;
+                        }).then(...callbacks);
+                    },
+                });
+            });
+
+            presence.schedule([session.id]);
+            await captured;
+            // Another writer may commit while its transport is still delivering
+            // the room invalidation. The stale observation must never be emitted.
+            await db.sessionGrant.delete({ where: { id: grant.id } });
+            release();
+
+            await expect.poll(() => emissions.at(-1)?.socketIds).toEqual([ownerSocket.id]);
+            expect(emissions.flatMap(emission => emission.socketIds)).not.toContain(viewerSocket.id);
+            expect(snapshotPayloads(emissions).flatMap(snapshot => snapshot.viewers.map(entry => entry.account.accountId)))
+                .not.toContain(viewer.id);
+        } finally {
+            release();
+            delegate.findUnique = findUnique;
+            presence.close();
+        }
+    }, 30_000);
+
+    it("never emits to a first-batch socket after a separate process revokes it during the next batch", async () => {
+        const [ownerId, viewerId, ...otherIds] = Array.from({ length: 101 }, () => crypto.randomUUID());
+        await db.account.createMany({ data: [ownerId!, viewerId!, ...otherIds].map(id => ({
+            id, publicKey: crypto.randomUUID(), encryptionMode: "plain",
+        })) });
+        const session = await db.session.create({
+            data: { accountId: ownerId!, tag: crypto.randomUUID(), encryptionMode: "plain", metadata: "{}" },
+        });
+        const grant = await db.sessionGrant.create({
+            data: { principalKind: "account", sessionId: session.id, createdByAccountId: ownerId, accountId: viewerId, accessLevel: "view" },
+        });
+        // The authorized viewer is in the first Account batch and the owner is in
+        // the second. The other room sockets simulate old admissions awaiting cleanup.
+        const sockets = [viewerId!, ...otherIds, ownerId!].map((accountId, index) =>
+            createAdmittedPresenceSocketFixture({ id: `cross-process-${index}`, accountId, sessionId: session.id }));
+        const { io, emissions } = createFixtureIo(sockets);
+        const presence = createSessionHumanPresenceService({ io });
+        const delegate = db.session;
+        const findUnique = delegate.findUnique.bind(delegate);
+        let sessionReads = 0;
+        let emissionsAtRevocation: number | undefined;
+        vi.spyOn(delegate, "findUnique").mockImplementation(args => {
+            if (++sessionReads === 4) {
+                // Two initial queries and the first final query have returned.
+                // Commit through another process before the second final query starts,
+                // with no local or cluster notification delivered to this process.
+                execFileSync(process.execPath, ["--input-type=commonjs", "-e", `
+                    const { DatabaseSync } = require("node:sqlite");
+                    const database = new DatabaseSync(process.argv[1]);
+                    try {
+                        const result = database.prepare('DELETE FROM "SessionShare" WHERE "id" = ?').run(process.argv[2]);
+                        if (result.changes !== 1) throw new Error("Expected one revoked grant");
+                    } finally {
+                        database.close();
+                    }
+                `, harness.dbPath, grant.id]);
+                emissionsAtRevocation = emissions.length;
+            }
+            return findUnique(args);
+        });
+        try {
+            presence.schedule([session.id]);
+            await expect.poll(() => emissions.some(emission => emission.socketIds.includes(sockets.at(-1)!.id))).toBe(true);
+            expect(emissionsAtRevocation).toBeDefined();
+            expect(emissions.slice(emissionsAtRevocation).flatMap(emission => emission.socketIds))
+                .not.toContain(sockets[0]!.id);
+            expect(await db.sessionGrant.findUnique({ where: { id: grant.id } })).toBeNull();
+        } finally {
+            delegate.findUnique = findUnique;
             presence.close();
         }
     }, 30_000);
@@ -153,7 +269,7 @@ describe("human presence snapshot is not bounded by the inbound transport limit"
             { teamId: team.id, accountId: owner.id, role: "owner" },
             { teamId: team.id, accountId: member.id, role: "member" },
         ] });
-        await db.sessionTeamGrant.create({ data: {
+        await db.sessionGrant.create({ data: { principalKind: 'team',
             sessionId: session.id,
             teamId: team.id,
             accessLevel: "view",
@@ -375,7 +491,7 @@ describe("human presence snapshot is not bounded by the inbound transport limit"
                 tag: crypto.randomUUID(),
                 encryptionMode: "plain",
                 metadata: "{}",
-                teamGrants: { create: { teamId: team.id, accessLevel: "view", effectiveAt: new Date() } },
+                grants: { create: [{ principalKind: 'team',  teamId: team.id, accessLevel: "view", effectiveAt: new Date()  }] },
             } });
             const socket = createAdmittedPresenceSocketFixture({
                 id: `applicability-${suffix}`, accountId: member.id, sessionId: session.id,

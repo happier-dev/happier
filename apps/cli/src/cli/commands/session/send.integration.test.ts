@@ -67,6 +67,8 @@ describe('happier session send (integration)', () => {
     const machineKeySeed = new Uint8Array(32).fill(8);
     const recipientPublicKey = deriveBoxPublicKeyFromSeed(machineKeySeed);
     const envelope = sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'session',
+      suite: 'legacy',
       dataKey: dek!,
       recipientPublicKey,
       randomBytes: (length) => new Uint8Array(length).fill(5),
@@ -571,6 +573,8 @@ describe('happier session send (integration)', () => {
     sessionAgentStateCiphertext = null;
     sessionDataEncryptionKeyBase64 = encodeBase64Session(
       sealEncryptedDataKeyEnvelopeV1({
+        purpose: 'machine',
+        suite: 'legacy',
         dataKey: dek!,
         recipientPublicKey: deriveBoxPublicKeyFromSeed(machineKeySeed),
         randomBytes: (length) => new Uint8Array(length).fill(5),

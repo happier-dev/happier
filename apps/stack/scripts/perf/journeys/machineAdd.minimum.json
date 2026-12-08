@@ -1,0 +1,62 @@
+{
+  "basis": "Add Machine screen (/settings/machines/add) on one online Machine; static code-split chunks excluded.",
+  "responseBytes": "decodedBytes",
+  "operations": [
+    {
+      "id": "add-governance-eligibility",
+      "consumer": "MachineAddDraftScreen",
+      "reason": "security",
+      "why": "Check Home governance eligibility for Machine creation actions.",
+      "http": [
+        { "endpoint": "POST /v1/home/governance/eligibility/get", "count": 1, "bytes": 2048 }
+      ]
+    },
+    {
+      "id": "add-pools",
+      "consumer": "MachineAddDraftScreen (useMachinePoolProjections)",
+      "reason": "feature",
+      "why": "Read Machine Pool choices once without duplicate reissue when Account scope mounts.",
+      "http": [
+        { "endpoint": "POST /v1/machines/pools/list", "count": 1, "bytes": 4096 }
+      ]
+    },
+    {
+      "id": "add-presets",
+      "consumer": "MachineAddDraftScreen",
+      "reason": "feature",
+      "why": "Read Machine Preset choices for the Add Machine form.",
+      "http": [
+        { "endpoint": "POST /v1/machines/presets/list", "count": 1, "bytes": 4096 }
+      ]
+    },
+    {
+      "id": "add-controller-machines",
+      "consumer": "MachineAddDraftScreen",
+      "reason": "feature",
+      "why": "Read controller Machine candidates once.",
+      "http": [
+        { "endpoint": "POST /v1/machines/read-batch", "count": 1, "bytes": 8192 }
+      ]
+    },
+    {
+      "id": "add-provisioners-list",
+      "consumer": "MachineAddDraftScreen",
+      "reason": "feature",
+      "why": "Authorize and list available Machine provisioners for the Add Machine form.",
+      "http": [
+        { "endpoint": "POST /v1/actions/machines.provisioners.list/execution-authorization", "count": 1, "bytes": 4096 },
+        { "endpoint": "POST /v1/actions/machines.provisioners.list", "count": 1, "bytes": 320000 }
+      ]
+    },
+    {
+      "id": "add-provisioners-check",
+      "consumer": "MachineAddDraftScreen",
+      "reason": "feature",
+      "why": "Authorize and check availability for the selected provisioner.",
+      "http": [
+        { "endpoint": "POST /v1/actions/machines.provisioners.check/execution-authorization", "count": 1, "bytes": 8192 },
+        { "endpoint": "POST /v1/actions/machines.provisioners.check", "count": 1, "bytes": 20480 }
+      ]
+    }
+  ]
+}

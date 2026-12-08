@@ -2,11 +2,15 @@ import * as React from 'react';
 import 'fake-indexeddb/auto';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createMachineFixture, renderHook, standardCleanup } from '@/dev/testkit';
+import { createMachineFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createMachineMetadataFixture, createPlainMachineReadHttpResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installNewSessionScreenModelCommonModuleMocks } from './newSessionScreenModelTestHelpers';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { PROFILE_ROWS_ROUTE_V1, ProfileRecordV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 // The hook does not render Markdown; this patched native package is an external rendering boundary.
 vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () => ({
@@ -24,14 +28,174 @@ const { applyAcpCatalogSnapshot } = await import('@/sync/store/settings/acpCatal
 const { useDaemonMergedProjectionInputs } = await import('@/agents/backendCatalog/useDaemonMergedProjectionInputs');
 const { clearDaemonMergedProjectionCacheForTests } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
 const { NewSessionEmbeddedHostProvider } = await import('../navigation/newSessionHost');
+const { seedAndOpenNewSession } = await import('../newSessionSeedComposer');
+const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+const { applyProfileCatalogSnapshot, beginProfileCatalogLoad, getProfileCatalogSnapshot } = await import('@/sync/store/settings/profileCatalogSnapshot');
+const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
 const { useNewSessionScreenModel } = await import('./useNewSessionScreenModel');
 const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
+const { rememberLastNewSessionAgentPickerView, rememberLastUsedBackendSelection } = await import('@/sync/domains/state/newSessionTargetUiState');
 
 beforeEach(async () => { network.resetRequests(); storage.setState(storage.getInitialState(), true); await prepareSessionDraftPersistenceStorage(); });
 afterEach(async () => { standardCleanup(); clearDaemonMergedProjectionCacheForTests(); await disconnectActiveServerConnection(); });
 afterAll(() => network.dispose());
 
 describe('remembered launch profile through real New Session state', () => {
+    it('requests Profiles only while a presented composer needs them', async () => {
+        const home = await network.addHome('https://composer-profile-demand.test', 'owner');
+        network.setHttpResponder(async input => {
+            const path = new URL(String(input)).pathname;
+            return path === PROFILE_ROWS_ROUTE_V1 ? Response.json({ error: 'not_found' }, { status: 404 }) : null;
+        });
+        await upsertAndActivateServer({ serverUrl: home.serverUrl });
+        await restoreConnectionToActiveServer({ token: home.token });
+        const scope = { serverId: home.id, accountId: 'owner' };
+        await vi.waitFor(() => expect(storage.getState().settingsScope).toEqual(scope));
+        storage.getState().applySettingsLocal({ useProfiles: false });
+
+        const reads = () => network.httpRequests.filter(({ url, method }) =>
+            method === 'GET' && new URL(url).pathname === PROFILE_ROWS_ROUTE_V1).length;
+        const { AgentInput } = await import('@/components/sessions/agentInput/AgentInput');
+        const input = await renderScreen(<AgentInput value="" placeholder="Message" onChangeText={() => {}}
+            onSend={() => {}} autocompleteKinds={[]} autocompleteSuggestions={async () => []} voiceAffordance="none" />);
+        expect(reads()).toBe(0);
+
+        let presented = true;
+        const model = await renderHook(() => useNewSessionScreenModel({ draftId: 'profile-demand' }), {
+            wrapper: ({ children }) => (
+                <PluginSurfaceFocusEligibilityProvider active={presented}>{children}</PluginSurfaceFocusEligibilityProvider>
+            ),
+        });
+        expect(reads()).toBe(0);
+        expect(getProfileCatalogSnapshot(scope)).toBeNull();
+
+        await act(async () => storage.getState().applySettingsLocal({ useProfiles: true }));
+        await vi.waitFor(() => expect(getProfileCatalogSnapshot(scope)?.catalog).toMatchObject({
+            status: 'unavailable', reason: 'unsupported',
+        }));
+        expect(reads()).toBe(1);
+
+        presented = false;
+        await model.rerender();
+        await act(async () => publishHomeAccountChange(home.id, undefined, { profileCatalogAffects: true }));
+        expect(getProfileCatalogSnapshot(scope)?.catalog.status).toBe('loading');
+        expect(reads()).toBe(1);
+
+        presented = true;
+        await model.rerender();
+        await vi.waitFor(() => expect(reads()).toBe(2));
+        await model.unmount();
+        await input.unmount();
+    });
+
+    it('keeps the mounted issue draft’s seeded profile while its Home profile catalog loads', async () => {
+        const savedHome = await network.addHome('https://mounted-profile-seed.test', 'owner');
+        network.setHttpResponder(async input => new URL(String(input)).pathname === '/v1/account/encryption'
+            ? Response.json({ mode: 'plain', updatedAt: 1 }) : null);
+        network.setRpcResponder(async request => request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE
+            ? { protocolVersion: 1, projection: { v: 2, generation: 1, familiesById: {}, agentsById: {
+                claude: { id: 'claude', identity: { pluginId: 'happier.agent.claude', localId: 'claude' }, isBuiltIn: true,
+                    title: 'Claude', capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } },
+            } } } : {});
+        await upsertAndActivateServer({ serverUrl: savedHome.serverUrl });
+        await restoreConnectionToActiveServer({ token: savedHome.token });
+        const scope = { serverId: savedHome.id, accountId: 'owner' };
+        await vi.waitFor(() => expect(storage.getState().settingsScope).toEqual(scope));
+        storage.getState().applySettingsLocal({ useProfiles: false, useEnhancedSessionWizard: false });
+        const machine = createMachineFixture({ id: 'studio', active: true, activeAt: Date.now(), storageMode: 'plain' });
+        storage.getState().applyMachines([machine], false, { sourceServerId: savedHome.id });
+        observeMachinePresenceForTest(scope, ['studio']);
+        const projection = await renderHook(() => useDaemonMergedProjectionInputs({ sections: 'complete', machineId: 'studio', serverId: savedHome.id }));
+        await act(async () => { await vi.waitFor(() => expect(projection.getCurrent().phase).toBe('ready')); });
+        applyAcpCatalogSnapshot(scope, { status: 'ready', revision: 1, record: { v: 1, definitions: [] } }, true);
+        beginProfileCatalogLoad(scope);
+
+        const profileId = '2a78c879-4ecf-5323-9769-1007beb25305';
+        const host = { params: { machineId: 'studio', backendTargetKey: explicitTargetKey }, targetServerId: savedHome.id,
+            setParams: () => {}, openDraft: () => {}, onHandedOff: () => {}, demanded: false };
+        const outcome = seedAndOpenNewSession({
+            seed: { profileId, directoryIntent: { kind: 'path', path: '/home/owner' }, attachments: [{
+                attachmentLocalId: 'entry', value: { key: 'entry:56', value: { v: 1 }, presentation: { label: 'Issue #56' } },
+            }] }, pluginId: 'happier.triage', scope, isCurrent: () => true, navigateToNewSession: () => {},
+        });
+        if (outcome.kind !== 'opened') throw new Error(`Expected the seeded draft to open, got ${outcome.kind}`);
+        expect(readNewSessionDraftFromRepository({ scope, draftId: outcome.draftId })).toMatchObject({
+            selectedProfileId: profileId, selectedPath: '/home/owner', composerAttachmentSeeds: [expect.any(Object)],
+        });
+        const model = await renderHook(() => useNewSessionScreenModel({ draftId: outcome.draftId }), {
+            wrapper: ({ children }: React.PropsWithChildren) => <NewSessionEmbeddedHostProvider host={host}>{children}</NewSessionEmbeddedHostProvider>,
+        });
+        const launcher = () => {
+            const current = model.getCurrent();
+            if (current.variant !== 'simple') throw new Error('Expected simple New Session surface');
+            return current.simpleProps;
+        };
+        expect(launcher().selectedProfileId).toBe(profileId);
+
+        const record = ProfileRecordV1Schema.parse({ v: 1, id: profileId, enabled: true, promptStack: [], secretBindings: {},
+            definition: { kind: 'inline', profile: { v: 2, id: profileId, name: 'Issue review', createdAt: 1, updatedAt: 1 } } });
+        await act(async () => applyProfileCatalogSnapshot(scope, { status: 'ready', source: 'destination',
+            records: [{ record, revision: 1 }], diagnostics: [], referenceGuardRevision: 'absent', authority: 'inactive',
+            control: null, controlRevision: 'absent',
+        }, true));
+        expect(launcher().selectedProfileId).toBe(profileId);
+        await model.unmount();
+        await projection.unmount();
+        expect(readNewSessionDraftFromRepository({ scope, draftId: outcome.draftId })?.selectedProfileId).toBe(profileId);
+    });
+
+    it('reports the enabled native sandbox preference from a pushed isolated Machine policy', async () => {
+        const savedHome = await network.addHome('https://native-sandbox-policy.test', 'owner');
+        const policy = { configuredSandboxes: {}, workKinds: {
+            sessions: { kind: 'directly' }, botsChannels: { kind: 'directly' }, automationsWorkflows: { kind: 'directly' },
+        }, agentNativeSandboxEnabled: false } as const;
+        let machine = createMachineFixture({ id: 'studio', active: true, activeAt: Date.now(), storageMode: 'plain',
+            metadata: createMachineMetadataFixture({ isolationV1: { environment: 'managed-guest', provisionerId: 'example.machine/guest' }, isolationPolicyV1: policy }) });
+        network.setHttpResponder(async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            if (path === '/v1/machines') return Response.json([createPlainMachineRowFixture({ id: machine.id, accountId: 'owner', machine })]);
+            return createPlainMachineReadHttpResponseFixture(path, init, 'owner', machine);
+        });
+        network.setRpcResponder(async request => request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE
+            ? { protocolVersion: 1, projection: { v: 2, generation: 1, familiesById: {}, agentsById: {
+                claude: { id: 'claude', title: 'Claude', capabilities: { nativeSandbox: { off: true },
+                    sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } },
+            } } } : {});
+        await upsertAndActivateServer({ serverUrl: savedHome.serverUrl });
+        await restoreConnectionToActiveServer({ token: savedHome.token });
+        const scope = { serverId: savedHome.id, accountId: 'owner' };
+        await vi.waitFor(() => {
+            expect(storage.getState().isDataReady).toBe(true);
+            expect(storage.getState().settingsScope).toEqual(scope);
+        });
+        storage.setState({ profileScope: scope, settingsScope: scope,
+            settings: { ...settingsDefaults, useEnhancedSessionWizard: false } });
+        storage.getState().applyMachines([machine], false, { sourceServerId: savedHome.id });
+        observeMachinePresenceForTest(scope, ['studio']);
+        const projection = await renderHook(() => useDaemonMergedProjectionInputs({ sections: 'complete', machineId: 'studio', serverId: savedHome.id }));
+        await act(async () => { await vi.waitFor(() => expect(projection.getCurrent().phase, projection.getCurrent().failureReason).toBe('ready')); });
+        const model = await renderHook(() => useNewSessionScreenModel({ draftId: 'native-sandbox-policy' }));
+        const simple = () => {
+            const current = model.getCurrent();
+            if (current.variant !== 'simple') throw new Error('Expected simple New Session surface');
+            return current.simpleProps;
+        };
+        expect(projection.getCurrent().inputs?.pluginProjectionV2?.agentsById?.claude?.capabilities.nativeSandbox).toEqual({ off: true });
+        expect(simple().selectedMachineId).toBe('studio');
+        expect(simple().agentPickerSelectedOptionId).toBe(explicitTargetKey);
+        await act(async () => { await vi.waitFor(() => expect(simple().nativeSandbox?.value).toBe('off')); });
+        const permissionMode = simple().permissionMode;
+        machine = { ...machine, metadataVersion: machine.metadataVersion + 1,
+            metadata: { ...machine.metadata!, isolationPolicyV1: { ...policy, agentNativeSandboxEnabled: true } } };
+        await act(async () => storage.getState().applyMachines([machine], false, { sourceServerId: savedHome.id }));
+        expect(simple().nativeSandbox).toMatchObject({ value: 'on', source: 'machine',
+            availability: { status: 'unavailable', reason: 'not_available_in_sandbox_type' } });
+        expect(simple().permissionMode).toBe(permissionMode);
+        await model.unmount();
+        await projection.unmount();
+    });
+
     it.each(['route', 'cold-home'] as const)('settles a deleted remembered profile on %s', async surface => {
         const savedHome = await network.addHome(`https://profile-stability-${surface}.test`, 'owner');
         network.setHttpResponder(async input => new URL(String(input)).pathname === '/v1/account/encryption'
@@ -45,15 +209,15 @@ describe('remembered launch profile through real New Session state', () => {
             expect(storage.getState().isDataReady).toBe(true);
             expect(storage.getState().settingsScope).toEqual(scope);
         });
-        const machine = createMachineFixture({ id: 'studio', active: true, activeAt: Date.now() });
+        const machine = createMachineFixture({ id: 'studio', active: true, activeAt: Date.now(), storageMode: 'plain' });
         storage.setState({ profileScope: scope, settingsScope: scope,
-            settings: { ...settingsDefaults, useProfiles: true, useEnhancedSessionWizard: false },
-            machines: { studio: machine }, machineListByServerId: { [savedHome.id]: [machine] },
-            machineListStatusByServerId: { [savedHome.id]: 'idle' } });
+            settings: { ...settingsDefaults, useProfiles: true, useEnhancedSessionWizard: false } });
+        storage.getState().applyMachines([machine], false, { sourceServerId: savedHome.id });
+        observeMachinePresenceForTest(scope, ['studio']);
         storage.getState().applyAuthoringMemory({ lastUsedProfile: 'deleted-profile' });
         // A cold Home can reuse this current projection without demanding any new Machine work.
-        const projection = await renderHook(() => useDaemonMergedProjectionInputs({ machineId: 'studio', serverId: savedHome.id }));
-        await act(async () => { await vi.waitFor(() => expect(projection.getCurrent().phase).toBe('ready')); });
+        const projection = await renderHook(() => useDaemonMergedProjectionInputs({ sections: 'complete', machineId: 'studio', serverId: savedHome.id }));
+        await act(async () => { await vi.waitFor(() => expect(projection.getCurrent().phase, projection.getCurrent().failureReason).toBe('ready')); });
         const host = { params: { machineId: 'studio', backendTargetKey: explicitTargetKey }, targetServerId: savedHome.id,
             setParams: () => {}, openDraft: () => {}, onHandedOff: () => {}, demanded: false };
         const wrapper = surface === 'cold-home' ? ({ children }: React.PropsWithChildren) =>
@@ -73,9 +237,16 @@ describe('remembered launch profile through real New Session state', () => {
         expect(selectedProfileId()).toBe('deleted-profile');
         await model.rerender();
         expect(selectedProfileId()).toBe('deleted-profile');
-        // The canonical catalog becoming current is the point where the model can reject a missing profile.
-        await act(async () => applyAcpCatalogSnapshot(scope, { status: 'ready', revision: 1,
-            record: { v: 1, definitions: [] } }, true));
+        await act(async () => {
+            beginProfileCatalogLoad(scope);
+            applyAcpCatalogSnapshot(scope, { status: 'ready', revision: 1, record: { v: 1, definitions: [] } }, true);
+        });
+        expect(selectedProfileId()).toBe('deleted-profile');
+        // A complete Profile catalog can establish that the remembered selection is missing.
+        await act(async () => applyProfileCatalogSnapshot(scope, { status: 'ready', source: 'destination',
+            records: [], diagnostics: [], referenceGuardRevision: 'absent', authority: 'inactive',
+            control: null, controlRevision: 'absent',
+        }, true));
         await model.rerender();
         expect(selectedProfileId()).toBeNull();
         expect(storage.getState().authoringMemory.lastUsedProfile).toBe('deleted-profile');
@@ -87,11 +258,19 @@ describe('remembered launch profile through real New Session state', () => {
         });
         expect(storage.getState().settings.sessionThinkingDisplayMode).not.toBe(previousThinkingDisplay);
         expect(renders - settledRenders).toBe(0);
+        await act(async () => {
+            storage.getState().applySettingsLocal({ newSessionWizardColumnsEnabled: true });
+        });
+        expect(renders - settledRenders).toBe(0);
+        await act(async () => {
+            storage.getState().applySettingsLocal({ newSessionWizardSectionPresentationV1: { machines: 'dropdown' } });
+        });
+        expect(renders - settledRenders).toBe(0);
         for (const backendId of ['codex', 'claude', 'codex']) {
-            await act(async () => storage.getState().applySettingsLocal({
-                lastUsedBackendTarget: { kind: 'backend', backendId },
-                lastNewSessionAgentPickerViewV1: { kind: 'backend', backendTargetKey: `agent:happier.agent.${backendId}/${backendId}` },
-            }));
+            await act(async () => {
+                rememberLastUsedBackendSelection(scope, { lastUsedBackendTarget: { kind: 'backend', backendId } });
+                rememberLastNewSessionAgentPickerView(scope, { kind: 'backend', backendTargetKey: `agent:happier.agent.${backendId}/${backendId}` });
+            });
         }
         expect(renders - settledRenders).toBe(0);
         // Locality must not freeze real New Session inputs at mount.
@@ -99,7 +278,22 @@ describe('remembered launch profile through real New Session state', () => {
             storage.getState().applySettingsLocal({ useEnhancedSessionWizard: true });
         });
         expect(model.getCurrent().variant).toBe(surface === 'route' ? 'wizard' : 'simple');
-        expect(renders).toBeGreaterThan(settledRenders);
+        if (surface === 'cold-home') expect(renders - settledRenders).toBe(0);
+        if (surface === 'route') {
+            expect(renders).toBeGreaterThan(settledRenders);
+            const wizard = model.getCurrent();
+            expect(wizard.variant === 'wizard' && wizard.wizardProps.useColumnLayout).toBe(true);
+            expect(wizard.variant === 'wizard' && wizard.wizardProps.sectionPresentation?.machines).toBe('dropdown');
+            const beforeLayoutChange = renders;
+            await act(async () => storage.getState().applySettingsLocal({
+                newSessionWizardColumnsEnabled: false,
+                newSessionWizardSectionPresentationV1: { machines: 'list' },
+            }));
+            const updated = model.getCurrent();
+            expect(updated.variant === 'wizard' && updated.wizardProps.useColumnLayout).toBe(false);
+            expect(updated.variant === 'wizard' && updated.wizardProps.sectionPresentation?.machines).toBe('list');
+            expect(renders).toBeGreaterThan(beforeLayoutChange);
+        }
         await model.unmount();
         await projection.unmount();
     });

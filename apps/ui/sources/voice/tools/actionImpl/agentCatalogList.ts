@@ -1,4 +1,6 @@
-import { providerDeclarationContext } from '@/providers/catalog/accountProviderDeclarations';
+import { PROVIDER_DECLARATION_CONTEXT_SECTIONS, providerDeclarationContext } from '@/providers/catalog/accountProviderDeclarations';
+import { loadHomeTeamCredentialModelCatalog } from '@/hooks/teams/homeTeamCredentialModelCatalog';
+import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
 import { getAgentCore, isBundledAgentId, type AgentId } from '@/agents/catalog/catalog';
 import { listExecutableAgentUniverseIds } from '@/agents/catalog/agentUniverse';
 import { AgentsBackendsListOutputSchema, type AgentsBackendsListOutput } from '@happier-dev/protocol/actions/agentBackendInventory';
@@ -28,6 +30,7 @@ import { storage } from '@/sync/domains/state/storage';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { discoverMachineModelsForActions } from '@/sync/ops/modelDiscovery';
 import { loadDaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
+import { DAEMON_AGENT_CATALOG_SECTIONS } from '@/agents/backendCatalog/agentCatalogSections';
 import { buildDynamicModelProbeCacheKey } from '@/sync/domains/models/dynamicModelProbeCacheKey';
 import { createUnavailablePreflightModelList, type PreflightModelList } from '@/sync/domains/models/modelOptions';
 import { describeProviderModels } from '@/providers/actions/client';
@@ -41,7 +44,15 @@ import {
 import { isVoiceProvidersFeatureEnabledForSpawn } from './spawnSessionModelSelection';
 import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { getAcpCatalogSnapshot } from '@/sync/store/settings/acpCatalogSnapshot';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { readLastUsedBackendSelection } from '@/sync/domains/state/newSessionTargetUiState';
+import { resolvePreferredBackendTarget } from '@/agents/backendCatalog/resolvePreferredBackendTarget';
+import { PersistedBackendTargetRefV2Schema, buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { readMachineAgentsForScope, refreshMachineAgents } from '@/agents/machineAgents/useMachineAgents';
+import { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
+import { findMachineAgentForBackendTargetKey } from '@/agents/machineAgents/machineAgentCatalog';
+import { resolveMachineAgentExecutionStateV1 } from '@happier-dev/protocol/capabilities/machineAgentInventory';
+import type { CapabilityInvokeFailure } from '@happier-dev/protocol/capabilities/invokeFailure';
 
 function normalizeId(raw: unknown): string {
   return String(raw ?? '').trim();
@@ -92,12 +103,17 @@ function getAgentLookupStaticModels(agentId: AgentId): ReadonlyArray<Readonly<{
   return getAgentStaticModels(agentId);
 }
 
+function limitVoiceModelInventory<T>(items: readonly T[], limit: number | null) {
+  return limit !== null && items.length > limit
+    ? { items: items.slice(0, limit), hasMore: true as const, totalCount: items.length }
+    : { items };
+}
+
 function buildVoiceToolPreflightModelResult(params: Readonly<{
   shouldExposeAgentId: boolean;
   agentId: AgentId;
   machineId: string;
   list: PreflightModelList;
-  limit: number | null;
 }>): Readonly<{
   agentId?: AgentId;
   machineId: string;
@@ -140,7 +156,7 @@ function buildVoiceToolPreflightModelResult(params: Readonly<{
   return {
     ...(params.shouldExposeAgentId ? { agentId: params.agentId } : {}),
     machineId: params.machineId,
-    items: params.limit ? items.slice(0, params.limit) : items,
+    items,
     supportsFreeform: params.list.supportsFreeform === true,
     source: 'preflight',
   };
@@ -155,11 +171,15 @@ type VoiceToolModelListResult = Readonly<{
     description?: string;
     providerConnectionId?: string | null;
     providerName?: string;
+    teamCredentialModel?: TeamCredentialProviderModelSelectionV1;
   }>>;
+  hasMore?: true;
+  totalCount?: number;
   supportsFreeform: boolean;
   source: 'preflight' | 'static' | 'unavailable';
   unavailable?: true;
   refreshError?: true;
+  failureCause?: CapabilityInvokeFailure['failureCause'];
 }>;
 
 async function projectVoiceToolProviderModels(params: Readonly<{
@@ -167,51 +187,58 @@ async function projectVoiceToolProviderModels(params: Readonly<{
   agentTargetKey: string;
   machineId: string;
   serverId: string | null;
-  limit: number | null;
 }>): Promise<VoiceToolModelListResult> {
   const providersEnabled = await isVoiceProvidersFeatureEnabledForSpawn({ serverId: params.serverId });
-  if (!providersEnabled) {
-    return params.base;
-  }
-
   if (!params.serverId) {
+    if (!providersEnabled) return params.base;
     throw Object.assign(new Error('provider_catalog_unavailable'), { code: 'provider_catalog_unavailable' });
   }
   const context = await captureLazyActionAccountContext(params.serverId);
   try {
     const scope = { serverId: context.serverId, accountId: context.accountId };
     context.assertCurrent();
+    const declarations = await loadDaemonMergedProjectionInputs({ machineId: params.machineId, serverId: params.serverId,
+      accountLifetime: context.accountLifetime, sections: PROVIDER_DECLARATION_CONTEXT_SECTIONS });
+    context.assertCurrent();
+    const declarationContext = providerDeclarationContext(params.machineId, declarations?.pluginProjectionV2);
+    const teamCatalog = await loadHomeTeamCredentialModelCatalog({ scope, agentTargetKey: params.agentTargetKey,
+      machineId: params.machineId, declarationContext, assertCurrent: context.assertCurrent });
+    if (!providersEnabled && teamCatalog.resources.length === 0) return params.base;
     const projection = await describeProviderModels({
       machineId: params.machineId,
       serverId: params.serverId,
       agentTargetKey: params.agentTargetKey,
       mode: 'picker',
+      ...(teamCatalog.resources.length > 0 ? { teamCredentialResources: [...teamCatalog.resources] } : {}),
     });
     context.assertCurrent();
-    const declarations = await loadDaemonMergedProjectionInputs({ machineId: params.machineId, serverId: params.serverId,
-      accountLifetime: context.accountLifetime });
-    context.assertCurrent();
-    await refreshProviderCatalog(scope);
-    context.assertCurrent();
-    const catalog = getProviderCatalogSnapshot(scope);
-    if (catalog?.status !== 'ready' || catalog.stale || !catalog.data) {
-      throw Object.assign(new Error('provider_catalog_unavailable'), { code: 'provider_catalog_unavailable' });
+    let hiddenNativeModelKeys: ReadonlySet<string> = new Set();
+    if (providersEnabled) {
+      await refreshProviderCatalog(scope);
+      context.assertCurrent();
+      const catalog = getProviderCatalogSnapshot(scope);
+      if (catalog?.status !== 'ready' || catalog.stale || !catalog.data) {
+        throw Object.assign(new Error('provider_catalog_unavailable'), { code: 'provider_catalog_unavailable' });
+      }
+      hiddenNativeModelKeys = hiddenModelVisibilityKeys(composeProviderSettingsV1(catalog.data, {}), { providersFeatureEnabled: true });
     }
-    const settings = composeProviderSettingsV1(catalog.data, {});
     if (projection.status !== 'success') {
       throw Object.assign(new Error('provider_projection_unavailable'), { code: 'provider_projection_unavailable' });
     }
     const sections = buildSessionModelPickerSections({
       agentTargetKey: params.agentTargetKey,
-      declarationContext: providerDeclarationContext(params.machineId, declarations?.pluginProjectionV2),
+      declarationContext,
       nativeModels: params.base.items.map((item) => ({
         value: item.modelId,
         label: item.label,
         ...(item.description ? { description: item.description } : {}),
       })),
-      providerGroups: projection.groups,
+      providerGroups: providersEnabled ? projection.groups : [],
+      teamCredentialResources: projection.teamCredentialResources,
+      teamCredentialResourceStatusByKey: teamCatalog.resourceStatusByKey,
+      teamNameById: teamCatalog.teamNameById,
       providerProjectionAuthoritative: true,
-      hiddenNativeModelKeys: hiddenModelVisibilityKeys(settings, { providersFeatureEnabled: true }),
+      hiddenNativeModelKeys,
       canConfirmExperimental: false,
     });
     const connectionNameBySectionId = new Map(
@@ -231,14 +258,14 @@ async function projectVoiceToolProviderModels(params: Readonly<{
         label: option.label,
         ...(option.description ? { description: option.description } : {}),
         providerConnectionId,
+        ...(ref && 'kind' in ref && ref.kind === 'team_credential_provider_model' ? { teamCredentialModel: ref } : {}),
         ...(providerConnectionId
           ? { providerName: connectionNameBySectionId.get(section.id) ?? '' }
           : {}),
       }];
     }));
-    const limitedItems = params.limit ? items.slice(0, params.limit) : items;
-    const hasProviderModels = items.some((item) => item.providerConnectionId !== null);
-    const supportsProviderFreeform = projection.groups.some((group) => (
+    const hasProviderModels = items.some((item) => item.providerConnectionId !== null || item.teamCredentialModel !== undefined);
+    const supportsProviderFreeform = providersEnabled && projection.groups.some((group) => (
       group.authorization.authorized
       && providerCatalogPermitsUnlistedModelIdV1({
         manualModelPolicy: group.manualModelPolicy,
@@ -249,10 +276,11 @@ async function projectVoiceToolProviderModels(params: Readonly<{
     return {
       ...(params.base.agentId ? { agentId: params.base.agentId } : {}),
       machineId: params.machineId,
-      items: limitedItems,
+      items,
       supportsFreeform: params.base.supportsFreeform || supportsProviderFreeform,
       source: params.base.source,
       ...(params.base.refreshError ? { refreshError: true as const } : {}),
+      ...(params.base.failureCause ? { failureCause: params.base.failureCause } : {}),
       ...(!hasProviderModels && params.base.unavailable === true ? { unavailable: true as const } : {}),
     };
   } finally {
@@ -303,6 +331,7 @@ function resolveBackendCatalogItemsForVoiceTool(params: Readonly<{
         enabled,
         agentId: entry.builtInAgentId,
         ...(executionTarget ? { identity: executionTarget.identity } : {}),
+        ...(executionTarget ? { agentTarget: executionTarget } : {}),
       });
       continue;
     }
@@ -315,6 +344,7 @@ function resolveBackendCatalogItemsForVoiceTool(params: Readonly<{
         enabled,
         ...(probeAgentId ? { agentId: probeAgentId } : {}),
         ...(executionTarget ? { identity: executionTarget.identity } : {}),
+        ...(executionTarget ? { agentTarget: executionTarget } : {}),
       });
       continue;
     }
@@ -324,6 +354,7 @@ function resolveBackendCatalogItemsForVoiceTool(params: Readonly<{
       label: entry.title,
       enabled,
       backendId: entry.backendId,
+      ...(executionTarget ? { agentTarget: executionTarget } : {}),
       ...(entry.subtitle ? { description: entry.subtitle } : {}),
     });
   }
@@ -339,22 +370,25 @@ function resolveBackendCatalogItemsForVoiceTool(params: Readonly<{
     .map(({ item }) => item);
 }
 
-export async function listAgentBackendsForVoiceTool(params: Readonly<{ includeDisabled?: boolean; limit?: number; machineId?: string; serverId?: string; acpCatalogSnapshot?: AcpCatalogSnapshotV1; backendEnabledByTargetKey?: Readonly<Record<string, boolean>> | null }>): Promise<AgentsBackendsListOutput> {
+export async function listAgentBackendsForVoiceTool(params: Readonly<{ includeDisabled?: boolean; limit?: number; machineId?: string; serverId?: string; accountLifetime?: ServerAccountScopeLifetime; acpCatalogSnapshot?: AcpCatalogSnapshotV1; backendEnabledByTargetKey?: Readonly<Record<string, boolean>> | null }>): Promise<AgentsBackendsListOutput> {
   const includeDisabled = params.includeDisabled === true;
   const limitRaw = Number(params.limit);
-  const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.max(1, Math.min(200, Math.floor(limitRaw))) : null;
+  const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.max(1, Math.floor(limitRaw)) : null;
   const machineId = normalizeId(params.machineId);
-  const serverId = normalizeId(params.serverId ?? getActiveServerSnapshot()?.serverId) || null;
-  const settingsScope = storage.getState().settingsScope;
-  const snapshot = settingsScope && serverId && areServerProfileIdentifiersEquivalent(settingsScope.serverId, serverId)
-    ? getAcpCatalogSnapshot(settingsScope)?.catalog : null;
+  const serverId = params.accountLifetime?.scope.serverId ?? (normalizeId(params.serverId ?? getActiveServerSnapshot()?.serverId) || null);
+  const lifetime = params.accountLifetime ?? await (async () => {
+    const resolution = serverId ? await resolveServerCredentialAccountScope(serverId) : null;
+    return resolution?.kind === 'bound' ? captureServerCredentialAccountScopeLifetime(resolution) : null;
+  })();
+  const settingsScope = lifetime?.scope ?? null;
+  const snapshot = settingsScope ? getAcpCatalogSnapshot(settingsScope)?.catalog : null;
   const acpCatalogSnapshot = params.acpCatalogSnapshot ?? snapshot;
   if (!acpCatalogSnapshot || acpCatalogSnapshot.status !== 'ready') {
     throw Object.assign(new Error('acp_catalog_unavailable'), { code: 'acp_catalog_unavailable' });
   }
   const daemonMergedProjectionInputs = machineId
     ? await (async () => {
-      const inputs = await loadDaemonMergedProjectionInputs({ machineId, serverId });
+      const inputs = await loadDaemonMergedProjectionInputs({ machineId, serverId, accountLifetime: lifetime, sections: DAEMON_AGENT_CATALOG_SECTIONS });
       if (!inputs) return null;
       return {
         mergedProviderProjectionById: inputs.mergedProviderProjectionById,
@@ -366,8 +400,29 @@ export async function listAgentBackendsForVoiceTool(params: Readonly<{ includeDi
   const items = resolveBackendCatalogItemsForVoiceTool({ includeDisabled, daemonMergedProjectionInputs, acpCatalogSnapshot,
     backendEnabledByTargetKey: params.backendEnabledByTargetKey });
 
+  // Reuse the ordinary New Session default owner; the inventory publishes its
+  // exact key so plugins never reconstruct Account agent preferences.
+  const availableBackendTargets = items.filter(item => item.enabled).flatMap(item => {
+    const target = PersistedBackendTargetRefV2Schema.safeParse(item.agentTarget);
+    return target.success ? [target.data] : [];
+  });
+  // A concrete Machine narrows automatic selection to its ready Agents. Without
+  // one, the same owner publishes Account preference for a future guest.
+  if (machineId && lifetime) await refreshMachineAgents({ serverId: lifetime.scope.serverId, machineId, accountLifetime: lifetime });
+  const machineAgents = machineId && lifetime ? readMachineAgentsForScope(lifetime, machineId).agents : [];
+  const preferred = resolvePreferredBackendTarget({ ...readLastUsedBackendSelection(settingsScope), availableBackendTargets,
+    ...(machineId ? { machineAgents } : {}) });
+  const defaultTargetKey = preferred ? buildBackendTargetKeyV2(preferred) : undefined;
+  const scopedItems = machineId ? items.map(item => {
+    const agent = findMachineAgentForBackendTargetKey(machineAgents, item.targetKey);
+    return { ...item, readiness: resolveMachineAgentExecutionStateV1({ inventoryState: agent?.state ?? 'unknown',
+      known: Boolean(agent && !agent.stale) }) };
+  }) : items;
+
   return AgentsBackendsListOutputSchema.parse({
-    items: limit ? items.slice(0, limit) : items,
+    items: limit ? scopedItems.slice(0, limit) : scopedItems,
+    ...(machineId && serverId ? { executionTarget: { serverId, machineId } } : {}),
+    ...(items.some(item => item.enabled && item.targetKey === defaultTargetKey) ? { defaultTargetKey } : {}),
   });
 }
 
@@ -414,7 +469,7 @@ export async function listAgentModelsForVoiceTool(params: Readonly<{
   const agentId = agentIdRaw as AgentId;
   const shouldExposeAgentId = !compatConfiguredAcpProbeAgentId;
   const limitRaw = Number(params.limit);
-  const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.max(1, Math.min(200, Math.floor(limitRaw))) : null;
+  const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.max(1, Math.floor(limitRaw)) : null;
   const isLegacyCompatProbe = isLegacyCompatAgentType(agentIdRaw);
   // Only a bundled Agent carries a build-time model fact. Without one the
   // machine capability probe answers whether this Agent supports selection, so
@@ -426,7 +481,7 @@ export async function listAgentModelsForVoiceTool(params: Readonly<{
   if (supportsSelection !== true) {
     return {
       ...(shouldExposeAgentId ? { agentId } : {}),
-      items: [{ modelId: 'default', label: 'Default' }].slice(0, limit ?? 1),
+      items: [{ modelId: 'default', label: 'Default' }],
       supportsFreeform: false,
       source: 'static' as const,
     };
@@ -439,17 +494,12 @@ export async function listAgentModelsForVoiceTool(params: Readonly<{
       ?? backendTarget
       ?? { kind: 'backend', backendId: agentId },
   );
-  const withProviderProjection = async (base: VoiceToolModelListResult): Promise<VoiceToolModelListResult> => (
-    machineId
-      ? projectVoiceToolProviderModels({
-        base,
-        agentTargetKey: canonicalTargetKey,
-        machineId,
-        serverId,
-        limit,
-      })
-      : base
-  );
+  const finish = async (base: VoiceToolModelListResult): Promise<VoiceToolModelListResult> => {
+    const inventory = machineId
+      ? await projectVoiceToolProviderModels({ base, agentTargetKey: canonicalTargetKey, machineId, serverId })
+      : base;
+    return { ...inventory, ...limitVoiceModelInventory(inventory.items, limit) };
+  };
   if (machineId) {
     const cacheKey = buildDynamicModelProbeCacheKey({
       machineId,
@@ -475,17 +525,18 @@ export async function listAgentModelsForVoiceTool(params: Readonly<{
       };
       const failed = entry?.kind === 'error' || (entry?.kind === 'success' && entry.errorUpdatedAt !== undefined);
       const list = entry?.kind === 'success' ? entry.value : createUnavailablePreflightModelList();
-      return await withProviderProjection({
-        ...buildVoiceToolPreflightModelResult({ shouldExposeAgentId, agentId, machineId, list, limit }),
+      return await finish({
+        ...buildVoiceToolPreflightModelResult({ shouldExposeAgentId, agentId, machineId, list }),
         ...(failed ? { refreshError: true as const } : {}),
+        ...(entry?.failureCause ? { failureCause: entry.failureCause } : {}),
       });
     }
   }
 
   if (isLegacyCompatProbe) {
-    return await withProviderProjection({
+    return await finish({
       ...(shouldExposeAgentId ? { agentId } : {}),
-      items: [{ modelId: 'default', label: 'Default' }].slice(0, limit ?? 1),
+      items: [{ modelId: 'default', label: 'Default' }],
       supportsFreeform: supportsFreeformFallback,
       source: 'static' as const,
     });
@@ -507,9 +558,9 @@ export async function listAgentModelsForVoiceTool(params: Readonly<{
     return true;
   });
 
-  return await withProviderProjection({
+  return await finish({
     ...(shouldExposeAgentId ? { agentId } : {}),
-    items: limit ? items.slice(0, limit) : items,
+    items,
     supportsFreeform: supportsFreeformFallback,
     source: 'static' as const,
   });

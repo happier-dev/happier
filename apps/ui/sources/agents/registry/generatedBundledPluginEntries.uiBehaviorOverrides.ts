@@ -28,11 +28,6 @@ export const BUNDLED_CANONICAL_AGENT_UI_BEHAVIOR_DESCRIPTORS: Readonly<
         descriptor: Object.freeze({
   "components": {
     "slots": []
-  },
-  "newSession": {
-    "relevantInstallableDepKeys": [
-      "dep.antigravity.agy-acp-server"
-    ]
   }
 } as const),
     }),
@@ -69,6 +64,22 @@ export const BUNDLED_CANONICAL_AGENT_UI_BEHAVIOR_DESCRIPTORS: Readonly<
     claude: Object.freeze({
         agentId: 'claude' as CanonicalAgentId,
         descriptor: Object.freeze({
+  "accountingSourcePresentation": [
+    {
+      "sourceId": "claude-assistant-usage",
+      "title": {
+        "fallback": "Claude responses",
+        "key": "usage.board.page.sourceClaudeResponses"
+      }
+    },
+    {
+      "sourceId": "claude-sdk-result",
+      "title": {
+        "fallback": "Claude session summaries",
+        "key": "usage.board.page.sourceClaudeSessionSummaries"
+      }
+    }
+  ],
   "askUserQuestion": {
     "dialogs": [
       {
@@ -185,6 +196,21 @@ export const BUNDLED_CANONICAL_AGENT_UI_BEHAVIOR_DESCRIPTORS: Readonly<
       }
     ]
   },
+  "connectedServices": {
+    "poolSettings": [
+      {
+        "id": "claude-auto-continue",
+        "kind": "boolean",
+        "policyKey": "nativeUsageLimitContinuation",
+        "serviceLocalIds": [
+          "claude-subscription",
+          "anthropic"
+        ],
+        "subtitleKey": "connectedServicesPool.nativeUsageLimitContinuationSubtitle",
+        "titleKey": "connectedServicesPool.nativeUsageLimitContinuationTitle"
+      }
+    ]
+  },
   "contextWindow": {
     "defaultTokens": 200000,
     "modelRules": [
@@ -254,6 +280,23 @@ export const BUNDLED_CANONICAL_AGENT_UI_BEHAVIOR_DESCRIPTORS: Readonly<
       }
     ]
   },
+  "payload": {
+    "sessionExtras": {
+      "booleanValues": {
+        "false": "agentSdk",
+        "true": "unifiedTerminal"
+      },
+      "defaultValue": "agentSdk",
+      "settingKey": {
+        "localId": "claudeUnifiedTerminalEnabled",
+        "scope": "account"
+      },
+      "values": [
+        "agentSdk",
+        "unifiedTerminal"
+      ]
+    }
+  },
   "pendingDelivery": {
     "custodyLabelKey": "session.pendingMessages.deliveryStatus.queuedInClaude",
     "interruptAndRun": true
@@ -298,6 +341,38 @@ export const BUNDLED_CANONICAL_AGENT_UI_BEHAVIOR_DESCRIPTORS: Readonly<
     codex: Object.freeze({
         agentId: 'codex' as CanonicalAgentId,
         descriptor: Object.freeze({
+  "accountingSourcePresentation": [
+    {
+      "sourceId": "codex-app-server-token-usage",
+      "title": {
+        "fallback": "usage · {agent}",
+        "key": "usage.board.page.sourceAccountingAgent",
+        "params": {
+          "agent": "Codex"
+        }
+      }
+    },
+    {
+      "sourceId": "codex-app-server-response-usage",
+      "title": {
+        "fallback": "usage · {agent}",
+        "key": "usage.board.page.sourceAccountingAgent",
+        "params": {
+          "agent": "Codex"
+        }
+      }
+    },
+    {
+      "sourceId": "codex-native-accounting",
+      "title": {
+        "fallback": "usage · {agent}",
+        "key": "usage.board.page.sourceAccountingAgent",
+        "params": {
+          "agent": "Codex"
+        }
+      }
+    }
+  ],
   "components": {
     "slots": []
   },
@@ -454,14 +529,6 @@ export const BUNDLED_CANONICAL_AGENT_UI_BEHAVIOR_DESCRIPTORS: Readonly<
       ]
     }
   },
-  "permissions": {
-    "footer": {
-      "forceReadOnlyAfterStop": false,
-      "stopHandling": "denyOnly",
-      "supportsExecPolicyAmendment": true,
-      "usePermissionUpdates": false
-    }
-  },
   "resume": {
     "experimentSwitches": [
       {
@@ -511,6 +578,26 @@ export const BUNDLED_CANONICAL_AGENT_UI_BEHAVIOR_DESCRIPTORS: Readonly<
         descriptor: Object.freeze({
   "components": {
     "slots": []
+  },
+  "externalSessions": {
+    "browse": {
+      "sourceOptions": [
+        {
+          "key": "cursor:cli",
+          "labelKey": "externalSessions.browseSourceCursorCli",
+          "source": {
+            "kind": "cursorHome"
+          }
+        },
+        {
+          "key": "cursor:app",
+          "labelKey": "externalSessions.browseSourceCursorApp",
+          "source": {
+            "kind": "cursorApp"
+          }
+        }
+      ]
+    }
   }
 } as const),
     }),
@@ -578,6 +665,23 @@ export const BUNDLED_CANONICAL_AGENT_UI_BEHAVIOR_DESCRIPTORS: Readonly<
   }
 } as const),
     }),
+    muse: Object.freeze({
+        agentId: 'muse' as CanonicalAgentId,
+        descriptor: Object.freeze({
+  "accountingSourcePresentation": [
+    {
+      "sourceId": "muse-native-accounting",
+      "title": {
+        "fallback": "usage · {agent}",
+        "key": "usage.board.page.sourceAccountingAgent",
+        "params": {
+          "agent": "Muse"
+        }
+      }
+    }
+  ]
+} as const),
+    }),
     ohMyPi: Object.freeze({
         agentId: 'ohMyPi' as CanonicalAgentId,
         descriptor: Object.freeze({
@@ -618,6 +722,18 @@ export const BUNDLED_CANONICAL_AGENT_UI_BEHAVIOR_DESCRIPTORS: Readonly<
     opencode: Object.freeze({
         agentId: 'opencode' as CanonicalAgentId,
         descriptor: Object.freeze({
+  "accountingSourcePresentation": [
+    {
+      "sourceId": "opencode-native-accounting",
+      "title": {
+        "fallback": "usage · {agent}",
+        "key": "usage.board.page.sourceAccountingAgent",
+        "params": {
+          "agent": "OpenCode"
+        }
+      }
+    }
+  ],
   "components": {
     "slots": []
   },
@@ -696,10 +812,40 @@ export const BUNDLED_CANONICAL_AGENT_UI_BEHAVIOR_DESCRIPTORS: Readonly<
     pi: Object.freeze({
         agentId: 'pi' as CanonicalAgentId,
         descriptor: Object.freeze({
+  "accountingSourcePresentation": [
+    {
+      "sourceId": "pi-native-accounting",
+      "title": {
+        "fallback": "usage · {agent}",
+        "key": "usage.board.page.sourceAccountingAgent",
+        "params": {
+          "agent": "Pi"
+        }
+      }
+    },
+    {
+      "sourceId": "pi-session-stats",
+      "title": {
+        "fallback": "usage · {agent}",
+        "key": "usage.board.page.sourceAccountingAgent",
+        "params": {
+          "agent": "Pi"
+        }
+      }
+    }
+  ],
   "components": {
     "slots": []
   },
   "descriptorId": "pi.uiBehavior.v1"
+} as const),
+    }),
+    qwen: Object.freeze({
+        agentId: 'qwen' as CanonicalAgentId,
+        descriptor: Object.freeze({
+  "components": {
+    "slots": []
+  }
 } as const),
     }),
     coderabbit: Object.freeze({
@@ -723,6 +869,7 @@ export const BUNDLED_CANONICAL_AGENT_UI_BEHAVIOR_DESCRIPTORS: Readonly<
 const CLAUDE_PREDECESSOR_MESSAGE_META_DEFAULTS = {
   "claudeCodeExperimentalAgentTeamsEnabled": false,
   "claudeCodeIncludeInNativeHistory": false,
+  "claudeCodeModeEnabled": false,
   "claudeDynamicModelProbeEnabled": true,
   "claudeLocalPermissionBridgeEnabled": true,
   "claudeLocalPermissionBridgeTimeoutSeconds": 600,
@@ -742,6 +889,7 @@ const CLAUDE_PREDECESSOR_MESSAGE_META_DEFAULTS = {
   ],
   "claudeRemoteStrictMcpServerConfig": false,
   "claudeRemoteVerboseEnabled": false,
+  "claudeSessionRetentionV1": null,
   "claudeUnifiedTerminalEnabled": false,
   "claudeUnifiedTerminalHost": "auto",
   "claudeUnifiedTerminalPermissionResponseLocation": "app_and_terminal",

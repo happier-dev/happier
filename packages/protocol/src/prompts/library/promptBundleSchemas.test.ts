@@ -52,7 +52,7 @@ describe('validatePromptBundleBodyV1AgainstSchemaId', () => {
     ] };
     expect(validatePromptBundleBodyV1AgainstSchemaId({ bundleSchemaId: 'skills.skill_md_v1', body })).toEqual({ ok: true });
   });
-  it.each(['CON.md', 'a:b', 'file.', 'file ', 'aux/file.md', 'a?.md'])('rejects Windows-invalid name %s before importing', path => {
+  it.each(['CON.md', 'a:b', 'file.', 'file ', 'aux/file.md', 'a?.md', 'CLOCK$', 'conin$', 'COM\u00b9.txt'])('rejects Windows-invalid name %s before importing', path => {
     const body: PromptBundleBodyV1 = { v: 1, createdAtMs: 1, updatedAtMs: 1, entries: [
       { path: 'SKILL.md', contentBase64: 'eA==', contentKind: 'utf8' },
       { path, contentBase64: 'eA==', contentKind: 'utf8' },

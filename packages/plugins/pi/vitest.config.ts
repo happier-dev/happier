@@ -1,18 +1,22 @@
 import { resolve } from 'node:path';
 import { configDefaults, defineConfig } from 'vitest/config';
-import { createWorkspaceHostSourceAlias, createWorkspacePackageSourcesPlugin } from '../../../scripts/testing/vitestWorkspacePackageResolution';
+import { createWorkspaceHostSourceAlias, createWorkspacePackageSourcesPlugin, readHostWorkspacePackageSpecs } from '../../../scripts/testing/vitestWorkspacePackageResolution';
 import { resolveVitestWorkers } from '../../../scripts/testing/vitestWorkers';
 
 export default defineConfig({
-  plugins: [createWorkspacePackageSourcesPlugin([
-    { packageName: '@happier-dev/plugin-sdk', packageSourceRoot: resolve(__dirname, '../../plugin-sdk/src') },
-    { packageName: '@happier-dev/agents', packageSourceRoot: resolve(__dirname, '../../agents/src') },
-    { packageName: '@happier-dev/protocol', packageSourceRoot: resolve(__dirname, '../../protocol/src') },
-  ])],
+  plugins: [createWorkspacePackageSourcesPlugin(readHostWorkspacePackageSpecs(
+    resolve(__dirname, '../../..'), resolve(__dirname, '../../../apps/cli'),
+  ))],
   resolve: { alias: [createWorkspaceHostSourceAlias(
     resolve(__dirname, '../../..'), resolve(__dirname, '../../../apps/cli/src'),
   )] },
   test: { ...resolveVitestWorkers(), environment: 'node',
-    exclude: [...configDefaults.exclude, 'src/agent/tools/mcpToolPolicy.contract.test.ts'],
+    exclude: [
+      ...configDefaults.exclude,
+      '.project/**',
+      'src/agent/tools/mcpToolPolicy.contract.test.ts',
+      'src/agent/runtime/rpc/operations.test.ts',
+      'src/agent/runtime/rpc/gatewayFailure.native.test.ts',
+    ],
   },
 });

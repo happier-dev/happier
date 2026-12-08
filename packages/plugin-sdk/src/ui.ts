@@ -1,7 +1,8 @@
 export * from './ui/collectionFilters.js';
 export * from './ui/widgetSizes.js';
+export { FailureAgentActionV1Schema, FailureActionOutcomeV1Schema, FailureActionPlacementV1Schema, FailureActionPlacementReasonV1Schema } from '@happier-dev/protocol/plugins/contributions/ui/failureActionPresentation';
 export * from './ui/declarativeData.js';
-import { PLUGIN_UI_ICON_TOKENS_V1 as canonicalPluginUiIconTokensV1 } from '@happier-dev/protocol/plugins/contributions/ui/tokens';
+export type { ProtocolPluginSurfaceTargetV1 } from './ui/publicContract.js';
 import { projectProtocolValue } from './protocol/projectProtocolValue.js';
 import { PluginRightSidebarCountV1Schema as canonicalPluginRightSidebarCountV1Schema } from '@happier-dev/protocol/plugins/contributions/ui/v2';
 import type { PluginRightSidebarCountV1, PluginUiSchema as SidebarCountSchema } from './ui/publicContract.js';
@@ -11,7 +12,6 @@ import type {
     PluginSessionHeaderActionDescriptor,
     PluginUiDeclarativeNodeV2,
     PluginUiDeclarativeToneV2,
-    PluginUiIconTokenV1,
     PluginUiPageHeaderActionV1,
     PluginUiRendererV2,
     PluginUiSchema,
@@ -22,9 +22,13 @@ import type {
 } from './ui/publicContract.js';
 
 export type {
+    FailureActionPlacement,
+    FailureAgentAction,
+    FailureActionOutcome,
     InboxItemAttentionTypeV1,
     PluginRightSidebarDefaultPlacement,
     PluginRightSidebarCountV1,
+    PluginUiCountsBindingV1,
     PluginDefaultPlacement,
     PluginUiWidgetAreaDeclarationV1,
     PluginUiAppPageColumnV1,
@@ -47,8 +51,7 @@ export type {
     PluginUiAttachmentToneV1,
 } from './ui/publicContract.js';
 
-/** Canonical Protocol-owned vocabulary projected without a Protocol type edge. */
-export const PLUGIN_UI_ICON_TOKENS_V1: readonly PluginUiIconTokenV1[] = /* @__PURE__ */ projectProtocolValue(canonicalPluginUiIconTokensV1);
+export { PLUGIN_UI_ICON_TOKENS_V1 } from './ui/iconTokens.js';
 
 export type {
     OpenableContentBody,
@@ -61,6 +64,12 @@ export type {
     PluginUiActionResultFor,
     PluginUiActionTransportResult,
     PluginUiHostApi,
+    PluginUiDeviceStateRequestV1,
+    PluginUiDeviceStateResultV1,
+    OpenManagedMachineConfigurationRequest,
+    RevealSessionInputRequest,
+    ReadMachineDisplayNameRequest,
+    ReadMachineDisplayNameResult,
     PluginUiHostReadReference,
     PluginUiResourceReference,
     RenderContext,
@@ -87,15 +96,23 @@ export type {
 export type UiView = PluginUiViewV2Input;
 export {
     defineHostedWebBridgeMessage,
+    createHostedWebArtifactBinaryClient,
+    readHostedWebArtifactBinaryClient,
 } from './ui/hostedWeb.js';
 export type {
     PluginHostedWebBridgeEnvelopeV1 as HostedWebBridgeEnvelopeV1,
+    HostedWebArtifactBinaryClient,
+    PluginHostedWebArtifactBinaryOperationV1,
 } from './ui/hostedWeb.js';
 export {
     definePluginDeclarativeDocumentV1,
-    PLUGIN_DECLARATIVE_DOCUMENT_CONTENT_TYPE_V1,
 } from './ui/declarativeDocument.js';
+export { PLUGIN_DECLARATIVE_DOCUMENT_CONTENT_TYPE_V1 } from './ui/declarativeDocumentContentType.js';
 export type {
     PluginDeclarativeDocumentContentTypeV1,
     PluginDeclarativeDocumentV1,
 } from './ui/declarativeDocument.js';
+
+export { PluginSettingsAdministrationActionOutputV1Schema } from '@happier-dev/protocol/plugins/settingsAdministration';
+export { PluginAgentSettingsLaunchInputV1Schema } from '@happier-dev/protocol/plugins/ui';
+export type { PluginAgentSettingsLaunchInputV1 } from '@happier-dev/protocol/plugins/ui';

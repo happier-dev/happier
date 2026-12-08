@@ -1,13 +1,16 @@
+import { bindToHostedSessionScope, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import type { ClientToServerEvents, ServerToClientEvents } from '../types';
 import type { Socket } from 'socket.io-client';
 import type { ManagedConnectionTransport } from '@happier-dev/connection-supervisor';
 import { createHappierSocket } from '@happier-dev/sync-client';
 import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl, resolveServerSocketIoTransports } from '../client/serverHttpBaseUrl';
 import { getSocketIoProxyOptions } from '@/utils/proxy/socketIoProxy';
-import { buildTerminalAuthorityCeiling } from '@/settings/accountSettings/resolveEffectiveTerminalPresentUserPolicy';
 import {
     buildCurrentCliClientCompatibilitySocketAuth,
 } from '@/api/clientCompatibility/cliClientCompatibility';
+import { buildAccountChangeRowsSocketAuthV1, type ChangeKind } from '@happier-dev/protocol/changes';
+import type { AccountUpdatesSocket } from './client/transport/sessionClientTransport';
+import { openAccountUpdatesSocket } from './sharedAccountUpdatesSocket';
 
 type SessionSocketConnection = Readonly<{
     socket: Socket<ServerToClientEvents, ClientToServerEvents>;
@@ -25,11 +28,10 @@ export function createSessionScopedSocketConnection(opts: { token: string; sessi
         ...(opts.machineId ? { machineId: opts.machineId } : {}),
         authExtras: {
             ...buildCurrentCliClientCompatibilitySocketAuth('session-runner'),
-            ...buildTerminalAuthorityCeiling({ token: opts.token, serverHttpBaseUrl: serverUrl }),
         },
         ...(transports ? { transports } : null),
         withCredentials: true,
-        engineOptions: getSocketIoProxyOptions({ targetUrl: serverUrl, env: process.env }),
+        engineOptions: getSocketIoProxyOptions({ targetUrl: serverUrl, env: sessionProcessEnvironment() }),
         ...(opts.connectTimeoutMs === undefined ? {} : { connectTimeoutMs: opts.connectTimeoutMs }),
     }) as SessionSocketConnection;
 }
@@ -38,7 +40,9 @@ export function createSessionScopedSocket(opts: { token: string; sessionId: stri
     return createSessionScopedSocketConnection(opts).socket;
 }
 
-export function createUserScopedSocketConnection(opts: { token: string; serverUrl?: string; connectTimeoutMs?: number; authorityCeiling?: 'account_automation'; clientPurpose?: string }): SessionSocketConnection {
+export function createUserScopedSocketConnection(opts: { token: string; serverUrl?: string; connectTimeoutMs?: number; authorityCeiling?: 'account_automation'; clientPurpose?: string;
+    /** The Account change kinds this connection consumes: its wakes then carry those rows, authorized by the server. */
+    accountChangeRows?: readonly ChangeKind[] }): SessionSocketConnection {
     const serverUrl = opts.serverUrl ? normalizeServerHttpBaseUrl(opts.serverUrl) : resolveServerHttpBaseUrl();
     const transports = resolveServerSocketIoTransports();
     return createHappierSocket({
@@ -48,16 +52,18 @@ export function createUserScopedSocketConnection(opts: { token: string; serverUr
         clientPurpose: opts.clientPurpose,
         authExtras: {
             ...buildCurrentCliClientCompatibilitySocketAuth('session-runner'),
-            ...buildTerminalAuthorityCeiling({ token: opts.token, serverHttpBaseUrl: serverUrl }),
             ...(opts.authorityCeiling === 'account_automation' ? { authorityCeiling: opts.authorityCeiling } : {}),
+            ...(opts.accountChangeRows ? buildAccountChangeRowsSocketAuthV1(opts.accountChangeRows) : {}),
         },
         ...(transports ? { transports } : null),
         withCredentials: true,
-        engineOptions: getSocketIoProxyOptions({ targetUrl: serverUrl, env: process.env }),
+        engineOptions: getSocketIoProxyOptions({ targetUrl: serverUrl, env: sessionProcessEnvironment() }),
         ...(opts.connectTimeoutMs === undefined ? {} : { connectTimeoutMs: opts.connectTimeoutMs }),
     }) as SessionSocketConnection;
 }
 
-export function createUserScopedSocket(opts: { token: string; serverUrl?: string }): Socket<ServerToClientEvents, ClientToServerEvents> {
-    return createUserScopedSocketConnection(opts).socket;
+export function createUserScopedSocket(opts: { token: string; serverUrl?: string; accountChangeRows?: readonly ChangeKind[] }): AccountUpdatesSocket {
+    const serverUrl = opts.serverUrl ? normalizeServerHttpBaseUrl(opts.serverUrl) : resolveServerHttpBaseUrl();
+    return openAccountUpdatesSocket(`${serverUrl}\n${opts.token}`, bindToHostedSessionScope(() =>
+        createUserScopedSocketConnection({ ...opts, serverUrl })));
 }

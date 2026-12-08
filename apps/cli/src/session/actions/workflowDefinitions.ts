@@ -1,70 +1,32 @@
-import { admitAgentStartV1 } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
-import { createWorkflowDefinitionActions as createSharedWorkflowDefinitionActions } from '@happier-dev/protocol/actions/executor/workflowDefinitions';
-import { materializeWorkflowDefinitionAuthorityV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
-import { SessionAgentSpawnPolicyV1StrictSchema } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
+import { createWorkflowDefinitionActions as createSharedWorkflowDefinitionActions,
+  type WorkflowDefinitionArtifactOperations } from '@happier-dev/protocol/actions/executor/workflowDefinitions';
 import type { WorkflowPluginSourceReaderV1 } from '@happier-dev/protocol';
 
-import { encodeAccountArtifactListCursor, type createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { encodeAccountArtifactListCursor } from '@/api/artifacts/accountArtifactStore';
 import type { createWorkflowMaterializationHostV1 } from './workflowMaterializationHost';
 
 /** CLI crypto/transport adapts the shared atomic definition and admission owners. */
 export function createWorkflowDefinitionActions(params: Readonly<{
-  artifactStore: ReturnType<typeof createAccountArtifactStore>;
-  removeWorkflowTriggers?: (definitionId: string) => Promise<void>;
+  artifactStore: WorkflowDefinitionArtifactOperations;
+  removeWorkflowTriggers?: Parameters<typeof createSharedWorkflowDefinitionActions>[0]['removeWorkflowTriggers'];
   resolveMaterializer?: ReturnType<typeof createWorkflowMaterializationHostV1>;
   readPluginWorkflows?: WorkflowPluginSourceReaderV1;
   readWorkflowTriggerSummaries?: Parameters<typeof createSharedWorkflowDefinitionActions>[0]['readWorkflowTriggerSummaries'];
+  readWorkflowTriggerEvents?: Parameters<typeof createSharedWorkflowDefinitionActions>[0]['readWorkflowTriggerEvents'];
 }>) {
   return createSharedWorkflowDefinitionActions({
     artifactStore: params.artifactStore,
     encodeListCursor: encodeAccountArtifactListCursor,
-    readPluginWorkflows: params.readPluginWorkflows ?? (async () => {
+    readPluginWorkflows: params.readPluginWorkflows ?? (async (workflow) => {
       const [{ readPluginWorkflowSources }, { readCurrentContributionRegistry }] = await Promise.all([
         import('@/plugins/projection/registry/workflows'),
         import('@/agent/catalog/snapshot'),
       ]);
-      return readPluginWorkflowSources(readCurrentContributionRegistry());
+      return readPluginWorkflowSources(readCurrentContributionRegistry(), workflow);
     }),
     ...(params.readWorkflowTriggerSummaries ? { readWorkflowTriggerSummaries: params.readWorkflowTriggerSummaries } : {}),
+    ...(params.readWorkflowTriggerEvents ? { readWorkflowTriggerEvents: params.readWorkflowTriggerEvents } : {}),
     ...(params.removeWorkflowTriggers ? { removeWorkflowTriggers: params.removeWorkflowTriggers } : {}),
-    assertDefinitionWriteAllowed: async (definition, context, caller) => {
-      if (caller?.surface !== 'agent') return;
-      const policy = SessionAgentSpawnPolicyV1StrictSchema.safeParse(caller.sessionAgentSpawnPolicyV1);
-      const authority = caller.agentStartContext;
-      if (!policy.success || !authority || !params.resolveMaterializer) {
-        throw Object.assign(new Error('definition_exceeds_authority'), {
-          code: 'definition_exceeds_authority', details: { code: 'definition_exceeds_authority', cause: { code: 'target_unavailable' } },
-        });
-      }
-      const { machineId, directory } = authority.baseline;
-      const originSessionId = authority.caller.kind === 'session'
-        ? authority.caller.sessionId : authority.caller.runOriginSessionId;
-      const materialization = await params.resolveMaterializer({ machineId, directory,
-        ...(caller.signal ? { signal: caller.signal } : {}) });
-      const materialized = await materializeWorkflowDefinitionAuthorityV1({
-        definition, ...(context ? { ingressContext: context } : {}), ...materialization,
-        context: { source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'session' },
-          workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } },
-          origin: { kind: 'direct', ...(originSessionId ? { originSessionId } : {}) },
-          authorization: { principal: { kind: 'host' } } },
-      });
-      if (!materialized.ok) throw Object.assign(new Error(materialized.error.code), {
-        code: materialized.error.code, details: materialized.error,
-      });
-      // Workflow-local pins are resolved by the same materializer, not mutable
-      // Settings membership. They add selection facts, never policy authority.
-      for (const sourceKey of new Set(materialized.agentStartLeaves.map((leaf) => leaf.sourceKey ?? '$root'))) {
-        const roles = { ...authority.roles };
-        for (const leaf of materialized.materializedLeaves) {
-          if (leaf.sourceKey === sourceKey && leaf.role) roles[leaf.role.roleId] = leaf.role;
-        }
-        const admission = admitAgentStartV1(policy.data, { kind: 'definition_write',
-          leaves: materialized.agentStartLeaves.filter((leaf) => (leaf.sourceKey ?? '$root') === sourceKey),
-        }, { ...authority, roles });
-        if (!admission.ok) throw Object.assign(new Error(admission.refusal.code), {
-          code: admission.refusal.code, details: admission.refusal,
-        });
-      }
-    },
+    ...(params.resolveMaterializer ? { resolveMaterializer: params.resolveMaterializer } : {}),
   });
 }

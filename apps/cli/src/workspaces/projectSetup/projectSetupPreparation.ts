@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto';
+import { readHostAdmittedReviewedRootV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { readProjectServiceMoveFromAdmittedRootV1 } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { WorkspaceRefV1Schema, type WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
-import type { ProjectCommandSourceV1, ProjectEnvironmentSelectionV1, ProjectManifestV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
+import type { ProjectCommandSourceV1, ProjectToolchainSelectionV1, ProjectManifestV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
 import type { ProjectManifestFileSnapshot } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestDocument';
 import { QualifiedProjectTrustProjectV1Schema, type QualifiedProjectTrustProjectV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
-import type { ProjectSetupSuccessV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectSetupSuccessV1';
 import type { ProjectSetupReadinessV1, ProjectDefinitionInspectOutput } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import { ProjectSetupReviewV1Schema, type ProjectSetupReviewV1 } from '@happier-dev/protocol/actions/projectSetupConsentFailure';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
@@ -14,57 +15,83 @@ import { isApprovalRequiredByActionsSettings } from '@happier-dev/protocol/actio
 import { normalizeActionsSettingsV1, type ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { SecretReferenceOverlayV1Schema, listSecretReferenceOverlayV1BindingNames, readSecretReferenceOverlayV1Reference, type SecretReferenceOverlayV1 } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 
-import { LaunchSecretReferenceOverlayError, resolveProjectSecretReferenceEnvironment, type ProjectSecretReferenceEnvironmentInput } from '@/settings/secrets/secretReferenceOverlay';
-import { createSavedSecretMaterializerV1 } from '@/settings/secrets/savedSecretCatalog';
+import { LaunchSecretReferenceOverlayError, isProjectSecretRequirement, listMissingProjectSecretRequirements, resolveProjectSecretReferenceEnvironment, type ProjectSecretReferenceEnvironmentInput } from '@/settings/secrets/secretReferenceOverlay';
 import type { ScmStatusSnapshotResponse } from '@happier-dev/protocol/scm';
 import type { ScmBackendRegistry } from '@/scm/registry';
 import { runWithScmBackendRegistryLease } from '@/scm/scmBackendCatalog';
 import { createNonRepositoryScmSnapshotResponse, runScmRoute } from '@/scm/rpc/dispatch';
 import { preserveUnconfirmedNativeProcess, type ProjectNativeAdapterLeaseV1, type ProjectNativeAdapterProductionV1 } from '@/plugins/runtime/lifecycle/contributions/targetProjectNativeAdapters';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
-import { validatePath } from '@/rpc/handlers/pathSecurity';
-import { resolveProjectEnvironmentSelection, inspectProjectNativeCommand, type ProjectNativeCommandIo, type ProjectNativeCommandResult, type ProjectNativeFileFact } from './projectNativeResolution';
-import { readProjectManifest } from './projectManifestFile';
+import { validateWorkspacePath } from '@/rpc/handlers/pathSecurity';
+import { resolveProjectToolchainSelection, inspectProjectNativeCommand, type ProjectNativeCommandIo, type ProjectNativeCommandResult, type ProjectNativeFileFact } from './projectNativeResolution';
+import { readProjectEffectiveDefinition } from './projectEffectiveDefinition';
+import type { ProjectSetupReadV1 } from '@happier-dev/protocol/projects/projectSetupV1';
+import { prepareProjectLaunchEnvironment, type PreparedProjectLaunchInput } from './projectLaunchEnvironment';
+import { createProjectDotenvPreparation, type ProjectDotenvPreparation } from './projectDotenv';
+import { readLiteralCommandExecutedFiles, type LiteralCommandFileFactV1 } from './literalCommandFiles';
 import { readWorkspaceSyncChildMachineFacts } from '@/workspaces/sync/workspaceSyncTargetAuthority';
 import { isManagedDevcontainerChildProjectionCurrentV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
-import { resolveWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { projectWorkspaceRefV1, resolveWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { readProjectDefinitionFile, readProjectDefinitionFileBytes } from './nativeDefinitionFiles';
-import { createProjectSetupTrustClient, type ProjectSetupTrustClientInput } from './projectSetupTrust';
-import { createProjectSetupSuccessStore } from './projectSetupSuccess';
+import type { ProjectAccountRowsInput } from '@/workspaces/projectAccountRows';
+import { createProjectSetupTrustClient, type ProjectCheckoutTeardownConsent } from './projectSetupTrust';
+import { createProjectSetupSuccessStore, type ProjectSetupSuccessBasis } from './projectSetupSuccess';
 import { readRequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { performance } from 'node:perf_hooks';
 import { logger } from '@/utils/logger';
+import { isHostRequesterUnrestrictedOwner, type HostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import type { ProcessEnvInput } from '@/utils/processEnv/buildScopedProcessEnv';
 
-export type PreparedProjectSetupCommand = Readonly<
+export type PreparedProjectSetupCommand = Readonly<(
     { kind: 'literal'; source: Extract<ProjectCommandSourceV1, { kind: 'command' }>; cwd: string }
     | { kind: 'native'; source: Extract<ProjectCommandSourceV1, { kind: 'native' }>; resolution: Extract<ProjectNativeCommandResult, { kind: 'resolved' }> }
     | { kind: 'pluginNative'; source: Extract<ProjectCommandSourceV1, { kind: 'pluginNative' }>; resolution: Extract<ProjectNativeCommandResult, { kind: 'pluginResolved' }>['command']; lease: ProjectNativeAdapterProductionV1 }
     | { kind: 'pluginNativeReference'; source: Extract<ProjectCommandSourceV1, { kind: 'pluginNative' }>; reviewInputs: readonly ProjectNativeFileFact[]; lease: ProjectNativeAdapterLeaseV1 }
->;
+) & { inputFiles?: readonly LiteralCommandFileFactV1[] }>;
 
 export type ProjectSetupPreparationInput = Readonly<{
     workspace: WorkspaceRefV1;
     /** Resolved by the accepted Workspace/Project row owner, never from Action input. */
     projectAssociation: Readonly<{ workspace: WorkspaceRefV1; project: QualifiedProjectTrustProjectV1 }>;
-    requester: ProjectSetupTrustClientInput;
+    requester: ProjectAccountRowsInput & Readonly<{ serverHttpBaseUrl: string }>;
+    /** Already opened detail retained by the same review/preparation; never Action input. */
+    acceptedSetup?: ProjectSetupReadV1;
+    /** Host-selected execution identity; never inferred from credentials or Action operands. */
+    requesterIdentity?: HostRequesterExecutionIdentity;
     purpose: 'setup' | 'teardown';
     platform: Readonly<{ os: string; arch: string }>;
     nativeIo: ProjectNativeCommandIo;
     environmentBindings?: SecretReferenceOverlayV1;
     secretEnvironment?: Omit<ProjectSecretReferenceEnvironmentInput, 'requirements' | 'secretReferenceOverlay'>;
+    /** Selected values opened by the retained-copy controller, kept outside the reviewed effect. */
+    admittedTeardownEnvironment?: Readonly<Record<string, string>>;
     configEnvironment?: Readonly<Record<string, string>>;
+    profileEnvironment?: Readonly<Record<string, string>>;
+    invocationEnvironment?: ProcessEnvInput;
+    /** Prepared on the execution host after admission; never persisted in consent. */
+    runtimeEnvironment?: Readonly<Record<string, string>>;
+    /** Invocation-private snapshot shared by review, launch and declared-name discovery. */
+    dotenvPreparation?: ProjectDotenvPreparation;
+    originalEnvironment?: Readonly<NodeJS.ProcessEnv>;
     /** Host SCM catalog port; never a caller-provided repository or commit claim. */
     scmRegistry?: ScmBackendRegistry;
-    plugins?: Pick<ResolvedExecutablePluginRuntimeRegistry, 'resolveProjectNativeAdapter'>;
+    plugins?: Pick<ResolvedExecutablePluginRuntimeRegistry, 'resolveProjectNativeAdapter'>
+        & Partial<Pick<ResolvedExecutablePluginRuntimeRegistry, 'secretSources'>>;
     /** The containing accepted operation owns these invocations through actual settlement. */
     retainNativeInvocation?: (production: import('@/plugins/runtime/invocation/services/exec').ProjectNativeEffectCaptureForHost) => void;
     successHomeDir?: string;
-    /** Supplied only by the admitted host human-review producer, never Action params or custodian credentials. */
-    effectDecision?: Readonly<{ authority: 'present_user'; project: QualifiedProjectTrustProjectV1; reviewedEffectDigest: string }>;
+    /** Explicit Setup may reuse only a completion produced after the request began. */
+    setupRequestedAtMs?: number;
+    /** Supplied only by the admitted host decision producer, never raw Action params or custodian credentials. */
+    effectDecision?: Readonly<{ project: QualifiedProjectTrustProjectV1; reviewedEffectDigest: string }>;
     /** The admitted host's original surface and Account policy, never Project Action input. */
-    approvalContext?: Pick<ActionExecutorContext, 'surface' | 'actionsSettings'>;
+    approvalContext?: ActionExecutorContext;
+    /** Unattended checkout destruction consumes remembered lifecycle consent only. */
+    requireRememberedConsent?: boolean;
+    /** The accepted checkout's requester Trust fact for this teardown operation. */
+    checkoutTeardownConsent?: ProjectCheckoutTeardownConsent;
     signal?: AbortSignal;
 }>;
 
@@ -86,7 +113,9 @@ export type ProjectSetupReviewedEffect = Readonly<{
     v: 1;
     purpose: 'setup' | 'teardown';
     commands: readonly unknown[];
-    environment: Readonly<{ selection: ProjectEnvironmentSelectionV1; adapterVersion?: string; tool?: Readonly<{ executable?: string; version?: string }> }>;
+    lifecycle: Readonly<Record<ProjectSetupPreparationInput['purpose'], readonly unknown[]>>;
+    autostart?: readonly Readonly<{ name: string; commands: readonly unknown[] }>[];
+    toolchain: Readonly<{ selection: ProjectToolchainSelectionV1; adapterVersion?: string; tool?: Readonly<{ executable?: string; version?: string }> }>;
     files: readonly Readonly<{ file: string; digest: string }>[];
     setupInputs: readonly Readonly<{ file: string; digest: string }>[];
     bindings: readonly Readonly<{ name: string; ref: string; revision?: number }>[];
@@ -101,16 +130,23 @@ export type PreparedProjectSetupPlan = Readonly<{
     manifest: ProjectManifestV1 | null;
     fileBasis: ProjectManifestFileSnapshot['basis'];
     commands: readonly PreparedProjectSetupCommand[];
-    environment: ProjectEnvironmentSelectionV1;
-    environmentAdapterLease?: ProjectNativeAdapterLeaseV1;
+    toolchain: ProjectToolchainSelectionV1;
+    toolchainAdapterLease?: ProjectNativeAdapterLeaseV1;
     /** Host-private config facts consumed by the same selected adapter at final production. */
-    environmentReviewInputs: readonly ProjectNativeFileFact[];
+    toolchainReviewInputs: readonly ProjectNativeFileFact[];
+    toolchainInputFiles?: readonly LiteralCommandFileFactV1[];
+    /** Never part of the serializable reviewed effect or its consent digest. */
+    privateConfigEnvironment?: Readonly<Record<string, string>>;
+    preparedLaunchInput: PreparedProjectLaunchInput;
+    /** The same invocation-private file snapshot is reused after runtime assignment. */
+    dotenvPreparation: ProjectDotenvPreparation;
+    runtimeEnvironment?: Readonly<Record<string, string>>;
     configEnvironment: Readonly<Record<string, string>>;
     /** Host-private execution baseline; excludes setup/teardown commands and explicit setupInputs. */
     executionEnvironmentEffectDigest: string;
     reviewedEffect: ProjectSetupReviewedEffect;
     reviewedEffectDigest: string;
-    successBasis: Omit<ProjectSetupSuccessV1, 'v' | 'workspaceRefId' | 'completedAtMs'>;
+    successBasis: ProjectSetupSuccessBasis;
 }>;
 
 export type ProjectSetupPreparationRefusal = Readonly<{ kind: 'refused'; code: string }>;
@@ -118,7 +154,7 @@ export type ProjectSetupPreparationOutcome = ProjectSetupPreparationRefusal
     | Readonly<{ kind: 'notRequired'; plan: PreparedProjectSetupPlan }>
     | Readonly<{ kind: 'skippedForInvocation'; plan: PreparedProjectSetupPlan }>
     | Readonly<{ kind: 'pendingApproval'; code: 'project_setup_consent_required' | 'project_setup_effect_changed'; plan: PreparedProjectSetupPlan }>
-    | Readonly<{ kind: 'prepared'; plan: PreparedProjectSetupPlan; consent: 'trusted' | 'thisTime' | 'completed'; previousSuccess: boolean }>;
+    | Readonly<{ kind: 'prepared'; plan: PreparedProjectSetupPlan; consent: 'trusted' | 'thisTime' | 'completed'; previousSuccess: boolean; confirmedCommandCount: number }>;
 
 const refuse = (code: string): ProjectSetupPreparationRefusal => ({ kind: 'refused', code });
 const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
@@ -130,7 +166,9 @@ export function resolveProjectSetupConfigEnvironment(manifest: ProjectManifestV1
     const environment: Record<string, string> = Object.create(null);
     for (const requirement of manifest?.environmentVariables?.filter(requirement => requirement.kind === 'config') ?? []) {
         const value = values?.[requirement.name];
-        if (requirement.required && (value === undefined || value === '') || value?.includes('\0')) return refuse('project_environment_binding_unavailable');
+        // Required-value readiness belongs to the demanded private launch preparation.
+        // Passive effect selection records only deliberate, non-secret config values.
+        if (value?.includes('\0')) return refuse('project_environment_binding_unavailable');
         if (value !== undefined) environment[requirement.name] = value;
     }
     return { kind: 'ready', environment: Object.freeze(environment) };
@@ -148,21 +186,33 @@ function associationMatches(input: ProjectSetupPreparationInput): boolean {
     const workspace = WorkspaceRefV1Schema.safeParse(input.workspace);
     const associated = WorkspaceRefV1Schema.safeParse(input.projectAssociation.workspace);
     const project = QualifiedProjectTrustProjectV1Schema.safeParse(input.projectAssociation.project);
-    return workspace.success && associated.success
-        && typeof workspace.data.projectKey === 'string' && workspace.data.projectKey.length > 0
-        && project.success && project.data.serverId === workspace.data.serverId && project.data.projectId === workspace.data.projectKey
+    if (!workspace.success || !associated.success || !project.success) return false;
+    const expectedProject = projectWorkspaceRefV1(workspace.data);
+    return project.data.serverId === expectedProject.serverId
+        && project.data.projectId === expectedProject.projectKey
         && (['id', 'serverId', 'machineId', 'rootPath', 'projectKey'] as const)
             .every(field => workspace.data[field] === associated.data[field]);
 }
 
-async function readReviewProvenance(input: ProjectSetupPreparationInput, root: string, basis: ProjectManifestFileSnapshot['basis']): Promise<ProjectSetupReviewPresentation['provenance']> {
+async function readReviewProvenance(input: ProjectSetupPreparationInput, root: string, basis: ProjectManifestFileSnapshot['basis'],
+    presentation?: Pick<ProjectSetupReviewPresentation, 'provenance'>): Promise<ProjectSetupReviewPresentation['provenance']> {
+    if (!input.requesterIdentity || !isHostRequesterUnrestrictedOwner(input.requesterIdentity)) {
+        return { kind: 'unavailable', file: '.happier/project.json', fileState: 'unknown' };
+    }
+    if (presentation) return presentation.provenance;
     const manifestPresent = basis.kind === 'present';
     const base = { file: '.happier/project.json' as const, fileState: manifestPresent ? 'unknown' as const : 'absent' as const };
+    const registryStartedAt = performance.now();
+    let registryReady = false;
     try {
         return await runWithScmBackendRegistryLease(input.scmRegistry, async (registry): Promise<ProjectSetupReviewPresentation['provenance']> => {
+            registryReady = true;
+            logger.debug('[ProjectSetup] launch phase', { phase: 'review_provenance_registry',
+                durationMs: Math.round(performance.now() - registryStartedAt) });
             // No installed detector has observed the path; absence of a catalog is not non-repository evidence.
             if (registry.listBackends().length === 0) return { ...base, kind: 'unavailable' };
             let committedAt: string | undefined;
+            const statusStartedAt = performance.now();
             const response = await runScmRoute<{ cwd: string }, ScmStatusSnapshotResponse>({
                 request: { cwd: root }, workingDirectory: root, registry, signal: input.signal,
                 onNonRepository: ({ cwd, workingDirectory }) => createNonRepositoryScmSnapshotResponse({ cwd, workingDirectory }),
@@ -183,6 +233,9 @@ async function readReviewProvenance(input: ProjectSetupPreparationInput, root: s
                     }
                     return status;
                 },
+            }).finally(() => {
+                logger.debug('[ProjectSetup] launch phase', { phase: 'review_provenance_status',
+                    durationMs: Math.round(performance.now() - statusStartedAt) });
             });
             if (!response.success || !response.snapshot) return { ...base, kind: 'unavailable' };
             const snapshot = response.snapshot;
@@ -198,8 +251,10 @@ async function readReviewProvenance(input: ProjectSetupPreparationInput, root: s
                 // Preserve the legacy enum; only the separate proven fact means committed.
                 fileState: !manifestPresent ? 'absent' : entry ? entry.kind === 'untracked' ? 'untracked' : 'modified' : 'unknown',
             };
-        });
+        }, { includeHostingProviders: false });
     } catch {
+        if (!registryReady) logger.debug('[ProjectSetup] launch phase', { phase: 'review_provenance_registry',
+            outcome: 'unavailable', durationMs: Math.round(performance.now() - registryStartedAt) });
         return { ...base, kind: 'unavailable' };
     }
 }
@@ -212,7 +267,7 @@ export async function readProjectSetupNamespaceRefusal(input: Pick<ProjectSetupP
         purpose: 'child_namespace', ...input.requester, credentials: input.requester.credentials,
         machineIds: [input.workspace.machineId], signal: input.signal });
     const child = children[0];
-    return children.length !== 1 || !child || !isManagedDevcontainerChildProjectionCurrentV1({ homeId: input.workspace.serverId,
+    return children.length !== 1 || !child || !child.managedMachine || !isManagedDevcontainerChildProjectionCurrentV1({ homeId: input.workspace.serverId,
         machineId: input.workspace.machineId, projection: child.projection, managedMachine: child.managedMachine })
         || resolveWorkspaceRefV1([input.workspace], { serverId: input.workspace.serverId,
             machineId: input.workspace.machineId, rootPath: child.projection.observation.workspaceFolder }).kind !== 'resolved'
@@ -222,29 +277,48 @@ export async function readProjectSetupNamespaceRefusal(input: Pick<ProjectSetupP
 /** Current-byte review with registered read-only SCM metadata; no environment evaluation, native effects, installation or grant. */
 export async function reviewProjectSetupEffect(input: ProjectSetupPreparationInput,
     presentation?: Pick<ProjectSetupReviewPresentation, 'provenance'>): Promise<ProjectSetupPreparationRefusal | Readonly<{ kind: 'reviewed'; plan: PreparedProjectSetupPlan }>> {
+    return reviewProjectEffect(input, presentation, true);
+}
+
+/** A terminal admits its native environment, without setup commands, inputs or consent. */
+export async function reviewProjectExecutionEnvironment(input: Omit<ProjectSetupPreparationInput, 'purpose'>): Promise<ProjectSetupPreparationRefusal | Readonly<{ kind: 'reviewed'; plan: PreparedProjectSetupPlan }>> {
+    return reviewProjectEffect({ ...input, purpose: 'setup' }, {
+        provenance: { kind: 'unavailable', file: '.happier/project.json', fileState: 'unknown' },
+    }, false);
+}
+
+async function reviewProjectEffect(input: ProjectSetupPreparationInput,
+    presentation: Pick<ProjectSetupReviewPresentation, 'provenance'> | undefined,
+    includeSetupEffects: boolean): Promise<ProjectSetupPreparationRefusal | Readonly<{ kind: 'reviewed'; plan: PreparedProjectSetupPlan }>> {
     if (!associationMatches(input)) return refuse('project_workspace_association_mismatch');
     if (input.signal?.aborted) return refuse('project_setup_cancelled');
     const root = resolve(input.workspace.rootPath);
     try {
-        const snapshot = await readProjectManifest({ root });
-        if (snapshot.document?.status === 'invalid') return refuse('invalid_manifest');
-        const manifest = snapshot.document?.manifest ?? null;
+        const requester = input.requester;
+        const account = requester.authorization ? { authorization: requester.authorization,
+            effectActionId: requester.effectActionId ?? requester.authorization.binding.actionId }
+            : requester.credentials ? { credentials: requester.credentials } : null;
+        if (!account) return refuse('project_requester_credentials_unavailable');
+        const { snapshot, effectiveDefinition } = await readProjectEffectiveDefinition({ root, account,
+            project: input.projectAssociation.project, serverHttpBaseUrl: requester.serverHttpBaseUrl,
+            signal: input.signal, ...(input.acceptedSetup ? { acceptedSetup: input.acceptedSetup } : {}) });
+        const manifest = effectiveDefinition.effectiveManifest;
         const namespaceRefusal = await readProjectSetupNamespaceRefusal(input, manifest);
         if (namespaceRefusal) return namespaceRefusal;
-        const environmentSelection = manifest?.environment ?? { kind: 'host' as const };
-        const selectedEnvironment = await resolveProjectEnvironmentSelection({ root, selection: environmentSelection });
-        if (selectedEnvironment.kind === 'refused') return refuse(selectedEnvironment.code);
+        const toolchainSelection = manifest?.toolchain ?? { kind: 'host' as const };
+        const selectedToolchain = await resolveProjectToolchainSelection({ root, selection: toolchainSelection });
+        if (selectedToolchain.kind === 'refused') return refuse(selectedToolchain.code);
         // Unevaluated Nix is a passive inspection fact, not an unsupported
-        // environment. Review its bytes here; the qualified native producer
-        // evaluates only after the existing setup-effect consent is admitted.
-        if (selectedEnvironment.coverage === 'partial'
-            && (selectedEnvironment.diagnostics.length === 0
-                || selectedEnvironment.diagnostics.some(diagnostic => diagnostic.code !== 'unevaluated_nix'))) {
-            return refuse('native_environment_dynamic_unsupported');
+        // toolchain. Review its bytes here; the qualified native producer
+        // evaluates under the admitted setup consent or terminal approval.
+        if (selectedToolchain.coverage === 'partial'
+            && (selectedToolchain.diagnostics.length === 0
+                || selectedToolchain.diagnostics.some(diagnostic => diagnostic.code !== 'unevaluated_nix'))) {
+            return refuse('native_toolchain_dynamic_unsupported');
         }
-        const environment = selectedEnvironment.selection;
-        const environmentReviewInputs: ProjectNativeFileFact[] = selectedEnvironment.file !== undefined && selectedEnvironment.content !== undefined
-            ? [{ file: selectedEnvironment.file, content: selectedEnvironment.content }] : [];
+        const toolchain = selectedToolchain.selection;
+        const toolchainReviewInputs: ProjectNativeFileFact[] = selectedToolchain.file !== undefined && selectedToolchain.content !== undefined
+            ? [{ file: selectedToolchain.file, content: selectedToolchain.content }] : [];
         const files = new Map<string, string>();
         async function addFile(file: string, expectedContent?: string): Promise<ProjectSetupPreparationRefusal | null> {
             const result = await readProjectDefinitionFileBytes(root, file);
@@ -258,78 +332,112 @@ export async function reviewProjectSetupEffect(input: ProjectSetupPreparationInp
             files.set(normalized, value);
             return null;
         }
-        if (selectedEnvironment.file !== undefined) {
-            const result = await addFile(selectedEnvironment.file, selectedEnvironment.content);
+        if (selectedToolchain.file !== undefined) {
+            const result = await addFile(selectedToolchain.file, selectedToolchain.content);
             if (result) return result;
         }
-        let environmentAdapterLease: ProjectNativeAdapterLeaseV1 | undefined;
-        let environmentAdapterVersion: string | undefined;
-        let environmentTool: Readonly<{ executablePath: string; version?: string }> | undefined;
-        if (environment.kind === 'pluginToolchain') {
+        let toolchainAdapterLease: ProjectNativeAdapterLeaseV1 | undefined;
+        let toolchainAdapterVersion: string | undefined;
+        let toolchainTool: Readonly<{ executablePath: string; version?: string }> | undefined;
+        if (toolchain.kind === 'pluginToolchain') {
             if (!input.plugins) return refuse('native_adapter_unavailable');
-            const selected = await input.plugins.resolveProjectNativeAdapter(environment.adapter, 'produceEnvironment');
+            const selected = await input.plugins.resolveProjectNativeAdapter(toolchain.adapter, 'prepareToolchain');
             if (selected.kind === 'refused') return refuse(selected.code);
-            environmentAdapterLease = selected.lease;
-            environmentAdapterVersion = selected.lease.pluginVersion;
-        } else if (environment.kind === 'toolchain') {
-            environmentTool = await input.nativeIo.resolveTool(environment.tool === 'nix_flake' ? 'nix' : environment.tool, {
+            toolchainAdapterLease = selected.lease;
+            toolchainAdapterVersion = selected.lease.pluginVersion;
+        } else if (toolchain.kind === 'toolchain') {
+            toolchainTool = await input.nativeIo.resolveTool(toolchain.tool === 'nix_flake' ? 'nix' : toolchain.tool, {
                 cwd: root, ...(input.signal ? { signal: input.signal } : {}),
             }) ?? undefined;
-            if (!environmentTool) return refuse('native_tool_unavailable');
-            if (!isAbsolute(environmentTool.executablePath) || environmentTool.executablePath.includes('\0')) return refuse('native_tool_invalid');
-            if (reviewPath(root, environmentTool.executablePath) !== environmentTool.executablePath) {
-                const result = await addFile(relative(root, environmentTool.executablePath));
+            if (!toolchainTool) return refuse('native_tool_unavailable');
+            if (!isAbsolute(toolchainTool.executablePath) || toolchainTool.executablePath.includes('\0')) return refuse('native_tool_invalid');
+            if (reviewPath(root, toolchainTool.executablePath) !== toolchainTool.executablePath) {
+                const result = await addFile(relative(root, toolchainTool.executablePath));
                 if (result) return result;
             }
         }
         const overlay = input.environmentBindings === undefined ? undefined : SecretReferenceOverlayV1Schema.parse(input.environmentBindings);
         const requirements = manifest?.environmentVariables ?? [];
-        const secretRequirements = requirements.filter(requirement => requirement.kind === 'secret');
-        if ((overlay || secretRequirements.some(requirement => requirement.required)) && !input.secretEnvironment) return refuse('project_environment_binding_unavailable');
+        const secretRequirements = requirements.filter(isProjectSecretRequirement);
+        const names = overlay ? listSecretReferenceOverlayV1BindingNames(overlay) : [];
+        const captured = input.admittedTeardownEnvironment;
+        if (captured) {
+            const available = new Set(Object.keys(captured));
+            if (input.purpose !== 'teardown' || available.size !== names.length || names.some(name => !available.has(name))
+                || listMissingProjectSecretRequirements(secretRequirements, available).length) return refuse('project_environment_binding_unavailable');
+        } else if ((overlay || secretRequirements.some(requirement => requirement.required)) && !input.secretEnvironment) {
+            return refuse('project_environment_binding_unavailable');
+        }
         // Validate real binding availability; only the final launch owner retains materialized values.
-        if (overlay || secretRequirements.length) resolveProjectSecretReferenceEnvironment({
-            ...(input.secretEnvironment ?? { accountSettings: {}, settingsSecretsReadKeys: [] }), requirements, ...(overlay ? { secretReferenceOverlay: overlay } : {}),
+        if (!captured && (overlay || secretRequirements.length)) resolveProjectSecretReferenceEnvironment({
+            ...(input.secretEnvironment ?? { accountSettings: {}, settingsSecretsReadKeys: [], savedSecretMaterializer: null }), requirements, ...(overlay ? { secretReferenceOverlay: overlay } : {}),
         });
-        const bindings = overlay ? listSecretReferenceOverlayV1BindingNames(overlay).map(name => ({ name, ...readSecretReferenceOverlayV1Reference(overlay, name)! })) : [];
+        const bindings = overlay ? names.map(name => ({ name, ...readSecretReferenceOverlayV1Reference(overlay, name)! })) : [];
         const displayBindings: ProjectSetupReviewPresentation['bindings'][number][] = [];
         if (bindings.length > 0 && input.secretEnvironment) {
-            const materializer = createSavedSecretMaterializerV1({
-                accountSettings: input.secretEnvironment.accountSettings,
-                settingsSecretsReadKeys: input.secretEnvironment.settingsSecretsReadKeys,
-                resources: input.secretEnvironment.savedSecretResources,
-            });
+            // The exact-reference owner above admitted every binding before presentation.
+            const materializer = input.secretEnvironment.savedSecretMaterializer!;
             for (const binding of bindings) {
                 const description = materializer.describe(binding.ref);
                 if (description.status !== 'ready') return refuse('project_environment_binding_unavailable');
                 displayBindings.push({ ...binding, source: description.source, displayName: description.displayName });
             }
         }
-        const config = resolveProjectSetupConfigEnvironment(manifest, input.configEnvironment);
-        if (config.kind === 'refused') return config;
-        const configEnvironment = config.environment;
-        const reviewedEnvironment = {
-            selection: environment,
-            ...(environmentAdapterVersion ? { adapterVersion: environmentAdapterVersion } : {}),
-            ...(environmentTool ? { tool: {
-                ...(reviewPath(root, environmentTool.executablePath) !== environmentTool.executablePath ? { executable: reviewPath(root, environmentTool.executablePath) } : {}),
-                ...(environmentTool.version ? { version: environmentTool.version } : {}),
+        const declaredConfigNames = new Set(requirements.filter(requirement => requirement.kind === 'config').map(requirement => requirement.name));
+        const configEnvironment = Object.freeze(Object.fromEntries(Object.entries(input.configEnvironment ?? {})
+            .filter(([name]) => declaredConfigNames.has(name))));
+        const originalEnvironment = input.originalEnvironment ?? process.env;
+        const dotenvPreparation = input.dotenvPreparation ?? createProjectDotenvPreparation(root, originalEnvironment);
+        const privateLaunch = await prepareProjectLaunchEnvironment({ workspace: input.workspace, requirements,
+            originalEnvironment, dotenvPreparation,
+            runtimeEnvironment: input.runtimeEnvironment, projectEnvironment: configEnvironment,
+            profileEnvironment: input.profileEnvironment, invocationEnvironment: input.invocationEnvironment,
+            platform: input.platform.os === 'windows' ? 'win32' : input.platform.os as NodeJS.Platform });
+        if (privateLaunch.kind === 'refused') return refuse(privateLaunch.code);
+        const privateConfigEnvironment = Object.fromEntries(requirements.filter(requirement => requirement.kind === 'config')
+            .flatMap(requirement => privateLaunch.launchInput.environment[requirement.name] === undefined ? []
+                : [[requirement.name, privateLaunch.launchInput.environment[requirement.name]]]));
+        const reviewedToolchain = {
+            selection: toolchain,
+            // Files the environment loads beyond its config file (imported .nix, locks, hook-run and sourced scripts).
+            ...(selectedToolchain.executedFiles ? { files: selectedToolchain.executedFiles } : {}),
+            ...(toolchainAdapterVersion ? { adapterVersion: toolchainAdapterVersion } : {}),
+            ...(toolchainTool ? { tool: {
+                ...(reviewPath(root, toolchainTool.executablePath) !== toolchainTool.executablePath ? { executable: reviewPath(root, toolchainTool.executablePath) } : {}),
+                ...(toolchainTool.version ? { version: toolchainTool.version } : {}),
             } } : {}),
         };
-        // Capture only environment-owned current bytes before command definitions/setupInputs join the full consent effect.
-        const executionEnvironmentEffectDigest = digest({ v: 1, environment: reviewedEnvironment,
+        // Capture only toolchain-owned current bytes before command definitions/setupInputs join the full consent effect.
+        const executionEnvironmentEffectDigest = digest({ v: 1, toolchain: reviewedToolchain,
             files: [...files].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([file, digest]) => ({ file, digest })),
             bindings, configEnvironment });
-        const commands: PreparedProjectSetupCommand[] = [];
-        const reviewedCommands: unknown[] = [];
-        for (const source of manifest?.workspace?.[input.purpose] ?? []) {
+        const lifecycleCommands: Record<ProjectSetupPreparationInput['purpose'], PreparedProjectSetupCommand[]> = { setup: [], teardown: [] };
+        const lifecycleReview: Record<ProjectSetupPreparationInput['purpose'], unknown[]> = { setup: [], teardown: [] };
+        const autostart = Object.entries(includeSetupEffects ? manifest?.services ?? {} : {})
+            .filter(([, service]) => service.runtime?.autostart === true)
+            .map(([name, service]) => ({ name, commands: [] as PreparedProjectSetupCommand[], reviewedCommands: [] as unknown[], source: service.source }));
+        // Human consent covers one lifecycle; only the requested phase is executed.
+        const phases = [
+            ...(includeSetupEffects ? (['setup', 'teardown'] as const).map(phase => ({ commands: lifecycleCommands[phase],
+                reviewedCommands: lifecycleReview[phase], sources: manifest?.workspace?.[phase] ?? [], usage: 'setup' as const })) : []),
+            ...autostart.map(service => ({ commands: service.commands, reviewedCommands: service.reviewedCommands,
+                sources: [service.source], usage: 'service' as const })),
+        ];
+        for (const phase of phases) {
+        const { commands, reviewedCommands } = phase;
+        for (const source of phase.sources) {
             if (input.signal?.aborted) return refuse('project_setup_cancelled');
             if (source.kind === 'command') {
                 if (source.platforms && !source.platforms.some(platform => platform === input.platform.os)) continue;
-                const cwd = validatePath((source.cwd ?? '.').replaceAll('\\', '/'), root);
+                const cwd = await validateWorkspacePath((source.cwd ?? '.').replaceAll('\\', '/'), root);
                 if (!cwd.valid || !cwd.resolvedPath) return refuse('outside_root');
                 if (source.command.includes('\0')) return refuse('project_setup_command_invalid');
-                commands.push({ kind: 'literal', source, cwd: cwd.resolvedPath });
-                reviewedCommands.push({ kind: 'command', command: source.command, cwd: reviewPath(root, cwd.resolvedPath), os: input.platform.os });
+                // The command text names the files it runs; their current bytes are the reviewed effect.
+                const executed = await readLiteralCommandExecutedFiles(root, cwd.resolvedPath, source.command);
+                if (executed.kind === 'refused') return refuse(executed.code);
+                commands.push({ kind: 'literal', source, cwd: cwd.resolvedPath, inputFiles: executed.files });
+                reviewedCommands.push({ kind: 'command', command: source.command, cwd: reviewPath(root, cwd.resolvedPath), os: input.platform.os,
+                    ...(executed.files.length ? { files: executed.files } : {}) });
                 continue;
             }
             const provenance = { ...source, file: relative(root, resolve(root, source.file.replaceAll('\\', '/'))).replaceAll('\\', '/') };
@@ -347,11 +455,11 @@ export async function reviewProjectSetupEffect(input: ProjectSetupPreparationInp
                 reviewedCommands.push({ source: provenance, adapterVersion: selected.lease.pluginVersion });
                 continue;
             }
-            const resolved = await inspectProjectNativeCommand({ root, source, usage: 'setup', io: input.nativeIo,
+            const resolved = await inspectProjectNativeCommand({ root, source, usage: phase.usage, io: input.nativeIo,
                 ...(input.signal ? { signal: input.signal } : {}) });
             if (resolved.kind === 'refused') return refuse(resolved.code);
             const native = resolved;
-            const cwd = validatePath(native.cwd, root);
+            const cwd = await validateWorkspacePath(native.cwd, root);
             if (!cwd.valid) return refuse('outside_root');
             for (const fact of native.reviewInputs) {
                 const result = await addFile(fact.file, fact.content);
@@ -363,41 +471,56 @@ export async function reviewProjectSetupEffect(input: ProjectSetupPreparationInp
                     const result = await addFile(relative(root, resolved.command));
                     if (result) return result;
                 }
-                commands.push({ kind: 'native', source, resolution: resolved });
+                commands.push({ kind: 'native', source, resolution: resolved, inputFiles: [
+                    ...resolved.reviewInputs.map(fact => ({ file: fact.file, digest: hash(fact.content) })),
+                    ...(resolved.executedFiles ?? []),
+                    ...(projectExecutable !== resolved.command ? [{ file: relative(root, resolved.command).replaceAll('\\', '/'),
+                        digest: files.get(relative(root, resolved.command).replaceAll('\\', '/'))! }] : []),
+                ] });
                 // Installed tool identity/version are provenance; its target-local installation path is not the effect.
                 reviewedCommands.push({ source: provenance, ...(projectExecutable !== resolved.command ? { executable: projectExecutable } : {}), args: resolved.reviewInvocation.args.map(arg => reviewPath(root, arg)),
                     cwd: reviewPath(root, resolved.cwd), toolchain: resolved.toolchain,
-                    ...(resolved.nativeCommandEnvironment ? { nativeCommandEnvironment: resolved.nativeCommandEnvironment } : {}),
+                    ...(resolved.executedFiles ? { files: resolved.executedFiles } : {}),
+                    ...(resolved.nativeCommandToolchain ? { nativeCommandToolchain: resolved.nativeCommandToolchain } : {}),
                     ...(resolved.reviewInvocation.environmentOverlay ? { environmentOverlay: Object.fromEntries(Object.entries(resolved.reviewInvocation.environmentOverlay).map(([key, value]) => [key, reviewPath(root, value)])) } : {}),
                 });
             } else return refuse('native_adapter_result_invalid');
         }
+        }
+        const commands = lifecycleCommands[input.purpose];
+        const reviewedCommands = lifecycleReview[input.purpose];
         const setupInputs: Array<Readonly<{ file: string; digest: string }>> = [];
-        for (const file of manifest?.workspace?.setupInputs ?? []) {
+        for (const file of includeSetupEffects ? manifest?.workspace?.setupInputs ?? [] : []) {
             const result = await addFile(file);
             if (result) return result;
             const normalized = relative(root, resolve(root, file.replaceAll('\\', '/'))).replaceAll('\\', '/');
             setupInputs.push({ file: normalized, digest: files.get(normalized)! });
         }
         if (input.signal?.aborted) return refuse('project_setup_cancelled');
-        const semanticEffect = { v: 1 as const, purpose: input.purpose, commands: reviewedCommands, environment: reviewedEnvironment,
+        const semanticEffect = { v: 1 as const, purpose: input.purpose, commands: reviewedCommands, lifecycle: lifecycleReview, toolchain: reviewedToolchain,
+            ...(autostart.length ? { autostart: autostart.map(service => ({ name: service.name, commands: service.reviewedCommands })) } : {}),
             files: [...files].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([file, digest]) => ({ file, digest })), setupInputs, bindings, configEnvironment };
-        const reviewedEffectDigest = digest(semanticEffect);
+        const { purpose: _purpose, commands: _commands, ...lifecycleEffect } = semanticEffect;
+        const reviewedEffectDigest = digest(lifecycleEffect);
         // SCM provenance is display context, excluded from the consent digest.
         // Native-launch checkpoints remeasure effect inputs, not repository UI.
         const provenanceStartedAt = performance.now();
-        const provenance = presentation?.provenance ?? await readReviewProvenance(input, root, snapshot.basis);
+        const provenance = await readReviewProvenance(input, root, snapshot.basis, presentation);
         logger.debug('[ProjectSetup] launch phase', { phase: 'review_provenance', retained: presentation !== undefined,
             durationMs: Math.round(performance.now() - provenanceStartedAt) });
         if (input.signal?.aborted) return refuse('project_setup_cancelled');
-        if (environmentAdapterLease && !environmentAdapterLease.isCurrent()
-            || commands.some(command => (command.kind === 'pluginNative' || command.kind === 'pluginNativeReference') && !command.lease.isCurrent())) return refuse('native_adapter_retired');
+        if (toolchainAdapterLease && !toolchainAdapterLease.isCurrent()
+            || phases.some(phase => phase.commands.some(command => (command.kind === 'pluginNative' || command.kind === 'pluginNativeReference') && !command.lease.isCurrent()))) return refuse('native_adapter_retired');
         const reviewedEffect: ProjectSetupReviewedEffect = { ...semanticEffect, presentation: { bindings: displayBindings, provenance } };
         const setupInputsDigest = digest(setupInputs);
         const successBasis = { cwd: root, platform: input.platform, reviewedEffectDigest, setupInputsDigest,
             environmentBindingReferences: bindings.map(binding => createCanonicalJsonSigningInput(binding)) };
         return { kind: 'reviewed', plan: { workspace: input.workspace, project: input.projectAssociation.project, purpose: input.purpose, manifest,
-            fileBasis: snapshot.basis, commands, environment, environmentReviewInputs, ...(environmentAdapterLease ? { environmentAdapterLease } : {}),
+            fileBasis: snapshot.basis, commands, toolchain, toolchainReviewInputs,
+            toolchainInputFiles: [...toolchainReviewInputs.map(fact => ({ file: fact.file, digest: hash(fact.content) })),
+                ...(selectedToolchain.executedFiles ?? [])], ...(toolchainAdapterLease ? { toolchainAdapterLease } : {}),
+            privateConfigEnvironment, preparedLaunchInput: privateLaunch.launchInput, dotenvPreparation,
+            ...(input.runtimeEnvironment ? { runtimeEnvironment: input.runtimeEnvironment } : {}),
             configEnvironment: Object.freeze(configEnvironment), executionEnvironmentEffectDigest, reviewedEffect, reviewedEffectDigest, successBasis } };
     } catch (error) {
         preserveUnconfirmedNativeProcess(error);
@@ -431,11 +554,20 @@ export async function inspectProjectSetup(input: ProjectSetupPreparationInput, o
     return { setupReview, setupConsent, setupReadiness: await readReviewedProjectSetupReadiness(input, reviewed.plan) };
 }
 
+/** Setup admits the whole lifecycle; cleanup only admits effects it will execute. */
+function hasProjectSetupAdmissionEffect(plan: PreparedProjectSetupPlan): boolean {
+    if (plan.toolchain.kind !== 'host') return true;
+    if (plan.purpose === 'teardown') return plan.commands.length > 0;
+    return plan.reviewedEffect.lifecycle.setup.length > 0
+        || plan.reviewedEffect.lifecycle.teardown.length > 0
+        || (plan.reviewedEffect.autostart?.some(service => service.commands.length > 0) ?? false);
+}
+
 async function readReviewedProjectSetupReadiness(input: ProjectSetupPreparationInput, plan: PreparedProjectSetupPlan): Promise<ProjectSetupReadinessV1> {
     if (plan.commands.some(command => command.kind === 'pluginNativeReference')) {
         return { kind: 'unknown', code: 'native_setup_readiness_unresolved' };
     }
-    if (plan.commands.length === 0 && plan.environment.kind === 'host') {
+    if (!hasProjectSetupAdmissionEffect(plan)) {
         return { kind: 'notRequired', reviewedEffectDigest: plan.reviewedEffectDigest };
     }
     if (!input.successHomeDir) return { kind: 'unknown', code: 'project_setup_success_unavailable' };
@@ -444,11 +576,11 @@ async function readReviewedProjectSetupReadiness(input: ProjectSetupPreparationI
             serverId: plan.workspace.serverId, machineId: plan.workspace.machineId, workspaceRefId: plan.workspace.id,
         }, plan.successBasis);
         if (input.signal?.aborted) return { kind: 'unknown', code: 'project_setup_cancelled' };
-        if (plan.environmentAdapterLease && !plan.environmentAdapterLease.isCurrent()
+        if (plan.toolchainAdapterLease && !plan.toolchainAdapterLease.isCurrent()
             || plan.commands.some(command => (command.kind === 'pluginNative' || command.kind === 'pluginNativeReference') && !command.lease.isCurrent())) {
             return { kind: 'needsReview', code: 'native_adapter_retired' };
         }
-        return success ? { kind: 'current', reviewedEffectDigest: plan.reviewedEffectDigest, completedAtMs: success.completedAtMs }
+        return success?.completedAtMs !== undefined ? { kind: 'current', reviewedEffectDigest: plan.reviewedEffectDigest, completedAtMs: success.completedAtMs }
             : { kind: 'unprepared', reviewedEffectDigest: plan.reviewedEffectDigest };
     } catch {
         return { kind: 'unknown', code: 'project_setup_success_unavailable' };
@@ -469,37 +601,68 @@ export function readProjectActionApprovalSettings(input: Pick<ProjectSetupPrepar
 
 /** Produces an execution plan and consent facts. It never launches or records completion. */
 export async function prepareProjectSetup(input: ProjectSetupPreparationInput & Readonly<{ expectedEffectDigest?: string; skipForInvocation?: boolean }>,
-    presentation?: Pick<ProjectSetupReviewPresentation, 'provenance'>): Promise<ProjectSetupPreparationOutcome> {
+    presentation?: Pick<ProjectSetupReviewPresentation, 'provenance'>,
+    admittedConsent?: Extract<ProjectSetupPreparationOutcome, { kind: 'prepared' }>['consent']): Promise<ProjectSetupPreparationOutcome> {
     const startedAt = performance.now();
-    const reviewed = await reviewProjectSetupEffect(input, presentation);
+    // Admission needs effect bytes, not repository display. Passive inspection
+    // publishes provenance independently when ready; a consent hold still gets
+    // the same full presentation before it is returned to its reviewer.
+    const reviewed = await reviewProjectSetupEffect(input, presentation ?? {
+        provenance: { kind: 'unavailable', file: '.happier/project.json', fileState: 'unknown' },
+    });
     logger.debug('[ProjectSetup] launch phase', { phase: 'effect_review', durationMs: Math.round(performance.now() - startedAt) });
     if (reviewed.kind === 'refused') return reviewed;
     const admissionStartedAt = performance.now();
-    const result = await admitReviewedProjectSetup(input, reviewed.plan);
+    const result = await admitReviewedProjectSetup(input, reviewed.plan, admittedConsent);
     logger.debug('[ProjectSetup] launch phase', { phase: 'consent_admission', durationMs: Math.round(performance.now() - admissionStartedAt) });
+    if (result.kind === 'pendingApproval' && presentation === undefined) {
+        const plan = result.plan;
+        const provenance = await readReviewProvenance(input, resolve(plan.workspace.rootPath), plan.fileBasis);
+        return { ...result, plan: { ...plan, reviewedEffect: { ...plan.reviewedEffect,
+            presentation: { ...plan.reviewedEffect.presentation, provenance } } } };
+    }
     return result;
 }
 
-/** Apply current consent/completion to an effect already read in this checkpoint. */
+/** Admit consent and compare target-local completion once per finite run. */
 export async function admitReviewedProjectSetup(input: ProjectSetupPreparationInput & Readonly<{ expectedEffectDigest?: string; skipForInvocation?: boolean }>,
-    plan: PreparedProjectSetupPlan): Promise<ProjectSetupPreparationOutcome> {
+    plan: PreparedProjectSetupPlan,
+    admittedConsent?: Extract<ProjectSetupPreparationOutcome, { kind: 'prepared' }>['consent']): Promise<ProjectSetupPreparationOutcome> {
     if (input.expectedEffectDigest !== undefined && input.expectedEffectDigest !== plan.reviewedEffectDigest) {
         return { kind: 'pendingApproval', code: 'project_setup_effect_changed', plan };
     }
+    const move = readProjectServiceMoveFromAdmittedRootV1(readHostAdmittedReviewedRootV1(input.approvalContext));
+    const moveReview = move?.workspace.serverId === plan.project.serverId ? move.setupReview : undefined;
+    // The compound Action admitted projects.prepare policy in its single review.
+    // Only the private admitted root carries that decision; a public parent projection does not.
+    // Destination-native resolution (including platform, tools and environment) must still match.
+    if (moveReview && moveReview.reviewedEffectDigest !== plan.reviewedEffectDigest) {
+        return { kind: 'pendingApproval', code: 'project_setup_effect_changed', plan };
+    }
     if (input.skipForInvocation) return { kind: 'skippedForInvocation', plan };
-    if (plan.commands.length === 0 && plan.environment.kind === 'host') return { kind: 'notRequired', plan };
+    if (!hasProjectSetupAdmissionEffect(plan)) return { kind: 'notRequired', plan };
     try {
-        const previousSuccess = input.purpose === 'setup' && input.successHomeDir !== undefined
-            ? await createProjectSetupSuccessStore({ homeDir: input.successHomeDir }).matches({
+        const matchingCheckpoint = input.purpose === 'setup' && input.successHomeDir !== undefined
+            ? await createProjectSetupSuccessStore({ homeDir: input.successHomeDir }).readMatching({
                 serverId: plan.workspace.serverId, machineId: plan.workspace.machineId, workspaceRefId: plan.workspace.id,
-            }, plan.successBasis) : false;
+            }, plan.successBasis) : null;
+        // An earlier successful Run never satisfies a new explicit Setup. Keep an exact
+        // partial checkpoint for Retry and accept completion while a Run was waiting.
+        const checkpoint = matchingCheckpoint?.completedAtMs !== undefined && input.setupRequestedAtMs !== undefined
+            && matchingCheckpoint.completedAtMs <= input.setupRequestedAtMs ? null : matchingCheckpoint;
+        const previousSuccess = checkpoint?.completedAtMs !== undefined;
+        const confirmedCommandCount = checkpoint?.confirmedCommandCount !== undefined
+            && checkpoint.confirmedCommandCount <= plan.commands.length ? checkpoint.confirmedCommandCount : 0;
         let consent: 'trusted' | 'thisTime' | 'completed';
-        if (input.effectDecision !== undefined) {
+        if (admittedConsent !== undefined) {
+            consent = admittedConsent;
+        } else if (input.effectDecision !== undefined) {
             const decision = input.effectDecision;
-            if (decision.authority !== 'present_user') return { kind: 'pendingApproval', code: 'project_setup_consent_required', plan };
             const project = QualifiedProjectTrustProjectV1Schema.safeParse(decision.project);
             if (!project.success || project.data.serverId !== plan.project.serverId || project.data.projectId !== plan.project.projectId) return refuse('project_setup_consent_invalid');
             if (decision.reviewedEffectDigest !== plan.reviewedEffectDigest) return { kind: 'pendingApproval', code: 'project_setup_effect_changed', plan };
+            consent = 'thisTime';
+        } else if (moveReview) {
             consent = 'thisTime';
         } else if (previousSuccess) {
             // Exact target completion skips setup effects; it is not a remembered
@@ -508,20 +671,22 @@ export async function admitReviewedProjectSetup(input: ProjectSetupPreparationIn
             consent = 'completed';
         } else {
             const settings = readProjectActionApprovalSettings(input);
-            if (!isApprovalRequiredByActionsSettings('projects.prepare', settings, input.approvalContext)) {
+            if (!input.requireRememberedConsent && !isApprovalRequiredByActionsSettings('projects.prepare', settings, input.approvalContext)) {
                 // The person's policy permits this invocation; it does not write a
                 // Project trust grant or turn an agent into an approving user.
                 consent = 'thisTime';
             } else {
-                const remembered = await createProjectSetupTrustClient(input.requester).resolveConsent(plan.project, plan.reviewedEffectDigest);
+                const remembered = input.checkoutTeardownConsent
+                    ? await input.checkoutTeardownConsent(plan.reviewedEffectDigest)
+                    : await createProjectSetupTrustClient(input.requester).resolveConsent(plan.project, plan.reviewedEffectDigest);
                 if (remembered.kind === 'pendingApproval') return { kind: 'pendingApproval', code: remembered.code, plan };
                 consent = 'trusted';
             }
         }
         if (input.signal?.aborted) return refuse('project_setup_cancelled');
-        if (plan.environmentAdapterLease && !plan.environmentAdapterLease.isCurrent()
+        if (plan.toolchainAdapterLease && !plan.toolchainAdapterLease.isCurrent()
             || plan.commands.some(command => (command.kind === 'pluginNative' || command.kind === 'pluginNativeReference') && !command.lease.isCurrent())) return refuse('native_adapter_retired');
-        return { kind: 'prepared', plan, consent, previousSuccess };
+        return { kind: 'prepared', plan, consent, previousSuccess, confirmedCommandCount };
     } catch (error) {
         preserveUnconfirmedNativeProcess(error);
         return refuse(error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'project_setup_admission_unavailable');

@@ -114,18 +114,24 @@ export function buildScmReviewScopeId(input: Readonly<{ repositoryRootPath: stri
   if (input.source.kind === 'pullRequest') return buildScmComparisonIdentity({ source: input.source, repositoryRootPath: input.repositoryRootPath });
   return contentHash([input.repositoryRootPath, buildScmComparisonSourceKey({ cwd: input.repositoryRootPath, source: input.source })]);
 }
+export function locateComparisonFileOccurrences(file: ScmComparisonFile) {
+  const parsedHunks = parseUnifiedDiffHunks(file.evidence.unifiedDiff ?? '');
+  const hunks = parsedHunks.map(hunk => formatHunk(hunk).replace(/\n$/, ''));
+  let hunkIndex = 0;
+  const occurrences = file.occurrences.map((occurrence): LocatedOccurrence => {
+    const textual = !isMetadataOccurrence(occurrence) && hunkIndex < hunks.length;
+    return { file, occurrence, hunkIndex: textual ? hunkIndex++ : null };
+  });
+  return { occurrences, hunks, parsedHunks };
+}
+
 export function locateComparisonOccurrences(comparison: ScmComparison): ComparisonOccurrences {
   const located = new Map<string, LocatedOccurrence>();
   const hunksByPath = new Map<string, readonly string[]>();
   for (const file of comparison.inventory.files) {
-    const hunks = parseUnifiedDiffHunks(file.evidence.unifiedDiff ?? '').map((hunk) => formatHunk(hunk).replace(/\n$/, ''));
+    const { hunks, occurrences } = locateComparisonFileOccurrences(file);
     hunksByPath.set(file.path, hunks);
-    let hunkIndex = 0;
-    for (const occurrence of file.occurrences) {
-      const textual = !isMetadataOccurrence(occurrence) && hunkIndex < hunks.length;
-      located.set(occurrence.id, { file, occurrence, hunkIndex: textual ? hunkIndex : null });
-      if (textual) hunkIndex++;
-    }
+    for (const entry of occurrences) located.set(entry.occurrence.id, entry);
   }
   return { located, hunksByPath };
 }

@@ -1,12 +1,14 @@
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { managedServiceUnavailable } from './managedServiceUnavailable';
 import type {
     ConnectedAccountRequestAuthUseV1,
     QualifiedConnectedAccountRequestAuthUseV1,
+    QualifiedConnectedAccountPurposeV1,
 } from '@happier-dev/protocol';
 import type {
     ConnectedAccountsService } from '@happier-dev/plugin-sdk/connected-accounts';
 import type {
     ManagedServiceHandle,
+    ManagedServiceSpec,
     ManagedServiceRequest,
     ManagedServiceResponse,
 } from '@happier-dev/plugin-sdk/managed-services';
@@ -88,6 +90,13 @@ export type ResolveSharedManagedProviderGatewayBinding = ((input: Readonly<{
     readIdentity?(input: Readonly<{ connectionId: string; signal?: AbortSignal }>): Promise<SharedManagedProviderGatewayIdentity>;
 }>;
 
+/** Host-private admitted source observation; never populated by the wrapper. */
+export type ManagedProviderSourceModelCatalog = Readonly<{
+    purpose: QualifiedConnectedAccountPurposeV1;
+    sourceRevision: string;
+    models: readonly Readonly<{ id: string; name?: string }>[];
+}>;
+
 export type ManagedProviderRuntimeInvocationBinding = Readonly<{
     realm: 'managedProviderStart';
     providerLocalId: string;
@@ -95,6 +104,7 @@ export type ManagedProviderRuntimeInvocationBinding = Readonly<{
      * repeated explicit-start requests reuse one machine+Provider claim. */
     operationClaimId?: string;
     sharedGateway?: SharedManagedProviderGatewayBinding;
+    modelCatalogs?: readonly ManagedProviderSourceModelCatalog[];
     /** Exact plugin source/occurrence authority, independent of consumer lifetime. */
     isPhysicalOccurrenceCurrent?(): boolean;
     isCurrent(): boolean;
@@ -121,6 +131,7 @@ export type ManagedProviderEndpointPath = Readonly<{
  * one owner instead of a second transport with its own rules.
  */
 export type ManagedProviderEndpointHttpAccess = Readonly<{
+    readonly quotaTelemetry?: import('@happier-dev/protocol/providers/contributions').ProviderContributionV1['quotaTelemetry'];
     endpointUrl(endpointTemplateId: string): string | null;
     request(
         request: ManagedServiceRequest,
@@ -128,12 +139,21 @@ export type ManagedProviderEndpointHttpAccess = Readonly<{
 }>;
 
 export type ManagedProviderEndpointAccessProjection = Readonly<{
+    /** Exact admitted Provider's terminal decoder; never an independent usage publisher. */
+    requestCostParser?: import('@happier-dev/plugin-sdk/providers').ProviderRequestCostParser;
     access: ManagedProviderEndpointHttpAccess;
+    /** Reports against the same physical occurrence as this projection. */
+    reportRequestOutage?(report: import('./managedProviderRequestOutage').ManagedProviderRequestOutageReport): boolean;
     isCurrent(): boolean;
     cleanup(): void | Promise<void>;
 }>;
 
 export type ManagedServicesInvocationBindingContext = Readonly<{
+    workloads?: PluginServices['managedServices']['observeWorkload'];
+    /** Original daemon invocation finalizes locally validated managed Agent tuples. */
+    authorizePreparedLaunch?: import('./exec').HostPreparedPluginExecLaunchAuthorizer;
+    /** That daemon invocation's id; the daemon authorizes Agent supervision claims by it. */
+    invocationId?: string;
     connectedAccounts: ConnectedAccountsService | null;
     credentialFiles: ManagedServiceCredentialFileOwner | null;
     /** Exact caller-occurrenceId secret declaration/custody, if one was admitted. */
@@ -167,10 +187,7 @@ export type ManagedServicesInvocationOwner = Readonly<{
 
 export function createUnavailableManagedServices(): PluginServices['managedServices'] {
     const unavailable = async (): Promise<never> => {
-        throw new PluginError({
-            code: 'plugin_managed_service_unavailable',
-            message: 'The canonical managed-service owner is unavailable',
-        });
+        throw managedServiceUnavailable('managed_service_owner_unavailable', 'The canonical managed-service owner is unavailable');
     };
     return Object.freeze({
         dependencies: Object.freeze({
@@ -179,54 +196,10 @@ export function createUnavailableManagedServices(): PluginServices['managedServi
             update: unavailable,
             remove: unavailable,
         }),
-        supervise: unavailable,
-    });
-}
-
-export function createManagedServicesInvocationAdapter(
-    owner?: ManagedServicesInvocationOwner,
-): ManagedServicesInvocationOwner {
-    const unavailable = createUnavailableManagedServices();
-    const bindWithExec = owner?.bindWithExec;
-    const retireGeneration = owner?.retireGeneration;
-    const projectManagedProviderEndpointAccess =
-        owner?.projectManagedProviderEndpointAccess;
-    return Object.freeze({
-        isAvailable(input) {
-            return owner?.isAvailable(input) === true;
+        async supervise(spec: ManagedServiceSpec) {
+            throw managedServiceUnavailable('managed_service_owner_unavailable', 'The canonical managed-service owner is unavailable',
+                { serviceId: spec.id });
         },
-        bind(seed) {
-            return owner?.bind(seed) ?? unavailable;
-        },
-        ...(bindWithExec
-            ? {
-                bindWithExec(
-                    seed: PluginInvocationServicesSeed,
-                    exec: ExecService,
-                    context: ManagedServicesInvocationBindingContext,
-                ) {
-                    return bindWithExec(seed, exec, context);
-                },
-            }
-            : {}),
-        ...(retireGeneration
-            ? {
-                async retireGeneration(
-                    occurrenceId: string,
-                    pluginId: string,
-                ) {
-                    await retireGeneration(occurrenceId, pluginId);
-                },
-            }
-            : {}),
-        ...(projectManagedProviderEndpointAccess
-            ? {
-                async projectManagedProviderEndpointAccess(input: Parameters<
-                    NonNullable<ManagedServicesInvocationOwner['projectManagedProviderEndpointAccess']>
-                >[0]) {
-                    return await projectManagedProviderEndpointAccess(input);
-                },
-            }
-            : {}),
+        observeWorkload: async () => ({ kind: 'unavailable' as const, reason: 'admission_unavailable' as const }),
     });
 }

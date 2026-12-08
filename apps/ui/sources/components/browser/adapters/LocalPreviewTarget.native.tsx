@@ -3,10 +3,8 @@ import type { BrowserControlViewState } from '@/sync/domains/browser/control/sta
 import type { BrowserSurfaceLifecycleState } from '../surfaces/browserSurfaceLifecycle';
 
 import { resolveUrlOrigin } from '@/sync/domains/browser/adapters/targets/localPreview';
-import {
-    WEBVIEW_LOAD_FAILED_ERROR_CODE,
-    type BrowserViewLifecycleEmitter,
-} from '@/sync/domains/browser/control';
+import { WEBVIEW_LOAD_FAILED_ERROR_CODE } from '@/sync/domains/browser/control/lifecycle';
+import type { BrowserViewLifecycleEmitter } from '@/sync/domains/browser/control';
 
 import { BrowserViewFrame } from '../frame/BrowserViewFrame.native';
 import type {
@@ -61,7 +59,8 @@ export function LocalPreviewTarget(props: Readonly<{
                 },
                 onLoadEnd: () => {
                     props.onLoadEnd?.();
-                    onLifecycle?.({ kind: 'loadFinished', url: props.url });
+                    // The WebView navigation callback owns the document's current address.
+                    onLifecycle?.({ kind: 'loadFinished' });
                 },
                 onError: () => {
                     props.onError?.();

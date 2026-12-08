@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { PluginApi } from '@happier-dev/plugin-sdk';
 import type {
   ConnectedAccountsService,
-  PluginConnectedAccountBindingSummary,
+  ConnectedAccountBindingSummary,
 } from '@happier-dev/plugin-sdk/connected-accounts';
 import type {
   ManagedProviderRuntime,
@@ -19,7 +19,9 @@ import type {
 import { activate } from './index.js';
 import * as publicPackage from './index.js';
 import { PLUGIN_MANIFEST } from './manifest.js';
+import { CLIPROXYAPI_MANAGED_PURPOSE_FAMILIES } from './provider/managedContract.js';
 import { CLIPROXYAPI_PROVIDER_CONTRIBUTION } from './provider/contribution.js';
+import { CLIPROXYAPI_STATIC_MODEL_SDK_VERSION } from './provider/staticModels.generated.js';
 
 type ManagedPurpose = 'openai-upstream' | 'anthropic-upstream';
 
@@ -36,30 +38,18 @@ const healthySnapshot = Object.freeze({
 
 const healthyIdentity = Object.freeze({
   v: 1,
-  contractVersion: 'happier.cliproxyapi-managed/v2',
-  sdkVersion: 'v7.2.95',
+  contractVersion: 'happier.cliproxyapi-managed/v3',
+  sdkVersion: CLIPROXYAPI_STATIC_MODEL_SDK_VERSION,
   wrapperBuildVersion: 'cliproxyapi-test-build',
   protocols: Object.freeze([
     'openai-chat',
     'openai-responses',
     'anthropic',
   ]),
-  purposes: Object.freeze([
-    Object.freeze({
-      consumer: Object.freeze({
-        pluginId: 'happier.provider.cliproxyapi',
-        localId: 'cliproxyapi',
-      }),
-      purpose: 'openai-upstream',
-    }),
-    Object.freeze({
-      consumer: Object.freeze({
-        pluginId: 'happier.provider.cliproxyapi',
-        localId: 'cliproxyapi',
-      }),
-      purpose: 'anthropic-upstream',
-    }),
-  ]),
+  purposes: CLIPROXYAPI_MANAGED_PURPOSE_FAMILIES.map((family) => ({
+    consumer: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
+    purpose: family.purpose,
+  })),
   modelListEnabled: true,
   sourceClass: 'connected_account',
 });
@@ -67,30 +57,13 @@ const healthyIdentity = Object.freeze({
 const fullyBoundPurposeConfiguration = JSON.stringify({
   v: 3,
   modelListEnabled: true,
-  purposes: [
-    {
-      id: 'codex',
-      provider: 'codex',
-      consumer: {
-        pluginId: 'happier.provider.cliproxyapi',
-        localId: 'cliproxyapi',
-      },
-      purpose: 'openai-upstream',
-      allowedHttpsOrigin: 'https://chatgpt.com',
-      protocols: ['openai-chat', 'openai-responses', 'anthropic'],
-    },
-    {
-      id: 'claude',
-      provider: 'claude',
-      consumer: {
-        pluginId: 'happier.provider.cliproxyapi',
-        localId: 'cliproxyapi',
-      },
-      purpose: 'anthropic-upstream',
-      allowedHttpsOrigin: 'https://api.anthropic.com',
-      protocols: ['openai-chat', 'openai-responses', 'anthropic'],
-    },
-  ],
+  purposes: CLIPROXYAPI_MANAGED_PURPOSE_FAMILIES.map((family) => ({
+    ...family.authEntry,
+    consumer: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
+    purpose: family.purpose,
+    allowedHttpsOrigins: family.origins,
+    protocols: family.protocols,
+  })),
 });
 
 function response(
@@ -116,7 +89,7 @@ const healthyIdentityResponse = (): ManagedServiceResponse => response(
   JSON.stringify(healthyIdentity),
 );
 
-function boundAccount(purpose: ManagedPurpose): PluginConnectedAccountBindingSummary {
+function boundAccount(purpose: ManagedPurpose): ConnectedAccountBindingSummary {
   const service = purpose === 'openai-upstream'
     ? Object.freeze({
         pluginId: 'happier.agent.codex',
@@ -265,7 +238,7 @@ describe('CLIProxyAPI public managed Provider activation', () => {
     expect(publicPackage).not.toHaveProperty('MANAGED_PROVIDER_RUNTIME_ADAPTER');
   });
 
-  it.each(startRequests)('registers one runtime and supervises the same public service for $reason', async (request) => {
+  it.each(startRequests)('publishes the healthy public service without waiting again for $reason', async (request) => {
     const runtime = captureRuntime();
     const service = createService();
     const supervise = vi.fn<ManagedServices['supervise']>(async () => service);
@@ -319,7 +292,7 @@ describe('CLIProxyAPI public managed Provider activation', () => {
         target: { kind: 'servicePath', path: '/healthz' },
       },
     }, { signal });
-    expect(service.waitUntilHealthy).toHaveBeenCalledWith({ signal });
+    expect(service.waitUntilHealthy).not.toHaveBeenCalled();
     expect(service.request).toHaveBeenCalledWith({
       pathAndQuery: '/healthz',
       method: 'GET',
@@ -393,10 +366,14 @@ describe('CLIProxyAPI public managed Provider activation', () => {
     expect(admittedEndpointTemplateIds).toEqual(managedRuntime.endpointTemplateIds);
   });
 
-  it('disposes the newly supervised service when readiness fails', async () => {
+  it('waits for a starting public service and disposes it when readiness fails', async () => {
     const runtime = captureRuntime();
     const readinessFailure = new Error('managed wrapper readiness failed');
-    const service = createService(vi.fn(async () => Promise.reject(readinessFailure)));
+    const service = createService(
+      vi.fn(async () => { throw readinessFailure; }),
+      undefined,
+      () => ({ ...healthySnapshot, state: 'running', lastHealthyAtMs: null }),
+    );
     const supervise = vi.fn<ManagedServices['supervise']>(async () => service);
 
     await expect(runtime.start(startRequests[0], {
@@ -407,6 +384,7 @@ describe('CLIProxyAPI public managed Provider activation', () => {
       }),
       signal: new AbortController().signal,
     })).rejects.toBe(readinessFailure);
+    expect(service.waitUntilHealthy).toHaveBeenCalledOnce();
     expect(service.dispose).toHaveBeenCalledOnce();
     expect(service.request).not.toHaveBeenCalled();
   });
@@ -423,7 +401,7 @@ describe('CLIProxyAPI public managed Provider activation', () => {
     expect(service.dispose).toHaveBeenCalledOnce();
   });
 
-  it('accepts a distinct bounded diagnostic build label without treating it as runtime provenance', async () => {
+  it('accepts a distinct diagnostic build label without treating it as runtime provenance', async () => {
     const request = vi.fn<ManagedServiceHandle['request']>(async () => response(
       JSON.stringify({
         ...healthyIdentity,
@@ -441,19 +419,9 @@ describe('CLIProxyAPI public managed Provider activation', () => {
 
   it.each([
     ['version', { ...healthyIdentity, v: 2 }],
+    ['pre-observation wrapper', { ...healthyIdentity, contractVersion: 'happier.cliproxyapi-managed/v2' }],
     ['contract', { ...healthyIdentity, contractVersion: 'wrong-contract' }],
     ['SDK pin', { ...healthyIdentity, sdkVersion: 'v7.2.94' }],
-    ['blank build', { ...healthyIdentity, wrapperBuildVersion: '' }],
-    ['untrimmed build', { ...healthyIdentity, wrapperBuildVersion: ' build-1 ' }],
-    ['oversized build', { ...healthyIdentity, wrapperBuildVersion: 'é'.repeat(65) }],
-    ['protocol order', {
-      ...healthyIdentity,
-      protocols: ['openai-responses', 'openai-chat', 'anthropic'],
-    }],
-    ['qualified purposes', {
-      ...healthyIdentity,
-      purposes: [healthyIdentity.purposes[1], healthyIdentity.purposes[0]],
-    }],
     ['qualified purpose consumer', {
       ...healthyIdentity,
       purposes: [
@@ -468,14 +436,6 @@ describe('CLIProxyAPI public managed Provider activation', () => {
       ],
     }],
     ['model-list fact', { ...healthyIdentity, modelListEnabled: false }],
-    ['unknown top-level fact', { ...healthyIdentity, unexpected: true }],
-    ['unknown nested purpose fact', {
-      ...healthyIdentity,
-      purposes: [
-        { ...healthyIdentity.purposes[0], unexpected: true },
-        healthyIdentity.purposes[1],
-      ],
-    }],
   ] as const)('rejects a mismatched %s fact', async (_name, identity) => {
     const service = createService(undefined, vi.fn(async () => response(
       JSON.stringify(identity),
@@ -489,7 +449,6 @@ describe('CLIProxyAPI public managed Provider activation', () => {
   it.each([
     ['malformed JSON', () => response('{"v":')],
     ['invalid UTF-8', () => response(new Uint8Array([0xc3, 0x28]))],
-    ['oversized body', () => response('x'.repeat(16 * 1024 + 1))],
     ['non-2xx status', () => response(JSON.stringify(healthyIdentity), { status: 503 })],
     ['wrong media type', () => response(JSON.stringify(healthyIdentity), {
       contentType: 'text/plain',

@@ -3,16 +3,18 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installWebLockManagerMock, type WebLockManagerMockHandle } from '@/auth/storage/tokenStorage.web.testHelpers';
-import { renderScreen } from '@/dev/testkit';
+import { renderHook, renderScreen } from '@/dev/testkit';
+import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { resetPromptLibraryCatalogSnapshotsForTests } from '@/sync/store/settings/promptLibraryCatalogSnapshot';
-import { resetPromptLibraryCatalogEngineForTests, refreshPromptLibraryCatalog } from '@/sync/engine/settings/promptLibraryCatalogEngine';
-import { ArtifactFolderTree } from './ArtifactFolderTree';
+import { resetPromptLibraryCatalogEngineForTests, refreshPromptLibraryCatalog, invalidatePromptLibraryCatalogProjection } from '@/sync/engine/settings/promptLibraryCatalogEngine';
+import { ArtifactFolderTree, useArtifactFolderCommands, type ArtifactFolderTreeHandle } from './ArtifactFolderTree';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { ArtifactsBrowser } from './ArtifactsBrowserScreen';
-import { ModalProvider } from '@/modal';
+import { Modal, ModalProvider } from '@/modal';
+import { useEntityDragDropRuntime } from '@/components/ui/treeDragDrop/entityDragDropHooks';
 
 const navigation = vi.hoisted(() => ({ push: vi.fn(), back: vi.fn(), replace: vi.fn() }));
 // Only platform/rendering boundaries are replaced. Storage and the real ModalProvider stay
@@ -45,6 +47,15 @@ vi.mock('@/components/ui/forms/dropdown/DropdownMenu', () => ({
     DropdownMenu: (props: Record<string, unknown>) => React.createElement('DropdownMenu', props),
 }));
 
+/** The page's one New folder control (the browser toolbar draws it): the tree itself carries no invite. */
+function FolderCreateControl(props: Readonly<{ tree: React.RefObject<ArtifactFolderTreeHandle | null> }>) {
+    const commands = useArtifactFolderCommands();
+    return <ReactNativeButton testID="folders:create" disabled={!commands.canWrite} onPress={() => props.tree.current?.createFolder(null)} />;
+}
+function ReactNativeButton(props: Readonly<{ testID: string; disabled: boolean; onPress: () => void }>) {
+    return React.createElement('Pressable', { ...props, accessibilityRole: 'button' });
+}
+
 let fixture: Awaited<ReturnType<typeof createPlainArtifactHomeFixture>> | undefined;
 let webLocks: WebLockManagerMockHandle | undefined;
 let homeCount = 0;
@@ -59,16 +70,26 @@ afterEach(async () => {
     vi.clearAllMocks();
 });
 
-async function setup(kind: 'all' | 'prompt', initial: readonly { id: string; name: string; parentId: string | null }[] = [], browser = false, askFirst = false) {
+async function setup(kind: 'all' | 'prompt', initial: readonly { id: string; name: string; parentId: string | null }[] = [], browser = false, askFirst = false, holdFirstRead = false) {
     const boundary = createPromptLibraryCatalogBoundary({ records: [{ key: 'folders', value: { v: 1, folders: [...initial] } }], revision: 4 });
     let outcome: 'updated' | 'conflict' | 'failed' = 'updated';
     let holdReads: Promise<void> | null = null;
+    let holdWrites: Promise<void> | null = null;
+    let catalogReads = 0;
+    let releaseFirstRead: () => void = () => {};
+    if (holdFirstRead) holdReads = new Promise<void>(resolve => { releaseFirstRead = () => { holdReads = null; resolve(); }; });
     fixture = await createPlainArtifactHomeFixture(`https://inline-folders-${++homeCount}.test`, { handleRequest: async (path, init) => {
         if (path === '/v2/account/settings' && askFirst) return Response.json({ version: 0, content: { t: 'plain', v: {
             actionsSettingsV1: { v: 1, actions: { 'artifact.folders.create': { approvalRequiredSurfaces: ['ui'] } } },
         } } });
-        if (path === '/v1/account/entity-rows/prompt-library' && holdReads) await holdReads;
+        if (path === '/v1/account/entity-rows/prompt-library') {
+            catalogReads++;
+            const response = await boundary.handle(path, init);
+            if (holdReads) await holdReads;
+            return response;
+        }
         if (path === '/v1/account/entity-rows/prompt-library/folders' && init?.method === 'POST') {
+            if (holdWrites) await holdWrites;
             if (outcome === 'conflict') return Response.json({ status: 'conflict', revision: 4 });
             if (outcome === 'failed') return Response.json({ error: 'unavailable' }, { status: 503 });
         }
@@ -76,14 +97,17 @@ async function setup(kind: 'all' | 'prompt', initial: readonly { id: string; nam
     } });
     if (askFirst) await fixture.hydrateAccountSettings();
     const testID = browser ? 'artifacts:folders' : 'folders';
+    const treeRef = React.createRef<ArtifactFolderTreeHandle>();
     const screen = await renderScreen(<ModalProvider>{browser ? <AppPaneProvider><ArtifactsBrowser artifacts={[{
         id: 'document', title: 'Notes', isDecrypted: true, header: { title: 'Notes' }, headerVersion: 1,
         bodyVersion: 1, seq: 1, body: 'Notes', createdAt: 1, updatedAt: 1, access: 'owner', storageMode: 'plain',
     }]} loaded loadFailed={false} onRetry={() => {}} usage={null} /></AppPaneProvider>
-        : <CoreCollectionScope><ArtifactFolderTree testID={testID} accessibilityLabel="Folders"
+        : <CoreCollectionScope><FolderCreateControl tree={treeRef} /><ArtifactFolderTree ref={treeRef} testID={testID} accessibilityLabel="Folders"
             filter={{ query: '', kind, sort: 'title_asc' }} onOpenArtifact={() => {}} /></CoreCollectionScope>}</ModalProvider>);
     if (browser) await screen.pressByTestIdAsync('artifacts:view:folders');
-    await vi.waitFor(() => expect(screen.findByTestId(initial.length ? `${testID}:row:folder:${initial[0]!.id}` : `${testID}:invite:new`)).toBeTruthy());
+    const createControl = browser ? 'artifacts:folders:new' : 'folders:create';
+    if (!holdFirstRead) await vi.waitFor(() => expect(initial.length ? screen.findByTestId(`${testID}:row:folder:${initial[0]!.id}`)
+        : screen.findAll(node => node.props.testID === createControl && node.props.disabled === false).length).toBeTruthy());
     const read = () => {
         const record = boundary.read('folders');
         if (record.key !== 'folders') throw new Error('Wrong record');
@@ -96,7 +120,13 @@ async function setup(kind: 'all' | 'prompt', initial: readonly { id: string; nam
         const menu = screen.findAll(node => node.props.testID === `folders:menu:folder:${folderId}` && typeof node.props.onSelect === 'function')[0];
         await act(async () => { menu!.props.onSelect(id); });
     };
-    return { screen, read, boundary, changeName, select, setOutcome: (next: typeof outcome) => { outcome = next; },
+    return { screen, read, boundary, changeName, select, releaseFirstRead, readCount: () => catalogReads,
+        setOutcome: (next: typeof outcome) => { outcome = next; },
+        holdCatalogWrites: () => {
+            let release!: () => void;
+            holdWrites = new Promise<void>(resolve => { release = resolve; });
+            return () => { holdWrites = null; release(); };
+        },
         holdCatalogReads: () => {
             let release!: () => void;
             holdReads = new Promise<void>(resolve => { release = resolve; });
@@ -104,9 +134,55 @@ async function setup(kind: 'all' | 'prompt', initial: readonly { id: string; nam
         } };
 }
 
+it('moves successive selected documents using each acknowledged folder revision', async () => {
+    const state = await setup('all', [{ id: 'destination', name: 'Destination', parentId: null }]);
+    const account = await captureLazyActionAccountContext(fixture!.home.id);
+    try {
+        await account.workflowArtifacts.create({ artifactId: 'first', header: { title: 'First' }, body: 'First' });
+        await account.workflowArtifacts.create({ artifactId: 'second', header: { title: 'Second' }, body: 'Second' });
+        const hook = await renderHook(() => useArtifactFolderCommands());
+        const execute = hook.getCurrent().execute;
+        await act(async () => {
+            await execute('artifact.folder.set', { artifactId: 'first', folderId: 'destination' });
+            await execute('artifact.folder.set', { artifactId: 'second', folderId: 'destination' });
+        });
+        expect(state.read().artifactHeadersById).toMatchObject({ first: { folderId: 'destination' }, second: { folderId: 'destination' } });
+        await hook.unmount();
+    } finally { account.dispose(); await state.screen.unmount(); }
+});
+
+it('Retry requests fresh folder authority instead of only joining the read already on screen', async () => {
+    const state = await setup('all', [{ id: 'original', name: 'Original', parentId: null }]);
+    const { storage } = await import('@/sync/domains/state/storage');
+    const release = state.holdCatalogReads();
+    const before = state.readCount();
+    const pending = invalidatePromptLibraryCatalogProjection(storage.getState().settingsScope!);
+    try {
+        await vi.waitFor(() => expect(state.readCount()).toBe(before + 1));
+        const line = state.screen.findAll(node => typeof node.type === 'function' && node.type.name === 'SurfaceFreshnessLine')
+            .find(node => node.props.testID === 'folders:unavailable');
+        expect(line).toBeDefined();
+        await act(async () => { line!.props.action.onPress(); });
+        expect(await state.boundary.handle('/v1/account/entity-rows/prompt-library/folders', {
+            method: 'POST', body: JSON.stringify({ expectedRevision: 4, content: { t: 'plain', v: {
+                key: 'folders', value: { v: 1, folders: [
+                    { id: 'original', name: 'Original', parentId: null },
+                    { id: 'remote', name: 'Added remotely', parentId: null },
+                ] },
+            } } }),
+        })).toMatchObject({ status: 200 });
+        release();
+        await pending;
+        await vi.waitFor(() => expect(state.readCount()).toBe(before + 2));
+        expect(state.screen.findByTestId('folders:row:folder:original')).toBeTruthy();
+        await vi.waitFor(() => expect(state.screen.findByTestId('folders:row:folder:remote')).toBeTruthy());
+        await vi.waitFor(() => expect(state.screen.findByTestId('folders:unavailable')).toBeNull());
+    } finally { release(); await pending; }
+});
+
 it('uses current catalog authority and settles its durable receipt before a held refresh', async () => {
     const state = await setup('all');
-    await state.screen.pressByTestIdAsync('folders:invite:new');
+    await state.screen.pressByTestIdAsync('folders:create');
     await state.changeName('Receipt folder');
     const release = state.holdCatalogReads();
     try {
@@ -121,6 +197,17 @@ it('uses current catalog authority and settles its durable receipt before a held
     await vi.waitFor(() => expect(state.screen.findByTestId('folders:unavailable')).toBeNull());
 });
 
+it('holds the tree rows in place until the folders are first read, then draws them grouped', async () => {
+    const state = await setup('all', [{ id: 'filed', name: 'Filed', parentId: null }], true, false, true);
+    // Before the folder catalog answers, the Notes document must not be drawn loose at the top level:
+    // it would jump under its folder once the folders arrive.
+    await vi.waitFor(() => expect(state.screen.findByTestId('artifacts:folders:loading')).toBeTruthy());
+    expect(state.screen.findByTestId('artifacts:folders:row:artifact:document')).toBeNull();
+    await act(async () => { state.releaseFirstRead(); });
+    await vi.waitFor(() => expect(state.screen.findByTestId('artifacts:folders:row:folder:filed')).toBeTruthy());
+    expect(state.screen.findByTestId('artifacts:folders:loading')).toBeNull();
+});
+
 it('removes an empty folder directly through its safe Action', async () => {
     const state = await setup('all', [{ id: 'original', name: 'Original', parentId: null }]);
     await state.select('delete');
@@ -129,9 +216,39 @@ it('removes an empty folder directly through its safe Action', async () => {
     expect(state.screen.findAll(node => node.props.accessibilityRole === 'dialog')).toEqual([]);
 });
 
+it('keeps a refused deletion available through Technical details', async () => {
+    const state = await setup('all', [{ id: 'original', name: 'Original', parentId: null }]);
+    state.setOutcome('failed');
+    const alert = vi.spyOn(Modal, 'alert');
+    await state.select('delete');
+    await vi.waitFor(() => expect(alert).toHaveBeenCalled());
+    const details = alert.mock.calls.at(-1)?.[2]?.find(button => button.text === 'approvals.technicalDetails');
+    expect(details).toBeDefined();
+    await act(async () => { details?.onPress?.(); });
+    expect(alert).toHaveBeenLastCalledWith('approvals.technicalDetails', expect.stringContaining('approvals.failureTechnicalLabels.requestId:'));
+    expect(state.read().folders).toHaveLength(1);
+});
+
+it('presents the revision conflict returned by a folder drop through the shared refusal owner', async () => {
+    const state = await setup('all', [
+        { id: 'original', name: 'Original', parentId: null },
+        { id: 'destination', name: 'Destination', parentId: null },
+    ]);
+    state.setOutcome('conflict');
+    const { renderHook } = await import('@/dev/testkit');
+    const runtime = await renderHook(() => useEntityDragDropRuntime());
+    const target = runtime.getCurrent().getDestinations('folder:original').find(row => row.label === 'Destination');
+    expect(target?.admission.status).toBe('allowed');
+    let outcome: Awaited<ReturnType<ReturnType<typeof useEntityDragDropRuntime>['perform']>> = null;
+    await act(async () => { outcome = await runtime.getCurrent().perform('folder:original', target!.targetId, target!.destination); });
+    expect(outcome).toMatchObject({ status: 'refused', reason: { code: 'revision-conflict', message: 'approvals.conflictFailure' } });
+    expect(state.read().folders[0]?.parentId).toBeNull();
+    await runtime.unmount();
+});
+
 it.each(['all', 'prompt'] as const)('inserts New folder into the shared tree (%s)', async kind => {
     const state = await setup(kind);
-    await state.screen.pressByTestIdAsync('folders:invite:new');
+    await state.screen.pressByTestIdAsync('folders:create');
     expect(state.screen.findByTestId('folders:edit:modal')).toBeNull();
     expect(state.screen.findByTestId('folders:edit:name')).toBeTruthy();
     const tree = state.screen.findByTestId('folders:sheet')!;
@@ -143,7 +260,7 @@ it.each(['all', 'prompt'] as const)('inserts New folder into the shared tree (%s
 
 it('keeps a draft while stale and refuses submission until the canonical refresh completes', async () => {
     const state = await setup('all');
-    await state.screen.pressByTestIdAsync('folders:invite:new');
+    await state.screen.pressByTestIdAsync('folders:create');
     await state.changeName('Reviewed after refresh');
     const { storage } = await import('@/sync/domains/state/storage');
     const scope = storage.getState().settingsScope!;
@@ -164,28 +281,50 @@ it('keeps a draft while stale and refuses submission until the canonical refresh
     await vi.waitFor(() => expect(state.read().folders[0]?.name).toBe('Reviewed after refresh'));
 });
 
-it('keeps the create draft visibly pending on its durable approval without claiming a folder exists', async () => {
+it('keeps the explicit-Ask UI create draft pending until persistence acknowledges it without an approval Artifact', async () => {
     const state = await setup('all', [], false, true);
-    await state.screen.pressByTestIdAsync('folders:invite:new');
-    await state.changeName('Approval folder');
-    await state.screen.pressByTestIdAsync('folders:edit:save');
-    await vi.waitFor(() => expect(state.screen.findByTestId('folders:edit:approval')).toBeTruthy());
-    expect(state.screen.findByTestId('folders:edit:name')!.props.value).toBe('Approval folder');
-    expect(state.screen.findByTestId('folders:edit:save')!.props.disabled).toBe(true);
-    expect(state.screen.findByTestId('folders:edit:name.error')).toBeNull();
-    expect(state.read().folders).toEqual([]);
-    expect(fixture!.boundary.list()).toHaveLength(1);
-    const approval = fixture!.boundary.list()[0]!;
-    await state.screen.pressByTestIdAsync('folders:edit:approval-action');
-    expect(navigation.push).toHaveBeenLastCalledWith(
-        `/inbox/approvals/${encodeURIComponent(approval.id)}?serverId=${encodeURIComponent(fixture!.home.id)}`,
-    );
+    const release = state.holdCatalogWrites();
+    try {
+        await state.screen.pressByTestIdAsync('folders:create');
+        await state.changeName('Approval folder');
+        expect(state.read().folders).toEqual([]);
+        expect(state.boundary.requests).toEqual([]);
+        // a4a360ea3cc retains saved Ask through native confirmation; 02102e614e1 removed self-approval Artifacts.
+        await state.screen.pressByTestIdAsync('folders:edit:save');
+        await vi.waitFor(() => expect(state.screen.findByTestId('actions.confirmation-review.decision-approve')).not.toBeNull());
+        expect(fixture!.requests.filter(request =>
+            request.method === 'POST' && request.path === '/v1/account/entity-rows/prompt-library/folders')).toEqual([]);
+        expect(state.screen.findByTestId('folders:edit:name')!.props.value).toBe('Approval folder');
+        expect(state.read().folders).toEqual([]);
+        expect(fixture!.boundary.list()).toEqual([]);
+        expect(navigation.push).not.toHaveBeenCalled();
+
+        await state.screen.pressByTestIdAsync('actions.confirmation-review.decision-approve');
+        await vi.waitFor(() => expect(fixture!.requests.filter(request =>
+            request.method === 'POST' && request.path === '/v1/account/entity-rows/prompt-library/folders')).toHaveLength(1));
+        expect(state.screen.findByTestId('folders:edit:name')!.props.editable).toBe(false);
+        expect(state.screen.findByTestId('folders:edit:name')!.props.value).toBe('Approval folder');
+        expect(state.screen.findHostByTestId('folders:edit:save')!.props.accessibilityState)
+            .toMatchObject({ busy: true, disabled: true });
+        expect(state.screen.findByTestId('folders:edit:name.error')).toBeNull();
+        expect(state.screen.findByTestId('folders:edit:approval')).toBeNull();
+        expect(state.read().folders).toEqual([]);
+        expect(fixture!.boundary.list()).toEqual([]);
+        expect(navigation.push).not.toHaveBeenCalled();
+
+        await act(async () => { release(); });
+        await vi.waitFor(() => expect(state.screen.findByTestId('folders:edit:name')).toBeNull());
+        expect(state.read().folders).toEqual([expect.objectContaining({ name: 'Approval folder', parentId: null })]);
+        expect(state.boundary.requests).toHaveLength(1);
+        expect(fixture!.boundary.list()).toEqual([]);
+        expect(navigation.push).not.toHaveBeenCalled();
+    } finally { await act(async () => { release(); }); }
 });
 
 describe.each(['all', 'prompt'] as const)('shared folder inline writes (%s)', kind => {
     it('renames a just-settled create without reloading the tree', async () => {
         const state = await setup(kind);
-        await state.screen.pressByTestIdAsync('folders:invite:new');
+        await state.screen.pressByTestIdAsync('folders:create');
         await state.changeName('r2-folder-created');
         await state.screen.pressByTestIdAsync('folders:edit:save');
         await vi.waitFor(() => expect(state.screen.findByTestId('folders:edit:name')).toBeNull());
@@ -223,7 +362,7 @@ describe.each(['all', 'prompt'] as const)('shared folder inline writes (%s)', ki
 
     it('creates only on Save, normalizes names, and reuses an existing folder', async () => {
         const { screen, read, boundary, changeName, select } = await setup(kind);
-        await screen.pressByTestIdAsync('folders:invite:new');
+        await screen.pressByTestIdAsync('folders:create');
         expect(screen.findByTestId('folders:edit:name')).toBeTruthy();
         await changeName('  Release   notes  ');
         expect(read().folders).toEqual([]);
@@ -286,11 +425,16 @@ describe.each(['all', 'prompt'] as const)('shared folder inline writes (%s)', ki
     it.each(['conflict', 'failed'] as const)('keeps the create draft and typed refusal after %s, then saves on retry', async outcome => {
         const state = await setup(kind);
         state.setOutcome(outcome);
-        await state.screen.pressByTestIdAsync('folders:invite:new');
+        await state.screen.pressByTestIdAsync('folders:create');
         await state.changeName('  Keep   my draft  ');
         await state.screen.pressByTestIdAsync('folders:edit:save');
         await vi.waitFor(() => expect(state.screen.findByTestId('folders:edit:refused')).toBeTruthy());
         expect(state.screen.findByTestId('folders:edit:name')!.props.value).toBe('  Keep   my draft  ');
+        expect(state.screen.getTextContent()).toContain(outcome === 'conflict' ? 'approvals.conflictFailure' : 'artifacts.browser.folders.refusedOther');
+        if (outcome === 'failed') {
+            await state.screen.pressByTestIdAsync('folders:edit:refused-details-toggle');
+            expect(state.screen.getTextContent()).toContain('approvals.failureTechnicalLabels.requestId:');
+        }
         expect(state.read().folders).toEqual([]);
         state.setOutcome('updated');
         await state.screen.pressByTestIdAsync('folders:edit:save');
@@ -327,6 +471,14 @@ describe.each(['all', 'prompt'] as const)('shared folder inline writes (%s)', ki
         await state.select('rename', 'replacement');
         expect(state.screen.findByTestId('folders:edit:name')!.props.value).toBe('Replacement');
     });
+});
+
+it('lists unfiled entries flat under the page\'s one New folder, with no invite beneath them, while there are no folders (owner 11-11 Artifacts 02)', async () => {
+    const state = await setup('all', [], true);
+    expect(state.screen.findByTestId('artifacts:folders:row:artifact:document')).toBeTruthy();
+    expect(state.screen.findAll(node => node.props.testID === 'artifacts:folders:new' && node.props.disabled === false).length).toBeGreaterThan(0);
+    expect(state.screen.findByTestId('artifacts:folders:invite')).toBeNull();
+    expect(state.screen.getTextContent()).not.toContain('artifacts.browser.folders.emptyInvite');
 });
 
 it('starts the same inline editor from the Artifacts browser toolbar', async () => {

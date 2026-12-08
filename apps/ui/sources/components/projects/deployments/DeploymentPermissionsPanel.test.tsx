@@ -1,0 +1,613 @@
+import * as React from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import 'fake-indexeddb/auto';
+import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
+
+import { act, renderScreen, standardCleanup } from '@/dev/testkit';
+import {
+  createSecretSettingsTestHarness,
+  type SecretSettingsTestHarness,
+} from '@/components/settings/secrets/secretSettingsTestHarness';
+import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { settingsParse } from '@/sync/domains/settings/settings';
+import { setScopedActionApprovalPreference } from '@happier-dev/protocol/actions/actionSettings';
+
+vi.mock('socket.io-client', async (importOriginal) =>
+  (
+    await import('@/dev/testkit/harness/serverAccountConnectionHarness')
+  ).createSocketIoClientBoundary(importOriginal),
+);
+installDisconnectedServerSocketBoundary();
+
+const { DeploymentPermissionsPanel } =
+  await import('./DeploymentPermissionsPanel');
+const { createDefaultActionExecutor } =
+  await import('@/sync/ops/actions/defaultActionExecutor');
+
+const prefix = 'project-deployments.environment.permissions';
+const environmentScope = (environmentId: string) => ({
+  kind: 'environment',
+  environmentId,
+});
+let account: SecretSettingsTestHarness;
+beforeEach(async () => {
+  account = await createSecretSettingsTestHarness({
+    settings: settingsParse({
+      // The policy Action itself is waived for both callers, so each write lands without a review.
+      actionsSettingsV1: {
+        v: 1,
+        approvalWaivedSurfaces: { 'actions.policy.set': ['ui', 'agent'] },
+      },
+    }),
+  });
+});
+afterEach(async () => {
+  standardCleanup();
+  await account.dispose();
+});
+
+function manager(overrides: Record<string, unknown> = {}) {
+  const base = createDeploymentEnvironmentDetailV1();
+  return {
+    ...base,
+    runtimeTargetLink: null,
+    memberVersions: {},
+    environment: {
+      ...base.environment,
+      capabilities: {
+        ...base.environment.capabilities,
+        role: 'manager' as const,
+      },
+      ...overrides,
+    },
+  };
+}
+
+function editing(
+  updateEnvironment = vi.fn(async (..._args: unknown[]) => ({
+    ok: true as const,
+  })),
+) {
+  return {
+    updateEnvironment,
+    value: {
+      actions: { setController: vi.fn(), updateEnvironment },
+      serverId: account.scope.serverId,
+      review: { pendingId: null, request: () => {}, open: () => {} },
+      onChanged: () => {},
+    },
+  };
+}
+
+describe('Environment → Permissions: layout (dPerm KEEP, R2-D6)', () => {
+  it('closes the deployer sheet with your role, offers no previews entry, and leaves the Controller to Settings', async () => {
+    const { t } = await import('@/text');
+    const screen = await renderScreen(<DeploymentPermissionsPanel detail={manager() as never}
+      machineName={() => 'vps-1'} editing={editing().value as never} />);
+    try {
+      const text = screen.getTextContent();
+      const role = text.indexOf(t('projects.deployments.roleManager'));
+      expect(role).toBeGreaterThan(text.indexOf(t('projects.deployments.whoMayDeploy')));
+      expect(role).toBeLessThan(text.indexOf(t('projects.deployments.editors.approvalsTitle')));
+      // dPerm draws no Controller section; Settings → Controller is its one place (PAGE-ACCEPT-176 R2-D6).
+      expect(screen.findByTestId('project-deployments.environment.permissions.controller')).toBeNull();
+      expect(text).not.toContain(t('projects.deployments.settingsSections.previewEditor.configure'));
+    } finally { await screen.unmount(); }
+  });
+});
+
+describe('Environment → Permissions: approvals', () => {
+  it.each([
+    { parent: 'required' as const, child: 'waived' as const },
+    { parent: 'waived' as const, child: 'required' as const },
+  ])('shows the canonical stricter preview approval ($parent parent, $child child)', async ({ parent, child }) => {
+    const detail = manager({ id: 'preview-child', purpose: 'preview', previewTemplateEnvironmentId: 'template-parent',
+      previewRepositoryId: 'repository', previewPullRequestId: '42', previewTargetLinkId: 'preview-runtime' });
+    let actionsSettingsV1 = setScopedActionApprovalPreference({ settings: account.persistedSettings.actionsSettingsV1,
+      actionId: 'deployments.deploy', scope: { kind: 'environment', environmentId: 'template-parent' },
+      surface: 'agent', mode: parent });
+    actionsSettingsV1 = setScopedActionApprovalPreference({ settings: actionsSettingsV1,
+      actionId: 'deployments.deploy', scope: { kind: 'environment', environmentId: 'preview-child' },
+      surface: 'agent', mode: child });
+    await account.dispose();
+    account = await createSecretSettingsTestHarness({ settings: settingsParse({ actionsSettingsV1 }) });
+    const screen = await renderScreen(<DeploymentPermissionsPanel detail={detail as never}
+      machineName={() => 'vps-1'} editing={editing().value as never} />);
+    try {
+      const deploy = `${prefix}.approvals.deployments.deploy`;
+      expect(screen.findByTestId(`${deploy}:mode:ask_first`)?.props.accessibilityState.checked).toBe(true);
+      expect(screen.findByTestId(`${deploy}:mode:allowed`)?.props.accessibilityState.checked).toBe(false);
+      expect(screen.findByTestId(`${deploy}.loosening`)).toBeNull();
+    } finally { await screen.unmount(); }
+  });
+
+  it('writes one Environment-scoped approval from the row, and reads one an agent wrote through the same Action', async () => {
+    const detail = manager();
+    const screen = await renderScreen(
+      <DeploymentPermissionsPanel
+        detail={detail as never}
+        machineName={() => 'vps-1'}
+        editing={editing().value as never}
+      />,
+    );
+    const deploy = `${prefix}.approvals.deployments.deploy`;
+    expect(
+      screen.findByTestId(`${deploy}:mode:default`)?.props.accessibilityState
+        .checked,
+    ).toBe(true);
+
+    // Person path: Allowed on Deploy writes exactly this Environment's agent waiver.
+    await screen.pressByTestIdAsync(`${deploy}:mode:allowed`);
+    await vi.waitFor(() =>
+      expect(
+        account.persistedSettings.actionsSettingsV1.scopedApprovalPreferences,
+      ).toEqual([
+        {
+          actionId: 'deployments.deploy',
+          scope: environmentScope(detail.environment.id),
+          approvalRequiredSurfaces: [],
+          approvalWaivedSurfaces: ['agent'],
+        },
+      ]),
+    );
+    expect(
+      account.persistedSettings.actionsSettingsV1.actions['deployments.deploy'],
+    ).toBeUndefined();
+
+    // Agent path: the same Action, scoped to this Environment, shows on the Promote row.
+    const result = await createDefaultActionExecutor().execute(
+      'actions.policy.set',
+      {
+        actionId: 'deployments.promote',
+        audience: 'agent',
+        scope: environmentScope(detail.environment.id),
+        mode: 'ask_first',
+      },
+      { surface: 'agent', serverId: account.scope.serverId },
+    );
+    expect(result).toMatchObject({ ok: true });
+    await act(async () => {});
+    await vi.waitFor(() =>
+      expect(
+        screen.findByTestId(
+          `${prefix}.approvals.deployments.promote:mode:ask_first`,
+        )?.props.accessibilityState.checked,
+      ).toBe(true),
+    );
+    await screen.unmount();
+  });
+
+});
+
+describe('Environment → Permissions: approvals read as what the person does (PAGE-ACCEPT-85 D10)', () => {
+  it('titles each row by the operation, with a consequence line, not by the Action spec title', async () => {
+    const { getActionSpec } = await import('@happier-dev/protocol/actions/actionSpecs');
+    const { ActionScopedApprovalRow } = await import('@/components/settings/actions/ActionScopedApprovalRow');
+    const screen = await renderScreen(<DeploymentPermissionsPanel detail={manager() as never}
+      machineName={() => 'vps-1'} editing={null} />);
+    const rows = screen.findAllByType(ActionScopedApprovalRow);
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) {
+      const actionId = String(row.props.testIDPrefix).replace(`${prefix}.approvals.`, '');
+      expect(row.props.title).not.toBe(getActionSpec(actionId as never).title);
+      expect(row.props.subtitle).toEqual(expect.any(String));
+    }
+    await screen.unmount();
+  });
+});
+
+describe('Environment → Permissions: chosen people', () => {
+  it('offers Chosen people only where there is a Team to choose from', async () => {
+    const { SegmentedChoiceItem } =
+      await import('@/components/ui/lists/SegmentedChoiceItem');
+    const personal = await renderScreen(
+      <DeploymentPermissionsPanel
+        detail={manager() as never}
+        machineName={() => 'vps-1'}
+        editing={editing().value as never}
+      />,
+    );
+    const options = (screen: typeof personal) =>
+      screen
+        .findAllByType(SegmentedChoiceItem)
+        .find((node) => node.props.testID === `${prefix}.deployers`)
+        ?.props.options.map((option: { id: string }) => option.id);
+    expect(options(personal)).toEqual(['managers', 'members']);
+    await personal.unmount();
+    const team = await renderScreen(
+      <DeploymentPermissionsPanel
+        detail={manager({ owner: { kind: 'team', teamId: 'team-a' } }) as never}
+        machineName={() => 'vps-1'}
+        editing={editing().value as never}
+      />,
+    );
+    expect(options(team)).toEqual(['managers', 'members', 'chosen']);
+    await team.unmount();
+  });
+
+  it('removes one chosen person through deployments.environments.update with the remaining principals', async () => {
+    const principals = [
+      { kind: 'account', accountId: 'account-ana' },
+      { kind: 'group', teamId: 'team-a', groupId: 'group-ops' },
+    ];
+    const detail = manager({
+      owner: { kind: 'team', teamId: 'team-a' },
+      deployerMode: 'chosen',
+      deployerPrincipals: principals,
+    });
+    const { updateEnvironment, value } = editing();
+    const screen = await renderScreen(
+      <DeploymentPermissionsPanel
+        detail={detail as never}
+        machineName={() => 'vps-1'}
+        editing={value as never}
+      />,
+    );
+    expect(
+      screen.findByTestId(`${prefix}.chosen.group.group-ops`),
+    ).not.toBeNull();
+    await screen.pressByTestIdAsync(
+      `${prefix}.chosen.account.account-ana.remove`,
+    );
+    expect(updateEnvironment).toHaveBeenCalledExactlyOnceWith(
+      detail.environment,
+      { deployerMode: 'chosen', deployerPrincipals: [principals[1]] },
+    );
+    await screen.unmount();
+  });
+
+  it('opens an empty chosen list before saving, so the first pick saves the mode and the person at once', async () => {
+    const { SegmentedChoiceItem } =
+      await import('@/components/ui/lists/SegmentedChoiceItem');
+    const detail = manager({ owner: { kind: 'team', teamId: 'team-a' } });
+    const { updateEnvironment, value } = editing();
+    const screen = await renderScreen(
+      <DeploymentPermissionsPanel
+        detail={detail as never}
+        machineName={() => 'vps-1'}
+        editing={value as never}
+      />,
+    );
+    const deployers = screen
+      .findAllByType(SegmentedChoiceItem)
+      .find((node) => node.props.testID === `${prefix}.deployers`);
+    await act(async () => deployers!.props.onChange('chosen'));
+    expect(updateEnvironment).not.toHaveBeenCalled();
+    expect(screen.findByTestId(`${prefix}.chosen.empty`)).not.toBeNull();
+    expect(screen.findByTestId(`${prefix}.chosen.add`)).not.toBeNull();
+    await screen.unmount();
+  });
+});
+
+
+describe('Environment → Permissions: recorded platform access', () => {
+  it.each(['account', 'team'] as const)('discloses the selected runtime %s principal separately from provider scope', async (kind) => {
+    const { Item } = await import('@/components/ui/lists/Item');
+    const { t } = await import('@/text');
+    const principal = kind === 'account'
+      ? { kind, accountId: 'linker-alice', purpose: { consumer: { pluginId: 'com.example.deploy', localId: 'inspect' }, purpose: 'deploy' },
+          target: { kind: 'account' as const, account: { service: { pluginId: 'com.example.deploy', localId: 'hosting' }, accountId: 'saved-connection' } } }
+      : { kind, teamId: 'team-release', purpose: { consumer: { pluginId: 'com.example.deploy', localId: 'inspect' }, purpose: 'deploy' },
+          selection: { source: 'team_resource' as const, resourceId: 'team-credential', deliveryMode: 'brokered' as const } };
+    const link = createDeploymentTargetLinkHeaderV1({ id: 'selected-runtime', targetKind: 'web', machines: [], members: [], source: { kind: 'plugin', contribution: { pluginId: 'com.example.deploy', localId: 'hosting' } } });
+    const data = createDeploymentTargetLinkHeaderV1({ id: 'data-link', role: 'data', targetKind: 'database', machines: [], members: [], source: { kind: 'plugin', contribution: { pluginId: 'com.example.database', localId: 'database' } } });
+    const detail = { ...manager(), runtimeTargetLink: link, targetLinks: [
+      { targetLink: data, content: { providerIdentity: { providerAccountId: 'wrong-provider', providerResourceId: 'wrong-project', providerEnvironment: 'wrong-scope' } } },
+      { targetLink: link, content: { credentialPrincipal: principal, providerIdentity: {
+          providerAccountId: 'release-org', providerResourceId: 'website', providerEnvironment: 'branch:release' },
+          providerEnvironment: { kind: 'native' as const, selection: { kind: 'preview', gitBranch: 'release' } } } },
+    ] };
+    const screen = await renderScreen(<DeploymentPermissionsPanel detail={detail as never}
+      machineName={() => 'vps-1'} />);
+    try {
+      const rows = screen.findAllByType(Item);
+      const row = (id: string) => rows.find(node => node.props.testID === `${prefix}.platform.${id}`)?.props;
+      expect(row('principal')).toBeDefined();
+      expect(row('principal')?.detail).toContain(kind === 'account' ? 'alice' : t('shareSheet.team'));
+      expect(row('principal')?.detail).not.toContain(t('shareSheet.you'));
+      expect(row('principal')?.subtitle).toBe(t(kind === 'account'
+        ? 'projects.deployments.platformLink.personalAccessDependency' : 'projects.deployments.platformLink.teamAccessDependency'));
+      expect(row('providerAccount')?.detail).toBe('release-org');
+      expect(row('providerProject')?.detail).toBe('website');
+      expect(row('providerScope')?.detail).toBe('branch:release');
+    } finally { await screen.unmount(); }
+  });
+
+  it('does not borrow a data link principal when runtime content is unavailable', async () => {
+    const detail = { ...manager(), targetLinks: [{ targetLink: createDeploymentTargetLinkHeaderV1({ role: 'data', targetKind: 'database', machines: [], members: [], source: { kind: 'plugin', contribution: { pluginId: 'com.example.database', localId: 'database' } } }),
+      content: {
+        credentialPrincipal: { kind: 'account' as const, accountId: 'data-owner',
+          purpose: { consumer: { pluginId: 'com.example.database', localId: 'inspect' }, purpose: 'database' },
+          target: { kind: 'account' as const, account: { service: { pluginId: 'com.example.database', localId: 'database' }, accountId: 'data-connection' } } },
+        providerEnvironment: { kind: 'native' as const, selection: { branchId: 'main' } },
+        providerIdentity: { providerAccountId: 'data-org', providerResourceId: 'database', providerEnvironment: 'main' },
+      } }] };
+    const screen = await renderScreen(<DeploymentPermissionsPanel detail={detail as never}
+      machineName={() => 'vps-1'} />);
+    try { expect(screen.findByTestId(`${prefix}.platform`)).toBeNull(); }
+    finally { await screen.unmount(); }
+  });
+});
+
+const { presentMachineAuthorityV1 } = await import('@happier-dev/protocol/machines/machineAuthorityV1');
+const { EnvironmentAgentPowerNoticeView } = await import('./DeploymentPermissionsPanel');
+
+describe('Environment → Permissions: agents with administrator power (lab d2 access, P40-R33)', () => {
+  const root = { version: 1, observedAt: 1, daemonUid: 0, daemonUsername: 'root', daemonPrimaryGroup: 'root',
+    daemonIdentity: 'root', rootEquivalentGroups: [], groupMembership: { state: 'current' },
+    passwordlessSudoToRoot: 'allowed', managedDropIn: 'absent' } as const;
+  const notice = 'project-deployments.environment.permissions.agentPower';
+
+  it('says agents on the controller have administrator power, and leads to turning isolation on', async () => {
+    const onTurnOn = vi.fn();
+    const authority = presentMachineAuthorityV1({ freshness: 'current', observation: root as never,
+      isolation: { kind: 'disabled' }, platform: 'linux' });
+    const screen = await renderScreen(<EnvironmentAgentPowerNoticeView authority={authority} machine="vps-2" onTurnOn={onTurnOn} />);
+    expect(screen.findByTestId(notice)).not.toBeNull();
+    await screen.pressByTestIdAsync(`${notice}.turnOn`);
+    expect(onTurnOn).toHaveBeenCalledTimes(1);
+    await screen.unmount();
+  });
+
+  it.each([
+    ['isolated agents', { freshness: 'current', observation: root, isolation: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' }, platform: 'linux' }],
+    ['an offline Machine', { freshness: 'stale', observation: root, isolation: { kind: 'disabled' }, platform: 'linux' }],
+  ] as const)('stays quiet for %s', async (_case, input) => {
+    const screen = await renderScreen(<EnvironmentAgentPowerNoticeView authority={presentMachineAuthorityV1(input as never)}
+      machine="vps-2" onTurnOn={() => {}} />);
+    expect(screen.findByTestId(notice)).toBeNull();
+    await screen.unmount();
+  });
+});
+
+describe('Environment → Permissions: target-link Artifact sharing (Q020)', () => {
+  it('opens DocumentShareSheet with the Link contentArtifactId, name, kindLabel, and matching scope for a manager', async () => {
+    const { Modal } = await import('@/modal');
+    const { t } = await import('@/text');
+    const { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } = await import('@happier-dev/deployment-protocol/v1');
+    const showModal = vi.spyOn(Modal, 'show').mockReturnValue('share-modal-id');
+    const dataLink = createDeploymentTargetLinkHeaderV1({
+      id: 'data-link-1',
+      role: 'data',
+      targetKind: 'database',
+      machines: [],
+      members: [],
+      source: { kind: 'plugin', contribution: { pluginId: 'com.example.database', localId: 'database' } },
+      contentArtifactId: 'artifact-data-link-42',
+    });
+    const detail = {
+      ...manager({
+        serverId: account.scope.serverId,
+        owner: { kind: 'team', teamId: 'team-a' },
+        projectSourceId: 'source-team-app',
+      }),
+      targetLinks: [{
+        targetLink: dataLink,
+        content: {
+          providerIdentity: {
+            providerAccountId: 'team-org',
+            providerResourceId: 'orders-db',
+            providerEnvironment: 'production',
+          },
+        },
+      }],
+    };
+    const screen = await renderScreen(
+      <DeploymentPermissionsPanel
+        detail={detail as never}
+        machineName={() => 'vps-1'}
+        editing={editing().value as never}
+      />,
+    );
+    try {
+      const shareDescription = t('projects.deployments.targetLinkShareDescription');
+      expect(screen.findByTestId(`${prefix}.targetLinks`)).not.toBeNull();
+      expect(screen.getTextContent()).toContain(shareDescription);
+      const shareTestId = `${prefix}.targetLinks.${dataLink.id}.share`;
+      expect(screen.findByTestId(shareTestId)).not.toBeNull();
+      await screen.pressByTestIdAsync(shareTestId);
+      const modalConfig = showModal.mock.calls
+        .map(([config]) => config as { chrome?: { testID?: string; title?: string; subtitle?: string }; props?: Record<string, unknown> })
+        .find((config) => config.chrome?.testID === 'document-share-modal');
+      expect(modalConfig).toBeDefined();
+      expect(modalConfig?.chrome?.title).toBe(t('shareSheet.documents.shareTitle', { name: 'orders-db' }));
+      expect(modalConfig?.chrome?.subtitle).toContain(t('projects.deployments.services.columnDatabase'));
+      expect(modalConfig?.props).toMatchObject({
+        artifactId: 'artifact-data-link-42',
+        kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
+        description: shareDescription,
+        scope: { serverId: account.scope.serverId, accountId: account.scope.accountId },
+      });
+      expect(modalConfig?.props?.artifactId).not.toBe(detail.environment.projectSourceId);
+      expect(modalConfig?.props?.artifactId).not.toBe(detail.environment.contentArtifactId);
+    } finally {
+      showModal.mockRestore();
+      await screen.unmount();
+    }
+  });
+
+  it('labels ownServer runtime links with Compose (not Platform) and plugin runtime links with Platform', async () => {
+    const { Modal } = await import('@/modal');
+    const { t } = await import('@/text');
+    const { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } = await import('@happier-dev/deployment-protocol/v1');
+    const showModal = vi.spyOn(Modal, 'show').mockReturnValue('share-modal-id');
+    const hostLink = createDeploymentTargetLinkHeaderV1({
+      id: 'runtime-host',
+      role: 'runtime',
+      targetKind: 'ownServer',
+      contentArtifactId: 'artifact-host-runtime',
+    });
+    const pluginLink = createDeploymentTargetLinkHeaderV1({
+      id: 'runtime-plugin',
+      role: 'runtime',
+      targetKind: 'web',
+      machines: [],
+      members: [],
+      source: { kind: 'plugin', contribution: { pluginId: 'com.example.deploy', localId: 'hosting' } },
+      contentArtifactId: 'artifact-plugin-runtime',
+    });
+    const detail = {
+      ...manager({ serverId: account.scope.serverId }),
+      targetLinks: [
+        { targetLink: hostLink },
+        {
+          targetLink: pluginLink,
+          content: {
+            providerIdentity: {
+              providerAccountId: 'org-1',
+              providerResourceId: 'web-app',
+              providerEnvironment: 'production',
+            },
+          },
+        },
+      ],
+    };
+    const screen = await renderScreen(
+      <DeploymentPermissionsPanel
+        detail={detail as never}
+        machineName={() => 'vps-1'}
+        editing={editing().value as never}
+      />,
+    );
+    try {
+      await screen.pressByTestIdAsync(`${prefix}.targetLinks.${hostLink.id}.share`);
+      const hostModal = showModal.mock.calls.at(-1)?.[0] as { chrome?: { title?: string; subtitle?: string }; props?: Record<string, unknown> };
+      expect(hostModal?.chrome?.title).toBe(t('shareSheet.documents.shareTitle', { name: 'vps-1' }));
+      expect(hostModal?.chrome?.subtitle).toContain(t('projects.deployments.compose'));
+      expect(hostModal?.chrome?.subtitle).not.toContain(t('projects.deployments.platformLink.platform'));
+      expect(hostModal?.props).toMatchObject({
+        artifactId: 'artifact-host-runtime',
+        kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
+        scope: { serverId: account.scope.serverId, accountId: account.scope.accountId },
+      });
+
+      await screen.pressByTestIdAsync(`${prefix}.targetLinks.${pluginLink.id}.share`);
+      const pluginModal = showModal.mock.calls.at(-1)?.[0] as { chrome?: { title?: string; subtitle?: string }; props?: Record<string, unknown> };
+      expect(pluginModal?.chrome?.title).toBe(t('shareSheet.documents.shareTitle', { name: 'web-app' }));
+      expect(pluginModal?.chrome?.subtitle).toContain(t('projects.deployments.platformLink.platform'));
+      expect(pluginModal?.props).toMatchObject({
+        artifactId: 'artifact-plugin-runtime',
+        kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
+        scope: { serverId: account.scope.serverId, accountId: account.scope.accountId },
+      });
+    } finally {
+      showModal.mockRestore();
+      await screen.unmount();
+    }
+  });
+
+  it('omits detached, detachedAtMs, and deleted TargetLinks while keeping active links', async () => {
+    const activeLink = createDeploymentTargetLinkHeaderV1({
+      id: 'link-active',
+      contentArtifactId: 'artifact-active',
+    });
+    const detachedStateLink = createDeploymentTargetLinkHeaderV1({
+      id: 'link-detached-state',
+      state: 'detached',
+      contentArtifactId: 'artifact-detached-state',
+    });
+    const detachedTimestampLink = createDeploymentTargetLinkHeaderV1({
+      id: 'link-detached-ts',
+      detachedAtMs: 1_700_000_000_000,
+      contentArtifactId: 'artifact-detached-ts',
+    });
+    const deletedLink = createDeploymentTargetLinkHeaderV1({
+      id: 'link-deleted',
+      deletedAtMs: 1_700_000_000_001,
+      contentArtifactId: 'artifact-deleted',
+    });
+    const detail = {
+      ...manager({ serverId: account.scope.serverId }),
+      targetLinks: [
+        { targetLink: activeLink },
+        { targetLink: detachedStateLink },
+        { targetLink: detachedTimestampLink },
+        { targetLink: deletedLink },
+      ],
+    };
+    const screen = await renderScreen(
+      <DeploymentPermissionsPanel
+        detail={detail as never}
+        machineName={() => 'vps-1'}
+        editing={editing().value as never}
+      />,
+    );
+    try {
+      expect(screen.findByTestId(`${prefix}.targetLinks.${activeLink.id}.share`)).not.toBeNull();
+      expect(screen.findByTestId(`${prefix}.targetLinks.${detachedStateLink.id}.share`)).toBeNull();
+      expect(screen.findByTestId(`${prefix}.targetLinks.${detachedTimestampLink.id}.share`)).toBeNull();
+      expect(screen.findByTestId(`${prefix}.targetLinks.${deletedLink.id}.share`)).toBeNull();
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('omits the Link share section when settingsScope.serverId does not match detail.environment.serverId', async () => {
+    const detail = manager({ serverId: `${account.scope.serverId}-other` });
+    const screen = await renderScreen(
+      <DeploymentPermissionsPanel
+        detail={detail as never}
+        lifetime={null}
+        machineName={() => 'vps-1'}
+        editing={editing().value as never}
+      />,
+    );
+    try {
+      expect(screen.findByTestId(`${prefix}.targetLinks`)).toBeNull();
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('omits the Link share control when the viewer cannot manage', async () => {
+    const base = createDeploymentEnvironmentDetailV1();
+    const detail = {
+      ...base,
+      runtimeTargetLink: null,
+      memberVersions: {},
+      environment: {
+        ...base.environment,
+        serverId: account.scope.serverId,
+        capabilities: {
+          ...base.environment.capabilities,
+          role: 'reader' as const,
+          manage: false,
+        },
+      },
+    };
+    const screen = await renderScreen(
+      <DeploymentPermissionsPanel detail={detail as never} machineName={() => 'vps-1'} editing={null} />,
+    );
+    try {
+      expect(screen.findByTestId(`${prefix}.targetLinks`)).toBeNull();
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('omits the Link share control when the Link has no contentArtifactId', async () => {
+    const base = manager({ serverId: account.scope.serverId });
+    const detail = {
+      ...base,
+      targetLinks: [{
+        ...base.targetLinks[0]!,
+        targetLink: {
+          ...base.targetLinks[0]!.targetLink,
+          contentArtifactId: '',
+        },
+      }],
+    };
+    const screen = await renderScreen(
+      <DeploymentPermissionsPanel
+        detail={detail as never}
+        machineName={() => 'vps-1'}
+        editing={editing().value as never}
+      />,
+    );
+    try {
+      expect(screen.findByTestId(`${prefix}.targetLinks`)).toBeNull();
+    } finally {
+      await screen.unmount();
+    }
+  });
+});

@@ -1,0 +1,1018 @@
+{
+  "status": "partial-observation",
+  "profile": "qa-bed-small",
+  "at": "2026-12-05T17:39:37.310Z",
+  "scope": "UI requests to the disposable Home and outgoing Socket.IO RPCs in shared Expo windows with HMR disabled",
+  "coverage": "Browser only. Shared Expo revision unverified. Missing per-request attribution and byte fields remain unavailable. This capture has no H5 gap or calibration verdict.",
+  "runtime": {
+    "homeLoaded": "b085fa5c1813e5d8",
+    "daemonLoaded": "355883964bec9d49",
+    "ui": "borrowed-shared-expo"
+  },
+  "flows": {
+    "revisit": {
+      "status": "ok",
+      "quiet": true,
+      "windowMs": 24818,
+      "requests": 53,
+      "bytes": {
+        "up": 12157,
+        "httpEncoded": 65785,
+        "httpDecoded": 127181,
+        "preflights": 3,
+        "preflightEncoded": 0,
+        "assets": 19,
+        "assetsCached": 0,
+        "assetEncoded": 208463640,
+        "assetDecoded": 208457460,
+        "wsUp": 9876,
+        "wsDown": 54656,
+        "wsFramesUp": 8,
+        "wsFramesDown": 8,
+        "wsDownMaxFrame": 18036,
+        "wsDownFramesOver1KiB": 3,
+        "repeatedResponses": 4,
+        "repeatedEncoded": 2160,
+        "wsDownDeflatedAlone": 41422,
+        "wsDownDeflatedShared": 41365
+      },
+      "routes": {
+        "GET /v1/account/encryption/currentness": 3,
+        "GET /v1/features": 1,
+        "GET /v1/auth/ping": 1,
+        "GET /v1/features/authenticated": 1,
+        "GET /v1/artifacts": 2,
+        "GET /v3/automations/runs": 1,
+        "POST /v1/machines/managed/actions/list": 1,
+        "GET /v1/updates/": 3,
+        "GET /v2/session-organization": 1,
+        "GET /v2/cursor": 1,
+        "GET /v2/account/session-follows": 1,
+        "POST /v1/updates/": 3,
+        "GET /v2/account/session-follow-rules": 1,
+        "GET /v2/account/session-follow-preferences": 1,
+        "GET /v1/kv": 1,
+        "POST /v1/artifacts/read": 1,
+        "GET /v1/account/profile": 1,
+        "GET /v2/account/settings": 1,
+        "POST /v2/sessions/query": 1,
+        "GET /v1/account/authoring-memory": 1,
+        "POST /v1/account/project-rows/list": 1,
+        "POST /v1/kv/bulk": 1,
+        "POST /v3/automations/runs/workflow-storage": 2,
+        "GET /v3/automations": 1,
+        "POST /v2/account/session-drafts/list": 2,
+        "POST /v3/automations/query": 2,
+        "GET /v2/sessions/active": 1,
+        "GET /v1/machines": 1,
+        "GET /v1/machines/managed/sign-in-occurrences": 1,
+        "GET /v1/discussions/attention": 1,
+        "POST /v1/teams/list": 1,
+        "GET /v1/account/entity-rows/acp": 1,
+        "GET /v1/account/entity-rows/connected-accounts/purposes": 1,
+        "GET /v1/account/entity-rows/connected-metadata/presentation": 1,
+        "GET /v1/account/entity-rows/connected-metadata/acknowledgements": 1,
+        "POST /v2/sessions/read-batch": 1,
+        "GET /v2/sessions/metadata-upgrades": 1,
+        "GET /v1/artifacts/access/recipients/owed": 1,
+        "GET /v1/tasks/recipients/owed": 1,
+        "GET /v2/teams/label-envelopes": 1,
+        "GET /v1/machines/presets/recipient-census/owed": 1,
+        "GET /v1/account/saved-secrets/resources/envelope-census/owed": 1,
+        "POST /v1/reviews/list": 1
+      },
+      "routeBytes": {
+        "GET /v1/account/encryption/currentness": {
+          "count": 3,
+          "up": 0,
+          "encoded": 2004,
+          "decoded": 837
+        },
+        "GET /v1/features": {
+          "count": 1,
+          "up": 0,
+          "encoded": 6122,
+          "decoded": 18178
+        },
+        "GET /v1/auth/ping": {
+          "count": 1,
+          "up": 0,
+          "encoded": 399,
+          "decoded": 11
+        },
+        "GET /v1/features/authenticated": {
+          "count": 1,
+          "up": 0,
+          "encoded": 6340,
+          "decoded": 19416
+        },
+        "GET /v1/artifacts": {
+          "count": 2,
+          "up": 0,
+          "encoded": 2650,
+          "decoded": 3108
+        },
+        "GET /v3/automations/runs": {
+          "count": 1,
+          "up": 0,
+          "encoded": 417,
+          "decoded": 29
+        },
+        "POST /v1/machines/managed/actions/list": {
+          "count": 1,
+          "up": 66,
+          "encoded": 356,
+          "decoded": 15
+        },
+        "GET /v1/updates/": {
+          "count": 3,
+          "up": 0,
+          "encoded": 864,
+          "decoded": 197
+        },
+        "GET /v2/session-organization": {
+          "count": 1,
+          "up": 0,
+          "encoded": 587,
+          "decoded": 198
+        },
+        "GET /v2/cursor": {
+          "count": 1,
+          "up": 0,
+          "encoded": 419,
+          "decoded": 31
+        },
+        "GET /v2/account/session-follows": {
+          "count": 1,
+          "up": 0,
+          "encoded": 402,
+          "decoded": 14
+        },
+        "POST /v1/updates/": {
+          "count": 3,
+          "up": 883,
+          "encoded": 621,
+          "decoded": 6
+        },
+        "GET /v2/account/session-follow-rules": {
+          "count": 1,
+          "up": 0,
+          "encoded": 424,
+          "decoded": 36
+        },
+        "GET /v2/account/session-follow-preferences": {
+          "count": 1,
+          "up": 0,
+          "encoded": 573,
+          "decoded": 184
+        },
+        "GET /v1/kv": {
+          "count": 1,
+          "up": 0,
+          "encoded": 400,
+          "decoded": 12
+        },
+        "POST /v1/artifacts/read": {
+          "count": 1,
+          "up": 56,
+          "encoded": 525,
+          "decoded": 136
+        },
+        "GET /v1/account/profile": {
+          "count": 1,
+          "up": 0,
+          "encoded": 760,
+          "decoded": 371
+        },
+        "GET /v2/account/settings": {
+          "count": 1,
+          "up": 0,
+          "encoded": 687,
+          "decoded": 180
+        },
+        "POST /v2/sessions/query": {
+          "count": 1,
+          "up": 249,
+          "encoded": 10173,
+          "decoded": 40709
+        },
+        "GET /v1/account/authoring-memory": {
+          "count": 1,
+          "up": 0,
+          "encoded": 399,
+          "decoded": 11
+        },
+        "POST /v1/account/project-rows/list": {
+          "count": 1,
+          "up": 126,
+          "encoded": 1286,
+          "decoded": 771
+        },
+        "POST /v1/kv/bulk": {
+          "count": 1,
+          "up": 30,
+          "encoded": 401,
+          "decoded": 13
+        },
+        "POST /v3/automations/runs/workflow-storage": {
+          "count": 2,
+          "up": 174,
+          "encoded": 1004,
+          "decoded": 227
+        },
+        "GET /v3/automations": {
+          "count": 1,
+          "up": 0,
+          "encoded": 424,
+          "decoded": 36
+        },
+        "POST /v2/account/session-drafts/list": {
+          "count": 2,
+          "up": 227,
+          "encoded": 800,
+          "decoded": 24
+        },
+        "POST /v3/automations/query": {
+          "count": 2,
+          "up": 109,
+          "encoded": 848,
+          "decoded": 72
+        },
+        "GET /v2/sessions/active": {
+          "count": 1,
+          "up": 0,
+          "encoded": 716,
+          "decoded": 39
+        },
+        "GET /v1/machines": {
+          "count": 1,
+          "up": 0,
+          "encoded": 9608,
+          "decoded": 15751
+        },
+        "GET /v1/machines/managed/sign-in-occurrences": {
+          "count": 1,
+          "up": 0,
+          "encoded": 406,
+          "decoded": 18
+        },
+        "GET /v1/discussions/attention": {
+          "count": 1,
+          "up": 0,
+          "encoded": 443,
+          "decoded": 55
+        },
+        "POST /v1/teams/list": {
+          "count": 1,
+          "up": 69,
+          "encoded": 418,
+          "decoded": 30
+        },
+        "GET /v1/account/entity-rows/acp": {
+          "count": 1,
+          "up": 0,
+          "encoded": 407,
+          "decoded": 19
+        },
+        "GET /v1/account/entity-rows/connected-accounts/purposes": {
+          "count": 1,
+          "up": 0,
+          "encoded": 577,
+          "decoded": 188
+        },
+        "GET /v1/account/entity-rows/connected-metadata/presentation": {
+          "count": 1,
+          "up": 0,
+          "encoded": 541,
+          "decoded": 152
+        },
+        "GET /v1/account/entity-rows/connected-metadata/acknowledgements": {
+          "count": 1,
+          "up": 0,
+          "encoded": 541,
+          "decoded": 152
+        },
+        "POST /v2/sessions/read-batch": {
+          "count": 1,
+          "up": 280,
+          "encoded": 9359,
+          "decoded": 25812
+        },
+        "GET /v2/sessions/metadata-upgrades": {
+          "count": 1,
+          "up": 0,
+          "encoded": 430,
+          "decoded": 17
+        },
+        "GET /v1/artifacts/access/recipients/owed": {
+          "count": 1,
+          "up": 0,
+          "encoded": 418,
+          "decoded": 30
+        },
+        "GET /v1/tasks/recipients/owed": {
+          "count": 1,
+          "up": 0,
+          "encoded": 418,
+          "decoded": 30
+        },
+        "GET /v2/teams/label-envelopes": {
+          "count": 1,
+          "up": 0,
+          "encoded": 400,
+          "decoded": 12
+        },
+        "GET /v1/machines/presets/recipient-census/owed": {
+          "count": 1,
+          "up": 0,
+          "encoded": 400,
+          "decoded": 12
+        },
+        "GET /v1/account/saved-secrets/resources/envelope-census/owed": {
+          "count": 1,
+          "up": 0,
+          "encoded": 404,
+          "decoded": 16
+        },
+        "POST /v1/reviews/list": {
+          "count": 1,
+          "up": 12,
+          "encoded": 414,
+          "decoded": 26
+        }
+      },
+      "socketEvents": 8,
+      "socket": {
+        "sent rpc-register/unknown": 2,
+        "received rpc-registered/unknown": 2,
+        "sent rpc-call/unknown": 4
+      },
+      "attribution": [
+        {"flow":"revisit","endpoint":"GET /v1/account/authoring-memory","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":71.55099994270131},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":399},"decodedBytes":{"count":1,"total":11}}},
+        {"flow":"revisit","endpoint":"GET /v1/account/encryption/currentness","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":3,"repeated":2,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":3,"total":230.84999999264255},"requestBytes":{"count":3,"total":0},"encodedBytes":{"count":3,"total":2004},"decodedBytes":{"count":3,"total":837}}},
+        {"flow":"revisit","endpoint":"GET /v1/account/entity-rows/acp","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":9.462000045459718},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":407},"decodedBytes":{"count":1,"total":19}}},
+        {"flow":"revisit","endpoint":"GET /v1/account/entity-rows/connected-accounts/purposes","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":10.437000019010156},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":577},"decodedBytes":{"count":1,"total":188}}},
+        {"flow":"revisit","endpoint":"GET /v1/account/entity-rows/connected-metadata/acknowledgements","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":9.941999975126237},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":541},"decodedBytes":{"count":1,"total":152}}},
+        {"flow":"revisit","endpoint":"GET /v1/account/entity-rows/connected-metadata/presentation","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":10.447999986354262},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":541},"decodedBytes":{"count":1,"total":152}}},
+        {"flow":"revisit","endpoint":"GET /v1/account/profile","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":11.15499995648861},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":760},"decodedBytes":{"count":1,"total":371}}},
+        {"flow":"revisit","endpoint":"GET /v1/account/saved-secrets/resources/envelope-census/owed","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":13.037000026088208},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":404},"decodedBytes":{"count":1,"total":16}}},
+        {"flow":"revisit","endpoint":"GET /v1/artifacts","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":2,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":2,"total":28.40399998240173},"requestBytes":{"count":2,"total":0},"encodedBytes":{"count":2,"total":2650},"decodedBytes":{"count":2,"total":3108}}},
+        {"flow":"revisit","endpoint":"GET /v1/artifacts/access/recipients/owed","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":7.9280000063590705},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":418},"decodedBytes":{"count":1,"total":30}}},
+        {"flow":"revisit","endpoint":"GET /v1/auth/ping","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":7.290000037755817},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":399},"decodedBytes":{"count":1,"total":11}}},
+        {"flow":"revisit","endpoint":"GET /v1/discussions/attention","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":13.62500002142042},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":443},"decodedBytes":{"count":1,"total":55}}},
+        {"flow":"revisit","endpoint":"GET /v1/features","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":73.99399997666478},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":6122},"decodedBytes":{"count":1,"total":18178}}},
+        {"flow":"revisit","endpoint":"GET /v1/features/authenticated","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":21.351000003051013},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":6340},"decodedBytes":{"count":1,"total":19416}}},
+        {"flow":"revisit","endpoint":"GET /v1/kv","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":13.555999961681664},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":400},"decodedBytes":{"count":1,"total":12}}},
+        {"flow":"revisit","endpoint":"GET /v1/machines","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":17.419999989215285},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":9608},"decodedBytes":{"count":1,"total":15751}}},
+        {"flow":"revisit","endpoint":"GET /v1/machines/managed/sign-in-occurrences","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":7.04799999948591},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":406},"decodedBytes":{"count":1,"total":18}}},
+        {"flow":"revisit","endpoint":"GET /v1/machines/presets/recipient-census/owed","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":11.331000016070902},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":400},"decodedBytes":{"count":1,"total":12}}},
+        {"flow":"revisit","endpoint":"GET /v1/tasks/recipients/owed","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":8.442000020295382},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":418},"decodedBytes":{"count":1,"total":30}}},
+        {"flow":"revisit","endpoint":"GET /v1/updates/","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":3,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":3,"total":403.669000021182},"requestBytes":{"count":3,"total":0},"encodedBytes":{"count":3,"total":864},"decodedBytes":{"count":3,"total":197}}},
+        {"flow":"revisit","endpoint":"GET /v2/account/session-follow-preferences","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":14.217000047210604},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":573},"decodedBytes":{"count":1,"total":184}}},
+        {"flow":"revisit","endpoint":"GET /v2/account/session-follow-rules","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":8.193999994546175},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":424},"decodedBytes":{"count":1,"total":36}}},
+        {"flow":"revisit","endpoint":"GET /v2/account/session-follows","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":19.33800004189834},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":402},"decodedBytes":{"count":1,"total":14}}},
+        {"flow":"revisit","endpoint":"GET /v2/account/settings","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":5.174000049009919},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":687},"decodedBytes":{"count":1,"total":180}}},
+        {"flow":"revisit","endpoint":"GET /v2/cursor","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":19.128000014461577},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":419},"decodedBytes":{"count":1,"total":31}}},
+        {"flow":"revisit","endpoint":"GET /v2/session-organization","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":19.853999954648316},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":587},"decodedBytes":{"count":1,"total":198}}},
+        {"flow":"revisit","endpoint":"GET /v2/sessions/active","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":16.506000014487654},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":716},"decodedBytes":{"count":1,"total":39}}},
+        {"flow":"revisit","endpoint":"GET /v2/sessions/metadata-upgrades","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":8.930000010877848},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":430},"decodedBytes":{"count":1,"total":17}}},
+        {"flow":"revisit","endpoint":"GET /v2/teams/label-envelopes","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":10.32100000884384},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":400},"decodedBytes":{"count":1,"total":12}}},
+        {"flow":"revisit","endpoint":"GET /v3/automations","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":59.70700003672391},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":424},"decodedBytes":{"count":1,"total":36}}},
+        {"flow":"revisit","endpoint":"GET /v3/automations/runs","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":7.587999978568405},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":417},"decodedBytes":{"count":1,"total":29}}},
+        {"flow":"revisit","endpoint":"POST /v1/account/project-rows/list","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":69.54499997664243},"requestBytes":{"count":1,"total":126},"encodedBytes":{"count":1,"total":1286},"decodedBytes":{"count":1,"total":771}}},
+        {"flow":"revisit","endpoint":"POST /v1/artifacts/read","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":15.071999980136752},"requestBytes":{"count":1,"total":56},"encodedBytes":{"count":1,"total":525},"decodedBytes":{"count":1,"total":136}}},
+        {"flow":"revisit","endpoint":"POST /v1/kv/bulk","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":6.229999999050051},"requestBytes":{"count":1,"total":30},"encodedBytes":{"count":1,"total":401},"decodedBytes":{"count":1,"total":13}}},
+        {"flow":"revisit","endpoint":"POST /v1/machines/managed/actions/list","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":25.91199998278171},"requestBytes":{"count":1,"total":66},"encodedBytes":{"count":1,"total":356},"decodedBytes":{"count":1,"total":15}}},
+        {"flow":"revisit","endpoint":"POST /v1/reviews/list","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":9.65399999404326},"requestBytes":{"count":1,"total":12},"encodedBytes":{"count":1,"total":414},"decodedBytes":{"count":1,"total":26}}},
+        {"flow":"revisit","endpoint":"POST /v1/teams/list","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":9.06900002155453},"requestBytes":{"count":1,"total":69},"encodedBytes":{"count":1,"total":418},"decodedBytes":{"count":1,"total":30}}},
+        {"flow":"revisit","endpoint":"POST /v1/updates/","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":3,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":3,"total":10.788000072352588},"requestBytes":{"count":3,"total":883},"encodedBytes":{"count":3,"total":621},"decodedBytes":{"count":3,"total":6}}},
+        {"flow":"revisit","endpoint":"POST /v2/account/session-drafts/list","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":2,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":2,"total":26.485999987926334},"requestBytes":{"count":2,"total":227},"encodedBytes":{"count":2,"total":800},"decodedBytes":{"count":2,"total":24}}},
+        {"flow":"revisit","endpoint":"POST /v2/sessions/query","process":"ui","owner":"session-list","purpose":"read-list-page","callSite":"sync/engine/sessions/sessionHttpCompat.ts#fetchSessionListPageCompat","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":75.16900001792237},"requestBytes":{"count":1,"total":249},"encodedBytes":{"count":1,"total":10173},"decodedBytes":{"count":1,"total":40709}}},
+        {"flow":"revisit","endpoint":"POST /v2/sessions/read-batch","process":"ui","owner":"session-detail","purpose":"read-session-parts","callSite":"sync/runtime/orchestration/serverScopedRpc/readSessionBatchForAuthority.ts#prepareSessionPartsRead","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":23.490000050514936},"requestBytes":{"count":1,"total":280},"encodedBytes":{"count":1,"total":9359},"decodedBytes":{"count":1,"total":25812}}},
+        {"flow":"revisit","endpoint":"POST /v3/automations/query","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":2,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":2,"total":21.195000037550926},"requestBytes":{"count":2,"total":109},"encodedBytes":{"count":2,"total":848},"decodedBytes":{"count":2,"total":72}}},
+        {"flow":"revisit","endpoint":"POST /v3/automations/runs/workflow-storage","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":2,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":2,"total":20.964999974239618},"requestBytes":{"count":2,"total":174},"encodedBytes":{"count":2,"total":1004},"decodedBytes":{"count":2,"total":227}}},
+        {"flow":"revisit","endpoint":"RPC capabilities.detect","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":3,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0},
+        {"flow":"revisit","endpoint":"RPC other","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0}
+      ]
+    },
+    "settings": {
+      "status": "ok",
+      "quiet": true,
+      "windowMs": 4295,
+      "requests": 3,
+      "bytes": {
+        "up": 106,
+        "httpEncoded": 7619,
+        "httpDecoded": 54988,
+        "preflights": 0,
+        "preflightEncoded": 0,
+        "assets": 1,
+        "assetsCached": 0,
+        "assetEncoded": 41739,
+        "assetDecoded": 172370,
+        "wsUp": 100,
+        "wsDown": 102,
+        "wsFramesUp": 2,
+        "wsFramesDown": 2,
+        "wsDownMaxFrame": 101,
+        "wsDownFramesOver1KiB": 0,
+        "repeatedResponses": 0,
+        "repeatedEncoded": 0,
+        "wsDownDeflatedAlone": 102,
+        "wsDownDeflatedShared": 102
+      },
+      "routes": {
+        "POST /v1/home/governance/eligibility/get": 1,
+        "POST /v1/home/governance/get": 1,
+        "POST /v1/plugins/availability/materializations/read": 1
+      },
+      "routeBytes": {
+        "POST /v1/home/governance/eligibility/get": {
+          "count": 1,
+          "up": 2,
+          "encoded": 567,
+          "decoded": 178
+        },
+        "POST /v1/home/governance/get": {
+          "count": 1,
+          "up": 2,
+          "encoded": 436,
+          "decoded": 42
+        },
+        "POST /v1/plugins/availability/materializations/read": {
+          "count": 1,
+          "up": 2,
+          "encoded": 6616,
+          "decoded": 54768
+        }
+      },
+      "socketEvents": 2,
+      "socket": {
+        "sent rpc-register/unknown": 1,
+        "received rpc-registered/unknown": 1
+      },
+      "attribution": [
+        {"flow":"settings","endpoint":"POST /v1/home/governance/eligibility/get","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":9.686000004876405},"requestBytes":{"count":1,"total":2},"encodedBytes":{"count":1,"total":567},"decodedBytes":{"count":1,"total":178}}},
+        {"flow":"settings","endpoint":"POST /v1/home/governance/get","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":8.123999985400587},"requestBytes":{"count":1,"total":2},"encodedBytes":{"count":1,"total":436},"decodedBytes":{"count":1,"total":42}}},
+        {"flow":"settings","endpoint":"POST /v1/plugins/availability/materializations/read","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":23.149000015109777},"requestBytes":{"count":1,"total":2},"encodedBytes":{"count":1,"total":6616},"decodedBytes":{"count":1,"total":54768}}}
+      ]
+    },
+    "store": {
+      "status": "ok",
+      "quiet": true,
+      "windowMs": 5820,
+      "requests": 5,
+      "bytes": {
+        "up": 219528,
+        "httpEncoded": 4104,
+        "httpDecoded": 2913,
+        "preflights": 2,
+        "preflightEncoded": 0,
+        "assets": 12,
+        "assetsCached": 0,
+        "assetEncoded": 496639,
+        "assetDecoded": 2123317,
+        "wsUp": 219528,
+        "wsDown": 3568510,
+        "wsFramesUp": 96,
+        "wsFramesDown": 96,
+        "wsDownMaxFrame": 65769,
+        "wsDownFramesOver1KiB": 87,
+        "repeatedResponses": 0,
+        "repeatedEncoded": 0,
+        "wsDownDeflatedAlone": 2691475,
+        "wsDownDeflatedShared": 2690729
+      },
+      "routes": {
+        "GET /v1/account/entity-rows/prompt-library/registry-sources": 1,
+        "GET /v1/account/entity-rows/provider-connections": 1,
+        "GET /v1/account/entity-rows/prompt-library": 1,
+        "GET /v1/artifacts": 1,
+        "GET /v1/account/entity-rows/mcp": 1
+      },
+      "routeBytes": {
+        "GET /v1/account/entity-rows/prompt-library/registry-sources": {
+          "count": 1,
+          "up": 0,
+          "encoded": 617,
+          "decoded": 228
+        },
+        "GET /v1/account/entity-rows/provider-connections": {
+          "count": 1,
+          "up": 0,
+          "encoded": 805,
+          "decoded": 416
+        },
+        "GET /v1/account/entity-rows/prompt-library": {
+          "count": 1,
+          "up": 0,
+          "encoded": 1697,
+          "decoded": 2061
+        },
+        "GET /v1/artifacts": {
+          "count": 1,
+          "up": 0,
+          "encoded": 424,
+          "decoded": 36
+        },
+        "GET /v1/account/entity-rows/mcp": {
+          "count": 1,
+          "up": 0,
+          "encoded": 561,
+          "decoded": 172
+        }
+      },
+      "socketEvents": 96,
+      "socket": {
+        "sent rpc-call/unknown": 96
+      },
+      "attribution": [
+        {"flow":"store","endpoint":"GET /v1/account/entity-rows/mcp","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":5.369999969843775},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":561},"decodedBytes":{"count":1,"total":172}}},
+        {"flow":"store","endpoint":"GET /v1/account/entity-rows/prompt-library","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":69.52700001420453},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":1697},"decodedBytes":{"count":1,"total":2061}}},
+        {"flow":"store","endpoint":"GET /v1/account/entity-rows/prompt-library/registry-sources","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":12.510999978985637},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":617},"decodedBytes":{"count":1,"total":228}}},
+        {"flow":"store","endpoint":"GET /v1/account/entity-rows/provider-connections","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":70.22200000938028},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":805},"decodedBytes":{"count":1,"total":416}}},
+        {"flow":"store","endpoint":"GET /v1/artifacts","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":49.56000001402572},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":424},"decodedBytes":{"count":1,"total":36}}},
+        {"flow":"store","endpoint":"RPC daemon.extensions.contributionRegistryProjection.describe","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":95,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0},
+        {"flow":"store","endpoint":"RPC daemon.registries.fetch","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0}
+      ]
+    },
+    "projects": {
+      "status": "ok",
+      "quiet": true,
+      "windowMs": 3778,
+      "requests": 2,
+      "bytes": {
+        "up": 0,
+        "httpEncoded": 1026,
+        "httpDecoded": 249,
+        "preflights": 1,
+        "preflightEncoded": 0,
+        "assets": 0,
+        "assetsCached": 0,
+        "assetEncoded": 0,
+        "assetDecoded": 0,
+        "wsUp": 0,
+        "wsDown": 0,
+        "wsFramesUp": 0,
+        "wsFramesDown": 0,
+        "wsDownMaxFrame": 0,
+        "wsDownFramesOver1KiB": 0,
+        "repeatedResponses": 0,
+        "repeatedEncoded": 0,
+        "wsDownDeflatedAlone": 0,
+        "wsDownDeflatedShared": 0
+      },
+      "routes": {
+        "GET /v1/projects/sources": 1,
+        "GET /v1/deployments/environments": 1
+      },
+      "routeBytes": {
+        "GET /v1/projects/sources": {
+          "count": 1,
+          "up": 0,
+          "encoded": 459,
+          "decoded": 71
+        },
+        "GET /v1/deployments/environments": {
+          "count": 1,
+          "up": 0,
+          "encoded": 567,
+          "decoded": 178
+        }
+      },
+      "socketEvents": 0,
+      "socket": {},
+      "attribution": [
+        {"flow":"projects","endpoint":"GET /v1/deployments/environments","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":8.486999955493957},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":567},"decodedBytes":{"count":1,"total":178}}},
+        {"flow":"projects","endpoint":"GET /v1/projects/sources","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":21.637999976519495},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":459},"decodedBytes":{"count":1,"total":71}}}
+      ]
+    },
+    "inbox": {
+      "status": "ok",
+      "quiet": true,
+      "windowMs": 4309,
+      "requests": 4,
+      "bytes": {
+        "up": 133320,
+        "httpEncoded": 5347,
+        "httpDecoded": 9287,
+        "preflights": 1,
+        "preflightEncoded": 0,
+        "assets": 0,
+        "assetsCached": 0,
+        "assetEncoded": 0,
+        "assetDecoded": 0,
+        "wsUp": 133093,
+        "wsDown": 2612689,
+        "wsFramesUp": 71,
+        "wsFramesDown": 71,
+        "wsDownMaxFrame": 65770,
+        "wsDownFramesOver1KiB": 69,
+        "repeatedResponses": 0,
+        "repeatedEncoded": 0,
+        "wsDownDeflatedAlone": 1969330,
+        "wsDownDeflatedShared": 1968628
+      },
+      "routes": {
+        "POST /v1/artifacts/read": 1,
+        "GET /v1/machines/managed/sign-in-occurrences": 1,
+        "POST /v3/automations/runs/workflow-storage": 1,
+        "POST /v1/account/sign-ins/list": 1
+      },
+      "routeBytes": {
+        "POST /v1/artifacts/read": {
+          "count": 1,
+          "up": 134,
+          "encoded": 3419,
+          "decoded": 8525
+        },
+        "GET /v1/machines/managed/sign-in-occurrences": {
+          "count": 1,
+          "up": 0,
+          "encoded": 406,
+          "decoded": 18
+        },
+        "POST /v3/automations/runs/workflow-storage": {
+          "count": 1,
+          "up": 91,
+          "encoded": 502,
+          "decoded": 113
+        },
+        "POST /v1/account/sign-ins/list": {
+          "count": 1,
+          "up": 2,
+          "encoded": 1020,
+          "decoded": 631
+        }
+      },
+      "socketEvents": 71,
+      "socket": {
+        "sent rpc-register/unknown": 1,
+        "received rpc-registered/unknown": 1,
+        "sent rpc-call/unknown": 69
+      },
+      "attribution": [
+        {"flow":"inbox","endpoint":"GET /v1/machines/managed/sign-in-occurrences","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":33.51000003749505},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":406},"decodedBytes":{"count":1,"total":18}}},
+        {"flow":"inbox","endpoint":"POST /v1/account/sign-ins/list","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":12.76399998459965},"requestBytes":{"count":1,"total":2},"encodedBytes":{"count":1,"total":1020},"decodedBytes":{"count":1,"total":631}}},
+        {"flow":"inbox","endpoint":"POST /v1/artifacts/read","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":42.65099996700883},"requestBytes":{"count":1,"total":134},"encodedBytes":{"count":1,"total":3419},"decodedBytes":{"count":1,"total":8525}}},
+        {"flow":"inbox","endpoint":"POST /v3/automations/runs/workflow-storage","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":38.600999978370965},"requestBytes":{"count":1,"total":91},"encodedBytes":{"count":1,"total":502},"decodedBytes":{"count":1,"total":113}}},
+        {"flow":"inbox","endpoint":"RPC daemon.extensions.contributionRegistryProjection.describe","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":69,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0}
+      ]
+    },
+    "newSession": {
+      "status": "ok",
+      "quiet": true,
+      "windowMs": 14759,
+      "requests": 28,
+      "bytes": {
+        "up": 8158,
+        "httpEncoded": 22582,
+        "httpDecoded": 42306,
+        "preflights": 3,
+        "preflightEncoded": 0,
+        "assets": 3,
+        "assetsCached": 0,
+        "assetEncoded": 44478,
+        "assetDecoded": 43530,
+        "wsUp": 7362,
+        "wsDown": 72812,
+        "wsFramesUp": 13,
+        "wsFramesDown": 12,
+        "wsDownMaxFrame": 65422,
+        "wsDownFramesOver1KiB": 3,
+        "repeatedResponses": 2,
+        "repeatedEncoded": 933,
+        "wsDownDeflatedAlone": 55227,
+        "wsDownDeflatedShared": 55208
+      },
+      "routes": {
+        "GET /v1/artifacts": 1,
+        "GET /v1/kv": 1,
+        "GET /v2/account/session-follow-rules": 1,
+        "GET /v2/account/session-follow-preferences": 1,
+        "GET /v2/account/session-follows": 1,
+        "GET /v1/machines/managed/sign-in-occurrences": 1,
+        "GET /v2/account/session-delivery-mutes": 1,
+        "POST /v3/automations/runs/workflow-storage": 2,
+        "GET /v3/automations/runs": 1,
+        "POST /v1/artifacts/read": 1,
+        "GET /v1/discussions/attention": 1,
+        "GET /v1/ephemeral-runners/artifacts": 1,
+        "POST /v2/sessions/query": 1,
+        "GET /v1/friends": 1,
+        "GET /v1/account/saved-secrets/resources/materials": 1,
+        "POST /v1/machines/managed/actions/list": 2,
+        "GET /v1/account/entity-rows/acp": 1,
+        "GET /v1/account/entity-rows/provider-connections": 1,
+        "GET /v1/account/entity-rows/connected-accounts/purposes": 2,
+        "POST /v1/teams/list": 1,
+        "POST /v1/home/governance/get": 1,
+        "POST /v1/reviews/list": 1,
+        "GET /v1/account/entity-rows/connected-metadata/presentation": 1,
+        "GET /v1/account/entity-rows/connected-metadata/acknowledgements": 1,
+        "POST /v3/automations/query": 1
+      },
+      "routeBytes": {
+        "GET /v1/artifacts": {
+          "count": 1,
+          "up": 0,
+          "encoded": 424,
+          "decoded": 36
+        },
+        "GET /v1/kv": {
+          "count": 1,
+          "up": 0,
+          "encoded": 400,
+          "decoded": 12
+        },
+        "GET /v2/account/session-follow-rules": {
+          "count": 1,
+          "up": 0,
+          "encoded": 424,
+          "decoded": 36
+        },
+        "GET /v2/account/session-follow-preferences": {
+          "count": 1,
+          "up": 0,
+          "encoded": 573,
+          "decoded": 184
+        },
+        "GET /v2/account/session-follows": {
+          "count": 1,
+          "up": 0,
+          "encoded": 402,
+          "decoded": 14
+        },
+        "GET /v1/machines/managed/sign-in-occurrences": {
+          "count": 1,
+          "up": 0,
+          "encoded": 406,
+          "decoded": 18
+        },
+        "GET /v2/account/session-delivery-mutes": {
+          "count": 1,
+          "up": 0,
+          "encoded": 401,
+          "decoded": 13
+        },
+        "POST /v3/automations/runs/workflow-storage": {
+          "count": 2,
+          "up": 174,
+          "encoded": 1004,
+          "decoded": 227
+        },
+        "GET /v3/automations/runs": {
+          "count": 1,
+          "up": 0,
+          "encoded": 417,
+          "decoded": 29
+        },
+        "POST /v1/artifacts/read": {
+          "count": 1,
+          "up": 56,
+          "encoded": 525,
+          "decoded": 136
+        },
+        "GET /v1/discussions/attention": {
+          "count": 1,
+          "up": 0,
+          "encoded": 443,
+          "decoded": 55
+        },
+        "GET /v1/ephemeral-runners/artifacts": {
+          "count": 1,
+          "up": 0,
+          "encoded": 459,
+          "decoded": 37
+        },
+        "POST /v2/sessions/query": {
+          "count": 1,
+          "up": 197,
+          "encoded": 10073,
+          "decoded": 40221
+        },
+        "GET /v1/friends": {
+          "count": 1,
+          "up": 0,
+          "encoded": 402,
+          "decoded": 14
+        },
+        "GET /v1/account/saved-secrets/resources/materials": {
+          "count": 1,
+          "up": 0,
+          "encoded": 404,
+          "decoded": 16
+        },
+        "POST /v1/machines/managed/actions/list": {
+          "count": 2,
+          "up": 174,
+          "encoded": 712,
+          "decoded": 30
+        },
+        "GET /v1/account/entity-rows/acp": {
+          "count": 1,
+          "up": 0,
+          "encoded": 407,
+          "decoded": 19
+        },
+        "GET /v1/account/entity-rows/provider-connections": {
+          "count": 1,
+          "up": 0,
+          "encoded": 805,
+          "decoded": 416
+        },
+        "GET /v1/account/entity-rows/connected-accounts/purposes": {
+          "count": 2,
+          "up": 0,
+          "encoded": 1154,
+          "decoded": 376
+        },
+        "POST /v1/teams/list": {
+          "count": 1,
+          "up": 69,
+          "encoded": 418,
+          "decoded": 30
+        },
+        "POST /v1/home/governance/get": {
+          "count": 1,
+          "up": 33,
+          "encoded": 409,
+          "decoded": 21
+        },
+        "POST /v1/reviews/list": {
+          "count": 1,
+          "up": 12,
+          "encoded": 414,
+          "decoded": 26
+        },
+        "GET /v1/account/entity-rows/connected-metadata/presentation": {
+          "count": 1,
+          "up": 0,
+          "encoded": 541,
+          "decoded": 152
+        },
+        "GET /v1/account/entity-rows/connected-metadata/acknowledgements": {
+          "count": 1,
+          "up": 0,
+          "encoded": 541,
+          "decoded": 152
+        },
+        "POST /v3/automations/query": {
+          "count": 1,
+          "up": 81,
+          "encoded": 424,
+          "decoded": 36
+        }
+      },
+      "socketEvents": 20,
+      "socket": {
+        "sent unknown/unknown": 4,
+        "sent rpc-register/unknown": 3,
+        "sent rpc-call/unknown": 6,
+        "received unknown/unknown": 4,
+        "received rpc-registered/unknown": 3
+      },
+      "attribution": [
+        {"flow":"newSession","endpoint":"GET /v1/account/entity-rows/acp","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":100.23999999975786},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":407},"decodedBytes":{"count":1,"total":19}}},
+        {"flow":"newSession","endpoint":"GET /v1/account/entity-rows/connected-accounts/purposes","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":2,"repeated":1,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":2,"total":211.43099997425452},"requestBytes":{"count":2,"total":0},"encodedBytes":{"count":2,"total":1154},"decodedBytes":{"count":2,"total":376}}},
+        {"flow":"newSession","endpoint":"GET /v1/account/entity-rows/connected-metadata/acknowledgements","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":11.608999979216605},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":541},"decodedBytes":{"count":1,"total":152}}},
+        {"flow":"newSession","endpoint":"GET /v1/account/entity-rows/connected-metadata/presentation","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":11.502999986987561},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":541},"decodedBytes":{"count":1,"total":152}}},
+        {"flow":"newSession","endpoint":"GET /v1/account/entity-rows/provider-connections","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":70.09600003948435},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":805},"decodedBytes":{"count":1,"total":416}}},
+        {"flow":"newSession","endpoint":"GET /v1/account/saved-secrets/resources/materials","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":68.12900002114475},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":404},"decodedBytes":{"count":1,"total":16}}},
+        {"flow":"newSession","endpoint":"GET /v1/artifacts","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":13.349000015296042},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":424},"decodedBytes":{"count":1,"total":36}}},
+        {"flow":"newSession","endpoint":"GET /v1/discussions/attention","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":15.820000029634684},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":443},"decodedBytes":{"count":1,"total":55}}},
+        {"flow":"newSession","endpoint":"GET /v1/ephemeral-runners/artifacts","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":838.3449999964796},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":459},"decodedBytes":{"count":1,"total":37}}},
+        {"flow":"newSession","endpoint":"GET /v1/friends","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":110.2379999938421},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":402},"decodedBytes":{"count":1,"total":14}}},
+        {"flow":"newSession","endpoint":"GET /v1/kv","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":9.244000015314668},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":400},"decodedBytes":{"count":1,"total":12}}},
+        {"flow":"newSession","endpoint":"GET /v1/machines/managed/sign-in-occurrences","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":76.40499999979511},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":406},"decodedBytes":{"count":1,"total":18}}},
+        {"flow":"newSession","endpoint":"GET /v2/account/session-delivery-mutes","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":72.02700001653284},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":401},"decodedBytes":{"count":1,"total":13}}},
+        {"flow":"newSession","endpoint":"GET /v2/account/session-follow-preferences","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":15.625},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":573},"decodedBytes":{"count":1,"total":184}}},
+        {"flow":"newSession","endpoint":"GET /v2/account/session-follow-rules","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":12.267999991308898},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":424},"decodedBytes":{"count":1,"total":36}}},
+        {"flow":"newSession","endpoint":"GET /v2/account/session-follows","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":19.458999973721802},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":402},"decodedBytes":{"count":1,"total":14}}},
+        {"flow":"newSession","endpoint":"GET /v3/automations/runs","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":21.720000018831342},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":417},"decodedBytes":{"count":1,"total":29}}},
+        {"flow":"newSession","endpoint":"POST /v1/artifacts/read","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":21.840999950654805},"requestBytes":{"count":1,"total":56},"encodedBytes":{"count":1,"total":525},"decodedBytes":{"count":1,"total":136}}},
+        {"flow":"newSession","endpoint":"POST /v1/home/governance/get","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":10.889999975915998},"requestBytes":{"count":1,"total":33},"encodedBytes":{"count":1,"total":409},"decodedBytes":{"count":1,"total":21}}},
+        {"flow":"newSession","endpoint":"POST /v1/machines/managed/actions/list","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":2,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":2,"total":145.86200000485405},"requestBytes":{"count":2,"total":174},"encodedBytes":{"count":2,"total":712},"decodedBytes":{"count":2,"total":30}}},
+        {"flow":"newSession","endpoint":"POST /v1/reviews/list","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":11.5980000118725},"requestBytes":{"count":1,"total":12},"encodedBytes":{"count":1,"total":414},"decodedBytes":{"count":1,"total":26}}},
+        {"flow":"newSession","endpoint":"POST /v1/teams/list","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":11.891999980434775},"requestBytes":{"count":1,"total":69},"encodedBytes":{"count":1,"total":418},"decodedBytes":{"count":1,"total":30}}},
+        {"flow":"newSession","endpoint":"POST /v2/sessions/query","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":111.66799999773502},"requestBytes":{"count":1,"total":197},"encodedBytes":{"count":1,"total":10073},"decodedBytes":{"count":1,"total":40221}}},
+        {"flow":"newSession","endpoint":"POST /v3/automations/query","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":8.620999986305833},"requestBytes":{"count":1,"total":81},"encodedBytes":{"count":1,"total":424},"decodedBytes":{"count":1,"total":36}}},
+        {"flow":"newSession","endpoint":"POST /v3/automations/runs/workflow-storage","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":2,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":2,"total":37.35699999378994},"requestBytes":{"count":2,"total":174},"encodedBytes":{"count":2,"total":1004},"decodedBytes":{"count":2,"total":227}}},
+        {"flow":"newSession","endpoint":"RPC capabilities.detect","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0},
+        {"flow":"newSession","endpoint":"RPC daemon.extensions.contributionRegistryProjection.describe","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":2,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0},
+        {"flow":"newSession","endpoint":"RPC daemon.sessionCreation.intent.v1","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0},
+        {"flow":"newSession","endpoint":"RPC other","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0},
+        {"flow":"newSession","endpoint":"RPC scm.status.snapshot","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0}
+      ]
+    },
+    "workflows": {
+      "status": "ok",
+      "quiet": true,
+      "windowMs": 5414,
+      "requests": 3,
+      "bytes": {
+        "up": 2916,
+        "httpEncoded": 1546,
+        "httpDecoded": 381,
+        "preflights": 1,
+        "preflightEncoded": 0,
+        "assets": 1,
+        "assetsCached": 0,
+        "assetEncoded": 41739,
+        "assetDecoded": 172370,
+        "wsUp": 2916,
+        "wsDown": 33740,
+        "wsFramesUp": 2,
+        "wsFramesDown": 2,
+        "wsDownMaxFrame": 31590,
+        "wsDownFramesOver1KiB": 2,
+        "repeatedResponses": 0,
+        "repeatedEncoded": 0,
+        "wsDownDeflatedAlone": 25458,
+        "wsDownDeflatedShared": 25434
+      },
+      "routes": {
+        "GET /v1/artifacts": 1,
+        "GET /v1/account/encryption/currentness": 1,
+        "GET /v1/account/authoring-memory": 1
+      },
+      "routeBytes": {
+        "GET /v1/artifacts": {
+          "count": 1,
+          "up": 0,
+          "encoded": 479,
+          "decoded": 91
+        },
+        "GET /v1/account/encryption/currentness": {
+          "count": 1,
+          "up": 0,
+          "encoded": 668,
+          "decoded": 279
+        },
+        "GET /v1/account/authoring-memory": {
+          "count": 1,
+          "up": 0,
+          "encoded": 399,
+          "decoded": 11
+        }
+      },
+      "socketEvents": 2,
+      "socket": {
+        "sent rpc-call/unknown": 2
+      },
+      "attribution": [
+        {"flow":"workflows","endpoint":"GET /v1/account/authoring-memory","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":7.412999984808266},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":399},"decodedBytes":{"count":1,"total":11}}},
+        {"flow":"workflows","endpoint":"GET /v1/account/encryption/currentness","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":5.873000016435981},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":668},"decodedBytes":{"count":1,"total":279}}},
+        {"flow":"workflows","endpoint":"GET /v1/artifacts","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":23.779000039212406},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":479},"decodedBytes":{"count":1,"total":91}}},
+        {"flow":"workflows","endpoint":"RPC daemon.extensions.contributionRegistryProjection.describe","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":2,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0}
+      ]
+    },
+    "home": {
+      "status": "ok",
+      "quiet": true,
+      "windowMs": 4064,
+      "requests": 1,
+      "bytes": {
+        "up": 43151,
+        "httpEncoded": 459,
+        "httpDecoded": 37,
+        "preflights": 0,
+        "preflightEncoded": 0,
+        "assets": 0,
+        "assetsCached": 0,
+        "assetEncoded": 0,
+        "assetDecoded": 0,
+        "wsUp": 43151,
+        "wsDown": 929502,
+        "wsFramesUp": 24,
+        "wsFramesDown": 23,
+        "wsDownMaxFrame": 65770,
+        "wsDownFramesOver1KiB": 23,
+        "repeatedResponses": 0,
+        "repeatedEncoded": 0,
+        "wsDownDeflatedAlone": 700552,
+        "wsDownDeflatedShared": 700338
+      },
+      "routes": {
+        "GET /v1/ephemeral-runners/artifacts": 1
+      },
+      "routeBytes": {
+        "GET /v1/ephemeral-runners/artifacts": {
+          "count": 1,
+          "up": 0,
+          "encoded": 459,
+          "decoded": 37
+        }
+      },
+      "socketEvents": 24,
+      "socket": {
+        "sent rpc-call/unknown": 24
+      },
+      "attribution": [
+        {"flow":"home","endpoint":"GET /v1/ephemeral-runners/artifacts","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0,"measurements":{"durationMs":{"count":1,"total":567.7060000016354},"requestBytes":{"count":1,"total":0},"encodedBytes":{"count":1,"total":459},"decodedBytes":{"count":1,"total":37}}},
+        {"flow":"home","endpoint":"RPC daemon.extensions.contributionRegistryProjection.describe","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":23,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0},
+        {"flow":"home","endpoint":"RPC scm.status.snapshot","process":"ui","owner":"unattributed","purpose":"unattributed","callSite":"unattributed","count":1,"repeated":0,"fanOutTargets":0,"readsWhilePushOpen":0,"unusedCriticalReads":0,"criticalReadObservations":0}
+      ]
+    }
+  }
+}

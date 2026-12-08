@@ -1,9 +1,29 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 
 import { LlmTaskRunnerConfigV1Schema } from '../llm/tasks/llmTaskRunnerConfigV1.js';
 import { SessionForkPointSchema, type SessionForkPoint } from './forkPoint.js';
 import { HappierReplayWireMaxSeedCharsSchema } from './replaySeedBudget.js';
+import { SpawnSessionErrorDetailSchema } from './spawnSession.js';
+import { ApprovalProfileIdV1Schema } from '../actions/approvalProfiles.js';
+import { readSessionCreationCorrespondence } from './creation/sessionCreationCorrespondenceV1.js';
+import { readSessionDirectoryKind } from './metadata/sessionDirectoryV1.js';
+import type { PluginAgentSessionCapabilitiesV2 } from '../plugins/contributions/agentSessionCapabilities.js';
+
+/** Replay requires the Account's enabled preference, including in local chooser projections. */
+export function isSessionReplayEnabled(value: boolean | null | undefined): boolean {
+  return value === true;
+}
+
+/** A managed child gets a new allocation unless its creation recipe pins it to an in-place workspace. */
+export function requiresReplayForSessionForkWorkspace(
+  capabilities: Pick<PluginAgentSessionCapabilitiesV2, 'forkWorkspace'> | null | undefined,
+  metadata: unknown,
+): boolean {
+  return capabilities?.forkWorkspace === 'source'
+    && readSessionDirectoryKind(metadata) === 'managed'
+    && !readSessionCreationCorrespondence(metadata)?.recipe.inPlaceWorkspace;
+}
 
 /**
  * The cutoff is owned by the zero-dependency `./forkPoint.js` module, but this
@@ -46,6 +66,7 @@ export const SessionForkRpcParamsSchema = lazyZodSchema(() => z.strictObject({
     strategy: z.optional(SessionForkStrategySchema),
     replaySummaryRunner: z.optional(LlmTaskRunnerConfigV1Schema),
     replayMaxSeedChars: z.optional(HappierReplayWireMaxSeedCharsSchema),
+    approvalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
     /**
      * Stable idempotency key for the fork request. Retries of the SAME user
      * action (e.g. transport-timeout retries inside the machine RPC layer)
@@ -61,8 +82,17 @@ export const SessionForkRpcParamsSchema = lazyZodSchema(() => z.strictObject({
   }));
 export type SessionForkRpcParams = z.infer<typeof SessionForkRpcParamsSchema>;
 
+export const SessionForkRpcSuccessSchema = lazyZodSchema(() => z.strictObject({
+  ok: z.literal(true),
+  childSessionId: z.string().check(z.minLength(1)),
+}));
+
 export const SessionForkRpcResultSchema = lazyZodSchema(() => z.union([
-  z.strictObject({ ok: z.literal(true), childSessionId: z.string().check(z.minLength(1)) }),
-  z.strictObject({ ok: z.literal(false), errorCode: z.string().check(z.minLength(1)), errorMessage: z.string().check(z.minLength(1)) }),
+  SessionForkRpcSuccessSchema,
+  z.strictObject({ ok: z.literal(false), errorCode: z.string().check(z.minLength(1)), errorMessage: z.string().check(z.minLength(1)),
+    /** A settled pre-effect refusal can safely skip child reconciliation. */
+    effectAttempted: z.optional(z.literal(false)),
+    /** The creator's typed refusal (for example Home's Team credential reason), as a spawn carries it. */
+    errorDetail: z.optional(SpawnSessionErrorDetailSchema) }),
 ]));
 export type SessionForkRpcResult = z.infer<typeof SessionForkRpcResultSchema>;

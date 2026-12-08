@@ -1,10 +1,9 @@
-import { projectAutomationAccountCurrentnessWitnessV1, type AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
+import { projectAutomationAccountCurrentnessWitnessV1, sameAutomationAccountContentIdentityV1, type AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import type { Prisma } from "@prisma/client";
 
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
-import { deriveAccountEncryptionMigrationKeyFingerprints } from "@/app/encryption/accountEncryptionTransition";
-import { transactionResult, type TransactionResult, type Tx } from "@/storage/inTx";
-import { afterAccountChangePublication } from "@/app/changes/markAccountChanged";
+import { deriveAccountEncryptionMigrationKeyFingerprints, type AccountEncryptionTransitionFenceResult } from "@/app/encryption/accountEncryptionTransition";
+import type { Tx } from "@/storage/inTx";
 
 /**
  * The one Automation-facing projection of Account currentness. Claim, start,
@@ -41,6 +40,27 @@ export function deriveAutomationAccountCurrentnessWitness(
     });
 }
 
+export function projectAutomationAccountCurrentnessWitnessFromFence(
+    fence: AccountEncryptionTransitionFenceResult,
+): AutomationAccountCurrentnessWitnessV1 | null {
+    if (fence.status !== "ready") return null;
+
+    const { account } = fence;
+    return projectAutomationAccountCurrentnessWitnessV1({
+        mode: account.currentness.encryptionMode,
+        version: account.version,
+        contentKeyFingerprint: account.contentKeyFingerprint,
+    });
+}
+
+export function matchesAutomationAccountContentIdentityAtFence(
+    fence: AccountEncryptionTransitionFenceResult,
+    witness: AutomationAccountCurrentnessWitnessV1,
+): boolean {
+    const current = projectAutomationAccountCurrentnessWitnessFromFence(fence);
+    return current !== null && sameAutomationAccountContentIdentityV1(current, witness);
+}
+
 export async function fetchAutomationAccountCurrentnessWitnessTx(
     tx: Tx,
     accountId: string,
@@ -50,19 +70,4 @@ export async function fetchAutomationAccountCurrentnessWitnessTx(
         select: automationAccountCurrentnessSelect,
     });
     return account ? deriveAutomationAccountCurrentnessWitness(account) : null;
-}
-
-/** Capture the canonical Account witness after all publication intents have flushed. */
-export function captureAutomationAccountCurrentnessAfterPublication(
-    tx: Tx,
-    accountId: string,
-): TransactionResult<AutomationAccountCurrentnessWitnessV1 | null> {
-    let witness: AutomationAccountCurrentnessWitnessV1 | null | undefined;
-    afterAccountChangePublication(tx, async publicationTx => {
-        witness = await fetchAutomationAccountCurrentnessWitnessTx(publicationTx, accountId);
-    });
-    return transactionResult(() => {
-        if (witness === undefined) throw new Error("Automation Account witness was resolved before terminal publication");
-        return witness;
-    });
 }

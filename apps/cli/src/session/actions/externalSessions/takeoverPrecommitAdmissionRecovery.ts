@@ -1,4 +1,5 @@
 import type { ExternalSessionOperationRecordV1 } from '@happier-dev/protocol';
+import type { readTakeoverSourceRefusal } from './persistedTakeoverPreflightError';
 
 import {
   mutateExternalSessionOperationRecordAtRevision,
@@ -13,6 +14,10 @@ export type ExternalSessionTakeoverPrecommitAdmissionRecoveryInput = Readonly<{
   attemptId: string | undefined;
   operationClaimId: string | undefined;
   message: string;
+  sourceRefusal?: NonNullable<ReturnType<typeof readTakeoverSourceRefusal>>;
+  failureCause?: NonNullable<ExternalSessionOperationRecordV1['error']>['failureCause'];
+  resumeAfterRefusal?: true;
+  sourceAdvanced?: true;
   nowMs: number;
 }>;
 
@@ -83,8 +88,25 @@ export async function recoverExternalSessionTakeoverPrecommitAdmission(
       const {
         terminalResult: _terminalResult,
         cancellation: _cancellation,
-        ...withoutTerminal
+        error: _error,
+        ...attempt
       } = fresh;
+      if (input.sourceAdvanced && input.targetStorageMode === 'persisted' && fresh.publication) {
+        const { targetRuntimeAttemptId: _attemptId, ...bindings } = fresh.bindings;
+        const { transcriptAuthorityRevision: _authorityRevision, ...canonicalOwnerEvidence } = fresh.canonicalOwnerEvidence;
+        return {
+          ...attempt,
+          revision: fresh.revision + 1,
+          status: 'awaiting_user_resume',
+          phase: 'final_catch_up',
+          retryTargetPhase: 'final_catch_up',
+          updatedAtMs: input.nowMs,
+          priorStableStorage: { state: 'snapshot_complete', publication: fresh.publication },
+          fence: { kind: 'incomplete_update', publication: fresh.publication },
+          bindings,
+          canonicalOwnerEvidence,
+        };
+      }
       const {
         acceptedThroughServerSeq: _acceptedThroughServerSeq,
         acknowledgedBatchId: _acknowledgedBatchId,
@@ -92,19 +114,20 @@ export async function recoverExternalSessionTakeoverPrecommitAdmission(
       } = fresh.checkpoint;
       return {
         ...(input.targetStorageMode === 'external-linked'
-          ? withoutTerminal
-          : { ...fresh, checkpoint: persistedCheckpoint }),
+          ? attempt
+          : { ...attempt, checkpoint: persistedCheckpoint }),
         revision: fresh.revision + 1,
-        status: 'failed',
+        status: input.resumeAfterRefusal ? 'awaiting_user_resume' : 'failed',
         phase: 'admitting',
         updatedAtMs: input.nowMs,
         retryTargetPhase: 'admitting',
-        error: {
-          code: 'admission_failed',
-          message: input.message,
+        ...(input.resumeAfterRefusal ? {} : { error: {
+          code: input.sourceRefusal?.code ?? 'admission_failed',
+          message: input.sourceRefusal?.message ?? input.message,
+          ...(input.failureCause ? { failureCause: input.failureCause } : {}),
           retryable: true,
           occurredAtMs: input.nowMs,
-        },
+        } }),
       };
     },
   ).catch(() => null);

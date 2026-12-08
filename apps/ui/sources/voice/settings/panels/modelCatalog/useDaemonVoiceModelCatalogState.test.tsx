@@ -2,7 +2,7 @@ import * as React from 'react';
 import { act, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import 'fake-indexeddb/auto';
-import { listModelPackCatalogEntries } from '@happier-dev/protocol/voice/modelPacks/catalog';
+import { listModelPackCatalogEntries } from '@happier-dev/protocol/modelPacks/catalog';
 import {
     DaemonVoiceInferenceModelStatusSchema, DaemonVoiceInferenceModelsListResponseSchema,
     DaemonVoiceInferenceModelsStatusResponseSchema, DaemonVoiceInferenceModelsInstallResponseSchema,
@@ -14,9 +14,13 @@ import { createDeferred, flushHookEffects, renderScreen, waitForTestEvent } from
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { answerVoiceModelCatalogRpcRequest } from '@/dev/testkit/harness/voiceModelCatalogRpcBoundary';
-import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createPlainMachineRowFixture, createReadyMachineAgentInventoryFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { CurrentUiContextSnapshotV1Schema } from '@happier-dev/protocol/plugins/ui';
+import type { CapabilityDetectResult } from '@happier-dev/protocol/capabilities';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import type { VoiceSettingsPipeline } from '../../projectVoiceSettingsPipeline';
 
 vi.mock('socket.io-client', async (importOriginal) => (
     await import('@/dev/testkit/harness/serverAccountConnectionHarness')
@@ -102,12 +106,12 @@ function externalStatus(materialization = false) {
         } });
 }
 function TestHarness(props: Readonly<{ enabled?: boolean; refreshKey?: string; suspendAfterHook?: Promise<never> }>) {
-    const owner = useDaemonVoiceModelCatalogState({ enabled: props.enabled, refreshKey: props.refreshKey, pollIntervalMs: 100 });
+    const owner = useDaemonVoiceModelCatalogState({ enabled: props.enabled, refreshKey: props.refreshKey });
     if (props.suspendAfterHook) throw props.suspendAfterHook;
     const rows = buildModelCatalogRows({ statuses: owner.state.statuses, selectedSttPackId: null, selectedTtsPackId: null });
     const current = owner.state.statuses.find(candidate => candidate.packId === STT_PACK);
     return React.createElement('State', {
-        ...owner.state, installState: current?.installState ?? null, count: owner.state.statuses.length,
+        ...owner.state, catalogState: owner.state, installState: current?.installState ?? null, count: owner.state.statuses.length,
         canonicalCanInstall: rows.stt.find(row => row.packId === STT_PACK)?.canInstall ?? false,
         externalVisible: rows.stt.some(row => row.packId === EXTERNAL_PACK),
         install: owner.install, remove: owner.remove, refresh: owner.refresh, cancel: owner.cancel,
@@ -116,7 +120,10 @@ function TestHarness(props: Readonly<{ enabled?: boolean; refreshKey?: string; s
 function ReadinessHarness(props: Readonly<{ purpose: 'conversation' | 'dictation'; probeMachine: boolean }>) {
     const voice = storage(state => state.settings.voice);
     const inputs = useVoiceSettingsReadinessInputs(voice, props);
-    return React.createElement('Readiness', { purpose: props.purpose, ...inputs.localAvailability.daemon });
+    return React.createElement('Readiness', {
+        purpose: props.purpose, ...inputs.localAvailability.daemon,
+        catalogState: inputs.daemonModelCatalog.state,
+    });
 }
 const state = (tree: ReactTestRenderer) => tree.root.findByType('State').props;
 async function mount(props: React.ComponentProps<typeof TestHarness> = {}) {
@@ -132,16 +139,11 @@ async function start(tree: ReactTestRenderer, operation: 'install' | 'remove' = 
 }
 
 describe('useDaemonVoiceModelCatalogState', () => {
-    beforeEach(async () => {
-        nativeAlert.mockReset();
-        vi.useRealTimers();
-        requests.length = 0;
-        observedSignals.length = 0;
-        catalogReply();
+    async function restoreReadinessAccount(settingsOverride: Readonly<Record<string, unknown>> = {}) {
         const scope = await account.restore({
             settings: { experiments: true, featureToggles: { 'voice.agent': true, 'execution.runs': true, 'voice.daemonInference': true },
                 actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.invoke': ['ui'] } },
-                voice: { executionMachine: { mode: 'fixed', machineId: 'machine-a' } } },
+                voice: { executionMachine: { mode: 'fixed', machineId: 'machine-a' } }, ...settingsOverride },
             machines: ['machine-a', 'machine-b'].map(id => createMachineFixture({ id, activeAt: Date.now() })),
             features: createRootLayoutFeaturesResponse({ features: {
                 voice: { enabled: true },
@@ -159,8 +161,151 @@ describe('useDaemonVoiceModelCatalogState', () => {
                 custodian: machine.access!.custodian, access: machine.access, canManage: true,
                 grants: [], ownDirectGrant: false, ownAccessSources: [] } });
         }
+        return scope;
+    }
+
+    beforeEach(async () => {
+        nativeAlert.mockReset();
+        vi.useRealTimers();
+        requests.length = 0;
+        observedSignals.length = 0;
+        catalogReply();
+        await restoreReadinessAccount();
     });
     afterEach(async () => { vi.useRealTimers(); await account.reset(); vi.restoreAllMocks(); });
+
+    it('keeps the root passive while closed, cancels its progress wait on close, and refreshes on reopen', async () => {
+        const { RealtimeProvider } = await import('@/realtime/RealtimeProvider');
+        const voice = settingsParse({ voice: { providerId: 'local_conversation',
+            executionMachine: { mode: 'fixed', machineId: 'machine-a' },
+            providers: { local_conversation: { schemaVersion: 1, config: {
+                stt: { provider: 'local_neural', localNeural: { execution: 'daemon', assetId: STT_PACK } },
+            } } },
+        } }).voice;
+        storage.setState({ settings: { ...storage.getState().settings, voice } });
+        catalogReply([status(STT_PACK, { installState: 'installing' })]);
+        const ordinaryResponse = respond;
+        const wait = createDeferred<ReturnType<typeof modelStatus>>();
+        const waitSignals: AbortSignal[] = [];
+        respond = (request, context) => {
+            if (request.method.endsWith(RPC_METHODS.DAEMON_INFERENCE_MODELS_STATUS)
+                && request.params && typeof request.params === 'object' && 'waitForInstallChange' in request.params) {
+                waitSignals.push(context.signal);
+                return wait.promise;
+            }
+            return ordinaryResponse(request, context);
+        };
+        const content = (open: boolean) => <AuthProvider initialCredentials={{ token: 'token-1', secret: 'secret-1' }}>
+            <RealtimeProvider>{open ? <TestHarness refreshKey="machine-a" /> : null}</RealtimeProvider>
+        </AuthProvider>;
+        const screen = await renderScreen(content(false));
+        await settle();
+        expect(requests).toHaveLength(0);
+        vi.useFakeTimers();
+        await screen.update(content(true));
+        await settle();
+        expect(state(screen.tree).installState).toBe('installing');
+        const openedReads = requests.length;
+        await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+        await settle();
+        expect(requests).toHaveLength(openedReads);
+        expect(waitSignals).toHaveLength(1);
+        await screen.update(content(false));
+        expect(waitSignals[0]?.aborted).toBe(true);
+        wait.resolve(modelStatus([status(STT_PACK, { installState: 'installed' })]));
+        const closedReads = requests.length;
+        await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+        expect(requests).toHaveLength(closedReads);
+        await act(async () => publishMachineContributionRegistryProjectionInvalidation({
+            machineId: 'machine-a', serverId: storage.getState().settingsScope!.serverId,
+        }, 'authority'));
+        await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+        expect(requests).toHaveLength(closedReads);
+        vi.useRealTimers();
+        catalogReply([status(STT_PACK, { installState: 'installed', runtimeState: 'ready' })]);
+        await screen.update(content(true));
+        await settle();
+        expect(state(screen.tree)).toMatchObject({ installState: 'installed', loading: false });
+        expect(listingRequests().length).toBeGreaterThan(0);
+        await screen.unmount();
+    });
+
+    it.each(['local_direct', 'local_conversation'])(
+        'keeps Conversations, Dictation and Advanced on the same model-status input through %s failure and recovery', async (providerId) => {
+        const ttsPack = listModelPackCatalogEntries('tts_sherpa')[0]!.packId;
+        const selectedPacks = [STT_PACK, ttsPack];
+        const voice = settingsParse({ voice: { providerId,
+            executionMachine: { mode: 'fixed', machineId: 'machine-a' },
+            dictation: { sttBinding: 'same_as_local' },
+            providers: { [providerId]: { schemaVersion: 1, config: {
+                stt: { provider: 'local_neural', localNeural: { execution: 'daemon', assetId: STT_PACK } },
+                tts: { provider: 'local_neural', localNeural: { execution: 'daemon', assetId: ttsPack } },
+            } } },
+        } }).voice;
+        storage.setState({ settings: { ...storage.getState().settings, voice } });
+        catalogReply(selectedPacks.map(packId => status(packId, { installState: 'installed', runtimeState: 'cold' })));
+        const screen = await renderScreen(<AuthProvider initialCredentials={{ token: 'token-1', secret: 'secret-1' }}>
+            <ReadinessHarness purpose="conversation" probeMachine />
+            <ReadinessHarness purpose="dictation" probeMachine />
+            <TestHarness />
+        </AuthProvider>);
+        await settle();
+        const catalogs = () => [
+            ...screen.tree.root.findAllByType('Readiness').map(node => node.props.catalogState),
+            state(screen.tree),
+        ];
+        const expectSharedStatus = (errorCode: string | null, runtimeState: string) => {
+            const inputs = catalogs();
+            for (const input of inputs) {
+                expect(input.errorCode).toBe(errorCode);
+                expect(input.statuses).toBe(inputs[0].statuses);
+                for (const packId of selectedPacks) {
+                    expect(input.statuses.find((model: DaemonVoiceInferenceModelStatus) => model.packId === packId))
+                        .toMatchObject({ installState: 'installed', runtimeState });
+                }
+            }
+        };
+        expectSharedStatus(null, 'cold');
+        expect(listingRequests()).toHaveLength(1);
+
+        respond = request => request.method.endsWith('.list')
+            ? DaemonVoiceInferenceModelsListResponseSchema.parse({
+                ok: false, error: 'Computer unavailable', errorCode: 'machine_unreachable',
+            })
+            : modelStatus([]);
+        await act(async () => { await state(screen.tree).refresh(); });
+        await settle();
+        expectSharedStatus('machine_unreachable', 'cold');
+
+        catalogReply(selectedPacks.map(packId => status(packId, { installState: 'installed', runtimeState: 'ready' })));
+        await act(async () => { await state(screen.tree).refresh(); });
+        await settle();
+        expectSharedStatus(null, 'ready');
+        expect(listingRequests()).toHaveLength(3);
+        await screen.unmount();
+    });
+
+    it('keeps an explicit successful install when an unrelated Voice preference changes', async () => {
+        const pending = createDeferred<ReturnType<typeof installed>>();
+        const started = createDeferred<void>();
+        const reply = respond;
+        respond = (request, context) => {
+            if (request.method.endsWith('.install')) { started.resolve(); return pending.promise; }
+            return reply(request, context);
+        };
+        const action = createDefaultActionExecutor().execute('settings.invoke', {
+            anchor: 'voiceAdvanced.installSpeechModel', input: { kind: 'model_pack', packId: STT_PACK, machineId: 'machine-a' },
+        }, { surface: 'ui', authority: 'present_user', serverId: storage.getState().settingsScope!.serverId,
+            presentUserConfirmation: { actionId: 'settings.invoke' } });
+        await started.promise;
+        const current = storage.getState().settings;
+        storage.getState().applySettingsLocal(normalizeVoiceSettingsLocalDelta({ voice: {
+            ...current.voice, audibleWaitingCue: !current.voice.audibleWaitingCue,
+        } }, current));
+        expect(storage.getState().settings.voice.audibleWaitingCue).toBe(!current.voice.audibleWaitingCue);
+        pending.resolve(installed());
+        expect(await action).toMatchObject({ ok: true, result: { status: 'completed', value: { packId: STT_PACK } } });
+    });
 
     it('shares selected-role model facts between passive hubs and pages without probing from the hub', async () => {
         const voice = settingsParse({ voice: { providerId: 'local_conversation',
@@ -192,6 +337,195 @@ describe('useDaemonVoiceModelCatalogState', () => {
         expect(screen.tree.root.findAllByType('Readiness').map(node => node.props.modelState)).toEqual(['unknown', 'ready']);
         expect(listingRequests()).toHaveLength(1);
         await screen.unmount();
+    });
+
+    it('shows the same settled daemon Dictation readiness on the actual hub and page for web', async () => {
+        const { Platform } = await import('react-native');
+        const nativePlatform = { ...Platform };
+        const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+        Object.assign(Platform, (await createReactNativeWebMock()).Platform);
+        try {
+            const { VoiceSettingsIntentIndexScreen } = await import('../../VoiceSettingsIntentIndexScreen');
+            const { VoiceDictationSettingsScreen } = await import('../../screens/VoiceDictationSettingsScreen');
+            const { readLocalConversationVoiceSettings, writeLocalConversationVoiceSettings } = await import('@/sync/domains/settings/voiceSettings');
+            const current = storage.getState().settings;
+            const local = readLocalConversationVoiceSettings(current.voice);
+            const voice = writeLocalConversationVoiceSettings({
+                ...current.voice, providerId: 'local_conversation',
+                dictation: { ...current.voice.dictation, sttBinding: 'same_as_local' },
+            }, {
+                ...local,
+                stt: { ...local.stt, provider: 'local_neural',
+                    localNeural: { ...local.stt.localNeural, execution: 'daemon', assetId: STT_PACK } },
+            });
+            // Restore the fixture after selecting web, so browser storage and the
+            // mounted surfaces share the same Home and persisted Dictation settings.
+            const delta = { featureToggles: { ...current.featureToggles, voice: true },
+                ...normalizeVoiceSettingsLocalDelta({ voice }, current) };
+            const scope = await restoreReadinessAccount(delta);
+            const incoming = storage.getState();
+            incoming.applySettingsForScope(scope, settingsParse({ ...incoming.settings, ...delta }), (incoming.settingsVersion ?? 0) + 1);
+            expect(storage.getState().settings.voice.dictation.sttBinding).toBe('same_as_local');
+            const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+            const hub = await renderScreen(<InjectedAuthProvider credentials={{ token: 'token-1', secret: 'secret-1' }}>
+                <VoiceSettingsIntentIndexScreen />
+            </InjectedAuthProvider>);
+            const readiness = (tree: ReactTestRenderer, testID: string) => tree.root.findAll(node =>
+                node.props.testID === testID && node.props.pipeline)[0]?.props.pipeline.readiness;
+            await settle();
+            expect(storage.getState().settings.voice.dictation.sttBinding).toBe('same_as_local');
+            expect(readiness(hub.tree, 'settings.voice.intent.dictation'))
+                .toMatchObject({ status: 'unavailable', code: 'runtime_unknown' });
+            expect(listingRequests()).toHaveLength(0);
+            catalogReply([status(STT_PACK, { installState: 'installed' })]);
+            const page = await renderScreen(<InjectedAuthProvider credentials={{ token: 'token-1', secret: 'secret-1' }}>
+                <VoiceDictationSettingsScreen />
+            </InjectedAuthProvider>);
+            await settle();
+            // A ready chosen engine's row opens no readiness facts (lab v12); its row's end says Ready, as the hub's card does.
+            const { t } = await import('@/text');
+            const engines = page.tree.root.findAll(node => node.props.accessibilityLabel === t('settingsVoice.pages.dictation.engineTitle')
+                && Array.isArray(node.props.options))[0]!;
+            expect(engines.props.options.find((option: { id: string }) => option.id === engines.props.value)?.trailing)
+                .toBe(t('settingsVoice.pages.pipeline.ready'));
+            expect(readiness(page.tree, 'settings.voice.dictation.pipeline')).toBeUndefined();
+            expect(readiness(hub.tree, 'settings.voice.intent.dictation')?.status).toBe('ready');
+            expect(listingRequests()).toHaveLength(1);
+            await page.unmount();
+            await settle();
+            expect(readiness(hub.tree, 'settings.voice.intent.dictation')?.status).toBe('ready');
+            expect(listingRequests()).toHaveLength(1);
+            await hub.unmount();
+        } finally {
+            Object.assign(Platform, nativePlatform);
+        }
+    });
+
+    it('exposes the same sourced model facts through the existing model inspection Action without per-row reads', async () => {
+        catalogReply([status(STT_PACK, { installState: 'installed', runtimeState: 'ready', inUse: true })]);
+        const result = await createDefaultActionExecutor().execute('settings.invoke', {
+            anchor: 'voiceAdvanced.speechModels',
+        }, { surface: 'ui' });
+        expect(result).toMatchObject({ ok: true, result: { status: 'completed', value: {
+            machineId: 'machine-a', catalog: { stt: expect.arrayContaining([
+                expect.objectContaining({ packId: STT_PACK, languages: ['en'], archiveBytes: null, inUse: true }),
+            ]) },
+        } } });
+        expect(listingRequests()).toHaveLength(1);
+        expect(requests.filter(request => request.method.endsWith('.status'))).toHaveLength(1);
+        expect(mutations()).toHaveLength(0);
+    });
+
+    it('checks the selected Codex runtime when Conversations readiness is invoked with cold Agent inventory', async () => {
+        const { readLocalConversationVoiceSettings, writeLocalConversationVoiceSettings } = await import('@/sync/domains/settings/voiceSettings');
+        const current = storage.getState().settings;
+        const defaults = readLocalConversationVoiceSettings(current.voice);
+        const voice = writeLocalConversationVoiceSettings({ ...current.voice, providerId: 'local_conversation' }, {
+            ...defaults, conversationMode: 'agent',
+            agent: { ...defaults.agent, agentSource: 'agent', agentId: 'codex', agentTargetKey: 'backend:codex',
+                chatModelSource: 'custom', chatModelId: 'selected-model', chatModelSelection: {
+                    agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'selected-model',
+                } },
+        });
+        storage.setState({ settings: settingsParse({ ...current,
+            ...normalizeVoiceSettingsLocalDelta({ voice }, current) }) });
+        const inventory = createReadyMachineAgentInventoryFixture([
+            { agentId: 'codex', title: 'Codex' }, { agentId: 'claude', title: 'Claude' },
+        ]);
+        const codex = inventory.capabilities.results['cli.codex'];
+        if (!codex?.ok || !codex.data || typeof codex.data !== 'object') throw new Error('Missing Codex fixture');
+        const signedOut = { ...codex, data: { ...codex.data, isLoggedIn: false,
+            signIn: { status: 'signedOut', loginSupport: 'status_only' },
+            authStatus: { state: 'logged_out', checkedAt: 1 } } };
+        const probeStarted = createDeferred<void>();
+        const failedProbe = createDeferred<void>();
+        let codexResult: CapabilityDetectResult = { ok: false, checkedAt: 1,
+            error: { code: 'detect-failed', message: 'Detect failed' } };
+        const reply = respond;
+        respond = (request, context) => {
+            switch (request.method) {
+                case `machine-a:${RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE}`:
+                    return { protocolVersion: 1, projection: inventory.projection };
+                case `machine-a:${RPC_METHODS.CAPABILITIES_DETECT}`:
+                    probeStarted.resolve();
+                    return failedProbe.promise.then(() => ({ ...inventory.capabilities, results: {
+                        'cli.claude': inventory.capabilities.results['cli.claude'],
+                        'cli.codex': codexResult,
+                    } }));
+                case `machine-a:${RPC_METHODS.DAEMON_AGENTS_INSTALL_LIST}`:
+                    return { ok: true, jobs: [] };
+                default:
+                    return reply(request, context);
+            }
+        };
+        const inspect = () => createDefaultActionExecutor().execute('settings.invoke', {
+            anchor: 'voiceConversations.readiness',
+        }, { surface: 'ui', authority: 'present_user', serverId: storage.getState().settingsScope!.serverId,
+            presentUserConfirmation: { actionId: 'settings.invoke' } });
+        const think = (result: Awaited<ReturnType<typeof inspect>>, status: string, code: string) =>
+            expect(result).toMatchObject({ ok: true, result: { status: 'completed', value: { roles: {
+                think: { status, code },
+            } } } });
+        const { VoiceProviderSection } = await import('../VoiceProviderSection');
+        const screen = await renderScreen(<AuthProvider initialCredentials={{ token: 'token-1', secret: 'secret-1' }}>
+            <VoiceProviderSection voice={storage.getState().settings.voice} setVoice={() => {}}
+                happierVoiceSupported platformOs="ios" executionMachineId="machine-a" executionMachineSelectionKind="resolved" />
+        </AuthProvider>);
+        const panelThink = () => {
+            const pipeline: VoiceSettingsPipeline | undefined = screen.tree.root.findAll(node =>
+                node.props.testID === 'settings.voice.conversations.pipeline' && node.props.pipeline)[0]?.props.pipeline;
+            return pipeline?.steps.find(step => step.roles.includes('think'))?.readiness;
+        };
+        try {
+            const inFlight = inspect();
+            await act(async () => { await probeStarted.promise; });
+            try {
+                expect(panelThink()).toMatchObject({ code: 'runtime_unknown' });
+            } finally {
+                await act(async () => { failedProbe.resolve(); await inFlight; });
+            }
+            think(await inFlight, 'unavailable', 'runtime_unavailable');
+            expect(panelThink()).toMatchObject({ status: 'unavailable', code: 'runtime_unavailable', recoveryAction: 'retry' });
+        } finally {
+            await screen.unmount();
+        }
+        expect(requests.filter(request => request.method.endsWith(`:${RPC_METHODS.CAPABILITIES_DETECT}`))
+            .map(request => request.params)).toEqual([
+            { bypassCache: true, requests: [{ id: 'cli.codex', params: { includeLoginStatus: true } }] },
+        ]);
+
+        codexResult = codex;
+        const ready = await inspect();
+        think(ready, 'ready', 'ready');
+        expect(ready).toMatchObject({ result: { value: { roles: { think: {
+            selectedAgent: { title: 'Codex', needsSignIn: false },
+        } } } } });
+        expect(requests.filter(request => request.method.endsWith(`:${RPC_METHODS.CAPABILITIES_DETECT}`))).toMatchObject([
+            { method: `machine-a:${RPC_METHODS.CAPABILITIES_DETECT}`, params: { bypassCache: true, requests: [{ id: 'cli.codex' }] } },
+            { method: `machine-a:${RPC_METHODS.CAPABILITIES_DETECT}`, params: { bypassCache: true, requests: [{ id: 'cli.codex' }] } },
+        ]);
+
+        codexResult = signedOut;
+        think(await inspect(), 'needs_setup', 'agent_signed_out');
+        codexResult = { ...signedOut, data: { ...signedOut.data, installed: false, version: null } };
+        think(await inspect(), 'needs_setup', 'runtime_missing');
+        codexResult = codex;
+        think(await inspect(), 'ready', 'ready');
+
+        setMachine('machine-offline');
+        const probes = requests.filter(request => request.method.endsWith(`:${RPC_METHODS.CAPABILITIES_DETECT}`)).length;
+        think(await inspect(), 'unavailable', 'execution_machine_incompatible');
+        expect(requests.filter(request => request.method.endsWith(`:${RPC_METHODS.CAPABILITIES_DETECT}`))).toHaveLength(probes);
+    });
+
+    it('refuses an installed batch-only pack as the streaming conversation default through the existing Action', async () => {
+        const packId = 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8';
+        catalogReply([status(packId, { installState: 'installed' })]);
+        const result = await createDefaultActionExecutor().execute('settings.invoke', {
+            anchor: 'voiceAdvanced.defaultSpeechModel', input: { kind: 'model_pack', packId, machineId: 'machine-a' },
+        }, { surface: 'ui' });
+        expect(result).toMatchObject({ ok: true, result: { status: 'unavailable', reason: 'model_pack_unavailable' } });
+        expect(mutations()).toHaveLength(0);
     });
 
     it('refuses manual model mutations when settings.invoke is disabled while settings.set remains admitted', async () => {
@@ -434,11 +768,52 @@ describe('useDaemonVoiceModelCatalogState', () => {
 
         await act(async () => publishMachineContributionRegistryProjectionInvalidation({
             machineId: 'machine-a', serverId: storage.getState().settingsScope!.serverId,
-        }));
+        }, 'authority'));
         await settle();
         expect(state(passive)).toMatchObject({ count: 0, loading: false });
         expect(state(remounted)).toMatchObject({ count: 0, loading: false });
         expect(listingRequests()).toHaveLength(reads);
+    });
+
+    it.each(['refresh', 'warm'] as const)('publishes no equal %s observations and retains unaffected rows on change', async (operation) => {
+        const models = [status(STT_PACK, { installState: 'installed' }), externalStatus()];
+        catalogReply(models);
+        const tree = await mount({ refreshKey: 'machine-a' });
+        const { captureDaemonVoiceModelCatalogObservation } = await import('./daemonVoiceModelCatalogObservation');
+        const observation = captureDaemonVoiceModelCatalogObservation('machine-a');
+        const initial = observation.getSnapshot();
+        const initialState = state(tree).catalogState;
+        const listener = vi.fn();
+        const unsubscribe = observation.subscribe(listener);
+        try {
+            for (let refresh = 0; refresh < 5; refresh += 1) {
+                await act(async () => {
+                    if (operation === 'refresh') await state(tree).refresh();
+                    else observation.observeModels(models.map(model => ({ ...model })));
+                });
+            }
+            expect(listener).toHaveBeenCalledTimes(0);
+            expect(observation.getSnapshot()).toBe(initial);
+            expect(state(tree).catalogState).toBe(initialState);
+            const settledReads = requests.length;
+            vi.useFakeTimers();
+            await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+            expect(requests).toHaveLength(settledReads);
+            expect(mutations()).toHaveLength(0);
+            vi.useRealTimers();
+            const changed = status(STT_PACK, { installState: 'installed', runtimeState: 'ready' });
+            await act(async () => {
+                if (operation === 'refresh') {
+                    catalogReply([changed, externalStatus()]);
+                    await state(tree).refresh();
+                } else observation.observeModels([changed]);
+            });
+            expect(listener).toHaveBeenCalledTimes(1);
+            expect(state(tree).statuses.find((model: DaemonVoiceInferenceModelStatus) => model.packId === STT_PACK))
+                .toMatchObject({ runtimeState: 'ready' });
+            expect(observation.getSnapshot().statuses.find(model => model.packId === EXTERNAL_PACK))
+                .toBe(initial.statuses.find(model => model.packId === EXTERNAL_PACK));
+        } finally { unsubscribe(); }
     });
 
     it('shares an in-flight catalog refresh across active readers of the same machine', async () => {
@@ -537,7 +912,7 @@ describe('useDaemonVoiceModelCatalogState', () => {
         expect(nativeAlert).toHaveBeenCalled();
         await act(async () => publishMachineContributionRegistryProjectionInvalidation({
             machineId: 'machine-a', serverId: storage.getState().settingsScope!.serverId,
-        }));
+        }, 'authority'));
         await settle();
         expect(state(passive).installState).toBe('installed');
         await active.unmount();
@@ -555,7 +930,7 @@ describe('useDaemonVoiceModelCatalogState', () => {
         const observation = captureDaemonVoiceModelCatalogObservation('machine-a');
         publishMachineContributionRegistryProjectionInvalidation({
             machineId: 'machine-a', serverId: storage.getState().settingsScope!.serverId,
-        });
+        }, 'authority');
         const result = await observation.read({ client: new DaemonVoiceInferenceClient(), packIds: [STT_PACK] });
         expect(result).toBeNull();
         expect(requests).toHaveLength(0);
@@ -622,60 +997,123 @@ describe('useDaemonVoiceModelCatalogState', () => {
         expect(state(tree).installState).toBe('not_installed');
     });
 
-    it('polls until an installing pack reports installed', async () => {
-        vi.useFakeTimers();
-        let lists = 0;
-        let current = status();
-        respond = request => {
-            if (request.method.endsWith('.list')) current = status(STT_PACK, ++lists === 1 ? {} : lists === 2
-                ? { installState: 'installing', progress: { phase: 'downloading', progress: 0.5, bytesDownloaded: 50, totalBytes: 100, message: null } }
-                : { installState: 'installed' });
-            const catalog = answerVoiceModelCatalogRpcRequest(request, [current]);
-            if (catalog) return catalog;
-            if (request.method.endsWith('.install')) return DaemonVoiceInferenceModelsInstallResponseSchema.parse({ ok: true, model: status(STT_PACK, { installState: 'installing' }) });
-            throw new Error(`Unexpected model RPC: ${request.method}`);
+    it('observes only installing packs while visible and preserves unrelated inventory rows', async () => {
+        const documentBoundary = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+        vi.stubGlobal('document', documentBoundary);
+        const unrelated = Array.from({ length: 32 }, (_, index) => status(`external/model-${index}`));
+        const installing = status(STT_PACK, { installState: 'installing' });
+        const progress = status(STT_PACK, {
+            installState: 'installing',
+            progress: { phase: 'downloading', progress: 0.5, bytesDownloaded: 50, totalBytes: 100, message: null },
+        });
+        const terminal = status(STT_PACK, { installState: 'installed' });
+        const waits: Array<{ signal: AbortSignal; result: ReturnType<typeof createDeferred<ReturnType<typeof modelStatus>>> }> = [];
+        respond = (request, context) => {
+            if (request.method.endsWith('.status') && request.params && typeof request.params === 'object'
+                && 'waitForInstallChange' in request.params) {
+                const expected = [installing, progress, progress][waits.length];
+                expect(request.params.waitForInstallChange).toEqual([{
+                    packId: STT_PACK, installState: expected?.installState, progress: expected?.progress,
+                }]);
+                const result = createDeferred<ReturnType<typeof modelStatus>>();
+                waits.push({ signal: context.signal, result });
+                return result.promise;
+            }
+            return answerVoiceModelCatalogRpcRequest(request, [installing, ...unrelated]);
         };
-        const tree = await mount();
-        const { action } = await start(tree);
-        await act(async () => action);
-        await settle();
-        expect(state(tree).installState).toBe('installing');
-        expect(state(tree).statuses[0].progress.progress).toBe(0.5);
-        await act(async () => { await vi.advanceTimersByTimeAsync(100); });
-        await settle();
-        expect(state(tree).installState).toBe('installed');
+        const setVisibility = async (visibilityState: string) => {
+            await act(async () => {
+                documentBoundary.visibilityState = visibilityState;
+                documentBoundary.dispatchEvent(new Event('visibilitychange'));
+            });
+            await settle();
+        };
+        try {
+            const active = await renderScreen(<TestHarness refreshKey="machine-a" />);
+            await settle();
+            expect(state(active.tree).installState).toBe('installing');
+            expect(waits).toHaveLength(1);
+            await act(async () => waits[0]!.result.resolve(modelStatus([progress])));
+            await settle();
+            expect(waits).toHaveLength(2);
+            expect(state(active.tree).statuses.find((row: DaemonVoiceInferenceModelStatus) => row.packId === STT_PACK)?.progress?.progress).toBe(0.5);
+            await setVisibility('hidden');
+            expect(waits[1]?.signal.aborted).toBe(true);
+            expect(waits).toHaveLength(2);
+            await setVisibility('visible');
+            expect(waits).toHaveLength(3);
+            await act(async () => waits[2]!.result.resolve(modelStatus([terminal])));
+            await settle();
+            expect(state(active.tree).installState).toBe('installed');
+            expect(state(active.tree).statuses).toEqual(expect.arrayContaining(unrelated));
+            expect(waits).toHaveLength(3);
+            await active.unmount();
+        } finally {
+            vi.unstubAllGlobals();
+        }
     });
 
-    it('never overlaps catalog polls and schedules the next poll after the current one settles', async () => {
-        vi.useFakeTimers();
+    it('withdraws a progress wait while its retained layout is hidden and observes again when shown', async () => {
+        const installing = status(STT_PACK, { installState: 'installing' });
+        const waits: AbortSignal[] = [];
+        let installed = false;
+        const waiting = createDeferred<unknown>();
+        respond = (request, context) => {
+            if (request.method.endsWith('.status') && request.params && typeof request.params === 'object'
+                && 'waitForInstallChange' in request.params) {
+                waits.push(context.signal);
+                return installed ? modelStatus([status(STT_PACK, { installState: 'installed' })]) : waiting.promise;
+            }
+            return answerVoiceModelCatalogRpcRequest(request, [installing]);
+        };
+        const catalog = <TestHarness refreshKey="machine-a" />;
+        const layout = (presented: boolean) => (
+            <PluginSurfaceFocusEligibilityProvider active={presented}>
+                {catalog}
+            </PluginSurfaceFocusEligibilityProvider>
+        );
+        const screen = await renderScreen(layout(true));
+        try {
+            await settle();
+            expect(state(screen.tree).installState).toBe('installing');
+            expect(waits).toHaveLength(1);
+            await act(async () => screen.tree.update(layout(false)));
+            await settle();
+            expect(waits[0]?.aborted).toBe(true);
+            expect(waits).toHaveLength(1);
+            installed = true;
+            await act(async () => screen.tree.update(layout(true)));
+            await settle();
+            expect(waits).toHaveLength(2);
+            expect(state(screen.tree).installState).toBe('installed');
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('surfaces an unchanged wait reply and issues no redundant follow-up read', async () => {
         const pending = createDeferred<unknown>();
-        let lists = 0;
-        respond = request => request.method.endsWith('.status') ? modelStatus([])
-            : ++lists === 2 ? pending.promise : modelList([status(STT_PACK, { installState: lists < 3 ? 'installing' : 'installed' })]);
+        let reads = 0;
+        const installing = status(STT_PACK, { installState: 'installing' });
+        respond = request => {
+            if (request.method.endsWith('.list')) return modelList([installing]);
+            reads += 1;
+            return reads === 2 ? pending.promise : modelStatus([installing]);
+        };
         const tree = await mount();
         expect(state(tree).installState).toBe('installing');
-        await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+        expect(reads).toBe(2);
+        await act(async () => pending.resolve(modelStatus([installing])));
         await settle();
-        expect(listingRequests()).toHaveLength(2);
-        await act(async () => { await vi.advanceTimersByTimeAsync(500); });
-        await settle();
-        expect(listingRequests()).toHaveLength(2);
-        await act(async () => pending.resolve(modelList([status(STT_PACK, { installState: 'installing' })])));
-        await settle();
-        await act(async () => { await vi.advanceTimersByTimeAsync(99); });
-        await settle();
-        expect(listingRequests()).toHaveLength(2);
-        await act(async () => { await vi.advanceTimersByTimeAsync(1); });
-        await settle();
-        expect(listingRequests()).toHaveLength(3);
-        expect(state(tree).installState).toBe('installed');
+        expect(state(tree)).toMatchObject({ installState: 'installing', errorCode: 'internal_error' });
+        expect(reads).toBe(2);
     });
 
     it('surfaces the daemon error code when the status request fails', async () => {
         respond = request => request.method.endsWith('.list')
-            ? DaemonVoiceInferenceModelsListResponseSchema.parse({ ok: false, error: 'daemon model request failed', errorCode: 'machine_unreachable' }) : modelStatus([]);
+            ? DaemonVoiceInferenceModelsListResponseSchema.parse({ ok: false, error: 'daemon model request failed', errorCode: 'machine_unreachable', failureCause: { phase: 'voice.runtime', errorClass: 'Error', errorCode: null, httpStatus: null, nativeErrorCode: 'loader_failed' } }) : modelStatus([]);
         const tree = await mount();
-        expect(state(tree).errorCode).toBe('machine_unreachable');
+        expect(state(tree)).toMatchObject({ errorCode: 'machine_unreachable', message: 'daemon model request failed', failureCause: { nativeErrorCode: 'loader_failed' } });
     });
 
     it('collapses an unrecognized daemon failure code to internal_error', async () => {
@@ -777,7 +1215,7 @@ describe('useDaemonVoiceModelCatalogState', () => {
         void action.then(() => { settled = true; });
         await settle();
         expect(settled).toBe(true);
-        expect(state(tree)).toMatchObject({ actionPackId: null, actionError: { packId: STT_PACK, operation: 'install', errorCode: 'internal_error' } });
+        expect(state(tree)).toMatchObject({ actionPackId: null, actionError: { packId: STT_PACK, operation: 'install', errorCode: 'internal_error', message: 'daemon model request failed' } });
         expect(listingRequests()).toHaveLength(2);
         await act(async () => pending.resolve(modelList([status()])));
         await settle();

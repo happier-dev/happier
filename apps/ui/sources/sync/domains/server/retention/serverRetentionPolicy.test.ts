@@ -56,6 +56,18 @@ describe('serverRetentionPolicy', () => {
 });
 
 describe('formatServerRetentionDisclosure', () => {
+    it('describes cloud-copy removal without presenting it as session deletion', () => {
+        const policy = normalizeServerRetentionPolicyV2({
+            version: 2,
+            enabled: true,
+            complete: true,
+            domains: [{ id: 'sessions', policy: { mode: 'remove_cloud_copy', inactivityDays: 30 } }],
+        });
+
+        expect(formatServerRetentionDisclosure(policy)).toContain('cloud copies of inactive sessions after 30 days');
+        expect(formatSessionRetentionSummary(policy)).toContain('cloud copies of inactive sessions after 30 days');
+    });
+
     it('describes a sidechain policy as compact user-facing subagent cleanup copy', () => {
         const policy = normalizeServerRetentionPolicyV2({
             version: 2,

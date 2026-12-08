@@ -1,17 +1,28 @@
+import { PluginManifestV2LoadSchema } from '@happier-dev/protocol/plugins/manifest';
+import { readIndexedBundledDeclarationManifest } from '../../../../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
-import { MachineProvisionerContributionV1Schema, MachineProvisionerOptionsResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
-import { ManagedCredentialSelectionV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { readManagedMachineActionOutputV1 } from '@/sync/api/machines/managedMachineResponse';
+import { describe, expect, it, onTestFinished } from 'vitest';
+import { z } from 'zod/mini';
+import { MachineProvisionerContributionV1Schema, MachineProvisionerOptionsResultV1Schema, MachineProvisionerCheckResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import { ManagedPrerequisiteV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
+import { ManagedCredentialSelectionV1Schema, type ManagedMachineEnrollmentIdentityV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { TeamResourceConnectedServiceSelectionV2Schema } from '@happier-dev/protocol/connect/connectedServiceBindings';
+import { QualifiedConnectedAccountPurposeTeamResourceSelectionV1Schema } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { PluginJsonValueV2Schema, type PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { normalizePluginActionInputHintsV2, PluginActionContributionV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
 import { writeInputPath } from '@happier-dev/protocol/inputs/inputFieldRuntime';
 import { FlyLaunchQueryV1Schema, FlyLaunchV1Schema } from '../../../../../../../packages/plugins/machine-fly/src/machine/schemas';
 import { CRABBOX_PLUGIN } from '../../../../../../../packages/plugins/machine-crabbox/src/manifest';
 import { CUA_PLUGIN } from '../../../../../../../packages/plugins/machine-cua/src/manifest';
+import { LUME_PLUGIN } from '../../../../../../../packages/plugins/machine-lume/src/manifest';
 import { DEVCONTAINER_PLUGIN } from '../../../../../../../packages/plugins/devcontainer/src/manifest';
 import { resolveHappierActionFieldPresentation } from '@happier-dev/plugin-ui/presentation';
 import { resolveEffectiveActionInputFields } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
-import { createManagedConfiguratorDraft, refreshManagedConfiguratorOptions, selectManagedConfiguratorChoice, selectManagedConfiguratorDimension, managedConfiguratorDimensionSelection, managedConfiguratorDimensionChoices, managedConfiguratorFacts, managedConfiguratorAcquireInput, managedConfiguratorOptionsSelectors, setManagedConfiguratorOptionsSelectors, managedConfiguratorCredentialSelections } from './managedConfiguratorModel';
+import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { PLUGIN as HETZNER_PLUGIN, MACHINE_PROVISIONER as HETZNER_MACHINE_PROVISIONER } from '../../../../../../../packages/plugins/machine-hetzner/src/index';
+import { createManagedConfiguratorDraft, type ManagedConfiguratorDraft, refreshManagedConfiguratorOptions, refreshManagedConfiguratorProvisioner, selectManagedConfiguratorDimension, managedConfiguratorDimensionSelection, managedConfiguratorDimensionChoices, managedConfiguratorFacts, managedConfiguratorAcquireInput, managedConfiguratorOptionsSelectors, setManagedConfiguratorOptionsSelectors, managedConfiguratorCredentialSelections, managedConfiguratorCapabilities, managedConfiguratorEnrollmentDefault, managedConfiguratorChoiceOwnsField, resolveManagedConfiguratorAcquireDraft } from './managedConfiguratorModel';
+import { managedConfiguratorReadiness } from './managedConfiguratorModel';
 
 const descriptor = MachineProvisionerContributionV1Schema.parse({
     id: 'vm', title: 'Virtual machine', icon: 'server', resourceKind: 'VM', schemaVersion: 1,
@@ -20,71 +31,431 @@ const descriptor = MachineProvisionerContributionV1Schema.parse({
     billing: { location: 'cloud', stoppedBilling: 'billed' }, retention: { supportedIntents: ['start', 'stop', 'delete'] },
     actions: { check: 'check', options: 'options', acquire: 'acquire', bootstrap: 'bootstrap', inspect: 'inspect', power: 'power', destroy: 'destroy' },
 });
-const provisioner = { contribution: { pluginId: 'custom.compute', localId: 'vm' }, occurrenceId: 'occurrence', descriptor };
+const provisioner = { contribution: { pluginId: 'custom.compute', localId: 'vm' }, occurrenceId: 'occurrence', acquireExecutionTarget: 'daemon' as const, descriptor };
 const controller = { machineId: 'host', installationId: 'installation' };
-const options = { choices: [
-    { id: 'small', title: 'Small', launch: { cpu: 2 }, prices: [{ amount: '0.005', currency: 'EUR', unit: 'hour', source: 'native', observedAt: 10 }] },
-    { id: 'large', title: 'Large', launch: { cpu: 4 } },
-] };
+
+const emptyDimensions = () => ({ size: [], image: [], location: [], network: [], duration: [] });
+const options = {
+    base: { launch: {} },
+    dimensions: { ...emptyDimensions(), size: [
+        { id: 'small', title: 'Small', assignments: [{ path: 'cpu', value: 2 }], nativeFacts: { size: { id: 'small', title: 'Small', cpuCores: 2 } },
+            prices: [{ amount: '0.005', currency: 'EUR', unit: 'hour', source: 'native', observedAt: 10 }] },
+        { id: 'large', title: 'Large', assignments: [{ path: 'cpu', value: 4 }], nativeFacts: { size: { id: 'large', title: 'Large', cpuCores: 4 } } },
+    ] },
+};
+const enrollmentIdentity = { kind: 'existingUser', role: 'adopted' } as const;
+const fresh = (name = 'Guest') => createManagedConfiguratorDraft({ provisioner, controller, name, enrollmentIdentity });
+const small = () => selectManagedConfiguratorDimension(refreshManagedConfiguratorOptions(fresh(), options), 'size', 'small');
 
 describe('managed configurator draft owner', () => {
-    it('projects immutable nested native choices into an independent mutable wire snapshot', () => {
-        const launch = { sizes: [2, 4] };
-        Object.freeze(launch.sizes);
-        Object.freeze(launch);
-        const native = { ...provisioner, descriptor: { ...descriptor, launchSchema: {
-            type: 'object', properties: { sizes: { type: 'array', items: { type: 'integer' } } },
-            required: ['sizes'], additionalProperties: false,
-        } satisfies PluginJsonSchemaV2 } };
-        const draft = selectManagedConfiguratorChoice(refreshManagedConfiguratorOptions(
-            createManagedConfiguratorDraft({ provisioner: native, controller, name: 'Guest' }),
-            { choices: [{ id: 'native', title: 'Native', launch }] },
-        ), 'native');
-
-        const choices = managedConfiguratorFacts(draft)?.launch.choices;
-        expect(choices).toEqual(launch);
-        if (!choices || typeof choices !== 'object' || Array.isArray(choices) || !Array.isArray(choices.sizes)) {
-            throw new Error('Expected native sizes in the wire snapshot');
-        }
-        choices.sizes.push(8);
-        expect(choices.sizes).toEqual([2, 4, 8]);
-        expect(draft.selected?.launch).toEqual({ sizes: [2, 4] });
+    it('keeps readiness specific to the selected configuration and its native prerequisites', () => {
+        const check = MachineProvisionerCheckResultV1Schema.parse({ available: true,
+            prerequisites: [{ requirement: { kind: 'systemTool', id: 'docker' }, status: 'available' }] });
+        const cli = ManagedPrerequisiteV1Schema.parse({ requirement: { kind: 'systemTool', id: 'devcontainer' }, status: 'unavailable',
+            setupSources: [{ kind: 'direct', setup: { items: [{ kind: 'softwareRecipe', selection: {
+                ref: { pluginId: 'fixture.recipes', recipeId: 'install-cli', revision: '1' }, inputs: {},
+            } }] } }],
+            repairAction: { action: { pluginId: 'fixture.compute', localId: 'install' }, input: {} } });
+        const advanced = refreshManagedConfiguratorOptions({ ...small(), check }, { ...options,
+            base: { launch: {}, available: false, prerequisites: [cli] } });
+        const image = refreshManagedConfiguratorOptions({ ...small(), check }, { ...options,
+            base: { launch: {}, prerequisites: [] } });
+        expect(managedConfiguratorReadiness(advanced)).toMatchObject({ kind: 'needsInstall', prerequisites: [cli], repair: { action: cli.repairAction, kind: 'install' } });
+        expect(managedConfiguratorReadiness(image)).toMatchObject({ kind: 'ready', prerequisites: [] });
+        expect(managedConfiguratorReadiness(advanced).prerequisites[0]?.setupSources).toEqual(cli.setupSources);
     });
-
+    it('does not claim readiness before Check or while a selected prerequisite is unverified', () => {
+        expect(managedConfiguratorReadiness(small()).kind).toBe('unverified');
+        const unchecked = refreshManagedConfiguratorOptions({ ...small(), check: { available: true, prerequisites: [] } }, {
+            ...options, base: { launch: {}, prerequisites: [{ requirement: { kind: 'systemTool', id: 'docker' }, status: 'unknown' }] },
+        });
+        expect(managedConfiguratorReadiness(unchecked)).toMatchObject({ kind: 'unverified', prerequisites: [{ status: 'unknown' }] });
+    });
+    it('does not claim readiness with unavailable selected options even when the native Check is available', () => {
+        const blocked = refreshManagedConfiguratorOptions({ ...small(), check: { available: true, prerequisites: [] } }, {
+            ...options, base: { launch: {}, available: false, prerequisites: [] },
+        });
+        expect(managedConfiguratorFacts(blocked)?.optionStatus).toBe('unavailable');
+        expect(managedConfiguratorReadiness(blocked).kind).toBe('unavailable');
+    });
+    it('keeps unedited own-preset creation on the sealed preset path after native checks', () => {
+        const native = { ...small(), check: { available: true, prerequisites: [] },
+            preset: { id: 'preset', revision: 1 } };
+        expect(managedConfiguratorFacts(native)?.optionStatus).toBe('current');
+        const presetContentOverride = { content: { t: 'plain' as const, v: { v: 1 as const, name: 'Preset',
+            launch: { provider: provisioner.contribution, schemaVersion: 1, name: 'Guest', choices: {} } } } };
+        const unchanged = resolveManagedConfiguratorAcquireDraft(native, managedConfiguratorFacts(native)!.launch, managedConfiguratorFacts(native)!.launch);
+        expect(managedConfiguratorAcquireInput(unchanged, 'home', presetContentOverride)).toMatchObject({
+            selection: { kind: 'preset', homeId: 'home', id: 'preset', revision: 1 }, presetContentOverride });
+        expect(managedConfiguratorAcquireInput({ ...native, optionStatus: 'unavailable' }, 'home', presetContentOverride)).toBeNull();
+    });
+    it('lets a selected root assignment own nested form fields', () => {
+        expect(managedConfiguratorChoiceOwnsField('image', 'image')).toBe(true);
+        expect(managedConfiguratorChoiceOwnsField('image', 'image.kind')).toBe(true);
+        expect(managedConfiguratorChoiceOwnsField('image', 'image.privateCarrier.user')).toBe(true);
+        expect(managedConfiguratorChoiceOwnsField('image', 'storage')).toBe(false);
+    });
+    it('reviews selected configuration prerequisites and drops them when image options replace an unavailable CLI configuration', () => {
+        const docker = { requirement: { kind: 'systemTool', id: 'docker' }, status: 'available' } as const;
+        const cli = { requirement: { kind: 'systemTool', id: 'devcontainer' }, status: 'unavailable',
+            repairAction: { action: { pluginId: 'fixture.compute', localId: 'install' }, input: {} } } as const;
+        const advanced = { ...options,
+            base: { launch: {}, available: false, prerequisites: [cli] } };
+        const draft = refreshManagedConfiguratorOptions({ ...small(), check: { available: true, prerequisites: [docker] } }, advanced);
+        expect(managedConfiguratorFacts(draft)?.prerequisites).toEqual([cli]);
+        expect(managedConfiguratorAcquireInput(draft, 'home')).toBeNull();
+        const image = refreshManagedConfiguratorOptions(draft, options);
+        expect(managedConfiguratorFacts(image)?.prerequisites).toEqual([docker]);
+        expect(managedConfiguratorAcquireInput(image, 'home')).not.toBeNull();
+        const cleared = refreshManagedConfiguratorOptions(draft, { ...options, base: { launch: {}, prerequisites: [] } });
+        expect(managedConfiguratorFacts(cleared)?.prerequisites).toEqual([]);
+    });
+    // Owner decision 2026-11-06: cloud memory advice warns without blocking a choice or acquire.
+    it.each([
+        [1024 ** 3, 'cloud', true],
+        [2 * 1024 ** 3, 'cloud', true],
+        [4 * 1024 ** 3 - 1, 'cloud', true],
+        [4 * 1024 ** 3, 'cloud', false],
+        [undefined, 'cloud', false],
+        [1024 ** 3, 'local', false],
+    ] as const)('advises on %s bytes for %s without refusing acquisition', (memoryBytes, location, warned) => {
+        const catalog = MachineProvisionerOptionsResultV1Schema.parse({ ...options,
+            base: { ...options.base, billing: { ...descriptor.billing, location } },
+            dimensions: { ...options.dimensions, size: [{ ...options.dimensions.size[0]!,
+                nativeFacts: { size: { id: 'small', title: 'Small', memoryBytes } } }] } });
+        const draft = selectManagedConfiguratorDimension(refreshManagedConfiguratorOptions(fresh(), catalog), 'size', 'small');
+        const row = managedConfiguratorDimensionChoices(draft, 'size')[0]!;
+        expect(row).toMatchObject({ available: true, selectable: true });
+        expect(row.recommendedMemoryBytes).toBe(warned ? 4 * 1024 ** 3 : undefined);
+        expect(managedConfiguratorAcquireInput(draft, 'home')?.selection).toMatchObject({ launch: { choices: { cpu: 2 } } });
+    });
+    it.each([undefined, controller])('adopts the current catalog for a pending draft with controller %j (J58)', selectedController => {
+        const retained = { ...provisioner, acquireExecutionTarget: 'account' as const, occurrenceId: 'retained-daemon', credentialPurposes: [] };
+        const current = { ...retained, occurrenceId: 'current-account' };
+        const draft = createManagedConfiguratorDraft({ provisioner: retained, controller: selectedController, name: 'Unsaved Vercel',
+            optionsSelectors: { cpu: 2 }, enrollmentIdentity });
+        const next = refreshManagedConfiguratorProvisioner(draft, current, selectedController);
+        // The read owner admits only the current catalog entry. Keeping the old
+        // entry here leaves a pending Account read permanently undispatched.
+        expect(next.provisioner).toBe(current);
+        expect(next).toMatchObject({ name: draft.name, optionsSelectors: draft.optionsSelectors, optionStatus: 'loading' });
+        expect(refreshManagedConfiguratorProvisioner(next, current, selectedController)).toBe(next);
+    });
+    it('does not adopt a catalog belonging to another controller', () => {
+        const draft = fresh();
+        expect(refreshManagedConfiguratorProvisioner(draft, { ...provisioner, occurrenceId: 'other-controller' },
+            { ...controller, installationId: 'replacement' })).toBe(draft);
+    });
+    it('retains the selected provisioner descriptor in the exact reviewed acquire facts', () => {
+        const input = managedConfiguratorAcquireInput(small(), 'home');
+        expect((input && 'reviewedFacts' in input ? input.reviewedFacts : undefined)?.provisioner).toEqual(descriptor);
+    });
+    it('validates the retained launch once at the canonical fact boundary and keeps the exact receipt', () => {
+        let validations = 0;
+        const choicesSchema = z.strictObject({ cpu: z.number().check(z.int(), z.positive()) }).check(z.refine(() => {
+            validations += 1;
+            return true;
+        }));
+        const draft = { ...small(), choicesSchema };
+        const facts = managedConfiguratorFacts(draft);
+        expect(facts).toMatchObject({ launch: { name: 'Guest', choices: { cpu: 2 } },
+            prices: options.dimensions.size[0]!.prices });
+        expect(validations).toBe(1);
+        expect(managedConfiguratorFacts({ ...draft, selected: { ...draft.selected!, launch: { cpu: 0 } } })).toBeNull();
+    });
+    it.each([
+        ['server', 'linux', { kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user', role: 'server', adminAccessAtCreation: 'preauthorized' }, undefined],
+        ['server', 'darwin', { kind: 'existingUser', role: 'personal' }, 'dedicated_identity_requires_linux'],
+        ['server', 'windows', { kind: 'existingUser', role: 'personal' }, 'dedicated_identity_requires_linux'],
+        ['personal', 'linux', { kind: 'existingUser', role: 'personal' }, undefined],
+        ['sandbox', 'linux', { kind: 'guestProcess', role: 'sandbox' }, undefined],
+        ['sandbox', undefined, { kind: 'guestProcess', role: 'sandbox' }, undefined],
+        ['server', undefined, { kind: 'existingUser', role: 'personal' }, undefined],
+        [undefined, 'linux', { kind: 'existingUser', role: 'personal' }, undefined],
+    ] as const)('defaults declared role %s / guest %s through strict acquire admission', (role, guestPlatform, identity, unavailableReason) => {
+        const declared = { ...provisioner, descriptor: MachineProvisionerContributionV1Schema.parse({ ...descriptor,
+            ...(role ? { enrollmentRole: role } : {}) }) };
+        const draft = refreshManagedConfiguratorOptions(createManagedConfiguratorDraft({ provisioner: declared, controller, name: 'Guest' }),
+            MachineProvisionerOptionsResultV1Schema.parse({ base: { launch: { cpu: 2 }, ...(guestPlatform ? { guestPlatform } : {}) }, dimensions: emptyDimensions() }));
+        expect(draft.enrollmentIdentity).toEqual(identity);
+        expect(managedConfiguratorEnrollmentDefault(draft).unavailableReason).toBe(unavailableReason);
+        // Only a declared server whose guest isn't known yet waits on the selection for its dedicated identity.
+        expect(managedConfiguratorEnrollmentDefault(draft).awaitingGuestPlatform).toBe(role === 'server' && guestPlatform === undefined ? true : undefined);
+        expect(managedConfiguratorAcquireInput(draft, 'home')).toMatchObject({ enrollmentIdentity: identity });
+    });
+    it('offers the guest-image prompt only once an image choice exists, and stops when one is selected', () => {
+        const declared = { ...provisioner, descriptor: MachineProvisionerContributionV1Schema.parse({ ...descriptor, enrollmentRole: 'server' }) };
+        const initial = createManagedConfiguratorDraft({ provisioner: declared, controller, name: 'Guest' });
+        // No choices read yet (no account, still loading, or a provider with no image list): nothing to choose from.
+        expect(managedConfiguratorEnrollmentDefault(initial).awaitingGuestPlatform).toBe(true);
+        expect(managedConfiguratorEnrollmentDefault(initial).guestImageOffered).toBeUndefined();
+        const options = MachineProvisionerOptionsResultV1Schema.parse({ base: { launch: { cpu: 2 } }, dimensions: { ...emptyDimensions(), image: [
+            { id: 'custom', title: 'Custom image', assignments: [] },
+            { id: 'linux', title: 'Linux', assignments: [], guestPlatform: 'linux' },
+        ] } });
+        // The first declared image stands selected but names no guest platform, so the person still has an image to choose.
+        const offered = refreshManagedConfiguratorOptions(initial, options);
+        expect(managedConfiguratorEnrollmentDefault(offered).awaitingGuestPlatform).toBe(true);
+        expect(managedConfiguratorEnrollmentDefault(offered).guestImageOffered).toBe(true);
+        const chosen = selectManagedConfiguratorDimension(offered, 'image', 'linux');
+        expect(managedConfiguratorEnrollmentDefault(chosen).awaitingGuestPlatform).toBeUndefined();
+        expect(managedConfiguratorEnrollmentDefault(chosen).guestImageOffered).toBeUndefined();
+    });
+    it('preserves explicit creation intent through options refresh rather than replacing it with a default', () => {
+        const explicitIdentities = [
+            { kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user', role: 'deployTarget', adminAccessAtCreation: 'ask',
+                administrator: { username: 'operator' } },
+            { kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user', role: 'server', adminAccessAtCreation: 'none' },
+            { kind: 'existingUser', role: 'personal' }, { kind: 'guestProcess', role: 'sandbox' },
+        ] satisfies ManagedMachineEnrollmentIdentityV1[];
+        for (const identity of explicitIdentities) {
+            const draft = createManagedConfiguratorDraft({ provisioner, controller, name: 'Reviewed', enrollmentIdentity: identity });
+            expect(refreshManagedConfiguratorOptions(draft, options).enrollmentIdentity)
+                .toBe(identity);
+        }
+    });
+    it('changes the default with the selected guest while preserving the administrator choice on equal Linux refreshes', () => {
+        const declared = { ...provisioner, descriptor: MachineProvisionerContributionV1Schema.parse({ ...descriptor, enrollmentRole: 'server' }) };
+        const options = MachineProvisionerOptionsResultV1Schema.parse({ base: { launch: { cpu: 2 } }, dimensions: { ...emptyDimensions(), image: [
+            { id: 'linux', title: 'Linux', assignments: [], guestPlatform: 'linux' },
+            { id: 'mac', title: 'Mac', assignments: [], guestPlatform: 'darwin' },
+        ] } });
+        const initial = createManagedConfiguratorDraft({ provisioner: declared, controller, name: 'Guest' });
+        expect(initial.enrollmentIdentity).toEqual({ kind: 'existingUser', role: 'personal' });
+        const linux = selectManagedConfiguratorDimension(refreshManagedConfiguratorOptions(initial, options), 'image', 'linux');
+        expect(linux.enrollmentIdentity?.kind).toBe('dedicatedDaemonUser');
+        const reviewed = { ...linux, enrollmentIdentity: { kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user',
+            role: 'server', adminAccessAtCreation: 'none' } as const };
+        expect(refreshManagedConfiguratorOptions(reviewed, options).enrollmentIdentity).toBe(reviewed.enrollmentIdentity);
+        const mac = selectManagedConfiguratorDimension(reviewed, 'image', 'mac');
+        expect(mac.enrollmentIdentity).toEqual({ kind: 'existingUser', role: 'personal' });
+        expect(managedConfiguratorAcquireInput(mac, 'home')).toMatchObject({ enrollmentIdentity: { kind: 'existingUser', role: 'personal' } });
+        expect(selectManagedConfiguratorDimension(mac, 'image', 'linux').enrollmentIdentity)
+            .toMatchObject({ kind: 'dedicatedDaemonUser', adminAccessAtCreation: 'preauthorized' });
+    });
+    it('keeps Lume macOS personal enrollment on the existing account through acquire admission', () => {
+        const descriptor = MachineProvisionerContributionV1Schema.parse(LUME_PLUGIN.manifest.contributes.machineProvisioners?.[0]);
+        const draft = refreshManagedConfiguratorOptions(createManagedConfiguratorDraft({
+            provisioner: { contribution: { pluginId: LUME_PLUGIN.manifest.id, localId: descriptor.id }, occurrenceId: 'lume', acquireExecutionTarget: 'daemon' as const, descriptor },
+            controller, name: 'Personal Mac',
+        }), { base: { launch: { image: { kind: 'catalog', id: 'ghcr.io/trycua/macos:26-slim' }, storage: 'home',
+            cpu: 2, memoryBytes: 4 * 1024 ** 3, diskBytes: 150 * 1024 ** 3 } }, dimensions: emptyDimensions() });
+        expect(draft.enrollmentIdentity).toEqual({ kind: 'existingUser', role: 'personal' });
+        expect(managedConfiguratorAcquireInput(draft, 'home')).toMatchObject({ enrollmentIdentity: { kind: 'existingUser', role: 'personal' } });
+    });
+    it('uses the declared Crabbox local-container role instead of its cloud server descriptor through acquire admission', () => {
+        const descriptor = MachineProvisionerContributionV1Schema.parse(CRABBOX_PLUGIN.manifest.contributes.machineProvisioners?.[0]);
+        const create = () => createManagedConfiguratorDraft({ provisioner: {
+            contribution: { pluginId: CRABBOX_PLUGIN.manifest.id, localId: descriptor.id }, occurrenceId: 'crabbox', acquireExecutionTarget: 'daemon' as const, descriptor,
+        }, controller, name: 'Crabbox' });
+        const localOptions = { base: { launch: { backendId: 'local-container', transport: 'direct', namespace: 'local', target: 'linux',
+            nativeImageId: 'ubuntu:24.04', ttlSeconds: 3600, idleTimeoutSeconds: 900 } as const,
+            guestPlatform: 'linux' as const, enrollmentRole: 'sandbox' as const }, dimensions: emptyDimensions() };
+        const local = refreshManagedConfiguratorOptions(create(), localOptions);
+        expect(local.selected?.launch).toEqual(localOptions.base.launch);
+        expect(local.enrollmentIdentity).toEqual({ kind: 'guestProcess', role: 'sandbox' });
+        expect(managedConfiguratorAcquireInput(local, 'home')).toMatchObject({ enrollmentIdentity: { kind: 'guestProcess', role: 'sandbox' } });
+        const cloudOptions = { base: { launch: { backendId: 'aws', transport: 'coordinator', namespace: 'org', target: 'linux',
+            nativeImageId: 'ami-linux', nativeSizeId: 't3.medium', ttlSeconds: 3600, idleTimeoutSeconds: 900 } as const,
+            guestPlatform: 'linux' as const, enrollmentRole: 'server' as const }, dimensions: emptyDimensions() };
+        const cloud = refreshManagedConfiguratorOptions(setManagedConfiguratorOptionsSelectors(local, cloudOptions.base.launch), cloudOptions, cloudOptions.base.launch);
+        expect(cloud.enrollmentIdentity).toMatchObject({ kind: 'dedicatedDaemonUser', adminAccessAtCreation: 'preauthorized' });
+        expect(managedConfiguratorAcquireInput(cloud, 'home')).toMatchObject({ enrollmentIdentity: {
+            kind: 'dedicatedDaemonUser', role: 'server', adminAccessAtCreation: 'preauthorized',
+        } });
+    });
+    it('carries only the explicitly reviewed identity and refuses an incomplete identity review', () => {
+        const reviewed = small();
+        expect(managedConfiguratorAcquireInput(reviewed, 'home')).toMatchObject({ enrollmentIdentity });
+        expect(managedConfiguratorAcquireInput({ ...reviewed, enrollmentIdentity: undefined }, 'home')).toBeNull();
+    });
+    it('reads candidate entries only once per sizing row instead of rescanning sibling launches', () => {
+        const count = 256;
+        const entries = Array.from({ length: count }, (_, index) => ({ id: `native-${index}`, title: `Native ${index}`,
+            assignments: [{ path: 'cpu', value: index + 1 }] }));
+        let elementReads = 0;
+        // Instrument real array access, not the projector: rendering N rows must
+        // consume N catalog entries, not perform N full-catalog id searches.
+        const observed = new Proxy(entries, { get(target, key, receiver) {
+            if (typeof key === 'string' && /^\d+$/.test(key)) elementReads++;
+            return Reflect.get(target, key, receiver);
+        } });
+        const draft = { ...fresh(), options: { base: { launch: {} }, dimensions: { ...emptyDimensions(), size: observed } }, dimensionSelection: {} };
+        const rows = managedConfiguratorDimensionChoices(draft, 'size');
+        expect(rows).toHaveLength(count);
+        expect(rows[0]?.choice.nativeFacts?.size?.id).toBe('native-0');
+        expect(rows.at(-1)?.choice.nativeFacts?.size?.id).toBe(`native-${count - 1}`);
+        expect(elementReads).toBe(count);
+    });
+    it('retains a legacy complete-choice identity when native sizes coincide and the reviewed row disappears', () => {
+        const read = (choices: unknown[]) => {
+            const result = readManagedMachineActionOutputV1('machines.provisioners.options', { choices });
+            if (!result.success) throw new Error('Legacy catalog not admitted');
+            return result.data;
+        };
+        const choices = [{ id: 'linux-west', title: 'Linux west', launch: { cpu: 2 },
+            nativeFacts: { size: { id: 'native-size', title: 'Native size', cpuCores: 2 }, image: { id: 'linux', title: 'Linux' } } },
+        { id: 'windows-east', title: 'Windows east', launch: { cpu: 4 },
+            nativeFacts: { size: { id: 'native-size', title: 'Native size', cpuCores: 4 }, image: { id: 'windows', title: 'Windows' } } }];
+        const selected = selectManagedConfiguratorDimension(refreshManagedConfiguratorOptions(fresh(), read(choices)), 'size', 'windows-east');
+        expect(managedConfiguratorDimensionSelection(selected)).toEqual({ size: 'windows-east' });
+        expect(selected.selected?.nativeFacts?.size?.id).toBe('native-size');
+        expect(managedConfiguratorAcquireInput(selected, 'home')?.selection).toMatchObject({ launch: { choices: { cpu: 4 } } });
+        const changed = refreshManagedConfiguratorOptions(selected, read([choices[0]!]));
+        expect(managedConfiguratorAcquireInput(changed, 'home')).toBeNull();
+        expect(changed.selected?.launch).toEqual({ cpu: 4 });
+        expect(managedConfiguratorDimensionChoices(changed, 'size').map(row => [row.choice.id, row.choice.title, row.available]))
+            .toEqual([['linux-west', 'Linux west', true], ['windows-east', 'Windows east', false]]);
+    });
+    it('selects the sole size a free-form host echoes from the form it was asked with, and only that one', () => {
+        // Cua-style: the form's CPU field is the size; the read answers with one size assigning what the form sent.
+        const echo = { base: { launch: {} }, dimensions: { ...emptyDimensions(), size: [{ id: '2cpu', title: '2 CPU',
+            assignments: [{ path: 'cpu', value: 2 }], nativeFacts: { size: { id: '2cpu', title: '2 CPU', cpuCores: 2 } } }] } };
+        expect(managedConfiguratorDimensionSelection(refreshManagedConfiguratorOptions(fresh(), echo, { cpu: 2 }))).toEqual({ size: '2cpu' });
+        expect(managedConfiguratorAcquireInput(refreshManagedConfiguratorOptions(fresh(), echo, { cpu: 2 }), 'home')?.selection)
+            .toMatchObject({ launch: { choices: { cpu: 2 } } });
+        // A form that asked for something else, or no form at all, doesn't make that size the person's choice.
+        expect(managedConfiguratorDimensionSelection(refreshManagedConfiguratorOptions(fresh(), echo, { cpu: 4 }))).toEqual({});
+        expect(managedConfiguratorDimensionSelection(refreshManagedConfiguratorOptions(fresh(), echo))).toEqual({});
+    });
+    it('admits a fully qualified form base with matching singleton facts without redundant picks', () => {
+        const draft = refreshManagedConfiguratorOptions(fresh(), { base: { launch: { cpu: 2 } }, dimensions: {
+            ...emptyDimensions(), size: [{ id: 'native', title: 'Native sizing', assignments: [],
+                nativeFacts: { size: { id: 'native', title: 'Native sizing', cpuCores: 2 } } }],
+            image: [{ id: 'linux', title: 'Linux', assignments: [] }],
+        } });
+        expect(managedConfiguratorDimensionSelection(draft)).toEqual({ size: 'native', image: 'linux' });
+        expect(managedConfiguratorAcquireInput(draft, 'home')?.selection).toMatchObject({ launch: { choices: { cpu: 2 } } });
+        const failedEdit = refreshManagedConfiguratorOptions(setManagedConfiguratorOptionsSelectors(draft, { cpu: 4 }), {
+            dimensions: emptyDimensions(), code: 'provider_unavailable',
+        });
+        expect(failedEdit.selected?.launch).toEqual({ cpu: 2 });
+        expect(managedConfiguratorAcquireInput(failedEdit, 'home')).toBeNull();
+        const changed = refreshManagedConfiguratorOptions(failedEdit, {
+            base: { launch: { cpu: 4 } }, dimensions: { ...emptyDimensions(),
+                size: [{ id: 'updated', title: 'Updated native sizing', assignments: [], nativeFacts: { size: { id: 'updated', title: 'Updated native sizing', cpuCores: 4 } } }],
+                image: [{ id: 'linux', title: 'Linux', assignments: [] }],
+            },
+        });
+        expect(managedConfiguratorAcquireInput(changed, 'home')?.selection).toMatchObject({ launch: { choices: { cpu: 4 } } });
+        const drifted = refreshManagedConfiguratorOptions(changed, { base: { launch: { cpu: 8 } }, dimensions: {
+            ...emptyDimensions(), size: [{ id: 'updated', title: 'Updated native sizing', assignments: [] }],
+            image: [{ id: 'linux', title: 'Linux', assignments: [] }],
+        } });
+        expect(drifted.selected?.launch).toEqual({ cpu: 4 });
+        expect(managedConfiguratorAcquireInput(drifted, 'home')).toBeNull();
+        const incomplete = refreshManagedConfiguratorOptions(fresh(), options);
+        expect(managedConfiguratorAcquireInput(incomplete, 'home')).toBeNull();
+    });
+    it('projects independent dimensions once, including partial prices, constraints and the visible network default', () => {
+        const price = { amount: '0.005', currency: 'EUR', unit: 'hour', source: 'native', observedAt: 10 };
+        const catalog = {
+            base: { launch: {} },
+            dimensions: {
+                size: [{ id: 'small', title: 'Small', assignments: [{ path: 'cpu', value: 2 }], nativeFacts: { size: { id: 'small', title: 'Small', cpuCores: 2 } }, prices: [price] },
+                    { id: 'large', title: 'Large', assignments: [{ path: 'cpu', value: 4 }], nativeFacts: { size: { id: 'large', title: 'Large', cpuCores: 4 } } }],
+                image: [], location: [{ id: 'west', title: 'West', assignments: [], nativeFacts: { location: { id: 'west', title: 'West' } } },
+                    { id: 'east', title: 'East', assignments: [], nativeFacts: { location: { id: 'east', title: 'East' } } }],
+                network: [{ id: 'ipv4', title: 'IPv4', assignments: [], nativeFacts: { network: { id: 'ipv4', title: 'IPv4' } },
+                    prices: [{ ...price, amount: '0.001', when: [{ dimension: 'location' as const, optionIds: ['west'] }] }] }], duration: [],
+            },
+            constraints: [{ when: { dimension: 'size' as const, optionIds: ['large'] }, requires: { dimension: 'location' as const, optionIds: ['east'] } }],
+        };
+        const loaded = refreshManagedConfiguratorOptions(createManagedConfiguratorDraft({ provisioner, controller, name: 'Guest', enrollmentIdentity }), catalog);
+        expect(managedConfiguratorDimensionSelection(loaded)).toEqual({ network: 'ipv4' });
+        expect(managedConfiguratorDimensionChoices(loaded, 'size')).toHaveLength(2);
+        expect(managedConfiguratorDimensionChoices(loaded, 'size')[0]?.choice.prices).toEqual([price]);
+        const picked = selectManagedConfiguratorDimension(selectManagedConfiguratorDimension(loaded, 'size', 'small'), 'location', 'west');
+        expect(managedConfiguratorAcquireInput(picked, 'home')?.selection).toMatchObject({ launch: { choices: { cpu: 2 } } });
+        expect(managedConfiguratorFacts(picked)?.prices?.map(value => value.amount)).toEqual(['0.005', '0.001']);
+        expect(managedConfiguratorDimensionChoices(picked, 'size')[1]).toMatchObject({ available: false, selectable: true });
+        const incompatible = selectManagedConfiguratorDimension(picked, 'size', 'large');
+        expect(managedConfiguratorAcquireInput(incompatible, 'home')).toBeNull();
+        const east = selectManagedConfiguratorDimension(incompatible, 'location', 'east');
+        expect(managedConfiguratorAcquireInput(east, 'home')?.selection).toMatchObject({ launch: { choices: { cpu: 4 } } });
+        expect(managedConfiguratorFacts(east)?.prices).toBeUndefined();
+    });
+    it('consumes a pending form edit when dimension picks complete its native review', () => {
+        const dimensions = { ...emptyDimensions(), size: [{ id: 'small', title: 'Small', assignments: [] }],
+            image: [{ id: 'linux', title: 'Linux', assignments: [] }, { id: 'debian', title: 'Debian', assignments: [] }] };
+        const pending = refreshManagedConfiguratorOptions(setManagedConfiguratorOptionsSelectors(small(), { cpu: 4 }), {
+            base: { launch: { cpu: 4 } }, dimensions,
+        });
+        expect(managedConfiguratorAcquireInput(pending, 'home')).toBeNull();
+        const reviewed = selectManagedConfiguratorDimension(pending, 'image', 'linux');
+        expect(managedConfiguratorAcquireInput(reviewed, 'home')?.selection).toMatchObject({ launch: { choices: { cpu: 4 } } });
+        const drifted = refreshManagedConfiguratorOptions(reviewed, { base: { launch: { cpu: 8 } }, dimensions });
+        expect(drifted.selected?.launch).toEqual({ cpu: 4 });
+        expect(managedConfiguratorAcquireInput(drifted, 'home')).toBeNull();
+    });
     it('admits a Devcontainer review query entered through its declared shared Action fields', () => {
         const descriptor = MachineProvisionerContributionV1Schema.parse(DEVCONTAINER_PLUGIN.manifest.contributes.machineProvisioners?.[0]);
         const action = PluginActionContributionV2Schema.parse(DEVCONTAINER_PLUGIN.manifest.contributes.actions?.find(action => action.id === descriptor.actions.options));
         const values = { workspaceFolder: '/projects/source', configPath: '/projects/source/.devcontainer/devcontainer.json' };
         let selectors: Readonly<Record<string, unknown>> = {};
         for (const field of resolveEffectiveActionInputFields({ inputHints: normalizePluginActionInputHintsV2(action.inputHints) }, {})) {
+            if (!field.visible || !(field.path in values)) continue;
             selectors = writeInputPath(selectors, field.path, values[field.path as keyof typeof values]);
         }
         const draft = setManagedConfiguratorOptionsSelectors(createManagedConfiguratorDraft({
-            provisioner: { contribution: { pluginId: DEVCONTAINER_PLUGIN.manifest.id, localId: descriptor.id }, occurrenceId: 'devcontainer', descriptor },
+            provisioner: { contribution: { pluginId: DEVCONTAINER_PLUGIN.manifest.id, localId: descriptor.id }, occurrenceId: 'devcontainer', acquireExecutionTarget: 'daemon' as const, descriptor },
             controller, name: 'Project child',
         }), selectors);
         expect(managedConfiguratorOptionsSelectors(draft, action.inputSchema!)).toEqual(values);
     });
-    it('starts a Cua sandbox recipe from the provider\u2019s declared size defaults, so its options read is complete without typing', () => {
+    it.each([
+        { kind: 'image', image: 'example:latest' },
+        { kind: 'inline', config: '{"image":"example:latest"}' },
+    ])('edits a Devcontainer $kind preset through the same Action fields used by agents', configuration => {
+        const descriptor = MachineProvisionerContributionV1Schema.parse(DEVCONTAINER_PLUGIN.manifest.contributes.machineProvisioners?.[0]);
+        const action = PluginActionContributionV2Schema.parse(DEVCONTAINER_PLUGIN.manifest.contributes.actions?.find(action => action.id === descriptor.actions.options));
+        const input = { workspaceFolder: '/projects/source', configuration };
+        const fields = resolveEffectiveActionInputFields({ inputHints: normalizePluginActionInputHintsV2(action.inputHints) }, input);
+        expect(fields.filter(field => field.visible).map(field => field.path)).toContain(`configuration.${configuration.kind === 'image' ? 'image' : 'config'}`);
+        const draft = setManagedConfiguratorOptionsSelectors(createManagedConfiguratorDraft({
+            provisioner: { contribution: { pluginId: DEVCONTAINER_PLUGIN.manifest.id, localId: descriptor.id }, occurrenceId: 'devcontainer', acquireExecutionTarget: 'daemon' as const, descriptor },
+            controller, name: 'Project child',
+        }), input);
+        expect(managedConfiguratorOptionsSelectors(draft, action.inputSchema!)).toEqual(input);
+    });
+    it('sends captured Lume tile assignments with defaults when the options response has no base launch', () => {
+        const descriptor = MachineProvisionerContributionV1Schema.parse(LUME_PLUGIN.manifest.contributes.machineProvisioners?.[0]);
+        const action = PluginActionContributionV2Schema.parse(LUME_PLUGIN.manifest.contributes.actions?.find(action => action.id === 'options'));
+        const hints = normalizePluginActionInputHintsV2(action.inputHints);
+        const captured = MachineProvisionerOptionsResultV1Schema.parse(JSON.parse(readFileSync(new URL(
+            './managedConfiguratorLumeOptions.fixture.json', import.meta.url), 'utf8')));
+        let draft = refreshManagedConfiguratorOptions(createManagedConfiguratorDraft({
+            provisioner: { contribution: { pluginId: LUME_PLUGIN.manifest.id, localId: descriptor.id }, occurrenceId: 'lume', acquireExecutionTarget: 'daemon' as const, descriptor },
+            controller, name: 'Lume',
+        }), captured);
+        draft = selectManagedConfiguratorDimension(draft, 'image', 'ghcr.io/trycua/macos:26', action.inputSchema!);
+        draft = selectManagedConfiguratorDimension(draft, 'location', 'home', action.inputSchema!);
+        expect(managedConfiguratorOptionsSelectors(draft, action.inputSchema!, hints)).toEqual({
+            cpu: 4, memoryBytes: 8 * 1024 ** 3, image: { kind: 'catalog', id: 'ghcr.io/trycua/macos:26' }, storage: 'home',
+        });
+    });
+    it('keeps Cua sandbox size fields empty until the person chooses the required values', () => {
         const descriptor = MachineProvisionerContributionV1Schema.parse(CUA_PLUGIN.manifest.contributes.machineProvisioners?.find(entry => entry.id === 'local-sandbox'));
         const action = PluginActionContributionV2Schema.parse(CUA_PLUGIN.manifest.contributes.actions?.find(entry => entry.id === descriptor.actions.options));
         const hints = normalizePluginActionInputHintsV2(action.inputHints);
-        const draft = createManagedConfiguratorDraft({ provisioner: { contribution: { pluginId: CUA_PLUGIN.manifest.id, localId: descriptor.id }, occurrenceId: 'cua', descriptor },
+        const draft = createManagedConfiguratorDraft({ provisioner: { contribution: { pluginId: CUA_PLUGIN.manifest.id, localId: descriptor.id }, occurrenceId: 'cua', acquireExecutionTarget: 'daemon' as const, descriptor },
             controller, name: 'Sandbox' });
         expect(managedConfiguratorOptionsSelectors(draft, action.inputSchema!)).toEqual({});
-        expect(managedConfiguratorOptionsSelectors(draft, action.inputSchema!, hints)).toEqual({ size: { cpu: 2, memoryBytes: 4 * 1024 ** 3 } });
-        // What the person typed wins over the default; an unfilled field is still seeded.
+        expect(managedConfiguratorOptionsSelectors(draft, action.inputSchema!, hints)).toEqual({});
+        // Cua declares no native defaults; an edit must not invent the missing memory choice.
         const edited = setManagedConfiguratorOptionsSelectors(draft, { size: { cpu: 8 } });
-        expect(managedConfiguratorOptionsSelectors(edited, action.inputSchema!, hints)).toEqual({ size: { cpu: 8, memoryBytes: 4 * 1024 ** 3 } });
+        expect(managedConfiguratorOptionsSelectors(edited, action.inputSchema!, hints)).toBeNull();
     });
     it('resolves the Cua sandbox options request from the generated bundled manifest projection, not null', () => {
-        const projected = JSON.parse(readFileSync(new URL('../../../../../../cli/assets/bundled-plugin-manifests/machine-cua.json', import.meta.url), 'utf8'));
+        const projected = PluginManifestV2LoadSchema.parse(readIndexedBundledDeclarationManifest(
+            new URL('../../../../../../cli/assets/bundled-plugin-manifests/machine-cua.json', import.meta.url),
+        ));
         const descriptor = MachineProvisionerContributionV1Schema.parse(projected.contributes.machineProvisioners.find((entry: { id: string }) => entry.id === 'local-sandbox'));
         const action = PluginActionContributionV2Schema.parse(projected.contributes.actions.find((entry: { id: string }) => entry.id === descriptor.actions.options));
         const hints = normalizePluginActionInputHintsV2(action.inputHints);
-        const draft = createManagedConfiguratorDraft({ provisioner: { contribution: { pluginId: projected.id, localId: descriptor.id }, occurrenceId: 'cua', descriptor },
+        const draft = createManagedConfiguratorDraft({ provisioner: { contribution: { pluginId: projected.id, localId: descriptor.id }, occurrenceId: 'cua', acquireExecutionTarget: 'daemon' as const, descriptor },
             controller, name: 'Sandbox' });
-        expect(managedConfiguratorOptionsSelectors(draft, action.inputSchema!, hints)).toEqual({ size: { cpu: 2, memoryBytes: 4 * 1024 ** 3 } });
+        expect(managedConfiguratorOptionsSelectors(draft, action.inputSchema!, hints)).toEqual({});
     });
     it('shows the Cua sandbox memory in GiB while the stored and submitted value stays bytes, and leaves unlabelled integers raw', () => {
         const descriptor = MachineProvisionerContributionV1Schema.parse(CUA_PLUGIN.manifest.contributes.machineProvisioners?.find(entry => entry.id === 'local-sandbox'));
@@ -93,123 +464,66 @@ describe('managed configurator draft owner', () => {
         const memory = fields.find(field => field.path === 'size.memoryBytes');
         const cpu = fields.find(field => field.path === 'size.cpu');
         if (!memory || !cpu) throw new Error('The Cua sandbox options declare memory and CPU');
-        const shown = resolveHappierActionFieldPresentation(memory, memory.defaultValue);
+        expect(resolveHappierActionFieldPresentation(memory, memory.defaultValue)).toMatchObject({ kind: 'text', value: '' });
+        const shown = resolveHappierActionFieldPresentation(memory, 4 * 1024 ** 3);
         expect(shown).toMatchObject({ kind: 'text', value: '4' });
         expect(shown.kind === 'text' && shown.parseText('8')).toBe(8 * 1024 ** 3);
         const rawCpu = resolveHappierActionFieldPresentation(cpu, 2);
         expect(rawCpu.kind === 'text' && [rawCpu.value, rawCpu.parseText('4')]).toEqual(['2', 4]);
     });
-    it('qualifies saved BYOC recipes using the current selected native variant, with descriptor fallback', () => {
-        const descriptor = MachineProvisionerContributionV1Schema.parse(CUA_PLUGIN.manifest.contributes.machineProvisioners?.find(entry => entry.id === 'byoc'));
-        const byoc = { contribution: { pluginId: CUA_PLUGIN.manifest.id, localId: descriptor.id }, occurrenceId: 'byoc', descriptor };
-        for (const cloud of ['modal', 'aws', 'gcp'] as const) {
-            const finite = cloud === 'modal';
-            const launch = PluginJsonValueV2Schema.parse({ cloud, region: 'west', nativeImageId: 'linux', nativeSizeId: 'native-size',
-                nativeLifetime: finite ? { kind: 'finite', durationSeconds: 7200 } : { kind: 'no-native-ttl' } });
-            const loaded = MachineProvisionerOptionsResultV1Schema.parse({ choices: [{ id: 'native-choice', title: 'Native choice', launch,
-                retention: finite ? { supportedIntents: ['delete'], finiteOnly: true }
-                    : { supportedIntents: ['start', 'stop', 'delete'], finiteOnly: false },
-                nativeFacts: { size: { id: 'native-size', title: 'Native size' }, image: { id: 'linux', title: 'Linux' },
-                    location: { id: 'west', title: 'West' },
-                    ...(finite ? { duration: { id: '7200', title: '2 hours', afterMs: 7_200_000 } } : {}) },
-            }] });
-            const saved = { ...createManagedConfiguratorDraft({ provisioner: byoc, controller, name: 'Saved BYOC',
-                preset: { id: 'saved-byoc', revision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true } }),
-                selected: { id: 'preset:saved-byoc', title: 'Saved BYOC', launch } };
-            const refreshed = refreshManagedConfiguratorOptions(saved, loaded);
-            const facts = managedConfiguratorFacts(refreshed);
-            expect(facts?.retentionCapabilities).toEqual(loaded.choices[0]!.retention);
-            expect(facts?.retention.kind).toBe(finite ? 'unused' : 'until-delete');
-            expect(facts?.wakeOnAcceptedMessage).toBe(!finite);
-            expect(managedConfiguratorAcquireInput(refreshed, 'home')?.reviewedFacts?.retentionCapabilities).toEqual(facts?.retentionCapabilities);
-            if (finite) {
-                expect(facts?.nativeFacts?.duration?.afterMs).toBe(7_200_000);
-                expect(managedConfiguratorAcquireInput(refreshed, 'home')?.selection).toMatchObject({ retention: { effect: 'delete' }, wakeOnAcceptedMessage: false });
-                let fresh = refreshManagedConfiguratorOptions(createManagedConfiguratorDraft({ provisioner: byoc, controller, name: 'New BYOC' }), loaded);
-                for (const [dimension, id] of [['size', 'native-size'], ['image', 'linux'], ['location', 'west']] as const)
-                    fresh = selectManagedConfiguratorDimension(fresh, dimension, id);
-                expect(managedConfiguratorAcquireInput(fresh, 'home')?.selection).toMatchObject({ launch: { choices: launch }, wakeOnAcceptedMessage: false });
-                // A real duration alternative still requires an explicit selection of its complete launch.
-                const ambiguous = refreshManagedConfiguratorOptions(createManagedConfiguratorDraft({ provisioner: byoc, controller, name: 'New BYOC' }), {
-                    choices: [...loaded.choices, { ...loaded.choices[0]!, id: 'longer', launch: { cloud, region: 'west', nativeImageId: 'linux', nativeSizeId: 'native-size', nativeLifetime: { kind: 'finite', durationSeconds: 10800 } },
-                        nativeFacts: { ...loaded.choices[0]!.nativeFacts, duration: { id: '10800', title: '3 hours', afterMs: 10_800_000 } } }],
-                });
-                let staged = ambiguous;
-                for (const [dimension, id] of [['size', 'native-size'], ['image', 'linux'], ['location', 'west']] as const)
-                    staged = selectManagedConfiguratorDimension(staged, dimension, id);
-                expect(managedConfiguratorAcquireInput(staged, 'home')).toBeNull();
-            }
-            const withoutQualification = refreshManagedConfiguratorOptions(saved, { choices: [{ id: 'native-choice', title: 'Native choice', launch }] });
-            expect(managedConfiguratorFacts(withoutQualification)?.retentionCapabilities).toEqual(descriptor.retention);
-        }
-    });
-    it('selects a dimension of a valid scalar launch without inventing object selectors', () => {
-        const scalar = { ...provisioner, descriptor: { ...descriptor,
-            launchSchema: { type: 'string', enum: ['small', 'large'] } satisfies PluginJsonSchemaV2 } };
-        const loaded = refreshManagedConfiguratorOptions(createManagedConfiguratorDraft({ provisioner: scalar, controller, name: 'Guest' }), {
-            choices: [{ id: 'scalar-small', title: 'Small', launch: 'small', nativeFacts: { size: { id: 'small', title: 'Small' } } }],
-        });
-        expect(managedConfiguratorDimensionChoices(loaded, 'size')[0]).toMatchObject({ available: true, selectable: true });
-        const selected = selectManagedConfiguratorDimension(loaded, 'size', 'small');
-        expect(managedConfiguratorAcquireInput(selected, 'home')?.selection).toMatchObject({ launch: { choices: 'small' } });
-        const queried = { ...loaded, optionsSelectors: { search: 'small' } };
-        expect(selectManagedConfiguratorDimension(queried, 'size', 'small').selected?.launch).toBe('small');
-    });
-    it('compares size quotes against the selected region and selectors, preserving unavailable combinations', () => {
-        const facts = { size: { id: 'small', title: 'Small' }, image: { id: 'linux', title: 'Linux' } };
-        const price = (amount: string) => [{ amount, currency: 'EUR', unit: 'hour', source: 'native', observedAt: 10 }];
-        const choices = [
-            { id: 'west-small', title: 'West small', launch: { cpu: 2, ipv4: true, region: 'west' }, prices: price('1'), nativeFacts: { ...facts, location: { id: 'west', title: 'West' } } },
-            { id: 'east-small', title: 'East small', launch: { cpu: 2, ipv4: true, region: 'east' }, prices: price('2'), nativeFacts: { ...facts, location: { id: 'east', title: 'East' } } },
-            { id: 'east-ipv6', title: 'East IPv6', launch: { cpu: 2, ipv4: false, region: 'east' }, prices: price('3'), nativeFacts: { ...facts, location: { id: 'east', title: 'East' } } },
-            { id: 'west-large', title: 'West large', launch: { cpu: 4, ipv4: true, region: 'west' }, prices: price('4'), nativeFacts: { ...facts, size: { id: 'large', title: 'Large' }, location: { id: 'west', title: 'West' } } },
-        ];
-        const native = { ...provisioner, descriptor: { ...descriptor, launchSchema: { type: 'object', properties: {
-            cpu: { type: 'integer' }, ipv4: { type: 'boolean' }, region: { type: 'string' } }, required: ['cpu', 'ipv4', 'region'], additionalProperties: false } satisfies PluginJsonSchemaV2 } };
-        const loaded = refreshManagedConfiguratorOptions(createManagedConfiguratorDraft({ provisioner: native, controller, name: 'Guest' }), { choices });
-        const selected = { ...selectManagedConfiguratorChoice(loaded, 'west-small'), optionsSelectors: { ipv4: true } };
-        const east = selectManagedConfiguratorDimension(selected, 'location', 'east');
-        expect(east.selected?.id).toBe('east-small');
-        expect(managedConfiguratorDimensionChoices(east, 'size').find(row => row.choice.nativeFacts?.size?.id === 'small'))
-            .toMatchObject({ available: true, choice: { id: 'east-small', prices: price('2') } });
-        expect(managedConfiguratorFacts(east)?.prices).toEqual(price('2'));
-        expect(managedConfiguratorDimensionChoices(east, 'size').find(row => row.choice.nativeFacts?.size?.id === 'large'))
-            .toMatchObject({ available: false, choice: { prices: undefined } });
-        const ambiguous = { ...east, optionsSelectors: undefined };
-        expect(managedConfiguratorDimensionChoices(ambiguous, 'size').find(row => row.choice.nativeFacts?.size?.id === 'small')?.choice.prices).toBeUndefined();
-        expect(managedConfiguratorDimensionChoices(loaded, 'size').find(row => row.choice.nativeFacts?.size?.id === 'small')?.choice.prices).toBeUndefined();
-        expect(selectManagedConfiguratorDimension({ ...east, optionsSelectors: { ipv4: false } }, 'size', 'small').selected?.id).toBe('east-ipv6');
-    });
-    it('retains preset setup in the draft and receipt while keeping one-off acquisition free of setup authority', () => {
-        const environment = { setupScript: 'echo ready', secretRefs: { v: 1 as const, bindings: { API_TOKEN: { ref: 'setup-token' } } } };
-        const initial = createManagedConfiguratorDraft({ provisioner, controller, name: 'Guest', environment,
-            preset: { id: 'with-environment', revision: 2 } });
-        const selected = selectManagedConfiguratorChoice(refreshManagedConfiguratorOptions(initial, options), 'small');
-        const refreshed = refreshManagedConfiguratorOptions(selected, options);
-        expect(refreshed.environment).toEqual(environment);
-        expect(managedConfiguratorFacts(refreshed)?.environment).toEqual(environment);
-        const acquired = managedConfiguratorAcquireInput(refreshed, 'home');
-        expect(acquired?.selection).not.toHaveProperty('environment');
-        expect(acquired?.reviewedFacts?.environment).toBeUndefined();
-    });
-    it('drops coordinator selection from a reviewed direct Crabbox launch and restores its requirement for coordinator transport', () => {
-        const descriptor = MachineProvisionerContributionV1Schema.parse(CRABBOX_PLUGIN.manifest.contributes.machineProvisioners?.[0]);
-        const contribution = { pluginId: CRABBOX_PLUGIN.manifest.id, localId: descriptor.id };
-        const credential = { purpose: { consumer: contribution, purpose: 'crabbox-coordinator' }, account: {
-            service: { pluginId: contribution.pluginId, localId: 'coordinator' }, accountId: 'reviewed-coordinator' } };
-        const crabbox = { contribution, occurrenceId: 'crabbox-occurrence', descriptor,
-            credentialPurposes: [{ purpose: credential.purpose, options: [{ value: credential.account, label: 'Coordinator' }] }] };
-        const launch = { backendId: 'local-container', transport: 'direct', namespace: 'local', target: 'linux', nativeImageId: 'ubuntu:24.04', ttlSeconds: 5400, idleTimeoutSeconds: 1800 };
-        const direct = selectManagedConfiguratorChoice(refreshManagedConfiguratorOptions(createManagedConfiguratorDraft({ provisioner: crabbox,
-            controller, name: 'Local container', credentials: [credential] }), { choices: [{ id: 'local', title: 'Local container', launch }] }), 'local');
-        expect(managedConfiguratorCredentialSelections(direct, crabbox)).toEqual([]);
-        expect(managedConfiguratorAcquireInput(direct, 'home')?.selection).toMatchObject({ launch: { choices: launch } });
-        expect(managedConfiguratorFacts(direct)?.launch.credentials ?? []).toEqual([]);
-        const coordinator = { ...direct, selected: { id: 'remote', title: 'Coordinator', launch: { transport: 'coordinator' } } };
-        expect(managedConfiguratorCredentialSelections(coordinator, crabbox)).toEqual([credential]);
-        expect(managedConfiguratorCredentialSelections({ credentials: [credential] }, crabbox)).toEqual([credential]);
-        expect(managedConfiguratorCredentialSelections({ ...direct, optionsSelectors: { transport: 'direct' } }, crabbox)).toEqual([credential]);
-        expect(managedConfiguratorCredentialSelections({ ...direct, optionsSelectors: { transport: 'direct', backendId: 'aws' } }, crabbox)).toEqual([credential]);
+    it('offers every network variant the Hetzner facts declare, prices each size under the pinned choice, and prices the IPv6-only pick without the IPv4 charge', async () => {
+        const pair = (gross: string) => ({ net: gross, gross });
+        const reply = { server_types: [
+            { id: 1, name: 'cx23', cores: 2, memory: 4, disk: 40, architecture: 'x86',
+                locations: ['fsn1', 'nbg1'].map((name, index) => ({ id: index + 1, name, available: true, deprecation: null })),
+                prices: ['fsn1', 'nbg1'].map(location => ({ location, price_hourly: pair('0.0050'), price_monthly: pair(location === 'fsn1' ? '3.49' : '4.49') })) },
+            { id: 2, name: 'cpx11', cores: 2, memory: 2, disk: 40, architecture: 'x86',
+                locations: ['fsn1', 'nbg1'].map((name, index) => ({ id: index + 1, name, available: true, deprecation: null })),
+                prices: ['fsn1', 'nbg1'].map(location => ({ location, price_hourly: pair('0.0070'), price_monthly: pair(location === 'fsn1' ? '4.99' : '5.99') })) },
+        ], images: [{ id: 10, name: 'ubuntu-24.04', description: 'Ubuntu 24.04 LTS', architecture: 'x86', type: 'system', status: 'available', deprecated: null }],
+        locations: [{ id: 1, name: 'fsn1', description: 'Falkenstein', country: 'DE' }, { id: 2, name: 'nbg1', description: 'Nuremberg', country: 'DE' }],
+        pricing: { currency: 'EUR', primary_ips: [{ type: 'ipv4', prices: ['fsn1', 'nbg1'].map(location => ({ location, price_hourly: pair('0.0010810000000000'), price_monthly: pair('0.60') })) }] },
+        meta: { pagination: { next_page: null } } };
+        const provider = await createPluginTestkit({ manifest: HETZNER_PLUGIN.manifest, module: HETZNER_PLUGIN });
+        onTestFinished(() => provider.dispose());
+        const unavailable = (): never => { throw new Error('Unexpected host boundary in Hetzner options'); };
+        const produced = await provider.invokeAction('options', {}, { services: {
+            connectedAccounts: { getBinding: unavailable, requestSelection: unavailable, listAccounts: unavailable,
+                materializeListedAccount: unavailable, watch: unavailable,
+                materialize: async () => ({ kind: 'httpHeaders', headers: { Authorization: 'Bearer captured-private' } }) },
+            http: createPluginHttpFixture({ request: async (request: { url: string }) => ({ status: 200, finalUrl: request.url, headers: {}, body: new TextEncoder().encode(JSON.stringify(reply)) }) }),
+        } });
+        const hetzner = { contribution: { pluginId: 'happier.machine.hetzner', localId: 'hetzner' }, occurrenceId: 'hetzner',
+            acquireExecutionTarget: 'daemon' as const,
+            descriptor: MachineProvisionerContributionV1Schema.parse({ id: 'hetzner', ...HETZNER_MACHINE_PROVISIONER }) };
+        const loaded = refreshManagedConfiguratorOptions(createManagedConfiguratorDraft({ provisioner: hetzner, controller, name: 'Build box' }),
+            MachineProvisionerOptionsResultV1Schema.parse(produced));
+        const priced = (draft: ManagedConfiguratorDraft) => managedConfiguratorDimensionChoices(draft, 'size').map(row => row.choice.prices?.find(price => price.unit === 'month')?.amount);
+        // J2: the leaf's initial place is visible, and sizes are priced before any choice is pressed.
+        expect(managedConfiguratorDimensionSelection(loaded)).toMatchObject({ image: '10', location: 'fsn1' });
+        expect(priced(loaded)).toEqual(['3.49', '4.99']);
+
+        // The provider's returned networking is a selectable dimension, in the provider's own order.
+        expect(managedConfiguratorDimensionChoices(loaded, 'network').map(row => row.choice.nativeFacts?.network?.id)).toEqual(['10', '01', '11']);
+        const picked = selectManagedConfiguratorDimension(selectManagedConfiguratorDimension(selectManagedConfiguratorDimension(loaded, 'size', '1'), 'image', '10'), 'location', 'fsn1');
+
+        // The provider's first declared variant is the default; every size is priced under it, and the default is visible.
+        expect(managedConfiguratorDimensionSelection(picked).network).toBe('10');
+        expect(picked.selected?.launch).toMatchObject({ publicNetworking: { ipv4: true, ipv6: false } });
+        expect(priced(picked)).toEqual(['3.49', '4.99']);
+        const ipv4Monthly = managedConfiguratorFacts(picked)?.prices?.filter(price => price.unit === 'month');
+        expect(ipv4Monthly?.map(price => price.amount)).toEqual(['3.49', '0.60']);
+
+        // Choosing IPv6-only is a real, reachable choice: the launch and the receipt prices change with it.
+        const ipv6 = selectManagedConfiguratorDimension(picked, 'network', '01');
+        expect(ipv6.selected?.launch).toMatchObject({ publicNetworking: { ipv4: false, ipv6: true } });
+        expect(managedConfiguratorFacts(ipv6)?.prices?.filter(price => price.unit === 'month').map(price => price.amount)).toEqual(['3.49']);
+        expect(managedConfiguratorFacts(ipv6)?.nativeFacts?.network?.id).toBe('01');
+        expect(priced(ipv6)).toEqual(['3.49', '4.99']);
+        // Changing another dimension keeps the person's network choice.
+        const nuremberg = selectManagedConfiguratorDimension(ipv6, 'location', 'nbg1');
+        expect(nuremberg.selected?.launch).toMatchObject({ locationId: 'nbg1', publicNetworking: { ipv4: false, ipv6: true } });
+        expect(priced(nuremberg)).toEqual(['4.49', '5.99']);
     });
     it('keeps actual Fly volume branch switches queryable without rewriting the retained launch', () => {
         const fly = { ...provisioner, contribution: { pluginId: 'happier.machine.fly', localId: 'fly' },
@@ -235,133 +549,193 @@ describe('managed configurator draft owner', () => {
             expect(FlyLaunchV1Schema.safeParse(query).success).toBe(false);
         }
     });
-    it('revalidates saved native sizing through only the declared same-path options schema', () => {
-        const optionsSchema = { type: 'object', properties: {
-            imageId: { type: 'string', minLength: 1 }, runtimeId: { type: 'string', enum: ['qemu'] },
-            size: { type: 'object', properties: { cpu: { type: 'integer', minimum: 1 }, memoryBytes: { type: 'integer', minimum: 1 },
-                diskBytes: { type: 'integer', minimum: 1 } }, required: ['cpu', 'memoryBytes', 'diskBytes'], additionalProperties: false },
-        }, additionalProperties: false } satisfies PluginJsonSchemaV2;
-        const launch = { on: 'local', runtimeId: 'qemu', imageId: 'linux', size: { cpu: 4, memoryBytes: 4294967296, diskBytes: 85899345920 } };
-        const saved = { ...createManagedConfiguratorDraft({ provisioner, controller, name: 'Saved', preset: { id: 'preset', revision: 3 } }),
-            selected: { id: 'preset:preset', title: 'Saved', launch } };
-        expect(managedConfiguratorOptionsSelectors(saved, optionsSchema)).toEqual({ runtimeId: 'qemu', imageId: 'linux', size: launch.size });
-        const refreshed = refreshManagedConfiguratorOptions(saved, { choices: [{ id: 'current-native', title: 'Saved native image', launch }] });
-        expect(managedConfiguratorOptionsSelectors(refreshed, optionsSchema)).toEqual({ runtimeId: 'qemu', imageId: 'linux', size: launch.size });
-        // A persisted recipe is projected, but current editable input is admitted strictly.
-        expect(managedConfiguratorOptionsSelectors({ ...saved, optionsSelectors: { ...launch, imageId: 'edited' } }, optionsSchema)).toBeNull();
-        expect(managedConfiguratorOptionsSelectors({ ...saved, optionsSelectors: { runtimeId: 'qemu', imageId: 'edited', size: { ...launch.size, cpu: 0 } } }, optionsSchema)).toBeNull();
+
+    it('projects frozen native values into an independent mutable wire snapshot', () => {
+        const launch = { sizes: [2, 4] };
+        Object.freeze(launch.sizes);
+        Object.freeze(launch);
+        const native = { ...provisioner, descriptor: { ...descriptor, launchSchema: {
+            type: 'object', properties: { sizes: { type: 'array', items: { type: 'integer' } } },
+            required: ['sizes'], additionalProperties: false,
+        } satisfies PluginJsonSchemaV2 } };
+        const draft = refreshManagedConfiguratorOptions(createManagedConfiguratorDraft({ provisioner: native, controller, name: 'Guest', enrollmentIdentity }),
+            { base: { launch }, dimensions: emptyDimensions() });
+        const choices = managedConfiguratorFacts(draft)?.launch.choices;
+        if (!choices || typeof choices !== 'object' || Array.isArray(choices) || !Array.isArray(choices.sizes)) throw new Error('Expected native sizes');
+        choices.sizes.push(8);
+        expect(choices.sizes).toEqual([2, 4, 8]);
+        expect(draft.selected?.launch).toEqual({ sizes: [2, 4] });
     });
-    it('invalidates a reviewed launch immediately after explicit selector edits and preserves sizing until native revalidation', () => {
-        const initial = selectManagedConfiguratorChoice(refreshManagedConfiguratorOptions(createManagedConfiguratorDraft({ provisioner, controller, name: 'Build box' }), options), 'small');
-        const schema = { type: 'object', properties: { imageId: { type: 'string', minLength: 1 },
-            size: { type: 'object', properties: { cpu: { type: 'integer', minimum: 1 } }, required: ['cpu'], additionalProperties: false } }, additionalProperties: false } satisfies PluginJsonSchemaV2;
-        const edited = setManagedConfiguratorOptionsSelectors(initial, { imageId: 'new-image', size: { cpu: 4 } });
-        expect(managedConfiguratorAcquireInput(edited, 'home')).toBeNull();
-        expect(managedConfiguratorOptionsSelectors(edited, schema)).toEqual({ imageId: 'new-image', size: { cpu: 4 } });
-        expect(edited.selected).toEqual(initial.selected);
-        const incompatible = refreshManagedConfiguratorOptions(edited, { choices: [{ id: 'small', title: 'Unavailable on the selected image', available: false, launch: { cpu: 2 } }] });
-        expect(managedConfiguratorOptionsSelectors(incompatible, schema)).toEqual({ imageId: 'new-image', size: { cpu: 4 } });
-        expect(managedConfiguratorAcquireInput(incompatible, 'home')).toBeNull();
+
+    it('uses a validated scalar base without inventing object selectors', () => {
+        const native = { ...provisioner, descriptor: { ...descriptor, launchSchema: { type: 'string', enum: ['small'] } satisfies PluginJsonSchemaV2 } };
+        const draft = refreshManagedConfiguratorOptions(createManagedConfiguratorDraft({ provisioner: native, controller, name: 'Guest', enrollmentIdentity }),
+            { base: { launch: 'small' }, dimensions: emptyDimensions() });
+        expect(managedConfiguratorAcquireInput(draft, 'home')?.selection).toMatchObject({ launch: { choices: 'small' } });
     });
-    it('preserves the saved selected Account credential through refreshed facts and executable recipe', () => {
-        const credential = ManagedCredentialSelectionV1Schema.parse({ purpose: { consumer: provisioner.contribution, purpose: 'provision' },
-            account: { service: { pluginId: 'custom.compute', localId: 'connection' }, accountId: 'selected-account' } });
-        const credentials = [credential, { ...credential, purpose: { ...credential.purpose, purpose: 'gateway' },
-            account: { ...credential.account, accountId: 'selected-gateway' } }];
-        const initial = createManagedConfiguratorDraft({ ...{ provisioner, controller, name: 'Saved', credentials,
-            preset: { id: 'preset', revision: 3 } } });
-        const saved = { ...initial, selected: { id: 'preset:preset', title: 'Saved', launch: { cpu: 2 } } };
-        const refreshed = refreshManagedConfiguratorOptions(saved, options);
-        expect(managedConfiguratorFacts(refreshed)?.launch.credentials).toEqual(credentials);
-        expect(managedConfiguratorAcquireInput(refreshed, 'home')?.selection).toMatchObject({ launch: { credentials } });
-        expect(managedConfiguratorFacts(selectManagedConfiguratorChoice(refreshed, 'large'))?.launch.credentials).toEqual(credentials);
-    });
-    it('selects a declared native duration as the exact returned complete launch and captures its labelled fact', () => {
-        const finite = { ...provisioner, descriptor: { ...descriptor, retention: { supportedIntents: ['delete' as const], finiteOnly: true } } };
-        const choices = [
-            { id: 'short', title: 'Short lease', launch: { cpu: 2 }, nativeFacts: { duration: { id: 'short', title: '1 hour', afterMs: 3_600_000 } } },
-            { id: 'long', title: 'Long lease', launch: { cpu: 4 }, nativeFacts: { duration: { id: 'long', title: '2 hours', afterMs: 7_200_000 } } },
-        ];
-        const loaded = refreshManagedConfiguratorOptions(createManagedConfiguratorDraft({ provisioner: finite, controller, name: 'Lease' }), { choices });
-        const selected = selectManagedConfiguratorDimension(loaded, 'duration', 'long');
-        expect(managedConfiguratorFacts(selected)?.nativeFacts).toMatchObject({ duration: choices[1]!.nativeFacts.duration });
-        expect(managedConfiguratorAcquireInput(selected, 'home')).toMatchObject({ selection: { launch: { choices: { cpu: 4 } },
-            retention: { kind: 'unused', afterMs: 3_600_000, effect: 'delete' }, wakeOnAcceptedMessage: false } });
-    });
-    it('recovers labelled facts for the exact saved recipe without replacing a removed recipe', () => {
-        const saved = { ...createManagedConfiguratorDraft({ provisioner, controller, name: 'Saved', preset: { id: 'preset', revision: 3 } }),
-            selected: { id: 'preset:preset', title: 'Saved', launch: { cpu: 2 } } };
-        const refreshed = refreshManagedConfiguratorOptions(saved, options);
-        expect(refreshed.selected).toEqual(options.choices[0]);
-        expect(managedConfiguratorFacts(refreshed)?.optionStatus).toBe('current');
-        expect(refreshManagedConfiguratorOptions(saved, { choices: [options.choices[1]!] }).selected).toEqual(saved.selected);
-    });
-    it('captures every labelled native charge without dropping attachments or converting units', () => {
-        const monthly = { amount: '3.75', currency: 'EUR', unit: 'month', source: 'native', observedAt: 20, label: 'Compute' };
-        const hourly = { ...options.choices[0]!.prices![0]!, label: 'Compute' };
-        const networkHourly = { amount: '0.0008', currency: 'EUR', unit: 'hour', source: 'native-network', observedAt: 30, label: 'Primary IPv4' };
-        const networkMonthly = { amount: '0.50', currency: 'EUR', unit: 'month', source: 'native-network', observedAt: 30, label: 'Primary IPv4' };
-        const storage = { amount: '0.04', currency: 'USD', unit: 'GiB-month', source: 'native-storage', observedAt: 40, label: 'Volume' };
-        const prices = [monthly, hourly, networkHourly, networkMonthly, storage];
-        const selected = selectManagedConfiguratorChoice(refreshManagedConfiguratorOptions(createManagedConfiguratorDraft({ provisioner, controller, name: 'Guest' }),
-            { choices: [{ ...options.choices[0]!, prices }] }), 'small');
-        expect(managedConfiguratorFacts(selected)).toMatchObject({ prices });
-        expect(managedConfiguratorAcquireInput(selected, 'home')?.reviewedFacts?.prices).toEqual(prices);
-    });
-    it('selects complete returned native choices by labelled dimension while preserving other reviewed dimensions and receipt facts', () => {
-        const nativeFacts = { size: { id: 'small', title: 'Small', cpuCores: 2, memoryBytes: 4294967296 },
-            image: { id: 'linux', title: 'Linux' }, location: { id: 'west', title: 'West' }, monthlyCapStatus: 'unknown' as const };
-        const choices = [
-            { id: 'small-linux-west', title: 'Small Linux West', launch: { cpu: 2 }, nativeFacts },
-            { id: 'large-linux-west', title: 'Large Linux West', launch: { cpu: 4 }, nativeFacts: { ...nativeFacts, size: { id: 'large', title: 'Large', cpuCores: 4 } } },
-            { id: 'small-other-east', title: 'Small Other East', launch: { cpu: 8 }, nativeFacts: { ...nativeFacts, image: { id: 'other', title: 'Other' }, location: { id: 'east', title: 'East' } } },
-        ];
-        const selected = selectManagedConfiguratorChoice(refreshManagedConfiguratorOptions(createManagedConfiguratorDraft({ provisioner, controller, name: 'Guest' }), { choices }), choices[0]!.id);
-        const unselected = refreshManagedConfiguratorOptions(createManagedConfiguratorDraft({ provisioner, controller, name: 'Guest' }), { choices });
-        const sizeOnly = selectManagedConfiguratorDimension(unselected, 'size', 'small');
-        expect(managedConfiguratorAcquireInput(sizeOnly, 'home')).toBeNull();
-        const imageChosen = selectManagedConfiguratorDimension(sizeOnly, 'image', 'linux');
-        const complete = selectManagedConfiguratorDimension(imageChosen, 'location', 'west');
-        expect(managedConfiguratorAcquireInput(complete, 'home')?.selection).toMatchObject({ launch: { choices: { cpu: 2 } } });
-        expect(managedConfiguratorFacts(selected)?.nativeFacts).toEqual(nativeFacts);
-        const large = selectManagedConfiguratorDimension(selected, 'size', 'large');
-        expect(managedConfiguratorAcquireInput(large, 'home')?.selection).toMatchObject({ launch: { choices: { cpu: 4 } } });
-        expect(managedConfiguratorFacts(large)?.nativeFacts?.image).toEqual(nativeFacts.image);
-        // Crossing dependent dimensions stages only explicit intent, never a synthetic launch or a changed region.
-        const otherImage = selectManagedConfiguratorDimension(large, 'image', 'other');
-        expect(managedConfiguratorDimensionChoices(large, 'image').find(row => row.choice.nativeFacts?.image?.id === 'other'))
-            .toMatchObject({ available: false, selectable: true });
-        expect(managedConfiguratorAcquireInput(otherImage, 'home')).toBeNull();
-        expect(managedConfiguratorDimensionSelection(otherImage)).toEqual({ size: 'large', image: 'other', location: 'west' });
-        const smallOther = selectManagedConfiguratorDimension(otherImage, 'size', 'small');
-        const eastOther = selectManagedConfiguratorDimension(smallOther, 'location', 'east');
-        expect(managedConfiguratorAcquireInput(eastOther, 'home')?.selection).toMatchObject({ launch: { choices: { cpu: 8 } } });
-    });
-    it('preserves an explicitly chosen removed option and its receipt without selecting a replacement', () => {
-        const initial = createManagedConfiguratorDraft({ provisioner, controller, name: 'Build box' });
-        const loaded = refreshManagedConfiguratorOptions(initial, options);
-        expect(loaded.selected).toBeNull();
-        const selected = selectManagedConfiguratorChoice(loaded, 'small');
-        const removed = refreshManagedConfiguratorOptions(selected, { choices: [options.choices[1]!] });
+
+    it('keeps a saved selection and its prices when a refresh removes it, until an explicit replacement is chosen', () => {
+        const selected = small();
+        const removed = refreshManagedConfiguratorOptions(selected, { ...options, dimensions: { ...options.dimensions, size: options.dimensions.size.slice(1) } });
         expect(removed.selected).toEqual(selected.selected);
         expect(managedConfiguratorFacts(removed)?.optionStatus).toBe('unavailable');
         expect(managedConfiguratorFacts(removed)?.prices?.[0]?.amount).toBe('0.005');
         expect(managedConfiguratorAcquireInput(removed, 'home')).toBeNull();
-        const reviewed = selectManagedConfiguratorChoice(removed, 'large');
-        expect(managedConfiguratorAcquireInput(reviewed, 'home')?.selection).toMatchObject({ kind: 'one-off', launch: { choices: { cpu: 4 } } });
+        expect(managedConfiguratorDimensionChoices(removed, 'size').find(row => row.choice.id === 'small')).toMatchObject({ available: false, selectable: false });
+        const reviewed = selectManagedConfiguratorDimension(removed, 'size', 'large');
+        expect(managedConfiguratorAcquireInput(reviewed, 'home')?.selection).toMatchObject({ launch: { choices: { cpu: 4 } } });
         expect(managedConfiguratorFacts(reviewed)?.prices).toBeUndefined();
-        const failedRefresh = { ...reviewed, optionStatus: 'unavailable' as const };
-        expect(managedConfiguratorFacts(failedRefresh)?.optionStatus).toBe('unavailable');
-        expect(managedConfiguratorAcquireInput(failedRefresh, 'home')).toBeNull();
     });
-    it('validates returned launch choices and submits only executable fields using the resolved category policy', () => {
-        const draft = selectManagedConfiguratorChoice(refreshManagedConfiguratorOptions(createManagedConfiguratorDraft({ provisioner, controller, name: 'Build box' }), options), 'small');
-        const facts = managedConfiguratorFacts(draft);
-        expect(facts).toMatchObject({ retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false, prices: [{ amount: '0.005' }] });
-        const input = managedConfiguratorAcquireInput(draft, 'home');
-        expect(input?.selection).toEqual({ kind: 'one-off', homeId: 'home', launch: { provider: provisioner.contribution, schemaVersion: 1, name: 'Build box', choices: { cpu: 2 } }, controller, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
-        expect(input?.selection).not.toHaveProperty('price');
-        const invalid = selectManagedConfiguratorChoice(refreshManagedConfiguratorOptions(draft, { choices: [{ id: 'forged', title: 'Forged', launch: { cpu: 2, credential: 'secret' } }] }), 'forged');
+
+    it('recovers the independent selector ids of an exact saved launch without replacing an unavailable launch', () => {
+        const saved = { ...createManagedConfiguratorDraft({ provisioner, controller, name: 'Saved', preset: { id: 'saved', revision: 3 } }),
+            selected: { id: 'preset:saved', title: 'Saved', launch: { cpu: 2 } } };
+        const refreshed = refreshManagedConfiguratorOptions(saved, options);
+        expect(managedConfiguratorDimensionSelection(refreshed)).toEqual({ size: 'small' });
+        expect(managedConfiguratorFacts(refreshed)?.optionStatus).toBe('current');
+        expect(managedConfiguratorFacts(refreshed)?.nativeFacts?.size?.cpuCores).toBe(2);
+        const unavailable = refreshManagedConfiguratorOptions(saved, { ...options, dimensions: { ...options.dimensions, size: options.dimensions.size.slice(1) } });
+        expect(unavailable.selected).toEqual(saved.selected);
+        expect(managedConfiguratorAcquireInput(unavailable, 'home')).toBeNull();
+    });
+
+    it('revalidates saved sizing through only the declared same-path options schema', () => {
+        const schema = { type: 'object', properties: { imageId: { type: 'string' }, size: { type: 'object', properties: {
+            cpu: { type: 'integer', minimum: 1 } }, required: ['cpu'], additionalProperties: false } }, additionalProperties: false } satisfies PluginJsonSchemaV2;
+        const launch = { on: 'local', imageId: 'linux', size: { cpu: 4 } };
+        const saved = { ...createManagedConfiguratorDraft({ provisioner, controller, name: 'Saved', preset: { id: 'saved', revision: 3 } }),
+            selected: { id: 'preset:saved', title: 'Saved', launch } };
+        expect(managedConfiguratorOptionsSelectors(saved, schema)).toEqual({ imageId: 'linux', size: { cpu: 4 } });
+        expect(managedConfiguratorOptionsSelectors({ ...saved, optionsSelectors: launch }, schema)).toBeNull();
+        const edited = setManagedConfiguratorOptionsSelectors(small(), { imageId: 'new', size: { cpu: 8 } });
+        expect(managedConfiguratorAcquireInput(edited, 'home')).toBeNull();
+        expect(edited.selected?.launch).toEqual({ cpu: 2 });
+        expect(managedConfiguratorOptionsSelectors(edited, schema)).toEqual({ imageId: 'new', size: { cpu: 8 } });
+    });
+
+    it('qualifies selected BYOC retention and native duration without a host provider branch', () => {
+        const descriptor = MachineProvisionerContributionV1Schema.parse(CUA_PLUGIN.manifest.contributes.machineProvisioners?.find(entry => entry.id === 'byoc'));
+        for (const cloud of ['modal', 'aws', 'gcp'] as const) {
+            const finite = cloud === 'modal';
+            const launch = PluginJsonValueV2Schema.parse({ cloud, region: 'west', nativeImageId: 'linux', nativeSizeId: 'native-size',
+                nativeLifetime: finite ? { kind: 'finite', durationSeconds: 7200 } : { kind: 'no-native-ttl' } });
+            const retention = finite ? { supportedIntents: ['delete' as const], finiteOnly: true } : { supportedIntents: ['start' as const, 'stop' as const, 'delete' as const], finiteOnly: false };
+            const draft = refreshManagedConfiguratorOptions(createManagedConfiguratorDraft({
+                provisioner: { contribution: { pluginId: CUA_PLUGIN.manifest.id, localId: descriptor.id }, occurrenceId: 'byoc', acquireExecutionTarget: 'daemon' as const, descriptor }, controller, name: 'BYOC', enrollmentIdentity,
+                preset: { id: 'saved', revision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true },
+            }), { base: { launch, retention, ...(finite ? { nativeFacts: { duration: { id: '7200', title: '2 hours', afterMs: 7_200_000 } } } : {}) }, dimensions: emptyDimensions() });
+            const facts = managedConfiguratorFacts(draft);
+            expect(facts?.retentionCapabilities).toEqual(retention);
+            expect(facts?.retention.kind).toBe(finite ? 'unused' : 'until-delete');
+            expect(facts?.wakeOnAcceptedMessage).toBe(!finite);
+            if (finite) expect(facts?.nativeFacts?.duration?.afterMs).toBe(7_200_000);
+        }
+    });
+
+    it('selects native duration alternatives through the same projection and captures the exact expiry fact', () => {
+        const native = { ...provisioner, descriptor: { ...descriptor, retention: { supportedIntents: ['delete' as const], finiteOnly: true } } };
+        const draft = refreshManagedConfiguratorOptions(createManagedConfiguratorDraft({ provisioner: native, controller, name: 'Lease', enrollmentIdentity }), {
+            base: { launch: {} }, dimensions: { ...emptyDimensions(), duration: [
+                { id: 'short', title: '1 hour', assignments: [{ path: 'cpu', value: 2 }], nativeFacts: { duration: { id: 'short', title: '1 hour', afterMs: 3_600_000 } } },
+                { id: 'long', title: '2 hours', assignments: [{ path: 'cpu', value: 4 }], nativeFacts: { duration: { id: 'long', title: '2 hours', afterMs: 7_200_000 } } },
+            ] },
+        });
+        expect(managedConfiguratorAcquireInput(draft, 'home')).toBeNull();
+        const selected = selectManagedConfiguratorDimension(draft, 'duration', 'long');
+        expect(managedConfiguratorFacts(selected)?.nativeFacts?.duration?.afterMs).toBe(7_200_000);
+        expect(managedConfiguratorAcquireInput(selected, 'home')).toMatchObject({ selection: { launch: { choices: { cpu: 4 } },
+            retention: { kind: 'unused', afterMs: 3_600_000, effect: 'delete' }, wakeOnAcceptedMessage: false } });
+    });
+    it('exposes selected native retention before duration selection so a finite launch can complete', () => {
+        const retention = { supportedIntents: ['delete' as const], finiteOnly: true };
+        const draft = refreshManagedConfiguratorOptions(fresh(), { base: { launch: { cpu: 2 }, retention }, dimensions: {
+            ...emptyDimensions(), duration: [{ id: 'short', title: '1 hour', assignments: [],
+                nativeFacts: { duration: { id: 'short', title: '1 hour', afterMs: 3_600_000 } } },
+                { id: 'long', title: '2 hours', assignments: [], nativeFacts: { duration: { id: 'long', title: '2 hours', afterMs: 7_200_000 } } }],
+        } });
+        expect(draft.selected).toBeNull();
+        expect(managedConfiguratorCapabilities(draft).retention).toEqual(retention);
+    });
+
+    it('captures every native charge without converting currencies or units, and keeps setup out of one-off authority', () => {
+        const prices = [{ amount: '3.75', currency: 'EUR', unit: 'month', source: 'native', observedAt: 20, label: 'Compute' },
+            { amount: '0.0008', currency: 'EUR', unit: 'hour', source: 'native-network', observedAt: 30, label: 'IPv4' },
+            { amount: '0.04', currency: 'USD', unit: 'GiB-month', source: 'native-storage', observedAt: 40, label: 'Volume' }];
+        const setup = { scripts: [{ body: 'echo ready' }] };
+        const draft = refreshManagedConfiguratorOptions(createManagedConfiguratorDraft({ provisioner, controller, name: 'Guest', setup, enrollmentIdentity }),
+            { base: { launch: { cpu: 2 }, prices }, dimensions: emptyDimensions() });
+        expect(managedConfiguratorFacts(draft)).toMatchObject({ prices, setup });
+        const acquired = managedConfiguratorAcquireInput(draft, 'home');
+        expect((acquired && 'reviewedFacts' in acquired ? acquired.reviewedFacts : undefined)?.prices).toEqual(prices);
+        expect(acquired?.selection).not.toHaveProperty('setup');
+        expect((acquired && 'reviewedFacts' in acquired ? acquired.reviewedFacts : undefined)?.setup).toBeUndefined();
+        expect(acquired?.selection).not.toHaveProperty('prices');
+    });
+
+    it('preserves qualified Account credentials through a saved launch refresh and a different size', () => {
+        const credential = ManagedCredentialSelectionV1Schema.parse({ purpose: { consumer: provisioner.contribution, purpose: 'provision' },
+            account: { service: { pluginId: 'custom.compute', localId: 'connection' }, accountId: 'selected-account' } });
+        const saved = { ...createManagedConfiguratorDraft({ provisioner, controller, name: 'Saved', credentials: [credential], enrollmentIdentity,
+            preset: { id: 'saved', revision: 1, retention: { kind: 'unused', afterMs: 60_000, effect: 'delete' }, wakeOnAcceptedMessage: false } }),
+            selected: { id: 'preset:saved', title: 'Saved', launch: { cpu: 2 } } };
+        const refreshed = refreshManagedConfiguratorOptions(saved, options);
+        expect(managedConfiguratorFacts(refreshed)?.launch.credentials).toEqual([credential]);
+        const changed = selectManagedConfiguratorDimension(refreshed, 'size', 'large');
+        const edited = resolveManagedConfiguratorAcquireDraft(changed, managedConfiguratorFacts(refreshed)!.launch,
+            managedConfiguratorFacts(changed)!.launch);
+        const acquired = managedConfiguratorAcquireInput(edited, 'home');
+        expect(acquired?.selection).toMatchObject({ kind: 'one-off', homeId: 'home', launch: { choices: { cpu: 4 }, credentials: [credential] } });
+        expect((acquired && 'reviewedFacts' in acquired ? acquired.reviewedFacts : undefined)?.launch).toMatchObject({ choices: { cpu: 4 }, credentials: [credential] });
+        expect(acquired?.selection).toMatchObject({ retention: saved.preset?.retention, wakeOnAcceptedMessage: false });
+        const changedCredentials = { ...refreshed, credentials: undefined };
+        const credentialEdit = resolveManagedConfiguratorAcquireDraft(changedCredentials, managedConfiguratorFacts(refreshed)!.launch,
+            managedConfiguratorFacts(changedCredentials)!.launch);
+        const direct = managedConfiguratorAcquireInput(credentialEdit, 'home');
+        expect(direct?.selection.kind).toBe('one-off');
+        expect((direct && 'reviewedFacts' in direct ? direct.reviewedFacts : undefined)?.launch).not.toHaveProperty('credentials');
+    });
+
+    it.each(['direct', 'brokered'] as const)('retains only the exact Team %s selection through native review and acquisition', deliveryMode => {
+        const purpose = { consumer: provisioner.contribution, purpose: 'provision' };
+        const member = { service: { pluginId: 'custom.compute', localId: 'connection' }, accountId: 'shared-member' };
+        const selection = TeamResourceConnectedServiceSelectionV2Schema.parse({ source: 'team_resource', resourceId: 'team-compute', deliveryMode,
+            ...(deliveryMode === 'direct' ? { disclosedMember: member } : {}) });
+        const credential = QualifiedConnectedAccountPurposeTeamResourceSelectionV1Schema.parse({ purpose, teamId: 'engineering', selection });
+        const value = { teamId: 'engineering', selection };
+        const catalog = { ...provisioner, credentialPurposes: [{ purpose, options: [{ value, label: 'Compute' }] }] };
+        const draft = { ...small(), provisioner: catalog, credentials: [credential] };
+        expect(managedConfiguratorCredentialSelections(draft, catalog)).toEqual([credential]);
+        expect(managedConfiguratorAcquireInput(draft, 'home')?.selection).toMatchObject({ launch: { credentials: [credential] } });
+        const otherMode = deliveryMode === 'direct' ? 'brokered' as const : 'direct' as const;
+        const changed = { ...catalog, credentialPurposes: [{ purpose, options: [{ label: 'Compute', value: {
+            teamId: 'engineering', selection: TeamResourceConnectedServiceSelectionV2Schema.parse({ source: 'team_resource', resourceId: 'team-compute', deliveryMode: otherMode,
+                ...(otherMode === 'direct' ? { disclosedMember: member } : {}) }),
+        } }] }] };
+        expect(managedConfiguratorCredentialSelections(draft, changed)).toEqual([]);
+    });
+
+    it('uses current descriptor credential requirements without disclosing a waived Crabbox credential', () => {
+        const descriptor = MachineProvisionerContributionV1Schema.parse(CRABBOX_PLUGIN.manifest.contributes.machineProvisioners?.[0]);
+        const contribution = { pluginId: CRABBOX_PLUGIN.manifest.id, localId: descriptor.id };
+        const credential = { purpose: { consumer: contribution, purpose: 'crabbox-coordinator' }, account: {
+            service: { pluginId: contribution.pluginId, localId: 'coordinator' }, accountId: 'reviewed-coordinator' } };
+        const crabbox = { contribution, occurrenceId: 'crabbox', acquireExecutionTarget: 'daemon' as const, descriptor,
+            credentialPurposes: [{ purpose: credential.purpose, options: [{ value: credential.account, label: 'Coordinator' }] }] };
+        const launch = { backendId: 'local-container', transport: 'direct', namespace: 'local', target: 'linux', nativeImageId: 'ubuntu:24.04', ttlSeconds: 5400, idleTimeoutSeconds: 1800 };
+        const direct = refreshManagedConfiguratorOptions(createManagedConfiguratorDraft({ provisioner: crabbox, controller, name: 'Local', credentials: [credential], enrollmentIdentity }),
+            { base: { launch }, dimensions: emptyDimensions() });
+        expect(managedConfiguratorCredentialSelections(direct, crabbox)).toEqual([credential]);
+        const refreshed = refreshManagedConfiguratorProvisioner(direct, crabbox, controller);
+        expect(refreshed.credentials).toEqual([credential]);
+        expect(managedConfiguratorFacts(direct)?.launch.credentials ?? []).toEqual([]);
+        expect(managedConfiguratorAcquireInput(direct, 'home')?.selection).toMatchObject({ launch: { choices: launch } });
+        expect(managedConfiguratorCredentialSelections({ ...direct, optionsSelectors: { transport: 'direct', backendId: 'aws' } }, crabbox)).toEqual([credential]);
+    });
+
+    it('rejects invalid or missing executable bases and failed native checks', () => {
+        const invalid = refreshManagedConfiguratorOptions(fresh(), { base: { launch: { cpu: 2, credential: 'secret' } }, dimensions: emptyDimensions() });
         expect(managedConfiguratorAcquireInput(invalid, 'home')).toBeNull();
+        expect(managedConfiguratorAcquireInput(refreshManagedConfiguratorOptions(fresh(), { dimensions: emptyDimensions() }), 'home')).toBeNull();
+        expect(managedConfiguratorAcquireInput({ ...small(), check: { available: false } }, 'home')).toBeNull();
     });
 });

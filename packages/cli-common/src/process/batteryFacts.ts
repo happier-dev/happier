@@ -30,15 +30,21 @@ export async function readLinuxBatteryFacts(system: PowerSupplySystem, options: 
   try { supplies = await system.listPowerSupplies(); } catch { return { present: false }; }
   let batteryRoot: string | undefined;
   const acOnline: boolean[] = [];
+  let onlyPeripheralSupplies = true;
   for (const name of supplies) {
     const root = `/sys/class/power_supply/${name}`;
     const type = await read(`${root}/type`);
-    if (type === 'Battery' && await read(`${root}/scope`) !== 'Device') batteryRoot ??= root;
+    if (type === 'Battery' && await read(`${root}/scope`) === 'Device') continue;
+    onlyPeripheralSupplies = false;
+    if (type === 'Battery') batteryRoot ??= root;
     else if (type === 'Mains' || type === 'USB' || type === 'USB_C') {
       const online = await read(`${root}/online`);
       if (online === '0' || online === '1') acOnline.push(online === '1');
     }
   }
+  // An enumerated host with no system supplies is mains-only. Unreadable
+  // supplies cannot establish that absence.
+  if (onlyPeripheralSupplies) return { present: false, onAC: true };
   if (options.powerOnly) {
     const status = batteryRoot ? await read(`${batteryRoot}/status`) : null;
     const onAC = acOnline.length ? acOnline.some(Boolean) : status === 'Charging' ? true : status === 'Discharging' ? false : undefined;

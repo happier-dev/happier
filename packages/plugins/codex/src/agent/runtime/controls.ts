@@ -10,14 +10,16 @@ import { PluginError } from '@happier-dev/plugin-sdk';
 import {
   readUnexpectedActionErrorDiagnosticV1,
   projectSessionGoalControlDiagnosticDetails,
+  type ActionFailureCauseV1,
   type SessionGoalControlDiagnosticStage,
-} from '@happier-dev/protocol/actions/actionExecutionResult';
+} from '@happier-dev/plugin-sdk/errors';
 
 import {
   readCodexSessionCatalog,
   type CodexSessionCatalogReader,
 } from './appServer/catalog/index.js';
 import { createCodexNativeAppServerClient } from './appServer/client.js';
+import { readCodexAppServerPrimaryFailure } from './appServer/startupFailure.js';
 import { isCodexAppServerApplicationRejectionForMethod } from './appServer/compatibility.js';
 import {
   createCodexGoalProjection,
@@ -25,8 +27,7 @@ import {
   type CodexGoalProjection,
 } from './appServer/work/goalProjection.js';
 import {
-  isCodexRateLimitSnapshotExhausted,
-  readEarliestCodexRateLimitResetAtMs,
+  readCodexRateLimitReadiness,
 } from '../auth/services/quota/rateLimitSnapshot.js';
 import { readCodexRuntimeRateLimitsSnapshot } from '../auth/services/quota/runtimeRateLimits.js';
 
@@ -69,6 +70,7 @@ async function withControlClient<T>(
   context: AgentSessionControlContext,
   run: (client: Awaited<ReturnType<typeof createCodexNativeAppServerClient>>) => Promise<T>,
   onInitialize?: () => void,
+  onContinuationInitializeFailure?: (cause: ActionFailureCauseV1) => void,
 ): Promise<T> {
   const processEnv = context.session.launchEnvironment?.values;
   if (!processEnv) throw new PluginError({ code: 'codex_control_launch_scope_unavailable',
@@ -76,16 +78,28 @@ async function withControlClient<T>(
   const client = await createCodexNativeAppServerClient({
     exec: context.services.exec,
     logger: context.services.logger,
+    ...(context.session.nativeLaunch ? { nativeLaunch: context.session.nativeLaunch } : {}),
     cwd: context.session.cwd,
     processEnv,
     signal: context.signal,
     ...(onInitialize ? { onInitialize } : {}),
+    ...(onContinuationInitializeFailure ? { onContinuationInitializeFailure } : {}),
   });
   try {
     return await run(client);
   } finally {
     await client.dispose().catch(() => undefined);
   }
+}
+
+/** Native status-only writes preserve the provider's objective, budget and counters. */
+export function setCodexGoal(
+  client: Pick<Awaited<ReturnType<typeof createCodexNativeAppServerClient>>, 'request'>,
+  threadId: string,
+  mutation: Parameters<AgentSessionGoalControl['set']>[0],
+  signal?: AbortSignal,
+): Promise<unknown> {
+  return client.request('thread/goal/set', { threadId, ...mutation }, { signal });
 }
 
 export function createCodexGoalControl(
@@ -122,7 +136,7 @@ export function createCodexGoalControl(
       try {
         const response = await withClient(context, async (client) => {
           stage = 'thread/goal/set';
-          return await client.request('thread/goal/set', { threadId, ...mutation }, { signal: context.signal });
+          return await setCodexGoal(client, threadId, mutation, context.signal);
         }, () => { stage = 'initialize'; });
         phase = 'host_publication_rejected';
         stage = 'host_publication';
@@ -178,7 +192,12 @@ const createCatalog = (readSessionCatalog: (sessionId: string) => CodexSessionCa
 });
 
 export function createCodexUsageLimitRecoveryControl(
-  withClient: typeof withControlClient = withControlClient,
+  readSnapshot: (context: AgentSessionControlContext) => Promise<unknown> = async (context) =>
+    await withControlClient(context, async (client) => (
+      await readCodexRuntimeRateLimitsSnapshot({
+        request: (method, params) => client.request(method, params, { signal: context.signal }),
+      })
+    ).rawSnapshot),
 ): AgentSessionUsageLimitRecoveryControl {
   return {
     async execute(request, context) {
@@ -186,13 +205,10 @@ export function createCodexUsageLimitRecoveryControl(
         return { status: 'unsupported', diagnostic: diagnostic('codex_reset_credit_unsupported') };
       }
       try {
-        const snapshot = await withClient(context, async (client) => (
-          await readCodexRuntimeRateLimitsSnapshot({
-            request: (method, params) => client.request(method, params, { signal: context.signal }),
-          })
-        ).rawSnapshot);
-        if (!isCodexRateLimitSnapshotExhausted(snapshot)) return { status: 'ready' };
-        const resetAtMs = readEarliestCodexRateLimitResetAtMs(snapshot);
+        const snapshot = await readSnapshot(context);
+        const readiness = readCodexRateLimitReadiness(snapshot);
+        if (readiness.status === 'ready') return readiness;
+        const { resetAtMs } = readiness;
         return {
           status: 'waiting',
           ...(resetAtMs === null ? {} : { retryAfterMs: Math.max(0, resetAtMs - Date.now()) }),
@@ -209,19 +225,33 @@ const continuation: AgentSessionContinuationControl = {
     const providerSessionId = request.kind === 'resume'
       ? request.providerSessionId
       : request.source.providerSessionId;
+    let phase = 'codex.app_server_spawn';
+    let initializeCause: ActionFailureCauseV1 | undefined;
+    let lookupClient: Awaited<ReturnType<typeof createCodexNativeAppServerClient>> | undefined;
     try {
-      await withControlClient(context, async (client) => await client.request('thread/read', {
-        threadId: providerSessionId,
-        includeTurns: false,
-      }));
+      await withControlClient(context, async (client) => {
+        phase = 'codex.thread_read';
+        lookupClient = client;
+        await client.request('thread/read', { threadId: providerSessionId, includeTurns: false });
+      }, () => {
+        phase = 'codex.app_server_initialize';
+      }, (cause) => { initializeCause = cause; });
       return { status: 'reachable' };
     } catch (error) {
-      const { errorClass, errorCode, httpStatus } = readUnexpectedActionErrorDiagnosticV1(error);
-      const details = { errorClass, errorCode, httpStatus };
-      // Required verification is refused before sessions.open. Record the safe
-      // cause here, before the host replaces this diagnostic with exit 78.
-      context.services.logger.warn('codex_continuation_unreachable', details);
-      return { status: 'unreachable', diagnostic: { ...diagnostic('codex_continuation_unreachable'), details } };
+      const { errorClass, errorCode, httpStatus } = readUnexpectedActionErrorDiagnosticV1(readCodexAppServerPrimaryFailure(error));
+      const failureCause = initializeCause ?? { phase, errorClass, errorCode, httpStatus } satisfies ActionFailureCauseV1;
+      context.services.logger.warn('codex_continuation_unreachable', {
+        ...failureCause,
+        ...(lookupClient ? {
+          ...lookupClient.launchDetails,
+          nativeVersion: lookupClient.launchFeatures.nativeVersion ?? null,
+          ...(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(providerSessionId) ? { threadId: providerSessionId } : {}),
+        } : {}),
+      });
+      return {
+        status: 'unreachable',
+        diagnostic: { ...diagnostic('codex_continuation_unreachable'), details: { failureCause } },
+      };
     }
   },
 };

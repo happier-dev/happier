@@ -1,6 +1,9 @@
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import {
   TriagePrepareReviewWorkspaceInputV1Schema,
+  TriagePrepareReviewWorkspaceResultV1Schema,
+  TriageVerifyReviewWorkspaceResultV1Schema,
   TriageVerifyReviewWorkspaceInputV1Schema,
   type TriagePrepareReviewWorkspaceInputV1,
   type TriageVerifyReviewWorkspaceInputV1,
@@ -158,6 +161,53 @@ function withMaterializer(
 }
 
 describe('GitLab prepared review workspace', () => {
+  it('retains typed HTTP refusal at the source result', async () => {
+    const failure = new PluginError({ code: 'plugin_http_origin_denied', details: { requestId: 'request-gitlab-http' } });
+    const transport = createStubGitlabTransport({ respond: () => { throw failure; } });
+    const result = TriagePrepareReviewWorkspaceResultV1Schema.parse(await prepareGitlabReviewWorkspaceAction(
+      prepareInput(), withMaterializer(transport.context, preparedMaterialization()),
+    ));
+    expect(result).toMatchObject({ kind: 'unavailable', reason: 'account', failure: { code: failure.code, requestId: 'request-gitlab-http' } });
+  });
+
+  it.each(['prepare', 'verify'] as const)('retains structured SCM refusal through %s result', async (operation) => {
+    const transport = createStubGitlabTransport({ respond: respondWith({ mergeRequest: mergeRequestBody() }) });
+    const execute = vi.fn(async () => ({
+      success: false as const,
+      errorCode: 'REMOTE_AUTH_REQUIRED' as const,
+      error: 'private provider context',
+      failureCause: { phase: 'scm.hosting_provider', errorClass: 'Error' as const, errorCode: 'credential_scope_denied', httpStatus: null },
+    }));
+    const context = withMaterializer(transport.context, execute);
+    const result = operation === 'prepare'
+      ? TriagePrepareReviewWorkspaceResultV1Schema.parse(await prepareGitlabReviewWorkspaceAction(prepareInput(), context))
+      : TriageVerifyReviewWorkspaceResultV1Schema.parse(await verifyGitlabReviewWorkspaceAction(verifyInput(), context));
+    expect(result).toEqual({ kind: 'unavailable', reason: 'scmResolver', failure: { class: 'unknown', code: 'credential_scope_denied' } });
+  });
+
+  it('retains structured SCM code when no original cause was supplied', async () => {
+    const transport = createStubGitlabTransport({ respond: respondWith({ mergeRequest: mergeRequestBody() }) });
+    const context = withMaterializer(transport.context, vi.fn(async () => ({
+      success: false as const, errorCode: 'REMOTE_AUTH_REQUIRED' as const, error: 'private provider context',
+    })));
+    const result = TriagePrepareReviewWorkspaceResultV1Schema.parse(await prepareGitlabReviewWorkspaceAction(prepareInput(), context));
+    expect(result).toEqual({ kind: 'unavailable', reason: 'scmResolver', failure: { class: 'unknown', code: 'REMOTE_AUTH_REQUIRED' } });
+  });
+
+  it.each(['prepare', 'verify'] as const)('retains configured-account refusal through %s result', async (operation) => {
+    const error = new PluginError({ code: 'plugin_account_refused', retryable: false, details: { requestId: 'request-gitlab-workspace' } });
+    const transport = createStubGitlabTransport({ respond: () => undefined });
+    const execute = preparedMaterialization();
+    const context = withMaterializer({ ...transport.context, services: { ...transport.context.services,
+      connectedAccounts: { ...transport.context.services.connectedAccounts, async materializeListedAccount() { throw error; } },
+    } }, execute);
+    const result = operation === 'prepare'
+      ? TriagePrepareReviewWorkspaceResultV1Schema.parse(await prepareGitlabReviewWorkspaceAction(prepareInput(), context))
+      : TriageVerifyReviewWorkspaceResultV1Schema.parse(await verifyGitlabReviewWorkspaceAction(verifyInput(), context));
+    expect(result).toMatchObject({ kind: 'unavailable', reason: 'account', failure: { code: error.code, requestId: 'request-gitlab-workspace' } });
+    expect(transport.requests).toHaveLength(0);
+    expect(execute).not.toHaveBeenCalled();
+  });
   it.each([
     ['another deployment path', 'https://git.example.test/B/contributor/repository.git'],
     ['a sibling path prefix', 'https://git.example.test/A2/contributor/repository.git'],
@@ -251,7 +301,7 @@ describe('GitLab prepared review workspace', () => {
 
   it('materializes the source project GitLab named by id at the exact selected root', async () => {
     const transport = createStubGitlabTransport({
-      respond: respondWith({ mergeRequest: mergeRequestBody() }),
+      respond: respondWith({ mergeRequest: mergeRequestBody({ title: 'Keep provider title 🧪' }) }),
     });
     const execute = preparedMaterialization();
     const context = withMaterializer(transport.context, execute);
@@ -262,7 +312,7 @@ describe('GitLab prepared review workspace', () => {
       branch: 'feature/from-fork',
       created: true,
       currentness: { kind: 'currentAtObservedHead' },
-      pullRequest: { number: 7 },
+      pullRequest: { number: 7, title: 'Keep provider title 🧪' },
     });
 
     expect(transport.requests.map((request) => request.url))
@@ -424,7 +474,7 @@ describe('GitLab prepared review workspace', () => {
     await expect(prepareGitlabReviewWorkspaceAction(
       prepareInput(),
       withMaterializer(transport.context, execute),
-    )).resolves.toEqual({ kind: 'refused', reason: 'pullRequestMoved' });
+    )).resolves.toMatchObject({ kind: 'refused', reason: 'pullRequestMoved' });
 
     expect(transport.requests.map((request) => request.url))
       .toEqual([REVIEW_ITEM_URL, SOURCE_PROJECT_URL]);
@@ -443,7 +493,7 @@ describe('GitLab prepared review workspace', () => {
     await expect(prepareGitlabReviewWorkspaceAction(
       prepareInput(),
       withMaterializer(transport.context, execute),
-    )).resolves.toEqual({ kind: 'unavailable', reason: 'account' });
+    )).resolves.toMatchObject({ kind: 'unavailable', reason: 'account' });
 
     expect(execute).not.toHaveBeenCalled();
   });
@@ -501,7 +551,7 @@ describe('GitLab prepared review workspace', () => {
     await expect(prepareGitlabReviewWorkspaceAction(
       prepareInput(),
       withMaterializer(transport.context, execute),
-    )).resolves.toEqual(expected);
+    )).resolves.toEqual({ ...expected, failure: { class: 'unknown', code: errorCode } });
   });
 
   it('rejects a verification-shaped SCM success during initial preparation', async () => {
@@ -522,17 +572,23 @@ describe('GitLab prepared review workspace', () => {
     )).resolves.toEqual({ kind: 'unavailable', reason: 'scmResolver' });
   });
 
-  it('preserves generic SCM Action cancellation', async () => {
-    const cancellation = Object.assign(new Error('cancelled'), { name: 'AbortError' });
+  it.each([
+    ['cancellation', Object.assign(new Error('cancelled'), { name: 'AbortError' })],
+    ['typed host refusal', new PluginError({
+      code: 'credential_scope_denied',
+      details: { requestId: 'review-workspace-host-request', scope: 'scm' },
+      remediation: { kind: 'openSettings', path: 'connected-accounts' },
+    })],
+  ])('preserves generic SCM Action %s', async (_kind, failure) => {
     const transport = createStubGitlabTransport({
       respond: respondWith({ mergeRequest: mergeRequestBody() }),
     });
-    const execute = vi.fn(async () => { throw cancellation; });
+    const execute = vi.fn(async () => { throw failure; });
 
     await expect(prepareGitlabReviewWorkspaceAction(
       prepareInput(),
       withMaterializer(transport.context, execute),
-    )).rejects.toBe(cancellation);
+    )).rejects.toBe(failure);
   });
 
   it('projects a rejected generic SCM Action as SCM unavailability', async () => {
@@ -549,9 +605,48 @@ describe('GitLab prepared review workspace', () => {
 });
 
 describe('GitLab final review-workspace verification', () => {
-  it('verifies only after the provider reread and canonical local HEAD agree', async () => {
+  it.each([OBSERVED_HEAD, ADVANCED_HEAD])(
+    'verifies an accepted checkout only when its read-only native HEAD agrees (%s)', async (sourceHeadSha) => {
+      const transport = createStubGitlabTransport({
+        respond: respondWith({ mergeRequest: mergeRequestBody() }),
+      });
+      const repositoryPath = '/workspaces/selected-repository';
+      const execute = vi.fn(async () => ({
+        success: true as const,
+        verification: { targetPath: repositoryPath, sourceHeadSha },
+      }));
+      const context = withMaterializer(transport.context, execute);
+
+      await expect(verifyGitlabReviewWorkspaceAction(verifyInput({
+        prepared: { kind: 'acceptedCheckout', repositoryPath },
+      }), context)).resolves.toEqual(sourceHeadSha === OBSERVED_HEAD
+        ? { kind: 'verified', pullRequest: { number: 7 } }
+        : { kind: 'refused', reason: 'observedHeadMoved' });
+
+      expect(transport.requests.map(request => request.url)).toEqual([REVIEW_ITEM_URL, SOURCE_PROJECT_URL]);
+      expect(transport.requests.every(request => request.method === 'GET')).toBe(true);
+      expect(execute.mock.calls).toEqual([[
+        'scm.reviewWorkspace.materializePrepared',
+        {
+          cwd: repositoryPath,
+          displayName: 'feature/from-fork',
+          sourceTip: {
+            repository: { kind: 'gitlab', deployment: 'https://gitlab.com', repository: 'contributor/repository' },
+            cloneUrl: 'https://gitlab.com/contributor/repository.git',
+            branch: 'feature/from-fork',
+            sourceHeadSha: OBSERVED_HEAD,
+            fetchRef: 'refs/heads/feature/from-fork',
+          },
+          verification: { targetPath: repositoryPath },
+        },
+        { signal: context.signal },
+      ]]);
+    },
+  );
+
+  it('verifies only after the provider reread and canonical local HEAD agree despite a title rename', async () => {
     const transport = createStubGitlabTransport({
-      respond: respondWith({ mergeRequest: mergeRequestBody() }),
+      respond: respondWith({ mergeRequest: mergeRequestBody({ title: 'Renamed merge request' }) }),
     });
     const execute = vi.fn(async () => ({
       success: true as const,
@@ -562,9 +657,15 @@ describe('GitLab final review-workspace verification', () => {
     }));
     const context = withMaterializer(transport.context, execute);
 
-    await expect(verifyGitlabReviewWorkspaceAction(verifyInput(), context)).resolves.toEqual({
+    const result = TriageVerifyReviewWorkspaceResultV1Schema.parse(await verifyGitlabReviewWorkspaceAction(verifyInput({
+      prepared: {
+        repositoryPath: '/workspaces/selected-repository/.happier/review',
+        pullRequest: { number: 7, title: 'Earlier merge-request title' },
+      },
+    }), context));
+    expect(result).toEqual({
       kind: 'verified',
-      pullRequest: { number: 7 },
+      pullRequest: { number: 7, title: 'Renamed merge request' },
     });
     expect(execute).toHaveBeenCalledWith(
       'scm.reviewWorkspace.materializePrepared',
@@ -626,7 +727,7 @@ describe('GitLab final review-workspace verification', () => {
     )).resolves.toEqual({ kind: 'refused', reason: 'observedHeadMoved' });
   });
 
-  it('authoritatively rereads GitLab and refuses a moved source head before local verification', async () => {
+  it.each([false, true])('authoritatively refuses a moved source head before local verification (accepted=%s)', async (accepted) => {
     const transport = createStubGitlabTransport({
       respond: respondWith({
         mergeRequest: mergeRequestBody({
@@ -638,7 +739,9 @@ describe('GitLab final review-workspace verification', () => {
     const execute = vi.fn();
 
     await expect(verifyGitlabReviewWorkspaceAction(
-      verifyInput(),
+      verifyInput(accepted ? {
+        prepared: { kind: 'acceptedCheckout', repositoryPath: '/workspaces/selected-repository' },
+      } : {}),
       withMaterializer(transport.context, execute),
     )).resolves.toEqual({ kind: 'refused', reason: 'observedHeadMoved' });
 
@@ -648,18 +751,24 @@ describe('GitLab final review-workspace verification', () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
-  it('preserves cancellation from canonical local-HEAD verification', async () => {
-    const cancellation = Object.assign(new Error('cancelled'), { name: 'AbortError' });
+  it.each([
+    ['cancellation', Object.assign(new Error('cancelled'), { name: 'AbortError' })],
+    ['typed host refusal', new PluginError({
+      code: 'credential_scope_denied',
+      details: { requestId: 'review-workspace-host-request', scope: 'scm' },
+      remediation: { kind: 'openSettings', path: 'connected-accounts' },
+    })],
+  ])('preserves %s from canonical local-HEAD verification', async (_kind, failure) => {
     const transport = createStubGitlabTransport({
       respond: respondWith({ mergeRequest: mergeRequestBody() }),
     });
     const context = withMaterializer(
       transport.context,
-      vi.fn(async () => { throw cancellation; }),
+      vi.fn(async () => { throw failure; }),
     );
 
     await expect(verifyGitlabReviewWorkspaceAction(verifyInput(), context))
-      .rejects.toBe(cancellation);
+      .rejects.toBe(failure);
   });
 
   it('preserves cancellation during the authoritative provider reread', async () => {

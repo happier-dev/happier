@@ -1,13 +1,22 @@
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
+import { requireOptionalNativeModule } from 'expo-modules-core';
 import { BinaryBlobReferenceV1Schema, BinaryBlobStoredContentV1Schema,
     type BinaryBlobReferenceV1, type BinaryBlobStoredContentV1 } from '@happier-dev/protocol/storage/binaryBlobV1';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { HappyError } from '@/utils/errors/errors';
 import { AES256Encryption } from './encryptor';
 
+type SyncNativeCryptoDigestModule = Readonly<{
+    digest?: (algorithm: string, output: Uint8Array, data: Uint8Array) => void;
+}>;
+
+const SHA256_DIGEST_BYTES = 32;
+const MAX_NATIVE_SYNC_DIGEST_BYTES = 0xffff_ffff;
+
 export type BinaryContentEncryption = Readonly<{
     encryptBytes: (bytes: Uint8Array) => Promise<string>;
+    encryptRawBytes?: (bytes: Uint8Array) => Promise<Uint8Array>;
     decryptBytes: (ciphertext: string) => Promise<Uint8Array>;
 }>;
 
@@ -16,12 +25,28 @@ export function createBinaryContentEncryption(dataKey: Uint8Array): BinaryConten
     const cipher = new AES256Encryption(dataKey);
     return {
         encryptBytes: async bytes => encodeBase64(await cipher.encryptBytes(bytes), 'base64'),
+        encryptRawBytes: bytes => cipher.encryptBytes(bytes),
         decryptBytes: ciphertext => cipher.decryptBytes(decodeBase64(ciphertext, 'base64')),
     };
 }
 
 export function hashBinaryContent(bytes: Uint8Array): string {
+    const nativeCrypto = requireOptionalNativeModule<SyncNativeCryptoDigestModule>('ExpoCrypto');
+    if (typeof nativeCrypto?.digest === 'function' && bytes.byteLength <= MAX_NATIVE_SYNC_DIGEST_BYTES) {
+        const out = new Uint8Array(SHA256_DIGEST_BYTES);
+        // Expo JSI TypedArray requires an ArrayBuffer backing; ordinary Uint8Array and subarray views pass zero-copy.
+        const input = bytes.buffer instanceof ArrayBuffer ? bytes : new Uint8Array(bytes);
+        nativeCrypto.digest('SHA-256', out, input);
+        return bytesToHex(out);
+    }
     return bytesToHex(sha256(bytes));
+}
+
+export async function sealBinaryBytes(bytes: Uint8Array, mode: 'plain' | 'e2ee', encryption: BinaryContentEncryption | null): Promise<Uint8Array> {
+    if (mode === 'plain') return bytes;
+    if (!encryption) throw new HappyError('File encryption material is unavailable', false, { code: 'binary_content_unavailable' });
+    if (encryption.encryptRawBytes) return await encryption.encryptRawBytes(bytes);
+    return decodeBase64(await encryption.encryptBytes(bytes), 'base64');
 }
 
 export async function sealBinaryContent(bytes: Uint8Array, mode: 'plain' | 'e2ee', encryption: BinaryContentEncryption | null): Promise<BinaryBlobStoredContentV1> {

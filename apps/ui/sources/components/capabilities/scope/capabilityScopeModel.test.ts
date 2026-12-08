@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest';
 import type { ReachPlaceV1 } from '@happier-dev/protocol/reach/reachPlaceV1';
 import type { ReachRuleV1 } from '@happier-dev/protocol/reach/reachRuleV1';
 import { applyReachRulesChangeV1 } from '@happier-dev/protocol/reach/reachRulesChangeV1';
+import { resolveSkillReachV1 } from '@happier-dev/protocol/prompts/library/skills/firstPartySkillsV1';
 import type { WhereItsOnNames } from '@/components/capabilities/where/whereItsOnPresentation';
 import {
   describeScope,
+  listsWaitOnMachine,
   machinesNeedingOfflineNote,
   migratedProjectRuleItems,
   orderScopeRows,
@@ -81,11 +83,28 @@ function after(
 describe("a machine's switch", () => {
   const machines = [machine('nl2', ['codex', 'gemini'])];
 
+  it('persists an explicit Off against a built-in default and can return to that default', () => {
+    const resolve: Parameters<typeof readScope>[3] = (rules, context) =>
+      resolveSkillReachV1('happier:workflows', rules, context, () => true);
+    expect(readScope([], nl2, machines, resolve).on).toBe(true);
+    const change = scopeWrite([], nl2, machines, false, resolve);
+    expect(change).toMatchObject({ write: { state: 'off' } });
+    const rules = after([], change);
+    expect(readScope(rules, nl2, machines, resolve).on).toBe(false);
+    expect(scopeWrite(rules, nl2, machines, true, resolve)).toMatchObject({ write: { state: 'inherit' } });
+  });
+
   it('reads the agent-general state and names the Agents that differ (D33)', () => {
     const rules = [everywhere(true), everywhere(false, 'gemini')];
     const read = readScope(rules, nl2, machines);
     expect(read.on).toBe(true);
     expect(describeScope(read, nl2, names)).toBe('On for Codex · not Gemini');
+  });
+
+  it.each([true, false])('names every installed Agent exception when the general state is %s', (enabled) => {
+    const read = readScope([everywhere(enabled), everywhere(!enabled, 'gemini')], nl2, [machine('nl2', ['gemini'])]);
+    expect(read.on).toBe(enabled);
+    expect(describeScope(read, nl2, names)).toBe(enabled ? 'Everywhere · not Gemini' : 'Off · On for Gemini');
   });
 
   it('writes only the agent-general machine rule, so the Gemini exception keeps holding', () => {
@@ -162,6 +181,20 @@ describe("a project's switch across its machines", () => {
     const read = readScope(rules, happier, machines);
     expect(read.on).toBe(false);
     expect(describeScope(read, happier, names)).toBe('On on MacBook Pro · not nl2');
+  });
+
+  it('keeps machine-specific Agent exceptions alongside a mixed project baseline', () => {
+    const read = readScope([everywhere(false), onMachine('a', true), onMachine('a', false, 'gemini'), onMachine('b', true, 'gemini')],
+      happier, [machine('a', ['claude', 'gemini']), machine('b', ['claude', 'gemini'])]);
+    expect(read.on).toBe(false);
+    expect(describeScope(read, happier, names)).toBe('On on MacBook Pro · not nl2 · MacBook Pro: not Gemini · nl2: On for Gemini');
+  });
+
+  it('does not describe a machine-local Agent exception as a project-wide refusal', () => {
+    const read = readScope([everywhere(true), onMachine('a', false, 'gemini')], happier,
+      [machine('a', ['claude', 'gemini']), machine('b', ['claude', 'gemini'])]);
+    expect(read.on).toBe(true);
+    expect(describeScope(read, happier, names)).toBe('Everywhere · MacBook Pro: not Gemini');
   });
 
   it('retains an explicit project On, so the other machine gets it too (RED: PD7 against one machine writes inherit)', () => {
@@ -296,5 +329,23 @@ describe('machinesNeedingOfflineNote', () => {
   });
   it('leaves out the machine the page already says is not answering, and keeps the others', () => {
     expect(machinesNeedingOfflineNote(covered, 'a').map((machine) => machine.machineId)).toEqual(['b']);
+  });
+});
+
+describe('listsWaitOnMachine', () => {
+  const covered = [
+    { machineId: 'a', offline: true },
+    { machineId: 'b', offline: true },
+    { machineId: 'c', offline: false },
+  ];
+  it('is empty while every covered machine answers', () => {
+    expect(listsWaitOnMachine([{ machineId: 'c', offline: false }], null)).toBeNull();
+  });
+  it('marks the machine the page already announces, so the lists inherit its one statement', () => {
+    expect(listsWaitOnMachine(covered.slice(0, 1), 'a')).toEqual({ machine: covered[0], announced: true });
+  });
+  it('names a machine the page does not announce ahead of the announced one', () => {
+    expect(listsWaitOnMachine(covered, 'a')).toEqual({ machine: covered[1], announced: false });
+    expect(listsWaitOnMachine(covered, null)).toEqual({ machine: covered[0], announced: false });
   });
 });

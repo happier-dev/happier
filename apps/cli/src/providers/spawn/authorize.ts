@@ -1,17 +1,18 @@
+import { readSessionModelSelectionProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { logProviderUnexpectedFailure } from '@/providers/diagnostics';
 import { randomUUID } from 'node:crypto';
 import { assessProviderEndpoint } from '@happier-dev/protocol/providers/safety/url';
 import { createProviderErrorV1, ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import { ConnectedServiceBindingsV2Schema, readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol/connect/connected-service-bindings';
-import { createProviderManagedRuntimeBindingEqualityKeyV1 } from '@happier-dev/protocol/providers/contributions';
-import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
-import type { AgentProviderBindingMaterializationV1, ConnectedServiceBindingsV2, ConnectedServiceId, ProviderErrorV1, PluginExecutionScopeV1, QualifiedConnectedAccountPurposeBindingsV1 } from '@happier-dev/protocol';
+import type { AgentProviderBindingMaterializationV1, ConnectedServiceBindingsV2, ProviderErrorV1, PluginExecutionScopeV1, QualifiedConnectedAccountPurposeBindingsV1 } from '@happier-dev/protocol';
 import type {
   AgentProviderBindingCredential,
   AgentProviderBindingResolvedFacts,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
-import { materializeLeasedAgentProviderBinding, readLeasedAgentProviderBindingAdapter } from '@/plugins/runtime/providerBindings/adapter';
+import { materializeLeasedAgentProviderBinding, readLeasedAgentProviderBindingAdapter, readLeasedAgentProviderNativeHome } from '@/plugins/runtime/providerBindings/adapter';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { ProviderRuntimeStateStore } from '../runtimeState';
 import { evaluateProviderModelLoadPreflight } from '../modelManagement/load';
@@ -21,6 +22,7 @@ import type { ProviderRuntimeCatalogSelectionObservation, ProviderRuntimeModelPr
 import {
   composeProviderBindingMaterialization,
   type ComposedProviderBindingMaterialization,
+  type ProviderBindingNativeHomeContext,
 } from './compose';
 import type { ProviderCredentialPlaintextResultForSpawn } from './credentials';
 import { createProviderRedactionLease, type ProviderRedactionLease } from './redaction';
@@ -29,12 +31,11 @@ import type {
   ProviderSpawnAuthorizationResult,
 } from './resolve';
 import {
-  resolveProviderSpawnAuthorization,
+  prepareProviderSpawnAuthorization,
   resolveProviderSpawnDefinitiveRejection,
-  selectProviderSpawnClaudeHelperModels,
+  selectProviderSpawnRoleModels,
   type ResolveProviderSpawnAuthorizationInput,
 } from './resolve';
-import { collectProviderConnectionDnsEvidence } from '../registry/dnsEvidence';
 import {
   awaitAbortableWithinProviderOperation,
   awaitWithinProviderOperation,
@@ -42,11 +43,12 @@ import {
   ProviderOperationAbandonedError,
 } from '../operationLifetime';
 import { resolveProviderConnectionForMachine } from '../registry/resolve';
+import { resolveProviderModelLoadTarget } from '../registry/sourceFacts';
+import { collectProviderConnectionDnsEvidence } from '../registry/dnsEvidence';
 import { isRemoteProviderGatewayPlacement } from '../managed/gatewayPlacement';
-import { readProviderSettingsForCli } from '../settings/read';
-import { prepareProviderConnectionsCatalogForCli } from '../settings/hydrate';
+import { createProviderCatalogAdmissionError, readProviderSettingsForCli } from '../settings/read';
+import { prepareProviderConnectionsCatalogForCli, refreshProviderConnectionsCatalogForCli } from '../settings/hydrate';
 import { resolveProviderCredentialPlaintext } from './credentials';
-import { revalidateProviderBindingAuthorizationTicket } from './ticket';
 import { createAccountBoundProviderSnapshotReader } from '../lifecycle/currentAccountSettingsSnapshot';
 import { activateAgentRuntimeContributionOnDemand } from '@/agent/runtime/registry/activationDemand';
 import {
@@ -60,9 +62,15 @@ import {
   type RetainedManagedProviderAuthorizationCurrentnessCheck,
 } from '../sessions/retainedManagedProviderPolicy';
 import { projectProviderRuntimeBindingBasis } from './runtimeBindingBasis';
-import { admitRuntimeProviderSavedSecret } from './runtimeCredential';
+import { admitRuntimeProviderSavedSecret, providerSavedSecretAdmissionError, resolveRuntimeProviderCredential, type RuntimeProviderSavedSecretAdmission } from './runtimeCredential';
+import { bindExternalBackgroundTaskBrokerRequest, createHeaderlessBackgroundTaskCredentialLease } from '../broker/backgroundTaskExternalRequest';
+import type { BackgroundTaskBrokerRequest } from '../broker/backgroundTaskRequest';
+import { createSavedSecretMaterializerFromSnapshotV1, type SavedSecretMaterializerV1 } from '@/settings/secrets/savedSecretCatalog';
+import { readProviderSpawnCatalogSnapshot } from './catalogAdmission';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
+import { acquireSavedSecretMaterializerForOperation } from '@/settings/secrets/savedSecretCatalogRead';
 import { logger } from '@/ui/logger';
+import { readNativeStartupFailureDetail } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
 
 type ExternalProviderSpawnAuthorization = Extract<
   ProviderSpawnAuthorization,
@@ -73,69 +81,7 @@ type ManagedProviderSpawnAuthorization = Extract<
   { deployment: { kind: 'managedLocal' } }
 >;
 
-type ManagedProviderAuthorizationCurrentnessBasis = Readonly<{
-  ticket: Pick<
-    ManagedProviderSpawnAuthorization['ticket'],
-    | 'connectionId'
-    | 'machineId'
-    | 'connectionSecurityFingerprint'
-    | 'grantFingerprint'
-  >;
-  deployment: Readonly<{
-    contribution: Pick<
-      ManagedProviderSpawnAuthorization['deployment']['contribution'],
-      'identity'
-    >;
-    implementation: Pick<
-      ManagedProviderSpawnAuthorization['deployment']['implementation'],
-      | 'implementationIdentity'
-      | 'managedRuntime'
-      | 'runtime'
-      | 'purposeBindings'
-    >;
-  }>;
-}>;
 
-export function sameManagedProviderAuthorizationCurrentnessBasis(
-  expected: ManagedProviderAuthorizationCurrentnessBasis,
-  actual: ManagedProviderAuthorizationCurrentnessBasis,
-): boolean {
-  return expected.ticket.connectionId === actual.ticket.connectionId
-    && expected.ticket.machineId === actual.ticket.machineId
-    && expected.ticket.connectionSecurityFingerprint
-      === actual.ticket.connectionSecurityFingerprint
-    && expected.ticket.grantFingerprint === actual.ticket.grantFingerprint
-    && expected.deployment.contribution.identity.pluginId
-      === actual.deployment.contribution.identity.pluginId
-    && expected.deployment.contribution.identity.localId
-      === actual.deployment.contribution.identity.localId
-    && expected.deployment.implementation.implementationIdentity.pluginId
-      === actual.deployment.implementation.implementationIdentity.pluginId
-    && expected.deployment.implementation.implementationIdentity.localId
-      === actual.deployment.implementation.implementationIdentity.localId
-    && createProviderManagedRuntimeBindingEqualityKeyV1({
-      implementationIdentity:
-        expected.deployment.implementation.implementationIdentity,
-      managedRuntime: expected.deployment.implementation.managedRuntime,
-      purposeBindings: expected.deployment.implementation.purposeBindings,
-    })
-      === createProviderManagedRuntimeBindingEqualityKeyV1({
-        implementationIdentity:
-          actual.deployment.implementation.implementationIdentity,
-        managedRuntime: actual.deployment.implementation.managedRuntime,
-        purposeBindings: actual.deployment.implementation.purposeBindings,
-      })
-    && expected.deployment.implementation.runtime.runtime
-      === actual.deployment.implementation.runtime.runtime
-    && expected.deployment.implementation.runtime.activationOccurrenceId
-      === actual.deployment.implementation.runtime.activationOccurrenceId
-    && pluginSourceCustodyV1Equal(
-      expected.deployment.implementation.runtime.sourceCustody,
-      actual.deployment.implementation.runtime.sourceCustody,
-    )
-    && expected.deployment.implementation.runtime.isCurrent() === true
-    && actual.deployment.implementation.runtime.isCurrent() === true;
-}
 
 function isExternalProviderSpawnAuthorization(
   authorization: ProviderSpawnAuthorization,
@@ -151,10 +97,10 @@ function isManagedProviderSpawnAuthorization(
 
 export function filterSuppressedConnectedServiceBindings(input: Readonly<{
   bindings: ConnectedServiceBindingsV2;
-  suppressConnectedServiceIds: readonly ConnectedServiceId[];
+  suppressConnectedServiceIds: readonly string[];
 }>): Readonly<{
   bindings: ConnectedServiceBindingsV2 | null;
-  suppressedServiceIds: readonly ConnectedServiceId[];
+  suppressedServiceIds: readonly string[];
 }> {
   const parsed = ConnectedServiceBindingsV2Schema.parse(input.bindings);
   const suppressionByServiceKey = new Map(
@@ -185,7 +131,7 @@ export function filterSuppressedConnectedServiceBindings(input: Readonly<{
 
 function renderCredential(
   value: string,
-  transport: AgentProviderBindingResolvedFacts['runtimeCredentialTransport'],
+  transport: Pick<NonNullable<AgentProviderBindingResolvedFacts['runtimeCredentialTransport']>, 'destination'> | null,
 ): readonly string[] {
   if (!transport) return [value];
   const format = transport.destination.format;
@@ -208,7 +154,6 @@ export type ProviderSpawnMaterializationResult =
 
 type ProviderSpawnAuthorizationAttemptCommon<TAuthorization extends ProviderSpawnAuthorization> = Readonly<{
   authorization: TAuthorization;
-  isAuthorizationCurrent: () => boolean;
   isRetainedAuthorizationCurrent: (
     input: RetainedManagedProviderAuthorizationCurrentnessCheck,
   ) => boolean;
@@ -224,7 +169,8 @@ export type ProviderSpawnAuthorizationAttempt =
       ProviderSpawnAuthorizationAttemptCommon<ExternalProviderSpawnAuthorization>
       & {
         deployment: ExternalProviderSpawnAuthorization['deployment'];
-        materializeAfterHooks: () => Promise<ProviderSpawnMaterializationResult>;
+        materializeAfterHooks: (sessionId?: string) => Promise<ProviderSpawnMaterializationResult>;
+        backgroundTaskRequest?: BackgroundTaskBrokerRequest;
       }
     >
   | Readonly<
@@ -240,8 +186,9 @@ export type ProviderSpawnAuthorizationAttempt =
 
 type ProviderSpawnAuthorizationAttemptInput<TAuthorization extends ProviderSpawnAuthorization> = Readonly<{
   initial: TAuthorization;
-  revalidate: (signal?: AbortSignal) => Promise<ProviderSpawnAuthorizationResult>;
+  signal?: AbortSignal;
   resolveCredential: () => ProviderCredentialPlaintextResultForSpawn;
+  createBackgroundTaskRequest?: (authorization: ExternalProviderSpawnAuthorization) => BackgroundTaskBrokerRequest;
   materialize: (input: Readonly<{
     authorization: TAuthorization;
     binding: AgentProviderBindingResolvedFacts;
@@ -250,10 +197,9 @@ type ProviderSpawnAuthorizationAttemptInput<TAuthorization extends ProviderSpawn
   materializationBaseDir: string;
   sessionId?: string;
   scope?: PluginExecutionScopeV1;
-  isCurrent?: () => boolean;
   isRetainedPolicyCurrent?: () => boolean;
-  subscribeCurrentness?: (listener: () => void) => () => void;
   createRedactionLease?: typeof createProviderRedactionLease;
+  nativeHome?: ProviderBindingNativeHomeContext;
 }>;
 
 export function createProviderSpawnAuthorizationAttempt(
@@ -275,18 +221,6 @@ export function createProviderSpawnAuthorizationAttempt<
   let redactionLease: ProviderRedactionLease | null = null;
   let cleaned = false;
   let transferred = false;
-  let authorizationCurrent = input.isCurrent?.() ?? true;
-  let unsubscribeCurrentness: (() => void) | null = input.subscribeCurrentness
-    ? input.subscribeCurrentness(() => {
-        const current = input.isCurrent?.() ?? true;
-        authorizationCurrent = authorizationCurrent && current;
-      })
-    : null;
-
-  const isAuthorizationCurrent = () => {
-    authorizationCurrent = authorizationCurrent && (input.isCurrent?.() ?? true);
-    return authorizationCurrent;
-  };
 
   const isRetainedAuthorizationCurrent =
     createRetainedManagedProviderAuthorizationCurrentness({
@@ -296,46 +230,34 @@ export function createProviderSpawnAuthorizationAttempt<
   const cleanup = () => {
     if (cleaned || transferred) return;
     cleaned = true;
-    try {
-      composed?.cleanup?.();
-    } finally {
-      redactionLease?.close();
-      unsubscribeCurrentness?.();
-      composed = null;
-      redactionLease = null;
-      unsubscribeCurrentness = null;
-    }
+    const failures: unknown[] = [];
+    try { composed?.cleanup?.(); } catch (error) { failures.push(error); }
+    try { redactionLease?.close(); } catch (error) { failures.push(error); }
+    composed = null;
+    redactionLease = null;
+    if (failures.length === 1) throw failures[0];
+    if (failures.length > 1) throw Object.assign(
+      new AggregateError(failures, 'Provider binding cleanup failed', { cause: failures[0] }),
+      { failureCause: projectActionFailureCauseV1(failures[0]) },
+    );
   };
 
-  const revalidate = async (signal?: AbortSignal) => {
-    if (!isAuthorizationCurrent()) {
-      return {
-        ok: false as const,
-        error: createProviderErrorV1('provider_authorization_changed', {
-          connectionId: input.initial.ticket.connectionId,
-          machineId: input.initial.ticket.machineId,
-        }),
-      };
-    }
-    const managed = isManagedProviderSpawnAuthorization(input.initial);
-    const current = await input.revalidate(signal);
-    if (!current.ok) {
-      return managed
-        ? {
-            ok: false as const,
-            error: createProviderErrorV1('provider_authorization_changed', {
-              connectionId: input.initial.ticket.connectionId,
-              machineId: input.initial.ticket.machineId,
-            }),
-          }
-        : { ok: false as const, error: current.error };
-    }
-    return revalidateProviderBindingAuthorizationTicket(input.initial.ticket, current.authorization.ticket);
+  const cleanupAfterFailure = () => {
+    try { cleanup(); }
+    catch (error) { logProviderUnexpectedFailure('launch', error); }
+  };
+
+  // Admission decided authorization once. Later effect and commit points only
+  // stop on the local cancel signal; a revocation applies to the next launch.
+  const revalidate = async (signal?: AbortSignal): Promise<Readonly<{ ok: true } | { ok: false; error: ProviderErrorV1 }>> => {
+    if (input.signal?.aborted || signal?.aborted) throw new ProviderOperationAbandonedError('cancelled');
+    return { ok: true as const };
   };
 
   const materialize = async (params: Readonly<{
     binding: AgentProviderBindingResolvedFacts;
     credential: AgentProviderBindingCredential;
+    sessionId?: string;
   }>): Promise<ProviderSpawnMaterializationResult> => {
     if (composed || redactionLease || cleaned || transferred) {
       throw new Error('Provider binding materialization attempt is single-use');
@@ -343,10 +265,12 @@ export function createProviderSpawnAuthorizationAttempt<
     redactionLease = (input.createRedactionLease ?? createProviderRedactionLease)({
       values: [
         ...(params.credential.kind === 'apiKey'
-          ? renderCredential(
+          ? [...renderCredential(
               params.credential.value,
               params.binding.runtimeCredentialTransport,
-            )
+            ), ...(params.credential.additionalCredentials ?? []).flatMap(credential => renderCredential(
+              credential.value, params.binding.runtimeCredentialTransport?.additionalCredentials?.find(row => row.slotId === credential.slotId) ?? null,
+            ))]
           : []),
         ...Object.values(params.binding.endpoint.publicHeaders).filter((value) => value.length > 0),
       ],
@@ -360,7 +284,10 @@ export function createProviderSpawnAuthorizationAttempt<
       composed = await composeProviderBindingMaterialization({
         materialization: rawMaterialization,
         materializationBaseDir: input.materializationBaseDir,
-        sessionId: input.scope?.kind === 'session' ? input.scope.sessionId : input.sessionId,
+        // A fresh daemon launch commits its Session after authorization. Use
+        // that identity at materialization, before the native child can write.
+        sessionId: input.scope?.kind === 'session' ? input.scope.sessionId : input.sessionId ?? params.sessionId,
+        nativeHome: input.nativeHome,
       });
       redactionLease.add(composed.additionalRedactionValues);
       return {
@@ -370,7 +297,8 @@ export function createProviderSpawnAuthorizationAttempt<
         sessionBindingMetadata: input.initial.sessionBindingMetadata,
       };
     } catch (error) {
-      cleanup();
+      cleanupAfterFailure();
+      if (error instanceof ProviderOperationAbandonedError || error instanceof Error && error.name === 'AbortError') throw error;
       const providerError = ProviderErrorV1Schema.safeParse(error);
       if (providerError.success) return { ok: false as const, error: providerError.data };
       return {
@@ -378,48 +306,40 @@ export function createProviderSpawnAuthorizationAttempt<
         error: createProviderErrorV1('provider_materialization_failed', {
           connectionId: input.initial.ticket.connectionId,
           machineId: input.initial.ticket.machineId,
-        }),
+        }, error),
       };
     }
   };
 
   const common = {
-    isAuthorizationCurrent,
     isRetainedAuthorizationCurrent,
     revalidateBeforeEffect: revalidate,
-    revalidateBeforeCommit: async (signal?: AbortSignal) => {
-      const current = await revalidate(signal);
-      if (!current.ok) cleanup();
-      return current;
-    },
+    revalidateBeforeCommit: revalidate,
     cleanupOnFailure: cleanup,
     transferLaunchMaterializationCleanupOwnership: () => {
       (composed ?? exitComposed)?.takeCleanupOwnership();
     },
     takeCleanupOnExit: () => {
-      if (cleaned || transferred || (!composed && !redactionLease && !unsubscribeCurrentness)) return null;
+      if (cleaned || transferred || (!composed && !redactionLease)) return null;
       transferred = true;
       const transferredComposed = composed;
       exitComposed = transferredComposed;
       const transferredRedaction = redactionLease;
-      const transferredUnsubscribe = unsubscribeCurrentness;
       composed = null;
       redactionLease = null;
-      unsubscribeCurrentness = null;
       let exitCleaned = false;
       return () => {
         if (exitCleaned) return;
         exitCleaned = true;
-        try {
-          transferredComposed?.cleanup?.();
-        } finally {
-          exitComposed = null;
-          try {
-            transferredRedaction?.close();
-          } finally {
-            transferredUnsubscribe?.();
-          }
-        }
+        const failures: unknown[] = [];
+        try { transferredComposed?.cleanup?.(); } catch (error) { failures.push(error); }
+        exitComposed = null;
+        try { transferredRedaction?.close(); } catch (error) { failures.push(error); }
+        if (failures.length === 1) throw failures[0];
+        if (failures.length > 1) throw Object.assign(
+          new AggregateError(failures, 'Provider binding cleanup failed', { cause: failures[0] }),
+          { failureCause: projectActionFailureCauseV1(failures[0]) },
+        );
       };
     },
   } satisfies Omit<
@@ -433,19 +353,21 @@ export function createProviderSpawnAuthorizationAttempt<
       ...common,
       deployment: authorization.deployment,
       authorization,
-      materializeAfterHooks: async () => {
+      ...(input.createBackgroundTaskRequest ? { backgroundTaskRequest: input.createBackgroundTaskRequest(authorization) } : {}),
+      materializeAfterHooks: async (sessionId?: string) => {
       const current = await revalidate();
       if (!current.ok) return current;
       let resolvedCredential: ProviderCredentialPlaintextResultForSpawn;
       try {
         resolvedCredential = input.resolveCredential();
-      } catch {
+      } catch (error) {
+        if (error instanceof ProviderOperationAbandonedError || error instanceof Error && error.name === 'AbortError') throw error;
         return {
           ok: false as const,
           error: createProviderErrorV1('provider_secret_missing', {
             connectionId: input.initial.ticket.connectionId,
             machineId: input.initial.ticket.machineId,
-          }),
+          }, error),
         };
       }
       if (!resolvedCredential.ok) return resolvedCredential;
@@ -455,8 +377,9 @@ export function createProviderSpawnAuthorizationAttempt<
             kind: 'apiKey',
             transport: authorization.binding.runtimeCredentialTransport!,
             value: resolvedCredential.credential.value,
+            ...(resolvedCredential.credential.additionalCredentials ? { additionalCredentials: resolvedCredential.credential.additionalCredentials } : {}),
           };
-        return materialize({ binding: authorization.binding, credential });
+        return materialize({ binding: authorization.binding, credential, sessionId });
       },
     });
   }
@@ -489,13 +412,13 @@ export function createProviderSpawnAuthorizationAttempt<
       let assessed: ReturnType<typeof assessProviderEndpoint>;
       try {
         assessed = assessProviderEndpoint(normalizedUrl);
-      } catch {
+      } catch (error) {
         return {
           ok: false as const,
           error: createProviderErrorV1('provider_endpoint_unavailable', {
             connectionId: input.initial.ticket.connectionId,
             machineId: input.initial.ticket.machineId,
-          }),
+          }, error),
         };
       }
       if (assessed.locality !== 'loopback') {
@@ -530,12 +453,15 @@ export function createProviderSpawnAuthorizationAttempt<
 
 export async function createRuntimeProviderSpawnAuthorizationAttempt(input: Readonly<{
   selection: ResolveProviderSpawnAuthorizationInput['selection'];
+  sessionConfigOptionOverrides?: ResolveProviderSpawnAuthorizationInput['sessionConfigOptionOverrides'];
   machineId: string;
   agentTargetKey: string;
   agentId: string;
   lease: PluginRuntimeRegistryLease;
   getAccountSettingsSnapshot: () => ActiveAccountSettingsSnapshot | null;
-  subscribeAccountSettingsSnapshot?: (listener: () => void) => () => void;
+  /** Explicit binding recovery admits against the catalog reviewed since the previous launch. */
+  reobserveProviderCatalog?: boolean;
+  backgroundTaskDirect?: true;
   localCandidateUrlsByConnectionId?: ResolveProviderSpawnAuthorizationInput['localCandidateUrlsByConnectionId'];
   runtimeModelDescriptor?:
     ResolveProviderSpawnAuthorizationInput['runtimeModelDescriptor'];
@@ -560,10 +486,11 @@ export async function createRuntimeProviderSpawnAuthorizationAttempt(input: Read
   const authorizationStartedAt = performance.now();
   const observePhase = async <T>(phase: 'catalog' | 'agent_activation' | 'dns' | 'purpose_bindings' | 'managed_runtime' | 'model_projection', work: () => Promise<T>): Promise<T> => {
     const startedAt = performance.now();
-    const record = (status: 'started' | 'completed' | 'failed', reason?: string) => logger.infoFile('[PROVIDER] Spawn authorization phase', {
-      authorizationId, connectionId: input.selection.ref.providerConnectionId, machineId: input.machineId,
+    const record = (status: 'started' | 'completed' | 'failed', reason?: string, detail?: ReturnType<typeof readNativeStartupFailureDetail>) => logger.infoFile('[PROVIDER] Spawn authorization phase', {
+      authorizationId, connectionId: readSessionModelSelectionProviderConnectionId(input.selection), machineId: input.machineId,
       phase, status, durationMs: Math.round(performance.now() - startedAt),
       elapsedMs: Math.round(performance.now() - authorizationStartedAt), ...(reason ? { reason } : {}),
+      ...detail,
     });
     record('started');
     try {
@@ -573,7 +500,7 @@ export async function createRuntimeProviderSpawnAuthorizationAttempt(input: Read
     } catch (error) {
       const parsed = ProviderErrorV1Schema.safeParse(error);
       record('failed', error instanceof ProviderOperationAbandonedError ? error.reason
-        : parsed.success ? parsed.data.code : 'unclassified');
+        : parsed.success ? parsed.data.code : 'unclassified', readNativeStartupFailureDetail(error));
       throw error;
     }
   };
@@ -588,28 +515,23 @@ export async function createRuntimeProviderSpawnAuthorizationAttempt(input: Read
     return {
       ok: false,
       error: createProviderErrorV1('provider_connection_not_found', {
-        connectionId: input.selection.ref.providerConnectionId ?? undefined,
+        connectionId: readSessionModelSelectionProviderConnectionId(input.selection) ?? undefined,
         machineId: input.machineId,
       }),
     };
   }
   const initialScopeKey = initialSnapshot.scopeKey;
-  let catalog;
-  try {
-    catalog = initialSnapshot.providerConnectionsCatalog?.status === 'ready'
-      ? initialSnapshot.providerConnectionsCatalog
-      : await observePhase('catalog', () => awaitWithinProviderOperation(prepareProviderConnectionsCatalogForCli({ expectedScopeKey: initialScopeKey,
-          operationContext: input.savedSecretOperationContext }), admissionLifetime));
-  } catch (error) {
-    if (error instanceof ProviderOperationAbandonedError) {
-      return { ok: false, error: createProviderErrorV1('provider_endpoint_unavailable', {
-        connectionId: input.selection.ref.providerConnectionId ?? undefined, machineId: input.machineId,
-      }) };
-    }
-    throw error;
-  }
+  const catalog = !input.reobserveProviderCatalog && initialSnapshot.providerConnectionsCatalog?.status === 'ready'
+    ? initialSnapshot.providerConnectionsCatalog
+    : await observePhase('catalog', () => awaitWithinProviderOperation(
+        (input.reobserveProviderCatalog ? refreshProviderConnectionsCatalogForCli : prepareProviderConnectionsCatalogForCli)({
+          expectedScopeKey: initialScopeKey, operationContext: input.savedSecretOperationContext, signal: input.signal,
+        }), admissionLifetime));
   initialSnapshot = getAccountSettingsSnapshot();
-  if (catalog.status !== 'ready' || !initialSnapshot) return { ok: false, error: createProviderErrorV1('provider_settings_invalid') };
+  if (catalog.status !== 'ready' || !initialSnapshot) return { ok: false, error: createProviderCatalogAdmissionError(
+    !initialSnapshot ? { status: 'unavailable', reason: 'scope-retired' } : catalog,
+    { connectionId: readSessionModelSelectionProviderConnectionId(input.selection) ?? undefined, machineId: input.machineId },
+  ) };
   const definitive = resolveProviderSpawnDefinitiveRejection({
     selection: input.selection.ref,
     agentTargetKey: input.agentTargetKey,
@@ -619,27 +541,13 @@ export async function createRuntimeProviderSpawnAuthorizationAttempt(input: Read
   });
   if (!definitive.ok) return definitive;
 
-  let activationResults;
-  try {
-    activationResults = await observePhase('agent_activation', () => awaitWithinProviderOperation(
-      activateAgentRuntimeContributionOnDemand(
-        input.lease.registry,
-        input.agentId,
-      ),
-      admissionLifetime,
-    ));
-  } catch (error) {
-    if (error instanceof ProviderOperationAbandonedError) {
-      return {
-        ok: false,
-        error: createProviderErrorV1('provider_endpoint_unavailable', {
-          connectionId: input.selection.ref.providerConnectionId ?? undefined,
-          machineId: input.machineId,
-        }),
-      };
-    }
-    throw error;
-  }
+  const activationResults = await observePhase('agent_activation', () => awaitWithinProviderOperation(
+    activateAgentRuntimeContributionOnDemand(
+      input.lease.registry,
+      input.agentId,
+    ),
+    admissionLifetime,
+  ));
   const activationFailures = activationResults.filter((result) => (
     result.diagnostics.length > 0
     && !input.lease.registry.activatedPluginIds.has(result.pluginId)
@@ -655,7 +563,7 @@ export async function createRuntimeProviderSpawnAuthorizationAttempt(input: Read
     return {
       ok: false,
       error: createProviderErrorV1('agent_error', {
-        connectionId: input.selection.ref.providerConnectionId ?? undefined,
+        connectionId: readSessionModelSelectionProviderConnectionId(input.selection) ?? undefined,
         machineId: input.machineId,
       }),
     };
@@ -671,47 +579,26 @@ export async function createRuntimeProviderSpawnAuthorizationAttempt(input: Read
     });
   }
   let managedPurposeBindingSnapshot = input.managedPurposeBindingSnapshot;
-  const resolveCurrent = async (
-    lifetime = admissionLifetime,
-    admitSavedSecret = false,
-  ): Promise<ProviderSpawnAuthorizationResult> => {
-    let snapshot = getAccountSettingsSnapshot();
-    if (snapshot?.providerConnectionsCatalog?.status !== 'ready') {
-      return {
-        ok: false,
-        error: createProviderErrorV1('provider_connection_not_found', {
-          connectionId: input.selection.ref.providerConnectionId ?? undefined,
-          machineId: input.machineId,
-        }),
-      };
-    }
+  let admittedSnapshot: ActiveAccountSettingsSnapshot | null = null;
+  const resolveCurrent = async (): Promise<ProviderSpawnAuthorizationResult> => {
+    const admittedCatalog = await readProviderSpawnCatalogSnapshot({
+      readSnapshot: getAccountSettingsSnapshot, expectedScopeKey: initialScopeKey, lifetime: admissionLifetime,
+      connectionId: readSessionModelSelectionProviderConnectionId(input.selection), machineId: input.machineId,
+    });
+    if (!admittedCatalog.ok) return admittedCatalog;
+    let snapshot = admittedCatalog.snapshot;
+    let admittedSavedSecretCatalog: RuntimeProviderSavedSecretAdmission | undefined;
     const providerSettings = readProviderSettingsForCli(snapshot).settings;
-    const connectionId = input.selection.ref.providerConnectionId;
+    const connectionId = readSessionModelSelectionProviderConnectionId(input.selection);
     if (connectionId === null) {
       return { ok: false, error: createProviderErrorV1('provider_connection_not_found') };
     }
-    let dnsEvidenceByEndpointUrl;
-    try {
-      dnsEvidenceByEndpointUrl = await observePhase('dns', () => collectProviderConnectionDnsEvidence({
-        connectionId,
-        machineId: input.machineId,
-        providerSettings,
-        registry,
-        ...(input.resolveAddresses ? { resolveAddresses: input.resolveAddresses } : {}),
-        lifetime,
+    // The canonical collector skips Account-consented public configuration;
+    // Machine consent still needs its named-private endpoint classification.
+    const dnsEvidenceByEndpointUrl = await observePhase('dns', () => collectProviderConnectionDnsEvidence({
+        connectionId, machineId: input.machineId, providerSettings, registry,
+        ...(input.resolveAddresses ? { resolveAddresses: input.resolveAddresses } : {}), lifetime: admissionLifetime,
       }));
-    } catch (error) {
-      if (error instanceof ProviderOperationAbandonedError) {
-        return {
-          ok: false,
-          error: createProviderErrorV1('provider_endpoint_unavailable', {
-            connectionId,
-            machineId: input.machineId,
-          }),
-        };
-      }
-      throw error;
-    }
     const connectionResolution = resolveProviderConnectionForMachine({
       connectionId,
       machineId: input.machineId,
@@ -725,17 +612,18 @@ export async function createRuntimeProviderSpawnAuthorizationAttempt(input: Read
           }
         : {}),
     });
-    if (admitSavedSecret && connectionResolution.status === 'resolved') {
+    if (connectionResolution.status === 'resolved') {
       const admitted = await admitRuntimeProviderSavedSecret({
         connection: connectionResolution.record,
         providerSettings,
         snapshot,
         getAccountSettingsSnapshot,
-        lifetime,
+        lifetime: admissionLifetime,
         ...(input.savedSecretOperationContext ? { operationContext: input.savedSecretOperationContext } : {}),
       });
       if (!admitted.ok) return admitted;
       snapshot = admitted.snapshot;
+      admittedSavedSecretCatalog = admitted;
     }
     if (
       connectionResolution.status === 'resolved'
@@ -768,7 +656,7 @@ export async function createRuntimeProviderSpawnAuthorizationAttempt(input: Read
                 deployment.purposeBindingIntents,
               resolveBindingIntent,
               signal,
-            }), lifetime));
+            }), admissionLifetime));
         } catch (error) {
           return {
             ok: false,
@@ -802,12 +690,12 @@ export async function createRuntimeProviderSpawnAuthorizationAttempt(input: Read
         managedProviderRuntime =
           await observePhase('managed_runtime', () => awaitWithinProviderOperation(acquireManagedProviderRuntime(
             deployment.implementationIdentity,
-          ), lifetime)) ?? undefined;
+          ), admissionLifetime)) ?? undefined;
       } catch (error) {
-        if (error instanceof ProviderOperationAbandonedError) return {
-          ok: false, error: createProviderErrorV1('provider_endpoint_unavailable', { connectionId, machineId: input.machineId }),
-        };
-        managedProviderRuntime = undefined;
+        if (error instanceof ProviderOperationAbandonedError || error instanceof Error && error.name === 'AbortError') throw error;
+        return { ok: false, error: createProviderErrorV1('provider_connection_invalid', {
+          connectionId, machineId: input.machineId,
+        }, error) };
       }
       if (!managedProviderRuntime?.isCurrent()) {
         return {
@@ -823,28 +711,33 @@ export async function createRuntimeProviderSpawnAuthorizationAttempt(input: Read
     if (connectionResolution.status === 'resolved'
       && connectionResolution.record.deployment.kind === 'managedLocal') {
       try {
-        additionalModelIds = Object.values(selectProviderSpawnClaudeHelperModels({
+        additionalModelIds = Object.values(selectProviderSpawnRoleModels({
           adapter: readLeasedAgentProviderBindingAdapter({ lease: input.lease, agentId: input.agentId })?.adapter,
-          configuredModels: connectionResolution.record.connection.claudeHelperModels,
+          configuredModels: connectionResolution.record.connection.roleModels,
         }) ?? {});
-      } catch {
+      } catch (error) {
         return { ok: false, error: createProviderErrorV1('provider_incompatible_with_agent', {
           connectionId, machineId: input.machineId,
-        }) };
+        }, error) };
       }
     }
     let runtimeModelObservation: ProviderRuntimeCatalogSelectionObservation | null;
+    const readModelProjection = input.readModelProjection;
     try {
       runtimeModelObservation = await observePhase('model_projection', () => awaitAbortableWithinProviderOperation(signal => resolveProviderRuntimeCatalogSelectionObservation({
           selection: input.selection,
           machineId: input.machineId,
           accountSettings: snapshot.settings,
           savedSecretResources: snapshot.savedSecretResources,
+          savedSecretMaterializer: createSavedSecretMaterializerFromSnapshotV1(snapshot, {
+            isCurrent: () => !admissionLifetime.signal?.aborted,
+          }),
           providerSettings,
           registry,
           dnsEvidenceByEndpointUrl,
           ...(input.runtimeStateStore ? { runtimeStateStore: input.runtimeStateStore } : {}),
-          ...(input.readModelProjection ? { readModelProjection: input.readModelProjection } : {}),
+          ...(readModelProjection ? { readModelProjection: (request, signal) =>
+            readModelProjection(request, signal, admittedSavedSecretCatalog) } : {}),
           signal,
           ...(additionalModelIds ? { additionalModelIds } : {}),
           ...(input.resolveManagedPurposeBindingIntent
@@ -859,12 +752,13 @@ export async function createRuntimeProviderSpawnAuthorizationAttempt(input: Read
           ...(input.localCandidateUrlsByConnectionId
             ? { localCandidateUrlsByConnectionId: input.localCandidateUrlsByConnectionId }
             : {}),
-        }), lifetime));
+        }), admissionLifetime));
     } catch (error) {
+      if (error instanceof ProviderOperationAbandonedError || error instanceof Error && error.name === 'AbortError') throw error;
       const parsed = ProviderErrorV1Schema.safeParse(error);
       return { ok: false, error: parsed.success ? parsed.data : createProviderErrorV1('provider_endpoint_unavailable', {
         connectionId, machineId: input.machineId,
-      }) };
+      }, error) };
     }
     const remotePlacement = connectionResolution.status === 'resolved'
       && connectionResolution.record.deployment.kind === 'managedLocal'
@@ -872,8 +766,9 @@ export async function createRuntimeProviderSpawnAuthorizationAttempt(input: Read
     const runtimeModelDescriptor =
       remotePlacement ? runtimeModelObservation?.model ?? null
         : input.runtimeModelDescriptor ?? runtimeModelObservation?.model ?? null;
-    const authorization = resolveProviderSpawnAuthorization({
+    const authorizationInput: Parameters<typeof prepareProviderSpawnAuthorization>[0] = {
       selection: input.selection,
+      ...(input.sessionConfigOptionOverrides ? { sessionConfigOptionOverrides: input.sessionConfigOptionOverrides } : {}),
       machineId: input.machineId,
       agentTargetKey: input.agentTargetKey,
       agentId: input.agentId,
@@ -895,15 +790,30 @@ export async function createRuntimeProviderSpawnAuthorizationAttempt(input: Read
       ...(runtimeModelObservation !== null
         ? { runtimeCatalogSnapshotExists: true }
         : {}),
-    });
+    };
+    const prepared = prepareProviderSpawnAuthorization(authorizationInput);
+    if (!prepared.ok) return prepared;
+    if (prepared.companion) {
+      const admitted = await admitRuntimeProviderSavedSecret({
+        ...prepared.companion, providerSettings, snapshot, getAccountSettingsSnapshot, lifetime: admissionLifetime,
+        ...(admittedSavedSecretCatalog ? { admittedPrimaryCredential: admittedSavedSecretCatalog } : {}),
+        ...(input.savedSecretOperationContext ? { operationContext: input.savedSecretOperationContext } : {}),
+      });
+      if (!admitted.ok) return admitted;
+      snapshot = admitted.snapshot;
+    }
+    const authorization = prepared.authorize({
+      accountSettings: snapshot.settings, savedSecretResources: snapshot.savedSecretResources,
+      savedSecretMaterializer: createSavedSecretMaterializerFromSnapshotV1(snapshot, {
+        isCurrent: () => !admissionLifetime.signal?.aborted,
+      }) });
     if (!authorization.ok) return authorization;
-    const modelLoadDescriptor =
-      connectionResolution.status === 'resolved'
-      && connectionResolution.record.source.kind === 'contribution'
-        ? connectionResolution.record.source.definition.modelLoad ?? null
-        : null;
+    admittedSnapshot = snapshot;
+    const modelLoadTarget = connectionResolution.status === 'resolved'
+      ? resolveProviderModelLoadTarget(connectionResolution.record)
+      : null;
     const modelLoadPreflight = evaluateProviderModelLoadPreflight({
-      descriptor: modelLoadDescriptor,
+      descriptor: modelLoadTarget?.status === 'available' ? modelLoadTarget.descriptor : null,
       loadState: runtimeModelObservation?.loadState ?? 'unknown',
     });
     if (modelLoadPreflight.status === 'blocked') {
@@ -918,79 +828,30 @@ export async function createRuntimeProviderSpawnAuthorizationAttempt(input: Read
     }
     return authorization;
   };
-  const initial = await resolveCurrent(admissionLifetime, true);
+  const initial = await resolveCurrent();
   if (!initial.ok) return initial;
+  const credentialReference = initial.authorization.credentialReference;
+  let savedSecretMaterializer: SavedSecretMaterializerV1 | undefined;
+  try {
+    savedSecretMaterializer = admittedSnapshot && credentialReference.kind === 'apiKey'
+      ? await acquireSavedSecretMaterializerForOperation({
+      snapshot: admittedSnapshot,
+      references: [{ ref: credentialReference.secretId }, ...(credentialReference.additionalCredentials ?? []).map(row => ({ ref: row.secretId }))],
+      operationContext: input.savedSecretOperationContext,
+      secretSources: input.lease.registry.secretSources,
+      signal: admissionLifetime.signal,
+      isCurrent: () => getAccountSettingsSnapshot()?.scopeKey === initialScopeKey && !admissionLifetime.signal?.aborted,
+      }) : undefined;
+  } catch (error) {
+    if (error instanceof ProviderOperationAbandonedError || error instanceof Error && error.name === 'AbortError') throw error;
+    return { ok: false, error: providerSavedSecretAdmissionError(error, {
+      connectionId: initial.authorization.ticket.connectionId, machineId: input.machineId,
+    }) };
+  }
   const retainedManagedRuntimeBindingBasis =
     isManagedProviderSpawnAuthorization(initial.authorization)
       ? projectProviderRuntimeBindingBasis(initial.authorization)
       : null;
-  const resolveManagedAuthorizationCurrentnessBasis = ():
-    ManagedProviderAuthorizationCurrentnessBasis | null => {
-    if (!isManagedProviderSpawnAuthorization(initial.authorization)) return null;
-    const snapshot = getAccountSettingsSnapshot();
-    if (snapshot?.providerConnectionsCatalog?.status !== 'ready') return null;
-    const current = resolveProviderConnectionForMachine({
-      connectionId: initial.authorization.ticket.connectionId,
-      machineId: input.machineId,
-      providerSettings: readProviderSettingsForCli(snapshot).settings,
-      registry,
-      dnsEvidenceByEndpointUrl: new Map(),
-    });
-    if (
-      current.status !== 'resolved'
-      || !current.record.authorization.authorized
-      || current.record.deployment.kind !== 'managedLocal'
-      || current.record.source.kind !== 'contribution'
-    ) {
-      return null;
-    }
-    const contribution = registry.providersByContributionKey.get(
-      current.record.source.contributionKey,
-    );
-    if (
-      !contribution
-      || contribution.definition.managedRuntime?.kind !== 'managed'
-      || contribution.identity.pluginId
-        !== current.record.deployment.implementationIdentity.pluginId
-      || contribution.identity.localId
-        !== current.record.deployment.implementationIdentity.localId
-      || !initial.authorization.deployment.implementation
-        .runtime.isCurrent()
-    ) {
-      return null;
-    }
-    return {
-      ticket: {
-        connectionId: current.record.connectionId,
-        machineId: current.record.machineId,
-        connectionSecurityFingerprint:
-          current.record.connectionSecurityFingerprint,
-        grantFingerprint: current.record.authorization.grantFingerprint,
-      },
-      deployment: {
-        contribution,
-        implementation: {
-          implementationIdentity:
-            current.record.deployment.implementationIdentity,
-          managedRuntime:
-            current.record.deployment.managedRuntime,
-          runtime:
-            initial.authorization.deployment.implementation.runtime,
-          purposeBindings:
-            initial.authorization.deployment.implementation.purposeBindings,
-        },
-      },
-    };
-  };
-  const isManagedAuthorizationCurrent = (): boolean => {
-    if (!isManagedProviderSpawnAuthorization(initial.authorization)) return true;
-    const current = resolveManagedAuthorizationCurrentnessBasis();
-    return current !== null
-      && sameManagedProviderAuthorizationCurrentnessBasis(
-        initial.authorization,
-        current,
-      );
-  };
   const isManagedRetainedAuthorizationCurrent = (): boolean => {
     if (!isManagedProviderSpawnAuthorization(initial.authorization)) {
       return false;
@@ -1008,17 +869,28 @@ export async function createRuntimeProviderSpawnAuthorizationAttempt(input: Read
     ok: true,
     attempt: createProviderSpawnAuthorizationAttempt({
       initial: initial.authorization,
-      revalidate: (signal) => resolveCurrent(signal
-        ? {
-            ...admissionLifetime,
-            signal: admissionLifetime.signal
-              ? AbortSignal.any([admissionLifetime.signal, signal])
-              : signal,
-          }
-        : admissionLifetime),
+      nativeHome: readLeasedAgentProviderNativeHome({ lease: input.lease, agentId: input.agentId }),
+      signal: admissionLifetime.signal,
+      ...(input.backgroundTaskDirect ? { createBackgroundTaskRequest: authorization => bindExternalBackgroundTaskBrokerRequest({
+        authorization, signal: admissionLifetime.signal,
+        isCurrent: () => getAccountSettingsSnapshot()?.scopeKey === initialScopeKey && !admissionLifetime.signal?.aborted,
+        acquireRequestCredential: async signal => {
+          if (authorization.credentialReference.kind === 'none') return createHeaderlessBackgroundTaskCredentialLease();
+          const transport = authorization.binding.runtimeCredentialTransport;
+          if (!transport || !savedSecretMaterializer) throw createProviderErrorV1('provider_credential_transport_unavailable');
+          const result = await resolveRuntimeProviderCredential({
+            credentialRef: { connectionId: authorization.ticket.connectionId, machineId: input.machineId,
+              reference: authorization.credentialReference, transport, protocol: authorization.binding.endpoint.protocol,
+              admittedSnapshot: admittedSnapshot ?? undefined },
+            getAccountSettingsSnapshot, signal, resolveSavedSecretMaterializer: async () => savedSecretMaterializer,
+          });
+          if (!result.ok) throw result.error;
+          return result.lease;
+        },
+      }) } : {}),
       resolveCredential: () => {
-        const snapshot = getAccountSettingsSnapshot();
-        if (!snapshot) {
+        const snapshot = admittedSnapshot;
+        if (!snapshot || getAccountSettingsSnapshot()?.scopeKey !== initialScopeKey) {
           return {
             ok: false,
             error: createProviderErrorV1('provider_authorization_changed', {
@@ -1032,7 +904,7 @@ export async function createRuntimeProviderSpawnAuthorizationAttempt(input: Read
           accountSettings: snapshot.settings,
           savedSecretResources: snapshot.savedSecretResources,
           settingsSecretsReadKeys: snapshot.settingsSecretsReadKeys,
-          ...(input.savedSecretOperationContext ? { isCurrent: () => input.savedSecretOperationContext?.readSnapshot() === snapshot } : {}),
+          savedSecretMaterializer: savedSecretMaterializer ?? null,
           connectionId: initial.authorization.ticket.connectionId,
           machineId: input.machineId,
         });
@@ -1046,11 +918,7 @@ export async function createRuntimeProviderSpawnAuthorizationAttempt(input: Read
       }),
       materializationBaseDir: input.materializationBaseDir,
       ...(input.scope ? { scope: input.scope } : { sessionId: input.sessionId }),
-      isCurrent: isManagedAuthorizationCurrent,
       isRetainedPolicyCurrent: isManagedRetainedAuthorizationCurrent,
-      ...(input.subscribeAccountSettingsSnapshot
-        ? { subscribeCurrentness: input.subscribeAccountSettingsSnapshot }
-        : {}),
     }),
   };
 }

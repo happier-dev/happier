@@ -1,95 +1,112 @@
 import * as React from 'react';
-import { Platform, View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 
-import { normalizeSecretKey } from '@/auth/recovery/secretKeyBackup';
+import { parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
+import { encodeBase64 } from '@/encryption/base64';
 import { authenticationErrorMessage } from '@/auth/flows/authenticationErrorMessage';
-import { IconButton } from '@/components/ui/buttons/IconButton';
-import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { resolveMinimumInteractiveTargetSize } from '@/components/ui/interactiveTargetSize';
-import { Text, TextInput } from '@/components/ui/text/Text';
-import { Typography } from '@/constants/Typography';
-import { decodeBase64 } from '@/encryption/base64';
+import { WelcomeActionCard } from '@/components/onboarding/preAuth/WelcomeActionCard';
+import { StepFieldHelp, StepForm, StepQuietAction, type HostedStepPrimary } from '@/components/onboarding/unauthShell/StepFormParts';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { StepActions } from '@/components/onboarding/unauthShell/UnauthenticatedStep';
+import { StepPrimaryButton, useStepBackOverride } from '@/components/onboarding/unauthShell/stepBack';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { getClipboardStringTrimmedSafe } from '@/utils/ui/clipboard';
+import type { TextInput } from '@/components/ui/text/Text';
+
+import { RecoveryKeyCells } from './RecoveryKeyCells';
 import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
 
 export type SecretKeyEntrySubmitResult =
     | Readonly<{ kind: 'completed' }>
     | Readonly<{ kind: 'invalid_key' }>
+    | Readonly<{ kind: 'home_required' }>
     | Readonly<{ kind: 'failed'; error?: unknown; home?: string }>
     | Readonly<{ kind: 'cancelled' }>;
 
 export type SecretKeyEntryFormProps = Readonly<{
-    description: string;
+    /** One line under the key saying what it is for, when the host's heading does not already say it. */
+    description?: string;
     submitTitle: string;
-    onSubmit: (input: Readonly<{ normalizedKey: string; secret: Uint8Array }>) => Promise<SecretKeyEntrySubmitResult>;
+    onSubmit: (input: Readonly<{ normalizedKey: string; secret: Uint8Array; locator?: Uint8Array }>) => Promise<SecretKeyEntrySubmitResult>;
     onBack?: () => void;
-    /** A quieter alternative to entering the key (e.g. scanning instead), rendered with Back's weight. */
-    secondaryAction?: Readonly<{ label: string; onPress: () => void }>;
+    /** A quieter way on, under the actions (Lost your key?, scanning instead). */
+    secondaryAction?: Readonly<{ label: string; onPress: () => void; testID?: string }>;
+    /** Focus the key on arrival (default). A host offering several ways focuses only the first. */
+    autoFocus?: boolean;
+    /**
+     * A host with its own footer (a flow sheet's choice row) draws Sign in there: the form publishes it and draws the
+     * key on the row's edge with the clipboard as a quiet link, and no actions of its own.
+     */
+    onPrimaryChange?: (primary: HostedStepPrimary | null) => void;
 }>;
 
+const DESCRIPTION_ID = 'restore-manual-secret-help';
+/** A typed character before the person asks to see the key: the key never reaches the page's text unasked. */
+const MASK = '•';
+
 const stylesheet = StyleSheet.create((theme) => ({
-    help: {
-        marginBottom: theme.space.s16,
-        ...Typography.variant('body'),
-        color: theme.colors.text.secondary,
-    },
-    label: {
-        marginBottom: theme.space.s8,
-        ...Typography.variant('label', 'semiBold'),
-        color: theme.colors.text.primary,
-    },
-    input: {
-        backgroundColor: theme.colors.input.background,
-        borderWidth: 1,
-        borderColor: theme.colors.border.default,
-        padding: theme.space.s16,
-        paddingRight: 58,
-        borderRadius: 14,
-        ...Typography.mono(),
-        fontSize: 14,
-        lineHeight: 20,
-        minHeight: 54,
-        color: theme.colors.input.text,
-    },
-    inputWrapper: {
+    root: {
         width: '100%',
-        position: 'relative',
-        marginBottom: theme.space.s8,
+        alignItems: 'center',
+        gap: theme.space.s24,
     },
-    revealButton: {
-        position: 'absolute',
-        right: 13,
-        top: 13,
+    help: {
+        alignItems: 'center',
     },
-    error: {
-        marginBottom: theme.space.s16,
-        fontSize: 14,
-        lineHeight: 20,
-        color: theme.colors.state.danger.foreground,
-        ...Typography.default(),
+    actions: {
+        width: '100%',
+        alignItems: 'center',
+        gap: theme.space.s16,
+    },
+    // In a host's row: the key, its line and the quiet links on one left edge, a field's rhythm apart.
+    hosted: {
+        width: '100%',
+        gap: theme.space.s8,
+    },
+    hostedLinks: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        alignItems: 'center',
+        columnGap: theme.space.s16,
     },
 }));
 
+/**
+ * The one recovery-key entry (lab direction A "Your recovery key"): the key as the printed key's cells, the clipboard
+ * one press away while it is empty (then the choice to show it), the step's Sign in with Back to its left, and a quiet
+ * way on. The key stays masked until the person shows it.
+ */
 export const SecretKeyEntryForm = React.memo(function SecretKeyEntryForm(props: SecretKeyEntryFormProps) {
-    const { theme } = useUnistyles();
     const styles = stylesheet;
     const inputRef = React.useRef<React.ElementRef<typeof TextInput>>(null);
-    const draftRef = React.useRef('');
     const submitInFlightRef = React.useRef(false);
     const mountedRef = React.useRef(true);
     const [secretKey, setSecretKey] = React.useState('');
     const [revealed, setRevealed] = React.useState(false);
     const [error, setError] = React.useState<string | null>(null);
     const [submitPending, setSubmitPending] = React.useState(false);
+    const onBack = useEventCallback(() => props.onBack?.());
+    useStepBackOverride(props.onBack ? onBack : undefined);
 
     React.useEffect(() => {
         mountedRef.current = true;
         return () => {
             mountedRef.current = false;
-            draftRef.current = '';
         };
     }, []);
+
+    const changeKey = React.useCallback((value: string) => {
+        setSecretKey(value);
+        setError(null);
+    }, []);
+
+    const pasteFromClipboard = React.useCallback(async () => {
+        const pasted = await getClipboardStringTrimmedSafe();
+        if (!mountedRef.current || !pasted) return;
+        changeKey(pasted);
+    }, [changeKey]);
 
     const submit = React.useCallback(async () => {
         if (submitInFlightRef.current) return;
@@ -103,37 +120,35 @@ export const SecretKeyEntryForm = React.memo(function SecretKeyEntryForm(props: 
                 return;
             }
 
-            let normalizedKey: string;
-            let secret: Uint8Array;
-            try {
-                normalizedKey = normalizeSecretKey(trimmedKey);
-                secret = decodeBase64(normalizedKey, 'base64url');
-                if (secret.length !== 32) throw new Error('Invalid secret key length');
-            } catch {
+            const recovery = parseRecoveryKey(trimmedKey);
+            if (!recovery.ok) {
                 setError(t('connect.invalidSecretKey'));
                 inputRef.current?.focus();
                 return;
             }
+            const { bytes: secret, locator } = recovery;
+            const normalizedKey = encodeBase64(secret, 'base64url');
 
             setError(null);
             let result: SecretKeyEntrySubmitResult;
             try {
-                result = await props.onSubmit({ normalizedKey, secret });
+                result = await props.onSubmit({ normalizedKey, secret, ...(locator ? { locator } : {}) });
             } finally {
                 secret.fill(0);
             }
             if (result.kind === 'completed') {
-                draftRef.current = '';
                 setSecretKey('');
                 return;
             }
             if (result.kind === 'cancelled') return;
             if (result.kind === 'invalid_key') {
                 setError(t('connect.invalidSecretKey'));
+            } else if (result.kind === 'home_required') {
+                setError(t('connect.recoveryKeyHomeRequired'));
             } else if (result.error instanceof HappyError && result.error.kind === 'auth') {
                 setError(authenticationErrorMessage(result.error, result.home));
             } else {
-                setError(result.error === undefined || result.error instanceof TypeError
+                setError(result.error instanceof TypeError
                     || result.error instanceof HappyError && (result.error.kind === 'network' || result.error.kind === 'server')
                     ? t('welcome.serverUnavailableTitle') : t('errors.operationFailed'));
             }
@@ -144,70 +159,92 @@ export const SecretKeyEntryForm = React.memo(function SecretKeyEntryForm(props: 
         }
     }, [props, secretKey]);
 
-    return (
-        <>
-            <Text style={styles.label}>{t('connect.secretKeyInputLabel')}</Text>
-            <View style={styles.inputWrapper}>
-                <TextInput
-                    ref={inputRef}
-                    testID="restore-manual-secret-input"
-                    accessibilityLabel={t('connect.secretKeyInputLabel')}
-                    style={styles.input}
-                    placeholder={t('connect.secretKeyPlaceholder')}
-                    placeholderTextColor={theme.colors.input.placeholder}
-                    value={secretKey}
-                    onChangeText={(value) => {
-                        draftRef.current = value;
-                        setSecretKey(value);
-                        if (error) setError(null);
-                    }}
-                    onSubmitEditing={() => {
-                        void submit();
-                    }}
-                    secureTextEntry={!revealed}
-                    autoFocus
-                    autoCapitalize="none"
-                    autoComplete="off"
-                    autoCorrect={false}
-                    returnKeyType="go"
-                    blurOnSubmit={false}
-                    multiline={false}
-                />
-                <View style={styles.revealButton}>
-                    <IconButton
-                        testID="restore-manual-secret-reveal"
-                        accessibilityLabel={revealed ? t('settingsAccount.tapToHide') : t('settingsAccount.tapToReveal')}
-                        iconName={revealed ? 'eye-slash' : 'eye'}
-                        variant="plain"
-                        size={28}
-                        minimumInteractiveTargetSize={resolveMinimumInteractiveTargetSize(Platform.OS)}
-                        onPress={() => setRevealed((value) => !value)}
-                    />
+    // A host's footer draws Sign in: publish what it shows; its press reads the latest submit.
+    const { onPrimaryChange, submitTitle } = props;
+    const submitRef = React.useRef(submit);
+    submitRef.current = submit;
+    React.useLayoutEffect(() => {
+        onPrimaryChange?.({ label: submitTitle, loading: submitPending, onPress: () => submitRef.current() });
+    }, [onPrimaryChange, submitPending, submitTitle]);
+    React.useLayoutEffect(() => (onPrimaryChange ? () => onPrimaryChange(null) : undefined), [onPrimaryChange]);
+
+    const shown = revealed ? secretKey : secretKey.replace(/[^\s-]/gu, MASK);
+    const helpLine = error
+        ? <StepFieldHelp testID="restore-manual-secret-error" nativeID={DESCRIPTION_ID} tone="error">{error}</StepFieldHelp>
+        : props.description
+            ? <StepFieldHelp nativeID={DESCRIPTION_ID}>{props.description}</StepFieldHelp>
+            : null;
+
+    const keyCells = (
+        <RecoveryKeyCells
+            ref={inputRef}
+            align={onPrimaryChange ? 'start' : 'center'}
+            testID="restore-manual-secret-input"
+            accessibilityLabel={t('connect.secretKeyInputLabel')}
+            accessibilityDescribedBy={helpLine ? DESCRIPTION_ID : undefined}
+            value={secretKey}
+            shown={shown}
+            onChangeText={changeKey}
+            onSubmitEditing={() => { void submit(); }}
+            invalid={error !== null}
+            secureTextEntry={!revealed}
+            autoFocus={props.autoFocus !== false}
+        />
+    );
+    // One slot: the clipboard while the key is empty, then the choice to show what was entered.
+    const clipboardOrReveal = secretKey.length === 0
+        ? { testID: 'restore-manual-paste', icon: 'clipboard' as const, label: t('connect.pasteFromClipboard'), onPress: () => { void pasteFromClipboard(); } }
+        : { testID: 'restore-manual-secret-reveal', icon: revealed ? 'eye-slash' as const : 'eye' as const,
+            label: revealed ? t('settingsAccount.hideRecoveryKey') : t('settingsAccount.showRecoveryKey'), onPress: () => setRevealed((value) => !value) };
+
+    if (onPrimaryChange) {
+        // Lab home-signin-1204 s1: the key on the row's text column, its line, then the clipboard as a quiet link.
+        return (
+            <View style={styles.hosted}>
+                {keyCells}
+                {helpLine}
+                <View style={styles.hostedLinks}>
+                    <TextLinkButton testID={clipboardOrReveal.testID} size="meta" icon={clipboardOrReveal.icon}
+                        label={clipboardOrReveal.label} onPress={clipboardOrReveal.onPress} />
+                    {props.secondaryAction ? (
+                        <TextLinkButton testID={props.secondaryAction.testID ?? 'restore-manual-secondary'} size="meta"
+                            label={props.secondaryAction.label} onPress={props.secondaryAction.onPress} />
+                    ) : null}
                 </View>
             </View>
-            <Text style={styles.help}>{props.description}</Text>
-            {error ? (
-                <Text testID="restore-manual-secret-error" accessibilityRole="alert" style={styles.error}>
-                    {error}
-                </Text>
-            ) : null}
-            <RoundButton testID="restore-manual-submit" title={props.submitTitle} action={submit} loading={submitPending} />
-            {props.secondaryAction ? (
-                <RoundButton
-                    testID="restore-manual-secondary"
-                    title={props.secondaryAction.label}
-                    display="inverted"
-                    onPress={props.secondaryAction.onPress}
+        );
+    }
+
+    return (
+        <View style={styles.root}>
+            {/* The key stands in the step's field column, like every other signed-out field, and lays itself out by it. */}
+            <StepForm>{keyCells}</StepForm>
+            {helpLine ? <View style={styles.help}>{helpLine}</View> : null}
+            <View style={styles.actions}>
+                <WelcomeActionCard
+                    testID={clipboardOrReveal.testID}
+                    presentation="pill"
+                    iconName={clipboardOrReveal.icon}
+                    title={clipboardOrReveal.label}
+                    escape
+                    onPress={clipboardOrReveal.onPress}
                 />
-            ) : null}
-            {props.onBack ? (
-                <RoundButton
-                    testID="restore-manual-back"
-                    title={t('common.back')}
-                    display="inverted"
-                    onPress={props.onBack}
-                />
-            ) : null}
-        </>
+                <StepActions onBack={props.onBack ? onBack : undefined}>
+                    <StepPrimaryButton
+                        testID="restore-manual-submit"
+                        title={props.submitTitle}
+                        onPress={submit}
+                        loading={submitPending}
+                    />
+                    {props.secondaryAction ? (
+                        <StepQuietAction
+                            testID={props.secondaryAction.testID ?? 'restore-manual-secondary'}
+                            label={props.secondaryAction.label}
+                            onPress={props.secondaryAction.onPress}
+                        />
+                    ) : null}
+                </StepActions>
+            </View>
+        </View>
     );
 });

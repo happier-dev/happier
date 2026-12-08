@@ -1,0 +1,172 @@
+{
+  "basis": "Settled solo Machine, manual run of one deterministic step using a small stored definition. Start-to-terminal work excludes daemon boot and optional step integrations. Bytes reserve compact envelopes, definition, run journal and terminal receipt.",
+  "operations": [
+    {
+      "id": "admit-run",
+      "consumer": "Action boundary and enrolled daemon",
+      "reason": "security",
+      "why": "Bind authorization to the requester, operation and assigned Machine and verify it across the daemon trust boundary.",
+      "http": [
+        {
+          "endpoint": "POST /v1/actions/workflow.run.start/execution-authorization",
+          "count": 1,
+          "bytes": 4096
+        },
+        {
+          "endpoint": "POST /v1/actions/workflow.run.start",
+          "count": 1,
+          "bytes": 8192
+        },
+        {
+          "endpoint": "POST /v1/actions/workflow.run.start/execution-authorization/verify",
+          "count": 1,
+          "bytes": 4096
+        }
+      ],
+      "sql": [
+        {
+          "endpoint": "POST /v1/actions/workflow.run.start/execution-authorization",
+          "verb": "SELECT",
+          "table": "Account",
+          "count": 1
+        },
+        {
+          "endpoint": "POST /v1/actions/workflow.run.start/execution-authorization",
+          "verb": "SELECT",
+          "table": "Machine",
+          "count": 1
+        },
+        {
+          "endpoint": "POST /v1/actions/workflow.run.start",
+          "verb": "SELECT",
+          "table": "Account",
+          "count": 1
+        },
+        {
+          "endpoint": "POST /v1/actions/workflow.run.start/execution-authorization/verify",
+          "verb": "SELECT",
+          "table": "Account",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "resolve-definition",
+      "consumer": "Workflow step executor",
+      "reason": "feature",
+      "why": "Pin the active definition and revision for execution.",
+      "http": [
+        {
+          "endpoint": "GET /v1/artifacts/:id",
+          "count": 1,
+          "bytes": 5120
+        }
+      ],
+      "sql": [
+        {
+          "endpoint": "GET /v1/artifacts/:id",
+          "verb": "SELECT",
+          "table": "Artifact",
+          "count": 1
+        },
+        {
+          "endpoint": "GET /v1/artifacts/:id",
+          "verb": "SELECT",
+          "table": "Account",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "claim-run",
+      "consumer": "Workflow run executor",
+      "reason": "correctness",
+      "why": "Atomically create and claim the run before authorizing step side effects.",
+      "http": [
+        {
+          "endpoint": "POST /v3/automations/runs/claim",
+          "count": 1,
+          "bytes": 4096
+        }
+      ],
+      "sql": [
+        {
+          "endpoint": "POST /v3/automations/runs/claim",
+          "verb": "BEGIN",
+          "table": null,
+          "count": 1
+        },
+        {
+          "endpoint": "POST /v3/automations/runs/claim",
+          "verb": "COMMIT",
+          "table": null,
+          "count": 1
+        },
+        {
+          "endpoint": "POST /v3/automations/runs/claim",
+          "verb": "SELECT",
+          "table": "AutomationRun",
+          "count": 1
+        },
+        {
+          "endpoint": "POST /v3/automations/runs/claim",
+          "verb": "INSERT",
+          "table": "AutomationRun",
+          "count": 1
+        },
+        {
+          "endpoint": "POST /v3/automations/runs/claim",
+          "verb": "UPDATE",
+          "table": "AutomationRun",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "checkpoint-and-receipt",
+      "consumer": "Workflow executor and run activity",
+      "reason": "correctness",
+      "why": "Persist the step outcome and terminal run state and make the committed receipt observable through existing change delivery.",
+      "http": [
+        {
+          "endpoint": "POST /v3/automations/runs/workflow-storage",
+          "count": 2,
+          "bytes": 8192
+        }
+      ],
+      "sql": [
+        {
+          "endpoint": "POST /v3/automations/runs/workflow-storage",
+          "verb": "BEGIN",
+          "table": null,
+          "count": 2
+        },
+        {
+          "endpoint": "POST /v3/automations/runs/workflow-storage",
+          "verb": "COMMIT",
+          "table": null,
+          "count": 2
+        },
+        {
+          "endpoint": "POST /v3/automations/runs/workflow-storage",
+          "verb": "UPDATE",
+          "table": "AutomationRun",
+          "count": 2
+        },
+        {
+          "endpoint": "POST /v3/automations/runs/workflow-storage",
+          "verb": "INSERT",
+          "table": "AutomationRunEvent",
+          "count": 2
+        },
+        {
+          "endpoint": "POST /v3/automations/runs/workflow-storage",
+          "verb": "INSERT",
+          "table": "AccountChange",
+          "count": 1
+        }
+      ]
+    }
+  ],
+  "responseBytes": "responseBodyWireBytes"
+}

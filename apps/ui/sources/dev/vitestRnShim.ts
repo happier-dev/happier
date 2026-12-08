@@ -97,7 +97,14 @@ export async function loadVitestModuleForNodeRequire<T>(
 ): Promise<Readonly<{ module: T; dispose: () => void }>> {
     // Never inspect Vitest's evaluated flag: it is also set for rejected modules.
     // Awaiting the actual import proves that no partial namespace is exposed.
-    const namespace = await load();
+    return installVitestModuleForNodeRequire(moduleUrl, await load());
+}
+
+/** Publish a module whose Vitest import has already settled. */
+export function installVitestModuleForNodeRequire<T>(
+    moduleUrl: URL,
+    namespace: T,
+): Readonly<{ module: T; dispose: () => void }> {
     const { createRequire } = getVitestNodeBuiltin<NodeBuiltinModule>('node:module');
     const { fileURLToPath } = getVitestNodeBuiltin<NodeBuiltinUrl>('node:url');
     const nodeRequire = createRequire(moduleUrl);
@@ -148,7 +155,6 @@ export function installVitestRnShim(options: VitestRnShimOptions = {}): void {
     })();
     const nodeRequire = createRequire(requireBase);
     const Module = nodeRequire('node:module') as NodeModuleWithLoader;
-    const react = nodeRequire('react');
     const recentLoads: string[] = [];
 
     const resolveAlias = (request: string): string => resolve(sourcesDir, request.slice(2));
@@ -199,9 +205,6 @@ export function installVitestRnShim(options: VitestRnShimOptions = {}): void {
                 // opaque asset reference instead of executing plugin code
                 // during test-module collection.
                 if (BUNDLED_PLUGIN_UI_CJS_ASSET.test(request)) return request;
-                // External CJS renderers can carry a private peer copy. Share the
-                // same real React module as Vite's deduped first-party imports.
-                if (request === 'react') return react;
                 if (request === 'react-native') return reactNativeRootStub;
                 if (request.startsWith('react-native/')) return reactNativeInternalProxy;
                 if (request === 'expo-constants' || request.startsWith('expo-constants/')) return expoConstantsStub;

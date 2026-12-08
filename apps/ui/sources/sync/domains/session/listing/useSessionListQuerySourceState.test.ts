@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { FeaturesResponseSchema, type SessionListQueryV1 } from '@happier-dev/protocol';
+import { FeaturesResponseSchema} from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import { type SessionListQueryV1 } from '@happier-dev/protocol/sessions/listing/query';
 
 import type { ServerFeaturesMainSelectionSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
 import type { FeatureLocalPolicySettings } from '@/sync/domains/features/featureLocalPolicy';
@@ -39,6 +40,17 @@ function readyFoldersSnapshot(enabled: boolean) {
 const DEFAULT_LOCAL_POLICY: FeatureLocalPolicySettings = { experiments: false, featureToggles: {} };
 
 describe('resolveSessionListQueryHomeSupport', () => {
+    it('settles older strict Homes unavailable for membership queries', () => {
+        const aggregate: ServerFeaturesMainSelectionSnapshot = { status: 'ready', serverIds: ['home-a'], snapshotsByServerId: {
+            'home-a': readyFilteredListingSnapshot(true),
+        } };
+        const query = { membership: { mode: 'manual_only' as const, tagIds: ['member'] } };
+        expect(resolveSessionListQueryHomeSupport(aggregate, 'home-a', true, DEFAULT_LOCAL_POLICY, query)).toBe(false);
+        const ready = { ...aggregate, snapshotsByServerId: { 'home-a': { status: 'ready' as const, features: FeaturesResponseSchema.parse({
+            features: { sessions: { enabled: true, filteredListing: { enabled: true, membershipSelectorVersion: 1 } } }, capabilities: {},
+        }) } } };
+        expect(resolveSessionListQueryHomeSupport(ready, 'home-a', true, DEFAULT_LOCAL_POLICY, query)).toBe(true);
+    });
     it('keeps opposite folder bits qualified to each exact Home', () => {
         const aggregate: ServerFeaturesMainSelectionSnapshot = {
             status: 'ready',
@@ -101,8 +113,8 @@ const FILTERED_QUERY: SessionListQueryV1 = {
     includeInactive: false,
     scope: 'all_accessible',
     attention: 'any',
-    audiences: [{ kind: 'team', teamId: 'team-a' }],
-    tagIds: [],
+    audiences: { include: [{ kind: 'team', teamId: 'team-a' }], exclude: [] },
+    tagIds: { include: [], exclude: [] },
     includeAttention: true,
 };
 
@@ -119,6 +131,7 @@ function homeState(overrides: Partial<SessionListQueryHomeState> = {}): SessionL
         attentionHasNext: false,
         phase: 'ready',
         freshnessAt: 1,
+        homeObservation: { phase: overrides.phase ?? 'ready', lastSuccessAt: overrides.freshnessAt === undefined ? 1 : overrides.freshnessAt },
         failureReason: null,
         failureCode: null,
         appliedSourceKind: 'query',
@@ -160,8 +173,8 @@ describe('isSessionListQueryHomeCoverageComplete', () => {
         const unfiltered: SessionListQueryV1 = {
             ...FILTERED_QUERY,
             storage: 'archived',
-            audiences: [],
-            tagIds: [],
+            audiences: { include: [], exclude: [] },
+            tagIds: { include: [], exclude: [] },
             attention: 'any',
             scope: 'my_work',
         };
@@ -179,8 +192,8 @@ describe('isSessionListQueryHomeCoverageComplete', () => {
     it('never treats released owner/direct GET as complete for all-accessible scope', () => {
         const allAccessible: SessionListQueryV1 = {
             ...FILTERED_QUERY,
-            audiences: [],
-            tagIds: [],
+            audiences: { include: [], exclude: [] },
+            tagIds: { include: [], exclude: [] },
             attention: 'any',
             scope: 'all_accessible',
         };
@@ -203,9 +216,7 @@ describe('buildSessionListQueryHomeIndex', () => {
             addresses: [{ serverId: 'home-a', sessionId: 'pending-session' }],
             rowsBySessionId: {},
             machines: {},
-            activeGroupingV1: 'project',
-            inactiveGroupingV1: 'project',
-            sectionModeV1: 'single',
+            layoutV1: 'projects',
             serverId: 'home-a',
             serverName: 'Home A',
         });

@@ -93,15 +93,13 @@ export const kimiExternalSessionsContribution: AgentExternalSessionsContribution
     const items = projection.items;
     if (previous.identity !== projection.identity || previous.count > items.length
       || fingerprint(items.slice(0, previous.count)) !== previous.hash) return { outcome: 'source_replaced' as const };
-    // The tail ABI has no partial-coverage arm. Keep the last valid index and
-    // report a failed read rather than marking an incomplete replay current.
-    if (projection.partial) return { outcome: 'read_failed' as const };
+    // Keep the last valid index while the native replay is incomplete.
+    if (projection.partial) return { outcome: 'read_failed' as const, diagnostics };
     if (previous.count === items.length) return { outcome: 'already_current' as const };
     let end = Math.min(items.length, previous.count + request.maxItems);
     const build = () => ({ outcome: 'advanced' as const, items: items.slice(previous.count, end),
       nextCursor: encode(frontier(store.root, session.id, projection.identity, items.slice(0, end))),
-      boundary: fingerprint([store.root, session.id]), hasMore: end < items.length,
-      ...(projection.partial ? { diagnostics } : {}) });
+      boundary: fingerprint([store.root, session.id]), hasMore: end < items.length });
     while (!fits(build(), request.maxSerializedBytes)) { if (end - previous.count <= 1) throw new KimiStoreError('agent_error'); end--; }
     return build();
   }),

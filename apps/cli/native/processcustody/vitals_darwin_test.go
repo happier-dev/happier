@@ -59,7 +59,7 @@ func TestDarwinInterfaceCountersMatchNetstat(t *testing.T) {
 }
 
 func TestDarwinVolumesExcludeReadOnlyImages(t *testing.T) {
-	volumes, err := readDarwinVitalsVolumes()
+	volumes, err := readNativeVitalsVolumes()
 	if err != nil {
 		t.Fatal(err)
 	}

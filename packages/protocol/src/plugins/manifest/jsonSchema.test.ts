@@ -16,7 +16,7 @@ const validManifest = {
   id: 'acme.schema',
   version: '0.1.0',
   displayName: 'Schema fixture',
-  engines: { happier: '^0.2.0' },
+  engines: { happier: '^0.3.0' },
   runtime: { apiVersion: 1 },
   entrypoints: {
     daemon: './dist/index.js',
@@ -48,17 +48,6 @@ for (const keyword of [
 }
 const validateExternalManifest = externalManifestAjv.compile(createPluginManifestJsonSchemaV2());
 
-function targetForSlot(kind: string): Record<string, unknown> {
-  switch (kind) {
-    case 'app': return { kind };
-    case 'session': return { kind };
-    case 'project': return { kind };
-    case 'browser': return { kind, browserViewIdPath: 'browserViewId' };
-    case 'services': return { kind };
-    default: throw new Error(`Unknown Registry target kind '${kind}'.`);
-  }
-}
-
 function manifestForDestinationBindingSlot(slot: typeof PLUGIN_UI_DESTINATION_BINDING_SLOTS_V1[number]) {
   const renderer = {
     id: 'slot-renderer',
@@ -89,7 +78,9 @@ function manifestForDestinationBindingSlot(slot: typeof PLUGIN_UI_DESTINATION_BI
         views: [{
           id: 'slot-view',
           container: slot.container,
-          target: targetForSlot(slot.targetKind),
+          target: slot.targetKind === 'browser'
+            ? { kind: slot.targetKind, browserViewIdPath: 'browserViewId' }
+            : { kind: slot.targetKind },
           renderer: renderer.id,
         }],
       },
@@ -98,6 +89,29 @@ function manifestForDestinationBindingSlot(slot: typeof PLUGIN_UI_DESTINATION_BI
 }
 
 describe('createPluginManifestJsonSchemaV2', () => {
+  it.each(['tools', 'commands'])('rejects the retired %s family even when empty at both authoring boundaries', (family) => {
+    const manifest = { ...validManifest, contributes: { [family]: [] } };
+    expect(PluginManifestV2Schema.safeParse(manifest).success).toBe(false);
+    expect(validateExternalManifest(manifest)).toBe(false);
+  });
+
+  it('keeps catalog hook inputs closed at both canonical and external authoring boundaries', () => {
+    const hook = { id: 'spawned', on: 'session.spawned' };
+    const { runtime: _runtime, engines: _engines, ...authorManifest } = validManifest;
+    const withHook = (value: unknown) => ({ ...authorManifest, contributes: { hooks: [value] } });
+    expect(PluginManifestV2Schema.safeParse(withHook(hook)).success).toBe(true);
+    expect(validateExternalManifest(withHook(hook))).toBe(true);
+    for (const invalid of [
+      { ...hook, on: 'acme.unknown' },
+      { ...hook, hookApiVersion: 1 },
+      { ...hook, metadata: { arbitrary: true } },
+      { ...hook, priority: 'high' },
+    ]) {
+      expect(PluginManifestV2Schema.safeParse(withHook(invalid)).success).toBe(false);
+      expect(validateExternalManifest(withHook(invalid))).toBe(false);
+    }
+  });
+
   it('publishes the supplied current source producer through the canonical website writer', async () => {
     const publicDir = await mkdtemp(join(tmpdir(), 'happier-plugin-manifest-source-schema-'));
     try {
@@ -375,7 +389,7 @@ describe('createPluginManifestJsonSchemaV2', () => {
     expect(validateExternalManifest(invalid)).toBe(false);
   });
 
-  it('places the Connected Account marker only on contributed Actions', () => {
+  it('rejects the removed tools contribution family at canonical and generated boundaries', () => {
     const invalidTool = {
       ...validManifest,
       contributes: {

@@ -39,7 +39,8 @@ describe('Claude external-session metadata', () => {
         try {
             const filePath = join(root, 'session-one.jsonl');
             const transcript = [
-                jsonlLine({ type: 'user', message: { content: 'Native user body' } }),
+                jsonlLine({ type: 'progress', cwd: '   ' }),
+                jsonlLine({ type: 'user', cwd: '  /repo/my project  ', message: { content: 'Native user body' } }),
                 ...Array.from({ length: 2_500 }, () => jsonlLine({ type: 'progress', data: 'x'.repeat(1_024) })),
             ].join('');
             await writeFile(filePath, transcript);
@@ -64,6 +65,7 @@ describe('Claude external-session metadata', () => {
             };
             const request = { filePath, remoteSessionId: 'session-one' };
             const single = await readClaudeJsonlSessionTitleWithIndex(request);
+            expect(single).toMatchObject({ cwd: '/repo/my project', indexState: { cwd: '/repo/my project' } });
             const singleBytes = await bytesRead();
             expect(singleBytes).toBeGreaterThanOrEqual(Buffer.byteLength(transcript));
             const concurrent = await Promise.all(['Context A title', 'Context B title'].map(title => (
@@ -75,10 +77,71 @@ describe('Claude external-session metadata', () => {
 
             const beforeWarm = await bytesRead();
             await expect(readClaudeJsonlSessionTitleWithIndex({ ...request, previousState: single.indexState }))
-                .resolves.toMatchObject({ title: 'Native user body' });
+                .resolves.toMatchObject({ title: 'Native user body', cwd: '/repo/my project' });
             expect(await bytesRead()).toBe(beforeWarm);
-            await appendFile(filePath, jsonlLine({ type: 'custom-title', sessionId: 'session-one', customTitle: 'Appended title' }));
-            await expect(readClaudeJsonlSessionTitleWithIndex(request)).resolves.toMatchObject({ title: 'Appended title' });
+            await appendFile(filePath, jsonlLine({ type: 'custom-title', sessionId: 'session-one', customTitle: 'Appended title', cwd: '/later/directory' }));
+            await expect(readClaudeJsonlSessionTitleWithIndex({ ...request, previousState: single.indexState }))
+                .resolves.toMatchObject({ title: 'Appended title', cwd: '/repo/my project' });
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it('reads the latest title records from the end of a long transcript without reading its body', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-claude-title-tail-'));
+        try {
+            const filePath = join(root, 'session-one.jsonl');
+            const body = Array.from({ length: 6_000 }, () => jsonlLine({ type: 'progress', data: 'x'.repeat(1_024) })).join('');
+            const transcript = [
+                jsonlLine({ type: 'user', cwd: '/repo', message: { content: 'First user task' } }),
+                jsonlLine({ type: 'custom-title', sessionId: 'session-one', customTitle: 'Old custom' }),
+                jsonlLine({ type: 'ai-title', sessionId: 'session-one', aiTitle: 'Old ai' }),
+                body,
+                jsonlLine({ type: 'ai-title', sessionId: 'session-one', aiTitle: 'Latest ai' }),
+                jsonlLine({ type: 'custom-title', sessionId: 'other-session', customTitle: 'Not this session' }),
+                jsonlLine({ type: 'custom-title', sessionId: 'session-one', customTitle: '  Latest   custom ' }),
+                jsonlLine({ type: 'assistant', message: { content: 'tail' } }),
+            ].join('');
+            await writeFile(filePath, transcript);
+            const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+            const handles: FileHandle[] = [];
+            openMock.mockImplementation(async (...args) => {
+                const handle = await actual.open(...args);
+                if (String(args[0]) === filePath) { vi.spyOn(handle, 'read'); handles.push(handle); }
+                return handle;
+            });
+            const result = await readClaudeJsonlSessionTitleWithIndex({ filePath, remoteSessionId: 'session-one' });
+            let bytesRead = 0;
+            for (const handle of handles) for (const call of vi.mocked(handle.read).mock.results) {
+                if (call.type === 'return') bytesRead += (await call.value).bytesRead;
+            }
+            expect(result).toMatchObject({ title: 'Latest custom', cwd: '/repo', indexState: {
+                customTitle: 'Latest custom', aiTitle: 'Latest ai', fallbackTitle: 'First user task',
+                verifiedThroughBytes: Buffer.byteLength(transcript) } });
+            // The body sits between the head and the latest title records; neither needs it.
+            expect(bytesRead).toBeLessThan(Buffer.byteLength(body) / 2);
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it('re-derives cwd from an older checkpoint and learns it from appended native records', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-claude-cwd-index-'));
+        try {
+            const filePath = join(root, 'session-one.jsonl');
+            const request = { filePath, remoteSessionId: 'session-one' };
+            await writeFile(filePath, jsonlLine({ type: 'user', message: { content: 'Native task' } }));
+            const noCwd = await readClaudeJsonlSessionTitleWithIndex(request);
+            expect(noCwd).toMatchObject({ cwd: null, indexState: { cwd: null } });
+            await appendFile(filePath, jsonlLine({ type: 'progress', cwd: '  C:\\work\\my project  ' }));
+            const appended = await readClaudeJsonlSessionTitleWithIndex({ ...request, previousState: noCwd.indexState });
+            expect(appended).toMatchObject({ title: 'Native task', cwd: 'C:\\work\\my project' });
+            // Actual predecessor checkpoints have all title fields but no cwd knowledge.
+            const previousState = Object.fromEntries(Object.entries(appended.indexState).filter(([key]) => key !== 'cwd'));
+            openMock.mockClear();
+            await expect(readClaudeJsonlSessionTitleWithIndex({ ...request, previousState }))
+                .resolves.toMatchObject({ title: 'Native task', cwd: 'C:\\work\\my project' });
+            expect(openMock).toHaveBeenCalled();
         } finally {
             await rm(root, { recursive: true, force: true });
         }
@@ -141,11 +204,13 @@ describe('Claude external-session metadata', () => {
             await rm(root, { recursive: true, force: true });
         }
     });
-    it('re-derives an unchanged native title when the stored fallback still contains an injected-only first turn', async () => {
+    it.each(['legacy', 'context'] as const)('re-derives an unchanged native title when the stored fallback still contains a %s delivery frame', async (kind) => {
         const root = await mkdtemp(join(tmpdir(), 'happier-claude-old-title-'));
         try {
             const filePath = join(root, 'native-1.jsonl');
-            const prefix = buildHappierBaseSystemPromptV1();
+            const prefix = kind === 'legacy' ? buildHappierBaseSystemPromptV1()
+                : renderSessionInputContextPromptV1({ transformedUserText: 'Review the release branch',
+                    inputProvenance: { v: 1, kind: 'host', producer: 'sessionAction' } });
             await writeFile(filePath, [
                 { type: 'user', message: { content: prefix } },
                 { type: 'user', message: { content: 'Review the release branch' } },
@@ -164,10 +229,10 @@ describe('Claude external-session metadata', () => {
         const content = `${buildHappierBaseSystemPromptV1()}\n\nStabilise CI on the release branch`;
         const variable = renderSessionInputContextPromptV1({
             provenanceBlock: renderSessionInputContextBlockV1({ provenance: { v: 1, kind: 'legacyUnknown' } }),
-            transformedUserText: `${buildHappierBaseSystemPromptV1()}\n\nStabilise CI on the release branch`,
+            transformedUserText: 'Stabilise CI on the release branch',
         });
         expect(resolveClaudeTitle(applyClaudeTitleRecord({ customTitle: null, aiTitle: null, fallbackTitle: null },
-            { type: 'user', message: { content: variable } }, 'native-variable'))).toContain('happier_input_context');
+            { type: 'user', message: { content: variable } }, 'native-variable'))).toBe('Stabilise CI on the release branch');
         const fallback = applyClaudeTitleRecord({ customTitle: null, aiTitle: null, fallbackTitle: null },
             { type: 'user', message: { content } }, 'native-1');
         expect(resolveClaudeTitle(fallback)).toBe('Stabilise CI on the release branch');

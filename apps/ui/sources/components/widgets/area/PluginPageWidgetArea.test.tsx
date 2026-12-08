@@ -1,7 +1,9 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createActionExecutor, StrictJsonValueSchema, type PluginJsonSchemaV2 } from '@happier-dev/protocol';
+import { createActionExecutor} from '@happier-dev/protocol/actions/actionExecutor';
+import { StrictJsonValueSchema} from '@happier-dev/protocol/json/strictJsonValue';
+import { type PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { buildWidgetAreaActionInputV1, createPluginWidgetAreaHostPortV1, PluginUiWidgetAreaRequestV1Schema, PluginUiWidgetAreaResultV1Schema } from '@happier-dev/protocol/plugins/ui';
 import {
@@ -15,7 +17,7 @@ import type { PluginUiHostApi, SurfaceContext } from '@happier-dev/plugin-sdk/ui
 import { projectHappierUiEnvironment } from '@happier-dev/plugin-ui/environment';
 import { ScrollArea, WidgetSurface } from '@happier-dev/plugin-ui';
 
-import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import { flushHookEffects, renderScreen, standardCleanup, waitForTestEvent } from '@/dev/testkit';
 import { widgetInstalledPackage, widgetProjectionOf } from '@/dev/testkit/fixtures/pluginWidgetProjectionFixtures';
 import { createWorkBoardArtifactBoundary } from '@/dev/testkit/harness/workBoardArtifactBoundary';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
@@ -24,14 +26,14 @@ import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThem
 import type { WidgetSetup, WidgetSetupSubmitResult } from '@/components/widgets/add/widgetSetupModel';
 import { resolveThemeProfile } from '@/theme/profiles/resolveThemeProfile';
 
-import { PluginDeclarativeProjectedModelV1Schema } from '@happier-dev/protocol';
+import { PluginDeclarativeProjectedModelV1Schema } from '@happier-dev/protocol/plugins/contributions/ui/declarativeProjectedModelV1';
+import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 
 import type { WidgetAreaPort } from './useWidgetAreaLayout';
 import { createLayoutArtifactHttpBoundary, createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
-import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
 // Static area consumers reach Sync during collection; install the canonical transport
@@ -78,12 +80,10 @@ vi.mock('@/components/plugins/surfaces', () => ({
     },
 }));
 // Popover positioning/portal and modal placement are platform overlay boundaries; their content renders.
-vi.mock('@/components/ui/popover', async (importOriginal) => ({
-    ...(await importOriginal<Record<string, unknown>>()),
-    Popover: (props: { open: boolean; children: React.ReactNode | ((p: { maxHeight: number; maxWidth: number }) => React.ReactNode) }) => (
-        props.open ? <>{typeof props.children === 'function' ? props.children({ maxHeight: 640, maxWidth: 800 }) : props.children}</> : null
-    ),
-}));
+vi.mock('@/components/ui/popover', async importOriginal =>
+    (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal, {
+        maxHeight: 640, maxWidth: 800, placement: 'bottom',
+    }));
 vi.mock('@/components/ui/overlays/FloatingOverlay', async (importOriginal) => ({
     ...(await importOriginal<Record<string, unknown>>()),
     FloatingOverlay: (props: { children: React.ReactNode }) => <>{props.children}</>,
@@ -95,10 +95,14 @@ vi.mock('@/modal/components/BaseModal', () => ({
 // Match app startup: publish the real Sync singleton before loading its UI consumers.
 await loadSyncSingletonForTests();
 const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+const { ModalProvider } = await import('@/modal/ModalProvider');
 const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
 const { createPluginUiPrivatePresentationHost } = await import('@/components/plugins/surfaces/pluginUiPrivatePresentationHost');
 const { CardGridCell } = await import('@/components/ui/cardGrid/CardGrid');
 const { ItemRowActions } = await import('@/components/ui/lists/ItemRowActions');
+const { SegmentedChoiceItem } = await import('@/components/ui/lists/SegmentedChoiceItem');
+const { FieldTextInput } = await import('@/components/ui/forms/FieldTextInput');
+const { SessionVisualNetworkPanel } = await import('@/components/sessions/board/SessionVisualNetworkPanel');
 const { ItemList } = await import('@/components/ui/lists/ItemList');
 const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
 const { WidgetSetupStep } = await import('@/components/widgets/add/WidgetSetupStep');
@@ -110,7 +114,7 @@ const { WidgetFrame } = await import('@/components/widgets/frame/WidgetFrame');
 const { WidgetAreaLayoutBar } = await import('./WidgetAreaLayoutBar');
 const { WidgetAreaPresetLine } = await import('./WidgetAreaPresetLine');
 const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
-const { selectMountedWidgetAreaLayout } = await import('./widgetAreaLayoutSelection');
+const { selectMountedWidgetAreaLayout } = await import('@/sync/domains/widgets/widgetAreaLayoutSelection');
 const { ProjectAsideWidgets, ProjectWidgetArea } = await import('./ProjectWidgetArea');
 const { SessionSurfaceEntityDragHandle } = await import('@/components/sessions/board/SessionSurfaceEntityDrag');
 const { storage } = await import('@/sync/domains/state/storage');
@@ -293,7 +297,9 @@ function menuOf(screen: Awaited<ReturnType<typeof renderScreen>>, id: string) {
     return screen.findByTestId(`prs.pinned.widget.${id}.menu`)!.findByType(ItemRowActions);
 }
 async function runAction(screen: Awaited<ReturnType<typeof renderScreen>>, id: string, actionId: string) {
-    const action = menuOf(screen, id).props.actions.find((entry: { id: string }) => entry.id === actionId);
+    // The menu's open entries: group destinations are built only when it opens (`openActions`).
+    const menu = menuOf(screen, id).props;
+    const action = (menu.openActions?.() ?? menu.actions).find((entry: { id: string }) => entry.id === actionId);
     const onPress = action?.onPress;
     if (!onPress) throw new Error(`Missing widget action handler: ${actionId}`);
     await act(async () => { onPress(); });
@@ -366,6 +372,62 @@ function projectMovementFixture() {
 }
 
 describe('a plugin page widget area', () => {
+    it('opens the child input editor from the group save refusal without retrying the draft', async () => {
+        const fixture = createArea();
+        await fixture.store.apply({ kind: 'add', instance: follow, size: 'small' });
+        await fixture.store.apply({ kind: 'group_create', groupId: 'inputs', instanceIds: [follow.id] });
+        await fixture.store.apply({ kind: 'rename', instanceId: 'inputs', displayName: 'Checks' });
+        const hostApi: PluginUiHostApi = { ...fixture.hostApi, widgetArea: async (raw, options) => {
+            const request = PluginUiWidgetAreaRequestV1Schema.parse(raw);
+            return request.operation.actionId === 'widgets.group.inputs.set'
+                ? PluginUiWidgetAreaResultV1Schema.parse({
+                    ok: false,
+                    errorCode: 'widget_inputs_invalid',
+                    error: 'widget_inputs_invalid',
+                    details: {
+                        status: 'invalid',
+                        fields: [
+                            { path: 'missing', status: 'selection_required', reasonCode: 'widget_context_missing' },
+                            { path: 'repository', status: 'invalid', reasonCode: 'widget_input_schema_invalid' },
+                        ],
+                        blockingChildId: follow.id,
+                        blockingFieldPath: 'repository',
+                    },
+                })
+                : fixture.hostApi.widgetArea(raw, options);
+        } };
+        const screen = await renderScreen(page(hostApi, 'happier'));
+        const groupId = 'prs.pinned.group.inputs';
+        const childRow = `${groupId}.groupInputs.followers.${follow.id}.repair`;
+        const fieldId = `${groupId}.groupInputs.field.repository`;
+        await flushHookEffects({ cycles: 6 });
+        await screen.pressByTestIdAsync(`${groupId}.menu.trigger`);
+        await screen.pressByTestIdAsync('groupInputs');
+        await vi.waitFor(() => expect(screen.findByTestId(`${fieldId}.trigger`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${fieldId}.trigger`);
+        await vi.waitFor(() => expect(screen.findByTestId(`${fieldId}.binding.own`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${fieldId}.binding.own`);
+        await vi.waitFor(() => expect(screen.findByTestId(`${fieldId}.input`)).not.toBeNull());
+        await act(async () => screen.changeTextByTestId(`${fieldId}.input`, 'another repository'));
+        await screen.pressByTestIdAsync(`${groupId}.groupInputs.submit`);
+        const pageRefusal = () => screen.findAllByType(SurfaceStateCard)
+            .find(node => node.props.testID === 'prs.pinned.writeFailed');
+        await vi.waitFor(() => expect(pageRefusal()?.props.diagnosticCode).toBe('widget_inputs_invalid'));
+        expect(pageRefusal()?.props.action).toBeUndefined();
+        expect(screen.getTextContent()).toContain('widgetAdd.groupChildInputsInvalid');
+        expect(screen.findByTestId(childRow)?.props.accessibilityLabel ?? '')
+            .toContain('widgetAdd.invalidReason');
+        await screen.pressByTestIdAsync(childRow);
+        await flushHookEffects({ cycles: 6 });
+        expect(screen.findByTestId(`${groupId}.groupInputs.submit`)).toBeNull();
+        await vi.waitFor(() => expect(screen.findByType(WidgetSetupStep)?.props).toMatchObject({
+            testID: 'prs.pinned.widget.follow.editInputs',
+            focusPath: 'repository',
+        }));
+        const group = (await fixture.store.read()).items.find(item => item.kind === 'group');
+        expect(group?.kind === 'group' ? group.context ?? {} : null).toEqual({});
+    });
+
     it.each(['applied', 'approvalPending', 'refused'] as const)('retains the group input draft until its real area write is applied (%s)', async kind => {
         const fixture = createArea();
         await fixture.store.apply({ kind: 'add', instance: follow, size: 'small' });
@@ -382,16 +444,19 @@ describe('a plugin page widget area', () => {
         } };
         const screen = await renderScreen(page(hostApi, 'happier'));
         await flushHookEffects({ cycles: 6 });
-        const menu = screen.findByTestId('prs.pinned.group.inputs.menu')!.findByType(ItemRowActions);
-        const edit = menu.props.actions.find((entry: { id: string }) => entry.id === 'groupInputs');
-        const editInputs = edit?.onPress;
-        if (!editInputs) throw new Error('Missing group inputs action');
-        await act(async () => editInputs());
+        await screen.pressByTestIdAsync('prs.pinned.group.inputs.menu.trigger');
+        await screen.pressByTestIdAsync('groupInputs');
         const fieldId = 'prs.pinned.group.inputs.groupInputs.field.repository';
-        const field = screen.findAllByType(DropdownMenu).find(row => row.props.testID === fieldId)!;
-        expect(field.props.items).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'follow' })]));
-        // Select through the real field control; overlay placement is the platform boundary above.
-        await act(async () => field.props.onSelect('follow'));
+        const readDraftBinding = () => screen.findAllByType(DropdownMenu).find(row => row.props.testID === fieldId)?.props.selectedId;
+        await vi.waitFor(() => expect(screen.findByTestId(`${fieldId}.trigger`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${fieldId}.trigger`);
+        await vi.waitFor(() => expect(screen.findByTestId(`${fieldId}.binding.own`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${fieldId}.binding.own`);
+        await vi.waitFor(() => expect(readDraftBinding()).toBe('own'));
+        await screen.pressByTestIdAsync(`${fieldId}.trigger`);
+        await vi.waitFor(() => expect(screen.findByTestId(`${fieldId}.binding.follow`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${fieldId}.binding.follow`);
+        await vi.waitFor(() => expect(readDraftBinding()).toBe('follow'));
         await screen.pressByTestIdAsync('prs.pinned.group.inputs.groupInputs.submit');
         await flushHookEffects({ cycles: 6 });
         const group = (await fixture.store.read()).items.find(item => item.kind === 'group');
@@ -399,13 +464,16 @@ describe('a plugin page widget area', () => {
             expect(screen.findByTestId(`${fieldId}.trigger`)).toBeNull();
             expect(group?.kind === 'group' ? group.context : null).toEqual({ repository: { kind: 'context', slot: 'repository' } });
         } else {
-            expect(screen.findAllByType(DropdownMenu).find(row => row.props.testID === fieldId)!.props.selectedId).toBe('follow');
+            expect(readDraftBinding()).toBe('follow');
             expect(group?.kind === 'group' ? group.context ?? {} : null).toEqual({});
             expect(screen.getTextContent()).toContain(kind === 'approvalPending' ? 'widgetAdd.areaApprovalPending' : 'widgetAdd.refusals.areaUnavailable');
         }
     });
     it('shows named layouts through the shared tab owner and switches the displayed document through an agent Action', async () => {
-        const { store, hostApi, executor } = createArea();
+        const selectedSurface: WidgetSurfaceRefV1 = { ...surface, owner: { kind: 'pluginArea', pluginId: 'acme.prs', pageId: 'overview', area: 'pinned', layoutId: 'empty' } };
+        const selectedId = buildWidgetSurfaceArtifactIdV1(selectedSurface);
+        let selectedReads = 0;
+        const { store, hostApi, executor } = createArea({ beforeRead: async id => { if (id === selectedId) selectedReads++; } });
         await store.apply({ kind: 'add', instance: follow, size: 'small' });
         expect(await executor.execute('widgets.area.layout.create', { surface, layoutId: 'empty', name: 'Empty' }, { surface: 'ui', bypassApprovals: true })).toMatchObject({ ok: true });
         const screen = await renderScreen(page(hostApi, 'happier'));
@@ -425,11 +493,13 @@ describe('a plugin page widget area', () => {
         expect(barLabels.list).toBe('widgetAdd.areaPinned');
         expect(barLabels.current('Empty')).toBe('Empty');
         expect(screen.findByTestId('prs.pinned.widget.follow')).not.toBeNull();
+        selectedReads = 0;
         await act(async () => {
             const selected = await executor.execute('widgets.area.layout.select', { surface: { ...surface, owner: { ...surface.owner, layoutId: 'empty' } } }, { surface: 'mcp', bypassApprovals: true });
             expect(selected, JSON.stringify(selected)).toMatchObject({ ok: true });
         });
         await vi.waitFor(() => expect(screen.findByTestId('prs.pinned.widget.follow')).toBeNull());
+        expect(selectedReads).toBe(1);
         const defaultTab = screen.findByType(WidgetAreaLayoutBar).props.layouts.find((entry: { isDefault?: boolean }) => entry.isDefault);
         await act(async () => screen.findByType(WidgetAreaLayoutBar).props.onSelect(defaultTab.id));
         await vi.waitFor(() => expect(screen.findByTestId('prs.pinned.widget.follow')).not.toBeNull());
@@ -453,13 +523,15 @@ describe('a plugin page widget area', () => {
             await vi.waitFor(() => expect(screen.findAllByType(WidgetAreaPresetLine)).toHaveLength(1));
             const line = screen.findByType(WidgetAreaPresetLine);
             const displayed: WidgetSurfaceRefV1 = line.props.surface;
+            let selection!: Promise<unknown>;
             await act(async () => {
-                expect(await fixture.executor.execute('widgets.area.layout.select', { surface: selected }, { surface: 'mcp', bypassApprovals: true })).toMatchObject({ ok: true });
                 holdSelected = true;
+                selection = fixture.executor.execute('widgets.area.layout.select', { surface: selected }, { surface: 'mcp', bypassApprovals: true });
             });
             expect(screen.findByType(WidgetAreaPresetLine).props.surface).toEqual(displayed);
             const reset = line.props.presetActions.resetPreset(displayed);
             holdSelected = false; release();
+            expect(await selection).toMatchObject({ ok: true });
             const result = await reset;
             expect(result).toMatchObject({ ok: true, result: { undo: { surface: displayed } } });
             expect(widgetPlacements(await fixture.storeFor(initial).read())).toEqual([]);
@@ -607,7 +679,7 @@ describe('a plugin page widget area', () => {
         } else {
             const step = screen.root.findByType(WidgetSetupStep);
             expect(screen.findByTestId(`${step.props.testID}.why`)).not.toBeNull();
-            expect(screen.getTextContent()).toContain('widgetAdd.addFailed');
+            expect(screen.getTextContent()).toContain('errors.permissionDenied');
         }
         expect(screen.getTextContent()).not.toContain('widgetAdd.justAdded');
         expect(widgetPlacements(await area.store.read())).toEqual([]);
@@ -672,7 +744,7 @@ describe('a plugin page widget area', () => {
         await flushHookEffects({ cycles: 4 });
         await submitAreaAdd(screen);
         expect(screen.getTextContent()).not.toContain('widgetAdd.justAdded');
-        expect(screen.getTextContent()).toContain(kind === 'approvalPending' ? 'widgetAdd.areaApprovalPending' : 'widgetAdd.addFailed');
+        expect(screen.getTextContent()).toContain(kind === 'approvalPending' ? 'widgetAdd.areaApprovalPending' : 'errors.permissionDenied');
         expect(widgetPlacements(await area.store.read()).map(entry => entry.instance)).toEqual([pin]);
         // The Add surface stays open after an Add for another; close it from wherever its composition puts Close.
         await act(async () => {
@@ -684,10 +756,10 @@ describe('a plugin page widget area', () => {
         const setup: WidgetSetup = screen.root.findByType(WidgetSetupStep).props.setup;
         let result: WidgetSetupSubmitResult | undefined;
         await act(async () => { result = await setup.submit({ bindings: { repository: { kind: 'value', value: 'edited' } } }); });
-        expect(result).toEqual(kind === 'approvalPending' ? { ok: true, approvalPending: true } : { ok: false, message: 'widgetAdd.saveFailed' });
+        expect(result).toEqual(kind === 'approvalPending' ? { ok: true, approvalPending: true } : { ok: false, message: 'errors.permissionDenied' });
         expect(widgetPlacements(await area.store.read()).map(entry => entry.instance)).toEqual([pin]);
     });
-    it.each(['plugin', 'declarative', 'project'] as const)('releases offscreen %s widget demand, retains geometry and resumes on scroll reentry', async kind => {
+    it.each(['plugin', 'declarative', 'project'] as const)('defers never-near %s widgets and retains loaded bodies without new reads on scroll reentry', async kind => {
         widgetDemand.active.clear(); widgetDemand.reads = []; widgetDemand.opens = 0; widgetDemand.releases = 0;
         const plugin = createArea();
         const project = projectMovementFixture().first;
@@ -732,6 +804,7 @@ describe('a plugin page widget area', () => {
         expect(widgetDemand.active).toEqual(new Set(['happier']));
         expect(widgetDemand.opens).toBe(1);
         expect(new Set(widgetDemand.reads)).toEqual(new Set(['happier']));
+        const firstBody = screen.findHostByTestId(`${areaId}.widget.follow.bodyHeight`)!;
         const firstReads = widgetDemand.reads.length;
         await act(async () => { screen.findHostByTestId(`${areaId}.widget.follow.bodyHeight`)!.props.onLayout({ nativeEvent: { layout: { height: 220 } } }); });
         await act(async () => {
@@ -739,20 +812,22 @@ describe('a plugin page widget area', () => {
             scroll.props.onScroll({ nativeEvent: { contentOffset: { x: 0, y: scrollY } } });
         });
         await flushHookEffects({ cycles: 4 });
-        expect(widgetDemand.active).toEqual(new Set(['website']));
-        expect(widgetDemand.releases).toBe(1);
+        expect(widgetDemand.active).toEqual(new Set(['happier', 'website']));
+        expect(widgetDemand.releases).toBe(0);
         expect(new Set(widgetDemand.reads.slice(firstReads))).toEqual(new Set(['website']));
         const secondReads = widgetDemand.reads.length;
-        expect(screen.findHostByTestId(`${areaId}.widget.follow.deferred`)!.props.style).toEqual({ minHeight: 220 });
+        expect(screen.findHostByTestId(`${areaId}.widget.follow.bodyHeight`)).toBe(firstBody);
+        expect(screen.findHostByTestId(`${areaId}.widget.follow.deferred`)).toBeNull();
         await act(async () => {
             scrollY = 0;
             scroll.props.onScroll({ nativeEvent: { contentOffset: { x: 0, y: scrollY } } });
         });
         await flushHookEffects({ cycles: 4 });
-        expect(widgetDemand.active).toEqual(new Set(['happier']));
-        expect(widgetDemand.opens).toBe(3);
-        expect(new Set(widgetDemand.reads.slice(secondReads))).toEqual(new Set(['happier']));
-        expect(widgetDemand.releases).toBe(2);
+        expect(widgetDemand.active).toEqual(new Set(['happier', 'website']));
+        expect(widgetDemand.opens).toBe(2);
+        expect(widgetDemand.reads.slice(secondReads)).toEqual([]);
+        expect(widgetDemand.releases).toBe(0);
+        expect(screen.findHostByTestId(`${areaId}.widget.follow.bodyHeight`)).toBe(firstBody);
     });
     it('moves a context-following widget between declared page areas under the Account UI move waiver with the current admitted page context', async () => {
         const { sync } = await import('@/sync/syncEngine');
@@ -821,7 +896,7 @@ describe('a plugin page widget area', () => {
             await act(async () => { carry = drag.runtime.begin(drag.sourceId, 'keyboard'); });
             await flushHookEffects({ cycles: 4 });
             const destination = () => drag.runtime.getDestinations(drag.sourceId).find((entry: { group?: string }) => entry.group === 'Page B');
-            expect(destination()?.admission, JSON.stringify(destination()?.admission)).toMatchObject({ status: 'allowed' });
+            await waitForTestEvent(drag.runtime.subscribe, () => expect(destination()?.admission, JSON.stringify(destination()?.admission)).toMatchObject({ status: 'allowed' }));
             await act(async () => { carry?.choose(destination()!.targetId, destination()!.destination); await screen.update(pages(42)); });
             await flushHookEffects({ cycles: 4 });
             expect(screen.findByTestId('page-b.unavailable')).not.toBeNull();
@@ -832,10 +907,10 @@ describe('a plugin page widget area', () => {
             await flushHookEffects({ cycles: 4 });
             await act(async () => { carry = drag.runtime.begin(drag.sourceId, 'keyboard'); });
             await flushHookEffects({ cycles: 4 });
-            expect(destination()?.admission).toMatchObject({ status: 'allowed' });
+            await waitForTestEvent(drag.runtime.subscribe, () => expect(destination()?.admission, JSON.stringify(destination()?.admission)).toMatchObject({ status: 'allowed' }));
             await act(async () => { carry?.choose(destination()!.targetId, destination()!.destination); await screen.update(pages('current-repository')); });
             await flushHookEffects({ cycles: 4 });
-            expect(destination()?.admission).toMatchObject({ status: 'allowed' });
+            await waitForTestEvent(drag.runtime.subscribe, () => expect(destination()?.admission, JSON.stringify(destination()?.admission)).toMatchObject({ status: 'allowed' }));
             await act(async () => { expect((await carry?.release())?.status).toBe('applied'); });
             expect(createdArtifactIds).toEqual([]);
             await flushHookEffects({ cycles: 4 });
@@ -980,6 +1055,81 @@ describe('a plugin page widget area', () => {
         expect(menuOf(screen, 'saved').props.actions.some((action: { id: string }) => action.id === 'remove')).toBe(true);
     });
 
+    it('edits a saved HTML widget\u2019s network access from its \u22ef through the area\u2019s own write, and reads it back', async () => {
+        const area = createArea();
+        const definition = WidgetDefinitionV1Schema.parse({ v: 1, id: 'status-page', name: 'Status page',
+            provenance: { authorAccountId: scope.accountId, source: { kind: 'authored' } },
+            sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' },
+            inputs: { fields: [] }, inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+            body: { kind: 'html', source: artifactHtmlBundleFromBodyV1('<main>Status</main>') } });
+        const html: WidgetInstanceV1 = { v: 1, id: 'status', definition: { kind: 'artifact', artifactId: definition.id }, bindings: {} };
+        const definitionHttp = createLayoutArtifactHttpBoundary(scope.accountId, { artifactId: definition.id,
+            kind: 'widget-definition.v1', defaultLayout: definition, parseLayout: value => WidgetDefinitionV1Schema.parse(value),
+            buildHeader: buildWidgetDefinitionArtifactHeaderV1 });
+        definitionHttp.seed(definition);
+        viewerRequest = definitionHttp.request;
+        await area.store.apply({ kind: 'add', instance: html, size: 'medium' });
+        await area.store.apply({ kind: 'add', instance: pin });
+        storage.setState({ artifacts: { ...storage.getState().artifacts, [definition.id]: {
+            id: definition.id, ownerAccountId: scope.accountId, isDecrypted: true, title: definition.name,
+            rawHeader: buildWidgetDefinitionArtifactHeaderV1(definition), headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        } } });
+        const screen = await renderScreen(page(area.hostApi, 'happier'));
+        await flushHookEffects({ cycles: 6 });
+        // Only a visual whose guest frame the choice governs offers it; an installed plugin widget does not.
+        expect(menuOf(screen, 'pin').props.actions.some((entry: { id: string }) => entry.id === 'network')).toBe(false);
+        await runAction(screen, 'status', 'network');
+        const panel = () => screen.findAllByType(SessionVisualNetworkPanel)[0];
+        expect(panel()?.props.current).toEqual({ mode: 'none', origins: [] });
+        // The footer's reassurance about public links belongs to None only; it misreads beside chosen sites.
+        const shareOffNote = 'sessionBoard.item.network.shareOffNote';
+        expect(screen.getTextContent()).toContain(shareOffNote);
+        const choose = screen.findAllByType(SegmentedChoiceItem).find(node => node.props.testID === 'prs.pinned.widget.status.network.mode')!;
+        await act(async () => choose.props.onChange('origins'));
+        // Save is filled only when it can save: with no site yet it recedes and says why; a valid site enables it.
+        const save = () => screen.findByTestId('prs.pinned.widget.status.network.save')?.props;
+        expect(save()).toMatchObject({ disabled: true, accessibilityHint: 'sessionBoard.item.network.sitesNeeded' });
+        const sites = screen.findAllByType(FieldTextInput).find(node => node.props.testID === 'prs.pinned.widget.status.network.sitesInput')!;
+        await act(async () => sites.props.onChangeText('https://status.example.com'));
+        expect(save()?.disabled).toBe(false);
+        expect(screen.getTextContent()).not.toContain(shareOffNote);
+        await screen.pressByTestIdAsync('prs.pinned.widget.status.network.save');
+        await flushHookEffects({ cycles: 6 });
+        expect(widgetPlacements(await area.store.read()).find(entry => entry.instance.id === 'status')?.instance.networkOverride)
+            .toEqual({ networkOrigins: ['https://status.example.com'] });
+        expect(panel()).toBeUndefined();
+        // Reopened, it reads the instance's own choice, not the definition's.
+        await runAction(screen, 'status', 'network');
+        expect(panel()?.props.current).toEqual({ mode: 'origins', origins: ['https://status.example.com'] });
+    });
+
+    it.each(['alias', 'pinned', 'untitled'] as const)('draws the correct source when the group header is %s', async mode => {
+        const area = createArea();
+        await area.store.apply({ kind: 'group_add', group: {
+            kind: 'group', id: 'reading', ...(mode === 'untitled' ? {} : { title: 'Checks group' }),
+            width: 'full', frameStyle: 'card', dividers: 'hairline',
+            context: { groupRepository: mode === 'alias'
+                ? { kind: 'context', slot: 'repository' }
+                : { kind: 'value', value: 'Header repository' } },
+            children: [{ kind: 'widget', instance: { ...follow, bindings: { repository: { kind: 'context', slot: 'groupRepository' } } } }],
+        } });
+        const screen = await renderScreen(page(area.hostApi, 'happier'));
+        await flushHookEffects({ cycles: 6 });
+        const source = screen.findByTestId('prs.pinned.widget.follow.frame.source');
+        expect(screen.getTextContent()).toContain('widget:checks repository:' + (mode === 'alias' ? 'happier' : 'Header repository') + ';');
+        if (mode === 'alias') {
+            expect(source?.props.children).toBe('CI');
+        } else if (mode === 'pinned') {
+            expect(screen.getTextContent()).toContain('Header repository');
+            expect(source).toBeNull();
+        } else {
+            expect(source?.props.accessibilityLabel).toBe('widgetFrame.followingGroupValue(value=Header repository)');
+            const drag = screen.root.findAllByType(SessionSurfaceEntityDragHandle).find(handle =>
+                handle.props.title === 'Checks')?.props.drag;
+            expect(drag?.runtime.describeSource(drag.sourceId)?.subtitle).toBe('Header repository · widgetAdd.sizes.medium');
+        }
+    });
+
     it('follows This page while a pinned sibling keeps its own value, and a page change re-reads only the follower', async () => {
         const area = createArea();
         await area.store.apply({ kind: 'add', instance: follow });
@@ -1032,7 +1182,7 @@ describe('a plugin page widget area', () => {
     it.each([
         ['widget_area_unavailable', 'widgetAdd.refusals.areaUnavailable'],
         ['widget_edit_denied', 'widgetAdd.refusals.editDenied'],
-        ['permission_denied', 'widgetAdd.areaWriteFailed'],
+        ['permission_denied', 'errors.permissionDenied'],
     ] as const)('says why a refused remove failed on its card, from the one failure presenter (%s)', async (errorCode, reason) => {
         const area = createArea();
         await area.store.apply({ kind: 'add', instance: pin });
@@ -1047,11 +1197,11 @@ describe('a plugin page widget area', () => {
         expect(screen.findByTestId('prs.pinned.widget.pin.frame.stale')).not.toBeNull();
         expect(screen.getTextContent()).toContain(reason);
         // A reason the presenter owns replaces the static line; it never shows next to it.
-        if (reason !== 'widgetAdd.areaWriteFailed') expect(screen.getTextContent()).not.toContain('widgetAdd.areaWriteFailed');
+        expect(screen.getTextContent()).not.toContain('widgetAdd.areaWriteFailed');
         expect(widgetPlacements(await area.store.read())).toEqual([{ instance: pin, size: 'medium' }]);
     });
 
-    it.each(['approve', 'reject', 'group-reject', 'execution-failed', 'context-replaced'] as const)('settles an area approval after %s without another edit or remount', async scenario => {
+    it.each(['approve', 'reject', 'group-reject', 'execution-failed', 'context-replaced'] as const)('settles an area confirmation after %s without another edit or remount', async scenario => {
         const grouping = scenario === 'group-reject';
         const decision = scenario === 'reject' || grouping ? 'reject' : 'approve';
         const actionId = grouping ? 'widgets.group.create' : 'widgets.item.frame.set';
@@ -1090,39 +1240,46 @@ describe('a plugin page widget area', () => {
             const hostApi = { widgetArea: (request: unknown, options?: { signal?: AbortSignal }) => hostPort.execute(request, options?.signal),
                 readResource: async () => { throw new Error('The page reads no Resource'); } } as unknown as PluginUiHostApi;
             const areaPort: WidgetAreaPort = { execute: (operation, signal) => hostPort.execute({ area: 'pinned', context: { repository: 'happier' }, operation }, signal) };
-            const screen = await renderScreen(page(hostApi, 'happier', grouping ? <WidgetArea port={areaPort}
-                context={pluginPageWidgetContext({ repository: 'happier' })} geometry="grid" title="Pinned" surfaceName="PRs & Issues" testID="prs.pinned" /> : undefined));
+            const screen = await renderScreen(<ModalProvider>{page(hostApi, 'happier', grouping ? <WidgetArea port={areaPort}
+                context={pluginPageWidgetContext({ repository: 'happier' })} geometry="grid" title="Pinned" surfaceName="PRs & Issues" testID="prs.pinned" /> : undefined)}</ModalProvider>);
             await flushHookEffects({ cycles: 4 });
             await runAction(screen, pin.id, grouping ? 'groupWith-follow' : 'frameStyle');
-            if (grouping) expect(screen.findByTestId('prs.pinned.meta')?.props.children).toBe('widgetAdd.areaApprovalPending');
-            else expect(screen.findByTestId('prs.pinned.widget.pin.frame.pending')).not.toBeNull();
+            await waitForTestEvent(screen.subscribe, () => expect(screen.findByTestId('actions.confirmation-review.decision-approve')).not.toBeNull());
             expect(widgetPlacements(http.layout())[0]?.frameStyle).not.toBe('plain');
-            expect(approvalRows.list()).toHaveLength(1);
-            const receipt = approvalRows.list()[0]!;
-            expect(JSON.parse(approvalRows.readPlainBody(receipt.id)!)).toMatchObject({ actionId, status: 'open' });
+            expect(http.layout().items.every(item => item.kind === 'widget')).toBe(true);
+            // A present person's saved UI Ask holds the native confirmation, not an Inbox receipt.
+            expect(approvalRows.list()).toHaveLength(0);
+            expect(screen.findByTestId('prs.pinned.widget.pin.frame.pending')).toBeNull();
             if (scenario === 'execution-failed') http.setCallerAccess('view');
             if (scenario === 'context-replaced') {
-                await screen.update(page(hostApi, 'website'));
+                await screen.update(<ModalProvider>{page(hostApi, 'website')}</ModalProvider>);
                 await flushHookEffects({ cycles: 4 });
                 expect(screen.findByTestId('prs.pinned.widget.pin.frame.pending')).toBeNull();
                 expect(screen.findByTestId('prs.pinned.widget.pin.frame.stale')).toBeNull();
             }
-            expect(await decideApprovalAsInbox(scope.serverId, receipt.id, decision)).toMatchObject({ ok: true });
+            await screen.pressByTestIdAsync(decision === 'approve'
+                ? 'actions.confirmation-review.decision-approve'
+                : 'actions.confirmation-review.decision-reject');
             if (grouping) {
-                await vi.waitFor(() => expect(screen.findByTestId('prs.pinned.meta')?.props.children).toBe('widgetAdd.areaWriteFailed'));
+                await waitForTestEvent(screen.subscribe, () => expect(screen.findByTestId('prs.pinned.meta')?.props.children).toBe('voiceSurface.actionCanceled'));
                 expect(http.layout().items.every(item => item.kind === 'widget')).toBe(true);
             } else if (scenario === 'approve' || scenario === 'context-replaced') {
-                await vi.waitFor(() => expect(screen.findByTestId('prs.pinned.widget.pin.frame.pending')).toBeNull());
-                expect(widgetPlacements(http.layout())[0]?.frameStyle).toBe('plain');
-                expect(screen.findByTestId('prs.pinned.widget.pin.frame.stale')).toBeNull();
-                expect(menuOf(screen, pin.id).props.actions.find((entry: { id: string }) => entry.id === 'frameStyle')?.title).toBe('widgetFrame.showFrame');
+                await waitForTestEvent(screen.subscribe, () => {
+                    expect(screen.findByTestId('prs.pinned.widget.pin.frame.pending')).toBeNull();
+                    expect(widgetPlacements(http.layout())[0]?.frameStyle).toBe('plain');
+                    expect(screen.findByTestId('prs.pinned.widget.pin.frame.stale')).toBeNull();
+                    expect(menuOf(screen, pin.id).props.actions.find((entry: { id: string }) => entry.id === 'frameStyle')?.title).toBe('widgetFrame.showFrame');
+                });
             } else {
-                await vi.waitFor(() => expect(screen.findByTestId('prs.pinned.widget.pin.frame.pending')).toBeNull());
-                expect(widgetPlacements(http.layout())[0]?.frameStyle).not.toBe('plain');
-                expect(screen.findByTestId('prs.pinned.widget.pin.frame.stale')).not.toBeNull();
-                expect(screen.getTextContent()).toContain(scenario === 'execution-failed' ? 'widgetAdd.refusals.editDenied' : 'widgetAdd.areaWriteFailed');
+                await waitForTestEvent(screen.subscribe, () => {
+                    expect(screen.findByTestId('prs.pinned.widget.pin.frame.pending')).toBeNull();
+                    expect(widgetPlacements(http.layout())[0]?.frameStyle).not.toBe('plain');
+                    expect(screen.findByTestId('prs.pinned.widget.pin.frame.stale')).not.toBeNull();
+                    expect(screen.getTextContent()).toContain(scenario === 'execution-failed' ? 'errors.permissionDenied' : 'voiceSurface.actionCanceled');
+                });
             }
             expect(screen.findByTestId('prs.pinned.widget.pin')).not.toBeNull();
+            expect(approvalRows.list()).toHaveLength(0);
         } finally { standardCleanup(); restoreLoader(); storage.setState(previous, true); }
     });
 

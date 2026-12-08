@@ -1,0 +1,153 @@
+import { getUsageAnalyticsQueryRequestKey, type UsageAnalyticsQueryBatchRequest, type UsageAnalyticsQueryBatchResponse,
+  type UsageAnalyticsQueryBatchWireResponse } from './usageAnalyticsContracts.js';
+import { projectUsageAnalyticsSummary } from './usageSummary.js';
+import { projectUsageAccountingSessionIds, projectUsageAccountingSessionMembership } from './usageAccountingMembership.js';
+
+export type UsageContributionProjection = 'work';
+export const USAGE_PRICE_CATALOG_VERSION_QUERY = 'priceCatalogVersion';
+export const USAGE_PRICE_CATALOG_RETAINED = 'price-catalog=retained';
+
+// Across the 147k-row sizing runs, this was the largest tested frame whose
+// decode p99 stayed within Usage's 20 ms work slice for all three encodings.
+const USAGE_CONTRIBUTION_STREAM_FRAME_ROWS = 256;
+
+export type UsageContributionEncoding = 'dictionary' | 'dictionary-v2';
+
+function readUsageBatchAcceptParameters(accept: string | undefined | null): Set<string> {
+  return new Set(accept?.split(',').flatMap(media => media.split(';').slice(1).map(parameter => parameter.trim())));
+}
+
+export function readUsageContributionProjection(accept: string | undefined | null): UsageContributionProjection | undefined {
+  return readUsageBatchAcceptParameters(accept).has('contribution-projection=work') ? 'work' : undefined;
+}
+
+export function readUsageContributionEncoding(accept: string | undefined | null): UsageContributionEncoding | undefined {
+  const parameters = readUsageBatchAcceptParameters(accept);
+  if (parameters.has('contribution-encoding=dictionary-v2')) return 'dictionary-v2';
+  if (parameters.has('contribution-encoding=dictionary')) return 'dictionary';
+}
+
+/** Earlier Homes recognize the incumbent dictionary or return ordinary rows. */
+export function formatUsageAnalyticsBatchAccept(projection?: UsageContributionProjection): string {
+  const detail = projection ? `; contribution-projection=${projection}` : '';
+  return `application/x-ndjson; contribution-encoding=dictionary-v2${detail}, application/x-ndjson; contribution-encoding=dictionary${detail}`;
+}
+
+/** Encode one already-projected line; the canonical response schema admits it back to ordinary rows. */
+export function encodeUsageAnalyticsBatchDelivery(chunk: UsageAnalyticsQueryBatchResponse,
+  encoding: UsageContributionEncoding = 'dictionary'): UsageAnalyticsQueryBatchWireResponse {
+  if (!chunk.contributionPages) return chunk;
+  return { ...chunk, contributionPages: chunk.contributionPages.map(page => {
+    const fieldSet = new Set<keyof typeof page.rows[number]>();
+    for (const row of page.rows) {
+      for (const field of Object.keys(row) as Array<keyof typeof row>) fieldSet.add(field);
+    }
+    const constants: Partial<Record<keyof typeof page.rows[number], unknown>> = {};
+    const fields = encoding === 'dictionary-v2' ? [...fieldSet].filter(field => {
+      const first = page.rows[0]?.[field];
+      if (first === undefined || !page.rows.every(row => row[field] === first)) return true;
+      constants[field] = first;
+      return false;
+    }) : [...fieldSet];
+    const values: unknown[] = [];
+    const primitives = new Map<string | number | boolean | null, number>();
+    const objects = new Map<string, number>();
+    const indices = page.rows.map(row => fields.map(field => {
+      const value = row[field];
+      if (value === undefined) return null;
+      if (value !== null && typeof value === 'object') {
+        const key = JSON.stringify(value);
+        const found = objects.get(key);
+        if (found !== undefined) return found;
+        const index = values.push(value) - 1;
+        objects.set(key, index);
+        return index;
+      }
+      // JSON gives non-finite numbers and null the same wire identity.
+      const key = typeof value === 'number' && !Number.isFinite(value) ? null : value;
+      const found = primitives.get(key);
+      if (found !== undefined) return found;
+      const index = values.push(value) - 1;
+      primitives.set(key, index);
+      return index;
+    }));
+    return { ...page, rows: { fields, values, indices, ...(fields.length < fieldSet.size ? { constants } : {}) } };
+  }) };
+}
+
+/** One wire producer shared by the server and HTTP-boundary fixtures. */
+export function* projectUsageAnalyticsBatchDelivery(batch: UsageAnalyticsQueryBatchResponse,
+  input: UsageAnalyticsQueryBatchRequest, stream: boolean,
+  contributionProjection?: UsageContributionProjection): Generator<UsageAnalyticsQueryBatchResponse> {
+  if (input.contributionQueries === undefined) {
+    yield batch;
+    return;
+  }
+  const projectResult = prepareUsageAnalyticsBatchResultDelivery(input);
+  yield { v: 1, ...(batch.priceCatalog ? { priceCatalog: batch.priceCatalog } : {}), results: [] };
+  for (const result of batch.results) yield { v: 1, results: [projectResult(result, batch.priceCatalog)] };
+  yield* projectUsageAnalyticsBatchContributionPages(batch.results, input, stream, contributionProjection);
+}
+
+/** Settle one slice independently while retaining the same compact delivery for JSON and NDJSON. */
+export function prepareUsageAnalyticsBatchResultDelivery(input: UsageAnalyticsQueryBatchRequest) {
+  const sessions = new Set(input.sessionQueries?.map(getUsageAnalyticsQueryRequestKey));
+  return (result: UsageAnalyticsQueryBatchResponse['results'][number], catalog?: UsageAnalyticsQueryBatchResponse['priceCatalog']):
+    UsageAnalyticsQueryBatchResponse['results'][number] => {
+    if (input.contributionQueries === undefined || 'error' in result) return result;
+    const value = { ...result.value, ...(catalog ? { priceCatalog: catalog } : {}) };
+    const { priceCatalog: _catalog, contributions: _rows, ...facts } = projectUsageAnalyticsSummary(value, result.query);
+    return { query: result.query, value: { ...facts,
+      ...(sessions.has(getUsageAnalyticsQueryRequestKey(result.query)) && value.contributions !== undefined ? {
+        sessionIds: projectUsageAccountingSessionIds(value.contributions),
+        sessionMembership: projectUsageAccountingSessionMembership(value.contributions),
+      } : {}),
+    } };
+  };
+}
+
+export function* projectUsageAnalyticsBatchContributionPages(results: UsageAnalyticsQueryBatchResponse['results'],
+  input: UsageAnalyticsQueryBatchRequest, stream: boolean,
+  contributionProjection?: UsageContributionProjection): Generator<UsageAnalyticsQueryBatchResponse> {
+  const detail = new Set(input.contributionQueries?.map(getUsageAnalyticsQueryRequestKey));
+  if (detail.size === 0) return;
+  // Release every summary before preparing or encoding the first detail page.
+  for (const result of results) {
+    if ('error' in result || !detail.has(getUsageAnalyticsQueryRequestKey(result.query))) continue;
+    const contributions = result.value.contributions ?? [];
+    const rows = contributionProjection === 'work' ? contributions.map(row => {
+      // Allocation, historical filtering and repricing consume these operands.
+      // Context windows and account/connection attribution belong to other detail consumers.
+      const { context: _context, connectedAccount: _account, providerConnectionId: _connection,
+        providerAttribution: _attribution, providerSource: _providerSource, ...work } = row;
+      // Work consumes monetary bases and overlap witnesses, not tariff savings
+      // detail. The summary above retains aggregate breakdowns for other views.
+      const { breakdown: _breakdown, ...cost } = row.cost;
+      return { ...work, cost };
+    }) : contributions;
+    let offset = input.contributionOffset ?? 0;
+    // JSON continuation uses the caller's requested page size. NDJSON delivers
+    // the same rows from this snapshot in transport-sized frames.
+    const pageSize = stream ? USAGE_CONTRIBUTION_STREAM_FRAME_ROWS : result.query.topLimit;
+    do {
+      const page = rows.slice(offset, offset + pageSize);
+      const end = offset + page.length;
+      const nextOffset = end < rows.length ? end : null;
+      yield { v: 1, results: [], contributionPages: [{ query: result.query,
+        offset, totalCount: rows.length, nextOffset, rows: page }] };
+      if (!stream || nextOffset === null) break;
+      offset = nextOffset;
+    } while (true);
+  }
+}
+
+/** JSON exposes one explicitly incomplete detail page; NDJSON completes that read in one response. */
+export function collectUsageAnalyticsBatchDelivery(chunks: Iterable<UsageAnalyticsQueryBatchResponse>): UsageAnalyticsQueryBatchResponse {
+  const value: UsageAnalyticsQueryBatchResponse = { v: 1, results: [] };
+  for (const chunk of chunks) {
+    if (chunk.priceCatalog) value.priceCatalog = chunk.priceCatalog;
+    for (const result of chunk.results) value.results.push(result);
+    if (chunk.contributionPages) for (const page of chunk.contributionPages) (value.contributionPages ??= []).push(page);
+  }
+  return value;
+}

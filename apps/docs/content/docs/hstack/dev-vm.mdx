@@ -25,15 +25,15 @@ handoff to an enrolled remote development target:
 
 ```bash
 hstack dev-vm primary status --stack=repo-dev
-hstack dev-vm primary switch nl2 --stack=repo-dev --dry-run
-hstack dev-vm primary switch nl2 --stack=repo-dev --dry-run --pause-agents --pause-timeout=120
+hstack dev-vm primary switch linux-worker-b --stack=repo-dev --dry-run
+hstack dev-vm primary switch linux-worker-b --stack=repo-dev --dry-run --pause-agents --pause-timeout=120
 ```
 
 Inspect read-only prerequisites between explicitly enrolled matching-home
 targets, using the actual 0.2 work repository and Stack:
 
 ```bash
-hstack dev-vm primary verify standby --source=primary --home=/home/leeroy.guest --stack=repo-dev --work-stack=work-stack --work-repo=/home/leeroy.guest/workspace/0.2 --json
+hstack dev-vm primary verify standby --source=primary --home='<absolute-home-path>' --stack=repo-dev --work-stack='<work-stack>' --work-repo='<absolute-work-repo-path>' --json
 ```
 
 This invokes the public 0.2 CLI to inspect daemon identities, Account/API scope,
@@ -83,7 +83,7 @@ Once the workload is ready on an enrolled POSIX target, keep running `pnpm run t
 and ordinary hstack commands on the Mac by selecting its command destination:
 
 ```bash
-hstack dev-vm primary assign nl2 --stack=repo-dev
+hstack dev-vm primary assign linux-worker-b --stack=repo-dev
 pnpm run tui
 ```
 
@@ -142,14 +142,14 @@ hstack dev-vm primary assign lima
 Both named checkouts use this controller when their repo-local entrypoints
 already forward through the profile's `controllerEntrypoint`; the current 0.2
 adapter does so without a separate SSH implementation.
-From either checkout, `pnpm run dev-vm primary assign nl2 --stack=repo-dev` reaches
+From either checkout, `pnpm run dev-vm primary assign linux-worker-b --stack=repo-dev` reaches
 the same Mac controller and writes that same profile. The 0.2 shortcut requires
 the existing configured 0.3 controller; it does not create its own VM or SSH owner.
 
 To produce a standby replica between two explicitly enrolled POSIX targets:
 
 ```bash
-hstack dev-vm primary sync standby --source=primary --home=/home/leeroy.guest --stack=repo-dev
+hstack dev-vm primary sync standby --source=primary --home='<absolute-home-path>' --stack=repo-dev
 hstack dev-vm primary status --source=primary --stack=repo-dev
 ```
 
@@ -174,7 +174,7 @@ actual lag and development-database replica time remain unknown.
 
 Prepare matching user and home paths through the existing
 [remote host onboarding command](/hstack/dev-targets#bring-up-a-fresh-linux-server),
-using `--create-user=leeroy.guest --home=/home/leeroy.guest` when that is your
+using `--create-user='<user>' --home='<absolute-home-path>'` when that is your
 current primary's identity. Worker mirrors exclude Git metadata and do not
 constitute complete standby replicas. Before retiring a host, the
 remaining implementation must prove dirty and untracked work, Git metadata,
@@ -451,7 +451,7 @@ the command. A failed health check stops the command and points to
 An active delegated Stack command starts a short-lived credential broker in
 the macOS execution-host process. Inside that managed Linux session,
 `pnpm run ghops` can request the `happier-bot` credential from macOS Keychain
-through the configured `mac-host` target. Git and GitHub commands still run in
+through the configured macOS target. Git and GitHub commands still run in
 the authoritative guest checkout. The token is not written to disk or placed
 in the guest environment, and the broker stops with the delegated Stack
 command.

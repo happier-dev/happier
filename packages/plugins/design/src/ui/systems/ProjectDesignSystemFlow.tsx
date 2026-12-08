@@ -1,0 +1,220 @@
+/**
+ * A Project's design-system flows in the Studio page (`project/<flow>`): extract from sources or a registry listing,
+ * see the result in the Soul preview, and save it to the Project. The native Project tab opens these with its Project
+ * facts; the Project Source is read once here so the attachment is written against its current revision.
+ */
+import { useEffect, useMemo, useState } from 'react';
+
+import type { JsonValue } from '@happier-dev/plugin-sdk';
+import {
+  isPluginActionApprovalRequestCreated,
+  PROJECT_SOURCE_READ_ACTION_ID_V1,
+  SESSION_INPUT_HANDOFF_ACTION_ID_V1,
+  type ProjectSourceV1,
+} from '@happier-dev/plugin-sdk/actions';
+import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
+
+import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
+import type { DesignEvidenceV1 } from '../../sources/designEvidenceV1.js';
+import { designHandoffOutcome } from '../designMessages.js';
+import type {
+  DesignProjectSystemFlow,
+  DesignStudioProject,
+} from '../designStudioRoutes.js';
+import { DesignStylesheet } from '../DesignStylesheet.js';
+import { DESIGN_EDITOR_CSS } from '../editor/designEditorCss.js';
+import { DesignRegistryBrowser } from './DesignRegistryBrowser.js';
+import { DesignSoulPreview } from './DesignSoulPreview.js';
+import {
+  DesignSystemCreate,
+  readBlendResult,
+  repoReference,
+  type DesignBlendOutcome,
+  type ExecuteDesignAction,
+} from './DesignSystemCreate.js';
+import { DESIGN_SYSTEMS_CSS } from './designSystemsCss.js';
+import type { DesignReference } from './designSystemsModel.js';
+
+type FlowView =
+  | Readonly<{ kind: 'create'; references?: readonly DesignReference[] }>
+  | Readonly<{ kind: 'registry'; addUrl?: boolean }>
+  | Readonly<{ kind: 'preview'; outcome: DesignBlendOutcome }>;
+
+export type ProjectDesignSystemFlowProps = Readonly<{
+  executeAction: ExecuteDesignAction;
+  signal: AbortSignal;
+  serverId: string;
+  project: DesignStudioProject;
+  flow: DesignProjectSystemFlow;
+  phone: boolean;
+  mode: 'light' | 'dark';
+  /** The saved system's Artifact, once it is saved (and attached to the Project when it has a Project Source). */
+  onSaved(artifactId: string): void;
+  /** The person closed the flow without saving. */
+  onLeave(): void;
+}>;
+
+export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
+  const { executeAction, signal, serverId, project, phone } = props;
+  const options = useMemo(() => ({ signal }), [signal]);
+  const checkout = project.checkout
+    ? { projectKey: project.projectKey, workspace: project.checkout }
+    : undefined;
+  const start: FlowView =
+    props.flow === 'registry'
+      ? { kind: 'registry' }
+      : props.flow === 'registry-add'
+        ? { kind: 'registry', addUrl: true }
+        : props.flow === 'create-repo'
+          ? {
+              kind: 'create',
+              references: [repoReference(project.name, checkout)],
+            }
+          : { kind: 'create' };
+  const [view, setView] = useState<FlowView>(start);
+  const [source, setSource] = useState<ProjectSourceV1>();
+
+  useEffect(() => {
+    if (!project.sourceId) return;
+    void executeAction(
+      PROJECT_SOURCE_READ_ACTION_ID_V1,
+      { serverId, sourceId: project.sourceId },
+      options,
+    ).then(
+      (result) => {
+        const read = result as {
+          ok?: boolean;
+          source?: ProjectSourceV1;
+        } | null;
+        if (read?.ok && read.source && !signal.aborted) setSource(read.source);
+      },
+      () => undefined,
+    );
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps -- one Project Source read when the flow opens
+
+  const title = `${project.name} design system`;
+  const save = async (outcome: DesignBlendOutcome) => {
+    const created = (await executeAction(
+      'artifact.create',
+      {
+        header: { kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, title },
+        body: JSON.stringify(outcome.result.system),
+      },
+      options,
+    )) as { artifactId?: string; revision?: { bodyVersion?: number } };
+    if (isPluginActionApprovalRequestCreated(created))
+      throw new Error(
+        'Approve the request to finish saving the design system.',
+      );
+    if (!created.artifactId || !created.revision?.bodyVersion)
+      throw new Error('The design system could not be saved.');
+    if (source) {
+      const attached = await executeAction(
+        DESIGN_ACTION_IDS.attach,
+        {
+          serverId,
+          sourceId: source.id,
+          artifactId: created.artifactId,
+          expectedRevision: source.revision,
+          revision: {
+            kind: 'published',
+            bodyVersion: created.revision.bodyVersion,
+          },
+        },
+        options,
+      );
+      if (isPluginActionApprovalRequestCreated(attached))
+        throw new Error(
+          'Approve the Design System attachment to finish saving.',
+        );
+      if (!(attached as { source?: ProjectSourceV1 } | null)?.source)
+        throw new Error('The saved Design System attachment is unavailable.');
+    }
+    props.onSaved(created.artifactId);
+  };
+  const blendOne = async (
+    reference: DesignReference,
+    evidence: DesignEvidenceV1,
+  ) => {
+    const result = readBlendResult(
+      await executeAction(
+        DESIGN_ACTION_IDS.blend,
+        { evidence: [evidence] as unknown as JsonValue },
+        options,
+      ),
+    );
+    setView({
+      kind: 'preview',
+      outcome: {
+        result,
+        evidence: [evidence],
+        references: [reference],
+        evidenceOf: { [reference.id]: evidence.id },
+      },
+    });
+  };
+
+  return (
+    <div className={`dce dss${phone ? ' ph' : ''}`}>
+      <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_SYSTEMS_CSS} />
+      {view.kind === 'preview' ? (
+        <DesignSoulPreview
+          outcome={view.outcome}
+          executeAction={executeAction}
+          signal={signal}
+          title={title}
+          projectName={project.name}
+          phone={phone}
+          initialMode={props.mode}
+          saveLabel={
+            project.sourceId ? `Save to ${project.name}` : 'Save design system'
+          }
+          onBack={() => setView(start)}
+          onSave={save}
+          onRefine={async (request) =>
+            designHandoffOutcome(
+              await executeAction(
+                SESSION_INPUT_HANDOFF_ACTION_ID_V1,
+                {
+                  v: 1,
+                  sessionChoice: { kind: 'configured' },
+                  delivery: 'configured',
+                  input: {
+                    text: `Adjust the ${title} for ${project.name}: ${request}`,
+                  },
+                  idempotencyKey: `design-refine:${globalThis.crypto.randomUUID()}`,
+                },
+                options,
+              ),
+            )
+          }
+        />
+      ) : view.kind === 'registry' ? (
+        <DesignRegistryBrowser
+          executeAction={executeAction}
+          signal={signal}
+          projectName={project.name}
+          phone={phone}
+          initialAddUrl={view.addUrl}
+          onBack={props.onLeave}
+          onImported={blendOne}
+        />
+      ) : (
+        <DesignSystemCreate
+          executeAction={executeAction}
+          signal={signal}
+          projectName={project.name}
+          phone={phone}
+          project={{ serverId, projectKey: project.projectKey }}
+          {...(checkout ? { checkout } : {})}
+          {...(project.checkout
+            ? { machineId: project.checkout.machineId }
+            : {})}
+          {...(view.references ? { initialReferences: view.references } : {})}
+          onClose={props.onLeave}
+          onBlended={(outcome) => setView({ kind: 'preview', outcome })}
+        />
+      )}
+    </div>
+  );
+}

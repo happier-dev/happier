@@ -6,7 +6,7 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 import {
     PluginContributionPointProtocolV1Schema,
     rehydratePluginContributionPointSemanticsV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/plugins/contributions/targeted';
 import type { DefinedPlugin } from '@happier-dev/plugin-sdk';
 
 import { parsePluginManifest, type PluginManifest } from '../manifest.js';
@@ -100,7 +100,7 @@ function expectTriageSourcePointSemantics(
     }).success).toBe(false);
     expect(semantics.operations.map(({ role }) => role)).toEqual(Object.keys(protocol.operations).sort());
     expect(semantics.surfaces.map(({ role, presentation }) => ({ role, presentation })))
-        .toEqual([{ role: 'detail', presentation: 'content' }]);
+        .toEqual([{ role: 'detail', presentation: 'fill' }]);
     expect(semantics.surfaces[0]?.inputSchema.jsonSchema)
         .toEqual(admittedProtocol.data.surfaces?.detail?.inputSchema);
 }
@@ -185,6 +185,7 @@ describe('cross-plugin contribution public authoring example', () => {
                     '@happier-dev/plugin-sdk/actions',
                     '@happier-dev/plugin-sdk/browser',
                     '@happier-dev/plugin-sdk/connected-accounts',
+                    '@happier-dev/plugin-sdk/contributions',
                     '@happier-dev/plugin-sdk/http',
                     '@happier-dev/plugin-sdk/notifications',
                     '@happier-dev/plugin-sdk/providers',
@@ -348,18 +349,11 @@ describe('cross-plugin contribution public authoring example', () => {
         expect(contributes).toBeDefined();
         if (!contributes) throw new Error('target_manifest_contributions_missing');
 
-        expect(contributes.commands).toEqual(expect.arrayContaining([
+        expect(contributes.actions).toEqual(expect.arrayContaining([
             expect.objectContaining({
-                id: 'send-document-review-ready-command',
-                path: ['document-review', 'notify-ready'],
-                action: 'send-document-review-ready',
-            }),
-        ]));
-        expect(contributes.tools).toEqual(expect.arrayContaining([
-            expect.objectContaining({
-                id: 'send-document-review-ready-tool',
-                name: 'document_review_notify_ready',
-                action: 'send-document-review-ready',
+                id: 'send-document-review-ready',
+                cli: { path: ['document-review', 'notify-ready'] },
+                tool: expect.objectContaining({ name: 'document_review_notify_ready' }),
             }),
         ]));
         expect(contributes.notifications).toEqual(expect.arrayContaining([
@@ -422,6 +416,12 @@ describe('cross-plugin contribution public authoring example', () => {
         };
         let revision = 'secret-r0';
         const secrets = Object.freeze({
+            async readSavedSecret(): Promise<never> {
+                throw new Error('Saved Secret reference reads are not provided by this fixture');
+            },
+            async saveShared(): Promise<never> {
+                throw new Error('plugin_secret_save_not_admitted');
+            },
             async status(id: string) {
                 calls.push(`status:${id}`);
                 return stored.has(id)
@@ -535,7 +535,7 @@ describe('cross-plugin contribution public authoring example', () => {
                         surfaces: {
                             detail: {
                                 required: true,
-                                presentation: 'content',
+                                presentation: 'fill',
                             },
                         },
                     }],

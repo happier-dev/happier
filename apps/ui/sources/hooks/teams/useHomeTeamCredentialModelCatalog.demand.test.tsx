@@ -1,13 +1,22 @@
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
 
 import { createDeferred, renderHook, standardCleanup, teamSummaryFixture } from '@/dev/testkit';
+import { teamCredentialDisplayNameFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
+import { buildTeamCredentialModelPickerSections } from '@/components/sessions/modelPicker/buildTeamCredentialModelPickerSections';
+import { resourceShortUnavailableLabel } from '@/components/settings/teams/credentials/readinessPresentation';
 
+// Settle the native confirmation boundary while keeping Action admission real.
+vi.mock('@/modal', async () => {
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+    return createModalModuleMock().module;
+});
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
+const { Modal } = await import('@/modal');
 const { useHomeTeamCredentialModelCatalog } = await import('./useHomeTeamCredentialModelCatalog');
 const { observeTeamCredentialResourceCatalog, refreshTeamCredentialResourceCatalog, resetTeamsDirectoryEngineForTests } = await import('@/sync/engine/teams/teamsDirectoryEngine');
 const { getTeamCredentialResourceCatalogSnapshot, resetTeamsSnapshotsForTests } = await import('@/sync/store/teams/teamsSnapshots');
@@ -19,7 +28,19 @@ const LIST = '/v1/teams/credential-resources/entitled/list';
 const DISCOVER = '/v1/teams/credential-resources/entitled/discover';
 const catalogRequests = () => [...home.requestsFor(LIST), ...home.requestsFor(DISCOVER)];
 
+function answerDiscovery(serverId: string, resources: readonly unknown[]): void {
+    home.answer(serverId, DISCOVER, { select: input => {
+        const applications = typeof input === 'object' && input !== null && 'applications' in input
+            && Array.isArray(input.applications) ? input.applications : [];
+        const page = { resources, nextCursor: null };
+        return { body: { ...page, failures: [],
+            ...(applications.length > 0 ? { applicationPages: applications.map(() => page) } : {}),
+        } };
+    } });
+}
+
 beforeEach(async () => {
+    vi.mocked(Modal.confirm).mockReset();
     resetTeamsDirectoryEngineForTests();
     resetTeamsSnapshotsForTests();
     resetTeamActionClientForTests();
@@ -35,14 +56,182 @@ afterEach(async () => {
 });
 
 describe('Account-scoped Team credential catalog demand', () => {
-    it.each([6, 40])('opens %i Teams with one read per application and stays quiet without a Team wake', async teamCount => {
+    it('exposes a failed catalog through the shared picker probe and recovers through its refresh', async () => {
+        const serverId = await home.addHome({ name: 'Failed Team catalog', serverUrl: 'https://failed-team-catalog.example.test',
+            accountId: 'recipient', teamsEnabled: true, credentialResourcesEnabled: true });
+        home.answer(serverId, '/v1/teams/list', { body: { items: [teamSummaryFixture({ id: 'team-1' })], nextCursor: null } });
+        home.answer(serverId, DISCOVER, { status: 503, body: { error: 'temporarily_unavailable' } });
+        const catalog = await renderHook(() => useHomeTeamCredentialModelCatalog({ serverId, enabled: true }));
+        await waitForHomeGovernance(() => expect(catalog.getCurrent().condition?.retryable).toBe(true));
+        expect(catalog.getCurrent().probe).toMatchObject({ phase: 'idle', failed: true, refreshErrorMessage: expect.any(String) });
+        const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({ id: 'recovered-source', teamId: 'team-1',
+            displayName: teamCredentialDisplayNameFixture('Shared source'), resourceRevision: 1, readiness: { kind: 'available' }, recoveryAction: null,
+            mayBroker: true, mayReceiveDirect: false, directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed',
+            connectedServiceSelections: [], sourcePresentation: { kind: 'connected_service',
+                service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } }, providerModels: [] });
+        home.answer(serverId, DISCOVER, { body: { resources: [resource], nextCursor: null, failures: [] } });
+        await act(async () => { await catalog.getCurrent().probe?.onRefresh?.(); });
+        await waitForHomeGovernance(() => {
+            expect(catalog.getCurrent().current).toBe(true);
+            expect(catalog.getCurrent().resources).toEqual([resource]);
+            expect(catalog.getCurrent().probe?.failed).not.toBe(true);
+        });
+    });
+
+    it.each(['pi', 'codex', 'opencode'])('settles a completed empty broker catalog for %s and recovers on refresh', async agent => {
+        const agentTargetKey = 'agent:happier.agent.' + agent + '/' + agent;
+        const serverId = await home.addHome({ name: 'Empty broker catalog', serverUrl: 'https://empty-' + agent + '.example.test',
+            accountId: 'recipient', teamsEnabled: true, credentialResourcesEnabled: true });
+        home.answer(serverId, '/v1/teams/list', { body: { items: [teamSummaryFixture({ id: 'team-1' })], nextCursor: null } });
+        const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({ id: 'shared-codex', teamId: 'team-1',
+            displayName: teamCredentialDisplayNameFixture('Shared source'), resourceRevision: 1, readiness: { kind: 'available' }, recoveryAction: null,
+            mayBroker: true, mayReceiveDirect: false, directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed',
+            connectedServiceSelections: [{ source: 'team_resource', resourceId: 'shared-codex', deliveryMode: 'brokered' }],
+            sourcePresentation: { kind: 'connected_service', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } },
+            providerModels: [] });
+        home.answer(serverId, LIST, { body: { resources: [resource], nextCursor: null } });
+        answerDiscovery(serverId, [resource]);
+        const catalog = await renderHook(() => ({
+            models: useHomeTeamCredentialModelCatalog({ serverId, enabled: true, agentTargetKey, declarationProjection: null }),
+            generic: useHomeTeamCredentialModelCatalog({ serverId, enabled: true }),
+        }));
+        await waitForHomeGovernance(() => expect(catalog.getCurrent().models.current).toBe(true));
+        const settled = catalog.getCurrent().models;
+        expect(settled.resources).toHaveLength(1);
+        expect(settled.resources[0]).toMatchObject({ readiness: { kind: 'broker_unavailable', reason: 'catalog_empty' }, recoveryAction: 'retry' });
+        expect(catalog.getCurrent().generic.resources[0]?.readiness.kind).toBe('available');
+        const options = buildTeamCredentialModelPickerSections({ declarationContext: { kind: 'account' }, agentTargetKey,
+            nativeModels: [], providerGroups: [], hiddenNativeModelKeys: new Set<string>(), providerProjectionAuthoritative: true,
+            teamCredentialResources: settled.resources, teamCredentialResourceStatusByKey: settled.resourceStatusByKey,
+            teamNameById: settled.teamNameById, homeNameByTeamId: settled.homeNameByTeamId })[0]?.options;
+        expect(options?.[0]).toMatchObject({ availability: 'unavailable',
+            unavailableReason: resourceShortUnavailableLabel({ kind: 'broker_unavailable' }) });
+        // A later explicit refresh replaces the empty observation through the same transport.
+        const repaired = { ...resource, providerModels: [{
+            selection: { kind: 'team_credential_provider_model', teamId: resource.teamId, resourceId: resource.id,
+                expectedResourceRevision: 1, deliveryMode: 'brokered', agentTargetKey, modelId: 'recovered-model' },
+            descriptor: { id: 'recovered-model', name: 'Recovered model' }, sourceRevision: 'source-1', availability: 'available',
+            application: { agentTargetKey, implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
+                endpointTemplateId: 'cliproxyapi-openai-responses', protocol: 'openai-responses' },
+        }] };
+        home.answer(serverId, LIST, { body: { resources: [repaired], nextCursor: null } });
+        answerDiscovery(serverId, [repaired]);
+        await act(async () => { await catalog.getCurrent().models.reload(); });
+        await waitForHomeGovernance(() => expect(catalog.getCurrent().models.resources[0]?.readiness.kind).toBe('available'));
+    });
+
+    it('separates native Connected Service purposes from exact supported Provider application models', async () => {
+        const serverId = await home.addHome({ name: 'Agent-scoped Home', serverUrl: 'https://agent-catalog.example.test',
+            accountId: 'account-ada', teamsEnabled: true, credentialResourcesEnabled: true });
+        home.answer(serverId, '/v1/teams/list', { body: { items: [teamSummaryFixture({ id: 'team-1' })], nextCursor: null } });
+        const codex = 'agent:happier.agent.codex/codex';
+        const resources = [
+            ['codex', 'happier.agent.codex', 'openai-codex'],
+            ['claude', 'happier.agent.claude', 'claude-subscription'],
+            ['foreign-service', 'foreign.plugin', 'openai-codex'],
+        ].map(([id, pluginId, localId]) => TeamCredentialResourceCatalogEntryV1Schema.parse({
+            id, teamId: 'team-1', displayName: { content: { t: 'plain', v: id }, recipientEnvelope: null }, resourceRevision: 1,
+            readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
+            directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed', connectedServiceSelections: [],
+            sourcePresentation: { kind: 'connected_service', service: { pluginId, localId } },
+            // The broker's exact application can serve this Agent independently
+            // of the source credential's native Connected Account purpose.
+            providerModels: [{ selection: { kind: 'team_credential_provider_model', teamId: 'team-1', resourceId: id,
+                expectedResourceRevision: 1, deliveryMode: 'brokered', agentTargetKey: codex, modelId: `${id}-model` },
+                descriptor: { id: `${id}-model`, name: `${id} model` },
+                application: { agentTargetKey: codex, implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
+                    endpointTemplateId: id === 'foreign-service' ? 'not-supported' : 'cliproxyapi-openai-responses', protocol: 'openai-responses' }, sourceRevision: 'source-1', availability: 'available' }],
+        }));
+        resources.push(TeamCredentialResourceCatalogEntryV1Schema.parse({ ...resources[1], id: 'claude-empty', providerModels: [] }));
+        home.answer(serverId, LIST, { body: { resources, nextCursor: null } });
+        answerDiscovery(serverId, resources);
+        const catalog = await renderHook(() => ({
+            codex: useHomeTeamCredentialModelCatalog({ serverId, enabled: true, agentTargetKey: codex, declarationProjection: null }),
+            claude: useHomeTeamCredentialModelCatalog({ serverId, enabled: true,
+                agentTargetKey: 'agent:happier.agent.claude/claude', declarationProjection: null }),
+            generic: useHomeTeamCredentialModelCatalog({ serverId, enabled: true }),
+        }));
+        await waitForHomeGovernance(() => {
+            expect(catalog.getCurrent().codex.current).toBe(true);
+            expect(catalog.getCurrent().claude.current).toBe(true);
+            expect(catalog.getCurrent().generic.current).toBe(true);
+        });
+        expect(catalog.getCurrent().codex.resources.map(resource => resource.id)).toEqual(['codex', 'claude']);
+        expect(catalog.getCurrent().claude.resources.map(resource => resource.id)).toEqual(['claude', 'claude-empty']);
+        expect(catalog.getCurrent().generic.resources.map(resource => resource.id)).toEqual(['codex', 'claude', 'foreign-service', 'claude-empty']);
+    });
+
+    it('reuses generic discovery across execution targets and refreshes a changed Team offer', async () => {
+        const serverId = await home.addHome({ name: 'Warm catalog Home', serverUrl: 'https://catalog-warm.example.test',
+            accountId: 'account-ada', teamsEnabled: true, credentialResourcesEnabled: true });
+        home.answer(serverId, '/v1/teams/list', { body: { items: [teamSummaryFixture({ id: 'team-1' })], nextCursor: null } });
+        const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
+            id: 'shared-source', teamId: 'team-1', displayName: teamCredentialDisplayNameFixture('Shared source'),
+            resourceRevision: 1, readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true,
+            mayReceiveDirect: false, directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed',
+            connectedServiceSelections: [], providerModels: [],
+            sourcePresentation: { kind: 'connected_service', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } },
+        });
+        const answerCatalog = (resourceRevision: number) => home.answer(serverId, DISCOVER, {
+            body: { resources: [{ ...resource, resourceRevision }], nextCursor: null, failures: [] },
+        });
+        answerCatalog(1);
+        const catalog = await renderHook(({ machineId }: { machineId: string | null }) => useHomeTeamCredentialModelCatalog({
+            serverId, enabled: true, machineId, managedPresetCatalogControllerId: 'preset-controller',
+        }), { initialProps: { machineId: 'machine-a' } });
+        await waitForHomeGovernance(() => expect(catalog.getCurrent().current).toBe(true));
+        expect(catalog.getCurrent().resources).toMatchObject([{ id: resource.id, resourceRevision: 1 }]);
+
+        await catalog.rerender({ machineId: 'machine-b' });
+        await waitForHomeGovernance(() => expect(catalog.getCurrent().current).toBe(true));
+        expect(home.requestsFor(DISCOVER)).toHaveLength(1);
+
+        await catalog.rerender({ machineId: null });
+        await waitForHomeGovernance(() => expect(catalog.getCurrent().current).toBe(true));
+        expect(home.requestsFor(DISCOVER)).toHaveLength(1);
+        expect(catalog.getCurrent().resources).toMatchObject([{ id: resource.id, resourceRevision: 1 }]);
+
+        answerCatalog(2);
+        await act(async () => { publishHomeAccountChange(serverId, [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1]); });
+        await waitForHomeGovernance(() => {
+            expect(catalog.getCurrent().current).toBe(true);
+            expect(catalog.getCurrent().resources).toMatchObject([{ id: resource.id, resourceRevision: 2 }]);
+        });
+        expect(home.requestsFor(DISCOVER)).toHaveLength(2);
+    });
+
+    it('keeps execution-Machine entitlement batches and retained results separate', async () => {
+        const serverId = await home.addHome({ name: 'Machine-scoped Home', serverUrl: 'https://catalog-machines.example.test',
+            accountId: 'account-ada', teamsEnabled: true, credentialResourcesEnabled: true });
+        const scope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'account-ada' };
+        const address = { serverId: scope.serverId, teamId: 'team-1' };
+        home.answer(serverId, DISCOVER, { body: { resources: [], failures: [], nextCursor: null } });
+        const releases = ['machine-a', 'machine-b'].map(machineId =>
+            observeTeamCredentialResourceCatalog(scope, address, undefined, machineId));
+        try {
+            await Promise.all(['machine-a', 'machine-b'].map(machineId =>
+                refreshTeamCredentialResourceCatalog(scope, address, undefined, machineId)));
+            expect(home.requestsFor(DISCOVER).map(request => request.input)).toEqual(expect.arrayContaining([
+                expect.objectContaining({ teamIds: ['team-1'], executionMachineId: 'machine-a' }),
+                expect.objectContaining({ teamIds: ['team-1'], executionMachineId: 'machine-b' }),
+            ]));
+            expect(home.requestsFor(DISCOVER)).toHaveLength(2);
+            const first = getTeamCredentialResourceCatalogSnapshot(scope, address, undefined, 'machine-a');
+            const second = getTeamCredentialResourceCatalogSnapshot(scope, address, undefined, 'machine-b');
+            expect(first?.selectionCurrent).toBe(true);
+            expect(second?.selectionCurrent).toBe(true);
+            expect(first).not.toBe(second);
+        } finally { releases.forEach(release => release()); }
+    });
+
+    it.each([6, 40])('opens %i Teams with one cross-application read and stays quiet without a Team wake', async teamCount => {
         const serverId = await home.addHome({ name: 'Catalog Home', serverUrl: `https://catalog-${teamCount}.example.test`,
             accountId: 'account-ada', teamsEnabled: true, credentialResourcesEnabled: true });
         home.answer(serverId, '/v1/teams/list', { body: {
             items: Array.from({ length: teamCount }, (_, index) => teamSummaryFixture({ id: `team-${index}` })), nextCursor: null,
         } });
         home.answer(serverId, LIST, { body: { resources: [], nextCursor: null } });
-        home.answer(serverId, DISCOVER, { body: { resources: [], nextCursor: null, failures: [] } });
+        answerDiscovery(serverId, []);
         // Real admission awaits an Account settings HTTP read. Independently
         // settled responses must not split one known catalog demand into N reads.
         home.answer(serverId, '/v2/account/settings', { select: () => ({
@@ -53,12 +242,13 @@ describe('Account-scoped Team credential catalog demand', () => {
         const catalog = await renderHook(() => useHomeTeamCredentialModelCatalog({ serverId, enabled: true,
             agentTargetKey: 'agent:happier.agent.codex/codex', declarationProjection: null }));
         await waitForHomeGovernance(() => expect(catalog.getCurrent().current).toBe(true));
-        // Generic Connected Account discovery plus the two bundled Codex applications;
-        // physical request count must be independent of Team membership count.
-        expect(catalogRequests()).toHaveLength(3);
-        for (const request of home.requestsFor(DISCOVER)) {
-            expect(request.input).toMatchObject({ teamIds: Array.from({ length: teamCount }, (_, index) => `team-${index}`) });
-        }
+        // Generic Connected Account discovery and the bundled Codex applications
+        // share one admission regardless of Team membership count.
+        expect(catalogRequests()).toHaveLength(1);
+        expect(home.requestsFor(DISCOVER)[0]?.input).toMatchObject({
+            teamIds: Array.from({ length: teamCount }, (_, index) => `team-${index}`),
+            applications: expect.arrayContaining([expect.any(Object), expect.any(Object)]),
+        });
 
         vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
         try {
@@ -68,7 +258,7 @@ describe('Account-scoped Team credential catalog demand', () => {
                     await vi.advanceTimersByTimeAsync(60_000);
                 }
             });
-            expect(catalogRequests()).toHaveLength(3);
+            expect(catalogRequests()).toHaveLength(1);
             expect(catalog.getCurrent().current).toBe(true);
         } finally { vi.useRealTimers(); }
 
@@ -77,7 +267,7 @@ describe('Account-scoped Team credential catalog demand', () => {
         await act(async () => { publishHomeAccountChange(serverId, undefined, { source: 'connected' }); });
         await waitForHomeGovernance(() => {
             expect(catalog.getCurrent().current).toBe(true);
-            expect(catalogRequests()).toHaveLength(6);
+            expect(catalogRequests()).toHaveLength(2);
         });
     });
 
@@ -87,7 +277,7 @@ describe('Account-scoped Team credential catalog demand', () => {
         const scope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'account-ada' };
         const addresses = ['team-1', 'team-2', 'team-3'].map(teamId => ({ serverId: scope.serverId, teamId }));
         const held = createDeferred<void>();
-        const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({ id: 'resource-1', teamId: 'team-1', displayName: 'Shared', resourceRevision: 1,
+        const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({ id: 'resource-1', teamId: 'team-1', displayName: teamCredentialDisplayNameFixture('Shared'), resourceRevision: 1,
             readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
             directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed',
             providerModels: [], connectedServiceSelections: [],
@@ -168,13 +358,22 @@ describe('Account-scoped Team credential catalog demand', () => {
         home.answer(serverId, DISCOVER, { body: { resources: [], nextCursor: null, failures: [] } });
         const addresses = ['team-1', 'team-2'].map(teamId => ({ serverId: scope.serverId, teamId }));
         const releases = addresses.map(address => observeTeamCredentialResourceCatalog(scope, address));
-        const completed = Promise.all(addresses.map(address => refreshTeamCredentialResourceCatalog(scope, address)));
-        await waitForHomeGovernance(() => expect(home.requestsFor('/v2/account/settings').length).toBeGreaterThan(0));
-        releases.forEach(release => release());
-        held.resolve();
-        await completed;
-        expect(catalogRequests()).toHaveLength(0);
-        for (const address of addresses) expect(getTeamCredentialResourceCatalogSnapshot(scope, address)?.selectionCurrent).toBe(false);
+        try {
+            await waitForHomeGovernance(() => expect(home.requestsFor('/v2/account/settings').length).toBeGreaterThan(0));
+            releases.forEach(release => release());
+            expect(catalogRequests()).toHaveLength(0);
+            for (const address of addresses) expect(getTeamCredentialResourceCatalogSnapshot(scope, address)?.selectionCurrent).toBe(false);
+
+            // Only the fresh explicit demand may reach discovery after both admissions settle.
+            const completed = Promise.all(addresses.map(address => refreshTeamCredentialResourceCatalog(scope, address)));
+            held.resolve();
+            await completed;
+            expect(catalogRequests()).toHaveLength(1);
+            for (const address of addresses) expect(getTeamCredentialResourceCatalogSnapshot(scope, address)?.selectionCurrent).toBe(true);
+        } finally {
+            releases.forEach(release => release());
+            held.resolve();
+        }
     });
 
     it('settles an independent Home without waiting for another Home catalog', async () => {
@@ -208,26 +407,28 @@ describe('Account-scoped Team credential catalog demand', () => {
         const serverId = await home.addHome({ name: 'Policy Home', serverUrl: 'https://catalog-policy.example.test',
             accountId: 'account-ada', teamsEnabled: true, credentialResourcesEnabled: true, currentAccount: true });
         await home.requireUiApproval(serverId, 'teams.credentials.entitled.list');
+        const confirmation = createDeferred<boolean>();
+        vi.mocked(Modal.confirm).mockReturnValue(confirmation.promise);
         const scope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'account-ada' };
         const addresses = Array.from({ length: 6 }, (_, index) => ({ serverId: scope.serverId, teamId: `team-${index}` }));
         const releases = addresses.map(address => observeTeamCredentialResourceCatalog(scope, address));
         try {
-            await waitForHomeGovernance(() => expect(home.artifacts(serverId).list()).toHaveLength(1));
+            await waitForHomeGovernance(() => expect(Modal.confirm).toHaveBeenCalledTimes(1));
             expect(home.requestsFor(DISCOVER)).toHaveLength(0);
             expect(home.requestsFor(LIST)).toHaveLength(0);
             for (const address of addresses) expect(getTeamCredentialResourceCatalogSnapshot(scope, address))
                 .toMatchObject({ status: 'loading', selectionCurrent: false });
-            const artifact = home.artifacts(serverId).list()[0]!;
-            expect(JSON.parse(home.artifacts(serverId).readPlainBody(artifact.id)!)).toMatchObject({
-                actionId: 'teams.credentials.entitled.list', actionArgs: { teamIds: addresses.map(address => address.teamId) },
-            });
-            expect(await decideApprovalAsInbox(serverId, artifact.id, 'reject')).toMatchObject({ ok: true });
+            confirmation.resolve(false);
             await waitForHomeGovernance(() => {
                 for (const address of addresses) expect(getTeamCredentialResourceCatalogSnapshot(scope, address))
-                    .toMatchObject({ status: 'error', selectionCurrent: false, error: { code: 'approval_rejected' } });
+                    .toMatchObject({ status: 'error', selectionCurrent: false, error: { code: 'approval_canceled' } });
             });
             expect(catalogRequests()).toHaveLength(0);
-            expect(home.artifacts(serverId).list()).toHaveLength(1);
-        } finally { releases.forEach(release => release()); }
+            expect(Modal.confirm).toHaveBeenCalledTimes(1);
+            expect(home.artifacts(serverId).list()).toHaveLength(0);
+        } finally {
+            releases.forEach(release => release());
+            confirmation.resolve(false);
+        }
     });
 });

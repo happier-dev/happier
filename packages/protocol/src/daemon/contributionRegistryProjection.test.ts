@@ -4,6 +4,14 @@ import {
   DaemonContributionRegistryProjectionAutomationEligibleEventsV1Schema,
   DaemonContributionRegistryProjectionDescribeRequestSchema,
   DaemonContributionRegistryProjectionDescribeResponseSchema,
+  DaemonContributionRegistryProjectionDescribeUnchangedResponseSchema,
+  DaemonContributionRegistryProjectionSectionsResponseSchema,
+  reassembleDaemonProjectionSections, demandedDaemonProjectionSections, daemonProjectionSectionsCover,
+  daemonProjectionPluginSectionId, readDaemonProjectionSectionPlugins, DAEMON_PROJECTION_SESSION_PLUGINS,
+  readDaemonProjectionSectionPartPlugin, buildDeferredDaemonProjectionSections, DaemonProjectionDeferredSectionsResponseSchema,
+  applyDaemonProjectionSectionBindings,
+  DaemonProjectionSectionBodyResponseSchema, DAEMON_PROJECTION_SECTION_FRAME_BYTES,
+  computeDaemonProjectionSectionDigest, computeDaemonProjectionSectionDigestAsync,
   DaemonPluginUiComposerSurfaceCatalogEntryV1Schema,
   DaemonPluginUiTargetedSurfaceMountV1Schema,
   DaemonPluginUiTargetedContributionsReadRequestSchema,
@@ -17,7 +25,9 @@ import {
   DaemonPluginComposerReferenceSearchRequestSchema,
   DaemonPluginComposerReferenceSearchResponseSchema,
   DaemonPluginUiResourceReadRequestSchema,
+  DaemonPluginUiResourceReadResponseSchema,
   DaemonPluginUiResourceWatchOpenRequestSchema,
+  DaemonPluginUiResourceWatchNextResponseSchema,
   DaemonPluginSettingsWatchRequestSchema,
   DaemonPluginSettingsWatchResponseSchema,
   DaemonPluginUiArtifactBytesReadRequestSchema,
@@ -34,6 +44,8 @@ import {
   readDaemonPluginUiTargetedSurfaceMountV1,
 } from './contributionRegistryProjection.js';
 import * as protocol from '../index.js';
+import { PluginActionContributionV2Schema } from '../plugins/actions/v2.js';
+import { pluginActionRequiresPresentUserIntent } from '../plugins/actions/invocation.js';
 import { RPC_METHODS } from '../rpc/index.js';
 import { PluginSettingsContributionV2Schema } from '../plugins/contributions/settings.js';
 import { PluginActionPresentUserAuthorizationFactsSchema } from '../plugins/actions/invocation.js';
@@ -50,6 +62,50 @@ const CONTRIBUTOR_SOURCE_CUSTODY = {
   immutableGenerationId: 'contributor-generation',
   installSource: 'archive',
 } as const;
+
+it('accepts large canonical Resource bytes and rejects malformed encodings for native and plugin reads', () => {
+  const base64 = Buffer.alloc(16 * 1024 * 1024, 97).toString('base64');
+  const common = { ok: true, contentType: 'application/json', digest: `sha256:${'a'.repeat(64)}` };
+  const resources = [
+    { ...common, resource: { hostRead: 'machines.services.list', input: { serverId: 'home', machineId: 'machine' } } },
+    { ...common, resource: { pluginId: 'happier.machine.services', localId: 'logs' }, kind: 'asset' },
+  ];
+  for (const resource of resources) {
+    expect(DaemonPluginUiResourceReadResponseSchema.safeParse({ ...resource, bytesBase64: base64 }).success).toBe(true);
+    for (const bytesBase64 of ['', 'YQ==']) {
+      expect(DaemonPluginUiResourceReadResponseSchema.safeParse({ ...resource, bytesBase64 }).success).toBe(true);
+    }
+    for (const bytesBase64 of ['AB==', 'AAB=', 'YQ==\n', 'Y=Q=', 'YQ=']) {
+      expect(DaemonPluginUiResourceReadResponseSchema.safeParse({ ...resource, bytesBase64 }).success).toBe(false);
+    }
+  }
+});
+
+it('preserves cold Bot template descriptors in the canonical daemon family projection', () => {
+  const entry = { id: 'acme.bots/garden', pluginId: 'acme.bots', pluginVersion: '1.0.0',
+    definition: { id: 'garden', path: 'templates/garden.json' } };
+  const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1,
+    familiesById: { botTemplates: { family: 'botTemplates', entriesById: { [entry.id]: entry } } } });
+  expect(projection.familiesById.botTemplates?.entriesById[entry.id]).toEqual(entry);
+});
+
+describe('private daemon Action read observation wire', () => {
+  it('admits a closed Action request and content-free signal while preserving Resource digest requirements', () => {
+    const actionRead = { machineId: 'machine', qualifiedActionId: 'acme.source/state',
+      expectedContributorOccurrenceId: 'source-occurrence', requiredReadOnly: true, executionSurface: 'cli', input: {},
+      invocation: { kind: 'clientPluginAction', clientActionBinding: { pluginId: 'acme.account',
+        contributionLocalId: 'aggregate', occurrenceId: 'account-occurrence' } } };
+    const open = { machineId: 'machine', callerPluginId: 'acme.source', expectedCallerOccurrenceId: 'source-occurrence',
+      subscriptionId: 'read-watch', resource: { actionRead } };
+    expect(DaemonPluginUiResourceWatchOpenRequestSchema.safeParse(open).success).toBe(true);
+    expect(DaemonPluginUiResourceWatchOpenRequestSchema.safeParse({ ...open,
+      resource: { actionRead: { ...actionRead, inventedAuthority: true } } }).success).toBe(false);
+    expect(DaemonPluginUiResourceWatchNextResponseSchema.safeParse({ ok: true, status: 'event',
+      event: { version: 1, subscriptionId: 'read-watch', kind: 'readInvalidated' } }).success).toBe(true);
+    expect(DaemonPluginUiResourceWatchNextResponseSchema.safeParse({ ok: true, status: 'event',
+      event: { version: 1, subscriptionId: 'read-watch', kind: 'invalidated' } }).success).toBe(false);
+  });
+});
 
 /**
  * One complete final projected declarative model exactly as the CLI producer
@@ -141,6 +197,259 @@ function createValidDeclarativeProjectedModelV1(): PluginDeclarativeProjectedMod
 }
 
 describe('daemon contribution registry projection (wire)', () => {
+  it('shares the opted-in declaration index while preserving the answering Machine binding', () => {
+    const response = (machine: string) => DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+      protocolVersion: 1, projectionDigest: (machine === 'one' ? 'a' : 'b').repeat(64),
+      projection: { v: 2, generation: 1, installedPackagesById: {
+        'acme.one': { id: 'acme.one', displayName: 'One', enabled: true,
+          source: { kind: 'bundled', locator: 'acme.one' }, occurrenceId: 'occurrence-' + machine },
+      } },
+    });
+    const legacy = buildDeferredDaemonProjectionSections(response('one'));
+    const one = buildDeferredDaemonProjectionSections(response('one'), { bindingOverlay: true });
+    const two = buildDeferredDaemonProjectionSections(response('two'), { bindingOverlay: true });
+    const section = 'installedPackagesById';
+    expect(one.manifest.sections[section]).toBe(two.manifest.sections[section]);
+    expect(one.manifest.sections[section]).not.toBe(legacy.manifest.sections[section]);
+    expect(one.manifest.bindingSections?.[section]).not.toBe(two.manifest.bindingSections?.[section]);
+    for (const [snapshot, machine] of [[one, 'one'], [two, 'two'], [legacy, 'one']] as const) {
+      const manifest = DaemonProjectionDeferredSectionsResponseSchema.parse(snapshot.manifest);
+      const index = DaemonContributionRegistryProjectionSectionsResponseSchema.parse(
+        JSON.parse(snapshot.read(manifest.sections[section]!, 0)!.chunk));
+      const bindings = manifest.bindingSections?.[section];
+      const values: string[] | undefined = bindings ? JSON.parse(snapshot.read(bindings, 0)!.chunk) : undefined;
+      const bodies = new Map(index.parts.flatMap(part => typeof part === 'string'
+        ? [] : [[part.digest, JSON.parse(snapshot.read(part.digest, 0)!.chunk)] as const]));
+      const framed = values ? applyDaemonProjectionSectionBindings(index, values) : index;
+      expect(framed).not.toBeNull();
+      const assembled = reassembleDaemonProjectionSections(framed!, bodies);
+      expect(assembled?.response).toEqual({ projection: { installedPackagesById: response(machine).projection.installedPackagesById } });
+    }
+  });
+
+  it('pages oversized and escaped section bodies, with index frames as raw text', () => {
+    const response = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1,
+      projectionDigest: 'a'.repeat(64), projection: { v: 2, generation: 1, installedPackagesById: {
+        'acme.one': { id: 'acme.one', displayName: '\"\\\n😀'.repeat(30_000), enabled: true,
+          source: { kind: 'bundled', locator: 'acme.one' } },
+        'acme.two': { id: 'acme.two', displayName: 'Two', enabled: true,
+          source: { kind: 'bundled', locator: 'acme.two' } },
+      } } });
+    const built = buildDeferredDaemonProjectionSections(response);
+    expect(DaemonProjectionDeferredSectionsResponseSchema.parse(built.manifest)).toEqual(built.manifest);
+    const indexDigest = built.manifest.sections.installedPackagesById!;
+    const fetch = (digest: string, frame = false) => {
+      let offset = 0;
+      const chunks: string[] = [];
+      for (;;) {
+        const page = DaemonProjectionSectionBodyResponseSchema.parse(built.read(digest, offset, []));
+        expect(new TextEncoder().encode(JSON.stringify(page)).length).toBeLessThanOrEqual(DAEMON_PROJECTION_SECTION_FRAME_BYTES);
+        chunks.push(page.chunk);
+        if (page.nextOffset === null) break;
+        expect(page.nextOffset).toBeGreaterThan(offset);
+        offset = page.nextOffset;
+      }
+      const spans: string[] = frame ? [chunks.join('')] : JSON.parse(chunks.join(''));
+      expect(computeDaemonProjectionSectionDigest(spans)).toBe(digest);
+      return spans;
+    };
+    const framed = DaemonContributionRegistryProjectionSectionsResponseSchema.parse(JSON.parse(fetch(indexDigest, true)[0]!));
+    const initial = built.describe(['installedPackagesById']);
+    expect(new TextEncoder().encode(JSON.stringify(initial)).length).toBeLessThanOrEqual(DAEMON_PROJECTION_SECTION_FRAME_BYTES);
+    const seeded = new Map(initial.bodies?.map(body => [body.digest, body.body]));
+    expect(seeded.get(indexDigest)).toEqual(fetch(indexDigest, true));
+    const partDigests = framed.parts.flatMap(part => typeof part === 'string' ? [] : [part.digest]);
+    expect(partDigests.filter(digest => seeded.has(digest))).toHaveLength(1);
+    const packed = DaemonProjectionSectionBodyResponseSchema.parse(built.read(indexDigest, 0,
+      partDigests));
+    expect(new TextEncoder().encode(JSON.stringify(packed)).length).toBeLessThanOrEqual(DAEMON_PROJECTION_SECTION_FRAME_BYTES);
+    expect(packed.bodies).toHaveLength(1);
+    expect(packed.bodies?.[0]?.body.join('')).toContain('acme.two');
+    const held = new Map(framed.parts.flatMap(part => typeof part === 'string' ? [] : [[part.digest, fetch(part.digest)] as const]));
+    expect(reassembleDaemonProjectionSections(framed, held)?.response).toEqual({ projection: { installedPackagesById: response.projection.installedPackagesById } });
+    expect(DaemonContributionRegistryProjectionDescribeRequestSchema.safeParse({ machineId: 'm', sectionRead: { digest: indexDigest, offset: 0 } }).success).toBe(false);
+    expect(DaemonContributionRegistryProjectionDescribeRequestSchema.safeParse({ machineId: 'm', selection: 'agents', deferredSections: true }).success).toBe(false);
+    expect(DaemonProjectionDeferredSectionsResponseSchema.safeParse({ ...built.manifest, sectionFrameVersion: 3 }).success).toBe(false);
+    const { sectionFrameVersion: _version, ...unversioned } = built.manifest;
+    expect(DaemonProjectionDeferredSectionsResponseSchema.safeParse(unversioned).success).toBe(false);
+    expect(built.read('b'.repeat(64), 0)).toBeNull();
+  });
+  it('carries each distinct Machine value once per index and reassembles the exact section', () => {
+    // Live (P03-FIX-OPEN-SEND): the cold actionsById index repeated 3,140 Machine values,
+    // 130 distinct (485 KB of a 566 KB index), and every Machine resends its own.
+    const plugins = Array.from({ length: 77 }, (_, index) => `qa.values-${index}`);
+    const actionsById = Object.fromEntries(plugins.flatMap(pluginId => Array.from({ length: 8 }, (_, index) => [
+      `${pluginId}/action-${index}`, { id: `action-${index}`, pluginId, occurrenceId: `${pluginId}:7`, title: 'Run',
+        scopes: ['global'], surfaces: ['ui'], placementBindings: [], execution: { target: 'daemon' },
+        dangerLevel: 'safe', available: true }])));
+    const response = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1,
+      projectionDigest: 'a'.repeat(64), projection: { v: 2, generation: 7, actionsById } });
+    const built = buildDeferredDaemonProjectionSections(response);
+    const text = (digest: string, frame: boolean) => {
+      const chunks: string[] = [];
+      for (let offset = 0; ;) {
+        const page = DaemonProjectionSectionBodyResponseSchema.parse(built.read(digest, offset, []));
+        chunks.push(page.chunk);
+        if (page.nextOffset === null) break;
+        offset = page.nextOffset;
+      }
+      return frame ? [chunks.join('')] : JSON.parse(chunks.join('')) as string[];
+    };
+    const raw = JSON.parse(text(built.manifest.sections.actionsById!, true)[0]!) as { values?: unknown[];
+      parts: (string | { values: unknown[] })[] };
+    const carried = [...(raw.values ?? []), ...raw.parts.flatMap(part => typeof part === 'string' ? []
+      : part.values.filter(value => typeof value === 'string'))];
+    // 616 Actions × (occurrenceId, available): 77 occurrence ids plus one `true`.
+    expect({ carried: carried.length, distinct: new Set(carried).size }).toEqual({ carried: 78, distinct: 78 });
+    const index = DaemonContributionRegistryProjectionSectionsResponseSchema.parse(raw);
+    const held = new Map(index.parts.flatMap(part => typeof part === 'string' ? [] : [[part.digest, text(part.digest, false)] as const]));
+    expect(reassembleDaemonProjectionSections(index, held)?.response).toEqual({ projection: { actionsById: response.projection.actionsById } });
+    // A reference outside the index's value table never assembles.
+    const broken = { ...index, parts: index.parts.map(part => typeof part === 'string' ? part : { ...part, values: part.values.map(() => 9_999) }) };
+    expect(reassembleDaemonProjectionSections(DaemonContributionRegistryProjectionSectionsResponseSchema.parse(broken), held)).toBeNull();
+  });
+
+  it('reads only the Session-facing plugins of a selectable section and assembles exactly their entries', () => {
+    // P03-PLUGIN-UI-SUMMARY: the bundled catalogue has 782 Actions; a Session's
+    // placements select 3 of them, yet every Session open read all 1.27 MB.
+    const action = (pluginId: string, id: string, extra: Record<string, unknown> = {}) => [`${pluginId}/${id}`, {
+      id, pluginId, occurrenceId: `${pluginId}:7`, title: 'Run', scopes: ['global'], surfaces: ['ui'],
+      placementBindings: ['commandPalette'], execution: { target: 'daemon' }, dangerLevel: 'safe', available: true, ...extra }] as const;
+    const palette = Array.from({ length: 20 }, (_, plugin) => Array.from({ length: 8 },
+      (_, index) => action(`qa.palette-${plugin}`, `run-${index}`))).flat();
+    const actionsById = Object.fromEntries([...palette,
+      action('qa.session', 'continue', { scopes: ['session'] }), action('qa.session', 'other'),
+      action('qa.message', 'quote', { scopes: ['message'], placementBindings: ['message.menu'] })]);
+    const response = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1,
+      projectionDigest: 'a'.repeat(64), projection: { v: 2, generation: 7, actionsById } });
+    const built = buildDeferredDaemonProjectionSections(response);
+    expect(built.manifest.sessionPluginIds).toEqual(['qa.message', 'qa.session']);
+    const session = daemonProjectionPluginSectionId('actionsById', DAEMON_PROJECTION_SESSION_PLUGINS);
+    expect(demandedDaemonProjectionSections(built.manifest, [session]))
+      .toEqual(['base', 'installedPackagesById', 'actionsById#qa.message', 'actionsById#qa.session']);
+    const text = (digest: string, frame: boolean) => {
+      const chunks: string[] = [];
+      for (let offset = 0; ;) {
+        const page = DaemonProjectionSectionBodyResponseSchema.parse(built.read(digest, offset, []));
+        chunks.push(page.chunk);
+        if (page.nextOffset === null) break;
+        offset = page.nextOffset;
+      }
+      return frame ? [chunks.join('')] : JSON.parse(chunks.join('')) as string[];
+    };
+    const index = DaemonContributionRegistryProjectionSectionsResponseSchema.parse(JSON.parse(text(built.manifest.sections.actionsById!, true)[0]!));
+    const selected = new Set(['qa.message', 'qa.session']);
+    const parts = index.parts.filter(part => typeof part !== 'string');
+    const needed = parts.filter(part => typeof part !== 'string' && selected.has(readDaemonProjectionSectionPartPlugin(index, part) ?? ''));
+    // Bodies a Session reads: 2 of 22 plugin groups.
+    expect({ parts: parts.length, needed: needed.length }).toEqual({ parts: 22, needed: 2 });
+    const held = new Map(needed.map(part => [(part as { digest: string }).digest, text((part as { digest: string }).digest, false)] as const));
+    const assembled = reassembleDaemonProjectionSections(index, held, selected)?.response as { projection: { actionsById: Record<string, unknown> } };
+    expect(Object.keys(assembled.projection.actionsById).sort()).toEqual(['qa.message/quote', 'qa.session/continue', 'qa.session/other']);
+    expect(assembled.projection.actionsById['qa.session/continue']).toEqual(actionsById['qa.session/continue']);
+    // A missing selected body still refuses assembly.
+    expect(reassembleDaemonProjectionSections(index, new Map(), selected)).toBeNull();
+    // Coverage: a plugin's slice never claims the whole section; the whole section covers every slice.
+    const always = ['base', 'installedPackagesById'];
+    expect(daemonProjectionSectionsCover(built.manifest, [...always, 'actionsById#qa.session', 'actionsById#qa.message'], [session])).toBe(true);
+    expect(daemonProjectionSectionsCover(built.manifest, [...always, 'actionsById#qa.session'], ['actionsById'])).toBe(false);
+    expect(daemonProjectionSectionsCover(built.manifest, [...always, 'actionsById'], [session, 'actionsById#qa.palette-3'])).toBe(true);
+    expect(readDaemonProjectionSectionPlugins(['actionsById#qa.session'], 'actionsById')).toEqual(new Set(['qa.session']));
+    expect(readDaemonProjectionSectionPlugins(['actionsById', 'actionsById#qa.session'], 'actionsById')).toBe('all');
+    // A manifest without a Session summary (older daemon) reads the whole section.
+    const { sessionPluginIds: _ids, ...older } = built.manifest;
+    expect(demandedDaemonProjectionSections(older, [session])).toEqual(['base', 'installedPackagesById', 'actionsById']);
+  });
+
+  it('reads additive fields a newer daemon adds to manifests, indexes and pages', () => {
+    const response = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1,
+      projectionDigest: 'a'.repeat(64), projection: { v: 2, generation: 1, installedPackagesById: {
+        'acme.one': { id: 'acme.one', displayName: 'One', enabled: true, source: { kind: 'bundled', locator: 'acme.one' } } } } });
+    const built = buildDeferredDaemonProjectionSections(response);
+    expect(DaemonProjectionDeferredSectionsResponseSchema.safeParse({ ...built.manifest, futureHint: 1 }).success).toBe(true);
+    const page = built.read(built.manifest.sections.installedPackagesById!, 0, [])!;
+    expect(DaemonProjectionSectionBodyResponseSchema.safeParse({ ...page, futureHint: 1 }).success).toBe(true);
+    const index = JSON.parse(page.chunk) as { parts: unknown[] };
+    const future = { ...index, futureHint: 1, parts: index.parts.map(part => typeof part === 'string' ? part : { ...part as object, futureHint: 1 }) };
+    const admitted = DaemonContributionRegistryProjectionSectionsResponseSchema.safeParse(future);
+    expect(admitted.success).toBe(true);
+    // Known discriminators stay closed.
+    expect(DaemonProjectionDeferredSectionsResponseSchema.safeParse({ ...built.manifest, sectionFrameVersion: 3 }).success).toBe(false);
+    expect(DaemonContributionRegistryProjectionSectionsResponseSchema.safeParse({ ...future, sectioned: false }).success).toBe(false);
+  });
+
+  it('addresses section bodies by the same SHA-256 hex on every engine', async () => {
+    const { createHash } = await import('node:crypto');
+    const vectors: readonly (readonly string[])[] = [[], [''], ['{"a":1}', ',"b":'], ['é', '\u2028', '😀\uD83D'],
+      ['\"\\\n😀'.repeat(200_000)]];
+    const node = (bytes: Uint8Array) => new Uint8Array(createHash('sha256').update(bytes).digest());
+    const web = async (bytes: Uint8Array) => new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', new Uint8Array(bytes)));
+    for (const body of vectors) {
+      const noble = computeDaemonProjectionSectionDigest(body);
+      expect(noble).toMatch(/^[a-f0-9]{64}$/u);
+      expect(computeDaemonProjectionSectionDigest(body, node)).toBe(noble);
+      await expect(computeDaemonProjectionSectionDigestAsync(body, web)).resolves.toBe(noble);
+    }
+    // Pinned: the address of the empty body never changes with the engine.
+    expect(computeDaemonProjectionSectionDigest([])).toBe(createHash('sha256').update('[]').digest('hex'));
+    const response = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1,
+      projectionDigest: 'a'.repeat(64), projection: { v: 2, generation: 1, installedPackagesById: {} } });
+    expect(buildDeferredDaemonProjectionSections(response, { sha256: node }).manifest)
+      .toEqual(buildDeferredDaemonProjectionSections(response).manifest);
+  });
+
+  it('keeps unchanged replies closed and full replies compatible with older daemons', () => {
+    const unchanged = { protocolVersion: 1, unchanged: true, projectionDigest: 'a'.repeat(64) };
+    expect(DaemonContributionRegistryProjectionDescribeUnchangedResponseSchema.parse(unchanged)).toEqual(unchanged);
+    expect(DaemonContributionRegistryProjectionDescribeUnchangedResponseSchema.safeParse({
+      ...unchanged, projection: {},
+    }).success).toBe(false);
+    expect(DaemonContributionRegistryProjectionDescribeResponseSchema.safeParse(unchanged).success).toBe(false);
+    const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, familiesById: {} });
+    expect(DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1, projection }).projectionDigest)
+      .toBeUndefined();
+    expect(DaemonContributionRegistryProjectionDescribeResponseSchema.safeParse({
+      protocolVersion: 1, projection, projectionDigest: 42,
+    }).success).toBe(false);
+  });
+
+  it('preserves installed plugin metadata when an older daemon still describes Voice model packs', () => {
+    const installedPackagesById = {
+      'acme.voice': { id: 'acme.voice', displayName: 'Acme Voice', enabled: true, source: { kind: 'bundled', locator: 'acme.voice' } },
+    };
+    const response = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+      protocolVersion: 1,
+      projection: {
+        v: 2,
+        generation: 1,
+        installedPackagesById,
+        familiesById: {
+          voiceModelPacks: {
+            family: 'voiceModelPacks', entriesById: {
+              'acme.voice/english': { id: 'acme.voice/english', pluginId: 'acme.voice', definition: { id: 'english' } },
+            },
+          },
+        },
+      },
+    });
+    expect(response.projection.installedPackagesById).toMatchObject(installedPackagesById);
+    expect(response.projection.familiesById).toEqual({});
+  });
+
+  it('validates an optional full-describe content witness without changing legacy requests', () => {
+    expect(DaemonContributionRegistryProjectionDescribeRequestSchema.parse({ machineId: 'machine' }))
+      .toEqual({ machineId: 'machine' });
+    expect(DaemonContributionRegistryProjectionDescribeRequestSchema.parse({
+      machineId: 'machine', knownProjectionDigest: 'a'.repeat(64),
+    })).toMatchObject({ knownProjectionDigest: 'a'.repeat(64) });
+    expect(DaemonContributionRegistryProjectionDescribeRequestSchema.safeParse({
+      machineId: 'machine', knownProjectionDigest: 42,
+    }).success).toBe(false);
+    expect(DaemonContributionRegistryProjectionDescribeRequestSchema.safeParse({
+      machineId: 'machine', selection: 'agents', knownProjectionDigest: 'a'.repeat(64),
+    }).success).toBe(false);
+  });
+
   it('accepts the complete normalized Agent lifecycle declaration', () => {
     const projected = {
       id: 'acme-lifecycle',
@@ -861,7 +1170,7 @@ describe('daemon contribution registry projection (wire)', () => {
     expect(protocol.PluginUiResourceBindingCapabilityV1Schema.parse(capability)).toEqual(capability);
   });
 
-  it('preserves exact non-safe action confirmation presentation and fails closed on invalid combinations', () => {
+  it('preserves Action confirmation and rejects missing non-safe or unknown metadata', () => {
     const confirmation = {
       title: { key: 'actions.delete.title', fallback: 'Delete workspace?' },
       body: { key: 'actions.delete.body', fallback: 'This cannot be undone.' },
@@ -887,7 +1196,7 @@ describe('daemon contribution registry projection (wire)', () => {
     expect(PluginProjectedActionV2Schema.safeParse({
       ...projectedAction,
       dangerLevel: 'safe',
-    }).success).toBe(false);
+    }).success).toBe(true);
     expect(PluginProjectedActionV2Schema.safeParse({
       ...projectedAction,
       confirmation: undefined,
@@ -896,6 +1205,25 @@ describe('daemon contribution registry projection (wire)', () => {
       ...projectedAction,
       confirmation: { ...confirmation, input: { secret: 'must-not-project' } },
     }).success).toBe(false);
+  });
+
+  it('preserves confidential safe Action confirmation through projection and present-user policy', () => {
+    const declaration = {
+      id: 'sensitive/read', title: 'Reveal captured variables',
+      execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activate' } },
+      scopes: ['global'], surfaces: ['ui', 'agent', 'mcp', 'cli'], placementBindings: [],
+      dangerLevel: 'safe',
+      confirmation: { title: 'Reveal captured variables?', body: 'Captured values can contain credentials.' },
+    } as const;
+    const declared = PluginActionContributionV2Schema.parse(declaration);
+    const projected = PluginProjectedActionV2Schema.parse({
+      ...declaration, pluginId: 'acme.errors', occurrenceId: 'account-occurrence-a',
+    });
+    expect(projected.dangerLevel).toBe('safe');
+    expect(projected.confirmation).toEqual(declared.confirmation);
+    for (const surface of declaration.surfaces) {
+      expect(pluginActionRequiresPresentUserIntent(projected, surface)).toBe(true);
+    }
   });
 
   it('projects placement-free Actions without inventing fields and retains empty wire bindings', () => {
@@ -1258,6 +1586,14 @@ describe('daemon contribution registry projection (wire)', () => {
   });
 
   it('uses only the host-derived target Action and field identity to resolve Connected Account options', () => {
+    const nativeOption = { value: { pluginId: 'acme.accounts', localId: 'service' },
+      label: 'gh', nativeServicePath: 'nativeService' };
+    expect(DaemonPluginActionFormConnectedAccountOptionsResolveResponseSchema.safeParse({
+      ok: true, options: [nativeOption],
+    }).success).toBe(true);
+    expect(DaemonPluginActionFormConnectedAccountOptionsResolveResponseSchema.safeParse({
+      ok: true, options: [{ ...nativeOption, value: { ...nativeOption.value, accountId: 'forged' } }],
+    }).success).toBe(false);
     const request = DaemonPluginActionFormConnectedAccountOptionsResolveRequestSchema.parse({
       machineId: 'm1',
       expectedOccurrenceId: 'action-occurrence-7',
@@ -1650,7 +1986,7 @@ describe('daemon contribution registry projection (wire)', () => {
       backendsById: {},
       familiesById: {},
     }).success).toBe(false);
-    for (const selection of ['agents', 'settings', 'connectedAccountAdmission'] as const) {
+    for (const selection of ['agents', 'settings', 'connectedAccountAdmission', 'machineRecipes'] as const) {
       expect(DaemonContributionRegistryProjectionDescribeRequestSchema.parse({ machineId: 'm1', selection }))
         .toEqual({ machineId: 'm1', selection });
     }
@@ -1755,9 +2091,30 @@ describe('daemon contribution registry projection (wire)', () => {
       occurrenceId: 'source-occurrence', sourceCustody: CONTRIBUTOR_SOURCE_CUSTODY,
     }] };
     expect(DaemonPluginUiTargetedContributionsReadResponseSchema.parse(withSource)).toMatchObject(withSource);
+    const targetCustody = {
+      manifest: { id: 'acme.target', contributes: {
+        actions: [], pluginContributionPoints: [], targetedPluginContributions: [], ui: { renderers: [] },
+      } },
+      occurrenceId: 'target-occurrence', sourceCustody: CONTRIBUTOR_SOURCE_CUSTODY,
+    };
+    // The producer includes the physical target's custody even when only
+    // external plugins contribute operations to it.
+    const withTarget = { ...withSource, sourceDeclarations: [targetCustody, ...withSource.sourceDeclarations] };
+    expect(DaemonPluginUiTargetedContributionsReadResponseSchema.parse(withTarget)).toMatchObject(withTarget);
+    expect(DaemonPluginUiTargetedContributionsReadResponseSchema.safeParse({ ...withSource,
+      sourceDeclarations: [{ ...targetCustody, manifest: { ...targetCustody.manifest, id: 'acme.unrelated' } }],
+    }).success).toBe(false);
+    expect(DaemonPluginUiTargetedContributionsReadResponseSchema.safeParse({ ...withTarget,
+      sourceDeclarations: [targetCustody, targetCustody],
+    }).success).toBe(false);
   });
 
   it('carries current Event Automation composer siblings without changing PluginProjectionV2', () => {
+    // Full describe is additive on the older daemon: the explicit offer must
+    // not require a fallback request or retire ordinary portable discovery.
+    expect(DaemonContributionRegistryProjectionDescribeRequestSchema.safeParse({
+      machineId: 'machine-events', supportedEventObservationBindingVersions: [1],
+    }).success).toBe(true);
     const automationEligibleEvents = [{
       event: {
         id: 'acme.events/repository/updated',
@@ -1766,6 +2123,10 @@ describe('daemon contribution registry projection (wire)', () => {
         sourceCustody: { kind: 'development', registeredRootId: 'events-root' },
         title: 'Repository updated',
         description: null,
+        localizedPresentation: {
+          title: { key: 'events.repository.title', fallback: 'Repository updated ({count})', params: { count: 2 } },
+          description: { key: 'events.repository.description', fallback: 'A repository changed.' },
+        },
         payloadSchema: { type: 'object', additionalProperties: false },
         automation: {
           v: 1,
@@ -1811,14 +2172,33 @@ describe('daemon contribution registry projection (wire)', () => {
     });
 
     expect(parsed.automationEligibleEvents).toEqual(automationEligibleEvents);
+    const executionOrigin = { serverIdentityId: 'srv_events', sourceRef: {
+      machineId: 'machine-events', pluginId: 'acme.events', sourceCustody: automationEligibleEvents[0].event.sourceCustody,
+    } };
+    const binding = { executionOrigin, materializationRef: {
+      machineId: 'machine-events', pluginId: 'acme.events', materializationId: 'admitted-observer',
+    } };
+    const withBinding = { protocolVersion: 1, projection: { v: 2, generation: 1 },
+      automationEligibleEvents: [{ ...automationEligibleEvents[0], observationBinding: binding }] };
+    expect(DaemonContributionRegistryProjectionDescribeResponseSchema.parse(withBinding)
+      .automationEligibleEvents?.[0]).toMatchObject({ observationBinding: binding });
+    for (const invalidBinding of [
+      { ...binding, materializationRef: { ...binding.materializationRef, machineId: 'other-machine' } },
+      { ...binding, materializationRef: { ...binding.materializationRef, pluginId: 'other.plugin' } },
+      { ...binding, executionOrigin: { ...executionOrigin, sourceRef: { ...executionOrigin.sourceRef,
+        sourceCustody: { kind: 'development', registeredRootId: 'retired-source' } } } },
+      { ...binding, trusted: true },
+    ]) {
+      expect(DaemonContributionRegistryProjectionDescribeResponseSchema.safeParse({ ...withBinding,
+        automationEligibleEvents: [{ ...automationEligibleEvents[0], observationBinding: invalidBinding }],
+      }).success).toBe(false);
+    }
     expect(PluginProjectionV2Schema.safeParse({
       v: 2,
       generation: 1,
       installedPackagesById: {},
       agentsById: {},
       actionsById: {},
-      toolsById: {},
-      commandsById: {},
       resourcesById: {},
       settingsById: {},
       familiesById: {},
@@ -2075,8 +2455,6 @@ describe('daemon contribution registry projection (wire)', () => {
           },
         },
         actionsById: {},
-        toolsById: {},
-        commandsById: {},
         resourcesById: {},
         diagnostics: [],
       },
@@ -2229,6 +2607,12 @@ describe('daemon contribution registry projection (wire)', () => {
     } as const;
     expect(PluginProjectedResourceV2Schema.parse(resource)).toMatchObject({ executionOrigin });
     expect(PluginProjectedResourceV2Schema.safeParse({ ...resource, occurrenceId: undefined }).success).toBe(false);
+    const portable = { ...resource, executionOrigin: undefined,
+      execution: { target: 'account', account: { artifactId: 'portable', exportName: 'activate' } } };
+    expect(PluginProjectedResourceV2Schema.parse(portable)).toMatchObject({ execution: portable.execution });
+    expect(PluginProjectedResourceV2Schema.safeParse({ ...portable, execution: {
+      ...portable.execution, account: { ...portable.execution.account, machineId: 'untrusted' },
+    } }).success).toBe(false);
     for (const schemaAndRow of [
       { schema: PluginProjectionInstalledPackageV2Schema, row: installedPackage },
       { schema: PluginProjectedResourceV2Schema, row: resource },
@@ -2303,6 +2687,29 @@ describe('daemon contribution registry projection (wire)', () => {
     }).success).toBe(false);
   });
 
+  it('parses declaresDaemonActions boolean on installed-package projections when present', () => {
+    const base = {
+      id: 'acme.plugin',
+      displayName: 'Acme Plugin',
+      version: '1.2.3',
+      enabled: true,
+      source: { kind: 'path', locator: '/tmp/acme' },
+    } as const;
+
+    expect(PluginProjectionInstalledPackageV2Schema.parse({
+      ...base,
+      declaresDaemonActions: true,
+    })).toMatchObject({ id: 'acme.plugin', declaresDaemonActions: true });
+    expect(PluginProjectionInstalledPackageV2Schema.parse({
+      ...base,
+      declaresDaemonActions: false,
+    })).toMatchObject({ id: 'acme.plugin', declaresDaemonActions: false });
+    expect(PluginProjectionInstalledPackageV2Schema.safeParse({
+      ...base,
+      declaresDaemonActions: 'yes',
+    }).success).toBe(false);
+  });
+
   it('parses v2 plugin projection descriptors without executable handler internals', () => {
     expect(typeof PluginProjectionV2Schema?.parse).toBe('function');
     expect((protocol as { PluginProjectedHookV2Schema?: unknown }).PluginProjectedHookV2Schema).toBeUndefined();
@@ -2338,23 +2745,6 @@ describe('daemon contribution registry projection (wire)', () => {
           available: true,
         },
       },
-      toolsById: {
-        'acme.plugin.search': {
-          id: 'acme.plugin.search',
-          pluginId: 'acme.plugin',
-          title: 'Search Acme',
-          exposesToAgent: true,
-        },
-      },
-      commandsById: {
-        'acme.plugin.reload': {
-          id: 'acme.plugin.reload',
-          pluginId: 'acme.plugin',
-          title: 'Reload Acme',
-          surfaces: ['agentSlash'],
-          tokens: ['acme-reload'],
-        },
-      },
       resourcesById: {
         'acme.plugin.prompt': {
           id: 'acme.plugin.prompt',
@@ -2385,6 +2775,8 @@ describe('daemon contribution registry projection (wire)', () => {
 
     expect(parsed.generation).toBe(7);
     expect(parsed.actionsById['acme.plugin.refresh']?.available).toBe(true);
+    expect(parsed).not.toHaveProperty('toolsById');
+    expect(parsed).not.toHaveProperty('commandsById');
     expect(parsed).not.toHaveProperty('hooksById');
     expect(PluginProjectionV2Schema.safeParse({
       v: 2,
@@ -3053,7 +3445,11 @@ describe('daemon contribution registry projection (wire)', () => {
 
     expect(PluginProjectionV2Schema.safeParse(projection).success).toBe(true);
 
+    const { occurrenceId: _occurrence, ...declaration } = entry;
+    expect(PluginDeclaredUiEntryV1Schema.safeParse(declaration).success).toBe(true);
+
     for (const invalidEntry of [
+      { ...entry, occurrenceId: undefined },
       { ...entry, action: 'entries/search-v1' },
       { ...entry, action: { pluginId: 'other.plugin', localId: 'entries/search-v1' } },
       { ...entry, identity: { pluginId: 'acme.search', localId: 'other' } },

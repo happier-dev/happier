@@ -1,5 +1,3 @@
-import { ANTIGRAVITY_ACP_SERVER_INSTALL_ID } from '../agent/install/cliRuntime.js';
-
 export const ANTIGRAVITY_UI_DESCRIPTOR = Object.freeze({
   kind: 'plugin.ui.v1',
   pluginId: 'antigravity',
@@ -13,7 +11,6 @@ export const ANTIGRAVITY_UI_DESCRIPTOR = Object.freeze({
     connectedService: { serviceId: 'happier.agent.antigravity/antigravity-account', labelKey: 'agentInput.agent.antigravity', connectRoute: null },
     flavorAliases: ['agy'],
     permissions: {
-      modeGroup: 'codexLike',
       promptProtocol: 'codexDecision',
     },
     resume: {
@@ -31,14 +28,8 @@ export const ANTIGRAVITY_UI_DESCRIPTOR = Object.freeze({
     avatarOverlay: { circleScale: 0.35, iconScaleRatio: 0.22 },
     icon: { assetId: 'antigravity' },
   },
-  behavior: {
-    // Happier ACP sessions run the managed `agy_acp_server`, never the optional
-    // interactive `agy` CLI, so New Session availability depends on this
-    // dependency alone and the host installs it in the background.
-    newSession: { relevantInstallableDepKeys: [ANTIGRAVITY_ACP_SERVER_INSTALL_ID] },
-  },
   components: { slots: [] },
   assets: {
-    svgIcon: { assetId: 'antigravity' },
+    svgIcon: { path: 'assets/agent-mark.svg' },
   },
 });

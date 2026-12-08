@@ -57,6 +57,16 @@ function validCliMetadata() {
 }
 
 describe('native Agent CLI/auth metadata', () => {
+  it('rejects a vendor recipe as a managed destination while admitting ordinary recipes', () => {
+    const cli = validCliMetadata();
+    const configured = { ...cli, install: { ...cli.install, managed: {
+      kind: 'vendor_recipe', binaryName: 'grok', installDirEnvKey: 'GROK_INSTALL_DIR',
+      env: { GROK_NO_MODIFY_PATH: '1' },
+    } } };
+    expect(PluginAgentContributionV2Schema.safeParse(nativeAgent(configured)).success).toBe(false);
+    expect(PluginAgentContributionV2Schema.parse(nativeAgent(cli)).cli).toEqual(cli);
+  });
+
   it('accepts one strict provider-neutral executable, install, auth, and login block', () => {
     const parsed = PluginAgentContributionV2Schema.parse(nativeAgent(validCliMetadata()));
 

@@ -1,62 +1,185 @@
+import { MachineDeletedSessionLifecycleReasonSchema } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import { SESSION_ACCESS_SESSION_BATCH_SIZE, type EffectiveSessionAccess } from "@/app/session/access/sessionAccess";
 import { SessionInputAdmissionReceiptV1Schema, type SessionInputAdmissionReceiptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { SessionInputMachineTargetV1Schema, type SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { CallerInputConstraintsV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
+import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime/permissionIntentV1';
+import { SESSION_PERMISSION_MODES } from '@happier-dev/protocol/sessions/metadata/sessionPermissionModes';
 import type { Tx } from '@/storage/inTx';
-import { resolveMachineAdmissionInTx, resolveMachineAdmissionsInTx } from '@/app/machines/machineAccess';
+import { projectSessionMachineAccessWithdrawal } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
+import { resolveMachineAdmissionInTx, resolveMachineTargetAdmissionsInTx } from '@/app/machines/machineAccess';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
+import type { MachineAdmission } from '@happier-dev/protocol/machines/machineAccessV1';
+import { getResolvedLazyDefinitionValue } from '@happier-dev/protocol/lazyZodSchema';
+import { getDbProviderFromEnv } from '@/storage/db';
+import { resolveDbSqlDialect } from '@/config/databaseProvider';
 
-/** Exact input placement comes from the requester tuple and C41, never a first-key guess. */
-export async function readCurrentSessionInputMachineTargetInTx(tx: Tx, input: Readonly<{
-    accountId: string; sessionId: string; machineId: string;
-}>): Promise<SessionInputMachineTargetV1 | undefined> {
+let resolvedReceiptSchema: typeof SessionInputAdmissionReceiptV1Schema | null = null;
+function getReceiptSchema(): typeof SessionInputAdmissionReceiptV1Schema {
+    if (resolvedReceiptSchema === null) {
+        void SessionInputAdmissionReceiptV1Schema._zod;
+        resolvedReceiptSchema = getResolvedLazyDefinitionValue(
+            SessionInputAdmissionReceiptV1Schema,
+        ) as typeof SessionInputAdmissionReceiptV1Schema;
+    }
+    return resolvedReceiptSchema;
+}
+
+let resolvedStoredReceiptSchema: typeof SessionInputAdmissionReceiptV1Schema | null = null;
+function getStoredReceiptSchema(): typeof SessionInputAdmissionReceiptV1Schema {
+    if (resolvedStoredReceiptSchema === null) {
+        const stored = createStoredReadSchema(SessionInputAdmissionReceiptV1Schema);
+        void stored._zod;
+        resolvedStoredReceiptSchema = getResolvedLazyDefinitionValue(
+            stored,
+        ) as typeof SessionInputAdmissionReceiptV1Schema;
+    }
+    return resolvedStoredReceiptSchema;
+}
+
+let resolvedMachineTargetSchema: typeof SessionInputMachineTargetV1Schema | null = null;
+function getMachineTargetSchema(): typeof SessionInputMachineTargetV1Schema {
+    if (resolvedMachineTargetSchema === null) {
+        void SessionInputMachineTargetV1Schema._zod;
+        resolvedMachineTargetSchema = getResolvedLazyDefinitionValue(
+            SessionInputMachineTargetV1Schema,
+        ) as typeof SessionInputMachineTargetV1Schema;
+    }
+    return resolvedMachineTargetSchema;
+}
+
+let resolvedStoredMachineTargetSchema: typeof SessionInputMachineTargetV1Schema | null = null;
+function getStoredMachineTargetSchema(): typeof SessionInputMachineTargetV1Schema {
+    if (resolvedStoredMachineTargetSchema === null) {
+        const stored = createStoredReadSchema(SessionInputMachineTargetV1Schema);
+        void stored._zod;
+        resolvedStoredMachineTargetSchema = getResolvedLazyDefinitionValue(
+            stored,
+        ) as typeof SessionInputMachineTargetV1Schema;
+    }
+    return resolvedStoredMachineTargetSchema;
+}
+
+let resolvedLifecycleReasonSchema: typeof MachineDeletedSessionLifecycleReasonSchema | null = null;
+function getLifecycleReasonSchema(): typeof MachineDeletedSessionLifecycleReasonSchema {
+    if (resolvedLifecycleReasonSchema === null) {
+        void MachineDeletedSessionLifecycleReasonSchema._zod;
+        resolvedLifecycleReasonSchema = getResolvedLazyDefinitionValue(
+            MachineDeletedSessionLifecycleReasonSchema,
+        ) as typeof MachineDeletedSessionLifecycleReasonSchema;
+    }
+    return resolvedLifecycleReasonSchema;
+}
+
+/** A Machine admission the caller already decided in this request for one exact actor and Machine. */
+type AdmittedMachine = Extract<MachineAdmission, { kind: 'admitted' }>;
+
+type PlacementOptions = Readonly<{ admittedWork: true }> | Readonly<{ admitted: AdmittedMachine }>;
+type PlacementTuple = Readonly<{ accountId: string; sessionId: string; machineId: string }>;
+type PlacementResolutionOptions = PlacementOptions | Readonly<{ discloseToSessionOwner: true }>;
+type PlacementResolution = SessionInputMachineTargetV1 | 'access_removed' | undefined;
+type SessionPlacementRow = Readonly<{ id: string; accountId: string; runtimeMachineTarget: unknown }>;
+
+/** Exact placement uses the requester tuple; new work also passes current C41 admission. */
+export async function readCurrentSessionInputMachineTargetInTx(tx: Tx, input: PlacementTuple,
+    options?: PlacementOptions): Promise<SessionInputMachineTargetV1 | undefined> {
+    const result = await resolveSessionInputMachineTargetInTx(tx, input, options);
+    return result === 'access_removed' ? undefined : result;
+}
+
+async function resolveSessionInputMachineTargetInTx(tx: Tx, input: PlacementTuple, options?: PlacementOptions,
+    discloseForSessionOwner?: SessionInputMachineTargetV1): Promise<PlacementResolution> {
+    const admittedWork = options !== undefined && 'admittedWork' in options;
     const binding = { accountId: input.accountId, sessionId: input.sessionId, machineId: input.machineId };
     const key = await tx.accessKey.findUnique({ where: { accountId_machineId_sessionId: binding },
-        select: { session: { select: { accountId: true } } } });
+        select: { session: { select: { accountId: true } },
+            machine: admittedWork ? { select: { installationId: true, revokedAt: true, replacedByMachineId: true } } : false } });
     if (!key || key.session.accountId !== input.accountId) return undefined;
-    const admission = await resolveMachineAdmissionInTx(tx, { actorAccountId: input.accountId, machineId: input.machineId });
-    if (admission.kind !== 'admitted') return undefined;
+    let installationId: string;
+    if (admittedWork) {
+        // The root already admitted the grant; only the retained tuple and
+        // installed resource remain structural requirements at this effect.
+        if (!key.machine.installationId || classifyMachineAvailabilityState(key.machine) !== 'available') return undefined;
+        installationId = key.machine.installationId;
+    } else {
+        // Reuse this request's decision only for its exact actor and Machine.
+        const supplied = options !== undefined && 'admitted' in options && options.admitted.actorAccountId === input.accountId
+            && options.admitted.machineId === input.machineId ? options.admitted : null;
+        const admission = supplied ?? await resolveMachineAdmissionInTx(tx, { actorAccountId: input.accountId, machineId: input.machineId });
+        if (admission.kind !== 'admitted') {
+            if (!discloseForSessionOwner || admission.code !== 'access_denied') return undefined;
+            const machine = await tx.machine.findUnique({ where: { id: input.machineId },
+                select: { installationId: true, revokedAt: true, replacedByMachineId: true } });
+            return projectSessionMachineAccessWithdrawal(admission,
+                machine !== null && machine.installationId === discloseForSessionOwner.installationId
+                && classifyMachineAvailabilityState(machine) === 'available');
+        }
+        installationId = admission.installationId;
+    }
     const homeId = await readCurrentServerIdentityId(process.env, tx);
     if (!homeId) return undefined;
-    return SessionInputMachineTargetV1Schema.parse({ ...binding, homeId, installationId: admission.installationId });
+    return getMachineTargetSchema().parse({ ...binding, homeId, installationId });
 }
 
 /** Retained placement cannot follow a replacement installation or another Home. */
-export async function isCurrentSessionInputMachineTargetInTx(tx: Tx, target: SessionInputMachineTargetV1): Promise<boolean> {
-    return (await areCurrentSessionInputMachineTargetsInTx(tx, [target]))[0] ?? false;
+export async function isCurrentSessionInputMachineTargetInTx(tx: Tx, target: SessionInputMachineTargetV1,
+    options?: Readonly<{ admittedWork?: true }>): Promise<boolean> {
+    return (await areCurrentSessionInputMachineTargetsInTx(tx, [target], options))[0] ?? false;
 }
 
 /** One coherent set of placement facts; results correspond to the supplied targets. */
-export async function areCurrentSessionInputMachineTargetsInTx(tx: Tx, targets: readonly SessionInputMachineTargetV1[]): Promise<readonly boolean[]> {
+export async function areCurrentSessionInputMachineTargetsInTx(tx: Tx, targets: readonly SessionInputMachineTargetV1[],
+    options?: Readonly<{
+        admittedWork?: true;
+        /** Complete placement columns for the target Sessions, already read in this transaction. */
+        loadedSessions?: ReadonlyMap<string, SessionPlacementRow>;
+    }>): Promise<readonly boolean[]> {
     if (targets.length === 0) return [];
-    if (targets.length > SESSION_ACCESS_SESSION_BATCH_SIZE) {
+    const provider = resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres'));
+    if (provider !== 'postgres' && targets.length > SESSION_ACCESS_SESSION_BATCH_SIZE) {
         const currentness: boolean[] = [];
         for (let offset = 0; offset < targets.length; offset += SESSION_ACCESS_SESSION_BATCH_SIZE) {
-            currentness.push(...await areCurrentSessionInputMachineTargetsInTx(tx, targets.slice(offset, offset + SESSION_ACCESS_SESSION_BATCH_SIZE)));
+            currentness.push(...await areCurrentSessionInputMachineTargetsInTx(tx, targets.slice(offset, offset + SESSION_ACCESS_SESSION_BATCH_SIZE), options));
         }
         return currentness;
     }
-    const sessions = await tx.session.findMany({ where: { id: { in: [...new Set(targets.map(target => target.sessionId))] } },
-        select: { id: true, accountId: true, runtimeMachineTarget: true } });
-    const bySession = new Map(sessions.map(session => [session.id, session]));
-    const keys = await tx.accessKey.findMany({ where: { OR: targets.map(({ accountId, sessionId, machineId }) => ({ accountId, sessionId, machineId })) },
-        select: { accountId: true, sessionId: true, machineId: true } });
+    const sessionIds = [...new Set(targets.map(target => target.sessionId))];
+    const bySession = options?.loadedSessions ?? new Map((provider === 'postgres'
+        ? await tx.$queryRawUnsafe<SessionPlacementRow[]>(
+            'SELECT "id", "accountId", "runtimeMachineTarget" FROM "Session" WHERE "id" = ANY($1::text[])', sessionIds)
+        : await tx.session.findMany({ where: { id: { in: sessionIds } },
+            select: { id: true, accountId: true, runtimeMachineTarget: true } }))
+        .map(session => [session.id, session]));
+    const keys = options?.admittedWork ? [] : provider === 'postgres'
+        ? await tx.$queryRawUnsafe<Array<{ accountId: string; sessionId: string; machineId: string }>>(
+            `SELECT k."accountId", k."sessionId", k."machineId" FROM "AccessKey" k
+             JOIN jsonb_to_recordset($1::jsonb) AS requested("accountId" text, "sessionId" text, "machineId" text)
+             ON k."accountId" = requested."accountId" AND k."sessionId" = requested."sessionId" AND k."machineId" = requested."machineId"`,
+            JSON.stringify(targets.map(({ accountId, sessionId, machineId }) => ({ accountId, sessionId, machineId }))))
+        : await tx.accessKey.findMany({ where: { OR: targets.map(({ accountId, sessionId, machineId }) => ({ accountId, sessionId, machineId })) },
+            select: { accountId: true, sessionId: true, machineId: true } });
     const bindingKey = (value: Readonly<{ accountId: string; sessionId: string; machineId: string }>) => JSON.stringify([value.accountId, value.sessionId, value.machineId]);
     const bindings = new Set(keys.map(bindingKey));
     const homeId = await readCurrentServerIdentityId(process.env, tx);
-    const byAccount = new Map<string, Awaited<ReturnType<typeof resolveMachineAdmissionsInTx>>>();
-    for (const accountId of new Set(targets.map(target => target.accountId))) {
-        byAccount.set(accountId, await resolveMachineAdmissionsInTx(tx, { actorAccountId: accountId,
-            machineIds: targets.filter(target => target.accountId === accountId).map(target => target.machineId) }));
-    }
-    return targets.map(target => {
+    const machines = options?.admittedWork ? await tx.machine.findMany({
+        where: { id: { in: [...new Set(targets.map(target => target.machineId))] } },
+        select: { id: true, installationId: true, replacedByMachineId: true },
+    }) : [];
+    const byMachine = new Map(machines.map(machine => [machine.id, machine]));
+    const admissions = options?.admittedWork ? [] : await resolveMachineTargetAdmissionsInTx(tx,
+        targets.map(target => ({ actorAccountId: target.accountId, machineId: target.machineId })));
+    return targets.map((target, index) => {
         const session = bySession.get(target.sessionId);
-        const admission = byAccount.get(target.accountId)?.get(target.machineId);
-        if (!session || session.accountId !== target.accountId || !bindings.has(bindingKey(target)) || !homeId || homeId !== target.homeId
-            || admission?.kind !== 'admitted' || admission.installationId !== target.installationId) return false;
+        const admission = admissions[index];
+        const machine = byMachine.get(target.machineId);
+        if (!session || session.accountId !== target.accountId || !homeId || homeId !== target.homeId) return false;
+        if (options?.admittedWork
+            ? !machine || machine.replacedByMachineId !== null || machine.installationId !== target.installationId
+            : !bindings.has(bindingKey(target)) || admission?.kind !== 'admitted' || admission.installationId !== target.installationId) return false;
         if (session.runtimeMachineTarget == null) return true;
-        const committed = createStoredReadSchema(SessionInputMachineTargetV1Schema).safeParse(session.runtimeMachineTarget);
+        const committed = getStoredMachineTargetSchema().safeParse(session.runtimeMachineTarget);
         return committed.success && sameMachineTarget(committed.data, target);
     });
 }
@@ -66,19 +189,63 @@ function sameMachineTarget(left: SessionInputMachineTargetV1, right: SessionInpu
         && left.machineId === right.machineId && left.installationId === right.installationId;
 }
 
+/** Parsing committed placement is shared by point reads and publication set reads. */
+export function readRetainedCommittedSessionInputMachineTarget(session: Readonly<{
+    id: string; accountId: string; runtimeMachineTarget: unknown;
+}>): SessionInputMachineTargetV1 | undefined {
+    if (session.runtimeMachineTarget == null) return undefined;
+    const stored = getStoredMachineTargetSchema().safeParse(session.runtimeMachineTarget);
+    return stored.success && stored.data.sessionId === session.id && stored.data.accountId === session.accountId
+        ? stored.data : undefined;
+}
+
+export function readSessionPlacementLifecycleReason(session: Readonly<{
+    id: string; accountId: string; runtimeMachineTarget: unknown;
+}>) {
+    const stored = session.runtimeMachineTarget;
+    if (!stored || typeof stored !== 'object' || !('lifecycleStateReason' in stored)) return undefined;
+    const reason = getLifecycleReasonSchema().safeParse(stored.lifecycleStateReason);
+    return reason.success && readRetainedCommittedSessionInputMachineTarget(session) ? reason.data : undefined;
+}
+
+export function readStoredCommittedSessionInputMachineTarget(session: Readonly<{
+    id: string; accountId: string; archivedAt: Date | null; runtimeMachineTarget: unknown;
+}>): SessionInputMachineTargetV1 | undefined {
+    return session.archivedAt !== null ? undefined : readRetainedCommittedSessionInputMachineTarget(session);
+}
+
 /** Only an actual publisher commit establishes cold placement; keys alone never select it. */
-export async function readCurrentCommittedSessionInputMachineTargetInTx(tx: Tx, sessionId: string): Promise<SessionInputMachineTargetV1 | undefined> {
+export async function readCurrentCommittedSessionInputMachineTargetInTx(tx: Tx, sessionId: string,
+    options?: Readonly<{ admittedWork: true }> | Readonly<{ admitted: AdmittedMachine }>): Promise<SessionInputMachineTargetV1 | undefined> {
     const session = await tx.session.findUnique({ where: { id: sessionId },
         select: { accountId: true, archivedAt: true, runtimeMachineTarget: true } });
-    if (!session || session.archivedAt !== null || session.runtimeMachineTarget == null) return undefined;
-    const stored = createStoredReadSchema(SessionInputMachineTargetV1Schema).safeParse(session.runtimeMachineTarget);
-    if (!stored.success || stored.data.sessionId !== sessionId || stored.data.accountId !== session.accountId) return undefined;
-    const current = await readCurrentSessionInputMachineTargetInTx(tx, stored.data);
-    return current && sameMachineTarget(current, stored.data) ? stored.data : undefined;
+    return session ? await readCurrentCommittedSessionInputMachineTargetForSessionInTx(tx, { ...session, id: sessionId }, options) : undefined;
+}
+
+/** The same decision for a caller that already read the Session's placement columns in this transaction. */
+export async function readCurrentCommittedSessionInputMachineTargetForSessionInTx(tx: Tx,
+    session: Parameters<typeof readStoredCommittedSessionInputMachineTarget>[0],
+    options?: Readonly<{ admittedWork: true }> | Readonly<{ admitted: AdmittedMachine }>): Promise<SessionInputMachineTargetV1 | undefined> {
+    const result = await resolveCommittedSessionInputMachineTargetInTx(tx, session, options);
+    return result === 'access_removed' ? undefined : result;
+}
+
+/** Pending account admission may present withdrawal to the already-authenticated Session owner. */
+export async function resolveCommittedSessionInputMachineTargetInTx(tx: Tx,
+    session: Parameters<typeof readStoredCommittedSessionInputMachineTarget>[0],
+    options?: PlacementResolutionOptions): Promise<PlacementResolution> {
+    const stored = readStoredCommittedSessionInputMachineTarget(session);
+    if (!stored) return undefined;
+    const current = options && 'discloseToSessionOwner' in options
+        ? await resolveSessionInputMachineTargetInTx(tx, stored, undefined, stored)
+        : await resolveSessionInputMachineTargetInTx(tx, stored, options);
+    if (current === 'access_removed') return current;
+    return current && sameMachineTarget(current, stored) ? stored : undefined;
 }
 
 export function readStoredSessionInputAdmissionReceipt(value: unknown): SessionInputAdmissionReceiptV1 | undefined {
-    const parsed = createStoredReadSchema(SessionInputAdmissionReceiptV1Schema).safeParse(value);
+    if (value === null || value === undefined) return undefined;
+    const parsed = getStoredReceiptSchema().safeParse(value);
     return parsed.success ? parsed.data : undefined;
 }
 
@@ -92,11 +259,17 @@ export async function isSessionInputTargetCurrentForPublisherInTx(tx: Tx, value:
     if (!target) {
         // Released target-less input only predates foreign Machine placement.
         // Never infer a foreign target from another usable AccessKey tuple.
-        const machine = await tx.machine.findUnique({ where: { id: publisher.machineId }, select: { accountId: true } });
-        return machine !== null && machine.accountId === publisher.accountId;
+        const machine = await tx.machine.findUnique({ where: { id: publisher.machineId }, select: { accountId: true, replacedByMachineId: true } });
+        return machine !== null && machine.accountId === publisher.accountId && machine.replacedByMachineId === null;
     }
     return target.accountId === publisher.accountId && target.sessionId === publisher.sessionId
-        && target.machineId === publisher.machineId && await isCurrentSessionInputMachineTargetInTx(tx, target);
+        && target.machineId === publisher.machineId && await isCurrentSessionInputMachineTargetInTx(tx, target, { admittedWork: true });
+}
+
+const NON_BYPASSING_PERMISSION_MODES = SESSION_PERMISSION_MODES.filter(mode => parseAgentPermissionIntentV1Alias(mode) !== 'yolo');
+
+export class SessionInputPermissionModesDisjointError extends Error {
+    readonly code = 'permission_mode_not_granted' as const;
 }
 
 /** The sole server receipt builder; callers supply transaction-final admission. */
@@ -105,21 +278,26 @@ export function buildSessionInputAdmissionReceipt(input: (
     | Readonly<{ issuer: "authenticatedMachine"; callerInputConstraints?: CallerInputConstraintsV1; admittedTarget?: SessionInputMachineTargetV1 }>
     ) & Readonly<{ nextTurnNote?: SessionInputAdmissionReceiptV1['nextTurnNote'] }>,
 ): SessionInputAdmissionReceiptV1 {
-    const constraints = input.callerInputConstraints
-        && (input.callerInputConstraints.models !== null || input.callerInputConstraints.permissionModes !== null)
-        ? { callerInputConstraints: {
-            models: input.callerInputConstraints.models,
-            permissionModes: input.callerInputConstraints.permissionModes,
-        } } : {};
+    const models = input.callerInputConstraints?.models ?? null;
+    let permissionModes = input.callerInputConstraints?.permissionModes ?? null;
+    if (input.issuer === "authenticatedAccount" && input.access.level !== "owner"
+        && !input.access.capabilities.approveRuntimePermissions) {
+        permissionModes = permissionModes === null
+            ? NON_BYPASSING_PERMISSION_MODES
+            : permissionModes.filter(mode => NON_BYPASSING_PERMISSION_MODES.includes(mode));
+        if (permissionModes.length === 0) throw new SessionInputPermissionModesDisjointError('permission_mode_not_granted');
+    }
+    const constraints = models !== null || permissionModes !== null
+        ? { callerInputConstraints: { models, permissionModes } } : {};
     if (input.issuer === "authenticatedMachine") {
-        return SessionInputAdmissionReceiptV1Schema.parse({ v: 1, issuer: input.issuer, ...constraints,
+        return getReceiptSchema().parse({ v: 1, issuer: input.issuer, ...constraints,
             ...(input.nextTurnNote ? { nextTurnNote: input.nextTurnNote } : {}),
             ...(input.admittedTarget ? { admittedTarget: input.admittedTarget } : {}) });
     }
     if (!input.access.capabilities.submitAgentInput || input.access.level === "view") {
         throw new TypeError("Session input admission requires current input capability");
     }
-    return SessionInputAdmissionReceiptV1Schema.parse({
+    return getReceiptSchema().parse({
         v: 1,
         issuer: input.issuer,
         actorAccountId: input.access.accountId,
@@ -134,9 +312,15 @@ export function buildSessionInputAdmissionReceipt(input: (
 /** Shared transcript readers receive attribution, never the native-only private rule proof. */
 export function projectSessionInputAdmissionReceipt(value: unknown): Readonly<{ inputAdmissionReceipt?: SessionInputAdmissionReceiptV1 }> {
     if (value === null || value === undefined) return {};
-    const receipt = createStoredReadSchema(SessionInputAdmissionReceiptV1Schema).parse(value);
-    const { followSources: _privateFollowSources, followRelations: _privateFollowRelations, ...publicReceipt } = receipt;
-    return { inputAdmissionReceipt: publicReceipt };
+    let publicReceipt: unknown = value;
+    if (typeof value === 'object' && !Array.isArray(value)) {
+        // These server-private witnesses never enter the transcript contract.
+        // Retained receipts predate selectedDelivery; do not re-admit their
+        // private custody merely to read the independently validated attribution.
+        const { followSources: _privateFollowSources, followRelations: _privateFollowRelations, ...attribution } = value as Record<string, unknown>;
+        publicReceipt = attribution;
+    }
+    return { inputAdmissionReceipt: getStoredReceiptSchema().parse(publicReceipt) };
 }
 
 /** Relationship changes never change the identity of an already admitted input. */

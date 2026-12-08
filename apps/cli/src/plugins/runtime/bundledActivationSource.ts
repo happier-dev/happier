@@ -5,12 +5,16 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
-import { defaultCanImportFirstPartyPluginSource } from '@/packagedRuntime/resolvePackagedRuntimeEntrypoint';
+import { defaultCanImportFirstPartyPluginSource, resolveAuthoritativePackagedRuntimeCustody,
+    type AuthoritativePackagedRuntimeCustody } from '@/packagedRuntime/resolvePackagedRuntimeEntrypoint';
 import { projectPathFromModuleUrl } from '@/projectPath';
-import { readCanonicalPluginManifest } from '@/plugins/manifest/normalize';
+import { ingestCanonicalPluginManifest } from '@/plugins/manifest/ingest';
 import { readBundledPluginManifest, loadCurrentBundledPluginLocatorResult } from '@/plugins/projection/registry/builtIn/locators';
+import { ingestBundledPluginManifest } from '@/plugins/projection/registry/builtIn/manifestFile';
 import type { LoadedPlugin } from '@/plugins/discovery/load/installed';
 import type { CanonicalPluginManifest } from '@/plugins/manifest/types';
+import { BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS, BUNDLED_FIRST_PARTY_PLUGIN_METADATA,
+    BUNDLED_FIRST_PARTY_PLUGIN_PACKAGE_NAMES } from '@/plugins/projection/registry/sources/generatedBundledPluginManifests';
 
 import {
     normalizeBundledWorkspaceNameFromPackageName,
@@ -46,34 +50,27 @@ type BundledActivationSource = Readonly<{
     sourceAuthority?: PluginRuntimeSourceAuthority;
     moduleId: string;
     prepare?: () => Promise<void>;
+    isAccountRootCurrent?: () => boolean;
     load: () => Promise<PluginDaemonModuleNamespace>;
     resolveRelativeModule: (
         module: string,
     ) => Promise<PluginRelativeModuleResolution<Record<string, unknown>>>;
 }>;
 
-type ImportModule = (specifier: string) => Promise<PluginDaemonModuleNamespace>;
+type ImportModule = (
+    specifier: string,
+    selection: Readonly<{ loadMode: 'immutable-js' | 'source-ts' }>,
+) => Promise<PluginDaemonModuleNamespace>;
 
 type PrepareSourceDevSharedDeps = (params: Readonly<{
     packageName: string;
-    signal?: AbortSignal;
     workspaceNames?: readonly string[];
-    admittedCopyOnly?: boolean;
 }>) => Promise<SourceDevSharedDepsPreflightResult> | SourceDevSharedDepsPreflightResult;
 
 type SourceDevSharedDepsPreflightCacheEntry = {
     promise: Promise<SourceDevSharedDepsPreflightResult> | null;
     result: SourceDevSharedDepsPreflightResult | null;
 };
-
-type SourceDevSharedDepsBatchPreflightOutcome =
-    | Readonly<{
-        type: 'ready';
-        result: Extract<SourceDevSharedDepsPreflightResult, { type: 'ready' }>;
-    }>
-    | Readonly<{
-        type: 'targeted-fallback';
-    }>;
 
 type BundledExecutablePluginTarget = Readonly<{
     pluginId: string;
@@ -156,9 +153,8 @@ export function resolvePackagedBundledActivationPaths(params: Readonly<{
         ) continue;
         const metadata = metadataByPluginId.get(target.pluginId);
         const locator = locatorByPluginId.get(target.pluginId);
-        const manifest = locator
-            ? readCanonicalPluginManifest(readBundledPluginManifest(locator, runtimeRoot))
-            : null;
+        const admission = locator ? ingestBundledPluginManifest(locator, readBundledPluginManifest(locator, runtimeRoot)) : null;
+        const manifest = admission?.ok ? admission.manifest : null;
         const daemonEntrypoint = manifest?.entrypoints?.daemon;
         if (
             !metadata
@@ -197,12 +193,6 @@ function normalizePathSeparators(pathLike: string): string {
     return pathLike.replaceAll('\\', '/');
 }
 
-function compareCanonicalStrings(left: string, right: string): number {
-    if (left < right) return -1;
-    if (left > right) return 1;
-    return 0;
-}
-
 function parseFirstPartyPluginIdFromPackageName(packageName: string): string | null {
     const prefix = '@happier-dev/plugins-';
     if (!packageName.startsWith(prefix)) {
@@ -234,6 +224,19 @@ export function resolveBundledActivationSourceRepoRoot(
 
 function defaultRepoRoot(): string {
     return resolveBundledActivationSourceRepoRoot(import.meta.url);
+}
+
+let bundledDevelopmentPluginIdsByRoot: ReadonlyMap<string, string> | undefined;
+
+/** Identify an exact product-build source root by its registered path. */
+export function readBundledDevelopmentPluginIdAtRoot(registeredRootId: string): string | undefined {
+    if (!bundledDevelopmentPluginIdsByRoot) {
+        const repoRoot = defaultRepoRoot();
+        bundledDevelopmentPluginIdsByRoot = new Map(BUNDLED_FIRST_PARTY_PLUGIN_METADATA.map(metadata => [
+            resolve(repoRoot, 'packages', 'plugins', metadata.pluginPackageId), metadata.pluginId,
+        ]));
+    }
+    return bundledDevelopmentPluginIdsByRoot.get(registeredRootId);
 }
 
 function resolveComparableFileIdentity(path: string): string {
@@ -308,6 +311,63 @@ export function resolveSourceDevelopmentBundledPackageNames(params: Readonly<{
     return sourceDevelopmentPackageNames;
 }
 
+type AccountBundleRoot = Readonly<{
+    runtimeRoot: string | undefined;
+    declaredPath: string;
+    canonicalPath: string;
+}>;
+
+// Runtime-owned declarations use the same bundled package paths across Account
+// operations. Cache only the positive filesystem projection of those paths.
+const currentAccountBundleRoots = new Map<string, AccountBundleRoot>();
+
+function resolveAccountBundleRoot(
+    declaredPath: string,
+    targetPath: string,
+    runtimeRoot: string | undefined,
+    packageName: string,
+): string | null {
+    try {
+        const canonicalPath = realpathSync(declaredPath);
+        if (targetPath !== declaredPath && realpathSync(targetPath) !== canonicalPath) return null;
+        if (runtimeRoot) {
+            const packagedPath = resolve(runtimeRoot, 'node_modules', ...parseContainedPackageNameSegments(packageName));
+            if (packagedPath !== declaredPath && packagedPath !== targetPath
+                && realpathSync(packagedPath) !== canonicalPath) return null;
+        }
+        return canonicalPath;
+    } catch {
+        // An unavailable bundle refuses this source, not the whole census.
+        return null;
+    }
+}
+
+/** Resolve admitted bundled identities in the executing runtime's filesystem.
+ * Both the daemon and its managed guest use the same packaged source owner. */
+export function createRuntimeBundledActivationSourceResolver(params: Readonly<{
+    activationTargets: readonly BundledExecutablePluginTarget[];
+    bundledDeclarations?: readonly LoadedPlugin[];
+    signal?: AbortSignal;
+    packagedRuntime?: AuthoritativePackagedRuntimeCustody | null;
+    resolveDevelopmentSourceAuthority?: Parameters<typeof createBundledActivationSourceResolver>[0]['resolveDevelopmentSourceAuthority'];
+}>) {
+    const runtime = params.packagedRuntime === undefined ? resolveAuthoritativePackagedRuntimeCustody() : params.packagedRuntime;
+    const paths = runtime ? resolvePackagedBundledActivationPaths({
+        runtimeRoot: runtime.root, activationTargets: params.activationTargets,
+        metadata: BUNDLED_FIRST_PARTY_PLUGIN_METADATA, locators: BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS,
+    }) : null;
+    return createBundledActivationSourceResolver({
+        bundledPackageNames: BUNDLED_FIRST_PARTY_PLUGIN_PACKAGE_NAMES,
+        bundledDeclarations: params.bundledDeclarations,
+        signal: params.signal,
+        immutableArtifactPackageNames: paths ? [...paths.entryPathsByPackageName.keys()] : [],
+        ...(paths ? { immutableArtifactEntryPathsByPackageName: paths.entryPathsByPackageName,
+            immutableArtifactRootPathsByPackageName: paths.rootPathsByPackageName } : {}),
+        resolveDevelopmentSourceAuthority: params.resolveDevelopmentSourceAuthority,
+        ...(runtime ? { packagedRuntime: runtime.packagedRuntime, packagedRuntimeRoot: runtime.root } : {}),
+    }, currentAccountBundleRoots);
+}
+
 export function createBundledActivationSourceResolver(params: Readonly<{
     bundledPackageNames: readonly string[];
     bundledDeclarations?: readonly LoadedPlugin[];
@@ -332,7 +392,7 @@ export function createBundledActivationSourceResolver(params: Readonly<{
         pluginId: string;
         rootPath: string;
     }>) => Extract<PluginRuntimeSourceAuthority, { kind: 'development' }> | null;
-}>) {
+}>, accountBundleRoots?: Map<string, AccountBundleRoot>) {
     const bundledPackageNames = new Set(params.bundledPackageNames);
     const immutableArtifactPackageNames = new Set(params.immutableArtifactPackageNames ?? []);
     const immutableArtifactEntryPathsByPackageName = params.immutableArtifactEntryPathsByPackageName ?? new Map();
@@ -346,59 +406,14 @@ export function createBundledActivationSourceResolver(params: Readonly<{
         params.prepareSourceDevSharedDeps ?? prepareSourceDevSharedDepsForBundledPluginRuntimeLoad;
     const repoRoot = params.repoRoot ?? defaultRepoRoot();
     const sourceDevSharedDepsPreflightByPackageName = new Map<string, SourceDevSharedDepsPreflightCacheEntry>();
-    let sourceDevSharedDepsBatchTarget: Readonly<{
-        packageName: string;
-        workspaceNames: readonly string[];
-    }> | null | undefined;
-    let sourceDevSharedDepsBatchPreflight: Promise<SourceDevSharedDepsBatchPreflightOutcome> | null = null;
-    let sourceDevSharedDepsBatchFallbackReady = false;
 
     function resolveSourceDevWorkspaceNames(packageName: string): readonly string[] {
         const workspaceName = normalizeBundledWorkspaceNameFromPackageName(packageName);
         return workspaceName ? Object.freeze([workspaceName]) : Object.freeze([]);
     }
 
-    function resolveSourceDevSharedDepsBatchTarget(): typeof sourceDevSharedDepsBatchTarget {
-        if (sourceDevSharedDepsBatchTarget !== undefined) {
-            return sourceDevSharedDepsBatchTarget;
-        }
-
-        const packageNamesByWorkspaceName = new Map<string, string>();
-        for (const packageName of bundledPackageNames) {
-            if (
-                immutableArtifactEntryPathsByPackageName.has(packageName)
-                || immutableArtifactPackageNames.has(packageName)
-            ) {
-                continue;
-            }
-            const pluginId = parseFirstPartyPluginIdFromPackageName(packageName);
-            const workspaceName = normalizeBundledWorkspaceNameFromPackageName(packageName);
-            if (!pluginId || !workspaceName) continue;
-            const srcCandidate = resolve(repoRoot, 'packages', 'plugins', pluginId, 'src', 'index.ts');
-            if (!existsSync(srcCandidate)) continue;
-
-            const existingPackageName = packageNamesByWorkspaceName.get(workspaceName);
-            if (!existingPackageName || compareCanonicalStrings(packageName, existingPackageName) < 0) {
-                packageNamesByWorkspaceName.set(workspaceName, packageName);
-            }
-        }
-
-        const workspaceNames = [...packageNamesByWorkspaceName.keys()].sort(compareCanonicalStrings);
-        const batchPackageName = workspaceNames[0]
-            ? packageNamesByWorkspaceName.get(workspaceNames[0])
-            : undefined;
-        sourceDevSharedDepsBatchTarget = workspaceNames.length > 1 && batchPackageName
-            ? Object.freeze({
-                packageName: batchPackageName,
-                workspaceNames: Object.freeze(workspaceNames),
-            })
-            : null;
-        return sourceDevSharedDepsBatchTarget;
-    }
-
     async function runSourceDevSharedDepsPreflightForPackage(
         packageName: string,
-        options?: Readonly<{ admittedCopyOnly?: boolean }>,
     ): Promise<SourceDevSharedDepsPreflightResult> {
         const existing = sourceDevSharedDepsPreflightByPackageName.get(packageName);
         if (existing?.result) {
@@ -410,12 +425,8 @@ export function createBundledActivationSourceResolver(params: Readonly<{
         const workspaceNames = resolveSourceDevWorkspaceNames(packageName);
         const preflightPromise = Promise.resolve().then(() => prepareSourceDevSharedDeps({
             packageName,
-            ...(params.signal ? { signal: params.signal } : {}),
             ...(workspaceNames.length > 0
                 ? { workspaceNames }
-                : {}),
-            ...(options?.admittedCopyOnly
-                ? { admittedCopyOnly: true }
                 : {}),
         }));
         const entry: SourceDevSharedDepsPreflightCacheEntry = {
@@ -442,44 +453,6 @@ export function createBundledActivationSourceResolver(params: Readonly<{
         }
     }
 
-    async function runSourceDevSharedDepsPreflight(
-        packageName: string,
-        options?: Readonly<{ admittedCopyOnly?: boolean }>,
-    ): Promise<SourceDevSharedDepsPreflightResult> {
-        if (options?.admittedCopyOnly) {
-            return await runSourceDevSharedDepsPreflightForPackage(packageName, options);
-        }
-        const batchTarget = resolveSourceDevSharedDepsBatchTarget();
-        if (!batchTarget) {
-            return await runSourceDevSharedDepsPreflightForPackage(packageName);
-        }
-        if (sourceDevSharedDepsBatchFallbackReady) {
-            return await runSourceDevSharedDepsPreflightForPackage(packageName);
-        }
-
-        sourceDevSharedDepsBatchPreflight ??= Promise.resolve()
-            .then(() => prepareSourceDevSharedDeps({
-                ...batchTarget,
-                ...(params.signal ? { signal: params.signal } : {}),
-            }))
-            .then((result): SourceDevSharedDepsBatchPreflightOutcome => (
-                result.type === 'ready'
-                    ? { type: 'ready', result }
-                    : { type: 'targeted-fallback' }
-            ))
-            .catch((): SourceDevSharedDepsBatchPreflightOutcome => ({
-                type: 'targeted-fallback',
-            }));
-
-        const batchOutcome = await sourceDevSharedDepsBatchPreflight;
-        params.signal?.throwIfAborted();
-        if (batchOutcome.type === 'ready') {
-            return batchOutcome.result;
-        }
-        sourceDevSharedDepsBatchFallbackReady = true;
-        return await runSourceDevSharedDepsPreflightForPackage(packageName);
-    }
-
     return function resolveBundledActivationSource(target: BundledActivationTarget,
         options: BundledActivationSourceSelectionOptions = {}): BundledActivationSource | null {
         // Account portable code has declaration custody even when this bundled
@@ -494,20 +467,18 @@ export function createBundledActivationSourceResolver(params: Readonly<{
             if (!declaration || !target.manifest || !target.pluginRootPath) return null;
             if (target.manifest.id !== declaration.manifest.id || target.manifest.version !== declaration.manifest.version) return null;
             if (!isAbsolute(declaration.pluginRootPath) || !isAbsolute(target.pluginRootPath)) return null;
-            let packageRoot: string;
-            try {
-                packageRoot = realpathSync(declaration.pluginRootPath);
-                if (realpathSync(target.pluginRootPath) !== packageRoot) return null;
-                if (params.packagedRuntimeRoot) {
-                    const expectedRoot = realpathSync(resolve(params.packagedRuntimeRoot, 'node_modules',
-                        ...parseContainedPackageNameSegments(packageName)));
-                    if (expectedRoot !== packageRoot || !params.packagedRuntime) return null;
-                }
-            } catch {
-                // Missing/unreadable bytes refuse this source through the existing
-                // per-plugin selection, rather than aborting the entire census.
-                return null;
-            }
+            const runtimeRoot = params.packagedRuntimeRoot;
+            if (runtimeRoot && !params.packagedRuntime) return null;
+            const declaredPath = declaration.pluginRootPath;
+            const targetPath = target.pluginRootPath;
+            // Aliases supplied by a caller still require the full containment proof.
+            const roots = options.realm === 'account' && declaredPath === targetPath ? accountBundleRoots : undefined;
+            const previous = roots?.get(packageName);
+            const heldRoot = previous?.runtimeRoot === runtimeRoot && previous?.declaredPath === declaredPath ? previous : undefined;
+            const packageRoot = heldRoot?.canonicalPath ?? resolveAccountBundleRoot(declaredPath, targetPath, runtimeRoot, packageName);
+            if (!packageRoot) return null;
+            const admittedRoot = heldRoot ?? { runtimeRoot, declaredPath, canonicalPath: packageRoot };
+            if (!heldRoot) roots?.set(packageName, admittedRoot);
             const sourceAuthority = bindPluginRuntimeSourceAuthority({ custody: {
                 kind: 'bundled_first_party', packagedRuntime: params.packagedRuntimeRoot && params.packagedRuntime
                     ? params.packagedRuntime
@@ -515,6 +486,13 @@ export function createBundledActivationSourceResolver(params: Readonly<{
             }, resolvedRoot: packageRoot });
             return {
                 kind: 'bundled', moduleId: packageName, sourceAuthority,
+                ...(roots ? { isAccountRootCurrent: () => {
+                    // The census only projects declarations. Verify the selected
+                    // package before using its artifact, including held modules.
+                    if (resolveAccountBundleRoot(declaredPath, targetPath, runtimeRoot, packageName) === packageRoot) return true;
+                    if (roots.get(packageName) === admittedRoot) roots.delete(packageName);
+                    return false;
+                } } : {}),
                 prepare: async () => {
                     params.signal?.throwIfAborted();
                     const metadataPath = join(packageRoot, 'package.json');
@@ -528,7 +506,10 @@ export function createBundledActivationSourceResolver(params: Readonly<{
                         const manifestPath = join(packageRoot, '.happier-plugin', 'plugin.json');
                         const metadata = await lstat(manifestPath);
                         if (metadata.isSymbolicLink() || !metadata.isFile()) throw new Error('Bundled Account manifest must be a regular file');
-                        const manifest = readCanonicalPluginManifest(JSON.parse(await readFile(manifestPath, 'utf8')));
+                        const admission = ingestCanonicalPluginManifest(await readFile(manifestPath), {
+                            purpose: 'installedRead', manifestAuthority: 'bundled_first_party', sourceProvenance: 'localSource',
+                        });
+                        const manifest = admission.ok ? admission.manifest : null;
                         if (!manifest || manifest.id !== declaration.manifest.id || manifest.version !== declaration.manifest.version) {
                             throw new Error('Bundled Account declaration mismatch');
                         }
@@ -570,85 +551,15 @@ export function createBundledActivationSourceResolver(params: Readonly<{
                 pluginId
                 && !immutableArtifactEntryPathsByPackageName.has(daemonEntryPath)
                 && canImportSource
-                && (
-                    sourceDevEntry
-                    || !immutableArtifactPackageNames.has(daemonEntryPath)
-                )
+                && !sourceDevEntry
+                && !immutableArtifactPackageNames.has(daemonEntryPath)
             ) {
-                const preflight = await runSourceDevSharedDepsPreflight(
-                    daemonEntryPath,
-                    sourceDevEntry ? undefined : { admittedCopyOnly: true },
-                );
+                // Authored source uses the registered workspace source loader,
+                // not dist. Only a retained flat copy needs copy admission here.
+                const preflight = await runSourceDevSharedDepsPreflightForPackage(daemonEntryPath);
                 params.signal?.throwIfAborted();
                 if (preflight.type === 'error') {
                     throw new Error(preflight.errorMessage);
-                }
-            }
-            const packagedEntryPath =
-                immutableArtifactEntryPathsByPackageName.get(daemonEntryPath);
-            const packagedRootPath =
-                immutableArtifactRootPathsByPackageName.get(daemonEntryPath);
-            if (packagedEntryPath && packagedRootPath) {
-                const [entryMetadata, packageMetadataFile, manifestMetadata] =
-                    await Promise.all([
-                        lstat(packagedEntryPath),
-                        lstat(join(packagedRootPath, 'package.json')),
-                        lstat(join(
-                            packagedRootPath,
-                            '.happier-plugin',
-                            'plugin.json',
-                        )),
-                    ]);
-                if (
-                    entryMetadata.isSymbolicLink()
-                    || !entryMetadata.isFile()
-                    || packageMetadataFile.isSymbolicLink()
-                    || !packageMetadataFile.isFile()
-                    || manifestMetadata.isSymbolicLink()
-                    || !manifestMetadata.isFile()
-                ) {
-                    throw new Error(`Bundled plugin '${target.pluginId}' packaged files must be regular files`);
-                }
-                const canonicalRoot = realpathSync(packagedRootPath);
-                const canonicalEntry = realpathSync(packagedEntryPath);
-                if (
-                    !isCanonicalAbsolutePathInsideRoot(canonicalRoot, canonicalEntry)
-                ) {
-                    throw new Error(`Bundled plugin '${target.pluginId}' packaged entry escapes its runtime root`);
-                }
-                const packageMetadata = JSON.parse(
-                    await readFile(join(canonicalRoot, 'package.json'), 'utf8'),
-                ) as unknown;
-                if (
-                    !packageMetadata
-                    || typeof packageMetadata !== 'object'
-                    || Array.isArray(packageMetadata)
-                    || !('name' in packageMetadata)
-                    || packageMetadata.name !== daemonEntryPath
-                ) {
-                    throw new Error(`Bundled plugin '${target.pluginId}' packaged metadata name mismatch`);
-                }
-                const manifest = readCanonicalPluginManifest(JSON.parse(
-                    await readFile(
-                        join(canonicalRoot, '.happier-plugin', 'plugin.json'),
-                        'utf8',
-                    ),
-                ) as unknown);
-                const daemonEntrypoint = manifest?.entrypoints?.daemon;
-                const expectedEntry = daemonEntrypoint
-                    ? realpathSync(resolve(
-                        canonicalRoot,
-                        ...parseContainedManifestModulePath(
-                            daemonEntrypoint,
-                        ),
-                    ))
-                    : null;
-                if (
-                    !manifest
-                    || manifest.id !== target.pluginId
-                    || expectedEntry !== canonicalEntry
-                ) {
-                    throw new Error(`Bundled plugin '${target.pluginId}' packaged manifest locator mismatch`);
                 }
             }
             prepared = true;
@@ -762,7 +673,7 @@ export function createBundledActivationSourceResolver(params: Readonly<{
             const normalizedModulePath =
                 relativeModulePath.split(sep).join('/');
             const moduleNamespace = (
-                await loadImport(pathToFileURL(modulePath).href)
+                await loadImport(pathToFileURL(modulePath).href, { loadMode: selected.loadMode })
             ) as Record<string, unknown>;
             return Object.freeze({
                 module: moduleNamespace,
@@ -799,6 +710,7 @@ export function createBundledActivationSourceResolver(params: Readonly<{
                 if (selectedEntry) {
                     return await loadImport(
                         pathToFileURL(selectedEntry.entryPath).href,
+                        { loadMode: selectedEntry.loadMode },
                     );
                 }
                 if (
@@ -808,7 +720,7 @@ export function createBundledActivationSourceResolver(params: Readonly<{
                     throw new Error(`Bundled immutable artifact is unavailable for '${daemonEntryPath}'`);
                 }
 
-                return await loadImport(daemonEntryPath);
+                return await loadImport(daemonEntryPath, { loadMode: 'immutable-js' });
             },
         };
     };

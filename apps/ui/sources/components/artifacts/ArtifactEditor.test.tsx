@@ -1,15 +1,14 @@
 import * as React from 'react';
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { renderScreen } from '@/dev/testkit';
+import { changeTextTestInstance, renderScreen } from '@/dev/testkit';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
-import { createHomeGovernanceHarness, createAccountTokenForTests, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createHomeGovernanceHarness, createAccountTokenForTests, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { Modal } from '@/modal';
-import { ApprovalRequestSchema } from '@happier-dev/protocol';
+import { Modal, ModalProvider } from '@/modal';
 import { runGuardedNavigation, runGuardedTabNavigation } from '@/utils/navigation/runGuardedNavigation';
 import type { TextEditorHandle, CodeEditorProps } from '@/components/ui/code/editor/codeEditorTypes';
 
@@ -31,7 +30,7 @@ vi.mock('expo-router', async () => {
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit');
     // These save intents accept canonical Action confirmation; navigation discard choices below stay explicit.
-    return createModalModuleMock({ confirmResult: true }).module;
+    return createModalModuleMock({ confirmResult: true, renderCustomModals: true }).module;
 });
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit');
@@ -43,7 +42,7 @@ vi.mock('@react-navigation/native', async () => {
 });
 // The platform editor surface (Monaco on web, a CodeMirror WebView on native) is the boundary: a host node
 // with the same value/onChange contract, so the editor's own draft, save and refusal logic stays real.
-const editorBoundary = vi.hoisted(() => ({ pendingValue: null as string | null, rejectFlush: false }));
+const editorBoundary = vi.hoisted(() => ({ pendingValue: null as string | null, rejectFlush: false, ready: false, focused: false }));
 vi.mock('@/components/ui/code/editor/CodeEditor', async () => {
     const React = await import('react');
     return {
@@ -58,7 +57,20 @@ vi.mock('@/components/ui/code/editor/CodeEditor', async () => {
             latestProps.current = props;
             // Real platform engines retain their handle across ordinary renders.
             React.useImperativeHandle(ref, () => ({
+                focus: () => { if (editorBoundary.ready) editorBoundary.focused = true; },
                 getValue: () => editorBoundary.pendingValue ?? value.current,
+                runCommand: command => {
+                    if (typeof command === 'object' && 'replaceDocument' in command) {
+                        value.current = command.replaceDocument;
+                        latestProps.current.onChange(value.current);
+                    } else if (command === 'undo') {
+                        const previous = latestProps.current.history?.undo(value.current);
+                        if (previous != null) {
+                            value.current = previous;
+                            latestProps.current.onChange(previous, { history: 'undo' });
+                        }
+                    }
+                },
                 flushPendingChange: async () => {
                     if (editorBoundary.rejectFlush) throw new Error('snapshot_unconfirmed');
                     if (editorBoundary.pendingValue === null) return;
@@ -67,7 +79,7 @@ vi.mock('@/components/ui/code/editor/CodeEditor', async () => {
                     latestProps.current.onChange(value.current);
                 },
             }), []);
-            return React.createElement('CodeEditor', { testID: props.testID, value: props.value, onChangeText: (next: string) => {
+            return React.createElement('CodeEditor', { testID: props.testID, value: props.value, language: props.language, onReady: props.onReady, onChangeText: (next: string) => {
                 value.current = next;
                 props.onChange(next);
             } });
@@ -85,6 +97,7 @@ describe('ArtifactEditor', () => {
     let disposeHome: Awaited<ReturnType<typeof installRealActionExecutorModuleLoader>> | undefined;
     let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
     afterEach(async () => {
+        Modal.hideAll();
         await connection?.dispose();
         connection = undefined;
         await disposeHome?.();
@@ -96,12 +109,15 @@ describe('ArtifactEditor', () => {
         installHomeGovernanceBoundaries(homes);
         await homes.reset();
         const serverId = await homes.addHome({ name: 'Editor', serverUrl, accountId: 'owner', currentAccount: true });
+        homes.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: { markdownDefaultEditMode: 'raw' } }, version: 1 } });
         homes.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
         await loadSyncSingletonForTests();
         disposeHome = await installRealActionExecutorModuleLoader();
         connection = await restoreServerAccountForTest({ serverUrl, accountId: 'owner', request: homes.request,
             credentials: { token: createAccountTokenForTests('owner', { currentAccount: true }) } });
         installHomeGovernanceBoundaries(homes);
+        // This suite substitutes the raw platform editor boundary below.
+        getStorage().setState({ settings: { ...getStorage().getState().settings, markdownDefaultEditMode: 'raw' } });
         return serverId;
     }
     beforeEach(() => {
@@ -114,6 +130,80 @@ describe('ArtifactEditor', () => {
         vi.mocked(Modal.alert).mockClear();
         editorBoundary.pendingValue = null;
         editorBoundary.rejectFlush = false;
+        editorBoundary.ready = false;
+        editorBoundary.focused = false;
+    });
+
+    it('edits the exact unsaved document and uses the Markdown editor history for Undo', async () => {
+        await restoreEditorHome('https://artifact-editor-side-chat.test');
+        navigation.pathname = '/artifacts/new';
+        const ArtifactEditor = await loadArtifactEditor();
+        const { useOptionalCurrentUiContextReader } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+        const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+        const { createCurrentUiContextVoiceToolPort } = await import('@/components/appShell/currentUiContext/currentUiContextVoiceToolPort');
+        let reader: ReturnType<typeof useOptionalCurrentUiContextReader> = null;
+        function ReadContext() { reader = useOptionalCurrentUiContextReader(); return null; }
+        const screen = await renderMountedCurrentUiContext(<><ReadContext /><ArtifactEditor artifact={null} mode="new" /></>);
+        const current = reader as ReturnType<typeof useOptionalCurrentUiContextReader>;
+        if (!current) throw new Error('Expected the mounted context reader');
+        const record = current.readCurrentRecordRef?.();
+        expect(record).toMatchObject({ kind: 'artifact-draft', id: expect.any(String) });
+        const port = createCurrentUiContextVoiceToolPort({ reader: current, invocationSurface: 'agent', readProjection: () => null, readNavigationBinding: () => null });
+        const command = (title: string) => {
+            const result = current.readCurrentUiContext(record ?? undefined)?.commands.find(item => item.title === title);
+            if (!result) throw new Error(`Missing editor command ${title}`);
+            return result.id;
+        };
+        const edit = (expectedText: string, replacement: string) => port.invokeCurrentUiCommand!({
+            commandId: command('common.edit'), recordPin: record ?? undefined,
+            input: { expectedText, replacement },
+        });
+        editorBoundary.pendingValue = 'My unsaved draft';
+        await act(async () => expect(await edit('', 'Agent text')).toMatchObject({ ok: false, errorCode: 'version_mismatch' }));
+        await act(async () => expect(await edit('My unsaved draft', 'My unsaved draft plus a sentence')).toMatchObject({ ok: true }));
+        expect(screen.findHostByTestId('artifact-editor:body:source')?.props.value).toBe('My unsaved draft plus a sentence');
+        await act(async () => expect(await port.invokeCurrentUiCommand!({
+            commandId: command('common.undo'), recordPin: record ?? undefined,
+        })).toMatchObject({ ok: true }));
+        expect(screen.findHostByTestId('artifact-editor:body:source')?.props.value).toBe('My unsaved draft');
+        await act(async () => expect(await edit('My unsaved draft', 'Agent revision')).toMatchObject({ ok: true }));
+        editorBoundary.pendingValue = 'My newer draft';
+        await act(async () => expect(await port.invokeCurrentUiCommand!({
+            commandId: command('common.undo'), recordPin: record ?? undefined,
+        })).toMatchObject({ ok: false, errorCode: 'version_mismatch' }));
+        expect(screen.findHostByTestId('artifact-editor:body:source')?.props.value).toBe('My newer draft');
+        await screen.unmount();
+    });
+
+    it('focuses a new document when its engine becomes ready without taking focus back on a later ready event', async () => {
+        await restoreEditorHome('https://artifact-editor-focus.test');
+        const ArtifactEditor = await loadArtifactEditor();
+        getStorage().setState({ settings: { ...getStorage().getState().settings, markdownDefaultEditMode: 'raw' } });
+        const screen = await renderScreen(<ArtifactEditor artifact={null} mode="new" />);
+        expect(editorBoundary.focused).toBe(false);
+        editorBoundary.ready = true;
+        await act(async () => { screen.findHostByTestId('artifact-editor:body:source')!.props.onReady(); });
+        expect(editorBoundary.focused).toBe(true);
+        editorBoundary.focused = false;
+        await act(async () => { screen.findHostByTestId('artifact-editor:body:source')!.props.onReady(); });
+        expect(editorBoundary.focused).toBe(false);
+        await screen.unmount();
+    });
+
+    it('invites writing in an empty Doc and removes the hint as the real body changes', async () => {
+        await restoreEditorHome('https://artifact-editor-placeholder.test');
+        const ArtifactEditor = await loadArtifactEditor();
+        const screen = await renderScreen(<ArtifactEditor artifact={null} mode="new" />);
+        const placeholderId = 'artifact-editor:body:placeholder';
+        expect(screen.findByTestId(placeholderId)?.props.accessibilityLabel).toBe('artifacts.bodyLabel');
+        expect(screen.getTextContent()).toContain('artifacts.bodyPlaceholder');
+        expect(screen.findByTestId('artifact-editor:body:source')?.props.value).toBe('');
+        await act(async () => { changeTextTestInstance(screen.findHostByTestId('artifact-editor:body:source'), 'My document'); });
+        expect(screen.getTextContent()).not.toContain('artifacts.bodyPlaceholder');
+        expect(screen.findByTestId('artifact-editor:body:source')?.props.value).toBe('My document');
+        await act(async () => { changeTextTestInstance(screen.findHostByTestId('artifact-editor:body:source'), ''); });
+        expect(screen.getTextContent()).toContain('artifacts.bodyPlaceholder');
+        await screen.unmount();
     });
 
     it('publishes a settled unavailable Session title through real route hydration and workspace wiring', async () => {
@@ -123,6 +213,7 @@ describe('ArtifactEditor', () => {
         const serverId = 'unknown-home';
         const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
         const { WorkspaceProvider } = await import('@/components/appShell/workspace/WorkspaceProvider');
+        const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
         const { useDestinationInstanceTitles, resolveCompactAppDestinations } = await import('@/components/appShell/destinations/compactAppDestinationCatalog');
         const { useHydrateSessionForRoute } = await import('@/hooks/session/useHydrateSessionForRoute');
         getStorage().setState({ isDataReady: true,
@@ -139,14 +230,14 @@ describe('ArtifactEditor', () => {
             return React.createElement('MissingSessionRoute', { state });
         }
         const screen = await renderScreen(
-            <WorkspaceProvider enabled catalog={catalog}>{workspace => {
+            <InjectedAuthProvider credentials={connection?.credentials ?? null}><WorkspaceProvider enabled catalog={catalog}>{workspace => {
                 const tab = workspace.state.tabs[workspace.state.groups[workspace.state.focusedGroupId].activeTabId];
                 return <>
                     <Titles tabId={tab.id} ref={tab.target} />
                     <DestinationInstanceHost tabId={tab.id} ref={tab.target} pathname="/session/missing" focused visible
                         navigation={workspace.navigationForTab(tab.id)}><HydratedRoute /></DestinationInstanceHost>
                 </>;
-            }}</WorkspaceProvider>
+            }}</WorkspaceProvider></InjectedAuthProvider>
         );
         await vi.waitFor(() => expect(screen.root.findByType('MissingSessionRoute').props.state).toMatchObject({ kind: 'missing', sessionId: 'missing' }));
         expect(screen.root.findByType('MissingSessionTitle').props.title).toBe('errors.sessionDeleted');
@@ -206,7 +297,7 @@ describe('ArtifactEditor', () => {
                 canGoBack: () => navigation.canGoBack, pushRetainingCurrent: navigation.push }}>
             <ArtifactEditor artifact={null} mode="new" />
         </DestinationInstanceHost>);
-        await act(async () => { screen.changeTextByTestId('artifact-editor:body:source', 'Saved document'); });
+        await act(async () => { changeTextTestInstance(screen.findHostByTestId('artifact-editor:body:source'), 'Saved document'); });
         const close = vi.fn();
         const pending = runGuardedTabNavigation(['artifact-draft'], close);
         await vi.waitFor(() => expect(vi.mocked(Modal.alert).mock.calls.at(-1)?.[2]).toBeDefined());
@@ -246,8 +337,8 @@ describe('ArtifactEditor', () => {
             const second = await renderScreen(host('second-artifact', false));
             screens.push(first, second);
             await act(async () => {
-                first.changeTextByTestId('artifact-editor:body:source', 'First draft');
-                second.changeTextByTestId('artifact-editor:body:source', 'Second draft');
+                changeTextTestInstance(first.findHostByTestId('artifact-editor:body:source'), 'First draft');
+                changeTextTestInstance(second.findHostByTestId('artifact-editor:body:source'), 'Second draft');
             });
             const choose = async (choice: 'common.keepEditing' | 'common.discard') => {
                 await vi.waitFor(() => expect(vi.mocked(Modal.alert).mock.calls.at(-1)?.[2]).toBeDefined());
@@ -263,7 +354,7 @@ describe('ArtifactEditor', () => {
             expect(closeAll).not.toHaveBeenCalled();
             expect(first.findByTestId('artifact-editor:body:source')?.props.value).toBe('First draft');
             expect(second.findByTestId('artifact-editor:body:source')?.props.value).toBe('Second draft');
-            await act(async () => { first.changeTextByTestId('artifact-editor:body:source', 'First draft continued'); });
+            await act(async () => { changeTextTestInstance(first.findHostByTestId('artifact-editor:body:source'), 'First draft continued'); });
             const closeFirst = vi.fn();
             const nextClose = runGuardedTabNavigation(['first-artifact'], closeFirst);
             await choose('common.keepEditing');
@@ -301,7 +392,7 @@ describe('ArtifactEditor', () => {
         current.id = id;
         const ArtifactEditor = await loadArtifactEditor();
         const screen = await renderScreen(<ArtifactEditor artifact={opening} mode="edit" />);
-        await act(async () => { screen.changeTextByTestId('artifact-editor:body:source', 'My draft'); });
+        await act(async () => { changeTextTestInstance(screen.findHostByTestId('artifact-editor:body:source'), 'My draft'); });
         await act(async () => { await sync.updateArtifactWithHeader(id, current.rawHeader, current.body,
             { expectedRevision: { headerVersion: 1, bodyVersion: 1 } }); });
         await screen.update(<ArtifactEditor artifact={current} mode="edit" />);
@@ -321,36 +412,59 @@ describe('ArtifactEditor', () => {
         await screen.unmount();
     });
 
-    it.each(['new', 'edit'] as const)('routes a policy-required %s save to its approval without discarding the draft', async mode => {
-        await loadSyncSingletonForTests();
-        const artifact: DecryptedArtifact = { id: 'approval-document', title: 'Opening', isDecrypted: true,
-            header: { kind: 'artifact.legacy', title: 'Opening' }, rawHeader: { kind: 'artifact.legacy', title: 'Opening' },
-            body: 'Opening body', headerVersion: 3, bodyVersion: 7, seq: 1, createdAt: 1, updatedAt: 1,
-            ownerAccountId: 'owner', access: 'owner', storageMode: 'plain' };
+    it.each(['new', 'edit'] as const)('saves a person’s %s draft under Ask without creating an agent approval', async mode => {
         const serverId = await restoreEditorHome('https://artifact-editor-approval.test');
         const persisted = homes.artifacts(serverId);
         const { sync } = await import('@/sync/sync');
-        if (mode === 'edit') artifact.id = await sync.createArtifactWithHeader(artifact.rawHeader!, artifact.body ?? '');
+        let artifact: DecryptedArtifact | null = null;
+        if (mode === 'edit') {
+            const artifactId = await sync.createArtifactWithHeader({ kind: 'artifact.legacy', title: 'Opening' }, 'Opening body');
+            await sync.fetchArtifactWithBody(artifactId);
+            artifact = getStorage().getState().artifacts[artifactId]!;
+        }
         await homes.requireUiApproval(serverId, mode === 'new' ? 'artifact.create' : 'artifact.update');
         const ArtifactEditor = await loadArtifactEditor();
-        const screen = await renderScreen(<ArtifactEditor artifact={mode === 'edit' ? artifact : null} mode={mode} />);
-        await act(async () => { screen.changeTextByTestId('artifact-editor:body:source', 'Approval draft'); });
+        const screen = await renderScreen(<ModalProvider><ArtifactEditor artifact={artifact} mode={mode} /></ModalProvider>);
+        await act(async () => { changeTextTestInstance(screen.findHostByTestId('artifact-editor:body:source'), 'Approval draft'); });
         await screen.pressByTestIdAsync('artifact-editor:save');
-        const approval = persisted.list().find(row => row.id !== artifact.id);
-        expect(approval).toBeDefined();
-        const request = ApprovalRequestSchema.parse(JSON.parse(persisted.readPlainBody(approval!.id)!));
-        expect(request).toMatchObject({ actionId: mode === 'new' ? 'artifact.create' : 'artifact.update',
-            actionArgs: { body: 'Approval draft', ...(mode === 'edit' ? { expectedRevision: { headerVersion: 3, bodyVersion: 7 } } : {}) } });
-        expect(navigation.push).toHaveBeenCalledWith(`/inbox/approvals/${approval!.id}?serverId=${encodeURIComponent(serverId)}`);
-        expect(navigation.back).not.toHaveBeenCalled();
-        expect(navigation.replace).not.toHaveBeenCalled();
-        expect(screen.findByTestId('artifact-editor:body:source')?.props.value).toBe('Approval draft');
-        expect(homes.requestsFor(`/v1/artifacts/${artifact.id}`).filter(request => request.input !== null)).toEqual([]);
+        await vi.waitFor(() => expect(screen.findByTestId('actions.confirmation-review.decision-approve')).not.toBeNull());
+        expect(persisted.list()).toHaveLength(mode === 'new' ? 0 : 1);
+        if (artifact) expect(persisted.readPlainBody(artifact.id)).toBe('Opening body');
+        await screen.pressByTestIdAsync('actions.confirmation-review.decision-approve');
+        await vi.waitFor(() => expect(persisted.list().some(row => persisted.readPlainBody(row.id) === 'Approval draft')).toBe(true));
+        expect(persisted.list()).toHaveLength(1);
+        const saved = persisted.list()[0]!;
+        expect(persisted.readPlainBody(saved.id)).toBe('Approval draft');
+        expect(navigation.push).not.toHaveBeenCalled();
+        if (mode === 'new') expect(navigation.replace).toHaveBeenCalledWith(`/artifacts/${saved.id}`);
+        else {
+            expect(saved.id).toBe(artifact!.id);
+            expect(navigation.back).toHaveBeenCalledOnce();
+        }
+        await screen.unmount();
+    });
+
+    it('edits an existing HTML Artifact as HTML source and preserves its tags on save', async () => {
+        const serverId = await restoreEditorHome('https://artifact-editor-html.test');
+        const persisted = homes.artifacts(serverId);
+        const { sync } = await import('@/sync/sync');
+        const original = '<h2>Original</h2>';
+        const edited = '<main><h2>Updated</h2></main>';
+        const artifactId = await sync.createArtifactWithHeader({ kind: 'html', title: 'HTML preview' }, original);
+        await sync.fetchArtifactWithBody(artifactId);
+        const artifact = getStorage().getState().artifacts[artifactId]!;
+        const ArtifactEditor = await loadArtifactEditor();
+        const screen = await renderScreen(<ArtifactEditor artifact={artifact} mode="edit" />);
+        const source = screen.findHostByTestId('artifact-editor:body:source');
+        expect(source?.props).toMatchObject({ language: 'html', value: original });
+        await act(async () => { changeTextTestInstance(source, edited); });
+        await screen.pressByTestIdAsync('artifact-editor:save');
+        await vi.waitFor(() => expect(persisted.readPlainBody(artifactId)).toBe(edited));
         await screen.unmount();
     });
 
     it('returns to the collection when responsive navigation loses its back stack', async () => {
-        await loadSyncSingletonForTests();
+        await restoreEditorHome('https://artifact-editor-back-stack.test');
         const ArtifactEditor = await loadArtifactEditor();
         const screen = await renderScreen(<ArtifactEditor artifact={null} mode="new" />);
         navigation.canGoBack = false;
@@ -364,7 +478,7 @@ describe('ArtifactEditor', () => {
         const persisted = homes.artifacts(serverId);
         const ArtifactEditor = await loadArtifactEditor();
         const screen = await renderScreen(<ArtifactEditor artifact={null} mode="new" />);
-        await act(async () => { screen.changeTextByTestId('artifact-editor:body:source', 'First body'); });
+        await act(async () => { changeTextTestInstance(screen.findHostByTestId('artifact-editor:body:source'), 'First body'); });
         await screen.pressByTestIdAsync('artifact-editor:save');
         const stored = persisted.list()[0];
         expect(stored).toBeDefined();
@@ -376,7 +490,7 @@ describe('ArtifactEditor', () => {
         await sync.fetchArtifactWithBody(stored!.id);
         const artifact = getStorage().getState().artifacts[stored!.id]!;
         const editor = await renderScreen(<ArtifactEditor artifact={artifact} mode="edit" />);
-        await act(async () => { editor.changeTextByTestId('artifact-editor:body:source', 'Second body'); });
+        await act(async () => { changeTextTestInstance(editor.findHostByTestId('artifact-editor:body:source'), 'Second body'); });
         const { MarkdownCodeEditorField } = await import('@/components/ui/markdown/editor/MarkdownCodeEditorField');
         expect(editor.findByType(MarkdownCodeEditorField).props.editorRef.current.getValue()).toBe('Second body');
         await editor.pressByTestIdAsync('artifact-editor:save');
@@ -393,7 +507,7 @@ describe('ArtifactEditor', () => {
         const persisted = homes.artifacts(serverId);
         const ArtifactEditor = await loadArtifactEditor();
         const screen = await renderScreen(<ArtifactEditor artifact={null} mode="new" />);
-        await act(async () => { screen.changeTextByTestId('artifact-editor:body:source', 'Draft'); });
+        await act(async () => { changeTextTestInstance(screen.findHostByTestId('artifact-editor:body:source'), 'Draft'); });
         editorBoundary.pendingValue = 'Draft with final native keystroke';
         editorBoundary.rejectFlush = true;
         await expect(screen.pressByTestIdAsync('artifact-editor:save')).resolves.toBeUndefined();
@@ -408,13 +522,48 @@ describe('ArtifactEditor', () => {
         await screen.unmount();
     });
 
+    it('retains the busy cause through the Doc save client and canonical presenter', async () => {
+        const serverId = await restoreEditorHome('https://artifact-editor-busy.test');
+        homes.answer(serverId, 'POST /v1/artifacts', { status: 503, body: { error: 'database_transaction_timeout' } });
+        const { createArtifactActionsClient } = await import('./artifactActionsClient');
+        const { resolveActionExecutionErrorMessage, resolveActionExecutionFailureTitle } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
+        const client = createArtifactActionsClient({ serverId, accountId: 'owner' });
+        const outcome = await client.createArtifact({ header: { title: 'Kept draft' }, body: 'Kept draft' });
+        expect(homes.requestsFor('/v1/artifacts').some(request => request.method === 'POST')).toBe(true);
+        if (!('ok' in outcome) || outcome.ok) throw new Error('Expected the Doc save refusal');
+        expect(outcome.failure.code).toBe('database_transaction_timeout');
+        expect(resolveActionExecutionFailureTitle(outcome.failure, 'common.error')).toBe('approvals.transientFailureTitle');
+        expect(resolveActionExecutionErrorMessage(outcome.failure, 'artifacts.createError')).toBe('toolView.pending.unknownDescription');
+    });
+    it('retains a typed create refusal in technical details while keeping the draft', async () => {
+        const serverId = await restoreEditorHome('https://artifact-editor-refusal.test');
+        homes.answer(serverId, 'POST /v1/artifacts', { status: 503, body: { error: 'database_transaction_timeout' } });
+        const ArtifactEditor = await loadArtifactEditor();
+        const screen = await renderScreen(<ArtifactEditor artifact={null} mode="new" />);
+        await act(async () => { changeTextTestInstance(screen.findHostByTestId('artifact-editor:body:source'), 'Kept draft'); });
+        await screen.pressByTestIdAsync('artifact-editor:save');
+        await waitForHomeGovernance(() => expect(vi.mocked(Modal.alert).mock.calls.at(-1)).toEqual([
+            expect.any(String), expect.any(String), expect.arrayContaining([expect.objectContaining({ text: 'approvals.technicalDetails' })]),
+        ]));
+        expect(homes.requestsFor('/v1/artifacts').some(request => request.method === 'POST')).toBe(true);
+        const details = vi.mocked(Modal.alert).mock.calls.at(-1)?.[2]?.find(button => button.text === 'approvals.technicalDetails');
+        await act(async () => { details?.onPress?.(); });
+        expect(Modal.alert).toHaveBeenLastCalledWith('approvals.technicalDetails', expect.stringContaining('database_transaction_timeout'));
+        const disclosed = vi.mocked(Modal.alert).mock.calls.at(-1)?.[1];
+        expect(disclosed).toContain('home.database.transaction');
+        expect(disclosed).toMatch(/[0-9a-f]{8}-[0-9a-f-]{27}/);
+        expect(screen.findByTestId('artifact-editor:body:source')?.props.value).toBe('Kept draft');
+        expect(navigation.replace).not.toHaveBeenCalled();
+        await screen.unmount();
+    });
+
     it('keeps the draft and reports the named budget when the create Action refuses quota', async () => {
         const serverId = await restoreEditorHome('https://artifact-editor-quota.test');
         homes.answer(serverId, 'POST /v1/artifacts', { status: 413,
             body: { error: 'quota_exceeded', budget: 'document', limitBytes: 1, usedBytes: 10 } });
         const ArtifactEditor = await loadArtifactEditor();
         const screen = await renderScreen(<ArtifactEditor artifact={null} mode="new" />);
-        await act(async () => { screen.changeTextByTestId('artifact-editor:body:source', 'My document'); });
+        await act(async () => { changeTextTestInstance(screen.findHostByTestId('artifact-editor:body:source'), 'My document'); });
         await screen.pressByTestIdAsync('artifact-editor:save');
         expect(screen.findByTestId('artifact-editor:quota')).not.toBeNull();
         expect(screen.getTextContent()).toContain('artifacts.browser.quota.documentTitle');
@@ -433,7 +582,7 @@ describe('ArtifactEditor', () => {
         const second = { ...first, id: 'second', title: 'Second', body: 'Second body',
             header: { title: 'Second' }, rawHeader: { title: 'Second' }, headerVersion: 4, bodyVersion: 6 };
         const screen = await renderScreen(<EditArtifactContent id={first.id} artifact={first} />);
-        await act(async () => { screen.changeTextByTestId('artifact-editor:body:source', 'First draft'); });
+        await act(async () => { changeTextTestInstance(screen.findHostByTestId('artifact-editor:body:source'), 'First draft'); });
         await screen.update(<EditArtifactContent id={second.id} artifact={second} />);
         expect(screen.findByTestId('artifact-editor:body:source')?.props.value).toBe('Second body');
         expect(screen.findByTestId('artifact-editor:title')?.props.value).toBe('Second');

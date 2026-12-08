@@ -1,3 +1,4 @@
+import { TELEMETRY_EXCEPTION_SOURCE_DESCRIPTOR_V1, TELEMETRY_EXCEPTION_SOURCE_V1 } from '../../../telemetry/src/exceptions/source.js';
 import type { PluginInvocationCaller, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { PluginAccountCollectionDefinition } from '@happier-dev/plugin-sdk/collections';
 import {
@@ -15,7 +16,9 @@ import {
     TriageReadConfiguredSourceInstancesResultV1Schema,
     type TriageConfiguredSourceInstanceV1,
 } from '@happier-dev/triage-protocol/v1';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
+import { createTriageIssueWatchOptionsV1, triageIssueWatchOptionIdsV1 } from '@happier-dev/triage-sources/runtime';
 
 import type { CorpusCollectionsV1 } from '../corpus/collections/bindCorpusCollections.js';
 import {
@@ -26,6 +29,8 @@ import { toCorpusStoredValue } from '../corpus/collections/rowCodec.js';
 import type { CorpusSourceInstanceRowV1 } from '../corpus/collections/rows.js';
 import { findConfiguredSourceInstanceRow } from '../corpus/configuration/administerConfiguredSourceInstance.js';
 import { readActiveConfiguredSourceRows } from '../corpus/configuration/readConfiguredSourceRows.js';
+import { INTERNAL_TASK_SOURCE_V1 } from '../internalTasks/identity.js';
+import { deriveConfiguredSourceInstanceTag } from '../corpus/identity/tags.js';
 import { createTestkitCorpusCollections } from '../corpus/testkit/corpusCollections.test-support.js';
 import type { TriageAdmittedSourceV1 } from './listEntries.js';
 import {
@@ -35,13 +40,12 @@ import {
 } from './readConfiguredSourceInstances.js';
 
 /**
- * The read half of caller-bound source administration.
+ * The read half of source administration.
  *
  * Three of the four `sources/administer-v1` arms name a `sourceInstanceId` the
  * caller must already hold, and nothing published one — so a source Settings
- * page could only ever ADD a source. These cases are about the one property
- * that makes publishing the read safe at all: a source sees exactly its own
- * configured instances, and never learns that another source's exists.
+ * page could only ever ADD a source. Explicit reads select an admitted source;
+ * source-less plugin reads keep their existing own-source default.
  */
 
 const FORGE = Object.freeze({ pluginId: 'happier.example.forge', localId: 'example-forge' });
@@ -89,7 +93,10 @@ function instanceRow(input: Readonly<{
     };
 }
 
-function admittedSource(source: Readonly<{ pluginId: string; localId: string }>): TriageAdmittedSourceV1 {
+function admittedSource(
+    source: Readonly<{ pluginId: string; localId: string }>,
+    settingsPageId?: string,
+): TriageAdmittedSourceV1 {
     return {
         contributor: {
             pluginId: source.pluginId,
@@ -104,6 +111,7 @@ function admittedSource(source: Readonly<{ pluginId: string; localId: string }>)
             v: 1,
             purpose: PURPOSE,
             displayName: source.localId,
+            ...(settingsPageId === undefined ? {} : { settingsPageId }),
             kinds: [{ id: 'pull-request', workflowSubject: 'pullRequest', displayName: 'Pull request' }],
         },
         operations: { listInstances: {}, scan: { role: 'scan' }, get: {} },
@@ -163,19 +171,131 @@ function createContext(input: Readonly<{
 const INPUT = TriageReadConfiguredSourceInstancesInputV1Schema.parse({ v: 1 });
 
 describe('the caller-scoped configured-instance read', () => {
-    it('filters uninstalled contributions from the host read without retiring their durable configuration', async () => {
+    it.each([
+        [FORGE, TRACKER],
+        [TRACKER, FORGE],
+    ])('offers only the selected source kind in the invoking Account (%j)', async (source, other) => {
+        const current = createTestkitCorpusCollections();
+        const foreign = createTestkitCorpusCollections();
+        current.control.sourceInstances.seed(toCorpusStoredValue(instanceRow({ source, seed: 1 })));
+        current.control.sourceInstances.seed(toCorpusStoredValue(instanceRow({ source: other, seed: 2 })));
+        foreign.control.sourceInstances.seed(toCorpusStoredValue(instanceRow({ source, seed: 3 })));
+        const handler = createTriageReadConfiguredSourceInstancesActionHandler();
+        const { inputTypes, resources } = createTriageIssueWatchOptionsV1(source);
+        const options = resources[inputTypes[triageIssueWatchOptionIdsV1(source).source]!.options.resource]!;
+        const watchSource = (settingsPageId?: string) => {
+            const contribution = admittedSource(source, settingsPageId);
+            return { ...contribution, descriptor: { ...contribution.descriptor, issueWatch: { publication: 'scan' } } } as const;
+        };
+        const read = (collections: CorpusCollectionsV1, failed = false, settingsPageId?: string) =>
+            options.runtime.read(createTestResourceInvocationContext({
+                readAction: async (_ref, input) => failed
+                    ? { ok: false, errorCode: 'read_failed', error: 'read failed' }
+                    : { ok: true, result: await handler(TriageReadConfiguredSourceInstancesInputV1Schema.parse(input),
+                        createContext({
+                            collections,
+                            admitted: [watchSource(settingsPageId), admittedSource(other, 'other/settings')],
+                        })) },
+            }));
+        expect(JSON.parse(String(await read(current.collections)))).toEqual({
+            options: [{ value: instanceId(1), label: `${source.localId} scope 1` }],
+        });
+        expect(JSON.parse(String(await read(foreign.collections)))).toEqual({
+            options: [{ value: instanceId(3), label: `${source.localId} scope 3` }],
+        });
+        const empty = createTestkitCorpusCollections();
+        empty.control.sourceInstances.seed(toCorpusStoredValue(instanceRow({ source, seed: 4, lifecycle: 'retired' })));
+        expect(JSON.parse(String(await read(empty.collections)))).toEqual({ options: [] });
+        expect(JSON.parse(String(await read(empty.collections, false, 'triage/settings')))).toEqual({
+            options: [],
+            emptyAction: {
+                label: {
+                    key: 'plugins.triage.surface.firstRun.connectNamed',
+                    fallback: 'Connect {name}',
+                    params: { name: source.localId },
+                },
+                destination: { pluginId: source.pluginId, localId: 'triage/settings' },
+            },
+        });
+        expect(JSON.parse(String(await read(current.collections, false, 'triage/settings')))).toEqual({
+            options: [{ value: instanceId(1), label: `${source.localId} scope 1` }],
+        });
+        await expect(read(current.collections, true)).rejects.toMatchObject({ code: 'read_failed' });
+    });
+
+    it('reads the admitted exceptions instance in a fresh Account without a setup write', async () => {
+        const { collections } = createTestkitCorpusCollections();
+        const source = { ...admittedSource(TELEMETRY_EXCEPTION_SOURCE_V1), descriptor: TELEMETRY_EXCEPTION_SOURCE_DESCRIPTOR_V1 };
+        const context = createContext({ collections, surface: 'ui', admitted: [source] });
+        const handler = createTriageReadConfiguredSourceInstancesActionHandler();
+        const result = await handler({ v: 1, source: TELEMETRY_EXCEPTION_SOURCE_V1 }, context);
+        expect(result).toMatchObject({ kind: 'read', status: 'complete', instances: [{ lifecycle: 'active', configured: {
+            instance: { source: TELEMETRY_EXCEPTION_SOURCE_V1 }, binding: { purpose: 'exceptions', source: 'accountData' },
+        } }] });
+        if (result.kind !== 'read') throw new Error('Expected the configured source');
+        const configured = result.instances[0]!.configured;
+        expect(await handler({ v: 1, source: TELEMETRY_EXCEPTION_SOURCE_V1, exact: configured }, context)).toEqual(result);
+        expect((await collections.sourceInstances.query({ index: 'by-lifecycle', order: 'asc' })).rows).toEqual([]);
+    });
+
+    it('checks one exact private tuple with one get and no inventory walk, without disclosing foreign rows', async () => {
+        const { collections, control } = createTestkitCorpusCollections();
+        const wanted = instanceRow({ source: FORGE, seed: 1 });
+        const foreign = instanceRow({ source: TRACKER, seed: 2 });
+        const inventory = [wanted, foreign, ...Array.from({ length: 98 }, (_, index) =>
+            instanceRow({ source: index % 2 === 0 ? FORGE : TRACKER, seed: index + 3 }))];
+        for (const row of inventory) {
+            const instanceTag = await deriveConfiguredSourceInstanceTag(collections.sourceInstances, {
+                source: row.configured.instance.source, binding: row.configured.binding,
+                localInstanceKey: row.configured.localInstanceKey,
+            });
+            control.sourceInstances.seed(toCorpusStoredValue({ ...row, instanceTag }));
+        }
+        const query = vi.fn(collections.sourceInstances.query);
+        const bounded = { ...collections, sourceInstances: { ...collections.sourceInstances, query } };
+        const context = createContext({ collections: bounded, caller: pluginCaller(FORGE.pluginId) });
+        const handler = createTriageReadConfiguredSourceInstancesActionHandler();
+        const selected = { v: 1 as const, exact: wanted.configured };
+        expect(await handler(selected, context)).toEqual({ kind: 'read', status: 'complete',
+            instances: [{ v: 1, lifecycle: 'active', configured: wanted.configured }] });
+        expect(control.sourceInstances.getCallCount()).toBe(1);
+        expect(query).not.toHaveBeenCalled();
+        expect(await handler({ ...selected, exact: foreign.configured }, context))
+            .toEqual({ kind: 'read', status: 'complete', instances: [] });
+        expect(control.sourceInstances.getCallCount()).toBe(1);
+        expect(await handler({ ...selected, exact: { ...wanted.configured, instance: {
+            ...wanted.configured.instance, sourceInstanceId: foreign.configured.instance.sourceInstanceId,
+        } } }, context)).toEqual({ kind: 'read', status: 'complete', instances: [] });
+        expect(control.sourceInstances.getCallCount()).toBe(2);
+        expect(query).not.toHaveBeenCalled();
+    });
+    it('keeps an uninstalled source active in storage and resumes the same configuration on reinstall', async () => {
         const { collections, control } = createTestkitCorpusCollections();
         control.sourceInstances.seed(toCorpusStoredValue(instanceRow({ source: FORGE, seed: 1 })));
-        control.sourceInstances.seed(toCorpusStoredValue(instanceRow({ source: TRACKER, seed: 2 })));
-        const result = await createTriageReadConfiguredSourceInstancesActionHandler()(INPUT, createContext({
+        const tracked = instanceRow({ source: TRACKER, seed: 2 });
+        const { rowId, revision } = control.sourceInstances.seed(toCorpusStoredValue(tracked));
+        const handler = createTriageReadConfiguredSourceInstancesActionHandler();
+        const result = await handler(INPUT, createContext({
             collections, surface: 'cli', admitted: [admittedSource(FORGE)],
         }));
         expect(result).toMatchObject({ kind: 'read', status: 'complete' });
         expect(result.kind === 'read' && result.instances.map(record => record.configured.instance.source)).toEqual([FORGE]);
         const retained = await readActiveConfiguredSourceRows(collections.sourceInstances);
-        expect(retained.rows.map(row => row.configured.instance.source)).toEqual([FORGE, TRACKER]);
+        expect(retained.rows.map(row => row.configured.instance.source)).toEqual([INTERNAL_TASK_SOURCE_V1, FORGE, TRACKER]);
+        expect(control.sourceInstances.inspect(rowId)).toEqual({ revision, deleted: false });
+
+        const reinstalled = admittedSource(TRACKER);
+        const restored = await handler({ v: 1, source: TRACKER }, createContext({
+            collections, surface: 'cli', admitted: [{ ...reinstalled,
+                contributor: { ...reinstalled.contributor, immutableGenerationId: 'generation-2' },
+            }],
+        }));
+        expect(restored).toEqual({ kind: 'read', status: 'complete', instances: [{
+            v: 1, lifecycle: 'active', configured: tracked.configured,
+        }] });
+        expect(control.sourceInstances.inspect(rowId)).toEqual({ revision, deleted: false });
     });
-    it.each(['ui', 'voice', 'background', 'plugin'] as const)('does not treat an absent-caller %s surface as host Action authority', async (surface) => {
+    it.each(['background', 'plugin'] as const)('does not treat an absent-caller %s surface as host Action authority', async (surface) => {
         const { collections } = createTestkitCorpusCollections();
         expect(await createTriageReadConfiguredSourceInstancesActionHandler()(
             INPUT, createContext({ collections, surface }),
@@ -193,7 +313,7 @@ describe('the caller-scoped configured-instance read', () => {
         )).toEqual({ kind: 'invalidCaller' });
     });
 
-    it.each(['agent', 'mcp', 'cli', 'api'] as const)('lets a host %s caller discover admitted configured sources without granting a plugin the same scope', async (surface) => {
+    it.each(['ui', 'voice', 'agent', 'mcp', 'cli', 'api'] as const)('lets a host %s caller discover sources and another plugin select an admitted source', async (surface) => {
         const { collections, control } = createTestkitCorpusCollections();
         control.sourceInstances.seed(toCorpusStoredValue(instanceRow({ source: FORGE, seed: 1 })));
         control.sourceInstances.seed(toCorpusStoredValue(instanceRow({ source: TRACKER, seed: 2 })));
@@ -204,10 +324,23 @@ describe('the caller-scoped configured-instance read', () => {
         expect(result.instances.map((record) => record.configured.instance.source)).toEqual([FORGE, TRACKER]);
         const selected = TriageReadConfiguredSourceInstancesInputV1Schema.parse({ v: 1, source: TRACKER });
         expect(await handler(selected, createContext({ collections, surface, caller: pluginCaller(FORGE.pluginId) })))
-            .toEqual({ kind: 'invalidCaller' });
+            .toEqual({ kind: 'read', status: 'complete', instances: [{ v: 1, lifecycle: 'active',
+                configured: instanceRow({ source: TRACKER, seed: 2 }).configured }] });
         const filtered = await handler(selected, createContext({ collections, surface }));
         expect(filtered.kind === 'read' ? filtered.instances.map((record) => record.configured.instance.source) : filtered)
             .toEqual([TRACKER]);
+    });
+
+    it.each(['background', 'plugin'] as const)('lets a %s caller name an admitted source without host provenance', async (surface) => {
+        const { collections, control } = createTestkitCorpusCollections();
+        const row = instanceRow({ source: TRACKER, seed: 2 });
+        control.sourceInstances.seed(toCorpusStoredValue(row));
+        const handler = createTriageReadConfiguredSourceInstancesActionHandler();
+        const context = createContext({ collections, surface });
+        expect(await handler({ v: 1, source: TRACKER }, context)).toEqual({ kind: 'read', status: 'complete',
+            instances: [{ v: 1, lifecycle: 'active', configured: row.configured }] });
+        expect(await handler({ v: 1, source: { ...TRACKER, localId: 'not-admitted' } }, context))
+            .toEqual({ kind: 'invalidCaller' });
     });
 
     it('returns exactly the calling source instances and no others', async () => {
@@ -277,7 +410,7 @@ describe('the caller-scoped configured-instance read', () => {
         expect(result).toEqual({ kind: 'invalidCaller' });
     });
 
-    it('asks a caller whose admitted view moved to read again rather than calling it invalid', async () => {
+    it('returns the once-admitted caller rows when the source view invalidates during resolution', async () => {
         const { collections, control } = createTestkitCorpusCollections();
         control.sourceInstances.seed(toCorpusStoredValue(instanceRow({ source: FORGE, seed: 1 })));
 
@@ -290,9 +423,8 @@ describe('the caller-scoped configured-instance read', () => {
             }),
         );
 
-        // "You are not a configured source" and "ask again" are opposite
-        // sentences for a Settings page to render.
-        expect(result).toEqual({ kind: 'currentnessConflict' });
+        expect(result).toMatchObject({ kind: 'read', status: 'complete',
+            instances: [{ configured: configuredInstance(FORGE, 1) }] });
     });
 
     it('returns every caller-owned active and retired row instead of truncating at thirty-two', async () => {

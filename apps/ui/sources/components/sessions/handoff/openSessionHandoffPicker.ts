@@ -1,17 +1,29 @@
 import type {
     HandoffWorkspaceActionV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 
 import { Modal } from '@/modal';
+import type { BaseModalConfig } from '@/modal/types';
 
-import { SessionHandoffPickerModalEntry } from './SessionHandoffPickerModalEntry';
-import type { SessionHandoffPickerModalProps } from './SessionHandoffPickerModal';
+import { SessionHandoffPickerModal, type SessionHandoffPickerModalProps } from './SessionHandoffPickerModal';
 import type { WorkspaceSyncConflictDetailsResource } from '@/components/workspaces/sync/WorkspaceSyncConflictDetailsView';
+import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
+import type { ManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
-export type SessionHandoffPickerResult = Readonly<{
-    targetMachineId: string;
-    /** Display-only identity used by consequential confirmation copy. */
+export type SessionHandoffPickerResult = (
+    | Readonly<{ targetMachineId: string; managedTarget?: never }>
+    | Readonly<{ targetMachineId?: never; managedTarget: Readonly<{
+        draft: ManagedMachineSelectionDraft;
+        lifetime: ServerAccountScopeLifetime;
+        onApprovalPending: (value: ActionApprovalRegistration) => void;
+    }> }>
+) & Readonly<{
+    /** Display-only identity used by consequential confirmation copy and the progress dialog's route line. */
     targetMachineLabel?: string;
+    /** Display-only: the session's and its current machine's names, as the sheet shows them. */
+    sessionLabel?: string;
+    sourceMachineLabel?: string;
     targetPath?: string;
     /** Display-only source path used by consequential confirmation copy. */
     sourceRootPath?: string;
@@ -23,6 +35,7 @@ export type SessionHandoffPickerResult = Readonly<{
 }>;
 
 export async function openSessionHandoffPicker(params: Readonly<{
+    commandBridge?: BaseModalConfig['commandBridge'];
     sessionId: string;
     sourceMachineId?: string | null;
     serverId: string | null;
@@ -58,7 +71,8 @@ export async function openSessionHandoffPicker(params: Readonly<{
         };
 
         modalId = Modal.show({
-            component: SessionHandoffPickerModalEntry,
+            commandBridge: params.commandBridge,
+            component: SessionHandoffPickerModal,
             props: {
                 sessionId: params.sessionId,
                 sourceMachineId: params.sourceMachineId ?? null,

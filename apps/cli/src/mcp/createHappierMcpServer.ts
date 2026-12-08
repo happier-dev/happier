@@ -1,5 +1,32 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomUUID } from 'node:crypto';
+import { isSessionHappierToolsEnabled } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import {
+  CallToolRequestSchema,
+  CallToolResultSchema,
+  ErrorCode,
+  ListToolsRequestSchema,
+  McpError,
+  type CallToolResult,
+} from '@modelcontextprotocol/sdk/types.js';
+import { ExternalActionRequestIdV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { APPROVAL_REQUEST_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { describeWorkflowApprovalReadText } from '@happier-dev/protocol/actions';
+import { BrowserScreenshotMediaReferenceV1Schema } from '@happier-dev/protocol/browser/context/v1';
+import { SessionImageMediaReferenceV1Schema } from '@happier-dev/protocol/sessions/media/imageReferenceV1';
+import { decodeTerminalStreamBytesFrame, TerminalStreamReadOkResponseSchema } from '@happier-dev/protocol/terminal/stream';
+import { configuration } from '@/configuration';
+import {
+  BrowserMediaUnavailableError,
+  browserMediaToStructuredImageInput,
+  SessionMediaUnavailableError,
+  sessionMediaToStructuredImageInput,
+  verifySessionStructuredImageInput,
+} from '@/session/attachments/resolveTrustedSessionAttachmentLocalImagePaths';
+import { readSessionMcpToolCallId, SESSION_MCP_ACTION_REQUEST_ID_META_KEY } from '@/mcp/runtime/sessionMcpToolsBridge';
 import { prepareActiveDiscussionAgentPublication } from '@/discussions/discussionAgentPublisher';
+import { NativeRealtimeInputAdmissionV1Schema, projectAgentRuntimeDaemonServiceTurnWitnessV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceTurnWitness';
 import { DiscussionAgentPublisherResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import type { SessionUpdatePostInputV1 } from '@happier-dev/protocol';
 
@@ -10,56 +37,63 @@ import type { RpcLocalActionContext } from '@/api/rpc/types';
 
 import { listHappierMcpToolNames, registerHappierMcpResources } from '@/mcp/resources/registerHappierMcpResources';
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
+import { resolveSessionDefaultWorkspaceAddress } from '@/agent/tools/happierTools/actionToolContext';
+import { getActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
+import { createSessionAgentTitleWriteGuard, SessionAgentTitleUpdateDenied } from '@/agent/permissions/codingPromptTitlePermission';
+import { createHappierActionIngressExecutor } from '@/agent/permissions/happierActionPermission';
+import { isAgentStartActionInvocationV1, requiresActionAgentWorkPolicyV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { createChangeTitleToolHandler } from '@/agent/tools/happierTools/createChangeTitleToolHandler';
-import { dispatchBuiltInHappierTool } from '@/agent/tools/happierTools/dispatchBuiltInHappierTool';
-import { cacheMcpToolList } from '@/mcp/server/cacheMcpToolList';
+import { dispatchBuiltInHappierTool, unknownBuiltInHappierToolFailure } from '@/agent/tools/happierTools/dispatchBuiltInHappierTool';
 import type { HappierBuiltInToolDispatchResult } from '@/agent/tools/happierTools/types';
 import { normalizeExecutionRunRpcPayload } from '@/session/services/executionRuns';
-import { registerHappierMcpBuiltInTools, type HappierMcpToolInventory } from '@/mcp/server/registerHappierMcpBuiltInTools';
-import {
-  readStoredCredentialsForServerId,
-  sameStoredCredentials,
-  type StoredCredentials,
-} from '@/persistence';
+import { registerHappierMcpBuiltInTools, formatHappierMcpToolFailure, formatHappierMcpThrownToolFailure, type HappierMcpToolInventory } from '@/mcp/server/registerHappierMcpBuiltInTools';
+import { cacheMcpToolList } from '@/mcp/server/cacheMcpToolList';
+import { mergeRequiredDirectActionIds, resolveProjectComputeDirectActionIds } from '@/mcp/server/projectComputeToolExposure';
+import type { SessionMcpCustomToolsBridge } from '@/mcp/runtime/sessionMcpToolsBridge';
+import { SESSION_MCP_CODE_MODE_CAPABILITY } from '@/mcp/runtime/sessionMcpLocalContext';
+import type { McpWatchSession } from '@/mcp/resources/watchSubscriptions';
+import type { StoredCredentials } from '@/persistence';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
 import { executeAccountPluginAction } from '@/session/actions/executeAccountPluginAction';
 import {
   createDaemonPluginActionExecutor,
   createPluginActionExecutor,
 } from '@/session/actions/createDaemonPluginActionExecutor';
-import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
+import type { AccountExecutionRuntimeRegistryLease as PluginRuntimeRegistryLease } from '@/plugins/runtime/accountExecutionRuntime';
 import { executeContributedAction } from '@/plugins/runtime/invocation/actions/executeContributedAction';
 import {
-  resolveSessionEncryptionContextFromCredentials,
+  resolveSessionMetadataCryptoFromCredentials,
   type SessionTransportEncryptionMaterial,
 } from '@/session/transport/encryption/sessionEncryptionContext';
 import { resolvePermissionIntentFromMetadataSnapshot } from '@/agent/runtime/permissions/modeFromMetadata';
 import { resolveExecutionRunPublicBackendId } from '@/agent/runtime/bridges/executionRun/backendTargets';
 import { AgentStartSessionCallerV1Schema } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
-import type { ActionId, AccountSettings, ActionExecutorContext, ActionExecutorDeps, BackendTargetRefV2 } from '@happier-dev/protocol';
-import { getActionSpec, isActionSpecSurfacedOn, PUBLIC_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/actionSpecs';
+import type { ActionId, AccountSettings, ActionExecutorContext, ActionExecutorDeps, ApprovalRequestOriginV1, BrowserScreenshotMediaReferenceV1, PersistedBackendTargetRefV2 } from '@happier-dev/protocol';
+import { PUBLIC_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/actionSpecs';
 import { readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { isMemorySessionSearchHitV1, negotiateMemorySearchV1 } from '@happier-dev/protocol/memory/memorySearch';
 import { MemoryWindowV1Schema } from '@happier-dev/protocol/memory/memoryWindow';
 import type { MemorySearchResultV1, MemoryWindowV1, SessionStateCapabilitiesV1 } from '@happier-dev/protocol';
-import { createSessionStateSyncEngine } from '@happier-dev/agents';
+import { createSessionStateSyncEngine, resolveSessionModeKind } from '@happier-dev/agents';
+import { createSessionActionSettingsView } from '@/settings/actionsSettingsProvider';
 import {
-  createMcpActionApprovalRequirement,
   createMcpActionEnablementWithServerFeatureAvailability,
   createMcpActionSettingsProvider,
 } from '@/mcp/server/createMcpActionEnablement';
 import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCatalog';
 import type { RuntimeActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { isSessionBoundMemoryTarget } from '@/mcp/sessionBoundMemoryTarget';
-import { createSessionBoardActionDeps } from '@/session/board/sessionBoardActionDeps';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { createSessionFollowActionDeps } from '@/api/sessionFollowActionDeps';
 import { createSessionFollowSourceKeyPreparationAfterSet } from '@/agent/runtime/session/follow/createSessionFollowSourceKeyPreparationAfterSet';
-import { createSessionAccountActionExecutor } from '@/mcp/runtime/createSessionAccountActionExecutor';
+import { createSessionAccountActionExecutor, sessionActionTargetUnavailable } from '@/mcp/runtime/createSessionAccountActionExecutor';
+import { bindToHostedSessionScope, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { readCurrentRunnerAgentStartPolicyV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient';
 import { createNativeAgentSessionEffectBoundaryError } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionBoundaryError';
 import { readSessionMemoryEnabledV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
+import type { ConnectedAccountAuthenticationActionPorts, CredentialedConnectedAccountAuthenticationHost } from '@/plugins/runtime/connectedAccounts/authenticationHost';
 
 const MCP_SESSION_STATE_CAPABILITIES: SessionStateCapabilitiesV1 = {
   display: {
@@ -101,7 +135,7 @@ function resolveLiveClientTurnWorkDepth(client: HappyMcpSessionClient, expectedT
     ? witness.workDepth : undefined;
 }
 
-function resolveLiveClientBackendTarget(client: HappyMcpSessionClient): BackendTargetRefV2 | null {
+function resolveLiveClientBackendTarget(client: HappyMcpSessionClient): PersistedBackendTargetRefV2 | null {
   return client.getBackendTarget?.() ?? null;
 }
 
@@ -117,13 +151,17 @@ async function writeMcpSessionStateFieldMetadata(params: Readonly<{
   client: HappyMcpSessionClient;
   write: Parameters<NonNullable<ActionExecutorDeps['sessionStateFieldSet']>>[0];
   metadataReason: string;
+  checkMetadata?: (metadata: Metadata) => void;
 }>): Promise<boolean> {
   const engine = createSessionStateSyncEngine({
     capabilities: MCP_SESSION_STATE_CAPABILITIES,
     facet: null,
     metadataPort: {
       update: async (_sessionId, updater) => {
-        await Promise.resolve(params.client.updateMetadata((metadata) => updater(metadata) as Metadata));
+        await Promise.resolve(params.client.updateMetadata((metadata) => {
+          params.checkMetadata?.(metadata);
+          return updater(metadata) as Metadata;
+        }));
         return { ok: true, version: 0 };
       },
     },
@@ -131,9 +169,7 @@ async function writeMcpSessionStateFieldMetadata(params: Readonly<{
   const result = await engine.writeHappierField({
     sessionId: params.client.sessionId,
     fieldId: params.write.fieldId,
-    value: params.write.fieldId === 'display.title'
-      ? { title: params.write.value, staleBehavior: 'bump-if-value-changed' }
-      : params.write.value,
+    value: params.write.value,
     reason: 'user-mutation',
     metadataReason: params.metadataReason,
     mirrorToProvider: false,
@@ -141,49 +177,171 @@ async function writeMcpSessionStateFieldMetadata(params: Readonly<{
   return result.ok;
 }
 
-export function createHappierMcpServer(
+// Native `tools/list` wire projection depends only on the admitted `toolInventory`.
+// Keying by WeakMap lets stateless HTTP/relay servers hit the cache across requests
+// while automatically releasing superseded inventories.
+const cachedNativeListToolsByInventory = new WeakMap<HappierMcpToolInventory, unknown>();
+const registrationMapByInventory = new WeakMap<HappierMcpToolInventory, ReadonlyMap<string, HappierMcpToolInventory['registrations'][number]>>();
+
+const FAST_TOOL_PROGRESS_KEEPALIVE_INTERVAL_MS = 15_000;
+
+function getInventoryRegistrationMap(
+  inventory: HappierMcpToolInventory,
+): ReadonlyMap<string, HappierMcpToolInventory['registrations'][number]> {
+  let map = registrationMapByInventory.get(inventory);
+  if (!map) {
+    map = new Map(inventory.registrations.map((entry) => [entry.tool.name, entry] as const));
+    registrationMapByInventory.set(inventory, map);
+  }
+  return map;
+}
+
+function startFastToolProgressKeepalive(extra: unknown): () => void {
+  const request = extra && typeof extra === 'object' ? extra as Readonly<{
+    _meta?: Readonly<{ progressToken?: unknown }>;
+    signal?: AbortSignal;
+    sendNotification?: (notification: Readonly<{
+      method: 'notifications/progress';
+      params: Readonly<{ progressToken: string | number; progress: number }>;
+    }>) => Promise<void>;
+  }> : null;
+  const progressToken = request?._meta?.progressToken;
+  const sendNotification = request?.sendNotification;
+  const signal = request?.signal;
+  if (
+    (typeof progressToken !== 'string' && typeof progressToken !== 'number')
+    || typeof sendNotification !== 'function'
+    || signal?.aborted === true
+  ) {
+    return () => undefined;
+  }
+  let progress = 0;
+  let stopped = false;
+  let timer: ReturnType<typeof setInterval> | null = null;
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    if (timer) clearInterval(timer);
+    signal?.removeEventListener('abort', stop);
+  };
+  timer = setInterval(() => {
+    progress += 1;
+    void sendNotification({
+      method: 'notifications/progress',
+      params: { progressToken, progress },
+    }).catch((error) => {
+      stop();
+      logger.debug('[happierMCP] Failed to send tool progress keepalive', error);
+    });
+  }, FAST_TOOL_PROGRESS_KEEPALIVE_INTERVAL_MS);
+  timer.unref?.();
+  signal?.addEventListener('abort', stop, { once: true });
+  return stop;
+}
+
+function readFastToolBrowserResultMedia(value: unknown): readonly BrowserScreenshotMediaReferenceV1[] {
+  const references = new Map<string, BrowserScreenshotMediaReferenceV1>();
+  const visit = (entry: unknown): void => {
+    if (!entry || typeof entry !== 'object') return;
+    if (Array.isArray(entry)) { entry.forEach(visit); return; }
+    const record = entry as Record<string, unknown>;
+    if (record.mediaKind === 'image' && typeof record.mediaId === 'string') {
+      const parsed = BrowserScreenshotMediaReferenceV1Schema.safeParse(record);
+      if (!parsed.success) throw new BrowserMediaUnavailableError();
+      const existing = references.get(parsed.data.mediaId);
+      if (existing && JSON.stringify(existing) !== JSON.stringify(parsed.data)) throw new BrowserMediaUnavailableError();
+      references.set(parsed.data.mediaId, parsed.data);
+      return;
+    }
+    Object.values(record).forEach(visit);
+  };
+  visit(value);
+  return [...references.values()];
+}
+
+function augmentFastToolProjectExecutionOutput(requestedActionId: unknown, result: unknown): unknown {
+  if (requestedActionId !== 'projects.execution.output.read') return result;
+  if (!result || typeof result !== 'object' || Array.isArray(result)) return result;
+  const record = result as Record<string, unknown>;
+  const parsed = TerminalStreamReadOkResponseSchema.safeParse(
+    Object.prototype.hasOwnProperty.call(record, 'ok') ? record : { ok: true, ...record },
+  );
+  if (!parsed.success) return result;
+  const chunks = parsed.data.frames
+    .filter((frame): frame is Extract<typeof frame, { t: 'bytes' }> => frame.t === 'bytes')
+    .map((frame) => decodeTerminalStreamBytesFrame(frame));
+  return {
+    ...record,
+    text: Buffer.concat(chunks).toString('utf8'),
+  };
+}
+
+export type CreateHappierMcpServerOptions = Readonly<{
+  mcpToolCallIdMetaKey?: string;
+  happierToolsEnabled?: boolean;
+  /** Session transport authentication; does not grant Account-wide Action authority. */
+  sessionCredentials?: StoredCredentials | null;
+  /** Account-scoped Action authority. Existing callers default this from credentials. */
+  credentials?: StoredCredentials | null;
+  /** Host-owned requester custody, independent of the captured local login file. */
+  isCredentialCurrent?: () => boolean | Promise<boolean>;
+  authorityScope?: 'account' | 'session';
+  sessionList?: ActionExecutorDeps['sessionList'];
+  actionsSettingsProvider?: RuntimeActionSettingsProvider;
+  accountSettings?: AccountSettings | null;
+  getAccountSettings?: (() => AccountSettings | null) | null;
+  pluginToolCatalog?: readonly ProjectedPluginToolCatalogEntry[];
+  /** Exact caller-owned registry lease for daemonless scoped runtimes. */
+  pluginRuntimeRegistryLease?: PluginRuntimeRegistryLease;
+  requiredDirectActionIds?: readonly ActionId[];
+  toolInventory?: HappierMcpToolInventory;
+  sessionInputVia?: 'action' | 'mcp';
+  /** Captured containing host/request scope, independent of the Session runtime lifetime. */
+  toolExecutionSignal?: AbortSignal;
+  /** The owning runtime's selected profile, never Agent-supplied credentials. */
+  sessionToolsBridge?: SessionMcpCustomToolsBridge;
+  watchSession?: McpWatchSession;
+  /** Internal fast path for pure `tools/list` HTTP/relay requests whose inventory response is already cached. */
+  listToolsOnly?: boolean;
+  /** Internal fast path for pure `tools/call` HTTP/relay requests reusing a session-local cached executor. */
+  toolCallOnly?: boolean;
+  /** Strictly session-local cached tool executor paired with `toolCallOnly`. */
+  toolExecutor?: ReturnType<typeof createHappierMcpToolExecutor>;
+}>;
+
+export type HappierMcpToolExecuteRequest = Readonly<{
+  toolName: string;
+  args: unknown;
+  toolCallId?: string;
+  approvalOrigin?: ApprovalRequestOriginV1 | null;
+  actionRequestId?: string;
+  signal?: AbortSignal;
+}>;
+
+function createHappierMcpToolRuntime(
   client: HappyMcpSessionClient,
-  opts?: Readonly<{
-    mcpToolCallIdMetaKey?: string;
-    /** Session transport authentication; does not grant Account-wide Action authority. */
-    sessionCredentials?: StoredCredentials | null;
-    /** Account-scoped Action authority. Existing callers default this from credentials. */
-    credentials?: StoredCredentials | null;
-    /** Currentness of the admitted Account custody, including requester Sessions. */
-    isCredentialCurrent?: () => boolean | Promise<boolean>;
-    authorityScope?: 'account' | 'session';
-    sessionList?: ActionExecutorDeps['sessionList'];
-    actionsSettingsProvider?: RuntimeActionSettingsProvider;
-    accountSettings?: AccountSettings | null;
-    getAccountSettings?: (() => AccountSettings | null) | null;
-    pluginToolCatalog?: readonly ProjectedPluginToolCatalogEntry[];
-    /** Exact caller-owned registry lease for daemonless scoped runtimes. */
-    pluginRuntimeRegistryLease?: PluginRuntimeRegistryLease;
-    requiredDirectActionIds?: readonly ActionId[];
-    toolInventory?: HappierMcpToolInventory;
-    sessionInputVia?: 'action' | 'mcp';
-    /** Captured containing host/request scope, independent of the Session runtime lifetime. */
-    toolExecutionSignal?: AbortSignal;
+  opts?: CreateHappierMcpServerOptions,
+  hooks?: Readonly<{
+    getActionToolNameToId?: () => ReadonlyMap<string, string> | undefined;
   }>,
-): {
-  mcp: McpServer;
-  toolNames: string[];
-  executeTool(request: Readonly<{
-    toolName: string;
-    args: unknown;
-    toolCallId?: string;
-  }>): Promise<HappierBuiltInToolDispatchResult>;
-} {
-  // This server is the per-session MCP bridge that a running session agent uses.
-  // It must use the `agent` surface so action enablement + approvals can be
-  // configured separately from the external MCP surface (`mcp`).
-  const toolSurface = 'agent' as const;
+) {
+  const environment = sessionProcessEnvironment();
+  const actionInvocation = client.getRunActionInvocation?.();
+  const sessionId = client.sessionId;
+  const publishHappierSessionTasks = client.publishHappierSessionTasks;
+  const toolSurface = actionInvocation?.surface === 'voice' ? 'voice' as const : 'agent' as const;
   const credentials = opts?.authorityScope === 'session' ? null : opts?.credentials ?? null;
   const sessionCredentials = opts?.sessionCredentials ?? opts?.credentials ?? null;
+  const sessionToolsBridge = opts?.sessionToolsBridge;
+  const sessionMetadataSnapshot = client.getMetadataSnapshot?.() ?? null;
+  const happierToolsEnabled = opts?.happierToolsEnabled ?? isSessionHappierToolsEnabled(sessionMetadataSnapshot);
+  const sessionToolsBootstrap = happierToolsEnabled && sessionToolsBridge?.codeMode?.bootstrap === true;
   const { serverId, serverUrl: serverHttpBaseUrl } = client.getServerBinding();
-  const isCredentialCurrent = async () => credentials !== null && (opts?.isCredentialCurrent
-    ? await opts.isCredentialCurrent()
-    : sameStoredCredentials(credentials, await readStoredCredentialsForServerId(serverId).catch(() => null)));
+  const executionSignalStore = new AsyncLocalStorage<AbortSignal | undefined>();
+  const staticToolExecutionSignal = opts?.toolExecutionSignal ?? client.getHostTurnAbortSignal?.() ?? undefined;
+  const readExecutionSignal = () => executionSignalStore.getStore() ?? staticToolExecutionSignal;
+  const isCredentialCurrent = async () => credentials !== null && !readExecutionSignal()?.aborted
+    && (!opts?.isCredentialCurrent || await opts.isCredentialCurrent());
   const serverFeaturesSnapshot = client.getServerFeaturesSnapshot?.();
   const serverIdentityId = readServerIdentityIdFromFeaturesSnapshot(serverFeaturesSnapshot) ?? null;
   const actionSettingsProvider = opts?.actionsSettingsProvider ?? createMcpActionSettingsProvider({
@@ -192,32 +350,27 @@ export function createHappierMcpServer(
     credentials,
     sessionCredentials,
   });
-  const readActionsSettings = () => actionSettingsProvider.getActionsSettings();
+  const sessionActionSettings = createSessionActionSettingsView(actionSettingsProvider,
+    () => client.getMetadataSnapshot?.(), toolSurface);
+  const readActionsSettings = () => (toolSurface === 'voice' ? sessionActionSettings : actionSettingsProvider).getActionsSettings();
   const readSessionAgentSpawnPolicyV1 = async (signal?: AbortSignal) => {
     if (credentials) return actionSettingsProvider.getAccountSettings?.()?.sessionAgentSpawnPolicyV1;
-    const policy = await readCurrentRunnerAgentStartPolicyV1(client.sessionId, toolExecutionSignal
-      ? signal ? AbortSignal.any([toolExecutionSignal, signal]) : toolExecutionSignal : signal);
+    const executionSignal = readExecutionSignal();
+    const policy = await readCurrentRunnerAgentStartPolicyV1(client.sessionId, executionSignal
+      ? signal ? AbortSignal.any([executionSignal, signal]) : executionSignal : signal, environment);
     if (!policy) throw createNativeAgentSessionEffectBoundaryError('authority_unavailable_before_effect');
     return policy.sessionAgentSpawnPolicyV1;
   };
   const isActionEnabled = createMcpActionEnablementWithServerFeatureAvailability({
-    actionSettingsProvider,
+    actionSettingsProvider: sessionActionSettings,
     surface: toolSurface,
     hasAuthenticatedRuntime: sessionCredentials !== null,
     authorityScope: opts?.authorityScope,
+    sessionToolsBootstrap,
     readSessionMemoryEnabled: () => readSessionMemoryEnabledV1(client.getMetadataSnapshot?.()),
     readServerFeaturesSnapshot: () => client.getServerFeaturesSnapshot?.(),
   });
-  const isActionApprovalRequired = createMcpActionApprovalRequirement({
-    actionSettingsProvider,
-    surface: toolSurface,
-  });
-  const ctx = sessionCredentials
-    ? resolveSessionEncryptionContextFromCredentials(sessionCredentials)
-    : null;
-  const cryptoContext = ctx
-    ? { mode: 'e2ee' as const, ctx }
-    : { mode: 'plain' as const, ctx: null };
+  const cryptoContext = resolveSessionMetadataCryptoFromCredentials(sessionCredentials);
   // The Board is Session-placed. It needs this Session's
   // transport credentials and its stored-content material, not Account
   // authority: a Session-scoped runtime (a Runner) holds no Account
@@ -236,24 +389,6 @@ export function createHappierMcpServer(
       ? { mode: 'e2ee', dataEncryptionKey: stored.ctx.encryptionKey }
       : null;
   };
-  const sessionContentOwnerOptions = sessionContentCredentials
-    ? {
-        credentials: sessionContentCredentials,
-        resolveExactSessionEncryptionMaterial,
-        serverId,
-        ...(serverIdentityId ? { serverIdentityId } : {}),
-        serverHttpBaseUrl,
-        ...(client.getServerFeaturesSnapshot
-          ? { resolveServerFeaturesSnapshot: () => client.getServerFeaturesSnapshot?.() }
-          : {}),
-      }
-    : null;
-
-  const mcp = new McpServer({
-    name: 'Happier MCP',
-    version: '1.0.0',
-  }, { capabilities: { resources: { subscribe: true } } });
-  cacheMcpToolList(mcp);
 
   // Only the host-only Action-context arm supplies options; every other method
   // keeps the plain two-argument local invocation it has always used rather than
@@ -265,13 +400,38 @@ export function createHappierMcpServer(
   ) => await (options === undefined
     ? client.rpcHandlerManager.invokeLocal(method, params)
     : client.rpcHandlerManager.invokeLocal(method, params, options));
-  const resolveAgentCallerPermissionMode = () => resolveLiveClientPermissionMode(client)
+  const resolveAgentCallerPermissionMode = (metadata?: Metadata | null) => resolveLiveClientPermissionMode(client)
     ?? resolvePermissionIntentFromMetadataSnapshot({
-      metadata: client.getMetadataSnapshot?.() ?? null,
+      metadata: metadata === undefined ? client.getMetadataSnapshot?.() : metadata,
     })?.intent
     ?? null;
-  const sessionMetadataSnapshot = client.getMetadataSnapshot?.() ?? null;
   const sessionLocation = resolveLiveClientLocation(client);
+  const readSessionWorkspace = () => {
+    const liveLocation = resolveLiveClientLocation(client) ?? sessionLocation;
+    const liveServerIdentityId = readServerIdentityIdFromFeaturesSnapshot(client.getServerFeaturesSnapshot?.()) ?? serverIdentityId;
+    const projectAccountRows = getActiveProjectAccountRowsSnapshot();
+    return resolveSessionDefaultWorkspaceAddress({
+      serverId,
+      serverIdentityId: liveServerIdentityId,
+      metadata: client.getMetadataSnapshot?.() ?? sessionMetadataSnapshot,
+      machineId: liveLocation?.machineId ?? null,
+      rootPath: liveLocation?.path ?? null,
+      workspaceRefs: projectAccountRows?.workspaceRefs,
+      workspaceRefsScopeKey: projectAccountRows?.scopeKey ?? null,
+    });
+  };
+  const readRequiredDirectActionIds = (sessionWorkspace?: ReturnType<typeof readSessionWorkspace>) => {
+    const liveLocation = resolveLiveClientLocation(client) ?? sessionLocation;
+    const effectiveWorkspace = sessionWorkspace === undefined ? readSessionWorkspace() : sessionWorkspace;
+    return mergeRequiredDirectActionIds(
+      opts?.requiredDirectActionIds,
+      resolveProjectComputeDirectActionIds({
+        surface: toolSurface,
+        sessionRootPath: liveLocation?.path ?? null,
+        sessionWorkspace: effectiveWorkspace,
+      }),
+    );
+  };
   const rawSession = sessionMetadataSnapshot || sessionLocation
     ? {
         ...(sessionMetadataSnapshot ? { metadata: sessionMetadataSnapshot } : {}),
@@ -307,11 +467,11 @@ export function createHappierMcpServer(
       normalizeExecutionRunRpcPayload(
         await (client.executionRuns?.action?.(request) ?? sessionScopedRpc('execution.run.action', request)),
       ),
-    wait: async (request: unknown, signal?: AbortSignal) =>
+    wait: async (request: unknown, options?: Pick<NonNullable<Parameters<NonNullable<ActionExecutorDeps['executionRunWait']>>[2]>, 'signal' | 'onSnapshot'>) =>
       // Wait already returns the canonical observation union. Generic service
       // normalization strips its `ok` discriminant and loses a completed result.
-      await (client.executionRuns?.wait?.(request, signal ? { signal } : undefined)
-        ?? sessionScopedRpc('execution.run.wait', request, signal ? { signal } : undefined)),
+      await (client.executionRuns?.wait?.(request, options)
+        ?? sessionScopedRpc('execution.run.wait', request, options?.signal ? { signal: options.signal } : undefined)),
   };
   const executionRunScopeMismatch = () => ({
     ok: false as const,
@@ -328,7 +488,7 @@ export function createHappierMcpServer(
   const executionRunStartRpc = async (
     sessionId: string | null,
     request: unknown,
-    actionOptions?: Parameters<ActionExecutorDeps['executionRunStart']>[2],
+    actionOptions?: Parameters<NonNullable<ActionExecutorDeps['executionRunStart']>>[2],
   ) => {
     const hasCausalPermissionAuthority = Boolean(
       actionOptions
@@ -367,20 +527,44 @@ export function createHappierMcpServer(
           : {}),
       })
     : {};
-  const harness = createCliActionExecutorHarness(
+  // These Action ports invoke the same ingress that handles direct Session tools.
+  let boundSessionToolActionsPromise:
+    Promise<ReturnType<typeof import('./runtime/sessionToolActions').bindSessionToolActions>> | undefined;
+  const sessionToolActions = sessionToolsBootstrap && sessionToolsBridge
+    ? () => (boundSessionToolActionsPromise ??= import('./runtime/sessionToolActions').then(({ bindSessionToolActions }) =>
+      bindSessionToolActions({
+        bridge: sessionToolsBridge, sessionId, execute: (...args) => actionToolBridge.executeActionByToolName(...args),
+      })).catch((error) => {
+        boundSessionToolActionsPromise = undefined;
+        throw error;
+      }))
+    : undefined;
+  const createHarness = (connectedAccountAuthenticationHost?: ConnectedAccountAuthenticationActionPorts): ReturnType<typeof createCliActionExecutorHarness> => createCliActionExecutorHarness(
     {
       actionsSettingsProvider: actionSettingsProvider,
+      ...(connectedAccountAuthenticationHost ? { connectedAccountAuthenticationHost } : {}),
+      ...(connectedAccountAuthenticationHost?.savedSecretOperationContext
+        ? { savedSecretOperationContext: connectedAccountAuthenticationHost.savedSecretOperationContext } : {}),
       ...(!credentials ? { readAgentStartPolicy: (signal?: AbortSignal) =>
-        readCurrentRunnerAgentStartPolicyV1(client.sessionId, signal) } : {}),
+        readCurrentRunnerAgentStartPolicyV1(client.sessionId, signal, environment) } : {}),
       token: sessionCredentials?.token ?? '',
       ...(credentials ? { credentials } : {}),
+      ...(sessionContentCredentials ? { sessionContentCredentials, resolveExactSessionEncryptionMaterial } : {}),
       sessionId: client.sessionId,
+      ...(client.runtimeActionMachineId ? { runtimeActionMachineId: client.runtimeActionMachineId } : {}),
       ...(client.postAgentDiscussionMessage ? {
         postAgentDiscussionMessage: async (request, options) => {
           if (request.sessionId !== client.sessionId) return { v: 1 as const, ok: false as const, error: 'discussion_post_denied' as const };
           if (options?.approvedActionReplay) return DiscussionAgentPublisherResponseV1Schema.parse(await sessionScopedRpc(
             SESSION_RPC_METHODS.DISCUSSION_AGENT_POST_V1, { request, approvedActionReplay: options.approvedActionReplay },
             options.signal ? { signal: options.signal } : undefined));
+          if (request.attachmentSources?.length) {
+            // The actual Session host owns Machine paths and signed byte publication.
+            const witness = client.getActiveTurnAdmissionWitness?.();
+            if (!witness) return { v: 1 as const, ok: false as const, error: 'discussion_post_denied' as const };
+            return DiscussionAgentPublisherResponseV1Schema.parse(await sessionScopedRpc(SESSION_RPC_METHODS.DISCUSSION_AGENT_POST_V1,
+              { request, witness: projectAgentRuntimeDaemonServiceTurnWitnessV1(witness) }, options?.signal ? { signal: options.signal } : undefined));
+          }
           const publication = prepareActiveDiscussionAgentPublication({ session: client,
             serverIdentityId: readServerIdentityIdFromFeaturesSnapshot(client.getServerFeaturesSnapshot?.()), request });
           if (!publication) return { v: 1 as const, ok: false as const, error: 'discussion_post_denied' as const };
@@ -403,12 +587,13 @@ export function createHappierMcpServer(
         } : undefined,
       ),
       ...(client.enqueueSessionEventCommitted ? {
-        postSessionUpdate: (report: SessionUpdatePostInputV1) => client.enqueueSessionEventCommitted!({ type: 'worker-report', ...report }),
+        postSessionUpdate: (report: SessionUpdatePostInputV1, eventId?: string) => client.enqueueSessionEventCommitted!({ type: 'worker-report', ...report }, eventId),
       } : {}),
       ...cryptoContext,
       rawSession,
       getCurrentSessionBackendTarget: () => resolveLiveClientBackendTarget(client),
       getCurrentSessionMetadata: () => client.getMetadataSnapshot?.() ?? null,
+      getCurrentSessionProjectKey: () => client.getProjectKey?.(),
       ...(client.getSessionRoleContext ? { getSessionRoleContext: () => client.getSessionRoleContext!() } : {}),
       ...(client.getCurrentSessionSkillItems ? { getCurrentSessionSkillItems: () => client.getCurrentSessionSkillItems!() } : {}),
       ...(client.getCurrentResolvedRoles ? { getCurrentResolvedRoles: () => client.getCurrentResolvedRoles!() } : {}),
@@ -469,9 +654,17 @@ export function createHappierMcpServer(
             && client.getActiveTurnPermissionWitness?.()?.turnId === witness.turnId,
         } : null);
       },
-      ...(sessionContentOwnerOptions
-        ? createSessionBoardActionDeps(sessionContentOwnerOptions)
-        : {}),
+      ...(publishHappierSessionTasks ? {
+        sessionTasksSet: async (input, options) => {
+          try {
+            await publishHappierSessionTasks(input.items, options?.signal);
+            return { sessionId };
+          } catch {
+            const errorCode = options?.signal?.aborted ? 'cancelled' : 'metadata_update_failed';
+            return { ok: false, errorCode, error: errorCode };
+          }
+        },
+      } satisfies Pick<ActionExecutorDeps, 'sessionTasksSet'> : {}),
       sessionStateFieldSet: async (write) => {
         const { sessionId, value, fieldId } = write;
         const normalizedSessionId = String(sessionId ?? '').trim();
@@ -490,11 +683,15 @@ export function createHappierMcpServer(
             client,
             write,
             metadataReason: `mcp-${write.actionId}`,
+            checkMetadata: createSessionAgentTitleWriteGuard(write, () => actionSettingsProvider.getAccountSettings?.()),
           });
           if (!ok) {
             return { ok: false as const, errorCode: 'metadata_update_failed' as const, error: 'metadata_update_failed' as const };
           }
         } catch (error) {
+          if (error instanceof SessionAgentTitleUpdateDenied) {
+            return { ok: false as const, errorCode: error.code, error: error.code };
+          }
           logger.debug('[mcp] Failed to update registered metadata via session-scoped bridge', {
             sessionId: normalizedSessionId,
             error,
@@ -518,7 +715,7 @@ export function createHappierMcpServer(
       executionRunGet: async (sessionId, request) => await runForBoundSession(sessionId, async () => await executionRuns.get(request)),
       executionRunStop: async (sessionId, request) => await runForBoundSession(sessionId, async () => await executionRuns.stop(request)),
       executionRunAction: async (sessionId, request) => await runForBoundSession(sessionId, async () => await executionRuns.action(request)),
-      executionRunWait: async (sessionId, request, options) => await runForBoundSession(sessionId, async () => await executionRuns.wait(request, options?.signal)),
+      executionRunWait: async (sessionId, request, options) => await runForBoundSession(sessionId, async () => await executionRuns.wait(request, options)),
 
       ...(opts?.sessionList ? { sessionList: opts.sessionList } : {}),
 
@@ -575,60 +772,110 @@ export function createHappierMcpServer(
         }),
 
       resetGlobalVoiceAgent: async () => {},
-      isActionEnabled: (id) => isActionEnabled(id),
-      isActionApprovalRequired: (id) => isActionApprovalRequired(id),
+      isActionEnabled,
+      ...(sessionToolActions ? {
+        sessionToolsSearch: async (input, context) => (await sessionToolActions()).sessionToolsSearch(input, context),
+        sessionToolsDescribe: async (input, context) => (await sessionToolActions()).sessionToolsDescribe(input, context),
+        sessionToolsCall: async (input, context) => (await sessionToolActions()).sessionToolsCall(input, context),
+      } : {}),
     },
   );
 
+  // Tool inventory requests share this server composition without executing an
+  // Action. Build the executor only when dispatch needs its bound ports.
+  let harness: ReturnType<typeof createHarness> | undefined;
+  const readHarness = bindToHostedSessionScope(() => harness ??= createHarness());
   const scopedPluginRuntimeRegistryLease = opts?.pluginRuntimeRegistryLease;
   const boundCallerSessionId = client.sessionId.trim();
-  const getInitiatingActionCaller = () => {
-    const caller = AgentStartSessionCallerV1Schema.safeParse({ kind: 'session', sessionId: boundCallerSessionId,
+  const unavailableInitiatingCaller = (reason: Parameters<typeof sessionActionTargetUnavailable>[0]) => ({
+    ok: false as const,
+    result: { ...sessionActionTargetUnavailable(reason), failureCause: {
+      phase: 'mcp.caller_admission', errorClass: 'Error' as const, errorCode: 'target_unavailable', httpStatus: null,
+    } },
+  });
+  const resolveInitiatingActionCaller = (witness = client.getActiveTurnAdmissionWitness?.()) => {
+    if (client.getActiveTurnAdmissionWitness && !witness) return unavailableInitiatingCaller('turn_witness_absent');
+    if (actionInvocation?.surface === 'voice' && actionInvocation.caller.kind === 'host') {
+      return { ok: true as const, caller: actionInvocation.caller };
+    }
+    if (witness?.nativeRealtimeAdmission) {
+      const admission = NativeRealtimeInputAdmissionV1Schema.safeParse(witness.nativeRealtimeAdmission);
+      const caller = AgentStartSessionCallerV1Schema.safeParse(witness.agentStartCaller);
+      return admission.success && caller.success && caller.data.sessionId === boundCallerSessionId
+        && caller.data.turnDepth === 0 && witness.inputId === admission.data.admissionId
+        && witness.turnId.trim().length > 0 && witness.userMessageSeq === null && witness.userMessageSeqs.length === 0
+        && witness.signal && !witness.signal.aborted
+        ? { ok: true as const, caller: caller.data }
+        : unavailableInitiatingCaller('native_realtime_caller_invalid');
+    }
+    // The admitted input already carries the host's caller, including its depth.
+    // Older hosts without that projection retain their existing depth adapter.
+    const caller = AgentStartSessionCallerV1Schema.safeParse(witness?.agentStartCaller !== undefined
+      ? witness.agentStartCaller : { kind: 'session', sessionId: boundCallerSessionId,
       starterDepth: client.getWorkDepth?.(), turnDepth: resolveLiveClientTurnWorkDepth(client) });
-    return caller.success ? caller.data : null;
+    return caller.success && caller.data.sessionId === boundCallerSessionId
+      ? { ok: true as const, caller: caller.data }
+      : unavailableInitiatingCaller('turn_witness_projection_invalid');
+  };
+  const getInitiatingActionCaller = () => {
+    const admission = resolveInitiatingActionCaller();
+    return admission.ok ? admission.caller : null;
   };
   // Built-in Session effects and contributed Actions consume the same live
   // host caller. The plugin adapter alone stamps only its remote requests.
   const sessionActionExecutor = {
     execute: async (actionId: ActionId, input: unknown, context?: ActionExecutorContext) => {
-      const actionCaller = getInitiatingActionCaller();
-      if (!actionCaller) return { ok: false as const, errorCode: 'target_unavailable', error: 'target_unavailable' };
-      return await harness.executor.execute(actionId, input, { ...context, actionCaller });
+      const admission = resolveInitiatingActionCaller();
+      if (!admission.ok) return admission.result;
+      return await readHarness().executor.execute(actionId, input, { ...context, actionCaller: admission.caller });
     },
   };
   const executeInCurrentProcess: NonNullable<Parameters<typeof createDaemonPluginActionExecutor>[0]['executeInCurrentProcess']> =
-    async (actionId, input, context) => credentials
-      ? await executeAccountPluginAction({
-          host: { ...cryptoContext, token: credentials.token, credentials, sessionId: client.sessionId,
+    async (actionId, input, context) => {
+      if (!credentials) return { matched: false };
+      const admission = resolveInitiatingActionCaller();
+      if (!admission.ok) return { matched: true, result: admission.result };
+      const { deps, resolveContext } = readHarness();
+      return await executeAccountPluginAction({
+          host: { ...cryptoContext, credentials,
             serverId, serverHttpBaseUrl, isCredentialCurrent },
-          deps: harness.deps, actionId, input, ...(context ? { context } : {}),
-        })
-      : { matched: false };
+          deps, resolveContext, actionId, input,
+          context: { ...context, actionCaller: admission.caller },
+          ...(scopedPluginRuntimeRegistryLease?.accountRuntime
+            ? { accountRuntime: scopedPluginRuntimeRegistryLease.accountRuntime } : {}),
+        });
+    };
   const localExecutor = scopedPluginRuntimeRegistryLease
     ? createPluginActionExecutor({
         base: sessionActionExecutor,
         executeInCurrentProcess,
         getInitiatingActionCaller,
         ...(boundCallerSessionId ? { startedBy: 'agent' as const } : {}),
-        requestPluginActionExecution: async (request, options) => {
-          const initiatingActionCaller = getInitiatingActionCaller();
-          if (!initiatingActionCaller) return { matched: true, result: {
-            ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
-          } };
+        requestPluginActionExecution: async (request, options, invocation) => {
+          const admission = resolveInitiatingActionCaller();
+          if (!admission.ok) return { matched: true, result: admission.result };
           return await executeContributedAction({
             runtimeRegistry: scopedPluginRuntimeRegistryLease.registry,
             actionId: request.actionId,
             input: request.input,
             actionsSettings: actionSettingsProvider.getActionsSettings(),
+            approvalContext: {
+              ...invocation?.context,
+              surface: request.surface,
+              authority: 'account_automation',
+              actionCaller: admission.caller,
+            },
+            ...(request.requiredDangerLevel ? { requiredDangerLevel: request.requiredDangerLevel } : {}),
             ...(request.expectedContributorOccurrenceId
               ? { expectedContributorOccurrenceId: request.expectedContributorOccurrenceId }
               : {}),
             context: {
               surface: request.surface,
               // The client is bound by the Session host; request targets and surfaces do not establish provenance.
-              initiatingActionCaller,
+              initiatingActionCaller: admission.caller,
               ...(request.startedBy ? { startedBy: request.startedBy } : {}),
               ...(request.defaultSessionId ? { defaultSessionId: request.defaultSessionId } : {}),
+              ...(request.actionRequestId ? { actionRequestId: request.actionRequestId } : {}),
               ...(options?.signal ? { signal: options.signal } : {}),
             },
           });
@@ -638,22 +885,93 @@ export function createHappierMcpServer(
         getInitiatingActionCaller,
         ...(boundCallerSessionId ? { startedBy: 'agent' } : {}),
       });
-  const accountExecutor = createSessionAccountActionExecutor({ base: localExecutor, client, hasAccountAuthority: credentials !== null });
-  const toolExecutionSignal = opts?.toolExecutionSignal ?? client.getHostTurnAbortSignal?.() ?? undefined;
-  const executor = toolExecutionSignal ? {
-    execute: (actionId: ActionId, input: unknown, context?: ActionExecutorContext) => accountExecutor.execute(actionId, input, {
-      ...context,
-      signal: context?.signal ? AbortSignal.any([toolExecutionSignal, context.signal]) : toolExecutionSignal,
-    }),
-  } : accountExecutor;
+  const authenticationHost = credentials ? scopedPluginRuntimeRegistryLease?.registry.connectedAccountAuthenticationHost : undefined;
+  const authenticationInvocation = new AsyncLocalStorage<{ host: CredentialedConnectedAccountAuthenticationHost | null }>();
+  const readAdmittedAuthenticationHost = () => {
+    const host = authenticationInvocation.getStore()?.host;
+    if (!host) throw Object.assign(new Error('Connected Account Action scope retired'), { code: 'scope-retired' as const });
+    return host;
+  };
+  const savedSecretOperationContext = authenticationHost?.savedSecretOperationContext;
+  let authenticationHarness: ReturnType<typeof createHarness> | undefined;
+  const readAuthenticationHarness = bindToHostedSessionScope(() => authenticationHarness ??= createHarness({
+    ...(savedSecretOperationContext ? { savedSecretOperationContext } : {}),
+    authenticationCommand: (...args) => readAdmittedAuthenticationHost().authenticationCommand(...args),
+    controlCommand: (...args) => readAdmittedAuthenticationHost().controlCommand(...args),
+  }));
+  const accountExecutor = createSessionAccountActionExecutor({ base: localExecutor, client, hasAccountAuthority: credentials !== null,
+    ...(authenticationHost ? { executeInCurrentProcess: (actionId: ActionId, input: unknown, context?: ActionExecutorContext) =>
+      authenticationHost.executeAction(actionId, input, context, async (id, operands, admittedContext, host) => {
+        const admission = resolveInitiatingActionCaller();
+        if (!admission.ok) return admission.result;
+        const invocationContext = { ...admittedContext, actionCaller: admission.caller };
+        if (host.savedSecretOperationContext !== savedSecretOperationContext) {
+          return await createHarness(host).executor.execute(id, operands, invocationContext);
+        }
+        // The MCP runtime owns the graph. The selected attempt, caller and
+        // signal belong to this execution and are resolved again on every call.
+        const invocation: { host: CredentialedConnectedAccountAuthenticationHost | null } = { host };
+        try {
+          return await authenticationInvocation.run(invocation,
+            () => readAuthenticationHarness().executor.execute(id, operands, invocationContext));
+        } finally {
+          invocation.host = null;
+        }
+      }) } : {}),
+  });
+  const turnExecutor = {
+    execute: async (actionId: ActionId, input: unknown, context?: ActionExecutorContext) => {
+      const witness = client.getActiveTurnAdmissionWitness?.();
+      // Manual tools share this entry point with the common Action bridge.
+      // The host witness supplies their restriction and exact admission lifetime.
+      if (witness?.nativeRealtimeAdmission) {
+        const admission = resolveInitiatingActionCaller(witness);
+        if (!admission.ok) return admission.result;
+      }
+      const signals = [readExecutionSignal(), context?.signal, witness?.signal]
+        .filter((signal): signal is AbortSignal => signal != null);
+      const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
+      // Read the daemon policy only after the ingress has admitted the Action.
+      const sessionAgentSpawnPolicyV1 = requiresActionAgentWorkPolicyV1(actionId)
+        || isAgentStartActionInvocationV1(actionId, readRecord(input))
+        ? await readSessionAgentSpawnPolicyV1(signal)
+        : undefined;
+      return await accountExecutor.execute(actionId, input, {
+        ...context,
+        sourceSessionEncryptionMode: client.getStoredContentEncryptionContext?.()?.mode ?? 'unknown',
+        ...(actionInvocation ? { surface: toolSurface, authority: actionInvocation.authority, actionCaller: actionInvocation.caller } : {}),
+        ...(witness?.nativeRealtimeAdmission ? { nativeRealtimeInput: true as const, callerPermissionMode: witness.callerPermissionMode ?? null } : {}),
+        ...(signal ? { signal } : {}),
+        ...(sessionAgentSpawnPolicyV1 === undefined ? {} : { sessionAgentSpawnPolicyV1 }),
+      });
+    },
+  };
+  const executor = toolSurface === 'agent' ? createHappierActionIngressExecutor({
+    executor: turnExecutor,
+    callerSession: { sessionId: boundCallerSessionId, serverId },
+    readPermission: () => {
+      const metadata = client.getMetadataSnapshot?.() ?? null;
+      return {
+        mode: resolveAgentCallerPermissionMode(metadata),
+        sessionModeKind: resolveSessionModeKind(metadata, agentId => {
+          const agent = scopedPluginRuntimeRegistryLease?.registry.contributes.agentDefinitionsById.get(agentId);
+          return agent ? agent.richDefinition?.definition.sessionModeDescriptor ?? null : undefined;
+        }),
+        witness: (client.getActiveTurnAdmissionWitness
+          ? client.getActiveTurnAdmissionWitness()
+          : client.getActiveTurnPermissionWitness?.()) ?? null,
+      };
+    },
+  }) : turnExecutor;
+
+  const initialSessionWorkspace = readSessionWorkspace();
+  const initialRequiredDirectActionIds = readRequiredDirectActionIds(initialSessionWorkspace);
 
   const actionToolBridge = createActionToolExecutorBridge({
+    prepareContributedToolInputAtExecution: true,
     executor,
     resolveSessionListAccess: () => credentials ? 'led_subtree' : 'current_session',
-    isActionEnabled: (id) => {
-      const spec = getActionSpec(id as any);
-      return isActionSpecSurfacedOn(spec, toolSurface) && isActionEnabled(id as any);
-    },
+    isActionEnabled,
     surface: toolSurface,
     actionsSettings: readActionsSettings(),
     getActionsSettings: readActionsSettings,
@@ -669,23 +987,19 @@ export function createHappierMcpServer(
       return target ? { kind: 'agent', agentId: resolveExecutionRunPublicBackendId(target), sessionId: client.sessionId } : null;
     },
     sessionInputVia: opts?.sessionInputVia ?? 'mcp',
-    getSessionAgentSpawnPolicyV1: readSessionAgentSpawnPolicyV1,
     resolveRuntimeRunId: () => {
       const caller = client.getAgentStartRunCaller?.();
       return caller && 'callingRunId' in caller ? caller.callingRunId : client.getSessionActionConfirmationBinding?.()?.run?.runId;
     },
     pluginToolCatalog: opts?.pluginToolCatalog,
-    requiredDirectActionIds: opts?.requiredDirectActionIds,
+    requiredDirectActionIds: initialRequiredDirectActionIds,
+    getRequiredDirectActionIds: readRequiredDirectActionIds,
     actionToolNameToId: opts?.toolInventory?.actionToolNameToId,
+    getActionToolNameToId: hooks?.getActionToolNameToId ?? (() => opts?.toolInventory?.actionToolNameToId),
     defaultSessionMachineId: sessionLocation?.machineId ?? null,
     defaultSessionRootPath: sessionLocation?.path ?? null,
-  });
-
-  registerHappierMcpResources(mcp, {
-    surface: toolSurface,
-    isActionEnabled,
-    watch: { server: mcp, execute: actionToolBridge.executeActionByToolName,
-      defaultSessionId: client.sessionId, isEnabled: () => isActionEnabled('wait') },
+    defaultSessionWorkspace: initialSessionWorkspace,
+    getDefaultSessionWorkspace: readSessionWorkspace,
   });
 
   const toolDeps = {
@@ -698,45 +1012,353 @@ export function createHappierMcpServer(
       actionToolBridge.resolveActionOptions(args, client.sessionId),
     isActionEnabled: actionToolBridge.isActionEnabled,
   };
-  const { toolNames } = registerHappierMcpBuiltInTools(mcp, {
-    mcpToolCallIdMetaKey: opts?.mcpToolCallIdMetaKey,
-    sessionId: client.sessionId,
-    workingDirectory: sessionLocation?.path,
-    sessionMachineId: sessionLocation?.machineId ?? null,
-    surface: toolSurface,
-    actionsSettings: readActionsSettings(),
-    getActionsSettings: readActionsSettings,
-    pluginToolCatalog: opts?.pluginToolCatalog,
-    requiredDirectActionIds: opts?.requiredDirectActionIds,
-    toolInventory: opts?.toolInventory,
-    deps: toolDeps,
-  });
+
+  const executeTool = async (request: HappierMcpToolExecuteRequest): Promise<HappierBuiltInToolDispatchResult> => {
+    const run = async () => {
+      const currentSessionWorkspace = readSessionWorkspace();
+      return await dispatchBuiltInHappierTool({
+        toolName: request.toolName,
+        args: request.args,
+        sessionId: client.sessionId,
+        sessionMachineId: sessionLocation?.machineId ?? null,
+        sessionRootPath: sessionLocation?.path ?? null,
+        sessionWorkspace: currentSessionWorkspace,
+        surface: toolSurface,
+        actionsSettings: readActionsSettings(),
+        getActionsSettings: readActionsSettings,
+        pluginToolCatalog: opts?.pluginToolCatalog,
+        requiredDirectActionIds: readRequiredDirectActionIds(currentSessionWorkspace),
+        ...(request.signal ? { signal: request.signal } : {}),
+        ...(request.actionRequestId ? { actionRequestId: request.actionRequestId } : {}),
+        ...(request.approvalOrigin !== undefined
+          ? (request.approvalOrigin ? { approvalOrigin: request.approvalOrigin } : {})
+          : request.toolCallId
+            ? {
+                approvalOrigin: {
+                  kind: 'transcript_tool_call' as const,
+                  sessionId: client.sessionId,
+                  toolCallId: request.toolCallId,
+                  toolName: request.toolName,
+                },
+              }
+            : {}),
+        deps: toolDeps,
+      });
+    };
+    return request.signal ? await executionSignalStore.run(request.signal, run) : await run();
+  };
 
   return {
-    mcp,
-    toolNames: listHappierMcpToolNames(toolNames),
-    executeTool: async (request) => await dispatchBuiltInHappierTool({
-      toolName: request.toolName,
-      args: request.args,
-      sessionId: client.sessionId,
-      sessionMachineId: sessionLocation?.machineId ?? null,
-      sessionRootPath: sessionLocation?.path ?? null,
-      surface: toolSurface,
-      actionsSettings: readActionsSettings(),
-      getActionsSettings: readActionsSettings,
-      pluginToolCatalog: opts?.pluginToolCatalog,
-      requiredDirectActionIds: opts?.requiredDirectActionIds,
-      ...(request.toolCallId
-        ? {
-            approvalOrigin: {
-              kind: 'transcript_tool_call' as const,
+    toolSurface,
+    happierToolsEnabled,
+    sessionToolsBootstrap,
+    sessionToolsBridge,
+    staticToolExecutionSignal,
+    isActionEnabled,
+    sessionLocation,
+    initialSessionWorkspace,
+    initialRequiredDirectActionIds,
+    readSessionWorkspace,
+    readRequiredDirectActionIds,
+    readActionsSettings,
+    actionToolBridge,
+    toolDeps,
+    executeTool,
+  };
+}
+
+/** Lightweight action-execution harness without McpServer/transport registration overhead. */
+export function createHappierMcpToolExecutor(
+  client: HappyMcpSessionClient,
+  opts?: CreateHappierMcpServerOptions,
+): Readonly<{
+  executeTool(request: HappierMcpToolExecuteRequest): Promise<HappierBuiltInToolDispatchResult>;
+}> {
+  const runtime = createHappierMcpToolRuntime(client, opts);
+  return { executeTool: runtime.executeTool };
+}
+
+export function createHappierMcpServer(
+  client: HappyMcpSessionClient,
+  opts?: CreateHappierMcpServerOptions,
+): {
+  mcp: McpServer;
+  toolNames: string[];
+  executeTool(request: HappierMcpToolExecuteRequest): Promise<HappierBuiltInToolDispatchResult>;
+} {
+  const sessionToolsBridge = opts?.sessionToolsBridge;
+  const sessionMetadataSnapshot = client.getMetadataSnapshot?.() ?? null;
+  const happierToolsEnabled = opts?.happierToolsEnabled ?? isSessionHappierToolsEnabled(sessionMetadataSnapshot);
+  const sessionToolsBootstrap = happierToolsEnabled && sessionToolsBridge?.codeMode?.bootstrap === true;
+  const toolExecutionSignal = opts?.toolExecutionSignal ?? client.getHostTurnAbortSignal?.() ?? undefined;
+
+  const mcp = new McpServer({
+    name: 'Happier MCP',
+    version: '1.0.0',
+  }, { capabilities: {
+    resources: { subscribe: true },
+    ...(sessionToolsBootstrap ? { experimental: { [SESSION_MCP_CODE_MODE_CAPABILITY]: {
+      scriptRunner: sessionToolsBridge?.codeMode?.scriptRunner === true || sessionToolsBootstrap,
+    } } } : {}),
+  } });
+
+  const inventoryForListCache = happierToolsEnabled ? opts?.toolInventory : undefined;
+  if (opts?.listToolsOnly === true && inventoryForListCache && cachedNativeListToolsByInventory.has(inventoryForListCache)) {
+    const registeredToolNames = listHappierMcpToolNames(inventoryForListCache.tools.map((tool) => tool.name));
+    cacheMcpToolList(mcp, {
+      sessionToolsBridge: opts?.sessionToolsBridge,
+      getRegisteredToolNames: () => registeredToolNames,
+      executionSignal: toolExecutionSignal,
+      toolCallIdMetaKey: opts?.mcpToolCallIdMetaKey,
+    });
+    mcp.server.registerCapabilities({ tools: { listChanged: true } });
+    mcp.server.setRequestHandler(
+      ListToolsRequestSchema,
+      () => cachedNativeListToolsByInventory.get(inventoryForListCache) as never,
+    );
+    let lazyExecutor: ReturnType<typeof createHappierMcpToolExecutor> | undefined;
+    return {
+      mcp,
+      toolNames: registeredToolNames,
+      executeTool: async (request) => {
+        lazyExecutor ??= createHappierMcpToolExecutor(client, opts);
+        return await lazyExecutor.executeTool(request);
+      },
+    };
+  }
+
+  if (opts?.toolCallOnly === true && opts?.toolInventory && opts?.toolExecutor && happierToolsEnabled) {
+    const toolInventory = opts.toolInventory;
+    const toolExecutor = opts.toolExecutor;
+    const registeredToolNames = listHappierMcpToolNames(toolInventory.tools.map((tool) => tool.name));
+    const registrationByName = getInventoryRegistrationMap(toolInventory);
+    const toolSurface = client.getRunActionInvocation?.()?.surface === 'voice' ? 'voice' as const : 'agent' as const;
+    const workingDirectory = resolveLiveClientLocation(client)?.path;
+    cacheMcpToolList(mcp, {
+      sessionToolsBridge: opts?.sessionToolsBridge,
+      getRegisteredToolNames: () => registeredToolNames,
+      executionSignal: toolExecutionSignal,
+      toolCallIdMetaKey: opts?.mcpToolCallIdMetaKey,
+    });
+    mcp.server.registerCapabilities({ tools: { listChanged: true } });
+    mcp.server.setRequestHandler(CallToolRequestSchema, async (request, extra): Promise<CallToolResult> => {
+      const registration = registrationByName.get(request.params.name);
+      if (!registration) {
+        return formatHappierMcpToolFailure(unknownBuiltInHappierToolFailure(request.params.name));
+      }
+      const parsedArgs = registration.meta.inputSchema.safeParse(request.params.arguments ?? {});
+      if (!parsedArgs.success) {
+        throw new McpError(
+          ErrorCode.InvalidParams,
+          `Input validation error: Invalid arguments for tool ${request.params.name}: ${parsedArgs.error.message}`,
+        );
+      }
+      const args = parsedArgs.data;
+      const stopProgressKeepalive = startFastToolProgressKeepalive(extra);
+      try {
+        const metadata = (extra as { _meta?: Record<string, unknown> } | undefined)?._meta;
+        const nativeId = readSessionMcpToolCallId(metadata, opts.mcpToolCallIdMetaKey);
+        const rawRequestId = (extra as { requestId?: unknown } | undefined)?.requestId;
+        const mcpRequestId = typeof rawRequestId === 'string' || typeof rawRequestId === 'number'
+          ? String(rawRequestId).trim()
+          : '';
+        const toolCallId = typeof nativeId === 'string' ? nativeId.trim() || undefined : undefined;
+        const approvalOrigin: ApprovalRequestOriginV1 | null = toolSurface === 'agent' && client.sessionId
+          ? {
+              kind: 'transcript_tool_call',
               sessionId: client.sessionId,
-              toolCallId: request.toolCallId,
-              toolName: request.toolName,
-            },
+              ...(toolCallId ? { toolCallId } : {}),
+              ...(mcpRequestId ? { mcpRequestId } : {}),
+              toolName: registration.tool.name,
+            }
+          : null;
+        const requestedActionRequestId = metadata?.[SESSION_MCP_ACTION_REQUEST_ID_META_KEY];
+        const parsedActionRequestId = requestedActionRequestId === undefined
+          ? null
+          : ExternalActionRequestIdV1Schema.safeParse(requestedActionRequestId);
+        if (parsedActionRequestId && !parsedActionRequestId.success) {
+          return formatHappierMcpToolFailure({
+            ok: false,
+            errorCode: 'invalid_parameters',
+            error: 'Invalid Action request id.',
+          });
+        }
+        const actionRequestId = parsedActionRequestId?.success ? parsedActionRequestId.data : randomUUID();
+        const extraSignal = (extra as { signal?: AbortSignal } | undefined)?.signal;
+        const signals = [toolExecutionSignal, extraSignal].filter((s): s is AbortSignal => Boolean(s));
+        const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
+        const result = await toolExecutor.executeTool({
+          toolName: registration.tool.name,
+          args,
+          approvalOrigin,
+          actionRequestId,
+          ...(signal ? { signal } : {}),
+        });
+        const requestedActionId = registration.tool.name === 'action_execute' && args && typeof args === 'object'
+          ? (args as Record<string, unknown>).actionId
+          : registration.actionId;
+        if (result.ok) {
+          const images: { type: 'image'; data: string; mimeType: string }[] = [];
+          if (typeof requestedActionId === 'string' && requestedActionId.startsWith('browser.context.')) {
+            for (const media of readFastToolBrowserResultMedia(result.result)) {
+              if (!client.sessionId) throw new SessionMediaUnavailableError();
+              const verified = await verifySessionStructuredImageInput({
+                cwd: workingDirectory ?? process.cwd(),
+                sessionId: client.sessionId,
+                image: browserMediaToStructuredImageInput(media),
+                maxBytes: configuration.filesUploadMaxFileBytes,
+              });
+              if (verified.status !== 'verified') throw new BrowserMediaUnavailableError();
+              images.push({ type: 'image', data: verified.bytes.toString('base64'), mimeType: verified.mimeType });
+            }
           }
-        : {}),
-      deps: toolDeps,
-    }),
+          if (typeof requestedActionId === 'string' && requestedActionId.trim() === 'computer.capture') {
+            const capture = result.result && typeof result.result === 'object' && !Array.isArray(result.result)
+              ? result.result as Record<string, unknown>
+              : null;
+            if (capture?.status === 'captured') {
+              const media = SessionImageMediaReferenceV1Schema.safeParse(capture.media);
+              if (!media.success) throw new SessionMediaUnavailableError();
+              if (!client.sessionId) throw new SessionMediaUnavailableError();
+              const verified = await verifySessionStructuredImageInput({
+                cwd: workingDirectory ?? process.cwd(),
+                sessionId: client.sessionId,
+                image: sessionMediaToStructuredImageInput(media.data),
+                maxBytes: configuration.filesUploadMaxFileBytes,
+              });
+              if (verified.status !== 'verified') throw new SessionMediaUnavailableError();
+              images.push({ type: 'image', data: verified.bytes.toString('base64'), mimeType: verified.mimeType });
+            }
+          }
+          const reviewText = requestedActionId === APPROVAL_REQUEST_GET_ACTION_ID_V1
+            ? describeWorkflowApprovalReadText(result.result)
+            : null;
+          const presentedResult = augmentFastToolProjectExecutionOutput(requestedActionId, result.result);
+          const stringifyPayload = (value: unknown) => {
+            const serialized = JSON.stringify(value);
+            return typeof serialized === 'string' ? serialized : 'null';
+          };
+          return {
+            content: [
+              { type: 'text' as const, text: reviewText ?? stringifyPayload(presentedResult) },
+              ...(result.automationNotices?.length
+                ? [{ type: 'text' as const, text: stringifyPayload({ automationNotices: result.automationNotices }) }]
+                : []),
+              ...images,
+            ],
+            ...(registration.tool.outputSchema === undefined && reviewText === null
+              ? {}
+              : {
+                  structuredContent: CallToolResultSchema.shape.structuredContent.unwrap().parse(result.result),
+                }),
+            isError: false as const,
+          };
+        }
+        return formatHappierMcpToolFailure(result, toolSurface === 'voice' ? { actionId: requestedActionId } : undefined);
+      } catch (error) {
+        return formatHappierMcpThrownToolFailure(error);
+      } finally {
+        stopProgressKeepalive();
+      }
+    });
+    return {
+      mcp,
+      toolNames: registeredToolNames,
+      executeTool: toolExecutor.executeTool,
+    };
+  }
+
+  let registeredToolNames: string[] = [];
+  let currentActionToolNameToId: ReadonlyMap<string, string> | undefined = opts?.toolInventory?.actionToolNameToId;
+  let syncDynamicTools: ((options?: Readonly<{ suppressListChanged?: boolean }>) => boolean) | null = null;
+  cacheMcpToolList(mcp, {
+    sessionToolsBridge: opts?.sessionToolsBridge,
+    getRegisteredToolNames: () => registeredToolNames,
+    beforeListTools: () => syncDynamicTools?.({ suppressListChanged: true }) ?? false,
+    beforeCallTool: () => syncDynamicTools?.() ?? false,
+    executionSignal: toolExecutionSignal,
+    toolCallIdMetaKey: opts?.mcpToolCallIdMetaKey,
+  });
+
+  if (inventoryForListCache) {
+    const wrappedSetRequestHandler = mcp.server.setRequestHandler.bind(mcp.server) as (
+      schema: unknown,
+      handler: (request: unknown, extra: unknown) => unknown,
+    ) => void;
+    mcp.server.setRequestHandler = ((schema: unknown, handler: (request: unknown, extra: unknown) => unknown) => {
+      if (schema !== ListToolsRequestSchema) {
+        wrappedSetRequestHandler(schema, handler);
+        return;
+      }
+      wrappedSetRequestHandler(schema, (request, extra) => {
+        if (cachedNativeListToolsByInventory.has(inventoryForListCache)) {
+          return cachedNativeListToolsByInventory.get(inventoryForListCache);
+        }
+        const result = handler(request, extra);
+        if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+          return Promise.resolve(result).then((resolved) => {
+            cachedNativeListToolsByInventory.set(inventoryForListCache, resolved);
+            return resolved;
+          });
+        }
+        cachedNativeListToolsByInventory.set(inventoryForListCache, result);
+        return result;
+      });
+    }) as typeof mcp.server.setRequestHandler;
+  }
+
+  const runtime = createHappierMcpToolRuntime(client, opts, {
+    getActionToolNameToId: () => currentActionToolNameToId,
+  });
+
+  if (runtime.happierToolsEnabled) registerHappierMcpResources(mcp, {
+    surface: runtime.toolSurface,
+    isActionEnabled: runtime.isActionEnabled,
+    watch: { server: mcp, execute: runtime.actionToolBridge.executeActionByToolName,
+      defaultSessionId: client.sessionId, isEnabled: () => runtime.isActionEnabled('wait'),
+      ...(opts?.watchSession ? { session: opts.watchSession } : {}) },
+  });
+
+  const { toolNames, actionToolNameToId: initialToolNameToId, syncDynamicTools: syncBuiltInTools } = registerHappierMcpBuiltInTools(mcp, {
+    mcpToolCallIdMetaKey: opts?.mcpToolCallIdMetaKey,
+    sessionId: client.sessionId,
+    workingDirectory: runtime.sessionLocation?.path,
+    sessionMachineId: runtime.sessionLocation?.machineId ?? null,
+    sessionWorkspace: runtime.initialSessionWorkspace,
+    getSessionWorkspace: runtime.readSessionWorkspace,
+    surface: runtime.toolSurface,
+    actionsSettings: runtime.readActionsSettings(),
+    getActionsSettings: runtime.readActionsSettings,
+    pluginToolCatalog: opts?.pluginToolCatalog,
+    requiredDirectActionIds: runtime.initialRequiredDirectActionIds,
+    getRequiredDirectActionIds: runtime.readRequiredDirectActionIds,
+    toolInventory: opts?.toolInventory,
+    happierToolsEnabled: runtime.happierToolsEnabled,
+    sessionToolsBootstrap: runtime.sessionToolsBootstrap,
+    deps: runtime.toolDeps,
+  });
+
+  currentActionToolNameToId = initialToolNameToId;
+  registeredToolNames = runtime.happierToolsEnabled ? listHappierMcpToolNames(toolNames) : [];
+  syncDynamicTools = (syncOptions) => {
+    if (!runtime.happierToolsEnabled) return false;
+    const synced = syncBuiltInTools(syncOptions);
+    currentActionToolNameToId = synced.actionToolNameToId;
+    if (!synced.changed) return false;
+    registeredToolNames = listHappierMcpToolNames(synced.toolNames);
+    return true;
+  };
+  if (!runtime.happierToolsEnabled) {
+    // Keep the existing custom-tool bridge usable when no built-in registration
+    // installs the SDK handlers. Its cache/transport wrapper still owns dispatch.
+    mcp.server.registerCapabilities({ tools: { listChanged: true } });
+    mcp.server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [] }));
+    mcp.server.setRequestHandler(CallToolRequestSchema, async request =>
+      formatHappierMcpToolFailure(unknownBuiltInHappierToolFailure(request.params.name)));
+  }
+  return {
+    mcp,
+    toolNames: registeredToolNames,
+    executeTool: runtime.executeTool,
   };
 }

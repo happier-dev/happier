@@ -1,3 +1,5 @@
+import { projectExternalActionMachineRuntimeDemandV1, projectSessionSpawnNewApiRequest } from '@happier-dev/protocol/actions/actionSpecs';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import {
   API_TOKEN_FULL_GRANT_V1,
   computeExternalActionRequestEnvelopeDigestV1,
@@ -13,9 +15,17 @@ import {
   ACTION_API_SERVER_ORIGIN,
   isSocketRpcActionApiServerOriginAuthorizationContext,
 } from '@happier-dev/protocol/rpc';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { MACHINE_CAPABILITIES_DETECT_ACTION_ID } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { describe, expect, it, vi } from 'vitest';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
+import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 
 import type { RpcHandler, RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { createAccountProviderActionExecuteV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
@@ -34,6 +44,12 @@ import type {
   ExternalActionExecutor,
   ResolveExternalActionTarget,
 } from '@/daemon/externalActions/executeExternalAction';
+import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { withTempDir } from '@/testkit/fs/tempDir';
+import { createFilesystemEffectAdmission } from './fileSystem/accessPolicy/filesystemEffectAdmission';
+import { createReadFileRpcActionExecutor } from './fileSystem/readFileHandler';
 
 const SESSION_SPAWN_PENDING_RESULT = {
   type: 'pending',
@@ -89,10 +105,242 @@ function expectPreparedRelayResponse(raw: unknown, response: unknown): void {
   expect(parsed?.kind).toBe('response');
   if (!parsed || parsed.kind !== 'response') throw new Error('expected a prepared relay response');
   expect(parsed.prepared.response).toEqual(response);
-  expect(parsed.prepared.body).toBe(JSON.stringify(response));
+  expect(parsed.prepared.body).toBe(JSON.stringify(parsed.prepared.response));
 }
 
 describe('registerExternalActionRpcHandler', () => {
+  it('admits a Home capture watch with the same Machine custody as its finite read', async () => {
+    const machineId = 'machine-1';
+    const accountId = 'account-1';
+    const installationId = currentInstallationBoundary.resolveInstallationId();
+    const target = { kind: 'machine' as const, machineId };
+    const input = { action: parseQualifiedPluginActionId(DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1)!,
+      input: { source: { kind: 'worktree', serverId: 'server-reserved-rpc', machineId,
+        projectId: 'billing-api', workspaceId: 'checkout' }, page: { limit: 5 } } };
+    const resource = { hostRead: 'telemetry.capture' as const, input, windowMs: 60_000 };
+    const boundary = { machineId, resolveInstallationId: currentInstallationBoundary.resolveInstallationId,
+      resolveCustodianAccountId: async () => accountId,
+      verifyMachineAdmission: async () => { throw new Error('An admitted Action must keep its existing custody'); } };
+    const common = { authorization: ACTION_API_SERVER_ORIGIN,
+      machineAdmission: { actorAccountId: accountId, custodianAccountId: accountId, machineId, installationId,
+        role: 'manage' as const, encryptionMode: 'plain' as const } };
+    const request = (mode: 'read' | 'watch') => ({
+      ...common,
+      method: `${machineId}:${mode === 'read' ? EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1 : RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW}`,
+      params: authorizedDispatch({
+        actionId: ACTION_INVOKE_ACTION_ID_V1,
+        principal: { accountId, authentication: { kind: 'account', tokenEpoch: 1 }, authority: 'present_user' },
+        placement: { machineId, target },
+        envelope: { v: 1, requestId: `capture-${mode}`, target, input,
+          resourceContinuation: mode === 'read'
+            ? { method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ, params: { machineId, resource } }
+            : { method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN, params: { machineId, resource, subscriptionId: 'capture-watch' } },
+        },
+      }),
+    });
+    const watch = request('watch');
+    await expect(authorizeMachineRpcRequest(request('read'), boundary, 'authenticated_home_socket')).resolves.toEqual({ ok: true });
+    await expect(authorizeMachineRpcRequest(watch, boundary, 'authenticated_home_socket')).resolves.toEqual({ ok: true });
+    await expect(authorizeMachineRpcRequest(watch, boundary)).resolves.toMatchObject({
+      ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN,
+    });
+    for (const edit of [{ machineId: 'neighbor' }, { actorAccountId: 'neighbor-account' }, { installationId: 'retired' }]) {
+      await expect(authorizeMachineRpcRequest({ ...watch, machineAdmission: { ...watch.machineAdmission, ...edit } },
+        boundary, 'authenticated_home_socket')).resolves.toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
+    }
+    await expect(authorizeMachineRpcRequest({ ...watch, method: `${machineId}:${RPC_METHODS.MACHINES_SERVICE_LIST}` },
+      boundary, 'authenticated_home_socket'))
+      .resolves.toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
+  });
+
+  it.each(['owner', 'foreign_manage', 'unstamped_transport'] as const)(
+    'admits a relayed C74 Session capability check only from the owning Account (%s)', async caller => {
+      const custodianAccountId = 'account-owner';
+      const accountId = caller === 'foreign_manage' ? 'foreign-account' : custodianAccountId;
+      const machineId = 'guest-machine';
+      const installationId = currentInstallationBoundary.resolveInstallationId();
+      const serverIdentityId = 'srv_c74_home';
+      const actionId = MACHINE_CAPABILITIES_DETECT_ACTION_ID;
+      const target = { kind: 'machine' as const, machineId };
+      const authentication = { kind: 'account' as const, tokenEpoch: 1 };
+      const origin = { v: 1 as const, caller: { kind: 'session' as const, sessionId: 'controller-session', starterDepth: 0, turnDepth: 0 },
+        callerPermissionMode: 'default' as const, sourceTurnId: 'controller-turn', requestId: 'c74-root' };
+      const binding = { accountId, authentication, serverIdentityId, actionId, requestId: origin.requestId, target };
+      const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(26) };
+      const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+        binding, material, input: { serverId: serverIdentityId, machineId }, randomBytes: tweetnacl.randomBytes });
+      const dispatch = {
+        actionId, envelope, placement: { machineId, target },
+        principal: { accountId, authority: 'account_automation' as const, authentication, sessionActionOrigin: origin },
+        executionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued-c74', binding: {
+          ...binding, machineId, custodianAccountId, installationId, accountEncryptionMode: 'e2ee',
+          requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+          sessionActionOrigin: origin, sessionActionSource: { machineId: 'controller-machine', installationId: 'controller-install' },
+        } }),
+      } satisfies ExternalActionDaemonDispatchRequest;
+
+      // Home is the authenticated transport and signature-verification boundary.
+      // Keep Machine admission, the relay handler, envelope crypto and Action policy real.
+      const machineBoundary = { machineId, resolveCustodianAccountId: async () => custodianAccountId,
+        resolveInstallationId: currentInstallationBoundary.resolveInstallationId,
+        verifyMachineAdmission: async () => { throw new Error('The admitted root must not acquire a new Machine grant'); } };
+      const rpc = new RpcHandlerManager({ scopePrefix: machineId, localMachineId: machineId, encryptionMode: 'plain', logger: () => {},
+        authorizeRequest: (request, source) => authorizeMachineRpcRequest(request, machineBoundary, source) });
+      const detector = vi.fn(async () => ({ status: 'completed' as const }));
+      registerExternalActionRpcHandler(rpc, {
+        machineId, currentServerId: serverIdentityId, resolveAccountId: async () => custodianAccountId,
+        ...currentInstallationBoundary, externalActionMachineRequestPrivateKey: installationIdentity.secretKey,
+        resolveEncryption: async () => ({ serverIdentityId, material }),
+        resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'fixture', encryption: null } }),
+        executor: createActionExecutor({ ...createUnavailableActionTransportDeps(), machinePageAction: detector }),
+      });
+      const raw = await rpc.handleRequest({ method: `${machineId}:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`,
+        requestId: 'c74-relay', params: dispatch, authorization: ACTION_API_SERVER_ORIGIN,
+        callerAuthority: 'account_automation', sessionActionOrigin: origin,
+        machineAdmission: { actorAccountId: accountId, custodianAccountId, machineId, installationId, role: 'manage', encryptionMode: 'e2ee' },
+      }, undefined, caller === 'unstamped_transport' ? undefined : 'authenticated_home_socket');
+
+      if (caller !== 'owner') {
+        expect(raw).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false,
+          failureCause: { phase: 'rpc.admission.session_action_origin' } });
+        expect(detector).not.toHaveBeenCalled();
+        return;
+      }
+      const received = parseExternalActionDaemonDispatchResult(raw);
+      expect(received?.kind, JSON.stringify(raw)).toBe('response');
+      if (received?.kind !== 'response') throw new Error('Expected an admitted C74 response');
+      expect(openExternalActionResponseV2({ envelope: received.prepared.response, binding, request: envelope, material }))
+        .toEqual({ ok: true, result: { status: 'completed' } });
+      expect(detector).toHaveBeenCalledOnce();
+    });
+
+  it.each(['placement', 'custodian', 'installation', 'requester_context'] as const)(
+    'retains the content-free receiving %s phase on a protected target refusal', async branch => {
+      const { handlers, registrar } = registerHandlerForTest();
+      const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(9) };
+      const target = { kind: 'machine' as const, machineId: 'machine-1' };
+      const principal = { accountId: 'account-1', principalId: 'principal-1', credentialId: '00000000-0000-4000-8000-000000000001',
+        grant: API_TOKEN_FULL_GRANT_V1, authority: 'account_automation' as const };
+      const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: 'srv_reserved',
+        accountId: principal.accountId, credentialId: principal.credentialId, actionId: 'action.spec.get',
+        requestId: 'phase-request', target }, material, input: { id: 'private-target-canary' }, randomBytes: tweetnacl.randomBytes });
+      const request = authorizedDispatch({ actionId: 'action.spec.get', envelope, principal,
+        placement: { machineId: target.machineId, target } });
+      registerExternalActionRpcHandler(registrar, {
+        machineId: branch === 'placement' ? 'other-machine' : target.machineId, currentServerId: 'home-profile',
+        resolveAccountId: async () => ['custodian', 'requester_context'].includes(branch) ? 'other-account' : principal.accountId,
+        resolveInstallationId: () => branch === 'installation' ? 'other-installation' : 'installation-1',
+        verifyExecutionAuthorization: async () => true, externalActionMachineRequestPrivateKey: installationIdentity.secretKey,
+        resolveTarget: async () => { throw new Error('Refusal must precede target IO'); },
+        executor: { execute: async () => { throw new Error('Refusal must precede execution'); } },
+      });
+      const dispatch = branch === 'requester_context' ? { ...request, executionAuthorization: {
+        ...request.executionAuthorization, binding: { ...request.executionAuthorization.binding, custodianAccountId: 'other-account' },
+      } } : request;
+      const result = await handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)?.(dispatch, {
+        authorization: ACTION_API_SERVER_ORIGIN, signal: new AbortController().signal,
+      });
+      expect(result).toEqual({ kind: 'invalid_request', errorCode: 'target_not_local', requestId: envelope.requestId,
+        phase: `target_${branch}` });
+      expect(JSON.stringify(result)).not.toContain('private-target-canary');
+    });
+
+  it('retains original verified file custody across receipt-free Action RPC and refuses proof substitutions', async () => {
+    await withTempDir('external-action-custody-', async directory => {
+      const path = join(directory, 'private.txt');
+      const expectedContent = Buffer.from('synthetic-private-file-custody').toString('base64');
+      await writeFile(path, Buffer.from(expectedContent, 'base64'), { mode: 0o600 });
+      let reads = 0;
+      let current = true;
+      let withdrawAtEffect = false;
+      const admission = createFilesystemEffectAdmission({
+        resolveHomeServerIdentityId: async () => 'server-reserved-rpc',
+        resolveHostIdentity: async () => {
+          if (withdrawAtEffect) current = false;
+          return { custodianAccountId: 'account-1', machineId: 'machine-1', installationId: 'installation-1' };
+        },
+      });
+      const reader = createReadFileRpcActionExecutor({ workingDirectory: directory,
+        accessPolicy: { kind: 'osUser' }, getAdditionalAllowedReadDirs: () => [] });
+      const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+        filesystemActionExecute: async request => {
+          const failure = await admission.action(request.context);
+          if (failure) return { ok: false, ...failure };
+          reads++;
+          const result = await reader.execute(request.actionId, request.input, request.context);
+          return result.ok ? result.result : result;
+        },
+      });
+      const { handlers, registrar } = registerHandlerForTest();
+      registerExternalActionRpcHandler(registrar, {
+        machineId: 'machine-1', currentServerId: 'server-reserved-rpc',
+        resolveAccountId: async () => 'account-1', resolveInstallationId: () => 'installation-1',
+        verifyExecutionAuthorization: async verification => {
+          expect(verification.effectActionId).toBe('daemon.filesystem.readFile');
+          expect(verification.target).toEqual({ kind: 'machine', machineId: 'machine-1' });
+          return current;
+        },
+        externalActionMachineRequestPrivateKey: installationIdentity.secretKey,
+        resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'boundary-token', encryption: null } }),
+        executor,
+      });
+      const handler = handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)!;
+      const target = { kind: 'machine' as const, machineId: 'machine-1' };
+      const envelope = { v: 1 as const, requestId: 'custody-read', target, input: { rootPath: directory, path } };
+      const request = authorizedDispatch({ actionId: 'daemon.filesystem.readFile', envelope,
+        principal: { accountId: 'account-1', authentication: { kind: 'account' as const, tokenEpoch: 1 },
+          authority: 'present_user' as const }, placement: { machineId: 'machine-1', target } });
+      const ingress = { authorization: ACTION_API_SERVER_ORIGIN, signal: new AbortController().signal };
+      const succeeds = (raw: unknown) => {
+        const parsed = parseExternalActionDaemonDispatchResultV1(raw);
+        if (parsed?.kind !== 'response' || parsed.prepared.response.v !== 1) return false;
+        const execution = parsed.prepared.response.execution;
+        return execution.ok && execution.result !== null && typeof execution.result === 'object'
+          && 'content' in execution.result && execution.result.content === expectedContent;
+      };
+      const refusalCode = (raw: unknown) => {
+        const parsed = parseExternalActionDaemonDispatchResultV1(raw);
+        if (parsed?.kind !== 'response' || parsed.prepared.response.v !== 1) return null;
+        const execution = parsed.prepared.response.execution;
+        return execution.ok ? null : execution.errorCode;
+      };
+      const first = await handler(request, ingress);
+      const firstParsed = parseExternalActionDaemonDispatchResultV1(first);
+      const firstExecution = firstParsed?.kind === 'response' && firstParsed.prepared.response.v === 1
+        ? firstParsed.prepared.response.execution : null;
+      expect(succeeds(first), JSON.stringify({ kind: firstParsed?.kind,
+        code: firstExecution && !firstExecution.ok ? firstExecution.errorCode
+          : first && typeof first === 'object' && 'errorCode' in first ? first.errorCode : undefined, reads })).toBe(true);
+      expect(succeeds(await handler({ ...request, principal: { ...request.principal, authority: 'account_automation' } }, ingress))).toBe(true);
+      expect(reads).toBe(2);
+
+      const mismatch = { actorAccountId: 'other', custodianAccountId: 'account-1', machineId: 'machine-1',
+        installationId: 'installation-1', role: 'manage' as const, encryptionMode: 'plain' as const };
+      expect(refusalCode(await handler(request, { ...ingress, machineAdmission: mismatch })))
+        .toBe('filesystem_identity_custody_unavailable');
+      const origin = { v: 1 as const, caller: { kind: 'session' as const, sessionId: 'owner-agent', starterDepth: 0, turnDepth: 0 },
+        sourceTurnId: 'agent-turn', callerPermissionMode: null, requestId: request.envelope.requestId };
+      const agentRequest = { ...request, principal: { ...request.principal, authority: 'account_automation' as const, sessionActionOrigin: origin },
+        executionAuthorization: { ...request.executionAuthorization, binding: { ...request.executionAuthorization.binding,
+          sessionActionOrigin: origin, sessionActionSource: { machineId: 'machine-1', installationId: 'installation-1' } } } };
+      expect(refusalCode(await handler(agentRequest, ingress))).toBe('filesystem_identity_custody_unavailable');
+      expect(reads).toBe(2);
+
+      withdrawAtEffect = true;
+      expect(succeeds(await handler(request, ingress))).toBe(true);
+      expect(reads).toBe(3);
+      current = false;
+      withdrawAtEffect = false;
+      expect(refusalCode(await handler(request, ingress))).toBe('not_authenticated');
+      expect(reads).toBe(3);
+      const local = await executeExternalAction({ actionId: request.actionId, envelope,
+        principal: { authority: 'present_user' }, currentMachineId: 'machine-1', currentServerId: 'server-reserved-rpc',
+        resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'boundary-token', encryption: null } }), executor });
+      expect(local.kind === 'response' && local.response.v === 1 && !local.response.execution.ok
+        ? local.response.execution.errorCode : null).toBe('filesystem_identity_custody_unavailable');
+      expect(reads).toBe(3);
+    });
+  });
   it.each(['plain', 'e2ee'] as const)('creates and reads recipient confirmation on a non-hub Machine over %s Action RPC', async mode => {
     const { handlers, registrar } = registerHandlerForTest();
     const peer = 'peer-machine';
@@ -121,7 +369,6 @@ describe('registerExternalActionRpcHandler', () => {
         if (!transition.ok) return transition;
         approval = next; return { ok: true }; },
       providerActionExecute: createProviderActionExecuteV1({ assertCurrent() {}, account,
-        readAccountCatalog: async () => ({ status: 'ready', revision: catalogRevision, catalog }),
         rpc: async () => { throw new Error('Consent is Account-owned; hub RPC must not execute it'); },
         setDefault: async () => ({ status: 'applied' }) }),
     });
@@ -133,7 +380,7 @@ describe('registerExternalActionRpcHandler', () => {
     const binding = { serverIdentityId: 'srv_peer_confirmation', accountId: 'account-1', authentication,
       actionId, requestId: 'peer-confirm', target };
     const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(24) };
-    const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ binding, material, input, randomBytes: tweetnacl.randomBytes })
+    const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material, input, randomBytes: tweetnacl.randomBytes })
       : { v: 1 as const, requestId: binding.requestId, target, input };
     const admittedDispatch = authorizedDispatch({ actionId, envelope,
       principal: { accountId: 'account-1', authentication, authority: 'account_automation' },
@@ -167,12 +414,14 @@ describe('registerExternalActionRpcHandler', () => {
   it('refuses a replaced installation during the final awaited Home check', async () => {
     const { handlers, registrar } = registerHandlerForTest();
     const sessionSpawnNew = vi.fn(async () => SESSION_SPAWN_PENDING_RESULT);
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), sessionSpawnNew });
+    const execute = vi.spyOn(executor, 'execute');
     let installationId = 'installation-1';
     registerExternalActionRpcHandler(registrar, {
       machineId: 'machine-1', currentServerId: 'home-profile',
       resolveAccountId: async () => 'account-1', resolveInstallationId: () => installationId,
       resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'daemon-token', encryption: null } }),
-      executor: createActionExecutor({ ...createUnavailableActionTransportDeps(), sessionSpawnNew }),
+      executor,
       externalActionMachineRequestPrivateKey: installationIdentity.secretKey,
       // Home verification is the network boundary. Installation replacement
       // while it is awaited must still prevent the reached host effect.
@@ -191,17 +440,20 @@ describe('registerExternalActionRpcHandler', () => {
       authorization: ACTION_API_SERVER_ORIGIN, signal: new AbortController().signal,
     });
     expectPreparedRelayResponse(result, { v: 1, actionId: 'session.spawn_new', requestId: 'installation-replaced',
-      execution: { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' } });
+      execution: { ok: false, effectAttempted: false, errorCode: 'not_authenticated', error: 'not_authenticated' } });
     expect(sessionSpawnNew).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
   });
 
   it('refuses a foreign Account root without private requester custody even with a current Home proof', async () => {
     const { handlers, registrar } = registerHandlerForTest();
+    const executor = createActionExecutor(createUnavailableActionTransportDeps());
+    const execute = vi.spyOn(executor, 'execute');
     registerExternalActionRpcHandler(registrar, {
       machineId: 'machine-1', currentServerId: 'home-profile',
       resolveAccountId: async () => 'alice', resolveInstallationId: () => 'alice-installation',
       resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'alice-daemon-token', encryption: null } }),
-      executor: createActionExecutor(createUnavailableActionTransportDeps()),
+      executor,
       externalActionMachineRequestPrivateKey: installationIdentity.secretKey,
       verifyExecutionAuthorization: async () => true,
     });
@@ -220,31 +472,36 @@ describe('registerExternalActionRpcHandler', () => {
       authorization: ACTION_API_SERVER_ORIGIN, signal: new AbortController().signal,
     });
     expectPreparedRelayResponse(result, { v: 1, actionId: 'session.spawn_new', requestId: 'bob-start',
-      execution: { ok: false, errorCode: 'target_not_local', error: 'target_not_local' } });
+      execution: { ok: false, errorCode: 'target_not_local', error: 'target_not_local', details: { phase: 'target_requester_context' } } });
     const wrongInstallation = { ...dispatch, executionAuthorization: { ...dispatch.executionAuthorization,
       binding: { ...dispatch.executionAuthorization.binding, installationId: 'replacement' } } };
     const replaced = await handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)?.(wrongInstallation, {
       authorization: ACTION_API_SERVER_ORIGIN, signal: new AbortController().signal,
     });
     expectPreparedRelayResponse(replaced, { v: 1, actionId: 'session.spawn_new', requestId: 'bob-start',
-      execution: { ok: false, errorCode: 'target_not_local', error: 'target_not_local' } });
+      execution: { ok: false, errorCode: 'target_not_local', error: 'target_not_local', details: { phase: 'target_installation' } } });
+    expect(execute).not.toHaveBeenCalled();
   });
 
   it('admits only the server-stamped exact-machine dispatch into the canonical ingress', async () => {
     const { handlers, registrar } = registerHandlerForTest();
-    const resolveTarget = vi.fn<ResolveExternalActionTarget>(async () => (
-      { kind: 'machine', machineId: 'machine-1' }
-    ));
-    const execute = vi.fn<ExternalActionExecutor['execute']>(async () => (
-      { ok: true, result: SESSION_SPAWN_PENDING_RESULT }
-    ));
-    const executor = { execute } satisfies ExternalActionExecutor;
+    // Session creation is the process boundary. Target selection, public input
+    // binding and full Action admission run through their production owners.
+    const sessionSpawnNew = vi.fn(async () => SESSION_SPAWN_PENDING_RESULT);
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), sessionSpawnNew });
+    const execute = vi.spyOn(executor, 'execute');
+    const spawn = projectSessionSpawnNewApiRequest({
+      creationKey: 'canonical-ingress-start',
+      executionTarget: { serverId: 'server-reserved-rpc', machineId: 'machine-1' },
+      directory: { kind: 'managed' },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+    });
     registerExternalActionRpcHandler(registrar, {
       machineId: 'machine-1',
       currentServerId: 'server-reserved-rpc',
       resolveAccountId: async () => 'account-1',
       ...currentInstallationBoundary,
-      resolveTarget,
+      resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'daemon-token', encryption: null } }),
       executor,
       externalActionMachineRequestPrivateKey: installationIdentity.secretKey,
     });
@@ -258,8 +515,8 @@ describe('registerExternalActionRpcHandler', () => {
       envelope: {
         v: 1,
         requestId: 'request-1',
-        target: { kind: 'machine', machineId: 'machine-1' },
-        input: { sessionId: 'session-1' },
+        target: spawn.target,
+        input: projectNativeJsonValueForTransport(spawn.input),
       },
       principal: {
         accountId: 'account-1',
@@ -282,17 +539,14 @@ describe('registerExternalActionRpcHandler', () => {
       requestId: 'request-1',
       execution: { ok: true, result: SESSION_SPAWN_PENDING_RESULT },
     });
-    expect(resolveTarget).toHaveBeenCalledWith(expect.objectContaining({
-      actionId: 'session.spawn_new',
-      currentMachineId: 'machine-1',
-      signal,
-    }));
-    expect(executor.execute).toHaveBeenCalledWith('session.spawn_new', { sessionId: 'session-1' }, expect.objectContaining({
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(execute).toHaveBeenCalledWith('session.spawn_new', spawn.input, expect.objectContaining({
       surface: 'api',
       authority: 'account_automation',
       serverId: 'server-reserved-rpc',
       signal,
     }));
+    expect(sessionSpawnNew).toHaveBeenCalledTimes(1);
   });
 
   it('preserves a verified Session envelope target through the reserved server-origin ingress', async () => {
@@ -348,6 +602,7 @@ describe('registerExternalActionRpcHandler', () => {
       actionInput: request.envelope.input,
       target: { kind: 'session', sessionId: 'session-1' },
       currentMachineId: 'machine-1',
+      context: { surface: 'api', actionCaller: undefined },
       signal,
     });
     expect(execute).toHaveBeenCalledWith(
@@ -487,6 +742,7 @@ describe('registerExternalActionRpcHandler', () => {
       kind: 'invalid_request',
       errorCode: 'target_not_local',
       requestId: 'rpc-wrong-placement',
+      phase: 'target_placement',
     });
     expect(execute).not.toHaveBeenCalled();
   });

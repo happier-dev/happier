@@ -4,7 +4,7 @@ export {
     PluginInlineSurfaceHost,
     PluginSettingsPageHost,
     type PluginInlineSurfaceHostProps,
-} from './PluginSurfaceHost';
+} from './LazyPluginSurfaceHost';
 // §3.1: a placement supplies FACTS (`binding`), never a composed Host API. The
 // mounted API type is deliberately not re-exported here — the only way to obtain
 // one is `createBoundPluginSurfaceController`, so a mount cannot type a private

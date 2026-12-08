@@ -2,10 +2,11 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
 beforeAll(loadSyncSingletonForTests);
-import { IDBFactory, IDBObjectStore } from 'fake-indexeddb';
+import { IDBDatabase, IDBFactory, IDBObjectStore } from 'fake-indexeddb';
 import { Platform } from 'react-native';
 import { pendingDeliveryStatusV1ToPersistedFields, type PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { PendingRequestedActionV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { AccountDisplayProfileV1Schema } from '@happier-dev/protocol/account/accountDisplayProfileV1';
 import { buildLocalOutboundAccountActor } from '@/sync/domains/messages/outgoingUserMessage';
 
@@ -39,39 +40,6 @@ describe('pendingQueueV2 requested-action replay', () => {
   const outboxScope = { serverId: 'server-1', accountId: 'account-1' } as const;
 
   beforeEach(async () => await resetPendingQueueState(outboxScope));
-
-  it('retains external handoff enqueue custody until its acknowledgement even when a snapshot lists it', async () => {
-    const sessionId = 'pending-handoff-before-ack';
-    const localId = 'handoff-before-ack';
-    storage.getState().applySessions([buildSession({ sessionId, overrides: { encryptionMode: 'plain' } })]);
-    let custodyAtSnapshot: Awaited<ReturnType<typeof loadPendingOutboxForSession>> = [];
-    const result = await enqueuePendingMessageV2({
-      sessionId, localId, text: 'hello', encryption: null, outboxScope,
-      deliveryMode: 'external_handoff', serverWireMode: 'pending_input_v1',
-      request: async (_path, init) => {
-        const body = JSON.parse(String(init?.body));
-        await fetchAndApplyPendingMessagesV2({
-          sessionId, encryption: null, outboxScope, isOutboxScopeCurrent: () => true,
-          request: async () => Response.json({ pending: [{
-            localId, content: body.content, messageRole: 'user',
-            requestedAction: body.requestedAction,
-            ...pendingDeliveryStatusV1ToPersistedFields({ status: 'external_handoff' }),
-            deliveryStatus: { status: 'external_handoff' },
-            position: 1, createdAt: 1, updatedAt: 1,
-          }] }),
-        });
-        custodyAtSnapshot = await loadPendingOutboxForSession(sessionId, outboxScope);
-        return currentPendingAck('enqueue', { localId, deliveryStatus: { status: 'external_handoff' } });
-      },
-    });
-    expect(custodyAtSnapshot).toEqual([expect.objectContaining({ localId, operation: 'enqueue' })]);
-    expect(storage.getState().sessionPending[sessionId]?.messages).toEqual([
-      expect.objectContaining({ localId, source: 'server_pending', pendingDeliveryStatus: 'external_handoff' }),
-    ]);
-    expect(result).toMatchObject({ accepted: true, externalHandoffClaimed: true });
-    expect(result.settled).toBeUndefined();
-    expect(await loadPendingOutboxForSession(sessionId, outboxScope)).toEqual([]);
-  });
 
   it.each(['external_handoff', 'blocked', 'discarded'] as const)(
     'reconciles durable external handoff recovery with a %s server snapshot', async (status) => {
@@ -194,6 +162,34 @@ describe('pendingQueueV2 requested-action replay', () => {
     }
   });
 
+  it('settles an acknowledged browser enqueue in one IndexedDB transaction', async () => {
+    const sessionId = 'browser-ack-settlement';
+    const localId = 'browser-ack';
+    storage.getState().applySessions([buildSession({ sessionId, overrides: { encryptionMode: 'plain' } })]);
+    const platform = Platform.OS;
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
+    vi.stubGlobal('indexedDB', new IDBFactory());
+    const transaction = vi.spyOn(IDBDatabase.prototype, 'transaction');
+    let transactionsBeforeAck = 0;
+    try {
+      const result = await enqueuePendingMessageV2({
+        sessionId, localId, text: 'hello', encryption: null, outboxScope, serverWireMode: 'pending_input_v1',
+        request: async () => {
+          transactionsBeforeAck = transaction.mock.calls.length;
+          return currentPendingAck('enqueue', { localId });
+        },
+      });
+      expect(result).toMatchObject({ localId, accepted: true });
+      expect(transactionsBeforeAck).toBeGreaterThan(0);
+      expect(transaction.mock.calls.length - transactionsBeforeAck).toBe(1);
+      expect(await loadPendingOutboxForSession(sessionId, outboxScope)).toEqual([]);
+    } finally {
+      transaction.mockRestore();
+      Object.defineProperty(Platform, 'OS', { configurable: true, value: platform });
+      vi.unstubAllGlobals();
+    }
+  });
+
   async function rewritePersistedRow(params: Readonly<{
     sessionId: string;
     localId: string;
@@ -225,6 +221,12 @@ describe('pendingQueueV2 requested-action replay', () => {
     const sessionId = 's_action_outbox';
     storage.getState().applySessions([buildSession({ sessionId, overrides: { metadata: {
       machineId: 'selected-machine-not-first-key', path: '/workspace', host: 'host', version: 'test',
+      sessionCreationCorrespondenceV1: buildSessionCreationCorrespondence({
+        identity: { callerCreationNamespace: 'approval-delivery', creationKey: sessionId },
+        recipe: { execution: { machineId: 'birth-machine', directory: { kind: 'path', path: '/workspace' } },
+          organization: { folderId: null, tagIds: [] },
+          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
+      }),
     } } })]);
     const encryption = await createPendingQueueEncryption({ sessionId, seedByte: 3 });
     let firstBody = '';
@@ -528,37 +530,6 @@ describe('pendingQueueV2 requested-action replay', () => {
     await expect(sendPendingDeliveryAsNewV2(params)).rejects.toThrow();
 
     expect(bodies).toEqual([{}, {}]);
-  });
-
-  it('returns the server-owned send-as-new identity after refreshing pending state', async () => {
-    const sessionId = 's_send_as_new_server_identity';
-    const localId = 'uncertain-original';
-    const rawRecord = { role: 'user' as const, content: { type: 'text' as const, text: 'uncertain' }, meta: {} };
-    storage.getState().applySessions([buildSession({ sessionId, overrides: { encryptionMode: 'plain' } })]);
-    storage.getState().upsertPendingMessage(sessionId, {
-      id: localId, localId, createdAt: 1, updatedAt: 1, source: 'server_pending',
-      deliveryStatus: 'accepted', pendingDeliveryStatus: 'blocked',
-      pendingDeliveryBlockedReason: 'delivery_outcome_uncertain', text: 'uncertain', rawRecord,
-    });
-    const request = vi.fn(async (path: string, init?: RequestInit) => {
-      if (path.endsWith('/delivery/send-as-new')) {
-        expect(JSON.parse(String(init?.body))).toEqual({});
-        return Response.json({ newLocalId: 'server-owned-replacement' });
-      }
-      if (path.endsWith('/pending?includeDiscarded=1')) {
-        return Response.json({ pending: [] });
-      }
-      return new Response(null, { status: 404 });
-    });
-
-    await expect(sendPendingDeliveryAsNewV2({
-      sessionId,
-      pendingId: localId,
-      encryption: await createPendingQueueEncryption({ sessionId }),
-      outboxScope,
-      request,
-      isOutboxScopeCurrent: () => true,
-    })).resolves.toBe('server-owned-replacement');
   });
 
   it('establishes visible external-handoff custody from a frozen row before a cold rejoin can settle', async () => {

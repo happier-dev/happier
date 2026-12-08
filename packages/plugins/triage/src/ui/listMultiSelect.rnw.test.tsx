@@ -5,8 +5,8 @@ import { createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev
 import type { PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import type { PluginUiDataClient } from '@happier-dev/plugin-ui/data';
+import type { SessionServerStartSpawnDraftV1 } from '@happier-dev/plugin-sdk/sessions';
 import type {
-    PluginUiSessionServerStartDraftV1,
     PluginUiContextEnrichmentV1,
     PluginUiTargetedContributionContributorV1,
     PluginUiTargetedContributionOperationV1,
@@ -41,6 +41,7 @@ import {
 import { listTriagePinnedEntries } from '../actions/userMarks.js';
 import { reobserveTriageEntry } from '../actions/reobserveEntry.js';
 import { readTriageEntryDetail } from '../actions/readEntryDetail.js';
+import { createTestkitSourceSessionRelations, readTestkitSourceSessionLinks, testkitTriageActionId } from '../sessions/testkit/entrySessionTestkit.test-support.js';
 import { TriageReobserveEntryInputV1Schema } from '../actions/reobserveEntryProtocol.js';
 import { TriageReadEntryDetailInputV1Schema } from '../actions/entryDetailProtocol.js';
 import { toTriageWireObservation } from '../projection/listWindowWire.js';
@@ -61,12 +62,13 @@ import {
 import { mutateTriageAction, TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1, TRIAGE_DEFAULT_ACTIONS_V1 } from '../settings/actions.js';
 import { createTestkitAccountKv } from '../settings/testkit/accountKv.test-support.js';
 import type { TriageSessionActionInvokerV1 } from '../sessions/entrySessionOpen.js';
+import type { TriageProjectCandidateV1 } from '../sessions/launchPlacement.js';
 import { linkEntryToSession } from '../sessions/entrySessionLinks.js';
-import { refreshTriageListWindow } from './window/mountedWindow.js';
+import { readTriageListWindowSnapshot, subscribeToTriageListWindow } from './window/mountedWindow.js';
 import { createTriageEphemeralSharedScopeFixture } from './window/ephemeralSharedScope.test-support.js';
 import { renderSurface as renderShellSurface } from './surface.js';
 import { createTriageMountedUiActionHandler } from '../actions/mountedUi.js';
-import { TriageMountedUiInputV1Schema, type TriageMountedUiOperationV1, type TriageMountedUiResultV1 } from '../actions/mountedUiProtocol.js';
+import { TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1, TriageMountedUiInputV1Schema, type TriageMountedUiOperationV1, type TriageMountedUiResultV1 } from '../actions/mountedUiProtocol.js';
 
 /**
  * Keyed MULTI-selection on the PRs & Issues list, driven through the real
@@ -190,16 +192,17 @@ function createHarness(options: Readonly<{
     actions?: JsonValue;
     /** Launch Profile rows returned to the action-reference owner. */
     profiles?: JsonValue;
+    projects?: readonly TriageProjectCandidateV1[];
     /** Host settlement returned for a New Session seed request. */
     newSessionSeedResult?: unknown;
     /** One-based spawn invocation whose transport answer is lost once. */
     failSpawnAttempt?: number;
     /** Optional exact repository identity projected by each observation. */
     repositories?: Readonly<Record<string, TriageEntryRepositoryRefV1>>;
-    /** Holds the project registry at its boundary until the mounted request is cancelled. */
+    /** Holds the finite project read until the test releases its boundary. */
     deferProjectsRead?: boolean;
     sessionStates?: Record<string, SessionStateV1 | null>;
-    /** A Collection transport outage after an earlier successful mounted read. */
+    /** An Account relation Action transport outage after an earlier successful read. */
     sessionLinkReadFails?: () => boolean;
     sessionLinkReadError?: () => Error | undefined;
 }> = {}) {
@@ -222,22 +225,21 @@ function createHarness(options: Readonly<{
     let spawnAttempt = 0;
     let retired = false;
     let projectsSignal: AbortSignal | undefined;
+    let releaseProjectsRead: (() => void) | undefined;
     let retireMounted: (() => Promise<void>) | null = null;
     control.sourceInstances.seed(toCorpusStoredValue(instanceRow()));
+    const sessionLinksReader = {
+        ...collections.sessionLinks,
+        query: async (...args: Parameters<typeof collections.sessionLinks.query>) => {
+            sessionLinkQueries.push(args[0]);
+            const page = await collections.sessionLinks.query(...args);
+            sessionLinkPageSizes.push(page.rows.length);
+            return page;
+        },
+    };
     const collectionsById = new Map<string, unknown>([
         ['source-instances', collections.sourceInstances],
-        ['session-links', {
-            ...collections.sessionLinks,
-            query: async (...args: Parameters<typeof collections.sessionLinks.query>) => {
-                sessionLinkQueries.push(args[0]);
-                const error = options.sessionLinkReadError?.();
-                if (error) throw error;
-                if (options.sessionLinkReadFails?.()) throw new Error('Session links unavailable');
-                const page = await collections.sessionLinks.query(...args);
-                sessionLinkPageSizes.push(page.rows.length);
-                return page;
-            },
-        }],
+        ['session-links', sessionLinksReader],
         ['user-marks', collections.userMarks],
     ]);
     const dataClient = {
@@ -249,6 +251,7 @@ function createHarness(options: Readonly<{
         async openCollectionQuery() {
             throw new Error('This mounted journey opens no declared UI query.');
         },
+        async watchAccountData() { return { dispose() {} }; },
         accountKv: accountKv.kv,
     } as unknown as PluginUiDataClient;
 
@@ -391,8 +394,16 @@ function createHarness(options: Readonly<{
         input: unknown;
         signal?: AbortSignal;
     }>) {
-        const action = String(request.action);
+        const action = testkitTriageActionId(request.action);
         if (retired) throw new Error('triage:test:surfaceRetired');
+        if (action === 'sessions/read-source-links-v1') {
+            const error = options.sessionLinkReadError?.();
+            if (error) throw error;
+            if (options.sessionLinkReadFails?.()) throw new Error('Session links unavailable');
+            return await readTestkitSourceSessionLinks(request.input, {
+                collections: { ...collections, sessionLinks: sessionLinksReader }, contributions: admitted, signal: request.signal,
+            });
+        }
         if (action === 'entries/reobserve-v1') {
             const input = TriageReobserveEntryInputV1Schema.parse(request.input);
             const result = await reobserveTriageEntry(input, {
@@ -400,10 +411,13 @@ function createHarness(options: Readonly<{
                     const row = await findConfiguredSourceInstanceRow(collections.sourceInstances, sourceInstanceId, options);
                     return row?.value.lifecycle === CORPUS_SOURCE_INSTANCE_LIFECYCLE.active ? row.value.configured : null;
                 },
-                readAdmittedSources: async () => admitted,
+                readSourceSnapshot: async () => ({ contributions: admitted }),
                 executeGet: async () => ({
                     kind: 'present',
                     localRef: { kindId, collisionScope: input.entryRef.collisionScope, entryId: input.entryRef.entryId },
+                    ...(options.repositories?.[input.entryRef.entryId] === undefined
+                        ? {}
+                        : { repository: options.repositories[input.entryRef.entryId] }),
                     locator: testkitLocator(),
                     snapshot: { ...testkitSnapshot(), reviewRevision: {
                         baseSha: 'base', headSha: `head-${input.entryRef.entryId}`, nativeRevision: `rev-${input.entryRef.entryId}`,
@@ -419,9 +433,7 @@ function createHarness(options: Readonly<{
         }
         if (action === 'entries/read-detail-v1') {
             return await readTriageEntryDetail(TriageReadEntryDetailInputV1Schema.parse(request.input), {
-                sourceInstances: collections.sourceInstances,
-                sessionLinks: collections.sessionLinks,
-                readSessionSummary: async () => null,
+                sourceRelations: createTestkitSourceSessionRelations({ collections, contributions: admitted, signal: request.signal }),
                 signal: request.signal,
             });
         }
@@ -445,9 +457,17 @@ function createHarness(options: Readonly<{
             return await startTriageEntrySession(
                 TriageStartEntrySessionInputV1Schema.parse(request.input),
                 {
-                    collections: { sessionLinks },
+                    linkSession: async (link) => {
+                        const relations = createTestkitSourceSessionRelations({
+                            collections: { ...collections, sessionLinks },
+                            contributions: admitted,
+                            signal: request.signal,
+                        });
+                        const result = await relations.write({ ...link, linked: true });
+                        return { status: result.status === 'linked' ? 'linked' : 'failed' };
+                    },
                     execute: executeSessionAction,
-                    nowMs: () => 2_000,
+                    signal: request.signal,
                 },
             );
         }
@@ -465,13 +485,13 @@ function createHarness(options: Readonly<{
         if (action === 'projects.list') {
             projectsSignal = request.signal;
             if (options.deferProjectsRead === true) {
-                await new Promise<never>((_resolve, reject) => request.signal?.addEventListener(
-                    'abort',
-                    () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })),
-                    { once: true },
-                ));
+                await new Promise<void>((resolve, reject) => {
+                    releaseProjectsRead = resolve;
+                    request.signal?.addEventListener('abort',
+                        () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })), { once: true });
+                });
             }
-            return { items: [], truncated: false };
+            return { items: options.projects ?? [], truncated: false };
         }
         if (action === 'sessions.spawn.profiles.list') {
             referenceReads.push('sessions.spawn.profiles.list');
@@ -487,7 +507,7 @@ function createHarness(options: Readonly<{
         }
         return await listTriageEntries(TriageListEntriesInputV1Schema.parse(request.input), {
             sourceInstances: collections.sourceInstances,
-            readAdmittedSources: async () => admitted,
+            readSourceSnapshot: async () => ({ contributions: admitted }),
             executeScan,
             nowMs: () => Date.now(),
         });
@@ -521,6 +541,7 @@ function createHarness(options: Readonly<{
         get projectsSignal() {
             return projectsSignal;
         },
+        releaseProjectsRead: () => { releaseProjectsRead?.(); },
         setMountRetirement: (retire: () => Promise<void>) => {
             retireMounted = retire;
         },
@@ -556,6 +577,14 @@ async function mountShell(
         return options.onRender === undefined ? surface : createElement(Profiler, { id: 'triage-list', onRender: options.onRender }, surface);
     };
     let fixture!: PluginUiTestkit;
+    const executeMounted = async (input: unknown, invocationSurface: 'ui' | 'agent', signal = new AbortController().signal) => (
+        await createTriageMountedUiActionHandler()(TriageMountedUiInputV1Schema.parse(input), {
+            plugin: { id: 'happier.triage', version: '0.0.0' },
+            contribution: { id: 'ui/mounted-v1', qualifiedId: 'happier.triage/actions/ui/mounted-v1' },
+            invocationSurface, signal,
+            ui: fixture.context.hostApi, ephemeralSharedScope,
+        })
+    );
     await act(async () => {
         fixture = await createPluginUiTestkit({
             identity: { instanceId: 'fixture-instance-187', mountNonce: 'fixture-mount-187' },
@@ -572,13 +601,17 @@ async function mountShell(
                 publishCurrentUiContext: ({ enrichment }) => { published = enrichment; },
                 readSession: ({ sessionId }) => harness.sessionStates[sessionId] ?? null,
                 watchSession: () => undefined,
-                executeAction: async ({ action, input, signal }) => await harness.executeAction({ action, input, signal }),
+                executeAction: async ({ action, input, signal }) => (
+                    testkitTriageActionId(action) === TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1
+                        ? await executeMounted(input, 'ui', signal)
+                        : await harness.executeAction({ action, input, signal })
+                ),
                 openNewSession: async ({ request, preparedReviewWorkspace }) => {
                     harness.newSessionSeeds.push(request);
                     if (preparedReviewWorkspace !== undefined) {
                         harness.preparedNewSessionSelections.push(preparedReviewWorkspace);
                     }
-                    if (harness.newSessionSeedResult !== undefined) throw new Error('New Session unavailable');
+                    if (harness.newSessionSeedResult !== undefined) throw harness.newSessionSeedResult;
                 },
                 selectActionInput: async ({ request }) => {
                     if ('operation' in request) {
@@ -614,7 +647,7 @@ async function mountShell(
                                 identity: { pluginId: 'happier.test.agent', localId: 'agent' },
                             },
                             directory: { kind: 'path', path: '/workspaces/example' },
-                        } satisfies PluginUiSessionServerStartDraftV1,
+                        } satisfies SessionServerStartSpawnDraftV1,
                     } as never;
                 },
                 readComposer: async ({ ref }) => {
@@ -652,7 +685,8 @@ async function mountShell(
                     return { status: 'applied' as const, revision: 2 };
                 },
                 // The host owns history and settlement; the surface only writes
-                // the lens and consumes what settles.
+                // the lens and consumes what settles. LIST-R2 also publishes
+                // the opening route so the host can name its view.
                 replacePageLocation: ({ subPath }) => {
                     locations.push(subPath);
                     return subPath;
@@ -666,18 +700,24 @@ async function mountShell(
     // after automatic open, just as it does in the live host.
     harness.setMountRetirement(async () => { await fixture.retire('session_opened'); });
     await act(async () => {
-        await refreshTriageListWindow('view', fixture.context.hostApi, ephemeralSharedScope);
+        const idle = () => readTriageListWindowSnapshot(fixture.context.hostApi, ephemeralSharedScope).pending === 'idle';
+        if (idle()) return;
+        await new Promise<void>(resolve => {
+            let unsubscribe = () => {};
+            const settleWindow = () => {
+                if (!idle()) return;
+                unsubscribe();
+                resolve();
+            };
+            unsubscribe = subscribeToTriageListWindow(fixture.context.hostApi, settleWindow, ephemeralSharedScope);
+            settleWindow();
+        });
     });
     return { shell: fixture, locations, invokeMounted: async (operation) => {
         const command = published?.commands?.find((entry) => entry.command.kind === 'executeAction');
         if (command?.command.kind !== 'executeAction') throw new Error('Expected mounted action address');
         const address = TriageMountedUiInputV1Schema.parse(command.command.input);
-        return await createTriageMountedUiActionHandler()({ mountId: address.mountId, operation }, {
-            plugin: { id: 'happier.triage', version: '0.0.0' },
-            contribution: { id: 'ui/mounted-v1', qualifiedId: 'happier.triage/actions/ui/mounted-v1' },
-            invocationSurface: 'agent', signal: new AbortController().signal,
-            ui: fixture.context.hostApi, ephemeralSharedScope,
-        });
+        return await executeMounted({ mountId: address.mountId, operation }, 'agent');
     } };
 }
 
@@ -711,14 +751,14 @@ async function pressRow(
 
 async function chooseRow(label: string): Promise<void> {
     const mode = document.querySelector<HTMLElement>('[data-testid="happier-list-selection-mode"]');
-    if (!mode?.textContent?.includes('Done selecting')) {
+    if (mode?.textContent !== 'Done') {
         await act(async () => { mode?.click(); });
     }
     await pressRow(label);
 }
 
 /**
- * The bulk action picker: one compact menu ("Action · Ask") in the list toolbar beside "Done selecting", so a live
+ * The bulk action picker: one compact menu ("Action · Ask") in the list toolbar beside "Done", so a live
  * selection never pushes an inline list of buttons into the rows. Read the way a reader does: open the menu, read
  * its radio rows, close it again.
  */
@@ -765,16 +805,17 @@ describe('selecting several PRs & Issues rows', () => {
             await settle();
             expect(document.body.textContent).toContain('With an agent');
         });
-        // The fixture has three visible entries. Each exact relation is one page,
-        // irrespective of the six Account-wide pages the old join traversed.
+        // One exact entry-set query covers the three visible entries, regardless
+        // of the many Account-wide pages an inventory walk would traverse.
         expect({
-            exactRelations: harness.sessionLinkQueries.every(query => query.prefix?.length === 1),
+            exactRelations: harness.sessionLinkQueries.every(query => query.prefixes?.length
+                === gridRows().filter(row => row.closest('[data-testid^="triage-entry-drag:"]')).length),
             continued: harness.sessionLinkQueries.some(query => query.cursor !== undefined),
             queries: harness.sessionLinkQueries.length,
             rowsRead: harness.sessionLinkPageSizes.reduce((sum, size) => sum + size, 0),
         }).toEqual({
             exactRelations: true, continued: false,
-            queries: gridRows().filter(row => row.closest('[data-testid^="triage-entry-drag:"]')).length,
+            queries: 1,
             rowsRead: 1,
         });
     });
@@ -800,13 +841,13 @@ describe('selecting several PRs & Issues rows', () => {
         });
         const continuationReads = harness.sessionLinkQueries.filter(query => query.cursor !== undefined);
         expect(continuationReads).toHaveLength(1);
-        expect(continuationReads[0]!.prefix).toHaveLength(1);
+        expect(continuationReads[0]!.prefixes).toHaveLength(3);
         expect(harness.sessionLinkQueries.some(query => query.cursor === undefined
-            && JSON.stringify(query.prefix) === JSON.stringify(continuationReads[0]!.prefix))).toBe(true);
+            && JSON.stringify(query.prefixes) === JSON.stringify(continuationReads[0]!.prefixes))).toBe(true);
         expect(harness.sessionLinkPageSizes.reduce((sum, size) => sum + size, 0)).toBe(201);
     });
 
-    it('keeps one sequential row stop with named Peek and Move access in the composed Triage Collection', async () => {
+    it('keeps one sequential row stop and named Move access in the composed Triage Collection', async () => {
         await mountShell(createHarness(), { overlays: true });
         await settle();
         const rows = gridRows().filter(row => row.closest('[data-testid^="triage-entry-drag:"]'));
@@ -814,7 +855,7 @@ describe('selecting several PRs & Issues rows', () => {
         const primary = (row: HTMLElement) => row.querySelector<HTMLElement>('[role="gridcell"] [role="button"]')!;
         const secondary = (row: HTMLElement) => [
             row.closest<HTMLElement>('[data-testid^="triage-entry-drag:"]')!,
-            ...row.querySelectorAll<HTMLElement>('[data-testid$=":peek"]'),
+            ...(row.closest('[data-testid^="triage-entry-drag:"]')?.querySelectorAll<HTMLElement>('[aria-label="More actions"]') ?? []),
         ];
         const focused = rows[1]!;
         await act(async () => { primary(focused).focus(); });
@@ -830,17 +871,11 @@ describe('selecting several PRs & Issues rows', () => {
             .querySelectorAll<HTMLElement>('a[href], button, input, select, textarea, [tabindex]')))
             .filter(control => control.tabIndex >= 0 && !control.matches(':disabled'));
         expect(sequential).toEqual([primary(focused)]);
-        const peek = focused.querySelector<HTMLElement>('[data-testid$=":peek"]');
-        if (peek !== null) {
-            const wasExpanded = peek.getAttribute('aria-expanded');
-            await act(async () => { peek.click(); });
-            expect(peek.getAttribute('aria-expanded')).not.toBe(wasExpanded);
-        }
+        expect(focused.querySelector('[data-testid$=":peek"]')).toBeNull();
         await act(async () => { primary(focused).dispatchEvent(new KeyboardEvent('keydown', {
             key: 'F10', shiftKey: true, bubbles: true, cancelable: true,
         })); });
         const menuLabels = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).map(item => item.textContent ?? '');
-        expect(menuLabels.some(label => label.includes('Peek'))).toBe(peek !== null);
         expect(menuLabels.some(label => label.includes('Move item'))).toBe(true);
         expect(selectedLabels()).toEqual([]);
     });
@@ -856,17 +891,20 @@ describe('selecting several PRs & Issues rows', () => {
         expect(document.body.textContent).not.toContain('Some linked Session activity could not be read.');
         expect(rowNamed('Replace the duplicated normalizer')).toBeDefined();
         expect(harness.diagnostics).toContainEqual(expect.objectContaining({
-            code: 'triage_session_links_read_unavailable', message: 'Session links unavailable',
+            code: 'triage_session_links_read_unavailable',
+            details: { code: 'internal_error', retryable: false },
         }));
     });
 
-    it('retries a retryable Account link read once before showing a persistent failure', async () => {
+    it('settles a retryable Account link refusal without replay and recovers only on explicit Retry', async () => {
         let failuresRemaining = 0;
+        let relationAttempts = 0;
         const harness = createHarness({ sessionStates: { 'linked-session': {
             sessionId: 'linked-session', lifecycle: 'active', runtime: 'idle',
             operational: 'ready', pendingPermissions: [],
             workStatus: { state: 'ready', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Ready' },
         } }, sessionLinkReadError: () => {
+            relationAttempts += 1;
             if (failuresRemaining === 0) return undefined;
             failuresRemaining -= 1;
             return new PluginError({ code: 'plugin_account_storage_unavailable', retryable: true });
@@ -879,22 +917,24 @@ describe('selecting several PRs & Issues rows', () => {
         });
         const { shell } = await mountShell(harness);
         await settle();
+        const initialAttempts = relationAttempts;
         failuresRemaining = 1;
         await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Refresh' })); });
         await settle();
-        expect(document.body.textContent).not.toContain('Some linked Session activity could not be read.');
-
-        failuresRemaining = 2;
-        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Refresh' })); });
         await vi.waitFor(async () => {
             await settle();
             expect(document.body.textContent).toContain('Some linked Session activity could not be read.');
         });
+        expect(relationAttempts - initialAttempts).toBe(1);
         expect(failuresRemaining).toBe(0);
         expect(harness.diagnostics).toContainEqual(expect.objectContaining({
             code: 'triage_session_links_read_unavailable',
             details: { code: 'plugin_account_storage_unavailable', retryable: true },
         }));
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Retry' })); });
+        await settle();
+        expect(relationAttempts - initialAttempts).toBe(2);
+        expect(document.body.textContent).not.toContain('Some linked Session activity could not be read.');
     });
 
     it('groups linked working Sessions live without opening a detail', async () => {
@@ -918,7 +958,7 @@ describe('selecting several PRs & Issues rows', () => {
             expect(document.body.textContent).toContain('With an agent');
         });
         expect(rowNamed('Replace the duplicated normalizer')).toBeDefined();
-        expect(locations).toEqual([]);
+        expect(locations).toEqual(['']);
 
         await settle();
         const commitsBeforeTitle = commits;
@@ -1195,7 +1235,7 @@ describe('selecting several PRs & Issues rows', () => {
         expect(document.body.textContent).toContain('None of your configured actions');
     });
 
-    it.each(['ui', 'agent'])('shows one truthful Stop control and shares cancellation with the %s caller', async (caller) => {
+    it.each(['ui', 'agent'])('shows one truthful Stop control and stops later bulk work for the %s caller', async (caller) => {
         const harness = createHarness({ deferProjectsRead: true });
         const { shell, invokeMounted } = await mountShell(harness, { overlays: true });
         await chooseRow('Replace the duplicated normalizer');
@@ -1217,7 +1257,13 @@ describe('selecting several PRs & Issues rows', () => {
         });
         await settle();
 
-        expect(harness.projectsSignal?.aborted).toBe(true);
+        // Stop withdraws the bulk run; the finite reference read can finish
+        // without admitting any later Session or Composer work (5ddd64b500).
+        await act(async () => { harness.releaseProjectsRead(); });
+        await settle();
+        expect(harness.lifecycle).toEqual([]);
+        expect(harness.newSessionSeeds).toEqual([]);
+        expect(await shell.queryByRole('button', { name: 'Stop' })).toBeUndefined();
         expect(selectedLabels()).toHaveLength(1);
         expect(document.querySelector('[data-testid="triage-bulk-action-bar"]')).not.toBeNull();
     });
@@ -1282,7 +1328,7 @@ describe('selecting several PRs & Issues rows', () => {
                 },
             }],
         });
-        expect(locations).toEqual([]);
+        expect(locations).toEqual(['']);
     });
 
     it('carries a Launch Profile worktree answer into the attach-all seed', async () => {
@@ -1352,14 +1398,21 @@ describe('selecting several PRs & Issues rows', () => {
         expect(harness.preparedNewSessionSelections).toEqual([]);
         expect(harness.lifecycle).toEqual([]);
         expect(harness.wasRetired).toBe(false);
-        expect(locations).toEqual([]);
+        expect(locations).toEqual(['']);
         expect(document.body.textContent).toContain('Each pull request needs its own review workspace.');
         expect(document.body.textContent).not.toContain('could not be used');
     });
 
     it('carries one bulk-selected PR through the exact prepared-workspace operation', async () => {
+        const repository = { kind: 'github', deployment: 'https://example.test', repository: 'example/repository' } as const;
         const harness = createHarness({
             omitScanReviewRevision: true,
+            repositories: { '17': repository },
+            projects: [{
+                projectKey: { id: 'prepared-review-project' },
+                serverId: 'server-a', machineId: 'machine-a', rootPath: '/workspaces/example',
+                forge: repository, reachable: true, worktrees: [],
+            }],
             actions: {
                 v: 1,
                 actions: [{
@@ -1400,6 +1453,24 @@ describe('selecting several PRs & Issues rows', () => {
         expect(harness.lifecycle).toEqual([]);
     });
 
+    it('shows a refused bulk seed with the host code and request id', async () => {
+        const harness = createHarness({
+            newSessionSeedResult: new PluginError({ code: 'target_unavailable', details: { requestId: 'bulk-seed-request' } }),
+        });
+        const { shell } = await mountShell(harness);
+        await chooseRow('Replace the duplicated normalizer');
+        await chooseRow('Extract the selection reducer');
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Attach to New Session' })); });
+        await settle();
+        expect(harness.newSessionSeeds).toHaveLength(1);
+        const details = await shell.queryByRole('button', { name: 'Details' });
+        expect(details).toBeDefined();
+        if (details === undefined) return;
+        await act(async () => { await shell.press(details); });
+        expect(document.body.textContent).toContain('target_unavailable');
+        expect(document.body.textContent).toContain('bulk-seed-request');
+    });
+
     it('honours a direct bulk destination even when the action defaults to compose', async () => {
         // The destination is an explicit reader choice. It overrides the
         // single-entry compose default and reaches the canonical structured
@@ -1432,6 +1503,9 @@ describe('selecting several PRs & Issues rows', () => {
         });
         await settle();
 
+        // Prompt resolution crosses an additional host round trip. Wait for
+        // the real sequence's terminal boundary rather than a fixed tick count.
+        await expect.poll(() => harness.lifecycle.at(-1)).toBe('session.open');
         expect(harness.lifecycle.filter((step) => step === 'session.spawn_new')).toHaveLength(1);
         expect(harness.lifecycle.filter((step) => step === 'session.message.send')).toHaveLength(1);
         expect(harness.lifecycle.at(-1)).toBe('session.open');
@@ -1487,7 +1561,7 @@ describe('selecting several PRs & Issues rows', () => {
         expect(harness.composerTransactions).toEqual([]);
         expect(harness.newSessionSeeds).toEqual([]);
         expect(harness.wasRetired).toBe(false);
-        expect(locations).toEqual([]);
+        expect(locations).toEqual(['']);
         await expect(shell.getByRole('status', {
             name: 'A formal code review cannot be started in bulk from here, so nothing was started.',
         })).resolves.toBeDefined();

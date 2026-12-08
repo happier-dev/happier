@@ -1,5 +1,8 @@
+import { buildNewSessionAuthoringDraftFromTempData, buildNewSessionTempDataFromAuthoringDraft } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
+import type { SessionAuthoringPresentation } from '@/components/sessions/new/newSessionSeedNavigation';
 import type { SessionAuthoringOpenResultV1 } from '@happier-dev/protocol/plugins/ui';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
+import { resolveSessionApprovalProfileReferenceV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { openOrdinaryNewSessionSeed } from '@/components/sessions/new/newSessionSeedNavigation';
@@ -13,11 +16,12 @@ import { resolveMachineControlTargetForSessionFromState } from '@/sync/domains/s
 import { readSessionSnapshotForAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from './actionAccountContext';
+import { isSessionMachineAccessRemoved } from '@/components/sessions/access/sessionMachineAccessRemoved';
 
 type AuthoringOpenArgs = Parameters<NonNullable<ActionExecutorDeps['sessionAuthoringOpen']>>[0];
 
 async function openSourceSessionDraft({ input, context }: AuthoringOpenArgs,
-    capturedAccount?: LazyActionAccountContext): Promise<SessionAuthoringOpenResultV1> {
+    capturedAccount?: LazyActionAccountContext, presentation?: SessionAuthoringPresentation): Promise<SessionAuthoringOpenResultV1> {
     if (!('sourceSession' in input)) return { kind: 'invalid', reason: 'seed_invalid' };
     const address = input.sourceSession;
     if (context.serverId && !areServerProfileIdentifiersEquivalent(context.serverId, address.serverId)) {
@@ -51,15 +55,27 @@ async function openSourceSessionDraft({ input, context }: AuthoringOpenArgs,
         const target = resolveMachineControlTargetForSessionFromState({ ...getStorage().getState(),
             sessions: { [session.id]: session }, sessionListRowsByServerId: {},
         }, { ...account.accountLifetime.scope, sessionId: session.id });
-        const configuration = buildNewSessionTempDataFromSessionConfiguration({ session,
-            machineId: target?.machineId ?? metadata.machineId ?? null,
-            directoryOverride: target?.basePath ?? metadata.path ?? null });
+        const approvalProfileId = resolveSessionApprovalProfileReferenceV1(metadata);
+        const approvalProfile = approvalProfileId && metadata.approvalProfileTeamOrGroupDerived !== true
+            ? await account.readArtifactHeader(approvalProfileId, { signal: context.signal }) : null;
+        let configuration = buildNewSessionTempDataFromSessionConfiguration({ session,
+            machineId: isSessionMachineAccessRemoved({ session }) ? null : target?.machineId ?? metadata.machineId ?? null,
+            directoryOverride: target?.basePath ?? metadata.path ?? null, approvalProfile });
+        if (input.seed?.directoryIntent?.kind === 'managed') {
+            configuration = { ...configuration, directory: '', directoryKind: 'managed' };
+        }
+        if (input.connectedServices !== undefined) {
+            configuration = buildNewSessionTempDataFromAuthoringDraft({
+                draft: { ...buildNewSessionAuthoringDraftFromTempData(configuration), connectedServices: input.connectedServices },
+                machineId: configuration.machineId ?? null,
+            });
+        }
         const machineId = configuration.machineId;
         const directory = configuration.directory;
         const outcome = await openOrdinaryNewSessionSeed({
-            seed: { placement: machineId
-                ? { kind: 'exactTarget', serverId: account.serverId, machineId, ...(directory ? { directory } : {}) }
-                : { kind: 'currentTarget', ...(directory ? { directory } : {}) } },
+            seed: { ...(machineId ? { placement: { kind: 'exactTarget', serverId: account.serverId, machineId, ...(directory ? { directory } : {}) } } : directory ? { placement: { kind: 'currentTarget', directory } } : {}), ...input.seed },
+            ...(input.replay ? { sourceContextHandoff: { sourceContext: { v: 1, kind: 'session_replay', sourceSessionId: address.sessionId, forkPoint: input.replay }, sourceContextServerId: address.serverId } } : {}),
+            ...(presentation ? { presentation } : {}),
             configurationDraft: buildNewSessionConfigurationDraft(configuration),
             scope: account.accountLifetime.scope, signal: context.signal, isCurrent: account.accountLifetime.isCurrent,
         });
@@ -77,18 +93,22 @@ async function openSourceSessionDraft({ input, context }: AuthoringOpenArgs,
 
 /** Presentation only: the ordinary composer retains sole ownership of edits and explicit Send. */
 export async function openSessionAuthoringDraft(args: AuthoringOpenArgs,
-    capturedAccount?: LazyActionAccountContext): Promise<SessionAuthoringOpenResultV1> {
+    capturedAccount?: LazyActionAccountContext, presentation?: SessionAuthoringPresentation): Promise<SessionAuthoringOpenResultV1> {
     const { input, context } = args;
-    if ('sourceSession' in input) return openSourceSessionDraft(args, capturedAccount);
-    const lifetime = captureActiveServerAccountScopeLifetime();
+    if ('sourceSession' in input) return openSourceSessionDraft(args, capturedAccount, presentation);
+    const lifetime = capturedAccount?.accountLifetime ?? captureActiveServerAccountScopeLifetime();
     if (!lifetime
         || (context.serverId && !areServerProfileIdentifiersEquivalent(context.serverId, lifetime.scope.serverId))
         || (context.runtimeAccountId && context.runtimeAccountId !== lifetime.scope.accountId)) {
         return { kind: 'stale', reason: 'host_retired' };
     }
     const pluginId = context.actionCaller?.kind === 'plugin' ? context.actionCaller.pluginId : undefined;
+    const opensInvestigationSession = input.seed.forgeEvidence
+        && input.seed.placement?.kind === 'exactTarget' && input.seed.placement.directory;
     const outcome = await openOrdinaryNewSessionSeed({
         seed: input.seed,
+        ...(opensInvestigationSession ? { afterSend: 'open' as const } : {}),
+        ...(presentation ? { presentation } : {}),
         ...(pluginId ? { pluginId } : {}),
         scope: lifetime.scope,
         ...(context.signal ? { signal: context.signal } : {}),

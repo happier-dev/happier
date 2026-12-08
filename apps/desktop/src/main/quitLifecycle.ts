@@ -9,8 +9,9 @@ export class DesktopQuitLifecycle {
     private exiting = false;
 
     constructor(private readonly dependencies: Readonly<{
-        app: Pick<App, 'on' | 'quit'>;
+        app: Pick<App, 'on' | 'quit' | 'exit'>;
         eventBus: DesktopEventBus;
+        releaseHttpRequests: (senderId: number) => void;
         ensureMainWindow: () => Promise<void>;
         showMainWindow: () => void;
         shutdownForProcessExit: () => Promise<void>;
@@ -24,29 +25,39 @@ export class DesktopQuitLifecycle {
             if (!this.exiting) this.requestQuit();
         });
 
-        let shutdownSettled = false;
         let shutdownStarted = false;
         dependencies.app.on('will-quit', (event) => {
-            if (shutdownSettled) return;
             event.preventDefault();
             if (shutdownStarted) return;
             shutdownStarted = true;
             void dependencies.shutdownForProcessExit()
                 .catch((error: unknown) => console.error('[quit] Iroh shutdown failed', error))
                 .finally(() => {
-                    shutdownSettled = true;
-                    dependencies.app.quit();
+                    // All windows have closed and cleanup has settled; finish this exit
+                    // instead of re-entering Electron's cancelled quit sequence.
+                    dependencies.app.exit(0);
                 });
         });
     }
 
     attachWindow(window: BrowserWindow): void {
+        const sender = window.webContents;
+        const senderId = sender.id;
+        const releaseRenderer = () => {
+            this.dependencies.eventBus.releaseSender(sender);
+            this.dependencies.releaseHttpRequests(senderId);
+            this.dispatched = false;
+        };
+        sender.on('render-process-gone', releaseRenderer);
+        sender.on('did-start-navigation', (details) => {
+            if (details.isMainFrame && !details.isSameDocument) releaseRenderer();
+        });
         window.on('close', (event) => {
             if (this.exiting) return;
             event.preventDefault();
             this.requestQuit();
         });
-        window.on('closed', () => this.dependencies.eventBus.releaseSender(window.webContents));
+        window.on('closed', releaseRenderer);
     }
 
     /** Called after the event bridge registers the shared renderer's quit listener. */

@@ -4,7 +4,6 @@ import {
   MAX_TRIAGE_REPOSITORY_PATH_UTF8_BYTES_V1,
   MAX_TRIAGE_ROUTING_TOKEN_UTF8_BYTES_V1,
   MAX_TRIAGE_ROW_FACT_VALUE_UTF8_BYTES_V1,
-  MAX_TRIAGE_ROW_FACTS_V1,
   MAX_TRIAGE_TEXT_UTF8_BYTES_V1,
   normalizeTriageSingleLineV1,
   projectTriageDisplayTextV1,
@@ -35,6 +34,11 @@ const MERGE_STATUS_TONE: Readonly<Record<AzurePullRequestMergeStatus, TriageRowF
   failure: 'danger',
 };
 
+/** Preserve the repository key whole because a shortened token addresses a different route. */
+export function projectAzureTriageRoutingToken(repositoryKey: string): string | null {
+  return fittingWithin(normalizeTriageSingleLineV1(repositoryKey), MAX_TRIAGE_ROUTING_TOKEN_UTF8_BYTES_V1);
+}
+
 /**
  * Project one mapped Azure pull request into the closed public present observation.
  *
@@ -64,17 +68,9 @@ export function projectAzurePresentObservation(input: Readonly<{
     ? projectTriageDisplayTextV1(entry.locator.repositoryId, MAX_TRIAGE_TEXT_UTF8_BYTES_V1)
     : projectedScope;
   const scopeDisplayName = projectTriageDisplayTextV1(entry.locator.repositoryName, MAX_TRIAGE_TEXT_UTF8_BYTES_V1);
-  const displayPath = projectTriageDisplayTextV1(
-    `${scopeLabel.value} !${entry.entryId}`,
-    MAX_TRIAGE_TEXT_UTF8_BYTES_V1,
-  );
   const createdAtMs = readEpochMs(entry.createdAt);
-  const webUrl = fittingLocation(buildPullRequestWebUrl(entry));
-  // §2.10: the routing token is `repositoryKey`, verbatim — this source is its only parser, so a
-  // shortened one would be a wrong route rather than a shortened label. It is omitted instead.
-  const routingToken = fittingWithin(
-    normalizeTriageSingleLineV1(entry.locator.repositoryKey),
-    MAX_TRIAGE_ROUTING_TOKEN_UTF8_BYTES_V1,
+  const locator = projectAzurePullRequestLocator(
+    entry.locator.repositoryKey, entry.locator.webUrl, entry.entryId, scopeLabel.value,
   );
   const nativeRevision = fittingWithin(
     normalizeTriageSingleLineV1(entry.headCommitId ?? ''),
@@ -117,17 +113,10 @@ export function projectAzurePresentObservation(input: Readonly<{
       || author?.truncated === true
       || designation.truncated
       || facts.truncated
-      || routingToken === null
-      || (webUrl === null && entry.locator.webUrl !== null)
+      || locator.routingToken === undefined
+      || (locator.webUrl === undefined && entry.locator.webUrl !== null)
       ? { projectionTruncated: true as const }
       : {}),
-  };
-
-  const locator: TriageEntryLocatorV1 = {
-    v: 1,
-    ...(webUrl === null ? {} : { webUrl }),
-    displayPath: displayPath.value,
-    ...(routingToken === null ? {} : { routingToken }),
   };
 
   // The forge repository, in the vocabulary a project's resolved
@@ -220,10 +209,22 @@ function readPresentationState(
  * nothing to compose from and the field is omitted — a relative or invented link is worse than
  * no link.
  */
-function buildPullRequestWebUrl(entry: AzurePullRequestEntry): string | null {
-  const repositoryWebUrl = entry.locator.webUrl;
-  if (repositoryWebUrl === null) return null;
-  return `${repositoryWebUrl.replace(/\/+$/u, '')}/pullrequest/${entry.entryId}`;
+export function projectAzurePullRequestLocator(
+  repositoryKey: string,
+  repositoryWebUrl: string | null,
+  entryId: string,
+  scopeLabel = repositoryKey,
+): TriageEntryLocatorV1 {
+  const webUrl = repositoryWebUrl === null ? null
+    : fittingLocation(`${repositoryWebUrl.replace(/\/+$/u, '')}/pullrequest/${entryId}`);
+  const routingToken = projectAzureTriageRoutingToken(repositoryKey);
+  const displayPath = projectTriageDisplayTextV1(`${scopeLabel} !${entryId}`, MAX_TRIAGE_TEXT_UTF8_BYTES_V1);
+  return {
+    v: 1,
+    ...(webUrl === null ? {} : { webUrl }),
+    displayPath: displayPath.value,
+    ...(routingToken === null ? {} : { routingToken }),
+  };
 }
 
 function dedupeInvolvement(
@@ -238,24 +239,33 @@ function projectRowFacts(facts: readonly AzureRowFact[]): Readonly<{
 }> {
   const projected: TriageRowFactV1[] = [];
   const seen = new Set<string>();
-  let truncated = false;
+  const labels: string[] = [];
 
-  facts.forEach((fact, index) => {
-    const candidate = projectRowFact(fact, index);
-    if (candidate === null) return;
-    if (seen.has(candidate.id)) return;
-    if (projected.length >= MAX_TRIAGE_ROW_FACTS_V1) {
-      truncated = true;
+  facts.forEach((fact) => {
+    if (fact.kind === 'label') {
+      labels.push(fact.value);
       return;
     }
+    const candidate = projectRowFact(fact);
+    if (seen.has(candidate.id)) return;
     seen.add(candidate.id);
     projected.push(candidate);
   });
 
-  return { facts: projected, truncated };
+  // Labels are one semantic row fact, rather than an unbounded fact per label.
+  // Native detail keeps the complete labels; this display uses the incumbent bound.
+  const labelSummary = projectTriageDisplayTextV1(labels.join(', '), MAX_TRIAGE_ROW_FACT_VALUE_UTF8_BYTES_V1);
+  if (labelSummary.value.length > 0) projected.push({
+    id: 'azure-devops/tags',
+    importance: 'supplementary',
+    value: { kind: 'text', value: labelSummary.value },
+  });
+  return { facts: projected, truncated: labelSummary.truncated };
 }
 
-function projectRowFact(fact: AzureRowFact, index: number): TriageRowFactV1 | null {
+export const AZURE_MERGE_STATUS_FACT_ID = 'azure-devops/merge-status';
+
+function projectRowFact(fact: Exclude<AzureRowFact, Readonly<{ kind: 'label' }>>): TriageRowFactV1 {
   switch (fact.kind) {
     case 'reviewerVote':
       return {
@@ -270,7 +280,7 @@ function projectRowFact(fact: AzureRowFact, index: number): TriageRowFactV1 | nu
       };
     case 'mergeStatus':
       return {
-        id: 'azure-devops/merge-status',
+        id: AZURE_MERGE_STATUS_FACT_ID,
         label: 'Merge',
         importance: 'primary',
         value: {
@@ -295,15 +305,6 @@ function projectRowFact(fact: AzureRowFact, index: number): TriageRowFactV1 | nu
         importance: 'secondary',
         value: { kind: 'status', value: 'Set', tone: 'warning' },
       };
-    case 'label': {
-      const value = boundedFactText(fact.value);
-      if (value.length === 0) return null;
-      return {
-        id: `azure-devops/tag/${index}`,
-        importance: 'supplementary',
-        value: { kind: 'text', value },
-      };
-    }
   }
 }
 

@@ -2,7 +2,7 @@ import * as React from 'react';
 import { isSameWidgetDefinitionV1, widgetCandidateDefinitionV1, readWidgetDefinitionArtifactSummaryV1, type WidgetInstanceV1 } from '@happier-dev/protocol/widgets';
 import { useShallow } from 'zustand/react/shallow';
 import { describeAuthoredWidgetDefinitionV1, describeBuiltinWidgetInstance, describeWidgetDefinitionSummaryV1, type WidgetCandidate } from '@/components/widgets/widgetCatalog';
-import { storage, useActiveServerAccountScope, useArtifact } from '@/sync/domains/state/storage';
+import { useStorage, useActiveServerAccountScope, useArtifact } from '@/sync/domains/state/storage';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 
@@ -23,7 +23,7 @@ function resolveWidgetInstanceDescriptor(scope: AccountScope, viewer: AccountSco
 export function useWidgetInstanceDescriptors(scope: AccountScope, instances: readonly WidgetInstanceV1[],
     candidates: readonly WidgetCandidate[]): readonly (WidgetCandidate | null)[] {
     const viewer = useActiveServerAccountScope();
-    const artifacts = storage(useShallow(state => instances.map(instance => instance.definition.kind === 'artifact'
+    const artifacts = useStorage(useShallow(state => instances.map(instance => instance.definition.kind === 'artifact'
         ? state.artifacts[instance.definition.artifactId] ?? null : null)));
     return React.useMemo(() => instances.map((instance, index) => resolveWidgetInstanceDescriptor(scope, viewer, instance,
         candidates.find(candidate => isSameWidgetDefinitionV1(widgetCandidateDefinitionV1(candidate), instance.definition)), artifacts[index])),

@@ -1,9 +1,11 @@
 import {
   getReleaseRingCatalogEntry,
+  resolveCliInvokerNameForPublicRing,
   type PublicReleaseRingId,
 } from '@happier-dev/release-runtime/releaseRings';
 
 import type { FirstPartyRuntimeKind } from './runtimeKinds.js';
+import { CLI_OPTIONAL_NODE_RUNTIME_ENTRYPOINTS } from '../../cliRuntimeSidecars.mjs';
 
 export const FIRST_PARTY_COMPONENT_IDS = [
   'happier-cli',
@@ -54,10 +56,6 @@ export const firstPartyComponentCatalog = {
     nodeEntrypointRelativePath: 'package-dist/index.mjs',
     binaryRelativePath: 'happier',
     installShims: ['happier'],
-    installShimOverrides: {
-      preview: ['hprev'],
-      publicdev: ['hdev'],
-    },
     prefersManagedNodeFallback: false,
   },
   'happier-daemon': {
@@ -71,10 +69,6 @@ export const firstPartyComponentCatalog = {
     nodeEntrypointRelativePath: 'package-dist/index.mjs',
     binaryRelativePath: 'happier',
     installShims: ['happier'],
-    installShimOverrides: {
-      preview: ['hprev'],
-      publicdev: ['hdev'],
-    },
     prefersManagedNodeFallback: true,
   },
   'happier-server': {
@@ -111,7 +105,7 @@ export const firstPartyComponentCatalog = {
     rollingReleasePrefix: 'cli',
     installRootName: 'memory-runtime',
     retainVersions: SHARED_VERSION_RETENTION,
-    nodeEntrypointRelativePath: 'node_modules/@huggingface/transformers/dist/transformers.node.mjs',
+    nodeEntrypointRelativePath: CLI_OPTIONAL_NODE_RUNTIME_ENTRYPOINTS['happier-memory-runtime'],
     binaryRelativePath: '',
     installShims: [],
     prefersManagedNodeFallback: false,
@@ -124,7 +118,7 @@ export const firstPartyComponentCatalog = {
     rollingReleasePrefix: 'cli',
     installRootName: 'voice-runtime',
     retainVersions: SHARED_VERSION_RETENTION,
-    nodeEntrypointRelativePath: 'node_modules/sherpa-onnx-node/sherpa-onnx.js',
+    nodeEntrypointRelativePath: CLI_OPTIONAL_NODE_RUNTIME_ENTRYPOINTS['happier-voice-runtime'],
     binaryRelativePath: '',
     installShims: [],
     prefersManagedNodeFallback: false,
@@ -183,6 +177,7 @@ export function resolveFirstPartyComponentPublicReleaseVariant(params: Readonly<
     throw new Error(`Public release ring ${params.channel} does not define a rolling release suffix`);
   }
 
+  const usesCliInvoker = entry.id === 'happier-cli' || entry.id === 'happier-daemon';
   const defaultInstallShims = params.channel === 'stable' || entry.installShims.length === 0
     ? entry.installShims
     : [`${entry.executableBaseName}-${suffix}`];
@@ -191,6 +186,6 @@ export function resolveFirstPartyComponentPublicReleaseVariant(params: Readonly<
     channel: params.channel,
     releaseTag: `${entry.rollingReleasePrefix}-${suffix}`,
     installRootName: params.channel === 'stable' ? entry.installRootName : `${entry.installRootName}-${suffix}`,
-    installShims: entry.installShimOverrides?.[params.channel] ?? defaultInstallShims,
+    installShims: usesCliInvoker ? [resolveCliInvokerNameForPublicRing(params.channel)] : entry.installShimOverrides?.[params.channel] ?? defaultInstallShims,
   };
 }

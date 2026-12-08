@@ -6,18 +6,27 @@ import {
     PENDING_ACCOUNT_DIRECTORY_AUTH_STORAGE_KEY,
     TokenStorage,
 } from '@/auth/storage/tokenStorage';
-import { encodeBase64 } from '@/encryption/base64';
+import { decodeBase64, encodeBase64 } from '@/encryption/base64';
+import sodium from '@/encryption/libsodium.lib';
+import { createExternalOAuthFinalizeContinuationV1, ExternalOAuthFinalizeAuthRequestSchema } from '@happier-dev/protocol/auth/externalOAuth';
+import { createKeyChallengeProofSigningInputV3 } from '@happier-dev/protocol/auth/keyChallenge';
 import { createDirectoryHttpFixture } from '@/sync/ops/accountDirectory/accountDirectoryTestFixtures';
 import { adoptHomeProfile } from '@/sync/domains/server/serverProfiles';
 import { IrohError } from '@happier-dev/iroh-native';
 installTokenStorageWebPlatformMocks();
 const boundary = vi.hoisted(() => ({ request: vi.fn<(endpoint: string, path: string, init?: RequestInit) => Promise<Response>>() }));
-vi.mock('@/utils/system/runtimeFetch', () => ({
-    runtimeFetch: (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = new URL(input instanceof Request ? input.url : String(input));
-        return boundary.request(url.origin, `${url.pathname}${url.search}`, init);
-    },
-}));
+vi.mock('@/utils/system/runtimeFetch', () => {
+    // Named first so the getter's `this` is this object, not vi.mock's Partial<unknown> factory type.
+    const mocked = {
+        runtimeFetch: (input: RequestInfo | URL, init?: RequestInit) => {
+            const url = new URL(input instanceof Request ? input.url : String(input));
+            return boundary.request(url.origin, `${url.pathname}${url.search}`, init);
+        },
+        resetRuntimeFetch: () => {},
+        get runtimeFetchManualResponse() { return this.runtimeFetch; },
+    };
+    return mocked;
+});
 import { accountDirectoryAuthClient, acquireAccountServiceAuthTransport } from './accountDirectoryAuthClient';
 
 describe('Account Directory OAuth exchange custody', () => {
@@ -87,7 +96,7 @@ describe('Account Directory OAuth exchange custody', () => {
         const input = await storedInput();
         const result = await accountDirectoryAuthClient.exchangeOAuth(input);
         expect(result).toMatchObject({ kind: 'authenticated', destination: { pathname: '/setup/wizard', params: { mode: 'account-entry', accountServiceReturn: '1' } } });
-        expect(await TokenStorage.accountDirectoryAuthCredentials.get({ endpoint: fixture.service.endpointUrl, serverIdentityId: fixture.service.serverIdentityId })).toEqual({ token: 'directory-token' });
+        expect(await TokenStorage.accountDirectoryAuthCredentials.get({ endpoint: fixture.service.endpointUrl, serverIdentityId: fixture.service.serverIdentityId })).toEqual({ token: fixture.directoryToken });
         expect(await TokenStorage.getPendingAccountDirectoryAuth({ endpoint: fixture.service.endpointUrl, serverIdentityId: fixture.service.serverIdentityId })).toBeNull();
         expect(fixture.state.calls.map(({ path }) => path)).toEqual(['/v1/features', '/v1/auth/external/github/finalize-keyless']);
         expect(JSON.stringify(result)).not.toContain('bound-proof');
@@ -126,7 +135,7 @@ describe('Account Directory OAuth exchange custody', () => {
         expect(await TokenStorage.accountDirectoryAuthCredentials.get({
             endpoint: fixture.service.endpointUrl,
             serverIdentityId: fixture.service.serverIdentityId,
-        })).toEqual({ token: 'directory-token' });
+        })).toEqual({ token: fixture.directoryToken });
         expect(TokenStorage.readAccountDirectoryOAuthReturn({
             endpoint: fixture.service.endpointUrl,
             serverIdentityId: fixture.service.serverIdentityId,
@@ -241,7 +250,7 @@ describe('Account Directory OAuth exchange custody', () => {
             accountCredentialCommitted: true,
         });
         await expect(TokenStorage.accountDirectoryAuthCredentials.get(target)).resolves.toEqual({
-            token: 'directory-token',
+            token: fixture.directoryToken,
         });
         await expect(TokenStorage.getPendingAccountDirectoryAuth(target)).resolves.toEqual(input.pending);
         expect(TokenStorage.readAccountDirectoryOAuthReturn({
@@ -275,6 +284,25 @@ describe('Account Directory OAuth exchange custody', () => {
         expect(fixture.state.calls).toHaveLength(calls);
     });
 
+    it('attributes an unlinked Home to the provider recorded in the claimed exchange', async () => {
+        const input = await storedInput();
+        fixture.state.homes = [];
+        fixture.state.preferredHomeServerIdentityId = null;
+        const exchanged = await accountDirectoryAuthClient.exchangeOAuth(input);
+        if (exchanged.kind !== 'authenticated') throw new Error('Exchange failed');
+        const { consumeAccountServiceOAuthReturn } = await import('@/sync/ops/accountDirectory/consumeAccountServiceOAuthReturn');
+
+        const consumed = await consumeAccountServiceOAuthReturn(
+            { ...exchanged.destination.params, provider: 'untrusted-query-provider' },
+            { invokingSurface: '/setup/wizard', signal: new AbortController().signal },
+        );
+        expect(consumed).toMatchObject({
+            kind: 'consumed',
+            input: { signInProvider: { id: 'github' } },
+            result: { kind: 'explicit_target_not_linked', homeServerIdentityId: fixture.home.homeServerIdentityId },
+        });
+    });
+
     it('retries return discovery without repeating authentication or losing invoking custody', async () => {
         const input = await storedInput();
         const exchanged = await accountDirectoryAuthClient.exchangeOAuth(input);
@@ -303,6 +331,38 @@ describe('Account Directory OAuth exchange custody', () => {
         const secret = new Uint8Array(32).fill(23);
         const record = { ...input.pending!, mode: 'keyed' as const, proof: undefined, secret: encodeBase64(secret, 'base64url') };
         expect(await TokenStorage.setPendingAccountDirectoryAuth(record)).toBe(true);
+        const operation = createExternalOAuthFinalizeContinuationV1({ providerId: input.providerId, pending: input.pendingKey });
+        const challenge = {
+            challengeId: 'directory-oauth-proof',
+            nonce: 'cHJvb2Y',
+            issuedAt: new Date().toISOString(),
+            expiresAt: new Date(Date.now() + 60_000).toISOString(),
+            audience: { origin: fixture.service.canonicalServerUrl, serverIdentityId: fixture.service.serverIdentityId },
+        };
+        let issued = false;
+        boundary.request.mockImplementation(async (endpoint, path, init) => {
+            if (path === '/v1/auth/challenge') {
+                const payload: unknown = JSON.parse(String(init?.body));
+                expect(payload).toEqual({ continuation: operation });
+                issued = true;
+                return new Response(JSON.stringify(challenge), { headers: { 'Content-Type': 'application/json' } });
+            }
+            if (path === '/v1/auth/external/github/finalize') {
+                const parsed = ExternalOAuthFinalizeAuthRequestSchema.safeParse(JSON.parse(String(init?.body)));
+                if (!issued || !parsed.success || parsed.data.challengeId !== challenge.challengeId || parsed.data.proofSuite !== 'ed25519') {
+                    return new Response(JSON.stringify({ error: 'invalid-signature' }), { status: 400 });
+                }
+                const locator = decodeBase64(parsed.data.publicKey);
+                const transcript = createKeyChallengeProofSigningInputV3({
+                    proofSuite: 'ed25519', purpose: operation.kind, credentialKind: 'account_directory',
+                    locator, challenge, continuation: operation.digest,
+                });
+                if (!sodium.crypto_sign_verify_detached(decodeBase64(parsed.data.signature), transcript, locator)) {
+                    return new Response(JSON.stringify({ error: 'invalid-signature' }), { status: 400 });
+                }
+            }
+            return fixture.request(endpoint, path, init);
+        });
         const exchanged = await accountDirectoryAuthClient.exchangeOAuth({ ...input, mode: 'keyed', pending: await TokenStorage.getPendingAccountDirectoryAuth(record) });
         if (exchanged.kind !== 'authenticated') throw new Error('Exchange failed');
         expect(JSON.stringify(exchanged)).not.toContain(record.secret);

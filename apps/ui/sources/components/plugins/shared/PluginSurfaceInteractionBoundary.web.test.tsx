@@ -119,6 +119,38 @@ describe('PluginSurfaceInteractionBoundary.web', () => {
         }
     });
 
+    it('lets a body with nothing cached claim the offline notice as its one line, and says nothing cached (owner 1111 B capture)', async () => {
+        const { PluginSurfaceInteractionBoundary } = await import('./PluginSurfaceInteractionBoundary.web');
+        const { PluginSurfaceMachineRecoveryContext } = await import('./pluginSurfaceInteractionAvailability');
+        const { useClaimedPluginUiSurfaceNotice, PluginUiSurfaceNoticeContext } = await import('@happier-dev/plugin-ui/advanced');
+        function Claimant(props: { failure: boolean }) {
+            const sentence = useClaimedPluginUiSurfaceNotice(props.failure);
+            const action = React.useContext(PluginUiSurfaceNoticeContext)?.action;
+            return <span data-testid="claimant">{sentence ?? 'rows'}{action ? ` + ${action.label}` : ''}</span>;
+        }
+        const retry = { label: t('common.retry'), onPress: vi.fn() };
+        const mount = (enabled: boolean, failure: boolean) => (
+            <PluginSurfaceMachineRecoveryContext.Provider value={{ retry }}>
+                <PluginSurfaceInteractionBoundary surfaceId="widget" snapshotTitle="New for you" enabled={enabled}>
+                    <Claimant failure={failure} />
+                </PluginSurfaceInteractionBoundary>
+            </PluginSurfaceMachineRecoveryContext.Provider>
+        );
+        const screen = await renderScreen(mount(true, true));
+        await screen.update(mount(false, true));
+        // The body has nothing for this part: it says the host's one sentence with the host's Retry, the host nothing.
+        expect(screen.findByTestId('plugin-surface-machine-unavailable:widget')).toBeNull();
+        expect(screen.findByTestId('claimant')?.props.children.join('')).toBe(`${t('pluginSurfaces.state.offline.nothingCached')} + ${t('common.retry')}`);
+        // A body that still shows its cached rows claims nothing: the host's offline line stays, above the rows.
+        await screen.update(mount(false, false));
+        expect(screen.findByTestId('plugin-surface-machine-unavailable:widget')).not.toBeNull();
+        // Live B (owner 1111): the surface is still enabled while its Machine is unreachable, and the host draws the same
+        // line; the body with nothing cached claims it there too.
+        await screen.update(mount(true, true));
+        expect(screen.findByTestId('plugin-surface-machine-unavailable:widget')).toBeNull();
+        expect(screen.findByTestId('claimant')?.props.children.join('')).toBe(`${t('pluginSurfaces.state.offline.nothingCached')} + ${t('common.retry')}`);
+    });
+
     it('keeps an offline summary perceivable while the executable snapshot is inert', async () => {
         const { PluginSurfaceInteractionBoundary } = await import('./PluginSurfaceInteractionBoundary.web');
         const offlineSnapshot = (enabled: boolean) => (
@@ -302,28 +334,35 @@ describe('PluginSurfaceInteractionBoundary.web', () => {
         }
     });
 
+    it('keeps a resolving source pending and presents an unknown source only after selection settles', async () => {
+        const { resolvePluginSurfaceSourceCause } = await import('./pluginSurfaceInteractionAvailability');
+        const state = { kind: 'unavailable', storedOrigin: null, candidates: [], reasons: ['unknown'] } as const;
+        expect(resolvePluginSurfaceSourceCause(state, true)).toBe('connecting');
+        expect(resolvePluginSurfaceSourceCause(state, false)).toBe('unknown');
+    });
+
     it('lets presence stay the cause for an offline machine and blames the source for every other refusal', async () => {
         const { resolvePluginSurfaceSourceCause } = await import('./pluginSurfaceInteractionAvailability');
         const unavailable = (...reasons: readonly ('offline' | 'stale' | 'missing' | 'replaced' | 'no_materialization')[]) => (
-            resolvePluginSurfaceSourceCause({ kind: 'unavailable', storedOrigin: null, candidates: [], reasons })
+            resolvePluginSurfaceSourceCause({ kind: 'unavailable', storedOrigin: null, candidates: [], reasons }, false)
         );
         expect(unavailable('offline')).toBeNull();
         expect(unavailable('stale', 'offline')).toBeNull();
         expect(unavailable('no_materialization')).toBe('no_materialization');
         expect(unavailable('missing')).toBe('unavailable');
         expect(unavailable('offline', 'replaced')).toBe('unavailable');
-        expect(resolvePluginSurfaceSourceCause({ kind: 'selectionRequired', candidates: [] })).toBe('required');
+        expect(resolvePluginSurfaceSourceCause({ kind: 'selectionRequired', candidates: [] }, false)).toBe('required');
         // A chosen source the resolver admitted is not offline: until its view answers, it is connecting.
         expect(resolvePluginSurfaceSourceCause({
             kind: 'selected', selectionSource: 'pinned',
             origin: {} as never, candidate: {} as never,
-        })).toBe('connecting');
-        expect(resolvePluginSurfaceSourceCause({ kind: 'conflict', candidates: [], reasons: ['different_versions'] })).toBe('required');
+        }, false)).toBe('connecting');
+        expect(resolvePluginSurfaceSourceCause({ kind: 'conflict', candidates: [], reasons: ['different_versions'] }, false)).toBe('required');
         for (const reason of ['home_unreachable', 'release_unavailable', 'non_portable', 'source_not_ready',
             'daemon_unsupported', 'daemon_invalid_response', 'activation_refused'] as const) {
-            expect(resolvePluginSurfaceSourceCause({ kind: 'unavailable', storedOrigin: null, candidates: [], reasons: [reason] })).toBe(reason);
+            expect(resolvePluginSurfaceSourceCause({ kind: 'unavailable', storedOrigin: null, candidates: [], reasons: [reason] }, false)).toBe(reason);
         }
         expect(resolvePluginSurfaceSourceCause({ kind: 'unavailable', storedOrigin: null, candidates: [],
-            reasons: ['non_portable', 'activation_refused'] })).toBe('unavailable');
+            reasons: ['non_portable', 'activation_refused'] }, false)).toBe('unavailable');
     });
 });

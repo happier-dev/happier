@@ -1,4 +1,6 @@
 import { realpath } from 'node:fs/promises';
+import { readActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isManagedOpaquePresetResourceDependencyV1, type ManagedResourceDispositionV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 
 import {
   decideDaemonPluginChange,
@@ -10,6 +12,8 @@ import { ensureDaemonRunningForSessionCommand } from '@/daemon/ensureDaemon';
 import { promptConfirmYesNo } from '@/terminal/prompts/promptConfirmYesNo';
 import { resolveLocalPathPluginSource } from '@/plugins/discovery/sources/localPath';
 import { resolveAbsolutePathFromWorkingDirectory } from '@/utils/path/expandHomeDirPath';
+import { readPluginModuleFailureCause } from '@/plugins/runtime/moduleFailure';
+import { describePluginChangeBusyFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
 
 import type {
   PluginChangeDecision,
@@ -27,6 +31,7 @@ export type UserPluginChangeResult = PluginChangeRequestResult | PluginChangeDec
 export function describeUserPluginChangeFailure(result: Exclude<UserPluginChangeResult, { kind: 'committed' }>): Readonly<{
   code: string;
   message: string;
+  failureCause?: ActionFailureCauseV1;
   details?: Readonly<Record<string, unknown>>;
 }> {
   switch (result.kind) {
@@ -64,22 +69,30 @@ export function describeUserPluginChangeFailure(result: Exclude<UserPluginChange
       return { code: 'cancelled', message: 'The plugin change was cancelled before it was applied.' };
     case 'expired':
       return { code: 'expired', message: 'The plugin review expired; run the command again to review the current candidate.' };
-    case 'busy':
-      return { code: 'busy', message: `Another plugin change is already in progress for ${result.pluginId}.`, details: { pluginId: result.pluginId } };
+    case 'busy': {
+      const failure = describePluginChangeBusyFailure(result.pluginId);
+      return { code: failure.errorCode, message: failure.error, details: { pluginId: result.pluginId } };
+    }
     case 'unavailable':
       return { code: 'unavailable', message: `The daemon plugin-change service is unavailable (${result.code}).`, details: { causeCode: result.code } };
     case 'conflict':
       return { code: 'conflict', message: `Plugin facts changed while applying ${result.pluginId}; review the candidate again.`, details: { pluginId: result.pluginId } };
-    case 'failed':
+    case 'failed': {
+      const cause = readPluginModuleFailureCause(result.details);
+      const failureCause = result.details && typeof result.details === 'object' && 'failureCause' in result.details
+        ? readActionFailureCauseV1(result.details.failureCause) : undefined;
       return {
-        code: 'failed',
+        code: result.code,
+        ...(failureCause ? { failureCause } : {}),
         message: result.message ?? `The daemon rejected the plugin change (${result.code}).`,
-        details: { causeCode: result.code, ...(result.message ? { causeMessage: result.message } : {}) },
+        details: { causeCode: result.code, ...(cause ? { cause } : {}) },
       };
+    }
     case 'outcomeUnknown':
       return {
         code: 'outcome_unknown',
         message: `The daemon may have applied the change for ${result.pluginId}; inspect installed state before retrying.`,
+        ...(result.failureCause ? { failureCause: readActionFailureCauseV1(result.failureCause) } : {}),
         details: { pluginId: result.pluginId, ...(result.expectedCandidate ? { expectedCandidate: result.expectedCandidate } : {}) },
       };
     case 'dataRemovalPartial':
@@ -507,6 +520,7 @@ function formatUpdateChannel(
     return `${channel.development ? 'Development path' : 'Path'}: ${channel.locator}`;
   }
   if (channel.kind === 'archive') return `Archive: ${channel.locator}`;
+  if (channel.kind === 'git') return `Git: ${channel.locator}${channel.subdirectory ? ` (${channel.subdirectory})` : ''}`;
   const registryProfile = channel.registryProfileId
     ? ` via registry profile ${channel.registryProfileId}`
     : '';
@@ -580,12 +594,13 @@ export function formatPluginInstallationReviewForTerminal(
     `- Package: ${review.packageIdentity.name ?? 'Unavailable'} ${review.packageIdentity.version}`,
     `- Publisher: ${formatPublisher(review.publisherIdentity)}`,
     `Source: ${review.source.locator}`,
+    ...(review.source.kind === 'git' ? [`Resolved commit: ${review.source.resolvedCommit}`] : []),
     `Update channel: ${formatUpdateChannel(review.updateChannel)}`,
     ...(review.source.kind === 'archive' && /^https?:\/\//u.test(review.source.locator)
       ? ['URL retention: Happier saves the full archive URL on this machine, including any credentials, for future updates. Expired or revoked URLs can make updates fail.']
       : []),
     ...(!deltaOnly ? ['Verification signals:'] : []),
-    ...(!deltaOnly ? [`- Source integrity: ${review.source.kind === 'path'
+    ...(!deltaOnly ? [`- Source integrity: ${review.source.kind === 'path' || review.source.kind === 'git'
       ? 'None'
       : review.source.integrityBasis === 'expected'
         ? 'Matched expected integrity'
@@ -598,6 +613,10 @@ export function formatPluginInstallationReviewForTerminal(
       ? [`Executable realms: ${review.executableRealms.length > 0 ? review.executableRealms.join(', ') : 'None'}`]
       : []),
     ...(!deltaOnly ? [`Contributions: ${contributions}`] : []),
+    ...(review.notImported ? [
+      `Not imported: ${review.notImported.hooks} hooks, ${review.notImported.commands} commands, ${review.notImported.agents} agents, ${review.notImported.mcpServers} MCP servers`,
+      ...(review.notImported.other?.length ? [`Other omitted content: ${review.notImported.other.join(', ')}`] : []),
+    ] : []),
     ...((!deltaOnly || expanded.has('requestInterceptor')) && requestInterceptors.length > 0
       ? [
           'Request interceptor policies:',
@@ -711,14 +730,20 @@ export async function requestUserPluginChange(
       input.signal,
     );
     if (answer.kind === 'aborted' || !answer.approved) return { kind: 'cancelled' };
-    const reviewedRequest: PluginChangeRequest = { ...request, managedResourceDispositions: result.resources.map(resource => ({
-      managedId: resource.managedId, expectedIntentRevision: resource.intentRevision,
-      expectedAllocation: resource.allocation,
-      ...(resource.resource !== undefined ? { expectedResource: resource.resource } : {}),
-      ...(resource.nativeOperationRef !== undefined ? { expectedNativeOperationRef: resource.nativeOperationRef } : {}),
-      ...(resource.recovery !== undefined ? { expectedRecovery: resource.recovery } : {}),
-      responsibility: 'manual',
-    })) };
+    const reviewedRequest: PluginChangeRequest = { ...request, managedResourceDispositions: result.resources.map((resource): ManagedResourceDispositionV1 => {
+      if (isManagedOpaquePresetResourceDependencyV1(resource)) return {
+        managedId: resource.managedId, expectedIntentRevision: resource.intentRevision,
+        expectedAllocation: resource.allocation, opaquePreset: true, responsibility: 'manual',
+      };
+      return {
+        managedId: resource.managedId, expectedIntentRevision: resource.intentRevision,
+        expectedAllocation: resource.allocation,
+        ...(resource.resource !== undefined ? { expectedResource: resource.resource } : {}),
+        ...(resource.nativeOperationRef !== undefined ? { expectedNativeOperationRef: resource.nativeOperationRef } : {}),
+        ...(resource.recovery !== undefined ? { expectedRecovery: resource.recovery } : {}),
+        responsibility: 'manual',
+      };
+    }) };
     const applied = input.signal
       ? await requestChange(reviewedRequest, { signal: input.signal })
       : await requestChange(reviewedRequest);

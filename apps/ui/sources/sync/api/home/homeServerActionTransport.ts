@@ -3,13 +3,23 @@ import {
     type HomeDomainActionErrorCodeV1,
 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 
+import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
+import { runWithServerRequestAuthorityForServerAccountScope, type ServerAccountRequestAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
-import type { ServerFetch } from '@/sync/http/client';
+import type { ServerFetch, ServerFetchOptions } from '@/sync/http/client';
 import { invalidateHomeAccountReadJoins } from '@/sync/runtime/orchestration/homeAccountChange';
+import { isLegacyHomeAccountToken, readCredentialAuthorityKind } from '@/auth/context/credentialAuthority';
+import {
+    TEAM_DIRECTORY_PAGE_LIMIT_MAX_V1, TEAM_SUMMARIES_READ_BATCH_PATH_V1, TeamSummariesReadBatchResultV1Schema,
+} from '@happier-dev/protocol/teams/projections';
+import { teamErrorHttpStatusV1 } from '@happier-dev/protocol/teams';
+import { createScopedBatchResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
+import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 
 /**
  * The Home family's client transport.
@@ -57,7 +67,7 @@ export type HomeDomainFailure<TCode extends string = HomeDomainErrorCode> = Read
     details?: unknown;
     /** The actual HTTP answer, when one was obtained; never inferred from a code. */
     httpStatus?: number;
-}>;
+} & Pick<ActionExecuteFailure, 'requestId' | 'effectAttempted' | 'failureCause'>>;
 
 export type HomeDomainResult<TValue, TCode extends string = HomeDomainErrorCode> =
     | Readonly<{ ok: true; value: TValue }>
@@ -146,7 +156,9 @@ function classifyAnswer<TCode extends string>(
         // The shared Protocol parser is the sole authority for publishable
         // recovery details. Provider refusals additionally carry their own
         // validated retryability (not every retryable response is a 5xx).
-        const retryable = domain.code === 'account_erasure_transition_cleanup_pending' || status >= 500 || (
+        const retryable = domain.code === 'account_erasure_transition_cleanup_pending'
+            || domain.code === 'account_erasure_upload_pending'
+            || domain.code === 'account_erasure_deployment_cleanup_required' || status >= 500 || (
             typeof domain.details === 'object'
             && domain.details !== null
             && 'retryable' in domain.details
@@ -164,6 +176,51 @@ function classifyAnswer<TCode extends string>(
     return failure(homeDomainFailureKindForHttpStatus(status, code), status >= 500 || status === 408 || status === 429, code, undefined, status);
 }
 
+type TeamBatchAnswer = Readonly<{ status: number; body: unknown }>;
+const teamBatchReads = createScopedBatchResolutionSingleFlight<TeamBatchAnswer | undefined>();
+
+function readTeamSummaryBatch(readTransport: CapturedServerReadTransport, teamId: string, signal?: AbortSignal) {
+    return teamBatchReads.run('team-summaries-v1', [teamId], async (ids, sharedSignal, publish) => {
+        const results = new Map<string, TeamBatchAnswer | undefined>();
+        if (ids.length === 1) return new Map([[ids[0]!, undefined]]);
+        for (let start = 0; start < ids.length; start += TEAM_DIRECTORY_PAGE_LIMIT_MAX_V1) {
+            const teamIds = ids.slice(start, start + TEAM_DIRECTORY_PAGE_LIMIT_MAX_V1);
+            const chunk = await readTransport.read(TEAM_SUMMARIES_READ_BATCH_PATH_V1, {
+                method: 'POST', headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ v: 1, teamIds }), signal: sharedSignal,
+            }, undefined, async response => {
+                const body = await readJsonBody(response);
+                const forAll = (answer: TeamBatchAnswer) => new Map(teamIds.map(id => [id, answer]));
+                if (!response.ok) return forAll({ status: response.status, body });
+                const batch = TeamSummariesReadBatchResultV1Schema.safeParse(body);
+                const remaining = new Set(teamIds);
+                const rows = new Map<string, TeamBatchAnswer>();
+                for (const row of batch.success ? batch.data.results : []) {
+                    const id = 'error' in row ? row.teamId : row.id;
+                    if (!remaining.delete(id)) return forAll({ status: 200, body: null });
+                    rows.set(id, 'error' in row ? { status: teamErrorHttpStatusV1(row.error), body: { error: row.error } }
+                        : { status: 200, body: row });
+                }
+                return remaining.size ? forAll({ status: 200, body: null }) : rows;
+            });
+            for (const [id, result] of chunk) results.set(id, result);
+            publish(chunk);
+        }
+        return results;
+    }, { scope: [readTransport.scope ?? readTransport.key, readTransport.key], signal });
+}
+
+export type HomeDomainRequestAuthority = Readonly<{
+    request: ServerFetch;
+    assertCurrent: () => void;
+    /** The Action's captured carrier keeps ownership through body consumption. */
+    requestWithResponse?: <T>(path: string, init: RequestInit, options: ServerFetchOptions,
+        consume: (response: Response) => Promise<T>) => Promise<T>;
+    credentials?: AuthCredentials;
+    readTransport?: CapturedServerReadTransport;
+    isAccountCurrent?: () => boolean;
+}>;
+
 export async function requestHomeDomain<TValue, TCode extends string = HomeDomainErrorCode>(params: Readonly<{
     /** The exact Home and Account this intent belongs to, captured by the caller. */
     scope: ServerAccountScope;
@@ -178,31 +235,59 @@ export async function requestHomeDomain<TValue, TCode extends string = HomeDomai
     errorSchema?: StrictDomainSchema<TCode>;
     /** The row/domain's side-effect class; required so response loss is never guessed. */
     effect: 'read' | 'write';
+    /** An admitted UI teams.get read eligible for a negotiated physical batch. */
+    batchableTeamId?: string;
     signal?: AbortSignal;
+    /** An Agent, plugin or caller-authored document's invocation: the Home must not treat it as the person. */
+    authorityCeiling?: 'account_automation';
     /** Borrows an already admitted Account lifetime; never captures another authority. */
-    requestAuthority?: Readonly<{ request: ServerFetch; assertCurrent: () => void }>;
+    requestAuthority?: HomeDomainRequestAuthority;
 }>): Promise<HomeDomainResult<TValue, TCode | HomeDomainErrorCode>> {
     let issued = false;
     try {
-        const carry = async (authority: Readonly<{ request: ServerFetch }>) => {
+        const carry = async (authority: Readonly<{ request: ServerFetch }>
+            & Partial<Pick<ServerAccountRequestAuthority, 'context' | 'readTransport'>>) => {
             params.requestAuthority?.assertCurrent();
-            const response = await authority.request(params.path, {
+            const credentials = params.requestAuthority?.credentials ?? authority.context?.credentials;
+            if (params.batchableTeamId && authority.readTransport && credentials
+                && readCredentialAuthorityKind(credentials.token) === 'account' && !isLegacyHomeAccountToken(credentials.token)) {
+                const batch = await readTeamSummaryBatch(authority.readTransport, params.batchableTeamId, params.signal);
+                params.requestAuthority?.assertCurrent();
+                const answer = batch.get(params.batchableTeamId);
+                if (answer) {
+                    if (answer.status !== 200) return classifyAnswer<TCode>(answer.status, answer.body, params.errorSchema);
+                    const parsed = params.schema.safeParse(answer.body);
+                    return parsed.success ? { ok: true as const, value: parsed.data } : failure('invalid', false);
+                }
+            }
+            const ceilingHeader = params.authorityCeiling ? { [AUTHORITY_CEILING_HEADER_V1]: params.authorityCeiling } : null;
+            const init: RequestInit = {
                 method: params.method ?? 'POST',
-                ...(params.input === undefined ? {} : {
-                    headers: { 'content-type': 'application/json' },
+                ...(params.input === undefined ? (ceilingHeader ? { headers: ceilingHeader } : {}) : {
+                    headers: { 'content-type': 'application/json', ...ceilingHeader },
                     body: JSON.stringify(params.input),
                 }),
                 ...(params.signal ? { signal: params.signal } : {}),
-            }, { recoveryRead: params.effect === 'read' ? 'unbounded' : false, onIssued: () => {
+            };
+            const options: ServerFetchOptions = { recoveryRead: params.effect === 'read' ? 'unbounded' : false, onIssued: () => {
                 issued = true;
                 if (params.effect === 'write') invalidateHomeAccountReadJoins(params.scope.serverId);
-            } });
-            const body = await readJsonBody(response);
-            params.requestAuthority?.assertCurrent();
-            if (!response.ok) return classifyAnswer<TCode>(response.status, body, params.errorSchema);
-            const parsed = params.schema.safeParse(body);
-            if (!parsed.success) return failure<TCode | HomeDomainErrorCode>('invalid', false, null, undefined, response.status);
-            return Object.freeze({ ok: true as const, value: parsed.data });
+            } };
+            const consume = async (response: Response): Promise<HomeDomainResult<TValue, TCode | HomeDomainErrorCode>> => {
+                const body = await readJsonBody(response);
+                // An Action's write acknowledgement settles to the original
+                // invoker. Reads still require custody through body completion.
+                if (!params.requestAuthority?.requestWithResponse || params.effect === 'read') {
+                    params.requestAuthority?.assertCurrent();
+                }
+                if (!response.ok) return classifyAnswer<TCode>(response.status, body, params.errorSchema);
+                const parsed = params.schema.safeParse(body);
+                return parsed.success ? Object.freeze({ ok: true as const, value: parsed.data })
+                    : failure('invalid', false, null, undefined, response.status);
+            };
+            return params.requestAuthority?.requestWithResponse
+                ? await params.requestAuthority.requestWithResponse(params.path, init, options, consume)
+                : await consume(await authority.request(params.path, init, options));
         };
         if (params.requestAuthority) return await carry(params.requestAuthority);
         return await runWithServerRequestAuthorityForServerAccountScope({

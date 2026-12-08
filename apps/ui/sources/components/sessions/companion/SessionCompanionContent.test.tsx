@@ -13,7 +13,7 @@ import { createSessionBoardSourceAvailabilityResolver } from '@/components/sessi
 import { createSessionFixture } from '@/dev/testkit';
 import { createSessionSurfaceNoteDocumentV1, SessionSurfaceItemV1Schema } from '@happier-dev/protocol/sessions/board';
 import { resolveWidgetSizeChoicesV1, WidgetDefinitionV1Schema, WidgetSizeDeclarationV1Schema, type WidgetInstanceV1 } from '@happier-dev/protocol/widgets';
-import type { SessionWidgetHostProps } from '@/components/sessions/board/SessionWidgetHost';
+import { SessionWidgetHost } from '@/components/sessions/board/SessionWidgetHost';
 import { sessionCompanionGlanceLabel } from './glances/SessionCompanionGlance';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
@@ -61,27 +61,12 @@ const summaryModel = {
     rows: [] as const,
     needsYou: null,
     sinceMs: null,
-    progress: null,
     plan: null,
     facts: [] as const,
 };
 vi.mock('./summary/useSessionSummaryModel', () => ({
     useSessionSummaryModel: () => summaryModel,
 }));
-
-const widgetHostProps = vi.fn();
-vi.mock('@/components/sessions/board/SessionWidgetHost', async () => {
-    const actual = await vi.importActual<typeof import('@/components/sessions/board/SessionWidgetHost')>(
-        '@/components/sessions/board/SessionWidgetHost',
-    );
-    return {
-        ...actual,
-        SessionWidgetHost: (props: SessionWidgetHostProps) => {
-            widgetHostProps(props);
-            return <actual.SessionWidgetHost {...props} />;
-        },
-    };
-});
 
 import {
     projectSessionBoard,
@@ -189,7 +174,6 @@ function controller(items: readonly SessionCompanionItemRefV1[]): SessionCompani
 
 describe('SessionCompanionContent (mounted)', () => {
     beforeEach(() => {
-        widgetHostProps.mockClear();
         removeItem.mockClear();
         moveItem.mockClear();
         show.mockClear();
@@ -229,9 +213,11 @@ describe('SessionCompanionContent (mounted)', () => {
         const content = (serverId: string) => <InjectedAuthProvider credentials={connection.credentials}>
             <SessionCompanionContent session={exactSession} serverId={serverId}
                 controller={controller([{ kind: 'widget', widgetId: 'daily-placement' }])}
-                boardBinding={{ status: 'ready', snapshot: board }} resolvePrimaryHost={() => 'companion'}
+                boardBinding={{ status: 'ready', snapshot: board }}
                 resolveSourceAvailability={createSessionBoardSourceAvailabilityResolver({ hostedHtmlRendererAvailable: true })} />
         </InjectedAuthProvider>;
+        // The physical document owns this lazy source after preparation stopped building a discarded copy.
+        await import('@/components/plugins/hostedWeb/guestBootstrap.generated');
         const screen = await renderScreen(content(viewer.serverId));
         try {
             // The reference is presented once the column has laid it out inside its viewport.
@@ -278,7 +264,7 @@ describe('SessionCompanionContent (mounted)', () => {
         vi.stubGlobal('location', { origin: 'https://app.happier.dev' });
         const screen = await renderScreen(<InjectedAuthProvider credentials={connection.credentials}>
             <SessionCompanionContent session={exactSession} serverId={viewer.serverId} controller={controller(refs)}
-                boardBinding={null} resolvePrimaryHost={() => null} />
+                boardBinding={null} />
         </InjectedAuthProvider>);
         const bodies = () => screen.tree.root.findAllByType(WidgetSurface).map(body => body.props.instance.id);
         const item = (id: string) => screen.findHostByTestId(`session-companion-content-item-instance:${id}`)!;
@@ -299,7 +285,7 @@ describe('SessionCompanionContent (mounted)', () => {
         } finally { await screen.unmount(); await connection.dispose(); vi.unstubAllGlobals(); }
     });
 
-    it('mounts a widget through the shared host with the exact Session and shell-derived primary mount', async () => {
+    it('mounts a widget through the shared host with the exact Session and local body demand', async () => {
         const pluginRuntime = { serverId: 'server-a' } as never;
         const callerHostedHtmlRuntime = { serverIdentityId: 'server-identity-a' } as never;
         const renderer = await renderScreen(
@@ -312,7 +298,6 @@ describe('SessionCompanionContent (mounted)', () => {
                     capabilities: { readTranscript: true, editSessionRecords: true },
                     canEdit: true,
                 })}
-                resolvePrimaryHost={() => 'details'}
                 pluginRuntime={pluginRuntime}
                 callerHostedHtmlRuntime={callerHostedHtmlRuntime}
                 resolveSourceAvailability={createSessionBoardSourceAvailabilityResolver({
@@ -322,17 +307,15 @@ describe('SessionCompanionContent (mounted)', () => {
         );
 
         expect(renderer.findByTestId('session-companion-content-item-widget:w1')).not.toBeNull();
-        expect(widgetHostProps.mock.calls[0]?.[0]).toMatchObject({
+        const mounted = renderer.tree.root.findByType(SessionWidgetHost).props;
+        expect(mounted).toMatchObject({
             sessionId: 'session-1',
             host: 'companion',
-            // Not 'companion': the Companion consumes the shell's answer instead
-            // of appointing itself, so Details keeps the single executable mount.
-            primaryHost: 'details',
+            bodyActive: true,
             pluginRuntime,
             callerHostedHtmlRuntime,
         });
-        const resolveSourceAvailability = widgetHostProps.mock.calls[0]?.[0]
-            ?.resolveSourceAvailability as ((source: unknown) => unknown) | undefined;
+        const resolveSourceAvailability = mounted.resolveSourceAvailability;
         expect(resolveSourceAvailability?.({
             kind: 'hostedHtml',
             source: artifactHtmlBundleFromBodyV1('<main>Companion</main>'),
@@ -356,7 +339,6 @@ describe('SessionCompanionContent (mounted)', () => {
                     capabilities: { readTranscript: true, editSessionRecords: true },
                     canEdit: true,
                 })}
-                resolvePrimaryHost={() => 'companion'}
                 pluginRuntime={pluginRuntime}
                 callerHostedHtmlRuntime={callerHostedHtmlRuntime}
                 onRevealBoardItem={openBoard}
@@ -367,17 +349,18 @@ describe('SessionCompanionContent (mounted)', () => {
         );
 
         expect(renderer.findByTestId('measurement-content-item-widget:w1')).not.toBeNull();
-        expect(widgetHostProps.mock.calls[0]?.[0]).toMatchObject({
+        const mounted = renderer.tree.root.findByType(SessionWidgetHost).props;
+        expect(mounted).toMatchObject({
             sessionId: 'session-1',
             host: 'companion',
-            primaryHost: null,
+            bodyActive: false,
             canEdit: false,
             pluginRuntime,
         });
-        expect(widgetHostProps.mock.calls[0]?.[0]).not.toHaveProperty('callerHostedHtmlRuntime');
-        expect(widgetHostProps.mock.calls[0]?.[0]).not.toHaveProperty('onOpenHere');
-        expect(widgetHostProps.mock.calls[0]?.[0]).not.toHaveProperty('onManagePlugin');
-        expect(widgetHostProps.mock.calls[0]?.[0]).not.toHaveProperty('onRemove');
+        expect(mounted.callerHostedHtmlRuntime).toBeUndefined();
+        expect(mounted.onOpenHere).toBeUndefined();
+        expect(mounted.onManagePlugin).toBeUndefined();
+        expect(mounted.onRemove).toBeUndefined();
         expect(renderer.findByTestId('measurement-content-item-widget:w1-actions')).toBeNull();
         expect(openBoard).not.toHaveBeenCalled();
         expect(managePlugin).not.toHaveBeenCalled();
@@ -390,7 +373,7 @@ describe('SessionCompanionContent (mounted)', () => {
             { kind: 'workflow', runCount: 1, destination: 'workTab' },
         ];
         mutableModel.facts = [
-            { kind: 'subagents', live: 1, total: 1, destination: 'workTab' },
+            { kind: 'runningWork', count: 1, destination: 'workTab' },
             { kind: 'changes', count: 3, destination: 'git' },
         ];
         const openApprovals = vi.fn();
@@ -401,7 +384,6 @@ describe('SessionCompanionContent (mounted)', () => {
                 serverId="server-a"
                 controller={controller([SESSION_SUMMARY_COMPANION_ITEM])}
                 boardBinding={binding()}
-                resolvePrimaryHost={() => null}
                 summaryDestinations={{ approvals: openApprovals, git: openGit }}
                 presentation="rail"
                 measurementOnly={measurementOnly}
@@ -413,11 +395,11 @@ describe('SessionCompanionContent (mounted)', () => {
             const measured = await renderMeasured(true);
             for (const [renderer, prefix] of [[live, 'live'], [measured, 'measured']] as const) {
                 expect(renderer.findByTestId(`${prefix}-summary-row-approvals`)).not.toBeNull();
-                expect(renderer.findByTestId(`${prefix}-summary-fact-changes`)).not.toBeNull();
+                // The status block draws no fact tiles: the Environment, Running and Usage sections carry those facts.
+                expect(renderer.findByTestId(`${prefix}-summary-fact-changes`)).toBeNull();
             }
             // The measured card keeps its shape but nothing in it can navigate.
             (measured.findByTestId('measured-summary-row-approvals')?.props as { onPress?: () => void }).onPress?.();
-            (measured.findByTestId('measured-summary-fact-changes')?.props as { onPress?: () => void }).onPress?.();
             expect(openApprovals).not.toHaveBeenCalled();
             expect(openGit).not.toHaveBeenCalled();
         } finally {
@@ -439,18 +421,17 @@ describe('SessionCompanionContent (mounted)', () => {
                     capabilities: { readTranscript: true, editSessionRecords: true },
                     canEdit: true,
                 })}
-                resolvePrimaryHost={() => 'details'}
                 onRevealBoardItem={openBoard}
                 onManageBoardItemPlugin={managePlugin}
             />,
         );
 
-        const mounted = widgetHostProps.mock.calls.at(-1)?.[0] as Record<string, unknown>;
+        const mounted = renderer.tree.root.findByType(SessionWidgetHost).props;
         expect(mounted).toMatchObject({ frame: 'section', canEdit: false });
         // The Companion keeps a reference: deleting or editing the shared record, and a
         // second "open" control beside the menu's, belong to the Board.
-        expect(mounted).not.toHaveProperty('onRemove');
-        expect(mounted).not.toHaveProperty('onOpenHere');
+        expect(mounted.onRemove).toBeUndefined();
+        expect(mounted.onOpenHere).toBeUndefined();
         const [actionOwner] = renderer.findAll((node) => Array.isArray(node.props?.actions)
             && node.props?.overflowTriggerTestID === 'session-companion-content-item-widget:w1-actions');
         const actions = actionOwner?.props.actions as ReadonlyArray<{ id: string; onPress?: () => void }>;
@@ -467,14 +448,13 @@ describe('SessionCompanionContent (mounted)', () => {
             serverId: 'server-a',
             controller: controller([{ kind: 'widget' as const, widgetId: 'w1' }]),
             boardBinding: binding({ itemsById: board.itemsById }),
-            resolvePrimaryHost: () => 'companion' as const,
         };
 
-        await renderScreen(<SessionCompanionContent {...shared} presentation="rail" />);
-        expect(widgetHostProps.mock.calls.at(-1)?.[0]).toMatchObject({ density: 'compact', expanded: false });
+        const rail = await renderScreen(<SessionCompanionContent {...shared} presentation="rail" />);
+        expect(rail.tree.root.findByType(SessionWidgetHost).props).toMatchObject({ density: 'compact', expanded: false });
 
-        await renderScreen(<SessionCompanionContent {...shared} presentation="full" />);
-        expect(widgetHostProps.mock.calls.at(-1)?.[0]).toMatchObject({ density: 'full', expanded: true });
+        const full = await renderScreen(<SessionCompanionContent {...shared} presentation="full" />);
+        expect(full.tree.root.findByType(SessionWidgetHost).props).toMatchObject({ density: 'full', expanded: true });
     });
 
     it('renders a recoverable pending state, never a deletion, while the inventory is incomplete', async () => {
@@ -484,7 +464,6 @@ describe('SessionCompanionContent (mounted)', () => {
                 serverId="server-a"
                 controller={controller([{ kind: 'widget', widgetId: 'w1' }])}
                 boardBinding={binding({ incomplete: true })}
-                resolvePrimaryHost={() => null}
             />,
         );
 
@@ -499,14 +478,11 @@ describe('SessionCompanionContent (mounted)', () => {
                 serverId="server-a"
                 controller={controller([{ kind: 'widget', widgetId: 'w1' }])}
                 boardBinding={binding()}
-                resolvePrimaryHost={() => null}
             />,
         );
 
         expect(renderer.findByTestId('session-companion-content-removed-w1')).not.toBeNull();
-        // The one next step drops the local reference; the Board is never touched.
-        await renderer.pressByTestIdAsync('session-companion-content-removed-w1-action');
-        expect(removeItem).toHaveBeenCalledWith({ kind: 'widget', widgetId: 'w1' });
+        expect(renderer.findByTestId('session-companion-content-removed-w1.error-action')).not.toBeNull();
     });
 
     it('keeps an unreachable Board recoverable rather than tombstoning every reference', async () => {
@@ -516,7 +492,6 @@ describe('SessionCompanionContent (mounted)', () => {
                 serverId="server-a"
                 controller={controller([{ kind: 'widget', widgetId: 'w1' }])}
                 boardBinding={binding({ reachability: 'offline' })}
-                resolvePrimaryHost={() => null}
             />,
         );
 
@@ -533,14 +508,13 @@ describe('SessionCompanionContent (mounted)', () => {
                     { kind: 'widget', widgetId: 'w1' },
                 ])}
                 boardBinding={{ status: 'unavailable', reason: 'forbidden', refresh: vi.fn() }}
-                resolvePrimaryHost={() => null}
             />,
         );
 
         expect(renderer.findByTestId('session-companion-content-summary')).not.toBeNull();
-        expect(renderer.findByTestId(
-            'session-companion-content-pending-w1-diagnostic-session_companion_widget_access_revoked',
-        )).not.toBeNull();
+        // The state reads in the shared widget frame; its code stays behind Details until opened.
+        await renderer.pressByTestIdAsync('session-companion-content-pending-w1.error-details-toggle');
+        expect(renderer.getTextContent()).toContain('session_companion_widget_access_revoked');
         expect(renderer.getTextContent()).toContain('session.follow.accessLost');
     });
 
@@ -552,14 +526,12 @@ describe('SessionCompanionContent (mounted)', () => {
                 serverId="server-a"
                 controller={controller([{ kind: 'widget', widgetId: 'w1' }])}
                 boardBinding={{ status: 'unavailable', reason: 'offline', refresh }}
-                resolvePrimaryHost={() => null}
             />,
         );
-        await renderer.pressByTestIdAsync('session-companion-content-pending-w1-action');
+        await renderer.pressByTestIdAsync('session-companion-content-pending-w1.error-action');
+        await renderer.pressByTestIdAsync('session-companion-content-pending-w1.error-details-toggle');
 
-        expect(renderer.findByTestId(
-            'session-companion-content-pending-w1-diagnostic-session_companion_widget_offline',
-        )).not.toBeNull();
+        expect(renderer.getTextContent()).toContain('session_companion_widget_offline');
         expect(refresh).toHaveBeenCalledTimes(1);
     });
 
@@ -574,7 +546,6 @@ describe('SessionCompanionContent (mounted)', () => {
                     freshness: 'stale',
                     itemsById: new Map([['w1', readyItem('w1')]]),
                 })}
-                resolvePrimaryHost={() => null}
                 onRevealBoardItem={openBoard}
             />,
         );
@@ -585,82 +556,6 @@ describe('SessionCompanionContent (mounted)', () => {
         actions.find((action) => action.id === 'open-board')?.onPress?.();
 
         expect(openBoard).toHaveBeenCalledWith('w1');
-    });
-
-    it('offers one atomic add that seeds the summary and reveals the Companion together', async () => {
-        const before = {
-            ...HIDDEN_SESSION_COMPANION_PREFERENCE_V1,
-            visible: true,
-            items: [] as readonly SessionCompanionItemRefV1[],
-        };
-        const after = { ...before, items: [SESSION_SUMMARY_COMPANION_ITEM] };
-        const outcome = { previous: before, applied: after };
-        show.mockReturnValueOnce(outcome);
-        const companion = controller([]);
-        const renderer = await renderScreen(
-            <SessionCompanionContent
-                session={session}
-                serverId="server-a"
-                controller={companion}
-                boardBinding={binding()}
-                resolvePrimaryHost={() => null}
-            />,
-        );
-
-        const empty = renderer.findByTestId('session-companion-content-empty');
-        expect(empty).not.toBeNull();
-        expect(show).not.toHaveBeenCalled();
-        const [stateCard] = renderer.findAll((node) => (
-            node.props?.testID === 'session-companion-content-empty'
-            && typeof node.props?.action?.onPress === 'function'
-        ));
-        stateCard?.props.action.onPress();
-        expect(show).toHaveBeenCalledWith(SESSION_SUMMARY_COMPANION_ITEM);
-        expect(readPresentationNotice()).toMatchObject({
-            message: 'sessionBoard.companion.notices.added',
-            severity: 'info',
-            undo: { label: 'sessionBoard.companion.actions.undo' },
-        });
-        readPresentationNotice()?.undo?.run();
-        expect(applyLocalInverse).toHaveBeenCalledWith(outcome, 'account-a:home-1:session-1');
-    });
-
-    it('publishes one safe inverse after an exact item reorder and none for a no-op', async () => {
-        const summary = SESSION_SUMMARY_COMPANION_ITEM;
-        const widget = { kind: 'widget' as const, widgetId: 'w1' };
-        const before = {
-            ...HIDDEN_SESSION_COMPANION_PREFERENCE_V1,
-            visible: true,
-            items: [summary, widget],
-        };
-        const after = { ...before, items: [widget, summary] };
-        const outcome = { previous: before, applied: after };
-        moveItem.mockReturnValueOnce(outcome).mockReturnValueOnce(null);
-        const companion = controller([summary, widget]);
-        const renderer = await renderScreen(
-            <SessionCompanionContent
-                session={session}
-                serverId="server-a"
-                controller={companion}
-                boardBinding={binding({ itemsById: new Map([['w1', readyItem('w1')]]) })}
-                resolvePrimaryHost={() => null}
-            />,
-        );
-        const [actionOwner] = renderer.findAll((node) => Array.isArray(node.props?.actions)
-            && node.props?.overflowTriggerTestID === 'session-companion-content-item-builtin:session_summary-actions');
-        const actions = actionOwner?.props.actions as ReadonlyArray<{ id: string; onPress?: () => void }>;
-
-        actions.find((action) => action.id === 'move-down')?.onPress?.();
-        expect(readPresentationNotice()).toMatchObject({
-            message: 'sessionBoard.companion.notices.reordered',
-            undo: { label: 'sessionBoard.companion.actions.undo' },
-        });
-        readPresentationNotice()?.undo?.run();
-        expect(applyLocalInverse).toHaveBeenCalledWith(outcome, 'account-a:home-1:session-1');
-
-        retirePresentationNotice();
-        actions.find((action) => action.id === 'move-down')?.onPress?.();
-        expect(readPresentationNotice()).toBeNull();
     });
 
     it('refuses a configured-instance menu move when the qualified widget Action owner is unavailable', async () => {
@@ -676,7 +571,7 @@ describe('SessionCompanionContent (mounted)', () => {
             },
         };
         const renderer = await renderScreen(<SessionCompanionContent session={session} serverId="server-a" controller={companion}
-            boardBinding={binding({ itemsById: new Map([['w1', readyItem('w1')]]) })} resolvePrimaryHost={() => null} />);
+            boardBinding={binding({ itemsById: new Map([['w1', readyItem('w1')]]) })} />);
         const [owner] = renderer.findAll(node => Array.isArray(node.props?.actions)
             && node.props?.overflowTriggerTestID === 'session-companion-content-item-instance:personal-summary-actions');
         const actions = owner?.props.actions as ReadonlyArray<{ id: string; onPress?: () => void }>;
@@ -691,7 +586,7 @@ describe('SessionCompanionContent (mounted)', () => {
         const renameInstance = vi.fn((_instanceId: string, _displayName: string | null) => null);
         const companion: SessionCompanionController = { ...controller([instance]), renameInstance };
         const renderer = await renderScreen(<SessionCompanionContent session={session} serverId="server-a" controller={companion}
-            boardBinding={binding()} resolvePrimaryHost={() => null} />);
+            boardBinding={binding()} />);
         const menu = () => renderer.findAll(node => Array.isArray(node.props?.actions)
             && node.props?.overflowTriggerTestID === 'session-companion-content-item-instance:personal-summary-actions')[0]!;
         const rename = async (text: string) => {
@@ -701,13 +596,13 @@ describe('SessionCompanionContent (mounted)', () => {
             await act(async () => { renderer.findByTestId('session-companion-content-item-instance:personal-summary-title-input')!.props.onSubmitEditing(); });
         };
         await rename('Release soak');
-        expect(renameInstance).toHaveBeenLastCalledWith('personal-summary', 'Release soak');
+        expect(renameInstance).not.toHaveBeenCalled();
         const refused = renderer.findByTestId('session-companion-content-item-instance:personal-summary-title-input')!;
         expect(refused.props.value).toBe('Release soak');
         await act(async () => { refused.props.onKeyPress({ nativeEvent: { key: 'Escape' } }); });
         await rename('  ');
         // Nothing to clear yet: the copy still has the widget's own name.
-        expect(renameInstance).toHaveBeenCalledTimes(1);
+        expect(renameInstance).not.toHaveBeenCalled();
     });
 
     it('gives every mounted item a reachable local action menu', async () => {
@@ -724,46 +619,11 @@ describe('SessionCompanionContent (mounted)', () => {
                     capabilities: { readTranscript: true, editSessionRecords: true },
                     canEdit: true,
                 })}
-                resolvePrimaryHost={() => 'companion'}
             />,
         );
 
         expect(renderer.findByTestId('session-companion-content-item-builtin:session_summary-actions')).not.toBeNull();
         expect(renderer.findByTestId('session-companion-content-item-widget:w1-actions')).not.toBeNull();
-    });
-
-    it('offers safe Undo through the one presentation notice when an item is removed locally', async () => {
-        const before = {
-            ...HIDDEN_SESSION_COMPANION_PREFERENCE_V1,
-            visible: true,
-            items: [SESSION_SUMMARY_COMPANION_ITEM],
-        };
-        const after = { ...before, visible: false, items: [] };
-        const outcome = { previous: before, applied: after };
-        removeItem.mockReturnValueOnce(outcome);
-        const companion = controller([SESSION_SUMMARY_COMPANION_ITEM]);
-        const renderer = await renderScreen(
-            <SessionCompanionContent
-                session={session}
-                serverId="server-a"
-                controller={companion}
-                boardBinding={binding()}
-                resolvePrimaryHost={() => null}
-            />,
-        );
-        const [actionOwner] = renderer.findAll((node) => Array.isArray(node.props?.actions)
-            && node.props?.overflowTriggerTestID === 'session-companion-content-item-builtin:session_summary-actions');
-        const actions = actionOwner?.props.actions as ReadonlyArray<{ id: string; onPress?: () => void }>;
-
-        actions.find((action) => action.id === 'remove')?.onPress?.();
-
-        expect(readPresentationNotice()).toMatchObject({
-            message: 'sessionBoard.companion.notices.removed',
-            severity: 'info',
-            undo: { label: 'sessionBoard.companion.actions.undo' },
-        });
-        readPresentationNotice()?.undo?.run();
-        expect(applyLocalInverse).toHaveBeenCalledWith(outcome, 'account-a:home-1:session-1');
     });
 
     it('uses the translation owner for every visible string', async () => {
@@ -773,7 +633,6 @@ describe('SessionCompanionContent (mounted)', () => {
                 serverId="server-a"
                 controller={controller([])}
                 boardBinding={binding()}
-                resolvePrimaryHost={() => null}
             />,
         );
 

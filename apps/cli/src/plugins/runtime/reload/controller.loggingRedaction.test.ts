@@ -21,6 +21,9 @@ const loggerConfiguration = vi.hoisted(() => ({
 vi.mock('../../../configuration', () => ({
     configuration: {
         isDaemonProcess: false,
+        get apiServerUrl() {
+            return process.env.HAPPIER_SERVER_URL;
+        },
         get happyHomeDir() {
             return loggerConfiguration.happyHomeDir;
         },
@@ -174,7 +177,6 @@ describe('plugin reload listener diagnostic logging', () => {
             expect(projected).not.toContain('leak');
             expect(projected).not.toContain('stack-leak');
             expect(projected).not.toContain('BEGIN_STACK');
-            expect(Buffer.byteLength(projected, 'utf8')).toBeLessThanOrEqual(2_048);
         }
 
         await controller.shutdown();
@@ -208,8 +210,11 @@ describe('plugin reload listener diagnostic logging', () => {
             },
         });
         expect(warn).toHaveBeenCalledWith(
-            '[PLUGIN RUNTIME] Cold startup isolated unavailable plugin activations',
-            { pluginIds: ['acme.trust-rejected'] },
+            expect.any(String),
+            {
+                blockingPlugins: [{ pluginId: 'acme.trust-rejected', codes: ['plugin_trust_approval_required'] }],
+                excludedPluginIds: ['acme.trust-rejected'],
+            },
         );
 
         await lease.release();

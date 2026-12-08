@@ -1,7 +1,12 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import fastify from 'fastify';
 import { mkdtemp, open, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { configuration } from '@/configuration';
+import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import { artifactKindListResponse } from '@/testkit/http/artifactHome';
+import { prepareDaemonBootstrapContext } from './prepareDaemonBootstrapContext';
 
 const mocks = vi.hoisted(() => ({
   authAndSetupMachineIfNeeded: vi.fn(),
@@ -33,14 +38,20 @@ vi.mock('@/api/machine/ensureMachineRegistered', () => ({
   ensureMachineRegistered: mocks.ensureMachineRegistered,
 }));
 
-vi.mock('@/persistence', () => ({
+vi.mock('@/persistence', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/persistence')>()),
   acquireDaemonLock: mocks.acquireDaemonLock,
   readStoredCredentials: mocks.readStoredCredentials,
 }));
 
+import { CliReloginRequiredError } from '@/persistence';
+
 vi.mock('@/ui/logger', () => ({
   logger: {
     debug: mocks.loggerDebug,
+    // The background approval passes report on the default info/warn file paths.
+    infoFile: vi.fn(),
+    warn: vi.fn(),
   },
 }));
 
@@ -59,8 +70,15 @@ vi.mock('../deviceLocalSecretStorage', () => ({
 }));
 
 describe('prepareDaemonBootstrapContext', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.clearAllMocks();
+    // Recovery's real Artifact owner sees an empty remote queue. Only HTTP is
+    // substituted; these startup tests must never contact an ambient Home.
+    const app = fastify();
+    app.get('/v1/artifacts', async () => artifactKindListResponse([]));
+    await app.ready();
+    const restoreHttp = installAxiosFastifyAdapter({ app, origin: new URL(configuration.apiServerUrl).origin });
+    onTestFinished(async () => { restoreHttp(); await app.close(); });
     mocks.authAndPrepareDaemonMachineIfNeeded.mockResolvedValue({
       credentials: { token: 'token', encryption: { key: 'enc' } },
       machineId: 'machine-1',
@@ -87,7 +105,6 @@ describe('prepareDaemonBootstrapContext', () => {
   });
 
   it('lets a self-restart replacement continue takeover without synchronous machine preflight', async () => {
-    const { prepareDaemonBootstrapContext } = await import('./prepareDaemonBootstrapContext');
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation(((code?: number | string | null) => {
       throw new Error(`process.exit(${String(code)})`);
     }) as never);
@@ -115,7 +132,6 @@ describe('prepareDaemonBootstrapContext', () => {
   });
 
   it('prepares a persisted trusted Home transport before fresh daemon authentication and API construction', async () => {
-    const { prepareDaemonBootstrapContext } = await import('./prepareDaemonBootstrapContext');
     const order: string[] = [];
     mocks.authAndPrepareDaemonMachineIfNeeded.mockImplementation(async () => {
       order.push('auth');
@@ -144,9 +160,36 @@ describe('prepareDaemonBootstrapContext', () => {
     expect(order).toEqual(['transport', 'auth', 'api']);
   });
 
-  it('prepares a trusted descriptor transport before fresh auth and verifies it with the new credential', async () => {
-    const { prepareDaemonBootstrapContext } = await import('./prepareDaemonBootstrapContext');
-    mocks.readStoredCredentials.mockResolvedValue(null);
+  it('looks up the preferred host while the verified Home API client is being created', async () => {
+    let releaseApi!: () => void;
+    const apiPending = new Promise<void>(resolve => { releaseApi = resolve; });
+    mocks.createApiClient.mockImplementation(async () => {
+      await apiPending;
+      return { setLocalMachineId: vi.fn() };
+    });
+    mocks.isDaemonRunningCurrentlyInstalledHappyVersion.mockResolvedValue(false);
+    mocks.acquireDaemonLock.mockResolvedValue({ kind: 'acquired-lock' });
+
+    const bootstrap = prepareDaemonBootstrapContext({
+      daemonLockHandle: null,
+      initialMachineMetadata: { platform: 'darwin' } as never,
+      startupSource: 'manual',
+    });
+    try {
+      await vi.waitFor(() => expect(mocks.createApiClient).toHaveBeenCalled());
+      expect(mocks.getPreferredHostName).toHaveBeenCalled();
+    } finally {
+      releaseApi();
+      await (await bootstrap).approvalRecovery;
+    }
+  });
+
+  it.each([
+    ['missing', null],
+    ['obsolete', new CliReloginRequiredError()],
+  ] as const)('prepares trusted transport and authenticates when credentials are %s', async (_state, refusal) => {
+    if (refusal) mocks.readStoredCredentials.mockRejectedValueOnce(refusal);
+    else mocks.readStoredCredentials.mockResolvedValue(null);
     mocks.isDaemonRunningCurrentlyInstalledHappyVersion.mockResolvedValue(false);
     mocks.acquireDaemonLock.mockResolvedValue({ kind: 'acquired-lock' });
     const order: string[] = [];
@@ -180,7 +223,6 @@ describe('prepareDaemonBootstrapContext', () => {
   });
 
   it('does not ask the control client to stop the startup process after it owns the daemon lock', async () => {
-    const { prepareDaemonBootstrapContext } = await import('./prepareDaemonBootstrapContext');
     mocks.isDaemonRunningCurrentlyInstalledHappyVersion.mockResolvedValue(false);
 
     const tempDir = await mkdtemp(join(tmpdir(), 'happier-daemon-bootstrap-owned-lock-'));
@@ -202,7 +244,6 @@ describe('prepareDaemonBootstrapContext', () => {
   });
 
   it('still stops a mismatched incumbent before acquiring startup ownership', async () => {
-    const { prepareDaemonBootstrapContext } = await import('./prepareDaemonBootstrapContext');
     mocks.isDaemonRunningCurrentlyInstalledHappyVersion.mockResolvedValue(false);
     const acquiredLock = { kind: 'acquired-lock' };
     mocks.acquireDaemonLock.mockResolvedValue(acquiredLock);
@@ -222,7 +263,6 @@ describe('prepareDaemonBootstrapContext', () => {
   });
 
   it('uses a rotated preflight only for identity recovery and leaves daemon-state registration to startup', async () => {
-    const { prepareDaemonBootstrapContext } = await import('./prepareDaemonBootstrapContext');
     mocks.ensureMachineRegistered.mockResolvedValueOnce({
       machineId: 'machine-recovered',
       didRotateMachineId: true,
@@ -245,7 +285,6 @@ describe('prepareDaemonBootstrapContext', () => {
   });
 
   it('does not stop a daemon whose persisted PID is definitively absent', async () => {
-    const { prepareDaemonBootstrapContext } = await import('./prepareDaemonBootstrapContext');
     mocks.isDaemonRunningCurrentlyInstalledHappyVersion.mockResolvedValue(false);
     mocks.inspectDaemonRunningStateAndCleanupStaleState.mockResolvedValue({ status: 'not-running' });
     const acquiredLock = { kind: 'acquired-lock' };

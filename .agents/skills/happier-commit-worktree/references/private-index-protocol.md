@@ -71,23 +71,34 @@ Confirm the diff contains exactly the intended paths and bytes. Compare the priv
 
 If any selected filesystem path changes after verification, rebuild or re-verify that path. Never silently commit the older private-index bytes while claiming the current filesystem version was captured.
 
-Then create the tree, prove it type-resolves (SKILL.md section 7), and create the commit without touching the worktree or shared index:
+Then create the tree and use the checker-owned finalizer to prove it type-resolves (SKILL.md section 7) and commit without touching the worktree or shared index:
 
 ```bash
 tree=$(GIT_INDEX_FILE="$idx" git write-tree)
-./apps/stack/bin/hstack-exec --local -- node scripts/workspaces/checkCommitTypeCoherence.mjs --base="$head" --tree="$tree"
-commit=$(git commit-tree "$tree" -p "$head" < /tmp/happier-commit-message.txt)
+finalization=$(node scripts/workspaces/checkCommitTypeCoherence.mjs --base="$head" --tree="$tree" --message-file=/tmp/happier-commit-message.txt) || exit "$?"
+printf '%s\n' "$finalization"
+commit=$(printf '%s\n' "$finalization" | sed -n 's/^committed \([0-9a-f]*\):.*/\1/p')
 git show --no-patch --format=fuller "$commit"
-git update-ref HEAD "$commit" "$head"
 ```
 
-Before advancing, confirm the displayed author and committer match the previously verified current-user identity and inspect the full message with `git show --no-patch --format=fuller "$commit"` to verify exactly the commit-specific co-authors.
+**Fast path (default for lane commits, owner 2026-11-07).** Skip the finalizer. After the focused tests and entry-loads pass:
+
+```bash
+node scripts/git/commitFromPrivateIndex.mjs --message-file /tmp/happier-commit-message.txt -- "${files[@]}"
+```
+
+This canonical fast path creates a fresh private index from HEAD, stages exact files, checks the diff, runs the commit gate every HEAD writer runs (`runCommitGate` in `scripts/workspaces/commitGate.mjs`: changed-source syntax, producer closure — a new missing module, missing named export or lockfile importer without a tracked `package.json` —, plugin import boundary, eager import cycles, plugin manifests, the lockfile's frozen check, and by their modes the package typecheck delta and tree entry loads) and refuses the packet on any finding it adds, creates the commit, advances HEAD by compare-and-swap under the commit lock, and synchronizes only its changed paths in the shared index. Run from the repository root. It rejects directories, empty packets and `.project` paths; it never force-adds ignored files or changes working-tree bytes. Review whole-path bytes before invocation. For mixed files, pass `--patch-file /tmp/selected.patch` and list only whole-path files after `--`; the patch is applied only to the private index.
+The script captures one HEAD for both the private tree and parent. If CAS loses, it rebuilds from the new HEAD and reapplies the selected files and patch; a conflicting patch refuses instead of overwriting intervening commits. The shared-index update is part of every fast-path commit (owner-approved 2026-11-14, INDEX-SYNC-FASTPATH-1114), replacing the earlier instruction to leave it stale. The exact-tree finalizer remains available only for a pre-push HEAD coherence pass or an explicit exact-tree request.
+
+Verify the current-user identity and complete commit-specific co-authors in the message before invoking the finalizer, and inspect the created object with `git show --no-patch --format=fuller "$commit"` afterwards. The finalizer uses ordinary `git commit-tree` configuration, including configured signing; required hook-equivalent checks remain the caller's responsibility.
+
+Invoke the checker directly on the Git-owning machine for every packet. The Git-only changed-source decision skips compiler loading and admission for zero-TS packets, including replay and finalization. On Unix hosts, TS packets replace the CLI with canonical shell admission before loading compiler modules or Git blobs, so the CLI heap is released while queued. The admitted checker and API launcher reuse that reservation; an outer wrapper is unnecessary. Native Windows retains its existing native API path.
 
 The message file contains the complete subject, blank line, and body. Remove it after use if it contains no information worth retaining; do not create message files inside the repository.
 
 Verify the private diff is non-empty before `write-tree`; `commit-tree` can create an empty commit and does not apply the normal `git commit` policy checks for you.
 
-`git update-ref` is compare-and-swap: it advances HEAD only if HEAD still equals `$head`. If it fails, do not force. Delete the temporary index, capture the new HEAD, and rebuild the staged packet from current bytes.
+The finalizer runs the same commit gate (`scripts/workspaces/commitGate.mjs`) before every compare-and-swap and advances HEAD under the same commit lock. If HEAD moved during the check or CAS, it replays only this packet onto the new parent in an external temporary index and compares that tree with the checked tree. It reuses groups whose resolved verdict inputs did not change, including unrelated module edits within the same project and intervening edits that were reverted. The compiler resolves those inputs from checked roots plus the complete program's declarations, scripts and augmentations; changes to other configured modules that introduce global context or alter imports still invalidate the verdict. Only intersecting or newly discovered importer groups run again. Conflicting packet edits, new diagnostics, or unowned roots refuse finalization without changing HEAD. A human-readable check log from an earlier process is not a reusable in-memory result: invoke this combined command rather than a separate stale-base finalizer. The exported `checkCommitTypeCoherence` and `finalizeCommitTypeCoherence` APIs also support this combined flow in one process.
 
 ## 3. Partial-hunk transaction
 
@@ -112,46 +123,24 @@ After committing a partial file, synchronize its full committed HEAD blob into t
 
 ## 4. Shared-index synchronization
 
-After `update-ref` succeeds, synchronize only the committed paths. Another authorized writer may already have advanced HEAD again, so first prove the created commit remains in current history and capture the latest tree.
+The canonical fast-path script synchronizes the commit's exact changed file paths after CAS succeeds. It reads the latest HEAD, proves the commit is still an ancestor, and prepares one deletion-aware, NUL-delimited `update-index --index-info` batch. Additions, symlinks and gitlinks use tree modes and object IDs; removed files use explicit zero-mode records. Literal pathspecs preserve whitespace and wildcard characters. Unrelated shared-index entries are untouched; excluded or later worktree edits remain dirty.
 
-For a multi-path packet, do not invoke `git update-index` once per path. That repeatedly acquires the shared index lock and exposes a long-lived partially synchronized index; an 800-path packet can temporarily appear as hundreds of staged modifications and false deletions. Build one deletion-aware NUL-delimited index-info stream outside the repository, verify its record count matches the exact packet manifest, then apply it through one `update-index` transaction:
+The publication worker applies the batch to a temporary index. It then claims Git's ordinary index lock, rechecks the shared index and HEAD, and atomically replaces the shared index. On contention it waits for filesystem change notifications and retries with fresh HEAD records. If the calling process exits or the worker receives SIGHUP, SIGINT, or SIGTERM, the worker cancels an in-flight Git command and releases its own files. The shell wrapper completes publication and cleanup when its stdout reader closes early. An existing lock from another writer stays under that writer's control. Interrupting publication leaves the ref update in place.
+
+After publication, the shell and Node writers reconcile the landed parent delta
+against the live checkout in a private index. Each compatible file receives
+only the proven delta. The writer preserves conflicting bytes and reports the
+commit, unresolved files, and missing hunk counts on the Board for the authoring
+lane and P03 ORCH. A conflict in one file leaves compatible files eligible for
+reconciliation.
+
+If the process is interrupted after CAS, its stderr identifies the created commit. Resume synchronization without making another commit:
 
 ```bash
-sync_head=$(git rev-parse HEAD)
-git merge-base --is-ancestor "$commit" "$sync_head"
-
-index_info=$(mktemp -t happier-index-info.XXXXXX)
-cleanup_index_info() {
-  if test -e "$index_info"; then
-    unlink "$index_info"
-  fi
-}
-trap cleanup_index_info EXIT
-
-for file_path in "${files[@]}"; do
-  if git cat-file -e "$sync_head:$file_path" 2>/dev/null; then
-    git ls-tree -z "$sync_head" -- "$file_path" >> "$index_info"
-  else
-    printf '0 0000000000000000000000000000000000000000\t%s\0' "$file_path" >> "$index_info"
-  fi
-done
-
-record_count=$(tr -cd '\0' < "$index_info" | wc -c | tr -d ' ')
-test "$record_count" -eq "${#files[@]}"
-git update-index -z --index-info < "$index_info"
-unlink "$index_info"
-trap - EXIT
+node scripts/git/commitFromPrivateIndex.mjs --sync-commit <created-commit>
 ```
 
-Do not use `path` as a loop or scalar variable in `zsh`: it is the shell's special array tied to `$PATH`, so assigning it can make commands such as `git` unavailable.
-
-The zero-mode deletion record is mandatory. `git ls-tree` emits nothing for a deleted path; omitting an explicit deletion record leaves the old shared-index entry staged as a deletion. Use the per-path synchronization form only for a deliberately diagnosed repair of a small known subset, not as the ordinary large-packet transaction.
-
-The batch must be prepared completely before `git update-index` starts. This reduces lock hold time and makes the shared-index transition atomic from observers' perspective. If acquiring the lock fails, HEAD is already advanced but the shared index remains in its previous complete state; follow the interrupted-synchronization recovery procedure rather than rebuilding or duplicating the commit.
-
-This synchronization changes only index entries for selected paths. It does not write worktree files. A later worktree edit remains dirty against the committed/index blob. If a later commit changed the same path, synchronizing from `$sync_head` prevents the shared index from staging an accidental rollback to the older commit; treat that overlap as a collision and inspect both intents.
-
-If the selected path had pre-existing shared staged bytes, this step replaces that selected index entry with the committed snapshot. That is why selected-path staging must be understood before the transaction.
+Recovery derives the selected paths from that commit, proves ancestry and uses the same synchronization owner. Selected-path staging is replaced by HEAD, so understand any pre-existing staged bytes for selected paths before committing. A concurrent later edit of the same path is a genuine collision requiring inspection; unrelated packets can proceed concurrently. The exact-tree coherence finalizer does not invoke this fast path; after an explicitly requested finalization, use this same recovery command to synchronize its committed paths.
 
 ## 5. Concurrency semantics
 
@@ -159,7 +148,7 @@ Private indexes isolate staging, not HEAD history. Use these rules:
 
 - Every agent initializes from its own observed HEAD.
 - Exactly one compare-and-swap can win from a given parent.
-- A losing agent rebuilds from the new parent and current worktree; it never force-updates HEAD.
+- A losing finalizer replays the reviewed packet onto the new parent and rechecks only intersecting groups; it never force-updates HEAD. Worktree changes after packet verification remain uncommitted and visible.
 - Do not create commits in separate checkouts and cherry-pick them blindly when the source checkout is moving. A cherry-pick replays a historical patch and cannot prove which current bytes should remain dirty.
 - A custom lock can reduce retries but does not replace CAS. A private index prepared before acquiring a lock can still have a stale parent.
 - Store an optional custom lock beneath the Git common directory, never in `.project` or another worktree path. Record enough ownership information to distinguish a live owner from a stale lock, and use bounded waits with periodic user-visible progress rather than an unbounded loop.

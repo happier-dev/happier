@@ -1,7 +1,17 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { admitSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { parseSessionCreateSpawnOptions } from './parseSessionCreateSpawnOptions';
+import { tmpdir } from 'node:os';
+import { withConfiguredDaemonTestHome, writeDaemonSettingsFixture } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
+import { readMachineRegistration, resolveRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { registerSessionCreationTargetPreparationRpc } from '@/session/creation/registerSessionCreationTargetPreparationRpc';
+import * as machineRpc from '@/session/transport/rpc/machineRpc';
+
+afterEach(() => vi.restoreAllMocks());
 
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
@@ -20,12 +30,7 @@ function createDeps(
   return {
     activeServerId: 'server-1',
     defaultAgentId: 'claude',
-    readSettings: async () => ({
-      machineIdByServerIdByAccountId: {
-        'server-1': { 'account-1': 'machine-account-current' },
-      },
-      lastTokenSubByServerId: { 'server-1': 'account-1' },
-    }),
+    readMachineIdForHome: async () => 'machine-account-current',
     readAgentDefinitions: () => [
       {
         id: 'claude',
@@ -42,6 +47,119 @@ function createDeps(
 }
 
 describe('normalizeSessionCreateSpawnRequest', () => {
+  it('authors an exact Agent and model without opening the local Agent catalog', async () => {
+    const { spawnRequest } = parseSessionCreateSpawnOptions(['create', '--path', '/repo/project',
+      '--agent', 'agent:happier.agent.muse/muse', '--model', 'meta/muse-spark-1.3-contributor']);
+    await expect(normalizeSessionCreateSpawnRequest(spawnRequest, createDeps({
+      readAgentDefinitions: () => { throw new Error('Exact Agent authoring needs no local catalog'); },
+    }))).resolves.toMatchObject({
+      input: {
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.muse', localId: 'muse' } },
+        modelSelection: { ref: {
+          agentTargetKey: 'agent:happier.agent.muse/muse', modelId: 'meta/muse-spark-1.3-contributor',
+        } },
+      },
+    });
+  });
+
+
+  it.each([
+    ['not-a-target', 'claude', [], 'agent_target_parse_failed'],
+    ['backend:pi', 'pi', [{ id: 'pi' }], 'agent_identity_unavailable'],
+    [null, 'custom-acp', [{ id: 'custom-acp', identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 }], 'agent_execution_target_unavailable'],
+  ] as const)('distinguishes executable Agent refusal %s / %s', async (backendTargetKey, defaultAgentId, definitions, reason) => {
+    await expect(normalizeSessionCreateSpawnRequest({ directory: '/repo/project', backendTargetKey }, createDeps({
+      defaultAgentId, readAgentDefinitions: () => definitions,
+    }))).rejects.toMatchObject({
+      message: 'Invalid session create argument: --backend does not identify an executable Agent.',
+      details: { reason },
+    });
+  });
+
+  it.each(['pi', 'opencode'])('normalizes the real catalog Agent selected by --agent %s', async agentId => {
+    const parsed = parseSessionCreateSpawnOptions(['create', '--path', '/repo/project', '--agent', agentId]);
+    const normalized = await normalizeSessionCreateSpawnRequest(parsed.spawnRequest, createDeps({
+      readAgentDefinitions: () => readAgentCatalogSnapshot().agentDefinitionsById.values(),
+    }));
+    expect(normalized.agentId).toBe(agentId);
+    expect(normalized.input.agentTarget).toMatchObject({ kind: 'agent', identity: { localId: agentId } });
+  });
+
+  it.each(['approval-delivery-1110', 'qa-fixtures-1103-a'])('seals the current Home before the %s CLI recipe reaches another daemon profile', async identity => {
+    const activeServerId = `stack_agent-qa-servers-deploy__id_${identity}`;
+    const serverIdentityId = 'srv_niq7wbpMyJviL4EtO5YlTEd0Us0Ou0nN';
+    const machineId = 'target-machine';
+    await withConfiguredDaemonTestHome({ prefix: 'happier-session-create-home-',
+      env: { HAPPIER_ACTIVE_SERVER_ID: activeServerId } }, async ({ homeDir }) => {
+      await writeDaemonSettingsFixture(homeDir, { activeServerId,
+        servers: { [activeServerId]: { id: activeServerId, name: identity,
+          serverUrl: 'https://home.test', webappUrl: 'https://home.test', createdAt: 0, updatedAt: 0, lastUsedAt: 0,
+          homeConnectionDescriptorAuthority: 'exact', homeConnectionDescriptor: { v: 1,
+            homeServerIdentityId: serverIdentityId, canonicalServerUrl: 'https://home.test', revision: 1,
+            endpoints: [{ kind: 'https', url: 'https://home.test' }] } } },
+        machineIdByServerIdByAccountId: { [activeServerId]: { owner: machineId } },
+        lastTokenSubByServerId: { [activeServerId]: 'owner' },
+      });
+      const rpc = new RpcHandlerManager({ scopePrefix: machineId, encryptionMode: 'plain', logger() {} });
+      registerSessionCreationTargetPreparationRpc({ rpcHandlerManager: rpc });
+      vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(async request =>
+        rpc.invokeLocal(request.method, request.request, { signal: request.signal }));
+      // Only the receiving Machine transport is substituted. Profile identity
+      // resolution, argv normalization and target preparation remain real.
+      const receiver = createCliActionDeps({ token: 'fixture-token', credentials: { token: 'fixture-token', encryption: null },
+        sessionId: '', mode: 'plain', ctx: null, serverId: 'different-daemon-profile', serverIdentityId,
+        serverHttpBaseUrl: 'https://home.test', machineActionDirectTargetTransport: { machineId,
+          invoke: (method, request, options) => rpc.invokeLocal(method, request, { signal: options?.signal }) } });
+      const preflight = receiver.sessionSpawnNewDirectoryApprovalPreflight;
+      if (!preflight) throw new Error('Missing Session target preparation');
+      for (const selectedServerId of [undefined, activeServerId, serverIdentityId]) {
+        const parsed = parseSessionCreateSpawnOptions(['create', '--path', tmpdir(), '--agent', 'claude',
+          ...(selectedServerId ? ['--server-id', selectedServerId] : [])]);
+        const normalized = await normalizeSessionCreateSpawnRequest(parsed.spawnRequest,
+          createDeps({ activeServerId, readMachineIdForHome: async serverId => resolveRegisteredMachineId(await readMachineRegistration(serverId)) }));
+        expect(normalized.input.executionTarget).toEqual({ serverId: serverIdentityId, machineId });
+        const exactInput = admitSessionSpawnNewActionInputV2(normalized.input);
+        const prepared = await preflight({ input: exactInput });
+        expect(prepared, JSON.stringify(prepared)).toMatchObject({ type: 'not_required' });
+        await expect(preflight({ input: { ...exactInput,
+          executionTarget: { serverId: activeServerId, machineId } } })).resolves.toEqual({ type: 'error',
+          result: { type: 'error', code: 'target_unavailable', retryable: false } });
+      }
+      await expect(normalizeSessionCreateSpawnRequest({ directory: tmpdir(), backendTargetKey: null, serverId: 'srv_other_home' },
+        createDeps({ activeServerId, readMachineIdForHome: async serverId => resolveRegisteredMachineId(await readMachineRegistration(serverId)) }))).rejects.toMatchObject({ details: { field: 'serverId' } });
+    });
+  });
+  it('admits the P0-DATA no-prompt Codex recipe with read-only permission and low effort', async () => {
+    const serverId = 'srv_niq7wbpMyJviL4EtO5YlTEd0Us0Ou0nN';
+    const machineId = '3ca2700f-c0a8-440f-be06-cb4f3f51cb01';
+    const parsed = parseSessionCreateSpawnOptions([
+      'create', '--path', '/tmp/forge-qa-pr54-20261024', '--agent', 'codex',
+      '--model', 'gpt-5.6-luna', '--reasoning-effort', 'low',
+      '--permission-mode', 'read-only', '--auth', 'default',
+      '--machine-id', machineId, '--server-id', serverId,
+      '--title', 'P0-DATA — Investigate checkout recovery', '--json',
+    ]);
+    const activeServerId = 'stack_agent-qa-prs-issues__id_default';
+    const deps = createDeps({
+      activeServerId,
+      readAgentDefinitions: () => readAgentCatalogSnapshot().agentDefinitionsById.values(),
+    });
+    await expect(normalizeSessionCreateSpawnRequest(parsed.spawnRequest, deps)).rejects.toMatchObject({
+      details: { field: 'serverId', allowedValues: [activeServerId] },
+    });
+    const { serverId: _serverId, ...correctedRequest } = parsed.spawnRequest;
+    const normalized = await normalizeSessionCreateSpawnRequest(correctedRequest, deps);
+    expect(normalized.input).toMatchObject({
+      executionTarget: { serverId: activeServerId, machineId },
+      directory: { kind: 'path', path: '/tmp/forge-qa-pr54-20261024' },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+      permissionMode: 'read-only',
+      modelSelection: { ref: { modelId: 'gpt-5.6-luna' } },
+      configuration: { options: { reasoning_effort: { value: 'low', updatedAtMs: 100 } } },
+    });
+    expect(normalized.input).not.toHaveProperty('initialInput');
+    expect(parsed.spawnRequest.connectedServicesAuthIntent).toEqual({ kind: 'default' });
+  });
   it('resolves repeated capability names to catalog IDs and rejects missing names with not_found', async () => {
     const deps = {
       ...createDeps(),
@@ -72,7 +190,6 @@ describe('normalizeSessionCreateSpawnRequest', () => {
     const normalized = await normalizeSessionCreateSpawnRequest({
       directory: '/repo/project', backendTargetKey, modelId: 'chosen-model',
     }, createDeps({ readAgentDefinitions: () => readAgentCatalogSnapshot().agentDefinitionsById.values() }));
-    expect(normalized.agentId).toBe('custom-acp');
     expect(normalized.input.agentTarget).toEqual({
       kind: 'agent', identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, definitionId: 'chosen',
     });
@@ -92,7 +209,6 @@ describe('normalizeSessionCreateSpawnRequest', () => {
     ]);
     const normalized = await normalizeSessionCreateSpawnRequest(parsed.spawnRequest,
       createDeps({ readAgentDefinitions: () => readAgentCatalogSnapshot().agentDefinitionsById.values() }));
-    expect(normalized.agentId).toBe('claude');
     expect(normalized.input.agentTarget).toEqual({
       kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' },
     });
@@ -189,7 +305,7 @@ describe('normalizeSessionCreateSpawnRequest', () => {
     });
   });
 
-  it('resolves a qualified external Agent key through the catalog before legacy conversion', async () => {
+  it('authors a qualified external Agent and model for the receiving Machine', async () => {
     const normalized = await normalizeSessionCreateSpawnRequest({
       directory: '/repo/project',
       backendTargetKey: 'agent:com.acme.review/review-bot',
@@ -203,7 +319,6 @@ describe('normalizeSessionCreateSpawnRequest', () => {
       ],
     }));
 
-    expect(normalized.agentId).toBe('com.acme.review/review-bot');
     expect(normalized.input.agentTarget).toEqual({
       kind: 'agent',
       identity: { pluginId: 'com.acme.review', localId: 'review-bot' },
@@ -214,11 +329,30 @@ describe('normalizeSessionCreateSpawnRequest', () => {
     });
   });
 
-  it('still rejects a qualified Agent key that no catalog Agent owns', async () => {
+  it('preserves a qualified Agent target for the receiving Machine when absent locally', async () => {
+    const { spawnRequest } = parseSessionCreateSpawnOptions(['create', '--path', '/repo/project',
+      '--machine-id', 'plugin-machine', '--agent', 'agent:qa.w15-media/native-media']);
+    await expect(normalizeSessionCreateSpawnRequest(spawnRequest, createDeps())).resolves.toMatchObject({
+      input: { executionTarget: { machineId: 'plugin-machine' },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'qa.w15-media', localId: 'native-media' } } },
+    });
+  });
+
+  it('preserves the catalog refusal when the selected Agent is unavailable', async () => {
     await expect(normalizeSessionCreateSpawnRequest({
       directory: '/repo/project',
-      backendTargetKey: 'agent:missing.acme.review/review-bot',
-    }, createDeps())).rejects.toThrow(/--backend does not identify an executable Agent/);
+      backendTargetKey: 'backend:pi',
+    }, createDeps({
+      readAgentDefinitions: () => ({
+        definitions: [],
+        unavailableAgentPluginsByBackendId: {
+          pi: { pluginId: 'happier.agent.pi', code: 'plugin_account_execution_unavailable', unavailableCause: { phase: 'plugins.account_census', errorClass: 'AxiosError', errorCode: 'ECONNRESET', httpStatus: null } },
+        },
+      }),
+    }))).rejects.toMatchObject({
+      details: { reason: 'plugin_account_execution_unavailable' },
+      failureCause: { phase: 'plugins.account_census', errorCode: 'ECONNRESET' },
+    });
   });
 
   it('normalizes explicit environment variables into the strict V2 Action input', async () => {

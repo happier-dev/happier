@@ -1,10 +1,12 @@
 import { SessionInitialAccessDraftV1Schema } from '../access/sessionInitialAccessDraftV1.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
+import { lazyZodSchema } from '../../lazyZodSchema.js';
 
 import { NonBlankOpaqueIdentifierSchema } from '../../strings/opaqueIdentifier.js';
 
 import { RuntimeDescriptorV1Schema } from '../metadata/runtimeDescriptorV1.js';
-import { SessionModelSelectionV1Schema } from '../../providers/selection/v1.js';
+import { SessionModelSelectionSchema } from '../../providers/selection/v2.js';
+import { MultiProviderPoolIdV1Schema } from '../../connect/multiProviderPoolV1.js';
 import {
   ConnectedServiceBindingsV2IngressSchema,
 } from '../../connect/connectedServiceBindings.js';
@@ -23,6 +25,7 @@ import { SessionInitialTriggerV1Schema } from '../../workflows/triggers/workflow
 import { SessionAuthoringSelectionFieldsV1 } from './selectionFieldsV1.js';
 import { SessionIdentityAdditionsV1Schema } from '../identity/sessionBotV1.js';
 import { SessionPromptStackV1Schema } from '../context/sessionContextV1.js';
+import { SessionPlacementSelectionV1Schema } from '../creation/sessionPlacementSelectionV1.js';
 
 type SessionAuthoringJsonPrimitive = null | string | number | boolean;
 export interface SessionAuthoringJsonObject {
@@ -91,7 +94,7 @@ export const SessionAuthoringAutomationV1Schema = z.strictObject({
 }));
 
 /** Authoring intent; parsing a temporary target does not authorize headless activation. */
-export const SessionAuthoringExecutionTargetV2Schema = z.discriminatedUnion('kind', [
+export const SessionAuthoringExecutionTargetV2Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({
     kind: z.literal('machine'),
     target: SessionExecutionTargetV1Schema,
@@ -113,7 +116,7 @@ export const SessionAuthoringExecutionTargetV2Schema = z.discriminatedUnion('kin
      */
     packageExpiresAt: z.optional(z.number().check(z.int(), z.positive(), z.int())),
   }),
-]);
+]));
 export type SessionAuthoringExecutionTargetV2 = z.infer<typeof SessionAuthoringExecutionTargetV2Schema>;
 
 /** Synchronized display/recovery reference only; the activation service owns lifecycle and authority. */
@@ -203,6 +206,24 @@ export const SESSION_AUTHORING_FIELD_CATALOG = defineSessionAuthoringFields({
       automationExistingSession: 'inherited',
     },
     default: null,
+  },
+  isolationOverride: {
+    schema: z.optional(z.literal('directly')),
+    description: 'Explicit one-Session Directly choice; trusted interactive admission decides whether it is allowed.',
+    storageClass: 'derived',
+    draftStorage: 'composer',
+    contexts: ['newSession'],
+    defaultSurface: 'hidden',
+    defaultEditabilityByContext: { newSession: 'editable' },
+  },
+  sessionPlacement: {
+    schema: z.optional(SessionPlacementSelectionV1Schema),
+    description: 'Explicit Session placement with Project files intent; absent follows the selected Machine policy or preset default.',
+    storageClass: 'template',
+    draftStorage: 'sync',
+    contexts: ['newSession', 'automationNewSession'],
+    defaultSurface: 'hidden',
+    defaultEditabilityByContext: { newSession: 'editable', automationNewSession: 'editable' },
   },
   temporaryComputerActivationRef: {
     schema: z.optional(z.nullable(TemporaryComputerActivationRefV1Schema)),
@@ -345,6 +366,20 @@ export const SESSION_AUTHORING_FIELD_CATALOG = defineSessionAuthoringFields({
     },
     default: null,
   },
+  approvalProfileId: {
+    schema: z.optional(SessionAuthoringSelectionFieldsV1.approvalProfileId),
+    description: 'Reusable Action approval profile reference; null detaches the profile.',
+    storageClass: 'template', draftStorage: 'sync', contexts: [...ALL_AUTHORING_CONTEXTS],
+    defaultSurface: 'hidden',
+    defaultEditabilityByContext: { newSession: 'editable', liveSession: 'editable', automationNewSession: 'editable', automationExistingSession: 'inherited' },
+  },
+  projectContext: {
+    schema: z.optional(SessionAuthoringSelectionFieldsV1.projectContext),
+    description: 'Exact selected Project and linked Source used for new Session defaults.',
+    storageClass: 'template', draftStorage: 'sync', contexts: [...ALL_AUTHORING_CONTEXTS],
+    defaultSurface: 'hidden',
+    defaultEditabilityByContext: { newSession: 'editable', liveSession: 'inherited', automationNewSession: 'editable', automationExistingSession: 'inherited' },
+  },
   profileId: {
     schema: SessionAuthoringSelectionFieldsV1.profileId,
     description: 'Selected profile id to apply when the authored session starts.',
@@ -435,7 +470,7 @@ export const SESSION_AUTHORING_FIELD_CATALOG = defineSessionAuthoringFields({
       automationNewSession: 'editable', automationExistingSession: 'hidden' },
   },
   modelSelection: {
-    schema: z._default(z.nullable(SessionModelSelectionV1Schema), null),
+    schema: z._default(z.nullable(SessionModelSelectionSchema), null),
     description: 'Explicit target-bound model selection; null means the agent default/automatic model.',
     storageClass: 'template',
     draftStorage: 'sync',
@@ -507,6 +542,15 @@ export const SESSION_AUTHORING_FIELD_CATALOG = defineSessionAuthoringFields({
       automationExistingSession: 'inherited',
     },
     default: null,
+  },
+  multiProviderPoolId: {
+    schema: z.optional(z.nullable(MultiProviderPoolIdV1Schema)),
+    description: 'Saved pool for this Session. Omission follows admission defaults; null opts out.',
+    storageClass: 'template',
+    draftStorage: 'sync',
+    contexts: ['newSession'],
+    defaultSurface: 'hidden',
+    defaultEditabilityByContext: { newSession: 'editable' },
   },
   terminal: {
     schema: SessionAuthoringSelectionFieldsV1.terminal,

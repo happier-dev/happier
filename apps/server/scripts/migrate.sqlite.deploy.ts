@@ -1,14 +1,8 @@
+import { deployServerMigrations } from "../sources/migrations/deployServerMigrations";
 import { mkdir } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { applyLightDefaultEnv, resolveLightSqliteDatabaseUrl } from "../sources/flavors/light/env";
-import {
-    hasSessionSystemRecordContractMigration,
-    runSessionSystemRecordFinalContractBackfill,
-} from "../sources/app/session/systemRecords/sessionSystemRecordBackfillExecution";
-import {
-    runSessionSystemRecordMigrationDeployment,
-} from "../sources/app/session/systemRecords/sessionSystemRecordMigrationDeployment";
 import {
     resolveSqliteDatabaseFilePath,
     resolveSqliteMigrationBusyTimeoutMs,
@@ -68,28 +62,18 @@ export async function runSqliteMigrationDeploy(
         || join(serverRoot, "prisma", "sqlite", "migrations");
 
     const migrationsDir = resolveSqliteMigrationsDir(env, dataDir);
-    const result = await runSessionSystemRecordMigrationDeployment({
+    const results = await deployServerMigrations({
         migrationsDir,
-        isContractApplied: async () => await hasSessionSystemRecordContractMigration({
-            provider: "sqlite",
-            databaseUrl,
-        }),
-        deploy: async (stage) => await applySqliteMigrations({
+        provider: "sqlite",
+        databaseUrl,
+        env,
+        deploy: stage => applySqliteMigrations({
             databasePath,
             busyTimeoutMs: resolveSqliteMigrationBusyTimeoutMs(databaseUrl),
             migrationsDir: stage.migrationsDir,
         }),
-        runFinalContractBackfill: async () => {
-            await runSessionSystemRecordFinalContractBackfill({ provider: "sqlite", databaseUrl });
-        },
     });
-    return {
-        applied: [
-            ...(result.expand?.applied ?? []),
-            ...(result.contract?.applied ?? []),
-            ...result.final.applied,
-        ],
-    };
+    return { applied: results.flatMap(result => result.applied) };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

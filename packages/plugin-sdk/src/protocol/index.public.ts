@@ -4,6 +4,115 @@
  * Cross-plugin contribution authoring lives on the sibling `/contributions`
  * entrypoint so the two public owners remain disjoint.
  */
+export {
+    GITHUB_CHANNEL_ACTION_IDS,
+    GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID,
+    GITHUB_WEBHOOK_ACTION_ID,
+    GITHUB_WEBHOOK_COMMENT_PERMISSION_ACTION_ID,
+    tryReadGitHubChannelRepositoryCredentialSelectionV1,
+} from './githubChannels.js';
+export {
+    AUTOMATION_CONVERSATION_ADMIT_REFUSAL_REASONS_V1,
+    CONVERSATION_CORE_PLUGIN_ID_V1,
+    CONVERSATION_DELIVERY_ARCHIVE_RECOVERY_KINDS_V1,
+    CONVERSATION_DELIVERY_RETRY_KINDS_V1,
+    CONVERSATION_ENDPOINT_AUDIENCES_V1,
+    CONVERSATION_MANAGEMENT_ACTION_IDS_V1,
+    CONVERSATION_PROVIDER_FAILURE_REASONS_V1,
+    ConversationDeliveryResultV1ProtocolSchema,
+    ConversationEndpointAudienceV1ProtocolSchema,
+    ConversationEndpointDisplayLabelV1ProtocolSchema,
+    ConversationEndpointStableIdV1ProtocolSchema,
+    ConversationProviderDiagnosticV1ProtocolSchema,
+    ConversationProviderFailureV1ProtocolSchema,
+    ConversationProviderMessageIdV1ProtocolSchema,
+    ConversationPullRequestFixResolutionV1Schema,
+    ConversationPullRequestStateV1Fields,
+    ConversationPullRequestStateV1Schema,
+    ConversationPullRequestV1Fields,
+    ConversationPullRequestV1Schema,
+    ConversationResolvedEndpointV1ProtocolSchema,
+    MAX_CONVERSATION_ENDPOINT_DISPLAY_LABEL_CODE_POINTS,
+    MAX_CONVERSATION_ENDPOINT_STABLE_ID_UTF8_BYTES,
+    MAX_CONVERSATION_PROVIDER_DIAGNOSTIC_UTF8_BYTES,
+    MAX_CONVERSATION_PROVIDER_MESSAGE_ID_UTF8_BYTES,
+} from './conversationDelivery.js';
+export {
+    ForgeCiAnnotationV1JsonSchema,
+    ForgeCiAnnotationV1Schema,
+    ForgeCiAttemptRefV1JsonSchema,
+    ForgeCiAttemptRefV1Schema,
+    ForgeCiFailureExcerptV1JsonSchema,
+    ForgeCiFailureExcerptV1Schema,
+    ForgeCiFailureSummaryV1JsonSchema,
+    ForgeCiFailureSummaryV1Schema,
+    ForgeCiIdV1JsonSchema,
+    ForgeCiIdV1Schema,
+    ForgeCiJobRefV1JsonSchema,
+    ForgeCiJobRefV1Schema,
+    ForgeCiRunRefV1JsonSchema,
+    ForgeCiRunRefV1Schema,
+    ForgeCiSelectionV1JsonSchema,
+    ForgeCiSelectionV1Schema,
+    ForgeCiStateV1JsonSchema,
+    ForgeCiStateV1Schema,
+    ForgeCiStepRefV1JsonSchema,
+    ForgeCiStepRefV1Schema,
+    forgeCiRepositoryIdentityV1Schema,
+} from './channelsForgeCi.js';
+export type {
+    ForgeCiAnnotationV1,
+    ForgeCiAttemptRefV1,
+    ForgeCiFailureExcerptV1,
+    ForgeCiFailureSummaryV1,
+    ForgeCiJobRefV1,
+    ForgeCiRunRefV1,
+    ForgeCiSelectionV1,
+    ForgeCiStateV1,
+    ForgeCiStepRefV1,
+} from './channelsForgeCi.js';
+export {
+    CONVERSATION_CHANNEL_RELATION_ID_PRINTABLE_ASCII_PATTERN_V1,
+    ConversationChannelRelationIdV1ProtocolSchema,
+    ConversationCollectionRowRevisionV1ProtocolSchema,
+    MAX_CONVERSATION_CHANNEL_RELATION_ID_ASCII_BYTES,
+    SessionPullRequestBindingMetadataFieldsV1,
+    SessionPullRequestFixAttemptLimitV1Schema,
+    SessionPullRequestFixProgressV1Schema,
+    SessionPullRequestFixSubjectV1Schema,
+    SessionPullRequestLatestUpdateV1Schema,
+    SessionPullRequestLinkV1Schema,
+    SessionPullRequestUpdateEventKindV1Schema,
+    SessionPullRequestWatchBindingReadV1Schema,
+    SessionPullRequestWatchBindingV1Schema,
+    SessionPullRequestWatchModeV1Schema,
+    SessionPullRequestWatchPolicyV1Schema,
+    SessionPullRequestWatchStateV1Schema,
+} from './channelsPullRequestWatch.js';
+export type {
+    SessionPullRequestFixProgressV1,
+    SessionPullRequestFixSubjectV1,
+    SessionPullRequestWatchModeV1,
+    SessionPullRequestWatchPolicyV1,
+    SessionPullRequestWatchStateV1,
+} from './channelsPullRequestWatch.js';
+export { DATABASE_TELEMETRY_MACHINE_ROLE_CATALOG_V1 } from './machineRoles.js';
+export { ReviewRoundBindingV1ProtocolSchema, ReviewAttentionV1ProtocolSchema, type ReviewAttentionV1, type ReviewRoundBindingV1 } from './reviews.js';
+export { AccountNoticeActivityV1ProtocolSchema, type AccountNoticeActivityV1 } from './reviews.js';
+export {
+    ResourceCallerAccessV1ProtocolSchema,
+    TodoAssigneeV1ProtocolSchema,
+    TodoClaimAttemptBindingV1ProtocolSchema,
+    TodoClaimMutationV1ProtocolSchema,
+    TodoReadinessV1ProtocolSchema,
+    deriveTodoClaimReleaseV1,
+    type TodoClaimObservationV1,
+    type TodoReadinessV1,
+} from './taskClaims.js';
+export type {
+    EnvVarRequirement,
+    EnvVarRequirementInput,
+} from './environmentVariables.js';
 export type {
     PluginJsonSchema,
     ProtocolArrayOptions,
@@ -13,6 +122,7 @@ export type {
     ProtocolNumberOptions,
     ProtocolObjectEvolutionPolicy,
     ProtocolObjectOptions,
+    ProtocolObjectProjection,
     ProtocolSchemaInput,
     ProtocolSchemaOutput,
     ProtocolSchemaSafeParseResult,
@@ -29,6 +139,7 @@ export {
     defineProtocolLiteral,
     defineProtocolNumber,
     defineProtocolObject,
+    embedProtocolJsonSchema,
     defineProtocolString,
     defineProtocolUnion,
     defineProtocolUniqueArray,
@@ -44,11 +155,17 @@ export {
 export type { ProtocolComposerRefV1 } from './composerRef.js';
 export { ProtocolComposerRefV1Schema } from './composerRef.js';
 export { CURRENT_UI_CONTEXT_ATTACHMENT_IDENTITY_V1, ProtocolCurrentUiContextSnapshotV1Schema } from './currentUiContext.js';
+export { TRANSCRIPT_ANNOTATION_ATTACHMENT_IDENTITY_V1, ProtocolTranscriptAnnotationV1Schema, buildTranscriptAnnotationPresentationV1 } from './transcriptAnnotation.js';
+export type { TranscriptAnnotationV1 } from './transcriptAnnotation.js';
+/** Canonical Discussion content projection for human reads and previews. */
+export { formatExpressionFallbackV1, readDiscussionMessageExpressionV1, readDiscussionMessagePartsV1, resolveAccountDisplayLabelV1 } from './discussionContent.js';
+export type { DiscussionMessageContentV1, DiscussionMessagePartV1 } from './discussionContent.js';
 /**
  * The canonical executable parser for a complete Composer reference
  * resolution, including Protocol's whole-value 16KiB boundary.
  */
 export { ProtocolComposerReferenceResolutionV1Schema } from './composerReferenceResolution.js';
+export { ProtocolComposerAttachmentAuthorValueV1Schema } from './composerAttachment.js';
 /**
  * The composable projection of the Account Data Collection's opaque
  * continuation cursor, for feature protocols declaring their own Action wire
@@ -57,13 +174,108 @@ export { ProtocolComposerReferenceResolutionV1Schema } from './composerReference
  */
 export type { ProtocolCollectionOpaqueCursorV1 } from './collectionCursor.js';
 export { ProtocolCollectionOpaqueCursorV1Schema } from './collectionCursor.js';
+/** Canonical native parent selection used by managed-data branch Actions. */
+export { DeploymentDataParentBranchRefV1ProtocolSchema } from '../deploymentTargets.js';
 /** Canonical Launch Profile V2 identity admission for feature Action references. */
 export { ProtocolLaunchProfileIdV2Schema } from './launchProfileId.js';
-/** Portable byte encoding; Protocol remains the single implementation owner. */
-export { encodeBase64, decodeBase64 } from './encoding.js';
-/** Minimal Task/entry identity and the single V1 identity/string grammar owner. */
-export type { TriageEntryRefV1 } from './triageEntryRef.js';
+export { ProtocolLaunchProfilePlacementPreferenceV1Schema, ProtocolLaunchProfileCheckoutPreferenceV1Schema, resolveLaunchProfilePlacementDirectoryIntentV1, type LaunchProfilePlacementPreferenceV1, type LaunchProfileCheckoutPreferenceV1, type SessionDirectoryIntentV1 } from './launchProfilePreferences.js';
+/** Canonical policy deferral for feature protocols forwarding host Action results. */
+export { ProtocolActionApprovalRequestCreatedResultSchema } from './actionApproval.js';
+export { ProtocolAutomationTriggerRevisionV1Schema } from './automationTriggerIdentity.js';
+/** Declared environment requirements contain names and policy, never secret values. */
+export { ProtocolEnvVarRequirementV1Schema } from './environmentVariables.js';
+export { ProtocolFailureActionPlacementReasonV1Schema } from './failureActionPlacement.js';
+/** Project admission and preference values remain owned by the host's existing Actions. */
+export type { ProjectComputeExecAcceptedResultV1 } from './projectExecution.js';
 export {
+    ProtocolWorkspaceAddressV1Schema,
+    ProtocolSecretReferenceOverlayV1Schema,
+    ProtocolWorkspaceExecutionConfigAddressV1Schema,
+    ProtocolWorkspaceWorkerPreferenceSetInputV1Schema,
+    ProtocolWorkspaceWorkerPreferenceReadResultV1Schema,
+    ProtocolWorkspaceWorkerPreferenceMutationResultV1Schema,
+    ProtocolProjectDefinitionInspectOutputSchema,
+    ProtocolProjectComputeExecResultV1Schema,
+} from './projectExecution.js';
+/** Receiver destinations and transfer outcomes retain the filesystem Action's authority. */
+export type { FileDownloadDestinationV1, FileDownloadResultV1 } from './fileDownload.js';
+export { FileDownloadDestinationV1ProtocolSchema, FileDownloadResultV1ProtocolSchema } from './fileDownload.js';
+/** SCM owns the types on `/scm`; these are its composable schema projections. */
+export { ScmHostingRepositoryIdentityV1ProtocolSchema } from './hostingRepositoryIdentity.js';
+export { ScmHostingProjectReadinessSourceFactV1ProtocolSchema } from './hostingRepositoryIdentity.js';
+export { ScmHostingPullRequestLifecycleV1ProtocolSchema, ScmHostingPullRequestLifecycleActionV1ProtocolSchema } from './pullRequestLifecycle.js';
+export { ScmPullRequestSummaryProtocolSchema } from './scmPullRequest.js';
+export { PluginUiResourceIntentV1Schema, PluginUiOpenResourceIntentV1Schema, type PluginUiResourceIntentV1, type PluginUiOpenResourceIntentV1 } from './resourceIntent.js';
+export { ProjectExecutionOperationRefV1ProtocolSchema } from './projectExecution.js';
+export { ActionOperationGetV1ResponseProtocolSchema } from './projectExecution.js';
+export { PluginUiActionOperationHostReadResultV1ProtocolSchema } from './projectExecution.js';
+export type { PluginUiActionOperationHostReadResultV1 } from './projectExecution.js';
+export type { ActionOperationGetV1Response, ProjectSetupConsentRequiredV1 } from './projectExecution.js';
+/** Portable byte encoding; Protocol remains the single implementation owner. */
+export { encodeBase64, decodeBase64, readPaddedBase64DecodedLength } from './encoding.js';
+export { createPortablePathCollisionRegistry, isPortableRelativePath } from './portablePaths.js';
+export { projectNativeJsonValueForTransport, isStrictPluginJsonValue } from './strictJsonValue.js';
+/** Fresh exact Artifact reads for feature handoffs; stored operands are not grants. */
+export { ProtocolArtifactGetOutputV1Schema } from './artifact.js';
+export {
+    ProtocolDeploymentPreviewProvenanceV1Schema, deploymentPreviewHeadNeedsRedeployV1, applyDeploymentPreviewHeadV1, buildDeploymentPreviewEnvironmentQueryV1,
+    isOwnServerPreviewTargetV1, isReadyDeploymentPreviewDomainV1, projectDeploymentPreviewPublicationStatusV1, projectDeploymentPreviewStateV1, selectCurrentPreviewEnvironmentsV1,
+    ProtocolDeploymentSourceIntentV1Schema,
+    ProtocolDeploymentControllerAvailabilityV1Schema,
+    DEFAULT_CLOUDFLARE_TUNNEL_CONNECTORS_PER_MACHINE,
+    ProtocolCloudflareTunnelConnectorsPerMachineV1Schema,
+    DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
+    areDeploymentSourceLabelsEqualV1,
+    deploymentRevisionShortLabelV1,
+    readDeploymentFailureRecoveryV1,
+    formatSharedSavedSecretRefV1,
+    parseSavedSecretRefV1,
+    ProtocolDeploymentDeploySemanticInputV1Schema,
+    ProtocolDeploymentCorrelationV1Schema,
+    ProtocolDeploymentVariableBindingV1Schema,
+    ProtocolDeploymentSecretBindingSourceV1Schema,
+    readDeploymentArtifactJsonBodyV1,
+    readDeploymentReceiptArtifactV1,
+    readDeploymentTargetLinkArtifactV1,
+    readDeploymentDomainServingUrlV1,
+    selectPublicTelemetryCollectorDomainV1,
+    type DeploymentAppMachineAssociationV1,
+    type PublicTelemetryCollectorDomainInputV1,
+    type PublicTelemetryCollectorDomainResultV1,
+    DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1,
+    DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1,
+} from './deployment.js';
+export type {
+    DeploymentPreviewProvenanceV1,
+    DeploymentContentV1,
+    DeploymentReceiptFailureV1,
+    DeploymentDeploySemanticInputV1,
+    DeploymentCorrelationV1,
+    EnvironmentVariableBindingV1,
+    DeploymentSecretBindingSourceV1,
+    DeploymentSourceIntentV1,
+    DeploymentArtifactContentReferenceV1,
+    DeploymentArtifactReadFailureV1,
+    OpenedDeploymentArtifactV1,
+} from './deployment.js';
+export { ProtocolDeploymentReceiptOperationV1Schema, ProtocolDeploymentEnvironmentHeaderV1Schema, ProtocolDeploymentReceiptHeaderV1Schema } from './deploymentHeaders.js';
+export type { DeploymentEnvironmentHeaderV1, DeploymentReceiptHeaderV1 } from './deploymentHeaders.js';
+export type { ProtocolNoticeArtifactV1, ProtocolOwnedNoticeV1 } from './accountNotice.js';
+export { readOwnedNoticeArtifactV1 } from './accountNotice.js';
+export { ProtocolServiceHealthNoticeSourceV1Schema, ProtocolServiceHealthNoticePageV1Schema } from './accountNotice.js';
+export { ProtocolServiceHealthNoticeMachineV1Schema, ProtocolDeploymentEnvironmentGetResultV1Schema } from './accountNotice.js';
+export type { ServiceHealthNoticeSourceV1, ServiceHealthNoticePageV1, ServiceHealthNoticeMachineV1 } from './accountNotice.js';
+export { ProtocolLocalServiceLauncherSnapshotV1Schema } from './localServices.js';
+/** Minimal Task/entry identity and the single V1 identity/string grammar owner. */
+export type { TriageEntryRefV1, TriageSourceInstanceIdV1 } from './triageEntryRef.js';
+export {
+    INTERNAL_TASK_SOURCE_V1,
+    internalTaskLocalRefV1,
+    internalTaskOwnerAccountIdV1,
+    isInternalTaskReferenceV1,
+    TriageSourceInstanceIdV1Schema,
+    TRIAGE_SOURCE_INSTANCE_ID_PATTERN_V1,
+    TriageEntryRefV1Fields,
     TriageEntryRefV1Schema,
     TriageEntryRefV1JsonSchema,
     TriageIdentifierV1ProtocolSchema,
@@ -75,3 +287,8 @@ export {
     TRIAGE_SINGLE_LINE_STRING_PATTERN_V1,
     TRIAGE_COMPOSITE_IDENTIFIER_PATTERN_V1,
 } from './triageEntryRef.js';
+
+/** Deployment target choice readers embed the same preparation custody schema. */
+export { DeploymentTargetPreparationBaseV1ProtocolSchema } from '../deploymentTargets.js';
+
+export { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1, WorkflowMetricSeriesResultV1ProtocolSchema } from './workflowMetricSeries.js';

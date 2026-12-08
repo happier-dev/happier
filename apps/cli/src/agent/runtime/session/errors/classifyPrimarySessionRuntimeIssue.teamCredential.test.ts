@@ -46,7 +46,11 @@ describe('classifyPrimarySessionRuntimeIssue — Team credential broker refusals
       },
     });
 
-    expect(issue.source).toBe('team_credential');
+    expect(issue).toMatchObject({
+      source: 'team_credential',
+      code: 'team_credential',
+      sanitizedPreview: expect.stringContaining('Choose another model'),
+    });
     expect(issue.teamCredential).toEqual({
       v: 1,
       resourceId: 'resource-abc',
@@ -55,9 +59,6 @@ describe('classifyPrimarySessionRuntimeIssue — Team credential broker refusals
     });
   });
 
-  // `reasonCode` is pinned to ProviderBrokerAdmissionFailureCodeV1, so only an
-  // admission refusal can be typed today. A request-policy refusal (for example
-  // `model_not_allowed`) still reaches the member as a generic Agent failure.
   it('names a structural refusal that carries no allowance facts', () => {
     const issue = classifyPrimarySessionRuntimeIssue({
       cause: 'status_error',
@@ -72,11 +73,47 @@ describe('classifyPrimarySessionRuntimeIssue — Team credential broker refusals
       },
     });
 
-    expect(issue.source).toBe('team_credential');
+    expect(issue).toMatchObject({
+      source: 'team_credential',
+      code: 'team_credential',
+      sanitizedPreview: expect.stringMatching(/broker is unavailable.*retry/i),
+    });
     expect(issue.teamCredential).toEqual({
       v: 1,
       resourceId: 'resource-xyz',
       reasonCode: 'broker_unavailable',
+    });
+  });
+
+  it('keeps a closed refusal code when the broker response has no resource attribution', () => {
+    const issue = classifyPrimarySessionRuntimeIssue({
+      cause: 'session_error',
+      error: {
+        error: {
+          type: 'permission_error',
+          code: 'broker_unavailable',
+          message: 'Synthetic private upstream text',
+        },
+      },
+    });
+
+    expect(issue).toMatchObject({
+      source: 'team_credential',
+      code: 'team_credential',
+      failureCause: { phase: 'turn', code: 'broker_unavailable' },
+      sanitizedPreview: expect.stringMatching(/broker is unavailable.*retry/i),
+    });
+    expect(issue.teamCredential).toBeUndefined();
+    expect(issue.sanitizedPreview).not.toContain('Synthetic private upstream text');
+    const republished = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error: {
+      code: issue.code,
+      severity: 'error',
+      details: { v: 1, source: issue.source, failureCause: issue.failureCause },
+    } });
+    expect(republished).toMatchObject({
+      source: 'team_credential',
+      failureCause: { phase: 'turn', code: 'broker_unavailable' },
+      sanitizedPreview: issue.sanitizedPreview,
     });
   });
 

@@ -1,13 +1,18 @@
 import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
-import type { ReviewCommentV1 } from '@happier-dev/protocol';
+import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { pressTestInstanceAsync, renderScreen, reviewCommentLabelsFixture } from '@/dev/testkit';
 
-import { ReviewCommentDirectWriteGrantSheet } from './ReviewCommentDirectWriteGrantSheet';
 import { ReviewCommentsHeaderButton } from './ReviewCommentsHeaderButton';
 import { ReviewCommentsHistoryView } from './ReviewCommentsHistoryView';
 import { ReviewCommentsPanel } from './ReviewCommentsPanel';
+
+// The native recycler is the physical layout boundary; list/card behavior stays real.
+vi.mock('@legendapp/list/react-native', async () => {
+    const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
+    return createLegendListModuleMock({ renderItems: true });
+});
 
 vi.mock('@/components/ui/text/Text', async () => {
     const { createUiTextModuleMock } = await import('@/dev/testkit/mocks/uiText');
@@ -49,6 +54,26 @@ function comment(overrides: Partial<ReviewCommentV1> = {}): ReviewCommentV1 {
 const labels = { ...reviewCommentLabelsFixture, filtersTitle: 'Filters' };
 
 describe('review comments panel components', () => {
+    it('does not revisit unchanged comments when bulk feedback changes', async () => {
+        let visits = 0;
+        const comments = ['first', 'second', 'third'].map(id => {
+            const value = comment({ id });
+            const flags = value.flags;
+            Object.defineProperty(value, 'flags', { get: () => { visits += 1; return flags; } });
+            return value;
+        });
+        const onBulkTransition = vi.fn();
+        const screen = await renderScreen(<ReviewCommentsPanel comments={comments} labels={labels}
+            onBulkTransition={onBulkTransition} testID="comments" />);
+        visits = 0;
+        await screen.update(<ReviewCommentsPanel comments={comments} labels={labels}
+            onBulkTransition={onBulkTransition} testID="comments"
+            bulkTransitionResult={{ bulkActionId: 'bulk', failed: [{ commentId: 'first', errorCode: 'conflict' }] }} />);
+        expect(visits).toBe(0);
+        await screen.pressByTestIdAsync('comments-bulk-resolve');
+        expect(onBulkTransition).toHaveBeenCalledWith({ commentIds: ['first', 'second', 'third'], toState: 'resolved' });
+        await screen.unmount();
+    });
     it('renders filters durable comments history badge and explicit grant copy', async () => {
         const comments = [
             comment({ id: 'open-1', state: 'open', body: 'Open issue.' }),
@@ -93,40 +118,6 @@ describe('review comments panel components', () => {
         expect(unread.getTextContent()).toContain('Review comments');
         expect(unread.getTextContent()).not.toMatch(/\d/);
 
-        const onGrant = vi.fn();
-        const onCancel = vi.fn();
-        const grant = await renderScreen(
-            <ReviewCommentDirectWriteGrantSheet
-                pendingRequest={{
-                    v: 1,
-                    id: 'request-1',
-                    accountId: 'account-1',
-                    pluginId: 'review-coderabbit',
-                    pluginName: 'CodeRabbit',
-                    capability: 'reviews.comments.write.direct',
-                    targetScope: { kind: 'workspace', workspaceId: 'workspace-1' },
-                    subject: { kind: 'general' },
-                    requester: { kind: 'plugin', pluginId: 'review-coderabbit', sessionId: 'session-1' },
-                    authoritySource: { kind: 'bundled' },
-                    reason: 'Write approved comments.',
-                    status: 'pending',
-                    createdAt: 1,
-                    updatedAt: 1,
-                }}
-                labels={{
-                    title: 'Direct write',
-                    body: ({ pluginName, pluginId }) => `${pluginName}:${pluginId}`,
-                    grant: 'Grant',
-                    cancel: 'Cancel',
-                }}
-                onGrant={onGrant}
-                onCancel={onCancel}
-            />,
-        );
-        expect(grant.getTextContent()).toContain('review-coderabbit');
-        expect(grant.getTextContent()).toContain('Grant');
-        expect(onGrant).not.toHaveBeenCalled();
-        expect(onCancel).not.toHaveBeenCalled();
     });
 
     it('shows deterministic partial failures for bulk transitions', async () => {

@@ -1,9 +1,10 @@
+import { resolveAmbientTeamCredentialModelForModelIntent } from '@happier-dev/agents/session/state/metadataReaders';
 import type { StoredCredentials } from '@/persistence';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import { ProviderBoundModelRefSchema, SessionModelSelectionResolutionError } from '@happier-dev/protocol/providers/model-selection';
+import { ProviderBoundModelRefSchema, SessionActiveModelSelectionV1Schema, SessionModelSelectionResolutionError } from '@happier-dev/protocol/providers/model-selection';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
-import { SessionModelTransitionResultV1Schema, type SessionModelMutationExpectedV1, type SessionModelMutationReversalV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
-import { SessionModelSelectionV2Schema } from '@happier-dev/protocol/providers/selection/v2';
+import { SessionModelTransitionResultV1Schema, projectSessionModelTransitionRequestedSelectionV1, type SessionModelMutationExpectedV1, type SessionModelMutationReversalV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
+import { SessionModelSelectionV2Schema, type ConnectedAccountSessionModelRefV2, type PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { isModelRefGrantedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { CallerInputConstraintsV1, ProviderConnectionId, ProviderBoundModelRef, SessionModelSelectionV2, SessionModelTransitionResultV1 } from '@happier-dev/protocol';
 import { TeamCredentialProviderModelSelectionV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
@@ -47,6 +48,10 @@ type SetSessionModelActiveResult = SessionModelTransitionResultV1 & Readonly<{
   sessionId: string;
 }>;
 
+const MODEL_TRANSITION_OWNER_UNAVAILABLE_CAUSE = {
+  phase: 'turn_start', failureReason: 'unknown',
+} as const;
+
 type SetSessionModelInactiveResult = Readonly<{
   ok: true;
   status: 'intent_updated';
@@ -58,7 +63,7 @@ type SetSessionModelInactiveResult = Readonly<{
   reversal?: Extract<SessionModelMutationReversalV1, { owner: 'inactive' }>;
 }>;
 
-type SetSessionTeamModelInactiveResult = Readonly<{
+type SetSessionModelV2InactiveResult = Readonly<{
   ok: true;
   status: 'intent_updated';
   sessionId: string;
@@ -81,7 +86,7 @@ export type SetSessionModelResult =
   | SetSessionModelGrantFailure
   | SetSessionModelActiveResult
   | SetSessionModelInactiveResult
-  | SetSessionTeamModelInactiveResult
+  | SetSessionModelV2InactiveResult
   | SetSessionTeamModelFailure;
 
 type ResolvedSessionTransportContext = Extract<
@@ -91,19 +96,16 @@ type ResolvedSessionTransportContext = Extract<
 
 function resolveRequestedSelection(params: Readonly<{
   sessionTarget: ResolvedSessionTransportContext;
-  credentials: StoredCredentials;
-  modelId: string;
+  metadata: ReturnType<typeof tryDecryptSessionOwnerMetadataView>;
+  modelId?: string;
+  modelSelection?: ConnectedAccountSessionModelRefV2;
   hasExplicitProviderConnectionId: boolean;
   explicitProviderConnectionId: ProviderConnectionId | null;
 }>): Readonly<{
-  selection: ProviderBoundModelRef;
+  selection: PersonalSessionModelRef;
   currentSelection: ProviderBoundModelRef;
 }> | null {
-  const metadata = tryDecryptSessionOwnerMetadataView({
-    credentials: params.credentials,
-    rawSession: params.sessionTarget.rawSession,
-    accountEncryptionMode: params.sessionTarget.accountEncryptionCurrentness.mode,
-  });
+  const metadata = params.metadata;
   if (!metadata) return null;
   const backendTarget = resolveBackendTargetFromSessionMetadata(metadata);
   if (!backendTarget) {
@@ -122,6 +124,12 @@ function resolveRequestedSelection(params: Readonly<{
       providerConnectionId: null,
       modelId: 'default',
     };
+  if (params.modelSelection) {
+    if (params.modelSelection.agentTargetKey !== agentTargetKey) {
+      throw new SessionModelSelectionResolutionError('model_selection_agent_target_unknown');
+    }
+    return { currentSelection, selection: params.modelSelection };
+  }
   let providerConnectionId: string | null;
   if (params.hasExplicitProviderConnectionId) {
     providerConnectionId = params.explicitProviderConnectionId;
@@ -149,7 +157,9 @@ function resolveRequestedSelection(params: Readonly<{
 async function invokeActiveModelTransition(params: Readonly<{
   credentials: StoredCredentials;
   sessionTarget: ResolvedSessionTransportContext;
-  selection: ProviderBoundModelRef;
+  selection: PersonalSessionModelRef;
+  currentSelection: ProviderBoundModelRef;
+  metadata: ReturnType<typeof tryDecryptSessionOwnerMetadataView>;
   applyTiming?: 'immediate' | 'next_prompt';
   captureBefore?: boolean;
   expected?: SessionModelMutationExpectedV1;
@@ -160,9 +170,29 @@ async function invokeActiveModelTransition(params: Readonly<{
     return { ok: false, code: 'model_not_granted', sessionId: params.sessionTarget.sessionId };
   }
   if (params.expected?.owner === 'inactive') {
+    const requestedSelection = projectSessionModelTransitionRequestedSelectionV1(params.selection);
     return { ok: false, status: 'superseded', sessionId: params.sessionTarget.sessionId,
-      activeSelection: params.selection, requestedSelection: params.selection, reason: 'model_mutation_owner_changed' };
+      activeSelection: requestedSelection, requestedSelection, reason: 'model_mutation_owner_changed' };
   }
+  // An unconditional reassertion consumes the runner's published applied fact.
+  // Intent alone is insufficient; conditional mutations still belong to the live owner.
+  const catalog = params.metadata?.sessionModelsV1;
+  const activeFact = SessionActiveModelSelectionV1Schema.safeParse(
+    catalog && typeof catalog === 'object' && 'activeSelectionV1' in catalog
+      ? catalog.activeSelectionV1 : undefined,
+  );
+  if (!('source' in params.selection) && !params.expected && !params.captureBefore
+    && params.currentSelection.agentTargetKey === params.selection.agentTargetKey
+    && params.currentSelection.providerConnectionId === params.selection.providerConnectionId
+    && params.currentSelection.modelId === params.selection.modelId
+    && activeFact.success
+    && activeFact.data.selection.agentTargetKey === params.selection.agentTargetKey
+    && activeFact.data.selection.providerConnectionId === params.selection.providerConnectionId
+    && activeFact.data.selection.modelId === params.selection.modelId) {
+    return { ok: true, status: 'already_active', sessionId: params.sessionTarget.sessionId,
+      activeSelection: activeFact.data.selection };
+  }
+
   try {
     const result = SessionModelTransitionResultV1Schema.parse(
       await callSessionRpc({
@@ -187,8 +217,9 @@ async function invokeActiveModelTransition(params: Readonly<{
       status: 'owner_unavailable',
       sessionId: params.sessionTarget.sessionId,
       activeSelection: null,
-      requestedSelection: params.selection,
+      requestedSelection: projectSessionModelTransitionRequestedSelectionV1(params.selection),
       reason: projectPluginFailureText(error),
+      failureCause: MODEL_TRANSITION_OWNER_UNAVAILABLE_CAUSE,
     };
   }
 }
@@ -199,6 +230,7 @@ export async function setSessionModel(params: Readonly<{
   /** Captured by the existing exact-Home Action/CLI invocation, never caller input. */
   serverId?: string;
   modelId?: string;
+  modelSelection?: ConnectedAccountSessionModelRefV2;
   applyTiming?: 'immediate' | 'next_prompt';
   captureBefore?: boolean;
   unarm?: true;
@@ -218,6 +250,7 @@ export async function setSessionModel(params: Readonly<{
   const mutationServerId = params.serverId ?? params.credentials.requesterSessionCredentialScope?.serverId ?? configuration.activeServerId;
   const mutationAccountId = readAccountIdFromToken(params.credentials.token);
   const sessionTarget = await resolveSessionTransportContext({
+    reason: 'session-control',
     credentials: params.credentials,
     idOrPrefix: params.idOrPrefix,
     ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
@@ -242,18 +275,21 @@ export async function setSessionModel(params: Readonly<{
     return { ...result, sessionId: sessionTarget.sessionId };
   }
 
-  if (params.teamCredentialModel !== undefined) {
+  const metadata = tryDecryptSessionOwnerMetadataView({
+    credentials: params.credentials, rawSession: sessionTarget.rawSession,
+    accountEncryptionMode: sessionTarget.accountEncryptionCurrentness.mode,
+  });
+  const teamCredentialModel = params.teamCredentialModel ?? (
+    params.modelSelection || params.modelId === undefined || Object.prototype.hasOwnProperty.call(params, 'providerConnectionId') ? null
+      : resolveAmbientTeamCredentialModelForModelIntent(metadata, params.modelId)
+  );
+  if (teamCredentialModel) {
     if (params.captureBefore || params.expected) return { ok: false, code: 'unsupported' };
     // Team refs are not encodable in the finite ProviderBoundModelRef grant vocabulary.
     if (params.callerInputConstraints && !isModelRefGrantedV1(params.callerInputConstraints, 'automatic')) {
       return { ok: false, code: 'model_not_granted', sessionId: sessionTarget.sessionId };
     }
-    const requested = TeamCredentialProviderModelSelectionV1Schema.parse(params.teamCredentialModel);
-    const metadata = tryDecryptSessionOwnerMetadataView({
-      credentials: params.credentials,
-      rawSession: sessionTarget.rawSession,
-      accountEncryptionMode: sessionTarget.accountEncryptionCurrentness.mode,
-    });
+    const requested = TeamCredentialProviderModelSelectionV1Schema.parse(teamCredentialModel);
     if (!metadata) return { ok: false, code: 'unsupported' };
     const backendTarget = resolveBackendTargetFromSessionMetadata(metadata);
     if (!backendTarget || buildBackendTargetKeyV2(backendTarget) !== requested.agentTargetKey) {
@@ -272,6 +308,7 @@ export async function setSessionModel(params: Readonly<{
           deliveryMode: requested.deliveryMode,
           agentTargetKey: requested.agentTargetKey,
           modelId: requested.modelId,
+          ...(requested.nativeDelivery ? { nativeDelivery: requested.nativeDelivery } : {}),
         },
       }),
     });
@@ -292,6 +329,7 @@ export async function setSessionModel(params: Readonly<{
           expectedResourceRevision: requested.expectedResourceRevision,
           deliveryMode: requested.deliveryMode,
           teamId: requested.teamId,
+          ...(requested.nativeDelivery ? { nativeDelivery: requested.nativeDelivery } : {}),
         }],
         teamVisibilityGrantConsent: params.teamVisibilityGrantConsent,
       });
@@ -304,7 +342,10 @@ export async function setSessionModel(params: Readonly<{
           reason: 'session_activated_before_team_resource_commit',
         };
       }
-      if (observedActive) {
+      const appliesOnNextPrompt = params.teamCredentialModel === undefined
+        && requested.deliveryMode === 'brokered'
+        && params.applyTiming === 'next_prompt';
+      if (observedActive && !appliesOnNextPrompt) {
         return {
           ok: false,
           status: 'restart_required',
@@ -325,6 +366,7 @@ export async function setSessionModel(params: Readonly<{
             expectedResourceRevision: requested.expectedResourceRevision,
             deliveryMode: requested.deliveryMode,
             agentTargetKey: requested.agentTargetKey, modelId: requested.modelId,
+            ...(requested.nativeDelivery ? { nativeDelivery: requested.nativeDelivery } : {}),
           },
         }),
         updatedAt: state.updatedAt,
@@ -343,9 +385,10 @@ export async function setSessionModel(params: Readonly<{
   }
 
   const modelId = params.modelId;
-  if (modelId === undefined) {
+  if (modelId === undefined && !params.modelSelection) {
     throw new SessionModelSelectionResolutionError('model_selection_agent_target_unknown');
   }
+  if (params.modelSelection && (params.captureBefore || params.expected)) return { ok: false, code: 'unsupported' };
 
   const hasExplicitProviderConnectionId = Object.prototype.hasOwnProperty.call(
     params,
@@ -356,8 +399,9 @@ export async function setSessionModel(params: Readonly<{
     : ProviderConnectionIdSchema.parse(params.providerConnectionId);
   const request = resolveRequestedSelection({
     sessionTarget,
-    credentials: params.credentials,
-    modelId: modelId.trim(),
+    metadata,
+    modelId,
+    modelSelection: params.modelSelection,
     hasExplicitProviderConnectionId,
     explicitProviderConnectionId,
   });
@@ -367,6 +411,7 @@ export async function setSessionModel(params: Readonly<{
   if (params.callerInputConstraints && !isModelRefGrantedV1(params.callerInputConstraints, request.selection)) {
     return { ok: false, code: 'model_not_granted', sessionId: sessionTarget.sessionId };
   }
+  const requestedSelection = projectSessionModelTransitionRequestedSelectionV1(request.selection);
 
   return await runModelIntentAtAuthoritativeDisposition({
     observedActive: sessionTarget.rawSession.active === true,
@@ -375,6 +420,8 @@ export async function setSessionModel(params: Readonly<{
         credentials: params.credentials,
         sessionTarget,
         selection: request.selection,
+        currentSelection: request.currentSelection,
+        metadata,
         applyTiming: params.applyTiming,
         captureBefore: params.captureBefore,
         expected: params.expected,
@@ -384,9 +431,12 @@ export async function setSessionModel(params: Readonly<{
     updateInactiveIntent: async () => {
       if (params.expected?.owner === 'active') return { ok: false as const, status: 'superseded' as const,
         sessionId: sessionTarget.sessionId, activeSelection: request.currentSelection,
-        requestedSelection: request.selection, reason: 'model_mutation_owner_changed' };
-      const candidate = createModelIntentMetadataCasCandidate({
-        selection: request.selection,
+        requestedSelection, reason: 'model_mutation_owner_changed' };
+      const qualifiedSelection = 'source' in request.selection
+        ? { v: 2 as const, ref: request.selection, updatedAt: 0 } : null;
+      const candidate = qualifiedSelection ? createModelIntentV2MetadataCasCandidate({ selection: qualifiedSelection })
+        : createModelIntentMetadataCasCandidate({
+        selection: requestedSelection,
         captureBefore: params.captureBefore,
         ...(mutationAccountId ? { ownerScope: { serverId: mutationServerId, accountId: mutationAccountId, sessionId: sessionTarget.sessionId } } : {}),
         ...(params.expected ? { expected: params.expected } : {}),
@@ -405,26 +455,33 @@ export async function setSessionModel(params: Readonly<{
       if (!candidateState.accepted || candidateState.updatedAt === null) {
         return {
           ok: false as const,
-          status: candidateState.refusal === 'unsupported' ? 'unsupported' as const : 'superseded' as const,
+          status: 'refusal' in candidateState && candidateState.refusal === 'unsupported' ? 'unsupported' as const : 'superseded' as const,
           sessionId: sessionTarget.sessionId,
           activeSelection: request.currentSelection,
-          requestedSelection: request.selection,
+          requestedSelection,
           reason: 'accepted_intent_was_superseded',
         };
       }
-      return {
+      const updated = {
         ok: true as const,
         status: 'intent_updated' as const,
         sessionId: sessionTarget.sessionId,
-        selection: request.selection,
         updatedAt: candidateState.updatedAt,
         metadata: result.metadata,
         version: result.version,
-        ...(candidateState.reversal ? { reversal: candidateState.reversal } : {}),
+      };
+      if (qualifiedSelection) {
+        return { ...updated, selection: { ...qualifiedSelection, updatedAt: updated.updatedAt } };
+      }
+      return {
+        ...updated,
+        selection: requestedSelection,
+        ...('reversal' in candidateState && candidateState.reversal ? { reversal: candidateState.reversal } : {}),
       };
     },
     resolveAndInvokeActiveOwnerAfterConflict: async () => {
       const refreshedTarget = await resolveSessionTransportContext({
+        reason: 'session-control',
         credentials: params.credentials,
         idOrPrefix: sessionTarget.sessionId,
         ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
@@ -436,14 +493,20 @@ export async function setSessionModel(params: Readonly<{
           status: 'owner_unavailable' as const,
           sessionId: sessionTarget.sessionId,
           activeSelection: null,
-          requestedSelection: request.selection,
+          requestedSelection,
           reason: 'session_model_transition_owner_unproven',
+          failureCause: MODEL_TRANSITION_OWNER_UNAVAILABLE_CAUSE,
         };
       }
+      const refreshedMetadata = tryDecryptSessionOwnerMetadataView({
+        credentials: params.credentials, rawSession: refreshedTarget.rawSession,
+        accountEncryptionMode: refreshedTarget.accountEncryptionCurrentness.mode,
+      });
       const refreshedRequest = resolveRequestedSelection({
         sessionTarget: refreshedTarget,
-        credentials: params.credentials,
-        modelId: modelId.trim(),
+        metadata: refreshedMetadata,
+        modelId,
+        modelSelection: params.modelSelection,
         hasExplicitProviderConnectionId,
         explicitProviderConnectionId,
       });
@@ -453,14 +516,17 @@ export async function setSessionModel(params: Readonly<{
           status: 'owner_unavailable' as const,
           sessionId: sessionTarget.sessionId,
           activeSelection: null,
-          requestedSelection: request.selection,
+          requestedSelection,
           reason: 'session_model_transition_owner_metadata_unavailable',
+          failureCause: MODEL_TRANSITION_OWNER_UNAVAILABLE_CAUSE,
         };
       }
       return await invokeActiveModelTransition({
         credentials: params.credentials,
         sessionTarget: refreshedTarget,
         selection: refreshedRequest.selection,
+        currentSelection: refreshedRequest.currentSelection,
+        metadata: refreshedMetadata,
         applyTiming: params.applyTiming,
         captureBefore: params.captureBefore,
         expected: params.expected,

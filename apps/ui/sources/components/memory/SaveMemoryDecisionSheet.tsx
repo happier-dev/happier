@@ -4,7 +4,6 @@ import { StyleSheet } from 'react-native-unistyles';
 import {
   HAPPIER_PAGE_METRICS,
 } from '@happier-dev/plugin-ui/presentation';
-import type { CoordinationMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { LocalDateTimeEditor } from '@/components/ui/dateTime/LocalDateTimeEditor';
@@ -20,10 +19,18 @@ import { Popover } from '@/components/ui/popover';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { showArtifactHistorySheet } from '@/components/artifacts/ArtifactHistorySheet';
+import { useCurrentUiContextCommandBridge } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import { createArtifactActionsClient } from '@/components/artifacts/artifactActionsClient';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import type { MemoryCreationReceipt } from '@/sync/ops/promptLibrary/memoryDocuments';
 import { t } from '@/text';
 
+import { MarkdownExcerpt } from '@/components/markdown/MarkdownExcerpt';
+
+import type { SaveMemoryDecisionSeed } from './memoryDecisionSeed';
 import { MemoryDuplicateChoice } from './MemoryDocumentBody';
+import { MemoryDuplicateSavedFact } from './MemoryDuplicateSavedFact';
 import { SaveMemoryDecisionSaved } from './SaveMemoryDecisionSaved';
 import {
   memoryDecisionChosenLabel,
@@ -32,14 +39,6 @@ import {
   SaveMemoryDecisionTargetChooser,
 } from './SaveMemoryDecisionTarget';
 import { useSaveMemoryDecision } from './useSaveMemoryDecision';
-
-/** What opens the sheet: the exact committed message, and what to prefill from it. */
-export type SaveMemoryDecisionSeed = Readonly<{
-  sourceMessageRef: CoordinationMessageRefV1;
-  /** The decision as one line; the person edits it before saving. */
-  text: string;
-  reason?: string;
-}>;
 
 type FormProps = Readonly<{
   seed: SaveMemoryDecisionSeed;
@@ -51,23 +50,6 @@ type FormProps = Readonly<{
 
 type Expiry = 'never' | 'date';
 
-/** First line of the answer as the decision, the rest as its reason; both stay editable. */
-export function seedMemoryDecisionFromMessage(
-  sourceMessageRef: CoordinationMessageRefV1,
-  message: string,
-): SaveMemoryDecisionSeed {
-  const trimmed = message.trim();
-  const [first = '', ...rest] = trimmed.split(/\r?\n/);
-  return {
-    sourceMessageRef,
-    text: first
-      .replace(/^[#>*\-\s]+/, '')
-      .replace(/\*\*/g, '')
-      .trim(),
-    reason: rest.join('\n').trim(),
-  };
-}
-
 /**
  * Save as decision (lab K2 `S`/`Sd`, C6 §5): the decision, its reason, the exact message it was decided
  * in and an expiry (Never or a date). It saves through `memory.decision.save`: a Session's message to that
@@ -76,14 +58,17 @@ export function seedMemoryDecisionFromMessage(
  */
 export function SaveMemoryDecisionForm(props: FormProps) {
   const model = useSaveMemoryDecision(props);
-  return <SaveMemoryDecisionFormContent model={model} onClose={props.onClose} onSaved={props.onSaved} />;
+  return <SaveMemoryDecisionFormContent model={model} quote={props.seed.quote} onClose={props.onClose} onSaved={props.onSaved} />;
 }
 
 function SaveMemoryDecisionFormContent(props: Readonly<{
   model: ReturnType<typeof useSaveMemoryDecision>;
+  /** The source message, quoted under the fields; absent when the seed has no message text to show. */
+  quote?: string;
   onClose: () => void;
   onSaved: () => void;
 }>) {
+  const commandBridge = useCurrentUiContextCommandBridge();
   const { model } = props;
   const { text, setText, reason, setReason, expiry, setExpiry, nowMs, expiryDraft, setExpiryDraft,
     review, choice, setChoice, candidateId, setCandidateId, notice, busy, canSave, save, sessionSource,
@@ -94,6 +79,10 @@ function SaveMemoryDecisionFormContent(props: Readonly<{
     ? targets.find(row => memoryDecisionTargetId(row.target) === memoryDecisionTargetId(selectedTarget)) ?? null
     : null;
   const chosenLabel = memoryDecisionChosenLabel(model);
+  // A saved fact the review is looking at, in place of the form; everything typed and chosen stays.
+  const [viewingFactId, setViewingFactId] = React.useState<string | null>(null);
+  const viewing = review && review.candidates.some((entry) => entry.factId === viewingFactId) ? viewingFactId : null;
+  const { binding: reviewScope } = useServerCredentialAccountScopeBinding(review?.ref.serverId);
 
   const expiryOptions = React.useMemo(
     (): ReadonlyArray<SegmentedChoiceOption<Expiry>> => [
@@ -113,7 +102,7 @@ function SaveMemoryDecisionFormContent(props: Readonly<{
   return (
     <View testID="save-memory-decision" style={styles.form}>
       <View style={styles.header}>
-        <Icon name="check-circle" />
+        <Icon name="seal-check" />
         <View style={styles.headerText}>
           <Text style={styles.heading} accessibilityRole="header">
             {t('memoryContext.memory.sheetTitle')}
@@ -145,6 +134,14 @@ function SaveMemoryDecisionFormContent(props: Readonly<{
             testID="save-memory-decision.conflict"
             tone="warning"
             reason={t('memoryContext.memory.sheetConflict')}
+            action={review?.ref.serverId && reviewScope ? { label: t('memoryContext.memory.reviewChange'),
+              testID: 'save-memory-decision.conflict-action', onPress: () => showArtifactHistorySheet({
+              commandBridge,
+              artifactId: review.ref.artifactId,
+              canRestore: false,
+              compareFromBodyVersion: review.revision.bodyVersion,
+              client: createArtifactActionsClient(reviewScope),
+            }) } : undefined}
           />
         ) : notice === 'disclosure' ? (
           <SurfaceFreshnessLine
@@ -173,6 +170,18 @@ function SaveMemoryDecisionFormContent(props: Readonly<{
             onDone={props.onSaved}
           />
         ) : null}
+        {review && viewing ? (
+          <MemoryDuplicateSavedFact
+            testID="save-memory-decision.savedFact"
+            review={review}
+            factId={viewing}
+            serverId={review.ref.serverId ?? ''}
+            viewerAccountId={null}
+            onBack={() => setViewingFactId(null)}
+          />
+        ) : null}
+        {/* The form stays mounted while a saved fact is open, so its fields and choices come back as left. */}
+        <View style={viewing ? styles.hidden : styles.formFields}>
         {review ? (
           <MemoryDuplicateChoice
             testID="save-memory-decision.duplicate"
@@ -182,6 +191,7 @@ function SaveMemoryDecisionFormContent(props: Readonly<{
             onCandidateChange={setCandidateId}
             choice={choice}
             onChoiceChange={setChoice}
+            onViewCandidate={setViewingFactId}
             disabled={busy}
           />
         ) : null}
@@ -189,6 +199,7 @@ function SaveMemoryDecisionFormContent(props: Readonly<{
           <FieldTextInput
             testID="save-memory-decision.text"
             accessibilityLabel={t('memoryContext.memory.sheetDecisionLabel')}
+            placeholder={t('memoryContext.memory.sheetDecisionPlaceholder')}
             value={text}
             onChangeText={setText}
             multiline
@@ -207,18 +218,29 @@ function SaveMemoryDecisionFormContent(props: Readonly<{
             onChangeText={setReason}
             multiline
             minLines={2}
+            growWithText
           />
         </FieldItem>
-        <View style={styles.source}>
-          <Icon name="quotes" size={14} />
-          <Text style={styles.meta}>
-            {t(
-              sessionSource
-                ? 'memoryContext.memory.sheetSource'
-                : 'memoryContext.memory.sheetSourceMessage',
-            )}
-          </Text>
-        </View>
+        {props.quote ? (
+          <MarkdownExcerpt
+            testID="save-memory-decision.source"
+            markdown={props.quote}
+            source={t(sessionSource ? 'memoryContext.memory.sheetSource' : 'memoryContext.memory.sheetSourceMessage')}
+            showMore={t('memoryContext.memory.sheetSourceShowMore')}
+            showLess={t('memoryContext.memory.sheetSourceShowLess')}
+          />
+        ) : (
+          <View style={styles.source}>
+            <Icon name="quotes" size={14} />
+            <Text style={styles.meta}>
+              {t(
+                sessionSource
+                  ? 'memoryContext.memory.sheetSource'
+                  : 'memoryContext.memory.sheetSourceMessage',
+              )}
+            </Text>
+          </View>
+        )}
         <SaveMemoryDecisionTargetChooser model={model} />
         <SegmentedChoiceItem<Expiry>
           title={t('memoryContext.memory.sheetExpires')}
@@ -244,6 +266,7 @@ function SaveMemoryDecisionFormContent(props: Readonly<{
             }}
           />
         ) : null}
+        </View>
       </ScrollView>
       <View style={styles.footer}>
         <Text style={[styles.meta, styles.approval]} numberOfLines={1}>
@@ -314,6 +337,7 @@ export function SaveMemoryDecisionSheet(
         <View style={[styles.sheetBody, { maxHeight }]}>
           <SaveMemoryDecisionFormContent
             model={model}
+            quote={props.seed.quote}
             onClose={props.onClose}
             onSaved={props.onSaved}
           />
@@ -323,6 +347,7 @@ export function SaveMemoryDecisionSheet(
           <View style={[styles.popoverBody, { maxHeight }]}>
             <SaveMemoryDecisionFormContent
               model={model}
+              quote={props.seed.quote}
               onClose={props.onClose}
               onSaved={props.onSaved}
             />
@@ -355,6 +380,9 @@ const styles = StyleSheet.create((theme) => ({
   meta: { ...Typography.variant('meta'), color: theme.colors.text.secondary },
   scroll: { flexShrink: 1 },
   body: { paddingHorizontal: theme.space.s16, gap: theme.space.s12 },
+  // The form's own fields keep the body's rhythm inside their wrapper.
+  formFields: { gap: theme.space.s12 },
+  hidden: { display: 'none' },
   source: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6 },
   footer: {
     flexDirection: 'row',

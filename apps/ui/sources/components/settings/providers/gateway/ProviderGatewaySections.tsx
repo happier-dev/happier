@@ -1,5 +1,6 @@
+import type { ProviderGatewayFamilyDeclaration, ProviderGatewayFamilyFacts } from '@/providers/connection/gatewayConfiguration';
 import * as React from 'react';
-import { SettingAnchor } from '@/components/settings/shell/SettingRow';
+import { RowArrivalReveal, SettingAnchor } from '@/components/settings/shell/SettingRow';
 import { PROVIDER_GATEWAY_SETTINGS } from '../providersSettings';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -7,11 +8,15 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { QualifiedConnectedAccountPurposeBindingTargetV1 } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type {
-  ProviderClaudeHelperModelsV1,
+  ProviderRoleModelsV1,
   ProviderConnectionPurposeBindingDefaultsV1,
   ProviderGatewayPlacementV1,
 } from '@happier-dev/protocol/providers/connections/v1';
 import type { DaemonProviderConnectionViewV1 } from '@happier-dev/protocol/rpc';
+import type { ProviderModelDescriptorV1 } from '@happier-dev/protocol/models/descriptor';
+import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { presentProviderError } from '@/providers/connection/errorPresentation';
+import type { AgentProviderRequirementsV1 } from '@happier-dev/protocol/providers/binding-compatibility';
 import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 
 import {
@@ -19,15 +24,18 @@ import {
   useProjectedPluginLocalizedTextResolver,
 } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { ConnectedAccountPurposeTargetChooser } from '@/components/settings/connectedServices/account/ConnectedAccountPurposeTargetChooser';
-import { ConnectedServiceMark } from '@/components/settings/connectedServices/ConnectedServiceMark';
+import { ConnectedServiceMark, formatAgentNames } from '@/components/settings/connectedServices/ConnectedServiceMark';
 import { resolveQualifiedConnectedServiceRegistryDisplayName } from '@/components/settings/connectedServices/model/resolveConnectedServiceDisplayName';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import type { PopoverAnchor } from '@/components/ui/popover/_types';
+import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon } from '@/components/ui/icons/Icon';
-import { ExpandableItem, ExpandableItemCaret } from '@/components/ui/lists/ExpandableItem';
+import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -35,18 +43,10 @@ import { getQualifiedConnectedServiceRegistryEntry } from '@/sync/domains/connec
 import { useProfile } from '@/sync/store/hooks';
 import { t } from '@/text';
 
-type PurposeDeclaration = NonNullable<
-  DaemonProviderConnectionViewV1['managedLocalOption']
->['connectedAccountPurposes'][number];
-type HelperRole = keyof ProviderClaudeHelperModelsV1;
+type PurposeDeclaration = ProviderGatewayFamilyDeclaration;
+type HelperRole = keyof ProviderRoleModelsV1;
 type PlacementMode = ProviderGatewayPlacementV1['kind'];
 
-const HELPER_ROLES: readonly HelperRole[] = ['fast', 'default', 'strongest'];
-const HELPER_ROLE_TITLE_KEY = {
-  fast: 'settingsProvidersCollection.gateway.helperFast',
-  default: 'settingsProvidersCollection.gateway.helperDefault',
-  strongest: 'settingsProvidersCollection.gateway.helperStrongest',
-} as const;
 /** The menu id for "no pin": the helper follows the session's model. */
 const SAME_AS_SESSION = 'happier:same-as-session';
 
@@ -89,28 +89,65 @@ export type ProviderGatewaySectionsProps = Readonly<{
     purpose: string,
     target: QualifiedConnectedAccountPurposeBindingTargetV1 | null,
   ) => void;
-  onConnectService: (serviceKey: string) => void;
+  onConnectService: (serviceKey: string, anchor?: PopoverAnchor) => void;
   placement: ProviderGatewayPlacementV1 | undefined;
   machines: readonly ProviderGatewayMachine[];
+  computerMenu?: Readonly<{ open: boolean; onOpenChange: (open: boolean) => void }>;
   reachability: ProviderGatewayHubReachability;
   /** `null` returns the gateway to each session's computer. */
   onChangePlacement: (placement: ProviderGatewayPlacementV1 | null) => void;
-  helperModels: ProviderClaudeHelperModelsV1 | undefined;
-  models: readonly Readonly<{ id: string; name: string }>[];
+  helperModels: ProviderRoleModelsV1 | undefined;
+  modelRoles: NonNullable<AgentProviderRequirementsV1['modelRoles']>;
+  /** Null until the catalog has answered; an empty array is an observed empty catalog. */
+  models: readonly ProviderModelDescriptorV1[] | null;
+  modelsLoading?: boolean;
+  onHelperMenuOpenChange?: (open: boolean) => void;
+  modelsError?: ProviderErrorV1 | null;
   /** `null` clears every pin. */
   onChangeHelperModels: (
-    helperModels: ProviderClaudeHelperModelsV1 | null,
+    helperModels: ProviderRoleModelsV1 | null,
   ) => void;
   /** The captured Account catalog is not writable or the selected target belongs to another Account. */
   disabled: boolean;
   disabledReason?: string;
-  /** "Show in model picker" and the Models link, owned by the page. */
+  /** "Show in model picker" and the Models link, owned by the page; a draft has none and shows no section. */
   pickerRows: React.ReactNode;
   /** The Name field, owned by the page. */
   nameRow: React.ReactNode;
   /** A saved gateway's Used by section, owned by the page; a draft has none. */
   usedBy?: React.ReactNode;
+  /** What each family (by purpose) can serve here, from the gateway's family rows (seam 04-A/B). */
+  familyFacts?: Readonly<Record<string, ProviderGatewayFamilyFacts>>;
 }>;
+
+export type { ProviderGatewayFamilyFacts } from '@/providers/connection/gatewayConfiguration';
+
+const NO_FAMILY_FACTS: Readonly<Record<string, ProviderGatewayFamilyFacts>> = Object.freeze({});
+const NO_PURPOSES: ReadonlySet<string> = new Set();
+
+function selectConnectedServiceKeys(profile: Readonly<{ connectedAccountsV4?: readonly Readonly<{ ref: Readonly<{ service: Parameters<typeof buildQualifiedPluginContributionKey>[0] }> }>[] | null }>): string {
+  return Array.from(new Set((profile.connectedAccountsV4 ?? []).map((account) => buildQualifiedPluginContributionKey(account.ref.service)))).sort().join('\n');
+}
+
+/**
+ * Which families show as slots and which fold into "Add more" (lab `muse-accounts` C1): a family with an
+ * account, or with a saved slot, is a slot; the rest fold. With nothing connected yet every family shows,
+ * each with its Connect.
+ */
+export function partitionProviderGatewayFamilies<Declaration extends Readonly<{ purpose: string; service: Parameters<typeof buildQualifiedPluginContributionKey>[0] }>>(
+  declarations: readonly Declaration[],
+  slots: Readonly<Record<string, unknown>>,
+  connectedServiceKeys: ReadonlySet<string>,
+): Readonly<{ shown: readonly Declaration[]; folded: readonly Declaration[] }> {
+  const shown: Declaration[] = [];
+  const folded: Declaration[] = [];
+  for (const declaration of declarations) {
+    const connected = connectedServiceKeys.has(buildQualifiedPluginContributionKey(declaration.service))
+      || (slots[declaration.purpose] ?? null) !== null;
+    (connected ? shown : folded).push(declaration);
+  }
+  return shown.length === 0 ? { shown: folded, folded: [] } : { shown, folded };
+}
 
 /**
  * A gateway's configuration (lab `rgateway` GW1/GW2): which subscription each vendor draws on, where
@@ -128,10 +165,35 @@ export const ProviderGatewaySections = React.memo(
     const [choosing, setChoosing] = React.useState(false);
     const mode: PlacementMode =
       chosen || choosing ? 'machine' : 'sessionMachine';
-    const [computerMenuOpen, setComputerMenuOpen] = React.useState(false);
+    const [localComputerMenuOpen, setLocalComputerMenuOpen] = React.useState(false);
+    const computerMenuOpen = props.computerMenu?.open ?? localComputerMenuOpen;
+    const changeComputerMenuOpen = props.computerMenu?.onOpenChange ?? setLocalComputerMenuOpen;
     const [helperMenuOpen, setHelperMenuOpen] =
       React.useState<HelperRole | null>(null);
     const [knowOpen, setKnowOpen] = React.useState(false);
+    const connectedServiceKeyList = useProfile(selectConnectedServiceKeys, ['connectedAccountsV4']);
+    const connectedServiceKeys = React.useMemo(
+      () => new Set(connectedServiceKeyList ? connectedServiceKeyList.split('\n') : []),
+      [connectedServiceKeyList],
+    );
+    const families = React.useMemo(
+      () => partitionProviderGatewayFamilies(props.declarations, props.slots, connectedServiceKeys),
+      [connectedServiceKeys, props.declarations, props.slots],
+    );
+    const familyFacts = props.familyFacts ?? NO_FAMILY_FACTS;
+    // A family connected from Add more moves into the slots and takes the reveal pulse once.
+    const foldedKey = families.folded.map((declaration) => declaration.purpose).join('\n');
+    const previousFoldedRef = React.useRef<ReadonlySet<string> | null>(null);
+    const [arrived, setArrived] = React.useState<ReadonlySet<string>>(NO_PURPOSES);
+    React.useEffect(() => {
+      const previous = previousFoldedRef.current;
+      previousFoldedRef.current = new Set(foldedKey ? foldedKey.split('\n') : []);
+      if (!previous) return;
+      const moved = families.shown.filter((declaration) => previous.has(declaration.purpose));
+      if (moved.length > 0) setArrived(new Set(moved.map((declaration) => declaration.purpose)));
+      // `families.shown` changes with `foldedKey`; the key alone decides an arrival.
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [foldedKey]);
 
     const selectMode = (next: PlacementMode) => {
       if (next === mode) return;
@@ -140,6 +202,7 @@ export const ProviderGatewaySections = React.memo(
         return;
       }
       setChoosing(false);
+      if (computerMenuOpen) changeComputerMenuOpen(false);
       if (chosen) props.onChangePlacement(null);
     };
 
@@ -190,18 +253,21 @@ export const ProviderGatewaySections = React.memo(
               : t('settingsProvidersCollection.gateway.computerOnline');
     const computerTrouble = chosen !== null && chosen.machine?.online !== true;
 
-    const helperItems = React.useMemo(
-      () => [
-        {
-          id: SAME_AS_SESSION,
-          title: t('settingsProvidersCollection.gateway.helperSameAsSession'),
-        },
-        ...props.models.map((model) => ({ id: model.id, title: model.name })),
-      ],
-      [props.models],
-    );
+    const helperCatalogPending = props.models === null && props.modelsLoading === true;
+    // The list's state is one fact for every role: said once above the roles, never on each of them.
+    const helperCatalogStatus = props.modelsError
+      ? t(presentProviderError(props.modelsError).descriptionKey)
+      : helperCatalogPending ? t('common.loading')
+        : props.models === null ? t('settingsProvidersCollection.gateway.helperCatalogUnread') : undefined;
+    const helperCatalogStatusKind = props.modelsError ? 'error' as const : helperCatalogPending ? 'loading' as const : 'empty' as const;
+    const sessionHelperItem = React.useMemo(() => ({ id: SAME_AS_SESSION,
+      title: t('settingsProvidersCollection.gateway.helperSameAsSession') }), []);
+    const helperItems = React.useMemo(() => helperMenuOpen === null ? [sessionHelperItem] : [
+      sessionHelperItem,
+      ...(props.models ?? []).map(model => ({ id: model.id, title: model.name })),
+    ], [helperMenuOpen, props.models, sessionHelperItem]);
     const setHelper = (role: HelperRole, modelId: string) => {
-      const next: { -readonly [Role in HelperRole]?: string } = {
+      const next: ProviderRoleModelsV1 = {
         ...props.helperModels,
       };
       if (modelId === SAME_AS_SESSION) delete next[role];
@@ -217,18 +283,38 @@ export const ProviderGatewaySections = React.memo(
             'settingsProvidersCollection.gateway.modelsFromDescription',
           )}
         >
-          <SettingAnchor setting={PROVIDER_GATEWAY_SETTINGS.settings.slots}><>{props.declarations.map((declaration) => (
-            <GatewaySlotRow
+          {/* The anchor holds every row, so ItemGroup sees one child: the rows take their dividers here. */}
+          <SettingAnchor setting={PROVIDER_GATEWAY_SETTINGS.settings.slots}><>{families.shown.map((declaration, index) => (
+            <RowArrivalReveal
               key={`${buildQualifiedPluginContributionKey(declaration.service)}/${declaration.purpose}`}
-              declaration={declaration}
+              showDivider={index < families.shown.length - 1 || families.folded.length > 0}
+              active={arrived.has(declaration.purpose)}
+              testID={`provider-gateway-slot:${declaration.purpose}:arrived`}
+            >
+              <GatewaySlotRow
+                declaration={declaration}
+                localizedTextPluginId={props.localizedTextPluginId}
+                value={props.slots[declaration.purpose] ?? null}
+                hasAccount={connectedServiceKeys.has(buildQualifiedPluginContributionKey(declaration.service))}
+                facts={familyFacts[declaration.purpose]}
+                disabled={props.disabled}
+                disabledReason={props.disabledReason}
+                onChange={props.onChangeSlot}
+                onConnect={props.onConnectService}
+              />
+            </RowArrivalReveal>
+          ))}
+          {families.folded.length > 0 ? (
+            <GatewayAddMoreRow
+              declarations={families.folded}
               localizedTextPluginId={props.localizedTextPluginId}
-              value={props.slots[declaration.purpose] ?? null}
+              familyFacts={familyFacts}
               disabled={props.disabled}
               disabledReason={props.disabledReason}
               onChange={props.onChangeSlot}
               onConnect={props.onConnectService}
             />
-          ))}</></SettingAnchor>
+          ) : null}</></SettingAnchor>
         </ItemGroup>
 
         <ItemGroup
@@ -265,7 +351,7 @@ export const ProviderGatewaySections = React.memo(
           {mode === 'machine' ? (
             <DropdownMenu
               open={computerMenuOpen}
-              onOpenChange={setComputerMenuOpen}
+              onOpenChange={changeComputerMenuOpen}
               variant="selectable"
               search={false}
               selectedId={chosen?.machineId ?? null}
@@ -282,7 +368,7 @@ export const ProviderGatewaySections = React.memo(
                     style={[
                       styles.status,
                       computerTrouble
-                        ? { color: theme.colors.state.warning.foreground }
+                        ? { color: theme.colors.state.warning.textForeground }
                         : null,
                     ]}
                   >
@@ -309,7 +395,7 @@ export const ProviderGatewaySections = React.memo(
               }}
               items={computerItems}
               onSelect={(machineId) => {
-                setComputerMenuOpen(false);
+                changeComputerMenuOpen(false);
                 setChoosing(false);
                 if (machineId !== chosen?.machineId)
                   props.onChangePlacement({ kind: 'machine', machineId });
@@ -320,11 +406,13 @@ export const ProviderGatewaySections = React.memo(
 
         {props.usedBy ?? null}
 
-        <ItemGroup
-          title={t('settingsProvidersCollection.gateway.modelPickerTitle')}
-        >
-          {props.pickerRows}
-        </ItemGroup>
+        {props.pickerRows ? (
+          <ItemGroup
+            title={t('settingsProvidersCollection.gateway.modelPickerTitle')}
+          >
+            {props.pickerRows}
+          </ItemGroup>
+        ) : null}
 
         <ItemGroup
           title={t('settingsProvidersCollection.gateway.helperTitle')}
@@ -332,13 +420,22 @@ export const ProviderGatewaySections = React.memo(
             'settingsProvidersCollection.gateway.helperDescription',
           )}
         >
-          <SettingAnchor setting={PROVIDER_GATEWAY_SETTINGS.settings.helpers}><>{HELPER_ROLES.map((role) => {
+          {helperCatalogStatus && props.modelRoles.length > 0 ? (
+            <SurfaceStateCard testID="provider-gateway-helpers:catalog" size="line"
+              kind={helperCatalogStatusKind} title={helperCatalogStatus} />
+          ) : null}
+          <SettingAnchor setting={PROVIDER_GATEWAY_SETTINGS.settings.helpers}><>{props.modelRoles.map(({ id: role, title }) => {
             const pinned = props.helperModels?.[role] ?? SAME_AS_SESSION;
+            const selectedModel = helperMenuOpen !== role && pinned !== SAME_AS_SESSION
+              ? props.models?.find(model => model.id === pinned) : undefined;
+            const items = selectedModel
+              ? [sessionHelperItem, { id: selectedModel.id, title: selectedModel.name }]
+              : helperMenuOpen === role ? helperItems : [sessionHelperItem];
             return (
               <DropdownMenu
                 key={role}
                 open={helperMenuOpen === role}
-                onOpenChange={(open) => setHelperMenuOpen(open ? role : null)}
+                onOpenChange={(open) => { setHelperMenuOpen(open ? role : null); props.onHelperMenuOpenChange?.(open); }}
                 variant="selectable"
                 search={helperItems.length > 8}
                 selectedId={pinned}
@@ -347,19 +444,22 @@ export const ProviderGatewaySections = React.memo(
                 connectToTrigger={true}
                 rowKind="item"
                 popoverPortalWebTarget="body"
+                emptyLabel={helperCatalogStatus}
                 itemTrigger={{
-                  title: t(HELPER_ROLE_TITLE_KEY[role]),
+                  title,
                   // A pin whose model left the gateway still says which model it names.
                   detailFormatter: (selected) => selected?.title ?? pinned,
                   field: { quietValue: pinned === SAME_AS_SESSION },
                   itemProps: {
-                    disabled: props.disabled,
+                    disabled: props.disabled || helperCatalogPending,
+                    loading: helperCatalogPending,
                     testID: `provider-gateway-helper:${role}`,
                   },
                 }}
-                items={helperItems}
+                items={items}
                 onSelect={(modelId) => {
                   setHelperMenuOpen(null);
+                  props.onHelperMenuOpenChange?.(false);
                   if (modelId !== pinned) setHelper(role, modelId);
                 }}
               />
@@ -381,8 +481,6 @@ export const ProviderGatewaySections = React.memo(
                 {...state.headerProps}
                 title={t('settingsProvidersCollection.gateway.whatToKnow')}
                 detail={t('settingsProviders.compatibility.experimental')}
-                rightElement={<ExpandableItemCaret expanded={state.expanded} />}
-                showChevron={false}
               />
             )}
           >
@@ -412,14 +510,16 @@ const GatewaySlotRow = React.memo(function GatewaySlotRow(
     declaration: PurposeDeclaration;
     localizedTextPluginId: string;
     value: QualifiedConnectedAccountPurposeBindingTargetV1 | null;
+    hasAccount: boolean;
+    facts?: ProviderGatewayFamilyFacts;
     disabled: boolean;
     disabledReason?: string;
     onChange: ProviderGatewaySectionsProps['onChangeSlot'];
     onConnect: ProviderGatewaySectionsProps['onConnectService'];
+    showDivider?: boolean;
   }>,
 ) {
   const { declaration } = props;
-  const profile = useProfile();
   const registry = useProjectedConnectedServicesRegistry();
   const localizePluginText = useProjectedPluginLocalizedTextResolver();
   const serviceKey = buildQualifiedPluginContributionKey(declaration.service);
@@ -431,22 +531,19 @@ const GatewaySlotRow = React.memo(function GatewaySlotRow(
     t,
     localizePluginText,
   );
-  const hasAccount = (profile.connectedAccountsV4 ?? []).some(
-    (account) =>
-      buildQualifiedPluginContributionKey(account.ref.service) === serviceKey,
-  );
-  const mark = (
-    <ConnectedServiceMark
-      legacyServiceId={
-        getQualifiedConnectedServiceRegistryEntry(declaration.service)
-          ?.legacyServiceId ?? null
-      }
-      size="inline"
-    />
-  );
+  const hasAccount = props.hasAccount;
+  const restriction = props.facts?.restriction;
+  const mark = <GatewayFamilyMark service={declaration.service} />;
   // Same name on the chooser row and its popover: the service, not the purpose title.
   const serviceDeclaration = React.useMemo(
-    () => ({ ...declaration, title: undefined }),
+    () => {
+      if ('status' in declaration) {
+        if (declaration.status === 'unavailable') return null;
+        const { status: _status, ...purpose } = declaration;
+        return { ...purpose, title: undefined };
+      }
+      return { ...declaration, title: undefined };
+    },
     [declaration],
   );
   const testID = `provider-gateway-slot:${declaration.purpose}`;
@@ -459,28 +556,29 @@ const GatewaySlotRow = React.memo(function GatewaySlotRow(
     [onChange, purpose],
   );
 
-  if (!hasAccount && props.value === null) {
+  if (!serviceDeclaration || (!hasAccount && props.value === null)) {
     return (
       <Item
         testID={testID}
+        showDivider={props.showDivider}
         icon={mark}
         title={title}
-        subtitle={t('settingsProvidersCollection.gateway.slotConnect', {
-          service: title,
-        })}
+        // Why its account can't serve here, then what a restricted family serves; Connect says the rest.
+        subtitle={[props.facts?.unavailableReason ?? null, restriction?.summary ?? null].filter(Boolean).join(' · ') || undefined}
         subtitleLines={0}
         showChevron={false}
         rightElement={
           <RoundButton
             testID={`${testID}:connect`}
             size="small"
+            disabled={props.disabled || serviceDeclaration === null}
             display="secondary"
             title={t('settingsProvidersCollection.gateway.connect')}
             accessibilityLabel={t(
               'settingsProvidersCollection.gateway.slotConnect',
               { service: title },
             )}
-            onPress={() => props.onConnect(serviceKey)}
+            onPress={(event) => props.onConnect(serviceKey, resolvePressTriggerAnchor(event))}
           />
         }
         rightElementOutsidePressable
@@ -490,21 +588,88 @@ const GatewaySlotRow = React.memo(function GatewaySlotRow(
   return (
     <ConnectedAccountPurposeTargetChooser
       testID={testID}
+      showDivider={props.showDivider}
       localizedTextPluginId={props.localizedTextPluginId}
       declaration={serviceDeclaration}
       value={props.value}
       icon={mark}
-      description={
-        props.value === null
-          ? t('settingsProvidersCollection.gateway.slotUnused', {
-              service: title,
-            })
-          : undefined
-      }
+      restriction={restriction}
       disabled={props.disabled}
       disabledReason={props.disabledReason}
       onChange={change}
     />
+  );
+});
+
+/** A family's mark: its built-in mark, or the brand its plugin declares. */
+const GatewayFamilyMark = React.memo(function GatewayFamilyMark(props: Readonly<{ service: PurposeDeclaration['service'] }>) {
+  return (
+    <ConnectedServiceMark
+      legacyServiceId={getQualifiedConnectedServiceRegistryEntry(props.service)?.legacyServiceId ?? null}
+      service={props.service}
+      size="inline"
+    />
+  );
+});
+
+/**
+ * The families with no account, folded into one row (lab `muse-accounts` C1): their marks and names,
+ * opening in place onto each family's Connect. Closed, its rows are not mounted, so it reads nothing.
+ */
+const GatewayAddMoreRow = React.memo(function GatewayAddMoreRow(
+  props: Readonly<{
+    declarations: readonly PurposeDeclaration[];
+    localizedTextPluginId: string;
+    familyFacts: Readonly<Record<string, ProviderGatewayFamilyFacts>>;
+    disabled: boolean;
+    disabledReason?: string;
+    onChange: ProviderGatewaySectionsProps['onChangeSlot'];
+    onConnect: ProviderGatewaySectionsProps['onConnectService'];
+  }>,
+) {
+  const { theme } = useUnistyles();
+  const [open, setOpen] = React.useState(false);
+  const registry = useProjectedConnectedServicesRegistry();
+  const localizePluginText = useProjectedPluginLocalizedTextResolver();
+  const names = formatAgentNames(props.declarations.map((declaration) =>
+    resolveQualifiedConnectedServiceRegistryDisplayName(registry, declaration.service, t, localizePluginText)));
+  return (
+    <ExpandableItem
+      testID="provider-gateway-add-more"
+      expanded={open}
+      onExpandedChange={setOpen}
+      header={(state) => (
+        <Item
+          testID="provider-gateway-add-more:header"
+          {...state.headerProps}
+          icon={<Icon name="plus" size={17} color={theme.colors.text.secondary} />}
+          title={t('settingsProvidersCollection.gateway.addMoreFamilies')}
+          subtitle={names}
+          subtitleLeading={(
+            <View style={styles.marks}>
+              {props.declarations.map((declaration) => (
+                <GatewayFamilyMark key={`${buildQualifiedPluginContributionKey(declaration.service)}/${declaration.purpose}`} service={declaration.service} />
+              ))}
+            </View>
+          )}
+        />
+      )}
+    >
+      {props.declarations.map((declaration) => (
+        <GatewaySlotRow
+          key={`${buildQualifiedPluginContributionKey(declaration.service)}/${declaration.purpose}`}
+          declaration={declaration}
+          localizedTextPluginId={props.localizedTextPluginId}
+          value={null}
+          hasAccount={false}
+          facts={props.familyFacts[declaration.purpose]}
+          disabled={props.disabled}
+          disabledReason={props.disabledReason}
+          onChange={props.onChange}
+          onConnect={props.onConnect}
+        />
+      ))}
+    </ExpandableItem>
   );
 });
 
@@ -521,5 +686,10 @@ const styles = StyleSheet.create((theme) => ({
     ...Typography.default(),
     ...happierPageTextMetrics('rowDescription'),
     color: theme.colors.text.secondary,
+  },
+  marks: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.space.s4,
   },
 }));

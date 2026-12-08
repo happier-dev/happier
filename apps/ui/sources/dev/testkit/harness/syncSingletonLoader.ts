@@ -1,32 +1,36 @@
 import { afterAll } from 'vitest';
 import 'fake-indexeddb/auto';
-import { loadVitestModuleForNodeRequire } from '@/dev/vitestRnShim';
+import { installVitestModuleForNodeRequire } from '@/dev/vitestRnShim';
 import { getVitestNodeBuiltin } from '@/dev/vitestNodeBuiltins';
 
 // File identities belong to Node, not Vite's client asset URL transform.
 const { URL: NodeURL } = getVitestNodeBuiltin<typeof import('node:url')>('node:url');
 
-let dispose: (() => void) | undefined;
-afterAll(() => { dispose?.(); });
+// Node's require cache survives Vitest's module resets. Retire the bridge from
+// the same worker before installing another, including across fixture reloads.
+const bridgeKey = Symbol.for('happier.vitest.syncSingletonBridge');
+type SyncBridgeOwner = { dispose?: () => void };
+const worker = globalThis as typeof globalThis & { [bridgeKey]?: SyncBridgeOwner };
 
-function trackSyncBridge(release: () => void): Readonly<{ dispose: () => void }> {
-    const retire = () => {
-        if (dispose === retire) dispose = undefined;
-        release();
-    };
-    dispose = retire;
-    return { dispose: retire };
+function getSyncBridgeOwner(): SyncBridgeOwner {
+    if (worker[bridgeKey]) return worker[bridgeKey];
+    const owner: SyncBridgeOwner = {};
+    worker[bridgeKey] = owner;
+    afterAll(() => {
+        owner.dispose?.();
+        delete worker[bridgeKey];
+    });
+    return owner;
 }
 
 /** Import after installing transport boundaries; return the canonical cache restorer for per-test cleanup. */
 export async function loadSyncSingletonForTests(): Promise<Readonly<{ dispose: () => void }>> {
-    dispose?.();
-    dispose = undefined;
     await import('@/sync/syncEngine');
-    const bridge = await loadVitestModuleForNodeRequire(
-        new NodeURL('../../../sync/sync.ts', import.meta.url),
-        () => import('@/sync/sync'),
-    );
+    const runtime = await import('@/sync/sync');
+    const owner = getSyncBridgeOwner();
+    owner.dispose?.();
+    const { dispose } = installVitestModuleForNodeRequire(new NodeURL('../../../sync/sync.ts', import.meta.url), runtime);
+    owner.dispose = dispose;
     // Before hooks treat returned functions as automatic cleanup; keep existing hook callers inert.
-    return trackSyncBridge(bridge.dispose);
+    return { dispose };
 }

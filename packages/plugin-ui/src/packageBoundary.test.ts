@@ -3,6 +3,7 @@ import { join, relative, resolve } from 'node:path';
 
 import * as ts from 'typescript';
 import { describe, expect, it } from 'vitest';
+import { PLUGIN_UI_HOST_RUNTIME_EXTERNAL_SPECIFIERS } from '@happier-dev/protocol/plugins/ui';
 
 const forbiddenPrivateImportPattern = /^(?:apps\/ui|@\/components|@\/sync|@\/theme|@happier-dev\/protocol)(?:\/|$)/u;
 
@@ -25,13 +26,16 @@ function importedSpecifiers(source: string): string[] {
 }
 
 /** Only these exact neutral bindings may cross an admitted presentation leaf. */
-function importsOnlyNeutralPresentationContract(source: string, contract: 'field' | 'picker' | 'boardPreview' | 'dropPreview' | 'markdownReview' | 'conditionModel' | 'conditionEditor' | 'conditionJson' = 'field'): boolean {
+function importsOnlyNeutralPresentationContract(source: string, contract: 'field' | 'picker' | 'boardPreview' | 'dropPreview' | 'markdownReview' | 'conditionModel' | 'conditionEditor' | 'conditionJson' | 'themeSurface' | 'themeBinding' | 'pageHeader' | 'icon' = 'field'): boolean {
   if ((contract === 'conditionModel' || contract === 'conditionEditor')
     && !importsOnlyNeutralPresentationContract(source, 'conditionJson')) return false;
   const specifier = contract === 'dropPreview' || contract === 'conditionJson' ? '@happier-dev/plugin-sdk'
     : contract === 'markdownReview' ? '@happier-dev/plugin-sdk/reviews'
       : contract === 'boardPreview' || contract === 'conditionModel' || contract === 'conditionEditor'
-        ? '@happier-dev/plugin-sdk/ui' : '@happier-dev/plugin-sdk/actions';
+        || contract === 'themeSurface'
+        ? '@happier-dev/plugin-sdk/ui'
+        : contract === 'themeBinding' || contract === 'pageHeader' ? '@happier-dev/plugin-sdk/ui/theme-surfaces'
+          : contract === 'icon' ? '@happier-dev/plugin-sdk/ui/icon-tokens' : '@happier-dev/plugin-sdk/actions/input-hints';
   const syntax = ts.createSourceFile('actionInputFields.ts', source, ts.ScriptTarget.Latest, true);
   const imports = syntax.statements.filter((statement): statement is ts.ImportDeclaration =>
     ts.isImportDeclaration(statement) && ts.isStringLiteral(statement.moduleSpecifier)
@@ -55,9 +59,14 @@ function importsOnlyNeutralPresentationContract(source: string, contract: 'field
       : contract === 'conditionJson' ? { JsonValue: true }
       : contract === 'conditionModel' ? { EntityFilterEvaluatorV1: true,
         EntityFilterFieldKindV1: true, EntityFilterRegistryV1: true, EntityFilterConditionOperatorV1: true }
-        : contract === 'conditionEditor' ? { EntityListFilterResultV1: true, EntityFilterConditionOperatorV1: true }
+        : contract === 'conditionEditor' ? { EntityFilterConditionOperatorV1: true }
+      : contract === 'themeSurface' ? { PluginUiThemeV1: true, SurfaceAddress: true }
+      : contract === 'themeBinding'
+        ? { THEME_SURFACE_REGISTRY: false, SurfaceAddress: true, SurfaceId: true, ThemeSurfaceState: true }
+      : contract === 'pageHeader' ? { themeSurfaceDataSet: false }
+      : contract === 'icon' ? { PLUGIN_UI_ICON_TOKENS_V1: false, PluginUiIconTokenV1: true }
       : contract === 'boardPreview' ? { WorkBoardPreviewLayoutV1: true }
-        : contract === 'markdownReview' ? { ReviewFinding: true } : { EntityDropPreviewV1: true };
+      : contract === 'markdownReview' ? { ReviewFinding: true } : { EntityDropPreviewV1: true };
   return bindings.length === Object.keys(allowedBindings).length
     && new Set(bindings.map(binding => binding.name)).size === bindings.length
     && bindings.every(binding => Object.hasOwn(allowedBindings, binding.name)
@@ -112,7 +121,8 @@ describe('author package boundary', () => {
     const offenders = collectSourceFiles(presentationRoot).flatMap((filePath) => {
       const source = readFileSync(filePath, 'utf8');
       const isTypeOnlyEnvironmentContract = /environment/u.test(filePath);
-      const isCanonicalIconContract = /presentation[\\/]content[\\/]Icon\.ts$/u.test(filePath);
+      const isCanonicalIconContract = /presentation[\\/]content[\\/]Icon\.ts$/u.test(filePath)
+        && importsOnlyNeutralPresentationContract(source, 'icon');
       const isCanonicalRenderableImageContract = /presentation[\\/]content[\\/]renderableImage\.ts$/u.test(filePath);
       const isCanonicalLiveStreamReference = /presentation[\\/]media[\\/]liveStreamReference\.ts$/u.test(filePath);
       const isCanonicalInputFieldContract = /presentation[\\/]form[\\/]actionInputFields\.ts$/u.test(filePath)
@@ -125,21 +135,34 @@ describe('author package boundary', () => {
         && importsOnlyNeutralPresentationContract(source, 'dropPreview');
       const isCanonicalMarkdownReviewContract = /presentation[\\/]content[\\/]Markdown\.tsx$/u.test(filePath)
         && importsOnlyNeutralPresentationContract(source, 'markdownReview');
+      const isCanonicalChangedFilesReviewContract = /presentation[\\/]content[\\/]ChangedFilesReview\.ts$/u.test(filePath)
+        && /^import type \{ ScmFileViewedSource \} from '@happier-dev\/plugin-sdk\/scm';$/mu.test(source);
       const isCanonicalConditionContract = /presentation[\\/]collection[\\/]conditionModel\.ts$/u.test(filePath)
         && importsOnlyNeutralPresentationContract(source, 'conditionModel')
         || /presentation[\\/]collection[\\/]CollectionConditionEditor\.tsx$/u.test(filePath)
         && importsOnlyNeutralPresentationContract(source, 'conditionEditor');
+      // The theme binding and page header consume the pure surface registry leaf, never the SDK UI barrel.
+      const isCanonicalThemeContract = filePath === join(presentationRoot, 'themeSurface.ts')
+        && importsOnlyNeutralPresentationContract(source, 'themeSurface');
+      const isCanonicalThemeSurfaceLeafContract = filePath === join(presentationRoot, 'themeSurfaceBinding.ts')
+        && importsOnlyNeutralPresentationContract(source, 'themeBinding')
+        || filePath === join(presentationRoot, 'layout', 'PageHeader.tsx')
+        && importsOnlyNeutralPresentationContract(source, 'pageHeader');
       return importedSpecifiers(source)
         .filter((specifier) => !allowedPresentationSpecifier(specifier))
+        .filter((specifier) => !(isCanonicalThemeContract && specifier === '@happier-dev/plugin-sdk/ui'))
+        .filter((specifier) => !(isCanonicalThemeSurfaceLeafContract && specifier === '@happier-dev/plugin-sdk/ui/theme-surfaces'))
         .filter((specifier) => !(isTypeOnlyEnvironmentContract && specifier === '@happier-dev/plugin-sdk/ui'))
-        .filter((specifier) => !(isCanonicalIconContract && specifier === '@happier-dev/plugin-sdk/ui'))
+        .filter((specifier) => !(isCanonicalIconContract && specifier === '@happier-dev/plugin-sdk/ui/icon-tokens'))
         .filter((specifier) => !(isCanonicalRenderableImageContract && specifier === '@happier-dev/plugin-sdk/ui'))
         .filter((specifier) => !(isCanonicalLiveStreamReference && specifier === '@happier-dev/plugin-sdk/ui'))
-        .filter((specifier) => !(isCanonicalInputFieldContract && specifier === '@happier-dev/plugin-sdk/actions'))
-        .filter((specifier) => !(isCanonicalInputPickerContract && specifier === '@happier-dev/plugin-sdk/actions'))
+        .filter((specifier) => !(isCanonicalInputFieldContract && specifier === '@happier-dev/plugin-sdk/actions/input-hints'))
+        .filter((specifier) => !(isCanonicalInputPickerContract && specifier === '@happier-dev/plugin-sdk/actions/input-hints'))
         .filter((specifier) => !(isCanonicalBoardPreviewContract && specifier === '@happier-dev/plugin-sdk/ui'))
         .filter((specifier) => !(isCanonicalDropPreviewContract && specifier === '@happier-dev/plugin-sdk'))
         .filter((specifier) => !(isCanonicalMarkdownReviewContract && specifier === '@happier-dev/plugin-sdk/reviews'))
+        // The review's Viewed slot names the SDK's Viewed source type only; the host owns the source.
+        .filter((specifier) => !(isCanonicalChangedFilesReviewContract && specifier === '@happier-dev/plugin-sdk/scm'))
         .filter((specifier) => !(isCanonicalConditionContract && (specifier === '@happier-dev/plugin-sdk/ui' || specifier === '@happier-dev/plugin-sdk')))
         .map((specifier) => `${relative(sourceRoot, filePath)} → ${specifier}`);
     });
@@ -173,17 +196,17 @@ describe('author package boundary', () => {
   });
 
   it('admits only the neutral input path values and erased field type, not an SDK service or transport', () => {
-    const source = "import { readInputPath, writeInputPath, type InputFieldHint } from '@happier-dev/plugin-sdk/actions';";
-    const picker = "import { actionInputOptionValueKey, readActionInputOptionValue } from '@happier-dev/plugin-sdk/actions';";
+    const source = "import { readInputPath, writeInputPath, type InputFieldHint } from '@happier-dev/plugin-sdk/actions/input-hints';";
+    const picker = "import { actionInputOptionValueKey, readActionInputOptionValue } from '@happier-dev/plugin-sdk/actions/input-hints';";
     expect(importsOnlyNeutralPresentationContract(source)).toBe(true);
     expect(importsOnlyNeutralPresentationContract(picker, 'picker')).toBe(true);
     expect(importsOnlyNeutralPresentationContract(source.replace('type InputFieldHint', 'InputFieldHint'))).toBe(false);
     for (const [neutralSource, contract] of [[source, 'field'], [picker, 'picker']] as const) {
       expect(importsOnlyNeutralPresentationContract(neutralSource.replace(' }', ', createActionsService }'), contract)).toBe(false);
       expect(importsOnlyNeutralPresentationContract(neutralSource.replace('import {', 'import actions, {'), contract)).toBe(false);
-      expect(importsOnlyNeutralPresentationContract(neutralSource + "\nimport * as actions from '@happier-dev/plugin-sdk/actions';", contract)).toBe(false);
-      expect(importsOnlyNeutralPresentationContract(neutralSource + "\nexport { createActionsService } from '@happier-dev/plugin-sdk/actions';", contract)).toBe(false);
-      expect(importsOnlyNeutralPresentationContract(neutralSource + "\nimport('@happier-dev/plugin-sdk/actions');", contract)).toBe(false);
+      expect(importsOnlyNeutralPresentationContract(neutralSource + "\nimport * as actions from '@happier-dev/plugin-sdk/actions/input-hints';", contract)).toBe(false);
+      expect(importsOnlyNeutralPresentationContract(neutralSource + "\nexport { createActionsService } from '@happier-dev/plugin-sdk/actions/input-hints';", contract)).toBe(false);
+      expect(importsOnlyNeutralPresentationContract(neutralSource + "\nimport('@happier-dev/plugin-sdk/actions/input-hints');", contract)).toBe(false);
     }
   });
 
@@ -206,7 +229,7 @@ describe('author package boundary', () => {
   it('admits only the erased condition registry/model types, never SDK runtime or transport', () => {
     const json = "\nimport type { JsonValue } from '@happier-dev/plugin-sdk';";
     const model = "import type { EntityFilterEvaluatorV1, EntityFilterFieldKindV1, EntityFilterRegistryV1, EntityFilterConditionOperatorV1 } from '@happier-dev/plugin-sdk/ui';" + json;
-    const editor = "import type { EntityListFilterResultV1, EntityFilterConditionOperatorV1 } from '@happier-dev/plugin-sdk/ui';" + json;
+    const editor = "import type { EntityFilterConditionOperatorV1 } from '@happier-dev/plugin-sdk/ui';" + json;
     for (const [source, contract] of [[model, 'conditionModel'], [editor, 'conditionEditor']] as const) {
       expect(importsOnlyNeutralPresentationContract(source, contract)).toBe(true);
       expect(importsOnlyNeutralPresentationContract(source.replace('import type', 'import'), contract)).toBe(false);
@@ -288,6 +311,7 @@ describe('author package boundary', () => {
     expect(packageJson.exports).toHaveProperty('./presentation');
     expect(packageJson.exports).toHaveProperty('./environment');
     expect(packageJson.exports).toHaveProperty('./advanced');
+    expect(packageJson.exports).toHaveProperty('./presentation/controlMetrics');
     expect(packageJson.exports).not.toHaveProperty('./compatibility');
     expect(existsSync(join(packageRoot, 'src/compatibility.ts'))).toBe(false);
     expect(readFileSync(join(packageRoot, 'src/index.public.ts'), 'utf8'))
@@ -330,9 +354,8 @@ describe('author package boundary', () => {
     expect(prepack.indexOf('prepare:api-governance')).toBeLessThan(prepack.indexOf('check:api-governance:prepared'));
     expect(packageJson.scripts?.pretypecheck).toBeUndefined();
     expect(packageJson.scripts?.prebuild).toBeUndefined();
-    expect(packageJson.scripts?.['typecheck:local']).toBe(
-      'yarn --cwd ../plugin-sdk -s check:public-toolchain && node ../../scripts/workspaces/runTypeScriptCli.mjs --noEmit -p tsconfig.json',
-    );
+    // Current-source preparation and emitted-declaration preparation are exercised
+    // by scripts/workspaces/runTypeScriptCli.test.mjs at the compiler owner.
     expect(packageJson.scripts?.test).toBe('../../apps/stack/bin/hstack-exec --script=test:local');
     expect(packageJson.scripts?.['test:local']).toContain('test:external-authoring');
   });
@@ -344,6 +367,28 @@ describe('author package boundary', () => {
     };
 
     for (const specifier of Object.keys(packageJson.exports)) {
+      if (specifier === './ansi') {
+        expect(packageJson.exports[specifier]).toEqual({
+          'happier-source': './src/ansi.ts',
+          types: './dist/ansi.d.ts',
+          default: './dist/ansi.js',
+        });
+        continue;
+      }
+      if (specifier === './presentation/codeEditor') {
+        expect(packageJson.exports[specifier]).toEqual({
+          'happier-source': './src/presentation/content/CodeEditor.ts',
+          types: './dist/presentation/content/CodeEditor.d.ts',
+          default: './dist/presentation/content/CodeEditor.js',
+        });
+        const source = readFileSync(join(packageRoot, packageJson.exports[specifier]['happier-source']), 'utf8');
+        const syntax = ts.createSourceFile('CodeEditor.ts', source, ts.ScriptTarget.Latest, true);
+        const typeImports = syntax.statements.filter((statement): statement is ts.ImportDeclaration =>
+          ts.isImportDeclaration(statement) && statement.importClause?.isTypeOnly === true);
+        expect(typeImports.map(statement => statement.moduleSpecifier.getText(syntax).slice(1, -1)))
+          .toEqual(importedSpecifiers(source));
+        continue;
+      }
       if (specifier === './presentation/formatBytes') {
         expect(packageJson.exports[specifier]).toEqual({
           'happier-source': './src/presentation/data/formatBytes.ts',
@@ -363,6 +408,33 @@ describe('author package boundary', () => {
         });
         const source = readFileSync(join(packageRoot, packageJson.exports[specifier]['happier-source']), 'utf8');
         expect(importedSpecifiers(source)).toEqual([]);
+        continue;
+      }
+      if (specifier === './presentation/controlMetrics') {
+        // Hosted frames (plugin pages, Design) draw Happier's controls from these geometries without React/Native.
+        expect(packageJson.exports[specifier]).toEqual({
+          'happier-source': './src/presentation/controlMetrics.ts',
+          types: './dist/presentation/controlMetrics.d.ts',
+          default: './dist/presentation/controlMetrics.js',
+        });
+        const leaves = ['form/switchMetrics.ts', 'form/segmentedMetrics.ts', 'interaction/buttonMetrics.ts', 'form/fieldBoxMetrics.ts', 'form/sliderMetrics.ts'];
+        const runtimeImports = (path: string) => {
+          const syntax = ts.createSourceFile(path, readFileSync(join(packageRoot, path), 'utf8'), ts.ScriptTarget.Latest, true);
+          return syntax.statements
+            .filter((statement): statement is ts.ImportDeclaration => ts.isImportDeclaration(statement)
+              && !statement.importClause?.isTypeOnly && ts.isStringLiteral(statement.moduleSpecifier))
+            .map(statement => (statement.moduleSpecifier as ts.StringLiteral).text);
+        };
+        const reexports = ts.createSourceFile('controlMetrics.ts', readFileSync(join(packageRoot, 'src/presentation/controlMetrics.ts'), 'utf8'), ts.ScriptTarget.Latest, true)
+          .statements.flatMap(statement => ts.isExportDeclaration(statement) && statement.moduleSpecifier && ts.isStringLiteral(statement.moduleSpecifier)
+            ? [statement.moduleSpecifier.text] : []);
+        expect(reexports.sort()).toEqual(leaves.map(leaf => `./${leaf.replace(/\.ts$/u, '.js')}`).sort());
+        expect(runtimeImports('src/presentation/controlMetrics.ts')).toEqual([]);
+        // Each leaf reads only the radius scale and page metrics, which are themselves framework-free.
+        for (const leaf of leaves) {
+          expect(runtimeImports(`src/presentation/${leaf}`).every(specifier =>
+            specifier === '../../environment/radius.js' || specifier === '../layout/pageMetrics.js')).toBe(true);
+        }
         continue;
       }
       if (specifier === './presentation/pageMetrics') {
@@ -385,8 +457,59 @@ describe('author package boundary', () => {
       const entrypoint = join(packageRoot, 'src', directory, 'index.ts');
       const sourceSpec = join(packageRoot, 'src', directory, 'index.public.ts');
       expect(existsSync(sourceSpec), `${specifier} has no author-owned source spec`).toBe(true);
-      expect(readFileSync(entrypoint, 'utf8').trim()).toBe("export * from './index.public.js';");
+      const syntax = ts.createSourceFile(entrypoint, readFileSync(entrypoint, 'utf8'), ts.ScriptTarget.Latest, true);
+      const exports = syntax.statements.map(statement => ts.isExportDeclaration(statement)
+        && statement.moduleSpecifier && ts.isStringLiteral(statement.moduleSpecifier)
+        ? { from: statement.moduleSpecifier.text, names: statement.exportClause && ts.isNamedExports(statement.exportClause)
+          ? statement.exportClause.elements.map(element => element.name.text) : '*', typeOnly: statement.isTypeOnly }
+        : null);
+      expect(exports).toEqual([
+        // Host interaction retention shares Collection's renderer outside the author barrel.
+        ...(specifier === '.' ? [{ from: './components/Collection.js', names: ['HostCollection', 'HostCollectionProps'], typeOnly: false }] : []),
+        // This host leaf must evaluate before the public presentation graph's import cycle.
+        ...(specifier === './presentation' ? [
+          { from: './layout/widgetGroupLayout.js', names: ['orderWidgetGroupCellsForStack'], typeOnly: false },
+          { from: './themeSurfaceBinding.js', names: ['HappierThemeSurfaceScope', 'useHappierThemeSurfaceOverridesEnabled', 'useThemeSurfaceBinder', 'useThemeSurfaceBinding', 'useThemeSurfaceInspectionBinding', 'resolveThemeSurfaceState', 'resolveThemeSurfaceAddress', 'ThemeSurfaceStateFacts'], typeOnly: false },
+          { from: './themeSurface.js', names: ['resolveHappierThemeSurfaceStyle'], typeOnly: false },
+          { from: './themeSurfaceInspection.js', names: ['beginThemeSurfaceInspection', 'createThemeSurfaceInspectionBinding'], typeOnly: false },
+        ] : []),
+        { from: './index.public.js', names: '*', typeOnly: false },
+        ...(specifier === './presentation' ? [
+          { from: './layout/PageHeader.js', names: ['HappierPageHeaderInlineTitleContext'], typeOnly: false },
+          { from: './interaction/textActionEdge.js', names: ['HappierTextActionEdgeContext'], typeOnly: false },
+          { from: './media/gestureMapping.js', names: ['fillViewTransform'], typeOnly: false },
+          { from: './layout/PageCountLine.js', names: ['formatHappierPageCount', 'HappierPageCountLine', 'HappierPageCountLineTextRender', 'HappierPageCountPart', 'HappierPageCountTone'], typeOnly: false },
+          { from: './collection/CollectionList.js', names: ['HappierListRowFollowedContext', 'HappierListRowPrecedesSelectedContext', 'HappierListRowRule', 'resolveHappierCollectionRowTextStartPx', 'resolveHappierListRowRuleShown'], typeOnly: false },
+          { from: './collection/searchDisclosure.js', names: ['CollectionFoldedSearchContext', 'useHappierSearchDisclosure', 'HappierSearchDisclosure'], typeOnly: false },
+          { from: './state/InfoState.js', names: ['HappierSurfaceStateFit'], typeOnly: false },
+          { from: './navigation/tabSelection.js', names: ['useHappierTabSelection'], typeOnly: false },
+          { from: './layout/Surface.js', names: ['HappierMaterialPlaneTransfer', 'useContainingHappierMaterialPlane'], typeOnly: false },
+          { from: './collection/semantics.js', names: ['resolveHappierRovingTabStop'], typeOnly: false },
+          { from: './content/CollapsibleBody.js', names: ['HappierCollapsibleBody', 'HappierCollapsibleBodyActionProps'], typeOnly: false },
+          { from: './automations/AutomationsSection.js', names: ['HappierAutomationsSection', 'HappierAutomationsSectionBindings'], typeOnly: false },
+          { from: './automations/AutomationSubjectPicker.js', names: ['HappierAutomationSubjectPicker', 'HappierAutomationSubjectPickerRow'], typeOnly: false },
+        ] : []),
+      ]);
     }
+  });
+
+  it('publishes the canonical ANSI tokenizer without a framework dependency', async () => {
+    const packageRoot = resolve(new URL('.', import.meta.url).pathname, '..');
+    const manifest = JSON.parse(readFileSync(join(packageRoot, 'package.json'), 'utf8')) as {
+      exports: Record<string, { 'happier-source': string }>;
+    };
+    const entry = join(packageRoot, manifest.exports['./ansi']['happier-source']);
+    const program = ts.createProgram([entry], {
+      noLib: true, types: [], module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler,
+    });
+    // Follow the complete closure, allowing barrel extraction without admitting
+    // React, Native, Node or another external dependency to this pure entry.
+    expect(program.getSourceFiles().filter(file => relative(packageRoot, file.fileName).split(/[\\/]/u)[0] !== 'src')
+      .map(file => file.fileName)).toEqual([]);
+    const ansi = await import('@happier-dev/plugin-ui/ansi');
+    const canonical = await import('./presentation/content/ansiTokens.js');
+    expect(ansi.tokenizeAnsiText).toBe(canonical.tokenizeAnsiText);
+    expect(ansi.tokenizeAnsiText('\u001b[31mred\u001b[0m').plainText).toBe('red');
   });
 
   it('derives renderable-image diagnostics from the browser-safe UI contract', () => {
@@ -459,15 +582,10 @@ describe('author package boundary', () => {
     expect(publicHostApiProviderProps).not.toContain('ephemeralSharedScope');
   });
 
-  it('host-provides the complete plugin-ui runtime family as one narrow singleton closure', () => {
-    const packageRoot = resolve(new URL('.', import.meta.url).pathname, '..');
-    const repositoryRoot = resolve(packageRoot, '../..');
-    const runtimeFacts = readFileSync(
-      join(repositoryRoot, 'packages/protocol/src/plugins/ui/hostRuntimeExternals.ts'),
-      'utf8',
-    );
-    const babelConfig = readFileSync(join(repositoryRoot, 'apps/ui/babel.config.js'), 'utf8');
-    const webClosure = runtimeFacts.match(/PLUGIN_UI_HOST_RUNTIME_EXTERNAL_SPECIFIERS\s*=\s*Object\.freeze\(\[([\s\S]*?)\]\s+as const\)/u)?.[1] ?? '';
+  it('host-provides the portable SDK and schema identities while excluding private runtime packages', () => {
+    // The compiler/evaluator identity test lives at the app runtime boundary:
+    // components/plugins/reactNative/commonJsEvaluator.test.ts. Hosted-web
+    // artifacts retain their independent bundling contract.
     for (const specifier of [
       '@happier-dev/plugin-ui',
       '@happier-dev/plugin-ui/components',
@@ -475,22 +593,43 @@ describe('author package boundary', () => {
       '@happier-dev/plugin-ui/data',
       '@happier-dev/plugin-ui/environment',
       '@happier-dev/plugin-ui/advanced',
+      '@happier-dev/plugin-sdk/protocol',
+      // The host shares the RN-loadable Protocol graph across artifact realms.
+      '@happier-dev/protocol',
+      'zod', 'zod/mini', 'zod/v4/core', 'zod/v4/locales/en.js',
     ]) {
-      expect(webClosure).toContain(`'${specifier}'`);
+      expect(PLUGIN_UI_HOST_RUNTIME_EXTERNAL_SPECIFIERS).toContain(specifier);
     }
-    for (const forbidden of ['@happier-dev/plugin-ui/presentation', '@happier-dev/plugin-ui/presentation/typeScale', 'zod', '@happier-dev/protocol', 'ajv', 'semver', '@happier-dev/plugin-sdk']) {
-      expect(webClosure).not.toContain(`'${forbidden}'`);
+    for (const forbidden of ['@happier-dev/plugin-ui/presentation', '@happier-dev/plugin-ui/presentation/typeScale', 'ajv', 'semver']) {
+      expect(PLUGIN_UI_HOST_RUNTIME_EXTERNAL_SPECIFIERS).not.toContain(forbidden);
     }
-    expect(babelConfig).toContain("autoProcessPaths: ['packages/plugin-ui/src']");
   });
 
-  it('keeps the external NodeNext, browser, and native fixtures on public package imports', () => {
+  it('keeps the external NodeNext, browser, and native fixtures on public package imports', async () => {
     const packageRoot = resolve(new URL('.', import.meta.url).pathname, '..');
     const fixtureRoot = join(packageRoot, 'fixtures/external-authoring');
     const fixtureSources = collectSourceFiles(join(fixtureRoot, 'src'));
     const imports = fixtureSources.flatMap((filePath) =>
       importedSpecifiers(readFileSync(filePath, 'utf8')),
     );
+    // Read the JavaScript inventory owner through its real Node ESM boundary.
+    const sdkInventoryOwner: {
+      readCurrentApiSurfaceInventory(options: { packageRoot: string }): Promise<{
+        entrypoints: readonly { specifier: string; visibility: 'author' | 'host' }[];
+      }>;
+    } = await import(new URL('../../plugin-sdk/scripts/apiSurfaceCli.mjs', import.meta.url).href);
+    const sdkInventory = await sdkInventoryOwner.readCurrentApiSurfaceInventory({
+      packageRoot: join(packageRoot, '../plugin-sdk'),
+    });
+    const uiManifest = JSON.parse(readFileSync(join(packageRoot, 'package.json'), 'utf8')) as {
+      exports: Record<string, unknown>;
+    };
+    const publicPackageImports = new Set([
+      ...sdkInventory.entrypoints.filter(entry => entry.visibility === 'author')
+        .map(entry => entry.specifier === '.' ? '@happier-dev/plugin-sdk' : `@happier-dev/plugin-sdk${entry.specifier.slice(1)}`),
+      ...Object.keys(uiManifest.exports)
+        .map(specifier => specifier === '.' ? '@happier-dev/plugin-ui' : `@happier-dev/plugin-ui${specifier.slice(1)}`),
+    ]);
 
     expect(fixtureSources.length).toBeGreaterThan(0);
     expect(imports).toEqual(expect.arrayContaining([
@@ -503,17 +642,7 @@ describe('author package boundary', () => {
       || specifier === 'react'
       || specifier === 'react-dom/client'
       || specifier === 'node:assert/strict'
-      || specifier === '@happier-dev/plugin-sdk'
-      || specifier === '@happier-dev/plugin-ui'
-      || specifier.startsWith('@happier-dev/plugin-ui/')
-      || specifier === '@happier-dev/plugin-sdk/browser'
-      || specifier === '@happier-dev/plugin-sdk/actions'
-      || specifier === '@happier-dev/plugin-sdk/manifest'
-      || specifier === '@happier-dev/plugin-sdk/protocol'
-      || specifier === '@happier-dev/plugin-sdk/contributions'
-      || specifier === '@happier-dev/plugin-sdk/ui'
-      || specifier === '@happier-dev/plugin-sdk/testing'
-      || specifier === '@happier-dev/plugin-sdk/voice/client'
+      || publicPackageImports.has(specifier)
     ))).toEqual([]);
     expect(imports).not.toContain('@happier-dev/plugin-ui/testing');
     expect(imports).not.toContain('@happier-dev/plugin-ui/compatibility');
@@ -522,6 +651,7 @@ describe('author package boundary', () => {
       'tsconfig.nodenext.json',
       'tsconfig.vite.json',
       'tsconfig.voice-native.json',
+      'tsconfig.managed-services-native.json',
       'tsconfig.runtime.json',
       'vite.browser.config.ts',
     ]) {

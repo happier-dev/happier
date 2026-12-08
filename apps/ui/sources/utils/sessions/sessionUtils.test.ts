@@ -8,7 +8,7 @@ import {
 import { flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
 import { storage } from '@/sync/domains/state/storage';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { createSessionAccessFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionAccessFixture, createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSessionMessagesFixture, createToolCallMessageFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
 import { getServerUrl, setServerUrl } from '@/sync/domains/server/serverConfig';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
@@ -17,6 +17,7 @@ import type { ToolCall, ToolCallMessage } from "@happier-dev/session-core/messag
 import type { SessionMessages } from '@/sync/store/domains/messages';
 import type { PendingMessage, Session } from '@/sync/domains/state/storageTypes';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
+import { resolveSessionViewConnectionStatus } from '@/components/sessions/shell/view/resolveSessionViewConnectionStatus';
 
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
@@ -36,6 +37,8 @@ vi.mock('react-native-unistyles', async () => {
                     error: '#CC3333',
                     default: '#555555',
                 },
+                text: { secondary: '#454545' },
+                state: { danger: { textForeground: '#992222' }, attention: { textForeground: '#885511' } },
             },
         },
     });
@@ -89,6 +92,54 @@ function setWorkingTextAnimation(enabled: boolean) {
 }
 
 describe('nullable static session presentation', () => {
+    it('presents an archived Session beside Resume without announcing live presence', async () => {
+        const { useSessionStatus } = await import('./sessionUtils');
+        const session = createSessionFixture({ active: false, archivedAt: Date.now() - 1,
+            presence: 'online', activeAt: Date.now(), encryptionMode: 'plain' });
+        const hook = await renderHook(() => {
+            const status = useSessionStatus(session, { subscribeToSession: false, subscribeToTranscript: false });
+            return { status, line: resolveSessionViewConnectionStatus({
+                connectedServicesRestartState: null, restartingText: 'Restarting', switchFailedText: 'Switch failed',
+                inactiveStatusText: null, inactiveResumeAvailable: true, sessionStatusResuming: false,
+                sessionStatusState: status.state, sessionStatusText: status.statusText,
+                sessionStatusColor: status.statusColor, sessionStatusDotColor: status.statusDotColor,
+                sessionStatusPulsing: status.isPulsing === true,
+            }) };
+        });
+        try {
+            expect(hook.getCurrent().status).toMatchObject({ state: 'archived', shouldShowStatus: false });
+            expect(hook.getCurrent().line).toMatchObject({
+                text: 'session.inactiveArchived', inactiveAction: 'resume', isPulsing: false,
+            });
+            expect(hook.getCurrent().line?.text).not.toBe('status.online');
+        } finally {
+            await hook.unmount();
+        }
+    });
+
+    it('shows the native startup wait before a turn is observed and clears it when the turn runs', async () => {
+        const { getSessionStatus } = await import('./sessionUtils');
+        const waiting = createSessionFixture({ encryptionMode: 'plain', active: true,
+            presence: 'online', activeAt: 1_000, thinking: false, pendingCount: 1,
+            agentState: { workStatus: 'waiting_for_startup_lock' } });
+        const presentLine = (session: typeof waiting) => {
+            const status = getSessionStatus(session, 1_001);
+            return resolveSessionViewConnectionStatus({
+                connectedServicesRestartState: null, restartingText: 'Restarting', switchFailedText: 'Switch failed',
+                inactiveStatusText: null, sessionStatusResuming: false,
+                sessionStatusState: status.state, sessionStatusText: status.statusText,
+                sessionStatusColor: status.statusColor, sessionStatusDotColor: status.statusDotColor,
+                sessionStatusPulsing: status.isPulsing === true,
+                pendingQueue: { line: null, countText: '1 queued' },
+            });
+        };
+        expect(getSessionStatus(waiting, 1_001)).toMatchObject({ state: 'waiting_for_startup_lock', bucket: 'working' });
+        expect(presentLine(waiting)?.text).toBe('status.waitingForStartupLock · 1 queued');
+        const running = createSessionFixture({ ...waiting, thinking: true, thinkingAt: 1_001,
+            agentState: { workStatus: null } });
+        expect(getSessionStatus(running, 1_001).state).toBe('thinking');
+        expect(presentLine(running)?.text).not.toContain('status.waitingForStartupLock');
+    });
     it('carries canonical blocked-input recovery through localized Session presentation', async () => {
         const { getSessionStatus, presentSessionAwarenessV1 } = await import('./sessionUtils');
         const blocked = createSessionListRenderableSessionFixture({ encryptionMode: 'plain', active: true,
@@ -119,7 +170,7 @@ describe('nullable static session presentation', () => {
             presence: 'online', thinking: true, thinkingAt: Date.now(),
         });
         const hook = await renderHook(({ bound }: { bound: boolean }) => useSessionStatus(bound ? session : null, {
-            workingTextMode: 'static', subscribeToSession: false, subscribeToTranscript: false,
+            subscribeToSession: false, subscribeToTranscript: false,
         }), { initialProps: { bound: false } });
         expect(hook.getCurrent()).toBeNull();
         await hook.rerender({ bound: true });
@@ -192,6 +243,16 @@ function createPendingUserMessage(overrides: Partial<PendingMessage> = {}): Pend
 }
 
 describe('shared transient session titles', () => {
+    it('seeds Bots per Session, retains supplied rerolls and preserves ordinary folder identity', async () => {
+        const { getSessionAvatarId } = await import('./sessionUtils');
+        const metadata = { path: '/same-folder', host: 'host', machineId: 'machine' };
+        const a = createBaseSession({ id: 'bot-a', metadata: { ...metadata, bot: { kind: 'bot' } } });
+        const b = createBaseSession({ id: 'bot-b', metadata: { ...metadata, bot: { kind: 'bot' } } });
+        expect(getSessionAvatarId(a)).toBe('bot-a');
+        expect(getSessionAvatarId(b, 'another-local-profile')).toBe('bot-b');
+        expect(getSessionAvatarId({ ...a, metadata: { ...a.metadata!, botFace: { seed: 'preview-seed' } } })).toBe('preview-seed');
+        expect(getSessionAvatarId(createBaseSession({ metadata }))).toBe('machine:/same-folder');
+    });
     it('can name a freshly authorized snapshot without adopting a cached same-id title', async () => {
         const { getSessionName, readSessionNameIfNamed } = await import('./sessionUtils');
         const session = createBaseSession({ serverId: 'home-a', metadata: { path: '/project', host: 'devbox' } });
@@ -204,6 +265,14 @@ describe('shared transient session titles', () => {
         });
         expect(getSessionName(session, 'home-a')).toBe('Previous Account private title');
         expect(readSessionNameIfNamed(session, 'home-a', { snapshotOnly: true })).toBe('project');
+    });
+
+    it('names a separated member\'s Session at its workspace root by the workspace, never by the member digest', async () => {
+        const { getSessionName } = await import('./sessionUtils');
+        const digest = '770cf64d44d259c85fd16505c1947428cd90e2221cf85cb580f86b68cc34fb1d';
+        const metadata = { path: `/srv/happier/members/${digest}`, homeDir: `/var/lib/happier/members/${digest}`, host: 'lima' };
+        expect(getSessionName(createBaseSession({ metadata }), undefined, { snapshotOnly: true })).not.toContain(digest.slice(0, 8));
+        expect(getSessionName(createBaseSession({ metadata: { ...metadata, path: `${metadata.path}/api` } }), undefined, { snapshotOnly: true })).toBe('api');
     });
 
     it('names full Sessions and their roster/list/Talk rows consistently before a summary arrives', async () => {
@@ -239,6 +308,46 @@ describe('shared transient session titles', () => {
 });
 
 describe('getSessionStatus', () => {
+    it('shares observed managed wake with Session faces while keeping runtime connectivity truthful', async () => {
+        const { getSessionStatus, presentSessionAwarenessV1 } = await import('./sessionUtils');
+        const { deriveManagedWakeProjection } = await import('@/sync/domains/pending/managedWakeProjection');
+        const { readBotActivity } = await import('@/components/sessions/bots/botActivity');
+        const session = createSessionFixture({ encryptionMode: 'plain', active: false, activeAt: 100, presence: 100 });
+        const managed = { id: 'managed-a', homeId: 'home-a', creationState: 'active' as const,
+            allocation: 'bound' as const, enrolledMachineId: 'guest-a', wakeOnAcceptedMessage: true,
+            controller: { machineId: 'controller-a', installationId: 'installation-a' },
+            observation: { observedAt: 200, availability: 'present' as const, power: 'stopped' as const, storage: 'retained' as const },
+            submittedNativeEffect: { intent: 'start' as const, intentRevision: 2, requestId: 'wake-a',
+                controller: { machineId: 'controller-a', installationId: 'installation-a' } },
+        };
+        const projection = deriveManagedWakeProjection({ managed,
+            pending: { source: 'server_pending', pendingDeliveryStatus: 'server_queued' },
+            activation: { requestId: 'pending-a', requestedAt: 200, status: 'waiting' },
+            machineReachable: false, runtimeResuming: false });
+        expect(projection?.kind).toBe('starting');
+        expect(getSessionStatus(session, 300)).toMatchObject({ state: 'disconnected', isConnected: false });
+        const terminal = { ...session, latestTurnStatus: 'completed' as const, latestTurnStatusObservedAt: 250,
+            latestReadyEventSeq: 1 };
+        const permission = { ...session, active: true, presence: 'online' as const, pendingPermissionRequestCount: 1,
+            pendingUserActionRequestCount: 0, pendingRequestObservedAt: 290 };
+        for (const facts of [{ managedWakeProjection: projection },
+            { managedWakeMachine: { state: 'starting' as const, nativeReady: false, activationStatus: 'waiting' as const } }]) {
+            for (const source of [session, buildSessionListRenderableFromSession(session, undefined, [])]) {
+                const status = getSessionStatus(source, 300, facts);
+                expect(status).toMatchObject({ state: 'resuming', bucket: 'working', isConnected: false, isPulsing: false });
+                expect(presentSessionAwarenessV1(status.awareness).state).toBe('resuming');
+                expect(readBotActivity(source, 300, status)).toBe('working');
+            }
+            expect(getSessionStatus(terminal, 300, facts).state).toBe('ready');
+            expect(getSessionStatus(permission, 300, facts).state).toBe('permission_required');
+        }
+        expect(getSessionStatus(session, 300, { managedWakeMachine: {
+            state: null, nativeReady: true, activationStatus: 'failed',
+        } }).state).toBe('disconnected');
+        expect(getSessionStatus(session, 300, { managedWakeMachine: {
+            state: 'starting', nativeReady: false, activationStatus: 'failed',
+        } }).state).toBe('resuming');
+    });
     it.each([
         ['encrypted_access_pending', 'access_pending'],
         ['recipient_encryption_setup_required', 'setup_required'],
@@ -258,10 +367,12 @@ describe('getSessionStatus', () => {
             state: 'unknown', statusText: '—', isPulsing: false, shouldShowStatus: false,
         });
     });
-    it('stops working motion while the runtime observation is stale', async () => {
+    it('does not let presence age stop working motion: Session liveness is the server transition', async () => {
         const { getSessionStatus } = await import('./sessionUtils');
+        // 2026-11-04 heartbeat ruling applied to Sessions: online/offline are
+        // published as transitions; there is no per-beat clock to age out.
         const session = createBaseSession({ activeAt: 1, latestTurnStatus: 'in_progress' });
-        expect(getSessionStatus(session, 200_000)).toMatchObject({ state: 'stale', isPulsing: false });
+        expect(getSessionStatus(session, 200_000)).toMatchObject({ state: 'thinking', isPulsing: true });
     });
 
     it('returns disconnected when presence is not online', async () => {
@@ -420,7 +531,7 @@ describe('getSessionStatus', () => {
         expect(status.state).toBe('waiting');
     });
 
-    it('uses the current theme status colors in the status hook', async () => {
+    it('uses the current theme status colors in the status hook: the dot keeps the state colour, the words take a text role', async () => {
         const { useSessionStatus } = await import('./sessionUtils');
         const hook = await renderHook(() => useSessionStatus(createBaseSession({
             thinking: true,
@@ -429,7 +540,7 @@ describe('getSessionStatus', () => {
 
         expect(hook.getCurrent()).toMatchObject({
             state: 'thinking',
-            statusColor: '#555555',
+            statusColor: '#454545',
             statusDotColor: '#555555',
             isPulsing: true,
         });
@@ -447,6 +558,22 @@ describe('getSessionStatus', () => {
             state: 'thinking',
             statusText: 'status.working',
         });
+    });
+
+    it('presents the host-published retry of the working turn and keeps Stop available', async () => {
+        const { getSessionStatus, presentSessionAwarenessV1, shouldShowAbortButtonForSessionState } = await import('./sessionUtils');
+        const nowMs = Date.now();
+        const retrying = getSessionStatus(createBaseSession({ thinking: true, thinkingAt: nowMs, metadata: { path: '/workspace', host: 'dev',
+            sessionTurnProgressV1: { turnId: 'turn-1', phase: 'retrying', attempt: 3, reason: 'connection_failed' } } as Session['metadata'] }), nowMs);
+        expect(retrying).toMatchObject({ state: 'thinking', statusText: 'status.tryingAgain', detailText: 'status.retryingAttempt',
+            turnRetry: { attempt: 3, reason: 'connection_failed' } });
+        expect(presentSessionAwarenessV1(retrying.awareness).statusText).toBe(retrying.statusText);
+        expect(shouldShowAbortButtonForSessionState(retrying.state)).toBe(true);
+        // The fact describes the working turn only; an idle Session never shows a stale retry.
+        const idle = getSessionStatus(createBaseSession({ thinking: false, metadata: { path: '/workspace', host: 'dev',
+            sessionTurnProgressV1: { turnId: 'turn-1', phase: 'retrying', attempt: 3, reason: 'connection_failed' } } as Session['metadata'] }), nowMs);
+        expect(idle).not.toHaveProperty('turnRetry');
+        expect(getSessionStatus(createBaseSession({ thinking: true, thinkingAt: nowMs }), nowMs)).not.toHaveProperty('turnRetry');
     });
 
     it('returns action_required when the agent has pending user-action requests', async () => {
@@ -669,7 +796,6 @@ describe('getSessionStatus', () => {
         const session = createBaseSession({ thinking: true, thinkingAt: 900 });
         const status = getSessionStatus(session, 1_000, {
             vibingIndex: 0,
-            workingTextMode: 'static',
         });
 
         expect(status.state).toBe('thinking');
@@ -680,7 +806,6 @@ describe('getSessionStatus', () => {
         const { getSessionStatus } = await import('./sessionUtils');
         const session = createBaseSession({ thinking: true, thinkingAt: 900 });
         const status = getSessionStatus(session, 1_000, {
-            workingTextMode: 'static',
             statusColors: {
                 connected: '#connected',
                 connecting: '#connecting',
@@ -710,7 +835,6 @@ describe('getSessionStatus', () => {
         });
 
         const status = getSessionStatus(session, now, {
-            workingTextMode: 'static',
             statusColors: {
                 connected: '#connected',
                 connecting: '#connecting',
@@ -770,7 +894,6 @@ describe('getSessionStatus', () => {
                 meaningfulActivityAt: 500,
                 thinking: true,
                 optimisticThinkingAt: 999,
-                thinkingGraceUntil: 2_000,
             }),
             latestTurnStatusObservedAt: 1_000,
         };
@@ -820,7 +943,7 @@ describe('getSessionStatus', () => {
         expect(status.awareness?.runtime).toBe('background_active');
     });
 
-    it('keeps delayed background observations in Working with an awaiting-updates label', async () => {
+    it('keeps old background observations of an online Session in Working; awaiting-updates is for stale awareness', async () => {
         const { getSessionStatus, presentSessionAwarenessV1 } = await import('./sessionUtils');
         const now = 1_000_000;
         const session = createBaseSession({
@@ -834,16 +957,18 @@ describe('getSessionStatus', () => {
             runtimeActivityActiveCount: 2,
             runtimeActivityObservedAt: now - 300_000,
         });
-        const status = getSessionStatus(session, now, { workingTextMode: 'static' });
+        const status = getSessionStatus(session, now);
         expect(status).toMatchObject({
-            state: 'background_active', bucket: 'working', statusText: 'status.awaitingUpdates',
-            isPulsing: false, awareness: { runtime: 'background_active', freshness: 'stale' },
+            state: 'background_active', bucket: 'working', statusText: 'status.backgroundActive',
+            isPulsing: false, awareness: { runtime: 'background_active', freshness: 'live' },
         });
-        expect(presentSessionAwarenessV1(status.awareness)).toMatchObject({
+        expect(presentSessionAwarenessV1({ ...status.awareness!, freshness: 'stale' })).toMatchObject({
             state: 'background_active', statusText: 'status.awaitingUpdates',
         });
-        expect(getSessionStatus({ ...session, activeAt: now, runtimeActivityObservedAt: now }, now,
-            { workingTextMode: 'static' })).toMatchObject({
+        expect(presentSessionAwarenessV1({ ...status.awareness!, freshness: 'stale', staleSinceObservationAtMs: now - 300_000 })).toMatchObject({
+            state: 'background_active', statusText: 'status.updatedAtTime',
+        });
+        expect(getSessionStatus({ ...session, activeAt: now, runtimeActivityObservedAt: now }, now)).toMatchObject({
             state: 'background_active', bucket: 'working', statusText: 'status.backgroundActive',
             awareness: { freshness: 'live' },
         });
@@ -858,7 +983,7 @@ describe('getSessionStatus', () => {
             presence: now - 10_000,
             runtimeActivityState: 'active',
             runtimeActivityActiveCount: 1,
-        }), now, { workingTextMode: 'static' })).toMatchObject({
+        }), now)).toMatchObject({
             state: 'disconnected',
             isConnected: false,
         });
@@ -875,7 +1000,7 @@ describe('getSessionStatus', () => {
             pendingRequestObservedAt: now - 2,
             runtimeActivityState: 'active',
             runtimeActivityActiveCount: 1,
-        }), now, { workingTextMode: 'static' })).toMatchObject({
+        }), now)).toMatchObject({
             state: 'archived',
             shouldShowStatus: false,
         });
@@ -933,7 +1058,6 @@ describe('getSessionStatus', () => {
         const now = 1_000_000;
         const session = createBaseSession({ optimisticThinkingAt: now - 1_000 });
         const status = getSessionStatus(session, now, {
-            workingTextMode: 'static',
             hasPendingUserMessages: true,
         });
         expect(status.state).toBe('thinking');
@@ -1015,22 +1139,6 @@ describe('getSessionStatus', () => {
         const { getSessionStatus, OPTIMISTIC_SESSION_THINKING_TIMEOUT_MS } = await import('./sessionUtils');
         const now = 1_000_000;
         const session = createBaseSession({ optimisticThinkingAt: now - OPTIMISTIC_SESSION_THINKING_TIMEOUT_MS });
-        const status = getSessionStatus(session, now, 0);
-        expect(status.state).toBe('waiting');
-    });
-
-    it('does not return thinking when only thinkingGraceUntil is in the future', async () => {
-        const { getSessionStatus } = await import('./sessionUtils');
-        const now = 1_000_000;
-        const session = createBaseSession({ thinkingGraceUntil: now + 1_000 });
-        const status = getSessionStatus(session, now, 0);
-        expect(status.state).toBe('waiting');
-    });
-
-    it('does not treat thinkingGraceUntil in the past as thinking', async () => {
-        const { getSessionStatus } = await import('./sessionUtils');
-        const now = 1_000_000;
-        const session = createBaseSession({ thinkingGraceUntil: now - 1 });
         const status = getSessionStatus(session, now, 0);
         expect(status.state).toBe('waiting');
     });
@@ -1354,11 +1462,13 @@ describe('listPendingPermissionRequests', () => {
 });
 
 describe('listPendingTranscriptRequests', () => {
-    it('returns pending transcript-backed user-action requests', async () => {
+    it('returns transcript-backed user-action requests held in the current request ledger', async () => {
         const { listPendingTranscriptRequests } = await import('./sessionUtils');
         const session = createBaseSession({
             id: 's-transcript-action',
-            agentState: null,
+            agentState: { requests: { ask_user_question_1: {
+                tool: 'AskUserQuestion', kind: 'user_action', arguments: {}, createdAt: 7,
+            } } },
         });
 
         expect(listPendingTranscriptRequests(session, [
@@ -1788,22 +1898,24 @@ describe('useSessionStatus', () => {
         vi.setSystemTime(1_000_000);
         try {
             const { useSessionStatus, SESSION_RUNTIME_STATUS_STALE_SIGNAL_MS } = await import('./sessionUtils');
+            const { SESSION_OPTIMISTIC_PENDING_THINKING_MS } = await import('@/sync/domains/session/attention/runtimePresentation');
             // Immutable facts: the two deadlines below are the only things that change.
             const thinkingAt = Date.now() - SESSION_RUNTIME_STATUS_STALE_SIGNAL_MS + 5;
-            const activeAt = Date.now() - SESSION_RUNTIME_STATUS_STALE_SIGNAL_MS + 1_005;
-            const hook = await renderHook(() => useSessionStatus(createBaseSession({
+            const optimisticThinkingAt = Date.now() - SESSION_OPTIMISTIC_PENDING_THINKING_MS + 1_005;
+            const hook = await renderHook(() => useSessionStatus({ ...createBaseSession({
                 thinking: true,
                 thinkingAt,
-                activeAt,
-            })));
-
-            expect(hook.getCurrent().state).toBe('thinking');
+                optimisticThinkingAt,
+                activeAt: 1,
+            }), pendingCount: 1 } as never));
+            const first = hook.getCurrent().state;
+            expect(first).toBe('thinking');
 
             await flushHookEffects({ cycles: 1, turns: 0, advanceTimersMs: 5 });
-            expect(hook.getCurrent().state).toBe('waiting');
+            expect(hook.getCurrent().state).toBe('thinking');
 
             await flushHookEffects({ cycles: 1, turns: 0, advanceTimersMs: 1_002 });
-            expect(hook.getCurrent().state).toBe('stale');
+            expect(hook.getCurrent().state).not.toBe('thinking');
         } finally {
             vi.useRealTimers();
         }
@@ -1845,26 +1957,6 @@ describe('useSessionStatus', () => {
             })));
 
             expect(hook.getCurrent().state).toBe('thinking');
-        } finally {
-            vi.useRealTimers();
-        }
-    });
-
-    it('shows stale status without motion when runtime heartbeat has expired', async () => {
-        vi.useFakeTimers();
-        vi.setSystemTime(1_000_000);
-        try {
-            const { useSessionStatus, SESSION_RUNTIME_STATUS_STALE_SIGNAL_MS } = await import('./sessionUtils');
-            const hook = await renderHook(() => useSessionStatus(createBaseSession({
-                activeAt: Date.now() - SESSION_RUNTIME_STATUS_STALE_SIGNAL_MS - 1_000,
-                thinking: false,
-                latestTurnStatus: 'in_progress',
-                latestTurnStatusObservedAt: Date.now() - SESSION_RUNTIME_STATUS_STALE_SIGNAL_MS - 1_000,
-                meaningfulActivityAt: Date.now() - 5,
-            })));
-
-            expect(hook.getCurrent().state).toBe('stale');
-            expect(hook.getCurrent().isPulsing).toBe(false);
         } finally {
             vi.useRealTimers();
         }
@@ -2118,6 +2210,12 @@ describe('shouldShowAbortButtonForSessionState', () => {
     it('returns true for action_required sessions', async () => {
         const { shouldShowAbortButtonForSessionState } = await import('./sessionUtils');
         expect(shouldShowAbortButtonForSessionState('action_required')).toBe(true);
+        expect(shouldShowAbortButtonForSessionState('action_required', 'request')).toBe(true);
+    });
+
+    it('returns false when action is required only because queued input is blocked: nothing is running', async () => {
+        const { shouldShowAbortButtonForSessionState } = await import('./sessionUtils');
+        expect(shouldShowAbortButtonForSessionState('action_required', 'blocked_input')).toBe(false);
     });
 
     it('returns false for disconnected sessions', async () => {
@@ -2153,6 +2251,27 @@ describe('getSessionCarriedLine', () => {
 });
 
 describe('getSessionName', () => {
+    it('uses Voice only until the ordinary Session title projection names its carrier', async () => {
+        const { getSessionName } = await import('./sessionUtils');
+        const { buildSystemSessionMetadataV1 } = await import('@happier-dev/protocol/sessions/control/contract');
+        const metadata = { path: '/private/voice-agent', host: 'mac',
+            ...buildSystemSessionMetadataV1({ key: 'voice_conversation', hidden: true }) };
+        const session = createBaseSession({ serverId: 'voice-home', metadata });
+        const row = buildSessionListRenderableFromSession(session);
+        expect(getSessionName(session)).toBe('voicePresence.title');
+        expect(getSessionName(row, null, { snapshotOnly: true })).toBe('voicePresence.title');
+        const contentRow = buildSessionListRenderableFromSession(session, undefined, [{
+            id: 'voice-input', kind: 'user-text', localId: null, createdAt: 1,
+            text: 'Internal prompt', displayText: 'Plan the release',
+        }]);
+        storage.setState({ sessionListRowsByServerId: { 'voice-home': { [session.id]: contentRow } } });
+        expect(getSessionName(session)).toBe('Plan the release');
+        expect(getSessionName(contentRow, 'voice-home', { snapshotOnly: true })).toBe('Plan the release');
+        const named = createBaseSession({ metadata: { ...metadata, summary: { text: 'Plan the release', updatedAt: 1 } } });
+        expect(getSessionName(named)).toBe('Plan the release');
+        expect(getSessionName(buildSessionListRenderableFromSession(named), null, { snapshotOnly: true })).toBe('Plan the release');
+    });
+
     it('presents work identity from the named machine, then the workspace owner, without an unknown placeholder', async () => {
         const { getSessionWorkContext } = await import('./sessionUtils');
         const row = createSessionListRenderableSessionFixture({ metadata: {
@@ -2268,12 +2387,23 @@ describe('a no-folder session', () => {
         expect(getSessionSubtitle(first)).toBe('MacBook Pro');
     });
 
+    it('says nothing more for a no-folder session on its own Machine page, and keeps the path of a folder session', async () => {
+        const { getSessionSubtitle, getSessionSubtitleOnItsMachine } = await import('./sessionUtils');
+        storage.setState({
+            machines: { 'machine-a': createMachineFixture({ id: 'machine-a', metadata: { displayName: 'MacBook Pro' } as never }) },
+        });
+        expect(getSessionSubtitleOnItsMachine(createBaseSession({ id: 'chat-4', metadata: managedMetadata }))).toBeNull();
+        const folder = createBaseSession({ id: 'chat-5', metadata: { path: '/Users/u/workspace/shop', homeDir: '/Users/u' } as never });
+        expect(getSessionSubtitleOnItsMachine(folder)).toBe(getSessionSubtitle(folder));
+    });
+
     it('never prints the hydrating placeholder as a machine name: the Session keeps the host it published', async () => {
         const { getSessionSubtitle } = await import('./sessionUtils');
         // The presence shell a heartbeat leaves for a machine this device never read (another Home, offline).
         const { buildMachineActivityPlaceholder } = await import('@/sync/domains/machines/machineActivity');
-        storage.setState({ machines: { 'machine-a': buildMachineActivityPlaceholder({ id: 'machine-a', active: false, activeAt: 1 }) } });
-        const session = createBaseSession({ id: 'chat-3', metadata: { ...managedMetadata, host: 'studio.local' } });
+        const machineId = 'machine-never-read';
+        storage.setState({ machines: { [machineId]: buildMachineActivityPlaceholder({ id: machineId, active: false, activeAt: 1 }) } });
+        const session = createBaseSession({ id: 'chat-3', metadata: { ...managedMetadata, machineId, host: 'studio.local' } });
         expect(getSessionSubtitle(session)).toBe('studio.local');
     });
 });
@@ -2311,7 +2441,7 @@ describe('getSessionName for a list row', () => {
 });
 
 describe('reachable target session display helpers', () => {
-    it('keeps the ordinary avatar seed through registered Bot promotion, demotion and reload', async () => {
+    it('uses Session identity on Bot promotion and reload, restoring ordinary identity on demotion', async () => {
         const { getSessionAvatarId } = await import('./sessionUtils');
         const { MetadataSchema } = await import('@happier-dev/session-core/state');
         const { writeSessionStateFieldToMetadata } = await import('@happier-dev/agents/session/state/metadataWriters');
@@ -2327,9 +2457,10 @@ describe('reachable target session display helpers', () => {
             const seed = getSessionAvatarId(session);
             const promoted = MetadataSchema.parse(writeSessionStateFieldToMetadata(metadata, 'display.bot', { kind: 'bot' }));
             const demoted = MetadataSchema.parse(writeSessionStateFieldToMetadata(promoted, 'display.bot', null));
-            for (const next of [promoted, demoted, MetadataSchema.parse(JSON.parse(JSON.stringify(promoted)))]) {
-                expect(getSessionAvatarId({ ...session, metadata: next })).toBe(seed);
+            for (const next of [promoted, MetadataSchema.parse(JSON.parse(JSON.stringify(promoted)))]) {
+                expect(getSessionAvatarId({ ...session, metadata: next })).toBe(session.id);
             }
+            expect(getSessionAvatarId({ ...session, metadata: demoted })).toBe(seed);
         }
         expect(getSessionAvatarId(createBaseSession({ id: 'same-session', metadata: null }))).toBe('same-session');
     });

@@ -11,8 +11,11 @@ import { ComposerKeyboardProvider } from './ComposerKeyboardContext';
 import type { ComposerKeyboardScaffoldProps } from './ComposerKeyboardScaffoldTypes';
 import { useComposerKeyboardLayout } from './useComposerKeyboardLayout.native';
 import { PaneMainBody } from '@/components/ui/panels/paneMainComposerAnchor';
+import { resolveOverlayPointerEvents } from '@/components/ui/overlays/resolveOverlayPointerEvents';
 
 export function ComposerKeyboardScaffold(props: ComposerKeyboardScaffoldProps): React.ReactElement {
+    const rootPointer = resolveOverlayPointerEvents(props.pointerEvents ?? 'auto');
+    const composerPointer = resolveOverlayPointerEvents(props.composerPointerEvents ?? 'auto');
     const { theme } = useUnistyles();
     const materialColor = useHappierMaterialColorResolver();
     const modal = useOptionalModal();
@@ -20,8 +23,20 @@ export function ComposerKeyboardScaffold(props: ComposerKeyboardScaffoldProps): 
     const modalKeyboardLiftSuppressed = modal?.isKeyboardLiftSuppressedByModal === true;
     const keyboardLiftSuppressed = props.keyboardLiftSuppressed === true
         || (!isInsideModalBoundary && modalKeyboardLiftSuppressed);
+    // The composer is seated at this root's bottom, so the panel's room ends at the root's top in the window: a
+    // Session's own header and page tabs stand above it under no stack header, and a cap from `headerHeight`
+    // alone let an expanded composer run up over them (owner 2026-11-10). The root's top does not move with the
+    // keyboard (the composer lifts by transform), so one read per layout serves.
+    const rootRef = React.useRef<View | null>(null);
+    const [rootTopInWindow, setRootTopInWindow] = React.useState(0);
+    const handleRootLayout = React.useCallback(() => {
+        rootRef.current?.measureInWindow?.((_x, y) => {
+            const next = Number.isFinite(y) ? Math.max(0, Math.round(y)) : 0;
+            setRootTopInWindow((current) => (Math.abs(current - next) > 1 ? next : current));
+        });
+    }, []);
     const layout = useComposerKeyboardLayout({
-        headerHeight: props.headerHeight,
+        headerHeight: Math.max(props.headerHeight ?? 0, rootTopInWindow),
         keyboardLiftSuppressed,
         layoutBottomInset: props.layoutBottomInset,
         safeAreaBottom: props.safeAreaBottom,
@@ -32,7 +47,7 @@ export function ComposerKeyboardScaffold(props: ComposerKeyboardScaffoldProps): 
     // The composer floats above the bottom chrome, so it is an obstacle for app-shell overlays that
     // sit outside the session screen (the Voice orb). Publish it there; a modal-hosted composer is
     // already covered by its modal and stays out of the shell's obstacle set.
-    const reportComposerChromeHeight = useReportSessionCockpitComposerChromeHeight(!isInsideModalBoundary);
+    const reportComposerChromeHeight = useReportSessionCockpitComposerChromeHeight(!isInsideModalBoundary && props.reportPageComposerChrome !== false);
     const handleComposerLayout = React.useCallback((event: LayoutChangeEvent) => {
         layout.setComposerMeasuredHeight(event.nativeEvent.layout.height);
         reportComposerChromeHeight(event.nativeEvent.layout.height);
@@ -46,10 +61,13 @@ export function ComposerKeyboardScaffold(props: ComposerKeyboardScaffoldProps): 
     return (
         <ComposerKeyboardProvider layout={layout}>
             <View
+                ref={rootRef}
+                onLayout={handleRootLayout}
                 accessibilityLabel={props.accessibilityLabel}
                 accessibilityRole={props.accessibilityRole}
+                pointerEvents={rootPointer.nativePointerEvents}
                 testID={props.testID}
-                style={[{ flex: 1, minHeight: 0, minWidth: 0, backgroundColor: surfaceBackgroundColor }, props.style]}
+                style={[{ flex: 1, minHeight: 0, minWidth: 0, backgroundColor: surfaceBackgroundColor }, props.style, rootPointer.webStyle]}
             >
                 <PaneMainBody
                     {...contentProps}
@@ -59,6 +77,7 @@ export function ComposerKeyboardScaffold(props: ComposerKeyboardScaffoldProps): 
                     {props.children}
                 </PaneMainBody>
                 <Animated.View
+                    pointerEvents={composerPointer.nativePointerEvents}
                     testID={props.composerTestID}
                     onLayout={handleComposerLayout}
                     style={[
@@ -70,6 +89,7 @@ export function ComposerKeyboardScaffold(props: ComposerKeyboardScaffoldProps): 
                             backgroundColor: surfaceBackgroundColor,
                         },
                         composerAnimatedStyle,
+                        composerPointer.webStyle,
                     ]}
                 >
                     {props.composer}

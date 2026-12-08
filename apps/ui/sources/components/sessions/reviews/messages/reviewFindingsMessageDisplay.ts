@@ -1,4 +1,7 @@
-import type { ReviewFinding, ReviewFindingsV1, ReviewFindingsV2, ReviewQuestion } from '@happier-dev/protocol';
+import type { ReviewFinding} from '@happier-dev/protocol/reviews/ReviewFinding';
+import type { ReviewFindingsV1} from '@happier-dev/protocol/messages/structured/reviewFindingsV1';
+import type { ReviewFindingsV2} from '@happier-dev/protocol/messages/structured/reviewFindingsV2';
+import type { ReviewQuestion } from '@happier-dev/protocol/reviews/ReviewQuestion';
 import type { Message } from '@happier-dev/session-core/messages';
 import { formatReviewFindingLocation, formatReviewFindingThreadQuote, formatReviewFindingThreadUpdate, reviewSeverityCounts, reviewSeverityLabel, sortReviewFindingsBySeverity } from '@/components/sessions/reviews/findings/reviewFindingPresentation';
 import { resolveReviewFollowUpAvailability } from '@/components/sessions/reviews/findings/reviewFollowUpAvailability';
@@ -57,7 +60,10 @@ export function buildReviewFindingsMessageDisplay(payload: ReviewFindingsV1 | Re
     const compact = options.canNavigate === true;
     const visibleFindings = compact ? findings.slice(0, REVIEW_CARD_VISIBLE_FINDINGS) : findings;
     const followUp = resolveReviewFollowUpAvailability(payload.runRef);
-    const acceptedFindingsCount = options.acceptedFindingsCount ?? findings.filter((finding) => readReviewFindingDecision(findCommentForFinding(options.reviewComments?.comments ?? [], finding, payload.runRef.runId)?.reviewTriageStatus) === 'accept').length;
+    const acceptedFindingsCount = options.acceptedFindingsCount ?? findings.filter((finding) => {
+        const comment = findCommentForFinding(options.reviewComments?.comments ?? [], finding, payload.runRef.runId);
+        return readReviewFindingDecision(comment?.reviewTriageStatus, comment?.state) === 'accept';
+    }).length;
     const finishedAt = payload.generatedAtMs > 0 ? formatAsOfTime(payload.generatedAtMs) : null;
     const severitySummary = reviewSeverityCounts(findings).map(({ severity, label }) => block(`structured-review:count:${severity}`, label));
     const findingDisplays = visibleFindings.map((finding) => {
@@ -100,9 +106,9 @@ export function buildReviewFindingsMessageDisplay(payload: ReviewFindingsV1 | Re
 export function projectReviewFindingsFindText(payload: ReviewFindingsV1 | ReviewFindingsV2, options: ReviewFindingsMessageDisplayOptions = {}): readonly StructuredFindTextBlock[] {
     const display = buildReviewFindingsMessageDisplay(payload, options);
     const blocks: StructuredFindTextBlock[] = display.compact
-        ? [...(display.started ? [display.started] : []), display.finished, display.meta, ...(display.findings.length ? [display.count] : [])]
+        ? [...(display.started ? [display.started] : [])]
         : [display.summary];
-    blocks.push(...display.severitySummary);
+    if (!display.compact) blocks.push(...display.severitySummary);
     for (const item of display.findingDisplays) {
         blocks.push(item.severity, item.title);
         if (display.compact) blocks.push(item.reviewer);

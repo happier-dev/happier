@@ -99,6 +99,29 @@ describe('SurfaceState: the shared full state composition', () => {
     mount.unmount();
   });
 
+  it('stands a page state at the top under its page header, with its second way after the note', async () => {
+    const mount = mountSurface(
+      <SurfaceState
+        testID="setup"
+        kind="empty"
+        size="page"
+        placement="start"
+        title="See which statements cost the most"
+        body={<span>Ask an agent…</span>}
+        note="Tables work without it."
+        alternative={<span>Add telemetry to this app</span>}
+      />,
+    );
+    const text = textOf(mount.container);
+    const order = ['See which statements cost the most', 'Ask an agent…', 'Tables work without it.', 'Add telemetry to this app']
+      .map((part) => text.indexOf(part));
+    expect(order.every((index) => index >= 0), text).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    const frame = mount.container.querySelector<HTMLElement>('[data-testid="setup"]');
+    expect(frame && getComputedStyle(frame).justifyContent).toBe('flex-start');
+    mount.unmount();
+  });
+
   it('draws a line state as one sentence with an inline recovery that cannot run while unavailable', async () => {
     let retried = 0;
     const mount = mountSurface(
@@ -131,9 +154,18 @@ describe('SurfaceState: the shared full state composition', () => {
       retry?.click();
     });
     expect(retried).toBe(0);
-    expect(mount.container.querySelector('[data-testid="row-details-toggle"]')).toBeNull();
-    expect(mount.container.querySelector('[data-testid="row-diagnostic-E_MACHINE_UNREACHABLE"]')).not.toBeNull();
-    expect(textOf(mount.container)).not.toContain('E_MACHINE_UNREACHABLE');
+    // A failure line keeps its code one press away (owner 11-08): Details and Retry share one row under the
+    // sentence, opening the code beneath them; closed, the code is never read or in the tree.
+    expect(mount.container.innerHTML).not.toContain('E_MACHINE_UNREACHABLE');
+    const toggle = mount.container.querySelector<HTMLElement>('[data-testid="row-details-toggle"]');
+    expect(toggle).not.toBeNull();
+    // Beside Retry, before it, inside the same line.
+    expect(mount.container.querySelector('[data-testid="row"]')!.contains(toggle)).toBe(true);
+    expect(toggle!.compareDocumentPosition(retry!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await act(async () => {
+      toggle!.click();
+    });
+    expect(mount.container.querySelector('[data-testid="row-details-code"]')?.textContent).toBe('E_MACHINE_UNREACHABLE');
     mount.unmount();
   });
 

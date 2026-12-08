@@ -1,3 +1,8 @@
+import { createHash } from 'node:crypto';
+import { ExternalActionRequestIdV1Schema } from '@happier-dev/protocol/actions';
+import * as z from 'zod/mini';
+import { createSessionAgentTitleWriteGuard, SessionAgentTitleUpdateDenied } from '@/agent/permissions/codingPromptTitlePermission';
+import type { RuntimeActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import type { ResolvedSessionTransport } from '../actions/cliActionDeps/types';
 import type { CliActionDepsParams } from '../actions/cliActionDeps/types';
 import { writeSessionApprovalReviewerOverrideV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -20,11 +25,30 @@ import type { updateSessionMetadataForTarget } from '@/session/services/updateSe
 import type { fetchSessionById, setSessionAttentionStanding, setSessionOrganizationPin, setSessionManager } from '@/session/transport/http/sessionsHttp';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+
+// The Action identity survives attempts. Socket request IDs still identify
+// individual calls and cancellation, and older bare input remains accepted.
+const SessionUpdatePostRpcRequestV1Schema = z.strictObject({
+  actionRequestId: ExternalActionRequestIdV1Schema,
+  input: z.unknown(),
+});
+
+export function mapSessionUpdatePostRpcRequest(input: unknown) {
+  if (!input || typeof input !== 'object' || !('actionRequestId' in input)) return { accepted: true as const, input };
+  const request = SessionUpdatePostRpcRequestV1Schema.safeParse(input);
+  if (!request.success || !Object.hasOwn(input, 'input')) {
+    return { accepted: false as const, response: {
+      ok: false, errorCode: 'invalid_action_transport_input', error: 'invalid_action_transport_input',
+    } };
+  }
+  return { accepted: true as const, ...request.data };
+}
+
 type FamilyActionDeps = Pick<ActionExecutorDeps, 'sessionUpdatePost' | 'sessionManagerSet' | 'sessionOrganizationPinSet' | 'sessionAttentionSet' | 'sessionApprovalReviewerSet' | 'sessionStateFieldSet' | 'currentSessionPresentationApply'>;
 
 export function createCliMetadataActionDeps(
   params: CliActionDepsParams,
-  { callSessionActionRpc, executionRunActionFailure, isSameActionHomeId, normalizeStringValue, prepareSourceKeyAfterCommit, projectHomeId, readServerFeaturesSnapshot, resolveServerRequestHeaders, resolveTransportForSession, withProjectHome }: Readonly<{
+  { callSessionActionRpc, executionRunActionFailure, isSameActionHomeId, normalizeStringValue, prepareSourceKeyAfterCommit, projectHomeId, readAccountSettings, readServerFeaturesSnapshot, resolveServerRequestHeaders, resolveTransportForSession, withProjectHome }: Readonly<{
 
     callSessionActionRpc: (transport: ResolvedSessionTransport, method: string, input: unknown, context: ActionExecutorContext) => Promise<unknown>;
     executionRunActionFailure: (code: string, message?: string, details?: unknown) => Readonly<{ ok: false; errorCode: string; error: string; details?: unknown }>;
@@ -38,6 +62,7 @@ export function createCliMetadataActionDeps(
     signal?: AbortSignal;
   }>) => Promise<SessionFollowSourceKeyPreparationResultV1>;
     projectHomeId: string;
+    readAccountSettings: RuntimeActionSettingsProvider['getAccountSettings'];
     readServerFeaturesSnapshot: () => Promise<CliServerFeaturesSnapshot | undefined>;
     resolveServerRequestHeaders: (context: ActionExecutorContext | undefined, effectActionId: string, request: Readonly<{ method: string; path: string; body?: unknown }>) => Readonly<Record<string, string>> | null;
     resolveTransportForSession: (idOrPrefix: string, signal?: AbortSignal, caller?: Readonly<{ context: ActionExecutorContext; actionId: ActionId }>, expectedSessionAddress?: ActionExecutorContext['expectedSessionAddress']) => Promise<ResolvedSessionTransport | Readonly<{
@@ -66,13 +91,17 @@ export function createCliMetadataActionDeps(
             context, actionId: 'session.update.post',
           });
           if (!transport.ok) return { ok: false, errorCode: transport.code, error: transport.code };
-          return await callSessionActionRpc(transport, 'session.update.post', input, context);
+          const request = context.authority === 'present_user' && context.actionRequestId
+            ? { input, actionRequestId: context.actionRequestId }
+            : input;
+          return await callSessionActionRpc(transport, 'session.update.post', request, context);
         });
       }
       const { fetchSessionById } = await import("@/session/transport/http/sessionsHttp");
-      const read = () => fetchSessionById({
+      const read = async () => fetchSessionById({
         reason: 'session-action',
         token: params.token, sessionId: params.sessionId,
+        serverFeaturesSnapshot: await readServerFeaturesSnapshot(),
         ...(context.signal ? { signal: context.signal } : {}),
         resolveAuthorizationHeaders: (request) => resolveServerRequestHeaders(context, 'session.update.post', request),
       });
@@ -85,7 +114,10 @@ export function createCliMetadataActionDeps(
         return { ok: false, errorCode: 'session_update_deliverable_scope_mismatch', error: 'session_update_deliverable_scope_mismatch' };
       }
       context.signal?.throwIfAborted();
-      const committed = await params.postSessionUpdate(report.data);
+      // Transcript local IDs normalize punctuation. Hash the opaque Action
+      // identity so distinct request IDs cannot collapse during normalization.
+      const eventId = context.actionRequestId ? createHash('sha256').update(context.actionRequestId).digest('hex') : undefined;
+      const committed = await params.postSessionUpdate(report.data, eventId);
       if (!committed.persisted || !committed.localId) return { ok: false, errorCode: 'session_update_not_committed', error: 'session_update_not_committed' };
       return { sessionId: params.sessionId, localId: committed.localId, persisted: true };
     },
@@ -160,8 +192,9 @@ export function createCliMetadataActionDeps(
       if (!credentials) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       if (params.serverId !== undefined && serverId != null && !isSameActionHomeId(serverId)) return { ok: false, errorCode: 'server_target_mismatch', error: 'server_target_mismatch' };
       const { updateSessionMetadataForTarget } = await import("@/session/services/updateSessionMetadataForTarget");
-      const mutate = () => updateSessionMetadataForTarget({
+      const mutate = async () => updateSessionMetadataForTarget({
         credentials, idOrPrefix: sessionId,
+        serverFeaturesSnapshot: await readServerFeaturesSnapshot(),
         resolveAuthorizationHeaders: (request) => resolveServerRequestHeaders(context, 'session.approval_reviewer.set', request),
         updater: (metadata) => writeSessionApprovalReviewerOverrideV1(metadata, enabled),
       });
@@ -226,16 +259,28 @@ export function createCliMetadataActionDeps(
         // The registered updater checks the caller's read once, then guards
         // its field across retries while preserving unrelated tuple changes.
         expectedMetadataRevision: 'expectedMetadataRevision' in write ? write.expectedMetadataRevision : undefined,
+        expectedValue: 'expectedValue' in write ? write.expectedValue : undefined,
+        botPausedAt: fieldId === 'display.bot' ? write.botPausedAt : undefined,
         currentness: { signal: context.signal },
+        checkMetadata: createSessionAgentTitleWriteGuard(write, () => readAccountSettings?.()),
         resolveAuthorizationHeaders,
       });
-      const res = await (params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, mutate) : mutate());
+      const res = await (params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, mutate) : mutate())
+        .catch((error: unknown) => {
+          if (error instanceof SessionAgentTitleUpdateDenied) {
+            return { ok: false as const, code: error.code, candidates: undefined };
+          }
+          throw error;
+        });
       if (!res.ok) {
         return { ok: false, errorCode: res.code, error: res.code, ...(res.candidates ? { candidates: res.candidates } : {}) };
       }
       return { ok: true, sessionId: res.sessionId, ...(fieldId === 'display.title' ? { title: value }
         : fieldId === 'display.statusReason' ? { reason: value }
-        : fieldId === 'display.bot' ? { bot: value } : fieldId === 'intent.memoryEnabled' ? { enabled: value }
+        : fieldId === 'display.statusProgress' ? { progress: value === 'clear' ? null : value }
+        : fieldId === 'display.bot' ? { bot: value, ...(write.botPausedAt !== undefined ? { pausedAt: write.botPausedAt } : {}) } : fieldId === 'display.botFace' ? { face: value }
+        : fieldId === 'intent.memoryEnabled' ? { enabled: value }
+        : fieldId === 'intent.approvalProfileId' ? { approvalProfileId: value }
         : fieldId === 'intent.voicePreference' ? { preference: value }
         : fieldId === 'intent.context' ? { work: res.metadata.work } : { showToolCalls: value }), version: res.version };
     },

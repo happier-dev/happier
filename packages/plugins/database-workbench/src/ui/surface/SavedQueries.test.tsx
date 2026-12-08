@@ -1,0 +1,579 @@
+// @vitest-environment jsdom
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { act } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
+import { DATABASE_TARGETS_LIST_ACTION_ID_V1, SavedDatabaseQueryReadResultV1Schema } from '@happier-dev/database-protocol/v1';
+import {
+  computeSha256HexDigest,
+  PluginError,
+  type JsonValue,
+} from '@happier-dev/plugin-sdk';
+import type { DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
+import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
+import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
+import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
+import {
+  createPluginTestkit,
+  createPluginUiActionControlTestHost,
+  createPluginUiTestkit,
+  createSurfaceContextFixture,
+  type PluginUiTestkitExecuteActionInput,
+} from '@happier-dev/plugin-sdk/testing';
+import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
+import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
+import { defineUiSurface } from '@happier-dev/plugin-ui';
+import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
+import { TEAM_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
+import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams/capabilities';
+import { TeamsPageV1Schema } from '@happier-dev/protocol/teams/projections';
+import {
+  createWorkbenchAccountCollectionFixture,
+  resolveWorkbenchAccountCollectionFixture,
+} from '../../accountCollections.testkit.js';
+import { createMemoryDaemonStorageFixture } from '../../daemonStorage.testkit.js';
+import { databaseConnections } from '../../databaseConnections.js';
+import { SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1 } from '../../actionIdsSavedQueries.js';
+import { plugin } from '../../manifest.js';
+import { savedDatabaseQueries } from '../../savedQueries.js';
+import { WorkbenchProvider } from '../hooks.js';
+import type { WorkbenchInstance } from '../workbench.js';
+import { DatabaseConsole } from './DatabaseConsole.js';
+import { databaseTargetKey, useWorkbenchMount } from './mount.js';
+import { decodeWorkbenchSubPath } from './subPath.js';
+import { WORKBENCH_PAGE_VIEW_ID } from './views.js';
+import { renderSurface as renderPage } from './WorkbenchPage.js';
+
+(
+  globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true;
+
+const owner = 'owner-account';
+const connectionRef = { ownerAccountId: owner, connectionId: 'billing' };
+const chosenMachine = { machineId: 'machine', installationId: 'installation' };
+const ownerCall = {
+  requesterAccount: { accountId: owner },
+  authority: 'present_user',
+  agentCaller: false,
+  chosenMachine,
+} as const;
+
+const catalogueTeam = { id: 'finance-team', name: 'Finance' };
+const teamConnection = { ownerAccountId: 'team-peer', connectionId: 'team-billing' };
+
+const cleanups: (() => Promise<void>)[] = [];
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+});
+
+async function settle(rounds = 10) {
+  for (let index = 0; index < rounds; index += 1)
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+}
+
+/** The daemon side is the real Workbench plugin over in-memory Account Collections and a real SQLite file. */
+async function daemon() {
+  const directory = await mkdtemp(join(tmpdir(), 'dbw-saved-query-ui-'));
+  const path = join(directory, 'billing.sqlite');
+  openSqliteDatabaseSync(path).close();
+  const { collection: queryRows } = createWorkbenchAccountCollectionFixture({
+    definition: savedDatabaseQueries,
+    pluginId: plugin.manifest.id,
+  });
+  const { collection: connectionRows } =
+    createWorkbenchAccountCollectionFixture({
+      definition: databaseConnections,
+      pluginId: plugin.manifest.id,
+    });
+  await connectionRows.put(
+    {
+      ...connectionRef,
+      engine: 'sqlite',
+      label: 'billing_dev',
+      savedSecretRef: 'opaque-ref',
+      placement: 'machine',
+      agentAccess: 'read',
+      projectKey: 'project',
+      originScope: {
+        kind: 'worktree',
+        accountId: owner,
+        projectKey: 'project',
+        installationId: chosenMachine.installationId,
+        workspace: {
+          serverId: 'home',
+          machineId: chosenMachine.machineId,
+          workspaceId: 'workspace',
+          rootPath: '/project',
+        },
+      },
+    },
+    { expectedRevision: 'absent' },
+  );
+  // Home owns grants; this records the view grant the owner's Share asked for.
+  const grants: unknown[] = [];
+  const queries = {
+    ...queryRows,
+    sharing: {
+      ...queryRows.sharing,
+      async setGrant(rowId: string, grant: unknown) {
+        grants.push({ rowId, grant });
+        return { ok: true } as never;
+      },
+    },
+  };
+  const account: PluginAccountStorageScope = {
+    get kv(): never {
+      throw new Error('Expected requester-bound Collections');
+    },
+    collection(declared) {
+      if (Object.is(declared, savedDatabaseQueries))
+        return resolveWorkbenchAccountCollectionFixture(
+          declared,
+          savedDatabaseQueries,
+          queries,
+        );
+      if (Object.is(declared, databaseConnections))
+        return resolveWorkbenchAccountCollectionFixture(
+          declared,
+          databaseConnections,
+          connectionRows,
+        );
+      throw new Error('Unexpected collection');
+    },
+  };
+  const unexpected = async (): Promise<never> => {
+    throw new Error('Unexpected Saved Secret operation');
+  };
+  const kit = await createPluginTestkit({
+    manifest: plugin.manifest,
+    module: plugin,
+    services: {
+      logger: {
+        debug: vi.fn(),
+        info: vi.fn(),
+        warn: vi.fn(),
+        error: vi.fn(),
+        diagnostic: vi.fn(),
+      },
+      storage: { ...createMemoryDaemonStorageFixture().storage, account },
+      secrets: {
+        readSavedSecret: async () => pathToFileURL(path).href,
+        saveShared: unexpected,
+        status: unexpected,
+        get: unexpected,
+        set: unexpected,
+        delete: unexpected,
+      },
+    },
+  });
+  cleanups.push(async () => {
+    await kit.dispose();
+    await rm(directory, { recursive: true, force: true });
+  });
+  const invoked: { action: string; input: unknown }[] = [];
+  /** The transport: every Workbench Action reaches the registered plugin Action as the signed-in owner. */
+  async function invoke(action: string, input: unknown): Promise<JsonValue> {
+    invoked.push({ action, input });
+    return projectNativeJsonValueForTransport(
+      await kit.invokeAction(action, input as JsonValue, ownerCall),
+    ) as JsonValue;
+  }
+  return { invoke, invoked, grants, queryRows };
+}
+
+function connectionDescriptor(): DatabaseDescriptorV1 {
+  const base = createDatabaseDescriptorV1Fixture();
+  return {
+    ...base,
+    target: { kind: 'connection', ...connectionRef },
+    label: 'billing_dev',
+    engine: 'sqlite',
+    access: { canRead: true, canWrite: false },
+  };
+}
+
+async function mountConsole(
+  options: Readonly<{
+    sql: string;
+    teams?: readonly { id: string; name: string }[];
+  }>,
+) {
+  const remote = await daemon();
+  const descriptor = connectionDescriptor();
+  const snapshot = JSON.stringify({
+    descriptor,
+    ownWriteRevision: 0,
+    relationRevisions: [],
+  });
+  const digest = `sha256:${computeSha256HexDigest(snapshot)}`;
+  const targetKey = databaseTargetKey(descriptor);
+  const scope = { kind: 'catalog' as const };
+  let mounted: WorkbenchInstance | null = null;
+  const control = createPluginUiActionControlTestHost(
+    async ({ action, input }) => {
+      try {
+        return {
+          ok: true as const,
+          result: await remote.invoke(
+            typeof action === 'string' ? action : action.localId,
+            input,
+          ),
+        };
+      } catch (error) {
+        if (error instanceof PluginError)
+          return {
+            ok: false as const,
+            errorCode: error.code,
+            error: error.message,
+          };
+        throw error;
+      }
+    },
+  );
+  function MountedConsole(context: RenderContext) {
+    mounted = useWorkbenchMount(
+      context,
+      { scope, descriptor } as never,
+      {
+        targetKey,
+        mode: 'console',
+        sort: [],
+        columns: [],
+        page: { rows: 50, offset: 0 },
+        fkTrail: [],
+      },
+      { pageLocation: false },
+    );
+    return (
+      mounted && (
+        <WorkbenchProvider instance={mounted}>
+          <DatabaseConsole targetKey={targetKey} />
+        </WorkbenchProvider>
+      )
+    );
+  }
+  let consoleText: JsonValue = { sql: options.sql, history: [] };
+  const page = await createPluginUiTestkit({
+    identity: {
+      instanceId: 'saved-query-console',
+      mountNonce: 'saved-query-console',
+    },
+    authorPlugin: { id: 'happier.database', version: '0.0.0' },
+    surface: defineUiSurface(MountedConsole),
+    surfaceContext: createSurfaceContextFixture({
+      mount: {
+        kind: 'destination',
+        destination: {
+          pluginId: 'happier.database',
+          localId: 'database-workbench',
+        },
+        container: 'appPage',
+      },
+      target: { kind: 'app' },
+    }),
+    adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+    handlers: {
+      readResource: async () => ({
+        contentType: 'application/json',
+        digest,
+        bytes: new TextEncoder().encode(snapshot),
+      }),
+      watchResource: async () => ({ digest }),
+      deviceState: (request) => {
+        if (!request.key?.includes('database-console'))
+          return { status: 'ready', value: null };
+        if (request.operation === 'write') consoleText = request.value;
+        return {
+          status: 'ready',
+          value: request.operation === 'read' ? consoleText : null,
+        };
+      },
+      notify: () => {},
+      setUnsavedChanges: async () => {},
+      readMachineDisplayName: async () => ({
+        status: 'ready',
+        displayName: 'MacBook Pro',
+      }),
+      actionControl: control.handler,
+      executeAction: async (request: PluginUiTestkitExecuteActionInput) => {
+        // The core Team directory is Home's; the workbench only reads names and ids from it.
+        if (request.action === TEAM_LIST_ACTION_ID_V1) {
+          return TeamsPageV1Schema.parse({ items: (options.teams ?? []).map(team => ({ ...team, description: null, logo: null,
+            archivedAt: null, recovery: null, viewerRole: 'member', counts: null,
+            policy: { v: 1, sessionCreationPolicy: 'private_default', externalSharingPolicy: 'allowed',
+              defaultSessionHistoryAccess: 'from_membership', admissionMode: 'invite_only', authenticationPolicy: null,
+              authenticationPolicyStatus: 'available' },
+            capabilities: { ...NO_TEAM_CAPABILITIES_V1, viewTeam: true },
+            admission: { historyChoice: { admin: 'choice', member: 'choice', guest: 'hidden' } } })), nextCursor: null }) as never;
+        }
+        return remote.invoke(typeof request.action === 'string' ? request.action : request.action.localId, request.input);
+      },
+    },
+  });
+  cleanups.push(() => page.dispose());
+  await settle();
+  if (!mounted) throw new Error('The workbench mount must be live');
+  const instance: WorkbenchInstance = mounted;
+  return { page, control, remote, instance, targetKey };
+}
+
+function typeInto(label: string, value: string) {
+  const input = [...document.querySelectorAll('input, textarea')].find(
+    (node) => node.getAttribute('aria-label') === label,
+  ) as HTMLInputElement | undefined;
+  if (!input) throw new Error(`No field named ${label}`);
+  const setter = Object.getOwnPropertyDescriptor(
+    Object.getPrototypeOf(input),
+    'value',
+  )!.set!;
+  setter.call(input, value);
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+describe('saved queries in the Console', () => {
+  it('saves the full statement and its parameter definitions with a fragment selected', async () => {
+    const sql = 'SELECT ?1 AS bound, 42 AS selected';
+    const { page, control, remote, instance, targetKey } = await mountConsole({ sql });
+    const offset = sql.indexOf('42');
+    await act(async () => instance.console(targetKey).setSelection({ start: offset, end: offset + 2 }));
+
+    await page.press(await page.getByRole('button', { name: 'Save query' }));
+    await settle();
+    await act(async () => typeInto('Name', 'Parameterized answer'));
+    await act(async () => control.press('Save query'));
+    await settle();
+
+    const saved = remote.invoked.find(call => call.action === 'queries/save');
+    expect(saved?.input).toMatchObject({ sql, parameters: [{ name: '?1' }] });
+  });
+
+  it('saves the Console statement as a draft, runs it as itself, verifies it, and drops trust on an edit', async () => {
+    const { page, control, remote, instance, targetKey } = await mountConsole({
+      sql: 'SELECT 42 AS value;',
+    });
+    await page.press(await page.getByRole('button', { name: 'Save query' }));
+    await settle();
+    expect(await page.getByText('Save this query')).toBeTruthy();
+    await act(async () => typeInto('Name', 'Answer'));
+    await settle();
+    await act(async () => control.press('Save query'));
+    await settle();
+    const save = remote.invoked.find((call) => call.action === 'queries/save');
+    expect(save?.input).toMatchObject({
+      label: 'Answer',
+      connectionRef,
+      sql: 'SELECT 42 AS value',
+      parameters: [],
+    });
+    expect(save?.input).not.toHaveProperty('previous');
+    // Back in the Console: the query names the page and says its trust on its exact revision.
+    expect(await page.getByText('Answer')).toBeTruthy();
+    expect(await page.getByText('Draft · revision 1')).toBeTruthy();
+    expect(
+      await page.queryByRole('button', { name: 'Save query' }),
+    ).toBeUndefined();
+
+    await act(async () => control.press('Run'));
+    await settle();
+    const run = remote.invoked
+      .filter((call) => call.action.endsWith('statement/run'))
+      .at(-1);
+    expect(run?.input).toMatchObject({
+      operation: 'statement.run',
+      mode: 'read',
+      savedQuery: { ownerAccountId: owner, revision: 1 },
+    });
+    expect(run?.input).not.toHaveProperty('statement');
+    expect(
+      instance.console(targetKey).execution.get('run').result,
+    ).toMatchObject({ ok: true, provenance: { status: 'draft' } });
+
+    await page.press(await page.getByRole('button', { name: 'More' }));
+    await settle();
+    await act(async () => control.press('Mark revision 1 Verified'));
+    await settle();
+    // The owner verified exactly this revision; the badge says it and the run provenance follows.
+    expect(await page.getByText('Verified · revision 1')).toBeTruthy();
+    expect(control.presentation('Mark revision 1 Verified')).toBeUndefined();
+
+    await act(async () =>
+      instance.console(targetKey).setText('SELECT 43 AS value'),
+    );
+    await settle();
+    expect(await page.getByText('Edited, not saved')).toBeTruthy();
+    expect(await page.queryByText('Verified · revision 1')).toBeUndefined();
+    expect(await page.getByRole('button', { name: 'Save query' })).toBeTruthy();
+    expect(control.presentation('Mark revision 1 Verified')).toBeUndefined();
+    await act(async () => control.press('Run'));
+    await settle();
+    expect(
+      remote.invoked
+        .filter((call) => call.action.endsWith('statement/run'))
+        .at(-1)?.input,
+    ).toMatchObject({ statement: { sql: 'SELECT 43 AS value' } });
+  });
+
+  it.each([['edit', true], ['view', false]] as const)('shows Verify and Deprecate to a %s grantee: %s', async (access, shown) => {
+    const { page, control, instance, targetKey } = await mountConsole({ sql: '' });
+    const shared = { ownerAccountId: 'someone-else', rowId: 'q:1', revision: 1, queryId: 'q', label: 'Team revenue', connectionRef,
+      parameters: [], visibility: 'shared' as const, access, status: 'draft' as const, sql: 'SELECT 1', contentDigest: 'a'.repeat(64) };
+    await act(async () => { await instance.console(targetKey).openSaved(shared); });
+    await settle();
+    await page.press(await page.getByRole('button', { name: 'More' }));
+    await settle();
+    expect(control.presentation('Mark revision 1 Verified') !== undefined).toBe(shown);
+    expect(control.presentation('Deprecate revision 1') !== undefined).toBe(shown);
+    // Share stays the owner's.
+    expect(await page.queryByRole('button', { name: 'Share for viewing…' })).toBeUndefined();
+  });
+
+  it('hides Verify and Deprecate for a verified revision the reader can only view', async () => {
+    const { page, control, instance, targetKey } = await mountConsole({
+      sql: '',
+    });
+    const shared = {
+      ownerAccountId: 'someone-else',
+      rowId: 'q:1',
+      revision: 1,
+      queryId: 'q',
+      label: 'Team revenue',
+      connectionRef,
+      parameters: [],
+      visibility: 'shared' as const, access: 'view' as const,
+      status: 'verified' as const,
+      sql: 'SELECT 1',
+      contentDigest: 'a'.repeat(64),
+    };
+    await act(async () => {
+      await instance.console(targetKey).openSaved(shared);
+    });
+    await settle();
+    expect(await page.getByText('Verified · revision 1')).toBeTruthy();
+    await page.press(await page.getByRole('button', { name: 'More' }));
+    await settle();
+    expect(control.presentation('Mark revision 1 Verified')).toBeUndefined();
+    expect(control.presentation('Deprecate revision 1')).toBeUndefined();
+    expect(
+      await page.queryByRole('button', { name: 'Share for viewing…' }),
+    ).toBeUndefined();
+  });
+
+  it('shares a new revision view-only with the chosen Team after saving it', async () => {
+    const { page, control, remote } = await mountConsole({
+      sql: 'SELECT 7 AS week',
+      teams: [{ id: 'team-analytics', name: 'Analytics' }],
+    });
+    await page.press(await page.getByRole('button', { name: 'Save query' }));
+    await settle();
+    await act(async () => typeInto('Name', 'Weekly'));
+    await settle();
+    await page.press(
+      await page.getByRole('button', { name: 'Who can use it: Only you' }),
+    );
+    await settle();
+    await act(async () => page.press(await page.getByRole('menuitemradio', { name: 'Analytics, view only' })));
+    await settle();
+    expect(
+      await page.getByText('People in Analytics get view access to this SQL. They can run it using their own access to the database.'),
+    ).toBeTruthy();
+    await act(async () => control.press('Save query'));
+    await settle();
+    expect(
+      await page.getByText('Saved. Now share it for viewing.'),
+    ).toBeTruthy();
+    await act(async () => control.press('Share for viewing'));
+    await settle();
+    expect(remote.grants).toEqual([
+      {
+        rowId: expect.stringMatching(/:1$/u),
+        grant: expect.objectContaining({
+          principal: { kind: 'team', teamId: 'team-analytics' },
+          accessLevel: 'view',
+        }),
+      },
+    ]);
+  });
+});
+
+describe('saved queries in the Databases catalogue', () => {
+  it('lists each saved query once with its trust word and opens it into its connection’s Console', async () => {
+    const remote = await daemon();
+    const first = await remote.invoke('queries/save', { label: 'MRR by month', connectionRef, sql: 'SELECT 1', parameters: [] }) as
+      { ownerAccountId: string; rowId: string; revision: number };
+    await remote.invoke('queries/verify', { ownerAccountId: first.ownerAccountId, rowId: first.rowId, revision: first.revision });
+    // A later revision is a Draft again; the catalogue shows the query once, at that revision.
+    await remote.invoke('queries/save', { label: 'MRR by month', connectionRef, sql: 'SELECT 2', parameters: [],
+      previous: { ownerAccountId: first.ownerAccountId, rowId: first.rowId, revision: first.revision } });
+    const opened: { subPath?: string }[] = [];
+    const page = await createPluginUiTestkit({
+      identity: { instanceId: 'saved-query-catalogue', mountNonce: 'saved-query-catalogue' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage,
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+      handlers: {
+        executeAction: async (request): Promise<JsonValue> => {
+          if (request.action === TEAM_LIST_ACTION_ID_V1) {
+            return TeamsPageV1Schema.parse({
+              items: [{ ...catalogueTeam, description: null, logo: null, archivedAt: null, recovery: null, viewerRole: 'member',
+                counts: null, policy: { v: 1, sessionCreationPolicy: 'private_default', externalSharingPolicy: 'allowed',
+                  defaultSessionHistoryAccess: 'from_membership', admissionMode: 'invite_only', authenticationPolicy: null,
+                  authenticationPolicyStatus: 'available' }, capabilities: { ...NO_TEAM_CAPABILITIES_V1, viewTeam: true },
+                admission: { historyChoice: { admin: 'choice', member: 'choice', guest: 'hidden' } } }],
+              nextCursor: null,
+            });
+          }
+          const action = typeof request.action === 'string' ? request.action : request.action.localId;
+          if (action === databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1) &&
+              (request.input as { scope?: { teamId?: string } }).scope?.teamId === catalogueTeam.id) {
+            return projectNativeJsonValueForTransport({
+              targets: [{ ...connectionDescriptor(), label: 'Team billing', target: { kind: 'connection', ...teamConnection } }],
+              completeness: { complete: true },
+            });
+          }
+          if (action === SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1 &&
+              (request.input as { teamId?: string }).teamId === catalogueTeam.id) {
+            const query = SavedDatabaseQueryReadResultV1Schema.parse({
+              ownerAccountId: teamConnection.ownerAccountId, rowId: 'team-query:1', revision: 1,
+              queryId: 'team-query', label: 'Team revenue', connectionRef: teamConnection,
+              visibility: 'shared', status: 'verified', access: 'view', parameters: [], contentDigest: 'a'.repeat(64),
+            });
+            return { queries: [query] };
+          }
+          return remote.invoke(action, request.input);
+        },
+        openSurface: ({ subPath }) => { opened.push({ subPath }); },
+        deviceState: () => ({ status: 'ready', value: null }), notify: () => {}, setUnsavedChanges: async () => {},
+      },
+    });
+    cleanups.push(() => page.dispose());
+    await settle();
+    expect(await page.getByText('Saved queries')).toBeTruthy();
+    // One row per query: its name, its connection, and the trust of its latest revision (Draft after the edit).
+    const rows = await page.getAllByRole('button', { name: 'MRR by monthbilling_devDraft' });
+    expect(rows).toHaveLength(1);
+    await act(async () => page.press(rows[0]!));
+    await settle();
+    const decoded = decodeWorkbenchSubPath(opened.at(-1)?.subPath?.replace(/^~run-on\/[^/]+\/[^/]+\/[^/]+\//u, ''));
+    expect(decoded).toMatchObject({ target: { kind: 'connection', ...connectionRef }, place: { mode: 'console' },
+      savedQuery: { ownerAccountId: owner, revision: 2 } });
+    const filter = document.querySelector<HTMLElement>('[aria-haspopup="menu"]');
+    expect(filter?.textContent).toContain('Yours');
+    await act(async () => filter?.click());
+    const finance = await page.getByRole('menuitemradio', { name: 'Finance' });
+    await act(async () => page.press(finance));
+    await settle();
+    expect(await page.getByText('Team revenue')).toBeTruthy();
+    expect(document.body.textContent).not.toContain('Its connection is not available to you');
+    const shared = await page.getByRole('button', { name: 'Team revenueTeam billingVerified' });
+    await act(async () => page.press(shared));
+    const sharedTarget = decodeWorkbenchSubPath(opened.at(-1)?.subPath?.replace(/^~run-on\/[^/]+\/[^/]+\/[^/]+\//u, ''));
+    expect(sharedTarget).toMatchObject({ target: { kind: 'connection', ...teamConnection },
+      savedQuery: { ownerAccountId: teamConnection.ownerAccountId, revision: 1 } });
+  });
+});

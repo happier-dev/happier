@@ -1,16 +1,19 @@
 import { Platform } from 'react-native';
 import { resolveFileViewerKind } from '@/scm/utils/filePresentation';
-import type { ComposerContentHandleV1, SessionAttachmentHandleV1 } from '@happier-dev/protocol';
+import type { ComposerContentHandleV1} from '@happier-dev/protocol/runtime/input/composerContentV1';
+import type { SessionAttachmentHandleV1 } from '@happier-dev/protocol/transfers/sessions/sessionAttachmentHandleV1';
 
+import { workspaceFileSystemTargetFromScope } from '@/sync/ops/workspaceFileSystem/workspaceTarget';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import type { NativeCacheFileSink } from '@/sync/runtime/files/nativeCacheFileSink';
 import { resolveWebFileBufferMaxBytes } from '@/sync/runtime/files/webFileBufferBudget';
 import { readRpcErrorCode } from '@/sync/runtime/rpcErrors';
+import { decodeBase64 } from '@/encryption/base64';
 
 const PREVIEW_CACHE_DIRECTORY_NAME = 'happier-session-file-previews';
 export const PREVIEW_TOO_LARGE_ERROR = 'File exceeds the preview size limit';
 
-export type SessionFilePreviewSource =
+export type SessionFilePreviewSource = (
     | Readonly<{
         kind: 'object-url';
         uri: string;
@@ -24,7 +27,7 @@ export type SessionFilePreviewSource =
         delete: () => Promise<void>;
         byteLength: number;
         mimeType: string;
-    }>;
+    }>) & Readonly<{ bytes?: Uint8Array }>;
 
 export type CreateSessionFilePreviewSourceResult =
     | Readonly<{ ok: true; source: SessionFilePreviewSource }>
@@ -61,6 +64,7 @@ async function createPreviewSource(input: Readonly<{
     signal?: AbortSignal | null;
     onProgress?: PreviewLoadProgressListener | null;
     load: PreviewByteLoader;
+    retainBytes?: boolean;
 }>): Promise<CreateSessionFilePreviewSourceResult> {
     const viewer = resolveFileViewerKind({ path: input.filePath, mimeType: input.mimeType });
     const mimeType = viewer.mimeType;
@@ -87,7 +91,7 @@ async function createPreviewSource(input: Readonly<{
     let byteLength = 0;
     const chunks: Uint8Array[] = [];
     let nativeSink: NativeCacheFileSink | null = null;
-    const shouldCollectChunks = Platform.OS === 'web';
+    const shouldCollectChunks = Platform.OS === 'web' || input.retainBytes === true;
 
     const cleanupNativeSink = async () => {
         if (!nativeSink) return;
@@ -151,6 +155,16 @@ async function createPreviewSource(input: Readonly<{
             return { ok: false, error: 'Preview request cancelled' };
         }
 
+        let retainedBytes: Uint8Array | undefined;
+        if (input.retainBytes) {
+            retainedBytes = new Uint8Array(byteLength);
+            let offset = 0;
+            for (const chunk of chunks) {
+                retainedBytes.set(chunk, offset);
+                offset += chunk.byteLength;
+            }
+        }
+
         if (Platform.OS === 'web') {
             const blob = new Blob(chunks as BlobPart[], { type: mimeType });
             chunks.length = 0;
@@ -162,6 +176,7 @@ async function createPreviewSource(input: Readonly<{
                     uri,
                     byteLength,
                     mimeType,
+                    ...(retainedBytes ? { bytes: retainedBytes } : {}),
                     revoke: () => {
                         URL.revokeObjectURL(uri);
                     },
@@ -184,6 +199,7 @@ async function createPreviewSource(input: Readonly<{
                 uri: completedSink.fileUri,
                 byteLength,
                 mimeType,
+                ...(retainedBytes ? { bytes: retainedBytes } : {}),
                 delete: async () => {
                     await completedSink.cleanup();
                 },
@@ -205,16 +221,26 @@ export async function createSessionFilePreviewSource(input: Readonly<{
     expectedSizeBytes?: number | null;
     signal?: AbortSignal | null;
     onProgress?: PreviewLoadProgressListener | null;
+    /** A browser edit retains the original locally without downloading it again at Attach. */
+    retainBytes?: boolean;
 }>): Promise<CreateSessionFilePreviewSourceResult> {
     // Callers own their preview budget; every source also shares the web buffering budget.
     return await createPreviewSource({
         ...input,
         load: async ({ destination, signal, maxBytes, onProgress }) => {
+            const target = workspaceFileSystemTargetFromScope(input.scope);
+            if (target.kind === 'managed') {
+                const { workspaceReadFile } = await import('@/sync/ops/workspaceFileSystem/fileReadWrite');
+                const read = await workspaceReadFile(target, input.filePath, { signal, maxBytes });
+                if (!read.success) return { ok: false, error: read.error, errorCode: read.errorCode };
+                await destination.writeBytes(decodeBase64(read.content));
+                return { ok: true };
+            }
             const { downloadDaemonWorkspaceFileToDestination } = await import('@/sync/domains/transfers/runtime/transferRuntime');
             const download = await downloadDaemonWorkspaceFileToDestination({
-                machineId: input.scope.machineId,
-                serverId: input.scope.serverId,
-                rootPath: input.scope.rootPath,
+                machineId: target.machineId,
+                serverId: target.serverId,
+                rootPath: target.rootPath,
                 request: { path: input.filePath, asZip: false },
                 destination,
                 onInit: async (init) => {

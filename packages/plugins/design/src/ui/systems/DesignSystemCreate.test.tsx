@@ -1,0 +1,293 @@
+// @vitest-environment jsdom
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import type { SessionsService } from '@happier-dev/plugin-sdk/sessions';
+import { activate, manifest } from '../../manifest.js';
+
+import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
+import { blendDesignSystem } from '../../sources/blendDesignSystem.js';
+import { extractDesignEvidence } from '../../sources/extractDesignEvidence.js';
+import { DesignSoulPreview } from './DesignSoulPreview.js';
+import { DesignSystemCreate, readBlendResult, repoReference, type DesignBlendOutcome, type ExecuteDesignAction } from './DesignSystemCreate.js';
+import { routeDesignDrop, websiteReference, type DesignReference } from './designSystemsModel.js';
+
+beforeAll(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+});
+const containers: HTMLElement[] = [];
+afterEach(() => {
+    for (const container of containers.splice(0)) container.remove();
+});
+
+const repoEvidence = extractDesignEvidence({ source: 'repo', locator: 'session:s1/checkout', revision: 'r1',
+    tokensCss: ':root{--background:#FBFAF8;--foreground:#1F1E1C;--primary:#C4471F;--primary-foreground:#FFFFFF;--radius:8px}' });
+const siteEvidence = extractDesignEvidence({ source: 'website', locator: 'https://ledgerline.app', revision: 'r2',
+    observedTokens: { '--background': '#FFFFFF', '--foreground': '#16181D', '--primary': '#4C5BD4' } });
+
+function render(node: React.ReactNode) {
+    const container = document.createElement('div');
+    document.body.append(container);
+    containers.push(container);
+    const root = createRoot(container);
+    const button = (name: string) => [...container.querySelectorAll('button')].find(item => (item.getAttribute('aria-label') ?? item.textContent)?.includes(name))!;
+    return { container, button, render: () => act(async () => root.render(node)), unmount: () => act(async () => root.unmount()) };
+}
+const flush = () => act(async () => { for (let i = 0; i < 5; i += 1) await Promise.resolve(); });
+
+describe('Design system sources and the run', () => {
+    it('sends Website and Window to the selected Session in this Project', async () => {
+        const project = { serverId: 'home', projectKey: 'checkout' };
+        const captures: unknown[] = [];
+        const row = (id: string, serverId: string) => ({ id, serverId, title: id, active: true, presence: null, updatedAt: 1 });
+        const executeAction: ExecuteDesignAction = async (id, input, options) => {
+            if (id === 'session.list') {
+                expect(input).toEqual({ project });
+                return { sessions: [row('other-home', 'foreign'), row('editor', 'home'), row('reviewer', 'home')], nextCursor: null };
+            }
+            if (id === DESIGN_ACTION_IDS.extract) {
+                captures.push({ input, address: (options as { sessionAddress?: unknown }).sessionAddress });
+                return { evidence: siteEvidence };
+            }
+            if (id === DESIGN_ACTION_IDS.blend) return blendDesignSystem(input as never);
+            throw new Error(id);
+        };
+        const website = websiteReference(new URL('https://ledgerline.app'));
+        const window = { id: 'window', kind: 'window', name: 'App window', detail: 'Window',
+            input: { kind: 'window', machineId: 'project-machine', displayId: 'display', pid: 1, windowId: 1 } } as const;
+        const view = render(<DesignSystemCreate {...{ project }} executeAction={executeAction} signal={new AbortController().signal} phone={false}
+            initialReferences={[website, window]} onClose={() => undefined} onBlended={() => undefined} />);
+        try {
+            await view.render();
+            await flush();
+            const select = view.container.querySelector<HTMLSelectElement>('select[aria-label="Source Session"]')!;
+            expect([...select.options].map(option => option.value)).toEqual(['', 'editor', 'reviewer']);
+            await act(async () => { select.value = 'reviewer'; select.dispatchEvent(new Event('change', { bubbles: true })); });
+            await act(async () => view.button('Extract & blend').click());
+            expect(captures).toEqual([
+                { input: { kind: 'website', url: 'https://ledgerline.app/', viewId: expect.any(String), sessionId: 'reviewer' },
+                    address: { serverId: 'home', sessionId: 'reviewer' } },
+                { input: { ...window.input, sessionId: 'reviewer' }, address: { serverId: 'home', sessionId: 'reviewer' } },
+            ]);
+        } finally { await view.unmount(); }
+    });
+
+    it.each(['drop', 'paste'] as const)('sends a screenshot from %s through the extraction and blend Actions', async eventType => {
+        const base64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=';
+        const bytes = Uint8Array.from(atob(base64), char => char.charCodeAt(0));
+        const sessions = {
+            current: null,
+            async decodeImagePixels(image: { base64: string; mimeType: string }) {
+                expect(image).toEqual({ mimeType: 'image/png', base64 });
+                return { width: 1, height: 1, rgba: Uint8Array.of(17, 34, 51, 255) };
+            },
+        } satisfies Pick<SessionsService, 'current' | 'decodeImagePixels'>;
+        // The only host boundary this Action uses is the image decoder.
+        const kit = await createPluginTestkit({ manifest, module: { activate }, services: { sessions: sessions as SessionsService } });
+        const onBlended = vi.fn();
+        const executeAction = (actionId: string, input: Parameters<typeof kit.invokeAction>[1]) => kit.invokeAction(actionId, input);
+        const view = render(<DesignSystemCreate executeAction={executeAction} signal={new AbortController().signal}
+            phone={false} onClose={() => undefined} onBlended={onBlended} />);
+        try {
+            await view.render();
+            const file = new File([bytes.buffer], 'screen.png', { type: 'image/png' });
+            const event = new Event(eventType, { bubbles: true, cancelable: true });
+            Object.defineProperty(event, eventType === 'drop' ? 'dataTransfer' : 'clipboardData', { value: { files: [file], getData: () => '' } });
+            const loaded = Promise.withResolvers<void>();
+            const readAsDataURL = FileReader.prototype.readAsDataURL;
+            const reader = vi.spyOn(FileReader.prototype, 'readAsDataURL').mockImplementation(function (this: FileReader, blob) {
+                this.addEventListener('loadend', () => loaded.resolve(), { once: true });
+                readAsDataURL.call(this, blob);
+            });
+            try {
+                await act(async () => {
+                    view.container.querySelector('[aria-label="Drop or paste references"]')!.dispatchEvent(event);
+                    expect(reader).toHaveBeenCalledOnce();
+                    await loaded.promise;
+                });
+            } finally {
+                reader.mockRestore();
+            }
+            expect(view.button('Extract')).toBeDefined();
+            await act(async () => view.button('Extract').click());
+            await vi.waitFor(() => expect(onBlended).toHaveBeenCalledWith(expect.objectContaining({
+                evidence: [expect.objectContaining({ source: 'screenshot', aspects: { colors: expect.objectContaining({ origin: 'observed' }) } })],
+            })));
+        } finally {
+            await view.unmount();
+            await kit.dispose();
+        }
+    });
+
+    it('a pasted link becomes a Website reference, images become Screenshots, anything else is refused with the reason', () => {
+        const link = routeDesignDrop({ text: 'ledgerline.app/pricing' });
+        expect(link.added.map(item => [item.kind, item.input?.url])).toEqual([['website', 'https://ledgerline.app/pricing']]);
+        const imageDataUrl = 'data:image/png;base64,AA==';
+        const images = routeDesignDrop({ files: [{ name: 'checkout-1.png', imageDataUrl }, { name: 'checkout-2.png', imageDataUrl }] });
+        expect(images.added.map(item => [item.name, item.input])).toEqual([
+            ['checkout-1.png', { kind: 'screenshot', imageDataUrl }], ['checkout-2.png', { kind: 'screenshot', imageDataUrl }],
+        ]);
+        expect(routeDesignDrop({ files: [{ name: 'notes.pdf' }] })).toMatchObject({ added: [], refused: expect.any(String) });
+        expect(routeDesignDrop({ text: 'make it warmer' }).added).toEqual([]);
+    });
+
+    it('reads each reference once; a refused read opens its row with the owner’s message, and continuing blends the rest', async () => {
+        const website = websiteReference(new URL('https://ledgerline.app'));
+        const calls: { actionId: string; input: unknown }[] = [];
+        const onBlended = vi.fn();
+        const executeAction = async (actionId: string, input: unknown) => {
+            calls.push({ actionId, input });
+            if (actionId === DESIGN_ACTION_IDS.extract) {
+                if ((input as { kind: string }).kind === 'website') throw new Error('ledgerline.app asked for sign-in at phone width.');
+                return { evidenceRef: repoEvidence.id, completeness: repoEvidence.completeness, evidence: repoEvidence };
+            }
+            if (actionId === DESIGN_ACTION_IDS.blend) return blendDesignSystem(input as never);
+            throw new Error(actionId);
+        };
+        const view = render(<DesignSystemCreate executeAction={executeAction} signal={new AbortController().signal} projectName="happier-web" phone={false}
+            initialReferences={[repoReference('happier-web'), website]} onClose={() => undefined} onBlended={onBlended} />);
+        await view.render();
+        await act(async () => view.button('Extract & blend').click());
+        await flush();
+        expect(calls.filter(call => call.actionId === DESIGN_ACTION_IDS.extract)).toHaveLength(2);
+        const rows = [...view.container.querySelectorAll('.dss-ck')];
+        expect(rows.map(row => row.className.replace('dss-ck ', ''))).toEqual(['done', 'warn', 'todo']);
+        expect(rows[1]?.querySelector('[role=alert]')?.textContent).toBe('ledgerline.app asked for sign-in at phone width.');
+        expect(calls.some(call => call.actionId === DESIGN_ACTION_IDS.blend)).toBe(false);
+        await act(async () => view.button('Continue without it').click());
+        await flush();
+        expect(calls.filter(call => call.actionId === DESIGN_ACTION_IDS.blend)).toEqual([
+            { actionId: DESIGN_ACTION_IDS.blend, input: { evidence: [repoEvidence] } },
+        ]);
+        expect(onBlended).toHaveBeenCalledTimes(1);
+        await view.unmount();
+    });
+
+    it('reads five sources on demand and blends once after retrying two failed sources together', async () => {
+        const website = websiteReference(new URL('https://ledgerline.app'));
+        const references: DesignReference[] = [
+            repoReference('happier-web'), website,
+            { id: 'window', kind: 'window', name: 'App window', detail: 'Window', input: { kind: 'window', machineId: 'machine', displayId: 'display', pid: 1, windowId: 1 } },
+            { id: 'screenshot', kind: 'screenshot', name: 'Screenshot', detail: 'Image', input: { kind: 'screenshot', imageDataUrl: 'data:image/png;base64,AA==' } },
+            { id: 'registry', kind: 'registry', name: 'Catalog', detail: 'Registry', input: { kind: 'registry', sourceId: 'catalog', itemId: 'design', version: 'a'.repeat(40) } },
+        ];
+        const evidence = Object.fromEntries(references.map(reference => [reference.kind, extractDesignEvidence({
+            source: reference.kind, locator: reference.id, revision: 'r1', observedTokens: { '--primary': '#112233' },
+        })]));
+        const attempts = new Map<string, number>();
+        const retryWaits = { website: Promise.withResolvers<void>(), window: Promise.withResolvers<void>() };
+        const blended = vi.fn();
+        const blendInputs: unknown[] = [];
+        const executeAction: ExecuteDesignAction = async (id, input) => {
+            if (id === DESIGN_ACTION_IDS.blend) { blendInputs.push(input); return blendDesignSystem(input as never); }
+            if (id !== DESIGN_ACTION_IDS.extract || !input || typeof input !== 'object' || Array.isArray(input) || typeof input.kind !== 'string') throw new Error(id);
+            const kind = input.kind;
+            const attempt = (attempts.get(kind) ?? 0) + 1;
+            attempts.set(kind, attempt);
+            if (kind === 'website' || kind === 'window') {
+                if (attempt === 1) throw new Error('Try this source again.');
+                await retryWaits[kind].promise;
+            }
+            return { evidenceRef: evidence[kind]!.id, evidence: evidence[kind]!, completeness: evidence[kind]!.completeness };
+        };
+        const view = render(<DesignSystemCreate executeAction={executeAction} signal={new AbortController().signal} phone={false}
+            initialReferences={references} onClose={() => undefined} onBlended={blended} />);
+        try {
+            await view.render();
+            expect(attempts.size).toBe(0);
+            await act(async () => view.button('Extract & blend').click());
+            expect([...attempts]).toEqual(references.map(reference => [reference.kind, 1]));
+            expect(blendInputs).toHaveLength(0);
+            const retry = [...view.container.querySelectorAll<HTMLButtonElement>('button')].filter(button => button.textContent?.includes('Try again'));
+            expect(retry).toHaveLength(2);
+            for (const button of retry) await act(async () => button.click());
+            await act(async () => { retryWaits.website.resolve(); retryWaits.window.resolve(); });
+            expect([...attempts]).toEqual(references.map(reference => [reference.kind, reference.kind === 'website' || reference.kind === 'window' ? 2 : 1]));
+            expect(blendInputs).toEqual([{ evidence: references.map(reference => evidence[reference.kind]) }]);
+            expect(blended).toHaveBeenCalledOnce();
+            expect(blended.mock.calls[0]?.[0].references).toEqual(references);
+        } finally { await view.unmount(); }
+    });
+
+    it('stops active extraction and excludes a late result from the next attempt', async () => {
+        const reads: { signal: AbortSignal; result: ReturnType<typeof Promise.withResolvers<unknown>> }[] = [];
+        const blendCalls = vi.fn();
+        const executeAction: ExecuteDesignAction = (id, input, { signal }) => {
+            if (id === DESIGN_ACTION_IDS.blend) { blendCalls(); return Promise.resolve(blendDesignSystem(input as never)); }
+            if (id !== DESIGN_ACTION_IDS.extract) return Promise.reject(new Error(id));
+            const result = Promise.withResolvers<unknown>();
+            reads.push({ signal, result });
+            return result.promise;
+        };
+        const view = render(<DesignSystemCreate executeAction={executeAction} signal={new AbortController().signal} phone={false}
+            initialReferences={[repoReference('happier-web')]} onClose={() => undefined} onBlended={() => undefined} />);
+        try {
+            await view.render();
+            await act(async () => view.button('Extract').click());
+            await act(async () => [...view.container.querySelectorAll('button')].find(button => button.textContent === 'Stop')!.click());
+            expect(reads[0]?.signal.aborted).toBe(true);
+            await act(async () => view.button('Extract').click());
+            expect(reads).toHaveLength(2);
+            await act(async () => reads[0]!.result.resolve({ evidence: repoEvidence }));
+            expect(view.container.textContent).toContain('Reading happier-web');
+            expect(blendCalls).not.toHaveBeenCalled();
+            await act(async () => reads[1]!.result.resolve({ evidence: repoEvidence }));
+            expect(blendCalls).toHaveBeenCalledOnce();
+        } finally { await view.unmount(); }
+    });
+
+    it('pressing a Blend plan pill and choosing another source swaps that aspect through the blend owner', async () => {
+        const evidence = [repoEvidence, siteEvidence];
+        const result = readBlendResult(blendDesignSystem({ evidence }));
+        const site = websiteReference(new URL('https://ledgerline.app'));
+        const outcome: DesignBlendOutcome = { result, evidence, references: [repoReference('happier-web'), site],
+            evidenceOf: { 'repo-happier-web': repoEvidence.id, [site.id]: siteEvidence.id } };
+        const calls: { actionId: string; input: unknown }[] = [];
+        const executeAction = async (actionId: string, input: unknown) => { calls.push({ actionId, input }); return blendDesignSystem(input as never); };
+        const view = render(<DesignSoulPreview outcome={outcome} executeAction={executeAction} signal={new AbortController().signal} title="happier-web design system"
+            projectName="happier-web" phone={false} initialMode="light" saveLabel="Save to happier-web" onBack={() => undefined} onSave={async () => undefined} />);
+        await view.render();
+        const chosen = result.choices.colors;
+        const other = evidence.find(item => item.id !== chosen)!;
+        await act(async () => view.container.querySelector<HTMLButtonElement>('[aria-label^="Colour:"]')!.click());
+        // Each colour reads by its token's name first; the hex follows the source.
+        const options = [...view.container.querySelectorAll<HTMLButtonElement>('[role=menuitemradio]')];
+        expect(options.map(item => item.querySelector('.x b')?.textContent)).toEqual(['Primary', 'Primary']);
+        expect(options.map(item => item.querySelector('.x span')?.textContent)).toEqual(expect.arrayContaining(['happier-web · #C4471F']));
+        const option = options.find(item => item.getAttribute('aria-checked') === 'false')!;
+        await act(async () => option.click());
+        await flush();
+        expect(calls).toHaveLength(1);
+        expect(calls[0]).toMatchObject({ actionId: DESIGN_ACTION_IDS.blend, input: { evidence, choices: { ...result.choices, colors: other.id } } });
+        expect(view.container.querySelector('.dss-edits')?.textContent).toContain('1 change');
+        await act(async () => view.button('Undo').click());
+        expect(calls).toHaveLength(1);
+        expect(view.container.querySelector('[aria-label^="Colour:"]')?.getAttribute('aria-label')).toBe('Colour: happier-web');
+        await view.unmount();
+    });
+
+    it('previews the system on an app, a marketing page or a phone, and sends a refine request once', async () => {
+        const evidence = [repoEvidence];
+        const result = readBlendResult(blendDesignSystem({ evidence }));
+        const outcome: DesignBlendOutcome = { result, evidence, references: [repoReference('happier-web')], evidenceOf: { 'repo-happier-web': repoEvidence.id } };
+        const onRefine = vi.fn(async () => 'Sent to your Session.');
+        const view = render(<DesignSoulPreview outcome={outcome} executeAction={async () => undefined} signal={new AbortController().signal} title="happier-web design system"
+            projectName="happier-web" phone={false} initialMode="light" saveLabel="Save to happier-web" onBack={() => undefined} onSave={async () => undefined} onRefine={onRefine} />);
+        await view.render();
+        const targets = [...view.container.querySelectorAll<HTMLButtonElement>('[aria-label="Preview on"] [role=tab]')];
+        expect(targets.map(tab => tab.textContent)).toEqual(['App', 'Marketing page', 'Phone']);
+        expect(view.container.querySelector('.dss-board.app .xs-app')).not.toBeNull();
+        await act(async () => targets[1]!.click());
+        expect(view.container.querySelector('.dss-board.app .xs-mkt')).not.toBeNull();
+        await act(async () => targets[2]!.click());
+        expect(view.container.querySelector('.dss-board.app .xs-ph')).not.toBeNull();
+        await act(async () => view.button('Warmer').click());
+        await act(async () => view.button('Send').click());
+        await flush();
+        expect(onRefine).toHaveBeenCalledTimes(1);
+        expect(onRefine).toHaveBeenCalledWith('Warmer');
+        expect(view.container.querySelector('.dss-ask .st')?.textContent).toBe('Sent to your Session.');
+        await view.unmount();
+    });
+});

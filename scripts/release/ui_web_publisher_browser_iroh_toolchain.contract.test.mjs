@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import YAML from 'yaml';
 
 const repoRoot = new URL('../../', import.meta.url);
 
@@ -63,13 +64,19 @@ test('release admission reuses the proven real-Iroh toolchain pins instead of dr
   // browser carrier works. A release that installed a different pair would
   // publish a boundary nothing had exercised.
   const { channel, wasmBindgen } = await readCanonicalPins();
-  const tests = await read('.github/workflows/tests.yml');
-  const realIrohLane = tests.slice(tests.indexOf('\n  home-iroh-real:'), tests.indexOf('\n  server-db-contract:'));
+  const tests = YAML.parse(await read('.github/workflows/tests.yml'));
+  const steps = tests.jobs['home-iroh-real'].steps;
+  const rustIndex = steps.findIndex((step) => step.uses?.startsWith('dtolnay/rust-toolchain@'));
+  assert.equal(steps[rustIndex]?.with.toolchain, channel);
+  assert.equal(steps[rustIndex]?.with.targets, 'wasm32-unknown-unknown');
 
-  assert.match(realIrohLane, new RegExp(`toolchain:\\s*${channel.replace(/\./gu, '\\.')}`, 'u'));
-  assert.match(realIrohLane, /targets:\s*wasm32-unknown-unknown/u);
-  assert.match(
-    realIrohLane,
-    new RegExp(`cargo install wasm-bindgen-cli --version ${wasmBindgen.replace(/\./gu, '\\.')} --locked`, 'u'),
-  );
+  const installerIndex = steps.findIndex((step) => step.uses === './.github/actions/install-ci-wasm-bindgen');
+  const buildIndex = steps.findIndex((step) => step.run?.includes('proof:browser-iroh-real-verticals'));
+  assert.ok(rustIndex < installerIndex && installerIndex < buildIndex, 'Rust and the generator must be installed before the real browser proof');
+
+  const installer = YAML.parse(await read(steps[installerIndex].uses + '/action.yml'));
+  assert.equal(installer.runs.steps.find((step) => step.id === 'tool').env.WASM_BINDGEN_VERSION, wasmBindgen);
+  const install = installer.runs.steps.find((step) => step.run?.includes('cargo install wasm-bindgen-cli'));
+  assert.equal(install?.env?.WASM_BINDGEN_VERSION, '${{ steps.tool.outputs.version }}');
+  assert.match(install.run, /cargo install wasm-bindgen-cli --version "\$WASM_BINDGEN_VERSION" --locked\b/u);
 });

@@ -1,3 +1,4 @@
+import { normalizeAcquiredProviderAccountUsageSnapshot } from '@/daemon/connectedServices/accountUsage/acquiredSnapshot';
 import {
     buildProviderAccountUsageRecordId,
     openProviderAccountUsageSnapshotCiphertext,
@@ -6,14 +7,17 @@ import {
     type ProviderAccountUsageRecordKeyV1,
     type ProviderAccountUsageSnapshotV1,
 } from '@happier-dev/protocol';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 
 import type { StoredCredentials } from '@/persistence';
+import { createDaemonServerWorkBudget, createDaemonServerWorkScheduler } from '@/daemon/serverWork';
 import { QualifiedProviderAccountUsageWriteV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 
 import {
+    createProviderAccountUsageDaySummaryAdmission,
     createProviderAccountUsagePersistenceScheduler,
+    persistProviderAccountUsageWithDaySummaries,
     type QualifiedProviderAccountUsagePersistenceTarget,
 } from './persistence';
 
@@ -72,7 +76,74 @@ const plainCredentials = {
     encryption: null,
 } satisfies StoredCredentials;
 
+// These incumbent writer fixtures model a server without the additive summary
+// operation. Tests exercising that operation install its response explicitly.
+beforeEach(() => { vi.spyOn(axios, 'get').mockResolvedValue({ status: 404, data: {} }); });
+afterEach(() => { vi.restoreAllMocks(); });
+
 describe('provider account usage persistence scheduler', () => {
+    it.each(['ownership_unproven', 'binding_unavailable'] as const)('preserves the typed %s source refusal without reading summaries', async (reason) => {
+        vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: {
+            success: true, source: { status: 'skipped', reason },
+        } });
+        const snapshot = createSnapshot();
+        const target = createTarget();
+        const write = {
+            source: target.source,
+            expectedCredentialRevision: target.expectedCredentialRevision,
+            expectedConfigurationRevision: target.expectedConfigurationRevision,
+            recordId: snapshot.recordId, recordKey: snapshot.recordKey,
+            payloadMode: 'plain_json_v1', status: 'ok', snapshot,
+            fetchedAt: snapshot.fetchedAtMs, staleAfterMs: snapshot.staleAfterMs,
+        };
+        const serverWork = createDaemonServerWorkScheduler({
+            budget: createDaemonServerWorkBudget({ maxConcurrentWrites: 1 }),
+        });
+        let sourceFailure: unknown;
+        expect(await serverWork.enqueue({
+            key: snapshot.recordId, purpose: 'connectedServiceQuotaPersistence', kind: 'latestStateWrite',
+            payload: write, payloadBytes: Buffer.byteLength(JSON.stringify(write)),
+            run: async (payload) => {
+                try {
+                    await persistProviderAccountUsageWithDaySummaries({ token: 'token', nowMs: 1_500, write: payload,
+                        daySummaryMaintenance: createProviderAccountUsageDaySummaryAdmission().maintain });
+                } catch (error) {
+                    sourceFailure = error;
+                    throw error;
+                }
+            },
+        })).toMatchObject({ status: 'failed', classification: { errorCode: reason, retryable: false } });
+        expect(sourceFailure).toMatchObject({ code: reason });
+        expect(axios.get).not.toHaveBeenCalled();
+    });
+
+    it.each(['ownership_unproven', 'binding_unavailable'] as const)('admits the same observation after %s without automatic retry and suppresses it only after valid recovery', async (reason) => {
+        vi.useFakeTimers();
+        vi.setSystemTime(1_500);
+        const post = vi.spyOn(axios, 'post')
+            .mockResolvedValueOnce({ status: 200, data: { success: true, source: { status: 'linked' } } })
+            .mockResolvedValueOnce({ status: 200, data: { success: true, source: { status: 'skipped', reason } } })
+            .mockResolvedValue({ status: 200, data: { success: true, source: { status: 'linked' } } });
+        const scheduler = createProviderAccountUsagePersistenceScheduler({
+            api: { getAccountEncryptionMode: async () => 'plain' }, credentials: plainCredentials,
+            now: () => Date.now(), fingerprintKey: new Uint8Array(32).fill(3), minFreshnessMs: 60_000,
+        });
+        const previous = createSnapshot({ meters: [{ meterId: 'weekly', label: 'Weekly', used: 20, limit: 100, unit: 'requests', utilizationPct: 20, resetsAt: null, status: 'ok', details: {} }] });
+        const refreshed = createSnapshot({ meters: [{ ...previous.meters[0]!, used: 45, utilizationPct: 45 }] });
+        const targets = [createTarget()];
+        try {
+            await scheduler.recordInBandSnapshot(normalizeAcquiredProviderAccountUsageSnapshot(previous, { kind: 'acquired', acquiredAtMs: 1_000 }), { targets });
+            await vi.runAllTimersAsync();
+            await scheduler.recordInBandSnapshot(normalizeAcquiredProviderAccountUsageSnapshot(refreshed, { kind: 'acquired', acquiredAtMs: 1_000 }), { targets });
+            await vi.runAllTimersAsync();
+            expect(post).toHaveBeenCalledTimes(2);
+            expect(await scheduler.recordInBandSnapshot(normalizeAcquiredProviderAccountUsageSnapshot(refreshed, { kind: 'acquired', acquiredAtMs: 1_000 }), { targets })).toMatchObject({ status: 'enqueued' });
+            await vi.runAllTimersAsync();
+            expect(post).toHaveBeenCalledTimes(3);
+            expect(await scheduler.recordInBandSnapshot(normalizeAcquiredProviderAccountUsageSnapshot(refreshed, { kind: 'acquired', acquiredAtMs: 1_000 }), { targets })).toEqual({ status: 'already_persisted', reason: 'unchanged_fresh' });
+        } finally { scheduler.dispose(); vi.useRealTimers(); }
+    });
+
     it('persists every valid queued source beyond 500 records and ten minutes of delayed Home writes', async () => {
         let release!: () => void;
         const held = new Promise<void>((resolve) => { release = resolve; });
@@ -89,7 +160,7 @@ describe('provider account usage persistence scheduler', () => {
         try {
             for (let index = 0; index < 505; index += 1) {
                 const original = createTarget();
-                await scheduler.recordInBandSnapshot(snapshot, { targets: [createTarget({ source: {
+                await scheduler.recordInBandSnapshot(normalizeAcquiredProviderAccountUsageSnapshot(snapshot, { kind: 'acquired', acquiredAtMs: 1_000 }), { targets: [createTarget({ source: {
                     ...original.source, ref: { ...original.source.ref, accountId: `account-${index}` },
                 } })] });
             }
@@ -109,23 +180,23 @@ describe('provider account usage persistence scheduler', () => {
         const { sealProviderAccountUsageSnapshot } = await import('@happier-dev/protocol/connect/accountUsage');
         const sealed = sealProviderAccountUsageSnapshot({ snapshot, material, randomBytes: length => new Uint8Array(length).fill(9) });
         const post = vi.spyOn(axios, 'post').mockRejectedValue({ response: { status: 503, data: { error: 'database_transaction_conflict_exhausted' } } });
-        const get = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: {
+        const get = vi.spyOn(axios, 'get').mockImplementation(async url => ({ status: String(url).includes('/day-summaries') ? 404 : 200, data: {
             content: mode === 'plain' ? { t: 'plain', v: snapshot } : { t: 'encrypted', c: sealed.ciphertext },
             metadata: { fetchedAt: snapshot.fetchedAtMs, staleAfterMs: snapshot.staleAfterMs, status: 'ok' }, sources: [target.source],
-        } });
+        } }));
         const scheduler = createProviderAccountUsagePersistenceScheduler({
             api: { getAccountEncryptionMode: async () => mode },
             credentials: mode === 'plain' ? plainCredentials : { token: 'token', encryption: material },
             now: () => 1_500, randomBytes: length => new Uint8Array(length).fill(9),
         });
         try {
-            await scheduler.recordInBandSnapshot(snapshot, { targets: [target] });
+            await scheduler.recordInBandSnapshot(normalizeAcquiredProviderAccountUsageSnapshot(snapshot, { kind: 'acquired', acquiredAtMs: 1_000 }), { targets: [target] });
             await scheduler.flush(1_000);
-            expect(get).toHaveBeenCalledTimes(1);
+            expect(get.mock.calls.filter(call => String(call[0]).includes('/provider-account-usage/record?'))).toHaveLength(1);
             expect(get.mock.calls[0]?.[0]).toContain('/provider-account-usage/record?');
             expect(post).toHaveBeenCalledTimes(1);
             expect(post.mock.calls[0]?.[1]).not.toHaveProperty('material');
-            expect(await scheduler.recordInBandSnapshot(snapshot, { targets: [target] })).toMatchObject({ status: 'already_persisted' });
+            expect(await scheduler.recordInBandSnapshot(normalizeAcquiredProviderAccountUsageSnapshot(snapshot, { kind: 'acquired', acquiredAtMs: 1_000 }), { targets: [target] })).toMatchObject({ status: 'already_persisted' });
         } finally { scheduler.dispose(); post.mockRestore(); get.mockRestore(); }
     });
 
@@ -143,13 +214,13 @@ describe('provider account usage persistence scheduler', () => {
         const snapshot = createSnapshot();
         const targets = [createTarget()];
         try {
-            await scheduler.recordInBandSnapshot(snapshot, { targets });
+            await scheduler.recordInBandSnapshot(normalizeAcquiredProviderAccountUsageSnapshot(snapshot, { kind: 'acquired', acquiredAtMs: 1_000 }), { targets });
             await expect.poll(() => post.mock.calls.length).toBe(1);
-            for (let index = 0; index < 10; index++) await scheduler.recordInBandSnapshot(snapshot, { targets });
+            for (let index = 0; index < 10; index++) await scheduler.recordInBandSnapshot(normalizeAcquiredProviderAccountUsageSnapshot(snapshot, { kind: 'acquired', acquiredAtMs: 1_000 }), { targets });
             release();
             await scheduler.flush(1_000);
             expect(post).toHaveBeenCalledTimes(1);
-            await scheduler.recordInBandSnapshot({ ...snapshot, planLabel: 'changed' }, { targets });
+            await scheduler.recordInBandSnapshot(normalizeAcquiredProviderAccountUsageSnapshot({ ...snapshot, planLabel: 'changed' }, { kind: 'acquired', acquiredAtMs: 1_000 }), { targets });
             await scheduler.flush(1_000);
             expect(post).toHaveBeenCalledTimes(2);
             expect(post.mock.calls[1]?.[1]).toMatchObject({ snapshot: { planLabel: 'changed' } });
@@ -168,9 +239,9 @@ describe('provider account usage persistence scheduler', () => {
         const initial = createSnapshot({ recoveryCreditDetails: { grant: { remainingCount: 2, appliesToProviderLimitIds: ['weekly'] } } });
         const changed = createSnapshot({ recoveryCreditDetails: { grant: { remainingCount: 1, appliesToProviderLimitIds: ['weekly'], unavailableReason: 'cooldown' } } });
         try {
-            await scheduler.recordInBandSnapshot(initial, { targets: [createTarget()] });
+            await scheduler.recordInBandSnapshot(normalizeAcquiredProviderAccountUsageSnapshot(initial, { kind: 'acquired', acquiredAtMs: 1_000 }), { targets: [createTarget()] });
             await scheduler.flush(1_000);
-            expect(await scheduler.recordInBandSnapshot(changed, { targets: [createTarget()] })).toMatchObject({ status: 'enqueued' });
+            expect(await scheduler.recordInBandSnapshot(normalizeAcquiredProviderAccountUsageSnapshot(changed, { kind: 'acquired', acquiredAtMs: 1_000 }), { targets: [createTarget()] })).toMatchObject({ status: 'enqueued' });
             await scheduler.flush(1_000);
             const write = post.mock.calls.at(-1)?.[1];
             expect(post.mock.calls.at(-1)?.[0]).toContain('/v4/connect/qualified/provider-account-usage');
@@ -194,14 +265,14 @@ describe('provider account usage persistence scheduler', () => {
         const refreshed = createSnapshot({ subscription: { ...previous.subscription!, observedAtMs: 950 } });
         const targets = [createTarget()];
         try {
-            await scheduler.recordInBandSnapshot(previous, { targets });
+            await scheduler.recordInBandSnapshot(normalizeAcquiredProviderAccountUsageSnapshot(previous, { kind: 'acquired', acquiredAtMs: 1_000 }), { targets });
             await scheduler.flush(1_000);
-            expect(await scheduler.recordInBandSnapshot(refreshed, { targets })).toMatchObject({ status: 'enqueued' });
+            expect(await scheduler.recordInBandSnapshot(normalizeAcquiredProviderAccountUsageSnapshot(refreshed, { kind: 'acquired', acquiredAtMs: 1_000 }), { targets })).toMatchObject({ status: 'enqueued' });
             await scheduler.flush(1_000);
             const first = QualifiedProviderAccountUsageWriteV4Schema.parse(writeQualifiedProviderAccountUsage.mock.calls[0]![0].write);
             const latest = writeQualifiedProviderAccountUsage.mock.calls[1]![0].write;
             expect(latest).toMatchObject({ fetchedAt: 1_000, snapshot: { subscription: { observedAtMs: 950 } }, metadata: { materialFingerprint: first.metadata?.materialFingerprint } });
-            expect(await scheduler.recordInBandSnapshot(previous, { targets })).toMatchObject({ status: 'already_persisted', reason: 'unchanged_fresh' });
+            expect(await scheduler.recordInBandSnapshot(normalizeAcquiredProviderAccountUsageSnapshot(previous, { kind: 'acquired', acquiredAtMs: 1_000 }), { targets })).toMatchObject({ status: 'already_persisted', reason: 'unchanged_fresh' });
         } finally { scheduler.dispose(); }
     });
 
@@ -224,7 +295,7 @@ describe('provider account usage persistence scheduler', () => {
         });
 
         try {
-            await expect(scheduler.recordInBandSnapshot(snapshot, {
+            await expect(scheduler.recordInBandSnapshot(normalizeAcquiredProviderAccountUsageSnapshot(snapshot, { kind: 'acquired', acquiredAtMs: 1_000 }), {
                 targets: [target],
             })).resolves.toEqual({
                 status: 'enqueued',
@@ -248,7 +319,7 @@ describe('provider account usage persistence scheduler', () => {
                     },
                 }),
             });
-            await expect(scheduler.recordInBandSnapshot(snapshot, {
+            await expect(scheduler.recordInBandSnapshot(normalizeAcquiredProviderAccountUsageSnapshot(snapshot, { kind: 'acquired', acquiredAtMs: 1_000 }), {
                 targets: [target],
             })).resolves.toEqual({
                 status: 'already_persisted',
@@ -280,9 +351,9 @@ describe('provider account usage persistence scheduler', () => {
         });
 
         try {
-            await scheduler.recordInBandSnapshot(snapshot, { targets: [first] });
+            await scheduler.recordInBandSnapshot(normalizeAcquiredProviderAccountUsageSnapshot(snapshot, { kind: 'acquired', acquiredAtMs: 1_000 }), { targets: [first] });
             await scheduler.flush(1_000);
-            await expect(scheduler.recordInBandSnapshot(snapshot, {
+            await expect(scheduler.recordInBandSnapshot(normalizeAcquiredProviderAccountUsageSnapshot(snapshot, { kind: 'acquired', acquiredAtMs: 1_000 }), {
                 targets: [second],
             })).resolves.toEqual({
                 status: 'enqueued',
@@ -341,7 +412,7 @@ describe('provider account usage persistence scheduler', () => {
         });
 
         try {
-            await scheduler.recordInBandSnapshot(snapshot, {
+            await scheduler.recordInBandSnapshot(normalizeAcquiredProviderAccountUsageSnapshot(snapshot, { kind: 'acquired', acquiredAtMs: 1_000 }), {
                 targets: [createTarget({
                     source: {
                         ref: {
@@ -418,7 +489,7 @@ describe('provider account usage persistence scheduler', () => {
         });
 
         try {
-            await expect(scheduler.recordInBandSnapshot(createSnapshot())).resolves.toEqual({
+            await expect(scheduler.recordInBandSnapshot(normalizeAcquiredProviderAccountUsageSnapshot(createSnapshot(), { kind: 'acquired', acquiredAtMs: 1_000 }))).resolves.toEqual({
                 status: 'not_persisted',
                 reason: 'no_current_qualified_source',
             });
@@ -444,13 +515,13 @@ describe('provider account usage persistence scheduler', () => {
         const future = createSnapshot({ fetchedAtMs: 100_000, observedAtMs: 100_000 });
         const current = createSnapshot({ fetchedAtMs: 10_000, observedAtMs: 10_000 });
         try {
-            await expect(scheduler.recordInBandSnapshot(future, {
+            await expect(scheduler.recordInBandSnapshot(normalizeAcquiredProviderAccountUsageSnapshot(future, { kind: 'acquired', acquiredAtMs: 1_000 }), {
                 targets: [createTarget()],
             })).resolves.toEqual({
                 status: 'already_persisted',
                 reason: 'future_snapshot',
             });
-            await expect(scheduler.recordInBandSnapshot(current, {
+            await expect(scheduler.recordInBandSnapshot(normalizeAcquiredProviderAccountUsageSnapshot(current, { kind: 'acquired', acquiredAtMs: 1_000 }), {
                 targets: [createTarget()],
             })).resolves.toEqual({
                 status: 'enqueued',

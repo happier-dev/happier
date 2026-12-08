@@ -70,12 +70,11 @@ describe('the surface’s saved-view commands', () => {
                 order: 'oldest',
                 smartPolicy: { v: 1, precedence: ['activity', 'attention'] },
             }],
-            selectedViewId: STORED.viewId,
             revision: REVISION,
         });
 
         expect(read.kind).toBe('parsed');
-        expect(read.value.selectedViewId).toBe(STORED.viewId);
+        expect(read.value).not.toHaveProperty('selectedViewId');
         expect(read.value.views[0]?.smartPolicy).toEqual({ v: 1, precedence: ['activity', 'attention'] });
         expect(read.value.views[0]?.query).toBe('authentication');
         expect(read.value.views[0]?.filters.sources).toEqual([{ source: SOURCE }]);
@@ -95,7 +94,6 @@ describe('the surface’s saved-view commands', () => {
                 order: 'newest',
                 smartPolicy: { v: 1, precedence: ['attention', 'attention'] },
             }],
-            selectedViewId: STORED.viewId,
             revision: REVISION,
         });
 
@@ -109,13 +107,19 @@ describe('the surface’s saved-view commands', () => {
         expect(readTriageSavedViewsProjectionV1({
             availability: 'unavailable',
             views: [],
-            selectedViewId: null,
             revision: REVISION,
         }).kind).toBe('unreadable');
         expect(readTriageSavedViewsProjectionV1({
             availability: 'absent',
             views: [],
-            selectedViewId: null,
         }).kind).toBe('absent');
     });
+});
+
+it('preserves a source-owned field sort across save, rename and projection reads', () => {
+  const sort = { field: 'created', direction: 'asc' } as const;
+  const sorted = { ...STORED, sort };
+  expect(triageRenameSavedViewInputV1(sorted, 'Renamed', REVISION)).toMatchObject({ sort });
+  expect(triageUpdateSavedViewInputV1(sorted, { ...EDITED_LENS, sort, view: 'list' }, REVISION)).toMatchObject({ sort });
+  expect(readTriageSavedViewsProjectionV1({ availability: 'parsed', views: [sorted] }).value.views[0]).toMatchObject({ sort });
 });

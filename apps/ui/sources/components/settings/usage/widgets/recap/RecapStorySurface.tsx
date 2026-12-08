@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Pressable, View } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
+import type { UsageRecapComposed } from '@happier-dev/protocol/usage/usageRecap';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import Animated, {
     useAnimatedStyle,
@@ -9,7 +10,7 @@ import Animated, {
     withTiming,
 } from 'react-native-reanimated';
 
-import { StorySheetFrame } from '@/components/ui/storyDeck';
+import { StorySheetFrame } from '@/components/ui/storyDeck/StorySheetFrame';
 import { WizardStepDots } from '@/components/onboarding/ui/WizardStepDots';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -30,11 +31,13 @@ import { MeterBar } from '@/components/ui/lists/MeterBar';
 import { Heatmap, RankedRows } from '@happier-dev/plugin-ui/presentation';
 import { ChartTooltip } from '@/components/ui/charts';
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
-import { usageActivityGridPresentation, useUsageActivityGridTooltip } from '../../usageGridPresentation';
+import { usageActivityGridPresentation, useUsageActivityGridTooltip, UsageGridValues } from '../../usageGridPresentation';
+import { usageChartValuesLabels } from '../usageChartHost';
 import { usageSignatureAccent, withUsageAccentAlpha } from '../../usageAccent';
 import { formatIdentifierLabel } from '@/utils/format/usageNumbers';
-import { buildRecapStorySlides, type RecapStorySlide, type RecapStorySlideId } from '@/sync/domains/usage/recap/buildRecapStorySlides';
+import { buildRecapStorySlides, type RecapStorySlideId } from '@/sync/domains/usage/recap/buildRecapStorySlides';
 import { Icon } from '@/components/ui/icons/Icon';
+import { useCurrentUiContextLocalCommands, type CurrentUiContextCommandInvocation } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 
 /**
  * Opt-in recap story mode (L6 T4) — the ONLY place the theatrical layer lives.
@@ -50,9 +53,9 @@ export type RecapStorySurfaceProps = Readonly<{
     filters: UsageFilterState;
     query?: import('@happier-dev/protocol/inputs/usageQuery').UsageQuery;
     cacheSavings: UsageCacheSavingsViewModel | null;
-    sessionId?: string;
+    recap?: UsageRecapComposed;
     onDismiss?: () => void;
-    onShare?: () => void;
+    onShare?: (invocation: CurrentUiContextCommandInvocation) => void;
     testID?: string;
 }>;
 
@@ -86,10 +89,9 @@ const styles = StyleSheet.create((theme) => ({
         justifyContent: 'center',
         gap: 14,
     },
+    // The slide's period in sentence case, quiet over its figure (house rule: no uppercase tracked labels).
     label: {
-        ...Typography.variant('meta', 'semiBold'),
-        letterSpacing: 0.8,
-        textTransform: 'uppercase',
+        ...Typography.variant('label', 'medium'),
         color: theme.colors.text.secondary,
     },
     value: {
@@ -98,6 +100,23 @@ const styles = StyleSheet.create((theme) => ({
         lineHeight: 74,
         letterSpacing: -2,
         color: theme.colors.text.primary,
+    },
+    figureLine: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        alignItems: 'baseline',
+        columnGap: theme.space.s10,
+    },
+    figureGroup: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        alignItems: 'baseline',
+        maxWidth: '100%',
+        columnGap: theme.space.s10,
+    },
+    figureAside: {
+        ...Typography.variant('title'),
+        color: theme.colors.text.secondary,
     },
     subtitle: {
         fontSize: 16,
@@ -170,10 +189,15 @@ const GRADIENT_FILL = {
  * so every card has a distinct, quarantined depth without introducing a
  * second hue. Values are gradient start/end points in [0,1] space.
  */
-const SLIDE_BACKDROPS: Record<RecapStorySlideId, Readonly<{
+type RecapStoryBackdrop = Readonly<{
     wash: Readonly<{ start: { x: number; y: number }; end: { x: number; y: number } }>;
     glow: Readonly<{ start: { x: number; y: number }; end: { x: number; y: number } }>;
-}>> = {
+}>;
+const FACT_BACKDROP: RecapStoryBackdrop = {
+    wash: { start: { x: 0, y: 1 }, end: { x: 0.9, y: 0.1 } },
+    glow: { start: { x: 1, y: 0.2 }, end: { x: 0.2, y: 0.9 } },
+};
+const SLIDE_BACKDROPS: Partial<Record<RecapStorySlideId, RecapStoryBackdrop>> = {
     usage: {
         wash: { start: { x: 0.5, y: 0 }, end: { x: 0.5, y: 0.85 } },
         glow: { start: { x: 1, y: 1 }, end: { x: 0.2, y: 0.2 } },
@@ -189,10 +213,6 @@ const SLIDE_BACKDROPS: Record<RecapStorySlideId, Readonly<{
     cache: {
         wash: { start: { x: 0.5, y: 1 }, end: { x: 0.5, y: 0.1 } },
         glow: { start: { x: 0, y: 0 }, end: { x: 0.9, y: 0.8 } },
-    },
-    rhythm: {
-        wash: { start: { x: 0, y: 1 }, end: { x: 0.9, y: 0.1 } },
-        glow: { start: { x: 1, y: 0.2 }, end: { x: 0.2, y: 0.9 } },
     },
 };
 
@@ -249,33 +269,44 @@ export function RecapStorySurface(props: RecapStorySurfaceProps): React.ReactEle
             filters: props.filters,
             query: props.query,
             cacheSavings: props.cacheSavings,
+            recap: props.recap,
         }),
-        [props.cacheSavings, props.filters, props.viewModel, props.query],
+        [props.cacheSavings, props.filters, props.viewModel, props.query, props.recap],
     );
 
-    const slide = slides[Math.min(index, Math.max(0, slides.length - 1))];
+    const activeIndex = Math.min(index, Math.max(0, slides.length - 1));
+    const slide = slides[activeIndex];
     // ONE signature accent (D-1); per-slide identity comes from gradient
     // geometry + choreography, never from a different hue.
     const accentColor = usageSignatureAccent(theme);
-    const activityCell = useUsageActivityGridTooltip(accentColor, slide?.visual?.kind === 'activityMatrix' ? slide.visual.rowSize : 7);
+    const activityCell = useUsageActivityGridTooltip(accentColor, slide?.visual?.kind === 'activityMatrix' ? slide.visual.rowSize : 7, slide?.label ?? t('usage.activity'));
 
     const goForward = React.useCallback(() => {
-        setIndex((current) => {
-            if (current >= slides.length - 1) {
-                props.onDismiss?.();
-                return current;
-            }
-            return current + 1;
-        });
-    }, [props, slides.length]);
+        if (activeIndex < slides.length - 1) {
+            setIndex(activeIndex + 1);
+            return { ok: true, result: { status: 'changed' } } as const;
+        }
+        if (!props.onDismiss) return { ok: true, result: { status: 'unchanged' } } as const;
+        props.onDismiss();
+        return { ok: true, result: { status: 'closed' } } as const;
+    }, [activeIndex, props.onDismiss, slides.length]);
 
     const goBack = React.useCallback(() => {
-        setIndex((current) => Math.max(0, current - 1));
-    }, []);
+        if (activeIndex === 0) return { ok: true, result: { status: 'unchanged' } } as const;
+        setIndex(activeIndex - 1);
+        return { ok: true, result: { status: 'changed' } } as const;
+    }, [activeIndex]);
 
-    const share = React.useCallback(() => {
-        props.onShare?.();
+    const share = React.useCallback((invocation: CurrentUiContextCommandInvocation) => {
+        props.onShare?.(invocation);
     }, [props.onShare]);
+    const commands = useCurrentUiContextLocalCommands(slide ? [
+        { key: 'forward', title: t('common.continue'), invoke: goForward },
+        { key: 'back', title: t('common.back'), invoke: goBack },
+        ...(props.onShare ? [{ key: 'share', title: t('usage.recap.shareImage'),
+            invoke: (_input: unknown, _context: unknown, invocation: CurrentUiContextCommandInvocation) => share(invocation) }] : []),
+        ...(props.onDismiss ? [{ key: 'close', title: t('common.close'), invoke: props.onDismiss }] : []),
+    ] : [], { foregroundOverlay: true });
 
     if (!slide) {
         return null;
@@ -285,7 +316,7 @@ export function RecapStorySurface(props: RecapStorySurfaceProps): React.ReactEle
     // softer counter-glow, both alpha steps of the ONE accent; geometry varies
     // per slide (SLIDE_BACKDROPS). Minimal level renders a flat static sheet.
     const theatrical = motion.effectsEnabled || motion.level === 'subtle';
-    const backdrop = SLIDE_BACKDROPS[slide.id];
+    const backdrop = SLIDE_BACKDROPS[slide.id] ?? FACT_BACKDROP;
     const washColors: [string, string, string] = [
         withUsageAccentAlpha(accentColor, theme.dark ? 0.52 : 0.3),
         withUsageAccentAlpha(accentColor, theme.dark ? 0.16 : 0.09),
@@ -299,15 +330,20 @@ export function RecapStorySurface(props: RecapStorySurfaceProps): React.ReactEle
 
     let visual: React.ReactNode = null;
     if (slide.visual?.kind === 'activityMatrix') {
+        const grid = usageActivityGridPresentation(slide.visual.activity, accentColor, theme.colors.background.canvas, slide.visual.squareCount, slide.visual.rowSize,
+            props.query?.timeZoneOffsetMinutes ?? props.viewModel.timeZoneOffsetMinutes ?? 0);
         visual = (
-            <Heatmap
-                theme={projectPluginUiTheme(theme)}
-                {...usageActivityGridPresentation(slide.visual.activity, accentColor, theme.colors.background.canvas, slide.visual.squareCount, slide.visual.rowSize,
-                    props.query?.timeZoneOffsetMinutes ?? props.viewModel.timeZoneOffsetMinutes ?? 0)}
-                unknownLabel={t('usage.noData.title')}
-                renderCell={activityCell}
-                showReadout={false}
-            />
+            <>
+                <Heatmap
+                    theme={projectPluginUiTheme(theme)}
+                    {...grid}
+                    unknownLabel={t('usage.noData.title')}
+                    renderCell={activityCell}
+                    showReadout={false}
+                />
+                <UsageGridValues theme={projectPluginUiTheme(theme)} label={slide.label} cells={grid.cells} valueColumn={t('usage.tokens')}
+                    labels={usageChartValuesLabels()} testID="usage-recap-activity" />
+            </>
         );
     } else if (slide.visual?.kind === 'progress') {
         visual = <MeterBar tone="neutral" fillFraction={slide.visual.ratio}
@@ -316,14 +352,15 @@ export function RecapStorySurface(props: RecapStorySurfaceProps): React.ReactEle
             progressAccessibilityLabel={slide.label} />;
     } else if (slide.visual?.kind === 'rankBars') {
         visual = <RankedRows theme={projectPluginUiTheme(theme)} label={slide.label} size="tile"
+            unknownLabel={t('usage.board.plans.cellUnknown')}
             barAppearance={{ minimumVisibleFraction: 0.1, fillOpacity: 0.92, zeroFillOpacity: 0.25, trackColor: theme.colors.background.canvas }}
             rows={slide.visual.rows.map(row => ({ ...row, id: row.label, color: accentColor }))}
             renderRow={(row, rowVisual) => <ChartTooltip triggerTestID={`usage-rank-bar-${row.label}`} title={row.label}
-                value={row.value?.toLocaleString() ?? '—'} accentColor={accentColor}>{rowVisual}</ChartTooltip>} />;
+                value={row.value?.toLocaleString() ?? t('usage.board.plans.cellUnknown')} accentColor={accentColor}>{rowVisual}</ChartTooltip>} />;
     }
 
     return (
-        <StorySheetFrame testID={props.testID ?? 'usage-recap-story'} onDismiss={props.onDismiss}>
+        <StorySheetFrame testID={props.testID ?? 'usage-recap-story'} onDismiss={() => { void commands.invoke('close'); }}>
             <View style={styles.root}>
                 <View style={styles.controls}>
                     <Pressable
@@ -331,7 +368,7 @@ export function RecapStorySurface(props: RecapStorySurfaceProps): React.ReactEle
                         accessibilityRole="button"
                         accessibilityLabel={t('usage.recap.shareImage')}
                         style={styles.controlButton}
-                        onPress={share}
+                        onPress={() => { void commands.invoke('share'); }}
                     >
                         <Icon name="share" size={16} color={theme.colors.text.secondary} />
                     </Pressable>
@@ -340,7 +377,7 @@ export function RecapStorySurface(props: RecapStorySurfaceProps): React.ReactEle
                         accessibilityRole="button"
                         accessibilityLabel={t('common.close')}
                         style={styles.controlButton}
-                        onPress={() => props.onDismiss?.()}
+                        onPress={() => { void commands.invoke('close'); }}
                     >
                         <Icon name="x" size={16} color={theme.colors.text.secondary} />
                     </Pressable>
@@ -376,20 +413,28 @@ export function RecapStorySurface(props: RecapStorySurfaceProps): React.ReactEle
                     <SlideEnter animate={animateSlide}>
                         <Text style={[styles.label, { color: accentColor }]}>{slide.label}</Text>
                         {slide.numericValue !== null ? (
-                            <AnimatedNumber
-                                testID="usage-recap-story-value"
-                                value={slide.numericValue}
-                                format={() => slide.value}
-                                emphasisPulse
-                                emphasisColor={accentColor}
-                                textStyle={styles.value}
-                            />
+                            // Only the figure is set at display size; "at least" and the unit stay small beside it, and
+                            // the figure with its unit wraps whole under the qualifier where the width runs out (R2).
+                            <View style={styles.figureLine}>
+                                {slide.qualifier ? <Text style={styles.figureAside}>{slide.qualifier}</Text> : null}
+                                <View style={styles.figureGroup}>
+                                    <AnimatedNumber
+                                        testID="usage-recap-story-value"
+                                        value={slide.numericValue}
+                                        format={() => slide.value}
+                                        emphasisPulse
+                                        emphasisColor={accentColor}
+                                        textStyle={styles.value}
+                                    />
+                                    {slide.unit ? <Text style={styles.figureAside}>{slide.unit}</Text> : null}
+                                </View>
+                            </View>
                         ) : (
                             <Text style={styles.value} numberOfLines={2} adjustsFontSizeToFit>
                                 {formatIdentifierLabel(slide.value)}
                             </Text>
                         )}
-                        <Text style={styles.subtitle}>{slide.subtitle}</Text>
+                        {slide.subtitle ? <Text style={styles.subtitle}>{slide.subtitle}</Text> : null}
                         {visual ? <View style={styles.visualWrap}>{visual}</View> : null}
                     </SlideEnter>
 
@@ -400,14 +445,14 @@ export function RecapStorySurface(props: RecapStorySurfaceProps): React.ReactEle
                             accessibilityRole="button"
                             accessibilityLabel={t('common.back')}
                             style={styles.tapZoneBack}
-                            onPress={goBack}
+                            onPress={() => { void commands.invoke('back'); }}
                         />
                         <Pressable
                             testID="usage-recap-story-forward"
                             accessibilityRole="button"
                             accessibilityLabel={t('common.continue')}
                             style={styles.tapZoneForward}
-                            onPress={goForward}
+                            onPress={() => { void commands.invoke('forward'); }}
                         />
                     </View>
                 </View>

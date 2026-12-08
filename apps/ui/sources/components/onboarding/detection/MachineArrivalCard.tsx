@@ -9,6 +9,7 @@ import { Typography } from '@/constants/Typography';
 import { t, tLoose } from '@/text';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import { buildMachineAddCommand } from '@/components/machines/add/machineAddCommand';
+import { useMachineAddHomeTargetAtUrl } from '@/components/machines/add/machineAddHomeTarget';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 
 import { useAwaitedMachineArrival, type AwaitedMachineArrivalBaseline } from './useAwaitedMachineArrival';
@@ -82,23 +83,25 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
 }));
 
-function useSetupCommands(serverUrl: string | null | undefined): Readonly<{ posix: string; windows: string }> {
-    return React.useMemo(() => ({
-        posix: buildMachineAddCommand({ kind: 'joinHome', os: 'linux', descriptor: null, profileSource: null, fallbackHomeUrl: serverUrl ?? null }),
-        windows: buildMachineAddCommand({ kind: 'joinHome', os: 'windows', descriptor: null, profileSource: null, fallbackHomeUrl: serverUrl ?? null }),
-    }), [serverUrl]);
+/** The one command that joins a machine to the Home at `serverUrl`, per OS (null when no target can be built). */
+export function useMachineJoinCommands(serverUrl: string | null | undefined) {
+    const target = useMachineAddHomeTargetAtUrl(serverUrl);
+    return React.useMemo(() => {
+        const commands = {
+            macos: buildMachineAddCommand({ ...target, kind: 'joinHome', os: 'macos', remote: true }),
+            linux: buildMachineAddCommand({ ...target, kind: 'joinHome', os: 'linux', remote: true }),
+            windows: buildMachineAddCommand({ ...target, kind: 'joinHome', os: 'windows', remote: true }),
+        };
+        return Object.values(commands).some(Boolean) ? commands : null;
+    }, [target]);
 }
 
 function CommandBlock(props: Readonly<{
     serverUrl?: string | null;
 }>): React.ReactElement {
-    const commands = useSetupCommands(props.serverUrl);
-    return (
-        <OsCommandBlock
-            testID="machine-arrival-card-command-setup"
-            commands={{ macos: commands.posix, linux: commands.posix, windows: commands.windows }}
-        />
-    );
+    const commands = useMachineJoinCommands(props.serverUrl);
+    if (!commands) return <Text>{t('common.unavailable')}</Text>;
+    return <OsCommandBlock testID="machine-arrival-card-command-setup" commands={commands} />;
 }
 
 function useArrivalCallback(

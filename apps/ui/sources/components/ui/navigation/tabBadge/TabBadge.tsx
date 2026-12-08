@@ -9,6 +9,8 @@ import { Typography } from '@/constants/Typography';
 import { formatBadgeCount } from './tabBadgeModel';
 
 const styles = StyleSheet.create((theme) => ({
+    // In a row's trailing slot (a menu row, a list row) the badge stands in the row's flow instead of over a glyph.
+    inline: { position: 'relative', top: 0, right: 0 },
     countBadge: {
         position: 'absolute',
         top: -3,
@@ -61,11 +63,16 @@ const styles = StyleSheet.create((theme) => ({
         width: 6,
         height: 6,
         borderRadius: 3,
-        backgroundColor: theme.colors.text.primary,
+        // A quiet dot, in the rail's muted ink (`AppRailBadge` neutral): "something to read", never a pull.
+        backgroundColor: theme.colors.text.tertiary,
     },
     /** Needs you: the one colour a tab dot may carry, the same amber as every waiting-for-you signal. */
     dotAttention: {
         backgroundColor: theme.colors.state.attention.foreground,
+    },
+    /** Failed: rose is for failure only (DESIGN.md), so a failing page's dot never reads as a wait. */
+    dotDanger: {
+        backgroundColor: theme.colors.state.danger.foreground,
     },
     diffChip: {
         position: 'absolute',
@@ -105,11 +112,15 @@ const styles = StyleSheet.create((theme) => ({
 }));
 
 type TabBadgeProps =
-    | Readonly<{ variant: 'dot'; tone?: 'neutral' | 'attention'; style?: StyleProp<ViewStyle>; testID?: string }>
+    | Readonly<{ variant: 'dot'; tone?: 'neutral' | 'attention' | 'danger'; inline?: boolean; style?: StyleProp<ViewStyle>; testID?: string }>
     | Readonly<{
         variant: 'count';
         size?: 'default' | 'compact';
         value: number;
+        /** In a row's trailing slot rather than over a tab glyph. */
+        inline?: boolean;
+        /** A count already said in words ("1.8K", "~402"): shown as is instead of `value`. */
+        text?: string;
         max?: number;
         tone?: 'attention' | 'neutral';
         style?: StyleProp<ViewStyle>;
@@ -140,7 +151,7 @@ export function TabBadge(props: TabBadgeProps): React.ReactElement {
                 accessible={false}
                 accessibilityElementsHidden
                 importantForAccessibility="no-hide-descendants"
-                style={[styles.dot, props.tone === 'attention' ? styles.dotAttention : null, props.style]}
+                style={[styles.dot, props.tone === 'attention' ? styles.dotAttention : props.tone === 'danger' ? styles.dotDanger : null, props.inline ? styles.inline : null, props.style]}
             />
         );
     }
@@ -157,10 +168,11 @@ export function TabBadge(props: TabBadgeProps): React.ReactElement {
                     props.size === 'compact' ? styles.countBadgeCompact : null,
                     props.tone === 'neutral' ? (props.size === 'compact' ? styles.countBadgeNeutralCompact : styles.countBadgeNeutral) : null,
                     props.size === 'compact' && props.tone === 'neutral' ? { backgroundColor: paintColor(theme.colors.surface.elevated) } : null,
+                    props.inline ? styles.inline : null,
                     props.style ?? null,
                 ]}
             >
-                <Text style={[styles.countText, props.size === 'compact' ? styles.compactText : null, props.size === 'compact' && props.tone === 'neutral' ? styles.countTextNeutralCompact : null]}>{formatBadgeCount(props.value, props.max)}</Text>
+                <Text style={[styles.countText, props.size === 'compact' ? styles.compactText : null, props.size === 'compact' && props.tone === 'neutral' ? styles.countTextNeutralCompact : null]}>{props.text ?? formatBadgeCount(props.value, props.max)}</Text>
             </View>
         );
     }

@@ -1,10 +1,24 @@
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { FetchedMachineRow } from '@/sync/engine/machines/syncMachines';
-import { AccessibleMachineAccessV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { AccessibleMachineAccessV1Schema, type MachineAccessRoleV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MachineKeyBasisV1Schema, MachinePublishedRowWireV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { PluginProjectionV2Schema, type PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { MachineAgentInventoryItemSchema, type CapabilitiesDetectResponse } from '@happier-dev/protocol/capabilities';
 import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
+import type { BugReportMachineDiagnosticsSnapshot } from '@happier-dev/protocol/diagnostics/bugReportMachineDiagnostics';
+
+/** Complete daemon RPC wire response; doctor-only tests replace the snapshot they exercise. */
+export function createMachineDiagnosticsFixture(overrides: Partial<BugReportMachineDiagnosticsSnapshot> = {}): BugReportMachineDiagnosticsSnapshot {
+    return {
+        daemonState: null,
+        daemonLogs: [],
+        doctorSnapshot: null,
+        runtime: { cwd: '/project', platform: 'linux', nodeVersion: 'v22' },
+        stackContext: null,
+        ...overrides,
+    };
+}
 
 /** Current HTTP batch wire, backed by the same explicit external rows as exact reads. */
 export function createMachineReadBatchResponseFixture(body: unknown, readMachine: (machineId: string) => unknown | null): Response {
@@ -16,8 +30,9 @@ export function createMachineReadBatchResponseFixture(body: unknown, readMachine
 }
 
 /** Plain transport fixtures intentionally admit any requested Machine ID for this Account. */
-export function createPlainMachineReadHttpResponseFixture(path: string, init?: RequestInit, accountId = 'artifact-account'): Response | null {
-    const read = (id: string) => createPlainMachineRowFixture({ id, accountId });
+export function createPlainMachineReadHttpResponseFixture(path: string, init?: RequestInit, accountId = 'artifact-account', machineOverrides?: Partial<Machine>): Response | null {
+    const read = (id: string) => createPlainMachineRowFixture({ id, accountId,
+        ...(machineOverrides ? { machine: createMachineFixture({ activeAt: Date.now(), ...machineOverrides, id }) } : {}) });
     if (path === '/v1/machines/read-batch' && init?.method === 'POST') return createMachineReadBatchResponseFixture(init.body, read);
     const exact = /^\/v1\/machines\/([^/]+)$/.exec(path);
     if (exact && (init?.method ?? 'GET') === 'GET') return Response.json({ machine: read(decodeURIComponent(exact[1]!)) });
@@ -58,24 +73,31 @@ export function createReadyMachineAgentInventoryFixture(agents: readonly Readonl
 }
 
 /** Already-hydrated client row; pending/locked fixtures override its admitted availability. */
+/** Complete Machine metadata; tests override only the facts they exercise. */
+export function createMachineMetadataFixture(overrides: Partial<NonNullable<Machine['metadata']>> = {}): NonNullable<Machine['metadata']> {
+    return {
+        host: 'tester.local',
+        platform: 'darwin',
+        happyCliVersion: '0.0.0-test',
+        happyHomeDir: '/Users/tester/.happy-dev',
+        homeDir: '/Users/tester',
+        ...overrides,
+    };
+}
+
 export function createMachineFixture(overrides: Partial<Machine> = {}): Machine {
     const createdAt = overrides.createdAt ?? 1;
     const updatedAt = overrides.updatedAt ?? createdAt;
 
     return {
         id: 'machine-1',
+        managedMachineRef: null,
         seq: 1,
         createdAt,
         updatedAt,
         active: true,
         activeAt: updatedAt,
-        metadata: {
-            host: 'tester.local',
-            platform: 'darwin',
-            happyCliVersion: '0.0.0-test',
-            happyHomeDir: '/Users/tester/.happy-dev',
-            homeDir: '/Users/tester',
-        },
+        metadata: createMachineMetadataFixture(),
         metadataVersion: 1,
         daemonState: null,
         daemonStateVersion: 1,
@@ -94,17 +116,61 @@ export function createMachineListByServerIdFixture(
 }
 
 /** A Home census row, not an already-opened client projection. */
-export function createPlainMachineRowFixture(input: Readonly<{ id: string; accountId: string; machine?: Machine }>): FetchedMachineRow {
+export function createPlainMachineRowFixture(input: Readonly<{ id: string; accountId: string; machine?: Machine }>): FetchedMachineRow & {
+    access: ReturnType<typeof AccessibleMachineAccessV1Schema.parse>;
+} {
     const machine = input.machine ?? createMachineFixture({ id: input.id, activeAt: Date.now() });
     return {
         id: machine.id, kind: 'persistent', seq: machine.seq,
+        managedMachineRef: machine.managedMachineRef ?? null,
         createdAt: machine.createdAt, updatedAt: machine.updatedAt,
         active: machine.active, activeAt: machine.activeAt,
+        ...(machine.presenceProtocolVersion === 1 ? { presenceProtocolVersion: 1 as const } : {}),
         metadata: encodePlainMachineStoredContent(machine.metadata), metadataVersion: machine.metadataVersion,
         daemonState: machine.daemonState == null ? null : encodePlainMachineStoredContent(machine.daemonState), daemonStateVersion: machine.daemonStateVersion,
         dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
-        revokedAt: null, replacedByMachineId: null, installationId: 'test-installation',
+        ...(machine.operationProtocolCapabilities ? { operationProtocolCapabilities: machine.operationProtocolCapabilities } : {}),
+        ...(machine.operationProtocolCapabilitiesRevision !== undefined
+            ? { operationProtocolCapabilitiesRevision: machine.operationProtocolCapabilitiesRevision } : {}),
+        revokedAt: null, replacedByMachineId: null,
+        installationId: machine.installationId === undefined ? 'test-installation' : machine.installationId,
+        ...(machine.installationPublicKey === undefined ? {} : { installationPublicKey: machine.installationPublicKey }),
         access: AccessibleMachineAccessV1Schema.parse(machine.access ?? { custodian: { accountId: input.accountId, displayName: 'Test Account' },
             role: 'manage', resourceMode: 'plain', accessState: 'ready' }),
     };
+}
+
+/**
+ * A Plain owner Machine as Sync holds it after hydrating `createPlainMachineRowFixture`'s row: the same
+ * row facts plus the content mode and access Sync reads before any Machine RPC. A bare
+ * `createMachineFixture` has neither, which no hydrated available Machine lacks, so Machine RPC
+ * owners rightly refuse it as "content mode unknown".
+ */
+export function createHydratedPlainMachineFixture(input: Readonly<{ id: string; accountId: string; machine?: Partial<Machine> }>): Machine {
+    const machine = createMachineFixture({ ...input.machine, id: input.id });
+    const row = createPlainMachineRowFixture({ id: input.id, accountId: input.accountId, machine });
+    return { ...machine, storageMode: 'plain', dataEncryptionKey: row.dataEncryptionKey, access: row.access,
+        installationId: row.installationId, installationPublicKey: row.installationPublicKey };
+}
+
+/** Ready Plain recipient wire: no opening key; the custodian's write basis stays explicit. */
+export function createPlainSharedMachineRowFixture(input: Readonly<{
+    id: string;
+    custodianAccountId: string;
+    role?: MachineAccessRoleV1;
+    machine?: Machine;
+}>): FetchedMachineRow {
+    const owner = createPlainMachineRowFixture({ id: input.id, accountId: input.custodianAccountId, machine: input.machine });
+    const row = {
+        ...owner,
+        storageMode: 'plain' as const,
+        dataEncryptionKey: null,
+        keyBasis: MachineKeyBasisV1Schema.parse({ dataEncryptionKey: owner.dataEncryptionKey,
+            metadataVersion: owner.metadataVersion, daemonStateVersion: owner.daemonStateVersion }),
+        access: AccessibleMachineAccessV1Schema.parse({ ...owner.access,
+            custodian: { accountId: input.custodianAccountId, displayName: 'Owner' },
+            role: input.role ?? 'use', resourceMode: 'plain', accessState: 'ready' }),
+    };
+    MachinePublishedRowWireV1Schema.parse(row);
+    return row;
 }

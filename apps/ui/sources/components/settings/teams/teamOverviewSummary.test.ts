@@ -122,6 +122,23 @@ describe('resolveTeamOverviewAttention', () => {
     ]);
   });
 
+  it('asks the billing owner first about a seat waiting for their yes, and not about one already being added', () => {
+    expect(
+      resolveTeamOverviewAttention({
+        sources: [failedSource],
+        invitations: [],
+        seatRequests: [
+          { id: 'seat-1', accountId: 'acc-eva', requestedRole: 'member', status: 'pending_approval', createdAt: '2026-12-05T09:00:00.000Z' },
+          { id: 'seat-2', accountId: 'acc-jun', requestedRole: 'admin', status: 'pending_confirmation', createdAt: '2026-12-05T10:00:00.000Z' },
+        ],
+        now: 2,
+      }),
+    ).toEqual([
+      { kind: 'seat_request', requestId: 'seat-1', accountId: 'acc-eva', requestedRole: 'member', askedAt: '2026-12-05T09:00:00.000Z' },
+      { kind: 'directory_failed', sourceId: 'source-a', name: 'Acme directory' },
+    ]);
+  });
+
   it('ignores an undelivered email on an invitation that is no longer waiting', () => {
     expect(
       resolveTeamOverviewAttention({

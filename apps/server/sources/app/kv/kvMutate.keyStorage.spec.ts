@@ -11,6 +11,10 @@ function createStorageBoundary() {
             writes.push(input.data.key);
             return { version: 0 };
         }),
+        createMany: vi.fn(async (input: { data: ReadonlyArray<{ key: string }> }) => {
+            for (const row of input.data) writes.push(row.key);
+            return { count: input.data.length };
+        }),
     };
     // Only the persistent DB boundary is replaced; the real CAS owner runs.
     const tx = { userKVStore } as unknown as Tx;

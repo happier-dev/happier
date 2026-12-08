@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
 import { AgentIdV1Schema } from '../../agents/agentIdV1.js';
 import { McpServerRuleV1Schema, McpServerConfigOverrideFieldsV1Schema, ReachPlaceV1Schema,
@@ -102,6 +102,7 @@ export const DaemonMcpServersTestErrorCodeSchema = lazyZodSchema(() => z.enum([
   'server_disabled',
   'materialization_failed',
   'mcp_connect_failed',
+  'mcp_sign_in_required',
   'mcp_list_tools_failed',
 ]));
 export type DaemonMcpServersTestErrorCode = z.infer<typeof DaemonMcpServersTestErrorCodeSchema>;

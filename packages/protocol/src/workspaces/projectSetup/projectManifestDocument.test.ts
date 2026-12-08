@@ -4,6 +4,46 @@ import { ProjectManifestV1Schema, ProjectManifestV1StoredSchema } from './projec
 import { editProjectManifestDocument, readProjectManifestDocument } from './projectManifestDocument.js';
 
 describe('project manifest documents', () => {
+  it('preserves opted-in worktree slots and named service runtime declarations through document projection', () => {
+    const manifest = { version: 1, worktreePorts: { enabled: true, slots: 2 }, services: {
+      web: { source: { kind: 'command', command: 'serve' }, runtime: { primary: true, terminal: true, title: 'Web', autostart: true } },
+      api: { source: { kind: 'command', command: 'api' }, runtime: { portSlot: 1 } },
+      worker: { source: { kind: 'command', command: 'jobs' } },
+    } };
+    const document = readProjectManifestDocument(JSON.stringify(manifest));
+    expect(document).toMatchObject({ status: 'valid', manifest });
+    expect(ProjectManifestV1Schema.safeParse(manifest).success).toBe(true);
+    const disabled = { ...manifest, worktreePorts: { enabled: false } };
+    expect(readProjectManifestDocument(JSON.stringify(disabled)))
+      .toMatchObject({ status: 'valid', manifest: disabled });
+  });
+  it('rejects conflicting allocated service slots before a launch consumer selects a port', () => {
+    const source = { kind: 'command', command: 'serve' };
+    for (const services of [
+      { web: { source, runtime: { portSlot: 2 } } },
+      { web: { source, runtime: { primary: true, portSlot: 1 } } },
+      { web: { source, runtime: { primary: true } }, api: { source, runtime: { primary: true } } },
+      { web: { source, runtime: { portSlot: 1 } }, api: { source, runtime: { portSlot: 1 } } },
+    ]) {
+      expect(ProjectManifestV1Schema.safeParse({ version: 1, worktreePorts: { enabled: true, slots: 2 }, services }).success).toBe(false);
+    }
+  });
+  it('accepts distinct authored environment names without changing their identity', () => {
+    const manifest = { version: 1, environmentVariables: [
+      { name: 'TOKEN', kind: 'secret', required: true },
+      { name: 'TOKEN_URL', kind: 'config', required: false },
+    ] };
+    expect(ProjectManifestV1Schema.parse(manifest).environmentVariables).toEqual(manifest.environmentVariables);
+    expect(readProjectManifestDocument(JSON.stringify(manifest)).status).toBe('valid');
+  });
+  it('rejects duplicate authored environment names instead of selecting an arbitrary requirement', () => {
+    const manifest = { version: 1, environmentVariables: [
+      { name: 'TOKEN', kind: 'secret', required: true },
+      { name: 'TOKEN', kind: 'config', required: false },
+    ] };
+    expect(ProjectManifestV1Schema.safeParse(manifest).success).toBe(false);
+    expect(readProjectManifestDocument(JSON.stringify(manifest)).status).toBe('invalid');
+  });
   it('explains invalid fields with their location and required value instead of schema jargon', () => {
     const document = readProjectManifestDocument('{"version":2,"scripts":{"test":{"execution":false,"source":{"kind":"command","command":"echo ok"}}}}');
     expect(document.status).toBe('invalid');
@@ -46,7 +86,7 @@ describe('project manifest documents', () => {
     expect(readProjectManifestDocument('{\n"version":').bytes).toBe('{\n"version":');
     expect(readProjectManifestDocument('{"version":1,"scripts":{"bad":{"source":{"kind":"native","tool":"make","file":"../Makefile","target":"all"}}}}').status).toBe('invalid');
     expect(readProjectManifestDocument('{"version":1,"scripts":{"bad":{"future":true}}}').status).toBe('invalid');
-    expect(readProjectManifestDocument('{"version":1,"environment":{"kind":"toolchain","tool":"nix_flake"}}').status).toBe('valid');
+    expect(readProjectManifestDocument('{"version":1,"toolchain":{"kind":"toolchain","tool":"nix_flake"}}').status).toBe('valid');
   });
 
   it('keeps optional observed memory demand and converts edited demand to declared', () => {
@@ -59,12 +99,12 @@ describe('project manifest documents', () => {
   });
 
   it('retains nested unknown step fields and qualified environment facts through contained edits', () => {
-    const document = readProjectManifestDocument('{"version":1,"environment":{"kind":"pluginToolchain","adapter":{"pluginId":"example.pixi","localId":"environment","future":true},"configPath":"pixi.toml"},"workspace":{"setup":[{"kind":"command","command":"before","future":{"retain":true}}]},"environmentVariables":[{"name":"TOKEN","kind":"secret","required":true,"future":true}]}');
+    const document = readProjectManifestDocument('{"version":1,"toolchain":{"kind":"pluginToolchain","adapter":{"pluginId":"example.pixi","localId":"environment","future":true},"configPath":"pixi.toml"},"workspace":{"setup":[{"kind":"command","command":"before","future":{"retain":true}}]},"environmentVariables":[{"name":"TOKEN","kind":"secret","required":true,"future":true}]}');
     expect(document.status).toBe('valid');
     const edited = editProjectManifestDocument(document, [{ kind: 'set', path: ['workspace', 'setup', 0, 'command'], value: 'after' }]);
     if (edited.status !== 'valid') throw new Error('valid manifest required');
     expect(edited.bytes).toContain('"command":"after","future":{"retain":true}');
-    expect(edited.manifest.environment).toEqual({ kind: 'pluginToolchain', adapter: { pluginId: 'example.pixi', localId: 'environment' }, configPath: 'pixi.toml' });
+    expect(edited.manifest.toolchain).toEqual({ kind: 'pluginToolchain', adapter: { pluginId: 'example.pixi', localId: 'environment' }, configPath: 'pixi.toml' });
     expect(edited.manifest.environmentVariables).toEqual([{ name: 'TOKEN', kind: 'secret', required: true }]);
     expect(edited.diagnostics.filter(d => d.code === 'unrecognized_key')).toHaveLength(3);
   });

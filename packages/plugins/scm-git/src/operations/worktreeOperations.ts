@@ -17,10 +17,10 @@ import { runScmCommand } from '../runtime.js';
 import { buildScmNonInteractiveEnv } from '../providers/shared/nonInteractiveEnv.js';
 import { mapGitErrorCode } from '../remote.js';
 import { createGitWorkspaceCheckoutAtDefaultPath } from './materializeGitWorkspaceCheckout.js';
-import { lstat, rm, readFile } from 'node:fs/promises';
-import { basename, dirname, join, toNamespacedPath } from 'node:path';
-import { canonicalAbsolutePathsEqual, canonicalizePath, isCanonicalAbsolutePathInsideRoot } from '@happier-dev/plugin-sdk/fs';
-import { inspectGitCheckoutIdentity } from '../checkoutIdentity.js';
+import { canonicalizeRepositoryPath, readRepositoryFileSystem } from '../repositoryFileSystem.js';
+import { basename, dirname, join } from 'node:path';
+import { canonicalAbsolutePathsEqual, isCanonicalAbsolutePathInsideRoot } from '@happier-dev/plugin-sdk/fs';
+import { inspectGitCheckoutIdentity, resolveGitMainWorktreePath } from '../checkoutIdentity.js';
 import { parseGitWorktreeListPorcelain } from '../worktreeListParser.js';
 import { withGitWorktreeMutation } from './worktreeMutationQueue.js';
 import { readGitRetentionKind } from './worktreeRetentionFacts.js';
@@ -41,28 +41,6 @@ function trimCommandOutput(value: string | null | undefined): string {
     return String(value ?? '').trim();
 }
 
-function resolveParentPath(path: string): string | null {
-    const normalizedPath = trimCommandOutput(path).replace(/\\/g, '/').replace(/\/+$/g, '');
-    const lastSlashIndex = normalizedPath.lastIndexOf('/');
-    if (lastSlashIndex <= 0) {
-        return null;
-    }
-
-    return normalizedPath.slice(0, lastSlashIndex);
-}
-
-function resolveRepositoryRootPath(params: Readonly<{
-    sourceRootPath: string;
-    gitCommonDir: string | null | undefined;
-}>): string {
-    const normalizedCommonDir = trimCommandOutput(params.gitCommonDir).replace(/\\/g, '/').replace(/\/+$/g, '');
-    if (normalizedCommonDir.endsWith('/.git')) {
-        return resolveParentPath(normalizedCommonDir) ?? params.sourceRootPath;
-    }
-
-    return params.sourceRootPath;
-}
-
 async function resolveCreateWorktreePaths(context: ScmBackendContext): Promise<{
     sourceRootPath: string;
     repositoryRootPath: string;
@@ -78,21 +56,19 @@ async function resolveCreateWorktreePaths(context: ScmBackendContext): Promise<{
         ? trimCommandOutput(sourceRootResult.stdout) || context.cwd
         : context.cwd;
 
-    const gitCommonDirResult = await runScmCommand({
+    const worktreesResult = await runScmCommand({
         bin: 'git',
         cwd: context.cwd,
-        args: ['rev-parse', '--path-format=absolute', '--git-common-dir'],
+        args: ['worktree', 'list', '--porcelain', '-z'],
         timeoutMs: 15_000,
         env: buildScmNonInteractiveEnv(),
     });
 
     return {
         sourceRootPath,
-        repositoryRootPath: gitCommonDirResult.success
-            ? resolveRepositoryRootPath({
-                sourceRootPath,
-                gitCommonDir: gitCommonDirResult.stdout,
-            })
+        repositoryRootPath: worktreesResult.success
+            ? await resolveGitMainWorktreePath({ worktreesOutput: worktreesResult.stdout,
+                currentWorktreePath: sourceRootPath }) ?? sourceRootPath
             : sourceRootPath,
     };
 }
@@ -170,6 +146,7 @@ export async function gitWorktreeCreate(input: {
         });
         return {
             success: true,
+            reused: materialized.reused,
             worktreePath: materialized.targetPath,
             branchName: materialized.branchName,
             sourceRootPath: resolvedPaths.sourceRootPath,
@@ -209,9 +186,12 @@ export async function gitWorktreeRemove(input: {
     }
 
     return withGitWorktreeMutation(input.context.cwd, async () => {
-        const path = validatedPath.value;
+        // Git removes the registered checkout behind a directory alias. Use
+        // that same path for admission and for checking the removal result.
+        const path = await canonicalizeRepositoryPath(validatedPath.value);
         input.context.assertFilesystemPathAuthorized?.(path);
         const before = await readPathIdentity(path);
+        let missingWorktree: Parameters<NonNullable<ScmBackendContext['beforeFilesystemMutation']>>[0];
         if (before?.isDirectory() && !before.isSymbolicLink() && input.context.beforeFilesystemMutation
             && await readGitRetentionKind(path, input.context.cwd, input.context.retainedSourcePath ?? path)) {
             const remove = readCurrentBackendRuntimeServices()?.removeRetainedPath;
@@ -226,7 +206,9 @@ export async function gitWorktreeRemove(input: {
                 args: ['worktree', 'list', '--porcelain', '-z'], env: buildScmNonInteractiveEnv() });
             if (!listed.success) return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_FAILED, error: listed.stderr };
             const registered = parseGitWorktreeListPorcelain({ worktreesOutput: listed.stdout, currentWorktreePath: null });
-            if (!registered.some(entry => canonicalAbsolutePathsEqual(entry.path, path))) {
+            const retained = registered.find(entry => canonicalAbsolutePathsEqual(entry.path, path));
+            if (retained) missingWorktree = { physicalRootPath: retained.path, alreadyAbsent: true };
+            else {
                 await input.context.beforeFilesystemMutation();
                 if (await readPathIdentity(path)) return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.INVALID_PATH,
                     error: 'The removed worktree path became occupied' };
@@ -234,25 +216,25 @@ export async function gitWorktreeRemove(input: {
             }
         }
         const identity = before ? await inspectGitCheckoutIdentity({ cwd: path }) : null;
-        const physicalPath = identity ? await canonicalizePath(path) : path;
         if (identity) {
             const list = await runScmCommand({ bin: 'git', cwd: input.context.cwd,
                 args: ['worktree', 'list', '--porcelain', '-z'], env: buildScmNonInteractiveEnv() });
             if (!list.success) return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_FAILED, error: list.stderr };
             const nested = parseGitWorktreeListPorcelain({ worktreesOutput: list.stdout, currentWorktreePath: null })
-                .some(entry => !canonicalAbsolutePathsEqual(entry.path, physicalPath) && isCanonicalAbsolutePathInsideRoot(physicalPath, entry.path));
+                .some(entry => !canonicalAbsolutePathsEqual(entry.path, path) && isCanonicalAbsolutePathInsideRoot(path, entry.path));
             if (nested) return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.INVALID_REQUEST,
                 error: 'Nested registered worktrees must be removed first' };
         }
         let retainedEntry: string | null = null;
         if (identity) {
             try {
-                const lock = (await readFile(join(identity.gitDirPath, 'locked'), 'utf8')).trim();
+                const files = readRepositoryFileSystem();
+                const lock = Buffer.from(await files.readFile(files.commandPaths?.fromCommandPath(join(identity.gitDirPath, 'locked')) ?? join(identity.gitDirPath, 'locked'))).toString('utf8').trim();
                 if (lock.startsWith('happier-trash:')) retainedEntry = lock.slice('happier-trash:'.length);
             } catch { /* Ordinary worktrees are unlocked. */ }
         }
 
-        await input.context.beforeFilesystemMutation?.();
+        await input.context.beforeFilesystemMutation?.(missingWorktree);
         const result = await runScmCommand({
             bin: 'git',
             cwd: input.context.cwd,
@@ -265,19 +247,20 @@ export async function gitWorktreeRemove(input: {
         if (after) {
             const registered = await runScmCommand({ bin: 'git', cwd: input.context.cwd,
                 args: ['worktree', 'list', '--porcelain', '-z'], env: buildScmNonInteractiveEnv() });
-            const repositoryRoot = identity ? dirname(identity.commonDirPath) : input.context.detection.rootPath ?? input.context.cwd;
-            const guarded = isCanonicalAbsolutePathInsideRoot(join(repositoryRoot, '.dev', 'worktree'), physicalPath)
+            const repositoryRoot = registered.success ? await resolveGitMainWorktreePath({
+                worktreesOutput: registered.stdout, currentWorktreePath: input.context.detection.rootPath }) : null;
+            const guarded = (repositoryRoot !== null && isCanonicalAbsolutePathInsideRoot(join(repositoryRoot, '.dev', 'worktree'), path))
                 || (retainedEntry !== null && basename(path) === 'payload' && basename(dirname(path)) === retainedEntry);
             const registeredPaths = registered.success ? parseGitWorktreeListPorcelain({ worktreesOutput: registered.stdout, currentWorktreePath: null }) : null;
             const fresh = await readPathIdentity(path);
             const repository = identity ? await inspectGitCheckoutIdentity({ cwd: input.context.cwd }) : null;
             const same = before && fresh && before.dev === fresh.dev && before.ino === fresh.ino && fresh.isDirectory() && !fresh.isSymbolicLink()
                 && identity && repository && canonicalAbsolutePathsEqual(identity.commonDirPath, repository.commonDirPath);
-            if (!guarded || !same || !registeredPaths || registeredPaths.some(entry => canonicalAbsolutePathsEqual(entry.path, physicalPath) || isCanonicalAbsolutePathInsideRoot(physicalPath, entry.path))) {
+            if (!guarded || !same || !registeredPaths || registeredPaths.some(entry => canonicalAbsolutePathsEqual(entry.path, path) || isCanonicalAbsolutePathInsideRoot(path, entry.path))) {
                 return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_FAILED,
                     error: `Worktree removal left an unverified path: ${path}`, stderr: result.stderr };
             }
-            await rm(toNamespacedPath(path), { recursive: true, force: true });
+            await readRepositoryFileSystem().rm(path, { recursive: true, force: true });
             after = await readPathIdentity(path);
             if (after) return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_FAILED, error: `Worktree path remains after removal: ${path}` };
             return { success: true, stdout: result.stdout, stderr: result.stderr };
@@ -302,7 +285,7 @@ export async function gitWorktreeRemove(input: {
 }
 
 async function readPathIdentity(path: string) {
-    try { return await lstat(toNamespacedPath(path), { bigint: true }); }
+    try { return await readRepositoryFileSystem().lstat(path); }
     catch (error) { if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return null; throw error; }
 }
 

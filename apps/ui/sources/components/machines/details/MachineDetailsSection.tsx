@@ -1,36 +1,24 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { hasProviderMachineStateV1 } from '@happier-dev/protocol/providers/settings/operationsV1';
-import { composeProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
-import { MACHINE_PAGE_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/machineConnection';
-import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 
-import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
-import { useMachinesDoor } from '@/components/machines/page/machinesDoor';
-import { machinesIndexHref } from '@/components/settings/machines/collection/machineCollectionModel';
+import { OrganizationPolicyMachineNotice } from '@/components/organizationPolicy/OrganizationPolicyMachineNotice';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import { Modal } from '@/modal';
 import type { Machine } from '@/sync/domains/state/storageTypes';
-import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
-import { useProviderCatalog } from '@/sync/store/useProviderCatalog';
-import { sync } from '@/sync/sync';
-import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
+import { ManagedMachineNativeObservation, useManagedEnrolledMachine } from '@/components/settings/machines/managed/ManagedMachineSections';
+import { useMachinePresenceSummary } from '@/components/sessions/model/useMachinePresenceSummary';
 import { formatOSPlatform } from '@/utils/sessions/sessionUtils';
-import { fireAndForget } from '@/utils/system/fireAndForget';
+import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
+
+import { machineIdentifierStyles } from './machineIdentifierStyles';
+import { useMachineRemoval } from './useMachineRemoval';
 
 const styles = StyleSheet.create((theme) => ({
-    identifier: {
-        ...Typography.mono(),
-        fontSize: 12.5,
-        color: theme.colors.text.secondary,
-    },
     leaveActions: {
         flexDirection: 'row',
         flexWrap: 'wrap',
@@ -45,6 +33,12 @@ const styles = StyleSheet.create((theme) => ({
     },
 }));
 
+function MachineLastSeenItem({ activeAt }: Readonly<{ activeAt: number | null }>) {
+    return <Item title={t('machine.lastSeen')}
+        detail={activeAt ? formatAsOfTime(activeAt) : t('machine.never')}
+        mode="info" showChevron={false} />;
+}
+
 /**
  * The machine's identifiers and facts (Details sub-page), then Remove machine: the irreversible action
  * closes the page, with its consequence beneath it.
@@ -52,64 +46,21 @@ const styles = StyleSheet.create((theme) => ({
 export const MachineDetailsSection = React.memo(function MachineDetailsSection(props: Readonly<{
     machine: Machine;
     serverId: string;
+    lastSeenAtOnOpen?: number | null;
 }>) {
-    const router = useRouter();
-    const door = useMachinesDoor();
     const { machine } = props;
     const machineId = machine.id;
-    const machineServerId = props.serverId;
     const metadata = machine.metadata;
-    const stopExecution = useMountedActionExecution(machineServerId, { openOnRequest: true });
-    const expectedSettingsScope = useAccountSettingsScope();
-    const providerCatalog = useProviderCatalog(expectedSettingsScope);
-    const [isRevokingMachine, setIsRevokingMachine] = React.useState(false);
-    const [isProviderCleanupPending, setIsProviderCleanupPending] = React.useState(false);
-    const hasDurableProviderCleanup = React.useMemo(() => {
-        if (!machine.revokedAt) return false;
-        if (providerCatalog?.status !== 'ready' || !providerCatalog.data) return true;
-        return hasProviderMachineStateV1(composeProviderSettingsV1(providerCatalog.data, {}), machineId);
-    }, [machine.revokedAt, machineId, providerCatalog?.status, providerCatalog?.data]);
-    const providerCleanupPending = isProviderCleanupPending || hasDurableProviderCleanup;
-
-    const handleRevokeMachine = React.useCallback(() => {
-        if (isRevokingMachine) return;
-        if (machine.revokedAt && !providerCleanupPending) return;
-        fireAndForget((async () => {
-            setIsRevokingMachine(true);
-            try {
-                const execution = await stopExecution.execute('machines.remove', { serverId: machineServerId, machineId });
-                if (!execution.ok && (execution.errorCode === 'cancelled'
-                    || isActionApprovalDeclinedErrorCode(execution.errorCode))) return;
-                const result = execution.ok ? MACHINE_PAGE_ACTION_OUTPUT_SCHEMAS['machines.remove'].parse(execution.result) : null;
-                if (!result?.ok) {
-                    if (result && 'machineRevoked' in result && result.machineRevoked) {
-                        setIsProviderCleanupPending(true);
-                        await sync.refreshMachinesThrottled({ staleMs: 0, force: true });
-                        await Modal.alert(t('common.error'), t('settingsProviders.errors.machineCleanupPendingDescription'));
-                    } else {
-                        await Modal.alert(t('common.error'), resolveActionExecutionFailureMessage(execution, t('errors.operationFailed')) ?? t('errors.operationFailed'));
-                    }
-                    return;
-                }
-                setIsProviderCleanupPending(false);
-                await sync.refreshMachinesThrottled({ staleMs: 0, force: true });
-                // The machine is gone: its pages close onto the Machines index of the same door.
-                router.replace(machinesIndexHref(door) as never);
-            } finally {
-                setIsRevokingMachine(false);
-            }
-        })(), { tag: 'MachineDetailsSection.revokeMachine' });
-    }, [door, isRevokingMachine, machine.revokedAt, machineId, machineServerId, providerCleanupPending, router, stopExecution]);
-
-    const removeMachineFootnote = providerCleanupPending
-        ? t('settingsProviders.errors.machineCleanupPendingDescription')
-        : machine.revokedAt
-            ? t('machine.actions.removeMachineAlreadyRemoved')
-            : t('machine.actions.removeMachineConfirmBody');
+    const managed = useManagedEnrolledMachine({ enrolledMachineId: machine.id, serverId: props.serverId });
+    const presence = useMachinePresenceSummary(props.serverId, machine.id);
+    const startedAt = machine.daemonState?.startedAt;
+    const removal = useMachineRemoval({ machine, serverId: props.serverId });
 
     return (
         <>
             <ItemGroup title={t('machineDetailPage.detailsTitle')}>
+                {managed.machine ? <ManagedMachineNativeObservation machine={managed.machine}
+                    runningSince={presence.reachability === 'reachable' && typeof startedAt === 'number' ? startedAt : undefined} /> : null}
                 <Item
                     title={t('machine.host')}
                     detail={metadata?.host || t('status.unknown')}
@@ -119,7 +70,7 @@ export const MachineDetailsSection = React.memo(function MachineDetailsSection(p
                 <Item
                     title={t('machine.machineId')}
                     detail={machineId}
-                    detailStyle={styles.identifier}
+                    detailStyle={machineIdentifierStyles.identifier}
                     copy={machineId}
                     mode="info"
                     showChevron={false}
@@ -136,7 +87,7 @@ export const MachineDetailsSection = React.memo(function MachineDetailsSection(p
                     <Item
                         title={t('machine.homeDirectory')}
                         detail={metadata.homeDir}
-                        detailStyle={styles.identifier}
+                        detailStyle={machineIdentifierStyles.identifier}
                         mode="info"
                         showChevron={false}
                     />
@@ -157,12 +108,7 @@ export const MachineDetailsSection = React.memo(function MachineDetailsSection(p
                         showChevron={false}
                     />
                 )}
-                <Item
-                    title={t('machine.lastSeen')}
-                    detail={machine.activeAt ? new Date(machine.activeAt).toLocaleString() : t('machine.never')}
-                    mode="info"
-                    showChevron={false}
-                />
+                <MachineLastSeenItem activeAt={props.lastSeenAtOnOpen ?? machine.activeAt} />
                 <Item
                     title={t('machine.metadataVersion')}
                     detail={String(machine.metadataVersion)}
@@ -171,7 +117,10 @@ export const MachineDetailsSection = React.memo(function MachineDetailsSection(p
                 />
             </ItemGroup>
 
-            <ItemGroup surface="none" accessibilityLabel={t('machine.actions.removeMachine')}>
+            <OrganizationPolicyMachineNotice summary={metadata?.organizationPolicySummaryV1}
+                lastReported={presence.reachability === 'unreachable'} />
+
+            {removal.offered ? <ItemGroup surface="none" accessibilityLabel={t('machine.actions.removeMachine')}>
                 <View style={styles.leaveActions}>
                     <RoundButton
                         testID="machine-detail-remove"
@@ -179,14 +128,14 @@ export const MachineDetailsSection = React.memo(function MachineDetailsSection(p
                         display="destructive"
                         title={t('machine.actions.removeMachine')}
                         titleNumberOfLines="complete"
-                        accessibilityHint={removeMachineFootnote}
-                        disabled={isRevokingMachine || (Boolean(machine.revokedAt) && !providerCleanupPending)}
-                        loading={isRevokingMachine}
-                        onPress={handleRevokeMachine}
+                        accessibilityHint={removal.consequence}
+                        disabled={removal.disabled}
+                        loading={removal.loading}
+                        onPress={removal.remove}
                     />
                 </View>
-                <Text testID="machine-detail-remove-footnote" style={styles.footnote}>{removeMachineFootnote}</Text>
-            </ItemGroup>
+                <Text testID="machine-detail-remove-footnote" style={styles.footnote}>{removal.consequence}</Text>
+            </ItemGroup> : null}
         </>
     );
 });

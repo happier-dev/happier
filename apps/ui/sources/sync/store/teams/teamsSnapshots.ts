@@ -1,25 +1,54 @@
 import {
+    teamDirectoryQueryKeyV1,
     teamGroupsQueryKeyV1,
     type TeamMembersListFilterV1,
     type TeamMembershipV1,
     type TeamCredentialResourceCatalogEntryV1,
+    type TeamCredentialExternalApiKeySummaryV1,
+    type TeamCredentialSourceResourceAdministrationV1,
+    type TeamCredentialSourceCandidateListOutputV1,
+    type TeamCredentialResourceActivityEventV1,
+    type TeamCredentialUsageQueryResultV1,
+    type TeamCredentialUsageLimitV1,
     type TeamCredentialResourceSummaryV1,
     type TeamCredentialViewerCapabilitiesV1,
     type TeamGroupV1,
+    type TeamGroupMemberV1,
+    type TeamInvitationRowV1,
+    type TeamDirectoryGroupPageV1,
+    type TeamDirectoryPeoplePageV1,
+    type TeamDirectorySourceSummaryV1,
+    type TeamExternalGroupBindingV1,
     type TeamSummaryV1,
+    type TeamSharedResourceSummaryRowV1,
 } from '@happier-dev/protocol/teams';
+import { teamSharedResourceSummaryRowKeyV1 } from '@happier-dev/protocol/teams/teamShareableResourceKindV1';
 import type { ProviderBrokerApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import type { MachinePoolViewV1 } from '@happier-dev/protocol/machines/pools/v1';
 import type { HomeDomainFailure } from '@/sync/ops/teams/teamActionClient';
+import type { ManagedMachinePresetListEntryV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
+import type { TeamSharedMachineListItem } from '@/sync/ops/teams/teamSharedMachines';
+import type { TeamPage } from '@/sync/engine/teams/loadTeamPageRange';
+import type { SavedSecretCatalogResultV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import type { ArtifactActionResultV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import type { ReviewListResponseV1 } from '@happier-dev/protocol/reviews/reviewListV1';
+import type { DiscussionOpenedSummaryV1 } from '@happier-dev/protocol/discussions/actions';
 import { snapshotReferenceSelectionKey } from '@/sync/domains/scope/snapshotReferenceSelectionKey';
-import { areSnapshotProjectionsEquivalent as areProjectionsEquivalent, preserveUnchangedSnapshotRows } from '@/sync/domains/scope/preserveUnchangedSnapshotRows';
+import { managedIdentityQueryKey } from '@/sync/store/home/governance/homeGovernanceSnapshots';
+import { CredentialCatalogPublication } from './credentialCatalogPublication';
+import { areSnapshotProjectionsEquivalent as areProjectionsEquivalent, retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 
 import {
+    readServerAccountScopeOwnerLifetime,
     serverAccountScopeKeySuffix,
+    serverAccountScopedResourceKey,
     type ServerAccountScope,
+    type ServerAccountScopeLifetime,
 } from '@/sync/domains/scope/serverAccountScope';
 import {
     serverAccountScopedTeamKey,
     serverAccountScopedTeamResourceKey,
+    teamSetupStepId,
     type TeamAddress,
 } from '@/sync/domains/teams/teamAddress';
 import {
@@ -151,6 +180,15 @@ export type TeamCredentialResourcesSnapshot = Readonly<{
     error: ScopedSnapshotError | null;
 }>;
 
+export type TeamSharedResourcesSummarySnapshot = Readonly<{
+    scope: ServerAccountScope;
+    address: TeamAddress;
+    lifetime: ServerAccountScopeLifetime;
+    data: readonly TeamSharedResourceSummaryRowV1[] | null;
+    status: 'loading' | 'ready' | 'error';
+    error: HomeDomainFailure | null;
+}>;
+
 /**
  * Recipient-safe credential choices for one exact Home Account, Team and optional application.
  *
@@ -158,10 +196,16 @@ export type TeamCredentialResourcesSnapshot = Readonly<{
  * changing a manager's search/filter must not reopen the same entitlement
  * read, and an entitlement outage must not blank otherwise usable admin rows.
  */
-export type TeamCredentialResourceCatalogSnapshot = Readonly<{
-    scope: ServerAccountScope;
+type TeamCredentialResourceCatalogDemand = Readonly<{
     address: TeamAddress;
     application?: ProviderBrokerApplicationBindingV1;
+    executionMachineId?: string;
+    resourceId?: string;
+}>;
+
+type TeamCredentialResourceCatalogAddress = TeamCredentialResourceCatalogDemand & Readonly<{ scope: ServerAccountScope }>;
+
+export type TeamCredentialResourceCatalogSnapshot = TeamCredentialResourceCatalogAddress & Readonly<{
     status: ScopedSnapshotStatus;
     data: readonly TeamCredentialResourceCatalogEntryV1[] | null;
     lastObservedAt: number | null;
@@ -192,12 +236,154 @@ const groupLists = new Map<string, TeamGroupsSnapshot>();
 const memberLists = new Map<string, TeamMembersSnapshot>();
 const groups = new Map<string, TeamGroupSnapshot>();
 const credentialLists = new Map<string, TeamCredentialResourcesSnapshot>();
-const credentialCatalogs = new Map<string, TeamCredentialResourceCatalogSnapshot>();
+const credentialCatalogs = new CredentialCatalogPublication();
 const credentialResources = new Map<string, TeamCredentialResourceSnapshot>();
-const listeners = new Set<() => void>();
+const sharedResourceSummaries = new Map<string, TeamSharedResourcesSummarySnapshot>();
 
-function notify(): void {
-    for (const listener of [...listeners]) {
+/** Retained Team-filtered observations have their own query and credential lifetime. */
+function createTeamObservations<Data>() {
+    const observations = new Map<string, Readonly<{
+        data: Data;
+        lifetime: ServerAccountScopeLifetime;
+    }>>();
+    return {
+        get(key: string) {
+            const observation = observations.get(key);
+            return observation?.lifetime.isCurrent() ? observation.data : undefined;
+        },
+        findForTeam<T>(scope: ServerAccountScope, address: TeamAddress, find: (data: Data) => T | undefined): T | undefined {
+            const prefix = serverAccountScopedTeamKey(scope, address);
+            for (const [key, { data, lifetime }] of observations) {
+                if (key.startsWith(prefix) && lifetime.scope.serverId === scope.serverId
+                    && lifetime.scope.accountId === scope.accountId && lifetime.isCurrent()) {
+                    const match = find(data);
+                    if (match !== undefined) return match;
+                }
+            }
+        },
+        apply(key: string, lifetime: ServerAccountScopeLifetime, data: Data | null) {
+            if (!lifetime.isCurrent()) return;
+            if (data === null) observations.delete(key);
+            else observations.set(key, { data, lifetime: readServerAccountScopeOwnerLifetime(lifetime) });
+        },
+        clearForServer(serverId: string) {
+            for (const [key, observation] of observations) {
+                if (observation.lifetime.scope.serverId === serverId) observations.delete(key);
+            }
+        },
+        clear: () => observations.clear(),
+    };
+}
+
+export const teamSharedMachineObservations = createTeamObservations<readonly TeamSharedMachineListItem[]>();
+export const teamSharedMachinePoolObservations = createTeamObservations<readonly MachinePoolViewV1[]>();
+export type TeamSharedMachinePresetRow = Readonly<Pick<ManagedMachinePresetListEntryV1, 'id' | 'name'>>;
+export const teamSharedMachinePresetPages = createTeamObservations<TeamPage<TeamSharedMachinePresetRow>>();
+export const teamSharedSavedSecretPages = createTeamObservations<TeamPage<SavedSecretCatalogResultV1>>();
+export type TeamSharedArtifactRow = ArtifactActionResultV1<'artifact.list'>['items'][number] & Readonly<{
+    review?: ReviewListResponseV1['items'][number];
+}>;
+export const teamSharedArtifactPages = createTeamObservations<TeamPage<TeamSharedArtifactRow>>();
+export const teamSharedDiscussionPages = createTeamObservations<TeamPage<DiscussionOpenedSummaryV1>>();
+export const teamDirectorySourcePages = createTeamObservations<TeamPage<TeamDirectorySourceSummaryV1>>();
+
+export function readTeamDirectorySourceName(scope: ServerAccountScope, teamId: string, sourceId: string): string | null {
+    return teamDirectorySourcePages.get(managedIdentityQueryKey(scope, teamId))?.items
+        .find(source => source.id === sourceId && source.teamId === teamId)?.displayName ?? null;
+}
+
+export const teamInvitationPages = createTeamObservations<TeamPage<TeamInvitationRowV1>>();
+export const teamCredentialExternalApiKeyObservations = createTeamObservations<readonly TeamCredentialExternalApiKeySummaryV1[]>();
+export function teamCredentialExternalKeyObservationKey(scope: ServerAccountScope, address: TeamAddress, resourceId: string): string {
+    return serverAccountScopedTeamResourceKey(scope, address, 'credential-external-api-keys', resourceId);
+}
+
+export function readObservedTeamCredentialExternalKey(
+    scope: ServerAccountScope, teamId: string, resourceId: string, keyId: string,
+): TeamCredentialExternalApiKeySummaryV1 | undefined {
+    const key = teamCredentialExternalKeyObservationKey(scope, { serverId: scope.serverId, teamId }, resourceId);
+    return teamCredentialExternalApiKeyObservations.get(key)?.find(row => row.resourceId === resourceId && row.keyId === keyId);
+}
+
+export const teamCredentialUsageObservations = createTeamObservations<TeamCredentialUsageQueryResultV1>();
+export const teamCredentialLimitObservations = createTeamObservations<Readonly<{
+    resourceRevision: number;
+    limits: readonly TeamCredentialUsageLimitV1[];
+}>>();
+
+export function teamCredentialLimitsObservationKey(scope: ServerAccountScope, resourceId: string): string {
+    return serverAccountScopedResourceKey(scope, 'team-credential-limits', resourceId);
+}
+
+export function readObservedTeamCredentialLimit(
+    scope: ServerAccountScope, resourceId: string, resourceRevision: number, limitId: string,
+): TeamCredentialUsageLimitV1 | undefined {
+    const observation = teamCredentialLimitObservations.get(teamCredentialLimitsObservationKey(scope, resourceId));
+    return observation?.resourceRevision === resourceRevision ? observation.limits.find(row => row.id === limitId) : undefined;
+}
+export const teamGroupMemberPages = createTeamObservations<TeamPage<TeamGroupMemberV1>>();
+export const teamMemberGroupPages = createTeamObservations<TeamPage<TeamGroupV1>>();
+export const teamCredentialActivityPages = createTeamObservations<TeamPage<TeamCredentialResourceActivityEventV1>>();
+export const teamCredentialSourceResourcePages = createTeamObservations<TeamPage<TeamCredentialSourceResourceAdministrationV1>>();
+export const teamCredentialSourceCandidateObservations = createTeamObservations<TeamCredentialSourceCandidateListOutputV1>();
+export const teamDirectoryPeoplePages = createTeamObservations<TeamPage<TeamDirectoryPeoplePageV1['items'][number]>>();
+export const teamDirectoryGroupPages = createTeamObservations<TeamPage<TeamDirectoryGroupPageV1['items'][number]>>();
+export const teamExternalGroupBindingPages = createTeamObservations<TeamPage<TeamExternalGroupBindingV1>>();
+
+export function teamDirectoryGroupObservationKey(scope: ServerAccountScope, address: TeamAddress, sourceId: string, filter: string): string {
+    return serverAccountScopedTeamResourceKey(scope, address, 'directory-groups', sourceId, filter);
+}
+
+export function readTeamDirectoryGroupName(scope: ServerAccountScope, teamId: string, sourceId: string, externalGroupId: string): string | null {
+    const key = teamDirectoryGroupObservationKey(scope, { serverId: scope.serverId, teamId }, sourceId, '');
+    return teamDirectoryGroupPages.get(key)?.items
+        .find(group => group.sourceId === sourceId && group.externalGroupId === externalGroupId)?.displayName ?? null;
+}
+
+export function readObservedTeamExternalGroupBinding(scope: ServerAccountScope, teamId: string, bindingId: string) {
+    const address = { serverId: scope.serverId, teamId };
+    const directoryGroup = teamDirectoryGroupPages.findForTeam(scope, address, page =>
+        page.items.find(group => group.mapping.state === 'bound' && group.mapping.bindingId === bindingId));
+    if (directoryGroup) return { kind: 'directoryGroup' as const, displayName: directoryGroup.displayName };
+    const binding = teamExternalGroupBindingPages.findForTeam(scope, address, page =>
+        page.items.find(row => row.teamId === teamId && row.id === bindingId));
+    return binding ? { kind: 'teamGroup' as const, target: binding.target } : null;
+}
+const retainedTeamObservations = [
+    teamSharedMachineObservations,
+    teamSharedMachinePoolObservations,
+    teamSharedMachinePresetPages,
+    teamSharedSavedSecretPages,
+    teamSharedArtifactPages,
+    teamSharedDiscussionPages,
+    teamDirectorySourcePages,
+    teamInvitationPages,
+    teamCredentialExternalApiKeyObservations,
+    teamCredentialUsageObservations,
+    teamCredentialLimitObservations,
+    teamGroupMemberPages,
+    teamMemberGroupPages,
+    teamCredentialActivityPages,
+    teamCredentialSourceResourcePages,
+    teamCredentialSourceCandidateObservations,
+    teamDirectoryPeoplePages,
+    teamDirectoryGroupPages,
+    teamExternalGroupBindingPages,
+];
+const listeners = new Set<() => void>();
+type TeamsSnapshotSlice = 'directory' | 'team' | 'groups' | 'members'
+    | 'credentialResources' | 'credentialCatalog' | 'sharedResources';
+const sliceListeners = new Map<string, Set<() => void>>();
+
+function sliceKey(scope: ServerAccountScope, slice: TeamsSnapshotSlice): string {
+    return `${serverAccountScopeKeySuffix(scope)}${slice}`;
+}
+
+function notify(keys: readonly string[] = []): void {
+    credentialCatalogs.flush();
+    const selected = new Set(listeners);
+    for (const key of keys) for (const listener of sliceListeners.get(key) ?? []) selected.add(listener);
+    for (const listener of selected) {
         try {
             listener();
         } catch {
@@ -226,6 +412,10 @@ function credentialResourceKey(scope: ServerAccountScope, address: TeamAddress, 
     return `${serverAccountScopedTeamKey(scope, address)}${resourceId.length}:${resourceId}`;
 }
 
+function sharedResourceSummaryKey(scope: ServerAccountScope, address: TeamAddress): string {
+    return serverAccountScopedTeamKey(scope, address);
+}
+
 function credentialSnapshotMatches(
     snapshot: Readonly<{ scope: ServerAccountScope; address: TeamAddress }>,
     scope: ServerAccountScope,
@@ -238,12 +428,35 @@ function credentialSnapshotMatches(
 }
 
 /**
- * The one subscription for every Team projection in this owner.
+ * Team projection subscriptions; catalog consumers select their exact admitted demands.
  *
  * A surface subscribes once and reads whichever rows it needs synchronously, so
  * a list of cards never becomes a list of subscriptions.
  */
-export function subscribeTeamsSnapshots(listener: () => void): () => void {
+export function subscribeTeamsSnapshots(listener: () => void, selection?: Readonly<{
+    scope: ServerAccountScope | null | undefined;
+    credentialCatalogs: readonly TeamCredentialResourceCatalogDemand[];
+}> | Readonly<{ scopes: readonly ServerAccountScope[]; slices: readonly TeamsSnapshotSlice[] }>): () => void {
+    if (selection && 'slices' in selection) {
+        const keys = new Set(selection.scopes.flatMap(scope => selection.slices.map(slice => sliceKey(scope, slice))));
+        for (const key of keys) {
+            const registered = sliceListeners.get(key) ?? new Set();
+            registered.add(listener);
+            sliceListeners.set(key, registered);
+        }
+        return () => {
+            for (const key of keys) {
+                const registered = sliceListeners.get(key);
+                registered?.delete(listener);
+                if (registered?.size === 0) sliceListeners.delete(key);
+            }
+        };
+    }
+    if (selection) {
+        const { scope } = selection;
+        return credentialCatalogs.subscribe(scope ? selection.credentialCatalogs.map(demand =>
+            teamCredentialResourceCatalogKey(scope, demand.address, demand.application, demand.executionMachineId, demand.resourceId)) : [], listener);
+    }
     listeners.add(listener);
     return () => {
         listeners.delete(listener);
@@ -256,6 +469,40 @@ export function getTeamsDirectorySnapshot(
 ): TeamsDirectorySnapshot | null {
     if (!scope) return null;
     return directories.get(directoryKey(scope, queryKey)) ?? null;
+}
+
+const MEMBER_DIRECTORY_QUERY_KEYS = Object.freeze([
+    teamDirectoryQueryKeyV1({ v: 1, scope: 'member', archived: 'active' }),
+    teamDirectoryQueryKeyV1({ v: 1, scope: 'member', archived: 'archived' }),
+]);
+
+/**
+ * One Team's row in this Account's own Teams directory (active, then archived): the projection the Teams rail draws.
+ * A surface that opens before the Team itself is read (its header) shows what the rail already shows. A directory
+ * the Home refused says nothing about its Teams.
+ */
+export function readTeamsDirectoryRow(scope: ServerAccountScope | null | undefined, teamId: string): TeamSummaryV1 | null {
+    if (!scope) return null;
+    for (const queryKey of MEMBER_DIRECTORY_QUERY_KEYS) {
+        const snapshot = getTeamsDirectorySnapshot(scope, queryKey);
+        if (!snapshot || isAuthoritativeScopedSnapshotRefusal(snapshot.error)) continue;
+        const row = snapshot.data?.find(team => team.id === teamId);
+        if (row) return row;
+    }
+    return null;
+}
+
+/** Read a retained setup offer's Team even after the step has been dismissed. */
+export function readTeamSetupStepName(scope: ServerAccountScope, stepId: string): string | null {
+    if (!stepId.startsWith('team:')) return null;
+    for (const snapshot of directories.values()) {
+        if (snapshot.scope.serverId !== scope.serverId || snapshot.scope.accountId !== scope.accountId) continue;
+        if (isAuthoritativeScopedSnapshotRefusal(snapshot.error)) continue;
+        const team = snapshot.data?.find(team => team.hasSetup === true && team.viewerJoinedAt != null
+            && teamSetupStepId(scope, { serverId: scope.serverId, teamId: team.id }) === stepId);
+        if (team) return team.name;
+    }
+    return null;
 }
 
 /** Directory presentation facts, including cursor/currentness changes, independent of observation time. */
@@ -297,6 +544,60 @@ export function getTeamMembersSnapshot(
     return memberLists.get(teamMembersSnapshotKey(scope, address, queryKey)) ?? null;
 }
 
+export function getTeamSharedResourcesSummarySnapshot(
+    scope: ServerAccountScope | null | undefined,
+    address: TeamAddress | null | undefined,
+): TeamSharedResourcesSummarySnapshot | null {
+    if (!scope || !address) return null;
+    const snapshot = sharedResourceSummaries.get(sharedResourceSummaryKey(scope, address));
+    return snapshot?.lifetime.isCurrent() ? snapshot : null;
+}
+
+export function invalidateTeamSharedResourcesSummary(scope: ServerAccountScope, address: TeamAddress): void {
+    const current = getTeamSharedResourcesSummarySnapshot(scope, address);
+    if (!current || current.status === 'loading') return;
+    sharedResourceSummaries.set(sharedResourceSummaryKey(scope, address), Object.freeze({ ...current, status: 'loading' }));
+    notify([sliceKey(scope, 'sharedResources')]);
+}
+
+export function applyTeamSharedResourcesSummary(
+    scope: ServerAccountScope,
+    address: TeamAddress,
+    data: readonly TeamSharedResourceSummaryRowV1[],
+    lifetime: ServerAccountScopeLifetime,
+    current = true,
+): void {
+    const previous = getTeamSharedResourcesSummarySnapshot(scope, address);
+    sharedResourceSummaries.set(sharedResourceSummaryKey(scope, address), Object.freeze({
+        scope,
+        address,
+        lifetime: readServerAccountScopeOwnerLifetime(lifetime),
+        data: retainKeyedRows(previous?.data ?? null, data, teamSharedResourceSummaryRowKeyV1),
+        status: current ? 'ready' : 'loading',
+        error: null,
+    }));
+    notify([sliceKey(scope, 'sharedResources')]);
+}
+
+export function applyTeamSharedResourcesSummaryFailure(
+    scope: ServerAccountScope,
+    address: TeamAddress,
+    error: HomeDomainFailure,
+    lifetime: ServerAccountScopeLifetime,
+): void {
+    const previous = getTeamSharedResourcesSummarySnapshot(scope, address);
+    const withdrawn = isAuthoritativeScopedSnapshotRefusalKind(error.kind);
+    sharedResourceSummaries.set(sharedResourceSummaryKey(scope, address), Object.freeze({
+        scope,
+        address,
+        lifetime: readServerAccountScopeOwnerLifetime(lifetime),
+        data: withdrawn ? null : previous?.data ?? null,
+        status: 'error',
+        error,
+    }));
+    notify([sliceKey(scope, 'sharedResources')]);
+}
+
 export function beginTeamMembersLoad(scope: ServerAccountScope, address: TeamAddress, queryKey: string, continuation = false): void {
     const current = getTeamMembersSnapshot(scope, address, queryKey);
     memberLists.set(teamMembersSnapshotKey(scope, address, queryKey), Object.freeze({
@@ -304,7 +605,7 @@ export function beginTeamMembersLoad(scope: ServerAccountScope, address: TeamAdd
         data: current?.data ?? null, nextCursor: current?.nextCursor ?? null,
         stale: current?.stale ?? false, error: null,
     }));
-    notify();
+    notify([sliceKey(scope, 'members')]);
 }
 
 export function applyTeamMembersPage(params: Readonly<{
@@ -315,10 +616,10 @@ export function applyTeamMembersPage(params: Readonly<{
     const incoming = params.append ? [...(previous?.data ?? []), ...params.items] : params.items;
     memberLists.set(teamMembersSnapshotKey(params.scope, params.address, params.queryKey), Object.freeze({
         scope: params.scope, address: params.address, queryKey: params.queryKey, status: 'ready',
-        data: preserveUnchangedSnapshotRows(previous?.data ?? null, incoming, row => row.id), nextCursor: params.nextCursor,
+        data: retainKeyedRows(previous?.data ?? null, incoming, row => row.id), nextCursor: params.nextCursor,
         stale: params.current === false, error: null,
     }));
-    notify();
+    notify([sliceKey(params.scope, 'members')]);
 }
 
 export function applyTeamMembersFailure(params: Readonly<{
@@ -328,22 +629,23 @@ export function applyTeamMembersFailure(params: Readonly<{
     const withdrawn = isAuthoritativeScopedSnapshotRefusalKind(params.error.kind);
     memberLists.set(teamMembersSnapshotKey(params.scope, params.address, params.queryKey), Object.freeze({
         scope: params.scope, address: params.address, queryKey: params.queryKey, status: 'error',
-        data: withdrawn ? null : previous?.data ?? null, nextCursor: withdrawn ? null : previous?.nextCursor ?? null,
+        data: withdrawn ? null : previous?.data ?? null,
+        nextCursor: withdrawn || params.error.code === 'invalid_team_cursor' ? null : previous?.nextCursor ?? null,
         stale: !withdrawn && Boolean(previous?.data), error: params.error,
     }));
-    notify();
+    notify([sliceKey(params.scope, 'members')]);
 }
 
 export function invalidateTeamMembersSnapshot(scope: ServerAccountScope, address: TeamAddress, queryKey: string): void {
     const current = getTeamMembersSnapshot(scope, address, queryKey);
     if (!current || current.stale) return;
     memberLists.set(teamMembersSnapshotKey(scope, address, queryKey), Object.freeze({ ...current, stale: true }));
-    notify();
+    notify([sliceKey(scope, 'members')]);
 }
 
 /** Unlike label projections, a roster search has no reader after its last observer leaves. */
 export function retireTeamMembersSnapshot(scope: ServerAccountScope, address: TeamAddress, queryKey: string): void {
-    if (memberLists.delete(teamMembersSnapshotKey(scope, address, queryKey))) notify();
+    if (memberLists.delete(teamMembersSnapshotKey(scope, address, queryKey))) notify([sliceKey(scope, 'members')]);
 }
 
 export function getTeamGroupSnapshot(
@@ -368,36 +670,84 @@ export function getTeamCredentialResourceCatalogSnapshot(
     scope: ServerAccountScope | null | undefined,
     address: TeamAddress | null | undefined,
     application?: ProviderBrokerApplicationBindingV1,
+    executionMachineId?: string,
+    resourceId?: string,
 ): TeamCredentialResourceCatalogSnapshot | null {
     if (!scope || !address) return null;
-    return credentialCatalogs.get(teamCredentialResourceCatalogKey(scope, address, application)) ?? null;
+    return credentialCatalogs.get(teamCredentialResourceCatalogKey(scope, address, application, executionMachineId, resourceId)) ?? null;
+}
+
+function catalogSelectionKey(snapshots: readonly (TeamCredentialResourceCatalogSnapshot | null)[]): string {
+    return JSON.stringify(snapshots.map(snapshot => [
+        snapshotReferenceSelectionKey([snapshot?.data]), snapshot?.status ?? 'none',
+        snapshot?.stale === true, snapshot?.selectionCurrent === true, snapshot?.reachability ?? null,
+        snapshot?.error?.kind ?? null, snapshot?.error?.retryable ?? null, snapshot?.error?.code ?? null,
+    ]));
+}
+
+function readCatalogSnapshots(scope: ServerAccountScope | null | undefined, demands: readonly TeamCredentialResourceCatalogDemand[]) {
+    return demands.map(({ address, application, executionMachineId, resourceId }) =>
+        getTeamCredentialResourceCatalogSnapshot(scope, address, application, executionMachineId, resourceId));
 }
 
 /** Picker facts exclude observation time; data identities are reconciled on admission below. */
 export function getTeamCredentialResourceCatalogsSelectionKey(
     scope: ServerAccountScope | null | undefined,
-    demands: readonly Readonly<{ address: TeamAddress; application?: ProviderBrokerApplicationBindingV1 }>[],
+    demands: readonly TeamCredentialResourceCatalogDemand[],
 ): string {
-    return JSON.stringify(demands.map(({ address, application }) => {
-        const snapshot = getTeamCredentialResourceCatalogSnapshot(scope, address, application);
-        return [snapshotReferenceSelectionKey([snapshot?.data]), snapshot?.status ?? 'none',
-            snapshot?.stale === true, snapshot?.selectionCurrent === true,
-            snapshot?.error?.kind ?? null, snapshot?.error?.retryable ?? null, snapshot?.error?.code ?? null];
-    }));
+    return catalogSelectionKey(readCatalogSnapshots(scope, demands));
+}
+
+/** Each observer holds one stable catalog vector for its projection and its provider selector. */
+export function createTeamCredentialResourceCatalogSelectionReader(
+    scope: ServerAccountScope | null | undefined,
+    demands: readonly TeamCredentialResourceCatalogDemand[],
+) {
+    let selection: readonly (TeamCredentialResourceCatalogSnapshot | null)[] = Object.freeze([]);
+    let previousKey: string | undefined;
+    return () => {
+        if (!scope || demands.length === 0) return selection;
+        const snapshots = readCatalogSnapshots(scope, demands);
+        const key = catalogSelectionKey(snapshots);
+        if (key !== previousKey) {
+            previousKey = key;
+            selection = snapshots;
+        }
+        return selection;
+    };
 }
 
 /** One identity shared by the retained snapshot and its in-flight loader. */
 export function teamCredentialResourceCatalogKey(scope: ServerAccountScope, address: TeamAddress,
-    application?: ProviderBrokerApplicationBindingV1): string {
+    application?: ProviderBrokerApplicationBindingV1, executionMachineId?: string, resourceId?: string): string {
     return JSON.stringify([serverAccountScopedTeamKey(scope, address), application ? [application.agentTargetKey,
         application.implementationIdentity.pluginId, application.implementationIdentity.localId,
-        application.endpointTemplateId, application.protocol] : null]);
+        application.endpointTemplateId, application.protocol] : null, executionMachineId ?? null, resourceId ?? null]);
 }
 
 /** Recipient-safe cached names for an exact Account; display reads confer no resource authority. */
 export function readTeamCredentialResourceCatalogs(scope: ServerAccountScope): readonly TeamCredentialResourceCatalogEntryV1[] {
     return [...credentialCatalogs.values()].flatMap(snapshot => snapshot.scope.serverId === scope.serverId
         && snapshot.scope.accountId === scope.accountId ? snapshot.data ?? [] : []);
+}
+
+/**
+ * An approval carries the Home-local resource ID without its Team address.
+ * Only projected labels in this viewer's retained rows can name it.
+ */
+export function readTeamCredentialResourceApprovalProjection(
+    scope: ServerAccountScope,
+    resourceId: string,
+): Pick<TeamCredentialResourceSummaryV1, 'teamId' | 'displayName'> | null {
+    const exact = [...credentialResources.values()].find(snapshot => snapshot.resourceId === resourceId
+        && credentialSnapshotMatches(snapshot, scope, snapshot.address));
+    if (exact?.error && isAuthoritativeScopedSnapshotRefusal(exact.error)) return null;
+    const list = [...credentialLists.values()].find(snapshot => credentialSnapshotMatches(snapshot, scope, snapshot.address)
+        && snapshot.data?.some(resource => resource.id === resourceId));
+    const address = exact?.address ?? list?.address;
+    return (address ? readTeamCredentialResource(scope, address, resourceId) : null)
+        ?? readTeamCredentialResourceCatalogs(scope).find(resource => resource.id === resourceId)
+        ?? null;
 }
 
 export function getTeamCredentialResourceSnapshot(
@@ -459,7 +809,7 @@ export function beginTeamCredentialResourceLoad(
         reachability: current?.reachability ?? 'unknown',
         error: null,
     }));
-    notify();
+    notify([sliceKey(scope, 'credentialResources')]);
 }
 
 export function applyTeamCredentialResource(params: Readonly<{
@@ -484,7 +834,7 @@ export function applyTeamCredentialResource(params: Readonly<{
         reachability: 'reachable',
         error: null,
     }));
-    notify();
+    notify([sliceKey(params.scope, 'credentialResources')]);
 }
 
 export function applyTeamCredentialResourceFailure(params: Readonly<{
@@ -506,7 +856,7 @@ export function applyTeamCredentialResourceFailure(params: Readonly<{
         reachability: reachabilityForScopedSnapshotError(params.error),
         error: params.error,
     }));
-    notify();
+    notify([sliceKey(params.scope, 'credentialResources')]);
 }
 
 /**
@@ -531,19 +881,6 @@ export function readTeamGroups(
     if (!scope || !address) return null;
     const queryKey = teamGroupsQueryKeyV1({ v: 1, teamId: address.teamId, archived });
     return getTeamGroupsSnapshot(scope, address, queryKey)?.data ?? null;
-}
-
-/** A recipient-scoped Team name from the detail or directory already read. */
-export function readTeam(scope: ServerAccountScope, address: TeamAddress): TeamSummaryV1 | null {
-    const detail = getTeamSnapshot(scope, address)?.data;
-    if (detail) return detail;
-    if (scope.serverId !== address.serverId) return null;
-    for (const snapshot of directories.values()) {
-        if (snapshot.scope.serverId !== scope.serverId || snapshot.scope.accountId !== scope.accountId) continue;
-        const team = snapshot.data?.find(row => row.id === address.teamId);
-        if (team) return team;
-    }
-    return null;
 }
 
 /**
@@ -585,7 +922,7 @@ export function beginTeamsDirectoryLoad(scope: ServerAccountScope, queryKey: str
         reachability: current?.reachability ?? 'unknown',
         error: null,
     }));
-    notify();
+    notify([sliceKey(scope, 'directory')]);
 }
 
 /**
@@ -605,18 +942,42 @@ export function applyTeamsDirectoryPage(params: Readonly<{
     const incoming = params.append === true
         ? [...(current?.data ?? []), ...params.items]
         : params.items;
+    const data = retainKeyedRows(current?.data ?? null, incoming, row => row.id);
     directories.set(directoryKey(params.scope, params.queryKey), Object.freeze({
         scope: params.scope,
         queryKey: params.queryKey,
         status: 'ready',
-        data: preserveUnchangedSnapshotRows(current?.data ?? null, incoming, row => row.id),
+        data,
         nextCursor: params.nextCursor ?? null,
         lastObservedAt: params.observedAt,
         stale: params.current === false,
         reachability: 'reachable',
         error: null,
     }));
-    notify();
+    let seededTeamDetail = false;
+    if (params.current !== false) {
+        for (const row of params.items) {
+            if (row.authenticationQualification?.ok !== true || !row.capabilities.viewTeam) continue;
+            const address = { serverId: params.scope.serverId, teamId: row.id };
+            const key = serverAccountScopedTeamKey(params.scope, address);
+            if (teams.has(key)) continue;
+            seededTeamDetail = true;
+            teams.set(key, Object.freeze({
+                scope: params.scope,
+                address,
+                status: 'ready',
+                data: row,
+                lastObservedAt: params.observedAt,
+                // Render immediately while the exact detail read revalidates the projection.
+                stale: true,
+                reachability: 'reachable',
+                error: null,
+            }));
+        }
+    }
+    const keys = [sliceKey(params.scope, 'directory')];
+    if (seededTeamDetail) keys.push(sliceKey(params.scope, 'team'));
+    notify(keys);
 }
 
 export function applyTeamsDirectoryFailure(params: Readonly<{
@@ -633,13 +994,13 @@ export function applyTeamsDirectoryFailure(params: Readonly<{
         // The last known directory stays visible and is marked stale rather than
         // flashing an empty Teams list.
         data: withdrawn ? null : current?.data ?? null,
-        nextCursor: withdrawn ? null : current?.nextCursor ?? null,
+        nextCursor: withdrawn || params.error.code === 'invalid_team_cursor' ? null : current?.nextCursor ?? null,
         lastObservedAt: withdrawn ? null : current?.lastObservedAt ?? null,
         stale: !withdrawn && Boolean(current?.data),
         reachability: reachabilityForScopedSnapshotError(params.error),
         error: params.error,
     }));
-    notify();
+    notify([sliceKey(params.scope, 'directory')]);
 }
 
 export function beginTeamGroupsLoad(
@@ -662,7 +1023,7 @@ export function beginTeamGroupsLoad(
         reachability: current?.reachability ?? 'unknown',
         error: null,
     }));
-    notify();
+    notify([sliceKey(scope, 'groups')]);
 }
 
 export function applyTeamGroupsPage(params: Readonly<{
@@ -684,14 +1045,14 @@ export function applyTeamGroupsPage(params: Readonly<{
         address: params.address,
         queryKey: params.queryKey,
         status: 'ready',
-        data: preserveUnchangedSnapshotRows(current?.data ?? null, incoming, row => row.id),
+        data: retainKeyedRows(current?.data ?? null, incoming, row => row.id),
         nextCursor: params.nextCursor ?? null,
         lastObservedAt: params.observedAt,
         stale: params.current === false,
         reachability: 'reachable',
         error: null,
     }));
-    notify();
+    notify([sliceKey(params.scope, 'groups')]);
 }
 
 export function applyTeamGroupsFailure(params: Readonly<{
@@ -710,13 +1071,13 @@ export function applyTeamGroupsFailure(params: Readonly<{
         // The pages already read stay visible and are marked stale rather than
         // blanking a Groups list because a later read failed.
         data: withdrawn ? null : current?.data ?? null,
-        nextCursor: withdrawn ? null : current?.nextCursor ?? null,
+        nextCursor: withdrawn || params.error.code === 'invalid_team_cursor' ? null : current?.nextCursor ?? null,
         lastObservedAt: withdrawn ? null : current?.lastObservedAt ?? null,
         stale: !withdrawn && Boolean(current?.data),
         reachability: reachabilityForScopedSnapshotError(params.error),
         error: params.error,
     }));
-    notify();
+    notify([sliceKey(params.scope, 'groups')]);
 }
 
 export function beginTeamCredentialResourcesLoad(
@@ -740,7 +1101,7 @@ export function beginTeamCredentialResourcesLoad(
         reachability: current?.reachability ?? 'unknown',
         error: null,
     }));
-    notify();
+    notify([sliceKey(scope, 'credentialResources')]);
 }
 
 export function applyTeamCredentialResourcesPage(params: Readonly<{
@@ -766,7 +1127,7 @@ export function applyTeamCredentialResourcesPage(params: Readonly<{
         address: params.address,
         queryKey,
         status: 'ready',
-        data: preserveUnchangedSnapshotRows(current?.data ?? null, resources, row => row.id),
+        data: retainKeyedRows(current?.data ?? null, resources, row => row.id),
         nextCursor: params.nextCursor ?? null,
         viewer: current?.viewer && areProjectionsEquivalent(current.viewer, params.viewer)
             ? current.viewer
@@ -776,7 +1137,7 @@ export function applyTeamCredentialResourcesPage(params: Readonly<{
         reachability: 'reachable',
         error: null,
     }));
-    notify();
+    notify([sliceKey(params.scope, 'credentialResources')]);
 }
 
 export function applyTeamCredentialResourcesFailure(params: Readonly<{
@@ -824,80 +1185,102 @@ export function applyTeamCredentialResourcesFailure(params: Readonly<{
             }));
         }
     }
-    notify();
+    notify([sliceKey(params.scope, 'credentialResources')]);
+}
+
+type TeamCredentialResourceCatalogResult = TeamCredentialResourceCatalogAddress & Readonly<{
+    resources: readonly TeamCredentialResourceCatalogEntryV1[];
+    observedAt: number;
+    current?: boolean;
+}>;
+
+type TeamCredentialResourceCatalogRefusal = TeamCredentialResourceCatalogAddress & Readonly<{ error: ScopedSnapshotError }>;
+
+type TeamCredentialResourceCatalogUpdate =
+    | (TeamCredentialResourceCatalogAddress & Readonly<{ kind: 'start' }>)
+    | (TeamCredentialResourceCatalogResult & Readonly<{ kind: 'success' }>)
+    | (TeamCredentialResourceCatalogRefusal & Readonly<{ kind: 'failure' }>);
+
+/** Commit the complete changed subset before any selected observer can read the wave. */
+export function applyTeamCredentialResourceCatalogWave(updates: readonly TeamCredentialResourceCatalogUpdate[]): void {
+    const changedSlices = new Set<string>();
+    for (const update of updates) {
+        const { scope, address, application, executionMachineId, resourceId } = update;
+        const key = teamCredentialResourceCatalogKey(scope, address, application, executionMachineId, resourceId);
+        const current = credentialCatalogs.get(key);
+        const target = {
+            scope,
+            address,
+            ...(application ? { application } : {}),
+            ...(executionMachineId ? { executionMachineId } : {}),
+            ...(resourceId ? { resourceId } : {}),
+        };
+        let snapshot: TeamCredentialResourceCatalogSnapshot;
+        switch (update.kind) {
+            case 'start': {
+                const status = current?.data ? 'refreshing' : 'loading';
+                if (current?.status === status && current.error === null) continue;
+                snapshot = {
+                    ...target,
+                    status,
+                    data: current?.data ?? null,
+                    lastObservedAt: current?.lastObservedAt ?? null,
+                    stale: current?.stale ?? false,
+                    selectionCurrent: current?.selectionCurrent ?? false,
+                    reachability: current?.reachability ?? 'unknown',
+                    error: null,
+                };
+                break;
+            }
+            case 'success':
+                snapshot = {
+                    ...target,
+                    status: 'ready',
+                    data: update.resources,
+                    lastObservedAt: update.observedAt,
+                    stale: update.current === false,
+                    selectionCurrent: update.current !== false,
+                    reachability: 'reachable',
+                    error: null,
+                };
+                break;
+            case 'failure': {
+                const withdrawn = isAuthoritativeScopedSnapshotRefusal(update.error);
+                snapshot = {
+                    ...target,
+                    status: 'error',
+                    data: withdrawn ? null : current?.data ?? null,
+                    lastObservedAt: withdrawn ? null : current?.lastObservedAt ?? null,
+                    stale: !withdrawn && Boolean(current?.data),
+                    // An advisory failure retains the last selection unless the owner withdrew it.
+                    selectionCurrent: update.error.kind === 'unknown' && update.error.retryable
+                        && current?.selectionCurrent === true,
+                    reachability: reachabilityForScopedSnapshotError(update.error),
+                    error: update.error,
+                };
+                break;
+            }
+        }
+        if (credentialCatalogs.set(key, snapshot)) changedSlices.add(sliceKey(scope, 'credentialCatalog'));
+    }
+    if (changedSlices.size > 0) notify([...changedSlices]);
 }
 
 export function beginTeamCredentialResourceCatalogLoad(
     scope: ServerAccountScope,
     address: TeamAddress,
     application?: ProviderBrokerApplicationBindingV1,
+    executionMachineId?: string,
 ): void {
-    const current = getTeamCredentialResourceCatalogSnapshot(scope, address, application);
-    const status: ScopedSnapshotStatus = current?.data ? 'refreshing' : 'loading';
-    if (current && current.status === status && current.error === null) return;
-    credentialCatalogs.set(teamCredentialResourceCatalogKey(scope, address, application), Object.freeze({
-        scope,
-        address,
-        ...(application ? { application } : {}),
-        status,
-        data: current?.data ?? null,
-        lastObservedAt: current?.lastObservedAt ?? null,
-        stale: current?.stale ?? false,
-        selectionCurrent: current?.selectionCurrent ?? false,
-        reachability: current?.reachability ?? 'unknown',
-        error: null,
-    }));
-    notify();
+    applyTeamCredentialResourceCatalogWave([{ kind: 'start', scope, address, application, executionMachineId }]);
 }
 
-export function applyTeamCredentialResourceCatalog(params: Readonly<{
-    scope: ServerAccountScope;
-    address: TeamAddress;
-    application?: ProviderBrokerApplicationBindingV1;
-    resources: readonly TeamCredentialResourceCatalogEntryV1[];
-    observedAt: number;
-    current?: boolean;
-}>): void {
-    const current = getTeamCredentialResourceCatalogSnapshot(params.scope, params.address, params.application);
-    credentialCatalogs.set(teamCredentialResourceCatalogKey(params.scope, params.address, params.application), Object.freeze({
-        scope: params.scope,
-        address: params.address,
-        ...(params.application ? { application: params.application } : {}),
-        status: 'ready',
-        data: preserveUnchangedSnapshotRows(current?.data ?? null, params.resources, row => row.id),
-        lastObservedAt: params.observedAt,
-        stale: params.current === false,
-        selectionCurrent: params.current !== false,
-        reachability: 'reachable',
-        error: null,
-    }));
-    notify();
+export function applyTeamCredentialResourceCatalog(params: TeamCredentialResourceCatalogResult): void {
+    applyTeamCredentialResourceCatalogWave([{ ...params, kind: 'success' }]);
 }
 
-export function applyTeamCredentialResourceCatalogFailure(params: Readonly<{
-    scope: ServerAccountScope;
-    address: TeamAddress;
-    application?: ProviderBrokerApplicationBindingV1;
-    error: ScopedSnapshotError;
-}>): void {
-    const current = getTeamCredentialResourceCatalogSnapshot(params.scope, params.address, params.application);
-    const withdrawn = isAuthoritativeScopedSnapshotRefusal(params.error);
-    credentialCatalogs.set(teamCredentialResourceCatalogKey(params.scope, params.address, params.application), Object.freeze({
-        scope: params.scope,
-        address: params.address,
-        ...(params.application ? { application: params.application } : {}),
-        status: 'error',
-        data: withdrawn ? null : current?.data ?? null,
-        lastObservedAt: withdrawn ? null : current?.lastObservedAt ?? null,
-        stale: !withdrawn && Boolean(current?.data),
-        // A transient read failure does not retract the last admitted picker choice.
-        // Preserve withdrawal from a real Home loss, refusal, mutation or observer gap.
-        selectionCurrent: params.error.kind === 'unknown' && params.error.retryable
-            && current?.selectionCurrent === true,
-        reachability: reachabilityForScopedSnapshotError(params.error),
-        error: params.error,
-    }));
-    notify();
+export function applyTeamCredentialResourceCatalogFailure(params: TeamCredentialResourceCatalogRefusal): void {
+    applyTeamCredentialResourceCatalogWave([{ ...params, kind: 'failure' }]);
 }
 
 export function invalidateTeamCredentialResourceCatalog(
@@ -905,10 +1288,12 @@ export function invalidateTeamCredentialResourceCatalog(
     address: TeamAddress,
     application?: ProviderBrokerApplicationBindingV1,
     options?: Readonly<{ retainSelection: boolean }>,
+    executionMachineId?: string,
+    resourceId?: string,
 ): boolean {
-    const changed = markTeamCredentialResourceCatalogStale(scope, address, application, options?.retainSelection === true);
+    const changed = markTeamCredentialResourceCatalogStale(scope, address, application, options?.retainSelection === true, executionMachineId, resourceId);
     if (!changed) return false;
-    notify();
+    notify([sliceKey(scope, 'credentialCatalog')]);
     return true;
 }
 
@@ -917,8 +1302,10 @@ function markTeamCredentialResourceCatalogStale(
     address: TeamAddress,
     application?: ProviderBrokerApplicationBindingV1,
     retainSelection = false,
+    executionMachineId?: string,
+    resourceId?: string,
 ): boolean {
-    const key = teamCredentialResourceCatalogKey(scope, address, application);
+    const key = teamCredentialResourceCatalogKey(scope, address, application, executionMachineId, resourceId);
     const current = credentialCatalogs.get(key);
     if (!current || (current.stale && (retainSelection || !current.selectionCurrent))) return false;
     credentialCatalogs.set(key, Object.freeze({ ...current, stale: true,
@@ -935,7 +1322,7 @@ export function invalidateTeamCredentialResourcesSnapshot(
     const current = credentialLists.get(key);
     if (!current || current.stale) return false;
     credentialLists.set(key, Object.freeze({ ...current, stale: true }));
-    notify();
+    notify([sliceKey(scope, 'credentialResources')]);
     return true;
 }
 
@@ -948,7 +1335,7 @@ export function invalidateTeamCredentialResourceSnapshot(
     const current = credentialResources.get(key);
     if (!current || current.stale) return false;
     credentialResources.set(key, Object.freeze({ ...current, stale: true }));
-    notify();
+    notify([sliceKey(scope, 'credentialResources')]);
     return true;
 }
 
@@ -964,25 +1351,26 @@ export function invalidateTeamCredentialResources(
     address: TeamAddress,
     resourceId?: string,
 ): boolean {
-    let changed = false;
+    const changedKeys = new Set<string>();
     for (const [key, current] of credentialLists) {
         if (current.stale || !credentialSnapshotMatches(current, scope, address)) continue;
         credentialLists.set(key, Object.freeze({ ...current, stale: true }));
-        changed = true;
+        changedKeys.add(sliceKey(current.scope, 'credentialResources'));
     }
     for (const [key, current] of credentialResources) {
         if (current.stale || !credentialSnapshotMatches(current, scope, address)) continue;
         if (resourceId !== undefined && current.resourceId !== resourceId) continue;
         credentialResources.set(key, Object.freeze({ ...current, stale: true }));
-        changed = true;
+        changedKeys.add(sliceKey(current.scope, 'credentialResources'));
     }
     for (const [key, current] of credentialCatalogs) {
         if ((current.stale && !current.selectionCurrent) || !credentialSnapshotMatches(current, scope, address)) continue;
+        if (resourceId !== undefined && current.resourceId !== undefined && current.resourceId !== resourceId) continue;
         credentialCatalogs.set(key, Object.freeze({ ...current, stale: true, selectionCurrent: false }));
-        changed = true;
+        changedKeys.add(sliceKey(current.scope, 'credentialCatalog'));
     }
-    if (changed) notify();
-    return changed;
+    if (changedKeys.size) notify([...changedKeys]);
+    return changedKeys.size > 0;
 }
 
 export function beginTeamGroupLoad(
@@ -1004,7 +1392,7 @@ export function beginTeamGroupLoad(
         reachability: current?.reachability ?? 'unknown',
         error: null,
     }));
-    notify();
+    notify([sliceKey(scope, 'groups')]);
 }
 
 /**
@@ -1034,7 +1422,7 @@ export function applyTeamGroupProjection(params: Readonly<{
         reachability: 'reachable',
         error: null,
     }));
-    notify();
+    notify([sliceKey(params.scope, 'groups')]);
 }
 
 export function applyTeamGroupFailure(params: Readonly<{
@@ -1056,7 +1444,7 @@ export function applyTeamGroupFailure(params: Readonly<{
         reachability: reachabilityForScopedSnapshotError(params.error),
         error: params.error,
     }));
-    notify();
+    notify([sliceKey(params.scope, 'groups')]);
 }
 
 /**
@@ -1077,7 +1465,7 @@ export function invalidateTeamGroupsForTeam(scope: ServerAccountScope, address: 
         groups.set(key, Object.freeze({ ...snapshot, stale: true }));
         changed = true;
     }
-    if (changed) notify();
+    if (changed) notify([sliceKey(scope, 'groups')]);
     return changed;
 }
 
@@ -1095,7 +1483,7 @@ export function beginTeamLoad(scope: ServerAccountScope, address: TeamAddress): 
         reachability: current?.reachability ?? 'unknown',
         error: null,
     }));
-    notify();
+    notify([sliceKey(scope, 'team')]);
 }
 
 export function applyTeamProjection(params: Readonly<{
@@ -1119,7 +1507,7 @@ export function applyTeamProjection(params: Readonly<{
         reachability: 'reachable',
         error: null,
     }));
-    notify();
+    notify([sliceKey(params.scope, 'team')]);
 }
 
 export function applyTeamFailure(params: Readonly<{
@@ -1139,7 +1527,7 @@ export function applyTeamFailure(params: Readonly<{
         reachability: reachabilityForScopedSnapshotError(params.error),
         error: params.error,
     }));
-    notify();
+    notify([sliceKey(params.scope, 'team')]);
 }
 
 /** Marks one exact directory query stale without touching sibling queries. */
@@ -1151,7 +1539,7 @@ export function invalidateTeamsDirectorySnapshot(
     const current = directories.get(key);
     if (!current || current.stale) return false;
     directories.set(key, Object.freeze({ ...current, stale: true }));
-    notify();
+    notify([sliceKey(scope, 'directory')]);
     return true;
 }
 
@@ -1161,7 +1549,7 @@ export function invalidateTeamSnapshot(scope: ServerAccountScope, address: TeamA
     const current = teams.get(key);
     if (!current || current.stale) return false;
     teams.set(key, Object.freeze({ ...current, stale: true }));
-    notify();
+    notify([sliceKey(scope, 'team')]);
     return true;
 }
 
@@ -1174,7 +1562,7 @@ export function invalidateTeamGroupsSnapshot(
     const current = groupLists.get(key);
     if (!current || current.stale) return false;
     groupLists.set(key, Object.freeze({ ...current, stale: true }));
-    notify();
+    notify([sliceKey(scope, 'groups')]);
     return true;
 }
 
@@ -1187,7 +1575,7 @@ export function invalidateTeamGroupSnapshot(
     const current = groups.get(key);
     if (!current || current.stale) return false;
     groups.set(key, Object.freeze({ ...current, stale: true }));
-    notify();
+    notify([sliceKey(scope, 'groups')]);
     return true;
 }
 
@@ -1198,36 +1586,36 @@ export function invalidateTeamGroupSnapshot(
 export function invalidateTeamsSnapshotsForServer(serverIdRaw: string): boolean {
     const serverId = serverIdRaw.trim();
     if (!serverId) return false;
-    let changed = false;
+    const changedKeys = new Set<string>();
     for (const [key, snapshot] of directories) {
         if (snapshot.scope.serverId !== serverId || snapshot.stale) continue;
         directories.set(key, Object.freeze({ ...snapshot, stale: true }));
-        changed = true;
+        changedKeys.add(sliceKey(snapshot.scope, 'directory'));
     }
     for (const [key, snapshot] of teams) {
         if (snapshot.scope.serverId !== serverId || snapshot.stale) continue;
         teams.set(key, Object.freeze({ ...snapshot, stale: true }));
-        changed = true;
+        changedKeys.add(sliceKey(snapshot.scope, 'team'));
     }
     for (const [key, snapshot] of groupLists) {
         if (snapshot.scope.serverId !== serverId || snapshot.stale) continue;
         groupLists.set(key, Object.freeze({ ...snapshot, stale: true }));
-        changed = true;
+        changedKeys.add(sliceKey(snapshot.scope, 'groups'));
     }
     for (const [key, snapshot] of memberLists) {
         if (snapshot.scope.serverId !== serverId || snapshot.stale) continue;
         memberLists.set(key, Object.freeze({ ...snapshot, stale: true }));
-        changed = true;
+        changedKeys.add(sliceKey(snapshot.scope, 'members'));
     }
     for (const [key, snapshot] of groups) {
         if (snapshot.scope.serverId !== serverId || snapshot.stale) continue;
         groups.set(key, Object.freeze({ ...snapshot, stale: true }));
-        changed = true;
+        changedKeys.add(sliceKey(snapshot.scope, 'groups'));
     }
     for (const [key, snapshot] of credentialLists) {
         if (snapshot.scope.serverId !== serverId || snapshot.stale) continue;
         credentialLists.set(key, Object.freeze({ ...snapshot, stale: true }));
-        changed = true;
+        changedKeys.add(sliceKey(snapshot.scope, 'credentialResources'));
     }
     for (const [key, snapshot] of credentialCatalogs) {
         if (snapshot.scope.serverId !== serverId || snapshot.stale) continue;
@@ -1235,67 +1623,78 @@ export function invalidateTeamsSnapshotsForServer(serverIdRaw: string): boolean 
         // picker choices while authority freshness is withdrawn; actual
         // mutation, observer-gap and unavailable/refused reads withdraw selection too.
         credentialCatalogs.set(key, Object.freeze({ ...snapshot, stale: true }));
-        changed = true;
+        changedKeys.add(sliceKey(snapshot.scope, 'credentialCatalog'));
     }
     for (const [key, snapshot] of credentialResources) {
         if (snapshot.scope.serverId !== serverId || snapshot.stale) continue;
         credentialResources.set(key, Object.freeze({ ...snapshot, stale: true }));
-        changed = true;
+        changedKeys.add(sliceKey(snapshot.scope, 'credentialResources'));
     }
-    if (changed) notify();
-    return changed;
+    for (const [key, snapshot] of sharedResourceSummaries) {
+        if (snapshot.scope.serverId !== serverId || snapshot.status !== 'ready') continue;
+        sharedResourceSummaries.set(key, Object.freeze({ ...snapshot, status: 'loading', error: null }));
+        changedKeys.add(sliceKey(snapshot.scope, 'sharedResources'));
+    }
+    if (changedKeys.size) notify([...changedKeys]);
+    return changedKeys.size > 0;
 }
 
 /** Drops every Account's rows for one Home, for sign-out or credential change. */
 export function clearTeamsSnapshotsForServer(serverIdRaw: string): void {
     const serverId = serverIdRaw.trim();
     if (!serverId) return;
-    let changed = false;
+    const changedKeys = new Set<string>();
     for (const [key, snapshot] of directories) {
         if (snapshot.scope.serverId !== serverId) continue;
         directories.delete(key);
-        changed = true;
+        changedKeys.add(sliceKey(snapshot.scope, 'directory'));
     }
     for (const [key, snapshot] of teams) {
         if (snapshot.scope.serverId !== serverId) continue;
         teams.delete(key);
-        changed = true;
+        changedKeys.add(sliceKey(snapshot.scope, 'team'));
     }
     // Group rows are retired with the same credential-scope lifecycle as the
     // Teams that own them; leaving them behind would outlive their credential.
     for (const [key, snapshot] of groupLists) {
         if (snapshot.scope.serverId !== serverId) continue;
         groupLists.delete(key);
-        changed = true;
+        changedKeys.add(sliceKey(snapshot.scope, 'groups'));
     }
     for (const [key, snapshot] of memberLists) {
         if (snapshot.scope.serverId !== serverId) continue;
         memberLists.delete(key);
-        changed = true;
+        changedKeys.add(sliceKey(snapshot.scope, 'members'));
     }
     for (const [key, snapshot] of groups) {
         if (snapshot.scope.serverId !== serverId) continue;
         groups.delete(key);
-        changed = true;
+        changedKeys.add(sliceKey(snapshot.scope, 'groups'));
     }
     // A resource projection carries an audience and a viewer decision made for
     // one credential; it must not outlive that credential either.
     for (const [key, snapshot] of credentialLists) {
         if (snapshot.scope.serverId !== serverId) continue;
         credentialLists.delete(key);
-        changed = true;
+        changedKeys.add(sliceKey(snapshot.scope, 'credentialResources'));
     }
     for (const [key, snapshot] of credentialCatalogs) {
         if (snapshot.scope.serverId !== serverId) continue;
         credentialCatalogs.delete(key);
-        changed = true;
+        changedKeys.add(sliceKey(snapshot.scope, 'credentialCatalog'));
     }
     for (const [key, snapshot] of credentialResources) {
         if (snapshot.scope.serverId !== serverId) continue;
         credentialResources.delete(key);
-        changed = true;
+        changedKeys.add(sliceKey(snapshot.scope, 'credentialResources'));
     }
-    if (changed) notify();
+    for (const [key, snapshot] of sharedResourceSummaries) {
+        if (snapshot.scope.serverId !== serverId) continue;
+        sharedResourceSummaries.delete(key);
+        changedKeys.add(sliceKey(snapshot.scope, 'sharedResources'));
+    }
+    for (const observations of retainedTeamObservations) observations.clearForServer(serverId);
+    if (changedKeys.size) notify([...changedKeys]);
 }
 
 /** Test-only reset of the module-owned snapshot caches. */
@@ -1308,5 +1707,8 @@ export function resetTeamsSnapshotsForTests(): void {
     credentialLists.clear();
     credentialCatalogs.clear();
     credentialResources.clear();
+    sharedResourceSummaries.clear();
+    for (const observations of retainedTeamObservations) observations.clear();
     listeners.clear();
+    sliceListeners.clear();
 }

@@ -3,11 +3,15 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { SESSION_PERMISSION_MODES } from '@happier-dev/protocol/sessions/metadata/permission-modes';
-import { SessionAgentSpawnPolicyV1Schema, type SessionAgentSpawnPolicyV1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
+import { SessionAgentSpawnPolicyV1Schema, type MachineReachV1, type SessionAgentSpawnPolicyV1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Switch } from '@/components/ui/forms/Switch';
+import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
+import { machineReachForKind, MachineReachSection, type MachineReachKind } from '@/components/machines/policy/MachineReachSection';
 import { SettingAnchor, SettingRow } from '@/components/settings/shell/SettingRow';
 import { ACTIONS_CREATE_SESSION_SETTINGS } from '@/components/settings/actions/actionsSettings';
 import { useSettingActionWriter } from '@/components/settings/catalog/useSettingActionWriter';
@@ -39,11 +43,6 @@ const POLICY_TOGGLE_DEFINITIONS: readonly PolicyToggleDefinition[] = [
         key: 'allowCustomDirectory',
         titleKey: 'settingsActions.spawnPolicy.toggles.allowCustomDirectory.title',
         subtitleKey: 'settingsActions.spawnPolicy.toggles.allowCustomDirectory.subtitle',
-    },
-    {
-        key: 'allowCrossMachine',
-        titleKey: 'settingsActions.spawnPolicy.toggles.allowCrossMachine.title',
-        subtitleKey: 'settingsActions.spawnPolicy.toggles.allowCrossMachine.subtitle',
     },
     {
         key: 'allowBackendTargetOverride',
@@ -196,7 +195,48 @@ export const SessionAgentSpawnPolicyControls = React.memo(function SessionAgentS
         [theme.colors.text.secondary],
     );
 
+    const reach = policy.machineReach;
+    const reachOptions = React.useMemo(() => [
+        { id: 'any' as const, label: t('settingsActions.spawnPolicy.machineReach.options.any'),
+            description: t(MACHINE_REACH_DESCRIPTION_KEYS.any) },
+        { id: 'own_machine' as const, label: t('settingsActions.spawnPolicy.machineReach.options.ownMachine'),
+            description: t(MACHINE_REACH_DESCRIPTION_KEYS.own_machine) },
+        { id: 'machines' as const, label: t('settingsActions.spawnPolicy.machineReach.options.machines'),
+            description: t(MACHINE_REACH_DESCRIPTION_KEYS.machines) },
+    ], []);
+    const writeReach = React.useCallback((next: MachineReachV1) => {
+        void writeSetting(ACTIONS_CREATE_SESSION_SETTINGS.settings.machineReach, next);
+    }, [writeSetting]);
+    const handleReachKind = React.useCallback((kind: MachineReachKind) => {
+        if (kind !== reach.kind) writeReach(machineReachForKind(kind));
+    }, [reach.kind, writeReach]);
+    const handleReachMachines = React.useCallback((machineIds: readonly string[]) => {
+        writeReach(machineReachForKind('machines', machineIds));
+    }, [writeReach]);
+
     return (
+        <>
+        <MachineReachSection
+            testID="settings-actions:session-spawn-policy:machineReach"
+            title={t('settingsActions.spawnPolicy.machineReach.sectionTitle')}
+            description={t('settingsActions.spawnPolicy.machineReach.sectionDescription')}
+            machineIds={reach.kind === 'machines' ? reach.machineIds : null}
+            disabled={disabled}
+            onChangeMachineIds={handleReachMachines}
+            choice={(
+                <SettingAnchor setting={ACTIONS_CREATE_SESSION_SETTINGS.settings.machineReach}>
+                    <SegmentedChoiceItem
+                        testID="settings-actions:session-spawn-policy:machineReach:row"
+                        testIDPrefix="settings-actions:session-spawn-policy:machineReach:choice"
+                        title={t(ACTIONS_CREATE_SESSION_SETTINGS.settings.machineReach.titleKey)}
+                        options={reachOptions}
+                        value={reach.kind}
+                        disabled={disabled}
+                        onChange={handleReachKind}
+                    />
+                </SettingAnchor>
+            )}
+        />
         <ItemGroup
             title={t('settingsActions.spawnPolicy.title')}
             description={t('settingsActions.spawnPolicy.footer')}
@@ -243,6 +283,35 @@ export const SessionAgentSpawnPolicyControls = React.memo(function SessionAgentS
                 />
             </SettingAnchor>
             <SessionAgentStartAllowListsControls rawAllowLists={props.rawAllowLists} disabled={disabled} />
+        </ItemGroup>
+        </>
+    );
+});
+
+const MACHINE_REACH_DESCRIPTION_KEYS = {
+    any: 'settingsActions.spawnPolicy.machineReach.descriptions.any',
+    own_machine: 'settingsActions.spawnPolicy.machineReach.descriptions.ownMachine',
+    machines: 'settingsActions.spawnPolicy.machineReach.descriptions.machines',
+} as const satisfies Record<MachineReachKind, TranslationKey>;
+
+/**
+ * Another Action that starts agent work (a review, an execution run, a delegation) follows the same agent-start
+ * rules, which live on Create session; its page says so once and leads there with the rule that applies now.
+ */
+export const AgentStartRulesLink = React.memo(function AgentStartRulesLink(props: Readonly<{ rawPolicy: unknown }>) {
+    const router = useRouter();
+    const reach = normalizeSessionAgentSpawnPolicy(props.rawPolicy).machineReach.kind;
+    const route = ACTIONS_CREATE_SESSION_SETTINGS.subpage?.route;
+    return (
+        <ItemGroup title={t('settingsActions.spawnPolicy.governed.title')} description={t('settingsActions.spawnPolicy.governed.description')}>
+            <Item
+                testID="settings-actions:agent-start-rules"
+                icon={<Icon name="shield" />}
+                title={t('settingsActions.spawnPolicy.governed.row')}
+                subtitle={t(MACHINE_REACH_DESCRIPTION_KEYS[reach])}
+                showChevron
+                onPress={route ? () => router.push(route) : undefined}
+            />
         </ItemGroup>
     );
 });

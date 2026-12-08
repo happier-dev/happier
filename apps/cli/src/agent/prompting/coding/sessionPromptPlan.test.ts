@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
+import { Session } from 'node:inspector';
 import { installEmptyProjectAccountRowsHttpBoundary } from '@/testkit/http/projectAccountRows';
 import { ArtifactReadHeadersBatchInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { artifactReadResponse, artifactListResponse } from '@/testkit/http/artifactHome';
@@ -8,6 +9,10 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from
 import type { DaemonAgentRuntimeTurnContributionsBridge } from '@/agent/runtime/session/process/agentRuntimeDaemonTurnContributionsBridge';
 
 import { createSessionPromptPlanResolver } from './sessionPromptPlan';
+import { readReadOnlySkillContentV1 } from '@happier-dev/protocol/prompts/library/promptBundleSchemas';
+import { resolveSessionSkillPlanV1, type SessionSkillPlanV1 } from '@happier-dev/protocol/prompts/library/skills/resolveSessionSkillPlanV1';
+import { FIRST_PARTY_SKILLS_V1, buildFirstPartySkillSeedRuleV1 } from '@happier-dev/protocol/prompts/library/skills/firstPartySkillsV1';
+import { resolveSessionCapabilitiesV1 } from '@happier-dev/protocol/reach/resolveSessionCapabilitiesV1';
 import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { resolveSessionNativeToolDescriptors } from '@/agent/tools/happierTools/resolveSessionNativeToolBridge';
@@ -22,6 +27,7 @@ import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/librar
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import type { SessionRuntimeControls } from '@/rpc/handlers/sessionControls';
 import { applyInitialSessionCreationFactsToMetadata } from '@/agent/runtime/createSessionMetadata';
+import { applyDisplayTitleSessionMetadata, projectCurrentAgentSessionView } from '@happier-dev/agents/session/state/metadataWriters';
 import { createSessionOwnerMetadataV1, projectSessionOwnerCompatibilityViewV1,
   projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
@@ -60,7 +66,210 @@ function createProjectedIdentityTestMetadata(params: Parameters<typeof projectSe
   return createTestMetadata({ work, bot, createdAsBot });
 }
 
+/** Real call count of one function, including module-private ones, through V8 precise coverage. */
+async function countFunctionCalls(functionName: string, run: () => void): Promise<number> {
+  const inspector = new Session();
+  const post = <T,>(method: string, params?: Record<string, unknown>) => new Promise<T>((resolve, reject) => {
+    inspector.post(method, params ?? {}, (error, result) => error ? reject(error) : resolve(result as T));
+  });
+  inspector.connect();
+  try {
+    await post('Profiler.enable');
+    await post('Profiler.startPreciseCoverage', { callCount: true, detailed: false });
+    await post('Profiler.takePreciseCoverage');
+    run();
+    const coverage = await post<{ result: Array<{ functions: Array<{ functionName: string; ranges: Array<{ count: number }> }> }> }>('Profiler.takePreciseCoverage');
+    return coverage.result.flatMap(script => script.functions)
+      .filter(fn => fn.functionName === functionName)
+      .reduce((total, fn) => total + (fn.ranges[0]?.count ?? 0), 0);
+  } finally {
+    await post('Profiler.stopPreciseCoverage').catch(() => undefined);
+    inspector.disconnect();
+  }
+}
+
 describe('session prompt-plan producer', () => {
+  it.each(['codex', 'claude', 'gemini', 'opencode', 'pi', 'auggie'])('delivers admitted built-in instructions inline for %s without a skill-file read', async agentId => {
+    const deploy = readReadOnlySkillContentV1('happier:deploy')!;
+    const item = { skillId: 'happier:deploy', name: deploy.frontmatter.name, digest: deploy.digest,
+      state: 'delivered' as const, reason: 'session_added' as const };
+    let plan: SessionSkillPlanV1 = { plan: 'session_dir', items: [item], nativeDisables: [], diagnostics: [] };
+    const resolve = createSessionPromptPlanResolver({
+      opts: { credentials: { token: 'inline-skills-test', encryption: null } },
+      session: Object.assign(createApiSessionClientFixture(), { sessionId: 'inline-skills-session',
+        getMetadataSnapshot: () => createTestMetadata() }),
+      agentId, machineId: 'test-machine', directory: '/tmp/project', memoryRecallGuidanceEnabled: false,
+      readNativeSessionId: () => 'native', daemonBridge,
+      readSessionSkills: () => ({ plan, indexItems: [] }),
+    });
+    // Native roots, ACP config/env/defaults and index delivery share this prompt producer.
+    for (const kind of ['session_dir', 'index'] as const) {
+      plan = { ...plan, plan: kind, items: [item] };
+      const prompt = await resolve();
+      expect(prompt).toContain(deploy.skillMd);
+      if (kind === 'session_dir') expect(prompt).toContain('skills_read');
+      for (const state of ['off', 'excluded', 'masked_by_native', 'unavailable'] as const) {
+        plan = { ...plan, items: [{ ...item, state }] };
+        expect(await resolve()).not.toContain(deploy.skillMd);
+      }
+    }
+  });
+
+  it('keeps inherited built-ins on demand and inlines only an explicit Session selection', async () => {
+    const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'skill-demand-account' })).toString('base64url')}.signature`, encryption: null };
+    const settings = accountSettingsParse({ actionsSettingsV1: { v: 1, actions: {
+      'skills.read': { toolExposureModes: { agent: 'direct' } },
+    } } });
+    const snapshot = { source: 'network' as const, settings, rawSettings: {}, scopeKey: resolveAccountSettingsScopeKey(credentials),
+      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
+      promptLibraryCatalog: { status: 'ready' as const, rows: [], tombstones: [], diagnostics: [] } };
+    setActiveAccountSettingsSnapshot(snapshot);
+    const contents = FIRST_PARTY_SKILLS_V1.map(skill => ({ skill, content: readReadOnlySkillContentV1(skill.skillId)! }));
+    const items = contents.map(({ skill, content }) => ({ skillId: skill.skillId, name: skill.name,
+      description: skill.description, digest: content.digest, disableModelInvocation: false, userInvocable: true }));
+    for (const kind of ['session_dir', 'index'] as const) {
+      for (const rules of [[], FIRST_PARTY_SKILLS_V1.map(skill => buildFirstPartySkillSeedRuleV1(skill.skillId, 1))]) {
+        const select = (forceIncludeSkillIds: string[]) => resolveSessionCapabilitiesV1({
+          context: { machineId: 'test-machine', machinePlatform: 'posix', directory: '/tmp/project', projectKey: null, agentId: 'codex' },
+          mcp: null, skills: { items, rules }, selection: { skills: { v: 1, forceIncludeSkillIds, forceExcludeSkillIds: [], excludeNativeSkillNames: [] } },
+          isFeatureEnabled: () => true, agentAcceptsUserMcp: false,
+        }).skills;
+        const prepare = (forceIncludeSkillIds: string[]) => {
+          const selected = select(forceIncludeSkillIds);
+          return resolveSessionSkillPlanV1({ items, selected: selected.items, excludeNativeSkillNames: selected.excludeNativeSkillNames,
+            agentSkills: kind === 'session_dir' ? { delivery: kind, nativeDisable: 'supported', liveReload: 'supported' } : null,
+            agentHasActionChannel: true, nativeSkills: { status: 'ok', names: [] } });
+        };
+        let plan = prepare([]);
+        expect(plan.items.every(item => item.state === 'delivered')).toBe(true);
+        const resolve = createSessionPromptPlanResolver({
+          opts: { credentials, accountSettingsContext: { ...snapshot, whenRefreshed: null } },
+          session: Object.assign(createApiSessionClientFixture(), { sessionId: 'skill-demand-session', getMetadataSnapshot: () => createTestMetadata() }),
+          agentId: 'codex', machineId: 'test-machine', directory: '/tmp/project', memoryRecallGuidanceEnabled: false,
+          readNativeSessionId: () => 'native', daemonBridge, readSessionSkills: () => ({ plan, indexItems: kind === 'index' ? items : [] }),
+        });
+        const defaultPrompt = await resolve();
+        for (const { content } of contents) expect(defaultPrompt).not.toContain(content.skillMd);
+        if (kind === 'index') for (const item of items) expect(defaultPrompt).toContain(item.description);
+        plan = prepare(['happier:deploy']);
+        const deployPrompt = await resolve();
+        for (const { skill, content } of contents) {
+          if (skill.skillId === 'happier:deploy') expect(deployPrompt).toContain(content.skillMd);
+          else expect(deployPrompt).not.toContain(content.skillMd);
+        }
+        const loader = resolveSessionNativeToolDescriptors({ accountSettings: settings, sessionId: 'skill-demand-session',
+          memoryRecallGuidanceEnabled: false }).find(tool => tool.name === 'skills_read');
+        expect(loader).toBeDefined();
+        // A natural request has no force-included skill. Native delivery must still
+        // advertise the existing on-demand loader, without eagerly adding bodies.
+        expect(defaultPrompt).toContain(loader!.name);
+      }
+    }
+  });
+
+  it('withdraws prepared compaction guidance when its delivered Action tool is disabled', async () => {
+    const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'compaction-context-account' })).toString('base64url')}.signature`, encryption: null };
+    const scopeKey = resolveAccountSettingsScopeKey(credentials);
+    const settings = accountSettingsParse({ codingPromptBehaviorV1: { sessionCompactionNudge: true },
+      actionsSettingsV1: { v: 1, actions: { 'session.compact': { toolExposureModes: { agent: 'direct' } } } } });
+    const snapshot = { source: 'network' as const, settings, rawSettings: {}, scopeKey,
+      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
+      promptLibraryCatalog: { status: 'ready' as const, rows: [], tombstones: [], diagnostics: [] } };
+    setActiveAccountSettingsSnapshot(snapshot);
+    const resolve = createSessionPromptPlanResolver({
+      opts: { credentials, accountSettingsContext: { ...snapshot, whenRefreshed: null } },
+      session: Object.assign(createApiSessionClientFixture(), { sessionId: 'compaction-context-session', getMetadataSnapshot: () => createTestMetadata({
+        agentRuntimeCapabilitiesV1: { sessionCapabilities: { sessionListing: 'unsupported',
+          sessionFork: { conversation: 'unsupported', fromMessage: 'unsupported' },
+          sessionRollback: { conversation: 'unsupported' }, compaction: { events: true, manual: true } } },
+      }) }),
+      agentId: 'codex', machineId: 'test-machine', directory: '/tmp/project', memoryRecallGuidanceEnabled: false,
+      readNativeSessionId: () => 'native', daemonBridge,
+    });
+    expect(await resolve()).toContain('In long sessions,');
+    expect(resolve.assertPreparedPlanCurrent).not.toThrow();
+    setActiveAccountSettingsSnapshot({ ...snapshot, settingsVersion: 2, settings: accountSettingsParse({
+      ...settings, actionsSettingsV1: { v: 1, actions: { 'session.compact': { enabled: false } } },
+    }) });
+    expect(resolve.assertPreparedPlanCurrent).toThrow(expect.objectContaining({ reason: 'active-account-settings-changed' }));
+  });
+
+  it('re-evaluates no tool availability while the prepared plan inputs are unchanged, and still withdraws when they change', async () => {
+    const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'plan-basis-cost-account' })).toString('base64url')}.signature`, encryption: null };
+    const scopeKey = resolveAccountSettingsScopeKey(credentials);
+    const settings = accountSettingsParse({ codingPromptBehaviorV1: { sessionCompactionNudge: true },
+      actionsSettingsV1: { v: 1, actions: { 'session.compact': { toolExposureModes: { agent: 'direct' } } } } });
+    const snapshot = { source: 'network' as const, settings, rawSettings: {}, scopeKey,
+      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
+      promptLibraryCatalog: { status: 'ready' as const, rows: [], tombstones: [], diagnostics: [] } };
+    setActiveAccountSettingsSnapshot(snapshot);
+    const resolve = createSessionPromptPlanResolver({
+      opts: { credentials, accountSettingsContext: { ...snapshot, whenRefreshed: null } },
+      session: Object.assign(createApiSessionClientFixture(), { sessionId: 'plan-basis-cost-session', getMetadataSnapshot: () => createTestMetadata({
+        agentRuntimeCapabilitiesV1: { sessionCapabilities: { sessionListing: 'unsupported',
+          sessionFork: { conversation: 'unsupported', fromMessage: 'unsupported' },
+          sessionRollback: { conversation: 'unsupported' }, compaction: { events: true, manual: true } } },
+      }) }),
+      agentId: 'codex', machineId: 'test-machine', directory: '/tmp/project', memoryRecallGuidanceEnabled: false,
+      readNativeSessionId: () => 'native', daemonBridge,
+    });
+    await resolve();
+    const toolEvaluations = await countFunctionCalls('isDirectManualToolAvailable', () => {
+      for (let turn = 0; turn < 3; turn += 1) resolve.assertPreparedPlanCurrent?.();
+      // A fresh snapshot object with equal Settings is the same input.
+      setActiveAccountSettingsSnapshot({ ...snapshot, settingsVersion: 2, settings: accountSettingsParse(settings) });
+      resolve.assertPreparedPlanCurrent?.();
+    });
+    expect(toolEvaluations).toBe(0);
+    setActiveAccountSettingsSnapshot({ ...snapshot, settingsVersion: 3, settings: accountSettingsParse({
+      ...settings, actionsSettingsV1: { v: 1, actions: { 'session.compact': { enabled: false } } },
+    }) });
+    expect(resolve.assertPreparedPlanCurrent).toThrow(expect.objectContaining({ reason: 'active-account-settings-changed' }));
+  });
+
+  it('stops initial naming when the Session has a title before a fresh native conversation', async () => {
+    let metadata = createTestMetadata({ flavor: 'claude' });
+    let nativeSessionId = 'first-native';
+    const resolve = createSessionPromptPlanResolver({
+      opts: { credentials: { token: 'title-context-token', encryption: null } },
+      session: Object.assign(createApiSessionClientFixture(), { sessionId: 'retained-title', getMetadataSnapshot: () => metadata }),
+      agentId: 'codex', machineId: 'test-machine', directory: '/tmp/project',
+      memoryRecallGuidanceEnabled: false, readNativeSessionId: () => nativeSessionId, daemonBridge,
+    });
+    expect(await resolve()).toContain('change_title');
+    metadata = createTestMetadata(projectCurrentAgentSessionView(
+      applyDisplayTitleSessionMetadata(metadata, { title: 'Original task', updatedAt: 1 }),
+      { agentId: 'codex', agentScopedCurrentState: 'clear' },
+    ));
+    nativeSessionId = 'fresh-target-conversation';
+    expect(await resolve()).not.toContain('change_title');
+    expect(resolve.readCodingPromptBehavior?.()?.sessionTitleUpdates).toBe('initial');
+  });
+
+  it('keeps the delivered plan unchanged when the Agent fulfils initial naming in the same native conversation', async () => {
+    let metadata = createTestMetadata({ flavor: 'codex' });
+    let nativeSessionId: string | null = null;
+    const resolve = createSessionPromptPlanResolver({
+      opts: { credentials: { token: 'title-fulfilled-token', encryption: null } },
+      session: Object.assign(createApiSessionClientFixture(), { sessionId: 'title-fulfilled', getMetadataSnapshot: () => metadata }),
+      agentId: 'codex', machineId: 'test-machine', directory: '/tmp/project',
+      memoryRecallGuidanceEnabled: false, readNativeSessionId: () => nativeSessionId, daemonBridge,
+    });
+    // Startup plan: prepared before the native conversation exists.
+    const startup = await resolve();
+    expect(startup).toContain('change_title');
+    const startupRevision = resolve.readStartupInstructions?.()?.revision;
+    // Turn 1 opens the conversation and the Agent sets the title it was asked for.
+    nativeSessionId = 'native-conversation';
+    metadata = createTestMetadata(projectCurrentAgentSessionView(
+      applyDisplayTitleSessionMetadata(metadata, { title: 'Agent chosen title', updatedAt: 1 }),
+      { agentId: 'codex', agentScopedCurrentState: 'clear' },
+    ));
+    // Turn 2 preparation: a fulfilled one-shot instruction is not a plan revision.
+    expect(await resolve()).toBe(startup);
+    expect(resolve.readStartupInstructions?.()?.revision).toBe(startupRevision);
+  });
+
   beforeEach(() => { installEmptyProjectAccountRowsHttpBoundary(); });
   afterEach(() => { vi.restoreAllMocks(); resetActiveAccountSettingsSnapshotForTests(); });
 

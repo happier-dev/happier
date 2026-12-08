@@ -1,59 +1,60 @@
 import type {
-    BrowserCommandV1,
-    BrowserEventV1,
-    BrowserPlatformV1,
-    BrowserViewTargetV1,
-    ActionExecutorContext,
+    BrowserCommandV1} from '@happier-dev/protocol/browser/control/v1';
+import { BrowserCommandDispatchResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
+import { rememberOpenedBrowserTarget } from '@/sync/domains/state/browserRecentsUiState';
+import { CheckoutReachabilityScope, useAnnouncedCheckoutMachine } from '@/components/workspaces/reachability/checkoutReachabilityModel';
+import type {
+    BrowserEventV1} from '@happier-dev/protocol/browser/events/v1';
+import type { BrowserProfileV1 } from '@happier-dev/protocol/browser/profile/v1';
+import type {
+    BrowserPlatformV1} from '@happier-dev/protocol/browser/view/v1';
+import type {
+    BrowserViewTargetV1} from '@happier-dev/protocol/browser/target/v1';
+import type {
+    ActionExecutorContext} from '@happier-dev/protocol/actions/executor/types';
+import type {
     FeatureDecision,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/features/decision';
 import * as React from 'react';
-import { BROWSER_AUTOMATION_MAX_ACTION_TIMEOUT_MS } from '@happier-dev/protocol/browser/automation/v1';
 import { randomUUID } from '@/platform/randomUUID';
 
 import { BrowserShell } from '@/components/browser/BrowserShell';
 import type { BrowserDaemonControlCommandSender } from '@/sync/domains/browser/control/machineRpc';
-import { isDaemonAuthoritativeBrowserView } from '@/sync/domains/browser/control/commands';
 import { useBrowserAutomationRuntime } from '@/components/browser/automation/useBrowserAutomationRuntime';
 import { BrowserStreamedSurfaceRuntimeHost } from '@/components/browser/streamed/useBrowserStreamedSurfaceRuntime';
 import { useBrowserDiagnosticsRuntime } from '@/components/browser/diagnostics/useBrowserDiagnosticsRuntime';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import type { BrowserLaunchpadOpenTargetOptions } from '@/components/browser/launchpad/BrowserLaunchpad';
 import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
-import {
-    applyBrowserControlEvent,
-    browserViewLifecycleEvent,
-    refreshBrowserNativeViewCaptureCapabilities,
-    type BrowserControlCommandDispatchResult,
-    type BrowserControlCommandEffect,
-    type BrowserControlState,
-    type BrowserControlViewState,
-    type BrowserViewLifecycleSignal,
-    type BrowserViewLifecycleTarget,
-} from '@/sync/domains/browser/control';
-import { resolveExternalUrlTargetFromInput } from '@/sync/domains/browser/shell';
+import { applyBrowserControlEvent, refreshBrowserNativeViewCaptureCapabilities } from '@/sync/domains/browser/control/reducer';
+import { browserViewLifecycleEvent } from '@/sync/domains/browser/control/lifecycle';
+import { isDaemonAuthoritativeBrowserView } from '@/sync/domains/browser/control/commands';
+import type { BrowserControlCommandDispatchResult, BrowserControlCommandEffect, BrowserControlState, BrowserControlViewState, BrowserViewLifecycleSignal, BrowserViewLifecycleTarget } from '@/sync/domains/browser/control';
 import { registerBrowserRuntimeControlAdapter } from '@/sync/domains/browser/actions/runtimeControlRegistry';
+import { closeBrowserAnnotationView } from '@/sync/domains/browser/context/annotationDraft';
 import type { BrowserRuntimeControlAdapter } from '@/sync/domains/browser/actions/runtimeActionExecutor';
+import type { BrowserAddressFacts } from '@/sync/domains/browser/actions/address';
 import { browserControlActionId } from '@/sync/domains/browser/actions/controlActionId';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
-import { useSessionViewerSourceAccountLifetime } from '@/components/sessions/viewer/SessionViewerSourceAccountScope';
-import { useSessionViewerMachine } from '@/components/sessions/viewer/useSessionViewerMachine';
-import {
-    buildCaptureElementRequestFromPickerResult,
-    readRegisteredBrowserContextAnnotationAdapter,
-} from '@/sync/domains/browser/context';
-import type { BrowserDiagnosticsElementPickerResultV1 } from '@happier-dev/protocol';
+import { SessionViewerSourceAccountScopeProvider, useSessionViewerSourceAccountLifetime } from '@/components/sessions/viewer/SessionViewerSourceAccountScope';
+import { SessionViewerControllerScope, useOptionalSessionViewerController } from '@/components/sessions/viewer/SessionViewerController';
+import { BrowserDiagnosticsElementPickerResultV1Schema, type BrowserDiagnosticsElementPickerResultV1 } from '@happier-dev/protocol/browser/diagnostics/v1';
+import type { ImagePointV1 } from '@happier-dev/protocol';
 import { evaluateBrowserTargetPolicy } from '@/sync/domains/browser/policy/evaluate';
 import { resolveLocalBrowserProfile } from '@/sync/domains/browser/profiles/localBrowserProfile';
-import { selectActiveBrowserView } from '@/sync/domains/browser/shell';
-import { resolveBrowserViewIdForTarget } from '@/sync/domains/browser/store';
+import { resolveExternalUrlTargetFromInput, selectActiveBrowserView } from '@/sync/domains/browser/shell';
+import { resolveBrowserViewIdentityForTarget } from '@/sync/domains/browser/store';
 import { useSession } from '@/sync/domains/state/storage';
-import { useMachineDisplayNamesById, useSessionCompletedBrowserActionKey } from '@/sync/store/hooks';
+import { useMachineDisplayNamesById } from '@/sync/store/hooks';
 import { allowBrowserSandbox } from '@/sync/domains/browser/firstUse/browserFirstUse';
 import { useBrowserOpenFirstUse } from '@/components/browser/streamed/useBrowserOpenFirstUse';
 import type { DesktopWebViewNativeAvailability } from '@/sync/domains/browser/adapters/desktopWebView';
+import type { BrowserOpenEngineOverride } from '@/sync/domains/browser/adapters/selection';
 import { useDesktopWebViewNativeAvailability } from '@/sync/domains/browser/adapters/useDesktopWebViewNativeAvailability';
 import { useDesktopBrowserRecordingReverseCaptureHandler } from '@/sync/domains/browser/recording/reverseCaptureAvailability';
 import type { LocalServicePreviewState } from '@/sync/domains/local/services/preview/store';
+import { useLocalServicePreviewStateController } from '@/sync/domains/local/services/preview/useLocalServicePreviewState';
+import { resolveBrowserOpenExternalUrl, selectBrowserOpenExternalAvailability } from '@/sync/domains/browser/actions/openExternal';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -70,7 +71,6 @@ import {
     type PluginUiPolicyEvaluationContext,
 } from '@/sync/domains/plugins/ui/policy';
 import type { BrowserLaunchpadRow } from '@/sync/domains/browser/targets';
-import { selectBrowserDiagnosticsEventCount } from '@/sync/domains/browser/diagnostics';
 import type { SimulatorPreviewSurfaceRuntime } from '@/sync/domains/devices/simulator/useSimulatorPreviewRuntime';
 import type {
     BrowserPresentationSlotState,
@@ -82,13 +82,24 @@ import {
 } from './browserSurfaceLifecycle';
 import { BrowserPluginSurfacePlacements } from './BrowserPluginSurfacePlacements';
 import { BrowserSurfaceFallback, type BrowserSurfaceUnavailableReason } from './BrowserSurfaceFallback';
-import { RetainedPresentationSlotBinder } from '@/components/ui/presentation/retainedPresentationSlots';
+import { RetainedPresentationSlotBinder, useRetainedPresentationSlotVisible } from '@/components/ui/presentation/retainedPresentationSlots';
+import { HeaderActionsScope, useEnclosingHeaderActionsScope } from '@/components/navigation/stackHeaderActions';
+import {
+    NavigationTitleChromeProvider,
+    useNavigationChromeShowsBack,
+    useNavigationTitleChromePublisher,
+    useNavigationTitleChromeShowsTitle,
+} from '@/components/ui/layout/navigationTitleChrome';
+import { useRetainedPresentationSlotGeometry } from '@/components/ui/presentation/retainedPresentationSlotGeometry';
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 import { useOptionalCurrentUiContextReader } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
+import { t } from '@/text';
 
 type BrowserSurfaceState = Readonly<{
     browserState: BrowserControlState;
     navigationEffect: BrowserControlCommandEffect | null;
+    /** Metadata from selection's receipt; sessionsById remains the active-profile authority. */
+    profileMetadata?: BrowserProfileV1;
 }>;
 
 export type BrowserSurfacePolicyDecisionV1 = Readonly<{
@@ -118,6 +129,7 @@ export type BrowserSurfaceViewTargetChange = Readonly<{
 export type BrowserSurfaceViewStateChange = Readonly<{
     browserSessionId: string;
     viewId: string;
+    target: BrowserViewTargetV1;
     title: string | null;
     currentUrl: string | null;
 }>;
@@ -179,22 +191,6 @@ function resolveUrlOrigin(value: string | null | undefined): string | null {
     }
 }
 
-function shouldRetargetActiveViewForAddressNavigation(input: Readonly<{
-    view: BrowserControlViewState;
-    target: Extract<BrowserViewTargetV1, { kind: 'externalUrl' }>;
-}>): boolean {
-    const target = input.target;
-    if (input.view.target.kind === target.kind) {
-        return false;
-    }
-    const currentOrigin = resolveUrlOrigin(input.view.pendingUrl ?? input.view.currentUrl);
-    const targetOrigin = resolveUrlOrigin(target.url);
-    if (currentOrigin && targetOrigin && currentOrigin === targetOrigin) {
-        return false;
-    }
-    return true;
-}
-
 function decisionEnabled(decision: ReturnType<typeof useFeatureDecision>): boolean {
     return decision?.state === 'enabled';
 }
@@ -222,23 +218,7 @@ function createPresentationSlot(props: Readonly<{
     };
 }
 
-function hasRenderableBrowserDiagnostics(
-    diagnostics: React.ComponentProps<typeof BrowserShell>['browserDiagnostics'] | null | undefined,
-    focusedView: BrowserControlViewState | null | undefined,
-): boolean {
-    if (!diagnostics || !focusedView) {
-        return false;
-    }
-    if (diagnostics.bridge) {
-        return true;
-    }
-    return diagnostics.hasRenderableDiagnostics ?? selectBrowserDiagnosticsEventCount(diagnostics.state, {
-        browserSessionId: focusedView.browserSessionId,
-        viewId: focusedView.viewId,
-    }) > 0;
-}
-
-export function BrowserSurfaceHost(props: Readonly<{
+type BrowserSurfaceHostProps = Readonly<{
     browserSessionId: string;
     platform: BrowserPlatformV1;
     initialBrowserState: BrowserControlState;
@@ -249,10 +229,18 @@ export function BrowserSurfaceHost(props: Readonly<{
     measuredRect?: BrowserSurfaceRect | null;
     policy?: BrowserSurfacePolicyDecisionV1;
     launchpadRows?: readonly BrowserLaunchpadRow[];
+    localServiceTargets?: React.ComponentProps<typeof BrowserShell>['localServiceTargets'];
+    localServiceAddressScope?: BrowserAddressFacts['localServiceAddressScope'];
     launchpadRefreshStatus?: 'idle' | 'refreshing' | 'error';
     launchpadRefreshError?: string | null;
     onRefreshLaunchpad?: () => void;
-    onOpenTarget?: (target: BrowserViewTargetV1, options?: BrowserLaunchpadOpenTargetOptions) => void;
+    onOpenTarget?: React.ComponentProps<typeof BrowserShell>['onOpenTarget'];
+    /**
+     * A phone page with no tab strip (lab Qp): the strip's + and × move into the page's ⋯, and the
+     * page's own Close tab closes this tab rather than only its view.
+     */
+    onOpenNewTab?: () => void;
+    onCloseTab?: () => void;
     browserFeatureDecision?: FeatureDecision | null;
     desktopWebViewAvailability?: DesktopWebViewNativeAvailability | null;
     allowExternalUrlBrowsing?: boolean;
@@ -293,6 +281,12 @@ export function BrowserSurfaceHost(props: Readonly<{
     onViewTargetChange?: (input: BrowserSurfaceViewTargetChange) => void;
     onViewStateChange?: (input: BrowserSurfaceViewStateChange) => void;
     /**
+     * A launchpad also reports the page it already holds when it mounts (one kept from an earlier open, or opened
+     * from another device), so its tab exists and is named by that page: a page is never shown without a tab, and
+     * so never without its pin and close.
+     */
+    reportsShownView?: boolean;
+    /**
      * UX-6 opt-in. When `true` (and a `BrowserPresentationRetentionProvider` is mounted above the
      * router) the surface is hosted by the route-stable webview portal keyed by `presentationSlotId`,
      * so a sidebar toggle / route change repositions the webview instead of remounting (reloading) it.
@@ -300,7 +294,50 @@ export function BrowserSurfaceHost(props: Readonly<{
      * desktop / streamed-webview path — flips it on. Inert without a `presentationSlotId`.
      */
     keepAliveAboveRouter?: boolean;
-}>): React.ReactElement {
+}>;
+
+export function BrowserSurfaceHost(props: BrowserSurfaceHostProps): React.ReactElement {
+    const accountLifetime = useSessionViewerSourceAccountLifetime();
+    const viewerController = useOptionalSessionViewerController();
+    // A page that already says its Machine is out of reach (a Project pane's line) keeps saying it once.
+    const announcedMachine = useAnnouncedCheckoutMachine();
+    // The Details group this page stands in lends its strip's controls through this scope; the page's chrome above
+    // the router claims them (one tab bar on a phone), so the scope travels with the retained body.
+    const headerActionsScope = useEnclosingHeaderActionsScope();
+    // The Details tab names itself by the page it shows (its presented-title projection), so the retained body
+    // carries the tab's title publisher across the portal too.
+    const titlePublisher = useNavigationTitleChromePublisher();
+    const titleShown = useNavigationTitleChromeShowsTitle();
+    const backShown = useNavigationChromeShowsBack();
+    const scoped = headerActionsScope === undefined ? <BrowserSurfaceRuntime {...props} />
+        : <HeaderActionsScope scopeKey={headerActionsScope}><BrowserSurfaceRuntime {...props} /></HeaderActionsScope>;
+    const runtime = titlePublisher === null ? scoped
+        : <NavigationTitleChromeProvider showsTitle={titleShown} showsBack={backShown} publisher={titlePublisher}>{scoped}</NavigationTitleChromeProvider>;
+    // Retain the runtime owner with its page, not only the picture. These scopes borrow the
+    // incumbent ports across portal reparenting; they create no new Account or viewer authority.
+    return (
+        <RetainedPresentationSlotBinder
+            slotId={props.presentationSlotId ?? props.browserSessionId}
+            visible={props.visible ?? true}
+            enabled={props.keepAliveAboveRouter === true && typeof props.presentationSlotId === 'string'}
+            accessibilityLabel={t('computerUse.presentation.sourceBrowser')}
+        >
+            <SessionViewerSourceAccountScopeProvider accountLifetime={accountLifetime}>
+                <SessionViewerControllerScope controller={viewerController}>
+                    {announcedMachine
+                        ? <CheckoutReachabilityScope scope={announcedMachine}>{runtime}</CheckoutReachabilityScope>
+                        : runtime}
+                </SessionViewerControllerScope>
+            </SessionViewerSourceAccountScopeProvider>
+        </RetainedPresentationSlotBinder>
+    );
+}
+
+function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactElement {
+    const presentationVisible = useRetainedPresentationSlotVisible();
+    const retainedRect = useRetainedPresentationSlotGeometry(props.presentationSlotId);
+    const measuredRect = props.measuredRect === undefined ? retainedRect : props.measuredRect;
+    const visible = props.visible !== false && presentationVisible;
     const currentUiContextReader = useOptionalCurrentUiContextReader();
     const browserDecision = useFeatureDecision('browser', { scopeKind: 'runtime' });
     const viewTargetsDecision = useFeatureDecision('browser.viewTargets', { scopeKind: 'runtime' });
@@ -355,95 +392,149 @@ export function BrowserSurfaceHost(props: Readonly<{
     const presenceServerId = props.pluginBrowserActionContext?.serverId ?? null;
     const session = useSession(presenceSessionId ?? '', presenceServerId);
     const browserMachineId = props.pluginBrowserActionContext?.machineId?.trim() ?? null;
+    const sessionRpcSessionId = !browserMachineId ? presenceSessionId : null;
+    const interactionEnabled = session?.access?.capabilities.submitAgentInput ?? true;
+    const browserMachineScope = React.useMemo(() => (browserMachineId && presenceServerId
+        ? { serverId: presenceServerId, machineId: browserMachineId } : null), [browserMachineId, presenceServerId]);
     const browserOperationScope = browserActionAccountLifetime?.isCurrent()
         && (!presenceServerId || areServerProfileIdentifiersEquivalent(presenceServerId, browserActionAccountLifetime.scope.serverId))
         ? browserActionAccountLifetime.scope : null;
-    const discoveryOperationScope = React.useMemo(() => (browserOperationScope
-        ? { ...browserOperationScope, machineId: browserMachineId } : null), [browserMachineId, browserOperationScope]);
-    const discoveryRefreshKey = useSessionCompletedBrowserActionKey(presenceSessionId ?? '', {
-        enabled: Boolean(presenceSessionId && session && props.visible !== false && policy.viewTargetsEnabled),
-        operationScope: discoveryOperationScope,
-    });
     const firstUseScope = React.useMemo(() => (browserOperationScope && browserMachineId && presenceSessionId && session
         ? { serverId: browserOperationScope.serverId, accountId: browserOperationScope.accountId, machineId: browserMachineId, sessionId: presenceSessionId }
         : null), [browserMachineId, browserOperationScope, presenceSessionId, session]);
     const firstUse = useBrowserOpenFirstUse(firstUseScope);
     const machineIds = React.useMemo(() => (browserMachineId ? [browserMachineId] : []), [browserMachineId]);
     const browserMachineName = useMachineDisplayNamesById(machineIds)[browserMachineId ?? ''] ?? null;
-    // A Session's browser says its Machine once in the docked bar, by the viewer's one naming of it.
-    const viewerMachine = useSessionViewerMachine(presenceSessionId ?? '', presenceServerId, 'browser');
-    const browserMachineMark = React.useMemo(
-        () => (presenceSessionId && viewerMachine.name ? { name: viewerMachine.name, online: viewerMachine.online } : null),
-        [presenceSessionId, viewerMachine.name, viewerMachine.online],
-    );
     const focusedView = selectActiveBrowserView(surfaceState.browserState, props.browserSessionId)
         ?? (presenceSessionId ? selectActiveBrowserView(surfaceState.browserState, presenceSessionId) : null);
+    // A retained runtime outlives its route feed; subscribe here unless the
+    // caller explicitly supplies a preview snapshot.
+    const previewController = useLocalServicePreviewStateController({
+        machineId: focusedView?.target.kind === 'localServicePreview' ? focusedView.target.machineId : null,
+        serverId: props.localServicePreviewServerId,
+        enabled: props.localServicePreviewState === undefined,
+        presentationPolicy: props.keepAliveAboveRouter === true && typeof props.presentationSlotId === 'string'
+            ? 'retained' : 'presented',
+    });
+    const localServicePreviewState = props.localServicePreviewState === undefined ? previewController.state : props.localServicePreviewState;
+    const openExternalFacts = { localServiceTargets: props.localServiceTargets, launchpadRows: props.launchpadRows,
+        previewState: localServicePreviewState, serverId: props.localServicePreviewServerId,
+        localServiceAddressScope: props.localServiceAddressScope ?? (browserMachineId && presenceSessionId
+            ? { machineId: browserMachineId, sessionId: presenceSessionId } : undefined) };
+    const openExternalFactsRef = React.useRef(openExternalFacts);
+    openExternalFactsRef.current = openExternalFacts;
+    const openExternalAvailability = selectBrowserOpenExternalAvailability({ ...openExternalFacts, view: focusedView });
+    // A Details tab is named by the page it shows: a launchpad tab reopened over its kept page, or a page opened in
+    // place, reads the page's title, not "Browser". Presentation only; the tab's stored title stays as it is.
+    const publishDetailTitle = useNavigationTitleChromePublisher()?.setDetailTitle;
+    const shownTitle = focusedView?.title?.trim() || null;
+    React.useEffect(() => {
+        if (!publishDetailTitle) return undefined;
+        publishDetailTitle(shownTitle);
+        return () => publishDetailTitle(null);
+    }, [publishDetailTitle, shownTitle]);
     const reportedViewRef = React.useRef<Readonly<{ resetKey: typeof resetKey; view: BrowserSurfaceViewStateChange }> | null>(null);
     React.useEffect(() => {
         if (!focusedView) return;
-        const view = { browserSessionId: focusedView.browserSessionId, viewId: focusedView.viewId,
+        const view = { browserSessionId: focusedView.browserSessionId, viewId: focusedView.viewId, target: focusedView.target,
             title: focusedView.title, currentUrl: focusedView.currentUrl };
         const previous = reportedViewRef.current;
         reportedViewRef.current = { resetKey, view };
-        // Mount/reset only hydrates. Persist actual engine changes, not the seed or callback churn.
-        if (!previous || previous.resetKey !== resetKey) return;
+        // Mount/reset only hydrates. Persist actual engine changes, not the seed or callback churn; a launchpad
+        // reports the page it holds once, so a kept page gets its tab.
+        if (!previous || previous.resetKey !== resetKey) {
+            if (props.reportsShownView === true) props.onViewStateChange?.(view);
+            return;
+        }
         if (previous.view.browserSessionId === view.browserSessionId && previous.view.viewId === view.viewId
             && previous.view.title === view.title && previous.view.currentUrl === view.currentUrl) return;
         props.onViewStateChange?.(view);
     }, [focusedView?.browserSessionId, focusedView?.viewId, focusedView?.title, focusedView?.currentUrl, props.onViewStateChange, resetKey]);
-    const applyDaemonEvents = React.useCallback((events: readonly BrowserEventV1[]) => {
-        setSurfaceState(current => {
-            const browserState = events.reduce((state, event) => {
-                // Discovery refreshes authoritative snapshots without replacing an already live
-                // content record (and losing its controller or viewer continuity).
-                if (event.kind === 'viewOpened' && state.viewsById[event.viewId]?.browserSessionId === event.browserSessionId) return state;
-                return applyBrowserControlEvent(state, event);
-            }, current.browserState);
-            if (browserState === current.browserState) return current;
-            const next = { ...current, browserState };
-            surfaceStateRef.current = next;
+    const annotationContextRef = React.useRef(props.browserContext ?? props.productModels?.browserContext);
+    annotationContextRef.current = props.browserContext ?? props.productModels?.browserContext;
+    const releaseClosedView = React.useCallback((view: Readonly<{ browserSessionId: string; viewId: string }>, closeTab = true) => {
+        const context = annotationContextRef.current;
+        if (context) {
+            const state = context.readState?.() ?? context.state;
+            const next = closeBrowserAnnotationView(state, view);
+            if (next !== state) context.onStateChange(next);
+        }
+        // The workspace owns tab selection and restores its previous tab when this one closes.
+        if (closeTab && view.viewId === focusedView?.viewId && view.browserSessionId === focusedView.browserSessionId) props.onCloseTab?.();
+    }, [focusedView?.browserSessionId, focusedView?.viewId, props.onCloseTab]);
+    const applyDaemonEvents = React.useCallback((events: readonly BrowserEventV1[], profileMetadata?: BrowserProfileV1) => {
+        const current = surfaceStateRef.current;
+        const closedViews: Array<Readonly<{ view: Readonly<{ browserSessionId: string; viewId: string }>; closeTab: boolean }>> = [];
+        const browserState = events.reduce((state, event) => {
+            const next = applyBrowserControlEvent(state, event);
+            if (event.kind === 'viewClosed' && state.viewsById[event.viewId] && !next.viewsById[event.viewId]) {
+                closedViews.push({ view: state.viewsById[event.viewId]!, closeTab: event.reasonCode !== 'daemon_restarted' });
+            }
             return next;
-        });
-    }, []);
-    const receiveBrowserEvent = React.useCallback((event: BrowserEventV1) => applyDaemonEvents([event]), [applyDaemonEvents]);
+        }, current.browserState);
+        // Profile selection replaces the engine behind the same logical view in one receipt.
+        // Release its old annotation source, while the final projection owns workspace closure.
+        // A daemon restart retires the picture but leaves the region for the owner's Reopen state.
+        for (const { view, closeTab } of closedViews) releaseClosedView(view, closeTab && !browserState.viewsById[view.viewId]);
+        if (browserState === current.browserState && !profileMetadata) return;
+        const next = { ...current, browserState, ...(profileMetadata ? { profileMetadata } : {}) };
+        surfaceStateRef.current = next;
+        setSurfaceState(next);
+    }, [releaseClosedView]);
+    const receiveBrowserEvent = React.useCallback((event: BrowserEventV1) => {
+        const adopted = event.kind === 'viewOpened' && event.openerViewId !== undefined
+            && event.openerViewId === focusedView?.viewId
+            && !surfaceStateRef.current.browserState.viewsById[event.viewId];
+        applyDaemonEvents([event]);
+        // Use the existing workspace opener (and its createBrowserViewDetailsTab owner). The
+        // stream runtime supplies the daemon-discovered target, including its complete identity.
+        if (adopted && event.kind === 'viewOpened') props.onOpenTarget?.(event.target,
+            { platform: event.platform, ...(event.currentUrl ? { currentUrl: event.currentUrl } : {}) });
+    }, [applyDaemonEvents, focusedView?.viewId, props.onOpenTarget]);
     const logicalViewId = focusedView?.viewId ?? props.browserSessionId;
+    // The Browser view owns profile requests through Privacy's confirmation, even when the panel closes.
+    const { execute: executeMountedAction, executeValue: executeProfileAction, ready: profileActionsReady } =
+        useMountedActionExecution(browserActionAccountLifetime?.scope);
     // B-RC7 (dark-model wiring, §3.8): construct the already-built live-engine diagnostics runtime
     // for the active view. It is view-bound (it needs `focusedView`), so the host is its natural
-    // owner. Only expose it to the shell once it has an actual producer (bridge) or actual daemon
-    // events; otherwise web local previews correctly rely on the previewProxy supplemental model
-    // instead of rendering a fake "Unavailable" injected diagnostics drawer.
-    // Phase 4.2(d): bridge a selected element from the diagnostics picker into a `captureElement`
-    // annotation. Resolves the registered annotation adapter for the active view (the same registry
-    // the runtime-action front door uses) so the picker selection and annotation are one feature.
+    // owner. The diagnostics runtime exposes an injected collector or the daemon's
+    // on-demand snapshot source, including an authoritative view with empty history.
+    const executeDiagnosticsAction = React.useCallback((actionId: Parameters<typeof executeMountedAction>[0],
+        input: unknown, operation?: Parameters<typeof executeMountedAction>[2]) =>
+        executeMountedAction(actionId, input, { ...operation, retainInvocation: true }), [executeMountedAction]);
+    // Interactive diagnostics selections use the existing selected-element context owner. Frozen
+    // annotation hover/picks settle their finite waiter and never enter this callback.
     const handleElementPickerAnnotationBridge = React.useCallback((result: BrowserDiagnosticsElementPickerResultV1) => {
-        const request = buildCaptureElementRequestFromPickerResult(result);
-        if (!request) return;
-        const annotationAdapter = readRegisteredBrowserContextAnnotationAdapter({
+        if (result.status !== 'selected') return;
+        void executeDiagnosticsAction('browser.context.captureSelectedElement', {
             browserSessionId: props.browserSessionId,
             viewId: result.viewId,
-        });
-        void annotationAdapter?.dispatch(request);
-    }, [props.browserSessionId]);
+            navigationGeneration: result.navigationGeneration,
+            pickerResult: result,
+        }, { defaultSessionId: props.pluginBrowserActionContext?.sessionId });
+    }, [executeDiagnosticsAction, props.browserSessionId, props.pluginBrowserActionContext?.sessionId]);
 
-    const mountedDiagnosticsActions = useMountedActionExecution(browserActionAccountLifetime?.scope, { retainInvocation: true, openOnRequest: true });
+    const browserActionTarget = React.useMemo<ActionExecutorContext['externalActionTarget']>(() => {
+        return browserMachineId ? { kind: 'machine', machineId: browserMachineId } : undefined;
+    }, [browserMachineId]);
     const liveBrowserDiagnostics = useBrowserDiagnosticsRuntime({
         view: focusedView ?? null,
         enabled: policy.diagnosticsEnabled === true,
         automationEnabled: policy.automationEnabled === true,
-        daemonSnapshotServerId: props.localServicePreviewServerId,
+        daemonSnapshotMachineId: browserMachineId,
+        daemonSnapshotServerId: focusedView?.target.kind === 'localServicePreview'
+            ? props.localServicePreviewServerId ?? presenceServerId : presenceServerId,
         onElementPickerResult: handleElementPickerAnnotationBridge,
-        actionExecute: mountedDiagnosticsActions.execute,
+        actionExecute: executeDiagnosticsAction,
         actionContext: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
             defaultSessionId: props.pluginBrowserActionContext?.sessionId ?? undefined,
+            externalActionTarget: browserActionTarget,
             serverId: browserActionAccountLifetime?.scope.serverId,
             expectedAccountId: browserActionAccountLifetime?.scope.accountId },
         isCurrent: () => mountedRef.current && !unavailableReason && Object.is(previousResetKeyRef.current, resetKey)
             && browserActionAccountLifetime?.isCurrent() === true
             && (!presenceServerId || areServerProfileIdentifiersEquivalent(presenceServerId, browserActionAccountLifetime.scope.serverId)),
     });
-    const renderableLiveBrowserDiagnostics = hasRenderableBrowserDiagnostics(liveBrowserDiagnostics, focusedView)
-        ? liveBrowserDiagnostics
-        : null;
     // B-RC7 (dark-model wiring): construct the in-app automation control service for this host and
     // thread it as the `browserAutomation` product model — the single owner the in-iframe automation
     // owner (`WebIframeEngine`) registers against and the runtime action path resolves through.
@@ -462,7 +553,7 @@ export function BrowserSurfaceHost(props: Readonly<{
         : null), [presenceServerId, presenceSessionId]);
     const mergedProductModels = mergeBrowserSurfaceProductModels(props.productModels, {
         browserContext: props.browserContext,
-        browserDiagnostics: props.browserDiagnostics ?? renderableLiveBrowserDiagnostics,
+        browserDiagnostics: props.browserDiagnostics ?? liveBrowserDiagnostics,
         browserAutomation: baseBrowserAutomation,
         browserRecording: props.browserRecording,
         browserProfile: props.browserProfile,
@@ -472,14 +563,35 @@ export function BrowserSurfaceHost(props: Readonly<{
     // host-local default so the launchpad's external-URL rows resolve as allowed (rather than
     // disabled on `profile_missing`) and a typed/opened URL seeds a navigating view. An explicitly
     // supplied profile (e.g. a daemon/session one) still wins.
-    const browserProfile = resolveLocalBrowserProfile(mergedProductModels?.browserProfile?.profile ?? null);
-    const productModels = mergedProductModels?.browserProfile?.profile === browserProfile
-        ? mergedProductModels
-        : {
+    const profileMetadata = surfaceState.profileMetadata;
+    const activeProfileId = focusedView ? surfaceState.browserState.sessionsById[focusedView.browserSessionId]?.profileId : undefined;
+    const browserProfile = resolveLocalBrowserProfile(profileMetadata && profileMetadata.profileId === activeProfileId
+        ? profileMetadata : mergedProductModels?.browserProfile?.profile ?? null);
+    const hasManagedView = isDaemonAuthoritativeBrowserView(focusedView);
+    const profileManagement = React.useMemo(() => browserOperationScope && browserMachineId ? {
+        actions: { executeValue: executeProfileAction, ready: profileActionsReady },
+        source: {
+            scope: browserOperationScope, machineId: browserMachineId,
+            ...(focusedView && (hasManagedView || presenceSessionId) ? { selection: {
+                actionId: hasManagedView ? 'browser.profile.select' as const : 'browser.view.open' as const,
+                command: { kind: 'openView' as const,
+                    browserSessionId: hasManagedView ? focusedView.browserSessionId : presenceSessionId!, viewId: focusedView.viewId,
+                    platform: focusedView.platform,
+                    target: !hasManagedView && focusedView.target.kind === 'externalUrl' && focusedView.currentUrl
+                        ? resolveExternalUrlTargetFromInput(focusedView.currentUrl) ?? focusedView.target : focusedView.target,
+                    ...(!hasManagedView ? { engineOverride: 'managed' as const } : {}),
+                    ...(focusedView.currentUrl ? { currentUrl: focusedView.currentUrl } : {}), focus: true },
+                onSelected: (profile: BrowserProfileV1, events: readonly BrowserEventV1[]) => applyDaemonEvents(events, profile),
+            } } : {}),
+        },
+    } : undefined, [applyDaemonEvents, browserMachineId, browserOperationScope,
+        executeProfileAction, focusedView, hasManagedView, presenceSessionId, profileActionsReady]);
+    const productModels = {
             ...(mergedProductModels ?? {}),
             browserProfile: {
                 ...(mergedProductModels?.browserProfile ?? {}),
                 profile: browserProfile,
+                management: mergedProductModels?.browserProfile?.management ?? profileManagement,
             },
         };
     const pluginBrowserPolicyContext = React.useMemo(
@@ -512,26 +624,34 @@ export function BrowserSurfaceHost(props: Readonly<{
     const browserDiagnosticsForShell = policy.diagnosticsEnabled
         ? productModels?.browserDiagnostics ?? null
         : null;
+    const queryAnnotationElementAtPoint = React.useCallback(async (point: ImagePointV1, navigationGeneration?: number) => {
+        if (!focusedView) return null;
+        const response = await executeDiagnosticsAction('browser.diagnostics.elementPicker.start', {
+            v: 1, pickerRequestId: randomUUID(), browserSessionId: focusedView.browserSessionId,
+            viewId: focusedView.viewId, navigationGeneration: navigationGeneration ?? focusedView.navigationGeneration,
+            tier: focusedView.adapterKind === 'chromiumSidecar' ? 'cdp' : 'injectedPage',
+            action: 'start', point, diagnosticsInteractionEnabled: true,
+        }, { defaultSessionId: props.pluginBrowserActionContext?.sessionId, externalActionTarget: browserActionTarget });
+        if (!response.ok) return null;
+        const result = BrowserDiagnosticsElementPickerResultV1Schema.safeParse(response.result);
+        return result.success ? result.data : null;
+    }, [focusedView, executeDiagnosticsAction, props.pluginBrowserActionContext?.sessionId, browserActionTarget]);
     const browserContextForShell = React.useMemo(() => {
         if (!policy.contextEnabled || !productModels?.browserContext) {
             return null;
         }
-        const startElementPicker = browserDiagnosticsForShell?.interaction?.onStartElementPicker;
-        if (!startElementPicker || productModels.browserContext.onAnnotationSelectElement) {
-            return productModels.browserContext;
-        }
         return {
             ...productModels.browserContext,
-            onAnnotationSelectElement: startElementPicker,
+            queryElementAtPoint: productModels.browserContext.queryElementAtPoint ?? queryAnnotationElementAtPoint,
         };
     }, [
-        browserDiagnosticsForShell?.interaction?.onStartElementPicker,
         policy.contextEnabled,
         productModels?.browserContext,
+        queryAnnotationElementAtPoint,
     ]);
     const lifecycleSlot = React.useMemo(
-        () => createPresentationSlot(props),
-        [props.active, props.measuredRect, props.presentationSlotId, props.visible],
+        () => createPresentationSlot({ ...props, measuredRect, visible }),
+        [props.active, measuredRect, props.presentationSlotId, visible],
     );
     const lifecycleSnapshot = React.useMemo(() => reconcileBrowserPresentationSlots({
         logicalViewId,
@@ -546,10 +666,6 @@ export function BrowserSurfaceHost(props: Readonly<{
         return controlService ? { controlService } : undefined;
     }, [policy.automationEnabled, productModels?.browserAutomation?.controlService]);
     const browserActionServerId = props.pluginBrowserActionContext?.serverId;
-    const browserActionTarget = React.useMemo<ActionExecutorContext['externalActionTarget']>(() => {
-        const machineId = props.pluginBrowserActionContext?.machineId?.trim();
-        return machineId ? { kind: 'machine', machineId } : undefined;
-    }, [props.pluginBrowserActionContext?.machineId]);
     // Approval can yield while the mounted policy/platform facts change. Read the current facts
     // at semantic dispatch, rather than letting the awaiting callback keep an old permission.
     const browserActionFactsRef = React.useRef({ unavailableReason, desktopWebViewAvailability,
@@ -566,18 +682,22 @@ export function BrowserSurfaceHost(props: Readonly<{
     const applyRuntimeDispatchResult = React.useCallback((result: BrowserControlCommandDispatchResult) => {
         if (!isBrowserActionCurrent()) return;
         const next = {
+            ...surfaceStateRef.current,
             browserState: result.state,
             navigationEffect: selectNavigationEffect(result.effects),
         };
         surfaceStateRef.current = next;
         setSurfaceState(next);
         for (const effect of result.effects) {
+            if (effect.kind === 'clientLocalView' && effect.command.kind === 'closeView') {
+                releaseClosedView(effect.command);
+            }
             if (effect.kind === 'clientLocalView' && (effect.command.kind === 'openView' || effect.command.kind === 'setTarget')) {
                 props.onViewTargetChange?.({ browserSessionId: effect.command.browserSessionId,
                     viewId: effect.command.viewId, target: effect.command.target });
             }
         }
-    }, [isBrowserActionCurrent, props.onViewTargetChange]);
+    }, [isBrowserActionCurrent, props.onViewTargetChange, releaseClosedView]);
 
     const daemonCommandSender = props.sendDaemonCommand ?? productModels?.browserContext?.daemonControl?.sendCommand;
     const receiveDaemonEvents = React.useCallback((events: readonly BrowserEventV1[]) => {
@@ -586,26 +706,39 @@ export function BrowserSurfaceHost(props: Readonly<{
     const sendDaemonCommand = React.useMemo(() => daemonCommandSender
         ? (command: BrowserCommandV1) => daemonCommandSender(command, receiveDaemonEvents)
         : undefined, [daemonCommandSender, receiveDaemonEvents]);
+    const downloadOwnerRef = React.useRef<BrowserRuntimeControlAdapter['saveDownload'] | null>(null);
+    const onDownloadOwnerChange = React.useCallback((owner: BrowserRuntimeControlAdapter['saveDownload'] | null) => {
+        downloadOwnerRef.current = owner;
+    }, []);
     const runtimeControlAdapter = React.useMemo<BrowserRuntimeControlAdapter>(() => ({
+        accountLifetime: browserActionAccountLifetime,
         readState: () => isBrowserActionCurrent() && !browserActionFactsRef.current.unavailableReason ? surfaceStateRef.current.browserState : null,
+        readAddressFacts: () => openExternalFactsRef.current,
+        get saveDownload() { return downloadOwnerRef.current ?? undefined; },
+        resolveOpenExternalUrl: async (view, signal) => {
+            if (!isBrowserActionCurrent() || !browserActionAccountLifetime) return { ok: false, reasonCode: 'browser_view_unavailable' };
+            return resolveBrowserOpenExternalUrl({ ...openExternalFactsRef.current, view,
+                scope: browserActionAccountLifetime.scope, signal });
+        },
         applyDispatchResult: applyRuntimeDispatchResult,
         applyDaemonEvents: receiveDaemonEvents,
         readDispatchOptions: (command) => {
             const facts = browserActionFactsRef.current;
             return { desktopWebViewAvailability: facts.desktopWebViewAvailability,
                 nativeViewCaptureHandlerRegistered: facts.nativeViewCaptureHandlerRegistered,
-                ...((command.kind === 'openView' || command.kind === 'setTarget') ? {
+                ...(('kind' in command && (command.kind === 'openView' || command.kind === 'setTarget')) ? {
                     targetPolicyDecision: evaluateBrowserTargetPolicy({ target: command.target, profile: facts.browserProfile,
                         browserFeatureDecision: facts.browserFeatureDecision, allowExternalUrlBrowsing: facts.allowExternalUrlBrowsing }),
                 } : {}),
             };
         },
         ...(sendDaemonCommand ? { sendDaemonCommand } : {}),
-    }), [isBrowserActionCurrent, applyRuntimeDispatchResult, receiveDaemonEvents, sendDaemonCommand]);
-    const executeBrowserAction = React.useMemo(() => createFrontDoorActionExecute(undefined, {
+    }), [browserActionAccountLifetime, isBrowserActionCurrent, applyRuntimeDispatchResult, receiveDaemonEvents, sendDaemonCommand]);
+    const createBrowserActionExecute = React.useCallback(() => createFrontDoorActionExecute(undefined, {
         runtimeActions: { browserControl: runtimeControlAdapter, browserAutomation: runtimeAutomationAdapter },
         isActionEnabled: () => isBrowserActionCurrent() && !browserActionFactsRef.current.unavailableReason,
     }), [runtimeControlAdapter, runtimeAutomationAdapter, isBrowserActionCurrent]);
+    const executeBrowserAction = React.useMemo(() => createBrowserActionExecute(), [createBrowserActionExecute]);
     const subscribeBrowserEvents = props.subscribeBrowserEvents
         ?? (props.browserContext ?? props.productModels?.browserContext)?.daemonControl?.subscribeBrowserEvents;
     React.useEffect(() => subscribeBrowserEvents?.(event => applyDaemonEvents([event])), [subscribeBrowserEvents, applyDaemonEvents]);
@@ -622,10 +755,6 @@ export function BrowserSurfaceHost(props: Readonly<{
         surfaceStateRef.current = next;
         setSurfaceState(next);
     }, [props.initialBrowserState, resetKey]);
-
-    React.useEffect(() => {
-        surfaceStateRef.current = surfaceState;
-    }, [surfaceState]);
 
     React.useEffect(() => {
         previousLifecycleSnapshotRef.current = lifecycleSnapshot;
@@ -646,8 +775,7 @@ export function BrowserSurfaceHost(props: Readonly<{
     React.useEffect(() => {
         const machineId = props.pluginBrowserActionContext?.machineId?.trim();
         const sessionId = props.pluginBrowserActionContext?.sessionId?.trim();
-        if (!machineId || !sessionId || !focusedView || (!runtimeAutomationAdapter && !liveBrowserDiagnostics?.bridge) || unavailableReason
-            || (policy.automationEnabled !== true && policy.diagnosticsEnabled !== true)
+        if (!machineId || !sessionId || !focusedView || unavailableReason
             || (focusedView.engineKind !== 'webIframe' && focusedView.engineKind !== 'nativeWebView'
                 && focusedView.engineKind !== 'desktopWebView')) return;
         const lifetime = captureActiveServerAccountScopeLifetime();
@@ -672,20 +800,52 @@ export function BrowserSurfaceHost(props: Readonly<{
             unregister?.();
         };
     }, [focusedView?.browserSessionId, focusedView?.viewId, focusedView?.engineKind,
-        policy.automationEnabled, policy.diagnosticsEnabled, Boolean(liveBrowserDiagnostics?.bridge), props.pluginBrowserActionContext?.machineId,
+        props.pluginBrowserActionContext?.machineId,
         props.pluginBrowserActionContext?.serverId, props.pluginBrowserActionContext?.sessionId,
-        runtimeAutomationAdapter, unavailableReason]);
+        unavailableReason]);
 
-    const onCommand = React.useCallback((command: BrowserCommandV1) => executeBrowserAction(browserControlActionId(command), command, {
+    const onCommand = React.useCallback(async (command: BrowserCommandV1, engineOverride?: BrowserOpenEngineOverride) => {
+        const result = await executeBrowserAction(browserControlActionId(command),
+            engineOverride && (command.kind === 'openView' || command.kind === 'setTarget') ? { ...command, engineOverride } : command, {
         surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
         serverId: browserActionAccountLifetime?.scope.serverId,
         expectedAccountId: browserActionAccountLifetime?.scope.accountId,
         defaultSessionId: props.pluginBrowserActionContext?.sessionId ?? undefined,
         externalActionTarget: browserActionTarget,
-    }), [executeBrowserAction, browserActionAccountLifetime, props.pluginBrowserActionContext?.sessionId, browserActionTarget]);
+        });
+        if (result.ok && browserActionAccountLifetime
+            && (command.kind === 'openView' || command.kind === 'setTarget' || command.kind === 'navigate')) {
+            const dispatched = BrowserCommandDispatchResultV1Schema.safeParse(result.result);
+            const openedTarget = surfaceStateRef.current.browserState.viewsById[command.viewId]?.target;
+            // Address resolution owns Service identity; managed streams reopen the requested page.
+            const requestedTarget = command.kind === 'navigate' ? resolveExternalUrlTargetFromInput(command.url) : command.target;
+            const recentTarget = openedTarget?.kind === 'localServicePreview' ? openedTarget : requestedTarget;
+            if (dispatched.success && dispatched.data.status === 'dispatched' && openedTarget && recentTarget) {
+                rememberOpenedBrowserTarget(browserActionAccountLifetime.scope, recentTarget);
+            }
+        }
+        return result;
+    }, [executeBrowserAction, browserActionAccountLifetime, props.pluginBrowserActionContext?.sessionId, browserActionTarget]);
 
+    // The Machine that runs this browser receives the sign-ins; the sheet reads its sources only while open.
+    const onImportLogins = React.useMemo(() => (browserOperationScope && browserMachineId
+        ? (view: Readonly<{ browserSessionId: string; viewId: string; profileId: string; profileName: string | null }>) => {
+            // Loaded on demand: a browser that never opens the import keeps none of its code.
+            void import('@/components/browser/profile/BrowserLoginImportSheet').then(module => module.presentBrowserLoginImportSheet({
+                serverId: browserOperationScope.serverId, accountId: browserOperationScope.accountId, machineId: browserMachineId, ...view }));
+        }
+        : undefined), [browserMachineId, browserOperationScope]);
     const onOpenInSystemBrowser = React.useCallback((view: Readonly<{ browserSessionId: string; viewId: string }>) => executeBrowserAction(
         'browser.view.openExternal', { ...view, commandId: `browser_command:${view.viewId}:openExternal:${Date.now()}` }, {
+            surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+            serverId: browserActionAccountLifetime?.scope.serverId,
+            expectedAccountId: browserActionAccountLifetime?.scope.accountId,
+            defaultSessionId: props.pluginBrowserActionContext?.sessionId ?? undefined,
+            externalActionTarget: browserActionTarget,
+        }), [executeBrowserAction, browserActionAccountLifetime, props.pluginBrowserActionContext?.sessionId, browserActionTarget]);
+
+    const onOpenDevtools = React.useCallback((view: Readonly<{ browserSessionId: string; viewId: string }>) => executeBrowserAction(
+        'browser.view.openDevtools', { ...view, commandId: `browser_command:${view.viewId}:openDevtools:${Date.now()}` }, {
             surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
             serverId: browserActionAccountLifetime?.scope.serverId,
             expectedAccountId: browserActionAccountLifetime?.scope.accountId,
@@ -706,7 +866,7 @@ export function BrowserSurfaceHost(props: Readonly<{
             v: 1, ...target, automationRequestId: randomUUID(),
             navigationGeneration: view.navigationGeneration, requestedBy: 'user',
             requesterRef: sessionId ? { kind: 'session', id: sessionId } : { kind: 'browserView', id: view.viewId },
-            actionKind: 'snapshot', timeoutMs: BROWSER_AUTOMATION_MAX_ACTION_TIMEOUT_MS,
+            actionKind: 'snapshot',
         }, {
             surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
             serverId: browserActionAccountLifetime?.scope.serverId,
@@ -736,6 +896,7 @@ export function BrowserSurfaceHost(props: Readonly<{
                 return current;
             }
             const next = {
+                ...current,
                 browserState,
                 navigationEffect: current.navigationEffect,
             };
@@ -749,60 +910,29 @@ export function BrowserSurfaceHost(props: Readonly<{
     // launchpad/new-tab URL entry uses; it NEVER spawns a sibling workspace tab. Only EXTERNAL
     // surfaces (Services rows, session-header button) create a new tab via `props.onOpenTarget`.
     const navigateCurrentTabInPlace = React.useCallback((target: BrowserViewTargetV1, options?: BrowserLaunchpadOpenTargetOptions) => {
-        const viewId = resolveBrowserViewIdForTarget(target);
-        void onCommand({
-            kind: 'openView',
-            commandId: `browser_command:${viewId}:open:${Date.now()}`,
+        const identity = resolveBrowserViewIdentityForTarget(target, {
             browserSessionId: props.browserSessionId,
-            viewId,
+            ...(options?.engineOverride && focusedView ? { viewId: focusedView.viewId } : {}),
+        });
+        return onCommand({
+            kind: 'openView',
+            commandId: `browser_command:${identity.viewId}:open:${Date.now()}`,
+            ...identity,
             target,
             platform: options?.platform ?? props.platform,
             currentUrl: options?.currentUrl ?? resolveInitialCurrentUrl(target),
             currentUrlExpiresAt: options?.currentUrlExpiresAt,
             focus: true,
+            ...(options?.engineOverride ? { engineOverride: options.engineOverride } : {}),
         });
     }, [
         onCommand,
         props.browserSessionId,
         props.platform,
+        focusedView?.viewId,
     ]);
 
-    const navigateActiveViewInPlace = React.useCallback((input: Readonly<{
-        view: BrowserControlViewState;
-        url: string;
-        platform: BrowserPlatformV1;
-    }>) => {
-        // The source/view identity remains the same across daemon navigation. A local retarget
-        // would replace the streamed projection and bypass the daemon navigation sink.
-        if (isDaemonAuthoritativeBrowserView(input.view)) return false;
-        const target = resolveExternalUrlTargetFromInput(input.url);
-        if (
-            !target
-            || target.kind !== 'externalUrl'
-            || !shouldRetargetActiveViewForAddressNavigation({ view: input.view, target })
-        ) {
-            return false;
-        }
-        void onCommand({
-            kind: 'setTarget',
-            commandId: `browser_command:${input.view.viewId}:setTarget:${Date.now()}`,
-            browserSessionId: input.view.browserSessionId,
-            viewId: input.view.viewId,
-            target,
-            currentUrl: target.url,
-        });
-        // The retarget attempt owns this submission even when refused: never fall through to
-        // another navigation Action that could bypass the refused target decision.
-        return true;
-    }, [onCommand]);
-
-    const onOpenTarget = React.useCallback((target: BrowserViewTargetV1, options?: BrowserLaunchpadOpenTargetOptions) => {
-        if (props.onOpenTarget) {
-            props.onOpenTarget(target, options);
-            return;
-        }
-        navigateCurrentTabInPlace(target, options);
-    }, [navigateCurrentTabInPlace, props.onOpenTarget]);
+    const onOpenTarget = props.onOpenTarget ?? navigateCurrentTabInPlace;
     const resolveContributedAction = React.useMemo(
         () => createPluginUiProjectedActionResolver(props.pluginUiProjection?.actionsById),
         [props.pluginUiProjection?.actionsById],
@@ -860,47 +990,53 @@ export function BrowserSurfaceHost(props: Readonly<{
     }
 
     return (
-        <RetainedPresentationSlotBinder
-            slotId={props.presentationSlotId ?? props.browserSessionId}
-            visible={props.visible ?? true}
-            enabled={props.keepAliveAboveRouter === true && typeof props.presentationSlotId === 'string'}
-        >
-            <BrowserStreamedSurfaceRuntimeHost input={{
-                view: focusedView ?? null,
-                browserSessionId: presenceSessionId,
-                refreshKey: discoveryRefreshKey,
-                enabled: policy.browserEnabled && policy.viewTargetsEnabled && props.visible !== false && hostActivelyViewed,
-                machineId: props.pluginBrowserActionContext?.machineId,
-                serverId: props.pluginBrowserActionContext?.serverId,
-                machineName: browserMachineName,
-                firstUse,
-                onBrowserEvent: receiveBrowserEvent,
-            }}>
+        // Discovery's delivered snapshot belongs to this surface projection. A reset must
+        // rehydrate from the daemon rather than keep a baseline for the discarded state.
+        <BrowserStreamedSurfaceRuntimeHost key={props.surfaceKey} input={{
+            view: focusedView ?? null,
+            browserSessionId: presenceSessionId ?? props.browserSessionId,
+            enabled: policy.browserEnabled && policy.viewTargetsEnabled && visible && hostActivelyViewed,
+            machineId: props.pluginBrowserActionContext?.machineId,
+            serverId: props.pluginBrowserActionContext?.serverId,
+            sessionRpcSessionId,
+            interactionEnabled,
+            machineName: browserMachineName,
+            firstUse,
+            onBrowserEvent: receiveBrowserEvent,
+            onDownloadOwnerChange,
+        }}>
             <BrowserShell
                 agent={browserAgent}
-                machine={browserMachineMark}
                 browserSessionId={focusedView?.browserSessionId ?? props.browserSessionId}
                 viewId={focusedView?.viewId ?? null}
                 platform={props.platform}
                 state={surfaceState.browserState}
+                interactionEnabled={interactionEnabled}
                 onCommand={onCommand}
                 onCheckAgain={onCheckAgain}
                 onAllowBrowserSandbox={onAllowBrowserSandbox}
                 onOpenInSystemBrowser={onOpenInSystemBrowser}
+                onImportLogins={onImportLogins}
+                openExternalAvailability={openExternalAvailability}
+                onOpenDevtools={onOpenDevtools}
                 daemonControlAvailable={sendDaemonCommand !== undefined}
+                managedBrowserAvailable={Boolean(browserMachineId && props.pluginBrowserActionContext?.sessionId)}
+                machine={browserMachineScope}
                 onViewLifecycle={applyViewLifecycleSignal}
                 lifecycleState={lifecycleSlot ? lifecycleSnapshot.lifecycleState : undefined}
                 launchpadRows={props.launchpadRows}
+                localServiceTargets={props.localServiceTargets}
                 launchpadRefreshStatus={props.launchpadRefreshStatus}
                 launchpadRefreshError={props.launchpadRefreshError}
                 onRefreshLaunchpad={props.onRefreshLaunchpad}
                 onOpenTarget={onOpenTarget}
+                onOpenNewTab={props.onOpenNewTab}
+                onCloseTab={props.onCloseTab}
                 onNavigateInPlace={navigateCurrentTabInPlace}
-                onNavigateActiveViewInPlace={navigateActiveViewInPlace}
                 browserFeatureDecision={browserFeatureDecision}
                 desktopWebViewAvailability={desktopWebViewAvailability}
                 allowExternalUrlBrowsing={props.allowExternalUrlBrowsing}
-                localServicePreviewState={props.localServicePreviewState}
+                localServicePreviewState={localServicePreviewState}
                 localServicePreviewServerId={props.localServicePreviewServerId}
                 pluginUiProjection={props.pluginUiProjection}
                 pluginUiInteractionEnabled={props.pluginUiInteractionEnabled}
@@ -933,7 +1069,6 @@ export function BrowserSurfaceHost(props: Readonly<{
                 nowMs={props.nowMs}
                 testID={props.testID}
             />
-            </BrowserStreamedSurfaceRuntimeHost>
-        </RetainedPresentationSlotBinder>
+        </BrowserStreamedSurfaceRuntimeHost>
     );
 }

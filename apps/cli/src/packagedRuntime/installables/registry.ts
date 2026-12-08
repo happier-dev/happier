@@ -6,7 +6,9 @@ import type { AgentInstallProgressCallback } from '@happier-dev/cli-common/agent
 import { getGitHubReleaseBinaryRuntimeInstallableAdapter } from './sourceAdapters/githubReleaseBinary';
 import { getManagedPypiWheelAssetRuntimeInstallableAdapter } from './sourceAdapters/pypiWheelAsset';
 import { getPinnedArchiveRuntimeInstallableAdapter } from './sourceAdapters/pinnedArchive';
+import { getManagedJavaScriptPackageRuntimeInstallableAdapter } from './sourceAdapters/managedJavaScriptPackage';
 import { COMPUTER_CUA_DRIVER_INSTALLABLE_KEY, getComputerCuaDriverArchiveDownloadInstallableAdapter, getComputerCuaDriverRuntimeInstallableAdapter } from './sourceAdapters/computerCuaDriver';
+import { COMPUTER_AGENT_DESKTOP_INSTALLABLE_KEY, getComputerAgentDesktopArchiveDownloadInstallableAdapter, getComputerAgentDesktopRuntimeInstallableAdapter } from './sourceAdapters/computerAgentDesktop';
 import {
   ARCHIVE_DOWNLOAD_INSTALLABLE_SOURCE_KIND,
   BROWSER_CHROMIUM_INSTALLABLE_KEY,
@@ -128,10 +130,16 @@ export async function getRuntimeInstallableAdapterForDescriptor(
 
   if (descriptor.source.kind === 'pinned_archive') {
     if (key === COMPUTER_CUA_DRIVER_INSTALLABLE_KEY) return getComputerCuaDriverRuntimeInstallableAdapter(descriptor);
+    if (key === COMPUTER_AGENT_DESKTOP_INSTALLABLE_KEY) return getComputerAgentDesktopRuntimeInstallableAdapter(descriptor);
     const adapter = getPinnedArchiveRuntimeInstallableAdapter(descriptor, host);
     if (adapter) {
       return adapter;
     }
+  }
+
+  if (descriptor.source.kind === 'managed_package') {
+    const adapter = getManagedJavaScriptPackageRuntimeInstallableAdapter(descriptor);
+    if (adapter) return adapter;
   }
 
   throw new Error(`Installable source kind "${descriptor.source.kind}" for "${key}" is not executable by the runtime installables adapter`);
@@ -151,6 +159,9 @@ export function getArchiveDownloadInstallableAdapter(
   }
   if (key === COMPUTER_CUA_DRIVER_INSTALLABLE_KEY) {
     return getComputerCuaDriverArchiveDownloadInstallableAdapter();
+  }
+  if (key === COMPUTER_AGENT_DESKTOP_INSTALLABLE_KEY) {
+    return getComputerAgentDesktopArchiveDownloadInstallableAdapter();
   }
   return null;
 }

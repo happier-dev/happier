@@ -1,3 +1,4 @@
+import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { z } from 'zod/mini';
 import {
   AGENT_CONNECTED_ACCOUNT_RUNTIME_AUTH_FAILURE_KINDS,
@@ -22,9 +23,9 @@ export const CONNECTED_SERVICE_RUNTIME_AUTH_FAILURE_KINDS =
   AGENT_CONNECTED_ACCOUNT_RUNTIME_AUTH_FAILURE_KINDS;
 export type ConnectedServiceRuntimeAuthFailureKind =
   AgentConnectedAccountRuntimeAuthFailureKind;
-export const ConnectedServiceRuntimeAuthFailureKindSchema = z.enum(
+export const ConnectedServiceRuntimeAuthFailureKindSchema = lazyZodSchema(() => z.enum(
   CONNECTED_SERVICE_RUNTIME_AUTH_FAILURE_KINDS,
-);
+));
 
 export type ConnectedServiceRuntimeLimitCategory = ConnectedServiceLimitCategoryV1;
 export type ConnectedServiceRuntimeQuotaScope = ProviderAccountUsageQuotaScopeV1;
@@ -32,6 +33,8 @@ export type ConnectedServiceRuntimeFailureClassification =
   AgentConnectedAccountRuntimeFailureClassificationV1 & Readonly<{
     /** Host association with the exact accepted public runtime issue. */
     runtimeIssueFingerprint?: string | null;
+    /** Declared provider output needs the selected member's quota confirmation. */
+    pendingQuotaScope?: 'account';
   }>;
 export type ConnectedServiceRuntimeAuthTargetInput = Readonly<{
   target: Readonly<{ agentId: string; targetId?: string | null }>;
@@ -68,6 +71,6 @@ export type ConnectedServiceProviderRuntimeAuthAdapter = Readonly<{
   hotApply(input: ConnectedServiceRuntimeAuthTargetInput): Promise<ConnectedServiceRuntimeAuthAdapterResult>;
   verifyActiveAccount?(input: ConnectedServiceRuntimeAuthTargetInput): Promise<ConnectedServiceAccountTransitionVerificationResult>;
   verifyProviderOutcome?(input: ConnectedServiceProviderOutcomeInput): Promise<ConnectedServiceProviderOutcomeVerificationResult>;
-  probeQuota(input: ConnectedServiceRuntimeAuthTargetInput): Promise<ConnectedServiceRuntimeAuthAdapterResult>;
+  probeQuota?(input: ConnectedServiceRuntimeAuthTargetInput): Promise<ConnectedServiceRuntimeAuthAdapterResult>;
   refreshActiveProfile(input: ConnectedServiceRuntimeAuthTargetInput): Promise<ConnectedServiceRuntimeAuthAdapterResult>;
 }>;

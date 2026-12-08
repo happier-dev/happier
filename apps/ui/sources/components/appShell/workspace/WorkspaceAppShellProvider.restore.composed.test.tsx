@@ -1,0 +1,627 @@
+/** @vitest-environment jsdom */
+import * as React from 'react';
+import { Dimensions } from 'react-native';
+import { act } from 'react-test-renderer';
+import { afterAll, expect, it, vi } from 'vitest';
+import { createDeferred, invokeTestInstanceHandler, renderScreen } from '@/dev/testkit';
+import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
+import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import { createAccountEncryptionCurrentnessFixtureForCredentials, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
+
+installTokenStorageWebPlatformMocks();
+// Only native styling/icons and browser navigation are substituted; Account,
+// bootstrap, declaration publication and workspace admission use production owners.
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
+const navigation = vi.hoisted(() => ({ pathname: '/', replace: vi.fn() }));
+vi.mock('expo-router', async () => ({
+    ...(await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ pathname: '/', segments: [], router: { replace: navigation.replace } }).module,
+    usePathname: () => navigation.pathname,
+}));
+// Keep the cockpit router live and let the native tab view render its selected route.
+vi.mock('@react-navigation/native', async importOriginal => {
+    const navigation = await importOriginal<typeof import('@react-navigation/native')>();
+    const boundary = (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock();
+    return { ...navigation, usePreventRemove: boundary.usePreventRemove, NavigationContainer: ({ theme, children, onStateChange }:
+        React.ComponentProps<typeof navigation.NavigationContainer>) => (
+        <navigation.BaseNavigationContainer theme={theme ?? navigation.DefaultTheme} onStateChange={onStateChange}>
+            {children}
+        </navigation.BaseNavigationContainer>
+    ) };
+});
+vi.mock('@react-navigation/bottom-tabs', () => ({
+    BottomTabView: ({ state, descriptors, navigation, tabBar }: Readonly<{
+        state: { index: number; routes: readonly { key: string }[] };
+        descriptors: Readonly<Record<string, { render: () => React.ReactNode }>>;
+        navigation: unknown;
+        tabBar: (props: object) => React.ReactNode;
+    }>) => <>{descriptors[state.routes[state.index].key].render()}{tabBar({ state, descriptors, navigation })}</>,
+}));
+// The browser Portal host is a DOM element. Test Renderer renders its
+// children inline so the real composer can keep its overlays mounted.
+vi.mock('@/utils/web/reactDomCjs', () => ({ requireReactDOM: () => ({ createPortal: (children: React.ReactNode) => children }) }));
+vi.mock('react-dom', async importOriginal => {
+    const dom = await importOriginal<typeof import('react-dom')>();
+    return { ...dom, default: { ...dom, createPortal: (children: React.ReactNode) => children }, createPortal: (children: React.ReactNode) => children };
+});
+vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () => ({
+    splitStreamingRevealTextParts: () => { throw new Error('Markdown is outside this Account restoration journey'); },
+}));
+
+vi.stubGlobal('matchMedia', (media: string) => ({
+    media,
+    matches: false,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+}));
+
+await initializeRealAppRuntimeForTests();
+const { AuthProvider, InjectedAuthProvider, useAuth } = await import('@/auth/context/AuthContext');
+const { AppShellPluginUiProjectionProvider } = await import('../plugins/AppShellPluginUiProjection');
+const { WorkspaceAppShellProvider } = await import('./WorkspaceAppShellProvider');
+const { Home } = await import('@/app/(app)/index');
+const { MainAppTabStateProvider } = await import('@/components/navigation/mobile/chrome/MainAppTabStateProvider');
+const { WorkspaceRouteEntry } = await import('./createWorkspaceRouteEntry');
+const { WorkspaceShellWillHostRoutesContext } = await import('./WorkspaceRouteHostingContext');
+const { useOptionalWorkspaceNavigation } = await import('./WorkspaceNavigationContext');
+const { storage } = await import('@/sync/domains/state/storage');
+const { saveSessionListWarmCacheEntries } = await import('@/sync/domains/state/warmCachePersistence');
+const { profileDefaults } = await import('@/sync/domains/profiles/profile');
+const { sync } = await import('@/sync/sync');
+const { publishAppliedActiveServerRuntimeAvailability } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+afterAll(() => vi.unstubAllGlobals());
+
+it('keeps the 390 px launch planet through the lazy gap at /home until Home is presented', async () => {
+    navigation.pathname = '/home';
+    const previousHref = window.location.href;
+    window.history.replaceState(null, '', '/home');
+    const { finishLaunchCurtain, holdLaunchCurtain, useMarkLaunchDestinationBodyMounted, useLaunchCurtainState } = await import('@/boot/launchCurtain');
+    const { HomeHubLoading } = await import('@/components/hub/HomeHubLoading');
+    const { PhoneTabNavRowProvider } = await import('@/components/navigation/shell/phoneTabNavRow');
+    const { SessionListSkeletonRows } = await import('@/components/sessions/shell/SessionListSkeletonRows');
+    const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+    document.documentElement.classList.add('launch-planet');
+    const releaseBoot = holdLaunchCurtain();
+    const accountId = 'first-phone-launch';
+    const restoration = restoreServerAccountForTest({
+        serverUrl: 'https://first-phone-launch.example.test', accountId,
+        request: async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
+            if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+            if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
+            if (path === '/v1/account/profile') return Response.json({ ...profileDefaults, id: accountId });
+            return createEmptyAccountBootstrapHttpResponse(path, init);
+        },
+    });
+    const { credentials } = await restoration;
+    await sync.awaitBootstrapForegroundAcquisition();
+
+    function CurtainProbe() {
+        return React.createElement('Curtain', { state: useLaunchCurtainState() });
+    }
+    function PresentedHome() {
+        useMarkLaunchDestinationBodyMounted(true, '/home');
+        return React.createElement('PresentedHome');
+    }
+    function BackgroundBody() {
+        useMarkLaunchDestinationBodyMounted(true);
+        return null;
+    }
+    const app = (body: React.ReactNode) => <AuthProvider initialCredentials={credentials}>
+        <AppShellPluginUiProjectionProvider><WorkspaceAppShellProvider>{body}</WorkspaceAppShellProvider></AppShellPluginUiProjectionProvider>
+        <CurtainProbe />
+    </AuthProvider>;
+    const screen = await renderScreen(app(null));
+    const readCurtain = () => screen.root.findByType('Curtain').props.state;
+    const paint = () => act(async () => {
+        for (let i = 0; i < 3; i++) await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    });
+    try {
+        releaseBoot();
+        // Expo's lazy route can still be absent for several paints even though the Account is ready.
+        await paint();
+        expect(readCurtain()).toBe('up');
+        await screen.update(app(<HomeHubLoading testID="home-hub.loading" />));
+        await paint();
+        expect(readCurtain()).toBe('up');
+        // The Home route can commit before the retained foreground panel mounts.
+        await screen.update(app(<BackgroundBody />));
+        await paint();
+        expect(readCurtain()).toBe('up');
+        await screen.update(app(<PhoneTabNavRowProvider leading={null} trailing={null}>
+            <SessionListSkeletonRows />
+        </PhoneTabNavRowProvider>));
+        await paint();
+        expect(readCurtain()).toBe('up');
+        await screen.update(app(<PresentedHome />));
+        await paint();
+        expect(screen.root.findAllByType('PresentedHome')).toHaveLength(1);
+        expect(readCurtain()).toBe('leaving');
+    } finally {
+        await screen.unmount();
+        finishLaunchCurtain();
+        window.history.replaceState(null, '', previousHref);
+        navigation.pathname = '/';
+        dimensions.mockRestore();
+        await (await restoration).dispose();
+    }
+});
+
+it('lets the live signed-out route commit its landing before the workspace takes over Home without presenting a temporary Home', async () => {
+    const events: string[] = [];
+    function Route() {
+        const { isAuthenticated } = useAuth();
+        const workspaceWillHostHome = React.useContext(WorkspaceShellWillHostRoutesContext);
+        React.useLayoutEffect(() => {
+            if (!isAuthenticated) return;
+            events.push('first arrival');
+            if (!workspaceWillHostHome) events.push('temporary Home presented');
+        }, [isAuthenticated, workspaceWillHostHome]);
+        React.useLayoutEffect(() => () => { events.push('route removed'); }, []);
+        return React.createElement('PublicRoute');
+    }
+    const app = (credentials: Readonly<{ token: string }> | null) => <InjectedAuthProvider credentials={credentials}>
+        <AppShellPluginUiProjectionProvider><WorkspaceAppShellProvider>
+            <WorkspaceRouteEntry Body={Route} />
+        </WorkspaceAppShellProvider></AppShellPluginUiProjectionProvider>
+    </InjectedAuthProvider>;
+    const screen = await renderScreen(app(null));
+    try {
+        expect(screen.root.findAllByType('PublicRoute')).toHaveLength(1);
+        await screen.update(app({ token: 'first-arrival' }));
+        expect(events).toEqual(['first arrival', 'route removed']);
+        expect(screen.root.findAllByType('PublicRoute')).toHaveLength(0);
+    } finally {
+        await screen.unmount();
+    }
+});
+
+it.each(['cold', 'compact arrival'] as const)('admits the first Account workspace after real Sync restore reaches data-ready (%s)', async arrival => {
+    const { WorkspaceShell } = await import('./WorkspaceShell');
+    const { registerWorkspaceRouteContext } = await import('./workspaceRouteContext');
+    const { AppPaneModalProvider } = await import('../providers/AppPaneModalProvider');
+    const { DefaultTheme, ThemeProvider } = await import('@react-navigation/native');
+    const { SessionCockpitChromeRegistryProvider } = await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
+    registerWorkspaceRouteContext(Object.assign(() => import('@/app/(app)/index'), { keys: () => ['./(app)/index.tsx'] }));
+    const compact = arrival === 'compact arrival';
+    const accountId = compact ? 'first-phone-restore' : 'first-shell-restore';
+    const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature` };
+    const dimensions = compact ? vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 }) : null;
+    const settingsStarted = createDeferred<void>();
+    const settings = createDeferred<void>();
+    const requests: string[] = [];
+    const replace = navigation.replace;
+    replace.mockReset();
+    const restoration = restoreServerAccountForTest({
+        serverUrl: `https://${accountId}.example.test`, accountId, credentials,
+        request: async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            requests.push(path);
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
+            if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+            if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
+            if (path === '/v2/account/settings') {
+                settingsStarted.resolve();
+                await settings.promise;
+                return Response.json({ content: null, version: 0 });
+            }
+            if (path === '/v1/account/profile') return Response.json({ ...profileDefaults, id: accountId });
+            if (path === '/v1/artifacts') return Response.json([]);
+            if (path === '/v1/friends' || path === '/v1/friends/requests') return Response.json({ friends: [], requests: [] });
+            return createEmptyAccountBootstrapHttpResponse(path, init);
+        },
+    });
+    // Core admission waits for Settings/Profile first attempts, independently
+    // of the optional encryption capability probe.
+    await settingsStarted.promise;
+    function WorkspaceRead() {
+        const navigation = useOptionalWorkspaceNavigation();
+        return <>
+            {React.createElement('AdmittedWorkspace', { catalog: navigation?.catalog, accountId: storage.getState().profileScope?.accountId,
+                groupId: navigation?.state.focusedGroupId })}
+            {compact ? <WorkspaceShell catalog={navigation?.catalog ?? []} /> : null}
+        </>;
+    }
+    const shell = <ThemeProvider value={DefaultTheme}><AppPaneModalProvider><SessionCockpitChromeRegistryProvider>
+        <AppShellPluginUiProjectionProvider><WorkspaceAppShellProvider><MainAppTabStateProvider>
+        {compact ? <WorkspaceRouteEntry Body={Home} /> : null}
+        <WorkspaceRead />
+    </MainAppTabStateProvider></WorkspaceAppShellProvider></AppShellPluginUiProjectionProvider>
+    </SessionCockpitChromeRegistryProvider></AppPaneModalProvider></ThemeProvider>;
+    const inlineApp = (published: typeof credentials | null) => <InjectedAuthProvider credentials={published}>{shell}</InjectedAuthProvider>;
+    const screen = await renderScreen(compact ? inlineApp(null) : <AuthProvider initialCredentials={credentials}>{shell}</AuthProvider>);
+    try {
+        if (compact) {
+            expect(screen.root.findAllByType('AdmittedWorkspace')).toHaveLength(1);
+            await screen.update(inlineApp(credentials));
+            expect(replace).not.toHaveBeenCalled();
+        }
+        expect(storage.getState().isDataReady).toBe(false);
+        expect(screen.root.findAllByType('AdmittedWorkspace')).toHaveLength(0);
+        // The restoring state holds the launch curtain, which draws the Loading planet above the app.
+        expect(screen.root.findAll(node => node.props?.testID === 'workspace-account-restoring').length).toBeGreaterThan(0);
+        if (compact) {
+            await act(async () => {
+                publishAppliedActiveServerRuntimeAvailability(true);
+                storage.setState({ endpointStatus: 'offline', socketStatus: 'disconnected', endpointReason: null, syncError: null });
+            });
+            await vi.waitFor(() => expect(screen.root.findAll(node => node.props?.testID === 'home-unreachable-retry').length).toBeGreaterThan(0));
+        }
+        await act(async () => {
+            if (compact) storage.setState({ endpointStatus: 'online', socketStatus: 'connected' });
+            settings.resolve();
+            await restoration;
+            await sync.awaitBootstrapForegroundAcquisition();
+        });
+        await vi.waitFor(() => {
+            expect(storage.getState().isDataReady).toBe(true);
+            expect(screen.root.findAllByType('AdmittedWorkspace')).toHaveLength(1);
+        });
+        expect(screen.root.findByType('AdmittedWorkspace').props.accountId).toBe(accountId);
+        expect(screen.root.findByType('AdmittedWorkspace').props.catalog.length).toBeGreaterThan(0);
+        if (compact) {
+            const layoutEvent = { nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 844 } } };
+            await act(async () => {
+                invokeTestInstanceHandler(screen.findByTestId('split-canvas-host'), 'onLayout', layoutEvent);
+                const groupId = screen.root.findByType('AdmittedWorkspace').props.groupId;
+                invokeTestInstanceHandler(screen.findByTestId(`split-canvas-content-slot-${groupId}`), 'onLayout', layoutEvent);
+            });
+            await vi.waitFor(() => expect(replace.mock.calls.map(([href]) => href)).toEqual(['/home']));
+        }
+        expect(storage.getState().settingsVersion).toBe(0);
+        expect(requests).toContain('/v1/account/profile');
+        expect(requests).toContain('/v2/account/settings');
+    } finally {
+        settings.resolve();
+        await screen.unmount();
+        await (await restoration).dispose();
+        dimensions?.mockRestore();
+    }
+});
+
+it('admits Home with the exact Account’s retained Session rows while Settings refresh is pending', async () => {
+    const accountId = 'warm-shell-restore';
+    const serverId = 'srv_warm_shell_restore';
+    const cachedSessionId = 'warm-home-session';
+    const settingsStarted = createDeferred<void>();
+    const settings = createDeferred<void>();
+    saveSessionListWarmCacheEntries(serverId, accountId, {
+        [cachedSessionId]: {
+            sessionId: cachedSessionId, name: 'Retained Home Session', path: '/repo',
+            metadataVersion: 1, agentStateVersion: 0, updatedAt: 2, createdAt: 1,
+            active: false, activeAt: 2, archivedAt: null,
+        },
+    });
+    const restoration = restoreServerAccountForTest({
+        serverUrl: 'https://warm-shell-restore.example.test', serverIdentityId: serverId, accountId,
+        request: async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
+            if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+            if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
+            if (path === '/v2/account/settings') {
+                settingsStarted.resolve();
+                await settings.promise;
+                return Response.json({ content: null, version: 0 });
+            }
+            if (path === '/v1/account/profile') return Response.json({ ...profileDefaults, id: accountId });
+            return createEmptyAccountBootstrapHttpResponse(path, init);
+        },
+    });
+    await settingsStarted.promise;
+    const { credentials } = await restoration;
+    function WorkspaceRead() {
+        const active = useOptionalWorkspaceNavigation(value => value?.active === true);
+        const retained = storage(state => state.sessionListRowsByServerId[serverId]?.[cachedSessionId]?.metadata?.name);
+        return React.createElement('HomeSessionRow', { active, name: retained });
+    }
+    const screen = await renderScreen(<AuthProvider initialCredentials={credentials}>
+        <AppShellPluginUiProjectionProvider><WorkspaceAppShellProvider><WorkspaceRead /></WorkspaceAppShellProvider></AppShellPluginUiProjectionProvider>
+    </AuthProvider>);
+    try {
+        expect(storage.getState().isDataReady).toBe(false);
+        expect(storage.getState().sessionListRowsByServerId[serverId]?.[cachedSessionId]?.metadata?.name)
+            .toBe('Retained Home Session');
+        await vi.waitFor(() => expect(screen.root.findByType('HomeSessionRow').props).toMatchObject({
+            active: true, name: 'Retained Home Session',
+        }));
+        await act(async () => { settings.resolve(); });
+        await vi.waitFor(() => {
+            expect(storage.getState().isDataReady).toBe(true);
+            expect(screen.root.findByType('HomeSessionRow').props.active).toBe(true);
+        });
+    } finally {
+        settings.resolve();
+        await screen.unmount();
+        await (await restoration).dispose();
+    }
+});
+
+it('shows the startup state, then the Home Retry, while the first Account waits on a disconnected Sync, and still admits it after', async () => {
+    const accountId = 'first-shell-disconnected';
+    const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature` };
+    const settingsStarted = createDeferred<void>();
+    const settings = createDeferred<void>();
+    const restoration = restoreServerAccountForTest({
+        serverUrl: 'https://first-shell-disconnected.example.test', accountId, credentials,
+        request: async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
+            if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+            if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
+            if (path === '/v2/account/settings') {
+                settingsStarted.resolve();
+                await settings.promise;
+                return Response.json({ content: null, version: 0 });
+            }
+            if (path === '/v1/account/profile') return Response.json({ ...profileDefaults, id: accountId });
+            if (path === '/v1/artifacts') return Response.json([]);
+            if (path === '/v1/friends' || path === '/v1/friends/requests') return Response.json({ friends: [], requests: [] });
+            return createEmptyAccountBootstrapHttpResponse(path, init);
+        },
+    });
+    await settingsStarted.promise;
+    function WorkspaceRead() {
+        const navigation = useOptionalWorkspaceNavigation();
+        return React.createElement('AdmittedWorkspace', { catalog: navigation?.catalog });
+    }
+    const screen = await renderScreen(<AuthProvider initialCredentials={credentials}>
+        <AppShellPluginUiProjectionProvider><WorkspaceAppShellProvider><WorkspaceRead /></WorkspaceAppShellProvider></AppShellPluginUiProjectionProvider>
+    </AuthProvider>);
+    const byTestId = (testID: string) => screen.root.findAll(node => node.props?.testID === testID);
+    try {
+        // Pending first Account: the navigator stays unmounted (the cold deep link waits), but the
+        // person sees the startup state rather than an empty root.
+        expect(storage.getState().isDataReady).toBe(false);
+        expect(screen.root.findAllByType('AdmittedWorkspace')).toHaveLength(0);
+        expect(byTestId('workspace-account-restoring').length).toBeGreaterThan(0);
+        expect(screen.root.findAll(node => typeof node.props?.testID === 'string' && node.props.testID.includes('skeleton'))).toHaveLength(0);
+        // The Home stops answering: the same unreachable state and Retry the app shows elsewhere.
+        await act(async () => {
+            publishAppliedActiveServerRuntimeAvailability(true);
+            storage.setState({ endpointStatus: 'offline', socketStatus: 'disconnected', endpointReason: null, syncError: null });
+        });
+        await vi.waitFor(() => expect(byTestId('home-unreachable-retry').length).toBeGreaterThan(0));
+        expect(screen.root.findAllByType('AdmittedWorkspace')).toHaveLength(0);
+        // Sync comes back and data becomes ready: the workspace (and its deep link) is admitted.
+        await act(async () => {
+            storage.setState({ endpointStatus: 'online', socketStatus: 'connected' });
+            settings.resolve();
+            await restoration;
+            await sync.awaitBootstrapForegroundAcquisition();
+        });
+        await vi.waitFor(() => {
+            expect(storage.getState().isDataReady).toBe(true);
+            expect(screen.root.findAllByType('AdmittedWorkspace')).toHaveLength(1);
+        });
+        expect(byTestId('workspace-account-restoring')).toHaveLength(0);
+    } finally {
+        settings.resolve();
+        await screen.unmount();
+        await (await restoration).dispose();
+    }
+});
+
+it.each(['/', '/settings', '/session/held-session'])(
+    'admits only Session detail prepaint before verification at %s',
+    async pathname => {
+        const { loadAccountSettings, saveAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
+        const { loadAccountProfile, saveAccountProfile } = await import('@/sync/domains/state/accountProfilePersistence');
+        const { settingsDefaults } = await import('@/sync/domains/settings/settings');
+        const { captureActiveServerAccountScopeLifetime, readLocalAccountPresentation } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { WorkspaceLocalChromeContext } = await import('./WorkspaceRouteHostingContext');
+        const { useDestinationRouter } = await import('./DestinationInstanceHost');
+        const { hrefForDestinationRef, useCompactAppDestinations } = await import('../destinations/compactAppDestinationCatalog');
+        const { WorkspaceShell } = await import('./WorkspaceShell');
+        const { registerWorkspaceRouteContext } = await import('./workspaceRouteContext');
+        const { AppPaneModalProvider } = await import('../providers/AppPaneModalProvider');
+        const { DefaultTheme, ThemeProvider } = await import('@react-navigation/native');
+        const { SessionCockpitChromeRegistryProvider } = await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
+        const { MainAppTabStateProvider } = await import('@/components/navigation/mobile/chrome/MainAppTabStateProvider');
+        const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
+        const { createPlainSessionWithDisplayRecordFixture } = await import('@/dev/testkit/fixtures/sessionDisplayFixtures');
+        const { router: expoRouter } = await import('expo-router');
+        const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+        const { getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
+        const { workspaceLayoutsState } = await import('@/sync/domains/state/filePaneUiState');
+        const { serializeWorkspaceLayout, workspaceLayoutScopeKey } = await import('./workspacePersistence');
+        const { createWorkspaceState, reduceWorkspaceState } = await import('./workspaceState');
+        const isHome = pathname === '/';
+        const isSession = pathname.startsWith('/session/');
+        if (isSession) await prepareSessionDraftPersistenceStorage();
+        // ExpoRoot supplies the module context in production. Keep the real
+        // destination modules, including the Settings layout wrapping its leaf.
+        const routes: Readonly<Record<string, () => Promise<unknown>>> = {
+            './(app)/index.tsx': () => import('@/app/(app)/index'),
+            './(app)/settings/index.tsx': () => import('@/app/(app)/settings/index'),
+            './(app)/settings/_layout.tsx': () => import('@/app/(app)/settings/_layout'),
+        };
+        registerWorkspaceRouteContext(Object.assign((key: string) => routes[key]?.(), { keys: () => Object.keys(routes) }));
+        const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1440, height: 900, scale: 1, fontScale: 1 });
+        const plainSession = createPlainSessionWithDisplayRecordFixture({ id: 'held-session', seq: 4, active: true });
+        const secret = new Uint8Array(32).fill(43);
+        const { Encryption } = await import('@/sync/encryption/encryption');
+        const { encodeBase64 } = await import('@/encryption/base64');
+        const { createSessionOwnerMetadataV1, projectSessionSharedMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } =
+            await import('@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1');
+        const writer = await Encryption.create(secret);
+        const dataKey = new Uint8Array(32).fill(41);
+        await writer.initializeSessions(new Map([[plainSession.id, dataKey]]));
+        const cipher = writer.getSessionEncryption(plainSession.id);
+        const metadata = { path: '/fixture', host: 'fixture' };
+        const owner = createSessionOwnerMetadataV1({ metadata });
+        if (!cipher || !owner.ok) throw new Error('Expected an encrypted Session fixture');
+        const existingSession = {
+            ...plainSession, encryptionMode: 'e2ee',
+            metadata: await cipher.encryptRaw(projectSessionSharedMetadataV1({ metadata })),
+            ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'legacy', secret }, ownerMetadata: owner.ownerMetadata,
+                randomBytes: length => new Uint8Array(length).fill(31) }),
+            dataEncryptionKey: encodeBase64(await writer.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' })),
+        };
+        const accountId = 'held-verification';
+        const credentials = {
+            secret: encodeBase64(secret, 'base64url'),
+            token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
+        };
+        const serverIdentityId = 'srv_held_verification';
+        const entered = createDeferred<void>();
+        const release = createDeferred<void>();
+        const previousHref = window.location.href;
+        navigation.pathname = pathname;
+        window.history.replaceState(null, '', pathname);
+        const account = await restoreServerAccountForTest({
+            serverUrl: 'https://held-verification.example.test',
+            accountId, credentials, serverIdentityId, retainFailedColdRestore: true,
+            async prepareHome(home) {
+                const scope = { serverId: getServerProfileById(home.id)?.serverIdentityId ?? home.id, accountId };
+                saveAccountProfile(scope, { ...profileDefaults, id: accountId, name: 'Cached name' });
+                saveAccountSettings(scope, { ...settingsDefaults, tabBarSize: 'large' }, 1);
+                const homeTab = createWorkspaceState({ id: 'saved-home', target: { kind: 'sessions', params: {} }, pinned: true, preview: false });
+                const addressed: import('../destinations/compactAppDestinationCatalog').DestinationRef = isHome ? { kind: 'settings', params: { pageId: '' } }
+                    : isSession ? { kind: 'session', params: { id: existingSession.id, serverId: scope.serverId } }
+                    : { kind: 'settings', params: { pageId: '' } };
+                const withAddress = reduceWorkspaceState(homeTab, { type: 'openTab', groupId: homeTab.focusedGroupId,
+                    tab: { id: 'saved-address', target: addressed, pinned: true, preview: false } });
+                const layout = isHome ? withAddress : reduceWorkspaceState(withAddress, { type: 'activateTab',
+                    groupId: homeTab.focusedGroupId, tabId: 'saved-home' });
+                workspaceLayoutsState.set(workspaceLayoutScopeKey({ ...scope, windowId: 'main' }), serializeWorkspaceLayout(layout));
+            },
+            async request(input, init) {
+                const path = new URL(String(input)).pathname;
+                if (path === '/v1/account/encryption/currentness') {
+                    entered.resolve();
+                    await release.promise;
+                    return Response.json(await createAccountEncryptionCurrentnessFixtureForCredentials(credentials));
+                }
+                if (path === '/v2/sessions/held-session') return Response.json({ session: existingSession });
+                if (path === '/v2/sessions/held-session/messages' || path === '/v1/sessions/held-session/messages') {
+                    return Response.json({ messages: [], hasMore: false });
+                }
+                if (path === '/v2/sessions' || path === '/v2/sessions/active') return Response.json({ sessions: [existingSession], next: null, hasNext: false });
+                if (path === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 1 });
+                if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
+                if (path === '/v2/account/settings') return Response.json({ content: null, version: 1 });
+                if (path === '/v1/account/profile') return Response.json({ ...profileDefaults, id: accountId });
+                return createEmptyAccountBootstrapHttpResponse(path, init);
+            },
+        });
+        let mounts = 0;
+        function Probe() {
+            const chrome = React.useContext(WorkspaceLocalChromeContext);
+            const state = useOptionalWorkspaceNavigation();
+            const liveCatalog = useCompactAppDestinations();
+            const router = useDestinationRouter();
+            React.useEffect(() => { mounts++; }, []);
+            const tabId = state?.state.groups[state.state.focusedGroupId].activeTabId;
+            const target = tabId ? state?.state.tabs[tabId]?.target : undefined;
+            const visiblePathname = target && state?.catalog ? hrefForDestinationRef(state.catalog, target) : null;
+            return <>
+                {React.createElement('PrepaintProbe', {
+                    chrome, inputPending: state?.inputPending, active: state?.active, requestNavigation: () => router.replace('/search'),
+                    visibleTabId: tabId, visiblePathname, groupId: state?.state.focusedGroupId,
+                })}
+                {!isHome ? <WorkspaceShell catalog={liveCatalog} /> : null}
+            </>;
+        }
+        let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        try {
+            await entered.promise;
+            const persistedScope = { serverId: getActiveServerSnapshot().serverId, accountId };
+            expect(loadAccountProfile(persistedScope).id).toBe(accountId);
+            expect(loadAccountSettings(persistedScope).version).toBe(1);
+            expect(readLocalAccountPresentation()).toMatchObject({
+                profileScope: { serverId: account.serverId, accountId },
+                settings: { tabBarSize: 'large' },
+            });
+            screen = await renderScreen(<InjectedAuthProvider credentials={account.credentials}>
+                <ThemeProvider value={DefaultTheme}><AppPaneModalProvider><SessionCockpitChromeRegistryProvider>
+                    <AppShellPluginUiProjectionProvider>
+                        <WorkspaceAppShellProvider><MainAppTabStateProvider><Probe /></MainAppTabStateProvider></WorkspaceAppShellProvider>
+                    </AppShellPluginUiProjectionProvider>
+                </SessionCockpitChromeRegistryProvider></AppPaneModalProvider></ThemeProvider>
+            </InjectedAuthProvider>);
+            let firstPaintTabId: string | undefined;
+            let firstPaintPane: ReturnType<typeof screen.findHostByTestId> = null;
+            if (isSession) {
+                const probe = screen.root.findByType('PrepaintProbe');
+                expect(probe.props.chrome).toMatchObject({ profileId: accountId, displayName: 'Cached name', settings: { tabBarSize: 'large' } });
+                expect(probe.props.inputPending).toBe(true);
+                expect(probe.props.active).toBe(true);
+                expect(probe.props.visiblePathname?.split('?')[0]).toBe(pathname);
+                firstPaintTabId = probe.props.visibleTabId;
+                expect(captureActiveServerAccountScopeLifetime()).toBeNull();
+                expect(screen.root.findAll(node => node.props.inert === true).length).toBeGreaterThan(0);
+                const viewport = { x: 0, y: 0, width: 1440, height: 900 };
+                const layoutEvent = { nativeEvent: { layout: viewport } };
+                await act(async () => {
+                    invokeTestInstanceHandler(screen!.findByTestId('split-canvas-host'), 'onLayout', layoutEvent);
+                    invokeTestInstanceHandler(screen!.findByTestId(`split-canvas-content-slot-${probe.props.groupId}`), 'onLayout', layoutEvent);
+                });
+                firstPaintPane = screen.findHostByTestId(`workspace-retained-${firstPaintTabId}`);
+                expect(firstPaintPane).toBeTruthy();
+                expect(screen.findHostByTestId('session-composer-input')).toBeNull();
+                vi.mocked(expoRouter.replace).mockClear();
+                await act(async () => { probe.props.requestNavigation(); });
+                expect(expoRouter.replace).not.toHaveBeenCalled();
+
+            } else {
+                expect(screen.root.findAllByType('PrepaintProbe')).toHaveLength(0);
+                expect(screen.findByTestId('workspace-account-restoring')).toBeTruthy();
+                expect(captureActiveServerAccountScopeLifetime()).toBeNull();
+            }
+
+            await act(async () => { release.resolve(); });
+            await vi.waitFor(() => {
+                expect(captureActiveServerAccountScopeLifetime()?.scope.accountId).toBe(accountId);
+                expect(screen?.root.findByType('PrepaintProbe').props.inputPending).toBe(false);
+                expect(screen?.root.findByType('PrepaintProbe').props.active).toBe(true);
+            });
+            expect(readLocalAccountPresentation()).toBeNull();
+            await vi.waitFor(() => expect(screen?.root.findByType('PrepaintProbe').props.visiblePathname?.split('?')[0]).toBe(pathname));
+            if (!isHome && !isSession) {
+                const probe = screen.root.findByType('PrepaintProbe');
+                const layoutEvent = { nativeEvent: { layout: { x: 0, y: 0, width: 1440, height: 900 } } };
+                await act(async () => {
+                    invokeTestInstanceHandler(screen!.findByTestId('split-canvas-host'), 'onLayout', layoutEvent);
+                    invokeTestInstanceHandler(screen!.findByTestId(`split-canvas-content-slot-${probe.props.groupId}`), 'onLayout', layoutEvent);
+                });
+            }
+            await vi.waitFor(() => {
+                if (isHome) return;
+                const control = screen?.findByTestId(isSession ? 'session-composer-input' : 'settings-overview-notifications');
+                expect(control, JSON.stringify({
+                    liveTab: screen?.root.findByType('PrepaintProbe').props.visibleTabId,
+                    testIds: [...new Set(screen?.root.findAll(node => typeof node.props.testID === 'string').map(node => node.props.testID))].slice(-55),
+                })).toBeTruthy();
+                expect(control?.props.disabled).not.toBe(true);
+                let ancestor = control;
+                while (ancestor) {
+                    expect(ancestor.props.inert).not.toBe(true);
+                    expect(ancestor.props.accessibilityElementsHidden).not.toBe(true);
+                    ancestor = ancestor.parent;
+                }
+                if (isSession) {
+                    expect(control?.props.editable).not.toBe(false);
+                }
+            }, { timeout: 8000 });
+            expect(mounts).toBe(1);
+            if (isSession) {
+                expect(screen.root.findAll(node => node.props.inert === true)).toHaveLength(0);
+                expect(screen.findHostByTestId(`workspace-retained-${firstPaintTabId}`)).toBe(firstPaintPane);
+                expect(screen.root.findByType('PrepaintProbe').props.visibleTabId).toBe(firstPaintTabId);
+            }
+            expect(window.location.pathname).toBe(pathname);
+        } finally {
+            release.resolve();
+            dimensions.mockRestore();
+            await screen?.unmount();
+            await account.dispose();
+            navigation.pathname = '/';
+            window.history.replaceState(null, '', previousHref);
+        }
+    },
+);

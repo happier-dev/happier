@@ -5,17 +5,13 @@ import { readTextOrEmpty } from '../../utils/fs/ops.mjs';
 import { getComponentDir, resolveStackEnvPath } from '../../utils/paths/paths.mjs';
 import { readStackRuntimeStateFile } from '../../utils/stack/runtime_state.mjs';
 import { resolveVerifiedStackUiEndpoint } from '../../utils/stack/verified_endpoints.mjs';
-import { looksLikeExpoMetro } from '../../utils/expo/expo.mjs';
 import { resolveRuntimeRemoteServiceObservation } from '../../utils/tui/runtime_placement_summary.mjs';
 import { resolveProcessTeeLogPath } from '../../utils/proc/proc.mjs';
 import { assertCanonicalManagedStackName } from '../../utils/stack/names.mjs';
 import { normalizeStackRuntimeOwnerStartedAt } from '../../utils/stack/runtime_owner_incarnation.mjs';
 import { preferStackLocalhostUrl } from '../../utils/paths/localhost_host.mjs';
-
-function toPort(value) {
-  const port = Number(value);
-  return Number.isFinite(port) && port > 0 ? Math.floor(port) : null;
-}
+import { buildBorrowedExpoWebappUrl, toPort } from './borrowed_expo_urls.mjs';
+export { buildBorrowedExpoUiUrl, buildBorrowedExpoWebappUrl } from './borrowed_expo_urls.mjs';
 
 export function isBorrowedExpoConsumer({ consumerStackName, producerStackName }) {
   const consumer = String(consumerStackName ?? '').trim();
@@ -26,28 +22,16 @@ export function isBorrowedExpoConsumer({ consumerStackName, producerStackName })
   return Boolean(consumer && producer && consumer !== producer);
 }
 
-/** Source QA borrows dev Expo; frozen exports are an explicit acceptance mode. */
+/** Defer default QA selection to the serving host and its shared publication. */
 export function resolveSourceQaUiMode({ uiMode, noUi = false, consumerStackName, producerStackName }) {
-  const mode = uiMode ?? 'borrowed';
-  if (mode !== 'export' && mode !== 'borrowed') {
+  const mode = uiMode ?? 'auto';
+  if (uiMode !== undefined && mode !== 'export' && mode !== 'borrowed') {
     throw new Error('[start] source QA --ui must be export or borrowed');
   }
   if (noUi) return 'disabled';
   // Missing Expo is a UI prerequisite, never a server/daemon admission gate.
   if (mode === 'borrowed') isBorrowedExpoConsumer({ consumerStackName, producerStackName });
   return mode;
-}
-
-export function buildBorrowedExpoUiUrl({ consumerHost, expoPort, serverPort }) {
-  const host = String(consumerHost ?? '').trim();
-  const normalizedExpoPort = toPort(expoPort);
-  const normalizedServerPort = toPort(serverPort);
-  if (!host || !normalizedExpoPort || !normalizedServerPort) return null;
-
-  const url = new URL(`http://${host}:${normalizedExpoPort}/`);
-  url.searchParams.set('server', `http://${host}:${normalizedServerPort}`);
-  url.searchParams.set('happier_hmr', '0');
-  return url.toString();
 }
 
 export function resolveBorrowedExpoLogPath({ producerStackBaseDir, remoteTarget }) {
@@ -77,7 +61,7 @@ export function projectBorrowedExpoRuntime({
     producerStackName: String(producerStackName ?? '').trim(),
     ownership: 'borrowed',
     running,
-    status: running ? 'running' : 'degraded',
+    status: running ? (localEndpoint?.metroStatus === 'busy' ? 'busy' : 'running') : 'degraded',
     port,
     mobilePort,
     devClientEnabled: expo.devClientEnabled === true,
@@ -89,7 +73,6 @@ export function projectBorrowedExpoRuntime({
 
 export async function resolveBorrowedExpoRuntime(
   { rootDir, producerStackName, env = process.env },
-  { looksLikeExpoMetroImpl = looksLikeExpoMetro } = {},
 ) {
   const normalizedProducer = String(producerStackName ?? '').trim();
   if (!normalizedProducer) return null;
@@ -119,7 +102,7 @@ export async function resolveBorrowedExpoRuntime(
     requireWeb: true,
     runtimeBackedStart: false,
     requireExpoOwnership: false,
-  }, { looksLikeExpoMetroImpl });
+  });
 
   return projectBorrowedExpoRuntime({
     producerStackName: normalizedProducer,
@@ -134,7 +117,7 @@ export async function projectBorrowedExpoWebappEnv({
   consumerStackName,
   producerStackName,
   env = process.env,
-}, boundary = {}) {
+}) {
   if (String(env.HAPPIER_WEBAPP_URL ?? '').trim()) return env;
   if (!isBorrowedExpoConsumer({ consumerStackName, producerStackName })) return env;
 
@@ -142,15 +125,15 @@ export async function projectBorrowedExpoWebappEnv({
     rootDir,
     producerStackName,
     env,
-  }, boundary);
+  });
   // The producer's recorded port is the selected runtime fact. Endpoint
   // liveness remains diagnostic and recoverable; one busy Metro probe must not
   // erase the consumer origin for the lifetime of this Stack controller.
   if (!toPort(borrowedExpo?.port)) return env;
 
-  const webappUrl = await preferStackLocalhostUrl(`http://localhost:${borrowedExpo.port}`, {
+  const webappUrl = await preferStackLocalhostUrl(buildBorrowedExpoWebappUrl({ consumerHost: 'localhost', expoPort: borrowedExpo.port }), {
     stackName: consumerStackName,
     env,
   });
-  return { ...env, HAPPIER_WEBAPP_URL: new URL(webappUrl).origin };
+  return { ...env, HAPPIER_WEBAPP_URL: webappUrl };
 }

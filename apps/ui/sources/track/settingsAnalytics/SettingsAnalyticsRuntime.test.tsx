@@ -1,11 +1,12 @@
 import React from 'react';
 import { act } from 'react-test-renderer';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { localSettingsDefaults, type LocalSettings } from '@/sync/domains/settings/localSettings';
 import { settingsDefaults, type Settings } from '@/sync/domains/settings/settings';
 import { storage } from '@/sync/domains/state/storageStore';
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
+import { clearAnalyticsPropertiesSent } from '@/sync/domains/state/analyticsSendState';
 import * as accountSnapshots from './buildAccountSettingsSnapshot';
 
 const { trackingMock, analyticsRuntimeState } = vi.hoisted(() => ({
@@ -62,6 +63,9 @@ vi.mock('expo-constants', () => ({
 import { SettingsAnalyticsRuntime } from './SettingsAnalyticsRuntime';
 import { renderScreen } from '@/dev/testkit';
 
+// The device_user key is analytics-only: keyed by the person's anonymous id, never the raw installation id.
+const deviceUserKey = (anonymousUserId: string) => expect.stringMatching(new RegExp(`^${anonymousUserId}:[0-9a-f]{32}$`));
+
 
 describe('SettingsAnalyticsRuntime', () => {
     beforeEach(async () => {
@@ -73,7 +77,7 @@ describe('SettingsAnalyticsRuntime', () => {
             analyticsOptOut: false,
             crashReportsOptOut: false,
             experiments: true,
-            sessionListDensity: 'cozy',
+            sessionListIdentityDisplay: 'avatar',
             featureToggles: { voice: true },
         };
         analyticsRuntimeState.localSettings = {
@@ -81,7 +85,6 @@ describe('SettingsAnalyticsRuntime', () => {
             themePreference: 'dark',
             uiItemDensity: 'cozy',
             uiFontScale: 1.24,
-            sessionsListStorageFilter: 'all',
         };
         analyticsRuntimeState.mainSelectionSnapshot = {
             status: 'ready',
@@ -105,19 +108,20 @@ describe('SettingsAnalyticsRuntime', () => {
             'anon-user',
             expect.objectContaining({
                 acct_setting__analyticsOptOut: false,
-                acct_setting__sessionListDensity: 'cozy',
+                acct_setting__sessionListIdentityDisplay: 'avatar',
                 feature_pref__voice: true,
             }),
         );
         expect(trackingMock.group).toHaveBeenCalledWith(
             'device_user',
-            'anon-user:install-123',
+            deviceUserKey('anon-user'),
             expect.objectContaining({
                 local_setting__themePreference: 'dark',
                 local_derived__uiFontScaleBucket: 'large',
             }),
         );
         expect(trackingMock.flush).toHaveBeenCalledTimes(1);
+        expect(JSON.stringify(trackingMock.group.mock.calls)).not.toContain('install-123');
     });
 
     it('does not resync unchanged snapshots on equivalent rerenders', async () => {
@@ -168,13 +172,32 @@ describe('SettingsAnalyticsRuntime', () => {
         expect(commits.mock.calls.length).toBe(baseline);
         expect(buildSnapshot.mock.calls.length).toBe(computationBaseline);
         await act(async () => {
-            storage.getState().applySettingsLocal({ sessionListDensity: 'narrow' });
+            storage.getState().applySettingsLocal({ sessionListIdentityDisplay: 'none' });
         });
         expect(commits.mock.calls.length).toBe(baseline + 1);
         expect(buildSnapshot.mock.calls.length).toBe(computationBaseline + 1);
         expect(trackingMock.identify).toHaveBeenLastCalledWith('anon-user', expect.objectContaining({
-            acct_setting__sessionListDensity: 'narrow',
+            acct_setting__sessionListIdentityDisplay: 'none',
         }));
+    });
+
+    it('does not render for untracked local state and updates tracked device preferences', async () => {
+        const commits = vi.fn();
+        trackingMock.group.mockClear();
+        await renderScreen(<React.Profiler id="settings-analytics-local" onRender={commits}>
+            <SettingsAnalyticsRuntime />
+        </React.Profiler>);
+        const baseline = commits.mock.calls.length;
+        await act(async () => {
+            storage.getState().applyLocalSettings({ paneArrangement: 'editor' }, { persist: false });
+        });
+        expect(commits.mock.calls.length - baseline).toBe(0);
+        await act(async () => {
+            storage.getState().applyLocalSettings({ themePreference: 'light' }, { persist: false });
+        });
+        expect(commits.mock.calls.length - baseline).toBe(1);
+        expect(trackingMock.group).toHaveBeenLastCalledWith('device_user', deviceUserKey('anon-user'),
+            expect.objectContaining({ local_setting__themePreference: 'light' }));
     });
 
     it('resets cached snapshots when the tracking identity changes', async () => {
@@ -201,11 +224,85 @@ describe('SettingsAnalyticsRuntime', () => {
         expect(trackingMock.group).toHaveBeenNthCalledWith(
             2,
             'device_user',
-            'anon-user-2:install-123',
+            deviceUserKey('anon-user-2'),
             expect.objectContaining({
                 local_setting__themePreference: 'dark',
             }),
         );
         expect(trackingMock.flush).toHaveBeenCalledTimes(2);
+        const [firstKey, secondKey] = trackingMock.group.mock.calls.map((call) => String(call[1]).split(':')[1]);
+        expect(firstKey).not.toBe(secondKey);
+    });
+
+    describe('across launches on this device', () => {
+        const DAY_MS = 24 * 60 * 60 * 1000;
+
+        async function launch() {
+            const screen = await renderScreen(<SettingsAnalyticsRuntime />);
+            await screen.unmount();
+        }
+
+        beforeEach(() => {
+            trackingMock.identify.mockReset();
+            trackingMock.group.mockReset();
+            trackingMock.flush.mockReset();
+            trackingMock.flush.mockResolvedValue(undefined);
+            vi.spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 10, 1, 9));
+        });
+
+        afterEach(() => {
+            vi.restoreAllMocks();
+        });
+
+        it('sends 0 identify and 0 group for an unchanged snapshot on the next launch', async () => {
+            await launch();
+            expect(trackingMock.identify).toHaveBeenCalledTimes(1);
+            expect(trackingMock.group).toHaveBeenCalledTimes(1);
+
+            await launch();
+
+            expect(trackingMock.identify).toHaveBeenCalledTimes(1);
+            expect(trackingMock.group).toHaveBeenCalledTimes(1);
+            expect(trackingMock.flush).toHaveBeenCalledTimes(1);
+        });
+
+        it('sends only the changed values on the next launch', async () => {
+            await launch();
+            await act(async () => {
+                storage.getState().applySettingsLocal({ sessionListIdentityDisplay: 'none' });
+            });
+
+            await launch();
+
+            expect(trackingMock.identify).toHaveBeenCalledTimes(2);
+            const [, sent] = trackingMock.identify.mock.calls[1] ?? [];
+            expect(sent).toMatchObject({ acct_setting__sessionListIdentityDisplay: 'none' });
+            expect(sent).not.toHaveProperty('acct_setting__analyticsOptOut');
+            expect(trackingMock.group).toHaveBeenCalledTimes(1);
+        });
+
+        it('sends the full snapshot again once a day has passed', async () => {
+            await launch();
+            vi.spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 10, 1, 9) + DAY_MS);
+
+            await launch();
+
+            expect(trackingMock.identify).toHaveBeenCalledTimes(2);
+            expect(trackingMock.identify).toHaveBeenLastCalledWith('anon-user', expect.objectContaining({
+                acct_setting__analyticsOptOut: false,
+                acct_setting__sessionListIdentityDisplay: 'avatar',
+            }));
+            expect(trackingMock.group).toHaveBeenCalledTimes(2);
+        });
+
+        it('sends the full snapshot again after the sent record is forgotten at logout', async () => {
+            await launch();
+            clearAnalyticsPropertiesSent();
+
+            await launch();
+
+            expect(trackingMock.identify).toHaveBeenCalledTimes(2);
+            expect(trackingMock.group).toHaveBeenCalledTimes(2);
+        });
     });
 });

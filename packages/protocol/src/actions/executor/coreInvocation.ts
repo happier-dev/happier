@@ -1,22 +1,77 @@
 import { type ActionId } from '../actionIds.js';
 import type { ActionExecutorContext, ActionPreparedInvocation, ActionPrepareResult } from './types.js';
-import type { ActionApprovalScopeV1 } from '../actionSettings.js';
+import type { ActionApprovalPolicyScopeV1 } from '../actionApprovalPolicy.js';
+import type { ActionsSettingsV1 } from '../actionSettings.js';
 import { type MemoryWriteAdmissionV1 } from './memoryDocumentActions.js';
 import { type DiscussionModelParticipantLaunchV1 } from '../../discussions/modelParticipantLaunch.js';
 import type { ActionExecutorDeps } from './types.js';
 import type { ActionSpec } from '../actionSpecs.js';
+import type { DiscussionAnswerPolicyV1 } from '../../discussions/participants.js';
+import type { ActionExecuteFailure } from '../actionExecutionResult.js';
+import type { WorkflowSessionScopeV1 } from '../../workflows/workflowSessionScopeV1.js';
+import type { SessionVisualAdmissionV1 } from './sessionVisualAdmission.js';
+import type { WidgetSurfaceReadV1 } from '../../widgets/actionsV1.js';
+
+/** Invocation-local policy read by the executor, never caller-authored or persisted. */
+export type DiscussionPublicationPolicy = Readonly<{
+  ok: true; discussionId: string; answerPolicy: DiscussionAnswerPolicyV1; informationalReturn: boolean;
+}> | ActionExecuteFailure | null;
 
 export type PreparedCoreAdmission = Readonly<{
     actionId: ActionId;
     input: unknown;
+    /** Post-hook semantic operands before domain preparation creates effect refs. */
+    semanticInput?: unknown;
     context: ActionExecutorContext;
+    /** Keep a creator requirement across preparation of this invocation only. */
+    creatorDeciderRequirement?: ActionExecutorContext['approvalDeciderRequirement'];
+    /** Failed exact IDs stay on the host side of the read-set handler. */
+    sessionReadSetFailures?: readonly import('../sessionTargetV1.js').ActionSessionReadSetFailureV1[];
+    /** Core-resolved review classification, including contextual overrides; never caller input. */
+    safety?: ActionSpec['safety'];
+    /** Selected native Review profile facts, shared by policy and dispatch. */
+    reviewEngineAdmission?: import('./review/engineAdmission.js').ReviewEngineAdmissionV1;
+    /** Exact host-derived scope for this admitted Action; never caller context or persisted. */
+    workflowSessionScope?: WorkflowSessionScopeV1 | null;
     /** Private parent-child admission survives preparation; never caller-authored or persisted. */
     hostInternal?: true;
-    approvalScope?: ActionApprovalScopeV1;
-    previewTemplateEnvironmentId?: string;
+    approvalScope?: ActionApprovalPolicyScopeV1;
+    globalEnvironmentScope?: true;
+    /** An immediate read admits global-only policy against one settings snapshot. */
+    approvalSettings?: ActionsSettingsV1;
+    /** One full Environment GET, available only to immediate dispatch of the same invocation. */
+    readAdmittedEnvironment?: import('./approvalScope.js').ActionApprovalScopeAdmissionV1['readAdmittedEnvironment'];
+    /** Catalog policy settings for the immediate search, keyed by effective surface. */
+    discoverySettings?: Map<ActionExecutorContext['surface'], ActionExecutorContext['actionsSettings']>;
+    automationSubjects?: readonly import('../../automations/automationSubjectV1.js').AutomationSubjectContextV1[];
     memoryAdmission?: MemoryWriteAdmissionV1;
+    /** Keep the original creation consequence after effective policy narrows the input. */
+    visualAdmission?: SessionVisualAdmissionV1;
+    /** Placement already read by this invocation; approval replay admits afresh. */
+    widgetSurfaceRead?: WidgetSurfaceReadV1;
+    /** Public prepare is deferred; immediate execute and its operation dispatch retain admission. */
+    memoryAdmissionAtExecution?: true;
     /** Exact host preparation retained across the person's review and dispatch. */
     deploymentReview?: import('../../json/strictJsonValue.js').JsonValue;
+    /** Workflow-step-local approved-operation read reused from prepare to dispatch; never crosses steps/replay. */
+    workflowApprovedOperationResolved?: true;
+    workflowApprovedOperation?: import('./types.js').ActionApprovedOperationAdmissionV1 | null;
+    hostReviewedChildren?: import('./types.js').HostReviewedChildrenPlanV1;
+    hostReviewedChildPolicies?: readonly import('./deploymentRoleChild.js').HostReviewedChildPolicyV1[];
+    /** The child issuer already admitted this exact effect before prepared dispatch. */
+    admittedReviewedChild?: true;
+    /** The producer's closure retains its exact prepared facts without persisting domain state. */
+    executeAdmittedAction?: import('./types.js').HostReviewedChildrenPreparationV1['executeAdmittedAction'];
+    /** Deferred requester enrichment runs after review and before child-port binding. */
+    prepareExecutionContext?: import('./types.js').HostReviewedChildrenPreparationV1['prepareExecutionContext'];
+    /** The host continuation already invoked this private admitted dispatch callback. */
+    admittedExecutionContinued?: true;
+    /** The admitted client request has reached its local effect or presenting realm. */
+    clientExecutionContinued?: true;
+    /** The same parent review already answered this invocation's Ask, including demanded children. */
+    reviewAdmitted?: true;
+    /** In-process only; durable approval replay must prepare this afresh. */
+    observePendingOperation?: (context: ActionExecutorContext) => Promise<import('../actionExecutionResult.js').ActionExecuteResult>;
     legacyMetadataLabel?: string;
     /** Selected intent, before ordinary Role/Profile/permission resolution. Not authority. */
     discussionParticipantLaunch?: DiscussionModelParticipantLaunchV1;
@@ -32,9 +87,16 @@ export type ActionHomeEquivalence = (left: string | null | undefined, right: str
 
 export type CoreOptions = Readonly<{
       prepareOnly?: boolean;
-      /** Only public execute offers the host's transient UI default confirmation. */
-      confirmUiDefault?: boolean;
+      /** Host-local review projection, not approval or permission to dispatch. */
+      reviewOnly?: true;
+      /** Immediate execute retains its already prepared memory admission across dispatch. */
+      dispatchImmediately?: boolean;
       prepared?: PreparedCoreAdmission;
+      /** The issuing host parent's admitted corpus; private to this invocation chain. */
+      workflowSessionScope?: WorkflowSessionScopeV1 | null;
+      /** Private schema admission for this exact value, invalidated by input binding. */
+      admittedInputSchema?: ActionSpec['inputSchema'];
+      discussionPublicationPolicy?: DiscussionPublicationPolicy;
       hostInternal?: boolean;
       approvalReplay?: boolean;
       /** This private dispatch already holds a concrete address, even if its ID resembles shorthand. */
@@ -42,6 +104,8 @@ export type CoreOptions = Readonly<{
       approvedApiTokenExecution?: import('../blockingApprovalCoordinator.js').BlockingApprovalTokenExecution;
       /** Private Home binding from the already-verified approval replay owner. */
       sameHome?: ActionHomeEquivalence;
+      onAutomationAdmission?: (context: ActionExecutorContext) => void;
+      onEffectDispatch?: () => void;
     }>;
 
 export type DispatchFacts = {

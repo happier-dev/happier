@@ -26,6 +26,8 @@ export {
   resolveFirstPartyVersionInstallPath,
 } from './installLayout.js';
 export type { FirstPartyInstallLayout } from './installLayout.js';
+export { MANAGED_TOOLS_ROOT_ENV_KEY } from './installLayoutContract.js';
+export { applyPersistedManagedToolsRoot, resolveSeparateUserToolsLayout } from './managedToolsLayout.js';
 
 export { resolveRetainedVersionIds } from './retentionPolicy.js';
 export type { FirstPartyRetentionResolution } from './retentionPolicy.js';
@@ -79,6 +81,8 @@ export {
   resolveFirstPartyComponentRelease,
 } from './prepareFirstPartyComponentPayloadFromGitHubRelease.js';
 export type { ResolvedFirstPartyComponentRelease } from './prepareFirstPartyComponentPayloadFromGitHubRelease.js';
+export { assertManagedGuestCliVersion, ManagedGuestCliReleaseError, resolveManagedGuestCliRelease } from './resolveManagedGuestCliRelease.js';
+export type { ManagedGuestCliReleaseErrorCode } from './resolveManagedGuestCliRelease.js';
 export type {
   FirstPartyReleaseArtifactSource,
   PreparedFirstPartyComponentPayload,
@@ -200,7 +204,7 @@ export {
   relocateServerRuntimeArtifactClosure,
   resolveManagedServerRuntimePaths,
   resolveServerRuntimeExecutableNames,
-  resolveServerRuntimePrismaEngineFileName,
+  SERVER_PRISMA_CLIENT_QUERY_COMPILER_FILE,
   resolveServerRuntimePayloadRootFromBinaryPath,
 } from './serverRuntimeArtifactLayout.js';
 export { readSqliteMigrationCatalog } from './sqliteMigrationCatalog.js';
@@ -374,3 +378,9 @@ export { FirstPartyAcquisitionError, readAcquisitionFailureCause, redactAcquisit
 export type { FirstPartyAcquisitionOptions } from './acquisitionProgress.js';
 export * from './resolveSelfContainedCliRuntimeRoot.js';
 export * from './runtimePaths.js';
+export { doesCliLauncherUseInstallation } from './managedCliShimInstall.js';
+
+export { validateDesktopBundleId, resolveDesktopResourceOwnershipPath, readDesktopResourceOwnership, recordDesktopResourceUse, withDesktopResourceOwnership, releaseDesktopResourceUse } from './desktopResourceOwnership.js';
+export type { DesktopResourceOwnership } from './desktopResourceOwnership.js';
+export { uninstallDesktopOwnedCli } from './uninstallManagedFirstPartyComponent.js';
+export * from './desktopInstallations.js';

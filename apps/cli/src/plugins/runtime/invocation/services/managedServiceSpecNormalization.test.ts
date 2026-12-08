@@ -19,6 +19,15 @@ describe('managed-service specification normalization', () => {
         expect(normalizeManagedServiceSpec(attachedSpec('gateway')).startupTimeoutMs).toBeUndefined();
         expect(normalizeManagedServiceSpec({ ...attachedSpec('gateway'), startupTimeoutMs: 600_000 }).startupTimeoutMs).toBe(600_000);
     });
+    it('retains authored health values beyond the former policy ranges', () => {
+        const normalized = normalizeManagedServiceSpec({
+            ...attachedSpec('gateway'),
+            healthCheck: { kind: 'http', timeoutMs: 120_000 },
+            healthPolicy: { intervalMs: 100, consecutiveFailures: 30 },
+        });
+        expect(normalized.healthCheck).toMatchObject({ timeoutMs: 120_000 });
+        expect(normalized.healthPolicy).toEqual({ intervalMs: 100, consecutiveFailures: 30 });
+    });
     it('refuses an HTTP health check for an explicitly URL-less owned process', () => {
         expect(() => normalizeManagedServiceSpec({
             id: 'worker',
@@ -68,15 +77,6 @@ describe('managed-service specification normalization', () => {
         ['a transport-owned header name', { 'Proxy-Authorization': 'Basic abc' }],
         ['a host-owned credential header alias', { 'X-Api-Key': 'abc' }],
         ['a control-character value', { 'x-trace': 'one\r\nx-injected: two' }],
-        [
-            'an excessive header count',
-            Object.fromEntries(
-                Array.from({ length: 65 }, (_value, index) => [
-                    `x-probe-${index}`,
-                    'ok',
-                ]),
-            ),
-        ],
     ])('refuses %s in a static health-check header set', (_label, headers) => {
         expect(() => normalizeManagedServiceSpec({
             ...attachedSpec('gateway'),
@@ -91,12 +91,14 @@ describe('managed-service specification normalization', () => {
     });
 
     it('preserves ordinary non-secret health headers in canonical form', () => {
+        const authoredHeaders = Object.fromEntries(Array.from({ length: 65 }, (_, index) => [`x-probe-${index}`, 'ready']));
         const normalized = normalizeManagedServiceSpec({
             ...attachedSpec('gateway'),
             healthCheck: {
                 kind: 'http',
                 target: { kind: 'servicePath', path: '/health' },
                 headers: {
+                    ...authoredHeaders,
                     'X-Probe': 'ready',
                     Accept: 'application/json',
                 },
@@ -106,7 +108,7 @@ describe('managed-service specification normalization', () => {
             normalized.healthCheck?.kind === 'http'
                 ? normalized.healthCheck.headers
                 : undefined,
-        ).toEqual({ accept: 'application/json', 'x-probe': 'ready' });
+        ).toEqual({ ...authoredHeaders, accept: 'application/json', 'x-probe': 'ready' });
     });
 
     it('normalizes ordered shaped HTTP health alternatives without changing the shared timeout', () => {

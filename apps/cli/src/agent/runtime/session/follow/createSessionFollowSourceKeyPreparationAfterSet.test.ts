@@ -50,6 +50,8 @@ function sealSourceEnvelope(dataKeyFill: number) {
   const recipientPublicKey = nacl.box.keyPair.fromSecretKey(accountKey).publicKey;
   const sourceDataEncryptionKey = new Uint8Array(32).fill(dataKeyFill);
   const envelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+    purpose: 'session',
+    suite: 'legacy',
     dataKey: sourceDataEncryptionKey,
     recipientPublicKey,
     randomBytes: (length) => new Uint8Array(length).fill(17),
@@ -109,7 +111,7 @@ async function useRealRunnerPreparation(credentials: Parameters<typeof createPre
   // The real preparer, Machine trust and private request construction stay live.
   const machineRead = vi.spyOn(axios, 'get').mockResolvedValue({ data: { machine: {
     id: 'machine-1', kind: 'ephemeral_session_runner', storageMode: 'e2ee', installationId: payload.installationId,
-    dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: runnerKey,
+    dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey: runnerKey,
       recipientPublicKey: nacl.box.keyPair.fromSecretKey(seed).publicKey, randomBytes })),
     runnerContentKeyBinding: { ...signRunnerMachineContentKeyBindingV1({ payload, activationSigningSecretKey: signing.secretKey }),
       creatorVerifierFactCiphertext: sealRunnerMachineContentKeyVerifierFactV1({
@@ -186,6 +188,8 @@ describe('createSessionFollowSourceKeyPreparationAfterSet', () => {
     const recipientPublicKey = nacl.box.keyPair.fromSecretKey(accountKey).publicKey;
     const sourceDataEncryptionKey = new Uint8Array(32).fill(23);
     const envelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'session',
+      suite: 'legacy',
       dataKey: sourceDataEncryptionKey,
       recipientPublicKey,
       randomBytes: (length) => new Uint8Array(length).fill(17),
@@ -263,6 +267,8 @@ describe('createSessionFollowSourceKeyPreparationAfterSet', () => {
     const accountKey = new Uint8Array(32).fill(41);
     const recipientPublicKey = nacl.box.keyPair.fromSecretKey(accountKey).publicKey;
     const envelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'session',
+      suite: 'legacy',
       dataKey: new Uint8Array(32).fill(43),
       recipientPublicKey,
       randomBytes: (length) => new Uint8Array(length).fill(17),
@@ -328,6 +334,8 @@ describe('createSessionFollowSourceKeyPreparationAfterSet', () => {
       const contentKey = deriveAccountMachineKeyFromRecoverySecret(secret);
       const recipientPublicKey = nacl.box.keyPair.fromSecretKey(contentKey).publicKey;
       const envelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+        purpose: 'session',
+        suite: 'legacy',
         dataKey: new Uint8Array(32).fill(29),
         recipientPublicKey,
         randomBytes: (length) => new Uint8Array(length).fill(5),
@@ -363,6 +371,8 @@ describe('createSessionFollowSourceKeyPreparationAfterSet', () => {
     const recipientPublicKey = nacl.box.keyPair.fromSecretKey(contentKey).publicKey;
     const sourceDataEncryptionKey = new Uint8Array(32).fill(29);
     const envelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'session',
+      suite: 'legacy',
       dataKey: sourceDataEncryptionKey,
       recipientPublicKey,
       randomBytes: (length) => new Uint8Array(length).fill(3),

@@ -4,7 +4,7 @@ import { createDeferred } from '@/dev/testkit';
 import { createVoiceCaptureAdmissionBinding } from '@/voice/runtime/input/VoiceCaptureAdmissionBinding';
 import { createVoiceCaptureAdmissionController } from '@/voice/runtime/input/VoiceCaptureAdmissionController';
 
-import { createVoiceDictationController, VOICE_DICTATION_LIMITS } from './VoiceDictationController';
+import { createVoiceDictationController } from './VoiceDictationController';
 import { createLocalVoiceCaptureOwner } from '@/voice/runtime/input/LocalVoiceCaptureOwner';
 import { createDeviceSttController } from '@/voice/input/DeviceSttController';
 import { createNativeMicSession, createExpoAudioRecordingMicSession } from '@/voice/runtime/mic/NativeMicSession';
@@ -136,10 +136,15 @@ describe('Dictation capture admission integration', () => {
         expect(admission.acquire('conversation').status).toBe('acquired');
     });
 
-    it('abandons a never-settling stop, permits Conversation Voice immediately, and cleans one late artifact once', async () => {
-        vi.useFakeTimers();
+    it('returns cancellation promptly, retains admission until recording retires, and cleans one late artifact once', async () => {
         let resolveStop!: (uri: string) => void;
-        const rawCaptureOwner = createCaptureBoundary(() => new Promise<string>(resolve => { resolveStop = resolve; }));
+        const stopEntered = createDeferred<void>();
+        const stopRecording = vi.fn(async (): Promise<string | null> => null);
+        stopRecording.mockImplementationOnce(() => {
+            stopEntered.resolve();
+            return new Promise<string>(resolve => { resolveStop = resolve; });
+        });
+        const rawCaptureOwner = createCaptureBoundary(stopRecording);
         const admission = createVoiceCaptureAdmissionController();
         const captureOwner = createVoiceCaptureAdmissionBinding({
             admission,
@@ -169,17 +174,20 @@ describe('Dictation capture admission integration', () => {
 
         await controller.toggle('dictation-session');
         const completion = controller.toggle('dictation-session');
-        await vi.advanceTimersByTimeAsync(VOICE_DICTATION_LIMITS.transcriptionDeadlineMs + 1);
+        await stopEntered.promise;
+        await controller.cancel('dictation-session');
         await expect(completion).resolves.toEqual({ kind: 'cancelled' });
 
         expect(rawCaptureOwner.stopSession).toHaveBeenCalledWith('dictation-session');
+        expect(admission.acquire('conversation').status).toBe('busy');
+        resolveStop('file:///late-dictation.m4a');
+        await rawCaptureOwner.stopSession.mock.results[0]?.value;
+        await deleted.promise;
         const conversation = admission.acquire('conversation');
         expect(conversation.status).toBe('acquired');
         if (conversation.status === 'acquired') conversation.lease.release();
 
         await expect(controller.toggle('dictation-session-2')).resolves.toEqual({ kind: 'started' });
-        resolveStop('file:///late-dictation.m4a');
-        await deleted.promise;
         expect(deleteRecordedAudio).toHaveBeenCalledTimes(1);
         expect(deleteRecordedAudio).toHaveBeenCalledWith('file:///late-dictation.m4a');
         expect(controller.getSnapshot()).toMatchObject({
@@ -187,5 +195,6 @@ describe('Dictation capture admission integration', () => {
             status: 'listening',
         });
         await controller.cancel('dictation-session-2');
+        await rawCaptureOwner.stopSession.mock.results[1]?.value;
     });
 });

@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
+import { createHmac, randomBytes } from 'node:crypto';
+import { x25519 } from '@noble/curves/ed25519';
 
 import {
   deriveSettingsSecretsKeyV1,
@@ -7,8 +9,10 @@ import {
   LiveActivityRemoteUpdateRequestV1Schema,
   type LiveActivityRemoteUpdateRequestV1,
   decodePlainArtifactStoredContent,
+  sealSavedSecretResourceStoredContentV1,
 } from '@happier-dev/protocol';
-import { readAccountNoticeArtifactV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { readAccountNoticeArtifactV1, AccountNoticePushDataV1Schema, ServiceHealthNoticeNotificationV1Schema,
+  projectAccountNoticeInboxItemV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { RunFollowUpdateNotificationV1Schema } from '@happier-dev/protocol/activity/webhookPayload';
 
 import { logger } from '@/ui/logger';
@@ -29,11 +33,12 @@ import { createWorkflowRunReviewEntryNotificationHandler } from './dispatchWorkf
 import { buildMachineGuardEpisodeNotificationEvent } from './buildMachineGuardEpisodeNotification';
 import type { MachineGuardActivityEntryV1 } from '@happier-dev/protocol/machines/guard/activityV1';
 import { NotificationChannelRecordV1Schema, openNotificationChannelCatalogContentV1,
-  sealNotificationChannelCatalogContentV1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
+  sealNotificationChannelCatalogContentV1, type NotificationChannelCatalogSnapshotV1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { prepareLegacyNotificationChannelCatalogV1 } from '@happier-dev/protocol/account/settings/notificationChannelCatalogV1';
 import { createSavedSecretMaterializerV1 } from '@/settings/secrets/savedSecretCatalog';
 import { createAccountArtifactStore, createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
+import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { notificationSettingsFixture as accountSettingsParse, notificationCatalogFixture } from './activityNotification.testkit';
 import { clearActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot,
   resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -43,6 +48,9 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSettings/emptyAccountSettingsHistoryCapture.testkit';
 import { readAccountSessionDeliveryMutedScopes } from '@/api/sessionDeliveryMuteTransport';
 import { sendAgentRequestPushNotificationAsync } from '@/settings/notifications/permissionRequestPush';
+import { buildActivityNotificationContent } from './buildActivityNotificationContent';
+import { deriveSessionFollowOriginalOccurrenceKeyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
+import { createHttpStatusError } from '@/api/client/httpStatusError';
 
 function dispatchActivityNotificationAsync(params: Parameters<typeof dispatchActivityNotification>[0]) {
   // The channel tests supply an unmuted HTTP-boundary result; the captured-read
@@ -74,6 +82,369 @@ vi.mock('@/ui/logger', () => ({
 }));
 
 describe('dispatchActivityNotificationAsync', () => {
+  it('dispatches from the admitted notification policy without rebuilding unrelated Account Settings', async () => {
+    let unrelatedSettingReads = 0;
+    const settings = { ...accountSettingsParse({}), get themePreference() {
+      unrelatedSettingReads += 1;
+      return 'dark' as const;
+    } };
+    const sendToAllDevicesAsync = vi.fn(async () => true);
+    await expect(dispatchActivityNotification({
+      settings, event: { topic: 'notify_me', message: 'Ready' }, pluginNotifications: null,
+      notificationChannelCatalog: { status: 'ready', revision: 1, diagnostics: [], channels: [
+        NotificationChannelRecordV1Schema.parse({ v: 1, id: 'push', kind: 'expo_push', enabled: true, topics: {} }),
+      ] },
+      expoPushSender: { sendToAllDevicesAsync }, dedupeWindowMs: 0,
+    })).resolves.toMatchObject({ attemptedChannels: 1, deliveredChannels: 1 });
+    expect(unrelatedSettingReads).toBe(0);
+  });
+
+  it('prepares admitted content once across selected delivery channels', async () => {
+    const event = { topic: 'connected_service_credential_health' as const, sessionId: 'lazy-health-content',
+      serviceId: 'acme.example/service', profileId: 'account', status: 'reconnect_required' as const,
+      profileLabel: null };
+    let preparations = 0;
+    const sendToAllDevicesAsync = vi.fn(async () => true);
+    await dispatchActivityNotificationAsync({
+      settings: accountSettingsParse({}), event, pluginNotifications: null,
+      notificationChannelCatalog: { status: 'ready', revision: 1, diagnostics: [], channels: ['first', 'second'].map(id =>
+        NotificationChannelRecordV1Schema.parse({ v: 1, id, kind: 'expo_push', enabled: true, topics: {} })) },
+      prepareEventContent: async () => { preparations += 1; return { ...event, profileLabel: 'Research' }; },
+      expoPushSender: { sendToAllDevicesAsync }, dedupeWindowMs: 0,
+    });
+    expect(preparations).toBe(1);
+    expect(sendToAllDevicesAsync).toHaveBeenCalledTimes(2);
+    expect(sendToAllDevicesAsync).toHaveBeenCalledWith(expect.any(String), expect.any(String),
+      { topic: event.topic, sessionId: event.sessionId, serviceId: event.serviceId, profileId: event.profileId, status: event.status }, expect.anything());
+    expect(JSON.stringify(sendToAllDevicesAsync.mock.calls)).not.toContain('Research');
+  });
+
+  it('lists vault signing references without acquisition and acquires each selected reference once per notification', async () => {
+    const home = 'https://vault-notification.example';
+    const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'vault-account' })).toString('base64url')}.signature`, encryption: null };
+    const reference = 'happier:shared-secret:v1:signing-key';
+    const source = { kind: 'external' as const, contribution: { pluginId: 'acme.vault', localId: 'secrets' },
+      account: 'vault-account', reference: 'op://vault/webhook/key' };
+    const storedContent = sealSavedSecretResourceStoredContentV1({ resourceId: 'signing-key', mode: 'plain',
+      content: { v: 2, name: 'Signing key', kind: 'token', source } });
+    const resources = [{ resourceId: 'signing-key', ownerAccountId: 'vault-account', relationship: 'owner' as const,
+      displayName: 'Signing key', kind: 'token' as const, encryptionMode: 'plain' as const, revision: 1,
+      materialStatus: 'ready' as const, storedContent }];
+    const channels = ['first', 'second', 'unselected'].map(id => NotificationChannelRecordV1Schema.parse({ v: 1,
+      id, kind: 'webhook', enabled: true, topics: {}, url: `https://hooks.example.test/${id}`,
+      signingSecretRef: id === 'unselected' ? 'happier:shared-secret:v1:unselected' : reference }));
+    const snapshot = { source: 'network' as const, settings: accountSettingsParse({}), settingsVersion: 1,
+      loadedAtMs: 1, settingsSecretsReadKeys: [], savedSecretResources: resources, savedSecretCatalogState: 'ready' as const,
+      scopeKey: runWithServerHttpBaseUrl(home, () => resolveAccountSettingsScopeKey(credentials)),
+      notificationChannelCatalog: { status: 'ready' as const, channels, revision: 1, diagnostics: [] } };
+    let value = 'first-signing-key';
+    const acquisitions: string[] = [];
+    const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, snapshot, serverHttpBaseUrl: home,
+      isCurrent: async () => true,
+      // Executable plugin source boundary; catalog admission and resolution stay real.
+      secretSources: { list: () => [], acquire: async locator => {
+        acquisitions.push(locator.reference);
+        return { ok: true, value };
+      }, listFields: async () => ({ ok: false, code: 'source_unavailable', repair: 'configure' }),
+      store: async () => ({ ok: false, code: 'source_unavailable', repair: 'configure' }),
+      verify: async () => ({ ok: false, code: 'unsupported' }) } });
+    const get = vi.spyOn(axios, 'get').mockImplementation(async input => {
+      const path = new URL(String(input)).pathname;
+      if (path === '/v1/account/saved-secrets/resources/materials') return { status: 200, data: { resources: resources.map(row => ({
+        resourceId: row.resourceId, encryptionMode: row.encryptionMode, storedContent: row.storedContent, recipientEnvelope: null,
+        entry: { ref: reference, source: 'shared_resource', relationship: 'owner', name: row.displayName, kind: row.kind,
+          ownerAccountId: row.ownerAccountId, revision: row.revision, materialStatus: row.materialStatus,
+          capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+      })) } };
+      if (path === '/v1/features') return { status: 200, data: { features: {}, capabilities: {} } };
+      throw new Error(`Unexpected vault notification transport: ${path}`);
+    });
+    const signatures: string[] = [];
+    try {
+      await listNotificationChannels({ settings: snapshot.settings, operationContext, pluginNotifications: null });
+      expect(acquisitions).toEqual([]);
+      const deliver = () => dispatchActivityNotification({ settings: snapshot.settings, operationContext, pluginNotifications: null,
+        channels: ['first', 'second'], event: { topic: 'notify_me', message: 'Vault notification' },
+        webhookNetwork: { resolveAddresses: async () => ['93.184.216.34'], openPinnedStream: async request => {
+          signatures.push(request.headers['x-happier-signature-256']!);
+          expect(request.headers['x-happier-signature-256']).toBe(`sha256=${createHmac('sha256', value).update(request.body!).digest('hex')}`);
+          return { status: 200, headers: {}, contentLength: 0, read: async () => null, cancel() {} };
+        } } });
+      await expect(deliver()).resolves.toMatchObject({ deliveredChannels: 2 });
+      value = 'rotated-signing-key';
+      await expect(deliver()).resolves.toMatchObject({ deliveredChannels: 2 });
+      expect(acquisitions).toEqual([source.reference, source.reference]);
+      expect(signatures).toHaveLength(4);
+    } finally { get.mockRestore(); }
+  });
+
+  it.each(['plain', 'e2ee'] as const)('admits only committed production health openings to native push in %s mode', async mode => {
+    const accountId = 'health-owner';
+    const machineKey = new Uint8Array(randomBytes(32));
+    const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
+      encryption: mode === 'plain' ? null : { type: 'dataKey' as const, machineKey, publicKey: x25519.getPublicKey(machineKey) } };
+    const rows = new Map<string, Record<string, unknown>>();
+    let failCommit = true;
+    const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(String(url), [...rows.values()]) };
+      if (path.endsWith('/access/recipients')) {
+        const artifactId = path.split('/').at(-3)!;
+        const row = rows.get(artifactId);
+        return { status: 200, data: { artifactId, ownerAccountId: accountId, access: 'owner', encryptionMode: mode,
+          dataEncryptionKey: row?.dataEncryptionKey, callerDataEncryptionKey: row?.dataEncryptionKey, recipients: [] } };
+      }
+      const row = rows.get(path.split('/').at(-1)!);
+      return row ? { status: 200, data: row } : { status: 404, data: {} };
+    });
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (url, wire) => {
+      if (failCommit) return { status: 403, data: { error: 'forbidden' } };
+      const mutation = readCarrierMutation(wire);
+      const id = typeof mutation.id === 'string' ? mutation.id : new URL(String(url)).pathname.split('/').at(-1)!;
+      const previous = rows.get(id);
+      const version = previous ? Number(previous.headerVersion) + 1 : 1;
+      rows.set(id, { ...previous, ...mutation, id, ownerAccountId: accountId, access: 'owner', publicAudience: 'none',
+        encryptionMode: mode, headerVersion: version, bodyVersion: version, seq: 1, createdAt: 1, updatedAt: version });
+      return { status: 200, data: { id, success: true, headerVersion: version, bodyVersion: version } };
+    });
+    const store = createAccountArtifactStore({ credentials, getAccountEncryptionMode: async () => mode });
+    const service = { kind: 'deployment' as const, machineId: 'machine', environmentId: 'environment',
+      environmentInstanceId: 'instance', composeService: 'db', serviceId: 'instance/db' };
+    const notice = { accountId, source: { kind: 'host' as const, topic: 'service_health' as const, subject: service },
+      page: { kind: 'host' as const, page: 'machine_service' as const, machine: { serverId: 'home', machineId: 'machine' }, service },
+      type: 'blocked' as const, title: 'db unavailable', body: 'Native health is unhealthy', resolved: false, healthPhase: 'open' as const };
+    const delivered: unknown[][] = [];
+    const catalog = { status: 'ready' as const, revision: 1, diagnostics: [], channels: [
+      NotificationChannelRecordV1Schema.parse({ v: 1, id: 'health-push', kind: 'expo_push', topics: { machines: true } }),
+      NotificationChannelRecordV1Schema.parse({ v: 1, id: 'unselected-webhook', kind: 'webhook', url: 'https://hooks.example.test/health',
+        signingSecretRef: 'happier:shared-secret:v1:unavailable', topics: { machines: true } }),
+    ] };
+    const send = async (committed: Awaited<ReturnType<typeof store.writeNotice>>, controllerMachineId = 'machine',
+      notificationChannelCatalog: NotificationChannelCatalogSnapshotV1 = catalog, isCurrent = async () => true,
+      alerts?: { channels: { channelId: string }[]; phases: ('open' | 'recovered')[] }) => {
+      const event = ServiceHealthNoticeNotificationV1Schema.safeParse(Reflect.get(committed, 'healthOpening'));
+      if (!event.success) return;
+      return dispatchActivityNotification({ settings: accountSettingsParse({}), event: event.data,
+        notificationChannelCatalog, pluginNotifications: null, isCurrent,
+        ...{ serviceHealthCommit: { receipt: committed, machineId: 'machine', controllerMachineId, ...(alerts ? { alerts } : {}) } },
+        expoPushSender: { sendToAllDevicesAsync: async (...args: unknown[]) => { delivered.push(args); return true; } },
+      });
+    };
+    try {
+      await expect(store.writeNotice(notice)).rejects.toMatchObject({ code: 'create_failed' });
+      expect(delivered).toHaveLength(0);
+      failCommit = false;
+      const opened = await store.writeNotice(notice);
+      await expect(send(opened, 'machine', catalog, async () => true, { channels: [], phases: ['open', 'recovered'] }))
+        .resolves.toMatchObject({ attemptedChannels: 0, deliveredChannels: 0 });
+      expect(delivered).toHaveLength(0);
+      await send(opened);
+      expect(delivered).toHaveLength(1);
+      expect(delivered[0]?.[2]).toMatchObject({ topic: 'account_notice', accountId, artifactId: opened.artifactId });
+      const row = await store.read(opened.artifactId);
+      const header = row && readAccountNoticeArtifactV1(row);
+      expect(header && projectAccountNoticeInboxItemV1({ header, artifactId: opened.artifactId, serverId: 'home',
+        createdAt: 1, pageRoute: '/inbox' })).toMatchObject({ view: 'needs_you' });
+      const writes = post.mock.calls.length;
+      const equal = await store.writeNotice(notice);
+      await send(equal);
+      expect(post).toHaveBeenCalledTimes(writes);
+      await send(await store.writeNotice({ ...notice, body: 'New native evidence' }));
+      await send(await store.writeNotice({ ...notice, type: 'update', healthPhase: 'recovered', body: 'Healthy' }));
+      expect(delivered).toHaveLength(1);
+      const recovered = await store.read(opened.artifactId);
+      expect(recovered && readAccountNoticeArtifactV1(recovered)).toMatchObject({ type: 'update', healthPhase: 'recovered' });
+      expect(recovered && readAccountNoticeArtifactV1(recovered)).not.toHaveProperty('readAt');
+      const reopened = await store.writeNotice(notice);
+      expect(reopened.artifactId).toBe(opened.artifactId);
+      await expect(send(reopened, 'other-controller', { status: 'loading' })).resolves.toMatchObject({ attemptedChannels: 0 });
+      await expect(send(reopened, 'machine', { status: 'loading' }, async () => false))
+        .resolves.toMatchObject({ attemptedChannels: 0 });
+      await expect(send(reopened, 'machine', { ...catalog, channels: [
+        NotificationChannelRecordV1Schema.parse({ v: 1, id: 'disabled-health-push', kind: 'expo_push', topics: { machines: false } }),
+      ] })).resolves.toMatchObject({ attemptedChannels: 0 });
+      await send(reopened);
+      expect(delivered).toHaveLength(2);
+    } finally { get.mockRestore(); post.mockRestore(); }
+  });
+
+  it('rejects uncommitted service health without creating a second Inbox notice', async () => {
+    const service = { kind: 'deployment' as const, machineId: 'machine', environmentId: 'environment',
+      environmentInstanceId: 'instance', composeService: 'db', serviceId: 'instance/db' };
+    const data = AccountNoticePushDataV1Schema.parse({ v: 1, topic: 'account_notice', accountId: 'owner', artifactId: 'committed-notice',
+      serverId: 'home', source: { kind: 'host', topic: 'service_health', subject: service },
+      page: { kind: 'host', page: 'machine_service', machine: { serverId: 'home', machineId: 'machine' }, service } });
+    const event = { topic: 'service_health' as const, type: 'blocked' as const, title: 'db unavailable', body: 'Native health is unhealthy', data };
+    const delivered: unknown[][] = [];
+    const create = vi.fn();
+    const input = { settings: accountSettingsParse({}), pluginNotifications: null,
+      usageNoticeArtifactStore: { accountId: 'owner', store: { create } },
+      notificationChannelCatalog: { status: 'ready' as const, revision: 1, diagnostics: [], channels: [
+        NotificationChannelRecordV1Schema.parse({ v: 1, id: 'health-push', kind: 'expo_push', topics: { machines: true } }),
+      ] },
+      expoPushSender: { sendToAllDevicesAsync: async (...args: unknown[]) => { delivered.push(args); return true; } },
+    };
+    expect(buildActivityNotificationContent(event, { readyIncludeMessageText: true })).toMatchObject({ title: event.title, body: event.body, data });
+    expect(resolveActivityNotificationPolicyEvent(event)).toBe('service_health');
+    await expect(dispatchActivityNotification({ ...input, event })).resolves.toMatchObject({ attemptedChannels: 0 });
+    expect(delivered).toHaveLength(0);
+    expect(create).not.toHaveBeenCalled();
+    await expect(dispatchActivityNotification({ ...input, event,
+      notificationChannelCatalog: { ...input.notificationChannelCatalog, channels: [
+        NotificationChannelRecordV1Schema.parse({ v: 1, id: 'health-off', kind: 'expo_push', topics: { machines: false } }),
+      ] } })).resolves.toMatchObject({ attemptedChannels: 0 });
+  });
+
+  it.each(['accepted', 'refused', 'missing', 'http-failure'] as const)(
+    'records one content-free info outcome for one Follow occurrence across all channels (push %s)', async push => {
+    const settings = accountSettingsParse({ notificationChannelsV1: [{ id: 'receipt-webhook', kind: 'webhook',
+      enabled: true, url: 'https://hooks.example.test/PRIVATE_ENDPOINT', topics: { ready: true } }] });
+    const pluginNotifications = createStablePluginNotificationsOwner({ categories: [],
+      channels: [{ provenance: 'external', source: { kind: 'path' }, pluginId: 'acme.delivery',
+        definition: { id: 'receipt', kind: 'plugin', title: 'PRIVATE_CHANNEL_TITLE', configurable: true, defaultEnabled: true } }],
+      activateChannel: async () => {}, readChannel: () => ({ occurrenceId: 'current', isCurrent: () => true,
+        send: async request => ({ deliveryId: request.deliveryId, channelId: request.channelId, status: 'accepted', evidence: 'provider' }) }),
+    });
+    const original = { sourceSessionId: 'receipt-source', sourceTurn: { id: 'receipt-turn', status: 'completed' as const } };
+    const create = vi.fn(async () => ({ artifactId: 'unwanted-notice', revision: { headerVersion: 1, bodyVersion: 1 } }));
+    const result = await dispatchActivityNotificationAsync({ settings, pluginNotifications, webhookNetwork,
+      fetchSessionNotificationContext: async () => ({ ...await fetchSessionNotificationContext(original.sourceSessionId),
+        metadata: JSON.stringify({ name: 'PRIVATE_SOURCE_TITLE', path: '/PRIVATE_PATH' }) }),
+      admittedRulePolicies: [{ preset: 'everything' }], acceptSourceFollowDelivery: async () => true,
+      usageNoticeArtifactStore: { accountId: 'receipt-owner', store: { create } },
+      event: { topic: 'follow_update', sessionId: original.sourceSessionId,
+        follow: { sourceTurn: original.sourceTurn, event: { kind: 'finished' } } },
+      ...(push === 'missing' ? {} : { expoPushSender: { sendToAllDevicesAsync: async () => {
+        if (push === 'http-failure') throw createHttpStatusError(401, 'PRIVATE_RESPONSE_BODY', 'not_authenticated');
+        return push === 'accepted';
+      } } }),
+    });
+    const deliveredChannels = push === 'accepted' ? 3 : 2;
+    expect(result).toEqual({ attemptedChannels: 3, deliveredChannels });
+    expect(create).not.toHaveBeenCalled(); // Follow Inbox rows remain derived, never notification copies.
+    const outcomes = vi.mocked(logger.infoFile).mock.calls.filter(([message]) => message === '[activityNotifications] Dispatch outcome');
+    expect(outcomes).toHaveLength(1);
+    expect(outcomes[0]?.[1]).toMatchObject({ occurrenceId: deriveSessionFollowOriginalOccurrenceKeyV1(original),
+      topic: 'follow_update', sourceSessionId: original.sourceSessionId, sourceTurnId: original.sourceTurn.id,
+      attemptedChannels: 3, deliveredChannels, failedChannels: 3 - deliveredChannels,
+      channels: expect.arrayContaining([
+        expect.objectContaining({ channelId: 'receipt-webhook', kind: 'webhook', status: 'delivered' }),
+        expect.objectContaining({ channelId: 'acme.delivery/receipt', kind: 'plugin', status: 'delivered' }),
+        expect.objectContaining({ channelId: 'builtin:expo_push', kind: 'expo_push',
+          status: push === 'accepted' ? 'delivered' : 'failed', ...(push === 'accepted' ? {} : { cause: expect.objectContaining({
+            errorCode: push === 'http-failure' ? 'not_authenticated' : push === 'missing' ? 'sender_unavailable' : 'not_accepted',
+          }) }) }),
+      ]) });
+    expect(JSON.stringify(outcomes)).not.toContain('PRIVATE_');
+  });
+
+  it.each(['notification_configuration_missing', 'notification_http_503'])('retains a plugin sender failure code (%s) in the dispatch outcome', async code => {
+    const retryable = code === 'notification_http_503';
+    const pluginNotifications = createStablePluginNotificationsOwner({ categories: [],
+      channels: [{ provenance: 'external', source: { kind: 'path' }, pluginId: 'acme.delivery',
+        definition: { id: 'receipt', kind: 'plugin', title: 'Delivery', defaultEnabled: true } }],
+      activateChannel: async () => {}, readChannel: () => ({ occurrenceId: 'current', isCurrent: () => true,
+        send: async request => ({ deliveryId: request.deliveryId, channelId: request.channelId,
+          status: 'failed', code, retryable }) }),
+    });
+    expect(await dispatchActivityNotificationAsync({ settings: accountSettingsParse({}), pluginNotifications,
+      channels: ['acme.delivery/receipt'], event: { topic: 'notify_me', message: 'PRIVATE_BODY' },
+    })).toEqual({ attemptedChannels: 1, deliveredChannels: 0 });
+    const outcomes = vi.mocked(logger.infoFile).mock.calls.filter(([message]) => message === '[activityNotifications] Dispatch outcome');
+    expect(outcomes[0]?.[1]).toMatchObject({ channels: [{ channelId: 'acme.delivery/receipt', status: 'failed',
+      cause: { errorCode: code, retryable } }] });
+    expect(JSON.stringify(outcomes)).not.toContain('PRIVATE_');
+  });
+
+  it('carries Notify HTML and CID bytes through the host owner while preserving an attachment refusal', async () => {
+    const sent: unknown[] = [];
+    const pluginNotifications = createStablePluginNotificationsOwner({ categories: [],
+      channels: [{ provenance: 'external', source: { kind: 'path' }, pluginId: 'acme.delivery',
+        definition: { id: 'email', kind: 'plugin', title: 'Email', defaultEnabled: true } }],
+      activateChannel: async () => {}, readChannel: () => ({ occurrenceId: 'current', isCurrent: () => true,
+        send: async request => {
+          sent.push(request);
+          return { deliveryId: request.deliveryId, channelId: request.channelId,
+            status: 'failed' as const, code: 'notification_attachments_unsupported', retryable: false };
+        } }),
+    });
+    const attachment = { cid: 'board-report-chart', filename: 'board-report-chart.png', mime: 'image/png', bytes: Uint8Array.of(1, 2, 3) };
+
+    await expect(dispatchActivityNotificationAsync({ settings: accountSettingsParse({
+      attentionDeliveryPolicyV1: { privacy: { defaultPreviewBehavior: 'include_preview' } },
+    }), pluginNotifications,
+      channels: ['acme.delivery/email'], event: { topic: 'notify_me', message: 'Board digest',
+        html: '<p>Board digest</p><img src="cid:board-report-chart">', attachments: [attachment] },
+    })).rejects.toMatchObject({ code: 'notification_attachments_unsupported' });
+
+    expect(sent).toEqual([expect.objectContaining({
+      html: '<p>Board digest</p><img src="cid:board-report-chart">', attachments: [attachment],
+    })]);
+  });
+
+  it('records one typed outcome when channel preparation refuses before outward delivery', async () => {
+    await expect(dispatchActivityNotificationAsync({ settings: accountSettingsParse({}), pluginNotifications: null,
+      notificationChannelCatalog: { status: 'loading' }, event: { topic: 'notify_me', message: 'PRIVATE_BODY' },
+    })).rejects.toMatchObject({ code: 'notification_channel_catalog_unavailable' });
+    const outcomes = vi.mocked(logger.infoFile).mock.calls.filter(([message]) => message === '[activityNotifications] Dispatch outcome');
+    expect(outcomes).toHaveLength(1);
+    expect(outcomes[0]?.[1]).toMatchObject({ attemptedChannels: 0, deliveredChannels: 0, failedChannels: 0,
+      cause: { errorCode: 'notification_channel_catalog_unavailable' } });
+    expect(JSON.stringify(outcomes)).not.toContain('PRIVATE_');
+  });
+
+  it('records the HTTP refusal code from the real webhook sender without its destination or response content', async () => {
+    const settings = accountSettingsParse({ notificationChannelsV1: [{ id: 'refused-webhook', kind: 'webhook',
+      enabled: true, url: 'https://hooks.example.test/PRIVATE_ENDPOINT' }] });
+    const result = await dispatchActivityNotificationAsync({ settings, pluginNotifications: null,
+      channels: ['refused-webhook'], event: { topic: 'notify_me', message: 'PRIVATE_BODY' },
+      webhookNetwork: { resolveAddresses: async () => ['93.184.216.34'], openPinnedStream: async () => ({
+        status: 503, headers: {}, contentLength: 0, read: async () => null, cancel() {},
+      }) },
+    });
+    expect(result).toEqual({ attemptedChannels: 1, deliveredChannels: 0 });
+    const outcomes = vi.mocked(logger.infoFile).mock.calls.filter(([message]) => message === '[activityNotifications] Dispatch outcome');
+    expect(outcomes).toHaveLength(1);
+    expect(outcomes[0]?.[1]).toMatchObject({ attemptedChannels: 1, deliveredChannels: 0, failedChannels: 1,
+      channels: [{ channelId: 'refused-webhook', kind: 'webhook', status: 'failed',
+        cause: { errorCode: 'server_error', httpStatus: 503, retryable: true } }] });
+    expect(JSON.stringify(outcomes)).not.toContain('PRIVATE_');
+  });
+
+  it.each(['ready', 'follow_update'] as const)('records a quiet Important %s completion as zero attempted channels, not as an absent receipt', async topic => {
+    const ownerContext = createSessionNotificationContextFixture('quiet-receipt-source');
+    // Settled top-level owner completions intentionally push under Important.
+    // The admitted rule for a shared Session retains quiet completion instead.
+    const context = topic === 'ready' ? ownerContext : {
+      ...ownerContext,
+      effectiveAccess: { ...ownerContext.effectiveAccess!, level: 'view' as const },
+    };
+    const event: ActivityNotificationEvent = topic === 'ready'
+      ? { topic, sessionId: context.id, waitingForCommandLabel: 'PRIVATE_LABEL',
+        committedLocalId: 'PRIVATE_AUTHORED_ID', committedSequence: 5 }
+      : { topic, sessionId: context.id, follow: { sourceTurn: { id: 'quiet-turn', status: 'completed' }, event: { kind: 'finished' } } };
+    await dispatchActivityNotificationAsync({ settings: accountSettingsParse({}), pluginNotifications: null,
+      fetchSessionNotificationContext: async () => context,
+      admittedRulePolicies: [{ preset: 'important' }], acceptSourceFollowDelivery: async () => true,
+      expoPushSender: { sendToAllDevicesAsync: async () => { throw new Error('Quiet completion must not push'); } },
+      event,
+    });
+    const outcomes = vi.mocked(logger.infoFile).mock.calls.filter(([message]) => message === '[activityNotifications] Dispatch outcome');
+    expect(outcomes).toHaveLength(1);
+    expect(outcomes[0]?.[1]).toMatchObject({ sourceSessionId: context.id,
+      ...(topic === 'ready' ? { sourceMessageSeq: 5 } : { sourceTurnId: 'quiet-turn' }),
+      occurrenceId: expect.any(String), attemptedChannels: 0, deliveredChannels: 0, failedChannels: 0, channels: [] });
+    expect(JSON.stringify(outcomes)).not.toContain('PRIVATE_');
+  });
+  it('keeps a detached Run output notification bound to its actual Machine source', () => {
+    const event = RunFollowUpdateNotificationV1Schema.parse({ topic: 'follow_update', follow: {
+      original: { source: { kind: 'execution_run', machineId: 'machine-output', runId: 'detached-output' },
+        output: { outputRef: { kind: 'scm_diff_summary', output: 'walkthrough', comparisonId: 'comparison', resultId: 'result' },
+          revision: 3, state: 'complete' } }, event: { kind: 'update_posted' } } });
+    const content = buildActivityNotificationContent(event, { readyIncludeMessageText: false });
+    expect(content.data).toMatchObject({ machineId: 'machine-output', executionRunId: 'detached-output', followOriginal: event.follow.original });
+    expect(content.data).not.toHaveProperty('sessionId');
+  });
   it.each([
     { original: { source: { kind: 'workflow_run', runId: 'followed-workflow' }, revision: 2 }, event: { kind: 'update_posted' } },
     { original: { source: { kind: 'execution_run', sessionId: 'run-session', runId: 'followed-execution' }, terminalEventId: 'terminal-1' },
@@ -367,9 +738,11 @@ describe('dispatchActivityNotificationAsync', () => {
         return readAccountNoticeArtifactV1({ header: decodePlainArtifactStoredContent(wire.header), body: body.body })?.notice;
       })).toEqual([event('started'), event('recovered')]);
       expect(delivered[0]![2]).toMatchObject({ topic: 'resource_limit', machineId: notice.machineId,
-        nextSteps: ['review_processes', 'turn_on_guard'], machineVitals: { phase: 'started' } });
+        nextSteps: ['review_processes', 'turn_on_guard'], phase: 'started' });
       expect(delivered[1]![2]).toMatchObject({ notificationId: (delivered[0]![2] as { notificationId: string }).notificationId,
-        machineVitals: { phase: 'recovered' } });
+        phase: 'recovered' });
+      expect(delivered[0]![2]).not.toHaveProperty('machineVitals');
+      expect(delivered[1]![2]).not.toHaveProperty('machineVitals');
       expect(delivered[1]![3]).toMatchObject({ sound: null, priority: 'normal', androidSoundId: 'none' });
     } finally { post.mockRestore(); get.mockRestore(); }
   });
@@ -426,7 +799,7 @@ describe('dispatchActivityNotificationAsync', () => {
     expect(JSON.stringify(delivered)).not.toContain('private-');
   });
 
-  it('names the session, its idle time and its machine in an idle-stop warning, and keeps them out of the routing data', async () => {
+  it('keeps idle-stop warning details private while retaining the action route', async () => {
     const delivered: unknown[][] = [];
     const event = { topic: 'guard_stop_warning' as const, machineId: 'machine-1', sessionId: 'tidy-session', stopAt: 300_001,
       idleMs: 6_900_000, rule: 'idle_sessions' as const, sessionTitle: 'Tidy fixtures', machineName: 'leeroy-mbp' };
@@ -439,8 +812,11 @@ describe('dispatchActivityNotificationAsync', () => {
       nowMs: () => 1,
     };
     await expect(dispatchActivityNotification(input)).resolves.toMatchObject({ deliveredChannels: 1 });
-    expect(delivered[0]![0]).toBe('Stopping “Tidy fixtures” in 5 minutes');
-    expect(delivered[0]![1]).toBe('Idle for 1 h 55 min on leeroy-mbp. It finished its work and wakes on your next message.');
+    expect(delivered[0]![0]).toBe('Stopping a session in 5 minutes');
+    expect(delivered[0]![1]).toBe('');
+    expect(delivered[0]![2]).toMatchObject({ sessionId: event.sessionId, machineId: event.machineId, stopAt: event.stopAt });
+    expect(JSON.stringify(delivered)).not.toContain(event.sessionTitle);
+    expect(JSON.stringify(delivered)).not.toContain(event.machineName);
     expect(delivered[0]![2]).not.toHaveProperty('sessionTitle');
     expect(delivered[0]![2]).not.toHaveProperty('machineName');
   });
@@ -473,7 +849,11 @@ describe('dispatchActivityNotificationAsync', () => {
     let release: (() => void) | undefined;
     const entered = new Promise<void>(resolve => { started = resolve; });
     const held = new Promise<void>(resolve => { release = resolve; });
-    const get = vi.spyOn(axios, 'get').mockImplementation(async () => {
+    const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const pathname = new URL(url).pathname;
+      if (pathname === '/v1/artifacts') return { status: 200, data: artifactListResponse(url, []) };
+      if (pathname.startsWith('/v1/artifacts/')) return { status: 404, data: {} };
+      if (pathname !== '/v1/account/encryption') throw new Error(`Unexpected GET path: ${pathname}`);
       started?.(); await held;
       return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
     });
@@ -755,7 +1135,7 @@ describe('dispatchActivityNotificationAsync', () => {
     expect((await read(true)).some((channel) => channel.value !== 'builtin:expo_push' && !channel.disabled)).toBe(true);
   });
 
-  it('restricts Notify me channels, applies previews and suppresses request replays', async () => {
+  it('restricts Notify me channels, hides previews by default and suppresses request replays', async () => {
     const sendToAllDevicesAsync = vi.fn(async () => { return true; });
     const settings = accountSettingsParse({ attentionDeliveryPolicyV1: { v: 1 }, notificationChannelsV1: [{
       id: 'notify-hook', kind: 'webhook', enabled: true, url: 'https://hooks.example.test/happier',
@@ -768,14 +1148,16 @@ describe('dispatchActivityNotificationAsync', () => {
       channels: ['builtin:expo_push'],
     };
     expect(await dispatchActivityNotificationAsync(params)).toEqual({ attemptedChannels: 1, deliveredChannels: 1 });
-    expect(sendToAllDevicesAsync).toHaveBeenCalledWith('Digest', 'Private summary', expect.objectContaining({ runId: 'run-1' }), expect.anything());
+    expect(sendToAllDevicesAsync).toHaveBeenCalledWith('You have a new notification', '', expect.objectContaining({ runId: 'run-1' }), expect.anything());
     expect(webhookRequests).toHaveLength(0);
     expect(await dispatchActivityNotificationAsync(params)).toEqual({ attemptedChannels: 0, deliveredChannels: 0 });
     expect(await dispatchActivityNotificationAsync({ ...params, channels: ['removed-channel'], event: { ...params.event, actionRequestId: 'removed-id' } }))
       .toEqual({ attemptedChannels: 0, deliveredChannels: 0 });
     expect(await dispatchActivityNotificationAsync({ ...params, channels: undefined, event: { ...params.event, actionRequestId: 'all-id' } }))
       .toEqual({ attemptedChannels: 2, deliveredChannels: 2 });
-    expect(webhookRequestBody(webhookRequests[0]).navigation).toEqual({ runId: 'run-1' });
+    const webhook = webhookRequestBody(webhookRequests[0]);
+    expect(webhook.navigation).toEqual({ runId: 'run-1' });
+    expect(JSON.stringify(webhook)).not.toContain('Private summary');
   });
 
   it('suppresses Notify me in quiet hours and never discloses previews under status-only policy', async () => {
@@ -798,6 +1180,37 @@ describe('dispatchActivityNotificationAsync', () => {
       event, channels: ['quiet-hook'], webhookNetwork, nowMs: () => 50_000,
     })).toEqual({ attemptedChannels: 0, deliveredChannels: 0 });
     expect(webhookRequests).toHaveLength(0);
+  });
+
+  it('activates a destination-backed plugin only when a delivery selects its destination', async () => {
+    const activation = vi.fn(async () => {});
+    const delivered: unknown[] = [];
+    const pluginNotifications = createStablePluginNotificationsOwner({
+      categories: [],
+      channels: [{ provenance: 'external', source: { kind: 'path' }, pluginId: 'acme.delivery',
+        definition: { id: 'alerts', kind: 'plugin', title: 'Alerts', configurable: true, defaultEnabled: true,
+          metadata: { destinationSetup: { pluginId: 'acme.delivery', localId: 'setup' } } } }],
+      activateChannel: activation,
+      readChannel: () => ({ occurrenceId: 'current', isCurrent: () => true,
+        send: async request => {
+          delivered.push(request.destination);
+          return { deliveryId: request.deliveryId, channelId: request.channelId,
+            status: 'accepted', evidence: 'provider' };
+        } }),
+    });
+    const params = {
+      settings: accountSettingsParse({ notificationChannelsV1: [] }),
+      pluginNotifications,
+      event: { topic: 'workflow_run_update' as const, updateKind: 'completed' as const, runId: 'destination-test-run' },
+    };
+    expect(await dispatchActivityNotificationAsync(params)).toEqual({ attemptedChannels: 0, deliveredChannels: 0 });
+    expect(activation).not.toHaveBeenCalled();
+    const destination = { connectionId: 'connection', endpoint: { kind: 'provider', externalId: 'alerts' } };
+    expect(await dispatchActivityNotificationAsync({ ...params,
+      channelDestinations: [{ channelId: 'acme.delivery/alerts', destination }],
+    })).toEqual({ attemptedChannels: 1, deliveredChannels: 1 });
+    expect(activation).toHaveBeenCalledTimes(1);
+    expect(delivered).toEqual([destination]);
   });
 
   it('delivers a restricted plugin channel through the real owner with policy-redacted content', async () => {
@@ -852,7 +1265,7 @@ describe('dispatchActivityNotificationAsync', () => {
       expect(await dispatchActivityNotificationAsync({ ...params, settings: accountSettingsParse({
         attentionDeliveryPolicyV1: { v: 1, channels: { [kind]: { enabled: true }, plugin: { enabled: false } } },
       }) })).toEqual({ attemptedChannels: 1, deliveredChannels: 1 });
-      expect(sent).toEqual([expect.objectContaining({ body: 'Digest' })]);
+      expect(sent).toEqual([expect.objectContaining({ title: 'You have a new notification', body: '' })]);
     },
   );
   // `fetch` stays stubbed as a guard: webhook delivery must go through the
@@ -880,6 +1293,7 @@ describe('dispatchActivityNotificationAsync', () => {
   beforeEach(() => {
     vi.stubGlobal('fetch', fetchSpy);
     vi.mocked(logger.debug).mockReset();
+    vi.mocked(logger.infoFile).mockReset();
     fetchSpy.mockReset();
     webhookRequests.length = 0;
   });
@@ -936,25 +1350,30 @@ describe('dispatchActivityNotificationAsync', () => {
     })).toBe('connected_service_account_switch');
   });
 
-  it('keeps full permission details only in channels that include request text', async () => {
+  it('requires both an opt-in preview policy and permission request text for webhook details', async () => {
     const sendToAllDevicesAsync = vi.fn(async () => { return true; });
-    const settings = accountSettingsParse({ notificationChannelsV1: [true, false, undefined].map((include, index) => ({
-      v: 1, id: `hook-${index}`, kind: 'webhook', enabled: true,
-      url: 'https://hooks.example.test/happier', requestIncludeMessageText: include,
-      topics: { permissionRequest: true },
-    })) });
+    const settings = accountSettingsParse({
+      attentionDeliveryPolicyV1: { privacy: { surfaces: { webhook: 'include_preview' } } },
+      notificationChannelsV1: [true, false, undefined].map((include, index) => ({
+        v: 1, id: `hook-${index}`, kind: 'webhook', enabled: true,
+        url: 'https://hooks.example.test/happier', requestIncludeMessageText: include,
+        topics: { permissionRequest: true },
+      })),
+    });
     await dispatchActivityNotificationAsync({ fetchSessionNotificationContext, readAccountSessionDeliveryMutedScopes: async () => [], settings, webhookNetwork, expoPushSender: { sendToAllDevicesAsync }, event: {
       topic: 'permission_request', sessionId: 's1', requestId: 'p1', toolName: 'Bash',
       toolInput: { command: 'git diff -- apps/cli/src/main.ts', justification: 'Review the complete patch' },
     } });
     const payloads = webhookRequests.map((request) => JSON.parse(Buffer.from(request.body ?? new Uint8Array()).toString('utf8')));
     expect(payloads).toHaveLength(3);
+    expect(JSON.stringify(sendToAllDevicesAsync.mock.calls)).not.toContain('git diff');
+    expect(JSON.stringify(sendToAllDevicesAsync.mock.calls)).not.toContain('Review the complete patch');
     expect(payloads[0].content.body).toContain('git diff -- apps/cli/src/main.ts');
     expect(payloads[0].request.toolDetails).toContain('Review the complete patch');
     expect(payloads[1].content.body).not.toContain('git diff');
     expect(payloads[1].request.toolDetails).toBeNull();
-    expect(payloads[2].request.toolDetails).toContain('Review the complete patch');
-    expect(payloads[2].content.body).toContain('git diff -- apps/cli/src/main.ts');
+    expect(payloads[2].request.toolDetails).toBeNull();
+    expect(payloads[2].content.body).not.toContain('git diff');
   });
 
   it('falls back to the builtin expo push channel when explicit channels are missing', async () => {
@@ -988,7 +1407,7 @@ describe('dispatchActivityNotificationAsync', () => {
       'Review branch',
       'The branch is ready to review.',
       { sessionId: 'session-1' },
-      { sound: 'happier_soft.wav', priority: 'high', androidSoundId: 'soft' },
+      expect.objectContaining({ sound: 'happier_soft.wav', priority: 'high', androidSoundId: 'soft' }),
     );
     expect(webhookRequests).toHaveLength(0);
     expect(fetchSpy).not.toHaveBeenCalled();
@@ -1029,13 +1448,13 @@ describe('dispatchActivityNotificationAsync', () => {
     expect(result, JSON.stringify(vi.mocked(logger.debug).mock.calls)).toEqual({ attemptedChannels: sessionId ? 3 : 2, deliveredChannels: sessionId ? 3 : 2 });
     expect(sendToAllDevicesAsync.mock.calls[0]).toEqual([
       expect.stringContaining('reset credit used'),
-      expect.stringContaining('primary in pool team'),
+      'Happier automatically used a reset credit.',
       expect.objectContaining({ recoveryReason: 'automatic_quota_reset', issueFingerprint: event.issueFingerprint, sessionId }),
       expect.any(Object),
     ]);
     expect(webhookRequestBody(webhookRequests[0])).toMatchObject({
       topic: 'connected_service_quota_recovered',
-      content: { body: expect.stringContaining('automatically used a reset credit') },
+      content: { body: 'Happier automatically used a reset credit.' },
     });
     expect(webhookRequestBody(webhookRequests[0]).session).toEqual(sessionId ? { sessionId, title: null } : undefined);
     if (sessionId) {
@@ -1046,7 +1465,7 @@ describe('dispatchActivityNotificationAsync', () => {
     expect(await dispatch()).toEqual({ attemptedChannels: 0, deliveredChannels: 0 });
   });
 
-  it('dispatches connected-service account switch notifications with structured quota context', async () => {
+  it('dispatches connected-service account switch notifications with routing identities and private quota context omitted', async () => {
     const sendToAllDevicesAsync = vi.fn(async () => { return true; });
 
     const result = await dispatchActivityNotificationAsync({ fetchSessionNotificationContext, readAccountSessionDeliveryMutedScopes: async () => [],
@@ -1076,33 +1495,18 @@ describe('dispatchActivityNotificationAsync', () => {
 
     expect(result).toEqual({ attemptedChannels: 1, deliveredChannels: 1 });
     expect(sendToAllDevicesAsync).toHaveBeenCalledWith(
-      'Review branch',
-      expect.stringContaining('OpenAI'),
-      expect.objectContaining({
+      'Provider account switched',
+      'Happier switched provider accounts.',
+      {
+        topic: 'connected_service_account_switch',
         sessionId: 'session-switch',
         serviceId: 'openai-codex',
-        serviceDisplayName: 'OpenAI',
         groupId: 'main',
         fromProfileId: 'primary',
         toProfileId: 'backup',
-        fromProfileLabel: 'main@example.test',
-        toProfileLabel: 'backup@example.test',
-        fromUsagePercent: 100,
-        toUsagePercent: 20,
-        limitCategory: 'usage_limit',
-        retryAfterMs: 60_000,
-        quotaScope: 'account',
-        providerLimitId: 'weekly',
-        action: { kind: 'open_url', url: 'https://chatgpt.com/codex/settings/usage' },
-      }),
-      { sound: 'happier_soft.wav', priority: 'high', androidSoundId: 'soft' },
+      },
+      expect.objectContaining({ sound: 'happier_soft.wav', priority: 'high', androidSoundId: 'soft' }),
     );
-    const firstSendCall = sendToAllDevicesAsync.mock.calls[0] as unknown[] | undefined;
-    const body = firstSendCall?.[1];
-    expect(body).toContain('provider reported');
-    expect(body).toContain('main@example.test');
-    expect(body).toContain('backup@example.test');
-    expect(body).not.toContain('openai-codex');
   });
 
   it('dispatches connected-service credential health notifications without raw provider details', async () => {
@@ -1113,46 +1517,59 @@ describe('dispatchActivityNotificationAsync', () => {
       _options?: unknown,
     ) => { return true; });
 
-    const result = await dispatchActivityNotificationAsync({ fetchSessionNotificationContext, readAccountSessionDeliveryMutedScopes: async () => [],
-      settings: accountSettingsParse({}),
+    const event = {
+      topic: 'connected_service_credential_health',
+      sessionId: 'session-credential',
+      sessionTitle: 'Investigate auth',
+      serviceId: 'openai-codex',
+      serviceDisplayName: 'OpenAI',
+      profileId: 'work',
+      profileLabel: 'work@example.test',
+      status: 'reconnect_required',
+      reason: JSON.stringify({
+        error: 'invalid_grant',
+        refresh_token: 'secret-refresh-token',
+        access_token: 'secret-access-token',
+        authorization: 'Bearer secret-authorization-token',
+      }),
+      providerStatus: 400,
+      providerErrorCode: [
+        "Cannot find module '/private/node_modules/provider-adapter.js'",
+        'Require stack:',
+        '/private/app/node_modules/@happier-dev/provider/index.js',
+        'OAuth error: invalid_grant',
+      ].join('\n'),
+      action: {
+        kind: 'open_url',
+        url: 'https://provider.example.test/reconnect?access_token=secret-url-token',
+      },
+    } satisfies ActivityNotificationEvent;
+    const dispatch = (settings: ReturnType<typeof accountSettingsParse>) => dispatchActivityNotificationAsync({
+      fetchSessionNotificationContext,
+      settings,
       expoPushSender: { sendToAllDevicesAsync },
-      event: {
-        topic: 'connected_service_credential_health',
-        sessionId: 'session-credential',
-        sessionTitle: 'Investigate auth',
-        serviceId: 'openai-codex',
-        serviceDisplayName: 'OpenAI',
-        profileId: 'work',
-        profileLabel: 'work@example.test',
-        status: 'reconnect_required',
-        reason: JSON.stringify({
-          error: 'invalid_grant',
-          refresh_token: 'secret-refresh-token',
-          access_token: 'secret-access-token',
-          authorization: 'Bearer secret-authorization-token',
-        }),
-        providerStatus: 400,
-        providerErrorCode: [
-          "Cannot find module '/private/node_modules/provider-adapter.js'",
-          'Require stack:',
-          '/private/app/node_modules/@happier-dev/provider/index.js',
-          'OAuth error: invalid_grant',
-        ].join('\n'),
-        action: {
-          kind: 'open_url',
-          url: 'https://provider.example.test/reconnect?access_token=secret-url-token',
-        },
-      } satisfies ActivityNotificationEvent,
+      event,
+      dedupeWindowMs: 0,
     });
-
-    expect(result).toEqual({ attemptedChannels: 1, deliveredChannels: 1 });
-    expect(sendToAllDevicesAsync).toHaveBeenCalledTimes(1);
-    const [title, body, data] = sendToAllDevicesAsync.mock.calls[0] ?? [];
+    const routingData = {
+      topic: 'connected_service_credential_health',
+      sessionId: 'session-credential',
+      serviceId: 'openai-codex',
+      profileId: 'work',
+      status: 'reconnect_required',
+    };
+    await expect(dispatch(accountSettingsParse({}))).resolves.toEqual({ attemptedChannels: 1, deliveredChannels: 1 });
+    expect(sendToAllDevicesAsync.mock.calls[0]?.slice(0, 3)).toEqual([
+      'Provider account needs reconnect',
+      'A provider account needs to be reconnected.',
+      routingData,
+    ]);
+    await expect(dispatch(accountSettingsParse({
+      attentionDeliveryPolicyV1: { privacy: { surfaces: { expo_push: 'include_preview' } } },
+    }))).resolves.toEqual({ attemptedChannels: 1, deliveredChannels: 1 });
+    expect(sendToAllDevicesAsync).toHaveBeenCalledTimes(2);
+    const [title, body, data] = sendToAllDevicesAsync.mock.calls[1] ?? [];
     expect(title).toBe('Investigate auth');
-    expect(body).toContain('OpenAI');
-    expect(body).not.toContain('openai-codex');
-    expect(body).toContain('work@example.test');
-    expect(body).toContain('reconnect');
     expect(body).toContain('invalid_grant');
     const delivered = JSON.stringify({ body, data });
     expect(delivered).not.toContain('secret-refresh-token');
@@ -1161,19 +1578,38 @@ describe('dispatchActivityNotificationAsync', () => {
     expect(delivered).not.toContain('secret-url-token');
     expect(delivered).not.toContain('node_modules');
     expect(delivered).not.toContain('Require stack');
-    expect(data).toMatchObject({
-      topic: 'connected_service_credential_health',
-      sessionId: 'session-credential',
-      serviceId: 'openai-codex',
+    expect(data).toEqual({
+      ...routingData,
       serviceDisplayName: 'OpenAI',
-      profileId: 'work',
       profileLabel: 'work@example.test',
-      status: 'reconnect_required',
       reason: 'invalid_grant',
       providerStatus: 400,
       providerErrorCode: 'invalid_grant',
       action: { kind: 'open_url', url: 'https://provider.example.test/reconnect' },
     });
+  });
+
+  it('retires expired dedupe records across topics while retaining a configured window', async () => {
+    const start = Date.now() + 120_000;
+    const expoPushSender = { sendToAllDevicesAsync: async () => true };
+    const settings = accountSettingsParse({});
+    const switchEvent = { topic: 'connected_service_account_switch' as const,
+      sessionId: 'retention-switch', serviceId: 'openai-codex', groupId: 'retention-group',
+      fromProfileId: 'primary', toProfileId: 'backup', reason: 'usage_limit' };
+    const notifyEvent = { topic: 'notify_me' as const, title: 'Retention test', message: 'Ready',
+      actionRequestId: 'retention-notify' };
+    const notify = (event: ActivityNotificationEvent, elapsedMs: number, dedupeWindowMs?: number) =>
+      dispatchActivityNotificationAsync({ event, expoPushSender, settings, fetchSessionNotificationContext,
+        nowMs: () => start + elapsedMs, dedupeWindowMs });
+
+    await expect(notify(switchEvent, 0, 180_000)).resolves.toMatchObject({ deliveredChannels: 1 });
+    await expect(notify(notifyEvent, 0)).resolves.toMatchObject({ deliveredChannels: 1 });
+    vi.mocked(logger.infoFile).mockClear();
+    await expect(notify(switchEvent, 60_000, 180_000)).resolves.toMatchObject({ attemptedChannels: 0 });
+    expect(logger.infoFile).toHaveBeenCalledWith('[activityNotifications] Expired dedupe records',
+      expect.objectContaining({ evicted: expect.any(Number), retained: 1 }));
+    await expect(notify(switchEvent, 179_999, 180_000)).resolves.toMatchObject({ attemptedChannels: 0 });
+    await expect(notify(switchEvent, 180_000, 180_000)).resolves.toMatchObject({ deliveredChannels: 1 });
   });
 
   it('dedupes connected-service account switch notifications inside the dedupe window', async () => {
@@ -1318,17 +1754,19 @@ describe('dispatchActivityNotificationAsync', () => {
 
     expect(sendToAllDevicesAsync).toHaveBeenNthCalledWith(
       1,
-      expect.stringContaining('OpenAI'),
-      expect.stringContaining('OpenAI'),
-      expect.objectContaining({ topic: 'connected_service_quota_blocked', issueFingerprint: 'issue-1', serviceDisplayName: 'OpenAI' }),
-      { sound: 'happier_soft.wav', priority: 'high', androidSoundId: 'soft' },
+      'Provider quota blocked',
+      'Waiting for provider quota availability.',
+      { topic: 'connected_service_quota_blocked', issueFingerprint: 'issue-1', sessionId: 'session-quota',
+        serviceId: 'openai-codex', groupId: 'main', profileId: 'primary' },
+      expect.objectContaining({ sound: 'happier_soft.wav', priority: 'high', androidSoundId: 'soft' }),
     );
     expect(sendToAllDevicesAsync).toHaveBeenNthCalledWith(
       2,
-      expect.stringContaining('OpenAI'),
-      expect.stringContaining('OpenAI'),
-      expect.objectContaining({ topic: 'connected_service_quota_recovered', issueFingerprint: 'issue-1', serviceDisplayName: 'OpenAI' }),
-      { sound: 'happier_soft.wav', priority: 'high', androidSoundId: 'soft' },
+      'Provider quota recovered',
+      'Provider quota is available again.',
+      { topic: 'connected_service_quota_recovered', issueFingerprint: 'issue-1', sessionId: 'session-quota',
+        serviceId: 'openai-codex', groupId: 'main', profileId: 'primary' },
+      expect.objectContaining({ sound: 'happier_soft.wav', priority: 'high', androidSoundId: 'soft' }),
     );
   });
 
@@ -1598,7 +2036,9 @@ describe('dispatchActivityNotificationAsync', () => {
     async (previewBehavior) => {
       const sendToAllDevicesAsync = vi.fn(async (_title: string, _body: string, _data: Record<string, unknown>) => { return true; });
       const privateTitle = 'Private acquisition plan';
-      const privatePreview = 'Private release credentials review';
+      const privatePreview = 'Private release review';
+      const secret = 'fixture-secret-for-redaction';
+      const previewWithSecret = `${privatePreview} {"access_token":"${secret}"}`;
       const settings = accountSettingsParse({
         attentionDeliveryPolicyV1: {
           v: 1,
@@ -1609,6 +2049,9 @@ describe('dispatchActivityNotificationAsync', () => {
           },
         },
         notificationChannelsV1: [{
+          v: 1, id: 'privacy-push', kind: 'expo_push', enabled: true,
+          readyIncludeMessageText: true, requestIncludeMessageText: true,
+        }, {
           v: 1, id: 'privacy-hook', kind: 'webhook', enabled: true,
           url: 'https://hooks.example.test/happier',
           topics: { ready: true, permissionRequest: true, userActionRequest: true },
@@ -1618,10 +2061,10 @@ describe('dispatchActivityNotificationAsync', () => {
       const events: ActivityNotificationEvent[] = [
         { ...{ committedLocalId: 'ready-local-1', committedSequence: 42 },
           topic: 'ready', sessionId: 'privacy-session', sessionTitle: privateTitle,
-          waitingForCommandLabel: 'Agent', assistantPreviewText: privatePreview },
+          waitingForCommandLabel: 'Agent', assistantPreviewText: previewWithSecret },
         ...(['permission_request', 'user_action_request'] as const).map((topic) => ({
           topic, sessionId: 'privacy-session', sessionTitle: privateTitle,
-          requestId: `${topic}-privacy`, toolName: 'Bash', toolDetails: privatePreview,
+          requestId: `${topic}-privacy`, toolName: 'Bash', toolDetails: previewWithSecret,
         })),
       ];
       for (const event of events) {
@@ -1640,6 +2083,7 @@ describe('dispatchActivityNotificationAsync', () => {
         const serialized = JSON.stringify(output);
         expect(serialized.includes(privateTitle)).toBe(previewBehavior !== 'status_only');
         expect(serialized.includes(privatePreview)).toBe(previewBehavior === 'include_preview');
+        expect(serialized).not.toContain(secret);
       }
     },
   );
@@ -1700,8 +2144,8 @@ describe('dispatchActivityNotificationAsync', () => {
       expect(calls[1]?.[2]).toMatchObject({ profileId: 'profile-id', status: 'reconnect_required' });
       expect(JSON.stringify(calls[1]).includes(privateDiagnostic)).toBe(previewBehavior === 'include_preview');
       expect(calls[2]?.[2]).toMatchObject({ profileId: 'profile-id', groupId: 'pool-id', issueFingerprint: 'issue-id', recoveryReason: 'automatic_quota_reset' });
-      expect(calls[2]?.[1].includes('profile-id')).toBe(previewBehavior === 'include_preview');
-      expect(calls[2]?.[1].includes('pool-id')).toBe(previewBehavior === 'include_preview');
+      expect(calls[2]?.[1]).not.toContain('profile-id');
+      expect(calls[2]?.[1]).not.toContain('pool-id');
     },
   );
 
@@ -1730,10 +2174,10 @@ describe('dispatchActivityNotificationAsync', () => {
     });
 
     expect(sendToAllDevicesAsync).toHaveBeenCalledWith(
-      'Review branch',
-      'The branch is ready to review.',
+      'Session',
+      'Session is waiting for your command',
       { sessionId: 'session-silent' },
-      { sound: null, priority: 'high', androidSoundId: 'none' },
+      expect.objectContaining({ sound: null, priority: 'high', androidSoundId: 'none' }),
     );
   });
 
@@ -1769,7 +2213,7 @@ describe('dispatchActivityNotificationAsync', () => {
       expect.any(String),
       expect.any(String),
       expect.objectContaining({ sessionId: 'session-sound', kind: 'permission' }),
-      { sound: 'happier_urgent.wav', priority: 'high', androidSoundId: 'urgent' },
+      expect.objectContaining({ sound: 'happier_urgent.wav', priority: 'high', androidSoundId: 'urgent' }),
     );
   });
 
@@ -1799,10 +2243,10 @@ describe('dispatchActivityNotificationAsync', () => {
     });
 
     expect(sendToAllDevicesAsync).toHaveBeenCalledWith(
-      'Review branch',
-      expect.stringContaining('Bash'),
+      'Session session-',
+      'Agent asks for permission',
       expect.objectContaining({ sessionId: 'session-custom-sound', kind: 'permission' }),
-      { sound: null, priority: 'high', androidSoundId: 'none' },
+      expect.objectContaining({ sound: 'happier_urgent.wav', priority: 'high', androidSoundId: 'urgent' }),
     );
   });
 
@@ -1840,10 +2284,10 @@ describe('dispatchActivityNotificationAsync', () => {
 
     expect(result).toEqual({ attemptedChannels: 2, deliveredChannels: 2 });
     expect(sendToAllDevicesAsync).toHaveBeenCalledWith(
-      'Review branch',
-      'The branch is ready to review.',
+      'Session',
+      'Session is waiting for your command',
       { sessionId: 'session-live' },
-      { sound: 'happier_soft.wav', priority: 'high', androidSoundId: 'soft' },
+      expect.objectContaining({ sound: 'happier_soft.wav', priority: 'high', androidSoundId: 'soft' }),
     );
     expect(sendLiveActivityRemoteUpdateAsync).toHaveBeenCalledTimes(1);
     const request = sendLiveActivityRemoteUpdateAsync.mock.calls[0]?.[0];
@@ -1863,8 +2307,9 @@ describe('dispatchActivityNotificationAsync', () => {
         generatedAt: Date.parse('2026-05-04T12:00:00.000Z'),
         staleAt: Date.parse('2026-05-04T12:15:00.000Z'),
         sessionId: 'session-live',
-        title: 'Review branch',
-        previewText: 'The branch is ready to review.',
+        title: '',
+        titleKey: 'liveActivity.state',
+        previewText: null,
         attentionState: 'unread',
       },
     });
@@ -1960,7 +2405,7 @@ describe('dispatchActivityNotificationAsync', () => {
     expect(request?.contentState?.title).toBe('Private project');
     expect(request?.contentState?.subtitle).toBeNull();
     expect(request?.contentState?.previewText).toBeNull();
-    expect(request?.contentState?.statusText).toBe('Permission required');
+    expect(request?.contentState).toMatchObject({ statusText: null, attentionState: 'permission_required', ask: null });
     expect(request?.event === 'update' ? request.interruptiveAlert?.body : undefined).toBe('Permission required');
     expect(JSON.stringify(request)).not.toContain('Bash');
     expect(JSON.stringify(request)).not.toContain('private-token');
@@ -1986,7 +2431,7 @@ describe('dispatchActivityNotificationAsync', () => {
       },
     });
 
-    const result = await dispatchActivityNotificationAsync({ fetchSessionNotificationContext, readAccountSessionDeliveryMutedScopes: async () => [],
+    const delivery = { fetchSessionNotificationContext, readAccountSessionDeliveryMutedScopes: async () => [],
       settings,
       webhookNetwork,
       expoPushSender: { sendToAllDevicesAsync },
@@ -1995,14 +2440,18 @@ describe('dispatchActivityNotificationAsync', () => {
         sendLiveActivityRemoteUpdateAsync,
       },
       nowMs: () => Date.parse('2026-05-04T12:00:00.000Z'),
-      event: {
-        topic: 'permission_request',
-        sessionId: 'session-quiet-live',
-        sessionTitle: 'Production fix',
-        requestId: 'permission-1',
-        toolName: 'Bash',
-        toolInput: { command: 'npm test && echo secret-token' },
-      },
+    };
+    const event = {
+      topic: 'permission_request' as const,
+      sessionId: 'session-quiet-live',
+      sessionTitle: 'Production fix',
+      requestId: 'permission-1',
+      toolName: 'Bash',
+      toolInput: { command: 'npm test && echo secret-token' },
+    };
+    const result = await dispatchActivityNotificationAsync({
+      ...delivery,
+      event,
     });
 
     expect(result).toEqual({ attemptedChannels: 1, deliveredChannels: 1 });
@@ -2011,6 +2460,19 @@ describe('dispatchActivityNotificationAsync', () => {
     expect(request).not.toHaveProperty('interruptiveAlert');
     expect(request?.contentState?.attentionState).toBe('permission_required');
     expect(request?.contentState?.previewText).toContain('npm test && echo secret-token');
+
+    const turnStartedAtMs = delivery.nowMs() - 500;
+    const cleared = await dispatchActivityNotificationAsync({
+      ...delivery,
+      event: { ...event, liveActivityRequest: { cleared: true, turnStartedAtMs } },
+    });
+    expect(cleared).toEqual({ attemptedChannels: 1, deliveredChannels: 1 });
+    expect(sendToAllDevicesAsync).not.toHaveBeenCalled();
+    expect(sendLiveActivityRemoteUpdateAsync).toHaveBeenCalledTimes(2);
+    expect(sendLiveActivityRemoteUpdateAsync.mock.calls[1]?.[0]).toMatchObject({
+      activityKey: request?.activityKey,
+      contentState: { ask: null, previewText: null, turnStartedAtMs, work: { bucket: 'working', tone: 'neutral' } },
+    });
   });
 
   it('dispatches only to enabled explicit channels', async () => {

@@ -16,6 +16,20 @@ import {
   buildUpdatedSessionListRenderablePatchFromSocketUpdate,
 } from './syncSessions';
 
+it.each([
+  { active: true, archivedAt: null, expected: true },
+  { active: false, archivedAt: null, expected: false },
+  { active: true, archivedAt: 300, expected: false },
+])('preserves metadata-only server question attention: active=$active archived=$archivedAt', async ({ active, archivedAt, expected }) => {
+  const renderable = createSessionListRenderableSessionFixture({ active, archivedAt,
+    hasPendingUserActionRequests: true, pendingRequestObservedAt: 100 });
+  const patch = await buildUpdatedSessionListRenderablePatchFromSocketUpdate({ renderable,
+    updateBody: { metadata: { version: renderable.metadataVersion + 1,
+      value: JSON.stringify({ path: '/work', host: 'machine', name: 'Renamed' }) } },
+    updateSeq: 2, updateCreatedAt: 2, sessionEncryption: null });
+  expect(patch.hasPendingUserActionRequests).toBe(expected);
+});
+
 function createSession(params: { sessionId: string; encryptionMode: 'plain' | 'e2ee' }): Session {
   const now = 1_700_000_000_000;
   return {
@@ -49,7 +63,29 @@ function createDeferred<T>(): {
 }
 
 describe('buildUpdatedSessionFromSocketUpdate (plaintext)', () => {
+  it('applies the storage state published after cloud retention', async () => {
+    const session = createSessionFixture({ encryptionMode: 'plain', currentStorageState: 'hosted' });
+    const update = await buildUpdatedSessionFromSocketUpdate({
+      session, updateBody: { currentStorageState: 'machine_only' }, updateSeq: 2, updateCreatedAt: 2,
+      sessionEncryption: null,
+    });
+    expect(update.nextSession.currentStorageState).toBe('machine_only');
+  });
 
+  it('applies a key-only publication to locked list rows without opening metadata or reopening the Session', async () => {
+    const renderable = createSessionListRenderableSessionFixture({ id: 'accepted-key', metadata: null,
+      encryptedContentAvailability: 'encrypted_content_unavailable', projectKey: null });
+    const params = { renderable, updateBody: { projectKey: 'anchor' }, updateSeq: 2, updateCreatedAt: 2, sessionEncryption: null };
+    const patch = await buildUpdatedSessionListRenderablePatchFromSocketUpdate(params);
+    expect({ ...renderable, ...patch }).toMatchObject({ projectKey: 'anchor', metadata: null });
+    const { buildSessionListViewData } = await import('@/sync/domains/session/listing/sessionListViewData');
+    const projected = { ...renderable, ...patch };
+    const index = buildSessionListViewData({ [projected.id]: projected }, {}, { layoutV1: 'projects', serverScope: { serverId: 'home-a' } });
+    expect(index.find(item => item.type === 'header' && item.headerKind === 'project')?.groupKey)
+      .toBe(JSON.stringify(['project', 'home-a', 'anchor']));
+    const omitted = await buildUpdatedSessionListRenderablePatchFromSocketUpdate({ ...params, renderable: projected, updateBody: {} });
+    expect({ ...projected, ...omitted }.projectKey).toBe('anchor');
+  });
   it('retains the same observed presence in detail and list projections across durable active updates', async () => {
     for (const presence of ['online', 123, undefined] as const) {
       const session = createSessionFixture({ encryptionMode: 'plain', active: true, presence });
@@ -82,7 +118,7 @@ describe('buildUpdatedSessionFromSocketUpdate (plaintext)', () => {
     const withoutPayload = await buildUpdatedSessionFromSocketUpdate({ session,
       updateBody: { metadataLayoutVersion: layout, active: true }, updateSeq: 2, updateCreatedAt: 2, sessionEncryption: null });
     expect(withoutPayload.agentState).toBe(retained ? state : null);
-    const renderable = createSessionListRenderableSessionFixture({ metadataLayoutVersion: layout, access,
+    const renderable = createSessionListRenderableSessionFixture({ active: true, metadataLayoutVersion: layout, access,
       metadata: ownerMetadataView ? { path: '/private' } : null, encryptedContentAvailability: availability });
     const patch = await buildUpdatedSessionListRenderablePatchFromSocketUpdate({ renderable,
       updateBody: { metadataLayoutVersion: layout, agentState: { version: 2, value: JSON.stringify(state) } },
@@ -101,7 +137,7 @@ describe('buildUpdatedSessionFromSocketUpdate (plaintext)', () => {
       updateSeq: 2, updateCreatedAt: 2, sessionEncryption: reader });
     expect(updated.nextSession.encryptedContentAvailability).toBe('encrypted_content_unavailable');
     expect(updated.agentState).toBeNull();
-    const renderable = createSessionListRenderableSessionFixture({ metadataLayoutVersion: 1, encryptionMode: 'e2ee' });
+    const renderable = createSessionListRenderableSessionFixture({ active: true, metadataLayoutVersion: 1, encryptionMode: 'e2ee' });
     const patch = await buildUpdatedSessionListRenderablePatchFromSocketUpdate({ renderable, updateBody,
       updateSeq: 2, updateCreatedAt: 2, sessionEncryption: reader });
     expect(patch.encryptedContentAvailability).toBe('encrypted_content_unavailable');
@@ -132,7 +168,7 @@ describe('buildUpdatedSessionFromSocketUpdate (plaintext)', () => {
     expect(updated.nextSession.encryptedContentAvailability).toBe('ready');
     expect(updated.agentState).toEqual(state);
     const patch = await buildUpdatedSessionListRenderablePatchFromSocketUpdate({
-      renderable: createSessionListRenderableSessionFixture({ metadataLayoutVersion: 1, encryptionMode: 'e2ee',
+      renderable: createSessionListRenderableSessionFixture({ active: true, metadataLayoutVersion: 1, encryptionMode: 'e2ee',
         encryptedContentAvailability: 'encrypted_content_unavailable' }),
       updateBody, updateSeq: 2, updateCreatedAt: 2, sessionEncryption: reader,
     });
@@ -143,7 +179,7 @@ describe('buildUpdatedSessionFromSocketUpdate (plaintext)', () => {
   it('does not treat a legacy owner list view as an opened layout-1 owner envelope during contraction', async () => {
     const state = AgentStateSchema.parse({ requests: { permission: { tool: 'Bash', arguments: {}, createdAt: 1 } } });
     const patch = await buildUpdatedSessionListRenderablePatchFromSocketUpdate({
-      renderable: createSessionListRenderableSessionFixture({ metadataLayoutVersion: 0 }),
+      renderable: createSessionListRenderableSessionFixture({ active: true, metadataLayoutVersion: 0 }),
       updateBody: { metadataLayoutVersion: 1, agentState: { version: 2, value: JSON.stringify(state) } },
       updateSeq: 2, updateCreatedAt: 2, sessionEncryption: null,
     });
@@ -276,6 +312,7 @@ describe('buildUpdatedSessionFromSocketUpdate (plaintext)', () => {
         metadata: {
           version: 2,
           value: JSON.stringify({
+            agentRuntimeCapabilitiesV1: { backend: { session: { media: { acceptsImageInput: { supported: false } } } } },
             sessionAgentActivityHeadlineV1: {
               v: 1, backendId: 'claude', updatedAt: 2,
               activeEntries: [{ entryId: 'workflow_agent:wf_1:toolu_1', kind: 'workflow_agent', title: 'Home A', status: 'running', updatedAt: 2 }],
@@ -292,6 +329,7 @@ describe('buildUpdatedSessionFromSocketUpdate (plaintext)', () => {
       updatedAt: 2,
       activeEntries: [expect.objectContaining({ title: 'Home A' })],
     }));
+    expect(patch.imageInputAvailability).toEqual({ available: false, reason: 'image_input_unsupported' });
   });
 
   it.each(['wrong_key', 'unsupported', 'ready'] as const)('uses authenticated metadata outcome for socket availability (%s)', async (kind) => {
@@ -351,10 +389,12 @@ describe('buildUpdatedSessionFromSocketUpdate (plaintext)', () => {
   it('never installs an Account fallback reader for an unopenable new-session envelope', async () => {
     const { Encryption } = await import('@/sync/encryption/encryption');
     const { encodeBase64 } = await import('@/encryption/base64');
-    const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol');
+    const { sealEncryptedDataKeyEnvelopeV1} = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
     const encryption = await Encryption.create(new Uint8Array(32).fill(7));
     const otherRecipient = await Encryption.create(new Uint8Array(32).fill(8));
     const envelope = sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'session',
+      suite: 'legacy',
       dataKey: new Uint8Array(32).fill(9),
       recipientPublicKey: otherRecipient.contentDataKey,
       randomBytes: (length) => new Uint8Array(length).fill(3),
@@ -714,6 +754,27 @@ describe('buildUpdatedSessionFromSocketUpdate (plaintext)', () => {
     });
 
     expect(nextSession.archivedAt).toBe(1_700_000_000_000);
+  });
+
+  it('stops an open Session and its list row when the Home retires its Machine', async () => {
+    const session = { ...createSession({ sessionId: 's1', encryptionMode: 'plain' }),
+      active: true, thinking: true, latestTurnStatus: 'in_progress' as const };
+    const closure = { updateBody: { active: false, activeAt: 1_100, latestTurnStatus: 'cancelled',
+      lifecycleStateReason: 'machine_deleted' }, updateSeq: 10, updateCreatedAt: 1_100, sessionEncryption: null };
+    const { nextSession } = await buildUpdatedSessionFromSocketUpdate({ session, ...closure });
+    expect(nextSession).toMatchObject({ active: false, thinking: false, latestTurnStatus: 'cancelled',
+      lifecycleStateReason: 'machine_deleted' });
+    const listPatch = await buildUpdatedSessionListRenderablePatchFromSocketUpdate({
+      renderable: { ...session, presence: 'online', metadata: null }, ...closure,
+    });
+    expect(listPatch).toMatchObject({ active: false, thinking: false, latestTurnStatus: 'cancelled',
+      lifecycleStateReason: 'machine_deleted' });
+
+    const resumed = await buildUpdatedSessionFromSocketUpdate({
+      session: nextSession, updateBody: { active: true, activeAt: 1_200 },
+      updateSeq: 11, updateCreatedAt: 1_200, sessionEncryption: null,
+    });
+    expect(resumed.nextSession.lifecycleStateReason).toBeUndefined();
   });
 
   it('applies primary runtime issue projection from update-session payloads', async () => {

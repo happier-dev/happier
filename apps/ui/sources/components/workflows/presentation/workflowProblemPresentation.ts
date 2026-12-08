@@ -1,14 +1,25 @@
-import type {
-    WorkflowOperationErrorCodeV1,
-    WorkflowRunAvailabilityV1,
-    WorkflowTargetUnavailableReasonV1,
-    WorkflowConversationUnavailableDetailsV1,
+import { DEMO_UNAVAILABLE, isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
+import { AutomationReplyHandoffBlockedCodeV1Schema } from '@happier-dev/protocol/automations/event';
+import {
+    readWorkflowOperationProblemCopyV1,
+    WORKFLOW_OPERATION_PROBLEM_COPY_V1,
+    type WorkflowOperationErrorCodeV1,
+    type WorkflowTargetUnavailableReasonV1,
+    type WorkflowConversationUnavailableDetailsV1,
+    type WorkflowRunSummaryV1,
 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowDefinitionContentUnavailableReasonV1, WorkflowDefinitionMetadataV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 
 import type { TranslationKeyNoParams } from '@/text/i18n';
-import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
+import { isWorkflowOperationErrorCode, WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { t } from '@/text';
+import type { TechnicalDetailsLine } from '@/components/ui/lists/TechnicalDetailsDisclosure';
+import { DiscussionErrorCodeV1Schema } from '@happier-dev/protocol/discussions/api';
+import { discussionFailureLabel } from '@/components/discussions/discussionFailureLabel';
+import { formatExactTurnAutomationError } from '@/components/automations/automationErrorFormatting';
+import { ExternalActionHttpErrorSchema } from '@happier-dev/protocol/actions/externalActionHttpError';
+import { presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { describeActionExecutionPrerequisite } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 /**
  * The one place a Workflow failure becomes something a person can read.
@@ -33,8 +44,11 @@ import { t } from '@/text';
 export type WorkflowProblemRepair = 'retry' | 'refresh' | 'settings' | 'none';
 
 export type WorkflowProblemPresentation = Readonly<{
-    /** The closed Protocol code, or `null` for an unrecognized transport failure. */
-    code: WorkflowOperationErrorCodeV1 | null;
+    /** Only an owner-reported missing definition uses the missing-link recovery. */
+    missingDefinition?: true;
+    /** The closed Workflow Protocol code, or `null` for other failures. */
+    code: WorkflowOperationErrorCodeV1 | typeof DEMO_UNAVAILABLE | null;
+    technicalDetails?: readonly TechnicalDetailsLine[];
     title: string;
     /** Localized copy. Never a raw code and never the server's own sentence. */
     message: string;
@@ -67,65 +81,70 @@ type WorkflowProblemShape = Readonly<{
  * and one that cannot be continued both mean the same thing to the reader.
  */
 const WORKFLOW_PROBLEM_SHAPES = {
-    not_authenticated: { messageKey: 'errors.authenticationFailed', repair: 'none', accessibilitySemantics: 'alert' },
-    subtree_denied: { messageKey: 'workflows.problem.subtreeDenied', repair: 'none', accessibilitySemantics: 'alert' },
-    role_target_unavailable: { messageKey: 'workflows.problem.roleTargetUnavailable', repair: 'none', accessibilitySemantics: 'alert' },
-    role_runs_as_mismatch: { messageKey: 'workflows.problem.roleRunsAsMismatch', repair: 'none', accessibilitySemantics: 'alert' },
-    policy_denied_field: { messageKey: 'workflows.problem.policyDeniedField', repair: 'none', accessibilitySemantics: 'alert' },
-    permission_exceeds_ceiling: { messageKey: 'workflows.problem.permissionExceedsCeiling', repair: 'none', accessibilitySemantics: 'alert' },
-    work_depth_exceeded: { messageKey: 'workflows.problem.workDepthExceeded', repair: 'none', accessibilitySemantics: 'alert' },
-    definition_exceeds_authority: { messageKey: 'workflows.problem.definitionExceedsAuthority', repair: 'none', accessibilitySemantics: 'alert' },
-    invalid_input: { messageKey: 'workflows.problem.needsRepair', repair: 'none', accessibilitySemantics: 'alert' },
-    missing_reference: { messageKey: 'workflows.problem.needsRepair', repair: 'none', accessibilitySemantics: 'alert' },
-    invalid_reference_scope: { messageKey: 'workflows.problem.needsRepair', repair: 'none', accessibilitySemantics: 'alert' },
-    target_unavailable: { messageKey: 'workflows.problem.targetUnavailable', repair: 'retry', accessibilitySemantics: 'alert' },
-    run_not_found: { titleKey: 'workflows.problem.notFoundTitle', messageKey: 'workflows.problem.notFound', repair: 'none', accessibilitySemantics: 'alert' },
-    run_access_denied: { messageKey: 'workflows.problem.accessDenied', repair: 'none', accessibilitySemantics: 'alert' },
-    currentness_conflict: { messageKey: 'workflows.problem.conflict', repair: 'refresh', accessibilitySemantics: 'alert' },
-    workflow_input_too_large: { messageKey: 'workflows.problem.inputTooLarge', repair: 'none', accessibilitySemantics: 'alert' },
+    approval_required: { titleKey: 'notifications.activity.permissionFallbackBody', repair: 'none', accessibilitySemantics: 'alert' },
+    not_authenticated: { repair: 'none', accessibilitySemantics: 'alert' },
+    admission_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },
+    invalid_token: { repair: 'none', accessibilitySemantics: 'alert' },
+    subtree_denied: { repair: 'none', accessibilitySemantics: 'alert' },
+    role_target_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },
+    role_policy_unenforceable: { repair: 'none', accessibilitySemantics: 'alert' },
+    role_runs_as_mismatch: { repair: 'none', accessibilitySemantics: 'alert' },
+    policy_denied_field: { repair: 'none', accessibilitySemantics: 'alert' },
+    permission_exceeds_ceiling: { repair: 'none', accessibilitySemantics: 'alert' },
+    work_depth_exceeded: { repair: 'none', accessibilitySemantics: 'alert' },
+    definition_exceeds_authority: { repair: 'none', accessibilitySemantics: 'alert' },
+    invalid_input: { repair: 'none', accessibilitySemantics: 'alert' },
+    missing_reference: { repair: 'none', accessibilitySemantics: 'alert' },
+    invalid_reference_scope: { repair: 'none', accessibilitySemantics: 'alert' },
+    target_unavailable: { repair: 'retry', accessibilitySemantics: 'alert' },
+    github_webhook_home_unreachable: { repair: 'none', accessibilitySemantics: 'alert' },
+    run_not_found: { titleKey: 'workflows.problem.notFoundTitle', repair: 'none', accessibilitySemantics: 'alert' },
+    run_access_denied: { repair: 'none', accessibilitySemantics: 'alert' },
+    visible_team_not_granted: { repair: 'none', accessibilitySemantics: 'alert' },
+    currentness_conflict: { repair: 'refresh', accessibilitySemantics: 'alert' },
+    event_watcher_not_current: { repair: 'none', accessibilitySemantics: 'alert' },
+    event_watcher_not_owned: { repair: 'none', accessibilitySemantics: 'alert' },
+    workflow_input_too_large: { repair: 'none', accessibilitySemantics: 'alert' },
     // A stop that cannot yet be proven is a wait, not a rejection — and no
     // acknowledgement anywhere may bypass it, so the copy has to say what is
     // being waited on rather than name the condition.
-    workflow_outcome_unresolved: { messageKey: 'workflows.problem.unresolvedOutcome', repair: 'refresh', accessibilitySemantics: 'status' },
-    workflow_http_error: { messageKey: 'workflows.problem.generic', repair: 'retry', accessibilitySemantics: 'alert' },
-    workflow_interaction_capacity_exceeded: { messageKey: 'workflows.problem.interactionCapacity', repair: 'retry', accessibilitySemantics: 'status' },
-    workflow_conversation_unavailable: { messageKey: 'workflows.problem.conversationUnavailable', repair: 'none', accessibilitySemantics: 'alert' },
-    continuation_unavailable: { messageKey: 'workflows.problem.conversationUnavailable', repair: 'none', accessibilitySemantics: 'alert' },
-    workflow_workspace_restore_unavailable: { messageKey: 'workflows.problem.workspaceRestore', repair: 'none', accessibilitySemantics: 'alert' },
-    workflow_workspace_restore_failed: { messageKey: 'workflows.problem.workspaceRestore', repair: 'retry', accessibilitySemantics: 'alert' },
-    workflow_wait_self_dependency: { messageKey: 'workflows.problem.waitSelfDependency', repair: 'none', accessibilitySemantics: 'alert' },
-    ineligible_state: { messageKey: 'workflows.problem.ineligible', repair: 'refresh', accessibilitySemantics: 'status' },
-    custody_pending: { messageKey: 'workflows.problem.custodyPending', repair: 'refresh', accessibilitySemantics: 'status' },
+    workflow_outcome_unresolved: { repair: 'refresh', accessibilitySemantics: 'status' },
+    workflow_http_error: { repair: 'retry', accessibilitySemantics: 'alert' },
+    workflow_interaction_capacity_exceeded: { repair: 'retry', accessibilitySemantics: 'status' },
+    workflow_conversation_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },
+    continuation_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },
+    review_reviewer_retry_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },
+    workflow_workspace_restore_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },
+    workflow_workspace_restore_failed: { repair: 'retry', accessibilitySemantics: 'alert' },
+    workflow_step_preparation_failed: { repair: 'none', accessibilitySemantics: 'alert' },
+    workflow_wait_self_dependency: { repair: 'none', accessibilitySemantics: 'alert' },
+    ineligible_state: { repair: 'refresh', accessibilitySemantics: 'status' },
+    custody_pending: { repair: 'refresh', accessibilitySemantics: 'status' },
+    requester_custody_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },
     // The Account-content owner already has this sentence; a second one here
     // would be the same concept said two ways.
-    content_unavailable: { messageKey: 'workflows.contentUnavailable', repair: 'none', accessibilitySemantics: 'alert' },
-    history_not_readable: { titleKey: 'workflows.readState.historyTitle', messageKey: 'workflows.readState.historyBody', repair: 'none', accessibilitySemantics: 'alert' },
-    encryption_setup_required: { titleKey: 'workflows.readState.encryptionTitle', messageKey: 'workflows.readState.encryptionBody', repair: 'settings', accessibilitySemantics: 'alert' },
-    waiting_for_keys: { titleKey: 'workflows.readState.keysTitle', messageKey: 'workflows.readState.keysBody', repair: 'retry', accessibilitySemantics: 'status' },
-    storage_unavailable: { titleKey: 'workflows.readState.storageTitle', messageKey: 'workflows.readState.storageBody', repair: 'retry', accessibilitySemantics: 'alert' },
-    source_unavailable: { messageKey: 'workflows.problem.sourceUnavailable', repair: 'none', accessibilitySemantics: 'alert' },
-    legacy_conversion_unsupported: { messageKey: 'workflows.problem.legacyConversionUnsupported', repair: 'none', accessibilitySemantics: 'alert' },
-    native_goal_owner: { messageKey: 'workflows.problem.nativeGoalOwner', repair: 'none', accessibilitySemantics: 'alert' },
-    session_already_started: { messageKey: 'workflows.problem.sessionAlreadyStarted', repair: 'none', accessibilitySemantics: 'alert' },
-} as const satisfies Readonly<Record<WorkflowOperationErrorCodeV1, WorkflowProblemShape>>;
+    content_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },
+    history_not_readable: { titleKey: 'workflows.readState.historyTitle', repair: 'none', accessibilitySemantics: 'alert' },
+    encryption_setup_required: { titleKey: 'workflows.readState.encryptionTitle', repair: 'settings', accessibilitySemantics: 'alert' },
+    waiting_for_keys: { titleKey: 'workflows.readState.keysTitle', repair: 'retry', accessibilitySemantics: 'status' },
+    storage_unavailable: { titleKey: 'workflows.readState.storageTitle', repair: 'retry', accessibilitySemantics: 'alert' },
+    source_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },
+    legacy_conversion_unsupported: { repair: 'none', accessibilitySemantics: 'alert' },
+    native_goal_owner: { repair: 'none', accessibilitySemantics: 'alert' },
+    session_already_started: { repair: 'none', accessibilitySemantics: 'alert' },
+    bot_paused: { repair: 'none', accessibilitySemantics: 'alert' },
+    pull_request_link_required: { repair: 'none', accessibilitySemantics: 'alert' },
+    present_user_required: { repair: 'none', accessibilitySemantics: 'alert' },
+} as const satisfies Readonly<Record<WorkflowOperationErrorCodeV1, Omit<WorkflowProblemShape, 'messageKey'>>>;
 
-/**
- * Why a canonical control is not available, as the Run owner reported it.
- *
- * These codes are an open string on the wire, so an unrecognized one still
- * produces a reason — the control is not available here — rather than the
- * identifier or an unexplained disabled button.
- */
-const WORKFLOW_AVAILABILITY_REASON_KEYS = {
-    run_terminal: 'workflows.problem.runFinished',
-    ineligible_state: 'workflows.problem.ineligible',
-    checkpoint_unavailable: 'workflows.problem.checkpointUnavailable',
-    private_recovery_evidence_required: 'workflows.problem.recoveryEvidenceRequired',
-    execution_not_admitted: 'workflows.problem.executionNotStarted',
-    custody_settled: 'workflows.problem.custodySettled',
-} as const satisfies Readonly<Record<string, TranslationKeyNoParams>>;
+function workflowProblemShape(code: WorkflowOperationErrorCodeV1): WorkflowProblemShape {
+    return { ...WORKFLOW_PROBLEM_SHAPES[code], messageKey: WORKFLOW_OPERATION_PROBLEM_COPY_V1[code].key };
+}
+
+const UNAVAILABLE_TARGET = workflowProblemShape('target_unavailable');
 
 const WORKFLOW_CONTENT_REASON_KEYS = {
+    history_not_readable: 'workflows.readState.historyBody',
     invalid_header: 'workflows.contentReasons.invalidHeader',
     revision_mismatch: 'workflows.contentReasons.revisionMismatch',
     missing_body: 'workflows.contentReasons.missingBody',
@@ -136,47 +155,62 @@ const WORKFLOW_CONTENT_REASON_KEYS = {
 const WORKFLOW_TARGET_REASON_SHAPES = {
     // Host diagnostics refine the formerly bare target refusal. Retain its
     // existing presentation while keeping the finite consumer exhaustive.
-    requester_projection_unavailable: WORKFLOW_PROBLEM_SHAPES.target_unavailable,
-    agent_start_context_unavailable: WORKFLOW_PROBLEM_SHAPES.target_unavailable,
-    caller_session_unavailable: WORKFLOW_PROBLEM_SHAPES.target_unavailable,
-    caller_run_unavailable: WORKFLOW_PROBLEM_SHAPES.target_unavailable,
-    caller_witness_invalid: WORKFLOW_PROBLEM_SHAPES.target_unavailable,
-    caller_depth_unavailable: WORKFLOW_PROBLEM_SHAPES.target_unavailable,
-    caller_machine_unavailable: WORKFLOW_PROBLEM_SHAPES.target_unavailable,
-    caller_workspace_unavailable: WORKFLOW_PROBLEM_SHAPES.target_unavailable,
-    caller_agent_unavailable: WORKFLOW_PROBLEM_SHAPES.target_unavailable,
-    caller_permission_unavailable: WORKFLOW_PROBLEM_SHAPES.target_unavailable,
-    role_source_incomplete: WORKFLOW_PROBLEM_SHAPES.target_unavailable,
-    role_overrides_unavailable: WORKFLOW_PROBLEM_SHAPES.target_unavailable,
-    spawn_policy_invalid: WORKFLOW_PROBLEM_SHAPES.target_unavailable,
-    materialization_owner_unavailable: WORKFLOW_PROBLEM_SHAPES.target_unavailable,
-    run_admission_unavailable: WORKFLOW_PROBLEM_SHAPES.target_unavailable,
-    target_binding_mismatch: WORKFLOW_PROBLEM_SHAPES.target_unavailable,
-    publisher_machine_unavailable: WORKFLOW_PROBLEM_SHAPES.target_unavailable,
-    requester_runtime_unavailable: WORKFLOW_PROBLEM_SHAPES.target_unavailable,
-    credentialed_factory_failed: WORKFLOW_PROBLEM_SHAPES.target_unavailable,
-    profile_unavailable: WORKFLOW_PROBLEM_SHAPES.target_unavailable,
-    engine_unavailable: WORKFLOW_PROBLEM_SHAPES.target_unavailable,
-    machine_check_failed: { messageKey: 'machineAgents.unknown', repair: 'retry' },
-    agent_probe_failed: { messageKey: 'machineAgents.unknown', repair: 'retry' },
+    requester_projection_unavailable: UNAVAILABLE_TARGET,
+    agent_start_context_unavailable: UNAVAILABLE_TARGET,
+    caller_session_unavailable: UNAVAILABLE_TARGET,
+    caller_run_unavailable: UNAVAILABLE_TARGET,
+    caller_witness_invalid: UNAVAILABLE_TARGET,
+    caller_depth_unavailable: UNAVAILABLE_TARGET,
+    caller_machine_unavailable: UNAVAILABLE_TARGET,
+    caller_workspace_unavailable: UNAVAILABLE_TARGET,
+    caller_agent_unavailable: UNAVAILABLE_TARGET,
+    caller_permission_unavailable: UNAVAILABLE_TARGET,
+    role_source_incomplete: UNAVAILABLE_TARGET,
+    role_overrides_unavailable: UNAVAILABLE_TARGET,
+    spawn_policy_invalid: UNAVAILABLE_TARGET,
+    materialization_owner_unavailable: { messageKey: 'workflows.problem.preExecution.materializationUnavailable', repair: 'retry' },
+    run_admission_unavailable: UNAVAILABLE_TARGET,
+    target_binding_mismatch: UNAVAILABLE_TARGET,
+    publisher_machine_unavailable: UNAVAILABLE_TARGET,
+    requester_runtime_unavailable: UNAVAILABLE_TARGET,
+    credentialed_factory_failed: UNAVAILABLE_TARGET,
+    profile_unavailable: { messageKey: 'workflows.problem.preExecution.profileUnavailable', repair: 'none' },
+    engine_unavailable: { messageKey: 'workflows.problem.preExecution.engineUnavailable', repair: 'none' },
+    machine_check_failed: { messageKey: 'workflows.problem.preExecution.machineCheckFailed', repair: 'retry' },
+    agent_probe_failed: { messageKey: 'workflows.problem.preExecution.agentProbeFailed', repair: 'retry' },
     agent_not_installed: { messageKey: 'machineAgents.notInstalled', repair: 'none' },
     platform_unsupported: { messageKey: 'machineAgents.unsupportedOs', repair: 'none' },
     dependency_not_installed: { messageKey: 'machineAgents.blockSetUpToStart', repair: 'none' },
-    session_unavailable: { messageKey: 'workflows.problem.conversationUnavailable', repair: 'none' },
-    action_unavailable: { messageKey: 'workflows.problem.unavailableHere', repair: 'none' },
-    selection_unavailable: { messageKey: 'workflows.problem.targetUnavailable', repair: 'none' },
-    session_creation_unavailable: { messageKey: 'workflows.problem.unavailableHere', repair: 'none' },
-    detached_execution_unavailable: { messageKey: 'workflows.problem.unavailableHere', repair: 'none' },
-    workspace_unavailable: { messageKey: 'projects.open.unsupported', repair: 'none' },
+    session_unavailable: { messageKey: 'workflows.problem.conversationChecks.session_unavailable', repair: 'none' },
+    action_unavailable: { messageKey: 'workflows.problem.preExecution.actionUnavailable', repair: 'none' },
+    selection_unavailable: { messageKey: 'workflows.problem.preExecution.selectionUnavailable', repair: 'none' },
+    session_creation_unavailable: { messageKey: 'workflows.problem.preExecution.sessionCreationUnavailable', repair: 'none' },
+    detached_execution_unavailable: { messageKey: 'workflows.problem.preExecution.detachedExecutionUnavailable', repair: 'none' },
+    workspace_unavailable: { messageKey: 'workflows.problem.workspaceUnavailable', repair: 'none' },
 } as const satisfies Readonly<Record<WorkflowTargetUnavailableReasonV1, Pick<WorkflowProblemShape, 'messageKey' | 'repair'>>>;
 
 export function formatWorkflowDefinitionContentUnavailableReason(reason: WorkflowDefinitionContentUnavailableReasonV1): string {
     return t(WORKFLOW_CONTENT_REASON_KEYS[reason]);
 }
 
-/** A missing rejected-header title is unavailable, not a fabricated authored name. */
-export function formatWorkflowDefinitionLibraryTitle(definition: Readonly<{ metadata: WorkflowDefinitionMetadataV1 | null }>): string {
-    return definition.metadata?.title ?? t('common.unavailable');
+type WorkflowDefinitionLibraryTitleSource = Readonly<{
+    metadata: WorkflowDefinitionMetadataV1 | null;
+    definitionId?: string;
+    contentUnavailableReason?: WorkflowDefinitionContentUnavailableReasonV1;
+}>;
+
+/** The title admitted from the header, if one could be read. */
+export function readWorkflowDefinitionLibraryTitle(definition: WorkflowDefinitionLibraryTitleSource): string | null {
+    if (definition.contentUnavailableReason === 'history_not_readable'
+        && (!definition.metadata || definition.metadata.title === definition.definitionId)) {
+        return null;
+    }
+    return definition.metadata?.title ?? null;
+}
+
+export function formatWorkflowDefinitionLibraryTitle(definition: WorkflowDefinitionLibraryTitleSource): string {
+    return readWorkflowDefinitionLibraryTitle(definition) ?? t(definition.contentUnavailableReason === 'history_not_readable'
+        ? 'workflows.readState.historyTitle' : 'common.unavailable');
 }
 
 function repairLabelFor(repair: WorkflowProblemRepair): string | null {
@@ -218,47 +252,163 @@ const GENERIC_SHAPE: WorkflowProblemShape = {
  */
 export function resolveWorkflowProblemPresentation(
     error: unknown,
+    scope?: 'run',
+    target?: Readonly<{ machineName?: string | null }>,
+): WorkflowProblemPresentation {
+    const problem = resolveWorkflowProblemCopy(error, scope);
+    const authorization = error instanceof WorkflowActionError
+        ? ExternalActionHttpErrorSchema.safeParse(error.rawDetails) : null;
+    const authorizationPhase = authorization?.success && 'authorizationRefusal' in authorization.data
+        ? authorization.data.authorizationRefusal : undefined;
+    const technicalCode = problem.code ?? (authorizationPhase && authorization?.success
+        ? 'code' in authorization.data ? authorization.data.code : authorization.data.error : null);
+    if (technicalCode === null) return problem;
+    const failure = error instanceof WorkflowActionError ? error.failure : null;
+    const details = failure && 'details' in failure ? failure.details : null;
+    return { ...problem,
+        ...(authorizationPhase ? { message: t('session.startFailure.cause.permission_denied'),
+            repair: 'none', repairLabel: null } as const : {}),
+        ...(problem.code === 'target_unavailable' && target?.machineName
+            ? { message: `${target.machineName}: ${problem.message}` } : {}),
+        technicalDetails: [
+        { key: 'code', label: t('workflows.run.technical.failureCode'), value: technicalCode },
+        ...(authorizationPhase ? [{ key: 'authorization-phase',
+            label: t('approvals.failureTechnicalLabels.causePhase'), value: authorizationPhase }] : []),
+        ...(details && 'reason' in details && typeof details.reason === 'string'
+            ? [{ key: 'reason', label: t('workflows.run.technical.failureCause'), value: details.reason }] : []),
+    ] };
+}
+
+function resolveWorkflowProblemCopy(
+    error: unknown,
     /**
      * `run`: a control on a Run (Stop, Pause, a hold's answer). A Run has no local work to keep, so a
      * revision conflict there says the Run moved on rather than the editor's reassurance.
      */
     scope?: 'run',
 ): WorkflowProblemPresentation {
-    const code = error instanceof WorkflowActionError ? error.code : null;
-    if (scope === 'run' && code === 'currentness_conflict') {
-        return present(code, { ...WORKFLOW_PROBLEM_SHAPES.currentness_conflict, messageKey: 'workflows.problem.runMovedOn' });
+    if (isDemoUnavailable(error)) return {
+        code: DEMO_UNAVAILABLE, title: t('common.demo.notInDemo'), message: t('common.demo.notInDemoReason'),
+        repair: 'none', repairLabel: null, accessibilitySemantics: 'status',
+    };
+    const code = error instanceof WorkflowActionError && isWorkflowOperationErrorCode(error.code) ? error.code : null;
+    if (code === null && error instanceof WorkflowActionError) {
+        const discussionCode = DiscussionErrorCodeV1Schema.safeParse(error.rawCode);
+        if (discussionCode.success) return {
+            ...present(null, { ...GENERIC_SHAPE, repair: 'none' }),
+            message: discussionFailureLabel(discussionCode.data),
+        };
     }
     const failure = error instanceof WorkflowActionError ? error.failure : null;
+    if (failure?.errorCode === 'currentness_conflict') {
+        const copy = readWorkflowOperationProblemCopyV1(failure.errorCode, failure.details);
+        if (copy.key !== WORKFLOW_OPERATION_PROBLEM_COPY_V1.currentness_conflict.key) {
+            return present(code, { ...workflowProblemShape('currentness_conflict'), messageKey: copy.key, repair: 'none' });
+        }
+    }
+    const exactTurn = formatExactTurnAutomationError(error);
+    if (exactTurn) return { ...present(code, workflowProblemShape('ineligible_state')), message: exactTurn.message };
+    if (scope === 'run' && code === 'currentness_conflict') {
+        return present(code, { ...workflowProblemShape('currentness_conflict'), messageKey: 'workflows.problem.runMovedOn' });
+    }
     if (failure?.errorCode === 'workflow_conversation_unavailable' && failure.details) {
-        return { ...present(code, WORKFLOW_PROBLEM_SHAPES.workflow_conversation_unavailable),
+        return { ...present(code, workflowProblemShape('workflow_conversation_unavailable')),
             message: formatWorkflowConversationProblem(failure.details) };
     }
     if (failure?.errorCode === 'target_unavailable' && failure.details && 'reason' in failure.details
         && failure.details.reason !== undefined) {
-        return present(code, { ...WORKFLOW_PROBLEM_SHAPES.target_unavailable,
-            ...WORKFLOW_TARGET_REASON_SHAPES[failure.details.reason],
-            ...(failure.details.reason === 'platform_unsupported' && failure.details.platformReason === 'arch'
-                ? { messageKey: 'machineAgents.unsupportedArch' } : {}) });
+        if (failure.details.reason === 'workspace_unavailable') {
+            if (failure.details.errorCode === 'workspace_unavailable') return present(code, {
+                ...workflowProblemShape('target_unavailable'),
+                messageKey: 'workflows.problem.workspaceUnavailable', repair: 'none',
+            });
+            if (failure.details.errorCode === 'workspace_conflict') return present(code, {
+                ...workflowProblemShape('target_unavailable'),
+                messageKey: 'workflows.problem.workspaceConflict', repair: 'none',
+            });
+            if (failure.details.errorCode === 'committed_revision_unavailable') return present(code, {
+                ...workflowProblemShape('target_unavailable'),
+                messageKey: 'workflows.problem.committedRevisionUnavailable', repair: 'none',
+            });
+        }
+        return describeWorkflowTargetUnavailableProblem(failure.details);
     }
     if (failure?.errorCode === 'content_unavailable' && failure.details !== undefined) {
+        if (failure.details.reason === 'not_found') {
+            return { ...present(code, { ...workflowProblemShape('content_unavailable'),
+                messageKey: WORKFLOW_CONTENT_REASON_KEYS.not_found }), missingDefinition: true };
+        }
         if (failure.details.reason === 'account_role_overrides_unavailable') {
-            return present(code, { ...WORKFLOW_PROBLEM_SHAPES.content_unavailable,
+            return present(code, { ...workflowProblemShape('content_unavailable'),
                 titleKey: 'workflows.problem.accountRolesUnavailableTitle',
                 messageKey: 'workflows.problem.accountRolesUnavailable', repair: 'retry' });
         }
-        return present(code, { ...WORKFLOW_PROBLEM_SHAPES.content_unavailable,
+        return present(code, { ...workflowProblemShape('content_unavailable'),
             messageKey: WORKFLOW_CONTENT_REASON_KEYS[failure.details.reason] });
-    }
-    if (failure?.errorCode === 'legacy_conversion_unsupported' && failure.details.reason === 'channel_reply_handoff') {
-        return present(code, { ...WORKFLOW_PROBLEM_SHAPES.legacy_conversion_unsupported,
-            messageKey: 'workflows.triggers.legacy.channelReplyRefusal' });
     }
     return code === null ? present(null, GENERIC_SHAPE) : describeWorkflowOperationProblem(code);
 }
 
 /** A known private-read reason from the metadata owner uses the same presentation as an Action failure. */
 export function describeWorkflowOperationProblem(code: WorkflowOperationErrorCodeV1): WorkflowProblemPresentation {
-    return present(code, WORKFLOW_PROBLEM_SHAPES[code]);
+    return present(code, workflowProblemShape(code));
+}
+
+export function describeWorkflowTargetUnavailableProblem(diagnostic?: Readonly<{
+    reason: WorkflowTargetUnavailableReasonV1;
+    platformReason?: 'os' | 'arch';
+}>): WorkflowProblemPresentation {
+    const reason = diagnostic?.reason;
+    return present('target_unavailable', { ...UNAVAILABLE_TARGET,
+        ...(reason === undefined ? {} : WORKFLOW_TARGET_REASON_SHAPES[reason]),
+        ...(reason === 'platform_unsupported' && diagnostic?.platformReason === 'arch'
+            ? { messageKey: 'machineAgents.unsupportedArch' } : {}) });
+}
+
+const GENERIC_RUN_FAILURE: WorkflowProblemShape = {
+    messageKey: 'errors.operationFailed', repair: 'none', accessibilitySemantics: 'alert',
+};
+
+/** A Run can fail before it has an invocation that could carry its cause. */
+export function resolveWorkflowRunProblemPresentation(
+    run: Pick<WorkflowRunSummaryV1, 'state' | 'errorCode'>,
+): WorkflowProblemPresentation | null {
+    const code = run.errorCode ?? null;
+    if (run.state === 'missed') return present(null, {
+        messageKey: code === 'machine_offline' ? 'workflows.triggers.once.missedOffline'
+            : code === 'machine_presence_at_due_unavailable' ? 'workflows.triggers.once.missedUnavailable'
+                : 'workflows.triggers.once.missed',
+        repair: 'none', accessibilitySemantics: 'status',
+    });
+    if (code === null || (run.state !== 'failed' && run.state !== 'interrupted' && run.state !== 'dispatch_failed')) return null;
+    return describeKnownWorkflowRunFailure(code) ?? present(null, GENERIC_RUN_FAILURE);
+}
+
+/** Worker replies can carry either a known Run cause or ordinary result text. */
+export function describeKnownWorkflowRunFailure(code: string): WorkflowProblemPresentation | null {
+    if (code === 'workspace_unavailable') return describeWorkflowTargetUnavailableProblem({ reason: code });
+    if (code === 'plugin_action_execution_placement_unavailable') {
+        return describeWorkflowTargetUnavailableProblem({ reason: 'action_unavailable' });
+    }
+    if (isWorkflowOperationErrorCode(code)) return describeWorkflowOperationProblem(code);
+    if (code === 'invalid_template') return present(null, {
+        ...GENERIC_RUN_FAILURE, messageKey: 'automations.detail.runDetail.invalidTemplate',
+    });
+    if (code === 'connected_service_run_materialization_blocked') return present(null, {
+        ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.preExecution.connectedAccountPreparationBlocked',
+    });
+    const cause = presentSessionStartupFailureCause(code) ?? describeActionExecutionPrerequisite(code)?.message;
+    return cause ? { ...present(null, GENERIC_RUN_FAILURE), message: cause } : null;
+}
+
+/**
+ * Why a missed Run was missed, without restating that it was missed or what to do: for a surface whose heading
+ * already says "Missed on …" and states its own instruction (a spent one-time trigger's History, R12 M12).
+ */
+export function formatWorkflowRunMissedCause(run: Pick<WorkflowRunSummaryV1, 'state' | 'errorCode'>): string | null {
+    if (run.state !== 'missed') return null;
+    return run.errorCode === 'machine_offline' ? t('workflows.triggers.once.missedCauseOffline')
+        : run.errorCode === 'machine_presence_at_due_unavailable' ? t('workflows.triggers.once.missedCauseUnavailable') : null;
 }
 
 /** The same typed refusal is shown for an Action and a persisted invocation failure. */
@@ -269,22 +419,6 @@ export function formatWorkflowConversationProblem(details: WorkflowConversationU
 /** Convenience for the surfaces that show one sentence rather than a state card. */
 export function formatWorkflowProblemMessage(error: unknown): string {
     return resolveWorkflowProblemPresentation(error).message;
-}
-
-/**
- * The nearby reason for a canonical control the Run owner disabled.
- *
- * `null` means the owner recorded no reason for that operation, so nothing is
- * shown — an explanation is not manufactured to fill the space.
- */
-export function resolveWorkflowOperationUnavailableReason(
-    availability: WorkflowRunAvailabilityV1,
-    operation: WorkflowRunAvailabilityV1['disabledReasons'][number]['operation'],
-): string | null {
-    const reason = availability.disabledReasons.find((candidate) => candidate.operation === operation);
-    if (reason === undefined) return null;
-    const key = (WORKFLOW_AVAILABILITY_REASON_KEYS as Readonly<Record<string, TranslationKeyNoParams>>)[reason.code];
-    return key === undefined ? t('workflows.problem.unavailableHere') : t(key);
 }
 
 /**
@@ -302,4 +436,38 @@ export function resolveWorkflowsUnavailablePresentation(): WorkflowProblemPresen
         repairLabel: null,
         accessibilitySemantics: 'status',
     };
+}
+
+/** Present the closed reply refusal without reclassifying its recovery eligibility. */
+export function describeWorkflowReplyHandoffProblem(code: string | null): string | null {
+    const refusal = AutomationReplyHandoffBlockedCodeV1Schema.safeParse(code);
+    if (!refusal.success) return null;
+    switch (refusal.data) {
+        case 'history_not_readable':
+        case 'encryption_setup_required':
+        case 'waiting_for_keys':
+            return describeWorkflowOperationProblem(refusal.data).message;
+        case 'actionUnavailable':
+            return t('pluginRuntime.actionUnavailable');
+        case 'targetMismatch':
+            return t('pluginRuntime.actionStale');
+        case 'targetUnavailable':
+            return describeWorkflowOperationProblem('target_unavailable').message;
+        case 'invalidRequest':
+        case 'invalidCustodyRequest':
+            return t('pluginRuntime.invalidParameters');
+        case 'unauthorizedCaller':
+            return t('session.startFailure.cause.permission_denied');
+        case 'contractIncompatible':
+        case 'contractInvalid':
+            return t('automations.detail.runMeta.replyHandoffUnrecoverableTitle');
+        case 'immutableHandoffInvalid':
+        case 'materialUnavailable':
+        case 'payloadInvalid':
+        case 'contentInvalid':
+        case 'modeMismatch':
+        case 'bindingMismatch':
+        case 'legacyUnsupported':
+            return t('workflows.contentUnavailable');
+    }
 }

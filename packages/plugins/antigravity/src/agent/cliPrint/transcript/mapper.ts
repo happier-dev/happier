@@ -18,11 +18,19 @@ type TranscriptMappingOptions = Readonly<{
   generatedIdNamespace?: string;
 }>;
 
-type TranscriptMappingContext = Readonly<{
+type TranscriptMappingContext = {
   pendingToolCallIds: string[];
+  pendingToolCallHead: number;
   nextFallbackToolCallId: () => string;
   generatedIdNamespace?: string;
-}>;
+};
+
+function dequeuePendingToolCallId(context?: TranscriptMappingContext): string | undefined {
+  if (!context || context.pendingToolCallHead >= context.pendingToolCallIds.length) return undefined;
+  const id = context.pendingToolCallIds[context.pendingToolCallHead];
+  context.pendingToolCallHead += 1;
+  return id;
+}
 
 function isRecord(value: unknown): value is JsonRecord {
   return !!value && typeof value === 'object' && !Array.isArray(value);
@@ -184,7 +192,7 @@ function mapTypedToolResult(
 ): AntigravityStep {
   const id = readStepIdentity(record, context);
   const toolCallId = readToolCallId(record)
-    ?? context?.pendingToolCallIds.shift()
+    ?? dequeuePendingToolCallId(context)
     ?? id
     ?? context?.nextFallbackToolCallId()
     ?? 'antigravity-unmatched-tool-result';
@@ -214,6 +222,12 @@ const ANTIGRAVITY_TYPED_TOOL_RECORD_TYPES = [
 const ANTIGRAVITY_TOOL_RESULT_RECORD_TYPES = ['tool_result', 'command_result', 'action_result'] as const;
 const ANTIGRAVITY_SYSTEM_RECORD_TYPES = ['system_message', 'system'] as const;
 
+const ANTIGRAVITY_USER_RECORD_TYPE_SET: ReadonlySet<string> = new Set(ANTIGRAVITY_USER_RECORD_TYPES);
+const ANTIGRAVITY_ASSISTANT_RECORD_TYPE_SET: ReadonlySet<string> = new Set(ANTIGRAVITY_ASSISTANT_RECORD_TYPES);
+const ANTIGRAVITY_TYPED_TOOL_RECORD_TYPE_SET: ReadonlySet<string> = new Set(ANTIGRAVITY_TYPED_TOOL_RECORD_TYPES);
+const ANTIGRAVITY_TOOL_RESULT_RECORD_TYPE_SET: ReadonlySet<string> = new Set(ANTIGRAVITY_TOOL_RESULT_RECORD_TYPES);
+const ANTIGRAVITY_SYSTEM_RECORD_TYPE_SET: ReadonlySet<string> = new Set(ANTIGRAVITY_SYSTEM_RECORD_TYPES);
+
 const ANTIGRAVITY_KNOWN_RECORD_TYPES: ReadonlySet<string> = new Set<string>([
   ...ANTIGRAVITY_USER_RECORD_TYPES,
   ...ANTIGRAVITY_ASSISTANT_RECORD_TYPES,
@@ -234,9 +248,9 @@ const ANTIGRAVITY_KNOWN_RECORD_TYPES: ReadonlySet<string> = new Set<string>([
 export function isKnownAntigravityTranscriptRecord(record: JsonRecord): boolean {
   const type = (readString(record.type) ?? readString(record.eventType))?.toLowerCase();
   if (!type || !ANTIGRAVITY_KNOWN_RECORD_TYPES.has(type)) return false;
-  if ((ANTIGRAVITY_USER_RECORD_TYPES as readonly string[]).includes(type)
-    || (ANTIGRAVITY_ASSISTANT_RECORD_TYPES as readonly string[]).includes(type)
-    || (ANTIGRAVITY_SYSTEM_RECORD_TYPES as readonly string[]).includes(type)) {
+  if (ANTIGRAVITY_USER_RECORD_TYPE_SET.has(type)
+    || ANTIGRAVITY_ASSISTANT_RECORD_TYPE_SET.has(type)
+    || ANTIGRAVITY_SYSTEM_RECORD_TYPE_SET.has(type)) {
     if (['text', 'content'].some((key) => record[key] != null && typeof record[key] !== 'string')) return false;
     const message = record.message;
     if (message != null && typeof message !== 'string') {
@@ -244,7 +258,7 @@ export function isKnownAntigravityTranscriptRecord(record: JsonRecord): boolean 
         || ['text', 'content'].some((key) => message[key] != null && typeof message[key] !== 'string')) return false;
     }
   }
-  if ((ANTIGRAVITY_ASSISTANT_RECORD_TYPES as readonly string[]).includes(type)) {
+  if (ANTIGRAVITY_ASSISTANT_RECORD_TYPE_SET.has(type)) {
     const calls = record.tool_calls ?? record.toolCalls;
     if (calls != null && (!Array.isArray(calls)
       || calls.some((call) => !isRecord(call) || readToolCallName(call) === null))) return false;
@@ -259,22 +273,22 @@ function mapAntigravityTranscriptRecordToStepsWithContext(
   const type = (readString(record.type) ?? readString(record.eventType))?.toLowerCase();
   const id = readStepIdentity(record, context);
   if (!type) return [];
-  if ((ANTIGRAVITY_USER_RECORD_TYPES as readonly string[]).includes(type)) {
+  if (ANTIGRAVITY_USER_RECORD_TYPE_SET.has(type)) {
     const text = readText(record);
     const requested = text ? readAntigravityUserRequestBody(text).trim() : '';
     return requested ? [{ ...(id ? { id } : {}), kind: 'user_message', text: requested }] : [];
   }
-  if ((ANTIGRAVITY_ASSISTANT_RECORD_TYPES as readonly string[]).includes(type)) {
+  if (ANTIGRAVITY_ASSISTANT_RECORD_TYPE_SET.has(type)) {
     const text = readText(record);
     return [
       ...(text ? [{ ...(id ? { id } : {}), kind: 'assistant_message' as const, text }] : []),
       ...mapPlannerToolCalls(record, context),
     ];
   }
-  if ((ANTIGRAVITY_TYPED_TOOL_RECORD_TYPES as readonly string[]).includes(type)) {
+  if (ANTIGRAVITY_TYPED_TOOL_RECORD_TYPE_SET.has(type)) {
     return [mapTypedToolResult(record, context)];
   }
-  if ((ANTIGRAVITY_TOOL_RESULT_RECORD_TYPES as readonly string[]).includes(type)) {
+  if (ANTIGRAVITY_TOOL_RESULT_RECORD_TYPE_SET.has(type)) {
     return [mapTypedToolResult(record, context)];
   }
   if (type === 'checkpoint') {
@@ -284,7 +298,7 @@ function mapAntigravityTranscriptRecordToStepsWithContext(
       ...(readString(record.checkpointId) ? { checkpointId: readString(record.checkpointId) ?? undefined } : {}),
     }];
   }
-  if ((ANTIGRAVITY_SYSTEM_RECORD_TYPES as readonly string[]).includes(type)) {
+  if (ANTIGRAVITY_SYSTEM_RECORD_TYPE_SET.has(type)) {
     const text = readText(record);
     return text ? [{ ...(id ? { id } : {}), kind: 'system_message', text }] : [];
   }
@@ -301,6 +315,7 @@ export function mapAntigravityTranscriptRecordToSteps(
 ): readonly AntigravityStep[] {
   return mapAntigravityTranscriptRecordToStepsWithContext(record, {
     pendingToolCallIds: [],
+    pendingToolCallHead: 0,
     nextFallbackToolCallId: () => options.generatedIdNamespace?.trim()
       ? `antigravity-turn-${options.generatedIdNamespace.trim()}-tool-1`
       : 'antigravity-tool-1',
@@ -314,8 +329,9 @@ export function mapAntigravityTranscriptRecordsToSteps(
 ): readonly AntigravityStep[] {
   let fallbackToolCallId = 0;
   const generatedIdNamespace = options.generatedIdNamespace?.trim();
-  const context = {
-    pendingToolCallIds: [] as string[],
+  const context: TranscriptMappingContext = {
+    pendingToolCallIds: [],
+    pendingToolCallHead: 0,
     nextFallbackToolCallId: () => generatedIdNamespace
       ? `antigravity-turn-${generatedIdNamespace}-tool-${fallbackToolCallId += 1}`
       : `antigravity-tool-${fallbackToolCallId += 1}`,
@@ -460,6 +476,150 @@ export function projectAntigravityTranscriptRecordGroupsToExternalItems(params: 
   }).groups;
 }
 
+/**
+ * Correlation-only pass for lookback windows: tracks pending tool-call IDs
+ * without allocating projected items, deep-cloning tool payloads, or running
+ * Zod validation.
+ */
+export function computeAntigravityPendingToolCallIds(params: Readonly<{
+  conversationId: string;
+  records: readonly AntigravityTranscriptRecordWithOffsets[];
+  pendingToolCallIds?: readonly string[];
+}>): readonly string[] {
+  const pendingToolCallIds = [...(params.pendingToolCallIds ?? [])];
+  let head = 0;
+  for (const entry of params.records) {
+    if (!isKnownAntigravityTranscriptRecord(entry.record)) continue;
+    const type = (readString(entry.record.type) ?? readString(entry.record.eventType))?.toLowerCase();
+    if (!type) continue;
+    if (ANTIGRAVITY_ASSISTANT_RECORD_TYPE_SET.has(type)) {
+      const toolCalls = readToolCalls(entry.record);
+      if (toolCalls.length === 0) continue;
+      let fallbackToolCallId = 0;
+      const namespace = `${params.conversationId}-byte-${entry.startOffsetBytes}`;
+      const parentIdentity = readStepIdentity(entry.record, { generatedIdNamespace: namespace });
+      for (let index = 0; index < toolCalls.length; index += 1) {
+        const toolCall = toolCalls[index]!;
+        if (!readToolCallName(toolCall)) continue;
+        const id = readToolCallId(toolCall)
+          ?? (parentIdentity ? `${parentIdentity}-tool-${index + 1}` : undefined)
+          ?? `antigravity-turn-${namespace}-tool-${fallbackToolCallId += 1}`;
+        pendingToolCallIds.push(id);
+      }
+      continue;
+    }
+    if (ANTIGRAVITY_TYPED_TOOL_RECORD_TYPE_SET.has(type) || ANTIGRAVITY_TOOL_RESULT_RECORD_TYPE_SET.has(type)) {
+      if (!readToolCallId(entry.record) && head < pendingToolCallIds.length) {
+        head += 1;
+      }
+    }
+  }
+  return head > 0 ? pendingToolCallIds.slice(head) : pendingToolCallIds;
+}
+
+/**
+ * Lightweight content-search scan for one native record: computes the exact
+ * projected item count, searchable message text (if any), unsupported flag, and
+ * updated pendingToolCallIds without deep-cloning or Zod-validating tool payloads.
+ */
+export function scanAntigravityTranscriptRecordForContentSearch(params: Readonly<{
+  conversationId: string;
+  entry: AntigravityTranscriptRecordWithOffsets;
+  pendingToolCallIds: readonly string[];
+}>): Readonly<{
+  unsupported: boolean;
+  itemCount: number;
+  searchableText: Readonly<{ itemIndex: number; text: string }> | null;
+  pendingToolCallIds: readonly string[];
+}> {
+  const record = params.entry.record;
+  if (!isKnownAntigravityTranscriptRecord(record)) {
+    return {
+      unsupported: true,
+      itemCount: 1,
+      searchableText: null,
+      pendingToolCallIds: params.pendingToolCallIds,
+    };
+  }
+  const type = (readString(record.type) ?? readString(record.eventType))?.toLowerCase();
+  if (!type) {
+    return {
+      unsupported: false,
+      itemCount: 0,
+      searchableText: null,
+      pendingToolCallIds: params.pendingToolCallIds,
+    };
+  }
+  if (ANTIGRAVITY_USER_RECORD_TYPE_SET.has(type)) {
+    const text = readText(record);
+    const requested = text ? readAntigravityUserRequestBody(text).trim() : '';
+    return requested
+      ? { unsupported: false, itemCount: 1, searchableText: { itemIndex: 0, text: requested }, pendingToolCallIds: params.pendingToolCallIds }
+      : { unsupported: false, itemCount: 0, searchableText: null, pendingToolCallIds: params.pendingToolCallIds };
+  }
+  if (ANTIGRAVITY_ASSISTANT_RECORD_TYPE_SET.has(type)) {
+    const text = readText(record);
+    const toolCalls = readToolCalls(record);
+    let toolCallCount = 0;
+    let nextPending = params.pendingToolCallIds;
+    if (toolCalls.length > 0) {
+      let fallbackToolCallId = 0;
+      const namespace = `${params.conversationId}-byte-${params.entry.startOffsetBytes}`;
+      const parentIdentity = readStepIdentity(record, { generatedIdNamespace: namespace });
+      const added: string[] = [];
+      for (let index = 0; index < toolCalls.length; index += 1) {
+        const toolCall = toolCalls[index]!;
+        if (!readToolCallName(toolCall)) continue;
+        toolCallCount += 1;
+        const id = readToolCallId(toolCall)
+          ?? (parentIdentity ? `${parentIdentity}-tool-${index + 1}` : undefined)
+          ?? `antigravity-turn-${namespace}-tool-${fallbackToolCallId += 1}`;
+        added.push(id);
+      }
+      if (added.length > 0) nextPending = [...params.pendingToolCallIds, ...added];
+    }
+    return {
+      unsupported: false,
+      itemCount: (text ? 1 : 0) + toolCallCount,
+      searchableText: text ? { itemIndex: 0, text } : null,
+      pendingToolCallIds: nextPending,
+    };
+  }
+  if (ANTIGRAVITY_TYPED_TOOL_RECORD_TYPE_SET.has(type) || ANTIGRAVITY_TOOL_RESULT_RECORD_TYPE_SET.has(type)) {
+    const nextPending = !readToolCallId(record) && params.pendingToolCallIds.length > 0
+      ? params.pendingToolCallIds.slice(1)
+      : params.pendingToolCallIds;
+    return {
+      unsupported: false,
+      itemCount: 1,
+      searchableText: null,
+      pendingToolCallIds: nextPending,
+    };
+  }
+  if (type === 'checkpoint' || ANTIGRAVITY_SYSTEM_RECORD_TYPE_SET.has(type)) {
+    return {
+      unsupported: false,
+      itemCount: 0,
+      searchableText: null,
+      pendingToolCallIds: params.pendingToolCallIds,
+    };
+  }
+  if (type === 'error') {
+    return {
+      unsupported: false,
+      itemCount: 1,
+      searchableText: null,
+      pendingToolCallIds: params.pendingToolCallIds,
+    };
+  }
+  return {
+    unsupported: false,
+    itemCount: 0,
+    searchableText: null,
+    pendingToolCallIds: params.pendingToolCallIds,
+  };
+}
+
 export function projectAntigravityTranscriptRecordGroupsWithCorrelation(params: Readonly<{
   conversationId: string;
   records: readonly AntigravityTranscriptRecordWithOffsets[];
@@ -468,16 +628,18 @@ export function projectAntigravityTranscriptRecordGroupsWithCorrelation(params: 
   groups: readonly AntigravityExternalTranscriptItemGroup[];
   pendingToolCallIds: readonly string[];
 }> {
-  const pendingToolCallIds = [...(params.pendingToolCallIds ?? [])];
+  const context: TranscriptMappingContext = {
+    pendingToolCallIds: [...(params.pendingToolCallIds ?? [])],
+    pendingToolCallHead: 0,
+    nextFallbackToolCallId: () => '',
+  };
   const groups = params.records.map((entry) => {
     let fallbackToolCallId = 0;
     const namespace = `${params.conversationId}-byte-${entry.startOffsetBytes}`;
     const unsupported = !isKnownAntigravityTranscriptRecord(entry.record);
-    const steps = unsupported ? [] : mapAntigravityTranscriptRecordToStepsWithContext(entry.record, {
-      pendingToolCallIds,
-      generatedIdNamespace: namespace,
-      nextFallbackToolCallId: () => `antigravity-turn-${namespace}-tool-${fallbackToolCallId += 1}`,
-    });
+    context.generatedIdNamespace = namespace;
+    context.nextFallbackToolCallId = () => `antigravity-turn-${namespace}-tool-${fallbackToolCallId += 1}`;
+    const steps = unsupported ? [] : mapAntigravityTranscriptRecordToStepsWithContext(entry.record, context);
     const createdAtMs = readCreatedAtMs(entry.record);
     return {
       startOffsetBytes: entry.startOffsetBytes,
@@ -497,7 +659,12 @@ export function projectAntigravityTranscriptRecordGroupsWithCorrelation(params: 
       }),
     };
   });
-  return { groups, pendingToolCallIds };
+  return {
+    groups,
+    pendingToolCallIds: context.pendingToolCallHead > 0
+      ? context.pendingToolCallIds.slice(context.pendingToolCallHead)
+      : context.pendingToolCallIds,
+  };
 }
 
 export function projectAntigravityTranscriptRecordsToExternalItems(params: Readonly<{

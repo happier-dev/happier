@@ -1,4 +1,7 @@
+import { compareCodeUnits } from '@/utils/strings/compareCodeUnits';
 import { t } from '@/text';
+import { getPreferredLanguage } from '@/text/preferredLanguage';
+import type { MachineLockedReason } from '@/sync/domains/state/storageTypes';
 import { readMachineName as readPublishedMachineName, resolveMachineDisplayNameParts as resolvePublishedMachineNameParts, type MachineNameMetadata as PublishedMachineNameMetadata } from '@happier-dev/protocol/machines/machineDisplayNames';
 
 /**
@@ -21,6 +24,11 @@ export type MachineAbsence = 'removed' | 'replaced' | 'temporary' | 'unlisted';
 type MachineNameInput = Readonly<{
     id?: string | null;
     metadata?: MachineNameMetadata;
+    access?: Readonly<{ custodian: Readonly<{ displayName?: string | null }> }>;
+    /** The admitted managed resource's human name, before the generated guest host. */
+    managedName?: string | null;
+    /** The Home's mark on a managed Machine; recipients hold it without the managed record behind `managedName`. */
+    managedMachineRef?: Readonly<{ managedId: string }> | null;
     availability?: MachineNameAvailability;
     absence?: MachineAbsence | null;
 }>;
@@ -41,7 +49,13 @@ const LOCKED_REASON_KEYS = {
     content_unreadable: 'machine.lockedReason.unreadable',
     recipient_key_pending: 'machines.destinations.pendingKey',
     recipient_access_refused: 'common.unavailable',
-} as const;
+    // Shared Plain details are not share-safe yet; only the owner's publication fixes it, never a key.
+    content_unpublished: 'machine.lockedReason.unpublished',
+    // Reserved to the owner (custodian); Can manage does not include it.
+    custodian_only: 'machine.lockedReason.custodianOnly',
+    // The owner must update Happier on that machine before shared use works.
+    daemon_upgrade_required: 'machine.lockedReason.upgradeRequired',
+} as const satisfies Record<MachineLockedReason, string>;
 
 /**
  * A machine whose details this device cannot read: sync explicitly projects a locked availability
@@ -71,7 +85,16 @@ export function describeMachineLockedReason(machine: MachineNameInput | null | u
 /** The name a person gave the machine, else its host; `null` when it has neither or is locked. */
 export function readMachineName(machine: MachineNameInput | null | undefined): string | null {
     if (machine && (machine.absence || isMachineLocked(machine))) return null;
-    return readPublishedMachineName(machine?.metadata);
+    return readPublishedMachineName(machine?.managedName ? { ...machine.metadata,
+        displayName: machine.metadata?.displayName?.trim() || machine.managedName } : machine?.metadata);
+}
+
+/**
+ * A Machine's own name as a person reads it, `null` while it has none to show (locked, absent, unnamed): the
+ * name from {@link readMachineName}, told apart from a same-named Machine as the Machine list does (R3-3).
+ */
+export function readDisplayedMachineName(machine: MachineNameInput | null | undefined): string | null {
+    return machine && readMachineName(machine) ? getMachineDisplayName(machine) : null;
 }
 
 /** What a machine whose details cannot be read is called on screen. */
@@ -90,7 +113,10 @@ export function getMachineSentenceName(machine: MachineNameInput | null | undefi
     if (!machine || (!machine.absence && (isMachineLocked(machine) || isMachineDisplayHydrating(machine)))) {
         return t('machine.thisMachineInSentence');
     }
-    return keepHyphenatedNameTogether(displayName ?? getMachineDisplayName(machine));
+    if (displayName) return keepHyphenatedNameTogether(displayName);
+    // A sentence carries the suffix that tells a same-named Machine apart in brackets, not after a list separator.
+    const parts = getMachineDisplayNameParts(machine);
+    return keepHyphenatedNameTogether(parts.hint ? `${parts.name} (${parts.hint})` : parts.name);
 }
 
 /**
@@ -102,6 +128,14 @@ export function keepHyphenatedNameTogether(name: string): string {
     return name.replace(/-(?=[^\s-])/g, '-\u2060');
 }
 
+/**
+ * A machine name kept whole on a line that names two of them ("<session> · <source> → new <machine>"):
+ * no break after its hyphens or at its own spaces ("Boat · Node 22"), so the line wraps only between names.
+ */
+export function keepMachineNameTogether(name: string): string {
+    return keepHyphenatedNameTogether(name).replace(/ /g, '\u00a0');
+}
+
 /** What an unnamed machine is called on screen. */
 export function unnamedMachineName(): string {
     return t('machine.unnamedMachine');
@@ -110,33 +144,107 @@ export function unnamedMachineName(): string {
 export function getMachineDisplayName(machine: MachineNameInput, inventory?: readonly MachineNameSource[]): string;
 export function getMachineDisplayName(machine: MachineNameInput | null | undefined, inventory?: readonly MachineNameSource[]): string | null;
 export function getMachineDisplayName(machine: MachineNameInput | null | undefined, inventory?: readonly MachineNameSource[]): string | null {
-    if (!machine) return null;
-    const name = machineBaseDisplayName(machine);
-    // Qualify just this chip through the same resolver that names its picker.
-    if (inventory && machine.id) {
-        const peers = selectMachineDisplayNamePeers(machine, inventory);
-        return resolveMachineDisplayNames(peers).get(machine.id) ?? name;
-    }
-    return name;
+    return machine ? formatMachineDisplayNameParts(getMachineDisplayNameParts(machine, inventory)) : null;
 }
 
 /**
- * The machine's name only once it has been read; `null` while its details are still hydrating. A row that
+ * The same name as {@link getMachineDisplayName}, in the two parts a one-line chip needs: it shortens
+ * the name and keeps the telling suffix whole.
+ */
+export function getMachineDisplayNameParts(machine: MachineNameInput, inventory?: readonly MachineNameSource[]): Readonly<{ name: string; hint: string | null }> {
+    const own = { name: machineBaseDisplayName(machine), hint: null };
+    if (!machine.id) return own;
+    if (machine.absence || isMachineLocked(machine) || isMachineDisplayHydrating(machine)) return own;
+    // Qualify just this chip through the same resolver that names its picker.
+    if (inventory) return readInventoryMachineNameParts(inventory).get(machine.id) ?? own;
+    // Without a caller inventory, the Home lists sync holds tell a same-named Machine apart, so every name a
+    // person reads (a chip, Git, Files, a sentence) matches the Machine list (QA-RERUN-1113 R2-4/R3-3).
+    const stored = readStoredMachineNameParts(machine.id);
+    return stored && stored.name.toLocaleLowerCase() === own.name.toLocaleLowerCase() ? { name: own.name, hint: stored.hint } : own;
+}
+
+type MachineNameInventories = Readonly<Record<string, readonly MachineNameSource[] | null | undefined>>;
+type MachineNameParts = ReadonlyMap<string, Readonly<{ name: string; hint: string | null }>>;
+type InventoryNameParts = Readonly<{ language: ReturnType<typeof getPreferredLanguage>; parts: MachineNameParts }>;
+let readMachineNameInventories: (() => MachineNameInventories | null) | null = null;
+const namePartsByInventory = new WeakMap<readonly MachineNameSource[], InventoryNameParts>();
+const storedNamePartsByInventories = new WeakMap<MachineNameInventories, InventoryNameParts>();
+
+/** A stable name inventory pays for disambiguation once, across all of its label readers. */
+function readInventoryMachineNameParts(inventory: readonly MachineNameSource[]): MachineNameParts {
+    const language = getPreferredLanguage();
+    const cached = namePartsByInventory.get(inventory);
+    if (cached?.language === language) return cached.parts;
+    const parts = resolveMachineDisplayNameParts(inventory);
+    namePartsByInventory.set(inventory, { language, parts });
+    return parts;
+}
+
+/**
+ * Sync registers the Home Machine lists it holds (`machineListByServerId`); names resolve against them when a caller
+ * passes no inventory. Registered by the store rather than imported, so this naming owner stays free of the store graph.
+ */
+export function registerMachineNameInventory(reader: (() => MachineNameInventories | null) | null): void {
+    readMachineNameInventories = reader;
+}
+
+/** One resolution per published lists object: names stay O(1) per call and change only when a list does. */
+function readStoredMachineNameParts(machineId: string): Readonly<{ name: string; hint: string | null }> | null {
+    const inventories = readMachineNameInventories?.() ?? null;
+    if (!inventories) return null;
+    const language = getPreferredLanguage();
+    let cached = storedNamePartsByInventories.get(inventories);
+    if (cached?.language !== language) {
+        const next = new Map<string, Readonly<{ name: string; hint: string | null }>>();
+        for (const list of Object.values(inventories)) {
+            if (!list?.length) continue;
+            for (const [id, value] of readInventoryMachineNameParts(list)) if (value.hint) next.set(id, value);
+        }
+        cached = { language, parts: next };
+        storedNamePartsByInventories.set(inventories, cached);
+    }
+    return cached.parts.get(machineId) ?? null;
+}
+
+/**
+ * The machine's name once it has been read (or was read before on this device); `null` while it has none to show yet. A row that
  * names a machine inside a line of facts (a subtitle, a request's source) never prints the
  * "Loading…" placeholder as if it were the name: a machine on another Home or one that is offline may
  * never hydrate, and the placeholder would then sit there for good. The caller falls back to what it
  * knows (the Session's own host) or leaves the machine out.
  */
 export function getSettledMachineDisplayName(machine: MachineNameInput | null | undefined, inventory?: readonly MachineNameSource[]): string | null {
-    if (!machine || (!machine.absence && isMachineDisplayHydrating(machine))) return null;
+    if (!machine || isMachineDisplayNamePending(machine)) return null;
     return getMachineDisplayName(machine, inventory);
 }
 
-function machineBaseDisplayName(machine: MachineNameInput): string {
+/**
+ * The last name each Machine was shown with on this device, by id: a Machine whose details are hydrating again (a
+ * reload, a reconnect, a Home switch) keeps reading as itself instead of a placeholder. A projection of names already
+ * shown, so it holds one short string per Machine seen and needs no invalidation beyond a newer readable name.
+ */
+const lastKnownMachineNames = new Map<string, string>();
+
+function machineBaseDisplayName(machine: MachineNameInput, rememberName = true): string {
     if (machine.absence) return t(ABSENT_MACHINE_NAME_KEYS[machine.absence]);
     if (isMachineLocked(machine)) return lockedMachineName();
-    if (isMachineDisplayHydrating(machine)) return t('common.loading');
-    return readMachineName(machine) ?? unnamedMachineName();
+    const name = readMachineName(machine);
+    if (isMachineDisplayHydrating(machine)) {
+        // Still the plain-text fallback (search, the spoken name); a title slot shows the placeholder bar instead
+        // (`isMachineDisplayNamePending`), never this word.
+        return name ?? (machine.id ? lastKnownMachineNames.get(machine.id) : undefined) ?? t('common.loading');
+    }
+    if (rememberName && name && machine.id && lastKnownMachineNames.get(machine.id) !== name) lastKnownMachineNames.set(machine.id, name);
+    return name ?? unnamedMachineName();
+}
+
+/**
+ * Whether a Machine has no name to show yet: its details are hydrating and this device never knew its name. A title
+ * slot then holds the quiet placeholder bar (`SkeletonTitle`), never the word "Loading…".
+ */
+export function isMachineDisplayNamePending(machine: MachineNameInput | null | undefined): boolean {
+    if (!machine || machine.absence || isMachineLocked(machine) || !isMachineDisplayHydrating(machine)) return false;
+    return !readMachineName(machine) && !(machine.id && lastKnownMachineNames.has(machine.id));
 }
 
 /** Only same-name peers can affect a selected label's inventory qualification. */
@@ -149,7 +257,7 @@ export function selectMachineDisplayNamePeers(
     if (!listed) return [];
     const name = machineBaseDisplayName(listed).toLocaleLowerCase();
     return inventory.filter(candidate => machineBaseDisplayName(candidate).toLocaleLowerCase() === name)
-        .sort((left, right) => left.id.localeCompare(right.id));
+        .sort((left, right) => compareCodeUnits(left.id, right.id));
 }
 
 /**
@@ -173,7 +281,7 @@ export function getSessionMachineLabel(input: Readonly<{
     return host || getMachineDisplayName({ id: input.machineId, absence: 'unlisted' });
 }
 
-type MachineNameSource = MachineNameInput & Readonly<{ id: string }>;
+export type MachineNameSource = MachineNameInput & Readonly<{ id: string }>;
 
 /**
  * The names of machines shown together (a list, a picker, the home hub): each machine's
@@ -184,6 +292,18 @@ type MachineNameSource = MachineNameInput & Readonly<{ id: string }>;
  */
 export function resolveMachineDisplayNames(machines: readonly MachineNameSource[]): ReadonlyMap<string, string> {
     return new Map([...resolveMachineDisplayNameParts(machines)].map(([id, parts]) => [id, formatMachineDisplayNameParts(parts)]));
+}
+
+/** Inventory-qualified names for fact lines, omitting Machines whose name is still loading. */
+export function resolveSettledMachineDisplayNames(
+    machines: readonly MachineNameSource[],
+    displayNames: ReadonlyMap<string, string> = resolveMachineDisplayNames(machines),
+): ReadonlyMap<string, string> {
+    const settled = new Map(displayNames);
+    for (const machine of machines) {
+        if (isMachineDisplayHydrating(machine)) settled.delete(machine.id);
+    }
+    return settled;
 }
 
 /** A machine's name and telling suffix as the one-string name ("Build box · 3ca2"). */
@@ -197,10 +317,27 @@ export function formatMachineDisplayNameParts(parts: Readonly<{ name: string; hi
  * shortens the name and keeps the suffix whole.
  */
 export function resolveMachineDisplayNameParts(machines: readonly MachineNameSource[]): ReadonlyMap<string, Readonly<{ name: string; hint: string | null }>> {
-    return resolvePublishedMachineNameParts(machines.map(machine => ({
-        id: machine.id, name: getMachineDisplayName(machine),
-        host: machine.absence || isMachineLocked(machine) ? null : machine.metadata?.host,
+    return resolvePublishedMachineNameParts(machines.map(machine => readMachineDisplayNameSource(machine)));
+}
+
+/** Does a published row replacement affect the names of its inventory peers? */
+export function hasSameMachineDisplayNameSource(left: MachineNameSource, right: MachineNameSource): boolean {
+    const before = readMachineDisplayNameSource(left, false);
+    const after = readMachineDisplayNameSource(right, false);
+    return before.id === after.id && before.name === after.name && before.host === after.host
+        && before.ownerName === after.ownerName && before.disambiguate === after.disambiguate;
+}
+
+function readMachineDisplayNameSource(machine: MachineNameSource, rememberName = true) {
+    return {
+        // The bare name: the shared resolver computes the suffix from exactly these peers.
+        id: machine.id, name: machineBaseDisplayName(machine, rememberName),
+        ownerName: machine.access?.custodian.displayName,
+        // A managed Machine's host is its provider's generated instance id, not something a person named:
+        // same-named managed Machines are told apart by the short id instead, for owners and recipients alike.
+        host: machine.absence || isMachineLocked(machine) || machine.managedName || machine.managedMachineRef
+            ? null : machine.metadata?.host,
         // An absent machine's null metadata is final, not hydrating: it is told apart by its short id.
         disambiguate: Boolean(machine.absence) || !isMachineDisplayHydrating(machine),
-    })));
+    };
 }

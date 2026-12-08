@@ -1,8 +1,9 @@
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../../zodRuntimePolicy.js';
 import { ProjectNativeRefV1Schema } from '../../../workspaces/projectSetup/projectManifestV1.js';
 import { WorkspaceRefV1WriteSchema } from '../../../workspaces/workspaceRefV1.js';
 import { ProjectExecutionChoiceV1Schema } from '../../../workspaces/projectWorkerPreferencesV1.js';
+import { BrowserHttpUrlV1Schema } from '../../../browser/url.js';
 import { StrictJsonValueSchema } from '../../../json/strictJsonValue.js';
 import { sha256 } from '@noble/hashes/sha2';
 import { bytesToHex } from '@noble/hashes/utils';
@@ -19,25 +20,29 @@ export const ProjectServiceDeclarationRefV1Schema = lazyZodSchema(() => z.strict
 export type ProjectServiceDeclarationRefV1 = z.infer<typeof ProjectServiceDeclarationRefV1Schema>;
 
 /** Incumbent launcher identity, qualified by the actual Home, Machine and declaration. */
+const projectServiceDeclarationTargetPrefix = 'project-service:';
+export function isProjectServiceDeclarationTargetIdV1(value: string): boolean {
+  return value.startsWith(projectServiceDeclarationTargetPrefix) && /^[a-f0-9]{64}$/.test(value.slice(projectServiceDeclarationTargetPrefix.length));
+}
+
 export function createProjectServiceDeclarationTargetIdV1(
   workspace: Pick<WorkspaceRefV1, 'id' | 'serverId' | 'machineId'>,
   selection: ProjectServiceDeclarationRefV1['selection'],
 ): string {
   const declaration = { workspaceRefId: workspace.id, selection };
-  return `project-service:${bytesToHex(sha256(new TextEncoder().encode(JSON.stringify([
+  return `${projectServiceDeclarationTargetPrefix}${bytesToHex(sha256(new TextEncoder().encode(JSON.stringify([
     workspace.serverId, workspace.machineId, declaration,
   ]))))}`;
 }
 
-export const LocalServiceActionKindV1Schema = lazyZodSchema(() => z.enum([
-  'copy_url',
-  'open_preview',
-  'forget',
-  'stop_managed',
-  'restart_managed',
-  'terminate_detected',
-]));
-export type LocalServiceActionKindV1 = z.infer<typeof LocalServiceActionKindV1Schema>;
+import {
+  LocalServiceActionKindV1Schema,
+  type LocalServiceActionKindV1,
+} from './kinds.js';
+export {
+  LocalServiceActionKindV1Schema,
+  type LocalServiceActionKindV1,
+} from './kinds.js';
 
 export const LocalServiceManagedServiceActionTargetV1Schema = lazyZodSchema(() => z.strictObject({
     kind: z.literal('managed_service'),
@@ -207,6 +212,12 @@ export const LocalServiceActionResultV1Schema = lazyZodSchema(() => z.strictObje
     }
   })));
 export type LocalServiceActionResultV1 = z.infer<typeof LocalServiceActionResultV1Schema>;
+
+/** An admitted CLI Copy retains its destination across direct execution and approval replay. */
+export const LocalServiceCopyUrlResultV1Schema = lazyZodSchema(() => z.extend(LocalServiceActionResultV1Schema, {
+  destinationUrl: z.optional(BrowserHttpUrlV1Schema),
+}));
+export type LocalServiceCopyUrlResultV1 = z.infer<typeof LocalServiceCopyUrlResultV1Schema>;
 
 // Preview Open uses its Machine Action RPC and the canonical preview lifecycle DTO.
 // This retained aggregate accepts only controls with the audited result envelope below.

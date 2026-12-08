@@ -6,18 +6,22 @@ import {
 } from '@/sync/engine/settings/accountSettingsHistoryRestore';
 import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/sync-client';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { ACCOUNT_SETTINGS } from './accountSettings';
 import { storage } from '@/sync/domains/state/storageStore';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { areAccountSettingsScopesEqual, type AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { Item } from '@/components/ui/lists/Item';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { StyleSheet } from 'react-native-unistyles';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
+import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { Modal } from '@/modal';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
@@ -52,8 +56,9 @@ export const SettingsHistorySection = React.memo(function SettingsHistorySection
     )>({ owner: null, scope: null, status: 'loading' });
     const [restoringVersion, setRestoringVersion] = React.useState<number | null>(null);
     const settingsScope = useAccountSettingsScope();
-    const action = useMountedActionExecution(settingsScope, { openOnRequest: true });
+    const action = useMountedActionExecution(settingsScope);
     const mountedRef = React.useRef(true);
+    const listRequest = React.useRef<AbortController | null>(null);
     const credentialsRef = React.useRef(params.credentials);
     credentialsRef.current = params.credentials;
 
@@ -92,17 +97,21 @@ export const SettingsHistorySection = React.memo(function SettingsHistorySection
     }, []);
 
     React.useEffect(() => {
-        const credentials = params.credentials;
         setRestoringVersion(null);
-        if (!credentials || !settingsScope) {
-            setSnapshots({ owner: null, scope: settingsScope, status: 'loading' });
-            return;
-        }
+    }, [params.credentials, settingsScope]);
+
+    React.useEffect(() => {
+        const credentials = params.credentials;
+        if (!expanded || !credentials || !settingsScope) return;
         const controller = new AbortController();
+        listRequest.current = controller;
         setSnapshots({ owner: credentials, scope: settingsScope, status: 'loading' });
         void refresh(credentials, settingsScope, controller.signal);
-        return () => controller.abort();
-    }, [params.credentials, settingsScope, refresh]);
+        return () => {
+            listRequest.current = null;
+            controller.abort();
+        };
+    }, [expanded, params.credentials, settingsScope, refresh]);
 
     if (!params.credentials) return null;
     const visibleSnapshots = snapshots.owner === params.credentials
@@ -127,13 +136,19 @@ export const SettingsHistorySection = React.memo(function SettingsHistorySection
                 if (!isCurrent(credentials, expectedSettingsScope)) return;
                 if (!invocation.ok) {
                     if (isActionApprovalDeclinedErrorCode(invocation.errorCode)) return;
-                    throw new Error(invocation.errorCode);
+                    await Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(
+                        invocation, t('settingsAccount.history.unavailableBody'),
+                    ));
+                    return;
                 }
                 const outcome = SettingsDeclarationActionOutputSchemasV1['settings.invoke'].parse(invocation.result);
                 if (outcome.status === 'cancelled') return;
                 if (outcome.status === 'unavailable') {
-                    await Modal.alert(t('common.error'), t(outcome.reason === 'history_invalid'
-                        ? 'settingsAccount.history.invalidBody' : 'settingsAccount.history.unavailableBody'));
+                    const messageKey = outcome.reason === ACCOUNT_MODE_DOWNGRADE_UNVERIFIED
+                        ? 'machineDetailPage.recovery.enrollmentRequired'
+                        : outcome.reason === 'history_invalid'
+                            ? 'settingsAccount.history.invalidBody' : 'settingsAccount.history.unavailableBody';
+                    await Modal.alert(t('common.error'), t(messageKey));
                     return;
                 }
                 const result = AccountSettingsHistoryRestoreResultSchema.parse(outcome.value);
@@ -163,7 +178,8 @@ export const SettingsHistorySection = React.memo(function SettingsHistorySection
             } finally {
                 if (isCurrent(credentials, expectedSettingsScope)) {
                     setRestoringVersion(null);
-                    void refresh(credentials, expectedSettingsScope);
+                    const controller = listRequest.current;
+                    if (controller) void refresh(credentials, expectedSettingsScope, controller.signal);
                 }
             }
         })();
@@ -188,45 +204,49 @@ export const SettingsHistorySection = React.memo(function SettingsHistorySection
         <ExpandableItem
             testID="settings-account-history"
             expanded={expanded}
-            onExpandedChange={setExpanded}
+            onExpandedChange={(open) => {
+                if (!open) listRequest.current?.abort();
+                setExpanded(open);
+            }}
             showDivider={params.showDivider}
             header={({ headerProps }) => (
                 <Item
                     {...headerProps}
                     title={t('settingsAccount.history.title')}
-                    subtitle={summary}
+                    subtitle={expanded ? summary : undefined}
                 />
             )}
         >
             <SectionContentRow>
                 <Text style={styles.explanation}>{t('settingsAccount.history.footer')}</Text>
             </SectionContentRow>
+            {/* The header's summary already says loading, empty or unavailable: the body only holds the versions' place. */}
             {visibleSnapshots.status === 'loading' ? (
-                <Item title={t('settingsAccount.history.loading')} showChevron={false} />
-            ) : null}
-            {visibleSnapshots.status === 'empty' ? (
-                <Item title={t('settingsAccount.history.empty')} showChevron={false} />
-            ) : null}
-            {visibleSnapshots.status === 'unavailable' ? (
-                <Item title={t('settingsAccount.history.unavailable')} showChevron={false} />
+                <ItemLoadStateRows testID="settings-account-history-loading" state={{ kind: 'loading' }} rows={2}
+                    accessibilityLabel={t('settingsAccount.history.loading')} />
             ) : null}
             {visibleSnapshots.status === 'ready' ? visibleSnapshots.versions.map((version) => {
                 const recordedAt = visibleSnapshots.recordedAtByVersion.get(version);
                 return (
                     <Item
                         key={version}
-                        testID={`settings-account-history-restore-${version}`}
-                        title={t('settingsAccount.history.entryTitle', { version: String(version) })}
-                        subtitle={recordedAt
-                            ? t('settingsAccount.history.entrySubtitle', { recordedAt: formatRecordedAt(recordedAt) })
-                            : undefined}
-                        loading={restoringVersion === version}
-                        disabled={restoringVersion !== null}
-                        accessibilityLabel={t('settingsAccount.history.entryTitle', { version: String(version) })}
-                        accessibilityHint={t('settingsAccount.history.restoreConfirmBody')}
-                        accessibilityRole="button"
-                        onPress={() => handleRestore(version)}
+                        title={recordedAt ? formatRecordedAt(recordedAt) : t('settingsAccount.history.entryVersion', { version: String(version) })}
+                        subtitle={recordedAt ? t('settingsAccount.history.entryVersion', { version: String(version) }) : undefined}
                         showChevron={false}
+                        rightElementOutsidePressable
+                        rightElement={(
+                            <RoundButton
+                                testID={`settings-account-history-restore-${version}`}
+                                size="small"
+                                display="secondary"
+                                title={t('settingsAccount.history.restoreConfirmAction')}
+                                loading={restoringVersion === version}
+                                disabled={restoringVersion !== null}
+                                accessibilityLabel={t('settingsAccount.history.entryTitle', { version: String(version) })}
+                                accessibilityHint={t('settingsAccount.history.restoreConfirmBody')}
+                                onPress={() => handleRestore(version)}
+                            />
+                        )}
                     />
                 );
             }) : null}

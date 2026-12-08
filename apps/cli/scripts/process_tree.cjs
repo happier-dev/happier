@@ -1,4 +1,5 @@
 // One identity-safe process-tree owner for CLI callers and the standalone terminal launcher.
+const DEFAULT_PROCESS_TREE_GRACE_MS = 1000;
 async function taskkillWindowsProcessTree(input, windowsSystemToolCommand, execFileWithDeadline) {
     const args = ['/PID', String(input.pid), ...(input.tree === false ? [] : ['/T']), ...(input.force ? ['/F'] : [])];
     try {
@@ -13,7 +14,7 @@ async function taskkillWindowsProcessTree(input, windowsSystemToolCommand, execF
 }
 
 function createProcessTreeOwner({ readProcessCensus, indexCensus, descendantsOf, protectedSet,
-    membersOfCgroup, membersOfJob, membersOfPgid, taskkillWindowsProcessTree, terminateWindowsJob,
+    membersOfCgroup, membersOfJob, membersOfPgid, probeProcessGroupLiveness, taskkillWindowsProcessTree, terminateWindowsJob,
     platform, windowsJobTerminationBudgetMs, kill = (pid, signal) => process.kill(pid, signal),
     wait = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
     const sameStart = (left, right) => Number.isFinite(left?.startTimeMs) && left.startTimeMs === right?.startTimeMs
@@ -23,20 +24,23 @@ function createProcessTreeOwner({ readProcessCensus, indexCensus, descendantsOf,
     const incomplete = result => Object.assign(new Error('Process-tree termination could not be verified'), {
         code: 'plugin_exec_termination_incomplete', result,
     });
-    async function census(containment, targetPids, fields, includeDescendants = false) {
+    async function census(containment, targetPids, fields, includeDescendants = false, onUnavailable) {
         try {
             const snapshot = await readProcessCensus({ freshness: 'fresh', scope: 'all',
                 ...(fields === undefined ? {} : { fields }),
                 ...(targetPids === undefined ? {} : { pids: Array.isArray(targetPids) ? targetPids : [targetPids], includeAncestors: true, includeDescendants }),
                 ...(containment?.kind === 'windows_job' ? { verifiedJobNames: [containment.name] } : {}) });
-            if (snapshot.status !== 'ok' || new Set(snapshot.rows.map(row => row.pid)).size !== snapshot.rows.length) return null;
+            if (snapshot.status !== 'ok') { onUnavailable?.(snapshot.reason); return null; }
+            if (new Set(snapshot.rows.map(row => row.pid)).size !== snapshot.rows.length) {
+                onUnavailable?.('duplicate_process_identity'); return null;
+            }
             if (containment?.kind === 'windows_job') {
                 const job = snapshot.jobObservations?.find(job => job.name === containment.name);
                 if (!job || job.state === 'unavailable' || (job.state === 'live'
                     && (!job.pids || job.pids.some(pid => !snapshot.rows.some(row => row.pid === pid))))) return null;
             }
             return { snapshot, index: indexCensus(snapshot.rows) };
-        } catch { return null; }
+        } catch { onUnavailable?.('read_failed'); return null; }
     }
     function refusal(table, expected) {
         if (table.authorityRefused) return 'containment_authority_changed';
@@ -50,15 +54,18 @@ function createProcessTreeOwner({ readProcessCensus, indexCensus, descendantsOf,
     async function captureTargets(root) {
         // Capture retains native identities and ancestry only. Commands, credentials,
         // containment and metrics are demanded separately by their actual consumers.
-        const table = await census(undefined, [root.pid], [], true);
-        if (!table) return { status: 'unavailable', reason: 'census_unavailable' };
+        let failureReason = 'census_unavailable';
+        const table = await census(undefined, [root.pid], [], true, reason => { failureReason = reason; });
+        if (!table) return { status: 'unavailable', reason: failureReason };
         const row = table.index.byPid.get(root.pid);
         if (!present(row)) return { status: 'refused', reason: 'root_missing' };
         const expected = { pid: root.pid, start: root.start ?? row.start };
         const reason = refusal(table, expected);
         if (reason) return { status: 'refused', reason };
         const rows = [row, ...descendantsOf(table.index, [root.pid])].filter(present);
-        if (rows.some(member => refusal(table, member))) return { status: 'refused', reason: 'descendant_identity_unavailable' };
+        // Retaining observed descendants grants no signal authority. An isolated
+        // native child can have a different UID/SID; the terminator still checks
+        // each target's current principal and generation immediately before effect.
         return { status: 'ok', capturedAtMs: table.snapshot.capturedAtMs,
             capturedTargets: rows.map(member => ({ pid: member.pid, start: member.start })) };
     }
@@ -77,10 +84,6 @@ function createProcessTreeOwner({ readProcessCensus, indexCensus, descendantsOf,
             const table = await census(input.containment, pids, input.authorizeSnapshot ? undefined
                 : ['memory', ...(input.containment?.kind === 'linux_unit' ? ['cgroup'] : [])],
                 input.tree !== false || input.captureDescendants === true);
-            if (table && input.authorizeSnapshot) {
-                try { table.authorityRefused = !await input.authorizeSnapshot(table.snapshot); }
-                catch { table.authorityRefused = true; }
-            }
             return table;
         };
         const authorizeSignal = async () => {
@@ -92,7 +95,7 @@ function createProcessTreeOwner({ readProcessCensus, indexCensus, descendantsOf,
         };
         // Preserve the existing listener and ordinary-tree budgets at their canonical owner.
         const graceMs = Math.max(1, options.graceMs ?? input.graceMs
-            ?? (input.rootKind === 'service' || input.rootKind === 'dev_server' ? 4000 : 1000));
+            ?? (input.rootKind === 'service' || input.rootKind === 'dev_server' ? 4000 : DEFAULT_PROCESS_TREE_GRACE_MS));
         const first = await read();
         const requested = input.targets ?? [];
         if (!first) return { status: 'unavailable', outcomes: requested.map(target => ({ pid: target.pid, outcome: 'refused', reason: 'census_unavailable' })) };
@@ -148,6 +151,21 @@ function createProcessTreeOwner({ readProcessCensus, indexCensus, descendantsOf,
                 else captured.set(row.pid, row);
             }
         }
+        async function authorizeTable(table) {
+            if (!input.authorizeSnapshot) return;
+            try { table.authorityRefused = !await input.authorizeSnapshot(table.snapshot,
+                [...captured.values()].map(row => ({ pid: row.pid, start: row.start }))); }
+            catch { table.authorityRefused = true; }
+            if (table.authorityRefused) addMembers(table);
+        }
+        if (input.authorizeSnapshot) {
+            addMembers(first);
+            await authorizeTable(first);
+            // No signal has been sent, so an initial policy refusal has no
+            // physical exit to wait for under the existing termination grace.
+            if (first.authorityRefused) return { status: 'incomplete', outcomes: [...outcomes.values()],
+                ...(input.captureDescendants ? { capturedTargets: [...continuation.values()] } : {}) };
+        }
         const signalFor = options.firstSignal ?? input.firstSignal ?? (input.policy === 'kill' ? 'SIGKILL' : input.rootKind === 'pty' ? 'SIGHUP'
             : input.rootKind === 'service' || input.rootKind === 'dev_server' ? 'SIGINT' : 'SIGTERM');
         async function signalRound(signal, timeoutMs) {
@@ -158,11 +176,32 @@ function createProcessTreeOwner({ readProcessCensus, indexCensus, descendantsOf,
                 return;
             }
             addMembers(table);
-            // Descendants first; each signal follows its own fresh generation/protection check.
-            for (const expected of [...captured.values()].reverse()) {
+            await authorizeTable(table);
+            const eligible = new Map();
+            for (const expected of captured.values()) {
                 if (outcomes.has(expected.pid)) continue;
-                const fresh = await census(undefined, expected.pid, []);
-                if (!fresh) { verificationUnavailable = true; outcomes.set(expected.pid, { pid: expected.pid, outcome: 'refused', reason: 'census_unavailable' }); continue; }
+                const reason = refusal(table, expected);
+                if (reason) { outcomes.set(expected.pid, { pid: expected.pid, outcome: 'refused', reason }); continue; }
+                if (present(table.index.byPid.get(expected.pid))) eligible.set(expected.pid, table.index.byPid.get(expected.pid));
+            }
+            const roots = [...eligible.values()].filter(row => !eligible.has(row.ppid));
+            const ordered = input.tree === false ? [...eligible.values()].reverse()
+                : [...roots, ...descendantsOf(table.index, roots.map(row => row.pid))]
+                    .filter(row => eligible.has(row.pid));
+            const windows = (platform ?? process.platform) === 'win32';
+            const covered = new Set();
+            // Trees stop a waiting shell before releasing its child; explicit
+            // remainder targets retain their descendants-first order.
+            // Each effect still needs the target's current native identity:
+            // an admitted table cannot authorize a subsequently reused PID.
+            for (const expected of ordered) {
+                if (covered.has(expected.pid)) continue;
+                const fresh = await census(undefined, expected.pid, [], windows && input.tree !== false);
+                if (!fresh) {
+                    verificationUnavailable = true;
+                    outcomes.set(expected.pid, { pid: expected.pid, outcome: 'refused', reason: 'census_unavailable' });
+                    continue;
+                }
                 const reason = refusal(fresh, expected);
                 if (reason) { outcomes.set(expected.pid, { pid: expected.pid, outcome: 'refused', reason }); continue; }
                 if (!present(fresh.index.byPid.get(expected.pid))) continue;
@@ -171,9 +210,14 @@ function createProcessTreeOwner({ readProcessCensus, indexCensus, descendantsOf,
                     continue;
                 }
                 try {
-                    if ((platform ?? process.platform) === 'win32') {
-                        // /T can address a recycled descendant; validated members are individual targets.
-                        await (options.terminateWindowsTree ?? taskkillWindowsProcessTree)({ pid: expected.pid, tree: false, force: signal === 'SIGKILL', timeoutMs });
+                    if (windows) {
+                        const descendants = input.tree === false ? [] : descendantsOf(fresh.index, [expected.pid]);
+                        const tree = input.tree !== false && descendants.every(row => eligible.has(row.pid)
+                            && !refusal(fresh, eligible.get(row.pid)));
+                        // taskkill owns Windows tree ordering. Do not separately
+                        // kill children after a headless root's gentle failure.
+                        if (tree) for (const row of descendants) covered.add(row.pid);
+                        await (options.terminateWindowsTree ?? taskkillWindowsProcessTree)({ pid: expected.pid, tree, force: signal === 'SIGKILL', timeoutMs });
                     } else kill(expected.pid, signal);
                 } catch (error) {
                     const permissionDenied = error?.code === 'EPERM' || error?.code === 'EACCES';
@@ -190,6 +234,7 @@ function createProcessTreeOwner({ readProcessCensus, indexCensus, descendantsOf,
             const table = await read();
             if (!table) { verificationUnavailable = true; return false; }
             addMembers(table);
+            await authorizeTable(table);
             for (const expected of captured.values()) {
                 const previous = outcomes.get(expected.pid);
                 if (previous && (previous.outcome !== 'refused' || previous.reason !== 'containment_authority_changed')) continue;
@@ -223,10 +268,11 @@ function createProcessTreeOwner({ readProcessCensus, indexCensus, descendantsOf,
             addMembers(first);
             const fresh = await read();
             if (!fresh) verificationUnavailable = true;
-            else if (!fresh.authorityRefused) {
+            else {
                 addMembers(fresh);
+                await authorizeTable(fresh);
                 const members = membersOfJob(fresh.index, input.containment.name);
-                if (members.length && ![...outcomes.values()].some(row => row.outcome === 'refused')
+                if (!fresh.authorityRefused && members.length && ![...outcomes.values()].some(row => row.outcome === 'refused')
                     && members.every(row => captured.has(row.pid) && !refusal(fresh, captured.get(row.pid))) && await authorizeSignal()) {
                     await terminateWindowsJob?.({ jobName: input.containment.name,
                         timeoutMs: windowsJobTerminationBudgetMs }).catch(() => undefined);
@@ -243,10 +289,11 @@ function createProcessTreeOwner({ readProcessCensus, indexCensus, descendantsOf,
                 const forceMs = Math.min(250, graceMs);
                 if ((platform ?? process.platform) === 'win32' && input.containment?.kind === 'windows_job' && terminateWindowsJob) {
                     const fresh = await read();
-                    if (fresh && !fresh.authorityRefused) {
+                    if (fresh) {
                         addMembers(fresh);
+                        await authorizeTable(fresh);
                         const members = membersOfJob(fresh.index, input.containment.name);
-                        if (members.length && members.every(row => captured.has(row.pid) && !refusal(fresh, captured.get(row.pid))) && await authorizeSignal()) {
+                        if (!fresh.authorityRefused && members.length && members.every(row => captured.has(row.pid) && !refusal(fresh, captured.get(row.pid))) && await authorizeSignal()) {
                             await terminateWindowsJob({ jobName: input.containment.name, timeoutMs: forceMs }).catch(() => undefined);
                         }
                     }
@@ -258,6 +305,7 @@ function createProcessTreeOwner({ readProcessCensus, indexCensus, descendantsOf,
         }
         const final = await read();
         if (!final) verificationUnavailable = true;
+        else await authorizeTable(final);
         for (const expected of captured.values()) {
             const previous = outcomes.get(expected.pid);
             if (previous) {
@@ -291,9 +339,13 @@ function createProcessTreeOwner({ readProcessCensus, indexCensus, descendantsOf,
     async function terminateProcessTree(proc, options) {
         if (!proc.pid) return;
         if ((proc.exitCode !== null && proc.exitCode !== undefined) || (proc.signalCode !== null && proc.signalCode !== undefined)) {
-            const table = await census(undefined, options?.ownedProcessGroup ? undefined : [proc.pid], []);
+            // Group members can only be found by a census of every process. ESRCH for
+            // the group proves none exists (a later group with this number is another
+            // group), so the whole-machine read is needed only when that is unproven.
+            const groupUnproven = options?.ownedProcessGroup && probeProcessGroupLiveness?.(proc.pid) !== 'absent';
+            const table = await census(undefined, groupUnproven ? undefined : [proc.pid], []);
             if (!table || present(table.index.byPid.get(proc.pid))) throw incomplete({ outcomes: [{ pid: proc.pid, outcome: 'refused', reason: 'identity_changed' }] });
-            if (options?.ownedProcessGroup && membersOfPgid(table.index, proc.pid).some(present)) {
+            if (groupUnproven && membersOfPgid(table.index, proc.pid).some(present)) {
                 throw incomplete({ outcomes: [{ pid: proc.pid, outcome: 'refused', reason: 'root_missing' }] });
             }
             return;
@@ -304,13 +356,7 @@ function createProcessTreeOwner({ readProcessCensus, indexCensus, descendantsOf,
     return { terminateProcessTree, terminateTargets, captureTargets };
 }
 
-async function terminateProcessTree(proc, options) {
-    if (!proc.pid) return;
-    const [processTools, processes] = await Promise.all([import('@happier-dev/cli-common/process'), import('#process-census')]);
-    const owner = createProcessTreeOwner({ ...processTools, ...processes,
-        taskkillWindowsProcessTree: input => taskkillWindowsProcessTree(input, processTools.windowsSystemToolCommand, processTools.execFileWithDeadline),
-    });
-    await owner.terminateProcessTree(proc, options);
-}
-
-module.exports = { createProcessTreeOwner, terminateProcessTree, taskkillWindowsProcessTree };
+// Hosts pass their own census and process tools as adapters, so this file stays free of
+// workspace imports: the CLI and daemon load it in-process, and a bundled closure here
+// would be a second, never-run copy held as source text in every Runner heap.
+module.exports = { createProcessTreeOwner, taskkillWindowsProcessTree, DEFAULT_PROCESS_TREE_GRACE_MS };

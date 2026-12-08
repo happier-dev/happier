@@ -1,7 +1,8 @@
-import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createCliAccountScopedCryptoMaterialSnapshot } from '@/auth/accountScopedCryptoMaterial';
 import type { AccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol';
-import { requireAccountEncryptionCredentials } from '@/api/client/encryptionKey';
 import type { StoredCredentials } from '@/persistence';
+import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { resolveValidatedAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 
 export { isAvailableE2eeAutomationAccountEncryptionV1, resolveValidatedAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 export type { AvailableE2eeAutomationAccountEncryptionV1, AvailableAutomationAccountEncryptionV1, ValidatedAutomationAccountEncryptionV1 } from '@happier-dev/protocol';
@@ -15,17 +16,32 @@ export function createAutomationAccountEncryptionMaterialSnapshotV1(
     credentials: StoredCredentials,
 ): AccountScopedCryptoMaterialSnapshotV1 | null {
     try {
-        const encryption = requireAccountEncryptionCredentials(credentials).encryption;
-        return createAccountScopedCryptoMaterialSnapshotV1({
-            accountEncryptionMode: 'e2ee',
-            material: encryption.type === 'legacy'
-                ? { type: 'legacy', secret: encryption.secret }
-                : { type: 'dataKey', machineKey: encryption.machineKey },
-            ...(encryption.type === 'dataKey'
-                ? { dataKeyPublicKey: encryption.publicKey }
-                : {}),
-        });
+        return createCliAccountScopedCryptoMaterialSnapshot(credentials);
     } catch {
         return null;
     }
+}
+
+/** One daemon Account-currentness/material owner shared by Automation execution and Workflow preflight. */
+export async function resolveAutomationWorkerAccountEncryption(params: Readonly<{
+  token: string;
+  credentials?: StoredCredentials;
+  signal?: AbortSignal;
+}>) {
+  const controller = params.signal ? null : new AbortController();
+  const signal = params.signal ?? controller!.signal;
+  return await resolveValidatedAutomationAccountEncryptionV1({
+    signal,
+    resolveAccountEncryptionCurrentness: async (currentnessSignal) =>
+      await readAccountEncryptionCurrentnessForRead({
+        token: params.token,
+        credentials: params.credentials,
+        signal: currentnessSignal,
+      }),
+    resolveAccountEncryptionMaterial: async () => (
+      params.credentials
+        ? createAutomationAccountEncryptionMaterialSnapshotV1(params.credentials)
+        : null
+    ),
+  });
 }

@@ -28,6 +28,8 @@ import { selectScmWriteOperation } from '@/scm/operations/selectScmWriteOperatio
 import { executeWorkspaceScmCommit, executeWorkspaceScmCommitUndoLast } from './executeWorkspaceScmCommit';
 import { executeWorkspaceScmRemoteOperation } from './executeWorkspaceScmRemoteOperation';
 import { runWorkspaceScmMutation } from '@/scm/operations/runSessionScmMutation';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ScmRpcFailure } from '@/sync/ops/scm/scmRpcFailure';
 
 const scope = { serverId: 'server-1', machineId: 'machine-1', rootPath: '/repo' };
 const snapshot = {
@@ -47,9 +49,9 @@ const pushInput = () => ({
     ...input(), kind: 'push' as const, scmSnapshot: snapshot, scmWriteEnabled: true,
     scmPushRejectPolicy: 'prompt_fetch' as const,
 });
-const outcomeLine = () => selectScmWriteOperation({
-    inFlight: storage.getState().getWorkspaceScmInFlightOperation(scope),
-    log: storage.getState().getWorkspaceScmOperationLog(scope), machineReachable: true,
+const outcomeLine = (target = scope) => selectScmWriteOperation({
+    inFlight: storage.getState().getWorkspaceScmInFlightOperation(target),
+    log: storage.getState().getWorkspaceScmOperationLog(target), machineReachable: true,
 });
 
 describe('workspace SCM public write outcomes', () => {
@@ -65,6 +67,14 @@ describe('workspace SCM public write outcomes', () => {
         vi.mocked(Modal.alert).mockClear();
         storage.getState().markWorkspaceScmCommitSelectionPaths(scope, ['a.ts']);
         storage.getState().updateWorkspaceScmSnapshotError(scope, null);
+    });
+    it('retains Action refusal diagnostics in the Workspace outcome line', async () => {
+        const refusal: ActionExecuteFailure = { ok: false, errorCode: 'credential_scope_denied', error: 'Refused', requestId: 'workspace-refusal', effectAttempted: false,
+            failureCause: { phase: 'execution_authorization', errorClass: 'Error', errorCode: 'machine_manage_required', httpStatus: 403 } };
+        const response = { ...refusal, success: false, errorCode: 'BACKEND_UNAVAILABLE', actionErrorCode: refusal.errorCode } satisfies ScmRpcFailure;
+        push.mockResolvedValueOnce(response);
+        await executeWorkspaceScmRemoteOperation(pushInput());
+        expect(outcomeLine()).toMatchObject({ failure: refusal });
     });
     it('passes the captured server scope to a successful commit and clears real selection', async () => {
         const request = input();
@@ -154,6 +164,27 @@ describe('workspace SCM public write outcomes', () => {
         push.mockResolvedValue({ success: false, outcome });
         await executeWorkspaceScmRemoteOperation(pushInput());
         expect(outcomeLine()).toMatchObject({ phase: outcome.kind, outcome });
+    });
+    it('gets Connect a repository from Project admission when the guest has no upstream', async () => {
+        const target = { ...scope, workspace: { v: 2 as const, kind: 'managed' as const, serverId: scope.serverId,
+            workspaceId: 'guest-checkout', managedId: 'guest', rootPath: scope.rootPath,
+            controller: { machineId: scope.machineId, installationId: 'installation' } } };
+        const outcome: ScmOperationOutcome = { v: 1, kind: 'needs_input', errorCode: 'REMOTE_AUTH_REQUIRED',
+            nextActions: [{ kind: 'connect_repository' }] };
+        push.mockResolvedValue({ success: false, outcome });
+        const noUpstream = { ...snapshot, branch: { ...snapshot.branch, upstream: null },
+            capabilities: { ...snapshot.capabilities, changeSetModel: 'index' as const } };
+
+        await executeWorkspaceScmRemoteOperation({ ...pushInput(), scmSnapshot: noUpstream });
+        expect(push).not.toHaveBeenCalled();
+        vi.mocked(Modal.alert).mockClear();
+
+        await executeWorkspaceScmRemoteOperation({ ...pushInput(), scope: target, scmSnapshot: noUpstream });
+        expect(push).toHaveBeenCalledWith(scope.machineId, { cwd: scope.rootPath }, expect.objectContaining({
+            serverId: scope.serverId, workspace: target.workspace,
+        }));
+        expect(outcomeLine(target)).toMatchObject({ phase: 'needs_input', outcome });
+        expect(Modal.alert).not.toHaveBeenCalled();
     });
     it('uses the observed upstream identity for a workspace force-with-lease push and preserves typed rejection', async () => {
         // The Git producer classifies a stale force lease as non-fast-forward,

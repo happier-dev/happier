@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, beforeAll, afterAll, beforeEach } from 'vitest';
 import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
-import { appendFile, mkdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, rename, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -13,7 +13,7 @@ type RunLoggedCommandMockParams = {
     args?: string[];
     env?: NodeJS.ProcessEnv;
     abortSignal?: AbortSignal;
-    timeoutMs?: number;
+    timeoutMs?: number | null;
 };
 
 const { runLoggedCommandMock, testRepository } = vi.hoisted(() => {
@@ -31,7 +31,12 @@ vi.mock('../paths', () => ({ repoRootDir: () => testRepository.rootDir }));
 
 vi.mock('./spawnProcess', () => {
   return {
-    runLoggedCommand: runLoggedCommandMock,
+    runLoggedCommand: async (params: RunLoggedCommandMockParams) => {
+      await runLoggedCommandMock(params);
+      if (isWorkspacePrebuildInvocation(params)) {
+        await writeFile(params.args!.at(-1)!, resolve(testRepository.rootDir, 'export-inventory.js'));
+      }
+    },
   };
 });
 
@@ -225,6 +230,23 @@ describe('uiWebExport (cache clearing)', () => {
     expect(calls.length).toBeGreaterThanOrEqual(2);
     expect(isWorkspacePrebuildInvocation(calls[0]?.[0])).toBe(true);
     expect(isWorkspacePrebuildInvocation(calls[1]?.[0])).toBe(false);
+    expect(calls[1]?.[0]?.env?.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY)
+      .toBe(resolve(testRepository.rootDir, 'export-inventory.js'));
+  });
+
+  it('launches export when Expo is installed only at the repository root', async () => {
+    const workspaceExpo = join(testRepository.rootDir, 'apps', 'ui', 'node_modules', 'expo');
+    const rootExpo = join(testRepository.rootDir, 'node_modules', 'expo');
+    await mkdir(join(rootExpo, '..'), { recursive: true });
+    await rename(workspaceExpo, rootExpo);
+    try {
+      await expect(startUiWebExport({
+        testDir: join(testRepository.rootDir, 'root-expo-run'),
+        env: { NODE_ENV: 'test', HAPPIER_E2E_UI_WEB_EXPORT_NAMESPACE: 'root-expo' },
+      })).rejects.toThrow(/RUN_LOGGED_COMMAND_CALLED/);
+    } finally {
+      await rename(rootExpo, workspaceExpo);
+    }
   });
 
   it('still runs export preflight when the shared CLI dist build lock is active', async () => {
@@ -234,7 +256,6 @@ describe('uiWebExport (cache clearing)', () => {
       ...process.env,
       EXPO_PUBLIC_DEBUG: '1',
       HAPPIER_E2E_UI_WEB_EXPORT_NAMESPACE: `shared-cli-dist-lock-${Date.now()}`,
-      HAPPIER_E2E_UI_WEB_EXPORT_WORKSPACE_PREBUILD_TIMEOUT_MS: '50',
     };
     await writeFile(lockPath, JSON.stringify({
       pid: process.pid,
@@ -307,7 +328,7 @@ describe('uiWebExport (cache clearing)', () => {
     await expect(startPromise).rejects.toThrow(/RUN_LOGGED_COMMAND_CALLED/);
   });
 
-  it('times out workspace build preflight with an actionable export log before opening the export lock', async () => {
+  it('reports a workspace publisher failure before opening the export lock', async () => {
     runLoggedCommandMock.mockImplementation(async (params?: RunLoggedCommandMockParams) => {
       if (!params?.args) {
         throw new Error('missing runLoggedCommand args');
@@ -315,37 +336,26 @@ describe('uiWebExport (cache clearing)', () => {
       if (!params.args.includes('--input-type=module')) {
         throw new Error('RUN_LOGGED_COMMAND_CALLED');
       }
-      // Simulate a hung prebuild that times out.
-      expect(params.timeoutMs).toBe(50);
-      throw new Error(`node prebuild timed out after ${params.timeoutMs}ms`);
+      expect(params.timeoutMs).toBe(null);
+      throw new Error('workspace publisher failed');
     });
 
     const testDir = mkdtempSync(join(tmpdir(), 'happier-uiwebexport-test-'));
-    const namespace = `preflight-timeout-${Date.now()}`;
+    const namespace = `preflight-failure-${Date.now()}`;
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       EXPO_PUBLIC_DEBUG: '1',
       HAPPIER_E2E_UI_WEB_EXPORT_NAMESPACE: namespace,
-      HAPPIER_E2E_UI_WEB_EXPORT_WORKSPACE_PREBUILD_TIMEOUT_MS: '50',
     };
     const lockPath = resolve(resolveUiWebExportRootDir(env), 'build.lock');
     const stderrPath = resolve(testDir, 'ui.web.export.stderr.log');
 
-    const startPromise = startUiWebExport({
+    await expect(startUiWebExport({
       testDir,
       env,
-    });
-    const rejection = expect(Promise.race([
-      startPromise,
-      new Promise<never>((_, reject) => {
-        setTimeout(() => reject(new Error('startUiWebExport did not reject quickly for workspace preflight timeout')), 4_000);
-      }),
-    ])).rejects.toThrow(/classification=workspace_preflight_timeout/);
-
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    })).rejects.toThrow(/workspace publisher failed/);
     expect(existsSync(stderrPath)).toBe(true);
     await expect(readFile(stderrPath, 'utf8')).resolves.toContain('workspace build preflight started');
-    await rejection;
 
     expect(existsSync(lockPath)).toBe(false);
     await expect(readFile(stderrPath, 'utf8')).resolves.toContain('workspace build preflight');
@@ -606,6 +616,8 @@ describe('uiWebExport (cache clearing)', () => {
       env: {
         ...process.env,
         EXPO_PUBLIC_DEBUG: '1',
+        NODE_ENV: 'test',
+        BABEL_ENV: 'test',
         HAPPIER_E2E_UI_WEB_EXPORT_NAMESPACE: `cache-bust-${Date.now()}`,
       },
     });
@@ -615,6 +627,7 @@ describe('uiWebExport (cache clearing)', () => {
         throw new Error('expected export env to be captured');
       }
       const exportEnv: NodeJS.ProcessEnv = capturedEnv;
+      expect(exportEnv).toMatchObject({ NODE_ENV: 'production', BABEL_ENV: 'production' });
       expect(exportEnv.HAPPIER_UI_METRO_CACHE_VERSION_BUST ?? '').toMatch(/^[a-f0-9]{16,}$/u);
     } finally {
       await ui.stop();

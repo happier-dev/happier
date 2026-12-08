@@ -5,10 +5,12 @@ import type { ProviderConnectionV1 } from '@happier-dev/protocol/providers/conne
 import { ProviderContributionV1Schema } from '@happier-dev/protocol/providers/contributions';
 import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
+import type { TeamCredentialRouteV1 } from '@happier-dev/protocol/teams';
 import { resolveSavedSecretSlotBindingIdV1 } from '@happier-dev/protocol/providers/settings/operationsV1';
 import { t } from '@/text';
 import type { DaemonProviderModelProjectionGroupV1 } from '@happier-dev/protocol/rpc';
 import { presentProviderConnectionIdentity } from '@/providers/connection/presentation';
+import { sessionModelSelectionKey } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
 
 export type RouteSelection = ProviderBoundModelRef | SessionModelRefV2 | null;
 export type ProviderRouteSource = Readonly<{
@@ -20,7 +22,7 @@ export type SessionRoute = Readonly<
     { kind: 'unknown' } |
     { kind: 'native'; sourceLabel: string; authSource: 'native' | 'connected' | 'mixed' | 'unknown'; connectedCount: number; modelId: string | null } |
     { kind: 'provider'; connectionId: string; sourceLabel: string | null; modelId: string; unavailable: boolean } |
-    { kind: 'team'; teamId: string; resourceId: string; deliveryMode: 'direct' | 'brokered'; sourceLabel: string | null; modelId: string }
+    { kind: 'team'; teamId: string; resourceId: string; deliveryMode: TeamCredentialRouteV1; sourceLabel: string | null; modelId: string }
 >;
 export type SessionRoutePresentationInput = Readonly<{
     phase: 'draft' | 'running'; selection: RouteSelection;
@@ -71,7 +73,7 @@ export function readProviderConnectionDisclosureSource(input: Readonly<{
         credentialSlotId: credential?.transports.some(transport => transport.uses.includes('runtime')) ? credential.slotId : null };
     const local = !connection.gatewayPlacement || connection.gatewayPlacement.kind === 'sessionMachine'
         || connection.gatewayPlacement.machineId === input.machineId;
-    const managedSignInPurposes = local ? (definition?.managedRuntime?.connectedAccounts ?? []).flatMap(declaration => {
+    const managedSignInPurposes = local ? (definition?.connectedAccounts ?? []).flatMap(declaration => {
         const target = connection.purposeBindingDefaults?.[declaration.purpose];
         if (!target) return [];
         const service = target.kind === 'account' ? target.account.service : target.service;
@@ -153,17 +155,47 @@ export function presentSessionRouteChip(
     presentation: Readonly<{ applied: SessionRoute; pending: SessionRoute | null; reported?: SessionRoute }>,
     native: Readonly<{ label: string; authSource: 'native' | 'connected' | 'mixed' | 'unknown' }>,
 ): Readonly<{ label: string }> | null {
+    const route = presentSessionRouteSource(presentation, native);
+    if (route === null) return null;
+    return {
+        label: route.kind === 'armed' ? t('connectedServices.authChip.nextVia', { source: route.source })
+            : route.kind === 'own_sign_in' ? t('connectedServices.authChip.runsThroughOwnSignIn')
+                : t('connectedServices.authChip.runsThrough', { source: route.source }),
+    };
+}
+
+/**
+ * The route's source alone, for a field select whose field name ("Runs through") is said apart from its value: an
+ * armed change, the Agent's own sign-in, or the source a running route goes through. `null` as for the chip.
+ */
+export function presentSessionRouteSource(
+    presentation: Readonly<{ applied: SessionRoute; pending: SessionRoute | null; reported?: SessionRoute }>,
+    native: Readonly<{ label: string; authSource: 'native' | 'connected' | 'mixed' | 'unknown' }>,
+): Readonly<{ kind: 'armed' | 'own_sign_in' | 'source'; source: string }> | null {
     const armed = presentArmedSessionRouteSource(presentation, native);
-    if (armed) return { label: t('connectedServices.authChip.nextVia', { source: armed }) };
+    if (armed) return { kind: 'armed', source: armed };
     const applied = readRunningRoute(presentation);
     if (applied.kind === 'native' && native.authSource === 'unknown') return null;
     const source = routeSourceLabel(applied, native.label);
     if (!source) return null;
-    return {
-        label: applied.kind === 'native' && native.authSource === 'native'
-            ? t('connectedServices.authChip.runsThroughOwnSignIn')
-            : t('connectedServices.authChip.runsThrough', { source }),
-    };
+    return { kind: applied.kind === 'native' && native.authSource === 'native' ? 'own_sign_in' : 'source', source };
+}
+
+export function readProviderRouteConnectionId(selection: RouteSelection): string | null {
+    return selection && 'source' in selection
+        ? selection.source === 'account_provider_connection' ? selection.providerConnectionId : null
+        : selection?.providerConnectionId ?? null;
+}
+
+/** Match projected rows by the full authored source, including the Provider purpose and endpoint. */
+export function readProjectedConnectedAccountRoute(selection: Extract<SessionModelRefV2, { source: 'connected_account' }>,
+    sources: readonly ProviderRouteSource[] | undefined) {
+    const key = sessionModelSelectionKey(selection);
+    for (const source of sources ?? []) {
+        const row = source.rows?.find(row => sessionModelSelectionKey(row.ref) === key);
+        if (row) return { source, row };
+    }
+    return null;
 }
 
 export function resolveSessionRoutePresentation(input: SessionRoutePresentationInput): Readonly<{ applied: SessionRoute; pending: SessionRoute | null; reported?: SessionRoute }> {
@@ -173,9 +205,13 @@ export function resolveSessionRoutePresentation(input: SessionRoutePresentationI
             return { kind: 'team', teamId: selection.teamId, resourceId: selection.resourceId,
                 deliveryMode: selection.deliveryMode, modelId: selection.modelId, sourceLabel: source?.displayName ?? null };
         }
-        const connectionId = selection && 'source' in selection
-            ? selection.source === 'account_provider_connection' ? selection.providerConnectionId : null
-            : selection?.providerConnectionId ?? null;
+        if (selection && 'source' in selection && selection.source === 'connected_account') {
+            const projected = readProjectedConnectedAccountRoute(selection, input.sources);
+            return projected ? { kind: 'provider', connectionId: projected.source.connectionId,
+                sourceLabel: providerConnectionSourceLabel(projected.source), modelId: selection.modelId,
+                unavailable: projected.source.authorization?.authorized !== true } : { kind: 'unknown' };
+        }
+        const connectionId = readProviderRouteConnectionId(selection);
         if (connectionId && selection) {
             const current = input.sources?.find(source => source.connectionId === connectionId);
             // A retained Session can edit its next-launch choice before the picker is demanded.

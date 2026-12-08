@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { db, getDbProviderFromEnv, initDbPostgres } from '@/storage/db';
 import type { Tx } from '@/storage/inTx';
 import { readDatabaseTransactionConfigFromEnv } from '@/config/databaseTransactions';
@@ -6,6 +6,7 @@ import { QualifiedConnectedAccountCredentialMutationSuccessV4Schema } from '@hap
 import { QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountListResponseV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { parseQualifiedConnectedServiceCredentialStoredMetadataV4 } from '../credentialHealthMetadata';
 import { initEncrypt } from '@/modules/encrypt';
+import * as encryption from '@/modules/encrypt';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerQualifiedConnectedAccountCredentialRoutesV4 } from './registerQualifiedConnectedAccountCredentialRoutesV4';
@@ -121,39 +122,51 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('C
         const ref = { service: { pluginId: 'fixture.health', localId: 'oauth' }, accountId: 'equal-health' };
         const created = await mutateQualifiedConnectedServiceCredential({ accountId: account.id, ref,
             expectedCredentialRevision: null, authenticationModeId: 'oauth',
-            content: { t: 'plain', v: { fixture: true } }, metadata: { scopes: [] } });
+            content: { t: 'plain', v: { fixture: true } }, metadata: { scopes: [] },
+            initialConfiguration: { expectedConfigurationRevision: null,
+                replacementContentEnvelope: { t: 'plain', v: { region: 'eu' } } } });
         if (created.status !== 'written') throw new Error('Expected fixture credential');
         const params = { accountId: account.id, ref, expectedCredentialRevision: created.credentialRevision,
             expectedConfigurationRevision: created.configurationRevision,
             health: { v: 1 as const, status: 'needs_reauth' as const, reconnectRequired: true, providerErrorCode: 'invalid_grant' } };
-        await expect(mutateQualifiedConnectedServiceCredentialHealth(params)).resolves.toEqual(created);
-        const before = await db.serviceAccountToken.findFirstOrThrow({ where: { accountId: account.id } });
-        const beforeCursor = (await db.account.findUniqueOrThrow({ where: { id: account.id } })).seq;
-        let request: ReturnType<typeof mutateQualifiedConnectedServiceCredentialHealth> | undefined;
-        let blocked = false;
-        let completed = false;
-        await db.$transaction(async peer => {
-            const [{ pid }] = await peer.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;
-            await peer.account.update({ where: { id: account.id }, data: { seq: { increment: 1 } } });
-            request = mutateQualifiedConnectedServiceCredentialHealth(params).finally(() => { completed = true; });
-            void request.catch(() => undefined);
-            // Observe actual PostgreSQL contention, not a timing threshold.
-            while (!completed) {
-                const [{ waiting }] = await db.$queryRaw<Array<{ waiting: boolean }>>`
-                    SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
-                        AND ${pid} = ANY(pg_blocking_pids(pid))) AS waiting
-                `;
-                if (waiting) { blocked = true; break; }
-            }
-        });
-        await expect(request).resolves.toEqual(created);
-        expect(blocked, 'An equal-health acknowledgement has no Account cursor to publish').toBe(false);
-        expect(await db.serviceAccountToken.findUniqueOrThrow({ where: { id: before.id } })).toEqual(before);
-        expect((await db.account.findUniqueOrThrow({ where: { id: account.id } })).seq).toBe(beforeCursor + 1);
-        await expect(mutateQualifiedConnectedServiceCredentialHealth({ ...params,
-            expectedCredentialRevision: 'replaced-credential' })).resolves.toMatchObject({ status: 'superseded' });
-        await db.account.update({ where: { id: account.id }, data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
-        await expect(mutateQualifiedConnectedServiceCredentialHealth(params)).resolves.toEqual({ status: 'storage_mode_mismatch' });
+        const healthWritten = { status: 'written', credentialRevision: created.credentialRevision,
+            configurationRevision: created.configurationRevision };
+        // Observe real at-rest crypto without replacing it: both envelopes must
+        // be validated once per operation, including the lock-free equal path.
+        const decrypts = vi.spyOn(encryption, 'decryptString');
+        try {
+            await expect(mutateQualifiedConnectedServiceCredentialHealth(params)).resolves.toEqual(healthWritten);
+            expect(decrypts.mock.calls.map(([path]) => path[2]).sort()).toEqual(['configuration', 'credential']);
+            decrypts.mockClear();
+            const before = await db.serviceAccountToken.findFirstOrThrow({ where: { accountId: account.id } });
+            const beforeCursor = (await db.account.findUniqueOrThrow({ where: { id: account.id } })).seq;
+            let request: ReturnType<typeof mutateQualifiedConnectedServiceCredentialHealth> | undefined;
+            let blocked = false;
+            let completed = false;
+            await db.$transaction(async peer => {
+                const [{ pid }] = await peer.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;
+                await peer.account.update({ where: { id: account.id }, data: { seq: { increment: 1 } } });
+                request = mutateQualifiedConnectedServiceCredentialHealth(params).finally(() => { completed = true; });
+                void request.catch(() => undefined);
+                // Observe actual PostgreSQL contention, not a timing threshold.
+                while (!completed) {
+                    const [{ waiting }] = await db.$queryRaw<Array<{ waiting: boolean }>>`
+                        SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+                            AND ${pid} = ANY(pg_blocking_pids(pid))) AS waiting
+                    `;
+                    if (waiting) { blocked = true; break; }
+                }
+            });
+            await expect(request).resolves.toEqual(healthWritten);
+            expect(decrypts.mock.calls.map(([path]) => path[2]).sort()).toEqual(['configuration', 'credential']);
+            expect(blocked, 'An equal-health acknowledgement has no Account cursor to publish').toBe(false);
+            expect(await db.serviceAccountToken.findUniqueOrThrow({ where: { id: before.id } })).toEqual(before);
+            expect((await db.account.findUniqueOrThrow({ where: { id: account.id } })).seq).toBe(beforeCursor + 1);
+            await expect(mutateQualifiedConnectedServiceCredentialHealth({ ...params,
+                expectedCredentialRevision: 'replaced-credential' })).resolves.toMatchObject({ status: 'superseded' });
+            await db.account.update({ where: { id: account.id }, data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
+            await expect(mutateQualifiedConnectedServiceCredentialHealth(params)).resolves.toEqual({ status: 'storage_mode_mismatch' });
+        } finally { decrypts.mockRestore(); }
     });
 
     it('rechecks changed health after an Account mode writer commits instead of publishing stale metadata', async () => {

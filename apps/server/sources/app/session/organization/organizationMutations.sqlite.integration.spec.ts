@@ -8,7 +8,12 @@ import {
     SetSessionPinResponseSchema,
     SetSessionTagAssignmentsResponseSchema,
 } from "@happier-dev/protocol";
-import { SessionOrganizationChangeHintSchema } from "@happier-dev/protocol/changes";
+import { deriveArtifactStoredKindV1, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from "@happier-dev/protocol/artifacts/artifactKindV1";
+import {
+    buildWorkflowFolderAssignmentChangeEntityIdV1,
+    SESSION_ORGANIZATION_FOLDERS_CHANGE_ENTITY_ID_V1,
+    SessionOrganizationChangeHintSchema,
+} from "@happier-dev/protocol/changes";
 import { UpdateContainerSchema } from "@happier-dev/protocol/updates";
 
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
@@ -16,6 +21,7 @@ import { registerSessionOrganizationRoutes } from "@/app/api/routes/session/regi
 import { getAccountStoredContentV3SocketRoom } from "@/app/api/socketRooms";
 import { eventRouter } from "@/app/events/connectionEventRouter";
 import { db } from "@/storage/db";
+import { createDbMaintenanceClient, onDbClientQuery } from "@/storage/prismaClientConstruction";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import { observePrismaReads } from "@/testkit/observePrismaReads";
@@ -44,6 +50,145 @@ describe("session organization mutations on SQLite", () => {
 
     afterAll(async () => {
         await harness.close();
+    });
+
+    it('replaces a 50-entry organization order with bounded SQL writes', async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const scopeKind = 'group';
+        const scopeKey = 'root';
+        const row = (key: string, itemKey: string) => ({
+            accountId: account.id, scopeKind, scopeKey: key, scopeHash: hashSessionOrganizationKey(key),
+            itemKind: 'group', itemKey, itemHash: hashSessionOrganizationKey(itemKey), sortKey: 'old',
+        });
+        await db.sessionOrganizationOrderEntry.createMany({ data: [
+            row(scopeKey, 'group-0'), row(scopeKey, 'removed'), row('other-root', 'untouched'),
+        ] });
+        const entries = Array.from({ length: 50 }, (_, index) => ({
+            itemKind: 'group', itemKey: `group-${index}`, sortKey: `b${String(index).padStart(2, '0')}`,
+        }));
+        const app = createAuthenticatedTestApp();
+        registerSessionOrganizationRoutes(app);
+        await app.ready();
+        const client = await createDbMaintenanceClient('sqlite', undefined, { log: [{ emit: 'event', level: 'query' }] });
+        const statements: string[] = [];
+        onDbClientQuery(client, event => statements.push(event.query));
+        await client.$connect();
+        const transaction = db.$transaction;
+        db.$transaction = new Proxy(transaction, { apply(_target, _receiver, args) {
+            return Reflect.apply(client.$transaction, client, args);
+        } });
+        try {
+            const response = await app.inject({ method: 'PUT', url: '/v2/session-organization/order',
+                headers: { 'x-test-user-id': account.id }, payload: { scopeKind, scopeKey,
+                    entries: [...entries, { ...entries[0], sortKey: 'a' }],
+                } });
+            expect(response.statusCode).toBe(200);
+            const expected = [{ ...entries[0], sortKey: 'a' }, ...entries.slice(1)];
+            expect(ReorderSessionOrganizationResponseSchema.parse(response.json()).orderEntries)
+                .toEqual(expected.map(entry => ({ ...entry, scopeKind, scopeKey })));
+            const writes = statements.filter(query => /^(?:DELETE|INSERT|UPDATE)\b/.test(query) && query.includes('SessionOrganizationOrderEntry'));
+            console.info('ORGANIZATION_ORDER_SQL', { entries: expected.length, bodyEntries: entries.length + 1, writes: writes.length });
+            expect(writes).toHaveLength(2);
+            expect(await db.sessionOrganizationOrderEntry.findMany({ where: { accountId: account.id, scopeKey: 'other-root' },
+                select: { itemKey: true, sortKey: true },
+            })).toEqual([{ itemKey: 'untouched', sortKey: 'old' }]);
+        } finally {
+            db.$transaction = transaction;
+            await client.$disconnect();
+            await app.close();
+        }
+    });
+
+    it('routes private Workflow assignments through the same folders without replacing Session rows', async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const foreignAccount = await db.account.create({ data: { publicKey: randomUUID() } });
+        const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), metadata: '{}', agentState: null } });
+        const artifact = (accountId: string, kind: string) => db.artifact.create({ data: {
+            id: randomUUID(), accountId, kind: deriveArtifactStoredKindV1({ kind }),
+            header: Buffer.alloc(0), body: Buffer.alloc(0), dataEncryptionKey: Buffer.alloc(0),
+        } });
+        const [saved, foreign, otherArtifact] = await Promise.all([
+            artifact(account.id, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1),
+            artifact(foreignAccount.id, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1),
+            artifact(account.id, 'document'),
+        ]);
+        const folder = (accountId: string, folderKey: string) => db.sessionOrganizationFolder.create({ data: {
+            accountId, folderKey, folderHash: hashSessionOrganizationKey(folderKey),
+        } });
+        const [first, second, privateFolder] = await Promise.all([
+            folder(account.id, 'first'), folder(account.id, 'second'), folder(foreignAccount.id, 'private'),
+        ]);
+        await db.sessionFolderAssignment.create({ data: { accountId: account.id, sessionId: session.id, folderId: first.id } });
+        await db.organizationFolderAssignment.create({ data: {
+            accountId: foreignAccount.id, entityKind: 'workflow', entityId: foreign.id, folderId: privateFolder.id,
+        } });
+        const app = createAuthenticatedTestApp();
+        registerSessionOrganizationRoutes(app);
+        await app.ready();
+        const headers = { 'x-test-user-id': account.id };
+        const setSection = (entityId: string, folderId: string | null) => app.inject({ method: 'PUT', headers,
+            url: `/v2/session-organization/folder-assignments/${entityId}`, payload: { entityKind: 'workflow', folderId } });
+        try {
+            expect((await setSection(foreign.id, first.id)).statusCode).toBe(404);
+            expect((await setSection(otherArtifact.id, first.id)).statusCode).toBe(404);
+            expect((await setSection(saved.id, privateFolder.id)).statusCode).toBe(400);
+            const placed = await setSection(saved.id, first.id);
+            expect(placed.statusCode).toBe(200);
+            expect(placed.json()).toMatchObject({ entityKind: 'workflow', entityId: saved.id, folderId: first.id, previousFolderId: null });
+            const moved = await setSection(saved.id, second.id);
+            expect(moved.json()).toMatchObject({ folderId: second.id, previousFolderId: first.id });
+            const read = await app.inject({ method: 'GET', headers, url: '/v2/session-organization?' + new URLSearchParams({
+                entityKind: 'workflow', includeAllFolderAssignments: 'true', includeTags: 'false', includeLabels: 'false',
+            }) });
+            expect(read.statusCode).toBe(200);
+            const { snapshot } = SessionOrganizationSnapshotResponseSchema.parse(read.json());
+            expect(snapshot.folders.map(row => row.folderId).sort()).toEqual([first.id, second.id].sort());
+            expect(snapshot.folderAssignments).toEqual([]);
+            expect(snapshot.entityFolderAssignments).toEqual([{ entityKind: 'workflow', entityId: saved.id, folderId: second.id }]);
+            const removed = await setSection(saved.id, null);
+            expect(removed.json()).toMatchObject({ folderId: null, previousFolderId: second.id });
+            const pinned = await app.inject({ method: "PUT", headers, url: `/v2/session-organization/pins/${session.id}`,
+                payload: { surface: "rail", pinned: true, sortKey: "session" },
+            });
+            expect(pinned.statusCode).toBe(200);
+            const workflowChange = await db.accountChange.findUniqueOrThrow({ where: { accountId_kind_entityId: {
+                accountId: account.id, kind: "account", entityId: buildWorkflowFolderAssignmentChangeEntityIdV1(saved.id),
+            } } });
+            expect(SessionOrganizationChangeHintSchema.parse(workflowChange.hint)).toMatchObject({
+                scope: "folderAssignments", resourceIds: [saved.id],
+            });
+            expect(await db.sessionFolderAssignment.findMany({ where: { accountId: account.id }, select: { sessionId: true, folderId: true } }))
+                .toEqual([{ sessionId: session.id, folderId: first.id }]);
+        } finally {
+            await app.close();
+        }
+    });
+
+    it('patches only named tag assignments and rejects another Account tag without changing membership', async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const foreign = await db.account.create({ data: { publicKey: randomUUID() } });
+        const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), metadata: '{}', agentState: null } });
+        const tags = await Promise.all(['ordinary', 'space-a', 'space-b', 'space-c'].map(async tagKey =>
+            await db.sessionOrganizationTag.create({ data: { accountId: account.id, tagKey, tagHash: hashSessionOrganizationKey(tagKey) } })));
+        const foreignTag = await db.sessionOrganizationTag.create({ data: { accountId: foreign.id, tagKey: 'foreign', tagHash: hashSessionOrganizationKey('foreign') } });
+        await db.sessionTagAssignment.createMany({ data: tags.slice(0, 3).map(tag => ({ accountId: account.id, sessionId: session.id, tagId: tag.id })) });
+        const app = createAuthenticatedTestApp();
+        registerSessionOrganizationRoutes(app);
+        await app.ready();
+        const headers = { 'x-test-user-id': account.id };
+        const url = `/v2/session-organization/tag-assignments/${session.id}`;
+        try {
+            const moved = await app.inject({ method: 'PUT', url, headers,
+                payload: { addTagIds: [tags[3]!.id], removeTagIds: [tags[1]!.id] } });
+            expect(moved.statusCode).toBe(200);
+            expect(SetSessionTagAssignmentsResponseSchema.parse(moved.json()).tagIds.slice().sort())
+                .toEqual([tags[0]!.id, tags[2]!.id, tags[3]!.id].sort());
+            const refused = await app.inject({ method: 'PUT', url, headers,
+                payload: { addTagIds: [foreignTag.id], removeTagIds: [tags[0]!.id] } });
+            expect(refused.statusCode).toBe(400);
+            expect((await db.sessionTagAssignment.findMany({ where: { accountId: account.id, sessionId: session.id } })).map(row => row.tagId).sort())
+                .toEqual([tags[0]!.id, tags[2]!.id, tags[3]!.id].sort());
+        } finally { await app.close(); }
     });
 
     it.each([false, true])("removes only the named folder through HTTP, preserving descendants (nested=%s)", async (nested) => {
@@ -95,7 +240,7 @@ describe("session organization mutations on SQLite", () => {
                 deletedFolderIds: [removed.id], assignmentTargetFolderId: parent?.id ?? null, affectedAssignmentCount: 1,
             });
             const folderChange = await db.accountChange.findUniqueOrThrow({ where: {
-                accountId_kind_entityId: { accountId: account.id, kind: "account", entityId: "session-organization" },
+                accountId_kind_entityId: { accountId: account.id, kind: "account", entityId: SESSION_ORGANIZATION_FOLDERS_CHANGE_ENTITY_ID_V1 },
             } });
             const folderHint = SessionOrganizationChangeHintSchema.parse(folderChange.hint);
             expect(folderHint.folderIds?.slice().sort()).toEqual([removed.id, child.id].sort());
@@ -178,12 +323,27 @@ describe("session organization mutations on SQLite", () => {
             await expect(db.sessionPin.findUnique({ where: { id: retained.id } })).resolves.toMatchObject({
                 listPinned: true, railPinned: true, sortKey: "saved", pinnedAt: new Date(1234),
             });
+            const repeatedPinCheckpoint = await db.sessionOrganizationCheckpoint.findUnique({ where: { accountId: account.id } });
+            deliveredUpdates.length = 0;
+            const repeatedPin = await app.inject({ method: "PUT", url: pinUrl, headers,
+                payload: { surface: "rail", pinned: true, sortKey: "another-ignored-order" } });
+            expect(repeatedPin.statusCode).toBe(200);
+            expect(SetSessionPinResponseSchema.parse(repeatedPin.json())).toEqual(SetSessionPinResponseSchema.parse(pinned.json()));
+            expect(deliveredUpdates.filter(({ payload }) => UpdateContainerSchema.parse(payload).body.t === "account-change")).toHaveLength(0);
+            await expect(db.sessionOrganizationCheckpoint.findUnique({ where: { accountId: account.id } })).resolves.toEqual(repeatedPinCheckpoint);
             const clearedList = await app.inject({ method: "PUT", url: pinUrl, headers,
                 payload: { surface: "list", pinned: false } });
             expect(clearedList.statusCode).toBe(200);
             expect(SetSessionPinResponseSchema.parse(clearedList.json())).toEqual({ pin: {
                 sessionId: session.id, listPinned: false, railPinned: true, sortKey: "saved", pinnedAt: 1234,
             } });
+            const repeatedUnpinCheckpoint = await db.sessionOrganizationCheckpoint.findUnique({ where: { accountId: account.id } });
+            deliveredUpdates.length = 0;
+            const repeatedUnpin = await app.inject({ method: "PUT", url: pinUrl, headers,
+                payload: { surface: "list", pinned: false } });
+            expect(SetSessionPinResponseSchema.parse(repeatedUnpin.json())).toEqual(SetSessionPinResponseSchema.parse(clearedList.json()));
+            expect(deliveredUpdates.filter(({ payload }) => UpdateContainerSchema.parse(payload).body.t === "account-change")).toHaveLength(0);
+            await expect(db.sessionOrganizationCheckpoint.findUnique({ where: { accountId: account.id } })).resolves.toEqual(repeatedUnpinCheckpoint);
             // A retained caller omitting surface still changes only list membership.
             const legacyList = await app.inject({ method: "PUT", url: pinUrl, headers,
                 payload: { pinned: true, sortKey: "replacement" } });

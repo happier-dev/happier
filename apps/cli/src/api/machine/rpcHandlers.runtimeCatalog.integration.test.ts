@@ -1,4 +1,5 @@
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { registerMachineSessionRpcHandlers } from './rpcHandlers.sessions';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -108,14 +109,11 @@ vi.mock('@/configuration', () => ({
     happyHomeDir: '/tmp/happier-test-home',
     logsDir: '/tmp',
     publicReleaseRing: 'stable',
+    organizationPolicy: { status: 'absent' },
     daemonStateFile: '/tmp/happier-test-home/daemon.state.json',
     isDaemonProcess: false,
     replaySeedMaxChars: 50_000,
     replaySeedCandidateLimit: 500,
-    executionRunsMaxConcurrentPerSession: null,
-    oneShotTasksMaxConcurrentPerSession: null,
-    executionBudgetMaxConcurrentTotalPerSession: null,
-    executionBudgetMaxConcurrentByClass: {},
   },
 }));
 
@@ -270,7 +268,7 @@ function registerMachineRpcHandlers(
   params: Parameters<typeof registerMachineRpcHandlersImpl>[0],
 ): ReturnType<typeof registerMachineRpcHandlersImpl> {
   let latestSpawnOptions: Record<string, any> | null = null;
-  return registerMachineRpcHandlersImpl({
+  const registration = registerMachineRpcHandlersImpl({
     ...params,
     handlers: {
       ...params.handlers,
@@ -299,11 +297,14 @@ function registerMachineRpcHandlers(
       }),
     },
   });
+  // The active `sessions` Machine role registers the new-Session family on the same dispatcher.
+  registerMachineSessionRpcHandlers({ rpcHandlerManager: params.rpcHandlerManager, ...registration.sessionsRoleFamily });
+  return registration;
 }
 
 describe('registerMachineRpcHandlers', () => {
   afterAll(async () => { await pluginReloadController.shutdown(); });
-  it('refuses detached permission decisions without verified present-user authority', async () => {
+  it('rejects caller authority supplied in the detached permission response body', async () => {
     const registered = new Map<string, RpcHandler<unknown, unknown>>();
     const rpcHandlerManager = {
       registerHandler: (method: string, handler: RpcHandler<unknown, unknown>) => {
@@ -316,12 +317,8 @@ describe('registerMachineRpcHandlers', () => {
     } });
     const handler = registered.get(RPC_METHODS.DAEMON_EXECUTION_RUN_PERMISSION_RESPOND)!;
     const params = { runId: 'missing-run', requestId: 'request', approved: true, callerAuthority: 'present_user' };
-    for (const context of [undefined, { signal: new AbortController().signal,
-      callerAuthority: 'account_automation' } satisfies RpcHandlerContext]) {
-      expect(await handler(params, context)).toMatchObject({ ok: false, errorCode: 'present_user_required' });
-    }
-    expect(await handler(params, { signal: new AbortController().signal, callerAuthority: 'present_user' }))
-      .not.toMatchObject({ errorCode: 'present_user_required' });
+    expect(await handler(params, { signal: new AbortController().signal, callerAuthority: 'account_automation' }))
+      .toMatchObject({ ok: false, errorCode: 'execution_run_invalid_action_input' });
   });
   beforeEach(() => {
     // Many tests spy on axios.get; restore between tests so mockResolvedValueOnce
@@ -583,7 +580,6 @@ describe('registerMachineRpcHandlers', () => {
     const operationExclusion = createExternalSessionOperationExclusion({
       activeServerDir,
       ownerId: 'machine-rpc-operation-owner',
-      claimMutationLockAcquisitionTimeoutMs: 10_000,
     });
     const externalSessions = await import('./rpcHandlers.externalSessions');
     const sessionHandoff = await import('./sessionHandoff/handlers');
@@ -1547,7 +1543,7 @@ describe('registerMachineRpcHandlers', () => {
       });
 
       const ensure = registered.get((RPC_METHODS as any).DAEMON_TERMINAL_ENSURE);
-      const read = registered.get((RPC_METHODS as any).DAEMON_TERMINAL_STREAM_READ);
+      const read = registered.get((RPC_METHODS as any).DAEMON_TERMINAL_STREAM_READ_BYTES);
       const input = registered.get((RPC_METHODS as any).DAEMON_TERMINAL_INPUT);
       const resize = registered.get((RPC_METHODS as any).DAEMON_TERMINAL_RESIZE);
       const close = registered.get((RPC_METHODS as any).DAEMON_TERMINAL_CLOSE);
@@ -1566,10 +1562,10 @@ describe('registerMachineRpcHandlers', () => {
         error: 'terminal_disabled',
       });
 
-      expect(await read!({ terminalId: 't1', cursor: 0 })).toEqual({
+      expect(await read!({ terminalId: 't1', byteOffset: 0 })).toEqual({
         ok: false,
-        errorCode: 'terminal_disabled',
-        error: 'terminal_disabled',
+        code: 'terminal_disabled',
+        message: 'terminal_disabled',
       });
     } finally {
       if (typeof prev === 'string') {
@@ -1582,16 +1578,17 @@ describe('registerMachineRpcHandlers', () => {
 
   it('registers daemon execution run listing handler', async () => {
     let effectiveCores = 0.5;
-    const registered = new Map<string, (params: any) => Promise<any>>();
+    const resolveHostHomeServerIdentityId = vi.fn(async () => 'srv_marker_home');
+    const registered = new Map<string, (params: any, context?: Partial<RpcHandlerContext>) => Promise<any>>();
     const rpcHandlerManager = {
-      registerHandler: (method: string, handler: (params: any) => Promise<any>) => {
+      registerHandler: (method: string, handler: (params: any, context?: Partial<RpcHandlerContext>) => Promise<any>) => {
         registered.set(method, handler);
       },
     } as any;
 
     registerMachineRpcHandlers({
       rpcHandlerManager,
-      deps: { readMachineEffectiveCores: () => effectiveCores },
+      deps: { readMachineEffectiveCores: () => effectiveCores, currentServerId: 'marker-home', resolveHostHomeServerIdentityId },
       handlers: {
         spawnSession: async () => ({ type: 'success', sessionId: 's1' } as const),
         stopSession: async () => true,
@@ -1604,7 +1601,7 @@ describe('registerMachineRpcHandlers', () => {
 
     const runId = `run-${Date.now()}-${Math.random().toString(16).slice(2)}`;
     try {
-      await writeExecutionRunMarker({
+      const marker = {
         pid: process.pid,
         happySessionId: 'sess-1',
         runId,
@@ -1615,7 +1612,8 @@ describe('registerMachineRpcHandlers', () => {
         status: 'running',
         startedAtMs: Date.now(),
         updatedAtMs: Date.now(),
-      });
+      } satisfies Parameters<typeof writeExecutionRunMarker>[0];
+      await writeExecutionRunMarker(marker);
 
       const handler = registered.get((RPC_METHODS as any).DAEMON_EXECUTION_RUNS_LIST);
       expect(handler).toBeDefined();
@@ -1630,6 +1628,43 @@ describe('registerMachineRpcHandlers', () => {
       const entry = (res.runs as any[]).find((r) => r?.runId === runId);
       expect(entry?.process?.cmd).toBeUndefined();
       expect(entry?.process?.cpu).toBeUndefined();
+      const requester = { actorAccountId: 'marker-requester', custodianAccountId: 'marker-owner',
+        machineId: 'marker-machine', installationId: 'marker-installation', role: 'use' as const,
+        encryptionMode: 'plain' as const };
+      // Legacy unattributed markers belong to the custodian, never a Use member.
+      expect((await handler!({}, { machineAdmission: requester })).runs.some(
+        (run: { runId: string }) => run.runId === runId)).toBe(false);
+      await writeExecutionRunMarker({ ...marker,
+        requesterWorkAttributionV1: { serverId: 'marker-home', accountId: requester.actorAccountId,
+          machineId: requester.machineId, installationId: requester.installationId } });
+      const ownRun = (await handler!({}, { machineAdmission: requester })).runs.find(
+        (run: { runId: string }) => run.runId === runId);
+      expect(ownRun).toBeDefined();
+      expect(ownRun).not.toHaveProperty('requesterWorkAttributionV1');
+      await writeExecutionRunMarker({ ...marker,
+        requesterWorkAttributionV1: { serverId: 'srv_marker_home', accountId: requester.actorAccountId,
+          machineId: requester.machineId, installationId: requester.installationId } });
+      const homeReadsBefore = resolveHostHomeServerIdentityId.mock.calls.length;
+      expect((await handler!({}, { machineAdmission: requester })).runs.some(
+        (run: { runId: string }) => run.runId === runId)).toBe(true);
+      expect(resolveHostHomeServerIdentityId.mock.calls.length - homeReadsBefore).toBe(1);
+      await writeExecutionRunMarker({ ...marker,
+        requesterWorkAttributionV1: { serverId: 'another-marker-home', accountId: requester.actorAccountId,
+          machineId: requester.machineId, installationId: requester.installationId } });
+      expect((await handler!({}, { machineAdmission: requester })).runs.some(
+        (run: { runId: string }) => run.runId === runId)).toBe(false);
+      await writeExecutionRunMarker({ ...marker,
+        requesterWorkAttributionV1: { serverId: 'marker-home', accountId: requester.actorAccountId,
+          machineId: requester.machineId, installationId: requester.installationId } });
+      expect((await handler!({}, { machineAdmission: { ...requester, actorAccountId: 'other-requester' } })).runs.some(
+        (run: { runId: string }) => run.runId === runId)).toBe(false);
+      expect((await handler!({ requesterWorkAttributionV1: { accountId: requester.actorAccountId } },
+        { machineAdmission: { ...requester, actorAccountId: 'other-requester' } })).runs.some(
+        (run: { runId: string }) => run.runId === runId)).toBe(false);
+      expect((await handler!({}, { machineAdmission: { ...requester, installationId: 'another-installation' } })).runs.some(
+        (run: { runId: string }) => run.runId === runId)).toBe(false);
+      expect((await handler!({}, { machineAdmission: { ...requester, role: 'manage' } })).runs.some(
+        (run: { runId: string }) => run.runId === runId)).toBe(true);
       if (process.platform === 'linux' || process.platform === 'darwin') {
         expect(entry?.process?.pid).toBe(process.pid);
         expect(entry?.process?.memory).toBeGreaterThan(0);
@@ -1711,6 +1746,7 @@ describe('registerMachineRpcHandlers', () => {
       })).resolves.toMatchObject({ status: 'current', occurrenceId: 'occurrence-live' });
       expect(resolveExecutionRunLiveBrokerAuthority).toHaveBeenCalledWith({
         sessionId: 'session-live-authority',
+        requestingAccountId: 'account-live',
         executionRunId: 'run-live-authority',
         expectedOccurrenceId: null,
       });
@@ -1733,6 +1769,7 @@ describe('registerMachineRpcHandlers', () => {
       });
       expect(resolveExecutionRunLiveBrokerAuthority).toHaveBeenLastCalledWith({
         sessionId: 'session-live-authority',
+        requestingAccountId: 'account-live',
         executionRunId: 'run-live-authority',
         expectedOccurrenceId: null,
         expectedDirectMaterialUse,
@@ -1802,7 +1839,7 @@ describe('registerMachineRpcHandlers', () => {
       runClass: 'long_lived',
       ioMode: 'request_response',
     });
-    expect(started.runId).toMatch(/^run_/);
+    expect(started).toMatchObject({ runId: expect.stringMatching(/^run_/) });
 
     const authorityRequest = {
       v: 1,
@@ -1846,9 +1883,7 @@ describe('registerMachineRpcHandlers', () => {
     await registration.dispose();
   });
 
-  it('bounds two detached review.start panels through the daemon-owned review execution budget before effects', async () => {
-    const previousBudget = configuration.executionBudgetMaxConcurrentByClass;
-    Object.defineProperty(configuration, 'executionBudgetMaxConcurrentByClass', { value: { review: 1 }, configurable: true });
+  it('admits concurrent detached review.start panels through daemon-owned custody', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-daemon-review-budget-'));
     runGit(directory, ['init', '--initial-branch=main']);
     // Publish a real empty plugin graph. The canonical SCM owner still supplies
@@ -1888,14 +1923,13 @@ describe('registerMachineRpcHandlers', () => {
       expect(first, JSON.stringify(first)).toMatchObject({ ok: true, result: { results: [{ ok: true }] } });
       await vi.waitFor(() => expect(createExecutionRunBridgeRuntimeMock).toHaveBeenCalledTimes(1));
       const second = await executor.execute('review.start', input, context);
-      expect(second).toMatchObject({ ok: true, result: { results: [{ ok: false, errorCode: 'execution_run_budget_exceeded' }] } });
-      expect(createExecutionRunBridgeRuntimeMock).toHaveBeenCalledTimes(1);
+      expect(second).toMatchObject({ ok: true, result: { results: [{ ok: true }] } });
+      await vi.waitFor(() => expect(createExecutionRunBridgeRuntimeMock).toHaveBeenCalledTimes(2));
     } finally {
       releaseReview();
       await registration.dispose();
       await runtimeLease.release();
       await rm(directory, { recursive: true, force: true });
-      Object.defineProperty(configuration, 'executionBudgetMaxConcurrentByClass', { value: previousBudget, configurable: true });
     }
   });
 
@@ -1965,6 +1999,8 @@ describe('registerMachineRpcHandlers', () => {
 
     const sessionEncryptionKey = new Uint8Array(32).fill(5);
     const envelope = sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'machine',
+      suite: 'legacy',
       dataKey: sessionEncryptionKey,
       recipientPublicKey: publicKey,
       randomBytes: (length: number) => new Uint8Array(length).fill(7),
@@ -2185,6 +2221,8 @@ describe('registerMachineRpcHandlers', () => {
 
     const sessionEncryptionKey = new Uint8Array(32).fill(5);
     const envelope = sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'machine',
+      suite: 'legacy',
       dataKey: sessionEncryptionKey,
       recipientPublicKey: publicKey,
       randomBytes: (length: number) => new Uint8Array(length).fill(7),
@@ -2304,6 +2342,8 @@ describe('registerMachineRpcHandlers', () => {
 
     const sessionEncryptionKey = new Uint8Array(32).fill(5);
     const envelope = sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'machine',
+      suite: 'legacy',
       dataKey: sessionEncryptionKey,
       recipientPublicKey: publicKey,
       randomBytes: (length: number) => new Uint8Array(length).fill(7),
@@ -2422,6 +2462,8 @@ describe('registerMachineRpcHandlers', () => {
 
     const sessionEncryptionKey = new Uint8Array(32).fill(5);
     const envelope = sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'machine',
+      suite: 'legacy',
       dataKey: sessionEncryptionKey,
       recipientPublicKey: publicKey,
       randomBytes: (length: number) => new Uint8Array(length).fill(7),
@@ -2939,6 +2981,8 @@ describe('registerMachineRpcHandlers', () => {
 
     const sessionEncryptionKey = new Uint8Array(32).fill(5);
     const envelope = sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'machine',
+      suite: 'legacy',
       dataKey: sessionEncryptionKey,
       recipientPublicKey: publicKey,
       randomBytes: (length: number) => new Uint8Array(length).fill(7),
@@ -3360,6 +3404,8 @@ describe('registerMachineRpcHandlers', () => {
 
     const sessionEncryptionKey = new Uint8Array(32).fill(5);
     const envelope = sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'machine',
+      suite: 'legacy',
       dataKey: sessionEncryptionKey,
       recipientPublicKey: publicKey,
       randomBytes: (length: number) => new Uint8Array(length).fill(7),
@@ -3509,6 +3555,8 @@ describe('registerMachineRpcHandlers', () => {
 
     const sessionEncryptionKey = new Uint8Array(32).fill(5);
     const envelope = sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'machine',
+      suite: 'legacy',
       dataKey: sessionEncryptionKey,
       recipientPublicKey: publicKey,
       randomBytes: (length: number) => new Uint8Array(length).fill(7),
@@ -3909,6 +3957,8 @@ describe('registerMachineRpcHandlers', () => {
 
     const sessionEncryptionKey = new Uint8Array(32).fill(5);
     const envelope = sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'machine',
+      suite: 'legacy',
       dataKey: sessionEncryptionKey,
       recipientPublicKey: publicKey,
       randomBytes: (length: number) => new Uint8Array(length).fill(7),
@@ -4065,6 +4115,8 @@ describe('registerMachineRpcHandlers', () => {
 
     const sessionEncryptionKey = new Uint8Array(32).fill(5);
     const envelope = sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'machine',
+      suite: 'legacy',
       dataKey: sessionEncryptionKey,
       recipientPublicKey: publicKey,
       randomBytes: (length: number) => new Uint8Array(length).fill(7),
@@ -4643,6 +4695,8 @@ describe('registerMachineRpcHandlers', () => {
 
     const sessionEncryptionKey = new Uint8Array(32).fill(3);
     const envelope = sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'machine',
+      suite: 'legacy',
       dataKey: sessionEncryptionKey,
       recipientPublicKey: publicKey,
       randomBytes: (length: number) => new Uint8Array(length).fill(4),
@@ -4939,11 +4993,15 @@ describe('registerMachineRpcHandlers', () => {
     const rootKey = new Uint8Array(32).fill(5);
     const childKey = new Uint8Array(32).fill(6);
     const rootEnvelope = sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'machine',
+      suite: 'legacy',
       dataKey: rootKey,
       recipientPublicKey: publicKey,
       randomBytes: (length: number) => new Uint8Array(length).fill(7),
     });
     const childEnvelope = sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'machine',
+      suite: 'legacy',
       dataKey: childKey,
       recipientPublicKey: publicKey,
       randomBytes: (length: number) => new Uint8Array(length).fill(8),
@@ -6793,6 +6851,8 @@ describe('registerMachineRpcHandlers', () => {
 
     const sessionEncryptionKey = new Uint8Array(32).fill(5);
     const envelope = sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'machine',
+      suite: 'legacy',
       dataKey: sessionEncryptionKey,
       recipientPublicKey: publicKey,
       randomBytes: (length: number) => new Uint8Array(length).fill(7),
@@ -7153,6 +7213,7 @@ describe('registerMachineRpcHandlers', () => {
     registerMachineMemoryRpcHandlers({
       rpcHandlerManager,
       memoryWorker: {
+        waitForReady: async () => {},
         stop: () => {},
         reloadSettings: async () => {},
         clearIndex: async () => {},
@@ -7238,6 +7299,7 @@ describe('registerMachineRpcHandlers', () => {
             sessionListPageLimit: 50,
           },
         }),
+        borrowSearchIndexReaders: () => { throw new Error('Memory search is outside this fixture'); },
         getTier1DbPath: () => null,
         getDeepDbPath: () => null,
       },
@@ -7273,7 +7335,6 @@ describe('registerMachineRpcHandlers', () => {
     expect(registered.has((RPC_METHODS as any).DAEMON_EXTERNAL_SESSION_TRANSCRIPT_PAGE)).toBe(true);
     expect(registered.has((RPC_METHODS as any).DAEMON_EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER)).toBe(true);
     expect(registered.has((RPC_METHODS as any).DAEMON_EXTERNAL_SESSION_TAKEOVER)).toBe(true);
-    expect(registered.has(RPC_METHODS.DAEMON_DIRECT_SESSION_TAKEOVER_PERSIST_LEGACY)).toBe(true);
   });
 
   it('drops stale direct transfer handlers when the machine rpc surface is re-registered without transfer capability', async () => {

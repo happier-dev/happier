@@ -12,6 +12,7 @@ import { accountRoutes } from "./accountRoutes";
 import { currentAccountStoredContentCompatibilityHeaders } from "../../testkit/accountStoredContentCompatibility";
 import { homeDomainActionPathForMethod } from '../actions/homeDomainActionRoute';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 
 function createTestApp() {
     const app = Fastify({ logger: false });
@@ -52,16 +53,15 @@ describe("accountRoutes (direct-route auth authority) (integration)", () => {
         await harness.close();
     });
 
-    it('requires present-user authority for SSH resource packets while retaining terminal host metadata CRUD', async () => {
-        const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain', settingsVersion: 0,
-            terminalPresentUserPolicy: 'disallowed' } });
-        const [presentToken, terminalToken] = await Promise.all([
-            auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' }),
-            auth.createToken(account.id, { session: 'ssh-authority-terminal' }, { kind: 'terminal', authority: 'account_automation' }),
-        ]);
+    it.each(['promotion', 'entity-row'] as const)('allows terminal SSH resource packets through %s', async path => {
+        const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain', settingsVersion: 0 } });
+        const terminalToken = await auth.createToken(account.id, { session: 'ssh-authority-terminal' }, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
         const app = createTestApp();
         await app.ready();
+        // The terminal calls stand for an agent-originated invocation: the daemon attributes
+        // them with the per-invocation automation ceiling.
         const headers = (token: string) => ({ authorization: `Bearer ${token}`, 'content-type': 'application/json',
+            ...(token === terminalToken ? { 'x-happier-authority-ceiling': 'account_automation' } : {}),
             ...currentAccountStoredContentCompatibilityHeaders });
         const route = '/v1/account/entity-rows/remote-hosts';
         const host = { id: 'ssh-authority-host', name: 'Host', ssh: { target: 'dev@example.test', authMode: 'agent' },
@@ -79,22 +79,15 @@ describe("accountRoutes (direct-route auth authority) (integration)", () => {
                     content: { t: 'plain', v: { v: 1, hosts: [host] } } } } });
             expect(metadata.statusCode).toBe(200);
             expect(metadata.json()).toMatchObject({ status: 'updated', revision: 0 });
-            const incumbent = await app.inject({ method: 'POST', url: homeDomainActionPathForMethod('secrets.shared.promote', 'POST'),
-                headers: headers(terminalToken), payload: { ...resource, nextSettings: null, profileMutations: [], referenceCensus,
-                    remoteHostMutation: mutation } });
-            expect({ status: incumbent.statusCode, body: incumbent.json() })
-                .toEqual({ status: 403, body: { error: 'present_user_required' } });
-            const automation = await app.inject({ method: 'POST', url: route, headers: headers(terminalToken),
-                payload: { mutation, savedSecretResources: [resource], referenceCensus } });
-            expect({ status: automation.statusCode, body: automation.json() })
-                .toEqual({ status: 403, body: { error: 'present_user_required' } });
-            expect(await db.savedSecretResource.count({ where: { ownerAccountId: account.id } })).toBe(0);
+            const response = path === 'promotion'
+                ? await app.inject({ method: 'POST', url: homeDomainActionPathForMethod('secrets.shared.promote', 'POST'),
+                    headers: headers(terminalToken), payload: { ...resource, nextSettings: null, profileMutations: [], referenceCensus,
+                        remoteHostMutation: mutation } })
+                : await app.inject({ method: 'POST', url: route, headers: headers(terminalToken),
+                    payload: { mutation, savedSecretResources: [resource], referenceCensus } });
+            expect(response.statusCode, response.body).toBe(200);
             expect((await app.inject({ method: 'GET', url: route, headers: headers(terminalToken) })).json())
-                .toEqual({ status: 'present', revision: 0, content: { t: 'plain', v: { v: 1, hosts: [host] } } });
-            const interactive = await app.inject({ method: 'POST', url: route, headers: headers(presentToken),
-                payload: { mutation, savedSecretResources: [resource], referenceCensus } });
-            expect(interactive.statusCode).toBe(200);
-            expect(interactive.json()).toMatchObject({ status: 'updated', revision: 1 });
+                .toEqual({ status: 'present', revision: 1, content: mutation.content });
             expect(await db.savedSecretResource.count({ where: { ownerAccountId: account.id } })).toBe(1);
             expect((await db.account.findUniqueOrThrow({ where: { id: account.id } })).settingsVersion).toBe(0);
             expect(await db.accountSettingsSnapshot.count({ where: { accountId: account.id } })).toBe(0);
@@ -108,7 +101,7 @@ describe("accountRoutes (direct-route auth authority) (integration)", () => {
     it('preserves the provider-required auth response for host metadata and SSH resource packets', async () => {
         harness.resetEnv({ AUTH_REQUIRED_LOGIN_PROVIDERS: 'github', AUTH_LOGIN_ELIGIBILITY_CACHE_TTL_MS: '0' });
         const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain', settingsVersion: 0 } });
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const app = createTestApp();
         await app.ready();
         const route = '/v1/account/entity-rows/remote-hosts';
@@ -144,7 +137,7 @@ describe("accountRoutes (direct-route auth authority) (integration)", () => {
     it('preserves the origin-denied auth response before a remote host catalog write', async () => {
         harness.resetEnv({ HAPPIER_WEBAPP_URL: 'https://happier.test/app' });
         const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain', settingsVersion: 0 } });
-        const pat = await auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(), label: 'Remote host origin',
+        const pat = await auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(account.id, 'Remote host origin'),
             grant: { v: 1, actions: null, targets: null, approve: false, origins: [], models: null, permissionModes: null, create: null } });
         const app = createTestApp();
         await app.ready();
@@ -172,7 +165,7 @@ describe("accountRoutes (direct-route auth authority) (integration)", () => {
         const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain', settingsVersion: 0 } });
         await db.accountIdentity.create({ data: { accountId: account.id, provider: 'github', providerUserId: '123',
             providerLogin: 'octocat', profile: { id: 123, login: 'octocat' } } });
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const app = createTestApp();
         await app.ready();
         try {
@@ -205,11 +198,11 @@ describe("accountRoutes (direct-route auth authority) (integration)", () => {
             select: { id: true },
         });
         const [signedToken, pat] = await Promise.all([
-            auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" }),
+            auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" }),
             auth.createApiToken({
                 accountId: account.id,
                 tokenId: crypto.randomUUID(),
-                label: "Settings automation regression",
+                label: await preparePlainAccountApiTokenLabel(account.id, "Settings automation regression"),
             }),
         ]);
         const app = createTestApp();
@@ -268,7 +261,7 @@ describe("accountRoutes (direct-route auth authority) (integration)", () => {
         const pat = await auth.createApiToken({
             accountId: account.id,
             tokenId: crypto.randomUUID(),
-            label: "Encryption migration regression",
+            label: await preparePlainAccountApiTokenLabel(account.id, "Encryption migration regression"),
         });
         const app = createTestApp();
         await app.ready();
@@ -314,7 +307,7 @@ describe("accountRoutes (direct-route auth authority) (integration)", () => {
         const pat = await auth.createApiToken({
             accountId: account.id,
             tokenId: crypto.randomUUID(),
-            label: "Read-only automation",
+            label: await preparePlainAccountApiTokenLabel(account.id, "Read-only automation"),
         });
         const app = createTestApp();
         await app.ready();

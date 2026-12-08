@@ -1,3 +1,4 @@
+import { NAMED_AGENTS } from '../r11/agentRoster';
 import { P, PageHeader, PageShell, Prose } from '../components/PageShell';
 import { InstallCommand } from '../components/InstallCommand';
 import { useSiteData } from '../i18n/siteData';
@@ -31,7 +32,7 @@ export function VsRemoteControlPage() {
     const { pageProse: { PAGE_PROSE } } = useSiteData();
     const localeHref = useLocalePath();
 
-    const { comparison: { COMPARISON_ROWS, RC_SCOPE_LIMIT, RC_SECTION, RC_STRENGTHS }, agents: { AGENTS } } = useSiteData();
+    const { comparison: { COMPARISON_ROWS, RC_SCOPE_LIMIT, RC_SECTION, RC_STRENGTHS } } = useSiteData();
 
     return (
         <PageShell>
@@ -177,7 +178,7 @@ export function VsRemoteControlPage() {
             <section className="relative" data-section="rc-difference">
                 <div className="mx-auto max-w-[1400px] px-6 py-10 md:px-10 md:py-14">
                     <div className="max-w-[860px]">
-                        <h2 className="font-display text-[26px] font-normal leading-[1.14] tracking-[-0.025em] md:text-[34px]">{rich(PAGE_PROSE.vsRemoteControlPage.p18, undefined, { length: AGENTS.length })}</h2>
+                        <h2 className="font-display text-[26px] font-normal leading-[1.14] tracking-[-0.025em] md:text-[34px]">{rich(PAGE_PROSE.vsRemoteControlPage.p18, undefined, { length: NAMED_AGENTS.length })}</h2>
                         <p className="mt-4 max-w-[720px] text-[16px] leading-[1.65]" style={{ color: 'var(--muted)' }}>{rich(PAGE_PROSE.vsRemoteControlPage.p4)}</p>
                         <dl className="mt-7 grid gap-6 md:grid-cols-2">
                             {RC_SECTION.arguments.map((item) => (
@@ -192,7 +193,7 @@ export function VsRemoteControlPage() {
                             ))}
                         </dl>
                         <p className="mt-7 max-w-[720px] text-[16px] leading-[1.68]" style={{ color: 'var(--muted)' }}>{rich(PAGE_PROSE.vsRemoteControlPage.p5, { 1: (c: ReactNode) => <code className="font-mono">{c}</code> })}</p>
-                        <p className="mt-4 max-w-[720px] text-[16px] leading-[1.68]" style={{ color: 'var(--muted)' }}>{rich(PAGE_PROSE.vsRemoteControlPage.p6, { 1: (c: ReactNode) => <a href={localeHref('/agents')} className="underline underline-offset-2" style={{ color: 'var(--fg)' }}>{c}</a> }, { length: AGENTS.length })}</p>
+                        <p className="mt-4 max-w-[720px] text-[16px] leading-[1.68]" style={{ color: 'var(--muted)' }}>{rich(PAGE_PROSE.vsRemoteControlPage.p6, { 1: (c: ReactNode) => <a href={localeHref('/agents')} className="underline underline-offset-2" style={{ color: 'var(--fg)' }}>{c}</a> }, { length: NAMED_AGENTS.length })}</p>
                     </div>
                 </div>
             </section>
@@ -214,7 +215,7 @@ export function VsRemoteControlPage() {
                 <P>
                     Then <code className="font-mono">happier claude</code> in a repository — or{' '}
                     <code className="font-mono">happier codex</code>, or any of the other{' '}
-                    {AGENTS.length - 2} subcommands. The conditions above are the ones that decide
+                    agent subcommands. The conditions above are the ones that decide
                     it; everything else on this page is the detail behind them.
                 </P>
             </Prose>

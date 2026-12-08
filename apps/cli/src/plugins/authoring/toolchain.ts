@@ -8,6 +8,8 @@ import { pathToFileURL } from 'node:url';
 import { createHappierTempDir, removeHappierTempDirAsync } from '@happier-dev/cli-common/tempDirs';
 import { runPluginAuthorPhase } from './phaseLog';
 import { resolveNativeTypeScriptBin, resolvePluginUiBuildBin } from './toolEntrypoints';
+import { emitSourceAuthorDeclarations } from './sourceDeclarations';
+import { materializeAuthorPackagesInChild } from './materializationProcess';
 export { resolveNativeTypeScriptBin, resolvePluginUiBuildBin } from './toolEntrypoints';
 
 import {
@@ -26,7 +28,7 @@ import { isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPat
 import { resolveWindowsCommandInvocation } from '@happier-dev/cli-common/process';
 import {
   findRepoRoot,
-  materializePrepublicationWorkspacePackageRoots,
+  type materializePrepublicationWorkspacePackageRoots,
   readBundledWorkspacePackageNames,
   resolveWorkspaceBundlesFromPackageJson,
   resolveWorkspaceSourceDir,
@@ -37,12 +39,15 @@ import {
   resolveInstalledRuntimePackage,
 } from '@happier-dev/cli-common/workspaceRuntimeDependencies';
 import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
+import {
+  createDiagnostic, childToolFailureMessage, processFailureDiagnostic, readPluginAuthorAdmissionRefusalCode,
+  type PluginAuthorAdmissionRefusalCode,
+} from './toolchainDiagnostics';
 
 import { readPluginManifest } from '@/plugins/manifest/read';
 import type { ParsedPluginManifestV2 } from '@happier-dev/protocol';
 import { serializeCanonicalPluginManifest } from '@/plugins/manifest/serialize';
 import {
-  findPluginDiagnosticSourceLocation,
   type PluginDiagnosticSourceLocation,
 } from '@/plugins/validation/diagnostics/sourceLocation';
 import { PLUGIN_MANIFEST_RELATIVE_PATH } from '@/plugins/store/paths';
@@ -79,7 +84,8 @@ export type PluginAuthorToolchainDiagnostic = Readonly<{
   code:
     | 'plugin_author_invalid_input'
     | 'plugin_author_managed_tool_unavailable'
-    | 'plugin_author_tool_failed';
+    | 'plugin_author_tool_failed'
+    | PluginAuthorAdmissionRefusalCode;
   message: string;
   /**
    * Where the author has to look, relative to their own project root. The
@@ -139,14 +145,6 @@ export type PluginAuthorToolchainDeps = Readonly<{
   spawn: (input: PluginAuthorToolchainSpawnInput) => Promise<PluginAuthorToolchainSpawnResult>;
   processEnv: NodeJS.ProcessEnv;
 }>;
-
-function createDiagnostic(
-  code: PluginAuthorToolchainDiagnostic['code'],
-  message: string,
-  source?: PluginDiagnosticSourceLocation,
-): PluginAuthorToolchainDiagnostic {
-  return { code, message, ...(source ? { source } : {}) };
-}
 
 export function normalizePluginSdkRegistryOrigin(value: string | null | undefined): string | null {
   const raw = String(value ?? '').trim();
@@ -232,15 +230,34 @@ export async function materializePrepublicationAuthorWorkspacePackages(params: R
   projectRoot: string;
   bundles: ReadonlyArray<PrepublicationWorkspaceBundle>;
   packageNames: readonly string[];
+  sourceRuntimeRoot?: string;
 }>): Promise<PluginAuthorBundledPrepublicationMaterialization> {
   const materializationRoot = createHappierTempDir({ purpose: 'plugin-author-packages' });
   let installRoot: string | undefined;
   try {
     const bundles = remapWorkspaceBundleDestinations({ materializationRoot, bundles: params.bundles });
-    const materializedPackageNames = materializePrepublicationWorkspacePackageRoots({
+    const materializedPackageNames = await materializeAuthorPackagesInChild({
       bundles,
       rootPackageNames: params.packageNames,
     });
+    if (params.sourceRuntimeRoot) {
+      const runtimeCommand = await ensureManagedJavaScriptRuntimeCommand(process.env);
+      if (!runtimeCommand) throw new Error('The Happier-managed JavaScript runtime is unavailable');
+      const compilerPath = resolveNativeTypeScriptBin(params.sourceRuntimeRoot);
+      await emitSourceAuthorDeclarations(materializedPackageNames.map(packageName =>
+        join(materializationRoot, 'node_modules', ...packageName.split('/'))), async (projectPath, workingDirectory) => {
+        const result = await spawn({ command: runtimeCommand,
+          args: [compilerPath, '-p', projectPath],
+          cwd: workingDirectory, env: process.env });
+        if (result.exitCode !== 0 || result.signal !== null) {
+          throw Object.assign(new Error('Source Plugin SDK declaration compilation failed'), {
+            code: result.signal ?? result.exitCode,
+            stderr: result.stderr,
+            stdout: result.stdout,
+          });
+        }
+      });
+    }
     // pnpm includes the file override's pathname in its virtual-store identity.
     // Hash the complete physical closure (including package identity/version),
     // never the random staging path, so unchanged preparations reuse that entry.
@@ -302,26 +319,24 @@ export async function materializePrepublicationAuthorWorkspacePackages(params: R
   }
 }
 
-async function materializeSourceCliBundledPrepublicationPackages(
+type SourceAuthorWorkspaceBuildOptions = Readonly<{
+  waitForAdmission?: boolean;
+  signal?: AbortSignal;
+}>;
+
+export async function materializeSourceCliBundledPrepublicationPackages(
   runtimeRoot: string,
   packageNames: readonly string[],
   projectRoot: string,
+  { waitForAdmission, signal }: SourceAuthorWorkspaceBuildOptions = {},
 ): Promise<PluginAuthorBundledPrepublicationMaterialization> {
   const repoRoot = findRepoRoot(runtimeRoot);
-  // Source execution does not prepare dist. The repository publisher owns
-  // compilation and its shared lock; author materialization must consume its
-  // current output rather than copying a previous SDK build into a new cache.
-  // This dynamically loaded repository build program is an untyped boundary.
+  // The repository publisher is loaded only by the source workspace host.
   const publisher: unknown = await import(pathToFileURL(join(runtimeRoot, 'scripts', 'buildSharedDeps.mjs')).href);
-  if (!isRecord(publisher) || typeof publisher.syncSharedDepsForSourceDev !== 'function') {
+  if (!isRecord(publisher) || typeof publisher.prepareSourceDevAuthorPackages !== 'function') {
     throw new Error('The source Happier CLI public author package publisher is unavailable');
   }
-  await publisher.syncSharedDepsForSourceDev({
-    repoRoot,
-    workspaceNames: packageNames.map((name) => name.slice('@happier-dev/'.length)),
-    publishBundledPluginArtifacts: false,
-    prepareBundledPluginCompilerInputs: false,
-  });
+  await publisher.prepareSourceDevAuthorPackages({ repoRoot, packageNames, waitForAdmission, signal });
   return await materializePrepublicationAuthorWorkspacePackages({
     projectRoot,
     bundles: resolveWorkspaceBundlesFromPackageJson({
@@ -352,17 +367,20 @@ async function materializePackagedCliBundledPrepublicationPackages(params: Reado
   runtimePackageJson: RuntimePackageJson;
   packageNames: readonly string[];
   projectRoot: string;
+  sourceRuntime: boolean;
 }>): Promise<PluginAuthorBundledPrepublicationMaterialization> {
   return await materializePrepublicationAuthorWorkspacePackages({
     projectRoot: params.projectRoot,
     bundles: resolvePackagedCliBundledWorkspaceBundles(params),
     packageNames: params.packageNames,
+    ...(params.sourceRuntime ? { sourceRuntimeRoot: params.runtimeRoot } : {}),
   });
 }
 
 async function materializeBundledPrepublicationPackages(
   packageNames: readonly string[],
   projectRoot: string,
+  workspaceBuild: SourceAuthorWorkspaceBuildOptions,
 ): Promise<PluginAuthorBundledPrepublicationMaterialization> {
   const runtimeAuthority = resolveAuthoritativePackagedRuntimeProjectRoot();
   if (!runtimeAuthority) {
@@ -372,13 +390,14 @@ async function materializeBundledPrepublicationPackages(
   assertPluginAuthorPrepublicationRuntimeDeclarations(runtimeRoot, packageNames);
   const runtimePackageJson = readRuntimePackageJson(runtimeRoot);
   if (isSourceWorkspaceAuthoringAuthority(runtimeAuthority)) {
-    return await materializeSourceCliBundledPrepublicationPackages(runtimeRoot, packageNames, projectRoot);
+    return await materializeSourceCliBundledPrepublicationPackages(runtimeRoot, packageNames, projectRoot, workspaceBuild);
   }
   return await materializePackagedCliBundledPrepublicationPackages({
     runtimeRoot,
     runtimePackageJson,
     packageNames,
     projectRoot,
+    sourceRuntime: runtimeAuthority.provenance === 'source-module' || runtimeAuthority.provenance === 'source-snapshot',
   });
 }
 
@@ -642,6 +661,7 @@ export async function runManagedPluginPnpm(
     projectRoot: string;
     args: readonly string[];
     sdkRegistryOrigin?: string | null;
+    waitForWorkspaceBuildAdmission?: boolean;
     signal?: AbortSignal;
   }>,
   deps: Pick<
@@ -675,7 +695,10 @@ export async function runManagedPluginPnpm(
     args: params.args,
     ...(params.signal ? { signal: params.signal } : {}),
     materialize: deps.materializeBundledPrepublicationPackages
-      ?? ((packageNames) => materializeBundledPrepublicationPackages(packageNames, projectRoot)),
+      ?? ((packageNames) => materializeBundledPrepublicationPackages(packageNames, projectRoot, {
+        waitForAdmission: params.waitForWorkspaceBuildAdmission,
+        ...(params.signal ? { signal: params.signal } : {}),
+      })),
   });
   try {
     return {
@@ -787,8 +810,8 @@ export async function preparePluginAuthorDependencies(
       ok: false,
       projectRoot,
       diagnostic: createDiagnostic(
-        'plugin_author_tool_failed',
-        error instanceof Error ? error.message : 'Plugin author dependency preparation failed',
+        readPluginAuthorAdmissionRefusalCode(error) ?? 'plugin_author_tool_failed',
+        childToolFailureMessage(error, 'Plugin author dependency preparation failed'),
       ),
     };
   }
@@ -811,37 +834,6 @@ function failedResult(params: Readonly<{
     projectRoot: params.projectRoot,
     diagnostics: [params.diagnostic],
   };
-}
-
-function processFailureMessage(operation: PluginAuthorToolchainOperation, result: PluginAuthorToolchainSpawnResult): string {
-  const detail = `${result.stderr}\n${result.stdout}`.trim();
-  const suffix = detail ? `: ${detail}` : '';
-  return `Plugin development ${operation} failed with ${result.signal ?? result.exitCode ?? 'unknown status'}${suffix}`;
-}
-
-/**
- * The one author-facing projection of a failed toolchain process. The compiler,
- * the test runner, and the Plugin UI builder all report `file(line,column)` or
- * `file:line:column` relative to the project root they were spawned in, so the
- * first contained location in their output is the line the author must fix.
- * `stderr` is read before `stdout` because a tool that separates them puts the
- * failure there.
- */
-function processFailureDiagnostic(params: Readonly<{
-  operation: PluginAuthorToolchainOperation;
-  projectRoot: string;
-  code: PluginAuthorToolchainDiagnostic['code'];
-  result: PluginAuthorToolchainSpawnResult;
-}>): PluginAuthorToolchainDiagnostic {
-  const source = findPluginDiagnosticSourceLocation({
-    texts: [params.result.stderr, params.result.stdout],
-    sourceRoot: params.projectRoot,
-  });
-  return createDiagnostic(
-    params.code,
-    processFailureMessage(params.operation, params.result),
-    source ?? undefined,
-  );
 }
 
 function isApprovedManagedPnpmCommand(
@@ -913,7 +905,7 @@ export async function classifyPluginAuthorDaemonBuild(
   }
   const manifestPath = join(projectRoot, PLUGIN_MANIFEST_RELATIVE_PATH);
   const manifestAuthority = 'external' as const;
-  const manifestRead = await readPluginManifest({ manifestPath, manifestAuthority, sourceProvenance: 'localSource' });
+  const manifestRead = await readPluginManifest({ manifestPath, manifestAuthority, sourceProvenance: 'localSource', purpose: 'authoring' });
   if (!manifestRead.ok) {
     if (manifestRead.diagnostics.every((diagnostic) => diagnostic.code === 'plugin_manifest_missing')) {
       return 'required';
@@ -962,7 +954,7 @@ export type PluginUiArtifactBuildResult =
  * runs from source. The CLI development loop only observes and submits edits.
  */
 export async function runPluginUiArtifactBuild(
-  params: Readonly<{ projectRoot: string; manifest?: ParsedPluginManifestV2; signal?: AbortSignal }>,
+  params: Readonly<{ projectRoot: string; development?: boolean; manifest?: ParsedPluginManifestV2; signal?: AbortSignal }>,
   deps: PluginAuthorToolchainDeps = defaultDeps,
 ): Promise<PluginUiArtifactBuildResult> {
   let projectRoot: string;
@@ -1031,7 +1023,9 @@ export async function runPluginUiArtifactBuild(
         command: runtimeCommand,
         args: resolvePluginUiBuildArguments({ projectRoot, builderPath: uiBuildBin, manifestPath }),
         cwd: projectRoot,
-        env: deps.processEnv,
+        env: params.development
+          ? { ...deps.processEnv, HAPPIER_PLUGIN_UI_BUILD_FROM_SOURCE: '1' }
+          : deps.processEnv,
         ...(params.signal ? { signal: params.signal } : {}),
       });
     } finally {
@@ -1053,13 +1047,30 @@ export async function runPluginUiArtifactBuild(
   }, (result) => result.ok);
 }
 
+type PluginAuthorToolchainInput = Readonly<{
+  operation: PluginAuthorToolchainOperation;
+  projectRoot: string;
+  sdkRegistryOrigin?: string | null;
+  signal?: AbortSignal;
+}>;
+
 export async function runPluginAuthorToolchain(
-  params: Readonly<{
-    operation: PluginAuthorToolchainOperation;
-    projectRoot: string;
-    sdkRegistryOrigin?: string | null;
-    signal?: AbortSignal;
-  }>,
+  params: PluginAuthorToolchainInput,
+  deps: PluginAuthorToolchainDeps = defaultDeps,
+): Promise<PluginAuthorToolchainResult> {
+  return await runPluginAuthorToolchainImplementation(params, deps);
+}
+
+/** Run the ordinary author tests after the caller has prepared the candidate. */
+export async function runPreparedPluginAuthorTests(
+  params: Readonly<{ projectRoot: string; signal?: AbortSignal }>,
+  deps: PluginAuthorToolchainDeps = defaultDeps,
+): Promise<PluginAuthorToolchainResult> {
+  return await runPluginAuthorToolchainImplementation({ ...params, operation: 'test', preparedTest: true }, deps);
+}
+
+async function runPluginAuthorToolchainImplementation(
+  params: PluginAuthorToolchainInput & Readonly<{ preparedTest?: boolean }>,
   deps: PluginAuthorToolchainDeps = defaultDeps,
 ): Promise<PluginAuthorToolchainResult> {
   let projectRoot: string;
@@ -1081,7 +1092,7 @@ export async function runPluginAuthorToolchain(
     let daemonBuildClassification: PluginAuthorDaemonBuildClassification | undefined;
     let runtimeCommand: string | undefined;
     if (params.operation !== 'install') {
-      if (params.operation === 'build' || params.operation === 'test') {
+      if (!params.preparedTest && (params.operation === 'build' || params.operation === 'test')) {
         // Reject an author shape that cannot be built before mutating its
         // dependency tree. This validates the command boundary; it is not a
         // compiler or candidate-materialization step.
@@ -1119,9 +1130,9 @@ export async function runPluginAuthorToolchain(
     // build, or test adds no compiler evidence; dependency refresh stays the
     // explicit `plugins dev install` operation. An explicit registry selection
     // is itself a request to rematerialize from that source.
-    const shouldPrepareDependencies = params.operation === 'install'
+    const shouldPrepareDependencies = !params.preparedTest && (params.operation === 'install'
       || typeof params.sdkRegistryOrigin === 'string'
-      || !(await isPluginAuthorRootMaterialized(projectRoot));
+      || !(await isPluginAuthorRootMaterialized(projectRoot)));
     if (shouldPrepareDependencies) {
       const dependencyPreparation = await preparePluginAuthorDependencies({
         projectRoot,
@@ -1167,50 +1178,52 @@ export async function runPluginAuthorToolchain(
 
     {
       if (params.operation === 'test') {
-        const compilerPath = deps.resolveNativeTypeScriptBin(projectRoot);
-        await rm(join(projectRoot, PLUGIN_AUTHOR_TEST_OUTPUT_PATH), { recursive: true, force: true });
-        await rm(join(projectRoot, PLUGIN_AUTHOR_TEST_BUILD_INFO_PATH), { force: true });
-        const compileResult = await deps.spawn({
-          command: runtimeCommand,
-          args: [
-            compilerPath,
-            '--noEmit',
-            'false',
-            '--outDir',
-            PLUGIN_AUTHOR_TEST_OUTPUT_PATH,
-            '--tsBuildInfoFile',
-            PLUGIN_AUTHOR_TEST_BUILD_INFO_PATH,
-            '-p',
-            'tsconfig.json',
-          ],
-          cwd: projectRoot,
-          env: deps.processEnv,
-          ...(params.signal ? { signal: params.signal } : {}),
-        });
-        if (compileResult.exitCode !== 0 || compileResult.signal !== null) {
-          return failedResult({
-            operation: params.operation,
-            projectRoot,
-            diagnostic: processFailureDiagnostic({
+        if (!params.preparedTest) {
+          const compilerPath = deps.resolveNativeTypeScriptBin(projectRoot);
+          await rm(join(projectRoot, PLUGIN_AUTHOR_TEST_OUTPUT_PATH), { recursive: true, force: true });
+          await rm(join(projectRoot, PLUGIN_AUTHOR_TEST_BUILD_INFO_PATH), { force: true });
+          const compileResult = await deps.spawn({
+            command: runtimeCommand,
+            args: [
+              compilerPath,
+              '--noEmit',
+              'false',
+              '--outDir',
+              PLUGIN_AUTHOR_TEST_OUTPUT_PATH,
+              '--tsBuildInfoFile',
+              PLUGIN_AUTHOR_TEST_BUILD_INFO_PATH,
+              '-p',
+              'tsconfig.json',
+            ],
+            cwd: projectRoot,
+            env: deps.processEnv,
+            ...(params.signal ? { signal: params.signal } : {}),
+          });
+          if (compileResult.exitCode !== 0 || compileResult.signal !== null) {
+            return failedResult({
               operation: params.operation,
               projectRoot,
-              code: 'plugin_author_tool_failed',
-              result: compileResult,
-            }),
-          });
-        }
-        await bundlePluginDaemonRuntimeIfRequired(projectRoot, deps, daemonBuildClassification);
-        const uiBuildResult = await runPluginUiArtifactBuild({
-          projectRoot,
-          ...(params.signal ? { signal: params.signal } : {}),
-        }, deps);
-        if (!uiBuildResult.ok) {
-          return {
-            ok: false,
-            operation: params.operation,
+              diagnostic: processFailureDiagnostic({
+                operation: params.operation,
+                projectRoot,
+                code: 'plugin_author_tool_failed',
+                result: compileResult,
+              }),
+            });
+          }
+          await bundlePluginDaemonRuntimeIfRequired(projectRoot, deps, daemonBuildClassification);
+          const uiBuildResult = await runPluginUiArtifactBuild({
             projectRoot,
-            diagnostics: uiBuildResult.diagnostics,
-          };
+            ...(params.signal ? { signal: params.signal } : {}),
+          }, deps);
+          if (!uiBuildResult.ok) {
+            return {
+              ok: false,
+              operation: params.operation,
+              projectRoot,
+              diagnostics: uiBuildResult.diagnostics,
+            };
+          }
         }
         invocation = {
           command: runtimeCommand,
@@ -1280,7 +1293,7 @@ export async function runPluginAuthorToolchain(
       diagnostic: createDiagnostic(
         error instanceof PluginAuthorBundlerUnavailableError
           ? 'plugin_author_managed_tool_unavailable'
-          : 'plugin_author_tool_failed',
+          : readPluginAuthorAdmissionRefusalCode(error) ?? 'plugin_author_tool_failed',
         error instanceof Error ? error.message : `Plugin author ${params.operation} failed`,
       ),
     });

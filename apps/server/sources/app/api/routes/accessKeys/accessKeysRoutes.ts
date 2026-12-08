@@ -2,6 +2,7 @@ import { Fastify } from "../../types";
 import { z } from "zod/mini";
 import { log } from "@/utils/logging/log";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
+import { SessionMachineAccessKeyParamsSchema, SessionMachineAccessKeyCreateBodySchema } from '@/app/accessKeys/sessionMachineAccessKeyRequest';
 import {
     createSessionMachineAccessKeyInTx,
     readSessionMachineAccessKeyInTx,
@@ -14,10 +15,7 @@ export function accessKeysRoutes(app: Fastify) {
     app.get('/v1/access-keys/:sessionId/:machineId', {
         preHandler: app.authenticate,
         schema: {
-            params: z.object({
-                sessionId: z.string(),
-                machineId: z.string()
-            }),
+            params: SessionMachineAccessKeyParamsSchema,
             response: {
                 200: z.object({
                     accessKey: z.nullable(z.object({
@@ -63,7 +61,7 @@ export function accessKeysRoutes(app: Fastify) {
                 }
             });
         } catch (error) {
-            log({ module: 'api', level: 'error' }, `Failed to get access key: ${error}`);
+            log({ module: 'api', level: 'error', error }, 'Failed to get access key');
             return reply.code(500).send({ error: 'Failed to get access key' });
         }
     });
@@ -72,13 +70,8 @@ export function accessKeysRoutes(app: Fastify) {
     app.post('/v1/access-keys/:sessionId/:machineId', {
         preHandler: app.authenticate,
         schema: {
-            params: z.object({
-                sessionId: z.string(),
-                machineId: z.string()
-            }),
-            body: z.object({
-                data: z.string()
-            }),
+            params: SessionMachineAccessKeyParamsSchema,
+            body: SessionMachineAccessKeyCreateBodySchema,
             response: {
                 200: z.object({
                     success: z.boolean(),
@@ -109,7 +102,7 @@ export function accessKeysRoutes(app: Fastify) {
         try {
             const created = await inTx(tx => createSessionMachineAccessKeyInTx(tx, {
                 accountId: userId, machineId, sessionId, data,
-            }), { isolationLevel: "Serializable" /* Key creation composes Session correspondence with current Machine installation/access admission. */ });
+            }));
 
             if (!created.ok) {
                 return created.reason === "binding-not-found"
@@ -131,7 +124,7 @@ export function accessKeysRoutes(app: Fastify) {
                 }
             });
         } catch (error) {
-            log({ module: 'api', level: 'error' }, `Failed to create access key: ${error}`);
+            log({ module: 'api', level: 'error', error }, 'Failed to create access key');
             return reply.code(500).send({ error: 'Failed to create access key' });
         }
     });
@@ -140,10 +133,7 @@ export function accessKeysRoutes(app: Fastify) {
     app.put('/v1/access-keys/:sessionId/:machineId', {
         preHandler: app.authenticate,
         schema: {
-            params: z.object({
-                sessionId: z.string(),
-                machineId: z.string()
-            }),
+            params: SessionMachineAccessKeyParamsSchema,
             body: z.object({
                 data: z.string(),
                 expectedVersion: z.number().check(z.int(), z.minimum(0))
@@ -182,7 +172,7 @@ export function accessKeysRoutes(app: Fastify) {
                 sessionId,
                 data,
                 expectedVersion,
-            }), { isolationLevel: "Serializable" /* Key CAS does not itself guard the separately read Machine admission and Session binding. */ });
+            }));
 
             if (!updated.ok) {
                 if (updated.reason === "not-found") {
@@ -203,7 +193,7 @@ export function accessKeysRoutes(app: Fastify) {
                 version: updated.version
             });
         } catch (error) {
-            log({ module: 'api', level: 'error' }, `Failed to update access key: ${error}`);
+            log({ module: 'api', level: 'error', error }, 'Failed to update access key');
             return reply.code(500).send({
                 success: false,
                 error: 'Failed to update access key'

@@ -1,9 +1,10 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import * as z from 'zod/mini';
-import { ActionSurfaceSchema, type ActionSurfaces } from '../actionSpecs.js';
+import * as z from '../../zodRuntimePolicy.js';
+import { ActionSurfaceSchema, type ActionSurfaces } from '../metadata.js';
 import type { ActionExecutorContext } from './types.js';
 import { normalizeId } from './inputReading.js';
-import { type ActionId } from '../actionIds.js';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from '../actionIds.js';
+import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation } from '../invocationAuthority.js';
 import type { ActionExecuteFailure } from './types.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { assertNonEscalatingPermissionMode, resolveEffectivePermissionMode, resolveNearestPermissionModeAtOrBelow, type PermissionEscalationDecision } from '../permissionPrivilege.js';
@@ -30,10 +31,16 @@ export function normalizeActionCallerContext(ctx: ActionExecutorContext): Action
     actionCaller: { ...ctx.actionCaller, sessionId } } : null;
 }
 
-export function sessionAttestedContextCallerFailure(
+export function sessionBirthCallerFailure(
   actionId: ActionId, input: unknown, ctx: ActionExecutorContext,
 ): ActionExecuteFailure | null {
-  if (actionId !== 'session.spawn_new' || readRecord(input).attestedContext === undefined) return null;
+  if (actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1) return null;
+  const birth = readRecord(input);
+  if (birth.sideChatUiRouteV1 !== undefined
+    && !isPresentUserHostInvocation(ctx) && !isHomeAdmittedPresentUserHostInvocation(ctx, actionId)) {
+    return { ok: false, errorCode: 'permission_denied', error: 'permission_denied' };
+  }
+  if (birth.attestedContext === undefined) return null;
   if (ctx.surface === 'plugin' && ctx.actionCaller?.kind === 'plugin'
     && normalizeId(ctx.actionCaller.pluginId)) return null;
   return { ok: false, errorCode: 'session_attested_context_forbidden', error: 'session_attested_context_forbidden' };
@@ -159,7 +166,7 @@ export function resolveAgentEffectivePermission(
   if (!isAgentCaller(ctx)) {
     return { ok: true, effectiveCallerMode: null };
   }
-  if (!Object.prototype.hasOwnProperty.call(ctx, 'causalPermissionAuthority')) {
+  if (!Object.prototype.hasOwnProperty.call(ctx, 'causalPermissionAuthority') || ctx.causalPermissionAuthority === null) {
     return { ok: true, effectiveCallerMode: ctx.callerPermissionMode ?? 'default' };
   }
 
@@ -196,10 +203,11 @@ export function resolveWorkflowActionContext(
     if (effective.effectiveCallerMode === null) {
       return { ok: false, error: causalPermissionAuthorityFailure() };
     }
+    const { causalPermissionAuthority: _rawCausalPermissionAuthority, ...callerContext } = ctx;
     return {
       ok: true,
       context: Object.freeze({
-        ...ctx,
+        ...callerContext,
         callerPermissionMode: effective.effectiveCallerMode,
         ...(effective.causalPermissionAuthority
           ? { causalPermissionAuthority: effective.causalPermissionAuthority }
@@ -219,6 +227,7 @@ export function assertAgentPermission(
   ctx: ActionExecutorContext,
   requestedMode: unknown,
   supportedModes?: readonly string[],
+  defaultMode?: string,
 ): AgentPermissionResolution {
   const effective = resolveAgentEffectivePermission(ctx, supportedModes);
   if (!effective.ok) return effective;
@@ -226,6 +235,9 @@ export function assertAgentPermission(
     return { ok: true, permissionDecision: null };
   }
   const hasRequestedMode = typeof requestedMode === 'string' && requestedMode.trim().length > 0;
+  const preferred = !hasRequestedMode && defaultMode
+    ? assertNonEscalatingPermissionMode({ requestedMode: defaultMode, callerMode: effective.effectiveCallerMode, supportedModes })
+    : null;
   return {
     ok: true,
     permissionDecision: hasRequestedMode
@@ -234,7 +246,7 @@ export function assertAgentPermission(
           callerMode: effective.effectiveCallerMode,
           supportedModes,
         })
-      : resolveNearestPermissionModeAtOrBelow({
+      : preferred?.ok ? preferred : resolveNearestPermissionModeAtOrBelow({
           requestedMode: undefined,
           callerMode: effective.effectiveCallerMode,
           supportedModes,
@@ -283,7 +295,11 @@ export function resolveSessionMessageSendAdmission(
     ctx,
     permissionResolution.causalPermissionAuthority,
   );
-  if (isAgentCaller(ctx) && ctx.actionCaller?.kind !== 'plugin' && !sessionInputSource) {
+  if (ctx.actionCaller?.kind === 'workflowRun') {
+    if (ctx.workflowSessionInput?.runId !== ctx.actionCaller.runId) {
+      return { ok: false, error: causalPermissionAuthorityFailure() };
+    }
+  } else if (isAgentCaller(ctx) && ctx.actionCaller?.kind !== 'plugin' && !sessionInputSource) {
     return { ok: false, error: causalPermissionAuthorityFailure() };
   }
   return {

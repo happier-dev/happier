@@ -1,6 +1,7 @@
+import type { TriageListSortV1 } from '@happier-dev/triage-protocol/v1';
 import type { TriageEntryRefV1, TriageSourceInstanceIdV1 } from '@happier-dev/triage-protocol/v1';
 
-import { sameTriageSourceIdentity } from '../../corpus/identity/components.js';
+import { sameTriageEntryReference as sameTriageEntryRefV1 } from '../../corpus/identity/components.js';
 import {
   CORPUS_DEFAULT_SMART_POLICY_V1,
   type CorpusSmartPolicyV1,
@@ -35,9 +36,8 @@ import { hasSelectedTriageFacetV1 } from './narrowing.js';
  *
  * **`selectedViewId` is carried here**, and it now has a real producer. The
  * list's own compact **Views** control (`ui/views/control.tsx`) creates,
- * renames, selects and removes views, so selecting a view is an explicit
- * Account KV mutation whose applied projection becomes this
- * lens, id included.
+ * renames, selects and removes views. Selection applies the stored lens through
+ * the host's device-local page location, id included, without an Account KV write.
  *
  * Two rules about it are load-bearing:
  *
@@ -114,7 +114,11 @@ export type TriageFilterFacetValueV1 =
   | Readonly<{ facet: 'types'; value: CorpusTypeFilterValueV1 }>
   | Readonly<{ facet: 'scopes'; value: CorpusScopeFilterValueV1 }>
   | Readonly<{ facet: 'states'; value: CorpusStateFilterValueV1 }>
-  | Readonly<{ facet: 'attention'; value: CorpusAttentionFilterValueV1 }>;
+  | Readonly<{ facet: 'attention'; value: CorpusAttentionFilterValueV1 }>
+  /** A label the reader narrows by (`G8′`); the window's census names the labels it saw. */
+  | Readonly<{ facet: 'labels'; value: string }>
+  /** Only tasks ready to take: every blocker completed and nobody holds them (the protocol's readiness fact). */
+  | Readonly<{ facet: 'ready'; value: true }>;
 
 export type TriageSurfaceStateV1 = Readonly<{
   focus: TriageFocusV1 | null;
@@ -126,6 +130,7 @@ export type TriageSurfaceStateV1 = Readonly<{
    * `order` fields and no rule saying which one is authoritative.
    */
   order: TriageListOrderV1;
+  sort?: TriageListSortV1;
   /**
    * Carried whatever the order is. A reader who set the Smart precedence and
    * then looked at the list by date has not withdrawn the preference, so
@@ -189,9 +194,12 @@ export type TriageSurfaceActionV1 =
       visibleOrder: readonly TriageVisibleRowV1[];
     }>
   | Readonly<{ kind: 'orderChanged'; order: TriageSurfaceStateV1['order'] }>
+  | Readonly<{ kind: 'sortChanged'; sort: TriageListSortV1 }>
   /** One facet value in or out; every other facet is untouched. */
   | Readonly<{ kind: 'filterValueToggled' } & TriageFilterFacetValueV1>
   | Readonly<{ kind: 'filtersCleared' }>
+  /** One facet emptied whole (the filter editor's row remove); the other facets keep their values. */
+  | Readonly<{ kind: 'filterFacetCleared'; facet: TriageFilterFacetValueV1['facet'] }>
   | Readonly<{ kind: 'smartPolicyChanged'; smartPolicy: CorpusSmartPolicyV1 }>
   /**
    * One saved view's stored lens, applied whole (`core/SURFACE.md` §6.5).
@@ -209,6 +217,7 @@ export type TriageSurfaceActionV1 =
       query: string;
       filters: SurfaceFilterSelectionV1;
       order: TriageListOrderV1;
+      sort?: TriageListSortV1;
       smartPolicy: CorpusSmartPolicyV1;
     }>
   /** The named view is gone; the lens it produced is not. */
@@ -229,21 +238,7 @@ export const TRIAGE_SURFACE_INITIAL_STATE_V1: TriageSurfaceStateV1 = Object.free
   search: EMPTY_SEARCH,
 });
 
-/**
- * Structural identity over the four canonical `TriageEntryRefV1` components.
- *
- * Deliberately NOT a joined string. `core/CORPUS.md` §6 records the exact
- * contract-valid pair a delimiter join merges — `collisionScope 'origin␟region'`
- * with `entryId '42'` versus `collisionScope 'origin'` with `entryId '␟42'` —
- * and merging two entries into one row here would leave focus on a row that is
- * gone. Comparing components cannot collide at all.
- */
-export function sameTriageEntryRefV1(left: TriageEntryRefV1, right: TriageEntryRefV1): boolean {
-  return left.entryId === right.entryId
-    && left.collisionScope === right.collisionScope
-    && left.kindId === right.kindId
-    && sameTriageSourceIdentity(left.source, right.source);
-}
+export { sameTriageEntryRefV1 };
 
 /**
  * Whether two values of ONE facet are the same constraint.
@@ -263,7 +258,9 @@ export function sameTriageFilterValueV1(
   right: TriageFilterFacetValueV1,
 ): boolean {
   if (left.facet !== right.facet) return false;
-  if (left.facet === 'states' || left.facet === 'attention') return left.value === right.value;
+  if (left.facet === 'states' || left.facet === 'attention' || left.facet === 'labels' || left.facet === 'ready') {
+    return left.value === right.value;
+  }
   const other = right.value as CorpusSourceFilterValueV1;
   if (left.value.source.pluginId !== other.source.pluginId
     || left.value.source.localId !== other.source.localId) {
@@ -293,7 +290,15 @@ function toggleFilterValue(
   selection: TriageFilterFacetValueV1,
 ): SurfaceFilterSelectionV1 {
   const facet = selection.facet;
-  const current = filters[facet] as readonly TriageFilterFacetValueV1['value'][];
+  // Ready is one claimable choice rather than a set: pressing it again lifts it.
+  if (facet === 'ready') {
+    if (filters.ready === true) {
+      const { ready: _lifted, ...rest } = filters;
+      return Object.freeze(rest) as SurfaceFilterSelectionV1;
+    }
+    return Object.freeze({ ...filters, ready: true }) as SurfaceFilterSelectionV1;
+  }
+  const current = (filters[facet] ?? []) as readonly TriageFilterFacetValueV1['value'][];
   const index = current.findIndex((candidate) => sameTriageFilterValueV1(
     { facet, value: candidate } as TriageFilterFacetValueV1,
     selection,
@@ -373,7 +378,13 @@ export function reduceTriageSurfaceV1(
       return repairFocus(state, action.previousOrder, action.visibleOrder);
 
     case 'orderChanged':
-      return action.order === state.order ? state : { ...state, order: action.order };
+      if (action.order === state.order && state.sort === undefined) return state;
+      const { sort: _sort, ...named } = state;
+      return { ...named, order: action.order };
+
+    case 'sortChanged':
+      return state.sort?.field === action.sort.field && state.sort.direction === action.sort.direction
+        ? state : { ...state, sort: action.sort };
 
     case 'taskAudienceChanged':
       return state.filters.tasks === action.audience ? state
@@ -385,13 +396,20 @@ export function reduceTriageSurfaceV1(
     }
 
     case 'filtersCleared':
-      // The same predicate the rail uses to decide whether to offer **Clear
-      // filters** at all, so the control and the reducer cannot disagree about
-      // whether there is anything to clear.
-      return hasSelectedTriageFacetV1(state.filters)
+      return hasSelectedTriageFacetV1(state.filters) || (state.filters.tasks !== undefined && state.filters.tasks !== 'mine')
         ? { ...state, filters: state.filters.tasks === undefined ? TRIAGE_LIST_NO_FILTERS_V1
-          : { ...TRIAGE_LIST_NO_FILTERS_V1, tasks: state.filters.tasks } }
+          : { ...TRIAGE_LIST_NO_FILTERS_V1, tasks: 'mine' } }
         : state;
+
+    case 'filterFacetCleared': {
+      if (action.facet === 'ready') {
+        if (state.filters.ready === undefined) return state;
+        const { ready: _lifted, ...filters } = state.filters;
+        return { ...state, filters };
+      }
+      return (state.filters[action.facet]?.length ?? 0) === 0 ? state
+        : { ...state, filters: { ...state.filters, [action.facet]: [] } };
+    }
 
     case 'smartPolicyChanged':
       return action.smartPolicy.precedence[0] === state.smartPolicy.precedence[0]
@@ -405,6 +423,7 @@ export function reduceTriageSurfaceV1(
         search: { query: action.query, composing: null },
         filters: withPageAudience(action.filters),
         order: action.order,
+        sort: action.sort,
         smartPolicy: action.smartPolicy,
       };
 

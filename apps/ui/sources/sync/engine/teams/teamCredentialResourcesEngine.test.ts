@@ -1,17 +1,22 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import {
     TEAM_CREDENTIAL_ACTION_PATHS_V1,
     TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1,
     TeamCredentialResourceCatalogEntryV1Schema,
-    TeamCredentialResourceSummaryV1Schema,
     teamCredentialResourcesQueryKeyV1,
 } from '@happier-dev/protocol/teams';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
 import { createDeferred, standardCleanup } from '@/dev/testkit';
+import { teamCredentialDisplayNameFixture, teamCredentialResourceFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
+import { createModalModuleMock } from '@/dev/testkit/mocks/modal';
 
+// Native confirmation is the UI host boundary; policy and Action execution stay real.
+const confirmations: ReturnType<typeof createDeferred<boolean>>[] = [];
+const modal = createModalModuleMock();
+vi.doMock('@/modal', () => modal.module);
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
 const { createServerAccountScope } = await import('@/sync/domains/scope/serverAccountScope');
@@ -29,6 +34,8 @@ const {
     observeTeamCredentialResources,
     resetTeamsDirectoryEngineForTests,
 } = await import('./teamsDirectoryEngine');
+// Keep the real Action owner's cold module graph outside the per-case network waits.
+await import('@/sync/ops/actions/defaultActionExecutor');
 
 let scope: ServerAccountScope;
 let address: TeamAddress;
@@ -38,19 +45,15 @@ const DISCOVER = TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1;
 const viewer = { manageCredentials: true, offerOwnCredential: true };
 
 function credentialResource(id: string, teamId = 'team-1') {
-    return TeamCredentialResourceSummaryV1Schema.parse({
+    return teamCredentialResourceFixture({
         id, teamId, custodianAccountId: 'account',
-        displayName: 'Deep-linked credential', enabled: true, revision: 1,
-        disclosureCeiling: 'brokered_only', sessionUsePolicy: 'personal_allowed',
+        displayName: 'Deep-linked credential', revision: 1,
         source: null,
         sourcePresentation: {
             kind: 'provider', provider: {
                 identity: { pluginId: 'happier.provider.test', localId: 'provider' }, definitionRevision: 1,
             },
         },
-        requestPolicy: null, brokerPlacement: null, allMembersDeliveryMode: null,
-        groupGrants: [], memberGrants: [], readiness: { kind: 'available' }, recoveryAction: null,
-        brokerPresentation: { selectedTarget: null, eligibleTargets: [], selectedPool: null, eligiblePools: [] },
         createdAt: new Date(0).toISOString(), updatedAt: new Date(0).toISOString(),
     });
 }
@@ -67,6 +70,12 @@ function catalogResource(id: string) {
 }
 
 beforeEach(async () => {
+    confirmations.length = 0;
+    modal.spies.confirm.mockReset().mockImplementation(() => {
+        const answer = createDeferred<boolean>();
+        confirmations.push(answer);
+        return answer.promise;
+    });
     resetTeamsDirectoryEngineForTests();
     resetTeamsSnapshotsForTests();
     await home.reset();
@@ -77,6 +86,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+    for (const answer of confirmations) answer.resolve(false);
     standardCleanup();
     resetTeamsDirectoryEngineForTests();
     resetTeamsSnapshotsForTests();
@@ -84,6 +94,38 @@ afterEach(async () => {
 });
 
 describe('Team credential resource observations', () => {
+    it.each(['list', 'detail', 'catalog'] as const)('refreshes demanded credential %s when material changes on another client', async kind => {
+        const resource = credentialResource('material-resource');
+        const path = kind === 'list' ? LIST : kind === 'detail' ? GET : DISCOVER;
+        const actionId = kind === 'list' ? 'teams.credentials.list' : kind === 'detail' ? 'teams.credentials.get' : 'teams.credentials.entitled.list';
+        await home.requireUiApproval(scope.serverId, actionId);
+        const answer = (name: string) => {
+            const displayName = teamCredentialDisplayNameFixture(name);
+            home.answer(scope.serverId, path, { body: kind === 'list'
+                ? { resources: [{ ...resource, displayName }], nextCursor: null, viewer }
+                : kind === 'detail' ? { ...resource, displayName }
+                    : { resources: [{ ...catalogResource(resource.id), displayName }], nextCursor: null, failures: [] } });
+        };
+        answer('Before material');
+        const release = kind === 'list' ? observeTeamCredentialResources(scope, address)
+            : kind === 'detail' ? observeTeamCredentialResource(scope, address, resource.id)
+                : observeTeamCredentialResourceCatalog(scope, address);
+        const read = () => kind === 'list' ? getTeamCredentialResourcesSnapshot(scope, address)?.data?.[0]
+            : kind === 'detail' ? getTeamCredentialResourceSnapshot(scope, address, resource.id)?.data
+                : getTeamCredentialResourceCatalogSnapshot(scope, address)?.data?.[0];
+        try {
+            await waitForHomeGovernance(() => expect(confirmations.length).toBe(1));
+            confirmations[0]!.resolve(true);
+            await waitForHomeGovernance(() => expect(read()?.displayName).toEqual(teamCredentialDisplayNameFixture('Before material')));
+            answer('After material');
+            publishHomeAccountChange(scope.serverId, [TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1]);
+            await waitForHomeGovernance(() => expect(confirmations.length).toBe(2));
+            confirmations[1]!.resolve(true);
+            await waitForHomeGovernance(() => expect(read()?.displayName).toEqual(teamCredentialDisplayNameFixture('After material')));
+            expect(home.requestsFor(path)).toHaveLength(2);
+        } finally { release(); }
+    });
+
     it.each(['list', 'detail', 'catalog'] as const)('releases an abandoned Ask-first credential %s before reobservation', async kind => {
         const actionId = kind === 'list' ? 'teams.credentials.list' : kind === 'detail' ? 'teams.credentials.get' : 'teams.credentials.entitled.list';
         const path = kind === 'list' ? LIST : kind === 'detail' ? GET : DISCOVER;
@@ -98,28 +140,28 @@ describe('Team credential resource observations', () => {
             : kind === 'detail' ? getTeamCredentialResourceSnapshot(scope, address, resource.id)
                 : getTeamCredentialResourceCatalogSnapshot(scope, address);
         const first = observe();
-        await waitForHomeGovernance(() => expect(home.artifacts(scope.serverId).list().length).toBe(1));
+        await waitForHomeGovernance(() => expect(confirmations.length).toBe(1));
         first();
         const second = observe();
         try {
-            await waitForHomeGovernance(() => expect(home.artifacts(scope.serverId).list().length).toBe(2));
+            await waitForHomeGovernance(() => expect(confirmations.length).toBe(2));
             expect(home.requestsFor(path)).toHaveLength(0);
-            await decideApprovalAsInbox(scope.serverId, home.artifacts(scope.serverId).list()[1]!.id, 'approve');
+            confirmations[1]!.resolve(true);
             await waitForHomeGovernance(() => expect(read()).toMatchObject({ status: 'ready', stale: false }));
             expect(home.requestsFor(path)).toHaveLength(1);
         } finally { second(); }
     });
 
-    it('keeps the catalog set approval alive while another demanded Team still needs it', async () => {
+    it('keeps the catalog set confirmation alive while another demanded Team still needs it', async () => {
         await home.requireUiApproval(scope.serverId, 'teams.credentials.entitled.list');
         const other = { ...address, teamId: 'team-2' };
         home.answer(scope.serverId, DISCOVER, { body: { resources: [], nextCursor: null, failures: [] } });
         const releaseFirst = observeTeamCredentialResourceCatalog(scope, address);
         const releaseOther = observeTeamCredentialResourceCatalog(scope, other);
         try {
-            await waitForHomeGovernance(() => expect(home.artifacts(scope.serverId).list().length).toBe(1));
+            await waitForHomeGovernance(() => expect(confirmations.length).toBe(1));
             releaseFirst();
-            await decideApprovalAsInbox(scope.serverId, home.artifacts(scope.serverId).list()[0]!.id, 'approve');
+            confirmations[0]!.resolve(true);
             await waitForHomeGovernance(() => expect(getTeamCredentialResourceCatalogSnapshot(scope, other)).toMatchObject({ status: 'ready', stale: false }));
             expect(getTeamCredentialResourceCatalogSnapshot(scope, address)).toMatchObject({ data: null, stale: true });
             expect(home.requestsFor(DISCOVER)).toHaveLength(1);
@@ -134,24 +176,24 @@ describe('Team credential resource observations', () => {
         const releaseOther = observeTeamCredentialResourceCatalog(scope, other);
         let releaseReturned = () => {};
         try {
-            await waitForHomeGovernance(() => expect(home.artifacts(scope.serverId).list().length).toBe(1));
-            const original = home.artifacts(scope.serverId).list()[0]!;
+            await waitForHomeGovernance(() => expect(confirmations.length).toBe(1));
+            const original = confirmations[0]!;
             first();
             releaseReturned = observeTeamCredentialResourceCatalog(scope, address);
-            await waitForHomeGovernance(() => expect(home.artifacts(scope.serverId).list().length).toBe(2));
+            await waitForHomeGovernance(() => expect(confirmations.length).toBe(2));
             expect(home.requestsFor(DISCOVER)).toHaveLength(0);
-            await decideApprovalAsInbox(scope.serverId, home.artifacts(scope.serverId).list()[1]!.id, 'approve');
+            confirmations[1]!.resolve(true);
             await waitForHomeGovernance(() => expect(getTeamCredentialResourceCatalogSnapshot(scope, address)).toMatchObject({ status: 'ready', stale: false }));
             const returned = getTeamCredentialResourceCatalogSnapshot(scope, address);
             expect(getTeamCredentialResourceCatalogSnapshot(scope, other)?.status).toBe('loading');
-            await decideApprovalAsInbox(scope.serverId, original.id, 'approve');
+            original.resolve(true);
             await waitForHomeGovernance(() => expect(getTeamCredentialResourceCatalogSnapshot(scope, other)).toMatchObject({ status: 'ready', stale: false }));
             expect(getTeamCredentialResourceCatalogSnapshot(scope, address)).toBe(returned);
             expect(home.requestsFor(DISCOVER)).toHaveLength(2);
         } finally { first(); releaseOther(); releaseReturned(); }
     });
 
-    it('delivers each approved 50-Team application set to its still-mounted catalog without redispatch', async () => {
+    it('delivers one confirmed 50-Team application set to its still-mounted catalog without redispatch', async () => {
         await home.requireUiApproval(scope.serverId, 'teams.credentials.entitled.list');
         const addresses = Array.from({ length: 50 }, (_, index) => createTeamAddress(scope.serverId, `team-${index}`)!);
         const application = {
@@ -159,21 +201,22 @@ describe('Team credential resource observations', () => {
             implementationIdentity: { pluginId: 'happier.provider.test', localId: 'test' },
             endpointTemplateId: 'responses', protocol: 'openai-responses',
         } as const;
-        home.answer(scope.serverId, DISCOVER, { select: input => ({ body: {
-            resources: addresses.map(target => ({
-                ...catalogResource(`${target.teamId}-${typeof input === 'object' && input !== null && 'application' in input ? 'app' : 'generic'}`),
-                teamId: target.teamId,
-            })), nextCursor: null, failures: [],
-        } }) });
+        const rows = (suffix: string) => addresses.map(target => ({
+            ...catalogResource(`${target.teamId}-${suffix}`), teamId: target.teamId,
+        }));
+        home.answer(scope.serverId, DISCOVER, { body: {
+            resources: rows('generic'), nextCursor: null, failures: [],
+            applicationPages: [{ resources: rows('app'), nextCursor: null }],
+        } });
         const releases = addresses.flatMap(target => [
             observeTeamCredentialResourceCatalog(scope, target),
             observeTeamCredentialResourceCatalog(scope, target, application),
         ]);
         try {
-            await waitForHomeGovernance(() => expect(home.artifacts(scope.serverId).list().length).toBe(2));
+            await waitForHomeGovernance(() => expect(confirmations.length).toBe(1));
             expect(home.requestsFor(DISCOVER)).toHaveLength(0);
-            for (const artifact of home.artifacts(scope.serverId).list()) {
-                expect(await decideApprovalAsInbox(scope.serverId, artifact.id, 'approve')).toMatchObject({ ok: true });
+            for (const artifact of confirmations) {
+                artifact.resolve(true);
             }
             await waitForHomeGovernance(() => {
                 for (const target of addresses) for (const app of [undefined, application]) {
@@ -185,49 +228,145 @@ describe('Team credential resource observations', () => {
                     .toMatchObject({ status: 'ready', stale: false,
                         data: [{ id: `${target.teamId}-${app ? 'app' : 'generic'}` }], error: null });
             }
-            expect(home.artifacts(scope.serverId).list().length).toBe(2);
+            expect(confirmations.length).toBe(1);
             const requests = home.requestsFor(DISCOVER);
-            expect(requests).toHaveLength(2);
-            expect(requests.map(request => request.input)).toEqual(expect.arrayContaining([
-                expect.objectContaining({ teamIds: addresses.map(target => target.teamId) }),
-                expect.objectContaining({ teamIds: addresses.map(target => target.teamId), application }),
-            ]));
+            expect(requests).toHaveLength(1);
+            expect(requests[0]?.input).toMatchObject({
+                teamIds: addresses.map(target => target.teamId), applications: [application],
+            });
         } finally { releases.forEach(release => release()); }
     });
 
-    it.each(['reject', 'cancel'] as const)('keeps a %s approval as the exact refusal for every Team in the set', async decision => {
+    it('coalesces the generic and two application catalogs admitted together', async () => {
+        const applications = ['responses', 'alternate'].map(endpointTemplateId => ({
+            agentTargetKey: 'agent:happier.agent.codex/codex',
+            implementationIdentity: { pluginId: 'happier.provider.test', localId: 'test' },
+            endpointTemplateId, protocol: 'openai-responses' as const,
+        }));
+        home.answer(scope.serverId, DISCOVER, { body: {
+            resources: [catalogResource('generic')], nextCursor: null, failures: [],
+            applicationPages: applications.map(application => ({
+                resources: [catalogResource(application.endpointTemplateId)], nextCursor: null,
+            })),
+        } });
+        const releases = [undefined, ...applications].map(application =>
+            observeTeamCredentialResourceCatalog(scope, address, application, application ? 'machine' : undefined));
+        try {
+            await waitForHomeGovernance(() => {
+                expect(home.requestsFor(DISCOVER)).toHaveLength(1);
+                for (const application of [undefined, ...applications]) {
+                    expect(getTeamCredentialResourceCatalogSnapshot(scope, address, application, application ? 'machine' : undefined))
+                        .toMatchObject({ status: 'ready', data: [{ id: application?.endpointTemplateId ?? 'generic' }] });
+                }
+            });
+            expect(home.requestsFor(DISCOVER)[0]?.input).toMatchObject({ applications, executionMachineId: 'machine' });
+        } finally { releases.forEach(release => release()); }
+    });
+
+    it('publishes an issued generic read while the later application wave is pending', async () => {
+        const applications = ['responses', 'alternate'].map(endpointTemplateId => ({
+            agentTargetKey: 'agent:happier.agent.codex/codex',
+            implementationIdentity: { pluginId: 'happier.provider.test', localId: 'test' },
+            endpointTemplateId, protocol: 'openai-responses' as const,
+        }));
+        const genericRead = createDeferred<void>();
+        const applicationRead = createDeferred<void>();
+        home.answer(scope.serverId, DISCOVER, { select: async input => {
+            if (typeof input === 'object' && input !== null && ('applications' in input || 'application' in input)) {
+                await applicationRead.promise;
+                return { body: { resources: [], failures: [], nextCursor: null, applicationPages: applications.map(application => ({
+                    resources: [catalogResource(application.endpointTemplateId)], nextCursor: null,
+                })) } };
+            }
+            await genericRead.promise;
+            return { body: { resources: [catalogResource('generic')], nextCursor: null, failures: [] } };
+        } });
+        const releaseGeneric = observeTeamCredentialResourceCatalog(scope, address);
+        const releases: Array<() => void> = [];
+        try {
+            await waitForHomeGovernance(() => expect(home.requestsFor(DISCOVER)).toHaveLength(1));
+            releases.push(...applications.map(application => observeTeamCredentialResourceCatalog(scope, address, application)));
+            await waitForHomeGovernance(() => expect(home.requestsFor(DISCOVER)).toHaveLength(2));
+            genericRead.resolve();
+            await waitForHomeGovernance(() => expect(getTeamCredentialResourceCatalogSnapshot(scope, address))
+                .toMatchObject({ status: 'ready', data: [{ id: 'generic' }] }));
+            expect(getTeamCredentialResourceCatalogSnapshot(scope, address, applications[0])?.status).toBe('loading');
+            applicationRead.resolve();
+            await waitForHomeGovernance(() => {
+                for (const application of applications) {
+                    expect(getTeamCredentialResourceCatalogSnapshot(scope, address, application))
+                        .toMatchObject({ status: 'ready', data: [{ id: application.endpointTemplateId }] });
+                }
+            });
+        } finally {
+            genericRead.resolve(); applicationRead.resolve();
+            releaseGeneric(); releases.forEach(release => release());
+        }
+    });
+
+    it('retries the same Team and application through the legacy discovery shape on an older Home', async () => {
+        const application = {
+            agentTargetKey: 'agent:happier.agent.codex/codex',
+            implementationIdentity: { pluginId: 'happier.provider.test', localId: 'test' },
+            endpointTemplateId: 'responses', protocol: 'openai-responses',
+        } as const;
+        home.answer(scope.serverId, DISCOVER, { select: input => {
+            if (typeof input === 'object' && input !== null && 'applications' in input) {
+                return { status: 400, body: { error: 'invalid_resource_input' } };
+            }
+            const applicationRead = typeof input === 'object' && input !== null && 'application' in input;
+            return { body: { resources: [catalogResource(applicationRead ? 'app' : 'generic')], nextCursor: null, failures: [] } };
+        } });
+        const releases = [undefined, application].map(app => observeTeamCredentialResourceCatalog(scope, address, app));
+        try {
+            await waitForHomeGovernance(() => {
+                expect(getTeamCredentialResourceCatalogSnapshot(scope, address)?.data).toMatchObject([{ id: 'generic' }]);
+                expect(getTeamCredentialResourceCatalogSnapshot(scope, address, application)?.data).toMatchObject([{ id: 'app' }]);
+            });
+            const [batched, ...legacy] = home.requestsFor(DISCOVER).map(request => request.input);
+            expect(batched).toMatchObject({ teamIds: [address.teamId], applications: [application] });
+            expect(legacy).toHaveLength(2);
+            const scoped = legacy.filter(input => typeof input === 'object' && input !== null && 'application' in input);
+            expect(scoped).toMatchObject([{ application }]);
+            for (const input of legacy) {
+                expect(input).toMatchObject({ teamIds: [address.teamId] });
+                expect(input).not.toHaveProperty('applications');
+            }
+        } finally { releases.forEach(release => release()); }
+    });
+
+    it('keeps a declined native confirmation as the exact refusal for every Team in the set', async () => {
         await home.requireUiApproval(scope.serverId, 'teams.credentials.entitled.list');
         const addresses = Array.from({ length: 50 }, (_, index) => createTeamAddress(scope.serverId, `team-${index}`)!);
         const releases = addresses.map(target => observeTeamCredentialResourceCatalog(scope, target));
         try {
-            await waitForHomeGovernance(() => expect(home.artifacts(scope.serverId).list().length).toBe(1));
-            const artifact = home.artifacts(scope.serverId).list()[0]!;
-            expect(await decideApprovalAsInbox(scope.serverId, artifact.id, decision)).toMatchObject({ ok: true });
+            await waitForHomeGovernance(() => expect(confirmations.length).toBe(1));
+            const artifact = confirmations[0]!;
+            artifact.resolve(false);
             await waitForHomeGovernance(() => {
                 for (const target of addresses) expect(getTeamCredentialResourceCatalogSnapshot(scope, target)?.status).not.toBe('loading');
             });
             for (const target of addresses) expect(getTeamCredentialResourceCatalogSnapshot(scope, target))
                 .toMatchObject({ status: 'error', data: null,
                     error: { kind: 'forbidden', retryable: false,
-                        code: decision === 'reject' ? 'approval_rejected' : 'approval_canceled' } });
+                        code: 'approval_canceled' } });
             expect(home.requestsFor(DISCOVER)).toHaveLength(0);
-            expect(home.artifacts(scope.serverId).list().length).toBe(1);
+            expect(confirmations.length).toBe(1);
         } finally { releases.forEach(release => release()); }
     });
 
-    it('does not revive a catalog when its final observer leaves before the approved response', async () => {
+    it('does not revive a catalog when its final observer leaves before the confirmed response', async () => {
         await home.requireUiApproval(scope.serverId, 'teams.credentials.entitled.list');
         const response = createDeferred<void>();
         home.answer(scope.serverId, DISCOVER, { body: { resources: [], nextCursor: null, failures: [] }, respondAfter: response.promise });
         const release = observeTeamCredentialResourceCatalog(scope, address);
         try {
-            await waitForHomeGovernance(() => expect(home.artifacts(scope.serverId).list().length).toBe(1));
-            const artifact = home.artifacts(scope.serverId).list()[0]!;
-            const decision = decideApprovalAsInbox(scope.serverId, artifact.id, 'approve');
+            await waitForHomeGovernance(() => expect(confirmations.length).toBe(1));
+            const artifact = confirmations[0]!;
+            artifact.resolve(true);
             await waitForHomeGovernance(() => expect(home.requestsFor(DISCOVER)).toHaveLength(1));
             release();
             response.resolve();
-            await decision;
             expect(getTeamCredentialResourceCatalogSnapshot(scope, address)).toMatchObject({ data: null, stale: true });
             expect(home.requestsFor(DISCOVER)).toHaveLength(1);
         } finally { release(); response.resolve(); }
@@ -290,7 +429,7 @@ describe('Team credential resource observations', () => {
         release();
     });
 
-    it('keys administration reads by filter while observing the recipient catalog once per Team', async () => {
+    it('keys administration reads by non-content filter while observing the recipient catalog once per Team', async () => {
         home.answer(scope.serverId, LIST, { body: { resources: [], nextCursor: null, viewer } });
         home.answer(scope.serverId, DISCOVER, { body: { resources: [], nextCursor: null, failures: [] } });
         const releaseCatalog = observeTeamCredentialResourceCatalog(scope, address);
@@ -300,11 +439,12 @@ describe('Team credential resource observations', () => {
             expect(getTeamCredentialResourceCatalogSnapshot(scope, address)?.status).toBe('ready');
         });
         releaseAll();
-        const releaseFiltered = observeTeamCredentialResources(scope, address, 'claude', 'brokered');
-        const filteredKey = teamCredentialResourcesQueryKeyV1({ teamId: address.teamId, search: 'claude', filter: 'brokered' });
+        const releaseFiltered = observeTeamCredentialResources(scope, address, 'brokered');
+        const filteredKey = teamCredentialResourcesQueryKeyV1({ teamId: address.teamId, filter: 'brokered' });
         await waitForHomeGovernance(() => expect(getTeamCredentialResourcesSnapshot(scope, address, filteredKey)?.status).toBe('ready'));
         expect(home.requestsFor(LIST)).toHaveLength(2);
-        expect(home.requestsFor(LIST)[1]?.input).toMatchObject({ search: 'claude', filter: 'brokered' });
+        expect(home.requestsFor(LIST)[1]?.input).toMatchObject({ filter: 'brokered' });
+        expect(home.requestsFor(LIST)[1]?.input).not.toHaveProperty('search');
         expect(home.requestsFor(DISCOVER)).toHaveLength(1);
         releaseFiltered();
         releaseCatalog();
@@ -326,6 +466,7 @@ describe('Team credential resource observations', () => {
             expect(home.requestsFor(LIST)).toHaveLength(2);
             expect(home.requestsFor(DISCOVER)).toHaveLength(2);
             expect(getTeamCredentialResourceCatalogSnapshot(scope, address)?.status).toBe('error');
+            expect(getTeamCredentialResourcesSnapshot(scope, address)?.status).toBe('ready');
         });
         expect(getTeamCredentialResourcesSnapshot(scope, address)).toMatchObject({ status: 'ready', stale: false, data: [{ id: resource.id }] });
         expect(getTeamCredentialResourceCatalogSnapshot(scope, address)).toMatchObject({ status: 'error', stale: true, data: [{ id: resource.id }] });

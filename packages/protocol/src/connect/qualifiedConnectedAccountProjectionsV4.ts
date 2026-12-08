@@ -1,22 +1,28 @@
-import * as zMini from 'zod/mini';
+import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
+import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { asProtocolZod } from "../plugins/actions/internalProtocolZodAdapter.js";
+import { MachineTargetV1Schema } from '../machines/machineAccessV1.js';
+import { ConnectedServiceCredentialKindSchema } from './connectedServiceCredentialKind.js';
+import { ConnectedAccountAccessModeV1Schema } from './connectedAccountAccessModeV1.js';
 
 import {
   PluginContributionLocalIdSchema,
 } from '../plugins/contributionIdentity.js';
+import { TeamCredentialResourceRefV1Schema } from '../teams/credentials/resourceRefV1.js';
 import { StoredJsonContentEnvelopeSchema } from '../storage/storedJsonContentEnvelope.js';
 import { SealedProviderAccountSubscriptionV1Schema } from './accountSubscription.js';
 import { SealedProviderAccountUsageRecoveryCreditDetailsV1Schema } from './providerAccountUsagePrimitives.js';
 import {
   ConnectedServiceAuthGroupIdSchema,
   ConnectedServiceAuthGroupMemberStateV1Schema,
-  ConnectedServiceAuthGroupPolicyV1Schema,
+  ConnectedServiceAuthGroupPolicyV2Schema,
   ConnectedServiceAuthGroupRuntimeStateRevisionV1Schema,
   ConnectedServiceAuthGroupStateV1Schema,
   ConnectedServiceCredentialRevisionV1Schema,
   ConnectedServiceCredentialHealthV1Schema,
+  ConnectedServiceCredentialRefreshFailureKindV1Schema,
   isConnectedServiceCredentialHealthStatusUsable,
 } from './connectedServiceSchemas.js';
 import {
@@ -25,6 +31,7 @@ import {
   QualifiedConnectedAccountRefSchema,
   sameQualifiedConnectedAccountRef,
 } from './qualifiedConnectedAccountPersistence.js';
+import { ConnectedAccountDirectExportProjectionV1Schema } from './pluginConnectedAccountAuthenticationV2.js';
 import type { PluginConnectedAccountAuthenticationV2 } from './pluginConnectedAccountAuthenticationV2.js';
 import type { QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountProfileV4 } from './qualifiedConnectedAccountsV4.js';
 
@@ -67,7 +74,7 @@ function createQualifiedConnectedAccountRevisionSemanticsV4Schema<
   ]);
 }
 
-export const QualifiedConnectedAccountServiceRefSchema = ConnectedAccountServiceIdentityV1Schema;
+export const QualifiedConnectedAccountServiceRefSchema: typeof ConnectedAccountServiceIdentityV1Schema = ConnectedAccountServiceIdentityV1Schema;
 export const QualifiedConnectedServiceUsageSourceV4Schema = lazyZodSchema(() => z.discriminatedUnion('bindingKind', [
   z.strictObject({ ref: asProtocolZod(QualifiedConnectedAccountRefSchema), bindingKind: z.literal('account') }),
   z.strictObject({ ref: asProtocolZod(QualifiedConnectedAccountRefSchema), bindingKind: z.literal('group_member'), groupId: ConnectedServiceAuthGroupIdSchema, groupGeneration: z.optional(z.number().check(z.int(), z.nonnegative())) }),
@@ -81,6 +88,12 @@ export const QualifiedProviderAccountUsageRecordResponseV4Schema = lazyZodSchema
 const QualifiedConnectedAccountServiceRefZodSchema = asProtocolZod(
   QualifiedConnectedAccountServiceRefSchema,
 );
+export const QualifiedConnectedAccountServiceListV4Schema = lazyZodSchema(() => z.array(
+  QualifiedConnectedAccountServiceRefZodSchema,
+));
+export const QualifiedConnectedAccountRefListV4Schema = lazyZodSchema(() => z.array(
+  asProtocolZod(QualifiedConnectedAccountRefSchema),
+));
 
 export const QualifiedConnectedAccountGroupRefSchema = lazyZodSchema(() => z.strictObject({
   service: QualifiedConnectedAccountServiceRefZodSchema,
@@ -117,20 +130,49 @@ export const QualifiedConnectedAccountProviderIdentityV4Schema = lazyZodSchema((
 const QualifiedConnectedAccountScopesV4Schema = lazyZodSchema(() => z._default(z
   .array(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))).check(z.maxLength(128), z.refine((scopes) => new Set(scopes).size === scopes.length, 'Qualified Connected Account scopes must be unique')), []));
 
+/** Display evidence of an observed authentication, never inferred from import or refresh time. */
+export const QualifiedConnectedAccountAuthenticationProvenanceV4Schema = lazyZodSchema(() => z.strictObject({
+  authenticatedAt: z.number().check(z.int(), z.nonnegative()),
+  /** serverId carries the portable Home server identity, not a device-local profile alias. */
+  machine: MachineTargetV1Schema,
+}));
+
 export const QualifiedConnectedAccountPresentationMetadataV4Schema = lazyZodSchema(() => z.strictObject({
   providerIdentity: z.optional(QualifiedConnectedAccountProviderIdentityV4Schema),
+  /** Produced from the service's actual mode; omission is unknown. */
+  accessMode: z.optional(ConnectedAccountAccessModeV1Schema),
+  /** Authentication actually created an additional API key; absence is unknown. */
+  includesApiKey: z.optional(z.literal(true)),
   displayName: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(512))),
   scopes: QualifiedConnectedAccountScopesV4Schema,
+  /** Provider resources discovered by this credential during Account setup. */
+  scopeSelection: z.optional(z.strictObject({
+    scopes: z.array(z.strictObject({ id: z.string().check(z.minLength(1)),
+      label: z.string().check(z.minLength(1)), detail: z.optional(z.string()) })),
+    selectedScopeId: z.string().check(z.minLength(1)),
+  })),
+  authenticationProvenance: z.optional(QualifiedConnectedAccountAuthenticationProvenanceV4Schema),
 }));
+
+/** Opaque Saved Secret resource identities in Connected Account custody. */
+export const ConnectedAccountSavedSecretResourceIdsV4Schema = lazyZodSchema(() =>
+  z.array(z.string().check(z.minLength(1), z.maxLength(128))).check(z.minLength(1), z.maxLength(64)));
 
 const QualifiedConnectedAccountProfileV4Shape = {
   ref: asProtocolZod(QualifiedConnectedAccountRefSchema),
+  /** Present only when the account's key is held by its Saved Secret record(s): the one credential record to show and edit. */
+  savedSecretResourceIds: z.optional(ConnectedAccountSavedSecretResourceIdsV4Schema),
   status: z.enum([
     'connected',
     'refreshing',
     'needs_reauth',
     'refresh_failed_retryable',
   ]),
+  /** Observed credential-health failure while reauthentication is required; absent when unknown. */
+  statusReason: z.optional(ConnectedServiceCredentialRefreshFailureKindV1Schema),
+  /** Stored health observations; omitted when no observation is available. */
+  lastRefreshFailureAt: z.optional(z.number().check(z.int(), z.nonnegative())),
+  providerHttpStatus: z.optional(z.number().check(z.int(), z.minimum(100), z.maximum(599))),
   authenticationModeId: zMini.nullable(QualifiedConnectedAccountModeIdV4ZodSchema),
   configurationReady: z.boolean(),
   configurationRevision:
@@ -138,6 +180,7 @@ const QualifiedConnectedAccountProfileV4Shape = {
   kind: z.optional(z.nullable(z.enum(['oauth', 'token']))),
   expiresAt: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
   lastUsedAt: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
+  lastRefreshSuccessAt: z.optional(z.number().check(z.int(), z.nonnegative())),
   ...QualifiedConnectedAccountPresentationMetadataV4Schema.shape,
 } as const;
 
@@ -151,6 +194,18 @@ export const QualifiedConnectedAccountListResponseV4Schema = lazyZodSchema(() =>
   service: QualifiedConnectedAccountServiceRefZodSchema,
   accounts: z.array(QualifiedConnectedAccountProfileV4Schema),
 }));
+export type QualifiedConnectedAccountListResponseV4 = z.infer<typeof QualifiedConnectedAccountListResponseV4Schema>;
+
+/** Every account the Account holds for the explicitly requested services. */
+export const QualifiedConnectedAccountMultiServiceListResponseV4Schema = lazyZodSchema(() => z.strictObject({
+  services: QualifiedConnectedAccountServiceListV4Schema,
+  accounts: z.array(QualifiedConnectedAccountProfileV4Schema),
+}));
+
+/** Nonsecret profiles for the exact requested refs held by the authenticated Account. */
+export const QualifiedConnectedAccountSummaryListResponseV4Schema = lazyZodSchema(() => z.strictObject({
+  accounts: z.array(QualifiedConnectedAccountProfileV4Schema),
+}));
 
 export const QualifiedConnectedAccountConfigurationTargetV4Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('account'),
@@ -158,7 +213,11 @@ export const QualifiedConnectedAccountConfigurationTargetV4Schema = lazyZodSchem
 }));
 
 export const QualifiedConnectedAccountCredentialMetadataV4Schema =
-  QualifiedConnectedAccountPresentationMetadataV4Schema;
+  lazyZodSchema(() => z.strictObject({
+    ...QualifiedConnectedAccountPresentationMetadataV4Schema.shape,
+    /** Actual credential category observed by the authenticating provider; omission remains unknown. */
+    kind: z.optional(ConnectedServiceCredentialKindSchema),
+  }));
 
 export const QualifiedConnectedAccountConfigurationSnapshotV4Schema =
   createQualifiedConnectedAccountRevisionSemanticsV4Schema({
@@ -176,32 +235,111 @@ export const QualifiedConnectedAccountCredentialSnapshotV4Schema =
     configurationRevision:
       z.nullable(QualifiedConnectedAccountConfigurationRevisionV4Schema),
     content: StoredJsonContentEnvelopeSchema,
+    /** Identity-only provenance from the Home-owned promotion transaction. */
+    createdSavedSecretResourceIds: z.optional(ConnectedAccountSavedSecretResourceIdsV4Schema),
     // Health is server-owned and read-only here. Credential replacement metadata
-    // stays presentation-only; health mutations use the fenced health endpoint.
+    // contains descriptive credential facts; health mutations use the fenced health endpoint.
     metadata: QualifiedConnectedAccountCredentialMetadataV4Schema,
     health: z.optional(ConnectedServiceCredentialHealthV1Schema),
+    exportProjection: z.optional(ConnectedAccountDirectExportProjectionV1Schema),
   });
 
-export const QualifiedConnectedAccountGroupMemberV4Schema = lazyZodSchema(() => z.strictObject({
-  v: z.literal(1),
+// A borrowed member has its own identity, even when an owned Account id has the
+// same string value. Callers must select it through the memberKey arm.
+const groupMemberOwnedSelector = () => ({
   connectedAccountId: asProtocolZod(QualifiedConnectedAccountIdSchema),
-  priority: z._default(z.number().check(z.int()), 100),
-  enabled: z._default(z.boolean(), true),
-  state: ConnectedServiceAuthGroupMemberStateV1Schema,
-  createdAt: z.number().check(z.int(), z.nonnegative()),
-  updatedAt: z.number().check(z.int(), z.nonnegative()),
-}));
+});
+const groupMemberBorrowedSelector = () => ({
+  memberKey: z.string().check(z.minLength(1)),
+});
+
+export const QualifiedConnectedAccountGroupBorrowedMemberSelectorV4Schema = lazyZodSchema(() => z.strictObject(groupMemberBorrowedSelector()));
+
+export const QualifiedConnectedAccountGroupMemberSelectorV4Schema = lazyZodSchema(() => z.union([
+  z.strictObject(groupMemberOwnedSelector()),
+  QualifiedConnectedAccountGroupBorrowedMemberSelectorV4Schema,
+]));
+
+export type QualifiedConnectedAccountGroupMemberSelectorV4 =
+  z.infer<typeof QualifiedConnectedAccountGroupMemberSelectorV4Schema>;
+
+export function qualifiedConnectedAccountGroupMemberSelectorKeyV4(member: QualifiedConnectedAccountGroupMemberSelectorV4): string {
+  return 'memberKey' in member ? `team:${member.memberKey}` : `owned:${member.connectedAccountId}`;
+}
+
+/** Daemon selection and Usage membership must use the same collision-free member IDs. */
+export function projectQualifiedConnectedAccountGroupSelectorMembersV4(members: readonly QualifiedConnectedAccountGroupMemberV4[]) {
+  const usedIds = new Set(members.flatMap(member => isOwnedQualifiedConnectedAccountGroupMemberV4(member) ? [member.connectedAccountId] : []));
+  return members.map(member => {
+    if (isOwnedQualifiedConnectedAccountGroupMemberV4(member)) {
+      return { kind: 'owned' as const, profileId: member.connectedAccountId, member };
+    }
+    let profileId = qualifiedConnectedAccountGroupMemberSelectorKeyV4(member);
+    while (usedIds.has(profileId)) profileId += ':';
+    usedIds.add(profileId);
+    return { kind: 'borrowed' as const, profileId, member };
+  });
+}
+
+export function readQualifiedConnectedAccountGroupMemberSelectorV4(
+  member: z.infer<typeof QualifiedConnectedAccountGroupMemberV4Schema>,
+): QualifiedConnectedAccountGroupMemberSelectorV4 {
+  return 'memberKey' in member ? { memberKey: member.memberKey } : { connectedAccountId: member.connectedAccountId };
+}
+
+export const QualifiedConnectedAccountGroupMemberV4Schema = lazyZodSchema(() => {
+  const shape = {
+    v: z.literal(1),
+    priority: z._default(z.number().check(z.int()), 100),
+    enabled: z._default(z.boolean(), true),
+    state: ConnectedServiceAuthGroupMemberStateV1Schema,
+    createdAt: z.number().check(z.int(), z.nonnegative()),
+    updatedAt: z.number().check(z.int(), z.nonnegative()),
+  };
+  return z.union([
+    z.strictObject({ ...shape, ...groupMemberOwnedSelector() }),
+    z.strictObject({
+      ...shape,
+      ...groupMemberBorrowedSelector(),
+      teamCredential: TeamCredentialResourceRefV1Schema,
+    }),
+  ]);
+});
+
+export type QualifiedConnectedAccountGroupMemberV4 = z.infer<typeof QualifiedConnectedAccountGroupMemberV4Schema>;
+
+export function isOwnedQualifiedConnectedAccountGroupMemberV4(
+  member: QualifiedConnectedAccountGroupMemberV4,
+): member is Extract<QualifiedConnectedAccountGroupMemberV4, { connectedAccountId: string }> {
+  return 'connectedAccountId' in member;
+}
+
+export const QualifiedConnectedAccountGroupStateV4Schema = lazyZodSchema(() => z._default(
+  z.extend(ConnectedServiceAuthGroupStateV1Schema._zod.def.innerType, {
+    activeSince: z.optional(z.nullable(z.union([
+      z.strictObject({
+        accountId: z.string().check(z.trim(), z.minLength(1)),
+        atMs: z.number().check(z.int(), z.nonnegative()),
+      }),
+      z.strictObject({
+        ...groupMemberBorrowedSelector(),
+        atMs: z.number().check(z.int(), z.nonnegative()),
+      }),
+    ]))),
+  }), {}));
 
 export const QualifiedConnectedAccountGroupV4Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   ref: QualifiedConnectedAccountGroupRefSchema,
   incarnation: QualifiedConnectedAccountGroupIncarnationV4Schema,
   displayName: z.nullable(z.string().check(z.trim(), z.minLength(1))),
-  policy: ConnectedServiceAuthGroupPolicyV1Schema,
+  // Older Home snapshots retain retired policy fields; only this stored-data read drops them.
+  policy: createStoredReadSchema(ConnectedServiceAuthGroupPolicyV2Schema),
   activeConnectedAccountId: zMini.nullable(asProtocolZod(QualifiedConnectedAccountIdSchema)),
+  activeTeamCredentialMemberKey: z.optional(groupMemberBorrowedSelector().memberKey),
   generation: z.number().check(z.int(), z.nonnegative()),
   runtimeStateRevision: ConnectedServiceAuthGroupRuntimeStateRevisionV1Schema,
-  state: ConnectedServiceAuthGroupStateV1Schema,
+  state: QualifiedConnectedAccountGroupStateV4Schema,
   createdAt: z.number().check(z.int(), z.nonnegative()),
   updatedAt: z.number().check(z.int(), z.nonnegative()),
   members: z._default(z.array(QualifiedConnectedAccountGroupMemberV4Schema), []),
@@ -216,8 +354,11 @@ export const QualifiedConnectedAccountGroupCreateV4Schema = lazyZodSchema(() => 
   group: z.strictObject({
     groupId: ConnectedServiceAuthGroupIdSchema,
     displayName: z.optional(z.nullable(z.string().check(z.trim(), z.minLength(1), z.maxLength(512)))),
-    state: zMini.optional(ConnectedServiceAuthGroupStateV1Schema),
-    policy: zMini.optional(ConnectedServiceAuthGroupPolicyV1Schema),
+    state: zMini.optional(QualifiedConnectedAccountGroupStateV4Schema),
+    // Only creation defaults an omitted autoSwitch to enabled.
+    policy: z.prefault(z.extend(ConnectedServiceAuthGroupPolicyV2Schema, {
+      autoSwitch: z._default(z.boolean(), true),
+    }), {}),
   }),
 }));
 
@@ -234,8 +375,8 @@ export const QualifiedConnectedAccountGroupPatchV4Schema = lazyZodSchema(() => z
   expectedIncarnation:
     z.optional(QualifiedConnectedAccountGroupIncarnationV4Schema),
   displayName: z.optional(z.nullable(z.string().check(z.trim(), z.minLength(1), z.maxLength(512)))),
-  state: zMini.optional(ConnectedServiceAuthGroupStateV1Schema._zod.def.innerType),
-  policy: zMini.optional(ConnectedServiceAuthGroupPolicyV1Schema),
+  state: zMini.optional(QualifiedConnectedAccountGroupStateV4Schema._zod.def.innerType),
+  policy: zMini.optional(ConnectedServiceAuthGroupPolicyV2Schema),
   expectedRuntimeStateRevision: zMini.optional(ConnectedServiceAuthGroupRuntimeStateRevisionV1Schema),
   overrideRuntimeCooldown: z.optional(z.boolean()),
 }));
@@ -248,51 +389,73 @@ export const QualifiedConnectedAccountGroupRuntimeStatePatchV4Schema = lazyZodSc
     z.optional(QualifiedConnectedAccountGroupIncarnationV4Schema),
   expectedRuntimeStateRevision: ConnectedServiceAuthGroupRuntimeStateRevisionV1Schema,
   runtimeState: z.strictObject({
-    state: zMini.optional(ConnectedServiceAuthGroupStateV1Schema._zod.def.innerType),
-    memberStates: z._default(z.array(z.strictObject({
-      connectedAccountId: asProtocolZod(QualifiedConnectedAccountIdSchema),
-      state: ConnectedServiceAuthGroupMemberStateV1Schema,
-    })), []),
+    state: zMini.optional(QualifiedConnectedAccountGroupStateV4Schema._zod.def.innerType),
+    memberStates: z._default(z.array(z.union([
+      z.strictObject({ ...groupMemberOwnedSelector(), state: ConnectedServiceAuthGroupMemberStateV1Schema }),
+      z.strictObject({ ...groupMemberBorrowedSelector(), state: ConnectedServiceAuthGroupMemberStateV1Schema }),
+    ])), []),
   }),
 }));
 
-export const QualifiedConnectedAccountGroupMemberMutationV4Schema = lazyZodSchema(() => z.strictObject({
+const groupMemberGeneration = () => ({
   group: QualifiedConnectedAccountGroupRefSchema,
   expectedGeneration: z.number().check(z.int(), z.nonnegative()),
-  expectedIncarnation:
-    z.optional(QualifiedConnectedAccountGroupIncarnationV4Schema),
-  connectedAccountId: asProtocolZod(QualifiedConnectedAccountIdSchema),
+  expectedIncarnation: z.optional(QualifiedConnectedAccountGroupIncarnationV4Schema),
+  expectedRuntimeStateRevision: zMini.optional(ConnectedServiceAuthGroupRuntimeStateRevisionV1Schema),
+});
+
+const groupMemberMutationFields = (includeState: boolean) => ({
+  ...groupMemberGeneration(),
   priority: z.optional(z.number().check(z.int())),
   enabled: z.optional(z.boolean()),
-  state:
-    zMini.optional(ConnectedServiceAuthGroupMemberStateV1Schema._zod.def.innerType),
-  expectedRuntimeStateRevision: zMini.optional(ConnectedServiceAuthGroupRuntimeStateRevisionV1Schema),
-}));
+  ...(includeState ? { state: zMini.optional(ConnectedServiceAuthGroupMemberStateV1Schema._zod.def.innerType) } : {}),
+});
 
-export const QualifiedConnectedAccountGroupMemberDeleteV4Schema = lazyZodSchema(() => z.strictObject({
-  group: QualifiedConnectedAccountGroupRefSchema,
-  expectedGeneration: z.number().check(z.int(), z.nonnegative()),
-  expectedIncarnation:
-    z.optional(QualifiedConnectedAccountGroupIncarnationV4Schema),
-  connectedAccountId: asProtocolZod(QualifiedConnectedAccountIdSchema),
-  expectedRuntimeStateRevision: zMini.optional(ConnectedServiceAuthGroupRuntimeStateRevisionV1Schema),
-}));
+function groupMemberAddSchema(includeState: boolean) {
+  const fields = groupMemberMutationFields(includeState);
+  return z.union([
+    z.strictObject({ ...fields, ...groupMemberOwnedSelector() }),
+    z.strictObject({ ...fields, teamCredential: TeamCredentialResourceRefV1Schema }),
+  ]);
+}
 
-export const QualifiedConnectedAccountGroupActiveAccountV4Schema = lazyZodSchema(() => z.strictObject({
-  group: QualifiedConnectedAccountGroupRefSchema,
-  expectedIncarnation:
-    z.optional(QualifiedConnectedAccountGroupIncarnationV4Schema),
-  connectedAccountId: asProtocolZod(QualifiedConnectedAccountIdSchema),
-  expectedGeneration: z.number().check(z.int(), z.nonnegative()),
-  expectedRuntimeStateRevision: zMini.optional(ConnectedServiceAuthGroupRuntimeStateRevisionV1Schema),
-  expectedSource: z.optional(z.strictObject({
-    connectedAccountId: asProtocolZod(QualifiedConnectedAccountIdSchema),
-    credentialRevision: ConnectedServiceCredentialRevisionV1Schema,
-    configurationRevision: z.nullable(QualifiedConnectedAccountConfigurationRevisionV4Schema),
-  })),
-  overrideRuntimeCooldown: z.optional(z.boolean()),
-  switchReason: z.optional(z.string().check(z.trim(), z.minLength(1))),
-}));
+function groupMemberPatchSchema(includeState: boolean) {
+  const fields = groupMemberMutationFields(includeState);
+  return z.union([
+    z.strictObject({ ...fields, ...groupMemberOwnedSelector() }),
+    z.strictObject({ ...fields, ...groupMemberBorrowedSelector() }),
+  ]);
+}
+
+export const QualifiedConnectedAccountGroupMemberAddV4Schema = lazyZodSchema(() => groupMemberAddSchema(true));
+export const QualifiedConnectedAccountGroupMemberMutationV4Schema = lazyZodSchema(() => groupMemberPatchSchema(true));
+export const QualifiedConnectedAccountGroupMemberAddActionV1Schema = lazyZodSchema(() => groupMemberAddSchema(false));
+export const QualifiedConnectedAccountGroupMemberPatchActionV1Schema = lazyZodSchema(() => groupMemberPatchSchema(false));
+
+export const QualifiedConnectedAccountGroupMemberDeleteV4Schema = lazyZodSchema(() => {
+  const fields = groupMemberGeneration();
+  return z.union([
+    z.strictObject({ ...fields, ...groupMemberOwnedSelector() }),
+    z.strictObject({ ...fields, ...groupMemberBorrowedSelector() }),
+  ]);
+});
+
+export const QualifiedConnectedAccountGroupActiveAccountV4Schema = lazyZodSchema(() => {
+  const fields = {
+    ...groupMemberGeneration(),
+    expectedSource: z.optional(z.strictObject({
+      connectedAccountId: asProtocolZod(QualifiedConnectedAccountIdSchema),
+      credentialRevision: ConnectedServiceCredentialRevisionV1Schema,
+      configurationRevision: z.nullable(QualifiedConnectedAccountConfigurationRevisionV4Schema),
+    })),
+    overrideRuntimeCooldown: z.optional(z.boolean()),
+    switchReason: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  };
+  return z.union([
+    z.strictObject({ ...fields, ...groupMemberOwnedSelector() }),
+    z.strictObject({ ...fields, ...groupMemberBorrowedSelector() }),
+  ]);
+});
 
 export const QualifiedConnectedAccountGroupDeleteV4Schema = lazyZodSchema(() => z.strictObject({
   group: QualifiedConnectedAccountGroupRefSchema,
@@ -362,7 +525,7 @@ export function resolveQualifiedConnectedAccountGroupActiveAccountV4(input: Read
   const activeAccountId = input.group.activeConnectedAccountId;
   if (!activeAccountId) return null;
   if (!input.group.members.some((member) => (
-    member.connectedAccountId === activeAccountId
+    'connectedAccountId' in member && member.connectedAccountId === activeAccountId
     && member.enabled !== false
   ))) return null;
   const activeAccountRef = {

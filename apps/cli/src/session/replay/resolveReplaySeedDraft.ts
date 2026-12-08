@@ -1,13 +1,16 @@
 import {
   buildHappierReplayPromptFromDialog,
   planHappierReplayTranscriptCharBudget,
-  HAPPIER_REPLAY_SEED_DISPATCH_RESERVED_CHARS,
   type HappierReplayContinuity,
   type HappierReplayRetrievalPointerV1,
   type HappierReplayStrategy,
   type HappierReplayDialogItem,
 } from '@happier-dev/agents';
-import type { LlmTaskRunnerConfigV1, SessionWorkStateV1 } from '@happier-dev/protocol';
+import type { SessionWorkStateV1 } from '@happier-dev/protocol';
+import { isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { LlmTaskRunnerChoiceV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerConfigV1';
+import { logger } from '@/ui/logger';
+import { LlmTaskRunnerUnavailableError } from '@/agent/executionRuns/tasks/llmTaskRunner';
 
 import { isAuthenticationError } from '@/api/client/httpStatusError';
 import type { StoredCredentials } from '@/persistence';
@@ -26,6 +29,11 @@ import { runReplaySummaryForDialog } from './summary/runReplaySummaryForDialog';
 function readHydratedSourceTitleText(value: unknown): string | null {
   const title = (value as { sourceTitleText?: unknown } | null)?.sourceTitleText;
   return typeof title === 'string' && title.trim().length > 0 ? title.trim() : null;
+}
+
+function readHydratedSourceAgentTargetKey(value: unknown): string | null {
+  const key = (value as { sourceAgentTargetKey?: unknown } | null)?.sourceAgentTargetKey;
+  return typeof key === 'string' && key.length > 0 ? key : null;
 }
 
 function readHydratedLastUserDialogItem(value: unknown): HappierReplayDialogItem | null {
@@ -80,6 +88,7 @@ export type ReplaySeedSource =
        */
       returningAgentLastSeenSeq?: number;
     }>
+  | Readonly<{ kind: 'side_question'; sessionId: string; upToSeqInclusive?: number }>
   | Readonly<{
       kind: 'voice_session.v1';
       previousSessionId: string;
@@ -88,7 +97,7 @@ export type ReplaySeedSource =
 
 /** The Session whose history this seed replays, whatever the source kind calls it. */
 function readSourceSessionId(source: ReplaySeedSource): string {
-  return source.kind === 'same_session_agent_change' ? source.sessionId : source.previousSessionId;
+  return 'sessionId' in source ? source.sessionId : source.previousSessionId;
 }
 
 /**
@@ -115,6 +124,7 @@ export type ReplaySeedDraftResolution =
       sourceCutoffSeqInclusive: number;
       referencedSessionMediaWorkspacePaths: readonly string[];
     }>
+  | Readonly<{ status: 'summary_refused'; code: 'unsupported'; message: string }>
   /** Retrieval succeeded and the source carries no replayable dialog. */
   | Readonly<{ status: 'no_source_dialog' }>
   /** Bounded retrieval or decryption failed; what the source holds is unknown. */
@@ -164,12 +174,15 @@ export async function resolveReplaySeedDraft(params: Readonly<{
    * knows all three composes the pointer and hands it down.
    */
   retrieval?: HappierReplayRetrievalPointerV1 | null;
-  summaryRunner?: LlmTaskRunnerConfigV1 | null;
+  /** The person's replay summary runner choice; null means no summary (recent messages only). */
+  summaryRunner?: LlmTaskRunnerChoiceV1 | null;
+  summaryExecution?: Pick<Parameters<typeof runReplaySummaryForDialog>[0], 'credentials' | 'signal' | 'deps'>;
   deps?: Readonly<{
     runReplaySummaryForDialog?: typeof runReplaySummaryForDialog;
   }>;
 }>): Promise<ReplaySeedDraftResolution> {
   const sourceSessionId = readSourceSessionId(params.source);
+  const continuity: HappierReplayContinuity = 'sessionId' in params.source ? params.source.kind : 'previous_session';
   /**
    * The returning Agent's own boundary, normalized once. Only the same-Session
    * transition can carry one, and only on a native return: every other ingress
@@ -189,6 +202,7 @@ export async function resolveReplaySeedDraft(params: Readonly<{
           credentials: params.credentials,
           ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
           startingSessionId: sourceSessionId,
+          sourceKind: params.source.kind,
           limit: params.candidateLimit,
           maxDialogItems: params.recentMessagesCount,
           maxTextChars: params.maxTextChars,
@@ -200,9 +214,7 @@ export async function resolveReplaySeedDraft(params: Readonly<{
           // so the plan is never larger than the real frame allows.
           planTranscriptCharBudget: ({ summaryText, sessionTitle }) => planHappierReplayTranscriptCharBudget({
             previousSessionId: sourceSessionId,
-            continuity: params.source.kind === 'same_session_agent_change'
-              ? 'same_session_agent_change'
-              : 'previous_session',
+            continuity,
             strategy: params.strategy,
             summaryText,
             sessionTitle,
@@ -216,7 +228,6 @@ export async function resolveReplaySeedDraft(params: Readonly<{
             // to prevent. Same value the builder is handed below.
             returningAgentLastSeenSeq,
             maxPromptChars: params.maxSeedChars,
-            reservedChars: HAPPIER_REPLAY_SEED_DISPATCH_RESERVED_CHARS,
           }),
           ...(typeof params.source.upToSeqInclusive === 'number' ? { upToSeqInclusive: params.source.upToSeqInclusive } : {}),
           ...(returningAgentLastSeenSeq === null ? {} : { afterSeqExclusive: returningAgentLastSeenSeq }),
@@ -248,34 +259,50 @@ export async function resolveReplaySeedDraft(params: Readonly<{
   }
   const referencedSessionMediaWorkspacePaths = readReferencedSessionMediaWorkspacePaths(hydrated);
 
-  const summaryText = await (async () => {
+  const summary = await (async () => {
     if (params.strategy !== 'summary_plus_recent') return null;
     const hydratedSynopsis = typeof hydrated.synopsisText === 'string' ? hydrated.synopsisText.trim() : '';
     if (hydratedSynopsis) return hydratedSynopsis;
 
-    if (params.summaryRunner && resolveCliFeatureDecision({ featureId: 'execution.runs', env: process.env }).state === 'enabled') {
+    // Only a chosen runner (explicit Auto or one runner) starts an LLM summary; unset stays recent-only, as in 0.2.
+    if (params.summaryRunner && resolveCliFeatureDecision({ featureId: 'execution.runs' }).state === 'enabled') {
       try {
+        // Auto: the runner owner picks on this machine, preferring the source Session's own Agent on a tie.
         const generated = await (params.deps?.runReplaySummaryForDialog ?? runReplaySummaryForDialog)({
-          cwd: params.cwd,
           parentSessionId: sourceSessionId,
-          runner: params.summaryRunner,
+          choice: params.summaryRunner ?? null,
+          sessionAgentTargetKey: readHydratedSourceAgentTargetKey(hydrated),
           dialog: hydrated.dialog,
+          ...params.summaryExecution,
         });
         const trimmed = typeof generated === 'string' ? generated.trim() : '';
         if (trimmed) return trimmed;
-      } catch {
-        // Best-effort only.
+      } catch (error) {
+        params.summaryExecution?.signal?.throwIfAborted();
+        if (isActionExecuteFailure(error) && error.errorCode === 'unsupported') {
+          return {
+            status: 'summary_refused',
+            code: error.errorCode,
+            message: `${error.error} Choose a compatible summary runner or use recent messages.`,
+          } as const;
+        }
+        // Other summary failures preserve the best-effort recent-message replay.
+        logger.warn('[replay] summary unavailable; seeding recent messages', {
+          code: isActionExecuteFailure(error) ? error.errorCode
+            : (error as { code?: unknown } | null)?.code ?? 'replay_summary_failed',
+          ...(error instanceof LlmTaskRunnerUnavailableError ? { reason: error.reason } : {}),
+        });
       }
     }
 
     return null;
   })();
 
+  if (summary && typeof summary !== 'string') return summary;
+  const summaryText = summary;
   const effectiveStrategy: HappierReplayStrategy =
     params.strategy === 'summary_plus_recent' && summaryText ? 'summary_plus_recent' : 'recent_messages';
 
-  const continuity: HappierReplayContinuity =
-    params.source.kind === 'same_session_agent_change' ? 'same_session_agent_change' : 'previous_session';
 
   const seedDraft = buildHappierReplayPromptFromDialog({
     previousSessionId: sourceSessionId,
@@ -294,7 +321,6 @@ export async function resolveReplaySeedDraft(params: Readonly<{
     sourceAgentLabel: params.sourceAgentLabel ?? null,
     lastUserInstruction: readHydratedLastUserDialogItem(hydrated),
     maxPromptChars: params.maxSeedChars,
-    reservedChars: HAPPIER_REPLAY_SEED_DISPATCH_RESERVED_CHARS,
     // The retrieval owner is the only one that can see a hole; carrying the fact
     // here is what stops the seed from presenting partial history as the whole
     // conversation. A retrieval that cannot report it says nothing rather than
@@ -306,8 +332,8 @@ export async function resolveReplaySeedDraft(params: Readonly<{
     windowTruncated: readHydratedReachedSourceStart(hydrated) === false,
   }).trim();
 
-  // The source had dialog, but its frame and dispatch reservation could not
-  // fit the selected total. That is unavailable context, not an empty source.
+  // The source had dialog, but its actual frame could not fit the selected
+  // seed budget. That is unavailable context, not an empty source.
   if (!seedDraft) return { status: 'unavailable', reason: 'seed_budget_too_small' };
 
   return {

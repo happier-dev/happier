@@ -38,10 +38,6 @@ async function createStore(
     if (!existingActiveServerDir) temporaryDirectories.push(activeServerDir);
     return createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-            perOperation: { maxItems: 100, maxBytes: 100_000 },
-            aggregate: { maxItems: 200, maxBytes: 200_000 },
-        },
     });
 }
 
@@ -366,11 +362,22 @@ describe('historical import replay', () => {
                     v: { role: 'user', text: 'x'.repeat(10_000) },
                 },
             }],
+            sourceRead: continuingSourcePage,
+        });
+        await staging.appendPageGroup({
+            operationId: 'operation-required-failures',
+            captureIndex: 2,
+            groupId: 'valid-oldest-page',
+            items: [item('valid-before-invalid')],
             sourceRead: finalSourcePage,
         });
         await staging.completeCapture({ operationId: 'operation-required-failures' });
 
-        const writeHistoricalBatch = vi.fn();
+        const writeHistoricalBatch = vi.fn(async ({ batchId }: Readonly<{ batchId: string }>) => ({
+            ok: true as const,
+            batchId,
+            acceptedThroughServerSeq: 1,
+        }));
         const replay = createExternalSessionHistoricalImportReplay({
             staging,
             sourceGeneration: 'source-generation-1',
@@ -382,6 +389,7 @@ describe('historical import replay', () => {
         });
 
         const replayResult = await replay.resume('operation-required-failures');
+        expect(writeHistoricalBatch).not.toHaveBeenCalled();
         expect(replayResult).toMatchObject({
             status: 'awaiting_user_resume',
             reason: 'required_items_failed',
@@ -416,7 +424,6 @@ describe('historical import replay', () => {
             sourcePageIndex: 0,
             sourceItemIndex: EXTERNAL_SESSION_HISTORICAL_IMPORT_DIAGNOSTIC_CAP - 2,
         });
-        expect(writeHistoricalBatch).not.toHaveBeenCalled();
         expect(JSON.stringify(replayResult)).not.toContain('must-not-leave-private-staging');
     });
 
@@ -454,7 +461,7 @@ describe('historical import replay', () => {
             const firstLocalId = (input.items[0] as { localId: string }).localId;
             if (firstLocalId === 'history:new-1' && refuseNewestOnce) {
                 refuseNewestOnce = false;
-                return { ok: false as const, error: 'server_unavailable' };
+                return { ok: false as const, error: 'internal_error' };
             }
             return {
                 ok: true as const,
@@ -475,6 +482,7 @@ describe('historical import replay', () => {
         expect(await firstProcess.resume('operation-1')).toEqual({
             status: 'awaiting_user_resume',
             reason: 'historical_import_failed',
+            publicationErrorCode: 'internal_error',
             acceptedThroughServerSeq: 12,
         });
 
@@ -732,9 +740,9 @@ describe('historical import replay', () => {
         });
     });
 
-    it.each(['legacy', 'dataKey'] as const)(
-        'replays byte-identical E2EE content after a lost server acknowledgment (%s)',
-        async (encryptionVariant) => {
+    it.each([['legacy', 'inline'], ['dataKey', 'inline'], ['dataKey', 'split']] as const)(
+        'replays byte-identical E2EE content after a lost server acknowledgment (%s, %s)',
+        async (encryptionVariant, representation) => {
             const activeServerDir = await mkdtemp(
                 join(tmpdir(), 'happier-historical-import-replay-e2ee-'),
             );
@@ -747,7 +755,17 @@ describe('historical import replay', () => {
                 localId: `provider-item-${encryptionVariant}`,
                 createdAtMs: 123,
                 messageRole: 'agent',
-                raw: { role: 'agent', content: { type: 'output', data: 'accepted once' } },
+                raw: representation === 'split' ? {
+                    role: 'agent',
+                    content: { type: 'acp', provider: 'codex', data: {
+                        type: 'tool-result', callId: 'terminal-call', output: {
+                            stdout: 'accepted once',
+                            exitCode: 0,
+                            _happier: { v: 2, protocol: 'acp', provider: 'codex',
+                                rawToolName: 'Bash', canonicalToolName: 'Bash' },
+                        },
+                    } },
+                } : { role: 'agent', content: { type: 'output', data: 'accepted once' } },
             };
             const stagedItem = await stageExternalSessionHistoricalImportItem({
                 item: rawItem,
@@ -810,6 +828,7 @@ describe('historical import replay', () => {
                                     linked,
                                     credentials,
                                     sessionId,
+                                    ...(representation === 'split' ? { toolOutputStorage: 'detached' as const } : {}),
                                 }),
                             };
                         }
@@ -821,6 +840,7 @@ describe('historical import replay', () => {
                                 linked,
                                 credentials,
                                 sessionId,
+                                ...(representation === 'split' ? { toolOutputStorage: 'detached' as const } : {}),
                                 workingDirectory: null,
                                 sourceReadRoots: [],
                             }),
@@ -851,8 +871,10 @@ describe('historical import replay', () => {
             });
             const durableStaging = staging as ExternalSessionOperationPrivateStagingStore;
             let crashOnce = true;
+            const persistPreparedReplayGroup = vi.fn(durableStaging.persistPreparedReplayGroup);
             const crashingStaging: ExternalSessionOperationPrivateStagingStore = Object.freeze({
                 ...durableStaging,
+                persistPreparedReplayGroup,
                 async acknowledgeReplayGroup(input) {
                     if (crashOnce) {
                         crashOnce = false;
@@ -884,6 +906,14 @@ describe('historical import replay', () => {
             expect(writeHistoricalBatch.mock.calls[1]![0].items)
                 .toEqual(writeHistoricalBatch.mock.calls[0]![0].items);
             expect(persistedStableItemCount).toBe(1);
+            if (representation === 'split') {
+                expect(acceptedItem).toMatchObject({
+                    toolOutputPart: { t: 'encrypted' }, legacyInlineContentDigest: expect.any(String),
+                });
+                const saved = persistPreparedReplayGroup.mock.calls[0]?.[0].items[0];
+                expect(saved).toMatchObject({ toolOutputPart: acceptedItem?.toolOutputPart });
+                expect(saved).not.toHaveProperty('legacyInlineContentDigest');
+            }
             expect(phaseModes).toEqual(['validate', 'publish', 'validate', 'publish']);
             expect(publishPreparations).toHaveBeenCalledTimes(2);
             expect(batchEffectRevalidations).toHaveBeenCalledTimes(2);
@@ -934,13 +964,14 @@ describe('historical import replay', () => {
                         batchId: batch.batchId,
                         acceptedThroughServerSeq: 1,
                     }
-                    : { ok: false as const, error: 'server_unavailable' };
+                    : { ok: false as const, error: 'internal_error' };
             },
         });
 
         await expect(replay.resume('operation-refused-media-cleanup')).resolves.toEqual({
             status: 'awaiting_user_resume',
             reason: 'historical_import_failed',
+            publicationErrorCode: 'internal_error',
             acceptedThroughServerSeq: 1,
         });
         expect(cleanups.get('history:accepted')).not.toHaveBeenCalled();
@@ -996,7 +1027,7 @@ describe('historical import replay', () => {
                 );
                 writeAttempt += 1;
                 return writeAttempt === 1
-                    ? { ok: false as const, error: 'server_rejected' }
+                    ? { ok: false as const, error: 'internal_error' }
                     : {
                         ok: true as const,
                         batchId: batch.batchId,
@@ -1241,7 +1272,7 @@ describe('historical import replay', () => {
                     String(content.v.text),
                 );
                 return writeAttempt === 1
-                    ? { ok: false as const, error: 'server_unavailable' }
+                    ? { ok: false as const, error: 'internal_error' }
                     : {
                         ok: true as const,
                         batchId: batch.batchId,
@@ -1423,5 +1454,136 @@ describe('historical import replay', () => {
             acceptedThroughServerSeq: null,
         });
         expect(writeHistoricalBatch).not.toHaveBeenCalled();
+    });
+
+    it('packs a split replay group in O(log B) serialized byte-limit checks instead of O(B) per-item prefix checks', async () => {
+        const staging = await createStore();
+        await staging.beginOperation({
+            operationId: 'operation-split-cost-contract',
+            representation: 'content',
+            capturedSource,
+        });
+        const items = Array.from({ length: 60 }, (_, index) => item(`msg-${String(index).padStart(3, '0')}`));
+        await staging.appendPageGroup({
+            operationId: 'operation-split-cost-contract',
+            captureIndex: 0,
+            groupId: 'large-page',
+            items,
+            sourceRead: finalSourcePage,
+        });
+        await staging.completeCapture({ operationId: 'operation-split-cost-contract' });
+
+        const singleItemBytes = new TextEncoder().encode(JSON.stringify([items[0]])).byteLength;
+        const maxBytes = singleItemBytes * 32;
+        let limitChecks = 0;
+        const writtenBatches: Array<readonly string[]> = [];
+        const replay = createExternalSessionHistoricalImportReplay({
+            staging,
+            sourceGeneration: 'source-generation-1',
+            maxBatchItems: 200,
+            isBatchWithinSerializedByteLimit: ({ items: candidateItems }) => {
+                limitChecks += 1;
+                return new TextEncoder().encode(JSON.stringify(candidateItems)).byteLength <= maxBytes;
+            },
+            writeHistoricalBatch: async (batch) => {
+                writtenBatches.push(batch.items.map((entry) => entry.localId));
+                return {
+                    ok: true as const,
+                    batchId: batch.batchId,
+                    acceptedThroughServerSeq: writtenBatches.reduce((sum, batchIds) => sum + batchIds.length, 0),
+                };
+            },
+        });
+
+        const outcome = await replay.resume('operation-split-cost-contract');
+        expect(outcome.status).toBe('completed');
+        expect(writtenBatches).toHaveLength(2);
+        expect(writtenBatches.flat()).toEqual(items.map((entry) => entry.localId));
+        // Validate + publish each pack the 60-item split group; binary search stays O(log B) per pass (<= 25 total vs ~122 linear).
+        expect(limitChecks).toBeLessThanOrEqual(30);
+    });
+
+    it('validates Unicode well-formedness via native String.prototype.isWellFormed instead of per-character charCodeAt loops', async () => {
+        const staging = await createStore();
+        await staging.beginOperation({
+            operationId: 'operation-unicode-fast-path',
+            representation: 'content',
+            capturedSource,
+        });
+        const largePayload = `${'A'.repeat(16_000)}😀${'B'.repeat(16_000)}`;
+        const largeItem = Object.freeze({
+            localId: 'history:large-unicode-item',
+            sidechainId: null,
+            messageRole: 'user',
+            content: Object.freeze({
+                t: 'plain',
+                v: Object.freeze({ role: 'user', text: largePayload }),
+            }),
+        });
+        await staging.appendPageGroup({
+            operationId: 'operation-unicode-fast-path',
+            captureIndex: 0,
+            groupId: 'large-text-page',
+            items: [largeItem],
+            sourceRead: finalSourcePage,
+        });
+        await staging.completeCapture({ operationId: 'operation-unicode-fast-path' });
+
+        const replay = createExternalSessionHistoricalImportReplay({
+            staging,
+            sourceGeneration: 'source-generation-1',
+            maxBatchItems: 10,
+            isBatchWithinSerializedByteLimit: () => true,
+            writeHistoricalBatch: async (batch) => ({
+                ok: true as const,
+                batchId: batch.batchId,
+                acceptedThroughServerSeq: 1,
+            }),
+        });
+
+        const isWellFormedSpy = vi.spyOn(String.prototype, 'isWellFormed');
+        const charCodeAtSpy = vi.spyOn(String.prototype, 'charCodeAt');
+        try {
+            const outcome = await replay.resume('operation-unicode-fast-path');
+            expect(outcome).toEqual({ status: 'completed', acceptedThroughServerSeq: 1 });
+            expect(isWellFormedSpy).toHaveBeenCalled();
+            // Must not walk every UTF-16 code unit of the 64 KB payload in JS (validate + publish would be >= 128k calls).
+            expect(charCodeAtSpy.mock.calls.length).toBeLessThan(1_000);
+        } finally {
+            isWellFormedSpy.mockRestore();
+            charCodeAtSpy.mockRestore();
+        }
+
+        // Lone surrogates must still be rejected as record failures.
+        const badStaging = await createStore();
+        await badStaging.beginOperation({
+            operationId: 'operation-lone-surrogate',
+            representation: 'content',
+            capturedSource,
+        });
+        await badStaging.appendPageGroup({
+            operationId: 'operation-lone-surrogate',
+            captureIndex: 0,
+            groupId: 'bad-unicode-page',
+            items: [item('broken\uD800surrogate')],
+            sourceRead: finalSourcePage,
+        });
+        await badStaging.completeCapture({ operationId: 'operation-lone-surrogate' });
+        const badReplay = createExternalSessionHistoricalImportReplay({
+            staging: badStaging,
+            sourceGeneration: 'source-generation-1',
+            maxBatchItems: 10,
+            isBatchWithinSerializedByteLimit: () => true,
+            writeHistoricalBatch: vi.fn(),
+        });
+        const badOutcome = await badReplay.resume('operation-lone-surrogate');
+        expect(badOutcome).toMatchObject({
+            status: 'awaiting_user_resume',
+            reason: 'required_items_failed',
+            requiredItemFailures: {
+                total: 1,
+                record: 1,
+            },
+        });
     });
 });

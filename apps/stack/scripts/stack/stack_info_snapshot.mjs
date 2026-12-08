@@ -1,4 +1,5 @@
 import { parseEnvToObject } from '../utils/env/dotenv.mjs';
+import { inspectStackRelay } from '../utils/server/infra/iroh/runtime.mjs';
 import { getComponentDir, resolveStackEnvPath } from '../utils/paths/paths.mjs';
 import { getEnvValueAny } from '../utils/env/values.mjs';
 import { resolveLocalhostHost, preferStackLocalhostUrl } from '../utils/paths/localhost_host.mjs';
@@ -13,10 +14,10 @@ import {
 } from '../utils/stack/runtime_state.mjs';
 import { readTextOrEmpty } from '../utils/fs/ops.mjs';
 import { resolveDefaultRepoEnv } from './stack_environment.mjs';
-import { resolveStackRuntimeMode } from '../runtime/shared/runtime_mode.mjs';
+import { isCommittedSourceMode, resolveStackRuntimeMode } from '../runtime/shared/runtime_mode.mjs';
 import { inspectStackRuntimeSelection } from '../runtime/launch/inspectActiveRuntimeSnapshot.mjs';
-import { resolveStackServerEndpoint } from '../utils/server/urls.mjs';
-import { getObservedStackDaemonAsync, readStackRuntimeStateWithDaemonSync } from '../utils/stack/runtime_daemon_state.mjs';
+import { resolveStackCanonicalServerUrl, resolveStackServerEndpoint } from '../utils/server/urls.mjs';
+import { getObservedStackDaemonAsync, readStackRuntimeDaemonDesiredState, readStackRuntimeStateWithDaemonSync } from '../utils/stack/runtime_daemon_state.mjs';
 import { applyStackActiveServerScopeEnv, applyStackDaemonLifecycleScopeEnv } from '../utils/auth/stable_scope_id.mjs';
 import { resolveStackDaemonStartRequested } from '../utils/auth/daemon_gate.mjs';
 import { join } from 'node:path';
@@ -30,8 +31,34 @@ import { buildBorrowedExpoUiUrl, isBorrowedExpoConsumer, resolveBorrowedExpoRunt
 import { inspectWorkspaceQaStalePackagesForComponent } from '../../../../scripts/workspaces/ensureWorkspacePackagesBuilt.mjs';
 import { readJsonIfExists } from '../utils/fs/json.mjs';
 import { readPendingSourcePreparation } from '../runtime/shared/pending_source_start.mjs';
+import { observeRemoteSourceRuntime as readRemoteSourceRuntime } from './remote_source_runtime.mjs';
+import { readStackDatabaseIdentity } from './stack_database_identity.mjs';
+import { readSharedDatabaseCoWriters } from './shared_database_cowriters.mjs';
+import { projectLoadedRuntimeSnapshotId, readLoadedSourceRuntimeIdentities } from '../runtime/shared/loaded_runtime_identity.mjs';
+import {
+  DAEMON_SERVICE_MANAGED_CLI_RELEASE_CHANNEL_ENV_KEYS,
+  resolveInstalledFirstPartyComponentPaths,
+  resolveManagedCliReleaseChannel,
+} from '@happier-dev/cli-common/firstPartyRuntime';
+import { realpath } from 'node:fs/promises';
+import { readStackDaemonParticipants } from './daemon_participants.mjs';
 
 const readExistingEnv = readTextOrEmpty;
+
+async function readManagedCliIdentity(env) {
+  try {
+    const { ringId } = await resolveManagedCliReleaseChannel({
+      processEnv: env,
+      envKeys: DAEMON_SERVICE_MANAGED_CLI_RELEASE_CHANNEL_ENV_KEYS,
+      markerFallback: 'always',
+    });
+    const paths = resolveInstalledFirstPartyComponentPaths({ componentId: 'happier-cli', releaseRing: ringId, processEnv: env });
+    const binaryPath = await realpath(paths.resolvedBinaryPath ?? paths.binaryPath);
+    return { status: 'installed', binaryPath };
+  } catch (error) {
+    return { status: error.code === 'ENOENT' ? 'absent' : 'unavailable', binaryPath: null };
+  }
+}
 
 function normalizePid(value) {
   const pid = Number(value);
@@ -118,6 +145,9 @@ export async function resolveStackComponentRuntime({
 export async function readStackInfoSnapshot({
   rootDir,
   stackName,
+  observeRemoteSourceRuntime = true,
+  synchronizeDaemonState = true,
+  runRemoteProcessImpl,
   listListenPidsWithStatusImpl = listListenPidsWithStatus,
   isTcpPortListeningImpl = isTcpPortListening,
   isPidOwnedByStackImpl = isPidOwnedByStack,
@@ -140,7 +170,12 @@ export async function readStackInfoSnapshot({
   const stackScopedEnv = applyStackDaemonLifecycleScopeEnv({
     env: applyStackActiveServerScopeEnv({
       env: {
-        ...process.env, ...stackEnv,
+        ...process.env,
+        // A named Stack owns its sign-in origin, including when it has no override.
+        HAPPIER_CANONICAL_SERVER_URL: undefined,
+        HAPPIER_STACK_SERVER_PORT: undefined,
+        HAPPIER_SERVER_URL: undefined,
+        ...stackEnv,
         HAPPIER_STACK_STACK: stackName,
         HAPPIER_STACK_ENV_FILE: envPath,
         HAPPIER_STACK_RUNTIME_STATE_PATH: runtimeStatePath,
@@ -165,7 +200,7 @@ export async function readStackInfoSnapshot({
     runtimeState: initialRuntimeState, defaultPort: null, trustOptions: runtimeStatusTrustOptions });
   const trustedRuntimeServerPort = endpoint.runtimePort;
   const initialDaemonPlacement = String(initialRuntimeState?.placement?.daemon ?? '').trim();
-  const runtimeState = initialDaemonPlacement && initialDaemonPlacement !== 'local'
+  let runtimeState = !synchronizeDaemonState || (initialDaemonPlacement && initialDaemonPlacement !== 'local')
     ? initialRuntimeState
     : await readStackRuntimeStateWithDaemonSync({
         runtimeStatePath,
@@ -175,6 +210,10 @@ export async function readStackInfoSnapshot({
       }, {
         checkDaemonStateImpl: observeDaemonState,
       });
+  if (observeRemoteSourceRuntime) {
+    runtimeState = await readRemoteSourceRuntime({ stackName, baseDir, runtimeState, env: stackScopedEnv },
+      { runProcess: runRemoteProcessImpl });
+  }
 
   const runtimePorts = runtimeState?.ports && typeof runtimeState.ports === 'object' ? runtimeState.ports : {};
   const serverPort = endpoint.port;
@@ -197,7 +236,7 @@ export async function readStackInfoSnapshot({
   // than consuming the source-QA borrowed/export selection.
   const devExpoUi = sourceSnapshot && runtimeState?.script === 'dev.mjs';
   const sourceUi = sourceSnapshot && !devExpoUi ? resolveSourceQaUiMode({
-    uiMode: runtimeState?.sourceUi === 'disabled' ? undefined : runtimeState?.sourceUi ?? undefined,
+    uiMode: runtimeState?.sourceUi === 'disabled' ? undefined : runtimeState?.sourceUi ?? 'borrowed',
     noUi: runtimeState?.sourceUi === 'disabled' || (runtimeState?.sourceUi == null && !serveUiConfigured),
     consumerStackName: stackName, producerStackName: borrowedExpoProducerStackName,
   }) : null;
@@ -219,7 +258,7 @@ export async function readStackInfoSnapshot({
   const serverBackendPid = Number(runtimeState?.processes?.serverBackendPid);
   const expoPid = Number(runtimeState?.processes?.expoPid);
   const expoTailscaleForwarderPid = Number(runtimeState?.processes?.expoTailscaleForwarderPid);
-  const daemonExpected = resolveStackDaemonStartRequested({
+  const daemonConfigured = resolveStackDaemonStartRequested({
     env: {
       HAPPIER_STACK_DAEMON: getEnvValueAny(stackEnv, ['HAPPIER_STACK_DAEMON']),
     },
@@ -247,10 +286,17 @@ export async function readStackInfoSnapshot({
     ? runtimeState.remoteTargets
     : {};
   const remoteDaemon = resolveRuntimeRemoteServiceObservation(runtimeState, 'daemon');
+  // The worker's existing live status projection carries owner intent; the
+  // controller does not persist a second copy of that authority.
+  const daemonDesiredState = remoteDaemon.target
+    ? remoteDaemon.status === 'stopped-by-owner' ? 'stopped' : null
+    : readStackRuntimeDaemonDesiredState(runtimeState);
+  const daemonExpected = daemonDesiredState !== 'stopped' && daemonConfigured;
   const remoteDaemonRunning = remoteDaemon.running;
+  const remoteDaemonSignInRequired = remoteDaemon.status === 'sign-in-required';
   // The target lifecycle reports retry/preparation, not proof of native exit.
   const remoteDaemonUnknown = Boolean(remoteDaemon.target
-    && !remoteDaemonRunning && !['stopped', 'not-running'].includes(remoteDaemon.status));
+    && !remoteDaemonRunning && !remoteDaemonSignInRequired && !['stopped', 'not-running', 'stopped-by-owner'].includes(remoteDaemon.status));
   const remoteExpo = resolveRuntimeRemoteServiceObservation(runtimeState, 'expo');
   const remoteServer = resolveRuntimeRemoteServiceObservation(runtimeState, 'server');
   const sourceUiLaunch = sourceUi === 'export'
@@ -413,14 +459,18 @@ export async function readStackInfoSnapshot({
   if (uiExpected && !uiRunning) {
     healthIssues.push('ui_down');
   }
-  if (daemonExpected && (running || remoteDaemonUnknown) && !daemonRunning && !remoteDaemonRunning) {
-    healthIssues.push(remoteDaemonUnknown ? 'daemon_unknown' : 'daemon_down');
+  if (daemonExpected && (running || remoteDaemonUnknown || remoteDaemonSignInRequired) && !daemonRunning && !remoteDaemonRunning) {
+    healthIssues.push(remoteDaemonSignInRequired ? 'daemon_sign_in_required' : remoteDaemonUnknown ? 'daemon_unknown' : 'daemon_down');
   }
 
   const host = resolveLocalhostHost({ stackMode: true, stackName });
   const internalServerUrl = endpoint.publicServerUrl
     ? endpoint.internalServerUrl
     : activeServerPort ? endpoint.internalServerUrl : null;
+  const canonicalServerUrl = endpoint.port || endpoint.publicServerUrl
+    ? await resolveStackCanonicalServerUrl({ env: stackScopedEnv, serverPort: endpoint.port,
+      stackName, envPublicUrl: endpoint.publicServerUrl ?? null })
+    : null;
   const uiUrl = borrowedExpo?.running
     ? buildBorrowedExpoUiUrl({ consumerHost: host, expoPort: uiPort, serverPort: activeServerPort })
     : uiPort ? `http://${host}:${uiPort}` : null;
@@ -440,28 +490,32 @@ export async function readStackInfoSnapshot({
     runtimeProcessTrustContext,
     runtimeStatusTrustOptions,
   );
-  const loadedSnapshotId = !sourceSnapshot && runtimeLifecycleLive ? runtimeSnapshotId || null : null;
-  const recordedSourceIdentities = { ...runtimeState?.sourceRuntimeIdentities };
-  for (const [component, observation] of [['server', remoteServer], ['daemon', remoteDaemon]]) {
-    const identity = remoteTargets[observation.target]?.sourceRuntimeIdentities?.[component];
-    if (identity) recordedSourceIdentities[component] = identity;
-  }
-  const sourceRuntimeIdentities = sourceSnapshot ? Object.fromEntries(Object.entries(recordedSourceIdentities)
-    .map(([component, identity]) => {
-      const observation = component === 'daemon' ? remoteDaemon : component === 'server' ? remoteServer : remoteExpo;
-      const remoteCustodyUnconfirmed = observation.target && !['stopped', 'not-running'].includes(observation.status);
-      const localRunning = component === 'server' ? serverRunning : component === 'ui' ? uiRunning : daemonRunning;
-      return [component, { selected: identity.selected,
-        loaded: remoteCustodyUnconfirmed || (runtimeLifecycleLive && localRunning) ? identity.loaded : null }];
-    })) : null;
+  const loadedSnapshotId = projectLoadedRuntimeSnapshotId({ runtimeState, sourceSnapshot, runtimeLifecycleLive });
+  const sourceRuntimeIdentities = await readLoadedSourceRuntimeIdentities({ stackBaseDir: baseDir, runtimeState, sourceSnapshot,
+    runtimeLifecycleLive, serverRunning, uiRunning, daemonRunning,
+    daemonReloadRequired: observedDaemon.daemonState?.sourceRuntimeReloadRequired });
+  const daemonReloadRequired = sourceRuntimeIdentities?.daemon?.reloadRequired
+    ?? (daemonRunning ? observedDaemon.daemonState?.sourceRuntimeReloadRequired : null);
+  if (daemonReloadRequired) healthIssues.push('daemon_reload_required');
   const pendingSourceIdentity = sourceSnapshot && Object.values(sourceRuntimeIdentities ?? {})
     .some(identity => identity.selected && identity.selected !== identity.loaded);
+  const database = await readStackDatabaseIdentity({ stackName, env: stackEnv, runtimeState,
+    localOnly: !observeRemoteSourceRuntime, runRemoteProcessImpl,
+    serverRunning: serverRunning || remoteServer.running,
+    sourceSnapshot,
+    loadedSourceIdentity: sourceRuntimeIdentities?.server?.loaded,
+    loadedSnapshotId, snapshotBaseDir: runtimeInspection.producerStackBaseDir ?? baseDir,
+    loadedSnapshotManifest: loadedSnapshotId === selectedSnapshotId ? runtimeInspection.manifest : null });
+  const sharedDatabase = await readSharedDatabaseCoWriters({ stackName, database,
+    loadedSourceIdentity: sourceRuntimeIdentities?.server?.loaded, loadedSnapshotId,
+    sourceTime: sourceRuntimeIdentities?.server?.sourceTime,
+    snapshotBaseDir: runtimeInspection.producerStackBaseDir ?? baseDir });
   if (running && pendingSourceIdentity) healthIssues.push('runtime_identity_pending');
   const sourceReload = await readJsonIfExists(join(baseDir, 'source-runtime/reload.json'));
   const sourcePreparation = sourceSnapshot ? await readPendingSourcePreparation({ stackBaseDir: baseDir }) : null;
-  const preparing = Boolean(sourcePreparation) || (sourceSnapshot && sourceReload?.status === 'preparing');
+  const preparing = Boolean(sourcePreparation);
   if (running && preparing) healthIssues.push('runtime_preparing');
-  const healthStatus = stopCleanupIncomplete ? 'degraded' : !running
+  const healthStatus = stopCleanupIncomplete || remoteDaemonSignInRequired ? 'degraded' : !running
     ? remoteDaemonUnknown ? 'unknown' : sourcePreparation ? 'preparing' : 'stopped'
     : healthIssues.length > 0 ? 'degraded' : 'healthy';
   const pendingManualRestart = Boolean(
@@ -485,6 +539,19 @@ export async function readStackInfoSnapshot({
   ].map(async ([component, dir, target]) => [component,
     target && target !== 'local' ? null : await inspectWorkspaceQaStalePackagesForComponent(dir),
   ])));
+  const managedCli = remoteDaemon.target ? remoteTargets[remoteDaemon.target]?.managedCli ?? null
+    : await readManagedCliIdentity(componentEnv);
+  // Startup records the executing module's identity. Use that authenticated
+  // daemon observation, never the wrapper's advertised source identity.
+  const daemonEntry = remoteDaemon.target ? remoteTargets[remoteDaemon.target]?.daemonEntry ?? null : {
+    selected: runtimeState?.sourceRuntimeLaunch?.entrypoint ?? null,
+    loaded: daemonRunning ? observedDaemon.daemonState?.runtimeEntrypoint ?? null : null,
+  };
+  const daemonParticipants = !sourceSnapshot ? undefined : remoteDaemon.target
+    ? remoteTargets[remoteDaemon.target]?.daemonParticipants ?? null
+    : await readStackDaemonParticipants({ stackName, stackBaseDir: baseDir, runtimeState,
+      cliHomeDir: join(baseDir, 'cli'), serverUrl: internalServerUrl, env: stackScopedEnv,
+      defaultObservation: observedDaemon.daemonState, selected: sourceRuntimeIdentities?.daemon?.selected ?? null });
 
   return {
     ok: true,
@@ -493,11 +560,17 @@ export async function readStackInfoSnapshot({
     envPath,
     runtimeStatePath,
     serverComponent,
+    database,
+    ...(sharedDatabase ? { sharedDatabase } : {}),
     stackRemote,
     pinned: {
       serverPort: Number.isFinite(pinnedServerPort) && pinnedServerPort > 0 ? pinnedServerPort : null,
     },
     runtime: {
+      managedCli,
+      daemonEntry,
+      ...(sourceSnapshot ? { daemonParticipants } : {}),
+      irohRelay: await inspectStackRelay({ env: stackScopedEnv, runtimeState, repoDir, stackBaseDir: baseDir }),
       script: typeof runtimeState?.script === 'string' ? runtimeState.script : null,
       ownerPid: Number.isFinite(ownerPid) && ownerPid > 1 ? ownerPid : null,
       runningPid: Number.isFinite(runningPid) && runningPid > 1 ? runningPid : null,
@@ -511,7 +584,10 @@ export async function readStackInfoSnapshot({
           pid: Number.isFinite(daemonPid) && daemonPid > 1 ? daemonPid : null,
           running: daemonRunning || remoteDaemonRunning,
           pidAlive: daemonPidAlive,
-          status: remoteDaemon.target ? (remoteDaemonUnknown ? 'unknown' : remoteDaemon.status) : observedDaemon.status,
+          desiredState: daemonDesiredState,
+          ...(daemonReloadRequired ? { reloadRequired: daemonReloadRequired } : {}),
+          status: daemonReloadRequired ? 'reload-required' : daemonDesiredState === 'stopped' && !daemonPidAlive && !daemonRunning && !remoteDaemonRunning ? 'stopped-by-owner'
+            : remoteDaemon.target ? (remoteDaemonUnknown ? 'unknown' : remoteDaemon.status) : observedDaemon.status,
           ...(remoteDaemon.target ? { lifecycleStatus: remoteDaemon.status,
             phase: remoteTargets[remoteDaemon.target]?.phase ?? null } : {}),
           source: remoteDaemon.target ? 'remote_target' : observedDaemon.source,
@@ -560,6 +636,7 @@ export async function readStackInfoSnapshot({
         issues: healthIssues,
       },
       ports: runtimePorts,
+      portAllocations: runtimeState?.portAllocations ?? null,
       serverProxy,
       serverLifecycle,
       runtimePublication,
@@ -572,6 +649,9 @@ export async function readStackInfoSnapshot({
       startedAt: runtimeState?.startedAt ?? null,
       updatedAt: runtimeState?.updatedAt ?? null,
       mode: runtimeMode,
+      // live = hot-reloads the shared checkout; committed = revision tree following HEAD.
+      sourceMode: isCommittedSourceMode(stackEnv) ? 'committed' : runtimeMode === 'source' ? 'live' : null,
+      committedHead: runtimeState?.committedHead ?? null,
       activeSnapshotId: runtimeInspection.activeSnapshotId,
       selectedSnapshotId,
       selectedProducerStackName: runtimeInspection.producerStackName,
@@ -596,6 +676,7 @@ export async function readStackInfoSnapshot({
     urls: {
       host,
       internalServerUrl,
+      canonicalServerUrl,
       uiUrl,
       mobileUrl,
     },

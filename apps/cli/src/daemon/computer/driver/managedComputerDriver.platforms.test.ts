@@ -29,8 +29,6 @@ describe('native Windows and Wayland sources', () => {
     const display = { kind: 'display' as const, displayId: 'primary' };
     const window = { kind: 'window' as const, displayId: 'primary', pid: 42, windowId: 123 };
     try {
-      expect(await routes.dispatch('computer.targets.list', machine, { authority: 'account_automation', defaultSessionId: 'a' }))
-        .toMatchObject({ ok: false, errorCode: 'approval_required' });
       expect(await routes.dispatch('computer.targets.list', machine, human)).toMatchObject({
         targets: expect.arrayContaining([expect.objectContaining({ target: display }), expect.objectContaining({ target: window })]),
         grants: { capture: 'granted', input: 'granted' },
@@ -78,7 +76,8 @@ describe('native Windows and Wayland sources', () => {
       expect((await driver.capture(window)).captureId).toBe('capture-1');
       // The same code can follow an unresolved UIA invocation. It is not proof of nondelivery.
       native.call.mockResolvedValue({ isError: true, structuredContent: { code: 'background_unavailable', path: 'ax', effect: 'unverifiable', uia_status: 'timeout' } });
-      expect(await driver.input(window, null, { kind: 'press', key: 'Return' })).toEqual({ status: 'interrupted', completion: 'unknown' });
+      expect(await driver.input(window, null, { kind: 'press', key: 'Return' }))
+        .toEqual({ status: 'interrupted', completion: 'unknown', code: 'background_unavailable' });
     } finally { await driver.close(); }
   });
 

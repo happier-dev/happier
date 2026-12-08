@@ -1,3 +1,7 @@
+import { TEAM_CREDENTIAL_RECIPIENT_MATERIAL_SEALED_MIGRATION } from "./recipientMaterialMigration";
+import { runSqliteMigrationDeploy } from "../../../../scripts/migrate.sqlite.deploy";
+import { createTeamDirectActionMaterialFixture } from './directActionMaterial.testkit';
+import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
     TEAM_CREDENTIAL_MANUAL_CONNECTED_ACCOUNT_DIRECT_CONTRACT_V1,
@@ -15,6 +19,7 @@ import {
 } from "@happier-dev/protocol";
 import type { ProviderConnectionId } from "@happier-dev/protocol/providers/ids";
 import tweetnacl from "tweetnacl";
+import { createDbMaintenanceClient, onDbClientQuery } from "@/storage/prisma";
 
 const TEST_CONTRIBUTION_CONTRACT_VERSION = "artifact-example-1";
 const TEST_DIRECT_CONTRIBUTION_CONTRACT_VERSION = computeCanonicalDomainSeparatedDigest(
@@ -34,7 +39,8 @@ function directCredentialMetadata(credentialRevision: string) {
 }
 
 import { db } from "@/storage/db";
-import { inTx } from "@/storage/inTx";
+import { inReadSnapshot, inTx } from "@/storage/inTx";
+import { observePrismaReads } from "@/testkit/observePrismaReads";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import {
     createQualifiedConnectedAccountGroupDigest,
@@ -45,12 +51,13 @@ import {
 import {
     prepareTeamCredentialRecipientMaterialInTx,
     readTeamCredentialDirectMaterialCensusInTx,
+    readTeamCredentialPreparationInTx,
     readCurrentTeamCredentialRecipientMaterialInTx,
-    readTeamCredentialRecipientMaterialInTx,
     upsertTeamCredentialRecipientMaterialInTx,
     withdrawTeamCredentialRecipientMaterialInTx,
 } from "./recipientMaterial";
 import { readTeamCredentialActivityInTx } from "./resourceActivity";
+import { projectTeamCredentialResourceDisplayNameForRecipient } from "./privateLabels";
 import { readTeamCredentialCatalogInTx } from './resourceRead';
 import { updateTeamCredentialResourceInTx } from './resourceUpdate';
 
@@ -78,15 +85,179 @@ function createE2eeAccountMaterial(
 
 describe("Team credential recipient material", () => {
     let harness: LightSqliteHarness;
+    let queryClient: Awaited<ReturnType<typeof createQueryClient>>;
+    let originalTransaction: typeof db.$transaction;
+    const queries: string[] = [];
+    const entitlementReads = () => queries.filter(query => /\bSELECT\b/i.test(query)
+        && query.includes('TeamCredentialResource') && query.includes('disclosureCeiling')
+        && query.includes('allMembersDeliveryMode')).length;
+    async function createQueryClient() {
+        return await createDbMaintenanceClient("sqlite", undefined, { log: [{ emit: 'event', level: 'query' }] });
+    }
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: "team-credential-recipient-material-",
+            initEncrypt: true,
             env: {
                 HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: "1",
+                HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_CREDENTIALS_AT_REST: "server_sealed",
             },
         });
+        queryClient = await createQueryClient();
+        onDbClientQuery(queryClient, event => queries.push(event.query));
+        await queryClient.$connect();
+        originalTransaction = db.$transaction;
+        // Trace only the real database transport; all admission and material logic stays real.
+        db.$transaction = new Proxy(originalTransaction, { apply(_target, _receiver, args) {
+            return Reflect.apply(queryClient.$transaction, queryClient, args);
+        } });
     }, 120_000);
-    afterAll(async () => { await harness?.close(); });
+    afterAll(async () => {
+        if (originalTransaction) db.$transaction = originalTransaction;
+        await queryClient?.$disconnect();
+        await harness?.close();
+    });
+
+    it("seals new plain recipient material and opens it only for the admitted Account", async () => {
+        const fixture = await createTeamDirectActionMaterialFixture();
+        const where = { resourceId_recipientAccountId_sourceMemberKey: {
+            resourceId: fixture.resource.id,
+            recipientAccountId: fixture.recipient.id,
+            sourceMemberKey: fixture.sourceMemberKey,
+        } };
+        const row = await db.teamCredentialRecipientMaterial.findUniqueOrThrow({ where });
+        expect(new TextDecoder().decode(row.storedMaterial)).not.toContain("shared-token");
+        await expect(fixture.readCurrent()).resolves.toMatchObject({ ok: true, stored: fixture.stored });
+
+        const foreign = await db.account.create({ data: { encryptionMode: "plain", publicKey: null } });
+        await expect(fixture.readCurrent({ recipientAccountId: foreign.id }))
+            .resolves.toEqual({ ok: false, outcome: "unavailable", reason: "access_removed" });
+
+    });
+
+    it("migrates existing plain rows to sealed storage and still opens the admitted material", async () => {
+        const fixture = await createTeamDirectActionMaterialFixture();
+        const where = { resourceId_recipientAccountId_sourceMemberKey: {
+            resourceId: fixture.resource.id,
+            recipientAccountId: fixture.recipient.id,
+            sourceMemberKey: fixture.sourceMemberKey,
+        } };
+        await db.teamCredentialRecipientMaterial.update({
+            where,
+            data: { storedMaterial: Buffer.from(JSON.stringify(fixture.stored)) },
+        });
+        // The marker is the only migration asset change. Remove it in this disposable database
+        // to model a database which has every predecessor migration already applied.
+        await db.$executeRaw`DELETE FROM _prisma_migrations WHERE migration_name = ${TEAM_CREDENTIAL_RECIPIENT_MATERIAL_SEALED_MIGRATION}`;
+
+        const deploy = () => runSqliteMigrationDeploy({ runSchemaSync: async () => {} });
+        await expect(deploy()).resolves.toMatchObject({ applied: [TEAM_CREDENTIAL_RECIPIENT_MATERIAL_SEALED_MIGRATION] });
+
+        const migrated = await db.teamCredentialRecipientMaterial.findUniqueOrThrow({ where });
+        expect(JSON.parse(new TextDecoder().decode(migrated.storedMaterial))).toEqual({
+            v: 1, storage: "server_sealed_json_v1", ciphertext: expect.any(String),
+        });
+        await expect(fixture.readCurrent()).resolves.toMatchObject({ ok: true, stored: fixture.stored });
+        await expect(deploy()).resolves.toEqual({ applied: [] });
+        expect((await db.teamCredentialRecipientMaterial.findUniqueOrThrow({ where })).storedMaterial)
+            .toEqual(migrated.storedMaterial);
+    });
+
+    it('admits another Account’s declared finite Action once and applies direct grant withdrawal at the next admission', async () => {
+        const fixture = await createTeamDirectActionMaterialFixture();
+        const { consumer, input, purpose, recipient, resource, readCurrent } = fixture;
+        const admitted = await readCurrent();
+        expect(admitted).toMatchObject({ ok: true, stored: fixture.stored });
+        expect(await readCurrent({ consumer: { ...consumer, actionId: 'example.cloud/actions/undeclared' } }))
+            .toEqual({ ok: false, outcome: 'unavailable', reason: 'access_removed' });
+        const wrongPurpose = { ...purpose, purpose: 'undeclared' };
+        expect(await readCurrent({ consumer: { ...consumer, purpose: wrongPurpose },
+            slot: { kind: 'connected_service_purpose', purpose: wrongPurpose } }))
+            .toEqual({ ok: false, outcome: 'unavailable', reason: 'access_removed' });
+        expect(await readCurrent({ actionAdmission: { ...input.actionAdmission, rootActionId: 'machines.read' } }))
+            .toEqual({ ok: false, outcome: 'unavailable', reason: 'access_removed' });
+        await fixture.setDeclaredService('other-service');
+        await expect(readCurrent()).resolves.toEqual({ ok: false, outcome: 'unavailable', reason: 'access_removed' });
+        await fixture.setDeclaredService('cloud');
+        expect(await db.teamCredentialActivityEvent.findMany({ where: { resourceId: resource.id, kind: 'direct_delivered' },
+            select: { actorAccountId: true } })).toEqual([{ actorAccountId: recipient.id }]);
+        await db.teamCredentialResource.update({ where: { id: resource.id }, data: { memberGrants: { deleteMany: {} } } });
+        await expect(readCurrent()).resolves.toEqual({ ok: false, outcome: 'unavailable', reason: 'access_removed' });
+        if (!admitted.ok) throw new Error('Expected requester material admission');
+        expect(materializeTeamCredentialDirectMaterialV1({ stored: admitted.stored, recipientMode: 'plain', expected: {
+            homeServerIdentityId: fixture.payload.homeServerIdentityId, teamId: fixture.team.id, resourceId: resource.id,
+            resourceRevision: resource.revision, recipientAccountId: recipient.id,
+            sourceMemberKey: fixture.sourceMemberKey, sourceVersion: fixture.sourceVersion,
+        } })).toEqual(fixture.payload);
+    });
+
+    it('qualifies a restricted Team read once per transaction and still refuses unqualified, removed or wrong-Team callers', async () => {
+        harness.resetEnv({
+            HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: "1",
+            AUTH_REQUIRED_LOGIN_PROVIDERS: "",
+            HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "true",
+        });
+        try {
+            const fixture = await createTeamDirectActionMaterialFixture();
+            await db.team.update({ where: { id: fixture.team.id }, data: { authenticationPolicy: {
+                v: 1, mode: "restricted", accepted: [{ kind: "home_method", methodId: "key_challenge" }],
+            } } });
+            // Key-challenge sign-in qualifies only an encrypted Account holding its signing key.
+            const e2eeMaterial = createE2eeAccountMaterial();
+            await db.account.update({ where: { id: fixture.recipient.id }, data: {
+                encryptionMode: "e2ee",
+                publicKey: Buffer.from(e2eeMaterial.signing.publicKey).toString("hex"),
+                contentPublicKey: Buffer.from(e2eeMaterial.contentPublicKey),
+                contentPublicKeySig: Buffer.from(e2eeMaterial.contentPublicKeySig),
+            } });
+            const encryptedStored = createTeamCredentialDirectMaterialStoredV1({
+                payload: fixture.payload, recipientMode: "e2ee",
+                recipientContentPublicKey: e2eeMaterial.contentPublicKey,
+                randomBytes: length => new Uint8Array(length).fill(17),
+            });
+            await db.teamCredentialRecipientMaterial.update({
+                where: { resourceId_recipientAccountId_sourceMemberKey: {
+                    resourceId: fixture.resource.id, recipientAccountId: fixture.recipient.id, sourceMemberKey: fixture.sourceMemberKey,
+                } },
+                data: { recipientMode: "e2ee", recipientContentPublicKeyFingerprint: e2eeMaterial.fingerprint,
+                    storedMaterial: Buffer.from(JSON.stringify(encryptedStored)) },
+            });
+            const evidence = [{ kind: "home_method" as const, methodId: "key_challenge" }];
+            const qualified = {
+                sessionAuthentication: { env: process.env, authority: "present_user" as const, authenticationEvidence: evidence },
+                authentication: { env: process.env, authenticationAuthority: "present_user" as const, authenticationEvidence: evidence },
+            };
+            // Each Team sign-in qualification reads the Account's current login facts once.
+            const teamQualificationReads = () => queries.filter(query => /\bSELECT\b/i.test(query)
+                && query.includes('AccountPasswordCredential')).length;
+            queries.length = 0;
+            await expect(fixture.readCurrent(qualified)).resolves.toMatchObject({ ok: true, recipientMode: "e2ee", stored: encryptedStored });
+            expect(teamQualificationReads()).toBe(1);
+            expect(entitlementReads()).toBe(1);
+
+            // The Team operation's own credential is the one qualification; Session
+            // evidence alone never qualifies a restricted Team read.
+            await expect(fixture.readCurrent()).resolves.toEqual({
+                ok: false, outcome: "operation_error", error: "team_authentication_required",
+            });
+            await expect(fixture.readCurrent({ sessionAuthentication: qualified.sessionAuthentication })).resolves.toEqual({
+                ok: false, outcome: "operation_error", error: "team_authentication_required",
+            });
+            await expect(fixture.readCurrent({ ...qualified, teamId: "another-team" })).resolves.toEqual({
+                ok: false, outcome: "unavailable", reason: "access_removed",
+            });
+            await db.teamCredentialMemberGrant.deleteMany({ where: { resourceId: fixture.resource.id } });
+            await expect(fixture.readCurrent(qualified)).resolves.toEqual({
+                ok: false, outcome: "unavailable", reason: "access_removed",
+            });
+            await db.teamMembership.delete({ where: { id: fixture.membership.id } });
+            await expect(fixture.readCurrent(qualified)).resolves.toEqual({
+                ok: false, outcome: "unavailable", reason: "access_removed",
+            });
+        } finally {
+            harness.resetEnv();
+        }
+    });
 
     it('withdraws only the source owner’s exact publication and preserves other members and newer replacements', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain', publicKey: null } });
@@ -141,7 +312,7 @@ describe("Team credential recipient material", () => {
         const resource = await db.teamCredentialResource.create({ data: {
             teamId: team.id,
             custodianAccountId: custodian.id,
-            displayName: "Static credential",
+            displayName: storedPlainPrivateLabel("Static credential"),
             disclosureCeiling: "direct_allowed",
             sessionUsePolicy: "team_visibility_required",
             sourceBindingJson: JSON.stringify({ v: 1, kind: "connected_account", target: {
@@ -210,7 +381,7 @@ describe("Team credential recipient material", () => {
             resourceId: resource.id,
             resourceRevision: resource.revision,
         } });
-        await db.sessionTeamGrant.create({ data: {
+        await db.sessionGrant.create({ data: { principalKind: 'team',
             sessionId: session.id,
             teamId: team.id,
             accessLevel: "edit",
@@ -271,14 +442,16 @@ describe("Team credential recipient material", () => {
             ok: true,
             recipients: [{ recipientAccountId: recipient.id, readiness: "ready" }],
         });
+        queries.length = 0;
         const concurrentFirstOpens = await Promise.all([readCurrent(), readCurrent(), readCurrent()]);
         expect(concurrentFirstOpens).toEqual(Array.from({ length: 3 }, () => expect.objectContaining({
             ok: true,
-            admittedResource: { displayName: resource.displayName, teamId: team.id },
+            admittedResource: { teamId: team.id },
             sourceVersion,
             recipientMode: "plain",
             recipientContentPublicKeyFingerprint: null,
         })));
+        expect(entitlementReads()).toBe(concurrentFirstOpens.length);
         await expect(db.teamCredentialActivityEvent.findMany({
             where: { resourceId: resource.id, kind: "direct_delivered" },
             select: {
@@ -298,13 +471,29 @@ describe("Team credential recipient material", () => {
 
         // Removing visibility preserves the durable selection intent but denies
         // the very next material open through the current Session-use owner.
-        await db.sessionTeamGrant.delete({ where: { sessionId_teamId: { sessionId: session.id, teamId: team.id } } });
+        await db.sessionGrant.delete({ where: { principalKind: 'team', sessionId_teamId: { sessionId: session.id, teamId: team.id } } });
         await expect(readCurrent()).resolves.toEqual({ ok: false, outcome: "unavailable", reason: "access_removed" });
         await expect(db.sessionTeamCredentialBinding.count({ where: { sessionId: session.id } })).resolves.toBe(1);
-        await db.sessionTeamGrant.create({ data: {
+        await db.sessionGrant.create({ data: { principalKind: 'team',
             sessionId: session.id, teamId: team.id, accessLevel: "edit",
             canApprovePermissions: false, effectiveAt: new Date(),
         } });
+        await expect(readCurrent()).resolves.toMatchObject({ ok: true });
+        // A Session whose accepted selection names another resource never
+        // discloses this one, even though this resource's Team qualified.
+        const sibling = await db.teamCredentialResource.create({ data: {
+            teamId: team.id, custodianAccountId: custodian.id, displayName: storedPlainPrivateLabel("Sibling credential"),
+            disclosureCeiling: "direct_allowed", sessionUsePolicy: "personal_allowed", sourceBindingJson: resource.sourceBindingJson,
+            memberGrants: { create: { teamMembershipId: membership.id, deliveryMode: "direct" } },
+        } });
+        await db.sessionTeamCredentialBinding.updateMany({ where: { sessionId: session.id }, data: { resourceId: sibling.id } });
+        await expect(readCurrent()).resolves.toEqual({ ok: false, outcome: "unavailable", reason: "access_removed" });
+        await db.sessionTeamCredentialBinding.updateMany({ where: { sessionId: session.id }, data: { resourceId: resource.id } });
+        await db.teamCredentialResource.delete({ where: { id: sibling.id } });
+        await expect(readCurrent()).resolves.toMatchObject({ ok: true });
+        await db.account.update({ where: { id: recipient.id }, data: { encryptionMode: 'e2ee' } });
+        await expect(readCurrent()).resolves.toEqual({ ok: false, outcome: 'unavailable', reason: 'recipient_binding_changed' });
+        await db.account.update({ where: { id: recipient.id }, data: { encryptionMode: 'plain' } });
 
         const wrongSourceMember = { ...payload.sourceMember, connectedAccountId: "another-source" };
         const wrongSourceMemberKey = computeTeamCredentialSourceMemberKeyV1(wrongSourceMember);
@@ -327,11 +516,9 @@ describe("Team credential recipient material", () => {
             expectedStoredSourceVersion: null,
             expectedPublishedSourceVersion: null,
         }))).resolves.toEqual({ ok: false, reason: "source_changed" });
-        await expect(inTx(tx => readTeamCredentialRecipientMaterialInTx(tx, {
-            resourceId: resource.id, recipientAccountId: recipient.id, sourceMemberKey,
-            expectedSourceVersion: sourceVersion, recipientMode: "plain",
-            expectedRecipientContentPublicKeyFingerprint: null,
-        }))).resolves.toMatchObject({ ok: true, stored });
+        queries.length = 0;
+        await expect(readCurrent()).resolves.toMatchObject({ ok: true, stored });
+        expect(entitlementReads()).toBe(1);
         await expect(inTx(tx => upsertTeamCredentialRecipientMaterialInTx(tx, {
             actorAccountId: recipient.id, resourceId: resource.id, recipientAccountId: recipient.id,
             sourceMemberKey: `${sourceMemberKey}-2`, sourceVersion, recipientMode: "plain",
@@ -397,18 +584,14 @@ describe("Team credential recipient material", () => {
         await expect(readCatalog()).resolves.toMatchObject({
             ok: true, page: { resources: [expect.objectContaining({ id: resource.id, directMaterialState: 'current' })] },
         });
-        // Even with an unchanged Home basis, callers cannot fetch the obsolete
-        // private snapshot by supplying its old full version, including a row
-        // not yet replaced after another recipient advances publication.
+        // Even with an unchanged Home basis, the current reader never serves an
+        // obsolete private snapshot, including a row not yet replaced after
+        // another recipient advances publication.
         await db.teamCredentialRecipientMaterial.updateMany({
             where: { resourceId: resource.id, recipientAccountId: recipient.id, sourceMemberKey },
             data: { sourceVersion, storedMaterial: Buffer.from(JSON.stringify(stored)) },
         });
-        await expect(inTx(tx => readTeamCredentialRecipientMaterialInTx(tx, {
-            resourceId: resource.id, recipientAccountId: recipient.id, sourceMemberKey,
-            expectedSourceVersion: sourceVersion, recipientMode: 'plain',
-            expectedRecipientContentPublicKeyFingerprint: null,
-        }))).resolves.toMatchObject({ ok: false, reason: 'source_changed' });
+        await expect(readCurrent()).resolves.toMatchObject({ ok: false, reason: 'source_changed' });
         await expect(readCatalog()).resolves.toMatchObject({
             ok: true, page: { resources: [expect.objectContaining({ id: resource.id, directMaterialState: 'stale' })] },
         });
@@ -428,7 +611,7 @@ describe("Team credential recipient material", () => {
         });
 
         const overlappingGroup = await db.teamGroup.create({ data: {
-            teamId: team.id, name: 'Direct recipients', nameKey: 'direct-recipients',
+            teamId: team.id, name: storedPlainPrivateLabel('Direct recipients'),
         } });
         await db.teamGroupMembership.create({ data: {
             teamId: team.id, teamGroupId: overlappingGroup.id, teamMembershipId: membership.id,
@@ -439,18 +622,14 @@ describe("Team credential recipient material", () => {
         const replacement = await inTx(tx => updateTeamCredentialResourceInTx(tx, {
             actorAccountId: custodian.id, authentication: { authenticationAuthority: 'present_user' },
             patch: { resourceId: resource.id, expectedRevision: resource.revision, replacement: {
-                enabled: true, displayName: resource.displayName, sessionUsePolicy: 'team_visibility_required',
-                requestPolicy: null, allMembersDeliveryMode: null, groupGrants: [],
-                memberGrants: [{ teamMembershipId: membership.id, deliveryMode: 'direct' }],
+                enabled: true, sessionUsePolicy: 'team_visibility_required',
+                requestPolicy: null, allMembersAllowedRoutes: null, groupGrants: [],
+                memberGrants: [{ teamMembershipId: membership.id, allowedRoutes: ['direct'] }],
                 usageLimitDelta: { upserts: [], deleteIds: [] },
             } },
         }));
         expect(replacement).toMatchObject({ ok: true, revision: resource.revision + 1 });
-        const retained = await inTx(tx => readTeamCredentialRecipientMaterialInTx(tx, {
-            resourceId: resource.id, recipientAccountId: recipient.id, sourceMemberKey,
-            expectedSourceVersion: rotatedSourceVersion, recipientMode: 'plain',
-            expectedRecipientContentPublicKeyFingerprint: null,
-        }));
+        const retained = await readCurrent();
         expect(retained).toMatchObject({ ok: true });
         if (!retained.ok) throw new Error('Expected retained recipient material');
         expect(materializeTeamCredentialDirectMaterialV1({
@@ -474,6 +653,7 @@ describe("Team credential recipient material", () => {
                 contentPublicKeySig: Buffer.from(e2eeMaterial.contentPublicKeySig),
             },
         });
+        await expect(readCurrent()).resolves.toEqual({ ok: false, outcome: 'unavailable', reason: 'recipient_binding_changed' });
         await expect(inTx(tx => readTeamCredentialDirectMaterialCensusInTx(tx, {
             actorAccountId: custodian.id,
             teamId: team.id,
@@ -504,6 +684,9 @@ describe("Team credential recipient material", () => {
                 storedMaterial: Buffer.from(JSON.stringify(encryptedStored)),
             },
         });
+        queries.length = 0;
+        await expect(readCurrent()).resolves.toMatchObject({ ok: true, recipientMode: 'e2ee', stored: encryptedStored });
+        expect(entitlementReads()).toBe(1);
         await expect(inTx(tx => readTeamCredentialDirectMaterialCensusInTx(tx, {
             actorAccountId: custodian.id,
             teamId: team.id,
@@ -524,6 +707,7 @@ describe("Team credential recipient material", () => {
                 contentPublicKeySig: Buffer.from(rotatedE2eeMaterial.contentPublicKeySig),
             },
         });
+        await expect(readCurrent()).resolves.toEqual({ ok: false, outcome: 'unavailable', reason: 'recipient_binding_changed' });
         await expect(inTx(tx => readTeamCredentialDirectMaterialCensusInTx(tx, {
             actorAccountId: custodian.id,
             teamId: team.id,
@@ -534,23 +718,10 @@ describe("Team credential recipient material", () => {
             recipients: [{ recipientAccountId: recipient.id, readiness: "preparing" }],
         });
 
-        // E2EE/plain mode authority: a plain envelope never satisfies an E2EE
-        // recipient binding, and a stale recipient fingerprint fails closed.
-        await expect(inTx(tx => readTeamCredentialRecipientMaterialInTx(tx, {
-            resourceId: resource.id, recipientAccountId: recipient.id, sourceMemberKey,
-            expectedSourceVersion: rotatedSourceVersion, recipientMode: "e2ee",
-            expectedRecipientContentPublicKeyFingerprint: "deadbeef",
-        }))).resolves.toEqual({ ok: false, reason: "recipient_mode_mismatch" });
-
         await db.teamCredentialMemberGrant.delete({ where: {
             resourceId_teamMembershipId: { resourceId: resource.id, teamMembershipId: membership.id },
         } });
-        await expect(inTx(tx => readTeamCredentialRecipientMaterialInTx(tx, {
-            resourceId: resource.id, recipientAccountId: recipient.id, sourceMemberKey,
-            expectedSourceVersion: rotatedSourceVersion,
-            recipientMode: "plain",
-            expectedRecipientContentPublicKeyFingerprint: null,
-        }))).resolves.toEqual({ ok: false, reason: "access_removed" });
+        await expect(readCurrent()).resolves.toMatchObject({ ok: false, reason: "access_removed" });
 
         await db.teamCredentialResource.delete({ where: { id: resource.id } });
         await expect(inTx(tx => readTeamCredentialActivityInTx(tx, {
@@ -563,7 +734,7 @@ describe("Team credential recipient material", () => {
                 items: expect.arrayContaining([expect.objectContaining({
                     kind: "direct_delivered",
                     actorDisplayName: null,
-                    subjectDisplayName: resource.displayName,
+                    subjectDisplayName: projectTeamCredentialResourceDisplayNameForRecipient({ serialized: resource.displayName, recipientAccountId: custodian.id }),
                 })]),
                 nextCursor: null,
             },
@@ -713,6 +884,13 @@ describe("Team credential recipient material", () => {
 
         // The same rotation with every precondition satisfied still commits
         // publication and the accepted tuple together.
+        const where = { resourceId_recipientAccountId_sourceMemberKey: {
+            resourceId: resource.id, recipientAccountId: recipient.id, sourceMemberKey,
+        } };
+        await db.teamCredentialRecipientMaterial.update({
+            where,
+            data: { storedMaterial: Buffer.from(JSON.stringify(storedFor(sourceVersion, "legacy"))) },
+        });
         await expect(inTx(tx => upsertTeamCredentialRecipientMaterialInTx(tx, {
             actorAccountId: custodian.id,
             resourceId: resource.id,
@@ -732,10 +910,11 @@ describe("Team credential recipient material", () => {
         })).resolves.toEqual({
             directSourceVersionsJson: JSON.stringify({ [sourceMemberKey]: "provider-source-v2" }),
         });
-        await expect(db.teamCredentialRecipientMaterial.findUniqueOrThrow({
-            where: { resourceId_recipientAccountId_sourceMemberKey: { resourceId: resource.id, recipientAccountId: recipient.id, sourceMemberKey } },
-            select: { sourceVersion: true },
-        })).resolves.toEqual({ sourceVersion: "provider-source-v2" });
+        const updatedMaterial = await db.teamCredentialRecipientMaterial.findUniqueOrThrow({ where });
+        expect(updatedMaterial.sourceVersion).toBe("provider-source-v2");
+        expect(JSON.parse(new TextDecoder().decode(updatedMaterial.storedMaterial))).toEqual({
+            v: 1, storage: "server_sealed_json_v1", ciphertext: expect.any(String),
+        });
     });
 
     it("accepts only a currently enabled member of the pinned Connected Service Pool", async () => {
@@ -861,18 +1040,36 @@ describe("Team credential recipient material", () => {
             ok: true,
             recipients: [{ recipientAccountId: recipient.id, readiness: "ready" }],
         });
+        const otherAccounts = Array.from({ length: 100 }, () => ({ id: crypto.randomUUID(), encryptionMode: "plain" }));
+        await db.account.createMany({ data: otherAccounts });
+        await db.teamMembership.createMany({ data: otherAccounts.map(({ id }) => ({ teamId: team.id, accountId: id, role: "member" })) });
+        await inReadSnapshot(async tx => {
+            const measured = observePrismaReads(tx, ["connectedServiceAuthGroup", "serviceAccountToken", "teamCredentialResource"]);
+            expect(await readTeamCredentialPreparationInTx(measured.tx, {
+                actorAccountId: custodian.id,
+                teamId: team.id,
+                resourceId: resource.id,
+            })).toMatchObject({ ok: true, status: "ready", counts: { pending: 0 } });
+            const sourceReads = measured.reads.filter(read => /^(connectedServiceAuthGroup|serviceAccountToken)\./.test(read));
+            expect(sourceReads).toEqual(["connectedServiceAuthGroup.findUnique"]);
+            expect(measured.reads.filter(read => read === "teamCredentialResource.findUnique")).toHaveLength(1);
+        });
         await db.connectedServiceAuthGroupMember.updateMany({
             where: { groupDbId: pool.id, credentialId: credential.id },
             data: { enabled: false },
         });
-        await expect(inTx((tx) => readTeamCredentialRecipientMaterialInTx(tx, {
+        await expect(inTx((tx) => readCurrentTeamCredentialRecipientMaterialInTx(tx, {
+            teamId: team.id,
             resourceId: resource.id,
             recipientAccountId: recipient.id,
-            sourceMemberKey,
-            expectedSourceVersion: poolSourceVersion,
-            recipientMode: "plain",
-            expectedRecipientContentPublicKeyFingerprint: null,
-        }))).resolves.toEqual({ ok: false, reason: "source_changed" });
+            slot: { kind: "connected_service_purpose", purpose: {
+                consumer: { pluginId: "example.agent", localId: "runtime" }, purpose: "model-request",
+            } },
+            disclosedMember: accountRef,
+            consumer: { kind: "platform_operation", operationId: "pool-member-disabled" },
+            sessionAuthentication: { env: process.env, authority: "present_user", authenticationEvidence: [] },
+            authentication: { authenticationAuthority: "present_user" },
+        }))).resolves.toMatchObject({ ok: false, reason: "source_changed" });
         await expect(inTx((tx) => readTeamCredentialDirectMaterialCensusInTx(tx, {
             actorAccountId: custodian.id,
             teamId: team.id,

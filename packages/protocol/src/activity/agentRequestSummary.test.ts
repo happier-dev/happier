@@ -5,11 +5,35 @@ import {
   buildAgentRequestSemanticSummary,
   classifyPermissionRequestRisk,
   extractFirstUserActionQuestion,
+  formatPermissionRequestHeadline,
   formatPermissionRequestSummary,
   summarizeToolInputForNotification,
 } from './agentRequestSummary.js';
 
 describe('buildAgentRequestSemanticSummary', () => {
+  it('projects a typed question without a provider tool alias', () => {
+    const questionV1 = { mode: 'wait', lasting: false } as const;
+    const toolName = 'custom_question_tool';
+    const kind = resolveAgentRequestKind({ toolName, questionV1 });
+    expect(buildAgentRequestSemanticSummary({ kind, toolName, questionV1,
+      toolInput: { questions: [{ id: 'format', question: 'Which format?' }] },
+    })).toMatchObject({ kind: 'user_action', questionCount: 1, firstQuestionText: 'Which format?' });
+    expect(resolveAgentRequestKind({ toolName, requestKind: 'permission', questionV1 })).toBe('permission');
+  });
+  it.each([
+    ['Bash', 'run_command'],
+    ['exec_command', 'run_command'],
+    ['exec', 'run_command'],
+    ['Patch', 'change_files'],
+    ['apply_patch', 'change_files'],
+    ['Write', 'change_files'],
+    ['Read', 'use_tool'],
+    ['custom_tool', 'use_tool'],
+  ])('retains the %s operation semantics without sharing its input', (toolName, permissionAction) => {
+    expect(buildAgentRequestSemanticSummary({ kind: 'permission', toolName, toolInput: null }))
+      .toMatchObject({ permissionAction, shellCommand: null, filePath: null });
+  });
+
   it('collects permission title and shell command semantics', () => {
     const summary = buildAgentRequestSemanticSummary({
       kind: 'permission',
@@ -121,6 +145,20 @@ describe('buildAgentRequestSemanticSummary', () => {
   });
 });
 
+describe('formatPermissionRequestHeadline', () => {
+  it('names what is asked with its verb, and stays null when only the generic line applies', () => {
+    expect(formatPermissionRequestHeadline({ toolName: 'Edit', toolInput: { file_path: 'src/billing/webhooks.ts' } }))
+      .toBe('Edit: src/billing/webhooks.ts');
+    expect(formatPermissionRequestHeadline({ toolName: 'Bash', toolInput: { command: 'pnpm test' } })).toBe('Run: pnpm test');
+    expect(formatPermissionRequestHeadline({ toolName: 'Bash', toolInput: { command: 'ls', permission: { title: 'List files' } } }))
+      .toBe('List files');
+    expect(formatPermissionRequestHeadline({ toolName: 'WebFetch', toolInput: { url: 'https://docs.stripe.com' } })).toBeNull();
+    expect(formatPermissionRequestHeadline({ toolName: 'Edit', toolInput: {} })).toBeNull();
+    expect(formatPermissionRequestSummary({ toolName: 'WebFetch', toolInput: { url: 'https://docs.stripe.com' } }))
+      .toBe('Permission required: WebFetch');
+  });
+});
+
 describe('formatPermissionRequestSummary', () => {
   it('prefers permission title over inferred summaries', () => {
     expect(
@@ -141,6 +179,44 @@ describe('formatPermissionRequestSummary', () => {
         toolInput: { toolCall: { content: [{ path: '/srv/data.txt' }] } },
       }),
     ).toBe('Read: /srv/data.txt');
+  });
+
+  it('names the tool by the host label and phrases it in the host language, classifying by the raw tool', () => {
+    const labels = {
+      required: (tool: string) => `Permiso necesario: ${tool}`,
+      run: (command: string) => `Ejecutar: ${command}`,
+    };
+    expect(formatPermissionRequestSummary({
+      toolName: 'mcp__happier__action_spec_get',
+      toolInput: { id: 'session.list' },
+      toolLabel: 'Get action spec',
+    })).toBe('Permission required: Get action spec');
+    expect(formatPermissionRequestSummary({
+      toolName: 'mcp__happier__action_spec_get',
+      toolInput: { id: 'session.list' },
+      toolLabel: 'Obtener especificación',
+      labels,
+    })).toBe('Permiso necesario: Obtener especificación');
+    expect(formatPermissionRequestSummary({
+      toolName: 'Bash',
+      toolInput: { command: 'ls' },
+      toolLabel: 'Terminal',
+      labels,
+    })).toBe('Ejecutar: ls');
+  });
+});
+
+describe('agent request tool label', () => {
+  it('carries the host label for display while classification keeps the normalized tool name', () => {
+    const labelled = buildAgentRequestSemanticSummary({
+      kind: 'permission',
+      toolName: 'mcp__happier__action_spec_get',
+      toolInput: { id: 'session.list' },
+      toolLabel: 'Get action spec',
+    });
+    expect(labelled).toMatchObject({ toolLabel: 'Get action spec', normalizedToolLabel: 'mcp__happier__action_spec_get' });
+    expect(buildAgentRequestSemanticSummary({ kind: 'permission', toolName: 'Bash', toolInput: {} }).toolLabel).toBe('Bash');
+    expect(buildAgentRequestSemanticSummary({ kind: 'permission', toolName: 'Bash', toolInput: {}, toolLabel: '  ' }).toolLabel).toBe('Bash');
   });
 });
 

@@ -1,13 +1,14 @@
+export { projectLaunchProfileAuthoringPreferencesV1, type LaunchProfileAuthoringPreferencesV1 } from './authoringPreferences.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
 import {
   BackendTargetKeyV2InputSchema,
   normalizeBackendTargetKeyV2Input,
 } from '../../backends/targets/backendTargetRefV2.js';
 import { CodingPromptBehaviorOverridesV1Schema } from '../../prompts/codingPromptBehaviorV1.js';
-import { SessionModelSelectionV1Schema } from '../../providers/selection/v1.js';
-import { SessionExecutionTargetV1Schema } from '../../sessions/creation/sessionExecutionTargetV1.js';
+import { SessionModelSelectionSchema } from '../../providers/selection/schemas.js';
+import { LaunchProfilePlacementPreferenceV1Schema, LaunchProfileCheckoutPreferenceV1Schema } from '../launchPreferencesV1.js';
 import { SESSION_PERMISSION_MODES } from '../../sessions/metadata/sessionPermissionModes.js';
 import { EnvironmentVariableSchema, EnvVarRequirementSchema } from '../environmentVariables.js';
 import { LaunchProfileIdV2Schema, ProfileRecordIdV1Schema } from './profileId.js';
@@ -26,7 +27,7 @@ export const LEGACY_AI_LAUNCH_RESERVED_ENV_NAMES_V1 = Object.freeze(new Set([
   'GEMINI_API_KEY', 'GEMINI_MODEL', 'GOOGLE_GENAI_USE_VERTEXAI',
 ]));
 
-const LaunchProfileModelSelectionV1Schema = lazyZodSchema(() => (<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform((value) => {
+const LaunchProfileModelSelectionSchema = lazyZodSchema(() => (<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform((value) => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
   const record = value as Record<string, unknown>;
   const ref = record.ref;
@@ -40,37 +41,14 @@ const LaunchProfileModelSelectionV1Schema = lazyZodSchema(() => (<I extends z.co
       ),
     },
   };
-}), SessionModelSelectionV1Schema));
+}), SessionModelSelectionSchema));
 
-/**
- * Where a Session authored from this profile should run. This is a
- * PREFERENCE, never a stored resolution: `automatic` is resolved at launch
- * against the persisted project registry, `ask` always prefills the New
- * Session screen, and `fixed` names one execution target. A directory is
- * only expressible inside `fixed`, so a profile cannot carry a path that
- * contradicts — or outlives — the machine it belongs to.
- */
-export const LaunchProfilePlacementPreferenceV1Schema = lazyZodSchema(() => z.union([
-  z.literal('automatic'),
-  z.literal('ask'),
-  z.strictObject({
-    fixed: SessionExecutionTargetV1Schema,
-    directory: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(10_000))),
-  }),
-]));
-export type LaunchProfilePlacementPreferenceV1 = z.infer<typeof LaunchProfilePlacementPreferenceV1Schema>;
-
-/**
- * How a Session authored from this profile should obtain its checkout.
- * A preference, resolved against the selected project's real worktrees at
- * launch; it stores no worktree identity or path.
- */
-export const LaunchProfileCheckoutPreferenceV1Schema = lazyZodSchema(() => z.enum([
-  'reuse_workspace',
-  'create_worktree',
-  'ask',
-]));
-export type LaunchProfileCheckoutPreferenceV1 = z.infer<typeof LaunchProfileCheckoutPreferenceV1Schema>;
+export {
+  LaunchProfilePlacementPreferenceV1Schema, LaunchProfileCheckoutPreferenceV1Schema,
+  LaunchProfilePlacementPreferenceV1ProtocolSchema, LaunchProfileCheckoutPreferenceV1ProtocolSchema,
+  resolveLaunchProfilePlacementDirectoryIntentV1,
+  type LaunchProfilePlacementPreferenceV1, type LaunchProfileCheckoutPreferenceV1,
+} from '../launchPreferencesV1.js';
 
 export const LaunchProfileV2Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(2),
@@ -83,7 +61,7 @@ export const LaunchProfileV2Schema = lazyZodSchema(() => z.strictObject({
   defaultPersistenceModeByTargetKey: z._default(z.record(BackendTargetKeyV2InputSchema, z.enum(['persisted', 'direct'])), {}),
   compatibilityByTargetKey: z._default(z.record(BackendTargetKeyV2InputSchema, z.boolean()), {}),
   preferredAgentTargetKey: z.optional(BackendTargetKeyV2InputSchema),
-  preferredModelSelection: z.optional(LaunchProfileModelSelectionV1Schema),
+  preferredModelSelection: z.optional(LaunchProfileModelSelectionSchema),
   placement: z.optional(LaunchProfilePlacementPreferenceV1Schema),
   checkout: z.optional(LaunchProfileCheckoutPreferenceV1Schema),
   codingPromptBehaviorOverrides: z.optional(CodingPromptBehaviorOverridesV1Schema),

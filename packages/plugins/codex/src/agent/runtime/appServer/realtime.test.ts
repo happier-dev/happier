@@ -861,6 +861,79 @@ describe('Codex app-server realtime V3 adapter', () => {
 
   it.each([
     {
+      label: 'standard identifiers',
+      code: 'usage_limit_exceeded',
+      type: 'rate_limit',
+      expectedCode: 'usage_limit_exceeded',
+      expectedType: 'rate_limit',
+    },
+    {
+      label: 'long native code and prose in the type field',
+      code: `vendor_${'a'.repeat(122)}`,
+      type: 'private prose from upstream',
+      expectedCode: `vendor_${'a'.repeat(122)}`,
+    },
+    {
+      label: 'prose in the code field',
+      code: 'private prose in the code',
+      type: 'rate_limit',
+      expectedType: 'rate_limit',
+    },
+  ])('keeps HTTP status and canonical identifiers with $label', async ({
+    code, type, expectedCode, expectedType,
+  }) => {
+    const fixture = createClientFixture();
+    const startPromise = createConversation(fixture).start({
+      transport: { kind: 'webrtc', offerSdp: 'offer' },
+    });
+    await vi.waitFor(() => expect(fixture.request).toHaveBeenCalledWith(
+      'thread/realtime/start',
+      expect.any(Object),
+    ));
+
+    fixture.publish('thread/realtime/error', {
+      threadId: 'thread-1',
+      message: `HTTP 429: ${JSON.stringify({
+        error: {
+          code,
+          type,
+          message: 'Bearer sk-private-upstream-body',
+        },
+      })}`,
+      status: 429,
+    });
+
+    await expect(startPromise).resolves.toMatchObject({
+      status: 'failed',
+      diagnostic: {
+        code: 'codex_realtime_upstream_error',
+        details: {
+          failureCause: {
+            phase: 'codex.realtime.upstream',
+            httpStatus: 429,
+          },
+        },
+      },
+    });
+    const result = await startPromise;
+    expect(JSON.stringify(result)).not.toContain('sk-private-upstream-body');
+    if (expectedCode) {
+      expect(result).toHaveProperty('diagnostic.details.failureCause.nativeErrorCode', expectedCode);
+      expect(result).toHaveProperty('diagnostic.message', expect.stringContaining(expectedCode));
+    } else {
+      expect(result).not.toHaveProperty('diagnostic.details.failureCause.nativeErrorCode');
+      expect(JSON.stringify(result)).not.toContain(code);
+    }
+    if (expectedType) {
+      expect(result).toHaveProperty('diagnostic.details.failureCause.nativeErrorReason', expectedType);
+    } else {
+      expect(result).not.toHaveProperty('diagnostic.details.failureCause.nativeErrorReason');
+      expect(JSON.stringify(result)).not.toContain(type);
+    }
+  });
+
+  it.each([
+    {
       label: 'started without its required realtime session id',
       publish: (fixture: ReturnType<typeof createClientFixture>) => {
         fixture.publish('thread/realtime/started', {
@@ -1082,6 +1155,25 @@ describe('Codex app-server realtime V3 adapter', () => {
     ).toHaveLength(1);
   });
 
+  it.each([
+    { method: 'thread/realtime/start', status: 429, resultStatus: 'failed', phase: 'codex.realtime.start' },
+    { method: 'thread/realtime/start', status: 503, resultStatus: 'failed', phase: 'codex.realtime.start' },
+    { method: 'experimentalFeature/list', status: 429, resultStatus: 'unavailable', phase: 'codex.realtime.feature_inspection' },
+    { method: 'experimentalFeature/list', status: 503, resultStatus: 'unavailable', phase: 'codex.realtime.feature_inspection' },
+  ])('retains HTTP $status at native realtime $method rejection', async ({ method: failureMethod, status, resultStatus, phase }) => {
+    const error = Object.assign(jsonRpcApplicationError(failureMethod), { status });
+    const fixture = createClientFixture({ request: async method => {
+      if (method === failureMethod) throw error;
+      if (method === 'experimentalFeature/list') return featurePage([{ name: 'realtime_conversation', enabled: true }]);
+      return {};
+    } });
+    const conversation = createConversation(fixture);
+    const result = await conversation.start({ transport: { kind: 'webrtc', offerSdp: 'offer' } });
+    expect(result).toMatchObject({ status: resultStatus, diagnostic: { details: { failureCause: {
+      phase, errorClass: 'JsonRpcApplicationError', errorCode: '-32602', httpStatus: status,
+    } } } });
+  });
+
   it('keeps the thread immediately reusable after a synchronous proven rejection', async () => {
     let rejectNextStart = true;
     const fixture = createClientFixture({
@@ -1235,51 +1327,6 @@ describe('Codex app-server realtime V3 adapter', () => {
     ).toHaveLength(1);
   });
 
-  it('keeps an upstream error fenced through natural and requested closes', async () => {
-    const fixture = createClientFixture();
-    const conversation = createConversation(fixture);
-    const firstPromise = conversation.start({
-      transport: { kind: 'webrtc', offerSdp: 'offer-1' },
-    });
-    await vi.waitFor(() => expect(fixture.request).toHaveBeenCalledWith(
-      'thread/realtime/start',
-      expect.any(Object),
-    ));
-    await settleSuccessfulStart(fixture, firstPromise);
-
-    fixture.publish('thread/realtime/error', {
-      threadId: 'thread-1',
-      message: 'upstream failed',
-    });
-    await vi.waitFor(() => expect(
-      fixture.request.mock.calls.filter(([method]) => method === 'thread/realtime/stop'),
-    ).toHaveLength(1));
-    fixture.publish('thread/realtime/closed', {
-      threadId: 'thread-1',
-      reason: 'error',
-    });
-    await expect(conversation.start({
-      transport: { kind: 'webrtc', offerSdp: 'blocked' },
-    })).resolves.toMatchObject({
-      status: 'unavailable',
-      diagnostic: { code: 'codex_realtime_retry_unavailable' },
-    });
-
-    fixture.publish('thread/realtime/closed', {
-      threadId: 'thread-1',
-      reason: 'requested',
-    });
-    await expect(conversation.start({
-      transport: { kind: 'webrtc', offerSdp: 'offer-2' },
-    })).resolves.toMatchObject({
-      status: 'unavailable',
-      diagnostic: { code: 'codex_realtime_retry_unavailable' },
-    });
-    expect(
-      fixture.request.mock.calls.filter(([method]) => method === 'thread/realtime/start'),
-    ).toHaveLength(1);
-  });
-
   it('fences an admitted timeout through requested close', async () => {
     vi.useFakeTimers();
     try {
@@ -1389,7 +1436,93 @@ describe('Codex app-server realtime V3 adapter', () => {
     }
   });
 
-  it('keeps a spontaneous close terminally fenced until app-server process replacement', async () => {
+  it.each([
+    ['error', 'close_first'],
+    ['error', 'response_first'],
+    ['upstream_closed', 'close_first'],
+    ['upstream_closed', 'response_first'],
+  ] as const)(
+    'releases an active upstream error/close after its owned stop response and requested close (%s, %s)',
+    async (reason, ordering) => {
+      const stopResponse = deferred<unknown>();
+      const fixture = createClientFixture({
+        request: async (method) => {
+          if (method === 'experimentalFeature/list') {
+            return featurePage([{ name: 'realtime_conversation', enabled: true }]);
+          }
+          if (method === 'thread/realtime/stop') return await stopResponse.promise;
+          return {};
+        },
+      });
+      const conversation = createConversation(fixture);
+      const starting = conversation.start({
+        transport: { kind: 'webrtc', offerSdp: 'offer' },
+      });
+      await vi.waitFor(() => expect(fixture.request).toHaveBeenCalledWith(
+        'thread/realtime/start',
+        expect.any(Object),
+      ));
+      const started = await settleSuccessfulStart(fixture, starting);
+      const events: AgentSessionRealtimeLifecycleEvent[] = [];
+      started.handle.watch((event) => events.push(event));
+      if (reason === 'error') {
+        fixture.publish('thread/realtime/error', {
+          threadId: 'thread-1', message: 'private upstream failure',
+        });
+      } else {
+        fixture.publish('thread/realtime/closed', {
+          threadId: 'thread-1', reason: 'transport_closed',
+        });
+      }
+      const retainedFailure = {
+        status: 'unavailable', diagnostic: { code: 'codex_realtime_retry_unavailable' },
+      };
+      const retry = () => conversation.start({
+        transport: { kind: 'webrtc', offerSdp: 'retry' },
+      });
+      await expect(retry()).resolves.toMatchObject(retainedFailure);
+      // Native Stop acknowledges enqueueing. Its requested close is the
+      // retirement fact; an earlier spontaneous close cannot replace it.
+      fixture.publish('thread/realtime/closed', {
+        threadId: 'thread-1', reason: 'transport_closed',
+      });
+      await expect(retry()).resolves.toMatchObject(retainedFailure);
+      if (ordering === 'response_first') {
+        stopResponse.resolve({});
+        await expect(started.handle.stop()).resolves.toEqual({ status: 'already_stopped' });
+      } else {
+        fixture.publish('thread/realtime/closed', {
+          threadId: 'thread-1', reason: 'requested',
+        });
+      }
+      await expect(retry()).resolves.toMatchObject(retainedFailure);
+      if (ordering === 'response_first') {
+        fixture.publish('thread/realtime/closed', {
+          threadId: 'thread-1', reason: 'requested',
+        });
+      } else {
+        stopResponse.resolve({});
+        await expect(started.handle.stop()).resolves.toEqual({ status: 'already_stopped' });
+      }
+      const next = retry();
+      await vi.waitFor(() => expect(fixture.request.mock.calls.filter(
+        ([method]) => method === 'thread/realtime/start',
+      )).toHaveLength(2));
+      await settleSuccessfulStart(fixture, next);
+      expect(events).toEqual([{
+        kind: 'terminal', reason,
+        ...(reason === 'error' ? {
+          diagnostic: expect.objectContaining({ code: 'codex_realtime_upstream_error' }),
+        } : {}),
+      }]);
+      await expect(started.handle.stop()).resolves.toEqual({ status: 'already_stopped' });
+      expect(fixture.request.mock.calls.filter(
+        ([method]) => method === 'thread/realtime/stop',
+      )).toHaveLength(1);
+    },
+  );
+
+  it('keeps a spontaneous close fenced without its owned requested close until process replacement', async () => {
     const fixture = createClientFixture();
     const conversation = createConversation(fixture);
     const attemptAbort = new AbortController();
@@ -1422,7 +1555,7 @@ describe('Codex app-server realtime V3 adapter', () => {
     });
     attemptAbort.abort();
     expect(fixture.request.mock.calls.filter(([method]) => method === 'thread/realtime/stop'))
-      .toHaveLength(0);
+      .toHaveLength(1);
 
     const retryBeforeExit = conversation.start({
       transport: { kind: 'webrtc', offerSdp: 'retry' },
@@ -1703,7 +1836,7 @@ describe('Codex app-server realtime V3 adapter', () => {
     await expect(started.handle.stop()).resolves.toEqual({ status: 'already_stopped' });
     expect(
       fixture.request.mock.calls.filter(([method]) => method === 'thread/realtime/stop'),
-    ).toHaveLength(0);
+    ).toHaveLength(1);
   });
 
   it('keeps a queued owned close fenced when the thread changes before its exact Stop terminal', async () => {

@@ -1,0 +1,1 @@
+import "./voiceHomeStartup.integration.spec";

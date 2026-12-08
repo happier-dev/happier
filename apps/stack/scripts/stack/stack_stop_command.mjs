@@ -1,3 +1,4 @@
+import { assertStackTestLifecycleScope } from '../utils/stack/test_lifecycle_scope.mjs';
 import { parseArgs } from '../utils/cli/args.mjs';
 import { printResult } from '../utils/cli/cli.mjs';
 import { resolveStackEnvPath } from '../utils/paths/paths.mjs';
@@ -19,6 +20,13 @@ export function resolveStackStopOptions(passthrough) {
 export async function runStackStopCommand({ rootDir, stackName, passthrough, json }) {
   const { noDocker, aggressive, sweepOwned, preserveDaemon } = resolveStackStopOptions(passthrough);
   const baseDir = resolveStackEnvPath(stackName).baseDir;
+  assertStackTestLifecycleScope(process.env, { baseDir });
+  // A placed reload uses this command to retire the execution host's
+  // incumbent. Only an operator's terminal stop revokes the reload request.
+  if (process.env.HAPPIER_DEV_TARGET_EXECUTION !== '1') {
+    const { releasePendingSourceSelection } = await import('../runtime/shared/pending_source_start.mjs');
+    await releasePendingSourceSelection({ stackBaseDir: baseDir });
+  }
 
   const out = await withStackEnv({
     stackName,
@@ -41,6 +49,13 @@ export async function runStackStopCommand({ rootDir, stackName, passthrough, jso
     },
   });
 
+  // Release the source trees the Stack no longer selects (a restart's incumbent;
+  // never the tree the restart just selected), so an unreferenced base is
+  // deleted (no timer; owner 2026-11-14).
+  if (out.finalization?.finalized !== false) {
+    const { releaseStackSourceTrees } = await import('../build/source_revision_tree.mjs');
+    await releaseStackSourceTrees({ stackBaseDir: baseDir, components: preserveDaemon ? ['server'] : ['server', 'daemon'] });
+  }
   if (json) {
     printResult({ json, data: { ok: out.finalization?.finalized !== false, stopped: out } });
   }

@@ -1,11 +1,41 @@
+import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
+import type { PendingDeliveryFailureV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
-import type { SessionSpawnNewInitialInputDispositionV1, SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { SESSION_SPAWN_GUEST_RECONNECTED_WITHOUT_BIRTH, SessionSpawnNewActionResultV1Schema, projectSessionSpawnNewRefusalFailureV1, type SessionSpawnNewIncompatibleTargetV1, type SessionSpawnNewInitialInputDispositionV1, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { isRecord } from '@happier-dev/protocol/common/records';
 import type { ActionOperationFailureV1 } from '@happier-dev/protocol/actions/operations/v1';
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ApprovalStaleFailureDetailsSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { WorkflowTargetUnavailableDetailsV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { SessionCreationCurrentnessFailureV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 
-import { presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { SPAWN_SESSION_ERROR_CODES, SPAWN_SESSION_ERROR_DETAIL_KINDS, type SpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
+
+import { presentSessionStartupFailureCause, presentSessionStartupFailureCauseFromRedactedText, presentSessionStartupFailureRecovery, presentSessionTeamCredentialBindingRejection } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { presentSessionAccessReason } from '@/components/sessions/access/presentSessionAccessFailure';
+import { presentProviderError } from '@/providers/connection/errorPresentation';
+import { connectedServicePoolExclusionCountsText } from '@/components/sessions/connectedServices/diagnostics/poolExclusionPresentation';
+import { formatResetAtTime } from '@/utils/time/formatResetAtTime';
+import { resolveConnectedServiceUxDiagnosticPresentation } from '@/components/sessions/connectedServices/diagnostics/connectedServiceUxDiagnostics';
 import { t } from '@/text';
+import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import type { SessionSpawnNewActionResult } from './sessionSpawnNewAction';
+
+/** Read the creation owner's refusal directly or inside its Action settlement. */
+export function readSessionSpawnNewFailure(result: unknown): Extract<SessionSpawnNewResultV1, { type: 'error' }> | null {
+    const value = isRecord(result) && result.type !== 'error'
+        ? result.ok === true ? result.result : result.details
+        : result;
+    const parsed = SessionSpawnNewActionResultV1Schema.safeParse(value);
+    return parsed.success && parsed.data.type === 'error' ? parsed.data : null;
+}
+
+export function isSessionSpawnGuestReconnectFailure(result: Exclude<SessionSpawnNewResultV1, { type: 'success' }>): boolean {
+    if (result.type !== 'error' || result.code !== 'spawn_failed' || !result.retryable) return false;
+    const cause = projectSessionSpawnNewRefusalFailureV1(result).failureCause;
+    return cause !== undefined && !('kind' in cause)
+        && cause.nativeErrorReason === SESSION_SPAWN_GUEST_RECONNECTED_WITHOUT_BIRTH;
+}
 
 export type SessionSpawnNewActionFailurePresentation =
     | 'update_required'
@@ -20,6 +50,9 @@ export type SessionSpawnNewResultFailureMessageKey =
     | 'connectedServices.diagnostics.body.connected_service_credential_refresh_unavailable'
     | 'newSession.launchStillPendingBody'
     | 'newSession.daemonRpcUnavailableBody'
+    | 'newSession.actionMethodUnavailable'
+    | 'newSession.checkoutUnavailableBody'
+    | 'newSession.requesterCredentialsUnavailableBody'
     | 'session.access.repairBody'
     | 'session.access.preparationKeyUnavailable'
     | 'teams.policy.externalSharingDisabled'
@@ -49,6 +82,13 @@ export function resolveSessionSpawnNewActionFailureMessageKey(
         : 'newSession.failedToStart';
 }
 
+/** Incompatibility reasons that mean the target Machine's Happier predates what this start needs. */
+const INCOMPATIBLE_TARGET_NEEDS_UPDATE: ReadonlySet<SessionSpawnNewIncompatibleTargetV1['reason']> = new Set([
+    'initial_access_unsupported', 'target_preparation_rpc_unavailable', 'target_preparation_invalid_result',
+    'session_spawn_protocol_unavailable', 'creation_lookup_unavailable', 'initial_trigger_protocol_unavailable',
+    'context_memory_protocol_unavailable', 'spawn_rpc_unavailable', 'creation_settlement_unavailable',
+]);
+
 /**
  * Projects the strict action result without discarding its originating typed
  * outcome. Only an explicit `machine_offline` result claims unavailable
@@ -66,13 +106,17 @@ export function resolveSessionSpawnNewResultFailureMessageKey(
     if (result.code === 'spawn_failed' && result.launchError?.code === 'connected_service_credential_refresh_unavailable') {
         return 'connectedServices.diagnostics.body.connected_service_credential_refresh_unavailable';
     }
-    if (
-        result.code === 'recipient_key_unavailable'
-        || result.code === 'session_access_invalid_recipient_envelope'
-    ) {
-        return 'session.access.repairBody';
+    // A target that cannot take this start says what to do on that Machine, never a bare code.
+    const incompatible = result.code === 'incompatible_target' ? result.incompatibleTarget?.reason : undefined;
+    if (incompatible === 'checkout_unavailable') return 'newSession.checkoutUnavailableBody';
+    if (incompatible === 'requester_credentials_unavailable') return 'newSession.requesterCredentialsUnavailableBody';
+    if (incompatible === 'daemon_rpc_unavailable') return 'newSession.daemonRpcUnavailableBody';
+    if (incompatible && INCOMPATIBLE_TARGET_NEEDS_UPDATE.has(incompatible)) return 'newSession.actionMethodUnavailable';
+    if (result.code === 'recipient_key_unavailable') {
+        return 'session.access.setup';
     }
-    if (result.code === 'session_data_key_unavailable') {
+    if (result.code === 'session_access_invalid_recipient_envelope' || result.code === 'recipient_envelope_required'
+        || result.code === 'session_data_key_unavailable') {
         return 'session.access.preparationKeyUnavailable';
     }
     if (result.code === 'session_access_external_sharing_disabled') {
@@ -89,44 +133,301 @@ export function resolveSessionSpawnNewResultFailureMessageKey(
         : 'newSession.failedToStart';
 }
 
+type SessionSpawnFailureCodePlacement = 'inline' | 'details';
+
+function formatSessionSpawnFailureCode(message: string, code: string, placement: SessionSpawnFailureCodePlacement): string {
+    return placement === 'details' ? message : t('errors.errorWithCode', { message, code });
+}
+
 /** Keep localized recovery guidance while exposing the typed cause of otherwise generic failures. */
 export function resolveSessionSpawnNewActionFailureMessage(
     result: Extract<SessionSpawnNewActionResult, Readonly<{ ok: false }>>,
+    codePlacement: SessionSpawnFailureCodePlacement = 'inline',
 ): string {
+    const refusal = readSessionSpawnNewFailure(result);
+    if (refusal) return resolveSessionSpawnNewResultFailureMessage(refusal, result.requestId, codePlacement);
+
     const key = resolveSessionSpawnNewActionFailureMessageKey(result);
-    const message = t(key);
+    const message = presentSessionCreationRefusal(result.errorCode) ?? t(key);
     return key === 'newSession.failedToStart'
-        ? t('errors.errorWithCode', { message, code: sessionSpawnFailureDisplayCode(result) })
+        ? formatSessionSpawnFailureCode(message, sessionSpawnFailureDisplayCode(result), codePlacement)
         : message;
 }
 
-function sessionSpawnFailureDisplayCode(failure: Readonly<{ errorCode: string; details?: unknown }>): string {
+function sessionSpawnFailureDisplayCode(failure: Readonly<{ errorCode: string; details?: unknown; failureCause?: ActionFailureCauseV1 }>): string {
     const stale = failure.errorCode === 'approval_stale' ? ApprovalStaleFailureDetailsSchema.safeParse(failure.details) : null;
-    return stale?.success ? `${failure.errorCode}:${stale.data.reason}` : failure.errorCode;
+    if (stale?.success) return `${failure.errorCode}:${stale.data.reason}`;
+    const unavailable = failure.errorCode === 'target_unavailable'
+        ? WorkflowTargetUnavailableDetailsV1Schema.safeParse(failure.details) : null;
+    if (unavailable?.success) return `${failure.errorCode}:${unavailable.data.reason}`;
+    const cause = failure.failureCause;
+    const causeCode = cause && !('kind' in cause) ? cause.nativeErrorReason ?? cause.errorCode : undefined;
+    return causeCode && causeCode !== failure.errorCode ? `${failure.errorCode}:${causeCode}` : failure.errorCode;
 }
 
 export function resolveSessionSpawnNewResultFailureMessage(
     result: Exclude<SessionSpawnNewResultV1, Readonly<{ type: 'success' }>>,
+    requestId?: string | null,
+    codePlacement: SessionSpawnFailureCodePlacement = 'inline',
 ): string {
+    const message = resolveSessionSpawnNewResultFailureBody(result, codePlacement);
+    return requestId && codePlacement === 'inline' ? `${message}\n\n${t('session.startFailure.requestId', { id: requestId })}` : message;
+}
+
+/** The requester-settings admission owner publishes a typed cause through the spawn settlement. */
+export function readSessionSpawnMultiProviderPoolFailure(
+    result: Exclude<SessionSpawnNewResultV1, Readonly<{ type: 'success' }>>,
+): string | null {
+    if (result.type !== 'error') return null;
+    const cause = projectSessionSpawnNewRefusalFailureV1(result).failureCause;
+    return cause && !('kind' in cause) && cause.phase === 'session.multi_provider_pool' ? cause.errorCode ?? null : null;
+}
+
+/** Retained inputs consume the same typed-cause copy as failed Session starts. */
+export function resolvePendingDeliveryFailureMessage(failure: PendingDeliveryFailureV1): string {
+    const label = t('session.pendingMessages.errors.sendFailed');
+    const detail = failure.errorDetail;
+    if (!detail) return label;
+    if (detail.kind === 'provider_error') {
+        return label + '\n' + resolveSessionSpawnNewResultFailureMessage({
+            type: 'error', code: 'spawn_failed', retryable: false, providerError: detail.providerError,
+        });
+    }
+    if (detail.kind === 'launch_error') {
+        // The stored cause is typed only; the launch message and child stderr stay on the Machine,
+        // so the typed launch presentation never reads them here.
+        const { childExit: _childExit, ...typedLaunchError } = detail;
+        return label + '\n' + resolveSessionSpawnNewResultFailureMessage({
+            type: 'error', code: 'spawn_failed', retryable: false, launchError: { ...typedLaunchError, message: '' },
+        });
+    }
+    const diagnostic = resolveConnectedServiceUxDiagnosticPresentation('uxDiagnostic' in detail ? detail.uxDiagnostic : undefined);
+    return diagnostic ? label + '\n' + (presentSessionStartupFailureCause(diagnostic.code) ?? t(diagnostic.bodyKey)) : label;
+}
+
+function presentSessionCreationRefusal(code: string): string | null {
+    switch (code) {
+        case 'session_team_credential_binding_rejected':
+            return t('session.startFailure.cause.teamCredential');
+        case 'session_access_authentication_required':
+        case 'session_access_authentication_unavailable':
+        case 'session_access_subject_not_found':
+        case 'session_access_subject_ineligible':
+        case 'session_access_external_sharing_disabled':
+        case 'session_access_external_sharing_requires_team_admin':
+        case 'session_access_sharing_unavailable':
+        case 'data_key_not_required':
+        case 'recipient_key_unavailable':
+            return presentSessionAccessReason(code).message;
+        case 'recipient_envelope_required':
+        case 'session_access_invalid_recipient_envelope':
+            return t('session.access.preparationKeyUnavailable');
+        default:
+            return null;
+    }
+}
+
+/** A creator refusal carried as a spawn error detail (a Fork) reads the same words as a refused Session start. */
+export function resolveSessionSpawnErrorDetailFailureMessage(detail: SpawnSessionErrorDetail | undefined): string | null {
+    if (detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_ACCESS_REFUSED) {
+        return presentSessionCreationRefusal(detail.code);
+    }
+    return detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_TEAM_CREDENTIAL_REFUSED
+        ? resolveSessionSpawnNewResultFailureMessage({ type: 'error', code: detail.code, reason: detail.reason, retryable: false })
+        : null;
+}
+
+function resolveSessionSpawnNewResultFailureBody(
+    result: Exclude<SessionSpawnNewResultV1, Readonly<{ type: 'success' }>>,
+    codePlacement: SessionSpawnFailureCodePlacement,
+): string {
+    const launchError = result.type === 'error' && result.code === 'spawn_failed' ? result.launchError : undefined;
+    const launchMessage = launchError && redactBugReportSensitiveText(launchError.message);
+    const failureCause = launchError?.failureCause;
+    const safeCause = failureCause?.providerErrorMessage ? { ...failureCause,
+        providerErrorMessage: redactBugReportSensitiveText(failureCause.providerErrorMessage) } : failureCause;
+    const withCode = ({ message, code }: Readonly<{ message: string; code: string }>) =>
+        formatSessionSpawnFailureCode(message, code, codePlacement);
+    const multiProviderPoolFailure = readSessionSpawnMultiProviderPoolFailure(result);
+    if (multiProviderPoolFailure) {
+        const key = multiProviderPoolFailure === 'multi_provider_pool_mapping_unavailable' ? 'multiProviderPools.missingMapping'
+            : multiProviderPoolFailure === 'multi_provider_pool_no_eligible_leg' ? 'multiProviderPools.exhausted'
+            : 'multiProviderPools.missingPool';
+        return withCode({ message: t(key), code: multiProviderPoolFailure });
+    }
+    if (isSessionSpawnGuestReconnectFailure(result)) return t('newSession.guestReconnectedBeforeSessionConfirmed');
+    if (result.type === 'error' && result.code === 'session_team_credential_binding_rejected') {
+        return presentSessionTeamCredentialBindingRejection(result.reason);
+    }
+    const refusal = result.type === 'error' ? presentSessionCreationRefusal(result.code) : null;
+    if (refusal) return refusal;
+    if (result.type === 'error' && (result.code === SPAWN_SESSION_ERROR_CODES.POLICY_DENIED_FIELD
+        || result.code === SPAWN_SESSION_ERROR_CODES.PERMISSION_EXCEEDS_CEILING)) {
+        const path = result.launchError?.policyPath;
+        const key = result.code === SPAWN_SESSION_ERROR_CODES.PERMISSION_EXCEEDS_CEILING || path === 'limits.permissionCeiling'
+            ? 'organizationPolicy.launchPermissionRefused'
+            : path === 'limits.allowedAgents'
+                ? 'organizationPolicy.launchAgentRefused'
+                : 'organizationPolicy.launchPolicyRefused';
+        return withCode({ message: t(key), code: path ? `${result.code}:${path}` : result.code });
+    }
+    if (result.type === 'error' && result.code === 'spawn_failed' && result.launchError?.pluginCodeRefusal) {
+        return t(result.launchError.pluginCodeRefusal.remedy.kind === 'ask_machine_manager'
+            ? 'errors.pluginCodeUnreadableAskManager' : 'errors.pluginCodeUnreadableOpenSecurity');
+    }
+    if (result.type === 'error' && result.code === 'spawn_failed'
+        && result.launchError?.agentIsolationRefusal?.reason === 'workspace_not_ready') {
+        return t('errors.agentIsolationWorkspaceUnavailable');
+    }
+    if (result.type === 'error' && result.code === 'spawn_failed' && result.launchError?.agentIsolationRefusal?.remedy) {
+        return t(result.launchError.agentIsolationRefusal.remedy.kind === 'ask_machine_manager'
+            ? 'errors.agentIsolationMemberSetupAskManager' : 'errors.agentIsolationMemberSetupOpenSecurity');
+    }
+    if (result.type === 'error' && result.code === 'spawn_failed' && result.providerError) {
+        const presentation = presentProviderError(result.providerError);
+        return `${t(presentation.titleKey)}\n\n${t(presentation.descriptionKey)}`;
+    }
+    const poolFailure = resolveSessionSpawnNewConnectedAccountFailure(result);
+    if (poolFailure) return poolFailure.message;
+    const diagnostic = result.type === 'error' && result.code === 'spawn_failed'
+        ? resolveConnectedServiceUxDiagnosticPresentation(result.launchError?.uxDiagnostic) : null;
+    if (diagnostic) return withCode({
+        message: presentSessionStartupFailureCause(diagnostic.code) ?? t(diagnostic.bodyKey), code: diagnostic.code,
+    });
     const key = resolveSessionSpawnNewResultFailureMessageKey(result);
+    if (result.type === 'error' && result.code === 'spawn_failed' && result.launchError?.profileRefusal) {
+        const { profileId, reason, catalogStatus } = result.launchError.profileRefusal;
+        const message = withCode({ message: launchMessage ?? t(key), code: result.launchError.code });
+        return codePlacement === 'details' ? message
+            : `${message}\n\n${profileId}: ${reason}${catalogStatus ? ` (${catalogStatus})` : ''}`;
+    }
+    if (result.type === 'error' && result.code === 'spawn_failed'
+        && result.launchError?.code === 'currentness_unavailable') {
+        const currentness = SessionCreationCurrentnessFailureV1Schema.safeParse(result.launchError.currentnessFailure);
+        return withCode({ message: t(key), code: currentness.success
+            ? `${result.launchError.code}:${currentness.data.reason}` : result.launchError.code });
+    }
+    if (result.type === 'error' && result.code === 'spawn_failed'
+        && result.launchError?.code === 'CHILD_EXITED_BEFORE_WEBHOOK' && result.launchError.childExit) {
+        return `${withCode({ message: t(key), code: result.launchError.code })}\n\n${launchMessage ?? t(key)}`;
+    }
     if (result.type !== 'pending' && (key === 'newSession.failedToStart'
         || key === 'connectedServices.diagnostics.body.connected_service_credential_reconnect_required')) {
-        // A closed launch cause outranks the generic guidance; any other cause keeps the
-        // outer code so no private detail reaches the person.
+        // Prefer localized recovery; otherwise retain the launch owner's redacted explanation.
         const cause = result.code === 'spawn_failed' ? result.launchError?.code : undefined;
-        const message = presentSessionStartupFailureCause(cause);
-        return message !== null && cause !== undefined
-            ? t('errors.errorWithCode', { message, code: cause })
-            : t('errors.errorWithCode', { message: t(key), code: result.code });
+        const message = presentSessionStartupFailureCauseFromRedactedText(cause, undefined, safeCause, launchMessage);
+        const presented = presentSessionStartupFailureRecovery([cause])?.message ?? (message !== null && cause !== undefined
+            ? withCode({ message, code: cause })
+            : withCode({
+                // SessionSpawnLaunchErrorV1 carries the producer's redacted launch explanation.
+                message: t(key),
+                code: launchError?.code ?? sessionSpawnFailureDisplayCode(projectSessionSpawnNewRefusalFailureV1(result)),
+            }));
+        const defaultFailure = result.code === 'spawn_failed'
+            ? result.launchError?.failureCause?.connectedServicesDefault : undefined;
+        return defaultFailure ? `${presented}\n\n${defaultFailure.phase}${defaultFailure.catalogReason ? `: ${defaultFailure.catalogReason}` : ''}` : presented;
     }
     return t(key);
+}
+
+export type SessionSpawnConnectedAccountRecoveryAction =
+    | Readonly<{ kind: 'reconnect'; serviceId: string; profileId: string }>
+    | Readonly<{ kind: 'select'; serviceId: string }>;
+
+/** Consumes the admitted requester's remedy; Security owns any subsequent setup review. */
+export function presentSessionSpawnNewAgentIsolationFailure(
+    result: Exclude<SessionSpawnNewResultV1, Readonly<{ type: 'success' }>>,
+    navigate: (href: ReturnType<typeof machinePageHref>) => void,
+    alert: typeof import('@/modal').Modal.alert,
+    requestId?: string | null,
+): boolean {
+    const remedy = result.type === 'error' && result.code === 'spawn_failed'
+        ? result.launchError?.pluginCodeRefusal?.remedy ?? result.launchError?.agentIsolationRefusal?.remedy : undefined;
+    if (!remedy) return false;
+    const message = resolveSessionSpawnNewResultFailureMessage(result, requestId);
+    if (remedy.kind === 'ask_machine_manager') alert(t('common.error'), message);
+    else alert(t('common.error'), message, [
+        { text: t('machineDetailPage.subPages.security'), onPress: () => navigate(machinePageHref({
+            door: 'rail', target: remedy.target, tab: { id: 'security' },
+        })) },
+        { text: t('common.cancel'), style: 'cancel' },
+    ]);
+    return true;
+}
+
+/** Shared recovery for fresh-start and Resume credential refusals. */
+export function presentSessionCredentialReconnectFailure(
+    failure: Readonly<{ errorCode?: string; message: string }>,
+    onReconnect: () => void,
+    alert: typeof import('@/modal').Modal.alert,
+): boolean {
+    if (failure.errorCode !== 'connected_service_credential_reconnect_required') return false;
+    alert(t('connectedServices.diagnostics.title.connected_service_credential_reconnect_required'), failure.message, [
+        { text: t('common.cancel'), style: 'cancel' },
+        { text: t('connectedServices.detail.actions.reconnect'), onPress: onReconnect },
+    ]);
+    return true;
+}
+
+/** Present the producer's exclusions; account eligibility is never re-evaluated here. */
+export function resolveSessionSpawnNewConnectedAccountFailure(
+    result: Exclude<SessionSpawnNewResultV1, Readonly<{ type: 'success' }>>,
+    serviceTitle?: string | ((serviceId: string) => string),
+): Readonly<{ title: string; reasons: string; message: string; actions: readonly SessionSpawnConnectedAccountRecoveryAction[] }> | null {
+    const pool = result.type === 'error' && 'launchError' in result ? result.launchError?.connectedAccountPool : undefined;
+    if (!pool) return null;
+    const counts = connectedServicePoolExclusionCountsText(pool.excluded.map(member => member.reason));
+    // The pool owner's own retry times: the earliest one still ahead says when a start can succeed.
+    const now = Date.now();
+    const nextRetryAtMs = pool.excluded.reduce<number | null>((earliest, member) => typeof member.retryAtMs === 'number'
+        && member.retryAtMs > now && (earliest === null || member.retryAtMs < earliest) ? member.retryAtMs : earliest, null);
+    const retry = nextRetryAtMs === null ? '' : t('connectedServicesPool.startUnavailableRetryAfter', { time: formatResetAtTime(nextRetryAtMs, now) });
+    const reasons = counts && retry ? `${counts}. ${retry}` : counts || retry;
+    const reconnect = pool.excluded.find(member => member.reason === 'auth_invalid');
+    const actions: SessionSpawnConnectedAccountRecoveryAction[] = [];
+    if (reconnect) actions.push({ kind: 'reconnect', serviceId: pool.serviceId, profileId: reconnect.profileId });
+    actions.push({ kind: 'select', serviceId: pool.serviceId });
+    const service = serviceTitle ? (typeof serviceTitle === 'function' ? serviceTitle(pool.serviceId) : serviceTitle) : null;
+    const title = service ? t('connectedServicesPool.startUnavailable', { service, reasons: '' })
+        : t('connectedServices.diagnostics.title.no_eligible_group_member');
+    return { title, reasons, message: service ? t('connectedServicesPool.startUnavailable', { service, reasons })
+        : `${title}${reasons ? `: ${reasons}` : ''}`, actions };
+}
+
+export function presentSessionSpawnNewConnectedAccountFailure(
+    result: Exclude<SessionSpawnNewResultV1, Readonly<{ type: 'success' }>>,
+    resolveServiceTitle: (serviceId: string) => string,
+    onRecover: (action: SessionSpawnConnectedAccountRecoveryAction) => void,
+    alert: typeof import('@/modal').Modal.alert,
+    /** The caller's presented name for a connected account; null when it has none to show. */
+    resolveAccountLabel?: (serviceId: string, profileId: string) => string | null,
+): boolean {
+    const presentation = resolveSessionSpawnNewConnectedAccountFailure(result, resolveServiceTitle);
+    if (!presentation) return false;
+    // The cause is the title; the body counts why as one sentence and says the draft stays. The
+    // recoveries lead (sign-in names the account it reconnects) and Cancel closes the stack.
+    alert(presentation.title, presentation.reasons
+        ? t('connectedServicesPool.startUnavailableBody', { counts: presentation.reasons })
+        : t('connectedServicesPool.startUnavailableDraftKept'), [
+        ...presentation.actions.map(action => {
+            const account = action.kind === 'reconnect' ? resolveAccountLabel?.(action.serviceId, action.profileId) ?? null : null;
+            return {
+                text: action.kind === 'select' ? t('connectedServicesPool.useAnotherAccount')
+                    : account ? t('connectedServicesPool.signInAccount', { account })
+                    : t('connectionStatus.summary.signInAgain'),
+                onPress: () => onRecover(action),
+            };
+        }),
+        { text: t('common.cancel'), style: 'cancel' },
+    ]);
+    return true;
 }
 
 /** Present a terminal operation failure through the same localized spawn-failure owner as the direct Action path. */
 export function resolveSessionSpawnNewOperationFailureMessage(
     failure: ActionOperationFailureV1,
 ): string {
-    return t('errors.errorWithCode', {
+    return presentSessionCreationRefusal(failure.errorCode) ?? t('errors.errorWithCode', {
         message: t('newSession.failedToStart'),
         code: sessionSpawnFailureDisplayCode(failure),
     });

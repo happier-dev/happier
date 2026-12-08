@@ -26,10 +26,15 @@ import {
   resolveAdmittedAgentCommandMetadata,
   staticCommandDescriptors,
 } from './commandDescriptors';
-import { BUNDLED_ACTION_CLI_COMMAND_PATHS } from '@/plugins/projection/registry/sources/generatedBundledPluginManifests';
-import type { CompiledActionCliCommand } from '@/cli/actions/compiledCommands';
+import { BUNDLED_ACTION_CLI_COMMAND_ROOTS, BUNDLED_FIRST_PARTY_PLUGIN_COMMAND_METADATA } from '@/plugins/projection/registry/sources/generatedBundledPluginManifests';
+import { BUNDLED_FIRST_PARTY_AGENT_REGISTRATION_BINDINGS } from '@/plugins/projection/registry/sources/generatedBundledPlugins';
+import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import type { CompiledActionCliCommand } from '@/cli/actions/compileSingleCommand';
 import { resolveCommandPathCompletionCandidates } from './commandCompletionPaths';
 import { findActionCliCommandPattern, resolveActionCliCommandPathCompletionCandidates } from './actions/commandPatterns';
+import { isDeploymentCiStepCommand } from './actions/discoveryRouting';
+import { resolveShellBridgeActionSurfaceV1 } from './actions/shellBridgeActionSurface';
+import { argvBeforeOptionTerminator } from './commands/shared/argvFlags';
 import { findPluginCommandCompletionCommand } from './pluginCommandMetadata';
 import type { PluginCommandActionInputRegistry } from './pluginCommandFields';
 import type { EphemeralResolvedServerSelection } from '@/server/serverSelection';
@@ -40,6 +45,19 @@ export type CommandContext = Readonly<{
   rawArgv: string[];
   terminalRuntime: TerminalRuntimeFlags | null;
   signal?: AbortSignal;
+  /**
+   * Invocation-local authentication and settled Settings used to choose an implicit Agent. A
+   * session host fills only the credentials and Machine its daemon admitted for the Session.
+   */
+  sessionStart?: Readonly<{
+    credentials: import('@/persistence').StoredCredentials;
+    machineId: string;
+    daemonAdmitted?: true;
+    accountSettingsContext?: import('@/settings/accountSettings/bootstrapAccountSettingsContext').AccountSettingsContext;
+    selectedProfile?: import('@/settings/profiles/readProfilesFromAccountSettings').CliAiLaunchProfile;
+    /** The Account Settings version the daemon admitted this launch with: Settings older than it are refreshed. */
+    accountSettingsVersionFloor?: number;
+  }>;
   /** Trusted explicit invocation provenance; contains neither credentials nor persistence authority. */
   explicitServerSelection?: EphemeralResolvedServerSelection;
   /** In-memory only; carries launch-scoped values without argv or process.env. */
@@ -158,7 +176,8 @@ let dynamicPluginCommandTmuxEntries: readonly Readonly<{
   mode: 'inherit' | 'required' | 'forbidden';
   available: boolean;
 }>[] = Object.freeze([]);
-let mergedAgentCommandRegistryPromise: Promise<void> | null = null;
+let mergedAgentCommandRegistryPromise: Promise<ResolvedContributionRegistry> | null = null;
+let mergedAgentCommandRegistryRoot: string | undefined;
 
 export function listRegisteredCommandSurfaceEntries(): readonly CommandSurfaceDescriptorInput[] {
   const staticRoots = new Set(Object.keys(staticCommandDescriptors));
@@ -173,7 +192,9 @@ export function listRegisteredCommandSurfaceEntries(): readonly CommandSurfaceDe
   ]);
 }
 
-function syncAgentCommandRegistryFromCatalogSnapshot(registry: ResolvedContributionRegistry): void {
+type AgentCommandCatalog = Pick<ResolvedContributionRegistry, 'agentDefinitionsById' | 'catalogEntriesById' | 'pluginEnablementById'>;
+
+function syncAgentCommandRegistryFromCatalogSnapshot(registry: AgentCommandCatalog): void {
   for (const key of dynamicAgentCommandKeys) {
     delete mutableCommandRegistry[key];
     delete mutableCommandPolicies[key];
@@ -216,32 +237,23 @@ export function synchronizePluginCommandContributions(registry: ResolvedContribu
     // root is: one admitted owner per path, decided here rather than at dispatch.
     ...dynamicActionCommandKeys,
   ]);
-  for (const command of registry.commands ?? []) {
-    const root = command.definition.path[0];
-    if (root && isStaticCommandSurfaceReserved(root)) reservedRoots.add(root);
+  for (const action of registry.actions) {
+    const cli = action.admittedTarget?.declaration.cli;
+    for (const path of cli ? [cli.path, ...(cli.aliases ?? [])] : []) {
+      const root = path[0];
+      if (root && isStaticCommandSurfaceReserved(root)) reservedRoots.add(root);
+    }
   }
   const projection = resolvePluginCommandProjection({ registry, reservedRoots });
   dynamicPluginCompletionPaths = Object.freeze(projection.commands
     .filter((command) => command.status === 'available')
     .map((command) => Object.freeze([...command.path])));
-  dynamicPluginCommandTmuxEntries = Object.freeze((registry.commands ?? [])
-    .map((command) => {
-      const path = Object.freeze([...command.definition.path]);
-      const projected = projection.commands.find((candidate) => (
-        candidate.qualifiedId === `${command.pluginId}/${command.definition.id}`
-        && candidate.path.length === path.length
-        && candidate.path.every((segment, index) => segment === path[index])
-      ));
-      return Object.freeze({
-        path,
-        mode: command.definition.tmux ?? 'inherit',
-        available: projected?.status === 'available',
-      });
-    }));
+  dynamicPluginCommandTmuxEntries = Object.freeze(projection.commands.map((command) => Object.freeze({
+    path: command.path,
+    mode: command.tmux,
+    available: command.status === 'available',
+  })));
   dynamicPluginCommandSources = Object.freeze({ registry, projection });
-  // Plugin roots changed, so the admitted Action set has to be recomputed
-  // against the current reservations rather than reused.
-  admittedActionCliCommandsCache = null;
 
   for (const root of projection.roots) {
     mutableCommandRegistry[root] = lazyPluginCommandHandler(root);
@@ -253,7 +265,7 @@ export function synchronizePluginCommandContributions(registry: ResolvedContribu
 }
 
 const dynamicActionCommandKeys = new Set<string>();
-let admittedActionCliCommandsCache: readonly CompiledActionCliCommand[] | null = null;
+const compiledActionCliCommandCache = new Map<string, CompiledActionCliCommand | null>();
 
 /**
  * The compiled Action command paths this registry admits, plus the root entries
@@ -264,40 +276,47 @@ let admittedActionCliCommandsCache: readonly CompiledActionCliCommand[] | null =
  * whole subtree, so a declared Action path underneath one is not admitted; every
  * other declared path is admitted, and a leaf under an existing static root wins
  * only for its exact spelling while the root handler keeps everything else.
+ *
+ * Claims the roots the Action catalog owns during static registry setup,
+ * before dispatch can mistake them for Agent or plugin commands. Agent and
+ * plugin synchronization therefore see the Action roots as reserved. This
+ * reads only the generated root reservations. The generator validates the
+ * complete path set, and field compilation stays with the matched command.
  */
-let actionCliRootsRegistered = false;
-
-/**
- * Claims the roots the Action catalog owns. This runs before Agent and plugin
- * synchronization so those sources see the Action roots as reserved, and it
- * reads only the declared paths — compiling every command's fields is deferred
- * to the first invocation or completion that actually needs them.
- */
-async function ensureActionCliRootsRegistered(): Promise<void> {
-  if (actionCliRootsRegistered) return;
-  assertActionCommandPathsFitStaticRegistry(BUNDLED_ACTION_CLI_COMMAND_PATHS);
-  for (const declaration of BUNDLED_ACTION_CLI_COMMAND_PATHS) {
-    const root = declaration.path[0];
-    if (root === undefined) continue;
+function registerActionCliRoots(): void {
+  for (const root of Object.keys(BUNDLED_ACTION_CLI_COMMAND_ROOTS)) {
     dynamicActionCommandKeys.add(root);
     if (Object.prototype.hasOwnProperty.call(mutableCommandRegistry, root)) continue;
     mutableCommandRegistry[root] = lazyActionCliRootHandler(root);
     mutableCommandSurfaceEntries[root] = projectActionCommandSurface(root);
   }
-  actionCliRootsRegistered = true;
 }
 
-async function loadAdmittedActionCliCommands(): Promise<readonly CompiledActionCliCommand[]> {
-  if (admittedActionCliCommandsCache) return admittedActionCliCommandsCache;
-  await ensureActionCliRootsRegistered();
-  const { listCompiledActionCliCommands } = await import('@/cli/actions/compiledCommands');
-  const compiledCommands = listCompiledActionCliCommands();
-  assertActionCommandPathsFitStaticRegistry(compiledCommands);
-  admittedActionCliCommandsCache = Object.freeze(compiledCommands.filter((command) => {
-    const root = command.path[0];
-    return !dynamicAgentCommandKeys.has(root) && !dynamicPluginCommandKeys.has(root);
-  }));
-  return admittedActionCliCommandsCache;
+async function compileSingleActionCliCommand(
+  matched: Readonly<{ actionId: string; path: readonly string[] }>,
+): Promise<CompiledActionCliCommand | null> {
+  const cacheKey = `${matched.actionId}\0${matched.path.join('\0')}`;
+  if (compiledActionCliCommandCache.has(cacheKey)) {
+    return compiledActionCliCommandCache.get(cacheKey) ?? null;
+  }
+  const [{ compileActionCliCommands }, { loadActionSpecAsync }] = await Promise.all([
+    import('@/cli/actions/compileSingleCommand'),
+    import('@happier-dev/protocol/actions/actionSpecsAsync'),
+  ]);
+  const spec = await loadActionSpecAsync(matched.actionId);
+  const binding = spec?.cli?.commands?.find((candidate) => (
+    candidate.path.length === matched.path.length
+    && candidate.path.every((segment, index) => segment === matched.path[index])
+  ));
+  if (!spec || !binding) {
+    compiledActionCliCommandCache.set(cacheKey, null);
+    return null;
+  }
+  const compiled = compileActionCliCommands([{ spec, binding }]);
+  assertActionCommandPathsFitStaticRegistry(compiled);
+  const result = compiled[0] ?? null;
+  compiledActionCliCommandCache.set(cacheKey, result);
+  return result;
 }
 
 /** Command-path words, stopping at the first option token. */
@@ -319,13 +338,23 @@ function readLeadingCommandWords(args: readonly string[]): readonly string[] {
 export async function resolveAdmittedActionCliCommand(
   args: readonly string[],
 ): Promise<CompiledActionCliCommand | null> {
+  if (isDeploymentCiStepCommand(args)) return null;
+  // The generated native bridge calls the Session tool by name through the dedicated command.
+  if (args[0] === 'tools' && args[1] === 'call'
+    && resolveShellBridgeActionSurfaceV1(argvBeforeOptionTerminator(args)) === 'agent') return null;
   const words = readLeadingCommandWords(args);
   if (words.length === 0) return null;
-  if (!BUNDLED_ACTION_CLI_COMMAND_PATHS.some(({ path }) => (
-    path[0] === words[0]
-  ))) return null;
-  const { findCompiledActionCliCommand } = await import('@/cli/actions/compiledCommands');
-  return findCompiledActionCliCommand(words, await loadAdmittedActionCliCommands());
+  const root = words[0]!;
+  if (dynamicAgentCommandKeys.has(root) || dynamicPluginCommandKeys.has(root)) return null;
+  if (!Object.hasOwn(BUNDLED_ACTION_CLI_COMMAND_ROOTS, root)) return null;
+  const route = BUNDLED_ACTION_CLI_COMMAND_ROOTS[root]!;
+  if (route.secondWords && !route.secondWords.includes(words[1] ?? '')) return null;
+  const { BUNDLED_ACTION_CLI_COMMAND_PATHS } = await import('@/plugins/projection/registry/sources/generatedBundledActionCliCommandPaths');
+  const matched = findActionCliCommandPattern(words, BUNDLED_ACTION_CLI_COMMAND_PATHS);
+  if (!matched) return null;
+  const matchedRoot = matched.path[0];
+  if (matchedRoot === undefined || dynamicAgentCommandKeys.has(matchedRoot) || dynamicPluginCommandKeys.has(matchedRoot)) return null;
+  return compileSingleActionCliCommand(matched);
 }
 
 export async function resolveCommandCompletionCandidates(
@@ -346,6 +375,7 @@ export async function resolveCommandCompletionCandidates(
   const prefix = words.at(-1) ?? '';
   const committed = words.length > 0 ? words.slice(0, -1) : [];
   const candidates = new Set<string>();
+  const { BUNDLED_ACTION_CLI_COMMAND_PATHS } = await import('@/plugins/projection/registry/sources/generatedBundledActionCliCommandPaths');
   const actionPaths = options.declarations ? BUNDLED_ACTION_CLI_COMMAND_PATHS : BUNDLED_ACTION_CLI_COMMAND_PATHS.filter((command) => (
     !dynamicAgentCommandKeys.has(command.path[0]!) && !dynamicPluginCommandKeys.has(command.path[0]!)
   ));
@@ -353,17 +383,8 @@ export async function resolveCommandCompletionCandidates(
   const matchedAction = findActionCliCommandPattern(committed, actionPaths);
   let actionCommands: readonly CompiledActionCliCommand[] = [];
   if (matchedAction) {
-    if (options.declarations) {
-      const [{ compileActionCliCommands }, { listActionCliCommandDeclarations }] = await Promise.all([
-        import('@/cli/actions/compiledCommands'), import('@happier-dev/protocol/actions/actionSpecs'),
-      ]);
-      actionCommands = compileActionCliCommands(listActionCliCommandDeclarations().filter(({ spec, binding }) => (
-        spec.id === matchedAction.actionId && binding.path.length === matchedAction.path.length
-        && binding.path.every((segment, index) => segment === matchedAction.path[index])
-      )));
-    } else {
-      actionCommands = await loadAdmittedActionCliCommands();
-    }
+    const compiled = await compileSingleActionCliCommand(matchedAction);
+    actionCommands = compiled ? [compiled] : [];
   }
   const allPaths: readonly (readonly string[])[] = options.declarations?.paths ?? [
     ...Object.keys(mutableCommandRegistry).map((command) => [command] as const),
@@ -386,7 +407,7 @@ export async function resolveCommandCompletionCandidates(
     try {
       const definition = await options.resolveDynamicActionDefinition(committed[2], committed);
       if (definition) {
-        const { compileActionCliFieldsFromJsonSchema } = await import('@/cli/actions/compiledCommands');
+        const { compileActionCliFieldsFromJsonSchema } = await import('@/cli/actions/fieldCompiler');
         const target = {
           fields: compileActionCliFieldsFromJsonSchema({
             jsonSchema: definition.inputSchema,
@@ -476,6 +497,8 @@ export function resolvePluginCommandTmuxMode(args: readonly string[]): 'inherit'
   return exact[0]!.mode;
 }
 
+registerActionCliRoots();
+
 export const commandRegistry: Readonly<Record<string, CommandHandler>> = mutableCommandRegistry;
 
 export function findCommandDispatchDescriptor(command: string): CommandDispatchDescriptor | null {
@@ -496,9 +519,36 @@ export function resolveCommandDispatchRegistry(): CommandDispatchRegistry {
   );
 }
 
-export async function ensureMergedAgentCommandRegistryLoaded(params: Readonly<{ happyHomeDir?: string }> = {}): Promise<void> {
+export async function loadAdmittedRunnerAgentCommandCatalog(bootstrapFilePath: string): Promise<AgentCommandCatalog> {
+  const [{ readRunnerAgentSessionBootstrap }, { projectManifestAgentContribution }] = await Promise.all([
+    import('@/agent/runtime/session/process/runnerAgentSessionBootstrap'),
+    import('@/plugins/projection/registry/projectManifestAgentContribution'),
+  ]);
+  const { descriptor } = await readRunnerAgentSessionBootstrap(bootstrapFilePath);
+  if (!descriptor.agentDeclaration) throw new Error('Runner Agent declaration is unavailable');
+  // The receiving daemon already admitted this declaration. The runner needs only
+  // its Agent view for command selection and keeps the launch's runtime authority.
+  const agent = projectManifestAgentContribution({
+    ...descriptor.agentDeclaration,
+    pluginId: descriptor.pluginId,
+    sessionRuntimeId: descriptor.backendId,
+  });
+  const catalog = {
+    agentDefinitionsById: new Map([[agent.id, agent]]),
+    catalogEntriesById: agent.catalogEntry ? { [agent.id]: agent.catalogEntry } : {},
+  } satisfies AgentCommandCatalog;
+  syncAgentCommandRegistryFromCatalogSnapshot(catalog);
+  return catalog;
+}
+
+export async function ensureMergedAgentCommandRegistryLoaded(params: Readonly<{
+  happyHomeDir?: string;
+  commandRoot?: string;
+}> = {}): Promise<ResolvedContributionRegistry> {
   if (mergedAgentCommandRegistryPromise) {
-    return await mergedAgentCommandRegistryPromise;
+    const pendingRoot = mergedAgentCommandRegistryRoot;
+    const registry = await mergedAgentCommandRegistryPromise;
+    if (pendingRoot === undefined || pendingRoot === params.commandRoot) return registry;
   }
   const pending = (async () => {
     const { configuration } = await import('@/configuration');
@@ -506,24 +556,46 @@ export async function ensureMergedAgentCommandRegistryLoaded(params: Readonly<{ 
     // Explicit ephemeral merged snapshot for the standalone CLI command
     // surface: it feeds only this command registry and is never written back
     // into any shared registry authority.
-    const registry = await resolveMergedContributionRegistry({ happyHomeDir: params.happyHomeDir ?? configuration.happyHomeDir });
+    // Bundled command hints carry the manifest's local identity. The registration
+    // binding selects the canonical Agent during admission.
+    const bundledCommand = params.commandRoot ? BUNDLED_FIRST_PARTY_PLUGIN_COMMAND_METADATA.flatMap(plugin =>
+      plugin.agents.filter(agent => agent.cliSubcommand === params.commandRoot).map(agent => ({ pluginId: plugin.pluginId, localId: agent.id }))) : [];
+    const agentIdentity = params.commandRoot
+      ? BUNDLED_FIRST_PARTY_AGENT_REGISTRATION_BINDINGS.find(binding => binding.registrationFamily === 'agents'
+        && bundledCommand.some(command => command.pluginId === binding.identity.pluginId && command.localId === binding.identity.localId))?.identity
+        ?? parseQualifiedPluginContributionKey(params.commandRoot) ?? undefined
+      : undefined;
+    let registry = await resolveMergedContributionRegistry({ happyHomeDir: params.happyHomeDir ?? configuration.happyHomeDir,
+      ...(agentIdentity ? { agentIdentity } : {}),
+    });
+    if (agentIdentity && registry) {
+      // Generated paths select demand, never executable rights. The selected
+      // manifest still goes through the ordinary admission and Agent projector.
+      syncAgentCommandRegistryFromCatalogSnapshot(registry);
+      if (params.commandRoot && isAgentCliCommandRoot(params.commandRoot)) return registry;
+      // A qualified command spelling is only a selection hint. If no admitted
+      // Agent owns it, preserve ordinary Action/plugin-command discovery.
+      registry = await resolveMergedContributionRegistry({ happyHomeDir: params.happyHomeDir ?? configuration.happyHomeDir });
+    }
     // Some command-registry harnesses intentionally replace only the Agent catalog boundary.
     // Production always resolves the merged snapshot; absent snapshots cannot admit plugin roots.
-    // Action-owned roots are claimed first so Agent and plugin synchronization
-    // both see one complete reservation set. Compilation stays deferred until
+    // Static setup already claimed Action-owned roots, so Agent and plugin
+    // synchronization see the complete reservation set. Compilation stays deferred until
     // an Action invocation or completion needs the admitted command fields.
-    await ensureActionCliRootsRegistered();
     if (registry) {
       syncAgentCommandRegistryFromCatalogSnapshot(registry);
       synchronizePluginCommandContributions(registry);
     }
+    return registry;
   })();
   mergedAgentCommandRegistryPromise = pending;
+  mergedAgentCommandRegistryRoot = params.commandRoot;
   try {
-    await pending;
+    return await pending;
   } finally {
     if (mergedAgentCommandRegistryPromise === pending) {
       mergedAgentCommandRegistryPromise = null;
+      mergedAgentCommandRegistryRoot = undefined;
     }
   }
 }

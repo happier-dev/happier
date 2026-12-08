@@ -130,9 +130,26 @@ type RunLoggedCommandParams = {
   env?: NodeJS.ProcessEnv;
   stdoutPath: string;
   stderrPath: string;
-  timeoutMs?: number;
+  // null lets an enclosing operation or canonical publisher own completion.
+  timeoutMs?: number | null;
   abortSignal?: AbortSignal;
+  // Lines the caller's console should see as they arrive (for example the
+  // launcher's admission progress); every line still goes to stderrPath.
+  echoStderrLine?: (line: string) => boolean;
 };
+
+function echoSelectedLines(source: NodeJS.ReadableStream, select: (line: string) => boolean): void {
+  let pending = '';
+  source.on('data', (chunk: Buffer | string) => {
+    pending += String(chunk);
+    let end;
+    while ((end = pending.indexOf('\n')) !== -1) {
+      const line = pending.slice(0, end);
+      pending = pending.slice(end + 1);
+      if (select(line)) process.stderr.write(`${line}\n`);
+    }
+  });
+}
 
 function describeCapturedCommandLogs(params: Pick<RunLoggedCommandParams, 'stdoutPath' | 'stderrPath'>): string {
   return `(stdout=${params.stdoutPath} stderr=${params.stderrPath})`;
@@ -158,9 +175,10 @@ export async function runLoggedCommandWithOutcome(
 
   child.stdout?.pipe(stdout);
   child.stderr?.pipe(stderr);
+  if (params.echoStderrLine && child.stderr) echoSelectedLines(child.stderr, params.echoStderrLine);
 
-  const timeoutMs = params.timeoutMs ?? 120_000;
-  const streamDrainTimeoutMs = Math.max(10_000, Math.min(timeoutMs, 120_000));
+  const timeoutMs = params.timeoutMs === null ? null : params.timeoutMs ?? 120_000;
+  const streamDrainTimeoutMs = Math.max(10_000, Math.min(timeoutMs ?? 120_000, 120_000));
   const closeLogStreams = () => {
     try {
       child.stdout?.unpipe(stdout);
@@ -204,7 +222,7 @@ export async function runLoggedCommandWithOutcome(
       }
       resolve(result);
     };
-    const timer = setTimeout(() => {
+    const timer = timeoutMs === null ? undefined : setTimeout(() => {
       if (typeof child.pid === 'number' && child.pid > 0) {
         void terminateProcessTreeByPid(child.pid, { graceMs: 0, pollMs: 25 });
       }
@@ -302,7 +320,7 @@ export function spawnLoggedProcess(params: {
   onDescendantObserved?: (pid: number) => void;
   collectDescendants?: typeof collectDescendantPids;
   terminateProcessTree?: typeof terminateProcessTreeByPid;
-}): SpawnedProcess {
+}): SpawnedProcess & { hasExitedAndFlushedLogs: () => boolean } {
   type TimeoutHandle = ReturnType<typeof setTimeout>;
   const unrefTimeout = (handle: TimeoutHandle | null) => {
     if (!handle) return;
@@ -485,5 +503,12 @@ export function spawnLoggedProcess(params: {
     }
   });
 
-  return { child, stdoutPath: params.stdoutPath, stderrPath: params.stderrPath, stop };
+  return {
+    child,
+    stdoutPath: params.stdoutPath,
+    stderrPath: params.stderrPath,
+    stop,
+    hasExitedAndFlushedLogs: () =>
+      (child.exitCode !== null || child.signalCode !== null) && stdout.writableFinished && stderr.writableFinished,
+  };
 }

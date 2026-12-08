@@ -1,4 +1,6 @@
 import * as React from 'react';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { createStore, type StoreApi } from 'zustand/vanilla';
 
 import type {
@@ -10,8 +12,10 @@ import type {
     BrowserDiagnosticsGetPropertiesResultV1,
     BrowserDiagnosticsReleaseObjectGroupRequestV1,
     BrowserDiagnosticsReleaseObjectGroupResultV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/browser/diagnostics/v1';
 import type { BrowserControlViewState } from '@/sync/domains/browser/control';
+import { isDaemonAuthoritativeBrowserView } from '@/sync/domains/browser/control/commands';
+import { resolveBrowserInjectedDiagnosticsTransport, type BrowserDiagnosticsAvailability } from '@/sync/domains/browser/adapters/capabilities';
 import type {
     BrowserDiagnosticsEvalConsoleControls,
     BrowserDiagnosticsEvalConsoleEntry,
@@ -20,8 +24,8 @@ import type {
 import {
     advanceBrowserDiagnosticsGeneration,
     applyBrowserDiagnosticEvents,
+    applyBrowserDiagnosticsSnapshotState,
     createBrowserDiagnosticsUiStore,
-    selectBrowserDiagnosticsEventCount,
     resolveBrowserDiagnosticsSnapshotMachineId,
     type BrowserDiagnosticsSnapshotClient,
     type BrowserDiagnosticsUiStore,
@@ -33,10 +37,15 @@ import type { BrowserDiagnosticsInteractionControls } from './BrowserDiagnostics
 import { createFrontDoorActionExecute, type FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import type { BrowserRuntimeDiagnosticsAdapter } from '@/sync/domains/browser/actions/runtimeActionExecutor';
 import { BrowserDiagnosticsEvalRequestV1Schema, BrowserDiagnosticsGetPropertiesRequestV1Schema,
-    BrowserDiagnosticsReleaseObjectGroupRequestV1Schema, BrowserDiagnosticsElementPickerRequestV1Schema } from '@happier-dev/protocol/browser/diagnostics/v1';
+    BrowserDiagnosticsReleaseObjectGroupRequestV1Schema, BrowserDiagnosticsElementPickerRequestV1Schema,
+    BrowserDiagnosticsEvalResultV1Schema, BrowserDiagnosticsGetPropertiesResultV1Schema,
+    BrowserDiagnosticsReleaseObjectGroupResultV1Schema, BrowserDiagnosticsElementPickerResultV1Schema } from '@happier-dev/protocol/browser/diagnostics/v1';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 const DEFAULT_COLLECTOR_VERSION = '1.0.0';
+const PENDING_DIAGNOSTICS: BrowserDiagnosticsAvailability = { status: 'pending' };
+const AVAILABLE_DIAGNOSTICS: BrowserDiagnosticsAvailability = { status: 'available' };
+const UNAVAILABLE_DIAGNOSTICS: BrowserDiagnosticsAvailability = { status: 'unavailable', reasonCode: 'adapter_unavailable' };
 
 type BrowserDiagnosticsBridgeBaseConfig = Omit<
     BrowserDiagnosticsEngineBridgeConfig,
@@ -48,6 +57,7 @@ type BrowserDiagnosticsBridgeBaseConfig = Omit<
     | 'onPropertiesResult'
     | 'onReleaseObjectGroupResult'
     | 'onElementPickerResult'
+    | 'onAvailability'
 >;
 
 type BrowserDiagnosticsPendingRequests = Readonly<{
@@ -60,6 +70,7 @@ type BrowserDiagnosticsPendingRequests = Readonly<{
 type PendingDiagnosticsResult = Readonly<{
     request: BrowserDiagnosticsPendingRequests;
     settle: (result: unknown) => void;
+    cancel: () => void;
     dispose: () => void;
 }>;
 
@@ -80,7 +91,6 @@ function projectPendingRequests(pending: Iterable<PendingDiagnosticsResult>): Br
 
 export type BrowserDiagnosticsEvalCommandInput = Readonly<{
     expression: string;
-    timeoutMs?: number;
     objectGroupId?: string;
 }>;
 
@@ -96,7 +106,7 @@ export type BrowserDiagnosticsReleaseObjectGroupCommandInput = Readonly<{
 export type BrowserDiagnosticsRuntimeProjection = Readonly<{
     state: BrowserDiagnosticsUiStore;
     eventSource?: Pick<StoreApi<BrowserDiagnosticsUiStore>, 'getState' | 'subscribe'>;
-    hasRenderableDiagnostics?: boolean;
+    diagnosticsAvailability?: BrowserDiagnosticsAvailability;
     /** The open drawer acquires this source; collectors continue independently while it is closed. */
     daemonSnapshot?: UseBrowserDiagnosticsDaemonSnapshotInput;
     bridge?: BrowserDiagnosticsEngineBridgeConfig | null;
@@ -117,8 +127,8 @@ export type UseBrowserDiagnosticsRuntimeInput = Readonly<{
     automationEnabled?: boolean;
     parentOrigin?: string | null;
     collectorVersion?: string;
+    daemonSnapshotMachineId?: string | null;
     daemonSnapshotServerId?: string | null;
-    daemonSnapshotRefreshIntervalMs?: number | null;
     daemonSnapshotClient?: BrowserDiagnosticsSnapshotClient;
     /**
      * DEV-2: the LOCAL owner's `browser.diagnostics` value-capture policy. The injected engine bridge
@@ -168,13 +178,9 @@ function defaultParentOrigin(): string | null {
     return normalizeHttpOrigin(window.location?.origin);
 }
 
-function canAttachInjectedDiagnostics(view: BrowserControlViewState, includeWebCollector = false): boolean {
-    const supportedAdapter = view.adapterKind === 'localPreview'
-        || view.adapterKind === 'hostedPlugin'
-        || view.adapterKind === 'externalUrl';
+function canAttachInjectedDiagnostics(view: BrowserControlViewState): boolean {
     // The iframe engine verifies actual document access and collector installation before admission.
-    return supportedAdapter && (view.engineKind === 'nativeWebView'
-        || (includeWebCollector && view.engineKind === 'webIframe'));
+    return resolveBrowserInjectedDiagnosticsTransport(view) === 'page';
 }
 
 /**
@@ -187,7 +193,7 @@ function canAttachInjectedDiagnostics(view: BrowserControlViewState, includeWebC
  * command scripts into the page).
  */
 function canAttachDesktopInjectedDiagnostics(view: BrowserControlViewState): boolean {
-    return view.engineKind === 'desktopWebView' && view.adapterKind === 'externalUrl';
+    return resolveBrowserInjectedDiagnosticsTransport(view) === 'desktop';
 }
 
 function defaultObjectGroupId(view: BrowserControlViewState): string {
@@ -229,19 +235,20 @@ export function useBrowserDiagnosticsRuntime(
         if (input.enabled !== true) return;
         eventSource.setState((current) => applyBrowserDiagnosticEvents(current, {
             events,
-            consoleValueCapture: valueCapture,
-            valueCapture,
         }), true);
-    }, [eventSource, input.enabled, valueCapture]);
+    }, [eventSource, input.enabled]);
+    const onSnapshotState = React.useCallback<NonNullable<UseBrowserDiagnosticsDaemonSnapshotInput['onSnapshotState']>>((state) => {
+        if (input.enabled !== true) return;
+        eventSource.setState(current => applyBrowserDiagnosticsSnapshotState(current, state), true);
+    }, [eventSource, input.enabled]);
 
     const daemonSnapshot = React.useMemo<UseBrowserDiagnosticsDaemonSnapshotInput | undefined>(() => (
-        input.enabled === true && resolveBrowserDiagnosticsSnapshotMachineId(input.view)
-            ? { view: input.view, enabled: true, serverId: input.daemonSnapshotServerId,
-                refreshIntervalMs: input.daemonSnapshotRefreshIntervalMs,
-                snapshotClient: input.daemonSnapshotClient, onEvents }
+        input.enabled === true && resolveBrowserDiagnosticsSnapshotMachineId(input.view, input.daemonSnapshotMachineId)
+            ? { view: input.view, enabled: true, machineId: input.daemonSnapshotMachineId, serverId: input.daemonSnapshotServerId,
+                snapshotClient: input.daemonSnapshotClient, onEvents, onSnapshotState }
             : undefined
-    ), [input.enabled, input.view, input.daemonSnapshotServerId, input.daemonSnapshotRefreshIntervalMs,
-        input.daemonSnapshotClient, onEvents]);
+    ), [input.enabled, input.view, input.daemonSnapshotMachineId, input.daemonSnapshotServerId,
+        input.daemonSnapshotClient, onEvents, onSnapshotState]);
 
     React.useEffect(() => {
         setInteractionEnabled(current => current === false ? false : null);
@@ -262,7 +269,7 @@ export function useBrowserDiagnosticsRuntime(
         if (browserSessionId === undefined || viewId === undefined || navigationGeneration === undefined) return;
         eventSource.setState((current) => advanceBrowserDiagnosticsGeneration(current, { browserSessionId, viewId, navigationGeneration }), true);
     }, [eventSource, browserSessionId, viewId, navigationGeneration]);
-    const injected = !!input.view && canAttachInjectedDiagnostics(input.view, input.automationEnabled === true);
+    const injected = !!input.view && canAttachInjectedDiagnostics(input.view);
     const desktopInjected = !!input.view && !injected && canAttachDesktopInjectedDiagnostics(input.view);
     const requiresOriginHandshake = input.view?.engineKind === 'webIframe';
     const sourceOrigin = normalizeHttpOrigin(input.view?.securityOrigin) ?? normalizeHttpOrigin(input.view?.currentUrl);
@@ -319,15 +326,33 @@ export function useBrowserDiagnosticsRuntime(
         onEvents,
     ]);
 
-    // Interactive diagnostics (eval / element-picker) push command scripts INTO the page. Native
-    // WebView injected surfaces deliver them through their bridge; the desktop engine evals them via
-    // the host `desktop_browser_eval_script` command (results return over the same ipc/drain channel).
-    // Collector-enabled iframes use the engine's nonce-bound command channel. Without that
-    // existing automation opt-in, keep iframe interaction unavailable rather than inventing a bridge.
+    const [collectorAvailability, setCollectorAvailability] = React.useState<Readonly<{
+        collectorId: string;
+        availability: BrowserDiagnosticsAvailability;
+    }> | null>(null);
+    const currentCollectorId = React.useRef(bridgeBase?.collectorId);
+    currentCollectorId.current = bridgeBase?.collectorId;
+    const onAvailability = React.useCallback((availability: BrowserDiagnosticsAvailability) => {
+        const collectorId = bridgeBase?.collectorId;
+        if (!collectorId || currentCollectorId.current !== collectorId) return;
+        setCollectorAvailability(current => {
+            if (current?.collectorId === collectorId && current.availability.status === availability.status
+                && (current.availability.status !== 'unavailable' || availability.status !== 'unavailable'
+                    || current.availability.reasonCode === availability.reasonCode)) return current;
+            return { collectorId, availability };
+        });
+    }, [bridgeBase?.collectorId]);
+    const diagnosticsAvailability = bridgeBase
+        ? requiresOriginHandshake
+            ? collectorAvailability?.collectorId === bridgeBase.collectorId ? collectorAvailability.availability : PENDING_DIAGNOSTICS
+            : AVAILABLE_DIAGNOSTICS
+        : daemonSnapshot ? AVAILABLE_DIAGNOSTICS : UNAVAILABLE_DIAGNOSTICS;
+
+    // Injected engines use their admitted bridge; managed pages use the Machine's CDP Actions.
+    const interactionTier = isDaemonAuthoritativeBrowserView(input.view) ? 'cdp' : 'injectedPage';
     const interactionSupported = input.enabled === true
-        && !!input.view
-        && (canAttachInjectedDiagnostics(input.view, input.automationEnabled === true)
-            || canAttachDesktopInjectedDiagnostics(input.view));
+        && !!(bridgeBase || (daemonSnapshot && interactionTier === 'cdp'))
+        && diagnosticsAvailability.status !== 'unavailable';
 
     const currentRef = React.useRef({ input, interactionEnabled, bridgeBase, interactionSupported });
     currentRef.current = { input, interactionEnabled, bridgeBase, interactionSupported };
@@ -350,6 +375,12 @@ export function useBrowserDiagnosticsRuntime(
             || args.context.signal?.aborted) return unavailable;
         const { browserSessionId: _browserSessionId, ...engineRequest } = request;
         const requestId = request.evalRequestId ?? request.propertyRequestId ?? request.releaseRequestId ?? request.pickerRequestId;
+        if (args.actionId === 'browser.diagnostics.eval' && request.action === 'cancel') {
+            const evalRequest = BrowserDiagnosticsEvalRequestV1Schema.parse(engineRequest);
+            pendingResults.current.get(evalRequest.evalRequestId)?.cancel();
+            return { v: 1, evalRequestId: evalRequest.evalRequestId, viewId: view.viewId,
+                navigationGeneration: view.navigationGeneration, tier: 'injectedPage', audited: true, status: 'cancelled' };
+        }
         if (typeof requestId !== 'string' || pendingResults.current.has(requestId)) return unavailable;
         let pendingRequest: BrowserDiagnosticsPendingRequests;
         switch (args.actionId) {
@@ -373,7 +404,7 @@ export function useBrowserDiagnosticsRuntime(
                     break;
                 case 'browser.diagnostics.elementPicker.start':
                 case 'browser.diagnostics.elementPicker.cancel':
-                    if (args.actionId === 'browser.diagnostics.elementPicker.start') setPickerActive(true);
+                    if (args.actionId === 'browser.diagnostics.elementPicker.start' && !request.point) setPickerActive(true);
                     pendingRequest = { elementPickerRequest: BrowserDiagnosticsElementPickerRequestV1Schema.parse(engineRequest) };
                     break;
                 default: return unavailable;
@@ -383,8 +414,19 @@ export function useBrowserDiagnosticsRuntime(
             setInteractionEnabled(true);
         }
         return await new Promise(resolve => {
-            const onAbort = () => settleResult(requestId, { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' });
-            pendingResults.current.set(requestId, { request: pendingRequest, settle: resolve, dispose: () => args.context.signal?.removeEventListener('abort', onAbort) });
+            const onAbort = () => {
+                const evalRequest = pendingRequest.evalRequest;
+                if (!evalRequest) {
+                    settleResult(requestId, { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' });
+                    return;
+                }
+                settleResult(requestId, { v: 1, evalRequestId: requestId, viewId: view.viewId,
+                    navigationGeneration: view.navigationGeneration, tier: 'injectedPage', audited: true, status: 'cancelled' });
+                setEvalEntries(entries => entries.map(entry => entry.evalRequestId === requestId ? { ...entry, status: 'cancelled' } : entry));
+                setPendingRequests(current => ({ ...current, evalRequest: { ...evalRequest, action: 'cancel' } }));
+            };
+            pendingResults.current.set(requestId, { request: pendingRequest, settle: resolve, cancel: onAbort,
+                dispose: () => args.context.signal?.removeEventListener('abort', onAbort) });
             args.context.signal?.addEventListener('abort', onAbort, { once: true });
             setPendingRequests(projectPendingRequests(pendingResults.current.values()));
         });
@@ -392,139 +434,6 @@ export function useBrowserDiagnosticsRuntime(
     React.useEffect(() => () => {
         for (const requestId of pendingResults.current.keys()) settleResult(requestId, unavailable);
     }, [viewKey, settleResult, unavailable]);
-
-    const dispatchUi = React.useCallback((actionId: Parameters<FrontDoorActionExecute>[0], request: BrowserDiagnosticsEvalRequestV1 | BrowserDiagnosticsGetPropertiesRequestV1 | BrowserDiagnosticsReleaseObjectGroupRequestV1 | BrowserDiagnosticsElementPickerRequestV1) => {
-        const view = input.view;
-        if (!view) return;
-        const showRefusal = (errorCode: string) => {
-            if (!currentRef.current.interactionEnabled || currentRef.current.input.isCurrent?.() === false
-                || runtimeViewKey(currentRef.current.input.view) !== runtimeViewKey(view)) return;
-            if ('evalRequestId' in request) setEvalEntries(entries => {
-                const entry = { evalRequestId: request.evalRequestId, expression: request.expression,
-                    objectGroupId: request.objectGroupId, status: 'blocked' as const, errorCode };
-                return entries.some(current => current.evalRequestId === request.evalRequestId)
-                    ? entries.map(current => current.evalRequestId === request.evalRequestId ? entry : current)
-                    : [...entries, entry];
-            });
-            if ('propertyRequestId' in request) setObjectProperties(entries => ({ ...entries,
-                [request.objectId]: { status: 'failed', properties: [], errorCode } }));
-        };
-        void actionExecute(actionId, { ...request, browserSessionId: view.browserSessionId }, {
-            surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, ...input.actionContext,
-        }).then(result => {
-            if (!result.ok) showRefusal(result.errorCode);
-            else if (ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) showRefusal('approval_request_created');
-        }, () => showRefusal('action_failed'));
-    }, [actionExecute, input.actionContext, input.view]);
-
-    const nextRequestId = React.useCallback((prefix: string): string | null => {
-        const view = input.view;
-        if (!view) return null;
-        requestOrdinalRef.current += 1;
-        return `${prefix}:${view.viewId}:${view.navigationGeneration}:${requestOrdinalRef.current}`;
-    }, [input.view]);
-
-    const getInteractiveView = React.useCallback((): BrowserControlViewState | null => {
-        if (input.enabled !== true || !interactionEnabled || !bridgeBase || !interactionSupported) return null;
-        return input.view;
-    }, [bridgeBase, input, interactionEnabled, interactionSupported]);
-
-    const requestEval = React.useCallback((requestInput: BrowserDiagnosticsEvalCommandInput): boolean => {
-        const view = getInteractiveView();
-        if (!view) return false;
-        const evalRequestId = nextRequestId('eval');
-        if (!evalRequestId) return false;
-
-        const objectGroupId = requestInput.objectGroupId ?? defaultObjectGroupId(view);
-        const request: BrowserDiagnosticsEvalRequestV1 = {
-            v: 1,
-            evalRequestId,
-            viewId: view.viewId,
-            navigationGeneration: view.navigationGeneration,
-            tier: 'injectedPage',
-            expression: requestInput.expression,
-            timeoutMs: requestInput.timeoutMs ?? 2_000,
-            objectGroupId,
-            diagnosticsInteractionEnabled: true,
-        };
-        dispatchUi('browser.diagnostics.eval', request);
-        return true;
-    }, [dispatchUi, getInteractiveView, nextRequestId]);
-
-    const requestGetProperties = React.useCallback((requestInput: BrowserDiagnosticsGetPropertiesCommandInput): boolean => {
-        const view = getInteractiveView();
-        if (!view) return false;
-        const propertyRequestId = nextRequestId('properties');
-        if (!propertyRequestId) return false;
-
-        const request: BrowserDiagnosticsGetPropertiesRequestV1 = {
-            v: 1,
-            propertyRequestId,
-            viewId: view.viewId,
-            navigationGeneration: view.navigationGeneration,
-            tier: 'injectedPage',
-            objectId: requestInput.objectId,
-            objectGroupId: requestInput.objectGroupId,
-            diagnosticsInteractionEnabled: true,
-        };
-        dispatchUi('browser.diagnostics.getProperties', request);
-        return true;
-    }, [dispatchUi, getInteractiveView, nextRequestId]);
-
-    const requestReleaseObjectGroup = React.useCallback((requestInput: BrowserDiagnosticsReleaseObjectGroupCommandInput): boolean => {
-        const view = getInteractiveView();
-        if (!view) return false;
-        const releaseRequestId = nextRequestId('release');
-        if (!releaseRequestId) return false;
-
-        const request: BrowserDiagnosticsReleaseObjectGroupRequestV1 = {
-            v: 1,
-            releaseRequestId,
-            viewId: view.viewId,
-            navigationGeneration: view.navigationGeneration,
-            tier: 'injectedPage',
-            objectGroupId: requestInput.objectGroupId,
-            diagnosticsInteractionEnabled: true,
-        };
-        dispatchUi('browser.diagnostics.releaseObjectGroup', request);
-        return true;
-    }, [dispatchUi, getInteractiveView, nextRequestId]);
-
-    const startElementPicker = React.useCallback(() => {
-        const view = getInteractiveView();
-        if (!view) return;
-        const pickerRequestId = nextRequestId('picker');
-        if (!pickerRequestId) return;
-
-        const request: BrowserDiagnosticsElementPickerRequestV1 = {
-            v: 1,
-            pickerRequestId,
-            viewId: view.viewId,
-            navigationGeneration: view.navigationGeneration,
-            tier: 'injectedPage',
-            action: 'start',
-            diagnosticsInteractionEnabled: true,
-        };
-        dispatchUi('browser.diagnostics.elementPicker.start', request);
-    }, [dispatchUi, getInteractiveView, nextRequestId]);
-
-    const cancelElementPicker = React.useCallback(() => {
-        const view = getInteractiveView();
-        if (!view) return;
-        const pickerRequestId = nextRequestId('picker');
-        if (!pickerRequestId) return;
-
-        const request: BrowserDiagnosticsElementPickerRequestV1 = {
-            v: 1,
-            pickerRequestId,
-            viewId: view.viewId,
-            navigationGeneration: view.navigationGeneration,
-            tier: 'injectedPage',
-            action: 'cancel',
-            diagnosticsInteractionEnabled: true,
-        };
-        dispatchUi('browser.diagnostics.elementPicker.cancel', request);
-    }, [dispatchUi, getInteractiveView, nextRequestId]);
 
     const handleEvalResult = React.useCallback((result: BrowserDiagnosticsEvalResultV1) => {
         if (!pendingResults.current.has(result.evalRequestId)) return;
@@ -541,22 +450,6 @@ export function useBrowserDiagnosticsRuntime(
                 : entry
         )));
     }, [settleResult]);
-
-    const expandObject = React.useCallback((objectId: string, objectGroupId: string): boolean => {
-        // Mark the node loading first so the inspector renders a spinner even if the request is async.
-        setObjectProperties((current) => ({
-            ...current,
-            [objectId]: { status: 'loading', properties: [] },
-        }));
-        const dispatched = requestGetProperties({ objectId, objectGroupId });
-        if (!dispatched) {
-            setObjectProperties((current) => ({
-                ...current,
-                [objectId]: { status: 'failed', properties: [], errorCode: 'collector_unavailable' },
-            }));
-        }
-        return dispatched;
-    }, [requestGetProperties]);
 
     const handlePropertiesResult = React.useCallback((result: BrowserDiagnosticsGetPropertiesResultV1) => {
         if (!pendingResults.current.has(result.propertyRequestId)) return;
@@ -577,8 +470,12 @@ export function useBrowserDiagnosticsRuntime(
 
     const onElementPickerResultBridge = input.onElementPickerResult;
     const handleElementPickerResult = React.useCallback((result: BrowserDiagnosticsElementPickerResultV1) => {
-        if (!pendingResults.current.has(result.pickerRequestId)) return;
+        const pending = pendingResults.current.get(result.pickerRequestId);
+        if (!pending) return;
         settleResult(result.pickerRequestId, result);
+        // A finite point query returns to its awaiting annotator; only interactive selections
+        // trigger the existing capture hand-off and picker-mode lifecycle.
+        if (pending.request.elementPickerRequest?.action === 'start' && pending.request.elementPickerRequest.point) return;
         if (result.status === 'cancelled') {
             for (const [requestId, pending] of pendingResults.current) {
                 if (pending.request.elementPickerRequest?.action === 'start') {
@@ -594,10 +491,196 @@ export function useBrowserDiagnosticsRuntime(
         onElementPickerResultBridge?.(result);
     }, [onElementPickerResultBridge, settleResult]);
 
+    const dispatchUi = React.useCallback(function dispatchUi(actionId: Parameters<FrontDoorActionExecute>[0], request: BrowserDiagnosticsEvalRequestV1 | BrowserDiagnosticsGetPropertiesRequestV1 | BrowserDiagnosticsReleaseObjectGroupRequestV1 | BrowserDiagnosticsElementPickerRequestV1) {
+        const view = input.view;
+        if (!view) return;
+        const requestId = 'evalRequestId' in request ? request.evalRequestId
+            : 'propertyRequestId' in request ? request.propertyRequestId
+            : 'releaseRequestId' in request ? request.releaseRequestId : request.pickerRequestId;
+        if (request.tier === 'cdp' && !pendingResults.current.has(requestId)) {
+            const pendingRequest = 'evalRequestId' in request ? { evalRequest: request }
+                : 'propertyRequestId' in request ? { getPropertiesRequest: request }
+                : 'releaseRequestId' in request ? { releaseObjectGroupRequest: request } : { elementPickerRequest: request };
+            pendingResults.current.set(requestId, { request: pendingRequest, settle: () => {}, dispose: () => {},
+                cancel: () => {
+                    if ('evalRequestId' in request) dispatchUi(actionId, { ...request, action: 'cancel' });
+                } });
+            if ('evalRequestId' in request) setEvalEntries(entries => [...entries, {
+                evalRequestId: request.evalRequestId, expression: request.expression,
+                objectGroupId: request.objectGroupId, status: 'pending',
+            }]);
+            if ('pickerRequestId' in request && request.action === 'start') setPickerActive(true);
+        }
+        const showRefusal = (refusal: string | ActionExecuteFailure) => {
+            const actionFailure = typeof refusal === 'string' ? undefined : refusal;
+            const errorCode = typeof refusal === 'string' ? refusal : refusal.errorCode;
+            if (request.tier === 'cdp') settleResult(requestId, unavailable);
+            if (!currentRef.current.interactionEnabled || currentRef.current.input.isCurrent?.() === false
+                || runtimeViewKey(currentRef.current.input.view) !== runtimeViewKey(view)) return;
+            if ('evalRequestId' in request) setEvalEntries(entries => {
+                const entry = { evalRequestId: request.evalRequestId, expression: request.expression,
+                    objectGroupId: request.objectGroupId, status: 'blocked' as const, errorCode, actionFailure };
+                return entries.some(current => current.evalRequestId === request.evalRequestId)
+                    ? entries.map(current => current.evalRequestId === request.evalRequestId ? entry : current)
+                    : [...entries, entry];
+            });
+            if ('propertyRequestId' in request) setObjectProperties(entries => ({ ...entries,
+                [request.objectId]: { status: 'failed', properties: [], errorCode, actionFailure } }));
+            if ('pickerRequestId' in request) setPickerActive(false);
+        };
+        void actionExecute(actionId, { ...request, browserSessionId: view.browserSessionId }, {
+            surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, ...input.actionContext,
+        }).then(result => {
+            if (!result.ok) showRefusal(result);
+            else if (result.ok && ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) showRefusal('approval_request_created');
+            else if (request.tier === 'cdp') {
+                if ('evalRequestId' in request) {
+                    const parsed = BrowserDiagnosticsEvalResultV1Schema.safeParse(result.result);
+                    if (parsed.success) handleEvalResult(parsed.data); else showRefusal('browser_diagnostics_unavailable');
+                } else if ('propertyRequestId' in request) {
+                    const parsed = BrowserDiagnosticsGetPropertiesResultV1Schema.safeParse(result.result);
+                    if (parsed.success) handlePropertiesResult(parsed.data); else showRefusal('browser_diagnostics_unavailable');
+                } else if ('releaseRequestId' in request) {
+                    const parsed = BrowserDiagnosticsReleaseObjectGroupResultV1Schema.safeParse(result.result);
+                    if (parsed.success) handleReleaseObjectGroupResult(parsed.data); else showRefusal('browser_diagnostics_unavailable');
+                } else {
+                    const parsed = BrowserDiagnosticsElementPickerResultV1Schema.safeParse(result.result);
+                    if (parsed.success) handleElementPickerResult(parsed.data); else showRefusal('browser_diagnostics_unavailable');
+                }
+            }
+        }, error => showRefusal(readActionFailureEnvelope(error) ?? 'action_failed'));
+    }, [actionExecute, input.actionContext, input.view, settleResult, unavailable,
+        handleEvalResult, handlePropertiesResult, handleReleaseObjectGroupResult, handleElementPickerResult]);
+
+    const nextRequestId = React.useCallback((prefix: string): string | null => {
+        const view = input.view;
+        if (!view) return null;
+        requestOrdinalRef.current += 1;
+        return `${prefix}:${view.viewId}:${view.navigationGeneration}:${requestOrdinalRef.current}`;
+    }, [input.view]);
+
+    const getInteractiveView = React.useCallback((): BrowserControlViewState | null => {
+        if (input.enabled !== true || !interactionEnabled || !interactionSupported) return null;
+        return input.view;
+    }, [input, interactionEnabled, interactionSupported]);
+
+    const requestEval = React.useCallback((requestInput: BrowserDiagnosticsEvalCommandInput): boolean => {
+        const view = getInteractiveView();
+        if (!view) return false;
+        const evalRequestId = nextRequestId('eval');
+        if (!evalRequestId) return false;
+
+        const objectGroupId = requestInput.objectGroupId ?? defaultObjectGroupId(view);
+        const request: BrowserDiagnosticsEvalRequestV1 = {
+            v: 1,
+            evalRequestId,
+            viewId: view.viewId,
+            navigationGeneration: view.navigationGeneration,
+            tier: interactionTier,
+            expression: requestInput.expression,
+            objectGroupId,
+            diagnosticsInteractionEnabled: true,
+        };
+        dispatchUi('browser.diagnostics.eval', request);
+        return true;
+    }, [dispatchUi, getInteractiveView, nextRequestId, interactionTier]);
+
+    const requestGetProperties = React.useCallback((requestInput: BrowserDiagnosticsGetPropertiesCommandInput): boolean => {
+        const view = getInteractiveView();
+        if (!view) return false;
+        const propertyRequestId = nextRequestId('properties');
+        if (!propertyRequestId) return false;
+
+        const request: BrowserDiagnosticsGetPropertiesRequestV1 = {
+            v: 1,
+            propertyRequestId,
+            viewId: view.viewId,
+            navigationGeneration: view.navigationGeneration,
+            tier: interactionTier,
+            objectId: requestInput.objectId,
+            objectGroupId: requestInput.objectGroupId,
+            diagnosticsInteractionEnabled: true,
+        };
+        dispatchUi('browser.diagnostics.getProperties', request);
+        return true;
+    }, [dispatchUi, getInteractiveView, nextRequestId, interactionTier]);
+
+    const requestReleaseObjectGroup = React.useCallback((requestInput: BrowserDiagnosticsReleaseObjectGroupCommandInput): boolean => {
+        const view = getInteractiveView();
+        if (!view) return false;
+        const releaseRequestId = nextRequestId('release');
+        if (!releaseRequestId) return false;
+
+        const request: BrowserDiagnosticsReleaseObjectGroupRequestV1 = {
+            v: 1,
+            releaseRequestId,
+            viewId: view.viewId,
+            navigationGeneration: view.navigationGeneration,
+            tier: interactionTier,
+            objectGroupId: requestInput.objectGroupId,
+            diagnosticsInteractionEnabled: true,
+        };
+        dispatchUi('browser.diagnostics.releaseObjectGroup', request);
+        return true;
+    }, [dispatchUi, getInteractiveView, nextRequestId, interactionTier]);
+
+    const startElementPicker = React.useCallback(() => {
+        const view = getInteractiveView();
+        if (!view) return;
+        const pickerRequestId = nextRequestId('picker');
+        if (!pickerRequestId) return;
+
+        const request: BrowserDiagnosticsElementPickerRequestV1 = {
+            v: 1,
+            pickerRequestId,
+            viewId: view.viewId,
+            navigationGeneration: view.navigationGeneration,
+            tier: interactionTier,
+            action: 'start',
+            diagnosticsInteractionEnabled: true,
+        };
+        dispatchUi('browser.diagnostics.elementPicker.start', request);
+    }, [dispatchUi, getInteractiveView, nextRequestId, interactionTier]);
+
+    const cancelElementPicker = React.useCallback(() => {
+        const view = getInteractiveView();
+        if (!view) return;
+        const pickerRequestId = nextRequestId('picker');
+        if (!pickerRequestId) return;
+
+        const request: BrowserDiagnosticsElementPickerRequestV1 = {
+            v: 1,
+            pickerRequestId,
+            viewId: view.viewId,
+            navigationGeneration: view.navigationGeneration,
+            tier: interactionTier,
+            action: 'cancel',
+            diagnosticsInteractionEnabled: true,
+        };
+        dispatchUi('browser.diagnostics.elementPicker.cancel', request);
+    }, [dispatchUi, getInteractiveView, nextRequestId, interactionTier]);
+
+    const expandObject = React.useCallback((objectId: string, objectGroupId: string): boolean => {
+        // Mark the node loading first so the inspector renders a spinner even if the request is async.
+        setObjectProperties((current) => ({
+            ...current,
+            [objectId]: { status: 'loading', properties: [] },
+        }));
+        const dispatched = requestGetProperties({ objectId, objectGroupId });
+        if (!dispatched) {
+            setObjectProperties((current) => ({
+                ...current,
+                [objectId]: { status: 'failed', properties: [], errorCode: 'collector_unavailable' },
+            }));
+        }
+        return dispatched;
+    }, [requestGetProperties]);
+
     const bridge = React.useMemo<BrowserDiagnosticsEngineBridgeConfig | null>(() => {
         if (!bridgeBase) return null;
         return {
             ...bridgeBase,
+            onAvailability,
             ...pendingRequests,
             onEvalResult: handleEvalResult,
             onPropertiesResult: handlePropertiesResult,
@@ -606,6 +689,7 @@ export function useBrowserDiagnosticsRuntime(
         };
     }, [
         bridgeBase,
+        onAvailability,
         handleElementPickerResult,
         handleEvalResult,
         handlePropertiesResult,
@@ -614,11 +698,11 @@ export function useBrowserDiagnosticsRuntime(
     ]);
 
     const interaction = React.useMemo<BrowserDiagnosticsInteractionControls>(() => {
-        if (!bridgeBase || !interactionSupported) {
+        if (!interactionSupported) {
             return {
                 state: 'unavailable',
                 ownerOnly: true,
-                unavailableReasonCode: input.view && canAttachInjectedDiagnostics(input.view, input.automationEnabled === true)
+                unavailableReasonCode: input.view && canAttachInjectedDiagnostics(input.view)
                     ? 'collector_unavailable'
                     : 'adapter_unavailable',
                 pickerState: 'unavailable',
@@ -641,6 +725,7 @@ export function useBrowserDiagnosticsRuntime(
             objectProperties,
             onSubmitExpression: (expression) => requestEval({ expression }),
             onExpandObject: expandObject,
+            onCancelEval: evalRequestId => pendingResults.current.get(evalRequestId)?.cancel(),
         };
         return {
             state: 'enabled',
@@ -680,17 +765,12 @@ export function useBrowserDiagnosticsRuntime(
         unavailable,
     ]);
 
-    const hasDaemonSnapshotSource = daemonSnapshot !== undefined;
-    const readAvailability = React.useCallback(() => hasDaemonSnapshotSource || !!bridge || !!(browserSessionId && viewId
-        && selectBrowserDiagnosticsEventCount(eventSource.getState(), { browserSessionId, viewId })),
-    [hasDaemonSnapshotSource, bridge, browserSessionId, eventSource, viewId]);
-    const hasRenderableDiagnostics = React.useSyncExternalStore(eventSource.subscribe, readAvailability, readAvailability);
     return React.useMemo(() => {
         if ((input.enabled !== true && input.automationEnabled !== true) || !input.view) return null;
         return {
             get state() { return eventSource.getState(); },
             eventSource,
-            hasRenderableDiagnostics,
+            diagnosticsAvailability,
             daemonSnapshot,
             bridge,
             interaction,
@@ -699,6 +779,6 @@ export function useBrowserDiagnosticsRuntime(
             requestGetProperties,
             requestReleaseObjectGroup,
         };
-    }, [input.enabled, input.automationEnabled, input.view, eventSource, hasRenderableDiagnostics, daemonSnapshot, bridge, interaction,
+    }, [input.enabled, input.automationEnabled, input.view, eventSource, diagnosticsAvailability, daemonSnapshot, bridge, interaction,
         requestEval, requestGetProperties, requestReleaseObjectGroup, bridgeBase, interactionSupported, diagnostics]);
 }

@@ -1,41 +1,51 @@
-import { getUsageQueryKey } from '../inputs/usageQuery.js';
 import type { UsageQueryResultSlice } from './resolveUsagePageAggregation.js';
+import { resolveUsageQueryPeriod } from '../inputs/usageQuery.js';
 import { projectUsagePageCost } from './usageCostFacts.js';
 import { projectUsageCostFactTotals } from './usageCostFactTotals.js';
 import { summarizeUsageExecutionSources } from './usageSourceSummary.js';
-import { UsageRecapPrivateComposeInputSchema, UsageRecapComposeResultSchema, USAGE_RECAP_FIELDS,
-  resolveUsageRecapQuery,
+import { readUsageStreak, resolveUsageAccountingDayStreaks } from './usageActivitySummary.js';
+import { resolveUsageMeasuredTokens } from './usageAggregation.js';
+import { UsageRecapComposeResultSchema, USAGE_RECAP_FIELDS,
   type UsageRecapPrivateComposeInput, type UsageRecapComposeResult, type UsageRecapFacts } from './usageRecap.js';
 
-/** One selected-fact projection for all styles and formats, with no file or sharing effect. */
+/** Project schema-admitted input and its correlated read, admitted by the Usage Action owner. */
 export function composeUsageRecap(args: Readonly<{
   input: UsageRecapPrivateComposeInput;
   snapshot: UsageQueryResultSlice;
 }>): UsageRecapComposeResult {
-  const input = UsageRecapPrivateComposeInputSchema.parse(args.input);
-  const { snapshot } = args;
-  const key = getUsageQueryKey(resolveUsageRecapQuery(input));
-  if (snapshot.key !== key || getUsageQueryKey(snapshot.requestedQuery) !== key || getUsageQueryKey(snapshot.shownQuery) !== key) {
-    return { kind: 'unavailable', reason: 'query_mismatch' };
-  }
+  const { input, snapshot } = args;
+  const key = snapshot.key;
   const accounting = snapshot.accounting;
   if (!accounting) return { kind: 'unavailable', reason: 'accounting_unavailable' };
-  const { startMs, endMs } = 'relative' in input.query.period
-    ? accounting.coverage?.range ?? {} : input.query.period;
-  if (startMs === undefined || endMs === undefined || endMs < startMs) return { kind: 'unavailable', reason: 'period_unavailable' };
+  // Compact accounting retains observations even when optional coverage has no bounds.
+  const witnessedPeriod: ReturnType<typeof resolveUsageQueryPeriod> = 'relative' in input.query.period
+    ? accounting.coverage?.range ?? {}
+    : { ...input.query.period, endMs: input.query.period.endMs ?? accounting.coverage?.range.endMs
+      ?? accounting.summary?.observationRange?.endMs };
+  const endMs = witnessedPeriod.endMs;
+  if (endMs === undefined) return { kind: 'unavailable', reason: 'period_unavailable' };
+  const requestedPeriod = resolveUsageQueryPeriod(input.query, endMs);
+  const startMs = requestedPeriod.startMs === undefined
+    ? accounting.coverage?.range.startMs ?? 0 : witnessedPeriod.startMs;
+  if (startMs === undefined || endMs < startMs) return { kind: 'unavailable', reason: 'period_unavailable' };
   const selectedFields = USAGE_RECAP_FIELDS.filter(field => input.selectedFields.includes(field));
   const selected = new Set(selectedFields);
   const facts: UsageRecapFacts = {};
   if (selected.has('tokens')) facts.tokens = accounting.totals.tokens;
   if (selected.has('activeDays') && accounting.insights) facts.activeDays = accounting.insights.activeDays;
-  if (selected.has('streak') && accounting.insights && accounting.coverage?.range.complete) {
-    facts.streak = { longestDays: accounting.insights.longestStreakDays };
+  if (selected.has('streak')) {
+    const days = resolveUsageAccountingDayStreaks(accounting, Date.now(), input.query.timeZoneOffsetMinutes);
+    const streak = readUsageStreak(days.longestStreakDays, accounting.coverage);
+    if (streak) facts.streak = { longestDays: streak.days };
   }
   for (const [field, dimension] of [['modelMix', 'model'], ['agentMix', 'agent']] as const) {
     const rows = accounting.breakdowns?.[dimension];
-    if (selected.has(field) && rows) facts[field] = rows.map(row => ({ tokens: row.tokens.total, events: row.eventCount,
-      ...(dimension === 'agent' && row.key ? { agentId: row.key } : {}),
-      ...(selected.has('names') && row.label ? { name: row.label } : {}) }));
+    if (selected.has(field) && rows) facts[field] = rows.map(row => {
+      const measured = resolveUsageMeasuredTokens(row.tokens);
+      return { tokens: measured.total, ...(measured.fromParts ? { tokensFromParts: true as const } : {}), events: row.eventCount,
+        ...(dimension === 'agent' && row.key ? { agentId: row.key } : {}),
+        ...(selected.has('names') && row.label ? { name: row.label } : {}) };
+    });
   }
   if (selected.has('cache')) facts.cache = { readTokens: accounting.totals.tokens.cacheRead, writeTokens: accounting.totals.tokens.cacheWrite };
   if (selected.has('rhythm') && accounting.activity?.calendarDays && accounting.activity.weekdayHourBuckets) {
@@ -49,11 +59,9 @@ export function composeUsageRecap(args: Readonly<{
   };
   const nightShift = snapshot.howYouWork?.nightShift;
   if (selected.has('night') && nightShift && (!intervals || sameIntervalPeriod)) facts.night = nightShift;
-  const workStatus = snapshot.sources.find(row => row.source === 'work')?.status;
-  // Unavailable Work evidence can still project an empty outcome list. Only
-  // admitted reads or retained positive witnesses establish recap Work facts.
-  const work = (workStatus !== undefined && ['available', 'partial', 'stale'].includes(workStatus))
-    || (workStatus === 'pending' && (snapshot.work?.outcomes.length ?? 0) > 0) ? snapshot.work : undefined;
+  const workSummary = snapshot.workSummary;
+  const work = workSummary?.pullRequestsRead === true || (workSummary?.allocatedContributionCount ?? 0) > 0
+    ? snapshot.work : undefined;
   if (selected.has('work') && work) facts.work = { linkedOutcomes: work.outcomes.length,
     allocatedContributions: work.allocations.filter(row => row.outcome !== null).length,
     unallocatedContributions: work.allocations.filter(row => row.outcome === null).length };
@@ -66,9 +74,12 @@ export function composeUsageRecap(args: Readonly<{
   })) };
   if (selected.has('highlights')) {
     facts.highlights = [];
-    const peak = accounting.series?.reduce<(NonNullable<typeof accounting.series>)[number] | undefined>((current, row) =>
-      row.tokens.total > 0 && (!current || row.tokens.total > current.tokens.total) ? row : current, undefined);
-    if (peak) facts.highlights.push({ kind: 'observed_peak', bucketStartMs: peak.bucketStartMs, bucketEndMs: peak.bucketEndMs, tokens: peak.tokens.total });
+    const peak = accounting.series?.reduce<{ row: NonNullable<typeof accounting.series>[number]; measured: ReturnType<typeof resolveUsageMeasuredTokens> } | undefined>((current, row) => {
+      const measured = resolveUsageMeasuredTokens(row.tokens);
+      return measured.total !== null && measured.total > 0 && (!current || measured.total > current.measured.total!) ? { row, measured } : current;
+    }, undefined);
+    if (peak) facts.highlights.push({ kind: 'observed_peak', bucketStartMs: peak.row.bucketStartMs, bucketEndMs: peak.row.bucketEndMs, tokens: peak.measured.total,
+      ...(peak.measured.fromParts ? { tokensFromParts: true } : {}) });
     if (work?.outcomes.length) facts.highlights.push({ kind: 'linked_outcomes', count: work.outcomes.length });
   }
   if (selected.has('dollars')) {
@@ -83,7 +94,7 @@ export function composeUsageRecap(args: Readonly<{
   const coverage = accounting.coverage;
   const accountingCoverage = coverage ? (({ sources: _sources, ...value }) => value)(coverage) : null;
   const source = snapshot.sources.find(row => row.source === 'accounting');
-  const execution = summarizeUsageExecutionSources(accounting.contributions);
+  const execution = accounting.summary?.execution ?? summarizeUsageExecutionSources(accounting.contributions);
   return UsageRecapComposeResultSchema.parse({ kind: 'composed', v: 1, style: input.style, format: input.format,
     sourceSelection: input.sourceSelection,
     selectedFields, unavailableFields: selectedFields.filter(field => field !== 'names' && !(field in facts)),

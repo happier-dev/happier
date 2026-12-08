@@ -10,6 +10,7 @@ on:
         options:
           - preview
           - production
+          - next
       force_deploy:
         description: "Deploy — Force deploy webhook trigger even if deploy branch is already up to date"
         required: true
@@ -21,7 +22,7 @@ on:
         default: true
         type: boolean
       source_ref:
-        description: "Promotion — Source ref to promote (branch, tag, or SHA). Use 'auto' to default preview→preview, production→main."
+        description: "Promotion — Source ref to promote (branch, tag, or SHA). Use 'auto' to default preview→preview, production→main, next→v0.3."
         required: true
         default: auto
         type: string
@@ -47,7 +48,7 @@ on:
         default: true
         type: boolean
       source_ref:
-        description: "Promotion — Source ref to promote (branch, tag, or SHA). Use 'auto' to default preview→preview, production→main."
+        description: "Promotion — Source ref to promote (branch, tag, or SHA). Use 'auto' to default preview→preview, production→main, next→v0.3."
         required: false
         default: auto
         type: string
@@ -69,7 +70,8 @@ jobs:
     name: Trusted workflow ref guard
     permissions:
       contents: read
-    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    runs-on: ubuntu-24.04
     steps:
       - name: Admit trusted workflow control ref
         env:
@@ -81,18 +83,22 @@ jobs:
           set -euo pipefail
           test "$CALLER_REPOSITORY" = "$WORKFLOW_REPOSITORY"
           case "$WORKFLOW_REF" in
+            "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/v0.3"|\
             "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/dev"|\
             "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/preview"|\
             "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/main") ;;
             *) echo "Untrusted workflow control ref: $WORKFLOW_REF" >&2; exit 1 ;;
           esac
+    if: ${{ !(github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
 
   release_actor_guard:
+    if: ${{ !(github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
     needs: [trusted_ref_guard]
     name: Release actor guard
     permissions:
       contents: read
-    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -108,8 +114,12 @@ jobs:
           private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
 
   resolve_source:
-    needs: [release_actor_guard]
-    runs-on: ubuntu-latest
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) }}
+    needs:
+      - release_actor_guard
+      - trusted_ref_guard
+    timeout-minutes: 15
+    runs-on: ubuntu-24.04
     outputs:
       source_ref: ${{ steps.resolve.outputs.source_ref }}
       candidate_sha: ${{ steps.candidate.outputs.authorized_sha }}
@@ -121,12 +131,10 @@ jobs:
           ref: ${{ job.workflow_sha }}
           fetch-depth: 1
           persist-credentials: false
-
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
-
       - name: Enforce trusted workflow control ref
         env:
           CALLER_REPOSITORY: ${{ github.repository }}
@@ -136,12 +144,12 @@ jobs:
           set -euo pipefail
           test "$CALLER_REPOSITORY" = "$WORKFLOW_REPOSITORY"
           case "$WORKFLOW_REF" in
+            "$WORKFLOW_REPOSITORY/.github/workflows/promote-docs.yml@refs/heads/v0.3"|\
             "$WORKFLOW_REPOSITORY/.github/workflows/promote-docs.yml@refs/heads/dev"|\
             "$WORKFLOW_REPOSITORY/.github/workflows/promote-docs.yml@refs/heads/preview"|\
             "$WORKFLOW_REPOSITORY/.github/workflows/promote-docs.yml@refs/heads/main") ;;
             *) echo "Untrusted promote-docs workflow control ref: $WORKFLOW_REF" >&2; exit 1 ;;
           esac
-
       - name: Resolve source ref
         id: resolve
         env:
@@ -150,20 +158,19 @@ jobs:
           ALLOW_CROSS_PROMOTE: ${{ inputs.allow_cross_promote }}
         run: |
           set -euo pipefail
-          env_name="$DEPLOY_ENVIRONMENT"
+          case "$DEPLOY_ENVIRONMENT" in
+            preview) default_source=preview ;;
+            production) default_source=main ;;
+            next) default_source=v0.3 ;;
+            *) echo "Invalid docs deployment environment." >&2; exit 1 ;;
+          esac
           src="$SOURCE_REF"
-          if [ "$src" = "auto" ]; then
-            if [ "$env_name" = "preview" ]; then
-              src="preview"
-            else
-              src="main"
-            fi
+          if [ "$src" = auto ]; then
+            src="$default_source"
           fi
 
-          # Guardrails: allow using non-default source ref only when explicitly confirmed.
-          if [ "$env_name" = "production" ] && [ "$src" != "main" ] && [ "$ALLOW_CROSS_PROMOTE" != "true" ]; then
-            echo "Refusing to promote '$src' to production without allow_cross_promote=true." >&2
-            exit 1
+          if { [ "$DEPLOY_ENVIRONMENT" = production ] || [ "$DEPLOY_ENVIRONMENT" = next ]; } && [ "$src" != "$default_source" ] && [ "$ALLOW_CROSS_PROMOTE" != true ]; then
+            echo "Refusing cross-promotion without explicit approval." >&2; exit 1
           fi
 
           if [[ "$src" == *$'\n'* || "$src" == *$'\r'* ]] || ! git check-ref-format --branch "$src" >/dev/null 2>&1; then
@@ -174,7 +181,6 @@ jobs:
           fi
 
           echo "source_ref=$src" >> "$GITHUB_OUTPUT"
-
       - name: Enforce trusted refs for manual dispatch
         run: |
           set -euo pipefail
@@ -182,13 +188,12 @@ jobs:
             exit 0
           fi
           case "${GITHUB_REF_NAME}" in
-            dev|preview|main) ;;
+            v0.3|dev|preview|main) ;;
             *)
               echo "Refusing workflow_dispatch from untrusted ref '${GITHUB_REF_NAME}'. Use dev, preview, or main." >&2
               exit 1
               ;;
           esac
-
       - name: Bind exact authorized source SHA
         id: candidate
         env:
@@ -200,8 +205,10 @@ jobs:
             --github-output "$GITHUB_OUTPUT"
 
   validate_candidate:
+    if: ${{ !cancelled() && needs.resolve_source.result == 'success' }}
     needs: [resolve_source]
-    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     steps:
@@ -229,6 +236,7 @@ jobs:
       # retained as an input for compatibility with callers that still pass it.
       - name: Build docs
         env:
+          HAPPIER_NEXT_DEPLOYMENT: ${{ inputs.environment == 'next' }}
           # This is a public browser write key, not a secret. The static Next
           # export must receive it here; Cloudflare only gets the finished out/.
           NEXT_PUBLIC_POSTHOG_KEY: ${{ vars.NEXT_PUBLIC_POSTHOG_KEY }}
@@ -237,14 +245,20 @@ jobs:
       - name: Upload the exact built site
         uses: actions/upload-artifact@v4
         with:
-          name: docs-out-${{ inputs.environment }}-${{ github.sha }}
+          name: docs-out-${{ inputs.environment }}-${{ needs.resolve_source.outputs.candidate_sha }}
           path: apps/docs/out
           retention-days: 7
           if-no-files-found: error
 
   promote:
-    needs: [release_actor_guard, resolve_source, validate_candidate]
-    runs-on: ubuntu-latest
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && needs.resolve_source.result == 'success' && needs.validate_candidate.result == 'success' && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) }}
+    needs:
+      - release_actor_guard
+      - resolve_source
+      - validate_candidate
+      - trusted_ref_guard
+    timeout-minutes: 30
+    runs-on: ubuntu-24.04
     environment: release-shared
     steps:
       - name: Checkout trusted promotion control
@@ -254,13 +268,12 @@ jobs:
           ref: ${{ job.workflow_sha }}
           fetch-depth: 1
           persist-credentials: false
-
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
-
       - name: Create GitHub App token
+        if: inputs.environment != 'next'
         id: app_token
         uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547
         with:
@@ -269,9 +282,9 @@ jobs:
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
           permission-contents: write
-
           permission-workflows: write
       - name: Resolve deploy branch SHA (before)
+        if: inputs.environment != 'next'
         id: deploy_before
         env:
           GH_TOKEN: ${{ steps.app_token.outputs.token }}
@@ -282,8 +295,8 @@ jobs:
           ref="deploy/${DEPLOY_ENVIRONMENT}/docs"
           sha="$(gh api "repos/${GH_REPO}/git/ref/heads/${ref}" --jq .object.sha 2>/dev/null || true)"
           echo "sha=${sha}" >> "$GITHUB_OUTPUT"
-
       - name: Promote source ref to deploy branch
+        if: inputs.environment != 'next'
         env:
           GH_TOKEN: ${{ steps.app_token.outputs.token }}
           GH_REPO: ${{ github.repository }}
@@ -296,8 +309,8 @@ jobs:
             --component docs \
             --sha "$CANDIDATE_SHA" \
             --summary-file "$GITHUB_STEP_SUMMARY"
-
       - name: Resolve deploy branch SHA (after)
+        if: inputs.environment != 'next'
         id: deploy_after
         env:
           GH_TOKEN: ${{ steps.app_token.outputs.token }}
@@ -308,29 +321,25 @@ jobs:
           ref="deploy/${DEPLOY_ENVIRONMENT}/docs"
           sha="$(gh api "repos/${GH_REPO}/git/ref/heads/${ref}" --jq .object.sha 2>/dev/null || true)"
           echo "sha=${sha}" >> "$GITHUB_OUTPUT"
-
       - name: Deploy note
         env:
           DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
           DEPLOY_SHA: ${{ steps.deploy_after.outputs.sha }}
         run: |
           set -euo pipefail
+          if [ "$DEPLOY_ENVIRONMENT" = next ]; then
+            echo "next deploys the validated candidate directly; no deploy branch is promoted." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           echo "deploy/${DEPLOY_ENVIRONMENT}/docs records what is live; Cloudflare is published by the deploy_cloudflare job." >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
           echo "- deploy_branch_sha: \`${DEPLOY_SHA}\`" >> "$GITHUB_STEP_SUMMARY"
 
-  # Publishes the exact bytes the build job produced. Kept out of `promote`
-  # because that job owns release-shared (GitHub App) secrets and a job may only
-  # bind one environment; shared Cloudflare credentials live in cloudflare-deploy.
-  #
-  # This replaced a Cloudflare PAGES deploy hook, which rebuilt the app inside
-  # Cloudflare's build container on every push to deploy/<env>/docs — bypassing
-  # release_actor_guard and every content check this workflow runs. Do not
-  # reconnect Cloudflare's Git integration: two publishers for one Worker race,
-  # and CI is the one that ran the checks.
   deploy_cloudflare:
-    needs: [promote]
-    runs-on: ubuntu-latest
+    if: ${{ !cancelled() && needs.resolve_source.result == 'success' && needs.promote.result == 'success' }}
+    needs: [resolve_source, promote]
+    timeout-minutes: 60
+    runs-on: ubuntu-24.04
     environment: cloudflare-deploy
     permissions:
       contents: read
@@ -338,6 +347,8 @@ jobs:
       - name: Checkout trusted deploy control
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
           fetch-depth: 1
           persist-credentials: false
       - name: Setup Node
@@ -347,7 +358,7 @@ jobs:
       - name: Download the exact built site
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: docs-out-${{ inputs.environment }}-${{ github.sha }}
+          name: docs-out-${{ inputs.environment }}-${{ needs.resolve_source.outputs.candidate_sha }}
           path: apps/docs/out
       # A green build that produced a partial export publishes a dead site just
       # as successfully as a good one. These are the files whose absence is
@@ -369,21 +380,27 @@ jobs:
           # because the Worker no longer rewrites that prefix.
           test -s apps/docs/out/agents.mdx
           test ! -d apps/docs/out/llms.mdx
+      - name: Verify next indexing policy
+        if: inputs.environment == 'next'
+        working-directory: apps/docs/out
+        run: |
+          set -euo pipefail
+          grep -Eq 'name="robots" content="noindex([," ])' index.html
+          awk 'previous == "/*" && $0 == "  X-Robots-Tag: noindex" { found = 1 } { previous = $0 } END { exit !found }' _headers
+          grep -Fx 'Disallow: /' robots.txt
       - name: Publish to Cloudflare
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
+          CANDIDATE_SHA: ${{ needs.resolve_source.outputs.candidate_sha }}
         working-directory: apps/docs
         run: |
-          set -euo pipefail
-          if [ "$DEPLOY_ENVIRONMENT" = production ]; then
-            npx --yes wrangler@4 deploy --message "promote ${{ github.sha }}"
-          else
-            npx --yes wrangler@4 versions upload --preview-alias preview --message "promote ${{ github.sha }}"
-          fi
+          bash ../../scripts/pipeline/cloudflare/publish-worker.sh \
+            --environment "$DEPLOY_ENVIRONMENT" \
+            --release-sha "$CANDIDATE_SHA"
       - name: Cloudflare note
         env:
           DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
         run: |
-          echo "Published apps/docs/out to the happier-docs Worker ($DEPLOY_ENVIRONMENT) from ${{ github.sha }}." >> "$GITHUB_STEP_SUMMARY"
+          echo "Published apps/docs/out to Cloudflare ($DEPLOY_ENVIRONMENT) from ${{ needs.resolve_source.outputs.candidate_sha }}." >> "$GITHUB_STEP_SUMMARY"

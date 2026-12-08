@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import type { MachineVitalsAlertsPolicyV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsAlertsV1';
 
 import {
+  describeMachineAlertsCard,
+  describeMachineAlertsFoot,
   describeMachineAlertsRow,
   formatAlertSustain,
   formatDiskThreshold,
@@ -65,6 +67,17 @@ describe('alert figures and the Alerts row', () => {
     expect(formatDiskThreshold({ freeBytes: 20e9 })).toBe('20 GB');
   });
 
+  it('says the Alerts card line without repeating its On/Off state and without the machine name', () => {
+    const card = (alerts: typeof off) => describeMachineAlertsCard({ machineName: 'a-long-machine-name', alerts, readOnlyReason: null });
+    const allOff = card(off);
+    const diskOn = card({ ...off, disk: { ...off.disk, enabled: true } });
+    for (const line of [allOff, diskOn]) {
+      expect(line).not.toMatch(/^(Off|On)\b/);
+      expect(line).not.toContain('a-long-machine-name');
+    }
+    expect(diskOn).toContain('10');
+  });
+
   it('describes one rule that is on in full, several by name, and a recipient’s row by who sets them', () => {
     const machineName = 'nl2';
     const allOff = describeMachineAlertsRow({
@@ -94,5 +107,18 @@ describe('alert figures and the Alerts row', () => {
     expect(new Set([allOff, diskOn, two, recipient]).size).toBe(4);
     expect(diskOn).toContain('10');
     expect(two).not.toContain('10');
+  });
+});
+
+// machine-surfaces-1204 b1: the Overview says the alert state as one line in the vitals sheet's foot.
+describe('the vitals foot line', () => {
+  it('leads with on or off, keeps the rule lower case after the dot, and leaves a recipient’s line to the row', () => {
+    const foot = (alerts: typeof off | null, readOnlyReason: 'not_custodian' | null = null) =>
+      describeMachineAlertsFoot({ machineName: 'nl2', alerts, readOnlyReason });
+    expect(foot(off)).toBe('Alerts off · turn one on to hear when memory, disk or CPU stays high');
+    expect(foot({ ...off, memory: { ...off.memory, enabled: true } })).toBe('Alerts on for memory · you hear when pressure stays critical for 5 min');
+    expect(foot({ ...off, memory: { ...off.memory, enabled: true }, disk: { ...off.disk, enabled: true } })).toBe('Alerts on for memory and disk');
+    expect(foot(off, 'not_custodian')).toBe(describeMachineAlertsRow({ machineName: 'nl2', alerts: off, readOnlyReason: 'not_custodian' }));
+    expect(foot(null)).toBe(describeMachineAlertsRow({ machineName: 'nl2', alerts: null, readOnlyReason: null }));
   });
 });

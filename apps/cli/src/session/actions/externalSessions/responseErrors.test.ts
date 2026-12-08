@@ -1,9 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
-    ExternalSessionViewerLeaseCapacityExceededError,
-} from '@/api/session/external/leases/createExternalSessionFollowLeaseManager';
-import {
     ExternalSessionFollowFailureError,
 } from '@/session/external/externalSessionFollowFailure';
 import { ExternalSessionProviderFailureError } from '@/session/external/providerOps';
@@ -26,7 +23,6 @@ import {
     logExternalSessionsInternalError,
     logExternalSessionSourceDiscontinuity,
     mapExternalSessionCorridorFailureToExternalSessionsError,
-    mapActionFailureToExternalSessionsError,
     mapExternalSessionProviderFailureToExternalSessionsError,
 } from './responseErrors';
 
@@ -70,6 +66,19 @@ describe('External Sessions structural error diagnostics', () => {
         expectNoSentinels(debugLog.mock.calls);
         expect(debugLog.mock.calls[0]?.[1]).not.toHaveProperty('causeCode');
         expect(mapExternalSessionCorridorFailureToExternalSessionsError(new Error('ordinary host defect'))).toBeNull();
+    });
+
+    it('answers an unsupported session format with its own typed code and the safe format token, for any Agent', () => {
+        expect(isAgentExternalSessionsFailureCode('format_unsupported')).toBe(true);
+        expect(mapExternalSessionProviderFailureToExternalSessionsError(new ExternalSessionProviderFailureError({
+            code: 'format_unsupported', operation: 'pageTranscript', retryable: false,
+            message: 'cursor_cli_store_format_unsupported',
+        }))).toEqual({ ok: false, errorCode: 'agent_format_unsupported', error: 'cursor_cli_store_format_unsupported', retryable: false });
+        // A free-form Agent message never crosses as the format token.
+        expect(mapExternalSessionProviderFailureToExternalSessionsError(new ExternalSessionProviderFailureError({
+            code: 'format_unsupported', operation: 'listCandidates', retryable: false, message: SENTINELS[0],
+        }))).toEqual({ ok: false, errorCode: 'agent_format_unsupported', error: 'agent_format_unsupported', retryable: false });
+        expectNoSentinels(debugLog.mock.calls);
     });
 
     it('names transcript producer overflow through the exact safe-token owner without leaking failure prose', () => {
@@ -320,7 +329,7 @@ describe('External Sessions structural error diagnostics', () => {
         expectNoSentinels(debugLog.mock.calls);
     });
 
-    it('does not expose provider or action failure messages in outward diagnostics', () => {
+    it('does not expose provider failure messages in outward diagnostics', () => {
         const providerFailure = new ExternalSessionProviderFailureError({
             code: 'agent_error',
             message: `${SENTINELS[1]} ${SENTINELS[0]} ${SENTINELS[4]}`,
@@ -340,15 +349,6 @@ describe('External Sessions structural error diagnostics', () => {
             code: 'agent_error',
             errorCode: 'agent_error',
             retryable: true,
-        });
-        expect(mapActionFailureToExternalSessionsError({
-            ok: false,
-            errorCode: 'action_failed',
-            error: `${SENTINELS[2]} ${SENTINELS[3]} ${SENTINELS[4]}`,
-        })).toEqual({
-            ok: false,
-            errorCode: 'internal_error',
-            error: 'internal_error',
         });
     });
 
@@ -371,13 +371,6 @@ describe('External Sessions structural error diagnostics', () => {
             errorCode: 'agent_unavailable',
             error: 'external_session_source_changed',
             retryable: true,
-        });
-        expect(mapExternalSessionCorridorFailureToExternalSessionsError(
-            new ExternalSessionViewerLeaseCapacityExceededError(),
-        )).toEqual({
-            ok: false,
-            errorCode: 'agent_unavailable',
-            error: 'external_session_viewer_capacity_exceeded',
         });
         expect(mapExternalSessionCorridorFailureToExternalSessionsError(
             new ExternalSessionProviderFailureError({

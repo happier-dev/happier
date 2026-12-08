@@ -1,0 +1,210 @@
+import { Platform } from 'react-native';
+import { isHostedVoiceStopCause } from '@happier-dev/protocol/voice/hostedVoice';
+import { createOpenAiRealtimeWebSocketDriver, type VoiceHostedConversationService } from '@happier-dev/plugin-sdk/voice/client';
+import { createDaemonSpeechPcmCapture } from '@/voice/runtime/daemonInference/DaemonSpeechPcmCapture';
+import { encodePcm16LeBytesBase64 } from '@/voice/runtime/connection/Pcm16LeBase64';
+import { createLiveMicSession } from '@/voice/runtime/mic/createLiveMicSession';
+import { classifyVoiceMachineError } from '@/voice/runtime/machine/voiceMachineError';
+import { recordVoiceRuntimeFailure } from '@/voice/runtime/voiceRuntimeFailureCode';
+
+import type { DictationCaptureOwner, VoiceDictationCaptureError } from './VoiceDictationController';
+
+const sampleRate = 24_000;
+
+function failure(code: string): Error {
+    return Object.assign(new Error(code), { code });
+}
+
+function record(value: unknown): Readonly<Record<string, unknown>> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value)
+        ? value as Readonly<Record<string, unknown>> : {};
+}
+
+export function createHostedDictationCapture(deps: Readonly<{
+    onError(error: VoiceDictationCaptureError): void;
+    onPartialTranscript(partial: { controlSessionId: string; transcript: string }): void;
+}>) {
+    let active: ReturnType<typeof createAttempt> | null = null;
+
+    function createAttempt(args: Parameters<DictationCaptureOwner['startCapture']>[0]) {
+        const { sessionId } = args;
+        const controller = new AbortController();
+        const signal = controller.signal;
+        const abort = () => controller.abort(args.signal?.reason);
+        if (args.signal?.aborted) abort();
+        else args.signal?.addEventListener('abort', abort, { once: true });
+
+        let hosted: VoiceHostedConversationService | null = null;
+        const mic = createLiveMicSession();
+        let driver: ReturnType<typeof createOpenAiRealtimeWebSocketDriver> | null = null;
+        let providerConversationId: string | null = null;
+        let expires: ReturnType<typeof setTimeout> | null = null;
+        let receivedAudio = false;
+        let commitRequested = false;
+        let partial = '';
+        let stopped: Promise<void> | null = null;
+        let finalSettled = false;
+        let settleFinal: (result: { text: string | null } | { error: Error }) => void;
+        const final = new Promise<{ text: string | null } | { error: Error }>(resolve => { settleFinal = resolve; });
+        const settle = (result: { text: string | null } | { error: Error }) => {
+            if (finalSettled) return;
+            finalSettled = true;
+            settleFinal(result);
+        };
+        const fail = (error: Error) => {
+            if (finalSettled || signal.aborted) return;
+            settle({ error });
+            const typed = classifyVoiceMachineError(error);
+            deps.onError({ controlSessionId: sessionId, kind: typed.kind, reason: typed.reason });
+        };
+        const pcm = createDaemonSpeechPcmCapture({
+            micSession: mic,
+            capturePurpose: 'dictation',
+            sampleRate,
+            signal,
+            onAudioStarted: () => {},
+            async onChunk(bytes) {
+                if (!driver || signal.aborted) return;
+                driver.sendAudioChunk(encodePcm16LeBytesBase64(bytes));
+                receivedAudio = true;
+            },
+            onError: error => fail(failure(error.reason)),
+        });
+        function stop(): Promise<void> {
+            if (stopped) return stopped;
+            args.signal?.removeEventListener('abort', abort);
+            signal.removeEventListener('abort', onAbort);
+            controller.abort();
+            if (expires !== null) clearTimeout(expires);
+            settle({ text: null });
+            stopped = (async () => {
+                const outcomes = await Promise.allSettled([
+                    pcm.stop(),
+                    mic.teardown(),
+                    driver?.close({ code: 'user_stop' }),
+                ]);
+                outcomes.push(...await Promise.allSettled([
+                    providerConversationId
+                        ? hosted?.complete({ providerConversationId })
+                        : hosted?.abort(),
+                ]));
+                for (const outcome of outcomes) {
+                    if (outcome.status === 'rejected') {
+                        recordVoiceRuntimeFailure('hosted_dictation', 'provider_error', 'provider_error', 'hosted_dictation_cleanup_failed');
+                    }
+                }
+            })();
+            return stopped;
+        }
+        const onAbort = () => { void stop(); };
+        signal.addEventListener('abort', onAbort, { once: true });
+
+        return {
+            sessionId,
+            async start() {
+                try {
+                    await mic.ensureActive();
+                    const { createBundledHostedConversationService } = await import('@/voice/registry/bundledConversationRuntimeHost');
+                    if (signal.aborted) return;
+                    hosted = createBundledHostedConversationService({ purpose: 'dictation', signal, isCurrent: () => !signal.aborted });
+                    const admission = await hosted.start({ sessionId: args.transcriptionSessionId ?? null });
+                    if (!admission.allowed) throw failure(admission.reason);
+                    if (!admission.endpointUrl) {
+                        throw failure('provider_response_invalid');
+                    }
+                    const remainingMs = admission.expiresAtMs - Date.now();
+                    if (remainingMs <= 0) throw failure('voice_lease_expired');
+                    expires = setTimeout(() => fail(failure('voice_lease_expired')), remainingMs);
+                    const endpoint = new URL(admission.endpointUrl);
+                    if ((endpoint.protocol !== 'wss:' && endpoint.protocol !== 'ws:') || endpoint.username || endpoint.password || endpoint.hash) {
+                        throw failure('provider_response_invalid');
+                    }
+                    const platform = Platform.OS === 'ios' ? 'ios' : Platform.OS === 'android' ? 'android' : 'web';
+                    driver = createOpenAiRealtimeWebSocketDriver({
+                        endpoint: endpoint.href, platform, model: null, conversationId: null,
+                        auth: platform === 'web'
+                            ? { kind: 'subprotocol_token', placement: 'websocket_subprotocol', value: `openai-insecure-api-key.${admission.token}`, expiresAtMs: admission.expiresAtMs }
+                            : { kind: 'bearer_token', placement: 'authorization_header', value: admission.token, expiresAtMs: admission.expiresAtMs },
+                        diagnosticPrefix: 'hosted_dictation',
+                        subprotocols: ['realtime'],
+                        sessionUpdate: { type: 'session.update', session: { type: 'transcription' } },
+                        onConversationId: id => { providerConversationId = id; },
+                    });
+                    await driver.open({
+                        signal,
+                        onTransport(event) {
+                            if (event.type === 'session_identity') providerConversationId ??= event.sessionId;
+                        },
+                        onControl(value) {
+                            const event = record(value);
+                            if (signal.aborted || finalSettled) return;
+                            switch (event.type) {
+                                case 'conversation.item.input_audio_transcription.delta':
+                                    if (typeof event.delta === 'string') {
+                                        partial += event.delta;
+                                        deps.onPartialTranscript({ controlSessionId: sessionId, transcript: partial });
+                                    }
+                                    break;
+                                case 'conversation.item.input_audio_transcription.completed':
+                                    if (commitRequested && typeof event.transcript === 'string') settle({ text: event.transcript });
+                                    break;
+                                case 'conversation.item.input_audio_transcription.failed':
+                                case 'error': {
+                                    const code = record(event.error).code;
+                                    if (commitRequested && code === 'input_audio_buffer_commit_empty') settle({ text: null });
+                                    else fail(failure(isHostedVoiceStopCause(code) ? code : 'transcription_failed'));
+                                    break;
+                                }
+                            }
+                        },
+                        onRemoteClose: reason => fail(failure(isHostedVoiceStopCause(reason) ? reason : 'transcription_failed')),
+                    });
+                    await pcm.start();
+                } catch (error) {
+                    if (!signal.aborted) {
+                        const typed = classifyVoiceMachineError(error);
+                        deps.onError({ controlSessionId: sessionId, kind: typed.kind, reason: typed.reason });
+                    }
+                    await stop();
+                    throw error;
+                }
+            },
+            async finish() {
+                if (signal.aborted) return null;
+                await pcm.finish();
+                if (receivedAudio && driver && !signal.aborted && !finalSettled) {
+                    commitRequested = true;
+                    await driver.sendControl({ type: 'input_audio_buffer.commit' });
+                } else {
+                    settle({ text: null });
+                }
+                const outcome = await final;
+                if ('error' in outcome) throw outcome.error;
+                return outcome.text;
+            },
+            stop,
+        };
+    }
+
+    return {
+        async startCapture(args: Parameters<DictationCaptureOwner['startCapture']>[0]) {
+            const attempt = createAttempt(args);
+            active = attempt;
+            try {
+                await attempt.start();
+            } catch (error) {
+                if (active === attempt) active = null;
+                throw error;
+            }
+        },
+        async stopCapture(sessionId: string) {
+            return active?.sessionId === sessionId ? await active.finish() : null;
+        },
+        async stopSession(sessionId?: string | null) {
+            const attempt = active;
+            if (!attempt || (sessionId && attempt.sessionId !== sessionId)) return;
+            active = null;
+            await attempt.stop();
+        },
+    };
+}

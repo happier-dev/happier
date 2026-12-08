@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import Color from 'color';
 import { GlassSurfaceMaterialsSchema } from '@happier-dev/protocol';
-import { DEFAULT_GLASS_TINT_INTENSITY } from '@happier-dev/protocol/actions/settings/glassPreferenceMutations';
+import { DEFAULT_GLASS_TINT_INTENSITY, resolveGlassTintValues } from '@happier-dev/protocol/actions/settings/glassPreferenceMutations';
 import { darkTheme, lightTheme } from '@/theme';
 import { applyGlassBackdropFilter, glassContrastRatio, renderGlassOver } from '@/dev/testkit/glassBackdrop';
 
@@ -9,6 +9,7 @@ import {
     GLASS_SURFACE_GROUPS, glassPresetMaterials, readGlassMaterials, readGlassPreset, resolveGlassPresetSettingsDelta,
     resolveGlassSurfaceMaterial, resolveGlassSurfaceSettingsDelta, resolveGlassIntensitySettingsDelta, resolveGlassBackdropTone,
     resolveGlassBackdropMap, readGlassTintedMaterials,
+    resolveGlassNotchPaint, resolveGlassReadingCoatOpacity, resolveGlassPanelCoatOpacity,
 } from './glassMaterial';
 
 describe('glass material Account owner', () => {
@@ -23,7 +24,6 @@ describe('glass material Account owner', () => {
             // Native renderers have no backdrop tone or card blur: they keep the stored coat, not the tint's hair.
             expect(resolveGlassSurfaceMaterial(settings, 'card', { atmosphereBehind, nativeRenderer: true }).material).toEqual(settings.glassSurfaceMaterials.card);
             expect(resolveGlassSurfaceMaterial(settings, 'card', { atmosphereBehind, reduceTransparency: true }).material).toEqual(solid);
-            expect(resolveGlassSurfaceMaterial(settings, 'card', { atmosphereBehind, windowActive: false }).material).toEqual(solid);
         }
         expect(resolveGlassSurfaceMaterial(settings, 'card', { desktopWindow: true, nativeWindowMaterialLive: true }).material)
             .toEqual(readGlassTintedMaterials(settings).card);
@@ -65,8 +65,29 @@ describe('glass material Account owner', () => {
                 .toEqual({ material: readGlassTintedMaterials(auto)[group], reason: null });
             expect(resolveGlassSurfaceMaterial({ glassSurfaceMaterials: glassPresetMaterials('solid') }, group, { atmosphereBehind: 'wallpaper' }).material).toEqual(solid);
             expect(resolveGlassSurfaceMaterial(auto, group, { atmosphereBehind: 'wallpaper', reduceTransparency: true }).material).toEqual(solid);
-            expect(resolveGlassSurfaceMaterial(auto, group, { atmosphereBehind: 'wallpaper', windowActive: false }).material).toEqual(solid);
         }
+    });
+
+    it('treats a shown background as content backing under Auto while retaining opaque overrides', () => {
+        const auto = { glassSurfaceMaterials: glassPresetMaterials('auto') };
+        const solid = { blur: 'off', opacity: 1 } as const;
+        for (const atmosphereBehind of ['band', 'wallpaper'] as const) {
+            for (const desktopWindow of [false, true]) {
+                const environment = { atmosphereBehind, desktopWindow, nativeWindowMaterialLive: false };
+                expect(resolveGlassSurfaceMaterial(auto, 'content', environment))
+                    .toEqual({ material: readGlassTintedMaterials(auto).content, reason: null });
+                expect(resolveGlassSurfaceMaterial(auto, 'content', { ...environment, nativeRenderer: true }).material)
+                    .toEqual(auto.glassSurfaceMaterials.content);
+                expect(resolveGlassSurfaceMaterial(auto, 'content', { ...environment, reduceTransparency: true }))
+                    .toEqual({ material: solid, reason: 'reduceTransparency' });
+                expect(resolveGlassSurfaceMaterial({ glassSurfaceMaterials: glassPresetMaterials('solid') }, 'content', environment).material)
+                    .toEqual(solid);
+            }
+        }
+        expect(resolveGlassSurfaceMaterial(auto, 'content', { atmosphereBehind: 'none' }))
+            .toEqual({ material: solid, reason: 'unsupported' });
+        expect(resolveGlassSurfaceMaterial(auto, 'content', { atmosphereBehind: 'none', desktopWindow: true, nativeWindowMaterialLive: false }))
+            .toEqual({ material: solid, reason: 'unavailable' });
     });
 
     it('applies a dimming tone without a contrast lift to wallpaper chrome and sidebar, retaining solid/custom and ordinary window treatment', () => {
@@ -95,7 +116,8 @@ describe('glass material Account owner', () => {
                         for (const atmosphereBehind of ['none', 'wallpaper'] as const) {
                             const environment = { atmosphereBehind, desktopWindow: true, nativeWindowMaterialLive: true };
                             const map = resolveGlassBackdropMap(settings, group, dark, environment)!;
-                            const opacity = resolveGlassSurfaceMaterial(settings, group, environment).material.opacity;
+                            // Light floating glass under the default glass carries the veil (owner 2026-11-22, light glass veil).
+                            const opacity = map.opacity ?? resolveGlassSurfaceMaterial(settings, group, environment).material.opacity;
                             const compression = dark ? atmosphereBehind === 'none' ? plainDark : pictureDark : Math.min(light, 1 - opacity);
                             const filtered = applyGlassBackdropFilter(map.tone, [60, 60, 60]);
                             expect((1 - opacity) * filtered[0]! / 60).toBeCloseTo(compression, 3);
@@ -160,6 +182,40 @@ describe('glass material Account owner', () => {
                 }
             }
         });
+        it('lands every light floating surface on its own paint over the page, and veils what lies behind under the default glass', () => {
+            // Owner 2026-11-22, light glass veil (amends OWNER-1330-COAT/03): under the default glass menus and panels
+            // carry Strong's coat, so black behind them moves the paint by at most 15%.
+            const theme = lightTheme;
+            const solid = rgb(theme.colors.edge.floatingFill);
+            for (const tint of [undefined, DEFAULT_GLASS_TINT_INTENSITY]) {
+                for (const atmosphereBehind of ['none', 'wallpaper'] as const) {
+                    for (const role of [false, true] as const) {
+                        const settings = { glassSurfaceMaterials: glassPresetMaterials('auto'), glassTintIntensity: tint };
+                        const map = resolveGlassBackdropMap(settings, 'floating', false, { atmosphereBehind }, { page: theme.colors.surface.base, solid: theme.colors.edge.floatingFill }, role)!;
+                        const opacity = map.opacity ?? resolveGlassSurfaceMaterial(settings, 'floating').material.opacity;
+                        const over = (backdrop: [number, number, number]) => renderGlassOver({ filter: map.tone, coat: rgb(map.coat!), opacity, backdrop });
+                        const label = `${tint} ${atmosphereBehind} ${role ? 'panel' : 'menu'}`;
+                        over(rgb(theme.colors.surface.base)).forEach((value, channel) => expect(Math.abs(value - solid[channel]!), label).toBeLessThanOrEqual(1));
+                        expect(Math.abs(over([0, 0, 0])[0]! - solid[0]!), label).toBeLessThanOrEqual(0.15 * 255 + 2);
+                    }
+                }
+            }
+            // Dark keeps its own coats, and a person's customized glass applies exactly as set.
+            const darkSettings = { glassSurfaceMaterials: glassPresetMaterials('auto') };
+            const darkGround = { page: darkTheme.colors.surface.base, solid: darkTheme.colors.edge.floatingFill };
+            expect(resolveGlassBackdropMap(darkSettings, 'floating', true, {}, darkGround, false))
+                .not.toEqual(resolveGlassBackdropMap(darkSettings, 'floating', true, {}, darkGround, 'livePicture'));
+            const ground = { page: theme.colors.surface.base, solid: theme.colors.edge.floatingFill };
+            for (const settings of [
+                { glassSurfaceMaterials: glassPresetMaterials('auto'), glassTintIntensity: 0 },
+                { glassSurfaceMaterials: glassPresetMaterials('everywhere') },
+            ]) {
+                const menu = resolveGlassBackdropMap(settings, 'floating', false, {}, ground, false)!;
+                const opacity = menu.opacity ?? resolveGlassSurfaceMaterial(settings, 'floating').material.opacity;
+                const out = renderGlassOver({ filter: menu.tone, coat: rgb(menu.coat!), opacity, backdrop: [0, 0, 0] });
+                expect(Math.abs(out[0]! - rgb(theme.colors.edge.floatingFill)[0]!)).toBeGreaterThan(0.3 * 255);
+            }
+        });
         it('leaves a customized tint, intensity or preset exactly as set over a live picture', () => {
             for (const settings of [
                 { glassSurfaceMaterials: glassPresetMaterials('auto'), glassTintIntensity: 0 },
@@ -210,7 +266,7 @@ describe('glass material Account owner', () => {
                 }
             });
         }
-        it('passes a picture through Subtle glass as monocode does: blur, no dim and no wash', () => {
+        it('passes a picture through Subtle glass as blur alone: no dim and no wash', () => {
             const luminance = (rgb: readonly number[]) => Color.rgb(rgb as number[]).luminosity();
             // The balloons' sky, the blurred ferris wheel sky (measured live) and a bright cloud.
             for (const backdrop of [sky, FERRIS_SKY, [236, 240, 244]] as [number, number, number][]) {
@@ -229,7 +285,7 @@ describe('glass material Account owner', () => {
                 }
             }
         });
-        it('lets an ordinary page show through Subtle and Medium dark floating glass unchanged, like the monocode reference', () => {
+        it('lets an ordinary page show through Subtle and Medium dark floating glass unchanged', () => {
             const page = rgb(darkTheme.colors.surface.base);
             const row: [number, number, number] = [60, 54, 52];
             for (const tint of [0, 12, 50]) {
@@ -297,7 +353,8 @@ describe('glass material Account owner', () => {
     it('defaults Auto to the layered W3 coats, not chrome-only or uniform Everywhere', () => {
         const materials = readGlassMaterials({});
         expect(materials.chrome).toEqual({ blur: 'regular', opacity: 0.70 });
-        expect(materials.sidebar.opacity).toBeCloseTo(0.754);
+        // The sidebar is chrome, not a lifted plate (owner, 2026-11-11 #25a).
+        expect(materials.sidebar).toEqual(materials.chrome);
         expect(materials.content).toEqual({ blur: 'regular', opacity: 0.84 });
         expect(materials.floating).toEqual({ blur: 'strong', opacity: 0.02 });
         expect(resolveGlassSurfaceMaterial({}, 'content', { desktopWindow: true, nativeWindowMaterialLive: true }).material)
@@ -332,10 +389,9 @@ describe('glass material Account owner', () => {
             .toEqual({ blur: 'strong', opacity: 0 });
     });
 
-    it('keeps choice stored while Reduce Transparency and inactive windows temporarily resolve Solid', () => {
+    it('keeps choice stored while Reduce Transparency temporarily resolves Solid', () => {
         const settings = { glassSurfaceMaterials: glassPresetMaterials('everywhere') };
         expect(resolveGlassSurfaceMaterial(settings, 'floating', { reduceTransparency: true })).toEqual({ material: { blur: 'off', opacity: 1 }, reason: 'reduceTransparency' });
-        expect(resolveGlassSurfaceMaterial(settings, 'floating', { windowActive: false }).material.blur).toBe('off');
         expect(readGlassPreset(settings)).toBe('everywhere');
         expect(resolveGlassSurfaceMaterial(settings, 'floating').material.blur).toBe('strong');
     });
@@ -382,5 +438,176 @@ describe('glass material Account owner', () => {
         expect(GlassSurfaceMaterialsSchema.safeParse({ ...glassPresetMaterials('everywhere'), content: { blur: 'strong', opacity: 0 } }).success).toBe(true);
         expect(GlassSurfaceMaterialsSchema.safeParse({ ...glassPresetMaterials('everywhere'), content: { blur: 'strong', opacity: -0.1 } }).success).toBe(false);
         expect(GlassSurfaceMaterialsSchema.safeParse({ ...glassPresetMaterials('everywhere'), extra: {} }).success).toBe(false);
+    });
+});
+
+describe('the notch paint', () => {
+    const ink = '#0C0B0B';
+    const live = { desktopWindow: true, nativeWindowMaterialLive: true };
+    const coat = (settings: Parameters<typeof resolveGlassNotchPaint>[1], environment: Parameters<typeof resolveGlassNotchPaint>[2] = live) =>
+        Color(resolveGlassNotchPaint(ink, settings, environment)).alpha();
+
+    it('is the ink at the default coat, with the material behind it', () => {
+        const paint = Color(resolveGlassNotchPaint(ink, {}, live));
+        expect(paint.alpha()).toBeCloseTo(0.95);
+        expect(paint.rgb().array().slice(0, 3)).toEqual([12, 11, 11]);
+    });
+
+    it.each([[0, 0.55], [6, 0.75], [12, 0.95], [100, 1]])('follows Tint %i to a coat of %f', (glassTintIntensity, expected) => {
+        expect(coat({ glassTintIntensity })).toBeCloseTo(expected);
+    });
+
+    it('thickens with no step just past the default', () => {
+        expect(coat({ glassTintIntensity: 13 })).toBeGreaterThan(0.95);
+        expect(coat({ glassTintIntensity: 13 })).toBeLessThan(0.96);
+    });
+
+    it('is the same ink, solid, wherever no native material stands behind it', () => {
+        expect(coat({}, { desktopWindow: true, nativeWindowMaterialLive: false })).toBe(1);
+        expect(coat({}, { ...live, reduceTransparency: true })).toBe(1);
+        expect(coat({ glassBlurEnabled: false })).toBe(1);
+    });
+
+    it('applies a custom floating opacity as set, with no floor', () => {
+        const materials = glassPresetMaterials('auto', 'regular');
+        expect(coat({ glassSurfaceMaterials: { ...materials, floating: { blur: 'strong', opacity: 0.4 } } })).toBeCloseTo(0.4);
+    });
+});
+
+
+// Owner 2026-11-11 (#04, OWNER-1330-COAT): cards over a picture read as dark slabs while their coat is a 6.76% hair.
+// A card stands on the page's reading coat, not on the bare picture: solving it against the raw picture's brightest
+// tone dimmed a backdrop the coat had already calmed (live: brightness(0.487) over a column that peaked at L 0.07).
+describe('Elements over a picture solve against the reading coat they stand on', () => {
+    type Rgb = [number, number, number];
+    const rgb = (value: string) => Color(value).rgb().array().slice(0, 3) as Rgb;
+    const luminance = (value: Readonly<Rgb>) => Color.rgb([...value]).luminosity();
+    const grey = (l: number): Rgb => {
+        const value = 255 * (l <= 0.0031308 ? l * 12.92 : 1.055 * l ** (1 / 2.4) - 0.055);
+        return [value, value, value];
+    };
+    // Relative luminance across the content column: near-darkest, near-lightest, and the middle.
+    const pictures = {
+        bright: { dark: 0.3, light: 0.88, focus: 0.6 },
+        busy: { dark: 0.01, light: 0.85, focus: 0.2 },
+        dark: { dark: 0.005, light: 0.1, focus: 0.03 },
+    } as const;
+    for (const theme of [darkTheme, lightTheme]) {
+        for (const tint of [DEFAULT_GLASS_TINT_INTENSITY, 50]) {
+            for (const [name, atmosphereTone] of Object.entries(pictures)) {
+                for (const atmosphereBehind of ['wallpaper', 'band'] as const) {
+                    it(`${theme.dark ? 'dark' : 'light'}, tint ${tint}, ${name} ${atmosphereBehind}: body ink holds 4.5:1 and the card stays light glass`, () => {
+                        const settings = { glassSurfaceMaterials: glassPresetMaterials('auto'), glassTintIntensity: tint };
+                        const environment = { atmosphereBehind, atmosphereTone };
+                        const ground = { page: theme.colors.surface.base, solid: theme.colors.edge.cardFill, ink: theme.colors.text.primary, controlFill: theme.colors.surface.selected };
+                        // What the card's glass sees at its worst: the picture's extreme against the ink, under the reading coat.
+                        const coat = resolveGlassReadingCoatOpacity(settings, environment, theme.dark);
+                        const extreme = grey(theme.dark ? atmosphereTone.light : atmosphereTone.dark);
+                        const page = rgb(theme.colors.surface.base);
+                        const backdrop = extreme.map((value, channel) => page[channel]! * coat + value * (1 - coat)) as Rgb;
+                        const card = (tone: typeof atmosphereTone | undefined) => {
+                            const map = resolveGlassBackdropMap(settings, 'card', theme.dark, { ...environment, atmosphereTone: tone }, ground)!;
+                            const opacity = map.opacity ?? resolveGlassSurfaceMaterial(settings, 'card', environment).material.opacity;
+                            return renderGlassOver({ filter: map.tone, coat: rgb(map.coat!), opacity, backdrop });
+                        };
+                        const solved = card(atmosphereTone);
+                        expect(glassContrastRatio(solved, rgb(theme.colors.text.primary))).toBeGreaterThanOrEqual(4.5);
+                        // Its material's own glass over the same backdrop is what the card should read as wherever the ink
+                        // allows; the solve may take only what the ink needs, not the raw picture's double dimming.
+                        const own = card(undefined);
+                        const step = Math.abs(luminance(solved) - luminance(own)) / Math.max(luminance(own), 0.001);
+                        expect(step).toBeLessThanOrEqual(0.25);
+                    });
+                }
+            }
+        }
+    }
+});
+
+// Owner 2026-11-11 (OWNER-1330-COAT/03): dark menus, dropdowns and anchored popovers are glass like the cards: the
+// tint's hair, solved against the picture, with the strong blur keeping what lies under them from competing. Light
+// floating glass under the default glass carries Strong's coat instead (owner 2026-11-22, light glass veil); panels
+// (dialogs, sheets) and live pictures keep theirs.
+describe('floating menus solve like Elements', () => {
+    type Rgb = [number, number, number];
+    const rgb = (value: string) => Color(value).rgb().array().slice(0, 3) as Rgb;
+    const grey = (l: number): Rgb => {
+        const value = 255 * (l <= 0.0031308 ? l * 12.92 : 1.055 * l ** (1 / 2.4) - 0.055);
+        return [value, value, value];
+    };
+    const pictures = {
+        bright: { dark: 0.3, light: 0.88, focus: 0.6 },
+        busy: { dark: 0.01, light: 0.85, focus: 0.2 },
+        dark: { dark: 0.005, light: 0.1, focus: 0.03 },
+    } as const;
+    const settings = { glassSurfaceMaterials: glassPresetMaterials('auto'), glassTintIntensity: DEFAULT_GLASS_TINT_INTENSITY };
+    for (const theme of [darkTheme, lightTheme]) {
+        for (const [name, atmosphereTone] of Object.entries(pictures)) {
+            it(`${theme.dark ? 'dark' : 'light'} ${name}: a web menu keeps its default coat and body ink holds 4.5:1`, () => {
+                const environment = { atmosphereBehind: 'wallpaper' as const, atmosphereTone };
+                const ground = { page: theme.colors.surface.base, solid: theme.colors.edge.floatingFill, ink: theme.colors.text.primary, controlFill: theme.colors.surface.selected };
+                const map = resolveGlassBackdropMap(settings, 'floating', theme.dark, environment, ground)!;
+                const opacity = map.opacity ?? resolveGlassSurfaceMaterial(settings, 'floating', environment).material.opacity;
+                // Light carries the default glass's veil (owner 2026-11-22, light glass veil); dark keeps the hair.
+                if (theme.dark) expect(opacity).toBeLessThan(0.2); else expect(opacity).toBeCloseTo(0.85, 6);
+                const out = renderGlassOver({ filter: map.tone, coat: rgb(map.coat!), opacity, backdrop: grey(theme.dark ? atmosphereTone.light : atmosphereTone.dark) });
+                expect(glassContrastRatio(out, rgb(theme.colors.text.primary))).toBeGreaterThanOrEqual(4.5);
+            });
+        }
+    }
+    // Owner 2026-11-22, light glass veil (amends OWNER-1330-COAT/03): through the hair a light menu over a dark terminal
+    // or code block read as a mid-grey wash (k ≈ 0.50 → about #7f over black). Under the default glass every light web
+    // floating surface carries Strong's panel coat, so the backdrop passes at most 15% and the menu reads white.
+    it('light: under the default glass a web menu carries the 0.85 veil and stays near white over black', () => {
+        const theme = lightTheme;
+        const ground = { page: theme.colors.surface.base, solid: theme.colors.edge.floatingFill, ink: theme.colors.text.primary, controlFill: theme.colors.surface.selected };
+        const map = resolveGlassBackdropMap(settings, 'floating', false, {}, ground)!;
+        expect(map.opacity).toBeCloseTo(0.85, 6);
+        const over = (backdrop: Rgb) => renderGlassOver({ filter: map.tone, coat: rgb(map.coat!), opacity: map.opacity!, backdrop });
+        const page = rgb(theme.colors.surface.base);
+        const gain = (over(page)[0]! - over([0, 0, 0])[0]!) / page[0]!;
+        expect(gain).toBeLessThanOrEqual(0.15 + 0.01);
+        over([0, 0, 0]).forEach(value => expect(value / 255).toBeGreaterThanOrEqual(0.84));
+        over(page).forEach((value, channel) => expect(Math.abs(value - rgb(theme.colors.edge.floatingFill)[channel]!)).toBeLessThanOrEqual(1));
+        expect(glassContrastRatio(over([0, 0, 0]), rgb(theme.colors.text.primary))).toBeGreaterThanOrEqual(4.5);
+    });
+    it('dark: a web menu keeps the hair and passes the page through (k = 1)', () => {
+        const theme = darkTheme;
+        const ground = { page: theme.colors.surface.base, solid: theme.colors.edge.floatingFill, ink: theme.colors.text.primary };
+        expect(resolveGlassPanelCoatOpacity(settings, true, false)).toBeUndefined();
+        expect(resolveGlassSurfaceMaterial(settings, 'floating').material.opacity).toBeCloseTo(0.0124, 4);
+        const map = resolveGlassBackdropMap(settings, 'floating', true, {}, ground)!;
+        const opacity = map.opacity ?? resolveGlassSurfaceMaterial(settings, 'floating').material.opacity;
+        const page = rgb(theme.colors.surface.base);
+        const row: Rgb = [60, 54, 52];
+        const over = (backdrop: Rgb) => renderGlassOver({ filter: map.tone, coat: rgb(map.coat!), opacity, backdrop });
+        expect(Math.abs((over(row)[0]! - over(page)[0]!) - (row[0]! - page[0]!))).toBeLessThanOrEqual(1.5);
+    });
+    it('keeps the veil to the default glass in light; dark menus and customized glass keep their own coats', () => {
+        // Web and native share the one decision: native paints exactly this coat.
+        expect(resolveGlassPanelCoatOpacity(settings, false, false)).toBeCloseTo(0.85, 6);
+        expect(resolveGlassPanelCoatOpacity(settings, false, true)).toBeCloseTo(0.85, 6);
+        expect(resolveGlassPanelCoatOpacity(settings, true, false)).toBeUndefined();
+        for (const chosen of [
+            { glassSurfaceMaterials: glassPresetMaterials('auto'), glassTintIntensity: 0 },
+            { glassSurfaceMaterials: glassPresetMaterials('everywhere') },
+        ]) {
+            expect(resolveGlassPanelCoatOpacity(chosen, false, false)).toBeUndefined();
+            expect(resolveGlassPanelCoatOpacity(chosen, false, true)).toBe(resolveGlassTintValues(chosen.glassTintIntensity).panelCoat);
+        }
+        for (const dark of [true, false]) {
+            expect(resolveGlassPanelCoatOpacity(settings, dark, true)).toBeGreaterThan(0.5);
+            expect(resolveGlassPanelCoatOpacity(settings, dark, 'livePicture')).toBeGreaterThan(0.5);
+        }
+    });
+    it('keeps a panel its panel coat over a live picture under a chosen glass, and gives it the picture coat under the default', () => {
+        const chosen = { glassSurfaceMaterials: glassPresetMaterials('everywhere'), glassTintIntensity: DEFAULT_GLASS_TINT_INTENSITY };
+        for (const dark of [true, false]) {
+            // A chosen glass applies as set: the panel keeps exactly the coat it has anywhere else, never the menu's hair.
+            expect(resolveGlassPanelCoatOpacity(chosen, dark, 'livePicturePanel')).toBe(resolveGlassPanelCoatOpacity(chosen, dark, true));
+            expect(resolveGlassPanelCoatOpacity(chosen, dark, 'livePicture')).toBeUndefined();
+            // The default glass gives every floating surface over a picture the same readable coat.
+            expect(resolveGlassPanelCoatOpacity(settings, dark, 'livePicturePanel')).toBe(resolveGlassPanelCoatOpacity(settings, dark, 'livePicture'));
+        }
     });
 });

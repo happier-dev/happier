@@ -3,11 +3,11 @@ import { act, type ReactTestInstance } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 
-import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { findTestInstanceByTypeContainingText, renderScreen } from '@/dev/testkit/render/renderScreen';
 import type { RenderWithAppProvidersOptions } from '@/dev/testkit/render/renderWithAppProviders';
 import { installPanelCommonModuleMocks } from '@/components/ui/panels/panelTestHelpers';
 import type { SplitCanvasHostControls } from '../../splitCanvas/components/SplitCanvasHost';
-import { WorkspaceNavigationContext, type WorkspaceNavigationContextValue } from '../WorkspaceNavigationContext';
+import { WorkspaceNavigationProvider, type WorkspaceNavigationContextValue } from '../WorkspaceNavigationContext';
 import { WorkspaceShell } from '../WorkspaceShell';
 import { createWorkspaceState, reduceWorkspaceState, type WorkspaceState, type WorkspaceTab } from '../workspaceState';
 import { WorkspaceTitleBar } from './WorkspaceTitleBar';
@@ -26,6 +26,8 @@ import { WorkspaceGroupTabs } from './WorkspaceGroupTabs';
 import { resolveCompactAppDestinations, resolveDestinationRefFromHref, type CompactAppDestination } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import * as workspaceRoutes from '@/components/appShell/workspace/workspaceRoutes';
 import { storage } from '@/sync/domains/state/storageStore';
+import { ChromeGlyph } from '@/components/ui/icons/chromeGlyphInk';
+import type { PluginPage } from '@/components/plugins/pages/pluginPages';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 
 installPanelCommonModuleMocks();
@@ -68,7 +70,7 @@ function tab(id: string, overrides: Partial<WorkspaceTab> = {}): WorkspaceTab {
     return { id, target: { kind: `removed:${id}`, params: {} }, pinned: false, preview: false, ...overrides };
 }
 
-function Harness(props: Readonly<{ initial: WorkspaceState; clusterEndPx: number; trailingStartPx?: number; chromeActive?: boolean; tabsOnly?: boolean; catalog?: readonly CompactAppDestination[] }>) {
+function Harness(props: Readonly<{ initial: WorkspaceState; clusterEndPx: number; trailingStartPx?: number; chromeActive?: boolean; phone?: boolean; tabsOnly?: boolean; catalog?: readonly CompactAppDestination[] }>) {
     const [state, dispatch] = React.useReducer(reduceWorkspaceState, props.initial);
     const canvasControlsRef = React.useRef<SplitCanvasHostControls | null>(null);
     const currentState = React.useRef(state);
@@ -85,6 +87,7 @@ function Harness(props: Readonly<{ initial: WorkspaceState; clusterEndPx: number
     const [geometry] = React.useState(createWorkspaceBarGeometry);
     const value: WorkspaceNavigationContextValue = {
         active: true, state, dispatch, canvasControlsRef,
+        phone: props.phone ? { catalog: EMPTY_CATALOG, onTab: false, openHref: () => false, activateTab: () => {}, closeTab: () => {} } : null,
         closeTab: (groupId, tabId) => dispatch({ type: 'closeTab', groupId, tabId, newTab: tab('empty', { target: { kind: 'newTab', params: {} } }) }),
         closeTabs: (groupId, tabIds) => {
             for (const tabId of tabIds) if (!state.tabs[tabId]?.pinned) dispatch({ type: 'closeTab', groupId, tabId, newTab: tab('empty', { target: { kind: 'newTab', params: {} } }) });
@@ -94,7 +97,7 @@ function Harness(props: Readonly<{ initial: WorkspaceState; clusterEndPx: number
         navigationForTab: () => ({ push: () => {}, replace: () => {}, back: () => {} }),
         registerBackStep: () => () => {}, back: () => {}, forward: () => {},
     };
-    return <WorkspaceNavigationContext.Provider value={value}>
+    return <WorkspaceNavigationProvider value={value}>
         <WorkspaceBarGeometryContext.Provider value={geometry}>
             {React.createElement('WorkspaceStateProbe', { state, dispatch })}
             {props.tabsOnly ? <WorkspaceGroupTabs workspace={value} group={state.groups['group:1']} catalog={props.catalog ?? EMPTY_CATALOG}
@@ -108,7 +111,7 @@ function Harness(props: Readonly<{ initial: WorkspaceState; clusterEndPx: number
                 <WorkspaceShell catalog={EMPTY_CATALOG} />
             </AppShellMaterialFrame>}
         </WorkspaceBarGeometryContext.Provider>
-    </WorkspaceNavigationContext.Provider>;
+    </WorkspaceNavigationProvider>;
 }
 
 function stateOf(screen: Awaited<ReturnType<typeof renderScreen>>): WorkspaceState {
@@ -132,6 +135,36 @@ function threePanes(): WorkspaceState {
 }
 
 describe('WorkspaceTitleBar', () => {
+    it.each([
+        { query: '', title: 'Pull Requests', icon: 'git-pull-request' },
+        { query: '?view=tasks', title: 'Tasks', icon: 'task' },
+        { query: '?view=missing', title: 'Pull Requests', icon: 'git-pull-request' },
+    ])('shows the declared title and glyph for a plugin tab with query "$query"', async ({ query, title, icon }) => {
+        const page: PluginPage = {
+            target: { kind: 'app' }, visible: true, id: 'plugin:acme.triage:pull-requests',
+            pluginId: 'acme.triage', descriptorId: 'pull-requests', localId: 'pull-requests',
+            label: 'Pull Requests', icon: 'git-pull-request', order: 40, disabledReason: null,
+            placement: {} as PluginPage['placement'], routePath: '/plugins/acme.triage/pull-requests',
+        };
+        const tasks: PluginPage = {
+            ...page, id: 'plugin:acme.triage:tasks', descriptorId: 'tasks', localId: 'tasks',
+            label: 'Tasks', icon: 'task', routePath: '/plugins/acme.triage/tasks',
+        };
+        const catalog = resolveCompactAppDestinations({ pages: [page, tasks],
+            builtins: { externalSessions: false, inbox: true, workflows: false, friends: false } });
+        const target = resolveDestinationRefFromHref(catalog, page.routePath + query)!;
+        const initial = createWorkspaceState(tab('plugin-view', { target }));
+        const screen = await renderScreen(<Harness initial={initial} clusterEndPx={200} tabsOnly catalog={catalog} />);
+        try {
+            const tabButton = screen.findHostByTestId('workspace-tab-plugin-view');
+            expect(tabButton).toBeDefined();
+            expect(findTestInstanceByTypeContainingText(tabButton!, 'Text', title)).toBeTruthy();
+            expect(tabButton?.findByType(ChromeGlyph).props.name).toBe(icon);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('resolves only the arriving route at 153 tabs and does no route work on a real Machine arrival', async () => {
         const original = storage.getState();
         const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: true, workflows: false, friends: false } });
@@ -159,6 +192,23 @@ describe('WorkspaceTitleBar', () => {
             await screen.unmount();
             routes.mockRestore();
             storage.setState(original, true);
+        }
+    });
+    it('mounts no desktop strip tabs once the window narrows to the phone layout', async () => {
+        let initial = createWorkspaceState(tab('document-0'));
+        for (let index = 1; index < 30; index += 1) initial = reduceWorkspaceState(initial, {
+            type: 'openTab', groupId: 'group:1', tab: tab(`document-${index}`), fallbackTitle: `Document ${index}`,
+        });
+        const frames = windowMeasurement({ 'workspace-title-bar': { x: 0, width: 1440 },
+            'workspace-group-group_1': { x: 300, width: 1100 } });
+        const screen = await renderScreen(<Harness initial={initial} clusterEndPx={200} />, { createNodeMock: frames });
+        try {
+            const stripTabs = () => screen.root.findAll(node => typeof node.type === 'function' && node.type.name === 'DocumentBarTabRow').length;
+            expect(stripTabs()).toBeGreaterThan(0);
+            await screen.update(<Harness initial={initial} clusterEndPx={200} phone />);
+            expect(stripTabs()).toBe(0);
+        } finally {
+            await screen.unmount();
         }
     });
     it('changes only the affected document descriptor across a 120-tab title, pin and selection publication', async () => {
@@ -333,7 +383,7 @@ describe('WorkspaceTitleBar', () => {
 
     // The strip's controls sit 2 px (+ New tab, All tabs, Split) apart, with an 8 px spacer between New tab and All
     // tabs: a finger's hit areas split those gaps, so none of them overlaps the next.
-    it('splits the gaps between the pane end controls instead of reaching into each other', async () => {
+    it('groups the pane end controls: + and the tab list beside the split, one strip gap apart, the next group one step further (owner 1334 #08)', async () => {
         const screen = await renderScreen(<HappierUiPlatformProvider platform={{ platform: 'ios', colorScheme: 'light' }}>
             <Harness initial={threePanes()} clusterEndPx={200} />
         </HappierUiPlatformProvider>, {
@@ -345,9 +395,16 @@ describe('WorkspaceTitleBar', () => {
             }),
         });
         const reachOf = (id: string) => readHitFrameReach(screen.findByTestId(id)!);
-        expect([reachOf('workspace-new-tab-group_1')?.left, reachOf('workspace-new-tab-group_1')?.right]).toEqual([2, 6]);
-        expect([reachOf('workspace-overflow-group_1')?.left, reachOf('workspace-overflow-group_1')?.right]).toEqual([6, 1]);
+        // + New tab stands after the spacer, beside All tabs: it takes half the narrowest spacer and half the strip gap.
+        expect([reachOf('workspace-new-tab-group_1')?.left, reachOf('workspace-new-tab-group_1')?.right]).toEqual([6, 1]);
+        expect([reachOf('workspace-overflow-group_1')?.left, reachOf('workspace-overflow-group_1')?.right]).toEqual([1, 1]);
         expect(reachOf('workspace-split-right')?.left).toBe(1);
+        // The segment ends one step past the related gap, before the strip's next group (Voice).
+        const { DOCUMENT_TAB_BAR_METRICS } = await import('@/components/ui/navigation/DocumentTabStrip');
+        const segment = screen.findByTestId('workspace-bar-segment-group:1')!;
+        const segmentStyle = Object.assign({}, ...[segment.props.style].flat(Infinity).filter(Boolean));
+        expect(segmentStyle.paddingRight).toBe((DOCUMENT_TAB_BAR_METRICS as { groupBreakPx?: number }).groupBreakPx);
+        expect(segmentStyle.paddingRight).toBeGreaterThan(DOCUMENT_TAB_BAR_METRICS.stripGapPx);
     });
 
     it('starts the first pane\'s tabs after the strip\'s own controls when the pane reaches under them', async () => {

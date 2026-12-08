@@ -1,15 +1,52 @@
+import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, AccountErasurePreviewResponseV1Schema, accountErasureReviewUnavailable,
+    openAccountErasureReviewV1 } from '@happier-dev/protocol/auth/accountErasureReview';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { isApprovalRequiredByActionsSettings } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { DeploymentEnvironmentGetResultV1Schema, DeploymentEnvironmentListResultV1Schema, DeploymentTargetUnlinkResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { detachConfirmedAbsentDeploymentTargetsForAccountErasureV1, listDeploymentTargetsFromManifestsV1, selectDeploymentTargetObserveActionIdV1 } from '@happier-dev/deployments';
 import { getCurrentAuth } from '@/auth/context/currentAuth';
 import { presentFirstKeyCredentialLifecycle } from '@/components/account/presentFirstKeyCredentialLifecycle';
-import { AccountDeletedLocalCleanupError, completeAccountDeletion } from '@/components/settings/account/accountDeletionLifecycle';
+import { AccountDeletedLocalCleanupError, completeAccountDeletion, type AccountDeletionLifecycleResult } from '@/components/settings/account/accountDeletionLifecycle';
 import { Modal } from '@/modal';
+import { randomUUID } from '@/platform/randomUUID';
 import { deleteCurrentAccount } from '@/sync/api/account/deleteCurrentAccount';
+import { createUiDeploymentActionDeps, isDeploymentActionFailure } from '@/sync/api/deployments/deploymentActions';
+import { executeOriginalAccountMachineAction } from '@/sync/api/externalActionAccountTransport';
+import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { t } from '@/text';
 import type { LazyActionAccountContext } from './actionAccountContext';
+
+export function createUiAccountErasureReviewReader(account: LazyActionAccountContext):
+    NonNullable<ActionExecutorDeps['readAccountErasureReview']> {
+    return async ({ accountId, context: { signal } }) => {
+        if (accountId !== account.accountId) return null;
+        try {
+            account.assertCurrent();
+            const response = await account.request(ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, { signal });
+            const preview = response.ok && AccountErasurePreviewResponseV1Schema.safeParse(await response.json());
+            if (!preview || !preview.success) return accountErasureReviewUnavailable();
+            const review = await openAccountErasureReviewV1(preview.data, async ids => {
+                const headers = await account.readArtifactHeaders(ids, { signal, fresh: true });
+                return headers.flatMap(result => {
+                    const artifact = result.status === 'fulfilled' ? result.value : null;
+                    return artifact?.isDecrypted && artifact.rawHeader && typeof artifact.bodyVersion === 'number'
+                        ? [{ artifactId: artifact.id, header: artifact.rawHeader,
+                            revision: { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion } }] : [];
+                });
+            });
+            account.assertCurrent();
+            return review;
+        } catch {
+            signal?.throwIfAborted();
+            account.assertCurrent();
+            return accountErasureReviewUnavailable();
+        }
+    };
+}
 
 /** Admission supplies the original Account; Auth still owns credential custody and teardown. */
 export function createUiAccountLifecycleAction(account: LazyActionAccountContext,
@@ -34,16 +71,25 @@ export function createUiAccountLifecycleAction(account: LazyActionAccountContext
         };
         let completed = false;
         if (actionId !== 'account.delete') {
+            let homeSignOut: 'unconfirmed' | undefined;
             await presentFirstKeyCredentialLifecycle({
-                run: () => actionId === 'account.credentials.forgetAll'
-                    ? auth.logout({ scope: 'all-credentials', beforeMutation: beforeCredentialRemoval })
-                    : auth.logout({ target, expectedCredentials: account.credentials, beforeMutation: beforeCredentialRemoval }),
-                onCompleted: () => {
-                    completed = true;
+                run: async () => {
+                    const result = actionId === 'account.credentials.forgetAll'
+                        ? await auth.logout({ scope: 'all-credentials', beforeMutation: beforeCredentialRemoval })
+                        : await auth.logout({ target, expectedCredentials: account.credentials, beforeMutation: beforeCredentialRemoval });
+                    if (result.kind === 'completed') homeSignOut = result.homeSignOut;
+                    return result;
                 },
+                onCompleted: () => { completed = true; },
             });
+            if (homeSignOut === 'unconfirmed') {
+                await Modal.alertAsync(t('settingsAccount.deviceSignIns.logoutPartialTitle'), t('settingsAccount.deviceSignIns.logoutPartialBody'))
+                    .catch(() => undefined);
+            }
             return { ok: true, result: { status: completed
-                ? actionId === 'account.signOut' ? 'signed_out' : 'forgotten' : 'cancelled' } };
+                ? actionId === 'account.signOut' ? 'signed_out' : 'forgotten' : 'cancelled',
+            // Forget-all reports a partial Home sign-out through the alert above; its output has no such field.
+            ...(homeSignOut && actionId === 'account.signOut' ? { homeSignOut } : {}) } };
         }
         // The Action front door already confirmed or waived this exact deletion.
         // Newly discovered resource responsibility uses that same user's policy.
@@ -51,22 +97,97 @@ export function createUiAccountLifecycleAction(account: LazyActionAccountContext
             normalizeActionsSettingsV1(context.actionsSettings), { surface: context.surface });
         account.assertCurrent();
         context.signal?.throwIfAborted();
+        const detachAbsentDeploymentTargets = async (blocker: Parameters<typeof detachConfirmedAbsentDeploymentTargetsForAccountErasureV1>[0]['blocker']) => {
+            const deploymentAction = createUiDeploymentActionDeps(account).deploymentAction;
+            if (!deploymentAction) return { detachedCount: 0 };
+            let targetsPromise: Promise<ReturnType<typeof listDeploymentTargetsFromManifestsV1> | null> | undefined;
+            const readTargets = () => targetsPromise ??= readPluginAccountAvailability(account.accountLifetime.scope)
+                .ensureCurrentAccountExecutionDeclarations({ family: 'deploymentTargets' })
+                .then(read => read.kind === 'available' ? listDeploymentTargetsFromManifestsV1(read.declarations) : null)
+                .catch(() => null);
+            return detachConfirmedAbsentDeploymentTargetsForAccountErasureV1({
+                blocker,
+                eraserAccountId: account.accountId,
+                createRequestKey: () => randomUUID(),
+            }, {
+                assertCurrent: () => {
+                    account.assertCurrent();
+                    context.signal?.throwIfAborted();
+                },
+                listEnvironments: async () => {
+                    const result = await deploymentAction('deployments.environments.list', { serverId: account.serverId }, context);
+                    return isDeploymentActionFailure(result) ? result : DeploymentEnvironmentListResultV1Schema.parse(result);
+                },
+                readEnvironment: async environmentId => {
+                    const result = await deploymentAction('deployments.environments.get', { serverId: account.serverId, environmentId }, context);
+                    return isDeploymentActionFailure(result) ? result : DeploymentEnvironmentGetResultV1Schema.parse(result);
+                },
+                readTargetLinkContent: contentArtifactId => account.readArtifactContent(contentArtifactId, { signal: context.signal }),
+                readObserveActionId: async (source, targetKind, role) => {
+                    const targets = await readTargets();
+                    return targets ? selectDeploymentTargetObserveActionIdV1(targets, source, targetKind, role) : null;
+                },
+                observeProviderResource: async ({ machineId, actionId: observeActionId, input: observeInput }) => {
+                    const needsInvocation = context.surface !== undefined && context.surface !== 'plugin';
+                    const invocation = needsInvocation ? projectExternalActionRequesterInvocationV1({
+                        actionId: observeActionId,
+                        context,
+                        account,
+                        target: { kind: 'machine', machineId },
+                    }) : null;
+                    if (needsInvocation && !invocation) return { ok: false, errorCode: 'admission_unavailable' };
+                    return executeOriginalAccountMachineAction({
+                        account,
+                        actionId: observeActionId,
+                        machineId,
+                        requestId: randomUUID(),
+                        input: observeInput,
+                        actionCaller: context.actionCaller,
+                        authority: context.authority,
+                        ...(invocation ? { invocation } : {}),
+                        signal: context.signal,
+                    });
+                },
+                unlinkTarget: async unlinkInput => {
+                    const result = await deploymentAction('deployments.targets.unlink', unlinkInput, context);
+                    return isDeploymentActionFailure(result) ? result : DeploymentTargetUnlinkResultV1Schema.parse(result);
+                },
+            });
+        };
         let run = () => completeAccountDeletion({ target: account.accountLifetime, confirmManagedResourceRemoval,
-            deleteCurrentAccount: options => deleteCurrentAccount(account.credentials, { ...options, request: account.request }),
+            deleteCurrentAccount: options => deleteCurrentAccount(account.credentials, {
+                ...options,
+                ...(context.presentUserConfirmation?.accountErasureStoreCancellationReviewed
+                    ? { storeCancellationAcknowledged: true } : {}),
+                request: account.request,
+            }),
+            detachAbsentDeploymentTargets,
             logout: options => auth.logout({ ...options, target, expectedCredentials: account.credentials }),
             replace: () => leave(),
         });
+        const deletion: { erasure: AccountDeletionLifecycleResult['erasure'] } = { erasure: null };
         while (true) {
             try {
-                await presentFirstKeyCredentialLifecycle({ run, onCompleted: () => { completed = true; } });
-                return { ok: true, result: { status: completed ? 'deleted' : 'cancelled' } };
+                await presentFirstKeyCredentialLifecycle({ run: async () => {
+                    const result = await run();
+                    deletion.erasure = result.erasure;
+                    return result;
+                }, onCompleted: () => { completed = true; } });
+                const status = completed && deletion.erasure ? deletion.erasure.status : 'cancelled';
+                if (status === 'disabled_pending_completion') {
+                    await Modal.alertAsync(t('homeGovernance.deleteIncompleteTitle'), t('settingsAccount.deleteAccountFinishing'));
+                }
+                return { ok: true, result: { status } };
             } catch (error) {
                 if (!(error instanceof AccountDeletedLocalCleanupError)) throw error;
                 let retry = false;
-                await Modal.alertAsync(t('settingsAccount.deleteAccountCleanupFailedTitle'), t('settingsAccount.deleteAccountCleanupFailed'), [
+                const deletionPending = error.erasure.status === 'disabled_pending_completion';
+                await Modal.alertAsync(
+                    t(deletionPending ? 'homeGovernance.deleteIncompleteTitle' : 'settingsAccount.deleteAccountCleanupFailedTitle'),
+                    t(deletionPending ? 'settingsAccount.deleteAccountFinishingCleanupFailed' : 'settingsAccount.deleteAccountCleanupFailed'), [
                     { text: t('common.cancel'), style: 'cancel' }, { text: t('common.retry'), onPress: () => { retry = true; } },
                 ]);
-                if (!retry) return { ok: true, result: { status: 'deleted_cleanup_pending' } };
+                if (!retry) return { ok: true, result: { status: deletionPending ? 'disabled_pending_completion' : 'deleted_cleanup_pending' } };
                 run = error.retryLocalCleanup;
             }
         }

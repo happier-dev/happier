@@ -1,0 +1,45 @@
+import { HAPPIER_CLOUD_PLANS_CATALOG_V1 as catalog } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
+import { afterEach, expect, it, vi } from 'vitest';
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.resetModules();
+});
+
+it('renders only the paid offers published by the server', async () => {
+  const lite = catalog.config.plans.find(plan => plan.id === 'lite')!;
+  vi.stubGlobal('__HAPPIER_PUBLIC_PLANS__', { v: 1, baseLimits: catalog.free.limits,
+    graceDays: 30, plans: [{ id: 'lite', limits: lite.limits }], teams: null, addOns: null });
+  vi.resetModules();
+  const { HTML } = await import('../pages/html/plans');
+  expect(HTML).toContain('data-plan-col="lite"');
+  expect(HTML).not.toContain('data-plan-col="plus"');
+  expect(HTML).not.toContain('data-plan-col="pro"');
+  expect(HTML).not.toContain('data-plan-col="team"');
+  expect(HTML).not.toContain('id="teams"');
+  expect(HTML).not.toContain('data-addon="extra-server"');
+  expect(HTML).not.toContain('data-addon="voice-pack"');
+  expect(HTML).not.toContain('data-addon="backup-vault"');
+  expect(HTML).not.toContain('Voice packs top it up');
+  expect(HTML).not.toContain('Voice packs and extra managed servers are separate purchases');
+});
+
+it('omits Lite terms when only Free is published', async () => {
+  vi.stubGlobal('__HAPPIER_PUBLIC_PLANS__', { v: 1, baseLimits: catalog.free.limits,
+    graceDays: 30, plans: [], teams: null, addOns: null });
+  vi.resetModules();
+  const { HTML } = await import('../pages/html/plans');
+  expect(HTML).not.toContain('data-plan-col="lite"');
+  expect(HTML).not.toContain('What’s the difference between Lite');
+  expect(HTML).not.toContain('Lite keeps more on Happier Cloud');
+});
+
+it('omits voice pack copy when Pro is published without add-ons', async () => {
+  const pro = catalog.config.plans.find(plan => plan.id === 'pro')!;
+  vi.stubGlobal('__HAPPIER_PUBLIC_PLANS__', { v: 1, baseLimits: catalog.free.limits,
+    graceDays: 30, plans: [{ id: 'pro', limits: pro.limits }], teams: null, addOns: null });
+  vi.resetModules();
+  const { HTML } = await import('../pages/html/plans');
+  expect(HTML).toContain('Happier Voice');
+  expect(HTML).not.toContain('Voice packs top it up');
+});

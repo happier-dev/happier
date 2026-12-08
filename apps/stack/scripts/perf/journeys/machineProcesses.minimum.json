@@ -1,0 +1,76 @@
+{
+  "basis": "Machine Processes tab (/machines/:id?tab=processes) over a 6.5 s settle window on one online Machine after fresh route push; static code-split chunks excluded.",
+  "responseBytes": "decodedBytes",
+  "operations": [
+    {
+      "id": "machine-row",
+      "consumer": "MachinePageScreen / MachinePageHeader (useMachinePageTarget)",
+      "reason": "feature",
+      "why": "Read the Machine row metadata and daemonState once for page frame and header.",
+      "http": [
+        { "endpoint": "POST /v1/machines/read-batch", "count": 1, "bytes": 16384 }
+      ]
+    },
+    {
+      "id": "managed-binding",
+      "consumer": "ManagedMachinePageHeader (useManagedEnrolledMachine)",
+      "reason": "feature",
+      "why": "Read managed binding for header identity.",
+      "http": [
+        { "endpoint": "POST /v1/machines/managed/actions/list", "count": 1, "bytes": 4096 }
+      ]
+    },
+    {
+      "id": "header-deployment-roles",
+      "consumer": "MachinePageHeader (useMachineDeploymentRoles)",
+      "reason": "feature",
+      "why": "Read deployment role chips shown in the Machine header facts.",
+      "http": [
+        { "endpoint": "GET /v1/deployments/machine-references", "count": 1, "bytes": 4096 }
+      ]
+    },
+    {
+      "id": "header-open-terminal",
+      "consumer": "MachinePageHeader (useMachineShellAvailability)",
+      "reason": "security",
+      "why": "Check requester-admitted shell availability and cwd for the visible Open terminal header button.",
+      "http": [
+        { "endpoint": "POST /v1/actions/machines.terminal.list/execution-authorization", "count": 1, "bytes": 4096 },
+        { "endpoint": "POST /v1/actions/machines.terminal.list", "count": 1, "bytes": 12288 }
+      ]
+    },
+    {
+      "id": "processes-list-and-watch",
+      "consumer": "MachineProcessesTab (useMachineProcesses)",
+      "reason": "feature",
+      "why": "Read initial process tree and maintain one live 2 s parked watch stream (~3 frames in a 6.5 s window).",
+      "rpc": [
+        { "endpoint": "RPC machines.processes.list", "count": 1, "bytes": 8192 },
+        { "endpoint": "RPC daemon.processes.watch", "count": 3, "bytes": 16384 }
+      ]
+    },
+    {
+      "id": "processes-vitals-bar",
+      "consumer": "MachineProcessesTab (useMachineSample)",
+      "reason": "feature",
+      "why": "Read host CPU/memory vitals and open live stream for the Processes tab summary bar.",
+      "http": [
+        { "endpoint": "POST /v1/machines/peer/mediation/route-grants", "count": 1, "bytes": 4096 }
+      ],
+      "rpc": [
+        { "endpoint": "RPC machines.vitals.get", "count": 1, "bytes": 4096 },
+        { "endpoint": "RPC daemon.machines.liveStream.source.admit", "count": 1, "bytes": 2048 },
+        { "endpoint": "RPC daemon.machines.liveStream.personal.relay.start", "count": 1, "bytes": 4096 }
+      ]
+    },
+    {
+      "id": "processes-guard-line",
+      "consumer": "MachineGuardLine (useMachineGuardView)",
+      "reason": "feature",
+      "why": "Read initial Guard status baseline (since: undefined) and park one Guard watch (since: 1) for the visible Guard line.",
+      "rpc": [
+        { "endpoint": "RPC daemon.guard.watch", "count": 2, "bytes": 8192 }
+      ]
+    }
+  ]
+}

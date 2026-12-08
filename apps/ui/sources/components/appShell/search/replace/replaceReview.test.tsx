@@ -72,4 +72,25 @@ describe('ReplaceResultSummary', () => {
       t('universalSearch.replace.undoFailed', { machine: 'MacBook Pro' }),
     );
   });
+
+  it.each(['admission_unavailable', 'action_forbidden'] as const)(
+    'says an Undo refused before writing with %s did not run',
+    async (errorCode) => {
+      const screen = await renderScreen(
+        <ReplaceResultSummary
+          model={replacedModel(errorCode)}
+          machineLabel="MacBook Pro"
+        />,
+      );
+      expect(texts(screen)).toContain(
+        t('universalSearch.replace.undoDidntRun', { machine: 'MacBook Pro' }),
+      );
+      expect(texts(screen)).not.toContain(
+        t('universalSearch.replace.outcomeUnknown', { machine: 'MacBook Pro' }),
+      );
+      expect(texts(screen)).not.toContain(
+        t('universalSearch.replace.undoFailed', { machine: 'MacBook Pro' }),
+      );
+    },
+  );
 });

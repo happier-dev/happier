@@ -1,3 +1,4 @@
+import { resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
 import type { StoredCredentials } from '@/persistence';
 import { resolveSessionRuntimeSnapshot } from '@/daemon/sessions/runtimeSnapshot/resolveSessionRuntimeSnapshot';
 import { resolveSessionConfigOptionOverridesFromMetadataSnapshot } from '@/agent/runtime/sessionConfigOptionOverrideSync';
@@ -14,13 +15,19 @@ import { discardPendingQueueV2Messages } from '@/api/session/pendingQueueV2Trans
 import type { WorkflowConversationUnavailableDetailsV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { WorkflowRunGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
 import { SessionContinuationInspectionV1Schema } from '@happier-dev/protocol/sessions/agentTransition';
 import type { WorkflowAccountRunActionDeps, WorkflowProgressEnvelopeV1, WorkflowMaterializedLeafV1, WorkflowRunSummaryV1 } from '@happier-dev/protocol';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
-import { resumeActionCompletionV1, readActionCompletionRunObservationV1, isActionCompletionRunObservationPendingV1 } from '@happier-dev/protocol/actions/actionCompletion';
+import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
+import { ActionOperationCompletionOutputV1Schema, resumeActionCompletionV1, readActionCompletionRunObservationV1, isActionCompletionRunObservationPendingV1 } from '@happier-dev/protocol/actions/actionCompletion';
 import { ProjectCommandActionOutputV1Schema } from '@happier-dev/protocol/actions/actionCompletion';
+import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readProjectSetupConsentHoldV1 } from '@happier-dev/protocol/actions/projectActionFamily';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { DaemonAgentInstallStartResponseSchema, MachinesAgentsInstallInputSchema } from '@happier-dev/protocol/daemon/agentInstallJobs';
+import { isMachineSetupOperationActionIdV1, SESSION_AGENT_READINESS_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { getActionSpec, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionOperationGetV1ResponseSchema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ActionCompletionOperation, ActionCompletionRun } from '@happier-dev/protocol/actions/actionCompletion';
@@ -33,16 +40,34 @@ import { resolveSessionTransportContext } from '@/session/services/resolveSessio
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
 import type { WorkflowInvocationRecoveryObservation } from './recovery';
-import { classifyWorkflowSessionInputResult, observeWorkflowDetachedExecutionRunInput, observeWorkflowSessionInputResult, resolveWorkflowDetachedExecutionRunInputTurn, stopWorkflowPendingExecutionRunInput } from './stepExecution';
+import { classifyWorkflowSessionInputResult, observeWorkflowDetachedExecutionRunInput, observeWorkflowSessionInputResult, resolveWorkflowDetachedExecutionRunInputTurn } from './stepExecution';
+import { observeWorkflowDetachedRunRecovery } from './detachedRunRecovery';
 import { readWorkflowActionApprovalSettlement } from './actionApproval';
+import { isWorkflowInlineAccountReadWithoutResult } from './actionReadRecovery';
+import { parseQualifiedPluginActionId, readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
+import { isPluginErrorData } from '@happier-dev/protocol/plugins/errors';
+import { WorkflowMachineCommandOutputV1Schema } from '@happier-dev/protocol/workflows/stepActionsV1';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { isSessionStopConfirmed } from '@happier-dev/protocol/sessions/control/contract';
 import { SessionCreationCorrespondenceV1ReadSchema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import type { SessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { deriveWorkflowSessionCreationTag } from './workflowSessionStartup';
-import { readRetainedWorkflowSessionStartupFailure } from './workflowSessionStartupFailure';
+import { readRetainedWorkflowSessionStartupFailure, readWorkflowSessionStartupError } from './workflowSessionStartupFailure';
+import { WorkflowSessionCompositionError } from './workflowConversation';
+import { hasLostWorkflowActionOperation, LOST_ACTION_OPERATION_CODE, readWorkflowActionOperationSnapshot } from './actionOperationObservation';
 
 type WorkflowInvocationRecoveryEvidence = Awaited<ReturnType<NonNullable<WorkflowAccountRunActionDeps['observeRecovery']>>>;
+
+function failedOperationObservation(operation: ActionOperationSnapshotV1, sessionStartup: boolean): WorkflowInvocationRecoveryObservation {
+  const startup = sessionStartup ? readWorkflowSessionStartupError(operation) : undefined;
+  if (startup && !(startup instanceof WorkflowSessionCompositionError)) return { kind: 'unresolved', code: startup.code };
+  const message = startup && startup.message !== startup.code ? startup.message : operation.error?.error;
+  return { kind: 'failed', code: startup?.code ?? operation.error?.errorCode ?? 'action_operation_failed',
+    ...(startup?.failureCause ?? operation.error?.failureCause
+      ? { failureCause: startup?.failureCause ?? operation.error?.failureCause } : {}),
+    ...(startup?.runtimeIssueV1 ? { runtimeIssueV1: startup.runtimeIssueV1 } : {}),
+    ...(message ? { message } : {}) };
+}
 
 type RecoveryActionExecutor = Readonly<{
   execute: (
@@ -57,7 +82,7 @@ export async function resolveWorkflowAuthorizedSession(params: Readonly<{
   sessionCreationTag?: SessionCreationTagV1;
   onUnavailable?: (details: WorkflowConversationUnavailableDetailsV1) => void;
 }>) {
-  const target = await resolveSessionTransportContext({
+  const target = await resolveSessionTransportContext({ reason: 'session-control',
     credentials: params.credentials, idOrPrefix: params.sessionId,
     ...(params.signal ? { signal: params.signal } : {}),
   });
@@ -89,6 +114,50 @@ export async function resolveWorkflowAuthorizedSession(params: Readonly<{
   return { target, metadata, machineId: metadata.machineId };
 }
 
+export type WorkflowAuthorizedSession = NonNullable<Awaited<ReturnType<typeof resolveWorkflowAuthorizedSession>>>;
+
+const verifiedConversationAuthorizations = new WeakMap<
+  WorkflowSessionConversation,
+  Readonly<{ credentials: StoredCredentials; authorized: WorkflowAuthorizedSession }>
+>();
+
+function sameAuthorizedCredentials(left: StoredCredentials, right: StoredCredentials): boolean {
+  if (left === right) return true;
+  if (left.token !== right.token) return false;
+  const leftEnc = left.encryption;
+  const rightEnc = right.encryption;
+  if (leftEnc === rightEnc) return true;
+  if (!leftEnc || !rightEnc || leftEnc.type !== rightEnc.type) return false;
+  if (leftEnc.type === 'legacy' && rightEnc.type === 'legacy') {
+    return Buffer.from(leftEnc.secret).equals(Buffer.from(rightEnc.secret));
+  }
+  if (leftEnc.type === 'dataKey' && rightEnc.type === 'dataKey') {
+    return Buffer.from(leftEnc.publicKey).equals(Buffer.from(rightEnc.publicKey))
+      && Buffer.from(leftEnc.machineKey).equals(Buffer.from(rightEnc.machineKey));
+  }
+  return false;
+}
+
+/**
+ * Consumes the single-use verified Session authorization carried from prepare() to materialize().
+ * Fails closed (returns null) on credential/Account mismatch, identity mismatch, or second use.
+ */
+export function consumeVerifiedWorkflowSessionAuthorization(
+  conversation: WorkflowSessionConversation,
+  expected: Readonly<{ credentials: StoredCredentials; sessionId: string; machineId: string }>,
+): WorkflowAuthorizedSession | null {
+  const entry = verifiedConversationAuthorizations.get(conversation);
+  if (!entry) return null;
+  verifiedConversationAuthorizations.delete(conversation);
+  if (!sameAuthorizedCredentials(entry.credentials, expected.credentials)) return null;
+  if (entry.authorized.target.sessionId !== expected.sessionId
+    || entry.authorized.target.rawSession.id !== expected.sessionId
+    || entry.authorized.machineId !== expected.machineId) {
+    return null;
+  }
+  return entry.authorized;
+}
+
 /** Authorized owner metadata supplies identity and applied Session state, never list presentation. */
 export async function resolveWorkflowSessionConversation(params: Readonly<{
   credentials: StoredCredentials;
@@ -105,6 +174,9 @@ export async function resolveWorkflowSessionConversation(params: Readonly<{
       expected: { kind: 'object' }, observed: { kind: 'unset' } });
     return null;
   }
+  const directory = resolveSessionWorkspaceRootForMachine({
+    metadata, machineId: authorized.machineId, candidatePath: metadata.path,
+  }).machinePath;
   const backend = resolveBackendTargetFromSessionMetadata(metadata);
   const declaredTarget = backend ? parseBackendTargetKeyV2(buildBackendTargetKeyV2(backend)) : null;
   const agentTarget = declaredTarget?.kind === 'agent' ? declaredTarget : undefined;
@@ -147,30 +219,34 @@ export async function resolveWorkflowSessionConversation(params: Readonly<{
   // Pending capability intent is not applied runtime state; its existing owner retains
   // the exact applied selection when a restart is required.
   selection.capabilitySelection = readAppliedSessionCapabilitySelectionFromMetadataV1(metadata);
-  const { permissionMode, modelSelection } = resolveSessionRuntimeSnapshot({
-    incomingOptions: { existingSessionId: target.sessionId, directory: metadata.path },
+  const { permissionMode, modelSelection, teamModelSelection } = resolveSessionRuntimeSnapshot({
+    incomingOptions: { existingSessionId: target.sessionId, directory },
     persistedMetadata: metadata,
   }).snapshot;
   const sessionRoles = readSessionRolesV1(metadata);
-  return {
-    sessionId: target.sessionId, machineId: authorized.machineId, directory: metadata.path,
+  const conversation: WorkflowSessionConversation = {
+    sessionId: target.sessionId, machineId: authorized.machineId, directory,
     ...(target.rawSession.origin ? { origin: target.rawSession.origin } : {}),
     ...(target.rawSession.workDepth === undefined ? {} : { workDepth: target.rawSession.workDepth }),
     ...(agentTarget ? { agentTarget } : {}),
     runtimeSelection: WorkflowSessionAuthoringSelectionSchema.parse(selection),
     ...(modes && modes.agentId === backend?.backendId ? { sessionModes: modes } : {}),
     ...(sessionRoles ? { sessionRoles } : {}),
-    runtimeSnapshot: { permissionMode, modelSelection },
+    runtimeSnapshot: { permissionMode, modelSelection, teamModelSelection },
   };
+  verifiedConversationAuthorizations.set(conversation, { credentials: params.credentials, authorized });
+  return conversation;
 }
 
-/** Fresh exact native facts only; the Protocol owner decides which controls they permit. */
+/** Exact native facts; the Protocol owner decides which controls they permit. */
 export async function observeWorkflowInvocationRecoveryEvidence(params: Readonly<{
+  runId: string;
   credentials: StoredCredentials;
   machineId: string;
   progress: WorkflowProgressEnvelopeV1;
   getRun: (request: Readonly<{ runId: string; includeStructured: false }>) => Promise<unknown>;
   getOperation?: (operation: ActionCompletionOperation) => Promise<unknown>;
+  getWorkflow?: (runId: string) => Promise<unknown>;
   getApproval?: (artifactId: string) => Promise<unknown>;
   signal?: AbortSignal;
 }>): Promise<WorkflowInvocationRecoveryEvidence> {
@@ -178,17 +254,74 @@ export async function observeWorkflowInvocationRecoveryEvidence(params: Readonly
     activity: 'unknown', canReattach: false, canContinueConversation: false,
   };
   const execution = params.progress.execution;
-  if (!execution) return unavailable;
+  if (!execution || hasLostWorkflowActionOperation(params.progress)) return unavailable;
   if (execution.kind === 'session_ready') return { activity: 'not_active', canReattach: true, canContinueConversation: false };
   try {
     if (execution.kind === 'action') {
-      const approval = await readWorkflowActionApprovalSettlement({ execution,
+      const approval = await readWorkflowActionApprovalSettlement({ runId: params.runId, execution,
         read: async artifactId => await params.getApproval?.(artifactId) });
+      if (approval?.kind === 'outcome_uncertain') return unavailable;
       if (approval) return { activity: approval.kind === 'unresolved' ? 'unknown' : 'not_active',
         canReattach: approval.kind !== 'unresolved' || approval.code === 'approval_required', canContinueConversation: false };
+      const reason = params.progress.reason;
+      const refusal = params.progress.result;
+      if (parseQualifiedPluginActionId(execution.actionId) && isPluginErrorData(refusal)
+        && refusal.code === reason?.code && readPluginActionFailureAuthorPayload(refusal).effectAttempted === false) {
+        // A settled contributed Action explicitly refused before its effect.
+        return { activity: 'not_active', canReattach: false, canContinueConversation: false };
+      }
+      if (params.progress.blockKind === 'action' && execution.actionId === 'machines.command.run'
+        && reason?.code === 'command_failed' && params.progress.timing?.finishedAt !== undefined) {
+        const command = WorkflowMachineCommandOutputV1Schema.safeParse(params.progress.result);
+        // A positive process exit is terminal. The -1 fallback also covers
+        // refusals without a process result, so it cannot establish inactivity.
+        if (command.success && command.data.exitCode > 0) {
+          return { activity: 'not_active', canReattach: false, canContinueConversation: false };
+        }
+      }
+      if (params.progress.blockKind === 'action' && reason?.code === 'action_failed'
+        && isWorkflowInlineAccountReadWithoutResult(execution)) {
+        return { activity: 'not_active', canReattach: false, canContinueConversation: false };
+      }
+      if (params.progress.blockKind === 'action'
+        && execution.actionId === SESSION_AGENT_READINESS_CHILDREN_V1.acquire.action
+        && reason?.code === 'native_effect_failed') {
+        const install = MachinesAgentsInstallInputSchema.safeParse(execution.input);
+        const receipt = DaemonAgentInstallStartResponseSchema.safeParse({
+          ok: false, errorCode: reason.code, error: reason.message ?? reason.code, details: params.progress.result,
+        });
+        // A finite installer's retained terminal receipt proves the job stopped.
+        if (install.success && install.data.waitForTerminal === true && receipt.success && !receipt.data.ok
+          && receipt.data.errorCode === 'native_effect_failed' && receipt.data.details.outcome.kind === 'failed') {
+          return { activity: 'not_active', canReattach: false, canContinueConversation: false };
+        }
+      }
+      if (params.progress.blockKind === 'action' && isMachineSetupOperationActionIdV1(execution.actionId)
+        && execution.awaitedOperations?.length === 1) {
+        const [target] = execution.awaitedOperations;
+        const receipt = ActionOperationCompletionOutputV1Schema.safeParse(params.progress.result);
+        const operation = receipt.success ? receipt.data.operation : undefined;
+        // The Workflow already retained this exact finite settlement. Another Machine read
+        // cannot make the same failed operation active again.
+        if (operation?.state === 'failed' && operation.operationId === target.operationId
+          && operation.scope.machineId === target.machineId && operation.actionId === execution.actionId
+          && operation.requestId === execution.actionRequestId && operation.error?.errorCode === reason?.code) {
+          return { activity: 'not_active', canReattach: true, canContinueConversation: false };
+        }
+      }
       if (execution.awaitedOperations?.length && params.getOperation) {
         const snapshots = await Promise.all(execution.awaitedOperations.map(async (target) => {
           const parsed = ActionOperationGetV1ResponseSchema.safeParse(await params.getOperation!(target));
+          if (parsed.success && parsed.data.kind === 'not_found' && params.progress.blockKind === 'step'
+            && execution.actionId === 'session.spawn_new' && execution.awaitedOperations?.length === 1
+            && target.machineId === params.machineId) {
+            const output = execution.output;
+            // The strict original startup fact survives its process-local
+            // owner. Only authoritative absence permits using that fact;
+            // live, malformed or unavailable observations never fall back.
+            return readRetainedWorkflowSessionStartupFailure(output && typeof output === 'object' && !Array.isArray(output)
+              && 'operation' in output ? output.operation : undefined, target, execution.actionRequestId);
+          }
           return parsed.success && parsed.data.kind === 'found' && parsed.data.operation.operationId === target.operationId
             && parsed.data.operation.scope.machineId === target.machineId && parsed.data.operation.actionId === execution.actionId
             ? parsed.data.operation : undefined;
@@ -196,6 +329,16 @@ export async function observeWorkflowInvocationRecoveryEvidence(params: Readonly
         if (snapshots.some(snapshot => snapshot === undefined)) return unavailable;
         return { activity: snapshots.some(snapshot => snapshot?.state === 'running') ? 'active'
           : snapshots.some(snapshot => snapshot?.state === 'accepted') ? 'unknown' : 'not_active',
+          canReattach: true, canContinueConversation: false };
+      }
+      if (execution.awaitedWorkflows?.length) {
+        if (!params.getWorkflow) return unavailable;
+        const snapshots = await Promise.all(execution.awaitedWorkflows.map(async target => {
+          const parsed = WorkflowRunGetResultV1Schema.safeParse(await params.getWorkflow!(target.runId));
+          return parsed.success && parsed.data.run.id === target.runId ? parsed.data.run : undefined;
+        }));
+        if (snapshots.some(snapshot => snapshot === undefined)) return unavailable;
+        return { activity: snapshots.some(snapshot => snapshot && !isTerminalAutomationRunStateV3(snapshot.state)) ? 'active' : 'not_active',
           canReattach: true, canContinueConversation: false };
       }
       if (!execution.awaitedRuns?.length) return unavailable;
@@ -227,7 +370,8 @@ export async function observeWorkflowInvocationRecoveryEvidence(params: Readonly
       sessionId: execution.sessionId, ...(params.signal ? { signal: params.signal } : {}) });
     if (!authorized) return unavailable;
     const observed = await observeWorkflowSessionInputResult({ credentials: params.credentials,
-      sessionId: execution.sessionId, localId: execution.localInputId, deadlineMs: Date.now(),
+      sessionId: execution.sessionId, localId: execution.localInputId, snapshotAtMs: Date.now(),
+      resolvedSessionTarget: authorized.target,
       ...(params.signal ? { signal: params.signal } : {}) });
     if (!observed.ok || observed.sessionId !== execution.sessionId || observed.localId !== execution.localInputId) return unavailable;
     const result = classifyWorkflowSessionInputResult(observed.result, observed.replyOutcome);
@@ -243,14 +387,19 @@ export async function observeWorkflowInvocationRecoveryEvidence(params: Readonly
       if (!agentId) return evidence;
       const request = { credentials: params.credentials, machineId, requireCurrentMachine: true,
         ...(params.signal ? { signal: params.signal } : {}) };
-      const inspected = SessionContinuationInspectionV1Schema.safeParse(await callExactMachineRpc({ ...request,
-        method: RPC_METHODS.SESSION_CONTINUATION_INSPECT,
-        request: { v: 1, sourceSessionId: execution.sessionId, selection: { v: 1, agentId } },
-      }));
+      const [inspectedRaw, describedRaw] = await Promise.all([
+        callExactMachineRpc({ ...request,
+          method: RPC_METHODS.SESSION_CONTINUATION_INSPECT,
+          authorization: { kind: 'session.read', sessionId: execution.sessionId },
+          request: { v: 1, sourceSessionId: execution.sessionId, selection: { v: 1, agentId } },
+        }),
+        callExactMachineRpc({ ...request,
+          method: RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, request: { machineId, selection: 'agents' },
+        }),
+      ]);
+      const inspected = SessionContinuationInspectionV1Schema.safeParse(inspectedRaw);
       if (!inspected.success || inspected.data.type !== 'available') return evidence;
-      const described = DaemonContributionRegistryProjectionDescribeResponseSchema.safeParse(await callExactMachineRpc({ ...request,
-        method: RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, request: { machineId, selection: 'agents' },
-      }));
+      const described = DaemonContributionRegistryProjectionDescribeResponseSchema.safeParse(describedRaw);
       const capabilities = described.success ? described.data.projection.agentsById[agentId]?.capabilities?.sessions : undefined;
       if (!capabilities?.delivery.includes('newTurn')) return evidence;
       const canContinueConversation = target.rawSession.active === true
@@ -272,11 +421,18 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
   credentials: StoredCredentials;
   machineId: string;
   actionExecutor: RecoveryActionExecutor;
+  /** Rejoin the existing push-driven receipt observer without replaying the Action. */
+  observeApproval?: (input: Readonly<{ artifactId: string; actionRequestId: string; actionId: string;
+    signal?: AbortSignal }>) => Promise<unknown>;
   now?: () => number;
   observeSession?: typeof observeWorkflowSessionInputResult;
   cancelSession?: typeof cancelSessionInput;
   observeRun?: typeof observeWorkflowDetachedExecutionRunInput;
   nativeActionOperations?: Readonly<{
+    findAction?: (execution: Extract<NonNullable<WorkflowProgressEnvelopeV1['execution']>, { kind: 'action' }>,
+      signal?: AbortSignal) => Promise<Readonly<{
+        kind: 'found'; target: ActionCompletionOperation; operation: ActionOperationSnapshotV1;
+      }> | Readonly<{ kind: 'absent' }> | null>;
     findStartup?: (creationKey: string, signal?: AbortSignal) => Promise<Readonly<{
       kind: 'found'; target: ActionCompletionOperation; operation: ActionOperationSnapshotV1;
     }> | Readonly<{ kind: 'absent' }> | null>;
@@ -290,15 +446,19 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
     stop: (runId: string, signal?: AbortSignal) => Promise<unknown>;
     wait: (runId: string, signal?: AbortSignal, observation?: ActionCompletionRun['observation']) => Promise<unknown>;
   }>;
+  nativeActionWorkflows?: Readonly<{
+    get: (runId: string, signal?: AbortSignal) => Promise<unknown>;
+    cancel: (runId: string, expectedRevision: number, signal?: AbortSignal) => Promise<unknown>;
+    wait: (runId: string, signal?: AbortSignal) => Promise<unknown>;
+  }>;
 }>) {
   const now = params.now ?? Date.now;
   const observeSession = params.observeSession ?? observeWorkflowSessionInputResult;
   const cancelSession = params.cancelSession ?? cancelSessionInput;
-  const observeRun = params.observeRun ?? observeWorkflowDetachedExecutionRunInput;
   return async function observe(input: Readonly<{
     progress: import('@happier-dev/protocol').WorkflowProgressEnvelopeV1;
     run?: Readonly<{ id: string; state?: WorkflowRunSummaryV1['state'] }>;
-    index?: Readonly<{ id: string }>;
+    index?: Readonly<Pick<import('@happier-dev/protocol').WorkflowRunInvocationIndexV1, 'id' | 'lifecycle'>>;
     terminalParent: boolean;
     cancellationRequested: boolean;
     observationOnly?: boolean;
@@ -306,6 +466,7 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
     signal?: AbortSignal;
   }>): Promise<WorkflowInvocationRecoveryObservation> {
     const execution = input.progress.execution;
+    if (hasLostWorkflowActionOperation(input.progress)) return { kind: 'outcome_uncertain', code: LOST_ACTION_OPERATION_CODE };
     const stopCreatedSession = async (sessionId: string): Promise<WorkflowInvocationRecoveryObservation> => {
       if (!input.run || !input.index) return { kind: 'unresolved', code: 'workflow_execution_correspondence_missing' };
       // Physical Stop cannot retire a durable queued input: it could otherwise
@@ -355,6 +516,12 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
       return { ...observed, execution: observed.execution ?? learned };
     };
     if (!execution) {
+      // Action leaves commit correspondence before dispatch. If that CAS
+      // fails without storing it, the coordinator never releases the effect.
+      // Retire only terminal custody; preserve the recorded uncertain outcome.
+      if (input.terminalParent && input.progress.blockKind === 'action' && input.index?.lifecycle === 'outcome_uncertain') {
+        return { kind: 'outcome_uncertain', code: 'workflow_execution_correspondence_missing' };
+      }
       // An in-flight startup can fail before the Workflow observes its
       // accepted reply. An absent original owner closes observation only after
       // Session discovery; it proves neither cancellation nor lack of effects.
@@ -380,14 +547,24 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
     }
     if (execution.kind === 'session_ready') return { kind: 'completed', result: '' };
     if (execution.kind === 'action') {
-      const approval = await readWorkflowActionApprovalSettlement({ execution, read: async artifactId => {
+      const approval = input.run ? await readWorkflowActionApprovalSettlement({ runId: input.run.id, execution, read: async artifactId => {
         const observed = await params.actionExecutor.execute('approval.request.get', { artifactId }, {
           surface: 'agent', authority: 'account_automation', executionRunTargetMachineId: params.machineId,
           ...(input.signal ? { signal: input.signal } : {}),
         });
         return observed.ok ? observed.result : null;
-      } });
+      } }) : ActionApprovalRequestCreatedResultSchema.safeParse(execution.output).success
+        ? { kind: 'unresolved' as const, code: 'approval_unavailable' } : null;
       if (approval) {
+        if (approval.kind === 'unresolved' && approval.code === 'approval_required'
+          && !input.observationOnly && params.observeApproval) {
+          const receipt = ActionApprovalRequestCreatedResultSchema.parse(execution.output);
+          return { ...approval, waitForCompletion: async () => {
+            await params.observeApproval!({ artifactId: receipt.artifactId,
+              actionRequestId: execution.actionRequestId, actionId: receipt.actionId,
+              ...(input.signal ? { signal: input.signal } : {}) });
+          } };
+        }
         if (input.progress.blockKind === 'step' && execution.actionId === 'discussion.invite' && approval.kind === 'completed') {
           // A reserved slot is not a Session or a completed Workflow input.
           // Rejoin the original step's ordinary creation/admission owner.
@@ -397,23 +574,39 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
         return approval;
       }
       const id = ActionIdSchema.safeParse(execution.actionId);
+      // Native work can start before returning an acceptance/output envelope.
+      // The durable Action request identity still names that original owner;
+      // losing its observer never authorizes replay or unsolicited cancellation.
+      if (input.progress.blockKind === 'action' && id.success && getActionSpec(id.data).operation
+        && resolveActionExecutionPlacementForInput(getActionSpec(id.data), execution.input, { kind: 'workflowRun' }, 'agent') === 'machine' && !execution.awaitedOperations?.length
+        && !execution.awaitedRuns?.length && !execution.awaitedWorkflows?.length && execution.output === undefined && params.nativeActionOperations?.findAction) {
+        try {
+          const found = await params.nativeActionOperations.findAction(execution, input.signal);
+          // Positive absence retires observation custody, never proves what
+          // historical effects occurred or authorizes replaying the Action.
+          if (found?.kind === 'absent') return { kind: 'outcome_uncertain', code: LOST_ACTION_OPERATION_CODE };
+          if (found?.kind === 'found' && found.operation.actionId === execution.actionId
+            && found.operation.requestId === execution.actionRequestId
+            && found.operation.scope.machineId === found.target.machineId
+            && found.operation.operationId === found.target.operationId) {
+            const learned = { ...execution, awaitedOperations: [found.target] };
+            const observed = await observe({ ...input, progress: { ...input.progress, execution: learned } });
+            return { ...observed, execution: observed.execution ?? learned };
+          }
+        } catch { input.signal?.throwIfAborted(); }
+        // No exact receipt is not proof that an admitted effect stopped.
+        return { kind: 'unresolved', code: 'action_operation_observation_unavailable' };
+      }
       if (execution.awaitedOperations?.length) {
-        if (!id.success || execution.output === undefined) {
+        if (!id.success) {
           return { kind: 'outcome_uncertain', code: 'outcome_uncertain' };
         }
         const transport = params.nativeActionOperations;
         if (!transport) return { kind: 'unresolved', code: 'action_operation_observation_unavailable' };
         try {
-          const read = (raw: unknown, target: ActionCompletionOperation) => {
-            const parsed = ActionOperationGetV1ResponseSchema.parse(raw);
-            if (parsed.kind !== 'found' || parsed.operation.operationId !== target.operationId
-              || parsed.operation.scope.machineId !== target.machineId || parsed.operation.actionId !== execution.actionId
-              || (input.progress.blockKind === 'step' && execution.actionId === 'session.spawn_new'
-                && parsed.operation.requestId !== execution.actionRequestId)) {
-              throw new Error('action_operation_correspondence_mismatch');
-            }
-            return parsed.operation;
-          };
+          const read = (raw: unknown, target: ActionCompletionOperation) => readWorkflowActionOperationSnapshot(raw, target,
+            { actionId: execution.actionId, ...(input.progress.blockKind === 'step' && execution.actionId === 'session.spawn_new'
+              ? { startupRequestId: execution.actionRequestId } : {}) });
           const snapshots = await Promise.all(execution.awaitedOperations.map(async (target) => ({ target,
             raw: await transport.get(target, input.signal) })));
           // Persisted startup correspondence can outlive the process-local
@@ -426,11 +619,13 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
             const output = execution.output;
             const failed = readRetainedWorkflowSessionStartupFailure(output && typeof output === 'object' && !Array.isArray(output) && 'operation' in output
               ? output.operation : undefined, snapshots[0]!.target, execution.actionRequestId);
-            if (failed) return { kind: 'failed', code: failed.error?.errorCode ?? 'action_operation_failed',
-              ...(failed.error?.error ? { message: failed.error.error } : {}) };
+            if (failed) return failedOperationObservation(failed, true);
             return await recoverAbsentStartup();
           }
-          const observedOperations = snapshots.map(({ target, raw }) => ({ target, operation: read(raw, target) }));
+          const observedOperations = snapshots.flatMap(({ target, raw }) => {
+            const operation = read(raw, target);
+            return operation ? [{ target, operation }] : [];
+          });
           const uncertain = observedOperations.find(({ operation }) => operation.observation?.kind === 'outcome_uncertain');
           if (uncertain) return { kind: 'outcome_uncertain', code: uncertain.operation.observation!.code };
           if (!input.terminalParent && !input.cancellationRequested) {
@@ -450,18 +645,29 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
               waitForCompletion: async () => {
                 await Promise.all(pending.map(async ({ target }) => {
                   const operation = read(await transport.wait(target, input.signal), target);
-                  if (operation.state === 'accepted' || operation.state === 'running') throw new Error('action_operation_pending');
+                  if (operation && (operation.state === 'accepted' || operation.state === 'running')) throw new Error('action_operation_pending');
                 }));
               },
             } : {}) };
+          }
+          // Missing historical output cannot retire a still-live sibling. The
+          // existing pending wait above drains its custody before recording loss.
+          if (observedOperations.length !== snapshots.length) return { kind: 'outcome_uncertain', code: LOST_ACTION_OPERATION_CODE };
+          if (execution.output === undefined) {
+            const failed = observedOperations.find(({ operation }) => operation.state === 'failed');
+            if (failed) return failedOperationObservation(failed.operation,
+              input.progress.blockKind === 'step' && execution.actionId === 'session.spawn_new');
+            if (observedOperations.some(({ operation }) => operation.state === 'cancelled')) return { kind: 'cancelled', code: 'cancelled' };
+            // A projected native receipt proves settlement, but cannot recreate
+            // a lost Action result/acceptance envelope for completion adapters.
+            return { kind: 'outcome_uncertain', code: 'outcome_uncertain' };
           }
           // A step's cold-start operation owns startup, not its input result.
           // Open control still needs the retained executor's exact input;
           // closed control must first handle any Session created by startup.
           if (input.progress.blockKind === 'step') {
             const failed = observedOperations.find(({ operation }) => operation.state === 'failed');
-            if (failed) return { kind: 'failed', code: failed.operation.error?.errorCode ?? 'action_operation_failed',
-              ...(failed.operation.error?.error ? { message: failed.operation.error.error } : {}) };
+            if (failed) return failedOperationObservation(failed.operation, execution.actionId === 'session.spawn_new');
             if (observedOperations.some(({ operation }) => operation.state === 'cancelled')) return { kind: 'cancelled', code: 'cancelled' };
             if (execution.actionId === 'session.spawn_new' && input.run && input.index
               && execution.actionRequestId === `workflow:${input.run.id}:${input.index.id}`
@@ -498,6 +704,7 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
           if (!input.frozenActionContract?.completion) return { kind: 'outcome_uncertain', code: 'outcome_uncertain' };
           const completion = await resumeActionCompletionV1({ actionId: execution.actionId,
             completion: input.frozenActionContract.completion,
+            context: { input: execution.input },
             state: { output: execution.output, awaitedOperations: execution.awaitedOperations },
             resolveDeclaration: () => getActionSpec(id.data).completion,
             observeOperation: async (target) => observedOperations.find((entry) => entry.target.key === target.key
@@ -508,10 +715,48 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
             const consent = readProjectSetupConsentHoldV1(execution.actionId, completion.value);
             const output = ProjectCommandActionOutputV1Schema.safeParse(completion.value);
             if (consent && output.success) return { kind: 'unresolved', code: consent.code, setupConsentOutput: output.data };
+            return { kind: 'failed', code: completion.errorCode,
+              ...(completion.value === undefined ? {} : { result: completion.value }),
+              ...(completion.error === undefined ? {} : { message: completion.error }),
+              ...(completion.failureCause ? { failureCause: completion.failureCause } : {}) };
           }
           return completion.kind === 'completed' ? { kind: 'completed', result: completion.value }
             : { kind: completion.kind, code: completion.errorCode };
         } catch { return { kind: 'unresolved', code: 'action_operation_observation_unavailable' }; }
+      }
+      if (execution.awaitedWorkflows?.length) {
+        if (!id.success || execution.output === undefined || !input.frozenActionContract?.completion) {
+          return { kind: 'outcome_uncertain', code: 'outcome_uncertain' };
+        }
+        const transport = params.nativeActionWorkflows;
+        if (!transport) return { kind: 'unresolved', code: 'target_unavailable' };
+        try {
+          const snapshots = await Promise.all(execution.awaitedWorkflows.map(async target => {
+            const native = WorkflowRunGetResultV1Schema.parse(await transport.get(target.runId, input.signal));
+            if (native.run.id !== target.runId) throw new Error('workflow_correspondence_mismatch');
+            return { ...target, native };
+          }));
+          const active = snapshots.filter(({ native }) => !isTerminalAutomationRunStateV3(native.run.state));
+          if (active.length) {
+            if (!input.observationOnly && (input.terminalParent || input.cancellationRequested)) {
+              await Promise.allSettled(active.map(({ runId, native }) => transport.cancel(runId, native.run.revision, input.signal)));
+            }
+            return { kind: 'unresolved', code: 'workflow_outcome_unresolved', ...(!input.observationOnly ? { waitForCompletion: async () => {
+              // The native wait wakes reconciliation; only the completion owner settles it.
+              await Promise.all(active.map(target => transport.wait(target.runId, input.signal)));
+            } } : {}) };
+          }
+          const completion = await resumeActionCompletionV1({ actionId: execution.actionId, completion: input.frozenActionContract.completion,
+            context: { input: execution.input }, state: { output: execution.output, awaitedWorkflows: execution.awaitedWorkflows },
+            resolveDeclaration: () => getActionSpec(id.data).completion, observeWorkflow: async target => {
+              const observed = snapshots.find(snapshot => snapshot.key === target.key && snapshot.runId === target.runId);
+              if (!observed) throw new Error('workflow_correspondence_mismatch');
+              return { observation: 'terminal', matchedCondition: 'terminal', run: observed.native.run,
+                ...(observed.native.result === undefined ? {} : { result: observed.native.result }) };
+            } });
+          return completion.kind === 'completed' ? { kind: 'completed', result: completion.value }
+            : { kind: completion.kind, code: completion.errorCode };
+        } catch (error) { input.signal?.throwIfAborted(); return { kind: 'unresolved', code: readActionErrorCodeV1(error) ?? 'action_failed' }; }
       }
       if (!id.success || !execution.awaitedRuns?.length || execution.output === undefined || !input.frozenActionContract?.completion) {
         return { kind: 'outcome_uncertain', code: 'outcome_uncertain' };
@@ -547,6 +792,7 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
           };
         }
         const completion = await resumeActionCompletionV1({ actionId: execution.actionId, completion: input.frozenActionContract.completion,
+          context: { input: execution.input },
           state: { output: execution.output, awaitedRuns: execution.awaitedRuns },
           resolveDeclaration: () => getActionSpec(id.data).completion,
           observeRun: async (run) => {
@@ -555,7 +801,8 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
               : { kind: 'outcome_uncertain', code: 'execution_run_correspondence_mismatch' };
           } });
         return completion.kind === 'completed' ? { kind: 'completed', result: completion.value }
-          : { kind: completion.kind, code: completion.errorCode };
+          : { kind: completion.kind, code: completion.errorCode,
+            ...(completion.kind === 'failed' && completion.error !== undefined ? { message: completion.error } : {}) };
       } catch { return { kind: 'unresolved', code: 'execution_run_observation_unavailable' }; }
     }
     if (execution.kind === 'session') {
@@ -565,7 +812,7 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
           credentials: params.credentials,
           sessionId: execution.sessionId,
           localId: execution.localInputId,
-          deadlineMs: now(),
+          snapshotAtMs: now(),
           ...(input.signal ? { signal: input.signal } : {}),
         });
       } catch {
@@ -579,6 +826,7 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
         waitForCompletion: async () => {
           const settled = await observeSession({ credentials: params.credentials,
             sessionId: execution.sessionId, localId: execution.localInputId,
+            ...(input.run?.state === 'cancelled' ? { observeReply: false } : {}),
             ...(input.signal ? { signal: input.signal } : {}),
           });
           if (!settled.ok || settled.sessionId !== execution.sessionId || settled.localId !== execution.localInputId
@@ -588,10 +836,33 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
         },
       };
       const result = classifyWorkflowSessionInputResult(observed.result, observed.replyOutcome);
+      if (result.kind === 'pending' && input.run?.state === 'cancelled' && !input.observationOnly) {
+        // Original reply custody may be unknown after a Discussion participant
+        // is archived. Read physical custody through the same exact-input owner;
+        // this cannot settle publication or substitute an unbound final answer.
+        try {
+          const physical = await observeSession({ credentials: params.credentials,
+            sessionId: execution.sessionId, localId: execution.localInputId,
+            observeReply: false, snapshotAtMs: now(),
+            ...(input.signal ? { signal: input.signal } : {}),
+          });
+          if (physical.ok && physical.sessionId === execution.sessionId && physical.localId === execution.localInputId) {
+            const custody = classifyWorkflowSessionInputResult(physical.result, physical.replyOutcome);
+            if (custody.kind === 'needs_attention') return { ...custody, kind: 'stopped' };
+          }
+        } catch {
+          input.signal?.throwIfAborted();
+        }
+      }
       switch (result.kind) {
         case 'completed': return result;
         case 'failed': return result;
-        case 'needs_attention': return result;
+        case 'needs_attention':
+          // The exact input is terminal even when no result can be recovered.
+          // Cancel ends that result obligation; preserve its missing-result
+          // evidence while retiring physical custody through the stopped arm.
+          return input.run?.state === 'cancelled' && !input.observationOnly
+            ? { ...result, kind: 'stopped' } : result;
         case 'pending':
           if (input.observationOnly || (!input.terminalParent && !input.cancellationRequested)) {
             return { kind: 'unresolved', code: 'session_input_pending', ...completion };
@@ -623,85 +894,6 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
       }
     }
 
-    const sessionId = null;
-    let actionFailure: string | null = null;
-    let retainedRun: ReturnType<typeof ExecutionRunGetResponseSchema.parse>['run'] | undefined;
-    const stoppedCustody = () => {
-      if (!input.terminalParent || input.observationOnly || !retainedRun
-        || (retainedRun.status !== 'failed' && retainedRun.status !== 'succeeded' && retainedRun.status !== 'cancelled')
-        || retainedRun.inputTurns?.current?.state === 'active'
-        || resolveWorkflowDetachedExecutionRunInputTurn(retainedRun, execution.runId, execution.localInputId)) return null;
-      // The exact Run owner proves inactivity, not this historical input's
-      // outcome. Never copy its result or another turn's failure into the row.
-      return { kind: 'stopped' as const, code: 'execution_run_input_not_observed' };
-    };
-    const actionContext = {
-      surface: 'agent' as const,
-      authority: 'account_automation' as const,
-      executionRunTargetMachineId: params.machineId,
-      ...(input.signal ? { signal: input.signal } : {}),
-    };
-    let observed: Awaited<ReturnType<typeof observeRun>>;
-    try {
-      observed = await observeRun({
-        runId: execution.runId,
-        localInputId: execution.localInputId,
-        get: async (request) => {
-          const result = await params.actionExecutor.execute(
-            'execution.run.get',
-            { sessionId, ...request },
-            actionContext,
-          );
-          if (!result.ok) {
-            actionFailure = result.errorCode;
-            return null;
-          }
-          const parsed = ExecutionRunGetResponseSchema.safeParse(result.result);
-          retainedRun = parsed.success && parsed.data.run.runId === execution.runId ? parsed.data.run : undefined;
-          return result.result;
-        },
-      });
-    } catch {
-      return { kind: 'unresolved', code: actionFailure ?? 'execution_run_result_read_failed' };
-    }
-    if (actionFailure) return { kind: 'unresolved', code: actionFailure };
-    if (observed.kind === 'outcome_uncertain' && observed.code === 'execution_run_input_not_observed') {
-      return stoppedCustody() ?? observed;
-    }
-    if (observed.kind !== 'pending') return observed;
-    if (input.observationOnly || (!input.terminalParent && !input.cancellationRequested)) {
-      return { kind: 'unresolved', code: 'execution_run_input_pending' };
-    }
-    const { signal: _signal, ...stopContext } = actionContext;
-    const stopped = await stopWorkflowPendingExecutionRunInput({
-      runId: execution.runId,
-      localInputId: execution.localInputId,
-      stop: async () => {
-        try {
-          return await params.actionExecutor.execute(
-            'execution.run.stop',
-            { sessionId, runId: execution.runId },
-            stopContext,
-          );
-        } catch {
-          return { ok: false, errorCode: 'execution_run_stop_unavailable' };
-        }
-      },
-      get: async (request) => {
-        retainedRun = undefined;
-        const result = await params.actionExecutor.execute(
-          'execution.run.get',
-          { sessionId, ...request },
-          stopContext,
-        );
-        if (result.ok) {
-          const parsed = ExecutionRunGetResponseSchema.safeParse(result.result);
-          retainedRun = parsed.success && parsed.data.run.runId === execution.runId ? parsed.data.run : undefined;
-        }
-        return result.ok ? result.result : null;
-      },
-      observe: observeRun,
-    });
-    return stopped.kind === 'unresolved' ? stoppedCustody() ?? stopped : stopped;
+    return await observeWorkflowDetachedRunRecovery(params, { ...input, execution });
   };
 }

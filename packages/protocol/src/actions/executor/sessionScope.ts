@@ -1,8 +1,9 @@
-import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps, ActionSessionAddress, ActionSessionReferenceResolution } from './types.js';
+import type { ActionExecuteFailure, ActionExecutorContext, ActionExecutorDeps, ActionMachineRuntimeDemandV1, ActionSessionAddress, ActionSessionReferenceResolution } from './types.js';
 import { normalizeId } from './inputReading.js';
 import { readRecord, hasOwn } from '../../inputs/inputRecords.js';
 import { readWidgetDefinitionActionSessionV1 } from '../../widgets/definitionActionsV1.js';
 import { readWidgetActionSurfaceV1, readWidgetActionDestinationV1 } from '../../widgets/actionsV1.js';
+import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
 
 export function resolveSessionIdFromInput(input: unknown, ctx: ActionExecutorContext): string | null {
   const sessionId = normalizeId(readRecord(input).sessionId);
@@ -15,6 +16,14 @@ export function resolveSessionIdFromInput(input: unknown, ctx: ActionExecutorCon
   if (widgetDestination?.owner.kind === 'sessionBoard' || widgetDestination?.owner.kind === 'companion') return widgetDestination.owner.sessionId;
   const fallback = normalizeId(ctx.defaultSessionId);
   return fallback || null;
+}
+
+/** Driving existing Session work demands that Session's Machine; a Session selector declares none here. */
+export function resolveSessionDriveMachineRuntimeDemandV1(input: unknown, ctx: ActionExecutorContext): ActionMachineRuntimeDemandV1 | null {
+  const requested = readRecord(input).sessionId;
+  if (requested !== undefined && typeof requested !== 'string') return null;
+  const sessionId = resolveSessionIdFromInput(input, ctx);
+  return sessionId ? { target: { kind: 'session', sessionId }, ...(ctx.serverId ? { serverId: ctx.serverId } : {}) } : null;
 }
 
 /**
@@ -33,6 +42,16 @@ export function resolveExecutionRunScope(input: unknown, ctx: ActionExecutorCont
   return fallback || null;
 }
 
+/** Declaration projection of the same attached/detached scope used by Run execution. */
+export function resolveExecutionRunMachineRuntimeDemand(input: unknown, context: ActionExecutorContext): ActionMachineRuntimeDemandV1 | null {
+  const sessionId = resolveExecutionRunScope(input, context);
+  const machineId = context.externalActionTarget?.kind === 'machine'
+    ? context.externalActionTarget.machineId : context.executionRunTargetMachineId;
+  const target = sessionId ? { kind: 'session' as const, sessionId }
+    : machineId ? { kind: 'machine' as const, machineId } : null;
+  return target ? { target, ...(context.serverId ? { serverId: context.serverId } : {}) } : null;
+}
+
 export function withoutExecutionRunScope(input: unknown): Record<string, unknown> {
   const request = { ...readRecord(input) };
   delete request.sessionId;
@@ -41,7 +60,7 @@ export function withoutExecutionRunScope(input: unknown): Record<string, unknown
 
 export function projectSessionReferenceFailure(
   resolution: Exclude<ActionSessionReferenceResolution, Readonly<{ kind: 'unique'; address: ActionSessionAddress }>>,
-): ActionExecuteResult {
+): ActionExecuteFailure {
   if (resolution.kind === 'ambiguous') {
     return { ok: false, errorCode: 'session_id_ambiguous', error: 'session_id_ambiguous' };
   }
@@ -55,6 +74,22 @@ export function resolveServerIdForSession(deps: ActionExecutorDeps, ctx: ActionE
   const explicit = normalizeId(ctx.serverId);
   if (explicit) return explicit;
   return deps.resolveServerIdForSessionId ? deps.resolveServerIdForSessionId(sessionId) : null;
+}
+
+export async function resolveSessionControlTarget(
+  deps: ActionExecutorDeps, ctx: ActionExecutorContext, sessionId: string,
+): Promise<ActionExecuteFailure | Readonly<{ ok: true; sessionId: string; machineId: string; serverId: string | null }>> {
+  const serverId = ctx.expectedSessionAddress?.serverId ?? resolveServerIdForSession(deps, ctx, sessionId);
+  let machineId = ctx.expectedSessionMachineId;
+  if (!machineId) {
+    const status = await deps.sessionStatusGet?.({ sessionId, ...(serverId ? { serverId } : {}), context: ctx, signal: ctx.signal });
+    const refusal = readActionFailureEnvelope(status);
+    if (refusal) return refusal;
+    machineId = normalizeId(readRecord(readRecord(status).session).machineId);
+  }
+  return machineId
+    ? { ok: true, sessionId, machineId, serverId }
+    : { ok: false, errorCode: 'unavailable', error: 'unavailable' };
 }
 
 export function resolveServerIdForExecutionRunScope(

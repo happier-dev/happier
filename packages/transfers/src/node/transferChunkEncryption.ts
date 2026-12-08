@@ -6,6 +6,7 @@ import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '
 
 import { TRANSFER_CHUNK_HARD_MAX_BYTES } from './transferChunkSizeLimit.js';
 import { openAes256GcmBytes, sealAes256GcmBytes } from './aes256GcmBytes.js';
+import { createFiniteTransferEncryption, FINITE_TRANSFER_KEY_ENVELOPE_BASE64_LENGTH } from '../finiteTransferEncryption.js';
 
 const TRANSFER_CHUNK_DATA_KEY_BYTES = 32;
 const TRANSFER_CHUNK_NONCE_BYTES = 12;
@@ -31,7 +32,7 @@ function resolveBase64EncodedCharsUpperBound(bytes: number): number {
 export function resolveEncryptedTransferChunkJsonBodyMaxBytes(): number {
   return (
     resolveBase64EncodedCharsUpperBound(TRANSFER_ENCRYPTED_CHUNK_HARD_MAX_BYTES)
-    + resolveBase64EncodedCharsUpperBound(TRANSFER_ENCRYPTED_DATA_KEY_ENVELOPE_HARD_MAX_BYTES)
+    + Math.max(resolveBase64EncodedCharsUpperBound(TRANSFER_ENCRYPTED_DATA_KEY_ENVELOPE_HARD_MAX_BYTES), FINITE_TRANSFER_KEY_ENVELOPE_BASE64_LENGTH)
     + TRANSFER_CHUNK_JSON_BODY_OVERHEAD_BYTES
   );
 }
@@ -39,6 +40,9 @@ export function resolveEncryptedTransferChunkJsonBodyMaxBytes(): number {
 function defaultRandomBytes(length: number): Uint8Array {
   return new Uint8Array(randomBytes(length));
 }
+
+export const { createFiniteTransferRecipient, startFiniteTransfer, openFiniteTransfer, createFiniteUploadSender } =
+  createFiniteTransferEncryption({ randomBytes: defaultRandomBytes, openAes256GcmBytes, sealAes256GcmBytes });
 
 function buildTransferChunkAad(params: Readonly<{
   transferId: string;
@@ -148,6 +152,8 @@ export function createEncryptedTransferChunkEnvelope(params: Readonly<{
   Buffer.from(nonce).copy(encryptedChunk, 1);
   Buffer.from(ciphertextAndTag).copy(encryptedChunk, 1 + TRANSFER_CHUNK_NONCE_BYTES);
   const encryptedDataKeyEnvelope = sealEncryptedDataKeyEnvelopeV1({
+    purpose: 'transfer-key',
+    suite: 'legacy',
     dataKey,
     recipientPublicKey: parseTransferRecipientPublicKeyBase64(params.recipientPublicKeyBase64),
     randomBytes: randomBytesFn,

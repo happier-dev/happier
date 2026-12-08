@@ -1,6 +1,8 @@
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { PluginConnectedAccountAuthenticationV2Schema, QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol';
+import { createPurposeTargetResolver } from '@happier-dev/cli-common/connectedAccounts';
 import { emptyConnectedAccountCatalogRecordV1, sealConnectedAccountCatalogContentV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { prepareRunnerDaemonPluginServices } from '@/agent/runtime/session/process/runnerDaemonPluginServices';
 import { RunnerDaemonPluginServiceOperationV1Schema, decodeRunnerDaemonPluginServiceWireValueV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
@@ -9,6 +11,7 @@ import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/se
 import { createAgentSessionRunnerFactoryBinding } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { refreshActiveConnectedAccountCatalog } from '@/settings/connectedAccounts/hydrateConnectedAccountCatalog';
 import { logger } from '@/ui/logger';
 import { createActiveAccountSettingsConnectedAccountPurposeBindingStore, createConnectedAccountPurposeBindingOwner } from '../connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { createRunnerDaemonPluginServicesHost } from './runnerDaemonPluginServicesHost';
@@ -23,26 +26,48 @@ function deferred() {
     return { promise, resolve };
 }
 
-async function fixture(authorizedPurposes: readonly string[] = purposes) {
+async function fixture(authorizedPurposes: readonly string[] = purposes, selection?: 'unselected' | 'selected' | 'unavailable',
+    identity = { consumer, service }) {
+    const boundConsumer = identity.consumer;
+    const boundService = identity.service;
     const credentials = { token: 'binding-fixture', encryption: null };
     setActiveAccountSettingsSnapshot({ source: 'network', scopeKey: resolveAccountSettingsScopeKey(credentials),
         settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 7, loadedAtMs: 1, settingsSecretsReadKeys: [] });
     const unreachable = async (): Promise<never> => { throw new Error('Unbound purposes must not select or materialize a target'); };
-    // Only the Home HTTP boundary is replaced below. Catalog, binding ownership,
-    // SDK scope enforcement, runner proxy and strict wire codec all remain real.
+    // Home HTTP and account metadata transport are fixture boundaries. Catalog,
+    // target resolution, binding ownership, SDK scope, proxy and wire codec remain real.
     const owner = createConnectedAccountPurposeBindingOwner({
         store: createActiveAccountSettingsConnectedAccountPurposeBindingStore({ credentials }),
-        selectTarget: unreachable, resolveTarget: unreachable, materializeAccount: unreachable,
+        selectTarget: unreachable, resolveTarget: selection === undefined ? unreachable : createPurposeTargetResolver({
+            available: true,
+            resolveService: async () => ({ service: boundService, authentication: PluginConnectedAccountAuthenticationV2Schema.parse({
+                defaultModeId: 'token', modes: [{ id: 'token', kind: 'manual', outcomeReconciliation: 'none',
+                    fields: [{ id: 'token', title: 'Token', secret: true, schema: { type: 'string' } }] }],
+            }) }),
+            listAccounts: async () => selection === 'unavailable' ? [] : [QualifiedConnectedAccountProfileV4Schema.parse({
+                ref: { service: boundService, accountId: 'selected' }, authenticationModeId: 'token', status: 'connected',
+                revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
+                configurationReady: true, configurationRevision: null, scopes: [], displayName: 'Selected account',
+            })],
+        }), materializeAccount: unreachable,
         projectTargetAccounts: unreachable, assertTargetAccountMaterializable: unreachable,
+    });
+    const purpose = { consumer: boundConsumer, purpose: authorizedPurposes[0] };
+    const lease = selection === undefined ? undefined : owner.activatePurposeBindings({
+        subject: { kind: 'execution_run', runId: 'runner-selection', runnerPid: 123, agentId: boundConsumer.localId, isCurrent: () => true },
+        purposes: [purpose], bindings: selection === 'unselected' ? [] : [
+            { purpose, target: { kind: 'account', account: { service: boundService, accountId: 'selected' } } },
+        ],
     });
     const controller = new AbortController();
     const connectedHost = createStablePluginConnectedAccountsHost(owner);
     const connectedAccounts = connectedHost.bind({
-        plugin: { id: consumer.pluginId, version: '1.0.0' },
-        contribution: { id: consumer.localId, qualifiedId: `${consumer.pluginId}/agents/${consumer.localId}` },
+        plugin: { id: boundConsumer.pluginId, version: '1.0.0' },
+        contribution: { id: boundConsumer.localId, qualifiedId: `${boundConsumer.pluginId}/agents/${boundConsumer.localId}` },
         occurrenceId: 'binding-occurrence', correlationId: 'binding-callback', surface: 'cli',
         session: { id: 'binding-session' }, signal: controller.signal, isOccurrenceCurrent: () => !controller.signal.aborted,
-    }, authorizedPurposes.map(purpose => ({ purpose, serviceRefs: [service], operations: ['use'], materializationKinds: [] })));
+    }, authorizedPurposes.map(purpose => ({ purpose, serviceRefs: [boundService], operations: ['use'], materializationKinds: [] })),
+    lease ? { exactPurposeBindingSubjectId: lease.subjectId } : undefined);
     const unavailable = createUnavailablePluginServices();
     const services = { ...unavailable, connectedAccounts, availability: (id: Parameters<typeof unavailable.availability>[0]) =>
         id === 'connectedAccounts' ? { status: 'available' as const } : unavailable.availability(id) };
@@ -53,7 +78,7 @@ async function fixture(authorizedPurposes: readonly string[] = purposes) {
         executeCurrentGlobalAction: services.actions.execute, currentGlobalMcp: services.mcp, currentGlobalExternalSessions: services.sessions.external,
     }) });
     const binding = createAgentSessionRunnerFactoryBinding({
-        v: 1, pluginId: consumer.pluginId, pluginVersion: '1.0.0', agentId: 'acme.external-agent/agent', localAgentId: consumer.localId,
+        v: 1, pluginId: boundConsumer.pluginId, pluginVersion: '1.0.0', agentId: `${boundConsumer.pluginId}/${boundConsumer.localId}`, localAgentId: boundConsumer.localId,
         sourceCustody: { kind: 'managed', immutableGenerationId: 'binding-generation', installSource: 'localPath' },
         locator: { module: './agent.js', export: 'createRuntime', runtimeApiVersion: 1 },
         normalizedModulePath: '/plugins/acme/agent.js', loadMode: 'immutable-js',
@@ -72,9 +97,11 @@ async function fixture(authorizedPurposes: readonly string[] = purposes) {
         local: { availability: unavailable.availability, logger: unavailable.logger, sessions: unavailable.sessions,
             managedServices: unavailable.managedServices, machineProvisioners: unavailable.machineProvisioners,
             exec: unavailable.exec, interactions: unavailable.interactions, targetedContributions: unavailable.targetedContributions,
-            composerContent: unavailable.composerContent, backgroundServices: unavailable.backgroundServices },
+            composerContent: unavailable.composerContent, backgroundServices: unavailable.backgroundServices, deploymentSource: unavailable.deploymentSource },
     });
-    return { accounts: runnerServices.connectedAccounts, directAccounts: connectedAccounts, requests, async dispose() { controller.abort(); await host.dispose(); } };
+    return { accounts: runnerServices.connectedAccounts, directAccounts: connectedAccounts, requests, signal: controller.signal,
+        refreshPurposeCatalog: () => refreshActiveConnectedAccountCatalog({ credentials, key: 'purposes', readMode: 'admitted' }, true),
+        async dispose() { controller.abort(); lease?.dispose(); await host.dispose(); } };
 }
 
 function home(readCurrentness: () => Promise<void> = async () => {}) {
@@ -98,6 +125,23 @@ function home(readCurrentness: () => Promise<void> = async () => {}) {
 describe('runner qualified-purpose cold preparation through the real binding owner', () => {
     afterEach(() => { vi.restoreAllMocks(); resetActiveAccountSettingsSnapshotForTests(); });
 
+    it.each(['unselected', 'selected', 'unavailable'] as const)('round-trips admitted native selection (%s) through the runner', async selection => {
+        const f = await fixture(purposes, selection);
+        try {
+            if (selection === 'unavailable') {
+                await expect(f.accounts.resolveSelection!(purposes[0])).rejects.toMatchObject({
+                    code: 'plugin_connected_account_binding_unavailable', details: { reasonCode: 'target_unavailable' },
+                });
+            } else {
+                const direct = await f.directAccounts.resolveSelection!(purposes[0]);
+                expect(direct).toMatchObject(selection === 'unselected' ? { credentialSource: 'machineLogin' } : {
+                    credentialSource: 'connectedAccount', binding: { account: { service, accountId: 'selected' } },
+                });
+                await expect(f.accounts.resolveSelection!(purposes[0])).resolves.toEqual(direct);
+            }
+        } finally { await f.dispose(); }
+    });
+
     it.each(['sdk', 'runner'] as const)('omits undeclared purpose content from %s diagnostics without changing the refusal', async surface => {
         home();
         const log = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
@@ -114,7 +158,8 @@ describe('runner qualified-purpose cold preparation through the real binding own
     });
 
     it.each(['slow', 'failed'] as const)('settles four watches and concurrent reads after a %s Home currentness read', async variant => {
-        const log = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+        const debug = vi.spyOn(logger, 'debug').mockImplementation(() => {});
+        vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
         const entered = deferred();
         const release = deferred();
         let failing = variant === 'failed';
@@ -134,9 +179,9 @@ describe('runner qualified-purpose cold preparation through the real binding own
             await vi.waitFor(() => {
                 const requests = f.requests.filter(request => request.kind === 'plugin_connected_accounts.get_binding_v1');
                 expect(requests).toHaveLength(4);
-                for (const request of requests) expect(log.mock.calls).toContainEqual(['[connected-account-binding-stage]',
+                for (const request of requests) expect(debug.mock.calls).toContainEqual(['[connected-account-binding-stage]',
                     expect.objectContaining({ agentSessionId: 'binding-session', requestId: request.requestId, purpose: request.purpose,
-                        stage: 'consumer_lock', event: 'begin' })]);
+                        stage: 'binding_read', event: 'begin' })]);
             });
             release.resolve();
             const results = await pending;
@@ -145,11 +190,15 @@ describe('runner qualified-purpose cold preparation through the real binding own
                 expect(results.every(result => result.status === 'rejected')).toBe(true);
                 for (const result of results) if (result.status === 'rejected') expect(result.reason).toMatchObject({ code: 'plugin_connected_account_settings_unavailable' });
             }
-            // A failed Home observation releases ownership; the same invocation recovers.
+            // A published refusal remains authoritative until the catalog owner republishes.
             failing = false;
+            if (variant === 'failed') {
+                await expect(f.accounts.getBinding(purposes[0])).rejects.toMatchObject({ code: 'plugin_connected_account_settings_unavailable' });
+                expect(await f.refreshPurposeCatalog()).toMatchObject({ status: 'ready' });
+            }
             expect(await Promise.all(purposes.map(purpose => f.accounts.getBinding(purpose)))).toEqual([null, null, null, null]);
             for (const request of f.requests.filter(request => request.kind === 'plugin_connected_accounts.get_binding_v1').slice(-4)) {
-                expect(log.mock.calls).toContainEqual(['[connected-account-binding-stage]', expect.objectContaining({
+                expect(debug.mock.calls).toContainEqual(['[connected-account-binding-stage]', expect.objectContaining({
                     requestId: request.requestId, operation: 'get_binding', stage: 'dispatch', event: 'end', durationMs: expect.any(Number),
                 })]);
             }
@@ -159,6 +208,7 @@ describe('runner qualified-purpose cold preparation through the real binding own
     it('correlates pending and failed owner stages to the runner request without private error content', async () => {
         const entered = deferred();
         const release = deferred();
+        const debug = vi.spyOn(logger, 'debug').mockImplementation(() => {});
         const log = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
         home(async () => { entered.resolve(); await release.promise;
             throw Object.assign(new Error('private Home body'), { code: 'ECONNRESET', credentials: 'private-credential' }); });
@@ -168,15 +218,15 @@ describe('runner qualified-purpose cold preparation through the real binding own
             await entered.promise;
             const request = f.requests.find(request => request.kind === 'plugin_connected_accounts.get_binding_v1')!;
             const identity = { agentSessionId: 'binding-session', invocationId: 'binding-invocation', requestId: request.requestId };
-            expect(log.mock.calls).toContainEqual(['[connected-account-binding-stage]', expect.objectContaining({ ...identity, purpose: purposes[0], stage: 'account_currentness', event: 'begin' })]);
+            expect(debug.mock.calls).toContainEqual(['[connected-account-binding-stage]', expect.objectContaining({ ...identity, purpose: purposes[0], stage: 'account_currentness', event: 'begin' })]);
             release.resolve();
             expect(await pending).toMatchObject({ code: 'plugin_connected_account_settings_unavailable' });
-            for (const stage of ['authorization', 'consumer_lock', 'retained_binding', 'account_purpose_read']) {
-                expect(log.mock.calls).toContainEqual(['[connected-account-binding-stage]', expect.objectContaining({ ...identity,
+            for (const stage of ['authorization', 'binding_read', 'retained_binding', 'account_purpose_read']) {
+                expect(debug.mock.calls).toContainEqual(['[connected-account-binding-stage]', expect.objectContaining({ ...identity,
                     ...(stage === 'authorization' ? {} : { purpose: purposes[0] }), stage, event: 'begin' })]);
             }
             expect(log.mock.calls).toContainEqual(['[connected-account-binding-stage]', expect.objectContaining({ ...identity, purpose: purposes[0], stage: 'account_currentness', event: 'failure', errorCode: 'account_encryption_currentness_unavailable', durationMs: expect.any(Number) })]);
-            expect(JSON.stringify(log.mock.calls)).not.toMatch(/private Home body|private-credential|binding-fixture/);
+            expect(JSON.stringify([...debug.mock.calls, ...log.mock.calls])).not.toMatch(/private Home body|private-credential|binding-fixture/);
         } finally { release.resolve(); await pending; await f.dispose(); }
     });
 

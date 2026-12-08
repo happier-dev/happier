@@ -3,7 +3,12 @@ import { createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/ma
 import type { z } from 'zod/mini';
 import { act, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import 'fake-indexeddb/auto';
-import { PluginContributesV2Schema, PluginProjectionV2Schema, buildQualifiedPluginContributionKey, createPluginContributionIdentity, createRecipientContractDigestV1, type PluginProjectionV2, type VoiceProviderContribution } from '@happier-dev/protocol';
+import { PluginContributesV2Schema} from '@happier-dev/protocol/plugins/contributions/v2';
+import { PluginProjectionV2Schema, type PluginProjectionV2} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { buildQualifiedPluginContributionKey} from '@happier-dev/protocol/plugins/contribution-key';
+import { createPluginContributionIdentity} from '@happier-dev/protocol/plugins/contribution-identity';
+import { createRecipientContractDigestV1} from '@happier-dev/protocol/plugins/recipientContractV1';
+import { type VoiceProviderContribution } from '@happier-dev/protocol/plugins/contributions/voice';
 import { vi } from 'vitest';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished } from 'vitest';
 import type {
@@ -37,7 +42,7 @@ import { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScope
 import { createVoiceSettingsAccountTestHarness, withVoiceSettingsCredentialResource } from './voiceSettingsAccountTestHarness';
 import { ModalProvider } from '@/modal/ModalProvider';
 import { t, tLoose } from '@/text';
-import { VoiceServiceGallery, type VoiceServiceTile } from './VoiceServiceGallery';
+import type { VoiceServiceTile } from './VoiceServiceGallery';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { VoiceGlobalConnectedServicesBindingField } from './realtime/VoiceGlobalConnectedServicesBindingField';
@@ -74,9 +79,11 @@ async function renderScreen(...input: Parameters<typeof renderTestScreen>) {
     return renderTestScreen(input[0], { ...input[1], wrapper: ({ children }) => <ModalProvider>{children}</ModalProvider> });
 }
 
+
 beforeEach(async () => {
     descriptorAvailable = false;
     voiceProjectionEntries = {};
+    agentProjectionEntries = {};
     accountFixture = await createVoiceSettingsAccountTestHarness(settingsDefaults);
     onTestFinished(accountFixture.dispose);
     passiveSetupBoundary.profile = null;
@@ -120,6 +127,7 @@ let machineTarget = { daemonStateVersion: 0, isOnline: false };
 let profileReply: Partial<Profile> | null = null;
 let descriptorAvailable = false;
 let voiceProjectionEntries: NonNullable<PluginProjectionV2['familiesById']['voiceProviders']>['entriesById'] = {};
+let agentProjectionEntries: PluginProjectionV2['agentsById'] = {};
 let capabilityState: MachineCapabilitiesCacheState = { status: 'idle' };
 const pendingDetections: Array<Readonly<{ resolve(value: unknown): void; reject(error: Error): void }>> = [];
 function primeCapabilities() {
@@ -137,13 +145,19 @@ const passiveSetupBoundary = {
     get machineTarget() { return machineTarget; },
     set machineTarget(value: typeof machineTarget) {
         machineTarget = value;
+        const scope = captureActiveServerAccountScopeLifetime()?.scope ?? accountFixture.scope;
         storage.getState().applyMachines([
             ...['machine-1', 'machine-2', 'machine-online'].map(id => createMachineFixture({
                 id, active: value.isOnline, activeAt: Date.now(), daemonStateVersion: value.daemonStateVersion,
+                storageMode: 'plain',
+                access: createPlainMachineRowFixture({ id, accountId: scope.accountId }).access,
             })),
-            ...(descriptorAvailable ? [createMachineFixture({ id: 'descriptor-machine', active: true, activeAt: Date.now() })] : []),
-        ], true, { sourceServerId: accountFixture.scope.serverId });
-        observeMachinePresenceForTest(accountFixture.scope,
+            ...(descriptorAvailable ? [createMachineFixture({ id: 'descriptor-machine', active: true, activeAt: Date.now(),
+                storageMode: 'plain',
+                access: createPlainMachineRowFixture({ id: 'descriptor-machine', accountId: scope.accountId }).access,
+            })] : []),
+        ], true, { sourceServerId: scope.serverId });
+        observeMachinePresenceForTest(scope,
             ['machine-1', 'machine-2', 'machine-online', ...(descriptorAvailable ? ['descriptor-machine'] : [])]);
     },
     get state() { return capabilityState; },
@@ -166,7 +180,7 @@ const subscribeRawReadiness = (notify: () => void) => {
     rawReadinessListeners.add(notify);
     return () => { rawReadinessListeners.delete(notify); };
 };
-installSessionActionRpcBoundary(async request => {
+const machineRequests = installSessionActionRpcBoundary(async request => {
     const separator = request.method.indexOf(':');
     const machineId = request.method.slice(0, separator);
     const method = request.method.slice(separator + 1);
@@ -174,7 +188,7 @@ installSessionActionRpcBoundary(async request => {
         return DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
             protocolVersion: 1,
             projection: PluginProjectionV2Schema.parse({ v: 2, generation: 1, installedPackagesById: {},
-                agentsById: {}, actionsById: {}, toolsById: {}, commandsById: {}, resourcesById: {}, settingsById: {},
+                agentsById: agentProjectionEntries, actionsById: {}, resourcesById: {}, settingsById: {},
                 familiesById: { connectedAccounts: { family: 'connectedAccounts',
                     entriesById: descriptorAvailable ? { [CODEX_CONNECTED_SERVICE_KEY]: codexDescriptorResponse } : {} },
                     voiceProviders: { family: 'voiceProviders', entriesById: voiceProjectionEntries } } }),
@@ -196,7 +210,7 @@ installSessionActionRpcBoundary(async request => {
         for (const notify of rawReadinessListeners) notify();
         return DaemonVoiceClientRawCredentialAuthorizationInspectResponseV1Schema.parse({ ok: true,
             authorization: { pluginId: contribution.pluginId, capability: 'credentials.materialize.raw',
-                targetScope: { kind: 'account' }, subject: { kind: 'credential_access_disclosure', contribution,
+                targetScope: { kind: 'account' }, grantRequirement: 'linked', subject: { kind: 'credential_access_disclosure', contribution,
                     credentialSlotId: 'api_key', purpose: 'voice.speech', accessDeclarationDigest: 'b'.repeat(64),
                     selectedAuthorityDigest: 'c'.repeat(64), selectedRawAccessDigest: 'd'.repeat(64) },
                 authoritySource: { kind: 'machine_installation', machineId, installationId: 'installation-a' },
@@ -217,7 +231,9 @@ async function createActiveAccountLifetime(accountId: string, requestedServerUrl
     const serverUrl = requestedServerUrl ?? (await import('@/sync/domains/server/serverRuntime')).getActiveServerSnapshot().serverUrl;
     // A second Account is a logout/restore, not a second cold bootstrap of
     // the still-running Sync owner and its Account A requests.
-    await (await import('@/sync/runtime/orchestration/connectionManager')).disconnectActiveServerConnection();
+    await act(async () => {
+        await (await import('@/sync/runtime/orchestration/connectionManager')).disconnectActiveServerConnection();
+    });
     const connection = await restoreServerAccountForTest({
         serverUrl,
         accountId, request: async (url, init) => new URL(String(url)).pathname === '/v1/account/profile'
@@ -304,10 +320,10 @@ async function installCodexConnectedAccountDescriptor(external?: Readonly<{
     const { createBundledConversationRuntimes } = await import('@/voice/registry/bundledConversationRuntimes');
     const { BUNDLED_FIRST_PARTY_VOICE_CONVERSATION_RUNTIME_ENTRIES } = await import('@/voice/registry/generatedBundledVoiceRuntimeEntries');
     const lease = external ? null : createBundledConversationRuntimeHostLease();
-    const runtimes = createBundledConversationRuntimes({
+    const runtimes = (await createBundledConversationRuntimes({
         bundledEntries: BUNDLED_FIRST_PARTY_VOICE_CONVERSATION_RUNTIME_ENTRIES,
         host: external?.host ?? lease!.host,
-    });
+    }));
     onTestFinished(async () => {
         await Promise.all(runtimes.map(runtime => runtime.dispose()));
         lease?.revoke();
@@ -349,10 +365,13 @@ function checkedReadinessRow(tree: ReactTestRenderer) {
         .find(node => typeof node.props.announcement === 'string' && node.props.announcement.length > 0) ?? null;
 }
 
+/** A rendered radio host: the SDK choice rows publish `role`, the segmented billing choice `accessibilityRole`. */
+const isRadioHost = (node: Pick<ReactTestInstance, 'props'>) => node.props.accessibilityRole === 'radio' || node.props.role === 'radio';
+
 /** Query the rendered SDK radio hosts; selection, admission and callbacks remain product-owned. */
 function findProviderChoiceRow(tree: ReactTestRenderer | ReactTestInstance, query: Readonly<{ testID?: string; title?: string }>) {
     const root = 'root' in tree ? tree.root : tree;
-    const hosts = findAllHostTestInstances(root, node => node.props.accessibilityRole === 'radio');
+    const hosts = findAllHostTestInstances(root, isRadioHost);
     if (query.title) return hosts.find(node => node.props.accessibilityLabel === query.title
         || node.props.accessibilityLabel?.startsWith(`${query.title}, `)) ?? null;
     if (!query.testID) return null;
@@ -369,14 +388,51 @@ function findProviderChoiceRow(tree: ReactTestRenderer | ReactTestInstance, quer
 
 function listProviderChoiceRows(tree: ReactTestRenderer | ReactTestInstance) {
     const root = 'root' in tree ? tree.root : tree;
-    return findAllHostTestInstances(root, node => node.props.accessibilityRole === 'radio'
+    return findAllHostTestInstances(root, node => isRadioHost(node)
         && typeof node.props.testID === 'string' && node.props.testID.startsWith('settings.voice.provider.')
         && !node.props.testID.startsWith('settings.voice.provider.payWith:'));
 }
 
-/** Read what assistive technology receives from the real tile footer or billing segment. */
+/** The Conversations mode row (`settings.voice.mode.{hosted,local,external,off}`) as assistive technology reaches it. */
+function findModeRow(tree: ReactTestRenderer | ReactTestInstance, mode: 'hosted' | 'local' | 'external' | 'off') {
+    const root = 'root' in tree ? tree.root : tree;
+    return findAllHostTestInstances(root, node => isRadioHost(node) && node.props.testID === `settings.voice.mode.${mode}`)[0] ?? null;
+}
+
+/**
+ * Voice settings with External Realtime chosen on a service other than `providerId`, so the External row is open
+ * and `providerId` is one of its nested, not-yet-chosen services (its own envelope stays as fresh as `base`).
+ */
+async function externalVoiceExcept(providerId: string, base: Settings['voice'] = settingsParse({ voice: { providerId: null } }).voice) {
+    const { selectVoiceProviderOption } = await import('@/voice/registry/providerSelection');
+    const { createDefaultVoiceProviderRegistry } = await import('@/voice/registry/defaultRegistry');
+    const other = [XAI_PROVIDER_ID, OPENAI_PROVIDER_ID].find((candidate) => candidate !== providerId)!;
+    const voice = selectVoiceProviderOption(base, createDefaultVoiceProviderRegistry(), other, 'byo');
+    if (!voice) throw new Error(`Expected ${other} as the open External Realtime service`);
+    return voice;
+}
+
+/** Everything the chosen mode row's readiness facts say, as rendered text and accessible names. */
+function pipelineCardText(tree: ReactTestRenderer): string {
+    const card = findAllHostTestInstances(tree.root, node => node.props.testID === 'settings.voice.conversations.pipeline')[0];
+    if (!card) return '';
+    return findAllHostTestInstances(card, () => true)
+        .flatMap(node => [node.props.accessibilityLabel, ...[node.props.children].flat().filter(child => typeof child === 'string')])
+        .filter(value => typeof value === 'string').join(' · ');
+}
+
+/** Whether a rendered choice host refuses activation, as it announces it. */
+function isChoiceDisabled(node: ReactTestInstance | null | undefined): boolean {
+    return node?.props.accessibilityState?.disabled === true || node?.props.disabled === true;
+}
+
+/** Read what assistive technology receives from the real choice row, tile footer or billing segment. */
 function providerChoiceDetail(node: ReactTestInstance | null | undefined): string {
     if (!node) return '';
+    // A choice row names itself and says its description (readiness or what it is) as its hint.
+    if (node.props.role === 'radio') {
+        return [node.props.accessibilityLabel, node.props.accessibilityHint].filter(value => typeof value === 'string').join(' · ');
+    }
     if (node.props.testID?.startsWith('settings.voice.provider.payWith:')) {
         let parent = node.parent;
         while (parent) {
@@ -401,19 +457,22 @@ await import('./VoiceProviderSection');
 await import('./BundledConversationSettingsSection');
 
 describe('VoiceProviderSection', () => {
-    it.each([true, false])('retries withdrawn Machine presence through a fresh Home read (online=%s)', async (online) => {
+    it.each([
+        { online: true, retire: false },
+        { online: false, retire: false },
+        { online: true, retire: true },
+    ])('opens Machine selection while retaining a failed selected Machine (online=$online, retired=$retire)', async ({ online, retire }) => {
         const { VoiceProviderSection } = await import('./VoiceProviderSection');
         const { useVoiceExecutionMachinePresentation } = await import('@/voice/credentials/useExecutionMachinePresentation');
-        const { withdrawMachinePresenceForScope, captureMachinePresenceObservation } = await import('@/sync/domains/machines/reachability/machineReachability');
+        const { recordMachineRequestFailed } = await import('@/sync/domains/machines/reachability/machineReachability');
         const { readLocalConversationVoiceSettings, writeLocalConversationVoiceSettings } = await import('@/sync/domains/settings/voiceSettings');
-        passiveSetupBoundary.machineTarget = { daemonStateVersion: 1, isOnline: true };
+        passiveSetupBoundary.machineTarget = { daemonStateVersion: 1, isOnline: online };
         const defaults = readLocalConversationVoiceSettings(accountFixture.settings.voice);
         accountFixture.replaceVoice(writeLocalConversationVoiceSettings({ ...accountFixture.settings.voice,
             providerId: 'local_conversation', executionMachine: { mode: 'fixed', machineId: 'machine-1' },
         }, { ...defaults, stt: { ...defaults.stt, provider: 'local_neural',
             localNeural: { ...defaults.stt.localNeural, execution: 'daemon' } } }));
         const voice = accountFixture.settings.voice;
-        expect(voice.executionMachine).toEqual({ mode: 'fixed', machineId: 'machine-1' });
         const setVoice = vi.fn();
         const navigate = vi.fn();
         let selectionKind = '';
@@ -427,67 +486,54 @@ describe('VoiceProviderSection', () => {
                     runtimeState: 'unknown', pcmCapture: 'available' } }} />;
         }
         const screen = await renderScreen(<MountedPresenceReadiness />);
-        const response = createDeferred<Response>();
-        const request = accountFixture.request.getMockImplementation()!;
-        const { readMachineOnlineGraceMsFromEnv } = await import('@/utils/sessions/machineUtils');
-        const presenceGraceMs = readMachineOnlineGraceMsFromEnv();
-        const freshMachine = (id: string) => ({
-            ...createPlainMachineRowFixture({ id, accountId: accountFixture.scope.accountId }),
-            active: online, activeAt: online ? Date.now() : Date.now() - presenceGraceMs - 1, daemonStateVersion: 1,
-        });
-        let freshRead = false;
-        const freshReadEntered = createDeferred<void>();
-        accountFixture.request.mockImplementation((url, init) => {
-            const path = new URL(String(url)).pathname;
-            if (path === '/v1/machines') {
-                freshRead = true;
-                freshReadEntered.resolve();
-                return response.promise;
-            }
-            // Adjacent exact reads must observe the same Home fact as its census.
-            if (freshRead && path === '/v1/machines/read-batch' && init?.method === 'POST') {
-                return Promise.resolve(createMachineReadBatchResponseFixture(init.body, freshMachine));
-            }
-            if (freshRead && path === '/v1/machines/machine-1') {
-                return Promise.resolve(Response.json({ machine: freshMachine('machine-1') }));
-            }
-            return request(url, init);
-        });
-        await act(async () => { withdrawMachinePresenceForScope(accountFixture.scope); });
-        expect(selectionKind, JSON.stringify({ current: storage.getState().settings.voice.executionMachine,
-            persisted: accountFixture.persistedSettings.voice.executionMachine, initial: voice.executionMachine })).toBe('selected_unknown');
-        expect(screen.getTextContent()).toContain(tLoose('voice.readiness.execution_machine_unknown'));
-        expect(screen.getTextContent()).toContain(t('common.retry'));
-        const retry = findAllHostTestInstances(screen.tree.root, node => typeof node.props.testID === 'string'
+        await act(async () => { recordMachineRequestFailed({ ...accountFixture.scope, machineId: 'machine-1' }); });
+        expect(selectionKind).toBe('selected_unreachable');
+        expect(screen.getTextContent()).toContain(tLoose('voice.readiness.execution_machine_incompatible'));
+        if (retire) await act(async () => { retireActiveServerAccountScopeLifetime(); });
+        const recovery = findAllHostTestInstances(screen.tree.root, node => typeof node.props.testID === 'string'
             && node.props.testID.startsWith('settings.voice.conversations.pipeline')
             && node.props.testID.endsWith('.recover') && typeof node.props.onPress === 'function')[0];
-        expect(retry).toBeDefined();
-        await act(async () => { retry!.props.onPress(); });
-        await freshReadEntered.promise;
-        expect(freshRead).toBe(true);
-        await act(async () => {
-            const otherScope = { ...accountFixture.scope, accountId: 'another-account' };
-            withdrawMachinePresenceForScope(otherScope);
-            captureMachinePresenceObservation(otherScope)(['machine-1']);
-        });
-        expect(selectionKind).toBe('selected_unknown');
-        if (!online) {
-            // A fresh negative follows the existing heartbeat's grace; it does not
-            // falsify the Machine owner's monotonic presence preservation.
-            vi.useFakeTimers({ toFake: ['Date'] });
-            onTestFinished(() => { vi.useRealTimers(); });
-            vi.setSystemTime(Date.now() + presenceGraceMs * 2 + 2);
-        }
-        await act(async () => { response.resolve(Response.json([freshMachine('machine-1')])); });
-        await waitForTestEvent(screen.subscribe, () => selectionKind,
-            kind => kind === (online ? 'resolved' : 'selected_unreachable'));
-        expect(selectionKind).toBe(online ? 'resolved' : 'selected_unreachable');
-        if (!online) expect(screen.getTextContent()).toContain(tLoose('voice.readiness.execution_machine_incompatible'));
-        expect(navigate).not.toHaveBeenCalled();
+        expect(recovery).toBeDefined();
+        await pressTestInstanceAsync(recovery!);
+        expect(navigate).toHaveBeenCalledExactlyOnceWith('select_execution_machine');
+        expect(selectionKind).toBe('selected_unreachable');
         expect(setVoice).not.toHaveBeenCalled();
         expect(storage.getState().settings.voice).toBe(voice);
+        expect(accountFixture.persistedSettings.voice.executionMachine).toEqual({ mode: 'fixed', machineId: 'machine-1' });
         await screen.unmount();
-    }, 120_000);
+    });
+
+    it('matches semantic inspection and the settings model for the same unavailable Agent target', async () => {
+        const { useVoiceConversationsReadinessModel } = await import('./VoiceProviderSection');
+        const { inspectVoiceSettingsSemanticReadiness } = await import('../voiceProviderReadinessInspection');
+        accountFixture.replaceVoice({ ...accountFixture.settings.voice, providerId: 'local_conversation',
+            providers: { ...accountFixture.settings.voice.providers, local_conversation: { schemaVersion: 1,
+                config: { conversationMode: 'agent', agent: { agentSource: 'agent', agentId: 'claude' } } } } });
+        let page: ReturnType<typeof useVoiceConversationsReadinessModel> | null = null;
+        function Probe() {
+            page = useVoiceConversationsReadinessModel({ voice: accountFixture.settings.voice,
+                setVoice: accountFixture.replaceVoice, happierVoiceSupported: false, platformOs: 'web',
+                executionMachineId: null, executionMachineSelectedId: null, executionMachineSelectionKind: 'none' });
+            return null;
+        }
+        const screen = await renderScreen(<Probe />);
+        try {
+            const inspected = await inspectVoiceSettingsSemanticReadiness({ settings: accountFixture.settings,
+                purpose: 'conversation', machine: { machineId: null, selectedMachineId: null,
+                    machineLabel: null, selectionKind: 'none' }, isCurrent: () => true,
+                context: { isCurrent: () => true, readSettings: async () => accountFixture.settings, isFeatureEnabled: async () => false,
+                    mutateSettings: async () => { throw new Error('Readiness must not mutate Settings'); },
+                    services: { readConnectedAccountPurposes: async () => {
+                        await accountFixture.purposes.hydrate(accountFixture.scope);
+                        return accountFixture.purposes.value;
+                    } } } });
+            expect(inspected.readiness).toEqual(page!.selectedProviderReadiness);
+            expect(inspected.roles).toMatchObject({ think: page!.selectedLocalThinkReadiness });
+            expect(inspected.readiness.status).not.toBe('ready');
+        } finally {
+            await screen.unmount();
+        }
+    });
 
     it('retains normalized Voice input identity while propagating Machine and settings changes', async () => {
         const { useVoiceConversationsReadinessModel } = await import('./VoiceProviderSection');
@@ -553,6 +599,27 @@ describe('VoiceProviderSection', () => {
         await screen.unmount();
     });
 
+    it('projects only the selected service for a closed setup tile, with the same readiness as the full gallery', async () => {
+        const { useVoiceConversationsReadinessModel } = await import('./VoiceProviderSection');
+        accountFixture.replaceVoice({ ...accountFixture.settings.voice, providerId: 'local_conversation' });
+        const voice = accountFixture.settings.voice;
+        const frames: Record<'all' | 'selected', { tiles: readonly string[]; rows: number; readiness: unknown } | null> = { all: null, selected: null };
+        function Probe(props: Readonly<{ rowScope: 'all' | 'selected' }>) {
+            const model = useVoiceConversationsReadinessModel({ voice, setVoice: accountFixture.replaceVoice,
+                happierVoiceSupported: true, platformOs: 'web', rowScope: props.rowScope });
+            frames[props.rowScope] = { tiles: model.serviceTiles.map((tile) => tile.id), rows: model.visibleRows.length,
+                readiness: model.selectedProviderReadiness };
+            return null;
+        }
+        const screen = await renderScreen(<><Probe rowScope="all" /><Probe rowScope="selected" /></>);
+        // Home's closed tile reads the selected service's readiness and title only (the gallery opens with the panel).
+        expect(frames.all!.tiles.length).toBeGreaterThan(1);
+        expect(frames.selected!.tiles).toEqual(['local_conversation']);
+        expect(frames.selected!.rows).toBeLessThan(frames.all!.rows);
+        expect(frames.selected!.readiness).toEqual(frames.all!.readiness);
+        await screen.unmount();
+    });
+
     it('carries the declared service description through the registry and gallery independently of billing', async () => {
         const { PLUGIN_MANIFEST } = await import('@happier-dev/plugins-elevenlabs/manifest');
         const { VoiceProviderContributionSchema } = await import('@happier-dev/plugin-sdk/voice');
@@ -561,19 +628,19 @@ describe('VoiceProviderSection', () => {
         if (declaration.kind !== 'conversation' || !declaration.description) throw new Error('Expected service description');
         const { createDefaultVoiceProviderRegistry } = await import('@/voice/registry/defaultRegistry');
         expect(createDefaultVoiceProviderRegistry().get(ELEVENLABS_PROVIDER_ID)).toHaveProperty('description', declaration.description);
-        const { VoiceProviderSection } = await import('./VoiceProviderSection');
-        const screen = await renderScreen(<VoiceProviderSection
-            voice={settingsParse({ voice: { providerId: null } }).voice}
-            setVoice={accountFixture.replaceVoice}
-            happierVoiceSupported={true}
-            platformOs="web"
-        />);
-        const gallery = screen.tree.root.findByType(VoiceServiceGallery);
-        const tile = (gallery.props.tiles as readonly VoiceServiceTile[]).find(row => row.id === ELEVENLABS_PROVIDER_ID);
+        const { useVoiceConversationsReadinessModel } = await import('./VoiceProviderSection');
+        // The page's service presentation (External Realtime's choices) reads the readiness model's service facts.
+        let tiles: readonly VoiceServiceTile[] = [];
+        function Probe() {
+            tiles = useVoiceConversationsReadinessModel({ voice: settingsParse({ voice: { providerId: null } }).voice,
+                setVoice: accountFixture.replaceVoice, happierVoiceSupported: true, platformOs: 'web' }).serviceTiles;
+            return null;
+        }
+        const screen = await renderScreen(<Probe />);
+        const tile = tiles.find(row => row.id === ELEVENLABS_PROVIDER_ID);
         const expected = typeof declaration.description === 'string' ? declaration.description : declaration.description.fallback;
         expect(tile?.subtitle).toBe(expected);
-        const choice = listProviderChoiceRows(screen.tree).find(row => row.props.testID?.includes(encodeURIComponent(ELEVENLABS_PROVIDER_ID)));
-        expect(providerChoiceDetail(choice)).toContain(expected);
+        await screen.unmount();
     });
     it.each([null, 'machine-1'])('settles credential-scoped consumers through Account and Home replacement and settings remount (%s)', async (machineId) => {
         const { useVoiceConversationsReadinessModel } = await import('./VoiceProviderSection');
@@ -617,23 +684,36 @@ describe('VoiceProviderSection', () => {
         await screen.update(React.createElement(SettingsConsumers));
         await waitForTestEvent(screen.subscribe, currentAccount, accountId => accountId === 'account-navigation-other-home');
         expect(currentAccount()).toBe('account-navigation-other-home');
-        // Remounting re-observes catalogs after a gap; their owners withdraw
-        // mutation authority and revalidate before the consumers become idle.
-        const { getSavedSecretCatalogSnapshot } = await import('@/sync/store/settings/savedSecretCatalogSnapshot');
-        const { getConnectedAccountCatalogValue } = await import('@/sync/store/settings/connectedAccountCatalogSnapshot');
-        await waitForTestEvent(screen.subscribe, () => {
+        // Readiness observes its purposes catalog, but an unbound Saved Secret
+        // reader has no catalog demand and must not wait for a publication.
+        const { beginSavedSecretCatalogLoad, getSavedSecretCatalogSnapshot } =
+            await import('@/sync/store/settings/savedSecretCatalogSnapshot');
+        const { getConnectedAccountCatalogValue, subscribeConnectedAccountCatalogSnapshots } =
+            await import('@/sync/store/settings/connectedAccountCatalogSnapshot');
+        // Settlement is the catalog owners' publication, not a consumer commit:
+        // readers that do not present catalog lifecycle correctly stay idle.
+        await waitForTestEvent(subscribeConnectedAccountCatalogSnapshots, () => {
             const scope = storage.getState().settingsScope;
             if (!scope) return false;
-            const savedSecrets = getSavedSecretCatalogSnapshot(scope);
             const purposes = getConnectedAccountCatalogValue(scope, 'purposes');
-            return savedSecrets?.status === 'ready' && !savedSecrets.stale
-                && purposes.status === 'ready' && !purposes.stale;
+            return purposes.status === 'ready' && !purposes.stale;
         }, settled => settled);
+        expect(getSavedSecretCatalogSnapshot(storage.getState().settingsScope)?.data ?? null).toBeNull();
+        expect(accountFixture.request.mock.calls.filter(([url]) => {
+            const requestUrl = new URL(String(url));
+            return requestUrl.origin === 'https://voice-navigation-other.example.test'
+                && requestUrl.pathname.startsWith('/v1/account/saved-secrets/');
+        })).toEqual([]);
         const settledRenders = observedAccounts.length;
         await act(async () => {});
         await act(async () => {});
         expect(observedAccounts.slice(settledRenders).every(accountId => accountId === 'account-navigation-other-home')).toBe(true);
         expect(screen.root.findByType('CredentialNavigationProbe').props.signInAvailable).toBe(machineId !== null);
+        // A Saved Secret lifecycle publication no row reads must not re-render the readiness consumer.
+        const idleRenders = observedAccounts.length;
+        await act(async () => { beginSavedSecretCatalogLoad(storage.getState().settingsScope!); });
+        expect(getSavedSecretCatalogSnapshot(storage.getState().settingsScope)?.status).toBe('loading');
+        expect(observedAccounts.length - idleRenders).toBe(0);
     });
 
     it('does not render a second declarative settings writer for a provider-owned settings section', async () => {
@@ -790,10 +870,12 @@ describe('VoiceProviderSection', () => {
             },
         );
         const readinessHost = checkedReadinessRow(screen.tree);
-        expect(readinessHost?.props.announcement).toContain(tLoose('voice.readiness.runtime_unknown'));
+        expect(readinessHost?.props.announcement).toContain(tLoose('voice.readiness.short.cantCheck'));
+        expect(readinessHost?.props.announcement).toContain('Codex Live');
         expect(readinessHost?.props.announcement).not.toContain(tLoose('voice.readiness.actions.switch_provider'));
         // The card itself shows the checked readiness; there is no second "Setup status" row.
-        expect(screen.getTextContent()).toContain(tLoose('voice.readiness.runtime_unknown'));
+        expect(screen.getTextContent()).toContain(tLoose('voice.readiness.short.cantCheck'));
+        expect(screen.getTextContent()).toContain('Codex Live');
         expect(screen.findHostByTestId('settings.voice.provider.readiness')).toBeNull();
         const status = screen.findHostByTestId('settings.voice.provider.readiness-status');
         expect(status).not.toBeNull();
@@ -962,7 +1044,7 @@ describe('VoiceProviderSection', () => {
         expect(passiveSetupBoundary.invoke).toHaveBeenLastCalledWith('machine-2', expect.anything());
         const readiness = checkedReadinessRow(screen.tree);
         expect(readiness?.props.announcement).toContain(tLoose('voice.readiness.ready'));
-        expect(readiness?.props.announcement).not.toContain(tLoose('voice.readiness.runtime_unknown'));
+        expect(readiness?.props.announcement).not.toContain(tLoose('voice.readiness.short.cantCheck'));
     }, 120_000);
 
     it('clears a settled passive result when the active Account changes', async () => {
@@ -1030,7 +1112,7 @@ describe('VoiceProviderSection', () => {
         // Account A was unavailable; only a fresh Account B answer can be ready.
         const readiness = checkedReadinessRow(screen.tree);
         expect(readiness?.props.announcement).toContain(tLoose('voice.readiness.ready'));
-        expect(readiness?.props.announcement).not.toContain(tLoose('voice.readiness.runtime_unknown'));
+        expect(readiness?.props.announcement).not.toContain(tLoose('voice.readiness.short.cantCheck'));
     }, 120_000);
 
     it('does not display a settled passive result after the active Account lifetime restarts', async () => {
@@ -1094,14 +1176,15 @@ describe('VoiceProviderSection', () => {
 
         await freshCheckEntered.promise;
         expect(passiveSetupBoundary.invoke).toHaveBeenCalled();
-        expect(checkedReadinessRow(screen.tree)?.props.announcement).toBe(tLoose('settings.updates.checking'));
+        expect(checkedReadinessRow(screen.tree)?.props.announcement).toBe(t('profiles.requirements.checking'));
         expect(checkedReadinessRow(screen.tree)?.props.announcement).not.toContain(tLoose('voice.readiness.ready'));
         await act(async () => {
             freshCheck.resolve({ ok: true, result: { v: 1, status: 'unavailable' } });
         });
         await waitForTestEvent(screen.subscribe, () => checkedReadinessRow(screen.tree)?.props.announcement,
-            announcement => typeof announcement === 'string' && announcement.includes(tLoose('voice.readiness.runtime_unknown')));
-        expect(checkedReadinessRow(screen.tree)?.props.announcement).toContain(tLoose('voice.readiness.runtime_unknown'));
+            announcement => typeof announcement === 'string' && announcement.includes(tLoose('voice.readiness.short.cantCheck')));
+        expect(checkedReadinessRow(screen.tree)?.props.announcement).toContain(tLoose('voice.readiness.short.cantCheck'));
+        expect(checkedReadinessRow(screen.tree)?.props.announcement).toContain('Codex Live');
     }, 120_000);
 
     it('does not commit a stale passive result after the active Account lifetime restarts', async () => {
@@ -1171,14 +1254,15 @@ describe('VoiceProviderSection', () => {
             await Promise.resolve();
         });
 
-        expect(checkedReadinessRow(screen.tree)?.props.announcement).toBe(tLoose('settings.updates.checking'));
+        expect(checkedReadinessRow(screen.tree)?.props.announcement).toBe(t('profiles.requirements.checking'));
         expect(checkedReadinessRow(screen.tree)?.props.announcement).not.toContain(tLoose('voice.readiness.ready'));
         await act(async () => {
             freshCheck.resolve({ ok: true, result: { v: 1, status: 'unavailable' } });
         });
         await waitForTestEvent(screen.subscribe, () => checkedReadinessRow(screen.tree)?.props.announcement,
-            announcement => typeof announcement === 'string' && announcement.includes(tLoose('voice.readiness.runtime_unknown')));
-        expect(checkedReadinessRow(screen.tree)?.props.announcement).toContain(tLoose('voice.readiness.runtime_unknown'));
+            announcement => typeof announcement === 'string' && announcement.includes(tLoose('voice.readiness.short.cantCheck')));
+        expect(checkedReadinessRow(screen.tree)?.props.announcement).toContain(tLoose('voice.readiness.short.cantCheck'));
+        expect(checkedReadinessRow(screen.tree)?.props.announcement).toContain('Codex Live');
     }, 120_000);
 
     it('does not commit a delayed passive result after the selected daemon restarts', async () => {
@@ -1246,7 +1330,7 @@ describe('VoiceProviderSection', () => {
         expect(passiveSetupBoundary.invoke).toHaveBeenCalledTimes(2);
         const readiness = checkedReadinessRow(screen.tree);
         expect(readiness?.props.announcement).toContain(tLoose('voice.readiness.ready'));
-        expect(readiness?.props.announcement).not.toContain(tLoose('voice.readiness.runtime_unknown'));
+        expect(readiness?.props.announcement).not.toContain(tLoose('voice.readiness.short.cantCheck'));
     }, 120_000);
 
     it('keeps the first passive setup check visibly and accessibly checking until it settles', async () => {
@@ -1306,12 +1390,12 @@ describe('VoiceProviderSection', () => {
 
         await act(async () => {});
 
-        expect(screen.getTextContent()).toContain(tLoose('settings.updates.checking'));
+        expect(screen.getTextContent()).toContain(t('profiles.requirements.checking'));
         const checkingAnnouncers = tree.root.findAllByProps({
             statusTestID: 'settings.voice.provider.readiness-status',
         });
         expect(checkingAnnouncers).toHaveLength(1);
-        expect(checkingAnnouncers[0]?.props.announcement).toBe(tLoose('settings.updates.checking'));
+        expect(checkingAnnouncers[0]?.props.announcement).toBe(t('profiles.requirements.checking'));
 
         // A re-render while the check is pending shares the one in flight.
         await act(async () => {
@@ -1338,7 +1422,7 @@ describe('VoiceProviderSection', () => {
             await screen.update(render());
         });
 
-        expect(screen.getTextContent()).toContain(tLoose('settings.updates.checking'));
+        expect(screen.getTextContent()).toContain(t('profiles.requirements.checking'));
 
         await act(async () => {
             settlePassiveCheck?.({
@@ -1454,13 +1538,14 @@ describe('VoiceProviderSection', () => {
             await primeCapabilities();
             await screen.update(render());
         });
-        expect(checkedReadinessRow(tree)?.props.announcement).toContain(tLoose('voice.readiness.runtime_unknown'));
+        expect(checkedReadinessRow(tree)?.props.announcement).toContain(tLoose('voice.readiness.short.cantCheck'));
+        expect(checkedReadinessRow(tree)?.props.announcement).toContain('Codex Live');
         expect(tree.root.findAllByProps({
             statusTestID: 'settings.voice.provider.readiness-status',
         })[0]?.props.transitionKey).not.toBe(terminalTransitionKey);
     }, 120_000);
 
-    it('reports a persisted but unreachable Codex execution target as incompatible', async () => {
+    it('reports a persisted but unreachable Codex execution target as unavailable', async () => {
         const { VoiceProviderSection } = await import('./VoiceProviderSection');
         const screen = await renderScreen(React.createElement(VoiceProviderSection, {
             voice: settingsParse({ voice: {
@@ -1595,11 +1680,10 @@ describe('VoiceProviderSection', () => {
             projectedCredential: { status: 'missing' },
             hasAccountCredentialSlot: true,
             hasAccountCredentialReference: false,
-            accountCredentialApprovalRequired: true,
         }), providerId).toBe('missing');
     }, 120_000);
 
-    it('keeps a stale recipient-contract review requirement for an external provider', async () => {
+    it('keeps the canonical missing credential projection for an external provider', async () => {
         const { resolveVoiceProviderCredentialFact: resolveCredentialFact } = await import('./VoiceProviderSection');
 
         expect(resolveCredentialFact({
@@ -1607,8 +1691,7 @@ describe('VoiceProviderSection', () => {
             projectedCredential: { status: 'missing' },
             hasAccountCredentialSlot: true,
             hasAccountCredentialReference: false,
-            accountCredentialApprovalRequired: true,
-        })).toBe('approval_required');
+        })).toBe('missing');
     }, 120_000);
 
     it.each([
@@ -1772,16 +1855,19 @@ describe('VoiceProviderSection', () => {
         const { tree } = screen;
 
         const row = findProviderChoiceRow(tree, { testID: `settings.voice.provider.${encodeURIComponent(OPENAI_PROVIDER_ID)}.byo` });
-        expect(providerChoiceDetail(row)).toContain(t('settingsVoice.pages.conversations.serviceReady'));
+        // The chosen External service: a ready service states what it is (the card above says Ready), never a need.
+        expect(row?.props.accessibilityState?.checked).toBe(true);
         expect(providerChoiceDetail(row)).not.toContain(tLoose('voice.readiness.credential_unknown'));
         expect(providerChoiceDetail(row)).not.toContain(tLoose('voice.readiness.credential_missing'));
-        expect(row?.props.disabled).not.toBe(true);
+        expect(isChoiceDisabled(row)).toBe(false);
 
         await act(async () => {});
-        const readiness = checkedReadinessRow(tree);
-        expect(readiness?.props.announcement).toContain(tLoose('voice.readiness.ready'));
-        expect(readiness?.props.announcement).not.toContain(tLoose('voice.readiness.credential_unknown'));
-        expect(readiness?.props.announcement).not.toContain(tLoose('voice.readiness.credential_missing'));
+        // A ready service opens no readiness facts in its row; the readiness owner still says Ready.
+        const { VoicePipelineReadinessFacts } = await import('@/voice/settings/pipeline/VoicePipelineCard');
+        expect(tree.findAllByType(VoicePipelineReadinessFacts)[0]?.props.status.text).toContain(t('settingsVoice.pages.pipeline.ready'));
+        const readiness = pipelineCardText(tree);
+        expect(readiness).not.toContain(tLoose('voice.readiness.credential_unknown'));
+        expect(readiness).not.toContain(tLoose('voice.readiness.credential_missing'));
     }, 120_000);
 
     it('keeps ordinary OpenAI configurable when an orphaned purpose binding makes current source resolution unknown', async () => {
@@ -1831,16 +1917,15 @@ describe('VoiceProviderSection', () => {
         const { VoiceProviderSection } = await import('./VoiceProviderSection');
         const setVoice = vi.fn();
         const screen = await renderScreen(React.createElement(VoiceProviderSection, {
-            voice: settingsParse({ voice: { providerId: null } }).voice,
+            voice: await externalVoiceExcept(OPENAI_PROVIDER_ID),
             setVoice,
             happierVoiceSupported: true,
             platformOs: 'web',
         }));
         const { tree } = screen;
         const row = findProviderChoiceRow(tree, { testID: `settings.voice.provider.${encodeURIComponent(OPENAI_PROVIDER_ID)}.byo` });
-
         expect(providerChoiceDetail(row)).toContain(tLoose('voice.readiness.credential_unknown'));
-        expect(row?.props.disabled).not.toBe(true);
+        expect(isChoiceDisabled(row)).toBe(false);
         expect(row?.props.onPress).toBeTypeOf('function');
         await act(async () => {
             row?.props.onPress?.();
@@ -1902,7 +1987,6 @@ describe('VoiceProviderSection', () => {
             projectedCredential: { status: 'unknown' },
             hasAccountCredentialSlot: true,
             hasAccountCredentialReference: false,
-            accountCredentialApprovalRequired: true,
         })).toBe('unknown');
         // A projection that was never produced still falls back, because the
         // external account-credential slot is then the only evidence there is.
@@ -1922,7 +2006,6 @@ describe('VoiceProviderSection', () => {
             projectedCredential: { status: 'unknown' },
             hasAccountCredentialSlot: true,
             hasAccountCredentialReference: false,
-            accountCredentialApprovalRequired: true,
         })).toBe('unknown');
     }, 120_000);
 
@@ -1935,9 +2018,9 @@ describe('VoiceProviderSection', () => {
         async (providerId, optionId) => {
             const { VoiceProviderSection } = await import('./VoiceProviderSection');
             const setVoice = vi.fn<(next: Settings['voice']) => void>();
+            // Your own account is External Realtime: the service is a nested choice of the open External row.
             const screen = await renderScreen(React.createElement(VoiceProviderSection, {
-                // ElevenLabs is one service whose billing option is chosen beneath it once it is selected.
-                voice: settingsParse({ voice: (providerId === ELEVENLABS_PROVIDER_ID ? { providerId } : { providerId: null }) }).voice,
+                voice: await externalVoiceExcept(providerId),
                 setVoice,
                 happierVoiceSupported: true,
                 platformOs: 'web',
@@ -1945,11 +2028,9 @@ describe('VoiceProviderSection', () => {
         const { tree } = screen;
             const row = findProviderChoiceRow(tree, { testID: `settings.voice.provider.${encodeURIComponent(providerId)}.${optionId}` });
 
-            expect(row?.props?.disabled).not.toBe(true);
+            expect(isChoiceDisabled(row)).toBe(false);
             expect(row?.props?.onPress).toBeTypeOf('function');
-            if (providerId === ELEVENLABS_PROVIDER_ID) {
-                expect(row?.props.accessibilityLabel).toBe(t('settingsVoice.mode.byo'));
-            } else {
+            if (providerId !== ELEVENLABS_PROVIDER_ID) {
                 expect(providerChoiceDetail(row)).toContain(tLoose('voice.readiness.credential_missing'));
             }
             await pressTestInstanceAsync(row);
@@ -1961,15 +2042,15 @@ describe('VoiceProviderSection', () => {
                     }),
                 }),
             }));
-            if (providerId === ELEVENLABS_PROVIDER_ID) {
-                const selected = setVoice.mock.calls[0]?.[0];
-                if (!selected) throw new Error('Expected a Voice selection from the actual billing segment');
-                await screen.update(<VoiceProviderSection voice={selected} setVoice={setVoice}
-                    happierVoiceSupported platformOs="web" />);
-                expect(providerChoiceDetail(findProviderChoiceRow(tree, {
-                    testID: `settings.voice.provider.${encodeURIComponent(providerId)}.${optionId}`,
-                }))).toBe(t('settingsVoice.pages.conversations.payWithOwnDescription'));
-            }
+            // Once chosen, the service is External Realtime's checked choice; Pay with offers only this mode's ways to pay.
+            const selected = setVoice.mock.calls[0]?.[0];
+            if (!selected) throw new Error('Expected a Voice selection from the nested service choice');
+            await screen.update(<VoiceProviderSection voice={selected} setVoice={setVoice}
+                happierVoiceSupported platformOs="web" />);
+            expect(findModeRow(tree, 'external')?.props.accessibilityState?.checked).toBe(true);
+            expect(findProviderChoiceRow(tree, {
+                testID: `settings.voice.provider.${encodeURIComponent(providerId)}.${optionId}`,
+            })?.props.accessibilityState?.checked).toBe(true);
         },
         120_000,
     );
@@ -2017,12 +2098,14 @@ describe('VoiceProviderSection', () => {
         };
         const settings = await withVoiceSettingsCredentialResource(accountFixture, {
             settings: settingsParse({ voice }), declaration: entry.declaration, pluginId: entry.pluginId,
-            resourceId: 'grok-secret', approvedRecipientContractDigest: `sha256:${'0'.repeat(64)}`,
+            resourceId: 'grok-secret',
         });
         storageBoundary.settings = settings;
         onTestFinished(() => {
             storageBoundary.settings = null;
         });
+        // Grok's executable arrives through the selected Voice Machine's projection.
+        passiveSetupBoundary.machineTarget = { daemonStateVersion: 1, isOnline: true };
 
         const { VoiceProviderSection } = await import('./VoiceProviderSection');
         const screen = await renderScreen(React.createElement(VoiceProviderSection, {
@@ -2030,6 +2113,7 @@ describe('VoiceProviderSection', () => {
             setVoice: vi.fn(),
             happierVoiceSupported: true,
             platformOs: 'web',
+            executionMachineId: 'machine-1',
         }));
         const { tree } = screen;
         await act(async () => {});
@@ -2039,6 +2123,40 @@ describe('VoiceProviderSection', () => {
         expect(readiness?.props.announcement).not.toContain(tLoose('voice.readiness.actions.configure_credential'));
         expect(readiness?.props.announcement).not.toContain(tLoose('voice.readiness.credential_approval_required'));
         expect(readiness?.props.announcement).not.toContain(tLoose('voice.readiness.actions.review_credential_access'));
+
+        // A bound key being reacquired is checking, not an unchecked or ready key.
+        // Hold only the Home HTTP boundary; catalog publication and mounted readers stay real.
+        const { invalidateSavedSecretCatalog } = await import('@/sync/store/settings/savedSecretCatalogSnapshot');
+        const reached = createDeferred<void>();
+        const release = createDeferred<void>();
+        const request = accountFixture.request.getMockImplementation()!;
+        let failCatalog = false;
+        accountFixture.request.mockImplementation(async (url, init) => {
+            if (new URL(String(url)).pathname.startsWith('/v1/account/saved-secrets/resources')) {
+                reached.resolve();
+                await release.promise;
+                if (failCatalog) return Response.json({ error: 'unavailable' }, { status: 503 });
+            }
+            return request(url, init);
+        });
+        await act(async () => { invalidateSavedSecretCatalog(accountFixture.scope); });
+        const pending = refreshSavedSecretCatalog(accountFixture.scope);
+        await act(async () => { await reached.promise; });
+        expect(checkedReadinessRow(tree)?.props.announcement).toContain(t('profiles.requirements.checking'));
+        const { VoicePipelineReadinessFacts } = await import('@/voice/settings/pipeline/VoicePipelineCard');
+        expect(tree.findAllByType(VoicePipelineReadinessFacts)[0]?.props.status.text).toContain(t('profiles.requirements.checking'));
+        expect(providerChoiceDetail(findProviderChoiceRow(tree, { testID: `settings.voice.provider.${encodeURIComponent(XAI_PROVIDER_ID)}.byo` })))
+            .toContain(t('profiles.requirements.checking'));
+        await act(async () => { release.resolve(); await pending; });
+        expect(checkedReadinessRow(tree)?.props.announcement).toContain(tLoose('voice.readiness.ready'));
+        failCatalog = true;
+        await act(async () => {
+            invalidateSavedSecretCatalog(accountFixture.scope);
+            await expect(refreshSavedSecretCatalog(accountFixture.scope)).rejects.toBeInstanceOf(Error);
+        });
+        expect(checkedReadinessRow(tree)?.props.announcement).toContain(tLoose('voice.readiness.credential_unknown'));
+        expect(checkedReadinessRow(tree)?.props.announcement).not.toContain(t('profiles.requirements.checking'));
+        expect(tree.findAllByType(VoicePipelineReadinessFacts)[0]?.props.status.text).not.toContain(t('profiles.requirements.checking'));
     }, 120_000);
 
     it('does not report ElevenLabs ready when its credential is approved but its BYO agent is missing', async () => {
@@ -2058,7 +2176,7 @@ describe('VoiceProviderSection', () => {
         };
         const settings = await withVoiceSettingsCredentialResource(accountFixture, {
             settings: settingsParse({ voice }), declaration: entry.declaration, pluginId: entry.pluginId,
-            resourceId: 'elevenlabs-secret', recipientContractDigest: slot.recipientContractDigest,
+            resourceId: 'elevenlabs-secret',
         });
         storageBoundary.settings = settings;
         onTestFinished(() => {
@@ -2076,7 +2194,9 @@ describe('VoiceProviderSection', () => {
 
         await act(async () => {});
         const readiness = checkedReadinessRow(tree);
-        expect(readiness?.props.announcement).toContain(t('voice.readiness.settings_missing_required_setting', { service: 'ElevenLabs Voice' }),
+        const byoOption = entry.selectionOptions?.find(option => option.modeId === 'byo');
+        if (!byoOption) throw new Error('expected ElevenLabs own-account choice');
+        expect(readiness?.props.announcement).toContain(t('voice.readiness.settings_missing_required_setting', { service: tLoose(byoOption.titleKey) }),
         );
         expect(readiness?.props.announcement).toContain(tLoose('voice.readiness.actions.open_provider_settings'),
         );
@@ -2084,9 +2204,157 @@ describe('VoiceProviderSection', () => {
         expect(readiness?.props.announcement).not.toContain(tLoose('voice.readiness.credential_missing'));
     }, 120_000);
 
+    it.each(['session', 'agent'] as const)('uses a connected runtime and recovered inventory instead of a retained refusal for the %s Agent', async (agentSource) => {
+        const { useVoiceConversationsReadinessModel } = await import('./VoiceProviderSection');
+        const { deriveVoiceSetupFacts } = await import('../setup/voiceSetupFacts');
+        const { VoiceSetupPanel } = await import('../setup/VoiceSetupPanel');
+        const { getAcpCatalogSnapshot } = await import('@/sync/store/settings/acpCatalogSnapshot');
+        const { readLocalConversationVoiceSettings, writeLocalConversationVoiceSettings } = await import('@/sync/domains/settings/voiceSettings');
+        const { refreshMachineAgents, readMachineAgentsForScope } = await import('@/agents/machineAgents/useMachineAgents');
+        agentProjectionEntries = { claude: { id: 'claude', title: 'Claude', providerOwnedEnvironmentKeys: [],
+            identity: { pluginId: 'happier.agent.claude', localId: 'claude' },
+            capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+        } };
+        const defaults = readLocalConversationVoiceSettings(accountFixture.settings.voice);
+        const voice = writeLocalConversationVoiceSettings({ ...accountFixture.settings.voice, providerId: 'local_conversation' }, {
+            ...defaults, conversationMode: 'agent',
+            agent: { ...defaults.agent, agentSource, agentId: 'claude', agentTargetKey: 'backend:claude', agentIdentity: null },
+            stt: { ...defaults.stt, provider: 'device' }, tts: { ...defaults.tts, provider: 'device' },
+        });
+        storageBoundary.settings = settingsParse({ ...accountFixture.settings, experiments: true,
+            featureToggles: { ...accountFixture.settings.featureToggles, voice: true, 'voice.agent': true, 'execution.runs': true } });
+        accountFixture.replaceVoice(voice);
+        passiveSetupBoundary.machineTarget = { daemonStateVersion: 0, isOnline: true };
+        const { resolveRuntimeFeatureDecision } = await import('@/sync/domains/features/featureDecisionInputs');
+        expect(await resolveRuntimeFeatureDecision({ featureId: 'voice.agent' })).toMatchObject({ state: 'enabled' });
+        expect(getAcpCatalogSnapshot(accountFixture.scope)).toBeNull();
+        function ColdHome({ machineId = 'machine-1', selectedVoice = voice, open }: {
+            machineId?: string; selectedVoice?: typeof voice; open?: 'provider' | 'localAgent';
+        }) {
+            const model = useVoiceConversationsReadinessModel({ voice: selectedVoice, setVoice: vi.fn(), happierVoiceSupported: true,
+                platformOs: 'web', executionMachineId: machineId,
+                executionMachineSelectedId: machineId, executionMachineSelectionKind: 'resolved', autoCheckReadiness: open,
+                localAvailability: { browserSpeech: { support: 'cloud_only', onDevice: 'unsupported' }, daemon: {
+                    featureEnabled: true, route: 'direct', modelState: 'ready', runtimeState: 'available', pcmCapture: 'available',
+                }, nativeDevice: { requested: false } },
+            });
+            const facts = deriveVoiceSetupFacts({ providerId: voice.providerId, readiness: model.selectedProviderReadiness,
+                microphonePermission: 'granted', messages: [] });
+            return <>
+                {React.createElement('ColdHome', { readiness: model.selectedProviderReadiness, canTry: facts.canTry,
+                    checkReadiness: model.checkProviderReadiness })}
+                <VoiceSetupPanel testID="cold-home" model={{ facts, serviceTitle: 'Local Voice', serviceTiles: [],
+                    readiness: null, tryLive: false, canStart: facts.canTry, shortcutLabel: null }}
+                    actions={{ onSelectService() {}, onRecover() {}, onAllowMicrophone() {}, onOpenSystemSettings: null,
+                        onTry() {}, onDone() {}, onOpenSettings() {}, onClose() {} }} />
+            </>;
+        }
+        const screen = await renderScreen(<ColdHome />);
+        const projected = screen.tree.root.findByType('ColdHome').props;
+        expect(projected, JSON.stringify(projected)).toMatchObject({ readiness: { status: 'unavailable', code: 'runtime_unknown' }, canTry: false });
+        expect(getAcpCatalogSnapshot(accountFixture.scope)).toBeNull();
+        const { beginVoiceSessionRuntimePreparation, getVoiceSessionActiveAgentRuntime, getVoiceSessionFailedAttempt, resetVoiceSessionStoreForTests, setVoiceSessionSnapshot } = await import('@/voice/session/voiceSessionStore');
+        onTestFinished(resetVoiceSessionStoreForTests);
+        const connected = { adapterId: 'local_conversation', sessionId: 'voice-home', status: 'connected' as const,
+            mode: 'listening' as const, canStop: true, agentRuntime: {
+                serverId: accountFixture.scope.serverId, machineId: 'machine-1',
+                backendTarget: { kind: 'builtInAgent' as const, agentId: 'claude' }, ready: false,
+            }, recoveryTarget: {
+                serverId: accountFixture.scope.serverId, machineId: 'machine-1', machineLabel: 'Voice Computer',
+                agentRuntime: { pluginId: 'happier.agent.claude', localId: 'claude' },
+            } };
+        await act(async () => setVoiceSessionSnapshot(connected, null,
+            { accountScope: accountFixture.scope, conversationScope: null }));
+        expect(screen.tree.root.findByType('ColdHome').props).toMatchObject({ readiness: { code: 'runtime_unknown' }, canTry: false });
+        await act(async () => setVoiceSessionSnapshot({ ...connected, agentRuntime: { ...connected.agentRuntime, ready: true } }));
+        expect(screen.tree.root.findByType('ColdHome').props).toMatchObject({
+            readiness: { status: 'ready', code: 'ready' }, canTry: true,
+        });
+        expect(getVoiceSessionActiveAgentRuntime({ ...accountFixture.scope, accountId: 'other-account' })).toBeUndefined();
+        await act(async () => setVoiceSessionSnapshot({ ...connected, status: 'error', canStop: false }));
+        expect(screen.tree.root.findByType('ColdHome').props).toMatchObject({ readiness: { code: 'runtime_unknown' }, canTry: false });
+        await act(async () => setVoiceSessionSnapshot({ ...connected, agentRuntime: { ...connected.agentRuntime, ready: true } }));
+        await screen.update(<ColdHome machineId="machine-2" />);
+        expect(screen.tree.root.findByType('ColdHome').props).toMatchObject({ readiness: { code: 'runtime_unknown' }, canTry: false });
+        await screen.update(<ColdHome />);
+        await act(async () => setVoiceSessionSnapshot({ ...connected, status: 'disconnected', canStop: false }));
+        expect(screen.tree.root.findByType('ColdHome').props).toMatchObject({ readiness: { code: 'runtime_unknown' }, canTry: false });
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Missing Settings Account lifetime');
+        const setDetectResult = (status: 'signedOut' | 'signedIn') => {
+            capabilityState = { status: 'loaded', snapshot: { response: { protocolVersion: 1, results: {
+                'cli.claude': { ok: true, checkedAt: Date.now(), data: { agentId: 'claude', title: 'Claude', installed: true,
+                    available: true, version: '1', latestVersion: '1', update: { supported: false, command: null },
+                    platform: { supported: true }, dependencies: [],
+                    install: { available: false, mode: 'manual', sizeBytes: null, guideUrl: null },
+                    signIn: { status, loginSupport: 'login_terminal' },
+                } },
+            } } } };
+        };
+        setDetectResult('signedOut');
+        await act(async () => { await refreshMachineAgents({ serverId: lifetime.scope.serverId, machineId: 'machine-1', accountLifetime: lifetime, force: true }); });
+        expect(readMachineAgentsForScope(lifetime, 'machine-1').agents.find(agent => agent.agentId === 'claude'))
+            .toMatchObject({ state: 'needsSignIn', stale: false });
+        const countDetects = () => machineRequests.filter(request =>
+            request.method === `machine-1:${RPC_METHODS.CAPABILITIES_DETECT}`).length;
+        const initialDetects = countDetects();
+        // This one-Agent full inventory already requested the same readiness facts.
+        // A legacy response without authStatus does not require the same probe again.
+        await screen.update(<ColdHome open="provider" />);
+        await screen.update(<ColdHome />);
+        expect(countDetects() - initialDetects).toBe(0);
+        const afterFirstOpen = countDetects();
+        for (const open of ['localAgent', 'provider'] as const) {
+            await screen.update(<ColdHome open={open} />);
+            await screen.update(<ColdHome />);
+        }
+        expect(countDetects() - afterFirstOpen).toBe(0);
+        const requestsBefore = machineRequests.length;
+        await act(async () => {
+            const preparation = beginVoiceSessionRuntimePreparation({ adapterId: 'local_conversation', sessionId: 'voice-home',
+                status: 'connecting', mode: 'idle', canStop: true }, {
+                accountScope: accountFixture.scope, targetSessionAddress: null, conversationScope: null,
+            });
+            preparation.adopt({ adapterId: 'local_conversation', sessionId: 'voice-home', status: 'error', mode: 'idle', canStop: false,
+                errorCode: 'authentication_required', errorMessage: 'agent_signed_out', errorRecoveryAction: 'connect_agent',
+                recoveryTarget: { serverId: accountFixture.scope.serverId, machineId: 'machine-1', machineLabel: 'Voice Computer',
+                    agentRuntime: { pluginId: 'happier.agent.claude', localId: 'claude' } } });
+        });
+        const refused = screen.tree.root.findByType('ColdHome').props;
+        expect(refused).toMatchObject({ readiness: { status: 'needs_setup', code: 'agent_signed_out', selectedAgent: {
+            title: 'Claude', needsSignIn: true,
+        } }, canTry: false });
+        expect(machineRequests.length).toBe(requestsBefore);
+        expect(getVoiceSessionFailedAttempt('local_conversation', { ...accountFixture.scope, accountId: 'other-account' })).toBeNull();
+        expect(getVoiceSessionFailedAttempt('other-provider', accountFixture.scope)).toBeNull();
+        setDetectResult('signedIn');
+        await act(async () => { screen.tree.root.findByType('ColdHome').props.checkReadiness(); });
+        await vi.waitFor(() => expect(screen.tree.root.findByType('ColdHome').props)
+            .toMatchObject({ readiness: { code: 'ready' }, canTry: true }));
+        expect(readMachineAgentsForScope(lifetime, 'machine-1').agents.find(agent => agent.agentId === 'claude'))
+            .toMatchObject({ state: 'ready', stale: false });
+        expect(countDetects() - afterFirstOpen).toBe(1);
+        expect(getVoiceSessionFailedAttempt('local_conversation', accountFixture.scope)).toMatchObject({ errorMessage: 'agent_signed_out' });
+        expect(screen.tree.root.findByType('ColdHome').props).toMatchObject({ readiness: { status: 'ready', code: 'ready' }, canTry: true });
+        await screen.update(<ColdHome machineId="machine-2" />);
+        expect(screen.tree.root.findByType('ColdHome').props).toMatchObject({
+            readiness: { code: 'runtime_unknown', selectedAgent: { needsSignIn: false } },
+        });
+        const codexVoice = writeLocalConversationVoiceSettings(voice, { ...defaults, conversationMode: 'agent',
+            agent: { ...defaults.agent, agentSource: 'agent', agentId: 'codex', agentTargetKey: 'backend:codex', agentIdentity: null },
+            stt: { ...defaults.stt, provider: 'device' }, tts: { ...defaults.tts, provider: 'device' },
+        });
+        await screen.update(<ColdHome selectedVoice={codexVoice} />);
+        // This Machine advertises only Claude; another Agent cannot inherit its recovered readiness.
+        expect(readMachineAgentsForScope(lifetime, 'machine-1').agents.find(agent => agent.agentId === 'codex')).toBeUndefined();
+        expect(screen.tree.root.findByType('ColdHome').props).toMatchObject({
+            readiness: { code: 'runtime_incompatible' }, canTry: false,
+        });
+    });
+
     it('uses the pipeline readiness for the selected Service row, including unobserved Local prerequisites', async () => {
         const { VoiceProviderSection } = await import('./VoiceProviderSection');
-        const { VoicePipelineCard } = await import('@/voice/settings/pipeline/VoicePipelineCard');
+        const { VoicePipelineReadinessFacts } = await import('@/voice/settings/pipeline/VoicePipelineCard');
         const { readLocalConversationVoiceSettings, writeLocalConversationVoiceSettings } = await import('@/sync/domains/settings/voiceSettings');
         const defaults = readLocalConversationVoiceSettings(accountFixture.settings.voice);
         const voice = writeLocalConversationVoiceSettings({ ...accountFixture.settings.voice, providerId: 'local_conversation' }, {
@@ -2106,19 +2374,18 @@ describe('VoiceProviderSection', () => {
         const screen = await renderScreen(<VoiceProviderSection {...props} />);
         try {
             await act(async () => {});
-            const gallery = screen.tree.findAllByType(VoiceServiceGallery)[0]!;
-            const selected = (gallery.props.tiles as readonly VoiceServiceTile[]).find(tile => tile.selected)!;
-            const card = screen.tree.findAllByType(VoicePipelineCard)[0]!;
-            expect(card.props.status.text).toBe(t('settingsVoice.pages.pipeline.notChecked'));
-            expect(selected.status?.text).toBe(card.props.status.text);
-            expect(selected.status?.tone).toBe(card.props.status.tone);
+            const card = screen.tree.findAllByType(VoicePipelineReadinessFacts)[0]!;
+            // A runtime fact the check could not observe reads as such on the card; the chosen Your own stack row
+            // names the mode and never claims a readiness of its own (B1: one presentation, no disagreement).
+            expect(card.props.status.text).toBe(t('voice.readiness.short.cantCheck'));
+            const localRow = findModeRow(screen.tree, 'local');
+            expect(localRow?.props.accessibilityState?.checked).toBe(true);
+            expect(providerChoiceDetail(localRow)).not.toContain(t('settingsVoice.pages.pipeline.ready'));
             await screen.update(<VoiceProviderSection {...props} localAvailability={{ ...props.localAvailability,
                 browserSpeech: { support: 'cloud_only', onDevice: 'unsupported' } }} />);
-            const readyCard = screen.tree.findAllByType(VoicePipelineCard)[0]!;
-            const readyGallery = screen.tree.findAllByType(VoiceServiceGallery)[0]!;
-            const readyService = (readyGallery.props.tiles as readonly VoiceServiceTile[]).find(tile => tile.selected)!;
+            const readyCard = screen.tree.findAllByType(VoicePipelineReadinessFacts)[0]!;
             expect(readyCard.props.status.text).toBe(t('settingsVoice.pages.pipeline.ready'));
-            expect(readyService.status).toMatchObject({ text: readyCard.props.status.text, tone: readyCard.props.status.tone });
+            expect(providerChoiceDetail(findModeRow(screen.tree, 'local'))).not.toContain(t('voice.readiness.short.cantCheck'));
         } finally { await screen.unmount(); }
     });
 
@@ -2132,19 +2399,23 @@ describe('VoiceProviderSection', () => {
             happierVoiceSupported: true,
         }));
         const { tree } = screen;
+        // One mode chosen (External Realtime) and, inside it, every external service as one choice with one chosen.
+        const modes = (['hosted', 'local', 'external', 'off'] as const).map((mode) => findModeRow(tree, mode));
+        expect(modes.every(Boolean)).toBe(true);
+        expect(modes.filter((row) => row?.props.accessibilityState?.checked === true).map((row) => row?.props.testID))
+            .toEqual(['settings.voice.mode.external']);
         const rows = listProviderChoiceRows(tree);
         expect(rows.length).toBeGreaterThan(1);
         expect(rows.every((row) => typeof row.props.testID === 'string')).toBe(true);
         expect(rows.filter((row) => row.props.accessibilityState?.checked === true)).toHaveLength(1);
-        // One ElevenLabs service: who pays is its own choice beneath the gallery.
         expect(rows.filter((row) => row.props.testID.startsWith(`settings.voice.provider.${encodeURIComponent(ELEVENLABS_PROVIDER_ID)}.`))).toHaveLength(1);
-        const payWith = tree.findAllByType(SegmentedChoiceItem)[0];
-        expect(payWith?.props.options.map((option: { id: string }) => option.id)).toEqual(['happier', 'byo']);
+        // Pay with offers only this mode's ways to pay: ElevenLabs is your own account only, so there is no choice.
+        expect(tree.findAllByType(SegmentedChoiceItem)).toHaveLength(0);
     });
 
     it('keeps gallery tiles and Pay with to what each choice needs or means; the card owns the recovery action', async () => {
         const { VoiceProviderSection } = await import('./VoiceProviderSection');
-        const { VoicePipelineCard } = await import('@/voice/settings/pipeline/VoicePipelineCard');
+        const { VoicePipelineReadinessFacts } = await import('@/voice/settings/pipeline/VoicePipelineCard');
         const screen = await renderScreen(React.createElement(VoiceProviderSection, {
             voice: settingsParse({ voice: { providerId: ELEVENLABS_PROVIDER_ID, providers: {
                 [ELEVENLABS_PROVIDER_ID]: { schemaVersion: 2, config: elevenLabsByoConfig() },
@@ -2155,22 +2426,20 @@ describe('VoiceProviderSection', () => {
         }));
         const { tree } = screen;
         await act(async () => {});
-        const gallery = tree.findAllByType(VoiceServiceGallery)[0]!;
-        const needing = (gallery.props.tiles as readonly VoiceServiceTile[]).filter((tile) => tile.status?.tone === 'needs_you' && !tile.disabled);
+        // Each External service says what it needs in one line; the recovery action stays on the card.
+        const card = tree.findAllByType(VoicePipelineReadinessFacts)[0]!;
+        const services = listProviderChoiceRows(tree);
+        const needing = services.filter((row) => !isChoiceDisabled(row)
+            && row.props.accessibilityState?.checked !== true && typeof row.props.accessibilityHint === 'string');
         expect(needing.length).toBeGreaterThan(0);
-        for (const tile of needing) {
-            if (tile.selected) expect(tile.status!.text).toBe(tree.findAllByType(VoicePipelineCard)[0]!.props.status.text);
-            else expect(['needsSetup', 'needsKey', 'needsApproval', 'offOnServer', 'needsComputer', 'needsAddress',
-                'needsModel', 'installing', 'notInstalled', 'unavailableHere', 'needsUpdate', 'cantCheck']
-                .map(key => tLoose(`voice.readiness.short.${key}`))).toContain(tile.status!.text);
-            const rendered = findAllHostTestInstances(tree.root, node => node.props.testID === tile.testID)[0];
-            expect(rendered).not.toBeNull();
-            expect(providerChoiceDetail(rendered)).toContain(tile.status!.detail);
-            expect(readinessRecoveryLabels.every(action => !tile.status!.detail?.includes(action))).toBe(true);
+        for (const row of [...needing, ...services.filter((candidate) => candidate.props.accessibilityState?.checked === true)]) {
+            const detail = providerChoiceDetail(row);
+            expect(detail).not.toContain('voice.readiness.');
+            expect(readinessRecoveryLabels.every(action => !detail.includes(action))).toBe(true);
         }
-        const payWith = tree.findAllByType(SegmentedChoiceItem)[0];
-        const selected = payWith.props.options.find((option: Readonly<{ id: string; description?: string }>) => option.id === payWith.props.value);
-        expect(selected.description).toBe(t('settingsVoice.pages.conversations.payWithOwnDescription'));
+        expect(card.props.status.text).toEqual(expect.any(String));
+        // Pay with offers only this mode's ways to pay; ElevenLabs is your own account only.
+        expect(tree.findAllByType(SegmentedChoiceItem)).toHaveLength(0);
     });
 
     it.each([
@@ -2216,7 +2485,7 @@ describe('VoiceProviderSection', () => {
         const { tree } = screen;
 
             const unavailableRow = findProviderChoiceRow(tree, { testID: 'settings.voice.provider.selectedUnavailable' });
-            const offRow = findProviderChoiceRow(tree, { testID: 'settings.voice.provider.off' });
+            const offRow = findModeRow(tree, 'off');
             const choices = listProviderChoiceRows(tree);
             const selectedRows = choices.filter((row) => row.props.accessibilityState?.checked === true);
             const ordinaryRowsForSelectedProvider = choices
@@ -2226,9 +2495,10 @@ describe('VoiceProviderSection', () => {
             const otherProviderRow = findProviderChoiceRow(tree, { testID: `settings.voice.provider.${encodeURIComponent(OPENAI_PROVIDER_ID)}.byo` });
 
             expect(unavailableRow).toBeTruthy();
-            expect(unavailableRow?.props.accessibilityRole).toBe('radio');
+            expect(isRadioHost(unavailableRow!)).toBe(true);
             expect(unavailableRow?.props.accessibilityState?.checked).toBe(true);
-            expect(unavailableRow?.props.disabled).toBe(true);
+            expect(isChoiceDisabled(unavailableRow)).toBe(true);
+            expect(findModeRow(tree, 'external')?.props.accessibilityState?.checked).toBe(true);
             expect(unavailableRow?.props.accessibilityLabel).toEqual(expect.any(String));
             expect(unavailableRow?.props.accessibilityLabel.length).toBeGreaterThan(0);
             expect(providerChoiceDetail(unavailableRow)).toContain(tLoose(expectedReason));
@@ -2268,12 +2538,8 @@ describe('VoiceProviderSection', () => {
         );
         const { tree } = screen;
 
-        expect(
-            findProviderChoiceRow(tree, { title: tLoose('settingsVoice.mode.local') })?.props.accessibilityState?.checked,
-        ).toBeTruthy();
-        expect(
-            findProviderChoiceRow(tree, { title: tLoose('settingsVoice.mode.byo') })?.props.accessibilityState?.checked,
-        ).toBeFalsy();
+        expect(findModeRow(tree, 'local')?.props.accessibilityState?.checked).toBe(true);
+        expect(findModeRow(tree, 'external')?.props.accessibilityState?.checked).toBe(false);
     });
 
     it('keeps hosted Happier Voice visible but disabled when the server does not support it', async () => {
@@ -2296,16 +2562,15 @@ describe('VoiceProviderSection', () => {
             }),
         );
         const { tree } = screen;
-        const hostedRow = findProviderChoiceRow(tree, { title: tLoose('settingsVoice.mode.happier') });
+        const hostedRow = findModeRow(tree, 'hosted');
 
-        expect(hostedRow?.props?.disabled).toBe(true);
+        expect(isChoiceDisabled(hostedRow)).toBe(true);
         expect(hostedRow?.props?.onPress).toBeTypeOf('function');
         expect(providerChoiceDetail(hostedRow)).toContain(tLoose('settingsVoice.pages.conversations.happierBillingUnavailable'));
         // The reason alone; the recovery action lives on the card, not in a Pay with option.
         expect(readinessRecoveryLabels.every(action => !providerChoiceDetail(hostedRow).includes(action))).toBe(true);
-        expect(
-            findProviderChoiceRow(tree, { title: tLoose('settingsVoice.mode.local') }),
-        ).toBeTruthy();
+        expect(findModeRow(tree, 'local')).toBeTruthy();
+        hostedRow?.props?.onPress?.();
         expect(setVoice).not.toHaveBeenCalled();
     });
 
@@ -2333,9 +2598,9 @@ describe('VoiceProviderSection', () => {
         );
         const { tree } = screen;
 
-        const localRow = findProviderChoiceRow(tree, { title: tLoose('settingsVoice.mode.local') });
+        const localRow = findModeRow(tree, 'local');
 
-        expect(localRow?.props?.disabled).toBe(true);
+        expect(isChoiceDisabled(localRow)).toBe(true);
         expect(localRow?.props?.onPress).toBeTypeOf('function');
     });
 
@@ -2359,10 +2624,10 @@ describe('VoiceProviderSection', () => {
         );
         const { tree } = screen;
 
-        const localRow = findProviderChoiceRow(tree, { title: tLoose('settingsVoice.mode.local') });
+        const localRow = findModeRow(tree, 'local');
 
         expect(localRow).toBeTruthy();
-        expect(localRow?.props?.disabled).toBe(true);
+        expect(isChoiceDisabled(localRow)).toBe(true);
         expect(localRow?.props?.onPress).toBeTypeOf('function');
         localRow?.props?.onPress?.();
         expect(setVoice).not.toHaveBeenCalled();
@@ -2393,9 +2658,9 @@ describe('VoiceProviderSection', () => {
         );
         const { tree } = screen;
 
-        const localRow = findProviderChoiceRow(tree, { title: tLoose('settingsVoice.mode.local') });
+        const localRow = findModeRow(tree, 'local');
 
-        expect(localRow?.props?.disabled).toBe(true);
+        expect(isChoiceDisabled(localRow)).toBe(true);
         expect(localRow?.props?.onPress).toBeTypeOf('function');
     });
 
@@ -2425,9 +2690,9 @@ describe('VoiceProviderSection', () => {
         );
         const { tree } = screen;
 
-        const localRow = findProviderChoiceRow(tree, { title: tLoose('settingsVoice.mode.local') });
+        const localRow = findModeRow(tree, 'local');
 
-        expect(localRow?.props?.disabled).not.toBe(true);
+        expect(isChoiceDisabled(localRow)).toBe(false);
         localRow?.props?.onPress?.();
         expect(setVoice).toHaveBeenCalledWith(expect.objectContaining({
             providerId: 'local_conversation',
@@ -2462,8 +2727,8 @@ describe('VoiceProviderSection', () => {
         );
         const { tree } = screen;
 
-        const localRow = findProviderChoiceRow(tree, { title: tLoose('settingsVoice.mode.local') });
-        expect(localRow?.props?.disabled).not.toBe(true);
+        const localRow = findModeRow(tree, 'local');
+        expect(isChoiceDisabled(localRow)).toBe(false);
         localRow?.props?.onPress?.();
         expect(setVoice).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'local_conversation' }));
     });
@@ -2493,8 +2758,8 @@ describe('VoiceProviderSection', () => {
         );
         const { tree } = screen;
 
-        const localRow = findProviderChoiceRow(tree, { title: tLoose('settingsVoice.mode.local') });
-        expect(localRow?.props?.disabled).not.toBe(true);
+        const localRow = findModeRow(tree, 'local');
+        expect(isChoiceDisabled(localRow)).toBe(false);
         localRow?.props?.onPress?.();
         expect(setVoice).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'local_conversation' }));
     });
@@ -2629,11 +2894,12 @@ describe('VoiceProviderSection', () => {
             );
         const { tree } = screen;
 
-            const localRow = findProviderChoiceRow(tree, { title: tLoose('settingsVoice.mode.local') });
+            // The selected Your own stack's readiness is the card's (the mode row names the mode only).
+            const cardText = pipelineCardText(tree);
             if (expectedCode === null) {
-                expect(providerChoiceDetail(localRow)).not.toContain('voice.readiness');
+                expect(cardText).not.toContain('voice.readiness');
             } else {
-                expect(providerChoiceDetail(localRow)).toContain(tLoose(expectedCode));
+                expect(cardText).toContain(tLoose(expectedCode));
             }
         },
         120_000,
@@ -2901,13 +3167,13 @@ describe('VoiceProviderSection', () => {
         const sttReady = await withVoiceSettingsCredentialResource(accountFixture, {
             settings: settingsParse({ voice }),
             pluginId: 'happier.voice.google', declaration: sttDeclaration,
-            resourceId: 'google-stt-secret', recipientContractDigest: sttEntry?.accountCredentialSlot?.recipientContractDigest,
+            resourceId: 'google-stt-secret',
             machineId: 'machine-online',
         });
         const ready = await withVoiceSettingsCredentialResource(accountFixture, {
             settings: sttReady,
             pluginId: 'happier.voice.google', declaration: ttsDeclaration,
-            resourceId: 'google-tts-secret', recipientContractDigest: ttsEntry?.accountCredentialSlot?.recipientContractDigest,
+            resourceId: 'google-tts-secret',
             machineId: 'machine-online',
         });
         rawCredentialReadiness.mockClear();
@@ -3068,7 +3334,7 @@ describe('VoiceProviderSection', () => {
             settings = await withVoiceSettingsCredentialResource(accountFixture, {
                 settings,
                 pluginId: 'happier.voice.google', declaration,
-                resourceId: `${localId}-secret`, recipientContractDigest: entry?.accountCredentialSlot?.recipientContractDigest,
+                resourceId: `${localId}-secret`,
                 machineId: 'machine-online',
             });
         }
@@ -3123,7 +3389,7 @@ describe('VoiceProviderSection', () => {
             .map((call) => (call as unknown as [{ localId: string }])[0].localId);
         await waitForTestEvent(subscribeRawReadiness, checkedContributions, checked => checked.includes('google-cloud-tts'));
         await waitForTestEvent(screen.subscribe, () => checkedReadinessRow(screen.tree)?.props.announcement,
-            announcement => typeof announcement === 'string' && announcement !== tLoose('settings.updates.checking'));
+            announcement => typeof announcement === 'string' && announcement !== t('profiles.requirements.checking'));
         // The hub's observer-free interval requires fresh catalog authority.
         // Each readiness invalidation may recheck speech; an unchanged render
         // after those real transitions must share the established result.
@@ -3166,7 +3432,8 @@ describe('VoiceProviderSection', () => {
             hostLease.revoke();
         });
         const screen = await renderScreen(React.createElement(VoiceProviderSection, {
-            voice: settingsParse({ voice: { providerId: null } }).voice,
+            // External Realtime open on another service, so this provider is one of its nested choices.
+            voice: await externalVoiceExcept(''),
             setVoice: vi.fn(),
             happierVoiceSupported: true,
             platformOs: 'web',
@@ -3303,15 +3570,14 @@ describe('VoiceProviderSection', () => {
         }));
         const { tree } = screen;
 
-        const select = findTestInstanceByTypeWithProps(tree, DropdownMenu, {
-            selectedId: JSON.stringify('calm'),
-        });
-        expect(select?.props.itemTrigger.title).toBe('Provider voice');
-        expect(select?.props.items.map((item: Readonly<{ title: string }>) => item.title)).toEqual([
+        // Two short options are one segmented row (DESIGN), not a dropdown.
+        const row = findTestInstanceByTypeWithProps(tree, SegmentedChoiceItem, { title: 'Provider voice' });
+        expect(row?.props.value).toBe(JSON.stringify('calm'));
+        expect(row?.props.options.map((option: Readonly<{ label: string }>) => option.label)).toEqual([
             'Calm',
             'Bright',
         ]);
-        await act(async () => select?.props.onSelect(JSON.stringify('bright')));
+        await act(async () => row?.props.onChange(JSON.stringify('bright')));
         expect(setVoice).toHaveBeenCalledWith(expect.objectContaining({
             providerId,
             providers: expect.objectContaining({
@@ -3466,7 +3732,8 @@ describe('VoiceProviderSection', () => {
         };
 
         const screen = await renderScreen(React.createElement(VoiceProviderSection, {
-            voice: settingsParse({ voice: { providerId: null } }).voice,
+            // External Realtime open on another service, so this provider is one of its nested choices.
+            voice: await externalVoiceExcept(''),
             setVoice: vi.fn(),
             happierVoiceSupported: true,
             platformOs: 'web',
@@ -3480,7 +3747,7 @@ describe('VoiceProviderSection', () => {
         // the credential is configurable once the row can be selected. A
         // bundled row in this exact state stays selectable; provenance is not
         // evidence about whether a credential can be supplied.
-        expect(row.props.disabled).not.toBe(true);
+        expect(isChoiceDisabled(row)).toBe(false);
     }, 120_000);
 
     it('keeps a dormant external SavedSecret edit standalone while Connected Account is selected', async () => {
@@ -3761,7 +4028,7 @@ describe('VoiceProviderSection', () => {
         const version = storage.getState().settingsVersion;
         expect(version).not.toBeNull();
         await act(async () => field?.props.onChange(binding, version));
-        await waitForTestEvent(screen.subscribe, () => expect(accountFixture.persistedSettings.voice).toMatchObject({
+        await waitForTestEvent(accountFixture.subscribe, () => expect(accountFixture.persistedSettings.voice).toMatchObject({
             providerId,
             providers: {
                 [providerId]: {
@@ -3813,7 +4080,7 @@ describe('VoiceProviderSection', () => {
         const version = storage.getState().settingsVersion;
         expect(version).not.toBeNull();
         await act(async () => fields[0]?.props.onChange(binding, version));
-        await waitForTestEvent(screen.subscribe, () => expect(accountFixture.persistedSettings.voice).toMatchObject({
+        await waitForTestEvent(accountFixture.subscribe, () => expect(accountFixture.persistedSettings.voice).toMatchObject({
             providerId: CODEX_PROVIDER_ID,
             providers: {
                 [CODEX_PROVIDER_ID]: {

@@ -7,7 +7,8 @@ import { createSessionLiveWorkProducer } from './sessionLiveWorkProducer';
 import { waitForChangeOrDeadline } from './waitForChangeOrDeadline';
 import { createActionOperationStore } from '../actionOperations/actionOperationStore';
 
-import { createManagedActivityInventory, createLiveWorkProducerGroup, readWorkspaceSessionIdle, type LiveWorkProducerV1, type LiveWorkItemV1 } from './managedActivity';
+import { createManagedActivityInventory, createLiveWorkProducerGroup, readMachineMaintenanceAdmission, readWorkspaceSessionIdle, type LiveWorkProducerV1, type LiveWorkItemV1 } from './managedActivity';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 function producer() {
     let items: readonly LiveWorkItemV1[] = [];
@@ -25,6 +26,149 @@ function producer() {
 }
 
 describe('managed activity inventory', () => {
+    it('delivers the assembled material facts to natural-boundary consumers without a second read', async () => {
+        const operations = createActionOperationStore();
+        operations.create({ operationId: 'finite', actionId: 'projects.compute.exec', title: 'Work',
+            scope: { accountId: 'member', machineId: 'machine' }, cancellation: 'supported', inputIdentity: '{}' });
+        const inventory = createManagedActivityInventory({ producers: [{ read: operations.readLiveWork, subscribe: operations.subscribe }] });
+        const facts: unknown[] = [];
+        // Rest args preserve valid RED against the prior zero-argument listener
+        // signature: missing facts are the defect, not a TypeScript setup error.
+        const detach = inventory.subscribeFacts((...args: unknown[]) => { facts.push(args[0]); });
+        try {
+            const initial = await inventory.read();
+            expect(facts).toEqual([initial]);
+            operations.succeed('finite', {});
+            await nextTurn();
+            expect(facts).toHaveLength(2);
+            expect(facts[1]).toMatchObject({ coverage: 'complete', items: [expect.objectContaining({ state: 'settled', actionOperationId: 'finite' })] });
+        } finally { detach(); inventory.dispose(); }
+    });
+    it('reads the accepted decision without starting observations and fails closed while idle is invalidated', async () => {
+        let now = 10;
+        const scope = { accountId: 'owner', machineId: 'machine' };
+        const operations = createActionOperationStore({ now: () => now });
+        const inventory = createManagedActivityInventory({
+            producers: [{ read: operations.readLiveWork, subscribe: operations.subscribe }], now: () => now,
+        });
+        try {
+            expect(inventory.getCurrentDecision()).toEqual({ kind: 'unknown', reasons: ['coverage_unknown'] });
+            await nextTurn();
+            expect(inventory.getCurrentDecision()).toEqual({ kind: 'unknown', reasons: ['coverage_unknown'] });
+            expect(await inventory.readDecision()).toEqual({ kind: 'idle', since: 10 });
+            expect(inventory.getCurrentDecision()).toEqual({ kind: 'idle', since: 10 });
+            now = 20;
+            operations.create({ operationId: 'finite', actionId: 'projects.compute.exec', scope,
+                title: 'Work', cancellation: 'supported', inputIdentity: '{}' });
+            expect(inventory.getCurrentDecision()).toEqual({ kind: 'unknown', reasons: ['coverage_unknown'] });
+            now = 30;
+            operations.succeed('finite', {});
+            expect(inventory.getCurrentDecision()).toEqual({ kind: 'unknown', reasons: ['coverage_unknown'] });
+            expect(await inventory.readDecision()).toEqual({ kind: 'idle', since: 30 });
+            expect(inventory.getCurrentDecision()).toEqual({ kind: 'idle', since: 30 });
+        } finally { inventory.dispose(); }
+    });
+    it('keeps a settled minute silent through real operation metadata and Session observations without missing same-turn work', async () => {
+        let now = 100;
+        const scope = { accountId: 'owner', machineId: 'machine' };
+        const operations = createActionOperationStore({ now: () => now });
+        operations.create({ operationId: 'waiting', actionId: 'machines.managed.power.set', scope,
+            title: 'Waiting', cancellation: 'supported', inputIdentity: '{}' });
+        operations.updateProgress('waiting', { kind: 'phase', phase: 'managed.intent.waiting-idle', label: 'Waiting' });
+        const sessions = createSessionLiveWorkProducer({ readSessions: () => [], readActivity: async () => ({
+            session: 'settled', input: 'settled', agents: 'settled', attention: 'settled',
+        }) });
+        const inventory = createManagedActivityInventory({ producers: [sessions,
+            { read: operations.readLiveWork, subscribe: operations.subscribe }], now: () => now });
+        const decisions: unknown[] = [];
+        let facts = 0;
+        const unsubscribe = inventory.subscribe(decision => { decisions.push(decision); });
+        const unsubscribeFacts = inventory.subscribeFacts(() => { facts++; });
+        try {
+            expect(await inventory.readDecision()).toEqual({ kind: 'idle', since: 100 });
+            decisions.length = 0;
+            facts = 0;
+            for (let second = 1; second <= 60; second++) {
+                now = 100 + second * 1_000;
+                operations.updateProgress('waiting', { kind: 'phase', phase: 'managed.intent.waiting-idle', label: `Waiting ${second}` });
+                operations.updateSubject('waiting', { domainRef: { kind: 'managedMachine', id: `resource-${second}`,
+                    controller: { machineId: 'controller', installationId: 'installation' } } });
+                const current = operations.get(scope, 'waiting')!;
+                operations.project({ ...current, revision: current.revision + 1 });
+                sessions.notifyChanged('observation');
+                await inventory.read();
+            }
+            expect({ decisions: decisions.length, facts }).toEqual({ decisions: 0, facts: 0 });
+            expect(await inventory.readDecision()).toEqual({ kind: 'idle', since: 100 });
+
+            now += 1_000;
+            operations.create({ operationId: 'finite', actionId: 'projects.compute.exec', scope,
+                title: 'Work', cancellation: 'supported', inputIdentity: '{}' });
+            operations.succeed('finite', {});
+            expect(await inventory.readDecision()).toEqual({ kind: 'idle', since: now });
+            expect(decisions).toEqual([{ kind: 'idle', since: now }]);
+            expect(facts).toBe(1);
+
+            const settledSince = now;
+            now += 24 * 60 * 60 * 1_000 + 1;
+            operations.list(scope);
+            expect(await inventory.readDecision()).toEqual({ kind: 'idle', since: settledSince });
+            expect(decisions).toHaveLength(1);
+            expect(facts).toBe(2);
+        } finally { unsubscribe(); unsubscribeFacts(); inventory.dispose(); }
+    });
+    it('keeps resident services busy for retention while maintenance reads fresh facts and excludes only its Action', async () => {
+        const service: LiveWorkItemV1 = { category: 'service', ownerRef: 'deployed-db', attribution: { kind: 'unknown' },
+            state: 'active', lifecyclePurpose: 'deployment', serviceActivity: 'residency' };
+        const source = producer();
+        source.change([service]);
+        const operations = createActionOperationStore();
+        const inventory = createManagedActivityInventory({ producers: [source.source,
+            { read: operations.readLiveWork, subscribe: operations.subscribe }] });
+        try {
+            expect(await inventory.readDecision()).toEqual({ kind: 'busy', reasons: ['service'] });
+            expect(await readMachineMaintenanceAdmission(inventory)).toEqual({ kind: 'eligible' });
+            for (const lifecyclePurpose of ['development', 'infrastructure'] as const) {
+                source.change([{ ...service, lifecyclePurpose }]);
+                expect(await readMachineMaintenanceAdmission(inventory)).toEqual({ kind: 'eligible' });
+            }
+            source.change([{ ...service, serviceActivity: 'transition' }]);
+            expect(await readMachineMaintenanceAdmission(inventory)).toEqual({ kind: 'blocked', reasons: ['service'] });
+            source.change([service]);
+            for (const operationId of ['reboot', 'other']) operations.create({ operationId, actionId: 'projects.compute.exec',
+                scope: { accountId: 'owner', machineId: 'machine' }, title: 'Work', cancellation: 'supported', inputIdentity: operationId });
+            expect(await readMachineMaintenanceAdmission(inventory, { excludeOperationId: 'reboot' }))
+                .toEqual({ kind: 'blocked', reasons: ['finite'] });
+            operations.succeed('other', {});
+            expect(await readMachineMaintenanceAdmission(inventory, { excludeOperationId: 'reboot' })).toEqual({ kind: 'eligible' });
+            source.change([{ ...service, ownerRef: 'reboot', serviceActivity: 'transition' }]);
+            expect(await readMachineMaintenanceAdmission(inventory, { excludeOperationId: 'reboot' }))
+                .toEqual({ kind: 'blocked', reasons: ['service'] });
+            source.change([service], 'unknown');
+            expect(await readMachineMaintenanceAdmission(inventory, { excludeOperationId: 'reboot' }))
+                .toEqual({ kind: 'unknown', reasons: ['coverage_unknown'] });
+        } finally { inventory.dispose(); }
+    });
+    it('publishes only changed service activity facts while retaining a busy retention decision', async () => {
+        const source = producer();
+        const service = { category: 'service' as const, ownerRef: 'deployed-db', attribution: { kind: 'unknown' as const },
+            state: 'active' as const, lifecyclePurpose: 'deployment' as const, serviceActivity: 'residency' as const };
+        source.change([service]);
+        const inventory = createManagedActivityInventory({ producers: [source.source] });
+        let publications = 0;
+        const unsubscribe = inventory.subscribeFacts(() => { publications++; });
+        try {
+            await inventory.read();
+            publications = 0;
+            for (let index = 0; index < 100; index++) await inventory.read();
+            expect(publications).toBe(0);
+            const transition = { ...service, serviceActivity: 'transition' as const };
+            source.change([transition]);
+            await inventory.read();
+            expect(publications).toBe(1);
+            expect(await inventory.readDecision()).toEqual({ kind: 'busy', reasons: ['service'] });
+        } finally { unsubscribe(); inventory.dispose(); }
+    });
     it('refreshes every Session for explicit confirmation during a partial passive read and retires its late idle reply', async () => {
         const passiveRequest = createDeferred();
         const passiveTransportCompleted = createDeferred();
@@ -56,7 +200,7 @@ describe('managed activity inventory', () => {
         if (!address || typeof address === 'string') throw new Error('HTTP transport address unavailable');
         let sourceObservations = 0;
         const session = (id: string, pid: number) => {
-            const tracked = { pid, startedBy: 'daemon' as const, happySessionId: id };
+            const tracked = { trackingKey: legacyPidSessionTrackingKey(pid), pid, startedBy: 'daemon' as const, happySessionId: id };
             return createSessionLiveWorkProducer({ readSessions: () => [tracked], readActivity: async () => {
                 const latePassiveRead = id === 'source' && ++sourceObservations === 2;
                 const result = await requestSessionInputLiveWork({ callRpc: async () =>
@@ -105,7 +249,7 @@ describe('managed activity inventory', () => {
         await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
         const address = server.address();
         if (!address || typeof address === 'string') throw new Error('HTTP transport address unavailable');
-        const tracked = { pid: 1, startedBy: 'daemon' as const, happySessionId: 'session' };
+        const tracked = { trackingKey: legacyPidSessionTrackingKey(1), pid: 1, startedBy: 'daemon' as const, happySessionId: 'session' };
         const sessions = createSessionLiveWorkProducer({ readSessions: () => [tracked], readActivity: () =>
             requestSessionInputLiveWork({ callRpc: async () => (await fetch(`http://127.0.0.1:${address.port}/activity`)).json() }) });
         const operations = createActionOperationStore();
@@ -135,7 +279,7 @@ describe('managed activity inventory', () => {
     it('retains idle across healthy Session observations but publishes discovered work and material invalidations', async () => {
         let now = 100;
         let working = false;
-        const tracked = { pid: 1, startedBy: 'daemon' as const, happySessionId: 'session' };
+        const tracked = { trackingKey: legacyPidSessionTrackingKey(1), pid: 1, startedBy: 'daemon' as const, happySessionId: 'session' };
         const source = createSessionLiveWorkProducer({ readSessions: () => [tracked], readActivity: async () => ({
             session: working ? 'active' : 'settled', input: 'settled', agents: 'settled', attention: 'settled',
         }) });
@@ -174,8 +318,8 @@ describe('managed activity inventory', () => {
         await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
         const address = server.address();
         if (!address || typeof address === 'string') throw new Error('HTTP transport address unavailable');
-        const retired = { pid: 1, startedBy: 'daemon' as const, happySessionId: 'retired' };
-        const current = { pid: 2, startedBy: 'daemon' as const, happySessionId: 'current' };
+        const retired = { trackingKey: legacyPidSessionTrackingKey(1), pid: 1, startedBy: 'daemon' as const, happySessionId: 'retired' };
+        const current = { trackingKey: legacyPidSessionTrackingKey(2), pid: 2, startedBy: 'daemon' as const, happySessionId: 'current' };
         let sessions = [retired];
         let now = 100;
         const source = createSessionLiveWorkProducer({ readSessions: () => sessions,
@@ -235,7 +379,7 @@ describe('managed activity inventory', () => {
         await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
         const address = server.address();
         if (!address || typeof address === 'string') throw new Error('HTTP transport address unavailable');
-        const tracked = { pid: 1, startedBy: 'daemon' as const, happySessionId: 'session' };
+        const tracked = { trackingKey: legacyPidSessionTrackingKey(1), pid: 1, startedBy: 'daemon' as const, happySessionId: 'session' };
         const source = createSessionLiveWorkProducer({ readSessions: () => [tracked], readActivity: () =>
             requestSessionInputLiveWork({ callRpc: async () => (await fetch(`http://127.0.0.1:${address.port}/activity`)).json() }) });
         const inventory = createManagedActivityInventory({ producers: [source] });
@@ -288,7 +432,7 @@ describe('managed activity inventory', () => {
         try {
             expect(await inventory.readDecision()).toEqual({ kind: 'busy', reasons: ['session'] });
             const waiting = waitForChangeOrDeadline({ remainingMs: 1000, waitForChange: signal => new Promise(resolve => {
-                const unsubscribe = inventory.subscribe(() => { unsubscribe(); resolve(); });
+                const unsubscribe = inventory.subscribeFacts(() => { unsubscribe(); resolve(); });
                 signal.addEventListener('abort', unsubscribe, { once: true });
             }) });
             source.change([{ ...one, state: 'settled', settledAt: 20 }, two]);
@@ -315,6 +459,32 @@ describe('managed activity inventory', () => {
         expect((await confirmation).kind).toBe('unknown');
         inventory.dispose();
     });
+    it('forwards passive changes from the current owner across replacement without reading work', () => {
+        const previous = producer();
+        const next = producer();
+        const readPrevious = vi.spyOn(previous.source, 'read');
+        const readNext = vi.spyOn(next.source, 'read');
+        let current = previous.source;
+        const group = createLiveWorkProducerGroup(() => [current]);
+        const changed = vi.fn();
+        const detach = group.subscribe(changed);
+        try {
+            previous.change([]);
+            expect(changed).toHaveBeenCalledTimes(1);
+            current = next.source;
+            group.notifyChanged();
+            previous.change([]);
+            expect(changed).toHaveBeenCalledTimes(2);
+            next.change([]);
+            expect(changed).toHaveBeenCalledTimes(3);
+            detach();
+            next.change([]);
+            expect(changed).toHaveBeenCalledTimes(3);
+            expect(readPrevious).not.toHaveBeenCalled();
+            expect(readNext).not.toHaveBeenCalled();
+        } finally { detach(); group.dispose(); }
+    });
+
     it('observes late incumbent owners and releases retired owner subscriptions without inventing coverage', async () => {
         let current: LiveWorkProducerV1[] | null = null;
         const group = createLiveWorkProducerGroup(() => current);

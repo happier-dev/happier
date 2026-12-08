@@ -1,3 +1,11 @@
+import { OPEN_CODE_CONNECTED_ACCOUNT_SERVICE_IDS } from './auth/services/purposes.js';
+
+const OPENCODE_SESSION_COMPACTION_CAPABILITY = {
+  events: true,
+  manual: true,
+  idle: { mode: 'host', defaultEnabled: false, defaultMinContextTokens: 100000 },
+} as const;
+
 const OPENCODE_AGENT_CORE = Object.freeze({
   id: 'opencode',
   cliSubcommand: 'opencode',
@@ -5,7 +13,7 @@ const OPENCODE_AGENT_CORE = Object.freeze({
   flavorAliases: ['open-code'],
   cloudConnect: null,
   connectedServices: {
-    supportedServiceIds: ['openai-codex', 'openai', 'claude-subscription', 'anthropic'],
+    supportedServiceIds: OPEN_CODE_CONNECTED_ACCOUNT_SERVICE_IDS,
   },
   resume: { vendorResume: 'supported' as const, vendorResumeIdField: 'opencodeSessionId' },
   sessionStorage: { direct: true, persisted: true },
@@ -17,7 +25,8 @@ const OPENCODE_AGENT_CORE = Object.freeze({
     sessionFork: { conversation: 'supported', fromMessage: 'unsupported' },
     sessionRollback: { conversation: 'unsupported' },
     usageLimitRecovery: { checkNow: 'unsupported' },
-  },
+    compaction: OPENCODE_SESSION_COMPACTION_CAPABILITY,
+  } as const,
   runtimeKinds: {
     defaultKind: 'server',
     byKind: {
@@ -28,7 +37,8 @@ const OPENCODE_AGENT_CORE = Object.freeze({
           sessionStorage: { direct: false },
           sessionCapabilities: {
             usageLimitRecovery: { checkNow: 'unsupported' },
-          },
+            compaction: null,
+          } as const,
           localControl: null,
         },
       },
@@ -41,13 +51,14 @@ const OPENCODE_AGENT_CORE = Object.freeze({
     attachStrategy: 'provider_attach',
     remoteWritable: true,
   },
-  tools: { delivery: 'native_mcp', support: 'supported' },
+  tools: { delivery: 'native_mcp', support: 'supported', noTools: true },
 });
 
 const OPENCODE_AGENT_SESSION_MODE_DESCRIPTOR = Object.freeze({
   source: 'acp',
   semantics: 'agent-modes',
   runtimeSwitch: 'acp-setSessionMode',
+  planModeId: 'plan',
 });
 
 const OPENCODE_AGENT_MODEL_CONFIG = Object.freeze({

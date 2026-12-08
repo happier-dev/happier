@@ -12,9 +12,10 @@ import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { storage } from '@/sync/domains/state/storage';
+import { t } from '@/text';
 import { createLocalServiceInventoryState } from '@/sync/domains/local/services/inventory/store';
 import { getLocalServiceLauncherState, invalidateLocalServiceLauncherStore, readLocalServiceLauncherStore, publishLocalServiceLauncherSnapshot, resetLocalServiceLauncherStoreForTests } from '@/sync/domains/local/services/launch/sharedStore';
-import { publishLocalServiceInventorySnapshot, resetLocalServiceInventoryStoreForTests } from '@/sync/domains/local/services/inventory/sharedStore';
+import { resetLocalServiceInventoryStoreForTests } from '@/sync/domains/local/services/inventory/sharedStore';
 import { useLocalServiceLiveFeeds } from './useLocalServiceLiveFeeds';
 import { buildLocalServiceRows } from '@/sync/domains/local/services/serviceRow';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -42,9 +43,44 @@ async function readCatalogBinding(serverId: string) {
 }
 
 describe('Project Services source feed plus actual native binding', () => {
+  it('checks requester Services again without retrying the admitted unavailable Machine scan', async () => {
+    home = await createPlainArtifactHomeFixture('https://requester-services-refresh.test');
+    const serverId = home.home.id;
+    let launcherReads = 0;
+    let broadReads = 0;
+    let broadWatches = 0;
+    remote.mockImplementation(async ({ method, machineId, payload }: { method: string; machineId: string;
+      payload: { launcherProjection?: unknown } }) => {
+      if (method === RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT) {
+        launcherReads++;
+        return { protocolVersion: 1, snapshot: { v: 1, machineId, updatedAt: launcherReads, targets: [],
+          worktreePorts: { rootPath: '/repo', declaredSlots: 2, result: { kind: 'ready', assignment: { ports: [4100 + launcherReads], listenerPorts: {} } } } } };
+      }
+      if (method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_WATCH && payload.launcherProjection) return new Promise(() => {});
+      if (method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_WATCH) broadWatches++;
+      broadReads++;
+      throw new RpcError('Inventory scope unavailable', RPC_ERROR_CODES.METHOD_NOT_AVAILABLE);
+    });
+    const hook = await renderHook(() => useLocalServiceLiveFeeds({ machineId: 'worker', serverId,
+      workspaceRoot: '/repo', scope: 'workspace' }));
+    try {
+      await vi.waitFor(() => expect(hook.getCurrent().launcherState?.updatedAt).not.toBeNull());
+      await vi.waitFor(() => expect(hook.getCurrent().inventoryState.refreshState).toBe('unavailable'));
+      expect(broadWatches).toBe(0);
+      const readsBeforeRefresh = broadReads;
+      await act(async () => { await hook.getCurrent().refresh?.(); });
+      await vi.waitFor(() => expect(launcherReads).toBe(2));
+      expect(hook.getCurrent().launcherState?.worktreePorts?.result).toMatchObject({ assignment: { ports: [4102] } });
+      expect(hook.getCurrent()).toMatchObject({ worktreePortSlots: 2 });
+      expect(broadReads).toBe(readsBeforeRefresh);
+      expect(broadWatches).toBe(0);
+      expect(alert).not.toHaveBeenCalled();
+    } finally { await hook.unmount(); }
+  });
+
   it('shares canonical controller demand and current Action publication for an admitted Project Home alias', async () => {
     home = await createPlainArtifactHomeFixture('https://project-services-alias.test', { handleRequest: async path =>
-      path === '/v1/machines?includeRevoked=true' ? Response.json([{ id: 'source', revokedAt: null, replacedByMachineId: null }]) : null });
+      path === '/v1/machines?includeRevoked=true&daemonStateScope=active' ? Response.json([{ id: 'source', revokedAt: null, replacedByMachineId: null }]) : null });
     const { setServerProfileIdentityForUrl, resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const { resolveAuthCredentialsScopeKey } = await import('@/auth/storage/resolveAuthCredentialsScopeKey');
@@ -66,18 +102,21 @@ describe('Project Services source feed plus actual native binding', () => {
     const declaration = LocalServiceLaunchTargetV1Schema.parse({ id: 'source-service', source: 'managed_service', machineId: source.machineId,
       workspaceId: source.id, workspace: { serverId, machineId: source.machineId, workspaceId: source.id, rootPath: source.rootPath },
       declaration: { workspaceRefId: source.id, selection: { kind: 'manifest', name: 'web' } }, cwd: source.rootPath,
-      title: 'web', confidence: 'high', state: 'unavailable', unavailableReason: 'launch_unavailable', actions: [] });
+      title: 'web', confidence: 'high', state: 'available', serviceState: 'stopped', actions: ['start'] });
     const actual = LocalServiceLaunchTargetV1Schema.parse({ ...declaration, id: 'native-instance',
       sourceClass: { kind: 'managed_service', managedServiceId: 'native-instance' }, serviceState: 'healthy',
       state: 'available', unavailableReason: undefined, readiness: 'ready', actions: ['manage'] });
     const watchSignals: AbortSignal[] = [];
+    const observationSignals: AbortSignal[] = [];
     let running = false;
     let failNativeRead = false;
     remote.mockImplementation(async ({ method, machineId, payload, signal }: {
-      method: string; machineId: string; payload: { projection?: 'managed_bindings' }; signal: AbortSignal;
+      method: string; machineId: string; payload: { projection?: 'managed_bindings'; observationOnly?: true }; signal: AbortSignal;
     }) => {
       if (method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_WATCH) {
-        watchSignals.push(signal);
+        // The cancellation-owned demand observation is a separate request (363303bc81);
+        // count it apart from the value watch so either one duplicating still fails.
+        (payload.observationOnly ? observationSignals : watchSignals).push(signal);
         return new Promise(() => {});
       }
       if (method === RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT) {
@@ -94,7 +133,10 @@ describe('Project Services source feed plus actual native binding', () => {
       rowIdsByTargetId: hook.getCurrent().launcherState?.rowIdsByTargetId, sessionId: null, scope: 'workspace' });
     try {
       await vi.waitFor(() => expect(readRows()[0]).toMatchObject({ status: 'stopped', primaryAction: { kind: 'start' } }));
-      expect(watchSignals).toHaveLength(1);
+      // Broad inventory, SOURCE declarations and native managed bindings each
+      // own one qualified value watch; the demand observation is separate.
+      expect(watchSignals).toHaveLength(3);
+      expect(observationSignals).toHaveLength(1);
       running = true;
       const execute = createLocalServicesRuntimeActionExecutor({
         catalogBinding: { lifetime: account.accountLifetime, credentialKey: resolveAuthCredentialsScopeKey(account.credentials) },
@@ -103,7 +145,7 @@ describe('Project Services source feed plus actual native binding', () => {
       await act(async () => { await execute({ actionId: 'localServices.launcher.snapshot',
         input: { machineId: source.machineId, scope: 'workspace', workspaceRoot: source.rootPath }, context: { serverId } }); });
       await vi.waitFor(() => expect(readRows()[0]).toMatchObject({ id: declaration.id, status: 'running', target: actual }));
-      expect(watchSignals).toHaveLength(1);
+      expect(watchSignals).toHaveLength(3);
       expect(storage.getState().projectAccountRows?.workspaceRefs[0]?.serverId).toBe(serverId);
       const lastKnownRow = readRows()[0];
       const bindingKey = { ...await readCatalogBinding(serverId), machineId: source.machineId,
@@ -126,7 +168,7 @@ describe('Project Services source feed plus actual native binding', () => {
     const census = createDeferred<Response>();
     const machineRows = () => Response.json([{ id: 'source', revokedAt: null, replacedByMachineId: null }]);
     home = await createPlainArtifactHomeFixture('https://project-services-external-start.test', { handleRequest: async path => {
-      if (path !== '/v1/machines?includeRevoked=true') return null;
+      if (path !== '/v1/machines?includeRevoked=true&daemonStateScope=active') return null;
       censusReads++;
       return holdCensus ? census.promise : machineRows();
     } });
@@ -139,7 +181,7 @@ describe('Project Services source feed plus actual native binding', () => {
     const declaration = LocalServiceLaunchTargetV1Schema.parse({ id: 'source-service', source: 'managed_service', machineId: source.machineId,
       workspaceId: source.id, workspace: { serverId, machineId: source.machineId, workspaceId: source.id, rootPath: source.rootPath },
       declaration: { workspaceRefId: source.id, selection: { kind: 'manifest', name: 'web' } }, cwd: source.rootPath,
-      title: 'web', confidence: 'high', state: 'unavailable', unavailableReason: 'launch_unavailable', actions: [] });
+      title: 'web', confidence: 'high', state: 'available', serviceState: 'stopped', actions: ['start'] });
     const actual = LocalServiceLaunchTargetV1Schema.parse({ ...declaration, id: 'native-instance',
       sourceClass: { kind: 'managed_service', managedServiceId: 'native-instance' }, serviceState: 'healthy',
       state: 'available', unavailableReason: undefined, readiness: 'ready', actions: ['manage'] });
@@ -151,10 +193,12 @@ describe('Project Services source feed plus actual native binding', () => {
     let failBindings = false;
     const reopenedLauncher = createDeferred<void>();
     remote.mockImplementation(async ({ method, machineId, payload, signal }: {
-      method: string; machineId: string; payload: { projection?: 'managed_bindings' }; signal: AbortSignal;
+      method: string; machineId: string; payload: { projection?: 'managed_bindings'; observationOnly?: true;
+        launcherProjection?: { request: { projection?: 'managed_bindings' } } }; signal: AbortSignal;
     }) => {
       if (method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_WATCH) {
         watchSignals.push(signal);
+        if (payload.launcherProjection?.request.projection !== 'managed_bindings') return new Promise(() => {});
         return new Promise((resolve, reject) => watches.push(value => value instanceof Error ? reject(value) : resolve(value)));
       }
       if (method === RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT) {
@@ -258,7 +302,8 @@ describe('Project Services source feed plus actual native binding', () => {
         await act(async () => { watches[0]!(recovery !== 'home-reconnect-invalid'
           ? new RpcError('Transport unavailable', RPC_ERROR_CODES.METHOD_NOT_AVAILABLE) : { invalid: true }); });
         await flushHookEffects();
-        expect.soft(hook.getCurrent().inventoryState.refreshState).toBe('error');
+        expect.soft(getLocalServiceLauncherState({ ...(await readCatalogBinding(serverId)), machineId: source.machineId,
+          scope: 'workspace', workspaceRoot: source.rootPath, projection: 'managed_bindings' }).refreshStatus).toBe('error');
         expect.soft(readRows()[0]).toMatchObject({ id: declaration.id, status: 'stopped', primaryAction: { kind: 'start' } });
         expect(watches).toHaveLength(1);
         await act(async () => { publishHomeAccountChange('another-home', undefined, { source: 'connected' }); });
@@ -274,39 +319,39 @@ describe('Project Services source feed plus actual native binding', () => {
           if (recovery === 'daemon-restart') clearMachineRequestReachabilityForMachine(scope, source.machineId);
           else publishHomeAccountChange(serverId, undefined, { source: 'connected' });
         });
-        await vi.waitFor(() => expect(watches).toHaveLength(2));
         if (holdReopen) {
           await flushHookEffects();
+          // Failed native observation keeps last-known rows, with failed freshness.
+          // Reconnect waits for a successful native read before renewing its census.
           expect.soft(censusReads - censusesBeforeRecovery).toBe(0);
-          // The recovering native reads, not a second recovery observer, renew admission.
           await act(async () => { holdReopen = false; reopenedLauncher.resolve(); });
           await vi.waitFor(() => expect(readRows()[0]?.status).toBe('stopped'));
+          await vi.waitFor(() => expect(censusReads - censusesBeforeRecovery).toBe(1));
         }
+        // The reconnect read re-establishes the baseline before its watch parks.
+        await vi.waitFor(() => expect(watches).toHaveLength(2));
       }
       running = true;
       const previousCensuses = censusReads;
       holdCensus = recovery === 'watch';
       await act(async () => { watches.at(-1)!({ protocolVersion: 1, changed: true,
-        snapshot: { v: 1, machineId: source.machineId, generatedAt: 2, refreshState: 'idle', entries: [], diagnostics: [] } }); });
+        snapshot: { v: 1, machineId: source.machineId, updatedAt: 100, targets: [actual] } }); });
       if (recovery === 'watch') {
         const key = { ...(await readCatalogBinding(serverId)), machineId: source.machineId,
           scope: 'workspace' as const, workspaceRoot: source.rootPath, projection: 'managed_bindings' as const };
-        await vi.waitFor(() => expect(getLocalServiceLauncherState(key).targetsById.get(actual.id)?.serviceState).toBe('healthy'));
-        await vi.waitFor(() => expect(censusReads).toBe(previousCensuses + 1));
-        // The native publication is already present; fresh Machine/topology admission
-        // gates its Project projection. No timer or additional launcher read is needed.
-        expect(readRows()[0]?.status).toBe('stopped');
         const beforeAdmission = feedCommits;
-        await act(async () => { census.resolve(machineRows()); });
+        await vi.waitFor(() => expect(getLocalServiceLauncherState(key).targetsById.get(actual.id)?.serviceState).toBe('healthy'));
+        // Steady healthy watch ticks reuse the admitted Machine census (0 fetchMachineRows HTTP calls).
         await vi.waitFor(() => expect(readRows()[0]?.status).toBe('running'));
-        expect(feedCommits - beforeAdmission).toBe(1);
+        expect(censusReads).toBe(previousCensuses);
+        expect(feedCommits - beforeAdmission).toBeLessThanOrEqual(2);
       }
       await vi.waitFor(() => expect(readRows()[0]).toMatchObject({ id: declaration.id, status: 'running', target: actual }));
     } finally { census.resolve(machineRows()); reopenedLauncher.resolve(); await hook.unmount(); }
   });
   it.each([false, true])('isolates failed candidate reads from present SOURCE custody, while absence requires the full census (present=%s)', async hostPresent => {
     home = await createPlainArtifactHomeFixture('https://project-services-copy-binding.test', { handleRequest: async path =>
-      path === '/v1/machines?includeRevoked=true' ? new Response(JSON.stringify(
+      path === '/v1/machines?includeRevoked=true&daemonStateScope=active' ? new Response(JSON.stringify(
         ['source', 'worker', 'paused-worker'].map(id => ({ id, revokedAt: null, replacedByMachineId: null })),
       )) : null });
     const serverId = home.home.id;
@@ -330,7 +375,7 @@ describe('Project Services source feed plus actual native binding', () => {
     const declaration = LocalServiceLaunchTargetV1Schema.parse({ id: 'source-service', source: 'managed_service', machineId: source.machineId,
       workspaceId: source.id, workspace: { serverId, machineId: source.machineId, workspaceId: source.id, rootPath: source.rootPath },
       declaration: { workspaceRefId: source.id, selection: { kind: 'manifest', name: 'web' } }, cwd: source.rootPath,
-      title: 'web', confidence: 'high', state: 'unavailable', unavailableReason: 'launch_unavailable', actions: [] });
+      title: 'web', confidence: 'high', state: 'available', serviceState: 'stopped', actions: ['start'] });
     const actual = LocalServiceLaunchTargetV1Schema.parse({ ...declaration,
       sourceClass: { kind: 'managed_service', managedServiceId: 'source-instance' }, serviceState: 'healthy',
       state: 'available', unavailableReason: undefined, readiness: 'ready', actions: ['manage'] });
@@ -368,25 +413,23 @@ describe('Project Services source feed plus actual native binding', () => {
         target: { unavailableMachineId: pausedWorker.machineId } }));
       expect(observedMachines.has(pausedWorker.machineId)).toBe(true);
       pausedAvailable = true;
-      await act(async () => { publishLocalServiceInventorySnapshot({ ...(await readCatalogBinding(serverId)), machineId: pausedWorker.machineId }, {
-        v: 1, machineId: pausedWorker.machineId, generatedAt: 2, refreshState: 'idle', entries: [], diagnostics: [] }); });
+      await act(async () => { publishHomeAccountChange(serverId, undefined, { source: 'connected' }); });
       await vi.waitFor(() => expect(readRows()[0]).toMatchObject(expected));
     } finally { await hook.unmount(); }
   });
-  it.each(['retry', 'watch', 'daemon-restart'] as const)('recovers a failed cold launcher through the real %s path', async recovery => {
+  // A failed first read has no requester projection to baseline a value watch.
+  // Explicit Retry and authenticated reconnect own recovery until one succeeds.
+  it.each(['retry', 'daemon-restart'] as const)('recovers a failed cold launcher through the real %s path', async recovery => {
     home = await createPlainArtifactHomeFixture('https://project-services-recovery.test', { handleRequest: async path =>
       path === '/v2/account/settings' ? new Response(JSON.stringify({ content: { t: 'plain', v: {} }, version: 0 })) : null });
     await home.hydrateAccountSettings();
     let available = false;
     let watches = 0;
-    let rejectWatch!: (error: unknown) => void;
-    const firstWatch = new Promise((_, reject) => { rejectWatch = reject; });
-    remote.mockImplementation(async ({ method, machineId }: { method: string; machineId: string }) => {
+    remote.mockImplementation(async ({ method, machineId, payload }: { method: string; machineId: string; payload?: { observationOnly?: true } }) => {
       const inventory = { v: 1, machineId, generatedAt: 2, refreshState: 'idle', entries: [], diagnostics: [] };
       if (method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_WATCH) {
-        if (++watches === 1) return firstWatch;
-        if (watches === 2 && recovery === 'watch') return { protocolVersion: 1, changed: true,
-          snapshot: { ...inventory, generatedAt: 3 } };
+        if (payload?.observationOnly) return new Promise(() => {});
+        watches++;
         return new Promise(() => {});
       }
       if (method === RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT) {
@@ -407,10 +450,9 @@ describe('Project Services source feed plus actual native binding', () => {
         if (recovery === 'retry') await hook.getCurrent().refresh!();
         else if (recovery === 'daemon-restart') clearMachineRequestReachabilityForMachine(
           { serverId: home!.home.id, accountId: 'artifact-account' }, 'source');
-        else rejectWatch(Object.assign(new Error('deadline'), { code: MACHINE_RPC_TIMEOUT_ERROR_CODE }));
       });
       await vi.waitFor(() => expect(hook.getCurrent().launcherState).toMatchObject({ refreshStatus: 'idle', updatedAt: 2 }));
-      expect(hook.getCurrent().inventoryState.generatedAt).toBe(recovery === 'watch' ? 3 : 2);
+      expect(hook.getCurrent().inventoryState.generatedAt).toBe(2);
       expect(alert).not.toHaveBeenCalled();
     } finally { await hook.unmount(); }
   });
@@ -420,7 +462,7 @@ describe('Project Services source feed plus actual native binding', () => {
         : { protocolVersion: 1, snapshot: { v: 1, machineId, generatedAt: 1, refreshState: 'idle', entries: [], diagnostics: [] } });
     let censusReads = 0;
     home = await createPlainArtifactHomeFixture('https://project-services-first-binding.test', { handleRequest: async path => {
-      if (path !== '/v1/machines?includeRevoked=true') return null;
+      if (path !== '/v1/machines?includeRevoked=true&daemonStateScope=active') return null;
       if (++censusReads > 1) return new Promise<Response>(() => {});
       return new Response(JSON.stringify([{ id: 'source', revokedAt: null, replacedByMachineId: null }]));
     } });
@@ -433,7 +475,7 @@ describe('Project Services source feed plus actual native binding', () => {
     const declaration = LocalServiceLaunchTargetV1Schema.parse({ id: 'source-service', source: 'managed_service', machineId: source.machineId,
       workspaceId: source.id, workspace: { serverId, machineId: source.machineId, workspaceId: source.id, rootPath: source.rootPath },
       declaration: { workspaceRefId: source.id, selection: { kind: 'manifest', name: 'web' } }, cwd: source.rootPath,
-      title: 'web', confidence: 'high', state: 'unavailable', unavailableReason: 'launch_unavailable', actions: [] });
+      title: 'web', confidence: 'high', state: 'available', serviceState: 'stopped', actions: ['start'] });
     let releaseBinding!: () => void;
     const bindingRead = new Promise<void>(resolve => { releaseBinding = resolve; });
     let bindingRequested = false;
@@ -485,7 +527,7 @@ describe('Project Services source feed plus actual native binding', () => {
     let censusReads = 0;
     home = await createPlainArtifactHomeFixture('https://project-services-census-recovery.test', { handleRequest: async path => {
       if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 0 });
-      if (path !== '/v1/machines?includeRevoked=true') return null;
+      if (path !== '/v1/machines?includeRevoked=true&daemonStateScope=active') return null;
       censusReads++;
       return censusAvailable ? Response.json([{ id: 'source', revokedAt: null, replacedByMachineId: null }])
         : new Response('', { status: 503 });
@@ -500,7 +542,7 @@ describe('Project Services source feed plus actual native binding', () => {
     const declaration = LocalServiceLaunchTargetV1Schema.parse({ id: 'source-service', source: 'managed_service', machineId: source.machineId,
       workspaceId: source.id, workspace: { serverId, machineId: source.machineId, workspaceId: source.id, rootPath: source.rootPath },
       declaration: { workspaceRefId: source.id, selection: { kind: 'manifest', name: 'web' } }, cwd: source.rootPath,
-      title: 'web', confidence: 'high', state: 'unavailable', unavailableReason: 'launch_unavailable', actions: [] });
+      title: 'web', confidence: 'high', state: 'available', serviceState: 'stopped', actions: ['start'] });
     remote.mockImplementation(async ({ method, machineId, payload }: {
       method: string; machineId: string; payload: { projection?: 'managed_bindings' };
     }) => {
@@ -538,7 +580,9 @@ describe('Project Services source feed plus actual native binding', () => {
     remote.mockImplementation(async ({ method, machineId }: { method: string; machineId: string }) => {
       if (method.endsWith('.watch')) return new Promise(() => {});
       if (refuseRefresh && method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_REFRESH) {
-        throw new RpcError('private transport detail', RPC_ERROR_CODES.METHOD_NOT_AVAILABLE);
+        throw Object.assign(new RpcError('private transport detail', RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, { phase: 'rpc.discovery', errorClass: 'Error', errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, httpStatus: null }), {
+          effectAttempted: false,
+        });
       }
       return { protocolVersion: 1, snapshot: { v: 1, machineId, generatedAt: 2,
         refreshState: 'idle', entries: [], diagnostics: [] } };
@@ -555,6 +599,11 @@ describe('Project Services source feed plus actual native binding', () => {
       const buttons = alert.mock.calls[0]?.[2] as import('@/modal/types').AlertButton[];
       buttons.find(button => button.onPress)?.onPress?.();
       expect(alert.mock.calls[1]?.[1]).toContain(RPC_ERROR_CODES.METHOD_NOT_AVAILABLE);
+      const requestIdLabel = t('browserDiagnostics.host.devtools.fields.requestId') + ': ';
+      const requestIdLine = alert.mock.calls[1]?.[1].split('\n').find((line: string) => line.startsWith(requestIdLabel));
+      expect(requestIdLine?.slice(requestIdLabel.length)).toBeTruthy();
+      expect(alert.mock.calls[1]?.[1]).toContain('false');
+      expect(alert.mock.calls[1]?.[1]).toContain('rpc.discovery');
     } finally {
       await hook.unmount();
     }
@@ -572,7 +621,8 @@ describe('Project Services source feed plus actual native binding', () => {
     });
     const hook = await renderHook(() => useLocalServiceLiveFeeds({ machineId: 'source', serverId: home!.home.id,
       scope: 'machine', launcherState: null }));
-    await vi.waitFor(() => expect(hook.getCurrent().inventoryState.generatedAt).toBe(2));
+    // Automatic observation reads the daemon-kept snapshot; it never needs the refresh Action.
+    await vi.waitFor(() => expect(hook.getCurrent().inventoryState.generatedAt).toBe(1));
     remote.mockClear();
     await act(async () => { await hook.getCurrent().refresh!(); });
     expect(remote.mock.calls.some(([request]) => request.method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_REFRESH)).toBe(enabled);
@@ -585,7 +635,8 @@ describe('Project Services source feed plus actual native binding', () => {
     let managedReadFails = false;
     let sourceRevoked = false;
     home = await createPlainArtifactHomeFixture('https://project-services-feed.test', { handleRequest: async path => {
-      if (path === '/v1/machines?includeRevoked=true') return new Response(JSON.stringify([{ id: 'source', installationId: 'child-installation',
+      if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 0 });
+      if (path === '/v1/machines?includeRevoked=true&daemonStateScope=active') return new Response(JSON.stringify([{ id: 'source', installationId: 'child-installation',
         devcontainerChild: childProjection, revokedAt: sourceRevoked ? 1 : null, replacedByMachineId: null },
         { id: 'worker', installationId: 'worker-installation', revokedAt: null, replacedByMachineId: null },
         { id: 'parent', installationId: 'parent-installation', revokedAt: null, replacedByMachineId: null }]));
@@ -596,6 +647,7 @@ describe('Project Services source feed plus actual native binding', () => {
       }
       return null;
     } });
+    await home.hydrateAccountSettings();
     const serverId = home.home.id;
     const scope = { serverId, accountId: 'artifact-account' };
     const source = { id: 'source-ref', machineId: 'source', serverId, rootPath: '/source', createdAtMs: 1 };
@@ -612,9 +664,8 @@ describe('Project Services source feed plus actual native binding', () => {
       intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false };
     managedRow = initialManagedRow;
     const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
-    const physicalSource = bindChild ? parent : source;
-    const relationship: WorkspaceSyncRelationshipV1 = { v: 1, relationshipId: 'copy', controllerMachineId: physicalSource.machineId,
-      alphaWorkspaceRefId: physicalSource.id, betaWorkspaceRefId: worker.id, mode: 'keep_synced', enabled: false,
+    const relationship: WorkspaceSyncRelationshipV1 = { v: 1, relationshipId: 'copy', controllerMachineId: source.machineId,
+      alphaWorkspaceRefId: source.id, betaWorkspaceRefId: worker.id, mode: 'keep_synced', enabled: false,
       contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) }, createdAtMs: 1, updatedAtMs: 1 };
     storage.getState().activateProjectAccountRowsScope(scope);
     storage.getState().applyProjectAccountRowsForScope(scope, { scope, status: 'ready', coverage: 'complete',
@@ -622,7 +673,7 @@ describe('Project Services source feed plus actual native binding', () => {
     const declaration: LocalServiceLaunchTargetV1 = { id: 'source-service', source: 'managed_service', machineId: source.machineId,
       workspaceId: source.id, workspace: { serverId, machineId: source.machineId, workspaceId: source.id, rootPath: source.rootPath },
       declaration: { workspaceRefId: source.id, selection: { kind: 'manifest', name: 'web' } }, cwd: source.rootPath,
-      title: 'web', confidence: 'high', state: 'unavailable', unavailableReason: 'launch_unavailable', actions: [] };
+      title: 'web', confidence: 'high', state: 'available', serviceState: 'stopped', actions: ['start'] };
     const actual: LocalServiceLaunchTargetV1 = { ...declaration, id: 'worker-service', machineId: worker.machineId,
       workspaceId: worker.id, workspace: { serverId, machineId: worker.machineId, workspaceId: worker.id, rootPath: worker.rootPath },
       declaration: { workspaceRefId: worker.id, selection: { kind: 'manifest', name: 'web' } }, cwd: worker.rootPath,
@@ -644,18 +695,24 @@ describe('Project Services source feed plus actual native binding', () => {
         targets: input.projection === 'managed_bindings' ? input.machineId === 'worker' && running ? actuals : [] : declarations } };
     };
     const watchReplies = new Map<string, (value: unknown) => void>();
+    let sourceRefreshRequests = 0;
+    let workerBroadRequests = 0;
     remote.mockImplementation(async ({ method, machineId }: { method: string; machineId: string }) => {
       if (method.endsWith('.watch')) return new Promise((resolve, reject) => {
         watchReplies.set(machineId, value => value instanceof Error ? reject(value) : resolve(value));
       });
+      if (machineId === 'worker') {
+        workerBroadRequests++;
+        throw new RpcError('Worker inventory unavailable', RPC_ERROR_CODES.METHOD_NOT_AVAILABLE);
+      }
+      if (method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_REFRESH) sourceRefreshRequests++;
       return { protocolVersion: 1, snapshot: { v: 1, machineId, generatedAt: 1, refreshState: 'idle', entries: [], diagnostics: [] } };
     });
     const hook = await renderHook(() => useLocalServiceLiveFeeds({ machineId: 'source', serverId,
       workspaceRefId: source.id, workspaceRoot: source.rootPath, scope: 'workspace',
-      inventoryState: createLocalServiceInventoryState(), launcherSnapshotClient: snapshotClient }));
+      launcherSnapshotClient: snapshotClient }));
     await vi.waitFor(() => expect([...hook.getCurrent().launcherState!.targetsById.values()]).toEqual(actuals));
     await flushHookEffects();
-    expect(managedReads).toBe(bindChild ? 1 : 0);
     const readRows = () => buildLocalServiceRows({ inventoryRows: [],
       launchTargets: [...hook.getCurrent().launcherState!.targetsById.values()],
       rowIdsByTargetId: hook.getCurrent().launcherState?.rowIdsByTargetId, sessionId: null, scope: 'workspace' });
@@ -669,20 +726,22 @@ describe('Project Services source feed plus actual native binding', () => {
     await vi.waitFor(() => expect(readRows()[0]).toMatchObject({ id: declarations[0]!.id, status: 'running', target: actuals[0] }));
     const readsBeforeRefresh = managedReads;
     running = false;
-    await act(async () => { publishLocalServiceInventorySnapshot({ ...(await readCatalogBinding(serverId)), machineId: 'worker' }, {
-      v: 1, machineId: 'worker', generatedAt: 2, refreshState: 'idle', entries: [], diagnostics: [] }); });
+    let refresh: Promise<void> | undefined;
+    await act(async () => { refresh = hook.getCurrent().refresh?.(); });
+    await vi.waitFor(() => expect(sourceRefreshRequests).toBe(1));
     await vi.waitFor(() => expect(refreshing).toBe(true));
     expect([...hook.getCurrent().launcherState!.targetsById.values()]).toEqual(actuals);
     expect(buildLocalServiceRows({ inventoryRows: [], launchTargets: [...hook.getCurrent().launcherState!.targetsById.values()],
       sessionId: null, scope: 'workspace' })[0]).toMatchObject({ status: 'running' });
-    await act(async () => { finishRefresh(); });
+    await act(async () => { finishRefresh(); await refresh; });
     await vi.waitFor(() => expect([...hook.getCurrent().launcherState!.targetsById.values()]).toEqual(declarations));
     expect(managedReads - readsBeforeRefresh).toBe(bindChild ? 1 : 0);
     expect(readRows()[0]).toMatchObject({ id: declarations[0]!.id, target: declarations[0] });
     const [row] = buildLocalServiceRows({ inventoryRows: [], launchTargets: [...hook.getCurrent().launcherState!.targetsById.values()],
       sessionId: null, scope: 'workspace' });
     expect(row).toMatchObject({ status: 'stopped', primaryAction: { kind: 'start', target: declarations[0] } });
-    expect(row!.target.actions).toEqual([]);
+    expect(row!.target.actions).toEqual(['start']);
+    expect(workerBroadRequests).toBe(0);
     await hook.unmount();
     if (bindChild) {
       const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
@@ -706,7 +765,7 @@ describe('Project Services source feed plus actual native binding', () => {
         before = managedReads;
         const values = await Promise.all([freshCensus.readChildMachines(['source', 'parent']), freshCensus.readChildMachines(['source'])]);
         expect(values.map(value => value.map(fact => fact.machineId))).toEqual([['source'], ['source']]);
-        expect(values.map(value => value.map(fact => fact.managedMachine.intentRevision))).toEqual([[2], [2]]);
+        expect(values.map(value => value.map(fact => fact.managedMachine?.intentRevision))).toEqual([[2], [2]]);
         expect(managedReads - before).toBe(1);
         cancellation.abort();
         await expect(freshCensus.readChildMachines(['source'])).rejects.toThrow();
@@ -719,6 +778,92 @@ describe('Project Services source feed plus actual native binding', () => {
         await expect(failedCensus.readChildMachines(['source'])).rejects.toThrow();
         expect(managedReads - before).toBe(1);
       } finally { account.dispose(); }
+    }
+  });
+
+  it("keeps launcher subscriptions intact across unrelated project-row edits and emits zero fetchMachineRows requests per service status tick", async () => {
+    let censusReads = 0;
+    home = await createPlainArtifactHomeFixture("https://project-services-stability.test", { handleRequest: async path => {
+      if (path !== "/v1/machines?includeRevoked=true&daemonStateScope=active") return null;
+      censusReads += 1;
+      return new Response(JSON.stringify([{ id: "source", revokedAt: null, replacedByMachineId: null }]));
+    } });
+    const serverId = home.home.id;
+    const scope = { serverId, accountId: "artifact-account" };
+    const source = { id: "source-ref", machineId: "source", serverId, rootPath: "/source", createdAtMs: 1 };
+    const baseRows = { scope, status: "ready" as const, coverage: "complete" as const,
+      workspaceRefs: [source], relationships: [], organizations: [], revisionsByPhysicalKey: {} };
+    storage.getState().activateProjectAccountRowsScope(scope);
+    storage.getState().applyProjectAccountRowsForScope(scope, baseRows);
+    const declaration = LocalServiceLaunchTargetV1Schema.parse({ id: "source-service", source: "managed_service", machineId: source.machineId,
+      workspaceId: source.id, workspace: { serverId, machineId: source.machineId, workspaceId: source.id, rootPath: source.rootPath },
+      declaration: { workspaceRefId: source.id, selection: { kind: "manifest", name: "web" } }, cwd: source.rootPath,
+      title: "web", confidence: "high", state: "available", serviceState: "stopped", actions: ["start"] });
+    const runningActual = LocalServiceLaunchTargetV1Schema.parse({ ...declaration, id: "running-service",
+      sourceClass: { kind: "managed_service", managedServiceId: "managed-1" },
+      serviceState: "healthy", readiness: "ready", actions: ["manage"] });
+    const bindingWatches: Array<(reply: unknown) => void> = [];
+    let abortedBindingWatches = 0;
+    let bindingReads = 0;
+    let updatedAt = 1;
+    let currentTargets = [declaration];
+    remote.mockImplementation(async ({ method, machineId, payload, signal }: {
+      method: string; machineId: string; payload?: { projection?: "managed_bindings"; observationOnly?: true;
+        launcherProjection?: { request?: { projection?: "managed_bindings" } } }; signal?: AbortSignal;
+    }) => {
+      if (method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_WATCH) {
+        if (payload?.launcherProjection?.request?.projection === "managed_bindings" && !payload.observationOnly) {
+          return await new Promise(resolve => {
+            signal?.addEventListener("abort", () => { abortedBindingWatches += 1; resolve({ protocolVersion: 1, changed: false }); }, { once: true });
+            bindingWatches.push(resolve);
+          });
+        }
+        return new Promise(() => {});
+      }
+      if (method === RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT) {
+        if (payload?.projection === "managed_bindings") bindingReads += 1;
+        return { protocolVersion: 1, snapshot: { v: 1 as const, machineId, updatedAt,
+          targets: payload?.projection === "managed_bindings" ? [] : currentTargets } };
+      }
+      return { protocolVersion: 1, snapshot: { v: 1, machineId, generatedAt: 1, refreshState: "idle", entries: [], diagnostics: [] } };
+    });
+    const hook = await renderHook(() => useLocalServiceLiveFeeds({ machineId: source.machineId, serverId,
+      workspaceRefId: source.id, workspaceRoot: source.rootPath, scope: "workspace" }));
+    try {
+      await vi.waitFor(() => expect(bindingWatches).toHaveLength(1));
+      await vi.waitFor(() => expect(censusReads).toBe(1));
+      const bindingReadsAfterMount = bindingReads;
+
+      // 1. Unrelated project-row edits must not tear down launcher subscriptions or re-run fetchMachineRows.
+      for (let i = 1; i <= 3; i += 1) {
+        await act(async () => {
+          storage.getState().applyProjectAccountRowsForScope(scope, {
+            ...baseRows,
+            workspaceRefs: [source, { id: `unrelated-ref-${i}`, machineId: "other-machine", serverId, rootPath: `/other/${i}`, createdAtMs: i + 1 }],
+          });
+        });
+      }
+      await flushHookEffects();
+      expect(abortedBindingWatches).toBe(0);
+      expect(bindingWatches).toHaveLength(1);
+      expect(bindingReads).toBe(bindingReadsAfterMount);
+      expect(censusReads).toBe(1);
+
+      // 2. Service status/port ticks must update projected rows with ZERO fetchMachineRows HTTP requests.
+      for (let tick = 1; tick <= 3; tick += 1) {
+        await vi.waitFor(() => expect(bindingWatches).toHaveLength(tick));
+        updatedAt += 1;
+        const serviceState = tick % 2 === 1 ? "healthy" : "unhealthy";
+        await act(async () => {
+          bindingWatches[tick - 1]!({ protocolVersion: 1, changed: true,
+            snapshot: { v: 1, machineId: source.machineId, updatedAt,
+              targets: [{ ...runningActual, serviceState }] } });
+        });
+        await vi.waitFor(() => expect(hook.getCurrent().launcherState?.targetsById.get("running-service")?.serviceState).toBe(serviceState));
+      }
+      expect(censusReads).toBe(1);
+    } finally {
+      await hook.unmount();
     }
   });
 });

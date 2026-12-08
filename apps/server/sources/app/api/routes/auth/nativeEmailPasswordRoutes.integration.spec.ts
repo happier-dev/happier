@@ -1,21 +1,19 @@
 import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { acceptPasswordTextV1, encodePasswordCredentialFieldV1, NativeEmailPasswordPreloginResponseV1Schema,
     PASSWORD_ENVELOPE_SUPPORTED_WRITER_PROFILES_V1 } from "@happier-dev/protocol";
 import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { emailPasswordAuthMethodModule } from "@/app/auth/methods/modules/emailPasswordAuthMethodModule";
-import { hashPasswordMaterial } from "@/app/auth/password/passwordMaterialVerifier";
+import { hashPasswordMaterial, passwordHashAdmission } from "@/app/auth/password/passwordMaterialVerifier";
 import { db } from "@/storage/db";
 import { auth } from "@/app/auth/auth";
 import { resolveEffectiveHomeAuthMethods } from "@/app/auth/methods/effectiveHomeAuthMethods";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
-import {
-    setPasswordHashAdmissionForTesting,
-} from "@/app/auth/password/passwordMaterialVerifier";
-import type { PasswordHashAdmission } from "@/app/auth/password/passwordHashAdmission";
+import { enforceLoginEligibility, invalidateLoginEligibilityPositiveCache } from "@/app/auth/enforceLoginEligibility";
+import { readHomeConfigEnv, setHomeSettings } from "@/app/home/settings/homeSettings";
 
 describe("native password authentication through the registered method", () => {
     let harness: LightSqliteHarness;
@@ -286,25 +284,14 @@ describe("native password authentication through the registered method", () => {
 
         let releasePasswordWork = () => {};
         const passwordWorkGate = new Promise<void>((resolve) => { releasePasswordWork = resolve; });
-        let observePasswordWork = () => {};
-        const passwordWorkStarted = new Promise<void>((resolve) => { observePasswordWork = resolve; });
-        const admission: PasswordHashAdmission = {
-            maxConcurrent: 1,
-            maxQueued: 0,
-            inspect: () => ({ active: 1, queued: 0 }),
-            run: async <T>(work: () => Promise<T>): Promise<T> => {
-                observePasswordWork();
-                await passwordWorkGate;
-                return await work();
-            },
-        };
+        const admission = passwordHashAdmission();
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
         app.setValidatorCompiler(validatorCompiler);
         app.setSerializerCompiler(serializerCompiler);
         enableAuthentication(app);
         emailPasswordAuthMethodModule.registerRoutes(app);
         await app.ready();
-        setPasswordHashAdmissionForTesting(admission);
+        const holders = Array.from({ length: admission.maxConcurrent }, () => admission.run(() => passwordWorkGate));
         try {
             const pending = app.inject({
                 method: "POST",
@@ -315,7 +302,7 @@ describe("native password authentication through the registered method", () => {
                     authKey: encodePasswordCredentialFieldV1(authKey),
                 },
             });
-            await passwordWorkStarted;
+            await vi.waitFor(() => expect(admission.inspect().queued).toBe(1));
             await db.homeGovernancePolicy.create({
                 data: {
                     id: "home",
@@ -333,7 +320,7 @@ describe("native password authentication through the registered method", () => {
             })).toBe(0);
         } finally {
             releasePasswordWork();
-            setPasswordHashAdmissionForTesting(null);
+            await Promise.all(holders);
             await db.homeGovernancePolicy.deleteMany({});
             await app.close();
         }
@@ -477,5 +464,53 @@ describe("native password authentication through the registered method", () => {
             process.env.HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED = "false";
             expect((await prelogin("routing@example.test")).statusCode).toBe(403);
         } finally { harness.resetEnv(); await app.close(); }
+    });
+
+    // The route reads the request's Home policy first and decides eligibility later. A sign-in
+    // policy change that lands in between must not let that old-policy "yes" be cached.
+    it("does not cache a login's eligibility when the sign-in policy changed after the route read it", async () => {
+        const accepted = acceptPasswordTextV1(password);
+        if (!accepted.accepted) throw new Error("invalid test password");
+        const account = await db.account.create({ data: { encryptionMode: "plain", publicKey: null, homeRole: "owner" } });
+        await db.accountIdentity.create({ data: { accountId: account.id, provider: "email",
+            providerUserId: "sign-in-policy-generation@example.test", profile: {} } });
+        await db.accountPasswordCredential.create({ data: { accountId: account.id,
+            credential: { v: 1, kind: "plain_password_hash", hash: await hashPasswordMaterial(accepted.utf8) } } });
+        const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        enableAuthentication(app);
+        emailPasswordAuthMethodModule.registerRoutes(app);
+        await app.ready();
+        // The password-account read sits between the route's policy read and its eligibility
+        // decision; the policy change commits there (the database boundary is the hold point).
+        const identities = db.accountIdentity;
+        const findUnique = Reflect.get(identities, "findUnique") as (...args: unknown[]) => unknown;
+        let changed = false;
+        Object.defineProperty(identities, "findUnique", { configurable: true, writable: true, value: async (...args: unknown[]) => {
+            if (!changed) {
+                changed = true;
+                expect((await setHomeSettings({ actorAccountId: account.id, write: { expectedRevision: 0,
+                    values: { AUTH_REQUIRED_LOGIN_PROVIDERS: ["github"] } } })).status).toBe("applied");
+                // This node applies the change (the announce's eviction listener).
+                invalidateLoginEligibilityPositiveCache();
+            }
+            return Reflect.apply(findUnique, identities, args);
+        } });
+        try {
+            const login = await app.inject({ method: "POST", url: "/v1/auth/email/login",
+                payload: { v: 1, email: "sign-in-policy-generation@example.test", password } });
+            expect(changed).toBe(true);
+            // The login decided under the policy it read answers its own request...
+            expect(login.statusCode, login.body).toBe(200);
+            // ...but the next admission (a socket handshake) applies the new policy, not a cached yes.
+            expect(await enforceLoginEligibility({ accountId: account.id, readEnv: () => readHomeConfigEnv() }))
+                .toMatchObject({ ok: false, error: "provider-required" });
+        } finally {
+            Object.defineProperty(identities, "findUnique", { configurable: true, writable: true, value: findUnique });
+            await db.homeSettings.deleteMany({});
+            await db.account.delete({ where: { id: account.id } });
+            await app.close();
+        }
     });
 });

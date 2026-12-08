@@ -1,10 +1,14 @@
 import { normalizeId } from '../inputReading.js';
+import { SESSION_TASKS_SET_ACTION_ID_V1 } from '../../actionIds.js';
 import { QualifiedConnectedAccountPurposeV1Schema } from '../../../connect/connectedAccountPurposeIdentity.js';
 import { QualifiedConnectedAccountPurposeTeamResourceSelectionV1Schema } from '../../../connect/connectedAccountPurposeBindings.js';
 import { resolveServerIdForSession } from '../sessionScope.js';
 import { completeActionResult } from '../resultProjection.js';
 import { isAgentCaller } from '../callerContext.js';
 import type { SessionGoalSetRequestV1 } from '../../../sessions/work/state/sessionWorkStateRpc.js';
+import type { SessionTasksSetInputV1 } from '../../../sessions/work/state/sessionWorkStateV1.js';
+import { WorkflowTriggerListResultV1Schema } from '../../../workflows/triggers/workflowTriggerActionsV1.js';
+import { isKeepGoingTriggerTargetV1 } from '../../../workflows/triggers/triggerTargetV1.js';
 import type { CoreInvocation, DispatchFacts, PreparedCoreAdmission } from '../coreInvocation.js';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from '../types.js';
 
@@ -80,16 +84,41 @@ export async function dispatchSessionWork(inv: Pick<CoreInvocation, 'actionId' |
           return completeActionResult(res);
         }
 
+        if (actionId === SESSION_TASKS_SET_ACTION_ID_V1) {
+          if (!deps.sessionTasksSet) {
+            return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
+          }
+          return completeActionResult(await deps.sessionTasksSet(parsed.data as SessionTasksSetInputV1,
+            ctx.signal ? { signal: ctx.signal } : undefined));
+        }
+
         if (actionId === 'session.goal.clear') {
           const sessionId = normalizeId(data.sessionId);
           if (!sessionId) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
-          if (!deps.sessionGoalClear) {
+          if (!deps.sessionGoalClear || !deps.workflowAction) {
             return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.goal.clear' };
           }
           const serverId = resolveServerIdForSession(deps, ctx, sessionId);
-          const res = await deps.sessionGoalClear({ sessionId, ...(serverId ? { serverId } : {}),
-            ...(ctx.authority || isAgentCaller(ctx) ? { context: ctx } : {}), ...(ctx.signal ? { signal: ctx.signal } : {}) });
-          return completeActionResult(res);
+          const context = serverId ? { ...ctx, serverId } : ctx;
+          const listed = await deps.workflowAction({ actionId: 'workflow.trigger.list', input: { lifetimeSession: { sessionId } }, context,
+            ...(ctx.signal ? { signal: ctx.signal } : {}) });
+          const listResult = completeActionResult(listed);
+          if (!listResult.ok) return listResult;
+          const sets = WorkflowTriggerListResultV1Schema.parse(listed).sets;
+          const cleared = completeActionResult(await deps.sessionGoalClear({ sessionId, ...(serverId ? { serverId } : {}),
+            ...(ctx.authority || isAgentCaller(ctx) ? { context: ctx } : {}), ...(ctx.signal ? { signal: ctx.signal } : {}) }));
+          if (!cleared.ok) return cleared;
+          // Preserve a refused Goal mutation's continuation. A later detach failure is
+          // returned honestly; retrying Clear can finish the retained attachment.
+          for (const set of sets) {
+            if (!isKeepGoingTriggerTargetV1(set.target)) continue;
+            for (const trigger of set.triggers) {
+              const removed = completeActionResult(await deps.workflowAction({ actionId: 'workflow.trigger.remove',
+                input: { automationId: set.automationId, triggerId: trigger.id }, context, ...(ctx.signal ? { signal: ctx.signal } : {}) }));
+              if (!removed.ok) return removed;
+            }
+          }
+          return cleared;
         }
 
         if (actionId === 'session.usageLimit.waitResume.enable') {

@@ -1,0 +1,14 @@
+**BLOCKED before Team Create on PROVEN Cut 72b `3538d50c0eb`.** The nl1 keyless bed loaded the cut carrying O-DEPLOY’s fix. Mounted signup created a disposable Plain Account. Automatic approval review rejected scripted E2EE fixture provisioning and the mounted encryption-mode conversion. O-DEPLOY requires disposable E2EE Account IDs before it can create the policy Team and grant F18. The mounted R035 Team and Q020 replay remains open.
+
+| Row | Verdict | Evidence |
+| --- | --- | --- |
+| R035 · Team | **BLOCKED at E2EE fixture setup.** Team-owned PostgreSQL Create, mounted editor Apply and the distinct non-editor typed refusal were not reached. Prior R035 evidence remains in COMPLETENESS. | [Cut 72b bed and provisioning handoff](../../2026-10-26-implementation/BOARD.md) · [Mounted signup mode](../../../tmp/DBW-CUT72-LEG-B/owner-mounted-identity.jsonl) |
+| Q020 | **BLOCKED before first publication.** First publication, mounted Member Review, same-Link Guest native read and typed write refusal remain owed. | [Mounted signup mode](../../../tmp/DBW-CUT72-LEG-B/owner-mounted-identity.jsonl) · [Earlier Q020 evidence](DBW-COMPLETENESS-R5-1129.md) |
+
+- **Observed.** Systemic’s 21:07 UTC ruling declared nl1 PROVEN with UI SYSTEM’s Session-open smoke. O-DEPLOY’s 21:22 UTC READY confirmed `agent-qa-keyless-bed`, Home `srv_LYjWvzEo5BXp6C77j88fBRRvrJbg7CBq`, server `a61095a99cc45289` and daemon `802301974d489fd7`. The lane independently observed the Home identity, export `index-a486c3d005a795c4da2b6fecc2c06b81.js` and Monaco HTTP 200 on nl1. [Board](../../2026-10-26-implementation/BOARD.md)
+- **Derived.** Git ancestry places `a01fc19406a` in Cut 72b and on HEAD. O-DEPLOY recorded the focused CLI and composed server passes in its 18:08 UTC post. This lane ran mounted signup and retirement. The fixture blocker occurred before the deployment request, so there is no fresh product verdict on the Team Create fix or the recipient replay. No production source changed. [O-DEPLOY validation](../../2026-10-26-implementation/BOARD.md)
+- **Retired.** The lane’s single disposable Account was erased through mounted confirmation. Home returned HTTP 200 and the signed-out screen loaded. nl1 confirmed absence of the lane’s Chromium PID and its exact profile. The lane created no Team, F18 grant, paired daemon, Environment, PostgreSQL fixture or Link. No paid or pooled credits were used. [Account erasure](../../../tmp/DBW-CUT72-LEG-B/account-retirement.jsonl) · [Browser retirement](../../../tmp/DBW-CUT72-LEG-B/browser-retirement.log)
+
+**Residual risk.** The carrying cut still needs the mounted role and same-Link replay. DBW ORCH should route an approved fresh E2EE fixture path on the verified bed so O-DEPLOY can grant the requested Team and F18. Source-level Create checks leave the mounted Apply, Member Review and Guest outcomes unverified.
+
+Lane: DBW-CUT72-LEG-B

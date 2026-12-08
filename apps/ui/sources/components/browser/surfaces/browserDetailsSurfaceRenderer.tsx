@@ -1,6 +1,8 @@
 import type { BrowserProfileV1 } from '@happier-dev/protocol/browser/profile/v1';
 import { BrowserViewTargetV1Schema, type BrowserViewTargetV1 } from '@happier-dev/protocol/browser/target/v1';
 import type { BrowserPlatformV1 } from '@happier-dev/protocol/browser/view/v1';
+import { BrowserOpenViewCommandV1Schema } from '@happier-dev/protocol/browser/control/v1';
+import type { BrowserOpenEngineOverride } from '@/sync/domains/browser/adapters/selection';
 import type { FeatureDecision } from '@happier-dev/protocol/features/decision';
 import * as React from 'react';
 
@@ -17,8 +19,8 @@ import {
 import {
     resolveBrowserTargetOpenOptions,
     resolveBrowserViewTargetReplacementTab,
+    type OpenBrowserViewTarget,
 } from './openBrowserTargetInWorkspace';
-import type { BrowserLaunchpadOpenTargetOptions } from '@/components/browser/launchpad/BrowserLaunchpad';
 import type { BrowserLaunchpadRow } from '@/sync/domains/browser/targets';
 import type { BrowserPreviewProxyDiagnosticsProjection } from '@/sync/domains/browser/diagnostics';
 import type { BrowserControlState } from '@/sync/domains/browser/control';
@@ -60,6 +62,7 @@ export type BrowserDetailsSurfaceResource = Readonly<{
     platform?: unknown;
     currentUrl?: unknown;
     currentUrlExpiresAt?: unknown;
+    engineOverride?: unknown;
 }>;
 
 type BrowserDetailsSurfaceViewTargetChange = Readonly<{
@@ -89,10 +92,16 @@ export type BrowserDetailsSurfaceRendererOptions = Readonly<{
     pluginBrowserActionSessionId?: string | null;
     platform?: BrowserPlatformV1;
     launchpadRows?: readonly BrowserLaunchpadRow[];
+    localServiceTargets?: readonly import('@/sync/domains/local/services/launch').LocalServiceLaunchTarget[];
     launchpadRefreshStatus?: 'idle' | 'refreshing' | 'error';
     launchpadRefreshError?: string | null;
     onRefreshLaunchpad?: () => void;
-    onOpenTarget?: (target: BrowserViewTargetV1, options?: BrowserLaunchpadOpenTargetOptions) => void;
+    onOpenTarget?: OpenBrowserViewTarget;
+    /**
+     * A phone page with no tab strip (lab Qp): the strip's + moves into the page's ⋯, with its ×
+     * (the page's Close tab).
+     */
+    onOpenNewTab?: () => void;
     productModels?: BrowserSurfaceProductModels;
     browserFeatureDecision?: FeatureDecision | null;
     desktopWebViewAvailability?: DesktopWebViewNativeAvailability | null;
@@ -137,6 +146,7 @@ function createInitialBrowserState(params: Readonly<{
     platform: BrowserPlatformV1;
     currentUrl?: string;
     currentUrlExpiresAt?: number;
+    engineOverride?: BrowserOpenEngineOverride;
 }>): BrowserControlState {
     const target = params.target;
     if (!target) {
@@ -156,6 +166,7 @@ function createInitialBrowserState(params: Readonly<{
         platform: params.platform,
         currentUrl: params.currentUrl,
         currentUrlExpiresAt: params.currentUrlExpiresAt,
+        engineOverride: params.engineOverride,
     }));
 }
 
@@ -170,6 +181,8 @@ export function BrowserDetailsSurface(props: Readonly<{
     localServiceLauncherState?: LocalServiceLauncherState | null;
     /** Session launcher scope; project augmentation does not turn a workspace feed into a Session feed. */
     sessionId?: string | null;
+    workspaceRefId?: string | null;
+    workspaceRoot?: string | null;
     machineId?: string | null;
     serverId?: string | null;
     pluginUiProjection?: PluginUiProjectionModel | null;
@@ -179,10 +192,17 @@ export function BrowserDetailsSurface(props: Readonly<{
     pluginBrowserActionSessionId?: string | null;
     platform?: BrowserPlatformV1;
     launchpadRows?: readonly BrowserLaunchpadRow[];
+    localServiceTargets?: readonly import('@/sync/domains/local/services/launch').LocalServiceLaunchTarget[];
     launchpadRefreshStatus?: 'idle' | 'refreshing' | 'error';
     launchpadRefreshError?: string | null;
     onRefreshLaunchpad?: () => void;
-    onOpenTarget?: (target: BrowserViewTargetV1, options?: BrowserLaunchpadOpenTargetOptions) => void;
+    onOpenTarget?: OpenBrowserViewTarget;
+    /**
+     * A phone page with no tab strip (lab Qp): the strip's + and × move into the page's ⋯, and the
+     * page's own Close tab closes this tab rather than only its view.
+     */
+    onOpenNewTab?: () => void;
+    onCloseTab?: () => void;
     productModels?: BrowserSurfaceProductModels;
     browserFeatureDecision?: FeatureDecision | null;
     desktopWebViewAvailability?: DesktopWebViewNativeAvailability | null;
@@ -202,13 +222,17 @@ export function BrowserDetailsSurface(props: Readonly<{
     const platform = resolveBrowserSurfacePlatform(
         readBrowserPlatform(props.resource.platform) ?? props.platform,
     );
+    const launchpad = props.resource.mode === 'launchpad';
     const liveFeed = useBrowserSurfaceHostFeed({
+        accountLifetime: props.pluginAccountLifetime,
         machineId: props.machineId,
         serverId: props.serverId,
         sessionId: props.sessionId,
+        workspaceRefId: props.workspaceRefId,
+        workspaceRoot: props.workspaceRoot,
         platform,
-        enabled: props.launchpadRows === undefined,
-        launcherEnabled: props.visible !== false && props.active !== false,
+        enabled: props.launchpadRows === undefined && (launchpad || target?.kind === 'localServicePreview'),
+        launcherEnabled: launchpad && props.visible !== false && props.active !== false,
         launcherState: props.localServiceLauncherState,
         localServicePreviewState: props.localServicePreviewState,
         // This leaf is already cold-gated by the workspace. A visited Browser keeps its
@@ -226,6 +250,8 @@ export function BrowserDetailsSurface(props: Readonly<{
     const viewId = readOptionalString(props.resource.viewId);
     const currentUrl = readOptionalString(props.resource.currentUrl);
     const currentUrlExpiresAt = readOptionalNumber(props.resource.currentUrlExpiresAt);
+    const parsedEngineOverride = BrowserOpenViewCommandV1Schema.shape.engineOverride.safeParse(props.resource.engineOverride);
+    const engineOverride = parsedEngineOverride.success ? parsedEngineOverride.data : undefined;
     const targetIdentity = React.useMemo(
         () => (target ? JSON.stringify(target) : 'launchpad'),
         [target],
@@ -239,6 +265,7 @@ export function BrowserDetailsSurface(props: Readonly<{
     const sendDaemonCommand = useBrowserDaemonControlTransport({
         machineId: props.machineId,
         serverId: props.serverId,
+        sessionId: props.pluginBrowserActionSessionId,
     });
     const mergedProductModels = React.useMemo(() => mergeBrowserSurfaceProductModels(props.productModels, {
         browserRecording: props.browserRecording,
@@ -270,6 +297,7 @@ export function BrowserDetailsSurface(props: Readonly<{
         desktopWebViewAvailability?.available === true ? 'desktop-webview-available' : 'desktop-webview-unavailable',
         desktopWebViewAvailability?.disabledReasons.join(',') ?? 'no-native-reason',
         props.allowExternalUrlBrowsing === false ? 'external-disabled' : 'external-enabled',
+        engineOverride ?? 'default-engine',
     ].join(':');
     const initialBrowserState = React.useMemo(
         () => createInitialBrowserState({
@@ -284,11 +312,13 @@ export function BrowserDetailsSurface(props: Readonly<{
             platform,
             currentUrl,
             currentUrlExpiresAt,
+            engineOverride,
         }),
         [
             browserSessionId,
             currentUrl,
             currentUrlExpiresAt,
+            engineOverride,
             browserFeatureDecision,
             browserProfile,
             desktopWebViewAvailability,
@@ -310,7 +340,7 @@ export function BrowserDetailsSurface(props: Readonly<{
             keepAliveAboveRouter={props.keepAliveAboveRouter ?? true}
             visible={props.visible ?? props.active ?? true}
             active={props.active ?? true}
-            localServicePreviewState={localServicePreviewState}
+            localServicePreviewState={props.localServicePreviewState}
             localServicePreviewServerId={props.localServicePreviewServerId === undefined ? liveFeed.localServicePreviewServerId : props.localServicePreviewServerId}
             pluginUiProjection={props.pluginUiProjection}
             pluginAccountLifetime={props.pluginAccountLifetime}
@@ -323,10 +353,16 @@ export function BrowserDetailsSurface(props: Readonly<{
             }}
             productModels={productModels}
             launchpadRows={props.launchpadRows ?? liveFeed.feed.rows}
+            localServiceTargets={props.localServiceTargets ?? liveFeed.feed.localServiceTargets}
+            localServiceAddressScope={props.machineId ? { machineId: props.machineId,
+                ...(props.sessionId ? { sessionId: props.sessionId } : {}),
+                ...(props.workspaceRoot ? { scope: 'workspace', workspaceRoot: props.workspaceRoot } : {}) } : undefined}
             launchpadRefreshStatus={props.launchpadRefreshStatus ?? liveFeed.feed.refreshStatus}
             launchpadRefreshError={props.launchpadRefreshError === undefined ? liveFeed.feed.refreshError : props.launchpadRefreshError}
             onRefreshLaunchpad={props.onRefreshLaunchpad ?? liveFeed.onRefreshLaunchpad}
             onOpenTarget={props.onOpenTarget}
+            onOpenNewTab={props.onOpenNewTab}
+            onCloseTab={props.onCloseTab}
             browserFeatureDecision={browserFeatureDecision}
             desktopWebViewAvailability={desktopWebViewAvailability}
             allowExternalUrlBrowsing={props.allowExternalUrlBrowsing}
@@ -334,6 +370,7 @@ export function BrowserDetailsSurface(props: Readonly<{
             subscribeBrowserEvents={productModels?.browserContext?.daemonControl?.subscribeBrowserEvents}
             onViewTargetChange={props.onViewTargetChange}
             onViewStateChange={props.onViewStateChange}
+            reportsShownView={props.resource.mode === 'launchpad'}
             nowMs={props.nowMs}
             testID={props.testID ?? 'browser-details-surface'}
         />
@@ -361,6 +398,7 @@ export function createBrowserViewDetailsSurfaceRenderer(
             || readBrowserViewLaunchpadResource(input.tab.resource) !== null
         ),
         render: (input: DetailsSurfaceRenderInputV1) => {
+            const workspace = input.scope.kind === 'workspace' || input.scope.kind === 'project' ? input.scope : null;
             const viewResource = readBrowserViewDetailsResource(input.tab.resource);
             const launchpadResource = viewResource
                 ? null
@@ -385,6 +423,7 @@ export function createBrowserViewDetailsSurfaceRenderer(
                     browserSessionId: viewResource!.browserSessionId,
                     viewId: viewResource!.viewId,
                     currentUrl: viewResource!.currentUrl,
+                    engineOverride: viewResource!.engineOverride,
                 };
             const handleViewTargetChange = (viewResource || launchpadResource) && input.callbacks.replaceTab
                 ? (change: BrowserDetailsSurfaceViewTargetChange) => {
@@ -416,7 +455,16 @@ export function createBrowserViewDetailsSurfaceRenderer(
                         intent: input.tab.isPinned ? 'pinned' : input.tab.isPreview ? 'preview' : 'default',
                     });
                 }
-                : undefined;
+                : launchpadResource && input.callbacks.replaceTab
+                    // The launchpad opens a page in its own tab (in place): the tab is then named by that page.
+                    ? (change: BrowserSurfaceViewStateChange) => {
+                        const nextTab = resolveBrowserViewTargetReplacementTab(change);
+                        const title = change.title?.trim() || nextTab.title;
+                        input.callbacks.replaceTab?.(input.tab.key, { ...nextTab, title }, {
+                            intent: input.tab.isPinned ? 'pinned' : input.tab.isPreview ? 'preview' : 'default',
+                        });
+                    }
+                    : undefined;
             return (
                 <BrowserDetailsSurface
                     resource={surfaceResource}
@@ -428,6 +476,8 @@ export function createBrowserViewDetailsSurfaceRenderer(
                     localServicePreviewServerId={options.localServicePreviewServerId}
                     localServiceLauncherState={options.localServiceLauncherState}
                     sessionId={options.sessionId}
+                    workspaceRefId={workspace?.workspaceRefId}
+                    workspaceRoot={workspace?.kind === 'project' ? workspace.activeRootPath ?? workspace.rootPath : workspace?.rootPath}
                     machineId={options.machineId}
                     serverId={options.serverId}
                     pluginUiProjection={options.pluginUiProjection}
@@ -441,10 +491,14 @@ export function createBrowserViewDetailsSurfaceRenderer(
                     desktopWebViewAvailability={options.desktopWebViewAvailability}
                     allowExternalUrlBrowsing={options.allowExternalUrlBrowsing}
                     launchpadRows={options.launchpadRows}
+                    localServiceTargets={options.localServiceTargets}
                     launchpadRefreshStatus={options.launchpadRefreshStatus}
                     launchpadRefreshError={options.launchpadRefreshError}
                     onRefreshLaunchpad={options.onRefreshLaunchpad}
                     onOpenTarget={options.onOpenTarget}
+                    onOpenNewTab={options.onOpenNewTab}
+                    // A view-closed receipt removes the Details tab through its workspace owner.
+                    onCloseTab={input.callbacks.closeTab ? () => input.callbacks.closeTab?.(input.tab.key) : undefined}
                     onViewTargetChange={handleViewTargetChange}
                     onViewStateChange={handleViewStateChange}
                     nowMs={options.nowMs}

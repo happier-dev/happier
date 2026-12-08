@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import type { ScmReviewComparisonSelector } from '@/sync/domains/scm/diffSummary/selection';
+
 import {
     describeChangedFilesModeAsComparison,
     listFilesComparisonScopeOptions,
@@ -69,7 +71,8 @@ describe('Files comparison (one owner for what Files shows)', () => {
             ['explainOnly', 'commit'],
             ['explainOnly', 'pullRequest'],
         ]);
-        for (const current of [{ kind: 'workingTree' }, { kind: 'commit', commit: 'abc' }] as const) {
+        const selectedScopes: ScmReviewComparisonSelector[] = [{ kind: 'workingTree' }, { kind: 'commit', commit: 'abc' }];
+        for (const current of selectedScopes) {
             const scopes = listFilesComparisonScopeOptions(NONE, null, current);
             expect(new Set(scopes.map((option) => option.comparison?.kind ?? option.sourceKind)))
                 .toEqual(new Set(['workingTree', 'session', 'turnCheckpoint', 'branch', 'commit', 'pullRequest']));

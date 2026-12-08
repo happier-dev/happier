@@ -1,6 +1,16 @@
 import { isMicrophoneUnavailableError, isPermissionDeniedMicrophoneError } from '@/utils/platform/microphonePermissions';
 import type { MicSessionFailure } from '@/voice/runtime/mic/MicSession';
 import { readVoiceProviderCredentialRemediationCode } from '@happier-dev/protocol/voice/providerOperations';
+import { isHostedVoiceConversationStopCause } from '@happier-dev/protocol/voice/hostedVoice';
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_ACTIONS, readConnectedServiceUxDiagnosticFromError, type ConnectedServiceUxDiagnosticV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
+import { readSafeVoiceRuntimeFailureCode, readSafeVoiceRuntimeFailureFacts } from '@/voice/runtime/voiceRuntimeFailureCode';
+import { readSafeVoiceProviderFailureMessage } from './voiceMachineErrorCopy';
+import { createProviderErrorV1, ProviderErrorCodeV1Schema, ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
+import { isVoiceTextTurnRejectedBeforeEffectError } from '@/voice/session/types';
+import { ExecutionRunTurnStreamEventErrorSchema } from '@happier-dev/protocol/execution/runs/streaming';
+import { CONNECTED_SERVICE_BINDING_UNSUPPORTED } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
+import { redactVoicePathLikeString } from '@/voice/shared/redactVoicePathLikeData';
 
 import type {
     VoiceMachineError,
@@ -12,6 +22,13 @@ import type {
 } from './voiceConversationRuntimeTypes';
 
 export type { VoiceMachineError, VoiceMachineErrorKind };
+
+/** Carries a failure's typed identity from its producer to the lifecycle owner. */
+export class VoiceMachineFailure extends Error {
+    constructor(readonly kind: VoiceMachineErrorKind, readonly code: string, cause: unknown) {
+        super(code, { cause });
+    }
+}
 
 /**
  * Single source of truth for lifecycle, retry, recovery, and presentation
@@ -38,7 +55,6 @@ const POLICY_BY_KIND: Readonly<Record<VoiceMachineErrorKind, VoiceMachineErrorPo
     provider_auth_invalid: { phase: 'preflight', retryPolicy: 'user_action', recoveryAction: 'review_credentials', presentation: 'error' },
     provider_setup_required: { phase: 'preflight', retryPolicy: 'user_action', recoveryAction: 'open_settings', presentation: 'error' },
     execution_machine_unavailable: { phase: 'preflight', retryPolicy: 'user_action', recoveryAction: 'select_execution_machine', presentation: 'error' },
-    reconnect_exhausted: { phase: 'active_session', retryPolicy: 'user_action', recoveryAction: 'reconnect', presentation: 'error' },
     audio_context_suspended: { phase: 'active_session', retryPolicy: 'immediate_once', recoveryAction: 'reconnect', presentation: 'notice' },
     stt_timeout: { phase: 'turn', retryPolicy: 'user_action', recoveryAction: 'retry', presentation: 'notice' },
     tts_failed: { phase: 'turn', retryPolicy: 'user_action', recoveryAction: 'retry', presentation: 'notice' },
@@ -66,15 +82,27 @@ export function isVoiceMachineErrorKind(value: unknown): value is VoiceMachineEr
 
 /** Shared typed-refusal and retained reason classification for Local Voice and unknown-error ingress. */
 export function resolveVoiceMachineErrorKind(reason: string, preferredKind?: VoiceMachineErrorKind): VoiceMachineErrorKind {
+    if (reason === 'audio_user_gesture_required') return 'service_temporarily_unavailable';
     if (reason === 'agent_signed_out') return 'authentication_required';
-    if (reason === 'held_by_person') return 'session_unavailable';
-    if (reason === 'provider_setup_required' || reason === 'realtime_byo_not_configured' || reason === 'realtime_agent_update_required'
-        || reason === 'VOICE_AGENT_TEAM_MODEL_UNSUPPORTED') return 'provider_setup_required';
+    if (reason === 'held_by_person' || reason === 'VOICE_AGENT_TARGET_SESSION_INACTIVE'
+        || reason === 'VOICE_AGENT_TARGET_SESSION_OFFLINE'
+        || reason === 'scoped_session_encryption_unavailable'
+        || reason === 'session_encryption_not_found') return 'session_unavailable';
+    if (reason === CONNECTED_SERVICE_BINDING_UNSUPPORTED
+        || reason === 'provider_setup_required' || reason === 'realtime_byo_not_configured' || reason === 'realtime_agent_update_required'
+        || reason === 'voice_provider_agent_unavailable'
+        || reason === 'VOICE_AGENT_STARTUP_INSTRUCTIONS_UNSUPPORTED'
+        || reason === 'execution_run_protocol_unsupported'
+        || reason === 'codex_tool_restriction_unsupported_model'
+        || reason === 'VOICE_AGENT_SELECTION_UNAVAILABLE'
+        || reason === 'voice_agent_selection_unavailable') return 'provider_setup_required';
     if (readVoiceProviderCredentialRemediationCode({ code: reason })) return 'provider_auth_invalid';
     if (reason === 'VOICE_AGENT_TARGET_MACHINE_UNOBSERVED') return 'service_temporarily_unavailable';
+    if (reason === 'VOICE_AGENT_START_OUTCOME_UNKNOWN') return 'service_temporarily_unavailable';
     if (reason === 'VOICE_AGENT_TARGET_MACHINE_OFFLINE'
         || reason === 'VOICE_CONVERSATION_TARGET_MISSING'
         || reason === 'VOICE_AGENT_TARGET_MACHINE_KEY_UNAVAILABLE'
+        || reason === 'MACHINE_ENCRYPTION_UNAVAILABLE'
         || reason === 'daemon_streaming_stt_machine_unreachable') return 'execution_machine_unavailable';
     if (preferredKind) return preferredKind;
     if (isVoiceMachineErrorKind(reason)) return reason;
@@ -91,15 +119,71 @@ export function resolveVoiceMachineErrorKind(reason: string, preferredKind?: Voi
 export function createVoiceMachineError(params: Readonly<{
     kind: VoiceMachineErrorKind;
     reason: string;
+    uxDiagnostic?: ConnectedServiceUxDiagnosticV1;
+    cause?: unknown;
 }>): VoiceMachineError {
     const policy = POLICY_BY_KIND[params.kind];
+    const uxDiagnostic = params.uxDiagnostic;
+    const cause = isVoiceTextTurnRejectedBeforeEffectError(params.cause) ? params.cause.cause : params.cause;
+    const providerErrorResult = ProviderErrorV1Schema.safeParse(
+        cause && typeof cause === 'object' && 'providerError' in cause ? cause.providerError : undefined,
+    );
+    const providerCode = ProviderErrorCodeV1Schema.safeParse(readSafeVoiceRuntimeFailureCode(params.cause));
+    const providerError = providerErrorResult.success ? providerErrorResult.data
+        : providerCode.success ? createProviderErrorV1(providerCode.data) : null;
+    const unsupportedBinding = params.reason === CONNECTED_SERVICE_BINDING_UNSUPPORTED;
+    const providerMessage = unsupportedBinding && cause instanceof Error && cause.message !== params.reason
+        ? redactVoicePathLikeString(redactBugReportSensitiveText(cause.message))
+        : readSafeVoiceProviderFailureMessage(params.reason, params.cause);
+    const quota = params.reason === 'usage_limit' && cause && typeof cause === 'object'
+        ? ExecutionRunTurnStreamEventErrorSchema.safeParse({ t: 'error', error: params.reason,
+            usageLimitRecovery: 'usageLimitRecovery' in cause ? cause.usageLimitRecovery : undefined,
+            usageLimitResetAtMs: 'usageLimitResetAtMs' in cause ? cause.usageLimitResetAtMs : undefined,
+        }) : null;
+    const hostedVoiceStopped = isHostedVoiceConversationStopCause(params.reason);
     return {
         kind: params.kind,
-        reason: params.reason,
+        reason: providerError?.code ?? uxDiagnostic?.code ?? params.reason,
+        ...readSafeVoiceRuntimeFailureFacts(params.cause),
+        ...(providerMessage ? { providerMessage } : {}),
+        ...(quota?.success && (quota.data.usageLimitRecovery !== undefined || quota.data.usageLimitResetAtMs !== undefined)
+            ? { usageLimit: { usageLimitRecovery: quota.data.usageLimitRecovery,
+                usageLimitResetAtMs: quota.data.usageLimitResetAtMs } } : {}),
         ...policy,
+        ...(unsupportedBinding
+            ? { recoveryAction: 'none' as const, retryPolicy: 'never' as const } : {}),
+        // A cloud agent refusal needs Voice provider settings on every platform,
+        // rather than the native microphone settings used by open_settings.
+        ...(params.reason === 'voice_provider_agent_unavailable'
+            ? { recoveryAction: 'review_credentials' as const } : {}),
+        // Voice setup lets the person switch services while the native Run owns any automatic recovery.
+        ...(params.kind === 'provider_error' && params.reason === 'usage_limit'
+            ? { recoveryAction: 'review_credentials' as const, presentation: 'error' as const, retryPolicy: 'never' as const } : {}),
+        ...(hostedVoiceStopped
+            ? { recoveryAction: 'none' as const, presentation: 'error' as const, retryPolicy: 'never' as const } : {}),
+        ...(params.reason === 'empty_transcript'
+            || (params.kind === 'transport_disconnect' && params.reason === 'voice_capture_recovered')
+            ? { recoveryAction: 'none' as const, retryPolicy: 'never' as const } : {}),
+        ...(providerError ? {
+            providerError,
+            retryPolicy: providerError.retryable ? 'user_action' as const : 'never' as const,
+            recoveryAction: providerError.action === 'retry' ? 'retry' as const : 'open_settings' as const,
+            presentation: 'error' as const,
+        } : {}),
+        // Connected Services owns retryability; its refusal stays visible until dismissed.
+        ...(uxDiagnostic ? {
+            uxDiagnostic,
+            retryPolicy: uxDiagnostic.retryable ? 'user_action' as const : 'never' as const,
+            recoveryAction: uxDiagnostic.suggestedActions.includes(CONNECTED_SERVICE_UX_DIAGNOSTIC_ACTIONS.reconnectProfile)
+                ? 'connect_agent' as const
+                : uxDiagnostic.retryable && uxDiagnostic.suggestedActions.includes(CONNECTED_SERVICE_UX_DIAGNOSTIC_ACTIONS.retry)
+                    ? 'retry' as const : 'none' as const,
+            presentation: 'error' as const,
+        } : {}),
         // Only a notice ends gracefully. A blocked microphone stays on screen ("Microphone blocked"
         // with Allow, lab ST): projected as a graceful disconnect it was drawn as plain rest.
-        recoverable: policy.presentation === 'notice',
+        recoverable: !providerError && !uxDiagnostic && params.reason !== 'usage_limit'
+            && !hostedVoiceStopped && policy.presentation === 'notice',
     };
 }
 
@@ -153,6 +237,8 @@ export function classifyVoiceMachineError(
     error: unknown,
     fallback: Readonly<{ kind?: VoiceMachineErrorKind; reason?: string }> = {},
 ): VoiceMachineError {
+    const uxDiagnostic = readConnectedServiceUxDiagnosticFromError(error);
+    if (uxDiagnostic) return createVoiceMachineError({ kind: 'provider_error', reason: uxDiagnostic.code, uxDiagnostic, cause: error });
     if (isAbortError(error)) {
         return createVoiceMachineError({
             kind: 'turn_aborted',
@@ -170,10 +256,13 @@ export function classifyVoiceMachineError(
     }
     // Typed authentication/setup refusals need their existing preflight remedy;
     // retrying cannot supply a sign-in or a missing client capability.
-    const code = error && typeof error === 'object' && 'code' in error ? error.code : null;
-    const kind = resolveVoiceMachineErrorKind(typeof code === 'string' ? code : '', fallback.kind);
+    const code = readSafeVoiceRuntimeFailureCode(error);
+    const kind = resolveVoiceMachineErrorKind(code ?? '', error instanceof VoiceMachineFailure ? error.kind : fallback.kind);
     return createVoiceMachineError({
         kind,
-        reason: readErrorReason(error, fallback.reason ?? kind),
+        // A specific owner code survives a generic pre-effect wrapper. A family
+        // code keeps its more specific existing reason (for example missing text segmentation).
+        reason: code && code !== kind ? code : readErrorReason(error, fallback.reason ?? kind),
+        cause: error,
     });
 }

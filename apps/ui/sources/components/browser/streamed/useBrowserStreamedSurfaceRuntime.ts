@@ -1,31 +1,53 @@
 import * as React from 'react';
+import { randomUUID } from '@/platform/randomUUID';
+import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { Modal } from '@/modal';
+import { t } from '@/text';
+import { createRemoteViewerClipboardShortcut } from '@/components/stream/remoteViewerClipboard';
+import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import type {
-    BrowserDaemonViewV1,
-    MachineLiveStreamCapsV1,
-    MachineLiveStreamControlSidebandV1,
+    BrowserDaemonViewV1} from '@happier-dev/protocol/browser/control/v1';
+import type {
+    MachineLiveStreamCapsV1} from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
+import type {
+    MachineLiveStreamControlSidebandV1} from '@happier-dev/protocol/machines/peer/mediation/stream/controlV1';
+import type {
     BrowserEventV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/browser/events/v1';
 import { BrowserEventBatchV1Schema } from '@happier-dev/protocol/browser/events/v1';
+import type { BrowserInputEventV1 } from '@happier-dev/protocol';
 import { decodeBase64 } from '@/encryption/base64';
 
 import { useSimulatorRelayIngestion, type SimulatorRelayTransport } from '@/components/devices/simulator/relay/useSimulatorRelayIngestion';
 import { useMachineLiveStreamRelaySocket } from '@/components/stream/useMachineLiveStreamRelaySocket';
 import { useMachineLiveStreamId } from '@/components/stream/useMachineLiveStreamId';
 import { isDaemonAuthoritativeBrowserView } from '@/sync/domains/browser/control/commands';
-import { listBrowserDaemonViewsViaMachineRpc, type BrowserDaemonControlDispatchClientResult } from '@/sync/domains/browser/control/machineRpc';
+import { listBrowserDaemonViewsViaMachineRpc, watchBrowserDaemonViewsViaMachineRpc, type BrowserDaemonControlDispatchClientResult } from '@/sync/domains/browser/control/machineRpc';
 import type { BrowserControlViewState } from '@/sync/domains/browser/control';
 import { resolveBrowserDaemonStreamTarget } from '@/sync/domains/browser/store';
-import { buildBrowserAdapterCapabilities } from '@/sync/domains/browser/adapters/capabilities';
+import { retainShallow } from '@/sync/domains/state/structuralSharing';
 import type { BrowserOpenFirstUse } from '@/sync/domains/browser/firstUse/browserFirstUse';
 
-import type { BrowserStreamedSurfaceRuntime } from '../adapters/BrowserStreamedTarget';
+import type { BrowserStreamedSurfaceRuntime, BrowserViewerInputEvent } from '../adapters/BrowserStreamedTarget';
 import { BrowserStreamedSurfaceScope } from './BrowserStreamedSurfaceScope';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { createBrowserStreamInputRelay } from './inputRelay';
+import { saveBrowserDownloadRanges } from '@/sync/runtime/files/browserDownload';
+import { requestSaveFile } from '@/sync/runtime/files/requestSaveFile';
+import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { alertActionFailure } from '@/utils/errors/alertActionFailure';
+import type { BrowserRuntimeControlAdapter } from '@/sync/domains/browser/actions/runtimeActionExecutor';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { subscribeMachineRpcRecovery } from '@/sync/runtime/orchestration/serverScopedRpc/subscribeMachineRpcRecovery';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { applyBrowserDiscoveryEvent, reconcileBrowserDiscovery } from './discovery';
 
 /** The live-stream family every browser capture source registers under (`_CONTRACTS.md`). */
 const BROWSER_STREAM_FAMILY = 'browser.streamed';
 /** No viewer-proposed ceilings: the registered source and the server grant own the policy. */
 const NO_VIEWER_CAPS: MachineLiveStreamCapsV1 = {};
+type ViewerMetadata = Pick<NonNullable<BrowserStreamedSurfaceRuntime['input']>, 'viewport' | 'viewerInput' | 'editableTarget' | 'interaction'>;
 
 /** The retained picture owns the frame subscription; shell imports stay presentation-only. */
 export function BrowserStreamedSurfaceRuntimeHost(props: Readonly<{
@@ -41,8 +63,9 @@ export function BrowserStreamedSurfaceRuntimeHost(props: Readonly<{
 type Discovery =
     | Readonly<{ status: 'idle' }>
     | Readonly<{ status: 'discovering' }>
-    | Readonly<{ status: 'ready'; view: BrowserDaemonViewV1 | null; machineId: string; serverId: string }>
-    | Readonly<{ status: 'failed'; reason: Extract<BrowserDaemonControlDispatchClientResult, { ok: false }>['reason'] }>;
+    | Readonly<{ status: 'ready'; views: readonly BrowserDaemonViewV1[]; closedAfterRestart?: BrowserDaemonViewV1['closedAfterRestart']; machineId: string; scope: string;
+        failure?: Extract<BrowserDaemonControlDispatchClientResult, { ok: false }> }>
+    | Readonly<{ status: 'failed'; result: Extract<BrowserDaemonControlDispatchClientResult, { ok: false }> }>;
 
 /**
  * The live picture of the agent's browser for one daemon-owned view.
@@ -60,72 +83,108 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
     refreshKey?: string;
     enabled?: boolean;
     machineId?: string | null;
+    sessionRpcSessionId?: string | null;
+    interactionEnabled?: boolean;
     serverId?: string | null;
     machineName?: string | null;
     /** The Session's latest Machine-targeted open, read from the typed Action operation owner. */
     firstUse?: BrowserOpenFirstUse | null;
     onBrowserEvent?: (event: BrowserEventV1) => void;
+    onDownloadOwnerChange?: (owner: BrowserRuntimeControlAdapter['saveDownload'] | null) => void;
 }>): BrowserStreamedSurfaceRuntime | null {
     const view = input.view && isDaemonAuthoritativeBrowserView(input.view) ? input.view : null;
-    const machineId = input.machineId?.trim() ?? '';
+    const requestedMachineId = input.machineId?.trim() ?? '';
+    const sessionRpcSessionId = input.sessionRpcSessionId?.trim() || undefined;
     const serverId = input.serverId?.trim() ?? '';
     const browserSessionId = view?.browserSessionId ?? input.browserSessionId ?? null;
     const viewId = view?.viewId ?? null;
+    const {binding: accountBinding} = useServerCredentialAccountScopeBinding(serverId);
+    const writeClipboard = useClipboardWrite(accountBinding?.scope ?? null, { enabled: input.enabled !== false });
+    const { executeForPresentation } = useMountedActionExecution(accountBinding?.scope ?? null);
     const [discovery, setDiscovery] = React.useState<Discovery>({ status: 'idle' });
     const [attempt, setAttempt] = React.useState(0);
+    const [viewerMetadata, setViewerMetadata] = React.useState<Readonly<{
+        sourceId: string; streamId: string; value: ViewerMetadata;
+    }> | null>(null);
+    const inputSequence = React.useRef(0);
+    const inputRelayRef = React.useRef<ReturnType<typeof createBrowserStreamInputRelay> | null>(null);
+    const discoveryAccountId = accountBinding?.accountId ?? null;
+    const discoveryScope = JSON.stringify([discoveryAccountId, serverId, requestedMachineId, sessionRpcSessionId, browserSessionId]);
+    const machineId = requestedMachineId || (discovery.status === 'ready' && discovery.scope === discoveryScope ? discovery.machineId : '');
+    const viewerKey = accountBinding && viewId ? JSON.stringify([accountBinding.serverId, accountBinding.accountId, machineId, browserSessionId, viewId]) : undefined;
+    const discoveryBaseline = React.useRef<Readonly<{ scope: string; views: readonly BrowserDaemonViewV1[] }> | null>(null);
     const onBrowserEventRef = React.useRef(input.onBrowserEvent);
     onBrowserEventRef.current = input.onBrowserEvent;
+    const discoveredView = React.useMemo(() => discovery.status === 'ready' && discovery.scope === discoveryScope
+        ? discovery.views.find(candidate => candidate.viewId === viewId && resolveBrowserDaemonStreamTarget(candidate) !== null) ?? null
+        : null, [discovery, discoveryScope, viewId]);
+    const reconcileDiscoveredViews = useEventCallback((views: readonly BrowserDaemonViewV1[], sourceMachineId?: string) => {
+        const previous = discoveryBaseline.current?.scope === discoveryScope ? discoveryBaseline.current.views : undefined;
+        const reconciled = reconcileBrowserDiscovery(previous, views);
+        discoveryBaseline.current = { scope: discoveryScope, views: reconciled.views };
+        for (const event of reconciled.events) onBrowserEventRef.current?.(event);
+        setDiscovery(previous => retainShallow(previous, { status: 'ready', machineId: requestedMachineId || sourceMachineId || '', scope: discoveryScope,
+            closedAfterRestart: reconciled.views.find(candidate => candidate.closedAfterRestart)?.closedAfterRestart,
+            views: reconciled.views }));
+    });
 
     React.useEffect(() => {
-        if (!browserSessionId || !machineId || !serverId) {
+        if (!browserSessionId || !serverId || !discoveryAccountId || input.enabled === false
+            || (!requestedMachineId && !sessionRpcSessionId)) return undefined;
+        // A failed watch settles until the existing Home/Machine transport reports recovery.
+        return subscribeMachineRpcRecovery({ machineId, serverId, expectedAccountId: discoveryAccountId },
+            () => setAttempt(current => current + 1));
+    }, [browserSessionId, discoveryAccountId, input.enabled, machineId, requestedMachineId, serverId, sessionRpcSessionId]);
+
+    React.useEffect(() => {
+        if (!browserSessionId || (!requestedMachineId && !sessionRpcSessionId) || !serverId) {
             setDiscovery({ status: 'idle' });
             return undefined;
         }
-        // Visibility suspends capture consumption, not the retained view/socket.
-        if (input.enabled === false) return undefined;
+        // Discovery's retained snapshot belongs to the resolved Account. Visibility and
+        // credential resolution suspend reads without discarding that snapshot.
+        if (!discoveryAccountId || input.enabled === false) return undefined;
         const abort = new AbortController();
         setDiscovery(previous => previous.status === 'ready' ? previous : { status: 'discovering' });
-        void listBrowserDaemonViewsViaMachineRpc({ machineId, serverId, browserSessionId, signal: abort.signal })
-            .then((result) => {
+        void (async () => {
+            const scope = { ...(sessionRpcSessionId ? { sessionId: sessionRpcSessionId } : { machineId: requestedMachineId }),
+                serverId, accountId: discoveryAccountId, browserSessionId, signal: abort.signal };
+            const result = await listBrowserDaemonViewsViaMachineRpc(scope);
+            if (abort.signal.aborted) return;
+            let views: readonly BrowserDaemonViewV1[] = [];
+            if (result.ok) {
+                views = result.views.filter(candidate => candidate.browserSessionId === browserSessionId);
+                reconcileDiscoveredViews(views, result.machineId);
+            } else setDiscovery({ status: 'failed', result });
+            // The broker is observable before Chromium is installed. Approval replay can
+            // open its first view without publishing an operation into this client's store.
+            while (!abort.signal.aborted) {
+                const changed = await watchBrowserDaemonViewsViaMachineRpc({ ...scope,
+                    knownViewIds: views.map(view => view.viewId) });
                 if (abort.signal.aborted) return;
-                if (!result.ok) { setDiscovery({ status: 'failed', reason: result.reason }); return; }
-                const views = result.views.filter(candidate => candidate.browserSessionId === browserSessionId);
-                for (const candidate of views) {
-                    const target = resolveBrowserDaemonStreamTarget(candidate);
-                    if (!target) continue;
-                    // Discovery already identifies the daemon's semantic owner. The viewer uses a
-                    // stream target for display, but must retain Chromium's capture/Action route.
-                    const adapterCapabilities = buildBrowserAdapterCapabilities({
-                        adapterKind: candidate.adapterKind,
-                        supportedTargetKinds: [target.kind],
-                        supportedRenderEngines: ['streamedSurface'],
-                    });
-                    const opened = candidate.events.find(event => event.kind === 'viewOpened');
-                    onBrowserEventRef.current?.({ kind: 'viewOpened', eventId: `browser-discovery:${candidate.sourceId}`,
-                        occurredAt: opened?.occurredAt ?? Date.now(), browserSessionId: candidate.browserSessionId,
-                        viewId: candidate.viewId, target, platform: candidate.platform,
-                        adapterKind: candidate.adapterKind, engineKind: 'streamedSurface',
-                        adapterCapabilities,
-                        ...(opened?.kind === 'viewOpened' && opened.currentUrl ? { currentUrl: opened.currentUrl } : {}) });
-                    for (const event of candidate.events) {
-                        if (event.kind !== 'viewOpened' && event.browserSessionId === browserSessionId
-                            && (!('viewId' in event) || event.viewId === candidate.viewId)) onBrowserEventRef.current?.(event);
+                // An older daemon has only one-shot discovery. Keep that result and
+                // its existing user retry path; an unavailable watch never polls.
+                if (!changed.ok) {
+                    if (changed.reason !== 'unavailable' && readActionFailureEnvelope(changed)) {
+                        setDiscovery(previous => previous.status === 'ready' ? { ...previous, failure: changed }
+                            : { status: 'failed', result: changed });
                     }
+                    return;
                 }
-                setDiscovery({ status: 'ready', machineId, serverId, view: views.find(candidate => candidate.viewId === viewId
-                    && resolveBrowserDaemonStreamTarget(candidate) !== null) ?? null });
-            });
+                views = changed.views.filter(candidate => candidate.browserSessionId === browserSessionId);
+                reconcileDiscoveredViews(views, changed.machineId);
+            }
+        })();
         return () => abort.abort();
-    }, [attempt, browserSessionId, input.enabled, input.refreshKey, machineId, serverId, viewId]);
+    }, [attempt, browserSessionId, discoveryAccountId, input.enabled, input.refreshKey, requestedMachineId, sessionRpcSessionId, reconcileDiscoveredViews, serverId]);
 
-    const discoveredView = discovery.status === 'ready' && discovery.machineId === machineId && discovery.serverId === serverId
-        && discovery.view?.browserSessionId === browserSessionId && discovery.view.viewId === viewId
-        ? discovery.view : null;
     const captureSource = discoveredView?.captureSource ?? null;
     const sourceId = captureSource ? discoveredView?.sourceId ?? null : null;
+    const sourceOccurrenceId = discoveredView?.sourceOccurrenceId;
     const socket = useMachineLiveStreamRelaySocket({
         machineId,
         serverId,
+        ...(sessionRpcSessionId ? { sessionId: sessionRpcSessionId } : {}),
         enabled: Boolean(sourceId),
         disconnectTag: 'browser-live-stream-relay-disconnect',
     });
@@ -138,12 +197,13 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
     const viewerSocketId = socket?.socketId ?? '';
     // Viewer-specific: two tabs watching one view get two logical streams over one capture source.
     const streamId = useMachineLiveStreamId(sourceId && socket && viewerSocketId
-        ? `browser-live:${socket.machineId}:${sourceId}:${viewerSocketId}`
+        ? `browser-live:${socket.machineId}:${sourceId}:${sourceOccurrenceId ?? ''}:${viewerSocketId}`
         : '');
     const ingestion = useSimulatorRelayIngestion({
         enabled: input.enabled !== false && Boolean(streamId && transport),
         transport,
         serverId,
+        ...(sessionRpcSessionId ? { sessionId: sessionRpcSessionId } : {}),
         sourceMachineId: socket?.machineId ?? '',
         targetMachineId: socket?.machineId ?? '',
         viewerSocketId,
@@ -151,20 +211,68 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
         streamId,
         streamFamily: BROWSER_STREAM_FAMILY,
         ...(sourceId ? { sourceId } : {}),
+        ...(sourceOccurrenceId ? { sourceOccurrenceId } : {}),
         caps: NO_VIEWER_CAPS,
         sourceCodecs: captureSource?.supportedCodecs ?? [],
+        onReceipt: receipt => {
+            // A terminal capture is not proof of a closed native view. Reconcile once through
+            // discovery, which projects a confirmed removal into the existing workspace close path.
+            if (receipt.terminal && receipt.reasonCode === 'capture_source_unavailable') setAttempt(current => current + 1);
+        },
         onMetadataFrame: frame => {
             try {
                 const batch = BrowserEventBatchV1Schema.safeParse(JSON.parse(new TextDecoder().decode(decodeBase64(frame.payloadBase64, 'base64'))));
-                if (batch.success) for (const event of batch.data.events) {
-                    if (event.browserSessionId === browserSessionId && 'viewId' in event && event.viewId === viewId) onBrowserEventRef.current?.(event);
+                if (!batch.success) return;
+                if (batch.data.inputResult) inputRelayRef.current?.accept(batch.data.inputResult);
+                for (const event of batch.data.events) {
+                    if (event.kind === 'viewOpened' && event.browserSessionId === browserSessionId && event.openerViewId === viewId) {
+                        // The child event announces adoption. Discovery supplies its registered
+                        // capture source and daemon tuple before the workspace opens its tab.
+                        setAttempt(current => current + 1);
+                        continue;
+                    }
+                    if (event.browserSessionId === browserSessionId && 'viewId' in event && event.viewId === viewId) {
+                        const baseline = discoveryBaseline.current;
+                        if (baseline?.scope === discoveryScope) discoveryBaseline.current = {
+                            scope: discoveryScope, views: applyBrowserDiscoveryEvent(baseline.views, event),
+                        };
+                        onBrowserEventRef.current?.(event);
+                    }
                 }
+                if (!sourceId || !streamId) return;
+                const resetTarget = batch.data.events.some(event => event.browserSessionId === browserSessionId
+                    && 'viewId' in event && event.viewId === viewId
+                    && (event.kind === 'navigationStarted' || event.kind === 'navigationCommitted' || event.kind === 'viewClosed'));
+                setViewerMetadata(previous => {
+                    const current = previous?.sourceId === sourceId && previous.streamId === streamId ? previous.value : null;
+                    const viewport = batch.data.viewport ?? current?.viewport ?? null;
+                    const viewerInput = batch.data.viewerInput ?? current?.viewerInput ?? null;
+                    // Latest-wins: a batch without interaction state leaves the last one standing.
+                    const nextInteraction = batch.data.interactionState ?? current?.interaction ?? null;
+                    const interaction = current?.interaction && nextInteraction
+                        && JSON.stringify(current.interaction) === JSON.stringify(nextInteraction) ? current.interaction : nextInteraction;
+                    const editableTarget = resetTarget || !viewerInput?.controlling ? null : batch.data.editableTarget
+                        ?? (viewerInput.controlEpoch === current?.viewerInput?.controlEpoch ? current?.editableTarget ?? null : null);
+                    const sameViewport = current?.viewport?.width === viewport?.width && current?.viewport?.height === viewport?.height
+                        && current?.viewport?.deviceScaleFactor === viewport?.deviceScaleFactor
+                        && current?.viewport?.emulation?.kind === viewport?.emulation?.kind
+                        && (current?.viewport?.emulation?.kind !== 'preset' || viewport?.emulation?.kind === 'preset'
+                            && current.viewport.emulation.presetId === viewport.emulation.presetId);
+                    const sameViewer = current?.viewerInput?.controlling === viewerInput?.controlling
+                        && current?.viewerInput?.controlEpoch === viewerInput?.controlEpoch;
+                    const oldTarget = current?.editableTarget;
+                    const sameTarget = oldTarget?.editable === editableTarget?.editable && (!oldTarget?.editable
+                        || editableTarget?.editable && oldTarget.inputMode === editableTarget.inputMode
+                            && oldTarget.multiline === editableTarget.multiline && oldTarget.secret === editableTarget.secret);
+                    if (current && sameViewport && sameViewer && sameTarget && interaction === current.interaction) return previous;
+                    return { sourceId, streamId, value: { viewport, viewerInput, editableTarget, interaction } };
+                });
             } catch { /* Malformed metadata never changes controller or view state. */ }
         },
     });
 
     const sendControl = React.useMemo(() => {
-        if (!socket || !streamId || !sourceId || captureSource?.inputMode === 'none') return null;
+        if (input.interactionEnabled === false || !socket || !streamId || !sourceId || captureSource?.inputMode === 'none') return null;
         return (control: MachineLiveStreamControlSidebandV1) => socket.sendEnvelope({
             v: 1,
             sourceMachineId: socket.machineId,
@@ -172,15 +280,91 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
             ...(viewerSocketId ? { viewerSocketId } : {}),
             message: { kind: 'sideband_control', control },
         });
-    }, [captureSource?.inputMode, socket, sourceId, streamId, viewerSocketId]);
+    }, [captureSource?.inputMode, input.interactionEnabled, socket, sourceId, streamId, viewerSocketId]);
 
     const playerState = sourceId ? ingestion.playerStatesBySimulatorId[sourceId] ?? null : null;
+    const metadata = viewerMetadata?.sourceId === sourceId && viewerMetadata.streamId === streamId ? viewerMetadata.value : null;
+    // Human interactions (dialog answers, chosen files, download ranges, viewport) carry the epoch the
+    // daemon last projected to this stream; it refuses a stale one, so no epoch means nothing to send.
+    const controlEpoch = metadata?.viewerInput?.controlEpoch;
+    const inputStopped = playerState?.phase === 'stopped' || playerState?.phase === 'error';
+    const hasControlEpoch = controlEpoch !== undefined;
+    const sendInputEvent = useEventCallback((event: BrowserViewerInputEvent, eventId: string, sequence: number) => {
+        if (!sendControl || !sourceId || !streamId || controlEpoch === undefined) throw new Error('stream_closed');
+        sendControl({ v: 1, kind: 'browser_input', streamId, sourceId, eventId,
+            // Spreading a member of the operand union keeps its kind; TS cannot re-narrow the spread.
+            controlEpoch, event: { ...event, target: 'page', sequence } as BrowserInputEventV1 });
+    });
+    // A takeover updates the next input's epoch without closing requests already on this stream.
+    const inputRelay = React.useMemo(() => {
+        if (!sendControl || !sourceId || !streamId || !hasControlEpoch || input.enabled === false || inputStopped) return null;
+        return createBrowserStreamInputRelay({ streamId, nextSequence: () => inputSequence.current++, send: sendInputEvent });
+    }, [hasControlEpoch, input.enabled, inputStopped, sendControl, sendInputEvent, sourceId, streamId]);
+    inputRelayRef.current = inputRelay;
+    React.useEffect(() => () => inputRelay?.dispose(), [inputRelay]);
+    const sendInput = inputRelay?.send;
+    const saveDownloadFile = useEventCallback(async (args: Parameters<NonNullable<BrowserRuntimeControlAdapter['saveDownload']>>[0]) => {
+        const download = metadata?.interaction?.downloads.find(candidate => candidate.downloadId === args.downloadId);
+        if (!inputRelay || args.machineId !== machineId || args.viewId !== viewId || !download) throw new Error('browser_download_unavailable');
+        return saveBrowserDownloadRanges({ download, fileName: args.fileName, signal: args.signal,
+            request: inputRelay.request, maxFrameBytes: ingestion.negotiatedCaps?.maxFrameBytes });
+    });
+    const onDownloadOwnerChange = input.onDownloadOwnerChange;
+    React.useEffect(() => {
+        onDownloadOwnerChange?.(inputRelay && viewId ? saveDownloadFile : null);
+        return () => onDownloadOwnerChange?.(null);
+    }, [inputRelay, onDownloadOwnerChange, saveDownloadFile, viewId]);
+    const saveDownload = useEventCallback(async (downloadId: string) => {
+        const download = metadata?.interaction?.downloads.find(candidate => candidate.downloadId === downloadId);
+        if (!download || !viewId || !browserSessionId || !accountBinding) return;
+        const result = await requestSaveFile({ fileName: download.name, source: { kind: 'browserDownload',
+            reference: { machineId, browserSessionId, viewId, downloadId } } }, accountBinding.scope);
+        if (result.status === 'failed') {
+            const presentation = presentActionExecutionFailure(result);
+            alertActionFailure({ reason: presentation.reason, code: result.errorCode, requestId: result.requestId,
+                context: Object.fromEntries(presentation.technicalDetails
+                    .filter(line => line.key !== 'code' && line.key !== 'requestId')
+                    .map(line => [line.key, line.value])) });
+        }
+    });
+    const clipboardShortcut = React.useMemo(() => inputRelay && metadata?.viewerInput?.controlling
+        ? createRemoteViewerClipboardShortcut({
+            write: async text => { await inputRelay.request({ kind: 'clipboard', action: 'paste', text }); },
+            read: async action => {
+                const result = await inputRelay.request({ kind: 'clipboard', action });
+                if (result?.kind !== 'clipboard') throw new Error('clipboard_unavailable');
+                return result.text;
+            },
+        }, writeClipboard) : undefined, [inputRelay, metadata?.viewerInput?.controlling, writeClipboard]);
     const retry = React.useCallback(() => setAttempt((current) => current + 1), []);
+    const closedAfterRestart = discovery.status === 'ready' && discovery.scope === discoveryScope
+        ? discovery.closedAfterRestart : undefined;
+    const reopen = useEventCallback(async () => {
+        if (!closedAfterRestart || !machineId) return;
+        const result = await executeForPresentation('browser.view.open', {
+            ...closedAfterRestart, commandId: randomUUID(),
+        }, { defaultSessionId: sessionRpcSessionId ?? browserSessionId ?? undefined,
+            externalActionTarget: { kind: 'machine', machineId } });
+        if (!result) return;
+        if (!result.ok) {
+            const presentation = presentActionExecutionFailure(result);
+            alertActionFailure({ reason: presentation.reason, code: result.errorCode, requestId: result.requestId,
+                context: Object.fromEntries(presentation.technicalDetails
+                    .filter(line => line.key !== 'code' && line.key !== 'requestId')
+                    .map(line => [line.key, line.value])) });
+            return;
+        }
+        retry();
+    });
     const machineName = input.machineName ?? null;
-    const unavailableReason = discovery.status === 'failed' ? discovery.reason : undefined;
+    const discoveryStatus = discovery.status;
+    const failedDiscovery = discovery.status === 'failed' ? discovery.result
+        : discovery.status === 'ready' ? discovery.failure ?? null : null;
+    const unavailableReason = failedDiscovery?.reason;
     // An open that went through has its page discovered next: that wait is still Connecting, and it
     // ends as soon as discovery settles, whether or not it found the page.
     const firstUseKind = input.firstUse?.kind;
+    const firstUseFailure = input.firstUse?.actionFailure;
     // An open still in flight past provisioning is Connecting for as long as its operation runs.
     const firstUse = firstUseKind === 'dispatched'
         ? (discovery.status === 'discovering' || discovery.status === 'idle' ? 'opening' as const : undefined)
@@ -191,21 +375,28 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
         // Before any view exists the empty Session Browser still explains what keeps the agent's
         // browser from opening: the typed first-use state of its open, or the one prerequisite
         // discovery names. Any other discovery failure stays quiet.
+        if (!discoveredView && closedAfterRestart) return { machineName, playerState: null, closedAfterRestart, onReopen: reopen };
         if (!view) return firstUse || unavailableReason === 'managed_package_missing'
             ? { machineName, playerState: null, ...(unavailableReason === 'managed_package_missing' ? { unavailableReason } : {}),
-                ...(firstUse ? { firstUse } : {}), ...(firstUseTargetUrl ? { firstUseTargetUrl } : {}), onRetry: retry }
+                ...(firstUse ? { firstUse } : {}), ...(firstUseTargetUrl ? { firstUseTargetUrl } : {}),
+                ...(firstUseFailure ? { firstUseFailure } : {}), onRetry: retry }
             : null;
-        const connecting = discovery.status === 'discovering'
-            || (Boolean(sourceId) && (!socket || !playerState));
+        const discoveryFailure = readActionFailureEnvelope(failedDiscovery);
+        const connecting = !discoveryFailure && (discoveryStatus === 'discovering'
+            || (Boolean(sourceId) && (!socket || !playerState)));
         return {
             machineName,
             connecting,
+            terminal: view.adapterRefreshStatus === 'error',
             ...(unavailableReason ? { unavailableReason } : {}),
+            ...(discoveryFailure ? { discoveryFailure } : {}),
+            ...(view.loadingState === 'failed' && view.lastError ? { diagnosticCode: view.lastError } : {}),
             playerState,
             onRetry: retry,
             input: sendControl && sourceId && streamId
-                ? { sourceId, streamId, send: sendControl }
+                ? { sourceId, streamId, viewerKey, send: sendControl, ...metadata, ...(sendInput ? { sendInput } : {}),
+                    saveDownload, clipboardShortcut }
                 : null,
         };
-    }, [discovery.status, firstUse, firstUseTargetUrl, machineName, playerState, retry, sendControl, socket, sourceId, streamId, unavailableReason, view]);
+    }, [closedAfterRestart, discoveredView, reopen, clipboardShortcut, discoveryStatus, failedDiscovery, firstUse, firstUseFailure, firstUseTargetUrl, machineName, metadata, playerState, retry, saveDownload, sendControl, sendInput, socket, sourceId, streamId, unavailableReason, view, viewerKey]);
 }

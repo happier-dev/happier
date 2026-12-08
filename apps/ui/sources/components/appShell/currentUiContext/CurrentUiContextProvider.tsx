@@ -1,35 +1,38 @@
 import * as React from 'react';
-import { useGlobalSearchParams, useSegments } from 'expo-router';
+import { useCurrentRouteParamsSelector, useCurrentRouteSegments } from '@/components/appShell/workspace/currentRouteLocation';
 import { Platform } from 'react-native';
 
 import { randomUUID } from '@/platform/randomUUID';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { useVisibleModalKind } from '@/modal';
+import { useModalContentId, useVisibleModalId } from '@/modal/ModalProvider';
 import { useAppPaneContext } from '@/components/appShell/panes/AppPaneProvider';
+import type { AppPaneContextValue } from '@/components/appShell/panes/AppPaneContext';
 import {
-    useAppShellPluginUiProjection,
+    useAppShellPluginUiProjectionModel,
     useProjectedPluginLocalizedTextResolver,
 } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import {
-    readPluginAppPageRouteIdentity,
-} from '@/components/appShell/plugins/pluginAppPageRoute';
+    readPluginPageRouteIdentity,
+} from '@/components/plugins/pages/pluginPageRoute';
 import {
-    resolvePluginAppPageForRoute,
-    resolvePluginAppPages,
-    selectPluginAppPagePlacements,
-} from '@/components/appShell/plugins/pluginAppPages';
+    resolvePluginPageForRoute,
+    usePluginPages,
+    selectPluginPagePlacements,
+} from '@/components/plugins/pages/pluginPages';
+import { resolvePluginSurfaceDestinationLabel } from '@/components/plugins/surfaces/pluginSurfaceDestinations';
 import { useResolvedSettingsPageIdentity } from '@/components/settings/catalog/runtime/useResolvedSettingsPageIdentity';
 import { useMainAppTabState } from '@/components/navigation/mobile/chrome/MainAppTabStateProvider';
 import { usePluginSurfaceCurrentUiContextEligibility } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
-import { useFocusedSessionId } from '@/sync/domains/session/sessionSurfaceVisibility';
-import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
-import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { CurrentUiContextCommandsProvider, useCurrentUiContextComposedCommands } from './CurrentUiContextCommands';
+import { getFocusedSessionId, useFocusedSessionAddress } from '@/sync/domains/session/sessionSurfaceVisibility';
+import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
+import { CurrentUiContextCommandsProvider, CurrentUiContextWorkspaceCommandsBoundary, useCurrentUiContextCommandInventory } from './CurrentUiContextCommands';
 import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
 import { useMachine, useSessionDisplayNameSource, useSetting } from '@/sync/store/hooks';
 import { projectParameterFreeRoute } from '@/track/parameterFreeRouteProjection';
-import { readHostActivelyViewed, useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
+import { readHostActivelyViewed, subscribeToHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import {
     CURRENT_UI_CONTEXT_BOUNDED_INCOMPLETENESS_V1,
@@ -39,6 +42,7 @@ import type {
 } from '@happier-dev/protocol/plugins/ui';
 
 import {
+    canActivateCurrentUiContextMount,
     composeCurrentUiContextSnapshot,
     composeCurrentUiContextSnapshotFromNavigation,
     hasActiveDetailsWorkspace,
@@ -47,9 +51,11 @@ import {
     type CurrentUiContextMountedEnrichment,
     type CurrentUiContextMountedCommand,
     type CurrentUiContextMountProjection,
+    type CurrentUiContextRecordRef,
 } from './currentUiContextModel';
 
-type CurrentUiContextMountOwner = object;
+/** `workspaceHosted`: this mount is content of the Details workspace, so it stays current while that workspace is. */
+type CurrentUiContextMountOwner = Readonly<{ workspaceHosted?: true; modalId?: string }>;
 
 /**
  * The semantic command records remain private to the sole current mount
@@ -65,27 +71,21 @@ type CurrentUiContextMountRecord = Readonly<{
     semanticCommands: readonly Readonly<{
         id: string;
         command: CurrentUiContextMountedCommand;
+        actionInputKeys?: readonly string[];
         retirement: AbortController;
+        foreground?: Readonly<{ modalId: string | null }>;
+        workspaceHosted?: true;
     }>[];
 }>;
 
-type CurrentUiContextMountAction =
-    | Readonly<{ kind: 'replace'; record: CurrentUiContextMountRecord }>
-    | Readonly<{ kind: 'activate'; record: CurrentUiContextMountRecord }>
-    | Readonly<{ kind: 'clear'; owner: CurrentUiContextMountOwner }>;
-
-function reduceCurrentUiContextMount(
-    current: CurrentUiContextMountRecord | null,
-    action: CurrentUiContextMountAction,
-): CurrentUiContextMountRecord | null {
-    if (action.kind === 'clear') {
-        return current?.owner === action.owner ? null : current;
-    }
-    // The ref below decides the slot synchronously. Keep the reducer fenced as
-    // well so a queued retired mount update cannot replace a newer record.
-    if (action.kind === 'replace' && current !== null && current.owner !== action.record.owner) return current;
-    return action.record;
-}
+type CurrentUiContextLocation = Readonly<{
+    navigation: CurrentUiContextSnapshotV1['navigation'];
+    sessionId: string | null;
+    sessionAddress: SessionAddress | null;
+    sessionRouteId: string | null;
+    visibleModalId: string | null;
+    modalVisible: boolean;
+}>;
 
 export type CurrentUiContextMountPublication = Readonly<{
     publish: (enrichment: CurrentUiContextMountedEnrichment | null) => boolean;
@@ -103,7 +103,7 @@ export type CurrentUiContextMountPublication = Readonly<{
  * and never exposes semantic command payloads to consumers.
  */
 export type CurrentUiContextMountPublisher = Readonly<{
-    createMount: () => CurrentUiContextMountPublication;
+    createMount: (options?: CurrentUiContextMountOwner) => CurrentUiContextMountPublication;
 }>;
 
 /**
@@ -113,7 +113,10 @@ export type CurrentUiContextMountPublisher = Readonly<{
  */
 export type CurrentUiContextResolvedCommand = Readonly<{
     id: string;
+    title?: string;
     command: CurrentUiContextMountedCommand;
+    actionInputKeys?: readonly string[];
+    onActionResult?: CurrentUiContextMountedEnrichment['onActionResult'];
     /** Aborts synchronously when this exact private command record retires. */
     retirementSignal: AbortSignal;
 }>;
@@ -124,10 +127,14 @@ export type CurrentUiContextResolvedCommand = Readonly<{
  * target the provider's one current committed snapshot/record.
  */
 export type CurrentUiContextReader = Readonly<{
-    readCurrentUiContext: () => CurrentUiContextSnapshotV1 | null;
+    readCurrentUiContext: (recordPin?: CurrentUiContextRecordRef) => CurrentUiContextSnapshotV1 | null;
+    readCurrentRecordRef?: () => CurrentUiContextRecordRef | null;
     /** Host-private Action scope authority; never serialized into the safe snapshot. */
     readCurrentSessionId?: () => string | null;
-    resolveCurrentUiCommand: (commandId: string) => CurrentUiContextResolvedCommand | null;
+    readCurrentSessionAddress?: () => SessionAddress | null;
+    readCurrentSessionRouteHydration?: () => import('@/sync/domains/session/sessionRouteHydrationState').SessionRouteHydrationState | null;
+    readSelectedActionTargets?: () => readonly import('./currentUiContextSelection').CurrentUiSelectedActionTarget[];
+    resolveCurrentUiCommand: (commandId: string, recordPin?: CurrentUiContextRecordRef) => CurrentUiContextResolvedCommand | null;
     subscribe: (listener: () => void) => () => void;
 }>;
 
@@ -153,7 +160,7 @@ function retiresCurrentUiContextMountWhenNotViewed(): boolean {
     return Platform.OS !== 'web' && !isDesktopHost();
 }
 
-function readCurrentUiContextMountLifecycleActive(): boolean {
+export function readCurrentUiContextMountLifecycleActive(): boolean {
     return !retiresCurrentUiContextMountWhenNotViewed() || readHostActivelyViewed();
 }
 
@@ -163,8 +170,10 @@ function retireCurrentUiContextMountRecord(
 ): void {
     if (record !== null && !record.retirement.signal.aborted) {
         record.retirement.abort();
+        // A Set keeps a Session switch linear in its commands (it was a nested scan per command).
+        const kept = replacement ? new Set(replacement.semanticCommands) : null;
         for (const command of record.semanticCommands) {
-            if (!replacement?.semanticCommands.includes(command)) command.retirement.abort();
+            if (!kept?.has(command)) command.retirement.abort();
         }
     }
 }
@@ -176,8 +185,8 @@ function retireCurrentUiContextMountRecord(
  * enrichment through their incumbent publication path on native foreground.
  */
 export function useCurrentUiContextMountLifecycleActive(): boolean {
-    const hostActivelyViewed = useHostActivelyViewed();
-    return !retiresCurrentUiContextMountWhenNotViewed() || hostActivelyViewed;
+    // Web and Tauri never retire the record, so their constant fact renders nobody when the host hides.
+    return React.useSyncExternalStore(subscribeToHostActivelyViewed, readCurrentUiContextMountLifecycleActive, () => true);
 }
 
 function createMountRecord(input: Readonly<{
@@ -187,25 +196,48 @@ function createMountRecord(input: Readonly<{
     previous: CurrentUiContextMountRecord | null;
 }>): CurrentUiContextMountRecord {
     const retirement = new AbortController();
-    const previous = input.previous?.owner === input.owner
-        && sameStrictJsonValue(input.previous.enrichment.entity, input.enrichment.entity)
-        ? input.previous : null;
+    const prior = input.previous;
+    const sameOwner = prior?.owner === input.owner;
+    const sameEntity = sameOwner && sameStrictJsonValue(prior?.enrichment.entity, input.enrichment.entity)
+        && sameStrictJsonValue(prior?.enrichment.recordRef, input.enrichment.recordRef);
     const retained = new Set<CurrentUiContextMountRecord['semanticCommands'][number]>();
+    const priorByTitle = new Map<string, number[]>();
+    prior?.projection.commands.forEach((descriptor, index) => {
+        const candidates = priorByTitle.get(descriptor.title);
+        if (candidates) candidates.push(index);
+        else priorByTitle.set(descriptor.title, [index]);
+    });
     const semanticCommands = Object.freeze((input.enrichment.commands ?? []).map((entry) => {
-        const unchanged = previous?.semanticCommands.find((candidate, index) => {
-            const descriptor = previous.projection.commands[index]!;
-            return !retained.has(candidate) && descriptor.title === entry.title && descriptor.description === entry.description
-                && (candidate.command === entry.command
-                    || ((entry.command.kind === 'openSurface' || entry.command.kind === 'executeAction')
+        const unchangedIndex = priorByTitle.get(entry.title)?.find(index => {
+            const candidate = prior!.semanticCommands[index]!;
+            const descriptor = prior!.projection.commands[index]!;
+            return !retained.has(candidate) && !candidate.retirement.signal.aborted
+                && descriptor.title === entry.title && descriptor.description === entry.description
+                && sameStrictJsonValue(candidate.foreground, entry.foreground)
+                && candidate.workspaceHosted === entry.workspaceHosted
+                && sameStrictJsonValue(candidate.actionInputKeys, entry.actionInputKeys)
+                // Host-local declarations own their semantic lifetime and resolve the latest handler,
+                // so the same declaration keeps its address across entity updates and record owners
+                // (a focused field's publication taking or releasing the record). Each address is a
+                // reverse-RPC room per reachable Machine; re-minting it is pure transport churn.
+                && ((candidate.command === entry.command && (sameEntity || entry.command.kind === 'hostLocal'))
+                    || (sameEntity && (entry.command.kind === 'openSurface' || entry.command.kind === 'executeAction')
                         && sameStrictJsonValue(candidate.command, entry.command)));
         });
+        const unchanged = unchangedIndex === undefined ? undefined : prior!.semanticCommands[unchangedIndex];
         if (unchanged) {
             retained.add(unchanged);
             return unchanged;
         }
-        return Object.freeze({ id: input.nextCommandId(), command: entry.command, retirement: new AbortController() });
+        return Object.freeze({ id: input.nextCommandId(), command: entry.command, retirement: new AbortController(),
+            ...(entry.actionInputKeys === undefined ? {} : { actionInputKeys: entry.actionInputKeys }),
+            ...(entry.foreground === undefined ? {} : { foreground: entry.foreground }),
+            ...(entry.workspaceHosted === undefined ? {} : { workspaceHosted: entry.workspaceHosted }) });
     }));
     const projection: CurrentUiContextMountProjection = Object.freeze({
+        recordRef: input.enrichment.recordRef,
+        sessionRouteHydration: input.enrichment.sessionRouteHydration,
+        selectedActionTargets: input.enrichment.selectedActionTargets,
         ...(input.enrichment.entity === undefined ? {} : { entity: input.enrichment.entity }),
         ...(input.enrichment.detail === undefined ? {} : { detail: input.enrichment.detail }),
         commands: Object.freeze((input.enrichment.commands ?? []).map((entry, index) => Object.freeze({
@@ -223,6 +255,36 @@ function createMountRecord(input: Readonly<{
     });
 }
 
+/** The single composer admits only the actual foreground overlay's descriptors. Background pages stay withheld. */
+function currentMountProjection(record: CurrentUiContextMountRecord | null, area: string, modalId: string | null,
+    modalVisible: boolean): CurrentUiContextMountProjection | null {
+    if (!record) return null;
+    const foreground = record.semanticCommands.filter(entry => entry.foreground !== undefined
+        && (modalVisible ? modalId !== null && entry.foreground.modalId === modalId : entry.foreground.modalId === null));
+    if (area === 'modal' && modalId !== null && record.owner.modalId === modalId) {
+        const ids = new Set(foreground.map(entry => entry.id));
+        const authorCount = record.enrichment.commands?.length ?? 0;
+        return { ...record.projection, commands: record.projection.commands.filter((entry, index) => index < authorCount || ids.has(entry.id)) };
+    }
+    if (foreground.length) {
+        const ids = new Set(foreground.map(entry => entry.id));
+        return { commands: record.projection.commands.filter(entry => ids.has(entry.id)) };
+    }
+    if (area === 'modal') return null;
+    if (area === 'workspace') {
+        // The focused workspace's own content is current; the page behind it and that page's host controls are not.
+        const authorCount = record.owner.workspaceHosted ? record.enrichment.commands?.length ?? 0 : 0;
+        const commands = record.projection.commands.filter((entry, index) => index < authorCount
+            || record.semanticCommands[index]?.workspaceHosted === true);
+        return record.owner.workspaceHosted === true
+            ? { ...record.projection, commands }
+            : commands.length ? { commands } : null;
+    }
+    if (record.semanticCommands.every(entry => entry.foreground === undefined)) return record.projection;
+    const backgroundIds = new Set(record.semanticCommands.filter(entry => entry.foreground === undefined).map(entry => entry.id));
+    return { ...record.projection, commands: record.projection.commands.filter(entry => backgroundIds.has(entry.id)) };
+}
+
 /**
  * Composes and publishes client-local presentational context from incumbent
  * providers. The provider is the one current snapshot composer; exact mounted
@@ -230,40 +292,46 @@ function createMountRecord(input: Readonly<{
  * one-record publication capability below.
  */
 export function CurrentUiContextProvider(props: Readonly<{ children: React.ReactNode }>): React.ReactElement {
-    const viewer = useActiveServerAccountScope();
-    const authority = React.useMemo(() => captureActiveServerAccountScopeLifetime(), [viewer?.serverId, viewer?.accountId]);
+    // Profile IDs can stay unchanged while startup/restore retires and reapplies the Home runtime.
+    const authority = useActiveServerAccountScopeLifetime();
     return <CurrentUiContextCommandsProvider authority={authority}>
         <CurrentUiContextProviderContent>{props.children}</CurrentUiContextProviderContent>
     </CurrentUiContextCommandsProvider>;
 }
 
+/** `[id]` identifies the routed record for Sessions, machines, and saved Workflows. */
+const selectRouteEntityId = (params: Readonly<Record<string, string | string[] | undefined>>) =>
+    typeof params.id === 'string' ? params.id : undefined;
+
+const selectFocusedDetailsWorkspace = (value: AppPaneContextValue) => hasActiveDetailsWorkspace(value.state);
+
 function CurrentUiContextProviderContent(props: Readonly<{ children: React.ReactNode }>): React.ReactElement {
-    const localCommands = useCurrentUiContextComposedCommands();
-    const localCommandsRef = React.useRef(localCommands);
-    localCommandsRef.current = localCommands;
+    const localCommands = useCurrentUiContextCommandInventory();
+    const publishedLocalCommands = React.useRef<ReturnType<typeof localCommands.read> | null>(null);
     const localOwner = React.useRef(Object.freeze({})).current;
-    const hostActivelyViewed = useHostActivelyViewed();
-    const mountLifecycleActive = !retiresCurrentUiContextMountWhenNotViewed() || hostActivelyViewed;
-    const routeSegments = useSegments();
+    const mountLifecycleActive = useCurrentUiContextMountLifecycleActive();
+    const routeSegments = useCurrentRouteSegments();
     const route = React.useMemo(
         () => projectParameterFreeRoute(routeSegments),
         [routeSegments],
     );
     const visibleModalKind = useVisibleModalKind();
-    const { state: appPaneState } = useAppPaneContext();
+    const visibleModalId = useVisibleModalId();
+    // One pane fact: a side tab or a resize in any scope is not a change of the current UI context.
+    const focusedDetailsWorkspace = useAppPaneContext(selectFocusedDetailsWorkspace);
     const { activeTab } = useMainAppTabState();
-    const focusedSessionId = useFocusedSessionId();
+    const focusedSessionAddress = useFocusedSessionAddress();
+    const focusedSessionId = getFocusedSessionId();
     const isSessionRoute = route.segments[0] === 'session' && route.segments[1] === ':id';
     const isMachineRoute = route.segments[0] === 'machine' && route.segments[1] === ':id';
-    // `[id]` is the incumbent scalar machine route parameter. It is consumed
-    // only by the canonical machine selector and never copied into the DTO.
-    const machineRouteParams = useGlobalSearchParams<{ id?: string }>();
-    const sessionRouteId = isSessionRoute ? normalizeSessionId(machineRouteParams.id) : '';
+    // The exact route identity stays private to this provider and its keyed sources.
+    const routeEntityId = useCurrentRouteParamsSelector(selectRouteEntityId);
+    const sessionRouteId = isSessionRoute ? normalizeSessionId(routeEntityId) : '';
     // Both sources are keyed to the one foreground route entity. Do not
     // subscribe to the Session or machine collections merely to enrich its
     // already-current framework snapshot.
     const session = useSessionDisplayNameSource(sessionRouteId);
-    const machine = useMachine(machineRouteParams.id ?? '', isMachineRoute);
+    const machine = useMachine(routeEntityId ?? '', isMachineRoute);
     const sessionActive = hasCurrentSessionRoute(focusedSessionId, sessionRouteId);
     const machineActive = isMachineRoute && machine !== null;
     const voiceSettings = useSetting('voice');
@@ -282,33 +350,27 @@ function CurrentUiContextProviderContent(props: Readonly<{ children: React.React
     const settingsTitle = settingsPage?.title?.trim() || null;
     const pluginSettingsPage = settingsPage?.pluginSettingsPage !== undefined;
 
-    const pluginProjection = useAppShellPluginUiProjection();
+    const pluginUiProjection = useAppShellPluginUiProjectionModel();
     const localizePluginText = useProjectedPluginLocalizedTextResolver();
-    const pluginRouteParams = useGlobalSearchParams();
-    const pluginRouteIdentity = React.useMemo(
-        () => readPluginAppPageRouteIdentity(pluginRouteParams),
-        [pluginRouteParams],
-    );
-    const pluginPages = React.useMemo(() => {
-        const placements = selectPluginAppPagePlacements(pluginProjection.pluginUiProjection);
-        return resolvePluginAppPages({ placements, localize: localizePluginText });
-    }, [localizePluginText, pluginProjection.pluginUiProjection]);
+    const pluginRouteIdentity = useCurrentRouteParamsSelector(readPluginPageRouteIdentity);
+    const isPluginPageRoute = route.segments[0] === 'plugins';
+    const pluginPagePlacements = React.useMemo(() => selectPluginPagePlacements(isPluginPageRoute ? pluginUiProjection : null,
+        { container: 'appPage', targetKind: 'app' }), [isPluginPageRoute, pluginUiProjection]);
+    const pluginPages = usePluginPages({ target: isPluginPageRoute ? { kind: 'app' } : null, placements: pluginPagePlacements });
     const pluginPageLabel = React.useMemo(() => {
-        if (route.segments[0] !== 'plugins') return null;
-        return resolvePluginAppPageForRoute({
+        const page = resolvePluginPageForRoute({
             pages: pluginPages,
             pluginId: pluginRouteIdentity.pluginId,
             localId: pluginRouteIdentity.localId,
-        })?.label ?? null;
-    }, [pluginPages, pluginRouteIdentity.localId, pluginRouteIdentity.pluginId, route.segments]);
+        });
+        return page ? resolvePluginSurfaceDestinationLabel(page.placement, localizePluginText) : null;
+    }, [localizePluginText, pluginPages, pluginRouteIdentity.localId, pluginRouteIdentity.pluginId]);
 
-    const [mountRecord, dispatchMountRecord] = React.useReducer(reduceCurrentUiContextMount, null);
     const currentMountRecordRef = React.useRef<CurrentUiContextMountRecord | null>(null);
-    const committedSnapshotRef = React.useRef<Readonly<{
+    const committedSnapshotRef = React.useRef<(CurrentUiContextLocation & Readonly<{
         snapshot: CurrentUiContextSnapshotV1;
-        sessionId: string | null;
         mountRecord: CurrentUiContextMountRecord | null;
-    }> | null>(null);
+    }>) | null>(null);
     const readerListenersRef = React.useRef(new Set<() => void>());
     const providerCurrentRef = React.useRef(true);
     const notifyReaderListeners = React.useCallback(() => {
@@ -318,23 +380,53 @@ function CurrentUiContextProviderContent(props: Readonly<{ children: React.React
     }, []);
     const composeRecord = React.useCallback((owner: object, enrichment: CurrentUiContextMountedEnrichment) => {
         const commands = enrichment.commands ?? [];
+        const local = localCommands.read();
+        publishedLocalCommands.current = local;
         const record = createMountRecord({ owner, enrichment: { ...enrichment, commands: [
-            ...commands, ...localCommandsRef.current.filter(local => !commands.some(entry => entry.command === local.command)),
+            ...commands, ...local.filter(command => !commands.some(entry => entry.command === command.command)),
         ] }, previous: currentMountRecordRef.current, nextCommandId: () => `current-ui-command:${randomUUID()}` });
         return Object.freeze({ ...record, enrichment });
-    }, []);
-    React.useLayoutEffect(() => {
+    }, [localCommands]);
+    const replaceMountRecord = React.useCallback((record: CurrentUiContextMountRecord | null) => {
         const previous = currentMountRecordRef.current;
-        // Keep host controls in the same private record as a plugin page's author commands.
-        // A core page needs no separate publisher merely to lend its mounted controls.
-        const author = mountLifecycleActive && previous?.owner !== localOwner ? previous : null;
-        const enrichment = author?.enrichment ?? {};
-        const record = mountLifecycleActive && (author || localCommands.length) ? composeRecord(author?.owner ?? localOwner, enrichment) : null;
-        retireCurrentUiContextMountRecord(previous, record);
         currentMountRecordRef.current = record;
-        if (record) dispatchMountRecord({ kind: 'activate', record });
-        else if (previous) dispatchMountRecord({ kind: 'clear', owner: previous.owner });
-    }, [composeRecord, localCommands, localOwner, mountLifecycleActive]);
+        retireCurrentUiContextMountRecord(previous, record);
+    }, []);
+    const syncLocalCommands = React.useCallback(() => {
+        if (!readCurrentUiContextMountLifecycleActive()) return;
+        const commands = localCommands.read();
+        if (publishedLocalCommands.current === commands) return;
+        publishedLocalCommands.current = commands;
+        // Host commands share the current page's one record, including any author commands.
+        const previous = currentMountRecordRef.current;
+        const author = previous?.owner !== localOwner ? previous : null;
+        if (!author && !previous && commands.length === 0) return;
+        const record = author || commands.length ? composeRecord(author?.owner ?? localOwner, author?.enrichment ?? {}) : null;
+        replaceMountRecord(record);
+    }, [composeRecord, localCommands, localOwner, replaceMountRecord]);
+    const publishSnapshot = React.useCallback((location: CurrentUiContextLocation) => {
+        const mountRecord = currentMountRecordRef.current;
+        const { navigation, visibleModalId, modalVisible } = location;
+        const snapshot = composeCurrentUiContextSnapshotFromNavigation(navigation,
+            currentMountProjection(mountRecord, navigation.area, visibleModalId, modalVisible));
+        committedSnapshotRef.current = { ...location, mountRecord, snapshot };
+        notifyReaderListeners();
+    }, [notifyReaderListeners]);
+    const publicationPending = React.useRef(false);
+    const schedulePublication = React.useCallback(() => {
+        if (publicationPending.current) return;
+        publicationPending.current = true;
+        // Several descendant layout effects can change the same inventory. Publish against the
+        // committed navigation after the commit, without forcing another React root render.
+        queueMicrotask(() => {
+            publicationPending.current = false;
+            const committed = committedSnapshotRef.current;
+            if (!providerCurrentRef.current || !committed) return;
+            syncLocalCommands();
+            if (committed.mountRecord !== currentMountRecordRef.current) publishSnapshot(committed);
+        });
+    }, [publishSnapshot, syncLocalCommands]);
+    React.useLayoutEffect(() => localCommands.subscribe(schedulePublication), [localCommands, schedulePublication]);
     React.useInsertionEffect(() => {
         // StrictMode replays descendant layout publishers without recreating
         // this provider. Keep the provider gate in the insertion lifetime so
@@ -344,9 +436,19 @@ function CurrentUiContextProviderContent(props: Readonly<{ children: React.React
             providerCurrentRef.current = false;
             retireCurrentUiContextMountRecord(currentMountRecordRef.current);
             currentMountRecordRef.current = null;
+            publishedLocalCommands.current = null;
             committedSnapshotRef.current = null;
         };
     }, []);
+    const routeScreen = route.segments.join('/');
+    React.useInsertionEffect(() => () => {
+        // A retained screen may publish its next record in a layout effect.
+        // Retire the previous record before that effect can acquire the mount.
+        if (!currentMountRecordRef.current?.enrichment.recordRef) return;
+        replaceMountRecord(null);
+        publishedLocalCommands.current = null;
+        schedulePublication();
+    }, [routeScreen, routeEntityId, pluginRouteIdentity.pluginId, pluginRouteIdentity.localId, replaceMountRecord, schedulePublication]);
     React.useLayoutEffect(() => () => {
         // Only a real insertion-lifetime retirement withdraws the reader.
         // StrictMode/retained layout cleanup leaves authority and subscriptions intact.
@@ -356,17 +458,24 @@ function CurrentUiContextProviderContent(props: Readonly<{ children: React.React
         readerListenersRef.current.clear();
     }, [notifyReaderListeners]);
 
-    React.useLayoutEffect(() => {
-        if (!retiresCurrentUiContextMountWhenNotViewed() || hostActivelyViewed) return;
-        const record = currentMountRecordRef.current;
-        if (record === null) return;
-        retireCurrentUiContextMountRecord(record);
-        currentMountRecordRef.current = null;
-        dispatchMountRecord({ kind: 'clear', owner: record.owner });
-    }, [hostActivelyViewed]);
+    // Reads withdraw while nobody views the host; readers learn of it from the host itself, not a provider render.
+    React.useLayoutEffect(() => subscribeToHostActivelyViewed(notifyReaderListeners), [notifyReaderListeners]);
 
-    const readCurrentUiContext = React.useCallback((): CurrentUiContextSnapshotV1 | null => {
-        if (!readHostActivelyViewed()) return null;
+    const readCurrentRecordRef = React.useCallback((): CurrentUiContextRecordRef | null => {
+        const committed = committedSnapshotRef.current;
+        if (!providerCurrentRef.current || !readHostActivelyViewed() || !committed
+            || committed.snapshot.detail === CURRENT_UI_CONTEXT_BOUNDED_INCOMPLETENESS_V1) return null;
+        return currentMountProjection(currentMountRecordRef.current, committed.navigation.area,
+            committed.visibleModalId, committed.modalVisible)?.recordRef ?? null;
+    }, []);
+
+    const readCurrentUiContext = React.useCallback((pin?: CurrentUiContextRecordRef): CurrentUiContextSnapshotV1 | null => {
+        if (!providerCurrentRef.current || !readHostActivelyViewed()) return null;
+        syncLocalCommands();
+        if (pin) {
+            const record = readCurrentRecordRef();
+            if (record?.kind !== pin.kind || record.id !== pin.id) return null;
+        }
         const committedSnapshot = committedSnapshotRef.current?.snapshot ?? null;
         if (committedSnapshot === null) return null;
         // An invalid-context fallback intentionally omits every optional surface
@@ -375,26 +484,58 @@ function CurrentUiContextProviderContent(props: Readonly<{ children: React.React
         if (committedSnapshot.detail === CURRENT_UI_CONTEXT_BOUNDED_INCOMPLETENESS_V1) {
             return committedSnapshot;
         }
-        const mountEnrichment = committedSnapshot.navigation.area === 'modal'
-            || committedSnapshot.navigation.area === 'workspace'
-            ? null
-            : currentMountRecordRef.current?.projection ?? null;
+        const committed = committedSnapshotRef.current!;
+        // The composer already qualified this exact publication. Command
+        // lookup must not clone and re-parse its entire inventory per id.
+        // Imperative publish/clear changes the record before React commits;
+        // those reads still project the current record below.
+        if (committed.mountRecord === currentMountRecordRef.current) return committedSnapshot;
+        const mountEnrichment = currentMountProjection(currentMountRecordRef.current,
+            committedSnapshot.navigation.area, committed.visibleModalId, committed.modalVisible);
         return composeCurrentUiContextSnapshotFromNavigation(
             committedSnapshot.navigation,
             mountEnrichment,
         );
-    }, []);
+    }, [readCurrentRecordRef, syncLocalCommands]);
 
+    const readCurrentSessionRouteHydration = React.useCallback(() => {
+        const snapshot = readCurrentUiContext();
+        const committed = committedSnapshotRef.current;
+        const record = currentMountRecordRef.current;
+        if (!snapshot || !committed || !record) return null;
+        const hydration = currentMountProjection(record, snapshot.navigation.area,
+            committed.visibleModalId, committed.modalVisible)?.sessionRouteHydration;
+        return hydration?.sessionId === committed.sessionRouteId ? hydration : null;
+    }, [readCurrentUiContext]);
+    const readCurrentSessionAddress = React.useCallback((): SessionAddress | null => {
+        if (!readHostActivelyViewed()) return null;
+        const committed = committedSnapshotRef.current;
+        if (committed?.sessionAddress) return committed.sessionAddress;
+        // Direct Info routes have their own exact route hydration owner without a transcript focus.
+        if (committed?.navigation.screen !== 'session/:id/info') return null;
+        const hydration = readCurrentSessionRouteHydration();
+        return hydration?.serverId ? { sessionId: hydration.sessionId, serverId: hydration.serverId } : null;
+    }, [readCurrentSessionRouteHydration]);
     const reader = React.useMemo<CurrentUiContextReader>(() => Object.freeze({
         readCurrentUiContext,
+        readCurrentRecordRef,
+        readSelectedActionTargets: () => {
+            const snapshot = readCurrentUiContext();
+            const committed = committedSnapshotRef.current;
+            const record = currentMountRecordRef.current;
+            if (!snapshot || !committed || !record || snapshot.detail === CURRENT_UI_CONTEXT_BOUNDED_INCOMPLETENESS_V1) return [];
+            return currentMountProjection(record, snapshot.navigation.area, committed.visibleModalId, committed.modalVisible)?.selectedActionTargets ?? [];
+        },
         readCurrentSessionId: () => readHostActivelyViewed()
-            ? committedSnapshotRef.current?.sessionId ?? null
+            ? readCurrentSessionAddress()?.sessionId ?? committedSnapshotRef.current?.sessionId ?? null
             : null,
-        resolveCurrentUiCommand: (rawCommandId: string) => {
+        readCurrentSessionAddress,
+        readCurrentSessionRouteHydration,
+        resolveCurrentUiCommand: (rawCommandId: string, recordPin?: CurrentUiContextRecordRef) => {
             if (!readHostActivelyViewed()) return null;
             const commandId = rawCommandId.trim();
             if (!commandId) return null;
-            const currentSnapshot = readCurrentUiContext();
+            const currentSnapshot = readCurrentUiContext(recordPin);
             const descriptor = currentSnapshot?.commands.find((entry) => entry.id === commandId);
             // A private record is never enough for effect authority: modal /
             // workspace precedence and the bounded fallback may withhold its
@@ -409,7 +550,12 @@ function CurrentUiContextProviderContent(props: Readonly<{ children: React.React
             if (!semantic || descriptor.id !== semantic.id) return null;
             return Object.freeze({
                 id: semantic.id,
+                title: descriptor.title,
                 command: semantic.command,
+                ...(semantic.actionInputKeys === undefined ? {} : {
+                    actionInputKeys: semantic.actionInputKeys,
+                    onActionResult: record.enrichment.onActionResult,
+                }),
                 retirementSignal: semantic.retirement.signal,
             });
         },
@@ -419,10 +565,10 @@ function CurrentUiContextProviderContent(props: Readonly<{ children: React.React
                 readerListenersRef.current.delete(listener);
             };
         },
-    }), [readCurrentUiContext]);
+    }), [readCurrentRecordRef, readCurrentSessionAddress, readCurrentSessionRouteHydration, readCurrentUiContext]);
 
-    const createMount = React.useCallback<CurrentUiContextMountPublisher['createMount']>(() => {
-        const owner = Object.freeze({});
+    const createMount = React.useCallback<CurrentUiContextMountPublisher['createMount']>((options) => {
+        const owner: CurrentUiContextMountOwner = Object.freeze({ ...options });
         let disposed = false;
         const canUseProvider = (): boolean => !disposed && providerCurrentRef.current;
         const acquire = (): boolean => {
@@ -432,19 +578,15 @@ function CurrentUiContextProviderContent(props: Readonly<{ children: React.React
         const clearCurrent = (): void => {
             const record = currentMountRecordRef.current;
             if (record?.owner !== owner) return;
-            retireCurrentUiContextMountRecord(record);
-            const local = localCommandsRef.current.length ? composeRecord(localOwner, {}) : null;
-            currentMountRecordRef.current = local;
-            if (providerCurrentRef.current) {
-                if (local) dispatchMountRecord({ kind: 'activate', record: local });
-                else dispatchMountRecord({ kind: 'clear', owner });
-            }
+            const local = readCurrentUiContextMountLifecycleActive() && localCommands.read().length
+                ? composeRecord(localOwner, {}) : null;
+            replaceMountRecord(local);
+            if (providerCurrentRef.current) schedulePublication();
         };
-        const replaceCurrent = (enrichment: CurrentUiContextMountedEnrichment, kind: 'replace' | 'activate') => {
+        const replaceCurrent = (enrichment: CurrentUiContextMountedEnrichment) => {
             const record = composeRecord(owner, enrichment);
-            retireCurrentUiContextMountRecord(currentMountRecordRef.current, record);
-            currentMountRecordRef.current = record;
-            dispatchMountRecord({ kind, record });
+            replaceMountRecord(record);
+            schedulePublication();
             return record;
         };
 
@@ -457,17 +599,16 @@ function CurrentUiContextProviderContent(props: Readonly<{ children: React.React
                 }
                 if (!readCurrentUiContextMountLifecycleActive()) return false;
                 if (!acquire()) return false;
-                replaceCurrent(enrichment, 'replace');
+                replaceCurrent(enrichment);
                 return true;
             },
             activateCurrent(enrichment, signal): Promise<boolean> {
                 const snapshot = readCurrentUiContext();
                 if (!canUseProvider() || !readCurrentUiContextMountLifecycleActive() || signal?.aborted
-                    || !snapshot || snapshot.navigation.area === 'modal' || snapshot.navigation.area === 'workspace'
-                    || snapshot.detail === CURRENT_UI_CONTEXT_BOUNDED_INCOMPLETENESS_V1) return Promise.resolve(false);
+                    || !canActivateCurrentUiContextMount(snapshot)) return Promise.resolve(false);
                 const current = currentMountRecordRef.current;
                 const record = current?.owner === owner && current.enrichment === enrichment
-                    ? current : replaceCurrent(enrichment, 'activate');
+                    ? current : replaceCurrent(enrichment);
                 // Effect callers wait for the same composer's commit, rather than
                 // treating a newly written private record as a public descriptor.
                 return new Promise(resolve => {
@@ -483,9 +624,8 @@ function CurrentUiContextProviderContent(props: Readonly<{ children: React.React
                             || currentMountRecordRef.current !== record) { finish(false); return; }
                         if (committedSnapshotRef.current?.mountRecord !== record) return;
                         const committed = readCurrentUiContext();
-                        finish(Boolean(committed && committed.navigation.area !== 'modal' && committed.navigation.area !== 'workspace'
-                            && committed.detail !== CURRENT_UI_CONTEXT_BOUNDED_INCOMPLETENESS_V1
-                            && record.semanticCommands.every(command => committed.commands.some(({ id }) => id === command.id))));
+                        finish(Boolean(canActivateCurrentUiContextMount(committed)
+                            && record.semanticCommands.every(command => committed?.commands.some(({ id }) => id === command.id))));
                     };
                     readerListenersRef.current.add(check);
                     record.retirement.signal.addEventListener('abort', cancelled, { once: true });
@@ -503,13 +643,12 @@ function CurrentUiContextProviderContent(props: Readonly<{ children: React.React
                 clearCurrent();
             },
         });
-    }, [composeRecord, localOwner, readCurrentUiContext]);
+    }, [composeRecord, localCommands, localOwner, readCurrentUiContext, replaceMountRecord, schedulePublication]);
     const mountPublisher = React.useMemo<CurrentUiContextMountPublisher>(() => Object.freeze({
         createMount,
     }), [createMount]);
 
-    const focusedDetailsWorkspace = hasActiveDetailsWorkspace(appPaneState);
-    const snapshot = React.useMemo(() => composeCurrentUiContextSnapshot({
+    const navigation = React.useMemo(() => composeCurrentUiContextSnapshot({
         route,
         visibleModalKind,
         focusedDetailsWorkspace,
@@ -526,13 +665,11 @@ function CurrentUiContextProviderContent(props: Readonly<{ children: React.React
         machine,
         privacy: voicePrivacy,
         mobileTab: activeTab,
-        ...(mountRecord === null ? {} : { mountEnrichment: mountRecord.projection }),
-    }), [
+    }).navigation, [
         activeTab,
         focusedDetailsWorkspace,
         machineActive,
         machine,
-        mountRecord,
         pluginSettingsPage,
         pluginPageLabel,
         route,
@@ -544,9 +681,17 @@ function CurrentUiContextProviderContent(props: Readonly<{ children: React.React
     ]);
 
     React.useLayoutEffect(() => {
-        committedSnapshotRef.current = { snapshot, sessionId: sessionActive ? sessionRouteId : null, mountRecord };
-        notifyReaderListeners();
-    }, [hostActivelyViewed, mountRecord, notifyReaderListeners, sessionActive, sessionRouteId, snapshot]);
+        if (mountLifecycleActive) syncLocalCommands();
+        else {
+            publishedLocalCommands.current = null;
+            replaceMountRecord(null);
+        }
+        publishSnapshot({ navigation, sessionId: sessionActive ? sessionRouteId : null,
+            sessionAddress: sessionActive ? focusedSessionAddress : null,
+            sessionRouteId: sessionRouteId || null,
+            visibleModalId, modalVisible: visibleModalKind !== null });
+    }, [focusedSessionAddress, mountLifecycleActive, navigation, publishSnapshot, replaceMountRecord, sessionActive, sessionRouteId,
+        syncLocalCommands, visibleModalId, visibleModalKind]);
 
     return (
         <CurrentUiContextBridge publisher={mountPublisher} reader={reader}>
@@ -555,9 +700,35 @@ function CurrentUiContextProviderContent(props: Readonly<{ children: React.React
     );
 }
 
+/**
+ * Everything mounted inside the Details workspace publishes as that workspace's content: whichever surface or
+ * screen a tab hosts, on any form factor, without knowing where it was opened.
+ */
+export function CurrentUiContextWorkspaceBoundary(props: Readonly<{ children: React.ReactNode }>): React.ReactElement {
+    const publisher = React.useContext(CurrentUiContextMountPublisherContext);
+    const workspacePublisher = React.useMemo<CurrentUiContextMountPublisher | null>(() => publisher && Object.freeze({
+        createMount: (options?: CurrentUiContextMountOwner) => publisher.createMount({ ...options, workspaceHosted: true }),
+    }), [publisher]);
+    return <CurrentUiContextMountPublisherContext.Provider value={workspacePublisher}>
+        <CurrentUiContextWorkspaceCommandsBoundary>{props.children}</CurrentUiContextWorkspaceCommandsBoundary>
+    </CurrentUiContextMountPublisherContext.Provider>;
+}
+
 /** Optional outside AppShell so legacy previews omit the unavailable host method. */
 export function useCurrentUiContextMountPublisher(): CurrentUiContextMountPublisher | null {
-    return React.useContext(CurrentUiContextMountPublisherContext);
+    const publisher = React.useContext(CurrentUiContextMountPublisherContext);
+    const modalId = useModalContentId();
+    return React.useMemo(() => publisher && modalId !== null ? Object.freeze({
+        createMount: (options?: CurrentUiContextMountOwner) => publisher.createMount({ modalId, ...options }),
+    }) : publisher, [modalId, publisher]);
+}
+
+/** The existing modal host names the foreground; pages withdraw and restore through their ordinary publication. */
+export function useCurrentUiContextMountEligibility(): boolean {
+    const layoutEligible = usePluginSurfaceCurrentUiContextEligibility();
+    const visibleModalId = useVisibleModalId();
+    const modalId = useModalContentId();
+    return layoutEligible && modalId === visibleModalId;
 }
 
 /**
@@ -569,7 +740,7 @@ export function usePublishCurrentUiContext(
     enrichment: CurrentUiContextMountedEnrichment | null,
 ): Readonly<{ activateCurrent(signal?: AbortSignal): Promise<boolean> }> {
     const mountPublisher = useCurrentUiContextMountPublisher();
-    const currentUiContextEligible = usePluginSurfaceCurrentUiContextEligibility();
+    const currentUiContextEligible = useCurrentUiContextMountEligibility();
     const mountLifecycleActive = useCurrentUiContextMountLifecycleActive();
     const publicationRef = React.useRef<CurrentUiContextMountPublication | null>(null);
     const currentRef = React.useRef({ enrichment, currentUiContextEligible, mountLifecycleActive });
@@ -588,6 +759,17 @@ export function usePublishCurrentUiContext(
             publication.dispose();
         };
     }, [mountPublisher]);
+
+    React.useLayoutEffect(() => {
+        const publication = publicationRef.current;
+        if (!currentUiContextEligible || publication === null) return;
+        // React withdraws layout effects before publishing the next layout.
+        // Release this slot then, so a retained destination earlier in the
+        // tree can publish without losing its one focus-change notification.
+        return () => {
+            if (readCurrentUiContextMountLifecycleActive()) publication.clear();
+        };
+    }, [currentUiContextEligible, mountPublisher]);
 
     React.useLayoutEffect(() => {
         const publication = publicationRef.current;

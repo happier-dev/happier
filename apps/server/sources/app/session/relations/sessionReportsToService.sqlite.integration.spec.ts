@@ -104,6 +104,25 @@ describe('SessionManager service (SQLite integration)', () => {
         expect(await db.sessionFollowEdge.count({ where: { relation: 'manager' } })).toBe(0);
     });
 
+    it('keeps every descendant edge when a parent is moved', async () => {
+        const owner = await account();
+        const [child, grandchild, first, second] = await Promise.all([
+            session(owner.id), session(owner.id), session(owner.id), session(owner.id),
+        ]);
+        expect((await set(owner.id, child.id, first.id)).ok).toBe(true);
+        expect((await set(owner.id, grandchild.id, child.id)).ok).toBe(true);
+
+        expect((await set(owner.id, child.id, second.id, first.id)).ok).toBe(true);
+        expect(await db.sessionFollowEdge.findMany({
+            where: { relation: 'manager', sourceSessionId: { in: [child.id, grandchild.id] } },
+            select: { sourceSessionId: true, destinationSessionId: true },
+            orderBy: { sourceSessionId: 'asc' },
+        })).toEqual([
+            { sourceSessionId: child.id, destinationSessionId: second.id },
+            { sourceSessionId: grandchild.id, destinationSessionId: child.id },
+        ].sort((left, right) => left.sourceSessionId < right.sourceSessionId ? -1 : 1));
+    });
+
     it('rejects self and ancestor cycles without changing the existing tree', async () => {
         const owner = await account();
         const [root, middle, leaf] = await Promise.all([session(owner.id), session(owner.id), session(owner.id)]);
@@ -137,11 +156,11 @@ describe('SessionManager service (SQLite integration)', () => {
         const [owner, actor] = await Promise.all([account(), account()]);
         const [child, lead] = await Promise.all([session(owner.id), session(owner.id)]);
         expect(await set(actor.id, child.id, lead.id)).toEqual({ ok: false, error: 'manager_forbidden', reason: 'read' });
-        for (const target of [child, lead]) await db.sessionShare.create({ data: {
-            sessionId: target.id, sharedByUserId: owner.id, sharedWithUserId: actor.id, accessLevel: 'view',
+        for (const target of [child, lead]) await db.sessionGrant.create({ data: { principalKind: 'account',
+            sessionId: target.id, createdByAccountId: owner.id, accountId: actor.id, accessLevel: 'view',
         } });
         expect(await set(actor.id, child.id, lead.id)).toEqual({ ok: false, error: 'manager_forbidden', reason: 'input' });
-        await db.sessionShare.updateMany({ data: { accessLevel: 'edit' } });
+        await db.sessionGrant.updateMany({ where: { principalKind: 'account' }, data: { accessLevel: 'edit' } });
         await db.account.update({ where: { id: actor.id }, data: { status: 'disabled' } });
         expect(await set(actor.id, child.id, lead.id)).toEqual({ ok: false, error: 'manager_forbidden', reason: 'read' });
         expect(await db.sessionFollowEdge.count({ where: { relation: 'manager' } })).toBe(0);
@@ -151,14 +170,14 @@ describe('SessionManager service (SQLite integration)', () => {
         const [workerOwner, leadOwner, other] = await Promise.all([account(), account(), account()]);
         const child = await session(workerOwner.id);
         const lead = await session(leadOwner.id);
-        await db.sessionShare.create({ data: { sessionId: lead.id, sharedByUserId: leadOwner.id, sharedWithUserId: workerOwner.id, accessLevel: 'edit' } });
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: lead.id, createdByAccountId: leadOwner.id, accountId: workerOwner.id, accessLevel: 'edit' } });
         expect(await set(workerOwner.id, child.id, lead.id)).toEqual({ ok: false, error: 'manager_forbidden', reason: 'pairwise' });
-        await db.sessionShare.create({ data: { sessionId: child.id, sharedByUserId: workerOwner.id, sharedWithUserId: leadOwner.id, accessLevel: 'edit' } });
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: child.id, createdByAccountId: workerOwner.id, accountId: leadOwner.id, accessLevel: 'edit' } });
         expect((await set(workerOwner.id, child.id, lead.id)).ok).toBe(true);
         expect(await inTx((tx) => removeUnsafeSessionManagerEdgesForAccessChangeInTx(tx, { sessionId: lead.id }))).toBe(0);
         await inTx(async (tx) => {
             const before = await resolveEffectiveSessionAccess(tx, { accountId: other.id, sessionId: lead.id, authentication });
-            await tx.sessionShare.create({ data: { sessionId: lead.id, sharedByUserId: leadOwner.id, sharedWithUserId: other.id, accessLevel: 'view' } });
+            await tx.sessionGrant.create({ data: { principalKind: 'account', sessionId: lead.id, createdByAccountId: leadOwner.id, accountId: other.id, accessLevel: 'view' } });
             const after = await resolveEffectiveSessionAccess(tx, { accountId: other.id, sessionId: lead.id, authentication });
             await applySessionAccessTransitionEffectsInTx(tx, {
                 sessionId: lead.id, before: new Map([[other.id, before]]), after: new Map([[other.id, after]]),

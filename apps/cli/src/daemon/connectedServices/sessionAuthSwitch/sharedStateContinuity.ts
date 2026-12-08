@@ -33,8 +33,10 @@ export async function resolveSharedStateRequiredSwitchContinuity(input: Readonly
   materializationIdentity?: Readonly<{ v: 1; id: string }> | null;
   vendorResumeId?: string | null;
   cwd?: string | null;
+  signal?: AbortSignal;
   runtimeDescriptorV1?: RuntimeDescriptorV1 | null;
   candidatePersistedSessionFile?: string | null;
+  failedFirstLaunch?: 'retry_original_transition';
   warnings?: readonly string[];
 }>): Promise<SessionConnectedServiceSwitchContinuity> {
   if (!input.accountSettings) {
@@ -62,6 +64,12 @@ export async function resolveSharedStateRequiredSwitchContinuity(input: Readonly
       };
     }
 
+    if (input.failedFirstLaunch === 'retry_original_transition'
+      && !asNonEmptyString(input.vendorResumeId)
+      && !asNonEmptyString(input.candidatePersistedSessionFile)) {
+      return { mode: 'restart_rematerialize', warnings: input.warnings ?? [] };
+    }
+
     const serviceId = asNonEmptyString(input.serviceId);
     const targetMaterializedRoot = asNonEmptyString(input.targetMaterializedRoot);
     const vendorResumeId = asNonEmptyString(input.vendorResumeId);
@@ -77,6 +85,18 @@ export async function resolveSharedStateRequiredSwitchContinuity(input: Readonly
         mode: 'unsupported',
         errorCode: 'provider_session_state_unavailable_for_resume',
         warnings: mergeWarnings(input.warnings, 'provider_session_state_unavailable_for_resume'),
+        diagnostics: {
+          materializationIdentityId: materializationIdentity?.id ?? null,
+          targetMaterializedRoot,
+          vendorResumeId,
+          cwd,
+          candidatePersistedSessionFile: input.candidatePersistedSessionFile ?? null,
+          requestedStateMode: 'shared',
+          effectiveStateMode: 'shared',
+          reachabilityMissReason: !materializationIdentity
+            ? 'connected_service_materialization_identity_missing'
+            : 'resume_reachability_inputs_missing',
+        },
       };
     }
 
@@ -89,6 +109,7 @@ export async function resolveSharedStateRequiredSwitchContinuity(input: Readonly
       materializationIdentity,
       vendorResumeId,
       cwd: cwd ?? '',
+      ...(input.targetMaterializedEnv && cwd ? { targetMaterializedEnv: input.targetMaterializedEnv, signal: input.signal } : {}),
       ...(input.runtimeDescriptorV1 ? { runtimeDescriptorV1: input.runtimeDescriptorV1 } : {}),
       candidatePersistedSessionFile: input.candidatePersistedSessionFile ?? null,
     });

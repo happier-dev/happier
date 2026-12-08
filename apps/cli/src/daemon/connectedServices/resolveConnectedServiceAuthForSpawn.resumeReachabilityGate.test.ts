@@ -90,6 +90,7 @@ function buildPiTokenCredentialApiAndCredentials(): Readonly<{
   }
 
   const ciphertext = sealAccountScopedBlobCiphertext({
+    writeRule: 'predecessor',
     kind: 'connected_service_credential',
     material: { type: 'legacy', secret: credentials.encryption.secret },
     payload: record,
@@ -170,8 +171,11 @@ async function callSpawn(params: Readonly<{
     consumer: { pluginId: 'happier.agent.pi', localId: 'pi' },
     service: { pluginId: 'happier.voice.openai', localId: 'openai' },
     accountId: 'work',
-    // PI's API-key purpose has no launch-time file or request-header materialization.
-    materializeAccount: async () => { throw new Error('Unexpected PI Account credential materialization'); },
+    // Account materialization is the boundary; native-home relocation and continuity remain real.
+    materializeAccount: async ({ request }) => {
+      if (request.kind !== 'environment') throw new Error('Unexpected PI Account materialization kind');
+      return { kind: 'environment', env: { OPENAI_API_KEY: 'sk-openai-test' } };
+    },
   });
 
   const result = await resolveConnectedServiceAuthForSpawn({
@@ -211,20 +215,6 @@ async function callSpawn(params: Readonly<{
 }
 
 describe('resolveConnectedServiceAuthForSpawn §2 resume-reachability gate', () => {
-  it('fails closed before returning the spawn env when a resumed PI session is genuinely missing', async () => {
-    const cwd = await makeTempDir('happier-pi-gate-project-missing-');
-    const piAgentDir = await makeTempDir('happier-pi-gate-native-empty-');
-
-    await expect(
-      callSpawn({
-        cwd,
-        piAgentDir,
-        vendorResumeId: PI_NATIVE_SESSION_ID,
-        resumeReachabilityRequired: true,
-      }),
-    ).rejects.toBeInstanceOf(ConnectedServiceSpawnResumeUnreachableError);
-  });
-
   it('surfaces the shared continuity error taxonomy on a genuine miss', async () => {
     const cwd = await makeTempDir('happier-pi-gate-project-taxonomy-');
     const piAgentDir = await makeTempDir('happier-pi-gate-native-empty-tax-');

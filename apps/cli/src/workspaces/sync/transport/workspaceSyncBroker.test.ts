@@ -14,7 +14,6 @@ import { withWebLatencyTrace } from '@/daemon/externalActions/webLatencyTrace';
 import {
   BrokerControlFrameDecoder,
   BrokerProtocolError,
-  createBrokerHelloOkProof,
   createBrokerHelloProof,
   deriveWorkspaceSyncEndpointId,
   encodeBrokerControlFrame,
@@ -516,7 +515,7 @@ describe('workspace sync broker authentication and attach rules', () => {
   });
 
   it('refuses a peer retired before data attachment and admits its replacement stream', async () => {
-    const fixture = await useFixture(await startBroker({ maxStreams: 1 }));
+    const fixture = await useFixture(await startBroker());
     const { socket, wire } = await openAuthenticatedRawControl(fixture);
     const endpointId = deriveWorkspaceSyncEndpointId('rel-peer-restart', 'beta');
     const open = async (requestId: string) => {
@@ -539,6 +538,7 @@ describe('workspace sync broker authentication and attach rules', () => {
       || frame.t === 'data_ok' && frame.streamId === retired.ready.streamId, 'retired peer terminal response');
     expect(outcome).toMatchObject({ t: 'error', code: 'peer_unavailable' });
     await waitFor(() => retired.data.destroyed, 'retired peer data cleanup');
+    expect(fixture.broker['pending'].size).toBe(0);
 
     const replacement = await open('req-replacement-peer');
     socket.write(encodeBrokerControlFrame({ t: 'attach_data', streamId: replacement.ready.streamId, attachNonce: replacement.ready.attachNonce }));
@@ -976,24 +976,6 @@ describe('workspace sync broker authentication and attach rules', () => {
     socket.destroy();
   });
 
-  it('verifies the expected sidecar pid when configured', async () => {
-    const fixture = await useFixture(await startBroker({ expectedSidecarPid: 424242 }));
-    const socket = await openRawControl(fixture.socketPath);
-    const wire = rawCollector(socket);
-    const hello = {
-      t: 'hello',
-      protocol: 1,
-      brokerInstanceId: fixture.broker.brokerInstanceId,
-      launchNonce: fixture.broker.launchNonce,
-      sidecarPid: process.pid,
-      proof: createBrokerHelloProof(fixture.secret, { protocol: 1, brokerInstanceId: fixture.broker.brokerInstanceId, launchNonce: fixture.broker.launchNonce, sidecarPid: process.pid }),
-    } as const;
-    socket.write(encodeBrokerControlFrame(hello));
-    const reply = await wire.waitFor((frame) => frame.t === 'error' || frame.t === 'hello_ok', 'pid mismatch reply');
-    expect(reply).toMatchObject({ t: 'error', code: 'unauthorized' });
-    socket.destroy();
-  });
-
   it('accepts only one ATTACH_DATA per pending stream and rejects duplicates or stale attaches', async () => {
     const fixture = await useFixture(await startBroker());
     const socket = await openRawControl(fixture.socketPath);
@@ -1035,17 +1017,6 @@ describe('workspace sync broker authentication and attach rules', () => {
 
     socket.destroy();
     data.destroy();
-  });
-
-  it('enforces the configured concurrent stream limit', async () => {
-    const fixture = await useFixture(await startBroker({ maxStreams: 1 }));
-    const client = await connectClient(fixture);
-    const first = await client.openStream(deriveWorkspaceSyncEndpointId('rel-limit', 'alpha'));
-    await expect(client.openStream(deriveWorkspaceSyncEndpointId('rel-limit', 'beta'))).rejects.toMatchObject({ code: 'stream_limit' });
-    await first.close();
-    const afterRelease = await client.openStream(deriveWorkspaceSyncEndpointId('rel-limit', 'beta'));
-    await afterRelease.close();
-    await client.close();
   });
 
   it('rejects expired open requests before opening any peer route', async () => {
@@ -1134,7 +1105,32 @@ describe('workspace sync broker authentication and attach rules', () => {
     },
   );
 
-  it('recovers only the pending operation own refusal from the native .11 generic error', async () => {
+  it('tracks two pending streams per live link and releases them on close', async () => {
+    const fixture = await useFixture(await startBroker());
+    const client = await connectClient(fixture);
+    // The owner ruling removes the fixed ceiling on live workspace links.
+    const linkCount = 6;
+    try {
+      const liveLinks = [];
+      for (let index = 0; index < linkCount; index++) {
+        const relationshipId = `watching-${index}`;
+        liveLinks.push([
+          await client.openStream(deriveWorkspaceSyncEndpointId(relationshipId, 'alpha')),
+          await client.openStream(deriveWorkspaceSyncEndpointId(relationshipId, 'beta')),
+        ]);
+        expect(fixture.broker['pending'].size).toBe(2 * liveLinks.length);
+      }
+      expect(fixture.externalStreams).toHaveLength(2 * linkCount);
+      for (const link of liveLinks) {
+        for (const stream of link) await stream.close();
+      }
+      expect(fixture.broker['pending'].size).toBe(0);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('settles only the pending operation whose endpoint refused and retains no error history', async () => {
     const fixture = await useFixture(await startBroker({ openExternalStream: async () => {
       throw Object.assign(new Error('Authenticated Iroh machine carrier is unavailable'), { code: 'machine_carrier_unavailable' });
     } }));
@@ -1152,23 +1148,66 @@ describe('workspace sync broker authentication and attach rules', () => {
     });
     try {
       await expect(fixture.broker.command({ t: 'resume', requestId: 'unrelated', sessionIdentifier: 'other-session' },
-        { operationId: 'other-operation' })).rejects.toMatchObject({ code: 'engine_unavailable' });
+        { operationId: 'other-operation' })).rejects.toMatchObject({ code: 'workspace_sync_unavailable', message: 'Native command failed' });
       await expect(fixture.broker.command({ t: 'resume', requestId: 'matching', sessionIdentifier: 'session' },
         { operationId: 'carrier-operation' })).rejects.toMatchObject({ code: 'machine_carrier_unavailable',
         message: 'Authenticated Iroh machine carrier is unavailable' });
       nativeCode = 'git_selection_unavailable';
+      refuse = false;
       await expect(fixture.broker.command({ t: 'resume', requestId: 'typed-native', sessionIdentifier: 'session' },
         { operationId: 'carrier-operation' })).rejects.toMatchObject({ code: 'git_selection_unavailable' });
       nativeCode = 'engine_unavailable';
-      refuse = false;
       await expect(fixture.broker.command({ t: 'resume', requestId: 'retry', sessionIdentifier: 'session' },
-        { operationId: 'carrier-operation' })).rejects.toMatchObject({ code: 'engine_unavailable' });
+        { operationId: 'carrier-operation' })).rejects.toMatchObject({ code: 'workspace_sync_unavailable', message: 'Native command failed' });
+    } finally { await client.close(); }
+  });
+
+  it.each([
+    { nativeCode: 'git_selection_unavailable', expectedCode: 'git_selection_unavailable' },
+    { nativeCode: 'engine_unavailable', expectedCode: 'peer_unavailable' },
+  ] as const)('settles attached carrier EOF using the native resume verdict ($nativeCode)', async ({ nativeCode, expectedCode }) => {
+    const operationId = 'resume-after-carrier-eof';
+    const alphaId = deriveWorkspaceSyncEndpointId(operationId, 'alpha');
+    const betaId = deriveWorkspaceSyncEndpointId(operationId, 'beta');
+    const alpha = new PeerStream();
+    const fixture = await useFixture(await startBroker({
+      openExternalStream: async ({ endpointId }) => {
+        if (endpointId === alphaId) return alpha;
+        throw new BrokerProtocolError('peer_unavailable', 'beta peer unavailable');
+      },
+    }));
+    const client = await connectClient(fixture);
+    client.onCommand(async () => {
+      const pipe = await client.openStream(alphaId);
+      alpha.destroy();
+      await pipe.done;
+      // The native manager attempts beta even when alpha initialization failed.
+      await expect(client.openStream(betaId)).rejects.toMatchObject({ code: 'peer_unavailable' });
+      throw new BrokerProtocolError(nativeCode, 'Native resume failed');
+    });
+    try {
+      await expect(fixture.broker.command({ t: 'resume', requestId: 'resume-eof', sessionIdentifier: 'session' },
+        { operationId })).rejects.toMatchObject({ code: expectedCode });
+    } finally { await client.close(); }
+  });
+
+  it.each(['resume', 'pause', 'terminate'] as const)('allows %s to retire an already attached endpoint', async commandType => {
+    const fixture = await useFixture(await startBroker());
+    const client = await connectClient(fixture);
+    try {
+      const pipe = await client.openStream(deriveWorkspaceSyncEndpointId('retiring', 'alpha'));
+      client.onCommand(async () => {
+        await pipe.close();
+        return { ok: true };
+      });
+      await expect(fixture.broker.command({ t: commandType, requestId: 'retire', sessionIdentifier: 'session' },
+        { operationId: 'retiring' })).resolves.toEqual({ ok: true });
     } finally { await client.close(); }
   });
 
   it('joins native carrier opens to the pending command root across socket callbacks', async () => {
     vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', '1');
-    const sink = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => undefined);
+    const sink = vi.spyOn(logger, 'debugLocalFile').mockImplementation(() => undefined);
     const fixture = await useFixture(await startBroker());
     const client = await connectClient(fixture);
     const rootId = '23b2ed82-2ef7-4e4e-af0f-f64d599a08c6';
@@ -1223,31 +1262,4 @@ describe('workspace sync broker authentication and attach rules', () => {
     await client.close();
   });
 
-  it('rotates per-launch credentials so a restarted sidecar authenticates with the fresh secret', async () => {
-    const fixture = await useFixture(await startBroker());
-    const original = { launchNonce: fixture.broker.launchNonce };
-    const rotated = fixture.broker.rotateLaunchCredential();
-    expect(rotated.launchNonce).not.toBe(original.launchNonce);
-    expect(rotated.launchSecret.byteLength).toBe(32);
-    expect(rotated.launchSecret.every((byte) => byte === 0)).toBe(false);
-
-    // The stale credential can no longer authenticate; the fresh one can.
-    const staleSocket = await openRawControl(fixture.socketPath);
-    const staleWire = rawCollector(staleSocket);
-    staleSocket.write(encodeBrokerControlFrame({
-      t: 'hello',
-      protocol: 1,
-      brokerInstanceId: fixture.broker.brokerInstanceId,
-      launchNonce: original.launchNonce,
-      sidecarPid: process.pid,
-      proof: createBrokerHelloProof(fixture.secret, { protocol: 1, brokerInstanceId: fixture.broker.brokerInstanceId, launchNonce: original.launchNonce, sidecarPid: process.pid }),
-    }));
-    expect(await staleWire.waitFor((frame) => frame.t === 'error', 'stale credential reply')).toMatchObject({ code: 'unauthorized' });
-    staleSocket.destroy();
-
-    const freshClient = await connectClient(fixture, { launchNonce: rotated.launchNonce, launchSecret: rotated.launchSecret });
-    const okProof = createBrokerHelloOkProof(rotated.launchSecret, { protocol: 1, brokerInstanceId: fixture.broker.brokerInstanceId, launchNonce: rotated.launchNonce, sidecarPid: process.pid });
-    expect(freshClient.lastHelloOkProof).toBe(okProof);
-    await freshClient.close();
-  });
 });

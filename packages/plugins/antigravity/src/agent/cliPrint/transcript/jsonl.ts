@@ -1,10 +1,12 @@
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import { createHash } from 'node:crypto';
-import { open, readFile, stat } from 'node:fs/promises';
+import type { Stats } from 'node:fs';
+import { open, stat, type FileHandle } from 'node:fs/promises';
 
 import {
   readJsonlFileBackwardPage,
   readJsonlFileForwardLines,
+  type JsonlSourceDiagnostic,
   type JsonlScannerFileSystem,
 } from '@happier-dev/plugin-sdk/sessions/file-stores';
 
@@ -60,6 +62,7 @@ export type AntigravityTranscriptPageLinesOutcome =
       records: readonly AntigravityTranscriptRecordWithOffsets[];
       correlationLookbackRecords: readonly AntigravityTranscriptRecordWithOffsets[];
       tailCorrelationLookbackRecords: readonly AntigravityTranscriptRecordWithOffsets[];
+      sourceDiagnostics?: readonly JsonlSourceDiagnostic[];
       nextCursor: string | null;
       tailCursor: string;
       hasMore: boolean;
@@ -76,11 +79,7 @@ export type AntigravityTranscriptAfterLinesOutcome =
       kind: 'advanced';
       records: readonly AntigravityTranscriptRecordWithOffsets[];
       correlationLookbackRecords?: readonly AntigravityTranscriptRecordWithOffsets[];
-      sourceDiagnostics?: readonly Readonly<{
-        code: 'malformed_source_utf8';
-        count: number;
-        positions: readonly number[];
-      }>[];
+      sourceDiagnostics?: readonly JsonlSourceDiagnostic[];
       nextCursor: string;
       hasMore: boolean;
       sourceRevision: string;
@@ -103,7 +102,7 @@ function stableRecordId(record: AntigravityTranscriptJsonRecord): string | null 
 }
 
 function stableRecordFingerprint(record: AntigravityTranscriptJsonRecord): string {
-  return JSON.stringify(record);
+  return createHash('sha256').update(JSON.stringify(record), 'utf8').digest('base64url');
 }
 
 function readFileIdentity(stats: Readonly<{
@@ -125,8 +124,8 @@ export function formatAntigravityTranscriptSourceRevision(stats: Readonly<{
     .digest('base64url');
 }
 
-const TAIL_FINGERPRINT_CHARS = 4096;
 const CURSOR_FINGERPRINT_BYTES = 4096;
+const EMPTY_TAIL_FINGERPRINT = createHash('sha256').digest('base64url');
 /**
  * Native transcript pages are stateless at the SDK boundary. This fixed source
  * window supplies only the immediately preceding tool-call context required to
@@ -134,48 +133,48 @@ const CURSOR_FINGERPRINT_BYTES = 4096;
  */
 const ANTIGRAVITY_TRANSCRIPT_CORRELATION_LOOKBACK_MAX_ITEMS = 32;
 
-function readTailFingerprint(content: string): string {
-  return content.slice(Math.max(0, content.length - TAIL_FINGERPRINT_CHARS));
+function hashTailFingerprint(content: Buffer): string {
+  return createHash('sha256').update(content).digest('base64url');
 }
 
-function readCompleteTailWindow(content: string, offset: number): Readonly<{
+async function readHandleRange(handle: FileHandle, position: number, length: number): Promise<Buffer> {
+  if (length <= 0) return Buffer.alloc(0);
+  const buffer = Buffer.allocUnsafe(length);
+  let totalRead = 0;
+  while (totalRead < length) {
+    const { bytesRead } = await handle.read(buffer, totalRead, length - totalRead, position + totalRead);
+    if (bytesRead <= 0) break;
+    totalRead += bytesRead;
+  }
+  return totalRead === length ? buffer : buffer.subarray(0, totalRead);
+}
+
+function readCompleteTailWindowBytes(deltaBuf: Buffer, offset: number): Readonly<{
   input: string;
   nextOffset: number;
 }> {
-  const input = content.slice(offset);
-  if (!input || input.endsWith('\n')) {
-    return { input, nextOffset: content.length };
+  if (deltaBuf.length === 0) {
+    return { input: '', nextOffset: offset };
+  }
+  if (deltaBuf[deltaBuf.length - 1] === 0x0a) {
+    return { input: deltaBuf.toString('utf8'), nextOffset: offset + deltaBuf.length };
   }
 
-  const lastLineStart = input.lastIndexOf('\n') + 1;
-  const lastLine = input.slice(lastLineStart);
+  const lastNewline = deltaBuf.lastIndexOf(0x0a);
+  const lastLineStart = lastNewline + 1;
+  const lastLine = deltaBuf.subarray(lastLineStart).toString('utf8');
   try {
     if (isRecord(JSON.parse(lastLine) as unknown)) {
-      return { input, nextOffset: content.length };
+      return { input: deltaBuf.toString('utf8'), nextOffset: offset + deltaBuf.length };
     }
   } catch {
     // A split final record remains unread until a later append completes it.
   }
 
   return {
-    input: input.slice(0, lastLineStart),
+    input: lastLineStart > 0 ? deltaBuf.subarray(0, lastLineStart).toString('utf8') : '',
     nextOffset: offset + lastLineStart,
   };
-}
-
-function shouldResetTailOffset(params: Readonly<{
-  content: string;
-  previousOffset: number;
-  cursor?: AntigravityTranscriptTailCursor;
-  fileIdentity: string;
-}>): boolean {
-  if (params.content.length < params.previousOffset) return true;
-  if (!params.cursor || params.previousOffset === 0) return false;
-  if (params.cursor.fileIdentity && params.cursor.fileIdentity !== params.fileIdentity) return true;
-  const previousTail = params.cursor.tailFingerprint;
-  if (!previousTail) return false;
-  const start = Math.max(0, params.previousOffset - previousTail.length);
-  return params.content.slice(start, params.previousOffset) !== previousTail;
 }
 
 export function parseAntigravityTranscriptJsonl(
@@ -206,13 +205,11 @@ export async function readAntigravityTranscriptTail(params: Readonly<{
   path: string;
   cursor?: AntigravityTranscriptTailCursor;
 }>): Promise<AntigravityTranscriptTailResult> {
-  let content: string;
-  let fileIdentity: string;
+  let handle: FileHandle;
   try {
-    fileIdentity = readFileIdentity(await stat(params.path));
-    content = await readFile(params.path, 'utf8');
+    handle = await open(params.path, 'r');
   } catch (error) {
-    if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') {
+    if (isMissingFileError(error)) {
       return {
         records: [],
         cursor: params.cursor ?? { offset: 0, seenIds: [], seenFingerprints: [] },
@@ -222,69 +219,124 @@ export async function readAntigravityTranscriptTail(params: Readonly<{
     throw error;
   }
 
-  const previousOffset = params.cursor?.offset ?? 0;
-  const offset = shouldResetTailOffset({
-    content,
-    previousOffset,
-    cursor: params.cursor,
-    fileIdentity,
-  }) ? 0 : previousOffset;
-  const window = readCompleteTailWindow(content, offset);
-  const seen = new Set(params.cursor?.seenIds ?? []);
-  const seenFingerprints = new Set(params.cursor?.seenFingerprints ?? []);
-  const rawRecords = parseAntigravityTranscriptJsonl(window.input);
-  const records: AntigravityTranscriptJsonRecord[] = [];
-  for (const record of rawRecords) {
-    const id = stableRecordId(record);
-    if (id) {
-      if (seen.has(id)) continue;
-      seen.add(id);
-    } else {
-      const fingerprint = stableRecordFingerprint(record);
-      if (seenFingerprints.has(fingerprint)) continue;
-      seenFingerprints.add(fingerprint);
+  try {
+    const stats = await handle.stat();
+    const fileIdentity = readFileIdentity(stats);
+    const fileSize = Math.max(0, Math.trunc(stats.size));
+    const previousOffset = params.cursor?.offset ?? 0;
+
+    let reset = previousOffset > fileSize
+      || Boolean(params.cursor?.fileIdentity && params.cursor.fileIdentity !== fileIdentity);
+    if (!reset && previousOffset > 0 && params.cursor?.tailFingerprint) {
+      const fpStart = Math.max(0, previousOffset - CURSOR_FINGERPRINT_BYTES);
+      const fpBuf = await readHandleRange(handle, fpStart, previousOffset - fpStart);
+      const hashed = hashTailFingerprint(fpBuf);
+      if (hashed !== params.cursor.tailFingerprint && fpBuf.toString('utf8') !== params.cursor.tailFingerprint) {
+        reset = true;
+      }
     }
-    records.push(record);
+
+    // Fast path: unchanged file size with matching identity & bounded tail hash.
+    if (!reset && previousOffset === fileSize) {
+      if (params.cursor && (previousOffset > 0 || params.cursor.fileIdentity === fileIdentity)) {
+        return { records: [], cursor: params.cursor };
+      }
+      return {
+        records: [],
+        cursor: {
+          offset: 0,
+          seenIds: params.cursor?.seenIds ?? [],
+          seenFingerprints: params.cursor?.seenFingerprints ?? [],
+          fileIdentity,
+          tailFingerprint: EMPTY_TAIL_FINGERPRINT,
+        },
+      };
+    }
+
+    const offset = reset ? 0 : previousOffset;
+    const deltaBuf = await readHandleRange(handle, offset, fileSize - offset);
+    const window = readCompleteTailWindowBytes(deltaBuf, offset);
+    const rawRecords = window.input ? parseAntigravityTranscriptJsonl(window.input) : [];
+
+    const priorSeenIds = params.cursor?.seenIds ?? [];
+    const priorSeenFingerprints = params.cursor?.seenFingerprints ?? [];
+    const records: AntigravityTranscriptJsonRecord[] = [];
+    const addedIds: string[] = [];
+    const addedFingerprints: string[] = [];
+
+    if (rawRecords.length > 0) {
+      const seen = new Set(priorSeenIds);
+      const seenFingerprints = new Set(priorSeenFingerprints);
+      for (const record of rawRecords) {
+        const id = stableRecordId(record);
+        if (id) {
+          if (seen.has(id)) continue;
+          seen.add(id);
+          addedIds.push(id);
+        } else {
+          const fingerprint = stableRecordFingerprint(record);
+          if (seenFingerprints.has(fingerprint)) continue;
+          seenFingerprints.add(fingerprint);
+          addedFingerprints.push(fingerprint);
+        }
+        records.push(record);
+      }
+    }
+
+    let tailFingerprint: string;
+    if (window.nextOffset === 0) {
+      tailFingerprint = EMPTY_TAIL_FINGERPRINT;
+    } else if (window.nextOffset === offset && !reset && params.cursor?.tailFingerprint) {
+      tailFingerprint = params.cursor.tailFingerprint;
+    } else if (window.nextOffset - offset >= CURSOR_FINGERPRINT_BYTES) {
+      const sliceEnd = window.nextOffset - offset;
+      tailFingerprint = hashTailFingerprint(deltaBuf.subarray(sliceEnd - CURSOR_FINGERPRINT_BYTES, sliceEnd));
+    } else {
+      const fpStart = Math.max(0, window.nextOffset - CURSOR_FINGERPRINT_BYTES);
+      tailFingerprint = hashTailFingerprint(await readHandleRange(handle, fpStart, window.nextOffset - fpStart));
+    }
+
+    return {
+      records,
+      cursor: {
+        offset: window.nextOffset,
+        seenIds: addedIds.length > 0 ? [...priorSeenIds, ...addedIds] : priorSeenIds,
+        seenFingerprints: addedFingerprints.length > 0
+          ? [...priorSeenFingerprints, ...addedFingerprints]
+          : priorSeenFingerprints,
+        fileIdentity,
+        tailFingerprint,
+      },
+    };
+  } finally {
+    await handle.close();
   }
-  return {
-    records,
-    cursor: {
-      offset: window.nextOffset,
-      seenIds: [...seen].sort(),
-      seenFingerprints: [...seenFingerprints].sort(),
-      fileIdentity,
-      tailFingerprint: readTailFingerprint(content.slice(0, window.nextOffset)),
-    },
-  };
 }
 
 function isMissingFileError(error: unknown): boolean {
   return !!error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT';
 }
 
-async function readFileRange(path: string, position: number, length: number): Promise<Buffer> {
-  if (length <= 0) return Buffer.alloc(0);
-  const handle = await open(path, 'r');
-  try {
-    const buffer = Buffer.alloc(length);
-    const { bytesRead } = await handle.read(buffer, 0, length, position);
-    return buffer.subarray(0, bytesRead);
-  } finally {
-    await handle.close();
-  }
+function isDirectoryError(error: unknown): boolean {
+  return !!error && typeof error === 'object' && 'code' in error && error.code === 'EISDIR';
+}
+
+export function snapshotAntigravityTranscriptSourceFromStats(
+  stats: Pick<Stats, 'isFile' | 'dev' | 'ino' | 'birthtimeMs' | 'size' | 'mtimeMs'>,
+): AntigravityTranscriptSourceSnapshot | null {
+  if (!stats.isFile()) return null;
+  return {
+    sourceRevision: formatAntigravityTranscriptSourceRevision(stats),
+    sizeBytes: Math.max(0, Math.trunc(stats.size)),
+    mtimeMs: Math.max(0, Math.trunc(stats.mtimeMs)),
+  };
 }
 
 export async function snapshotAntigravityTranscriptSource(
   path: string,
 ): Promise<AntigravityTranscriptSourceSnapshot | null> {
   try {
-    const stats = await stat(path);
-    if (!stats.isFile()) return null;
-    return {
-      sourceRevision: formatAntigravityTranscriptSourceRevision(stats),
-      sizeBytes: Math.max(0, Math.trunc(stats.size)),
-      mtimeMs: Math.max(0, Math.trunc(stats.mtimeMs)),
-    };
+    return snapshotAntigravityTranscriptSourceFromStats(await stat(path));
   } catch (error) {
     if (isMissingFileError(error)) return null;
     throw error;
@@ -372,14 +424,25 @@ function decodeForwardCursor(raw: string | null | undefined): AntigravityForward
   };
 }
 
-async function readCursorFingerprint(path: string, offsetBytes: number): Promise<string> {
+function createHandleScannerFileSystem(
+  handle: FileHandle,
+  initialSizeBytes: number,
+  initialMtimeMs: number,
+): JsonlScannerFileSystem {
+  return {
+    stat: async () => ({ size: initialSizeBytes, mtimeMs: initialMtimeMs }),
+    read: async (_filePath, position, length) => await readHandleRange(handle, position, length),
+  };
+}
+
+async function readCursorFingerprintFromHandle(handle: FileHandle, offsetBytes: number): Promise<string> {
   const start = Math.max(0, offsetBytes - CURSOR_FINGERPRINT_BYTES);
-  const content = await readFileRange(path, start, offsetBytes - start);
+  const content = await readHandleRange(handle, start, offsetBytes - start);
   return createHash('sha256').update(content).digest('base64url');
 }
 
-async function encodeForwardCursor(params: Readonly<{
-  path: string;
+async function encodeForwardCursorFromHandle(params: Readonly<{
+  handle: FileHandle;
   conversationId: string;
   sourceRevision: string;
   offsetBytes: number;
@@ -390,22 +453,24 @@ async function encodeForwardCursor(params: Readonly<{
     conversationId: params.conversationId,
     sourceRevision: params.sourceRevision,
     offsetBytes: params.offsetBytes,
-    tailFingerprint: await readCursorFingerprint(params.path, params.offsetBytes),
+    tailFingerprint: await readCursorFingerprintFromHandle(params.handle, params.offsetBytes),
   });
 }
 
-async function advancePastFollowingNewline(
-  path: string,
+async function advancePastFollowingNewlineFromHandle(
+  handle: FileHandle,
   offsetBytes: number,
   fileSize: number,
 ): Promise<number> {
   if (offsetBytes >= fileSize) return fileSize;
-  const next = await readFileRange(path, offsetBytes, 1);
+  const next = await readHandleRange(handle, offsetBytes, 1);
   return next[0] === 0x0a ? offsetBytes + 1 : offsetBytes;
 }
 
-async function readCurrentTailOffset(params: Readonly<{
+async function readCurrentTailOffsetFromHandle(params: Readonly<{
   path: string;
+  handle: FileHandle;
+  fileSystem: JsonlScannerFileSystem;
   fileSize: number;
   maxBytes: number;
 }>): Promise<number> {
@@ -415,10 +480,11 @@ async function readCurrentTailOffset(params: Readonly<{
     endOffsetBytes: params.fileSize,
     maxBytes: params.maxBytes,
     maxItems: 1,
+    fileSystem: params.fileSystem,
   });
   const newest = tail.items[tail.items.length - 1];
   if (!newest) return 0;
-  return await advancePastFollowingNewline(params.path, newest.endOffsetBytes, params.fileSize);
+  return await advancePastFollowingNewlineFromHandle(params.handle, newest.endOffsetBytes, params.fileSize);
 }
 
 function toOffsetRecords(
@@ -435,19 +501,28 @@ function toOffsetRecords(
   }));
 }
 
-async function readCorrelationLookback(params: Readonly<{
+async function readCorrelationLookbackFromHandle(params: Readonly<{
   path: string;
+  fileSystem: JsonlScannerFileSystem;
   endOffsetBytes: number;
   maxBytes: number;
 }>): Promise<readonly AntigravityTranscriptRecordWithOffsets[]> {
   if (params.endOffsetBytes <= 0) return [];
-  const page = await readJsonlFileBackwardPage({
-    filePath: params.path,
-    endOffsetBytes: params.endOffsetBytes,
-    maxBytes: params.maxBytes,
-    maxItems: ANTIGRAVITY_TRANSCRIPT_CORRELATION_LOOKBACK_MAX_ITEMS,
-  });
-  return toOffsetRecords(page.items);
+  try {
+    const page = await readJsonlFileBackwardPage({
+      filePath: params.path,
+      endOffsetBytes: params.endOffsetBytes,
+      maxBytes: params.maxBytes,
+      maxItems: ANTIGRAVITY_TRANSCRIPT_CORRELATION_LOOKBACK_MAX_ITEMS,
+      fileSystem: params.fileSystem,
+    });
+    return toOffsetRecords(page.items);
+  } catch (error) {
+    // Optional correlation context must not hide a readable page. Reading the
+    // oversized record through the page cursor still returns the scanner error.
+    if (isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') return [];
+    throw error;
+  }
 }
 
 export async function pageAntigravityTranscriptLines(params: Readonly<{
@@ -458,25 +533,36 @@ export async function pageAntigravityTranscriptLines(params: Readonly<{
   maxItems: number;
   maxBytes: number;
 }>): Promise<AntigravityTranscriptPageLinesOutcome> {
+  let handle: FileHandle | null = null;
   try {
-    const before = await snapshotAntigravityTranscriptSource(params.path);
+    try {
+      handle = await open(params.path, 'r');
+    } catch (error) {
+      if (isMissingFileError(error) || isDirectoryError(error)) return { kind: 'source_unavailable' };
+      throw error;
+    }
+    const before = snapshotAntigravityTranscriptSourceFromStats(await handle.stat());
     if (!before) return { kind: 'source_unavailable' };
     if (before.sourceRevision !== params.sourceRevision) {
       return { kind: 'source_replaced', sourceRevision: before.sourceRevision };
     }
+    const fileSystem = createHandleScannerFileSystem(handle, before.sizeBytes, before.mtimeMs);
     const decoded = params.cursor ? decodeBackwardCursor(params.cursor) : null;
-    const tailOffset = await readCurrentTailOffset({
-      path: params.path,
-      fileSize: before.sizeBytes,
-      maxBytes: params.maxBytes,
-    });
-    const tailCursor = await encodeForwardCursor({
-      path: params.path,
-      conversationId: params.conversationId,
-      sourceRevision: before.sourceRevision,
-      offsetBytes: tailOffset,
-    });
+
     if (params.cursor && !decoded) {
+      const tailOffset = await readCurrentTailOffsetFromHandle({
+        path: params.path,
+        handle,
+        fileSystem,
+        fileSize: before.sizeBytes,
+        maxBytes: params.maxBytes,
+      });
+      const tailCursor = await encodeForwardCursorFromHandle({
+        handle,
+        conversationId: params.conversationId,
+        sourceRevision: before.sourceRevision,
+        offsetBytes: tailOffset,
+      });
       return { kind: 'gap_or_cursor_expired', tailCursor, sourceRevision: before.sourceRevision };
     }
     if (
@@ -487,17 +573,32 @@ export async function pageAntigravityTranscriptLines(params: Readonly<{
         || decoded.endOffsetBytes > before.sizeBytes
       )
     ) {
-      return decoded.sourceRevision !== before.sourceRevision
-        ? { kind: 'source_replaced', sourceRevision: before.sourceRevision }
-        : { kind: 'gap_or_cursor_expired', tailCursor, sourceRevision: before.sourceRevision };
+      if (decoded.sourceRevision !== before.sourceRevision) {
+        return { kind: 'source_replaced', sourceRevision: before.sourceRevision };
+      }
+      const tailOffset = await readCurrentTailOffsetFromHandle({
+        path: params.path,
+        handle,
+        fileSystem,
+        fileSize: before.sizeBytes,
+        maxBytes: params.maxBytes,
+      });
+      const tailCursor = await encodeForwardCursorFromHandle({
+        handle,
+        conversationId: params.conversationId,
+        sourceRevision: before.sourceRevision,
+        offsetBytes: tailOffset,
+      });
+      return { kind: 'gap_or_cursor_expired', tailCursor, sourceRevision: before.sourceRevision };
     }
     if (
       decoded
-      && await readCursorFingerprint(params.path, decoded.endOffsetBytes)
+      && await readCursorFingerprintFromHandle(handle, decoded.endOffsetBytes)
         !== decoded.tailFingerprint
     ) {
       return { kind: 'source_replaced', sourceRevision: before.sourceRevision };
     }
+
     const endOffsetBytes = decoded?.endOffsetBytes ?? before.sizeBytes;
     const page = await readJsonlFileBackwardPage({
       filePath: params.path,
@@ -505,24 +606,59 @@ export async function pageAntigravityTranscriptLines(params: Readonly<{
       maxBytes: params.maxBytes,
       maxItems: params.maxItems,
       includeMalformedRecords: true,
+      fileSystem,
     });
-    if (page.diagnostics?.some((diagnostic) => diagnostic.code === 'malformed_source_utf8')) {
-      return { kind: 'read_failed', error: 'Malformed Antigravity transcript UTF-8.' };
-    }
     if (!page.reachedStart && page.nextEndOffsetBytes >= endOffsetBytes) {
       return { kind: 'read_failed', error: 'Antigravity transcript backward read made no progress.' };
     }
+
+    // Reuse the already-read page when paging from EOF to avoid duplicate tail scans.
+    const newestValidInPage = !decoded
+      ? (() => {
+        for (let i = page.items.length - 1; i >= 0; i -= 1) {
+          const item = page.items[i]!;
+          if (!item.malformed) return item;
+        }
+        return null;
+      })()
+      : null;
+    const tailOffset = newestValidInPage
+      ? await advancePastFollowingNewlineFromHandle(handle, newestValidInPage.endOffsetBytes, before.sizeBytes)
+      : await readCurrentTailOffsetFromHandle({
+        path: params.path,
+        handle,
+        fileSystem,
+        fileSize: before.sizeBytes,
+        maxBytes: params.maxBytes,
+      });
+    const tailCursor = await encodeForwardCursorFromHandle({
+      handle,
+      conversationId: params.conversationId,
+      sourceRevision: before.sourceRevision,
+      offsetBytes: tailOffset,
+    });
+
     const firstPageRecord = page.items[0];
-    const correlationLookbackRecords = await readCorrelationLookback({
+    const correlationLookbackRecords = await readCorrelationLookbackFromHandle({
       path: params.path,
+      fileSystem,
       endOffsetBytes: firstPageRecord?.startOffsetBytes ?? endOffsetBytes,
       maxBytes: params.maxBytes,
     });
-    const tailCorrelationLookbackRecords = await readCorrelationLookback({
-      path: params.path,
-      endOffsetBytes: tailOffset,
-      maxBytes: params.maxBytes,
-    });
+    const pageHasMalformed = page.items.some((item) => item.malformed);
+    const canReusePageAsTailLookback = !decoded
+      && !pageHasMalformed
+      && page.items.length > 0
+      && (page.items.length >= ANTIGRAVITY_TRANSCRIPT_CORRELATION_LOOKBACK_MAX_ITEMS || page.reachedStart);
+    const tailCorrelationLookbackRecords = canReusePageAsTailLookback
+      ? toOffsetRecords(page.items.slice(-ANTIGRAVITY_TRANSCRIPT_CORRELATION_LOOKBACK_MAX_ITEMS))
+      : await readCorrelationLookbackFromHandle({
+        path: params.path,
+        fileSystem,
+        endOffsetBytes: tailOffset,
+        maxBytes: params.maxBytes,
+      });
+
     const after = await snapshotAntigravityTranscriptSource(params.path);
     if (!after) return { kind: 'source_unavailable' };
     if (after.sourceRevision !== before.sourceRevision || after.sizeBytes < before.sizeBytes) {
@@ -534,6 +670,7 @@ export async function pageAntigravityTranscriptLines(params: Readonly<{
       records: toOffsetRecords(page.items),
       correlationLookbackRecords,
       tailCorrelationLookbackRecords,
+      ...(page.diagnostics === undefined ? {} : { sourceDiagnostics: page.diagnostics }),
       nextCursor: hasMore
         ? encodeCursor({
             v: 2,
@@ -541,8 +678,8 @@ export async function pageAntigravityTranscriptLines(params: Readonly<{
             conversationId: params.conversationId,
             sourceRevision: before.sourceRevision,
             endOffsetBytes: page.nextEndOffsetBytes,
-            tailFingerprint: await readCursorFingerprint(
-              params.path,
+            tailFingerprint: await readCursorFingerprintFromHandle(
+              handle,
               page.nextEndOffsetBytes,
             ),
           })
@@ -554,6 +691,8 @@ export async function pageAntigravityTranscriptLines(params: Readonly<{
   } catch (error) {
     return { kind: 'read_failed', error: error instanceof Error ? error.message : 'read failed',
       ...(isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE' ? { code: 'JSONL_RECORD_TOO_LARGE' as const } : {}) };
+  } finally {
+    await handle?.close().catch(() => undefined);
   }
 }
 
@@ -566,12 +705,19 @@ export async function readAntigravityTranscriptLinesAfter(params: Readonly<{
   maxBytes: number;
   includeCorrelationLookback?: boolean;
 }>): Promise<AntigravityTranscriptAfterLinesOutcome> {
+  let handle: FileHandle | null = null;
   try {
     const decoded = decodeForwardCursor(params.cursor);
     if (!decoded || decoded.conversationId !== params.conversationId) {
       return { kind: 'gap_or_cursor_expired' };
     }
-    const before = await snapshotAntigravityTranscriptSource(params.path);
+    try {
+      handle = await open(params.path, 'r');
+    } catch (error) {
+      if (isMissingFileError(error) || isDirectoryError(error)) return { kind: 'source_unavailable' };
+      throw error;
+    }
+    const before = snapshotAntigravityTranscriptSourceFromStats(await handle.stat());
     if (!before) return { kind: 'source_unavailable' };
     if (
       before.sourceRevision !== params.sourceRevision
@@ -582,12 +728,14 @@ export async function readAntigravityTranscriptLinesAfter(params: Readonly<{
     if (decoded.offsetBytes > before.sizeBytes) {
       return { kind: 'gap_or_cursor_expired', sourceRevision: before.sourceRevision };
     }
-    if (await readCursorFingerprint(params.path, decoded.offsetBytes) !== decoded.tailFingerprint) {
+    if (await readCursorFingerprintFromHandle(handle, decoded.offsetBytes) !== decoded.tailFingerprint) {
       return { kind: 'source_replaced', sourceRevision: before.sourceRevision };
     }
+    const fileSystem = createHandleScannerFileSystem(handle, before.sizeBytes, before.mtimeMs);
     const correlationLookbackRecords = params.includeCorrelationLookback
-      ? await readCorrelationLookback({
+      ? await readCorrelationLookbackFromHandle({
           path: params.path,
+          fileSystem,
           endOffsetBytes: decoded.offsetBytes,
           maxBytes: params.maxBytes,
         })
@@ -598,10 +746,13 @@ export async function readAntigravityTranscriptLinesAfter(params: Readonly<{
       offsetBytes: decoded.offsetBytes,
       maxBytes: params.maxBytes,
       maxItems: params.maxItems,
+      fileSystem,
     });
     const records: AntigravityTranscriptRecordWithOffsets[] = [];
     let nextOffsetBytes = page.nextOffsetBytes;
     let heldPartialTail = false;
+    let cachedLastByte: number | undefined;
+    let hasReadLastByte = false;
     for (const line of page.items) {
       if (isRecord(line.value)) {
         records.push({
@@ -611,13 +762,18 @@ export async function readAntigravityTranscriptLinesAfter(params: Readonly<{
         });
         continue;
       }
-      const lastByte = before.sizeBytes > 0
-        ? (await readFileRange(params.path, before.sizeBytes - 1, 1))[0]
-        : undefined;
-      if (line.endOffsetBytes === before.sizeBytes && lastByte !== 0x0a) {
-        nextOffsetBytes = line.startOffsetBytes;
-        heldPartialTail = true;
-        continue;
+      if (line.endOffsetBytes === before.sizeBytes) {
+        if (!hasReadLastByte) {
+          hasReadLastByte = true;
+          cachedLastByte = before.sizeBytes > 0
+            ? (await readHandleRange(handle, before.sizeBytes - 1, 1))[0]
+            : undefined;
+        }
+        if (cachedLastByte !== 0x0a) {
+          nextOffsetBytes = line.startOffsetBytes;
+          heldPartialTail = true;
+          continue;
+        }
       }
       records.push({ record: {}, startOffsetBytes: line.startOffsetBytes, endOffsetBytes: line.endOffsetBytes });
     }
@@ -638,8 +794,8 @@ export async function readAntigravityTranscriptLinesAfter(params: Readonly<{
       records,
       ...(correlationLookbackRecords === undefined ? {} : { correlationLookbackRecords }),
       ...(page.diagnostics === undefined ? {} : { sourceDiagnostics: page.diagnostics }),
-      nextCursor: await encodeForwardCursor({
-        path: params.path,
+      nextCursor: await encodeForwardCursorFromHandle({
+        handle,
         conversationId: params.conversationId,
         sourceRevision: before.sourceRevision,
         offsetBytes: nextOffsetBytes,
@@ -650,5 +806,7 @@ export async function readAntigravityTranscriptLinesAfter(params: Readonly<{
   } catch (error) {
     return { kind: 'read_failed', error: error instanceof Error ? error.message : 'read failed',
       ...(isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE' ? { code: 'JSONL_RECORD_TOO_LARGE' as const } : {}) };
+  } finally {
+    await handle?.close().catch(() => undefined);
   }
 }

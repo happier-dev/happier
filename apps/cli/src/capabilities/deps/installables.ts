@@ -1,7 +1,8 @@
 import type { InstallableDependencyDescriptor } from '@happier-dev/protocol/installables';
+import type { ManagedDependencyStatus } from '@happier-dev/plugin-sdk/managed-services';
 
 import { CapabilityError } from '../errors';
-import type { Capability } from '../service';
+import type { CapabilitiesDetectContext, Capability } from '../service';
 import type { CapabilitiesInvokeResponse } from '../types';
 import type {
   RuntimeInstallableAdapter,
@@ -36,15 +37,32 @@ function mapInstallResult(result: RuntimeInstallableInstallResult): Capabilities
 export function createInstallableCapability(
   descriptor: InstallableDependencyDescriptor,
   adapter: RuntimeInstallableAdapter,
+  readManagedDependencyStatus?: (context: CapabilitiesDetectContext) => Promise<ManagedDependencyStatus> | undefined,
 ): Capability {
   return {
+    effects: { detect: ['private_read', 'process'], invoke: {
+      install: ['machine_install', 'private_read', 'file_write', 'process'],
+      upgrade: ['machine_install', 'private_read', 'file_write', 'process'],
+    } },
     descriptor: {
       id: descriptor.capabilityId,
       kind: 'dep',
       title: descriptor.display.name,
       methods: INSTALLABLE_CAPABILITY_METHODS,
     },
-    detect: async ({ request }) => {
+    detect: async ({ request, context }) => {
+      const status = await readManagedDependencyStatus?.(context);
+      if (status) {
+        const ready = status.state === 'ready' || status.state === 'updateAvailable';
+        const executablePresent = ready ? status.executable !== undefined : status.state === 'missing' ? false : null;
+        return {
+          state: status.state, executablePresent, installed: executablePresent,
+          sourceKind: descriptor.source.kind,
+          ...(ready ? { version: status.version, installedVersion: status.version, sourceId: status.sourceId } : {}),
+          ...(status.state === 'updateAvailable' ? { availableVersion: status.availableVersion } : {}),
+          ...('code' in status ? { code: status.code } : {}),
+        };
+      }
       const statusParams = readStatusParams(request.params);
       if (adapter.detectCapabilityStatus) {
         return adapter.detectCapabilityStatus(statusParams);

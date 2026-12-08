@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import * as zustandTraditional from 'zustand/traditional';
 import { JSDOM } from 'jsdom';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,7 +9,9 @@ import { storage } from '@/sync/domains/state/storage';
 import { Modal } from '@/modal';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
-import { KeyboardShortcutProvider, useKeyboardShortcutHandlers, useFindSurfaceRegistration, useFindSurfaceRegistrationHost, useEmbeddedFindKeyboard, useEmbeddedEditorKeyboard, useNativeKeyboardInput, useKeyboardCommand } from './KeyboardShortcutProvider';
+import { t } from '@/text';
+import { KeyboardShortcutProvider, KeyboardShortcutContextBridge, useKeyboardShortcutContextSnapshot, type KeyboardShortcutContextSnapshot, useKeyboardShortcutHandlers, useFindSurfaceRegistration, useFindSurfaceRegistrationHost, useEmbeddedFindKeyboard, useEmbeddedEditorKeyboard, useNativeKeyboardInput, useKeyboardCommand, useKeyboardKeyInspection, useKeyboardShortcutRecording, useKeyboardGesture } from './KeyboardShortcutProvider';
+import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import { useKeyboardShortcutLabel } from './shortcutLabels';
 import { useInboxItemNavigation } from '@/hooks/inbox/useInboxItemNavigation';
 import type { InboxItem } from '@/components/inbox/inboxItems';
@@ -25,11 +29,20 @@ import type { CodeEditorHandle, TextEditorHandle } from '@/components/ui/code/ed
 import * as cmState from '@codemirror/state';
 import * as cmView from '@codemirror/view';
 import { ShortcutsSheet } from './shortcutsSheet/ShortcutsSheet';
+import { useImageAnnotator } from '@/components/ui/media/annotation/useImageAnnotator';
+import { useBrowserKeyboardShortcuts, type BrowserKeyboardShortcutLabels } from '@/components/browser/useBrowserKeyboardShortcuts';
+import { selectBrowserToolbarModel } from '@/sync/domains/browser/shell';
+import type { ImageAnnotator } from '@/components/ui/media/annotation/annotatorStore';
+
+// ESM namespace exports cannot be reconfigured; Vitest supplies transparent spies.
+vi.mock('zustand/traditional', { spy: true });
 
 const testState = vi.hoisted(() => ({
     platformOS: 'web',
 }));
 const initialSettings = storage.getState().settings;
+// Simulate a retained 0.2 value; the runtime must ignore this retired preference.
+const legacyDisabledShortcuts = { keyboardShortcutsV2Enabled: false } as const;
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -79,6 +92,456 @@ vi.mock('expo-modules-core', async (importOriginal) => ({
 }));
 
 describe('KeyboardShortcutProvider', () => {
+    it('uses the focused page create claim, preserves editable rules and rebinding, then returns to new session', async () => {
+        const create = vi.fn();
+        const fallback = vi.fn();
+        function Page() {
+            usePublishPageCreateAction({ label: 'New workflow', testID: 'workflow', onPress: create });
+            return null;
+        }
+        const element = (page: boolean) => <KeyboardShortcutProvider handlers={{ 'session.new': fallback }}>
+            {page ? <Page /> : null}
+        </KeyboardShortcutProvider>;
+        const screen = await renderScreen(element(true));
+        try {
+            await act(async () => window.dispatchEvent(createKeyboardEvent({ key: 'n', code: 'KeyN', altKey: true })));
+            expect(create).toHaveBeenCalledTimes(1);
+            expect(fallback).not.toHaveBeenCalled();
+            const input = new JSDOM('<input>').window.document.querySelector('input');
+            await act(async () => window.dispatchEvent(createKeyboardEvent({ key: 'n', code: 'KeyN', altKey: true, target: input })));
+            expect(create).toHaveBeenCalledTimes(1);
+            await screen.update(element(false));
+            await act(async () => window.dispatchEvent(createKeyboardEvent({ key: 'n', code: 'KeyN', altKey: true })));
+            expect(fallback).toHaveBeenCalledTimes(1);
+            await act(async () => storage.setState({ settings: { ...storage.getState().settings,
+                keyboardShortcutOverridesV1: { 'session.new': [{ binding: 'Mod+P' }] } } }));
+            await screen.update(element(true));
+            await act(async () => window.dispatchEvent(createKeyboardEvent({ key: 'p', code: 'KeyP', ctrlKey: true })));
+            expect(create).toHaveBeenCalledTimes(2);
+        } finally { await screen.unmount(); }
+    });
+
+    it('gives a mounted recorder ownership of capture-phase editor keys and resumes on close', async () => {
+        vi.stubGlobal('navigator', { platform: 'Win32' });
+        const open = vi.fn();
+        function Recorder() { useKeyboardShortcutRecording(); return null; }
+        const content = (recording: boolean) => <KeyboardShortcutProvider handlers={{ 'files.editor.save': open }}>
+            {recording ? <Recorder /> : null}
+        </KeyboardShortcutProvider>;
+        const screen = await renderScreen(content(true));
+        const event = { key: 's', code: 'KeyS', altKey: true };
+        await act(async () => { window.dispatchEvent(createKeyboardEvent(event)); });
+        expect(open).not.toHaveBeenCalled();
+        await screen.update(content(false));
+        await act(async () => { window.dispatchEvent(createKeyboardEvent(event)); });
+        expect(open).toHaveBeenCalledTimes(1);
+        await screen.unmount();
+    });
+    it('owns held release and blur, preserves drafts, and isolates highlight renders from the page', async () => {
+        const dom = new JSDOM('<textarea data-testid="session-composer-input">draft</textarea>');
+        vi.stubGlobal('window', dom.window);
+        vi.stubGlobal('document', dom.window.document);
+        const { createRecentPlacesSwitcher } = await import('@/components/appShell/workspace/recentPlaces');
+        const activate = vi.fn();
+        const composer = dom.window.document.querySelector('textarea')!;
+        const switcher = createRecentPlacesSwitcher({ read: () => ['a', 'b', 'c'].map(id => ({ id, title: id, subtitle: '',
+            mark: { kind: 'agent', agentId: null },
+            request: { actionId: 'workspace.tabs.activate', input: { tabId: id } } })), activate,
+            restoreFocus: () => composer.focus() });
+        let pageRenders = 0;
+        let overlayRenders = 0;
+        function Overlay() {
+            useKeyboardGesture(switcher);
+            const state = React.useSyncExternalStore(switcher.store.subscribe, switcher.store.getState);
+            overlayRenders++;
+            return <>{state?.index}</>;
+        }
+        function Page() { pageRenders++; return <Overlay />; }
+        const screen = await renderScreen(<KeyboardShortcutProvider handlers={{}}><Page /></KeyboardShortcutProvider>);
+        const before = pageRenders;
+        for (let i = 0; i < 20; i++) await act(async () => { switcher.cycle(1); });
+        expect(pageRenders).toBe(before);
+        expect(overlayRenders).toBeGreaterThan(20);
+        expect(activate).not.toHaveBeenCalled();
+        await act(async () => { window.dispatchEvent(new dom.window.Event('blur')); });
+        await act(async () => { window.dispatchEvent(new dom.window.KeyboardEvent('keyup', { key: 'Alt' })); });
+        expect(activate).not.toHaveBeenCalled();
+        expect(dom.window.document.activeElement).toBe(composer);
+        expect(composer.value).toBe('draft');
+        await act(async () => { window.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Tab', ctrlKey: true })); switcher.cycle(1); });
+        await act(async () => { window.dispatchEvent(new dom.window.KeyboardEvent('keyup', { key: 'Control' })); });
+        expect(activate).toHaveBeenCalledOnce();
+        await screen.unmount();
+        await act(async () => { switcher.cycle(1); });
+        window.dispatchEvent(new dom.window.KeyboardEvent('keyup', { key: 'Control' }));
+        expect(activate).toHaveBeenCalledOnce();
+    });
+    it('settles an opted-in held gesture on blur and cancels it on unmount', async () => {
+        const dom = new JSDOM('');
+        vi.stubGlobal('window', dom.window);
+        vi.stubGlobal('document', dom.window.document);
+        const { createRecentPlacesSwitcher } = await import('@/components/appShell/workspace/recentPlaces');
+        const activate = vi.fn();
+        const switcher = createRecentPlacesSwitcher({
+            read: () => ['a', 'b', 'c'].map(id => ({ id, title: id, subtitle: '', mark: { kind: 'agent', agentId: null },
+                request: { actionId: 'workspace.tabs.activate', input: { tabId: id } } })),
+            activate,
+            restoreFocus: () => {},
+        });
+        function Probe() {
+            useKeyboardGesture({ ...switcher, blur: switcher.commit });
+            return null;
+        }
+        const screen = await renderScreen(<KeyboardShortcutProvider handlers={{}}><Probe /></KeyboardShortcutProvider>);
+        await act(async () => { switcher.cycle(1); });
+        expect(activate).not.toHaveBeenCalled();
+        await act(async () => { window.dispatchEvent(new dom.window.Event('blur')); });
+        expect(activate).toHaveBeenCalledOnce();
+        await act(async () => { window.dispatchEvent(new dom.window.KeyboardEvent('keyup', { key: 'Control' })); });
+        expect(activate).toHaveBeenCalledOnce();
+        await act(async () => { switcher.cycle(1); });
+        await screen.unmount();
+        expect(activate).toHaveBeenCalledOnce();
+        expect(switcher.store.getState()).toBeNull();
+    });
+
+    it('inspects one delivered composer shortcut without invoking it, then resumes dispatch', async () => {
+        vi.stubGlobal('navigator', { platform: 'Win32' });
+        const dom = new JSDOM('<textarea data-testid="session-composer-input"></textarea>');
+        vi.stubGlobal('window', dom.window);
+        vi.stubGlobal('document', dom.window.document);
+        let inspect: (() => void) | undefined;
+        function Probe() { inspect = useKeyboardKeyInspection(); return null; }
+        const open = vi.fn();
+        const screen = await renderScreen(<KeyboardShortcutProvider handlers={{ 'commandPalette.open': open }}><Probe /></KeyboardShortcutProvider>);
+        await act(async () => { inspect?.(); });
+        const composer = dom.window.document.querySelector('textarea')!;
+        const event = () => new dom.window.KeyboardEvent('keydown', { key: 'k', code: 'KeyK', ctrlKey: true, bubbles: true, cancelable: true });
+        await act(async () => { composer.dispatchEvent(event()); });
+        expect(open).not.toHaveBeenCalled();
+        // The result names the command a person knows, never its id.
+        const inspected = vi.mocked(Modal.alertAsync).mock.calls.at(-1)?.[1] ?? '';
+        expect(inspected).toContain(t('settingsKeyboard.commands.commandPaletteOpen'));
+        expect(inspected).not.toContain('commandPalette.open');
+        await act(async () => { composer.dispatchEvent(event()); });
+        expect(open).toHaveBeenCalledTimes(1);
+        await screen.unmount();
+    });
+    it('inspects the embedded capture winner before ordinary commands sharing its key', async () => {
+        vi.stubGlobal('navigator', { platform: 'Win32' });
+        const dom = new JSDOM('<textarea data-testid="session-composer-input"></textarea>');
+        vi.stubGlobal('window', dom.window);
+        vi.stubGlobal('document', dom.window.document);
+        storage.setState({ settings: { ...initialSettings, keyboardShortcutOverridesV1: {
+            'commandPalette.open': [{ binding: 'Mod+K' }], 'files.editor.save': [{ binding: 'Mod+K' }],
+        } } });
+        let inspect: (() => void) | undefined;
+        function Probe() { inspect = useKeyboardKeyInspection(); return null; }
+        const open = vi.fn();
+        const save = vi.fn();
+        const screen = await renderScreen(<KeyboardShortcutProvider handlers={{ 'commandPalette.open': open, 'files.editor.save': save }}><Probe /></KeyboardShortcutProvider>);
+        const composer = dom.window.document.querySelector('textarea')!;
+        const key = () => new dom.window.KeyboardEvent('keydown', { key: 'k', code: 'KeyK', ctrlKey: true, bubbles: true, cancelable: true });
+        await act(async () => { composer.dispatchEvent(key()); });
+        expect(save).toHaveBeenCalledTimes(1);
+        expect(open).not.toHaveBeenCalled();
+        save.mockClear();
+        await act(async () => { inspect?.(); });
+        await act(async () => { composer.dispatchEvent(key()); });
+        expect(save).not.toHaveBeenCalled();
+        expect(open).not.toHaveBeenCalled();
+        // What runs leads; the command that shares the keys says why it does not.
+        const [runs, ...rest] = (vi.mocked(Modal.alertAsync).mock.calls.at(-1)?.[1] ?? '').split('\n');
+        expect(runs).toContain(t('settingsKeyboard.commands.filesEditorSave'));
+        expect(rest.join('\n')).toContain(`${t('settingsKeyboard.commands.commandPaletteOpen')}: ${t('settingsKeyboard.inspectKeyReason.precedence')}`);
+        expect(rest.join('\n')).not.toMatch(/files\.editor\.save|commandPalette\.open/);
+        await screen.unmount();
+    });
+    it('admits native mode keys only for composer focus while preserving explicit palette execution', async () => {
+        testState.platformOS = 'ios';
+        const modes: string[] = [];
+        let execute: ReturnType<typeof useKeyboardCommand> = () => false;
+        function Composer({ focused }: { focused: boolean }) {
+            useKeyboardShortcutHandlers({ 'mode.cycle': () => { modes.push('plan'); } }, undefined, { isComposerTarget: focused });
+            execute = useKeyboardCommand();
+            return <Child />;
+        }
+        const content = (focused: boolean) => <KeyboardShortcutProvider handlers={{}}><Composer focused={focused} /></KeyboardShortcutProvider>;
+        const screen = await renderScreen(content(true));
+        const key = { key: 'Tab', code: 'Tab', modifiers: { shift: true, ctrl: false, meta: false, alt: false },
+            repeat: false, target: 'reactNativeTextInput', isEditableTarget: true };
+        await act(async () => { emitNativeKeyboardEvent(key); });
+        expect(modes).toEqual(['plan']);
+        await screen.update(content(false));
+        await act(async () => { emitNativeKeyboardEvent(key); });
+        expect(modes).toEqual(['plan']);
+        await act(async () => { expect(execute('mode.cycle')).toBe(true); });
+        expect(modes).toEqual(['plan', 'plan']);
+    });
+    it('exposes availability and invocation from the same mounted command registrations', async () => {
+        let snapshot: KeyboardShortcutContextSnapshot;
+        let opened = 0;
+        function Probe({ active }: { active: boolean }) {
+            useKeyboardShortcutHandlers(active ? { 'session.panel.files.open': () => { opened += 1; } } : {});
+            snapshot = useKeyboardShortcutContextSnapshot();
+            return null;
+        }
+        const content = (active: boolean) => <KeyboardShortcutProvider handlers={{}}><Probe active={active} /></KeyboardShortcutProvider>;
+        const screen = await renderScreen(content(true));
+        try {
+            expect(snapshot!.registration?.isCommandAvailable('session.panel.files.open')).toBe(true);
+            expect(snapshot!.registration?.executeCommand('session.panel.files.open')).toBe(true);
+            expect(opened).toBe(1);
+            await screen.update(content(false));
+            expect(snapshot!.registration?.isCommandAvailable('session.panel.files.open')).toBe(false);
+            expect(snapshot!.registration?.executeCommand('session.panel.files.open')).toBe(false);
+        } finally { await screen.unmount(); }
+    });
+    it('offers a mounted command only while its registry context predicate holds', async () => {
+        let snapshot: KeyboardShortcutContextSnapshot;
+        function Probe({ composer }: { composer: boolean }) {
+            useKeyboardShortcutHandlers({ 'mode.cycle': () => {} }, undefined, { isComposerTarget: composer });
+            snapshot = useKeyboardShortcutContextSnapshot();
+            return null;
+        }
+        const content = (composer: boolean) => <KeyboardShortcutProvider handlers={{}}><Probe composer={composer} /></KeyboardShortcutProvider>;
+        const screen = await renderScreen(content(false));
+        try {
+            expect(snapshot!.registration?.isCommandAvailable('mode.cycle')).toBe(false);
+            await screen.update(content(true));
+            expect(snapshot!.registration?.isCommandAvailable('mode.cycle')).toBe(true);
+        } finally { await screen.unmount(); }
+    });
+    it('routes named focus commands through the registered region owner', async () => {
+        const { paneRegionFocus } = await import('@/components/appShell/panes/paneRegionFocus');
+        let execute: ReturnType<typeof useKeyboardCommand> = () => false;
+        function Probe() { execute = useKeyboardCommand(); return null; }
+        let focused = false;
+        const stop = paneRegionFocus.register('rail', () => ({ visible: true, containsFocus: false,
+            focus: () => { focused = true; return true; } }));
+        const screen = await renderScreen(<KeyboardShortcutProvider handlers={{}}><Probe /></KeyboardShortcutProvider>);
+        try {
+            expect(execute('panes.focus.rail')).toBe(true);
+            expect(focused).toBe(true);
+            expect(execute('panes.focus.right')).toBe(false);
+        } finally { stop(); await screen.unmount(); }
+    });
+    it('offers a named focus command only while its region is on screen', async () => {
+        const { paneRegionFocus } = await import('@/components/appShell/panes/paneRegionFocus');
+        let snapshot: KeyboardShortcutContextSnapshot;
+        function Probe() { snapshot = useKeyboardShortcutContextSnapshot(); return null; }
+        const screen = await renderScreen(<KeyboardShortcutProvider handlers={{}}><Probe /></KeyboardShortcutProvider>);
+        const owner = (visible: boolean) => () => ({ visible, containsFocus: false, focus: () => true });
+        try {
+            // A phone draws no rail, no session-list column and no right tabs: none of them registers.
+            expect(snapshot!.registration?.isCommandAvailable('panes.focus.rail')).toBe(false);
+            const stopHidden = paneRegionFocus.register('rail', owner(false));
+            expect(snapshot!.registration?.isCommandAvailable('panes.focus.rail')).toBe(false);
+            stopHidden();
+            const stop = paneRegionFocus.register('rail', owner(true));
+            expect(snapshot!.registration?.isCommandAvailable('panes.focus.rail')).toBe(true);
+            expect(snapshot!.registration?.isCommandAvailable('panes.focus.right')).toBe(false);
+            stop();
+        } finally { await screen.unmount(); }
+    });
+    it('keeps browser hints aligned with disabled, rebound and unavailable commands', async () => {
+        testState.platformOS = 'web';
+        vi.stubGlobal('navigator', { platform: 'Win32' });
+        storage.setState({ settings: { ...initialSettings, ...legacyDisabledShortcuts } });
+        const back = vi.fn();
+        let hints: BrowserKeyboardShortcutLabels = {};
+        function Browser({ canGoBack }: { canGoBack: boolean }) {
+            hints = useBrowserKeyboardShortcuts({
+                model: { ...selectBrowserToolbarModel(null), canGoBack }, containsTarget: () => true,
+                onBack: back, onForward: () => {}, onFocusAddress: () => {}, onReload: () => {}, onStop: () => {},
+            });
+            return null;
+        }
+        const element = (canGoBack: boolean) => <KeyboardShortcutProvider handlers={{}}><PluginSurfaceFocusEligibilityProvider active><Browser canGoBack={canGoBack} /></PluginSurfaceFocusEligibilityProvider></KeyboardShortcutProvider>;
+        const screen = await renderScreen(element(true));
+        try {
+            expect(hints['browser.back']).toBe('Alt+[');
+            await act(async () => {
+                window.dispatchEvent(createKeyboardEvent({ key: '[', code: 'BracketLeft', altKey: true }));
+            });
+            expect(back).toHaveBeenCalledTimes(1);
+            await act(async () => {
+                storage.setState({ settings: { ...initialSettings,
+                    keyboardShortcutOverridesV1: { 'browser.back': [{ binding: 'Alt+B' }] } } });
+            });
+            expect(hints['browser.back']).toBe('Alt+B');
+            await act(async () => {
+                window.dispatchEvent(createKeyboardEvent({ key: 'b', code: 'KeyB', altKey: true }));
+            });
+            expect(back).toHaveBeenCalledTimes(2);
+            await screen.update(element(false));
+            expect(hints['browser.back']).toBeUndefined();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it.each([false, true])('dispatches and labels the mounted annotator at default preferences, then releases its keys on exit (modal bridge: %s)', async bridged => {
+        testState.platformOS = 'web';
+        vi.stubGlobal('navigator', { platform: 'MacIntel' });
+        storage.setState({ settings: { ...initialSettings, ...legacyDisabledShortcuts,
+            keyboardSingleKeyShortcutsEnabled: false } });
+        let annotator: ImageAnnotator | undefined;
+        let arrowLabel: string | undefined;
+        let snapshot: KeyboardShortcutContextSnapshot | undefined;
+        const newSession = vi.fn();
+        function Caller() {
+            const current = useKeyboardShortcutContextSnapshot();
+            // A modal captures the caller's context once, before its editor registers.
+            snapshot ??= current;
+            return null;
+        }
+        function Annotate() {
+            annotator = useImageAnnotator({ source: { uri: 'blob:picture', width: 100, height: 100, scale: 1 } });
+            arrowLabel = useKeyboardShortcutLabel('annotation.arrow');
+            return null;
+        }
+        const element = (open: boolean) => <KeyboardShortcutProvider handlers={{ 'session.new': newSession }}>
+            <Caller />
+            {open && snapshot ? bridged
+                ? <KeyboardShortcutContextBridge snapshot={snapshot}><Annotate /></KeyboardShortcutContextBridge>
+                : <Annotate /> : null}
+        </KeyboardShortcutProvider>;
+        const screen = await renderScreen(element(false));
+        try {
+            await screen.update(element(true));
+            const editor = annotator!;
+            await act(async () => {
+                editor.setCanvasFocused(true);
+                editor.apply([{ kind: 'mark.add', mark: { id: 'selected', kind: 'step', at: { x: 10, y: 10 }, color: 'red', size: 's' } }], 'selected');
+                window.dispatchEvent(createKeyboardEvent({ key: 'a', code: 'KeyA' }));
+            });
+            expect(editor.store.getState().tool).toBe('arrow');
+            expect(arrowLabel).toBe('A');
+            await act(async () => { window.dispatchEvent(createKeyboardEvent({ key: 'Delete', code: 'Delete' })); });
+            expect(editor.store.getState().document.marks).toHaveLength(0);
+            await act(async () => { window.dispatchEvent(createKeyboardEvent({ key: 'z', code: 'KeyZ', metaKey: true })); });
+            expect(editor.store.getState().document.marks).toHaveLength(1);
+            editor.setTool('blur');
+            const input = new JSDOM('<input>').window.document.querySelector('input');
+            await act(async () => { window.dispatchEvent(createKeyboardEvent({ key: 'a', code: 'KeyA', target: input })); });
+            expect(editor.store.getState().tool).toBe('blur');
+            await screen.update(element(false));
+            editor.setTool('select');
+            await act(async () => {
+                window.dispatchEvent(createKeyboardEvent({ key: 'a', code: 'KeyA' }));
+                window.dispatchEvent(createKeyboardEvent({ key: 'n', code: 'KeyN', metaKey: true }));
+            });
+            expect(editor.store.getState().tool).toBe('select');
+            expect(newSession).not.toHaveBeenCalled();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('does not execute keyboard selectors for unrelated settings and updates labels for a keyboard preference', async () => {
+        testState.platformOS = 'ios';
+        storage.setState({ settings: { ...initialSettings } });
+        const selected = vi.fn();
+        const { useStoreWithEqualityFn: useStore } = await vi.importActual<typeof zustandTraditional>('zustand/traditional');
+        // Transparent instrumentation: the actual store, routing, selector and equality all run.
+        vi.mocked(zustandTraditional.useStoreWithEqualityFn).mockImplementation((api, selector, equality) =>
+            useStore(api, selector ? state => { selected(); return selector(state); } : selector, equality));
+        let label: string | undefined;
+        function Labels() {
+            useKeyboardShortcutHandlers({ 'settings.open': () => 'handled' });
+            label = useKeyboardShortcutLabel('settings.open');
+            return null;
+        }
+        const screen = await renderScreen(<KeyboardShortcutProvider handlers={{}}><Labels /></KeyboardShortcutProvider>);
+        try {
+            expect(label).toBeDefined();
+            selected.mockClear();
+            await act(async () => {
+                for (let index = 0; index < 10; index += 1) storage.setState(state => ({
+                    settings: { ...state.settings, transcriptMessageCopyActionEnabled: index % 2 === 0 },
+                }));
+                storage.setState(state => ({ settings: { ...state.settings, ...legacyDisabledShortcuts } }));
+            });
+            expect(selected).not.toHaveBeenCalled();
+            await act(async () => storage.setState(state => ({
+                settings: { ...state.settings, keyboardShortcutDisabledCommandIdsV1: ['settings.open'] },
+            })));
+            expect(selected).toHaveBeenCalled();
+            expect(label).toBeUndefined();
+        } finally {
+            await screen.unmount();
+            vi.mocked(zustandTraditional.useStoreWithEqualityFn).mockRestore();
+            vi.restoreAllMocks();
+            storage.setState({ settings: initialSettings });
+        }
+    });
+
+    it('publishes shortcut labels only when their content changes, not on every provider render', async () => {
+        testState.platformOS = 'web';
+        storage.setState({ settings: { ...initialSettings } });
+        let snapshot: KeyboardShortcutContextSnapshot | undefined;
+        let rerender: (() => void) | undefined;
+        function Probe() {
+            snapshot = useKeyboardShortcutContextSnapshot();
+            return null;
+        }
+        function Parent() {
+            const [, setTick] = React.useState(0);
+            rerender = () => setTick(tick => tick + 1);
+            // A fresh handlers object each render, as real parents pass.
+            return <KeyboardShortcutProvider handlers={{}}><Probe /></KeyboardShortcutProvider>;
+        }
+        const screen = await renderScreen(<Parent />);
+        try {
+            const labels = snapshot!.registration!.labels;
+            const published = vi.fn();
+            const stop = labels.subscribe(published);
+            const first = labels.getState();
+            for (let index = 0; index < 5; index += 1) await act(async () => { rerender!(); });
+            expect(published).not.toHaveBeenCalled();
+            expect(labels.getState()).toBe(first);
+            await act(async () => {
+                storage.setState({ settings: { ...initialSettings,
+                    keyboardShortcutOverridesV1: { 'find.open': [{ binding: 'Mod+P' }] } } });
+            });
+            expect(published).toHaveBeenCalledOnce();
+            expect(labels.getState()['find.open']).not.toBe(first['find.open']);
+            stop();
+        } finally {
+            await screen.unmount();
+            storage.setState({ settings: initialSettings });
+        }
+    });
+
+    it('keeps label consumers from re-rendering when the provider recomputes identical labels', async () => {
+        testState.platformOS = 'web';
+        storage.setState({ settings: { ...initialSettings } });
+        let rerender: (() => void) | undefined;
+        let consumerRenders = 0;
+        const consumer = <Consumer />;
+        function Consumer() {
+            useKeyboardShortcutLabel('find.next');
+            consumerRenders += 1;
+            return null;
+        }
+        function Parent() {
+            const [, setTick] = React.useState(0);
+            rerender = () => setTick(tick => tick + 1);
+            // A fresh handlers object each render recomputes the labels with the same content.
+            return <KeyboardShortcutProvider handlers={{}}>{consumer}</KeyboardShortcutProvider>;
+        }
+        const screen = await renderScreen(<Parent />);
+        try {
+            const before = consumerRenders;
+            for (let index = 0; index < 5; index += 1) await act(async () => { rerender!(); });
+            expect(consumerRenders).toBe(before);
+        } finally {
+            await screen.unmount();
+            storage.setState({ settings: initialSettings });
+        }
+    });
+
     it.each(['web', 'ios', 'android'])('keeps unchanged Find refreshes local on %s while publishing real availability and open changes', async platform => {
         testState.platformOS = platform;
         vi.stubGlobal('navigator', { platform: 'Linux' });
@@ -291,6 +754,54 @@ describe('KeyboardShortcutProvider', () => {
         expect(ask).toHaveBeenCalledOnce();
         expect(event.stopImmediatePropagation).toHaveBeenCalledOnce();
     });
+    it('focuses the browser address before a pointed streamed page consumes its keys, preserving rebinding and guest typing', async () => {
+        const dom = new JSDOM('<input id="address"><div id="page" tabindex="0"></div>', { url: 'https://happier.test/' });
+        vi.stubGlobal('window', dom.window);
+        vi.stubGlobal('document', dom.window.document);
+        vi.stubGlobal('navigator', { platform: 'Win32' });
+        const address = dom.window.document.querySelector<HTMLInputElement>('#address')!;
+        const page = dom.window.document.querySelector<HTMLDivElement>('#page')!;
+        const guestKeys: string[] = [];
+        page.addEventListener('pointerdown', () => page.focus());
+        page.addEventListener('keydown', event => {
+            guestKeys.push(event.key);
+            event.preventDefault();
+            event.stopPropagation();
+        });
+        function Browser() {
+            useBrowserKeyboardShortcuts({ model: { ...selectBrowserToolbarModel(null), canNavigate: true }, containsTarget: () => true,
+                onFocusAddress: () => address.focus(), onBack() {}, onForward() {}, onReload() {}, onStop() {} });
+            return null;
+        }
+        const screen = await renderScreen(<KeyboardShortcutProvider handlers={{}}><Browser /></KeyboardShortcutProvider>);
+        const press = async (key: string) => {
+            await act(async () => { page.dispatchEvent(new dom.window.Event('pointerdown', { bubbles: true })); });
+            expect(dom.window.document.activeElement).toBe(page);
+            await act(async () => { page.dispatchEvent(new dom.window.KeyboardEvent('keydown', {
+                key, code: `Key${key.toUpperCase()}`, altKey: true, bubbles: true, cancelable: true,
+            })); });
+        };
+        try {
+            await press('l');
+            expect(dom.window.document.activeElement).toBe(address);
+            expect(guestKeys).toEqual([]);
+            await act(async () => { storage.setState({ settings: { ...storage.getState().settings,
+                keyboardShortcutOverridesV1: { 'browser.address.focus': [{ binding: 'Alt+B' }] } } }); });
+            await press('l');
+            expect(dom.window.document.activeElement).toBe(page);
+            expect(guestKeys).toEqual(['l']);
+            await press('b');
+            expect(dom.window.document.activeElement).toBe(address);
+            await act(async () => { storage.setState({ settings: { ...storage.getState().settings,
+                keyboardShortcutOverridesV1: {}, keyboardShortcutDisabledCommandIdsV1: ['browser.address.focus'] } }); });
+            await press('l');
+            expect(dom.window.document.activeElement).toBe(page);
+            expect(guestKeys).toEqual(['l', 'l']);
+        } finally {
+            await screen.unmount();
+            dom.window.close();
+        }
+    });
     it('opens the exact selected Inbox source anchor through its registered command without settling Needs you', async () => {
         const focus = { kind: 'session', serverId: 'home-a', id: 'source', jumpSeq: 18 } as const;
         const items: readonly InboxItem[] = [{ key: 'source', producer: 'live', type: 'decision', view: 'needs_you',
@@ -300,7 +811,7 @@ describe('KeyboardShortcutProvider', () => {
         const markOpened = vi.fn(async () => {});
         let execute: ReturnType<typeof useKeyboardCommand> | undefined;
         function Inbox() {
-            useInboxItemNavigation({ items, focus, view: 'needs_you', selectedResolved: false, enabled: true,
+            useInboxItemNavigation({ items, focus, view: 'needs_you', enabled: true,
                 select: () => {}, close: () => {}, open, markOpened });
             execute = useKeyboardCommand();
             return <Child />;
@@ -309,6 +820,24 @@ describe('KeyboardShortcutProvider', () => {
         await act(async () => { expect(execute?.('inbox.item.open')).toBe(true); });
         expect(open).toHaveBeenCalledWith('/session/source?serverId=home-a&jumpSeq=18');
         expect(markOpened).not.toHaveBeenCalled();
+    });
+    it('keeps advertising the keys that still run with general shortcuts off, and only those', async () => {
+        storage.setState({ settings: { ...initialSettings, ...legacyDisabledShortcuts } });
+        let inboxNext: string | undefined;
+        let settings: string | undefined;
+        function Labels() {
+            useKeyboardShortcutHandlers({ 'inbox.item.next': () => 'handled', 'settings.open': () => 'handled' });
+            inboxNext = useKeyboardShortcutLabel('inbox.item.next');
+            settings = useKeyboardShortcutLabel('settings.open');
+            return <Child />;
+        }
+        try {
+            await renderScreen(<KeyboardShortcutProvider handlers={{}}><Labels /></KeyboardShortcutProvider>);
+            expect(inboxNext).toBeDefined();
+            expect(settings).toBeUndefined();
+        } finally {
+            storage.setState({ settings: initialSettings });
+        }
     });
     it('lets a modal own Escape before closing an open Find surface', async () => {
         let opened = true;
@@ -394,8 +923,6 @@ describe('KeyboardShortcutProvider', () => {
         testState.platformOS = 'web';
         storage.setState({ settings: {
             ...initialSettings,
-            commandPaletteEnabled: true,
-            keyboardShortcutsV2Enabled: true,
             keyboardSingleKeyShortcutsEnabled: true,
             keyboardShortcutOverridesV1: {},
             keyboardShortcutDisabledCommandIdsV1: [],
@@ -411,6 +938,109 @@ describe('KeyboardShortcutProvider', () => {
         expect(nativeKeyboardState.listeners.size).toBe(0);
         expect(nativeKeyboardState.enabled).toBe(false);
         storage.setState({ settings: initialSettings });
+    });
+
+    it('lets only the registration that owns its keys (the open media stage) take them while letter keys are off', async () => {
+        vi.stubGlobal('navigator', { platform: 'MacIntel' });
+        storage.setState({ settings: { ...storage.getState().settings, ...legacyDisabledShortcuts, keyboardSingleKeyShortcutsEnabled: false } });
+        const filesVideo = vi.fn();
+        const stageNext = vi.fn();
+        const stagePlay = vi.fn();
+        let stageLabel: string | undefined;
+        // A Files tab video registers its keys like any surface; the open stage owns its own.
+        function FilesVideo() {
+            useKeyboardShortcutHandlers({ 'media.playPause': filesVideo });
+            return <Child />;
+        }
+        function Stage({ open }: { open: boolean }) {
+            useKeyboardShortcutHandlers(open ? { 'media.next': stageNext, 'media.playPause': stagePlay } : {}, undefined, { ownsKeys: true });
+            stageLabel = useKeyboardShortcutLabel('media.playPause');
+            return <Child />;
+        }
+        const button = { tagName: 'BUTTON', isContentEditable: false, closest: () => null } as unknown as EventTarget;
+        const press = (key: string, code: string) => window.dispatchEvent(createKeyboardEvent({ key, code, target: button }));
+        const screen = await renderScreen(<KeyboardShortcutProvider handlers={{}}><FilesVideo /><Stage open={false} /></KeyboardShortcutProvider>);
+        await act(async () => { press(' ', 'Space'); });
+        expect(filesVideo).not.toHaveBeenCalled();
+        expect(stageLabel).toBeUndefined();
+        await screen.update(<KeyboardShortcutProvider handlers={{}}><FilesVideo /><Stage open /></KeyboardShortcutProvider>);
+        await act(async () => { press('ArrowRight', 'ArrowRight'); press(' ', 'Space'); });
+        expect(stageNext).toHaveBeenCalledOnce();
+        expect(stagePlay).toHaveBeenCalledOnce();
+        expect(stageLabel).toBe('Space');
+        expect(filesVideo).not.toHaveBeenCalled();
+    });
+
+    it('moves unhandled printable typing into the current composer on every web platform without cancelling the key', async () => {
+        vi.stubGlobal('navigator', { platform: 'MacIntel' });
+        storage.setState({ settings: { ...storage.getState().settings, ...legacyDisabledShortcuts } });
+        let focused = '';
+        function Composer({ name }: { name: string }) {
+            useKeyboardShortcutHandlers({ 'composer.focus': () => { focused = name; } });
+            return <Child />;
+        }
+        const screen = await renderScreen(<KeyboardShortcutProvider handlers={{}}><Composer name="first" /></KeyboardShortcutProvider>);
+        try {
+            const firstKey = createKeyboardEvent({ key: 'H', shiftKey: true });
+            window.dispatchEvent(firstKey);
+            expect(focused).toBe('first');
+            expect(firstKey.preventDefault).not.toHaveBeenCalled();
+            expect(firstKey.stopPropagation).not.toHaveBeenCalled();
+
+            await screen.update(<KeyboardShortcutProvider handlers={{}}><Composer name="second" /></KeyboardShortcutProvider>);
+            focused = '';
+            // AltGr reports Ctrl+Alt on Windows but still types a character such as "@".
+            window.dispatchEvent(createKeyboardEvent({
+                key: '@', ctrlKey: true, altKey: true,
+                getModifierState: (modifier: string) => modifier === 'AltGraph',
+            }));
+            expect(focused).toBe('second');
+
+            // macOS Option types characters such as "{" on a French layout.
+            focused = '';
+            window.dispatchEvent(createKeyboardEvent({ key: '{', altKey: true }));
+            expect(focused).toBe('second');
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('leaves typing alone in editors, open overlays, IME, shortcuts, Space scrolling and when turned off', async () => {
+        vi.stubGlobal('navigator', { platform: 'Win32' });
+        const focus = vi.fn();
+        const initialLocalSettings = storage.getState().localSettings;
+        const handlers = { 'composer.focus': focus };
+        const screen = await renderScreen(<KeyboardShortcutProvider handlers={handlers}><Child /></KeyboardShortcutProvider>);
+        const transcript = { tagName: 'DIV', closest: () => null } as unknown as EventTarget;
+        try {
+            for (const event of [
+                { key: 'a', ctrlKey: true }, { key: 'a', metaKey: true }, { key: 'a', altKey: true },
+                { key: 'a', isComposing: true }, { key: 'Dead' }, { key: 'Enter' }, { key: 'ArrowDown' },
+                { key: ' ', target: transcript }, { key: ' ', shiftKey: true, target: transcript },
+                { key: 'a', target: { tagName: 'INPUT' } },
+                { key: 'a', target: { tagName: 'TEXTAREA' } },
+                { key: 'a', target: { isContentEditable: true } },
+                { key: 'a', target: { tagName: 'DIV', closest: (selector: string) => selector.includes('dialog') ? {} : null } },
+                { key: 'a', defaultPrevented: true },
+            ]) {
+                window.dispatchEvent(createKeyboardEvent(event as Partial<KeyboardEvent>));
+            }
+
+            const closePopover = registerEscapeLayer({ priority: ESCAPE_LAYER_PRIORITIES.popover, onEscape: () => true });
+            window.dispatchEvent(createKeyboardEvent({ key: 'a', target: transcript }));
+            closePopover();
+
+            await act(async () => storage.setState({ localSettings: { ...initialLocalSettings, composerTypeToFocusEnabled: false } }));
+            window.dispatchEvent(createKeyboardEvent({ key: 'a', target: transcript }));
+            expect(focus).not.toHaveBeenCalled();
+
+            await act(async () => storage.setState({ localSettings: initialLocalSettings }));
+            window.dispatchEvent(createKeyboardEvent({ key: 'a', target: transcript }));
+            expect(focus).toHaveBeenCalledTimes(1);
+        } finally {
+            storage.setState({ localSettings: initialLocalSettings });
+            await screen.unmount();
+        }
     });
 
     it('captures handled Find before terminal input, passes the second Find and never steps during composition', async () => {
@@ -488,8 +1118,8 @@ describe('KeyboardShortcutProvider', () => {
         expect(toggles).toBe(1);
     });
 
-    it('invokes the current scoped command from an explicit action even when shortcuts are disabled', async () => {
-        storage.setState({ settings: { ...storage.getState().settings, keyboardShortcutsV2Enabled: false } });
+    it('invokes the current scoped command from an explicit action despite a stored legacy false preference', async () => {
+        storage.setState({ settings: { ...storage.getState().settings, ...legacyDisabledShortcuts } });
         const { renderScreen } = await import('@/dev/testkit');
         const module = await import('./KeyboardShortcutProvider');
         let focused = '';
@@ -514,7 +1144,7 @@ describe('KeyboardShortcutProvider', () => {
 
     it('hands review back to mobile chat before focusing, preserving tabs without sending', async () => {
         testState.platformOS = 'ios';
-        storage.setState({ settings: { ...storage.getState().settings, keyboardShortcutsV2Enabled: false } });
+        storage.setState({ settings: { ...storage.getState().settings, ...legacyDisabledShortcuts } });
         const { renderScreen } = await import('@/dev/testkit');
         const { KeyboardShortcutProvider } = await import('./KeyboardShortcutProvider');
         type Surface = import('@/components/workspaceCockpit/session/sessionCockpitState').SessionMobileSurface;
@@ -639,7 +1269,7 @@ describe('KeyboardShortcutProvider', () => {
         ]));
     });
 
-    it('does not dispatch a native shortcut that is disallowed in the focused editable target', async () => {
+    it('opens the native palette from an editable target, including an older event without target metadata', async () => {
         testState.platformOS = 'ios';
         const openCommandPalette = vi.fn();
 
@@ -668,7 +1298,7 @@ describe('KeyboardShortcutProvider', () => {
             });
         });
 
-        expect(openCommandPalette).not.toHaveBeenCalled();
+        expect(openCommandPalette).toHaveBeenCalledTimes(2);
     });
 
     it('configures native consumable signatures from active registry bindings before subscribing', async () => {
@@ -692,6 +1322,7 @@ describe('KeyboardShortcutProvider', () => {
             'Escape|shift=true|ctrl=false|meta=false|alt=false',
             'Enter|shift=false|ctrl=false|meta=true|alt=false',
             'k|shift=false|ctrl=false|meta=true|alt=false',
+            'p|shift=true|ctrl=false|meta=true|alt=false',
         ];
         expect(nativeKeyboardState.enabled).toBe(true);
         expect(nativeKeyboardState.listeners.size).toBe(1);
@@ -721,11 +1352,11 @@ describe('KeyboardShortcutProvider', () => {
         expect(nativeKeyboardState.consumableSignatures).toEqual([]);
     });
 
-    it('does not subscribe to native keyboard events when V2 is disabled and no compatibility handler can run', async () => {
+    it('subscribes to native commands despite a stored legacy false preference', async () => {
         testState.platformOS = 'ios';
         storage.setState({ settings: {
             ...storage.getState().settings,
-            keyboardShortcutsV2Enabled: false,
+            ...legacyDisabledShortcuts,
         } });
 
         await renderScreen(
@@ -734,9 +1365,9 @@ describe('KeyboardShortcutProvider', () => {
             </KeyboardShortcutProvider>,
         );
 
-        expect(nativeKeyboardState.listeners.size).toBe(0);
-        expect(nativeKeyboardState.enabled).toBe(false);
-        expect(nativeKeyboardState.consumableSignatures).toBeNull();
+        expect(nativeKeyboardState.listeners.size).toBe(1);
+        expect(nativeKeyboardState.enabled).toBe(true);
+        expect(nativeKeyboardState.consumableSignatures).not.toEqual([]);
     });
 
     it('does not subscribe to native keyboard events when no effective handler can match', async () => {
@@ -791,6 +1422,27 @@ describe('KeyboardShortcutProvider', () => {
         });
 
         expect(newSession).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the matched target mode through descendant Action registration and live preference changes', async () => {
+        testState.platformOS = 'web';
+        vi.stubGlobal('navigator', { platform: 'MacIntel' });
+        const invoke = vi.fn();
+        const setMode = (targetMode: 'current' | 'ask') => storage.setState({ settings: {
+            ...storage.getState().settings,
+            keyboardShortcutOverridesV1: { 'action:review.start': [{ binding: 'Mod+9', targetMode }] },
+        } });
+        setMode('ask');
+        function RegisteredAction() {
+            useKeyboardShortcutHandlers({ 'action:review.start': invoke });
+            return <Child />;
+        }
+        await renderScreen(<KeyboardShortcutProvider handlers={{}}><RegisteredAction /></KeyboardShortcutProvider>);
+        await act(async () => { window.dispatchEvent(createKeyboardEvent({ key: '9', code: 'Digit9', metaKey: true })); });
+        expect(invoke).toHaveBeenLastCalledWith({ targetMode: 'ask' });
+        await act(async () => { setMode('current'); });
+        await act(async () => { window.dispatchEvent(createKeyboardEvent({ key: '9', code: 'Digit9', metaKey: true })); });
+        expect(invoke).toHaveBeenLastCalledWith({ targetMode: 'current' });
     });
 
     it('updates descendant scoped handler callbacks without re-registering unchanged command keys', async () => {

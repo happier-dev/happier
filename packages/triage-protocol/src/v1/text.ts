@@ -13,12 +13,6 @@ export type TriageBoundedTextV1 = Readonly<{ value: string; truncated: boolean }
 const CONTROL_RUN = /[\u0000-\u001f\u007f]+/gu;
 const REPEATED_SPACE = / {2,}/gu;
 
-const encoder = new TextEncoder();
-
-function utf8ByteLength(value: string): number {
-    return encoder.encode(value).byteLength;
-}
-
 /**
  * The one owner of the V1 single-line rule: collapse every control run to one
  * space and trim.
@@ -57,17 +51,37 @@ export function normalizeTriageSingleLineV1(value: string): string {
  */
 export function truncateTriageUtf8V1(value: string, maxUtf8Bytes: number): TriageBoundedTextV1 {
     if (maxUtf8Bytes <= 0) return { value: '', truncated: value.length > 0 };
-    if (utf8ByteLength(value) <= maxUtf8Bytes) return { value, truncated: false };
 
     let used = 0;
-    let kept = '';
-    for (const point of value) {
-        const size = utf8ByteLength(point);
-        if (used + size > maxUtf8Bytes) break;
+    const length = value.length;
+    for (let index = 0; index < length;) {
+        const code = value.charCodeAt(index);
+        let step = 1;
+        let size: number;
+        if (code <= 0x7f) {
+            size = 1;
+        } else if (code <= 0x7ff) {
+            size = 2;
+        } else if (code >= 0xd800 && code <= 0xdbff && index + 1 < length) {
+            const next = value.charCodeAt(index + 1);
+            if (next >= 0xdc00 && next <= 0xdfff) {
+                size = 4;
+                step = 2;
+            } else {
+                // Lone high surrogate encodes as U+FFFD (3 UTF-8 bytes) under TextEncoder.
+                size = 3;
+            }
+        } else {
+            // Remaining BMP code points and lone low surrogates (U+FFFD) take 3 UTF-8 bytes.
+            size = 3;
+        }
+        if (used + size > maxUtf8Bytes) {
+            return { value: value.slice(0, index), truncated: true };
+        }
         used += size;
-        kept += point;
+        index += step;
     }
-    return { value: kept, truncated: true };
+    return { value, truncated: false };
 }
 
 /**

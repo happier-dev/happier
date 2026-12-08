@@ -1,12 +1,12 @@
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
-import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { acquireRequesterAccountEncryptionCurrentness, waitForObservation,
   sameRequesterAccountEncryptionCurrentness, type RequesterAccountSettingsObservation } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import { applyAccountSettingsV2Update, bootstrapAccountSettingsContext } from './bootstrapAccountSettingsContext';
 import { normalizeAccountSettingsVersionHint } from './accountSettingsVersion';
+import type { ActiveAccountSettingsKeys } from './activeAccountSettingsSnapshot';
 
 /** Settings belongs to the captured Account/Home lifetime, independently of catalog demand. */
 export function createRequesterAccountSettingsPublication(input: Readonly<{
@@ -15,7 +15,7 @@ export function createRequesterAccountSettingsPublication(input: Readonly<{
   operationContext: SavedSecretOperationContextV1;
 }>) {
   const context = input.operationContext;
-  const listeners = new Set<() => void>();
+  const subscriptions = new Set<() => void>();
   const retirement = new AbortController();
   let publication = new AbortController();
   let highestVersion = context.readSnapshot()?.settingsVersion ?? 0;
@@ -40,15 +40,13 @@ export function createRequesterAccountSettingsPublication(input: Readonly<{
     const captured = publication;
     const current = () => !retirement.signal.aborted && !captured.signal.aborted && publication === captured;
     pending = (async () => {
-      const fact = await input.observation.read(captured.signal);
+      const fact = await input.observation.readWitness(captured.signal,
+        !update?.success && needsFreshSettingsWitness ? { refresh: true } : undefined);
       if (!current()) return false;
       if (!update?.success && needsFreshSettingsWitness) {
         // Missing Settings publication is recovered from a fresh Home witness,
         // never from the cursor of an otherwise unchanged socket identity.
-        const witness = await fetchAccountEncryptionCurrentness({ token: context.credentials.token,
-          serverBaseUrl: context.serverHttpBaseUrl, signal: captured.signal });
-        if (!current() || !sameRequesterAccountEncryptionCurrentness(witness, fact)) return false;
-        highestVersion = Math.max(highestVersion, witness.settingsVersion ?? highestVersion);
+        highestVersion = Math.max(highestVersion, fact.settingsVersion ?? highestVersion);
       }
       const next = await runWithServerHttpBaseUrl(context.serverHttpBaseUrl, () => update?.success
         ? applyAccountSettingsV2Update({ credentials: context.credentials, update: update.data,
@@ -62,7 +60,6 @@ export function createRequesterAccountSettingsPublication(input: Readonly<{
       highestVersion = next.settingsVersion;
       needsFreshSettingsWitness = false;
       ready = true;
-      for (const listener of listeners) listener();
       return true;
     })().catch(error => ({ error }));
   };
@@ -99,7 +96,13 @@ export function createRequesterAccountSettingsPublication(input: Readonly<{
       observe({ kind: 'hint', version: Math.max(highestVersion, minimum) }, true);
       return await ensureCurrent(signal);
     },
-    subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
-    dispose() { retirement.abort(); invalidate(); unsubscribe(); listeners.clear(); },
+    subscribe(listener: () => void, keys: ActiveAccountSettingsKeys) {
+      if (retirement.signal.aborted) return () => undefined;
+      const unsubscribeSettings = context.subscribeAccountSettings(listener, keys);
+      const release = () => { subscriptions.delete(release); unsubscribeSettings(); };
+      subscriptions.add(release);
+      return release;
+    },
+    dispose() { retirement.abort(); invalidate(); unsubscribe(); for (const release of subscriptions) release(); },
   });
 }

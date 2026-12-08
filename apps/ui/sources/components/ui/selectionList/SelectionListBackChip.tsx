@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Pressable, View, Platform } from 'react-native';
+import { View, Platform } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { Text } from '@/components/ui/text/Text';
@@ -7,6 +7,7 @@ import { t } from '@/text';
 import { Icon } from '@/components/ui/icons/Icon';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
+import { HappierPressable, type HappierPressableProps } from '@happier-dev/plugin-ui/presentation';
 
 const stylesheet = StyleSheet.create((theme) => ({
     chip: {
@@ -32,6 +33,7 @@ export type SelectionListBackChipProps = Readonly<{
     label: string;
     onPress: () => void;
     testID?: string;
+    controlRef?: HappierPressableProps['controlRef'];
 }>;
 
 /**
@@ -45,16 +47,17 @@ export function SelectionListBackChip(props: SelectionListBackChipProps): React.
     const paintColor = useHappierMaterialColorResolver();
     const styles = stylesheet;
     return (
-        <Pressable
+        <HappierPressable
             testID={props.testID}
+            controlRef={props.controlRef}
             accessibilityRole="button"
-            accessibilityLabel={t('selectionList.backTo', { label: props.label })}
+            // With no parent name to show (the sheet already says it) the chip is the chevron alone, named Back.
+            accessibilityLabel={props.label ? t('selectionList.backTo', { label: props.label }) : t('common.back')}
             onPress={props.onPress}
-            hitSlop={{ top: 6, right: 6, bottom: 6, left: 6 }}
             style={({ pressed }) => [styles.chip, { backgroundColor: paintColor(theme.colors.surface.pressedOverlay) }, pressed && styles.pressed]}
         >
             <Icon name="caret-left" size={14} color={theme.colors.text.secondary} />
-            <Text style={styles.label}>{props.label}</Text>
-        </Pressable>
+            {props.label ? <Text style={styles.label}>{props.label}</Text> : null}
+        </HappierPressable>
     );
 }

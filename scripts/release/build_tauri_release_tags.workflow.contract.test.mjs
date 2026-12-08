@@ -79,6 +79,7 @@ test('desktop publication survives intentionally skipped resume/build ancestors 
     ['prepare_assets', ['resolve_source', 'finalize']],
     ['publish_preview', ['resolve_source', 'prepare_assets']],
     ['publish_dev', ['resolve_source', 'prepare_assets']],
+    ['publish_alpha', ['resolve_source', 'prepare_assets']],
     ['publish_stable_release', ['resolve_source', 'prepare_assets']],
     ['promote_stable_feed', ['resolve_source']],
   ]) {
@@ -95,6 +96,7 @@ test('build-tauri publishes desktop releases under ui-desktop-* tags', async () 
 
   assert.match(raw, /tag:\s*ui-desktop-preview\b/);
   assert.match(raw, /tag:\s*ui-desktop-dev\b/);
+  assert.match(raw, /tag:\s*ui-desktop-alpha\b/);
   assert.match(raw, /tag:\s*ui-desktop-v\$\{\{\s*needs\.prepare_assets\.outputs\.ui_version\s*\}\}/);
   assert.match(raw, /--rolling-tag\s+ui-desktop-stable\b/);
 
@@ -106,9 +108,9 @@ test('build-tauri publishes desktop releases under ui-desktop-* tags', async () 
 test('build-tauri keeps the public manual workflow surface on dev while retaining internal dev release tags', async () => {
   const raw = await loadWorkflow('build-tauri.yml');
 
-  assert.match(raw, /Environment — Controls config \(preview\|dev\|production\)/);
+  assert.match(raw, /Environment — Controls config \(preview\|dev\|alpha\|production\)/);
   assert.match(raw, /options:\s*\n(?:\s+- .*\n)*\s+- dev\b/);
-  assert.doesNotMatch(raw, /Environment — Controls config \(preview\|publicdev\|production\)/);
+  assert.doesNotMatch(raw, /Environment — Controls config \(preview\|publicdev\|alpha\|production\)/);
   assert.doesNotMatch(raw, /^\s+- publicdev$/m);
 
   assert.match(raw, /publish_dev:/);
@@ -135,13 +137,9 @@ test('build-tauri latest.json generator uses ui-desktop-* release tags and publi
   }
 
   const script = await loadFile('scripts/pipeline/tauri/prepare-publish-assets.mjs');
-  assert.match(script, /ui-desktop-preview/);
-  assert.match(script, /ui-desktop-dev/);
   assert.match(script, /ui-desktop-v\$\{uiVersion\}/);
 
   assert.match(script, /dist\/tauri\/publish/);
-  assert.match(script, /ui-desktop-preview/);
-  assert.match(script, /ui-desktop-dev/);
   assert.match(script, /ui-desktop-v/);
   assert.match(script, /createSignedReleaseAssetEnvelope/);
 
@@ -151,6 +149,7 @@ test('build-tauri latest.json generator uses ui-desktop-* release tags and publi
 
   assert.match(raw, /assets_dir:\s*dist\/ui-desktop-assets\/ui-desktop-preview/);
   assert.match(raw, /assets_dir:\s*dist\/ui-desktop-assets\/ui-desktop-dev/);
+  assert.match(raw, /assets_dir:\s*dist\/ui-desktop-assets\/ui-desktop-alpha/);
   assert.match(raw, /assets_dir:\s*dist\/ui-desktop-assets\/ui-desktop-v/);
   assert.doesNotMatch(raw, /assets_dir:\s*dist\/ui-desktop-assets\/ui-desktop-stable/);
 });

@@ -1,3 +1,7 @@
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { BITBUCKET_PLUGIN } from '../../manifest.js';
+import { activate as activateAccount } from '../../accountRuntime.js';
+import { BITBUCKET_TRIAGE_ACTION_IDS } from './actions.js';
 import {
   TriageDetailSurfaceInputV1Schema,
   TriageGetResultV1Schema,
@@ -162,6 +166,53 @@ describe('Bitbucket listInstances', () => {
     expect(JSON.stringify(result.candidates)).not.toContain('Basic ');
   });
 
+  it('overlaps workspace discovery across multiple connected accounts while preserving deterministic order', async () => {
+    const { connectedAccounts } = createConnectedAccountsStub({
+      accounts: [{ accountId: 'account-1' }, { accountId: 'account-2' }],
+    });
+    let resolveFirst!: () => void;
+    const firstGate = new Promise<void>((res) => { resolveFirst = res; });
+    const startedAuthHeaders: string[] = [];
+    const http = {
+      async request(input: { url: string; headers: Record<string, string> }) {
+        const auth = input.headers['Authorization'] ?? '';
+        startedAuthHeaders.push(auth);
+        if (auth.includes('account-1')) {
+          await firstGate;
+        }
+        return {
+          status: 200,
+          finalUrl: input.url,
+          headers: {},
+          body: new TextEncoder().encode(JSON.stringify(workspacesPage)),
+        };
+      },
+    } as unknown as HttpService;
+
+    const pending = listBitbucketSourceInstances(createRuntime(connectedAccounts, http));
+    for (let i = 0; i < 12; i += 1) await Promise.resolve();
+
+    // account-2 must start before account-1 resolves.
+    expect(startedAuthHeaders).toEqual([
+      'Basic test-account-1',
+      'Basic test-account-2',
+    ]);
+
+    resolveFirst();
+    const result = TriageListInstancesResultV1Schema.parse(await pending);
+    expect(result.kind).toBe('complete');
+    if (result.kind === 'failed') return;
+    expect(result.candidates.map((candidate) => [
+      candidate.binding.account.accountId,
+      candidate.localInstanceKey,
+    ])).toEqual([
+      ['account-1', WORKSPACE_UUID],
+      ['account-1', '{6d4a1f8b-2c93-4e05-b71a-8f2c5d09e364}'],
+      ['account-2', WORKSPACE_UUID],
+      ['account-2', '{6d4a1f8b-2c93-4e05-b71a-8f2c5d09e364}'],
+    ]);
+  });
+
   it('carries every discovered workspace candidate instead of imposing a local thirty-two-instance ceiling', async () => {
     const { connectedAccounts } = createConnectedAccountsStub({
       accounts: Array.from({ length: 17 }, (_unused, index) => ({ accountId: `account-${index + 1}` })),
@@ -314,6 +365,21 @@ describe('Bitbucket scan', () => {
     });
   });
 
+  it('keeps valid pull requests beside independently malformed raw provider rows', async () => {
+    const { connectedAccounts } = createConnectedAccountsStub({ accounts: [{ accountId: 'account-1' }] });
+    const { http } = createHttpStub(routeBitbucket({ '/pullrequests/': { body: {
+      ...pageOne, next: undefined, values: [...pageOne.values,
+        { ...pageOne.values[0], id: null }, { ...pageOne.values[0], destination: null }],
+    } } }));
+    const result = TriageScanResultV1Schema.parse(await scanBitbucketSource(
+      createRuntime(connectedAccounts, http),
+      TriageScanInputV1Schema.parse({ v: 1, instance: configuredInstance(), page: { kind: 'initial', limit: 10 } }),
+    ));
+    if (result.kind === 'failed') throw new Error(`unexpected failure: ${result.failure.code}`);
+    expect(result.observations.map(row => row.localRef.entryId)).toEqual(['42', '41']);
+    expect(result.evidence).toMatchObject({ kind: 'partial', omittedItemCount: 2 });
+  });
+
   it('projects the authored lane and reports unavailable native lanes as partial', async () => {
     const { connectedAccounts } = createConnectedAccountsStub({
       accounts: [{ accountId: 'account-1' }],
@@ -339,11 +405,11 @@ describe('Bitbucket scan', () => {
     // Three of the five canonical lanes cannot be served here, so the walk still lowers to a
     // bounded partial outcome rather than presenting empty lanes as successful.
     expect(result.evidence).toMatchObject({ kind: 'partial', reason: 'lane-unavailable' });
-    // The continuation carries a frontier and nothing else: no credential, no account ref, no
-    // origin, no accumulated rows.
+    // The continuation carries its admitted route scope and frontier, never credentials or rows.
     expect(result.continuation.token).not.toContain('Basic ');
-    expect(result.continuation.token).not.toContain('account-1');
-    expect(result.continuation.token).not.toContain('bitbucket-connected-account');
+    expect(JSON.parse(result.continuation.token).s).toBe(
+      buildBitbucketScanContinuationScope(configuredInstance(), WORKSPACE_UUID),
+    );
     expect(result.continuation.token).not.toContain('\"42\"');
     // Every request is origin-checked and carries the invocation's own page geometry.
     expect(requests.every(({ url }) => url.startsWith('https://api.bitbucket.org/2.0/'))).toBe(true);
@@ -378,10 +444,10 @@ describe('Bitbucket scan', () => {
       observation.kind === 'present' ? observation.localRef.entryId : observation.kind
     ))).toEqual(['42', '41']);
     expect(result.evidence).toMatchObject({ kind: 'partial', reason: 'lane-unresolved' });
-    expect(decodeBitbucketScanContinuation(
+    expect((decodeBitbucketScanContinuation(
       result.continuation,
       buildBitbucketScanContinuationScope(configuredInstance(), WORKSPACE_UUID),
-    )?.authored)
+    ))?.authored)
       .toMatchObject({ nextUrl: null, ended: true });
 
     const settled = TriageScanResultV1Schema.parse(await scanBitbucketSource(
@@ -600,6 +666,8 @@ describe('Bitbucket scan', () => {
       importance: 'primary',
       value: { kind: 'status', value: 'Approved', tone: 'success' },
     });
+    expect(present[0]?.snapshot.facts.length).toBeGreaterThan(4);
+    expect(present[0]?.snapshot.projectionTruncated).not.toBe(true);
     // Server-side narrowing is unavailable — Bitbucket refuses every `participants.*` predicate —
     // so the identity/approval correlation happens here, on evidence the row itself carries.
     const laneRequests = requests.filter(({ url }) => (
@@ -708,7 +776,7 @@ describe('Bitbucket scan', () => {
     expect(requests.some(({ url }) => url.includes('state=OPEN'))).toBe(false);
   });
 
-  it('refuses a continuation it never issued', async () => {
+  it('refuses a malformed continuation', async () => {
     const { connectedAccounts } = createConnectedAccountsStub({
       accounts: [{ accountId: 'account-1' }],
     });
@@ -860,10 +928,10 @@ describe('Bitbucket scan', () => {
     });
     // The reason travels in the frontier as a name, never as a count: `omittedItemCount` stays a
     // per-call number so the target's `observations + omittedItemCount <= limit` check is exact.
-    expect(decodeBitbucketScanContinuation(
+    expect((decodeBitbucketScanContinuation(
       first.continuation,
       buildBitbucketScanContinuationScope(configuredInstance(), WORKSPACE_UUID),
-    )?.walkHealth)
+    ))?.walkHealth)
       .toContain('undecodable-items');
 
     const settled = TriageScanResultV1Schema.parse(await scanBitbucketSource(
@@ -953,6 +1021,51 @@ describe('Bitbucket scan', () => {
 });
 
 describe('Bitbucket get', () => {
+  it.each([
+    { name: 'empty', states: [], expected: null },
+    { name: 'passing', states: ['SUCCESSFUL'], expected: { value: 'All passing', tone: 'success' } },
+    { name: 'failing', states: ['FAILED', 'ERROR', 'SUCCESSFUL'], expected: { value: '2 failing', tone: 'danger' } },
+    { name: 'running', states: ['SUCCESSFUL', 'INPROGRESS'], expected: { value: 'Running', tone: 'info' } },
+    { name: 'stopped', states: ['STOPPED'], expected: { value: 'Builds unavailable', tone: 'warning' } },
+    { name: 'passing and stopped', states: ['SUCCESSFUL', 'STOPPED'], expected: { value: 'Builds unavailable', tone: 'warning' } },
+    { name: 'unknown state', states: ['NEW_NATIVE_STATE'], expected: { value: 'Builds unavailable', tone: 'warning' } },
+    { name: 'partial', states: ['SUCCESSFUL'], next: true, expected: { value: 'Builds unavailable', tone: 'warning' } },
+    { name: 'forbidden', states: [], status: 403, expected: { value: 'Builds unavailable', tone: 'warning' } },
+    { name: 'unprojectable', states: ['SUCCESSFUL'], malformed: true, expected: { value: 'Builds unavailable', tone: 'warning' } },
+  ])('publishes opening builds from one native status page: $name', async scenario => {
+    const { connectedAccounts } = createConnectedAccountsStub({ accounts: [{ accountId: 'account-1' }] });
+    const next = 'https://api.bitbucket.org/2.0/repositories/example/deploy-tools/pullrequests/42/statuses?page=2';
+    const { http, requests } = createHttpStub(routeBitbucket({
+      '/pullrequests/42/statuses': {
+        status: scenario.status,
+        body: {
+          values: [
+            ...scenario.states.map((state, index) => ({ key: `build-${index}`, state })),
+            ...(scenario.malformed ? [{ state: 'FAILED' }] : []),
+          ],
+          ...(scenario.next ? { next } : {}),
+        },
+      },
+    }));
+    const result = TriageGetResultV1Schema.parse(await getBitbucketSourceEntry(
+      createRuntime(connectedAccounts, http),
+      { v: 1, instance: configuredInstance(), localRef: {
+        kindId: 'pull-request', collisionScope: `bitbucket:${REPOSITORY_UUID}`, entryId: '42',
+      }, lastKnownLocator: { v: 1, routingToken: 'example-workspace/deploy-tools' } },
+    ));
+    expect(result.kind).toBe('present');
+    if (result.kind !== 'present') throw new Error('the authoritative PR remains available');
+    const builds = result.snapshot.facts.find(fact => fact.id === 'bitbucket/builds');
+    if (scenario.expected === null) expect(builds).toBeUndefined();
+    else expect(builds).toMatchObject({ importance: 'primary', value: { kind: 'status', ...scenario.expected } });
+    // Keep the existing PR status route rather than guessing a commit route in
+    // the destination repository, and leave later pages to the explicit Builds reader.
+    expect(requests.filter(request => request.url.includes('/statuses'))).toMatchObject([
+      { method: 'GET', url: expect.stringContaining(`/repositories/${encodeURIComponent(WORKSPACE_UUID)}/deploy-tools/pullrequests/42/statuses`) },
+    ]);
+    expect(requests.some(request => request.url === next || request.url.includes('/commit/'))).toBe(false);
+  });
+
   it('reads one pull request authoritatively through its exact configured instance', async () => {
     const { connectedAccounts } = createConnectedAccountsStub({
       accounts: [{ accountId: 'account-1' }],
@@ -1188,9 +1301,7 @@ describe('Bitbucket detail projection', () => {
       scopeLabel: 'example-workspace/deploy-tools',
       state: { presentation: 'active', nativeLabel: 'Open' },
       webUrl: 'https://bitbucket.org/example-workspace/deploy-tools/pull-requests/42',
-      // The five-fact bound dropped this row's supplementary facts, and the reader is told so
-      // rather than shown a list that quietly claims to be complete.
-      projectionTruncated: true,
+      projectionTruncated: false,
     });
     // The entry's Session relationship belongs to the Triage common header, so this source-owned
     // projection publishes none of it. `linkedSessions` on the launch input above is what makes
@@ -1237,5 +1348,187 @@ describe('Bitbucket listInstances with no connected account', () => {
     const result = await listBitbucketSourceInstances(createRuntime(connectedAccounts, http));
 
     expect(result.kind).toBe('failed');
+  });
+});
+
+
+it('discovers workspaces through Account registration and selected credentials over HTTP without a Machine', async () => {
+  const boundary = createConnectedAccountsStub({ accounts: [{ accountId: 'account-1' }] });
+  const { http, requests } = createHttpStub(url => url.includes('/2.0/user/workspaces')
+    ? { body: workspacesPage } : undefined);
+  const kit = await createPluginTestkit({ manifest: BITBUCKET_PLUGIN.manifest,
+    module: { activate: BITBUCKET_PLUGIN.activate, activateAccount }, services: {
+      connectedAccounts: boundary.connectedAccounts, http,
+    },
+  });
+  try {
+    expect(await kit.invokeAction(BITBUCKET_TRIAGE_ACTION_IDS.listInstances, { v: 1 }))
+      .toMatchObject({ kind: 'complete', candidates: [
+        { binding: { account: accountRef('account-1') }, localInstanceKey: WORKSPACE_UUID },
+        { binding: { account: accountRef('account-1') } },
+      ] });
+    expect(boundary.materializations).toEqual(['account-1']);
+    expect(requests).toHaveLength(1);
+  } finally { await kit.dispose(); }
+});
+
+
+describe('Bitbucket source-global field ordering', () => {
+  it.each([['updated', 'desc'], ['updated', 'asc'], ['created', 'desc'], ['created', 'asc']] as const)('merges native %s %s lane heads and retains the rest across source pages', async (field, direction) => {
+    const { connectedAccounts } = createConnectedAccountsStub({ accounts: [{ accountId: 'account-1' }] });
+    const row = (id: number, day: number) => ({ ...pageOne.values[0], id, created_on: new Date(Date.UTC(2026, 7, day)).toISOString(), updated_on: new Date(Date.UTC(2026, 7, day)).toISOString() });
+    const authored = Array.from({ length: 10 }, (_, i) => row(i + 1, 20 - i * 2));
+    const reviewed = Array.from({ length: 10 }, (_, i) => row(i + 11, 21 - i * 2));
+    if (direction === 'asc') { authored.reverse(); reviewed.reverse(); }
+    const { http, requests } = createHttpStub((url) => {
+      if (url.includes('/2.0/user')) return { body: currentUser };
+      if (url.includes('/repositories/') && !url.includes('/pullrequests')) return { body: { values: [repositoriesPage.values[0]] } };
+      if (url.includes('/repositories/') && url.includes('/pullrequests')) return { body: { values: reviewed } };
+      if (url.includes('/pullrequests/')) {
+        if (new URL(url).searchParams.get('page') === '2') return { body: { values: [row(21, direction === 'desc' ? 1 : 22)] } };
+        const next = new URL(url);
+        next.searchParams.set('page', '2');
+        return { body: { values: authored, next: next.toString() } };
+      }
+      return undefined;
+    });
+    const instance = configuredInstance();
+    const sort = { field, direction };
+    const preparation = await scanBitbucketSource(createRuntime(connectedAccounts, http), { v: 1, instance, sort, page: { kind: 'initial', limit: 10 } });
+    expect(preparation.kind).toBe('page');
+    if (preparation.kind !== 'page') return;
+    expect(preparation.observations).toEqual([]);
+    expect(requests.filter((request) => request.url.includes('/pullrequests'))).toHaveLength(1);
+    const first = await scanBitbucketSource(createRuntime(connectedAccounts, http), { v: 1, instance, sort, page: { kind: 'continuation', continuation: preparation.continuation } });
+    expect(first.kind).toBe('page');
+    if (first.kind !== 'page') return;
+    expect(first.observations.map((entry) => entry.localRef.entryId)).toEqual(direction === 'desc' ? ['11','1','12','2','13','3','14','4','15','5'] : ['10','20','9','19','8','18','7','17','6','16']);
+    const second = await scanBitbucketSource(createRuntime(connectedAccounts, http), { v: 1, instance, sort, page: { kind: 'continuation', continuation: first.continuation } });
+    expect(second.kind).toBe('page');
+    if (second.kind === 'failed') return;
+    expect(second.observations.map((entry) => entry.localRef.entryId)).toEqual(direction === 'desc' ? ['16','6','17','7','18','8','19','9','20','10'] : ['5','15','4','14','3','13','2','12','1','11']);
+    expect(requests.filter((request) => request.url.includes('/pullrequests'))).toHaveLength(direction === 'desc' ? 2 : 3);
+    if (second.kind !== 'page') return;
+    const third = await scanBitbucketSource(createRuntime(connectedAccounts, http), { v: 1, instance, sort, page: { kind: 'continuation', continuation: second.continuation } });
+    expect(third.kind).toBe('complete');
+    if (third.kind === 'failed') return;
+    expect(third.observations.map((entry) => entry.localRef.entryId)).toEqual(['21']);
+    const nativeQueries = requests.filter((request) => request.url.includes('/pullrequests'));
+    expect(nativeQueries).toHaveLength(3);
+    for (const request of nativeQueries) expect(new URL(request.url).searchParams.get('sort')).toBe((direction === 'desc' ? '-' : '') + (field === 'created' ? 'created_on' : 'updated_on'));
+    for (const request of nativeQueries) expect(new URL(request.url).searchParams.get('pagelen')).toBe('10');
+    expect(TriageScanResultV1Schema.safeParse(third).success).toBe(true);
+  });
+});
+
+it.each([['malformed', 10, 10], ['advancing empty', 100, 0]] as const)('source-global field budget charges %s native positions before following another page', async (_shape, limit, rawCount) => {
+  const { connectedAccounts } = createConnectedAccountsStub({ accounts: [{ accountId: 'account-1' }] });
+  const { http, requests } = createHttpStub((url) => {
+    if (url.includes('/2.0/user')) return { body: currentUser };
+    if (url.includes('/repositories/') && !url.includes('/pullrequests')) return { body: { values: [] } };
+    if (url.includes('/pullrequests/')) {
+      const next = new URL(url);
+      next.searchParams.set('page', '2');
+      return { body: { values: Array.from({ length: rawCount }, () => ({ id: 'unreadable' })), next: next.toString() } };
+    }
+    return undefined;
+  });
+  const result = await scanBitbucketSource(createRuntime(connectedAccounts, http), { v: 1, instance: configuredInstance(), sort: { field: 'updated', direction: 'desc' }, page: { kind: 'initial', limit } });
+  expect(result).toMatchObject({ kind: 'page', observations: [], evidence: { kind: 'partial' } });
+  expect(requests.filter((request) => request.url.includes('/pullrequests'))).toHaveLength(1);
+});
+
+describe('Bitbucket concurrency cost contracts (P7 + P8)', () => {
+  it('runs viewer, pull request, and builds reads concurrently in get while preserving viewer error precedence', async () => {
+    const { connectedAccounts } = createConnectedAccountsStub({ accounts: [{ accountId: 'account-1' }] });
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const base = createHttpStub(routeBitbucket({
+      '/statuses': { body: { values: [{ state: 'SUCCESSFUL', key: 'ci', name: 'CI' }] } },
+    }));
+    const http = {
+      async request(input: Parameters<HttpService['request']>[0]) {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        inFlight -= 1;
+        return base.http.request(input);
+      },
+    } as unknown as HttpService;
+
+    const localRef = {
+      kindId: 'pull-request',
+      collisionScope: `bitbucket:${REPOSITORY_UUID}`,
+      entryId: '42',
+    } as const;
+    const result = await getBitbucketSourceEntry(createRuntime(connectedAccounts, http), {
+      v: 1,
+      instance: configuredInstance(),
+      localRef,
+      lastKnownLocator: { v: 1, routingToken: 'example-workspace/deploy-tools' },
+    });
+    expect(result.kind).toBe('present');
+    expect(maxInFlight).toBe(3);
+
+    // Viewer failure takes precedence over pull request failure when both fail concurrently.
+    const failedStub = createHttpStub(routeBitbucket({
+      '/2.0/user': { status: 401, body: { error: { message: 'Unauthorized' } } },
+      '/pullrequests/42': { status: 404, body: errorNotFound },
+    }));
+    const failed = await getBitbucketSourceEntry(createRuntime(connectedAccounts, failedStub.http), {
+      v: 1,
+      instance: configuredInstance(),
+      localRef,
+      lastKnownLocator: { v: 1, routingToken: 'example-workspace/deploy-tools' },
+    });
+    expect(failed).toMatchObject({ kind: 'unresolved', failure: { class: 'authentication' } });
+  });
+
+  it('batches eligible empty lanes concurrently in sorted scan while preserving deterministic lane order', async () => {
+    const { connectedAccounts } = createConnectedAccountsStub({ accounts: [{ accountId: 'account-1' }] });
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const row = (id: number, day: number) => ({
+      ...pageOne.values[0],
+      id,
+      created_on: new Date(Date.UTC(2026, 7, day)).toISOString(),
+      updated_on: new Date(Date.UTC(2026, 7, day)).toISOString(),
+    });
+    const base = createHttpStub((url) => {
+      if (url.includes('/2.0/user')) return { body: currentUser };
+      if (url.includes('/repositories/') && !url.includes('/pullrequests')) {
+        return { body: { values: [repositoriesPage.values[0]] } };
+      }
+      if (url.includes('/repositories/') && url.includes('/pullrequests')) {
+        return { body: { values: [row(11, 21)] } };
+      }
+      if (url.includes('/pullrequests/')) {
+        return { body: { values: [row(1, 20)] } };
+      }
+      return undefined;
+    });
+    const http = {
+      async request(input: Parameters<HttpService['request']>[0]) {
+        const isLaneFetch = input.url.includes('/pullrequests');
+        if (isLaneFetch) {
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          inFlight -= 1;
+        }
+        return base.http.request(input);
+      },
+    } as unknown as HttpService;
+
+    const result = await scanBitbucketSource(createRuntime(connectedAccounts, http), {
+      v: 1,
+      instance: configuredInstance(),
+      sort: { field: 'updated', direction: 'desc' },
+      page: { kind: 'initial', limit: 100 },
+    });
+    expect(result.kind).toBe('complete');
+    if (result.kind !== 'complete') return;
+    expect(maxInFlight).toBe(2);
+    expect(result.observations.map((entry) => entry.localRef.entryId)).toEqual(['11', '1']);
   });
 });

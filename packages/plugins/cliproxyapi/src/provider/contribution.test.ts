@@ -2,36 +2,83 @@ import { describe, expect, it } from 'vitest';
 import { ProviderContributionV1Schema } from '@happier-dev/protocol';
 
 import { CLIPROXYAPI_PROVIDER_CONTRIBUTION } from './contribution.js';
-import {
-  projectCLIProxyAPIProviderConnectionApplication,
-  resolveCLIProxyAPIManagedBrokerApplication,
-  resolveCLIProxyAPIManagedPurposeFamily,
-} from './managedContract.js';
+import { CLIPROXYAPI_STATIC_MODEL_SDK_VERSION } from './staticModels.generated.js';
 
 describe('CLIPROXYAPI_PROVIDER_CONTRIBUTION', () => {
+  it('publishes the Gemini key route with its native header and credential-free catalog', () => {
+    const parsed = ProviderContributionV1Schema.parse(CLIPROXYAPI_PROVIDER_CONTRIBUTION);
+    expect(parsed.connectedAccounts).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        purpose: 'gemini-upstream',
+        service: { pluginId: 'happier.agent.gemini', localId: 'gemini-account' },
+        endpointTemplateIds: ['cliproxyapi-openai-chat', 'cliproxyapi-openai-responses', 'cliproxyapi-anthropic'],
+        staticModels: expect.arrayContaining([expect.objectContaining({ id: 'gemini-2.5-flash' })]),
+      }),
+    ]));
+    expect(parsed.requestAuthUses).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        purpose: 'gemini-upstream',
+        materialization: {
+          kind: 'httpHeaders', origin: 'https://generativelanguage.googleapis.com',
+          headerNames: ['x-goog-api-key'],
+        },
+      }),
+    ]));
+  });
+  it('publishes the Muse key route through the same managed account declaration', () => {
+    const parsed = ProviderContributionV1Schema.parse(CLIPROXYAPI_PROVIDER_CONTRIBUTION);
+    expect(parsed.connectedAccounts).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        purpose: 'meta-upstream',
+        service: { pluginId: 'happier.agent.muse', localId: 'muse-account' },
+        catalogObservation: { agent: { pluginId: 'happier.agent.muse', localId: 'muse' }, modelIdPrefix: 'meta/' },
+        staticModels: expect.arrayContaining([expect.objectContaining({ id: 'muse-spark-1.3' })]),
+      }),
+    ]));
+    expect(parsed.requestAuthUses).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        purpose: 'meta-upstream',
+        materialization: {
+          kind: 'httpHeaders', origin: 'https://api.meta.ai',
+          headerNames: ['authorization', 'x-api-version'],
+        },
+      }),
+    ]));
+  });
   it('publishes credential-free SDK compatibility models for each managed service without claiming tool support', () => {
     const parsed = ProviderContributionV1Schema.parse(CLIPROXYAPI_PROVIDER_CONTRIBUTION);
-    const families = parsed.managedRuntime?.connectedAccounts ?? [];
+    const families = parsed.connectedAccounts ?? [];
     expect(families).toEqual(expect.arrayContaining([
       expect.objectContaining({
         purpose: 'openai-upstream',
-        staticModels: expect.arrayContaining([expect.objectContaining({ id: 'gpt-5.5', name: 'gpt-5.5' })]),
+        staticModels: expect.arrayContaining([expect.objectContaining({ id: 'gpt-6.1-sol', name: 'gpt-6.1-sol' })]),
       }),
       expect.objectContaining({
         purpose: 'anthropic-upstream',
-        staticModels: expect.arrayContaining([expect.objectContaining({ id: 'claude-sonnet-4-6', name: 'claude-sonnet-4-6' })]),
+        staticModels: expect.arrayContaining([expect.objectContaining({ id: 'claude-sonnet-5-5', name: 'claude-sonnet-5-5' })]),
       }),
     ]));
     expect(families.find((family) => family.purpose === 'openai-upstream')?.staticModels)
       .not.toEqual(expect.arrayContaining([expect.objectContaining({ id: 'claude-sonnet-4-6' })]));
     expect(families.find((family) => family.purpose === 'anthropic-upstream')?.staticModels)
-      .not.toEqual(expect.arrayContaining([expect.objectContaining({ id: 'gpt-5.5' })]));
+      .not.toEqual(expect.arrayContaining([expect.objectContaining({ id: 'gpt-6.1-sol' })]));
+    const codexModels = families.find((family) => family.purpose === 'openai-upstream')?.staticModels ?? [];
+    for (const retiredId of ['gpt-5.3-codex-spark', 'gpt-5.4', 'gpt-5.4-mini', 'gpt-5.5']) {
+      expect(codexModels.some((model) => model.id === retiredId)).toBe(false);
+    }
+    const imageModelIds = [
+      'gpt-image-1.5', 'gpt-image-2',
+      'gpt-image-2.5', 'gpt-image-2.5-flare', 'gpt-image-2.5-sunburst',
+      'gpt-image-2.6', 'gpt-image-2.6-flare', 'gpt-image-2.6-sunburst',
+    ];
+    expect(codexModels.filter((model) => model.capabilities?.toolRoundTrips === 'unsupported')
+      .map((model) => model.id).sort()).toEqual(imageModelIds);
     for (const family of families) {
       expect(new Set(family.staticModels?.map((model) => model.id)).size).toBe(family.staticModels?.length);
       for (const model of family.staticModels ?? []) {
-        expect(model.capabilities).toEqual({
-          toolRoundTrips: ['gpt-image-1.5', 'gpt-image-2'].includes(model.id) ? 'unsupported' : 'unknown',
-          reasoningControls: 'unknown',
+        expect(model.capabilities).toMatchObject({
+          toolRoundTrips: imageModelIds.includes(model.id) ? 'unsupported' : 'unknown',
+          reasoningControls: model.modelOptions?.some(option => option.id === 'reasoning_effort') ? 'supported' : 'unknown',
         });
         expect(model).not.toHaveProperty('accountEntitlementVerified');
       }
@@ -43,13 +90,13 @@ describe('CLIPROXYAPI_PROVIDER_CONTRIBUTION', () => {
     // Parsing the real contribution exercises the strict descriptor consumer,
     // not a reconstructed copy of its model-option shape.
     const families = ProviderContributionV1Schema.parse(CLIPROXYAPI_PROVIDER_CONTRIBUTION)
-      .managedRuntime?.connectedAccounts ?? [];
+      .connectedAccounts ?? [];
     const codexModels = families.find((family) => family.purpose === 'openai-upstream')?.staticModels ?? [];
     const claudeModels = families.find((family) => family.purpose === 'anthropic-upstream')?.staticModels ?? [];
     const values = (models: typeof codexModels, id: string) => models.find((model) => model.id === id)
       ?.modelOptions?.find((option) => option.id === 'reasoning_effort')?.options?.map((option) => option.value);
 
-    expect(values(codexModels, 'gpt-5.5')).toEqual(['low', 'medium', 'high', 'xhigh']);
+    expect(values(codexModels, 'codex-auto-review')).toEqual(['low', 'medium', 'high', 'xhigh']);
     expect(values(codexModels, 'gpt-5.6-sol')).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
     expect(values(claudeModels, 'claude-sonnet-4-6')).toEqual(['low', 'medium', 'high', 'max']);
     expect(values(claudeModels, 'claude-opus-4-7')).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
@@ -64,63 +111,6 @@ describe('CLIPROXYAPI_PROVIDER_CONTRIBUTION', () => {
     }
   });
 
-  it('owns source-qualified upstream purposes independently of the exact downstream endpoint/protocol', () => {
-    expect(resolveCLIProxyAPIManagedPurposeFamily({
-      endpointTemplateId: 'cliproxyapi-openai-responses',
-      protocol: 'openai-responses',
-      service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' },
-    })?.purpose).toBe('openai-upstream');
-    expect(resolveCLIProxyAPIManagedPurposeFamily({
-      endpointTemplateId: 'cliproxyapi-anthropic',
-      protocol: 'anthropic',
-      service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' },
-    })?.purpose).toBe('anthropic-upstream');
-    expect(resolveCLIProxyAPIManagedPurposeFamily({
-      endpointTemplateId: 'cliproxyapi-anthropic',
-      protocol: 'openai-responses',
-      service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' },
-    })).toBeNull();
-    expect(resolveCLIProxyAPIManagedBrokerApplication({
-      service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' },
-      protocol: 'anthropic',
-    })?.endpointTemplateId).toBe('cliproxyapi-anthropic');
-    expect(resolveCLIProxyAPIManagedBrokerApplication({
-      service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' },
-      protocol: 'openai-responses',
-    })?.endpointTemplateId).toBe('cliproxyapi-openai-responses');
-    expect(resolveCLIProxyAPIManagedBrokerApplication({
-      service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' },
-      protocol: 'openai-chat',
-    })?.endpointTemplateId).toBe('cliproxyapi-openai-chat');
-    expect(resolveCLIProxyAPIManagedBrokerApplication({
-      service: { pluginId: 'foreign', localId: 'openai-codex' },
-      protocol: 'anthropic',
-    })).toBeNull();
-    expect(resolveCLIProxyAPIManagedBrokerApplication({
-      service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' },
-      protocol: 'unsupported',
-    })).toBeNull();
-    expect(resolveCLIProxyAPIManagedBrokerApplication({
-      service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' },
-      protocol: 'anthropic',
-    })?.endpointTemplateId).toBe('cliproxyapi-anthropic');
-  });
-
-  it('projects Provider Connection traffic onto the same managed executable without changing its Agent target', () => {
-    expect(projectCLIProxyAPIProviderConnectionApplication({
-      agentTargetKey: 'agent:example/custom',
-      protocol: 'openai-chat',
-    })).toEqual({
-      agentTargetKey: 'agent:example/custom',
-      implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
-      endpointTemplateId: 'cliproxyapi-openai-chat',
-      protocol: 'openai-chat',
-    });
-    expect(projectCLIProxyAPIProviderConnectionApplication({
-      agentTargetKey: 'agent:example/custom',
-      protocol: 'unsupported',
-    })).toBeNull();
-  });
   it('declares one discovery-backed aggregator for adopted local and explicit remote connections', () => {
     const parsed = ProviderContributionV1Schema.parse(CLIPROXYAPI_PROVIDER_CONTRIBUTION);
 
@@ -180,27 +170,27 @@ describe('CLIPROXYAPI_PROVIDER_CONTRIBUTION', () => {
           destination: { kind: 'httpHeader', name: 'Authorization', format: 'bearer' },
         }],
       },
+      connectedAccounts: expect.arrayContaining([expect.objectContaining({
+        purpose: 'openai-upstream',
+        title: {
+          key: 'managedPurpose.openai.title',
+          fallback: 'ChatGPT account or pool',
+        },
+      }), expect.objectContaining({
+        purpose: 'anthropic-upstream',
+        title: {
+          key: 'managedPurpose.anthropic.title',
+          fallback: 'Claude account or pool',
+        },
+      })]),
       managedRuntime: {
         kind: 'managed',
         connectedAccountPurposeBindingPolicy: { minimumBound: 1 },
-        connectedAccounts: [{
-          purpose: 'openai-upstream',
-          title: {
-            key: 'managedPurpose.openai.title',
-            fallback: 'ChatGPT account or pool',
-          },
-        }, {
-          purpose: 'anthropic-upstream',
-          title: {
-            key: 'managedPurpose.anthropic.title',
-            fallback: 'Claude account or pool',
-          },
-        }],
       },
       catalog: {
         source: 'probe',
         manualModelPolicy: 'allowed',
-        sourceRegistryVersion: 'v7.2.95:reasoning-image-capabilities-v2',
+        sourceRegistryVersion: `${CLIPROXYAPI_STATIC_MODEL_SDK_VERSION}:header-facts-families-v7`,
         probes: [{
           endpointTemplateId: 'cliproxyapi-openai-responses',
           path: '/v1/models',
@@ -213,7 +203,7 @@ describe('CLIPROXYAPI_PROVIDER_CONTRIBUTION', () => {
   it('does not grant management or Connected Services authority to adopted external instances', () => {
     expect(CLIPROXYAPI_PROVIDER_CONTRIBUTION).not.toHaveProperty('modelLoad');
     expect(CLIPROXYAPI_PROVIDER_CONTRIBUTION).not.toHaveProperty('managedEndpoint');
-    expect(CLIPROXYAPI_PROVIDER_CONTRIBUTION).not.toHaveProperty('connectedAccounts');
+    expect(CLIPROXYAPI_PROVIDER_CONTRIBUTION.discovery).not.toHaveProperty('connectedAccounts');
     expect(CLIPROXYAPI_PROVIDER_CONTRIBUTION.discovery).not.toHaveProperty('managedStart');
     expect(CLIPROXYAPI_PROVIDER_CONTRIBUTION.discovery).not.toHaveProperty('installedCheck');
     expect(CLIPROXYAPI_PROVIDER_CONTRIBUTION.discovery).not.toHaveProperty('presenceCheck');

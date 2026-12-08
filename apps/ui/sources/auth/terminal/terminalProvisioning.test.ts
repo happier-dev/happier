@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import tweetnacl from 'tweetnacl';
-import { openTerminalProvisioningV3Payload } from '@happier-dev/protocol';
+import { openTerminalProvisioningV3Payload } from '@happier-dev/protocol/crypto/terminalProvisioningV2';
 
 import { buildTerminalResponseV3 } from './terminalProvisioning';
 
@@ -14,6 +14,7 @@ describe('terminalProvisioning', () => {
 
         const payload = buildTerminalResponseV3({
             contentPrivateKey,
+            contentRoot: new Uint8Array(32).fill(91),
             terminalEphemeralPublicKey: terminalPublicKey,
             pairingSecret,
             createdAtMs: 1_000,
@@ -22,7 +23,7 @@ describe('terminalProvisioning', () => {
 
         expect(openTerminalProvisioningV3Payload({
             payload,
-            recipientSecretKeyOrSeed: terminalSecretKey,
+            recipientSecretKey: terminalSecretKey,
             terminalEphemeralPublicKey: terminalPublicKey,
             pairingSecret,
             createdAtMs: 1_000,

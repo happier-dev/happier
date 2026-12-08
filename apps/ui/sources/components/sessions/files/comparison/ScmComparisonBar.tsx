@@ -3,8 +3,9 @@ import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
+import { useCurrentUiContextLocalCommands, type CurrentUiContextLocalCommand } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import type { SessionScmReviewView } from '@/components/sessions/panes/details/sessionDetailsTabBuilders';
-import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Switch } from '@/components/ui/forms/Switch';
@@ -14,7 +15,7 @@ import { useHardwareKeyboard } from '@/components/ui/selectionList/useHardwareKe
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
-import { KeyboardShortcutLabelsContext, splitKeybindingLabel } from '@/keyboard/shortcutLabels';
+import { useKeyboardShortcutLabels, splitKeybindingLabel } from '@/keyboard/shortcutLabels';
 import type { KeyboardCommandId } from '@/keyboard/types';
 
 /**
@@ -22,6 +23,9 @@ import type { KeyboardCommandId } from '@/keyboard/types';
  * comparison's actions on the right. Files and Walkthrough draw the same bar, so switching views keeps
  * every control where it was.
  */
+/** The gap between the bar's trailing actions (`styles.trailing`): neighbours' finger frames split it. */
+export const SCM_COMPARISON_ACTIONS_GAP_PX = 8;
+
 export function ScmComparisonBar(props: Readonly<{ leading: React.ReactNode; trailing?: React.ReactNode; children?: React.ReactNode }>) {
     return (
         <View testID="scm-comparison-bar" style={styles.bar}>
@@ -60,6 +64,8 @@ export function ScmComparisonViewSwitch(props: Readonly<{
     onSelect: (view: SessionScmReviewView) => void;
     /** How many commits the pending proposal holds ("Commits 3"); absent before one exists. */
     commitsCount?: number | null;
+    /** False when nothing follows the switch in the bar (a hosted comparison has no scope beside it). */
+    divided?: boolean;
 }>) {
     const tabs = React.useMemo(() => props.views.map((view) => ({
         id: view,
@@ -93,7 +99,7 @@ export function ScmComparisonViewSwitch(props: Readonly<{
                 segmentSizing="content"
                 accessibilityLabel={t('scmComparison.viewA11y')}
             />
-            <View style={styles.divider} />
+            {props.divided === false ? null : <View style={styles.divider} />}
         </View>
     );
 }
@@ -108,22 +114,43 @@ function webElementOf(node: View | null): HTMLElement | null {
 
 /** Files' Explain: the walkthrough's own notes beside the hunks they explain (lab WT8-F2; key E). */
 export function ScmComparisonExplainToggle(props: Readonly<{ value: boolean; onChange: (next: boolean) => void }>) {
+    const commandKey = 'walkthrough.files.explain';
+    return <ScmComparisonHeaderToggle testID="scm-comparison-explain" icon="path" label={t('scmComparison.explain')}
+        accessibilityLabel={t('scmComparison.explainA11y')} value={props.value} onChange={props.onChange}
+        command={{ key: commandKey, description: `${commandKey} — Toggle the walkthrough notes and captions beside the changed code in Files.` }} />;
+}
+
+/**
+ * One switch on the comparison header's accessory row (Explain, Hide viewed): the whole pill is the target,
+ * the switch inside only shows its state.
+ */
+export function ScmComparisonHeaderToggle(props: Readonly<{
+    testID: string;
+    icon: IconName;
+    label: string;
+    accessibilityLabel?: string;
+    value: boolean;
+    onChange: (next: boolean) => void;
+    command?: Pick<CurrentUiContextLocalCommand, 'key' | 'description'>;
+}>) {
     const { theme } = useUnistyles();
+    const toggle = () => props.onChange(!props.value);
+    useCurrentUiContextLocalCommands(props.command ? [{ ...props.command, title: props.label, invoke: toggle }] : []);
     return (
         <HappierPressable
-            testID="scm-comparison-explain"
+            testID={props.testID}
             accessibilityRole="switch"
             checked={props.value}
-            accessibilityLabel={t('scmComparison.explainA11y')}
-            onPress={() => props.onChange(!props.value)}
+            accessibilityLabel={props.accessibilityLabel ?? props.label}
+            onPress={toggle}
             style={(state) => [
                 styles.explain,
                 props.value ? styles.explainOn : null,
                 focusRingStyle({ focused: state.focused, color: theme.colors.border.focus }),
             ]}
         >
-            <Icon name="path" size={ICON_SIZE.sm} color={props.value ? theme.colors.accent.blue : theme.colors.text.secondary} />
-            <Text style={styles.explainLabel}>{t('scmComparison.explain')}</Text>
+            <Icon name={props.icon} size={ICON_SIZE.sm} color={props.value ? theme.colors.accent.blue : theme.colors.text.secondary} />
+            <Text style={styles.explainLabel}>{props.label}</Text>
             <View pointerEvents="none">
                 <Switch value={props.value} onValueChange={props.onChange} accessibilityElementsHidden importantForAccessibility="no" />
             </View>
@@ -133,6 +160,9 @@ export function ScmComparisonExplainToggle(props: Readonly<{ value: boolean; onC
 
 /** A comparison rail's horizontal inset (Files' changed files, Walkthrough's contents): rows sit inside it. */
 export const SCM_COMPARISON_RAIL_INSET_PX = 8;
+
+/** The rail caption's row height (its title, count and list | tree switch), for panels that size around it. */
+export const SCM_COMPARISON_RAIL_CAPTION_MIN_HEIGHT_PX = 28;
 
 /**
  * The caption heading a comparison rail ("Changed files 9" with the list | tree switch, "Contents 2 of 5
@@ -165,7 +195,7 @@ export function ScmComparisonRailCaption(props: Readonly<{
  * shortcuts or single-key shortcuts off) draws no hint.
  */
 export function ScmComparisonRailKeys(props: Readonly<{ testID?: string; keys: readonly Readonly<{ commands: readonly KeyboardCommandId[]; label: string }>[] }>) {
-    const labels = React.useContext(KeyboardShortcutLabelsContext);
+    const labels = useKeyboardShortcutLabels();
     // Keycaps name keys: on a touch screen they are not at hand, as for every other key hint.
     const hasKeyboard = useHardwareKeyboard();
     const entries = !hasKeyboard ? [] : props.keys.flatMap((entry) => {
@@ -208,7 +238,7 @@ const styles = StyleSheet.create((theme) => ({
         borderBottomColor: theme.colors.border.default,
     },
     leading: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s8, flexGrow: 1, flexShrink: 1, minWidth: 0 },
-    trailing: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
+    trailing: { flexDirection: 'row', alignItems: 'center', gap: SCM_COMPARISON_ACTIONS_GAP_PX },
     reviewAction: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, flexShrink: 1, minWidth: 0 },
     reviewReason: { ...Typography.variant('meta'), color: theme.colors.text.secondary, flexShrink: 1, minWidth: 0,  },
     switchRow: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
@@ -227,7 +257,7 @@ const styles = StyleSheet.create((theme) => ({
     explainOn: { borderColor: theme.colors.accent.blue },
     explainLabel: { ...Typography.variant('label', 'semiBold'), color: theme.colors.text.primary,  },
     grow: { flex: 1 },
-    railCaption: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, minHeight: 28, paddingLeft: theme.space.s12, paddingRight: theme.space.s4, marginBottom: theme.space.s6 },
+    railCaption: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, minHeight: SCM_COMPARISON_RAIL_CAPTION_MIN_HEIGHT_PX, paddingLeft: theme.space.s12, paddingRight: theme.space.s4, marginBottom: theme.space.s6 },
     railTitle: { ...Typography.variant('meta', 'semiBold'), color: theme.colors.text.secondary,  },
     railCount: { ...Typography.variant('meta', 'medium'), color: theme.colors.text.tertiary, fontVariant: ['tabular-nums'],  },
     railKeys: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s12, rowGap: theme.space.s6, paddingHorizontal: theme.space.s12, paddingVertical: theme.space.s12 },

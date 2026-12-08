@@ -1,0 +1,12 @@
+{
+  "id": "A10-open",
+  "intent": "Open the authoritative Devices list on a signed-in Account with at least one device.",
+  "prepare": [
+    { "op": "open", "path": "/?happier_hmr=0" },
+    { "op": "browser", "args": ["wait", "[data-testid=\"app-rail\"]"] }
+  ],
+  "steps": [
+    { "op": "open", "path": "/settings/account?happier_hmr=0" },
+    { "op": "browser", "args": ["wait", "[data-testid=\"settings-account-devices.count\"]"] }
+  ]
+}

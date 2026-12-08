@@ -164,6 +164,7 @@ export async function createWorkflowDiscussionRoundFixture(conditionalShape?: Co
   }
   const run = WorkflowRunSummaryV1Schema.parse({ id: runId, sourceArtifactId: null, ownerAccountId: 'account-1', visibleTeamId: null,
     origin: { kind: 'direct' }, state: 'running', revision: 0, machineId: 'machine-a', workflowCustodyState: 'pending', originDeliveryAckRevision: null,
+    attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false, attentionSeenFailureAt: null, finishedAt: null,
     availability: { pause: true, resumeBoundary: false, restoreWorkspace: false, cancel: true, inspectExecution: false, disabledReasons: [] },
     createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' });
   const snapshot = { run, acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
@@ -173,12 +174,22 @@ export async function createWorkflowDiscussionRoundFixture(conditionalShape?: Co
   const cost = { requests: 0, pages: 0, historyPages: 0, envelopes: 0, bytes: 0 };
   let miswire = false;
   let miswireChildren = false;
+  let storageFailure: ((operation: Parameters<WorkflowAccountRunActionDeps['storage']['execute']>[0]) => void) | undefined;
   const owner = createWorkflowAccountRunActionOwner({ resolveAccountId: async () => 'account-1',
+    // This fixture creates settled records without launching native inputs.
+    // Supply that execution-boundary fact explicitly; absent correspondence
+    // alone is not evidence of inactivity in the production recovery owner.
+    observeRecovery: async ({ index }) => ({
+      activity: index.lifecycle === 'failed' || index.lifecycle === 'cancelled' || index.lifecycle === 'completed'
+        ? 'not_active' : 'unknown',
+      canReattach: false, canContinueConversation: false,
+    }),
     resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
     randomBytes: () => { throw new Error('plain_account_does_not_need_keys'); },
     definitions: { get: async () => { throw new Error('No mutable definition read'); } },
     normalizeAbsolutePath: directory => directory.startsWith('/') ? directory : null,
     storage: { execute: async operation => {
+      storageFailure?.(operation);
       cost.requests += 1;
       if (operation.operation === 'get') return snapshot;
       if (operation.operation === 'invocations.get') return { invocation: { ...row(String(operation.invocationId)), parentRevision: run.revision } };
@@ -286,6 +297,7 @@ export async function createWorkflowDiscussionRoundFixture(conditionalShape?: Co
     return result.invocation.id;
   };
   return { run, cost, executor, context, rounds, recover, retry, inspect, requestRetry, move, row, seal, root, deps, address,
+    failStorage: (fail: NonNullable<typeof storageFailure>) => { storageFailure = fail; },
     interrupt: () => { run.state = 'interrupted'; },
     currentRoot: () => currentRoot,
     retainOriginalCheckpointRoot: () => {

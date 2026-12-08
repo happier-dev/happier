@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 
 // Compatibility class (docs/compatibility.md#sdk-protocol-evolution): a read projection that a
 // machine publishes about itself — additive-open/drop. Unknown properties are stripped; known
@@ -79,5 +79,7 @@ export const CliUpdateFactsSchema = lazyZodSchema(() => z.object({
    */
   canUpdateRemotely: z.boolean(),
   lastUpdate: z.nullable(CliUpdateLastResultSchema),
+  /** An installed update whose CLI version is still different from the running process. */
+  restartRequiredVersion: z.optional(NonEmptyString),
 }));
 export type CliUpdateFacts = z.infer<typeof CliUpdateFactsSchema>;

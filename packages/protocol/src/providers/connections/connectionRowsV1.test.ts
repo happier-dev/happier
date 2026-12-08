@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, composeProviderSettingsV1, splitProviderSettingsV1,
   openProviderConnectionsContentV1, sealProviderConnectionsContentV1, ProviderConnectionsCatalogV1Schema,
-  StoredProviderConnectionsContentV1Schema, ProviderConnectionsMigrationContentV1Schema,
+  StoredProviderConnectionsContentV1Schema, ProviderConnectionsMigrationContentV1Schema, reconcileProviderConnectionsCatalogV1,
 } from './connectionRowsV1.js';
 import { loadProviderConnectionsCatalogV1, listProviderConnectionsCatalogSavedSecretRefsV1,
   readRetainedProviderConnectionsCatalogV1, rewriteProviderConnectionsCatalogSavedSecretRefsV1,
-  prepareProviderConnectionImportV1 } from './providerConnectionsCatalogV1.js';
+  prepareProviderConnectionImportV1, providerConnectionsSourceNeedsCleanupV1 } from './providerConnectionsCatalogV1.js';
 import { sealAccountScopedBlobCiphertext } from '../../crypto/accountScopedCipher.js';
 import { ProviderSettingsV1Schema, parseProviderSettingsV1Narrow } from '../settings/v1.js';
 import { accountSettingsParse } from '../../account/settings/accountSettings.js';
@@ -24,6 +24,42 @@ const catalog = { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [conn
   manualModelsByConnectionId: { pc_one: [{ id: 'model/a', addedAt: 1 }] } };
 
 describe('Provider connection catalog row owner', () => {
+  it('publishes the first manual model for an inherited-name connection', () => {
+    const connectionId = 'toString';
+    const previous = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+      connections: [{ ...connection, id: connectionId }],
+    });
+    const model = { id: 'model/a', addedAt: 1 };
+    const incoming = ProviderConnectionsCatalogV1Schema.parse({ ...previous,
+      manualModelsByConnectionId: { [connectionId]: [model] },
+    });
+
+    expect(reconcileProviderConnectionsCatalogV1(previous, incoming)).toEqual(incoming);
+  });
+
+  it.each(['updated', 'conflict'] as const)('uses the initialization ACK or reads the actual conflict winner (%s)', async outcome => {
+    let writes = 0;
+    let reads = 0;
+    const loaded = await loadProviderConnectionsCatalogV1({ mode: 'plain', material: null,
+      readRow: async () => {
+        reads++;
+        if (writes === 0) return { status: 'absent' };
+        if (outcome === 'updated') throw new Error('Reads unavailable after acknowledged initialization');
+        return { status: 'present', revision: 7, content: { t: 'plain', v: catalog } };
+      },
+      transfer: { readSourceSnapshot: async () => ({ raw: {}, version: 8 }),
+        initializeCatalog: async () => {
+          writes++;
+          return { status: outcome, revision: 7, cursor: 1 };
+        },
+      },
+    });
+    expect(loaded).toMatchObject({ status: 'ready', revision: 7,
+      catalog: outcome === 'updated' ? DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 : catalog });
+    expect(reads).toBe(outcome === 'updated' ? 1 : 2);
+    expect(writes).toBe(1);
+  });
+
   it.each(['present', 'deleted', 'absent'] as const)('skips post-cutover maintenance but still initializes an absent destination (%s)', async state => {
     let initialized = false;
     let sourceReads = 0;
@@ -44,8 +80,15 @@ describe('Provider connection catalog row owner', () => {
     expect(loaded).toMatchObject({ status: 'ready', revision: 3 });
     expect(initialized).toBe(state === 'absent');
     expect(sourceReads).toBe(state === 'absent' ? 1 : 0);
-    expect(historyReads).toBe(state === 'absent' ? 1 : 0);
+    expect(historyReads).toBe(0);
     expect(publications).toBe(1);
+  });
+
+  it('proves the source pass finished only from an admitted document without the retained root', () => {
+    expect(providerConnectionsSourceNeedsCleanupV1({ rawSettings: { unrelated: true }, cleanupPending: false })).toBe(false);
+    expect(providerConnectionsSourceNeedsCleanupV1({ rawSettings: undefined, cleanupPending: false })).toBe(true);
+    expect(providerConnectionsSourceNeedsCleanupV1({ rawSettings: { providerSettingsV1: {} }, cleanupPending: false })).toBe(true);
+    expect(providerConnectionsSourceNeedsCleanupV1({ rawSettings: {}, cleanupPending: true })).toBe(true);
   });
 
   it('projects retired fields from retained default selections without losing selected intent', () => {
@@ -99,13 +142,23 @@ describe('Provider connection catalog row owner', () => {
     expect(raw).toHaveProperty('providerSettingsV1');
   });
 
-  it('addresses Account and Machine bindings through the same canonical reference owner', () => {
-    expect(listProviderConnectionsCatalogSavedSecretRefsV1(catalog)).toEqual([
-      { path: 'secretBindingsByConnectionId.pc_one.account.apiKey', secretId: accountSecretRef },
-      { path: 'secretBindingsByConnectionId.pc_one.byMachineId["machine.with.dots"].apiKey', secretId: machineSecretRef },
+  it('addresses inference and billing bindings at Account and Machine scopes through the same canonical reference owner', () => {
+    const withBilling = ProviderConnectionsCatalogV1Schema.parse({ ...catalog, secretBindingsByConnectionId: { pc_one: {
+      account: { apiKey: accountSecretRef, managementKey: accountSecretRef },
+      byMachineId: { 'machine.with.dots': { apiKey: machineSecretRef, managementKey: machineSecretRef } },
+    } } });
+    expect(listProviderConnectionsCatalogSavedSecretRefsV1(withBilling)).toMatchObject([
+      { path: 'secretBindingsByConnectionId.pc_one.account.apiKey', secretId: accountSecretRef, slot: 'apiKey' },
+      { path: 'secretBindingsByConnectionId.pc_one.account.managementKey', secretId: accountSecretRef, slot: 'managementKey' },
+      { path: 'secretBindingsByConnectionId.pc_one.byMachineId["machine.with.dots"].apiKey', secretId: machineSecretRef, slot: 'apiKey' },
+      { path: 'secretBindingsByConnectionId.pc_one.byMachineId["machine.with.dots"].managementKey', secretId: machineSecretRef, slot: 'managementKey' },
     ]);
-    expect(rewriteProviderConnectionsCatalogSavedSecretRefsV1(catalog, accountSecretRef, formatSharedSavedSecretRefV1('replacement')).secretBindingsByConnectionId.pc_one).toEqual({
-      account: { apiKey: formatSharedSavedSecretRefV1('replacement') }, byMachineId: { 'machine.with.dots': { apiKey: machineSecretRef } },
+    expect(listProviderConnectionsCatalogSavedSecretRefsV1(withBilling).every(reference =>
+      reference.referrer.kind === 'provider' && reference.referrer.id === connection.id
+      && reference.referrer.displayName === connection.displayName)).toBe(true);
+    expect(rewriteProviderConnectionsCatalogSavedSecretRefsV1(withBilling, accountSecretRef, formatSharedSavedSecretRefV1('replacement')).secretBindingsByConnectionId[withBilling.connections[0]!.id]).toEqual({
+      account: { apiKey: formatSharedSavedSecretRefV1('replacement'), managementKey: formatSharedSavedSecretRefV1('replacement') },
+      byMachineId: { 'machine.with.dots': { apiKey: machineSecretRef, managementKey: machineSecretRef } },
     });
   });
 
@@ -129,12 +182,14 @@ describe('Provider connection catalog row owner', () => {
     const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(73) };
     const retainedExtension = { ...catalog, futureLabel: 'retained' };
     const extendedContent = mode === 'plain' ? { t: 'plain', v: retainedExtension } : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'account_provider_connections', material, payload: retainedExtension, randomBytes: length => new Uint8Array(length).fill(12),
     }) };
     expect(openProviderConnectionsContentV1({ content: extendedContent, mode, material: mode === 'plain' ? null : material }))
       .toEqual({ status: 'opened', catalog });
     const original = { ...catalog, futureCredentials: { bootstrapCredentialRef: 'secret-unknown' } };
     const content = mode === 'plain' ? { t: 'plain', v: original } : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'account_provider_connections', material, payload: original, randomBytes: length => new Uint8Array(length).fill(11),
     }) };
     const diagnostics = [{ path: 'futureCredentials.bootstrapCredentialRef', reason: 'unclassified_reference' }];
@@ -194,7 +249,7 @@ describe('Provider connection catalog row owner', () => {
     const loaded = await loadProviderConnectionsCatalogV1({ mode: 'plain', material: null,
       readRow: async () => ({ status: 'present', revision: 3, content: { t: 'plain', v: catalog } }),
       onReadyBeforeCleanup: async () => { published = true; },
-      transfer: { readSourceSnapshot: async () => ({ raw: {}, version: 4 }),
+      transfer: { readSourceSnapshot: async () => ({ raw: { providerSettingsV1: catalog }, version: 4 }),
         initializeCatalog: async () => ({ status: 'updated', revision: 0, cursor: 1 }),
         replaceSource: async () => ({ status: 'applied', settingsVersion: 5 }),
         normalizeHistory: async () => { throw new Error('history transport unavailable'); } } });
@@ -255,8 +310,11 @@ describe('Provider catalog explicit connection import', () => {
     let revision = 3;
     let commits = 0;
     const input = { mode: 'plain' as const, material: null,
-      readRow: async () => current ? { status: 'present' as const, revision, content: { t: 'plain' as const, v: current } }
-        : { status: 'absent' as const },
+      readRow: async () => {
+        if (commits > 0) throw new Error('Reads unavailable after acknowledged import');
+        return current ? { status: 'present' as const, revision, content: { t: 'plain' as const, v: current } }
+          : { status: 'absent' as const };
+      },
       transfer: { readSourceSnapshot: async () => ({ raw: source, version: 8 }),
         initializeCatalog: async (mutation: Readonly<{ catalog: ProviderConnectionsCatalogV1; expectedRevision: 'absent'; sourceSettingsVersion: number }>) => {
           expect(mutation).toMatchObject({ expectedRevision: 'absent', sourceSettingsVersion: 8 });
@@ -269,11 +327,12 @@ describe('Provider catalog explicit connection import', () => {
           commits += 1;
           current = mutation.catalog;
           revision += 1;
-          return { status: 'applied' as const };
+          return { status: 'applied' as const, revision };
         } },
     };
     await expect(loadProviderConnectionsCatalogV1(input)).resolves.toMatchObject({ status: 'applied',
-      connectionId: candidate.connection.id, catalog: { status: 'ready', revision: 4 } });
+      connectionId: candidate.connection.id, catalog: { status: 'ready', revision: 4,
+        catalog: expect.objectContaining({ connections: expect.arrayContaining([candidate.connection]) }) } });
     expect(current?.connections.map(entry => entry.id)).toEqual(initial === 'ready' ? ['pc_one', candidate.connection.id] : [candidate.connection.id]);
     expect(current?.secretBindingsByConnectionId[candidate.connection.id]).toEqual(candidate.secretBindings);
     expect(current?.manualModelsByConnectionId[candidate.connection.id]).toEqual(candidate.manualModels);
@@ -282,7 +341,7 @@ describe('Provider catalog explicit connection import', () => {
     expect(commits).toBe(1);
   });
 
-  it.each(['conflict', 'refused', 'outcome_unknown', 'different-winner'] as const)('keeps an explicit %s outcome instead of authorizing Voice selection', async outcome => {
+  it.each(['conflict', 'refused', 'outcome_unknown'] as const)('keeps an explicit %s outcome instead of authorizing Voice selection', async outcome => {
     let current: ProviderConnectionsCatalogV1 = catalog;
     let commits = 0;
     const input = { mode: 'plain' as const, material: null,
@@ -290,7 +349,6 @@ describe('Provider catalog explicit connection import', () => {
       importConnection: { candidate, isCurrent: () => true,
         commitCatalog: async (mutation: Readonly<{ catalog: ProviderConnectionsCatalogV1; expectedRevision: number }>) => {
           commits += 1;
-          if (outcome === 'different-winner') return { status: 'applied' as const };
           if (outcome === 'outcome_unknown') { current = mutation.catalog; return { status: 'outcome_unknown' as const }; }
           return outcome === 'refused' ? { status: 'refused' as const, reason: 'material-unavailable' }
             : { status: 'conflict' as const };
@@ -298,7 +356,7 @@ describe('Provider catalog explicit connection import', () => {
     };
     const result = await loadProviderConnectionsCatalogV1(input);
     expect(result).toMatchObject(outcome === 'refused' ? { status: 'unavailable', reason: 'material-unavailable' }
-      : { status: outcome === 'different-winner' ? 'conflict' : outcome });
+      : { status: outcome });
     expect(commits).toBe(1);
   });
 
@@ -311,7 +369,7 @@ describe('Provider catalog explicit connection import', () => {
         return { status: 'present' as const, revision: 5, content: { t: 'plain' as const, v: catalog } };
       },
       importConnection: { candidate: refusal === 'personal-reference' ? { ...candidate, secretBindings: { account: { apiKey: 'old-personal-id' } } } : candidate,
-        isCurrent: () => refusal !== 'scope-retired', commitCatalog: async () => { commits += 1; return { status: 'applied' as const }; } },
+        isCurrent: () => refusal !== 'scope-retired', commitCatalog: async () => { commits += 1; return { status: 'applied' as const, revision: 6 }; } },
     };
     await expect(loadProviderConnectionsCatalogV1(input)).resolves.toMatchObject(refusal === 'personal-reference'
       ? { status: 'invalid' } : refusal === 'cancelled' ? { status: 'cancelled' }
@@ -332,7 +390,7 @@ describe('Provider catalog explicit connection import', () => {
       readRow: async () => refusal === 'deleted-row' ? { status: 'deleted' as const, revision: 5 }
         : { status: 'present' as const, revision: 5, content: { t: 'plain' as const, v: current } },
       importConnection: { candidate, isCurrent: () => true,
-        commitCatalog: async () => { commits += 1; return { status: 'applied' as const }; } },
+        commitCatalog: async () => { commits += 1; return { status: 'applied' as const, revision: 6 }; } },
     };
     await expect(loadProviderConnectionsCatalogV1(input)).resolves.toMatchObject({
       status: refusal === 'partial-catalog' ? 'unavailable' : 'conflict',
@@ -350,7 +408,7 @@ describe('Provider catalog explicit connection import', () => {
     const input = { mode: 'plain' as const, material: null,
       readRow: async () => ({ status: 'present' as const, revision: 5, content: { t: 'plain' as const, v: current } }),
       importConnection: { candidate, isCurrent: () => true,
-        commitCatalog: async () => { commits += 1; return { status: 'applied' as const }; } },
+        commitCatalog: async () => { commits += 1; return { status: 'applied' as const, revision: 6 }; } },
     };
     await expect(loadProviderConnectionsCatalogV1(input)).resolves.toMatchObject({ status: 'unchanged',
       connectionId: candidate.connection.id, catalog: { catalog: current } });
@@ -375,12 +433,36 @@ describe('Provider catalog explicit connection import', () => {
         content: sealProviderConnectionsContentV1({ mode: 'plain', material: null, catalog: current }) }),
       importConnection: { candidate: { ...candidate,
         manualModels: candidate.manualModels.map(model => ({ ...model, ...(levels ? { reasoningEffortLevels: levels } : {}) })) },
-        isCurrent: () => true, commitCatalog: async () => { commits++; return { status: 'applied' }; } },
+        isCurrent: () => true, commitCatalog: async () => { commits++; return { status: 'applied', revision: 6 }; } },
     });
     await expect(read(['high'])).resolves.toEqual({ status: 'conflict' });
     for (const levels of [undefined, ['low', 'high'] as Array<'low' | 'high'>]) {
       await expect(read(levels)).resolves.toMatchObject({ status: 'unchanged', catalog: { catalog: current } });
     }
     expect(commits).toBe(0);
+  });
+
+  it('skips history normalization when initialization removes no retained root', async () => {
+    const run = async (version: number, raw: Record<string, unknown>) => {
+      let historyCalls = 0;
+      const result = await loadProviderConnectionsCatalogV1({
+        mode: 'plain',
+        material: null,
+        readRow: async () => ({ status: 'absent' }),
+        transfer: {
+          readSourceSnapshot: async () => ({ raw, version }),
+          initializeCatalog: async () => ({ status: 'updated', revision: 1, cursor: 1 }),
+          replaceSource: async () => ({ status: 'applied', settingsVersion: version + 1 }),
+          normalizeHistory: async () => { historyCalls++; return { status: 'complete' }; },
+        },
+      });
+      return { result, historyCalls };
+    };
+    const emptyFresh = await run(0, {});
+    expect(emptyFresh.result).toMatchObject({ status: 'ready', revision: 1, cleanup: { status: 'complete' } });
+    expect(emptyFresh.historyCalls).toBe(0);
+    const existingHistory = await run(1, {});
+    expect(existingHistory.result).toMatchObject({ status: 'ready', revision: 1, cleanup: { status: 'complete' } });
+    expect(existingHistory.historyCalls).toBe(0);
   });
 });

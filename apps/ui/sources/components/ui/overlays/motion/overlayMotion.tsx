@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Animated, Dimensions, Platform, type StyleProp, type ViewStyle } from 'react-native';
 
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { resolveOverlayPointerEvents } from '../resolveOverlayPointerEvents';
 
@@ -42,6 +43,19 @@ export function resolveOverlayMotionPreset(params: Readonly<{
     travelPx?: number;
 }>): OverlayMotionPreset {
     const direction = params.direction ?? 'center';
+
+    if (params.kind === 'panel' && direction === 'center') {
+        // Standing in another panel's place: nothing travels, the two cross-fade over the same time both ways.
+        return {
+            enterMs: motionTokens.overlay.panel.crossfadeMs,
+            exitMs: motionTokens.overlay.panel.crossfadeMs,
+            fromOpacity: 0,
+            fromScale: 1,
+            fromTranslateX: 0,
+            fromTranslateY: 0,
+            reducedMotionFadeMs: motionTokens.overlay.panel.reducedMotionFadeMs,
+        };
+    }
 
     if (params.kind === 'panel') {
         const travel = params.travelPx ?? 0;
@@ -105,11 +119,19 @@ export function resolveOverlayMotionPreset(params: Readonly<{
     };
 }
 
-export function useOverlayPresence(visible: boolean, exitMs: number): Readonly<{
+/**
+ * Whether an overlay is on screen: while shown, and through its exit. `onExited` hears the moment it has left, so
+ * an owner that keeps the overlay's record (the dialog stack) drops it then, never on a clock of its own.
+ */
+export function useOverlayPresence(visible: boolean, exitMs: number, onExited?: () => void): Readonly<{
     present: boolean;
     exiting: boolean;
 }> {
     const [presentState, setPresentState] = React.useState(visible);
+    const leave = useEventCallback(() => {
+        setPresentState(false);
+        onExited?.();
+    });
     const timeoutRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
     React.useEffect(() => {
@@ -135,15 +157,15 @@ export function useOverlayPresence(visible: boolean, exitMs: number): Readonly<{
         if (!presentState) return;
 
         if (exitMs <= 0) {
-            setPresentState(false);
+            leave();
             return;
         }
 
         timeoutRef.current = setTimeout(() => {
             timeoutRef.current = null;
-            setPresentState(false);
+            leave();
         }, exitMs);
-    }, [exitMs, presentState, visible]);
+    }, [exitMs, leave, presentState, visible]);
 
     const present = visible || presentState;
     return {
@@ -158,6 +180,12 @@ export function useOverlayMotionAnimation(params: Readonly<{
     preset: OverlayMotionPreset;
     /** Web frames animate as a whole; one holding material paint moves by transform, and on exit fades its paint and content, never the frame. */
     elementRef?: React.RefObject<unknown>;
+    /**
+     * The frame holds material paint (glass) on native. It moves by transform alone: UIKit renders no visual
+     * effect created or shown under an ancestor with alpha below 1, so a fade left the glass clear (iOS 26 QA).
+     * The web finds material paint in its own element instead.
+     */
+    material?: boolean;
 }>): Readonly<{
     exitMs: number;
     progress: Animated.Value;
@@ -204,11 +232,14 @@ export function useOverlayMotionAnimation(params: Readonly<{
     });
 
     const fadeOnly = reducedMotion && reducedMs > 0;
+    const nativeMaterial = params.material === true && Platform.OS !== 'web';
     return {
         exitMs: params.disabled ? 0 : reducedMotion ? reducedMs : params.preset.exitMs,
         progress,
         style: webElementMotion
             ? {}
+            : nativeMaterial
+            ? (fadeOnly ? {} : { transform: [{ translateX }, { translateY }, { scale }] })
             : fadeOnly
             ? { opacity: progress }
             : {
@@ -236,16 +267,16 @@ function webOverlayMotionTargets(element: HTMLElement): WebMotionTarget[] {
 }
 
 /**
- * What a leaving material frame fades: every glass paint layer itself and every subtree beside the paint
+ * What a leaving material frame fades: every blurring paint itself and every subtree beside one
  * (content, the directional rim, a card's tinted ring), never an ancestor of a paint. The surface thins
  * out as it travels, while each paint keeps sampling the page through its own blur.
  */
-function webMaterialFadeLayers(frame: HTMLElement): Element[] {
-    if (frame.matches(GLASS_BACKDROP_SELECTOR)) return [frame];
+function webMaterialFadeLayers(frame: HTMLElement, paints: readonly Element[]): Element[] {
+    if (paints.includes(frame)) return [frame];
     const layers: Element[] = [];
     const visit = (parent: Element) => {
         for (const child of Array.from(parent.children)) {
-            if (child.matches(GLASS_BACKDROP_SELECTOR) || child.querySelector(GLASS_BACKDROP_SELECTOR) === null) layers.push(child);
+            if (paints.includes(child) || !paints.some(paint => child.contains(paint))) layers.push(child);
             else visit(child);
         }
     };
@@ -254,22 +285,48 @@ function webMaterialFadeLayers(frame: HTMLElement): Element[] {
 }
 
 /**
- * The elevation a leaving material frame drops: a card's shadow is drawn on an ancestor of its paint (the
- * paint clips, so the shadow cannot move onto it). It fades by the shadow itself, never by opacity, so no
- * shadow is left standing where the card was while the blur keeps its backdrop.
+ * The paints a leaving frame must not put opacity above: those that sample the page through a blur. A glass
+ * surface drawn solid (a card on a sheet) samples nothing, so it fades whole with its content, edge and all, on
+ * the compositor; faded by its border colour on the main thread, its outline stood alone while a busy close held
+ * that thread (MACH-SANDBOX r10 add-close).
  */
-function webMaterialShadowLayers(frame: HTMLElement): Element[] {
+function webBlurringPaints(frame: HTMLElement): Element[] {
+    return [frame, ...Array.from(frame.querySelectorAll(GLASS_BACKDROP_SELECTOR))].filter(element => {
+        if (!element.matches(GLASS_BACKDROP_SELECTOR)) return false;
+        const style = getComputedStyle(element);
+        // A browser that computes no backdrop-filter at all still reports the authored one inline.
+        const filter = style.backdropFilter || style.getPropertyValue('-webkit-backdrop-filter') || (element as HTMLElement).style?.backdropFilter || '';
+        return filter !== '' && filter !== 'none';
+    });
+}
+
+/**
+ * The elevation and edge a leaving material frame drops: a card's shadow and its clipping border are drawn on
+ * ancestors of its paint (the paint clips, so neither can move onto it). They fade by the shadow and the
+ * border colour themselves, never by opacity, so no shadow or empty rim is left standing where the card was
+ * while the blur keeps its backdrop (MACH-SANDBOX-DESIGN-ACCEPT r2 `add-close-ghost-rim`).
+ */
+function webMaterialEdgeLayers(frame: HTMLElement, paints: readonly Element[]): [Element, MaterialFadeProperty[]][] {
     const ancestors = new Set<Element>();
-    for (const paint of Array.from(frame.querySelectorAll(GLASS_BACKDROP_SELECTOR))) {
+    for (const paint of paints) {
         for (let node = paint.parentElement; node; node = node.parentElement) {
             if (!node.matches(GLASS_BACKDROP_SELECTOR)) ancestors.add(node);
             if (node === frame) break;
         }
     }
-    return Array.from(ancestors).filter(element => { const shadow = getComputedStyle(element).boxShadow; return shadow !== '' && shadow !== 'none'; });
+    return Array.from(ancestors).flatMap((element): [Element, MaterialFadeProperty[]][] => {
+        const style = getComputedStyle(element);
+        const properties: MaterialFadeProperty[] = [];
+        if (style.boxShadow !== '' && style.boxShadow !== 'none') properties.push('boxShadow');
+        if ([style.borderTopWidth, style.borderRightWidth, style.borderBottomWidth, style.borderLeftWidth]
+            .some(width => parseFloat(width) > 0)) properties.push('borderColor');
+        return properties.length ? [[element, properties]] : [];
+    });
 }
 
-type MaterialFade = Readonly<{ animation: Animation; property: 'opacity' | 'boxShadow' }>;
+type MaterialFadeProperty = 'opacity' | 'boxShadow' | 'borderColor';
+type MaterialFade = Readonly<{ animation: Animation; properties: readonly MaterialFadeProperty[] }>;
+const MATERIAL_FADE_GONE: Readonly<Record<MaterialFadeProperty, string | number>> = { opacity: 0, boxShadow: 'none', borderColor: 'transparent' };
 
 type WebContentMotionTarget = {
     animation: Animation | null;
@@ -353,26 +410,30 @@ function useWebOverlayContentMotion(params: Readonly<{
  * holds until the overlay unmounts. Opening again mid-way fades back from where each layer is.
  */
 function fadeMaterialLayers(frame: HTMLElement, fades: Map<Element, MaterialFade>, visible: boolean, duration: number): void {
-    const layers: [Element, MaterialFade['property']][] = visible
-        ? Array.from(fades, ([layer, fade]) => [layer, fade.property])
-        : [
-            ...webMaterialFadeLayers(frame).map(layer => [layer, 'opacity'] as [Element, MaterialFade['property']]),
-            ...webMaterialShadowLayers(frame).map(layer => [layer, 'boxShadow'] as [Element, MaterialFade['property']]),
-        ];
-    for (const [layer, property] of layers) {
+    const layers: [Element, readonly MaterialFadeProperty[]][] = visible
+        ? Array.from(fades, ([layer, fade]) => [layer, fade.properties])
+        : (() => {
+            const paints = webBlurringPaints(frame);
+            return [
+                ...webMaterialFadeLayers(frame, paints).map(layer => [layer, ['opacity']] as [Element, MaterialFadeProperty[]]),
+                ...webMaterialEdgeLayers(frame, paints),
+            ];
+        })();
+    for (const [layer, properties] of layers) {
         const previous = fades.get(layer);
-        const current = previous?.animation.playState === 'running' ? getComputedStyle(layer)[property] : null;
+        const computed = previous?.animation.playState === 'running' ? getComputedStyle(layer) : null;
+        const current = computed ? Object.fromEntries(properties.map(property => [property, computed[property]])) : null;
         previous?.animation.cancel();
         fades.delete(layer);
         if (duration <= 0 || typeof layer.animate !== 'function') continue;
         if (visible) {
             // A finished fade only needs cancelling; a running one turns around from where it is.
-            if (current !== null) fades.set(layer, { property, animation: layer.animate([{ [property]: current, offset: 0 }], { duration, easing: motionTokens.easingCss.standard }) });
+            if (current !== null) fades.set(layer, { properties, animation: layer.animate([{ ...current, offset: 0 }], { duration, easing: motionTokens.easingCss.standard }) });
             continue;
         }
-        const gone = property === 'opacity' ? 0 : 'none';
-        const leave: Keyframe[] = current === null ? [{ [property]: gone, offset: 1 }] : [{ [property]: current }, { [property]: gone }];
-        fades.set(layer, { property, animation: layer.animate(leave, { duration, easing: motionTokens.easingCss.exit, fill: 'forwards' }) });
+        const gone = Object.fromEntries(properties.map(property => [property, MATERIAL_FADE_GONE[property]]));
+        const leave: Keyframe[] = current === null ? [{ ...gone, offset: 1 }] : [current, gone];
+        fades.set(layer, { properties, animation: layer.animate(leave, { duration, easing: motionTokens.easingCss.exit, fill: 'forwards' }) });
     }
 }
 
@@ -381,13 +442,20 @@ type OverlayPanelMotionParams = Readonly<{
     preset: OverlayMotionPreset;
     /** The panel's element (a web `HTMLElement`); the web motion animates it directly. */
     elementRef: React.RefObject<unknown>;
+    /** `false`: a panel already standing when it mounts (the open column's content) rests there; only changes move it. */
+    appear?: boolean;
 }>;
 
 type OverlayPanelMotion = Readonly<{ exitMs: number; style: StyleProp<ViewStyle> }>;
 
+/** A panel standing in another's place (`direction: 'center'`) cross-fades instead of travelling. */
+function panelCrossfades(preset: OverlayMotionPreset): boolean {
+    return preset.fromOpacity < 1 && preset.fromTranslateX === 0 && preset.fromTranslateY === 0;
+}
+
 /** Where a panel rests: in place when shown, one travel out (or transparent, when it only fades) when not. */
 function panelRestingFrame(preset: OverlayMotionPreset, shown: boolean, fadeOnly: boolean): Record<string, string | number> {
-    if (fadeOnly) return { opacity: shown ? 1 : 0 };
+    if (fadeOnly || panelCrossfades(preset)) return { opacity: shown ? 1 : 0 };
     return { transform: shown ? 'none' : `translate(${preset.fromTranslateX}px, ${preset.fromTranslateY}px)` };
 }
 
@@ -401,15 +469,22 @@ function panelRestingFrame(preset: OverlayMotionPreset, shown: boolean, fadeOnly
 function useWebOverlayPanelMotion(params: OverlayPanelMotionParams): OverlayPanelMotion {
     const reducedMotion = useReducedMotionPreference();
     const fadeOnly = reducedMotion && params.preset.reducedMotionFadeMs > 0;
+    // A cross-fading panel moves by opacity alone, with or without reduced motion.
+    const fades = fadeOnly || panelCrossfades(params.preset);
     const presetRef = React.useRef(params.preset);
     presetRef.current = params.preset;
     const animationRef = React.useRef<Animation | null>(null);
+    const restsOnMountRef = React.useRef(params.appear === false);
     React.useLayoutEffect(() => {
         const element = params.elementRef.current as HTMLElement | null;
+        if (restsOnMountRef.current) {
+            restsOnMountRef.current = false;
+            return;
+        }
         if (!element || typeof element.animate !== 'function') return;
         const preset = presetRef.current;
         const previous = animationRef.current;
-        const property = fadeOnly ? 'opacity' : 'transform';
+        const property = fades ? 'opacity' : 'transform';
         const turning = previous?.playState === 'running' && (previous.effect as KeyframeEffect | null)?.target === element;
         const from = turning
             ? { [property]: getComputedStyle(element)[property] }
@@ -422,18 +497,22 @@ function useWebOverlayPanelMotion(params: OverlayPanelMotionParams): OverlayPane
             [from, panelRestingFrame(preset, params.visible, fadeOnly)],
             { duration, easing: motionTokens.easingCss.standard },
         );
-    }, [fadeOnly, params.elementRef, params.visible, reducedMotion]);
+    }, [fadeOnly, fades, params.elementRef, params.visible, reducedMotion]);
     React.useEffect(() => () => animationRef.current?.cancel(), []);
     const { fromTranslateX, fromTranslateY } = params.preset;
     const style = React.useMemo<ViewStyle>(() => {
-        if (fadeOnly) return { opacity: params.visible ? 1 : 0 };
+        if (fades) return { opacity: params.visible ? 1 : 0 };
         return params.visible ? {} : { transform: [{ translateX: fromTranslateX }, { translateY: fromTranslateY }] };
-    }, [fadeOnly, fromTranslateX, fromTranslateY, params.visible]);
+    }, [fades, fromTranslateX, fromTranslateY, params.visible]);
     return { exitMs: reducedMotion ? params.preset.reducedMotionFadeMs : params.preset.exitMs, style };
 }
 
 function useNativeOverlayPanelMotion(params: OverlayPanelMotionParams): OverlayPanelMotion {
-    return useOverlayMotionAnimation({ visible: params.visible, preset: params.preset });
+    // A panel that rests on mount takes its first state at once; later changes animate.
+    const [restsOnMount] = React.useState(params.appear === false);
+    const [mounted, setMounted] = React.useState(false);
+    React.useEffect(() => setMounted(true), []);
+    return useOverlayMotionAnimation({ visible: params.visible, preset: params.preset, disabled: restsOnMount && !mounted });
 }
 
 /**
@@ -446,10 +525,14 @@ export const useOverlayPanelMotion: (params: OverlayPanelMotionParams) => Overla
 
 export function OverlayMotionFrame(props: Readonly<{
     visible: boolean;
+    /** An owning placement gate already hides this frame until it can enter. */
+    disabled?: boolean;
     kind: OverlayMotionKind;
     direction?: OverlayMotionDirection;
     style?: StyleProp<ViewStyle>;
     pointerEvents?: 'box-none' | 'none' | 'auto' | 'box-only';
+    /** See `useOverlayMotionAnimation`'s `material`. */
+    material?: boolean;
     children: React.ReactNode;
 }>): React.ReactElement {
     const elementRef = React.useRef<React.ComponentRef<typeof Animated.View>>(null);
@@ -461,8 +544,10 @@ export function OverlayMotionFrame(props: Readonly<{
     }), [props.direction, props.kind]);
     const motion = useOverlayMotionAnimation({
         visible: props.visible,
+        disabled: props.disabled,
         preset,
         elementRef,
+        material: props.material,
     });
     const pointerEvents = resolveOverlayPointerEvents(
         props.pointerEvents ?? (props.visible ? 'auto' : 'none'),

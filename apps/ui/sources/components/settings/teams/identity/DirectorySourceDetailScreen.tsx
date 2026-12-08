@@ -1,9 +1,9 @@
 import * as React from 'react';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { AppState, type Pressable } from 'react-native';
+import { type Pressable } from 'react-native';
 
 import { SettingAnchor, SettingSection, useSettingRevealRequested } from '@/components/settings/shell/SettingRow';
-import { SearchHeader } from '@/components/ui/forms/SearchHeader';
+import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
@@ -17,20 +17,24 @@ import { VirtualizedItemList } from '@/components/ui/lists/VirtualizedItemList';
 import type { VirtualizedListRef } from '@/components/ui/lists/virtualized';
 import { restoreFocusToBestTarget } from '@/keyboard/focusReturn';
 import { useTeamGroups } from '@/hooks/teams/useTeamGroups';
-import { useTeamPagedList } from '@/hooks/teams/useTeamPagedList';
+import { useTeamGroupNameProjectionDisplayNames } from '@/hooks/teams/useTeamGroupDisplayNames';
+import { useTeamObservedPagedList } from '@/hooks/teams/useTeamObservedPagedList';
 import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
-import type { TeamDirectoryGroupPageV1 } from '@happier-dev/protocol/teams';
-import { identityAdministrationFailureMessage } from '@/components/settings/identity/identityAdministrationFailure';
+import { isTeamLegacyCredentialRefusalV1, type TeamDirectoryGroupPageV1 } from '@happier-dev/protocol/teams';
+import { identityAdministrationFailure, identityAdministrationFailureMessage } from '@/components/settings/identity/identityAdministrationFailure';
 import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
 import { getPreferredLanguage, t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { openExternalUrl } from '@/utils/url/openExternalUrl';
+import type { HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
+import { teamDirectoryGroupObservationKey, teamDirectoryGroupPages } from '@/sync/store/teams/teamsSnapshots';
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 
 import { TeamSection } from '../TeamSection';
 import { teamMemberDetailPath } from '../teamsRoutes';
+import { useTeamReadFailureAction } from '../useTeamReadFailureAction';
 import { DirectoryListFailure, useDirectoryPeopleList } from './DirectoryPeopleList';
 import { directoryGroupMappingTargetLabel, directorySourcePresentationState, directorySourceStateLabel } from './directoryAdministrationPresentation';
 import { runDirectoryGroupMappingChange } from './directoryGroupMapping';
@@ -45,6 +49,7 @@ import { buildVirtualizedSegments } from './directorySourceDetailVirtualization'
 import { createWorkosPortalReturnController } from './workosPortalReturn';
 import { DIRECTORY_SOURCE_SETTINGS } from './directorySettings';
 import { identityProviderKindMark } from './identityAdministrationPresentation';
+import { subscribeAppStateChange } from '@/utils/runtime/isRuntimeActive';
 
 type DirectoryDetailVirtualRow = Readonly<{
     key: string;
@@ -63,6 +68,14 @@ function formatTimestamp(value: string | null): string {
     });
 }
 
+/** A shared authority refusal can cover adjacent lists. Each expired or temporary page keeps its own recovery. */
+function sameDirectoryReadRefusal(failure: HomeDomainFailure | null, preceding: HomeDomainFailure | null): boolean {
+    if (!failure?.code || failure.code !== preceding?.code || failure.code === 'invalid_team_cursor') return false;
+    if (failure.retryable && failure.code !== 'team_authentication_unavailable') return false;
+    return isTeamLegacyCredentialRefusalV1(failure.code, failure.details)
+        === isTeamLegacyCredentialRefusalV1(preceding.code, preceding.details);
+}
+
 const DirectoryGroupMappings = React.memo(function DirectoryGroupMappings(props: Readonly<{
     scope: Parameters<typeof createIdentityAdministrationClient>[0];
     address: TeamAddress;
@@ -71,6 +84,8 @@ const DirectoryGroupMappings = React.memo(function DirectoryGroupMappings(props:
     mutationsAvailable: boolean;
     requestApproval: (registration: ActionApprovalRegistration) => void;
     beforeRows: readonly DirectoryDetailVirtualRow[];
+    sourceReadFailure?: HomeDomainFailure | null;
+    peopleReadFailure?: HomeDomainFailure | null;
     /** Rows that close the page after the mappings, such as the source's removal button row. */
     afterRows?: readonly DirectoryDetailVirtualRow[];
     header: React.ReactElement;
@@ -109,6 +124,7 @@ const DirectoryGroupMappings = React.memo(function DirectoryGroupMappings(props:
         }),
         [props.requestApproval, props.scope.accountId, props.scope.serverId],
     );
+    const filter = query.trim();
     const loadPage = React.useCallback(async (cursor: string | null, signal: AbortSignal) => {
         const result = await executeIdentityAdministrationRead<TeamDirectoryGroupPageV1>((options) => client.executeDirectory('teams.directory.groups.list', {
             v: 1,
@@ -116,24 +132,49 @@ const DirectoryGroupMappings = React.memo(function DirectoryGroupMappings(props:
             sourceId: props.sourceId,
             limit: 50,
             cursor,
-            ...(query.trim() ? { query: query.trim() } : {}),
+            ...(filter ? { query: filter } : {}),
         }, options), signal);
         return result.ok
             ? { kind: 'succeeded' as const, value: result.value }
             : { kind: 'failed' as const, failure: result.failure.domainFailure ?? { kind: 'unknown' as const, retryable: result.failure.retryable, code: null } };
-    }, [client, props.address.teamId, props.sourceId, query]);
-    const directoryGroups = useTeamPagedList({
-        key: `${props.scope.serverId} ${props.scope.accountId} ${props.address.teamId} ${props.sourceId} ${query.trim()}`,
+    }, [client, props.address.teamId, props.sourceId, filter]);
+    const directoryGroups = useTeamObservedPagedList({
+        scope: props.scope,
+        observations: filter ? null : teamDirectoryGroupPages,
+        key: teamDirectoryGroupObservationKey(props.scope, props.address, props.sourceId, filter),
         enabled: props.groupMappingsAvailable,
         loadPage,
         // Directory projection changes are published as the Team change.
         accountChange: { serverId: props.address.serverId, entityId: TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 },
     });
+    const selectedGroup = choosingFor === null
+        ? null
+        : directoryGroups.rows.find((group) => group.id === choosingFor) ?? null;
+    const chooserOpen = selectedGroup !== null;
     const nativeGroups = useTeamGroups({
         scope: props.scope,
         address: props.address,
         archived: 'active',
-        enabled: props.groupMappingsAvailable,
+        enabled: props.groupMappingsAvailable && chooserOpen,
+    });
+    const groupLabelInputs = React.useMemo(() => {
+        const groups = new Map<string, { id: string; name: (typeof nativeGroups.rows)[number]['name'] }>();
+        if (chooserOpen) {
+            for (const group of nativeGroups.rows) groups.set(group.id, { id: group.id, name: group.name });
+        }
+        for (const group of directoryGroups.rows) {
+            if (group.mapping.state === 'bound' && group.mapping.teamGroupName !== null) {
+                groups.set(group.mapping.teamGroupId, {
+                    id: group.mapping.teamGroupId,
+                    name: group.mapping.teamGroupName,
+                });
+            }
+        }
+        return [...groups.values()];
+    }, [chooserOpen, directoryGroups.rows, nativeGroups.rows]);
+    const openedGroupDisplayNames = useTeamGroupNameProjectionDisplayNames({
+        scope: props.scope,
+        groups: groupLabelInputs,
     });
     const mappingAvailable = props.mutationsAvailable && directoryGroups.status === 'ready' && !directoryGroups.error;
 
@@ -186,13 +227,16 @@ const DirectoryGroupMappings = React.memo(function DirectoryGroupMappings(props:
         }
     }, [client, closeChooser, directoryGroups, props.address.teamId, props.sourceId, reportMappingFailure]);
 
-    const selectedGroup = choosingFor === null
-        ? null
-        : directoryGroups.rows.find((group) => group.id === choosingFor) ?? null;
-
     const rows = React.useMemo(() => {
         const result: DirectoryDetailVirtualRow[] = [...props.beforeRows];
         if (!props.groupMappingsAvailable) return [...result, ...(props.afterRows ?? [])];
+        const sourceReadFailure = props.sourceReadFailure ?? null;
+        const peopleReadFailure = props.peopleReadFailure ?? null;
+        const groupReadFailureCovered = sameDirectoryReadRefusal(directoryGroups.error, sourceReadFailure)
+            || sameDirectoryReadRefusal(directoryGroups.error, peopleReadFailure);
+        const nativeReadFailureCovered = sameDirectoryReadRefusal(nativeGroups.error, sourceReadFailure)
+            || sameDirectoryReadRefusal(nativeGroups.error, peopleReadFailure)
+            || sameDirectoryReadRefusal(nativeGroups.error, directoryGroups.error);
         result.push({
             key: 'groups-search',
             element: <SettingSection section={DIRECTORY_SOURCE_SETTINGS.sectionRefs.groups}>
@@ -200,7 +244,7 @@ const DirectoryGroupMappings = React.memo(function DirectoryGroupMappings(props:
                     rather than as a trailing control of People above it. */}
                 <ItemGroup title={t('identityAdministration.directoryGroups')} surface="none">
                     <SettingAnchor setting={DIRECTORY_SOURCE_SETTINGS.settings.searchGroups}>
-                        <SearchHeader testID="directory-groups-search" value={query} onChangeText={setQuery} placeholder={t(DIRECTORY_SOURCE_SETTINGS.settings.searchGroups.titleKey)} />
+                        <CompactSearchField testID="directory-groups-search" placement="page" value={query} onChangeText={setQuery} placeholder={t(DIRECTORY_SOURCE_SETTINGS.settings.searchGroups.titleKey)} />
                     </SettingAnchor>
                 </ItemGroup>
             </SettingSection>,
@@ -217,8 +261,8 @@ const DirectoryGroupMappings = React.memo(function DirectoryGroupMappings(props:
                     <Item testID="directory-group-map-create" pressableRef={focusChooser} onKeyDown={onChooserKeyDown} title={t('identityAdministration.mapCreate')} disabled={pendingGroupId !== null || !mappingAvailable} onPress={() => void changeMapping(selectedGroup, { kind: 'directory_created' })} showChevron={false} />
                     {nativeGroups.status === 'loading' && nativeGroups.rows.length === 0 ? <Item title={t('common.loading')} loading showChevron={false} /> : null}
                     {nativeGroups.isCurrent && nativeGroups.rows.length === 0 ? <Item testID="directory-native-groups-empty" title={t('teams.groups.emptyTitle')} showChevron={false} /> : null}
-                    {nativeGroups.rows.map((group) => <Item key={group.id} testID={`directory-group-native-target:${group.id}`} onKeyDown={onChooserKeyDown} title={group.name} subtitle={t('teams.groups.memberCount', { count: group.memberCount })} disabled={pendingGroupId !== null || !mappingAvailable || !nativeGroups.isCurrent} onPress={() => void changeMapping(selectedGroup, { kind: 'native_target', teamGroupId: group.id })} showChevron={false} />)}
-                    {nativeGroups.error ? <DirectoryListFailure testID="directory-native-groups" failure={nativeGroups.error} retry={nativeGroups.reload} /> : null}
+                    {nativeGroups.rows.map((group) => <Item key={group.id} testID={`directory-group-native-target:${group.id}`} onKeyDown={onChooserKeyDown} title={openedGroupDisplayNames.get(group.id) ?? t('common.unavailable')} subtitle={t('teams.groups.memberCount', { count: group.memberCount })} disabled={pendingGroupId !== null || !mappingAvailable || !nativeGroups.isCurrent} onPress={() => void changeMapping(selectedGroup, { kind: 'native_target', teamGroupId: group.id })} showChevron={false} />)}
+                    {nativeGroups.error && !nativeReadFailureCovered ? <DirectoryListFailure testID="directory-native-groups" failure={nativeGroups.error} address={props.address} retry={nativeGroups.reload} /> : null}
                     {nativeGroups.hasMore && nativeGroups.status !== 'loading' && !nativeGroups.error ? <Item onKeyDown={onChooserKeyDown} title={t('identityAdministration.loadMore')} loading={nativeGroups.status === 'loading_more'} disabled={nativeGroups.status === 'loading_more'} onPress={() => void nativeGroups.loadMore()} showChevron={false} /> : null}
                     {selectedGroup.mapping.state === 'bound' ? <Item testID="directory-group-remove-mapping" onKeyDown={onChooserKeyDown} title={t('identityAdministration.removeMapping')} destructive disabled={pendingGroupId !== null || !mappingAvailable} onPress={() => void changeMapping(selectedGroup, null)} showChevron={false} /> : null}
                     <Item testID="directory-group-chooser-cancel" onKeyDown={onChooserKeyDown} title={t('common.cancel')} onPress={closeChooser} showChevron={false} />
@@ -234,7 +278,12 @@ const DirectoryGroupMappings = React.memo(function DirectoryGroupMappings(props:
                                 testID={`directory-group:${group.id}`}
                                 title={group.displayName}
                                 subtitle={group.mapping.state === 'bound'
-                                    ? `${t('identityAdministration.mappedTo')}: ${directoryGroupMappingTargetLabel(group.mapping)}`
+                                    ? `${t('identityAdministration.mappedTo')}: ${directoryGroupMappingTargetLabel(
+                                        group.mapping,
+                                        group.mapping.teamGroupName === null
+                                            ? null
+                                            : openedGroupDisplayNames.get(group.mapping.teamGroupId),
+                                    )}`
                                     : t('identityAdministration.unmapped')}
                                 detail={group.memberCount === null ? undefined : t('teams.groups.memberCount', { count: group.memberCount })}
                                 loading={pendingGroupId === group.id}
@@ -252,11 +301,11 @@ const DirectoryGroupMappings = React.memo(function DirectoryGroupMappings(props:
                 }
             });
         }
-        if (directoryGroups.error) result.push({ key: 'groups-error', element: <ItemGroup><DirectoryListFailure testID="directory-groups" failure={directoryGroups.error} retry={directoryGroups.reload} /></ItemGroup> });
+        if (directoryGroups.error && !groupReadFailureCovered) result.push({ key: 'groups-error', element: <ItemGroup><DirectoryListFailure testID="directory-groups" failure={directoryGroups.error} address={props.address} retry={directoryGroups.reload} /></ItemGroup> });
         if (directoryGroups.hasMore && directoryGroups.status !== 'loading' && !directoryGroups.error) result.push({ key: 'groups-more', element: <ItemGroup><Item testID="directory-groups-load-more" title={t('identityAdministration.loadMore')} loading={directoryGroups.status === 'loading_more'} disabled={directoryGroups.status === 'loading_more'} onPress={() => void directoryGroups.loadMore()} showChevron={false} /></ItemGroup> });
         if (failure) result.push({ key: 'groups-failure', element: <ItemGroup><SurfaceStateCard testID="directory-group-mapping-failure" kind="error" size="line" title={failure} accessibilitySemantics="alert" /></ItemGroup> });
         return [...result, ...(props.afterRows ?? [])];
-    }, [props.afterRows, changeMapping, choosingFor, closeChooser, focusChooser, onChooserKeyDown, directoryGroups.error, directoryGroups.hasMore, directoryGroups.loadMore, directoryGroups.reload, directoryGroups.rows, directoryGroups.status, failure, mappingAvailable, nativeGroups.error, nativeGroups.hasMore, nativeGroups.isCurrent, nativeGroups.loadMore, nativeGroups.reload, nativeGroups.rows, nativeGroups.status, pendingGroupId, props.beforeRows, props.groupMappingsAvailable, query, selectedGroup]);
+    }, [props.afterRows, changeMapping, choosingFor, closeChooser, focusChooser, onChooserKeyDown, directoryGroups.error, directoryGroups.hasMore, directoryGroups.loadMore, directoryGroups.reload, directoryGroups.rows, directoryGroups.status, failure, mappingAvailable, nativeGroups.error, nativeGroups.hasMore, nativeGroups.isCurrent, nativeGroups.loadMore, nativeGroups.reload, nativeGroups.rows, nativeGroups.status, openedGroupDisplayNames, pendingGroupId, props.address, props.beforeRows, props.groupMappingsAvailable, props.peopleReadFailure, props.sourceReadFailure, query, selectedGroup]);
 
     const chooserIndex = rows.findIndex((row) => row.key === `groups-choice:${choosingFor}`);
     React.useEffect(() => {
@@ -313,6 +362,19 @@ const AuthorizedDirectorySourceDetail = React.memo(function AuthorizedDirectoryS
         props.sourceId,
         props.requestApproval,
     );
+    const readRecovery = useTeamReadFailureAction(props.address);
+    const readFailure = state.kind === 'loading' ? null : state.failure;
+    const failedDomain = readFailure?.domainFailure;
+    const sourceFailureTitle = readFailure
+        ? isTeamLegacyCredentialRefusalV1(failedDomain?.code, failedDomain?.details)
+            ? t('teams.errors.signInOutdated')
+            : identityAdministrationFailureMessage(readFailure.code)
+        : null;
+    const sourceFailureAction = failedDomain
+        ? readRecovery(failedDomain, { onPress: refresh, testIDPrefix: 'team-directory-source' })
+        : readFailure?.retryable && identityAdministrationFailure(readFailure.code).kind !== 'policy_unavailable'
+            ? { label: t('common.retry'), onPress: refresh, testID: 'team-directory-source-retry' }
+            : undefined;
     const [actionFailure, setActionFailure] = React.useState<string | null>(null);
     const [workosPortalPending, setWorkosPortalPending] = React.useState(false);
     const portalReturnController = React.useRef(createWorkosPortalReturnController()).current;
@@ -335,13 +397,13 @@ const AuthorizedDirectorySourceDetail = React.memo(function AuthorizedDirectoryS
         const refreshOnReturn = () => {
             if (portalReturnController.consumeReturn()) refresh();
         };
-        const subscription = AppState.addEventListener('change', (nextState) => {
+        const subscription = subscribeAppStateChange((nextState) => {
             if (nextState === 'active') refreshOnReturn();
         });
         const webWindow = typeof globalThis.window === 'undefined' ? null : globalThis.window;
         webWindow?.addEventListener?.('focus', refreshOnReturn);
         return () => {
-            subscription.remove();
+            subscription();
             webWindow?.removeEventListener?.('focus', refreshOnReturn);
         };
     }, [portalReturnController, refresh]);
@@ -455,9 +517,9 @@ const AuthorizedDirectorySourceDetail = React.memo(function AuthorizedDirectoryS
                             testID="team-directory-source-unavailable"
                             kind="error"
                             size="line"
-                            title={identityAdministrationFailureMessage(state.failure.code)}
+                            title={sourceFailureTitle ?? identityAdministrationFailureMessage(state.failure.code)}
                             diagnosticCode={state.failure.code}
-                            action={state.failure.retryable ? { label: t('common.retry'), onPress: refresh } : undefined}
+                            action={sourceFailureAction}
                             accessibilitySemantics="alert"
                         />
                     </ItemGroup>
@@ -482,6 +544,7 @@ const AuthorizedDirectorySourceDetail = React.memo(function AuthorizedDirectoryS
         />;
     }
     const projectionCurrent = !state.refreshing && !state.stale;
+    const sourceReadFailure = state.stale ? failedDomain ?? null : null;
     const beforeRows: DirectoryDetailVirtualRow[] = [];
     const peopleSegments = buildVirtualizedSegments(people.rows, DIRECTORY_DETAIL_SEGMENT_SIZE);
     if (people.status === 'loading' && people.rows.length === 0) {
@@ -509,7 +572,7 @@ const AuthorizedDirectorySourceDetail = React.memo(function AuthorizedDirectoryS
             </ItemGroup>,
         }));
     }
-    if (people.error) beforeRows.push({ key: 'people-error', element: <ItemGroup><DirectoryListFailure testID="directory-people" failure={people.error} retry={people.reload} /></ItemGroup> });
+    if (people.error && !sameDirectoryReadRefusal(people.error, sourceReadFailure)) beforeRows.push({ key: 'people-error', element: <ItemGroup><DirectoryListFailure testID="directory-people" failure={people.error} address={props.address} retry={people.reload} /></ItemGroup> });
     if (people.hasMore && people.status !== 'loading' && !people.error) beforeRows.push({ key: 'people-more', element: <ItemGroup><Item testID="directory-people-load-more" title={t('teams.authentication.directory.people.loadMore')} loading={people.status === 'loading_more'} disabled={people.status === 'loading_more'} onPress={() => void people.loadMore()} showChevron={false} /></ItemGroup> });
     if (revealGroupSearch && !props.groupMappingsAvailable) beforeRows.push({
         key: 'groups-search',
@@ -535,13 +598,13 @@ const AuthorizedDirectorySourceDetail = React.memo(function AuthorizedDirectoryS
                 ]}
             />
             {props.shellHeader}
-            {state.stale ? (
+            {state.stale && sourceFailureTitle ? (
                 <AttentionBanner
                     testID="team-directory-source-stale"
-                    title={t('teams.unavailable.offline')}
+                    title={sourceFailureTitle}
                     description={t('teams.stale.label')}
                     accessibilityLiveRegion="polite"
-                    action={{ label: t('common.retry'), onPress: refresh }}
+                    action={sourceFailureAction}
                 />
             ) : null}
             {source.error ? (
@@ -679,6 +742,8 @@ const AuthorizedDirectorySourceDetail = React.memo(function AuthorizedDirectoryS
         mutationsAvailable={props.mutationsAvailable && projectionCurrent}
         requestApproval={props.requestApproval}
         beforeRows={beforeRows}
+        sourceReadFailure={sourceReadFailure}
+        peopleReadFailure={people.error}
         afterRows={afterRows}
         header={header}
     />;

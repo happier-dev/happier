@@ -1,5 +1,24 @@
 import type { FeaturesPayloadDelta } from "./types";
 import { readConnectedServicesFeatureEnv } from "./catalog/readFeatureEnv";
+import { readServerConfig } from "@happier-dev/protocol/serverConfig/serverConfigCodec";
+import { SERVER_CONFIG } from "@happier-dev/protocol/serverConfig/registry";
+import { ConnectedAccountPublicOAuthClientV1Schema } from "@happier-dev/protocol/features/payload/capabilities/connectedServicesCapabilities";
+import { readGscOAuthWebClient, GSC_OAUTH_SCOPE } from '@/app/growth/gscOAuth';
+import { gscServiceRef } from '@happier-dev/plugins-seo/identity';
+
+function readPublicOAuthClients(env: NodeJS.ProcessEnv) {
+    const rows: unknown = readServerConfig(env, SERVER_CONFIG.HAPPIER_CONNECTED_SERVICES_PUBLIC_OAUTH_CLIENTS);
+    const configuredRows: unknown[] = Array.isArray(rows) ? rows : [];
+    // A malformed operator row must not withdraw another service’s valid client.
+    const publicClients = configuredRows.flatMap((row: unknown) => {
+        const parsed = ConnectedAccountPublicOAuthClientV1Schema.safeParse(row);
+        return parsed.success ? [parsed.data] : [];
+    }).filter(row => row.service.pluginId !== gscServiceRef.pluginId || row.service.localId !== gscServiceRef.localId);
+    const gsc = readGscOAuthWebClient(env);
+    return gsc ? [...publicClients,
+        { service: gscServiceRef, clientId: gsc.clientId,
+            scopesByMode: { oauth: [GSC_OAUTH_SCOPE] } }] : publicClients;
+}
 
 export function resolveConnectedServicesFeature(
     env: NodeJS.ProcessEnv,
@@ -8,6 +27,7 @@ export function resolveConnectedServicesFeature(
     const quotasEnabled = featureEnv.quotasEnabled;
     const accountGroupsEnabled = featureEnv.accountGroupsEnabled;
     const accountFallbackEnabled = featureEnv.accountFallbackEnabled;
+    const publicOAuthClients = readPublicOAuthClients(env);
 
     return {
         features: {
@@ -30,6 +50,7 @@ export function resolveConnectedServicesFeature(
                 credentialDelete: { revisionGuard: true },
                 qualifiedAccounts: { protocolVersion: 4 },
                 credentialRemovalReview: { protocolVersion: 1 },
+                ...(publicOAuthClients.length ? { publicOAuthClients } : {}),
             },
         },
     };

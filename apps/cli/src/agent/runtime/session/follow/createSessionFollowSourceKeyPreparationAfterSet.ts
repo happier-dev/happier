@@ -1,3 +1,4 @@
+import { requireExternalActionHeaders } from '@/api/externalActionHeaderRefusal';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import type { SessionFollowSourceKeyPreparationResultV1, SessionFollowSourceKeyPreparationWaitingCauseV1 } from '@happier-dev/protocol';
 
@@ -84,7 +85,7 @@ export function createSessionFollowSourceKeyPreparationAfterSet(input: Readonly<
             ? { installationId: input.externalActionMachineInstallationId }
             : {}),
         });
-        return resolved.ok ? resolved.headers : null;
+        return requireExternalActionHeaders(resolved);
       };
       const transportFailed = (cause: 'source_transport_exception' | 'destination_transport_exception', error: unknown) => {
         signal?.throwIfAborted();
@@ -103,14 +104,14 @@ export function createSessionFollowSourceKeyPreparationAfterSet(input: Readonly<
       try {
         const serverFeaturesSnapshot = await input.resolveServerFeaturesSnapshot?.();
         const [source, destination] = await Promise.all([
-          resolveSessionTransportContext({
+          resolveSessionTransportContext({ reason: 'follow-source-hydration',
             credentials: input.credentials,
             idOrPrefix: sourceSessionId,
             resolveAuthorizationHeaders,
             ...(signal ? { signal } : {}),
             ...(serverFeaturesSnapshot ? { serverFeaturesSnapshot } : {}),
           }).catch(error => transportFailed('source_transport_exception', error)),
-          resolveSessionTransportContext({
+          resolveSessionTransportContext({ reason: 'follow-source-hydration',
             credentials: input.credentials,
             idOrPrefix: destinationSessionId,
             resolveAuthorizationHeaders,

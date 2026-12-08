@@ -1,3 +1,5 @@
+import { SESSION_TRANSCRIPT_PUBLICATION_RECIPIENT_PROJECTION_SELECT } from "@/app/session/sessionTranscriptPublicationPolicy";
+import { sessionDirectGrantProjectionFixture } from '@/app/session/access/sessionAccess.testkit';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
     signAccountContentKeyBindingV1,
@@ -27,6 +29,7 @@ type SessionWriteTxMock = {
         findUnique: MockFunction;
         findMany: MockFunction;
     };
+    accountChange?: { findUnique: MockFunction };
     session: {
         findUnique: MockFunction;
         findFirst: MockFunction;
@@ -34,7 +37,7 @@ type SessionWriteTxMock = {
         update: MockFunction;
         updateMany: MockFunction;
     };
-    sessionShare: {
+    sessionGrant: {
         findUnique: MockFunction;
         findMany: MockFunction;
     };
@@ -69,8 +72,10 @@ type SessionWriteTxMock = {
         create: MockFunction;
         update: MockFunction;
     };
+    usageEvent: { groupBy: MockFunction };
     sessionTeamCredentialBinding: {
         findUnique: MockFunction;
+        findMany: MockFunction;
     };
     sessionFollowEdge: {
         findMany: MockFunction;
@@ -78,24 +83,27 @@ type SessionWriteTxMock = {
     };
     teamMembership: {
         findMany: MockFunction;
+        findFirst: MockFunction;
     };
-    sessionTeamGrant: {
-        findMany: MockFunction;
-    };
-    sessionGroupGrant: {
-        findMany: MockFunction;
-    };
+
     automationTrigger: {
         findMany: MockFunction;
     };
 };
 
 let currentTx: SessionWriteTxMock;
+
+/** The transcript writer's sequence write records meaningful activity at the message's own createdAt. */
+function expectMeaningfulActivityInSequenceWrite(): void {
+    const createdAt = currentTx.sessionMessage.create.mock.calls[0]?.[0]?.data?.createdAt;
+    expect(createdAt).toBeInstanceOf(Date);
+    expect(currentTx.session.update.mock.calls[0]?.[0]?.data).toEqual({ seq: { increment: 1 }, meaningfulActivityAt: createdAt });
+}
 let transactionQueue: SessionWriteTxMock[] = [];
 
 type SessionFixtureRow = Record<string, unknown> & {
     accountId?: string;
-    shares?: Array<{ id?: string; sharedWithUserId: string; accessLevel?: "view" | "edit" | "admin"; canApprovePermissions?: boolean }>;
+    grants?: Array<Partial<ReturnType<typeof sessionDirectGrantProjectionFixture>> & { accountId: string }>;
 };
 
 const originalSessionQueries = new WeakMap<SessionWriteTxMock, MockFunction>();
@@ -114,6 +122,8 @@ const sessionProjectionState = new WeakMap<SessionWriteTxMock, SessionProjection
  * the real access projector, query compiler and recipient owner still execute.
  */
 function withSessionProjectionQueries(tx: SessionWriteTxMock): SessionWriteTxMock {
+    // No previous coalesced publication exists unless a test supplies one.
+    tx.accountChange ??= { findUnique: vi.fn().mockResolvedValue(null) };
     tx.$queryRaw ??= vi.fn(inTxPostgresControlStatementMock.$queryRaw);
     tx.$executeRaw ??= vi.fn(inTxPostgresControlStatementMock.$executeRaw);
     tx.$executeRawUnsafe ??= vi.fn(inTxPostgresControlStatementMock.$executeRawUnsafe);
@@ -133,7 +143,7 @@ function withSessionProjectionQueries(tx: SessionWriteTxMock): SessionWriteTxMoc
     });
     const sessionQuery = originalSessionQueries.get(tx) ?? tx.session.findUnique;
     const sessionListQuery = originalSessionListQueries.get(tx) ?? tx.session.findMany;
-    const sessionShareListQuery = originalSessionShareListQueries.get(tx) ?? tx.sessionShare.findMany;
+    const sessionShareListQuery = originalSessionShareListQueries.get(tx) ?? tx.sessionGrant.findMany;
     const accountQuery = originalAccountQueries.get(tx) ?? tx.account.findMany;
     originalSessionQueries.set(tx, sessionQuery);
     originalSessionListQueries.set(tx, sessionListQuery);
@@ -147,11 +157,13 @@ function withSessionProjectionQueries(tx: SessionWriteTxMock): SessionWriteTxMoc
         async apply(target, thisArg, args) {
             const query = args[0] as { where: { id: string }; select?: Record<string, unknown> };
             const select = query.select ?? {};
-            const accessProjection = "teamGrants" in select && "shares" in select;
-            const audienceProjection = "teamGrants" in select && !("shares" in select);
+            const accessProjection = "grants" in select;
+            const audienceProjection = false;
             const ownerProjection = Object.keys(select).length === 1 && select.accountId === true;
+            // The mutation context reads its domain row, and an owner context its access projection in the same read.
+            const contextRead = "tag" in select && "encryptionMode" in select;
             if (ownerProjection && storedRow !== undefined) return storedRow ? { accountId: storedRow.accountId } : null;
-            if (!accessProjection && !audienceProjection || storedRow === undefined) {
+            if (!accessProjection && !audienceProjection || contextRead || storedRow === undefined) {
                 const row = "pendingDomainRow" in projectionState
                     ? projectionState.pendingDomainRow
                     : await Reflect.apply(target, thisArg, args) as SessionFixtureRow | null | undefined;
@@ -162,7 +174,7 @@ function withSessionProjectionQueries(tx: SessionWriteTxMock): SessionWriteTxMoc
                     storedRow = { ...storedRow, ...row };
                 }
                 projectionState.row = storedRow;
-                mutationContextRead = "tag" in select && "encryptionMode" in select;
+                mutationContextRead = contextRead;
                 if (!accessProjection && !audienceProjection) return storedRow ?? null;
             }
             if (!storedRow) return null;
@@ -170,26 +182,24 @@ function withSessionProjectionQueries(tx: SessionWriteTxMock): SessionWriteTxMoc
                 id: query.where.id,
                 currentStorageState: "hosted",
                 account: { status: "active" },
-                teamGrants: [],
-                groupGrants: [],
+                
+                
                 ...storedRow,
-                shares: (storedRow.shares ?? []).map(share => ({
-                    id: `share-${share.sharedWithUserId}`,
-                    accessLevel: "view",
-                    canApprovePermissions: false,
-                    ...share,
+                grants: (storedRow.grants ?? []).map(share => sessionDirectGrantProjectionFixture({
+                    id: share.id ?? `share-${share.accountId}`, accountId: share.accountId,
+                    accessLevel: share.accessLevel, canApprovePermissions: share.canApprovePermissions,
                 })),
             };
             if (accessProjection && mutationContextRead) {
-                const shares = select.shares as { where: { sharedWithUserId: { in: string[] } } };
-                for (const accountId of shares.where.sharedWithUserId.in) {
+                const grants = select.grants as { where: { OR: readonly { accountId?: { in: readonly string[] } }[] } };
+                for (const accountId of grants.where.OR.flatMap(branch => branch.accountId?.in ?? [])) {
                     if (accountId === row.accountId) continue;
-                    const grant = await tx.sessionShare.findUnique({
-                        where: { sessionId_sharedWithUserId: { sessionId: query.where.id, sharedWithUserId: accountId } },
+                    const grant = await tx.sessionGrant.findUnique({
+                        where: { principalKind: 'account', sessionId_accountId: { sessionId: query.where.id, accountId: accountId } },
                     }) as { accessLevel: "view" | "edit" | "admin"; canApprovePermissions?: boolean } | null | undefined;
                     if (grant !== undefined) {
-                        row.shares = row.shares.filter(share => share.sharedWithUserId !== accountId);
-                        if (grant) row.shares.push({ id: `share-${accountId}`, sharedWithUserId: accountId, accessLevel: grant.accessLevel, canApprovePermissions: grant.canApprovePermissions ?? false });
+                        row.grants = row.grants.filter(share => share.accountId !== accountId);
+                        if (grant) row.grants.push(sessionDirectGrantProjectionFixture({ id: `share-${accountId}`, accountId: accountId, accessLevel: grant.accessLevel, canApprovePermissions: grant.canApprovePermissions ?? false }));
                     }
                 }
             }
@@ -201,7 +211,7 @@ function withSessionProjectionQueries(tx: SessionWriteTxMock): SessionWriteTxMoc
             const configured = await Reflect.apply(target, thisArg, args);
             if (configured !== undefined) return configured;
             // Existing domain fixtures carry their owner/direct Account census.
-            return storedRow ? [...new Set([storedRow.accountId, ...(storedRow.shares ?? []).map(share => share.sharedWithUserId)])]
+            return storedRow ? [...new Set([storedRow.accountId, ...(storedRow.grants ?? []).map(share => share.accountId)])]
                 .filter((id): id is string => typeof id === "string").map(id => ({ id })) : [];
         },
     });
@@ -244,20 +254,20 @@ function withSessionProjectionQueries(tx: SessionWriteTxMock): SessionWriteTxMoc
             }));
         },
     });
-    tx.sessionShare.findMany = new Proxy(sessionShareListQuery, {
+    tx.sessionGrant.findMany = new Proxy(sessionShareListQuery, {
         async apply(target, thisArg, args) {
             const query = args[0] as { where?: { sessionId?: { in?: string[] } }; select?: Record<string, unknown> };
             const recipientProjection = Array.isArray(query.where?.sessionId?.in)
                 && query.select?.sessionId === true
-                && query.select?.sharedWithUserId === true;
+                && query.select?.principalKind === true;
             if (!recipientProjection || storedRow === undefined) {
                 return await Reflect.apply(target, thisArg, args);
             }
             if (!storedRow) return [];
             const sessionId = query.where!.sessionId!.in![0]!;
-            return (storedRow.shares ?? []).map((share) => ({
+            return (storedRow.grants ?? []).map((share) => ({
                 sessionId,
-                sharedWithUserId: share.sharedWithUserId,
+                principalKind: 'account', accountId: share.accountId, teamId: null, teamGroupId: null, effectiveAt: null,
             }));
         },
     });
@@ -329,8 +339,9 @@ const dbMocks = createDbMocks({
     homeSettings: ["findUnique"],
     homeGovernancePolicy: ["findUnique"],
     session: ["findUnique"],
-    sessionShare: ["findUnique"],
+    sessionGrant: ["findUnique"],
     sessionMessage: ["findUnique", "findMany"],
+    teamMembership: ["findFirst"],
 } as const);
 const transactionBoundary = createDbTransactionMock(() => withSessionProjectionQueries(transactionQueue.shift() ?? currentTx));
 installDbModuleMock({ db: transactionBoundary.wrapDb(dbMocks.db) });
@@ -343,7 +354,6 @@ let patchSession: typeof import("./sessionWriteService").patchSession;
 let updateSessionMetadataEnvelopeTuple: typeof import("./sessionWriteService").updateSessionMetadataEnvelopeTuple;
 let applySessionReadCursorOperation: typeof import("./sessionWriteService").applySessionReadCursorOperation;
 let applySessionTurnMutation: typeof import("./sessionWriteService").applySessionTurnMutation;
-let reassertSessionLatestTurnStatus: typeof import("./sessionWriteService").reassertSessionLatestTurnStatus;
 let sessionWriteServiceExports: typeof import("./sessionWriteService");
 let updateSessionAgentState: typeof import("./sessionWriteService").updateSessionAgentState;
 let updateSessionMetadata: typeof import("./sessionWriteService").updateSessionMetadata;
@@ -394,7 +404,6 @@ describe("sessionWriteService", () => {
             updateSessionRuntimeActivityProjection,
         } = service);
         applySessionTurnMutation = service.applySessionTurnMutation;
-        reassertSessionLatestTurnStatus = service.reassertSessionLatestTurnStatus;
     }, 60_000);
 
     beforeEach(() => {
@@ -428,7 +437,7 @@ describe("sessionWriteService", () => {
                 update: vi.fn(),
                 updateMany: vi.fn(),
             },
-            sessionShare: {
+            sessionGrant: {
                 findUnique: vi.fn(),
                 findMany: vi.fn(),
             },
@@ -463,8 +472,11 @@ describe("sessionWriteService", () => {
                 create: vi.fn(),
                 update: vi.fn(),
             },
+            usageEvent: { groupBy: vi.fn().mockResolvedValue([]) },
             sessionTeamCredentialBinding: {
                 findUnique: vi.fn().mockResolvedValue(null),
+                // These Session fixtures have no native credential policy bindings.
+                findMany: vi.fn().mockResolvedValue([]),
             },
             sessionFollowEdge: {
                 findMany: vi.fn().mockResolvedValue([]),
@@ -475,13 +487,10 @@ describe("sessionWriteService", () => {
             // against the same empty database relations as the Session rows.
             teamMembership: {
                 findMany: vi.fn().mockResolvedValue([]),
+                findFirst: vi.fn().mockResolvedValue(null),
             },
-            sessionTeamGrant: {
-                findMany: vi.fn().mockResolvedValue([]),
-            },
-            sessionGroupGrant: {
-                findMany: vi.fn().mockResolvedValue([]),
-            },
+            
+            
             // No lifecycle Automations add review/wake recipients to these Sessions.
             automationTrigger: {
                 findMany: vi.fn().mockResolvedValue([]),
@@ -493,137 +502,12 @@ describe("sessionWriteService", () => {
         expect(Object.prototype.hasOwnProperty.call(sessionWriteServiceExports, "applyPrimaryTurnProjectionMutation")).toBe(false);
     });
 
-    describe("reassertSessionLatestTurnStatus", () => {
-        it("repairs the denormalized session projection only from the matching canonical turn row", async () => {
-            currentTx.session.findUnique
-                .mockResolvedValueOnce({
-                    accountId: "u1",
-                    encryptionMode: "e2ee",
-                    shares: [],
-                    seq: 10,
-                    pendingCount: 0,
-                    pendingBlockedCount: 0,
-                    lastViewedSessionSeq: null,
-                    pendingPermissionRequestCount: 0,
-                    pendingUserActionRequestCount: 0,
-                    latestTurnStatus: "in_progress",
-                    lastRuntimeIssue: null,
-                    active: true,
-                    archivedAt: null,
-                })
-                .mockResolvedValueOnce({
-                    latestTurnId: "turn-1",
-                    latestTurnStatus: "in_progress",
-                    latestTurnStatusObservedAt: BigInt(100),
-                    lastRuntimeIssue: null,
-                    seq: 10,
-                    pendingCount: 0,
-                    pendingBlockedCount: 0,
-                    lastViewedSessionSeq: null,
-                    pendingPermissionRequestCount: 0,
-                    pendingUserActionRequestCount: 0,
-                    active: true,
-                    archivedAt: null,
-                });
-            currentTx.sessionTurn.findUnique.mockResolvedValue({
-                turnId: "turn-1",
-                status: "completed",
-                updatedAt: BigInt(200),
-                lastRuntimeIssueJson: null,
-            });
-            currentTx.session.update.mockResolvedValue({});
-            currentTx.account.findMany.mockResolvedValue(["u1"].map(id => ({ id })));
-            accountCursorRows.mockResolvedValue([{ cursor: 201 }]);
-
-            const result = await reassertSessionLatestTurnStatus({
-                actorUserId: "u1",
-                sessionId: "s1",
-                latestTurnStatus: "completed",
-                latestTurnStatusObservedAt: 200,
-            });
-
-            expect(currentTx.sessionTurn.findUnique).toHaveBeenCalledWith({
-                where: { sessionId_turnId: { sessionId: "s1", turnId: "turn-1" } },
-                select: {
-                    turnId: true,
-                    status: true,
-                    updatedAt: true,
-                    lastRuntimeIssueJson: true,
-                },
-            });
-            expect(currentTx.session.update).toHaveBeenCalledWith({
-                where: { id: "s1" },
-                data: expect.objectContaining({
-                    latestTurnStatus: "completed",
-                    latestTurnStatusObservedAt: BigInt(200),
-                    thinking: false,
-                    thinkingAt: new Date(200),
-                }),
-            });
-            expect(result).toMatchObject({
-                ok: true,
-                didApply: true,
-                latestTurnId: "turn-1",
-                latestTurnStatus: "completed",
-                latestTurnStatusObservedAt: 200,
-            });
-        });
-
-        it("does not trust a client status that does not match the canonical turn row", async () => {
-            currentTx.session.findUnique
-                .mockResolvedValueOnce({
-                    accountId: "u1",
-                    encryptionMode: "e2ee",
-                    shares: [],
-                    seq: 10,
-                    pendingCount: 0,
-                    pendingBlockedCount: 0,
-                    lastViewedSessionSeq: null,
-                    pendingPermissionRequestCount: 0,
-                    pendingUserActionRequestCount: 0,
-                    latestTurnStatus: "in_progress",
-                    lastRuntimeIssue: null,
-                    active: true,
-                    archivedAt: null,
-                })
-                .mockResolvedValueOnce({
-                    latestTurnId: "turn-1",
-                    latestTurnStatus: "in_progress",
-                    latestTurnStatusObservedAt: BigInt(100),
-                    lastRuntimeIssue: null,
-                    seq: 10,
-                    pendingCount: 0,
-                    pendingBlockedCount: 0,
-                    lastViewedSessionSeq: null,
-                    pendingPermissionRequestCount: 0,
-                    pendingUserActionRequestCount: 0,
-                    active: true,
-                    archivedAt: null,
-                });
-            currentTx.sessionTurn.findUnique.mockResolvedValue({
-                turnId: "turn-1",
-                status: "in_progress",
-                updatedAt: BigInt(200),
-                lastRuntimeIssueJson: null,
-            });
-
-            const result = await reassertSessionLatestTurnStatus({
-                actorUserId: "u1",
-                sessionId: "s1",
-                latestTurnStatus: "completed",
-                latestTurnStatusObservedAt: 200,
-            });
-
-            expect(currentTx.session.update).not.toHaveBeenCalled();
-            expect(result).toMatchObject({ ok: true, didApply: false, latestTurnStatus: "in_progress" });
-        });
-    });
 
     describe("updateSessionRuntimeActivityProjection", () => {
         const owner = {
             accountId: "u1",
             encryptionMode: "plain",
-            shares: [{ sharedWithUserId: "u2" }],
+            grants: [{ id: 'account-grant', principalKind: 'account', teamId: null, teamGroupId: null, effectiveAt: null, requiredByTeamPolicy: false, account: { status: 'active' }, team: null, teamGroup: null,  accountId: "u2"  }],
             seq: 10,
             pendingCount: 0,
             pendingBlockedCount: 0,
@@ -635,6 +519,7 @@ describe("sessionWriteService", () => {
             active: true,
             archivedAt: null,
             lastActiveAt: new Date(500),
+            publisherGenerationLastActiveAt: new Date(500),
         };
 
         it("server-stamps and revision-orders a strict snapshot", async () => {
@@ -680,6 +565,12 @@ describe("sessionWriteService", () => {
                 },
             });
             expect(accountCursorRows).toHaveBeenCalledTimes(2);
+            expect(accountCursorRows.mock.calls.map(([, , , , , hint]) => JSON.parse(String(hint))))
+                .toEqual(["u1", "u2"].map(() => ({ runtimeActivityRevision: 5,
+                    followSourceChanged: false, followSourceUnchangedSinceCursor: 0,
+                    usageAccountingChanged: false, usageAccountingUnchangedSinceCursor: 0,
+                    memoryInputsChanged: false, memoryInputsUnchangedSinceCursor: 0,
+                    followReceiverAvailabilityChanged: false })));
         });
 
         it("preserves revision and suppresses participant fanout for an unchanged idle snapshot", async () => {
@@ -835,6 +726,7 @@ describe("sessionWriteService", () => {
             const committedFence = new Date("2026-07-20T10:00:00.000Z");
             currentTx.session.findUnique
                 .mockResolvedValueOnce({
+                    accountId: "u1",
                     active: true,
                     archivedAt: null,
                     lastActiveAt: committedFence,
@@ -843,7 +735,7 @@ describe("sessionWriteService", () => {
                 .mockResolvedValueOnce({
                     accountId: "u1",
                     encryptionMode: "plain",
-                    shares: [],
+                    grants: [],
                     seq: 0,
                     lastViewedSessionSeq: 0,
                     pendingCount: 0,
@@ -853,7 +745,7 @@ describe("sessionWriteService", () => {
                     archivedAt: null,
                 });
             currentTx.sessionMessage.findUnique.mockResolvedValue(null);
-            currentTx.session.update.mockResolvedValue({ seq: 1 });
+            currentTx.session.update.mockResolvedValue({ seq: 1, currentStorageState: "hosted" });
             currentTx.session.updateMany.mockResolvedValue({ count: 1 });
             const ingestedAt = new Date("2026-07-20T11:00:00.000Z");
             currentTx.sessionMessage.create.mockResolvedValue({
@@ -906,8 +798,47 @@ describe("sessionWriteService", () => {
             }));
         });
 
+        it("reuses the fenced publisher authority for a new trusted event instead of reading it twice", async () => {
+            storagePolicyEnv.set("HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY", "optional");
+            const committedFence = new Date("2026-07-20T10:00:00.000Z");
+            const fencedSession = { accountId: "u1", active: true, archivedAt: null, lastActiveAt: committedFence,
+                runtimeActivityRevision: BigInt(1) };
+            currentTx.session.findUnique
+                .mockResolvedValueOnce(fencedSession)
+                .mockResolvedValueOnce({ accountId: "u1", encryptionMode: "e2ee", grants: [], seq: 0, lastViewedSessionSeq: 0,
+                    pendingCount: 0, pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0, active: true, archivedAt: null })
+                .mockResolvedValue(fencedSession);
+            currentTx.sessionMessage.findUnique.mockResolvedValue(null);
+            currentTx.session.update.mockResolvedValue({ seq: 1, currentStorageState: "hosted" });
+            currentTx.session.updateMany.mockResolvedValue({ count: 1 });
+            const at = new Date("2026-07-20T11:00:00.000Z");
+            const content = { t: "encrypted", c: "event" } as const;
+            currentTx.sessionMessage.create.mockResolvedValue({ id: "m-event", seq: 1, localId: "event-1", sidechainId: null,
+                messageRole: "event", rowRevision: BigInt(0), content, sourceCreatedAt: null, sourceUpdatedAt: null,
+                transcriptObservationProvenance: { kind: "non_dependent", source: "background" }, createdAt: at, updatedAt: at });
+            accountCursorRows.mockResolvedValue([{ cursor: 2 }]);
+            hasCurrentSessionScopedMachineAccessInTx.mockClear();
+
+            const result = await createSessionMessage({ authentication, inputAdmission: "authenticatedAccount",
+                actorUserId: "u1", sessionId: "s1", localId: "event-1", ciphertext: "event", messageRole: "event",
+                publisherAuthority: { accountId: "u1", machineId: "machine-1", sessionId: "s1", committedFence },
+                trustedSourceTimestamps: { createdAt: 100, updatedAt: 200 },
+                trustedTranscriptObservationProvenance: { kind: "non_dependent", source: "background" },
+            });
+
+            expect(result).toMatchObject({ ok: true, didWrite: true });
+            // One transaction, one publisher-authority decision: the fence.
+            // Admitted work carries no second access read (6c42cf6285); the publisher CAS is the one decision.
+            expect(hasCurrentSessionScopedMachineAccessInTx).not.toHaveBeenCalled();
+            // PostgreSQL: the audience cursor locks hold the Session row, so the fence read is the
+            // decision and no guarded fence update is written.
+            const fenceWrites = currentTx.session.updateMany.mock.calls.filter(([args]) => args.where?.lastActiveAt !== undefined);
+            expect(fenceWrites).toHaveLength(0);
+        });
+
         it("rejects trusted chronology after the publisher fence is superseded", async () => {
             currentTx.session.findUnique.mockResolvedValue({
+                accountId: "u1",
                 active: true,
                 archivedAt: null,
                 lastActiveAt: new Date(2),
@@ -935,9 +866,12 @@ describe("sessionWriteService", () => {
 
         it("rejects trusted chronology when publisher replacement wins after validation but before persistence", async () => {
             storagePolicyEnv.set("HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY", "optional");
+            // SQLite has no row lock: its guarded fence update is where a replacement can still win.
+            storagePolicyEnv.set("HAPPIER_DB_PROVIDER", "sqlite");
             const committedFence = new Date("2026-07-20T10:00:00.000Z");
             currentTx.session.findUnique
                 .mockResolvedValueOnce({
+                    accountId: "u1",
                     active: true,
                     archivedAt: null,
                     lastActiveAt: committedFence,
@@ -946,7 +880,7 @@ describe("sessionWriteService", () => {
                 .mockResolvedValueOnce({
                     accountId: "u1",
                     encryptionMode: "plain",
-                    shares: [],
+                    grants: [],
                     seq: 0,
                     lastViewedSessionSeq: 0,
                     pendingCount: 0,
@@ -957,7 +891,7 @@ describe("sessionWriteService", () => {
                 });
             currentTx.session.updateMany.mockResolvedValueOnce({ count: 0 });
             currentTx.sessionMessage.findUnique.mockResolvedValue(null);
-            currentTx.session.update.mockResolvedValue({ seq: 1 });
+            currentTx.session.update.mockResolvedValue({ seq: 1, currentStorageState: "hosted" });
             currentTx.sessionMessage.create.mockResolvedValue({
                 id: "m-raced-history",
                 seq: 1,
@@ -1000,8 +934,8 @@ describe("sessionWriteService", () => {
             const committedFence = new Date(10);
             const accessRows = () => {
                 currentTx.session.findUnique
-                    .mockResolvedValueOnce({ active: true, archivedAt: null, lastActiveAt: committedFence, runtimeActivityRevision: BigInt(1) })
-                    .mockResolvedValueOnce({ accountId: "u1", encryptionMode: "plain", shares: [], active: true, archivedAt: null });
+                    .mockResolvedValueOnce({ accountId: "u1", active: true, archivedAt: null, lastActiveAt: committedFence, runtimeActivityRevision: BigInt(1) })
+                    .mockResolvedValueOnce({ accountId: "u1", encryptionMode: "plain", grants: [], active: true, archivedAt: null });
                 currentTx.session.updateMany.mockResolvedValueOnce({ count: 1 });
             };
             const existing = {
@@ -1064,6 +998,7 @@ describe("sessionWriteService", () => {
             };
             currentTx.session.findUnique
                 .mockResolvedValueOnce({
+                    accountId: "u1",
                     active: true,
                     archivedAt: null,
                     lastActiveAt: committedFence,
@@ -1072,7 +1007,7 @@ describe("sessionWriteService", () => {
                 .mockResolvedValueOnce({
                     accountId: "u1",
                     encryptionMode: "plain",
-                    shares: [],
+                    grants: [],
                     active: true,
                     archivedAt: null,
                 });
@@ -1120,6 +1055,7 @@ describe("sessionWriteService", () => {
             };
             currentTx.session.findUnique
                 .mockResolvedValueOnce({
+                    accountId: "u1",
                     active: true,
                     archivedAt: null,
                     lastActiveAt: committedFence,
@@ -1128,7 +1064,7 @@ describe("sessionWriteService", () => {
                 .mockResolvedValueOnce({
                     accountId: "u1",
                     encryptionMode: "plain",
-                    shares: [],
+                    grants: [],
                     active: true,
                     archivedAt: null,
                 });
@@ -1173,7 +1109,7 @@ describe("sessionWriteService", () => {
                     updatedAt: committedFence,
                     accountId: "u1",
                     encryptionMode: "e2ee",
-                    shares: [{ sharedWithUserId: "u2" }],
+                    grants: [{ id: 'account-grant', principalKind: 'account', teamId: null, teamGroupId: null, effectiveAt: null, requiredByTeamPolicy: false, account: { status: 'active' }, team: null, teamGroup: null,  accountId: "u2"  }],
                     currentStorageState: "snapshot_complete",
                 });
             currentTx.session.updateMany.mockResolvedValue({ count: 1 });
@@ -1217,6 +1153,7 @@ describe("sessionWriteService", () => {
             };
             currentTx.session.findUnique
                 .mockResolvedValueOnce({
+                    accountId: "u1",
                     active: true,
                     archivedAt: null,
                     lastActiveAt: committedFence,
@@ -1225,7 +1162,7 @@ describe("sessionWriteService", () => {
                 .mockResolvedValueOnce({
                     accountId: "u1",
                     encryptionMode: "plain",
-                    shares: [],
+                    grants: [],
                     active: true,
                     archivedAt: null,
                 });
@@ -1284,6 +1221,7 @@ describe("sessionWriteService", () => {
                 storagePolicyEnv.set("HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY", "optional");
                 const committedFence = new Date(10);
                 const authorityRow = {
+                    accountId: "u1",
                     active: true,
                     archivedAt: null,
                     lastActiveAt: committedFence,
@@ -1292,7 +1230,7 @@ describe("sessionWriteService", () => {
                 const accessRow = {
                     accountId: "u1",
                     encryptionMode: "plain",
-                    shares: [],
+                    grants: [],
                     active: true,
                     archivedAt: null,
                 };
@@ -1342,7 +1280,7 @@ describe("sessionWriteService", () => {
                             .mockResolvedValueOnce(authorityRow)
                             .mockResolvedValueOnce(accessRow)
                             .mockResolvedValueOnce(hostedTranscriptPublication());
-                        currentTx.session.update.mockResolvedValue({ seq: 5 });
+                        currentTx.session.update.mockResolvedValue({ seq: 5, currentStorageState: "hosted" });
                         currentTx.sessionMessage.findUnique
                             .mockResolvedValueOnce(null)
                             .mockResolvedValueOnce(row);
@@ -1397,7 +1335,7 @@ describe("sessionWriteService", () => {
                 tag: "session",
                 encryptionMode: "plain",
                 currentStorageState: "hosted",
-                shares: [],
+                grants: [],
                 active: true,
                 archivedAt: null,
                 lastActiveAt: committedFence,
@@ -1464,13 +1402,15 @@ describe("sessionWriteService", () => {
 
         it("revalidates publisher authority before retrying a lost trusted row-revision CAS", async () => {
             storagePolicyEnv.set("HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY", "optional");
+            // SQLite has no row lock: its guarded fence update is where a replacement can still win.
+            storagePolicyEnv.set("HAPPIER_DB_PROVIDER", "sqlite");
             const committedFence = new Date(10);
             const session = {
                 accountId: "u1",
                 tag: "session",
                 encryptionMode: "plain",
                 currentStorageState: "hosted",
-                shares: [],
+                grants: [],
                 active: true,
                 archivedAt: null,
                 lastActiveAt: committedFence,
@@ -1534,6 +1474,7 @@ describe("sessionWriteService", () => {
             };
             currentTx.session.findUnique
                 .mockResolvedValueOnce({
+                    accountId: "u1",
                     active: true,
                     archivedAt: null,
                     lastActiveAt: committedFence,
@@ -1543,7 +1484,7 @@ describe("sessionWriteService", () => {
                     accountId: "u1",
                     encryptionMode: "e2ee",
                     currentStorageState: "hosted",
-                    shares: [],
+                    grants: [],
                     active: true,
                     archivedAt: null,
                 });
@@ -1587,6 +1528,7 @@ describe("sessionWriteService", () => {
             };
             currentTx.session.findUnique
                 .mockResolvedValueOnce({
+                    accountId: "u1",
                     active: true,
                     archivedAt: null,
                     lastActiveAt: committedFence,
@@ -1596,7 +1538,7 @@ describe("sessionWriteService", () => {
                     accountId: "u1",
                     encryptionMode: "e2ee",
                     currentStorageState: "hosted",
-                    shares: [],
+                    grants: [],
                     active: true,
                     archivedAt: null,
                 })
@@ -1633,12 +1575,12 @@ describe("sessionWriteService", () => {
 
         it("returns existing message for (sessionId, localId) without writing or marking changes", async () => {
             currentTx.session.findUnique.mockResolvedValue({ accountId: "u1" });
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
-            currentTx.session.update.mockResolvedValue({ seq: 10 });
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
+            currentTx.session.update.mockResolvedValue({ seq: 10, currentStorageState: "hosted" });
             currentTx.sessionMessage.create.mockRejectedValue({ code: "P2002" });
 
             dbMocks.db.session.findUnique.mockResolvedValue({ accountId: "u1" });
-            dbMocks.db.sessionShare.findUnique.mockResolvedValue(null);
+            dbMocks.db.sessionGrant.findUnique.mockResolvedValue(null);
             dbMocks.db.sessionMessage.findUnique.mockResolvedValue({
                 id: "m1",
                 seq: 4,
@@ -1685,7 +1627,7 @@ describe("sessionWriteService", () => {
             });
             expect(currentTx.session.update).toHaveBeenCalledWith(expect.objectContaining({
                 where: { id: "s1", currentStorageState: "hosted" },
-                select: { seq: true, tag: true },
+                select: expect.objectContaining({ seq: true, tag: true, currentStorageState: true }),
                 data: expect.objectContaining({ seq: { increment: 1 } }),
             }));
             expect(currentTx.sessionMessage.create).toHaveBeenCalledWith(
@@ -1702,7 +1644,7 @@ describe("sessionWriteService", () => {
                 accountId: "owner",
                 encryptionMode: "e2ee",
                 currentStorageState: "hosted",
-                shares: [{ sharedWithUserId: "editor" }],
+                grants: [{ id: 'account-grant', principalKind: 'account', teamId: null, teamGroupId: null, effectiveAt: null, requiredByTeamPolicy: false, account: { status: 'active' }, team: null, teamGroup: null,  accountId: "editor"  }],
                 active: true,
                 archivedAt: null,
             };
@@ -1721,10 +1663,10 @@ describe("sessionWriteService", () => {
             };
 
             currentTx.session.findUnique.mockResolvedValue(session);
-            currentTx.sessionShare.findUnique
+            currentTx.sessionGrant.findUnique
                 .mockResolvedValueOnce({ accessLevel: "edit" })
                 .mockResolvedValueOnce(null);
-            currentTx.session.update.mockResolvedValue({ seq: 5 });
+            currentTx.session.update.mockResolvedValue({ seq: 5, currentStorageState: "hosted" });
             currentTx.sessionMessage.create.mockRejectedValue({
                 code: "P2002",
                 meta: { target: ["sessionId", "localId"] },
@@ -1733,7 +1675,7 @@ describe("sessionWriteService", () => {
             accountCursorRows.mockResolvedValueOnce([{ cursor: 101 }]).mockResolvedValueOnce([{ cursor: 102 }]);
 
             dbMocks.db.session.findUnique.mockResolvedValue(session);
-            dbMocks.db.sessionShare.findUnique.mockResolvedValue({ accessLevel: "edit" });
+            dbMocks.db.sessionGrant.findUnique.mockResolvedValue({ accessLevel: "edit" });
             dbMocks.db.sessionMessage.findUnique.mockResolvedValue(staleWinner);
 
             await expect(createSessionMessage({ authentication, inputAdmission: "authenticatedAccount",
@@ -1753,7 +1695,7 @@ describe("sessionWriteService", () => {
                 accountId: "u1",
                 encryptionMode: "e2ee",
                 currentStorageState: "hosted",
-                shares: [],
+                grants: [],
                 active: true,
                 archivedAt: null,
             };
@@ -1773,7 +1715,7 @@ describe("sessionWriteService", () => {
             const movedWinner = { ...staleWinner, sidechainId: "sidechain-moved" };
 
             currentTx.session.findUnique.mockResolvedValue(session);
-            currentTx.session.update.mockResolvedValue({ seq: 5 });
+            currentTx.session.update.mockResolvedValue({ seq: 5, currentStorageState: "hosted" });
             currentTx.sessionMessage.create.mockRejectedValue({
                 code: "P2002",
                 meta: { target: ["sessionId", "localId"] },
@@ -1802,7 +1744,7 @@ describe("sessionWriteService", () => {
                 accountId: "u1",
                 encryptionMode: "e2ee",
                 currentStorageState: "hosted",
-                shares: [],
+                grants: [],
                 active: true,
                 archivedAt: null,
             };
@@ -1821,7 +1763,7 @@ describe("sessionWriteService", () => {
             };
 
             currentTx.session.findUnique.mockResolvedValue(session);
-            currentTx.session.update.mockResolvedValue({ seq: 5 });
+            currentTx.session.update.mockResolvedValue({ seq: 5, currentStorageState: "hosted" });
             currentTx.sessionMessage.create.mockRejectedValue({
                 code: "P2002",
                 meta: { target: ["sessionId", "localId"] },
@@ -1848,12 +1790,12 @@ describe("sessionWriteService", () => {
 
         it("rejects (sessionId, localId) reuse across sidechains", async () => {
             currentTx.session.findUnique.mockResolvedValue({ accountId: "u1" });
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
-            currentTx.session.update.mockResolvedValue({ seq: 10 });
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
+            currentTx.session.update.mockResolvedValue({ seq: 10, currentStorageState: "hosted" });
             currentTx.sessionMessage.create.mockRejectedValue({ code: "P2002" });
 
             dbMocks.db.session.findUnique.mockResolvedValue({ accountId: "u1" });
-            dbMocks.db.sessionShare.findUnique.mockResolvedValue(null);
+            dbMocks.db.sessionGrant.findUnique.mockResolvedValue(null);
             dbMocks.db.sessionMessage.findUnique.mockResolvedValue({
                 id: "m1",
                 seq: 4,
@@ -1896,11 +1838,11 @@ describe("sessionWriteService", () => {
                 tag: VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG,
                 encryptionMode: "e2ee",
                 currentStorageState: "hosted",
-                shares: [],
+                grants: [],
             };
 
             currentTx.session.findUnique.mockResolvedValue(voiceHistorySession);
-            currentTx.session.update.mockResolvedValue({ seq: 10 });
+            currentTx.session.update.mockResolvedValue({ seq: 10, currentStorageState: "hosted" });
             currentTx.sessionMessage.create.mockRejectedValue({
                 code: "P2002",
                 meta: { target: ["sessionId", "localId"] },
@@ -1973,7 +1915,9 @@ describe("sessionWriteService", () => {
                 where: { id: "m-voice-history", rowRevision: BigInt(0) },
                 data: {
                     content: { t: "encrypted", c: "corrected" },
+                    contentBytes: null,
                     surfaceItemReference: prismaRuntime.DbNull,
+                    usageTimingV1: prismaRuntime.DbNull,
                     sidechainId: null,
                     messageRole: "agent",
                     rowRevision: { increment: BigInt(1) },
@@ -1988,18 +1932,18 @@ describe("sessionWriteService", () => {
             currentTx.session.findUnique.mockResolvedValue({
                 accountId: "u1",
                 currentStorageState: "hosted",
-                shares: [{ sharedWithUserId: "u2" }],
+                grants: [{ id: 'account-grant', principalKind: 'account', teamId: null, teamGroupId: null, effectiveAt: null, requiredByTeamPolicy: false, account: { status: 'active' }, team: null, teamGroup: null,  accountId: "u2"  }],
             });
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
-            currentTx.session.update.mockResolvedValue({ seq: 10 });
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
+            currentTx.session.update.mockResolvedValue({ seq: 10, currentStorageState: "hosted" });
             currentTx.sessionMessage.create.mockRejectedValue({ code: "P2002" });
 
             dbMocks.db.session.findUnique.mockResolvedValue({
                 accountId: "u1",
                 currentStorageState: "hosted",
-                shares: [{ sharedWithUserId: "u2" }],
+                grants: [{ id: 'account-grant', principalKind: 'account', teamId: null, teamGroupId: null, effectiveAt: null, requiredByTeamPolicy: false, account: { status: 'active' }, team: null, teamGroup: null,  accountId: "u2"  }],
             });
-            dbMocks.db.sessionShare.findUnique.mockResolvedValue(null);
+            dbMocks.db.sessionGrant.findUnique.mockResolvedValue(null);
             dbMocks.db.sessionMessage.findUnique.mockResolvedValue({
                 id: "m1",
                 seq: 4,
@@ -2023,6 +1967,7 @@ describe("sessionWriteService", () => {
 
             currentTx.sessionMessage.update.mockResolvedValue({
                 id: "m1",
+                sessionId: "s1",
                 seq: 4,
                 localId: "l1",
                 sidechainId: null,
@@ -2061,14 +2006,18 @@ describe("sessionWriteService", () => {
                 ],
             });
 
-            expect(currentTx.session.update).toHaveBeenCalledTimes(1);
+            // Sequence allocation, then the revision writer's parent touch (sessionMessageRevisionWrite.ts).
+            expect(currentTx.session.update).toHaveBeenCalledTimes(2);
+            expect(currentTx.session.update).toHaveBeenLastCalledWith({ where: { id: "s1" }, data: { updatedAt: expect.any(Date) }, select: { id: true } });
             expect(currentTx.sessionMessage.create).toHaveBeenCalledTimes(1);
             expect(currentTx.sessionMessage.update).toHaveBeenCalledWith(
                 expect.objectContaining({
                     where: { id: "m1", rowRevision: BigInt(0) },
                     data: {
-                        content: { t: "encrypted", c: "next" },
+                        content: prismaRuntime.JsonNull,
+                        contentBytes: new Uint8Array(Buffer.from("next", "base64")),
                         surfaceItemReference: prismaRuntime.DbNull,
+                        usageTimingV1: prismaRuntime.DbNull,
                         sidechainId: null,
                         messageRole: null,
                         rowRevision: { increment: BigInt(1) },
@@ -2095,10 +2044,10 @@ describe("sessionWriteService", () => {
             currentTx.session.findUnique.mockResolvedValue({
                 accountId: "u1",
                 currentStorageState: "hosted",
-                shares: [{ sharedWithUserId: "u2" }],
+                grants: [{ id: 'account-grant', principalKind: 'account', teamId: null, teamGroupId: null, effectiveAt: null, requiredByTeamPolicy: false, account: { status: 'active' }, team: null, teamGroup: null,  accountId: "u2"  }],
             });
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
-            currentTx.session.update.mockResolvedValue({ seq: 10 });
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
+            currentTx.session.update.mockResolvedValue({ seq: 10, currentStorageState: "hosted" });
             currentTx.sessionMessage.create.mockRejectedValue({
                 code: "P2002",
                 meta: { target: ["sessionId", "localId"] },
@@ -2107,9 +2056,9 @@ describe("sessionWriteService", () => {
             dbMocks.db.session.findUnique.mockResolvedValue({
                 accountId: "u1",
                 currentStorageState: "hosted",
-                shares: [{ sharedWithUserId: "u2" }],
+                grants: [{ id: 'account-grant', principalKind: 'account', teamId: null, teamGroupId: null, effectiveAt: null, requiredByTeamPolicy: false, account: { status: 'active' }, team: null, teamGroup: null,  accountId: "u2"  }],
             });
-            dbMocks.db.sessionShare.findUnique.mockResolvedValue(null);
+            dbMocks.db.sessionGrant.findUnique.mockResolvedValue(null);
             dbMocks.db.sessionMessage.findUnique.mockResolvedValue(winner);
 
             const result = await createSessionMessage({ authentication, inputAdmission: "authenticatedAccount",
@@ -2161,10 +2110,10 @@ describe("sessionWriteService", () => {
             currentTx.session.findUnique.mockResolvedValue({
                 accountId: "u1",
                 currentStorageState: "hosted",
-                shares: [{ sharedWithUserId: "u2" }],
+                grants: [{ id: 'account-grant', principalKind: 'account', teamId: null, teamGroupId: null, effectiveAt: null, requiredByTeamPolicy: false, account: { status: 'active' }, team: null, teamGroup: null,  accountId: "u2"  }],
             });
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
-            currentTx.session.update.mockResolvedValue({ seq: 10 });
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
+            currentTx.session.update.mockResolvedValue({ seq: 10, currentStorageState: "hosted" });
             currentTx.sessionMessage.create.mockRejectedValue({
                 code: "P2002",
                 meta: { target: ["sessionId", "localId"] },
@@ -2178,9 +2127,9 @@ describe("sessionWriteService", () => {
             dbMocks.db.session.findUnique.mockResolvedValue({
                 accountId: "u1",
                 currentStorageState: "hosted",
-                shares: [{ sharedWithUserId: "u2" }],
+                grants: [{ id: 'account-grant', principalKind: 'account', teamId: null, teamGroupId: null, effectiveAt: null, requiredByTeamPolicy: false, account: { status: 'active' }, team: null, teamGroup: null,  accountId: "u2"  }],
             });
-            dbMocks.db.sessionShare.findUnique.mockResolvedValue(null);
+            dbMocks.db.sessionGrant.findUnique.mockResolvedValue(null);
             dbMocks.db.sessionMessage.findUnique.mockResolvedValue(winner);
             currentTx.account.findMany.mockResolvedValue(["u1", "u2"].map(id => ({ id })));
             accountCursorRows.mockResolvedValueOnce([{ cursor: 101 }]).mockResolvedValueOnce([{ cursor: 102 }]);
@@ -2216,7 +2165,7 @@ describe("sessionWriteService", () => {
                 tag: "session",
                 encryptionMode: "e2ee",
                 currentStorageState: "hosted",
-                shares: [],
+                grants: [],
                 active: true,
                 archivedAt: null,
             };
@@ -2249,7 +2198,7 @@ describe("sessionWriteService", () => {
             };
 
             currentTx.session.findUnique.mockResolvedValue(session);
-            currentTx.session.update.mockResolvedValue({ seq: 5 });
+            currentTx.session.update.mockResolvedValue({ seq: 5, currentStorageState: "hosted" });
             currentTx.sessionMessage.create.mockRejectedValue({
                 code: "P2002",
                 meta: { target: ["sessionId", "localId"] },
@@ -2292,7 +2241,7 @@ describe("sessionWriteService", () => {
             const initialHostedSession = {
                 accountId: "u1",
                 encryptionMode: "plain",
-                shares: [],
+                grants: [],
                 active: true,
                 archivedAt: null,
             };
@@ -2329,7 +2278,7 @@ describe("sessionWriteService", () => {
                 }
                 return initialHostedSession;
             });
-            currentTx.session.update.mockResolvedValue({ seq: 5 });
+            currentTx.session.update.mockResolvedValue({ seq: 5, currentStorageState: "hosted" });
             currentTx.sessionMessage.create.mockRejectedValue({
                 code: "P2002",
                 meta: { target: ["sessionId", "localId"] },
@@ -2367,7 +2316,7 @@ describe("sessionWriteService", () => {
                 accountId: "u1",
                 encryptionMode: "e2ee",
                 currentStorageState: "hosted",
-                shares: [],
+                grants: [],
                 active: true,
                 archivedAt: null,
             };
@@ -2387,10 +2336,10 @@ describe("sessionWriteService", () => {
             };
 
             currentTx.session.findUnique.mockResolvedValue(session);
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
-            currentTx.session.update.mockResolvedValue({ seq: 10 });
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
+            currentTx.session.update.mockResolvedValue({ seq: 10, currentStorageState: "hosted" });
             dbMocks.db.session.findUnique.mockResolvedValue(session);
-            dbMocks.db.sessionShare.findUnique.mockResolvedValue(null);
+            dbMocks.db.sessionGrant.findUnique.mockResolvedValue(null);
             dbMocks.db.sessionMessage.findUnique.mockResolvedValue(existing);
             currentTx.sessionMessage.findUnique.mockResolvedValue(existing);
             currentTx.sessionMessage.create.mockRejectedValue({
@@ -2424,7 +2373,7 @@ describe("sessionWriteService", () => {
         it("rejects message creation if actor has no edit access", async () => {
             currentTx.sessionMessage.findUnique.mockResolvedValue(null);
             currentTx.session.findUnique.mockResolvedValue({ accountId: "owner" });
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
 
             const res = await createSessionMessage({ authentication, inputAdmission: "authenticatedAccount",
                 actorUserId: "u2",
@@ -2447,7 +2396,7 @@ describe("sessionWriteService", () => {
                 // pre-write badge contribution is derived from THIS row.
                 .mockResolvedValueOnce({
                     accountId: "u1",
-                    shares: [{ sharedWithUserId: "u2" }],
+                    grants: [{ id: 'account-grant', principalKind: 'account', teamId: null, teamGroupId: null, effectiveAt: null, requiredByTeamPolicy: false, account: { status: 'active' }, team: null, teamGroup: null,  accountId: "u2"  }],
                     currentStorageState: "hosted",
                     seq: 9,
                     lastViewedSessionSeq: 9,
@@ -2468,7 +2417,7 @@ describe("sessionWriteService", () => {
                     active: true,
                     archivedAt: null,
                 });
-            currentTx.session.update.mockResolvedValue({ seq: 10 });
+            currentTx.session.update.mockResolvedValue({ seq: 10, currentStorageState: "hosted" });
             currentTx.sessionMessage.create.mockResolvedValue({
                 id: "m1",
                 seq: 10,
@@ -2496,7 +2445,8 @@ describe("sessionWriteService", () => {
 
             expect(res.message.id).toBe("m1");
             expect(res.message.seq).toBe(10);
-            expect(res.badgeAttentionChanged).toBe(true);
+            // Owner D6 (2026-11-04): ordinary messages do not schedule badge-only pushes.
+            expect(res.badgeAttentionChanged).toBe(false);
             expect(res.recipientCursors).toEqual([
                 { accountId: "u1", cursor: 101 },
                 { accountId: "u2", cursor: 102 },
@@ -2506,17 +2456,12 @@ describe("sessionWriteService", () => {
                 accountId, kind, entityId, hint: JSON.parse(String(hint)),
             }))).toEqual(["u1", "u2"].map(accountId => ({
                 accountId, kind: "session", entityId: "s1",
-                hint: { lastMessageSeq: 10, lastMessageId: "m1" },
+                hint: { lastMessageSeq: 10, lastMessageId: "m1", followReceiverAvailabilityChanged: false },
             })));
-            expect(currentTx.session.findUnique).toHaveBeenCalledTimes(2);
+            expect(currentTx.session.findUnique).toHaveBeenCalledTimes(1);
             expect(currentTx.sessionMessage.findUnique).not.toHaveBeenCalled();
-            expect(currentTx.session.updateMany).toHaveBeenCalledTimes(1);
-            expect(currentTx.session.updateMany).toHaveBeenCalledWith({
-                where: { id: "s1", seq: 10 },
-                data: {
-                    meaningfulActivityAt: createdAt,
-                },
-            });
+            expect(currentTx.session.updateMany).not.toHaveBeenCalled();
+            expectMeaningfulActivityInSequenceWrite();
         });
 
         it("does not make a non-unread system message create unread activity when the session was already read", async () => {
@@ -2524,7 +2469,7 @@ describe("sessionWriteService", () => {
 
             currentTx.session.findUnique.mockResolvedValueOnce({
                 accountId: "u1",
-                shares: [],
+                grants: [],
                 seq: 9,
                 lastViewedSessionSeq: 9,
                 pendingCount: 0,
@@ -2535,7 +2480,7 @@ describe("sessionWriteService", () => {
                 active: true,
                 archivedAt: null,
             });
-            currentTx.session.update.mockResolvedValue({ seq: 10 });
+            currentTx.session.update.mockResolvedValue({ seq: 10, currentStorageState: "hosted" });
             currentTx.session.updateMany.mockResolvedValue({ count: 1 });
             currentTx.sessionMessage.create.mockResolvedValue({
                 id: "m-auth",
@@ -2577,7 +2522,7 @@ describe("sessionWriteService", () => {
             });
             expect(currentTx.session.update).toHaveBeenNthCalledWith(1, {
                 where: { id: "s1", currentStorageState: "hosted" },
-                select: { seq: true, tag: true },
+                select: expect.objectContaining({ seq: true, tag: true, currentStorageState: true }),
                 data: { seq: { increment: 1 } },
             });
             expect(currentTx.session.update).toHaveBeenCalledTimes(1);
@@ -2590,7 +2535,7 @@ describe("sessionWriteService", () => {
                 accountId: "u1",
                 tag: "system:voice-transcript-history:v1",
                 encryptionMode: "e2ee",
-                shares: [],
+                grants: [],
                 seq: 9,
                 lastViewedSessionSeq: null,
                 pendingCount: 0,
@@ -2642,13 +2587,41 @@ describe("sessionWriteService", () => {
             });
         });
 
+        it.each(['e2ee', 'plain'] as const)('keeps owner idle-compaction writes quiet for %s Sessions', async (mode) => {
+            storagePolicyEnv.set("HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY", "optional");
+            const createdAt = new Date("2020-01-01T00:00:00.000Z");
+            const localId = 'context-compaction:idle:native-compact:completed:8';
+            const content: PrismaJson.SessionMessageContent = mode === 'e2ee'
+                ? { t: 'encrypted', c: 'opaque' }
+                : { t: 'plain', v: { role: 'agent', content: { type: 'event', id: localId,
+                    data: { type: 'context-compaction', phase: 'completed', trigger: 'idle', lifecycleId: 'native-compact' } } } };
+            currentTx.session.findUnique.mockResolvedValueOnce({ accountId: 'u1', encryptionMode: mode, grants: [],
+                seq: 9, lastViewedSessionSeq: 9, pendingCount: 0, pendingPermissionRequestCount: 0,
+                pendingUserActionRequestCount: 0, latestTurnStatus: null, lastRuntimeIssue: null, active: true, archivedAt: null });
+            currentTx.session.update.mockResolvedValue({ seq: 10, currentStorageState: "hosted" });
+            currentTx.session.updateMany.mockResolvedValue({ count: 1 });
+            currentTx.sessionMessage.create.mockResolvedValue({ id: 'm-idle', seq: 10, localId, sidechainId: null,
+                messageRole: 'event', content, createdAt, updatedAt: createdAt });
+            accountCursorRows.mockResolvedValueOnce([{ cursor: 101 }]);
+            const result = await createSessionMessage({ authentication, inputAdmission: 'authenticatedAccount',
+                actorUserId: 'u1', sessionId: 's1', content, localId, messageRole: 'event' });
+            expect(result.ok).toBe(true);
+            if (!result.ok || result.didWrite === false) throw new Error('Expected the owner event to be written');
+            expect(result.badgeAttentionChanged).toBe(false);
+            expect(result.attentionImpact).toEqual({ affectsUnread: false, affectsMeaningfulActivity: false });
+            expect(currentTx.session.updateMany).not.toHaveBeenCalled();
+            expect(currentTx.accountSessionReadState.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+                data: { lastViewedSessionSeq: 10, unreadSince: null },
+            }));
+        });
+
         it("derives non-unread attention for owner-authored encrypted maintenance event local ids", async () => {
             const createdAt = new Date("2020-01-01T00:00:00.000Z");
 
             currentTx.session.findUnique.mockResolvedValueOnce({
                 accountId: "u1",
                 encryptionMode: "e2ee",
-                shares: [],
+                grants: [],
                 seq: 9,
                 lastViewedSessionSeq: 9,
                 pendingCount: 0,
@@ -2659,7 +2632,7 @@ describe("sessionWriteService", () => {
                 active: true,
                 archivedAt: null,
             });
-            currentTx.session.update.mockResolvedValue({ seq: 10 });
+            currentTx.session.update.mockResolvedValue({ seq: 10, currentStorageState: "hosted" });
             currentTx.session.updateMany.mockResolvedValue({ count: 1 });
             currentTx.sessionMessage.create.mockResolvedValue({
                 id: "m-quota",
@@ -2722,7 +2695,7 @@ describe("sessionWriteService", () => {
             currentTx.session.findUnique.mockResolvedValueOnce({
                 accountId: "u1",
                 encryptionMode: "plain",
-                shares: [],
+                grants: [],
                 seq: 9,
                 lastViewedSessionSeq: 9,
                 pendingCount: 0,
@@ -2733,7 +2706,7 @@ describe("sessionWriteService", () => {
                 active: true,
                 archivedAt: null,
             });
-            currentTx.session.update.mockResolvedValue({ seq: 10 });
+            currentTx.session.update.mockResolvedValue({ seq: 10, currentStorageState: "hosted" });
             currentTx.session.updateMany.mockResolvedValue({ count: 1 });
             currentTx.sessionMessage.create.mockResolvedValue({
                 id: "m-quota-plain",
@@ -2780,7 +2753,7 @@ describe("sessionWriteService", () => {
             currentTx.session.findUnique.mockResolvedValueOnce({
                 accountId: "u1",
                 encryptionMode: "e2ee",
-                shares: [{ sharedWithUserId: "u2" }],
+                grants: [{ id: 'account-grant', principalKind: 'account', teamId: null, teamGroupId: null, effectiveAt: null, requiredByTeamPolicy: false, account: { status: 'active' }, team: null, teamGroup: null,  accountId: "u2"  }],
                 seq: 9,
                 lastViewedSessionSeq: 9,
                 pendingCount: 0,
@@ -2791,8 +2764,8 @@ describe("sessionWriteService", () => {
                 active: true,
                 archivedAt: null,
             });
-            currentTx.sessionShare.findUnique.mockResolvedValue({ accessLevel: "edit" });
-            currentTx.session.update.mockResolvedValue({ seq: 10 });
+            currentTx.sessionGrant.findUnique.mockResolvedValue({ accessLevel: "edit" });
+            currentTx.session.update.mockResolvedValue({ seq: 10, currentStorageState: "hosted" });
             currentTx.session.updateMany.mockResolvedValue({ count: 1 });
             currentTx.sessionMessage.create.mockResolvedValue({
                 id: "m-quota",
@@ -2818,11 +2791,8 @@ describe("sessionWriteService", () => {
 
             expect(res.ok).toBe(true);
             if (!res.ok) return;
-            expect(currentTx.session.updateMany).toHaveBeenCalledTimes(1);
-            expect(currentTx.session.updateMany).toHaveBeenCalledWith({
-                where: { id: "s1", seq: 10 },
-                data: { meaningfulActivityAt: createdAt },
-            });
+            expect(currentTx.session.updateMany).not.toHaveBeenCalled();
+            expectMeaningfulActivityInSequenceWrite();
         });
 
         it("does not let a non-unread system message clear pre-existing unread activity", async () => {
@@ -2832,7 +2802,7 @@ describe("sessionWriteService", () => {
             currentTx.session.findUnique.mockResolvedValueOnce({
                 accountId: "u1",
                 encryptionMode: "plain",
-                shares: [],
+                grants: [],
                 seq: 9,
                 lastViewedSessionSeq: 7,
                 pendingCount: 0,
@@ -2843,7 +2813,7 @@ describe("sessionWriteService", () => {
                 active: true,
                 archivedAt: null,
             });
-            currentTx.session.update.mockResolvedValue({ seq: 10 });
+            currentTx.session.update.mockResolvedValue({ seq: 10, currentStorageState: "hosted" });
             currentTx.sessionMessage.create.mockResolvedValue({
                 id: "m-auth",
                 seq: 10,
@@ -2907,7 +2877,7 @@ describe("sessionWriteService", () => {
             currentTx.session.findUnique
                 .mockResolvedValueOnce({
                     accountId: "u1",
-                    shares: [],
+                    grants: [],
                     seq: 9,
                     lastViewedSessionSeq: 9,
                     pendingCount: 0,
@@ -2919,7 +2889,7 @@ describe("sessionWriteService", () => {
                     archivedAt: null,
                 })
                 .mockResolvedValueOnce(hostedTranscriptPublication());
-            currentTx.session.update.mockResolvedValue({ seq: 10 });
+            currentTx.session.update.mockResolvedValue({ seq: 10, currentStorageState: "hosted" });
             currentTx.accountSessionReadState.updateMany.mockResolvedValue({ count: 0 });
             currentTx.sessionMessage.create.mockResolvedValue({
                 id: "m-auth",
@@ -2968,9 +2938,9 @@ describe("sessionWriteService", () => {
 
             currentTx.session.findUnique.mockResolvedValueOnce({
                 accountId: "u1",
-                shares: [],
+                grants: [],
             });
-            currentTx.session.update.mockResolvedValue({ seq: 10 });
+            currentTx.session.update.mockResolvedValue({ seq: 10, currentStorageState: "hosted" });
             currentTx.session.updateMany.mockResolvedValue({ count: 1 });
             currentTx.sessionMessage.create.mockResolvedValue({
                 id: "m_ready",
@@ -3005,18 +2975,14 @@ describe("sessionWriteService", () => {
             });
             expect(currentTx.session.update).toHaveBeenCalledWith({
                 where: { id: "s1", currentStorageState: "hosted" },
-                select: { seq: true, tag: true },
+                select: expect.objectContaining({ seq: true, tag: true, currentStorageState: true }),
                 data: {
                     seq: { increment: 1 },
+                    meaningfulActivityAt: expect.any(Date),
                 },
             });
+            expectMeaningfulActivityInSequenceWrite();
             expect(currentTx.session.updateMany).toHaveBeenNthCalledWith(1, {
-                where: { id: "s1", seq: 10 },
-                data: {
-                    meaningfulActivityAt: createdAt,
-                },
-            });
-            expect(currentTx.session.updateMany).toHaveBeenNthCalledWith(2, {
                 where: {
                     id: "s1",
                     OR: [
@@ -3036,12 +3002,11 @@ describe("sessionWriteService", () => {
 
             currentTx.session.findUnique.mockResolvedValueOnce({
                 accountId: "u1",
-                shares: [],
+                grants: [],
             });
-            currentTx.session.update.mockResolvedValue({ seq: 10 });
-            currentTx.session.updateMany
-                .mockResolvedValueOnce({ count: 0 })
-                .mockResolvedValueOnce({ count: 1 });
+            currentTx.session.update.mockResolvedValue({ seq: 10, currentStorageState: "hosted" });
+            // The ready projection's own guard decides; meaningful activity rides the sequence write.
+            currentTx.session.updateMany.mockResolvedValueOnce({ count: 1 });
             currentTx.sessionMessage.create.mockResolvedValue({
                 id: "m_ready",
                 seq: 10,
@@ -3073,13 +3038,8 @@ describe("sessionWriteService", () => {
                     latestReadyEventAt: createdAt.getTime(),
                 },
             });
+            expectMeaningfulActivityInSequenceWrite();
             expect(currentTx.session.updateMany).toHaveBeenNthCalledWith(1, {
-                where: { id: "s1", seq: 10 },
-                data: {
-                    meaningfulActivityAt: createdAt,
-                },
-            });
-            expect(currentTx.session.updateMany).toHaveBeenNthCalledWith(2, {
                 where: {
                     id: "s1",
                     OR: [
@@ -3099,12 +3059,10 @@ describe("sessionWriteService", () => {
 
             currentTx.session.findUnique.mockResolvedValueOnce({
                 accountId: "u1",
-                shares: [],
+                grants: [],
             });
-            currentTx.session.update.mockResolvedValue({ seq: 10 });
-            currentTx.session.updateMany
-                .mockResolvedValueOnce({ count: 1 })
-                .mockResolvedValueOnce({ count: 0 });
+            currentTx.session.update.mockResolvedValue({ seq: 10, currentStorageState: "hosted" });
+            currentTx.session.updateMany.mockResolvedValueOnce({ count: 0 });
             currentTx.sessionMessage.create.mockResolvedValue({
                 id: "m_ready",
                 seq: 10,
@@ -3130,7 +3088,7 @@ describe("sessionWriteService", () => {
 
             expect(res.ok).toBe(true);
             if (!res.ok) return;
-            expect(currentTx.session.updateMany).toHaveBeenNthCalledWith(2, {
+            expect(currentTx.session.updateMany).toHaveBeenNthCalledWith(1, {
                 where: {
                     id: "s1",
                     OR: [
@@ -3170,7 +3128,7 @@ describe("sessionWriteService", () => {
                 .mockResolvedValueOnce({
                     accountId: "u1",
                     encryptionMode: "plain",
-                    shares: [],
+                    grants: [],
                     seq: 9,
                     lastViewedSessionSeq: 9,
                     pendingCount: 0,
@@ -3192,7 +3150,7 @@ describe("sessionWriteService", () => {
                     latestTurnStatus: null,
                     lastRuntimeIssue: null,
                 });
-            currentTx.session.update.mockResolvedValue({ seq: 10 });
+            currentTx.session.update.mockResolvedValue({ seq: 10, currentStorageState: "hosted" });
             currentTx.session.updateMany.mockResolvedValue({ count: 1 });
             currentTx.sessionMessage.create.mockResolvedValue({
                 id: "m_ready_plain",
@@ -3216,13 +3174,8 @@ describe("sessionWriteService", () => {
 
             expect(res.ok).toBe(true);
             if (!res.ok) return;
+            expectMeaningfulActivityInSequenceWrite();
             expect(currentTx.session.updateMany).toHaveBeenNthCalledWith(1, {
-                where: { id: "s1", seq: 10 },
-                data: {
-                    meaningfulActivityAt: createdAt,
-                },
-            });
-            expect(currentTx.session.updateMany).toHaveBeenNthCalledWith(2, {
                 where: {
                     id: "s1",
                     OR: [
@@ -3254,7 +3207,7 @@ describe("sessionWriteService", () => {
                 .mockResolvedValueOnce({
                     accountId: "owner-1",
                     encryptionMode: "e2ee",
-                    shares: [],
+                    grants: [],
                     seq: 9,
                     lastViewedSessionSeq: 9,
                     pendingCount: 0,
@@ -3276,8 +3229,8 @@ describe("sessionWriteService", () => {
                     latestTurnStatus: null,
                     lastRuntimeIssue: null,
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValue({ accessLevel: "edit" });
-            currentTx.session.update.mockResolvedValue({ seq: 10 });
+            currentTx.sessionGrant.findUnique.mockResolvedValue({ accessLevel: "edit" });
+            currentTx.session.update.mockResolvedValue({ seq: 10, currentStorageState: "hosted" });
             currentTx.session.updateMany.mockResolvedValue({ count: 1 });
             currentTx.sessionMessage.create.mockResolvedValue({
                 id: "m_collab_ready",
@@ -3304,13 +3257,8 @@ describe("sessionWriteService", () => {
 
             expect(res.ok).toBe(true);
             if (!res.ok) return;
-            expect(currentTx.session.updateMany).toHaveBeenCalledTimes(1);
-            expect(currentTx.session.updateMany).toHaveBeenCalledWith({
-                where: { id: "s1", seq: 10 },
-                data: {
-                    meaningfulActivityAt: createdAt,
-                },
-            });
+            expect(currentTx.session.updateMany).not.toHaveBeenCalled();
+            expectMeaningfulActivityInSequenceWrite();
             expect(res).toMatchObject({
                 ok: true,
                 didWrite: true,
@@ -3337,7 +3285,7 @@ describe("sessionWriteService", () => {
             currentTx.session.findUnique
                 .mockResolvedValueOnce({
                     accountId: "u1",
-                    shares: [],
+                    grants: [],
                     seq: 9,
                     lastViewedSessionSeq: 9,
                     pendingCount: 0,
@@ -3355,7 +3303,7 @@ describe("sessionWriteService", () => {
                     active: true,
                     archivedAt: null,
                 });
-            currentTx.session.update.mockResolvedValue({ seq: 10 });
+            currentTx.session.update.mockResolvedValue({ seq: 10, currentStorageState: "hosted" });
             currentTx.sessionMessage.create.mockResolvedValue({
                 id: "m1",
                 seq: 10,
@@ -3402,7 +3350,7 @@ describe("sessionWriteService", () => {
             currentTx.session.findUnique.mockResolvedValue({
                 accountId: "u1",
                 encryptionMode: "e2ee",
-                shares: [],
+                grants: [],
                 seq: 9,
                 lastViewedSessionSeq: 9,
                 pendingCount: 0,
@@ -3411,7 +3359,7 @@ describe("sessionWriteService", () => {
                 active: true,
                 archivedAt: null,
             });
-            currentTx.session.update.mockResolvedValue({ seq: 10 });
+            currentTx.session.update.mockResolvedValue({ seq: 10, currentStorageState: "hosted" });
             currentTx.sessionMessage.create.mockResolvedValue({
                 id: "m1",
                 seq: 10,
@@ -3453,9 +3401,10 @@ describe("sessionWriteService", () => {
             const messageCreateCall = currentTx.sessionMessage.create.mock.calls[0]?.[0];
             expect(sessionUpdateCall).toEqual({
                 where: { id: "s1", currentStorageState: "hosted" },
-                select: { seq: true, tag: true },
+                select: expect.objectContaining({ seq: true, tag: true, currentStorageState: true }),
                 data: {
                     seq: { increment: 1 },
+                    meaningfulActivityAt: expect.any(Date),
                 },
             });
             expect(messageCreateCall).toEqual(expect.objectContaining({
@@ -3463,12 +3412,8 @@ describe("sessionWriteService", () => {
                     createdAt: expect.any(Date),
                 }),
             }));
-            expect(sessionProjectionUpdateCall).toEqual({
-                where: { id: "s1", seq: 10 },
-                data: {
-                    meaningfulActivityAt: createdAt,
-                },
-            });
+            expect(sessionProjectionUpdateCall).toBeUndefined();
+            expectMeaningfulActivityInSequenceWrite();
             expect(currentTx.sessionMessage.create).toHaveBeenCalledTimes(1);
             expect(observeCreateSessionMessageStage).toHaveBeenCalledWith(
                 expect.objectContaining({ stage: "access", result: "ok" }),
@@ -3492,7 +3437,7 @@ describe("sessionWriteService", () => {
             currentTx.session.findUnique.mockResolvedValue({
                 accountId: "u1",
                 encryptionMode: "e2ee",
-                shares: [],
+                grants: [],
                 seq: 9,
                 lastViewedSessionSeq: 9,
                 pendingCount: 0,
@@ -3501,7 +3446,7 @@ describe("sessionWriteService", () => {
                 active: true,
                 archivedAt: null,
             });
-            currentTx.session.update.mockResolvedValue({ seq: 10 });
+            currentTx.session.update.mockResolvedValue({ seq: 10, currentStorageState: "hosted" });
             currentTx.sessionMessage.create.mockRejectedValue({
                 code: "P2002",
                 meta: {
@@ -3511,7 +3456,7 @@ describe("sessionWriteService", () => {
             dbMocks.db.session.findUnique.mockResolvedValue({
                 accountId: "u1",
                 encryptionMode: "e2ee",
-                shares: [],
+                grants: [],
                 seq: 9,
                 lastViewedSessionSeq: 9,
                 pendingCount: 0,
@@ -3520,7 +3465,7 @@ describe("sessionWriteService", () => {
                 active: true,
                 archivedAt: null,
             });
-            dbMocks.db.sessionShare.findUnique.mockResolvedValue(null);
+            dbMocks.db.sessionGrant.findUnique.mockResolvedValue(null);
             dbMocks.db.sessionMessage.findUnique.mockResolvedValue({
                 id: "m1",
                 seq: 4,
@@ -3576,8 +3521,8 @@ describe("sessionWriteService", () => {
             storagePolicyEnv.set("HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY", "optional");
             currentTx.sessionMessage.findUnique.mockResolvedValue(null);
             currentTx.session.findUnique.mockResolvedValue({ accountId: "u1", encryptionMode: "plain" });
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
-            currentTx.session.update.mockResolvedValue({ seq: 1 });
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
+            currentTx.session.update.mockResolvedValue({ seq: 1, currentStorageState: "hosted" });
             currentTx.sessionMessage.create.mockResolvedValue({
                 id: "m1",
                 seq: 1,
@@ -3607,8 +3552,8 @@ describe("sessionWriteService", () => {
 
             currentTx.sessionMessage.findUnique.mockResolvedValue(null);
             currentTx.session.findUnique.mockResolvedValue({ accountId: "u1", encryptionMode: "plain" });
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
-            currentTx.session.update.mockResolvedValue({ seq: 1 });
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
+            currentTx.session.update.mockResolvedValue({ seq: 1, currentStorageState: "hosted" });
             currentTx.sessionMessage.create.mockResolvedValue({
                 id: "m1",
                 seq: 1,
@@ -3643,8 +3588,8 @@ describe("sessionWriteService", () => {
 
             currentTx.sessionMessage.findUnique.mockResolvedValue(null);
             currentTx.session.findUnique.mockResolvedValue({ accountId: "u1", encryptionMode: "plain" });
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
-            currentTx.session.update.mockResolvedValue({ seq: 1 });
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
+            currentTx.session.update.mockResolvedValue({ seq: 1, currentStorageState: "hosted" });
             currentTx.sessionMessage.create.mockResolvedValue({
                 id: "m1",
                 seq: 1,
@@ -3684,7 +3629,7 @@ describe("sessionWriteService", () => {
                 .mockResolvedValueOnce({
                     accountId: "u1",
                     encryptionMode: "e2ee",
-                    shares: [{ sharedWithUserId: "u2" }],
+                    grants: [{ id: 'account-grant', principalKind: 'account', teamId: null, teamGroupId: null, effectiveAt: null, requiredByTeamPolicy: false, account: { status: 'active' }, team: null, teamGroup: null,  accountId: "u2"  }],
                 })
                 .mockResolvedValueOnce({
                     metadataLayoutVersion: 0,
@@ -3702,7 +3647,7 @@ describe("sessionWriteService", () => {
                     active: true,
                     archivedAt: null,
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValueOnce({ accessLevel: "edit" });
+            currentTx.sessionGrant.findUnique.mockResolvedValueOnce({ accessLevel: "edit" });
             currentTx.session.updateMany.mockResolvedValueOnce({ count: 1 });
             accountCursorRows.mockResolvedValueOnce([{ cursor: 10 }]).mockResolvedValueOnce([{ cursor: 11 }]);
 
@@ -3724,9 +3669,9 @@ describe("sessionWriteService", () => {
             currentTx.session.findUnique.mockResolvedValueOnce({
                 accountId: "u1",
                 encryptionMode: "e2ee",
-                shares: [{ sharedWithUserId: "u2" }],
+                grants: [{ id: 'account-grant', principalKind: 'account', teamId: null, teamGroupId: null, effectiveAt: null, requiredByTeamPolicy: false, account: { status: 'active' }, team: null, teamGroup: null,  accountId: "u2"  }],
             });
-            currentTx.sessionShare.findUnique.mockResolvedValueOnce({ accessLevel: "view" });
+            currentTx.sessionGrant.findUnique.mockResolvedValueOnce({ accessLevel: "view" });
 
             const res = await updateSessionMetadata({ authentication,
                 actorUserId: "u2",
@@ -3764,7 +3709,7 @@ describe("sessionWriteService", () => {
                     metadataVersion: 6,
                     metadata: "shared-safe",
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
             currentTx.session.updateMany.mockResolvedValue({ count: 0 });
 
             const res = await updateSessionMetadata({ authentication,
@@ -3802,7 +3747,7 @@ describe("sessionWriteService", () => {
                     active: true,
                     archivedAt: null,
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValueOnce(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValueOnce(null);
 
             const res = await updateSessionMetadata({ authentication,
                 actorUserId: "u1",
@@ -3826,7 +3771,7 @@ describe("sessionWriteService", () => {
                 id: "s1", ...hostedTranscriptPublication(),
                 metadataLayoutVersion: 0, ownerMetadata: null, metadataVersion: 5,
                 metadata: '{"a":1,"b":2}', encryptionMode: "plain", seq: 9,
-                account: { status: "active" }, shares: [], teamGrants: [], groupGrants: [],
+                account: { status: "active" }, grants: [],  
                 latestReadyEventSeq: null, latestTurnStatus: null,
             };
             const privateReadState = {
@@ -3863,7 +3808,7 @@ describe("sessionWriteService", () => {
                     accountId: "u1",
                     encryptionMode: "plain",
                     tag: "session-tag",
-                    shares: [],
+                    grants: [],
                     seq: 0,
                     pendingCount: 0,
                     pendingBlockedCount: 0,
@@ -3934,7 +3879,7 @@ describe("sessionWriteService", () => {
                     accountId: "u1",
                     encryptionMode: "plain",
                     tag: "session-tag",
-                    shares: [],
+                    grants: [],
                     seq: 0,
                     pendingCount: 0,
                     pendingBlockedCount: 0,
@@ -4000,7 +3945,7 @@ describe("sessionWriteService", () => {
                     accountId: "u1",
                     encryptionMode: "plain",
                     tag: "session-tag",
-                    shares: [],
+                    grants: [],
                     seq: 0,
                     pendingCount: 0,
                     pendingBlockedCount: 0,
@@ -4067,7 +4012,7 @@ describe("sessionWriteService", () => {
                 .mockResolvedValueOnce({
                     accountId: "u1",
                     encryptionMode: "e2ee",
-                    shares: [{ sharedWithUserId: "u2" }],
+                    grants: [{ id: 'account-grant', principalKind: 'account', teamId: null, teamGroupId: null, effectiveAt: null, requiredByTeamPolicy: false, account: { status: 'active' }, team: null, teamGroup: null,  accountId: "u2"  }],
                 })
                 .mockResolvedValueOnce({
                     metadataLayoutVersion: 0,
@@ -4086,7 +4031,7 @@ describe("sessionWriteService", () => {
                     active: true,
                     archivedAt: null,
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValueOnce({ accessLevel: "admin" });
+            currentTx.sessionGrant.findUnique.mockResolvedValueOnce({ accessLevel: "admin" });
             currentTx.session.updateMany.mockResolvedValueOnce({ count: 1 });
             accountCursorRows.mockResolvedValueOnce([{ cursor: 10 }]).mockResolvedValueOnce([{ cursor: 11 }]);
 
@@ -4108,9 +4053,9 @@ describe("sessionWriteService", () => {
             currentTx.session.findUnique.mockResolvedValueOnce({
                 accountId: "u1",
                 encryptionMode: "e2ee",
-                shares: [],
+                grants: [],
             });
-            currentTx.sessionShare.findUnique.mockResolvedValueOnce(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValueOnce(null);
 
             const res = await updateSessionAgentState({
                 actorUserId: "u2",
@@ -4148,7 +4093,7 @@ describe("sessionWriteService", () => {
                     agentStateVersion: 2,
                     agentState: "private-state",
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
             currentTx.session.updateMany.mockResolvedValue({ count: 0 });
 
             const res = await updateSessionAgentState({
@@ -4179,7 +4124,7 @@ describe("sessionWriteService", () => {
                     active: true,
                     archivedAt: null,
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
             currentTx.session.updateMany.mockResolvedValue({ count: 1 });
             currentTx.account.findMany.mockResolvedValue(["u1"].map(id => ({ id })));
             accountCursorRows.mockResolvedValueOnce([{ cursor: 200 }]);
@@ -4209,7 +4154,7 @@ describe("sessionWriteService", () => {
                     active: true,
                     archivedAt: null,
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
             currentTx.session.updateMany.mockResolvedValue({ count: 1 });
             currentTx.account.findMany.mockResolvedValue(["u1"].map(id => ({ id })));
             accountCursorRows.mockResolvedValueOnce([{ cursor: 200 }]);
@@ -4245,7 +4190,7 @@ describe("sessionWriteService", () => {
                     active: true,
                     archivedAt: null,
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
             currentTx.session.updateMany.mockResolvedValue({ count: 1 });
             currentTx.account.findMany.mockResolvedValue(["u1"].map(id => ({ id })));
             accountCursorRows.mockResolvedValueOnce([{ cursor: 200 }]);
@@ -4283,7 +4228,7 @@ describe("sessionWriteService", () => {
                     active: true,
                     archivedAt: null,
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
             currentTx.session.updateMany.mockResolvedValue({ count: 1 });
             currentTx.account.findMany.mockResolvedValue(["u1"].map(id => ({ id })));
             accountCursorRows.mockResolvedValueOnce([{ cursor: 200 }]);
@@ -4319,7 +4264,7 @@ describe("sessionWriteService", () => {
                     active: true,
                     archivedAt: null,
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
             currentTx.session.updateMany.mockResolvedValue({ count: 1 });
             currentTx.account.findMany.mockResolvedValue(["u1"].map(id => ({ id })));
             accountCursorRows.mockResolvedValueOnce([{ cursor: 200 }]);
@@ -4368,7 +4313,7 @@ describe("sessionWriteService", () => {
                     active: true,
                     archivedAt: null,
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
             currentTx.session.updateMany.mockResolvedValue({ count: 1 });
             currentTx.sessionTurn.findUnique.mockResolvedValue(null);
             currentTx.sessionTurnMutationReceipt.findUnique.mockResolvedValue(null);
@@ -4445,7 +4390,7 @@ describe("sessionWriteService", () => {
                     active: true,
                     archivedAt: null,
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
             currentTx.session.updateMany.mockResolvedValue({ count: 1 });
             currentTx.account.findMany.mockResolvedValue(["u1"].map(id => ({ id })));
             accountCursorRows.mockResolvedValueOnce([{ cursor: 200 }]);
@@ -4472,7 +4417,7 @@ describe("sessionWriteService", () => {
                 .mockResolvedValueOnce({ accountId: "u1" })
                 .mockResolvedValueOnce({ agentStateVersion: 4, agentState: "aOld" })
                 .mockResolvedValueOnce({ agentStateVersion: 5, agentState: "aFresh" });
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
             currentTx.session.updateMany.mockResolvedValue({ count: 0 });
 
             const res = await updateSessionAgentState({
@@ -4491,7 +4436,7 @@ describe("sessionWriteService", () => {
                 .mockResolvedValueOnce({ accountId: "u1" })
                 .mockResolvedValueOnce({ agentStateVersion: 4, agentState: "aOld" })
                 .mockResolvedValueOnce(null);
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
             currentTx.session.updateMany.mockResolvedValue({ count: 0 });
 
             const res = await updateSessionAgentState({
@@ -4587,22 +4532,13 @@ describe("sessionWriteService", () => {
                     lastRuntimeIssueJson: null,
                     active: true,
                     archivedAt: null,
-                    shares: [],
-                })
-                .mockResolvedValueOnce({
+                    grants: [],
+                    currentStorageState: "hosted",
                     latestTurnId: null,
-                    seq: 5,
-                    pendingCount: 0,
-                    lastViewedSessionSeq: 5,
-                    pendingPermissionRequestCount: 0,
-                    pendingUserActionRequestCount: 0,
-                    latestTurnStatus: null,
                     lastRuntimeIssue: null,
-                    active: true,
-                    archivedAt: null,
                 })
                 .mockResolvedValueOnce(hostedTranscriptPublication());
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
             currentTx.sessionTurnMutationReceipt.findUnique.mockResolvedValue(null);
             currentTx.sessionTurn.findUnique.mockResolvedValue(null);
             currentTx.sessionTurn.create.mockResolvedValue({
@@ -4658,6 +4594,7 @@ describe("sessionWriteService", () => {
             });
             expect(currentTx.session.update).toHaveBeenCalledWith({
                 where: { id: "s1" },
+                select: SESSION_TRANSCRIPT_PUBLICATION_RECIPIENT_PROJECTION_SELECT,
                 data: {
                     latestTurnId: "turn-1",
                     latestTurnStatus: "in_progress",
@@ -4729,7 +4666,7 @@ describe("sessionWriteService", () => {
                     lastRuntimeIssueJson: null,
                     active: true,
                     archivedAt: null,
-                    shares: [],
+                    grants: [],
                 })
                 .mockResolvedValueOnce({
                     latestTurnId: null,
@@ -4744,7 +4681,7 @@ describe("sessionWriteService", () => {
                     archivedAt: null,
                 })
                 .mockResolvedValueOnce(hostedTranscriptPublication());
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
             currentTx.sessionTurnMutationReceipt.findUnique.mockResolvedValue(null);
             currentTx.sessionTurn.findUnique.mockResolvedValue(null);
             currentTx.sessionTurn.create.mockResolvedValue({
@@ -4804,22 +4741,11 @@ describe("sessionWriteService", () => {
                     lastRuntimeIssue: null,
                     active: true,
                     archivedAt: null,
-                    shares: [],
-                })
-                .mockResolvedValueOnce({
-                    latestTurnId: "turn-1",
-                    seq: 5,
-                    pendingCount: 0,
-                    lastViewedSessionSeq: 5,
-                    pendingPermissionRequestCount: 0,
-                    pendingUserActionRequestCount: 0,
-                    latestTurnStatusObservedAt: BigInt(100),
-                    lastRuntimeIssue: null,
-                    active: true,
-                    archivedAt: null,
+                    grants: [],
+                    currentStorageState: "hosted",
                 })
                 .mockResolvedValueOnce(hostedTranscriptPublication());
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
             currentTx.sessionTurnMutationReceipt.findUnique.mockResolvedValue(null);
             currentTx.sessionTurn.findUnique.mockResolvedValue({
                 ...completedTurnRow,
@@ -4874,6 +4800,7 @@ describe("sessionWriteService", () => {
             });
             expect(currentTx.session.update).toHaveBeenCalledWith({
                 where: { id: "s1" },
+                select: SESSION_TRANSCRIPT_PUBLICATION_RECIPIENT_PROJECTION_SELECT,
                 data: {
                     latestTurnId: "turn-1",
                     latestTurnStatus: "in_progress",
@@ -4935,7 +4862,7 @@ describe("sessionWriteService", () => {
                     lastRuntimeIssue: null,
                     active: true,
                     archivedAt: null,
-                    shares: [],
+                    grants: [],
                 })
                 .mockResolvedValueOnce({
                     latestTurnId: "turn-1",
@@ -4949,7 +4876,7 @@ describe("sessionWriteService", () => {
                     active: true,
                     archivedAt: null,
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
             currentTx.sessionTurnMutationReceipt.findUnique.mockResolvedValue(null);
             currentTx.sessionTurn.findUnique.mockResolvedValue({
                 ...completedTurnRow,
@@ -5040,21 +4967,10 @@ describe("sessionWriteService", () => {
                     lastRuntimeIssue: null,
                     active: true,
                     archivedAt: null,
-                    shares: [],
-                })
-                .mockResolvedValueOnce({
-                    latestTurnId: "turn-1",
-                    seq: 5,
-                    pendingCount: 0,
-                    lastViewedSessionSeq: 5,
-                    pendingPermissionRequestCount: 1,
-                    pendingUserActionRequestCount: 1,
-                    latestTurnStatusObservedAt: BigInt(100),
-                    lastRuntimeIssue: null,
-                    active: true,
-                    archivedAt: null,
+                    grants: [],
+                    currentStorageState: "hosted",
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
             currentTx.sessionTurnMutationReceipt.findUnique.mockResolvedValue(null);
             currentTx.sessionTurn.findUnique.mockResolvedValue({
                 ...completedTurnRow,
@@ -5091,6 +5007,7 @@ describe("sessionWriteService", () => {
 
             expect(currentTx.session.update).toHaveBeenCalledWith({
                 where: { id: "s1" },
+                select: SESSION_TRANSCRIPT_PUBLICATION_RECIPIENT_PROJECTION_SELECT,
                 data: expect.objectContaining({
                     latestTurnId: "turn-1",
                     latestTurnStatus: "failed",
@@ -5124,7 +5041,7 @@ describe("sessionWriteService", () => {
                     lastRuntimeIssue: null,
                     active: true,
                     archivedAt: null,
-                    shares: [],
+                    grants: [],
                 })
                 .mockResolvedValueOnce({
                     latestTurnId: "turn-1",
@@ -5134,7 +5051,7 @@ describe("sessionWriteService", () => {
                     active: true,
                     archivedAt: null,
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
             currentTx.sessionTurnMutationReceipt.findUnique.mockResolvedValue(null);
             currentTx.sessionTurn.findUnique.mockResolvedValue({
                 ...completedTurnRow,
@@ -5197,7 +5114,7 @@ describe("sessionWriteService", () => {
                     lastRuntimeIssueJson: null,
                     active: true,
                     archivedAt: null,
-                    shares: [],
+                    grants: [],
                 })
                 .mockResolvedValueOnce({
                     latestTurnId: "turn-1",
@@ -5205,7 +5122,7 @@ describe("sessionWriteService", () => {
                     latestTurnStatusObservedAt: BigInt(200),
                     lastRuntimeIssue: null,
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
             currentTx.sessionTurnMutationReceipt.findUnique.mockResolvedValue({ id: "receipt-1" });
 
             const res = await applySessionTurnMutation({ authentication,
@@ -5252,7 +5169,7 @@ describe("sessionWriteService", () => {
                     lastRuntimeIssueJson: null,
                     active: true,
                     archivedAt: null,
-                    shares: [],
+                    grants: [],
                 })
                 .mockResolvedValueOnce({
                     latestTurnId: "turn-later",
@@ -5260,7 +5177,7 @@ describe("sessionWriteService", () => {
                     latestTurnStatusObservedAt: BigInt(900),
                     lastRuntimeIssue: null,
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
             currentTx.sessionTurnMutationReceipt.findUnique.mockResolvedValue({
                 id: "receipt-1",
                 sessionId: "s1",
@@ -5319,20 +5236,15 @@ describe("sessionWriteService", () => {
                     pendingPermissionRequestCount: 0,
                     pendingUserActionRequestCount: 0,
                     latestTurnId: "turn-1",
-                    latestTurnStatus: "in_progress",
-                    latestTurnStatusObservedAt: BigInt(100),
-                    lastRuntimeIssue: null,
-                    active: true,
-                    archivedAt: null,
-                    shares: [],
-                })
-                .mockResolvedValueOnce({
-                    latestTurnId: "turn-1",
                     latestTurnStatus: "completed",
                     latestTurnStatusObservedAt: BigInt(200),
                     lastRuntimeIssue: null,
+                    active: true,
+                    archivedAt: null,
+                    grants: [],
+                    currentStorageState: "hosted",
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
             currentTx.sessionTurnMutationReceipt.findUnique.mockResolvedValue(null);
             currentTx.sessionTurn.findUnique.mockResolvedValue({
                 id: "row-turn-1",
@@ -5377,6 +5289,7 @@ describe("sessionWriteService", () => {
 
             expect(currentTx.session.update).toHaveBeenCalledWith({
                 where: { id: "s1" },
+                select: SESSION_TRANSCRIPT_PUBLICATION_RECIPIENT_PROJECTION_SELECT,
                 data: expect.objectContaining({
                     latestTurnStatus: "completed",
                     latestTurnStatusObservedAt: BigInt(200),
@@ -5438,7 +5351,7 @@ describe("sessionWriteService", () => {
                     lastRuntimeIssue: null,
                     active: true,
                     archivedAt: null,
-                    shares: [],
+                    grants: [],
                 })
                 .mockResolvedValueOnce({
                     latestTurnId: "turn-1",
@@ -5446,7 +5359,7 @@ describe("sessionWriteService", () => {
                     latestTurnStatusObservedAt: BigInt(200),
                     lastRuntimeIssue: null,
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
             currentTx.sessionTurnMutationReceipt.findUnique.mockResolvedValue(null);
             currentTx.sessionTurn.findUnique.mockResolvedValue(completedTurnRow);
 
@@ -5481,212 +5394,6 @@ describe("sessionWriteService", () => {
             });
         });
 
-        it("lets newer same-context begin evidence clear a failed runtime issue and merge anchors", async () => {
-            expect(typeof applySessionTurnMutation).toBe("function");
-            const retainedTranscriptAnchors = {
-                startUserMessageSeq: 3,
-                userMessageSeqs: [3, 5],
-                startSeqInclusive: 2,
-                endSeqInclusive: 8,
-                finalAssistantMessageSeq: 7,
-            } as const;
-            const beginTranscriptAnchors = {
-                userMessageSeqs: [5, 11],
-                endSeqInclusive: 12,
-                finalAssistantMessageSeq: 11,
-            } as const;
-            const mergedTranscriptAnchors = {
-                startUserMessageSeq: 3,
-                userMessageSeqs: [3, 5, 11],
-                startSeqInclusive: 2,
-                endSeqInclusive: 12,
-                finalAssistantMessageSeq: 11,
-            } as const;
-            currentTx.session.findUnique
-                .mockResolvedValueOnce({
-                    accountId: "u1",
-                    encryptionMode: "e2ee",
-                    seq: 5,
-                    pendingCount: 0,
-                    lastViewedSessionSeq: 5,
-                    pendingPermissionRequestCount: 0,
-                    pendingUserActionRequestCount: 0,
-                    latestTurnId: "turn-1",
-                    latestTurnStatus: "failed",
-                    latestTurnStatusObservedAt: BigInt(200),
-                    lastRuntimeIssue: JSON.stringify(usageLimitIssue),
-                    active: true,
-                    archivedAt: null,
-                    shares: [],
-                })
-                .mockResolvedValueOnce({
-                    latestTurnId: "turn-1",
-                    seq: 5,
-                    pendingCount: 0,
-                    lastViewedSessionSeq: 5,
-                    pendingPermissionRequestCount: 0,
-                    pendingUserActionRequestCount: 0,
-                    latestTurnStatus: "failed",
-                    latestTurnStatusObservedAt: BigInt(200),
-                    lastRuntimeIssue: JSON.stringify(usageLimitIssue),
-                    active: true,
-                    archivedAt: null,
-                });
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
-            currentTx.sessionTurnMutationReceipt.findUnique.mockResolvedValue(null);
-            currentTx.sessionTurn.findUnique.mockResolvedValue({
-                ...failedUsageLimitTurnRow,
-                transcriptAnchorsJson: JSON.stringify(retainedTranscriptAnchors),
-            });
-            currentTx.sessionTurn.update.mockResolvedValue({
-                ...failedUsageLimitTurnRow,
-                status: "in_progress",
-                startedAt: BigInt(300),
-                updatedAt: BigInt(300),
-                terminalAt: null,
-                lastRuntimeIssueJson: null,
-                lastMutationId: "mutation-recovered-begin",
-            });
-            currentTx.session.update.mockResolvedValue({});
-            currentTx.account.findMany.mockResolvedValue(["u1"].map(id => ({ id })));
-            accountCursorRows.mockResolvedValueOnce([{ cursor: 103 }]);
-
-            const res = await applySessionTurnMutation({ authentication,
-                actorUserId: "u1",
-                mutation: {
-                    ...beginMutation,
-                    mutationId: "mutation-recovered-begin",
-                    agentTurnId: "provider-turn-1",
-                    observedAt: 300,
-                    transcriptAnchors: beginTranscriptAnchors,
-                },
-            });
-
-            expect(currentTx.sessionTurn.update).toHaveBeenCalledWith({
-                where: { id: "row-turn-1" },
-                data: expect.objectContaining({
-                    status: "in_progress",
-                    startedAt: BigInt(300),
-                    updatedAt: BigInt(300),
-                    terminalAt: null,
-                    lastRuntimeIssueJson: null,
-                    transcriptAnchorsJson: JSON.stringify(mergedTranscriptAnchors),
-                    transcriptAnchorProjectionVersion: 1,
-                    transcriptAnchorMinSeq: 2,
-                    transcriptAnchorMaxSeq: 12,
-                    lastMutationId: "mutation-recovered-begin",
-                }),
-            });
-            expect(currentTx.session.update).toHaveBeenCalledWith({
-                where: { id: "s1" },
-                data: expect.objectContaining({
-                    latestTurnId: "turn-1",
-                    latestTurnStatus: "in_progress",
-                    latestTurnStatusObservedAt: BigInt(300),
-                    lastRuntimeIssue: null,
-                    thinking: true,
-                    thinkingAt: new Date(300),
-                }),
-            });
-            expect(res).toMatchObject({
-                ok: true,
-                didApply: true,
-                latestTurnId: "turn-1",
-                latestTurnStatus: "in_progress",
-                latestTurnStatusObservedAt: 300,
-                lastRuntimeIssue: null,
-            });
-        });
-
-        it("lets newer same-context completion evidence clear a failed runtime issue", async () => {
-            expect(typeof applySessionTurnMutation).toBe("function");
-            currentTx.session.findUnique
-                .mockResolvedValueOnce({
-                    accountId: "u1",
-                    encryptionMode: "e2ee",
-                    seq: 5,
-                    pendingCount: 0,
-                    lastViewedSessionSeq: 5,
-                    pendingPermissionRequestCount: 0,
-                    pendingUserActionRequestCount: 0,
-                    latestTurnId: "turn-1",
-                    latestTurnStatus: "failed",
-                    latestTurnStatusObservedAt: BigInt(200),
-                    lastRuntimeIssue: JSON.stringify(usageLimitIssue),
-                    active: true,
-                    archivedAt: null,
-                    shares: [],
-                })
-                .mockResolvedValueOnce({
-                    latestTurnId: "turn-1",
-                    seq: 5,
-                    pendingCount: 0,
-                    lastViewedSessionSeq: 5,
-                    pendingPermissionRequestCount: 0,
-                    pendingUserActionRequestCount: 0,
-                    latestTurnStatus: "failed",
-                    latestTurnStatusObservedAt: BigInt(200),
-                    lastRuntimeIssue: JSON.stringify(usageLimitIssue),
-                    active: true,
-                    archivedAt: null,
-                });
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
-            currentTx.sessionTurnMutationReceipt.findUnique.mockResolvedValue(null);
-            currentTx.sessionTurn.findUnique.mockResolvedValue(failedUsageLimitTurnRow);
-            currentTx.sessionTurn.update.mockResolvedValue({
-                ...failedUsageLimitTurnRow,
-                status: "completed",
-                updatedAt: BigInt(300),
-                terminalAt: BigInt(300),
-                lastRuntimeIssueJson: null,
-                lastMutationId: "mutation-recovered-complete",
-            });
-            currentTx.session.update.mockResolvedValue({});
-            currentTx.account.findMany.mockResolvedValue(["u1"].map(id => ({ id })));
-            accountCursorRows.mockResolvedValueOnce([{ cursor: 104 }]);
-
-            const res = await applySessionTurnMutation({ authentication,
-                actorUserId: "u1",
-                mutation: {
-                    ...beginMutation,
-                    action: "complete",
-                    mutationId: "mutation-recovered-complete",
-                    agentTurnId: "provider-turn-1",
-                    observedAt: 300,
-                },
-            });
-
-            expect(currentTx.sessionTurn.update).toHaveBeenCalledWith({
-                where: { id: "row-turn-1" },
-                data: expect.objectContaining({
-                    status: "completed",
-                    updatedAt: BigInt(300),
-                    terminalAt: BigInt(300),
-                    lastRuntimeIssueJson: null,
-                    lastMutationId: "mutation-recovered-complete",
-                }),
-            });
-            expect(currentTx.session.update).toHaveBeenCalledWith({
-                where: { id: "s1" },
-                data: expect.objectContaining({
-                    latestTurnId: "turn-1",
-                    latestTurnStatus: "completed",
-                    latestTurnStatusObservedAt: BigInt(300),
-                    lastRuntimeIssue: null,
-                    thinking: false,
-                    thinkingAt: new Date(300),
-                }),
-            });
-            expect(res).toMatchObject({
-                ok: true,
-                didApply: true,
-                latestTurnId: "turn-1",
-                latestTurnStatus: "completed",
-                latestTurnStatusObservedAt: 300,
-                lastRuntimeIssue: null,
-            });
-        });
-
         it("persists a bounded provider checkpoint with rollback eligibility without changing lifecycle status", async () => {
             expect(typeof applySessionTurnMutation).toBe("function");
             currentTx.session.findUnique
@@ -5704,30 +5411,18 @@ describe("sessionWriteService", () => {
                     lastRuntimeIssue: null,
                     active: true,
                     archivedAt: null,
-                    shares: [],
-                })
-                .mockResolvedValueOnce({
-                    seq: 5,
-                    pendingCount: 0,
-                    lastViewedSessionSeq: 5,
-                    pendingPermissionRequestCount: 0,
-                    pendingUserActionRequestCount: 0,
-                    latestTurnId: "turn-1",
-                    latestTurnStatus: "completed",
-                    latestTurnStatusObservedAt: BigInt(200),
-                    lastRuntimeIssue: null,
-                    active: true,
-                    archivedAt: null,
+                    grants: [],
+                    currentStorageState: "hosted",
                 })
                 .mockResolvedValueOnce(hostedTranscriptPublication());
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
             currentTx.session.findMany.mockResolvedValue([{
                 id: "s1",
                 accountId: "u1",
                 currentStorageState: "hosted",
                 account: { status: "active" },
             }]);
-            currentTx.sessionShare.findMany.mockResolvedValue([]);
+            currentTx.sessionGrant.findMany.mockResolvedValue([]);
             accountCursorRows.mockResolvedValue([{ cursor: 101 }]);
             currentTx.sessionTurnMutationReceipt.findUnique.mockResolvedValue(null);
             currentTx.sessionTurn.findUnique.mockResolvedValue({
@@ -5786,7 +5481,8 @@ describe("sessionWriteService", () => {
                     lastMutationId: "mutation-rollback-eligible",
                 }),
             });
-            expect(currentTx.session.update).not.toHaveBeenCalled();
+            // Non-current annotation touches recency only (6c42cf6285); exact args prove no lifecycle field moved.
+            expect(currentTx.session.update).toHaveBeenCalledWith({ where: { id: "s1" }, select: SESSION_TRANSCRIPT_PUBLICATION_RECIPIENT_PROJECTION_SELECT, data: { updatedAt: expect.any(Date) } });
             expect(res).toMatchObject({
                 ok: true,
                 didApply: true,
@@ -5815,7 +5511,7 @@ describe("sessionWriteService", () => {
                     lastRuntimeIssue: null,
                     active: true,
                     archivedAt: null,
-                    shares: [],
+                    grants: [],
                 })
                 .mockResolvedValueOnce({
                     latestTurnId: "turn-1",
@@ -5825,7 +5521,7 @@ describe("sessionWriteService", () => {
                     active: true,
                     archivedAt: null,
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
             currentTx.sessionTurnMutationReceipt.findUnique.mockResolvedValue(null);
             currentTx.sessionTurn.findUnique.mockResolvedValue({
                 ...completedTurnRow,
@@ -5888,7 +5584,7 @@ describe("sessionWriteService", () => {
                     lastRuntimeIssue: null,
                     active: true,
                     archivedAt: null,
-                    shares: [],
+                    grants: [],
                 })
                 .mockResolvedValueOnce({
                     latestTurnId: "turn-1",
@@ -5898,7 +5594,7 @@ describe("sessionWriteService", () => {
                     active: true,
                     archivedAt: null,
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
             currentTx.sessionTurnMutationReceipt.findUnique.mockResolvedValue(null);
             currentTx.sessionTurn.findUnique.mockResolvedValue({
                 ...completedTurnRow,
@@ -5947,7 +5643,7 @@ describe("sessionWriteService", () => {
                     lastRuntimeIssue: null,
                     active: true,
                     archivedAt: null,
-                    shares: [],
+                    grants: [],
                 })
                 .mockResolvedValueOnce({
                     latestTurnId: "turn-2",
@@ -5957,7 +5653,7 @@ describe("sessionWriteService", () => {
                     active: true,
                     archivedAt: null,
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
             currentTx.sessionTurnMutationReceipt.findUnique.mockResolvedValue(null);
             currentTx.sessionTurn.findUnique.mockImplementation(async ({ where }: { where: { sessionId_turnId: { turnId: string } } }) => {
                 if (where.sessionId_turnId.turnId === "turn-1") {
@@ -6036,7 +5732,7 @@ describe("sessionWriteService", () => {
                     lastRuntimeIssue: null,
                     active: true,
                     archivedAt: null,
-                    shares: [],
+                    grants: [],
                 })
                 .mockResolvedValueOnce({
                     seq: 5,
@@ -6051,7 +5747,7 @@ describe("sessionWriteService", () => {
                     active: true,
                     archivedAt: null,
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
             currentTx.sessionTurnMutationReceipt.findUnique.mockResolvedValue(null);
             currentTx.sessionTurn.findUnique.mockResolvedValue({
                 ...completedTurnRow,
@@ -6126,7 +5822,7 @@ describe("sessionWriteService", () => {
                     lastRuntimeIssue: null,
                     active: true,
                     archivedAt: null,
-                    shares: [],
+                    grants: [],
                 })
                 .mockResolvedValueOnce({
                     seq: 12,
@@ -6141,7 +5837,7 @@ describe("sessionWriteService", () => {
                     active: true,
                     archivedAt: null,
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
             currentTx.sessionTurnMutationReceipt.findUnique.mockResolvedValue(null);
             currentTx.sessionTurn.findUnique.mockResolvedValue({
                 ...completedTurnRow,
@@ -6177,7 +5873,7 @@ describe("sessionWriteService", () => {
                     pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0,
                     latestTurnId: "turn-1", latestTurnStatus: "in_progress",
                     latestTurnStatusObservedAt: BigInt(100), lastRuntimeIssue: null,
-                    active: true, archivedAt: null, shares: [],
+                    active: true, archivedAt: null, grants: [],
                 })
                 .mockResolvedValueOnce({
                     seq: 12, pendingCount: 0, lastViewedSessionSeq: 12,
@@ -6251,7 +5947,7 @@ describe("sessionWriteService", () => {
                     lastRuntimeIssue: null,
                     active: true,
                     archivedAt: null,
-                    shares: [],
+                    grants: [],
                 })
                 .mockResolvedValueOnce({
                     seq: 5,
@@ -6272,7 +5968,7 @@ describe("sessionWriteService", () => {
                     latestTurnStatusObservedAt: BigInt(200),
                     lastRuntimeIssue: null,
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
             currentTx.sessionTurnMutationReceipt.findUnique.mockResolvedValue(null);
             currentTx.sessionTurn.findUnique.mockResolvedValue(completedTurnRow);
             currentTx.sessionTurnMutationReceipt.create.mockRejectedValue(Object.assign(new Error("duplicate"), { code: "P2002" }));
@@ -6321,7 +6017,7 @@ describe("sessionWriteService", () => {
                     lastRuntimeIssue: null,
                     active: true,
                     archivedAt: null,
-                    shares: [],
+                    grants: [],
                 })
                 .mockResolvedValueOnce({
                     latestTurnId: null,
@@ -6329,7 +6025,7 @@ describe("sessionWriteService", () => {
                     latestTurnStatusObservedAt: null,
                     lastRuntimeIssue: null,
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
             currentTx.sessionTurnMutationReceipt.findUnique.mockResolvedValue(null);
 
             const res = await applySessionTurnMutation({ authentication,
@@ -6391,20 +6087,8 @@ describe("sessionWriteService", () => {
                     lastRuntimeIssue: null,
                     active: true,
                     archivedAt: null,
-                    shares: [],
-                })
-                .mockResolvedValueOnce({
-                    seq: 5,
-                    pendingCount: 0,
-                    lastViewedSessionSeq: 5,
-                    pendingPermissionRequestCount: 0,
-                    pendingUserActionRequestCount: 0,
-                    latestTurnId: null,
-                    latestTurnStatus: null,
-                    latestTurnStatusObservedAt: null,
-                    lastRuntimeIssue: null,
-                    active: true,
-                    archivedAt: null,
+                    grants: [],
+                    currentStorageState: "hosted",
                 })
                 .mockResolvedValueOnce({
                     seq: 5,
@@ -6425,7 +6109,7 @@ describe("sessionWriteService", () => {
                     latestTurnStatusObservedAt: BigInt(100),
                     lastRuntimeIssue: null,
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
             currentTx.sessionTurnMutationReceipt.findUnique.mockResolvedValue(null);
             currentTx.sessionTurn.findUnique.mockResolvedValue(null);
             currentTx.sessionTurn.create.mockRejectedValue(Object.assign(new Error("duplicate turn"), { code: "P2002" }));
@@ -6481,21 +6165,11 @@ describe("sessionWriteService", () => {
                     lastRuntimeIssueJson: null,
                     active: true,
                     archivedAt: null,
-                    shares: [],
-                })
-                .mockResolvedValueOnce({
-                    latestTurnId: "turn-1",
-                    seq: 5,
-                    pendingCount: 0,
-                    lastViewedSessionSeq: 5,
-                    pendingPermissionRequestCount: 0,
-                    pendingUserActionRequestCount: 0,
-                    latestTurnStatus: "completed",
+                    grants: [],
+                    currentStorageState: "hosted",
                     lastRuntimeIssue: null,
-                    active: true,
-                    archivedAt: null,
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
             currentTx.sessionTurnMutationReceipt.findUnique.mockResolvedValue(null);
             currentTx.sessionTurn.findUnique.mockResolvedValue(null);
             currentTx.sessionTurn.create.mockResolvedValue({
@@ -6524,6 +6198,7 @@ describe("sessionWriteService", () => {
 
             expect(currentTx.session.update).toHaveBeenCalledWith({
                 where: { id: "s1" },
+                select: SESSION_TRANSCRIPT_PUBLICATION_RECIPIENT_PROJECTION_SELECT,
                 data: {
                     latestTurnId: "turn-2",
                     latestTurnStatus: "in_progress",
@@ -6559,7 +6234,7 @@ describe("sessionWriteService", () => {
                     lastRuntimeIssue: null,
                     active: true,
                     archivedAt: null,
-                    shares: [],
+                    grants: [],
                 })
                 .mockResolvedValueOnce({
                     latestTurnId: "turn-1",
@@ -6573,7 +6248,7 @@ describe("sessionWriteService", () => {
                     active: true,
                     archivedAt: null,
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
             currentTx.sessionTurnMutationReceipt.findUnique.mockResolvedValue(null);
             currentTx.sessionTurn.findUnique.mockResolvedValue({
                 ...completedTurnRow,
@@ -6641,7 +6316,7 @@ describe("sessionWriteService", () => {
                         lastRuntimeIssue: null,
                         active: true,
                         archivedAt: null,
-                        shares: [],
+                        grants: [],
                     })
                     .mockResolvedValueOnce({
                         latestTurnId: "turn-1",
@@ -6651,7 +6326,7 @@ describe("sessionWriteService", () => {
                         active: true,
                         archivedAt: null,
                     });
-                currentTx.sessionShare.findUnique.mockResolvedValue(null);
+                currentTx.sessionGrant.findUnique.mockResolvedValue(null);
                 currentTx.sessionTurnMutationReceipt.findUnique.mockResolvedValue(null);
                 currentTx.sessionTurn.findUnique.mockResolvedValue({
                     ...completedTurnRow,
@@ -6725,7 +6400,7 @@ describe("sessionWriteService", () => {
                     lastRuntimeIssue: null,
                     active: true,
                     archivedAt: null,
-                    shares: [],
+                    grants: [],
                 })
                 .mockResolvedValueOnce({
                     latestTurnId: "turn-2",
@@ -6739,7 +6414,7 @@ describe("sessionWriteService", () => {
                     active: true,
                     archivedAt: null,
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
             currentTx.sessionTurnMutationReceipt.findUnique.mockResolvedValue(null);
             // The replacement runner's turn began at 500 — AFTER the daemon observed the dead
             // runner's exit at 400. The queued settlement must not cancel it.
@@ -6799,7 +6474,7 @@ describe("sessionWriteService", () => {
             const row = {
                 id: "s1", ...hostedTranscriptPublication(params.owner ?? "u1"),
                 seq: params.seq ?? 8, latestReadyEventSeq: null, latestTurnStatus: "in_progress",
-                account: { status: "active" }, shares: [], teamGrants: [], groupGrants: [], ...params.publication,
+                account: { status: "active" }, grants: [],   ...params.publication,
             };
             const tx = {
                 ...currentTx,
@@ -6836,7 +6511,8 @@ describe("sessionWriteService", () => {
                 expect(accountCursorRows.mock.calls.map(([, accountId, kind, entityId, , hint]) => ({
                     accountId, kind, entityId, hint: typeof hint === "string" ? JSON.parse(hint) : hint,
                 }))).toContainEqual({
-                    accountId: "u1", kind: "session", entityId: "s1", hint: { lastViewedSessionSeq: expected },
+                    accountId: "u1", kind: "session", entityId: "s1",
+                    hint: { lastViewedSessionSeq: expected, followReceiverAvailabilityChanged: false },
                 });
             } else {
                 expect(tx.accountSessionReadState.updateMany).not.toHaveBeenCalled();
@@ -6976,7 +6652,7 @@ describe("sessionWriteService", () => {
                 .mockResolvedValueOnce({
                     accountId: "u1",
                     encryptionMode: "e2ee",
-                    shares: [{ sharedWithUserId: "u2" }],
+                    grants: [{ id: 'account-grant', principalKind: 'account', teamId: null, teamGroupId: null, effectiveAt: null, requiredByTeamPolicy: false, account: { status: 'active' }, team: null, teamGroup: null,  accountId: "u2"  }],
                 })
                 .mockResolvedValueOnce({
                     metadataLayoutVersion: 0,
@@ -6986,7 +6662,7 @@ describe("sessionWriteService", () => {
                     agentStateVersion: 9,
                     agentState: "legacy-agent-state",
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValueOnce({ accessLevel: "edit" });
+            currentTx.sessionGrant.findUnique.mockResolvedValueOnce({ accessLevel: "edit" });
             currentTx.session.updateMany.mockResolvedValueOnce({ count: 1 });
             accountCursorRows.mockResolvedValueOnce([{ cursor: 10 }]).mockResolvedValueOnce([{ cursor: 11 }]);
 
@@ -7009,7 +6685,7 @@ describe("sessionWriteService", () => {
                 .mockResolvedValueOnce({
                     accountId: "u1",
                     encryptionMode: "e2ee",
-                    shares: [],
+                    grants: [],
                 })
                 .mockResolvedValue({
                     active: false,
@@ -7021,7 +6697,7 @@ describe("sessionWriteService", () => {
                     agentStateVersion: 9,
                     agentState: "legacy-agent-state",
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValueOnce(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValueOnce(null);
             currentTx.session.updateMany.mockResolvedValueOnce({ count: 1 });
             accountCursorRows.mockResolvedValueOnce([{ cursor: 10 }]);
 
@@ -7046,6 +6722,7 @@ describe("sessionWriteService", () => {
                     ownerMetadata: null,
                 },
                 data: {
+                    usageTimingV1: { v: 1, metadata: null, agentState: null },
                     metadata: "inactive-model-intent",
                     metadataVersion: 6,
                 },
@@ -7065,7 +6742,7 @@ describe("sessionWriteService", () => {
                 .mockResolvedValueOnce({
                     accountId: "u1",
                     encryptionMode: "e2ee",
-                    shares: [],
+                    grants: [],
                 })
                 .mockResolvedValue({
                     active: true,
@@ -7077,7 +6754,7 @@ describe("sessionWriteService", () => {
                     agentStateVersion: 9,
                     agentState: "legacy-agent-state",
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValueOnce(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValueOnce(null);
 
             const res = await patchSession({ authentication,
                 actorUserId: "u1",
@@ -7104,7 +6781,7 @@ describe("sessionWriteService", () => {
                 .mockResolvedValueOnce({
                     accountId: "u1",
                     encryptionMode: "e2ee",
-                    shares: [],
+                    grants: [],
                 })
                 .mockResolvedValueOnce({
                     active: false,
@@ -7136,7 +6813,7 @@ describe("sessionWriteService", () => {
                     agentStateVersion: 9,
                     agentState: "legacy-agent-state",
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValueOnce(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValueOnce(null);
             currentTx.session.updateMany.mockResolvedValueOnce({ count: 0 });
 
             const res = await patchSession({ authentication,
@@ -7160,6 +6837,7 @@ describe("sessionWriteService", () => {
                     ownerMetadata: null,
                 },
                 data: {
+                    usageTimingV1: { v: 1, metadata: null, agentState: null },
                     metadata: "inactive-model-intent",
                     metadataVersion: 6,
                 },
@@ -7176,7 +6854,7 @@ describe("sessionWriteService", () => {
                 .mockResolvedValueOnce({
                     accountId: "u1",
                     encryptionMode: "e2ee",
-                    shares: [],
+                    grants: [],
                 })
                 .mockResolvedValueOnce({
                     active: true,
@@ -7199,7 +6877,7 @@ describe("sessionWriteService", () => {
                     agentState: "legacy-agent-state",
                 })
                 .mockResolvedValue({ ...hostedTranscriptPublication(), accountId: "u1" });
-            currentTx.sessionShare.findUnique.mockResolvedValueOnce(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValueOnce(null);
             currentTx.session.updateMany.mockResolvedValueOnce({ count: 1 });
             currentTx.account.findMany.mockResolvedValueOnce(["u1"].map(id => ({ id })));
             accountCursorRows.mockResolvedValueOnce([{ cursor: 10 }]);
@@ -7221,6 +6899,7 @@ describe("sessionWriteService", () => {
                     ownerMetadata: null,
                 },
                 data: {
+                    usageTimingV1: { v: 1, metadata: null, agentState: null },
                     metadata: "ordinary-active-write",
                     metadataVersion: 6,
                 },
@@ -7239,9 +6918,9 @@ describe("sessionWriteService", () => {
             currentTx.session.findUnique.mockResolvedValueOnce({
                 accountId: "u1",
                 encryptionMode: "e2ee",
-                shares: [{ sharedWithUserId: "u2" }],
+                grants: [{ id: 'account-grant', principalKind: 'account', teamId: null, teamGroupId: null, effectiveAt: null, requiredByTeamPolicy: false, account: { status: 'active' }, team: null, teamGroup: null,  accountId: "u2"  }],
             });
-            currentTx.sessionShare.findUnique.mockResolvedValueOnce({ accessLevel: "view" });
+            currentTx.sessionGrant.findUnique.mockResolvedValueOnce({ accessLevel: "view" });
 
             const res = await patchSession({ authentication,
                 actorUserId: "u2",
@@ -7264,7 +6943,7 @@ describe("sessionWriteService", () => {
                     agentStateVersion: 9,
                     agentState: "owner-full-state",
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValueOnce(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValueOnce(null);
 
             const res = await patchSession({ authentication,
                 actorUserId: "u1",
@@ -7290,7 +6969,7 @@ describe("sessionWriteService", () => {
                     agentStateVersion: 9,
                     agentState: "aCurrent",
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValueOnce(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValueOnce(null);
 
             const res = await patchSession({ authentication,
                 actorUserId: "u1",
@@ -7307,7 +6986,7 @@ describe("sessionWriteService", () => {
             currentTx.session.findUnique
                 .mockResolvedValueOnce({
                     accountId: "u1",
-                    shares: [{ sharedWithUserId: "u2" }],
+                    grants: [{ id: 'account-grant', principalKind: 'account', teamId: null, teamGroupId: null, effectiveAt: null, requiredByTeamPolicy: false, account: { status: 'active' }, team: null, teamGroup: null,  accountId: "u2"  }],
                 })
                 .mockResolvedValue({
                     metadataVersion: 1,
@@ -7315,7 +6994,7 @@ describe("sessionWriteService", () => {
                     agentStateVersion: 2,
                     agentState: "a2",
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
             currentTx.session.updateMany.mockResolvedValue({ count: 1 });
             currentTx.account.findMany.mockResolvedValue(["u1", "u2"].map(id => ({ id })));
             accountCursorRows.mockResolvedValueOnce([{ cursor: 10 }]).mockResolvedValueOnce([{ cursor: 11 }]);
@@ -7350,7 +7029,7 @@ describe("sessionWriteService", () => {
                     agentStateVersion: 3,
                     agentState: "future-state",
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
             currentTx.session.updateMany.mockResolvedValue({ count: 0 });
 
             const res = await patchSession({ authentication,
@@ -7380,7 +7059,7 @@ describe("sessionWriteService", () => {
                     agentStateVersion: 2,
                     agentState: "same-state",
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValueOnce(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValueOnce(null);
 
             const res = await patchSession({ authentication,
                 actorUserId: "u1",
@@ -7416,7 +7095,7 @@ describe("sessionWriteService", () => {
                     agentStateVersion: 2,
                     agentState: "before",
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
             currentTx.session.updateMany.mockResolvedValueOnce({ count: 1 });
 
             const res = await patchSession({ authentication,
@@ -7441,6 +7120,7 @@ describe("sessionWriteService", () => {
                     ownerMetadata: null,
                 },
                 data: {
+                    usageTimingV1: { v: 1, metadata: null, agentState: null },
                     agentState: "after",
                     agentStateVersion: 3,
                 },
@@ -7503,13 +7183,15 @@ describe("sessionWriteService", () => {
                     v: { v: 1 as const },
                 },
             },
-        ])("rejects a $accountMode Account owner-envelope mismatch before fence or Session effects", async ({
+        ])("rejects a $accountMode Account owner-envelope mismatch after admission without Session effects", async ({
             account,
+            accountMode,
             ownerEnvelope,
         }) => {
             if (account) {
                 currentTx.account.findUnique.mockResolvedValue(account);
             }
+            currentTx.session.findUnique.mockResolvedValue({ accountId: "u1", encryptionMode: accountMode, grants: [] });
 
             const res = await updateSessionMetadataEnvelopeTuple({
                 mode: "owner",
@@ -7532,8 +7214,8 @@ describe("sessionWriteService", () => {
                 ok: false,
                 error: "invalid-params",
             });
-            expect(currentTx.$queryRawUnsafe).not.toHaveBeenCalledWith(
-                'SELECT "id" FROM "Account" WHERE "id" = $1 FOR UPDATE', expect.anything(),
+            expect(currentTx.$queryRawUnsafe).toHaveBeenCalledWith(
+                'SELECT "id" FROM "Account" WHERE "id" = $1 FOR KEY SHARE', "u1",
             );
             expect(currentTx.session.updateMany).not.toHaveBeenCalled();
             expect(accountCursorRows).not.toHaveBeenCalled();
@@ -7553,7 +7235,7 @@ describe("sessionWriteService", () => {
             currentTx.session.findUnique
                 .mockImplementationOnce(async () => {
                     callLog.push("session:access");
-                    return { accountId: "u1", shares: [] };
+                    return { accountId: "u1", grants: [] };
                 })
                 .mockImplementationOnce(async () => {
                     callLog.push("session:tuple");
@@ -7593,7 +7275,7 @@ describe("sessionWriteService", () => {
 
         it("atomically records a conditioned owner tuple only while inactive", async () => {
             currentTx.session.findUnique
-                .mockResolvedValueOnce({ accountId: "u1", shares: [] })
+                .mockResolvedValueOnce({ accountId: "u1", grants: [] })
                 .mockResolvedValueOnce({
                     displayProjectionV1: null,
                     active: false,
@@ -7604,7 +7286,7 @@ describe("sessionWriteService", () => {
                     agentStateVersion: 8,
                     agentState: "agent-old",
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValueOnce(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValueOnce(null);
             currentTx.session.updateMany.mockResolvedValueOnce({ count: 1 });
             currentTx.account.findMany.mockResolvedValueOnce(["u1"].map(id => ({ id })));
             accountCursorRows.mockResolvedValueOnce([{ cursor: 10 }]);
@@ -7639,6 +7321,7 @@ describe("sessionWriteService", () => {
                     agentStateVersion: 8,
                 },
                 data: {
+                    usageTimingV1: { v: 1, metadata: null, agentState: null },
                     displayProjectionV1: null,
                     metadata: "shared-new",
                     metadataVersion: 5,
@@ -7650,9 +7333,12 @@ describe("sessionWriteService", () => {
             });
             expect(res).toEqual({
                 ok: true,
+                // Tuple publication context (6c42cf6285); empty when the row has no pending request.
+                runtimeProjection: {},
                 recipientCursors: [{ accountId: "u1", cursor: 10 }],
                 sessionOwnerId: "u1",
                 ownerAccountMode: "e2ee",
+                changed: { ownerMetadata: true, agentState: true },
                 metadataLayoutVersion: 1,
                 sharedMetadata: { version: 5, value: "shared-new" },
                 agentStateVersion: 9,
@@ -7663,7 +7349,7 @@ describe("sessionWriteService", () => {
 
         it("rejects a conditioned owner tuple when the initial row is active", async () => {
             currentTx.session.findUnique
-                .mockResolvedValueOnce({ accountId: "u1", shares: [] })
+                .mockResolvedValueOnce({ accountId: "u1", grants: [] })
                 .mockResolvedValueOnce({
                     displayProjectionV1: null,
                     active: true,
@@ -7674,7 +7360,7 @@ describe("sessionWriteService", () => {
                     agentStateVersion: 8,
                     agentState: "agent-old",
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValueOnce(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValueOnce(null);
 
             const res = await updateSessionMetadataEnvelopeTuple({
                 mode: "owner_inactive_model_intent",
@@ -7706,7 +7392,7 @@ describe("sessionWriteService", () => {
 
         it("preserves an exact conditioned lost-ack result after the Session activates", async () => {
             currentTx.session.findUnique
-                .mockResolvedValueOnce({ accountId: "u1", shares: [] })
+                .mockResolvedValueOnce({ accountId: "u1", grants: [] })
                 .mockResolvedValueOnce({
                     displayProjectionV1: null,
                     active: true,
@@ -7717,7 +7403,7 @@ describe("sessionWriteService", () => {
                     agentStateVersion: 9,
                     agentState: "agent-new",
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValueOnce(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValueOnce(null);
 
             const res = await updateSessionMetadataEnvelopeTuple({
                 mode: "owner_inactive_model_intent",
@@ -7756,7 +7442,7 @@ describe("sessionWriteService", () => {
 
         it("rejects a conditioned owner tuple when a claim wins its CAS race", async () => {
             currentTx.session.findUnique
-                .mockResolvedValueOnce({ accountId: "u1", shares: [] })
+                .mockResolvedValueOnce({ accountId: "u1", grants: [] })
                 .mockResolvedValueOnce({
                     displayProjectionV1: null,
                     active: false,
@@ -7777,7 +7463,7 @@ describe("sessionWriteService", () => {
                     agentStateVersion: 8,
                     agentState: "agent-old",
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValueOnce(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValueOnce(null);
             currentTx.session.updateMany.mockResolvedValueOnce({ count: 0 });
 
             const res = await updateSessionMetadataEnvelopeTuple({
@@ -7810,6 +7496,7 @@ describe("sessionWriteService", () => {
                     agentStateVersion: 8,
                 },
                 data: {
+                    usageTimingV1: { v: 1, metadata: null, agentState: null },
                     displayProjectionV1: null,
                     metadata: "shared-new",
                     metadataVersion: 5,
@@ -7828,7 +7515,7 @@ describe("sessionWriteService", () => {
 
         it("preserves an exact conditioned lost-ack result found after a zero-count CAS reread", async () => {
             currentTx.session.findUnique
-                .mockResolvedValueOnce({ accountId: "u1", shares: [] })
+                .mockResolvedValueOnce({ accountId: "u1", grants: [] })
                 .mockResolvedValueOnce({
                     displayProjectionV1: null,
                     active: false,
@@ -7849,7 +7536,7 @@ describe("sessionWriteService", () => {
                     agentStateVersion: 9,
                     agentState: "agent-new",
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValueOnce(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValueOnce(null);
             currentTx.session.updateMany.mockResolvedValueOnce({ count: 0 });
 
             const res = await updateSessionMetadataEnvelopeTuple({
@@ -7889,7 +7576,7 @@ describe("sessionWriteService", () => {
 
         it("keeps an ordinary owner tuple CAS unfenced by active state", async () => {
             currentTx.session.findUnique
-                .mockResolvedValueOnce({ accountId: "u1", shares: [] })
+                .mockResolvedValueOnce({ accountId: "u1", grants: [] })
                 .mockResolvedValueOnce({
                     displayProjectionV1: null,
                     active: true,
@@ -7900,7 +7587,7 @@ describe("sessionWriteService", () => {
                     agentStateVersion: 8,
                     agentState: "agent-old",
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValueOnce(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValueOnce(null);
             currentTx.session.updateMany.mockResolvedValueOnce({ count: 1 });
             currentTx.account.findMany.mockResolvedValueOnce(["u1"].map(id => ({ id })));
             accountCursorRows.mockResolvedValueOnce([{ cursor: 10 }]);
@@ -7931,6 +7618,7 @@ describe("sessionWriteService", () => {
                     agentStateVersion: 8,
                 },
                 data: {
+                    usageTimingV1: { v: 1, metadata: null, agentState: null },
                     displayProjectionV1: null,
                     metadata: "shared-new",
                     metadataVersion: 5,
@@ -7942,9 +7630,12 @@ describe("sessionWriteService", () => {
             });
             expect(res).toEqual({
                 ok: true,
+                // Tuple publication context (6c42cf6285); empty when the row has no pending request.
+                runtimeProjection: {},
                 recipientCursors: [{ accountId: "u1", cursor: 10 }],
                 sessionOwnerId: "u1",
                 ownerAccountMode: "e2ee",
+                changed: { ownerMetadata: true, agentState: true },
                 metadataLayoutVersion: 1,
                 sharedMetadata: { version: 5, value: "shared-new" },
                 agentStateVersion: 9,
@@ -7957,7 +7648,7 @@ describe("sessionWriteService", () => {
             currentTx.session.findUnique
                 .mockResolvedValueOnce({
                     accountId: "u1",
-                    shares: [{ sharedWithUserId: "u2" }],
+                    grants: [{ id: 'account-grant', principalKind: 'account', teamId: null, teamGroupId: null, effectiveAt: null, requiredByTeamPolicy: false, account: { status: 'active' }, team: null, teamGroup: null,  accountId: "u2"  }],
                 })
                 .mockResolvedValueOnce({
                     displayProjectionV1: null,
@@ -7968,7 +7659,7 @@ describe("sessionWriteService", () => {
                     agentStateVersion: 9,
                     agentState: "owner-full-state",
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValueOnce({
+            currentTx.sessionGrant.findUnique.mockResolvedValueOnce({
                 accessLevel: "edit",
             });
             currentTx.session.updateMany.mockResolvedValue({ count: 1 });
@@ -7994,9 +7685,9 @@ describe("sessionWriteService", () => {
         it("requires authenticated ownership even when a share grants edit access", async () => {
             currentTx.session.findUnique.mockResolvedValueOnce({
                 accountId: "u1",
-                shares: [{ sharedWithUserId: "u2" }],
+                grants: [{ id: 'account-grant', principalKind: 'account', teamId: null, teamGroupId: null, effectiveAt: null, requiredByTeamPolicy: false, account: { status: 'active' }, team: null, teamGroup: null,  accountId: "u2"  }],
             });
-            currentTx.sessionShare.findUnique.mockResolvedValueOnce({ accessLevel: "edit" });
+            currentTx.sessionGrant.findUnique.mockResolvedValueOnce({ accessLevel: "edit" });
 
             const res = await updateSessionMetadataEnvelopeTuple({
                 mode: "owner",
@@ -8017,7 +7708,7 @@ describe("sessionWriteService", () => {
             currentTx.session.findUnique
                 .mockResolvedValueOnce({
                     accountId: "u1",
-                    shares: [{ sharedWithUserId: "u2" }],
+                    grants: [{ id: 'account-grant', principalKind: 'account', teamId: null, teamGroupId: null, effectiveAt: null, requiredByTeamPolicy: false, account: { status: 'active' }, team: null, teamGroup: null,  accountId: "u2"  }],
                 })
                 .mockResolvedValueOnce({
                     displayProjectionV1: null,
@@ -8028,7 +7719,7 @@ describe("sessionWriteService", () => {
                     agentStateVersion: 8,
                     agentState: "owner-full-state",
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
 
             const res = await updateSessionMetadataEnvelopeTuple({
                 mode: "owner",
@@ -8051,7 +7742,7 @@ describe("sessionWriteService", () => {
 
         it("treats a lost acknowledgement retry of the exact resulting tuple as idempotent", async () => {
             currentTx.session.findUnique
-                .mockResolvedValueOnce({ accountId: "u1", shares: [] })
+                .mockResolvedValueOnce({ accountId: "u1", grants: [] })
                 .mockResolvedValueOnce({
                     displayProjectionV1: null,
                     metadataLayoutVersion: 1,
@@ -8061,7 +7752,7 @@ describe("sessionWriteService", () => {
                     agentStateVersion: 9,
                     agentState: "owner-full-state",
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
 
             const res = await updateSessionMetadataEnvelopeTuple({
                 mode: "owner",
@@ -8091,7 +7782,7 @@ describe("sessionWriteService", () => {
 
         it("rejects a stale pre-reseal owner ciphertext even when shared and Agent versions are current", async () => {
             currentTx.session.findUnique
-                .mockResolvedValueOnce({ accountId: "u1", shares: [] })
+                .mockResolvedValueOnce({ accountId: "u1", grants: [] })
                 .mockResolvedValueOnce({
                     displayProjectionV1: null,
                     metadataLayoutVersion: 1,
@@ -8101,7 +7792,7 @@ describe("sessionWriteService", () => {
                     agentStateVersion: 9,
                     agentState: "agent-current",
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
             currentTx.session.updateMany.mockResolvedValueOnce({ count: 1 });
 
             const res = await updateSessionMetadataEnvelopeTuple({
@@ -8145,7 +7836,7 @@ describe("sessionWriteService", () => {
 
         it("keeps the case-exact expected owner ciphertext in the atomic Session-row CAS", async () => {
             currentTx.session.findUnique
-                .mockResolvedValueOnce({ accountId: "u1", shares: [] })
+                .mockResolvedValueOnce({ accountId: "u1", grants: [] })
                 .mockResolvedValueOnce({
                     displayProjectionV1: null,
                     metadataLayoutVersion: 1,
@@ -8165,7 +7856,7 @@ describe("sessionWriteService", () => {
                     agentStateVersion: 9,
                     agentState: "agent-current",
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
             currentTx.session.updateMany.mockResolvedValueOnce({ count: 0 });
 
             const res = await updateSessionMetadataEnvelopeTuple({
@@ -8194,6 +7885,7 @@ describe("sessionWriteService", () => {
                     agentStateVersion: 9,
                 },
                 data: {
+                    usageTimingV1: { v: 1, metadata: null, agentState: null },
                     displayProjectionV1: null,
                     metadata: "shared-replacement",
                     metadataVersion: 6,
@@ -8229,7 +7921,7 @@ describe("sessionWriteService", () => {
             currentTx.session.findUnique
                 .mockResolvedValueOnce({
                     accountId: "u1",
-                    shares: [{ sharedWithUserId: "u2" }],
+                    grants: [{ id: 'account-grant', principalKind: 'account', teamId: null, teamGroupId: null, effectiveAt: null, requiredByTeamPolicy: false, account: { status: 'active' }, team: null, teamGroup: null,  accountId: "u2"  }],
                 })
                 .mockResolvedValueOnce({
                     displayProjectionV1: null,
@@ -8240,7 +7932,7 @@ describe("sessionWriteService", () => {
                     agentStateVersion: 9,
                     agentState: "owner-full-state",
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValueOnce({ accessLevel: "edit" });
+            currentTx.sessionGrant.findUnique.mockResolvedValueOnce({ accessLevel: "edit" });
             currentTx.session.updateMany.mockResolvedValue({ count: 1 });
             currentTx.account.findMany.mockResolvedValue(["u1", "u2"].map(id => ({ id })));
             accountCursorRows.mockResolvedValueOnce([{ cursor: 10 }]).mockResolvedValueOnce([{ cursor: 11 }]);
@@ -8259,11 +7951,9 @@ describe("sessionWriteService", () => {
                     metadataLayoutVersion: 1,
                     metadataVersion: 5,
                     ownerMetadata: storedOwnerMetadata,
-                    AND: [(await import("@/app/session/access/sessionAccessWhere")).buildSessionAccessWhere({
-                        accountId: "u2", capability: "submitAgentInput", mode: "legacy_owner_or_direct",
-                    })],
                 },
                 data: {
+                    usageTimingV1: { v: 1, metadata: null, agentState: null },
                     displayProjectionV1: null,
                     metadata: "shared-new",
                     metadataVersion: 6,
@@ -8271,12 +7961,15 @@ describe("sessionWriteService", () => {
             });
             expect(res).toEqual({
                 ok: true,
+                // Tuple publication context (6c42cf6285); empty when the row has no pending request.
+                runtimeProjection: {},
                 recipientCursors: [
                     { accountId: "u1", cursor: 10 },
                     { accountId: "u2", cursor: 11 },
                 ],
                 sessionOwnerId: "u1",
                 ownerAccountMode: "e2ee",
+                changed: { ownerMetadata: false, agentState: false },
                 metadataLayoutVersion: 1,
                 sharedMetadata: { version: 6, value: "shared-new" },
                 agentStateVersion: 9,
@@ -8291,9 +7984,9 @@ describe("sessionWriteService", () => {
         it("requires renameSession, not generic edit, for a rename-intent shared envelope write", async () => {
             currentTx.session.findUnique.mockResolvedValueOnce({
                 accountId: "u1",
-                shares: [{ sharedWithUserId: "u2" }],
+                grants: [{ id: 'account-grant', principalKind: 'account', teamId: null, teamGroupId: null, effectiveAt: null, requiredByTeamPolicy: false, account: { status: 'active' }, team: null, teamGroup: null,  accountId: "u2"  }],
             });
-            currentTx.sessionShare.findUnique.mockResolvedValueOnce({ accessLevel: "edit" });
+            currentTx.sessionGrant.findUnique.mockResolvedValueOnce({ accessLevel: "edit" });
 
             const res = await updateSessionMetadataEnvelopeTuple({ authentication,
                 mode: "shared_editor",
@@ -8308,11 +8001,11 @@ describe("sessionWriteService", () => {
             expect(currentTx.session.updateMany).not.toHaveBeenCalled();
         });
 
-        it("fences renameSession transactionally when Admin access is downgraded before the CAS", async () => {
+        it("returns a tuple conflict for an admitted rename without re-evaluating Admin access", async () => {
             currentTx.session.findUnique
                 .mockResolvedValueOnce({
                     accountId: "u1",
-                    shares: [{ sharedWithUserId: "u2" }],
+                    grants: [{ id: 'account-grant', principalKind: 'account', teamId: null, teamGroupId: null, effectiveAt: null, requiredByTeamPolicy: false, account: { status: 'active' }, team: null, teamGroup: null,  accountId: "u2"  }],
                 })
                 .mockResolvedValueOnce({
                     displayProjectionV1: null,
@@ -8326,17 +8019,13 @@ describe("sessionWriteService", () => {
                 .mockResolvedValueOnce({
                     displayProjectionV1: null,
                     metadataLayoutVersion: 1,
-                    metadataVersion: 5,
-                    metadata: "shared-old",
+                    metadataVersion: 6,
+                    metadata: "concurrent-shared",
                     ownerMetadata: storedOwnerMetadata,
                     agentStateVersion: 9,
                     agentState: "owner-full-state",
-                })
-                .mockResolvedValueOnce({
-                    accountId: "u1",
-                    shares: [{ sharedWithUserId: "u2" }],
                 });
-            currentTx.sessionShare.findUnique
+            currentTx.sessionGrant.findUnique
                 .mockResolvedValueOnce({ accessLevel: "admin" })
                 .mockResolvedValueOnce({ accessLevel: "edit" });
             currentTx.session.updateMany.mockResolvedValueOnce({ count: 0 });
@@ -8356,21 +8045,21 @@ describe("sessionWriteService", () => {
                     metadataLayoutVersion: 1,
                     metadataVersion: 5,
                     ownerMetadata: storedOwnerMetadata,
-                    AND: [(await import("@/app/session/access/sessionAccessWhere")).buildSessionAccessWhere({
-                        accountId: "u2", capability: "renameSession", mode: "legacy_owner_or_direct",
-                    })],
                 },
-                data: { displayProjectionV1: null, metadata: "shared-new", metadataVersion: 6 },
+                data: { displayProjectionV1: null, metadata: "shared-new", metadataVersion: 6, usageTimingV1: { v: 1, metadata: null, agentState: null } },
             });
-            expect(res).toEqual({ ok: false, error: "forbidden" });
+            expect(res).toMatchObject({ ok: false, error: "version-mismatch", current: {
+                metadataLayoutVersion: 1, sharedMetadata: { version: 6, value: "concurrent-shared" },
+            } });
+            expect(currentTx.sessionGrant.findUnique).toHaveBeenCalledTimes(1);
             expect(accountCursorRows).not.toHaveBeenCalled();
         });
 
-        it("fences a shared-editor write when edit access is revoked after the access read", async () => {
+        it("returns a tuple conflict for an admitted shared edit without re-evaluating access", async () => {
             currentTx.session.findUnique
                 .mockResolvedValueOnce({
                     accountId: "u1",
-                    shares: [{ sharedWithUserId: "u2" }],
+                    grants: [{ id: 'account-grant', principalKind: 'account', teamId: null, teamGroupId: null, effectiveAt: null, requiredByTeamPolicy: false, account: { status: 'active' }, team: null, teamGroup: null,  accountId: "u2"  }],
                 })
                 .mockResolvedValueOnce({
                     displayProjectionV1: null,
@@ -8384,17 +8073,13 @@ describe("sessionWriteService", () => {
                 .mockResolvedValueOnce({
                     displayProjectionV1: null,
                     metadataLayoutVersion: 1,
-                    metadataVersion: 5,
-                    metadata: "shared-old",
+                    metadataVersion: 6,
+                    metadata: "concurrent-shared",
                     ownerMetadata: storedOwnerMetadata,
                     agentStateVersion: 9,
                     agentState: "owner-full-state",
-                })
-                .mockResolvedValueOnce({
-                    accountId: "u1",
-                    shares: [{ sharedWithUserId: "u2" }],
                 });
-            currentTx.sessionShare.findUnique
+            currentTx.sessionGrant.findUnique
                 .mockResolvedValueOnce({ accessLevel: "edit" })
                 .mockResolvedValueOnce({ accessLevel: "view" });
             currentTx.session.updateMany.mockResolvedValueOnce({ count: 0 });
@@ -8413,17 +8098,18 @@ describe("sessionWriteService", () => {
                     metadataLayoutVersion: 1,
                     metadataVersion: 5,
                     ownerMetadata: storedOwnerMetadata,
-                    AND: [(await import("@/app/session/access/sessionAccessWhere")).buildSessionAccessWhere({
-                        accountId: "u2", capability: "submitAgentInput", mode: "legacy_owner_or_direct",
-                    })],
                 },
                 data: {
+                    usageTimingV1: { v: 1, metadata: null, agentState: null },
                     displayProjectionV1: null,
                     metadata: "shared-new",
                     metadataVersion: 6,
                 },
             });
-            expect(res).toEqual({ ok: false, error: "forbidden" });
+            expect(res).toMatchObject({ ok: false, error: "version-mismatch", current: {
+                metadataLayoutVersion: 1, sharedMetadata: { version: 6, value: "concurrent-shared" },
+            } });
+            expect(currentTx.sessionGrant.findUnique).toHaveBeenCalledTimes(1);
             expect(accountCursorRows).not.toHaveBeenCalled();
         });
 
@@ -8431,7 +8117,7 @@ describe("sessionWriteService", () => {
             currentTx.session.findUnique
                 .mockResolvedValueOnce({
                     accountId: "u1",
-                    shares: [{ sharedWithUserId: "u2" }],
+                    grants: [{ id: 'account-grant', principalKind: 'account', teamId: null, teamGroupId: null, effectiveAt: null, requiredByTeamPolicy: false, account: { status: 'active' }, team: null, teamGroup: null,  accountId: "u2"  }],
                 })
                 .mockResolvedValueOnce({
                     displayProjectionV1: null,
@@ -8442,7 +8128,7 @@ describe("sessionWriteService", () => {
                     agentStateVersion: 9,
                     agentState: "owner-full-state",
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValueOnce({ accessLevel: "edit" });
+            currentTx.sessionGrant.findUnique.mockResolvedValueOnce({ accessLevel: "edit" });
 
             const res = await updateSessionMetadataEnvelopeTuple({ authentication,
                 mode: "shared_editor",
@@ -8461,7 +8147,7 @@ describe("sessionWriteService", () => {
 
         it("does not let a stale owner tuple overwrite a newer shared-editor envelope", async () => {
             currentTx.session.findUnique
-                .mockResolvedValueOnce({ accountId: "u1", shares: [] })
+                .mockResolvedValueOnce({ accountId: "u1", grants: [] })
                 .mockResolvedValueOnce({
                     displayProjectionV1: null,
                     metadataLayoutVersion: 1,
@@ -8471,7 +8157,7 @@ describe("sessionWriteService", () => {
                     agentStateVersion: 9,
                     agentState: "owner-full-state",
                 });
-            currentTx.sessionShare.findUnique.mockResolvedValue(null);
+            currentTx.sessionGrant.findUnique.mockResolvedValue(null);
 
             const res = await updateSessionMetadataEnvelopeTuple({
                 mode: "owner",

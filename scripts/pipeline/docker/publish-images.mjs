@@ -1,10 +1,14 @@
 // @ts-check
 
+import { listRetiredReleaseChannelAliases } from '../release/lib/public-release-rings.mjs';
+
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { resolveHostedImages } from './hosted-images.mjs';
 import { resolveOptionalDockerBuildArgs } from './resolve-build-args.mjs';
 import { resolveDockerTagSpec } from './resolve-tag-spec.mjs';
 import {
@@ -24,6 +28,9 @@ const MULTIARCH_BUILDER_FALLBACK_NAME = 'happier-multiarch-docker-container';
 const DEFAULT_BUILD_RETRIES = 2;
 const DEFAULT_DOCKER_START_TIMEOUT_MS = 3 * 60_000;
 const DEFAULT_DOCKER_START_POLL_INTERVAL_MS = 1_000;
+// The build context is the candidate source (the working directory), but the trusted workflow-control checkout
+// that runs this script owns the Dockerfiles, so a resumed release can build an older candidate with fixed recipes.
+const CONTROL_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 
 /**
  * @param {number} ms
@@ -501,8 +508,14 @@ async function main() {
       // Workflow publication opts in explicitly. Keep direct/local invocations
       // backward-compatible unless they select the new image.
       'build-iroh-relay': { type: 'string', default: 'false' },
+      'build-sqlite-helper': { type: 'string', default: 'false' },
+      'build-voice-bridge': { type: 'string', default: 'false' },
       'build-dev-box': { type: 'string', default: 'true' },
+      // Consumers of the generic hosted images: api/worker share relay-server; ui uses webapp.
+      'hosted-services': { type: 'string', default: '' },
       'dry-run': { type: 'boolean', default: false },
+      // Build every selected image for both platforms without registry login, push or release tracking.
+      'no-push': { type: 'boolean', default: false },
     },
     allowPositionals: false,
   });
@@ -514,10 +527,13 @@ async function main() {
   const { channelTag, floatTag, policyEnv } = resolveDockerTagSpec(channel);
 
   const pushLatest = parseBool(values['push-latest'], '--push-latest');
-  const buildRelay = parseBool(values['build-relay'], '--build-relay');
+  let buildRelay = parseBool(values['build-relay'], '--build-relay');
   const buildIrohRelay = parseBool(values['build-iroh-relay'], '--build-iroh-relay');
+  const buildSqliteHelper = parseBool(values['build-sqlite-helper'], '--build-sqlite-helper');
+  const buildVoiceBridge = parseBool(values['build-voice-bridge'], '--build-voice-bridge');
   const buildDevBox = parseBool(values['build-dev-box'], '--build-dev-box');
   const dryRun = values['dry-run'] === true;
+  const noPush = values['no-push'] === true;
   const sourceRef = String(values['source-ref'] ?? '').trim();
 
   const shaRaw = String(values.sha ?? '').trim();
@@ -526,13 +542,22 @@ async function main() {
 
   const ghcrNamespaceRaw = String(process.env.GHCR_NAMESPACE ?? 'ghcr.io/happier-dev').trim();
   const ghcrNamespace = ghcrNamespaceRaw.endsWith('/') ? ghcrNamespaceRaw.slice(0, -1) : ghcrNamespaceRaw;
+  const hostedImages = resolveHostedImages({
+    selected: values['hosted-services'], channel, sha, repoRoot: process.cwd(), namespace: ghcrNamespace,
+  });
+  const hostedRelay = hostedImages.find(({ service }) => service === 'relay-server');
+  const hostedServer = Boolean(hostedRelay);
+  buildRelay ||= hostedServer;
+  if (hostedImages.length && !registries.has('ghcr')) fail('Hosted images require the ghcr registry');
 
-  /** @type {Partial<Record<'dockerhub' | 'ghcr', Readonly<{ relayBase: string; irohRelayBase: string; devBase: string }>>>} */
+  /** @type {Partial<Record<'dockerhub' | 'ghcr', Readonly<{ relayBase: string; irohRelayBase: string; sqliteHelperBase: string; voiceBridgeBase: string; devBase: string }>>>} */
   const basesByRegistry = {};
   if (registries.has('dockerhub')) {
     basesByRegistry.dockerhub = {
       relayBase: 'happierdev/relay-server',
       irohRelayBase: 'happierdev/iroh-relay',
+      sqliteHelperBase: 'happierdev/sqlite-helper',
+      voiceBridgeBase: 'happierdev/voice-realtime-bridge',
       devBase: 'happierdev/dev-box',
     };
   }
@@ -540,13 +565,15 @@ async function main() {
     basesByRegistry.ghcr = {
       relayBase: `${ghcrNamespace}/relay-server`,
       irohRelayBase: `${ghcrNamespace}/iroh-relay`,
+      sqliteHelperBase: `${ghcrNamespace}/sqlite-helper`,
+      voiceBridgeBase: `${ghcrNamespace}/voice-realtime-bridge`,
       devBase: `${ghcrNamespace}/dev-box`,
     };
   }
 
   dockerPreflight({ dryRun });
-  if (registries.has('dockerhub')) dockerLogin({ dryRun });
-  if (registries.has('ghcr')) dockerLoginGhcr({ dryRun });
+  if (!noPush && registries.has('dockerhub')) dockerLogin({ dryRun });
+  if (!noPush && registries.has('ghcr')) dockerLoginGhcr({ dryRun });
 
   const builder = ensureMultiarchBuilder({ dryRun });
 
@@ -555,7 +582,7 @@ async function main() {
    * @returns {string[]}
    */
   const buildTagsForBase = (base) => {
-    const tags = [`${base}:${channelTag}`, `${base}:${channelTag}-${shortSha}`];
+    const tags = [`${base}:${channelTag}`, `${base}:${channelTag}-${shortSha}`, ...listRetiredReleaseChannelAliases(channelTag).map((alias) => `${base}:${alias}`)];
     if (pushLatest) tags.push(`${base}:${floatTag}`);
     return uniq(tags);
   };
@@ -596,13 +623,21 @@ async function main() {
     ]).filter(Boolean),
   );
 
+  const sqliteHelperTagSets = Object.values(basesByRegistry).map((bases) => ({
+    base: bases.sqliteHelperBase,
+    tags: buildTagsForBase(bases.sqliteHelperBase),
+  }));
+
   /**
    * @param {readonly string[]} tags
-   * @param {{ target: string; file: string; context?: string; cacheScope: string; extraArgs?: string[]; verifyPublishedIndex?: boolean; publishedBase?: string }} params
+   * @param {{ target: string; file: string; context?: string; cacheScope: string; extraArgs?: string[]; verifyPublishedIndex?: boolean; publishedBase?: string; captureDigest?: boolean }} params
+   * @returns {Promise<string | null>} the pushed digest when captureDigest is set and the build really pushed
    */
   const runBuildxForTags = async (tags, params) => {
-    if (tags.length === 0) return;
-    const metadataDirectory = params.verifyPublishedIndex
+    if (tags.length === 0) return null;
+    const captureDigest = params.captureDigest === true && !dryRun && !noPush;
+    const verifyPublishedIndex = params.verifyPublishedIndex === true && !noPush;
+    const metadataDirectory = verifyPublishedIndex || captureDigest
       ? mkdtempSync(join(String(process.env.RUNNER_TEMP ?? tmpdir()), 'happier-buildx-'))
       : null;
     const metadataFile = metadataDirectory ? join(metadataDirectory, 'metadata.json') : null;
@@ -610,13 +645,13 @@ async function main() {
       'buildx',
       'build',
       '--file',
-      params.file,
+      join(CONTROL_ROOT, params.file),
       ...(params.target ? ['--target', params.target] : []),
       '--builder',
       builder,
       '--platform',
       'linux/amd64,linux/arm64',
-      '--push',
+      ...(noPush ? ['--output', 'type=cacheonly'] : ['--push']),
       ...(metadataFile ? ['--metadata-file', metadataFile] : []),
       ...(useGhaCache ? ['--cache-from', `type=gha,scope=${params.cacheScope}`] : []),
       ...(useGhaCache ? ['--cache-to', `type=gha,mode=max,scope=${params.cacheScope}`] : []),
@@ -674,6 +709,12 @@ async function main() {
           ? `[dry-run] would verify pushed image index: ${exactReference}`
           : `[pipeline] verified pushed image index: ${exactReference}`);
       }
+      if (!captureDigest || !metadataFile) return null;
+      const digest = JSON.parse(readFileSync(metadataFile, 'utf8'))['containerimage.digest'];
+      if (typeof digest !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(digest)) {
+        throw new Error('[pipeline] buildx did not report the pushed image digest');
+      }
+      return digest;
     } finally {
       if (metadataDirectory) rmSync(metadataDirectory, { recursive: true, force: true });
     }
@@ -686,6 +727,7 @@ async function main() {
       repoRoot: process.cwd(),
       dryRun,
       sourceRef,
+      expectedServerSourceSha: hostedServer ? sha : undefined,
       env: process.env,
       includeRelay: buildRelay,
       includeDevBox: buildDevBox,
@@ -703,15 +745,21 @@ async function main() {
     ];
 
     for (const tagSet of relayTagSets) {
-      await runBuildxForTags(tagSet.tags, {
+      // The public relay image is the hosted API/worker image: one build, plus its exact hosted tag.
+      const digest = await runBuildxForTags(uniq([
+        ...tagSet.tags,
+        ...(hostedRelay ? [`${tagSet.base}:${hostedRelay.image.split(':').at(-1)}`] : []),
+      ]), {
         target: 'relay-server',
         file: 'Dockerfile',
         cacheScope: 'relay-server',
         extraArgs,
+        captureDigest: Boolean(hostedRelay) && tagSet.registry === 'ghcr',
       });
+      if (digest && hostedRelay) hostedRelay.image += `@${digest}`;
     }
 
-    try {
+    if (!noPush) try {
       const tracked = maybeTrackSentryRelease({
         repoRoot: process.cwd(),
         env: process.env,
@@ -749,6 +797,33 @@ async function main() {
     }
   }
 
+  if (buildSqliteHelper) {
+    for (const tagSet of sqliteHelperTagSets) {
+      await runBuildxForTags(tagSet.tags, {
+        target: '',
+        file: 'deploy/sqlite-helper/Dockerfile',
+        context: 'deploy/sqlite-helper',
+        cacheScope: 'sqlite-helper',
+        extraArgs: ['--sbom=true', '--provenance=true'],
+        verifyPublishedIndex: true,
+        publishedBase: tagSet.base,
+      });
+    }
+  }
+
+  if (buildVoiceBridge) {
+    for (const { voiceBridgeBase } of Object.values(basesByRegistry)) {
+      await runBuildxForTags(buildTagsForBase(voiceBridgeBase), {
+        target: '',
+        file: 'deploy/voice-realtime-bridge/Dockerfile',
+        cacheScope: 'voice-realtime-bridge',
+        extraArgs: ['--sbom=true', '--provenance=true'],
+        verifyPublishedIndex: true,
+        publishedBase: voiceBridgeBase,
+      });
+    }
+  }
+
   if (buildDevBox) {
     const extraArgs = dockerReleaseArtifactInputsToBuildArgs(releaseArtifactInputs, 'dev-box');
     for (const tagSet of devBoxTagSets) {
@@ -759,6 +834,39 @@ async function main() {
         extraArgs,
       });
     }
+  }
+
+  const buildHostedChannelTags = (base) => [
+    `${base}:${channelTag}`,
+    ...listRetiredReleaseChannelAliases(channelTag).map((alias) => `${base}:${alias}`),
+    ...(channel === 'alpha' ? [`${base}:${channelTag}-${shortSha}`] : []),
+    ...(pushLatest ? [`${base}:${floatTag}`] : []),
+  ];
+  for (const hosted of hostedImages) {
+    if (hosted.service === 'relay-server') continue;
+    const base = `${ghcrNamespace}/${hosted.service}`;
+    const exactTag = hosted.image.split(':').at(-1);
+    const tags = uniq([
+      hosted.image,
+      ...buildHostedChannelTags(base),
+      ...(registries.has('dockerhub')
+        ? [`happierdev/${hosted.service}:${exactTag}`, ...buildHostedChannelTags(`happierdev/${hosted.service}`)]
+        : []),
+    ]);
+    const digest = await runBuildxForTags(tags, {
+      target: hosted.target,
+      file: 'Dockerfile',
+      cacheScope: hosted.target,
+      captureDigest: true,
+      extraArgs: ['--build-arg', `HAPPIER_EMBEDDED_POLICY_ENV=${policyEnv}`,
+        ...(hosted.target === 'webapp' ? ['--build-arg', `EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL=${channel}`] : []),
+        ...resolveOptionalDockerBuildArgs(process.env, { defaultSentryRelease: sha })],
+    });
+    if (digest) hosted.image += `@${digest}`;
+  }
+  if (process.env.GITHUB_OUTPUT) {
+    const imagesByService = Object.fromEntries(hostedImages.flatMap(({ consumers, image }) => consumers.map((service) => [service, image])));
+    appendFileSync(process.env.GITHUB_OUTPUT, `hosted_images=${JSON.stringify(imagesByService)}\n`);
   }
 }
 

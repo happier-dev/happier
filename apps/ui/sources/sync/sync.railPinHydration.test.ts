@@ -1,6 +1,8 @@
 import 'fake-indexeddb/auto';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { AccountSettingsV2GetResponseSchema, CurrentCursorResponseSchema, FeaturesResponseSchema } from '@happier-dev/protocol';
+import { AccountSettingsV2GetResponseSchema} from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
+import { CurrentCursorResponseSchema} from '@happier-dev/protocol/changes';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
@@ -8,11 +10,15 @@ import { SessionOrganizationSnapshotResponseSchema } from '@happier-dev/protocol
 import { V2SessionByIdNotFoundSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { SessionMetadataTuplePatchV1Schema, SessionMetadataTuplePatchSuccessV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
-import { createPlainAccountEncryptionCurrentnessFixture, standardCleanup } from '@/dev/testkit';
+import { createDeferred, createPlainAccountEncryptionCurrentnessFixture, standardCleanup } from '@/dev/testkit';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { storage, readSessionOrganizationProjectionCached } from '@/sync/domains/state/storage';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { prepareWarmCacheEncryptionKey } from '@/sync/domains/state/warmCacheEncryptionKey';
+import { saveSessionListWarmCacheEntries } from '@/sync/domains/state/warmCachePersistence';
+import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { fetchAndApplySessionOrganizationSnapshot } from '@/sync/ops/sessionOrganization/fetchSessionOrganizationSnapshot';
 import { createCompactSessionListRowFixture, createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 
@@ -35,7 +41,57 @@ describe('ordinary Session refresh hydrates every personal pin surface', () => {
         connection = undefined;
     });
 
-    it.each(['retained', 'new', 'new-listed', 'batched', 'batched-reloaded', 'overtaken', 'list-only-newer', 'reloaded', 'reloaded-unavailable', 'reloaded-unrecognized', 'reloaded-removed'] as const)('hydrates %s pinned Bots alongside list and dual-surface pins', async membership => {
+    it('reads the ordinary list while a warm Home’s first organization snapshot is pending', async () => {
+        const serverId = 'srv_warm_pin_refresh';
+        const accountId = 'warm-pin-refresh';
+        const organization = createDeferred<void>();
+        const requestPaths = new Set<string>();
+        let organizationReads = 0;
+        const sessionId = 'retained-ordinary-session';
+        await prepareWarmCacheEncryptionKey();
+        saveSessionListWarmCacheEntries(serverId, accountId, {
+            [sessionId]: {
+                sessionId, name: 'Retained Session', path: '/repo',
+                metadataVersion: 1, agentStateVersion: 0, updatedAt: 2, createdAt: 1,
+                active: false, activeAt: 2, archivedAt: null,
+            },
+        });
+        try {
+            connection = await restoreServerAccountForTest({
+                serverUrl: 'https://warm-pin-refresh.example.test', serverIdentityId: serverId, accountId,
+                request: async (input, init) => {
+                    const path = new URL(String(input)).pathname;
+                    requestPaths.add(path);
+                    if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
+                    if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                    if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
+                    if (path === '/v1/account/profile') return Response.json({ id: accountId });
+                    if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+                    if (path === '/v2/session-organization') {
+                        organizationReads++;
+                        await organization.promise;
+                    }
+                    return createEmptyAccountBootstrapHttpResponse(path, init);
+                },
+            });
+            expect(storage.getState().sessionListRowsByServerId[serverId]?.[sessionId]?.metadata?.name)
+                .toBe('Retained Session');
+            await vi.waitFor(() => expect(requestPaths.has('/v2/session-organization')).toBe(true));
+            await vi.waitFor(() => expect(requestPaths.has('/v2/sessions/active')).toBe(true));
+            expect(storage.getState().sessionOrganizationSnapshotVersionByServerId[serverId]).toBeUndefined();
+        } finally {
+            organization.resolve();
+        }
+        const { sync } = await import('@/sync/sync');
+        await sync.refreshSessions();
+        expect(storage.getState().sessionOrganizationSnapshotVersionByServerId[serverId]).toBe(0);
+        expect(storage.getState().sessionOrganizationFolderAssignmentsCompleteByServerId[serverId]).toBe(true);
+        expect(organizationReads).toBe(1);
+        await sync.refreshSessions({ awaitSessionListHydration: true });
+        expect(organizationReads).toBe(2);
+    });
+
+    it.each(['retained', 'new', 'new-listed', 'unlisted-batch-unavailable', 'batched', 'batched-reloaded', 'overtaken', 'list-only-newer', 'reloaded', 'reloaded-unavailable', 'reloaded-unrecognized', 'reloaded-removed', 'phone-pinned'] as const)('hydrates %s pinned Bots alongside list and dual-surface pins', async membership => {
         const pins = [
             { sessionId: 'list-only', sortKey: 'a', pinnedAt: 1, listPinned: true, railPinned: false },
             { sessionId: 'rail-only', sortKey: 'b', pinnedAt: 2, listPinned: false, railPinned: true },
@@ -68,10 +124,15 @@ describe('ordinary Session refresh hydrates every personal pin surface', () => {
             effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }],
                 capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) },
         })]));
+        // A Bot kept on the phone bar is a device-local pin (owner 11-06, lab mnBots A): no organization pin.
+        if (membership === 'phone-pinned') records.set('phone-bot', SessionCurrentProjectionRecordV1Schema.parse({ ...records.get('rail-only'), id: 'phone-bot' }));
         const exactReads: string[] = [];
+        const ordinaryRecord = SessionCurrentProjectionRecordV1Schema.parse({ ...records.get('list-only'), id: 'ordinary' });
+        const nextPageRecord = SessionCurrentProjectionRecordV1Schema.parse({ ...ordinaryRecord, id: 'next-page' });
         const physicalBatches: string[][] = [];
         let ordinaryListReads = 0;
-        let fullReadsAvailable = membership !== 'new-listed';
+        let removedReads = 0;
+        let fullReadsAvailable = membership !== 'new-listed' && membership !== 'unlisted-batch-unavailable';
         const readSession = (path: string, method: string, body?: unknown): Response | undefined => {
             const sessionId = path.startsWith('/v2/sessions/') ? decodeURIComponent(path.slice('/v2/sessions/'.length)) : '';
             const record = records.get(sessionId);
@@ -109,6 +170,9 @@ describe('ordinary Session refresh hydrates every personal pin surface', () => {
                 return Response.json({ error: 'unavailable' }, { status: 503 });
             }
             if (membership === 'reloaded-removed' && staleSnapshotAvailable && sessionId === 'rail-only') {
+                removedReads += 1;
+                // Bound the fixture if retiring a row starts another full refresh.
+                if (removedReads > 2) return Response.json({ error: 'unavailable' }, { status: 503 });
                 return Response.json(V2SessionByIdNotFoundSchema.parse({ error: 'Session not found' }), { status: 404 });
             }
             if (membership === 'reloaded-unrecognized' && staleSnapshotAvailable && sessionId === 'rail-only') {
@@ -125,6 +189,9 @@ describe('ordinary Session refresh hydrates every personal pin surface', () => {
                 const path = target.pathname;
                 if (path === '/v2/sessions/read-batch') {
                     physicalBatches.push(JSON.parse(String(init?.body)).sessionIds);
+                    if (membership === 'unlisted-batch-unavailable' && !fullReadsAvailable) {
+                        return Response.json({ error: 'unavailable' }, { status: 503 });
+                    }
                     return await sessionBoundary.handle({
                     home: membership, accountId: 'rail-account', url: target, path, method: init?.method ?? 'GET',
                     headers: new Headers(init?.headers), signal: init?.signal,
@@ -140,6 +207,13 @@ describe('ordinary Session refresh hydrates every personal pin surface', () => {
                 if (path === '/v2/session-organization') return Response.json(pinsAvailable ? snapshot : emptySnapshot);
                 if (path === '/v2/sessions/metadata-upgrades') return Response.json({ sessionIds: [] });
                 if (path === '/v2/sessions') ordinaryListReads += 1;
+                if (membership === 'new-listed' && path === '/v2/sessions') return Response.json({
+                    sessions: target.searchParams.has('cursor')
+                        ? [nextPageRecord]
+                        : [ordinaryRecord, ...[...records.values()].map(createCompactSessionListRowFixture)],
+                    nextCursor: target.searchParams.has('cursor') ? null : 'next-page',
+                    hasNext: !target.searchParams.has('cursor'),
+                });
                 if (path === '/v2/sessions' || path === '/v2/sessions/active') return Response.json({
                     sessions: membership === 'new-listed'
                         ? [...records.values()].map(createCompactSessionListRowFixture)
@@ -153,13 +227,30 @@ describe('ordinary Session refresh hydrates every personal pin surface', () => {
         });
         const serverId = resolveServerProfileScopeIdForIdentifier(connection.home.id);
         await fetchAndApplySessionOrganizationSnapshot({ credentials: connection.credentials, serverId, serverUrl: connection.home.serverUrl });
+        if (membership === 'phone-pinned') storage.setState(state => ({ localSettings: { ...state.localSettings,
+            navigationSurfacePlacementsV1: { phoneLauncher: { orderedIds: [], placements: { [`bot:${serverId}:phone-bot`]: 'pinned' } } } } }));
         // External Agent mutations arrive through the refresh, after the app
         // already has a last-known organization snapshot.
         pinsAvailable = true;
         const { sync } = await import('./sync');
-        if (membership === 'new-listed') {
-            await expect(sync.refreshSessions({ awaitSessionListHydration: true })).rejects.toBeInstanceOf(Error);
+        if (membership === 'unlisted-batch-unavailable') {
+            await expect(sync.refreshSessions({ awaitSessionListHydration: true })).resolves.toBeDefined();
+            expect(storage.getState().concurrentSessionListCacheByServerId[serverId]?.listObservation?.phase).toBe('ready');
             expect(storage.getState().sessions['rail-only']).toBeUndefined();
+            fullReadsAvailable = true;
+            await sync.refreshSessions({ awaitSessionListHydration: true });
+            for (const pin of pins) expect(storage.getState().sessions[pin.sessionId]).toMatchObject({ id: pin.sessionId });
+            return;
+        }
+        if (membership === 'new-listed') {
+            await expect(sync.refreshSessions({ awaitSessionListHydration: true })).resolves.toBeDefined();
+            expect(storage.getState().sessions['rail-only']).toBeUndefined();
+            expect(storage.getState().sessionListRowsByServerId[serverId].ordinary).toMatchObject({ id: 'ordinary' });
+            expect(storage.getState().sessionListRowsByServerId[serverId]['rail-only']).toMatchObject({ metadataUnavailable: true });
+            expect(sync.readOrdinarySessionListFrontier()).toMatchObject({ nextCursor: 'next-page', hasNext: true });
+            await sync.fetchMoreSessions();
+            expect(storage.getState().sessionListRowsByServerId[serverId]['next-page']).toMatchObject({ id: 'next-page' });
+            expect(storage.getState().concurrentSessionListCacheByServerId[serverId]?.listObservation?.phase).toBe('ready');
             fullReadsAvailable = true;
             await sync.refreshSessions({ awaitSessionListHydration: true });
             for (const pin of pins) expect(storage.getState().sessions[pin.sessionId]).toMatchObject({ id: pin.sessionId });
@@ -223,7 +314,7 @@ describe('ordinary Session refresh hydrates every personal pin surface', () => {
         }
         staleSnapshotAvailable = staleSnapshotAvailable || membership === 'overtaken' || membership === 'list-only-newer';
         if (membership === 'reloaded-unavailable' || membership === 'reloaded-unrecognized') {
-            await expect(sync.refreshSessions({ awaitSessionListHydration: true })).rejects.toBeInstanceOf(Error);
+            await expect(sync.refreshSessions({ awaitSessionListHydration: true })).resolves.toBeDefined();
             expect(storage.getState().sessions['rail-only']).toBeUndefined();
             expect(storage.getState().sessionListRowsByServerId[serverId]['rail-only']).toMatchObject({ seq: 14, metadataVersion: 2 });
             return;
@@ -238,19 +329,22 @@ describe('ordinary Session refresh hydrates every personal pin surface', () => {
             }]);
             expect(storage.getState().sessionListRowsByServerId[serverId]['rail-only']).toMatchObject({ seq: 14, metadataVersion: 2 });
             expect(storage.getState().sessions['rail-only']).toBeUndefined();
-            await expect(sync.refreshSessions({ awaitSessionListHydration: true })).rejects.toThrow('Required session hydration failed for rail-only');
+            await expect(sync.refreshSessions({ awaitSessionListHydration: true })).resolves.toBeDefined();
             expect(storage.getState().sessions['rail-only']).toBeUndefined();
             return;
         }
         await sync.refreshSessions({ awaitSessionListHydration: true });
 
         if (membership === 'reloaded-removed') {
+            await sync.refreshSessions();
+            expect(removedReads).toBeLessThanOrEqual(2);
             expect(storage.getState().sessions['rail-only']).toBeUndefined();
             expect(storage.getState().sessionListRowsByServerId[serverId]['rail-only']).toBeUndefined();
             return;
         }
 
-        expect(new Set(exactReads)).toEqual(new Set(['list-only', 'rail-only', 'both']));
+        expect(new Set(exactReads)).toEqual(new Set(['list-only', 'rail-only', 'both', ...(membership === 'phone-pinned' ? ['phone-bot'] : [])]));
+        if (membership === 'phone-pinned') expect(storage.getState().sessions['phone-bot']).toMatchObject({ id: 'phone-bot' });
         const organization = readSessionOrganizationProjectionCached(storage.getState(), serverId);
         expect(organization.pinnedSessionIds).toEqual(['list-only', 'both']);
         expect(organization.railPinnedSessionIds).toEqual(['rail-only', 'both']);

@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
 import type { AgentInputPermissionRequests as AgentInputPermissionRequestsComponent } from './AgentInputPermissionRequests';
 
@@ -9,12 +9,19 @@ import type { AgentInputPermissionRequests as AgentInputPermissionRequestsCompon
 const capturedPermissionPromptCardProps: Array<Record<string, unknown>> = [];
 const capturedApprovalPromptCardProps: Array<Record<string, unknown>> = [];
 const capturedUserActionPromptCardProps: Array<Record<string, unknown>> = [];
+// The tray's native scroll boundary: where it is told to scroll is what puts a request in view.
+const trayScrollToEnd = vi.fn();
+// Cases about the tray's settled layout have the cards report their heights, as the real chrome does once laid out.
+let cardsReportHeights = false;
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeWebMock({
         View: (props: any) => React.createElement('View', props, props.children),
-        ScrollView: (props: any) => React.createElement('ScrollView', props, props.children),
+        ScrollView: React.forwardRef((props: any, ref) => {
+            React.useImperativeHandle(ref, () => ({ scrollToEnd: trayScrollToEnd }));
+            return React.createElement('ScrollView', props, props.children);
+        }),
         Platform: {
             OS: 'web',
             select: (value: any) => value.web ?? value.default ?? null,
@@ -51,12 +58,25 @@ vi.mock('@/components/tools/shell/permissions/PermissionPromptCard', () => ({
     },
 }));
 
-vi.mock('@/components/tools/shell/approvals/ApprovalPromptCard', () => ({
-    ApprovalPromptCard: (props: any) => {
-        capturedApprovalPromptCardProps.push(props);
-        return React.createElement('ApprovalPromptCard', props);
-    },
-}));
+vi.mock('@/components/tools/shell/approvals/ApprovalPromptCard', async () => {
+    const { ApprovalPromptRoomContext } = await import('@/components/tools/shell/approvals/ApprovalPromptChrome');
+    return {
+        ApprovalPromptCard: (props: any) => {
+            // The room the tray gives this card: bounded to it, a card keeps its decision in view.
+            const room = React.useContext(ApprovalPromptRoomContext);
+            // Like the real chrome, each card reports the height it wants once it has laid out.
+            const cardId = String(props.artifact.id);
+            const report = room?.report;
+            React.useEffect(() => {
+                if (!cardsReportHeights) return;
+                report?.(cardId, { natural: 120, minimum: 60 });
+                return () => report?.(cardId, null);
+            }, [cardId, report]);
+            capturedApprovalPromptCardProps.push({ ...props, roomBoundPx: room?.boundFor(String(props.artifact.id)) ?? null });
+            return React.createElement('ApprovalPromptCard', props);
+        },
+    };
+});
 
 vi.mock('@/components/tools/shell/userActions/UserActionPromptCard', () => ({
     UserActionPromptCard: (props: any) => {
@@ -64,6 +84,30 @@ vi.mock('@/components/tools/shell/userActions/UserActionPromptCard', () => ({
         return React.createElement('UserActionPromptCard', props);
     },
 }));
+
+const useSessionDisplayTitlesSpy = vi.fn();
+vi.mock('@/utils/sessions/sessionDisplayTitle', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/utils/sessions/sessionDisplayTitle')>();
+    return {
+        ...actual,
+        useSessionDisplayTitles: (...args: Parameters<typeof actual.useSessionDisplayTitles>) => {
+            useSessionDisplayTitlesSpy(...args);
+            return actual.useSessionDisplayTitles(...args);
+        },
+    };
+});
+
+const useCurrentUiContextLocalCommandsSpy = vi.fn();
+vi.mock('@/components/appShell/currentUiContext/CurrentUiContextCommands', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/components/appShell/currentUiContext/CurrentUiContextCommands')>();
+    return {
+        ...actual,
+        useCurrentUiContextLocalCommands: (...args: Parameters<typeof actual.useCurrentUiContextLocalCommands>) => {
+            useCurrentUiContextLocalCommandsSpy(...args);
+            return actual.useCurrentUiContextLocalCommands(...args);
+        },
+    };
+});
 
 // Load the component graph before timed cases; a cold import is not a render deadline.
 const { AgentInputPermissionRequests } = await import('./AgentInputPermissionRequests');
@@ -95,6 +139,47 @@ describe('AgentInputPermissionRequests', () => {
 
         // 2 rows => 1 divider (attached to the second row).
         expect(screen.findByTestId('agentInput.permissionRequests.divider:p2')).toBeTruthy();
+    });
+
+    it('presents one request at a time on a phone, with a pager that follows decided requests', async () => {
+        const { act } = await import('react-test-renderer');
+        const request = (id: string) => ({ id, kind: 'permission' as const, tool: 'execute', arguments: { command: id }, createdAt: null });
+        const props = (ids: readonly string[]) => ({
+            sessionId: 's1',
+            permissionRequests: ids.map(request),
+            permissionLocationsById: new Map(),
+            metadata: null,
+            canApprovePermissions: true,
+            maxHeightPx: 280,
+            presentation: 'oneAtATime',
+            onContentSizeChange: () => {},
+            onLayout: () => {},
+            onScroll: () => {},
+            fadeVisibility: { top: false, bottom: false },
+        } satisfies React.ComponentProps<typeof AgentInputPermissionRequestsComponent>);
+        const shownIds = () => screen.findAll((node) => String(node.type) === 'PermissionPromptCard').map((node) => node.props.request.id);
+
+        // The Session's open requests change under the tray while it stays mounted.
+        let setIds: (ids: readonly string[]) => void = () => {};
+        function Harness() {
+            const [ids, update] = React.useState<readonly string[]>(['p1', 'p2', 'p3']);
+            setIds = update;
+            return React.createElement(AgentInputPermissionRequests, props(ids));
+        }
+        const screen = await renderScreen(React.createElement(Harness));
+        expect(shownIds()).toEqual(['p1']);
+        expect(screen.findByTestId('agentInput.permissionRequests.pager')).toBeTruthy();
+
+        await screen.pressByTestIdAsync('agentInput.permissionRequests.next');
+        expect(shownIds()).toEqual(['p2']);
+
+        // Deciding the request on screen shows the one that took its place.
+        await act(async () => setIds(['p1', 'p3']));
+        expect(shownIds()).toEqual(['p3']);
+
+        await act(async () => setIds(['p1']));
+        expect(shownIds()).toEqual(['p1']);
+        expect(screen.findByTestId('agentInput.permissionRequests.pager')).toBeNull();
     });
 
     it('renders approval requests and ignores explicit user action requests inside the composer chrome', async () => {
@@ -293,5 +378,176 @@ describe('AgentInputPermissionRequests', () => {
         expect(capturedPermissionPromptCardProps).toHaveLength(0);
         expect(capturedApprovalPromptCardProps).toHaveLength(1);
         expect(capturedUserActionPromptCardProps).toHaveLength(0);
+    });
+
+    describe('a pending approval below earlier failures', () => {
+        const approval = (id: string, status: 'open' | 'executed') => ({
+            artifact: {
+                id,
+                header: { v: 1, kind: 'approval_request.v1', title: id, approvalStatus: status, sessionId: 's1' },
+            },
+            approval: {
+                v: 1,
+                status,
+                createdAtMs: 1,
+                updatedAtMs: 1,
+                createdBy: { surface: 'agent', sessionId: 's1' },
+                requestedSurface: 'agent',
+                actionId: 'deployments.environments.create',
+                actionArgs: {},
+                summary: id,
+            },
+        }) as unknown as NonNullable<React.ComponentProps<typeof AgentInputPermissionRequestsComponent>['approvalRequests']>[number];
+        // A 1280 × 577 window leaves the tray this little room above the input.
+        const SHORT_TRAY_PX = 160;
+        const props = (
+            approvals: ReturnType<typeof approval>[],
+            presentation: 'shared' | 'oneAtATime' = 'shared',
+        ) => ({
+            sessionId: 's1',
+            permissionRequests: [],
+            approvalRequests: approvals,
+            permissionLocationsById: new Map(),
+            metadata: null,
+            canApprovePermissions: true,
+            maxHeightPx: SHORT_TRAY_PX,
+            maxHeightCeilingPx: SHORT_TRAY_PX,
+            presentation,
+            onContentSizeChange: () => {},
+            onLayout: () => {},
+            onScroll: () => {},
+            fadeVisibility: { top: false, bottom: false },
+        } satisfies React.ComponentProps<typeof AgentInputPermissionRequestsComponent>);
+        const FOLD_TEST_ID = 'agentInput.permissionRequests.earlierFailures';
+        // The fold row's expanded state as assistive technology reads it.
+        const foldExpanded = (screen: Awaited<ReturnType<typeof renderScreen>>) => screen
+            .findAll((node) => node.props?.testID === FOLD_TEST_ID && node.props.accessibilityState !== undefined)
+            .at(0)?.props.accessibilityState?.expanded;
+
+        it('gives the pending approval the whole tray and folds the failures into one row it reaches after it', async () => {
+            capturedApprovalPromptCardProps.length = 0;
+            const screen = await renderScreen(React.createElement(AgentInputPermissionRequests, props([
+                approval('failed-1', 'executed'), approval('failed-2', 'executed'), approval('pending', 'open'),
+            ])));
+            const shownIds = () => screen.findAll((node) => String(node.type) === 'ApprovalPromptCard').map((node) => node.props.artifact.id);
+
+            // Only the pending request takes the tray, with all of its room, so Approve is in view without dismissing anything.
+            expect(shownIds()).toEqual(['pending']);
+            const pendingBound = capturedApprovalPromptCardProps.filter((card) => card.artifact && (card.artifact as { id: string }).id === 'pending').at(-1)?.roomBoundPx;
+            expect(pendingBound).toBeGreaterThanOrEqual(SHORT_TRAY_PX - 8);
+
+            // One quiet row stands for both failures; keyboard and screen readers reach the pending approval first.
+            expect(screen.findByTestId(FOLD_TEST_ID)).toBeTruthy();
+            expect(foldExpanded(screen)).toBe(false);
+            const order = screen.findAll((node) => String(node.type) === 'ApprovalPromptCard' || node.props?.testID === FOLD_TEST_ID)
+                .map((node) => String(node.type) === 'ApprovalPromptCard' ? node.props.artifact.id : 'fold');
+            expect(order[0]).toBe('pending');
+            expect(order).toContain('fold');
+
+            // Show lists each failure once, and the pending approval stays first.
+            await screen.pressByTestIdAsync(FOLD_TEST_ID);
+            expect(shownIds()).toEqual(['pending', 'failed-1', 'failed-2']);
+            expect(foldExpanded(screen)).toBe(true);
+        });
+
+        it('scrolls the pending approval back into view when the failures are shown above it', async () => {
+            const { act } = await import('react-test-renderer');
+            trayScrollToEnd.mockClear();
+            cardsReportHeights = true;
+            onTestFinished(() => { cardsReportHeights = false; });
+            const screen = await renderScreen(React.createElement(AgentInputPermissionRequests, props([
+                approval('failed-1', 'executed'), approval('failed-2', 'executed'), approval('pending', 'open'),
+            ])));
+            const layOut = async () => {
+                const scroll = screen.findAll((node) => String(node.type) === 'ScrollView').at(0);
+                await act(async () => { scroll?.props.onContentSizeChange?.(1280, 900); });
+            };
+            await layOut();
+            expect(trayScrollToEnd).not.toHaveBeenCalled();
+            await screen.pressByTestIdAsync(FOLD_TEST_ID);
+            await layOut();
+            expect(trayScrollToEnd).toHaveBeenCalledTimes(1);
+            // Only the Show itself moves the tray; later layouts leave the person's own scroll alone.
+            await layOut();
+            expect(trayScrollToEnd).toHaveBeenCalledTimes(1);
+        });
+
+        it('pages only the pending approvals on a phone', async () => {
+            const screen = await renderScreen(React.createElement(AgentInputPermissionRequests, props([
+                approval('failed-1', 'executed'), approval('pending', 'open'),
+            ], 'oneAtATime')));
+            expect(screen.findAll((node) => String(node.type) === 'ApprovalPromptCard').map((node) => node.props.artifact.id)).toEqual(['pending']);
+            expect(screen.findByTestId('agentInput.permissionRequests.pager')).toBeNull();
+            expect(screen.findByTestId(FOLD_TEST_ID)).toBeTruthy();
+        });
+
+        it('keeps failures as cards when nothing is pending', async () => {
+            const screen = await renderScreen(React.createElement(AgentInputPermissionRequests, props([
+                approval('failed-1', 'executed'), approval('failed-2', 'executed'),
+            ])));
+            const cards = screen.findAll((node) => String(node.type) === 'ApprovalPromptCard');
+            expect(cards.map((node) => node.props.artifact.id)).toEqual(['failed-1', 'failed-2']);
+            expect(screen.findByTestId(FOLD_TEST_ID)).toBeNull();
+            // One failure leads in full; each later one is its head line, so the transcript keeps the room.
+            expect(cards.map((node) => node.props.settledPresentation ?? 'full')).toEqual(['full', 'line']);
+        });
+
+        it('lists shown earlier failures after the first as lines too, and never folds a pending request', async () => {
+            const screen = await renderScreen(React.createElement(AgentInputPermissionRequests, props([
+                approval('failed-1', 'executed'), approval('failed-2', 'executed'), approval('pending', 'open'),
+            ])));
+            await screen.pressByTestIdAsync(FOLD_TEST_ID);
+            const cards = screen.findAll((node) => String(node.type) === 'ApprovalPromptCard');
+            expect(cards.map((node) => [node.props.artifact.id, node.props.settledPresentation ?? 'full']))
+                .toEqual([['pending', 'full'], ['failed-1', 'full'], ['failed-2', 'line']]);
+        });
+    });
+
+    it('returns null without running tray hooks when there are no active requests or when inactive with no approvals', async () => {
+        useSessionDisplayTitlesSpy.mockClear();
+        useCurrentUiContextLocalCommandsSpy.mockClear();
+
+        const emptyScreen = await renderScreen(React.createElement(AgentInputPermissionRequests, {
+            sessionId: 's1',
+            permissionRequests: [],
+            questionRequests: [],
+            approvalRequests: [],
+            permissionLocationsById: new Map(),
+            metadata: null,
+            canApprovePermissions: true,
+            maxHeightPx: 200,
+            onContentSizeChange: () => {},
+            onLayout: () => {},
+            onScroll: () => {},
+            fadeVisibility: { top: false, bottom: false },
+        } satisfies React.ComponentProps<typeof AgentInputPermissionRequestsComponent>));
+
+        expect(emptyScreen.findByTestId('agentInput.permissionRequests.chrome')).toBeNull();
+        expect(useSessionDisplayTitlesSpy).toHaveBeenCalledTimes(0);
+        expect(useCurrentUiContextLocalCommandsSpy).toHaveBeenCalledTimes(0);
+
+        const inactiveScreen = await renderScreen(React.createElement(AgentInputPermissionRequests, {
+            sessionId: 's1',
+            permissionRequests: [
+                { id: 'p1', kind: 'permission', tool: 'execute', arguments: { command: 'pwd' }, createdAt: null },
+            ],
+            questionRequests: [
+                { id: 'q1', kind: 'permission', tool: 'AskUserQuestion', arguments: {}, createdAt: null },
+            ],
+            approvalRequests: [],
+            permissionLocationsById: new Map(),
+            metadata: null,
+            canApprovePermissions: false,
+            disabledReason: 'inactive',
+            maxHeightPx: 200,
+            onContentSizeChange: () => {},
+            onLayout: () => {},
+            onScroll: () => {},
+            fadeVisibility: { top: false, bottom: false },
+        } satisfies React.ComponentProps<typeof AgentInputPermissionRequestsComponent>));
+
+        expect(inactiveScreen.findByTestId('agentInput.permissionRequests.chrome')).toBeNull();
+        expect(useSessionDisplayTitlesSpy).toHaveBeenCalledTimes(0);
+        expect(useCurrentUiContextLocalCommandsSpy).toHaveBeenCalledTimes(0);
     });
 });

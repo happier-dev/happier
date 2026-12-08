@@ -11,6 +11,7 @@ import type { ExternalSessionOperationExclusion } from '@/session/external/opera
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type {
     ExternalSessionPassiveReconcileResult,
+    ExternalSessionPassiveFollowAdmission,
 } from '@/api/session/external/leases/startExternalSessionPassiveObservation';
 import type { DeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
 
@@ -39,6 +40,7 @@ export type ExternalSessionActionContext = Readonly<{
     >;
     reconcilePassiveFollowSession?: (
         sessionId: string,
+        admission?: ExternalSessionPassiveFollowAdmission,
     ) => Promise<ExternalSessionPassiveReconcileResult>;
     getServerFeaturesSnapshot?: () => CliServerFeaturesSnapshot | undefined;
     deviceLocalSecretStorage?: DeviceLocalSecretStorage;

@@ -1,3 +1,4 @@
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import type { StoredCredentials } from '@/persistence';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { listValueRefSecretIdsV1 } from '@happier-dev/protocol/valueRefs/valueRefV1';
@@ -5,9 +6,9 @@ import {
   resolveValueRefPlaintext,
 } from '@/settings/valueRefs/resolveValueRefPlaintext';
 import {
-  createSavedSecretMaterializerV1,
   SavedSecretResolutionError,
   type SavedSecretCatalogResourceInputV1,
+  type SavedSecretMaterializerV1,
 } from '@/settings/secrets/savedSecretCatalog';
 
 import type { ResolvedConfiguredAcpBackend } from './resolveBackend';
@@ -18,13 +19,10 @@ export function materializeConfiguredAcpEnvironment(params: Readonly<{
   credentials?: StoredCredentials;
   processEnv?: NodeJS.ProcessEnv;
   savedSecretResources?: readonly SavedSecretCatalogResourceInputV1[];
+  savedSecretMaterializer: SavedSecretMaterializerV1;
 }>): Record<string, string> {
-  const processEnv = params.processEnv ?? process.env;
-  const savedSecretMaterializer = createSavedSecretMaterializerV1({
-    accountSettings: params.accountSettings,
-    settingsSecretsReadKeys: [],
-    resources: params.savedSecretResources,
-  });
+  const processEnv = params.processEnv ?? sessionProcessEnvironment();
+  const savedSecretMaterializer = params.savedSecretMaterializer;
 
   const env: Record<string, string> = {};
   for (const [envKey, valueRef] of Object.entries(params.backend.env)) {

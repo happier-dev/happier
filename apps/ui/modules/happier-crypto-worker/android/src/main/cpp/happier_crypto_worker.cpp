@@ -2,11 +2,13 @@
 #include <sodium.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <vector>
 
 namespace {
-constexpr int kEnvelopeVersion = 0;
+constexpr int kLegacyTag = 0;
+constexpr int kSelfTag = 1;
 constexpr int kEnvelopeVersionBytes = 1;
 constexpr int kPublicKeyBytes = crypto_box_PUBLICKEYBYTES;
 constexpr int kSecretKeyBytes = crypto_box_SECRETKEYBYTES;
@@ -14,10 +16,11 @@ constexpr int kNonceBytes = crypto_box_NONCEBYTES;
 constexpr int kMacBytes = crypto_box_MACBYTES;
 constexpr int kSha512Bytes = crypto_hash_sha512_BYTES;
 constexpr int kDataKeyBytes = 32;
-constexpr int kEnvelopeBytes = kEnvelopeVersionBytes + kPublicKeyBytes + kNonceBytes + kMacBytes + kDataKeyBytes;
+constexpr int kLegacyEnvelopeBytes = kEnvelopeVersionBytes + kPublicKeyBytes + kNonceBytes + kMacBytes + kDataKeyBytes;
 constexpr int kSecretboxKeyBytes = crypto_secretbox_KEYBYTES;
 constexpr int kSecretboxNonceBytes = crypto_secretbox_NONCEBYTES;
 constexpr int kSecretboxMacBytes = crypto_secretbox_MACBYTES;
+constexpr int kSelfEnvelopeBytes = kEnvelopeVersionBytes + kSecretboxNonceBytes + kSecretboxMacBytes + kDataKeyBytes;
 
 std::vector<unsigned char> toVector(JNIEnv *env, jbyteArray value) {
   const jsize size = env->GetArrayLength(value);
@@ -49,52 +52,134 @@ bool openBoxBundle(
   out.assign(boxedLength - kMacBytes, 0);
   return crypto_box_open_easy(out.data(), boxed, static_cast<unsigned long long>(boxedLength), nonce, ephemeralPublicKey, secretKey) == 0;
 }
-} // namespace
 
-extern "C" JNIEXPORT jbyteArray JNICALL
-Java_dev_happier_cryptoworker_HappierCryptoWorkerNative_openDataKeyEnvelopeV1(
-    JNIEnv *env,
-    jclass,
-    jbyteArray envelopeValue,
-    jbyteArray recipientSecretKeyOrSeedValue) {
-  if (envelopeValue == nullptr || recipientSecretKeyOrSeedValue == nullptr) {
-    return nullptr;
+bool openDataKeyEnvelope(
+    const std::vector<unsigned char> &envelope,
+    const std::vector<unsigned char> &legacyKey,
+    const std::vector<unsigned char> &selfKey,
+    std::vector<unsigned char> &opened) {
+  if (envelope.size() == kSelfEnvelopeBytes && envelope[0] == kSelfTag && selfKey.size() == kSecretboxKeyBytes) {
+    const unsigned char *nonce = envelope.data() + kEnvelopeVersionBytes;
+    const unsigned char *boxed = nonce + kSecretboxNonceBytes;
+    opened.assign(kDataKeyBytes, 0);
+    return crypto_secretbox_open_easy(opened.data(), boxed, kDataKeyBytes + kSecretboxMacBytes, nonce, selfKey.data()) == 0;
   }
-  if (sodium_init() < 0) {
-    return nullptr;
-  }
-
-  const auto envelope = toVector(env, envelopeValue);
-  const auto recipientSecretKeyOrSeed = toVector(env, recipientSecretKeyOrSeedValue);
-  // The envelope carries exactly one fixed-size data key, so a differently
-  // sized but cryptographically valid envelope is rejected before opening.
-  if (
-      recipientSecretKeyOrSeed.size() != kSecretKeyBytes ||
-      envelope.size() != static_cast<size_t>(kEnvelopeBytes) ||
-      envelope[0] != kEnvelopeVersion) {
-    return nullptr;
+  if (envelope.size() != kLegacyEnvelopeBytes || envelope[0] != kLegacyTag || legacyKey.size() != kSecretKeyBytes) {
+    return false;
   }
 
-  const unsigned char *bundle = envelope.data() + kEnvelopeVersionBytes;
-  const unsigned char *ephemeralPublicKey = bundle;
-  const unsigned char *nonce = bundle + kPublicKeyBytes;
-  const unsigned char *boxed = bundle + kPublicKeyBytes + kNonceBytes;
-  const size_t boxedLength = envelope.size() - kEnvelopeVersionBytes - kPublicKeyBytes - kNonceBytes;
-
-  std::vector<unsigned char> opened;
-  if (openBoxBundle(ephemeralPublicKey, nonce, boxed, boxedLength, recipientSecretKeyOrSeed.data(), opened)) {
-    return opened.size() == static_cast<size_t>(kDataKeyBytes) ? toJByteArray(env, opened) : nullptr;
-  }
+  const unsigned char *ephemeralPublicKey = envelope.data() + kEnvelopeVersionBytes;
+  const unsigned char *nonce = ephemeralPublicKey + kPublicKeyBytes;
+  const unsigned char *boxed = nonce + kNonceBytes;
+  constexpr size_t boxedLength = kMacBytes + kDataKeyBytes;
+  if (openBoxBundle(ephemeralPublicKey, nonce, boxed, boxedLength, legacyKey.data(), opened)) return true;
 
   unsigned char hash[kSha512Bytes] = {};
-  crypto_hash_sha512(hash, recipientSecretKeyOrSeed.data(), recipientSecretKeyOrSeed.size());
-  if (openBoxBundle(ephemeralPublicKey, nonce, boxed, boxedLength, hash, opened)) {
-    sodium_memzero(hash, sizeof hash);
-    return opened.size() == static_cast<size_t>(kDataKeyBytes) ? toJByteArray(env, opened) : nullptr;
+  crypto_hash_sha512(hash, legacyKey.data(), legacyKey.size());
+  const bool authenticated = openBoxBundle(ephemeralPublicKey, nonce, boxed, boxedLength, hash, opened);
+  sodium_memzero(hash, sizeof hash);
+  return authenticated;
+}
+// The Protocol decoder supplies only the body of an admitted OTHER envelope.
+struct OtherRecipient {
+  std::array<unsigned char, crypto_kem_xwing_PUBLICKEYBYTES> publicKey{};
+  std::array<unsigned char, crypto_kem_xwing_SECRETKEYBYTES> secretKey{};
+  std::array<unsigned char, crypto_hash_sha256_BYTES> contextHash{};
+  std::vector<unsigned char> label;
+  bool ready = false;
+
+  ~OtherRecipient() {
+    sodium_memzero(secretKey.data(), secretKey.size());
   }
 
-  sodium_memzero(hash, sizeof hash);
-  return nullptr;
+  void initialize(std::vector<unsigned char> &seed) {
+    if (seed.size() == crypto_kem_xwing_SEEDBYTES && !label.empty()) {
+      // Fixed DEKs on this worker have no carrier context. Transfer-key uses its own owner.
+      const unsigned char empty = 0;
+      ready = crypto_kem_xwing_seed_keypair(publicKey.data(), secretKey.data(), seed.data()) == 0 &&
+          crypto_hash_sha256(contextHash.data(), &empty, 0) == 0;
+    }
+    if (!seed.empty()) sodium_memzero(seed.data(), seed.size());
+  }
+
+  bool open(const std::vector<unsigned char> &body, std::vector<unsigned char> &opened) const {
+    constexpr size_t kemBytes = crypto_kem_xwing_CIPHERTEXTBYTES;
+    constexpr size_t boxedBytes = kDataKeyBytes + kSecretboxMacBytes;
+    if (!ready || body.size() != kemBytes + boxedBytes) return false;
+
+    std::array<unsigned char, crypto_kem_xwing_SHAREDSECRETBYTES> sharedSecret{};
+    std::array<unsigned char, crypto_auth_hmacsha512_BYTES> material{};
+    auto transcript = label;
+    transcript.reserve(label.size() + kemBytes + publicKey.size() + contextHash.size());
+    transcript.insert(transcript.end(), body.begin(), body.begin() + kemBytes);
+    transcript.insert(transcript.end(), publicKey.begin(), publicKey.end());
+    transcript.insert(transcript.end(), contextHash.begin(), contextHash.end());
+    opened.assign(kDataKeyBytes, 0);
+    const bool authenticated =
+        crypto_kem_xwing_dec(sharedSecret.data(), body.data(), secretKey.data()) == 0 &&
+        crypto_auth_hmacsha512(material.data(), transcript.data(), transcript.size(), sharedSecret.data()) == 0 &&
+        crypto_secretbox_open_easy(opened.data(), body.data() + kemBytes, boxedBytes,
+                                   material.data() + kSecretboxKeyBytes, material.data()) == 0;
+    sodium_memzero(sharedSecret.data(), sharedSecret.size());
+    sodium_memzero(material.data(), material.size());
+    return authenticated;
+  }
+};
+
+template <typename Open>
+jobjectArray openDataKeyBatch(JNIEnv *env, jobjectArray envelopes, Open open) {
+  const jsize count = env->GetArrayLength(envelopes);
+  jclass byteArrayClass = env->FindClass("[B");
+  if (byteArrayClass == nullptr) return nullptr;
+  auto result = env->NewObjectArray(count, byteArrayClass, nullptr);
+  env->DeleteLocalRef(byteArrayClass);
+  if (result == nullptr) return result;
+
+  std::vector<unsigned char> opened;
+  for (jsize index = 0; index < count && !env->ExceptionCheck(); ++index) {
+    auto item = static_cast<jbyteArray>(env->GetObjectArrayElement(envelopes, index));
+    if (item == nullptr) continue;
+    const auto envelope = toVector(env, item);
+    env->DeleteLocalRef(item);
+    if (open(envelope, opened)) {
+      auto value = toJByteArray(env, opened);
+      if (value != nullptr) {
+        env->SetObjectArrayElement(result, index, value);
+        env->DeleteLocalRef(value);
+      }
+    }
+    if (!opened.empty()) sodium_memzero(opened.data(), opened.size());
+  }
+  return result;
+}
+} // namespace
+
+extern "C" JNIEXPORT jobjectArray JNICALL
+Java_dev_happier_cryptoworker_HappierCryptoWorkerNative_openDataKeyEnvelopeV1Batch(
+    JNIEnv *env, jclass, jobjectArray envelopes, jbyteArray legacyValue, jbyteArray selfValue) {
+  const bool ready = sodium_init() >= 0;
+  auto legacyKey = legacyValue == nullptr ? std::vector<unsigned char>{} : toVector(env, legacyValue);
+  auto selfKey = selfValue == nullptr ? std::vector<unsigned char>{} : toVector(env, selfValue);
+  auto result = openDataKeyBatch(env, envelopes, [&](const auto &envelope, auto &opened) {
+    return ready && openDataKeyEnvelope(envelope, legacyKey, selfKey, opened);
+  });
+  if (!legacyKey.empty()) sodium_memzero(legacyKey.data(), legacyKey.size());
+  if (!selfKey.empty()) sodium_memzero(selfKey.data(), selfKey.size());
+  return result;
+}
+
+extern "C" JNIEXPORT jobjectArray JNICALL
+Java_dev_happier_cryptoworker_HappierCryptoWorkerNative_openOtherDataKeyEnvelopeV1Batch(
+    JNIEnv *env, jclass, jobjectArray bodies, jbyteArray seedValue, jbyteArray labelValue) {
+  OtherRecipient other;
+  if (sodium_init() >= 0 && seedValue != nullptr && labelValue != nullptr) {
+    other.label = toVector(env, labelValue);
+    auto seed = toVector(env, seedValue);
+    other.initialize(seed);
+  }
+  return openDataKeyBatch(env, bodies, [&](const auto &body, auto &opened) {
+    return other.open(body, opened);
+  });
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL

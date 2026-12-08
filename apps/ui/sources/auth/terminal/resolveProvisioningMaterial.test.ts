@@ -1,3 +1,4 @@
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -27,10 +28,12 @@ describe('resolveProvisioningMaterial', () => {
     it('retains a valid data key', async () => {
         const key = new Uint8Array(32).fill(3);
         const publicKey = tweetnacl.box.keyPair.fromSecretKey(key).publicKey;
-        await expect(resolveProvisioningMaterial({
-            token: 't',
-            encryption: { publicKey: encodeBase64(publicKey), machineKey: encodeBase64(key) },
-        }, e2ee(new Uint8Array(32).fill(3)))).resolves.toEqual({ type: 'dataKey', key });
+        const contentRoot = new Uint8Array(32).fill(91);
+        const encryption = { publicKey: encodeBase64(publicKey), machineKey: encodeBase64(key) };
+        await expect(resolveProvisioningMaterial({ token: 't', encryption }, e2ee(key)))
+            .rejects.toMatchObject({ code: 're_link_required' });
+        await expect(resolveProvisioningMaterial({ token: 't', encryption: { ...encryption, contentRoot: encodeBase64(contentRoot) } }, e2ee(key)))
+            .resolves.toEqual({ type: 'dataKey', key, contentRoot });
     });
 
     it('rejects data-key credentials whose public key does not derive from the machine scalar', async () => {
@@ -46,7 +49,7 @@ describe('resolveProvisioningMaterial', () => {
         const credentials = { token: 't', secret: encodeBase64(secret, 'base64url') } as const;
         const canonical = (await createEncryptionFromAuthCredentials(credentials)).getContentPrivateKey();
         expect(canonical).not.toEqual(secret);
-        await expect(resolveProvisioningMaterial(credentials, e2ee(canonical))).resolves.toEqual({ type: 'dataKey', key: canonical });
+        await expect(resolveProvisioningMaterial(credentials, e2ee(canonical))).resolves.toEqual({ type: 'dataKey', key: canonical, contentRoot: deriveAccountContentRootV2(secret) });
     });
 
     it('rejects malformed secret credentials instead of issuing material', async () => {

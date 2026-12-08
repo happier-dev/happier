@@ -12,8 +12,10 @@ import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { useRetainedPlacement } from '@/modal/components/RetainedModalFrame';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
+import { HAPPIER_RADIUS_V1 } from '@happier-dev/plugin-ui/environment';
 
 /**
  * The height a floating flow surface allows its flow (the anchored shell's room). Inside it a flow
@@ -119,9 +121,11 @@ export function WidgetFlowPanel(props: Readonly<{
     const hasFooter = props.primary || props.onCancel || props.footerStart || message;
     const heightBound = React.useContext(WidgetFlowHeightBoundContext);
     const bounded = heightBound !== null && !props.fill;
+    const retainedBody = useRetainedPlacement<null>(() => props.children);
     return (
         <View testID={props.testID} accessibilityLabel={props.title}
             style={[styles.root, phone ? styles.rootPhone : null, props.fill ? styles.rootFill : null, bounded ? { maxHeight: heightBound } : null]}>
+            {retainedBody.body}
             {phone && props.onBack && props.backLabel ? (
                 <HappierPressable
                     testID={`${props.testID}.back`}
@@ -159,10 +163,10 @@ export function WidgetFlowPanel(props: Readonly<{
             {bounded ? (
                 <ScrollView style={styles.bodyScroll} contentContainerStyle={styles.body} keyboardShouldPersistTaps="always"
                     testID={`${props.testID}.body`}>
-                    {props.children}
+                    {retainedBody.mount(null)}
                 </ScrollView>
             ) : (
-                <View style={[styles.body, props.fill ? styles.bodyFill : null]}>{props.children}</View>
+                <View style={[styles.body, props.fill ? styles.bodyFill : null]}>{retainedBody.mount(null)}</View>
             )}
             {hasFooter ? (
                 phone ? (
@@ -288,14 +292,14 @@ const stylesheet = StyleSheet.create((theme) => ({
     // A phone's sheet keeps the page metrics' sheet inset on every edge (header, body, footer add their own s4).
     rootPhone: { paddingHorizontal: PAGE_LIST_METRICS.sheetInsetPx - theme.space.s4 },
     // A phone's pushed step: "‹ Widgets" on its own line, as the navigation bar would draw it.
-    backRow: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: theme.space.s2, paddingVertical: theme.space.s6, paddingRight: theme.space.s8, marginLeft: -2, marginBottom: theme.space.s4, borderRadius: MENU_ROW_METRICS.radiusPx },
+    backRow: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: theme.space.s2, paddingVertical: theme.space.s6, paddingRight: theme.space.s8, marginLeft: -2, marginBottom: theme.space.s4, borderRadius: HAPPIER_RADIUS_V1.sm },
     backLabel: { ...Typography.default(), ...happierPageTextMetrics('rowTitle'), color: theme.colors.text.link },
     rootFill: { flex: 1, minHeight: 0 },
     header: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s6, paddingHorizontal: theme.space.s4, paddingTop: theme.space.s2, paddingBottom: theme.space.s10 },
     caret: {
         width: 28,
         height: 28,
-        borderRadius: MENU_ROW_METRICS.radiusPx,
+        borderRadius: HAPPIER_RADIUS_V1.sm,
         alignItems: 'center',
         justifyContent: 'center',
         marginTop: -4,
@@ -337,7 +341,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         minHeight: happierPageTextMetrics('meta').lineHeight,
         color: theme.colors.text.tertiary,
     },
-    noteError: { color: theme.colors.state.danger.foreground },
+    noteError: { color: theme.colors.state.danger.textForeground },
     fact: {
         flexDirection: 'row',
         gap: theme.space.s12,
@@ -351,7 +355,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     factLabel: { ...Typography.default(), ...happierPageTextMetrics('rowDescription'), width: 88, color: theme.colors.text.secondary },
     factLabelPhone: { width: undefined },
     factBody: { flex: 1, minWidth: 0, gap: theme.space.s2 },
-    textAction: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4, borderRadius: MENU_ROW_METRICS.radiusPx },
+    textAction: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4, borderRadius: HAPPIER_RADIUS_V1.sm },
     textActionPressed: { opacity: motionTokens.press.opacity },
     well: {
         borderRadius: HAPPIER_WIDGET_FRAME_METRICS.cardRadiusPx + PREVIEW_WELL_PADDING_PX,

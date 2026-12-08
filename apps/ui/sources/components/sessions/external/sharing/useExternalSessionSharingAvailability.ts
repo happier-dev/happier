@@ -1,8 +1,8 @@
 import React, { useCallback, useRef } from 'react';
-import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
 import type { SharingAuthoritySession } from '@/sync/domains/social/sessionSharingMutationAuthority';
-import { useMachineListByServerId, useMachineListStatusByServerId, useServerScopedMachine } from '@/sync/domains/state/storage';
+import { useIsMachineListSettled, useServerScopedMachine } from '@/sync/domains/state/storage';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { readExternalSessionLink } from '@/sync/domains/session/external/readExternalSessionLink';
 import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
@@ -10,15 +10,19 @@ import { useMachinePresenceSummaries } from '@/sync/domains/machines/reachabilit
 import { readExternalSessionOperationPresentationFromMetadata } from '@/components/sessions/transcript/items/externalSessionOperationMetadata';
 import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
 import { useExternalSessionOperationOwnerHydration } from '@/components/sessions/transcript/items/useExternalSessionOperationOwnerHydration';
-import { createExternalSessionTranscriptLiveSourceKeyFromLink, resolveExternalSessionTranscriptAuthorityState } from '@/sync/runtime/external/externalSessionTranscriptAuthority';
+import { createExternalSessionTranscriptLiveSourceKeyFromLink, readExternalSessionTranscriptStorageState, resolveExternalSessionTranscriptAuthorityState } from '@/sync/runtime/external/externalSessionTranscriptAuthority';
 import { resolveExternalSessionSharingPresentation } from '@/components/sessions/sharing/externalSessionSharingPresentation';
+import { useExternalSessionAgentCapabilities } from '@/components/sessions/model/useExternalSessionAgentCapabilities';
 import { useSessionListRuntimeNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { t } from '@/text';
-import { getRandomBytes } from 'expo-crypto';
+import { getRandomBytes } from '@/platform/cryptoRandom';
 import { useHappyAction } from '@/hooks/ui/useHappyAction';
 import { HappyError } from '@/utils/errors/errors';
-import { machineExternalSessionMaterializeStart, machineExternalSessionOperationResume } from '@/sync/ops/machineExternalSessions';
-import { presentExternalSessionOperationActionError } from '@/components/sessions/external/progress/externalSessionOperationActionErrorPresentation';
+import {
+    executeUiExternalSessionOperationControl,
+    startUiExternalSessionMaterialization,
+} from '@/sync/ops/actions/externalSessionOperationUiAction';
+import { presentExternalSessionOperationActionError, tryAlertExternalSessionOperationActionFailure } from '@/components/sessions/external/progress/externalSessionOperationActionErrorPresentation';
 import { presentExternalSessionOperationProgress, resolveExternalSessionOperationOriginAvailability } from '@/components/sessions/external/progress/externalSessionOperationProgressPresentation';
 
 function createMaterializeIdempotencyKey(): string {
@@ -33,7 +37,7 @@ export function useExternalSessionSharingAvailability({ serverId, sessionId, ses
     session: SharingAuthoritySession | null;
     accountScopeKey: string | null;
 }>) {
-    const presentationActive = useLayoutPresentationActive();
+    const presentationActiveSignal = useLayoutPresentationSignal();
     const requestControllerRef = useRef<AbortController | null>(null);
     const ownerMetadata = session ? readSessionOwnerMetadataView(session) : null;
     const externalSessionLink = React.useMemo(
@@ -42,23 +46,27 @@ export function useExternalSessionSharingAvailability({ serverId, sessionId, ses
     );
     const sourceKey = externalSessionLink ? createExternalSessionTranscriptLiveSourceKeyFromLink(externalSessionLink) : null;
     React.useEffect(() => {
-        const controller = new AbortController();
-        requestControllerRef.current = controller;
-        const retirement = captureActiveServerAccountScopeCurrentness().onRetire(() => controller.abort());
-        if (!presentationActive) controller.abort();
-        return () => { controller.abort(); retirement.dispose(); };
-    }, [accountScopeKey, presentationActive, serverId, sessionId, sourceKey]);
+        // Presentation only starts and stops this work: a subscription, so a show/hide renders nothing here.
+        const start = (presentationActive: boolean): (() => void) | void => {
+            const controller = new AbortController();
+            requestControllerRef.current = controller;
+            const retirement = captureActiveServerAccountScopeCurrentness().onRetire(() => controller.abort());
+            if (!presentationActive) controller.abort();
+            return () => { controller.abort(); retirement.dispose(); };
+        };
+        let current = presentationActiveSignal.get();
+        let stop = start(current);
+        const unsubscribe = presentationActiveSignal.subscribe(() => {
+            if (presentationActiveSignal.get() === current) return;
+            current = presentationActiveSignal.get();
+            stop?.();
+            stop = start(current);
+        });
+        return () => { unsubscribe(); stop?.(); };
+    }, [accountScopeKey, serverId, sessionId, sourceKey, presentationActiveSignal]);
     const machineScopeServerId = serverId;
-    const machineListByServerId = useMachineListByServerId();
-    const machineListStatusByServerId = useMachineListStatusByServerId();
-    const scopedMachineList = machineScopeServerId
-        ? machineListByServerId[machineScopeServerId]
-        : undefined;
-    const sourceMachineListStatus = machineScopeServerId
-        ? machineListStatusByServerId[machineScopeServerId]
-        : undefined;
-    const machineScopeSettled = machineScopeServerId === null
-        || (sourceMachineListStatus === 'idle' && Array.isArray(scopedMachineList));
+    // Only this Home's settled fact: another Machine's row publication is not an input here.
+    const machineScopeSettled = useIsMachineListSettled(machineScopeServerId);
     const machine = useServerScopedMachine(
         machineScopeServerId,
         externalSessionLink?.machineId ?? '',
@@ -100,8 +108,7 @@ export function useExternalSessionSharingAvailability({ serverId, sessionId, ses
             ? false
             : sourceMachineReachability,
         liveSourceKey: sourceKey,
-        currentStorageState: session?.currentStorageState
-            ?? (externalSessionLink ? 'legacy_external_unknown' : 'hosted'),
+        currentStorageState: readExternalSessionTranscriptStorageState(session?.currentStorageState, externalSessionLink !== null),
         acceptedThroughServerSeq: session?.acceptedThroughServerSeq ?? null,
         publishedThroughServerSeq: session?.publishedThroughServerSeq ?? null,
         materializedThroughSourceAt: session?.materializedThroughSourceAt ?? null,
@@ -112,11 +119,20 @@ export function useExternalSessionSharingAvailability({ serverId, sessionId, ses
     const sharingPresentation = resolveExternalSessionSharingPresentation({
         machineName: getMachineDisplayName(machine) ?? externalSessionLink?.machineId ?? null,
         sharing: transcriptAuthorityState.sharing,
+        operation: operationPresentation,
     });
     const sharingPresentationNowMs = useSessionListRuntimeNowMs(
         sharingPresentation.state === 'shared_snapshot_stale',
     );
     const sourceMachineOnline = sourceMachineReachability === true;
+    const offersMaterialization = sharingPresentation.action === 'import_awaiting_action_owner'
+        || sharingPresentation.action === 'update_awaiting_action_owner';
+    const { materializeAvailable } = useExternalSessionAgentCapabilities({
+        link: offersMaterialization && sourceMachineOnline ? externalSessionLink : null,
+        serverId: machineScopeServerId,
+        sourceMachineOnline,
+    });
+    const canStartNewMaterialization = offersMaterialization && materializeAvailable;
     const sourceMachineUnavailableReason = sourceMachineOnline
         ? null
         : sourceMachineReachability === false
@@ -127,28 +143,15 @@ export function useExternalSessionSharingAvailability({ serverId, sessionId, ses
     const updateSharedCopySubtitle = sourceMachineUnavailableReason
         ?? t('externalSessions.sharingUpdateSharedCopyDescription');
     const materializeIdempotencyKeyRef = useRef<string | null>(null);
-    const [materializeInFlight, startMaterialization] = useHappyAction(
+    const [materializeRequestInFlight, startMaterialization] = useHappyAction(
         useCallback(async () => {
             const signal = requestControllerRef.current?.signal;
-            if (!signal || signal.aborted) return;
-            if (!externalSessionLink) {
-                throw new HappyError(t('externalSessions.sharingTranscriptUnavailable'), false);
-            }
+            if (!signal || signal.aborted || !canStartNewMaterialization || !externalSessionLink) return;
             const idempotencyKey = materializeIdempotencyKeyRef.current
                 ?? createMaterializeIdempotencyKey();
             materializeIdempotencyKeyRef.current = idempotencyKey;
-            const result = await machineExternalSessionMaterializeStart({
-                machineId: externalSessionLink.machineId,
-                request: {
-                    v: 1,
-                    idempotencyKey,
-                    sessionId,
-                    plan: 'materialize',
-                    targetStorageMode: 'external-linked',
-                    targetRuntimeMode: null,
-                },
-            }, { serverId, signal }).catch((error: unknown) => {
-                if (signal.aborted) return null;
+            const result = await startUiExternalSessionMaterialization({ sessionId, idempotencyKey, serverId, signal }).catch((error: unknown) => {
+                if (signal.aborted || tryAlertExternalSessionOperationActionFailure(error)) return null;
                 throw error;
             });
             if (!result || signal.aborted) return;
@@ -159,7 +162,7 @@ export function useExternalSessionSharingAvailability({ serverId, sessionId, ses
                 );
             }
             materializeIdempotencyKeyRef.current = null;
-        }, [externalSessionLink, serverId, sessionId]),
+        }, [canStartNewMaterialization, externalSessionLink, serverId, sessionId]),
     );
     const operationProgressPresentation = React.useMemo(() => (
         operationOwnerHydration.progress
@@ -186,19 +189,18 @@ export function useExternalSessionSharingAvailability({ serverId, sessionId, ses
             const signal = requestControllerRef.current?.signal;
             if (!signal || signal.aborted) return;
             const progress = operationOwnerHydration.progress;
-            if (!canResumePartialImport || !progress || !operationMachineId) {
+            if (!canResumePartialImport || !progress) {
                 throw new HappyError(
                     t('externalSessions.operationActionErrorUnavailable'),
                     false,
                 );
             }
-            const result = await machineExternalSessionOperationResume({
-                machineId: operationMachineId,
+            const result = await executeUiExternalSessionOperationControl('sessions.external.operation.resume', {
                 sessionId,
                 operationId: progress.operationId,
                 revision: progress.revision,
             }, { serverId, signal }).catch((error: unknown) => {
-                if (signal.aborted) return null;
+                if (signal.aborted || tryAlertExternalSessionOperationActionFailure(error)) return null;
                 throw error;
             });
             if (!result || signal.aborted) return;
@@ -208,16 +210,15 @@ export function useExternalSessionSharingAvailability({ serverId, sessionId, ses
                     false,
                 );
             }
-            if (result.progress.operationId !== progress.operationId) {
+            if (result.operation.operationId !== progress.operationId) {
                 throw new HappyError(
                     t('externalSessions.operationActionErrorUnavailable'),
                     false,
                 );
             }
-            operationOwnerHydration.onActionResult(result.progress);
+            operationOwnerHydration.onActionResult(result.presentation);
         }, [
             canResumePartialImport,
-            operationMachineId,
             operationOwnerHydration,
             serverId,
             sessionId,
@@ -225,9 +226,11 @@ export function useExternalSessionSharingAvailability({ serverId, sessionId, ses
     );
 
     return {
-        sharingPresentation, sharingPresentationNowMs, sourceMachineOnline,
+        sharingPresentation, sharingPresentationNowMs,
         sourceMachineUnavailableReason, updateSharedCopySubtitle,
-        materializeInFlight, startMaterialization, canResumePartialImport,
+        materializeInFlight: materializeRequestInFlight || sharingPresentation.action === 'materialize_in_flight',
+        canStartMaterialization: canStartNewMaterialization && !materializeRequestInFlight,
+        startMaterialization, canResumePartialImport,
         resumeInFlight, resumePartialImport,
     };
 }

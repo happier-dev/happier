@@ -1,5 +1,5 @@
 import { constants } from 'node:fs';
-import { access, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, truncate, writeFile } from 'node:fs/promises';
+import { access, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -12,6 +12,11 @@ import {
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 
 const packagedRuntime = vi.hoisted(() => ({ root: '' }));
+
+vi.mock('node:fs/promises', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...fs, lstat: vi.fn(fs.lstat) };
+});
 
 vi.mock('../../../configuration', () => ({ configuration: { happyHomeDir: join(tmpdir(), 'unused-registry-home') } }));
 vi.mock('@/packagedRuntime/assets/resolveCliRuntimeAssetPath', async (importOriginal) => ({
@@ -76,6 +81,35 @@ it('requests copy-on-write cloning for immutable generation copies while preserv
 });
 
 describe('immutable plugin generation store', () => {
+  it('reuses unchanged installation revision bytes across fresh read inputs and checks replacements', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-state-unchanged-revision-'));
+    try {
+      const paths = resolvePluginStorePaths({ happyHomeDir });
+      const state = stateRevision();
+      const reference = await persistInstallationStateRevision({ paths, state });
+      const read = () => readInstallationStateRevision({ paths: resolvePluginStorePaths({ happyHomeDir }),
+        reference: { ...reference } });
+      const initial = await read();
+      expect(initial).toEqual(state);
+      const repeated = await Promise.all([read(), read(), read()]);
+      expect(repeated.every(value => value === initial)).toBe(true);
+      expect(Object.isFrozen(initial.plugins['acme.plugin']?.trust)).toBe(true);
+
+      const path = join(paths.stateRevisionsDir, state.revisionId, 'plugin-installations.v1.json');
+      await writeFile(path, JSON.stringify({ ...state, plugins: {
+        'acme.plugin': { ...state.plugins['acme.plugin'], enabled: false },
+      } }));
+      const replacement = await read();
+      expect(replacement.plugins['acme.plugin']?.enabled).toBe(false);
+      expect(replacement).not.toBe(initial);
+      expect(await read()).toBe(replacement);
+
+      await writeFile(path, '{"not":"an installation revision"}');
+      await expect(read()).rejects.toThrow('Invalid installation state revision');
+    } finally {
+      await rm(happyHomeDir, { recursive: true, force: true });
+    }
+  });
   it('normalizes retired installation fields before reads and immutable publication comparison', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-state-retired-fields-'));
     const paths = resolvePluginStorePaths({ happyHomeDir });
@@ -1156,6 +1190,54 @@ describe('immutable plugin generation store', () => {
 
     await rm(join(paths.generationsDir, 'generation-current', 'plugin-generation.v1.json'));
     await expect(readCurrentCommittedPluginGenerations(paths)).rejects.toThrow();
+    const missing = await readCurrentCommittedPluginGenerations(paths, { isolateInvalidInstalledGenerations: true });
+    expect(missing?.rejectedGenerations.get('acme.plugin')).toMatchObject({
+      cause: { phase: 'resolve', code: 'ENOENT', retryable: true },
+    });
+  });
+
+  it('starts every committed generation verification before awaiting the first filesystem answer', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-generation-wave-'));
+    const paths = resolvePluginStorePaths({ happyHomeDir });
+    const ids = ['acme.alpha', 'acme.beta', 'acme.gamma'];
+    const pluginOccurrenceIds = Object.fromEntries(ids.map((id, index) => [id, { immutableGenerationId: `generation-${index}` }]));
+    const state = stateRevision();
+    const installation = state.plugins['acme.plugin']!;
+    const installationState = await persistInstallationStateRevision({ paths, state: {
+      ...state,
+      plugins: Object.fromEntries(ids.map(pluginId => [pluginId, {
+        ...installation,
+        trust: { ...installation.trust!, pluginId },
+      }])),
+    } });
+    await mkdir(paths.stateDir, { recursive: true });
+    await writeFile(paths.registryCurrentFilePath, JSON.stringify({
+      t: 'happier_plugin_registry_commit_v1', schemaVersion: 1, revision: 0,
+      transactionId: 'tx-wave', baseRevision: null, installationState,
+      pluginOccurrenceIds, createdAtMs: 1, creator: { pid: 42, instanceId: 'daemon-wave' },
+    }));
+    const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    let release!: () => void;
+    const firstAnswer = new Promise<void>(resolve => { release = resolve; });
+    const probes = new Set<string>();
+    vi.mocked(lstat).mockImplementation(async (path, options) => {
+      if (typeof path === 'string' && path.includes('.retiring-generation-')) {
+        probes.add(path);
+        await firstAnswer;
+      }
+      return fs.lstat(path, options);
+    });
+    const read = readCurrentCommittedPluginGenerations(paths, { isolateInvalidInstalledGenerations: true });
+    const settled = read.then(result => ({ result }), error => ({ error }));
+    try {
+      await vi.waitFor(() => expect(probes.size).toBe(ids.length));
+    } finally {
+      release();
+      await settled;
+      vi.mocked(lstat).mockImplementation(fs.lstat);
+      await rm(happyHomeDir, { recursive: true });
+    }
+    expect([...(await read)?.rejectedGenerations.keys() ?? []]).toEqual(ids);
   });
 
   it('rejects a cold-start installed generation whose root was replaced by a symbolic link', async () => {

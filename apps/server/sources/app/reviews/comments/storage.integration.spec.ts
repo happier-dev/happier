@@ -7,7 +7,6 @@ import * as privacyKit from "privacy-kit";
 
 import { createFakeRouteApp, createReplyStub, getRouteEntry, getRouteHandler } from "@/app/api/testkit/routeHarness";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
-import { registerApiRoutes } from "@/app/api/api";
 import { createPluginAvailabilityOperations } from "@/app/plugins/availability/operations";
 import { updateAccountEncryptionMode } from "@/app/api/routes/account/updateAccountEncryptionMode";
 import {
@@ -18,7 +17,6 @@ import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import {
-    createSignedPluginInstallationPublisherHeader,
     createTrustedMachineInstallation,
 } from "@/testkit/pluginInstallationPublisherTestkit";
 import {
@@ -26,13 +24,10 @@ import {
     bindReviewCommentEventSensitiveEnvelopeV1,
     buildReviewCommentEventRequestBindingV1,
     sealReviewCommentEventSensitiveEnvelopeV1,
-    GENERAL_PLUGIN_PERMISSION_SUBJECT_V1,
     buildReviewCommentPublicationTransportRequestV1,
     openReviewCommentPublicationTransportResponseV1,
     PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1,
-    PluginPermissionGrantRequestActionOutputV1Schema,
     createReviewCommentPrincipalSigningInputV1,
-    REVIEW_COMMENT_DIRECT_WRITE_SCOPE_V1,
     REVIEW_COMMENT_PRINCIPAL_HEADER_V1,
     ReviewCommentCreateResponseV1Schema,
     ReviewCommentGetResponseV1Schema,
@@ -44,6 +39,7 @@ import {
     type ReviewCommentCurrentIntentV1,
     type ReviewCommentPublicationPlanV1,
 } from "@happier-dev/protocol";
+import { executeReviewCommentCreateBatchTransportV1, ReviewCommentPrepareMutationBatchResponseV1Schema, ReviewCommentCommitMutationBatchResponseV1Schema } from '@happier-dev/protocol/reviews/comments/transport';
 import { buildReviewCommentTextSnapshotHashes } from "./snapshots";
 import { initEncrypt } from "@/modules/encrypt";
 import {
@@ -138,12 +134,6 @@ function pauseNextDatabaseTransaction() {
 function registerDefaultRoutes() {
     const app = createFakeRouteApp();
     registerReviewCommentRoutes(app as any);
-    return app;
-}
-
-function registerAllRoutes() {
-    const app = createFakeRouteApp();
-    registerApiRoutes(app as any);
     return app;
 }
 
@@ -329,6 +319,99 @@ describe("review comment durable storage", () => {
             () => db.userKVStore.deleteMany(),
             () => db.account.deleteMany(),
         ]);
+    });
+
+    it("batches fifteen signed encrypted findings in two HTTP requests and isolates a bad signature", async () => {
+        const account = await db.account.create({ data: { id: "account-ingest-batch", ...e2eeAccountFields(83) } });
+        await initEncrypt();
+        const keyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(85));
+        const machineId = "machine-ingest-batch";
+        const installationId = "installation-ingest-batch";
+        await createTrustedMachineInstallation({ accountId: account.id, machineId, installationId, keyPair });
+        const actor = { kind: "executionRun", agentId: "claude", runId: "run-ingest-batch" } as const;
+        const material = { type: "dataKey", machineKey: new Uint8Array(32).fill(84) } as const;
+        const context = { accountId: account.id, mode: "e2ee", material } as const;
+        const items = Array.from({ length: 15 }, (_, ordinal) => ({ context, actor, input: {
+            workspace: { machineId, path: "/repo" }, runId: actor.runId, engineId: actor.agentId,
+            findingId: `finding-${ordinal}`, findingIdentity: createHash('sha256').update(`identity-${ordinal}`).digest('hex'),
+            anchor: { kind: "finding", runId: actor.runId, findingId: `finding-${ordinal}` },
+            snapshot: { kind: "none", capturedAt: 1 }, body: `PRIVATE-batch-body-${ordinal}`,
+            authorIntent: "propose", clientMutationId: `batch-create-${ordinal}`,
+        } }));
+        await withAuthenticatedTestApp(registerReviewCommentRoutes, async app => {
+            const paths: string[] = [];
+            const ingest = () => executeReviewCommentCreateBatchTransportV1({ items,
+                randomBytes: length => randomBytes(length),
+                request: async request => {
+                    paths.push(request.path);
+                    const submitted = request.items.map(item => {
+                        const prepared = item.path.endsWith('/prepare')
+                            ? item.body as { mutation: { input: typeof items[number]['input'] } }
+                            : null;
+                        const input = prepared?.mutation.input ?? items[0]!.input;
+                        const currentIntent: ReviewCommentCurrentIntentV1 = { v: 1, kind: 'review_findings_materialization',
+                            actionId: 'reviews.comments.create', workspace: input.workspace,
+                            runId: actor.runId, callId: 'call-ingest-batch', agentId: actor.agentId,
+                            effectBodySha256Base64Url: item.contentCommitment! };
+                        return { input: item.body, principalHeader: createSignedPrincipalHeader({ actor, currentIntent,
+                            machineId, installationId, keyPair, path: item.path, body: item.body }) };
+                    });
+                    const badHeader = JSON.parse(Buffer.from(submitted[0]!.principalHeader, 'base64url').toString('utf8'));
+                    badHeader.proof.signatureBase64Url = Buffer.alloc(tweetnacl.sign.signatureLength).toString('base64url');
+                    submitted.splice(1, 0, { ...submitted[0]!, principalHeader: encodePrincipalHeader(badHeader) });
+                    // Observe the persistent-system boundary while running the real principal resolver and store.
+                    const accountFindUnique = db.account.findUnique;
+                    const machineFindFirst = db.machine.findFirst;
+                    let accountReads = 0;
+                    let machineReads = 0;
+                    db.account.findUnique = new Proxy(accountFindUnique, { apply(target, thisArg, args) {
+                        accountReads += 1;
+                        return Reflect.apply(target, thisArg, args);
+                    } });
+                    db.machine.findFirst = new Proxy(machineFindFirst, { apply(target, thisArg, args) {
+                        machineReads += 1;
+                        return Reflect.apply(target, thisArg, args);
+                    } });
+                    const queryRaw = db.$queryRaw;
+                    let pendingReads = 0;
+                    let peakReads = 0;
+                    db.$queryRaw = new Proxy(queryRaw, { apply(target, thisArg, args) {
+                        pendingReads += 1;
+                        peakReads = Math.max(peakReads, pendingReads);
+                        return Promise.resolve(Reflect.apply(target, thisArg, args)).finally(() => { pendingReads -= 1; });
+                    } });
+                    let response;
+                    try {
+                        response = await app.inject({ method: 'POST', url: request.path,
+                            headers: { 'x-test-user-id': account.id }, payload: { items: submitted } });
+                    } finally {
+                        db.account.findUnique = accountFindUnique;
+                        db.machine.findFirst = machineFindFirst;
+                        db.$queryRaw = queryRaw;
+                    }
+                    expect(response.statusCode, response.body).toBe(200);
+                    expect(response.body).not.toContain('PRIVATE-batch-body');
+                    const parsed = (request.path.endsWith('/prepareBatch') ? ReviewCommentPrepareMutationBatchResponseV1Schema
+                        : ReviewCommentCommitMutationBatchResponseV1Schema).parse(response.json());
+                    expect(parsed.items.splice(1, 1)).toMatchObject([{ ok: false, errorCode: 'review_comment_permission_denied' }]);
+                    expect(accountReads).toBe(1);
+                    expect(machineReads).toBe(1);
+                    if (request.path.endsWith('/prepareBatch')) expect(peakReads).toBeGreaterThan(1);
+                    return parsed;
+                },
+            });
+            const result = await ingest();
+            expect(result).toHaveLength(15);
+            expect(result.every(item => item.ok)).toBe(true);
+            expect(result.flatMap(item => item.ok ? [item.comment.body] : [])).toEqual(items.map(item => item.input.body));
+            expect(paths).toEqual(['/v1/reviews/comments/mutations/prepareBatch', '/v1/reviews/comments/mutations/commitBatch']);
+            expect(await db.reviewComment.count({ where: { accountId: account.id } })).toBe(15);
+            expect(await db.reviewCommentEvent.count({ where: { accountId: account.id } })).toBe(15);
+            const replay = await ingest();
+            expect(replay.every(item => item.ok && item.replayed)).toBe(true);
+            expect(replay.flatMap(item => item.ok ? [item.comment.id] : [])).toEqual(result.flatMap(item => item.ok ? [item.comment.id] : []));
+            expect(await db.reviewCommentEvent.count({ where: { accountId: account.id } })).toBe(15);
+        });
     });
 
     it("reads the complete Account migration inventory beyond former comment and event count cutoffs", async () => {
@@ -578,7 +661,7 @@ describe("review comment durable storage", () => {
         const body = { workspace: { machineId: "machine-host-review", path: "/repo" }, sessionId: "session-host-review",
             runId: "review-round-1", engineId: "codex", findingId: "finding-1", findingIdentity: "c".repeat(64),
             anchor: { kind: "file" as const, filePath: "src/example.ts" }, snapshot: textSnapshot(),
-            body: "Guard this value", metadata: { reviewGroupIds: ["host-panel-1"] }, authorIntent: "propose" as const, clientMutationId: "host-finding-1" };
+            body: "Guard this value", authorIntent: "propose" as const, clientMutationId: "host-finding-1" };
         const header = createSignedPrincipalHeader({ actor: { kind: "agent", agentId: "codex", sessionId: body.sessionId },
             currentIntent: { v: 1, kind: "review_findings_materialization", actionId: "reviews.comments.create",
                 sessionId: body.sessionId, runId: body.runId, callId: "call-review-1", agentId: "codex", workspace: body.workspace,
@@ -587,7 +670,7 @@ describe("review comment durable storage", () => {
         const request = { userId: account.id, authAuthority: "present_user" as const, headers: { [REVIEW_COMMENT_PRINCIPAL_HEADER_V1]: header }, body };
         const comment = ReviewCommentCreateResponseV1Schema.parse(await create(request, createReplyStub())).comment;
         expect(comment).toMatchObject({ state: "proposed", workspace: body.workspace, findingIdentity: body.findingIdentity });
-        expect((await createSqlReviewCommentStore().get({ accountId: account.id, commentId: comment.id }))?.metadata?.reviewGroupIds).toEqual(["host-panel-1"]);
+        expect((await createSqlReviewCommentStore().get({ accountId: account.id, commentId: comment.id }))?.findingIdentity).toEqual(body.findingIdentity);
         const denied = createReplyStub();
         // Invoke the post-auth boundary directly: the route harness otherwise supplies present_user.
         await getRouteEntry(app, "POST", "/v1/reviews/comments").handler({ ...request, authAuthority: undefined }, denied);
@@ -628,15 +711,18 @@ describe("review comment durable storage", () => {
             const result = await handler({ userId: account.id, authAuthority: "present_user", method: "POST", url: request.path, body: request.body,
                 headers: { [REVIEW_COMMENT_PRINCIPAL_HEADER_V1]: createSignedPrincipalHeader({ actor: actingActor, keyPair, machineId, installationId, body: request.body, path: request.path,
                     ...(logicalCreate ? { currentIntent: { v: 1, kind: "review_findings_materialization", actionId: "reviews.comments.create", sessionId,
-                        runId: logicalCreate.runId, callId: `call-${logicalCreate.runId}`, agentId: actor.agentId, workspace,
+                        runId: logicalCreate.runId, callId: `call-${logicalCreate.runId}`, agentId: logicalCreate.engineId, workspace,
                         effectBodySha256Base64Url: request.contentCommitment! } as ReviewCommentCurrentIntentV1 } : {}) }) },
             }, reply);
-            expect(reply.statusCode).toBe(200);
+            expect(reply.statusCode, JSON.stringify(result)).toBe(200);
             return result;
         };
-        const materialize = async (body: typeof input) => ReviewCommentCreateResponseV1Schema.parse(await executeReviewCommentTransportV1({
-            actionId: "reviews.comments.create", input: body, actor, context, randomBytes, request: signedRequest(actor, body),
-        }));
+        const materialize = async (body: typeof input) => {
+            const actingActor = { ...actor, agentId: body.engineId };
+            return ReviewCommentCreateResponseV1Schema.parse(await executeReviewCommentTransportV1({
+                actionId: "reviews.comments.create", input: body, actor: actingActor, context, randomBytes, request: signedRequest(actingActor, body),
+            }));
+        };
         const created = await materialize(input);
         const transitionInput = { workspace, commentId: created.comment.id, expectedServerRevision: 1, expectedState: "open", toState: "dismissed", reason: "Verified no issue",
             clientMutationId: "encrypted-dismiss" };
@@ -683,7 +769,7 @@ describe("review comment durable storage", () => {
             sourceKey: sourceKeyForSessionFollowSourceV1({ kind: 'session', sessionId: nestedId }),
             policyJson: serializeFollowPolicyV1({ preset: 'important' }),
             relation: 'manager', managerSourceSessionId: nestedId } });
-        await db.sessionShare.create({ data: { sessionId: readOnlyId, sharedByUserId: foreign.id, sharedWithUserId: account.id, accessLevel: "view" } });
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: readOnlyId, createdByAccountId: foreign.id, accountId: account.id, accessLevel: "view" } });
         const keyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(36));
         const machineId = "machine-lead-review";
         const installationId = "installation-lead-review";
@@ -1876,7 +1962,25 @@ describe("review comment durable storage", () => {
         expect(listed.items.map((comment) => comment.id)).toEqual([created.comment.id]);
     });
 
-    it("requires matching current intent in addition to a signed principal and durable direct-write grant", async () => {
+    it("refuses another Account creating a comment on an unshared Review", async () => {
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const outsider = await db.account.create({ data: { encryptionMode: "plain" } });
+        const review = await db.artifact.create({ data: { id: "grant-removal-review", accountId: owner.id,
+            header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array(),
+            reviewMetadata: { create: { subjectKind: "repository", sourceKind: "direct", state: "completed",
+                currentRoundOrdinal: 1, startedAt: new Date(1), finishedAt: new Date(2) } } } });
+        const create = getRouteHandler(registerDefaultRoutes(), "POST", "/v1/reviews/comments");
+        const reply = createReplyStub();
+        const result = await create({ userId: outsider.id, authAuthority: "present_user", body: {
+            reviewId: review.id, projectId: "project-1", anchor: { kind: "file", filePath: "a.ts" },
+            snapshot: { kind: "none", capturedAt: 1 }, body: "Unauthorized finding", authorIntent: "open",
+            clientMutationId: "outsider-no-grant",
+        } }, reply);
+        expect(result).toMatchObject({ error: "review_comment_not_found" });
+        expect(await db.reviewComment.count({ where: { reviewId: review.id } })).toBe(0);
+    });
+
+    it("requires matching current intent for a signed plugin host action without a grant", async () => {
         const installationKeyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
         const account = await db.account.create({
             data: {
@@ -1892,63 +1996,15 @@ describe("review comment durable storage", () => {
             installationId: "installation-review-comments-trusted-grant",
             keyPair: installationKeyPair,
         });
-        const permissionMaterializationId = "materialization-review-comments-trusted-grant";
-        await seedCurrentPermissionCaller({
-            accountId: account.id,
-            machineId: "machine-review-comments-trusted-grant",
-            materializationId: permissionMaterializationId,
-            pluginId: CODERABBIT_PLUGIN_ID,
-        });
-        const app = registerAllRoutes();
-        expect(app.routes.has("POST /v1/plugins/permissions/grants/request")).toBe(true);
-
-        const requestGrant = getRouteHandler(app, "POST", "/v1/plugins/permissions/grants/request");
-        const grant = getRouteHandler(app, "POST", "/v1/plugins/permissions/grants/grant");
-        const create = getRouteHandler(app, "POST", "/v1/reviews/comments");
-
-        const requestGrantBody = {
-            pluginId: CODERABBIT_PLUGIN_ID,
-            capability: REVIEW_COMMENT_DIRECT_WRITE_SCOPE_V1,
-            targetScope: { kind: "project" as const, projectId: "project-1" },
-            subject: GENERAL_PLUGIN_PERMISSION_SUBJECT_V1,
-            reason: "Publish approved review comments directly.",
-            requester: { kind: "plugin" as const, pluginId: CODERABBIT_PLUGIN_ID, sessionId: "session-1" },
-            caller: {
-                machineId: "machine-review-comments-trusted-grant",
-                materializationId: permissionMaterializationId,
-                pluginId: CODERABBIT_PLUGIN_ID,
-            },
-        };
-        const requestReply = createReplyStub();
-        const requested = PluginPermissionGrantRequestActionOutputV1Schema.parse(await requestGrant({
-            userId: account.id,
-            method: "POST",
-            url: "/v1/plugins/permissions/grants/request",
-            headers: {
-                [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
-                    keyPair: installationKeyPair,
-                    machineId: "machine-review-comments-trusted-grant",
-                    installationId: "installation-review-comments-trusted-grant",
-                    path: "/v1/plugins/permissions/grants/request",
-                    body: requestGrantBody,
-                }),
-            },
-            body: requestGrantBody,
-        }, requestReply));
-        expect(requested).toMatchObject({ pendingRequest: { pluginId: CODERABBIT_PLUGIN_ID } });
-        expect(requestReply.statusCode).toBe(200);
-        await grant({
-            userId: account.id,
-            authAuthority: "present_user",
-            authTokenKind: "account",
-            body: { requestId: requested.pendingRequest.id },
-        }, createReplyStub());
+        await seedCurrentPermissionCaller({ accountId: account.id, machineId: "machine-review-comments-trusted-grant",
+            materializationId: "materialization-machine-review-comments-trusted-grant", pluginId: CODERABBIT_PLUGIN_ID });
+        const create = getRouteHandler(registerDefaultRoutes(), "POST", "/v1/reviews/comments");
 
         const missingIntentBody = {
             projectId: "project-1",
             anchor: { kind: "line" as const, filePath: "src/example.ts", line: 3 },
             snapshot: textSnapshot(),
-            body: "This direct write has a durable grant but no current intent.",
+            body: "This direct write has no current intent.",
             authorIntent: "open" as const,
             clientMutationId: "mutation-plugin-open-missing-current-intent",
         };
@@ -2097,11 +2153,11 @@ describe("review comment durable storage", () => {
             body: mismatchBody,
         }, mismatchReply);
 
-        expect(mismatchReply.statusCode).toBe(400);
-        expect(mismatch).toMatchObject({ error: "review_comment_direct_write_permission_required" });
+        expect(mismatchReply.statusCode).toBe(200);
+        expect(ReviewCommentCreateResponseV1Schema.parse(mismatch).comment.state).toBe("open");
     });
 
-    it("stops trusting external direct-write grants after the exact machine installation is revoked", async () => {
+    it("refuses signed plugin host actions after the exact machine installation is revoked", async () => {
         const installationKeyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
         const account = await db.account.create({
             data: {
@@ -2117,53 +2173,9 @@ describe("review comment durable storage", () => {
             installationId: "installation-review-comments-external-grant-projection",
             keyPair: installationKeyPair,
         });
-        const permissionMaterializationId = "materialization-review-comments-external-grant-projection";
-        await seedCurrentPermissionCaller({
-            accountId: account.id,
-            machineId: "machine-review-comments-external-grant-projection",
-            materializationId: permissionMaterializationId,
-            pluginId: EXTERNAL_PLUGIN_ID,
-        });
-        const app = registerAllRoutes();
-        const requestGrant = getRouteHandler(app, "POST", "/v1/plugins/permissions/grants/request");
-        const grant = getRouteHandler(app, "POST", "/v1/plugins/permissions/grants/grant");
-        const create = getRouteHandler(app, "POST", "/v1/reviews/comments");
-
-        const requestGrantBody = {
-            pluginId: EXTERNAL_PLUGIN_ID,
-            capability: REVIEW_COMMENT_DIRECT_WRITE_SCOPE_V1,
-            targetScope: { kind: "project", projectId: "project-1" },
-            subject: GENERAL_PLUGIN_PERMISSION_SUBJECT_V1,
-            reason: "Publish approved review comments directly.",
-            requester: { kind: "plugin" as const, pluginId: EXTERNAL_PLUGIN_ID, sessionId: "session-1" },
-            caller: {
-                machineId: "machine-review-comments-external-grant-projection",
-                materializationId: permissionMaterializationId,
-                pluginId: EXTERNAL_PLUGIN_ID,
-            },
-        };
-        const requested = PluginPermissionGrantRequestActionOutputV1Schema.parse(await requestGrant({
-            userId: account.id,
-            method: "POST",
-            url: "/v1/plugins/permissions/grants/request",
-            headers: {
-                [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
-                    keyPair: installationKeyPair,
-                    machineId: "machine-review-comments-external-grant-projection",
-                    installationId: "installation-review-comments-external-grant-projection",
-                    path: "/v1/plugins/permissions/grants/request",
-                    body: requestGrantBody,
-                    nonce: "nonce-review-comments-external-grant-projection-request",
-                }),
-            },
-            body: requestGrantBody,
-        }, createReplyStub()));
-        await grant({
-            userId: account.id,
-            authAuthority: "present_user",
-            authTokenKind: "account",
-            body: { requestId: requested.pendingRequest.id },
-        }, createReplyStub());
+        await seedCurrentPermissionCaller({ accountId: account.id, machineId: "machine-review-comments-external-grant-projection",
+            materializationId: "materialization-machine-review-comments-external-grant-projection", pluginId: EXTERNAL_PLUGIN_ID });
+        const create = getRouteHandler(registerDefaultRoutes(), "POST", "/v1/reviews/comments");
 
         const firstBody = {
             projectId: "project-1",
@@ -2228,108 +2240,6 @@ describe("review comment durable storage", () => {
         }, deniedReply);
         expect(deniedReply.statusCode).toBe(400);
         expect(denied).toMatchObject({ error: "review_comment_permission_denied" });
-    });
-
-    it("requires external direct-write authority to come from the same trusted machine grant as the plugin principal proof", async () => {
-        const projectionKeyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(10));
-        const callerKeyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11));
-        const account = await db.account.create({
-            data: {
-                id: "account-review-comments-external-machine-bound",
-                publicKey: "pk-review-comments-external-machine-bound",
-                encryptionMode: "plain",
-            },
-            select: { id: true },
-        });
-        await createTrustedMachineInstallation({
-            accountId: account.id,
-            machineId: "machine-review-comments-projection-owner",
-            installationId: "installation-review-comments-projection-owner",
-            keyPair: projectionKeyPair,
-        });
-        await createTrustedMachineInstallation({
-            accountId: account.id,
-            machineId: "machine-review-comments-wrong-grant-caller",
-            installationId: "installation-review-comments-wrong-grant-caller",
-            keyPair: callerKeyPair,
-        });
-        const permissionMaterializationId = "materialization-review-comments-projection-owner";
-        await seedCurrentPermissionCaller({
-            accountId: account.id,
-            machineId: "machine-review-comments-projection-owner",
-            materializationId: permissionMaterializationId,
-            pluginId: EXTERNAL_PLUGIN_ID,
-        });
-        const app = registerAllRoutes();
-        const requestGrant = getRouteHandler(app, "POST", "/v1/plugins/permissions/grants/request");
-        const grant = getRouteHandler(app, "POST", "/v1/plugins/permissions/grants/grant");
-        const create = getRouteHandler(app, "POST", "/v1/reviews/comments");
-
-        const requestGrantBody = {
-            pluginId: EXTERNAL_PLUGIN_ID,
-            capability: REVIEW_COMMENT_DIRECT_WRITE_SCOPE_V1,
-            targetScope: { kind: "project" as const, projectId: "project-1" },
-            subject: GENERAL_PLUGIN_PERMISSION_SUBJECT_V1,
-            reason: "Publish approved review comments directly.",
-            requester: { kind: "plugin" as const, pluginId: EXTERNAL_PLUGIN_ID, sessionId: "session-1" },
-            caller: {
-                machineId: "machine-review-comments-projection-owner",
-                materializationId: permissionMaterializationId,
-                pluginId: EXTERNAL_PLUGIN_ID,
-            },
-        };
-        const requested = PluginPermissionGrantRequestActionOutputV1Schema.parse(await requestGrant({
-            userId: account.id,
-            method: "POST",
-            url: "/v1/plugins/permissions/grants/request",
-            headers: {
-                [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
-                    keyPair: projectionKeyPair,
-                    machineId: "machine-review-comments-projection-owner",
-                    installationId: "installation-review-comments-projection-owner",
-                    path: "/v1/plugins/permissions/grants/request",
-                    body: requestGrantBody,
-                }),
-            },
-            body: requestGrantBody,
-        }, createReplyStub()));
-        await grant({
-            userId: account.id,
-            authAuthority: "present_user",
-            authTokenKind: "account",
-            body: { requestId: requested.pendingRequest.id },
-        }, createReplyStub());
-        const createBody = {
-            projectId: "project-1",
-            workspaceId: "workspace-1",
-            sessionId: "session-1",
-            runId: "run-1",
-            engineId: EXTERNAL_PLUGIN_ID,
-            anchor: { kind: "line", filePath: "src/example.ts", line: 3 },
-            snapshot: textSnapshot(),
-            body: "This differently granted machine should not direct-write.",
-            authorIntent: "open",
-            clientMutationId: "mutation-plugin-open-external-wrong-machine",
-        };
-        const principalHeader = createSignedPrincipalHeader({
-            actor: { kind: "agent", agentId: "claude", sessionId: "session-1" },
-            currentIntent: createCurrentIntent({ pluginId: EXTERNAL_PLUGIN_ID, body: createBody, fingerprintCharacter: "e" }),
-            keyPair: callerKeyPair,
-            machineId: "machine-review-comments-wrong-grant-caller",
-            installationId: "installation-review-comments-wrong-grant-caller",
-            body: createBody,
-        });
-        const reply = createReplyStub();
-
-        const denied = await create({
-            userId: account.id,
-            authAuthority: "present_user",
-            headers: { [REVIEW_COMMENT_PRINCIPAL_HEADER_V1]: principalHeader },
-            body: createBody,
-        }, reply);
-
-        expect(reply.statusCode).toBe(400);
-        expect(denied).toMatchObject({ error: "review_comment_direct_write_permission_required" });
     });
 
     it("rejects obsolete split-cipher CRUD instead of retaining a second encrypted writer", async () => {

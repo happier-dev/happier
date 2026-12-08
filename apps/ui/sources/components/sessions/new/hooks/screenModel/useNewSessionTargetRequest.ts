@@ -1,0 +1,69 @@
+import * as React from 'react';
+
+import type { NewSessionRouteDto } from '@/components/appShell/workspace/promptLinkParams';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { getTempData, peekTempData, type NewSessionData } from '@/utils/sessions/tempDataStore';
+
+// These fields carry placement and its Home/Account context. Other route edits
+// keep flowing while the existing creation owner reviews a replacement.
+const targetRouteKeys = [
+    'machineId', 'machinePoolId', 'spawnServerId', 'draftServerId', 'draftAccountId',
+    'directory', 'directoryKind', 'path', 'worktree', 'dataId',
+] as const satisfies readonly (keyof NewSessionRouteDto)[];
+type TargetRouteParams = Pick<NewSessionRouteDto, typeof targetRouteKeys[number]>;
+
+function readTargetRequest(params: NewSessionRouteDto, data: NewSessionData | null) {
+    const request = Object.fromEntries(targetRouteKeys.map(key => [key, params[key]])) as TargetRouteParams;
+    const hasTempTarget = data?.executionTarget !== undefined || data?.managedMachineSelection !== undefined
+        || data?.machineId !== undefined;
+    return { params: request, data, hasTempTarget,
+        targetKey: JSON.stringify({ machineId: request.machineId, machinePoolId: request.machinePoolId,
+            spawnServerId: request.spawnServerId, draftServerId: request.draftServerId, draftAccountId: request.draftAccountId }),
+        requestKey: JSON.stringify(request) };
+}
+
+/** Hold a picker-return request before any Home, draft or placement consumer sees it. */
+export function useNewSessionTargetRequest(
+    params: NewSessionRouteDto,
+    releaseFailedCreationThen: React.RefObject<(apply: () => void) => Promise<void>>,
+    setParams: (params: TargetRouteParams) => void,
+): Readonly<{ params: NewSessionRouteDto; tempSessionData: NewSessionData | null }> {
+    const data = React.useMemo(() => params.dataId ? peekTempData<NewSessionData>(params.dataId) : null, [params.dataId]);
+    const [accepted, setAccepted] = React.useState(() => readTargetRequest(params, data));
+    const request = readTargetRequest(params, params.dataId === accepted.params.dataId ? accepted.data : data);
+    const { requestKey, targetKey } = request;
+    const pending = targetKey !== accepted.targetKey
+        || request.hasTempTarget && request.params.dataId !== accepted.params.dataId;
+    const returnToAccepted = useEventCallback(() => setParams(accepted.params));
+
+    const releaseRequest = useEventCallback((current: () => boolean) => {
+        if (!pending) {
+            setAccepted(request);
+            return;
+        }
+        let applied = false;
+        void releaseFailedCreationThen.current(() => {
+            if (!current()) return;
+            applied = true;
+            setAccepted(request);
+        }).then(() => {
+            // Return the navigation carrier too, so selecting the same Machine
+            // again after declining is a fresh request rather than an unchanged param.
+            if (current() && !applied) returnToAccepted();
+        });
+    });
+    React.useEffect(() => {
+        if (accepted.params.dataId) getTempData(accepted.params.dataId);
+    }, [accepted.params.dataId]);
+    React.useEffect(() => {
+        if (accepted.requestKey === requestKey) return;
+        let current = true;
+        releaseRequest(() => current);
+        return () => { current = false; };
+    }, [accepted.requestKey, releaseRequest, requestKey]);
+
+    return {
+        params: pending ? { ...params, ...accepted.params } : params,
+        tempSessionData: pending ? accepted.data : request.data,
+    };
+}

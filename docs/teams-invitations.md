@@ -177,9 +177,30 @@ generic error: each is a user-recoverable state with one useful next action. `jo
 `already_member` return the Team so the client can offer **Open Team** without a second
 lookup.
 
-Unauthenticated preview deliberately collapses unknown, malformed, terminal, and
-archived-Team cases into one `unavailable` outcome so a caller cannot enumerate which
-bearers exist.
+In 0.3 development source, a new join stays on the Joined page until the person
+continues. Its setup continuation uses `teamSetupPath` to open the registered
+`/teams/:teamId/setup` page on the admission's exact Home. Opening the Team remains
+available separately; an existing member continues to the Team. Neither accepting
+the invitation nor rendering Joined applies Machine setup or opens repositories.
+
+Team overview also links to that Home-qualified setup route. For a batch
+observed on the open setup page, native Project readiness retires the offer
+for that Team through the existing Home Hub layout intent. A Project that is
+prepared and still needs Trust review or execution remains pending.
+
+Joined Setup and agents submit the same `teams.setup.run` Action. An agent's
+request opens a review on an answering App signed in to the requesting Account.
+The App runs the selected Machine Apply, waits for its outcome, then opens the
+reviewed checkouts in order. Machine Apply and Project Open own their respective
+permissions. Project Open still reviews any setup needed by a checkout.
+
+In unreleased 0.3, unauthenticated preview keeps unknown and malformed bearers generic.
+For a known bearer, its existing `unavailable` outcome may carry an optional typed
+`reason`: `expired`, `revoked`, `used`, `team_archived`, or `teams_disabled`. The join
+surface reuses acceptance’s terminal copy and fresh-link repair, or the Home’s Teams
+settings repair when disabled. It discloses no additional invitation or Account identity.
+Matching Protocol, server, and UI source reload together; older strict development
+readers reject the additional field. There is no released compatibility adapter.
 
 ## Preview
 
@@ -291,6 +312,10 @@ delivery history, written by the mail boundary after the invitation transaction 
 - `null` means no recorded result. After a crash it does **not** prove no provider
   received the mail; it stays honestly unknown.
 - `sent` means the mail boundary accepted submission, never inbox delivery.
+- A submission or result-recording exception after commit returns the typed
+  invitation with unknown delivery (`null`), rather than failing an invitation
+  that already exists. Explicit reissue is recovery; a reported transport failure
+  that was successfully recorded remains `failed`.
 - The writer addresses one exact invitation id, so a slow delivery for a bearer that has
   since been reissued can never mark its replacement sent.
 

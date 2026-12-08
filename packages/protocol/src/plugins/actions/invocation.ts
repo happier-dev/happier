@@ -1,17 +1,22 @@
+import { carryActionFailureDiagnostic, readActionOutputDiagnostic, type ActionOutputDiagnostic } from '../../actions/executor/actionFailureDiagnostic.js';
+import { computeActionInputApprovalDigestV1 } from '../../actions/decisionAuthority.js';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '../../actions/actionIds.js';
+import type { PluginSourceCustodyV1 } from '../runtime/sourceCustody.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { evaluateInputPredicate } from '../../inputs/inputPredicates.js';
+import { pluginActionDeclarationIsReadOnlyForInput } from './readOnly.js';
+export { pluginActionDeclarationIsReadOnlyForInput } from './readOnly.js';
 import { AgentRuntimeJsonValueV1Schema } from '../../runtime/agentSessionV1.js';
-import {
-  PluginDiagnosticDataV1Schema,
-  PluginDiagnosticRemediationV1Schema,
-  type PluginDiagnosticDataV1,
-  type PluginDiagnosticRemediationV1,
-} from '../../daemon/pluginContributionIntrospection.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { computeCanonicalDomainSeparatedHexDigest } from '../../crypto/canonicalDigest.js';
+import { readHostReviewedChildOperationV1, isHostAdmittedReviewedChildPolicyV1 } from '../../actions/executor/deploymentRoleChild.js';
+import type { ActionExecutorContext } from '../../actions/executor/types.js';
+import type { ActionEnvironmentApprovalScopeAdmissionV1 } from '../../actions/actionApprovalPolicy.js';
+import type { CurrentIntentMismatchV1 } from '../../actions/executor/approvalReview.js';
 import type { JsonValue as StrictJsonValue } from '../../json/strictJsonValue.js';
-import { z } from 'zod/mini';
-import { isPluginError } from '../errors.js';
+import { z } from '../../zodRuntimePolicy.js';
+import { isPluginError, isPluginErrorData } from '../errors.js';
+import { parseActionExecuteFailure, projectActionFailureCauseV1 } from '../../actions/actionExecutionResult.js';
 import type {
   PluginContributionIdentityV1,
 } from '../contributionIdentity.js';
@@ -30,6 +35,7 @@ import type {
   PluginActionConfirmationV2,
   PluginActionConfirmationWhenV2,
   PluginActionDangerLevelV2,
+  PluginActionContributionV2,
 } from './v2.js';
 import type { ActionRequiredAuthority } from '../../actions/metadata.js';
 import { projectActionInputJsonSchemaIssues } from '../../actions/executor/actionInputValidation.js';
@@ -71,6 +77,7 @@ export type PluginActionInvocationResult = Readonly<
     message: string;
     /** Present only when canonical admission proves the handler did not begin. */
     actionHandlerInvocation?: 'notStarted';
+    data?: StrictJsonValue;
   }
   | {
     status: 'invalid';
@@ -92,6 +99,8 @@ export type PluginActionInvocationResult = Readonly<
      * payload is not JSON-safe.
      */
     data?: StrictJsonValue;
+    /** Canonical host admission may refuse before entering the handler. */
+    actionHandlerInvocation?: 'notStarted';
   }
 >;
 
@@ -114,8 +123,7 @@ export type PluginActionInputParser = (
 ) => PluginActionInputParserResult;
 export type PluginActionResultParser = PluginActionInputParser;
 
-/** Canonical terminal code when cancellation races an already-started Action. */
-export const PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE = 'plugin_action_outcome_unknown';
+export { PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE } from '../../actions/actionExecutionResult.js';
 
 /**
  * Canonical terminal code for a present user who DECLINED the confirmation.
@@ -128,28 +136,12 @@ export const PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE = 'plugin_action_outcome_unknown
  */
 export const PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE = 'plugin_action_current_intent_rejected';
 
-/**
- * Projects only an unavailable cancellation/retirement outcome. A proved
- * non-start remains ordinary unavailable; absence of that proof after one of
- * these terminal signals means the handler may have effected before it settled.
- */
-export function projectPluginActionUnavailableOutcomeCode(
-  code: string,
-  actionHandlerInvocation: 'notStarted' | undefined,
-): string {
-  if (
-    actionHandlerInvocation === undefined
-    && (code === 'plugin_action_aborted' || code === 'plugin_action_generation_retired')
-  ) {
-    return PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE;
-  }
-  return code;
-}
-
 export type PluginActionInvocationHandlerInput = Readonly<{
   input: StrictJsonValue;
   qualifiedId: string;
   signal: AbortSignal;
+  /** Host-private effect fact from the declaration and normalized invocation input. */
+  isReadOnly: boolean;
 }>;
 
 /**
@@ -161,6 +153,7 @@ type PluginActionInvocationPreDispatchResult = Readonly<{
   status: 'unavailable' | 'invalid';
   code: string;
   message: string;
+  data?: StrictJsonValue;
 }>;
 
 const invalidInput = Object.freeze({
@@ -223,12 +216,13 @@ function unavailable(code: string, message: string): PluginActionInvocationResul
   return Object.freeze({ status: 'unavailable', code, message });
 }
 
-function unavailableBeforeHandler(code: string, message: string): Extract<PluginActionInvocationResult, { status: 'unavailable' }> {
+function unavailableBeforeHandler(code: string, message: string, data?: StrictJsonValue): Extract<PluginActionInvocationResult, { status: 'unavailable' }> {
   return Object.freeze({
     status: 'unavailable',
     code,
     message,
     actionHandlerInvocation: 'notStarted',
+    ...(data === undefined ? {} : { data }),
   });
 }
 
@@ -242,10 +236,12 @@ function readPreDispatchResult(
     || typeof record.code !== 'string'
     || typeof record.message !== 'string'
   ) return null;
+  const data = AgentRuntimeJsonValueV1Schema.safeParse(record.data);
   return Object.freeze({
     status: record.status,
     code: record.code,
     message: record.message,
+    ...(data.success ? { data: data.data } : {}),
   });
 }
 
@@ -312,7 +308,7 @@ function isThenable(value: unknown): value is PromiseLike<unknown> {
 function awaitPluginActionHandlerSettlementOrAbort(
   signal: AbortSignal,
   invoke: () => unknown | Promise<unknown>,
-  retainHandlerResultAfterCancellation?: () => boolean,
+  retainHandlerResultAfterCancellation = false,
 ): Promise<PluginActionHandlerSettlement> {
   return new Promise<PluginActionHandlerSettlement>((resolve) => {
     let settled = false;
@@ -329,9 +325,9 @@ function awaitPluginActionHandlerSettlementOrAbort(
       resolve(settlement);
     }
     function onAbort(): void {
-      // Issued managed acquisition must retain its native outcome for cleanup.
-      // The signal still cancels IO; it cannot retract an already-issued purchase.
-      if (retainHandlerResultAfterCancellation?.() === true) return;
+      // Cancellation still reaches IO, but cannot retract a started mutation.
+      // Its handler owns the exact native success, failure or unknown outcome.
+      if (retainHandlerResultAfterCancellation) return;
       if (enteringHandler) {
         abortedDuringHandlerEntry = true;
         return;
@@ -402,65 +398,45 @@ function awaitPluginActionHandlerSettlementOrAbort(
  * Action input and result; invalid JSON data is omitted without suppressing
  * the proven failure code.
  */
-function readPluginError(error: unknown): Readonly<{
+export function readPluginActionError(error: unknown): Readonly<{
   code: string;
   message: string;
   retryable: boolean;
   data?: StrictJsonValue;
 }> | null {
-  if (!isPluginError(error)) return null;
+  if (!isPluginError(error)) {
+    const publicFailure = parseActionExecuteFailure(error);
+    const diagnostic = readActionOutputDiagnostic(error);
+    const failureCause = publicFailure?.failureCause ?? diagnostic?.failureCause;
+    if (!failureCause) return null;
+    return Object.freeze(carryActionFailureDiagnostic({ code: publicFailure?.errorCode ?? PLUGIN_ACTION_FAILURE_FALLBACK_CODE,
+      message: projectPluginActionFailureMessage(publicFailure?.error ?? diagnostic?.exception?.message),
+      retryable: false, data: { failureCause: { ...failureCause } } }, error));
+  }
   const data = AgentRuntimeJsonValueV1Schema.safeParse(error.data);
   const failure = Object.freeze({
     code: projectPluginActionFailureCode(error.code),
     message: projectPluginActionFailureMessage(error.message),
   });
-  return Object.freeze({
+  return Object.freeze(carryActionFailureDiagnostic({
     code: failure.code,
     message: failure.message,
     retryable: error.retryable,
     ...(data.success ? { data: data.data } : {}),
-  });
+  }, error));
 }
 
-/**
- * The author vocabulary a canonical PluginError publishes alongside its code.
- * Protocol owns the wire decision so the daemon Action host and the SDK test
- * host read one payload the same way instead of each inventing a reader.
- */
-export type PluginActionFailureAuthorPayloadV1 = Readonly<{
-  details?: StrictJsonValue;
-  remediation?: PluginDiagnosticRemediationV1;
-  diagnostics?: readonly PluginDiagnosticDataV1[];
-}>;
-
-const PluginActionFailureDiagnosticsV1Schema = lazyZodSchema(() => z.array(PluginDiagnosticDataV1Schema));
-
-/**
- * Reads the author vocabulary out of a projected failure `data` payload. Each
- * field is admitted independently, so one field a target published in a shape
- * this version does not model cannot suppress the rest. Identity and
- * consistency fields are deliberately not read here: `code`, `message` and
- * `retryable` are already carried as proven top-level projection facts.
- */
-export function readPluginActionFailureAuthorPayload(
-  data: StrictJsonValue | undefined,
-): PluginActionFailureAuthorPayloadV1 {
-  if (data === null || data === undefined || typeof data !== 'object' || Array.isArray(data)) {
-    return Object.freeze({});
-  }
-  const record = data as Readonly<Record<string, StrictJsonValue | undefined>>;
-  const remediation = record.remediation === undefined
-    ? undefined
-    : PluginDiagnosticRemediationV1Schema.safeParse(record.remediation);
-  const diagnostics = record.diagnostics === undefined
-    ? undefined
-    : PluginActionFailureDiagnosticsV1Schema.safeParse(record.diagnostics);
-  return Object.freeze({
-    ...(record.details === undefined ? {} : { details: record.details }),
-    ...(remediation?.success ? { remediation: remediation.data } : {}),
-    ...(diagnostics?.success ? { diagnostics: Object.freeze(diagnostics.data) } : {}),
-  });
+/** Read the dispatch owner's proof from the matching public failure envelope. */
+export function readPluginActionFailureHandlerInvocation(failure: Readonly<{
+  code: string; message: string; data?: unknown;
+}>): 'notStarted' | undefined {
+  const data = failure.data;
+  return isPluginErrorData(data) && data.code === failure.code && (data.message ?? data.code) === failure.message
+    && 'actionHandlerInvocation' in data && data.actionHandlerInvocation === 'notStarted'
+    ? 'notStarted' : undefined;
 }
+
+export { readPluginActionFailureAuthorPayload, type PluginActionFailureAuthorPayloadV1 } from './failureAuthorPayload.js';
 
 const PluginActionPresentUserAuthorizationScopeSchema = lazyZodSchema(() => z.strictObject({
   accountId: z.optional(z.string()),
@@ -534,8 +510,8 @@ export type PluginActionPresentUserGatePolicy = Readonly<{
   approvalRequiredByActionSettings?: boolean;
   availability?: PluginActionPolicyInput['availability'];
   authorization: PluginActionPresentUserAuthorizationFacts;
-  /** Exact realm-owned facts not otherwise represented in the policy evaluator. */
-  fingerprintContext?: unknown;
+  /** Scope admitted by the host before presenting consent. */
+  environmentApprovalScope?: ActionEnvironmentApprovalScopeAdmissionV1['scope'];
 }>;
 
 export type PluginActionPresentUserGateResolved<TAction> = Readonly<{
@@ -549,50 +525,51 @@ export type PluginActionPresentUserGateResolved<TAction> = Readonly<{
 export type PluginActionPresentUserGateResolution<TAction> =
   | PluginActionPresentUserGateResolved<TAction>
   | Readonly<{ status: 'unavailable'; code: string; message?: string }>
-  | Readonly<{ status: 'failed'; code: string; message: string }>;
+  | Extract<PluginActionInvocationResult, { status: 'failed' }>;
 
 export type PluginActionCurrentIntentRequest<TAction> = Readonly<{
   action: TAction;
+  /** Input reviewed for this invocation; execution admission remains host-owned. */
+  input: unknown;
   fingerprint: string;
   /** Declared Action capability surface. */
   surface: string;
   /** Actual invoking host surface that the approval binds. */
   invocationSurface: string;
+  /** The present-user owner already admitted these exact child operands. */
+  reviewedChild?: true;
   signal?: AbortSignal;
 }>;
 
 export type PluginActionCurrentIntentResult = Readonly<
   | { status: 'approved'; fingerprint: string; artifactId?: string }
   | { status: 'deferred'; artifactId: string }
-  | { status: 'rejected' | 'unavailable'; code: string }
+  | { status: 'rejected' | 'unavailable'; code: string; mismatch?: CurrentIntentMismatchV1;
+      data?: Readonly<{ details: Readonly<Record<string, StrictJsonValue>> }> }
 >;
 
 export type PluginActionPresentUserGateResult<TAction> = Readonly<
-  | { status: 'admitted'; action: TAction; artifactId?: string }
+  /** reviewedChild: a host-reviewed parent admitted these exact operands; automatic checks may still run. */
+  | { status: 'admitted'; action: TAction; artifactId?: string; reviewedChild?: true }
   | { status: 'deferred'; artifactId: string }
-  | { status: 'unavailable' | 'failed'; code: string; message: string }
+  | { status: 'unavailable'; code: string; message: string; data?: StrictJsonValue }
+  | Extract<PluginActionInvocationResult, { status: 'failed' }>
 >;
 
-function presentUserUnavailable(code: string, message = code): PluginActionPresentUserGateResult<never> {
-  return Object.freeze({ status: 'unavailable', code, message });
+function presentUserUnavailable(code: string, message = code, mismatch?: CurrentIntentMismatchV1,
+  details?: Readonly<Record<string, StrictJsonValue>>): PluginActionPresentUserGateResult<never> {
+  return Object.freeze({ status: 'unavailable', code, message,
+    ...(mismatch === undefined && details === undefined ? {} : { data: { details: {
+      ...details, ...(mismatch === undefined ? {} : { currentIntentMismatch: { field: mismatch.field } }),
+    } } }) });
 }
 
-function presentUserFailed(code: string, message: string): PluginActionPresentUserGateResult<never> {
-  return Object.freeze({ status: 'failed', code, message });
+function presentUserFailed(code: string, message: string, data?: StrictJsonValue): PluginActionPresentUserGateResult<never> {
+  return Object.freeze({ status: 'failed', code, message, ...(data === undefined ? {} : { data }) });
 }
 
 function presentUserDeferred(artifactId: string): PluginActionPresentUserGateResult<never> {
   return Object.freeze({ status: 'deferred', artifactId });
-}
-
-function isPresentUserResolutionCurrent<TAction>(
-  resolution: PluginActionPresentUserGateResolved<TAction>,
-): boolean {
-  try {
-    return resolution.isCurrent?.() !== false;
-  } catch {
-    return false;
-  }
 }
 
 /**
@@ -618,6 +595,27 @@ export function pluginActionRequiresPresentUserIntent(
     && pluginActionDeclarationRequiresConfirmationForInput(policy, invocationSurface, input, invocationAuthority);
 }
 
+function readPluginActionConfirmationPredicate(
+  policy: Pick<PluginActionPresentUserGatePolicy, 'confirmationWhen'>,
+  invocationSurface: string,
+  invocationAuthority?: ActionRequiredAuthority,
+) {
+  const condition = policy.confirmationWhen;
+  return condition && 'presentUserUi' in condition
+    ? invocationSurface === 'cli' && condition.cli !== undefined ? condition.cli
+      : invocationSurface === 'ui' && invocationAuthority === 'present_user' ? condition.presentUserUi : condition.default
+    : condition;
+}
+
+/** Catalogs cannot collapse an input-dependent inherited policy into a saved boolean. */
+export function pluginActionConfirmationDependsOnInput(
+  policy: Pick<PluginActionPresentUserGatePolicy, 'confirmationWhen'>,
+  invocationSurface: string,
+  invocationAuthority?: ActionRequiredAuthority,
+): boolean {
+  return typeof readPluginActionConfirmationPredicate(policy, invocationSurface, invocationAuthority) === 'object';
+}
+
 /** Declaration/input semantics, independent of the invoking realm's prompt exemption. */
 export function pluginActionDeclarationRequiresConfirmationForInput(
   policy: Pick<PluginActionPresentUserGatePolicy, 'dangerLevel' | 'confirmation' | 'confirmationWhen'>,
@@ -627,19 +625,29 @@ export function pluginActionDeclarationRequiresConfirmationForInput(
 ): boolean {
   const condition = policy.confirmationWhen;
   if (condition !== undefined) {
-    // A scoped declaration cannot turn a UI route into human authority. Every
-    // other requester retains the incumbent danger/confirmation default.
-    const predicate = 'presentUserUi' in condition
-      ? invocationSurface === 'ui' && invocationAuthority === 'present_user'
-        ? condition.presentUserUi : undefined
-      : condition;
+    // CLI defaults do not confer human authority. Only the UI exemption needs
+    // present-user authority; all other requesters retain the declared default.
+    const predicate = readPluginActionConfirmationPredicate(policy, invocationSurface, invocationAuthority);
     // Catalog reads cannot evaluate input predicates. Scoped boolean defaults
     // need no input; execution predicates see the parsed handler input only.
     if (predicate === false || (typeof predicate === 'object' && input !== undefined
       && !evaluateInputPredicate(predicate, input))) return false;
   }
 
+  // CLI local edits default to Direct; an applicable declaration or saved Ask
+  // still requires review. Other surfaces retain their existing defaults.
+  if (invocationSurface === 'cli' && policy.dangerLevel === 'writesLocal'
+    && (condition === undefined || ('presentUserUi' in condition
+      && condition.cli === undefined && condition.default === undefined))) {
+    return false;
+  }
+
   return policy.dangerLevel !== 'safe' || policy.confirmation !== undefined;
+}
+
+/** Scopes are supported invocation contexts; a global Action needs no Session. */
+export function pluginActionRequiresSessionContext(scopes: readonly string[]): boolean {
+  return scopes.includes('session') && !scopes.includes('global');
 }
 
 function evaluatePresentUserPolicy(
@@ -654,7 +662,7 @@ function evaluatePresentUserPolicy(
       requiresCurrentIntent,
     });
   }
-  if (policy.scopes.includes('session') && !args.sessionId) {
+  if (pluginActionRequiresSessionContext(policy.scopes) && !args.sessionId) {
     return Object.freeze({
       outcome: 'unavailable',
       code: 'plugin_action_session_required',
@@ -666,6 +674,18 @@ function evaluatePresentUserPolicy(
     ...(policy.availability === undefined ? {} : { availability: policy.availability }),
     confirmation: requiresCurrentIntent ? 'currentIntentRequired' : 'notRequired',
   });
+}
+
+/** Settled consent binds one exact Action operand; plugin metadata is not consent. */
+export function fingerprintPluginAccountActionConfirmation(params: Readonly<{
+  input: unknown;
+  pluginId: string;
+  pluginVersion?: string;
+  sourceCustody?: PluginSourceCustodyV1;
+  /** Retained call shape; declaration metadata is not part of consent. */
+  declaration?: PluginActionContributionV2;
+}>): string {
+  return computeActionInputApprovalDigestV1(ACTION_INVOKE_ACTION_ID_V1, params.input);
 }
 
 export function fingerprintPluginActionCurrentIntent(params: Readonly<{
@@ -682,35 +702,15 @@ export function fingerprintPluginActionCurrentIntent(params: Readonly<{
       qualifiedId: params.policy.qualifiedId,
       inputPresent: params.input !== undefined,
       ...(params.input === undefined ? {} : { input: params.input }),
-      surface: params.surface,
-      invocationSurface: params.invocationSurface,
-      ...(params.invocationAuthority === undefined ? {} : { invocationAuthority: params.invocationAuthority }),
-      ...(params.sessionId === undefined ? {} : { sessionId: params.sessionId }),
-      dangerLevel: params.policy.dangerLevel,
-      scopes: params.policy.scopes,
-      surfaces: params.policy.surfaces,
-      ...(params.policy.confirmation === undefined
-        ? {}
-        : { confirmation: params.policy.confirmation }),
-      ...(params.policy.confirmationWhen === undefined ? {} : { confirmationWhen: params.policy.confirmationWhen }),
-      ...(params.policy.approvalRequiredByActionSettings === undefined
-        ? {}
-        : { approvalRequiredByActionSettings: params.policy.approvalRequiredByActionSettings }),
-      ...(params.policy.availability === undefined
-        ? {}
-        : { availability: params.policy.availability }),
-      authorization: params.policy.authorization,
-      ...(params.policy.fingerprintContext === undefined
-        ? {}
-        : { fingerprintContext: params.policy.fingerprintContext }),
+      ...(params.policy.environmentApprovalScope === undefined ? {}
+        : { environmentApprovalScope: params.policy.environmentApprovalScope }),
     })],
   );
 }
 
 /**
  * One realm-neutral current-intent gate for Action execution. It owns policy
- * admission, consent binding, cancellation, and the mandatory fresh resolve /
- * policy / fingerprint pass after approval; leaves own only realm-specific
+ * admission, exact consent binding and cancellation; leaves own realm-specific
  * selection and execution.
  */
 export function createPluginActionPresentUserGate<TAction>(deps: Readonly<{
@@ -727,24 +727,29 @@ export function createPluginActionPresentUserGate<TAction>(deps: Readonly<{
     signal?: AbortSignal;
     /** Host-only replay fence for an already-approved durable intent. */
     requireCurrentIntent?: true;
+    /** Private original Action evidence; never contributed Action input or a waiver. */
+    reviewedChildContext?: ActionExecutorContext;
   }>): Promise<PluginActionPresentUserGateResult<TAction>>;
 }> {
-  const resolve = async (): Promise<PluginActionPresentUserGateResolution<TAction>> => {
+  const readResolved = async (): Promise<PluginActionPresentUserGateResolved<TAction> | PluginActionPresentUserGateResult<TAction>> => {
+    let resolution: PluginActionPresentUserGateResolution<TAction>;
     try {
-      return await deps.resolve();
-    } catch {
-      return Object.freeze({
-        status: 'unavailable' as const,
-        code: 'plugin_action_selection_unavailable',
+      resolution = await deps.resolve();
+    } catch (error) {
+      const pluginError = readPluginActionError(error);
+      if (pluginError) return Object.freeze({ status: 'failed' as const, ...pluginError });
+      return presentUserUnavailable('plugin_action_selection_unavailable', undefined, undefined, {
+        failureCause: { ...projectActionFailureCauseV1(error, 'action.selection') },
       });
     }
-  };
-  const readResolved = async (): Promise<PluginActionPresentUserGateResolved<TAction> | PluginActionPresentUserGateResult<TAction>> => {
-    const resolution = await resolve();
-    if (resolution.status === 'failed') return presentUserFailed(resolution.code, resolution.message);
+    if (resolution.status === 'failed') return resolution;
     if (resolution.status === 'unavailable') return presentUserUnavailable(resolution.code, resolution.message);
-    if (!isPresentUserResolutionCurrent(resolution)) {
-      return presentUserUnavailable('plugin_action_generation_retired');
+    try {
+      if (resolution.isCurrent?.() === false) return presentUserUnavailable('plugin_action_generation_retired');
+    } catch (error) {
+      return presentUserUnavailable('plugin_action_selection_unavailable', undefined, undefined, {
+        failureCause: { ...projectActionFailureCauseV1(error, 'action.currentness') },
+      });
     }
     return resolution;
   };
@@ -754,88 +759,81 @@ export function createPluginActionPresentUserGate<TAction>(deps: Readonly<{
       if (args.signal?.aborted) return presentUserUnavailable('plugin_action_aborted');
       const initial = await readResolved();
       if ('status' in initial && initial.status !== 'resolved') return initial;
-      const initialPolicy = evaluatePresentUserPolicy(initial.policy, args);
-      if (initialPolicy.outcome !== 'visible') return presentUserUnavailable(initialPolicy.code);
+      const reviewedChild = readHostReviewedChildOperationV1(args.reviewedChildContext, initial.policy.qualifiedId, args.input);
+      const reviewedChildAdmitted = isHostAdmittedReviewedChildPolicyV1(
+        reviewedChild, initial.policy.qualifiedId, args.input,
+      );
+      const initialPolicy = reviewedChildAdmitted ? undefined : evaluatePresentUserPolicy(initial.policy, args);
+      if (initialPolicy && initialPolicy.outcome !== 'visible') return presentUserUnavailable(initialPolicy.code);
       const requiresCurrentIntent = args.requireCurrentIntent === true
-        || initialPolicy.requiresCurrentIntent;
+        || initialPolicy?.requiresCurrentIntent;
+      const reviewedChildAdmission = reviewedChildAdmitted ? { reviewedChild: true as const } : {};
       if (!requiresCurrentIntent) {
-        return Object.freeze({ status: 'admitted' as const, action: initial.action });
+        return Object.freeze({ status: 'admitted' as const, action: initial.action, ...reviewedChildAdmission });
       }
 
       const requestCurrentIntent = deps.requestCurrentIntent;
       if (!requestCurrentIntent) return presentUserUnavailable('plugin_action_current_intent_unavailable');
+      const fingerprintOperands = () => fingerprintPluginActionCurrentIntent({
+        policy: initial.policy, input: args.input, surface: args.surface,
+        invocationSurface: args.invocationSurface,
+      });
       let fingerprint: string;
       try {
-        fingerprint = fingerprintPluginActionCurrentIntent({
-          policy: initial.policy,
-          input: args.input,
-          surface: args.surface,
-          invocationSurface: args.invocationSurface,
-          ...(args.invocationAuthority === undefined ? {} : { invocationAuthority: args.invocationAuthority }),
-          ...(args.sessionId === undefined ? {} : { sessionId: args.sessionId }),
+        fingerprint = fingerprintOperands();
+      } catch (error) {
+        return presentUserFailed('plugin_action_execution_failed', 'plugin_action_execution_failed', {
+          failureCause: projectActionFailureCauseV1(error, 'action.current_intent.fingerprint'), effectAttempted: false,
         });
-      } catch {
-        return presentUserUnavailable('plugin_action_current_intent_unavailable');
       }
       let intent: PluginActionCurrentIntentResult;
       try {
         intent = await requestCurrentIntent({
           action: initial.action,
+          input: args.input,
           fingerprint,
           surface: args.surface,
           invocationSurface: args.invocationSurface,
+          ...reviewedChildAdmission,
           ...(args.signal === undefined ? {} : { signal: args.signal }),
         });
-      } catch {
+      } catch (error) {
+        const pluginError = readPluginActionError(error);
+        if (pluginError && !args.signal?.aborted) return Object.freeze({ status: 'failed' as const, ...pluginError });
         return args.signal?.aborted
           ? presentUserUnavailable('plugin_action_aborted')
-          : presentUserUnavailable('plugin_action_current_intent_unavailable');
+          : presentUserFailed('plugin_action_execution_failed', 'plugin_action_execution_failed', {
+            failureCause: projectActionFailureCauseV1(error, 'action.current_intent'), effectAttempted: false,
+          });
       }
       if (args.signal?.aborted) return presentUserUnavailable('plugin_action_aborted');
-      if (!isPresentUserResolutionCurrent(initial)) {
-        return presentUserUnavailable('plugin_action_generation_retired');
-      }
       if (intent.status === 'deferred') {
         const artifactId = intent.artifactId.trim();
         return ['api', 'cli', 'agent', 'mcp'].includes(args.invocationSurface ?? args.surface) && artifactId.length > 0
           ? presentUserDeferred(artifactId)
           : presentUserUnavailable('plugin_action_current_intent_unavailable');
       }
-      if (intent.status !== 'approved') return presentUserUnavailable(intent.code);
-      if (intent.fingerprint !== fingerprint) {
-        return presentUserUnavailable('plugin_action_current_intent_mismatch');
+      if (intent.status !== 'approved') return presentUserUnavailable(intent.code, intent.code, intent.mismatch, intent.data?.details);
+      // Consume consent against the operands about to run, without resolving
+      // policy or plugin metadata again. Mutable input cannot retarget approval.
+      let consumedFingerprint: string;
+      try { consumedFingerprint = fingerprintOperands(); }
+      catch { return presentUserUnavailable('plugin_action_current_intent_mismatch', undefined, { field: 'fingerprint_source' }); }
+      if (intent.fingerprint !== fingerprint || consumedFingerprint !== fingerprint) {
+        return presentUserUnavailable('plugin_action_current_intent_mismatch', undefined, { field: 'fingerprint_source' });
       }
 
-      const current = await readResolved();
-      if ('status' in current && current.status !== 'resolved') return current;
-      const currentPolicy = evaluatePresentUserPolicy(current.policy, args);
-      if (currentPolicy.outcome !== 'visible') return presentUserUnavailable(currentPolicy.code);
-      let currentFingerprint: string;
-      try {
-        currentFingerprint = fingerprintPluginActionCurrentIntent({
-          policy: current.policy,
-          input: args.input,
-          surface: args.surface,
-          invocationSurface: args.invocationSurface,
-          ...(args.invocationAuthority === undefined ? {} : { invocationAuthority: args.invocationAuthority }),
-          ...(args.sessionId === undefined ? {} : { sessionId: args.sessionId }),
-        });
-      } catch {
-        return presentUserUnavailable('plugin_action_current_intent_unavailable');
-      }
-      if (currentFingerprint !== fingerprint) {
-        return presentUserUnavailable('plugin_action_current_intent_mismatch');
-      }
-      return Object.freeze({ status: 'admitted' as const, action: current.action,
+      return Object.freeze({ status: 'admitted' as const, action: initial.action, ...reviewedChildAdmission,
         ...(intent.artifactId === undefined ? {} : { artifactId: intent.artifactId }) });
     },
   });
 }
 
 type PluginActionInvocationOptions = Readonly<{
+  recordDiagnostic?(diagnostic: ActionOutputDiagnostic): void;
+  /** In-process host diagnostic for an unexpected handler throw. */
+  recordUnexpectedHandlerFailure?(error: unknown): void;
   signal?: AbortSignal;
-  /** Host-private check that a managed acquire was actually issued; never new effect authority. */
-  retainHandlerResultAfterCancellation?: () => boolean;
   /** Host-only admission that runs after input validation, before handler effects. */
   preDispatch?(input: PluginActionInvocationHandlerInput): (
     | PluginActionInvocationPreDispatchResult
@@ -849,6 +847,8 @@ type PluginActionInvocationInputOptions = Readonly<{
   signal?: AbortSignal;
   /** Host-only durable replay: the approval already holds this owner's normalized input. */
   inputAlreadyNormalized?: true;
+  /** Durable replay of an effect classified by the original Action admission. */
+  admittedEffect?: true;
 }>;
 
 type PluginActionInvocationPreparation = Readonly<
@@ -856,13 +856,17 @@ type PluginActionInvocationPreparation = Readonly<
   | {
     kind: 'ready';
     input: StrictJsonValue;
+    isReadOnly: boolean;
     invoke(options: PluginActionInvocationOptions): Promise<PluginActionInvocationResult>;
+    /** Uses the same admitted input and lifecycle, with no Action result payload. */
+    observe(options: PluginActionInvocationOptions): Promise<PluginActionInvocationResult>;
   }
 >;
 
 export function createPluginActionInvocation(params: Readonly<{
   pluginId: string;
   localId: string;
+  declaration: Pick<PluginActionContributionV2, 'readOnly'>;
   inputSchema?: object;
   inputParser?: PluginActionInputParser;
   resultSchema?: object;
@@ -872,6 +876,7 @@ export function createPluginActionInvocation(params: Readonly<{
 }>): Readonly<{
   qualifiedId: string;
   prepare(input: unknown, options?: PluginActionInvocationInputOptions): PluginActionInvocationPreparation;
+  projectResult(value: unknown): PluginActionInvocationResult;
   invoke(input: unknown, options: PluginActionInvocationOptions): Promise<PluginActionInvocationResult>;
 }> {
   const qualifiedId = formatQualifiedPluginActionId({
@@ -882,24 +887,50 @@ export function createPluginActionInvocation(params: Readonly<{
   // schema (AJV compile plus Zod rehydration) costs 0.1-0.7 s. Preparing every
   // Action at registration blocked the daemon event loop for minutes, so each
   // invocation prepares its own schemas on first invoke and keeps them.
-  let prepared: Readonly<{
+  let preparedInput: Readonly<{
     inputValidator: ReturnType<typeof compileSchema>;
-    resultValidator: ReturnType<typeof compileSchema>;
     inputParser: PluginActionInputParser | undefined;
+  }> | null = null;
+  let preparedResult: Readonly<{
+    resultValidator: ReturnType<typeof compileSchema>;
     resultParser: PluginActionResultParser | undefined;
   }> | null = null;
-  const prepareSchemas = () => {
-    if (prepared) return prepared;
-    const resultParser = params.resultParser ?? rehydrateActionParser(params.resultSchema);
-    return prepared = Object.freeze({
+  const prepareInputSchemas = () => {
+    return preparedInput ??= Object.freeze({
       inputValidator: compileSchema(params.inputSchema),
+      inputParser: params.inputParser ?? rehydrateActionParser(params.inputSchema),
+    });
+  };
+  const prepareResultSchemas = () => {
+    if (preparedResult) return preparedResult;
+    const resultParser = params.resultParser ?? rehydrateActionParser(params.resultSchema);
+    return preparedResult = Object.freeze({
       // The author's executable parser owns result shaping. Only raw JSON
       // Schema declarations need the ABI validator; reparsing a projected
       // result distrusts the same author and can reject an already-known effect.
       resultValidator: resultParser ? null : compileSchema(params.resultSchema),
-      inputParser: params.inputParser ?? rehydrateActionParser(params.inputSchema),
       resultParser,
     });
+  };
+
+  const projectResult = (value: unknown, schemas = prepareResultSchemas()): PluginActionInvocationResult => {
+    const { resultValidator, resultParser } = schemas;
+    const parsedResult = AgentRuntimeJsonValueV1Schema.safeParse(value === undefined ? null : value);
+    if (!parsedResult.success) return invalidResult('Plugin action result must be JSON-safe');
+    let normalizedResult = parsedResult.data;
+    if (resultParser) {
+      let semanticResult: PluginActionInputParserResult;
+      try { semanticResult = resultParser(parsedResult.data); }
+      catch { return resultSchemaProjectionMismatch; }
+      if (!semanticResult.success) return invalidResult(semanticResult.issues[0]?.message ?? 'Plugin action result does not match its executable result schema');
+      const parsedNormalizedResult = AgentRuntimeJsonValueV1Schema.safeParse(semanticResult.data);
+      if (!parsedNormalizedResult.success) return resultSchemaProjectionMismatch;
+      normalizedResult = parsedNormalizedResult.data;
+    }
+    if (!validates(resultValidator, normalizedResult)) return invalidResult('Plugin action result does not match its manifest resultSchema');
+    return Object.freeze(carryActionFailureDiagnostic({ status: 'executed' as const,
+      value: normalizedResult !== null && typeof normalizedResult === 'object'
+        ? carryActionFailureDiagnostic(normalizedResult, value) : normalizedResult }, value));
   };
 
   const prepare = (input: unknown, options: PluginActionInvocationInputOptions = {}): PluginActionInvocationPreparation => {
@@ -910,7 +941,7 @@ export function createPluginActionInvocation(params: Readonly<{
       if (options.signal?.aborted) {
         return settled(unavailableBeforeHandler('plugin_action_aborted', 'Plugin action invocation was aborted'));
       }
-      const { inputValidator, inputParser } = prepareSchemas();
+      const { inputValidator, inputParser } = prepareInputSchemas();
       // The public Action call accepts an omitted input for Actions that declare
       // no input contract. Handlers still receive only canonical JSON, so the
       // no-input value is `null`; a declared schema/parser continues to own and
@@ -936,30 +967,45 @@ export function createPluginActionInvocation(params: Readonly<{
         normalizedInput = parsedNormalizedInput.data;
       }
       if (!validates(inputValidator, normalizedInput)) {
-        return settled(inputParser ? inputSchemaProjectionMismatch : inputValidator && params.inputSchema
-          ? invalidInputFromParserIssues(projectActionInputJsonSchemaIssues(inputValidator, params.inputSchema, normalizedInput)
-            .map(issue => ({ ...issue, message: invalidInput.message })))
+        return settled(inputParser ? inputSchemaProjectionMismatch : inputValidator
+          ? invalidInputFromParserIssues(projectActionInputJsonSchemaIssues(inputValidator, normalizedInput)
+            .map(issue => ({ ...issue, message: issue.message ?? invalidInput.message })))
           : invalidInput);
       }
+      const isReadOnly = options.admittedEffect !== true
+        && pluginActionDeclarationIsReadOnlyForInput(params.declaration, normalizedInput);
       return Object.freeze({
-        kind: 'ready', input: normalizedInput,
-        invoke: (invokeOptions: PluginActionInvocationOptions) => invokePrepared(normalizedInput, invokeOptions),
+        kind: 'ready', input: normalizedInput, isReadOnly,
+        invoke: (invokeOptions: PluginActionInvocationOptions) => invokePrepared(normalizedInput, isReadOnly, invokeOptions),
+        observe: (observeOptions: PluginActionInvocationOptions) => invokePrepared(normalizedInput, isReadOnly, observeOptions, true),
       });
   };
-  const invokePrepared = async (normalizedInput: StrictJsonValue, options: PluginActionInvocationOptions): Promise<PluginActionInvocationResult> => {
+  const invokePrepared = async (normalizedInput: StrictJsonValue, isReadOnly: boolean, options: PluginActionInvocationOptions, observation = false): Promise<PluginActionInvocationResult> => {
+    const result = await invokePreparedResult(normalizedInput, isReadOnly, options, observation);
+    const diagnostic = readActionOutputDiagnostic(result);
+    if (diagnostic) {
+      try { options.recordDiagnostic?.(diagnostic); } catch { /* Logging cannot replace settlement. */ }
+    }
+    return result;
+  };
+  const invokePreparedResult = async (normalizedInput: StrictJsonValue, isReadOnly: boolean, options: PluginActionInvocationOptions, observation = false): Promise<PluginActionInvocationResult> => {
       if (!params.isCurrent() || params.occurrenceSignal.aborted) {
         return unavailableBeforeHandler('plugin_action_generation_retired', 'Plugin action occurrenceId is no longer current');
       }
       if (options.signal?.aborted) {
         return unavailableBeforeHandler('plugin_action_aborted', 'Plugin action invocation was aborted');
       }
-      const { resultValidator, resultParser } = prepareSchemas();
+      // Observations return no Action result payload. Input-only preparation
+      // and observations never consume the result document; real invocations
+      // still prepare it before any handler effect can begin.
+      const resultSchemas = observation ? null : prepareResultSchemas();
       const linked = linkAbortSignals(params.occurrenceSignal, options.signal);
       try {
         const handlerInput = Object.freeze({
           input: normalizedInput,
           qualifiedId,
           signal: linked.signal,
+          isReadOnly,
         });
         const preDispatch = options.preDispatch;
         if (preDispatch) {
@@ -984,16 +1030,21 @@ export function createPluginActionInvocation(params: Readonly<{
             if (linked.signal.aborted) {
               return unavailableBeforeHandler('plugin_action_aborted', 'Plugin action invocation was aborted');
             }
+            const pluginError = readPluginActionError(settlement.error);
+            if (pluginError) return Object.freeze({
+              status: 'failed' as const, ...pluginError, actionHandlerInvocation: 'notStarted' as const,
+            });
             return unavailableBeforeHandler(
               'plugin_action_pre_dispatch_unavailable',
               'Plugin action invocation could not be admitted',
+              { failureCause: { ...projectActionFailureCauseV1(settlement.error, 'action.pre_dispatch') } },
             );
           }
           if (!params.isCurrent() || params.occurrenceSignal.aborted) {
             return unavailableBeforeHandler('plugin_action_generation_retired', 'Plugin action occurrenceId retired before dispatch');
           }
           const result = readPreDispatchResult(settlement.value);
-          if (result) return result.status === 'invalid' ? result : unavailableBeforeHandler(result.code, result.message);
+          if (result) return result.status === 'invalid' ? result : unavailableBeforeHandler(result.code, result.message, result.data);
           if (settlement.value !== null) {
             return unavailableBeforeHandler(
               'plugin_action_pre_dispatch_unavailable',
@@ -1008,7 +1059,7 @@ export function createPluginActionInvocation(params: Readonly<{
             actionHandlerStarted = true;
             return options.handler(handlerInput);
           },
-          options.retainHandlerResultAfterCancellation,
+          !observation && !isReadOnly,
         );
         if (settlement.kind === 'aborted') {
           const unavailableAfterCancellation = actionHandlerStarted
@@ -1025,52 +1076,41 @@ export function createPluginActionInvocation(params: Readonly<{
         }
         if (settlement.kind === 'rejected') {
           const error = settlement.error;
+          // A native abort is the handler's cancellation acknowledgement. An
+          // aborted signal alone cannot relabel a received failure or effect.
+          if (!isPluginError(error) && (error instanceof Error && error.name === 'AbortError'
+            || linked.signal.aborted && error === linked.signal.reason)) {
+            return unavailable('plugin_action_aborted', 'Plugin action invocation was aborted');
+          }
           // A rejected handler settlement also already won the cancellation race.
           // Retirement afterwards cannot erase a known canonical failure.
-          const pluginError = readPluginError(error);
+          const pluginError = readPluginActionError(error);
           if (pluginError) {
-            return Object.freeze({
-              status: 'failed',
+            return Object.freeze(carryActionFailureDiagnostic({
+              status: 'failed' as const,
               code: pluginError.code,
               message: pluginError.message,
               retryable: pluginError.retryable,
               ...(pluginError.data === undefined ? {} : { data: pluginError.data }),
-            });
+            }, pluginError));
+          }
+          // A host service refusal keeps its typed public code; only an untyped throw takes the fallback.
+          const publicFailure = parseActionExecuteFailure(error);
+          if (!publicFailure) {
+            try { options.recordUnexpectedHandlerFailure?.(error); } catch { /* Diagnostics cannot replace settlement. */ }
           }
           return Object.freeze({
             status: 'failed',
-            code: PLUGIN_ACTION_FAILURE_FALLBACK_CODE,
-            message: projectPluginActionFailureMessage(
-              error instanceof Error ? error.message : 'Plugin action execution failed',
-            ),
+            code: publicFailure ? projectPluginActionFailureCode(publicFailure.errorCode) : PLUGIN_ACTION_FAILURE_FALLBACK_CODE,
+            message: publicFailure ? projectPluginActionFailureMessage(publicFailure.error) : PLUGIN_ACTION_FAILURE_FALLBACK_MESSAGE,
+            data: { failureCause: { ...projectActionFailureCauseV1(error, 'action.handler') } },
           });
         }
-        const value = settlement.value;
+        if (resultSchemas === null) return Object.freeze({ status: 'executed', value: null });
         // A fulfilled handler settlement already won the cancellation race.
         // Retirement afterwards cannot rewrite that known effect as unavailable,
         // or callers may blindly retry a mutation that already ran.
-        const rawResult = value === undefined ? null : value;
-        const parsedResult = AgentRuntimeJsonValueV1Schema.safeParse(rawResult);
-        if (!parsedResult.success) return invalidResult('Plugin action result must be JSON-safe');
-        let normalizedResult = parsedResult.data;
-        if (resultParser) {
-          let semanticResult: PluginActionInputParserResult;
-          try {
-            semanticResult = resultParser(parsedResult.data);
-          } catch {
-            return resultSchemaProjectionMismatch;
-          }
-          if (!semanticResult.success) {
-            return invalidResult(semanticResult.issues[0]?.message ?? 'Plugin action result does not match its executable result schema');
-          }
-          const parsedNormalizedResult = AgentRuntimeJsonValueV1Schema.safeParse(semanticResult.data);
-          if (!parsedNormalizedResult.success) return resultSchemaProjectionMismatch;
-          normalizedResult = parsedNormalizedResult.data;
-        }
-        if (!validates(resultValidator, normalizedResult)) {
-          return invalidResult('Plugin action result does not match its manifest resultSchema');
-        }
-        return Object.freeze({ status: 'executed', value: normalizedResult });
+        return projectResult(settlement.value, resultSchemas);
       } finally {
         linked.dispose();
       }
@@ -1078,6 +1118,7 @@ export function createPluginActionInvocation(params: Readonly<{
   return Object.freeze({
     qualifiedId,
     prepare,
+    projectResult,
     async invoke(input, options) {
       const preparedInput = prepare(input, options);
       return preparedInput.kind === 'settled' ? preparedInput.result : await preparedInput.invoke(options);

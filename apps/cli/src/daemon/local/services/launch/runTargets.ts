@@ -1,14 +1,27 @@
 import { createHash } from 'node:crypto';
-import { join, relative } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import type { WorkspaceAddressV1, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { createProjectServiceDeclarationTargetIdV1, type ProjectServiceDeclarationRefV1 } from '@happier-dev/protocol/local/services/actions/v1';
 import { readProjectManifest } from '@/workspaces/projectSetup/projectManifestFile';
-import { inspectProjectDefinitions } from '@/workspaces/projectSetup/projectDefinitionInspection';
+import { readProjectEffectiveDefinition } from '@/workspaces/projectSetup/projectEffectiveDefinition';
+import type { ProjectAccountRowsInput } from '@/workspaces/projectAccountRows';
+import type { ProjectEffectiveDefinitionV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectDefinitionCompositionV1';
+import { readProjectWorktreePortSlotsV1 } from '@happier-dev/protocol/workspaces/projectSetup/worktreePortsV1';
+import { inspectProjectDefinitions, inspectProjectDefinitionFiles, NATIVE_PROJECT_DEFINITION_FILES } from '@/workspaces/projectSetup/nativeDefinitionInspection';
 import { collectNativePackageDirectories, readNativePackage, resolveNativePackageManager, type NativePackageManager } from '@/workspaces/projectSetup/nativePackageScripts';
 import { projectNativeSourceKey, resolveNativePackageScript } from '@/workspaces/projectSetup/projectNativeResolution';
-import { isWorkspacePathWithin } from '../inventory/provenance';
+import { isWorkspacePathWithin, matchWorkspaceAssociation } from '../inventory/provenance';
 
 export type LocalServicePackageManager = NativePackageManager;
+
+export type LocalServiceRunTargetDiscoveryOptions = Readonly<{
+    /** Decided by the feed scope; declared Services are always discovered. */
+    includePackageScripts?: boolean;
+    /** Passive discovery uses the daemon's explicit Account, never an active requester's fallback. */
+    projectDefinitionAccount?: Readonly<{ account: ProjectAccountRowsInput; serverHttpBaseUrl: string; signal?: AbortSignal }>;
+    /** Active review reuses the definition already opened under its admitted requester. */
+    effectiveDefinitions?: ReadonlyMap<WorkspaceRefV1, ProjectEffectiveDefinitionV1>;
+}>;
 
 export type LocalServiceRunTarget = Readonly<{
     id: string;
@@ -38,6 +51,12 @@ export type LocalServiceDeclarationRunTarget = Readonly<{
 }>;
 export type LocalServiceLauncherRunTarget = LocalServiceRunTarget | LocalServiceDeclarationRunTarget;
 
+export type LocalServiceRunTargetDiscovery<T extends LocalServiceLauncherRunTarget = LocalServiceLauncherRunTarget> = Readonly<{
+    targets: readonly T[];
+    /** Opted-in roots observed by the same manifest read, including roots with no Services. */
+    worktreePortDefinitions: readonly Readonly<{ rootPath: string; slots: number }>[];
+}>;
+
 function declarationTarget(workspace: WorkspaceRefV1, selection: ProjectServiceDeclarationRefV1['selection']): LocalServiceDeclarationRunTarget {
     const declaration = { workspaceRefId: workspace.id, selection };
     // The feed id fits its wire contract; full source identity is retained separately.
@@ -59,26 +78,14 @@ function disambiguatedRunTargetId(baseId: string, cwd: string): string {
     return `${baseId.slice(0, RUN_TARGET_ID_MAX_LENGTH - suffix.length)}${suffix}`;
 }
 
-function disambiguateRunTargetIds(targets: readonly LocalServiceRunTarget[]): readonly LocalServiceRunTarget[] {
-    const countById = new Map<string, number>();
-    for (const target of targets) {
-        countById.set(target.id, (countById.get(target.id) ?? 0) + 1);
-    }
-    return targets.map((target) => {
-        if ((countById.get(target.id) ?? 0) <= 1) {
-            return target;
-        }
-        return {
-            ...target,
-            id: disambiguatedRunTargetId(target.id, target.cwd),
-        };
-    });
+function withStableRunTargetIds(targets: readonly LocalServiceRunTarget[]): readonly LocalServiceRunTarget[] {
+    return targets.map(target => ({ ...target, id: disambiguatedRunTargetId(target.id, resolve(target.cwd)) }));
 }
 /** Resolve a launcher selection from the actual package, not its presentation preview.
  * Only the canonical finite script vocabulary is admitted, so the resulting
  * command contains no user-authored shell syntax on POSIX, cmd or PowerShell.
  */
-export async function resolveLocalServiceRunTargetCommand(input: Readonly<{
+export async function resolveLocalServiceRunTargetScriptName(input: Readonly<{
     cwd: string;
     runTargetId: string;
 }>): Promise<string | null> {
@@ -87,81 +94,123 @@ export async function resolveLocalServiceRunTargetCommand(input: Readonly<{
     const scriptName = SERVER_SCRIPT_PRIORITY.find((name) => {
         const baseId = `${packageJson.name}:${name}`;
         return packageJson.scripts[name]
-            && (input.runTargetId === baseId || input.runTargetId === disambiguatedRunTargetId(baseId, input.cwd));
+            && (input.runTargetId === baseId
+                || input.runTargetId === disambiguatedRunTargetId(baseId, resolve(input.cwd))
+                // Retained pre-FX224 selections hashed their original path spelling.
+                || input.runTargetId === disambiguatedRunTargetId(baseId, input.cwd));
     });
+    return scriptName ?? null;
+}
+
+export async function resolveLocalServiceRunTargetCommand(input: Readonly<{
+    cwd: string;
+    runTargetId: string;
+}>): Promise<string | null> {
+    const scriptName = await resolveLocalServiceRunTargetScriptName(input);
     if (!scriptName) return null;
     // Workspace packages inherit the root's declaration or lockfile. Read ancestors
     // without discovering or executing other packages.
     const selected = await resolveNativePackageScript({ root: input.cwd, file: 'package.json', target: scriptName, inheritAncestors: true });
     return selected.kind === 'selected' ? `${selected.packageManager.manager} run ${scriptName}` : null;
 }
-export function discoverLocalServiceRunTargets(input: Readonly<{ roots: readonly string[] }>): Promise<readonly LocalServiceRunTarget[]>;
-export function discoverLocalServiceRunTargets(input: Readonly<{ roots: readonly string[]; acceptedWorkspaceRefs: readonly WorkspaceRefV1[] }>): Promise<readonly LocalServiceLauncherRunTarget[]>;
+export function discoverLocalServiceRunTargets(input: Readonly<{ roots: readonly string[]; acceptedWorkspaceRefs: readonly WorkspaceRefV1[] }> & LocalServiceRunTargetDiscoveryOptions): Promise<LocalServiceRunTargetDiscovery>;
+export function discoverLocalServiceRunTargets(input: Readonly<{ roots: readonly string[] }> & LocalServiceRunTargetDiscoveryOptions): Promise<LocalServiceRunTargetDiscovery<LocalServiceRunTarget>>;
 export async function discoverLocalServiceRunTargets(input: Readonly<{
     roots: readonly string[];
     acceptedWorkspaceRefs?: readonly WorkspaceRefV1[];
-}>): Promise<readonly LocalServiceLauncherRunTarget[]> {
+}> & LocalServiceRunTargetDiscoveryOptions): Promise<LocalServiceRunTargetDiscovery> {
     const targets: LocalServiceRunTarget[] = [];
-    const seenDirectories = new Set<string>();
-    for (const root of [...input.roots, ...(input.acceptedWorkspaceRefs ?? []).map(workspace => workspace.rootPath)]) {
-        const directories = await collectNativePackageDirectories(root);
-        for (const cwd of directories) {
-            if (seenDirectories.has(cwd)) {
+    // Accepted parents qualify scoped declarations, not traversal demand. A
+    // selected child must not reopen its parent's sibling package trees.
+    const directories = input.includePackageScripts === false ? [] : await collectNativePackageDirectories(input.roots.length > 0
+        ? input.roots : (input.acceptedWorkspaceRefs ?? []).map(workspace => workspace.rootPath));
+    for (const cwd of directories) {
+        const packageJson = await readNativePackage(cwd);
+        if (!packageJson) {
+            continue;
+        }
+        const { manager: packageManager } = await resolveNativePackageManager(cwd);
+        for (const scriptName of SERVER_SCRIPT_PRIORITY) {
+            const command = packageJson.scripts[scriptName];
+            if (!command) {
                 continue;
             }
-            seenDirectories.add(cwd);
-            const packageJson = await readNativePackage(cwd);
-            if (!packageJson) {
-                continue;
-            }
-            const { manager: packageManager } = await resolveNativePackageManager(cwd);
-            for (const scriptName of SERVER_SCRIPT_PRIORITY) {
-                const command = packageJson.scripts[scriptName];
-                if (!command) {
-                    continue;
-                }
-                targets.push({
-                    id: `${packageJson.name}:${scriptName}`,
-                    cwd,
-                    packageName: packageJson.name,
+            targets.push({
+                id: `${packageJson.name}:${scriptName}`,
+                cwd,
+                packageName: packageJson.name,
+                packageManager,
+                scriptName,
+                command,
+                launchIntent: {
+                    kind: 'packageScript',
                     packageManager,
+                    cwd,
                     scriptName,
-                    command,
-                    launchIntent: {
-                        kind: 'packageScript',
-                        packageManager,
-                        cwd,
-                        scriptName,
-                    },
-                });
-            }
+                },
+            });
         }
     }
 
+    const workspaces = (input.acceptedWorkspaceRefs ?? []).map(workspace => ({ id: workspace.id, path: workspace.rootPath }));
+    // An implicit package script belongs to its nearest accepted Workspace. An
+    // accepted parent must not project a second declaration for the same script.
+    const packageTargets = targets.map(target => ({ target,
+        workspace: matchWorkspaceAssociation({ cwd: target.cwd, workspaces }).workspace }));
+
+    // Physical files are observed once per discovery, then projected for each
+    // Workspace identity. Nothing from this operation survives the next read.
+    const definitionsByRoot = new Map<string, Readonly<{
+        manifest: Awaited<ReturnType<typeof readProjectManifest>>;
+        detected: Awaited<ReturnType<typeof inspectProjectDefinitions>>;
+        packageManagers: ReadonlyMap<string, LocalServicePackageManager>;
+    }>>();
+    for (const root of new Set((input.acceptedWorkspaceRefs ?? []).map(workspace => workspace.rootPath))) {
+        const manifest = await readProjectManifest({ root });
+        const detected = input.includePackageScripts === false
+            ? await inspectProjectDefinitionFiles(root, NATIVE_PROJECT_DEFINITION_FILES
+                .filter(file => file !== 'package.json').map(file => ({ file })))
+            : await inspectProjectDefinitions(root, {
+            packageDirectories: directories.filter(cwd => isWorkspacePathWithin(root, cwd)),
+        });
+        const packageManagers = new Map<string, LocalServicePackageManager>();
+        for (const target of targets) {
+            if (!isWorkspacePathWithin(root, target.cwd) || packageManagers.has(target.cwd)) continue;
+            packageManagers.set(target.cwd, (await resolveNativePackageManager(target.cwd, root)).manager);
+        }
+        definitionsByRoot.set(root, { manifest, detected, packageManagers });
+    }
     const declarations: LocalServiceDeclarationRunTarget[] = [];
+    const worktreePortDefinitions = new Map<string, number>();
     for (const workspace of input.acceptedWorkspaceRefs ?? []) {
-        const manifestServices = manifest.document?.status === 'valid' ? manifest.document.manifest.services ?? {} : {};
+        const { manifest, detected, packageManagers } = definitionsByRoot.get(workspace.rootPath)!;
+        const effective = input.effectiveDefinitions?.get(workspace) ?? (input.projectDefinitionAccount && workspace.projectKey
+            ? (await readProjectEffectiveDefinition({ root: workspace.rootPath, ...input.projectDefinitionAccount,
+                project: { serverId: workspace.serverId, projectId: workspace.projectKey }, repositorySnapshot: manifest })).effectiveDefinition
+            : undefined);
+        const effectiveManifest = effective ? effective.effectiveManifest : manifest.document?.status === 'valid' ? manifest.document.manifest : null;
+        const manifestServices = effectiveManifest?.services ?? {};
+        const slots = readProjectWorktreePortSlotsV1(effectiveManifest);
+        if (slots !== null) worktreePortDefinitions.set(workspace.rootPath, slots);
         const declaredSources = new Set(Object.values(manifestServices).flatMap(service => service.source.kind === 'command'
             ? [] : [projectNativeSourceKey(workspace.rootPath, service.source)]));
         const isDeclared = (source: Extract<ProjectServiceDeclarationRefV1['selection'], { kind: 'native' }>['source']) =>
             Object.hasOwn(manifestServices, source.target) || declaredSources.has(projectNativeSourceKey(workspace.rootPath, source));
-        for (const target of targets.filter(target => isWorkspacePathWithin(workspace.rootPath, target.cwd))) {
-            const { manager: packageManager } = await resolveNativePackageManager(target.cwd, workspace.rootPath);
+        for (const { target } of packageTargets.filter(target => target.workspace?.id === workspace.id)) {
+            const packageManager = packageManagers.get(target.cwd)!;
             const selected = declarationTarget(workspace, { kind: 'native', source: { kind: 'native', tool: 'package_script',
                 file: relative(workspace.rootPath, join(target.cwd, 'package.json')).replaceAll('\\', '/'), target: target.scriptName } });
             if (selected.declaration.selection.kind === 'native' && isDeclared(selected.declaration.selection.source)) continue;
             declarations.push({ ...selected, cwd: target.cwd, title: `${target.packageName}:${target.scriptName}`,
                 packageScript: { packageName: target.packageName, packageManager, scriptName: target.scriptName } });
         }
-        const manifest = await readProjectManifest({ root: workspace.rootPath });
-        if (manifest.document?.status === 'valid') {
-            for (const [name, service] of Object.entries(manifest.document.manifest.services ?? {})) {
+        if (effectiveManifest) {
+            for (const [name, service] of Object.entries(manifestServices)) {
                 declarations.push({ ...declarationTarget(workspace, { kind: 'manifest', name }),
                     displayMatch: { ...(service.port !== undefined ? { port: service.port } : {}),
                         ...(service.source.kind === 'command' ? { command: service.source.command } : {}) } });
             }
         }
-        const detected = await inspectProjectDefinitions(workspace.rootPath);
         for (const entry of detected.entries) {
             // One named declaration owns its native source even when renamed in project.json.
             if (entry.usage === 'service' && !isDeclared(entry.source)) {
@@ -169,6 +218,9 @@ export async function discoverLocalServiceRunTargets(input: Readonly<{
             }
         }
     }
-    const unqualified = targets.filter(target => !(input.acceptedWorkspaceRefs ?? []).some(workspace => isWorkspacePathWithin(workspace.rootPath, target.cwd)));
-    return [...disambiguateRunTargetIds(unqualified), ...declarations];
+    const unqualified = packageTargets.filter(target => !target.workspace).map(target => target.target);
+    return {
+        targets: [...withStableRunTargetIds(unqualified), ...declarations],
+        worktreePortDefinitions: [...worktreePortDefinitions].map(([rootPath, slots]) => ({ rootPath, slots })),
+    };
 }

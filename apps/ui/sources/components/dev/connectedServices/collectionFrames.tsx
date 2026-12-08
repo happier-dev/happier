@@ -4,12 +4,15 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type {
     ConnectedServiceQuotaMeterV1,
-    ConnectedServiceQuotaRecoveryCreditsV1,
-    ProviderAccountSubscriptionV1,
+    ConnectedServiceQuotaRecoveryCreditsV1} from '@happier-dev/protocol/connect/connected-service-schemas';
+import type {
+    ProviderAccountSubscriptionV1} from '@happier-dev/protocol/connect/accountSubscription';
+import type {
     QualifiedConnectedAccountGroupV4,
-    QualifiedConnectedAccountProfileV4,
+    QualifiedConnectedAccountProfileV4} from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import type {
     QualifiedConnectedAccountPurposeBindingTargetV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 
 import { ConnectedServicesRailView, RailAccountMeta, type ConnectedServicesRailAccountMeta } from '@/components/settings/connectedServices/collection/ConnectedServicesRail';
 import { AgentDefaultMenuButton } from '@/components/settings/connectedServices/defaults/AgentDefaultMenuButton';
@@ -21,8 +24,9 @@ import {
 } from '@/components/settings/connectedServices/account/AccountDetailSections';
 import { QualifiedAccountDetailView } from '@/components/settings/connectedServices/account/QualifiedAccountDetailView';
 import { projectIndexMeters, type ConnectedAccountIndexFacts } from '@/components/settings/connectedServices/index/ConnectedAccountIndexRow';
-import { ConnectedServicePoolIndexItemView } from '@/components/settings/connectedServices/index/ConnectedServicePoolIndexItem';
+import { ConnectedServicePoolIndexItemView, poolIndexMemberKey } from '@/components/settings/connectedServices/index/ConnectedServicePoolIndexItem';
 import { ConnectedServicesIndexView, type ConnectedServicesIndexPresentation } from '@/components/settings/connectedServices/index/ConnectedServicesIndexView';
+import { ConnectedServicesUsageFreshness } from '@/components/settings/connectedServices/index/ConnectedServicesSummaryLine';
 import { buildConnectedServicesIndexModel, type ConnectedServicesIndexSheet } from '@/components/settings/connectedServices/model/buildConnectedServicesIndexModel';
 import { derivePoolUsage } from '@/components/settings/connectedServices/pools/derivePoolUsage';
 import { ConnectedAccountSettledView } from '@/components/settings/connectedServices/setup/ConnectedAccountSettled';
@@ -36,7 +40,7 @@ import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessL
 import { Text } from '@/components/ui/text/Text';
 import { presentConnectedAccountIdentity } from '@/sync/domains/connectedServices/maskAccountEmail';
 import type { ConnectedAccountIdentityPresenter } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
-import type { QualifiedConnectedAccountUiGroup } from '@/sync/domains/connectedServices/qualifiedConnectedAccountUiSource';
+import { fromQualifiedGroup, type QualifiedConnectedAccountUiGroup } from '@/sync/domains/connectedServices/qualifiedConnectedAccountUiSource';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { t } from '@/text';
 
@@ -56,6 +60,7 @@ export function renderCollectionFrame(frame: string): React.ReactNode | null {
         case 'A5': case 'A5p': return <CollectionFrame presentation="list" settled />;
         case 'D1': case 'D1p': return <DetailFrame accountKey="chatgpt:personal" />;
         case 'D2': case 'D2p': return <DetailFrame accountKey="chatgpt:team" />;
+        case 'configuration-refused': return <DetailFrame accountKey="chatgpt:personal" configurationRefused />;
         case 'MT': return <MeterBoard />;
         default: return null;
     }
@@ -250,7 +255,7 @@ function CollectionFrame(props: Readonly<{ presentation: ConnectedServicesIndexP
             return entry ? presentConnectedServicesIndexAccount(settledSheet, entry, LABELS, present).title : null;
         },
     }) : null;
-    const index = (
+    const indexView = (
         <ConnectedServicesIndexView
             model={model}
             labelsByKey={labels}
@@ -259,7 +264,7 @@ function CollectionFrame(props: Readonly<{ presentation: ConnectedServicesIndexP
             presentation={props.presentation}
             onPresentationChange={noop}
             compact={phone}
-            summary={{ needsYouCount: props.realData ? 0 : 1, asOf: NOW - 12 * MIN, onRefreshAll: noop }}
+            summary={{ needsYouCount: props.realData ? 0 : 1, onRefreshAll: noop }}
             connectMore={(
                 <ConnectedServicesConnectMore
                     model={model}
@@ -295,9 +300,10 @@ function CollectionFrame(props: Readonly<{ presentation: ConnectedServicesIndexP
             renderPool={({ sheet, pool: indexPool, entry, presentation, showDivider }) => {
                 const usage = derivePoolUsage({
                     members: entry.members.map((member) => ({
-                        accountId: member.accountId,
+                        accountId: poolIndexMemberKey(member),
                         enabled: member.enabled,
-                        meters: (USAGE[shortKey(sheet, member.accountId)]?.windows ?? []).slice(0, 2).map(quotaMeter),
+                        credentialStatus: member.credentialStatus,
+                        meters: ('accountId' in member ? USAGE[shortKey(sheet, member.accountId)]?.windows ?? [] : []).slice(0, 2).map(quotaMeter),
                     })),
                     now: NOW,
                 });
@@ -321,6 +327,7 @@ function CollectionFrame(props: Readonly<{ presentation: ConnectedServicesIndexP
             renderNewPool={(renderTrigger) => renderTrigger(noop)}
         />
     );
+    const index = <ConnectedServicesUsageFreshness asOf={NOW - 12 * MIN} now={NOW}>{indexView}</ConnectedServicesUsageFreshness>;
     if (phone) return index;
     return (
         <View style={styles.split}>
@@ -348,23 +355,10 @@ function CollectionFrame(props: Readonly<{ presentation: ConnectedServicesIndexP
 }
 
 function uiGroup(group: QualifiedConnectedAccountGroupV4): QualifiedConnectedAccountUiGroup {
-    return {
-        ref: group.ref,
-        displayName: group.displayName,
-        policy: group.policy,
-        activeAccountId: group.activeConnectedAccountId,
-        revision: { protocol: 'v4', incarnation: 'fixture', generation: 1, runtimeStateRevision: 1 },
-        state: {},
-        members: group.members.map((member) => ({
-            ref: { service: group.ref.service, accountId: member.connectedAccountId },
-            priority: member.priority,
-            enabled: member.enabled,
-            state: {},
-        })),
-    } as unknown as QualifiedConnectedAccountUiGroup;
+    return fromQualifiedGroup(group, group.ref.service);
 }
 
-function DetailFrame(props: Readonly<{ accountKey: 'chatgpt:personal' | 'chatgpt:team' }>) {
+function DetailFrame(props: Readonly<{ accountKey: 'chatgpt:personal' | 'chatgpt:team'; configurationRefused?: boolean }>) {
     const model = useCastModel();
     const phone = useDeviceType() === 'phone';
     const signedOut = props.accountKey === 'chatgpt:team';
@@ -384,6 +378,10 @@ function DetailFrame(props: Readonly<{ accountKey: 'chatgpt:personal' | 'chatgpt
             providerAccountId={shown.accountId}
             planLabel={usage.plan}
             status={profile.status}
+            serviceConfigurations={props.configurationRefused ? [{
+                modeId: 'enterprise', title: 'Enterprise sign-in', blocked: true,
+                failureReason: t('connectedServices.errors.accountServiceUnavailable'), onConfigure: noop,
+            }] : undefined}
             groups={[uiGroup(POOLS[1]!)]}
             agentDefaults={{
                 choices: [
@@ -394,6 +392,12 @@ function DetailFrame(props: Readonly<{ accountKey: 'chatgpt:personal' | 'chatgpt
             }}
             authenticationModeTitle={t('connectedServicesSettings.detailSignedInWithCode')}
             lastUsedAt={NOW - 9 * MIN}
+            // Held sign-in evidence, as a code sign-in on a Machine records it (the Team account keeps the quiet state).
+            {...(signedOut ? {} : {
+                lastRefreshSuccessAt: NOW - 2 * HOUR,
+                authenticationProvenance: { authenticatedAt: NOW - 13 * DAY, machine: { serverId: 'home', machineId: 'nl2-devbox' } },
+                authenticationMachineName: 'nl2-devbox',
+            })}
             onOpenPool={noop}
             rename={{ currentLabel: signedOut ? 'Team' : 'Personal', onRename: noop }}
             onReconnect={noop}
@@ -419,8 +423,9 @@ function DetailFrame(props: Readonly<{ accountKey: 'chatgpt:personal' | 'chatgpt
                         <AccountDetailResetsSectionView recoveryCredits={usage.resets ?? null} now={NOW} pending={false} onUse={noop} />
                     )} />
             )}
-            usedBySection={(
+            renderUsedBy={(slots) => (
                 <AccountDetailUsedBySectionView
+                    {...slots}
                     rows={signedOut ? [
                         { key: 'pool:Codex', agentId: 'codex', title: 'Codex', subtitle: t('connectedServicesSettings.detailUsedByPool', { pool: 'Codex pool' }), isDefault: false, onPress: noop },
                     ] : [

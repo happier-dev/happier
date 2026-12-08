@@ -2,9 +2,10 @@ import type { BrowserRecordingSessionV1 } from '@happier-dev/protocol';
 
 import type {
   BrowserRecordingCaptureAdapter,
+  BrowserRecordingCaptureStartInput,
   BrowserRecordingCapturedArtifact,
   BrowserRecordingDaemonUnavailableReason,
-} from '../service';
+} from '../../../recording/service';
 
 /**
  * Reference-only native still-capture result. The native producer writes the capture to a
@@ -23,7 +24,7 @@ export type BrowserRecordingNativeViewCaptureResult =
   | Readonly<{ ok: false; reasonCode: string }>;
 
 export type BrowserRecordingNativeViewCaptureCommand = (
-  input: Readonly<{ recording: BrowserRecordingSessionV1 }>,
+  input: Pick<BrowserRecordingCaptureStartInput, 'recording' | 'principalAccountId'>,
 ) => Promise<BrowserRecordingNativeViewCaptureResult>;
 
 export type BrowserRecordingNativeViewCaptureAdapterOptions = Readonly<{
@@ -39,8 +40,8 @@ export type BrowserRecordingNativeViewCaptureAdapterOptions = Readonly<{
    * daemon asks the connected desktop UI, over the persistent machine socket
    * (`RPC_METHODS.UI_BROWSER_RECORDING_CAPTURE_FRAME`), to capture each reference-only frame from the
    * Wry WebView it owns. The command is therefore normally bound; when no desktop UI is reachable the
-   * reverse invoke fails closed and the adapter reports `browser_recording_capture_adapter_missing`
-   * rather than fabricating a frame. It is left optional only so tests/QA can omit it.
+   * reverse invoke fails closed and the adapter preserves its unavailable reason rather than
+   * fabricating a frame. It is left optional only so tests/QA can omit it.
    */
   captureCommand?: BrowserRecordingNativeViewCaptureCommand;
   nowMs?: () => number;
@@ -96,7 +97,7 @@ export function createBrowserRecordingNativeViewCaptureAdapter(
 
       let result: BrowserRecordingNativeViewCaptureResult;
       try {
-        result = await options.captureCommand({ recording: input.recording });
+        result = await options.captureCommand({ recording: input.recording, principalAccountId: input.principalAccountId });
       } catch {
         return {
           status: 'unavailable',
@@ -106,7 +107,7 @@ export function createBrowserRecordingNativeViewCaptureAdapter(
       if (!result.ok) {
         return {
           status: 'unavailable',
-          reason: unavailable('browser_recording_capture_unavailable', result.reasonCode),
+          reason: unavailable(result.reasonCode, result.reasonCode),
         };
       }
 
@@ -125,7 +126,7 @@ export function createBrowserRecordingNativeViewCaptureAdapter(
         byteSize: active.result.byteSize,
         frameCount: 1,
         fps: 1,
-        mimeType: active.recording.mimeType,
+        mimeType: active.result.source.mimeType ?? 'image/png',
         source: active.result.source,
         ...(active.result.cleanup ? { cleanup: active.result.cleanup } : {}),
       } satisfies BrowserRecordingCapturedArtifact;

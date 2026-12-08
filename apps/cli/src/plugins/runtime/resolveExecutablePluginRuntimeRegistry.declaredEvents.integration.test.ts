@@ -6,10 +6,48 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { seedCurrentLocalPathPluginFixture } from '@/plugins/store/registry/currentState.testkit';
 
-import { resolveExecutablePluginRuntimeRegistry } from './resolveExecutablePluginRuntimeRegistry';
+import { resolveExecutablePluginRuntimeRegistry, type ResolvedExecutablePluginRuntimeRegistry } from './resolveExecutablePluginRuntimeRegistry';
 import { createPluginReloadController } from './reload/controller';
 
 describe('executable plugin declared event ownership', () => {
+    it('keeps the subscriber active when an optional Event publisher is unavailable', async () => {
+        const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-optional-event-home-'));
+        const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-optional-event-plugin-'));
+        const pluginId = 'acme.optional-event';
+        let runtime: ResolvedExecutablePluginRuntimeRegistry | undefined;
+        try {
+            await mkdir(join(pluginRoot, '.happier-plugin'), { recursive: true });
+            await writeFile(join(pluginRoot, '.happier-plugin', 'plugin.json'), JSON.stringify({
+                schemaVersion: 2,
+                id: pluginId,
+                version: '1.0.0',
+                displayName: 'Optional event fixture',
+                engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 },
+                entrypoints: { daemon: './daemon.mjs' },
+                hostAccess: { required: [], optional: [] },
+                contributes: {
+                    events: [{
+                        id: 'watch-changed',
+                        kind: 'subscription',
+                        target: { kind: 'plugin', event: { pluginId: 'acme.absent', localId: 'changed' }, optional: true },
+                    }],
+                },
+            }));
+            await writeFile(join(pluginRoot, 'daemon.mjs'), `export function activate(api) {
+                api.events.register('watch-changed', async () => {});
+            }`);
+            await seedCurrentLocalPathPluginFixture({ happyHomeDir, pluginRoot, pluginId, manifestVersion: '1.0.0' });
+            runtime = await resolveExecutablePluginRuntimeRegistry({ happyHomeDir });
+            await runtime.activateContributionsOnDemand([{ pluginId, family: 'events', localId: 'watch-changed' }]);
+            expect(runtime.pluginDiagnosticsByPluginId[pluginId]).toEqual([]);
+            expect(runtime.activatedPluginIds.has(pluginId)).toBe(true);
+        } finally {
+            await runtime?.dispose();
+            await rm(happyHomeDir, { recursive: true, force: true });
+            await rm(pluginRoot, { recursive: true, force: true });
+        }
+    });
+
     it('cuts declared handlers over at publication while an old registry lease delays disposal', async () => {
         const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-declared-events-home-'));
         const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-declared-events-plugin-'));
@@ -23,7 +61,7 @@ describe('executable plugin declared event ownership', () => {
             id: 'acme.declared-events',
             version: '1.0.0',
             displayName: 'Declared events fixture',
-            engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 },
+            engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 },
             entrypoints: { daemon: './daemon.mjs' },
             hostAccess: { required: [], optional: [] },
             contributes: {
@@ -56,14 +94,16 @@ describe('executable plugin declared event ownership', () => {
             manifestVersion: '1.0.0',
         });
 
-        let firstRuntime: Awaited<ReturnType<typeof resolveExecutablePluginRuntimeRegistry>> | null = null;
-        let secondRuntime: Awaited<ReturnType<typeof resolveExecutablePluginRuntimeRegistry>> | null = null;
+        let firstRuntime: ResolvedExecutablePluginRuntimeRegistry | null = null;
+        let secondRuntime: ResolvedExecutablePluginRuntimeRegistry | null = null;
         let firstLease: Awaited<ReturnType<ReturnType<typeof createPluginReloadController>['acquireRuntimeRegistry']>> | null = null;
         let reloadController: ReturnType<typeof createPluginReloadController> | null = null;
         try {
             firstRuntime = await resolveExecutablePluginRuntimeRegistry({ happyHomeDir });
             expect(firstRuntime.pluginDiagnosticsByPluginId['acme.declared-events']).toEqual([]);
-            expect(firstRuntime.contributes.events?.map((entry) => entry.definition.id)).toEqual([
+            expect(firstRuntime.contributes.events
+                ?.filter((entry) => entry.pluginId === 'acme.declared-events')
+                .map((entry) => entry.definition.id)).toEqual([
                 'acme.declared-events/changed',
                 'acme.declared-events/watch-changed',
             ]);

@@ -1,4 +1,4 @@
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { areSessionMcpSelectionsEquivalent, SessionMcpSelectionAuthoringV1Schema, SessionMcpSelectionV1Schema } from '../mcp/servers/sessionSelectionV1.js';
@@ -16,7 +16,8 @@ export const SessionCapabilitySelectionAuthoringV1Schema = lazyZodSchema(() => z
 }));
 export const SessionCapabilitySelectionV1Schema = createStoredReadSchema(SessionCapabilitySelectionAuthoringV1Schema);
 export type SessionCapabilitySelectionV1 = z.infer<typeof SessionCapabilitySelectionV1Schema>;
-export type SessionCapabilityKindV1 = 'skill' | 'mcp_server' | 'native_skill';
+export const SESSION_CAPABILITY_KINDS_V1 = ['skill', 'mcp_server', 'native_skill'] as const;
+export type SessionCapabilityKindV1 = typeof SESSION_CAPABILITY_KINDS_V1[number];
 export type SessionCapabilityOverrideV1 = 'on' | 'off' | 'inherit';
 
 export function readSessionCapabilityOverrideV1(selection: SessionCapabilitySelectionV1,
@@ -82,9 +83,10 @@ export type CapabilitySelectionReasonV1 = 'rule_on' | 'rule_off' | 'no_rule' | '
 
 /** Rules choose defaults. Selectability describes actual item/Agent admission, never rule applicability. */
 export function applySessionSelectionV1(input: Readonly<{ reach: ReachDecisionV1; selectable: boolean;
+  unselectableReason?: CapabilitySelectionReasonV1;
   forceIncluded: boolean; forceExcluded: boolean; managedEnabled: boolean }>): Readonly<{ selected: boolean; reason: CapabilitySelectionReasonV1 }> {
   if (input.forceExcluded) return { selected: false, reason: 'session_removed' };
-  if (!input.selectable) return { selected: false, reason: 'not_portable' };
+  if (!input.selectable) return { selected: false, reason: input.unselectableReason ?? 'not_portable' };
   if (input.forceIncluded) return { selected: true, reason: 'session_added' };
   if (!input.managedEnabled) return { selected: false, reason: 'managed_off' };
   return { selected: input.reach.enabled, reason: input.reach.decidedBy ? input.reach.enabled ? 'rule_on' : 'rule_off' : 'no_rule' };

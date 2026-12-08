@@ -5,12 +5,13 @@ import {
     type AccountDirectoryAuthTransport,
     type AccountDirectoryAuthMethodDiscovery,
 } from '@/auth/accountDirectory/accountDirectoryAuthClient';
+import type { HomeAuthEntryRefusal } from '@/auth/entry/authEntryClient';
 import {
     resolveEffectiveSignInService,
     type EffectiveSignInService,
 } from '@happier-dev/cli-common/accountService';
 import type { HomeTargetInput } from '@happier-dev/cli-common/homeTarget';
-import type { HomeSignInServicePolicyV1 } from '@happier-dev/protocol';
+import type { HomeSignInServicePolicyV1 } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import {
     resolveSelectedAccountServiceEndpoint,
     subscribeAccountServiceEndpoint,
@@ -19,6 +20,8 @@ import {
 
 export type AccountServiceEntryOptions = Readonly<{
     effectiveSignInService: EffectiveSignInService;
+    /** Welcome entered through the person's explicit service selection for its current Home. */
+    selectedInWelcome?: true;
     /** The selected sign-in service. Exists before any Home profile, focused Home, or Sync runtime. */
     endpoint: AccountServiceEndpointV1;
     /**
@@ -29,6 +32,7 @@ export type AccountServiceEntryOptions = Readonly<{
     status: 'not_offered' | 'loading' | 'ready' | 'unavailable' | 'unsupported';
     /** The service's own advertised methods. Non-null only while `status` is `ready`. */
     discovery: AccountDirectoryAuthMethodDiscovery | null;
+    refusal?: HomeAuthEntryRefusal;
     /** Ephemeral transport for this exact verified operation; never persisted or placed in navigation. */
     transport: AccountDirectoryAuthTransport;
     /** Re-runs discovery against this exact selected endpoint. */
@@ -67,7 +71,7 @@ export function resolveAccountServiceEntryProbeTarget(input: Readonly<{
 }>): Readonly<{ effective: EffectiveSignInService; probe: AccountServiceEntryProbeTarget | null }> {
     const effective = resolveEffectiveSignInService({
         targetContext: input.targetContext,
-        deviceSelection: input.targetContext.kind === 'none'
+        deviceSelection: input.targetContext.kind === 'none' && input.deviceSelection.url
             ? {
                 endpoint: input.deviceSelection.url,
                 ...(input.deviceSelection.serverIdentityId
@@ -125,6 +129,7 @@ export function resolveAccountServiceEntryProbeTarget(input: Readonly<{
  */
 export function useAccountServiceEntryOptions(
     targetContext: AccountServiceEntryTargetContext = noAccountServiceTargetContext,
+    { discover = true }: Readonly<{ discover?: boolean }> = {},
 ): AccountServiceEntryOptions {
     const deviceSelection = React.useSyncExternalStore(
         (listener) => subscribeAccountServiceEndpoint(() => listener()),
@@ -132,7 +137,7 @@ export function useAccountServiceEntryOptions(
         resolveSelectedAccountServiceEndpoint,
     );
     const unresolvedTarget = resolveAccountServiceEntryProbeTarget({ targetContext, deviceSelection });
-    const unresolvedProbe = unresolvedTarget.probe;
+    const unresolvedProbe = discover ? unresolvedTarget.probe : null;
     const effectiveKey = effectiveSignInServiceKey(unresolvedTarget.effective);
     const effectiveSignInService = React.useMemo(
         () => unresolvedTarget.effective,
@@ -157,6 +162,7 @@ export function useAccountServiceEntryOptions(
         key: string;
         status: 'not_offered' | 'loading' | 'ready' | 'unavailable' | 'unsupported';
         discovery: AccountDirectoryAuthMethodDiscovery | null;
+        refusal?: HomeAuthEntryRefusal;
     }>>({ key: probe?.key ?? 'not_offered', status: probe ? 'loading' : 'not_offered', discovery: null });
     const [retryGeneration, setRetryGeneration] = React.useState(0);
 
@@ -181,7 +187,12 @@ export function useAccountServiceEntryOptions(
                     ? { key: observationKey, status: 'ready', discovery }
                     : discovery.kind === 'not_account_service'
                         ? { key: observationKey, status: 'unsupported', discovery: null }
-                        : { key: observationKey, status: 'unavailable', discovery: null });
+                        : {
+                            key: observationKey,
+                            status: 'unavailable',
+                            discovery: null,
+                            refusal: discovery.kind === 'authentication_unavailable' ? discovery.refusal : undefined,
+                        });
             } catch {
                 if (!controller.signal.aborted) setResolved({ key: observationKey, status: 'unavailable', discovery: null });
             }
@@ -196,13 +207,14 @@ export function useAccountServiceEntryOptions(
     const currentKey = probe?.key ?? 'not_offered';
     const currentResolved = resolved.key === currentKey
         ? resolved
-        : { key: currentKey, status: probe ? 'loading' as const : 'not_offered' as const, discovery: null };
+        : { key: currentKey, status: probe ? 'loading' as const : 'not_offered' as const, discovery: null, refusal: undefined };
 
     return React.useMemo(() => ({
         effectiveSignInService,
         endpoint,
         status: currentResolved.status,
         discovery: currentResolved.discovery,
+        refusal: currentResolved.refusal,
         transport: probe?.transport ?? {},
         retry,
     }), [effectiveSignInService, endpoint, currentResolved, probe?.transport, retry]);

@@ -1,0 +1,51 @@
+import type { ActionExecutorContext } from '@happier-dev/protocol';
+import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import type { WorktreeCheckout } from '@/rpc/handlers/fileSystem/worktreeCheckout';
+import { readProjectAccountRows, type ProjectAccountRowsInput } from '@/workspaces/projectAccountRows';
+import { resolveWorkspaceRefById } from '@/workspaces/workspaceRefsV1';
+import type { PluginInvocationServiceBinding, PluginInvocationServicesSeed } from './types';
+
+export type OpenWorktreeCheckout = (input: Readonly<{
+    rootPath: string;
+    context: ActionExecutorContext;
+    signal: AbortSignal;
+    retainCleanup?: PluginInvocationServicesSeed['retainCleanup'];
+}>) => Promise<WorktreeCheckout | undefined>;
+
+export function bindWorktreeCheckoutAdmission(input: Readonly<{
+    machineId: string;
+    seed: Pick<PluginInvocationServicesSeed, 'approvalContext' | 'signal' | 'retainCleanup'>;
+    binding: PluginInvocationServiceBinding;
+    readAccount(): Promise<Readonly<{ account: ProjectAccountRowsInput; serverId: string; homeServerId: string; serverHttpBaseUrl: string }> | undefined>;
+    openFilesystem: OpenWorktreeCheckout;
+}>): NonNullable<NonNullable<PluginInvocationServicesSeed['worktreeEnvironment']>['admitCheckout']> {
+    return async ({ workspaceId, machineId, access }) => {
+        const { approvalContext: context, signal, retainCleanup } = input.seed;
+        signal.throwIfAborted();
+        if (!context || input.machineId !== machineId) return undefined;
+        const target = context.externalActionTarget;
+        const targetMachineId = target ? target.kind === 'machine' ? target.machineId : undefined : context.machineAdmission?.machineId;
+        if (targetMachineId !== machineId) return undefined;
+        const capturedWorkspace = target?.kind === 'machine' ? target.project?.workspaceRefId : undefined;
+        if (capturedWorkspace !== undefined && capturedWorkspace !== workspaceId) return undefined;
+        const available = input.binding.worktreeCheckoutAccess;
+        if (!available?.read || access === 'write' && (!available.write || context.workspaceWrites === 'deny')) {
+            throw new PluginError({ code: 'access_denied', message: 'The Action lacks the required checkout access' });
+        }
+        const requester = await input.readAccount();
+        if (!requester) return undefined;
+        const { account, serverId, homeServerId, serverHttpBaseUrl } = requester;
+        const { workspaceRefs } = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readProjectAccountRows({
+            ...account, serverId, signal, selection: { key: { kind: 'workspace-ref', serverId: homeServerId, id: workspaceId } },
+        }));
+        const ref = resolveWorkspaceRefById(workspaceRefs, workspaceId, homeServerId);
+        if (!ref || isManagedWorkspaceRefV2(ref) || ref.machineId !== machineId) return undefined;
+        const checkout = await input.openFilesystem({ rootPath: ref.rootPath, context, signal, retainCleanup });
+        if (!checkout) return undefined;
+        const { readFiles, listDirectory, replaceFile } = checkout;
+        return Object.freeze({ readFiles, listDirectory, ...(access === 'write' && replaceFile ? { replaceFile } : {}) });
+    };
+}

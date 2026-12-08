@@ -114,7 +114,7 @@ function ModelVisibilityAccessory(props: Readonly<{
         ...(props.onEditEffort ? [{
             id: 'editEffort',
             testID: 'provider-model-manager.edit-effort',
-            title: t('settingsProviders.models.editEffort'),
+            title: t('common.edit'),
             onSelect: props.onEditEffort,
         }] : []),
         ...(props.onEditGeneration ? [{

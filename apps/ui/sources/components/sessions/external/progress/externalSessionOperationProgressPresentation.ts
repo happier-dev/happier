@@ -1,9 +1,9 @@
-import { canCancelExternalSessionOperationV1, isExternalSessionOperationTerminalStatusV1 } from '@happier-dev/protocol/sessions/external/operationV1';
+import { canCancelExternalSessionOperationV1, isExternalSessionOperationTerminalStatusV1, isRetryableExternalLinkedTakeoverFailureV1, isRetryablePersistedTakeoverAdmissionFailureV1 } from '@happier-dev/protocol/sessions/external/operationV1';
 import type {
     ExternalSessionOperationPhaseV1,
     ExternalSessionOperationProgressV1,
     ExternalSessionOperationStatusV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/sessions/external/operationV1';
 
 import type { SetupStepState } from '@/components/ui/setupBlocks/SetupSteps';
 
@@ -39,6 +39,7 @@ export type ExternalSessionOperationActionKind =
     | 'dismiss';
 
 export type ExternalSessionOperationTranslationKey =
+    | 'externalSessions.transcriptLoadFailed'
     | 'externalSessions.operationTitleMaterialize'
     | 'externalSessions.operationTitleTakeoverLinked'
     | 'externalSessions.operationTitleTakeoverPersisted'
@@ -64,6 +65,8 @@ export type ExternalSessionOperationTranslationKey =
     | 'externalSessions.operationErrorImport'
     | 'externalSessions.operationErrorPublication'
     | 'externalSessions.operationErrorAdmission'
+    | 'externalSessions.operationErrorNativeLaunchTimeout'
+    | 'externalSessions.operationErrorNativeLaunchDenied'
     | 'externalSessions.operationErrorExternalWriter'
     | 'externalSessions.operationErrorInternal'
     | 'externalSessions.operationPhaseValidating'
@@ -135,18 +138,6 @@ function resolveEffectiveStatus(
     return progress.status;
 }
 
-function isPersistedTakeoverAdmissionRecovery(
-    progress: ExternalSessionOperationProgressV1,
-): boolean {
-    return progress.request.plan === 'takeover'
-        && progress.request.targetStorageMode === 'persisted'
-        && progress.status === 'failed'
-        && progress.phase === 'admitting'
-        && progress.retryTargetPhase === 'admitting'
-        && progress.error?.code === 'admission_failed'
-        && progress.error.retryable === true;
-}
-
 function isPersistedTakeoverSpawnRecovery(
     progress: ExternalSessionOperationProgressV1,
 ): boolean {
@@ -160,35 +151,6 @@ function isPersistedTakeoverSpawnRecovery(
         && progress.publication === undefined
         && progress.error?.code === 'spawn_failed'
         && progress.error.retryable === true;
-}
-
-function isExternalLinkedTakeoverRecovery(
-    progress: ExternalSessionOperationProgressV1,
-): boolean {
-    if (
-        progress.request.plan !== 'takeover'
-        || progress.request.targetStorageMode !== 'external-linked'
-        || progress.status !== 'failed'
-        || progress.retryTargetPhase !== progress.phase
-        || progress.error?.retryable !== true
-    ) {
-        return false;
-    }
-    if (progress.phase === 'admitting') {
-        return progress.error.code === 'admission_failed'
-            || progress.error.code === 'source_unavailable'
-            || progress.error.code === 'internal_error';
-    }
-    if (progress.phase === 'spawning') {
-        return progress.error.code === 'spawn_failed'
-            || progress.error.code === 'source_unavailable'
-            || progress.error.code === 'internal_error';
-    }
-    return progress.phase === 'quiescing'
-        && (
-            progress.error.code === 'source_unavailable'
-            || progress.error.code === 'internal_error'
-        );
 }
 
 function isRetryableExternalLinkedAdmissionAcknowledgementReconciliation(
@@ -249,6 +211,9 @@ function resolveSummaryKey(
     if (progress.status === 'reconciliation_required') {
         return 'externalSessions.operationStatusNeedsReview';
     }
+    if (originAvailability === 'online' && (effectiveStatus === 'running' || effectiveStatus === 'cancel_requested')) {
+        return resolveExternalSessionOperationStatusSummaryKey(effectiveStatus);
+    }
     if (progress.fence.kind === 'initial_server_partial') {
         return 'externalSessions.operationStatusImportIncomplete';
     }
@@ -265,7 +230,14 @@ function resolveSummaryKey(
             ? 'externalSessions.operationStatusOriginOffline'
             : 'externalSessions.operationStatusOriginUnknown';
     }
-    switch (effectiveStatus) {
+    return resolveExternalSessionOperationStatusSummaryKey(effectiveStatus);
+}
+
+/** The one status line for an operation status, for surfaces that only see the pushed status. */
+export function resolveExternalSessionOperationStatusSummaryKey(
+    status: ExternalSessionOperationStatusV1,
+): ExternalSessionOperationTranslationKey {
+    switch (status) {
         case 'running':
             return 'externalSessions.operationStatusRunning';
         case 'awaiting_user_resume':
@@ -288,6 +260,15 @@ function resolveSummaryKey(
 function resolveErrorDetailKey(
     progress: ExternalSessionOperationProgressV1,
 ): ExternalSessionOperationTranslationKey | null {
+    const cause = progress.error?.failureCause;
+    if (cause?.phase === 'external_session.takeover_launch' && 'nativeErrorCode' in cause) {
+        switch (cause.nativeErrorCode) {
+            case 'timeout':
+                return 'externalSessions.operationErrorNativeLaunchTimeout';
+            case 'not_authorized':
+                return 'externalSessions.operationErrorNativeLaunchDenied';
+        }
+    }
     switch (progress.error?.code) {
         case undefined:
         case 'spawn_failed':
@@ -299,8 +280,11 @@ function resolveErrorDetailKey(
             return 'externalSessions.operationErrorSourceUnavailable';
         case 'source_changed':
             return 'externalSessions.operationErrorSourceChanged';
+        case 'read_failed':
+            return 'externalSessions.transcriptLoadFailed';
         case 'staging_capacity_exceeded':
             return 'externalSessions.operationErrorCapacity';
+        case 'JSONL_RECORD_TOO_LARGE':
         case 'required_items_failed':
             return 'externalSessions.operationErrorRequiredItems';
         case 'historical_import_failed':
@@ -319,7 +303,8 @@ function resolveActions(
     effectiveStatus: ExternalSessionOperationStatusV1,
     originAvailability: ExternalSessionOperationOriginAvailability,
 ): ExternalSessionOperationProgressPresentation['actions'] {
-    if (isExternalSessionOperationDismissibleStatus(effectiveStatus)) {
+    const hasInitialPartialFence = progress.fence.kind === 'initial_server_partial';
+    if (isExternalSessionOperationDismissibleStatus(effectiveStatus) && !hasInitialPartialFence) {
         return [{
             kind: 'dismiss',
             titleKey: 'externalSessions.operationActionDismiss',
@@ -345,7 +330,6 @@ function resolveActions(
 
     const enabled = originAvailability === 'online';
     const actions: Array<ExternalSessionOperationProgressPresentation['actions'][number]> = [];
-    const hasInitialPartialFence = progress.fence.kind === 'initial_server_partial';
     const hasIncompleteUpdateFence = progress.fence.kind === 'incomplete_update';
     const isPostPublicationPersistedTakeover =
         progress.request.plan === 'takeover'
@@ -367,9 +351,9 @@ function resolveActions(
             || progress.phase === 'admitting'
             || progress.phase === 'spawning'
         )
-    ) || isPersistedTakeoverAdmissionRecovery(progress);
+    ) || isRetryablePersistedTakeoverAdmissionFailureV1(progress);
     const canRetryStart = isPersistedTakeoverSpawnRecovery(progress);
-    const canRetryExternalLinked = isExternalLinkedTakeoverRecovery(progress);
+    const canRetryExternalLinked = isRetryableExternalLinkedTakeoverFailureV1(progress);
     const canCancelExternalLinked = isExternalLinkedTakeover
         && (
             canRetryExternalLinked
@@ -386,6 +370,7 @@ function resolveActions(
 
     if (canResume || canRetryStart || canRetryExternalLinked) {
         const retryValidation = progress.request.plan === 'materialize'
+            && !hasIncompleteUpdateFence
             && progress.phase === 'validating'
             && progress.retryTargetPhase === 'validating';
         actions.push({
@@ -410,7 +395,7 @@ function resolveActions(
 
     if (
         canCancelExternalSessionOperationV1(progress)
-        && !hasIncompleteUpdateFence
+        && !(hasIncompleteUpdateFence && effectiveStatus === 'awaiting_user_resume')
         && !isPostPublicationPersistedTakeover
         && (
             canCancelExternalLinked
@@ -464,9 +449,10 @@ export function presentExternalSessionOperationProgress(
         ? {
             importedItemCount: progress.checkpoint.importedItemCount,
             totalItemEstimate: estimate,
+            // An unknown total animates as activity only while the import works; stopped, it shows the real state.
             ratio: estimate !== null && estimate > 0
                 ? Math.min(1, progress.checkpoint.importedItemCount / estimate)
-                : null,
+                : effectiveStatus === 'running' || effectiveStatus === 'cancel_requested' ? null : 0,
         }
         : null;
 

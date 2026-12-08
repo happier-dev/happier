@@ -16,12 +16,13 @@ serde_json = "1"
 zeroize = { version = "1.9", features = ["zeroize_derive"] }
 
 # Keep the native transport and relay protocol on one audited release line.
-# Native hosts keep iroh's default features (metrics, portmapper, platform
-# datapath); the browser target drops the ones iroh itself excludes for wasm and
-# keeps only the mandatory crypto provider. Both are the same pinned `=1.1.0`
-# source and checksum, so `verify:iroh-lock-parity` still describes one release.
+# Native endpoints retain the platform features and select AWS-LC for hybrid
+# key exchange. Browser wasm keeps ring. Both use the same pinned Iroh release.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-iroh = "=1.1.0"
+iroh = { version = "=1.1.0", default-features = false, features = ["metrics", "fast-apple-datapath", "portmapper", "tls-aws-lc-rs"] }
+rustls = { version = "0.23", default-features = false, features = ["prefer-post-quantum"] }
+# Read Iroh’s negotiated peer group without selecting a second crypto provider.
+noq = { version = "1.2", default-features = false, features = ["rustls"] }
 # Test-fixture only (`test-relay-fixture`): the same pinned relay release the
 # deployment runs, used to serve one local plain-HTTP relay.
 iroh-relay = { version = "=1.1.0", features = ["server"], optional = true }

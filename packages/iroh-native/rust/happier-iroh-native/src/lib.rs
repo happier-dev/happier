@@ -15,7 +15,7 @@ use happier_iroh_core::{
     MachineHttpTunnel, MachineTunnel, MachineTunnelConfig, MachineTunnelStatus, NativeHttpLease, RelayPolicy,
     RelaySelection,
 };
-pub use happier_iroh_core::{IrohError, MachineHandshakeProvider};
+pub use happier_iroh_core::{IrohError, MachineHandshakeProvider, MachineHttpObserver};
 use serde::Deserialize;
 use serde_json::{json, Value};
 #[cfg(feature = "test-relay-fixture")]
@@ -128,6 +128,8 @@ struct StartMachineTunnelRequest {
     cap_profile: String,
     #[serde(default)]
     native_http_lease: Option<NativeHttpLeaseRequest>,
+    #[serde(default)]
+    observed_response_headers: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -398,8 +400,15 @@ fn next_id() -> String {
     format!("iroh-{}", state().next_id.fetch_add(1, Ordering::Relaxed))
 }
 
-fn response(value: Value) -> *mut c_char {
-    CString::new(value.to_string())
+// Catch at the lifecycle owner before a panic can cross a non-unwinding
+// host ABI. Do not expose a panic payload, which can contain private input.
+fn lifecycle_result(operation: impl FnOnce() -> Value) -> Value {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(operation))
+        .unwrap_or_else(|_| error_response("unavailable", "Iroh native lifecycle panicked"))
+}
+
+fn response(operation: impl FnOnce() -> Value) -> *mut c_char {
+    CString::new(lifecycle_result(operation).to_string())
         .expect("JSON has no NUL bytes")
         .into_raw()
 }
@@ -425,7 +434,7 @@ fn invoke_json_request(request: &str, operation: fn(*const c_char) -> Value) -> 
         Ok(request) => request,
         Err(_) => return error_response("invalid-request", "request contains a NUL byte"),
     };
-    operation(request.as_ptr())
+    lifecycle_result(|| operation(request.as_ptr()))
 }
 
 /// Copies a C UTF-8 request before returning to safe Rust.
@@ -786,6 +795,9 @@ fn tunnel_start_error(error: happier_iroh_core::IrohError) -> Value {
         IrohError::TransportTimeout => {
             error_response("transport_timeout", "Home tunnel transport timed out")
         }
+        IrohError::TransportUnreachable => {
+            error_response("home_unreachable", "Home tunnel has no reachable address")
+        }
         IrohError::TransportClosed => {
             error_response("transport_closed", "Home tunnel transport closed")
         }
@@ -797,9 +809,10 @@ fn tunnel_start_error(error: happier_iroh_core::IrohError) -> Value {
     }
 }
 
-fn machine_start_error(error: happier_iroh_core::IrohError) -> Value {
+fn machine_start_error(error: happier_iroh_core::IrohError, relay: Option<&RelaySelection>) -> Value {
     use happier_iroh_core::IrohError;
-    match error {
+    let direct_route_failed = matches!(error, IrohError::TransportTimeout | IrohError::TransportUnreachable);
+    let mut response = match error {
         IrohError::InvalidDescriptor => error_response(
             "machine-control-invalid",
             "machine handshake control is invalid",
@@ -825,9 +838,22 @@ fn machine_start_error(error: happier_iroh_core::IrohError) -> Value {
             happier_iroh_core::MachineFailureCode::EndpointIdentityMismatch.as_str(),
             "machine tunnel remote identity does not match the requested endpoint",
         ),
+        IrohError::TransportTimeout => {
+            error_response("transport-timeout", "machine tunnel transport timed out")
+        }
+        IrohError::TransportUnreachable => {
+            error_response("transport-unreachable", "machine tunnel peer has no address")
+        }
+        IrohError::TransportClosed => {
+            error_response("transport-closed", "machine tunnel transport closed")
+        }
         IrohError::Cancelled => error_response("cancelled", "machine tunnel start was cancelled"),
-        _ => error_response("transport-unavailable", "machine transport is unavailable"),
+        IrohError::Io(_) => error_response("transport-unavailable", "machine transport is unavailable"),
+    };
+    if direct_route_failed && matches!(relay, Some(RelaySelection::Disabled)) {
+        response["error"]["reason"] = json!("relay_disabled");
     }
+    response
 }
 
 fn observed_path_string(tunnel: &HomeTunnel) -> &'static str {
@@ -1303,7 +1329,7 @@ fn start_machine_tunnel(value: *const c_char) -> Value {
         }
     }) {
         Ok(tunnel) => tunnel,
-        Err(error) => return machine_start_error(error),
+        Err(error) => return machine_start_error(error, Some(&config.relay)),
     };
     let id = next_id();
     let status = tunnel.status();
@@ -1328,7 +1354,7 @@ fn start_machine_tunnel(value: *const c_char) -> Value {
     });
     if let Err(tunnel) = published {
         runtime().block_on(tunnel.stop_and_wait());
-        return machine_start_error(happier_iroh_core::IrohError::Cancelled);
+        return machine_start_error(happier_iroh_core::IrohError::Cancelled, None);
     }
     let mut result = json!({"machineTunnelId": id, "endpointHandle": input.endpoint_handle, "localPort": status.local_port, "connectionActive": status.connection_active, "remoteEndpointId": status.remote_endpoint_id, "observedPath": status.observed_path.observed_path.as_str(), "lastErrorCode": status.last_failure.map(|failure| failure.as_str()), "startedAtMs": started_at_ms});
     add_optional_local_capability(&mut result, tunnel_local_capability);
@@ -1346,12 +1372,13 @@ fn start_machine_http_tunnel(value: *const c_char) -> Value {
         Ok(value) => value,
         Err((code, message)) => return error_response(code, message),
     };
-    start_machine_http_tunnel_input(input, None)
+    start_machine_http_tunnel_input(input, None, None)
 }
 
 fn start_machine_http_tunnel_input(
     input: StartMachineTunnelRequest,
     handshake_provider: Option<MachineHandshakeProvider>,
+    http_observer: Option<MachineHttpObserver>,
 ) -> Value {
     if input.native_http_lease.is_some() {
         return error_response("invalid-request", "nativeHttpLease requires startMachineTunnel");
@@ -1366,6 +1393,16 @@ fn start_machine_http_tunnel_input(
     let Some((config, endpoint)) = state().manager.get(&identity) else {
         return error_response("not-found", "endpoint is shut down");
     };
+    // Iroh rejects self dials. Reuse this endpoint's active acceptor rather
+    // than a caller-supplied port; its signed admission and withdrawal lifetime
+    // remain the same authority for local and remote broker streams.
+    let local_admission = if input.endpoint_id == endpoint.id().to_string() {
+        let acceptors = state().machine_acceptors.lock().expect("machine acceptor lock poisoned");
+        let Some(acceptor) = acceptors.get(&input.endpoint_handle) else {
+            return error_response("transport-unavailable", "local machine acceptor is unavailable");
+        };
+        Some(acceptor.acceptor.local_admission())
+    } else { None };
     let cap_profile = match parse_cap_profile(&input.cap_profile) {
         Ok(IrohCapProfile::MachineBulk) => IrohCapProfile::MachineBulk,
         _ => {
@@ -1398,20 +1435,29 @@ fn start_machine_http_tunnel_input(
                     handshake_json: input.handshake_json,
                     cap_profile,
                 };
-                match handshake_provider {
+                if let Some(observer) = http_observer {
+                    MachineHttpTunnel::start_with_http_observation(&endpoint, tunnel_config, handshake_provider,
+                        local_admission, happier_iroh_core::MachineHttpObservation {
+                            header_names: input.observed_response_headers, observer,
+                        }).await
+                } else if let Some(local_admission) = local_admission {
+                    MachineHttpTunnel::start_with_local_admission(
+                        &endpoint, tunnel_config, local_admission, handshake_provider,
+                    ).await
+                } else { match handshake_provider {
                     Some(provider) => MachineHttpTunnel::start_with_handshake_provider(
                         &endpoint,
                         tunnel_config,
                         provider,
                     ).await,
                     None => MachineHttpTunnel::start(&endpoint, tunnel_config).await,
-                }
+                } }
             } => result,
             _ = admission.cancelled() => Err(happier_iroh_core::IrohError::Cancelled),
         }
     }) {
         Ok(tunnel) => tunnel,
-        Err(error) => return machine_start_error(error),
+        Err(error) => return machine_start_error(error, Some(&config.relay)),
     };
     let id = next_id();
     let status = tunnel.status();
@@ -1434,7 +1480,7 @@ fn start_machine_http_tunnel_input(
     });
     if let Err(tunnel) = published {
         runtime().block_on(tunnel.stop_and_wait());
-        return machine_start_error(happier_iroh_core::IrohError::Cancelled);
+        return machine_start_error(happier_iroh_core::IrohError::Cancelled, None);
     }
     json!({"ok": true, "result": {"machineTunnelId": id, "endpointHandle": input.endpoint_handle, "localPort": local_port, "localCapability": local_capability, "connectionActive": status.connection_active, "remoteEndpointId": status.remote_endpoint_id, "observedPath": status.observed_path.observed_path.as_str(), "lastErrorCode": status.last_failure.map(|failure| failure.as_str()), "startedAtMs": started_at_ms}})
 }
@@ -1456,10 +1502,20 @@ pub fn start_machine_http_tunnel_with_handshake_provider_json(
     request: &str,
     handshake_provider: MachineHandshakeProvider,
 ) -> Value {
-    match serde_json::from_str::<StartMachineTunnelRequest>(request) {
-        Ok(input) => start_machine_http_tunnel_input(input, Some(handshake_provider)),
-        Err(_) => error_response("invalid-request", "request is not valid JSON"),
-    }
+    start_machine_http_tunnel_with_callbacks_json(request, Some(handshake_provider), None)
+}
+
+pub fn start_machine_http_tunnel_with_callbacks_json(
+    request: &str,
+    handshake_provider: Option<MachineHandshakeProvider>,
+    http_observer: Option<MachineHttpObserver>,
+) -> Value {
+    lifecycle_result(|| {
+        match serde_json::from_str::<StartMachineTunnelRequest>(request) {
+            Ok(input) => start_machine_http_tunnel_input(input, handshake_provider, http_observer),
+            Err(_) => error_response("invalid-request", "request is not valid JSON"),
+        }
+    })
 }
 
 fn stop_machine_tunnel(value: *const c_char) -> Value {
@@ -1624,50 +1680,54 @@ fn begin_endpoint_shutdown(
 /// already-saturated worker pool cannot queue shutdown behind new starts. The
 /// aggregate shutdown below remains the sole cleanup/join owner.
 pub fn begin_endpoint_shutdown_json(request: &str) -> Value {
-    let input = match serde_json::from_str::<EndpointHandleRequest>(request) {
-        Ok(v) => v,
-        Err(error) => return error_response("invalid-request", error.to_string()),
-    };
-    let found = begin_endpoint_shutdown(&input).is_some();
-    json!({"ok": true, "result": {"found": found}})
+    lifecycle_result(|| {
+        let input = match serde_json::from_str::<EndpointHandleRequest>(request) {
+            Ok(v) => v,
+            Err(error) => return error_response("invalid-request", error.to_string()),
+        };
+        let found = begin_endpoint_shutdown(&input).is_some();
+        json!({"ok": true, "result": {"found": found}})
+    })
 }
 
 /// Safe JSON lifecycle entry point for the explicit process shutdown of one
 /// endpoint (and its acceptors/leases). The persistent key file is retained;
 /// identity is never rotated or deleted.
 pub fn shutdown_endpoint_json(request: &str) -> Value {
-    let input = match serde_json::from_str::<EndpointHandleRequest>(request) {
-        Ok(v) => v,
-        Err(error) => return error_response("invalid-request", error.to_string()),
-    };
-    let Some((identity, lifecycle)) = begin_endpoint_shutdown(&input) else {
-        return json!({"ok": true, "result": {"stopped": false}});
-    };
-    // Close admission before taking any resource snapshot. Endpoint shutdown
-    // also wakes outgoing Iroh connects; the per-operation cancellation arm
-    // ensures a caller that was admitted earlier settles without publishing a
-    // late handle.
-    stop_endpoint_resources(&input.endpoint_handle);
-    let stopped_before_settle = runtime().block_on(state().manager.shutdown(&identity));
-    lifecycle.wait_for_admitted();
+    lifecycle_result(|| {
+        let input = match serde_json::from_str::<EndpointHandleRequest>(request) {
+            Ok(v) => v,
+            Err(error) => return error_response("invalid-request", error.to_string()),
+        };
+        let Some((identity, lifecycle)) = begin_endpoint_shutdown(&input) else {
+            return json!({"ok": true, "result": {"stopped": false}});
+        };
+        // Close admission before taking any resource snapshot. Endpoint shutdown
+        // also wakes outgoing Iroh connects; the per-operation cancellation arm
+        // ensures a caller that was admitted earlier settles without publishing a
+        // late handle.
+        stop_endpoint_resources(&input.endpoint_handle);
+        let stopped_before_settle = runtime().block_on(state().manager.shutdown(&identity));
+        lifecycle.wait_for_admitted();
 
-    // Admitted work checks the lifecycle before publishing. Sweep again as a
-    // defensive owner-boundary invariant and close an endpoint whose bind won
-    // the manager race after the first shutdown snapshot.
-    stop_endpoint_resources(&input.endpoint_handle);
-    let stopped_after_settle = runtime().block_on(state().manager.shutdown(&identity));
-    let mut handles = state()
-        .endpoint_handles
-        .lock()
-        .expect("endpoint handle lock poisoned");
-    if handles
-        .get(&input.endpoint_handle)
-        .is_some_and(|entry| Arc::ptr_eq(&entry.lifecycle, &lifecycle))
-    {
-        handles.remove(&input.endpoint_handle);
-    }
-    let stopped = stopped_before_settle || stopped_after_settle;
-    json!({"ok": true, "result": {"stopped": stopped}})
+        // Admitted work checks the lifecycle before publishing. Sweep again as a
+        // defensive owner-boundary invariant and close an endpoint whose bind won
+        // the manager race after the first shutdown snapshot.
+        stop_endpoint_resources(&input.endpoint_handle);
+        let stopped_after_settle = runtime().block_on(state().manager.shutdown(&identity));
+        let mut handles = state()
+            .endpoint_handles
+            .lock()
+            .expect("endpoint handle lock poisoned");
+        if handles
+            .get(&input.endpoint_handle)
+            .is_some_and(|entry| Arc::ptr_eq(&entry.lifecycle, &lifecycle))
+        {
+            handles.remove(&input.endpoint_handle);
+        }
+        let stopped = stopped_before_settle || stopped_after_settle;
+        json!({"ok": true, "result": {"stopped": stopped}})
+    })
 }
 
 fn acceptor_status_json(status: happier_iroh_core::HomeAcceptorStatus) -> Value {
@@ -1727,35 +1787,37 @@ fn get_endpoint_status(value: *const c_char) -> Value {
 }
 
 pub fn get_tunnel_status_json(request: &str) -> Value {
-    let input = match serde_json::from_str::<TunnelHandleRequest>(request) {
-        Ok(v) => v,
-        Err(error) => return error_response("invalid-request", error.to_string()),
-    };
-    let tunnels = state().tunnels.lock().expect("lease lock poisoned");
-    match tunnels.get(&input.tunnel_id) {
-        None => json!({"ok": true, "result": Value::Null}),
-        Some(lease) => {
-            let tunnel_status = lease.tunnel.status();
-            let observed_path = tunnel_status
-                .observed_path
-                .as_ref()
-                .map(|snapshot| snapshot.observed_path.as_str())
-                .unwrap_or("unknown");
-            #[cfg(feature = "test-relay-fixture")]
-            record_test_observed_path(observed_path);
-            json!({"ok": true, "result": {
-                "tunnelId": input.tunnel_id,
-                "homeServerIdentityId": lease.home_server_identity_id,
-                "runtimeOrigin": lease.runtime_origin,
-                "carrier": "iroh",
-                "observedPath": observed_path,
-                "connectionActive": tunnel_status.connection_active,
-                "streamsOpened": tunnel_status.streams_opened,
-                "startedAtMs": lease.started_at_ms,
-                "endpointHandle": lease.endpoint_handle,
-            }})
+    lifecycle_result(|| {
+        let input = match serde_json::from_str::<TunnelHandleRequest>(request) {
+            Ok(v) => v,
+            Err(error) => return error_response("invalid-request", error.to_string()),
+        };
+        let tunnels = state().tunnels.lock().expect("lease lock poisoned");
+        match tunnels.get(&input.tunnel_id) {
+            None => json!({"ok": true, "result": Value::Null}),
+            Some(lease) => {
+                let tunnel_status = lease.tunnel.status();
+                let observed_path = tunnel_status
+                    .observed_path
+                    .as_ref()
+                    .map(|snapshot| snapshot.observed_path.as_str())
+                    .unwrap_or("unknown");
+                #[cfg(feature = "test-relay-fixture")]
+                record_test_observed_path(observed_path);
+                json!({"ok": true, "result": {
+                    "tunnelId": input.tunnel_id,
+                    "homeServerIdentityId": lease.home_server_identity_id,
+                    "runtimeOrigin": lease.runtime_origin,
+                    "carrier": "iroh",
+                    "observedPath": observed_path,
+                    "connectionActive": tunnel_status.connection_active,
+                    "streamsOpened": tunnel_status.streams_opened,
+                    "startedAtMs": lease.started_at_ms,
+                    "endpointHandle": lease.endpoint_handle,
+                }})
+            }
         }
-    }
+    })
 }
 
 fn get_tunnel_status(value: *const c_char) -> Value {
@@ -1771,41 +1833,41 @@ fn get_tunnel_status(value: *const c_char) -> Value {
 
 #[no_mangle]
 pub extern "C" fn happier_iroh_native_create_endpoint_json(value: *const c_char) -> *mut c_char {
-    response(create_endpoint(value))
+    response(|| create_endpoint(value))
 }
 #[no_mangle]
 pub extern "C" fn happier_iroh_native_start_home_acceptor_json(
     value: *const c_char,
 ) -> *mut c_char {
-    response(start_home_acceptor(value))
+    response(|| start_home_acceptor(value))
 }
 #[no_mangle]
 pub extern "C" fn happier_iroh_native_stop_home_acceptor_json(value: *const c_char) -> *mut c_char {
-    response(stop_home_acceptor(value))
+    response(|| stop_home_acceptor(value))
 }
 #[no_mangle]
 pub extern "C" fn happier_iroh_native_ensure_home_tunnel_json(value: *const c_char) -> *mut c_char {
-    response(ensure_home_tunnel(value))
+    response(|| ensure_home_tunnel(value))
 }
 #[no_mangle]
 pub extern "C" fn happier_iroh_native_release_home_tunnel_json(
     value: *const c_char,
 ) -> *mut c_char {
-    response(release_home_tunnel(value))
+    response(|| release_home_tunnel(value))
 }
 #[no_mangle]
 pub extern "C" fn happier_iroh_native_shutdown_endpoint_json(value: *const c_char) -> *mut c_char {
-    response(shutdown_endpoint(value))
+    response(|| shutdown_endpoint(value))
 }
 #[no_mangle]
 pub extern "C" fn happier_iroh_native_get_endpoint_status_json(
     value: *const c_char,
 ) -> *mut c_char {
-    response(get_endpoint_status(value))
+    response(|| get_endpoint_status(value))
 }
 #[no_mangle]
 pub extern "C" fn happier_iroh_native_get_tunnel_status_json(value: *const c_char) -> *mut c_char {
-    response(get_tunnel_status(value))
+    response(|| get_tunnel_status(value))
 }
 
 #[cfg(feature = "test-relay-fixture")]
@@ -1813,7 +1875,7 @@ pub extern "C" fn happier_iroh_native_get_tunnel_status_json(value: *const c_cha
 pub extern "C" fn happier_iroh_native_test_force_direct_only_json(
     _value: *const c_char,
 ) -> *mut c_char {
-    response(force_direct_only_for_tests())
+    response(|| force_direct_only_for_tests())
 }
 
 #[cfg(feature = "test-relay-fixture")]
@@ -1821,7 +1883,7 @@ pub extern "C" fn happier_iroh_native_test_force_direct_only_json(
 pub extern "C" fn happier_iroh_native_test_force_relay_only_json(
     value: *const c_char,
 ) -> *mut c_char {
-    response(force_relay_only_for_tests(value))
+    response(|| force_relay_only_for_tests(value))
 }
 
 #[cfg(feature = "test-relay-fixture")]
@@ -1829,7 +1891,7 @@ pub extern "C" fn happier_iroh_native_test_force_relay_only_json(
 pub extern "C" fn happier_iroh_native_test_restore_automatic_json(
     _value: *const c_char,
 ) -> *mut c_char {
-    response(restore_automatic_for_tests())
+    response(|| restore_automatic_for_tests())
 }
 
 /// Synchronous observed-path read for the test-only controller. This symbol
@@ -1850,49 +1912,49 @@ pub fn happier_iroh_native_test_relay_url() -> Option<String> {
 pub extern "C" fn happier_iroh_native_start_machine_acceptor_json(
     value: *const c_char,
 ) -> *mut c_char {
-    response(start_machine_acceptor(value))
+    response(|| start_machine_acceptor(value))
 }
 #[no_mangle]
 pub extern "C" fn happier_iroh_native_stop_machine_acceptor_json(
     value: *const c_char,
 ) -> *mut c_char {
-    response(stop_machine_acceptor(value))
+    response(|| stop_machine_acceptor(value))
 }
 #[no_mangle]
 pub extern "C" fn happier_iroh_native_get_machine_acceptor_status_json(
     value: *const c_char,
 ) -> *mut c_char {
-    response(get_machine_acceptor_status(value))
+    response(|| get_machine_acceptor_status(value))
 }
 #[no_mangle]
 pub extern "C" fn happier_iroh_native_start_machine_tunnel_json(
     value: *const c_char,
 ) -> *mut c_char {
-    response(start_machine_tunnel(value))
+    response(|| start_machine_tunnel(value))
 }
 #[no_mangle]
 pub extern "C" fn happier_iroh_native_start_machine_http_tunnel_json(
     value: *const c_char,
 ) -> *mut c_char {
-    response(start_machine_http_tunnel(value))
+    response(|| start_machine_http_tunnel(value))
 }
 #[no_mangle]
 pub extern "C" fn happier_iroh_native_stop_machine_tunnel_json(
     value: *const c_char,
 ) -> *mut c_char {
-    response(stop_machine_tunnel(value))
+    response(|| stop_machine_tunnel(value))
 }
 #[no_mangle]
 pub extern "C" fn happier_iroh_native_wait_machine_tunnel_closed_json(
     value: *const c_char,
 ) -> *mut c_char {
-    response(wait_machine_tunnel_closed(value))
+    response(|| wait_machine_tunnel_closed(value))
 }
 #[no_mangle]
 pub extern "C" fn happier_iroh_native_get_machine_tunnel_status_json(
     value: *const c_char,
 ) -> *mut c_char {
-    response(get_machine_tunnel_status(value))
+    response(|| get_machine_tunnel_status(value))
 }
 
 #[no_mangle]
@@ -2086,6 +2148,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn lifecycle_panic_settles_as_unavailable() {
+        const CHILD: &str = "HAPPIER_IROH_PANIC_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            // A separate test process keeps the deliberately poisoned owner
+            // isolated from every other lifecycle test, and detects aborts.
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .current_dir(std::env::temp_dir())
+                .args(["--exact", "tests::lifecycle_panic_settles_as_unavailable", "--nocapture"])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "native lifecycle panic killed its host: {}",
+                String::from_utf8_lossy(&output.stderr));
+            return;
+        }
+        let _ = std::thread::spawn(|| {
+            let _guard = state().endpoint_handles.lock().unwrap();
+            panic!("poison the endpoint owner for the panic-boundary regression");
+        }).join();
+        let request = CString::new(r#"{"endpointHandle":"unknown"}"#).unwrap();
+        let raw = happier_iroh_native_get_endpoint_status_json(request.as_ptr());
+        let result: Value = serde_json::from_str(unsafe { CStr::from_ptr(raw) }.to_str().unwrap()).unwrap();
+        happier_iroh_native_free_string(raw);
+        assert_eq!(result["ok"], false);
+        assert_eq!(result["error"]["code"], "unavailable");
+        let direct = begin_endpoint_shutdown_json(request.to_str().unwrap());
+        assert_eq!(direct["error"]["code"], "unavailable");
+    }
+
+    #[test]
     fn lifecycle_dispatch_uses_one_autonomous_network_worker() {
         let (completed_tx, completed_rx) = std::sync::mpsc::channel();
         spawn_lifecycle_operation(move || {
@@ -2274,11 +2366,147 @@ mod tests {
     }
 
     #[test]
+    fn same_endpoint_broker_http_uses_current_admission_and_fresh_authority() {
+        use std::io::{Read, Write};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let key = temp_key_path("same-endpoint-broker");
+        let (handle, endpoint_id, _) = create_disabled_endpoint(&key);
+        let request_json = json!({ "endpointHandle": handle, "endpointId": endpoint_id,
+            "handshakeJson": "{\"v\":1,\"kind\":\"provider_broker\"}", "capProfile": "machineBulk" }).to_string();
+        let absent = start_machine_http_tunnel_json(&request_json);
+        assert_eq!(absent["error"]["code"], "transport-unavailable", "self open needs the active acceptor");
+        let app = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let app_port = app.local_addr().unwrap().port();
+        let app_task = std::thread::spawn(move || {
+            let (mut socket, _) = app.accept().unwrap();
+            let mut capability = [0; 64];
+            socket.read_exact(&mut capability).unwrap();
+            assert_eq!(capability, [b'e'; 64]);
+            let mut request = Vec::new();
+            let mut byte = [0];
+            while !request.ends_with(b"\r\n\r\n") {
+                socket.read_exact(&mut byte).unwrap();
+                request.push(byte[0]);
+            }
+            assert!(!String::from_utf8_lossy(&request).contains("X-Happier-Machine-Local-Capability"));
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nanswer").unwrap();
+        });
+        let admission = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let admission_port = admission.local_addr().unwrap().port();
+        let expected_endpoint = endpoint_id.clone();
+        let admission_task = std::thread::spawn(move || {
+            let (mut socket, _) = admission.accept().unwrap();
+            let mut head = Vec::new();
+            let mut byte = [0];
+            while !head.ends_with(b"\r\n\r\n") {
+                socket.read_exact(&mut byte).unwrap();
+                head.push(byte[0]);
+            }
+            let head = String::from_utf8(head).unwrap();
+            assert!(head.contains(&format!("X-Happier-Iroh-Remote-Endpoint-Id: {expected_endpoint}")));
+            let length: usize = head.lines().find_map(|line| line.strip_prefix("Content-Length: ")).unwrap().parse().unwrap();
+            let mut body = vec![0; length];
+            socket.read_exact(&mut body).unwrap();
+            assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["witness"], 1);
+            write!(socket, "HTTP/1.1 204 No Content\r\nX-Happier-Iroh-Remote-Endpoint-Id: {expected_endpoint}\r\nX-Happier-Iroh-Application-Port: {app_port}\r\nX-Happier-Iroh-Application-Capability: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", "e".repeat(64)).unwrap();
+        });
+        let accepted = call_op(json!({ "endpointHandle": handle, "admissionHost": "127.0.0.1", "admissionPort": admission_port }).to_string(), happier_iroh_native_start_machine_acceptor_json);
+        assert_eq!(accepted["ok"], true, "{accepted}");
+        let witnesses = Arc::new(AtomicUsize::new(0));
+        let provider: MachineHandshakeProvider = Arc::new({
+            let witnesses = Arc::clone(&witnesses);
+            move || {
+                let witness = witnesses.fetch_add(1, Ordering::SeqCst) + 1;
+                Box::pin(async move { Ok(if witness == 1 {
+                    json!({"v":1,"kind":"provider_broker","witness":witness}).to_string()
+                } else {
+                    json!({"kind":"http_refusal","responseBody":"{\"error\":{\"code\":\"resource_forbidden\"}}"}).to_string()
+                }) })
+            }
+        });
+        let opened = start_machine_http_tunnel_with_handshake_provider_json(&json!({
+            "endpointHandle": handle, "endpointId": endpoint_id,
+            "handshakeJson": "{\"v\":1,\"kind\":\"provider_broker\"}", "capProfile": "machineBulk"
+        }).to_string(), provider);
+        assert_eq!(opened["ok"], true, "same endpoint must use the active admission owner: {opened}");
+        let port = opened["result"]["localPort"].as_u64().unwrap();
+        let capability = opened["result"]["localCapability"].as_str().unwrap();
+        let request = |capability: &str| {
+            let mut socket = std::net::TcpStream::connect(("127.0.0.1", port as u16)).unwrap();
+            socket.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+            write!(socket, "GET / HTTP/1.1\r\nHost: localhost\r\nX-Happier-Machine-Local-Capability: {capability}\r\nConnection: close\r\n\r\n").unwrap();
+            socket.shutdown(std::net::Shutdown::Write).unwrap();
+            let mut response = String::new();
+            socket.read_to_string(&mut response).unwrap();
+            response
+        };
+        assert!(request(&"0".repeat(64)).is_empty());
+        assert_eq!(witnesses.load(Ordering::SeqCst), 0, "an unauthenticated local request performs no Home work");
+        assert!(request(capability).ends_with("answer"));
+        assert!(request(capability).contains("resource_forbidden"));
+        assert_eq!(witnesses.load(Ordering::SeqCst), 2, "one fresh admission per application connection, no retry");
+        app_task.join().unwrap();
+        admission_task.join().unwrap();
+        let stopped = shutdown_endpoint_json(&json!({"endpointHandle":handle}).to_string());
+        assert_eq!(stopped["ok"], true);
+        assert!(std::net::TcpStream::connect(("127.0.0.1", port as u16)).is_err());
+        remove_temp_key(&key);
+    }
+
+    #[test]
     fn machine_tunnel_identity_mismatch_surfaces_the_existing_failure_code() {
-        let response = machine_start_error(happier_iroh_core::IrohError::EndpointIdentityMismatch);
+        let response = machine_start_error(happier_iroh_core::IrohError::EndpointIdentityMismatch, None);
         assert_eq!(
             response["error"]["code"],
             happier_iroh_core::MachineFailureCode::EndpointIdentityMismatch.as_str()
+        );
+    }
+
+    #[test]
+    fn broker_http_open_reports_when_the_peer_has_no_address() {
+        let broker_key = temp_key_path("broker-no-address");
+        let client_key = temp_key_path("broker-client");
+        let (broker_handle, broker_endpoint_id, direct_address) =
+            create_disabled_endpoint(&broker_key);
+        let (client_handle, _, _) = create_disabled_endpoint(&client_key);
+        let admission = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let accepted = call_op(
+            json!({
+                "endpointHandle": broker_handle,
+                "admissionHost": "127.0.0.1",
+                "admissionPort": admission.local_addr().unwrap().port()
+            })
+            .to_string(),
+            happier_iroh_native_start_machine_acceptor_json,
+        );
+        assert_eq!(accepted["ok"], true, "{accepted}");
+
+        let mut request = json!({
+            "endpointHandle": client_handle,
+            "endpointId": broker_endpoint_id,
+            "handshakeJson": "{\"v\":1,\"kind\":\"provider_broker\"}",
+            "capProfile": "machineBulk"
+        });
+        // Dial without hints while this initiator still has no cached address.
+        let missing_address = start_machine_http_tunnel_json(&request.to_string());
+        request["directAddresses"] = json!([direct_address]);
+        let with_address = start_machine_http_tunnel_json(&request.to_string());
+
+        for handle in [client_handle, broker_handle] {
+            let closed = shutdown_endpoint_json(&json!({ "endpointHandle": handle }).to_string());
+            assert_eq!(closed["ok"], true, "{closed}");
+        }
+        remove_temp_key(&client_key);
+        remove_temp_key(&broker_key);
+
+        assert_eq!(with_address["ok"], true, "{with_address}");
+        assert_eq!(
+            missing_address["error"]["code"], "transport-unreachable",
+            "{missing_address}"
+        );
+        assert_eq!(
+            missing_address["error"]["reason"], "relay_disabled",
+            "{missing_address}"
         );
     }
 
@@ -2292,6 +2520,24 @@ mod tests {
         );
         add_optional_local_capability(&mut result, Some("qualified-capability".to_owned()));
         assert_eq!(result["localCapability"], "qualified-capability");
+    }
+
+    #[test]
+    fn home_dial_without_addressing_reports_unreachable_before_acquisition() {
+        let remote_key = temp_key_path("no-hints-remote");
+        let (remote_handle, remote_endpoint_id, _) = create_disabled_endpoint(&remote_key);
+        let client_key = temp_key_path("no-hints-client");
+        let (client_handle, _, _) = create_disabled_endpoint(&client_key);
+        let result = ensure_home_tunnel_json(&json!({
+            "endpointHandle": client_handle,
+            "homeServerIdentityId": "srv_no_hints",
+            "endpointId": remote_endpoint_id
+        }).to_string());
+        let _ = shutdown_endpoint_json(&json!({ "endpointHandle": client_handle }).to_string());
+        let _ = shutdown_endpoint_json(&json!({ "endpointHandle": remote_handle }).to_string());
+        remove_temp_key(&client_key);
+        remove_temp_key(&remote_key);
+        assert_eq!(result["error"]["code"], "home_unreachable", "{result}");
     }
 
     #[test]

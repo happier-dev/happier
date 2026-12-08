@@ -1,6 +1,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as crypto from "crypto";
+import * as privacyKit from "privacy-kit";
+import { decodeProtectedHeader } from 'jose';
+import { auth } from "./auth";
 
 import { applyEnvValues, restoreEnv, snapshotEnv } from "@/app/api/testkit/env";
+
+vi.mock("crypto", async (importOriginal) => {
+    const actual = await importOriginal<typeof import("crypto")>();
+    // Count OS KDF work while retaining real derivation, signing and verification.
+    return { ...actual, pbkdf2: vi.fn(actual.pbkdf2) };
+});
 
 const dbAccountFindUniqueMock = vi.hoisted(() => vi.fn());
 vi.mock("@/storage/db", async () => {
@@ -34,10 +44,11 @@ describe("auth persistent token compatibility", () => {
     afterEach(() => {
         restoreEnv(envBackup);
         dbAccountFindUniqueMock.mockReset();
+        vi.clearAllMocks();
         vi.resetModules();
     });
 
-    it("keeps attempt-0 as the only signing key while accepting historical Node and Bun tokens", async () => {
+    it("defers legacy derivation until a primary miss and preserves historical signers", async () => {
         applyEnvValues({
             HANDY_MASTER_SECRET: MASTER_SECRET,
             AUTH_TOKEN_CACHE_MAX_ENTRIES: "0",
@@ -46,11 +57,14 @@ describe("auth persistent token compatibility", () => {
         });
         dbAccountFindUniqueMock.mockResolvedValue({ tokenEpoch: 0, status: "active" });
 
-        const [{ auth }, privacyKit] = await Promise.all([
-            import("./auth"),
-            import("privacy-kit"),
-        ]);
+        const derivations = vi.mocked(crypto.pbkdf2);
+        const startedAt = performance.now();
         await auth.init();
+        console.info("auth startup KDF measurement", {
+            derivations: derivations.mock.calls.length,
+            elapsedMs: Math.round(performance.now() - startedAt),
+        });
+        expect(derivations).toHaveBeenCalledTimes(2);
 
         await expect(auth.verifyLegacyHomeToken(LEGACY_NODE_TOKEN)).resolves.toEqual({
             userId: "legacy-node-user",
@@ -61,6 +75,10 @@ describe("auth persistent token compatibility", () => {
             tokenEpoch: 0,
             legacy: true,
         });
+        expect(derivations).toHaveBeenCalledTimes(2);
+
+        const legacyStartedAt = performance.now();
+        const concurrentLegacy = auth.verifyLegacyHomeToken(LEGACY_BUN_RETRY_TOKEN);
         await expect(auth.verifyLegacyHomeToken(LEGACY_BUN_RETRY_TOKEN)).resolves.toEqual({
             userId: "legacy-bun-user",
             extras: { provenance: "privacy-kit-0.0.25-bun-1.3.5" },
@@ -70,6 +88,18 @@ describe("auth persistent token compatibility", () => {
             tokenEpoch: 0,
             legacy: true,
         });
+        await expect(concurrentLegacy).resolves.toMatchObject({ userId: "legacy-bun-user" });
+        console.info("auth first legacy KDF measurement", {
+            derivations: derivations.mock.calls.length - 2,
+            elapsedMs: Math.round(performance.now() - legacyStartedAt),
+        });
+        // The pinned Bun fixture rejected attempts 0-4 and signed with attempt 5.
+        expect(derivations).toHaveBeenCalledTimes(8);
+        await expect(auth.verifyLegacyHomeToken(LEGACY_BUN_RETRY_TOKEN)).resolves.toMatchObject({
+            userId: "legacy-bun-user",
+        });
+        await expect(auth.verifyLegacyHomeToken("malformed")).resolves.toBeNull();
+        expect(derivations).toHaveBeenCalledTimes(8);
 
         const attemptZero = await privacyKit.createPersistentTokenGenerator({
             service: "handy",
@@ -82,7 +112,7 @@ describe("auth persistent token compatibility", () => {
         const newlyIssuedToken = await auth.createToken(
             "new-user",
             { source: "canonical" },
-            { kind: "account", authority: "present_user" },
+            { signIn: { none: "readiness" }, kind: "account", authority: "present_user" },
         );
 
         await expect(attemptZeroVerifier.verify(newlyIssuedToken)).resolves.toMatchObject({
@@ -90,4 +120,55 @@ describe("auth persistent token compatibility", () => {
             extras: { source: "canonical" },
         });
     }, 60_000);
+
+    it('signs with the independent active key ID and verifies the previous key after rotation', async () => {
+        const keyA = { id: 'auth-a', secret: 'independent-auth-key-a' };
+        const keyB = { id: 'auth-b', secret: 'independent-auth-key-b' };
+        applyEnvValues({
+            HANDY_MASTER_SECRET: MASTER_SECRET,
+            HAPPIER_SERVER_AUTH_KEYRING: JSON.stringify({ active: keyA, previous: [] }),
+            AUTH_TOKEN_CACHE_MAX_ENTRIES: '0',
+        });
+        dbAccountFindUniqueMock.mockResolvedValue({ tokenEpoch: 0, status: 'active' });
+        const { auth: initialAuth } = await import('./auth');
+        await initialAuth.init();
+        const oldToken = await initialAuth.createToken('account-1', undefined, {
+            signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+        });
+        expect(decodeProtectedHeader(oldToken).kid).toBe('auth-a');
+        const unknownKeyId = await privacyKit.createPersistentTokenGenerator({
+            service: 'handy', seed: keyA.secret, keyId: 'unknown',
+        });
+        await expect(initialAuth.verifyToken(await unknownKeyId.new({ user: 'account-1' }))).resolves.toBeNull();
+
+        applyEnvValues({ HAPPIER_SERVER_AUTH_KEYRING: JSON.stringify({ active: keyB, previous: [keyA] }) });
+        vi.resetModules();
+        const { auth: rotatedAuth } = await import('./auth');
+        await rotatedAuth.init();
+        const newToken = await rotatedAuth.createToken('account-1', undefined, {
+            signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+        });
+        expect(decodeProtectedHeader(newToken).kid).toBe('auth-b');
+        await expect(rotatedAuth.verifyToken(oldToken)).resolves.toMatchObject({ userId: 'account-1' });
+        await expect(rotatedAuth.verifyToken(newToken)).resolves.toMatchObject({ userId: 'account-1' });
+
+        applyEnvValues({ HAPPIER_SERVER_AUTH_KEYRING: JSON.stringify({ active: keyB, previous: [] }) });
+        vi.resetModules();
+        const { auth: retiredAuth } = await import('./auth');
+        await retiredAuth.init();
+        await expect(retiredAuth.verifyToken(oldToken)).resolves.toBeNull();
+        await expect(retiredAuth.verifyLegacyHomeToken(LEGACY_NODE_TOKEN)).resolves.toMatchObject({ userId: 'legacy-node-user' });
+    }, 60_000);
+
+    it('refuses to reuse a storage secret as the active signing key', async () => {
+        applyEnvValues({
+            HANDY_MASTER_SECRET: MASTER_SECRET,
+            HAPPIER_SERVER_AUTH_KEYRING: JSON.stringify({ active: { id: 'auth', secret: 'shared-secret' }, previous: [] }),
+            HAPPIER_SERVER_STORAGE_KEYRING: JSON.stringify({ active: { id: 'storage', secret: 'shared-secret' }, previous: [] }),
+        });
+        vi.resetModules();
+        const { auth: isolatedAuth } = await import('./auth');
+        await expect(isolatedAuth.init()).rejects.toThrow('Auth signing key must differ from storage sealing keys');
+    });
+
 });

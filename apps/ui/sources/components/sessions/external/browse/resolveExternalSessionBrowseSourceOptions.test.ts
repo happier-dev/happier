@@ -1,13 +1,18 @@
 import { PLUGIN_MANIFEST as OPENCODE_PLUGIN_MANIFEST } from '@happier-dev/plugins-opencode/manifest';
 import { PLUGIN_MANIFEST as DEVIN_PLUGIN_MANIFEST } from '@happier-dev/plugins-devin/manifest';
 import {
-    PluginContributesV2Schema,
+    PluginContributesV2Schema} from '@happier-dev/protocol/plugins/contributions/v2';
+import {
     PluginProjectionV2Schema,
+    projectPluginSettingsContributionV2,
     type PluginProjectionV2,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { connectedServiceProfileKey } from '@happier-dev/protocol/connect/connectedServiceProfilePreferences';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+
+installDisconnectedServerSocketBoundary();
 
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
@@ -19,6 +24,12 @@ vi.mock('@/text', async () => {
 });
 
 const externalSessionBrowseModulePromise = import('./resolveExternalSessionBrowseSourceOptions');
+const { createProviderSettingsAccountHarness } = await import('@/dev/testkit/harness/providerSettingsHarness');
+const { renderHook } = await import('@/dev/testkit');
+const { useExternalSessionBrowseSettings } = await import('./useExternalSessionBrowseSettings');
+const { publishDaemonMergedProjectionInputs } = await import('@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters');
+const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
+const { resolveExternalSessionBrowseLockedSource } = await import('./resolveExternalSessionBrowseLockedSourceOption');
 
 describe('qualified accounting source browse admission', () => {
     it('offers the default native Devin source from its real manifest to qualified Browse', async () => {
@@ -299,6 +310,20 @@ describe('resolveExternalSessionBrowseSourceOptions', () => {
         })).toBe(true);
     });
 
+    it.each(['pageTranscript', 'readAfterTranscript'] as const)(
+        'withholds background follow when the projected Agent cannot %s',
+        async operation => {
+            const { supportsExternalSessionBackgroundFollow } = await externalSessionBrowseModulePromise;
+            const projection = createProjection(['codex']);
+            projection.agentsById.codex.externalSessions!.operations[operation] = false;
+            expect(supportsExternalSessionBackgroundFollow({
+                providerId: 'codex',
+                source: { kind: 'codexHome', home: 'user' },
+                projection: PluginProjectionV2Schema.parse(projection),
+            })).toBe(false);
+        },
+    );
+
     it('resolves a non-bundled auxiliary-only Agent from the daemon projection without static Agent catalog membership', async () => {
         const { listExternalSessionBrowseProviderIds, resolveExternalSessionBrowseSourceOptions } = await externalSessionBrowseModulePromise;
         const projection = PluginProjectionV2Schema.parse({
@@ -344,8 +369,6 @@ describe('resolveExternalSessionBrowseSourceOptions', () => {
                 },
             },
             actionsById: {},
-            toolsById: {},
-            commandsById: {},
             resourcesById: {},
             settingsById: {},
             familiesById: {},
@@ -457,7 +480,7 @@ describe('resolveExternalSessionBrowseSourceOptions', () => {
             profile: null,
             labelsByKey: {},
             projection,
-        })[0]?.label).toBe('agentInput.agent.pi');
+        })[0]?.label).toBe('Pi');
     });
 
     it('returns the codex user home and per-profile connected-service sources when codex profiles exist', async () => {
@@ -516,7 +539,7 @@ describe('resolveExternalSessionBrowseSourceOptions', () => {
             expect.objectContaining({
                 key: 'codex:connected-service:openai-codex:work',
                 source: { kind: 'codexHome', home: 'connectedService', connectedServiceId: 'openai-codex', connectedServiceProfileId: 'work' },
-                detail: 'Work Profile',
+                detail: 'Work Profile · wo•••@e•••.com',
             }),
         ]);
         const unnamed = resolveExternalSessionBrowseSourceOptions({ ...input, labelsByKey: {} });
@@ -543,6 +566,22 @@ describe('resolveExternalSessionBrowseSourceOptions', () => {
         expect(names[0]?.detail).not.toBe(names[1]?.detail);
         expect(names.every(name => name.detail?.includes('account') && !name.detail.includes('profile-'))).toBe(true);
         expect(details([...profiles].reverse())).toEqual(names);
+    });
+
+    it('keeps secondary identities in a single-text History source caption for matching account names', async () => {
+        const { resolveExternalSessionBrowseSourceOptions } = await externalSessionBrowseModulePromise;
+        const profiles = ['work', 'personal'].map(profileId => ({ profileId, status: 'connected' as const,
+            kind: null, providerEmail: `${profileId}@example.com`, providerAccountId: null,
+            expiresAt: null, lastUsedAt: null, health: null }));
+        const serviceId = buildQualifiedPluginContributionKey({ pluginId: 'happier.agent.codex', localId: 'openai-codex' });
+        const options = resolveExternalSessionBrowseSourceOptions({ providerId: 'codex',
+            labelsByKey: Object.fromEntries(profiles.map(({ profileId }) => [connectedServiceProfileKey({ serviceId, profileId }), 'Shared name'])),
+            projection: createProjection(['codex']),
+            profile: { connectedServicesV2: [{ serviceId: 'openai-codex', profiles, groups: [] }] },
+        }).filter(option => option.source.home === 'connectedService');
+        expect(options.map(option => option.detail)).toEqual([
+            'Shared name · wo•••@e•••.com', 'Shared name · pe•••@e•••.com',
+        ]);
     });
 
     it('returns only the default source when no codex connected-service profiles exist', async () => {
@@ -612,6 +651,45 @@ describe('resolveExternalSessionBrowseSourceOptions', () => {
         expect(resolve({
             opencodeServerBaseUrlByServerIdV1: { cloud: 'https://opencode:secret@example.com' },
         })).toEqual([expect.objectContaining(managedDefault)]);
+    });
+
+    it('reads the OpenCode attach source from its plugin record with the selected Home override', async () => {
+        const account = createProviderSettingsAccountHarness();
+        const serverIdentityId = 'srv_opencode_browse';
+        const path = `/v1/account/plugin-settings/${OPENCODE_PLUGIN_MANIFEST.id}`;
+        await account.restore({ machines: [], serverIdentityId });
+        account.home.answer(account.serverId, path, {
+            body: { status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, values: {
+                opencodeServerBaseUrl: 'http://127.0.0.1:9999',
+                opencodeServerBaseUrlByServerIdV1: { [serverIdentityId]: 'http://127.0.0.1:4096' },
+            } } } },
+        });
+        const pluginId = OPENCODE_PLUGIN_MANIFEST.id;
+        const manifest = PluginContributesV2Schema.parse(OPENCODE_PLUGIN_MANIFEST.contributes);
+        const declaration = createOpenCodeProjection();
+        const projection = PluginProjectionV2Schema.parse({
+            ...declaration,
+            agentsById: { opencode: { ...declaration.agentsById.opencode, identity: { pluginId, localId: 'opencode' } } },
+            settingsById: Object.fromEntries(manifest.settings.map(definition => [
+                buildQualifiedPluginContributionKey({ pluginId, localId: definition.id }),
+                projectPluginSettingsContributionV2({ pluginId, definition }),
+            ])),
+        });
+        const projectionInputs = publishDaemonMergedProjectionInputs({ projection });
+        const hook = await renderHook(() => useExternalSessionBrowseSettings({
+            agentId: 'opencode', serverId: account.serverId, projectionInputs,
+        }));
+        try {
+            await vi.waitFor(() => {
+                expect(resolveExternalSessionBrowseLockedSource({
+                    accountScope: getActiveServerAccountScope(), serverId: account.serverId, providerId: 'opencode',
+                    profile: null, labelsByKey: {}, projection, agentSettings: hook.getCurrent().settings,
+                })).toEqual({ kind: 'opencodeServer', baseUrl: 'http://127.0.0.1:4096/' });
+            });
+        } finally {
+            await hook.unmount();
+            await account.reset();
+        }
     });
 
     it('resolves provider-owned link ensure extras through registered browse behavior', async () => {

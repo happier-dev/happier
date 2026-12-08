@@ -21,6 +21,17 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ProjectSetupReview } from '@/components/projects/projectSetup/ProjectSetupReview';
 import { ActionOperationDetailModal } from '@/components/inbox/actionOperations/ActionOperationDetailModal';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
+import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
+import { ProjectSharedSetupChangeV1Schema } from '@happier-dev/protocol/projects/projectSetupChangeV1';
+import { ProjectEffectiveDefinitionV1Schema } from '@happier-dev/protocol/workspaces/projectSetup/projectDefinitionCompositionV1';
+import { ProjectSharedSetupUpdateView, readProjectSharedSetupUpdateRows } from '@/components/projects/projectSetup/ProjectSharedSetupUpdateSheet';
+import type { ProjectSharedSetupReviewSnapshot } from '@/components/projects/projectSetup/projectSharedSetupReview';
+import type { ProjectSetupScope } from '@/components/projects/projectSetup/ProjectSetupReview';
+import { ProjectSetupReviewPage } from '@/components/projects/projectSetup/ProjectSetupReviewPage';
+import { readProjectSetupLayers } from '@/components/projects/projectSetup/projectSetupLayers';
+import { ProjectSetupShareView } from '@/components/projects/projectSetup/ProjectSetupShareSheet';
+import type { ProjectSetupSharingSnapshot } from '@/components/projects/projectSetup/projectSetupSharing';
+import { projectSetupExportV1, selectProjectSetupExportV1, type ProjectSetupExportPathV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectSetupExportV1';
 
 /**
  * Dev-only specimen of the Scripts page, project file editor and setup review (Lane 12 lab
@@ -39,7 +50,7 @@ const WORKSPACE = {
 /** A native (devenv) environment's refusal, changed-inputs and unevaluated-Nix states (plan 24 copy). */
 const NATIVE_MANIFEST = {
   version: 1,
-  environment: { kind: 'toolchain', tool: 'devenv', configPath: 'devenv.nix' },
+  toolchain: { kind: 'toolchain', tool: 'devenv', configPath: 'devenv.nix' },
   scripts: {
     verify: { source: { kind: 'command', command: 'devenv shell -- ./verify.sh' } },
     check: { source: { kind: 'command', command: 'devenv shell -- ./check.sh' } },
@@ -48,7 +59,7 @@ const NATIVE_MANIFEST = {
 } as const;
 const NATIVE_DETECTION: ProjectDefinitionDetectionV1 = {
   entries: [],
-  environments: [{ kind: 'toolchain', tool: 'devenv', configPath: 'devenv.nix' }],
+  toolchains: [{ kind: 'toolchain', tool: 'devenv', configPath: 'devenv.nix' }],
   devcontainers: [],
   coverage: 'partial',
   diagnostics: [{ file: 'devenv.nix', code: 'unevaluated_nix' }],
@@ -64,7 +75,7 @@ const pkg = (target: string): ProjectNativeRefV1 => ({
 });
 const MANIFEST = {
   version: 1,
-  environment: { kind: 'toolchain', tool: 'mise', configPath: '.mise.toml' },
+  toolchain: { kind: 'toolchain', tool: 'mise', configPath: '.mise.toml' },
   environmentVariables: [
     { name: 'DATABASE_URL', kind: 'secret', required: true },
     { name: 'SENTRY_AUTH_TOKEN', kind: 'secret', required: false },
@@ -99,25 +110,10 @@ const MANIFEST = {
     server: { source: pkg('dev:server'), port: 3005 },
   },
 };
-const DETECTION: ProjectDefinitionDetectionV1 = {
+// Query-shaped fixture facts: Scripts contains only offers not already in the project file.
+const PAGE_DETECTION: ProjectDefinitionDetectionV1 = {
   entries: [
-    ...['test', 'typecheck', 'lint', 'build', 'test:e2e'].map((target) => ({
-      source: pkg(target),
-      usage: 'script' as const,
-    })),
-    ...['dev:ui', 'dev:server', 'storybook'].map((target) => ({
-      source: pkg(target),
-      usage: 'service' as const,
-    })),
-    {
-      source: {
-        kind: 'native',
-        tool: 'mise',
-        file: 'mise.toml',
-        target: 'release-notes',
-      },
-      usage: 'script',
-    },
+    { source: pkg('build'), usage: 'script' },
     {
       source: {
         kind: 'native',
@@ -127,24 +123,148 @@ const DETECTION: ProjectDefinitionDetectionV1 = {
       },
       usage: 'script',
     },
-    {
-      source: {
-        kind: 'native',
-        tool: 'compose',
-        file: 'compose.yaml',
-        target: 'db',
-      },
-      usage: 'service',
-    },
   ],
-  environments: [
-    { kind: 'toolchain', tool: 'mise', configPath: '.mise.toml' },
-    { kind: 'toolchain', tool: 'nix_flake', configPath: 'flake.nix' },
-  ],
+  toolchains: [],
   devcontainers: [],
   coverage: 'complete',
   diagnostics: [],
 };
+const FIRST_DETECTION: ProjectDefinitionDetectionV1 = {
+  ...PAGE_DETECTION,
+  entries: [
+    ...['test', 'typecheck', 'lint', 'build', 'test:e2e'].map(target => ({ source: pkg(target), usage: 'script' as const })),
+    { source: { kind: 'native', tool: 'mise', file: 'mise.toml', target: 'release-notes' }, usage: 'script' },
+    PAGE_DETECTION.entries[1]!,
+  ],
+};
+const PAGE_SUMMARY = {
+  total: 4, scripts: 2, services: 2,
+  files: [
+    { file: 'package.json', total: 2, scripts: 1, services: 1 },
+    { file: 'Makefile', total: 1, scripts: 1, services: 0 },
+    { file: 'compose.yaml', total: 1, scripts: 0, services: 1 },
+  ],
+};
+const FIRST_SUMMARY = {
+  total: 11, scripts: 7, services: 4,
+  files: [
+    { file: 'package.json', total: 8, scripts: 5, services: 3 },
+    { file: 'mise.toml', total: 1, scripts: 1, services: 0 },
+    { file: 'Makefile', total: 1, scripts: 1, services: 0 },
+    { file: 'compose.yaml', total: 1, scripts: 0, services: 1 },
+  ],
+};
+const EMPTY_DETECTION: ProjectDefinitionDetectionV1 = {
+  entries: [], toolchains: [], devcontainers: [], coverage: 'complete', diagnostics: [],
+};
+
+/**
+ * Lab L6: a shared setup adds a seed script and a personal change runs lint with --fix. The composed
+ * definition is what the Machine sends; the repository file stays MANIFEST.
+ */
+const SHARED_SEED = { source: { kind: 'command', command: './scripts/seed-dev.sh --orders 200' } } as const;
+const LAYERED_MANIFEST = { ...MANIFEST, scripts: { ...MANIFEST.scripts, seed: SHARED_SEED,
+  lint: { source: { kind: 'command', command: 'yarn lint --fix' } } } };
+const LAYER_ORIGINS = [
+  { path: ['toolchain'], layer: 'repository' as const, overridden: false },
+  { path: ['environmentVariables'], layer: 'repository' as const, overridden: false },
+  { path: ['workspace', 'setup'], layer: 'repository' as const, overridden: false },
+  ...Object.keys(MANIFEST.services).map(name => ({ path: ['services', name], layer: 'repository' as const, overridden: false })),
+  ...Object.keys(MANIFEST.scripts).filter(name => name !== 'lint')
+    .map(name => ({ path: ['scripts', name], layer: 'repository' as const, overridden: false })),
+  { path: ['scripts', 'lint'], layer: 'repository' as const, overridden: true },
+  { path: ['scripts', 'lint'], layer: 'personal' as const, overridden: false },
+  { path: ['scripts', 'seed'], layer: 'shared' as const, overridden: false },
+];
+const SHARED_BASIS = { sourceId: 'src-specimen-web-setup', contentRevision: { headerVersion: 1, bodyVersion: 3 }, digest: HASH };
+const LAYERED_DEFINITION = ProjectEffectiveDefinitionV1Schema.parse({ effectiveManifest: LAYERED_MANIFEST, origins: LAYER_ORIGINS, sharedBasis: SHARED_BASIS });
+/** A shared setup the Project has and this checkout has not taken (lab L6 hint): counts only, from its owner. */
+const PENDING_SHARED = { source: { id: SHARED_BASIS.sourceId, name: 'Acme web setup' }, setup: SHARED_BASIS,
+  summary: [{ kind: 'workspaceSetup' as const, count: 1 }, { kind: 'scripts' as const, count: 1 }, { kind: 'services' as const, count: 1 }] };
+const HINT_DEFINITION = ProjectEffectiveDefinitionV1Schema.parse({ effectiveManifest: MANIFEST, origins: [], pendingSharedSetup: PENDING_SHARED });
+const HINT_FIRST_DEFINITION = ProjectEffectiveDefinitionV1Schema.parse({ effectiveManifest: null, origins: [], pendingSharedSetup: PENDING_SHARED });
+/** The upstream change the update sheet reviews: seed orders 200 → 500, a redis service added, storybook removed. */
+function sharedUpdateSnapshot(state: string): ProjectSharedSetupReviewSnapshot | null {
+  if (state === 'checking') return { kind: 'initial', pending: true };
+  if (state === 'unreadable') return { kind: 'ready', pending: false,
+    change: { kind: 'upstreamUnavailable', code: 'project_setup_review_unavailable' }, request: null };
+  const selection = SHARED_BASIS;
+  if (state === 'current') return { kind: 'ready', pending: false, change: { kind: 'current', selection }, request: null };
+  // First use (lab L6 hint → Review): before is the repository alone, after adds the shared setup.
+  const before = state === 'pending' ? { effectiveManifest: MANIFEST, origins: [] }
+    : { ...LAYERED_DEFINITION, effectiveManifest: { ...LAYERED_MANIFEST,
+      scripts: { ...LAYERED_MANIFEST.scripts, storybook: { source: pkg('storybook') } } } };
+  const after = { ...LAYERED_DEFINITION,
+    origins: [...LAYERED_DEFINITION.origins, { path: ['services', 'redis'], layer: 'shared' as const, overridden: false }],
+    effectiveManifest: { ...LAYERED_MANIFEST,
+    scripts: { ...LAYERED_MANIFEST.scripts, seed: { source: { kind: 'command', command: './scripts/seed-dev.sh --orders 500' } } },
+    services: { ...LAYERED_MANIFEST.services, redis: { source: { kind: 'command', command: 'redis-server --port 6380' } } } } };
+  const change = ProjectSharedSetupChangeV1Schema.parse({ kind: 'changed', selection, before, after,
+    setupReadiness: { kind: 'notRequired', reviewedEffectDigest: 'specimen' } });
+  if (change.kind !== 'changed') return null;
+  return { kind: 'ready', pending: false, change,
+    request: { projectRef: { serverId: SERVER, projectKey: 'specimen' }, expectedRevision: 'absent', review: change } };
+}
+
+/** The phone's pushed setup review on the layered definition (lab L6 reviewp): each line names its layer. */
+function PhoneReviewFrame() {
+  // The review owner holds "no choice yet" as null; the page shows its default until one is made.
+  const [chosen, setScope] = React.useState<ProjectSetupScope | null>(null);
+  const scope = chosen ?? 'thisTime';
+  const layers = React.useMemo(() => readProjectSetupLayers(LAYERED_DEFINITION, 'Acme web setup'), []);
+  const review: React.ComponentProps<typeof ProjectSetupReviewPage>['review'] = {
+    reviewing: true,
+    machine: { machineName: MACHINE, sharedRunAs: null, sharedTrustDetail: null },
+    pending: false,
+    reviewedEffect: undefined,
+    scope,
+    setScope,
+    run: () => {},
+    dismiss: () => {},
+  };
+  return <ProjectSetupReviewPage testID="scripts-specimen.reviewPage" manifest={LAYERED_DEFINITION.effectiveManifest ?? MANIFEST as never}
+    review={review} onBack={() => {}} onViewFile={() => {}} layerOf={layers.layerOf}
+    sharedSetupName="Acme web setup" />;
+}
+
+/** Share setup (lab L6 share) on the layered definition: repository lines start unchecked (plan A §2). */
+function shareSnapshot(state: string): ProjectSetupSharingSnapshot {
+  const base = { selection: null, warningAcknowledged: false, publication: null, pending: false, issue: null, units: [] };
+  if (state === 'reading') return { ...base, status: 'loading', manifest: null, preview: null };
+  if (state === 'unreadable') return { ...base, status: 'unavailable', manifest: null, preview: null, issue: 'project_setup_review_unavailable' };
+  const exported = projectSetupExportV1(LAYERED_DEFINITION);
+  return { ...base, status: 'ready', manifest: LAYERED_DEFINITION.effectiveManifest, units: exported.units, selection: exported.selected,
+    pending: state === 'sharing', preview: { manifest: exported.manifest, bytes: exported.bytes } };
+}
+
+function ShareFrame(props: Readonly<{ state: string }>) {
+  const initial = React.useMemo(() => shareSnapshot(props.state), [props.state]);
+  const [selection, setSelection] = React.useState<readonly ProjectSetupExportPathV1[] | null>(null);
+  const snapshot = React.useMemo(() => selection && initial.manifest ? { ...initial, selection,
+    preview: { manifest: selectProjectSetupExportV1(initial.manifest, selection), bytes: '' } } : initial, [initial, selection]);
+  const result = props.state === 'notAttached'
+    ? { kind: 'savedNotAttached' as const, publication: { artifactId: 'a', revision: { headerVersion: 1, bodyVersion: 1 } }, code: 'source_conflict' }
+    : null;
+  return (
+    <View style={styles.sheet}>
+      <ProjectSetupShareView snapshot={snapshot} sourceName="acme/web" audience="Acme · everyone" result={result}
+        approval={null} onRetryRead={() => {}} onSelect={setSelection} onShare={() => {}} onOpenSourceSharing={() => {}} onClose={() => {}} />
+    </View>
+  );
+}
+
+function SharedUpdateFrame(props: Readonly<{ state: string }>) {
+  const [scope, setScope] = React.useState<ProjectSetupScope>('thisTime');
+  const snapshot = React.useMemo(() => sharedUpdateSnapshot(props.state), [props.state]);
+  const rows = React.useMemo(() => readProjectSharedSetupUpdateRows(snapshot), [snapshot]);
+  return (
+    <View style={styles.sheet}>
+      <ProjectSharedSetupUpdateView snapshot={snapshot} rows={rows} sourceName="Acme web setup" machineName={MACHINE}
+        pending={props.state === 'pending'} scope={scope} onScopeChange={setScope}
+        busy={null} failure={null} onRetry={() => {}} onDecide={() => {}} onClose={() => {}} />
+    </View>
+  );
+}
 
 function definition(manifest: unknown): ProjectManifestFileSnapshot {
   const bytes = `${JSON.stringify(manifest, null, 2)}\n`;
@@ -256,10 +376,12 @@ function seedRuns(frame: string) {
 const client = createProjectManifestActionClient({
   workspace: WORKSPACE,
   expectedAccountId: 'specimen',
+  // Saves are refused the way a member's Project file save is refused at Machine admission.
   execute: async () => ({
     ok: false,
-    errorCode: 'specimen',
-    error: 'specimen',
+    errorCode: 'RPC_FORBIDDEN',
+    error: 'Forbidden',
+    failureCause: { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'custodian_only', httpStatus: 403 },
   }),
 });
 
@@ -267,6 +389,8 @@ function controller(frame: string): ProjectScriptsController {
   const noop = async () => {};
   return {
     accountId: 'specimen',
+    environmentBindings: { scope: null, bindings: undefined, available: false, status: 'unavailable',
+      pendingName: null, error: null, choose: noop, remove: noop },
     ready: true,
     client,
     add: noop,
@@ -299,6 +423,8 @@ function controller(frame: string): ProjectScriptsController {
     openSetupReview: () => {},
     reviewScope: null,
     setReviewScope: () => {},
+    decideSharedSetupUpdate: async () => null,
+    sharedSetupUpdatePending: false,
   };
 }
 
@@ -307,7 +433,7 @@ function OutputFrame() {
 }
 
 export function ScriptsSpecimen(
-  props: Readonly<{ frame: string | null; phone: boolean }>,
+  props: Readonly<{ frame: string | null; phone: boolean; state?: string | null }>,
 ) {
   const frame = props.frame ?? 'PAGE';
   React.useMemo(() => seedRuns(frame), [frame]);
@@ -316,22 +442,34 @@ export function ScriptsSpecimen(
     definition:
       frame === 'NATIVE'
         ? definition(NATIVE_MANIFEST)
-        : frame === 'FIRST'
+        : frame === 'FIRST' || frame === 'HINTFIRST'
         ? { basis: { kind: 'absent' as const }, document: null }
         : frame === 'STATES'
           ? definition({
               ...MANIFEST,
               workspace: undefined,
-              environment: undefined,
+    toolchain: undefined,
             })
           : declared,
-    detection: frame === 'NATIVE' ? NATIVE_DETECTION : DETECTION,
+    detection: frame === 'NATIVE' ? { ...NATIVE_DETECTION, toolchains: [] }
+      : frame === 'RAIL' ? EMPTY_DETECTION : frame === 'FIRST' || frame === 'HINTFIRST' ? FIRST_DETECTION : PAGE_DETECTION,
+    ...(frame === 'FIRST' || frame === 'HINTFIRST' ? { detectionSummary: FIRST_SUMMARY }
+      : frame !== 'NATIVE' && frame !== 'RAIL' ? { detectionSummary: PAGE_SUMMARY } : {}),
     importCandidates: [],
     ...(frame === 'NATIVE' ? { setupReadiness: { kind: 'needsReview' as const, code: 'setup_changed' } } : {}),
+    ...(frame === 'LAYERS' ? { effectiveDefinition: LAYERED_DEFINITION } : {}),
+    ...(frame === 'HINT' ? { effectiveDefinition: HINT_DEFINITION }
+      : frame === 'HINTFIRST' ? { effectiveDefinition: HINT_FIRST_DEFINITION } : {}),
   };
   const body =
     frame === 'OUTPUT' ? (
       <OutputFrame />
+    ) : frame === 'REVIEWP' ? (
+      <PhoneReviewFrame />
+    ) : frame === 'UPDATE' ? (
+      <SharedUpdateFrame state={props.state ?? 'changed'} />
+    ) : frame === 'SHARE' ? (
+      <ShareFrame state={props.state ?? 'ready'} />
     ) : frame === 'SHARED' ? (
       <ItemGroup>
         <ProjectSetupReview testID="scripts-specimen.shared" manifest={MANIFEST as never} machineName="build-01" sharedRunAs="ben"
@@ -348,7 +486,7 @@ export function ScriptsSpecimen(
         accountId="specimen"
         client={client}
         definition={declared}
-        detection={DETECTION}
+        detection={EMPTY_DETECTION}
         importCandidates={[]}
         seedFromDetection={false}
         initialMode="form"
@@ -385,4 +523,6 @@ const styles = StyleSheet.create((theme) => ({
   frame: { flex: 1, width: '100%', maxWidth: 1440 },
   phone: { maxWidth: 390 },
   rail: { width: 460, alignSelf: 'flex-end', paddingHorizontal: theme.space.s12 },
+  // The update sheet's own card width, so the frame reads like the opened dialog.
+  sheet: { width: '100%', maxWidth: HAPPIER_PAGE_METRICS.dialogWidthPx.wide, alignSelf: 'center', paddingTop: theme.space.s24 },
 }));

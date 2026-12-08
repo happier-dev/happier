@@ -1,11 +1,11 @@
 import { maxCodeUnits } from '../strings/maxCodeUnits.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { asProtocolZod } from "../plugins/actions/internalProtocolZodAdapter.js";
 
 import {
-  getAccountScopedBlobCiphertextBase64LengthV1,
+  getAccountScopedBlobCiphertextLengthV2,
   isAccountScopedBlobCiphertextForKind,
   openAccountScopedBlobCiphertext,
   sealAccountScopedBlobCiphertext,
@@ -16,6 +16,8 @@ import {
   AutomationHostIdentifierV1Schema,
   AutomationIdV1Schema,
 } from './automationIdV1.js';
+
+import { ActionFailureCauseV1Schema, type ActionFailureCauseV1 } from '../actions/actionExecutionResult.js';
 
 const utf8Encoder = new TextEncoder();
 
@@ -37,13 +39,14 @@ export const AutomationRunFailureDetailStoredPayloadV1Schema = lazyZodSchema(() 
   v: z.literal(1),
   correspondence: AutomationRunFailureDetailCorrespondenceV1Schema,
   detail: z.string().check(z.minLength(1), maxCodeUnits(MAX_AUTOMATION_RUN_FAILURE_DETAIL_CODE_UNITS_V1)),
+  failureCause: z.catch(z.optional(ActionFailureCauseV1Schema), undefined),
 }));
 export type AutomationRunFailureDetailStoredPayloadV1 = z.infer<
   typeof AutomationRunFailureDetailStoredPayloadV1Schema
 >;
 
 export const AUTOMATION_RUN_FAILURE_DETAIL_MAX_ENCRYPTED_CIPHERTEXT_UTF8_BYTES_V1 =
-  getAccountScopedBlobCiphertextBase64LengthV1(
+  getAccountScopedBlobCiphertextLengthV2(
     MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES,
   );
 
@@ -117,6 +120,7 @@ export type AutomationRunFailureDetailStoredContentOpenResultV1 =
       kind: 'available';
       correspondence: AutomationRunFailureDetailCorrespondenceV1;
       detail: string;
+      failureCause?: ActionFailureCauseV1;
     }>
   | AutomationRunFailureDetailStoredContentOpenFailureV1;
 
@@ -163,11 +167,13 @@ export function validateAutomationRunFailureDetailStoredEnvelopeOuterForModeV1(
 export function sealAutomationRunFailureDetailStoredEnvelopeV1(params: Readonly<{
   correspondence: AutomationRunFailureDetailCorrespondenceV1;
   detail: string;
+  failureCause?: ActionFailureCauseV1;
 }> & AutomationRunFailureDetailStoredEnvelopeSealModeV1): AutomationRunFailureDetailStoredEnvelopeV1 {
   const payload = AutomationRunFailureDetailStoredPayloadV1Schema.parse({
     v: 1,
     correspondence: params.correspondence,
     detail: params.detail,
+    ...(params.failureCause === undefined ? {} : { failureCause: params.failureCause }),
   });
   if (params.mode === 'plain') {
     return AutomationRunFailureDetailStoredEnvelopeV1Schema.parse({ t: 'plain', v: payload });
@@ -175,6 +181,7 @@ export function sealAutomationRunFailureDetailStoredEnvelopeV1(params: Readonly<
   return AutomationRunFailureDetailStoredEnvelopeV1Schema.parse({
     t: 'encrypted',
     c: sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: AUTOMATION_RUN_FAILURE_DETAIL_ACCOUNT_SCOPED_BLOB_KIND_V1,
       material: params.material,
       payload,
@@ -212,9 +219,17 @@ export function openAutomationRunFailureDetailStoredEnvelopeV1(params: Readonly<
         kind: 'available',
         correspondence: payload.data.correspondence,
         detail: payload.data.detail,
+        ...(payload.data.failureCause === undefined ? {} : { failureCause: payload.data.failureCause }),
       }
     : { kind: 'contentInvalid' };
 }
+
+/** Exact storage refusal sidecar, disclosed only to the Run owner. */
+export const AutomationRunPreExecutionFailureV1Schema = lazyZodSchema(() => z.strictObject({
+  automationId: asProtocolZod(AutomationIdV1Schema),
+  envelope: z.nullable(z.string()),
+}));
+export type AutomationRunPreExecutionFailureV1 = z.infer<typeof AutomationRunPreExecutionFailureV1Schema>;
 
 /** Parses one stored string before mode/purpose validation at a reader boundary. */
 export function parseAutomationRunFailureDetailStoredEnvelopeV1(

@@ -19,7 +19,7 @@ export type HostBackgroundServiceContext = Readonly<{
     isOccurrenceCurrent(): boolean;
 }>;
 
-/** One placement lifetime, reused for the coalesced batch and joined at disposal. */
+/** One placement lifetime for the coalesced batch, joined before settlement. */
 export type BackgroundServiceExecution<TContext = BackgroundServiceContext> = Readonly<{
     run(context: TContext): Promise<void>;
     /** Definitive host shutdown, including a child that does not honor abort. */
@@ -38,6 +38,7 @@ type ServiceOptions = Readonly<{
 export type PluginBackgroundServiceRunnerRegistration = ServiceOptions & Readonly<{
     pluginId: string;
     pluginVersion: string;
+    refreshOnAccountLifetimeChange?: boolean;
     runner(context: BackgroundServiceContext): Promise<void>;
     createExecution?(): BackgroundServiceExecution;
 }>;
@@ -178,6 +179,11 @@ export function createBackgroundServiceRunnerHost(params: Readonly<{
                     } catch (error) {
                         failed = true;
                         failure = error;
+                        // Failure settles the admitted batch; a caller's cancellation leaves newer demands intact.
+                        if (!service.controller.signal.aborted) {
+                            for (const caller of service.pending) caller.reject(error);
+                            service.pending.clear();
+                        }
                         if (!unavailable && !service.controller.signal.aborted && isCurrent(registration)) diagnose({ ...identityOf(registration), code: 'background_service_failed', error });
                     } finally {
                         const completion = complete();
@@ -226,7 +232,10 @@ export function createBackgroundServiceRunnerHost(params: Readonly<{
         const service: RunningBackgroundService = { registration, controller: new AbortController(), pending: new Set(), active: new Set(), completed: new Set(), continuous, task: Promise.resolve() };
         running.set(key, service);
         service.task = Promise.resolve().then(async () => {
-            do { await runBatch(service); } while (isCurrent(registration) && service.pending.size > 0);
+            do {
+                await runBatch(service);
+            } while (isCurrent(registration) && (service.pending.size > 0
+                || ('pluginId' in registration && registration.refreshOnAccountLifetimeChange && service.continuous)));
             if (running.get(key) === service && !service.releaseFailure) running.delete(key);
         }).finally(() => {
             if (running.get(key) === service && !service.releaseFailure) running.delete(key);
@@ -247,6 +256,21 @@ export function createBackgroundServiceRunnerHost(params: Readonly<{
             if (registration.activation !== 'demand' && isCurrent(registration)) begin(registration, true);
         }
     }
+    function refreshAccountContexts(): void {
+        if (!started || disposed) return;
+        for (const registration of registrations.values()) {
+            if (!('pluginId' in registration) || !registration.refreshOnAccountLifetimeChange || !isCurrent(registration)) continue;
+            const service = running.get(keyOf(registration));
+            if (service) {
+                // Settle the old invocation before constructing a fresh Account-bound context.
+                service.continuous = true;
+                service.controller.abort();
+            } else {
+                begin(registration, true);
+            }
+        }
+    }
+
     function demand(target: BackgroundServiceDemandTarget): BackgroundServiceDemandHandle {
         const registration = registrations.get('pluginId' in target
             ? `plugin\u0000${target.pluginId}\u0000${target.localId}`
@@ -282,8 +306,11 @@ export function createBackgroundServiceRunnerHost(params: Readonly<{
         const settlement = Promise.all(services.map((service) => service.task));
         const timeoutMs = params.settlementTimeoutMs;
         if (timeoutMs === undefined || !Number.isFinite(timeoutMs) || timeoutMs <= 0) { await settlement; return; }
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const timeout = new Promise<'timeout'>((resolve) => { timer = setTimeout(() => resolve('timeout'), Math.floor(timeoutMs)); timer.unref?.(); });
+        let timer: NodeJS.Timeout | undefined;
+        const timeout = new Promise<'timeout'>((resolve) => {
+            timer = setTimeout<[]>(() => resolve('timeout'), Math.floor(timeoutMs));
+            timer.unref?.();
+        });
         const outcome = await Promise.race([settlement.then(() => 'settled' as const), timeout]);
         if (timer !== undefined) clearTimeout(timer);
         if (outcome === 'timeout') for (const service of services) {
@@ -297,7 +324,7 @@ export function createBackgroundServiceRunnerHost(params: Readonly<{
         const failedRelease = services.find((service) => service.releaseFailure)?.releaseFailure;
         if (failedRelease) throw failedRelease.error;
     }
-    return Object.freeze({ register, start, demand, retire, settle, dispose(): Promise<void> {
+    return Object.freeze({ register, start, refreshAccountContexts, demand, retire, settle, dispose(): Promise<void> {
         if (disposalPromise) return disposalPromise;
         disposed = true;
         const scopes = [...new Set([...registrations.values()].map(scopeOf))];

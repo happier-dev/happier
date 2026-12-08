@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import {
@@ -294,9 +295,17 @@ describe("directorySourceService", () => {
             where: { id: source.id },
             data: { lastErrorCode: "directory_sync_unavailable" },
         });
+        let policyReads = 0;
+        const writerTransactions = new Set<string>();
+        const primaryClient: unknown = Reflect.get(db, "_requestHandler").client;
+        const stop = observeSqliteRequests({ before: ({ model, action, client, transactionId }) => {
+            if (model === "HomeGovernancePolicy" && action === "findUnique") policyReads++;
+            if (client === primaryClient && transactionId) writerTransactions.add(transactionId);
+        } });
         await expect(findNextDirectorySourceDueForSync({
             now: new Date("2026-09-06T10:00:00.000Z"),
-        })).resolves.toEqual({ id: source.id, mode: "full" });
+        }).finally(stop)).resolves.toEqual({ id: source.id, mode: "full" });
+        expect({ policyReads, writerTransactions: writerTransactions.size }).toEqual({ policyReads: 1, writerTransactions: 0 });
     });
 
     it("retries a source parked on a non-retryable failure with one complete scan per press", async () => {

@@ -2,11 +2,16 @@ import * as React from 'react';
 
 import { useMachinesRailSeen, writeMachinesRailSeen } from '@/sync/domains/state/machineAdministrationUiState';
 import { t } from '@/text';
+import type { KeyboardCommandId } from '@/keyboard/types';
 import { areServerAccountScopesEqual, serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 
-import { SidebarFooterPopoverButton, type SidebarFooterPopoverContentProps, type SidebarFooterPopoverTrigger } from '../sidebarFooter/SidebarFooterPopoverButton';
-import { SidebarMachinesPopoverContent } from '../sidebarFooter/SidebarMachinesPopoverContent';
-import { RAIL_POPOVER_ROSTER_MAX_HEIGHT_PX, RAIL_POPOVER_WIDE_WIDTH_PX } from '../sidebarFooter/sidebarFooterLayout';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
+import { SidebarFooterPopoverButton, type SidebarFooterDestination, type SidebarFooterPopoverContentProps, type SidebarFooterPopoverTrigger } from '../sidebarFooter/SidebarFooterPopoverButton';
+
+const LazySidebarMachinesPopoverContent = retryableLazy<React.ComponentProps<typeof import('../sidebarFooter/SidebarMachinesPopoverContent')['SidebarMachinesPopoverContent']>>(
+    () => import('../sidebarFooter/SidebarMachinesPopoverContent').then((module) => ({ default: module.SidebarMachinesPopoverContent })),
+);
+import { RAIL_POPOVER_ROSTER_MAX_HEIGHT_PX, RAIL_POPOVER_ROSTER_WIDTH_PX } from '../sidebarFooter/sidebarFooterLayout';
 import { AppRailBadge, AppRailMenuCount } from './AppRailBadge';
 import { AppRailIcon } from './AppRailIcon';
 import { AppRailSlot } from './AppRailSlot';
@@ -20,6 +25,8 @@ import { buildMachinesRailSeen, forgetRecoveredMachinesRailReasons, useMachinesR
  * The tooltip names the machine and its reason. Opening the popover records what was seen (MPG-16).
  */
 export const AppRailMachines = React.memo(function AppRailMachines(props: Readonly<{
+    destination: SidebarFooterDestination;
+    shortcutCommandId?: KeyboardCommandId;
     renderTrigger?: SidebarFooterPopoverTrigger;
     /** The Machines page is open through the rail door (`/machines/**`): the icon is the selected destination (R1). */
     selected?: boolean;
@@ -52,7 +59,9 @@ export const AppRailMachines = React.memo(function AppRailMachines(props: Readon
         writeMachinesRailSeen(scope, buildMachinesRailSeen(fleetRef.current, Date.now()));
     }, []);
     const renderMachines = React.useCallback((content: SidebarFooterPopoverContentProps) => (
-        <SidebarMachinesPopoverContent {...content} guardSeenAt={previousGuardSeenAtRef.current.at} />
+        <React.Suspense fallback={null}>
+            <LazySidebarMachinesPopoverContent {...content} guardSeenAt={previousGuardSeenAtRef.current.at} />
+        </React.Suspense>
     ), []);
     const renderIcon = React.useCallback((open: boolean) => <AppRailIcon name="desktop" active={open || props.selected === true} />, [props.selected]);
     const signal = rail.signal;
@@ -62,6 +71,8 @@ export const AppRailMachines = React.memo(function AppRailMachines(props: Readon
     const button = (
         <SidebarFooterPopoverButton
             testID="app-rail-machines"
+            destination={props.destination}
+            shortcutCommandId={props.shortcutCommandId}
             iconName="desktop"
             renderIcon={renderIcon}
             label={label}
@@ -69,7 +80,7 @@ export const AppRailMachines = React.memo(function AppRailMachines(props: Readon
             buttonSizePx={APP_RAIL_ITEM_SIZE_PX}
             interactiveTargetEdgesPx={APP_RAIL_ITEM_EDGES_PX}
             iconSizePx={APP_RAIL_ICON_GLYPH_SIZE_PX}
-            popoverWidthPx={RAIL_POPOVER_WIDE_WIDTH_PX}
+            popoverWidthPx={RAIL_POPOVER_ROSTER_WIDTH_PX}
             popoverMaxHeightPx={RAIL_POPOVER_ROSTER_MAX_HEIGHT_PX}
             renderContent={renderMachines}
             renderTrigger={menuTrigger}
@@ -79,5 +90,5 @@ export const AppRailMachines = React.memo(function AppRailMachines(props: Readon
         />
     );
     if (props.renderTrigger) return button;
-    return <AppRailSlot badge={signal ? <AppRailBadge testID="app-rail-machines-badge" signal={signal} /> : null}>{button}</AppRailSlot>;
+    return <AppRailSlot href={props.destination.href} badge={signal ? <AppRailBadge testID="app-rail-machines-badge" signal={signal} /> : null}>{button}</AppRailSlot>;
 });

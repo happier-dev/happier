@@ -22,11 +22,6 @@ import {
     DaemonVoiceInferenceSttUploadInitRequestSchema,
     DaemonVoiceInferenceSttUploadInitResponseSchema,
     DaemonVoiceInferenceStatusResponseSchema,
-    DaemonVoiceInferenceTtsAbortResponseSchema,
-    DaemonVoiceInferenceTtsChunkResponseSchema,
-    DaemonVoiceInferenceTtsFinalizeResponseSchema,
-    DaemonVoiceInferenceTtsSynthesizeRequestSchema,
-    DaemonVoiceInferenceTtsSynthesizeResponseSchema,
     DaemonVoiceInferenceTtsStreamAckRequestSchema,
     DaemonVoiceInferenceTtsStreamAckResponseSchema,
     DaemonVoiceInferenceTtsStreamCancelRequestSchema,
@@ -35,7 +30,6 @@ import {
     DaemonVoiceInferenceTtsStreamNextResponseSchema,
     DaemonVoiceInferenceTtsStreamStartRequestSchema,
     DaemonVoiceInferenceTtsStreamStartResponseSchema,
-    DaemonVoiceInferenceTtsStreamStatusResponseSchema,
     DaemonVoiceInferenceSttTranscribeRequestSchema,
     DaemonVoiceInferenceSttTranscribeResponseSchema,
     DaemonVoiceInferenceSttStreamCancelRequestSchema,
@@ -46,7 +40,6 @@ import {
     DaemonVoiceInferenceSttStreamPcmFormatSchema,
     DaemonVoiceInferenceSttStreamStartRequestSchema,
     DaemonVoiceInferenceSttStreamStartResponseSchema,
-    DaemonVoiceInferenceSttStreamStatusResponseSchema,
     DaemonVoiceModelPackLicenseReviewV1Schema,
 } from './voiceInference.js';
 
@@ -173,44 +166,6 @@ describe('daemonVoiceInference schemas', () => {
         }).success).toBe(false);
     });
 
-    it('parses and preserves the daemon WAV TTS synthesize contract', () => {
-        const request = DaemonVoiceInferenceTtsSynthesizeRequestSchema.parse({
-            requestId: 'tts-1',
-            text: 'hello daemon',
-            packId: 'kokoro-tts-en-v1',
-            voiceId: 'af_heart',
-            speed: 1,
-            output: { codec: 'wav', mimeType: 'audio/wav' },
-        });
-        const response = DaemonVoiceInferenceTtsSynthesizeResponseSchema.parse({
-            ok: true,
-            requestId: 'tts-1',
-            output: { codec: 'wav', mimeType: 'audio/wav' },
-            downloadId: 'download-1',
-            chunkSizeBytes: 1024,
-            sizeBytes: 2048,
-            name: 'tts.wav',
-        });
-
-        expect(request).toEqual({
-            requestId: 'tts-1',
-            text: 'hello daemon',
-            packId: 'kokoro-tts-en-v1',
-            voiceId: 'af_heart',
-            speed: 1,
-            output: { codec: 'wav', mimeType: 'audio/wav' },
-        });
-        expect(response).toEqual({
-            ok: true,
-            requestId: 'tts-1',
-            output: { codec: 'wav', mimeType: 'audio/wav' },
-            downloadId: 'download-1',
-            chunkSizeBytes: 1024,
-            sizeBytes: 2048,
-            name: 'tts.wav',
-        });
-    });
-
     it('publishes an over-ceiling direct TTS result as a typed error', () => {
         expect(DaemonVoiceInferenceErrorSchema.parse({
             ok: false,
@@ -220,7 +175,7 @@ describe('daemonVoiceInference schemas', () => {
     });
 
     it('threads diagnostics capture context only when a caller explicitly opts in', () => {
-        const request = DaemonVoiceInferenceTtsSynthesizeRequestSchema.parse({
+        const request = DaemonVoiceInferenceTtsStreamStartRequestSchema.parse({
             requestId: 'tts-diag-1',
             text: 'diagnose this',
             diagnostics: {
@@ -259,7 +214,7 @@ describe('daemonVoiceInference schemas', () => {
         expect(request.diagnostics).toMatchObject({ captureAllowed: true });
         expect(transcribe.diagnostics).toMatchObject({ captureAllowed: false, durationMs: 1_250 });
         expect(streaming.diagnostics).toMatchObject({ sessionId: 'session-private', captureAllowed: true });
-        expect(DaemonVoiceInferenceTtsSynthesizeRequestSchema.parse({ requestId: 'tts-no-diag', text: 'hello' })).not.toHaveProperty('diagnostics');
+        expect(DaemonVoiceInferenceTtsStreamStartRequestSchema.parse({ requestId: 'tts-no-diag', text: 'hello' })).not.toHaveProperty('diagnostics');
         expect(DaemonVoiceInferenceSttStreamStartRequestSchema.parse({
             requestId: 'stt-stream-no-diag',
             streamingMode: 'runtime',
@@ -271,11 +226,6 @@ describe('daemonVoiceInference schemas', () => {
             { codec: 'mp3', mimeType: 'audio/wav' },
             { codec: 'opus', mimeType: 'audio/wav' },
         ]) {
-            expect(DaemonVoiceInferenceTtsSynthesizeRequestSchema.safeParse({
-                requestId: 'tts-unsupported',
-                text: 'hello daemon',
-                output,
-            }).success).toBe(false);
             expect(DaemonVoiceInferenceTtsStreamStartRequestSchema.safeParse({
                 requestId: 'tts-stream-unsupported',
                 text: 'hello daemon',
@@ -333,16 +283,6 @@ describe('daemonVoiceInference schemas', () => {
             ackedSegmentIndex: 0,
             complete: false,
         });
-        const status = DaemonVoiceInferenceTtsStreamStatusResponseSchema.parse({
-            ok: true,
-            streamId: 'tts-stream-id-1',
-            generation: 0,
-            state: 'open',
-            segmentCount: 2,
-            deliveredSegmentCount: 1,
-            ackedSegmentCount: 1,
-            outstandingSegmentCount: 1,
-        });
 
         expect(start.prefetchDepth).toBe(2);
         expect(started.segmentCount).toBe(2);
@@ -372,7 +312,6 @@ describe('daemonVoiceInference schemas', () => {
             reason: 'barge_in',
         });
         expect(ack.complete).toBe(false);
-        expect(status.outstandingSegmentCount).toBe(1);
     });
 
     it('additively carries the readiness runtimeState and declared loaded-artifact bytes when present', () => {
@@ -388,10 +327,12 @@ describe('daemonVoiceInference schemas', () => {
             updatedAtMs: 1,
             runtimeState: 'ready',
             loadedArtifactBytes: 64 * 1024 * 1024,
+            inUse: true,
         });
 
         expect(parsed.runtimeState).toBe('ready');
         expect(parsed.loadedArtifactBytes).toBe(64 * 1024 * 1024);
+        expect(parsed).toHaveProperty('inUse', true);
     });
 
     it('omits the additive readiness fields entirely when not provided so existing callers stay unaffected', () => {
@@ -409,6 +350,7 @@ describe('daemonVoiceInference schemas', () => {
 
         expect('runtimeState' in parsed).toBe(false);
         expect('loadedArtifactBytes' in parsed).toBe(false);
+        expect('inUse' in parsed).toBe(false);
     });
 
     it('exposes the canonical model runtime-state enum', () => {
@@ -421,7 +363,7 @@ describe('daemonVoiceInference schemas', () => {
     });
 
     it('rejects daemon TTS output payloads with mismatched codec/mime pairs', () => {
-        const parsed = DaemonVoiceInferenceTtsSynthesizeRequestSchema.safeParse({
+        const parsed = DaemonVoiceInferenceTtsStreamStartRequestSchema.safeParse({
             requestId: 'tts-1',
             text: 'hello daemon',
             packId: 'kokoro-tts-en-v1',
@@ -433,8 +375,8 @@ describe('daemonVoiceInference schemas', () => {
         expect(parsed.success).toBe(false);
     });
 
-    it('rejects undeclared daemon TTS synthesize request fields once the contract is finalized', () => {
-        const parsed = DaemonVoiceInferenceTtsSynthesizeRequestSchema.safeParse({
+    it('rejects undeclared daemon TTS stream start request fields once the contract is finalized', () => {
+        const parsed = DaemonVoiceInferenceTtsStreamStartRequestSchema.safeParse({
             requestId: 'tts-1',
             text: 'hello daemon',
             packId: 'kokoro-tts-en-v1',
@@ -533,7 +475,7 @@ describe('daemonVoiceInference schemas', () => {
     it('rejects overlong daemon voice inference request ids across request-bearing contracts', () => {
         const overlongRequestId = 'r'.repeat(257);
 
-        expect(DaemonVoiceInferenceTtsSynthesizeRequestSchema.safeParse({
+        expect(DaemonVoiceInferenceTtsStreamStartRequestSchema.safeParse({
             requestId: overlongRequestId,
             text: 'hello daemon',
             packId: 'kokoro-tts-en-v1',
@@ -698,13 +640,6 @@ describe('daemonVoiceInference schemas', () => {
             streamId: 'stream-1',
             generation: 0,
         });
-        const status = DaemonVoiceInferenceSttStreamStatusResponseSchema.parse({
-            ok: true,
-            streamId: 'stream-1',
-            generation: 0,
-            ackSeq: 0,
-            state: 'open',
-        });
 
         expect(start).toEqual({
             requestId: 'stt-stream-start-1',
@@ -766,13 +701,6 @@ describe('daemonVoiceInference schemas', () => {
             streamId: 'stream-1',
             generation: 0,
         });
-        expect(status).toEqual({
-            ok: true,
-            streamId: 'stream-1',
-            generation: 0,
-            ackSeq: 0,
-            state: 'open',
-        });
     });
 
     it('rejects invalid daemon streaming STT format, ids, and sequence numbers', () => {
@@ -817,37 +745,24 @@ describe('daemonVoiceInference schemas', () => {
         }).success).toBe(false);
     });
 
-    it('binds relay-required peer application encryption into the strict START contract', () => {
-        const binding = {
-            v: 1 as const,
-            suite: 'aes-256-gcm' as const,
-            flowKind: 'voice_media' as const,
-            routeKind: 'server_relay' as const,
-            authorityDigest: 'sha256:acdb52b3d7de70428b1c54fbb340ab675b98d6900d2b86ababad20baa7aed6ca',
-            accountId: 'account-1',
-            machineId: 'machine-1',
-            tunnelId: 'tunnel-1',
-            applicationKind: 'speech_transcription' as const,
-            applicationAttemptId: 'stt-stream-encrypted-1',
-            applicationAuthorityDigest: `sha256:${'ab'.repeat(32)}`,
-        };
-        expect(DaemonVoiceInferenceSttStreamStartRequestSchema.parse({
-            requestId: 'stt-stream-encrypted-1',
-            peerApplicationEncryption: binding,
-        }).peerApplicationEncryption).toEqual(binding);
-        expect(DaemonVoiceInferenceSttStreamStartResponseSchema.parse({
+    it('carries a daemon-issued stream key only as a canonical 32-byte value in the START response', () => {
+        const response = {
             ok: true,
-            requestId: 'stt-stream-encrypted-1',
+            requestId: 'stt-stream-keyed-1',
             streamId: 'stream-1',
             generation: 0,
             ackSeq: -1,
             format: { sampleRateHz: 16_000, channelCount: 1, bitsPerSample: 16, ffmpegCodec: 'pcm_s16le' },
-            peerApplicationEncryption: {
-                v: 1,
-                suite: 'aes-256-gcm',
-                recipientPublicKeyBase64Url: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-            },
-        }).peerApplicationEncryption?.suite).toBe('aes-256-gcm');
+        };
+        const key = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+        expect(DaemonVoiceInferenceSttStreamStartResponseSchema.parse({ ...response, streamKeyBase64Url: key }))
+            .toMatchObject({ streamKeyBase64Url: key });
+        expect(DaemonVoiceInferenceSttStreamStartResponseSchema.safeParse({ ...response, streamKeyBase64Url: 'AAAA' }).success).toBe(false);
+        expect(DaemonVoiceInferenceSttStreamStartResponseSchema.safeParse({ ...response, streamKeyBase64Url: key.slice(0, -1) + 'B' }).success).toBe(false);
+        // The request never carries key or relay-binding material.
+        expect(DaemonVoiceInferenceSttStreamStartRequestSchema.safeParse({
+            requestId: 'stt-stream-keyed-1', peerApplicationEncryption: { v: 1 },
+        }).success).toBe(false);
     });
 
     it('keeps daemon streaming STT errors retryable when callers need reconnect decisions', () => {
@@ -911,17 +826,6 @@ describe('daemonVoiceInference schemas', () => {
             },
         });
         const statusRequest = DaemonVoiceInferenceModelsStatusRequestSchema.parse({});
-        const ttsChunkError = DaemonVoiceInferenceTtsChunkResponseSchema.parse({
-            success: false,
-            error: 'chunk_failed',
-            errorCode: 'download_failed',
-        });
-        const ttsFinalize = DaemonVoiceInferenceTtsFinalizeResponseSchema.parse({
-            success: true,
-        });
-        const ttsAbort = DaemonVoiceInferenceTtsAbortResponseSchema.parse({
-            success: true,
-        });
         const sttUploadInit = DaemonVoiceInferenceSttUploadInitRequestSchema.parse({
             requestId: 'stt-upload-1',
             sizeBytes: 12,
@@ -977,13 +881,6 @@ describe('daemonVoiceInference schemas', () => {
             },
         });
         expect(statusRequest).toEqual({});
-        expect(ttsChunkError).toEqual({
-            success: false,
-            error: 'chunk_failed',
-            errorCode: 'download_failed',
-        });
-        expect(ttsFinalize).toEqual({ success: true });
-        expect(ttsAbort).toEqual({ success: true });
         expect(sttUploadInit).toEqual({
             requestId: 'stt-upload-1',
             sizeBytes: 12,

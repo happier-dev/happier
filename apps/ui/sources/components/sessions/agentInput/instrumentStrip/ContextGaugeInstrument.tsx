@@ -10,10 +10,8 @@ import { formatPercent, formatTokenCount, formatTokenCountLong } from '@/utils/f
 import { t } from '@/text';
 
 import { AgentInputContentPopover } from '../components/AgentInputContentPopover';
-import { instrumentStripStyles } from './instrumentStripStyles';
+import { instrumentStripStyles, useInstrumentStripHitReach } from './instrumentStripStyles';
 import type { InstrumentStripContextModel } from './useInstrumentStripModel';
-
-const REFRESH_SHIMMER_MS = 300;
 
 export type ContextGaugeInstrumentProps = Readonly<{
     model: InstrumentStripContextModel;
@@ -35,29 +33,22 @@ export const ContextGaugeInstrument = React.memo(function ContextGaugeInstrument
     props: ContextGaugeInstrumentProps,
 ) {
     const anchorRef = React.useRef(null);
+    const hitReach = useInstrumentStripHitReach();
     const [open, setOpen] = React.useState(false);
-    const [refreshing, setRefreshing] = React.useState(false);
-    const refreshTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
-
-    React.useEffect(() => () => {
-        if (refreshTimer.current) clearTimeout(refreshTimer.current);
-    }, []);
-
     const handlePress = React.useCallback(() => {
         setOpen((previous) => {
             const next = !previous;
             if (next) {
                 props.onRefresh();
-                setRefreshing(true);
-                if (refreshTimer.current) clearTimeout(refreshTimer.current);
-                refreshTimer.current = setTimeout(() => setRefreshing(false), REFRESH_SHIMMER_MS);
             }
             return next;
         });
     }, [props]);
 
     const { model } = props;
-    const percentLabel = model.stale ? null : formatPercent(model.usedPct);
+    // Before the session has used any context the empty ring says so; a bare "0%" beside the quota
+    // ring's "0% left" read as a second, contradicting number (FIN-DESIGN-REVIEW M8).
+    const percentLabel = model.stale || model.usedTokens <= 0 ? null : formatPercent(model.usedPct);
 
     return (
         <>
@@ -73,6 +64,7 @@ export const ContextGaugeInstrument = React.memo(function ContextGaugeInstrument
                     isStreaming={props.isStreaming}
                     stale={model.stale}
                     onPress={handlePress}
+                    hitReach={hitReach}
                     testID={props.testID ?? 'session-instrument-context-gauge'}
                 />
                 {props.showPercentText && percentLabel ? (
@@ -88,7 +80,7 @@ export const ContextGaugeInstrument = React.memo(function ContextGaugeInstrument
                 maxWidthCap={340}
                 scrollEnabled={false}
                 testID="session-instrument-context-popover"
-                content={<ContextGaugePopoverContent model={model} refreshing={refreshing} />}
+                content={<ContextGaugePopoverContent model={model} />}
             />
         </>
     );
@@ -96,12 +88,10 @@ export const ContextGaugeInstrument = React.memo(function ContextGaugeInstrument
 
 const ContextGaugePopoverContent = React.memo(function ContextGaugePopoverContent(props: Readonly<{
     model: InstrumentStripContextModel;
-    refreshing: boolean;
 }>) {
     const { model } = props;
     const { theme } = useUnistyles();
     const styles = popoverStyles;
-    const dimmed = props.refreshing ? styles.shimmer : null;
 
     const percentText = model.stale ? t('instrument.contextGauge.staleNote') : formatPercent(model.usedPct);
     const windowText = typeof model.windowTokens === 'number'
@@ -125,7 +115,7 @@ const ContextGaugePopoverContent = React.memo(function ContextGaugePopoverConten
         <View style={styles.root}>
             <Text style={styles.title}>{t('instrument.contextGauge.popoverTitle')}</Text>
 
-            <View style={[styles.rows, dimmed]}>
+            <View style={styles.rows}>
                 <PopoverRow label={t('instrument.contextGauge.percentRow')} value={percentText} />
                 <PopoverRow
                     label={t('instrument.contextGauge.usedRow')}
@@ -155,7 +145,7 @@ const ContextGaugePopoverContent = React.memo(function ContextGaugePopoverConten
             </View>
 
             {model.categories && model.categories.length > 0 && categoriesTotal > 0 ? (
-                <View style={[styles.categories, dimmed]}>
+                <View style={styles.categories}>
                     <Text style={styles.subTitle}>{t('instrument.contextGauge.categoriesTitle')}</Text>
                     <View
                         style={styles.stackedBar}
@@ -213,9 +203,6 @@ const popoverStyles = StyleSheet.create((theme) => ({
         paddingVertical: 14,
         gap: theme.space.s12,
         minWidth: 200,
-    },
-    shimmer: {
-        opacity: 0.45,
     },
     title: {
         fontSize: 11,

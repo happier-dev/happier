@@ -1,4 +1,4 @@
-import { z } from 'zod/mini';
+import { z } from '../../../zodRuntimePolicy.js';
 import { isMap, parseDocument } from 'yaml';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { createStoredReadSchema } from '../../../json/storedReadSchema.js';
@@ -6,6 +6,7 @@ import { RegistryContentRefV1Schema, RegistryProvenanceV1Schema, WellKnownSkillR
 import { RegistryUpstreamV1Schema } from '../../../registries/registryUpstreamV1.js';
 import { SkillRuleV1Schema } from '../../../reach/reachRuleV1.js';
 import { ArtifactRevisionV1Schema } from '../../../artifacts/artifactRevisionV1.js';
+import { ArtifactSavedByV1Schema } from '../../../artifacts/artifactBinaryV1.js';
 import { SkillTrustV1Schema } from './skillTrustV1.js';
 import { SkillCostV1Schema } from './skillCostV1.js';
 import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '../../../plugins/contributionIdentity.js';
@@ -41,26 +42,71 @@ export const SkillProvenanceV1Schema = lazyZodSchema(() => z.discriminatedUnion(
 ]));
 export type SkillProvenanceV1 = z.infer<typeof SkillProvenanceV1Schema>;
 
+/** A source folder keeps its identity across catalog aliases and upstream revisions. */
+export function skillSourceIdentityV1(provenance: SkillProvenanceV1, siblingPath?: string): string | null {
+  if (provenance.kind === 'wellKnown') return JSON.stringify(['wellKnown', provenance.indexUrl, siblingPath ?? provenance.name]);
+  const ref = provenance.kind === 'registry' ? provenance.registry.ref : provenance.kind === 'link' ? provenance.ref : null;
+  if (ref?.kind === 'gitTree') return JSON.stringify(['gitTree', ref.repo, siblingPath ?? ref.path]);
+  if (ref?.kind === 'wellKnown') return JSON.stringify(['wellKnown', ref.indexUrl, siblingPath ?? ref.name]);
+  return null;
+}
+
+type HeldSkillEntry = Readonly<{ item: unknown; index: number }>;
+type HeldSkillIndex = {
+  length: number;
+  byRegistry: Map<string, HeldSkillEntry>;
+  bySourceId: Map<string, HeldSkillEntry>;
+  byUpload: Map<string, HeldSkillEntry>;
+};
+const heldSkillIndexCache = new WeakMap<readonly unknown[], HeldSkillIndex>();
+
+function indexHeldSkills<T extends Readonly<{ skillId: string; provenance: SkillProvenanceV1; name?: string; digest?: string }>>(
+  items: readonly T[],
+): HeldSkillIndex {
+  let index = heldSkillIndexCache.get(items);
+  if (!index || index.length > items.length) {
+    index = { length: 0, byRegistry: new Map(), bySourceId: new Map(), byUpload: new Map() };
+    heldSkillIndexCache.set(items, index);
+  }
+  for (let i = index.length; i < items.length; i += 1) {
+    const item = items[i]!;
+    const entry: HeldSkillEntry = { item, index: i };
+    if (item.provenance.kind === 'registry') {
+      const regKey = `${item.provenance.registry.sourceId}\0${item.provenance.registry.itemId}`;
+      if (!index.byRegistry.has(regKey)) index.byRegistry.set(regKey, entry);
+    }
+    const sourceId = skillSourceIdentityV1(item.provenance);
+    if (sourceId !== null && !index.bySourceId.has(sourceId)) index.bySourceId.set(sourceId, entry);
+    if (item.name !== undefined && item.digest !== undefined) {
+      const uploadKey = `${item.name}\0${item.digest}`;
+      if (!index.byUpload.has(uploadKey)) index.byUpload.set(uploadKey, entry);
+    }
+  }
+  index.length = items.length;
+  return index;
+}
+
 /** Shared Add identity: registry listings know their key; resolved imports also know their source/content. */
 export function findHeldSkillV1<T extends Readonly<{ skillId: string; provenance: SkillProvenanceV1; name?: string; digest?: string }>>(
   items: readonly T[],
   candidate: Readonly<{ registry: Readonly<{ sourceId: string; itemId: string }> }>
     | Readonly<{ provenance: SkillProvenanceV1; name: string; digest: string }>,
 ): T | null {
+  if (items.length === 0) return null;
   const provenance = 'provenance' in candidate ? candidate.provenance : null;
   const registry = 'registry' in candidate ? candidate.registry : provenance?.kind === 'registry' ? provenance.registry : null;
-  const ref = provenance?.kind === 'registry' ? provenance.registry.ref : provenance?.kind === 'link' ? provenance.ref : null;
-  return items.find(item => {
-    if (provenance?.kind === 'wellKnown' && item.provenance.kind === 'wellKnown')
-      return provenance.indexUrl === item.provenance.indexUrl && provenance.name === item.provenance.name;
-    if (registry && item.provenance.kind === 'registry'
-      && item.provenance.registry.sourceId === registry.sourceId && item.provenance.registry.itemId === registry.itemId) return true;
-    const heldRef = item.provenance.kind === 'registry' ? item.provenance.registry.ref : item.provenance.kind === 'link' ? item.provenance.ref : null;
-    if (ref?.kind === 'gitTree' && heldRef?.kind === 'gitTree') return ref.repo === heldRef.repo && ref.path === heldRef.path;
-    // Uploads have no stable source key. Compare current content, never the historical imported digest.
-    return 'provenance' in candidate && provenance?.kind === 'upload'
-      && item.name === candidate.name && item.digest === candidate.digest;
-  }) ?? null;
+  const sourceIdentity = provenance ? skillSourceIdentityV1(provenance) : null;
+  const isUpload = 'provenance' in candidate && provenance?.kind === 'upload';
+  const index = indexHeldSkills(items);
+  let best: HeldSkillEntry | undefined;
+  const consider = (hit: HeldSkillEntry | undefined) => {
+    if (hit && (!best || hit.index < best.index)) best = hit;
+  };
+  if (registry) consider(index.byRegistry.get(`${registry.sourceId}\0${registry.itemId}`));
+  if (sourceIdentity !== null) consider(index.bySourceId.get(sourceIdentity));
+  // Uploads have no stable source key. Compare current content, never the historical imported digest.
+  if (isUpload) consider(index.byUpload.get(`${candidate.name}\0${candidate.digest}`));
+  return (best?.item as T | undefined) ?? null;
 }
 export type ReadOnlySkillProvenanceV1 = Extract<SkillProvenanceV1, { kind: 'first_party' | 'plugin' }>;
 export function isReadOnlySkillProvenanceV1(provenance: SkillProvenanceV1): provenance is ReadOnlySkillProvenanceV1 {
@@ -98,6 +144,7 @@ export function decodeSkillRevisionV1(revision: string): Readonly<{ headerVersio
   return ArtifactRevisionV1Schema.parse({ headerVersion, bodyVersion });
 }
 export const SkillListItemV1Schema = lazyZodSchema(() => z.strictObject({
+  creator: z.optional(ArtifactSavedByV1Schema),
   skillId: z.string().check(z.minLength(1)), name: z.string().check(z.minLength(1)), description: z.nullable(z.string()), revision: SkillRevisionV1Schema,
   rules: z.array(SkillRuleV1Schema), trust: SkillTrustV1Schema, cost: SkillCostV1Schema,
   provenance: SkillProvenanceV1Schema, modified: z.boolean(), updatePolicy: z.enum(['manual', 'auto', 'pinned']), upstream: z.optional(RegistryUpstreamV1Schema),
@@ -113,8 +160,9 @@ export const SkillUnavailableItemV1Schema = lazyZodSchema(() => z.strictObject({
 export type SkillUnavailableItemV1 = z.infer<typeof SkillUnavailableItemV1Schema>;
 
 export const SKILL_NAME_PATTERN_V1 = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
+export const SkillNameV1Schema = lazyZodSchema(() => z.string().check(z.regex(SKILL_NAME_PATTERN_V1)));
 const SkillFrontmatterV1Schema = lazyZodSchema(() => z.object({
-  name: z.optional(z.string().check(z.regex(SKILL_NAME_PATTERN_V1))),
+  name: z.optional(SkillNameV1Schema),
   description: z.optional(z.string()),
   'disable-model-invocation': z.optional(z.boolean()),
   'user-invocable': z.optional(z.boolean()),

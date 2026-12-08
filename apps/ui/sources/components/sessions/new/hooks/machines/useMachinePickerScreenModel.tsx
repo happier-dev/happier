@@ -1,11 +1,12 @@
+import { useMachineFavorites } from '@/sync/store/settingsWriters';
 import * as React from 'react';
 import { useIsFocused } from '@react-navigation/native';
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
-import { AppHeaderCloseButton } from '@/components/navigation/AppHeaderCloseButton';
 import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
+import { useMachinePickerRouteOptions } from '@/components/sessions/new/navigation/machinePickerRouteOptions';
 
-import { useAllMachines, useAllSessionListRenderables, useSetting, useSettingMutable, useSettingsSelector } from '@/sync/domains/state/storage';
-import { useUnistyles } from 'react-native-unistyles';
+import { useAllSessionListRenderables, useSetting, useActiveMachineFacts } from '@/sync/domains/state/storage';
+import { useSettingsValues } from '@/sync/store/settingsReadHooks';
 import { t } from '@/text';
 import { getRecentMachinesFromSessions } from '@/utils/sessions/recentMachines';
 import { sync } from '@/sync/sync';
@@ -13,15 +14,14 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { prefetchMachineCapabilities } from '@/hooks/server/useMachineCapabilitiesCache';
 import { invalidateMachineEnvPresence } from '@/hooks/machine/useMachineEnvPresence';
 import { CAPABILITIES_REQUEST_NEW_SESSION } from '@/capabilities/requests';
-import { HeaderTitleWithAction } from '@/components/navigation/HeaderTitleWithAction';
 import { useServerScopedMachineOptions } from '@/components/sessions/new/hooks/machines/useServerScopedMachineOptions';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { buildNewSessionPickerFallbackHref, pickNewSessionRouteParams, setNewSessionPickerReturnParams } from '@/components/sessions/new/navigation/setNewSessionPickerReturnParams';
+import { useNewSessionPickerReturnHost } from '@/components/sessions/new/navigation/newSessionEntry';
 import { NewSessionMachineSelectionContent } from '@/components/sessions/new/components/NewSessionMachineSelectionContent';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useNewSessionServerTargetState } from '@/components/sessions/new/hooks/serverTarget/useNewSessionServerTargetState';
 import { useNewSessionActiveServerSource } from '@/components/sessions/new/hooks/serverTarget/useNewSessionActiveServerSource';
-import { useNewSessionPickerRoutePresentation } from '@/components/sessions/new/navigation/newSessionContainedModalScreen';
 import { invalidateMachinePoolProjection } from '@/sync/engine/machines/machinePoolProjection';
 import { useHomeViewSelectionSettings } from '@/hooks/server/useHomeViewSelectionSettings';
 import { useMachinePoolSelection } from '@/components/sessions/new/hooks/machines/useMachinePoolSelection';
@@ -49,51 +49,10 @@ import { peekTempData, type NewSessionData } from '@/utils/sessions/tempDataStor
 import { useServerCredentialAccountScopeResolution, useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import type { ManagedMachineDestinationProjection, ManagedMachineSelectionDraft } from '@/components/sessions/new/components/machineSelection/managedMachineSelection';
 
-function useMachinePickerScreenOptions(params: Readonly<{
-    title: string;
-    onBack: () => void;
-    onRefresh: () => void;
-    isRefreshing: boolean;
-    theme: { colors: { chrome: { header: { foreground: string } }; text: { secondary: string } } };
-}>) {
-    // K2 picker route chrome: the native title plus Cancel, nothing else above the list.
-    const headerLeft = React.useCallback(() => (
-        <AppHeaderCloseButton
-            testID="new-session-machine-picker-cancel"
-            appearance="text"
-            onPress={params.onBack}
-        />
-    ), [params.onBack]);
-
-    const headerTitle = React.useCallback(({ tintColor }: { children: string; tintColor?: string }) => (
-        <HeaderTitleWithAction
-            title={params.title}
-            tintColor={tintColor ?? params.theme.colors.chrome.header.foreground}
-            actionLabel={t('common.refresh')}
-            actionIconName="arrow-clockwise"
-            actionColor={params.theme.colors.text.secondary}
-            actionDisabled={params.isRefreshing}
-            actionLoading={params.isRefreshing}
-            onActionPress={params.onRefresh}
-        />
-    ), [params.isRefreshing, params.onRefresh, params.theme.colors.chrome.header.foreground, params.theme.colors.text.secondary, params.title]);
-    const presentation = useNewSessionPickerRoutePresentation();
-
-    return React.useMemo(() => ({
-        headerShown: true,
-        title: params.title,
-        headerTitle,
-        headerBackTitle: t('common.back'),
-        presentation,
-        headerLeft,
-    }), [headerLeft, headerTitle, params.title, presentation]);
-}
-
 export function useMachinePickerScreenModel() {
     const isFocused = useIsFocused();
-    const reachabilityRevision = useMachineReachabilityRevision();
-    const { theme } = useUnistyles();
     const router = useRouter();
+    const returnToHost = useNewSessionPickerReturnHost();
     const navigation = useNavigation();
     const params = useLocalSearchParams<{
         agentType?: string;
@@ -118,18 +77,18 @@ export function useMachinePickerScreenModel() {
         () => buildNewSessionPickerFallbackHref(currentRouteParams),
         [currentRouteParams],
     );
-    const accountSettings = useSettingsSelector((settings) => ({
-        serverSelectionGroups: settings.serverSelectionGroups,
-        serverSelectionActiveTargetKind: settings.serverSelectionActiveTargetKind,
-        serverSelectionActiveTargetId: settings.serverSelectionActiveTargetId,
-    }));
+    const accountSettings = useSettingsValues([
+        'serverSelectionGroups',
+        'serverSelectionActiveTargetKind',
+        'serverSelectionActiveTargetId',
+    ]);
     const homeViewSelectionSettings = useHomeViewSelectionSettings();
     const settings = React.useMemo(() => ({ ...accountSettings, ...homeViewSelectionSettings }), [accountSettings, homeViewSelectionSettings]);
     const activeServerSource = useNewSessionActiveServerSource();
-    const machines = useAllMachines();
+    const machines = useActiveMachineFacts();
     const sessions = useAllSessionListRenderables();
     const useMachinePickerSearch = useSetting('useMachinePickerSearch');
-    const [favoriteMachines, setFavoriteMachines] = useSettingMutable('favoriteMachines');
+    const [favoriteMachines, toggleFavoriteMachineId] = useMachineFavorites();
 
     const [isRefreshing, setIsRefreshing] = React.useState(false);
     const [refreshToken, setRefreshToken] = React.useState(0);
@@ -223,7 +182,7 @@ export function useMachinePickerScreenModel() {
         createTemporaryComputerCreatorDependencies({
             teamCredentialServerId: selectedServerId,
             teamCredentialResources: pickerTeamCredentialCatalog.resources,
-            currentTeamCredentialResourceKeys: pickerTeamCredentialCatalog.currentResourceKeys,
+            teamCredentialResourceStatusByKey: pickerTeamCredentialCatalog.resourceStatusByKey,
             // The picker never launches, so it holds no model selection. Only the
             // Agent/artifact/broker intersection decides whether the row is real.
             selectedTeamCredentialModel: null,
@@ -235,7 +194,7 @@ export function useMachinePickerScreenModel() {
             projectedAgentsById: {},
             installedPluginPackagesById: {},
         })
-    ), [pickerTeamCredentialCatalog.currentResourceKeys, pickerTeamCredentialCatalog.resources, selectedServerId]);
+    ), [pickerTeamCredentialCatalog.resourceStatusByKey, pickerTeamCredentialCatalog.resources, selectedServerId]);
     const temporaryComputerAvailability = useTemporaryComputerAvailability({
         serverId: selectedServerId,
         accountScope: selectedAccountScope,
@@ -265,6 +224,7 @@ export function useMachinePickerScreenModel() {
         ? temporaryComputerAvailability.artifacts.length
         : 0;
     const scopesByServerId = useServerCredentialAccountScopeBindings(serverScopedMachineGroups.map(group => group.serverId));
+    const reachabilityRevision = useMachineReachabilityRevision(isFocused, [...scopesByServerId.values()].map(binding => binding.scope));
     const machineDestinationModel = React.useMemo(() => buildMachineDestinationModel({
         scopesByServerId,
         purpose: 'session',
@@ -343,10 +303,6 @@ export function useMachinePickerScreenModel() {
         fireAndForget(handleRefresh(false), { tag: 'MachinePickerScreen.refreshMachines' });
     }, [handleRefresh]);
 
-    React.useEffect(() => {
-        fireAndForget(sync.refreshMachinesThrottled({ staleMs: 0, force: true }), { tag: 'MachinePickerScreen.refreshDestinationsOnMount' });
-    }, [destinationServerIds]);
-
     const commitExactMachine = React.useCallback((
         machineId: string,
         resolvedServerId: string | null,
@@ -366,6 +322,7 @@ export function useMachinePickerScreenModel() {
                 path: undefined,
             },
             currentParams: currentRouteParams,
+            returnToHost,
             replaceParams: {
                 ...(dataId ? { dataId } : {}),
                 machineId,
@@ -376,7 +333,7 @@ export function useMachinePickerScreenModel() {
         if (returnMode === 'dispatch') {
             safeRouterBack({ router, navigation, fallbackHref: pickerFallbackHref });
         }
-    }, [activeServerId, currentRouteParams, navigation, params.dataId, pickerFallbackHref, router, selectedServerId]);
+    }, [returnToHost, activeServerId, currentRouteParams, navigation, params.dataId, pickerFallbackHref, router, selectedServerId]);
 
     const poolSelection = useMachinePoolSelection({
         requestKey: typeof params.draftId === 'string' ? params.draftId : '',
@@ -417,6 +374,7 @@ export function useMachinePickerScreenModel() {
                 spawnServerId: selectedServerId,
             },
             currentParams: currentRouteParams,
+            returnToHost,
             replaceParams: {
                 machineId: undefined,
                 machinePoolId: undefined,
@@ -426,7 +384,7 @@ export function useMachinePickerScreenModel() {
         if (returnMode === 'dispatch') {
             safeRouterBack({ router, navigation, fallbackHref: pickerFallbackHref });
         }
-    }, [currentRouteParams, navigation, pickerFallbackHref, poolSelection.cancelPendingSelection, router, selectedServerId]);
+    }, [returnToHost, currentRouteParams, navigation, pickerFallbackHref, poolSelection.cancelPendingSelection, router, selectedServerId]);
 
     const handleSelectMachine = React.useCallback((machine: typeof machines[0] & { serverId?: string }) => {
         poolSelection.cancelPendingSelection();
@@ -434,28 +392,29 @@ export function useMachinePickerScreenModel() {
         commitExactMachine(machine.id, machineServerId || selectedServerId || activeServerId);
     }, [activeServerId, commitExactMachine, poolSelection.cancelPendingSelection, selectedServerId]);
 
-    const handleSelectManagedMachine = React.useCallback((draft: ManagedMachineSelectionDraft) => {
+    const handleSelectManagedMachine = React.useCallback((draft: ManagedMachineSelectionDraft, options?: NewSessionData['managedMachineUseOptions']) => {
         if (!selectedServerId || draft.selection.homeId !== targetServerProfile?.serverIdentityId) return;
         poolSelection.cancelPendingSelection();
-        const returnMode = setNewSessionPickerReturnParams({ navigation, router, managedMachineSelection: draft,
+        const returnMode = setNewSessionPickerReturnParams({ navigation, router, managedMachineSelection: draft, managedMachineUseOptions: options,
             routeParams: { machineId: undefined, machinePoolId: undefined, spawnServerId: selectedServerId },
             currentParams: currentRouteParams,
+            returnToHost,
             replaceParams: { machineId: undefined, machinePoolId: undefined, spawnServerId: selectedServerId },
         });
         if (returnMode === 'dispatch') safeRouterBack({ router, navigation, fallbackHref: pickerFallbackHref });
-    }, [currentRouteParams, navigation, pickerFallbackHref, poolSelection.cancelPendingSelection, router, selectedServerId, targetServerProfile]);
+    }, [returnToHost, currentRouteParams, navigation, pickerFallbackHref, poolSelection.cancelPendingSelection, router, selectedServerId, targetServerProfile]);
 
     const handleBack = React.useCallback(() => {
         poolSelection.cancelPendingSelection();
         safeRouterBack({ router, navigation, fallbackHref: pickerFallbackHref });
     }, [navigation, pickerFallbackHref, poolSelection.cancelPendingSelection, router]);
 
-    const screenOptions = useMachinePickerScreenOptions({
+    const screenOptions = useMachinePickerRouteOptions({
         title: t('newSession.selectMachineTitle'),
+        cancelTestID: 'new-session-machine-picker-cancel',
         onBack: handleBack,
         onRefresh: handleRefreshPress,
         isRefreshing,
-        theme,
     });
 
     React.useEffect(() => {
@@ -484,12 +443,8 @@ export function useMachinePickerScreenModel() {
     }, [favoriteMachines, machinesForSelectedServer]);
 
     const onToggleFavorite = React.useCallback((machine: Machine) => {
-        const isInFavorites = favoriteMachines.includes(machine.id);
-        setFavoriteMachines(isInFavorites
-            ? favoriteMachines.filter((id: string) => id !== machine.id)
-            : [...favoriteMachines, machine.id],
-        );
-    }, [favoriteMachines, setFavoriteMachines]);
+        toggleFavoriteMachineId(machine.id);
+    }, [toggleFavoriteMachineId]);
 
     const temporaryComputerSelections = React.useMemo(() => buildTemporaryComputerSelectionRows({
         serverId: selectedServerId,
@@ -526,6 +481,7 @@ export function useMachinePickerScreenModel() {
             temporaryComputers={temporaryComputerSelections}
             selectedManagedMachine={restoredManagedMachine}
             onSelectManagedMachine={handleSelectManagedMachine}
+            allowManagedMachinePrewarm
             onManagedMachineProjection={receiveManagedProjection}
             poolSelectionStatus={poolSelection.status}
             onRefreshMachines={handleRefreshMachinesPress}

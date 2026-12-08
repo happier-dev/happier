@@ -1,5 +1,8 @@
 import * as React from 'react';
-import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
+import { runStepMove } from '@/components/ui/motion/stepMotion/StepMotionStage';
+import { useLocalSearchParams, useNavigation } from 'expo-router';
+import { resolvePostAuthLanding } from '@/components/onboarding/state/resolvePostAuthLanding';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 
 import { TeamAuthEntrySurface } from '@/components/teams/entry/TeamAuthEntrySurface';
 import type { TeamAuthEntrySelection } from '@/components/teams/entry/TeamAuthEntrySurface';
@@ -8,23 +11,57 @@ import { teamSessionsPath } from '@/components/settings/teams/teamsRoutes';
 import { HomeAuthenticationFlow } from '@/components/account/auth/HomeAuthenticationFlow';
 import { TeamAuthenticationStep } from '@/components/teams/entry/TeamAuthenticationStep';
 import { projectTeamAuthSelection } from '@/components/teams/entry/teamAuthAction';
-import { teamSignInReturnPath, useTeamSignInHome } from '@/components/teams/entry/teamSignInHome';
+import { resolveTeamSignInDestination, teamSignInReturnPath, useTeamSignInHome, type TeamSignInHome } from '@/components/teams/entry/teamSignInHome';
+import { AccountCredentialJourney } from '@/components/account/auth/AccountCredentialJourney';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { HomeCredentialUnreadableCard } from '@/components/sessions/access/UnboundSessionHomeScopeCard';
 import { t } from '@/text';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import type { TeamInvitationPostAuthContinuationV1 } from '@happier-dev/protocol/teams';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { TeamJoinScreen } from '@/components/teams/join/TeamJoinScreen';
-import { TeamEntryShell } from '@/components/teams/entry/TeamEntryShell';
+import { UnauthenticatedRouteShell } from '@/components/onboarding/unauthShell';
+import { UnauthenticatedRouteStep, type AuthRouteStepAction } from '@/components/onboarding/ui/AuthRouteStepFrame';
+import type { IconName } from '@/components/ui/icons/Icon';
+import { StepMark } from '@/components/onboarding/unauthShell/StepMark';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
+import { openAddHome } from '@/components/homes/add/openAddHome';
 
 function TeamSignInStateShell(props: Readonly<{
     children: React.ReactNode;
     stepId: string;
     onBack: () => void;
 }>) {
-    return <TeamEntryShell testID="team-sign-in-shell" stepId={props.stepId} onBack={props.onBack}>{props.children}</TeamEntryShell>;
+    return <UnauthenticatedRouteShell testID="team-sign-in-shell" stepId={props.stepId} onBack={props.onBack}>{props.children}</UnauthenticatedRouteShell>;
+}
+
+/** A terminal answer about this Team link or its Home, read as one step like Team join's. */
+function TeamSignInStateStep(props: Readonly<{
+    stepId: string;
+    testID: string;
+    title: string;
+    subtitle: string;
+    onBack: () => void;
+    primary?: AuthRouteStepAction;
+    secondary?: AuthRouteStepAction;
+    /** Which dead end it is, as the mark over the heading (the same glyphs as the join route's dead ends). */
+    glyph: IconName;
+}>) {
+    return (
+        <UnauthenticatedRouteStep
+            shellTestID="team-sign-in-shell"
+            stepId={props.stepId}
+            testID={props.testID}
+            title={props.title}
+            subtitle={props.subtitle}
+            onBack={props.onBack}
+            primary={props.primary}
+            secondary={props.secondary}
+            mark={<StepMark iconName={props.glyph} />}
+            status
+        />
+    );
 }
 
 /**
@@ -40,31 +77,43 @@ export default function TeamSignInRoute() {
         serverId?: string | string[];
         target?: string | string[];
         postAuthInvitation?: string | string[];
+        returnTo?: string | string[];
     }>();
     const teamId = firstRouteParam(params.teamId);
     const serverId = firstRouteParam(params.serverId);
     const carrier = firstRouteParam(params.target);
     const expectsPostAuthInvitation = firstRouteParam(params.postAuthInvitation) === '1';
+    const origin = firstRouteParam(params.returnTo);
+    const home = useTeamSignInHome({ carrier, serverId });
     // Expo Router updates a mounted dynamic route's params in place, so a second Team
     // link arrives without a remount. Every state below is bound to ONE Team + Home
     // authority — the claimed post-auth continuation most of all — so the body is keyed
     // by that authority instead of being reset field by field.
     return (
+        <AccountCredentialJourney request={home.kind === 'resolved' && home.savedProfileId && !expectsPostAuthInvitation
+            ? { kind: 'team', teamId, profileRef: home.savedProfileId }
+            : null}>
         <TeamSignInRouteBody
             key={`${teamId}\u0000${carrier || serverId}`}
             teamId={teamId}
             serverId={serverId}
             carrier={carrier}
             expectsPostAuthInvitation={expectsPostAuthInvitation}
+            origin={origin}
+            home={home}
         />
+        </AccountCredentialJourney>
     );
 }
 
-function TeamSignInRouteBody({ teamId, serverId, carrier, expectsPostAuthInvitation }: Readonly<{
+function TeamSignInRouteBody({ teamId, serverId, carrier, expectsPostAuthInvitation, origin, home }: Readonly<{
     teamId: string;
     serverId: string;
     carrier: string;
     expectsPostAuthInvitation: boolean;
+    /** The in-app page that asked this member to meet the Team's sign-in rule; empty when opened any other way. */
+    origin: string;
+    home: TeamSignInHome;
 }>) {
     const router = useRouter();
     const navigation = useNavigation();
@@ -75,7 +124,6 @@ function TeamSignInRouteBody({ teamId, serverId, carrier, expectsPostAuthInvitat
     // carrier in place through the same Homes acquisition flow the join screen
     // consumes, and re-resolves when somebody adopts the Home from the recovery
     // action below, so neither case leaves this page stranded.
-    const home = useTeamSignInHome({ carrier, serverId });
     const savedProfileId = home.kind === 'resolved' ? home.savedProfileId : null;
     const scopeResolution = useServerCredentialAccountScopeResolution(savedProfileId);
     const [selection, setSelection] = React.useState<TeamAuthEntrySelection | null>(null);
@@ -87,6 +135,14 @@ function TeamSignInRouteBody({ teamId, serverId, carrier, expectsPostAuthInvitat
      * second one.
      */
     const [recoveringIdentity, setRecoveringIdentity] = React.useState(false);
+    // The only accepted method opened in place on the Team page (`renderChosenMethod`). Like a chosen step, it keeps
+    // its page while the credential it just saved re-resolves the scope, so the sign-in can return where it began.
+    const methodInPlaceRef = React.useRef(false);
+    const lastBoundScopeRef = React.useRef<ServerAccountScope | null>(null);
+    if (scopeResolution.kind === 'bound') lastBoundScopeRef.current = scopeResolution.scope;
+    const heldScope = scopeResolution.kind === 'bound'
+        ? scopeResolution.scope
+        : scopeResolution.kind === 'resolving' && methodInPlaceRef.current ? lastBoundScopeRef.current : null;
     const selected = selection ? projectTeamAuthSelection(selection) : null;
     const [postAuthState, setPostAuthState] = React.useState<
         | Readonly<{ kind: 'loading' }>
@@ -131,18 +187,16 @@ function TeamSignInRouteBody({ teamId, serverId, carrier, expectsPostAuthInvitat
     // while a Home it simply has not adopted is the ordinary first-device case.
     if (!teamId || home.kind === 'unresolved' || home.kind === 'ambiguous') {
         return (
-            <TeamSignInStateShell stepId="unknown-target" onBack={goBackHome}>
-                <SurfaceStateCard
-                    testID={home.kind === 'ambiguous'
-                        ? 'team-sign-in-ambiguous-home'
-                        : 'team-sign-in-unknown-target'}
-                    kind="unavailable"
-                    title={t('teams.entry.unknownTargetTitle')}
-                    reason={t('teams.entry.unknownTargetBody')}
-                    action={{ label: t('common.back'), onPress: goBackHome }}
-                    accessibilitySemantics="status"
-                />
-            </TeamSignInStateShell>
+            <TeamSignInStateStep
+                stepId="unknown-target"
+                testID={home.kind === 'ambiguous'
+                    ? 'team-sign-in-ambiguous-home'
+                    : 'team-sign-in-unknown-target'}
+                title={t('teams.entry.unknownTargetTitle')}
+                subtitle={t('teams.entry.unknownTargetBody')}
+                glyph="link-break"
+                onBack={goBackHome}
+            />
         );
     }
     // Nothing is asked of any endpoint until the acquisition owner has proven
@@ -162,36 +216,36 @@ function TeamSignInRouteBody({ teamId, serverId, carrier, expectsPostAuthInvitat
     }
     if (home.kind === 'acquisition_failed') {
         return (
-            <TeamSignInStateShell stepId="unreachable-home" onBack={goBackHome}>
-                <SurfaceStateCard
-                    testID="team-sign-in-unreachable-home"
-                    kind="unavailable"
-                    title={t('teams.join.unknownHomeTitle')}
-                    reason={t('server.notificationAddServerHint')}
-                    action={{ label: t('common.retry'), onPress: home.retry }}
-                    secondaryAction={{ label: t('server.addServerTitle'), onPress: () => router.push('/server') }}
-                    accessibilitySemantics="status"
-                />
-            </TeamSignInStateShell>
+            <TeamSignInStateStep
+                stepId="unreachable-home"
+                testID="team-sign-in-unreachable-home"
+                title={t('teams.join.unknownHomeTitle')}
+                subtitle={t('teams.join.unknownHomeBody')}
+                glyph="house"
+                onBack={goBackHome}
+                primary={{ testID: 'team-sign-in-unreachable-home-action', label: t('common.retry'), onPress: home.retry }}
+                secondary={{ testID: 'team-sign-in-unreachable-home-secondary-action', label: t('server.addServerTitle'), onPress: () => openAddHome(router) }}
+            />
         );
     }
     if (home.kind === 'unknown_home') {
         return (
-            <TeamSignInStateShell stepId="unknown-home" onBack={goBackHome}>
-                <SurfaceStateCard
-                    testID="team-sign-in-add-home"
-                    kind="unavailable"
-                    title={t('teams.join.unknownHomeTitle')}
-                    reason={t('server.notificationAddServerHint')}
-                    action={{ label: t('server.addServerTitle'), onPress: () => router.push('/server') }}
-                    accessibilitySemantics="status"
-                />
-            </TeamSignInStateShell>
+            <TeamSignInStateStep
+                stepId="unknown-home"
+                testID="team-sign-in-add-home"
+                title={t('teams.join.unknownHomeTitle')}
+                glyph="house"
+                subtitle={t('teams.join.unknownHomeBody')}
+                onBack={goBackHome}
+                primary={{ testID: 'team-sign-in-add-home-action', label: t('server.addServerTitle'), onPress: () => openAddHome(router) }}
+            />
         );
     }
     // Only a Home with a local credential has a scope to wait for. A Home this
     // device addresses but has not signed in to is simply an anonymous visit.
-    if (savedProfileId !== null && scopeResolution.kind === 'resolving') {
+    // A sign-in in progress keeps its step: the credential it just saved re-resolves this scope, and
+    // replacing the step with a wait would end the sign-in before it can return to where it was opened from.
+    if (savedProfileId !== null && scopeResolution.kind === 'resolving' && !selection && !heldScope) {
         return (
             <TeamSignInStateShell stepId="resolving-account" onBack={goBackHome}>
                 <SurfaceStateCard
@@ -231,16 +285,14 @@ function TeamSignInRouteBody({ teamId, serverId, carrier, expectsPostAuthInvitat
             </TeamSignInStateShell>
         );
         if (postAuthState.kind === 'unavailable') return (
-            <TeamSignInStateShell stepId="post-auth-unavailable" onBack={goBackHome}>
-                <SurfaceStateCard
-                    testID="team-sign-in-post-auth-unavailable"
-                    kind="unavailable"
-                    title={t('teams.join.inactiveTitle')}
-                    reason={t('teams.join.askForNew')}
-                    action={{ label: t('common.back'), onPress: goBackHome }}
-                    accessibilitySemantics="status"
-                />
-            </TeamSignInStateShell>
+            <TeamSignInStateStep
+                stepId="post-auth-unavailable"
+                testID="team-sign-in-post-auth-unavailable"
+                title={t('teams.join.inactiveTitle')}
+                subtitle={t('teams.join.askForNew')}
+                glyph="link"
+                onBack={goBackHome}
+            />
         );
         return (
             <TeamJoinScreen
@@ -255,44 +307,72 @@ function TeamSignInRouteBody({ teamId, serverId, carrier, expectsPostAuthInvitat
         carrier,
         serverId,
         postAuthInvitation: expectsPostAuthInvitation,
+        returnTo: origin,
     });
-    if (selection && selected) {
+    // Opened from a refusal in the app: success goes back to that page (admitted as an in-app path only, else the
+    // Team's page), where the same Share or Start now succeeds. Any other entry keeps this page's own continuation.
+    const homeServerId = savedProfileId ?? serverId;
+    const destination = origin && homeServerId
+        ? resolveTeamSignInDestination({ teamId, serverId: homeServerId, returnTo: origin })
+        : null;
+    const leaveMethod = () => runStepMove({ layer: 'workflow', kind: 'back', commit: () => setSelection(null) });
+    const selectMethod = (next: TeamAuthEntrySelection) =>
+        runStepMove({ layer: 'workflow', kind: 'step', commit: () => setSelection(next) });
+    const recoverIdentity = (recovering: boolean) => runStepMove({
+        layer: 'workflow', kind: recovering ? 'step' : 'back', commit: () => setRecoveringIdentity(recovering),
+    });
+    // One method's own step, whether chosen from the list or opened in place when it is the only accepted one.
+    const renderMethodFlow = (chosen: TeamAuthEntrySelection, onBack: () => void) => {
+        const chosenAction = projectTeamAuthSelection(chosen);
+        if (!chosenAction) return null;
         // A Home-origin mTLS action still needs the exact Team-bound native
         // continuation. Unlike ordinary Home mTLS, the native callback must
         // return to this Team without inferring it from the focused Home or
         // manufacturing membership authority.
-        const requiresTeamContinuation = selection.action.origin === 'team'
-            || selected.execution.kind === 'mtls';
+        const requiresTeamContinuation = chosen.action.origin === 'team'
+            || chosenAction.execution.kind === 'mtls';
         return (
-            <TeamAuthenticationStep selection={selection} onBack={() => setSelection(null)}>
-                <HomeAuthenticationFlow
-                    target={home.target}
-                    actions={[selected]}
-                    openChosenAction
-                    returnTo={returnTo}
-                    teamAdmission={requiresTeamContinuation ? {
-                        teamId: selection.teamId,
-                        accountSelection: recoveringIdentity ? 'another' : 'current',
-                    } : undefined}
-                    onAuthenticated={() => router.replace(returnTo)}
-                    onBack={() => setSelection(null)}
-                />
+            <HomeAuthenticationFlow
+                target={home.target}
+                actions={[chosenAction]}
+                openChosenAction
+                returnTo={returnTo}
+                teamAdmission={requiresTeamContinuation ? {
+                    teamId: chosen.teamId,
+                    accountSelection: recoveringIdentity ? 'another' : 'current',
+                } : undefined}
+                onAuthenticated={() => resolvePostAuthLanding({
+                    replace: router.replaceAdmitted, teamContinuation: destination ?? returnTo, revealHome: router.replace,
+                })}
+                onBack={onBack}
+            />
+        );
+    };
+    if (selection && selected) {
+        return (
+            <TeamAuthenticationStep selection={selection} onBack={leaveMethod}>
+                {renderMethodFlow(selection, leaveMethod)}
             </TeamAuthenticationStep>
         );
     }
-    if (scopeResolution.kind === 'bound' && !recoveringIdentity) return (
+    if (heldScope && !recoveringIdentity) return (
         <TeamAuthEntrySurface
             teamId={teamId}
             target={home.target}
             onBack={goBackHome}
-            accountScope={scopeResolution.scope}
+            accountScope={heldScope}
             accountServiceReturnTo={returnTo}
-            onContinue={() => router.replace(teamSessionsPath({
-                serverId: scopeResolution.scope.serverId,
+            {...(destination ? { purpose: 'sign_in_rule' as const } : {})}
+            renderChosenMethod={(chosen) => {
+                methodInPlaceRef.current = true;
+                return renderMethodFlow(chosen, goBackHome);
+            }}
+            onContinue={() => router.replace(destination ?? teamSessionsPath({
+                serverId: heldScope.serverId,
                 teamId,
             }))}
-            onRecoverIdentity={() => setRecoveringIdentity(true)}
-            onSelectAction={(next) => setSelection(next)}
+            onRecoverIdentity={() => recoverIdentity(true)}
+            onSelectAction={selectMethod}
         />
     );
     return (
@@ -301,8 +381,8 @@ function TeamSignInRouteBody({ teamId, serverId, carrier, expectsPostAuthInvitat
             target={home.target}
             onBack={goBackHome}
             accountServiceReturnTo={returnTo}
-            onUseCurrentAccount={recoveringIdentity ? () => setRecoveringIdentity(false) : undefined}
-            onSelectAction={(next) => setSelection(next)}
+            onUseCurrentAccount={recoveringIdentity ? () => recoverIdentity(false) : undefined}
+            onSelectAction={selectMethod}
         />
     );
 }

@@ -9,6 +9,7 @@ import { createProviderErrorV1 } from '../providers/errors.js';
 import {
   DaemonProviderModelsRequestV1Schema,
   DaemonProviderModelsResponseV1Schema,
+  DaemonProviderModelRowV1Schema,
   DaemonProviderModelLoadRequestV1Schema,
   DaemonProviderProbeRequestV1Schema,
   DaemonProviderProbeResponseV1Schema,
@@ -35,6 +36,29 @@ import {
   DaemonProviderProfileMigrationConflictConfirmResponseV1Schema,
 } from './providers.js';
 import { RPC_METHODS } from './methods.js';
+
+
+it('admits content-free Action-purpose source eligibility without a model application', () => {
+  const request = {
+    machineId: 'machine-1', teamId: 'team-1', resourceId: 'resource-1', expectedResourceRevision: 3,
+    source: { v: 1, kind: 'connected_account', target: { kind: 'account',
+      account: { service: { pluginId: 'example.cloud', localId: 'cloud' }, accountId: 'cloud-account' } },
+      credentialIncarnation: 'credential-1' },
+    scope: 'action_purpose',
+    purpose: { consumer: { pluginId: 'example.cloud', localId: 'machine' }, purpose: 'cloud-api' },
+  };
+  expect(DaemonProviderTeamCredentialBrokerEligibilityRequestV1Schema.safeParse(request).success).toBe(true);
+  expect(DaemonProviderTeamCredentialBrokerEligibilityRequestV1Schema.safeParse({ ...request, purpose: undefined }).success).toBe(false);
+  expect(DaemonProviderTeamCredentialBrokerEligibilityRequestV1Schema.safeParse({ ...request, modelId: 'unrelated-model' }).success).toBe(false);
+});
+
+it('binds optional inference metadata to its exact source catalog model row', () => {
+  const row = { id: 'exact-model', source: 'static', stale: false, loadState: 'unknown', visibility: 'visible',
+    descriptor: { id: 'exact-model', name: 'Exact model', contextWindowTokens: 32,
+      inlineCompletion: { operationId: 'fim', tokenAccounting: 'utf8-bytes', promptOverheadTokens: 3 } } };
+  expect(DaemonProviderModelRowV1Schema.safeParse(row).success).toBe(true);
+  expect(DaemonProviderModelRowV1Schema.safeParse({ ...row, descriptor: { ...row.descriptor, id: 'other-model' } }).success).toBe(false);
+});
 
 function reviewedLegacyProfileMapping() {
   return {
@@ -71,16 +95,28 @@ function reviewedLegacyProfileMapping() {
 }
 
 describe('provider machine RPC contracts', () => {
+  it('admits native metadata only for an exact private Provider source catalog request', () => {
+    const request = { machineId: 'machine-1', agentTargetKey: 'agent:happier.agent.codex/codex',
+      sourceCatalog: true, providerConnection: { connectionId: 'pc_source',
+        expectedConnectionSecurityFingerprint: `connection-security:v1:${'a'.repeat(43)}` },
+      nativeSource: { resourceId: 'resource-1', expectedResourceRevision: 2 } };
+    expect(DaemonProviderModelProjectionRequestV1Schema.safeParse(request).success).toBe(true);
+    for (const invalid of [{ ...request, sourceCatalog: undefined }, { ...request, providerConnection: undefined },
+      { ...request, includeDirectMaterialization: true },
+      { ...request, nativeSource: { ...request.nativeSource, headers: { authorization: 'forbidden' } } }]) {
+      expect(DaemonProviderModelProjectionRequestV1Schema.safeParse(invalid).success).toBe(false);
+    }
+  });
   it('admits revision-checked gateway configuration edits and explicit reset through the existing update request', () => {
     const request = {
       action: 'update', connectionId: 'pc_gateway', machineId: 'machine-a', expectedRevision: 2,
       gatewayPlacement: { kind: 'machine', machineId: 'hub-a' },
-      claudeHelperModels: { fast: 'fast-model', strongest: 'strong-model' },
+      roleModels: { fast: 'fast-model', strongest: 'strong-model' },
     } as const;
     expect(DaemonProviderConnectionMutationRequestV1Schema.parse(request)).toEqual(request);
     expect(DaemonProviderConnectionMutationRequestV1Schema.parse({
-      ...request, gatewayPlacement: null, claudeHelperModels: null,
-    })).toMatchObject({ gatewayPlacement: null, claudeHelperModels: null });
+      ...request, gatewayPlacement: null, roleModels: null,
+    })).toMatchObject({ gatewayPlacement: null, roleModels: null });
     expect(DaemonProviderConnectionMutationRequestV1Schema.safeParse({
       ...request, gatewayPlacement: { kind: 'machine', machineId: 'hub-a', port: 8317 },
     }).success).toBe(false);
@@ -263,12 +299,12 @@ describe('provider machine RPC contracts', () => {
     }).success).toBe(false);
   });
 
-  it('rejects successful probe responses above the canonical catalog limit', () => {
+  it('preserves successful probe responses beyond the retired catalog count', () => {
     expect(DaemonProviderProbeResponseV1Schema.safeParse({
       status: 'success',
       models: Array.from({ length: 5_001 }, (_, index) => ({ id: `provider-model-${index}` })),
       requestFingerprint: `probe-request:v1:${'a'.repeat(43)}`,
-    }).success).toBe(false);
+    }).success).toBe(true);
   });
 
   it('describes a closed built-in authoring review without granting the browser endpoint authority', () => {
@@ -504,10 +540,10 @@ describe('provider machine RPC contracts', () => {
       action: 'bindSecret', machineId: 'machine-1', connectionId: 'pc_1',
       credentialSlotId: 'apiKey', savedSecretId: null, scope: 'account',
     })).toMatchObject({ action: 'bindSecret', savedSecretId: null });
-    expect(DaemonProviderConnectionMutationRequestV1Schema.safeParse({
+    expect(DaemonProviderConnectionMutationRequestV1Schema.parse({
       action: 'bindSecret', machineId: 'machine-1', connectionId: 'pc_1',
       credentialSlotId: 'otherKey', savedSecretId: null, scope: 'account',
-    }).success).toBe(false);
+    })).toMatchObject({ action: 'bindSecret', credentialSlotId: 'otherKey' });
     expect(DaemonProviderConnectionMutationRequestV1Schema.parse({
       action: 'setEndpointOverride', machineId: 'machine-1', connectionId: 'pc_1', expectedRevision: 0,
       scope: 'machine', endpointTemplateId: 'openai', baseUrl: null,
@@ -970,7 +1006,7 @@ describe('provider machine RPC contracts', () => {
         modelLoadAction: 'descriptor_absent',
         modelLoadPreflightPolicy: null,
         authorization: { authorized: true }, manualModelPolicy: 'allowed', supportsFreeformModelIds: true,
-        suppressedConnectedServiceIds: ['openai-codex'],
+        suppressedConnectedServiceIds: ['happier.agent.codex/openai-codex'],
         rows: [{
           ref: { agentTargetKey: 'backend:codex', providerConnectionId: 'pc_1', modelId: 'same-id' },
           descriptor: { id: 'same-id', name: 'Same' },
@@ -1324,7 +1360,6 @@ describe('provider machine RPC contracts', () => {
         },
       },
       savedSecretId: null,
-      actionNonce: 'draft-action-0001',
     } as const;
 
     expect(DaemonProviderProbeRequestV1Schema.parse(request)).toEqual(request);

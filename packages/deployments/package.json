@@ -1,0 +1,61 @@
+{
+  "name": "@happier-dev/deployments",
+  "version": "0.0.0",
+  "private": false,
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    "./telemetry": {
+      "happier-source": "./src/telemetry/export.ts",
+      "types": "./dist/telemetry/export.d.ts",
+      "default": "./dist/telemetry/export.js"
+    },
+    ".": {
+      "happier-source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./contracts/v1": {
+      "happier-source": "./src/contracts/v1.ts",
+      "types": "./dist/contracts/v1.d.ts",
+      "default": "./dist/contracts/v1.js"
+    },
+    "./testing/v1": {
+      "happier-source": "./src/testing/v1.ts",
+      "types": "./dist/testing/v1.d.ts",
+      "default": "./dist/testing/v1.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "package.json"
+  ],
+  "happier": {
+    "publicSdkRelease": {
+      "posture": "developer_preview",
+      "supportPolicy": "README.md#evolving-the-abi",
+      "externalPublicationRequiresApproval": true
+    }
+  },
+  "scripts": {
+    "tsc": "node ../../scripts/workspaces/runTypeScriptCli.mjs",
+    "build": "node ../../scripts/workspaces/buildTypeScriptPackageDist.mjs -p tsconfig.json",
+    "test": "../../apps/stack/bin/hstack-exec --script=test:local",
+    "test:local": "vitest run",
+    "typecheck": "../../apps/stack/bin/hstack-exec --script=typecheck:local",
+    "typecheck:local": "node ../../scripts/workspaces/runTypeScriptCli.mjs --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@happier-dev/databases": "0.0.0",
+    "@happier-dev/deployment-protocol": "0.0.0",
+    "@happier-dev/plugin-sdk": "0.0.0",
+    "@happier-dev/protocol": "0.0.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.2",
+    "vitest": "^3.2.4"
+  }
+}

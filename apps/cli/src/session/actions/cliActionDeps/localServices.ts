@@ -1,10 +1,16 @@
+import { isLocalServicePresentationActionIdV1 } from '@happier-dev/protocol/local/services/actionIdsV1';
+import { DaemonLocalServiceLauncherOpenPreviewResponseV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
+import { buildLocalServiceDeclarationPreviewLandingUrlV1, DaemonLocalServicePreviewOpenOrCreateResponseV1Schema } from '@happier-dev/protocol/local/services/preview/v1';
+import type { BrowserViewTargetV1 } from '@happier-dev/protocol/browser/target/v1';
+import { configuration } from '@/configuration';
+import { openBrowser } from '@/ui/openBrowser';
 import type { CliActionDepsParams } from './types';
 import { LocalServiceInventoryCountResponseV1Schema } from '@happier-dev/protocol/local/services/inventory/v1';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DaemonLocalServiceLauncherSnapshotResponseV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { createUnavailableRuntimeActionExecutor } from '@happier-dev/protocol/actions/executor/dispatch';
-import { DaemonLocalServiceLauncherStartRequestV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
+import type { DaemonLocalServiceLauncherStartRequestV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import { LocalServiceActionRequestV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
 import { parseLocalServiceDomainActionRpcRequest, resolveLocalServiceDomainActionRpcBinding, resolveLocalServiceActionKindForRuntimeActionId } from '@happier-dev/protocol/actions/specs/localServices';
 import { requiresAgentEgressRedaction } from '@happier-dev/protocol/actions/actionApprovalPolicy';
@@ -15,7 +21,7 @@ import type { readMachineRpcRequestDisposition } from '@/session/transport/rpc/m
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { CliMachineActionCall } from './machineTransport';
 import type { CliProjectAdmission } from './projectAdmission';
-export type CliLocalServiceActionDeps = Pick<ActionExecutorDeps, 'homeRuntimeTaskRpc' | 'prepareLocalServiceStartApproval' | 'runtimeActionExecute'>;
+export type CliLocalServiceActionDeps = Required<Pick<ActionExecutorDeps, 'homeRuntimeTaskRpc' | 'prepareLocalServiceStartApproval' | 'runtimeActionExecute'>>;
 export type CliLocalServiceHost = Readonly<{
   callMachineAction: CliMachineActionCall;
   projectHomeId: string;
@@ -23,6 +29,12 @@ export type CliLocalServiceHost = Readonly<{
   withProjectHome: CliProjectAdmission['withProjectHome'];
   executionRunActionFailure: (code: string, message?: string, details?: unknown) => Readonly<{ ok: false; errorCode: string; error: string; details?: unknown }>;
 }>;
+function destinationUrl(target: BrowserViewTargetV1 | undefined, serverId: string): string | null {
+  if (target?.kind === 'externalUrl') return target.url;
+  return target?.kind === 'localServicePreview' ? buildLocalServiceDeclarationPreviewLandingUrlV1(configuration.webappUrl,
+    { serverId, machineId: target.machineId, targetId: target.targetId }) : null;
+}
+
 export function createCliLocalServiceActionDeps(
   params: Pick<CliActionDepsParams, 'credentials' | 'machineActionDirectTargetTransport' | 'serverId'>,
   host: CliLocalServiceHost,
@@ -61,23 +73,25 @@ export function createCliLocalServiceActionDeps(
       const isStart = args.actionId === 'localServices.launcher.start';
       const controlKind = resolveLocalServiceActionKindForRuntimeActionId(args.actionId);
       const domainRpc = resolveLocalServiceDomainActionRpcBinding(args.actionId);
-      // The daemon's Copy/Open receipt grants eligibility; it does not perform
-      // the answering client's clipboard/navigation effect. This host is headless.
-      if (!isStart && !domainRpc && (!controlKind || controlKind === 'copy_url' || controlKind === 'open_preview')) {
+      const presentation = isLocalServicePresentationActionIdV1(args.actionId);
+      if (presentation && (args.context.surface !== 'cli' || args.context.authority !== 'present_user')) {
+        return createUnavailableRuntimeActionExecutor()(args);
+      }
+      if (!isStart && !domainRpc && !controlKind) {
         return createUnavailableRuntimeActionExecutor()(args);
       }
       const spec = getActionSpec(args.actionId);
-      const admittedInput = spec.inputSchema.safeParse(args.input);
-      if (!admittedInput.success) return executionRunActionFailure('invalid_parameters');
-      const parsedStart = !domainRpc && isStart
-        ? DaemonLocalServiceLauncherStartRequestV1Schema.safeParse(admittedInput.data) : null;
-      const parsed = domainRpc ? parseLocalServiceDomainActionRpcRequest(args.actionId, admittedInput.data) : isStart
-        ? parsedStart
-        : LocalServiceActionRequestV1Schema.safeParse(admittedInput.data);
+      // The Action executor admitted Start before handing off to its transport.
+      const start = isStart ? args.input as DaemonLocalServiceLauncherStartRequestV1 : undefined;
+      const admittedInput = isStart ? undefined : spec.inputSchema.safeParse(args.input);
+      if (admittedInput && !admittedInput.success) return executionRunActionFailure('invalid_parameters');
+      const parsed = start ? { success: true as const, data: start }
+        : domainRpc ? parseLocalServiceDomainActionRpcRequest(args.actionId, admittedInput?.data)
+        : LocalServiceActionRequestV1Schema.safeParse(admittedInput?.data);
       if (!parsed?.success) return executionRunActionFailure('invalid_parameters');
       const request = parsed.data;
       const machineId = 'target' in request ? request.target.machineId : request.machineId;
-      const denied = await projectHomeAdmission(parsedStart?.success ? parsedStart.data.workspace?.serverId : undefined, args.context);
+      const denied = await projectHomeAdmission(start?.workspace?.serverId, args.context);
       if (denied) return denied;
       const method = spec.bindings?.rpcMethod;
       if (!method) return executionRunActionFailure('runtime_action_disabled');
@@ -97,6 +111,16 @@ export function createCliLocalServiceActionDeps(
       const countProjection = args.actionId === 'localServices.inventory.list' && 'projection' in request && request.projection === 'count';
       const result = countProjection ? LocalServiceInventoryCountResponseV1Schema.parse(response) : domainRpc && 'snapshotResponseSchema' in domainRpc
         ? domainRpc.snapshotResponseSchema.parse(response).snapshot : response;
+      if (presentation && controlKind !== 'copy_url') {
+        const launcher = controlKind === 'open_preview' ? null : DaemonLocalServiceLauncherOpenPreviewResponseV1Schema.parse(result);
+        if (launcher?.status === 'unavailable') return launcher;
+        const target = launcher ? launcher.browserTarget
+          : DaemonLocalServicePreviewOpenOrCreateResponseV1Schema.parse(result).preview.resource.browserTarget;
+        const url = destinationUrl(target, projectHomeId);
+        if (!url) return executionRunActionFailure('local_service_destination_unavailable');
+        args.context.signal?.throwIfAborted();
+        if (!await openBrowser(url)) return executionRunActionFailure('browser_unavailable', undefined, { destinationUrl: url });
+      }
       if (requiresAgentEgressRedaction(args.context)) {
         if (args.actionId === 'localServices.publicPreview.status') return redactLocalServicePublicPreviewSnapshotForAgentEgress(LocalServicePublicPreviewSnapshotV1Schema.parse(result));
         if (args.actionId === 'localServices.publicPreview.create') return redactLocalServicePublicPreviewCreateResponseForAgentEgress(DaemonLocalServicePublicPreviewCreateResponseV1Schema.parse(result));

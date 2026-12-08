@@ -2,6 +2,7 @@ import { useSessionTranscriptSource } from '@/components/sessions/transcript/sou
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { glassContentFill } from '@/components/ui/glass/glassSurfacePaint';
 
 import type { ToolCallMessage } from "@happier-dev/session-core/messages";
 import type { PersistedSessionMessagePinV1 } from "@happier-dev/session-core/pins";
@@ -11,11 +12,12 @@ import type { OpenApprovalArtifactForSession } from '@/sync/domains/artifacts/ap
 import { TranscriptEnterWrapper } from '@/components/sessions/transcript/motion/TranscriptEnterWrapper';
 import { TranscriptCollapsible } from '@/components/sessions/transcript/motion/TranscriptCollapsible';
 import type { TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
-import { resolveMessageRouteIdForDisplay } from "@happier-dev/session-core/messages";
 import { useEnsureSidechainsLoaded } from '@/hooks/session/useEnsureSidechainsLoaded';
 import { resolveTranscriptToolCallsCollapsedPreviewCount } from '@/sync/domains/settings/transcriptToolCallsCollapsedPreviewCount';
+import { resolveToolCallsGroupRunLine } from '@/components/sessions/transcript/toolCalls/toolCallsGroupRunLine';
 import { resolveToolCallsGroupPresentation } from '@/components/sessions/transcript/toolCalls/resolveToolCallsGroupPresentation';
 import {
+    resolveTranscriptToolRouteMessageId,
     useTranscriptSessionCommon,
     type TranscriptForkCommon,
     type TranscriptMessageDisplayCommon,
@@ -79,6 +81,7 @@ export const ToolCallsGroupView = React.memo((props: ToolCallsGroupViewProps) =>
         transcriptSessionCommon.messageDisplay.transcriptStreamingSettleDelayMs,
         transcriptSessionCommon.messageDisplay.transcriptStreamingSmoothingEnabled,
         transcriptSessionCommon.messageDisplay.workspacePath,
+        transcriptSessionCommon.messageDisplay.transcriptDensity,
     ]);
     const toolChromeCommon = React.useMemo(() => transcriptSessionCommon.toolChrome, [
         transcriptSessionCommon.toolChrome.toolViewTimelineChromeMode,
@@ -87,7 +90,6 @@ export const ToolCallsGroupView = React.memo((props: ToolCallsGroupViewProps) =>
         transcriptSessionCommon.toolChrome.showToolCalls,
     ]);
     const toolRouteCommon = React.useMemo(() => transcriptSessionCommon.toolRoute, [
-        transcriptSessionCommon.toolRoute.messagesById,
         transcriptSessionCommon.toolRoute.reducerState,
     ]);
 
@@ -111,7 +113,7 @@ export const ToolCallsGroupViewWithSessionCommon = React.memo((props: ToolCallsG
         transcriptToolCallsGroupShowBackground,
     } = props.toolChromeCommon;
     const normalizedChromeMode = toolViewTimelineChromeMode === 'activity_feed' ? 'activity_feed' : 'cards';
-    const { messagesById, reducerState } = props.toolRouteCommon;
+    const { reducerState } = props.toolRouteCommon;
     const expanded = props.expanded === true;
     const count = props.toolMessages.length;
     const createdAt = props.toolMessages[0]?.createdAt ?? Date.now();
@@ -120,7 +122,7 @@ export const ToolCallsGroupViewWithSessionCommon = React.memo((props: ToolCallsG
     const feedBackgroundStyle = showFeedBackground
         ? {
             borderRadius: theme.borderRadius.xl,
-            backgroundColor: theme.colors.feed?.card?.background ?? theme.colors.surface.elevated,
+            backgroundColor: glassContentFill(theme.colors.feed?.card?.background ?? theme.colors.surface.elevated, theme.colors),
             overflow: 'hidden' as const,
             paddingHorizontal: theme.space.s10,
             paddingVertical: theme.space.s6,
@@ -132,6 +134,15 @@ export const ToolCallsGroupViewWithSessionCommon = React.memo((props: ToolCallsG
             showToolCalls: props.toolChromeCommon.showToolCalls });
     }, [expanded, previewCount, props.toolMessages, props.toolChromeCommon.showToolCalls]);
     const previewMessages = expanded ? EMPTY_PREVIEW_MESSAGES : presentation.visibleToolCalls;
+    const density = props.messageDisplayCommon.transcriptDensity ?? 'full';
+    const runLine = React.useMemo(() => resolveToolCallsGroupRunLine({
+        toolMessages: props.toolMessages,
+        metadata: props.metadata,
+        density,
+        expanded,
+        previewCount,
+        showToolCalls: props.toolChromeCommon.showToolCalls,
+    }), [density, expanded, previewCount, props.metadata, props.toolChromeCommon.showToolCalls, props.toolMessages]);
     const { hiddenCount, showExpandMore: showExpandButton, showBody } = presentation;
     const showCollapsedPreview = previewMessages.length > 0;
     const { setExpanded } = props;
@@ -152,12 +163,8 @@ export const ToolCallsGroupViewWithSessionCommon = React.memo((props: ToolCallsG
     });
 
     const resolveToolRouteMessageId = React.useCallback((message: ToolCallMessage) => {
-        return resolveMessageRouteIdForDisplay({
-            message,
-            messagesById,
-            reducerState,
-        });
-    }, [messagesById, reducerState]);
+        return resolveTranscriptToolRouteMessageId(message, { reducerState });
+    }, [reducerState]);
     const renderToolPinAction = React.useCallback((message: ToolCallMessage, nestedMessageId: string | undefined) => (
         resolveToolRowPinAction({
             sessionId: props.sessionId,
@@ -179,9 +186,6 @@ export const ToolCallsGroupViewWithSessionCommon = React.memo((props: ToolCallsG
                 normalizedChromeMode === 'activity_feed'
                     ? (showFeedBackground ? feedBackgroundStyle : styles.containerFeed)
                     : styles.containerCards,
-                normalizedChromeMode === 'activity_feed' && !showFeedBackground && !expanded && !showCollapsedPreview
-                    ? styles.containerFeedHeaderOnly
-                    : null,
             ]}
         >
             <ToolCallsGroupHeaderChrome
@@ -192,6 +196,7 @@ export const ToolCallsGroupViewWithSessionCommon = React.memo((props: ToolCallsG
                 expanded={expanded}
                 onToggleExpanded={onToggleExpanded}
                 showToolCalls={props.toolChromeCommon.showToolCalls}
+                runLine={runLine}
             />
 
             {showBody ? <View style={[styles.contentRow, normalizedChromeMode === 'activity_feed' ? styles.contentRowFeed : styles.contentRowCards]}>
@@ -287,20 +292,17 @@ export const ToolCallsGroupViewWithSessionCommon = React.memo((props: ToolCallsG
 });
 
 const styles = StyleSheet.create((theme) => ({
+    // A group is a run: it leaves no space of its own below; its list decides the space after it from the
+    // row that follows (`transcriptRowRhythm.ts`).
     container: {
         marginHorizontal: theme.space.s16,
-        marginBottom: 22,
     },
     containerCards: {
         borderRadius: theme.borderRadius.xl,
-        backgroundColor: theme.colors.surface.inset ?? theme.colors.surface.base,
+        backgroundColor: glassContentFill(theme.colors.surface.inset, theme.colors),
         overflow: 'hidden',
     },
-    containerFeedHeaderOnly: {
-        marginBottom: theme.space.s8,
-    },
     containerFeed: {
-        marginBottom: theme.space.s16,
         borderRadius: 0,
         backgroundColor: 'transparent',
         overflow: 'visible',

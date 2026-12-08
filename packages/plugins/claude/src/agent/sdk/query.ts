@@ -1,9 +1,12 @@
+import { projectSessionRuntimeFailureCause } from '@happier-dev/plugin-sdk/sessions';
 import { randomUUID } from 'node:crypto';
 import { createClaudePromptSettlementTracker, type ClaudeSdkPromptTransportOutcome } from './promptSettlement.js';
 export type { ClaudeSdkPromptTransportOutcome } from './promptSettlement.js';
+import { readSessionHookSidechainAgentId } from '../hooks/sidechain.js';
+import { buildClaudeSdkSessionHooks, CLAUDE_SDK_SESSION_HOOK_CALLBACK_ID } from '../hooks/settings.js';
 
-import { redactBugReportSensitiveText } from '@happier-dev/plugin-sdk';
-import { createClaudeManagedMcpPolicyConflictError } from '../mcp/managedPolicy.js';
+import { redactBugReportSensitiveText, type LoggerService } from '@happier-dev/plugin-sdk';
+import { createClaudeManagedMcpPolicyConflictError, createClaudeMcpConfigUnavailableError } from '../mcp/managedPolicy.js';
 
 import type {
     CanCallToolCallback,
@@ -15,7 +18,7 @@ import type {
     SDKUserMessage,
 } from './types.js';
 import { materializeClaudeMcpConfigArgsForSpawn } from '../mcp/materializeConfigArgs.js';
-import { buildClaudeSettingSourcesArgs, resolveClaudeLaunchSettingsOverlayArgs, resolveClaudeNativeToolPolicyArgs } from '../runtime/launchSettings.js';
+import { buildClaudeSettingSourcesArgs, resolveClaudeLaunchSettingsOverlayArgs } from '../runtime/launchSettings.js';
 import { buildClaudePluginDirArgs } from '../runtime/pluginDirArgs.js';
 import { materializeClaudeStartupInstructions } from '../runtime/startupInstructions.js';
 
@@ -34,6 +37,8 @@ export type ClaudeSdkJsonStreamWriteOutcome =
 
 export type ClaudeSdkJsonStreamClient = Readonly<{
     readonly closed: Promise<void>;
+    /** The host's `heldAgentTurn` for an adopting launch (see `PluginJsonStreamClient`). */
+    readonly heldAgentTurn?: Promise<'none' | 'idle' | 'turn' | 'unknown'>;
     subscribe(listener: (record: unknown) => void | Promise<void>): () => void;
     writeRecord(
         record: unknown,
@@ -59,6 +64,7 @@ export type ClaudeSdkJsonStreamClientSpec = Readonly<{
         kind: 'agent-cli';
         agentId: 'claude';
         args?: readonly string[];
+        requiredFiles?: readonly string[];
         cwd?: string;
         env?: Readonly<Record<string, string>>;
     }>;
@@ -70,6 +76,7 @@ export type ClaudeSdkJsonStreamClientSpec = Readonly<{
 }>;
 
 export type ClaudeSdkQueryContext = Readonly<{
+    logger?: Pick<LoggerService, 'debug'>;
     reportArtifactCleanupFailure?: (message: string) => void;
     spawnClient(
         spec: ClaudeSdkJsonStreamClientSpec,
@@ -84,6 +91,12 @@ type ControlRequestRecord = Readonly<{
         subtype: string;
         tool_name?: string;
         input?: unknown;
+        callback_id?: string;
+        tool_use_id?: string;
+        requires_user_interaction?: boolean;
+        suppress_always_allow_rule?: boolean;
+        decision_reason_type?: string;
+        decision_reason_hook_event?: string;
     }>;
 }>;
 
@@ -153,6 +166,7 @@ function normalizeToolInput(input: unknown): Record<string, unknown> {
 
 function buildClaudeArgs(prompt: QueryPrompt, options: QueryOptions = {}): string[] {
     const args = ['--output-format', 'stream-json', '--verbose', ...buildClaudeSettingSourcesArgs(options.settingSources)];
+    if (options.outputFormat) args.push('--json-schema', JSON.stringify(options.outputFormat.schema));
     if (typeof options.systemPrompt === 'string') {
         args.push('--system-prompt', options.systemPrompt);
     } else if (options.customSystemPrompt) {
@@ -165,6 +179,7 @@ function buildClaudeArgs(prompt: QueryPrompt, options: QueryOptions = {}): strin
     if (options.maxTurns) args.push('--max-turns', String(options.maxTurns));
     if (options.model) args.push('--model', options.model);
     if (options.effort) args.push('--effort', options.effort);
+    if (options.onSessionHook) args.push('--include-hook-events');
     if (options.canCallTool) {
         if (typeof prompt === 'string') {
             throw new Error('canCallTool callback requires stream-json input.');
@@ -176,7 +191,10 @@ function buildClaudeArgs(prompt: QueryPrompt, options: QueryOptions = {}): strin
         args.push('--permission-prompt-tool', permissionPromptToolName);
     }
     if (options.continue) args.push('--continue');
-    if (options.resume) args.push('--resume', options.resume);
+    if (options.resume) {
+        args.push('--resume', options.resume);
+        if (options.forkSession === true) args.push('--fork-session');
+    }
     if (options.strictMcpConfig) args.push('--strict-mcp-config');
     if (options.allowDangerouslySkipPermissions === true) args.push('--allow-dangerously-skip-permissions');
     if (options.permissionMode && options.permissionMode !== 'default') {
@@ -220,13 +238,15 @@ function buildClaudeArgs(prompt: QueryPrompt, options: QueryOptions = {}): strin
     args.push(...(options.extraArgs ?? []));
     const pluginArgs = buildClaudePluginDirArgs({ args });
     const skillOverrides = Object.fromEntries((options.skills?.nativeDisables ?? []).map(item => [item.name, 'off' as const]));
-    const toolPolicyArgs = [...(Object.keys(skillOverrides).length ? resolveClaudeLaunchSettingsOverlayArgs({
+    const toolPolicyArgs = [...resolveClaudeLaunchSettingsOverlayArgs({
         args: pluginArgs,
         interactionKind: 'noninteractive_sdk', permissionMode: options.permissionMode ?? null, launchSettings: {},
         skillOverrides,
+        launchEnv: options.env,
+        cwd: options.cwd,
         allowedTools: options.allowedTools,
         unlistedTools: options.unlistedTools,
-    }) : resolveClaudeNativeToolPolicyArgs(pluginArgs, { allowedTools: options.allowedTools, unlistedTools: options.unlistedTools }))];
+    })];
     if (typeof prompt === 'string') {
         toolPolicyArgs.push('--print', prompt.trim());
     } else {
@@ -280,6 +300,9 @@ export function createClaudeSdkNoResultError(result: ClaudeSdkExecResult | null 
         // Managed policy can retain its own servers and exceptions, so it cannot replace
         // the caller's strict server selection. Keep the restriction and report the conflict.
         return createClaudeManagedMcpPolicyConflictError();
+    }
+    if (result?.stderr.includes('MCP config file not found:')) {
+        return createClaudeMcpConfigUnavailableError();
     }
     const status = result ? ` (${formatExitStatus(result)})` : '';
     const stderr = result ? sanitizeStderrPreview(result.stderr) : '';
@@ -409,6 +432,16 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
         return this.promptSettlement.shouldRetainForegroundForResult(message);
     }
 
+    /** What this query's launch attached to (`none` unless the host adopted a held Agent for it). */
+    async readHeldAgentTurn(): Promise<'none' | 'idle' | 'turn' | 'unknown'> {
+        try {
+            const handle = await this.handlePromise;
+            return await (handle.client.heldAgentTurn ?? 'none');
+        } catch {
+            return 'none';
+        }
+    }
+
     readExitResult(): ClaudeSdkExecResult | null {
         return this.exitResult;
     }
@@ -425,7 +458,7 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
     }
 
     async interrupt(): Promise<void> {
-        const handle = await this.handlePromise;
+        const handle = this.handle ?? await this.handlePromise;
         await this.writeRecordOrThrow(handle.client, {
             type: 'control_request',
             request: { subtype: 'interrupt' },
@@ -553,7 +586,7 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
         }
         this.controlControllers.clear();
         this.rejectPendingControlResponses(new Error('Claude SDK query disposed before control response.'));
-        const handle = await this.handlePromise.catch(() => null);
+        const handle = await this.handlePromise.catch(() => this.handle);
         try {
             await handle?.dispose({ code: 'CLAUDE_SDK_QUERY_DISPOSED' });
         } catch (error) {
@@ -566,6 +599,10 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
     }
 
     private async start(): Promise<ClaudeSdkExecClientHandle> {
+        const recordPhase = (phase: string, startedAt: number): void => {
+            this.ctx.logger?.debug('Claude startup phase', { phase, elapsedMs: Math.round(performance.now() - startedAt) });
+        };
+        const materializationStartedAt = performance.now();
         const options = this.config.options ?? {};
         const env = options.getOAuthToken
             ? {
@@ -576,6 +613,7 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
         const materializedMcpConfig = materializeClaudeMcpConfigArgsForSpawn(
             buildClaudeArgs(this.config.prompt, options),
             this.ctx.reportArtifactCleanupFailure,
+            ['--mcp-config', '--settings'],
         );
         let startup: ReturnType<typeof materializeClaudeStartupInstructions> | undefined;
         try {
@@ -584,7 +622,9 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
             }
         } catch (error) {
             try { await materializedMcpConfig.cleanup(); } catch (cleanupError) {
-                throw new AggregateError([error, cleanupError], 'Claude startup preparation failed with incomplete cleanup', { cause: error });
+                throw Object.assign(new AggregateError([error, cleanupError], 'Claude startup preparation failed with incomplete cleanup', { cause: error }), {
+          failureCause: projectSessionRuntimeFailureCause(error, 'client_start', 'agent.launch'),
+        });
             }
             throw error;
         }
@@ -592,6 +632,8 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
             await Promise.all([materializedMcpConfig.cleanup(), startup?.cleanup()]);
         };
         this.cleanupSpawnArtifacts = cleanup;
+        recordPhase('config_env_materialization', materializationStartedAt);
+        const clientStartedAt = performance.now();
         let handle: ClaudeSdkExecClientHandle;
         try {
             handle = await this.ctx.spawnClient({
@@ -599,6 +641,7 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
                     kind: 'agent-cli',
                     agentId: 'claude',
                     args: [...materializedMcpConfig.args, ...(startup?.args ?? [])],
+                    requiredFiles: [...materializedMcpConfig.requiredFiles, ...(startup?.requiredFiles ?? [])],
                     cwd: options.cwd,
                     env,
                 },
@@ -610,19 +653,22 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
             }, { signal: options.abort });
         } catch (error) {
             try { await cleanup(); } catch (cleanupError) {
-                throw new AggregateError([error, cleanupError], 'Claude startup failed with incomplete cleanup', { cause: error });
+                throw Object.assign(new AggregateError([error, cleanupError], 'Claude startup failed with incomplete cleanup', { cause: error }), {
+          failureCause: projectSessionRuntimeFailureCause(error, 'client_start', 'agent.launch'),
+        });
             }
             throw error;
         }
+        recordPhase('sdk_client_ready', clientStartedAt);
         this.handle = handle;
         this.unsubscribe = handle.client.subscribe((record) => {
             void this.handleRecord(record);
         });
-        void this.pumpPrompt(handle.client, this.config.prompt, options.abort);
         handle.process.exit.then(
             async (result) => {
-                await cleanup().catch(() => undefined);
+                // Observable before cleanup settles: a retained idle query is never reused once its process exited.
                 this.exitResult = result;
+                await cleanup().catch(() => undefined);
                 const failure = formatProcessExitFailure(result);
                 this.closePromptSubmissions(failure ?? createClaudeSdkNoResultError(result));
                 this.config.onProcessExited?.(result);
@@ -642,6 +688,12 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
                 this.messages.fail(failure);
             },
         );
+        if (options.onSessionHook) {
+            const initializeStartedAt = performance.now();
+            await this.requestControl({ subtype: 'initialize', hooks: buildClaudeSdkSessionHooks() }, handle);
+            recordPhase('sdk_initialize_reply', initializeStartedAt);
+        }
+        void this.pumpPrompt(handle.client, this.config.prompt, options.abort);
         return handle;
     }
 
@@ -759,8 +811,8 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
         this.messages.enqueue(record);
     }
 
-    private async requestControl(request: OutboundControlRequest): Promise<unknown> {
-        const handle = await this.handlePromise;
+    private async requestControl(request: OutboundControlRequest, startedHandle?: ClaudeSdkExecClientHandle): Promise<unknown> {
+        const handle = startedHandle ?? await this.handlePromise;
         this.controlRequestSequence += 1;
         const requestId = `claude-sdk-control-${this.controlRequestSequence}`;
         const response = new Promise<unknown>((resolve, reject) => {
@@ -805,7 +857,25 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
         const controller = new AbortController();
         this.controlControllers.set(record.request_id, controller);
         try {
+            if (record.request.subtype === 'hook_callback'
+                && record.request.callback_id === CLAUDE_SDK_SESSION_HOOK_CALLBACK_ID && isRecord(record.request.input)
+                && record.request.input.hook_event_name === 'UserPromptSubmit') {
+                try { await this.config.options?.beforePromptGeneration?.({ signal: controller.signal }); }
+                catch (error) {
+                    if (controller.signal.aborted) return;
+                    // Ordinary hook control errors are non-blocking in Claude. Stop the
+                    // accepted input explicitly before generation if its Home publication fails.
+                    await this.writeRecordOrThrow(handle.client, { type: 'control_response', response: {
+                        subtype: 'success', request_id: record.request_id,
+                        response: { continue: false, stopReason: 'Happier could not publish the accepted Turn.' },
+                    } });
+                    this.messages.fail(error instanceof Error ? error : new Error('Accepted Turn publication failed'));
+                    return;
+                }
+            }
             const response = await this.processControlRequest(record, controller.signal);
+            // Native cancellation has abandoned this callback; it expects no late reply.
+            if (controller.signal.aborted && record.request.subtype === 'hook_callback') return;
             await this.writeRecordOrThrow(handle.client, {
                 type: 'control_response',
                 response: {
@@ -815,12 +885,17 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
                 },
             });
         } catch (error) {
+            if (controller.signal.aborted && record.request.subtype === 'hook_callback') return;
             await this.writeRecordOrThrow(handle.client, {
                 type: 'control_response',
                 response: {
                     subtype: 'error',
                     request_id: record.request_id,
-                    error: error instanceof Error ? error.message : String(error),
+                    // Observation failures used to remain inside the loopback consumer. Do not
+                    // copy its private error text into native hook output or persisted transcripts.
+                    error: record.request.subtype === 'hook_callback'
+                        ? 'Claude SDK session hook observation failed.'
+                        : error instanceof Error ? error.message : String(error),
                 },
             });
         } finally {
@@ -831,7 +906,18 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
     private async processControlRequest(
         record: ControlRequestRecord,
         signal: AbortSignal,
-    ): Promise<PermissionResult | OAuthTokenRefreshResult> {
+    ): Promise<PermissionResult | OAuthTokenRefreshResult | Readonly<Record<string, never>>> {
+        if (record.request.subtype === 'hook_callback') {
+            const onSessionHook = this.config.options?.onSessionHook;
+            if (!onSessionHook || record.request.callback_id !== CLAUDE_SDK_SESSION_HOOK_CALLBACK_ID || !isRecord(record.request.input)) {
+                throw new Error('Unknown Claude SDK session hook callback.');
+            }
+            await onSessionHook({
+                ...record.request.input,
+                ...(typeof record.request.tool_use_id === 'string' ? { tool_use_id: record.request.tool_use_id } : {}),
+            }, { signal });
+            return {};
+        }
         if (record.request.subtype === 'oauth_token_refresh') {
             const getOAuthToken: GetOAuthTokenCallback | undefined = this.config.options?.getOAuthToken;
             if (!getOAuthToken) {
@@ -845,9 +931,19 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
                 throw new Error('canCallTool callback is not provided.');
             }
             const toolName = typeof record.request.tool_name === 'string' ? record.request.tool_name : '';
+            const agentId = readSessionHookSidechainAgentId(record.request);
+            const toolUseId = typeof record.request.tool_use_id === 'string' ? record.request.tool_use_id : undefined;
+            const requireExplicitApproval = record.request.requires_user_interaction === true
+                || record.request.suppress_always_allow_rule === true
+                || record.request.decision_reason_type === 'rule'
+                || (record.request.decision_reason_type === 'hook'
+                    && record.request.decision_reason_hook_event === 'PreToolUse');
             return canCallTool(toolName, normalizeToolInput(record.request.input), {
                 requestId: record.request_id,
                 signal,
+                ...(toolUseId ? { toolUseId } : {}),
+                ...(agentId ? { agentId } : {}),
+                ...(requireExplicitApproval ? { requireExplicitApproval: true } : {}),
             });
         }
         throw new Error(`Unsupported control request subtype: ${record.request.subtype}`);

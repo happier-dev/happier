@@ -1,4 +1,6 @@
-import { getPriority } from 'node:os';
+import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { getPriority, tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Scheduling priority is an OS boundary; keep real launch policy underneath it.
@@ -15,6 +17,7 @@ import {
   readGuardCeilingCapability,
   setGuardSessionMemoryHigh,
   shouldUseSystemdUserSessionResourceGovernor,
+  supportsSystemdRunEnvironmentExpansionOption,
 } from './systemdUserResourceGovernor';
 
 describe('systemd user resource governor', () => {
@@ -30,6 +33,70 @@ describe('systemd user resource governor', () => {
     expect(spec.args).toContain('--collect');
     expect(spec.args.join(' ')).not.toMatch(/OOMPolicy|MemoryMax|MemoryHigh/);
   });
+  it.runIf(process.platform === 'linux')('probes the current host executable once and retries a failed observation', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-systemd-run-help-'));
+    try {
+      const systemdRunPath = join(directory, 'systemd-run');
+      const counter = systemdRunPath + '.calls';
+      const fixture = '#!/bin/sh\nfirst=0\n[ -e "$0.calls" ] || first=1\nprintf x >> "$0.calls"\n';
+      await writeFile(systemdRunPath, fixture + '[ "$first" = 0 ] || exit 1\nprintf "%s\\n" --expand-environment=\n', { mode: 0o700 });
+      const probeHost = () => supportsSystemdRunEnvironmentExpansionOption({ systemdRunPath, environment: process.env });
+
+      await expect(probeHost()).resolves.toBeNull();
+      expect(await Promise.all([probeHost(), probeHost(), probeHost()])).toEqual([true, true, true]);
+      await expect(probeHost()).resolves.toBe(true);
+      expect(await readFile(counter, 'utf8')).toBe('xx');
+
+      const replacement = systemdRunPath + '.new';
+      await writeFile(replacement, fixture + 'printf "%s\\n" "older systemd help"\n', { mode: 0o700 });
+      await rename(replacement, systemdRunPath);
+      await expect(probeHost()).resolves.toBe(false);
+      await expect(probeHost()).resolves.toBe(false);
+      expect(await readFile(counter, 'utf8')).toBe('xxx');
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it.runIf(process.platform === 'linux')('shares only active jobs reads for the same user manager and reads again after the deadline', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-jobs-readiness-'));
+    try {
+      const systemctl = join(directory, 'systemctl');
+      const script = `#!/bin/sh
+manager="\${DBUS_SESSION_BUS_ADDRESS##*/}"
+counter="$0.$manager.calls"
+if [ "$manager" = a ] && [ ! -e "$counter" ]; then
+  printf x >> "$counter"
+  trap '' TERM
+  exec "$HAPPIER_SYSTEMD_TEST_NODE" -e 'process.on("SIGTERM", () => {}); setTimeout(() => require("node:fs").writeFileSync(process.argv[1], "finished"), 3000)' "$0.completed"
+fi
+printf x >> "$counter"
+printf '%s\\n' LoadState=loaded CPUWeight=50 IOWeight=50 MemoryHigh=1
+`;
+      await writeFile(systemctl, script, { mode: 0o700 });
+      vi.stubEnv('PATH', directory);
+      vi.stubEnv('HAPPIER_SYSTEMD_TEST_NODE', process.execPath);
+      vi.stubEnv('DBUS_SESSION_BUS_ADDRESS', 'unix:path=/fixture/a');
+      const stalled = Promise.all(Array.from({ length: 3 }, () => isSystemdUserResourceGovernorReady()));
+
+      vi.stubEnv('DBUS_SESSION_BUS_ADDRESS', 'unix:path=/fixture/b');
+      await expect(isSystemdUserResourceGovernorReady()).resolves.toBe(true);
+      expect(await readFile(systemctl + '.b.calls', 'utf8')).toBe('x');
+
+      vi.stubEnv('DBUS_SESSION_BUS_ADDRESS', 'unix:path=/fixture/a');
+      const outcomes = await stalled;
+      await expect(readFile(systemctl + '.completed', 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(outcomes).toEqual([false, false, false]);
+      expect(await readFile(systemctl + '.a.calls', 'utf8')).toBe('x');
+      await expect(isSystemdUserResourceGovernorReady()).resolves.toBe(true);
+      await expect(isSystemdUserResourceGovernorReady()).resolves.toBe(true);
+      expect(await readFile(systemctl + '.a.calls', 'utf8')).toBe('xxx');
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(directory, { recursive: true, force: true });
+    }
+  }, 10_000);
+
   it('reports a ceiling only after the user manager and its actual memory controller are observed', async () => {
     const execFile = vi.fn(async () => ({ stdout: 'ControlGroup=/user.slice/user-1000.slice/user@1000.service\n', stderr: '' }));
     const readFile = vi.fn(async () => 'cpu io memory pids\n');
@@ -53,6 +120,9 @@ describe('systemd user resource governor', () => {
     const readFile = vi.fn(async () => 'memory\n');
     await expect(readGuardCeilingCapability({ platform: 'darwin', execFile, readFile }))
       .resolves.toEqual({ status: 'unavailable', reason: 'not_linux' });
+    await expect(readGuardCeilingCapability({ platform: 'win32', execFile, readFile }))
+      .resolves.toEqual({ status: 'unavailable', reason: 'not_linux' });
+    expect(execFile).not.toHaveBeenCalled();
     await expect(readGuardCeilingCapability({ platform: 'linux', environment: { DBUS_SESSION_BUS_ADDRESS: 'hint' }, execFile, readFile }))
       .resolves.toEqual({ status: 'unavailable', reason: 'no_user_manager' });
     expect(readFile).not.toHaveBeenCalled();
@@ -76,6 +146,7 @@ describe('systemd user resource governor', () => {
     ['linux self-restart', 'linux', 'self-restart', true],
     ['linux manual daemon', 'linux', 'manual', true],
     ['non-linux self-restart', 'darwin', 'self-restart', false],
+    ['Windows manual daemon', 'win32', 'manual', false],
   ] as const)('selects the session governor for %s', (_label, platform, startupSource, expected) => {
     expect(shouldUseSystemdUserSessionResourceGovernor({ platform, startupSource })).toBe(expected);
   });

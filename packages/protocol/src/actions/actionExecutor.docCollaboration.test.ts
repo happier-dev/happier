@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { captureDocPassageV1, prepareDocEditBodyV1 } from '../artifacts/artifactPassageV1.js';
 import { createActionExecutor, type ActionExecutorDeps, type ActionExecutorContext } from './actionExecutor.js';
 import { ApprovalRequestV2Schema, type ApprovalRequest } from '../approvals/approvalRequestV1.js';
 import { decideApprovalRequestTransition } from '../approvals/approvalRequestTransition.js';
@@ -7,6 +8,7 @@ import { ArtifactDocumentV1Schema } from '../artifacts/artifactActionsV1.js';
 import { getActionSpec } from './actionSpecs.js';
 import { normalizeActionsSettingsV1 } from './actionSettings.js';
 import { isAgentInitiatedApprovalRequiredByDefault } from './actionApprovalPolicy.js';
+import { actionInputValidationFailure } from './executor/actionInputValidation.js';
 import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1, DiscussionPostResultV1Schema, DiscussionOpenedSummaryV1Schema,
   type DiscussionOpenedSummaryV1 } from '../discussions/actions.js';
 
@@ -69,6 +71,7 @@ function countSummary(id: string, changes: Partial<DiscussionOpenedSummaryV1> = 
   return DiscussionOpenedSummaryV1Schema.parse({ id, ownerAccountId: 'reader', encryptionMode: 'plain',
     anchor: { kind: 'doc', doc: { ref: { ...ref, serverId: 'creator-cli-only-profile' }, revision } },
     access: 'view', keyReadiness: true, dataEncryptionKey: null, creationLocalId: null, title: 'Passage thread',
+    openCommentCount: 1,
     latestMessage: { id: `${id}-latest`, localId: null, seq: 2, authorAccountId: 'reader',
       accountActor: rootMessage.accountActor, producerV1: null, createdAt: 1 },
     messageSeq: 2, lastReadSeq: 2, unreadCount: 0, unreadMentionCount: 0, recentAuthorAccountIds: ['reader'], archivedAt: null,
@@ -82,12 +85,252 @@ function countRoot(discussionId: string) {
     discussion: { ...discussionRef, discussionId } } };
 }
 
+it.each(['captured', 'legacy'] as const)('proposes and applies whole sentences for a mid-clause %s selection', async basis => {
+  const sentence = 'This spring we will keep prices steady for regulars while the new oven pays for itself.';
+  const source = `Earlier plans.\n\n${sentence}\n\nNext steps.`;
+  const selected = 'keep prices steady for regulars';
+  const start = source.indexOf(selected);
+  const captured = captureDocPassageV1({ ref, revision, source, range: { start, end: start + selected.length } });
+  const { prefix: _prefix, suffix: _suffix, ...legacy } = captured;
+  const passage = basis === 'legacy' ? legacy : captured;
+  const after = 'This spring we will keep prices steady for our regulars while the new oven gradually pays for itself.';
+  const executor = createActionExecutor({
+    // Authenticated opened-resource transport is the boundary; all proposal and apply logic is real.
+    artifactAction: async () => ({ artifact: { ...artifact, body: source } }),
+    discussionAction: async ({ actionId, input }) => {
+      if (actionId === 'discussion.list') return { v: 1, serverId: 'home', discussions: [], nextCursor: null };
+      if (actionId === 'discussion.read') return { v: 1, serverId: 'home', discussionId: 'thread', messageSeq: 1,
+        hasMoreOlder: false, incomplete: false, messages: [{ ...rootMessage, content: { ...rootMessage.content, passage } }] };
+      const post = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.post'].parse(input);
+      return DiscussionPostResultV1Schema.parse({ v: 1, serverId: 'home', messageSeq: 2,
+        message: { ...rootMessage, id: 'candidate', messageRef: proposalRef, seq: 2, localId: post.localId, content: post.content } });
+    },
+  });
+  const result = await executor.execute('doc.edit.propose', { discussionRef, localId: 'whole-sentence', after }, person);
+  expect(result).toMatchObject({ ok: true, result: { message: { content: { kind: 'doc_edit_proposal',
+    proposal: { before: sentence, after, target: { quote: sentence } } } } } });
+  if (!result.ok) throw new Error('Expected a published suggestion');
+  const content = DiscussionPostResultV1Schema.parse(result.result).message.content;
+  if (!content || !('kind' in content) || content.kind !== 'doc_edit_proposal') throw new Error('Expected a Doc suggestion');
+  expect(prepareDocEditBodyV1({ ref, revision, source, proposal: content.proposal })).toBe(`Earlier plans.\n\n${after}\n\nNext steps.`);
+  expect(passage.quote).toBe(selected);
+  expect(() => prepareDocEditBodyV1({ ref, revision: { ...revision, bodyVersion: 99 }, source, proposal: content.proposal })).toThrow('version_mismatch');
+  expect(() => prepareDocEditBodyV1({ ref, revision, source: source.replace('regulars', 'visitors'), proposal: content.proposal })).toThrow('doc_passage_mismatch');
+});
+
 describe('Doc collaboration Actions', () => {
-  it('counts active readable Doc threads once across every list page, excluding archived, locked and source-withheld roots', async () => {
+  it.each(['same-paragraph', 'accepted-undo', 'selection-changed', 'ambiguous-selection'] as const)(
+    'resolves redo from the retained selection in the current paragraph (%s)', async scenario => {
+      const sentence = 'Alex can join the early shift, which ends by two.';
+      const source = `# Plans\n\n${sentence}\n\nOther work.`;
+      const selected = 'can join the early shift';
+      const start = source.indexOf(selected);
+      const passage = captureDocPassageV1({ ref, revision, source, range: { start, end: start + selected.length } });
+      const currentRevision = { ...revision, bodyVersion: revision.bodyVersion + 2 };
+      const currentSentence = scenario === 'accepted-undo' ? sentence
+        : scenario === 'selection-changed' ? sentence.replace(selected, 'will work late').replace('two', 'three')
+          : scenario === 'ambiguous-selection' ? `${sentence.replace('two', 'three')} Alex ${selected} too.`
+            : sentence.replace('two', 'three');
+      const currentSource = source.replace(sentence, currentSentence);
+      const root = { ...rootMessage, content: { ...rootMessage.content, passage } };
+      const accepted = { ...rootMessage, id: 'accepted', seq: 2,
+        messageRef: { ...rootMessage.messageRef, messageId: 'accepted' },
+        content: { kind: 'doc_edit_proposal', proposal: {
+          target: { ref, revision, range: { start: source.indexOf(sentence), end: source.indexOf(sentence) + sentence.length }, quote: sentence },
+          baseRevision: revision, before: sentence, after: 'Alex is welcome on the morning team.', reason: '' } },
+        docEditProposalDispositionV1: { state: 'accepted', acceptedRevision: { ...revision, bodyVersion: revision.bodyVersion + 1 },
+          decidedBy: { accountId: 'reader', atMs: 2 } } };
+      let published = 0;
+      const after = currentSentence.replace(selected, 'is welcome to join the early shift');
+      const executor = createActionExecutor({
+        // Authenticated opened-resource transports are the boundaries; resolution, publication and apply stay real.
+        artifactAction: async () => ({ artifact: { ...artifact, body: currentSource, revision: currentRevision } }),
+        discussionAction: async ({ actionId, input }) => {
+          if (actionId === 'discussion.list') return { v: 1, serverId: 'home', discussions: [], nextCursor: null };
+          if (actionId === 'discussion.read') return { v: 1, serverId: 'home', discussionId: 'thread', messageSeq: 2,
+            hasMoreOlder: false, incomplete: false, messages: scenario === 'accepted-undo' ? [root, accepted] : [root] };
+          const post = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.post'].parse(input);
+          published++;
+          return DiscussionPostResultV1Schema.parse({ v: 1, serverId: 'home', messageSeq: 3,
+            message: { ...rootMessage, id: 'candidate', seq: 3, localId: post.localId, content: post.content,
+              replyTarget: post.replyTarget, messageRef: proposalRef } });
+        },
+      });
+      const result = await executor.execute('doc.edit.propose', { discussionRef, localId: 'redo', after }, person);
+      if (scenario === 'selection-changed' || scenario === 'ambiguous-selection') {
+        expect(result).toMatchObject({ ok: false, errorCode: 'doc_passage_mismatch' });
+        expect(published).toBe(0);
+        return;
+      }
+      expect(result).toMatchObject({ ok: true, result: { message: { content: { kind: 'doc_edit_proposal',
+        proposal: { before: currentSentence, after, baseRevision: currentRevision } } } } });
+      if (!result.ok) throw new Error('Expected a redo suggestion');
+      const content = DiscussionPostResultV1Schema.parse(result.result).message.content;
+      if (!content || !('kind' in content) || content.kind !== 'doc_edit_proposal') throw new Error('Expected a Doc suggestion');
+      expect(prepareDocEditBodyV1({ ref, revision: currentRevision, source: currentSource, proposal: content.proposal }))
+        .toBe(currentSource.replace(currentSentence, after));
+      expect(() => prepareDocEditBodyV1({ ref, revision: { ...currentRevision, bodyVersion: currentRevision.bodyVersion + 1 },
+        source: currentSource, proposal: content.proposal })).toThrow('version_mismatch');
+    });
+
+  it.each(['direct', 'explicit-approval', 'nested-reply'] as const)('replays the exact reviewed proposal basis and parent (%s)', async path => {
+    let stored: ApprovalRequest | undefined;
+    let reads = 0;
+    const writes: unknown[] = [];
+    const nestedRef = { ...rootMessage.messageRef, messageId: 'addressed-comment' };
+    const nested = { ...rootMessage, id: nestedRef.messageId, messageRef: nestedRef, seq: 2,
+      content: text, replyTarget: { kind: 'message', messageId: rootMessage.id } };
+    const replyTo = path === 'nested-reply' ? { replyTo: nestedRef } : {};
+    const storedTarget = { ...target, prefix: 'Notes\n\n', suffix: '.',
+      ref: { ...ref, serverId: 'creator-cli-only-profile' } };
+    const executor = createActionExecutor({
+      // Opened authenticated Discussion HTTP and approval Artifact storage are the boundaries.
+      artifactAction: async () => ({ artifact }),
+      discussionAction: async ({ actionId, input }) => {
+        if (actionId === 'discussion.read') {
+          reads++;
+          const read = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.read'].parse(input);
+          const root = { ...rootMessage, content: { ...rootMessage.content, passage: storedTarget },
+            replyTarget: { ...rootMessage.replyTarget, doc: { ...rootMessage.replyTarget.doc, ref: storedTarget.ref } } };
+          return { v: 1, serverId: 'home', discussionId: 'thread', messageSeq: 2, hasMoreOlder: false, incomplete: false,
+            messages: [read.messageId === nested.id ? nested : root] };
+        }
+        if (actionId !== (path === 'nested-reply' ? 'discussion.reply' : 'discussion.post')) throw new Error('Unexpected Discussion operation');
+        const post = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.post'].parse(input);
+        writes.push(post);
+        return DiscussionPostResultV1Schema.parse({ v: 1, serverId: 'home', messageSeq: 2,
+          message: { ...rootMessage, id: 'candidate', messageRef: proposalRef, localId: post.localId,
+            content: post.content, replyTarget: post.replyTarget } });
+      },
+      approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId: 'thread-proposal' }; },
+      approvalsGet: async () => stored,
+      approvalsUpdate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { ok: true }; },
+      isApprovalExecutionOriginCurrent: async () => true,
+      sessionSendMessage: async ({ localId }) => ({ status: 'accepted', localId }),
+    });
+    const reviewedTarget = { ...target, range: { start: 9, end: 19 }, quote: 'Read this.', prefix: '', suffix: '' };
+    const authored = path === 'nested-reply'
+      ? { ...proposal, ...replyTo, target: reviewedTarget, before: reviewedTarget.quote, reason: '' }
+      : { discussionRef, localId: proposal.localId, after: proposal.after };
+    const invocation: ActionExecutorContext = { ...context, defaultSessionId: 'receiver', defaultSessionMachineId: 'machine',
+      runtimeAccountId: 'reader', serverIdentityId: 'srv_home', actionRequestId: 'thread-proposal-request',
+      actionCaller: { kind: 'session', sessionId: 'receiver', starterDepth: 0, turnDepth: 0 } };
+    const result = path !== 'explicit-approval' ? await executor.execute('doc.edit.propose', authored, invocation)
+      : await executor.execute('approval.request.create', { actionId: 'doc.edit.propose', actionArgs: authored,
+        summary: 'Propose a document edit', createdBy: { surface: 'agent' } }, invocation);
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: path !== 'explicit-approval'
+      ? { kind: 'approval_request_created' } : { artifactId: 'thread-proposal' } });
+    expect(stored?.actionArgs).toEqual({ discussionRef, localId: proposal.localId, ...replyTo,
+      target: reviewedTarget, baseRevision: revision, before: reviewedTarget.quote, after: proposal.after, reason: '' });
+    expect(writes).toEqual([]);
+    expect(reads).toBe(path === 'nested-reply' ? 0 : 1);
+    const decision = await executor.execute('approval.request.decide', { artifactId: 'thread-proposal', decision: 'approve' },
+      { ...person, runtimeAccountId: 'reader', serverIdentityId: 'srv_home', actionCaller: { kind: 'host' } });
+    expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true });
+    expect(stored?.status, JSON.stringify(stored?.execution)).toBe('executed');
+    expect(writes).toEqual([{ discussionId: 'thread', localId: proposal.localId,
+      content: { kind: 'doc_edit_proposal', proposal: { target: { ...target, ref, range: { start: 9, end: 19 }, quote: 'Read this.', prefix: '', suffix: '' }, baseRevision: revision,
+        before: 'Read this.', after: proposal.after, reason: '' } }, replyTarget: path === 'nested-reply'
+        ? { kind: 'message', messageId: nested.id } : rootMessage.replyTarget }]);
+    expect(reads).toBe(path === 'nested-reply' ? 2 : 1);
+  });
+
+  it.each(['accepted', 'accepted-paged', 'unchanged-passage', 'reattached', 'reattached-paged', 'missing-passage', 'ambiguous-passage'] as const)(
+    'bases a later thread proposal on the current Doc after an accepted edit (%s)', async scenario => {
+      const current = { ...revision, bodyVersion: revision.bodyVersion + 1 };
+      const acceptedText = scenario === 'accepted' || scenario === 'accepted-paged' ? 'Read the revised instruction' : proposal.after;
+      const body = scenario === 'unchanged-passage' ? '# Updated notes\n\nRead this.'
+        : scenario === 'ambiguous-passage' ? 'Read this / Read this'
+          : scenario === 'missing-passage' ? '# Notes\n\nDifferent words.' : `# Notes\n\n${acceptedText}.`;
+      const reattached = scenario === 'reattached' || scenario === 'reattached-paged';
+      const fresh = { ...target, revision: current, quote: acceptedText, range: { start: 9, end: 9 + acceptedText.length } };
+      const accepted = { ...rootMessage, id: 'accepted', seq: 3,
+        messageRef: { ...rootMessage.messageRef, messageId: 'accepted' },
+        content: { kind: 'doc_edit_proposal', proposal: { target, baseRevision: revision,
+          before: target.quote, after: acceptedText, reason: proposal.reason } },
+        docEditProposalDispositionV1: { state: 'accepted', acceptedRevision: current,
+          decidedBy: { accountId: 'reader', atMs: 2 } } };
+      const messages = [rootMessage, ...(scenario === 'unchanged-passage' ? [] : [accepted]), ...(reattached ? [{ ...rootMessage,
+        id: 'reattached', seq: 2, messageRef: { ...rootMessage.messageRef, messageId: 'reattached' },
+        content: { ...rootMessage.content, passage: fresh }, replyTarget: { kind: 'doc_passage', doc: { ref, revision: current } } }] : [])];
+      const writes: unknown[] = [];
+      const pageCursors: Array<number | undefined> = [];
+      const executor = createActionExecutor({
+        // Opened authenticated Artifact and Discussion transports are the system boundaries.
+        artifactAction: async () => ({ artifact: { ...artifact, body, revision: current } }),
+        discussionAction: async ({ actionId, input }) => {
+          if (actionId === 'discussion.list') return { v: 1, serverId: 'home', discussions: [], nextCursor: null, incomplete: false };
+          if (actionId === 'discussion.read') {
+            const read = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.read'].parse(input);
+            pageCursors.push(read.beforeSeq);
+            const firstPage = (scenario === 'reattached-paged' || scenario === 'accepted-paged') && read.beforeSeq === undefined;
+            return { v: 1, serverId: 'home', discussionId: 'thread',
+              messages: firstPage ? [accepted] : messages.filter(message => read.beforeSeq === undefined || message.seq < read.beforeSeq),
+              messageSeq: 3, hasMoreOlder: firstPage, incomplete: false };
+          }
+          const post = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.post'].parse(input);
+          writes.push(post);
+          return DiscussionPostResultV1Schema.parse({ v: 1, serverId: 'home', messageSeq: 4,
+            message: { ...rootMessage, id: 'fresh-proposal', seq: 4, localId: post.localId,
+              content: post.content, replyTarget: post.replyTarget,
+              messageRef: { ...rootMessage.messageRef, messageId: 'fresh-proposal' } } });
+        },
+      });
+      const result = await executor.execute('doc.edit.propose', { discussionRef, localId: 'next', after: 'Read again' }, person);
+      if (scenario === 'missing-passage' || scenario === 'ambiguous-passage') {
+        expect(result).toMatchObject({ ok: false, errorCode: 'doc_passage_mismatch' });
+        expect(writes).toEqual([]);
+      } else {
+        const quote = (scenario === 'unchanged-passage' ? target.quote : fresh.quote) + '.';
+        expect(result).toMatchObject({ ok: true, result: { message: { content: { kind: 'doc_edit_proposal',
+          proposal: { target: { ref, revision: current, quote,
+            range: { start: body.indexOf(quote), end: body.indexOf(quote) + quote.length } },
+          baseRevision: current, before: quote } } } } });
+      }
+      expect(pageCursors).toEqual(scenario === 'reattached-paged' || scenario === 'accepted-paged' ? [undefined, 3] : [undefined]);
+    });
+
+  it.each(['unavailable', 'not-a-passage', 'foreign-home'] as const)(
+    'does not create a proposal from a %s thread anchor', async problem => {
+      let writes = 0;
+      const executor = createActionExecutor({ discussionAction: async ({ actionId }) => {
+        if (actionId !== 'discussion.read') { writes++; throw new Error('Must not publish'); }
+        return { v: 1, serverId: problem === 'foreign-home' ? 'other' : 'home', discussionId: 'thread',
+          messageSeq: 2, hasMoreOlder: false, incomplete: problem === 'unavailable',
+          messages: [{ ...rootMessage, ...(problem === 'unavailable' ? { content: null }
+            : problem === 'not-a-passage' ? { content: text, replyTarget: undefined } : {}) }] };
+      } });
+      expect(await executor.execute('doc.edit.propose', { discussionRef, localId: 'compact', after: proposal.after },
+        { ...context, bypassApprovals: true })).toMatchObject({ ok: false, errorCode:
+          problem === 'unavailable' ? 'content_unavailable' : problem === 'foreign-home' ? 'invalid_action_output' : 'doc_passage_mismatch' });
+      expect(writes).toBe(0);
+    });
+
+  it('refuses API initial invitations before publication while admitting present-user invitations and ordinary agent comments', async () => {
+    const publications: unknown[] = [];
+    const executor = createActionExecutor({ discussionAction: async ({ actionId, input }) => {
+      if (actionId !== 'discussion.create') throw new Error('Expected the canonical initial Discussion owner');
+      const request = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.create'].parse(input);
+      publications.push(request);
+      return { v: 1, serverId: 'home', discussion: countSummary('thread'), firstMessage: { ...rootMessage,
+        localId: request.firstMessage.localId, content: request.firstMessage.content } };
+    } });
+    const ordinary = { target, localId: 'initial-comment', content: text };
+    const inviting = { ...ordinary, participants: [{ kind: 'session', sessionId: 'reviewer' }] };
+    expect(await executor.execute('doc.comment.reply', inviting, { ...context, surface: 'api', bypassApprovals: true }))
+      .toMatchObject({ ok: false, errorCode: 'present_user_required' });
+    expect(publications).toEqual([]);
+    expect(await executor.execute('doc.comment.reply', inviting, person)).toMatchObject({ ok: true });
+    expect(publications[0]).toMatchObject({ participants: inviting.participants });
+    expect(await executor.execute('doc.comment.reply', ordinary, { ...context, bypassApprovals: true })).toMatchObject({ ok: true });
+    expect(publications[1]).not.toHaveProperty('participants');
+  });
+
+  it('sums active readable Doc root counts once across every list page, excluding archived, locked and source-withheld roots', async () => {
     let empty = false;
     const cursors: Array<string | undefined> = [];
     const oldRevision = { headerVersion: 1, bodyVersion: 1 };
-    const first = countSummary('first');
+    const first = countSummary('first', { openCommentCount: 3 });
     const second = countSummary('settled', { anchor: { kind: 'doc', doc: { ref, revision: oldRevision } },
       firstMessage: { ...countRoot('settled'),
         content: { kind: 'doc_edit_proposal', proposal: { target: { ...target, revision: oldRevision }, baseRevision: oldRevision,
@@ -111,14 +354,14 @@ describe('Doc collaboration Actions', () => {
           : args.cursor === 'middle' ? 'last' : 'middle', incomplete: true };
       },
     });
-    expect(await executor.execute('doc.read', { ref }, context)).toMatchObject({ ok: true, result: { artifact, openCommentCount: 2 } });
+    expect(await executor.execute('doc.read', { ref }, context)).toMatchObject({ ok: true, result: { artifact, openCommentCount: 4 } });
     expect(cursors).toEqual([undefined, 'middle', 'last']);
     empty = true;
     expect(await executor.execute('doc.read', { ref }, context)).toMatchObject({ ok: true, result: { openCommentCount: 0 } });
     expect(cursors).toEqual([undefined, 'middle', 'last', undefined]);
   });
 
-  it.each(['later-list-failure', 'invalid-page', 'repeated-cursor', 'foreign-home', 'missing-root-fact',
+  it.each(['later-list-failure', 'invalid-page', 'repeated-cursor', 'foreign-home', 'missing-root-fact', 'missing-count-fact', 'zero-count-fact',
     'unopenable-root', 'later-ordinary-row', 'wrong-root'] as const)(
     'returns an explicitly unavailable count, never a partial total, after %s', async problem => {
       const executor = createActionExecutor({ artifactAction: async () => ({ artifact }),
@@ -131,6 +374,8 @@ describe('Doc collaboration Actions', () => {
           const { firstMessage: _firstMessage, ...missing } = summary;
           const root = countRoot('first');
           const candidate = problem === 'missing-root-fact' ? missing
+            : problem === 'missing-count-fact' ? { ...summary, openCommentCount: null }
+              : problem === 'zero-count-fact' ? { ...summary, openCommentCount: 0 }
             : problem === 'unopenable-root' ? { ...summary, firstMessage: { ...root, content: null } }
               : problem === 'later-ordinary-row' ? { ...summary, firstMessage: { ...root, seq: 2, content: text, replyTarget: undefined } }
                 : problem === 'wrong-root' ? { ...summary, firstMessage: { ...root, discussionId: 'different-thread',
@@ -248,10 +493,12 @@ describe('Doc collaboration Actions', () => {
       for (const executionContext of [{ ...context, bypassApprovals: true }, { ...context, actionsSettings: normalizeActionsSettingsV1({
         v: 1, approvalWaivedSurfaces: { [actionId]: ['agent'] },
       }) }]) {
-        expect(await executor.execute(actionId, decisionInputs[actionId], executionContext)).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+        // A user waiver (or an approved bypass) runs the decision; there is no present-user floor.
+        expect(await executor.execute(actionId, decisionInputs[actionId], executionContext))
+          .not.toMatchObject({ ok: false, errorCode: 'present_user_required' });
       }
     }
-    expect(decisions).toHaveLength(count);
+    expect(decisions.length).toBeGreaterThan(count);
   });
   it('refuses stale full revisions, mismatched Doc identity and changed source quote before decision transport', async () => {
     const stored = { ...rootMessage, id: 'candidate', messageRef: proposalRef,
@@ -307,10 +554,11 @@ describe('Doc collaboration Actions', () => {
       .toMatchObject({ ok: false, errorCode: 'present_user_required' });
     expect(effects).toHaveLength(0);
     expect(await executor.execute('approval.request.decide', { artifactId: 'human-decision', decision: 'approve' },
-      { ...person, runtimeAccountId: 'reader', actionCaller: { kind: 'host' } }))
+      { ...person, runtimeAccountId: 'reader', actionCaller: { kind: 'host' }, defaultSessionId: 'reviewer-focused-session' }))
       .toMatchObject({ ok: true, result: { status: 'executed' } });
-    expect(effects).toEqual([expect.objectContaining({ authority: 'present_user', actionCaller: { kind: 'host' } })]);
-    expect(effects[0]).not.toHaveProperty('defaultSessionId');
+    // Host/person authority and the original request's Session default are separate facts.
+    expect(effects).toEqual([expect.objectContaining({ authority: 'present_user', actionCaller: { kind: 'host' },
+      defaultSessionId: 'receiver' })]);
   });
   it.each(['doc.comment.reply', 'doc.edit.propose'] as const)('retains the original Session and approved replay witness at the C3 publisher for %s', async actionId => {
     const actionArgs = actionId === 'doc.comment.reply' ? { target, discussionRef, localId: 'comment-retry', content: text } : proposal;
@@ -341,9 +589,10 @@ describe('Doc collaboration Actions', () => {
       },
     });
     expect(await executor.replayApprovedApprovalRequest({ artifactId: 'approved-doc' })).toMatchObject({ ok: true });
-    expect(publications).toEqual([expect.objectContaining({ authority: 'account_automation', surface: 'agent',
+    expect(publications).toEqual([expect.objectContaining({ authority: 'account_automation', surface: 'agent', defaultSessionId: 'receiver',
       actionCaller: { kind: 'session', sessionId: 'receiver', starterDepth: 0, turnDepth: 0 },
-      approvedActionReplay: { artifactId: 'approved-doc' } })]);
+      approvedActionReplay: { artifactId: 'approved-doc', origin: { surface: 'agent', sessionId: 'receiver', accountId: 'reader',
+        caller: { kind: 'session', sessionId: 'receiver', starterDepth: 0, turnDepth: 0 } } } })]);
     expect(stored.status).toBe('executed');
   });
   it('posts a qualified encrypted-content passage root through the existing C3 writer', async () => {
@@ -408,18 +657,6 @@ describe('Doc collaboration Actions', () => {
     }
   });
 
-  it('requires present-person execution even when an Agent has waived prompts or bypasses approvals', async () => {
-    const executor = createActionExecutor({});
-    for (const actionId of ['doc.edit.accept', 'doc.edit.decline'] as const) {
-      expect(getActionSpec(actionId).requiredAuthority).toBe('present_user');
-      const settings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [actionId]: ['agent'] } });
-      for (const authorityContext of [{ ...context, actionsSettings: settings }, { ...context, bypassApprovals: true }]) {
-        expect(await executor.execute(actionId, decisionInputs[actionId], authorityContext))
-          .toMatchObject({ ok: false, errorCode: 'present_user_required' });
-      }
-    }
-  });
-
   it('rejects cross-Home passage and thread operands while leaving an omitted passage Home for execution scope', () => {
     const comment = getActionSpec('doc.comment.reply').inputSchema;
     const propose = getActionSpec('doc.edit.propose').inputSchema;
@@ -455,6 +692,20 @@ describe('Doc collaboration Actions', () => {
       result: { ref, artifact, openCommentCount: null } });
     expect(await executor.execute('doc.read', { ref: { kind: 'doc', artifactId: 'doc' }, revision }, context))
       .toMatchObject({ ok: true, result: { ref, artifact } });
+  });
+
+  it('keeps the failing Doc operand path in refusals from validation and the Artifact reader', async () => {
+    const parsed = getActionSpec('doc.read').inputSchema.safeParse({ ref: { kind: 'doc' } });
+    if (parsed.success) throw new Error('Missing document identity must fail input admission');
+    const refusal = actionInputValidationFailure(parsed.error);
+    const malformed = await fixture().execute('doc.read', { ref: { kind: 'doc' } }, context);
+    const forwarded = await fixture(refusal).execute('doc.read', { ref }, context);
+    for (const failure of [malformed, forwarded]) {
+      expect(failure).toMatchObject({ ok: false, errorCode: 'invalid_parameters', details: {
+        issues: [expect.objectContaining({ path: ['ref', 'artifactId'], code: 'invalid_type' })],
+      } });
+    }
+    expect(forwarded).toEqual(refusal);
   });
 
   it('fails closed for a different Home, unavailable source, or either changed revision component', async () => {

@@ -96,6 +96,27 @@ export function resolveNewSessionShouldBottomAnchor(params: Readonly<{
     }) === undefined;
 }
 
+/**
+ * How a picker's web route card is sized. Nothing may move on arrival, so each route declares which
+ * holds for its rows:
+ * - `fill`: rows arrive late and can grow (Machines, resumable sessions). The card takes the route-modal
+ *   cap as a fixed height, as settings does, and the rows load inside it.
+ * - `content`: every row is known at first paint (Homes). The card fits them, clamped to the same cap
+ *   by the route-modal CSS; it always holds at least the drawn header, so its height is final at once.
+ */
+export type NewSessionPickerWebModalSizing = 'fill' | 'content';
+
+export function resolveNewSessionPickerWebModalStyle(params: Readonly<{
+    mode: NewSessionPresentationModeV1 | null | undefined;
+    platformOs: PlatformOs;
+    sizing: NewSessionPickerWebModalSizing;
+}>): Readonly<{ height: string }> | undefined {
+    if (params.platformOs !== 'web' || params.sizing === 'content') return undefined;
+    return resolveNewSessionPickerRoutePresentation(params) === 'modal'
+        ? { height: 'var(--happier-route-modal-max-height)' }
+        : undefined;
+}
+
 export function resolveNewSessionPickerRoutePresentation(params: Readonly<{
     mode: NewSessionPresentationModeV1 | null | undefined;
     platformOs: PlatformOs;
@@ -109,4 +130,14 @@ export function resolveNewSessionSecretRequirementRoutePresentation(params: Read
 }>): NewSessionSecretRequirementRoutePresentation {
     if (params.mode === 'screen') return undefined;
     return params.platformOs === 'ios' ? 'containedTransparentModal' : 'modal';
+}
+
+/** New and its pickers share the route presentation selected by the root stack. */
+export function isNewSessionModalRoute(params: Readonly<{
+    pathname: string;
+    mode: NewSessionPresentationModeV1 | null | undefined;
+    platformOs: PlatformOs;
+}>): boolean {
+    return (params.pathname === '/new' || params.pathname.startsWith('/new/'))
+        && resolveNewSessionRoutePresentation(params) !== undefined;
 }

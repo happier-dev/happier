@@ -32,8 +32,9 @@ export function useWorkspaceFileQuery(input: Omit<WorkspaceFileSearchInput, 'sco
         serverId: input.scope.serverId,
         machineId: input.scope.machineId,
         rootPath: input.scope.rootPath,
-    } : null, [input.scope?.serverId, input.scope?.machineId, input.scope?.rootPath, input.contextKey,
-        input.mode, input.includeHidden, input.resultType]);
+        workspace: input.scope.workspace,
+    } : null, [input.scope?.serverId, input.scope?.machineId, input.scope?.rootPath, input.scope?.workspace, input.contextKey,
+        input.mode, input.includeHidden, input.resultType, input.maxDepth]);
     const [retryToken, setRetryToken] = React.useState(0);
     const [paging, setPaging] = React.useState<WorkspaceFileQueryPaging | null>(null);
     const requestedLimit = resolveWorkspaceFileQueryLimit({ scope, query, pageSize: input.pageSize, limit: input.limit, paging });
@@ -70,9 +71,11 @@ export function useWorkspaceFileQuery(input: Omit<WorkspaceFileSearchInput, 'sco
                 try {
                     if (!scope) throw new WorkspaceFileSearchUnavailableError();
                     const page = await searchWorkspaceFiles({
-                        scope, query, limit: requestedLimit, threshold: input.threshold, resultType: input.resultType,
+                        scope, query, limit: requestedLimit, resultType: input.resultType,
                         mode: input.mode, includeHidden: input.includeHidden, accountLifetime,
+                        ...(input.maxDepth === undefined ? {} : { maxDepth: input.maxDepth }),
                         signal: controller.signal, includeCoverage: true,
+                        callerContext: input.callerContext,
                     });
                     if (!controller.signal.aborted) setState({ scope, lifetime: accountLifetime, query, page, isSearching: false, error: null });
                 } catch (error) {
@@ -86,8 +89,8 @@ export function useWorkspaceFileQuery(input: Omit<WorkspaceFileSearchInput, 'sco
             })();
         }, input.mode === 'glob' ? 200 : 120);
         return () => { controller.abort(); clearTimeout(handle); retirement?.dispose(); };
-    }, [scope, query, enabled, accountLifetime, credentialsResolving, requestedLimit, input.threshold, input.resultType, input.mode,
-        input.includeHidden, input.reloadToken, retryToken]);
+    }, [scope, query, enabled, accountLifetime, credentialsResolving, requestedLimit, input.resultType, input.mode,
+        input.includeHidden, input.maxDepth, input.reloadToken, input.callerContext, retryToken]);
 
     const current = enabled && state?.scope === scope && state.lifetime === accountLifetime ? state : null;
     const items = React.useMemo(() => current?.page ? [...current.page.items] : EMPTY_ITEMS, [current?.page]);

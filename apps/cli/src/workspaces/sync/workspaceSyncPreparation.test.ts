@@ -1,7 +1,15 @@
-import { describe, expect, it, vi } from 'vitest';
+import axios from 'axios';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { seedTestServerProfile } from '@/testkit/serverProfiles';
+import { createProjectAccountRowsHttpBoundary } from '@/workspaces/projectAccountRows.testkit';
+import * as machineRpcTransport from '@/session/transport/rpc/machineRpc';
 import { computeWorkspaceSyncPolicyDigest, type WorkspaceRefV1, type WorkspaceSyncRelationshipV1 } from '@happier-dev/protocol';
+import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
 
-import { prepareWorkspaceSyncBetween, resolveWorkspaceSyncWorkerTarget, assertWorkspaceSyncWorkerTargetCurrent,
+import { createWorkspaceSyncWorkerPreparation, prepareWorkspaceSyncBetween, resolveWorkspaceSyncWorkerTarget, assertWorkspaceSyncWorkerTargetCurrent,
   resolveWorkspaceSyncRelationshipDependencyMachines } from './workspaceSyncPreparation';
 import type { WorkspaceSyncStatusV1 } from './workspaceSyncTypes';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -29,7 +37,20 @@ const status = (id: string): WorkspaceSyncStatusV1 => ({
 });
 
 describe('prepareWorkspaceSyncBetween', () => {
-  it('consumes the admitted initial route once and still refreshes before every flush', async () => {
+  it.each([
+    { cause: createRpcCallError({ error: 'Recovery refused', errorCode: 'agent_isolation_unavailable' }), code: 'agent_isolation_unavailable' },
+    { cause: Object.assign(new Error('Root changed'), { code: 'root_changed' }), code: 'root_changed' },
+    { cause: new Error('Unclassified transport failure'), code: 'workspace_sync_prepare_failed' },
+  ])('preserves the flush failure code $code at the route preparation boundary', async ({ cause, code }) => {
+    const initial = { workspaceRefs: refs, relationships: [relationship('ab', 'a', 'b')] };
+    await expect(prepareWorkspaceSyncBetween({ serverId: 's', sourceWorkspaceRefId: 'a', targetWorkspaceRefId: 'b', initial,
+      readCurrent: async () => initial,
+      // The flush port can fail on the remote recovery transport before producing a native status.
+      flush: async () => { throw cause; },
+    })).resolves.toEqual({ ok: false, errorCode: code, completed: [], blockedRelationshipId: 'ab' });
+  });
+
+  it('consumes the admitted initial route without another authority read', async () => {
     const initial = { workspaceRefs: refs, relationships: [relationship('ab', 'a', 'b')] };
     let reads = 0;
     const flushed: string[] = [];
@@ -37,18 +58,19 @@ describe('prepareWorkspaceSyncBetween', () => {
       readCurrent: async () => { reads += 1; return initial; },
       flush: async (id: string) => { flushed.push(id); return status(id); } };
     await expect(prepareWorkspaceSyncBetween(input)).resolves.toMatchObject({ ok: true });
-    expect.soft(reads).toBe(1);
+    expect.soft(reads).toBe(0);
     expect(flushed).toEqual(['ab']);
-    // The supplied route is never permission to skip the final fresh boundary.
+    // Withdrawal belongs to the next admission, not an already admitted effect.
     await expect(prepareWorkspaceSyncBetween({ ...input,
       readCurrent: async () => ({ ...initial, relationships: [] }),
-    })).resolves.toMatchObject({ ok: false, errorCode: 'relationship_changed' });
-    expect(flushed).toEqual(['ab']);
+    })).resolves.toMatchObject({ ok: true });
+    expect(flushed).toEqual(['ab', 'ab']);
   });
 
   it('requires an admitted worker copy, ignores ordinary linked roots and retains copy custody at dequeue', () => {
     const ordinary = relationship('ab', 'a', 'b', 'keep_synced');
-    const input = { serverId: 's', sourceWorkspaceRefId: 'a', targetMachineId: 'mb', workspaceRefs: refs, relationships: [ordinary] };
+    const input = { serverId: 's', sourceWorkspaceRefId: 'a', targetMachineId: 'mb', workspaceRefs: refs, relationships: [ordinary],
+      relationshipStatuses: [status('ab')] };
     expect(resolveWorkspaceSyncWorkerTarget({ ...input, relationships: [] })).toEqual({ ok: false, errorCode: 'worker_copy_missing' });
     expect(resolveWorkspaceSyncWorkerTarget(input)).toEqual({ ok: false, errorCode: 'worker_copy_missing' });
     const dedicated = workerCopy(ordinary);
@@ -58,6 +80,26 @@ describe('prepareWorkspaceSyncBetween', () => {
     expect(basis).toMatchObject({ ok: true, target: { id: 'b' } });
     if (!basis.ok) throw new Error('Dedicated fixture did not resolve');
     expect(() => assertWorkspaceSyncWorkerTargetCurrent(basis, input)).toThrow(expect.objectContaining({ code: 'relationship_changed' }));
+  });
+  it.each(['paused', 'unavailable', 'watching'] as const)('selects only usable copies for this source workspace when the retained link is %s', retained => {
+    const fresh = { ...refs[1]!, id: 'fresh', rootPath: '/fresh' };
+    const unrelatedSource = { ...refs[0]!, id: 'other-source', rootPath: '/other-source' };
+    const unrelatedTarget = { ...refs[1]!, id: 'other-copy', rootPath: '/other-copy' };
+    const input = { serverId: 's', sourceWorkspaceRefId: 'a', targetMachineId: 'mb',
+      workspaceRefs: [...refs, fresh, unrelatedSource, unrelatedTarget],
+      relationships: [workerCopy(relationship('retained', 'a', 'b')),
+        workerCopy(relationship('fresh', 'a', fresh.id)),
+        workerCopy(relationship('other', unrelatedSource.id, unrelatedTarget.id))],
+      relationshipStatuses: [status('fresh'), status('other'),
+        ...(retained === 'unavailable' ? [] : [{ ...status('retained'), state: retained }])],
+    };
+    expect(resolveWorkspaceSyncWorkerTarget(input)).toMatchObject(retained === 'watching'
+      ? { ok: false, errorCode: 'workspace_sync_target_ambiguous' }
+      : { ok: true, target: { id: fresh.id }, relationships: [{ relationshipId: 'fresh' }] });
+    // Approval carries the selected workspace; a later usable copy cannot
+    // replace it or cause the admitted child to select again.
+    expect(resolveWorkspaceSyncWorkerTarget({ ...input, relationshipStatuses: [],
+      targetWorkspaceRefId: fresh.id })).toMatchObject({ ok: true, target: { id: fresh.id } });
   });
   it('prepares the existing parent relationship from an admitted bind child without changing its execution identity', async () => {
     const child = { id: 'child', serverId: 's', machineId: 'child-machine', rootPath: '/work/custom', createdAtMs: 1 };
@@ -82,12 +124,12 @@ describe('prepareWorkspaceSyncBetween', () => {
     await expect(prepareWorkspaceSyncBetween(input)).resolves.toMatchObject({ ok: true, traversed: [{ relationshipId: 'ab' }] });
     expect(flushed).toEqual(['ab']);
     expect(resolveWorkspaceSyncWorkerTarget({ serverId: 's', sourceWorkspaceRefId: child.id, targetMachineId: 'mb',
-      workspaceRefs: [...refs, child], relationships, childMachines })).toMatchObject({ ok: true,
+      workspaceRefs: [...refs, child], relationships, childMachines, relationshipStatuses: [status('ab')] })).toMatchObject({ ok: true,
       source: { id: 'child', machineId: 'child-machine', rootPath: '/work/custom' }, target: { id: 'b', machineId: 'mb', rootPath: '/b' } });
     expect(resolveWorkspaceSyncWorkerTarget({ serverId: 's', sourceWorkspaceRefId: 'b', targetMachineId: child.machineId,
-      workspaceRefs: [...refs, child], relationships, childMachines })).toEqual({ ok: false, errorCode: 'worker_copy_missing' });
+      workspaceRefs: [...refs, child], relationships, childMachines, relationshipStatuses: [status('ab')] })).toEqual({ ok: false, errorCode: 'worker_copy_missing' });
     const workerBasis = resolveWorkspaceSyncWorkerTarget({ serverId: 's', sourceWorkspaceRefId: child.id, targetMachineId: 'mb',
-      workspaceRefs: [...refs, child], relationships, childMachines });
+      workspaceRefs: [...refs, child], relationships, childMachines, relationshipStatuses: [status('ab')] });
     if (!workerBasis.ok) throw new Error('Bind worker fixture did not resolve');
     const replacement = { ...observation, nativeResourceId: 'replacement-native' };
     expect(() => assertWorkspaceSyncWorkerTargetCurrent(workerBasis, { serverId: 's', workspaceRefs: [...refs, child], relationships,
@@ -116,29 +158,37 @@ describe('prepareWorkspaceSyncBetween', () => {
     })).resolves.toMatchObject({ ok: false, errorCode: 'route_not_found', completed: [] });
     expect(flushed).toEqual([]);
     let reads = 0;
-    await expect(prepareWorkspaceSyncBetween({ ...input,
+    const changedBind = { ...input,
       readCurrent: async () => ({ workspaceRefs: [...refs, child], relationships,
         childMachines: ++reads === 1 ? childMachines : [{ ...childMachines[0]!, managedMachine: {
           ...managedMachine, resource: { ...managedMachine.resource, devcontainerObservation: {
             ...observation, storage: { ...observation.storage, hostPath: '/replacement-bind' } } } } }] }),
-    })).resolves.toMatchObject({ ok: false, errorCode: 'workspace_sync_child_unavailable', completed: [] });
-    expect(flushed).toEqual([]);
+    };
+    await expect(prepareWorkspaceSyncBetween(changedBind)).resolves.toMatchObject({ ok: true });
+    await expect(prepareWorkspaceSyncBetween(changedBind)).resolves.toMatchObject({ ok: false,
+      errorCode: 'workspace_sync_child_unavailable', completed: [] });
+    expect(flushed).toEqual(['ab']);
+    flushed.length = 0;
     await expect(prepareWorkspaceSyncBetween({ ...input,
       readCurrent: async () => ({ workspaceRefs: [...refs, { ...refs[0]!, id: 'duplicate-parent' }, child], relationships, childMachines }),
     })).resolves.toMatchObject({ ok: false, errorCode: 'workspace_sync_child_unavailable', completed: [] });
     expect(flushed).toEqual([]);
     reads = 0;
-    await expect(prepareWorkspaceSyncBetween({ ...input,
+    const replacedChild = { ...input,
       readCurrent: async () => ({ workspaceRefs: [...refs, child], relationships,
         childMachines: ++reads === 1 ? childMachines : [{ ...childMachines[0]!, projection: { ...projection, observation: replacement },
           managedMachine: { ...managedMachine, resource: { ...managedMachine.resource, devcontainerObservation: replacement } } }] }),
-    })).resolves.toMatchObject({ ok: false, errorCode: 'workspace_sync_child_unavailable', completed: [] });
-    expect(flushed).toEqual([]);
+    };
+    await expect(prepareWorkspaceSyncBetween(replacedChild)).resolves.toMatchObject({ ok: true });
+    // The next admission can accept the replacement's consistent current facts.
+    await expect(prepareWorkspaceSyncBetween(replacedChild)).resolves.toMatchObject({ ok: true });
+    expect(flushed).toEqual(['ab', 'ab']);
   });
 
   it('resolves the selected worker from the reviewed source through the canonical star, never another component or first match', () => {
     const relationships = [relationship('ca', 'a', 'c'), workerCopy(relationship('ab', 'a', 'b', 'keep_synced'))];
-    const input = { serverId: 's', sourceWorkspaceRefId: 'c', targetMachineId: 'mb', workspaceRefs: refs, relationships };
+    const input = { serverId: 's', sourceWorkspaceRefId: 'c', targetMachineId: 'mb', workspaceRefs: refs, relationships,
+      relationshipStatuses: [status('ca'), status('ab'), status('a-second')] };
     expect(resolveWorkspaceSyncRelationshipDependencyMachines({ ...input, relationshipId: 'ca' }).sort())
       .toEqual(['ma', 'mb', 'mc']);
     expect(resolveWorkspaceSyncRelationshipDependencyMachines({ ...input, relationshipId: 'ab' }).sort())
@@ -150,7 +200,7 @@ describe('prepareWorkspaceSyncBetween', () => {
     const second = { ...refs[1]!, id: 'second', rootPath: '/second' };
     expect(resolveWorkspaceSyncWorkerTarget({ ...input, workspaceRefs: [...refs, second],
       relationships: [...relationships, workerCopy(relationship('a-second', 'a', 'second'))] }))
-      .toEqual({ ok: false, errorCode: 'workspace_sync_target_ambiguous' });
+      .toEqual({ ok: false, errorCode: 'workspace_sync_target_ambiguous', targetCount: 2 });
     expect(resolveWorkspaceSyncWorkerTarget({ ...input, relationships: [relationships[1]!] }))
       .toMatchObject({ ok: false, errorCode: 'worker_copy_missing' });
     expect(resolveWorkspaceSyncWorkerTarget({ ...input, relationships: [relationship('ca', 'a', 'c', 'keep_synced'), relationships[1]!] }))
@@ -202,16 +252,140 @@ describe('prepareWorkspaceSyncBetween', () => {
     expect(flush).toHaveBeenCalledTimes(2);
   });
 
-  it('stops when a traversed definition changes between links', async () => {
+  it('finishes the admitted two-link route after withdrawal and refuses the next admission', async () => {
     const relationships = [relationship('ca', 'a', 'c'), relationship('ab', 'a', 'b', 'keep_synced')];
-    let reads = 0;
-    const flush = vi.fn(async (id: string) => status(id));
-    const result = await prepareWorkspaceSyncBetween({
+    let current = relationships;
+    const flushed: string[] = [];
+    const input = {
       sourceWorkspaceRefId: 'c', targetWorkspaceRefId: 'b',
-      readCurrent: async () => ({ workspaceRefs: refs, relationships: ++reads < 3 ? relationships : [{ ...relationships[0]!, enabled: false }, relationships[1]!] }),
-      flush,
-    });
-    expect(result).toMatchObject({ ok: false, errorCode: 'relationship_changed', completed: [{ relationshipId: 'ca' }], blockedRelationshipId: 'ab' });
-    expect(flush).toHaveBeenCalledTimes(1);
+      readCurrent: async () => ({ workspaceRefs: refs, relationships: current }),
+      flush: async (id: string) => {
+        flushed.push(id);
+        current = [{ ...relationships[0]!, enabled: false }, relationships[1]!];
+        return status(id);
+      },
+    };
+    await expect(prepareWorkspaceSyncBetween(input)).resolves.toMatchObject({ ok: true,
+      traversed: [{ relationshipId: 'ca' }, { relationshipId: 'ab' }] });
+    expect(flushed).toEqual(['ca', 'ab']);
+    await expect(prepareWorkspaceSyncBetween(input)).resolves.toMatchObject({ ok: false });
+    expect(flushed).toEqual(['ca', 'ab']);
+  });
+});
+
+describe('createWorkspaceSyncWorkerPreparation', () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it('reuses the fresh unqueued snapshot once and never calls DAEMON_WORKSPACE_SYNC_LIST on prepareDequeue', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'ws-prep-rank6-'));
+    const targetDir = join(dir, 'target');
+    await mkdir(targetDir, { recursive: true });
+    try {
+      const serverId = 'srv_prep_rank6';
+      await seedTestServerProfile({ id: serverId, homeId: serverId, serverUrl: 'https://prep.invalid' });
+      const credentials = { token: `h.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.s`, encryption: null };
+      const sourceRef: WorkspaceRefV1 = { id: 'src', serverId, machineId: 'ma', rootPath: '/src', projectKey: 'proj-1', createdAtMs: 1 };
+      const targetRef: WorkspaceRefV1 = { id: 'tgt', serverId, machineId: 'mb', rootPath: targetDir, projectKey: 'proj-1', createdAtMs: 1 };
+      const rel = workerCopy(relationship('rel-1', 'src', 'tgt', 'keep_synced'));
+      const rows: import('@happier-dev/protocol/projects/projectAccountRowsV1').ProjectAccountRowV1[] = [
+        { key: { kind: 'workspace-ref', serverId, id: 'src' }, revision: 1, content: { t: 'plain', v: { key: { kind: 'workspace-ref', serverId, id: 'src' }, value: sourceRef } } },
+        { key: { kind: 'workspace-ref', serverId, id: 'tgt' }, revision: 1, content: { t: 'plain', v: { key: { kind: 'workspace-ref', serverId, id: 'tgt' }, value: targetRef } } },
+        { key: { kind: 'relationship-graph' }, revision: 1, content: { t: 'plain', v: { key: { kind: 'relationship-graph' }, value: { relationships: [rel] } } } },
+      ];
+      const http = createProjectAccountRowsHttpBoundary(rows);
+      let rowListCalls = 0;
+      let machineGetCalls = 0;
+      vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+        if (url.includes('/v1/machines/')) {
+          machineGetCalls += 1;
+          const id = decodeURIComponent(url.slice(url.lastIndexOf('/') + 1));
+          return { status: 200, data: { machine: { id, metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0, storageMode: 'plain', managedMachineRef: null } } };
+        }
+        return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
+      });
+      vi.spyOn(axios, 'post').mockImplementation(async (url: string, body?: unknown) => {
+        if (url.endsWith('/project-rows/list')) rowListCalls += 1;
+        return await http(url, body);
+      });
+      const rpcSpy = vi.spyOn(machineRpcTransport, 'callMachineRpc').mockResolvedValue({ statuses: [status('rel-1')] });
+      const preparation = createWorkspaceSyncWorkerPreparation({
+        serverId, serverHttpBaseUrl: 'https://prep.invalid', targetMachineId: 'mb', credentials,
+        prepareBetween: async () => ({ ok: true, traversed: [] }),
+      });
+      const signal = new AbortController().signal;
+      const choice = { kind: 'workers' as const, destination: { kind: 'machine' as const, machineId: 'mb' } };
+
+      const basis = await preparation.resolveWorkerTarget({ source: sourceRef, signal });
+      expect(rowListCalls).toBe(1);
+      expect(machineGetCalls).toBe(2);
+      expect(rpcSpy).toHaveBeenCalledTimes(1);
+
+      // Immediate unqueued prepareDequeue consumes the single-use snapshot: 0 extra Home reads, 0 extra DAEMON_WORKSPACE_SYNC_LIST.
+      await preparation.prepareDequeue({ workspace: sourceRef, choice, basis, signal });
+      expect(rowListCalls).toBe(1);
+      expect(machineGetCalls).toBe(2);
+      expect(rpcSpy).toHaveBeenCalledTimes(1);
+
+      // A second prepareDequeue on the same basis MUST re-read Home rows (still without DAEMON_WORKSPACE_SYNC_LIST) and detect relationship changes.
+      rows[2] = { key: { kind: 'relationship-graph' }, revision: 2, content: { t: 'plain', v: { key: { kind: 'relationship-graph' }, value: { relationships: [] } } } };
+      await expect(preparation.prepareDequeue({ workspace: sourceRef, choice, basis, signal }))
+        .rejects.toMatchObject({ code: 'relationship_changed' });
+      expect(rowListCalls).toBe(2);
+      expect(rpcSpy).toHaveBeenCalledTimes(1);
+
+      // An explicit recheckCurrent: true (e.g. queued operation) MUST re-read Home rows even on first use, still without DAEMON_WORKSPACE_SYNC_LIST.
+      rows[2] = { key: { kind: 'relationship-graph' }, revision: 3, content: { t: 'plain', v: { key: { kind: 'relationship-graph' }, value: { relationships: [rel] } } } };
+      const freshBasis = await preparation.resolveWorkerTarget({ source: sourceRef, signal });
+      expect(rowListCalls).toBe(3);
+      expect(rpcSpy).toHaveBeenCalledTimes(2);
+      rows[2] = { key: { kind: 'relationship-graph' }, revision: 4, content: { t: 'plain', v: { key: { kind: 'relationship-graph' }, value: { relationships: [] } } } };
+      await expect(preparation.prepareDequeue({ workspace: sourceRef, choice, basis: freshBasis, signal, recheckCurrent: true }))
+        .rejects.toMatchObject({ code: 'relationship_changed' });
+      expect(rowListCalls).toBe(4);
+      expect(rpcSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses paused and conflicted worker copies with honest typed codes instead of worker_copy_missing', () => {
+    const dedicated = workerCopy(relationship('ab', 'a', 'b', 'keep_synced'));
+    const baseInput = {
+      serverId: 's', sourceWorkspaceRefId: 'a', targetMachineId: 'mb', workspaceRefs: refs,
+    };
+    // Paused by relationship.enabled === false
+    expect(resolveWorkspaceSyncWorkerTarget({
+      ...baseInput,
+      relationships: [{ ...dedicated, enabled: false }],
+      relationshipStatuses: [{ ...status('ab'), state: 'paused' }],
+    })).toEqual({ ok: false, errorCode: 'workspace_sync_paused' });
+
+    // Paused by runtime status.state === 'paused' even when enabled === true
+    expect(resolveWorkspaceSyncWorkerTarget({
+      ...baseInput,
+      relationships: [dedicated],
+      relationshipStatuses: [{ ...status('ab'), state: 'paused' }],
+    })).toEqual({ ok: false, errorCode: 'workspace_sync_paused' });
+
+    // Conflicted by status.state === 'conflicted'
+    expect(resolveWorkspaceSyncWorkerTarget({
+      ...baseInput,
+      relationships: [dedicated],
+      relationshipStatuses: [{ ...status('ab'), state: 'conflicted', conflictCount: 1 }],
+    })).toEqual({ ok: false, errorCode: 'workspace_sync_conflicted' });
+
+    // Conflicted by conflictCount > 0 even while state is watching
+    expect(resolveWorkspaceSyncWorkerTarget({
+      ...baseInput,
+      relationships: [dedicated],
+      relationshipStatuses: [{ ...status('ab'), state: 'watching', conflictCount: 2 }],
+    })).toEqual({ ok: false, errorCode: 'workspace_sync_conflicted' });
+
+    // Truly missing worker copy still returns worker_copy_missing
+    expect(resolveWorkspaceSyncWorkerTarget({
+      ...baseInput,
+      relationships: [],
+      relationshipStatuses: [],
+    })).toEqual({ ok: false, errorCode: 'worker_copy_missing' });
   });
 });

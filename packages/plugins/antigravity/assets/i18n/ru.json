@@ -1,0 +1,3 @@
+{
+  "connectedServices.accountStatusConsent.googleAccountServiceNotice": "Считывает использование из сервиса аккаунтов Google. Google официально не поддерживает доступ сторонних приложений к этим сервисам; включать это или нет — решать вам."
+}

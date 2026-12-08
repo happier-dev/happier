@@ -1,11 +1,14 @@
+import { ProviderCompatibilityReview } from './detail/ProviderCompatibilityReview';
 import * as React from 'react';
 import { SettingAnchor } from '@/components/settings/shell/SettingRow';
 import { PROVIDER_DETAIL_SETTINGS } from './providersSettings';
 import { useConnectedAccountIdentityPrivacy } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
 import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
 import { areProviderContributionKeysEqualV1, parseProviderContributionIdentityV1 } from '@happier-dev/protocol/providers/contribution-identity';
-import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
 import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import type { ProviderUsageSourceV1 } from '@happier-dev/protocol/providers/contributions';
+import { readOwnRecordValue } from '@happier-dev/protocol/providers/ownRecordValue';
+import { readSavedSecretSlotBindingIdAtScopeV1 } from '@happier-dev/protocol/providers/settings/operationsV1';
 import type { QualifiedConnectedAccountPurposeBindingTargetV1 } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import { PROVIDER_ACTION_INPUT_SCHEMAS_V1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import {
@@ -19,7 +22,8 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { Switch } from '@/components/ui/forms/Switch';
-import { SavedSecretPickerModal } from '@/components/ui/forms/valueRefs/SavedSecretPickerModal';
+import type { PopoverAnchor } from '@/components/ui/popover/_types';
+import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -34,7 +38,7 @@ import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { MachineScopedSection } from '@/components/settings/machines/MachineScopedSection';
-import { openExternalUrl } from '@/utils/url/openExternalUrl';
+import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { ProviderErrorItems } from '@/components/settings/providers/ProviderErrorItems';
 import { ProviderExternalLinkItem } from '@/components/settings/providers/ProviderExternalLinkItem';
 import { ProviderHeaderActions, ProviderProbeResult, ProviderSavedSecretControl } from '@/components/settings/providers/ProviderPageParts';
@@ -50,19 +54,24 @@ import { randomUUID } from '@/platform/randomUUID';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import {
-    presentProviderConnection,
+    presentProviderConnectionDetail,
     PROVIDER_CONNECTION_STATUS_KEY,
 } from '@/providers/connection/presentation';
 import { ProviderIcon } from '@/providers/connection/ProviderIcon';
-import { readProviderConnectionPickerKind } from '@/providers/catalog/accountProviderDeclarations';
+import { readAccountProviderDeclaration, readProviderConnectionPickerKind } from '@/providers/catalog/accountProviderDeclarations';
+import { ProviderConnectionUsageSection } from '@/components/settings/providers/ProviderConnectionUsageSection';
+import { providerConnectionUsageAuthority } from '@/providers/hooks/useProviderConnectionUsage';
 import {
     providerSettingsMachineRowKey,
+    useProviderGatewayMachineRows,
+    useProviderSettingsMachineChoices,
     useProviderSettingsTarget,
 } from '@/providers/hooks/targetMachine';
 import {
     useRetireProviderStateOnAccountChange,
 } from '@/providers/hooks/accountLifetimeRetirement';
 import { useProviderConnectionMutation } from '@/providers/hooks/useProviderConnectionMutation';
+import { useProviderEndpointConfiguration } from '@/providers/hooks/useProviderEndpointConfiguration';
 import { useProviderConnectionMachineViews } from '@/providers/hooks/useProviderConnectionMachineViews';
 import { buildProviderConnectionEnableMutation } from '@/providers/connection/enableMutation';
 import { useProviderConnections, type ProviderConnectionRefreshScope } from '@/providers/hooks/useProviderConnections';
@@ -75,7 +84,8 @@ import { selectConnectedMetadataLabels, useConnectedMetadataCatalog } from '@/ho
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
-import { teamsDirectoryShareCredentialPath } from '@/components/settings/teams/teamsRoutes';
+import { CredentialShareButton, useCredentialShareAction } from '@/components/sharing/credentials/CredentialShareSheet';
+import { useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/navigationTitleChrome';
 import { SharedWithTeamsForSource } from '@/components/settings/teams/credentials/SharedWithTeamsSourceAdministration';
 import { useUnsavedChangesBeforeRemoveGuard } from '@/utils/navigation/useUnsavedChangesBeforeRemoveGuard';
 import { promptUnsavedChangesAlert } from '@/utils/ui/promptUnsavedChangesAlert';
@@ -94,19 +104,26 @@ import {
 } from './detail/ProviderConnectionDetailSections';
 import { ProviderFeatureAvailabilityNotice, useProviderFeatureAvailability } from './ProviderFeatureAvailability';
 import { providerConnectionDetailRoute, providerConnectionModelsRoute, readProviderGatewayPurposeDeclarations,
-    providerConnectionEditRoute, readProviderGatewayViewDeclarations, recordProviderCollectionVisit, resolveProviderConnectionIcon } from './collection/providerCollectionModel';
+    providerConnectionEditRoute, readProviderGatewayViewDeclarations, resolveProviderConnectionIcon, isProviderGatewayOn } from './collection/providerCollectionModel';
 import { createCustomProviderDraftFromTemplate } from '@/providers/authoring/state';
+import { ConnectedServiceGatewayUsedBy } from '@/components/settings/connectedServices/ConnectedServiceGatewayUsedBy';
 import { ProviderGatewaySections, resolveProviderGatewayChosenMachine, type ProviderGatewayHubReachability,
     type ProviderGatewayMachine } from './gateway/ProviderGatewaySections';
-import { buildProviderGatewaySlotMutation, type ProviderGatewayConfigurationPatch } from '@/providers/connection/gatewayConfiguration';
+import { buildProviderGatewaySlotMutation, readProviderGatewayModelRoles, readProviderGatewayFamilyAvailability, presentProviderGatewayFamilyFacts, type ProviderGatewayConfigurationPatch } from '@/providers/connection/gatewayConfiguration';
+import { presentProviderGatewayServiceSummary } from '@/providers/connection/gatewayPresentation';
 import { useProviderGatewayConfiguration } from '@/providers/hooks/useProviderGatewayConfiguration';
 import { refreshProviderCatalog } from '@/sync/engine/settings/providerCatalogEngine';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
-import { buildConnectedServiceSetupRoute } from '@/components/settings/connectedServices/setup/connectMoreBlocks';
+import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { useProviderConnectionModelsSection } from './models/useProviderConnectionModelsSection';
-import { ExpandableItemCaret } from '@/components/ui/lists/ExpandableItem';
+import { useProviderConnectionCatalogCount } from '@/providers/hooks/useProviderCatalogCounts';
+import { useProviderConnectionModels } from '@/providers/hooks/useProviderConnectionModels';
+import {
+    ServerCredentialAccountScopeBindingProvider,
+    useServerCredentialAccountScopeBinding,
+} from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { joinList } from '@/utils/text/joinList';
+import { buildPluginDetailRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 
 type ManagedDeployment = Extract<
     DaemonProviderConnectionViewV1['deployment'],
@@ -178,20 +195,36 @@ function ProviderDuplicateDraft(props: Readonly<{
     </>;
 }
 
-export const ProviderConnectionDetailScreen = React.memo(function ProviderConnectionDetailScreen(
-    props: Readonly<{
-        connectionId: string;
-        /** Open the manual-model editor for this connection. */
-        startAddingModels?: boolean;
-        /** The connection was created a moment ago by the add flow (its completion note may show). */
-        justConnected?: boolean;
-    }>,
+type ProviderConnectionDetailScreenProps = Readonly<{
+    connectionId: string;
+    /** The connection was created a moment ago by the add flow (its completion note may show). */
+    justConnected?: boolean;
+    /** An embedding collection retains its own selection after canonical mutations. */
+    onDeleted?: () => void;
+    onDuplicated?: (connectionId: string) => void;
+}>;
+
+export const ProviderConnectionDetailScreen = React.memo(function ProviderConnectionDetailScreen(props: ProviderConnectionDetailScreenProps) {
+    const providerTarget = useProviderSettingsTarget();
+    const binding = useServerCredentialAccountScopeBinding(providerTarget.accountServerId);
+    return (
+        <ServerCredentialAccountScopeBindingProvider serverId={providerTarget.accountServerId} state={binding}>
+            <ProviderConnectionDetailContent {...props} providerTarget={providerTarget} />
+        </ServerCredentialAccountScopeBindingProvider>
+    );
+});
+
+const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDetailContent(
+    props: ProviderConnectionDetailScreenProps & Readonly<{ providerTarget: ReturnType<typeof useProviderSettingsTarget> }>,
 ) {
     const router = useRouter();
     const navigation = useNavigation();
     const { theme } = useUnistyles();
     const styles = stylesheet;
-    const profile = useProfile();
+    const profile = useProfile(profile => ({
+        connectedAccountsV4: profile.connectedAccountsV4,
+        connectedAccountGroupsV4: profile.connectedAccountGroupsV4,
+    }), ['connectedAccountsV4', 'connectedAccountGroupsV4']);
     const { present } = useConnectedAccountIdentityPrivacy();
     const labelsByKey = useConnectedMetadataCatalog(undefined, selectConnectedMetadataLabels);
     const connectedServicesRegistry = useProjectedConnectedServicesRegistry();
@@ -200,10 +233,12 @@ export const ProviderConnectionDetailScreen = React.memo(function ProviderConnec
         useServerFeaturesRuntimeSnapshot({ enabled: true }),
     );
     const { enabled, presentation: availabilityPresentation } = useProviderFeatureAvailability();
-    const providerTarget = useProviderSettingsTarget();
+    const { providerTarget } = props;
+    const [compatibilityReviewAgent, setCompatibilityReviewAgent] = React.useState<string | null>(null);
     const {
         machineId,
         machineRows,
+        machineGrantTargetReady,
         resolveCurrentTarget,
         selectedTargetServerMatchesActiveAccount,
         accountServerId: serverId,
@@ -215,28 +250,13 @@ export const ProviderConnectionDetailScreen = React.memo(function ProviderConnec
         scopeKind: 'spawn',
         serverId,
     });
-    // Only machines the canonical presence owner classifies online can return
-    // daemon facts; a read to any other candidate cannot be serviced.
-    const readableMachineRows = React.useMemo(
-        () => machineRows.filter((row) => row.online),
-        [machineRows],
-    );
     // Row presses reach the same Machine Administration selection owner the
     // shared selector writes, so no Provider route keeps a second preference.
     const targetSelection = providerTarget.selection;
-    const selectTargetMachine = React.useCallback((target: MachineAdministrationTargetV1) => {
-        targetSelection.selectTarget(target);
-    }, [targetSelection]);
+    const selectedMachineId = targetSelection.selectedTarget?.machineId ?? null;
     const focused = useIsFocused();
     const query = useProviderConnections({ enabled: enabled && accountAddressAvailable, active: focused, machineId, serverId, connectionId: props.connectionId });
     const connection = query.data?.connections.find((item) => item.connectionId === props.connectionId) ?? null;
-    const machineSectionVisible = connection?.scope === 'machine' || (connection?.grants.enabledMachineIds.length ?? 0) > 0;
-    const machineViews = useProviderConnectionMachineViews({
-        enabled,
-        active: focused && machineSectionVisible,
-        connectionId: props.connectionId,
-        targets: readableMachineRows,
-    });
     const refreshConnectionQuery = React.useCallback(async (scope?: ProviderConnectionRefreshScope): Promise<void> => {
         await query.refresh(scope);
     }, [query.refresh]);
@@ -269,28 +289,27 @@ export const ProviderConnectionDetailScreen = React.memo(function ProviderConnec
     const discardManagedPurposeDraft = React.useCallback(() => {
         setManagedPurposeDraft(null);
     }, []);
-    useRetireProviderStateOnAccountChange(discardManagedPurposeDraft);
+    const managedPurposeLifetime = useRetireProviderStateOnAccountChange(discardManagedPurposeDraft, addressedScope);
     const managedPurposeDraftDirtyRef = React.useRef(false);
     const ignoreManagedPurposeGuardRef = React.useRef(false);
     const probeGenerationRef = React.useRef(0);
     const pendingProbe = React.useRef<AbortController | null>(null);
-    const connectionShown = connection !== null;
-    // The wide collection lands on the connection opened last, whichever layout opened it.
-    React.useEffect(() => {
-        if (connectionShown) recordProviderCollectionVisit(props.connectionId);
-    }, [connectionShown, props.connectionId]);
-    const models = useProviderConnectionModelsSection({
-        declarationContext: query.declarationContext,
+    const [helperModelsOpen, setHelperModelsOpen] = React.useState(false);
+    const models = useProviderConnectionModels({
         connectionId: props.connectionId,
-        connection,
         enabled: enabled && accountAddressAvailable,
-        active: focused && connection !== null,
+        active: focused, open: connection !== null && helperModelsOpen,
         machineId,
         serverId,
-        resolveCurrentTarget,
-        initiatingLifetime: accountAddressAvailable ? undefined : null,
-        startAdding: props.startAddingModels,
     });
+    const catalogCount = useProviderConnectionCatalogCount({
+        serverId, declarationContext: query.declarationContext, connectionId: props.connectionId,
+        enabled: enabled && accountAddressAvailable && focused && connection !== null,
+        models: models.models, retainedModelCount: connection?.runtime?.modelCount,
+    });
+    const helperModels = React.useMemo(() => models.snapshot === null || models.catalogUnobserved ? null
+        : models.models.map(model => model.descriptor ?? { id: model.id, name: model.name ?? model.id }),
+    [models.catalogUnobserved, models.models, models.snapshot]);
     const storedConnection = query.catalog?.connections.find(item => item.id === props.connectionId);
     // A saved custom connection reopens in the editor it was added with, where that form can express it (F08).
     const customTemplate = storedConnection?.source.kind === 'custom' ? storedConnection.source.template : null;
@@ -300,13 +319,20 @@ export const ProviderConnectionDetailScreen = React.memo(function ProviderConnec
     );
     // A connected contribution is no longer "available to add": its kind comes from its declaration.
     const pickerSourceKind = readProviderConnectionPickerKind(storedConnection?.source, query.declarationContext);
+    // Usage appears only when the connection's Provider declares where to read it.
+    const storedContributionKey = storedConnection?.source.kind === 'contribution' ? storedConnection.source.contributionKey : null;
+    const usageDeclaration = storedContributionKey
+        ? readAccountProviderDeclaration(storedContributionKey, query.declarationContext) : null;
+    const usageSources = usageDeclaration?.definition.usageSources ?? NO_USAGE_SOURCES;
     const pickerVisibility = useProviderModelPickerVisibility(connection ? props.connectionId : null,
-        pickerSourceKind ? { kind: pickerSourceKind, serverId } : undefined);
+        pickerSourceKind ? { kind: pickerSourceKind, serverId, enabled: focused } : undefined);
     // The Connection section's Models row opens the connection's Models page (lab PD1).
     const openModels = React.useCallback(() => {
-        const result = runGuardedNavigation(() => router.push(providerConnectionModelsRoute(props.connectionId) as never));
+        const result = runGuardedNavigation(() => router.push(providerConnectionModelsRoute(props.connectionId, {
+            machine: providerTarget.selection.selectedTarget ?? undefined,
+        }) as never));
         if (result !== true) fireAndForget(result, { tag: 'ProviderConnectionDetailScreen.openModels' });
-    }, [props.connectionId, router]);
+    }, [props.connectionId, providerTarget.selection.selectedTarget, router]);
     // Availability, machine grants, Team sharing and endpoint addresses are rare: one Advanced
     // disclosure holds them, opened by the person, or by itself when one of them needs attention.
     const [advancedOpen, setAdvancedOpen] = React.useState(false);
@@ -358,9 +384,8 @@ export const ProviderConnectionDetailScreen = React.memo(function ProviderConnec
     // Opaque forward-compatible keys intentionally miss the plugin registry and
     // therefore resolve their descriptor fallback instead of borrowing another
     // plugin's translations.
-    const contributionAuthorPluginId = connectionContributionKey
-        ? parseProviderContributionIdentityV1(connectionContributionKey)?.identity.pluginId ?? connectionContributionKey
-        : '';
+    const contributionIdentity = parseProviderContributionIdentityV1(connectionContributionKey);
+    const contributionAuthorPluginId = contributionIdentity?.identity.pluginId ?? connectionContributionKey ?? '';
     const localInstallation = connectionContributionKey
         ? query.data?.localInstallations.find((installation) =>
             installation.machineId === machineId
@@ -388,9 +413,9 @@ export const ProviderConnectionDetailScreen = React.memo(function ProviderConnec
         }), `machine:${targetMachineId}`);
     }, [invalidateProbe, mutation, props.connectionId]);
     const enableSelectedMachine = React.useCallback(async () => {
-        if (!machineId) return;
-        await setMachineEnabled(machineId, true);
-    }, [machineId, setMachineEnabled]);
+        if (!selectedMachineId) return;
+        await setMachineEnabled(selectedMachineId, true);
+    }, [selectedMachineId, setMachineEnabled]);
 
     React.useEffect(() => {
         invalidateProbe();
@@ -401,11 +426,15 @@ export const ProviderConnectionDetailScreen = React.memo(function ProviderConnec
         };
     }, [focused, invalidateProbe, probeScope, serverId]);
 
-    const runProbe = React.useCallback(async () => {
+    // A gateway is tested where its saved placement runs it (its hub machine), not on the page's inspection
+    // machine; every other connection is tested on the selected machine.
+    const runProbe = React.useCallback(async (placement?: Readonly<{ machineId: string; refresh: () => Promise<unknown> }>) => {
         // Re-resolve immediately before the probe: the rendered target may have
         // moved to another machine or server profile since this row rendered.
         const target = resolveCurrentTarget();
         if (!focused || !machineId || !target || target.machineId !== machineId) return;
+        const probeMachineId = placement?.machineId ?? target.machineId;
+        const refreshPlacement = placement && placement.machineId !== machineId ? placement.refresh : null;
         const generation = ++probeGenerationRef.current;
         pendingProbe.current?.abort();
         const controller = new AbortController();
@@ -415,7 +444,7 @@ export const ProviderConnectionDetailScreen = React.memo(function ProviderConnec
         setProbeError(null);
         try {
             const result = await probeProviderConnection({
-                machineId: target.machineId,
+                machineId: probeMachineId,
                 serverId: target.serverId,
                 connectionId: props.connectionId,
             }, { signal: controller.signal });
@@ -423,45 +452,43 @@ export const ProviderConnectionDetailScreen = React.memo(function ProviderConnec
             if (result.status === 'error') {
                 setProbeState('idle');
                 setProbeError(result.error);
-                return;
+            } else {
+                setProbeState(result.status === 'success' ? 'success' : 'notSupported');
             }
-            setProbeState(result.status === 'success' ? 'success' : 'notSupported');
-            await query.refresh();
+            await Promise.all([query.refresh(), refreshPlacement?.()]);
         } catch (caught) {
             if (probeGenerationRef.current !== generation || activeProbeScopeRef.current !== requestScope) return;
             setProbeState('idle');
             setProbeError(providerErrorFromRpcFailure(caught, {
                 connectionId: props.connectionId,
-                machineId,
+                machineId: probeMachineId,
             }));
         } finally {
             if (pendingProbe.current === controller) pendingProbe.current = null;
         }
     }, [focused, machineId, probeProviderConnection, probeScope, props.connectionId, query.refresh, resolveCurrentTarget]);
 
-    const bindSecret = React.useCallback((scope: 'account' | 'machine', targetMachineId: string | null) => {
+    // One Saved Secret writer for every declared slot: the inference key and a usage source's billing key.
+    const bindSecret = React.useCallback((scope: 'account' | 'machine', targetMachineId: string | null, credentialSlotId = 'apiKey') => {
         if (scope === 'machine' && !targetMachineId) return;
         if (!selectedTargetServerMatchesActiveAccount) return;
         const accountLifetime = captureActiveServerAccountScopeLifetime();
         if (!accountLifetime?.isCurrent()) return;
-        Modal.show({
-            component: SavedSecretPickerModal,
-            props: {
-                scope: accountLifetime.scope,
-                selectedId: null,
-                onSelectId: (savedSecretId) => {
-                    if (!accountLifetime.isCurrent()) return;
-                    invalidateProbe();
-                    void mutation.run({
-                        action: 'bindSecret', ...(targetMachineId ? { machineId: targetMachineId } : {}), connectionId: props.connectionId,
-                        credentialSlotId: 'apiKey', savedSecretId, scope,
-                    }, `secret:${scope}:${targetMachineId}`);
-                },
-            },
-            chrome: { kind: 'card', title: t('settingsProviders.detail.pickSecretTitle'), dimensions: { size: 'lg' } },
-            closeOnBackdrop: true,
+        const bindings = storedConnection ? readOwnRecordValue(query.catalog?.secretBindingsByConnectionId, storedConnection.id) : undefined;
+        const current = readSavedSecretSlotBindingIdAtScopeV1(bindings, scope === 'account' ? null : targetMachineId, credentialSlotId);
+        void presentConnectSheet({ service: { kind: 'key', keyKind: 'apiKey' }, intent: 'link', scope: accountLifetime.scope, ...(connectionContributionKey ? { bindingTarget: { kind: 'provider', contributionKey: connectionContributionKey, slot: credentialSlotId } } : {}), ...(current ? { current } : {}) }).then(result => {
+            if (result.kind === 'dismissed' || !accountLifetime.isCurrent()) return;
+            invalidateProbe();
+            void mutation.run({
+                action: 'bindSecret', ...(targetMachineId ? { machineId: targetMachineId } : {}), connectionId: props.connectionId,
+                credentialSlotId, savedSecretId: result.secretRef, scope,
+            }, `secret:${credentialSlotId}:${scope}:${targetMachineId}`);
         });
-    }, [invalidateProbe, mutation, props.connectionId, selectedTargetServerMatchesActiveAccount]);
+    }, [connectionContributionKey, invalidateProbe, mutation, props.connectionId, query.catalog?.secretBindingsByConnectionId, selectedTargetServerMatchesActiveAccount, storedConnection]);
+
+    const chooseBillingKey = React.useCallback((slotId: string) => bindSecret('account', machineId, slotId), [bindSecret, machineId]);
+    // The same picker and writer as the API key row's Choose key.
+    const chooseApiKey = React.useCallback(() => bindSecret('account', machineId, 'apiKey'), [bindSecret, machineId]);
 
     const duplicate = React.useCallback(async (mode: 'sameSource' | 'asCustom', name: string, allowNavigation: () => void) => {
         if (!connection) return;
@@ -473,9 +500,12 @@ export const ProviderConnectionDetailScreen = React.memo(function ProviderConnec
         if (result?.status === 'success' && result.action === 'duplicate') {
             allowNavigation();
             setDuplicateMode(null);
-            router.replace(providerConnectionDetailRoute(result.connection.connectionId) as never);
+            if (props.onDuplicated) props.onDuplicated(result.connection.connectionId);
+            else router.replace(providerConnectionDetailRoute(result.connection.connectionId, {
+                machine: providerTarget.selection.selectedTarget ?? undefined,
+            }) as never);
         }
-    }, [connection, machineId, mutation, props.connectionId, router]);
+    }, [connection, machineId, mutation, props.connectionId, props.onDuplicated, providerTarget.selection.selectedTarget, router]);
 
     const remove = React.useCallback(async () => {
         if (!connection || deleteInFlightRef.current) return;
@@ -484,7 +514,8 @@ export const ProviderConnectionDetailScreen = React.memo(function ProviderConnec
         try {
             const result = await mutation.run({ action: 'delete', ...(machineId ? { machineId } : {}), connectionId: props.connectionId }, 'delete');
             if (result?.status === 'success') {
-                router.replace('/(app)/settings/providers' as never);
+                if (props.onDeleted) props.onDeleted();
+                else router.replace('/(app)/settings/providers' as never);
             }
         } catch {
             // Never leak navigation boundary errors from row activation.
@@ -492,24 +523,24 @@ export const ProviderConnectionDetailScreen = React.memo(function ProviderConnec
             deleteInFlightRef.current = false;
             setDeletePending(false);
         }
-    }, [connection, machineId, mutation, props.connectionId, router]);
+    }, [connection, machineId, mutation, props.connectionId, props.onDeleted, router]);
 
+    const endpointConfiguration = useProviderEndpointConfiguration({
+        connection, machineId, mutation, onChange: invalidateProbe,
+    });
     const setEndpointOverride = React.useCallback(async (input: Readonly<{
         endpointTemplateId: string;
         currentUrl: string;
         scope: 'account' | 'machine';
         reset?: boolean;
     }>) => {
-        if (!connection || input.scope === 'machine' && !machineId) return;
         const baseUrl = input.reset ? null : input.currentUrl.trim();
         if (baseUrl === '') return;
-        invalidateProbe();
-        await mutation.run({
-            action: 'setEndpointOverride', ...(machineId ? { machineId } : {}), connectionId: props.connectionId,
-            expectedRevision: connection.revision, scope: input.scope,
+        await endpointConfiguration.patch({
+            scope: input.scope,
             endpointTemplateId: input.endpointTemplateId, baseUrl,
-        }, `endpoint:${input.scope}:${input.endpointTemplateId}`);
-    }, [connection, invalidateProbe, machineId, mutation, props.connectionId]);
+        });
+    }, [endpointConfiguration.patch]);
 
     const startLocal = React.useCallback(async () => {
         if (!machineId || !connection?.contributionKey || !localInstallation?.managedStartAvailable) return;
@@ -557,15 +588,11 @@ export const ProviderConnectionDetailScreen = React.memo(function ProviderConnec
 
     managedPurposeDraftDirtyRef.current = managedPurposeDraft !== null
         && JSON.stringify(managedPurposeDraft.targets) !== managedPurposeDraft.initialTargetsKey;
-    // The page holds two drafts (managed-service defaults, typed manual models); one guard owns
-    // both, since only one guard can be the page's active one.
-    const detailDraftDirtyRef = React.useRef(false);
-    detailDraftDirtyRef.current = managedPurposeDraftDirtyRef.current || models.manualDraft.dirtyRef.current;
-    const modelsAccountStillCurrent = models.manualDraft.accountStillCurrent;
     const requestDetailDraftDecision = React.useCallback(async () => {
+        const accountStillCurrent = () => managedPurposeLifetime?.isCurrent() ?? true;
         const decision = await promptUnsavedChangesAlert(
             (title, message, buttons) => {
-                if (modelsAccountStillCurrent()) Modal.alert(title, message, buttons);
+                if (accountStillCurrent()) Modal.alert(title, message, buttons);
             },
             {
                 title: t('common.discardChanges'),
@@ -575,8 +602,8 @@ export const ProviderConnectionDetailScreen = React.memo(function ProviderConnec
                 keepEditingText: t('common.keepEditing'),
             },
         );
-        return modelsAccountStillCurrent() ? decision : 'keepEditing' as const;
-    }, [modelsAccountStillCurrent]);
+        return accountStillCurrent() ? decision : 'keepEditing' as const;
+    }, [managedPurposeLifetime]);
     const continueDetailNavigation = React.useCallback((action: unknown) => {
         if (action) (navigation as { dispatch?: (value: unknown) => void } | null)?.dispatch?.(action);
     }, [navigation]);
@@ -678,25 +705,15 @@ export const ProviderConnectionDetailScreen = React.memo(function ProviderConnec
         labelsByKey,
     ]);
 
-    const discardManualModelDraft = models.manualDraft.discard;
-    const saveManualModelDraft = models.manualDraft.save;
-    const manualModelDraftDirtyRef = models.manualDraft.dirtyRef;
-    const discardDetailDrafts = React.useCallback(() => {
-        setManagedPurposeDraft(null);
-        discardManualModelDraft();
-    }, [discardManualModelDraft]);
-    const saveDetailDrafts = React.useCallback(async (): Promise<boolean> => {
-        if (managedPurposeDraftDirtyRef.current && !await saveManagedPurposeConfiguration()) return false;
-        if (manualModelDraftDirtyRef.current) return await saveManualModelDraft();
-        return true;
-    }, [manualModelDraftDirtyRef, saveManagedPurposeConfiguration, saveManualModelDraft]);
+    const saveDetailDraft = React.useCallback(async () =>
+        !managedPurposeDraftDirtyRef.current || await saveManagedPurposeConfiguration(), [saveManagedPurposeConfiguration]);
     useUnsavedChangesBeforeRemoveGuard({
         ignoreRef: ignoreManagedPurposeGuardRef,
-        isDirty: detailDraftDirtyRef.current,
-        isDirtyRef: detailDraftDirtyRef,
+        isDirty: managedPurposeDraftDirtyRef.current,
+        isDirtyRef: managedPurposeDraftDirtyRef,
         requestDecision: requestDetailDraftDecision,
-        onDiscard: discardDetailDrafts,
-        onSave: saveDetailDrafts,
+        onDiscard: discardManagedPurposeDraft,
+        onSave: saveDetailDraft,
         continueOnSave: true,
         onContinue: continueDetailNavigation,
         tag: 'ProviderConnectionDetailScreen.beforeRemove',
@@ -761,8 +778,56 @@ export const ProviderConnectionDetailScreen = React.memo(function ProviderConnec
     // shared with both Settings collections. Bundled admitted declarations own its identity;
     // machine views supply runtime status only.
     const gatewayDeclarations = storedConnection ? readProviderGatewayPurposeDeclarations(storedConnection, query.declarationContext) : null;
+    const gatewayFamilies = React.useMemo(() => connectionContributionKey
+        ? readProviderGatewayFamilyAvailability(connectionContributionKey, query.declarationContext) : null,
+    [connectionContributionKey, query.declarationContext]);
     const gateway = storedConnection && gatewayDeclarations && gatewayDeclarations.length > 0
-        ? { saved: storedConnection, declarations: gatewayDeclarations } : null;
+        ? { saved: storedConnection, declarations: gatewayFamilies ?? gatewayDeclarations } : null;
+    const machineSectionVisible = gateway !== null
+        || connection?.scope === 'machine'
+        || (connection?.grants.enabledMachineIds.length ?? 0) > 0
+        || Object.values(storedConnection?.endpointOverridesByMachineId ?? {}).some(overrides => overrides.length > 0);
+    const gatewayFamilyFacts = React.useMemo(() => gatewayFamilies && connectionContributionKey
+        ? presentProviderGatewayFamilyFacts({ contributionKey: connectionContributionKey, purposes: gatewayFamilies, localize: localizePluginText, catalogSnapshot: models.snapshot })
+        : {}, [gatewayFamilies, connectionContributionKey, localizePluginText, models.snapshot]);
+    const gatewayModelRoles = React.useMemo(() => gatewayDeclarations?.length
+        ? readProviderGatewayModelRoles(query.declarationContext) : [], [gatewayDeclarations?.length, query.declarationContext]);
+    const availabilityVisible = connection !== null && (gateway !== null || connection.scope === 'account' || connection.grants.accountState !== 'absent');
+    const teamsSharingAvailable = Boolean(teamCredentialResourcesEnabled && selectedTargetServerMatchesActiveAccount && serverId);
+    // An intentionally absent grant reports Off, not a broken configuration. Stale grants and actual
+    // authorization failures still need the repair controls without the person opening Advanced first.
+    const authorizationNeedsRepair = connection?.authorizationError != null
+        && connection.authorizationError.code !== 'provider_connection_disabled'
+        && connection.authorizationError.code !== 'provider_not_enabled_on_machine';
+    const advancedRepairError = authorizationNeedsRepair ? connection?.authorizationError
+        : connection?.grants.accountState === 'stale' ? 'provider_account_grant_stale'
+        : machineSectionVisible && connection?.grants.machineState === 'stale' ? 'provider_machine_grant_stale'
+        : null;
+    const advancedNeedsAttention = advancedRepairError != null;
+    // A repair the presenter scopes to the Account (and the Account grant fact itself) is made by Use on all machines.
+    const accountGrantStale = advancedRepairError === 'provider_account_grant_stale'
+        || (advancedRepairError != null && presentProviderError(advancedRepairError).scope === 'account');
+    // Individual gateway grants remain editable in Advanced even when none are enabled.
+    const advancedAvailable = availabilityVisible || machineSectionVisible || teamsSharingAvailable || (connection?.endpoints.length ?? 0) > 0;
+    // A stale Account grant needs only Availability, which then stands on its own with the cause under its switch;
+    // the rest of Advanced (Machines, sharing, endpoints) stays behind its toggle.
+    const availabilityRepair = accountGrantStale && availabilityVisible;
+    const advancedShown = advancedAvailable && (advancedOpen || (advancedNeedsAttention && !availabilityRepair));
+    const machineChoices = useProviderSettingsMachineChoices(targetSelection,
+        advancedShown && machineSectionVisible ? addressedScope : null);
+    const listedMachineRows = machineChoices.rows.length > 0 ? machineChoices.rows : machineRows;
+    const readableMachineRows = React.useMemo(
+        () => listedMachineRows.filter((row) => row.online || (row.target.machineId === selectedMachineId && machineGrantTargetReady)),
+        [machineGrantTargetReady, listedMachineRows, selectedMachineId],
+    );
+    const machineViews = useProviderConnectionMachineViews({
+        enabled,
+        active: focused, open: advancedShown && machineSectionVisible,
+        connectionId: props.connectionId,
+        targets: readableMachineRows,
+        selectedTarget: targetSelection.selectedTarget,
+        detailTarget: machineId && selectedTargetServerMatchesActiveAccount ? targetSelection.selectedTarget : null,
+    });
     // The machine already says "gateway" while the Account's saved row is still arriving: hold the
     // older managed-service controls back rather than show them for a moment.
     const gatewayArriving = !gateway && query.loading && query.catalog === null && connection !== null
@@ -797,9 +862,23 @@ export const ProviderConnectionDetailScreen = React.memo(function ProviderConnec
             await refreshSavedGateway();
         })(), { tag: 'ProviderConnectionDetailScreen.gatewayConfiguration' });
     }, [gatewaySaved, machineId, refreshSavedGateway, saveGatewayConfiguration]);
-    const gatewayMachines = React.useMemo<readonly ProviderGatewayMachine[]>(() => machineRows.map((row) => ({
+    const [gatewayComputerMenuConnection, setGatewayComputerMenuConnection] = React.useState<string | null>(null);
+    const onGatewayComputerMenuOpenChange = React.useCallback((open: boolean) => {
+        setGatewayComputerMenuConnection(open ? props.connectionId : null);
+    }, [props.connectionId]);
+    const gatewayComputerMenuOpen = focused && gatewayComputerMenuConnection === props.connectionId;
+    const gatewayComputerMenu = React.useMemo(() => ({
+        open: gatewayComputerMenuOpen, onOpenChange: onGatewayComputerMenuOpenChange,
+    }), [gatewayComputerMenuOpen, onGatewayComputerMenuOpenChange]);
+    const gatewayPlacement = gatewaySaved?.gatewayPlacement;
+    const gatewayPlacedMachineId = gatewayPlacement?.kind === 'machine' ? gatewayPlacement.machineId : null;
+    const gatewayMachineRows = useProviderGatewayMachineRows(gatewaySaved ? addressedScope : null,
+        gatewayPlacedMachineId !== selectedMachineId ? gatewayPlacedMachineId : null,
+        gatewayComputerMenuOpen);
+    const gatewayDisplayRows = gatewayMachineRows.length > 0 ? gatewayMachineRows : machineRows;
+    const gatewayMachines = React.useMemo<readonly ProviderGatewayMachine[]>(() => gatewayDisplayRows.map((row) => ({
         machineId: row.target.machineId, displayName: row.displayName, online: row.online,
-    })), [machineRows]);
+    })), [gatewayDisplayRows]);
     const gatewayChosenMachine = gateway
         ? resolveProviderGatewayChosenMachine(gateway.saved.gatewayPlacement, gatewayMachines) : null;
     const gatewayHubMachineId = gatewayChosenMachine?.machineId ?? machineId;
@@ -815,23 +894,42 @@ export const ProviderConnectionDetailScreen = React.memo(function ProviderConnec
         connectionId: props.connectionId,
     });
     const gatewayRuntimeQuery = gatewayHubMachineId === machineId ? query : gatewayHubQuery;
-    const gatewayRuntime = gatewayHubOnline && selectedTargetServerMatchesActiveAccount && !gatewayRuntimeQuery.error
-        ? gatewayRuntimeQuery.data?.connections.find(row => row.connectionId === props.connectionId)?.runtime.gateway
-        : undefined;
-    const gatewayModels = React.useMemo(() => (models.groups[0]?.rows ?? []).map((row) => ({
-        id: row.descriptor.id, name: row.descriptor.name,
-    })), [models.groups]);
+    const gatewayRuntimeConnection = gatewayHubOnline && selectedTargetServerMatchesActiveAccount && !gatewayRuntimeQuery.error
+        ? gatewayRuntimeQuery.data?.connections.find(row => row.connectionId === props.connectionId) ?? null
+        : null;
+    const gatewayRuntime = gatewayRuntimeConnection?.runtime.gateway;
     const connectGatewayService = React.useCallback((serviceKey: string) => {
-        const result = runGuardedNavigation(() => router.push(buildConnectedServiceSetupRoute({ kind: 'service', serviceKey }) as never));
-        if (result !== true) fireAndForget(result, { tag: 'ProviderConnectionDetailScreen.connectGatewayService' });
-    }, [router]);
+        const service = parseQualifiedPluginContributionKey(serviceKey) ?? undefined;
+        fireAndForget(presentConnectSheet({ scope: addressedScope, service, intent: 'link' }), {
+            tag: 'ProviderConnectionDetailScreen.connectGatewayService',
+        });
+    }, [addressedScope]);
 
     const setConnectionEnabled = React.useCallback(async (next: boolean) => {
+        if (!next) {
+            if (!query.catalog) return;
+            const affectedMachines = new Set(query.catalog.machineGrants
+                .filter(grant => grant.connectionId === props.connectionId)
+                .map(grant => grant.machineId));
+            const confirmed = await Modal.confirm(
+                t('settingsProvidersCollection.turnOffAccountScope', { count: affectedMachines.size }),
+                undefined,
+                { confirmText: t('common.disable'), destructive: true },
+            );
+            if (!confirmed) return;
+        }
         invalidateProbe();
         await mutation.run(buildProviderConnectionEnableMutation({
             connectionId: props.connectionId, enabled: next, access: 'connection',
-        }), 'enable:connection');
-    }, [invalidateProbe, machineId, mutation, props.connectionId]);
+        }), 'enable:connection', next ? undefined : { confirmed: true });
+    }, [invalidateProbe, mutation, props.connectionId, query.catalog]);
+
+    const setAccountEnabled = React.useCallback(async (next: boolean) => {
+        invalidateProbe();
+        await mutation.run(buildProviderConnectionEnableMutation({
+            connectionId: props.connectionId, enabled: next, access: 'account',
+        }), 'enable:account');
+    }, [invalidateProbe, mutation, props.connectionId]);
 
     const openWebsite = React.useCallback(async (url: string) => {
         let opened = false;
@@ -842,6 +940,21 @@ export const ProviderConnectionDetailScreen = React.memo(function ProviderConnec
         }
         if (!opened) await Modal.alert(t('common.error'), t('settingsProviders.links.failedToOpen'));
     }, []);
+
+    // Share is a header button where the page draws its own actions, and a row of the one menu where the
+    // phone's navigation bar holds them (the fold cannot run a button that needs its own hook).
+    const shareOffer = connection?.teamCredentialSourceOffer;
+    const credentialShareSource = teamCredentialResourcesEnabled && selectedTargetServerMatchesActiveAccount && serverId && machineId && shareOffer ? {
+        kind: 'provider_connection' as const,
+        serverId,
+        machineId,
+        connectionId: shareOffer.connectionId,
+        credentialSlotId: shareOffer.credentialSlotId,
+        connectionSecurityFingerprint: shareOffer.connectionSecurityFingerprint,
+    } : null;
+    const shareTitle = connection ? presentProviderConnectionDetail(connection, null).title : '';
+    const shareCredential = useCredentialShareAction({ name: shareTitle, ...(credentialShareSource ? { source: credentialShareSource } : {}) });
+    const headerActionsFold = useNavigationTitleChromeShowsTitle();
 
     // What runs on one computer (test, endpoint access, a local runtime) sits in its own section
     // with the machine chip; the connection itself is Account data and never waits for a machine.
@@ -888,7 +1001,18 @@ export const ProviderConnectionDetailScreen = React.memo(function ProviderConnec
             : connection?.authorizationError
                 ? { error: connection.authorizationError, retry: refreshConnectionQuery }
                 : null;
-    const displayError = displayFailure?.error ?? null;
+    // A stale Account grant is repaired by Use on all machines, so it is said once, under that switch (the
+    // page is where its "Review account access" leads); only a failed write keeps its own card and Retry.
+    const accountGrantStaleShownAtControl = accountGrantStale && displayFailure !== null
+        && displayFailure.error !== mutation.error && presentProviderError(displayFailure.error).scope === 'account'
+        && (connection?.scope === 'account' || connection?.grants.accountState !== 'absent');
+    const gatewayOff = gateway !== null && connection != null && !isProviderGatewayOn({
+        accountEnabled: connection.grants.accountEnabled,
+        enabledMachineCount: connection.grants.enabledMachineIds.length,
+    });
+    const displayError = accountGrantStaleShownAtControl
+        || (gatewayOff && displayFailure?.error.code === 'provider_not_enabled_on_machine')
+        ? null : displayFailure?.error ?? null;
     const failureItems = displayError ? (
         <ProviderErrorItems
             error={displayError}
@@ -924,75 +1048,73 @@ export const ProviderConnectionDetailScreen = React.memo(function ProviderConnec
         );
     }
 
-    const presentation = presentProviderConnection(connection);
+    const presentation = presentProviderConnectionDetail(connection, probeError);
+    const probePresentation = gateway
+        ? gatewayRuntimeConnection ? presentProviderConnectionDetail(gatewayRuntimeConnection, probeError) : null
+        : presentation;
+    const visibleProbeError = probePresentation ? probePresentation.probeError : probeError;
     const teamCredentialSourceOffer = connection.teamCredentialSourceOffer;
-    const probeErrorPresentation = presentProviderError(probeError);
+    const probeErrorPresentation = presentProviderError(visibleProbeError);
     const accountGrantValid = connection.grants.accountState === 'valid';
     const managedTargetMachineName = managedDeployment
         ? machineRows.find((row) => row.target.machineId === managedDeployment.targetMachineId)?.displayName ?? null
         : null;
-    const connectionEnabled = presentation.enabled;
-    // Healthy, untested or off says nothing here: test results live in the Test row, off in the switch.
-    const statusQuiet = presentation.status === 'available' || presentation.status === 'notChecked'
-        || presentation.status === 'disabled';
+    const connectionEnabled = gateway ? !gatewayOff : presentation.enabled;
+    const gatewayHeader = gateway !== null || gatewayArriving;
+    const headerMachineId = gatewayHeader || connection.scope === 'machine' ? selectedMachineId : null;
+    const headerEnabled = headerMachineId
+        ? connection.grants.enabledMachineIds.includes(headerMachineId)
+        : gatewayHeader ? accountGrantValid : connectionEnabled;
+    // Enablement is configuration, never credential verification. An untested
+    // connection keeps its health visible even before a Machine is connected.
+    const statusQuiet = presentation.status === 'available' || presentation.status === 'disabled';
     const websiteUrl = connection.sourceStatus === 'available' ? connection.websiteUrl : undefined;
     // Once a key is saved, where to get one is a rare link: it moves from the sheet to the menu.
     const keyUrl = connection.sourceStatus === 'available' ? connection.credential?.keyUrl : undefined;
     const keySaved = connection.credential?.accountBound === true;
+    // A gateway's menu holds gateway operations only: no Provider links, copies or custom edit.
+    const providerMenu = gateway === null;
     const menuActions: PageHeaderMenuAction[] = [
-        ...(websiteUrl ? [{
+        ...(headerActionsFold && shareCredential ? [{ id: 'share', testID: 'provider-connection-menu-share', title: t('secretsSettings.share'),
+            onSelect: (intent?: { anchor?: PopoverAnchor }) => shareCredential(intent?.anchor) }] : []),
+        ...(providerMenu && contributionIdentity ? [{
+            id: 'plugin',
+            testID: 'provider-connection-menu-plugin',
+            title: t('settingsPlugins.managePlugin'),
+            onSelect: () => { void runGuardedNavigation(() => router.push(buildPluginDetailRoute('app', contributionIdentity.identity.pluginId) as never)); },
+        }] : []),
+        ...(providerMenu && websiteUrl ? [{
             id: 'website',
             testID: 'provider-connection-menu-website',
             title: t('settingsProviders.links.providerWebsite'),
             onSelect: () => openWebsite(websiteUrl),
         }] : []),
-        ...(keyUrl && keySaved ? [{
+        ...(providerMenu && keyUrl && keySaved ? [{
             id: 'getApiKey',
             testID: 'provider-connection-menu-get-api-key',
             title: t('settingsProviders.links.getApiKey'),
             onSelect: () => openWebsite(keyUrl),
         }] : []),
-        ...(customEditable ? [{
+        ...(providerMenu && customEditable ? [{
             id: 'edit',
             testID: 'provider-connection-menu-edit',
             title: t('settingsProvidersCollection.editConnection'),
-            onSelect: () => { void runGuardedNavigation(() => router.push(providerConnectionEditRoute(props.connectionId) as never)); },
+            onSelect: () => { void runGuardedNavigation(() => router.push(providerConnectionEditRoute(props.connectionId, {
+                machine: providerTarget.selection.selectedTarget ?? undefined,
+            }) as never)); },
         }] : []),
-        // Sharing the key with a Team is rare and about the whole connection: the menu, as on a
-        // connected account, never a row in the Connection sheet.
-        ...(teamCredentialResourcesEnabled && selectedTargetServerMatchesActiveAccount && serverId && machineId && teamCredentialSourceOffer ? [{
-            id: 'shareWithTeam',
-            testID: 'provider-connection-menu-share-with-team',
-            title: t('teams.credentials.create.action'),
-            onSelect: () => router.push(teamsDirectoryShareCredentialPath({
-                kind: 'provider_connection',
-                serverId,
-                machineId,
-                connectionId: teamCredentialSourceOffer.connectionId,
-                credentialSlotId: teamCredentialSourceOffer.credentialSlotId,
-                connectionSecurityFingerprint: teamCredentialSourceOffer.connectionSecurityFingerprint,
-            }) as never),
-        }] : []),
-        {
+        ...(providerMenu ? [{
             id: 'duplicate',
             testID: 'provider-connection-menu-duplicate',
             title: t('settingsProviders.detail.duplicateTitle'),
             onSelect: () => { void runGuardedNavigation(() => setDuplicateMode('sameSource')); },
-        },
-        {
+        }, {
             id: 'duplicateAsCustom',
             testID: 'provider-connection-menu-duplicate-custom',
             title: t('settingsProvidersCollection.duplicateAsCustom'),
             onSelect: () => { void runGuardedNavigation(() => setDuplicateMode('asCustom')); },
-        },
-        // A gateway's on/off is rare (one with no subscription set is already inert): the menu, not the header.
+        }] : []),
         ...(gateway ? [{
-            id: 'gatewayEnabled',
-            testID: 'provider-connection-menu-gateway-enabled',
-            title: t(connectionEnabled ? 'settingsProvidersCollection.gateway.turnOff' : 'settingsProvidersCollection.gateway.turnOn'),
-            disabled: mutation.isPending('enable:connection'),
-            onSelect: () => setConnectionEnabled(!connectionEnabled),
-        }, {
             id: 'useExternal',
             testID: 'provider-connection-menu-use-external',
             title: t('settingsProvidersCollection.gateway.useExternalEndpoint'),
@@ -1002,49 +1124,47 @@ export const ProviderConnectionDetailScreen = React.memo(function ProviderConnec
         {
             id: 'delete',
             testID: 'provider-connection-menu-delete',
-            title: t('settingsProviders.detail.deleteTitle'),
+            title: providerMenu ? t('settingsProviders.detail.deleteTitle') : t('settingsProvidersCollection.gateway.removeGateway'),
             disabled: deletePending,
             onSelect: () => remove(),
         },
     ];
-    // Until this page tests again, the Test row says what the machine's last check found and when:
-    // the reason behind a header "Needs attention" sits with the control that rechecks it.
-    const lastCheck = connection.runtime.health !== 'not_checked' && connection.runtime.checkedAt !== null
-        ? (() => {
-            const errorCode = connection.runtime.endpoints.find((endpoint) => endpoint.errorCode)?.errorCode ?? null;
-            const result = connection.runtime.health === 'available'
-                ? t(PROVIDER_CONNECTION_STATUS_KEY.available)
-                : errorCode
-                    ? t(presentProviderError(errorCode).descriptionKey)
-                    : t(PROVIDER_CONNECTION_STATUS_KEY[presentation.status]);
-            return {
-                text: [result, t('connectedServicesCollection.checkedAt', { time: formatAsOfTime(connection.runtime.checkedAt, Date.now()) })].join(' · '),
-                failed: connection.runtime.health !== 'available',
-            };
-        })()
+    // Header and Test row consume the same daemon-owned observation. The local
+    // Action state owns progress/refusals, never a second endpoint-health verdict.
+    const check = probePresentation?.lastCheck;
+    const lastCheck = check
+        ? {
+            text: [check.errorCode
+                ? t(presentProviderError(check.error ?? check.errorCode).descriptionKey)
+                : t(PROVIDER_CONNECTION_STATUS_KEY[check.status]),
+            t('connectedServicesCollection.checkedAt', { time: formatAsOfTime(check.checkedAt, Date.now()) })].join(' · '),
+            failed: check.failed,
+        }
         : null;
     const probeDetail = connection.probeCapability === 'none'
         ? t('settingsProviders.detail.testOnFirstSession')
-        : probeError
+        : visibleProbeError
             ? t(probeErrorPresentation.descriptionKey)
-            : probeState === 'success'
-                ? t('settingsProviders.detail.testSucceeded')
-                : probeState === 'notSupported'
-                    ? t('settingsProviders.detail.testNotSupported')
-                    : lastCheck?.text ?? null;
-    const probeFailed = Boolean(probeError) || (probeState === 'idle' && lastCheck?.failed === true);
+            : probeState === 'notSupported'
+                ? t('settingsProviders.detail.testNotSupported')
+                : lastCheck?.text ?? (probeState === 'success' ? t('settingsProviders.detail.testSucceeded') : null);
+    const probeFailed = Boolean(visibleProbeError)
+        || ((probeState === 'idle' || probeState === 'success') && lastCheck?.failed === true);
+    // A gateway's last check is read on its hub machine; another machine's observation is not its result.
+    const gatewayProbeDetail = gateway && connectionEnabled && connection.probeCapability !== 'none' && probeState !== 'probing'
+        ? probeDetail : null;
     const apiKeyActionsDisabled = !selectedTargetServerMatchesActiveAccount;
-    const selectedMachineName = machineId
-        ? machineRows.find((row) => row.target.machineId === machineId)?.displayName ?? null
+    const selectedMachineName = selectedMachineId
+        ? machineRows.find((row) => row.target.machineId === selectedMachineId)?.displayName ?? null
         : null;
     // A request to an external endpoint leaves the session's computer for the provider's host.
     const endpointHosts = connection.deployment.kind === 'external'
-        ? [...new Set(connection.endpoints.map((endpoint) => endpointHost(endpoint.baseUrl)))]
+        ? [...new Set(connection.endpoints.flatMap((endpoint) => endpoint.baseUrl ? [endpointHost(endpoint.baseUrl)] : []))]
         : [];
 
     const onThisComputerRows = machineId ? (
         <>
-            {query.machineError ? <ProviderErrorItems error={query.machineError} retry={refreshConnectionQuery} /> : null}
+            {query.machineError ? <ProviderErrorItems error={query.machineError} layout="inline" retry={refreshConnectionQuery} /> : null}
             {endpointHosts.length > 0 && selectedMachineName ? (
                 <Item
                     testID="provider-connection-endpoint-access"
@@ -1122,7 +1242,7 @@ export const ProviderConnectionDetailScreen = React.memo(function ProviderConnec
                             testID="provider-connection-machine-api-key"
                             saved={connection.credential.boundMachineIds.includes(machineId)}
                             disabled={apiKeyActionsDisabled}
-                            onChoose={() => bindSecret('machine', machineId)}
+                            onChoose={() => bindSecret('machine', machineId, 'apiKey')}
                         />
                     )}
                     rightElementOutsidePressable
@@ -1147,35 +1267,46 @@ export const ProviderConnectionDetailScreen = React.memo(function ProviderConnec
             onSubmitEditing={() => { void commitName(); }}
         /></SettingAnchor>
     );
-    const availabilityVisible = connection.scope === 'account' || connection.grants.accountState !== 'absent';
-    const teamsSharingAvailable = Boolean(teamCredentialResourcesEnabled && selectedTargetServerMatchesActiveAccount && serverId);
-    // A grant that is not in force is explained by the error above and fixed in here: open by itself.
-    const advancedNeedsAttention = connection.authorizationError !== null
-        || (connection.grants.accountState !== 'valid' && connection.grants.accountState !== 'absent')
-        || (machineSectionVisible && connection.grants.machineState !== 'valid' && connection.grants.machineState !== 'absent');
-    // A gateway runs where Runs on says and is reached through Happier: availability, grants and
-    // endpoints are a gateway user's concern only when one of them is broken and needs the repair.
-    const advancedAvailable = gateway
-        ? advancedNeedsAttention
-        : availabilityVisible || machineSectionVisible || teamsSharingAvailable || connection.endpoints.length > 0;
-    const advancedShown = advancedAvailable && (advancedOpen || advancedNeedsAttention);
     // A failed write from a control inside Advanced (account access, a machine grant) keeps its status, with
     // its retry or fresh-read action, right under that control rather than far above it.
-    const accountAccessShown = connection.scope === 'account' || connection.grants.accountState !== 'absent';
     const mutationFailureKey = displayFailure?.error === mutation.error ? mutation.errorKey : null;
-    const failureBesideKey = advancedShown && mutationFailureKey !== null
+    const failureBesideKey = mutationFailureKey !== null
         && (mutationFailureKey === 'enable:account'
-            ? accountAccessShown
+            ? availabilityVisible && (advancedShown || availabilityRepair)
+            : !advancedShown ? false
             : machineSectionVisible && readableMachineRows.some((row) => `machine:${row.target.machineId}` === mutationFailureKey))
         ? mutationFailureKey
         : null;
+    const accountAccessLabel = gateway ? t('settings.account') : t('settingsProviders.detail.accountAccess');
+    const availabilitySection = availabilityVisible ? (
+        <ItemGroup
+            title={t('settingsProvidersCollection.availabilityTitle')}
+            description={t('settingsProvidersCollection.availabilityDescription')}
+        >
+            <Item
+                testID="provider-connection-account-access"
+                title={accountAccessLabel}
+                subtitle={accountGrantStale
+                    ? t('settingsProviders.accountAccessStale')
+                    : gateway ? undefined : t('settingsProviders.detail.accountAccessDescription')}
+                subtitleLines={0}
+                showChevron={false}
+                rightElement={mutation.isPending('enable:account')
+                    ? <ActivitySpinner size="small" />
+                    : <Switch accessibilityLabel={accountAccessLabel} value={accountGrantValid}
+                        onValueChange={(next) => void setAccountEnabled(next)} />}
+                rightElementOutsidePressable
+            />
+            {failureBesideKey === 'enable:account' ? failureItems : null}
+        </ItemGroup>
+    ) : null;
     // Peer reachability is owner-originated evidence, never inferred from machine presence.
     const gatewayReachability: ProviderGatewayHubReachability = gatewayRuntime?.reachability ?? 'not_checked';
     const gatewayUnavailableMachineName = gatewayChosenMachine?.machine && !gatewayChosenMachine.machine.online
         ? gatewayChosenMachine.machine.displayName : null;
     const gatewayRunningMachineName = gatewayRuntime?.status === 'running'
         ? gatewayMachines.find((row) => row.machineId === gatewayHubMachineId)?.displayName ?? null : null;
-    // The page says which subscriptions the gateway draws on (lab GW1), generic until a slot is set.
+    // The header meta says which subscriptions the gateway draws on (lab GW1).
     const gatewayServices = gateway ? [...new Set(gateway.declarations
         .filter((declaration) => gateway.saved.purposeBindingDefaults?.[declaration.purpose])
         .map((declaration) => resolveQualifiedConnectedServiceRegistryDisplayName(
@@ -1188,10 +1319,10 @@ export const ProviderConnectionDetailScreen = React.memo(function ProviderConnec
                 testID="provider-connection-header"
                 alwaysShowTitle
                 title={presentation.title}
-                description={!gateway ? undefined : gatewayServices.length > 0
-                    ? t('settingsProvidersCollection.gateway.descriptionNamed', { services: joinList(gatewayServices) })
-                    : t('settingsProvidersCollection.gateway.description')}
-                titleAccessory={connection.provenance === 'external' || gateway ? (
+                // The purpose names the page's whole scope; which families it serves is the header meta's fact.
+                description={gateway ? t('settingsProvidersCollection.gateway.description') : undefined}
+                // A gateway says "Experimental" once, in its Details section's What to know row.
+                titleAccessory={connection.provenance === 'external' && !gateway ? (
                     <StatusPill
                         testID="provider-connection-experimental"
                         variant="neutral"
@@ -1205,8 +1336,8 @@ export const ProviderConnectionDetailScreen = React.memo(function ProviderConnec
                     </PageHeaderMarkSlot>
                 )}
                 meta={[
-                    // A gateway's line is its live state alone (lab GW1): the engine behind it is not its
-                    // identity, and its model count is the Models row's.
+                    // A gateway leads with its known live state, or its saved service intent until checked.
+                    // Its model count belongs to the Models row.
                     // A named connection says which provider it is; otherwise the line leads with what kind of
                     // provider this is (lab PD1 "Model provider · 2 models").
                     ...(!gateway && (presentation.subtitle || pickerSourceKind && pickerSourceKind !== 'custom') ? [{
@@ -1215,26 +1346,42 @@ export const ProviderConnectionDetailScreen = React.memo(function ProviderConnec
                     }] : []),
                     ...(gateway ? [] : [{
                         key: 'models',
-                        text: models.catalogCount === null
+                        text: catalogCount === null
                             ? t('settingsProviders.detail.modelsUnknown')
-                            : t('settingsProvidersCollection.modelsShown', models.catalogCount),
+                            : t('settingsProvidersCollection.modelsShown', catalogCount),
                     }]),
                     ...(gatewayUnavailableMachineName ? [{
                         key: 'gateway-status',
                         testID: 'provider-gateway-status',
                         text: t('settingsProvidersCollection.gateway.statusUnavailable', { machine: gatewayUnavailableMachineName }),
-                    }] : gateway ? (
-                        // Its live custody when a machine reports it; idle or not yet known says nothing.
-                        !connectionEnabled ? [{
-                            key: 'gateway-status',
-                            testID: 'provider-gateway-status',
-                            text: t('settingsProvidersCollection.gateway.statusOff'),
-                        }] : gatewayRunningMachineName ? [{
+                    }] : gateway ? [
+                        // Its live custody as its machine reports it: running there, or idle until a session
+                        // needs it. Until custody is reported, describe the saved service intent, never infer idle.
+                        ...(connectionEnabled && gatewayRunningMachineName ? [{
                             key: 'gateway-status',
                             testID: 'provider-gateway-status',
                             text: t('settingsProvidersCollection.gateway.statusRunningOn', { machine: gatewayRunningMachineName }),
-                        }] : []
-                    ) : statusQuiet ? [] : [{
+                        }] : connectionEnabled && gatewayRuntime?.status === 'idle' ? [{
+                            key: 'gateway-status',
+                            testID: 'provider-gateway-status',
+                            text: t('settingsProvidersCollection.gateway.statusIdle'),
+                        }] : !connectionEnabled ? [{
+                            key: 'gateway-status',
+                            testID: 'provider-gateway-status',
+                            text: t('settingsProvidersCollection.gateway.statusOff'),
+                        }] : [{
+                            key: 'gateway-status',
+                            testID: 'provider-gateway-status',
+                            text: presentProviderGatewayServiceSummary({ enabled: connectionEnabled, services: joinList(gatewayServices) }),
+                        }]),
+                        // The header Test's outcome, as one fact beside the status.
+                        ...(gatewayProbeDetail ? [{
+                            key: 'gateway-probe',
+                            testID: 'provider-connection-probe-result',
+                            text: gatewayProbeDetail,
+                            ...(probeFailed ? { icon: 'warning' as const } : {}),
+                        }] : []),
+                    ] : statusQuiet ? [] : [{
                         key: 'status',
                         testID: 'provider-connection-status',
                         text: t(PROVIDER_CONNECTION_STATUS_KEY[presentation.status]),
@@ -1242,16 +1389,35 @@ export const ProviderConnectionDetailScreen = React.memo(function ProviderConnec
                 ]}
                 actions={(
                     <ProviderHeaderActions>
-                        {gateway ? null : (
-                            <PageHeaderStateSwitch
-                                testID="provider-connection-enabled"
-                                label={t('settingsProvidersCollection.enabled')}
-                                accessibilityHint={t('settingsProvidersCollection.enabledDescription')}
-                                value={connectionEnabled}
-                                busy={mutation.isPending('enable:connection')}
-                                onValueChange={(next) => { void setConnectionEnabled(next); }}
+                        {/* A gateway has no per-machine section, so its Test sits in the header and runs where the
+                            gateway runs (lab crProv/gw). */}
+                        {gateway && connection.probeCapability !== 'none' ? (
+                            <RoundButton
+                                testID="provider-connection-test"
+                                size="small"
+                                display="secondary"
+                                title={t('settingsProvidersCollection.test')}
+                                accessibilityLabel={t('settingsProviders.detail.testConnection')}
+                                loading={probeState === 'probing'}
+                                disabled={!connectionEnabled || gatewayUnavailableMachineName !== null || !selectedTargetServerMatchesActiveAccount}
+                                onPress={() => void runProbe({ machineId: gatewayHubMachineId ?? machineId!, refresh: gatewayHubQuery.refresh })}
                             />
-                        )}
+                        ) : null}
+                        {/* Share is a header action, as on an account or a pool (lab crDetail). */}
+                        {credentialShareSource && !headerActionsFold ? <CredentialShareButton testID="provider-connection-share" name={presentation.title}
+                            source={credentialShareSource} /> : null}
+                        <PageHeaderStateSwitch
+                            testID="provider-connection-enabled"
+                            label={headerMachineId ? t('settingsProvidersCollection.onMachine', { machine: selectedMachineName ?? headerMachineId })
+                                : gatewayHeader ? t('settings.account') : t('settingsProvidersCollection.enabled')}
+                            accessibilityHint={gatewayHeader || headerMachineId ? undefined : t('settingsProvidersCollection.enabledDescription')}
+                            value={headerEnabled}
+                            busy={headerMachineId ? (!headerEnabled && !machineGrantTargetReady) || mutation.isPending(`machine:${headerMachineId}`)
+                                : mutation.isPending('enable:connection') || mutation.isPending('enable:account')}
+                            onValueChange={(next) => {
+                                void (headerMachineId ? setMachineEnabled(headerMachineId, next) : setConnectionEnabled(next));
+                            }}
+                        />
                         <PageHeaderMenu testID="provider-connection-menu" actions={menuActions} />
                     </ProviderHeaderActions>
                 )}
@@ -1276,11 +1442,11 @@ export const ProviderConnectionDetailScreen = React.memo(function ProviderConnec
                     testID="provider-connection-completion-note"
                     tone="neutral"
                     title={t('settingsProvidersCollection.connectedTitle', { provider: presentation.title })}
-                    description={models.catalogCount === null
+                    description={catalogCount === null
                         ? t('settingsProvidersCollection.connectedHiddenDescription', { provider: presentation.title })
                         : t('settingsProvidersCollection.connectedHiddenCountDescription', {
                             provider: presentation.title,
-                            count: models.catalogCount.total,
+                            count: catalogCount.total,
                         })}
                     action={{
                         testID: 'provider-connection-completion-show',
@@ -1306,16 +1472,22 @@ export const ProviderConnectionDetailScreen = React.memo(function ProviderConnec
                     key={connection.connectionId}
                     localizedTextPluginId={contributionAuthorPluginId}
                     declarations={gateway.declarations}
+                    familyFacts={gatewayFamilyFacts}
                     slots={gateway.saved.purposeBindingDefaults ?? NO_GATEWAY_SLOTS}
                     onChangeSlot={changeGatewaySlot}
                     onConnectService={connectGatewayService}
                     placement={gateway.saved.gatewayPlacement}
                     machines={gatewayMachines}
+                    computerMenu={gatewayComputerMenu}
                     reachability={gatewayReachability}
                     onChangePlacement={(gatewayPlacement) => changeGatewayConfiguration({ gatewayPlacement })}
-                    helperModels={gateway.saved.claudeHelperModels}
-                    models={gatewayModels}
-                    onChangeHelperModels={(claudeHelperModels) => changeGatewayConfiguration({ claudeHelperModels })}
+                    helperModels={gateway.saved.roleModels}
+                    modelRoles={gatewayModelRoles}
+                    models={helperModels}
+                    modelsLoading={models.loading}
+                    onHelperMenuOpenChange={setHelperModelsOpen}
+                    modelsError={models.error}
+                    onChangeHelperModels={(roleModels) => changeGatewayConfiguration({ roleModels })}
                     disabled={!connectedAccountScopeMatchesTarget || query.loading || query.catalog === null}
                     // Read-only (another Account's machine) and not ready (still reading, or never read) say
                     // different things: only the first explains a limit the user cannot lift here.
@@ -1327,6 +1499,7 @@ export const ProviderConnectionDetailScreen = React.memo(function ProviderConnec
                                 ? t('common.unavailable')
                                 : undefined}
                     nameRow={nameRow}
+                    usedBy={<ConnectedServiceGatewayUsedBy connectionId={connection.connectionId} />}
                     pickerRows={(
                         <>
                             {pickerVisibility ? (
@@ -1341,8 +1514,8 @@ export const ProviderConnectionDetailScreen = React.memo(function ProviderConnec
                             <Item
                                 testID="provider-connection-models-row"
                                 title={t('settingsProviders.detail.modelsTitle')}
-                                detail={models.catalogCount !== null && models.catalogCount.total > 0
-                                    ? t('settingsProvidersCollection.gateway.modelsAvailable', { count: models.catalogCount.total })
+                                detail={catalogCount !== null && catalogCount.total > 0
+                                    ? t('settingsProvidersCollection.gateway.modelsAvailable', { count: catalogCount.total })
                                     : undefined}
                                 onPress={openModels}
                             />
@@ -1372,19 +1545,52 @@ export const ProviderConnectionDetailScreen = React.memo(function ProviderConnec
                                     testID="provider-connection-account-api-key"
                                     saved={connection.credential.accountBound}
                                     disabled={apiKeyActionsDisabled}
-                                    onChoose={() => bindSecret('account', machineId)}
+                                    onChoose={() => bindSecret('account', machineId, 'apiKey')}
                                 />
                             )}
                             rightElementOutsidePressable
                         />
+                        {/* A second key the endpoint needs (Claude's own Anthropic key beside the gateway token). */}
+                        {(connection.credential.additionalCredentials ?? []).map((slot) => (
+                            <Item
+                                key={slot.slotId}
+                                testID={`provider-connection-account-key:${slot.slotId}`}
+                                title={slot.label ? localizePluginText(contributionAuthorPluginId, slot.label) : t('settingsProviders.authoring.apiKey')}
+                                subtitle={apiKeyActionsDisabled
+                                    ? t('settingsProviders.local.accountScopeMismatchDescription')
+                                    : slot.accountBound
+                                        ? t('settingsProvidersCollection.apiKeySavedDescription')
+                                        : t('settingsProviders.detail.apiKeyMissing')}
+                                subtitleLines={0}
+                                showChevron={false}
+                                rightElement={(
+                                    <ProviderSavedSecretControl
+                                        testID={`provider-connection-account-key:${slot.slotId}`}
+                                        saved={slot.accountBound}
+                                        disabled={apiKeyActionsDisabled}
+                                        onChoose={() => bindSecret('account', machineId, slot.slotId)}
+                                    />
+                                )}
+                                rightElementOutsidePressable
+                            />
+                        ))}
+                        {connection.credential.authorityDescription ? (
+                            <Item
+                                testID="provider-connection-key-authority"
+                                mode="info"
+                                title={t('settingsProvidersCollection.keyAuthorityTitle')}
+                                subtitle={localizePluginText(contributionAuthorPluginId, connection.credential.authorityDescription)}
+                                subtitleLines={0}
+                            />
+                        ) : null}
                         {keyUrl && !keySaved ? <ProviderExternalLinkItem kind="getApiKey" url={keyUrl} /> : null}
                     </>
                 ) : null}
                 <Item
                     testID="provider-connection-models-row"
                     title={t('settingsProviders.detail.modelsTitle')}
-                    detail={models.catalogCount !== null && models.catalogCount.total > 0
-                        ? t('settingsProvidersCollection.modelsShownCount', { count: models.catalogCount.shown })
+                    detail={catalogCount !== null && catalogCount.total > 0
+                        ? t('settingsProvidersCollection.modelsShownCount', { count: catalogCount.shown })
                         : undefined}
                     onPress={openModels}
                 />
@@ -1393,6 +1599,23 @@ export const ProviderConnectionDetailScreen = React.memo(function ProviderConnec
                 ) : null}
             </ItemGroup>
             )}
+
+            {usageSources.length > 0 ? (
+                <ProviderConnectionUsageSection
+                    connectionId={connection.connectionId}
+                    {...providerConnectionUsageAuthority({ sources: usageSources, connection: storedConnection,
+                        declaration: usageDeclaration, machineId,
+                        secretBindings: readOwnRecordValue(query.catalog?.secretBindingsByConnectionId, connection.connectionId) })}
+                    providerName={presentation.title}
+                    serverId={serverId}
+                    scope={addressedScope}
+                    machineId={machineId}
+                    sources={usageSources}
+                    active={focused}
+                    onChooseBillingKey={apiKeyActionsDisabled ? null : chooseBillingKey}
+                    onChooseApiKey={apiKeyActionsDisabled || !connection.credential ? null : chooseApiKey}
+                />
+            ) : null}
 
             {/* A gateway's machine is chosen in Runs on; it has no per-machine test, key or runtime here. */}
             {gateway || gatewayArriving ? null : machineSection(onThisComputerRows)}
@@ -1536,61 +1759,46 @@ export const ProviderConnectionDetailScreen = React.memo(function ProviderConnec
                 </ItemGroup>
             ) : null}
 
-            <ProviderCompatibilitySection summaries={connection.compatibility} />
+            <ProviderCompatibilitySection summaries={connection.compatibility} onReview={setCompatibilityReviewAgent} />
+            {compatibilityReviewAgent ? <ProviderCompatibilityReview
+                key={JSON.stringify([serverId, machineId, props.connectionId, compatibilityReviewAgent])}
+                connectionId={props.connectionId}
+                agentTargetKey={compatibilityReviewAgent}
+                machineId={machineId}
+                serverId={serverId}
+                onReviewed={() => setCompatibilityReviewAgent(null)}
+            /> : null}
 
+            {availabilityRepair ? availabilitySection : null}
             {advancedAvailable ? (
                 <ItemGroup>
                     <Item
                         testID="provider-connection-advanced"
                         title={t('settingsProviders.detail.advancedTitle')}
-                        subtitle={advancedShown ? undefined : t('settingsProvidersCollection.advancedSummary')}
-                        showChevron={false}
+                        subtitle={advancedRepairError && !availabilityRepair ? t(presentProviderError(advancedRepairError).descriptionKey)
+                            : advancedShown ? undefined : gateway ? t('settingsProvidersCollection.availabilityDescription')
+                                : t('settingsProvidersCollection.advancedSummary')}
                         accessibilityExpanded={advancedShown}
-                        rightElement={<ExpandableItemCaret expanded={advancedShown} />}
-                        onPress={advancedNeedsAttention ? undefined : toggleAdvanced}
+                        onPress={advancedNeedsAttention && !availabilityRepair ? undefined : toggleAdvanced}
                     />
                 </ItemGroup>
             ) : null}
             {advancedShown ? (
                 <>
-                    {connection.scope === 'account' || connection.grants.accountState !== 'absent' ? (
-                        <ItemGroup
-                            title={t('settingsProvidersCollection.availabilityTitle')}
-                            description={t('settingsProvidersCollection.availabilityDescription')}
-                        >
-                            <Item
-                                title={t('settingsProviders.detail.accountAccess')}
-                                subtitle={t('settingsProviders.detail.accountAccessDescription')}
-                                subtitleLines={0}
-                                showChevron={false}
-                                rightElement={mutation.isPending('enable:account')
-                                    ? <ActivitySpinner size="small" />
-                                    : <Switch accessibilityLabel={t('settingsProviders.detail.accountAccess')} value={accountGrantValid} onValueChange={(next) => {
-                                        invalidateProbe();
-                                        void mutation.run(buildProviderConnectionEnableMutation({
-                                            connectionId: props.connectionId, enabled: next, access: 'account',
-                                        }), 'enable:account');
-                                    }} />}
-                                rightElementOutsidePressable
-                            />
-                            {failureBesideKey === 'enable:account' ? failureItems : null}
-                        </ItemGroup>
-                    ) : null}
+                    {availabilityRepair ? null : availabilitySection}
 
                     {machineSectionVisible ? (
                         <ItemGroup title={t('settingsProviders.detail.machinesTitle')} description={t('settingsProviders.detail.machinesFooter')}>
                             {readableMachineRows.map((row) => {
                                 const rowKey = providerSettingsMachineRowKey(row.target);
                                 const rowMachineId = row.target.machineId;
-                                const selected = rowMachineId === machineId;
+                                const selected = rowMachineId === selectedMachineId;
                                 const machineViewState = machineViews.byTargetKey[rowKey];
-                                const machineView = machineViewState?.status === 'success' || machineViewState?.status === 'loading'
-                                    ? machineViewState.connection
-                                    : null;
+                                const machineView = machineViewState?.connection ?? null;
                                 const granted = machineViewState?.status === 'success'
                                     && machineView?.grants.machineState === 'valid';
                                 const machineEndpoint = machineView?.endpoints
-                                    .map((endpoint) => endpoint.baseUrl)
+                                    .flatMap((endpoint) => endpoint.baseUrl ? [endpoint.baseUrl] : [])
                                     .join(' · ');
                                 const machineError = machineViewState?.status === 'error' ? machineViewState.error : null;
                                 const machineErrorPresentation = presentProviderError(machineError);
@@ -1606,6 +1814,7 @@ export const ProviderConnectionDetailScreen = React.memo(function ProviderConnec
                                                         ? t('settingsProviders.detail.currentMachine')
                                                         : t('settingsProviders.detail.selectMachineToManage'))}
                                             rightElement={!selected ? undefined : mutation.isPending(`machine:${rowMachineId}`)
+                                                || (!granted && !machineGrantTargetReady)
                                                 || machineViewState?.status === 'loading'
                                                 ? <ActivitySpinner size="small" />
                                                 : <Switch
@@ -1616,12 +1825,13 @@ export const ProviderConnectionDetailScreen = React.memo(function ProviderConnec
                                                 />}
                                             rightElementOutsidePressable
                                             showChevron={!selected}
-                                            onPress={!selected ? () => selectTargetMachine(row.target) : undefined}
+                                            onPress={!selected ? () => machineChoices.selectTarget(row.target) : undefined}
                                         />
-                                        {selected && machineError ? (
+                                        {machineError ? (
                                             <ProviderErrorItems
                                                 error={machineError}
-                                                retry={machineViews.refresh}
+                                                layout="inline"
+                                                retry={() => machineViews.refresh(row.target)}
                                                 enableOnMachine={machineError.action === 'enable_on_machine'
                                                     ? () => setMachineEnabled(rowMachineId, true)
                                                     : undefined}
@@ -1634,25 +1844,28 @@ export const ProviderConnectionDetailScreen = React.memo(function ProviderConnec
                         </ItemGroup>
                     ) : null}
 
-                    {teamsSharingAvailable && serverId ? (
+                    {teamsSharingAvailable && serverId && (!gateway || advancedNeedsAttention) ? (
                         <SharedWithTeamsForSource
                             serverId={serverId}
                             source={{ v: 1, kind: 'provider_connection', connectionId: connection.connectionId }}
                         />
                     ) : null}
 
-                    <ProviderEndpointOverridesSection
-                        endpoints={connection.endpoints}
+                    {!gateway || advancedNeedsAttention ? <ProviderEndpointOverridesSection
+                        endpoints={endpointConfiguration.endpoints}
                         machineSelected={machineId !== null}
                         onSetOverride={(input) => { void setEndpointOverride(input); }}
-                    />
+                        onSetHeaders={(input) => { void endpointConfiguration.patch(input); }}
+                        localizeText={(value) => localizePluginText(contributionAuthorPluginId, value)}
+                    /> : null}
                 </>
             ) : null}
         </>
     );
 
     return (
-        <ItemList testID="provider-connection-detail">
+        // A gateway's page sits in the Connected services column beside account and pool details, at their width.
+        <ItemList testID="provider-connection-detail" pageColumn={gateway ? 'wide' : undefined}>
             {header}
             {footer}
         </ItemList>
@@ -1660,6 +1873,7 @@ export const ProviderConnectionDetailScreen = React.memo(function ProviderConnec
 });
 
 const NO_GATEWAY_SLOTS = Object.freeze({});
+const NO_USAGE_SOURCES: readonly ProviderUsageSourceV1[] = Object.freeze([]);
 
 const stylesheet = StyleSheet.create(() => ({
     formActions: {

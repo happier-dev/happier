@@ -1,6 +1,7 @@
 import type {
   TerminalHostAdapter as AgentTerminalHostAdapter,
   TerminalHostKind,
+  TerminalHostHandle,
   TerminalHostPreference,
 } from '@happier-dev/agents';
 import type { AgentTerminalHostResolutionReason } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -13,15 +14,26 @@ export type TerminalHostNativeLaunch = Readonly<{
   unsetEnvKeys?: readonly string[];
   isolatedEnv: boolean;
   windowsVerbatimArguments?: boolean;
+  stdinPreamble?: Uint8Array;
+  requiredFiles?: readonly string[];
 }>;
+
+export type TerminalHostProcessObservation = Readonly<{ pid: number; argv: readonly string[] }>;
 
 /** Host-private prepared native invocation; never exposed through the plugin SDK. */
 export type TerminalHostAdapter = Omit<AgentTerminalHostAdapter, 'createOrAttachHost'> & Readonly<{
+  /** Host transport declaration, not an SDK capability or another authorization. */
+  nativePreambleTransport?: 'pty';
+  /** `interruptTurn` writes exactly one Escape key to the live Agent (verified for this host). */
+  interruptSendsEscape?: true;
+  /** Positive observations only: missing processes never prove native exit. */
+  captureProcessObservations?(handle: TerminalHostHandle): Promise<readonly TerminalHostProcessObservation[] | null>;
   createOrAttachHost(opts: Parameters<AgentTerminalHostAdapter['createOrAttachHost']>[0] & Readonly<{
     preparedLaunch?: TerminalLaunchSpec;
     /** Host-only final authorization, invoked only when a new process is required. */
     prepareLaunch?(): Promise<TerminalHostNativeLaunch>;
     windowsVerbatimArguments?: boolean;
+    requiredFiles?: readonly string[];
   }>): ReturnType<AgentTerminalHostAdapter['createOrAttachHost']>;
 }>;
 

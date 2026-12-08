@@ -6,6 +6,7 @@
  */
 
 import type { ActionsService } from '@happier-dev/plugin-sdk/actions';
+import { executeTriageReviewWorkspaceActionV1, projectTriageSourceInvocationFailureV1 } from '@happier-dev/triage-sources/runtime';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import type {
   TriagePrepareReviewWorkspaceInputV1,
@@ -19,6 +20,7 @@ import type { BitbucketPullRequestEntry } from '../entries.js';
 import { BITBUCKET_TRIAGE_DEPLOYMENT_BASE_URL_V1 } from '../identity.js';
 import { getBitbucketPullRequest } from '../pullRequests.js';
 import type { BitbucketSourceRuntime } from './authorization.js';
+import { toTriageSourceFailure } from './failures.js';
 import { admitBitbucketEntryInvocation } from './invocationAdmission.js';
 
 export type BitbucketReviewWorkspaceRuntime = BitbucketSourceRuntime & Readonly<{
@@ -48,21 +50,21 @@ function projectAdmissionFailure(
 ): TriagePrepareReviewWorkspaceResultV1 {
   if (failure.code === 'kind-not-declared') return { kind: 'unsupported' };
   if (failure.class === 'unsupportedContract') {
-    return { kind: 'refused', reason: 'instanceMoved' };
+    return { kind: 'refused', reason: 'instanceMoved', failure };
   }
-  return { kind: 'unavailable', reason: 'account' };
+  return { kind: 'unavailable', reason: 'account', failure };
 }
 
 function projectVerificationAdmissionFailure(
   failure: TriageSourceFailureV1,
 ): TriageVerifyReviewWorkspaceResultV1 {
   if (failure.code === 'kind-not-declared') {
-    return { kind: 'refused', reason: 'pullRequestMoved' };
+    return { kind: 'refused', reason: 'pullRequestMoved', failure };
   }
   if (failure.class === 'unsupportedContract') {
-    return { kind: 'refused', reason: 'instanceMoved' };
+    return { kind: 'refused', reason: 'instanceMoved', failure };
   }
-  return { kind: 'unavailable', reason: 'account' };
+  return { kind: 'unavailable', reason: 'account', failure };
 }
 
 function pullRequestRouteMoved(failure: Readonly<{ code: string }>): boolean {
@@ -71,30 +73,6 @@ function pullRequestRouteMoved(failure: Readonly<{ code: string }>): boolean {
 
 function throwIfRuntimeAborted(runtime: BitbucketSourceRuntime): void {
   runtime.signal?.throwIfAborted();
-}
-
-async function executeReviewWorkspaceScmAction(
-  runtime: BitbucketReviewWorkspaceRuntime,
-  input: Readonly<{
-    cwd: string;
-    displayName: string;
-    sourceTip: BitbucketPreparedSourceTip;
-    verification?: Readonly<{ targetPath: string }>;
-  }>,
-) {
-  try {
-    const result = await runtime.actions.execute(
-      'scm.reviewWorkspace.materializePrepared',
-      input,
-      { signal: runtime.signal },
-    );
-    throwIfRuntimeAborted(runtime);
-    return { kind: 'settled' as const, result };
-  } catch (error) {
-    throwIfRuntimeAborted(runtime);
-    if (error instanceof Error && error.name === 'AbortError') throw error;
-    return { kind: 'unavailable' as const };
-  }
 }
 
 /**
@@ -171,9 +149,10 @@ export async function prepareBitbucketReviewWorkspace(
     ...(runtime.signal === undefined ? {} : { signal: runtime.signal }),
   });
   if (reread.kind === 'unresolved') {
+    const failure = toTriageSourceFailure(reread.failure);
     return pullRequestRouteMoved(reread.failure)
-      ? { kind: 'refused', reason: 'pullRequestMoved' }
-      : { kind: 'unavailable', reason: 'account' };
+      ? { kind: 'refused', reason: 'pullRequestMoved', failure }
+      : { kind: 'unavailable', reason: 'account', failure };
   }
 
   const prepared = readBitbucketPreparedReview(reread.entry);
@@ -186,25 +165,23 @@ export async function prepareBitbucketReviewWorkspace(
     return { kind: 'refused', reason: 'observedHeadMoved' };
   }
 
-  const execution = await executeReviewWorkspaceScmAction(runtime, {
-    cwd: input.workspace.rootPath,
-    displayName: prepared.sourceTip.branch,
-    sourceTip: prepared.sourceTip,
+  const materialized = await executeTriageReviewWorkspaceActionV1({
+    actions: runtime.actions,
+    signal: runtime.signal,
+    request: { cwd: input.workspace.rootPath, displayName: prepared.sourceTip.branch, sourceTip: prepared.sourceTip },
   });
-  if (execution.kind === 'unavailable') {
-    return { kind: 'unavailable', reason: 'scmResolver' };
-  }
-  const materialized = execution.result;
-  if (!('success' in materialized) || !materialized.success) {
+  if (materialized === null || !('success' in materialized)) return { kind: 'unavailable', reason: 'scmResolver' };
+  if (!materialized.success) {
+    const failure = projectTriageSourceInvocationFailureV1(materialized, 'COMMAND_FAILED');
     if (
       'errorCode' in materialized
       && (materialized.errorCode === 'NOT_REPOSITORY'
         || materialized.errorCode === 'INVALID_PATH'
         || materialized.errorCode === 'REMOTE_NOT_FOUND')
     ) {
-      return { kind: 'workspaceMismatch' };
+      return { kind: 'workspaceMismatch', failure };
     }
-    return { kind: 'unavailable', reason: 'scmResolver' };
+    return { kind: 'unavailable', reason: 'scmResolver', failure };
   }
   if (!('targetPath' in materialized)) {
     return { kind: 'unavailable', reason: 'scmResolver' };
@@ -254,9 +231,10 @@ export async function verifyBitbucketReviewWorkspace(
   });
   throwIfRuntimeAborted(runtime);
   if (reread.kind === 'unresolved') {
+    const failure = toTriageSourceFailure(reread.failure);
     return pullRequestRouteMoved(reread.failure)
-      ? { kind: 'refused', reason: 'pullRequestMoved' }
-      : { kind: 'unavailable', reason: 'account' };
+      ? { kind: 'refused', reason: 'pullRequestMoved', failure }
+      : { kind: 'unavailable', reason: 'account', failure };
   }
   const current = readBitbucketPreparedReview(reread.entry);
   if (current === null) return { kind: 'refused', reason: 'pullRequestMoved' };
@@ -267,30 +245,32 @@ export async function verifyBitbucketReviewWorkspace(
   ) {
     return { kind: 'refused', reason: 'observedHeadMoved' };
   }
-  if (!pluginJsonValuesEqual(input.prepared.pullRequest, current.pullRequest)) {
+  if (!('kind' in input.prepared) && !pluginJsonValuesEqual(input.prepared.pullRequest, current.pullRequest)) {
     return { kind: 'refused', reason: 'pullRequestMoved' };
   }
 
-  const execution = await executeReviewWorkspaceScmAction(runtime, {
-    cwd: input.workspace.rootPath,
-    displayName: current.sourceTip.branch,
-    sourceTip: current.sourceTip,
-    verification: { targetPath: input.prepared.repositoryPath },
+  const verified = await executeTriageReviewWorkspaceActionV1({
+    actions: runtime.actions,
+    signal: runtime.signal,
+    request: {
+      cwd: input.workspace.rootPath,
+      displayName: current.sourceTip.branch,
+      sourceTip: current.sourceTip,
+      verification: { targetPath: input.prepared.repositoryPath },
+    },
   });
-  if (execution.kind === 'unavailable') {
-    return { kind: 'unavailable', reason: 'scmResolver' };
-  }
-  const verified = execution.result;
-  if (!('success' in verified) || !verified.success) {
+  if (verified === null || !('success' in verified)) return { kind: 'unavailable', reason: 'scmResolver' };
+  if (!verified.success) {
+    const failure = projectTriageSourceInvocationFailureV1(verified, 'COMMAND_FAILED');
     if (
       'errorCode' in verified
       && (verified.errorCode === 'NOT_REPOSITORY'
         || verified.errorCode === 'INVALID_PATH'
         || verified.errorCode === 'REMOTE_NOT_FOUND')
     ) {
-      return { kind: 'workspaceMismatch' };
+      return { kind: 'workspaceMismatch', failure };
     }
-    return { kind: 'unavailable', reason: 'scmResolver' };
+    return { kind: 'unavailable', reason: 'scmResolver', failure };
   }
   if (!('verification' in verified)) {
     return { kind: 'unavailable', reason: 'scmResolver' };

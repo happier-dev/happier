@@ -1,0 +1,168 @@
+import * as React from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { RegistryAssetPackPayloadV1 } from '@happier-dev/protocol/registries';
+
+import { renderScreen, standardCleanup } from '@/dev/testkit';
+import {
+  serveActionHomes,
+  type ServedHomeRequest,
+} from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { t } from '@/text';
+
+vi.mock('react-native', async () =>
+  (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
+);
+vi.mock('@/modal', async () => {
+  const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+  return createModalModuleMock({ renderCustomModals: true }).module;
+});
+
+const { ModalProvider } = await import('@/modal');
+const { showStorePublishSheet } = await import('./showStorePublishSheet');
+
+const accountId = 'account-publisher';
+const pack: RegistryAssetPackPayloadV1 = {
+  kind: 'asset',
+  version: '3',
+  itemType: 'icon',
+  items: [
+    {
+      id: 'arrow',
+      label: 'Arrow',
+      mediaType: 'image/png',
+      contentBase64: 'AAAA',
+    },
+  ],
+};
+
+let served: Awaited<ReturnType<typeof serveActionHomes>> | null = null;
+afterEach(async () => {
+  await served?.dispose();
+  served = null;
+  await standardCleanup();
+});
+
+async function open(answer: (request: ServedHomeRequest) => Response) {
+  const posts: ServedHomeRequest[] = [];
+  served = await serveActionHomes({
+    homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId }],
+    route: (request) => {
+      if (request.path !== '/v1/community-index/listings') return undefined;
+      posts.push(request);
+      return answer(request);
+    },
+  });
+  showStorePublishSheet({
+    scope: { serverId: served.homes.home!.id, accountId },
+    name: 'Line icons',
+    publication: { registryKind: 'asset', payload: pack, removed: [] },
+  });
+  const screen = await renderScreen(<ModalProvider />);
+  return { screen, posts };
+}
+
+async function fillAndConsent(
+  screen: Awaited<ReturnType<typeof renderScreen>>,
+) {
+  screen.changeTextByTestId('store.publish.summary', 'Twelve calm line icons.');
+  screen.changeTextByTestId('store.publish.tags', 'icons, line,  icons ');
+  screen.changeTextByTestId('store.publish.byline', 'Mika Tanaka');
+  await screen.pressByTestIdAsync('store.publish.consent');
+}
+
+describe('Publish to Store', () => {
+  it('publishes only after the plaintext consent, sending the confirmed listing and the owner payload unchanged', async () => {
+    const { screen, posts } = await open(() =>
+      Response.json({ slug: 'line-icons', version: '3' }, { status: 201 }),
+    );
+    try {
+      expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(
+        true,
+      );
+      await fillAndConsent(screen);
+      await screen.pressByTestIdAsync('store.publish.primary');
+
+      await vi.waitFor(() => expect(posts).toHaveLength(1));
+      expect(posts[0]!.accountId).toBe(accountId);
+      expect(posts[0]!.body).toEqual({
+        slug: 'line-icons',
+        kind: 'asset',
+        title: 'Line icons',
+        summary: 'Twelve calm line icons.',
+        markdownDescription: '',
+        galleryKeys: [],
+        tags: ['icons', 'line'],
+        cover: null,
+        category: null,
+        license: 'CC BY 4.0',
+        publisherByline: 'Mika Tanaka',
+        version: '3',
+        payload: pack,
+      });
+      await vi.waitFor(() => expect(screen.findByTestId('store.publish.result')).not.toBeNull());
+      expect(screen.getTextContent()).toContain('line-icons');
+      expect(screen.findByTestId('store.publish.primary')).toBeNull();
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('shows the exact frozen Workflow content, free text included, before it leaves the Account', async () => {
+    const { freezeRegistryWorkflowV1 } = await import('@happier-dev/protocol/registries');
+    const payload = freezeRegistryWorkflowV1({ version: '7', definition: { version: 1, inputs: [], defaults: {},
+      blocks: [{ kind: 'wait', id: 'ship', document: { text: 'Ping ops@acme.test before shipping', references: [], attachments: [] } }] } });
+    served = await serveActionHomes({ homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId }], route: () => undefined });
+    showStorePublishSheet({ scope: { serverId: served.homes.home!.id, accountId }, name: 'Release flow',
+      publication: { registryKind: 'workflow', payload: payload!, removed: [{ label: 'Automations', detail: 'Morning timer' }] } });
+    const screen = await renderScreen(<ModalProvider />);
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId('store.payload.exact')).not.toBeNull());
+      expect(screen.getTextContent()).not.toContain('Ping ops@acme.test');
+      await screen.pressByTestIdAsync('store.payload.exact');
+      expect(screen.findByTestId('store.payload.exact.text')).not.toBeNull();
+      expect(screen.getTextContent()).toContain('Ping ops@acme.test before shipping');
+      expect(screen.getTextContent()).toContain('Morning timer');
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('binds the public confirmation to the byline it names', async () => {
+    const { screen } = await open(() => Response.json({ slug: 'line-icons', version: '3' }, { status: 201 }));
+    try {
+      await fillAndConsent(screen);
+      expect(screen.getTextContent()).toContain('“Mika Tanaka”');
+      expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(false);
+      screen.changeTextByTestId('store.publish.byline', 'Mika T.');
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain('“Mika T.”'));
+      expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(true);
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('keeps the draft and names the Store’s refusal when the link is taken', async () => {
+    const { screen, posts } = await open(() =>
+      Response.json({ error: 'slug_taken' }, { status: 409 }),
+    );
+    try {
+      await fillAndConsent(screen);
+      await screen.pressByTestIdAsync('store.publish.primary');
+
+      await vi.waitFor(() =>
+        expect(screen.getTextContent()).toContain(
+          t('capabilities.store.community.publish.errors.slug_taken'),
+        ),
+      );
+      expect(posts).toHaveLength(1);
+      expect(screen.findByTestId('store.publish.summary')?.props.value).toBe(
+        'Twelve calm line icons.',
+      );
+      expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(
+        false,
+      );
+    } finally {
+      await screen.unmount();
+    }
+  });
+});

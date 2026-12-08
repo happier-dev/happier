@@ -9,11 +9,11 @@ import {
     type NativeCryptoWorker,
     type NativeCryptoWorkerAesGcmJsonItem,
     type NativeCryptoWorkerBatchResult,
-    type NativeCryptoWorkerDataKeyEnvelopeItem,
+    type NativeCryptoWorkerDataKeyEnvelopeRequest,
     type NativeCryptoWorkerSecretboxJsonItem,
 } from './types';
 import { bytesToCryptoWorkerBase64, cryptoWorkerBase64ToBytes } from './nativeCryptoWorkerBridgePayload';
-import type { WebCryptoWorkerItem, WebCryptoWorkerResponse } from './webCryptoWorkerRuntime';
+import type { WebCryptoWorkerPayload, WebCryptoWorkerResponse } from './webCryptoWorkerRuntime';
 
 function unavailableResult<T>(request: CryptoWorkerBatchRequest<unknown>): NativeCryptoWorkerBatchResult<T> {
     if (request.signal?.aborted === true) {
@@ -141,7 +141,7 @@ export function createNativeCryptoWorker(): NativeCryptoWorker {
             };
         },
         async decryptDataKeyEnvelopeV1(
-            request: CryptoWorkerBatchRequest<NativeCryptoWorkerDataKeyEnvelopeItem>,
+            request: NativeCryptoWorkerDataKeyEnvelopeRequest,
         ): Promise<NativeCryptoWorkerBatchResult<string | null>> {
             if (request.signal?.aborted) return { status: 'cancelled', source: 'cancelled', items: [] };
             if (typeof Worker !== 'function') return unavailableResult(request);
@@ -228,18 +228,28 @@ export function createNativeCryptoWorker(): NativeCryptoWorker {
                                 || data.items.some(item => item !== null && (!(item instanceof Uint8Array) || item.length !== ENCRYPTED_DATA_KEY_V1_BYTES))) {
                                 fail(new Error('Invalid web crypto worker response'));
                             } else {
+                                if (telemetryEnabled && typeof data.workerDurationMs === 'number'
+                                    && Number.isFinite(data.workerDurationMs) && data.workerDurationMs >= 0) {
+                                    syncPerformanceTelemetry.recordDuration('sync.crypto.worker.web.processMs', data.workerDurationMs, fields());
+                                }
                                 const items = data.items.map(item => item ? bytesToCryptoWorkerBase64(item) : null);
                                 if (cleanup(false)) resolve({ status: 'ok', source: 'native', items });
                             }
                         };
-                        const items: (WebCryptoWorkerItem | null)[] = request.items.map(item => {
-                            const envelope = cryptoWorkerBase64ToBytes(item.envelopeBase64);
-                            const recipientSecretKeyOrSeed = cryptoWorkerBase64ToBytes(item.recipientSecretKeyOrSeedBase64);
-                            return envelope && recipientSecretKeyOrSeed
-                                ? { envelope: envelope.slice(), recipientSecretKeyOrSeed: recipientSecretKeyOrSeed.slice() }
-                                : null;
-                        });
-                        dispatchedWorker.postMessage(items, items.flatMap(item => item ? [item.envelope.buffer, item.recipientSecretKeyOrSeed.buffer] : []));
+                        const items = request.items.map(item => cryptoWorkerBase64ToBytes(item.envelopeBase64)?.slice() ?? null);
+                        const encodedLegacyKey = request.material.recipientSecretKeyOrSeedBase64;
+                        const recipient = encodedLegacyKey ? cryptoWorkerBase64ToBytes(encodedLegacyKey)?.slice() : undefined;
+                        const encodedSelfKey = request.material.selfWrappingKeyBase64;
+                        const selfWrappingKey = encodedSelfKey ? cryptoWorkerBase64ToBytes(encodedSelfKey)?.slice() : undefined;
+                        const otherSeed = request.other ? cryptoWorkerBase64ToBytes(request.other.recipientSeedBase64)?.slice() : undefined;
+                        const payload: WebCryptoWorkerPayload = { items, recipientSecretKeyOrSeed: recipient, selfWrappingKey,
+                            ...(otherSeed && request.other ? { other: { recipientSeed: otherSeed, purpose: request.other.purpose } } : {}) };
+                        dispatchedWorker.postMessage(payload, [
+                            ...items.flatMap(item => item ? [item.buffer] : []),
+                            ...(recipient ? [recipient.buffer] : []),
+                            ...(selfWrappingKey ? [selfWrappingKey.buffer] : []),
+                            ...(otherSeed ? [otherSeed.buffer] : []),
+                        ]);
                     } catch (error) {
                         fail(error);
                     }

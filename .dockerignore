@@ -16,6 +16,8 @@
 !docker
 !docker/dev-box
 !docker/dev-box/**
+!docker/webapp-runtime.sh
+!docker/webapp-entrypoint.sh
 
 # Exclude local dependency trees and generated artifacts that the Dockerfile never copies.
 **/node_modules
@@ -38,3 +40,9 @@ apps/ui/src-tauri/target
 apps/ui/src-tauri/vendor/**/target
 .git
 .project
+
+# Browser bundles come from the container's own source build.
+apps/server/sources/app/account/profile/render/publicProfileRenderer.generated.mjs
+apps/server/sources/app/api/routes/share/publicShareViewerBundle.generated.ts
+apps/ui/sources/components/plugins/hostedWeb/guestBootstrap.generated.ts
+apps/ui/sources/components/stream/renderers/webview/bundle.generated.ts

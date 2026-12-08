@@ -1,9 +1,12 @@
 import * as React from 'react';
+import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   HAPPIER_WIDGET_FRAME_METRICS,
+  HAPPIER_WIDGET_GROUP_CARD_CELL_INSETS,
   happierPageRowDividerWidth,
+  orderWidgetGroupCellsForStack,
   type HappierWidgetFrameSourceDescriptor,
 } from '@happier-dev/plugin-ui/presentation';
 import type { WidgetLayoutGroupV1 } from '@happier-dev/protocol/widgets';
@@ -23,17 +26,15 @@ import {
   type WidgetGroupCellInput,
 } from '@happier-dev/plugin-ui/presentation';
 
-/** A grouped child draws plain; its text keeps the card's inset from the group's edge and dividers. */
-const CELL_INSET_PX =
-  HAPPIER_WIDGET_FRAME_METRICS.cardInsetPx -
-  HAPPIER_WIDGET_FRAME_METRICS.plainInsetPx;
+/** A grouped child draws plain; its text keeps the card's inset from the group's edge and dividers (the frame owner's rule). */
+const CELL_INSET_PX = HAPPIER_WIDGET_GROUP_CARD_CELL_INSETS.horizontalPx;
 
 /** Where a child is drawn: across the whole group (room for its full follow phrase) or in a column. */
 export type WidgetGroupChildPlacement = Readonly<{ wide: boolean }>;
 
 export type WidgetGroupFrameProps = Readonly<{
   testID: string;
-  group: Pick<WidgetLayoutGroupV1, 'id' | 'frameStyle' | 'dividers'>;
+  group: Pick<WidgetLayoutGroupV1, 'id' | 'frameStyle' | 'dividers'> & Partial<Pick<WidgetLayoutGroupV1, 'width'>>;
   placement: WidgetFramePlacement;
   /** The children's footprints, in reading order (A3 sizes; never changed by the group). */
   cells: readonly WidgetGroupCellInput[];
@@ -46,6 +47,8 @@ export type WidgetGroupFrameProps = Readonly<{
    */
   title: string | React.ReactElement | null;
   source?: string | React.ReactElement | HappierWidgetFrameSourceDescriptor | undefined;
+  /** The state of what its widgets follow ("Offline · Last seen 4 days ago"), said once for all of them. */
+  meta?: string | null | undefined;
   menu?: React.ReactNode;
   /** While organizing: the group's bar (name, width, ⋯) above its widgets; an untitled group's options. */
   bar?: React.ReactNode;
@@ -75,11 +78,13 @@ export const WidgetGroupFrame = React.memo(function WidgetGroupFrame(
   const bands = React.useMemo(
     () =>
       packWidgetGroupBands(
-        props.cells,
+        // A full group stacked in one column (a phone) reads in its two columns' order; Customize keeps the stored order.
+        props.columns === 1 && props.group.width === 'full' && !props.customizing
+          ? orderWidgetGroupCellsForStack(props.cells) : props.cells,
         props.columns,
         props.customizing ? 'customize' : 'view',
       ),
-    [props.cells, props.columns, props.customizing],
+    [props.cells, props.columns, props.customizing, props.group.width],
   );
   const titled = props.title !== null;
   const body = React.useMemo(
@@ -131,6 +136,7 @@ export const WidgetGroupFrame = React.memo(function WidgetGroupFrame(
         placement={props.placement}
         title={props.title}
         {...(titled && props.source ? { source: props.source } : {})}
+        {...(titled && props.meta ? { meta: props.meta } : {})}
         {...(titled && props.menu ? { menu: props.menu } : {})}
         rows={0}
         bodyStyle={styles.body}
@@ -260,6 +266,8 @@ function WidgetGroupEmptySlot(
     seam: Readonly<{ borderTopWidth: number; borderTopColor: string }> | null;
   }>,
 ) {
+  const commands = useCurrentUiContextLocalCommands(props.onAdd ? [{ key: 'open', title: t('widgetFrame.groupSlotAdd'),
+    description: `${props.testID}.open`, invoke: props.onAdd }] : [], { contextKey: props.testID, unbound: 'local' });
   return (
     <View
       ref={props.anchorRef}
@@ -274,7 +282,7 @@ function WidgetGroupEmptySlot(
           ? {
               action: {
                 label: t('widgetFrame.groupSlotAdd'),
-                onPress: props.onAdd,
+                onPress: () => { void commands.invoke('open'); },
                 testID: `${props.testID}.add`,
               },
             }
@@ -295,7 +303,7 @@ const styles = StyleSheet.create((theme) => ({
   column: { flex: 1, minWidth: 0 },
   // A column shorter than its band hands the extra height to its cells, so a card fills the room beside a taller neighbour.
   childCell: { minWidth: 0, flexGrow: 1 },
-  cardCell: { paddingHorizontal: CELL_INSET_PX },
+  cardCell: { paddingHorizontal: CELL_INSET_PX, paddingTop: HAPPIER_WIDGET_GROUP_CARD_CELL_INSETS.topPx },
   leftCell: { paddingRight: CELL_INSET_PX },
   rightCell: { paddingLeft: CELL_INSET_PX },
   slotCell: { flexGrow: 1, padding: CELL_INSET_PX },

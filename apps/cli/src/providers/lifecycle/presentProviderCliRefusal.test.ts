@@ -7,6 +7,23 @@ import {
 import { presentProviderCliRefusal } from './presentProviderCliRefusal';
 
 describe('Provider CLI refusal presentation', () => {
+  it('preserves the carried cause, configuration reason, recovery and request correlation', () => {
+    const error = createProviderErrorV1('provider_connection_invalid', {
+      reason: 'managed_deployment_unavailable',
+      failureCause: { phase: 'providers.catalog', errorClass: 'Error', errorCode: 'ECONNREFUSED', httpStatus: null },
+      requestId: 'request-provider-1112',
+    });
+    const presentation = presentProviderCliRefusal(error).join('\n');
+    expect(presentation).toContain('ECONNREFUSED');
+    expect(presentation).toContain('providers.catalog');
+    expect(presentation).toContain(error.reason);
+    expect(presentation).toContain('Request ID: request-provider-1112');
+    expect(presentation).toContain('Review the Provider connection and try again.');
+
+    const bounded = presentProviderCliRefusal({ ...error, requestId: '\u001b'.repeat(600) });
+    expect(bounded.every(line => line.length <= 512 && !line.includes('\u001b'))).toBe(true);
+  });
+
   it('has a bounded actionable presentation for every closed Provider error code', () => {
     for (const code of ProviderErrorCodeV1Schema.options) {
       const error = createProviderErrorV1(code);
@@ -21,6 +38,20 @@ describe('Provider CLI refusal presentation', () => {
       expect(presentation[0], code).not.toContain('undefined');
       expect(presentation[1], code).toMatch(/^[A-Z].*\.$/);
     }
+  });
+
+  it('names the Saved Secret owner reason so a refusal is not read as an absent secret', () => {
+    const reasons = ['reference_missing', 'reference_unavailable', 'reference_forbidden', 'reference_deleted',
+      'reference_mode_incompatible', 'reference_repair_required', 'reference_corrupt', 'reference_stale',
+      'reference_collision_migration_required'] as const;
+    const reasonLines = reasons.map((savedSecretReason) => {
+      const presentation = presentProviderCliRefusal(createProviderErrorV1('provider_secret_missing', { savedSecretReason }));
+      expect(presentation, savedSecretReason).toHaveLength(3);
+      expect(presentation[2], savedSecretReason).toMatch(/^Saved Secret: [A-Z].*\.$/);
+      return presentation[2];
+    });
+    expect(new Set(reasonLines).size).toBe(reasons.length);
+    expect(presentProviderCliRefusal(createProviderErrorV1('provider_secret_missing'))).toHaveLength(2);
   });
 
   it('renders only typed bounded context fields', () => {

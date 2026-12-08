@@ -121,7 +121,7 @@ export function createRemoteModeControlController(params: Readonly<{
     clearConfirmationTimeout();
     confirmationMode = mode;
     notify();
-    confirmationTimeout = setTimeout(() => {
+    confirmationTimeout = setTimeout<[]>(() => {
       confirmationTimeout = null;
       resetConfirmation();
     }, CONFIRMATION_TIMEOUT_MS);
@@ -136,7 +136,7 @@ export function createRemoteModeControlController(params: Readonly<{
     confirmationMode = null;
     actionInProgress = mode;
     notify();
-    actionTimeout = setTimeout(() => {
+    actionTimeout = setTimeout<[]>(() => {
       actionTimeout = null;
       void callback?.();
     }, ACTION_DELAY_MS);

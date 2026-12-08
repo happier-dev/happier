@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ApprovalRequestSchema } from '@happier-dev/protocol';
+import { ApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -8,14 +8,18 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema,
     ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
+import { buildApprovalOriginFailure, type ApprovalStaleReason } from '@happier-dev/protocol/approvals/approvalStaleReason';
 import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { readSpawnSessionRpcTimeoutMsFromEnv } from '@/sync/domains/session/spawn/spawnSessionRpcTimeout';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { createExistingSessionDirectoryPreflightResult } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createExistingSessionDirectoryPreflightResult, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { storage } from '@/sync/domains/state/storage';
 
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
@@ -34,10 +38,23 @@ const { createFrontDoorActionExecute } = await import('./frontDoorRuntimeActionE
 const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
 const { captureLazyActionAccountContext } = await import('./actionAccountContext');
 const { executeManualSessionSpawnNewAction, buildManualSessionCreationKey } = await import('./sessionSpawnNewAction');
+// Keep the real receiving owner in its own compiler program, as the composed spawn suite does.
+const currentnessSource = '../../../../../cli/src/daemon/externalActions/daemonExternalActionTargetResolver';
+const { createDaemonApprovalExecutionOriginCurrentness } = await vi.importActual<{
+    createDaemonApprovalExecutionOriginCurrentness(input: {
+        accountId: string; machineId: string; serverId: string;
+        resolveCurrentMachineExecutionOriginContext(): Promise<{ serverIdentityId: string; machineId: string }>;
+        resolveTarget(): Promise<{ kind: 'machine'; machineId: string }>;
+        isAccountCurrent(): Promise<boolean>; listAccountApiTokens(): Promise<{ tokens: [] }>;
+        externalActionMachinePublicKey: Uint8Array; verifyExternalExecutionAuthorization(): Promise<boolean>;
+    }): NonNullable<ActionExecutorDeps['isApprovalExecutionOriginCurrent']>;
+}>(currentnessSource);
 
 describe('requester credential disclosure at the human Action front door', () => {
     beforeEach(async () => {
-        await harness.reset(); machineDispatch.mockReset(); requesterConsent.mockReset();
+        await harness.reset(); machineDispatch.mockReset(); requesterConsent.mockReset().mockResolvedValue(false);
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.show).mockClear();
         machineDispatch.mockImplementation(async request => {
             if (request.method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT) {
                 return createExistingSessionDirectoryPreflightResult(request.payload);
@@ -81,7 +98,8 @@ describe('requester credential disclosure at the human Action front door', () =>
             executionOriginV1: { v: 1, authority: 'present_user', surface: 'ui', caller: { kind: 'host' },
                 serverId, serverIdentityId: homeId, accountId: originalAccount, machineId, target: nativeEnvelope.target,
                 actionId, requestId: nativeEnvelope.requestId, externalActionExecutionAuthorization: nativeRoot,
-                externalActionInputSignature: 's'.repeat(86) },
+                externalActionInputSignature: signExternalActionApprovalInputV1({ authorizationToken: nativeRoot.token,
+                    actionId, input: nativeInput, target: nativeEnvelope.target, privateKey: installation.secretKey }) },
         });
         const account = await captureLazyActionAccountContext(serverId);
         let artifactId: string;
@@ -107,19 +125,34 @@ describe('requester credential disclosure at the human Action front door', () =>
             } }) };
         } });
         const nativeResult = { kind: 'conflict', currentRevision: 5 };
-        harness.answer(serverId, '/v1/actions/approval.request.decide', { select: body => {
+        const receiverCurrentness = createDaemonApprovalExecutionOriginCurrentness({
+            accountId: 'bob', machineId, serverId,
+            // The authenticated Home and its authorization verifier are external boundaries.
+            resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: homeId, machineId }),
+            resolveTarget: async () => ({ kind: 'machine', machineId }), isAccountCurrent: async () => true,
+            listAccountApiTokens: async () => ({ tokens: [] }), externalActionMachinePublicKey: installation.publicKey,
+            verifyExternalExecutionAuthorization: async () => true,
+        });
+        let effects = 0;
+        harness.answer(serverId, '/v1/actions/approval.request.decide', { select: async body => {
             const carried = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             expect(openExternalActionRequesterAccountContextV1({ authorization: carried.executionAuthorization,
                 purpose: { kind: 'external_action' }, machineId, installationId: 'alice-installation', serverIdentityId: homeId,
                 installationPrivateKey: installation.secretKey })).toEqual({ token });
             expect(JSON.stringify(carried)).not.toContain(token);
-            const stored = JSON.parse(harness.artifacts(serverId).readPlainBody(artifactId) ?? 'null');
+            const stored = ApprovalRequestSchema.parse(JSON.parse(harness.artifacts(serverId).readPlainBody(artifactId) ?? 'null'));
             expect(stored).toMatchObject({ status: 'approved', executionOriginV1: {
                 requestId: 'original-native-request', externalActionExecutionAuthorization: nativeRoot } });
             expect(JSON.stringify(stored)).not.toContain('requesterAccountContext');
             boxedDecisions += 1;
+            let reason: ApprovalStaleReason | undefined;
+            const admitted = await receiverCurrentness({ origin: stored.executionOriginV1!, request: stored,
+                reportStale: value => { reason = value; } });
+            if (admitted) effects++;
+            if (!admitted && !reason) throw new Error('Receiver omitted its stale reason');
             return { body: { v: 1, actionId: 'approval.request.decide', requestId: decisionRequestId,
-                execution: { ok: true, result: nativeResult } } };
+                execution: admitted ? { ok: true, result: nativeResult }
+                    : { ...buildApprovalOriginFailure(reason!), effectAttempted: false } } };
         } });
         machineDispatch.mockResolvedValue({ ok: false, errorCode: 'missing_private_requester', error: 'missing_private_requester' });
         if (scenario === 'lost-home') {
@@ -137,23 +170,104 @@ describe('requester credential disclosure at the human Action front door', () =>
         const result = await pending;
         expect(requesterConsent).not.toHaveBeenCalled();
         expect(machineDispatch).not.toHaveBeenCalled();
-        expect(boxedDecisions, JSON.stringify(result)).toBe(scenario === 'accept' ? 1 : 0);
+        expect(boxedDecisions, JSON.stringify(result)).toBe(scenario === 'accept' || scenario === 'substituted-origin' ? 1 : 0);
+        expect(effects).toBe(scenario === 'accept' ? 1 : 0);
         if (scenario === 'accept') expect(result).toEqual({ ok: true, result: nativeResult });
+        else if (scenario === 'substituted-origin') expect(result).toMatchObject({ ok: true, result: {
+            status: 'failed', execution: { ok: false, errorCode: 'approval_stale',
+                effectAttempted: false, details: { reason: 'credential_changed' } } } });
         else if (result.ok) expect(result.result).toMatchObject({ status: 'failed', execution: { ok: false } });
         else expect(result.errorCode).toBeTruthy();
     });
 
     it.each([
+        { actionId: 'workflow.run.start', lifetimeSession: false },
+        { actionId: 'workflow.trigger.add', lifetimeSession: false },
+        { actionId: 'workflow.trigger.update', lifetimeSession: false },
+        { actionId: 'workflow.trigger.add', lifetimeSession: true },
+    ] as const)(
+        'discloses requester retention before approving $actionId on a shared Machine (Session lifetime=$lifetimeSession)', async ({ actionId, lifetimeSession }) => {
+        const serverId = await harness.addHome({ name: 'Workflow requester Home', serverUrl: 'https://workflow-disclosure.test',
+            serverIdentityId: 'srv_workflow_disclosure', accountId: 'bob', currentAccount: true });
+        harness.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: {
+            actionsSettingsV1: { v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['ui'] } } },
+        } }, version: 1 } });
+        const custodian = { accountId: 'alice', displayName: 'Alice' };
+        const machine = { ...createPlainMachineRowFixture({ id: 'alice-machine', accountId: 'alice' }),
+            installationId: 'alice-installation',
+            installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey),
+            access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' } as const };
+        harness.answer(serverId, '/v1/machines', { body: [machine] });
+        harness.answer(serverId, '/v1/machines/alice-machine', { body: { machine } });
+        harness.answer(serverId, '/v1/machines/alice-machine/access', { body: {
+            machineId: 'alice-machine', custodian, access: machine.access,
+            canManage: false, grants: [], ownDirectGrant: true, ownAccessSources: [],
+        } });
+        harness.answer(serverId, '/v3/automations/workflow-trigger', { body: {
+            id: 'workflow-trigger', name: 'Workflow trigger', description: null, enabled: true,
+            targetType: null, existingSessionId: null, templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1,
+            assignments: [{ machineId: 'alice-machine', enabled: true, priority: 0, updatedAt: 1 }],
+            triggers: [], templateCiphertext: 'opaque-retained-recipe',
+        } });
+        const definition = { version: 1, blocks: [{ kind: 'action', id: 'notice', actionId: 'notifications.notify_me',
+            input: { message: { kind: 'literal', value: 'Hello' } } }] };
+        const project = { machineId: 'alice-machine', directory: '/repo' };
+        const scheduledTrigger = { kind: 'schedule', enabled: true,
+            schedule: { kind: 'interval', everyMs: 60_000, scheduleExpr: null, timezone: null } };
+        const previousSessions = storage.getState().sessions;
+        if (lifetimeSession) storage.setState({ sessions: { ...previousSessions,
+            'session-one': createSessionFixture({ id: 'session-one', serverId,
+                metadata: { ...createSessionFixture().metadata!, machineId: project.machineId, path: project.directory } }),
+        } });
+        const input = actionId === 'workflow.run.start' ? {
+            runId: '22222222-2222-4222-8222-222222222222', source: { kind: 'inline', definition },
+        } : actionId === 'workflow.trigger.add' ? {
+            target: { kind: 'inline', definition }, trigger: scheduledTrigger,
+            ...(lifetimeSession ? { lifetimeSession: { sessionId: 'session-one' } } : { project }),
+        } : {
+            automationId: 'workflow-trigger', expectedRevision: 1, patch: { enabled: true },
+        };
+        const controller = new AbortController();
+        const pending = createFrontDoorActionExecute(createDefaultActionExecutor())(actionId, input, {
+            surface: 'ui', serverId, actionRequestId: `disclosure-${actionId}`, signal: controller.signal,
+            externalActionTarget: { kind: 'machine', machineId: 'alice-machine' },
+        });
+        try {
+            const request = await waitForHomeGovernance(() => {
+                const row = harness.artifacts(serverId).list().find(row => {
+                    const body = harness.artifacts(serverId).readPlainBody(row.id);
+                    return body !== null && ApprovalRequestSchema.safeParse(JSON.parse(body)).success;
+                });
+                expect(row).toBeDefined();
+                return ApprovalRequestSchema.parse(JSON.parse(harness.artifacts(serverId).readPlainBody(row!.id) ?? 'null'));
+            });
+            expect(request).toMatchObject({ status: 'open', actionId, preview: { requesterCredentialDisclosure: {
+                disposition: 'ordinary_requester', accountId: 'bob', machineId: 'alice-machine', fullSignIn: true,
+            } } });
+            const { readApprovalPreviewSummary } = await import('@/components/approvals/actionApprovalPresentation');
+            const { t } = await import('@/text');
+            expect(readApprovalPreviewSummary(request.preview, request)).toContain(t('machineRequester.fullSignIn', {
+                machine: 'alice-machine', retention: actionId === 'workflow.run.start' ? 'run' : 'trigger',
+            }));
+            expect(machineDispatch).not.toHaveBeenCalled();
+        } finally { controller.abort(); await pending; }
+    });
+
+    it.each([
         { surface: 'ui', response: 'accepted' },
         { surface: 'voice', response: 'accepted' },
+        { surface: 'ui', response: 'approval' },
+        { surface: 'voice', response: 'approval' },
         { surface: 'ui', response: 'withheld' },
         { surface: 'ui', response: 'ack-lost' },
+        { surface: 'ui', response: 'refused' },
     ] as const)('settles an ordinary foreign spawn through its original custody ($surface, $response)', async ({ surface, response }) => {
         const homeId = 'srv_requester_send';
         const serverId = await harness.addHome({ name: 'Original requester Home', serverUrl: 'https://requester-send.test',
             serverIdentityId: homeId, accountId: 'bob', currentAccount: true });
         const home = harness.findByServerUrl('https://requester-send.test');
         if (!home?.token) throw new Error('Missing original requester credential');
+        harness.answer(serverId, '/v1/home/governance/get', { body: { homeDefaults: null } });
         harness.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: {
             actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'session.spawn_new': [surface] } },
         } }, version: 1 } });
@@ -183,6 +297,9 @@ describe('requester credential disclosure at the human Action front door', () =>
         } });
         let reachedRequesterSender = false;
         let requesterIssuedAt = 0;
+        const refusal = ActionExecuteFailureSchema.parse({ ok: false, errorCode: 'target_unavailable',
+            error: 'target_unavailable', effectAttempted: false,
+            details: { code: 'target_unavailable', reason: 'caller_depth_unavailable' } });
         harness.answer(serverId, '/v1/actions/session.spawn_new', { select: body => {
             const carried = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             expect(openExternalActionRequesterAccountContextV1({ authorization: carried.executionAuthorization,
@@ -193,6 +310,12 @@ describe('requester credential disclosure at the human Action front door', () =>
             requesterIssuedAt = Date.now();
             if (response === 'withheld') return { respondAfter: new Promise<void>(() => {}) };
             if (response === 'ack-lost') return { status: 502 };
+            if (response === 'refused') return { body: { v: 1, actionId: 'session.spawn_new',
+                requestId: carried.envelope.requestId, execution: refusal } };
+            if (response === 'approval') return { body: { v: 1, actionId: 'session.spawn_new',
+                requestId: carried.envelope.requestId, execution: { ok: true, result: {
+                    kind: 'approval_request_created', artifactId: 'deferred-spawn-approval', actionId: 'session.spawn_new',
+                } } } };
             return { body: { v: 1, actionId: 'session.spawn_new', requestId: carried.envelope.requestId,
                 execution: { ok: true, result: { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' } } } };
         } });
@@ -228,12 +351,77 @@ describe('requester credential disclosure at the human Action front door', () =>
         const outcome = result.ok && result.result && typeof result.result === 'object' && 'type' in result.result
             ? result.result.type : result.ok ? 'other_success' : result.errorCode;
         expect(requesterConsent, JSON.stringify({ ok: result.ok, outcome, reachedRequesterSender })).not.toHaveBeenCalled();
-        expect(reachedRequesterSender).toBe(true);
-        expect(result).toEqual({ ok: true, result: SessionSpawnNewResultV1Schema.parse({
+        expect(reachedRequesterSender, JSON.stringify(result)).toBe(true);
+        expect(result).toEqual(response === 'refused' ? { ...refusal, requestId: userAttemptId } : response === 'approval' ? { ok: true, result: {
+            kind: 'approval_request_created', artifactId: 'deferred-spawn-approval', actionId: 'session.spawn_new',
+        } } : { ok: true, result: SessionSpawnNewResultV1Schema.parse({
             type: 'pending', retryWithSameCreationKey: true, outcome: response === 'accepted' ? 'accepted' : 'unknown',
         }) });
-        expect(machineDispatch.mock.calls.map(([request]) => request.method))
-            .toEqual([RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT]);
+        // The receiving Home owns foreign spawn preparation; the app forwards once.
+        expect(machineDispatch).not.toHaveBeenCalled();
+    });
+
+    // P03 R11 ruling: the rare review→confirm path re-dispatches as a fresh invocation and may re-read
+    // Machine grants once; no per-invocation custody carrier is kept between the two presses.
+    it('confirms a carried daemon review with at most two Machine grants reads (P03 R11)', async () => {
+        const homeId = 'srv_requester_confirm';
+        const serverId = await harness.addHome({ name: 'Original requester Home', serverUrl: 'https://requester-confirm.test',
+            serverIdentityId: homeId, accountId: 'bob', currentAccount: true });
+        harness.answer(serverId, '/v1/home/governance/get', { body: { homeDefaults: null } });
+        harness.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+        const custodian = { accountId: 'alice', displayName: 'Alice' };
+        const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(5));
+        const machine = { ...createPlainMachineRowFixture({ id: 'alice-machine', accountId: 'alice' }), kind: 'persistent', active: true,
+            installationId: 'alice-installation', installationPublicKey: encodeBase64(installation.publicKey),
+            revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
+            access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' } } as const;
+        harness.answer(serverId, '/v1/machines', { body: [machine] });
+        harness.answer(serverId, '/v1/machines/alice-machine', { body: { machine } });
+        harness.answer(serverId, '/v1/machines/alice-machine/access', { body: {
+            machineId: 'alice-machine', custodian,
+            access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' },
+            canManage: false, grants: [], ownDirectGrant: true, ownAccessSources: [],
+        } });
+        harness.answer(serverId, '/v1/actions/session.spawn_new/execution-authorization', { select: body => {
+            const mint = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'requester-confirm-root', binding: {
+                accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: homeId,
+                machineId: 'alice-machine', installationId: 'alice-installation', custodianAccountId: 'alice',
+                accountEncryptionMode: 'plain', actionId: 'session.spawn_new', requestId: mint.envelope.requestId,
+                target: mint.envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(mint.envelope),
+            } }) };
+        } });
+        let requesterDispatches = 0;
+        let firstPressGrantReads = 0;
+        harness.answer(serverId, '/v1/actions/session.spawn_new', { select: body => {
+            const carried = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            requesterDispatches += 1;
+            if (requesterDispatches === 1) firstPressGrantReads = harness.requestsFor('/v1/machines/alice-machine/access').length;
+            // The receiving daemon (no presenter) carries its review back on the first press; the confirmed press executes.
+            if (requesterDispatches === 1) return { body: { v: 1, actionId: 'session.spawn_new', requestId: carried.envelope.requestId,
+                execution: { ok: false, errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required',
+                    effectAttempted: false, details: { review: { actionArgs: carried.envelope.v === 1 ? carried.envelope.input : undefined, preview: { summary: 'Start a Session' } },
+                        reviewDigest: 'R'.repeat(43) } } } };
+            return { body: { v: 1, actionId: 'session.spawn_new', requestId: carried.envelope.requestId,
+                execution: { ok: true, result: { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' } } } };
+        } });
+        const previews: unknown[] = [];
+        const executor = createDefaultActionExecutor({ presentUserActionConfirmation: async ({ preview }) => {
+            previews.push(preview);
+            return true;
+        } });
+        const result = await executor.execute('session.spawn_new', SessionSpawnNewInputV2Schema.parse({
+            executionTarget: { serverId: homeId, machineId: 'alice-machine' },
+            directory: { kind: 'path', path: '/workspace/project' },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        }), { surface: 'ui', authority: 'present_user', serverId, actionRequestId: 'requester-confirm', actionCaller: { kind: 'host' } });
+        expect(result, JSON.stringify(result)).toEqual({ ok: true, result: SessionSpawnNewResultV1Schema.parse({
+            type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' }) });
+        expect(previews).toEqual([{ summary: 'Start a Session' }]);
+        expect(requesterDispatches).toBe(2);
+        // A direct press selects custody with one Machine grants read; the confirmed press may read once more.
+        expect(firstPressGrantReads).toBe(1);
+        expect(harness.requestsFor('/v1/machines/alice-machine/access').length).toBeLessThanOrEqual(2);
     });
 
     it.each([
@@ -327,7 +515,7 @@ describe('requester credential disclosure at the human Action front door', () =>
                     fullSignIn: true, selectedPurposeRuntimeAuth: true, hostCanInspectLocalProcess: true,
                 },
             } });
-            const { readApprovalPreviewSummary } = await import('@/components/approvals/ApprovalPreviewCard');
+            const { readApprovalPreviewSummary } = await import('@/components/approvals/actionApprovalPresentation');
             const { t } = await import('@/text');
             // Both the Approval detail and transcript prompt consume this
             // existing summary presenter; safe facts alone are not disclosure.

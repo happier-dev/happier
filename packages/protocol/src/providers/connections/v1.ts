@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
 import { ConnectedAccountPurposeIdSchema } from '../../connect/connectedAccountPurposes.js';
 import {
@@ -9,6 +9,11 @@ import { PROVIDER_WIRE_PROTOCOL_LIMITS_V1 } from '../capabilities/v1.js';
 import { ProviderConnectionIdSchema, ProviderContributionKeySchema, ProviderLocalIdSchema, ProviderMachineIdSchema, ProviderModelIdSchema } from '../ids.js';
 import { CustomProviderTemplateV1Schema } from './customTemplateV1.js';
 import { ProviderEndpointUrlSyntaxSchema } from '../endpointUrlSchema.js';
+import { ProviderPublicHeadersV1Schema } from '../publicHeadersSchema.js';
+export { resolveEffectiveProviderEndpointV1, patchProviderEndpointOverrideV1 } from './effectiveEndpointV1.js';
+export type { EffectiveProviderEndpointV1 } from './effectiveEndpointV1.js';
+export { prepareProviderEndpointPolicyReviewV1, prepareProviderEndpointPolicyReviewFromViewV1, summarizeProviderEndpointPolicyReviewV1 } from './endpointPolicyReviewV1.js';
+export type { ProviderEndpointPolicyReviewV1 } from './endpointPolicyReviewV1.js';
 
 export const ProviderConnectionSourceV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('contribution'), contributionKey: ProviderContributionKeySchema }),
@@ -18,8 +23,9 @@ export type ProviderConnectionSourceV1 = z.infer<typeof ProviderConnectionSource
 
 export const ProviderEndpointOverrideV1Schema = lazyZodSchema(() => z.strictObject({
   endpointTemplateId: ProviderLocalIdSchema,
-  baseUrl: ProviderEndpointUrlSyntaxSchema,
-}));
+  baseUrl: z.optional(ProviderEndpointUrlSyntaxSchema),
+  publicHeaders: z.optional(ProviderPublicHeadersV1Schema),
+}).check(z.refine(value => value.baseUrl !== undefined || (value.publicHeaders !== undefined && Object.keys(value.publicHeaders).length > 0), 'An endpoint override must override an address or headers')));
 export type ProviderEndpointOverrideV1 = z.infer<typeof ProviderEndpointOverrideV1Schema>;
 
 export const ProviderConnectionDeploymentV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
@@ -34,12 +40,8 @@ export const ProviderGatewayPlacementV1Schema = lazyZodSchema(() => z.discrimina
 ]));
 export type ProviderGatewayPlacementV1 = z.infer<typeof ProviderGatewayPlacementV1Schema>;
 
-export const ProviderClaudeHelperModelsV1Schema = lazyZodSchema(() => z.strictObject({
-  fast: z.optional(ProviderModelIdSchema),
-  default: z.optional(ProviderModelIdSchema),
-  strongest: z.optional(ProviderModelIdSchema),
-}));
-export type ProviderClaudeHelperModelsV1 = z.infer<typeof ProviderClaudeHelperModelsV1Schema>;
+export const ProviderRoleModelsV1Schema = lazyZodSchema(() => z.record(z.string(), ProviderModelIdSchema));
+export type ProviderRoleModelsV1 = z.infer<typeof ProviderRoleModelsV1Schema>;
 
 export const ProviderConnectionPurposeBindingDefaultsV1Schema = lazyZodSchema(() => z.record(
   ConnectedAccountPurposeIdSchema,
@@ -92,7 +94,7 @@ export const ProviderConnectionV1Schema = lazyZodSchema(() => z.strictObject({
   )),
   purposeBindingDefaults: z.optional(ProviderConnectionPurposeBindingDefaultsV1Schema),
   gatewayPlacement: z.optional(ProviderGatewayPlacementV1Schema),
-  claudeHelperModels: z.optional(ProviderClaudeHelperModelsV1Schema),
+  roleModels: z.optional(ProviderRoleModelsV1Schema),
   modelSettings: z.optional(z.record(ProviderModelIdSchema, ProviderModelGenerationSettingsV1Schema)),
   revision: z.number().check(z.int(), z.nonnegative()),
   createdAt: z.number().check(z.nonnegative()),
@@ -112,7 +114,7 @@ export const ProviderConnectionV1Schema = lazyZodSchema(() => z.strictObject({
       ctx.addIssue({ code: 'custom', path: ['deployment'], message: 'Managed deployment does not accept endpoint overrides' });
     }
   } else {
-    for (const field of ['purposeBindingDefaults', 'gatewayPlacement', 'claudeHelperModels'] as const) {
+    for (const field of ['purposeBindingDefaults', 'gatewayPlacement', 'roleModels'] as const) {
       if (value[field] !== undefined) ctx.addIssue({
         code: 'custom', path: [field], message: 'External deployment does not accept managed gateway configuration',
       });

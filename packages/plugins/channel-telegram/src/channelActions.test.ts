@@ -1,5 +1,12 @@
+import {
+  CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1,
+  conversationConnectionWebhookSourceInstanceIdV1,
+  createConversationAttachmentIdV1,
+} from '@happier-dev/channels-protocol/v1';
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { describe, expect, it, vi } from 'vitest';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { PLUGIN_MANIFEST, activate } from './plugin.js';
 
 /** The exact published request input, so recorded calls keep their real shape. */
 type TelegramHttpRequestInput =
@@ -11,9 +18,10 @@ import {
   pollTelegramObservations,
   remediateTelegramWebhook,
   resolveTelegramEndpoint,
+  setupTelegramChannels,
   testTelegramConnection,
 } from './channelActions.js';
-import { TELEGRAM_BOT_CREDENTIAL_PURPOSE } from './constants.js';
+import { TELEGRAM_BOT_CREDENTIAL_PURPOSE, TELEGRAM_CHANNEL_ACTION_IDS, TELEGRAM_UPDATES_WEBHOOK_ID } from './constants.js';
 
 const telegramAccount = Object.freeze({
   service: Object.freeze({ pluginId: 'happier.channel.telegram', localId: 'telegram-bot' }),
@@ -105,6 +113,252 @@ function botIdentity() {
 }
 
 describe('Telegram Channel provider actions', () => {
+  it('prepares an explicit durable-push connection without taking over Telegram polling', async () => {
+    const http = { request: vi.fn(async (input: TelegramHttpRequestInput) => {
+      if (input.url.endsWith('/getMe')) return response(botIdentity());
+      if (input.url.endsWith('/getChat')) {
+        expect(JSON.parse(new TextDecoder().decode(input.body))).toEqual({ chat_id: '77' });
+        return response({ ok: true, result: { id: 77, type: 'private', first_name: 'Sender' } });
+      }
+      throw new Error('Preparing a push connection must not inspect or consume the polling queue');
+    }) };
+    const context = coreContext(http);
+    const prepared = await setupTelegramChannels({ credentialRef: telegramAccount, transport: 'durablePush', directChatId: '77' }, context);
+    expect(prepared).toMatchObject({
+      supportedTransports: ['durablePush'], recommendedTransport: 'durablePush',
+      webhookContributionRef: { pluginId: 'happier.channel.telegram' },
+      webhookEndpointBinding: {
+        kind: 'accountEndpointV1', credential: 'serverGenerated',
+        routingPolicy: { kind: 'telegramSenderAllowListV1', chatId: '77', messageThreadId: null, allowedSenderIds: ['77'] },
+      },
+    });
+    await expect(testTelegramConnection({ ...connection, selectedTransport: 'durablePush' }, context))
+      .resolves.toMatchObject({ kind: 'ready', providerConnectionKey: connection.providerConnectionKey });
+  });
+
+  it('refuses durable push when a direct chat is missing or Telegram cannot verify the selected peer', async () => {
+    let chat = { id: 77, type: 'supergroup' };
+    const context = coreContext({ request: async (input) => {
+      if (input.url.endsWith('/getMe')) return response(botIdentity());
+      if (input.url.endsWith('/getChat')) return response({ ok: true, result: chat });
+      throw new Error('Setup must finish before registering the webhook');
+    } });
+    const setup = { credentialRef: telegramAccount, transport: 'durablePush' };
+    await expect(setupTelegramChannels(setup, context))
+      .rejects.toMatchObject({ code: 'telegram_durable_push_direct_chat_required' });
+    await expect(setupTelegramChannels({ ...setup, directChatId: '77' }, context))
+      .rejects.toMatchObject({ code: 'telegram_durable_push_direct_chat_unverified' });
+    chat = { id: 88, type: 'private' };
+    await expect(setupTelegramChannels({ ...setup, directChatId: '77' }, context))
+      .rejects.toMatchObject({ code: 'telegram_durable_push_direct_chat_unverified' });
+  });
+
+  it('pins an explicitly selected hosted status notice secret to the authenticated bot in durable-push setup', async () => {
+    const context = coreContext({ request: async (input) => input.url.endsWith('/getChat')
+      ? response({ ok: true, result: { id: 77, type: 'private', first_name: 'Sender' } })
+      : response(botIdentity()) });
+    const secret = { resourceId: 'saved-telegram-bot', resourceRevision: 7 };
+    await expect(setupTelegramChannels({ credentialRef: telegramAccount, transport: 'durablePush', directChatId: '77', telegramStatusNoticeSecret: secret }, context))
+      .resolves.toMatchObject({
+        providerConnectionKey: connection.providerConnectionKey,
+        webhookEndpointBinding: {
+          kind: 'accountEndpointV1',
+          credential: 'serverGenerated',
+          telegramStatusNoticeBinding: { ...secret, botId: '123' },
+        },
+      });
+    await expect(setupTelegramChannels({ credentialRef: telegramAccount, transport: 'checkpointedPull', telegramStatusNoticeSecret: secret }, context))
+      .rejects.toMatchObject({ code: 'telegram_status_notice_requires_durable_push' });
+  });
+
+  it('registers the durable-push endpoint on the selected bot without deleting its webhook', async () => {
+    const calls: TelegramHttpRequestInput[] = [];
+    const http = { request: vi.fn(async (input: TelegramHttpRequestInput) => {
+      calls.push(input);
+      if (input.url.endsWith('/getMe')) return response(botIdentity());
+      if (input.url.endsWith('/setWebhook')) return response({ ok: true, result: true });
+      throw new Error('Unexpected Telegram request');
+    }) };
+    const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
+    try {
+      const register = kit.registration('actions', TELEGRAM_CHANNEL_ACTION_IDS.webhookRegister);
+      if (!register) throw new Error('Telegram webhook registration action is missing');
+      await expect(register({
+        credentialRef: telegramAccount,
+        providerConnectionKey: connection.providerConnectionKey,
+        publicUrl: 'https://home.example/v1/plugins/webhooks/telegram-endpoint',
+        secretToken: 'one_time-token',
+      }, coreContext(http))).resolves.toEqual({ kind: 'registered' });
+      expect(calls.map(call => new URL(call.url).pathname.split('/').at(-1))).toEqual(['getMe', 'setWebhook']);
+      expect(JSON.parse(new TextDecoder().decode(calls[1]?.body))).toMatchObject({
+        url: 'https://home.example/v1/plugins/webhooks/telegram-endpoint',
+        secret_token: 'one_time-token',
+      });
+    } finally {
+      await kit.dispose();
+    }
+  });
+
+  it('passes an explicit durable-push webhook through the current connection to canonical Channels admission', async () => {
+    const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
+    try {
+      const receive = kit.registration('actions', TELEGRAM_CHANNEL_ACTION_IDS.webhookReceive);
+      if (!receive) throw new Error('Telegram webhook handler is missing');
+      const endpointId = 'wh_ep_AAECAwQFBgcICQoLDA0ODw';
+      const entries: unknown[] = [];
+      const actions = {
+        execute: async (action: unknown, input: unknown) => {
+          if (typeof action !== 'object' || action === null || !('localId' in action)) throw new Error('Expected qualified Action');
+          if (action.localId === CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionRead) {
+            expect(input).toEqual({ connectionId: connection.connectionId, webhookEndpointId: endpointId });
+            return { [connection.connectionId]: { ...connection, enabled: true, authorityEpoch: 2,
+              deletionState: 'none', requiresFullSharedMessageContent: false } };
+          }
+          if (action.localId !== CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.observationIngest) throw new Error('Unexpected Action');
+          entries.push(input);
+          return null;
+        },
+      } as PluginInvocationContext['services']['actions'];
+      const context = {
+        ...coreContext({ request: async () => { throw new Error('Verified ingress needs no Telegram API call'); } }),
+        caller: { kind: 'host', domain: 'ingress', originSurface: 'webhook',
+          contribution: { id: TELEGRAM_UPDATES_WEBHOOK_ID, qualifiedId: `${PLUGIN_MANIFEST.id}/${TELEGRAM_UPDATES_WEBHOOK_ID}` } },
+      } satisfies PluginInvocationContext;
+      const message = { update_id: 1001, message: { message_id: 7, date: 1_700_000_000,
+        chat: { id: 456, type: 'private' }, from: { id: 456, is_bot: false, first_name: 'Alice' }, text: 'Start the workflow' } };
+      const body = Buffer.from(JSON.stringify(message));
+      const result = await receive({
+        v: 1, endpoint: { webhookContribution: { pluginId: PLUGIN_MANIFEST.id, localId: TELEGRAM_UPDATES_WEBHOOK_ID },
+          sourceInstanceId: conversationConnectionWebhookSourceInstanceIdV1(connection.connectionId), webhookEndpointId: endpointId },
+        delivery: { deliveryId: 'delivery-1', attempt: 1, replay: 0, receivedAtMs: 1_700_000_000_000, providerDeliveryId: '1001' },
+        request: { contentType: 'application/json', headers: [], rawBodyBytes: body.byteLength, rawBodyBase64: body.toString('base64') },
+        verified: { verifier: 'telegram_secret_token_v1' },
+      }, { ...context, services: { ...context.services, actions } });
+      expect(result).toEqual({ kind: 'settled', disposition: 'accepted' });
+      expect(entries).toEqual([expect.objectContaining({ connectionId: connection.connectionId, authorityEpoch: 2, entry: {
+        observation: { kind: 'fullText', observation: expect.objectContaining({ occurrenceId: 'telegram:update:1001',
+          transport: { kind: 'webhook', providerDeliveryId: '1001', durableWebhook: { endpointId, deliveryId: 'delivery-1' } },
+          message: expect.objectContaining({ text: 'Start the workflow' }) }) },
+        eventCandidate: expect.objectContaining({ sourceInstanceId: 'telegram:chat:123:456' }),
+      } })]);
+    } finally { await kit.dispose(); }
+  });
+
+  it('reuses bot identity across idle polls in one activation and renews it after credentials fail or change', async () => {
+    const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
+    let token = '123:first-token';
+    let rejectUpdates = false;
+    let otherBot = false;
+    let updates: unknown[] = [];
+    const http = { request: vi.fn(async (input: TelegramHttpRequestInput) => {
+      if (input.url.endsWith('/getMe')) {
+        const identity = botIdentity();
+        return response({ ...identity, result: { ...identity.result, id: otherBot ? 456 : 123 } });
+      }
+      if (input.url.endsWith('/getWebhookInfo')) return response({ ok: true, result: { url: '', pending_update_count: 0 } });
+      if (input.url.endsWith('/getUpdates')) return response(rejectUpdates
+        ? { ok: false, error_code: 401, description: 'Unauthorized' }
+        : { ok: true, result: updates });
+      throw new Error('Unexpected Telegram poll request');
+    }) };
+    const materialize = vi.fn(async () => ({ kind: 'environment' as const, env: { TELEGRAM_BOT_TOKEN: token } }));
+    const context = coreContext(http, { materialize });
+    const request = { ...connection, checkpoint: { v: 1, offset: '42', caughtUpAtMs: Date.now() }, limit: 10, waitMs: 0 };
+    try {
+      const poll = kit.registration('actions', TELEGRAM_CHANNEL_ACTION_IDS.observationsPoll);
+      if (!poll) throw new Error('Missing Telegram poll registration');
+      for (let index = 0; index < 10; index += 1) {
+        await expect(poll(request, context)).resolves.toMatchObject({ kind: 'checkpointOnly' });
+      }
+      expect(http.request.mock.calls.filter(([input]) => input.url.endsWith('/getMe'))).toHaveLength(1);
+      expect(http.request.mock.calls.filter(([input]) => input.url.endsWith('/getUpdates'))).toHaveLength(10);
+      // Every poll still acquires the host's current selected credential.
+      expect(materialize).toHaveBeenCalledTimes(10);
+      const probe = kit.registration('actions', TELEGRAM_CHANNEL_ACTION_IDS.connectionTest);
+      if (!probe) throw new Error('Missing Telegram connection probe');
+      await expect(probe({ ...connection, selectedTransport: 'checkpointedPull' }, context)).resolves.toMatchObject({ kind: 'ready' });
+      expect(http.request.mock.calls.filter(([input]) => input.url.endsWith('/getMe'))).toHaveLength(2);
+      updates = [{ update_id: 42, message: { message_id: 8, date: 1_700_000_000,
+        chat: { id: 456, type: 'private' }, from: { id: 789, is_bot: false }, text: 'hello' } }];
+      await expect(poll(request, context)).resolves.toMatchObject({ kind: 'batch', observations: [{
+        observation: { kind: 'fullText', observation: { occurrenceId: 'telegram:update:42' } },
+      }] });
+      updates = [];
+      rejectUpdates = true;
+      await expect(poll(request, context)).resolves.toMatchObject({ kind: 'notReady', reason: 'credentialInvalid' });
+      rejectUpdates = false;
+      await expect(poll(request, context)).resolves.toMatchObject({ kind: 'checkpointOnly' });
+      expect(http.request.mock.calls.filter(([input]) => input.url.endsWith('/getMe'))).toHaveLength(4);
+      token = '456:replacement-token';
+      otherBot = true;
+      await expect(poll(request, context)).resolves.toMatchObject({ kind: 'notReady', reason: 'invalidConfiguration' });
+      expect(http.request.mock.calls.filter(([input]) => input.url.endsWith('/getMe'))).toHaveLength(5);
+      expect(http.request.mock.calls.filter(([input]) => input.url.endsWith('/getUpdates'))).toHaveLength(13);
+    } finally {
+      await kit.dispose();
+    }
+    const reopened = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
+    try {
+      const poll = reopened.registration('actions', TELEGRAM_CHANNEL_ACTION_IDS.observationsPoll);
+      if (!poll) throw new Error('Missing Telegram poll registration');
+      otherBot = false;
+      token = '123:first-token';
+      await expect(poll(request, context)).resolves.toMatchObject({ kind: 'checkpointOnly' });
+      expect(http.request.mock.calls.filter(([input]) => input.url.endsWith('/getMe'))).toHaveLength(6);
+    } finally {
+      await reopened.dispose();
+    }
+  });
+
+  it('delivers a registered host notification through the saved connection without a Channels Action caller', async () => {
+    const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
+    try {
+      const sender = kit.registration('notificationChannels', 'alerts');
+      expect(sender).toBeTypeOf('function');
+      const effects: unknown[] = [];
+      const photos: string[] = [];
+      const http = { request: vi.fn(async (input: TelegramHttpRequestInput) => {
+        if (input.url.endsWith('/getChat')) return response({ ok: true, result: { id: 456, type: 'private' } });
+        if (input.url.endsWith('/sendMessage')) { effects.push(JSON.parse(new TextDecoder().decode(input.body))); return response({ ok: true, result: { message_id: 88 } }); }
+        if (input.url.endsWith('/sendPhoto')) { photos.push(new TextDecoder().decode(input.body)); return response({ ok: true, result: { message_id: 89 } }); }
+        throw new Error('Unexpected Telegram notification request');
+      }) };
+      const context = coreContext(http, { executeAction: vi.fn(async () => ({ [connection.connectionId]: { ...connection,
+        authorityEpoch: 1, enabled: true, deletionState: 'none', requiresFullSharedMessageContent: false } })) });
+      const request = { clientRequestId: 'health-test', deliveryId: 'health-test', channelId: 'happier.channel.telegram/alerts',
+        title: 'App needs attention', body: 'A saved health check failed.', destination: { connectionId: 'connection-1',
+          endpoint: { kind: 'direct', audience: 'direct', id: '456' } } };
+      expect(await sender!(request, { ...context, caller: undefined })).toMatchObject({ status: 'accepted' });
+      expect(effects).toMatchObject([{ chat_id: '456', text: 'App needs attention\nA saved health check failed.' }]);
+      expect(await sender!({ ...request, deliveryId: 'report-1', title: 'Report', body: 'Plain report',
+        attachments: [{ filename: 'chart.png', mime: 'image/png', bytes: Uint8Array.from([1, 2, 3]) }] },
+      { ...context, caller: undefined })).toMatchObject({ status: 'accepted' });
+      expect(photos).toHaveLength(1);
+      expect(photos[0]).toContain('name="photo"; filename="chart.png"');
+      const requestCount = http.request.mock.calls.length;
+      await expect(sender!({ ...request, deliveryId: 'report-unsupported', title: 'Report',
+        attachments: [{ filename: 'report.pdf', mime: 'application/pdf', bytes: Uint8Array.from([1, 2, 3]) }] },
+      { ...context, caller: undefined })).resolves.toMatchObject({ status: 'failed', code: 'notification_delivery_unavailable' });
+      expect(http.request).toHaveBeenCalledTimes(requestCount);
+    } finally { await kit.dispose(); }
+  });
+  it('resolves and sends an ordinary destination without repeating bot identity acquisition', async () => {
+    const http = { request: vi.fn(async (input: TelegramHttpRequestInput) => {
+      if (input.url.endsWith('/getMe')) return response(botIdentity());
+      if (input.url.endsWith('/getChat')) return response({ ok: true, result: { id: 456, type: 'private' } });
+      if (input.url.endsWith('/sendMessage')) return response({ ok: true, result: { message_id: 88 } });
+      throw new Error(`Unexpected Telegram request: ${input.url}`);
+    }) };
+    await expect(resolveTelegramEndpoint({ ...connection, query: '456' }, coreContext(http)))
+      .resolves.toMatchObject({ kind: 'resolved', candidates: [{ kind: 'direct', id: '456' }] });
+    await expect(deliverTelegramMessage({ ...connection, endpoint: { kind: 'direct', audience: 'direct', id: '456' },
+      content: { text: 'hello' }, deliveryKey: 'ordinary-identity-read', linkPreviewPolicy: 'suppress' }, coreContext(http)))
+      .resolves.toEqual({ kind: 'delivered', providerMessageIds: ['88'] });
+    expect(http.request.mock.calls.filter(([request]) => request.url.endsWith('/getMe'))).toHaveLength(0);
+    expect(http.request.mock.calls.filter(([request]) => request.url.endsWith('/getChat'))).toHaveLength(1);
+    expect(http.request.mock.calls.filter(([request]) => request.url.endsWith('/sendMessage'))).toHaveLength(1);
+  });
+
   it('fetches a descriptor after observation using fresh HTTP state and refuses message and credential mismatches', async () => {
     const observed = await pollTelegramObservations({ ...connection,
       checkpoint: { v: 1, offset: '42', caughtUpAtMs: Date.now() }, limit: 10, waitMs: 0,
@@ -129,13 +383,41 @@ describe('Telegram Channel provider actions', () => {
       return { ...response(null), finalUrl: input.url, body: new TextEncoder().encode('hello') };
     }) };
     await expect(fetchTelegramAttachments(request, coreContext(http))).resolves.toEqual({ kind: 'fetched', attachments: [{ attachmentId, base64: 'aGVsbG8=' }] });
+    let inFlight = 0;
+    let maxConcurrent = 0;
+    const multiIds = ['f1', 'f2', 'f3'].map(fileId =>
+      createConversationAttachmentIdV1('telegram', ['123', '2', fileId, 1]),
+    );
+    const multiHttp = { request: vi.fn(async (input: TelegramHttpRequestInput) => {
+      if (input.url.endsWith('/getFile')) {
+        const { file_id: fileId } = JSON.parse(new TextDecoder().decode(input.body)) as { file_id: string };
+        inFlight += 1;
+        maxConcurrent = Math.max(maxConcurrent, inFlight);
+        const delayMs = fileId === 'f1' ? 25 : fileId === 'f2' ? 15 : 5;
+        await new Promise(resolve => setTimeout(resolve, delayMs));
+        inFlight -= 1;
+        return response({ ok: true, result: { file_id: fileId, file_path: `docs/${fileId}.bin`, file_size: 1 } });
+      }
+      const byte = input.url.includes('f1') ? 1 : input.url.includes('f2') ? 2 : 3;
+      return { status: 200, finalUrl: input.url, headers: {}, body: Uint8Array.of(byte) };
+    }) };
+    await expect(fetchTelegramAttachments({ ...connection, messageId: '2', attachmentIds: multiIds }, coreContext(multiHttp))).resolves.toEqual({
+      kind: 'fetched',
+      attachments: [
+        { attachmentId: multiIds[0], base64: 'AQ==' },
+        { attachmentId: multiIds[1], base64: 'Ag==' },
+        { attachmentId: multiIds[2], base64: 'Aw==' },
+      ],
+    });
+    expect(maxConcurrent).toBe(3);
+    expect(http.request.mock.calls.filter(([input]) => input.url.endsWith('/getMe'))).toHaveLength(0);
     expect(http.request.mock.calls.some(([input]) => input.method === 'GET')).toBe(true);
     http.request.mockClear();
     await expect(fetchTelegramAttachments({ ...request, messageId: '3' }, coreContext(http))).resolves.toMatchObject({ kind: 'notReady', reason: 'unsupported' });
-    expect(http.request.mock.calls.every(([input]) => input.url.endsWith('/getMe'))).toBe(true);
+    expect(http.request).not.toHaveBeenCalled();
     http.request.mockClear();
-    await expect(fetchTelegramAttachments({ ...request, providerConnectionKey: 'telegram-bot:999' }, coreContext(http))).resolves.toMatchObject({ kind: 'notReady', reason: 'invalidConfiguration' });
-    expect(http.request.mock.calls.every(([input]) => input.url.endsWith('/getMe'))).toBe(true);
+    await expect(fetchTelegramAttachments({ ...request, providerConnectionKey: 'telegram-bot:999' }, coreContext(http))).resolves.toMatchObject({ kind: 'notReady', reason: 'unsupported' });
+    expect(http.request).not.toHaveBeenCalled();
   });
 
   it('refuses cancelled attachment materialization before credential use or HTTP', async () => {
@@ -169,15 +451,76 @@ describe('Telegram Channel provider actions', () => {
     expect(http.request.mock.calls.every(([request]) => !request.url.includes('/getFile') && request.method !== 'GET')).toBe(true);
   });
 
-  it('refuses unsupported new threads before any Telegram request', async () => {
+  it.each([
+    { kind: 'direct', audience: 'direct', id: '456' },
+    { kind: 'thread', audience: 'shared', id: '-100456:17', parentId: '-100456' },
+  ] as const)('refuses unsupported new threads at a $kind destination before any Telegram request', async endpoint => {
     const http = { request: vi.fn(async () => { throw new Error('Unsupported starts must not call Telegram'); }) };
     await expect(deliverTelegramMessage({
-      ...connection, endpoint: { kind: 'direct', audience: 'direct', id: '456' },
+      ...connection, endpoint,
       content: { text: 'Brief', html: '<p>Brief</p>' }, deliveryKey: 'start-1',
       newThread: { recipients: ['456'], subject: 'Brief' },
-      mentionPolicy: 'suppress', linkPreviewPolicy: 'suppress',
+       linkPreviewPolicy: 'suppress',
     }, coreContext(http))).resolves.toEqual({ kind: 'notReady', reason: 'unsupported' });
     expect(http.request).not.toHaveBeenCalled();
+  });
+
+  it.each(['sent', 'createRejected', 'createUnknown', 'cancelAfterCreate', 'sendRejected', 'sendUnknown'] as const)(
+    'starts one forum topic with the text alternative and retains create evidence (%s)', async outcome => {
+      const effects: { method: string; body: Record<string, unknown> }[] = [];
+      const controller = new AbortController();
+      const http = { async request(input: TelegramHttpRequestInput) {
+        if (input.url.endsWith('/getMe')) return response(botIdentity());
+        if (input.url.endsWith('/getChat')) return response({ ok: true, result: {
+          id: -100456, type: 'supergroup', title: 'QA', is_forum: true,
+        } });
+        const method = input.url.split('/').at(-1)!;
+        effects.push({ method, body: JSON.parse(new TextDecoder().decode(input.body)) });
+        if (method === 'createForumTopic') {
+          if (outcome === 'createUnknown') throw new Error('response lost after create');
+          if (outcome === 'createRejected') return response({ ok: false, error_code: 429,
+            description: 'Wait', parameters: { retry_after: 10 } });
+          if (outcome === 'cancelAfterCreate') controller.abort(new Error('caller cancelled'));
+          return response({ ok: true, result: { message_thread_id: 17, name: 'Brief' } });
+        }
+        if (method === 'sendMessage') {
+          if (outcome === 'sendUnknown') throw new Error('response lost after send');
+          return outcome === 'sendRejected'
+            ? response({ ok: false, error_code: 429, description: 'Wait', parameters: { retry_after: 10 } })
+            : response({ ok: true, result: { message_id: 71 } });
+        }
+        throw new Error('Unexpected Telegram effect');
+      } };
+      const result = await deliverTelegramMessage({ ...connection,
+        endpoint: { kind: 'shared', audience: 'shared', id: '-100456' },
+        content: { text: 'Hello @all', html: '<p>Not sent</p>' }, deliveryKey: 'start-1',
+        newThread: { recipients: ['456'], subject: 'Brief' },
+         linkPreviewPolicy: 'suppress',
+      }, coreContext(http, { signal: controller.signal }));
+      const endpoint = { kind: 'thread', audience: 'shared', id: '-100456:17', parentId: '-100456', label: 'Brief', parentLabel: 'QA' };
+      expect(result).toEqual(outcome === 'sent'
+        ? { kind: 'delivered', providerMessageIds: ['71'], endpoint }
+        : outcome === 'createUnknown' ? { kind: 'outcomeUnknown' }
+        : outcome === 'createRejected' ? { kind: 'notDelivered', retry: 'after', retryAfterMs: 10_000 }
+        : { kind: 'outcomeUnknown', endpoint });
+      expect(effects[0]).toEqual({ method: 'createForumTopic', body: { chat_id: '-100456', name: 'Brief' } });
+      expect(effects.slice(1)).toEqual(['createUnknown', 'createRejected', 'cancelAfterCreate'].includes(outcome) ? [] : [{ method: 'sendMessage', body: {
+        chat_id: '-100456', message_thread_id: 17, text: 'Hello ＠all', link_preview_options: { is_disabled: true },
+      } }]);
+    },
+  );
+
+  it('refuses a non-forum shared parent without creating a topic or sending text', async () => {
+    const http = { request: vi.fn(async (input: TelegramHttpRequestInput) => {
+      if (input.url.endsWith('/getMe')) return response(botIdentity());
+      if (input.url.endsWith('/getChat')) return response({ ok: true, result: { id: -100456, type: 'supergroup', is_forum: false } });
+      throw new Error('No native effect is allowed');
+    }) };
+    await expect(deliverTelegramMessage({ ...connection, endpoint: { kind: 'shared', audience: 'shared', id: '-100456' },
+      content: { text: 'Brief' }, deliveryKey: 'start-1', newThread: { recipients: ['456'], subject: 'Brief' },
+       linkPreviewPolicy: 'suppress',
+    }, coreContext(http))).resolves.toEqual({ kind: 'notReady', reason: 'unsupported' });
+    expect(http.request.mock.calls.every(([input]) => input.url.endsWith('/getMe') || input.url.endsWith('/getChat'))).toBe(true);
   });
   it('deletes a conflicting webhook only through the exact selected bot account without dropping pending updates', async () => {
     const materialize = vi.fn(async () => ({
@@ -240,10 +583,9 @@ describe('Telegram Channel provider actions', () => {
     };
 
     await expect(testTelegramConnection({ ...connection, selectedTransport: 'socket' }, coreContext(http)))
-      .resolves.toEqual({
+      .resolves.toMatchObject({
         kind: 'notReady',
         reason: 'unsupported',
-        diagnostic: 'Telegram Channels supports checkpointed polling only.',
       });
     expect(http.request).not.toHaveBeenCalled();
   });
@@ -627,11 +969,48 @@ describe('Telegram Channel provider actions', () => {
     });
     await expect(deliverTelegramMessage({ ...connection, endpoint: observation.endpoint, content: { text: 'answer' },
       deliveryKey: 'ordinary-reply', replyContext: { replyToMessageId: observation.message.id },
-      mentionPolicy: 'suppress', linkPreviewPolicy: 'suppress',
+       linkPreviewPolicy: 'suppress',
     }, context)).resolves.toMatchObject({ kind: 'delivered' });
     const sent = http.request.mock.calls.find(([input]) => input.url.endsWith('/sendMessage'))?.[0];
     expect(JSON.parse(new TextDecoder().decode(sent?.body))).toEqual({
       chat_id: String(chatId), text: 'answer', reply_parameters: { message_id: 8 }, link_preview_options: { is_disabled: true },
+    });
+  });
+
+  it.each([
+    { name: 'implicit topic root', rootChatId: -100456, rootId: 17, service: { forum_topic_created: { name: 'Release planning — exact topic' } }, label: 'Release planning — exact topic' },
+    { name: 'icon-only topic edit', rootChatId: -100456, rootId: 17, service: { forum_topic_edited: { icon_custom_emoji_id: '123' } }, label: undefined },
+    { name: 'another chat root', rootChatId: -100999, rootId: 17, service: { forum_topic_created: { name: 'Another chat' } }, label: undefined },
+    { name: 'another topic root', rootChatId: -100456, rootId: 18, service: { forum_topic_created: { name: 'Another topic' } }, label: undefined },
+    { name: 'ordinary explicit reply', rootChatId: -100456, rootId: 19, service: { text: 'Ordinary message' }, label: undefined },
+    { name: 'inaccessible root', rootChatId: null, rootId: 17, service: {}, label: undefined },
+  ])('projects the native topic name from $name without guessing', async ({ rootChatId, rootId, service, label }) => {
+    const http = { request: vi.fn(async (input: TelegramHttpRequestInput) => {
+      if (input.url.endsWith('/getMe')) return response(botIdentity());
+      if (input.url.endsWith('/getUpdates')) return response({ ok: true, result: [{
+        update_id: 42,
+        message: {
+          message_id: 20, message_thread_id: 17, is_topic_message: true,
+          date: 1_700_000_000, chat: { id: -100456, type: 'supergroup', is_forum: true },
+          from: { id: 789, is_bot: false }, text: '/pair 12345678',
+          ...(rootChatId === null ? {} : { reply_to_message: {
+            message_id: rootId, date: 1_699_999_999,
+            chat: { id: rootChatId, type: 'supergroup', is_forum: true }, ...service,
+          } }),
+        },
+      }] });
+      throw new Error(`Unexpected Telegram request: ${input.url}`);
+    }) };
+    const result = await pollTelegramObservations({
+      ...connection, checkpoint: { v: 1, offset: '42', caughtUpAtMs: Date.now() }, limit: 2, waitMs: 0,
+    }, coreContext(http));
+    expect(result.kind).toBe('batch');
+    if (result.kind !== 'batch') throw new Error('Expected a topic observation.');
+    const ingress = result.observations[0]?.observation;
+    if (ingress?.kind !== 'fullText') throw new Error('Expected the pairing message.');
+    expect(ingress.observation.endpoint).toEqual({
+      kind: 'thread', audience: 'shared', id: '-100456:17', parentId: '-100456',
+      ...(label === undefined ? {} : { label }),
     });
   });
 
@@ -994,20 +1373,24 @@ describe('Telegram Channel provider actions', () => {
     { type: 'group', id: -456, forum: false, privateTopics: false },
     { type: 'supergroup', id: -100456, forum: false, privateTopics: false },
     { type: 'private', id: 456, forum: false, privateTopics: false },
-  ])('refuses an ordinary reply thread retained or manually entered on a chat without topics ($type)', async ({ type, id, forum, privateTopics }) => {
+  ])('refuses an ordinary reply thread at resolve time and maps native sendMessage refusal on delivery ($type)', async ({ type, id, forum, privateTopics }) => {
     const http = { request: vi.fn(async (input: TelegramHttpRequestInput) => {
       if (input.url.endsWith('/getMe')) return response({ ...botIdentity(), result: { ...botIdentity().result, has_topics_enabled: privateTopics } });
       if (input.url.endsWith('/getChat')) return response({ ok: true, result: { id, type, is_forum: forum } });
-      if (input.url.endsWith('/sendMessage')) return response({ ok: true, result: { message_id: 88 } });
+      if (input.url.endsWith('/sendMessage')) {
+        return response({ ok: false, error_code: 400, description: 'Bad Request: message thread not found' });
+      }
       throw new Error(`Unexpected Telegram request: ${input.url}`);
     }) };
     await expect(resolveTelegramEndpoint({ ...connection, query: `${id}:17` }, coreContext(http)))
       .resolves.toMatchObject({ kind: 'resolved', candidates: [] });
     await expect(deliverTelegramMessage({ ...connection,
       endpoint: { kind: 'thread', audience: type === 'private' ? 'direct' : 'shared', id: `${id}:17`, parentId: String(id) },
-      content: { text: 'not a topic' }, deliveryKey: 'invalid-topic', mentionPolicy: 'suppress', linkPreviewPolicy: 'suppress',
+      content: { text: 'not a topic' }, deliveryKey: 'invalid-topic',  linkPreviewPolicy: 'suppress',
     }, coreContext(http))).resolves.toEqual({ kind: 'notDelivered', retry: 'never' });
-    expect(http.request.mock.calls.some(([input]) => input.url.endsWith('/sendMessage'))).toBe(false);
+    expect(http.request.mock.calls.filter(([input]) => input.url.endsWith('/sendMessage'))).toHaveLength(1);
+    expect(http.request.mock.calls.filter(([input]) => input.url.endsWith('/getChat'))).toHaveLength(1);
+    expect(http.request.mock.calls.filter(([input]) => input.url.endsWith('/getMe'))).toHaveLength(type === 'private' ? 1 : 0);
   });
 
   it.each([
@@ -1027,7 +1410,7 @@ describe('Telegram Channel provider actions', () => {
       endpoint: topic ? { kind: 'thread', audience: type === 'private' ? 'direct' : 'shared', id: `${id}:17`, parentId: String(id) }
         : { kind: 'shared', audience: 'shared', id: String(id) },
       content: { text }, deliveryKey: 'mention-suppression', replyContext: { replyToMessageId: '7' },
-      mentionPolicy: 'suppress', linkPreviewPolicy: 'suppress',
+       linkPreviewPolicy: 'suppress',
     }, coreContext(http))).resolves.toMatchObject({ kind: 'delivered' });
     const sent = http.request.mock.calls.find(([input]) => input.url.endsWith('/sendMessage'))?.[0];
     const body = JSON.parse(new TextDecoder().decode(sent?.body));
@@ -1055,9 +1438,11 @@ describe('Telegram Channel provider actions', () => {
       content: { text: 'topic reply' },
       deliveryKey: 'delivery-1',
       ...(threadId === undefined ? {} : { replyContext: { threadId, replyToMessageId: '7' } }),
-      mentionPolicy: 'suppress',
+
       linkPreviewPolicy: 'suppress',
     }, coreContext(http))).resolves.toEqual({ kind: 'delivered', providerMessageIds: ['88'] });
+    expect(http.request.mock.calls.filter(([input]) => input.url.endsWith('/getMe'))).toHaveLength(0);
+    expect(http.request.mock.calls.filter(([input]) => input.url.endsWith('/getChat'))).toHaveLength(0);
 
     const sendMessage = http.request.mock.calls.find(([input]) => input.url.endsWith('/sendMessage'))?.[0];
     expect(JSON.parse(new TextDecoder().decode(sendMessage?.body))).toMatchObject({
@@ -1086,7 +1471,7 @@ describe('Telegram Channel provider actions', () => {
       deliveryKey: 'delivery-1',
       ...(chunkIndex === undefined ? {} : { chunkIndex }),
       replyContext: { threadId: '17', replyToMessageId: '7' },
-      mentionPolicy: 'suppress',
+
       linkPreviewPolicy: 'suppress',
     }, coreContext(http))).resolves.toEqual({ kind: 'delivered', providerMessageIds: ['88'] });
 
@@ -1126,7 +1511,7 @@ describe('Telegram Channel provider actions', () => {
         endpoint,
         content: { text: 'wrong audience' },
         deliveryKey: `delivery-${endpoint.id}`,
-        mentionPolicy: 'suppress',
+
         linkPreviewPolicy: 'suppress',
       }, coreContext(http))).resolves.toEqual({ kind: 'notDelivered', retry: 'never' });
 
@@ -1153,19 +1538,20 @@ describe('Telegram Channel provider actions', () => {
       endpoint: { kind: 'thread', audience: 'direct', id: '456:17:extra', parentId: '456' },
       content: { text: 'must not be redirected' },
       deliveryKey: 'delivery-malformed-thread',
-      mentionPolicy: 'suppress',
+
       linkPreviewPolicy: 'suppress',
     }, coreContext(http))).resolves.toEqual({ kind: 'notDelivered', retry: 'never' });
 
     expect(http.request.mock.calls.some(([input]) => input.url.endsWith('/sendMessage'))).toBe(false);
   });
 
-  it('preserves pre-send Telegram API retry classification without dispatching a message', async () => {
+  it('preserves native sendMessage and newThread pre-send Telegram API retry classification', async () => {
     for (const scenario of [
       {
-        name: 'getMe rate limit',
+        name: 'sendMessage rate limit',
+        newThread: undefined,
         request: async (input: TelegramHttpRequestInput) => {
-          if (input.url.endsWith('/getMe')) {
+          if (input.url.endsWith('/sendMessage')) {
             return response({
               ok: false,
               error_code: 429,
@@ -1178,34 +1564,10 @@ describe('Telegram Channel provider actions', () => {
         expected: { kind: 'notDelivered' as const, retry: 'after' as const, retryAfterMs: 3_000 },
       },
       {
-        name: 'getMe transport failure',
+        name: 'sendMessage rate limit without a retry hint',
+        newThread: undefined,
         request: async (input: TelegramHttpRequestInput) => {
-          if (input.url.endsWith('/getMe')) throw new Error('connection reset');
-          throw new Error(`Unexpected Telegram request: ${input.url}`);
-        },
-        expected: { kind: 'notDelivered' as const, retry: 'safe' as const },
-      },
-      {
-        name: 'getChat rate limit',
-        request: async (input: TelegramHttpRequestInput) => {
-          if (input.url.endsWith('/getMe')) return response(botIdentity());
-          if (input.url.endsWith('/getChat')) {
-            return response({
-              ok: false,
-              error_code: 429,
-              description: 'Too Many Requests',
-              parameters: { retry_after: 3 },
-            });
-          }
-          throw new Error(`Unexpected Telegram request: ${input.url}`);
-        },
-        expected: { kind: 'notDelivered' as const, retry: 'after' as const, retryAfterMs: 3_000 },
-      },
-      {
-        name: 'getChat rate limit without a retry hint',
-        request: async (input: TelegramHttpRequestInput) => {
-          if (input.url.endsWith('/getMe')) return response(botIdentity());
-          if (input.url.endsWith('/getChat')) {
+          if (input.url.endsWith('/sendMessage')) {
             return response({
               ok: false,
               error_code: 429,
@@ -1217,19 +1579,10 @@ describe('Telegram Channel provider actions', () => {
         expected: { kind: 'notDelivered' as const, retry: 'safe' as const },
       },
       {
-        name: 'getChat transport failure',
+        name: 'sendMessage invalid target',
+        newThread: undefined,
         request: async (input: TelegramHttpRequestInput) => {
-          if (input.url.endsWith('/getMe')) return response(botIdentity());
-          if (input.url.endsWith('/getChat')) throw new Error('connection reset');
-          throw new Error(`Unexpected Telegram request: ${input.url}`);
-        },
-        expected: { kind: 'notDelivered' as const, retry: 'safe' as const },
-      },
-      {
-        name: 'getChat invalid target',
-        request: async (input: TelegramHttpRequestInput) => {
-          if (input.url.endsWith('/getMe')) return response(botIdentity());
-          if (input.url.endsWith('/getChat')) {
+          if (input.url.endsWith('/sendMessage')) {
             return response({
               ok: false,
               error_code: 400,
@@ -1241,27 +1594,59 @@ describe('Telegram Channel provider actions', () => {
         expected: { kind: 'notDelivered' as const, retry: 'never' as const },
       },
       {
-        name: 'getChat permission denial',
+        name: 'sendMessage permission denial',
+        newThread: undefined,
         request: async (input: TelegramHttpRequestInput) => {
-          if (input.url.endsWith('/getMe')) return response(botIdentity());
-          if (input.url.endsWith('/getChat')) {
+          if (input.url.endsWith('/sendMessage')) {
             return response({ ok: false, error_code: 403, description: 'Forbidden' });
           }
           throw new Error(`Unexpected Telegram request: ${input.url}`);
         },
         expected: { kind: 'notDelivered' as const, retry: 'never' as const },
       },
+      {
+        name: 'newThread getChat rate limit',
+        newThread: { subject: 'Brief', recipients: ['456'] },
+        request: async (input: TelegramHttpRequestInput) => {
+          if (input.url.endsWith('/getChat')) {
+            return response({
+              ok: false,
+              error_code: 429,
+              description: 'Too Many Requests',
+              parameters: { retry_after: 3 },
+            });
+          }
+          throw new Error(`Unexpected Telegram request: ${input.url}`);
+        },
+        expected: { kind: 'notDelivered' as const, retry: 'after' as const, retryAfterMs: 3_000 },
+      },
+      {
+        name: 'newThread getChat transport failure',
+        newThread: { subject: 'Brief', recipients: ['456'] },
+        request: async (input: TelegramHttpRequestInput) => {
+          if (input.url.endsWith('/getChat')) throw new Error('connection reset');
+          throw new Error(`Unexpected Telegram request: ${input.url}`);
+        },
+        expected: { kind: 'notDelivered' as const, retry: 'safe' as const },
+      },
     ]) {
       const http = { request: vi.fn(scenario.request) };
       await expect(deliverTelegramMessage({
         ...connection,
-        endpoint: { kind: 'direct', audience: 'direct', id: '456' },
+        endpoint: scenario.newThread !== undefined
+          ? { kind: 'shared', audience: 'shared', id: '-100456' }
+          : { kind: 'direct', audience: 'direct', id: '456' },
+        ...(scenario.newThread === undefined ? {} : { newThread: scenario.newThread }),
         content: { text: 'reply' },
         deliveryKey: `delivery-${scenario.name}`,
-        mentionPolicy: 'suppress',
+
         linkPreviewPolicy: 'suppress',
       }, coreContext(http))).resolves.toEqual(scenario.expected);
-      expect(http.request.mock.calls.some(([input]) => input.url.endsWith('/sendMessage'))).toBe(false);
+      if (scenario.newThread !== undefined) {
+        expect(http.request.mock.calls.some(([input]) => input.url.endsWith('/sendMessage'))).toBe(false);
+      } else {
+        expect(http.request.mock.calls.some(([input]) => input.url.endsWith('/getChat') || input.url.endsWith('/getMe'))).toBe(false);
+      }
     }
   });
 
@@ -1303,7 +1688,7 @@ describe('Telegram Channel provider actions', () => {
         endpoint: { kind: 'direct', audience: 'direct', id: '456' },
         content: { text: 'reply' },
         deliveryKey: `delivery-materialize-${scenario.name}`,
-        mentionPolicy: 'suppress',
+
         linkPreviewPolicy: 'suppress',
       }, coreContext(http, { materialize }))).resolves.toEqual(scenario.expected);
 
@@ -1343,7 +1728,7 @@ describe('Telegram Channel provider actions', () => {
         endpoint: { kind: 'direct', audience: 'direct', id: '456' },
         content: { text: 'reply' },
         deliveryKey: `delivery-materialize-${scenario.name}`,
-        mentionPolicy: 'suppress',
+
         linkPreviewPolicy: 'suppress',
       }, coreContext(http, { signal: scenario.signal, materialize }))).rejects.toBe(scenario.error);
 
@@ -1560,10 +1945,10 @@ describe('Telegram Channel provider actions', () => {
     }, coreContext(http));
 
     expect(first).toMatchObject({
-      checkpointAfterBatch: { v: 1, offset: '43', caughtUpAtMs: committedCheckpoint.caughtUpAtMs },
+      checkpointAfterBatch: { v: 1, offset: '43', caughtUpAtMs: expect.any(Number) },
     });
     expect(replay).toMatchObject({
-      checkpointAfterBatch: { v: 1, offset: '43', caughtUpAtMs: committedCheckpoint.caughtUpAtMs },
+      checkpointAfterBatch: { v: 1, offset: '43', caughtUpAtMs: expect.any(Number) },
     });
     const offsets = http.request.mock.calls
       .filter(([input]) => input.url.endsWith('/getUpdates'))
@@ -1571,7 +1956,7 @@ describe('Telegram Channel provider actions', () => {
     expect(offsets).toEqual([42, 42]);
   });
 
-  it('does not renew a caught-up proof while a limit-one page leaves Telegram backlog', async () => {
+  it('renews checkpoint freshness on a full page and keeps draining past Telegram retention', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-08-10T12:00:00.000Z'));
     try {
@@ -1602,24 +1987,28 @@ describe('Telegram Channel provider actions', () => {
         limit: 1,
         waitMs: 0,
       }, coreContext(http))).resolves.toMatchObject({
-        checkpointAfterBatch: { v: 1, offset: '43', caughtUpAtMs },
+        checkpointAfterBatch: { v: 1, offset: '43', caughtUpAtMs: Date.now() },
       });
 
       vi.advanceTimersByTime(1_000);
-      const retryHttp = { request: vi.fn() };
+      const retryHttp = { request: vi.fn(async (input: TelegramHttpRequestInput) => response(
+        input.url.endsWith('/getMe') ? botIdentity() : { ok: true, result: [] },
+      )) };
       const retryContext = coreContext(retryHttp);
-      await expect(pollTelegramObservations({
+      const idle = await pollTelegramObservations({
         ...connection,
         checkpoint: { v: 1, offset: '43', caughtUpAtMs },
         limit: 1,
         waitMs: 0,
-      }, retryContext)).resolves.toMatchObject({
-        kind: 'historyGap',
-        reason: 'providerHistoryUnavailable',
-        diagnostic: expect.any(String),
+      }, retryContext);
+      expect(idle).toMatchObject({
+        kind: 'checkpointOnly',
+        checkpointAfterBatch: { v: 1, offset: '43', caughtUpAtMs },
       });
-      expect(retryContext.services.connectedAccounts.materialize).not.toHaveBeenCalled();
-      expect(retryHttp.request).not.toHaveBeenCalled();
+      expect(idle).not.toHaveProperty('notice');
+      const updateRequests = retryHttp.request.mock.calls.filter(([input]) => input.url.endsWith('/getUpdates'));
+      expect(updateRequests).toHaveLength(1);
+      expect(JSON.parse(new TextDecoder().decode(updateRequests[0]?.[0].body)).offset).toBe(0);
     } finally {
       vi.useRealTimers();
     }
@@ -1662,14 +2051,13 @@ describe('Telegram Channel provider actions', () => {
     }
   });
 
-  it('reports an expired, superseded, or unsupported legacy checkpoint as history-gap attention before materialization or Telegram effects', async () => {
+  it('reports an invalid or unsupported legacy checkpoint for core automatic baseline recovery before provider effects', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-08-10T12:00:00.000Z'));
     try {
       for (const checkpoint of [
         { v: 1, offset: '-1', caughtUpAtMs: Date.now(), retiredOffsetHint: '42' },
         { v: 1, offset: '42', caughtUpAtMs: -1, retiredOffsetHint: '42' },
-        { v: 1, offset: '42', caughtUpAtMs: Date.now() - 86_400_000 },
         { v: 1, offset: '42', observedAtMs: Date.now() },
         '42',
       ]) {
@@ -1692,6 +2080,145 @@ describe('Telegram Channel provider actions', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('continues a valid Telegram offset without a gap notice when only its caught-up clock is in the future', async () => {
+    const http = { request: vi.fn(async (input: TelegramHttpRequestInput) => response(
+      input.url.endsWith('/getMe') ? botIdentity() : { ok: true, result: [] },
+    )) };
+    const result = await pollTelegramObservations({ ...connection,
+      checkpoint: { v: 1, offset: '42', caughtUpAtMs: Date.now() + 60_000 }, limit: 10, waitMs: 0,
+    }, coreContext(http));
+    expect(result).toMatchObject({ kind: 'checkpointOnly',
+      checkpointAfterBatch: { offset: '42' },
+    });
+    expect(result).not.toHaveProperty('notice');
+    const updates = http.request.mock.calls.filter(([input]) => input.url.endsWith('/getUpdates'));
+    expect(updates).toHaveLength(1);
+    expect(JSON.parse(new TextDecoder().decode(updates[0]?.[0].body)).offset).toBe(0);
+  });
+
+  it('proves a replaced Telegram sequence with one nondestructive queue read after a week offline', async () => {
+    const http = { request: vi.fn(async (input: TelegramHttpRequestInput) => response(
+      input.url.endsWith('/getMe') ? botIdentity() : { ok: true, result: [{ update_id: 12, message: {
+        message_id: 1, date: 1_700_000_000, chat: { id: 456, type: 'private' },
+        from: { id: 789, is_bot: false }, text: 'existing item from a replaced sequence',
+      } }] },
+    )) };
+    await expect(pollTelegramObservations({ ...connection,
+      checkpoint: { v: 1, offset: '42', caughtUpAtMs: Date.now() - 7 * 86_400_000 }, limit: 10, waitMs: 0,
+    }, coreContext(http))).resolves.toMatchObject({ kind: 'historyGap', reason: 'providerHistoryUnavailable', diagnostic: expect.any(String) });
+    const updates = http.request.mock.calls.filter(([input]) => input.url.endsWith('/getUpdates'));
+    expect(updates).toHaveLength(1);
+    expect(JSON.parse(new TextDecoder().decode(updates[0]?.[0].body))).toMatchObject({ offset: 0, limit: 100, timeout: 0 });
+  });
+
+  it('preserves a legacy full pending page when its old caught-up proof is more than a week old', async () => {
+    const checkpoint = { v: 1, offset: '142', caughtUpAtMs: Date.now() - 7 * 86_400_000 };
+    const http = { request: vi.fn(async (input: TelegramHttpRequestInput) => {
+      if (input.url.endsWith('/getMe')) return response(botIdentity());
+      const offset = JSON.parse(new TextDecoder().decode(input.body)).offset;
+      return response({ ok: true, result: offset === 0
+        ? Array.from({ length: 100 }, (_, index) => ({ update_id: 42 + index }))
+        : [{ update_id: 142, message: { message_id: 2, date: 1_700_000_000,
+          chat: { id: 456, type: 'private' }, from: { id: 789, is_bot: false }, text: 'new current input' } }],
+      });
+    }) };
+    const result = await pollTelegramObservations({ ...connection, checkpoint, limit: 1, waitMs: 0 }, coreContext(http));
+    expect(result).toMatchObject({ kind: 'batch', checkpointAfterBatch: { offset: '143' } });
+    expect(result).not.toHaveProperty('notice');
+    const updates = http.request.mock.calls.filter(([input]) => input.url.endsWith('/getUpdates'));
+    expect(updates.map(([input]) => JSON.parse(new TextDecoder().decode(input.body)).offset)).toEqual([0, 142]);
+  });
+
+  it('keeps a week-old logical offset and idle anchor while empty polling stays nondestructive', async () => {
+    const http = { request: vi.fn(async (input: TelegramHttpRequestInput) => response(
+      input.url.endsWith('/getMe') ? botIdentity() : { ok: true, result: [] },
+    )) };
+    const first = await pollTelegramObservations({ ...connection,
+      checkpoint: { v: 1, offset: '42', caughtUpAtMs: Date.now() - 7 * 86_400_000 }, limit: 10, waitMs: 0,
+    }, coreContext(http));
+    expect(first).toMatchObject({ kind: 'checkpointOnly', checkpointAfterBatch: { offset: '42' } });
+    expect(first).not.toHaveProperty('notice');
+    if (first.kind !== 'checkpointOnly') throw new Error('Expected successful checkpoint refresh');
+    await pollTelegramObservations({ ...connection, checkpoint: first.checkpointAfterBatch, limit: 10, waitMs: 0 }, coreContext(http));
+    const updates = http.request.mock.calls.filter(([input]) => input.url.endsWith('/getUpdates'));
+    expect(updates.map(([input]) => JSON.parse(new TextDecoder().decode(input.body)).offset)).toEqual([0, 0]);
+  });
+
+  it('continues an aged logical offset while filtering old queue items and respecting the core batch size', async () => {
+    const http = { request: vi.fn(async (input: TelegramHttpRequestInput) => response(
+      input.url.endsWith('/getMe') ? botIdentity() : { ok: true, result: [41, 42, 43].map(update_id => ({ update_id,
+        message: { message_id: update_id, date: 1_700_000_000, chat: { id: 456, type: 'private' },
+          from: { id: 789, is_bot: false }, text: `message ${update_id}` },
+      })) },
+    )) };
+    const result = await pollTelegramObservations({ ...connection,
+      checkpoint: { v: 1, offset: '42', caughtUpAtMs: Date.now() - 86_400_000 }, limit: 1, waitMs: 0,
+    }, coreContext(http));
+    expect(result).toMatchObject({ kind: 'batch', checkpointAfterBatch: { offset: '43' } });
+    expect(result).not.toHaveProperty('notice');
+    if (result.kind !== 'batch') throw new Error('Expected current native update');
+    expect(result.observations).toHaveLength(1);
+    expect(result.observations[0]).toMatchObject({
+      observation: { kind: 'fullText', observation: { occurrenceId: 'telegram:update:42' } },
+    });
+    const updates = http.request.mock.calls.filter(([input]) => input.url.endsWith('/getUpdates'));
+    expect(updates).toHaveLength(1);
+    expect(JSON.parse(new TextDecoder().decode(updates[0]?.[0].body))).toMatchObject({ offset: 0, limit: 100 });
+  });
+
+  it('keeps valid old-cursor catch-up quiet even when allowed update types leave a sequence hole', async () => {
+    let nextId = 42;
+    const http = { request: vi.fn(async (input: TelegramHttpRequestInput) => response(
+      input.url.endsWith('/getMe') ? botIdentity() : { ok: true, result: [{ update_id: nextId, message: {
+        message_id: nextId, date: 1_700_000_000, chat: { id: 456, type: 'private' },
+        from: { id: 789, is_bot: false }, text: 'retained update',
+      } }] },
+    )) };
+    const checkpoint = { v: 1, offset: '42', caughtUpAtMs: Date.now() - 86_400_000 };
+    const healthy = await pollTelegramObservations({ ...connection, checkpoint, limit: 10, waitMs: 0 }, coreContext(http));
+    expect(healthy).toMatchObject({ kind: 'batch', checkpointAfterBatch: { offset: '43' } });
+    expect(healthy).not.toHaveProperty('notice');
+    nextId = 44;
+    const filtered = await pollTelegramObservations({ ...connection, checkpoint, limit: 10, waitMs: 0 }, coreContext(http));
+    expect(filtered).toMatchObject({ kind: 'batch', checkpointAfterBatch: { offset: '45' } });
+    expect(filtered).not.toHaveProperty('notice');
+    if (filtered.kind !== 'batch') throw new Error('Expected retained input after a filtered update');
+    const continued = await pollTelegramObservations({ ...connection, checkpoint: filtered.checkpointAfterBatch, limit: 10, waitMs: 0 }, coreContext(http));
+    expect(continued).not.toHaveProperty('notice');
+  });
+
+  it('detects a lower native sequence after a week of successful empty polls without acknowledging the new update', async () => {
+    vi.useFakeTimers();
+    const startedAt = Date.parse('2026-08-10T12:00:00.000Z');
+    vi.setSystemTime(startedAt);
+    try {
+      let queued: { update_id: number }[] = [];
+      const http = { request: vi.fn(async (input: TelegramHttpRequestInput) => {
+        if (input.url.endsWith('/getMe')) return response(botIdentity());
+        const { offset, limit } = JSON.parse(new TextDecoder().decode(input.body));
+        // Model Telegram's destructive acknowledgement at the real network
+        // boundary: a stale positive offset would erase the randomized ID.
+        if (offset > 0) queued = queued.filter(update => update.update_id >= offset);
+        return response({ ok: true, result: queued.slice(0, limit) });
+      }) };
+      let checkpoint: unknown = { v: 1, offset: '42', caughtUpAtMs: startedAt };
+      for (let day = 1; day <= 7; day += 1) {
+        vi.setSystemTime(startedAt + day * 86_400_000);
+        const result = await pollTelegramObservations({ ...connection, checkpoint, limit: 10, waitMs: 0 }, coreContext(http));
+        expect(result.kind).toBe('checkpointOnly');
+        if (result.kind !== 'checkpointOnly') throw new Error('Expected idle polling');
+        checkpoint = result.checkpointAfterBatch;
+      }
+      queued = [{ update_id: 12 }];
+      await expect(pollTelegramObservations({ ...connection, checkpoint, limit: 10, waitMs: 0 }, coreContext(http)))
+        .resolves.toMatchObject({ kind: 'historyGap', reason: 'providerHistoryUnavailable' });
+      expect(queued).toEqual([{ update_id: 12 }]);
+      const updates = http.request.mock.calls.filter(([input]) => input.url.endsWith('/getUpdates'));
+      expect(updates).toHaveLength(8);
+      expect(updates.map(([input]) => JSON.parse(new TextDecoder().decode(input.body)).offset)).toEqual(Array(8).fill(0));
+    } finally { vi.useRealTimers(); }
   });
 
   it('projects idle-ready, reconnecting, and history-gap poll facts only to matching current Automation sources', async () => {
@@ -1768,7 +2295,7 @@ describe('Telegram Channel provider actions', () => {
     }))).resolves.toMatchObject({ kind: 'checkpointOnly' });
     await expect(pollTelegramObservations({
       ...connection,
-      checkpoint: { v: 1, offset: '42', caughtUpAtMs: 0 },
+      checkpoint: { v: 1, offset: '-1', caughtUpAtMs: 0 },
       limit: 10,
       waitMs: 0,
     }, coreContext({ request: vi.fn() }, {
@@ -1861,7 +2388,7 @@ describe('Telegram Channel provider actions', () => {
     );
   });
 
-  it('bounds a core maximum wait to Telegram’s long-poll limit while preserving a longer HTTP deadline', async () => {
+  it('bounds a core maximum wait to Telegram’s server long-poll limit without a local HTTP deadline', async () => {
     const http = {
       request: vi.fn(async (input: TelegramHttpRequestInput) => response(
         input.url.endsWith('/getMe') ? botIdentity() : { ok: true, result: [] },
@@ -1879,40 +2406,7 @@ describe('Telegram Channel provider actions', () => {
     });
     const getUpdates = http.request.mock.calls.find(([input]) => input.url.endsWith('/getUpdates'))?.[0];
     expect(JSON.parse(new TextDecoder().decode(getUpdates?.body))).toMatchObject({ timeout: 50 });
-    expect(getUpdates?.timeoutMs).toBe(60_000);
-  });
-
-  it('refuses an oversized core delivery instead of splitting it into Telegram effects', async () => {
-    const http = {
-      request: vi.fn(async (input: TelegramHttpRequestInput) => {
-        if (input.url.endsWith('/getMe')) return response(botIdentity());
-        if (input.url.endsWith('/getChat')) {
-          return response({ ok: true, result: { id: 456, type: 'private', first_name: 'Ada' } });
-        }
-        if (http.request.mock.calls.filter(([request]) => request.url.endsWith('/sendMessage')).length === 1) {
-          return response({ ok: true, result: { message_id: 70 } });
-        }
-        return response({
-          ok: false,
-          error_code: 429,
-          description: 'Too Many Requests',
-          parameters: { retry_after: 3 },
-        });
-      }),
-    };
-
-    await expect(deliverTelegramMessage({
-      ...connection,
-      endpoint: { kind: 'direct', audience: 'direct', id: '456' },
-      content: { text: `${'a'.repeat(4_096)}b` },
-      deliveryKey: 'delivery-1',
-      mentionPolicy: 'suppress',
-      linkPreviewPolicy: 'suppress',
-    }, coreContext(http))).resolves.toEqual({
-      kind: 'notDelivered',
-      retry: 'never',
-    });
-    expect(http.request.mock.calls.some(([request]) => request.url.endsWith('/sendMessage'))).toBe(false);
+    expect(getUpdates?.timeoutMs).toBeUndefined();
   });
 
   it('does not rewrite an aborted outbound Telegram call as a safe retry', async () => {
@@ -1936,7 +2430,7 @@ describe('Telegram Channel provider actions', () => {
       endpoint: { kind: 'direct', audience: 'direct', id: '456' },
       content: { text: 'reply' },
       deliveryKey: 'delivery-1',
-      mentionPolicy: 'suppress',
+
       linkPreviewPolicy: 'suppress',
     }, context)).resolves.toEqual({ kind: 'outcomeUnknown' });
   });

@@ -15,14 +15,6 @@ export const VOICE_PROVIDER_PRESENTATIONS = Object.freeze([
     },
     selectionOptions: [
       {
-        id: 'happier',
-        modeId: 'happier',
-        order: 10,
-        titleKey: 'settingsVoice.mode.happier',
-        subtitleKey: 'settingsVoice.mode.happierSubtitle',
-        configPatch: { billingMode: 'happier' },
-      },
-      {
         id: 'byo',
         modeId: 'byo',
         order: 20,

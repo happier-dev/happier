@@ -1,3 +1,6 @@
+import { readSessionHandoffImportDiagnostics } from '../agentBundle/importDiagnostics';
+import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { lazyDefinition, lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, readdir, readFile, rename } from 'node:fs/promises';
@@ -15,7 +18,7 @@ import {
   tryAcquireSessionHandoffPrepareTargetJobLease,
 } from './sessionHandoffPrepareTargetJobLease';
 import { writeJsonAtomic } from '@/utils/fs/writeJsonAtomic';
-import { withJsonOwnerFileLock } from '@/utils/fs/jsonOwnerFileLock';
+import { resolvePrepareTargetJobPath, withPrepareTargetJobMutationLock } from './jobMutation';
 import { logger } from '@/ui/logger';
 
 const SESSION_HANDOFF_PREPARE_TARGET_JOB_SCHEMA_VERSION_V1 = 1 as const;
@@ -34,10 +37,13 @@ const SessionHandoffPrepareTargetJobRecordV1Schema = lazyZodSchema(() => z
     failedAtMs: z.optional(z.number().check(z.int(), z.minimum(0))),
     lastErrorMessage: z.optional(z.string().check(z.minLength(1))),
     lastErrorCode: z.optional(z.string().check(z.minLength(1))),
+    failureCause: z.optional(ActionFailureCauseV1Schema),
+    diagnostics: z.optional(z.pipe(z.unknown(), z.transform(readSessionHandoffImportDiagnostics))),
     status: SessionHandoffStatusSchema,
     // Persist the validated prepare-target request so the daemon can resume/restart the job after a restart,
     // even when callers keep polling status/result without issuing a second PREPARE_TARGET call.
     prepareTargetRequest: z.optional(SessionHandoffPrepareTargetRequestSchema),
+    prepareTargetAuthorization: z.optional(ExternalActionExecutionAuthorizationV1Schema),
     prepareTargetResult: z.optional(SessionHandoffPrepareTargetResultGetSuccessResponseSchema),
   }).check(z.superRefine((record, ctx) => {
     if (record.status.handoffId !== record.handoffId) {
@@ -163,8 +169,11 @@ const sessionHandoffPrepareTargetJobV2CommonShape = lazyDefinition(() => ({
   failedAtMs: z.optional(z.number().check(z.int(), z.minimum(0))),
   lastErrorMessage: z.optional(z.string().check(z.minLength(1))),
   lastErrorCode: z.optional(z.string().check(z.minLength(1))),
+    failureCause: z.optional(ActionFailureCauseV1Schema),
+    diagnostics: z.optional(z.pipe(z.unknown(), z.transform(readSessionHandoffImportDiagnostics))),
   status: SessionHandoffStatusSchema,
   prepareTargetRequest: z.optional(SessionHandoffPrepareTargetRequestSchema),
+  prepareTargetAuthorization: z.optional(ExternalActionExecutionAuthorizationV1Schema),
   prepareTargetResult: z.optional(SessionHandoffPrepareTargetResultGetSuccessResponseSchema),
   transitionRevision: z.number().check(z.int(), z.minimum(0)),
   prepareRecovery: z._default(SessionHandoffPrepareRecoveryStateV2Schema, { status: 'not_attempted' }),
@@ -254,6 +263,11 @@ export type SessionHandoffPrepareTargetResumeAcceptance =
 export type SessionHandoffPrepareTargetJobStore = Readonly<{
   write: (record: SessionHandoffPrepareTargetJobRecordInput) => Promise<void>;
   read: (jobId: string) => Promise<SessionHandoffPrepareTargetJobRecord | null>;
+  waitForChange: (input: Readonly<{
+    jobId: string;
+    observedStatus: SessionHandoffPrepareTargetJobRecord['status'];
+    signal: AbortSignal;
+  }>) => Promise<void>;
   findByHandoffId: (handoffId: string) => Promise<SessionHandoffPrepareTargetJobRecord | null>;
   list: (input?: Readonly<{ handoffId?: string }>) => Promise<readonly SessionHandoffPrepareTargetJobRecord[]>;
   update: (
@@ -281,27 +295,6 @@ export type SessionHandoffPrepareTargetJobStore = Readonly<{
     nowMs: number;
   }>) => Promise<SessionHandoffPrepareTargetResumeAcceptance>;
 }>;
-
-const PREPARE_TARGET_JOB_LOCK_TIMEOUT_MS = 5_000;
-const PREPARE_TARGET_JOB_LOCK_STALE_AFTER_MS = 30_000;
-
-async function withPrepareTargetJobMutationLock<T>(
-  jobPath: string,
-  mutation: () => Promise<T>,
-): Promise<T> {
-  return await withJsonOwnerFileLock({
-    lockPath: `${jobPath}.lock`,
-    timeoutMs: PREPARE_TARGET_JOB_LOCK_TIMEOUT_MS,
-    staleAfterMs: PREPARE_TARGET_JOB_LOCK_STALE_AFTER_MS,
-    errorCode: 'session_handoff_prepare_target_job_lock_timeout',
-  }, mutation);
-}
-
-function assertJobId(jobId: string): void {
-  if (!/^[A-Za-z0-9._-]+$/u.test(jobId)) {
-    throw new Error(`Invalid session handoff prepare-target job id: ${jobId}`);
-  }
-}
 
 function assertV1Identity(
   current: z.output<typeof SessionHandoffPrepareTargetJobRecordV1Schema>,
@@ -333,6 +326,9 @@ function assertV2Identity(
   }
   if (!isDeepStrictEqual(next.prepareTargetRequest, current.prepareTargetRequest)) {
     throw new Error('Session handoff prepare-target semantic request is immutable');
+  }
+  if (!isDeepStrictEqual(next.prepareTargetAuthorization, current.prepareTargetAuthorization)) {
+    throw new Error('Session handoff prepare-target authority is immutable');
   }
   if (next.transitionRevision !== current.transitionRevision + 1) {
     throw new Error('Session handoff v2 transition revision must advance exactly once');
@@ -529,64 +525,62 @@ export async function recoverSessionHandoffPrepareTargetJobsAfterRestart(input: 
       jobId: job.jobId,
       ownerId: probeOwnerId,
       nowMs: input.nowMs,
-      ttlMs: 250,
     });
     if (!leaseAttempt.acquired) {
       return true;
     }
-    await releaseSessionHandoffPrepareTargetJobLease({
-      activeServerDir: input.activeServerDir,
-      jobId: job.jobId,
-      ownerId: probeOwnerId,
-    }).catch(() => undefined);
+    try {
+      if (!job.cancelRequestedAtMs) {
+        await store.hydrateInterrupted(job.jobId, input.nowMs);
+        return false;
+      }
 
-    if (!job.cancelRequestedAtMs) {
-      await store.hydrateInterrupted(job.jobId, input.nowMs);
-      return false;
-    }
+      await store.update(job.jobId, (current) => {
+        const { schemaVersion: _schemaVersion, ...rest } = current;
+        const previousProgress = rest.status.progress;
+        const nextProgress = previousProgress
+          ? {
+            ...previousProgress,
+            updatedAtMs: input.nowMs,
+            current: {
+              ...(previousProgress.current ?? {}),
+              phaseDetail: 'daemon_restart_missing_runner',
+            },
+          }
+          : previousProgress;
 
-    await store.update(job.jobId, (current) => {
-      const { schemaVersion: _schemaVersion, ...rest } = current;
-      const previousProgress = rest.status.progress;
-      const nextProgress = previousProgress
-        ? {
-          ...previousProgress,
-          updatedAtMs: input.nowMs,
-          current: {
-            ...(previousProgress.current ?? {}),
-            phaseDetail: 'daemon_restart_missing_runner',
-          },
+        const recoveryMessage = 'Daemon restarted while the handoff prepare-target job was in progress';
+
+        if (rest.cancelRequestedAtMs) {
+          return {
+            ...rest,
+            updatedAtMs: input.nowMs,
+            abortedAtMs: rest.abortedAtMs ?? input.nowMs,
+            status: {
+              ...rest.status,
+              status: 'aborted',
+              ...(nextProgress ? { progress: nextProgress } : {}),
+            },
+            lastErrorMessage: rest.lastErrorMessage ?? recoveryMessage,
+          };
         }
-        : previousProgress;
 
-      const recoveryMessage = 'Daemon restarted while the handoff prepare-target job was in progress';
-
-      if (rest.cancelRequestedAtMs) {
         return {
           ...rest,
           updatedAtMs: input.nowMs,
-          abortedAtMs: rest.abortedAtMs ?? input.nowMs,
           status: {
             ...rest.status,
-            status: 'aborted',
+            status: 'awaiting_recovery',
             ...(nextProgress ? { progress: nextProgress } : {}),
           },
           lastErrorMessage: rest.lastErrorMessage ?? recoveryMessage,
         };
-      }
-
-      return {
-        ...rest,
-        updatedAtMs: input.nowMs,
-        status: {
-          ...rest.status,
-          status: 'awaiting_recovery',
-          ...(nextProgress ? { progress: nextProgress } : {}),
-        },
-        lastErrorMessage: rest.lastErrorMessage ?? recoveryMessage,
-      };
-    });
-    return false;
+      });
+      return false;
+    } finally {
+      await releaseSessionHandoffPrepareTargetJobLease({ activeServerDir: input.activeServerDir,
+        jobId: job.jobId, ownerId: probeOwnerId, leaseId: leaseAttempt.lease.leaseId });
+    }
   }));
   return {
     deferredByLiveRunnerLease: deferredByLiveRunnerLease.some(Boolean),
@@ -655,22 +649,44 @@ export async function readSessionHandoffStorageStates(input: Readonly<{ activeSe
   const directory = join(input.activeServerDir, 'session-handoff', 'prepare-target-jobs');
   const directoryStat = await lstat(directory).catch(() => null);
   if (!directoryStat?.isDirectory() || directoryStat.isSymbolicLink()) return new Map();
-  const records: SessionHandoffPrepareTargetJobRecord[] = [];
-  for (const entry of await readdir(directory, { withFileTypes: true })) {
-    if (!entry.isFile() || entry.isSymbolicLink() || !entry.name.endsWith('.json')) continue;
+  const entries = (await readdir(directory, { withFileTypes: true }))
+    .filter(entry => entry.isFile() && !entry.isSymbolicLink() && entry.name.endsWith('.json'));
+  const records = (await Promise.all(entries.map(async (entry) => {
     const record = await readPrepareTargetJobFileUnlocked(join(directory, entry.name), false);
-    if (record && entry.name === `${record.jobId}.json`) records.push(record);
-  }
+    return record && entry.name === `${record.jobId}.json` ? record : null;
+  }))).filter((record): record is SessionHandoffPrepareTargetJobRecord => record !== null);
   return new Map([...new Set(records.map(record => record.handoffId))].map(handoffId => [
     handoffId, readSessionHandoffStorageState(selectHandoffJob(records, handoffId)),
   ]));
 }
 
+/**
+ * Reads an atomically written job file without acquiring a mutation lock on the
+ * common valid path. Only a corrupt/torn JSON file acquires the mutation lock
+ * to serialize quarantine.
+ */
 async function readPrepareTargetJobFile(filePath: string): Promise<SessionHandoffPrepareTargetJobRecord | null> {
-  return await withPrepareTargetJobMutationLock(
-    filePath,
-    async () => await readPrepareTargetJobFileUnlocked(filePath),
-  );
+  try {
+    const raw = await readFile(filePath, 'utf8');
+    let decoded: unknown;
+    try {
+      decoded = JSON.parse(raw) as unknown;
+    } catch {
+      return await withPrepareTargetJobMutationLock(
+        filePath,
+        async () => await readPrepareTargetJobFileUnlocked(filePath),
+      );
+    }
+    const value = normalizePredecessorV2RecoveryActions(decoded);
+    const parsed = createStoredReadSchema(SessionHandoffPrepareTargetJobRecordSchema).safeParse(value);
+    return parsed.success ? parsed.data : null;
+  } catch (error) {
+    const nodeError = error as NodeJS.ErrnoException;
+    if (nodeError?.code === 'ENOENT') {
+      return null;
+    }
+    throw error;
+  }
 }
 
 /**
@@ -719,13 +735,48 @@ export function createSessionHandoffPrepareTargetJobStore(input: Readonly<{
   activeServerDir: string;
 }>): SessionHandoffPrepareTargetJobStore {
   const jobsDirectory = join(input.activeServerDir, 'session-handoff', 'prepare-target-jobs');
+  const waitingForWrites = new Map<string, Set<(record: SessionHandoffPrepareTargetJobRecord) => void>>();
+
+  const publishRecord = async (jobPath: string, record: SessionHandoffPrepareTargetJobRecord): Promise<void> => {
+    await writeJsonAtomic(jobPath, record);
+    for (const notify of waitingForWrites.get(record.jobId) ?? []) notify(record);
+  };
 
   function resolveJobPath(jobId: string): string {
-    assertJobId(jobId);
-    return join(jobsDirectory, `${jobId}.json`);
+    return resolvePrepareTargetJobPath(input.activeServerDir, jobId);
   }
 
   return {
+    async waitForChange({ jobId, observedStatus, signal }) {
+      signal.throwIfAborted();
+      const jobPath = resolveJobPath(jobId);
+      return await new Promise<void>((resolve, reject) => {
+        const waiters = waitingForWrites.get(jobId) ?? new Set<(record: SessionHandoffPrepareTargetJobRecord) => void>();
+        let settled = false;
+        const finish = (error?: unknown) => {
+          if (settled) return;
+          settled = true;
+          waiters.delete(onWrite);
+          if (waiters.size === 0) waitingForWrites.delete(jobId);
+          signal.removeEventListener('abort', onAbort);
+          if (error === undefined) resolve();
+          else reject(error);
+        };
+        const onWrite = (record: SessionHandoffPrepareTargetJobRecord) => {
+          if (!isDeepStrictEqual(record.status, observedStatus)) finish();
+        };
+        const onAbort = () => finish(signal.reason);
+        waiters.add(onWrite);
+        waitingForWrites.set(jobId, waiters);
+        signal.addEventListener('abort', onAbort, { once: true });
+        // Subscribe before this observational read: an atomic write between the
+        // caller's snapshot and subscription must settle the same wait.
+        void readPrepareTargetJobFileUnlocked(jobPath, false).then(record => {
+          if (record) onWrite(record);
+          else finish();
+        }, finish);
+      });
+    },
     async write(record) {
       const jobPath = resolveJobPath(record.jobId);
       await withPrepareTargetJobMutationLock(jobPath, async () => {
@@ -741,15 +792,16 @@ export function createSessionHandoffPrepareTargetJobStore(input: Readonly<{
             updatedAtMs: Math.max(current.updatedAtMs, record.updatedAtMs),
           });
           assertV2Identity(current, next);
-          await writeJsonAtomic(jobPath, next);
+          await publishRecord(jobPath, next);
           return;
         }
         const parsed = SessionHandoffPrepareTargetJobRecordV1Schema.parse({
+          ...(current?.prepareTargetAuthorization ? { prepareTargetAuthorization: current.prepareTargetAuthorization } : {}),
           ...record,
           schemaVersion: SESSION_HANDOFF_PREPARE_TARGET_JOB_SCHEMA_VERSION_V1,
         });
         if (current) assertV1Identity(current, parsed);
-        await writeJsonAtomic(jobPath, parsed);
+        await publishRecord(jobPath, parsed);
       });
     },
     async read(jobId) {
@@ -757,26 +809,17 @@ export function createSessionHandoffPrepareTargetJobStore(input: Readonly<{
     },
     async findByHandoffId(handoffId) {
       await mkdir(jobsDirectory, { recursive: true });
-      const entries = await readdir(jobsDirectory);
-      const records: SessionHandoffPrepareTargetJobRecord[] = [];
-      for (const entry of entries) {
-        if (!entry.endsWith('.json')) continue;
-        const record = await readPrepareTargetJobFile(join(jobsDirectory, entry));
-        if (record) records.push(record);
-      }
+      const entries = (await readdir(jobsDirectory)).filter(entry => entry.endsWith('.json'));
+      const records = (await Promise.all(entries.map(entry => readPrepareTargetJobFile(join(jobsDirectory, entry)))))
+        .filter((record): record is SessionHandoffPrepareTargetJobRecord => record !== null);
       return selectHandoffJob(records, handoffId);
     },
     async list(input) {
       await mkdir(jobsDirectory, { recursive: true });
-      const entries = await readdir(jobsDirectory);
-      const records: SessionHandoffPrepareTargetJobRecord[] = [];
-      for (const entry of entries) {
-        if (!entry.endsWith('.json')) continue;
-        const record = await readPrepareTargetJobFile(join(jobsDirectory, entry));
-        if (!record) continue;
-        if (input?.handoffId && record.handoffId !== input.handoffId) continue;
-        records.push(record);
-      }
+      const entries = (await readdir(jobsDirectory)).filter(entry => entry.endsWith('.json'));
+      const records = (await Promise.all(entries.map(entry => readPrepareTargetJobFile(join(jobsDirectory, entry)))))
+        .filter((record): record is SessionHandoffPrepareTargetJobRecord =>
+          record !== null && (!input?.handoffId || record.handoffId === input.handoffId));
       records.sort((left, right) => right.updatedAtMs - left.updatedAtMs);
       return records;
     },
@@ -795,7 +838,7 @@ export function createSessionHandoffPrepareTargetJobStore(input: Readonly<{
             updatedAtMs: Math.max(current.updatedAtMs, nextInput.updatedAtMs),
           });
           assertV2Identity(current, next);
-          await writeJsonAtomic(jobPath, next);
+          await publishRecord(jobPath, next);
           return next;
         }
         const next = SessionHandoffPrepareTargetJobRecordV1Schema.parse({
@@ -803,7 +846,7 @@ export function createSessionHandoffPrepareTargetJobStore(input: Readonly<{
           schemaVersion: SESSION_HANDOFF_PREPARE_TARGET_JOB_SCHEMA_VERSION_V1,
         });
         assertV1Identity(current, next);
-        await writeJsonAtomic(jobPath, next);
+        await publishRecord(jobPath, next);
         return next;
       });
     },
@@ -837,7 +880,7 @@ export function createSessionHandoffPrepareTargetJobStore(input: Readonly<{
           terminal: { status: 'open' },
           targetCleanup: { status: 'not_required' },
         });
-        await writeJsonAtomic(jobPath, promoted);
+        await publishRecord(jobPath, promoted);
         return promoted;
       });
     },
@@ -857,7 +900,7 @@ export function createSessionHandoffPrepareTargetJobStore(input: Readonly<{
           schemaVersion: SESSION_HANDOFF_PREPARE_TARGET_JOB_SCHEMA_VERSION_V2,
         });
         assertPredecessorV2Transition(baseline, next);
-        await writeJsonAtomic(jobPath, next);
+        await publishRecord(jobPath, next);
         return next;
       });
     },
@@ -870,7 +913,7 @@ export function createSessionHandoffPrepareTargetJobStore(input: Readonly<{
         }
         if (current.schemaVersion === SESSION_HANDOFF_PREPARE_TARGET_JOB_SCHEMA_VERSION_V1) {
           const converted = toInterruptedLegacyTargetV2(current, nowMs);
-          await writeJsonAtomic(jobPath, converted);
+          await publishRecord(jobPath, converted);
           return converted;
         }
         if (current.prepareRecovery.status === 'awaiting_user_resume') {
@@ -910,7 +953,7 @@ export function createSessionHandoffPrepareTargetJobStore(input: Readonly<{
           },
         });
         assertV2Identity(current, next);
-        await writeJsonAtomic(jobPath, next);
+        await publishRecord(jobPath, next);
         return next;
       });
     },
@@ -990,7 +1033,7 @@ export function createSessionHandoffPrepareTargetJobStore(input: Readonly<{
           },
         });
         assertV2Identity(current, next);
-        await writeJsonAtomic(jobPath, next);
+        await publishRecord(jobPath, next);
         return {
           ok: true,
           disposition: rejoinsInterruptedAttempt ? 'replay' : 'accepted',

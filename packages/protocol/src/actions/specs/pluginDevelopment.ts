@@ -1,12 +1,17 @@
 import { PLUGIN_DEVELOPMENT_INPUT_FIELDS } from './pluginDevelopmentInputHints.js';
-import { EmptyObjectSchema } from './common.js';
 import type { PreNormalizedActionSpec } from './definition.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { PluginUpdatePolicyV1Schema } from '../../marketplace/pluginUpdatePolicyV1.js';
+import { PluginGitCommitV1Schema, PluginGitInstallSourceSchema, PluginGitSourceV1Schema } from '../../plugins/sourceSpecV1.js';
+import { RegistryItemSummaryV1Schema } from '../../registries/registryItemsV1.js';
 import { ManagedResourceDispositionV1Schema } from '../../machines/managed/managedDependencyV1.js';
-import { z } from 'zod/mini';
+import { PluginInvocationLogReadQueryV1Schema } from '../../daemon/pluginInvocationLogs.js';
+import { z } from '../../zodRuntimePolicy.js';
+import { ThemeProfileV1Schema } from '../../account/settings/themeProfiles.js';
 import { type ActionCliBindContext } from '../actionCliProjection.js';
 import { type PluginDevLoopActionIdV1 } from '../actionIds.js';
+import { PluginPublishInspectActionInputSchema, PluginPublishPrepareActionInputSchema, PluginPublishActionInputSchema,
+  PluginPublishStatusActionInputSchema, PluginPublicationActionOutputSchemas, pluginPublicationReviewedChildren } from './pluginPublication.js';
 
 
 /**
@@ -32,7 +37,7 @@ export type PluginScaffoldUiMode = z.infer<typeof PluginScaffoldUiModeSchema>;
 export const DEFAULT_PLUGIN_SCAFFOLD_UI_MODE: PluginScaffoldUiMode = 'declarative';
 
 /** Optional first-party starting shape; omission retains the generic scaffold. */
-export const PluginScaffoldTemplateSchema = lazyZodSchema(() => z.enum(['session-agent']));
+export const PluginScaffoldTemplateSchema = lazyZodSchema(() => z.enum(['session-agent', 'themes']));
 export type PluginScaffoldTemplate = z.infer<typeof PluginScaffoldTemplateSchema>;
 
 export const PluginScaffoldActionInputSchema = lazyZodSchema(() => z.strictObject({
@@ -42,7 +47,10 @@ export const PluginScaffoldActionInputSchema = lazyZodSchema(() => z.strictObjec
   name: z.string().check(z.trim(), z.minLength(1)),
   ui: z.optional(PluginScaffoldUiModeSchema),
   template: z.optional(PluginScaffoldTemplateSchema),
-}));
+  themes: z.optional(z.array(ThemeProfileV1Schema)),
+}).check(z.refine((input) => input.template === 'themes'
+  ? input.themes !== undefined && input.themes.length > 0 && input.ui === undefined
+  : input.themes === undefined)));
 
 export const PluginLocalInstallActionInputSchema = lazyZodSchema(() => z.strictObject({
   path: z.string().check(z.trim(), z.minLength(1)),
@@ -70,6 +78,7 @@ export const PluginMarketplaceInstallActionInputSchema = lazyZodSchema(() => z.s
 export const PluginInstallActionInputSchema = lazyZodSchema(() => z.union([
   PluginLocalInstallActionInputSchema,
   PluginMarketplaceInstallActionInputSchema,
+  z.strictObject({ source: PluginGitInstallSourceSchema, machineId: z.string().check(z.trim(), z.minLength(1)) }),
   z.strictObject({
     source: z.strictObject({ kind: z.literal('installed'), pluginId: z.string().check(z.trim(), z.minLength(1)) }),
     machineId: z.optional(z.string().check(z.trim(), z.minLength(1))),
@@ -84,6 +93,22 @@ export const PluginInstallCliInputSchema = lazyZodSchema(() => (<T extends z.Zod
   machineId: z.optional(z.string().check(z.trim(), z.minLength(1))),
 })));
 
+export const PluginGitPreviewActionInputSchema = lazyZodSchema(() => z.strictObject({
+  machineId: PluginMarketplaceInstallActionInputSchema.shape.machineId,
+  source: PluginGitSourceV1Schema,
+}));
+
+export const PluginGitPreviewActionOutputSchema = lazyZodSchema(() => z.strictObject({
+  ok: z.literal(true),
+  source: PluginGitSourceV1Schema,
+  resolvedCommit: PluginGitCommitV1Schema,
+  release: z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('stableRelease'), tag: z.string().check(z.minLength(1)) }),
+    z.strictObject({ kind: z.literal('defaultBranch') }),
+  ]),
+  summary: RegistryItemSummaryV1Schema,
+}));
+
 export const PluginUninstallActionInputSchema = lazyZodSchema(() => z.strictObject({
   pluginId: z.string().check(z.trim(), z.minLength(1)),
   machineId: z.optional(z.string().check(z.trim(), z.minLength(1))),
@@ -95,8 +120,12 @@ export const PluginLifecycleActionInputSchema = lazyZodSchema(() => z.strictObje
   pluginId: z.string().check(z.trim(), z.minLength(1)),
   machineId: z.optional(z.string().check(z.trim(), z.minLength(1))),
 }));
-export const PluginDisableActionInputSchema = lazyZodSchema(() => z.strictObject({
+export const PluginEnableActionInputSchema = lazyZodSchema(() => z.strictObject({
   ...PluginLifecycleActionInputSchema.shape,
+  scope: z.optional(z.enum(['account', 'machine'])),
+}));
+export const PluginDisableActionInputSchema = lazyZodSchema(() => z.strictObject({
+  ...PluginEnableActionInputSchema.shape,
   managedResourceDispositions: z.optional(z.array(ManagedResourceDispositionV1Schema)),
 }));
 export const PluginUpdatePolicyActionInputSchema = lazyZodSchema(() => z.strictObject({
@@ -128,17 +157,35 @@ export const PluginPackActionInputSchema = lazyZodSchema(() => z.strictObject({
   sdkRegistryOrigin: z.optional(z.string().check(z.trim(), z.minLength(1))),
 }));
 
-export const PluginListActionInputSchema = EmptyObjectSchema;
+/**
+ * `projection: 'summary'` answers each installed plugin without its per-contribution introspection
+ * (`contributions`), for surfaces that list plugins. Omitting it keeps the full entry.
+ */
+export const PluginListActionInputSchema = lazyZodSchema(() => z.strictObject({
+  projection: z.optional(z.enum(['summary'])),
+}));
 
 export const PluginChangeStatusActionInputSchema = lazyZodSchema(() => z.strictObject({
   pendingChangeId: z.string().check(z.trim(), z.minLength(1)),
 }));
 
+/**
+ * One bounded page of one plugin's structured invocation records on one exact
+ * Machine. The query is the daemon log reader's own query; `cursor`/`logId`
+ * from a previous page continue it. There is no follow mode: the Action reads
+ * once and returns.
+ */
+export const PluginLogsReadActionInputSchema = lazyZodSchema(() => z.strictObject({
+  ...PluginInvocationLogReadQueryV1Schema.shape,
+  machineId: z.string().check(z.trim(), z.minLength(1)),
+}));
+
 export const PluginDevLoopActionInputSchemas = {
   'plugins.scaffold': PluginScaffoldActionInputSchema,
   'plugins.install': PluginInstallActionInputSchema,
+  'plugins.git.preview': PluginGitPreviewActionInputSchema,
   'plugins.uninstall': PluginUninstallActionInputSchema,
-  'plugins.enable': PluginLifecycleActionInputSchema,
+  'plugins.enable': PluginEnableActionInputSchema,
   'plugins.disable': PluginDisableActionInputSchema,
   'plugins.rollback': PluginLifecycleActionInputSchema,
   'plugins.trust.forget': PluginLifecycleActionInputSchema,
@@ -149,11 +196,16 @@ export const PluginDevLoopActionInputSchemas = {
   'plugins.dev.typecheck': PluginAuthorActionInputSchema,
   'plugins.dev.build': PluginAuthorActionInputSchema,
   'plugins.dev.test': PluginAuthorActionInputSchema,
+  'plugins.dev.publication.inspect': PluginPublishInspectActionInputSchema,
+  'plugins.dev.publication.prepare': PluginPublishPrepareActionInputSchema,
+  'plugins.dev.publish': PluginPublishActionInputSchema,
+  'plugins.dev.publication.status': PluginPublishStatusActionInputSchema,
   'plugins.doctor': PluginDoctorActionInputSchema,
   'plugins.pack': PluginPackActionInputSchema,
   'plugins.reload': PluginReloadActionInputSchema,
   'plugins.list': PluginListActionInputSchema,
   'plugins.change.status': PluginChangeStatusActionInputSchema,
+  'plugins.logs.read': PluginLogsReadActionInputSchema,
 } as const satisfies Readonly<Record<PluginDevLoopActionIdV1, z.ZodMiniType>>;
 
 export const PluginDevLoopActionResultKindSchema = lazyZodSchema(() => z.enum([
@@ -176,6 +228,7 @@ export const PluginDevLoopActionResultKindSchema = lazyZodSchema(() => z.enum([
   'plugins_reload',
   'plugins_list',
   'plugins_change_status',
+  'plugins_logs_read',
 ]));
 
 export const PluginDevLoopPendingReviewSchema = lazyZodSchema(() => z.looseObject({
@@ -224,9 +277,36 @@ export const PluginDevLoopActionOutputSchema = lazyZodSchema(() => z.union([
   PluginDevLoopOrdinaryActionOutputSchema,
 ]));
 
+// Keep the schema projection statically discoverable by the public SDK owner.
+export const PluginDevLoopActionOutputSchemas = {
+  'plugins.scaffold': PluginDevLoopActionOutputSchema,
+  'plugins.install': PluginDevLoopActionOutputSchema,
+  'plugins.git.preview': PluginGitPreviewActionOutputSchema,
+  'plugins.uninstall': PluginDevLoopActionOutputSchema,
+  'plugins.enable': PluginDevLoopActionOutputSchema,
+  'plugins.disable': PluginDevLoopActionOutputSchema,
+  'plugins.rollback': PluginDevLoopActionOutputSchema,
+  'plugins.trust.forget': PluginDevLoopActionOutputSchema,
+  'plugins.update_policy.set': PluginDevLoopActionOutputSchema,
+  'plugins.dev.submit': PluginDevLoopActionOutputSchema,
+  'plugins.dev.unregister': PluginDevLoopActionOutputSchema,
+  'plugins.dev.install': PluginDevLoopActionOutputSchema,
+  'plugins.dev.typecheck': PluginDevLoopActionOutputSchema,
+  'plugins.dev.build': PluginDevLoopActionOutputSchema,
+  'plugins.dev.test': PluginDevLoopActionOutputSchema,
+  ...PluginPublicationActionOutputSchemas,
+  'plugins.doctor': PluginDevLoopActionOutputSchema,
+  'plugins.pack': PluginDevLoopActionOutputSchema,
+  'plugins.reload': PluginDevLoopActionOutputSchema,
+  'plugins.list': PluginDevLoopActionOutputSchema,
+  'plugins.change.status': PluginDevLoopActionOutputSchema,
+  'plugins.logs.read': PluginDevLoopActionOutputSchema,
+} as const satisfies Readonly<Record<PluginDevLoopActionIdV1, z.ZodMiniType>>;
+
 export const PLUGIN_DEV_LOOP_ACTION_TITLES: Readonly<Record<PluginDevLoopActionIdV1, string>> = Object.freeze({
   'plugins.scaffold': 'Scaffold plugin',
   'plugins.install': 'Install plugin',
+  'plugins.git.preview': 'Preview a Git plugin',
   'plugins.uninstall': 'Uninstall plugin',
   'plugins.enable': 'Enable plugin',
   'plugins.disable': 'Disable plugin',
@@ -239,19 +319,25 @@ export const PLUGIN_DEV_LOOP_ACTION_TITLES: Readonly<Record<PluginDevLoopActionI
   'plugins.dev.typecheck': 'Typecheck plugin',
   'plugins.dev.build': 'Build plugin',
   'plugins.dev.test': 'Test plugin',
+  'plugins.dev.publication.inspect': 'Inspect plugin publication',
+  'plugins.dev.publication.prepare': 'Prepare plugin publication',
+  'plugins.dev.publish': 'Publish plugin',
+  'plugins.dev.publication.status': 'Check plugin publication',
   'plugins.doctor': 'Diagnose plugin',
   'plugins.pack': 'Pack plugin',
   'plugins.reload': 'Reload plugin',
   'plugins.list': 'List plugins',
   'plugins.change.status': 'Get plugin change status',
+  'plugins.logs.read': 'Read plugin logs',
 });
 
 export const PLUGIN_DEV_LOOP_ACTION_DESCRIPTIONS: Readonly<Record<PluginDevLoopActionIdV1, string>> = Object.freeze({
   'plugins.scaffold': 'Create a local plugin scaffold from the first-party template.',
   'plugins.install': 'Request approval to install and trust an exact marketplace or local plugin; the daemon retains custody of the install effect.',
+  'plugins.git.preview': 'Read the resolved Git revision and plugin content on the selected Machine before install review.',
   'plugins.uninstall': 'Remove a plugin installed from a local folder on a machine.',
-  'plugins.enable': 'Enable an installed and trusted plugin through its machine lifecycle owner.',
-  'plugins.disable': 'Disable an installed plugin, preserving the daemon’s retained-resource review.',
+  'plugins.enable': 'Enable a plugin for the Account or this Machine. Machine scope is the default.',
+  'plugins.disable': 'Disable a plugin for the Account or this Machine, preserving retained data and resource review. Machine scope is the default.',
   'plugins.rollback': 'Restore the previous installed plugin version through its machine lifecycle owner.',
   'plugins.trust.forget': 'Remove the machine’s retained trust for an installed plugin.',
   'plugins.update_policy.set': 'Change whether an installed plugin admits explicit updates.',
@@ -261,11 +347,16 @@ export const PLUGIN_DEV_LOOP_ACTION_DESCRIPTIONS: Readonly<Record<PluginDevLoopA
   'plugins.dev.typecheck': 'Run the managed TypeScript check for an external plugin-author source.',
   'plugins.dev.build': 'Build an external plugin-author source through the managed runtime.',
   'plugins.dev.test': 'Run the external plugin-author test command through the managed runtime.',
+  'plugins.dev.publication.inspect': 'Read the selected project, public registry profiles and published version history.',
+  'plugins.dev.publication.prepare': 'Prepare the reviewed plugin metadata and archive for publication.',
+  'plugins.dev.publish': 'Publish a reviewed plugin archive publicly to npm and perform explicitly selected GitHub effects.',
+  'plugins.dev.publication.status': 'Check one exact package version and archive integrity without uploading or retrying.',
   'plugins.doctor': 'Evaluate and diagnose an external plugin-author source.',
   'plugins.pack': 'Validate and package a local plugin into an installable archive.',
   'plugins.reload': 'Load a plugin you are developing again, so your latest changes take effect.',
-  'plugins.list': 'List installed plugins plus daemon-owned pending changes with the issued ids needed to rejoin them.',
+  'plugins.list': 'List installed plugins plus daemon-owned pending changes with the issued ids needed to rejoin them. Pass projection "summary" to omit each plugin\'s per-contribution detail.',
   'plugins.change.status': 'Read one daemon-issued pending plugin change without creating or deciding it.',
+  'plugins.logs.read': 'Read one page of a plugin\'s structured invocation logs on one Machine, optionally narrowed to one invocation or correlation id. Pass the returned cursor and logId to read the next page.',
 });
 
 /**
@@ -283,6 +374,7 @@ export const PLUGIN_DEV_LOOP_APPROVAL_SUMMARIES: Readonly<Partial<Record<PluginD
   'plugins.dev.typecheck': (subject) => `Typecheck the plugin in ${subject}`,
   'plugins.dev.build': (subject) => `Build the plugin in ${subject}`,
   'plugins.dev.test': (subject) => `Run the tests of the plugin in ${subject}`,
+  'plugins.dev.publish': (subject) => `Publish the reviewed plugin in ${subject} publicly to npm and perform the selected GitHub effects`,
   'plugins.doctor': (subject) => `Diagnose the plugin in ${subject}`,
   'plugins.pack': (subject) => `Package the plugin in ${subject} into an installable archive`,
   'plugins.reload': (subject) => `Reload ${subject} so its latest changes take effect`,
@@ -300,7 +392,10 @@ export function readPluginDevLoopApprovalSubject(input: unknown): string | null 
 
 export function createPluginDevLoopActionSpec(actionId: PluginDevLoopActionIdV1): PreNormalizedActionSpec {
   const describeApproval = PLUGIN_DEV_LOOP_APPROVAL_SUMMARIES[actionId];
-  const isRead = actionId === 'plugins.list' || actionId === 'plugins.change.status';
+  const isRead = actionId === 'plugins.list' || actionId === 'plugins.change.status' || actionId === 'plugins.logs.read' || actionId === 'plugins.git.preview'
+    || actionId === 'plugins.dev.publication.inspect' || actionId === 'plugins.dev.publication.status';
+  const isPublication = actionId === 'plugins.dev.publish' || actionId.startsWith('plugins.dev.publication.');
+  const isPreparation = actionId === 'plugins.dev.publication.prepare';
   const isLifecycle = actionId === 'plugins.enable' || actionId === 'plugins.disable' || actionId === 'plugins.rollback'
     || actionId === 'plugins.trust.forget' || actionId === 'plugins.update_policy.set';
   const isInspectorUiAction = actionId === 'plugins.list'
@@ -308,16 +403,25 @@ export function createPluginDevLoopActionSpec(actionId: PluginDevLoopActionIdV1)
     || actionId === 'plugins.uninstall'
     || isLifecycle
     || actionId === 'plugins.install'
+    || actionId === 'plugins.git.preview'
     || actionId === 'plugins.reload'
     || actionId === 'plugins.change.status'
     || actionId === 'plugins.dev.submit'
     || actionId === 'plugins.dev.unregister'
     || actionId === 'plugins.dev.test'
-    || actionId === 'plugins.pack';
+    || actionId === 'plugins.pack'
+    || isPublication;
   const inputSchema = PluginDevLoopActionInputSchemas[actionId];
 
   return {
-    id: actionId, approval: isRead
+    id: actionId, executionPlacement: 'machine',
+    ...(actionId === 'plugins.enable' || actionId === 'plugins.disable' ? {
+      executionPlacementForInput: (input: unknown) => (actionId === 'plugins.disable'
+        ? PluginDisableActionInputSchema.parse(input) : PluginEnableActionInputSchema.parse(input)).scope === 'account'
+        ? 'account' as const : 'machine' as const,
+    } : {}),
+    originalExecution: { daemonIngressSurfaces: ['cli', 'ui'] },
+    approval: isRead
       ? { result: 'required' }
       : { result: 'optional', flow: 'deferred' },
     title: PLUGIN_DEV_LOOP_ACTION_TITLES[actionId],
@@ -329,7 +433,7 @@ export function createPluginDevLoopActionSpec(actionId: PluginDevLoopActionIdV1)
       const subject = readPluginDevLoopApprovalSubject(input);
       return subject ? describeApproval(subject) : null;
     } } } : {}),
-    safety: isRead ? 'safe' : 'danger',
+    safety: isRead || isPreparation ? 'safe' : 'danger',
     placements: [],
     bindings: {
       mcpToolName: actionId.replaceAll('.', '_'),
@@ -344,6 +448,9 @@ export function createPluginDevLoopActionSpec(actionId: PluginDevLoopActionIdV1)
       rpc: false,
     },
     sideEffectClass: actionId === 'plugins.uninstall' || actionId === 'plugins.trust.forget' ? 'danger' : isRead ? 'read' : 'write',
+    ...(isPreparation ? { approvalPolicy: { uiConfirmation: 'direct' as const } } : {}),
+    ...(actionId === 'plugins.dev.publish' ? { approvalPolicy: { agentDefault: 'egress' as const, uiConfirmation: 'policy' as const }, irreversible: true as const } : {}),
+    ...(actionId === 'plugins.dev.publish' ? { hostReviewedChildren: pluginPublicationReviewedChildren } : {}),
     ...(actionId === 'plugins.reload' || actionId === 'plugins.scaffold' || isLifecycle && actionId !== 'plugins.trust.forget'
       ? { approvalPolicy: { uiConfirmation: 'direct' as const } } : {}),
     ...(actionId === 'plugins.uninstall' || actionId === 'plugins.trust.forget' ? { approvalPolicy: { uiConfirmation: 'policy' as const } } : {}),
@@ -415,7 +522,7 @@ export function createPluginDevLoopActionSpec(actionId: PluginDevLoopActionIdV1)
         flagAliases: [{ path: 'machineId', aliases: ['--machine'] }],
       },
     } : {}),
-    outputSchema: PluginDevLoopActionOutputSchema,
+    outputSchema: PluginDevLoopActionOutputSchemas[actionId],
     inputSchema,
     inputHints: { fields: PLUGIN_DEVELOPMENT_INPUT_FIELDS[actionId] },
   };

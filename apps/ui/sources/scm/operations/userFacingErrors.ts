@@ -1,12 +1,21 @@
 import type { ScmOperationErrorCode } from '@happier-dev/protocol/scm';
 import { classifyScmOperationErrorCode, mapGitScmErrorCode, SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm';
 import { t } from '@/text';
+import { describeActionExecutionPrerequisite } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 export function getScmUserFacingError(input: {
     errorCode?: ScmOperationErrorCode;
+    actionErrorCode?: string;
     error?: string;
     fallback: string;
+    /**
+     * What the operation carried, when its copy differs: a sent message names the conversation to check; a pull
+     * request read that finds nothing names the pull request, not a remote.
+     */
+    subject?: 'message' | 'pullRequest';
 }): string {
+    const prerequisite = describeActionExecutionPrerequisite(input.actionErrorCode);
+    if (prerequisite) return prerequisite.message;
     const rawError = input.error?.toLowerCase() ?? '';
     const rawFallback = input.fallback.toLowerCase();
     switch (input.errorCode) {
@@ -32,6 +41,8 @@ export function getScmUserFacingError(input: {
                 return 'Another source control operation is in progress (working copy lock). Wait for it to finish and try again.';
             }
             return 'Diff changed, refresh and reselect your lines.';
+        case SCM_OPERATION_ERROR_CODES.COMMIT_IDENTITY_REQUIRED:
+            return t('errors.scmCommitIdentityRequired');
         case SCM_OPERATION_ERROR_CODES.COMMIT_REQUIRED:
             return 'Commit included changes before continuing.';
         case SCM_OPERATION_ERROR_CODES.CONFLICTING_WORKTREE:
@@ -56,11 +67,16 @@ export function getScmUserFacingError(input: {
             }
             return 'Remote rejected the update (for example by server policy or pre-receive hook).';
         case SCM_OPERATION_ERROR_CODES.REMOTE_NOT_FOUND:
-            return 'The selected remote was not found in this repository.';
+            return input.subject === 'pullRequest'
+                ? t('errors.scmPullRequestNotFound')
+                : 'The selected remote was not found in this repository.';
         case SCM_OPERATION_ERROR_CODES.FEATURE_UNSUPPORTED:
             return 'This operation is not supported by the active source control backend.';
         case SCM_OPERATION_ERROR_CODES.BACKEND_UNAVAILABLE:
             return 'The active source control backend is unavailable.';
+        case SCM_OPERATION_ERROR_CODES.COMMAND_OUTCOME_UNKNOWN:
+            // The command was dispatched but its reply was lost: say so, never the raw code, and never claim it failed.
+            return input.subject === 'message' ? t('errors.scmMessageOutcomeUnknown') : t('errors.scmOutcomeUnknown');
         case SCM_OPERATION_ERROR_CODES.COMMAND_FAILED:
             if (looksLikeLockContention(rawError, rawFallback)) {
                 return 'Another source control operation is in progress (working copy lock). Wait for it to finish and try again.';

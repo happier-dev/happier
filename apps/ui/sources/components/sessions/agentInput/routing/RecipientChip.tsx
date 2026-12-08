@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Pressable, View } from 'react-native';
 
-import type { ParticipantRecipientV1 } from '@happier-dev/protocol';
+import type { ParticipantRecipientV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 
 import type { AgentInputExtraActionChipRenderContext } from '@/components/sessions/agentInput/agentInputContracts';
 import type { SessionParticipantTarget } from '@/sync/domains/session/participants/participantTargets';
@@ -9,7 +9,7 @@ import { AgentInputSelectionListPopover } from '@/components/sessions/agentInput
 import type { SelectionListStep } from '@/components/ui/selectionList';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { buildRecipientMultiSelectRootStep, buildRecipientRootStep } from '../definitions/createRecipientActionChip';
 import { Icon } from '@/components/ui/icons/Icon';
 import { AGENT_INPUT_CHIP_ICON_SIZE_PX, AGENT_INPUT_CHIP_ICON_STYLE } from '@/components/sessions/agentInput/definitions/agentInputChipIconMetrics';
@@ -21,13 +21,23 @@ import {
 import type { RecipientMultiSelectModel } from './recipientMultiSelectModel';
 
 const stylesheet = StyleSheet.create((theme) => ({
+    // A recipient's name is the caller's text and can be long: the chip never outgrows the rail it sits in,
+    // its label ellipsizes instead of running under the trailing accessory.
     anchor: {
         alignSelf: 'flex-start',
+        maxWidth: '100%',
+        minWidth: 0,
+        flexShrink: 1,
     },
     chipRow: {
         flexDirection: 'row',
         alignItems: 'center',
         gap: theme.space.s6,
+        minWidth: 0,
+        flexShrink: 1,
+    },
+    label: {
+        flexShrink: 1,
     },
 }));
 
@@ -42,6 +52,7 @@ type SingleRecipientChipProps = Readonly<{
 /** Several recipients at once from a caller-owned controlled model (a Discussion's participants, C3 DISC-18). */
 type MultiRecipientChipProps = Readonly<{
     multi: RecipientMultiSelectModel<unknown>;
+    onIntent?: () => void;
     ctx: AgentInputExtraActionChipRenderContext;
 }>;
 
@@ -52,11 +63,12 @@ export function RecipientChip(props: RecipientChipProps) {
     return 'multi' in props ? <MultiRecipientChip {...props} /> : <SingleRecipientChip {...props} />;
 }
 
-/** The chip text for several recipients: none is plain "To"; two read whole; more read "Ana +2". */
-export function resolveRecipientMultiSelectLabel(model: Pick<RecipientMultiSelectModel<unknown>, 'targets' | 'selectedIds'>): string {
+/** The chip text for several recipients: none is everyone ("To: Everyone"); two read whole; more read "Ana +2". */
+export function resolveRecipientMultiSelectLabel(model: Pick<RecipientMultiSelectModel<unknown>, 'targets' | 'selectedIds' | 'summaryLabel'>): string {
+    if (model.summaryLabel) return model.summaryLabel;
     const selected = new Set(model.selectedIds);
     const labels = model.targets.filter((target) => selected.has(target.id)).map((target) => target.label);
-    if (labels.length === 0) return t('session.participants.to');
+    if (labels.length === 0) return t('session.participants.cardTo', { label: t('session.participants.everyone') });
     const label = labels.length <= 2 ? labels.join(', ')
         : t('session.collaboration.discussion.controls.recipientsMore', { first: labels[0]!, count: labels.length - 1 });
     return t('session.participants.cardTo', { label });
@@ -65,30 +77,44 @@ export function resolveRecipientMultiSelectLabel(model: Pick<RecipientMultiSelec
 const MultiRecipientChip = React.memo(function MultiRecipientChip(props: MultiRecipientChipProps) {
     const [open, setOpen] = React.useState(false);
     const anchorRef = React.useRef<React.ElementRef<typeof View> | null>(null);
+    const { theme } = useUnistyles();
     const { multi } = props;
     const label = resolveRecipientMultiSelectLabel(multi);
+    const accessibilityLabel = multi.summaryDetail ? `${label} · ${multi.summaryDetail}` : label;
     const selection = React.useMemo(() => ({ kind: 'multiple' as const, selectedIds: new Set(multi.selectedIds) }), [multi.selectedIds]);
     const rootStep = React.useMemo(() => buildRecipientMultiSelectRootStep(multi), [multi]);
-    if (multi.targets.length === 0 && multi.selectedIds.length === 0) return null;
+    if (!props.onIntent && multi.targets.length === 0 && multi.selectedIds.length === 0) return null;
     return (
         <>
             <View ref={anchorRef} collapsable={false} style={stylesheet.anchor}>
                 <Pressable
                     testID="agent-input-recipient-chip"
-                    onPress={() => setOpen((v) => !v)}
+                    onPress={() => {
+                        if (!open) props.onIntent?.();
+                        setOpen(!open);
+                    }}
                     style={({ pressed }) => props.ctx.chipStyle(Boolean(pressed))}
                     accessibilityRole="button"
-                    accessibilityLabel={label}
+                    accessibilityLabel={accessibilityLabel}
                 >
                     <View style={stylesheet.chipRow}>
                         <Icon name="navigation-arrow" size={AGENT_INPUT_CHIP_ICON_SIZE_PX} color={props.ctx.iconColor} style={AGENT_INPUT_CHIP_ICON_STYLE} />
-                        {props.ctx.showLabel ? <Text numberOfLines={1} style={props.ctx.textStyle}>{label}</Text> : null}
+                        {/* The header line names who the message goes to: the count reads in primary ink, the detail quiet. */}
+                        {props.ctx.showLabel ? (
+                            <Text numberOfLines={1} style={[props.ctx.textStyle, stylesheet.label, { color: theme.colors.text.primary }]}>
+                                {label}
+                                {multi.summaryDetail ? (
+                                    <Text style={{ color: theme.colors.text.tertiary }}>{` · ${multi.summaryDetail}`}</Text>
+                                ) : null}
+                            </Text>
+                        ) : null}
                     </View>
                 </Pressable>
             </View>
             <AgentInputSelectionListPopover
                 open={open}
-                anchorRef={props.ctx.popoverAnchorRef ?? anchorRef}
+                // The list grows from the chip on the header line, not from the card's edge (lab bc To list).
+                anchorRef={anchorRef}
                 rootStep={rootStep}
                 selection={selection}
                 // Rows toggle through their own onSelect; a multiple choice never closes the picker.
@@ -141,7 +167,7 @@ const SingleRecipientChip = React.memo(function SingleRecipientChip(props: Singl
                     <View style={styles.chipRow}>
                         <Icon name="navigation-arrow" size={AGENT_INPUT_CHIP_ICON_SIZE_PX} color={props.ctx.iconColor} style={AGENT_INPUT_CHIP_ICON_STYLE} />
                         {props.ctx.showLabel ? (
-                            <Text numberOfLines={1} style={props.ctx.textStyle}>
+                            <Text numberOfLines={1} style={[props.ctx.textStyle, styles.label]}>
                                 {t('session.participants.cardTo', { label: selectedLabel })}
                             </Text>
                         ) : null}

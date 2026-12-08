@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { UsageRecapComposeResult } from '@happier-dev/protocol/usage/usageRecap';
+import { addUsageMeasuredTokens, createEmptyUsageTokens } from '@happier-dev/protocol/usage/usageAggregation';
 
 vi.mock('@/text', async () =>
   (await import('@/dev/testkit/mocks/text')).createTextModuleMock(),
@@ -46,6 +47,93 @@ function composed(
 }
 
 describe('private stat card model', () => {
+  it('qualifies public measured totals while keeping share-only exports free of token provenance', async () => {
+    const { buildUsageStatCardModel } = await import('./usageStatCardModel');
+    const { UsageRecapComposeResultSchema } = await import('@happier-dev/protocol/usage/usageRecap');
+    const { t } = await import('@/text');
+    const result = (facts: object) => UsageRecapComposeResultSchema.parse({ ...composed(['tokens', 'agentMix'], {}),
+      source: 'public_profile', publicSnapshot: { v: 1, computedAtMs: periodEnd,
+        period: { startMs: periodStart, endMs: periodEnd, timeZoneOffsetMinutes: 120 },
+        coverage: { status: 'partial', method: 'runtime' }, fieldCoverage: {}, facts } });
+    const shared = result({ tokens: 1713, tokensFromParts: true,
+      agentMix: [{ agentId: 'codex', share: 1, tokens: 1713, tokensFromParts: true,
+        coverage: { status: 'partial', method: 'runtime' } }] });
+    const shareOnly = result({ agentMix: [{ agentId: 'codex', share: 1,
+      coverage: { status: 'partial', method: 'runtime' } }] });
+    if (shared.kind !== 'composed' || shareOnly.kind !== 'composed') throw new Error('Expected composed fixture');
+    const model = buildUsageStatCardModel(shared);
+    expect.soft(model.headline?.unit).toContain(t('usage.board.page.tokensFromParts'));
+    expect.soft(model.mixGroups[0]).toMatchObject({ totalTokens: 1713, tokensFromParts: true });
+    const hidden = buildUsageStatCardModel(shareOnly);
+    expect(hidden.headline).toBeNull();
+    expect(hidden.mixGroups[0]?.totalTokens).toBeNull();
+    expect(hidden.mixGroups[0]?.tokensFromParts).toBeFalsy();
+  });
+  it('retains the measured-floor qualifier for scalar mix totals and observed peaks', async () => {
+    const { buildUsageStatCardModel } = await import('./usageStatCardModel');
+    const { t } = await import('@/text');
+    const model = buildUsageStatCardModel(composed(['agentMix', 'highlights'], {
+      agentMix: [{ agentId: 'codex', tokens: 1713, tokensFromParts: true, events: 1 }],
+      highlights: [{ kind: 'observed_peak', bucketStartMs: periodStart, bucketEndMs: periodEnd,
+        tokens: 1713, tokensFromParts: true }],
+    }));
+    expect.soft(model.mixGroups[0]).toMatchObject({ totalTokens: 1713, tokensFromParts: true });
+    expect(model.stats.find(stat => stat.id === 'observedPeak')?.label).toContain(t('usage.board.page.tokensFromParts'));
+  });
+  it('uses the Recap coverage bound on the share total without repeating parts copy', async () => {
+    const { buildUsageStatCardModel } = await import('./usageStatCardModel');
+    const { t } = await import('@/text');
+    const recap = composed(['tokens', 'agentMix'], { tokens,
+      agentMix: [{ agentId: 'codex', tokens: tokens.total, tokensFromParts: true, events: 1 }] });
+    const model = buildUsageStatCardModel({ ...recap, coverage: { ...recap.coverage,
+      accounting: { status: 'partial', reasons: ['incomplete_history'], missingDimensions: [],
+        range: { complete: false }, ranked: [] } } });
+    // "At least" travels beside the figure, set small with it, so the headline figure is the number alone (82 R2, #13).
+    expect(model.headline?.qualifier).toBe(t('usage.board.page.atLeast'));
+    expect(model.headline?.value).not.toContain(t('usage.board.page.atLeast'));
+    expect(model.headline?.unit).toBe(t('usage.board.recap.tokensUnit'));
+  });
+  it('shows measured token parts and their provenance without inventing a cache share', async () => {
+    const { buildUsageStatCardModel } = await import('./usageStatCardModel');
+    const { formatTokenCount } = await import('@/utils/format/usageNumbers');
+    const { t } = await import('@/text');
+    const parts = { input: 1710, output: 3, reasoning: null, cacheRead: null, cacheWrite: null, total: null };
+    const model = buildUsageStatCardModel(composed(['tokens', 'cache', 'dollars'], {
+      tokens: parts, cache: { readTokens: 5, writeTokens: null },
+      dollars: { basis: 'auto', selected: null, facts: [{ kind: 'unpriced', amountUsd: null,
+        currency: 'USD', tokens: parts, eventCount: 1, asOfMs: periodEnd, complete: false }] },
+    }));
+    expect(model.headline).toMatchObject({ value: formatTokenCount(1713) });
+    expect(model.headline?.unit).toContain(t('usage.board.page.tokensFromParts'));
+    expect(model.stats.find(stat => stat.id === 'dollars')?.value).toContain(formatTokenCount(1713));
+    expect(model.stats.filter(stat => stat.id === 'cacheShare')).toEqual([]);
+  });
+  it('omits zero and unknown cache measurements without inventing their share or mix volume', async () => {
+    const { buildUsageStatCardModel } = await import('./usageStatCardModel');
+    const model = buildUsageStatCardModel(composed(['tokens', 'cache', 'agentMix'], {
+      tokens: { ...tokens, total: 100 }, cache: { readTokens: 0, writeTokens: null },
+      agentMix: [{ tokens: null, events: 1, agentId: 'codex' }],
+    }));
+    expect(model.stats.filter(stat => stat.id === 'cacheShare')).toEqual([]);
+    expect(model.stats.filter(stat => stat.id === 'cacheReadTokens' || stat.id === 'cacheWriteTokens')).toEqual([]);
+    expect(model.mixGroups[0]).toMatchObject({ totalTokens: null, rows: [] });
+  });
+  it('omits an exact cache share when a mixed population includes measured token parts', async () => {
+    const { buildUsageStatCardModel } = await import('./usageStatCardModel');
+    const measured = addUsageMeasuredTokens(
+      { ...createEmptyUsageTokens(), input: 100, total: 100 },
+      { ...createEmptyUsageTokens(), input: 250, cacheRead: 50 },
+    );
+    const model = buildUsageStatCardModel(composed(['tokens', 'cache'], {
+      tokens: measured, cache: { readTokens: 50, writeTokens: null },
+    }));
+    expect(model.headline?.value).toBe('400');
+    expect(model.stats.filter(stat => stat.id === 'cacheShare')).toEqual([]);
+    const exact = buildUsageStatCardModel(composed(['tokens', 'cache'], {
+      tokens: { ...measured, total: 400, measured: undefined }, cache: { readTokens: 50, writeTokens: null },
+    }));
+    expect(exact.stats.find(stat => stat.id === 'cacheShare')?.value).toBe('13%');
+  });
   it('renders public shares and independent figures without inventing private amounts or elapsed time', async () => {
     const { buildUsageStatCardModel } = await import('./usageStatCardModel');
     const { UsageRecapComposeResultSchema } = await import('@happier-dev/protocol/usage/usageRecap');
@@ -95,15 +183,15 @@ describe('private stat card model', () => {
     const cache = buildUsageStatCardModel(composed(['cache'], { cache: { readTokens: 12345, writeTokens: 6789 } }));
     expect(cache.headline).toBeNull();
     expect(cache.stats).toEqual(expect.arrayContaining([
-      expect.objectContaining({ id: 'cacheReadTokens', value: '12.3k' }),
-      expect.objectContaining({ id: 'cacheWriteTokens', value: '6.8k' }),
+      expect.objectContaining({ id: 'cacheReadTokens', value: '12.3K' }),
+      expect.objectContaining({ id: 'cacheWriteTokens', value: '6.8K' }),
     ]));
     const highlights = buildUsageStatCardModel(composed(['highlights'], { highlights: [
       { kind: 'observed_peak', bucketStartMs: periodStart, bucketEndMs: periodStart + 86400000, tokens: 12345 },
       { kind: 'linked_outcomes', count: 7 },
     ] }));
     expect(highlights.stats).toEqual(expect.arrayContaining([
-      expect.objectContaining({ id: 'observedPeak', value: '12.3k' }),
+      expect.objectContaining({ id: 'observedPeak', value: '12.3K' }),
       expect.objectContaining({ id: 'highlightOutcomes', value: '7' }),
     ]));
   });

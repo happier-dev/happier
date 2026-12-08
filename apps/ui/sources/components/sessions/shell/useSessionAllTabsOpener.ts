@@ -12,6 +12,7 @@ import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { buildServerScopedSessionKey, moveSessionMruEntryToFront } from '@/sync/domains/session/navigation/sessionNavigationOrder';
 import { resolveSessionSwitcherRecentPool } from '@/sync/domains/session/navigation/sessionSwitcherOrder';
+import { readSessionMruOrder } from '@/sync/domains/session/navigation/recentSessions';
 import { storage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -46,6 +47,7 @@ export function buildSessionAllTabsSections(params: Readonly<{
 }
 
 type PhoneTabs = ReturnType<typeof usePhoneWorkspaceTabs>;
+const NO_DEMANDED_TABS: ReadonlySet<string> = new Set();
 
 export type SessionAllTabsSnapshot = Readonly<{
     currentKey: string;
@@ -66,7 +68,7 @@ export function readSessionAllTabs(params: Readonly<{
         tabId: tab.id,
         sessionKey: tab.session ? buildServerScopedSessionKey(tab.session.sessionId, tab.session.serverId) : null,
     }));
-    const mru = state.localSettings.sessionMruOrderV1;
+    const mru = readSessionMruOrder();
     const extra = [
         ...(session.serverId ? [{ sessionId: session.sessionId, serverId: session.serverId }] : []),
         ...tabs.flatMap(tab => tab.session?.serverId ? [{ sessionId: tab.session.sessionId, serverId: tab.session.serverId }] : []),
@@ -126,7 +128,9 @@ export function useSessionAllTabsPage(session: Readonly<{ sessionId: string; ser
     done: () => void;
 }> {
     const router = useRouter();
-    const phoneTabs = usePhoneWorkspaceTabs();
+    // The cards are one snapshot read when the page opens (below), so content demanded after that is never
+    // shown here: the page demands none and names tabs from content already held or their saved titles.
+    const phoneTabs = usePhoneWorkspaceTabs(NO_DEMANDED_TABS);
     const navigateToSession = useNavigateToSession();
     const [snapshot] = React.useState(() => readSessionAllTabs({ session, phoneTabs }));
     const latest = React.useRef({ phoneTabs, navigateToSession });

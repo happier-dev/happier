@@ -1,11 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     FeaturesResponseSchema,
-    PEER_MEDIATION_RECEIPTS,
+    type FeaturesResponse} from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import {
+    PEER_MEDIATION_RECEIPTS} from '@happier-dev/protocol/machines/peer/mediation/receipts';
+import {
     MACHINE_LIVE_STREAM_RELAY_AUTHORIZATION_AUDIENCE_V1,
-    type FeaturesResponse,
     type MachineLiveStreamRelayAuthorizationV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
 
 const getReadyServerFeaturesSpy = vi.hoisted(() => vi.fn());
 const TOKEN_A = 'header.eyJzdWIiOiJhY2NvdW50LTEifQ.signature';
@@ -34,18 +36,18 @@ vi.mock('@/sync/http/client', () => ({
     },
 }));
 
-vi.mock('@/auth/storage/tokenStorage', () => ({
-    TokenStorage: {
-        getCredentialsForServerUrl: (...args: unknown[]) => getCredentialsForServerUrlSpy(...args),
-    },
-    isLegacyAuthCredentials: (credentials: unknown) => Boolean(
-        credentials
-        && typeof credentials === 'object'
-        && typeof (credentials as { secret?: unknown }).secret === 'string',
-    ),
-}));
+vi.mock('@/auth/storage/tokenStorage', async (importOriginal) => {
+    const { createTokenStorageModuleMock } = await import('@/dev/testkit/mocks/tokenStorage');
+    return createTokenStorageModuleMock({
+        importOriginal,
+        tokenStorage: {
+            getCredentialsForServerUrl: (...args: unknown[]) => getCredentialsForServerUrlSpy(...args),
+        },
+    });
+});
 
-vi.mock('@/sync/domains/server/serverRuntime', () => ({
+vi.mock('@/sync/domains/server/serverRuntime', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/sync/domains/server/serverRuntime')>(),
     getActiveServerSnapshot: (...args: unknown[]) => getActiveServerSnapshotSpy(...args),
 }));
 vi.mock('@/sync/runtime/orchestration/connectionManager', () => ({
@@ -71,7 +73,8 @@ function findServerProfileTestDouble(idRaw: unknown): { id: string; serverUrl: s
     )) ?? null;
 }
 
-vi.mock('@/sync/domains/server/serverProfiles', () => ({
+vi.mock('@/sync/domains/server/serverProfiles', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/sync/domains/server/serverProfiles')>(),
     areServerProfileIdentifiersEquivalent: (left: unknown, right: unknown) => {
         const leftId = normalizeServerProfileTestId(left);
         const rightId = normalizeServerProfileTestId(right);
@@ -108,6 +111,7 @@ vi.mock('@/sync/domains/state/storage', () => {
     return {
         storage,
         getStorage: () => storage,
+        useStorage: storage,
     };
 });
 
@@ -186,8 +190,7 @@ async function importProductionRoute() {
     return await import('./productionRoute');
 }
 
-describe('production peer mediation live-stream route adapter', () => {
-    beforeEach(() => {
+function resetRouteBoundary() {
         getReadyServerFeaturesSpy.mockReset();
         getCredentialsForServerUrlSpy.mockReset();
         getActiveServerSnapshotSpy.mockReset();
@@ -211,7 +214,14 @@ describe('production peer mediation live-stream route adapter', () => {
             request: activeRequest,
             release: async () => {},
         }));
-    });
+}
+
+// Install the existing Home boundary before collecting the real route graph.
+resetRouteBoundary();
+await importProductionRoute();
+
+describe('production peer mediation live-stream route adapter', () => {
+    beforeEach(resetRouteBoundary);
 
     it('applies the canonical stream gate before minting an otherwise enabled relay', async () => {
         const features = createFeaturePayload();
@@ -437,6 +447,7 @@ describe('production peer mediation live-stream route adapter', () => {
     // different tab (a divergent `viewerSocketId`) must not produce a usable start request.
     it('rejects a minted grant whose viewerSocketId diverges from the relay request', async () => {
         const relayAuthorization = createRelayAuthorization();
+        let mintedViewerSocketId = 'viewer-socket-1';
         const fetchSpy = vi.fn(async (url: RequestInfo | URL) => {
             const parsed = new URL(String(url));
             if (parsed.pathname === '/v1/machines/peer/mediation/route-grants') {
@@ -445,7 +456,7 @@ describe('production peer mediation live-stream route adapter', () => {
                     receipt: PEER_MEDIATION_RECEIPTS.routeGrantMinted,
                     relayAuthorization: {
                         ...relayAuthorization,
-                        payload: { ...relayAuthorization.payload, viewerSocketId: 'viewer-socket-OTHER' },
+                        payload: { ...relayAuthorization.payload, viewerSocketId: mintedViewerSocketId },
                     },
                 });
             }
@@ -456,7 +467,7 @@ describe('production peer mediation live-stream route adapter', () => {
         const module = await importProductionRoute();
         if ('importError' in module) throw module.importError;
 
-        await expect(module.startProductionMachineLiveStream({
+        const startStream = () => module.startProductionMachineLiveStream({
             serverId: 'server-a',
             sourceMachineId: 'machine_source',
             targetMachineId: 'machine_target',
@@ -471,6 +482,18 @@ describe('production peer mediation live-stream route adapter', () => {
                 maxDurationMs: 60_000,
                 maxTotalBytes: 128_000,
             },
-        })).rejects.toThrow();
+        });
+        await expect(startStream()).resolves.toMatchObject({
+            ok: true,
+            startRequest: { viewerSocketId: 'viewer-socket-1' },
+        });
+
+        mintedViewerSocketId = 'viewer-socket-OTHER';
+        await expect(startStream()).rejects.toMatchObject({
+            issues: expect.arrayContaining([expect.objectContaining({
+                code: 'custom',
+                path: ['authorization', 'payload', 'viewerSocketId'],
+            })]),
+        });
     });
 });

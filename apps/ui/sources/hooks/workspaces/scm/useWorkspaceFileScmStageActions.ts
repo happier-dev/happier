@@ -13,10 +13,10 @@ import { getScmUserFacingError } from '@/scm/operations/userFacingErrors';
 import { withWorkspaceScmOperationLock } from '@/scm/operations/withOperationLock';
 import { reportWorkspaceScmOperation, trackBlockedScmOperation } from '@/scm/operations/reporting';
 import { tracking } from '@/track';
-import { tryShowDaemonUnavailableAlertForScmOperationFailure } from '@/scm/operations/scmDaemonUnavailableAlert';
+import { alertScmOperationFailure, tryShowDaemonUnavailableAlertForScmOperationFailure } from '@/scm/operations/scmDaemonUnavailableAlert';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import { machineScmChangeExclude, machineScmChangeInclude } from '@/sync/ops/scm/machineScm';
-import { isScmActionNotRun } from '@/sync/ops/scm/scmActionInvocation';
+import { isScmActionNotRun, readUiScmActionFailure } from '@/sync/ops/scm/scmActionInvocation';
 
 type DiffMode = 'included' | 'pending' | 'both';
 
@@ -34,7 +34,6 @@ async function refreshWorkspaceScmSnapshot(scope: WorkspaceScopeBase): Promise<v
     const activePaths = new Set<string>(
         next?.entries?.map((entry) => String(entry?.path ?? '')).filter(Boolean) ?? [],
     );
-    state.pruneWorkspaceScmTouchedPaths(scope, activePaths);
     state.pruneWorkspaceScmCommitSelectionPaths(scope, activePaths);
     state.pruneWorkspaceScmCommitSelectionPatches(scope, activePaths);
 }
@@ -145,11 +144,13 @@ export function useWorkspaceFileScmStageActions(input: {
 
                     if (!response.success) {
                         const errorMessage = getScmUserFacingError({
+                            ...response,
                             errorCode: response.errorCode,
                             error: response.error,
                             fallback: response.error || t('errors.tryAgain'),
                         });
                         reportWorkspaceScmOperation({
+                            failure: readUiScmActionFailure(response) ?? undefined,
                             state: storage.getState(),
                             scope,
                             operation: stage ? 'stage' : 'unstage',
@@ -161,6 +162,7 @@ export function useWorkspaceFileScmStageActions(input: {
                             tracking,
                         });
                         const shownDaemonUnavailable = tryShowDaemonUnavailableAlertForScmOperationFailure({
+                            failure: readUiScmActionFailure(response),
                             errorCode: response.errorCode,
                             onRetry: () => {
                                 void handleStage(stage);
@@ -168,7 +170,7 @@ export function useWorkspaceFileScmStageActions(input: {
                             shouldContinue: () => mountedRef.current,
                         });
                         if (!shownDaemonUnavailable) {
-                            Modal.alert(t('common.error'), errorMessage);
+                            alertScmOperationFailure({ failure: readUiScmActionFailure(response), message: errorMessage });
                         }
                         return;
                     }
@@ -291,11 +293,13 @@ export function useWorkspaceFileScmStageActions(input: {
 
                     if (!response.success) {
                         const errorMessage = getScmUserFacingError({
+                            ...response,
                             errorCode: response.errorCode,
                             error: response.error,
                             fallback: response.error || t('files.stageActions.diffChangedRefreshAndReselect'),
                         });
                         reportWorkspaceScmOperation({
+                            failure: readUiScmActionFailure(response) ?? undefined,
                             state: storage.getState(),
                             scope,
                             operation: stageSelected ? 'stage' : 'unstage',
@@ -307,6 +311,7 @@ export function useWorkspaceFileScmStageActions(input: {
                             tracking,
                         });
                         const shownDaemonUnavailable = tryShowDaemonUnavailableAlertForScmOperationFailure({
+                            failure: readUiScmActionFailure(response),
                             errorCode: response.errorCode,
                             onRetry: () => {
                                 void applySelectedLines();
@@ -314,7 +319,7 @@ export function useWorkspaceFileScmStageActions(input: {
                             shouldContinue: () => mountedRef.current,
                         });
                         if (!shownDaemonUnavailable) {
-                            Modal.alert(t('common.error'), errorMessage);
+                            alertScmOperationFailure({ failure: readUiScmActionFailure(response), message: errorMessage });
                         }
                         return;
                     }

@@ -15,8 +15,26 @@ describe('teamReadFailureLabel', () => {
         expect(teamReadFailureLabel({ kind: 'unreachable', retryable: true, code: null })).toBe('teams.unavailable.offline');
         expect(teamReadFailureLabel({ kind: 'unknown', retryable: true, code: null })).toBe('teams.errors.loadFailed');
         expect(teamReadFailureLabel({ kind: 'invalid', retryable: false, code: null })).toBe('teams.errors.loadFailed');
-        expect(teamReadFailureLabel({ kind: 'forbidden', retryable: false, code: 'team_not_found' })).toBe('teams.errors.forbidden');
         expect(teamReadFailureLabel({ kind: 'unsupported', retryable: false, code: null })).toBe('teams.unavailable.updateRequired');
+    });
+
+    it.each([
+        { code: 'team_not_found', kind: 'unsupported', retryable: false, message: 'teams.errors.notFound' },
+        { code: 'teams_unavailable', kind: 'unsupported', retryable: false, message: 'teams.unavailable.disabled' },
+        { code: 'team_authentication_unavailable', kind: 'unknown', retryable: true, message: 'teams.credentials.externalApi.authenticationUnavailable' },
+        { code: 'team_archived', kind: 'conflict', retryable: false, message: 'teams.errors.archived' },
+        { code: 'group_archived', kind: 'conflict', retryable: false, message: 'teams.groups.archivedReadOnly' },
+    ] as const)('keeps the Team refusal $code specific with no futile Retry', ({ message, ...failure }) => {
+        expect(teamReadFailureLabel(failure)).toBe(message);
+        expect(teamReadFailureAction(failure, { onPress: vi.fn() }, vi.fn())).toBeUndefined();
+        expect(teamMutationFailureLabel(failure)).toBe(message);
+    });
+
+    it('describes denied access on a read without calling it a change', () => {
+        const failure = { kind: 'forbidden', retryable: false, code: 'team_forbidden' } as const;
+        expect(teamReadFailureLabel(failure)).toBe('errors.permissionDenied');
+        expect(teamReadFailureAction(failure, { onPress: vi.fn() }, vi.fn())).toBeUndefined();
+        expect(teamMutationFailureLabel(failure)).toBe('teams.errors.forbidden');
     });
 });
 
@@ -48,10 +66,15 @@ describe('a Team read the person turned off in Settings, Actions', () => {
 });
 
 describe('teamMutationFailureLabel', () => {
+    it('uses a single actionable sentence for a generic Team policy refusal', () => {
+        expect(teamMutationFailureLabel({ kind: 'invalid', retryable: false, code: 'invalid_team_input' }, 'policy'))
+            .toBe('teams.errors.policySaveFailed');
+    });
+
     it('distinguishes sign-in qualification from role permission for reads and mutations', () => {
         const failure = { kind: 'forbidden' as const, retryable: false, code: 'team_authentication_required' };
         expect(teamMutationFailureLabel(failure)).toBe('teams.errors.authenticationRequired');
-        expect(teamReadFailureLabel(failure)).toBe('teams.errors.authenticationRequired');
+        expect(teamReadFailureLabel(failure)).toBe('session.access.authenticationRequired');
         expect(teamMutationFailureLabel(failure, 'authentication_policy')).toBe('teams.authentication.policy.authenticationRequired');
         expect(teamMutationFailureLabel({ ...failure, code: null })).toBe('teams.errors.forbidden');
     });

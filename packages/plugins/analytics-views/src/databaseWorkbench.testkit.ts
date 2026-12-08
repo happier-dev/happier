@@ -1,0 +1,132 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { SAVED_DATABASE_QUERY_READ_ACTION_V1, SavedDatabaseQueryReadResultV1Schema, type SavedDatabaseQueryRefV1 } from '@happier-dev/database-protocol/v1';
+import type { JsonValue, PluginContributionRef } from '@happier-dev/plugin-sdk';
+import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
+import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/database';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
+import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import {
+    SAVED_DATABASE_QUERY_DEPRECATE_ACTION_LOCAL_ID_V1,
+    SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1,
+} from '../../database-workbench/src/actionIdsSavedQueries.js';
+import {
+    createWorkbenchAccountCollectionFixture, resolveWorkbenchAccountCollectionFixture,
+} from '../../database-workbench/src/accountCollections.testkit.js';
+import { databaseConnections } from '../../database-workbench/src/databaseConnections.js';
+import { createMemoryDaemonStorageFixture } from '../../database-workbench/src/daemonStorage.testkit.js';
+import { plugin } from '../../database-workbench/src/manifest.js';
+import { savedDatabaseQueries } from '../../database-workbench/src/savedQueries.js';
+
+const chosenMachine = { machineId: 'sqlite-machine', installationId: 'sqlite-installation' };
+const run = databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1);
+export const definitionRead = SAVED_DATABASE_QUERY_READ_ACTION_V1;
+export const sourceRefusalCode = 'collection_unavailable';
+
+export async function createRegisteredWorkbenchFixture(
+    refs: readonly SavedDatabaseQueryRefV1[],
+    grants: { queryViewers: readonly string[]; connectionViewers: readonly string[] },
+) {
+    const ownerAccountId = refs[0]!.ownerAccountId;
+    const connectionRef = { ownerAccountId, connectionId: 'orders-db' };
+    const { collection: queryRows } = createWorkbenchAccountCollectionFixture({
+        definition: savedDatabaseQueries, pluginId: plugin.manifest.id,
+    });
+    const { collection: connectionRows } = createWorkbenchAccountCollectionFixture({
+        definition: databaseConnections, pluginId: plugin.manifest.id,
+    });
+    for (const ref of refs) {
+        await queryRows.put({ rowId: ref.rowId, body: {
+            ...ref, queryId: 'orders', label: 'Recent orders', connectionRef,
+            sql: 'SELECT ? AS status, id AS "Order" FROM orders ORDER BY id',
+            parameters: [{ name: 'status', defaultValue: { type: 'text', value: 'all' } }],
+            visibility: 'private',
+        }, events: [] }, { expectedRevision: 'absent' });
+    }
+    await connectionRows.put({
+        ...connectionRef, engine: 'sqlite', label: 'Orders', savedSecretRef: 'opaque-orders-secret',
+        placement: 'machine', agentAccess: 'read', projectKey: 'orders',
+        originScope: { kind: 'worktree', accountId: ownerAccountId, projectKey: 'orders',
+            installationId: chosenMachine.installationId, workspace: { serverId: 'home', machineId: chosenMachine.machineId,
+                workspaceId: 'warehouse', rootPath: '/warehouse' } },
+    }, { expectedRevision: 'absent' });
+
+    const directory = await mkdtemp(join(tmpdir(), 'happier-analytics-view-db-'));
+    const path = join(directory, 'connection.sqlite');
+    const database = openSqliteDatabaseSync(path);
+    try {
+        database.exec(`
+            CREATE TABLE orders (id TEXT NOT NULL);
+            WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 4096)
+            INSERT INTO orders SELECT printf('R-%05d', n) FROM seq;
+        `);
+    } finally { database.close(); }
+
+    // The test Home attests an addressed row and its grant for this exact requester.
+    function accountStorage(accountId: string): PluginAccountStorageScope {
+        const queries = { ...queryRows, sharing: { ...queryRows.sharing,
+            async get(address: { ownerAccountId: string; rowId: string }) {
+                const row = address.ownerAccountId === ownerAccountId && grants.queryViewers.includes(accountId)
+                    ? await queryRows.get(address.rowId) : undefined;
+                if (!row) throw new PluginError({ code: sourceRefusalCode });
+                return { ...row, ownerAccountId, access: 'view' as const };
+            },
+        } };
+        const connections = { ...connectionRows, sharing: { ...connectionRows.sharing,
+            async get(address: { ownerAccountId: string; rowId: string }) {
+                const row = address.ownerAccountId === ownerAccountId && grants.connectionViewers.includes(accountId)
+                    ? await connectionRows.get(address.rowId) : undefined;
+                if (!row) throw new PluginError({ code: sourceRefusalCode });
+                return { ...row, ownerAccountId, access: 'view' as const };
+            },
+        } };
+        return {
+            get kv(): never { throw new Error('Expected requester-bound Collections'); },
+            collection(declared) {
+                if (Object.is(declared, savedDatabaseQueries)) return resolveWorkbenchAccountCollectionFixture(declared, savedDatabaseQueries, queries);
+                if (Object.is(declared, databaseConnections)) return resolveWorkbenchAccountCollectionFixture(declared, databaseConnections, connections);
+                throw new Error('Unexpected Workbench Collection');
+            },
+        };
+    }
+
+    const readSecretsFor: string[] = [];
+    const storage = createMemoryDaemonStorageFixture().storage;
+    const unsupported = async (): Promise<never> => { throw new Error('Unexpected Saved Secret operation'); };
+    const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin });
+    const invoke = (localId: string, input: JsonValue, accountId: string, sessionId?: string) => kit.invokeAction(localId, input, {
+        requesterAccount: { accountId }, chosenMachine, authority: 'present_user',
+        agentCaller: sessionId !== undefined,
+        ...(sessionId ? { sessionId, surface: 'agent' as const } : {}),
+        services: { storage: { ...storage, account: accountStorage(accountId) }, secrets: {
+            async readSavedSecret() { readSecretsFor.push(accountId); return pathToFileURL(path).href; },
+            saveShared: unsupported, status: unsupported, get: unsupported, set: unsupported, delete: unsupported,
+        } },
+    });
+    return {
+        readSecretsFor,
+        async invoke(ref: PluginContributionRef, input: JsonValue, accountId: string, sessionId?: string) {
+            if (ref.pluginId !== plugin.manifest.id || (ref.localId !== definitionRead.localId && ref.localId !== run)) {
+                throw new Error(`Unexpected source Action ${ref.pluginId}/${ref.localId}`);
+            }
+            return await invoke(ref.localId, input, accountId, sessionId);
+        },
+        async definition(ref: SavedDatabaseQueryRefV1) {
+            return SavedDatabaseQueryReadResultV1Schema.parse(await invoke(definitionRead.localId, ref, ownerAccountId));
+        },
+        async verify(ref: SavedDatabaseQueryRefV1) {
+            return await invoke(SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1, ref, ownerAccountId);
+        },
+        async deprecate(ref: SavedDatabaseQueryRefV1) {
+            return await invoke(SAVED_DATABASE_QUERY_DEPRECATE_ACTION_LOCAL_ID_V1, ref, ownerAccountId);
+        },
+        async dispose() {
+            try { await kit.dispose(); }
+            finally { await rm(directory, { recursive: true, force: true }); }
+        },
+    };
+}

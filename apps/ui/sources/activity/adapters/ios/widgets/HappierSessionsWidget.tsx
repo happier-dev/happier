@@ -1,49 +1,14 @@
-import { createWidget, type WidgetEnvironment } from 'expo-widgets';
-import * as React from 'react';
-import { VStack } from '@expo/ui/swift-ui';
-import { padding } from '@expo/ui/swift-ui/modifiers';
+import { createWidget } from 'expo-widgets';
 
-import {
-    renderActivitySurfaceCounts,
-    renderActivitySurfaceHeroCard,
-    renderActivitySurfaceHeader,
-    renderActivitySurfaceOpenInboxButton,
-    renderActivitySurfaceSessionStrip,
-    resolveActivitySurfaceSessionLimit,
-} from '@/activity/adapters/ios/presentation/activitySurfacePresentation';
 import type { ActivitySurfaceSnapshot } from '@/activity/presentation/activitySurfaceSnapshot';
 
-export function HappierSessionsWidgetComponent(props: ActivitySurfaceSnapshot, environment: WidgetEnvironment): React.ReactElement {
+/**
+ * Holds the Happier Sessions widget's timeline: the runtime writes each ActivitySurfaceSnapshot through
+ * `updateSnapshot`. The widget is drawn natively by `apps/ui/widgets/native/HappierActivityWidgets.swift`,
+ * which the expo-widgets `entryView` option puts in place of the JavaScript-evaluated layout, so this
+ * layout is never evaluated.
+ */
+export default createWidget<ActivitySurfaceSnapshot>('HappierSessionsWidget', () => {
     'widget';
-
-    const limit = resolveActivitySurfaceSessionLimit('sessions', environment.widgetFamily);
-    const sessions = props.sessions.slice(0, limit);
-    const [primarySession, ...supportingSessions] = sessions;
-    const overflowCount = Math.max(props.sessions.length - sessions.length, 0);
-
-    return (
-        <VStack modifiers={[padding({ all: 6 })]} spacing={8}>
-            {renderActivitySurfaceHeader(props, props.labels.sessionsTitle, {
-                overflowCount,
-            })}
-            {primarySession ? (
-                <>
-                    {renderActivitySurfaceHeroCard(primarySession, {
-                        actionTarget: primarySession.target,
-                        showPreviewText: environment.widgetFamily !== 'systemSmall',
-                        showStatus: environment.widgetFamily !== 'systemSmall',
-                        showSubtitle: environment.widgetFamily === 'systemLarge',
-                    })}
-                    {renderActivitySurfaceSessionStrip(supportingSessions, {
-                        showPreviewText: environment.widgetFamily === 'systemLarge',
-                        showSubtitle: environment.widgetFamily === 'systemLarge',
-                        showStatus: environment.widgetFamily !== 'systemSmall',
-                    })}
-                </>
-            ) : renderActivitySurfaceOpenInboxButton(props.labels.inboxLabel)}
-            {renderActivitySurfaceCounts(props)}
-        </VStack>
-    );
-}
-
-export default createWidget('HappierSessionsWidget', HappierSessionsWidgetComponent);
+    return <></>;
+});

@@ -2,6 +2,7 @@ import { z } from 'zod/mini';
 import { AgentExecutionTargetV1Schema } from '@happier-dev/protocol/agents/executionTargetV1';
 import { SessionAuthoringExecutionTargetV2Schema } from '@happier-dev/protocol/sessions/authoring/fieldCatalog';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { stripMarkdown } from '@happier-dev/protocol/messages/markdownPlainText';
 
 import type { NewSessionDraftProjection } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { getSessionDraftDocumentFieldValue } from '@/sync/ops/sessionDrafts/sessionDraftDocumentFields';
@@ -23,7 +24,7 @@ export type NewSessionDraftAvailabilitySummary = Readonly<{
     attachmentNeedsAttention: boolean;
 }>;
 
-function readAuthoringValue(draft: NewSessionDraftProjection, fieldId: string): unknown {
+function readAuthoringValue(draft: Pick<NewSessionDraftProjection, 'document'>, fieldId: string): unknown {
     return getSessionDraftDocumentFieldValue(draft.document, { kind: 'authoring', fieldId });
 }
 
@@ -33,6 +34,19 @@ function readNonblankString(value: unknown): string | null {
     return normalized.length > 0 ? normalized : null;
 }
 
+/**
+ * What a New Session draft is and what it is called: a Bot draft or a Session draft, and the name a person gave it.
+ * Its list row, the folded dock and every draft Action's confirmation read it here (QA-RERUN-1113 F5/F6), so a
+ * draft never reads as a bot in one place and a New Session (or "Untitled draft") in another.
+ */
+export type NewSessionDraftIdentity = Readonly<{ isBot: boolean; name: string | null }>;
+
+export function readNewSessionDraftIdentity(document: unknown): NewSessionDraftIdentity {
+    const facts = document ? getSessionDraftDocumentFieldValue(document, { kind: 'authoring', fieldId: 'initialSessionFacts' }) : null;
+    const name = document ? getSessionDraftDocumentFieldValue(document, { kind: 'authoring', fieldId: 'sessionName' }) : null;
+    return { isBot: Boolean(facts && typeof facts === 'object' && 'bot' in facts && facts.bot), name: readNonblankString(name) };
+}
+
 function safeFinalPathSegment(value: unknown): string | null {
     const path = readNonblankString(value);
     if (!path) return null;
@@ -40,15 +54,15 @@ function safeFinalPathSegment(value: unknown): string | null {
     return readNonblankString(segments[segments.length - 1]);
 }
 
-function firstPromptLine(value: string): string | null {
+export function readNewSessionDraftFirstPromptLine(value: string): string | null {
     for (const line of value.split(/\r?\n/)) {
-        const promptLine = readNonblankString(line);
+        const promptLine = readNonblankString(stripMarkdown(line));
         if (promptLine) return promptLine;
     }
     return null;
 }
 
-function readAutomationName(draft: NewSessionDraftProjection): string | null {
+function readAutomationName(draft: Pick<NewSessionDraftProjection, 'document'>): string | null {
     const value = readAuthoringValue(draft, 'automation');
     if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
     return readNonblankString((value as Readonly<Record<string, unknown>>).name);
@@ -107,16 +121,20 @@ function resolveStatusKey(
     return null;
 }
 
+export function buildNewSessionDraftTitle(
+    draft: Pick<NewSessionDraftProjection, 'document'>,
+    prompt: string,
+): string {
+    return readNewSessionDraftIdentity(draft.document).name ?? readNewSessionDraftFirstPromptLine(prompt) ?? readAutomationName(draft)
+        ?? safeFinalPathSegment(readAuthoringValue(draft, 'directory')) ?? t('sessionDrafts.untitled');
+}
+
 export function buildNewSessionDraftRowPresentation(
     draft: NewSessionDraftProjection,
     availability?: NewSessionDraftAvailabilitySummary,
 ): NewSessionDraftRowPresentation {
-    const promptLine = firstPromptLine(draft.readView?.composer.text.value ?? '');
-    const automationName = readAutomationName(draft);
-    const folderName = safeFinalPathSegment(readAuthoringValue(draft, 'directory'));
-    const title = promptLine ?? automationName ?? folderName ?? t('sessionDrafts.untitled');
     return {
-        title,
+        title: buildNewSessionDraftTitle(draft, draft.readView?.composer.text.value ?? ''),
         statusKey: resolveStatusKey(draft, availability),
     };
 }

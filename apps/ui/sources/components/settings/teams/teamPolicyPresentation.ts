@@ -3,20 +3,19 @@ import type {
     TeamAdmissionModeV1,
     TeamExternalSharingPolicyV1,
     TeamPolicyV1,
+    TeamReviewCreationPolicyV1,
     TeamSessionCreationPolicyV1,
 } from '@happier-dev/protocol/teams';
 
+import type { SegmentedChoiceOption } from '@/components/ui/lists/SegmentedChoiceItem';
 import { t } from '@/text';
 
 /**
  * The words for a Team's sharing policy, shared by the Settings page that changes it and the
  * Overview row that summarizes it, so the two can never name the same choice differently.
  */
-export type TeamPolicyField = Readonly<{
-    sessionCreationPolicy: TeamSessionCreationPolicyV1;
-    externalSharingPolicy: TeamExternalSharingPolicyV1;
-    defaultSessionHistoryAccess: SessionHistoryAccessV1;
-}>;
+export type TeamPolicyField = Readonly<Pick<TeamPolicyV1,
+    'sessionCreationPolicy' | 'reviewCreationPolicy' | 'externalSharingPolicy' | 'defaultSessionHistoryAccess'>>;
 
 /** Short segment labels; the row's line beneath says what the chosen one means. */
 export function sessionCreationLabel(policy: TeamSessionCreationPolicyV1): string {
@@ -47,32 +46,68 @@ export function historyLabel(access: SessionHistoryAccessV1): string {
         : t('teams.settings.option.fromJoining');
 }
 
-export function sessionCreationConsequence(policy: TeamSessionCreationPolicyV1, team: string): string {
+export function sessionCreationConsequence(policy: TeamSessionCreationPolicyV1): string {
     switch (policy) {
         case 'private_default':
-            return t('teams.settings.consequence.sessionsPrivate', { team });
+            return t('teams.settings.consequence.sessionsPrivate');
         case 'team_default':
-            return t('teams.settings.consequence.sessionsShared', { team });
+            return t('teams.settings.consequence.sessionsShared');
         case 'team_required':
-            return t('teams.settings.consequence.sessionsAlwaysShared', { team });
+            return t('teams.settings.consequence.sessionsAlwaysShared');
     }
 }
 
-export function externalSharingConsequence(policy: TeamExternalSharingPolicyV1, team: string): string {
+export function reviewCreationConsequence(policy: TeamReviewCreationPolicyV1 | undefined): string | undefined {
+    switch (policy) {
+        case 'private_default':
+            return t('teams.settings.consequence.reviewsPrivate');
+        case 'team_default':
+            return t('teams.settings.consequence.reviewsShared');
+        case 'team_required':
+            return t('teams.settings.consequence.reviewsAlwaysShared');
+        case undefined:
+            return undefined;
+    }
+}
+
+export function externalSharingConsequence(policy: TeamExternalSharingPolicyV1): string {
     switch (policy) {
         case 'allowed':
-            return t('teams.settings.consequence.outsideAnyone', { team });
+            return t('teams.settings.consequence.outsideAnyone');
         case 'team_admins_only':
-            return t('teams.settings.consequence.outsideAdmins', { team });
+            return t('teams.settings.consequence.outsideAdmins');
         case 'disabled':
-            return t('teams.settings.consequence.outsideNobody', { team });
+            return t('teams.settings.consequence.outsideNobody');
     }
 }
 
-export function historyConsequence(access: SessionHistoryAccessV1, team: string): string {
+/** Whose shared sessions the history choice opens: the Team's, or one Group's within it. */
+export type SessionHistoryAudience = 'team' | 'group';
+
+export function historyConsequence(access: SessionHistoryAccessV1, audience: SessionHistoryAudience = 'team'): string {
+    if (audience === 'group') {
+        return access === 'all_existing'
+            ? t('teams.settings.consequence.groupHistoryEarlier')
+            : t('teams.settings.consequence.groupHistoryFromJoining');
+    }
     return access === 'all_existing'
-        ? t('teams.settings.consequence.historyEarlier', { team })
-        : t('teams.settings.consequence.historyFromJoining', { team });
+        ? t('teams.settings.consequence.historyEarlier')
+        : t('teams.settings.consequence.historyFromJoining');
+}
+
+const SESSION_HISTORY_ACCESS_ORDER: readonly SessionHistoryAccessV1[] = Object.freeze(['from_membership', 'all_existing']);
+
+/**
+ * The one Session-history choice: "From joining | Earlier too" with what the chosen one means
+ * beneath it. Team Settings (the default for new members), Add member, Invitation create and a
+ * Group's add all decide this same fact, so they draw it from here through `SegmentedChoiceItem`.
+ */
+export function sessionHistoryChoiceOptions(audience: SessionHistoryAudience = 'team'): ReadonlyArray<SegmentedChoiceOption<SessionHistoryAccessV1>> {
+    return SESSION_HISTORY_ACCESS_ORDER.map((access) => ({
+        id: access,
+        label: historyLabel(access),
+        description: historyConsequence(access, audience),
+    }));
 }
 
 /** How people become members, in words: the one label for an admission mode wherever it is named. */

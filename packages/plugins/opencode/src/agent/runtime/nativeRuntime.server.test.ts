@@ -1,4 +1,3 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -11,9 +10,11 @@ import type {
   AgentSessionOpenRequest,
   AgentSessionRuntime,
   AgentSessionRuntimeContext,
+  AgentSessionConfigurationSnapshot,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { buildOpenCodeRequestAuthMarker } from '../auth/services/requestAuth/source.js';
+import { OPEN_CODE_NATIVE_CONNECTED_ACCOUNT_PURPOSE_IDS } from '../auth/services/purposes.js';
 
 const { openOpenCodeServerSession } = vi.hoisted(() => ({
   openOpenCodeServerSession: vi.fn(),
@@ -54,12 +55,12 @@ function createExecutionRun(): AgentExecutionRunRuntime {
   };
 }
 
-const OPEN_CODE_CONNECTED_ACCOUNT_PURPOSES = [
-  'anthropic-model-request',
-  'openai-codex-model-request',
-  'openai-api-key',
-  'anthropic-api-key',
-] as const;
+function explicitNativeConfiguration(modelId = 'openai/gpt-5'): AgentSessionConfigurationSnapshot {
+  return { mode: { value: null, updatedAtMs: 0 }, model: { value: modelId, selectionSource: 'explicit', updatedAtMs: 1 },
+    permissionIntent: { value: null, updatedAtMs: 0 }, options: {} };
+}
+
+const OPEN_CODE_CONNECTED_ACCOUNT_PURPOSES = OPEN_CODE_NATIVE_CONNECTED_ACCOUNT_PURPOSE_IDS;
 
 type OpenCodePurpose = typeof OPEN_CODE_CONNECTED_ACCOUNT_PURPOSES[number];
 
@@ -74,7 +75,7 @@ function createConnectedAccountsHarness(input: Readonly<{
   ) => unknown | Promise<unknown>;
   emitInitial?: boolean;
 }> = {}) {
-  const listeners = new Map<string, (event: { kind: 'resync' }) => unknown>();
+  const listeners = new Map<string, (event: { kind: 'resync'; authorityChanged: boolean }) => unknown>();
   const watcherDisposals = new Map<string, ReturnType<typeof vi.fn>>();
   const connectedAccounts = {
     getBinding: vi.fn(async (purpose: string) => {
@@ -93,11 +94,11 @@ function createConnectedAccountsHarness(input: Readonly<{
       if (!input.materialize) throw new Error(`Unexpected materialization for ${purpose}`);
       return await input.materialize(purpose, request);
     }),
-    watch: vi.fn((purpose: string, listener: (event: { kind: 'resync' }) => unknown) => {
+    watch: vi.fn((purpose: string, listener: (event: { kind: 'resync'; authorityChanged: boolean }) => unknown) => {
       listeners.set(purpose, listener);
       const dispose = vi.fn();
       watcherDisposals.set(purpose, dispose);
-      if (input.emitInitial !== false) listener({ kind: 'resync' });
+      if (input.emitInitial !== false) listener({ kind: 'resync', authorityChanged: false });
       return { dispose };
     }),
   };
@@ -186,6 +187,7 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
       expect.anything(),
       expect.anything(),
       expect.anything(),
+      undefined,
     );
   });
 
@@ -249,6 +251,7 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
           support: 'supported',
         },
         sessionCapabilities: {
+          compaction: null,
           sessionFork: {
             conversation: 'supported',
             fromMessage: 'unsupported',
@@ -282,12 +285,8 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
     expect(openOpenCodeServerSession).not.toHaveBeenCalled();
   });
 
-  it('projects the host-materialized Provider config into the ACP launch environment', async () => {
-    const rootPath = await mkdtemp(join(tmpdir(), 'happier-opencode-acp-provider-'));
-    const relativePath = 'opencode/opencode.json';
+  it('preserves the host-prepared Provider config in the ACP launch environment', async () => {
     const configContent = '{"model":"happier_test/gateway-model"}';
-    await mkdir(join(rootPath, 'opencode'));
-    await writeFile(join(rootPath, relativePath), configContent, 'utf8');
 
     const session = createSession();
     const openAcp = vi.fn(async () => session);
@@ -310,8 +309,8 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
       sessionId: 'happier-acp-provider',
       cwd: '/repo',
       launchEnvironment: {
-        values: { HAPPIER_OPENCODE_PROVIDER_API_KEY: 'provider-secret' },
-        unset: ['OPENCODE_CONFIG_CONTENT'],
+        values: { HAPPIER_OPENCODE_PROVIDER_API_KEY: 'provider-secret', OPENCODE_CONFIG_CONTENT: configContent },
+        unset: [],
       },
       configuration: {
         mode: { value: null, updatedAtMs: 0 },
@@ -324,42 +323,33 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
       providerBinding: {
         connectionId: ProviderConnectionIdSchema.parse('pc_openrouter_work'),
         model: { id: 'gateway-model', name: 'Gateway model' },
-        materialization: {
-          v: 1,
-          kind: 'configFile',
-          rootPath,
-          relativePaths: [relativePath],
-        },
+        materialization: { v: 1, kind: 'spawnEnv' },
       },
     };
 
-    try {
-      await expect(runtime.sessions.open(request, {
-        protocols: { acp: { open: openAcp } },
-        services: { connectedAccounts: connectedAccounts.connectedAccounts },
-      } as unknown as AgentSessionRuntimeContext)).resolves.toMatchObject({
-        send: session.send,
-      });
+    await expect(runtime.sessions.open(request, {
+      protocols: { acp: { open: openAcp } },
+      services: { connectedAccounts: connectedAccounts.connectedAccounts },
+    } as unknown as AgentSessionRuntimeContext)).resolves.toMatchObject({
+      send: session.send,
+    });
 
-      expect(openAcp).toHaveBeenCalledWith(
-        expect.objectContaining({
-          launchEnvironment: {
-            values: {
-              HAPPIER_OPENCODE_PROVIDER_API_KEY: 'provider-secret',
-              OPENCODE_CONFIG_CONTENT: configContent,
-            },
-            unset: [],
+    expect(openAcp).toHaveBeenCalledWith(
+      expect.objectContaining({
+        launchEnvironment: {
+          values: {
+            HAPPIER_OPENCODE_PROVIDER_API_KEY: 'provider-secret',
+            OPENCODE_CONFIG_CONTENT: configContent,
           },
-        }),
-        expect.any(Object),
-      );
-      expect(openOpenCodeServerSession).not.toHaveBeenCalled();
-      expect(connectedAccounts.connectedAccounts.watch).not.toHaveBeenCalled();
-      expect(connectedAccounts.connectedAccounts.getBinding).not.toHaveBeenCalled();
-      expect(connectedAccounts.connectedAccounts.materialize).not.toHaveBeenCalled();
-    } finally {
-      await rm(rootPath, { recursive: true, force: true });
-    }
+          unset: [],
+        },
+      }),
+      expect.any(Object),
+    );
+    expect(openOpenCodeServerSession).not.toHaveBeenCalled();
+    expect(connectedAccounts.connectedAccounts.watch).not.toHaveBeenCalled();
+    expect(connectedAccounts.connectedAccounts.getBinding).not.toHaveBeenCalled();
+    expect(connectedAccounts.connectedAccounts.materialize).not.toHaveBeenCalled();
   });
 
   it('materializes a direct OpenAI purpose before ACP open with the exact binding and signal', async () => {
@@ -385,6 +375,7 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
       kind: 'create',
       sessionId: 'happier-acp-openai',
       cwd: '/repo',
+      configuration: explicitNativeConfiguration(),
       launchEnvironment: {
         values: {
           HAPPIER_OPENCODE_BACKEND_MODE: 'acp',
@@ -424,7 +415,7 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
               openai: { type: 'api', key: '  sk-openai-public\n' },
             }),
             HAPPIER_OPENCODE_PROVIDER_API_KEY: 'provider-secret',
-            OPENCODE_CONFIG_CONTENT: '{"provider":"gateway"}',
+            OPENCODE_CONFIG_CONTENT: JSON.stringify({ provider: 'gateway', enabled_providers: ['openai'] }),
             OPENAI_API_KEY: '',
             ANTHROPIC_API_KEY: '',
           }),
@@ -443,7 +434,7 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
         'openai-api-key': { pluginId: 'happier.voice.openai', localId: 'openai' },
       },
       materialize: async () => {
-        await harness.listeners.get('openai-api-key')?.({ kind: 'resync' });
+        await harness.listeners.get('openai-api-key')?.({ kind: 'resync', authorityChanged: true });
         return { kind: 'environment', env: { OPENAI_API_KEY: 'sk-openai-public' } };
       },
     });
@@ -457,6 +448,7 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
       kind: 'create',
       sessionId: 'happier-invalidated-before-open',
       cwd: '/repo',
+      configuration: explicitNativeConfiguration(),
       launchEnvironment: {
         values: { HAPPIER_OPENCODE_BACKEND_MODE: 'acp', OPENCODE_AUTH_CONTENT: '{}' },
         unset: [],
@@ -479,11 +471,11 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
     expect(openAcp).not.toHaveBeenCalled();
   });
 
-  it('disposes ACP and refuses the launch when a qualified account invalidates while the opener settles', async () => {
+  it('preserves admitted ACP when a qualified account changes while the opener settles', async () => {
     const session = createSession();
     let harness!: ReturnType<typeof createConnectedAccountsHarness>;
     const openAcp = vi.fn(async () => {
-      await harness.listeners.get('openai-api-key')?.({ kind: 'resync' });
+      await harness.listeners.get('openai-api-key')?.({ kind: 'resync', authorityChanged: true });
       return session;
     });
     harness = createConnectedAccountsHarness({
@@ -501,10 +493,11 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
       signal: new AbortController().signal,
     });
 
-    await expect(runtime.sessions.open({
+    const bound = await runtime.sessions.open({
       kind: 'create',
       sessionId: 'happier-invalidated-during-open',
       cwd: '/repo',
+      configuration: explicitNativeConfiguration(),
       launchEnvironment: {
         values: { HAPPIER_OPENCODE_BACKEND_MODE: 'acp', OPENCODE_AUTH_CONTENT: '{}' },
         unset: [],
@@ -512,10 +505,12 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
     }, {
       protocols: { acp: { open: openAcp } },
       services: { connectedAccounts: harness.connectedAccounts },
-    } as unknown as AgentSessionRuntimeContext)).rejects.toThrow('invalidated while opening');
+    } as unknown as AgentSessionRuntimeContext);
 
     expect(openAcp).toHaveBeenCalledTimes(1);
-    expect(session.dispose).toHaveBeenCalledWith('runtime_recovery');
+    expect(session.dispose).not.toHaveBeenCalled();
+    await bound.dispose();
+    expect(session.dispose).toHaveBeenCalledOnce();
   });
 
   it('preserves the other provider request-auth marker when direct and OAuth purposes are mixed', async () => {
@@ -561,6 +556,7 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
       kind: 'create',
       sessionId: 'happier-mixed-auth',
       cwd: '/repo',
+      configuration: explicitNativeConfiguration(),
       launchEnvironment: {
         values: {
           HAPPIER_OPENCODE_BACKEND_MODE: 'server',
@@ -610,6 +606,7 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
       expect.any(Object),
       expect.anything(),
       expect.any(Function),
+      'account_unverified',
     );
     await opened.dispose();
   });
@@ -640,6 +637,7 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
       kind: 'create',
       sessionId: 'happier-unselected-claude-refusal',
       cwd: '/repo',
+      configuration: explicitNativeConfiguration('anthropic/claude-sonnet-4-5'),
       launchEnvironment: {
         values: { HAPPIER_OPENCODE_BACKEND_MODE: 'acp', OPENCODE_AUTH_CONTENT: '{}' },
         unset: [],
@@ -683,6 +681,7 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
       kind: 'create',
       sessionId: 'happier-setup-token',
       cwd: '/repo',
+      configuration: explicitNativeConfiguration('anthropic/claude-sonnet-4-5'),
       launchEnvironment: {
         values: {
           HAPPIER_OPENCODE_BACKEND_MODE: 'server',
@@ -720,6 +719,7 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
       expect.any(Object),
       expect.anything(),
       expect.any(Function),
+      'account_unverified',
     );
   });
 
@@ -749,6 +749,7 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
       kind: 'create',
       sessionId: 'happier-malformed-auth',
       cwd: '/repo',
+      configuration: explicitNativeConfiguration('anthropic/claude-sonnet-4-5'),
       launchEnvironment: {
         values: { HAPPIER_OPENCODE_BACKEND_MODE: 'acp', OPENCODE_AUTH_CONTENT: '{}' },
         unset: [],
@@ -775,8 +776,16 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
     }
   });
 
-  it('watches every public purpose and converts a later resync into session recovery disposal', async () => {
-    const session = createSession();
+  it.each(['create', 'resume'] as const)('keeps the admitted %s Session usable after account resync', async (kind) => {
+    let disposed = false;
+    // ACP and Connected Accounts are the external host boundaries; launch preparation stays real.
+    const session = {
+      ...createSession(),
+      send: vi.fn(async () => disposed
+        ? { status: 'unavailable' as const, diagnostic: { code: 'acp_runtime_unavailable', message: 'Session disposed.' }, retryable: false }
+        : { status: 'admitted' as const }),
+      dispose: vi.fn(async () => { disposed = true; }),
+    } satisfies AgentSessionRuntime;
     const openAcp = vi.fn(async () => session);
     const harness = createConnectedAccountsHarness();
     const runtime = createOpenCodeAgentRuntime({
@@ -786,7 +795,8 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
     });
 
     const opened = await runtime.sessions.open({
-      kind: 'create',
+      kind,
+      ...(kind === 'resume' ? { providerSessionId: 'retained-native-session' } : {}),
       sessionId: 'happier-watch-auth',
       cwd: '/repo',
       launchEnvironment: {
@@ -802,12 +812,18 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
       OPEN_CODE_CONNECTED_ACCOUNT_PURPOSES,
     );
     expect(harness.connectedAccounts.materialize).not.toHaveBeenCalled();
-    await harness.listeners.get('openai-api-key')?.({ kind: 'resync' });
-    expect(session.dispose).toHaveBeenCalledWith('runtime_recovery');
+    for (const dispose of harness.watcherDisposals.values()) expect(dispose).not.toHaveBeenCalled();
+    try {
+      await expect(opened.send({ inputIds: ['first'], input: { text: 'First turn.' },
+        delivery: { kind: 'newTurn', turnId: 'first' } })).resolves.toMatchObject({ status: 'admitted' });
+      await harness.listeners.get('openai-api-key')?.({ kind: 'resync', authorityChanged: true });
+      await expect(opened.send({ inputIds: ['next'], input: { text: 'Next turn.' },
+        delivery: { kind: 'newTurn', turnId: 'next' } })).resolves.toMatchObject({ status: 'admitted' });
+      expect(session.dispose).not.toHaveBeenCalled();
+    } finally { await opened.dispose(); }
     for (const dispose of harness.watcherDisposals.values()) {
       expect(dispose).toHaveBeenCalledTimes(1);
     }
-    await opened.dispose();
     expect(session.dispose).toHaveBeenCalledTimes(1);
   });
 
@@ -834,16 +850,16 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
       services: { connectedAccounts: harness.connectedAccounts },
     } as unknown as AgentSessionRuntimeContext);
 
-    expect(harness.connectedAccounts.watch).toHaveBeenCalledTimes(4);
+    expect(harness.connectedAccounts.watch).toHaveBeenCalledTimes(OPEN_CODE_CONNECTED_ACCOUNT_PURPOSES.length);
     expect(harness.connectedAccounts.getBinding).not.toHaveBeenCalled();
     expect(openAcp).not.toHaveBeenCalled();
 
     for (const purpose of OPEN_CODE_CONNECTED_ACCOUNT_PURPOSES) {
-      await harness.listeners.get(purpose)?.({ kind: 'resync' });
+      await harness.listeners.get(purpose)?.({ kind: 'resync', authorityChanged: true });
     }
     const opened = await opening;
 
-    expect(harness.connectedAccounts.getBinding).toHaveBeenCalledTimes(4);
+    expect(harness.connectedAccounts.getBinding).toHaveBeenCalledTimes(OPEN_CODE_CONNECTED_ACCOUNT_PURPOSES.length);
     expect(openAcp).toHaveBeenCalledTimes(1);
     await opened.dispose();
   });
@@ -1013,6 +1029,7 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
         context,
         context.workState,
         expect.any(Function),
+        undefined,
       );
     },
   );
@@ -1040,8 +1057,7 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
       model: { id: 'openai/gpt-5.1', name: 'GPT-5.1' },
       materialization: {
         v: 1 as const,
-        kind: 'engineConfig' as const,
-        engineConfig: { provider: 'openai' },
+        kind: 'spawnEnv' as const,
       },
     };
 
@@ -1062,6 +1078,7 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
       context,
       undefined,
       expect.any(Function),
+      undefined,
     );
     await openedSession.dispose();
   });

@@ -4,6 +4,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { sanitizeStackTestRunnerEnv } from './utils/test/test_env.mjs';
 
 import nacl from 'tweetnacl';
 
@@ -85,7 +86,7 @@ function runAsRoot(cmd, args, { cwd, env, timeoutMs = 0, allowFail = false, stdi
   if (process.platform !== 'linux') {
     return run(cmd, args, { label: 'self-host-daemon', cwd, env, timeoutMs, allowFail, stdio });
   }
-  const mergedEnv = { ...process.env, ...(env ?? {}) };
+  const mergedEnv = { ...sanitizeStackTestRunnerEnv(process.env), ...(env ?? {}) };
   if (typeof process.getuid === 'function' && process.getuid() === 0) {
     return run(cmd, args, { label: 'self-host-daemon', cwd, env: mergedEnv, timeoutMs, allowFail, stdio });
   }
@@ -96,7 +97,7 @@ function runAsRoot(cmd, args, { cwd, env, timeoutMs = 0, allowFail = false, stdi
   return run('sudo', ['-E', 'env', ...envArgs, cmd, ...args], {
     label: 'self-host-daemon',
     cwd,
-    env: process.env,
+    env: mergedEnv,
     timeoutMs,
     allowFail,
     stdio,
@@ -189,7 +190,7 @@ test(
 
     const serverUrl = `http://127.0.0.1:${serverPort}`;
     const commonEnv = {
-      PATH: process.env.PATH ?? '',
+      ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: sandboxDir }),
       HAPPIER_SELF_HOST_INSTALL_ROOT: installRoot,
       HAPPIER_SELF_HOST_BIN_DIR: binDir,
       HAPPIER_SELF_HOST_CONFIG_DIR: configDir,
@@ -253,7 +254,7 @@ test(
     const { serverId } = await writeCredentialsForServer({ homeDir: cliHomeDir, serverUrl, token });
 
     const daemonEnv = {
-      ...process.env,
+      ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: sandboxDir }),
       HAPPIER_HOME_DIR: cliHomeDir,
       HAPPIER_ACTIVE_SERVER_ID: serverId,
       HAPPIER_SERVER_URL: serverUrl,

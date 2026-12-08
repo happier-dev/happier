@@ -1,9 +1,15 @@
-import { LiveActivityRemoteUpdateRequestV1Schema } from '@happier-dev/protocol/activity/live/remoteUpdates';
+import { createHash } from 'node:crypto';
+import { LiveActivityRemoteUpdateRequestV1Schema, projectLiveActivityRemoteUpdateForPreview } from '@happier-dev/protocol/activity/live/remoteUpdates';
+import { AttentionPreviewBehaviorSchema } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicy';
 
 import { resolveLiveActivityRemoteTransportConfig } from "@/app/activity/liveActivities/resolveLiveActivityRemoteTransport";
 import { sendDirectApnsLiveActivityUpdate } from "@/app/activity/liveActivities/providers/directApnsLiveActivityProvider";
-import { sendExpoBackgroundWakeLiveActivityUpdate } from "@/app/activity/liveActivities/providers/expoBackgroundWakeProvider";
+import {
+    sendExpoBackgroundWakeLiveActivityUpdates,
+    type ExpoBackgroundWakeLiveActivityDeliveryResult,
+} from "@/app/activity/liveActivities/providers/expoBackgroundWakeProvider";
 import { sendHostedRelayLiveActivityUpdate } from "@/app/activity/liveActivities/providers/hostedRelayLiveActivityProvider";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { parseIntEnv } from "@/config/env";
 import { db, getActivePrismaRuntime } from "@/storage/db";
 import type { AccountLiveActivityTarget } from "@prisma/client";
@@ -89,39 +95,76 @@ function buildThrottledBackgroundWakeDelivery(target: AccountLiveActivityTarget)
     };
 }
 
-async function recordBackgroundWakeDeliveryResult(params: Readonly<{
-    targetId: string;
-    snapshotFingerprint: string;
-    now: Date;
-    result: Awaited<ReturnType<typeof sendExpoBackgroundWakeLiveActivityUpdate>>;
+const LIVE_ACTIVITY_DELIVERY_CONCURRENCY = 8;
+
+async function runWithConcurrencyLimit<T>(
+    items: readonly T[],
+    concurrency: number,
+    worker: (item: T) => Promise<void>,
+): Promise<void> {
+    if (items.length === 0) return;
+    let nextIndex = 0;
+    const workerCount = Math.min(concurrency, items.length);
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+        while (nextIndex < items.length) {
+            const current = items[nextIndex]!;
+            nextIndex += 1;
+            await worker(current);
+        }
+    }));
+}
+
+async function recordBackgroundWakeDeliveryResults(params: Readonly<{
+    items: readonly Readonly<{
+        targetId: string;
+        snapshotFingerprint: string;
+        now: Date;
+        result: ExpoBackgroundWakeLiveActivityDeliveryResult;
+    }>[];
 }>): Promise<void> {
-    if (params.result.status === "sent_best_effort") {
-        await db.accountLiveActivityTarget.update({
-            where: { id: params.targetId },
-            data: {
-                lastPushedAt: params.now,
-                lastPayloadHash: params.snapshotFingerprint,
-                failureCount: 0,
-                lastFailureCode: null,
-                diagnostics: getActivePrismaRuntime().DbNull,
-            },
-        });
-        return;
+    const succeededByFingerprint = new Map<string, Readonly<{ now: Date; targetIds: string[] }>>();
+    const failedItems: Array<Readonly<{ targetId: string; reason: string }>> = [];
+
+    for (const item of params.items) {
+        if (item.result.status === "sent_best_effort") {
+            const existing = succeededByFingerprint.get(item.snapshotFingerprint);
+            if (existing) existing.targetIds.push(item.targetId);
+            else succeededByFingerprint.set(item.snapshotFingerprint, { now: item.now, targetIds: [item.targetId] });
+        } else {
+            failedItems.push({ targetId: item.targetId, reason: item.result.reason });
+        }
     }
 
-    await db.accountLiveActivityTarget.update({
-        where: { id: params.targetId },
-        data: {
-            failureCount: { increment: 1 },
-            lastFailureCode: params.result.reason,
-            diagnostics: {
-                backgroundWake: {
-                    status: "failed",
-                    reason: params.result.reason,
+    for (const [snapshotFingerprint, group] of succeededByFingerprint.entries()) {
+        for (const idChunk of portableQueryChunks({ values: group.targetIds, bindingsPerValue: 1 })) {
+            await db.accountLiveActivityTarget.updateMany({
+                where: { id: { in: [...idChunk] } },
+                data: {
+                    lastPushedAt: group.now,
+                    lastPayloadHash: snapshotFingerprint,
+                    failureCount: 0,
+                    lastFailureCode: null,
+                    diagnostics: getActivePrismaRuntime().DbNull,
+                },
+            });
+        }
+    }
+
+    for (const failed of failedItems) {
+        await db.accountLiveActivityTarget.update({
+            where: { id: failed.targetId },
+            data: {
+                failureCount: { increment: 1 },
+                lastFailureCode: failed.reason,
+                diagnostics: {
+                    backgroundWake: {
+                        status: "failed",
+                        reason: failed.reason,
+                    },
                 },
             },
-        },
-    });
+        });
+    }
 }
 
 export function liveActivityRemoteUpdateRoutes(app: Fastify) {
@@ -134,42 +177,67 @@ export function liveActivityRemoteUpdateRoutes(app: Fastify) {
             return reply.code(400).send({ code: "live_activity_remote_update_invalid" });
         }
 
-        const updateRequest = parsed.data;
+        const sourceRequest = parsed.data;
         const targets = await db.accountLiveActivityTarget.findMany({
             where: {
                 accountId: request.userId,
-                serverId: updateRequest.activityKey.serverId,
-                sessionId: updateRequest.activityKey.sessionId,
-                activityName: updateRequest.activityKey.activityName,
-                transportMode: updateRequest.transportMode,
+                serverId: sourceRequest.activityKey.serverId,
+                sessionId: sourceRequest.activityKey.sessionId,
+                activityName: sourceRequest.activityKey.activityName,
+                transportMode: sourceRequest.transportMode,
                 endedAt: null,
             },
         });
         const config = resolveLiveActivityRemoteTransportConfig(requestHomeEnv);
-        const deliveries = [];
+        const deliveriesByIndex: Array<unknown> = new Array(targets.length);
         const dedupeWindowMs = resolveRemoteUpdateDedupeWindowMs(requestHomeEnv);
         const backgroundWakeMinIntervalMs = resolveBackgroundWakeMinIntervalMs(requestHomeEnv);
+        const updatesByCeiling = new Map<string, typeof sourceRequest>();
+        const pendingBackgroundWakes: Array<Readonly<{
+            index: number;
+            target: AccountLiveActivityTarget;
+            expoPushToken: string;
+            updateRequest: typeof sourceRequest;
+            now: Date;
+        }>> = [];
+        const pendingConcurrentTasks: Array<() => Promise<void>> = [];
 
-        for (const target of targets) {
+        for (let index = 0; index < targets.length; index += 1) {
+            const target = targets[index]!;
+            const ceiling = AttentionPreviewBehaviorSchema.safeParse(target.previewCeiling).data ?? 'status_only';
+            let updateRequest = updatesByCeiling.get(ceiling);
+            if (!updateRequest) {
+                const projected = projectLiveActivityRemoteUpdateForPreview(sourceRequest, ceiling);
+                updateRequest = projected;
+                if (projected !== sourceRequest) {
+                    updateRequest = {
+                        ...projected,
+                        snapshotFingerprint: createHash('sha256')
+                            .update(JSON.stringify([ceiling, sourceRequest.snapshotFingerprint]))
+                            .digest('hex'),
+                    };
+                }
+                updatesByCeiling.set(ceiling, updateRequest);
+            }
             if (updateRequest.transportMode === "direct_apns") {
                 if (config.modeResolution.mode !== "direct_apns") {
-                    deliveries.push({
+                    deliveriesByIndex[index] = {
                         targetId: target.id,
                         status: "failed",
                         code: "live_activity_transport_unavailable",
                         reasons: config.capabilityDiagnostics.modes.direct_apns.reasons,
                         mode: config.modeResolution.mode,
                         modeReason: config.modeResolution.reason,
-                    });
+                    };
                     continue;
                 }
                 if (!config.directApns.configured) {
-                    deliveries.push({
+                    deliveriesByIndex[index] = {
                         targetId: target.id,
                         status: "failed",
                         code: "live_activity_transport_unavailable",
                         reasons: config.capabilityDiagnostics.modes.direct_apns.reasons,
-                    });
+                    };
                     continue;
                 }
                 const now = new Date();
@@ -179,36 +247,39 @@ export function liveActivityRemoteUpdateRoutes(app: Fastify) {
                     now,
                     dedupeWindowMs,
                 })) {
-                    deliveries.push(buildCoalescedDelivery(target));
+                    deliveriesByIndex[index] = buildCoalescedDelivery(target);
                     continue;
                 }
-                deliveries.push(await sendDirectApnsLiveActivityUpdate({
-                    target,
-                    request: updateRequest,
-                    config: config.directApns,
-                    now,
-                }));
+                const capturedRequest = updateRequest;
+                pendingConcurrentTasks.push(async () => {
+                    deliveriesByIndex[index] = await sendDirectApnsLiveActivityUpdate({
+                        target,
+                        request: capturedRequest,
+                        config: config.directApns,
+                        now,
+                    });
+                });
                 continue;
             }
 
             if (updateRequest.transportMode === "background_wake_best_effort") {
                 if (config.modeResolution.mode !== "background_wake_best_effort") {
-                    deliveries.push({
+                    deliveriesByIndex[index] = {
                         targetId: target.id,
                         status: "failed",
                         code: "live_activity_transport_unavailable",
                         reasons: config.capabilityDiagnostics.modes.background_wake_best_effort.reasons,
                         mode: config.modeResolution.mode,
                         modeReason: config.modeResolution.reason,
-                    });
+                    };
                     continue;
                 }
                 if (!target.expoPushToken) {
-                    deliveries.push({
+                    deliveriesByIndex[index] = {
                         targetId: target.id,
                         status: "failed",
                         code: "live_activity_expo_push_token_missing",
-                    });
+                    };
                     continue;
                 }
                 const now = new Date();
@@ -218,7 +289,7 @@ export function liveActivityRemoteUpdateRoutes(app: Fastify) {
                     now,
                     dedupeWindowMs,
                 })) {
-                    deliveries.push(buildCoalescedDelivery(target));
+                    deliveriesByIndex[index] = buildCoalescedDelivery(target);
                     continue;
                 }
                 if (shouldThrottleBackgroundWake({
@@ -226,36 +297,29 @@ export function liveActivityRemoteUpdateRoutes(app: Fastify) {
                     now,
                     minIntervalMs: backgroundWakeMinIntervalMs,
                 })) {
-                    deliveries.push(buildThrottledBackgroundWakeDelivery(target));
+                    deliveriesByIndex[index] = buildThrottledBackgroundWakeDelivery(target);
                     continue;
                 }
-                const result = await sendExpoBackgroundWakeLiveActivityUpdate({
+                pendingBackgroundWakes.push({
+                    index,
+                    target,
                     expoPushToken: target.expoPushToken,
-                    request: updateRequest,
-                });
-                await recordBackgroundWakeDeliveryResult({
-                    targetId: target.id,
-                    snapshotFingerprint: updateRequest.snapshotFingerprint,
+                    updateRequest,
                     now,
-                    result,
-                });
-                deliveries.push({
-                    targetId: target.id,
-                    ...result,
                 });
                 continue;
             }
 
             if (updateRequest.transportMode === "hosted_happier_relay") {
                 if (config.modeResolution.mode !== "hosted_happier_relay") {
-                    deliveries.push({
+                    deliveriesByIndex[index] = {
                         targetId: target.id,
                         status: "failed",
                         code: "live_activity_transport_unavailable",
                         reasons: config.capabilityDiagnostics.modes.hosted_happier_relay.reasons,
                         mode: config.modeResolution.mode,
                         modeReason: config.modeResolution.reason,
-                    });
+                    };
                     continue;
                 }
                 const now = new Date();
@@ -265,18 +329,54 @@ export function liveActivityRemoteUpdateRoutes(app: Fastify) {
                     now,
                     dedupeWindowMs,
                 })) {
-                    deliveries.push(buildCoalescedDelivery(target));
+                    deliveriesByIndex[index] = buildCoalescedDelivery(target);
                     continue;
                 }
-                deliveries.push(await sendHostedRelayLiveActivityUpdate({
-                    target,
-                    request: updateRequest,
-                    config: config.hostedRelay,
-                    now,
-                }));
+                const capturedRequest = updateRequest;
+                pendingConcurrentTasks.push(async () => {
+                    deliveriesByIndex[index] = await sendHostedRelayLiveActivityUpdate({
+                        target,
+                        request: capturedRequest,
+                        config: config.hostedRelay,
+                        now,
+                    });
+                });
             }
         }
 
+        if (pendingBackgroundWakes.length > 0) {
+            const wakeResults = await sendExpoBackgroundWakeLiveActivityUpdates(
+                pendingBackgroundWakes.map((entry) => ({
+                    expoPushToken: entry.expoPushToken,
+                    request: entry.updateRequest,
+                })),
+            );
+            await recordBackgroundWakeDeliveryResults({
+                items: pendingBackgroundWakes.map((entry, idx) => ({
+                    targetId: entry.target.id,
+                    snapshotFingerprint: entry.updateRequest.snapshotFingerprint,
+                    now: entry.now,
+                    result: wakeResults[idx]!,
+                })),
+            });
+            for (let idx = 0; idx < pendingBackgroundWakes.length; idx += 1) {
+                const entry = pendingBackgroundWakes[idx]!;
+                deliveriesByIndex[entry.index] = {
+                    targetId: entry.target.id,
+                    ...wakeResults[idx]!,
+                };
+            }
+        }
+
+        if (pendingConcurrentTasks.length > 0) {
+            await runWithConcurrencyLimit(
+                pendingConcurrentTasks,
+                LIVE_ACTIVITY_DELIVERY_CONCURRENCY,
+                async (task) => { await task(); },
+            );
+        }
+
+        const deliveries = deliveriesByIndex.filter((delivery) => delivery !== undefined);
         return reply.send({ success: true, deliveries });
     });
 }

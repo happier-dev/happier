@@ -1,11 +1,120 @@
-import { describe, expect, it } from 'vitest';
-import { PluginProjectionV2Schema } from '@happier-dev/protocol';
+import { describe, expect, it, vi } from 'vitest';
+import { z } from 'zod/mini';
+import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { getActionSpec, listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
+import { serializeActionSpec } from '@happier-dev/protocol/actions/actionCatalog';
+import { isWorkflowRunSummaryActionIdV1, SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { resolveEffectiveActionInputFields } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
-import { listWorkflowStepActionSpecs } from './workflowActionCatalog';
+import { createDailyHealthDigestWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/backupExamples';
+import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { findWorkflowActionSpec, listWorkflowStepActionSpecs, projectWorkflowHostActionSpecs } from './workflowActionCatalog';
+import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
 import { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
+import { createPluginLocalizedTextResolver, createPluginUiTranslationRuntime } from '@/sync/domains/plugins/ui/i18n';
+import { EMPTY_PLUGIN_UI_PROJECTION, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 
 describe('workflow executing-machine Action catalog', () => {
+    it('offers only the public secret-request fields when editing a Workflow Action', () => {
+        const step = findWorkflowActionSpec(SECRET_REQUEST_ACTION_ID_V1, [], { authored: true });
+        expect(step).not.toBeNull();
+        expect(resolveEffectiveActionInputFields(step!, {}).map(field => field.path)).toEqual(['purpose', 'delivery.variable']);
+    });
+
+    it('reads the saved Discussion collection field without Machine discovery', () => {
+        const actionId = 'workflow.discussion.round.project';
+        const discovery = listWorkflowStepActionSpecs(null, null, undefined, []);
+        expect(findWorkflowActionSpec(actionId, discovery)).toBeNull();
+        expect(findWorkflowActionSpec(actionId, discovery, { authored: true })?.inputHints?.fields)
+            .toEqual(expect.arrayContaining([expect.objectContaining({ path: 'collections', widget: 'json', required: true })]));
+        expect(findWorkflowActionSpec('example.tools/actions/missing', discovery, { authored: true })).toBeNull();
+    });
+
+    it('offers bundled Actions from the daemon producer local-id shape', () => {
+        // READY206 projection, produced by registry/projection/v2.ts buildActionsById:
+        // the record key is qualified; the declaration id stays local (including slashes).
+        const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, familiesById: {}, actionsById: {
+            'happier.channels/binding/list-v1': {
+                id: 'binding/list-v1', pluginId: 'happier.channels', occurrenceId: 'channels-runtime',
+                title: 'List conversation bindings', scopes: ['global'], surfaces: ['agent'],
+                execution: { target: 'daemon' }, dangerLevel: 'safe', available: true,
+            },
+        } });
+        expect(listWorkflowStepActionSpecs(projection).find(spec => spec.id === 'happier.channels/actions/binding/list-v1'))
+            .toMatchObject({ title: 'List conversation bindings', plugin: { id: 'happier.channels' } });
+    });
+    it('offers every Daily health digest Action while excluding Run composition controls', () => {
+        const specs = listWorkflowStepActionSpecs();
+        walkWorkflowBlocks(createDailyHealthDigestWorkflowV1().blocks).forEach(block => {
+            if (block.kind !== 'action') return;
+            expect(specs.find(spec => spec.id === block.actionId), block.actionId).toBeDefined();
+        });
+        const summary = specs.find(spec => spec.id === 'workflow.run.summaries');
+        expect(summary?.inputHints?.fields.some(field => field.path === 'automationIds')).toBe(true);
+        expect(specs.some(spec => spec.id === 'workflow.run.start')).toBe(false);
+        expect(specs.some(spec => spec.id === 'workflow.run.cancel')).toBe(false);
+    });
+    it('retains a typed unavailable host Action beside healthy choices when its schema contains an undefined node', () => {
+        const healthy = getActionSpec('review.start');
+        // Malformed declaration boundary: reproduces the live undefined _zod child.
+        const inputSchema = z.object({ value: undefined });
+        const broken = { ...getActionSpec('teams.archive'), inputSchema,
+            get inputHints() { zodSchemaToJsonSchemaObject(inputSchema); return undefined; } };
+        // Console is the diagnostic boundary; the real lazy schema/projector still throws.
+        const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            const result = projectWorkflowHostActionSpecs([healthy, broken, getActionSpec('notifications.notify_me')]);
+            expect(result.map(spec => spec.id)).toEqual([healthy.id, broken.id, 'notifications.notify_me']);
+            expect(result[1]).toMatchObject({ projectionError: 'action_schema_unrepresentable' });
+            expect(result[1]?.inputHints).toBeUndefined();
+            expect(warning).not.toHaveBeenCalled();
+        } finally { warning.mockRestore(); }
+    });
+
+    it('retains a typed unavailable contributed Action beside healthy host and plugin choices', () => {
+        const action = { id: 'healthy', pluginId: 'example.tools', occurrenceId: 'occurrence-a',
+            title: 'Healthy', scopes: ['global'], surfaces: ['agent'], execution: { target: 'daemon' },
+            dangerLevel: 'safe', available: true };
+        const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, familiesById: {}, actionsById: {
+            'example.tools/healthy': action, 'example.tools/broken': { ...action, id: 'broken' },
+        } });
+        const inputSchema = z.lazy(() => { throw new Error('Malformed declaration schema'); });
+        Object.defineProperty(projection.actionsById['example.tools/broken'], 'inputHints', {
+            get() { zodSchemaToJsonSchemaObject(inputSchema); return undefined; },
+        });
+        const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            const result = listWorkflowStepActionSpecs(projection);
+            expect(result.some(spec => spec.id === 'review.start')).toBe(true);
+            expect(result.some(spec => spec.id === 'example.tools/actions/healthy')).toBe(true);
+            expect(result.find(spec => spec.id === 'example.tools/actions/broken'))
+                .toMatchObject({ projectionError: 'action_schema_unrepresentable', title: 'Healthy' });
+            expect(warning).not.toHaveBeenCalled();
+        } finally { warning.mockRestore(); }
+    });
+    it('resolves contributed Action titles and form prompts through the demanded locale Resources', async () => {
+        const pluginId = 'example.tools';
+        const presentation: PluginUiProjectionModel = { ...EMPTY_PLUGIN_UI_PROJECTION, translationsByPluginId: {
+            [pluginId]: { id: `translations:${pluginId}`, pluginId, contributionKind: 'translations', locales: ['en', 'fr'],
+                resourceIdsByLocale: { en: 'copy-en', fr: 'copy-fr' } },
+        } };
+        const runtime = createPluginUiTranslationRuntime({ projection: presentation, readResourceBytes: async (_projection, _plugin, resourceId) => (
+            new TextEncoder().encode(JSON.stringify(resourceId === 'copy-fr'
+                ? { title: 'Résumer', prompt: 'Quel sujet ?' } : { title: 'Summarize', prompt: 'Which topic?' }))
+        ) });
+        await runtime.demand(pluginId, 'fr');
+        const action = { id: 'summarize', pluginId, occurrenceId: 'occurrence-a',
+            title: { key: 'title', fallback: 'Summarize' }, scopes: ['global'], surfaces: ['agent'], execution: { target: 'daemon' },
+            dangerLevel: 'safe', available: true,
+            inputHints: { fields: [{ path: 'topic', title: 'Topic', prompt: { key: 'prompt', fallback: 'Which topic?' }, widget: 'text' }] } };
+        const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, familiesById: {}, actionsById: { [`${action.pluginId}/${action.id}`]: action } });
+        const specs = listWorkflowStepActionSpecs(projection, presentation,
+            createPluginLocalizedTextResolver({ projection: presentation, runtime, locale: 'fr' }));
+        expect(specs.find(spec => spec.id === `${pluginId}/actions/summarize`)).toMatchObject({
+            title: 'Résumer', inputHints: { fields: [{ prompt: 'Quel sujet ?' }] },
+        });
+        runtime.dispose();
+    });
+
     it('carries the shared trigger-list union fields into Action steps without losing required inputs', () => {
         const step = listWorkflowStepActionSpecs().find(spec => spec.id === 'workflow.trigger.list');
         expect(step).toBeDefined();
@@ -24,11 +133,11 @@ describe('workflow executing-machine Action catalog', () => {
         await preloadTranslations('fr');
         setPreferredLanguageFromSettings('fr');
         try {
-            const action = { id: 'example.tools/select', pluginId: 'example.tools', occurrenceId: 'occurrence-a',
+            const action = { id: 'select', pluginId: 'example.tools', occurrenceId: 'occurrence-a',
                 title: 'Select', scopes: ['global'], surfaces: ['agent'], execution: { target: 'daemon' },
                 dangerLevel: 'safe', available: true,
                 inputHints: { fields: [{ path: 'project', title: 'Plugin project', prompt: 'Which project?', widget: 'text' }] } };
-            const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, familiesById: {}, actionsById: { [action.id]: action } });
+            const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, familiesById: {}, actionsById: { [`${action.pluginId}/${action.id}`]: action } });
             const specs = listWorkflowStepActionSpecs(projection);
             expect(specs.find(spec => spec.id === 'projects.context.update')?.inputHints?.fields.find(field => field.path === 'target'))
                 .toMatchObject({ title: 'Qualified Project', prompt: t('widgetAdd.prompts.project') });
@@ -41,7 +150,8 @@ describe('workflow executing-machine Action catalog', () => {
     it('offers host Actions by their execution-placement metadata, excluding client UI and composition controls', () => {
         const specs = listWorkflowStepActionSpecs();
         const eligible = listActionSpecs().filter((spec) => spec.surfaces.agent
-            && spec.executionPlacement !== 'client' && !spec.id.startsWith('workflow.run.'));
+            && spec.executionPlacement !== 'client'
+            && (!spec.id.startsWith('workflow.run.') || isWorkflowRunSummaryActionIdV1(spec.id)));
         expect(specs.map((spec) => spec.id).sort()).toEqual(eligible.map((spec) => spec.id).sort());
         expect(specs.slice(0, 2).map(spec => spec.id)).toEqual(['notifications.notify_me', 'review.start']);
         expect(specs.some((spec) => spec.id === 'notifications.notify_me')).toBe(true);
@@ -53,15 +163,15 @@ describe('workflow executing-machine Action catalog', () => {
     });
 
     it('includes daemon plugin Actions with canonical qualified ids and excludes unavailable/client-only Actions', () => {
-        const action = { id: 'example.tools/summarize', pluginId: 'example.tools', occurrenceId: 'occurrence-a',
+        const action = { id: 'summarize', pluginId: 'example.tools', occurrenceId: 'occurrence-a',
             title: 'Summarize', scopes: ['global'], surfaces: ['agent'], execution: { target: 'daemon' },
             dangerLevel: 'safe', available: true,
             inputHints: { fields: [{ path: 'topic', title: 'Topic', widget: 'text', required: true }] } };
         const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, familiesById: {}, actionsById: {
-            [action.id]: action,
-            'example.tools/missing': { ...action, id: 'example.tools/missing', available: false },
-            'example.tools/ui-only': { ...action, id: 'example.tools/ui-only', surfaces: ['ui'] },
-            'example.tools/client-only': { ...action, id: 'example.tools/client-only',
+            'example.tools/summarize': action,
+            'example.tools/missing': { ...action, id: 'missing', available: false },
+            'example.tools/ui-only': { ...action, id: 'ui-only', surfaces: ['ui'] },
+            'example.tools/client-only': { ...action, id: 'client-only',
                 execution: { target: 'client', client: { artifactId: 'client', exportName: 'activate' }, platforms: ['web'] } },
         } });
         const specs = listWorkflowStepActionSpecs(projection);
@@ -71,6 +181,26 @@ describe('workflow executing-machine Action catalog', () => {
         expect(specs.some((spec) => ['example.tools/actions/missing', 'example.tools/actions/ui-only',
             'example.tools/actions/client-only'].includes(spec.id))).toBe(false);
         expect(specs.some((spec) => spec.id === 'review.start')).toBe(true);
-        expect(specs.some((spec) => spec.id.startsWith('workflow.run.'))).toBe(false);
+        expect(specs.filter(spec => spec.id.startsWith('workflow.run.')).map(spec => spec.id)).toEqual(['workflow.run.summaries']);
+    });
+    it('offers before and after an Action from the host catalog\'s own eligibility when no discovery is mounted', () => {
+        const hookable = (id: string) => { const spec = getActionSpec(id as Parameters<typeof getActionSpec>[0]);
+            return spec.sideEffectClass !== 'none' && spec.sideEffectClass !== 'read'; };
+        const before = listWorkflowStepActionSpecs(null, null, undefined, undefined, 'before');
+        const after = listWorkflowStepActionSpecs(null, null, undefined, undefined, 'after');
+        expect(before.length).toBeGreaterThan(0);
+        expect(before.every(spec => hookable(spec.id))).toBe(true);
+        expect(listActionSpecs().filter(spec => spec.sideEffectClass === 'read').some(spec => before.some(entry => entry.id === spec.id))).toBe(false);
+        // Completion changes when After runs, not which hookable Actions can be authored (PROGRAM R25).
+        expect(after.map(spec => spec.id)).toEqual(before.map(spec => spec.id));
+    });
+    it('names each before/after Action\'s declared primary operand and no kind for an Action without one', () => {
+        const before = listWorkflowStepActionSpecs(null, null, undefined, undefined, 'before');
+        // B1 e414f7ee433: session.stop is about a Session, machines.services.control about a Machine.
+        expect(before.find(spec => spec.id === 'session.stop')?.operand).toEqual({ kind: { kind: 'session' } });
+        expect(before.find(spec => spec.id === 'machines.services.control')?.operand).toEqual({ kind: { kind: 'machine' } });
+        const undeclared = before.filter(spec => serializeActionSpec(getActionSpec(spec.id as Parameters<typeof getActionSpec>[0]), { includeOutputSchema: false }).automation?.primarySubject === undefined);
+        expect(undeclared.length).toBeGreaterThan(0);
+        expect(undeclared.every(spec => spec.operand === undefined)).toBe(true);
     });
 });

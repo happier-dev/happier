@@ -8,10 +8,13 @@ import {
     type TeamSessionCreationPolicyV1,
     type SessionHistoryAccessV1,
     type TeamSummaryV1,
+    type TeamPolicySetInputV1,
 } from '@happier-dev/protocol/teams';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import type {
     TeamAuthenticationPolicyV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/auth/entry';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
@@ -57,8 +60,8 @@ async function mutateTeam(params: Readonly<{
      * the mutation when the approval was granted.
      */
     onApprovalSucceeded?: (team: TeamSummaryV1) => void | Promise<void>;
-    /** Receives the approval's or the Home's own typed refusal code. */
-    onApprovalFailed?: (code: string) => void;
+    /** Receives the refusal code and any typed Action failure from approval settlement. */
+    onApprovalFailed?: (code: string, failure?: ActionExecuteFailure) => void;
 }>): Promise<TeamMutationOutcome> {
     /**
      * One settlement for the immediate answer and the approved one.
@@ -108,6 +111,7 @@ export function createTeam(params: Readonly<{
     description: string | null;
     initialOwnerAccountId?: string;
     requestKey: string;
+    termsAcceptance?: HostedTermsAcceptance;
     /**
      * Receives the created Team once a deferred approval executes. The new
      * Team's id exists only in this answer, so without it an approved creation
@@ -115,7 +119,7 @@ export function createTeam(params: Readonly<{
      * they just made.
      */
     onApprovalSucceeded?: (team: TeamSummaryV1) => void | Promise<void>;
-    onApprovalFailed?: (code: string) => void;
+    onApprovalFailed?: (code: string, failure?: ActionExecuteFailure) => void;
 }>): Promise<TeamMutationOutcome> {
     return mutateTeam({
         scope: params.scope,
@@ -127,6 +131,7 @@ export function createTeam(params: Readonly<{
             description: params.description,
             ...(params.initialOwnerAccountId ? { initialOwnerAccountId: params.initialOwnerAccountId } : {}),
             requestKey: params.requestKey,
+            ...(params.termsAcceptance ? { termsAcceptance: params.termsAcceptance } : {}),
         },
         ...(params.onApprovalSucceeded ? { onApprovalSucceeded: params.onApprovalSucceeded } : {}),
         ...(params.onApprovalFailed ? { onApprovalFailed: params.onApprovalFailed } : {}),
@@ -169,7 +174,7 @@ export function setTeamPolicy(params: Readonly<{
     previousAuthenticationPolicy?: TeamAuthenticationPolicyComparisonBasisV1;
     /** `null` restores Home inheritance; omitted leaves the current value unchanged. */
     authenticationPolicy?: TeamAuthenticationPolicyV1 | null;
-}>): Promise<TeamMutationOutcome> {
+} & Pick<TeamPolicySetInputV1, 'reviewCreationPolicy' | 'managedDefaults' | 'managedGroupDefaults'>>): Promise<TeamMutationOutcome> {
     return mutateTeam({
         scope: params.scope,
         address: params.address,
@@ -177,6 +182,7 @@ export function setTeamPolicy(params: Readonly<{
         input: {
             v: 1,
             teamId: params.address.teamId,
+            ...(params.reviewCreationPolicy !== undefined ? { reviewCreationPolicy: params.reviewCreationPolicy } : {}),
             ...(params.sessionCreationPolicy !== undefined
                 ? { sessionCreationPolicy: params.sessionCreationPolicy } : {}),
             ...(params.externalSharingPolicy !== undefined
@@ -190,6 +196,8 @@ export function setTeamPolicy(params: Readonly<{
             ...(params.authenticationPolicy !== undefined
                 ? { authenticationPolicy: params.authenticationPolicy }
                 : {}),
+            ...(params.managedDefaults !== undefined ? { managedDefaults: params.managedDefaults } : {}),
+            ...(params.managedGroupDefaults !== undefined ? { managedGroupDefaults: params.managedGroupDefaults } : {}),
         },
     });
 }
@@ -228,7 +236,7 @@ export function setTeamLogo(params: Readonly<{
     address: TeamAddress;
     image: TeamLogoSourceV1;
     onApprovalSucceeded?: (team: TeamSummaryV1) => void | Promise<void>;
-    onApprovalFailed?: (code: string) => void;
+    onApprovalFailed?: (code: string, failure?: ActionExecuteFailure) => void;
 }>): Promise<TeamMutationOutcome> {
     return mutateTeam({
         scope: params.scope,

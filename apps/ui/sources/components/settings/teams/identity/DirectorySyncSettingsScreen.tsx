@@ -1,9 +1,10 @@
 import * as React from 'react';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { AppState, View } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { HAPPIER_STATE_SIZE_METRICS } from '@happier-dev/plugin-ui/presentation';
-import type { TeamDirectorySourceSetupOptionV1, TeamDirectorySourceSetupOptionsV1 } from '@happier-dev/protocol/teams';
+import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isTeamLegacyCredentialRefusalV1, type TeamDirectorySourceSetupOptionV1, type TeamDirectorySourceSetupOptionsV1 } from '@happier-dev/protocol/teams';
 
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { Item } from '@/components/ui/lists/Item';
@@ -12,17 +13,20 @@ import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SettingAnchor, SettingSection } from '@/components/settings/shell/SettingRow';
 import { DIRECTORY_SETTINGS } from './directorySettings';
-import { identityAdministrationFailureMessage } from '@/components/settings/identity/identityAdministrationFailure';
+import { identityAdministrationFailure, identityAdministrationFailureMessage } from '@/components/settings/identity/identityAdministrationFailure';
 import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
 import { t } from '@/text';
 import { openExternalUrl } from '@/utils/url/openExternalUrl';
+import { homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
+import type { HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
 import { serverAccountScopedTeamKey } from '@/sync/domains/teams/teamAddress';
-import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
-import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
+import { isTeamHomeAccountChange, subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 
 import { TeamSection } from '../TeamSection';
 import { teamDirectorySourcePath } from '../teamsRoutes';
+import { teamReadFailureLabel } from '../teamMutationPresentation';
+import { teamSignInFailureAction, useTeamReadFailureAction } from '../useTeamReadFailureAction';
 import { directorySourcePresentationState, directorySourceStateLabel } from './directoryAdministrationPresentation';
 import { createIdentityAdministrationClient, executeIdentityAdministrationRead } from './identityAdministrationClient';
 import { useDirectoryAdministration } from './useDirectoryAdministration';
@@ -31,6 +35,7 @@ import { createWorkosPortalReturnController } from './workosPortalReturn';
 import { homeSignInPlatformHref } from '@/components/settings/home/signInProviders/homeSignInPlatforms';
 import { useEligibleProviderRecoveryViewer } from './eligibleProviderAvailability';
 import { askAdministratorsText } from '../collection/teamsCreateGuidanceText';
+import { subscribeAppStateChange } from '@/utils/runtime/isRuntimeActive';
 
 
 /** The directories a Team can follow, drawn at the pane state's own glyph size and gap. */
@@ -57,6 +62,23 @@ const AuthorizedDirectoryList = React.memo(function AuthorizedDirectoryList(prop
 }>) {
     const router = useRouter();
     const { state, refresh, loadMore } = useDirectoryAdministration(props.scope, props.address.teamId, true, props.requestApproval);
+    const readRecovery = useTeamReadFailureAction(props.address);
+    const readFailure = state.kind === 'loading' ? null : state.failure;
+    const moreFailure = state.kind === 'ready' && state.nextCursor !== null && !state.stale;
+    const readTestID = state.kind === 'unavailable' ? 'team-directory-sources-unavailable'
+        : moreFailure ? 'team-directory-sources-load-more' : 'team-directory-stale';
+    const retry = moreFailure && readFailure?.code !== 'invalid_team_cursor' ? () => void loadMore() : refresh;
+    const domainFailure = readFailure?.domainFailure;
+    const readMessage = readFailure
+        ? readFailure.code === 'invalid_team_cursor' || isTeamLegacyCredentialRefusalV1(domainFailure?.code, domainFailure?.details)
+            ? teamReadFailureLabel(domainFailure ?? { kind: 'invalid', code: readFailure.code, retryable: false })
+            : identityAdministrationFailureMessage(readFailure.code)
+        : null;
+    const readAction = domainFailure
+        ? readRecovery(domainFailure, { onPress: retry, testIDPrefix: readTestID, reloadsFirstPage: true })
+        : readFailure?.retryable && identityAdministrationFailure(readFailure.code).kind !== 'policy_unavailable'
+            ? { label: t('common.retry'), onPress: retry, testID: `${readTestID}-retry` }
+            : undefined;
     const bindingKey = serverAccountScopedTeamKey(props.scope, props.address);
     const client = React.useMemo(
         () => createIdentityAdministrationClient(props.scope, {
@@ -69,9 +91,9 @@ const AuthorizedDirectoryList = React.memo(function AuthorizedDirectoryList(prop
         items: readonly TeamDirectorySourceSetupOptionV1[];
         nextCursor: string | null;
         complete: boolean;
-        failure: string | null;
-        retryCursor: string | null;
-    }>>({ kind: 'hidden', items: [], nextCursor: null, complete: false, failure: null, retryCursor: null });
+        failure: Readonly<{ code: string; message: string; domainFailure: HomeDomainFailure }> | null;
+        recovery: Readonly<{ label: 'common.refresh' | 'common.retry'; cursor: string | null }> | null;
+    }>>({ kind: 'hidden', items: [], nextCursor: null, complete: false, failure: null, recovery: null });
     const [pendingSetup, setPendingSetup] = React.useState<string | null>(null);
     const setupRequestGenerationRef = React.useRef(0);
     const setupRequestControllerRef = React.useRef<AbortController | null>(null);
@@ -81,13 +103,18 @@ const AuthorizedDirectoryList = React.memo(function AuthorizedDirectoryList(prop
     // control's reading order, and announce the same sentence as it is stored.
     // WorkOS Directory Sync refused because WorkOS is not set up on the Home: the recovery line
     // leads a Home owner to the WorkOS row and names, for anyone else, who can set it up.
-    const [workosPlatformMissing, setWorkosPlatformMissing] = React.useState(false);
     const recoveryViewer = useEligibleProviderRecoveryViewer(props.scope);
-    const reportSetupFailure = React.useCallback((code: string) => {
-        setWorkosPlatformMissing(code.trim().toLowerCase() === 'workos_platform_unavailable');
-        const message = identityAdministrationFailureMessage(code);
+    const reportSetupFailure = React.useCallback((
+        code: string,
+        domainFailure: HomeDomainFailure = homeDomainFailureFromActionFailure({ errorCode: code }),
+    ) => {
+        const message = isTeamLegacyCredentialRefusalV1(domainFailure.code, domainFailure.details)
+            ? teamReadFailureLabel(domainFailure)
+            : code === 'invalid_team_cursor'
+                ? t('teams.errors.listCursorExpired')
+                : identityAdministrationFailureMessage(code);
         announceAccessibilityMessage(message);
-        return message;
+        return { code, message, domainFailure };
     }, []);
     const portalReturnController = React.useRef(createWorkosPortalReturnController()).current;
 
@@ -100,7 +127,7 @@ const AuthorizedDirectoryList = React.memo(function AuthorizedDirectoryList(prop
             nextCursor: null,
             complete: false,
             failure: null,
-            retryCursor: null,
+            recovery: null,
         });
         setPendingSetup(null);
         return () => setupRequestControllerRef.current?.abort();
@@ -113,8 +140,9 @@ const AuthorizedDirectoryList = React.memo(function AuthorizedDirectoryList(prop
         setupRequestControllerRef.current?.abort();
         const controller = new AbortController();
         setupRequestControllerRef.current = controller;
+        const wasVisible = setupVisibleRef.current;
         setupVisibleRef.current = true;
-        setSetup((current) => ({ ...current, kind: 'loading', failure: null, retryCursor: null }));
+        setSetup((current) => ({ ...current, kind: 'loading', failure: null, recovery: null }));
         const result = await executeIdentityAdministrationRead<TeamDirectorySourceSetupOptionsV1>(
             (options) => client.executeDirectory('teams.directory.sourceSetup.list', {
                 v: 1,
@@ -124,14 +152,24 @@ const AuthorizedDirectoryList = React.memo(function AuthorizedDirectoryList(prop
             controller.signal,
         );
         if (controller.signal.aborted || setupRequestGenerationRef.current !== requestGeneration) return;
-        const failureMessage = result.ok ? null : reportSetupFailure(result.failure.code);
+        if (!result.ok && isActionApprovalDeclinedErrorCode(result.failure.code)) {
+            setupVisibleRef.current = wasVisible;
+            setSetup((current) => ({ ...current, kind: wasVisible ? 'ready' : 'hidden' }));
+            return;
+        }
+        const failure = result.ok ? null : reportSetupFailure(result.failure.code, result.failure.domainFailure);
         setSetup((current) => {
             if (!result.ok) {
+                const { code, retryable } = result.failure;
                 return {
                     ...current,
                     kind: 'unavailable',
-                    failure: failureMessage,
-                    retryCursor: cursor,
+                    failure,
+                    recovery: code === 'invalid_team_cursor'
+                        ? { label: 'common.refresh', cursor: null }
+                        : retryable && identityAdministrationFailure(code).kind !== 'policy_unavailable'
+                            ? { label: 'common.retry', cursor }
+                            : null,
                 };
             }
             const combined = cursor === null ? result.value.items : [...current.items, ...result.value.items];
@@ -148,7 +186,7 @@ const AuthorizedDirectoryList = React.memo(function AuthorizedDirectoryList(prop
                 nextCursor: result.value.nextCursor,
                 complete: result.value.complete,
                 failure: null,
-                retryCursor: null,
+                recovery: null,
             };
         });
     }, [client, projectionCurrent, props.address.teamId, props.mutationsAvailable, reportSetupFailure]);
@@ -158,23 +196,22 @@ const AuthorizedDirectoryList = React.memo(function AuthorizedDirectoryList(prop
             const returnedFromPortal = portalReturnController.consumeReturn();
             if (returnedFromPortal || setupVisibleRef.current) void loadSetup();
         };
-        const subscription = AppState.addEventListener('change', (nextState) => {
+        const subscription = subscribeAppStateChange((nextState) => {
             if (nextState === 'active') refreshOnReturn();
         });
         const webWindow = typeof globalThis.window === 'undefined' ? null : globalThis.window;
         webWindow?.addEventListener?.('focus', refreshOnReturn);
         return () => {
-            subscription.remove();
+            subscription();
             webWindow?.removeEventListener?.('focus', refreshOnReturn);
         };
     }, [loadSetup, portalReturnController]);
 
     React.useEffect(() => subscribeHomeAccountChange((event) => {
         if (!setupVisibleRef.current || event.serverId !== props.scope.serverId) return;
-        if (event.entityIds !== undefined
-            && !event.entityIds.includes(TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1)) return;
+        if (!isTeamHomeAccountChange(event, props.address.teamId)) return;
         void loadSetup();
-    }), [loadSetup, props.scope.serverId]);
+    }, { reconnect: 'refresh' }), [loadSetup, props.scope.serverId, props.address.teamId]);
 
     const createSource = React.useCallback(async (option: TeamDirectorySourceSetupOptionV1) => {
         if (!props.mutationsAvailable || !projectionCurrent) return;
@@ -187,7 +224,7 @@ const AuthorizedDirectoryList = React.memo(function AuthorizedDirectoryList(prop
                 ...current,
                 items: current.items.filter((candidate) => directorySetupOptionKey(candidate) !== createdOptionKey),
                 failure: null,
-                retryCursor: null,
+                recovery: null,
             }));
             refresh();
             router.push(teamDirectorySourcePath(props.address, value.id));
@@ -212,21 +249,22 @@ const AuthorizedDirectoryList = React.memo(function AuthorizedDirectoryList(prop
                     githubAppInstallationId: option.githubAppInstallationId,
                 }, {
                 onApprovalSucceeded: finishCreation,
-                onApprovalFailed: (code) => setSetup((current) => ({
+                onApprovalFailed: (code, failure) => setSetup((current) => ({
                     ...current,
-                    failure: reportSetupFailure(code),
+                    failure: reportSetupFailure(code, failure ? homeDomainFailureFromActionFailure(failure) : undefined),
+                    recovery: null,
                 })),
             });
             if (!result.ok) {
                 if ('approvalPending' in result) return;
-                setSetup((current) => ({ ...current, failure: reportSetupFailure(result.failure.code) }));
+                setSetup((current) => ({ ...current, failure: reportSetupFailure(result.failure.code, result.failure.domainFailure), recovery: null }));
                 return;
             }
             await finishCreation(result.value);
         } finally {
             setPendingSetup(null);
         }
-    }, [client, projectionCurrent, props.address, props.mutationsAvailable, refresh, router]);
+    }, [client, projectionCurrent, props.address, props.mutationsAvailable, refresh, reportSetupFailure, router]);
 
     const startWorkosSetup = React.useCallback(async () => {
         if (!props.mutationsAvailable || !projectionCurrent) return;
@@ -254,14 +292,15 @@ const AuthorizedDirectoryList = React.memo(function AuthorizedDirectoryList(prop
                     intent: 'dsync',
                 }, {
                     onApprovalSucceeded: openPortal,
-                    onApprovalFailed: (code) => setSetup((current) => ({
+                    onApprovalFailed: (code, failure) => setSetup((current) => ({
                         ...current,
-                        failure: reportSetupFailure(code),
+                        failure: reportSetupFailure(code, failure ? homeDomainFailureFromActionFailure(failure) : undefined),
+                        recovery: null,
                     })),
                 });
                 if (!linkResult.ok) {
                     if ('approvalPending' in linkResult) return;
-                    setSetup((current) => ({ ...current, failure: reportSetupFailure(linkResult.failure.code) }));
+                    setSetup((current) => ({ ...current, failure: reportSetupFailure(linkResult.failure.code, linkResult.failure.domainFailure), recovery: null }));
                     return;
                 }
                 await openPortal(linkResult.value);
@@ -271,14 +310,15 @@ const AuthorizedDirectoryList = React.memo(function AuthorizedDirectoryList(prop
                 teamId: props.address.teamId,
             }, {
                 onApprovalSucceeded: async (value) => await createPortalLink(value.connection.id),
-                onApprovalFailed: (code) => setSetup((current) => ({
+                onApprovalFailed: (code, failure) => setSetup((current) => ({
                     ...current,
-                    failure: reportSetupFailure(code),
+                    failure: reportSetupFailure(code, failure ? homeDomainFailureFromActionFailure(failure) : undefined),
+                    recovery: null,
                 })),
             });
             if (!connectionResult.ok) {
                 if ('approvalPending' in connectionResult) return;
-                setSetup((current) => ({ ...current, failure: reportSetupFailure(connectionResult.failure.code) }));
+                setSetup((current) => ({ ...current, failure: reportSetupFailure(connectionResult.failure.code, connectionResult.failure.domainFailure), recovery: null }));
                 return;
             }
             await createPortalLink(connectionResult.value.connection.id);
@@ -286,6 +326,10 @@ const AuthorizedDirectoryList = React.memo(function AuthorizedDirectoryList(prop
             setPendingSetup(null);
         }
     }, [client, portalReturnController, projectionCurrent, props.address.teamId, props.mutationsAvailable, reportSetupFailure]);
+
+    const setupSignInAction = setup.failure
+        ? teamSignInFailureAction(setup.failure.domainFailure, props.address, (href) => router.push(href), 'team-directory-setup')
+        : undefined;
 
     if (state.kind === 'loading') {
         return <ItemGroup><SurfaceStateCard testID="team-directory-sources-loading" kind="loading" size="line" title={t('common.loading')} accessibilitySemantics="status" /></ItemGroup>;
@@ -297,9 +341,9 @@ const AuthorizedDirectoryList = React.memo(function AuthorizedDirectoryList(prop
                     testID="team-directory-sources-unavailable"
                     kind="error"
                     size="line"
-                    title={identityAdministrationFailureMessage(state.failure.code)}
+                    title={readMessage ?? identityAdministrationFailureMessage(state.failure.code)}
                     diagnosticCode={state.failure.code}
-                    action={state.failure.retryable ? { label: t('common.retry'), onPress: refresh } : undefined}
+                    action={readAction}
                     accessibilitySemantics="alert"
                 />
             </ItemGroup>
@@ -314,13 +358,13 @@ const AuthorizedDirectoryList = React.memo(function AuthorizedDirectoryList(prop
     const empty = state.items.length === 0 && !state.nextCursor;
     return (
         <>
-            {state.stale ? (
+            {state.stale && readMessage ? (
                 <AttentionBanner
                     testID="team-directory-stale"
-                    title={t('teams.unavailable.offline')}
+                    title={readMessage}
                     description={t('teams.stale.label')}
                     accessibilityLiveRegion="polite"
-                    action={{ label: t('common.retry'), onPress: refresh }}
+                    action={readAction}
                 />
             ) : null}
             <SettingSection section={DIRECTORY_SETTINGS.sectionRefs.actions}>{empty ? (
@@ -379,8 +423,8 @@ const AuthorizedDirectoryList = React.memo(function AuthorizedDirectoryList(prop
                         testID="team-directory-sources-load-more"
                         kind="error"
                         size="line"
-                        title={identityAdministrationFailureMessage(state.failure.code)}
-                        action={{ label: t('common.retry'), onPress: () => void loadMore() }}
+                        title={readMessage ?? identityAdministrationFailureMessage(state.failure.code)}
+                        action={readAction}
                     />
                 ) : state.nextCursor && !state.stale ? (
                     <Item
@@ -447,12 +491,12 @@ const AuthorizedDirectoryList = React.memo(function AuthorizedDirectoryList(prop
                             title={t('teams.authentication.directory.setup.loadMore')}
                         />
                     ) : null}
-                    {setup.failure && workosPlatformMissing ? (
+                    {setup.failure?.code === 'workos_platform_unavailable' ? (
                         <SurfaceStateCard
                             testID="team-directory-setup-workos-unavailable"
                             kind="unavailable"
                             size="line"
-                            title={setup.failure}
+                            title={setup.failure.message}
                             reason={recoveryViewer.viewerHomeRole === 'owner' ? undefined : askAdministratorsText(recoveryViewer.administratorNames ?? [])}
                             action={recoveryViewer.viewerHomeRole === 'owner'
                                 ? { testID: 'team-directory-setup-workos-fix', label: t('teams.authentication.add.fixInSignInProviders'), onPress: () => router.push(homeSignInPlatformHref(props.scope.serverId, 'workos')) }
@@ -462,10 +506,14 @@ const AuthorizedDirectoryList = React.memo(function AuthorizedDirectoryList(prop
                         <SurfaceStateCard
                             kind="error"
                             size="line"
-                            title={setup.failure ?? t('identityAdministration.error')}
-                            action={setup.kind === 'unavailable'
-                                ? { testID: 'team-directory-setup-retry', label: t('common.retry'), onPress: () => void loadSetup(setup.retryCursor) }
-                                : undefined}
+                            title={setup.failure?.message ?? t('identityAdministration.error')}
+                            action={setupSignInAction ?? (setup.recovery
+                                ? {
+                                    testID: 'team-directory-setup-retry',
+                                    label: t(setup.recovery.label),
+                                    onPress: () => void loadSetup(setup.recovery?.cursor),
+                                }
+                                : undefined)}
                         />
                     ) : null}
                 </ItemGroup>

@@ -25,6 +25,7 @@ it.each(['plain', 'e2ee'] as const)('reads captured %s Account Settings through 
     const credentials: StoredCredentials = { token: 'captured-token', encryption: mode === 'plain' ? null : encryption };
     const values = { v: 1, values: { endpoint: 'https://configured.example' } };
     const content = mode === 'plain' ? { t: 'plain', v: values } : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+        writeRule: 'predecessor',
         kind: PLUGIN_ACCOUNT_SETTINGS_ACCOUNT_SCOPED_BLOB_KIND_V1,
         material: { type: 'dataKey', machineKey: encryption.machineKey }, payload: values,
         randomBytes: length => new Uint8Array(length).fill(3),

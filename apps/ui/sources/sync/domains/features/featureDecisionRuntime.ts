@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { applyFeatureDependencies, evaluateFeatureDecisionBase } from '@happier-dev/protocol/features/featureDecisionEngine';
 import { createFeatureDecision, type FeatureDecision, type FeatureDecisionScope } from '@happier-dev/protocol/features/decision';
-import { featureRequiresServerSnapshot, getFeatureDependencies, isFeatureServerRepresented, type FeatureId } from '@happier-dev/protocol/features/catalog';
+import { featureRequiresServerSnapshot, getCanonicalFeatureId, getFeatureDependencies, isFeatureServerRepresented, type FeatureId } from '@happier-dev/protocol/features/catalog';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -9,6 +9,7 @@ import {
     getCachedServerFeaturesSnapshot,
     getServerFeaturesSnapshot,
     getServerFeaturesSnapshotRetryDelayMs,
+    readKnownServerFeaturesSnapshot,
     subscribeServerFeaturesSnapshot,
     type ServerFeaturesSnapshot,
 } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -43,31 +44,21 @@ export function useServerFeaturesRuntimeSnapshot(options?: Readonly<{ enabled?: 
         }
 
         let cancelled = false;
-        const observer = new AbortController();
+        // Created only when this reader waits: a known fresh answer (every mount after the first) starts nothing.
+        let observer: AbortController | null = null;
         let requestToken = 0;
         let requestGeneration = 0;
         let lastRequestedServerId = '\u0000';
-        let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
         const loadForServerId = async (serverId: string | undefined, generation: number) => {
             const token = requestToken + 1;
             requestToken = token;
-            const next = await getServerFeaturesSnapshot({
+            const next = readKnownServerFeaturesSnapshot(serverId ? { serverId } : undefined) ?? await getServerFeaturesSnapshot({
                 serverId,
-                signal: observer.signal,
+                signal: (observer ??= new AbortController()).signal,
             });
             if (!cancelled && token === requestToken && generation === requestGeneration) {
                 setSnapshot(next);
-                const retryDelayMs = getServerFeaturesSnapshotRetryDelayMs({ serverId, snapshot: next });
-                if (retryDelayMs !== null && !retryTimer) {
-                    retryTimer = setTimeout(() => {
-                        if (cancelled || generation !== requestGeneration) return;
-                        retryTimer = null;
-                        fireAndForget(loadForServerId(serverId, generation), {
-                            tag: 'useServerFeaturesRuntimeSnapshot.retryTransientError',
-                        });
-                    }, retryDelayMs);
-                }
             }
         };
 
@@ -75,10 +66,6 @@ export function useServerFeaturesRuntimeSnapshot(options?: Readonly<{ enabled?: 
             const normalizedServerId = typeof serverId === 'string' ? serverId.trim() : '';
             const nextKey = normalizedServerId || '(active)';
             if (nextKey === lastRequestedServerId) return;
-            if (retryTimer) {
-                clearTimeout(retryTimer);
-                retryTimer = null;
-            }
             lastRequestedServerId = nextKey;
             requestGeneration += 1;
             fireAndForget(loadForServerId(normalizedServerId || undefined, requestGeneration), { tag });
@@ -92,7 +79,7 @@ export function useServerFeaturesRuntimeSnapshot(options?: Readonly<{ enabled?: 
             setSnapshot(cached ?? LOADING_SERVER_FEATURES_SNAPSHOT);
             requestLoad(serverId, 'useServerFeaturesSnapshot.subscribeActiveServer');
         });
-        const unsubscribeSnapshot = subscribeServerFeaturesSnapshot(() => {
+        const unsubscribeSnapshot = subscribeServerFeaturesSnapshot((invalidated) => {
             if (cancelled) return;
             const active = getActiveServerSnapshot();
             const serverId = normalizeId(active.serverId);
@@ -100,21 +87,8 @@ export function useServerFeaturesRuntimeSnapshot(options?: Readonly<{ enabled?: 
                 serverId ? { serverId } : undefined,
             );
             setSnapshot(cached ?? LOADING_SERVER_FEATURES_SNAPSHOT);
-            if (cached && !retryTimer) {
-                const retryDelayMs = getServerFeaturesSnapshotRetryDelayMs({
-                    serverId: serverId || undefined,
-                    snapshot: cached,
-                });
-                if (retryDelayMs !== null) {
-                    const generation = requestGeneration;
-                    retryTimer = setTimeout(() => {
-                        if (cancelled || generation !== requestGeneration) return;
-                        retryTimer = null;
-                        fireAndForget(loadForServerId(serverId || undefined, generation), {
-                            tag: 'useServerFeaturesRuntimeSnapshot.retryPublishedTransientError',
-                        });
-                    }, retryDelayMs);
-                }
+            if (invalidated && !cached) {
+                fireAndForget(loadForServerId(serverId || undefined, requestGeneration), { tag: 'useServerFeaturesSnapshot.credentialsInvalidated' });
             }
         });
 
@@ -132,8 +106,7 @@ export function useServerFeaturesRuntimeSnapshot(options?: Readonly<{ enabled?: 
 
         return () => {
             cancelled = true;
-            observer.abort();
-            if (retryTimer) clearTimeout(retryTimer);
+            observer?.abort();
             unsubscribe();
             unsubscribeSnapshot();
         };
@@ -162,43 +135,24 @@ export function useServerFeaturesSnapshotForServerId(
         }
 
         let cancelled = false;
-        const observer = new AbortController();
+        // Created only when this reader waits: a known fresh answer (every mount after the first) starts nothing.
+        let observer: AbortController | null = null;
         let requestToken = 0;
-        let retryTimer: ReturnType<typeof setTimeout> | null = null;
-        const unsubscribeSnapshot = subscribeServerFeaturesSnapshot(() => {
+        const unsubscribeSnapshot = subscribeServerFeaturesSnapshot((invalidated) => {
             if (cancelled || !serverId) return;
             const cached = getCachedServerFeaturesSnapshot({ serverId });
             setSnapshot(cached ?? LOADING_SERVER_FEATURES_SNAPSHOT);
-            if (cached && !retryTimer) {
-                const retryDelayMs = getServerFeaturesSnapshotRetryDelayMs({ serverId, snapshot: cached });
-                if (retryDelayMs !== null) {
-                    retryTimer = setTimeout(() => {
-                        if (cancelled) return;
-                        retryTimer = null;
-                        fireAndForget(load(serverId), {
-                            tag: 'useServerFeaturesSnapshotForServerId.retryPublishedTransientError',
-                        });
-                    }, retryDelayMs);
-                }
+            if (invalidated && !cached) {
+                fireAndForget(load(serverId), { tag: 'useServerFeaturesSnapshotForServerId.credentialsInvalidated' });
             }
         });
 
         const load = async (serverId: string) => {
             const token = requestToken + 1;
             requestToken = token;
-            const next = await getServerFeaturesSnapshot({ serverId, signal: observer.signal });
+            const next = await getServerFeaturesSnapshot({ serverId, signal: (observer ??= new AbortController()).signal });
             if (!cancelled && token === requestToken) {
                 setSnapshot(next);
-                const retryDelayMs = getServerFeaturesSnapshotRetryDelayMs({ serverId, snapshot: next });
-                if (retryDelayMs !== null && !retryTimer) {
-                    retryTimer = setTimeout(() => {
-                        if (cancelled) return;
-                        retryTimer = null;
-                        fireAndForget(load(serverId), {
-                            tag: 'useServerFeaturesSnapshotForServerId.retryTransientError',
-                        });
-                    }, retryDelayMs);
-                }
             }
         };
 
@@ -206,20 +160,20 @@ export function useServerFeaturesSnapshotForServerId(
             setSnapshot(LOADING_SERVER_FEATURES_SNAPSHOT);
             return () => {
                 cancelled = true;
-                observer.abort();
-                if (retryTimer) clearTimeout(retryTimer);
                 unsubscribeSnapshot();
             };
         }
 
-        const cached = getCachedServerFeaturesSnapshot({ serverId });
-        setSnapshot(cached ?? LOADING_SERVER_FEATURES_SNAPSHOT);
-        fireAndForget(load(serverId), { tag: 'useServerFeaturesSnapshotForServerId.initialLoad' });
+        const known = readKnownServerFeaturesSnapshot({ serverId });
+        if (known) setSnapshot(known);
+        else {
+            setSnapshot(getCachedServerFeaturesSnapshot({ serverId }) ?? LOADING_SERVER_FEATURES_SNAPSHOT);
+            fireAndForget(load(serverId), { tag: 'useServerFeaturesSnapshotForServerId.initialLoad' });
+        }
 
         return () => {
             cancelled = true;
-            observer.abort();
-            if (retryTimer) clearTimeout(retryTimer);
+            observer?.abort();
             unsubscribeSnapshot();
         };
     }, [enabled, serverId]);
@@ -310,10 +264,10 @@ export function useServerFeaturesMainSelectionSnapshot(
         }
 
         let cancelled = false;
-        const observer = new AbortController();
+        // Created only when this reader waits (a missing or transient snapshot), never for known answers.
+        let observer: AbortController | null = null;
         let requestToken = 0;
-        let retryTimer: ReturnType<typeof setTimeout> | null = null;
-        const unsubscribeSnapshot = subscribeServerFeaturesSnapshot(() => {
+        const unsubscribeSnapshot = subscribeServerFeaturesSnapshot((invalidated) => {
             if (cancelled) return;
             const snapshotsByServerId: Record<string, ServerFeaturesSnapshot> = {};
             for (const serverId of serverIds) {
@@ -322,12 +276,14 @@ export function useServerFeaturesMainSelectionSnapshot(
             }
             const ready = Object.keys(snapshotsByServerId).length === serverIds.length;
             publishState({ status: ready ? 'ready' : 'loading', serverIds, snapshotsByServerId });
+            if (invalidated && !ready) {
+                fireAndForget(load(serverIds), { tag: 'useServerFeaturesMainSelectionSnapshot.credentialsInvalidated' });
+            }
         });
 
         const cleanup = () => {
             cancelled = true;
-            observer.abort();
-            if (retryTimer) clearTimeout(retryTimer);
+            observer?.abort();
             unsubscribeSnapshot();
         };
 
@@ -336,7 +292,7 @@ export function useServerFeaturesMainSelectionSnapshot(
             requestToken = token;
 
             const results = await Promise.all(
-                serverIds.map(async (serverId) => [serverId, await getServerFeaturesSnapshot({ serverId, signal: observer.signal })] as const),
+                serverIds.map(async (serverId) => [serverId, await getServerFeaturesSnapshot({ serverId, signal: (observer ??= new AbortController()).signal })] as const),
             );
 
             if (cancelled || token !== requestToken) return;
@@ -346,19 +302,6 @@ export function useServerFeaturesMainSelectionSnapshot(
                 snapshotsByServerId[id] = snapshot;
             }
             publishState({ status: 'ready', serverIds, snapshotsByServerId });
-            const retryDelayMs = results.reduce<number | null>((current, [serverId, snapshot]) => {
-                const next = getServerFeaturesSnapshotRetryDelayMs({ serverId, snapshot });
-                if (next === null) return current;
-                return current === null ? next : Math.min(current, next);
-            }, null);
-            if (retryDelayMs !== null) {
-                retryTimer = setTimeout(() => {
-                    if (cancelled) return;
-                    fireAndForget(load(serverIds), {
-                        tag: 'useServerFeaturesMainSelectionSnapshot.retryTransientError',
-                    });
-                }, retryDelayMs);
-            }
         };
 
         // Recompute state from cache on any selection change.
@@ -397,6 +340,7 @@ export function resolveRuntimeFeatureDecisionFromSnapshot(params: {
     scope?: FeatureDecisionScope;
 }): FeatureDecision | null {
     const scope: FeatureDecisionScope = params.scope ?? { scopeKind: 'runtime' };
+    const featureId = getCanonicalFeatureId(params.featureId);
 
     const memo = new Map<FeatureId, FeatureDecision | null>();
 
@@ -509,11 +453,11 @@ export function resolveRuntimeFeatureDecisionFromSnapshot(params: {
     };
 
     // Shortcut: if neither this feature nor its dependency closure needs server probes, do not defer on loading snapshots.
-    if (params.snapshot.status === 'loading' && featureRequiresServerSnapshot(params.featureId) !== true) {
-        return resolveDecision(params.featureId);
+    if (params.snapshot.status === 'loading' && featureRequiresServerSnapshot(featureId) !== true) {
+        return resolveDecision(featureId);
     }
 
-    return resolveDecision(params.featureId);
+    return resolveDecision(featureId);
 }
 
 export function resolveMainSelectionFeatureDecision(params: {
@@ -522,13 +466,14 @@ export function resolveMainSelectionFeatureDecision(params: {
     snapshot: ServerFeaturesMainSelectionSnapshot;
 }): FeatureDecision | null {
     const scope: FeatureDecisionScope = { scopeKind: 'main_selection' };
+    const featureId = getCanonicalFeatureId(params.featureId);
 
-    const buildPolicy = getFeatureBuildPolicyDecision(params.featureId);
-    const localPolicyEnabled = resolveLocalFeaturePolicyEnabled(params.featureId, params.settings);
+    const buildPolicy = getFeatureBuildPolicyDecision(featureId);
+    const localPolicyEnabled = resolveLocalFeaturePolicyEnabled(featureId, params.settings);
 
     // Global policy gates apply before any server probing/aggregation.
     const global = evaluateFeatureDecision({
-        featureId: params.featureId,
+        featureId,
         scope,
         supportsClient: true,
         buildPolicy,
@@ -540,7 +485,7 @@ export function resolveMainSelectionFeatureDecision(params: {
         return global;
     }
 
-    const requiresServerSnapshot = featureRequiresServerSnapshot(params.featureId);
+    const requiresServerSnapshot = featureRequiresServerSnapshot(featureId);
 
     if (!requiresServerSnapshot) {
         const memo = new Map<FeatureId, FeatureDecision>();
@@ -575,7 +520,7 @@ export function resolveMainSelectionFeatureDecision(params: {
             return withDependencies;
         };
 
-        return resolveDecision(params.featureId);
+        return resolveDecision(featureId);
     }
 
     if (params.snapshot.status === 'loading') {
@@ -640,7 +585,7 @@ export function resolveMainSelectionFeatureDecision(params: {
             return withDependencies;
         };
 
-        return resolveDecision(params.featureId);
+        return resolveDecision(featureId);
     };
 
     const enabledServers: string[] = [];
@@ -684,7 +629,7 @@ export function resolveMainSelectionFeatureDecision(params: {
 
     if (erroredServers.length > 0) {
         return createFeatureDecision({
-            featureId: params.featureId,
+            featureId,
             state: 'unknown',
             blockedBy: 'server',
             blockerCode: 'probe_failed',
@@ -707,7 +652,7 @@ export function resolveMainSelectionFeatureDecision(params: {
 
     if (hasMixedServerOutcomes) {
         return createFeatureDecision({
-            featureId: params.featureId,
+            featureId,
             state: 'unsupported',
             blockedBy: 'scope',
             blockerCode: 'mixed_scope_support',
@@ -726,7 +671,7 @@ export function resolveMainSelectionFeatureDecision(params: {
         const reason = Array.from(new Set(unsupportedReasons));
         const blockerCode = reason.length === 1 && reason[0] === 'endpoint_missing' ? 'endpoint_missing' : 'misconfigured';
         return createFeatureDecision({
-            featureId: params.featureId,
+            featureId,
             state: 'unsupported',
             blockedBy: 'server',
             blockerCode,
@@ -738,7 +683,7 @@ export function resolveMainSelectionFeatureDecision(params: {
 
     if (hasDisabled) {
         return createFeatureDecision({
-            featureId: params.featureId,
+            featureId,
             state: 'disabled',
             blockedBy: 'server',
             blockerCode: 'feature_disabled',
@@ -749,7 +694,7 @@ export function resolveMainSelectionFeatureDecision(params: {
     }
 
     return createFeatureDecision({
-        featureId: params.featureId,
+        featureId,
         state: 'enabled',
         blockedBy: null,
         blockerCode: 'none',

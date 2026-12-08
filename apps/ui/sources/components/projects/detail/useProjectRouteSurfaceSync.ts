@@ -3,6 +3,7 @@ import * as React from 'react';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import type { ProjectMobileSurface } from '@/components/workspaceCockpit/project/projectCockpitState';
 import { useProjectSurfaceController } from './useProjectSurfaceController';
+import { useAppPaneContext } from '@/components/appShell/panes/AppPaneProvider';
 
 export function useProjectRouteSurfaceSync(params: Readonly<{
     scopeId: string;
@@ -12,6 +13,13 @@ export function useProjectRouteSurfaceSync(params: Readonly<{
     isFocused: boolean;
     surface: ProjectMobileSurface;
 }>) {
+    const dispatch = useAppPaneContext(value => value.dispatch);
+    const terminalPageActive = params.isFocused && params.surface === 'terminal';
+    React.useLayoutEffect(() => {
+        if (!terminalPageActive) return;
+        dispatch({ type: 'setTerminalPageActive', scopeId: params.scopeId, active: true });
+        return () => dispatch({ type: 'setTerminalPageActive', scopeId: params.scopeId, active: false });
+    }, [dispatch, params.scopeId, terminalPageActive]);
     const { syncSurface } = useProjectSurfaceController({
         scopeId: params.scopeId,
         workspaceRef: params.workspaceRef,

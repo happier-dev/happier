@@ -26,9 +26,10 @@ import { MemoryTile } from '@/components/machines/vitals/MemoryTile';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Item } from '@/components/ui/lists/Item';
 import { Text } from '@/components/ui/text/Text';
-import { useWidgetFrameBodyMeta } from '@/components/widgets/frame/widgetFrameBodyCaption';
+import { useWidgetFrameBodyMeta, useWidgetFrameSubjectStateSaidAbove } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { machineGuardStore } from '@/sync/domains/machines/guard/machineGuardStore';
 import { DEFAULT_MACHINE_GUARD_ACTIVITY_QUERY, keepMachineGuardWorkRunningViaAction } from '@/sync/domains/machines/guard/machineGuardRpc';
 import { useMachineGuardActivity, useMachineGuardView } from '@/sync/domains/machines/guard/useMachineGuardView';
@@ -107,7 +108,7 @@ export function selectGuardPendingStop(
             {
               kind: 'session' as const,
               id: entry.sessionRef,
-              title: entry.title,
+              title: entry.title ?? t('session.untitled'),
               stopAt: entry.stopAt,
               idleMs: entry.idleMs,
             },
@@ -160,7 +161,9 @@ function GuardBody(
   // error and not-reported all remain unknown rather than inheriting default Off.
   const on = guard.on;
   const offline = guard.offline || facts.online === false;
-  const metaText = guardHeaderStateText({
+  // The group header above already says the machine is offline (O2); the frame says nothing then.
+  const offlineSaidAbove = useWidgetFrameSubjectStateSaidAbove();
+  const metaText = offline && offlineSaidAbove ? null : guardHeaderStateText({
     offline,
     on: facts.online === null ? null : on,
   });
@@ -289,7 +292,7 @@ function GuardWarning(
   }>,
 ) {
   const { theme } = useUnistyles();
-  const { key } = useMachineDaemonReadTarget(props.target);
+  const { key, accountBinding } = useMachineDaemonReadTarget(props.target);
   const [keeping, setKeeping] = React.useState(false);
   const { pending } = props;
   const keepRunning = React.useCallback(() => {
@@ -303,15 +306,15 @@ function GuardWarning(
         );
         setKeeping(false);
         machineGuardStore.refreshMachine(key);
-        if (!kept.ok)
+        if (!kept.ok && accountBinding?.isCurrent())
           Modal.alert(
             t('machines.widgets.body.guard.keepRunning'),
-            t('machines.widgets.body.guard.keepRunningFailed'),
+            resolveActionExecutionErrorMessage(kept, t('machines.widgets.body.guard.keepRunningFailed')),
           );
       })(),
       { tag: 'MachineGuardWidget.keepRunning' },
     );
-  }, [key, pending]);
+  }, [accountBinding, key, pending]);
   const attention = theme.colors.state.attention.textForeground;
   const duration = formatGuardDuration(pending.idleMs);
   return (
@@ -618,7 +621,7 @@ function GuardCandidates(
                 {String(index + 1)}
               </Text>
             }
-            title={candidate.label}
+            title={candidate.label ?? t('session.untitled')}
             titleAccessory={
               candidate.qualifier ? (
                 <Text numberOfLines={1} style={styles.qualifier}>
@@ -734,6 +737,7 @@ function GuardRecent(
         <MachineActivityRow
           key={entry.id}
           entry={entry}
+          machineName={props.facts.name}
           pendingId={wayBack.pendingId}
           onWayBack={wayBack.run}
           readOnly={props.facts.recipient}

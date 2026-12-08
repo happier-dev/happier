@@ -14,7 +14,7 @@ import { startSocket } from '@/app/api/socket';
 import { createLocalServicePreviewRuntime } from '@/app/local/services/preview/runtime';
 import { createLocalServicePublicRuntime } from '@/app/local/services/public/runtime';
 import { createLocalServicePublicRateLimitChecker } from '@/app/local/services/public/rateLimits';
-import { LocalServicePublicExposureV1Schema } from '@happier-dev/protocol/local/services/public/v1';
+import { DaemonLocalServicePublicPreviewStatusResponseV1Schema, LocalServicePublicExposureV1Schema, LocalServicePublicPreviewSnapshotV1Schema } from '@happier-dev/protocol/local/services/public/v1';
 import type { OpenLocalServicePreviewTunnel } from '@/app/local/services/preview/httpAdapter';
 import { createLocalServiceRouteRuntimes, registerLocalServiceRoutes } from '../registerRoutes';
 import type { SessionAccessProjectionRow } from '@/app/session/access/sessionAccess';
@@ -29,8 +29,10 @@ import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines
 import { eventRouter } from '@/app/events/connectionEventRouter';
 import { forwardRpcCall } from '@/app/api/socket/rpc/forwardRpcCall';
 import { resolveRpcForwardTimeoutMs } from '@/app/api/socket/rpc/rpcForwardTimeout';
+import { auth } from '@/app/auth/auth';
 import type { Server } from 'socket.io';
 import * as logging from '@/utils/logging/log';
+import { createPreviewRelayDeliveryBoundary } from './relayDelivery.testkit';
 
 // Only database, HTTP router/socket and network tunnel boundaries are replaced.
 const machineFindFirst = vi.hoisted(() => vi.fn(async (_query: unknown): Promise<{
@@ -48,7 +50,7 @@ vi.mock('@/storage/db', async () => {
         machine: { findFirst: machineFindFirst, findUnique: machineFindUnique,
             findMany: async ({ where }: { where: { id: { in: string[] } } }) =>
                 (await Promise.all(where.id.in.map(id => machineFindUnique({ where: { id } })))).filter(row => row !== null),
-        }, session: { findUnique: sessionFindUnique },
+        }, session: { findUnique: sessionFindUnique }, teamMembership: { findFirst: async () => null }, account: { findUnique: async () => ({ tokenEpoch: 0, status: 'active' }) },
         homeSettings: { findUnique: homeSettingsFindUnique }, homeGovernancePolicy: { findUnique: async () => null } };
     return { db: createDbTransactionMock(() => boundary).wrapDb(boundary) };
 });
@@ -64,8 +66,9 @@ const sharedSession: SessionAccessProjectionRow = {
     id: 'session_1', accountId: 'user_1', account: { status: 'active' }, primaryTeamId: null,
     seq: 0, currentStorageState: 'hosted', acceptedThroughServerSeq: 0,
     materializationPublicationId: null, materializedThroughSourceAt: null, publishedThroughServerSeq: null,
-    shares: [{ id: 'share_1', sharedWithUserId: 'viewer_1', accessLevel: 'view', canApprovePermissions: false }],
-    teamGrants: [], groupGrants: [],
+    grants: [{ id: 'share_1', principalKind: 'account', accountId: 'viewer_1', teamId: null, teamGroupId: null,
+        effectiveAt: new Date(0), accessLevel: 'view', canApprovePermissions: false, requiredByTeamPolicy: false,
+        account: { status: 'active' }, team: null, teamGroup: null }],
 };
 const HOST = 'preview-1.preview.happier.test';
 const DECODED_CRLF_PATH = 'foo\r\nX-Injected: yes\r\n\r\nGET /admin HTTP/1.1';
@@ -94,6 +97,7 @@ function fixture(openTunnel?: OpenLocalServicePreviewTunnel) {
         hostOriginBaseDomain: 'preview.happier.test', registerPreview: runtime.registerPreview,
         unregisterPreview: runtime.unregisterPreview, validateAccess: runtime.validateAccess,
         exchangeAccessToken: runtime.exchangeAccessToken,
+        retainMachineAccess: runtime.retainMachineAccess,
         resolvePreviewAccountId: (id) => runtime.resolvePreviewContext(id)?.accountId,
         openTunnel,
     });
@@ -154,23 +158,115 @@ describe('local service preview routes', () => {
         expect(runtimes.public.getSnapshot({ machineId: preview.machineId, previewId: preview.previewId }).exposures).toEqual([]);
     });
 
-    it('admits a shared current Machine viewer only against the actual current service and retires its registration', async () => {
+    it('admits each distinct Service or Session once per machine-wide public status request and preserves the caller’s links', async () => {
+        const account = { id: 'user_1', status: 'active', encryptionMode: 'plain' };
+        machineFindUnique.mockResolvedValue({ id: 'machine_1', kind: 'persistent', accountId: account.id,
+            installationId: 'installation_1', active: true, revokedAt: null, replacedByMachineId: null,
+            metadataVersion: 1, daemonStateVersion: 0, daemonState: null,
+            metadata: encodePlainMachineStoredContent(MachinePublishedMetadataV1Schema.parse({ host: 'machine', platform: 'linux',
+                happyCliVersion: '0.3', homeDir: '/home/user', happyHomeDir: '/home/user/.happier' })),
+            dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'), account,
+            grants: [],   });
+        const resource: LocalServicePreviewResourceV1 = { ...preview, sessionId: undefined,
+            owner: { kind: 'user', id: 'user_1' }, serviceTarget: { kind: 'managed_service', machineId: 'machine_1',
+                managedServiceId: 'instance_1', cwd: '/workspace/app',
+                declaration: { workspaceRefId: 'workspace_1', selection: { kind: 'manifest', name: 'web' } } } };
+        const deniedResource: LocalServicePreviewResourceV1 = { ...resource, previewId: 'preview_denied',
+            serviceTarget: { ...resource.serviceTarget!, managedServiceId: 'instance_denied' } };
+        const mismatchedResource: LocalServicePreviewResourceV1 = { ...resource,
+            serviceTarget: { ...resource.serviceTarget!, cwd: '/different/workspace' } };
+        const sessionResource: LocalServicePreviewResourceV1 = { ...preview, previewId: 'preview_session' };
+        sessionFindUnique.mockResolvedValue(sharedSession);
+        const admittedTargets: string[] = [];
+        let deniedServiceAvailable = false;
+        const socket = { id: 'custodian_socket', data: { clientType: 'machine-scoped', userId: 'user_1', machineId: 'machine_1',
+            verifiedMachineInstallationId: 'installation_1', accountStoredContentCompatibility: {
+                supportsCurrentProtocol: true, supportsPluginDataProtocol: false, supportsSessionAccessWitnessProtocol: false,
+                supportsMachinePoolChangeProtocol: false, supportsSavedSecretResourceChangeProtocol: false,
+                outcome: 'accepted', declaration: { v: 1, protocolVersion: 2 }, upgradeRequired: null } },
+            timeout: () => ({ emitWithAck: async (_event: string, raw: unknown) => {
+                const request = raw as { params: { target: { managedServiceId: string } } };
+                const id = request.params.target.managedServiceId;
+                admittedTargets.push(id);
+                const candidate = id === 'instance_denied' ? deniedResource : resource;
+                return id === 'instance_denied' && !deniedServiceAvailable ? { v: 1, kind: 'refused', reasonCode: 'service_unavailable' }
+                    : { v: 1, kind: 'admitted', instanceId: id, serviceTarget: candidate.serviceTarget,
+                        starterAccountId: 'user_1', endpoint: candidate.target };
+            } }) };
+        const room = { timeout: () => room, fetchSockets: async () => [socket], emit() {}, disconnectSockets() {} };
+        // Socket.IO acknowledgements and Prisma are the only replaced system boundaries.
+        const io = { in: () => room, to: () => room, sockets: { adapter: { rooms: new Map() }, sockets: new Map() } } as unknown as Server;
+        eventRouter.setIo(io, { forwardRpc: request => forwardRpcCall({ ...request, io }) });
+        const env = { ...peerMediationGrantSigningEnv(), HANDY_MASTER_SECRET: 'secret', HAPPIER_PUBLIC_SERVER_URL: 'https://app.happier.test',
+            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: 'true',
+            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.happier.test',
+            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED: 'true',
+            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: 'public',
+            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__MAX_TTL_MS: '60000',
+            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__DNS_TLS_REQUIRED: '0',
+            [FEATURE_ENV_KEYS.localServicesPublicPreviewAllowTestAuditSink]: '1',
+            [FEATURE_ENV_KEYS.localServicesPublicPreviewRateLimitProfileIds]: 'default',
+            [FEATURE_ENV_KEYS.localServicesPublicPreviewAllowTestRateLimitChecker]: '1',
+            [FEATURE_ENV_KEYS.machinesTunnelServerRoutedEnabled]: '1',
+            [FEATURE_ENV_KEYS.machinesTunnelAllowedPorts]: '5173',
+            [FEATURE_ENV_KEYS.machinesTunnelDirectPeerEnabled]: '1' };
+        const runtimes = createLocalServiceRouteRuntimes(env);
+        const closeHooks: Array<() => Promise<void>> = [];
+        const app = Object.assign(createFakeRouteApp(), { addHook(_name: string, hook: () => Promise<void>) { closeHooks.push(hook); } });
+        registerLocalServiceRoutes(app as never, { env, runtimes });
+        try {
+            for (const candidate of [resource, deniedResource, sessionResource]) {
+                expect(runtimes.preview.registerPreview({ resource: candidate, accountId: 'user_1' }).ok).toBe(true);
+            }
+            const links = [resource, resource, resource, sessionResource, sessionResource, sessionResource,
+                deniedResource, deniedResource, mismatchedResource].map(candidate => {
+                const result = runtimes.public.createExposure({ preview: candidate, requestedMode: 'public', requestedTtlMs: 60_000,
+                    actorId: 'user_1', sessionAuthorized: true, dnsTlsValid: true, rateLimitProfileId: 'default' });
+                if (!result.ok) throw new Error(result.reasonCode);
+                return result.exposure;
+            });
+            const handler = getRouteHandler(app, 'POST', '/v1/local-services/public/status');
+            for (let requestIndex = 0; requestIndex < 2; requestIndex++) {
+                deniedServiceAvailable = requestIndex === 1;
+                admittedTargets.length = 0;
+                sessionFindUnique.mockClear();
+                const reply = createReplyStub();
+                await handler({ userId: 'user_1', body: { machineId: 'machine_1' } }, reply);
+                expect(reply.statusCode).toBe(200);
+                const response = DaemonLocalServicePublicPreviewStatusResponseV1Schema.parse(reply.send.mock.calls[0]?.[0]);
+                expect(response.snapshot.exposures).toHaveLength(links.length);
+                expect(response.snapshot.exposures).toEqual(expect.arrayContaining(links));
+                expect(admittedTargets.sort()).toEqual(['instance_1', 'instance_denied']);
+                expect(sessionFindUnique).toHaveBeenCalledTimes(1);
+            }
+        } finally {
+            for (const hook of closeHooks) await hook();
+            eventRouter.clearIo();
+        }
+    });
+
+    it.each(['retired', 'unavailable', 'refused', 'wrong_instance'] as const)('opens a running Service as a live preview and retires only on exact retirement evidence (%s)', async (observation) => {
         const target = { kind: 'managed_service', machineId: 'machine_1', managedServiceId: 'instance_1', cwd: '/workspace/app',
             declaration: { workspaceRefId: 'workspace_1', selection: { kind: 'manifest', name: 'web' } } };
-        const resource = { ...preview, sessionId: undefined, owner: { kind: 'user', id: 'starter_1' }, serviceTarget: target };
+        const resource = { ...preview, target: { ...preview.target, port: 45097 }, sessionId: undefined, owner: { kind: 'user', id: 'starter_1' }, serviceTarget: target };
         const account = (id: string) => ({ id, status: 'active', encryptionMode: 'plain', firstName: null, lastName: null, username: id, avatar: null });
         const facts = { id: 'machine_1', kind: 'persistent', accountId: 'user_1', installationId: 'installation_1', active: true,
             revokedAt: null, replacedByMachineId: null, metadataVersion: 1, daemonStateVersion: 0, daemonState: null,
             metadata: encodePlainMachineStoredContent(MachinePublishedMetadataV1Schema.parse({ host: 'machine', platform: 'linux',
                 happyCliVersion: '0.3', homeDir: '/home/user', happyHomeDir: '/home/user/.happier' })),
             dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'), account: account('user_1'),
-            accountGrants: ['starter_1', 'viewer_1'].map(accountId => ({ accountId, accessLevel: 'view', account: account(accountId) })),
-            teamGrants: [], groupGrants: [] };
+            grants: (['starter_1', 'viewer_1'].map(accountId => ({ accountId, accessLevel: 'view', account: account(accountId) }))).map(grant => ({ ...grant, principalKind: 'account' as const, teamId: null, teamGroupId: null, team: null, teamGroup: null })),
+              };
         machineFindUnique.mockResolvedValue(facts);
-        machineFindFirst.mockResolvedValue({ id: 'machine_1', revokedAt: null, replacedByMachineId: null });
+        machineFindFirst.mockResolvedValue({ id: 'machine_1', revokedAt: null, replacedByMachineId: null,
+            operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: {
+                irohMachineEndpoint: { protocolVersions: [1], endpointId: 'b'.repeat(64) },
+                localServicePreviewNativeAccess: { protocolVersions: [1] },
+            } });
         let retire!: () => void;
         const retirement = new Promise<void>((resolve) => { retire = resolve; });
         const calls: Array<Record<string, unknown>> = [];
+        let revokeAtAdmissionReply: (() => void) | undefined;
         const socket = { id: 'custodian_socket', data: { clientType: 'machine-scoped', userId: 'user_1', machineId: 'machine_1',
             verifiedMachineInstallationId: 'installation_1', accountStoredContentCompatibility: {
                 supportsCurrentProtocol: true, supportsPluginDataProtocol: false, supportsSessionAccessWitnessProtocol: false,
@@ -181,6 +277,9 @@ describe('local service preview routes', () => {
                 calls.push(request);
                 const params = request.params as { kind: string };
                 if (params.kind === 'wait_retirement') {
+                    if (observation === 'unavailable') throw new Error('transport disconnected');
+                    if (observation === 'refused') return { v: 1, kind: 'refused', reasonCode: 'service_unavailable' };
+                    if (observation === 'wrong_instance') return { v: 1, kind: 'retired', instanceId: 'another-instance' };
                     // Socket.IO is the boundary: honor its ACK deadline rather than returning
                     // an immortal promise that hides the production registration timeout.
                     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -191,24 +290,35 @@ describe('local service preview routes', () => {
                     } finally { clearTimeout(timer); }
                     return { v: 1, kind: 'retired', instanceId: 'instance_1' };
                 }
-                return { v: 1, kind: 'admitted', instanceId: 'instance_1', serviceTarget: target, starterAccountId: 'starter_1', endpoint: preview.target };
+                revokeAtAdmissionReply?.();
+                return { v: 1, kind: 'admitted', instanceId: 'instance_1', serviceTarget: target, starterAccountId: 'starter_1', endpoint: resource.target };
             } }) };
-        const room = { timeout: () => room, fetchSockets: async () => [socket] };
+        const room = { timeout: () => room, fetchSockets: async () => [socket], emit() {}, disconnectSockets() {} };
         // Socket.IO and its returned acknowledgement are the network boundary; forwarding and admission remain real.
         // The custodian is only reachable through the cluster census: this process holds no local room members.
-        const io = { in: () => room, sockets: { adapter: { rooms: new Map() }, sockets: new Map() } } as unknown as Server;
+        const io = { in: () => room, to: () => room, sockets: { adapter: { rooms: new Map() }, sockets: new Map() } } as unknown as Server;
         eventRouter.setIo(io, { forwardRpc: request => forwardRpcCall({ ...request, io }) });
         const env = { ...peerMediationGrantSigningEnv(), HANDY_MASTER_SECRET: 'secret', HAPPIER_PUBLIC_SERVER_URL: 'https://app.happier.test',
             HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: 'true', HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.happier.test',
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED: 'true',
-            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: 'secret_link',
+            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: 'secret_link,public,people',
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__MAX_TTL_MS: '60000', HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__DNS_TLS_REQUIRED: '0',
             [FEATURE_ENV_KEYS.localServicesPublicPreviewAllowTestAuditSink]: '1', [FEATURE_ENV_KEYS.localServicesPublicPreviewRateLimitProfileIds]: 'default',
             [FEATURE_ENV_KEYS.localServicesPublicPreviewAllowTestRateLimitChecker]: '1',
-            [FEATURE_ENV_KEYS.machinesTunnelServerRoutedEnabled]: '1', [FEATURE_ENV_KEYS.machinesTunnelAllowedPorts]: '5173' };
+            [FEATURE_ENV_KEYS.machinesTunnelServerRoutedEnabled]: '1', [FEATURE_ENV_KEYS.machinesTunnelAllowedPorts]: '',
+            [FEATURE_ENV_KEYS.machinesTunnelDirectPeerEnabled]: '1' };
         const runtimes = createLocalServiceRouteRuntimes(env);
+        const relay = observation === 'retired' ? createPreviewRelayDeliveryBoundary({ env, machineId: 'machine_1',
+            custodianAccountId: 'user_1', installationId: 'installation_1' }) : undefined;
         const closeHooks: Array<() => Promise<void>> = [];
-        const app = Object.assign(createFakeRouteApp(), { addHook(_name: string, hook: () => Promise<void>) { closeHooks.push(hook); } });
+        const upgradeHandlers: Array<(request: unknown, socket: unknown, head: Uint8Array) => unknown> = [];
+        const app = Object.assign(createFakeRouteApp(), {
+            createPeerTcpTunnelRelayTransport: relay?.createRelayTransport,
+            server: { on(event: string, handler: (request: unknown, socket: unknown, head: Uint8Array) => unknown) {
+                if (event === 'upgrade') upgradeHandlers.push(handler);
+            } },
+            addHook(_name: string, hook: () => Promise<void>) { closeHooks.push(hook); },
+        });
         registerLocalServiceRoutes(app as never, { env, runtimes });
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
         try {
@@ -219,18 +329,124 @@ describe('local service preview routes', () => {
             expect(calls[0]).toMatchObject({ authorization: { kind: 'localServices.preview.admission.serverOrigin' },
                 machineAdmission: { actorAccountId: 'viewer_1', custodianAccountId: 'user_1', installationId: 'installation_1' } });
             await new Promise<void>(resolve => setImmediate(resolve));
+            const callsAfterOpen = calls.length;
             const ordinaryDeadline = resolveRpcForwardTimeoutMs();
             if (ordinaryDeadline === null) throw new Error('Fixture requires the ordinary finite Home RPC deadline');
             await vi.advanceTimersByTimeAsync(ordinaryDeadline + 1);
+            // Settled observation failures never start a retry/poll loop.
+            expect(calls).toHaveLength(callsAfterOpen);
             expect(runtimes.preview.resolvePreview(resource.previewId)).toEqual(resource);
             vi.useRealTimers();
+            const reopened = createReplyStub();
+            await getRouteHandler(app, 'POST', '/v1/local-services/preview')({ userId: 'viewer_1', body: resource }, reopened);
+            expect(reopened.statusCode).toBe(201);
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(runtimes.preview.resolvePreview(resource.previewId)).toEqual(resource);
+            // Concurrent Browser requests can first acquire the same agent-opened Service together.
+            const serverAccessRequest = { userId: 'viewer_1', params: { previewId: resource.previewId },
+                body: { v: 1, kind: 'server_preview' } };
+            const concurrentAccess = [createReplyStub(), createReplyStub()];
+            await Promise.all(concurrentAccess.map(reply => getRouteHandler(app, 'POST',
+                '/v1/local-services/preview/:previewId/access')(serverAccessRequest, reply)));
+            for (const reply of concurrentAccess) {
+                expect(reply.statusCode).toBe(200);
+                expect(LocalServicePreviewServerAccessV1Schema.parse(reply.send.mock.calls[0]?.[0]))
+                    .toMatchObject({ previewId: resource.previewId, machineId: resource.machineId });
+            }
+            const accessRequest = { userId: 'viewer_1', params: { previewId: resource.previewId }, body: {
+                v: 1, initiator: { kind: 'account_client', endpointId: 'a'.repeat(64) }, ephemeralPublicKeyBase64Url: 'c'.repeat(43),
+            } };
+            const readsBeforeAccess = calls.filter(call => (call.params as { kind: string }).kind === 'read').length;
+            machineFindUnique.mockClear();
+            const access = createReplyStub();
+            await getRouteHandler(app, 'POST', '/v1/local-services/preview/:previewId/access')(accessRequest, access);
+            expect(access.statusCode).toBe(200);
+            expect(LocalServicePreviewNativeDirectAccessV1Schema.safeParse(access.send.mock.calls[0]?.[0]).success).toBe(true);
+            expect(calls.filter(call => (call.params as { kind: string }).kind === 'read').length - readsBeforeAccess).toBe(1);
+            // Each foreign principal needs the resource row and its grant graph, once.
+            expect(machineFindUnique).toHaveBeenCalledTimes(4);
+            const serverAccess = createReplyStub();
+            await getRouteHandler(app, 'POST', '/v1/local-services/preview/:previewId/access')({
+                userId: 'viewer_1', params: { previewId: resource.previewId }, body: { v: 1, kind: 'server_preview' },
+            }, serverAccess);
+            expect(serverAccess.statusCode).toBe(200);
+            expect(LocalServicePreviewServerAccessV1Schema.safeParse(serverAccess.send.mock.calls[0]?.[0]).success).toBe(true);
+            if (relay) {
+                const loadDocument = async (accessUrl: string) => {
+                    const url = new URL(accessUrl);
+                    const exchange = createReplyStub();
+                    await getRouteHandler(app, 'GET', '/*')({ method: 'GET', params: { '*': '' },
+                        query: Object.fromEntries(url.searchParams), headers: { host: url.host } }, exchange);
+                    expect(exchange.statusCode).toBe(303);
+                    const cookie = String(exchange.headers['Set-Cookie']).split(';')[0];
+                    const chunks: string[] = [];
+                    const document = Object.assign(createReplyStub(), { raw: {
+                        writeHead(statusCode: number) { document.statusCode = statusCode; },
+                        write(bytes: Uint8Array) { chunks.push(new TextDecoder().decode(bytes)); return true; },
+                        end() {},
+                    } });
+                    await getRouteHandler(app, 'GET', '/*')({ method: 'GET', params: { '*': '' },
+                        query: {}, headers: { host: url.host, cookie } }, document);
+                    expect(document.statusCode).toBe(200);
+                    expect(chunks.join('')).toContain('<html>guest bytes</html>');
+                };
+                // Guest's own Service and custodian viewing it use the admitted relay;
+                // Service ownership and viewer authorization remain distinct.
+                for (const userId of ['starter_1', 'user_1']) {
+                    const access = createReplyStub();
+                    await getRouteHandler(app, 'POST', '/v1/local-services/preview/:previewId/access')({
+                        ...serverAccessRequest, userId }, access);
+                    expect(access.statusCode).toBe(200);
+                    await loadDocument(LocalServicePreviewServerAccessV1Schema.parse(access.send.mock.calls[0]?.[0]).accessUrl);
+                }
+                expect(relay.requests).toHaveLength(2);
+                expect(relay.requests.every(request => request.startsWith('GET / HTTP/1.1'))).toBe(true);
+            }
+            for (const removedPrincipal of ['viewer_1', 'starter_1']) {
+                machineFindUnique.mockResolvedValue({ ...facts,
+                    grants: (facts.grants.filter(grant => grant.accountId !== removedPrincipal)).map(grant => ({ ...grant, principalKind: 'account' as const, teamId: null, teamGroupId: null, team: null, teamGroup: null })) });
+                const refused = createReplyStub();
+                await getRouteHandler(app, 'POST', '/v1/local-services/preview/:previewId/access')(accessRequest, refused);
+                expect(refused.statusCode).toBe(403);
+            }
+            machineFindUnique.mockResolvedValue(facts);
+            socket.data.verifiedMachineInstallationId = 'foreign-installation';
+            const foreignInstallation = createReplyStub();
+            await getRouteHandler(app, 'POST', '/v1/local-services/preview/:previewId/access')(accessRequest, foreignInstallation);
+            expect(foreignInstallation.statusCode).toBe(403);
+            socket.data.verifiedMachineInstallationId = 'installation_1';
+            const readsBeforePublish = calls.filter(call => (call.params as { kind: string }).kind === 'read').length;
+            machineFindUnique.mockClear();
             const publicReply = createReplyStub();
             await getRouteHandler(app, 'POST', '/v1/local-services/public')({ userId: 'viewer_1', body: { machineId: resource.machineId,
                 previewId: resource.previewId, serviceTarget: target, mode: 'secret_link', ttlMs: 60_000,
                 confirmation: { acknowledged: true } } }, publicReply);
             expect(publicReply.statusCode).toBe(201);
+            expect(calls.filter(call => (call.params as { kind: string }).kind === 'read').length - readsBeforePublish).toBe(1);
+            expect(machineFindUnique).toHaveBeenCalledTimes(4);
             expect(publicReply.send.mock.calls[0]?.[0]).toMatchObject({ exposure: { serviceTarget: target, mode: 'secret_link' } });
             const exposed = publicReply.send.mock.calls[0]?.[0] as { exposure: { exposureId: string } };
+            if (relay) {
+                const exposure = LocalServicePublicExposureV1Schema.parse(publicReply.send.mock.calls[0]?.[0].exposure);
+                const link = new URL(exposure.publicUrl);
+                const params = { exposureId: exposure.exposureId, '*': '' };
+                const exchange = createReplyStub();
+                const documentRoute = getRouteHandler(app, 'GET', '/v1/local-services/public/:exposureId/*');
+                await documentRoute({ method: 'GET', params, query: Object.fromEntries(link.searchParams),
+                    headers: { host: link.host } }, exchange);
+                expect(exchange.statusCode).toBe(303);
+                const chunks: string[] = [];
+                const document = Object.assign(createReplyStub(), { raw: {
+                    writeHead(statusCode: number) { document.statusCode = statusCode; },
+                    write(bytes: Uint8Array) { chunks.push(new TextDecoder().decode(bytes)); return true; },
+                    end() {},
+                } });
+                await documentRoute({ method: 'GET', params, query: {}, headers: {
+                    host: link.host, cookie: String(exchange.headers['Set-Cookie']).split(';')[0],
+                } }, document);
+                expect(document.statusCode).toBe(200);
+                expect(chunks.join('')).toContain('<html>guest bytes</html>');
+            }
             const wrongPublic = createReplyStub();
             await getRouteHandler(app, 'POST', '/v1/local-services/public')({ userId: 'viewer_1', body: { machineId: resource.machineId,
                 previewId: resource.previewId, serviceTarget: { ...target, managedServiceId: 'another-instance' }, mode: 'secret_link', ttlMs: 60_000,
@@ -256,27 +472,138 @@ describe('local service preview routes', () => {
             const revoke = createReplyStub();
             await getRouteHandler(app, 'DELETE', '/v1/local-services/public/:exposureId')({ userId: 'viewer_1',
                 params: { exposureId: exposed.exposure.exposureId }, body: revokeBody }, revoke);
-            expect(revoke.send.mock.calls[0]?.[0]).toEqual({ ok: true });
+            const response = revoke.send.mock.calls[0]?.[0];
+            expect(response).toHaveProperty('ok', true);
+            expect(LocalServicePublicPreviewSnapshotV1Schema.parse(response?.snapshot).exposures)
+                .toEqual([expect.objectContaining({
+                    exposureId: exposed.exposure.exposureId, state: 'revoked', revokedAt: expect.any(Number),
+                })]);
             expect(runtimes.public.resolveExposure(exposed.exposure.exposureId)?.state).toBe('revoked');
+            // F7: drive both real data planes with a verified Account bearer. No exposure
+            // mode consumes a daemon admission per request; a people share is admitted once
+            // at its admission URL (public/runtime.ts admitViewer), never on the data plane.
+            if (observation === 'retired') {
+                vi.stubEnv('HANDY_MASTER_SECRET', 'route-auth-test-secret');
+                // The database boundary above implements transactions, not a native SQLite connection.
+                vi.stubEnv('HAPPIER_DB_PROVIDER', 'postgres');
+                try {
+                    await auth.init();
+                    const bearer = await auth.createToken('viewer_1', undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+                    for (const mode of ['public', 'secret_link'] as const) {
+                        const created = runtimes.public.createExposure({ preview: resource as LocalServicePreviewResourceV1,
+                            requestedMode: mode, requestedTtlMs: 60_000, actorId: 'viewer_1', sessionAuthorized: true,
+                            dnsTlsValid: true, rateLimitProfileId: 'default' });
+                        if (!created.ok) throw new Error(created.reasonCode);
+                        const link = new URL(created.exposure.publicUrl);
+                        const headers = { host: link.host, authorization: `Bearer ${bearer}`,
+                            cookie: `happier_public_token=${link.searchParams.get('publicToken') ?? ''}` };
+                        const countReads = () => calls.filter(call => (call.params as { kind: string }).kind === 'read').length;
+                        const beforeHttp = countReads();
+                        await getRouteHandler(app, 'GET', '/v1/local-services/public/:exposureId/*')({
+                            method: 'GET', params: { exposureId: created.exposure.exposureId, '*': '' }, headers,
+                        }, createReplyStub());
+                        expect(countReads() - beforeHttp, `${mode} HTTP admissions`).toBe(0);
+                        const beforeWs = countReads();
+                        const boundary = Object.assign(new EventEmitter(), {
+                            write: () => true, end() {}, destroy() {}, async *[Symbol.asyncIterator]() {},
+                        });
+                        for (const upgrade of upgradeHandlers) await upgrade({
+                            url: `/v1/local-services/public/${created.exposure.exposureId}/socket`,
+                            headers: { ...headers, upgrade: 'websocket', connection: 'Upgrade',
+                                'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==', 'sec-websocket-version': '13' }, rawHeaders: [],
+                        }, boundary, new Uint8Array());
+                        expect(countReads() - beforeWs, `${mode} WS admissions`).toBe(0);
+                        runtimes.public.revokeExposure(created.exposure.exposureId, { actorId: 'viewer_1' });
+                    }
+                } finally {
+                    vi.unstubAllEnvs();
+                }
+            }
+            if (observation === 'retired') {
+                // F3: the access-loss push lands after actor admission, during
+                // the daemon ACK, before an exposure exists for the public sweep.
+                const before = runtimes.public.getSnapshot({ machineId: resource.machineId }).exposures.map(value => value.exposureId);
+                const publish = { userId: 'viewer_1', body: { machineId: resource.machineId, previewId: resource.previewId,
+                    serviceTarget: target, mode: 'public', ttlMs: 60_000, confirmation: { acknowledged: true } } };
+                revokeAtAdmissionReply = () => {
+                    machineFindUnique.mockResolvedValue({ ...facts,
+                        grants: (facts.grants.filter(grant => grant.accountId !== 'viewer_1')).map(grant => ({ ...grant, principalKind: 'account' as const, teamId: null, teamGroupId: null, team: null, teamGroup: null })) });
+                    eventRouter.disconnectMachineAndSessionSockets({ accountId: 'viewer_1', machineId: resource.machineId, sessionBindings: [] });
+                };
+                try {
+                    const late = createReplyStub();
+                    await getRouteHandler(app, 'POST', '/v1/local-services/public')(publish, late);
+                    expect(late.statusCode, 'public mint crossing access-loss sweep').toBe(403);
+                    expect(late.send.mock.calls[0]?.[0]).toMatchObject({ reasonCode: 'session_not_authorized' });
+                    expect(runtimes.public.getSnapshot({ machineId: resource.machineId }).exposures.map(value => value.exposureId)).toEqual(before);
+                } finally {
+                    revokeAtAdmissionReply = undefined;
+                    machineFindUnique.mockResolvedValue(facts);
+                }
+                const fresh = createReplyStub();
+                await getRouteHandler(app, 'POST', '/v1/local-services/public')(publish, fresh);
+                expect(fresh.statusCode, 'fresh admission after restored access').toBe(201);
+            }
             const changed = createReplyStub();
             await getRouteHandler(app, 'POST', '/v1/local-services/preview')({ userId: 'viewer_1', body: { ...resource,
                 target: { ...preview.target, port: 5174 } } }, changed);
             expect(changed.statusCode).toBe(403);
-            machineFindFirst.mockImplementationOnce(async () => {
-                // A real DB/network await can finish after C41 finalized the viewer's last grant.
-                machineFindUnique.mockResolvedValue({ ...facts, accountGrants: facts.accountGrants.filter(grant => grant.accountId !== 'viewer_1') });
-                eventRouter.disconnectMachineAndSessionSockets({ accountId: 'viewer_1', machineId: resource.machineId, sessionBindings: [] });
+            let revokedDuringEndpointRead = false;
+            machineFindFirst.mockImplementation(async (query: unknown) => {
+                const select = (query as { select?: { operationProtocolCapabilities?: boolean } }).select;
+                // Revoke at the endpoint query, after the real admission RPC,
+                // rather than at its preceding Machine-availability query.
+                if (select?.operationProtocolCapabilities && !revokedDuringEndpointRead) {
+                    revokedDuringEndpointRead = true;
+                    machineFindUnique.mockResolvedValue({ ...facts, grants: (facts.grants.filter(grant => grant.accountId !== 'viewer_1')).map(grant => ({ ...grant, principalKind: 'account' as const, teamId: null, teamGroupId: null, team: null, teamGroup: null })) });
+                    eventRouter.disconnectMachineAndSessionSockets({ accountId: 'viewer_1', machineId: resource.machineId, sessionBindings: [] });
+                }
                 return { id: resource.machineId, revokedAt: null, replacedByMachineId: null };
             });
             const lostDuringEndpointRead = createReplyStub();
             await getRouteHandler(app, 'POST', '/v1/local-services/preview')({ userId: 'viewer_1', body: resource }, lostDuringEndpointRead);
+            expect(revokedDuringEndpointRead).toBe(true);
             expect(lostDuringEndpointRead.statusCode).toBe(403);
+            expect(lostDuringEndpointRead.send.mock.calls[0]?.[0]).toMatchObject({ reasonCode: 'session_not_authorized' });
+            const nextRequest = createReplyStub();
+            await getRouteHandler(app, 'POST', '/v1/local-services/preview')({ userId: 'viewer_1', body: resource }, nextRequest);
+            expect(nextRequest.statusCode).toBe(403);
+            for (const mode of ['native', 'server'] as const) {
+                machineFindUnique.mockResolvedValue(facts);
+                machineFindFirst.mockResolvedValue({ id: resource.machineId, revokedAt: null, replacedByMachineId: null,
+                    operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: {
+                        irohMachineEndpoint: { protocolVersions: [1], endpointId: 'b'.repeat(64) },
+                        localServicePreviewNativeAccess: { protocolVersions: [1] },
+                    } });
+                const revoke = () => {
+                    machineFindUnique.mockResolvedValue({ ...facts,
+                        grants: (facts.grants.filter(grant => grant.accountId !== 'viewer_1')).map(grant => ({ ...grant, principalKind: 'account' as const, teamId: null, teamGroupId: null, team: null, teamGroup: null })) });
+                    eventRouter.disconnectMachineAndSessionSockets({ accountId: 'viewer_1', machineId: resource.machineId, sessionBindings: [] });
+                };
+                if (mode === 'native') {
+                    machineFindFirst.mockImplementation(async (query: unknown) => {
+                        if ((query as { select?: { operationProtocolCapabilities?: boolean } }).select?.operationProtocolCapabilities) revoke();
+                        return { id: resource.machineId, revokedAt: null, replacedByMachineId: null,
+                            operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: {
+                                irohMachineEndpoint: { protocolVersions: [1], endpointId: 'b'.repeat(64) },
+                                localServicePreviewNativeAccess: { protocolVersions: [1] },
+                            } };
+                    });
+                } else revokeAtAdmissionReply = revoke;
+                const refused = createReplyStub();
+                await getRouteHandler(app, 'POST', '/v1/local-services/preview/:previewId/access')({ ...accessRequest,
+                    ...(mode === 'server' ? { body: { v: 1, kind: 'server_preview' } } : {}) }, refused);
+                expect(refused.statusCode).toBe(403);
+                expect(refused.send.mock.calls[0]?.[0]).toMatchObject({ reasonCode: 'session_not_authorized' });
+                revokeAtAdmissionReply = undefined;
+            }
             retire();
             await new Promise<void>((resolve) => setImmediate(resolve));
-            expect(runtimes.preview.resolvePreview(resource.previewId)).toBeNull();
+            expect(runtimes.preview.resolvePreview(resource.previewId)).toEqual(observation === 'retired' ? null : resource);
         } finally {
             retire();
             for (const hook of closeHooks) await hook();
+            await relay?.close();
             eventRouter.clearIo();
             vi.useRealTimers();
         }
@@ -341,6 +668,7 @@ describe('local service preview routes', () => {
                 resolvePreview: runtime.resolvePreview, resolvePreviewByHost: runtime.resolvePreviewByHost,
                 hostOriginBaseDomain: 'preview.happier.test', validateAccess: runtime.validateAccess,
                 exchangeAccessToken: runtime.exchangeAccessToken,
+                retainMachineAccess: runtime.retainMachineAccess,
             });
             const injectPreview = (url: string, host = HOST) => app.inject({ method, url, headers: { host } });
             const assertRefusal = async (url: string, status: number, error: string, reasonCode: string, host = HOST) => {
@@ -385,12 +713,18 @@ describe('local service preview routes', () => {
         }
     });
 
-    it('serves independently minted private viewers and a public link through real registration, exchange and access routes', async () => {
+    it.each([
+        { context: 'HTTPS document', publicBaseUrl: 'https://app.happier.test', hostOriginBaseDomain: 'preview.happier.test', destination: 'document', sameSite: 'None', secure: true },
+        { context: 'HTTPS loopback document behind TLS termination', publicBaseUrl: 'https://home.localhost:8181', hostOriginBaseDomain: 'localhost', destination: 'document', sameSite: 'None', secure: true },
+        { context: 'HTTP loopback document', publicBaseUrl: 'http://home.localhost:8181', hostOriginBaseDomain: 'localhost', destination: 'document', sameSite: 'Lax', secure: false },
+        { context: 'HTTP loopback iframe', publicBaseUrl: 'http://home.localhost:8181', hostOriginBaseDomain: 'localhost', destination: 'iframe', sameSite: 'None', secure: true },
+        { context: 'HTTP loopback without Fetch Metadata', publicBaseUrl: 'http://home.localhost:8181', hostOriginBaseDomain: 'localhost', destination: undefined, sameSite: 'None', secure: true },
+    ])('serves independently minted private viewers and a public link through real registration, exchange and access routes ($context)', async ({ publicBaseUrl, hostOriginBaseDomain, destination, sameSite, secure }) => {
         sessionFindUnique.mockResolvedValue(sharedSession);
         const env = { ...peerMediationGrantSigningEnv(), HANDY_MASTER_SECRET: 'test-master-secret',
-            HAPPIER_MANAGED_RELAY_PURPOSE: 'personal-home', HAPPIER_PUBLIC_SERVER_URL: 'https://app.happier.test',
+            HAPPIER_MANAGED_RELAY_PURPOSE: 'personal-home', HAPPIER_PUBLIC_SERVER_URL: publicBaseUrl,
             HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: 'true',
-            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.happier.test',
+            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: hostOriginBaseDomain,
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED: 'true',
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: 'secret_link',
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__MAX_TTL_MS: '60000',
@@ -424,15 +758,19 @@ describe('local service preview routes', () => {
             };
             const secondUrl = await acquire();
             expect(secondUrl.searchParams.get('previewToken')).not.toBe(firstUrl.searchParams.get('previewToken'));
+            const exchangeHeaders = (url: URL) => ({ host: url.host, ...(destination ? { 'sec-fetch-dest': destination } : {}) });
+            const assertCookieAttributes = (rawCookie: unknown) => {
+                const attributes = String(rawCookie).split(';').slice(1).map((part) => part.trim());
+                expect(attributes).toEqual(expect.arrayContaining(['Path=/', 'HttpOnly', `SameSite=${sameSite}`]));
+                expect(attributes.includes('Secure')).toBe(secure);
+                expect(attributes.includes('Partitioned')).toBe(secure);
+                expect(attributes.some((part) => part.startsWith('Domain='))).toBe(false);
+            };
             const open = async (url: URL) => {
-                const response = await app.inject({ method: 'GET', url: url.pathname + url.search, headers: { host: url.host } });
+                const response = await app.inject({ method: 'GET', url: url.pathname + url.search, headers: exchangeHeaders(url) });
                 expect(response.statusCode).toBe(303);
                 expect(response.headers.location).not.toContain('previewToken');
-                // The HTTPS preview is embedded under a different top-level site. Lax
-                // cookies are rejected there; partitioning keeps admission scoped to that viewer.
-                const attributes = String(response.headers['set-cookie']).split(';').slice(1).map((part) => part.trim());
-                expect(attributes).toEqual(expect.arrayContaining(['Path=/', 'HttpOnly', 'Secure', 'SameSite=None', 'Partitioned']));
-                expect(attributes.some((part) => part.startsWith('Domain='))).toBe(false);
+                assertCookieAttributes(response.headers['set-cookie']);
                 const cookie = String(response.headers['set-cookie']).split(';')[0]!;
                 const loaded = await app.inject({ method: 'GET', url: String(response.headers.location), headers: { host: url.host, cookie } });
                 expect(loaded.statusCode).toBe(200);
@@ -463,14 +801,10 @@ describe('local service preview routes', () => {
             const exposure = LocalServicePublicExposureV1Schema.parse(exposed.json<{ exposure: unknown }>().exposure);
             const publicUrl = new URL(exposure.publicUrl);
             expect(publicUrl.origin).not.toBe(firstUrl.origin);
-            const exchanged = await app.inject({ method: 'GET', url: publicUrl.pathname + publicUrl.search, headers: { host: publicUrl.host } });
+            const exchanged = await app.inject({ method: 'GET', url: publicUrl.pathname + publicUrl.search, headers: exchangeHeaders(publicUrl) });
             expect(exchanged.statusCode).toBe(303);
             expect(exchanged.headers.location).not.toContain('publicToken');
-            const publicAttributes = String(exchanged.headers['set-cookie']).split(';').slice(1).map((part) => part.trim());
-            expect(publicAttributes).toEqual(expect.arrayContaining([
-                'Path=/', 'HttpOnly', 'Secure', 'SameSite=None', 'Partitioned',
-            ]));
-            expect(publicAttributes.some((part) => part.startsWith('Domain='))).toBe(false);
+            assertCookieAttributes(exchanged.headers['set-cookie']);
             const publicHeaders = { host: publicUrl.host, cookie: String(exchanged.headers['set-cookie']).split(';')[0]! };
             const publicLoaded = await app.inject({ method: 'GET', url: String(exchanged.headers.location), headers: publicHeaders });
             expect(publicLoaded.statusCode).toBe(200);
@@ -790,11 +1124,121 @@ describe('local service preview routes', () => {
         }
     }, 15_000);
 
+    it.each(['private', 'public'] as const)('refuses a %s upgrade carrying the viewer cookie from another resource origin (C51)', async (kind) => {
+        const env = { ...peerMediationGrantSigningEnv(), HANDY_MASTER_SECRET: 'test-master-secret',
+            HAPPIER_PUBLIC_SERVER_URL: 'https://app.happier.test',
+            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: 'true',
+            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.happier.test',
+            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED: 'true',
+            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: 'secret_link',
+            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__MAX_TTL_MS: '60000',
+            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__DNS_TLS_REQUIRED: '0',
+            [FEATURE_ENV_KEYS.localServicesPublicPreviewAllowTestAuditSink]: '1',
+            [FEATURE_ENV_KEYS.localServicesPublicPreviewRateLimitProfileIds]: 'default',
+            [FEATURE_ENV_KEYS.localServicesPublicPreviewAllowTestRateLimitChecker]: '1',
+            [FEATURE_ENV_KEYS.machinesTunnelServerRoutedEnabled]: '1',
+            [FEATURE_ENV_KEYS.machinesTunnelAllowedPorts]: '5173' };
+        const runtimes = createLocalServiceRouteRuntimes(env);
+        const registered = runtimes.preview.registerPreview({ resource: preview, accountId: 'user_1' });
+        const other = runtimes.preview.registerPreview({ resource: { ...preview, previewId: 'preview_other' }, accountId: 'user_1' });
+        if (!registered.ok || !registered.accessUrl || !other.ok || !other.accessUrl) throw new Error('preview registration failed');
+        const exposure = runtimes.public.createExposure({ preview, requestedMode: 'secret_link', requestedTtlMs: 60_000,
+            actorId: 'user_1', sessionAuthorized: true, dnsTlsValid: true, rateLimitProfileId: 'default' });
+        if (!exposure.ok) throw new Error('public exposure failed');
+        const url = new URL(kind === 'private' ? registered.accessUrl : exposure.exposure.publicUrl);
+        // A page served by the person's other preview: arbitrary app code on a sibling origin.
+        const otherOrigin = new URL(other.accessUrl).origin;
+        const network = tunnelBoundary('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n');
+        let tunnelsOpened = 0;
+        const openTunnel: OpenLocalServicePreviewTunnel = async (input) => { tunnelsOpened += 1; return network.openTunnel(input); };
+        const app = fastify({ logger: false });
+        app.decorate('authenticate', async () => {});
+        try {
+            for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
+            vi.stubEnv('HAPPIER_DB_PROVIDER', 'postgres');
+            registerLocalServiceRoutes(app as unknown as Fastify, { runtimes, openTunnel });
+            const exchange = await app.inject({ method: 'GET', url: url.pathname + url.search, headers: { host: url.host } });
+            const cookie = String(exchange.headers['set-cookie']).split(';')[0]!;
+            const listener = new URL(await app.listen({ port: 0, host: '127.0.0.1' }));
+            const upgrade = async (origin: string | null) => {
+                const socket = connect(Number(listener.port), '127.0.0.1');
+                let response = '';
+                try {
+                    return await new Promise<string>((resolve) => {
+                        socket.on('error', () => resolve(response));
+                        socket.on('close', () => resolve(response));
+                        socket.on('data', chunk => {
+                            response += chunk.toString();
+                            if (response.includes('\r\n\r\n')) resolve(response);
+                        });
+                        socket.on('connect', () => socket.write(`GET /socket HTTP/1.1\r\nHost: ${url.host}\r\n${origin === null ? '' : `Origin: ${origin}\r\n`}Cookie: ${cookie}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n`));
+                    });
+                } finally { socket.destroy(); }
+            };
+            // The browser attaches this resource's host-only cookie to a WebSocket opened by a
+            // sibling origin; WebSocket has no CORS, so admission must refuse the foreign Origin.
+            expect(await upgrade(otherOrigin)).toContain('403');
+            expect(await upgrade('null')).toContain('403');
+            expect(tunnelsOpened).toBe(0);
+            // The resource's own page and non-browser clients (no Origin) keep working.
+            expect(await upgrade(url.origin)).toContain('101 Switching Protocols');
+            expect(await upgrade(null)).toContain('101 Switching Protocols');
+            expect(tunnelsOpened).toBe(2);
+        } finally {
+            await app.close();
+            vi.unstubAllEnvs();
+        }
+    }, 15_000);
+
+    it('applies arbitrary-port policy to native preview admission too', async () => {
+        sessionFindUnique.mockResolvedValue(sharedSession);
+        const env = { HAPPIER_MANAGED_RELAY_PURPOSE: 'personal-home', HANDY_MASTER_SECRET: 'test-master-secret',
+            HAPPIER_PUBLIC_SERVER_URL: 'https://app.happier.test', HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: 'true',
+            HAPPIER_FEATURE_MACHINES_TUNNEL_ALLOWED_PORTS: '' };
+        const runtimes = createLocalServiceRouteRuntimes(env);
+        expect(runtimes.preview.registerPreview({ resource: preview, accountId: 'user_1' }).ok).toBe(true);
+        const app = createFakeRouteApp();
+        registerLocalServiceRoutes(app as never, { env, runtimes });
+        const reply = createReplyStub();
+        await getRouteHandler(app, 'POST', '/v1/local-services/preview/:previewId/access')({
+            userId: 'viewer_1', authAuthority: 'present_user', params: { previewId: preview.previewId }, body: {
+                v: 1, initiator: { kind: 'account_client', endpointId: 'a'.repeat(64) }, ephemeralPublicKeyBase64Url: 'c'.repeat(43),
+            },
+        }, reply);
+        expect(reply.statusCode).toBe(403);
+        expect(reply.send).toHaveBeenCalledWith({ error: 'preview_access_denied', reasonCode: 'destination_port_not_allowed', port: 5173 });
+    });
+
+    it.each([
+        { allowedPorts: '', expectedStatus: 403 },
+        { allowedPorts: '5173', expectedStatus: 200 },
+    ])('checks the relay port policy before handing any renderer a server admission ($expectedStatus)', async ({ allowedPorts, expectedStatus }) => {
+        sessionFindUnique.mockResolvedValue(sharedSession);
+        const env = { HAPPIER_MANAGED_RELAY_PURPOSE: 'personal-home', HANDY_MASTER_SECRET: 'test-master-secret',
+            HAPPIER_PUBLIC_SERVER_URL: 'https://app.happier.test', HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: 'true',
+            HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__ENABLED: 'true',
+            HAPPIER_FEATURE_MACHINES_TUNNEL_ALLOWED_PORTS: allowedPorts };
+        const runtime = createLocalServicePreviewRuntime({ tokenSecret: 'secret', publicBaseUrl: env.HAPPIER_PUBLIC_SERVER_URL,
+            hostOriginBaseDomain: 'preview.happier.test' });
+        expect(runtime.registerPreview({ resource: preview, accountId: 'user_1' }).ok).toBe(true);
+        const app = createFakeRouteApp();
+        registerLocalServiceRoutes(app as never, { env, runtimes: { ...createLocalServiceRouteRuntimes(env), preview: runtime } });
+        const reply = createReplyStub();
+        await getRouteHandler(app, 'POST', '/v1/local-services/preview/:previewId/access')({
+            userId: 'viewer_1', authAuthority: 'present_user', params: { previewId: preview.previewId }, body: { v: 1, kind: 'server_preview' },
+        }, reply);
+        expect(reply.statusCode).toBe(expectedStatus);
+        if (expectedStatus === 403) expect(reply.send).toHaveBeenCalledWith({ error: 'preview_access_denied', reasonCode: 'destination_port_not_allowed', port: 5173 });
+        else expect(LocalServicePreviewServerAccessV1Schema.safeParse(reply.send.mock.calls[0]?.[0]).success).toBe(true);
+    });
+
     it('refreshes expired server admission for a shared viewer without native endpoint availability', async () => {
         sessionFindUnique.mockResolvedValue(sharedSession);
         const env = { HAPPIER_MANAGED_RELAY_PURPOSE: 'personal-home', HANDY_MASTER_SECRET: 'test-master-secret',
             HAPPIER_PUBLIC_SERVER_URL: 'https://app.happier.test', HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: 'true',
-            HAPPIER_FEATURE_MACHINES_TUNNEL_DIRECT_PEER__ENABLED: 'false' };
+            HAPPIER_FEATURE_MACHINES_TUNNEL_DIRECT_PEER__ENABLED: 'false',
+            HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__ENABLED: 'true',
+            HAPPIER_FEATURE_MACHINES_TUNNEL_ALLOWED_PORTS: '5173' };
         let now = 1_000;
         const runtime = createLocalServicePreviewRuntime({ tokenSecret: 'secret', publicBaseUrl: env.HAPPIER_PUBLIC_SERVER_URL,
             hostOriginBaseDomain: 'preview.happier.test', tokenTtlMs: 60_000, nowMs: () => now });
@@ -822,6 +1266,38 @@ describe('local service preview routes', () => {
         const denied = createReplyStub();
         await getRouteHandler(app, 'POST', '/v1/local-services/preview/:previewId/access')(request, denied);
         expect(denied.statusCode).toBe(403);
+    });
+
+    it('admits concurrent first opens of the same registered preview without reporting it ended', async () => {
+        sessionFindUnique.mockResolvedValue(sharedSession);
+        const env = { HAPPIER_PUBLIC_SERVER_URL: 'https://app.happier.test', HANDY_MASTER_SECRET: 'secret',
+            HAPPIER_MANAGED_RELAY_PURPOSE: 'personal-home',
+            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: 'true',
+            HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__ENABLED: 'true',
+            HAPPIER_FEATURE_MACHINES_TUNNEL_ALLOWED_PORTS: '5173' };
+        const runtime = createLocalServicePreviewRuntime({ tokenSecret: 'secret', publicBaseUrl: env.HAPPIER_PUBLIC_SERVER_URL,
+            hostOriginBaseDomain: 'preview.happier.test' });
+        expect(runtime.registerPreview({ resource: preview, accountId: 'user_1' }).ok).toBe(true);
+        const app = createFakeRouteApp();
+        registerLocalServiceRoutes(app as never, { env, runtimes: { ...createLocalServiceRouteRuntimes(env), preview: runtime } });
+        const request = { userId: 'viewer_1', authAuthority: 'present_user', params: { previewId: preview.previewId },
+            body: { v: 1, kind: 'server_preview' } };
+        const first = createReplyStub();
+        const second = createReplyStub();
+        const access = getRouteHandler(app, 'POST', '/v1/local-services/preview/:previewId/access');
+
+        await Promise.all([access(request, first), access(request, second)]);
+
+        const binding = { previewId: preview.previewId, sessionId: preview.sessionId, machineId: preview.machineId };
+        const admissions = [first, second].map(reply => {
+            expect(reply.statusCode).toBe(200);
+            return LocalServicePreviewServerAccessV1Schema.parse(reply.send.mock.calls[0]?.[0]);
+        });
+        expect(admissions[0]!.accessUrl).not.toBe(admissions[1]!.accessUrl);
+        for (const admission of admissions) {
+            expect(runtime.exchangeAccessToken({ ...binding,
+                rawToken: new URL(admission.accessUrl).searchParams.get('previewToken') }).ok).toBe(true);
+        }
     });
 
     it('does not roll back replacement policy while a server admission waits for Session authorization', async () => {
@@ -870,7 +1346,8 @@ describe('local service preview routes', () => {
         });
         const env = { HAPPIER_MANAGED_RELAY_PURPOSE: 'personal-home', HANDY_MASTER_SECRET: 'test-master-secret',
             HAPPIER_PUBLIC_SERVER_URL: 'https://app.happier.test', HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: 'true',
-            HAPPIER_FEATURE_MACHINES_TUNNEL_DIRECT_PEER__ENABLED: 'true' };
+            HAPPIER_FEATURE_MACHINES_TUNNEL_DIRECT_PEER__ENABLED: 'true',
+            HAPPIER_FEATURE_MACHINES_TUNNEL_ALLOWED_PORTS: '5173' };
         const runtimes = createLocalServiceRouteRuntimes(env);
         runtimes.preview.registerPreview({ resource: { ...preview, owner }, accountId: 'user_1' });
         const app = createFakeRouteApp();

@@ -12,12 +12,11 @@ import Animated, {
   ZoomIn,
   ZoomOut,
 } from 'react-native-reanimated';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 import { useShallow } from 'zustand/react/shallow';
 
-import { readBotActivity } from '@/components/sessions/bots/botActivity';
 import { BotMarkerFeedback } from '@/components/sessions/bots/botMarkerFeedback';
-import { useBotsHomeServerIds, useBotsSummary } from '@/components/sessions/bots/botsSummary';
+import { useBotActivity, useBotsHomeServerIds, useBotsSummary } from '@/components/sessions/bots/botsSummary';
 import {
   forgetRailPinOrigin,
   measureWindowRect,
@@ -25,13 +24,14 @@ import {
   resolveRailPinFlightStart,
   type WindowRect,
 } from '@/components/sessions/bots/railPinFlight';
-import { BotsPopoverContent } from '@/components/sessions/bots/BotsPopoverContent';
+import { BOTS_ROSTER_WIDTH_PX, BotsPopoverContent } from '@/components/sessions/bots/BotsPopoverContent';
 import { useOptionalBotsRosterRuntime } from '@/components/sessions/bots/BotsRosterRuntime';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
-import { Avatar } from '@/components/ui/avatar/Avatar';
+import { SessionBotFace } from '@/components/sessions/bots/face/SessionBotFace';
+import { BotFaceMarker } from '@/components/sessions/bots/BotFaceMarker';
+import { ChromeGlyphEmphasisContext } from '@/components/ui/icons/chromeGlyphInk';
 import { motionTokens } from '@/components/ui/motion';
 import { reanimatedMotionTokens } from '@/components/ui/motion/reanimatedMotionTokens';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
@@ -40,11 +40,12 @@ import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreferenc
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import {
-  storage,
+  useStorage,
   useSessionOrganizationProjections,
 } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
+import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 
 import type { SidebarFooterPopoverContentProps } from '../sidebarFooter/SidebarFooterPopoverButton';
 import { SidebarFooterPopoverButton } from '../sidebarFooter/SidebarFooterPopoverButton';
@@ -63,8 +64,6 @@ import type {
 } from './appRailModel';
 import { useAppRailBotReorder } from './useAppRailBotReorder';
 
-/** The roster's drawn width (lab `b-rail A`): a name, its current line and the trailing time on one row. */
-const ROSTER_WIDTH_PX = 376;
 const PIN_AVATAR_SIZE_PX = 24;
 const PIN_RING_SIZE_PX = 32;
 
@@ -74,6 +73,7 @@ const PIN_RING_SIZE_PX = 32;
  */
 export function useAppRailBotHomes(): readonly AppRailBotHome[] {
   const serverIds = useBotsHomeServerIds();
+  const isSessionVisible = useSessionRecordingVisibility();
   const projections = useSessionOrganizationProjections(serverIds);
   const pinned = React.useMemo(
     () =>
@@ -81,10 +81,10 @@ export function useAppRailBotHomes(): readonly AppRailBotHome[] {
         (projections[serverId]?.railPinnedSessionIds ?? []).map(
           (sessionId) => ({ serverId, sessionId }),
         ),
-      ),
-    [projections, serverIds],
+      ).filter(isSessionVisible),
+    [projections, serverIds, isSessionVisible],
   );
-  const rows = storage(
+  const rows = useStorage(
     useShallow((state) => {
       const next: Record<string, SessionListRenderableSession | undefined> = {};
       for (const { serverId, sessionId } of pinned) {
@@ -107,8 +107,10 @@ export function useAppRailBotHomes(): readonly AppRailBotHome[] {
           string,
           SessionListRenderableSession | undefined
         > = {};
-        for (const sessionId of organization.railPinnedSessionIds)
-          rowsBySessionId[sessionId] = rows[`${serverId}\u0000${sessionId}`];
+        for (const sessionId of organization.railPinnedSessionIds) {
+          const key = `${serverId}\u0000${sessionId}`;
+          if (key in rows) rowsBySessionId[sessionId] = rows[key];
+        }
         return [{ serverId, rowsBySessionId, organization }];
       }),
     [projections, rows, serverIds],
@@ -149,12 +151,13 @@ export const AppRailBots = React.memo(function AppRailBots(
         testID={`app-rail:${props.entry.id}`}
         iconName={props.entry.icon}
         label={label}
+        shortcutCommandId={props.entry.shortcut}
         placement="right"
         anchorAlignVertical="start"
         buttonSizePx={APP_RAIL_ITEM_SIZE_PX}
         interactiveTargetEdgesPx={APP_RAIL_ITEM_EDGES_PX}
         iconSizePx={APP_RAIL_ICON_GLYPH_SIZE_PX}
-        popoverWidthPx={ROSTER_WIDTH_PX}
+        popoverWidthPx={BOTS_ROSTER_WIDTH_PX}
         renderContent={renderRoster}
         registerOpener={runtime?.registerAnchoredOpener}
         renderIcon={(open) => <AppRailIcon name={props.entry.icon} active={open} />}
@@ -228,8 +231,8 @@ function useRailPinLanding(
 }
 
 /**
- * One Bot the person pinned to the rail (lab `b-rail A`, 60s3): its seeded avatar, a thin ring while
- * it works, the attention dot when it needs you. It lands on the rail after the accepted pin
+ * One Bot the person pinned to the rail (lab `b-rail A`, 60s3): its seeded avatar, whose "…" mouth
+ * says it works, and the attention dot when it needs you. It lands on the rail after the accepted pin
  * (`successMoment` travel + land) and leaves faster; reduced motion cross-fades. Pins present when
  * the rail mounts do not animate.
  */
@@ -241,7 +244,6 @@ export const AppRailBotPin = React.memo(function AppRailBotPin(
     nextBotSessionId?: string;
   }>,
 ) {
-  const { theme } = useUnistyles();
   const reducedMotion = useReducedMotionPreference();
   const navigateToSession = useNavigateToSession();
   const pathname = useDestinationPathname();
@@ -249,7 +251,7 @@ export const AppRailBotPin = React.memo(function AppRailBotPin(
   const reorder = useAppRailBotReorder(bot);
   const [orderMenuOpen, setOrderMenuOpen] = React.useState(false);
   const name = getSessionName(bot.session, bot.serverId);
-  const activity = readBotActivity(bot.session, Date.now());
+  const activity = useBotActivity(bot);
   const href = buildScopedSessionRouteHref({
     sessionId: bot.sessionId,
     serverId: bot.serverId,
@@ -278,12 +280,7 @@ export const AppRailBotPin = React.memo(function AppRailBotPin(
     : ZoomOut.duration(motionTokens.overlay.popover.exitMs);
   return (
     <Animated.View entering={entering} exiting={exiting} ref={reorder.ref} style={landing.style}>
-      <AppRailSlot href={href} existingMenu dragSource={false} badge={activity === 'needsYou' ? (
-          <AppRailBadge
-            testID={`app-rail:${bot.id}-badge`}
-            signal={{ kind: 'dot', tone: 'attention' }}
-          />
-        ) : null}>
+      <AppRailSlot href={href} existingMenu dragSource={false}>
         {actions => <>
         <DropdownMenu
           testID={`app-rail:${bot.id}.order-menu`}
@@ -334,21 +331,16 @@ export const AppRailBotPin = React.memo(function AppRailBotPin(
           }}
           icon={
             <View style={styles.pin}>
-              {activity === 'working' ? (
-                <View style={styles.ring} pointerEvents="none">
-                  <ActivitySpinner
-                    size={PIN_RING_SIZE_PX}
-                    color={theme.colors.text.tertiary}
-                    animationEnabled={!reducedMotion}
-                  />
-                </View>
-              ) : null}
               <View ref={landing.avatarRef} collapsable={false} onLayout={landing.onAvatarLayout}>
-                <Avatar
-                  id={bot.avatarId}
-                  size={PIN_AVATAR_SIZE_PX}
-                  monochrome={bot.session.active !== true}
-                />
+                <AppRailBotFace testID={`app-rail:${bot.id}-face`} resting={activity === 'quiet' && !active}>
+                  <BotFaceMarker
+                    facts={bot.face}
+                    size={PIN_AVATAR_SIZE_PX}
+                    activity={activity}
+                    motion
+                    dotTestID={`app-rail:${bot.id}-badge`}
+                  />
+                </AppRailBotFace>
               </View>
             </View>
           }
@@ -363,15 +355,30 @@ export const AppRailBotPin = React.memo(function AppRailBotPin(
   );
 });
 
+/**
+ * A pinned Bot keeps its colour (it is the Bot's identity), but calms by state (owner 2026-11-10): full
+ * while it works or needs the person, while it is open, and under the pointer or keyboard focus; muted
+ * while it is idle, so a row of idle faces does not pull the eye from the page.
+ */
+const BOT_FACE_IDLE_OPACITY = 0.55;
+const BOT_FACE_IDLE_STYLE = Object.freeze({ opacity: BOT_FACE_IDLE_OPACITY });
+
+function AppRailBotFace(props: Readonly<{ resting: boolean; testID: string; children: React.ReactNode }>) {
+  const engaged = React.useContext(ChromeGlyphEmphasisContext);
+  return <View testID={props.testID} style={props.resting && !engaged ? BOT_FACE_IDLE_STYLE : null}>{props.children}</View>;
+}
+
 /** The More menu row of a pin that did not fit on the rail: the same avatar, the Bot's name. */
 export function AppRailBotMenuIcon(
   props: Readonly<{ bot: AppRailBotEntry; size: number }>,
 ) {
+  const activity = useBotActivity(props.bot);
   return (
-    <Avatar
-      id={props.bot.avatarId}
+    <SessionBotFace
+      facts={props.bot.face}
       size={props.size}
-      monochrome={props.bot.session.active !== true}
+      mood={activity}
+      motion
     />
   );
 }
@@ -380,12 +387,6 @@ const styles = StyleSheet.create(() => ({
   pin: {
     width: PIN_RING_SIZE_PX,
     height: PIN_RING_SIZE_PX,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  ring: {
-    position: 'absolute',
-    inset: 0,
     alignItems: 'center',
     justifyContent: 'center',
   },

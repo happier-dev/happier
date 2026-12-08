@@ -2,8 +2,8 @@
 
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import { classifyChangedPaths, deriveVersionedComponentChanges } from './component-registry.mjs';
-import { classifyReleaseValidationRisks } from '../release-validation/release-risk.mjs';
+import { classifyChangedPaths, deriveVersionedComponentChanges, publishablePlugins } from './component-registry.mjs';
+import { classifyReleaseValidationRisks, parseReleaseVerificationRisks } from '../release-validation/release-risk.mjs';
 
 function fail(msg) {
   process.stderr.write(`[compute-changed-components] ${msg}\n`);
@@ -27,7 +27,8 @@ function parseArgs(argv) {
 }
 
 function runGit(args) {
-  const r = spawnSync('git', args, { encoding: 'utf8' });
+  // A diff against an old channel base can list more paths than spawnSync's 1 MiB default.
+  const r = spawnSync('git', args, { encoding: 'utf8', maxBuffer: Infinity });
   if (r.error) throw r.error;
   if (r.status !== 0) {
     const err = String(r.stderr || r.stdout || '').trim();
@@ -47,10 +48,9 @@ function main() {
   if (!base && !bases) fail('--base or --bases is required');
   if (!head) fail('--head is required');
 
-  const baseRefs = (bases || base).split(',').map((value) => value.trim()).filter(Boolean);
-  if (baseRefs.length === 0 || new Set(baseRefs).size !== baseRefs.length) {
-    fail('--base/--bases must contain unique non-empty git revisions');
-  }
+  // Channel bases may resolve to the same commit (preview == main after a promotion); one base then.
+  const baseRefs = [...new Set((bases || base).split(',').map((value) => value.trim()).filter(Boolean))];
+  if (baseRefs.length === 0) fail('--base/--bases must contain at least one non-empty git revision');
 
   const changedPaths = new Set();
   let commitCount;
@@ -80,6 +80,7 @@ function main() {
     changed_cli: String(Boolean(classified.cli)),
     changed_server: String(Boolean(classified.server)),
     changed_iroh_relay: String(Boolean(classified.iroh_relay)),
+    changed_sqlite_helper: String(Boolean(classified.sqlite_helper)),
     // The transport sources are versioned through the app, CLI and server
     // components; this decision exists so the release plan can prove the pinned
     // Iroh version parity when they move, without implying a relay publication.
@@ -90,9 +91,11 @@ function main() {
     changed_shared: String(Boolean(classified.shared)),
     changed_stack: String(Boolean(classified.stack)),
     changed_plugin_sdk: String(Boolean(versioned.plugin_sdk)),
+    changed_plugins: JSON.stringify(publishablePlugins.filter(({ id }) => versioned[`plugin:${id}`]).map(({ id }) => id)),
     changed_sdk: String(Boolean(versioned.sdk)),
     changed_runner: String(Boolean(versioned.runner)),
     compatibility_analysis_required: String(risks.compatibilityAnalysisRequired),
+    verification_risks_json: JSON.stringify(parseReleaseVerificationRisks(risks)),
     risk_cli_upgrade: String(risks.cliUpgrade),
     risk_session_continuity: String(risks.sessionContinuity),
     risk_relay_upgrade: String(risks.relayUpgrade),

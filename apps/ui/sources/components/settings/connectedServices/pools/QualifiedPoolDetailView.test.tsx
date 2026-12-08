@@ -1,19 +1,27 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import { View } from 'react-native';
 import type { ReactTestInstance } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { reportPopoverContentLayout, withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 
+import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
+import { SurfaceAsOfLabel } from '@/components/ui/surfaces/SurfaceAsOfLabel';
+import { CredentialShareButton } from '@/components/sharing/credentials/CredentialShareSheet';
+import { PageHeaderMenu } from '@/components/ui/layout/PageHeaderEntityParts';
+import { ServerCredentialAccountScopeBindingProvider } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { renderScreen } from '@/dev/testkit';
+import { resolveAgentUiBehavior } from '@/agents/registry/registryUiBehavior';
 import { presentConnectedAccountIdentity } from '@/sync/domains/connectedServices/maskAccountEmail';
 import { t } from '@/text';
 import type { QualifiedConnectedAccountUiGroup } from '@/sync/domains/connectedServices/qualifiedConnectedAccountUiSource';
 import {
-    ConnectedServiceAuthGroupPolicyV1Schema,
-    type ConnectedServiceAuthGroupPolicyV1,
-    type ConnectedServiceQuotaSnapshotV1,
+    ConnectedServiceAuthGroupPolicyV2Schema,
+    type ConnectedServiceAuthGroupPolicyV2,
+    type ConnectedServiceQuotaSnapshotV1} from '@happier-dev/protocol/connect/connected-service-schemas';
+import {
     type QualifiedConnectedAccountRef,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 
 import type { PoolMemberRow } from './PoolMemberRow';
 import { connectedEntitySubjectKeyV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
@@ -90,9 +98,9 @@ function accountRef(accountId: string): QualifiedConnectedAccountRef {
 }
 
 function policy(
-    overrides: Partial<ConnectedServiceAuthGroupPolicyV1> = {},
-): ConnectedServiceAuthGroupPolicyV1 {
-    return { ...ConnectedServiceAuthGroupPolicyV1Schema.parse({}), ...overrides };
+    overrides: Partial<ConnectedServiceAuthGroupPolicyV2> = {},
+): ConnectedServiceAuthGroupPolicyV2 {
+    return { ...ConnectedServiceAuthGroupPolicyV2Schema.parse({}), ...overrides };
 }
 
 /** Members intentionally out of priority order so ordering is proven, not luck. */
@@ -172,19 +180,51 @@ async function renderPoolDetail(
     viewOverrides: ViewOverrides = {},
 ) {
     const group = createGroup(overrides);
+    const props: React.ComponentProps<typeof QualifiedPoolDetailView> = {
+        accounts: ACCOUNTS,
+        serviceLabel: 'Codex',
+        now: NOW,
+        ...viewOverrides,
+        group,
+        mutations: createMutations(),
+    };
     const screen = await renderScreen(
-        <QualifiedPoolDetailView
-            accounts={ACCOUNTS}
-            serviceLabel="Codex"
-            now={NOW}
-            {...viewOverrides}
-            group={group}
-            mutations={createMutations()}
-        />,
+        <QualifiedPoolDetailView {...props} />,
     );
     await flush(2);
-    return { screen, group };
+    return { screen, group, props };
 }
+
+it.each(['claude-subscription', 'anthropic'].flatMap((localId) =>
+    [undefined, false, true].map((currentValue) => ({ localId, currentValue })),
+))('edits native usage-limit waiting for $localId ($currentValue) through the qualified pool mutation', async ({ localId, currentValue }) => {
+    const service = { pluginId: 'happier.agent.claude', localId };
+    const { screen, group } = await renderPoolDetail({
+        ref: { service, groupId: 'primary' },
+        policy: policy(currentValue === undefined ? {} : { nativeUsageLimitContinuation: currentValue }),
+    }, { poolSettings: resolveAgentUiBehavior('claude').connectedServices?.poolSettings });
+    const toggle = screen.findByTestId('connected-services-pool-detail:claude-auto-continue:toggle');
+    expect(toggle).not.toBeNull();
+    expect(toggle?.props.value).toBe(currentValue === true);
+    await act(async () => { toggle?.props.onValueChange(currentValue !== true); });
+    expect(patch).toHaveBeenCalledWith({ group, policy: { nativeUsageLimitContinuation: currentValue !== true } });
+});
+
+it('keeps native usage-limit waiting disabled when fallback controls are unavailable', async () => {
+    const { screen } = await renderPoolDetail({
+        ref: { service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, groupId: 'primary' },
+    }, { poolSettings: resolveAgentUiBehavior('claude').connectedServices?.poolSettings, fallbackControlsEnabled: false });
+    const toggle = screen.findByTestId('connected-services-pool-detail:claude-auto-continue:toggle');
+    expect(toggle?.props.disabled).toBe(true);
+    expect(toggle?.props.onValueChange).toBeUndefined();
+});
+
+it('does not lend native usage-limit waiting to another plugin with the same service name', async () => {
+    const { screen } = await renderPoolDetail({
+        ref: { service: { pluginId: 'acme.accounts', localId: 'claude-subscription' }, groupId: 'primary' },
+    }, { poolSettings: resolveAgentUiBehavior('claude').connectedServices?.poolSettings });
+    expect(screen.findByTestId('connected-services-pool-detail:claude-auto-continue:toggle')).toBeNull();
+});
 
 it('keeps an empty pool focused on adding its first members rather than unusable policy controls', async () => {
     const { screen } = await renderPoolDetail({ members: [], activeAccountId: null });
@@ -192,25 +232,54 @@ it('keeps an empty pool focused on adding its first members rather than unusable
     expect(screen.findByTestId('connected-services-pool-detail:auto-switch:toggle')).toBeNull();
     expect(screen.findByTestId('connected-services-pool-detail:strategy')).toBeNull();
 });
-it('keeps individual member limits instead of repeating the pool aggregate on a compact pane', async () => {
-    const { screen } = await renderPoolDetail();
-    const pane = screen.findHostByTestId('connected-services-pool-detail');
-    act(() => pane?.props.onLayout?.({ nativeEvent: { layout: { width: 390, height: 800, x: 0, y: 0 } } }));
-    expect(screen.findByTestId('connected-services-pool-detail:left:none') === null).toBe(true);
-    expect(memberRows(screen)).toHaveLength(2);
-});
-it('keeps compact defaults in the identity line and retains sharing without desktop header controls', async () => {
+it('keeps the pool summary on a phone and offers its operations as one menu: Share, Rename, Switch, Delete', async () => {
     const setDefault = vi.fn();
-    const share = vi.fn();
-    const { screen } = await renderPoolDetail({}, { agentDefaults: { choices: [{ agentId: 'codex', title: 'Codex', isDefault: true }], setDefault }, onShareWithTeam: share });
+    const share = { kind: 'connected_pool' as const, serverId: 'server-a', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, groupId: 'pool-1' };
+    // Share is offered only for a Home this device has an Account on (the share action's own owner).
+    const screen = await renderScreen(
+        <ServerCredentialAccountScopeBindingProvider serverId="server-a" state={{ resolution: { kind: 'bound', scope: { serverId: 'server-a', accountId: 'account-a' } }, binding: null }}>
+            <QualifiedPoolDetailView
+                accounts={ACCOUNTS}
+                serviceLabel="Codex"
+                now={NOW}
+                agentDefaults={{ choices: [{ agentId: 'codex', title: 'Codex', isDefault: true }], setDefault }}
+                shareSource={share}
+                group={createGroup({ policy: policy({ strategy: 'priority', autoSwitch: true }) })}
+                mutations={createMutations()}
+            />
+        </ServerCredentialAccountScopeBindingProvider>,
+    );
+    await flush(2);
     act(() => screen.findHostByTestId('connected-services-pool-detail')?.props.onLayout?.({ nativeEvent: { layout: { width: 390, height: 800, x: 0, y: 0 } } }));
-    expect(screen.findHostByTestId('connected-services-pool-detail:more')).toBeNull();
+    // "Left across the pool" stays on a phone.
+    expect(screen.findByTestId('connected-services-pool-detail:left:none')).not.toBeNull();
+    const header = screen.findAllByType(SettingsPageHeader)[0]!.props;
+    // No filled Rename primary: renaming is a rare operation in the menu.
+    expect(header.primaryAction).toBeUndefined();
+    // One alignment: the title block keeps the page's leading edge, like the sections under it.
+    expect(header.compactPresentation).toBeUndefined();
+    // One real menu that the navigation fold lifts into rows: no Share button or second ⋯ beside it.
+    const elements = (node: React.ReactNode): React.ReactElement[] => React.Children.toArray(node).flatMap((child) => {
+        if (!React.isValidElement<{ children?: React.ReactNode }>(child)) return [];
+        return [child, ...elements(child.props.children)];
+    });
+    const headerElements = elements(header.actions as React.ReactNode);
+    expect(headerElements.filter((element) => element.type === CredentialShareButton)).toHaveLength(0);
+    const menus = headerElements.filter((element) => element.type === PageHeaderMenu) as React.ReactElement<React.ComponentProps<typeof PageHeaderMenu>>[];
+    expect(menus).toHaveLength(1);
+    expect(headerElements.filter((element) => element.type !== PageHeaderMenu && element.type !== View)).toHaveLength(0);
+    expect(menus[0]!.props.actions.map((action) => action.id)).toEqual(['share', 'rename', 'switch', 'delete']);
+    await act(async () => { await menus[0]!.props.actions.find((action) => action.id === 'switch')!.onSelect(); });
+    expect(setActiveAccount).toHaveBeenCalledWith(expect.objectContaining({ account: expect.objectContaining({ accountId: 'backup' }) }));
     await screen.pressByTestIdAsync('connected-services-pool-detail:default-for');
-    await act(async () => reportPopoverContentLayout(screen, { width: 280, height: 180 }));
-    await screen.pressByTestIdAsync('connected-services-pool-detail:default-for:agent:codex');
-    expect(setDefault).toHaveBeenCalledWith('codex', false);
-    await screen.pressByTestIdAsync('connected-services-pool-detail:share');
-    expect(share).toHaveBeenCalledOnce();
+    const defaultChoice = 'connected-services-pool-detail:default-for:agent:codex';
+    await vi.waitFor(() => {
+        act(() => reportPopoverContentLayout(screen, { width: 280, height: 180 }));
+        expect(screen.findByTestId(defaultChoice)).not.toBeNull();
+    });
+    await screen.pressByTestIdAsync(defaultChoice);
+    await vi.waitFor(() => expect(setDefault).toHaveBeenCalledWith('codex', false));
+    expect(memberRows(screen)).toHaveLength(2);
 });
 
 const NOW = 1_800_000_000_000;
@@ -249,9 +318,9 @@ type Screen = Awaited<ReturnType<typeof renderPoolDetail>>['screen'];
 type MemberRowProps = React.ComponentProps<typeof PoolMemberRow>;
 
 function memberRows(screen: Screen): MemberRowProps[] {
-    // The row's own element: the one carrying its actions and usage (the Item below reuses its testID).
+    // The row's own element carries its actions and usage. Its nested Item reuses the test id.
     return screen.root
-        .findAll((node) => /^connected-services-pool-detail:member:[^:]+$/.test(String(node.props?.testID ?? ''))
+        .findAll((node) => /^connected-services-pool-detail:member:(?:team:)?[^:]+$/.test(String(node.props?.testID ?? ''))
             && Array.isArray(node.props?.actions) && node.props?.usage !== undefined)
         .map((node) => node.props as MemberRowProps);
 }
@@ -331,11 +400,14 @@ beforeEach(() => {
         ...(policyPatch ? { policy: { ...group.policy, ...policyPatch } } : null),
     }));
     patchMember.mockReset();
-    patchMember.mockImplementation(async ({ group, account, enabled, priority }: PatchMemberInput) => {
+    patchMember.mockImplementation(async (input: PatchMemberInput) => {
+        const { group, enabled, priority } = input;
         const next: QualifiedConnectedAccountUiGroup = {
             ...group,
             members: group.members.map((member) => (
-                member.ref.accountId === account.accountId
+                ('account' in input
+                    ? 'ref' in member && member.ref.accountId === input.account.accountId
+                    : 'memberKey' in member && member.memberKey === input.memberKey)
                     ? {
                         ...member,
                         ...(enabled === undefined ? null : { enabled }),
@@ -348,30 +420,36 @@ beforeEach(() => {
         return next;
     });
     addMember.mockReset();
-    addMember.mockImplementation(async ({ group, account }) => {
+    addMember.mockImplementation(async (input) => {
+        const { group } = input;
+        const selector = 'account' in input ? { ref: input.account } : { teamCredential: input.teamCredential, memberKey: 'added-shared-member' };
         const next: QualifiedConnectedAccountUiGroup = {
             ...group,
             members: [
                 ...group.members,
-                { ref: account, priority: (group.members.length + 1) * 100, enabled: true, state: {} },
+                { ...selector, priority: (group.members.length + 1) * 100, enabled: true, state: {} },
             ],
         };
         mutationResults.addMember.push(next);
         return next;
     });
     removeMember.mockReset();
-    removeMember.mockImplementation(async ({ group, account }) => {
+    removeMember.mockImplementation(async (input) => {
+        const { group } = input;
         const next: QualifiedConnectedAccountUiGroup = {
             ...group,
-            members: group.members.filter((member) => member.ref.accountId !== account.accountId),
+            members: group.members.filter(member => 'account' in input
+                ? !('ref' in member) || member.ref.accountId !== input.account.accountId
+                : !('memberKey' in member) || member.memberKey !== input.memberKey),
         };
         mutationResults.removeMember.push(next);
         return next;
     });
     setActiveAccount.mockReset();
-    setActiveAccount.mockImplementation(async ({ group, account }) => ({
-        ...group,
-        activeAccountId: account.accountId,
+    setActiveAccount.mockImplementation(async input => ({
+        ...input.group,
+        activeAccountId: 'account' in input ? input.account.accountId : null,
+        ...('memberKey' in input ? { activeTeamCredentialMemberKey: input.memberKey } : {}),
     }));
     deleteGroup.mockReset();
     deleteGroup.mockResolvedValue({ applied: true, metadataCleanup: { status: 'complete' } });
@@ -524,14 +602,28 @@ describe('QualifiedPoolDetailView', () => {
         ]));
     });
 
-    it('offers the current Pool to a Team from the pool menu', async () => {
-        const onShareWithTeam = vi.fn();
-        const { screen } = await renderPoolDetail({}, { onShareWithTeam });
-        await act(async () => { moreMenu(screen).props.onSelect('share'); });
-        expect(onShareWithTeam).toHaveBeenCalledTimes(1);
+    it('shares the current Pool from its header Share action, not the pool menu', async () => {
+        const source = { kind: 'connected_pool' as const, serverId: 'server-a', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, groupId: 'pool-1' };
+        const { screen } = await renderPoolDetail({}, { shareSource: source });
+        expect(screen.findAllByType(CredentialShareButton).map((button) => button.props.source)).toEqual([source]);
+        expect(moreMenu(screen).props.items.map((item: { id: string }) => item.id)).not.toContain('share');
 
         const withoutTeams = await renderPoolDetail();
         expect(moreMenu(withoutTeams.screen).props.items.map((item: { id: string }) => item.id)).not.toContain('share');
+    });
+
+    it('offers to drop a personal pool label, which otherwise hides the pool name, only while one is set', async () => {
+        const onResetLabel = vi.fn();
+        const plain = await renderPoolDetail({}, { onResetLabel });
+        expect(moreMenu(plain.screen).props.items.map((item: { id: string }) => item.id)).not.toContain('resetLabel');
+
+        const group = createGroup();
+        const labelled = await renderPoolDetail({}, { onResetLabel, labelsByKey: {
+            [connectedEntitySubjectKeyV1({ kind: 'group', service: group.ref.service, groupId: group.ref.groupId })]: 'Night shift',
+        } });
+        expect(moreMenu(labelled.screen).props.items.map((item: { id: string }) => item.id)).toContain('resetLabel');
+        await act(async () => { moreMenu(labelled.screen).props.onSelect('resetLabel'); });
+        expect(onResetLabel).toHaveBeenCalledTimes(1);
     });
 
     it('offers explicit quota-reset spending only when the owning service and server support it', async () => {
@@ -566,7 +658,7 @@ describe('QualifiedPoolDetailView', () => {
         ]);
         expect(memberRow(screen, 'work').active).toBe(true);
         expect(memberRow(screen, 'backup').active).toBe(false);
-        expect(screen.root.findByType(EntityFlatReorderList).props.binding.items.map((item: { id: string }) => item.id)).toEqual(['work', 'backup']);
+        expect(screen.root.findByType(EntityFlatReorderList).props.binding.items.map((item: { id: string }) => item.id)).toEqual(['owned:work', 'owned:backup']);
     });
 
     it('says why the pool turned a member off, and that an off member is not used', async () => {
@@ -602,6 +694,25 @@ describe('QualifiedPoolDetailView', () => {
         expect(memberRow(unnamed.screen, 'backup').identityLabel ?? '').not.toContain('backup');
     });
 
+    it('shows each member mode and never lends an old subscription plan to an API key', async () => {
+        const { screen } = await renderPoolDetail({}, {
+            accounts: [
+                { ref: accountRef('work'), displayName: 'Work', providerIdentity: { email: 'work@example.com' }, accessMode: 'apiKey' },
+                { ref: accountRef('backup'), displayName: 'Backup', accessMode: 'subscription' },
+            ],
+            memberQuotaByAccountId: quota({
+                work: snapshot('work', [], { planLabel: 'Old subscription' }),
+                backup: snapshot('backup', [], { planLabel: 'Pro' }),
+            }),
+        });
+        expect(memberRow(screen, 'work').identityLabel).toBe('work@example.com · connectedServicesSettings.accessApiKey');
+        expect(memberRow(screen, 'backup').identityLabel).toBe('Pro');
+        const candidates = membersDropdown(screen).props.items;
+        expect(candidates.find((candidate: { id: string }) => candidate.id === 'owned:work')?.subtitle)
+            .toBe('work@example.com · connectedServicesSettings.accessApiKey');
+        expect(candidates.find((candidate: { id: string }) => candidate.id === 'owned:backup')?.subtitle).toBe('Pro');
+    });
+
     it('does not promote provider IDs into names across members, choices and Now while retaining user names', async () => {
         const { screen } = await renderPoolDetail({}, {
             accounts: [
@@ -618,8 +729,28 @@ describe('QualifiedPoolDetailView', () => {
         expect(memberRow(screen, 'work').title).toBe(fallback);
         expect(memberRow(screen, 'backup').title).toBe('provider-account-43');
         expect(membersDropdown(screen).props.items[0]).toMatchObject({ title: fallback });
-        expect(itemProps(screen, 'connected-services-pool-detail:now').title).toBe(t('connectedServicesPool.using', { name: fallback }));
+        expect(screen.getTextContent()).toContain(t('connectedServicesPool.using', { name: fallback }));
         expect(screen.getTextContent()).not.toContain('provider-account-42');
+    });
+
+    it('hides provider names on member rows, in the picker and in Now', async () => {
+        const { screen } = await renderPoolDetail({}, {
+            accounts: [
+                { ref: accountRef('work'), displayName: 'Provider Person' },
+                { ref: accountRef('backup'), displayName: 'Another Provider Person' },
+            ],
+            accountLabels: { backup: 'My backup' },
+            presentIdentity: (input) => presentConnectedAccountIdentity({
+                ...input, hidden: true, label: input.label ?? null,
+                email: input.email ?? null, accountId: input.accountId ?? null,
+            }),
+        });
+        const fallback = t('connectedServicesCollection.accountLabel', { service: 'Codex' });
+        expect(memberRow(screen, 'work').title).toBe(fallback);
+        expect(memberRow(screen, 'backup').title).toBe('My backup');
+        expect(membersDropdown(screen).props.items[0]).toMatchObject({ title: fallback });
+        expect(screen.getTextContent()).toContain(t('connectedServicesPool.using', { name: fallback }));
+        expect(screen.getTextContent()).not.toContain('Provider Person');
     });
 
     it('averages what is left across the members that are on, with who has room and who is not reported', async () => {
@@ -639,7 +770,7 @@ describe('QualifiedPoolDetailView', () => {
         const meter = screen.root.findAll((node) => node.props?.testID === 'connected-services-pool-detail:left:5h' && node.props?.remainingPct !== undefined)[0];
         expect(meter?.props).toMatchObject({ remainingPct: 20, resetsAt: NOW + 30 * MIN, resetPrefix: 'next', size: 'wide' });
         const room = screen.root.findAll((node) => node.props?.testID === 'connected-services-pool-detail:left:room' && typeof node.props?.children === 'string')[0];
-        expect(room?.props.children).toBe('connectedServicesPool.roomCount(count=1,total=2) · connectedServicesPool.notReported(count=1)');
+        expect(room?.props.children).toBe('connectedServicesPool.roomCount(count=1,total=3) · connectedServicesPool.notReported(count=1)');
     });
 
     it('names who is in use and what happens when it runs out, and switches by hand to the next member', async () => {
@@ -647,9 +778,11 @@ describe('QualifiedPoolDetailView', () => {
             policy: policy({ strategy: 'priority', autoSwitch: true }),
             activeSince: { accountId: 'work', atMs: NOW - 30 * MIN },
         });
-        const now = itemProps(screen, 'connected-services-pool-detail:now');
-        expect(now.title).toMatch(/^connectedServicesPool\.usingSince\(name=Work workspace,time=/);
-        expect(now.subtitle).toBe('connectedServicesPool.leadInOrder connectedServicesPool.fallbackDescription');
+        // A healthy pool is quiet: who is in use and what happens next head the page; no separate card.
+        expect(screen.findByTestId('connected-services-pool-detail:now')).toBeNull();
+        expect(itemProps(screen, 'connected-services-pool-detail:summary').description)
+            .toBe('connectedServicesPool.leadInOrder connectedServicesPool.fallbackDescription');
+        expect(screen.getTextContent()).toMatch(/connectedServicesPool\.usingSince\(name=Work workspace,time=/);
 
         await pressRow(screen, 'connected-services-pool-detail:now:switch');
         expect(setActiveAccount).toHaveBeenCalledWith(expect.objectContaining({ group, account: expect.objectContaining({ accountId: 'backup' }) }));
@@ -657,7 +790,8 @@ describe('QualifiedPoolDetailView', () => {
 
     it('does not claim a since time the pool has not tied to the active member', async () => {
         const { screen } = await renderPoolDetail({ activeSince: null });
-        expect(itemProps(screen, 'connected-services-pool-detail:now').title).toBe('connectedServicesPool.using(name=Work workspace)');
+        expect(screen.getTextContent()).toContain('connectedServicesPool.using(name=Work workspace)');
+        expect(screen.getTextContent()).not.toContain('connectedServicesPool.usingSince');
     });
 
     it('keeps the active account when usage-limit switching is disabled, while still allowing Switch now', async () => {
@@ -668,7 +802,7 @@ describe('QualifiedPoolDetailView', () => {
                 switchOn: { ...policy().switchOn, usageLimit: false },
             }),
         });
-        expect(itemProps(screen, 'connected-services-pool-detail:now').subtitle)
+        expect(itemProps(screen, 'connected-services-pool-detail:summary').description)
             .toBe('connectedServicesPool.leadInOrder connectedServicesPool.fallbackOff(name=Work workspace)');
         await pressRow(screen, 'connected-services-pool-detail:now:switch');
         expect(setActiveAccount).toHaveBeenCalledWith(expect.objectContaining({ group, account: expect.objectContaining({ accountId: 'backup' }) }));
@@ -681,7 +815,7 @@ describe('QualifiedPoolDetailView', () => {
                 { ref: accountRef('backup'), priority: 200, enabled: false, state: {} },
             ],
         });
-        expect(itemProps(screen, 'connected-services-pool-detail:now').subtitle).toBe('connectedServicesPool.onlyOneOn(name=Work workspace)');
+        expect(itemProps(screen, 'connected-services-pool-detail:summary').description).toBe('connectedServicesPool.onlyOneOn(name=Work workspace)');
         await pressRow(screen, 'connected-services-pool-detail:now:turn-on');
         expect(patchMember).toHaveBeenCalledWith(expect.objectContaining({ group, account: expect.objectContaining({ accountId: 'backup' }), enabled: true }));
     });
@@ -696,6 +830,112 @@ describe('QualifiedPoolDetailView', () => {
         const now = itemProps(screen, 'connected-services-pool-detail:now');
         expect(now.title).toBe('connectedServicesPool.allWaitingTitle');
         expect(now.subtitle).toMatch(/^connectedServicesPool\.allWaitingFirst\(name=backup@example\.com,/);
+        expect(itemProps(screen, 'connected-services-pool-detail:summary').description).toBeTruthy();
+    });
+
+    it('reads old readings as their age, not as a failure, on wide and compact pages', async () => {
+        const { screen } = await renderPoolDetail({}, {
+            memberQuotaByAccountId: quota({
+                work: snapshot('work', [{ id: '5h', label: 'Session', left: 86, resetsInMs: 90 * MIN }], { fetchedAt: NOW - 20 * MIN }),
+                backup: snapshot('backup', [{ id: '5h', label: 'Session', left: 0, resetsInMs: 30 * MIN }], { fetchedAt: NOW - 20 * MIN + 1000 }),
+            }),
+        });
+        for (const width of [1440, 390]) {
+            act(() => screen.findHostByTestId('connected-services-pool-detail')?.props.onLayout?.({ nativeEvent: { layout: { width, height: 800, x: 0, y: 0 } } }));
+            expect(memberRows(screen).every((row) => row.note === null)).toBe(true);
+            expect(screen.findByTestId('connected-services-pool-detail:members:stale')).toBeNull();
+            expect(screen.getTextContent()).not.toContain('connectedServicesPool.usageNotAnswering');
+            expect(screen.findAllByType(SurfaceAsOfLabel).map((label) => label.props.at)).toEqual([NOW - 20 * MIN]);
+            expect(screen.findByTestId('connected-services-pool-detail:now')).toBeNull();
+            expect(itemProps(screen, 'connected-services-pool-detail:summary').description).toBeTruthy();
+        }
+    });
+
+    it('says the service did not answer only when a member\'s last check failed', async () => {
+        const memberQuotaByAccountId = {
+            ...quota({
+                work: snapshot('work', [{ id: '5h', label: 'Session', left: 86, resetsInMs: 90 * MIN }], { fetchedAt: NOW - 20 * MIN }),
+                backup: snapshot('backup', [{ id: '5h', label: 'Session', left: 0, resetsInMs: 30 * MIN }], { fetchedAt: NOW - 20 * MIN }),
+            }),
+        };
+        memberQuotaByAccountId.work = { ...memberQuotaByAccountId.work!, failed: true };
+        const { screen } = await renderPoolDetail({}, { memberQuotaByAccountId });
+        expect(screen.findByTestId('connected-services-pool-detail:members:stale')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('connectedServicesPool.usageNotAnswering');
+        expect(screen.findAllByType(SurfaceAsOfLabel)).toHaveLength(0);
+    });
+
+    it('keeps settled capacity as the active reading ages during a refresh, then accepts fresh room', async () => {
+        const memberQuotaByAccountId = quota({
+            work: snapshot('work', [{ id: '5h', label: 'Session', left: 86, resetsInMs: 90 * MIN }], { staleAfterMs: 2 * MIN }),
+            backup: snapshot('backup', [{ id: '5h', label: 'Session', left: 0, resetsInMs: 30 * MIN }]),
+        });
+        const { screen, group, props: currentProps } = await renderPoolDetail({}, { memberQuotaByAccountId });
+        expect(screen.getTextContent()).toContain('connectedServicesPool.roomCount(count=1,total=2)');
+        await screen.update(<QualifiedPoolDetailView {...currentProps} now={NOW + 2 * MIN}
+            memberQuotaByAccountId={{ ...memberQuotaByAccountId, work: { ...memberQuotaByAccountId.work!, loading: true } }} />);
+        expect(screen.getTextContent()).toContain('connectedServicesPool.roomCount(count=1,total=2)');
+        expect(screen.getTextContent()).not.toContain('connectedServicesPool.notReported');
+        expect(screen.findByTestId('connected-services-pool-detail:now')).toBeNull();
+        expect(memberRow(screen, 'work').usage).toMatchObject({ kind: 'meters', meters: [expect.objectContaining({ remainingPct: 86 })] });
+        expect(memberRow(screen, 'work').note).toBeNull();
+        expect(itemProps(screen, 'connected-services-pool-detail:summary').description).toBeTruthy();
+        await screen.update(<QualifiedPoolDetailView {...currentProps} group={group} now={NOW + 2 * MIN}
+            memberQuotaByAccountId={quota({ ...Object.fromEntries(Object.entries(memberQuotaByAccountId).map(([id, entry]) => [id, entry.snapshot])),
+                work: snapshot('work', [{ id: '5h', label: 'Session', left: 85, resetsInMs: 90 * MIN }], { fetchedAt: NOW + 2 * MIN }),
+            })} />);
+        expect(screen.getTextContent()).toContain('connectedServicesPool.roomCount(count=1,total=2)');
+        expect(memberRow(screen, 'work').usage).toMatchObject({ kind: 'meters', meters: [expect.objectContaining({ remainingPct: 85 })] });
+    });
+
+    it('keeps a stale positive member reading on a phone without claiming every member is waiting', async () => {
+        const { screen } = await renderPoolDetail({}, {
+            memberQuotaByAccountId: quota({
+                work: snapshot('work', [{ id: '5h', label: 'Session', left: 86, resetsInMs: 90 * MIN }], { fetchedAt: NOW - 20 * MIN }),
+                backup: snapshot('backup', [{ id: '5h', label: 'Session', left: 0, resetsInMs: 30 * MIN }]),
+            }),
+        });
+        act(() => screen.findHostByTestId('connected-services-pool-detail')?.props.onLayout?.({ nativeEvent: { layout: { width: 390, height: 800, x: 0, y: 0 } } }));
+        expect(memberRow(screen, 'work').usage).toMatchObject({ kind: 'meters', meters: [expect.objectContaining({ remainingPct: 86 })] });
+        expect(screen.findByTestId('connected-services-pool-detail:now')).toBeNull();
+        expect(screen.getTextContent()).not.toContain('connectedServicesPool.allWaitingTitle');
+    });
+
+    it('states freshness once in the pool header, as of its oldest reading; member rows carry only their own usage', async () => {
+        const { screen } = await renderPoolDetail({}, {
+            memberQuotaByAccountId: quota({
+                work: snapshot('work', [{ id: '5h', label: 'Session', left: 86, resetsInMs: 90 * MIN }], { fetchedAt: NOW - 20 * MIN }),
+                backup: snapshot('backup', [{ id: '5h', label: 'Session', left: 0, resetsInMs: 30 * MIN }]),
+            }),
+        });
+        for (const width of [1440, 390]) {
+            act(() => screen.findHostByTestId('connected-services-pool-detail')?.props.onLayout?.({ nativeEvent: { layout: { width, height: 800, x: 0, y: 0 } } }));
+            expect(memberRows(screen).map((row) => row.note)).toEqual([null, null]);
+            const asOf = screen.findAllByType(SurfaceAsOfLabel);
+            expect(asOf).toHaveLength(1);
+            expect(asOf[0]!.props.at).toBe(NOW - 20 * MIN);
+        }
+    });
+
+    it('keeps the room count and rows unchanged across repeated pushes of current reports while readings age', async () => {
+        const reading = (at: number) => quota({
+            work: snapshot('work', [{ id: '5h', label: 'Session', left: 86, resetsInMs: 90 * MIN }], { fetchedAt: at, staleAfterMs: MIN }),
+            backup: snapshot('backup', [{ id: '5h', label: 'Session', left: 0, resetsInMs: 30 * MIN }], { fetchedAt: at - 30_000, staleAfterMs: MIN }),
+        });
+        const { screen, props: currentProps } = await renderPoolDetail({}, { memberQuotaByAccountId: reading(NOW - 10_000) });
+        const observed: string[] = [];
+        // Pushes every 30 s; between them each reading passes its one-minute freshness deadline.
+        for (let step = 0; step < 7; step++) {
+            const now = NOW + step * 30_000;
+            await screen.update(<QualifiedPoolDetailView {...currentProps} now={now + 50_000} memberQuotaByAccountId={reading(now)} />);
+            const rows = memberRows(screen);
+            observed.push(JSON.stringify([
+                screen.findByTestId('connected-services-pool-detail:left:room')?.props.children,
+                rows.map((row) => [row.note, row.usage.kind]),
+            ]));
+        }
+        expect(new Set(observed).size).toBe(1);
+        expect(observed[0]).toContain('connectedServicesPool.roomCount(count=1,total=2)');
     });
 
     it('★ makes the pool an agent\'s default and Used by names the agents that use it', async () => {
@@ -715,14 +955,17 @@ describe('QualifiedPoolDetailView', () => {
         expect(setDefault).toHaveBeenCalledWith('opencode', true);
         await act(async () => { star?.props.onSelect('codex'); });
         expect(setDefault).toHaveBeenCalledWith('codex', false);
-        expect(screen.findByTestId('connected-services-pool-detail:used-by:Codex')).not.toBeNull();
+        // Used by owns the default: one Agents row names the agents and carries the default menu.
+        expect(itemProps(screen, 'connected-services-pool-detail:used-by').title).toBe('Codex');
         expect(screen.findByTestId('connected-services-pool-detail:used-by:OpenCode')).toBeNull();
+        const usedBy = screen.root.findAll((node) => node.props?.testID === 'connected-services-pool-detail:used-by' && node.props?.rightElement !== undefined)[0];
+        expect(usedBy?.findAll((node) => node.props?.testID === 'connected-services-pool-detail:default-for').length ?? 0).toBeGreaterThan(0);
     });
 
     it('offers each membership candidate with its name and identity line', async () => {
         const { screen } = await renderPoolDetail();
         const options = membersDropdown(screen).props.items as ReadonlyArray<{ id: string; title: string; subtitle?: string }>;
-        expect(options.map((option) => option.id)).toEqual(['work', 'backup', 'spare']);
+        expect(options.map((option) => option.id)).toEqual(['owned:work', 'owned:backup', 'owned:spare']);
         expect(options[0]).toMatchObject({ title: 'Work workspace', subtitle: 'work@example.com' });
     });
 
@@ -738,23 +981,44 @@ describe('QualifiedPoolDetailView', () => {
         await act(async () => storage.setState({ profileScope: { serverId: 'home-a', accountId: 'account-a' } }));
         const { screen, group } = await renderPoolDetail();
         const binding = screen.root.findByType(EntityFlatReorderList).props.binding;
-        const workItem = binding.getItem('work');
+        const workItem = binding.getItem('owned:work');
         expect(workItem).toMatchObject({ kind: 'pool-member', scope: { serverId: 'home-a', accountId: 'account-a' }, pool: group.ref, member: accountRef('work') });
         if (workItem?.kind !== 'pool-member') throw new Error('Expected the work pool member drag item');
-        expect(binding.resolve('work', { anchorId: 'backup', placement: 'after' })).toMatchObject({ status: 'allowed', effect: { actionId: 'connectedServices.pools.reorder', input: { group: group.ref, move: { accountId: 'work', position: { anchorId: 'backup', placement: 'after' } } } } });
-        expect(binding.resolve('work', { anchorId: 'backup', placement: 'before' }).status).toBe('refused');
-        expect(binding.resolve('missing', { anchorId: 'backup', placement: 'after' }).status).toBe('refused');
+        expect(binding.resolve('owned:work', { anchorId: 'owned:backup', placement: 'after' })).toMatchObject({ status: 'allowed', effect: { actionId: 'connectedServices.pools.reorder', input: { group: group.ref, move: { accountId: 'work', position: { anchorId: 'backup', placement: 'after' } } } } });
+        expect(binding.resolve('owned:work', { anchorId: 'owned:backup', placement: 'before' }).status).toBe('refused');
+        expect(binding.resolve('missing', { anchorId: 'owned:backup', placement: 'after' }).status).toBe('refused');
         expect(binding.getSourceId({ ...workItem, pool: { ...group.ref, groupId: 'other' } })).toBeNull();
         const currentProps = { accounts: ACCOUNTS, serviceLabel: 'Codex', now: NOW, mutations: createMutations() };
         await screen.update(<QualifiedPoolDetailView {...currentProps} group={{ ...group, members: [
             ...group.members, { ref: accountRef('spare'), priority: 150, enabled: true, state: {} },
         ] }} />);
         const latest = screen.root.findByType(EntityFlatReorderList).props.binding;
-        expect(latest.items.map((item: { id: string }) => item.id)).toEqual(['work', 'spare', 'backup']);
-        expect(latest.resolve('work', { anchorId: 'backup', placement: 'after' })).toMatchObject({ status: 'allowed', effect: { input: { move: { accountId: 'work', position: { anchorId: 'backup', placement: 'after' } } } } });
-        await screen.update(<QualifiedPoolDetailView {...currentProps} group={{ ...group, members: group.members.filter(member => member.ref.accountId !== 'backup') }} />);
-        expect(screen.root.findByType(EntityFlatReorderList).props.binding.resolve('work', { anchorId: 'backup', placement: 'after' }).status).toBe('refused');
+        expect(latest.items.map((item: { id: string }) => item.id)).toEqual(['owned:work', 'owned:spare', 'owned:backup']);
+        expect(latest.resolve('owned:work', { anchorId: 'owned:backup', placement: 'after' })).toMatchObject({ status: 'allowed', effect: { input: { move: { accountId: 'work', position: { anchorId: 'backup', placement: 'after' } } } } });
+        await screen.update(<QualifiedPoolDetailView {...currentProps} group={{ ...group, members: group.members.filter(member => !('ref' in member) || member.ref.accountId !== 'backup') }} />);
+        expect(screen.root.findByType(EntityFlatReorderList).props.binding.resolve('owned:work', { anchorId: 'owned:backup', placement: 'after' }).status).toBe('refused');
         expect(patchMember).not.toHaveBeenCalled();
+    });
+
+    it('edits and moves the shared member when its key matches an owned account id', async () => {
+        await act(async () => storage.setState({ profileScope: { serverId: 'home-a', accountId: 'account-a' } }));
+        const teamCredential = { teamId: 'design-team', resourceId: 'shared-one' };
+        const { screen, group } = await renderPoolDetail({
+            members: [
+                { ref: accountRef('work'), priority: 100, enabled: true, state: {} },
+                { teamCredential, memberKey: 'work', priority: 200, enabled: true, state: {} },
+            ],
+        }, { sharedCandidates: [{ teamCredential, title: 'Team subscription', subtitle: 'Design', eligible: true }] });
+        const sharedRow = memberRow(screen, 'team:work');
+        expect(sharedRow).toMatchObject({ title: 'Team subscription', identityLabel: 'Design', active: false, usage: { kind: 'none' } });
+        await act(async () => sharedRow.onMakeActive?.());
+        await act(async () => sharedRow.onEnabledChange?.(false));
+        expect(setActiveAccount).toHaveBeenCalledWith({ group, memberKey: 'work' });
+        expect(patchMember).toHaveBeenCalledWith({ group, memberKey: 'work', enabled: false });
+        const binding = screen.root.findByType(EntityFlatReorderList).props.binding;
+        expect(binding.resolve('team:work', { anchorId: 'owned:work', placement: 'before' })).toMatchObject({
+            status: 'allowed', effect: { input: { move: { member: { memberKey: 'work' }, position: { anchor: { connectedAccountId: 'work' }, placement: 'before' } } } },
+        });
     });
 
     it('disables move-up on the first member and move-down on the last', async () => {
@@ -776,7 +1040,7 @@ describe('QualifiedPoolDetailView', () => {
     it('Manage members adds the accounts checked in its list', async () => {
         const { screen } = await renderPoolDetail();
         await act(async () => { membersDropdown(screen).props.onOpenChange?.(true); });
-        await act(async () => { membersDropdown(screen).props.onSelect?.('spare'); });
+        await act(async () => { membersDropdown(screen).props.onSelect?.('owned:spare'); });
         await act(async () => { membersDropdown(screen).props.onOpenChange?.(false); });
         await flush();
         expect(addMember).toHaveBeenCalledTimes(1);
@@ -810,6 +1074,21 @@ describe('QualifiedPoolDetailView', () => {
         await pressRow(screen, 'connected-services-pool-detail:rename');
         expect(screen.findByTestId('connected-services-pool-detail:name-field')?.props.value).toBe('Team pool');
         expect(patch).not.toHaveBeenCalled();
+    });
+
+    it('edits the personal pool label through the same inline name editor without patching its definition', async () => {
+        const onSetLabel = vi.fn(async () => true);
+        const key = connectedEntitySubjectKeyV1({ kind: 'group', service: SERVICE, groupId: 'primary' });
+        const { screen, group } = await renderPoolDetail({}, { onSetLabel, labelsByKey: { [key]: 'Night shift' } });
+        await act(async () => { moreMenu(screen).props.onSelect('editLabel'); });
+        const field = screen.findByTestId('connected-services-pool-detail:name-field');
+        expect(field?.props.value).toBe('Night shift');
+        await act(async () => { field!.props.onChangeText('  Weekend pool  '); });
+        await pressRow(screen, 'connected-services-pool-detail:name-save');
+        expect(onSetLabel).toHaveBeenCalledWith('Weekend pool');
+        expect(patch).not.toHaveBeenCalled();
+        expect(group.displayName).toBe('Team pool');
+        expect(screen.findByTestId('connected-services-pool-detail:name-field')).toBeNull();
     });
 
     it('renames the pool inline only after saving the draft', async () => {
@@ -855,6 +1134,15 @@ describe('QualifiedPoolDetailView', () => {
         expect(patch.mock.calls[2]?.[0]).toMatchObject({ policy: { softSwitchRemainingPercent: 25 } });
     });
 
+    it('names the Agents that take an early switch only once their turn ends', async () => {
+        const plain = await renderPoolDetail();
+        expect(String(itemProps(plain.screen, 'connected-services-pool-detail:soft-switch-threshold').subtitle)).not.toContain('Antigravity');
+        const { screen } = await renderPoolDetail({}, { turnEndSwitchAgents: ['Antigravity', 'Gemini'] });
+        const subtitle = String(itemProps(screen, 'connected-services-pool-detail:soft-switch-threshold').subtitle);
+        expect(subtitle).toContain('Antigravity, Gemini');
+        expect(subtitle.length).toBeGreaterThan('Antigravity, Gemini'.length);
+    });
+
     it('keeps an out-of-range switch-early value out of the policy and restores the saved one', async () => {
         const { screen } = await renderPoolDetail();
         let shown: string | void = undefined;
@@ -882,10 +1170,6 @@ describe('QualifiedPoolDetailView', () => {
 
         await act(async () => { itemProps(screen, 'connected-services-pool-detail:stale-probe-after').onCommit('10'); });
         expect(patch.mock.calls.at(-1)?.[0]).toMatchObject({ policy: { probeIfSnapshotOlderThanMs: 600_000 } });
-        await act(async () => { itemProps(screen, 'connected-services-pool-detail:switches-per-turn').onCommit('2'); });
-        expect(patch.mock.calls.at(-1)?.[0]).toMatchObject({ policy: { maxSwitchesPerTurn: 2 } });
-        await act(async () => { itemProps(screen, 'connected-services-pool-detail:switches-per-hour').onCommit('6'); });
-        expect(patch.mock.calls.at(-1)?.[0]).toMatchObject({ policy: { maxSwitchesPerSessionHour: 6 } });
 
         await act(async () => {
             dropdownByTriggerTestId(screen, 'connected-services-pool-detail:recovery-mode').props.onSelect?.('off');
@@ -897,9 +1181,9 @@ describe('QualifiedPoolDetailView', () => {
 
     it('keeps the advanced controls collapsed until the disclosure is opened', async () => {
         const { screen } = await renderPoolDetail();
-        expect(screen.findByTestId('connected-services-pool-detail:switches-per-turn')).toBeNull();
+        expect(screen.findByTestId('connected-services-pool-detail:stale-probe-after')).toBeNull();
         await pressRow(screen, 'connected-services-pool-detail:advanced:header');
-        expect(screen.findByTestId('connected-services-pool-detail:switches-per-turn')).not.toBeNull();
+        expect(screen.findByTestId('connected-services-pool-detail:stale-probe-after')).not.toBeNull();
     });
 
     it('disables the fallback controls when automatic fallback is unavailable', async () => {
@@ -913,13 +1197,25 @@ describe('QualifiedPoolDetailView', () => {
         expect(memberRow(screen, 'backup').onMakeActive).toBeNull();
     });
 
-    it('invites members when the pool has none, and the invitation opens Manage members', async () => {
-        const { screen } = await renderPoolDetail({ members: [], activeAccountId: null });
+    it('anchors Manage members to the empty pool invitation and adds the first shared member', async () => {
+        const teamCredential = { teamId: 'design-team', resourceId: 'shared-one' };
+        const { screen, group } = await renderPoolDetail({ members: [], activeAccountId: null }, {
+            sharedCandidates: [{ teamCredential, title: 'Team subscription', eligible: true }],
+        });
         expect(memberRows(screen)).toHaveLength(0);
-        const empty = screen.root.findAll((node) => node.props?.testID === 'connected-services-pool-detail:no-members' && node.props?.action)[0];
-        expect(empty).toBeTruthy();
-        await act(async () => { empty?.props.action.onPress(); });
-        expect(membersDropdown(screen).props.open).toBe(true);
+        const empty = membersDropdown(screen).find((node) =>
+            node.props.testID === 'connected-services-pool-detail:no-members' && node.props.action !== undefined);
+        await act(async () => { empty.props.action.onPress(); });
+        await vi.waitFor(() => expect(membersDropdown(screen).props.open).toBe(true));
+        expect(membersDropdown(screen).props.items).toContainEqual(expect.objectContaining({
+            id: 'team:shared-one', title: 'Team subscription',
+        }));
+        await act(async () => { membersDropdown(screen).props.onSelect('team:shared-one'); });
+        await act(async () => { membersDropdown(screen).props.onOpenChange(false); });
+        expect(mutationResults.addMember[0]?.members).toEqual([
+            expect.objectContaining({ teamCredential, enabled: true }),
+        ]);
+        expect(addMember).toHaveBeenCalledWith({ group, teamCredential });
     });
 
     it('surfaces a failed mutation instead of letting the change fail silently', async () => {

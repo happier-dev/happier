@@ -15,11 +15,11 @@ export const HAPPIER_BASE_SYSTEM_PROMPT_OPTIONS_V1: string =
 export const HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1: string =
     canonicalHappierBaseSystemPromptSessionTitleInitialV1;
 
-import type { ManagedServiceSpec } from './managed-services/contract.js';
+import type { ManagedServiceResponse, ManagedServiceSpec } from './managed-services/contract.js';
 import type { ExecService } from './exec.js';
 import type { LoggerService } from './services/core.js';
 import type { JsonValue } from './identity.js';
-import type { SessionMessageRole, SessionSchema } from './services/sessions.js';
+import type { SessionMediaService, SessionMessageRole, SessionSchema } from './services/sessions.js';
 import type { UsageObservationCost, UsageObservationScope, UsageObservationTokens } from './usage.js';
 import type { AgentExternalSessionObservationReconcileResourceRequest, AgentExternalSessionObservationResourceDescriptorV1, AgentExternalSessionObservationWatchFileChangesV1 } from './externalSessionObservation.js';
 
@@ -32,10 +32,14 @@ export type AgentExternalSessionTranscriptRawRecord =
     | Readonly<{
         role: 'user';
         content: Readonly<{ type: 'text'; text: string }>;
+        /** Transient standard ACP image blocks consumed by Session media import, never persisted inline. */
+        media?: readonly { type: 'image'; mimeType: string; data: string }[];
     }>
     | Readonly<{
         role: 'agent';
         content: JsonValue;
+        /** Transient standard ACP image blocks consumed by Session media import, never persisted inline. */
+        media?: readonly { type: 'image'; mimeType: string; data: string }[];
     }>;
 
 /** Portable JSON fact retained by one External Session source link. */
@@ -102,11 +106,16 @@ export type AgentExternalSessionsManagedEndpointReadResponse = Readonly<{
     status: number;
     statusText: string;
     headers: Readonly<Record<string, string>>;
-    body: ReadableStream<Uint8Array> | null;
+    body: ManagedServiceResponse['body'];
 }>;
 
 export type AgentExternalSessionsManagedEndpointRead = (
     request: AgentExternalSessionsManagedEndpointReadRequest,
+) => Promise<AgentExternalSessionsManagedEndpointReadResponse>;
+
+/** Host-owned DELETE against the source endpoint, stamped only on an admitted database history removal. */
+export type AgentLocalHistoryManagedEndpointDelete = (
+    request: Readonly<{ pathAndQuery: string }>,
 ) => Promise<AgentExternalSessionsManagedEndpointReadResponse>;
 
 /**
@@ -246,6 +255,17 @@ export type AgentExternalSessionCandidate = Readonly<{
     archived?: boolean;
     thread?: AgentExternalSessionCandidateThread;
     linkData?: AgentExternalSessionLinkData;
+    /** Private candidate-specific source refinement within the admitted source. */
+    resolvedSource?: AgentExternalSessionSource;
+    /** Private machine-local facts requested only by the Local History inventory. */
+    logFacts?: Readonly<{
+        sizeBytes: number | null;
+        primaryPath?: string;
+        /** Lexical lookup hints; describeLogs remains the authority on owned paths. */
+        relatedPaths?: readonly string[];
+        /** A paged metadata walk may discover segments for one session on several pages. */
+        segments?: readonly Readonly<{ path: string; sizeBytes: number }>[];
+    }>;
     /** Decoded visible-text hit; ordinal is presentation, never a Happier seq. */
     match?: Readonly<{ snippet: string; sourceItemId: string; messageIndex: number }>;
     /** Private resumable enrichment state; the host strips it before publication. */
@@ -270,11 +290,13 @@ export type AgentExternalSessionCandidate = Readonly<{
  */
 export type AgentExternalSessionTranscriptItem = Readonly<{
     id: string;
-    createdAtMs: number;
+    /** Source creation time, when known; a revision timestamp is not a creation time. */
+    createdAtMs?: number;
     localId?: string | null;
     sidechainId?: string | null;
     messageRole?: SessionMessageRole | null;
     userProjection?: AgentExternalSessionUserProjection;
+    toolResultMedia?: Readonly<{ sourceMessageId: string; toolCallId: string }>;
     raw: AgentExternalSessionTranscriptRawRecord;
 }>;
 
@@ -353,6 +375,9 @@ export type AgentExternalSessionsReadAccountingRequest = AgentExternalSessionsIn
      * coarse reconciliation; an empty list means no observed change. Readers
      * may safely ignore this optimization and reconcile the whole source. */
     changedNativeSessionIds?: readonly string[];
+    /** Optional process-local watch facts since the cursor. File readers may
+     * admit new names under the same source roots as a full reconciliation. */
+    changedFiles?: readonly string[];
 }>;
 
 export type AgentExternalSessionsReadAccountingResult =
@@ -383,6 +408,8 @@ export type AgentExternalSessionsListCandidatesRequest = AgentExternalSessionsIn
     /** Omit optional title enrichment for unsearched inventories. Identity and
      * thread classification remain unchanged; omitted defaults to enrichment. */
     includeTitles?: boolean;
+    /** Enumerate native history from metadata only, without opening transcripts. */
+    logFacts?: true;
     /** Cooperative content-scan deadline; a partial page may finalize afterward.
      * Cancellation and the inherited deadlineAtMs still own invocation lifetime. */
     scanDeadlineAtMs?: number;
@@ -391,20 +418,14 @@ export type AgentExternalSessionsListCandidatesRequest = AgentExternalSessionsIn
      * sessions only, and pages, cursors and progress describe that listing.
      */
     includeThreads?: boolean;
-    /** Read-only lookup into the same host index receiving this result. */
+    /** Read-only lookup into the host's per-row checkpoints for rows it has served. */
     readCandidateIndexState?: AgentExternalSessionCandidateIndexLookup;
-}>;
-export type AgentExternalSessionsCandidatePreparation = Readonly<{
-    kind: 'building_candidate_index';
-    scanned: number;
-    total?: number;
 }>;
 export type AgentExternalSessionsListCandidatesResult = Readonly<{
     candidates: readonly AgentExternalSessionCandidate[];
     nextCursor: string | null;
     searchIncomplete?: boolean;
     contentCoverage?: 'complete' | 'partial' | 'unsupported';
-    preparation?: AgentExternalSessionsCandidatePreparation;
 }>;
 
 /** Optional display enrichment for an already selected, source-admitted page.
@@ -451,10 +472,15 @@ export type AgentExternalSessionsPageTranscriptRequest = AgentExternalSessionsIn
     maxSerializedBytes: number;
     /** Optional process-local watch facts; safely ignorable, never path authority. */
     observation?: AgentExternalSessionObservationReconcileResourceRequest['observation'];
+    /** Host-stamped availability of deferred materialization in the admitted Session. */
+    transcriptMediaAvailable?: true;
     /** Forward terminal catch-up may include ordered nonvisual source evidence. */
     projection?: 'terminal';
     source: AgentExternalSessionSource;
     remoteSessionId: string;
+    /** Optional selected preview item. Readers may ignore it; available-only
+     * history must remain explicitly truncated and cannot establish a tail. */
+    sourceItemId?: string;
     direction: 'older' | 'newer';
     cursor?: string;
     maxItems: number;
@@ -463,6 +489,8 @@ export type AgentExternalSessionsReadAfterTranscriptRequest = AgentExternalSessi
     maxSerializedBytes: number;
     /** Optional process-local watch facts; safely ignorable, never path authority. */
     observation?: AgentExternalSessionObservationReconcileResourceRequest['observation'];
+    /** Host-stamped availability of deferred materialization in the admitted Session. */
+    transcriptMediaAvailable?: true;
     /** Terminal consumers also receive ordered nonvisual source evidence. */
     projection?: 'terminal';
     source: AgentExternalSessionSource;
@@ -493,11 +521,16 @@ export type AgentExternalSessionsReadAfterTranscriptResult =
     | Readonly<{ outcome: 'gap_or_cursor_expired' }>
     | Readonly<{ outcome: 'source_replaced' }>
     | Readonly<{ outcome: 'source_unavailable' }>
-    | Readonly<{ outcome: 'read_failed' }>;
+    | Readonly<{
+        outcome: 'read_failed';
+        diagnostics?: readonly AgentExternalSessionsReadAfterDiagnostic[];
+    }>;
 export type AgentExternalSessionsTranscriptPage = Readonly<{
     items: readonly (AgentExternalSessionTranscriptItem | AgentExternalSessionTerminalObservation)[];
     nextCursor: string | null;
     tailCursor?: string | null;
+    /** A source narrowed to the exact record this tail cursor was minted from. */
+    tailCursorSource?: AgentExternalSessionSource;
     hasMore?: boolean;
     truncated?: boolean;
     /** Source-owned loss evidence; the host logs only its closed safe codes. */
@@ -510,7 +543,87 @@ export type AgentExternalSessionsTranscriptPage = Readonly<{
  * enforced by the canonical invocation owner; contributions must honor the same
  * explicit inputs and must not add lifecycle/control operations here.
  */
+export type AgentExternalSessionsMaterializeTranscriptMediaRequest = AgentExternalSessionsInvocation & Readonly<{
+    maxSerializedBytes: number;
+    source: AgentExternalSessionSource;
+    remoteSessionId: string;
+    itemId: string;
+    sourceMessageId: string;
+    toolCallId: string;
+    cursor: string;
+    /** Host-stamped current Session authority; never supplied by a transcript reader. */
+    media: Pick<SessionMediaService, 'publishToolResultMedia'>;
+}>;
+
+type AgentLocalHistoryResult<T> = AgentExternalSessionsResult<T> | Promise<AgentExternalSessionsResult<T>>;
+type AgentLocalHistoryIdentity = Readonly<{ remoteSessionId: string; linkData?: AgentExternalSessionLinkData }>;
+type AgentLocalHistoryDescriptionIdentity = AgentLocalHistoryIdentity & Readonly<{
+    /** Known segments from listCandidates; the provider verifies each path for this identity. */
+    paths?: readonly string[];
+}>;
+type AgentLocalHistorySourceRequest = AgentExternalSessionsInvocation & Readonly<{ source: AgentExternalSessionSource }>;
+type AgentLocalHistoryRetentionRequest = AgentLocalHistorySourceRequest & Readonly<{
+    /** Read this Agent's Account settings from the current invocation generation. Null means unavailable. */
+    readAccountSettings?: () => Promise<Readonly<Record<string, unknown>> | null>;
+}>;
+
+/** Native history facts for the host's Machine Storage owner. Paths stay on the Machine. */
+export type AgentLocalHistoryContribution = Readonly<{
+    storage: 'files' | 'database';
+    /** Physical roots owned by this configured source; metadata only. */
+    resolveRoots?(request: AgentLocalHistorySourceRequest): AgentLocalHistoryResult<Readonly<{ roots: readonly string[] }>>;
+    /** Resolve authoritative native identities for scoped Storage paths. */
+    findCandidates?(request: AgentLocalHistorySourceRequest & Readonly<{
+        paths: readonly string[];
+    }>): AgentLocalHistoryResult<Readonly<{ candidates: readonly AgentExternalSessionCandidate[] }>>;
+    describeLogs(request: AgentLocalHistorySourceRequest & Readonly<{
+        candidates: readonly AgentLocalHistoryDescriptionIdentity[];
+        /** Snooze due reads need only the primary log's metadata. */
+        includeCompanions?: false;
+    }>): AgentLocalHistoryResult<Readonly<{ logs: readonly Readonly<{
+        remoteSessionId: string;
+        exists: boolean;
+        sizeBytes: number | null;
+        subagentTranscripts: number | null;
+        paths: readonly string[] | null;
+        mtimeMs: number | null;
+    }>[] }>>;
+    retention?: Readonly<{
+        read(request: AgentLocalHistoryRetentionRequest): AgentLocalHistoryResult<Readonly<{
+            currentDays: number | null;
+            never: boolean;
+            defaultDays: number;
+            minDays: number;
+            presets: readonly number[];
+            neverDays: number | null;
+            writable: boolean;
+            blockedReason?: 'managed' | 'unreadable';
+        }>>;
+        write(request: AgentLocalHistoryRetentionRequest & Readonly<{ days: number | 'never'; expectedCurrentDays?: number | null }>): AgentLocalHistoryResult<Readonly<{
+            currentDays: number | null;
+            never: boolean;
+        }>>;
+    }>;
+    /** Available only when touching native activity delays the Agent's own sweep. */
+    keep?(request: AgentLocalHistorySourceRequest & AgentLocalHistoryIdentity): AgentLocalHistoryResult<Readonly<{
+        activityMs: number;
+        touchedMtimeMs: number;
+        /** The source-owned locator an exact later description can validate. */
+        linkData?: AgentExternalSessionLinkData;
+    }>>;
+    /** Only database stores remove sessions directly. File stores use the Storage pile. */
+    remove?(request: AgentLocalHistorySourceRequest & AgentLocalHistoryIdentity & Readonly<{
+        managedEndpointDelete?: AgentLocalHistoryManagedEndpointDelete;
+    }>): AgentLocalHistoryResult<Readonly<{ removed: boolean }>>;
+}>;
+
 export type AgentExternalSessionsContribution = Readonly<{
+    localHistory?: AgentLocalHistoryContribution;
+    /** Called only for an image-bearing item accepted by the ordered Session importer. */
+    materializeTranscriptMedia?(
+        request: AgentExternalSessionsMaterializeTranscriptMediaRequest,
+    ): Promise<AgentExternalSessionsResult<Readonly<{ status: 'published' }>>>;
+
     /** Source-wide numeric accounting, invoked only under host-owned machine/source consent. */
     readAccounting?(
         request: AgentExternalSessionsReadAccountingRequest,

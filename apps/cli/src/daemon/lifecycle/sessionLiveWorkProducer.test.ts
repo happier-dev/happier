@@ -4,7 +4,7 @@ import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { registerSessionProviderInputAdmissionRpc, requestSessionInputLiveWork } from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
 import type { RpcHandler } from '@/api/rpc/types';
 import type { TrackedSession } from '../types';
-import { createManagedActivityInventory, readWorkspaceSessionIdle } from './managedActivity';
+import { createLiveWorkProducerGroup, createManagedActivityInventory, readWorkspaceSessionIdle } from './managedActivity';
 import { createSessionLiveWorkProducer } from './sessionLiveWorkProducer';
 import { createSpawnRequestCoalescer, computeDaemonSpawnRequestKey } from '../spawn/spawnRequestCoalescer';
 import { createDeferred } from '@/testkit/async/deferred';
@@ -12,13 +12,16 @@ import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionResult } from '@/session/sh
 import { buildSessionAgentActivityHeadline } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityHeadlineBuild';
 import type { AgentState } from '@/api/types';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { createDaemonControlApp } from '../controlServer';
+import { publishSessionLiveWorkToDaemon } from '@/agent/runtime/session/input/sessionLiveWorkPublisher';
 
 describe('live Session producer at the host input RPC boundary', () => {
   it.each([
     { locationMachineId: 'machine', expectedWorkspacePath: '/repos/project', expectedIdle: false },
     { locationMachineId: 'replaced-machine', expectedWorkspacePath: '/agent/repo', expectedIdle: true },
   ])('uses the published same-machine workspace mapping for $locationMachineId', async ({ locationMachineId, expectedWorkspacePath, expectedIdle }) => {
-    const tracked: TrackedSession = { pid: 1, startedBy: 'daemon', happySessionId: 'session',
+    const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(1), pid: 1, startedBy: 'daemon', happySessionId: 'session',
       requesterWorkAttributionV1: { serverId: 'home', accountId: 'owner', machineId: 'machine', installationId: 'installation' },
       happySessionMetadataFromLocalWebhook: createTestMetadata({ path: '/agent/repo', host: 'host', machineId: 'machine',
         sessionWorkspaceLocationV1: { v: 1, machineId: locationMachineId, agentPath: '/agent/repo', machinePath: '/repos/project' } }),
@@ -52,7 +55,7 @@ describe('live Session producer at the host input RPC boundary', () => {
     registerSessionProviderInputAdmissionRpc({ consumer, rpcHandlerRegistrar: {
       registerHandler: (method, handler) => { handlers.set(method, handler); },
     } });
-    const tracked: TrackedSession = { pid: 1, startedBy: 'daemon', happySessionId: 'session', spawnOptions: { directory: '/repo' } };
+    const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(1), pid: 1, startedBy: 'daemon', happySessionId: 'session', spawnOptions: { directory: '/repo' } };
     const source = createSessionLiveWorkProducer({ readSessions: () => [tracked], readActivity: () =>
       requestSessionInputLiveWork({ callRpc: async (method, request) => handlers.get(method)!(request) }),
     });
@@ -75,7 +78,7 @@ describe('live Session producer at the host input RPC boundary', () => {
     inventory.dispose();
   });
   it('keeps accepted startup preparation busy before any runner PID exists', async () => {
-    const startup = createSpawnRequestCoalescer({ recentSuccessTtlMs: 0 });
+    const startup = createSpawnRequestCoalescer();
     const source = createSessionLiveWorkProducer({ startup, readSessions: () => [], readActivity: async () => {
       throw new Error('no runner exists');
     } });
@@ -106,7 +109,7 @@ describe('live Session producer at the host input RPC boundary', () => {
       registerHandler: (method, handler) => { handlers.set(method, handler); },
     } });
     const attribution = { serverId: 'home', accountId: 'requester', machineId: 'machine', installationId: 'installation' };
-    const tracked: TrackedSession = { pid: 1, startedBy: 'daemon', happySessionId: 'session', requesterWorkAttributionV1: attribution };
+    const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(1), pid: 1, startedBy: 'daemon', happySessionId: 'session', requesterWorkAttributionV1: attribution };
     const source = createSessionLiveWorkProducer({ readSessions: () => [tracked], readActivity: async () =>
       requestSessionInputLiveWork({ callRpc: async (method, request) => handlers.get(method)!(request) }),
     });
@@ -127,8 +130,171 @@ describe('live Session producer at the host input RPC boundary', () => {
     inventory.dispose();
   });
 
+  it('rereads only the Session whose runner reported a change, while explicit confirmations still read every runner', async () => {
+    const sessions: TrackedSession[] = ['s1', 's2', 's3'].map((id, index) => ({ trackingKey: legacyPidSessionTrackingKey(index + 1), pid: index + 1, startedBy: 'daemon', happySessionId: id }));
+    const reads: string[] = [];
+    let s2Input: 'active' | 'settled' = 'settled';
+    const source = createSessionLiveWorkProducer({ readSessions: () => sessions, readActivity: async tracked => {
+      reads.push(tracked.happySessionId!);
+      return { session: 'settled', input: tracked.happySessionId === 's2' ? s2Input : 'settled',
+        agents: 'settled', attention: 'settled', settledAt: 1 };
+    } });
+    // Production shape: the daemon wraps the owner in a late-bound group under the managed inventory.
+    const group = createLiveWorkProducerGroup(() => [source]);
+    const inventory = createManagedActivityInventory({ producers: [group] });
+    expect((await inventory.readDecision()).kind).toBe('idle');
+    expect(reads.sort()).toEqual(['s1', 's2', 's3']);
+    const decisions: string[] = [];
+    inventory.subscribe(decision => decisions.push(decision.kind));
+    reads.length = 0;
+    s2Input = 'active';
+    source.notifySessionChanged('s2');
+    for (let turn = 0; turn < 5; turn += 1) await new Promise(resolve => setTimeout(resolve, 0));
+    // One runner reported a change: the passive refresh reads that runner only.
+    expect({ reads: [...reads].sort(), decisions }).toEqual({ reads: ['s2'], decisions: ['busy'] });
+    reads.length = 0;
+    // An unattributed (structural) change and an explicit confirmation still read every runner.
+    source.notifyChanged();
+    for (let turn = 0; turn < 5; turn += 1) await new Promise(resolve => setTimeout(resolve, 0));
+    expect([...reads].sort()).toEqual(['s1', 's2', 's3']);
+    reads.length = 0;
+    expect(await inventory.readDecision()).toEqual({ kind: 'busy', reasons: ['input'] });
+    expect([...reads].sort()).toEqual(['s1', 's2', 's3']);
+    inventory.dispose();
+    group.dispose();
+  });
+
+  it('applies live work pushed by the runner without rereading it, and reads only on gaps', async () => {
+    const sessions: TrackedSession[] = ['s1', 's2'].map((id, index) => ({ trackingKey: legacyPidSessionTrackingKey(index + 1), pid: index + 1, startedBy: 'daemon', happySessionId: id }));
+    const reads: string[] = [];
+    const settled = { session: 'settled', input: 'settled', agents: 'settled', attention: 'settled', settledAt: 1 } as const;
+    const busy = { ...settled, input: 'active', settledAt: undefined } as const;
+    const source = createSessionLiveWorkProducer({ readSessions: () => sessions, readActivity: async tracked => {
+      reads.push(tracked.happySessionId!);
+      return settled;
+    } });
+    const inventory = createManagedActivityInventory({ producers: [source] });
+    expect((await inventory.readDecision()).kind).toBe('idle');
+    const decisions: string[] = [];
+    inventory.subscribe(decision => decisions.push(decision.kind));
+    reads.length = 0;
+    const settle = async () => { for (let turn = 0; turn < 5; turn += 1) await new Promise(resolve => setTimeout(resolve, 0)); };
+    source.notifySessionChanged('s2', { runnerPid: 2, revision: 1, activity: busy });
+    await settle();
+    expect({ reads, decisions }).toEqual({ reads: [], decisions: ['busy'] });
+    // A delayed older push never replaces a newer one.
+    source.notifySessionChanged('s2', { runnerPid: 2, revision: 3, activity: settled });
+    source.notifySessionChanged('s2', { runnerPid: 2, revision: 2, activity: busy });
+    await settle();
+    expect({ reads, decisions }).toEqual({ reads: [], decisions: ['busy', 'idle'] });
+    // A push from a process the daemon does not track for that Session is a gap: read.
+    source.notifySessionChanged('s1', { runnerPid: 99, revision: 1, activity: busy });
+    await settle();
+    expect(reads).toEqual(['s1']);
+    // Explicit confirmations still read every runner.
+    reads.length = 0;
+    expect((await inventory.readDecision()).kind).toBe('idle');
+    expect([...reads].sort()).toEqual(['s1', 's2']);
+    inventory.dispose();
+  });
+
+  it('applies each runner live-work change pushed through control ingress without reading the runner back', async () => {
+    const queue = new MessageQueue2<string>(() => 'mode');
+    let projections = 0;
+    let tailReads = 0;
+    let controlPosts = 0;
+    const pending = { known: true, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 1 } as const;
+    const consumer = createSessionProviderInputConsumer({ messageQueue: queue, session: {
+      waitForMetadataUpdate: () => new Promise<boolean>(() => {}),
+      getMetadataSnapshot: () => { projections += 1; return {}; }, getAgentStateSnapshot: () => ({}),
+      readSubagentLiveWork: () => ({ state: 'settled', activeCount: 0 }),
+      readRuntimeActivitySnapshotTail: () => {
+        tailReads += 1;
+        return { sequence: 1, custody: null, settlement: {
+          identity: { mutationKey: 'runtime:s1', admissionOrder: 1 }, desiredValue: { state: 'idle', activeCount: 0 },
+          result: 'applied', committedProjection: { state: 'idle', activeCount: 0, observedAt: 1, revision: 1 }, committedRevision: 1,
+        } };
+      },
+      getCurrentPendingQueueStateForLiveWork: () => pending,
+      readPendingQueueStateForLiveWork: async () => pending,
+      getPendingQueueState: () => pending,
+    } });
+    const handlers = new Map<string, RpcHandler>();
+    registerSessionProviderInputAdmissionRpc({ consumer, rpcHandlerRegistrar: {
+      registerHandler: (method, handler) => { handlers.set(method, handler); },
+    } });
+    const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(7), pid: 7, startedBy: 'daemon', happySessionId: 'session' };
+    let runnerReads = 0;
+    const source = createSessionLiveWorkProducer({ readSessions: () => [tracked], readActivity: async () => {
+      runnerReads += 1;
+      return requestSessionInputLiveWork({ callRpc: async (method, request) => handlers.get(method)!(request) });
+    } });
+    const inventory = createManagedActivityInventory({ producers: [source] });
+    // Real control ingress over loopback; the daemon composition forwards it to the producer.
+    const app = createDaemonControlApp({ getChildren: () => [tracked], machineId: 'machine',
+      stopSession: async () => ({ status: 'not_found' }), spawnSession: async () => ({ type: 'success', sessionId: 'session' }),
+      requestShutdown: () => {}, onHappySessionWebhook: () => {}, controlToken: 'token',
+      onSessionActivityChanged: (sessionId, _occurrence, _runId, _ready, liveWork) => {
+        controlPosts += 1;
+        source.notifySessionChanged(sessionId, liveWork);
+      } });
+    let unpublish = () => {};
+    try {
+      const address = new URL(await app.listen({ host: '127.0.0.1', port: 0 }));
+      expect((await inventory.readDecision()).kind).toBe('idle');
+      const decisions: string[] = [];
+      inventory.subscribe(decision => decisions.push(decision.kind));
+      runnerReads = 0;
+      unpublish = publishSessionLiveWorkToDaemon({ consumer, readSessionId: () => 'session', runnerPid: 7, onUnavailable: () => {},
+        daemon: { target: { pid: process.pid, httpPort: Number(address.port), controlToken: 'token' } } });
+      projections = 0;
+      tailReads = 0;
+      const until = async (kind: string) => {
+        for (let attempt = 0; attempt < 200 && decisions.at(-1) !== kind; attempt += 1) await new Promise(resolve => setTimeout(resolve, 5));
+      };
+      queue.pushImmediate('fixture input', 'mode');
+      await until('busy');
+      queue.discardMatching(() => true);
+      await until('idle');
+      expect({ decisions, projections, tailReads, controlPosts, runnerReads }).toEqual({
+        decisions: ['busy', 'idle'], projections: 2, tailReads: 2, controlPosts: 2, runnerReads: 0,
+      });
+    } finally { unpublish(); inventory.dispose(); await app.close(); }
+  });
+
+  it('keeps a push that arrives while that runner is being read', async () => {
+    const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(1), pid: 1, startedBy: 'daemon', happySessionId: 'session' };
+    const reply = createDeferred<{ session: 'settled'; input: 'settled'; agents: 'settled'; attention: 'settled' }>();
+    let reads = 0;
+    const source = createSessionLiveWorkProducer({ readSessions: () => [tracked], readActivity: async () => { reads += 1; return reply.promise; } });
+    const pending = source.read();
+    source.notifySessionChanged('session', { runnerPid: 1, revision: 1,
+      activity: { session: 'settled', input: 'active', agents: 'settled', attention: 'settled' } });
+    reply.resolve({ session: 'settled', input: 'settled', agents: 'settled', attention: 'settled' });
+    expect((await pending).items.find(item => item.category === 'input')?.state).toBe('active');
+    expect((await source.read('changed')).items.find(item => item.category === 'input')?.state).toBe('active');
+    expect(reads).toBe(1);
+  });
+
+  it('keeps a runner push through a structural passive refresh whose reread fails, but not through a confirmation', async () => {
+    const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(1), pid: 1, startedBy: 'daemon', happySessionId: 'session' };
+    const settled = { session: 'settled', input: 'settled', agents: 'settled', attention: 'settled', settledAt: 1 } as const;
+    // The reader lost the authority a runner read needs (a withdrawn requester).
+    const source = createSessionLiveWorkProducer({ readSessions: () => [tracked], readActivity: async () => { throw new Error('requester_session_not_current'); } });
+    source.notifySessionChanged('session', { runnerPid: 1, revision: 1, activity: settled });
+    source.notifyChanged();
+    const state = (items: readonly { category: string; state: string }[]) => items.find(item => item.category === 'session')?.state;
+    expect(state((await source.read('changed')).items)).toBe('settled');
+    expect(state((await source.read()).items)).toBe('unknown');
+    expect(state((await source.read('changed')).items)).toBe('settled');
+    // A content-free change supersedes the push.
+    source.notifySessionChanged('session', { runnerPid: 1, revision: 2, activity: settled });
+    source.notifySessionChanged('session');
+    expect(state((await source.read('changed')).items)).toBe('unknown');
+  });
+
   it('keeps unreported startup and failed live transport unknown even when activeTurnId is absent', async () => {
-    const tracked: TrackedSession = { pid: 1, startedBy: 'daemon', happySessionId: 'session' };
+    const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(1), pid: 1, startedBy: 'daemon', happySessionId: 'session' };
     const source = createSessionLiveWorkProducer({ readSessions: () => [tracked], readActivity: async () => { throw new Error('unreachable'); } });
     await expect(source.read()).resolves.toMatchObject({ coverage: 'unknown', items: [
       { category: 'session', state: 'unknown' }, { category: 'input', state: 'unknown' },
@@ -139,7 +305,7 @@ describe('live Session producer at the host input RPC boundary', () => {
   });
 
   it('does not apply a reply after its exact tracked process has been retired', async () => {
-    const tracked: TrackedSession = { pid: 1, startedBy: 'daemon', happySessionId: 'session' };
+    const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(1), pid: 1, startedBy: 'daemon', happySessionId: 'session' };
     let sessions = [tracked];
     const source = createSessionLiveWorkProducer({ readSessions: () => sessions, readActivity: async () => {
       sessions = [];
@@ -149,8 +315,8 @@ describe('live Session producer at the host input RPC boundary', () => {
   });
 
   it('keeps a process replacement arriving during the read unknown until its own live query succeeds', async () => {
-    const original: TrackedSession = { pid: 1, startedBy: 'daemon', happySessionId: 'session' };
-    const replacement: TrackedSession = { pid: 2, startedBy: 'daemon', happySessionId: 'session' };
+    const original: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(1), pid: 1, startedBy: 'daemon', happySessionId: 'session' };
+    const replacement: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(2), pid: 2, startedBy: 'daemon', happySessionId: 'session' };
     let sessions = [original];
     const source = createSessionLiveWorkProducer({ readSessions: () => sessions, readActivity: async () => {
       sessions = [replacement];

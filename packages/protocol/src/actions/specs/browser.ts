@@ -1,5 +1,11 @@
+import { BROWSER_RECORDING_ACTION_IDS_V1 } from '../recordingActionIds.js';
+import { createRecordingActionSpecFamily } from './recording.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { BROWSER_EXTENSION_ACTION_INPUT_SCHEMAS, BROWSER_EXTENSION_ACTION_OUTPUT_SCHEMAS } from '../browserExtensionActions.js';
+import { BrowserProfileLoginsImportV1Schema, BrowserProfileLoginsImportResultV1Schema } from '../../browser/profile/loginsV1.js';
+import { z } from '../../zodRuntimePolicy.js';
+import { BrowserProfileV1Schema } from '../../browser/profile/v1.js';
+import { isPortableRelativePath } from '../../filesystem/portablePathSegment.js';
 
 import type { RuntimeActionIdV1 } from '../actionIds.js';
 import type { ActionInputFieldHint } from '../actionInputHints.js';
@@ -29,13 +35,11 @@ import {
   BrowserStopCommandV1Schema,
   BrowserTakeControlCommandV1Schema,
   BrowserHandBackCommandV1Schema,
+  BrowserSetViewportCommandV1Schema,
+  DaemonBrowserViewListRequestV1Schema,
+  DaemonBrowserViewListResponseV1Schema,
 } from '../../browser/control/v1.js';
 import {
-  BrowserAnnotationStyleIntentV1Schema,
-  BrowserAnnotationRectV1Schema,
-  BrowserAnnotationDraftStrokeV1Schema,
-  BrowserAnnotationDraftTargetV1Schema,
-  BrowserAnnotationDraftMarkHandleV1Schema,
   BrowserContextAttachmentV1Schema,
   BrowserContextCommandV1Schema,
   BrowserContextRouteResultV1Schema,
@@ -55,14 +59,10 @@ import {
   BrowserRecordingSessionV1Schema,
   DaemonBrowserRecordingCancelInputV1Schema,
   DaemonBrowserRecordingCleanupInputV1Schema,
-  DaemonBrowserRecordingCleanupResultV1Schema,
   DaemonBrowserRecordingListInputV1Schema,
   DaemonBrowserRecordingStartInputV1Schema,
-  DaemonBrowserRecordingStartResultV1Schema,
   DaemonBrowserRecordingStatusInputV1Schema,
   DaemonBrowserRecordingStopInputV1Schema,
-  DaemonBrowserRecordingStopResultV1Schema,
-  DaemonBrowserRecordingTerminalResultV1Schema,
 } from '../../browser/recording/v1.js';
 import type { RuntimeActionSpecFamily } from './common.js';
 import { BrowserViewTargetV1Schema } from '../../browser/target/v1.js';
@@ -90,13 +90,6 @@ const BrowserDiagnosticsResumeResultV1Schema = lazyZodSchema(() => z.strictObjec
   viewId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
 }));
 
-const BrowserRecordingAttachToComposerResultV1Schema = lazyZodSchema(() => z.strictObject({
-  ok: z.literal(true),
-  attachmentId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
-}));
-
-const BrowserRecordingListResultV1Schema = lazyZodSchema(() => z.array(BrowserRecordingSessionV1Schema));
-
 const BrowserSandboxInstallInputV1Schema = lazyZodSchema(() => z.strictObject({ machineId: z.string().check(z.trim(), z.minLength(1)) }));
 const BrowserSandboxInstallResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('installed') }),
@@ -107,6 +100,36 @@ const BrowserSandboxInstallResultV1Schema = lazyZodSchema(() => z.discriminatedU
 ]));
 
 type BrowserRuntimeActionId = Extract<RuntimeActionIdV1, `browser.${string}`>;
+
+const BrowserProfileMachineInputSchema = lazyZodSchema(() => z.strictObject({
+  machineId: z.string().check(z.trim(), z.minLength(1)),
+}));
+const BrowserProfileTargetInputSchema = lazyZodSchema(() => z.extend(BrowserProfileMachineInputSchema, {
+  profileId: BrowserProfileV1Schema.shape.profileId.check(z.refine(value => isPortableRelativePath(value) && !value.includes('/'))),
+}));
+const BrowserProfileCreateInputSchema = lazyZodSchema(() => z.extend(BrowserProfileTargetInputSchema, {
+  displayName: BrowserProfileV1Schema.shape.displayName,
+}));
+const BrowserProfileUnavailableSchema = lazyZodSchema(() => z.strictObject({
+  status: z.literal('unavailable'),
+  code: z.enum(['managed_browser_required', 'profile_not_found', 'profile_exists', 'profile_unavailable', 'profile_purge_failed']),
+}));
+const BrowserProfileListResultSchema = lazyZodSchema(() => z.union([
+  z.strictObject({ status: z.literal('ready'), profiles: z.array(BrowserProfileV1Schema) }), BrowserProfileUnavailableSchema,
+]));
+const BrowserProfileCreateResultSchema = lazyZodSchema(() => z.union([
+  z.strictObject({ status: z.literal('created'), profile: BrowserProfileV1Schema }), BrowserProfileUnavailableSchema,
+]));
+const BrowserProfileDeleteResultSchema = lazyZodSchema(() => z.union([
+  z.strictObject({ status: z.literal('deleted'), profileId: BrowserProfileV1Schema.shape.profileId }), BrowserProfileUnavailableSchema,
+]));
+const BrowserProfileSelectInputSchema = lazyZodSchema(() => z.extend(BrowserOpenViewCommandV1Schema, {
+  machineId: BrowserProfileMachineInputSchema.shape.machineId,
+  profileId: BrowserProfileTargetInputSchema.shape.profileId,
+}));
+const BrowserProfileSelectResultSchema = lazyZodSchema(() => z.union([
+  BrowserCommandDispatchResultV1Schema, BrowserProfileUnavailableSchema,
+]));
 
 function createBrowserAutomationActionInputSchema<
   const TActionKind extends BrowserAutomationActionKindV1,
@@ -132,8 +155,6 @@ const RuntimeBrowserContextActionInputSchema = lazyZodSchema(() => (<T extends z
   contextId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))),
   annotationId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))),
   command: z.optional(BrowserContextCommandV1Schema),
-  comment: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(2048))),
-  styleIntent: z.optional(BrowserAnnotationStyleIntentV1Schema),
 })));
 
 const RuntimeBrowserRecordingAttachInputSchema = lazyZodSchema(() => z.looseObject({
@@ -159,16 +180,24 @@ const BrowserAnnotationDraftCommitResultSchema = lazyZodSchema(() => z.strictObj
   itemIds: z.array(RuntimeBrowserViewInputSchema.shape.viewId),
 }));
 
-export const BROWSER_ANNOTATION_DRAFT_ACTION_IDS = [
-  'browser.context.annotation.addDraftTarget', 'browser.context.annotation.addDraftRegion',
-  'browser.context.annotation.addDraftStroke', 'browser.context.annotation.removeDraftTarget',
+export const BROWSER_ANNOTATION_HOST_ACTION_IDS = [
+  'browser.context.annotation.start',
+  'browser.context.annotation.cancel',
+  'browser.context.annotation.attachDraft',
   'browser.context.annotation.setDraftComment',
 ] as const satisfies readonly RuntimeActionIdV1[];
 
-function draftUpdatedResultSchema<const T extends typeof BROWSER_ANNOTATION_DRAFT_ACTION_IDS[number]>(actionId: T) {
-  return lazyZodSchema(() => z.strictObject({ v: z.literal(1), actionId: z.literal(actionId), status: z.literal('draftUpdated'),
-    marks: z.array(BrowserAnnotationDraftMarkHandleV1Schema) }));
-}
+const BrowserAnnotationDraftCommentResultSchema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1), actionId: z.literal('browser.context.annotation.setDraftComment'), status: z.literal('draftUpdated'),
+}));
+
+const BrowserAnnotationStartResultSchema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1), actionId: z.literal('browser.context.annotation.start'), status: z.literal('started'),
+}));
+
+const BrowserAnnotationCancelResultSchema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1), actionId: z.literal('browser.context.annotation.cancel'), status: z.literal('cancelled'),
+}));
 
 function draftHintFields(field: ActionInputFieldHint): readonly ActionInputFieldHint[] {
   return [
@@ -179,31 +208,61 @@ function draftHintFields(field: ActionInputFieldHint): readonly ActionInputField
   ];
 }
 
+/** A saved browser profile lives on one Machine; install can also start a newly named profile. */
+const BROWSER_EXTENSION_PROFILE_HINT_FIELDS: readonly ActionInputFieldHint[] = [
+  { path: 'machineId', title: 'Machine', widget: 'select', required: true, optionsSourceId: 'sessions.spawn.machines.available' },
+  { path: 'profileId', title: 'Browser profile', widget: 'select', required: true, optionsSourceId: 'browser.profiles.available' },
+];
+
 export const BROWSER_RUNTIME_ACTION_INPUT_HINT_FIELDS: Readonly<Partial<Record<RuntimeActionIdV1, readonly ActionInputFieldHint[]>>> = {
+  'browser.extensions.list': [BROWSER_EXTENSION_PROFILE_HINT_FIELDS[0]!, { ...BROWSER_EXTENSION_PROFILE_HINT_FIELDS[1]!, required: false }],
+  'browser.extensions.install': [BROWSER_EXTENSION_PROFILE_HINT_FIELDS[0]!, { ...BROWSER_EXTENSION_PROFILE_HINT_FIELDS[1]!, allowCustomValue: true }],
+  'browser.extensions.update': BROWSER_EXTENSION_PROFILE_HINT_FIELDS,
+  'browser.extensions.enable': BROWSER_EXTENSION_PROFILE_HINT_FIELDS,
+  'browser.extensions.disable': BROWSER_EXTENSION_PROFILE_HINT_FIELDS,
+  'browser.extensions.remove': BROWSER_EXTENSION_PROFILE_HINT_FIELDS,
   'browser.view.openDevtools': [
     { path: 'browserSessionId', title: 'Browser session', widget: 'text', required: true },
     { path: 'viewId', title: 'Browser view', widget: 'text', required: true },
     { path: 'commandId', title: 'Command', widget: 'text', required: true },
   ],
-  'browser.context.annotation.addDraftTarget': draftHintFields({ path: 'target', title: 'Element', widget: 'json', required: true }),
-  'browser.context.annotation.addDraftRegion': draftHintFields({ path: 'rect', title: 'Region', widget: 'json', required: true }),
-  'browser.context.annotation.addDraftStroke': draftHintFields({ path: 'stroke', title: 'Stroke', widget: 'json', required: true }),
-  'browser.context.annotation.removeDraftTarget': draftHintFields({ path: 'draftId', title: 'Mark', widget: 'text', required: true }),
   'browser.context.annotation.setDraftComment': draftHintFields({ path: 'comment', title: 'Comment (null clears)', widget: 'text', required: true }),
 };
 
+const browserRecording = createRecordingActionSpecFamily({ ids: BROWSER_RECORDING_ACTION_IDS_V1, subject: 'browser', session: BrowserRecordingSessionV1Schema,
+  inputs: { start: DaemonBrowserRecordingStartInputV1Schema, stop: DaemonBrowserRecordingStopInputV1Schema,
+    cancel: DaemonBrowserRecordingCancelInputV1Schema, status: DaemonBrowserRecordingStatusInputV1Schema,
+    list: DaemonBrowserRecordingListInputV1Schema, discard: DaemonBrowserRecordingCancelInputV1Schema,
+    cleanupExpired: DaemonBrowserRecordingCleanupInputV1Schema, attachToComposer: RuntimeBrowserRecordingAttachInputSchema },
+});
+
 export const BROWSER_RUNTIME_ACTION_TITLES: Readonly<Partial<Record<RuntimeActionIdV1, string>>> = Object.freeze({
+  'browser.profile.list': 'List browser profiles',
+  'browser.profile.create': 'Create browser profile',
+  'browser.profile.select': 'Select browser profile',
+  'browser.profile.delete': 'Delete browser profile',
+  'browser.extensions.list': 'List browser extensions',
+  'browser.extensions.install': 'Install browser extension',
+  'browser.extensions.update': 'Update browser extension',
+  'browser.extensions.enable': 'Enable browser extension',
+  'browser.extensions.disable': 'Disable browser extension',
+  'browser.extensions.remove': 'Remove browser extension',
+  'browser.extensions.openActionPopup': 'Open extension popup',
+  'browser.extensions.openOptions': 'Open extension options',
+  'browser.profile.logins.import': 'Import browser logins',
   'browser.sandbox.install': 'Install managed browser sandbox permission',
   'browser.control.takeControl': 'Yield browser control to the human',
   'browser.control.handBack': 'Return browser control to the Session',
-  'browser.workspace.open': 'Open browser target in workspace',
-  'browser.view.open': 'Open browser view',
+  'browser.workspace.open': 'Open a page in the Browser',
+  'browser.view.open': 'Open a page in the Browser',
+  'browser.view.list': 'List browser views',
   'browser.view.openExternal': 'Open browser page in the system browser',
   'browser.view.openDevtools': 'Open native browser developer tools',
   'browser.view.close': 'Close browser view',
   'browser.view.focus': 'Focus browser view',
+  'browser.view.setViewport': 'Set browser device emulation',
   'browser.target.set': 'Set browser target',
-  'browser.navigate': 'Navigate browser',
+  'browser.navigate': 'Go to a page in the Browser',
   'browser.reload': 'Reload browser',
   'browser.goBack': 'Go back in browser',
   'browser.goForward': 'Go forward in browser',
@@ -224,16 +283,7 @@ export const BROWSER_RUNTIME_ACTION_TITLES: Readonly<Partial<Record<RuntimeActio
   'browser.context.captureConsoleSummary': 'Capture browser console summary',
   'browser.context.annotation.start': 'Start browser annotation',
   'browser.context.annotation.cancel': 'Cancel browser annotation',
-  'browser.context.annotation.captureRegion': 'Capture browser annotation region',
-  'browser.context.annotation.captureElement': 'Capture browser annotation element',
-  'browser.context.annotation.attachComment': 'Attach browser annotation comment',
-  'browser.context.annotation.attachStroke': 'Attach browser annotation stroke',
-  'browser.context.annotation.attachStyleIntent': 'Attach browser annotation style intent',
   'browser.context.annotation.attachDraft': 'Attach browser annotation draft',
-  'browser.context.annotation.addDraftTarget': 'Add an element to the annotation draft',
-  'browser.context.annotation.addDraftRegion': 'Add a region to the annotation draft',
-  'browser.context.annotation.addDraftStroke': 'Add a stroke to the annotation draft',
-  'browser.context.annotation.removeDraftTarget': 'Remove an annotation draft mark',
   'browser.context.annotation.setDraftComment': 'Set the annotation draft comment',
   'browser.context.attachToComposer': 'Attach browser context to composer',
   'browser.context.attachToAgentTurn': 'Attach browser context to agent turn',
@@ -258,25 +308,38 @@ export const BROWSER_RUNTIME_ACTION_TITLES: Readonly<Partial<Record<RuntimeActio
   'browser.automation.focus': 'Focus browser element',
   'browser.automation.select': 'Select browser option',
   'browser.automation.setValue': 'Set browser field value',
-  'browser.automation.secret.fill': 'Request confidential browser credential entry',
+  'browser.automation.secret.fill': 'Enter a credential in the browser',
   'browser.automation.upload': 'Upload files to browser input',
+  'browser.automation.clipboardRead': 'Copy browser selection',
+  'browser.automation.clipboardWrite': 'Paste into browser',
+  'browser.automation.answerDialog': 'Answer browser dialog',
+  'browser.automation.download': 'Read browser download',
+  'browser.automation.getInteractionState': 'Get browser interaction state',
   'browser.automation.drag': 'Drag between browser elements',
-  'browser.recording.start': 'Start browser recording',
-  'browser.recording.stop': 'Stop browser recording',
-  'browser.recording.cancel': 'Cancel browser recording',
-  'browser.recording.status': 'Get browser recording status',
-  'browser.recording.listForView': 'List browser recordings for view',
-  'browser.recording.discard': 'Discard browser recording',
-  'browser.recording.cleanupExpired': 'Clean up expired browser recordings',
-  'browser.recording.attachToComposer': 'Attach browser recording to composer',
+  ...browserRecording.titles,
+});
+
+/** How an agent calls these Actions; people read only the descriptions above in Settings and forms. */
+export const BROWSER_RUNTIME_ACTION_AGENT_GUIDANCE: Readonly<Partial<Record<RuntimeActionIdV1, string>>> = Object.freeze({
+  'browser.context.attachToComposer': 'source="activePage" captures and attaches the exact mounted page, qualified by browserSessionId, viewId and navigationGeneration.',
 });
 
 export const BROWSER_RUNTIME_ACTION_DESCRIPTIONS: Readonly<Partial<Record<RuntimeActionIdV1, string>>> = Object.freeze({
+  'browser.extensions.list': 'List installed extensions in a managed persistent browser profile, or all persistent profiles on this Machine.',
+  'browser.extensions.install': 'Install or update an extension in a managed persistent browser profile after reviewing added permissions. Changes apply when the profile restarts.',
+  'browser.extensions.update': 'Apply the extension version selected by Store update discovery, reviewing added permissions before the managed browser profile restarts.',
+  'browser.extensions.enable': 'Enable an installed extension when the managed browser profile restarts.',
+  'browser.extensions.disable': 'Disable an installed extension when the managed browser profile restarts.',
+  'browser.extensions.remove': 'Remove an installed extension from its managed browser profile. Changes apply when the profile restarts.',
+  'browser.extensions.openActionPopup': 'Open an installed extension popup as a normal managed browser view.',
+  'browser.extensions.openOptions': 'Open an installed extension options page as a normal managed browser view.',
+  'browser.profile.logins.import': 'Copy selected logins into a managed browser profile. The Session agent and anyone who can drive this browser can use these logins.',
   'browser.sandbox.install': 'Install an executable-scoped AppArmor userns profile for this machine’s managed Chromium. Approval is required by default; the human must separately authorize sudo on that machine.',
   'browser.control.takeControl': 'Interrupt browser automation and yield control to the human through the existing controller owner.',
   'browser.control.handBack': 'Return browser control to the Session after accepted input settles. The agent must observe again before its next mutation.',
   'browser.workspace.open': 'Open a target in the exact answering-client workspace, before a Browser view exists. Requires the current Home and mounted workspace owner.',
   'browser.view.open': 'Open a browser view inside an existing browser session.',
+  'browser.view.list': 'List the live browser views in the selected browser session, including page-created tabs.',
   'browser.view.openExternal': 'Open the exact mounted page in the answering client\'s system browser without replacing its view.',
   'browser.view.openDevtools': 'Open native developer tools for the exact mounted desktop browser view when its engine supports them.',
   'browser.view.close': 'Close a browser view and detach it from its session.',
@@ -294,16 +357,7 @@ export const BROWSER_RUNTIME_ACTION_DESCRIPTIONS: Readonly<Partial<Record<Runtim
   'browser.context.captureConsoleSummary': 'Capture a redacted summary of recent browser console output.',
   'browser.context.annotation.start': 'Start an in-page browser annotation session.',
   'browser.context.annotation.cancel': 'Cancel the active browser annotation session.',
-  'browser.context.annotation.captureRegion': 'Capture a cropped region for the active browser annotation.',
-  'browser.context.annotation.captureElement': 'Capture a selected element for the active browser annotation.',
-  'browser.context.annotation.attachComment': 'Attach a comment to the active browser annotation.',
-  'browser.context.annotation.attachStroke': 'Attach a freehand stroke to the active browser annotation.',
-  'browser.context.annotation.attachStyleIntent': 'Set the drawing style for the active browser annotation.',
   'browser.context.annotation.attachDraft': 'Capture and attach the exact mounted view\'s annotation draft to its Session composer.',
-  'browser.context.annotation.addDraftTarget': 'Add the selected element to the current mounted annotation draft.',
-  'browser.context.annotation.addDraftRegion': 'Add a region in CSS viewport coordinates to the current mounted annotation draft.',
-  'browser.context.annotation.addDraftStroke': 'Add a stroke in CSS viewport coordinates to the current mounted annotation draft.',
-  'browser.context.annotation.removeDraftTarget': 'Remove one element, region or stroke by its draft mark id.',
   'browser.context.annotation.setDraftComment': 'Set the current annotation draft comment; null or an empty string clears it.',
   'browser.automation.status': 'Read the current browser automation status.',
   'browser.automation.snapshot': 'Capture an automation snapshot of the browser view.',
@@ -327,6 +381,11 @@ export const BROWSER_RUNTIME_ACTION_DESCRIPTIONS: Readonly<Partial<Record<Runtim
   'browser.automation.setValue': 'Automate setting the value of a browser field.',
   'browser.automation.secret.fill': 'Request a human credential choice for the exact observed browser field and origin. Confidential entry never accepts a value in Action arguments or returns a browser result bag.',
   'browser.automation.upload': 'Attach one or more files to a browser file input.',
+  'browser.automation.clipboardRead': 'Read the current browser selection, excluding password fields. Requires approval by default.',
+  'browser.automation.clipboardWrite': 'Insert the supplied text into the focused browser field.',
+  'browser.automation.answerDialog': 'Accept or dismiss the observed browser dialog, optionally answering a prompt.',
+  'browser.automation.download': 'Read the requested byte range of a completed browser download. Requires approval by default.',
+  'browser.automation.getInteractionState': 'Read pending browser dialogs, file choosers and download progress.',
   'browser.automation.drag': 'Drag a browser element onto a drop target.',
   'browser.recording.attachToComposer': 'Attach a captured browser recording to the message composer.',
   'browser.diagnostics.snapshot': 'Read what the browser view has logged so far: console messages, errors and network requests.',
@@ -338,7 +397,7 @@ export const BROWSER_RUNTIME_ACTION_DESCRIPTIONS: Readonly<Partial<Record<Runtim
   'browser.diagnostics.releaseObjectGroup': 'Let go of page values that were kept for inspection.',
   'browser.diagnostics.elementPicker.start': 'Start picking an element by pointing at it in the page.',
   'browser.diagnostics.elementPicker.cancel': 'Stop picking an element without choosing one.',
-  'browser.context.attachToComposer': 'Add captured browser context to the message you are writing. source="activePage" captures and attaches the exact mounted page, qualified by browserSessionId, viewId and navigationGeneration.',
+  'browser.context.attachToComposer': 'Add captured browser context to the message you are writing.',
   'browser.context.attachToAgentTurn': 'Give what you captured from the browser to the agent with its next turn.',
   'browser.context.clear': 'Throw away what was captured from the browser and not yet sent.',
   'browser.recording.start': 'Start recording a video of a browser view.',
@@ -356,6 +415,13 @@ export const BROWSER_RUNTIME_ACTION_DESCRIPTIONS: Readonly<Partial<Record<Runtim
  * its exact Zod input/output carrier in generated API and Plugin maps.
  */
 export const BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS = Object.freeze({
+  'browser.profile.list': BrowserProfileMachineInputSchema,
+  'browser.profile.create': BrowserProfileCreateInputSchema,
+  'browser.profile.select': BrowserProfileSelectInputSchema,
+  'browser.profile.delete': BrowserProfileTargetInputSchema,
+  ...browserRecording.inputSchemas,
+  ...BROWSER_EXTENSION_ACTION_INPUT_SCHEMAS,
+  'browser.profile.logins.import': BrowserProfileLoginsImportV1Schema,
   'browser.sandbox.install': BrowserSandboxInstallInputV1Schema,
   'browser.control.takeControl': BrowserTakeControlCommandV1Schema,
   'browser.control.handBack': BrowserHandBackCommandV1Schema,
@@ -363,12 +429,15 @@ export const BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS = Object.freeze({
     scopeId: z.string().check(z.trim(), z.minLength(1)),
     commandId: BrowserOpenViewCommandV1Schema.shape.commandId,
     target: BrowserViewTargetV1Schema,
+    engineOverride: BrowserOpenViewCommandV1Schema.shape.engineOverride,
   })),
   'browser.view.open': BrowserOpenViewCommandV1Schema,
+  'browser.view.list': DaemonBrowserViewListRequestV1Schema,
   'browser.view.openExternal': RuntimeBrowserViewEffectInputSchema,
   'browser.view.openDevtools': RuntimeBrowserViewEffectInputSchema,
   'browser.view.close': BrowserCloseViewCommandV1Schema,
   'browser.view.focus': BrowserFocusViewCommandV1Schema,
+  'browser.view.setViewport': BrowserSetViewportCommandV1Schema,
   'browser.target.set': BrowserSetTargetCommandV1Schema,
   'browser.navigate': BrowserNavigateCommandV1Schema,
   'browser.reload': BrowserReloadCommandV1Schema,
@@ -386,22 +455,15 @@ export const BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS = Object.freeze({
   'browser.diagnostics.elementPicker.cancel': lazyZodSchema(() => z.strictObject({ ...BrowserDiagnosticsElementPickerRequestV1Schema.shape, browserSessionId: RuntimeBrowserViewInputSchema.shape.browserSessionId, action: z.literal('cancel') })),
   'browser.context.capturePage': RuntimeBrowserContextActionInputSchema,
   'browser.context.captureScreenshot': RuntimeBrowserContextActionInputSchema,
-  'browser.context.captureSelectedElement': RuntimeBrowserContextActionInputSchema,
+  'browser.context.captureSelectedElement': lazyZodSchema(() => z.looseObject({ ...RuntimeBrowserContextActionInputSchema.shape,
+    pickerResult: z.optional(BrowserDiagnosticsElementPickerResultV1Schema),
+  })),
   'browser.context.captureNetworkSummary': RuntimeBrowserContextActionInputSchema,
   'browser.context.captureConsoleSummary': RuntimeBrowserContextActionInputSchema,
   'browser.context.annotation.start': RuntimeBrowserContextActionInputSchema,
   'browser.context.annotation.cancel': RuntimeBrowserContextActionInputSchema,
-  'browser.context.annotation.captureRegion': RuntimeBrowserContextActionInputSchema,
-  'browser.context.annotation.captureElement': RuntimeBrowserContextActionInputSchema,
-  'browser.context.annotation.attachComment': RuntimeBrowserContextActionInputSchema,
-  'browser.context.annotation.attachStroke': RuntimeBrowserContextActionInputSchema,
-  'browser.context.annotation.attachStyleIntent': RuntimeBrowserContextActionInputSchema,
   'browser.context.annotation.attachDraft': RuntimeMountedBrowserContextInputSchema,
-  'browser.context.annotation.addDraftTarget': lazyZodSchema(() => z.strictObject({ ...RuntimeMountedBrowserContextInputSchema.shape, target: BrowserAnnotationDraftTargetV1Schema })),
-  'browser.context.annotation.addDraftRegion': lazyZodSchema(() => z.strictObject({ ...RuntimeMountedBrowserContextInputSchema.shape, rect: BrowserAnnotationRectV1Schema })),
-  'browser.context.annotation.addDraftStroke': lazyZodSchema(() => z.strictObject({ ...RuntimeMountedBrowserContextInputSchema.shape, stroke: BrowserAnnotationDraftStrokeV1Schema })),
-  'browser.context.annotation.removeDraftTarget': lazyZodSchema(() => z.strictObject({ ...RuntimeMountedBrowserContextInputSchema.shape, draftId: RuntimeBrowserViewInputSchema.shape.viewId })),
-  'browser.context.annotation.setDraftComment': lazyZodSchema(() => z.strictObject({ ...RuntimeMountedBrowserContextInputSchema.shape, comment: z.nullable(z.string().check(z.maxLength(2048))) })),
+  'browser.context.annotation.setDraftComment': lazyZodSchema(() => z.strictObject({ ...RuntimeMountedBrowserContextInputSchema.shape, comment: z.nullable(z.string()) })),
   'browser.context.attachToComposer': RuntimeBrowserContextAttachInputSchema,
   'browser.context.attachToAgentTurn': RuntimeBrowserContextActionInputSchema,
   'browser.context.clear': RuntimeBrowserContextActionInputSchema,
@@ -427,29 +489,33 @@ export const BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS = Object.freeze({
   'browser.automation.setValue': createBrowserAutomationActionInputSchema('setValue'),
   'browser.automation.secret.fill': BrowserAutomationSecretFillRequestV1Schema,
   'browser.automation.upload': createBrowserAutomationActionInputSchema('upload'),
+  'browser.automation.clipboardRead': createBrowserAutomationActionInputSchema('clipboardRead'),
+  'browser.automation.clipboardWrite': createBrowserAutomationActionInputSchema('clipboardWrite'),
+  'browser.automation.answerDialog': createBrowserAutomationActionInputSchema('answerDialog'),
+  'browser.automation.download': createBrowserAutomationActionInputSchema('download'),
+  'browser.automation.getInteractionState': createBrowserAutomationActionInputSchema('getInteractionState'),
   'browser.automation.drag': createBrowserAutomationActionInputSchema('drag'),
-  'browser.recording.start': DaemonBrowserRecordingStartInputV1Schema,
-  'browser.recording.stop': DaemonBrowserRecordingStopInputV1Schema,
-  'browser.recording.cancel': DaemonBrowserRecordingCancelInputV1Schema,
-  'browser.recording.status': DaemonBrowserRecordingStatusInputV1Schema,
-  'browser.recording.listForView': DaemonBrowserRecordingListInputV1Schema,
-  'browser.recording.discard': DaemonBrowserRecordingCancelInputV1Schema,
-  'browser.recording.cleanupExpired': DaemonBrowserRecordingCleanupInputV1Schema,
-  'browser.recording.attachToComposer': RuntimeBrowserRecordingAttachInputSchema,
 } as const satisfies Readonly<Record<BrowserRuntimeActionId, z.ZodMiniType>>);
 
 // Keep declaration emission tied to the named schemas rather than expanding
 // every nested Browser context/diagnostic schema into this lookup's declaration.
-const browserRuntimeOutputGeneralSchemas: Readonly<{
+const browserRuntimeOutputGeneralSchemas: Readonly<typeof BROWSER_EXTENSION_ACTION_OUTPUT_SCHEMAS & {
+  'browser.profile.list': typeof BrowserProfileListResultSchema;
+  'browser.profile.create': typeof BrowserProfileCreateResultSchema;
+  'browser.profile.select': typeof BrowserProfileSelectResultSchema;
+  'browser.profile.delete': typeof BrowserProfileDeleteResultSchema;
+  'browser.profile.logins.import': typeof BrowserProfileLoginsImportResultV1Schema;
   'browser.sandbox.install': typeof BrowserSandboxInstallResultV1Schema;
   'browser.control.takeControl': z.ZodMiniUnion<readonly [typeof BrowserCommandDispatchResultV1Schema, typeof BrowserAutomationInterruptedResultV1Schema]>;
   'browser.control.handBack': z.ZodMiniUnion<readonly [typeof BrowserCommandDispatchResultV1Schema, typeof BrowserAutomationInterruptedResultV1Schema]>;
   'browser.workspace.open': typeof BrowserWorkspaceOpenResultV1Schema;
   'browser.view.open': z.ZodMiniUnion<readonly [typeof BrowserCommandDispatchResultV1Schema, typeof BrowserOpenViewInProgressV1Schema]>;
+  'browser.view.list': typeof DaemonBrowserViewListResponseV1Schema;
   'browser.view.openExternal': typeof BrowserCommandDispatchResultV1Schema;
   'browser.view.openDevtools': typeof BrowserCommandDispatchResultV1Schema;
   'browser.view.close': typeof BrowserCommandDispatchResultV1Schema;
   'browser.view.focus': typeof BrowserCommandDispatchResultV1Schema;
+  'browser.view.setViewport': typeof BrowserCommandDispatchResultV1Schema;
   'browser.target.set': typeof BrowserCommandDispatchResultV1Schema;
   'browser.navigate': typeof BrowserCommandDispatchResultV1Schema;
   'browser.reload': typeof BrowserCommandDispatchResultV1Schema;
@@ -470,32 +536,31 @@ const browserRuntimeOutputGeneralSchemas: Readonly<{
   'browser.context.captureSelectedElement': typeof BrowserContextRouteResultV1Schema;
   'browser.context.captureNetworkSummary': typeof BrowserContextRouteResultV1Schema;
   'browser.context.captureConsoleSummary': typeof BrowserContextRouteResultV1Schema;
-  'browser.context.annotation.start': typeof BrowserContextRouteResultV1Schema;
-  'browser.context.annotation.cancel': typeof BrowserContextRouteResultV1Schema;
-  'browser.context.annotation.captureRegion': typeof BrowserContextRouteResultV1Schema;
-  'browser.context.annotation.captureElement': typeof BrowserContextRouteResultV1Schema;
-  'browser.context.annotation.attachComment': typeof BrowserContextRouteResultV1Schema;
-  'browser.context.annotation.attachStroke': typeof BrowserContextRouteResultV1Schema;
-  'browser.context.annotation.attachStyleIntent': typeof BrowserContextRouteResultV1Schema;
+  'browser.context.annotation.start': typeof BrowserAnnotationStartResultSchema;
+  'browser.context.annotation.cancel': typeof BrowserAnnotationCancelResultSchema;
   'browser.context.annotation.attachDraft': typeof BrowserAnnotationDraftCommitResultSchema;
-  'browser.context.annotation.addDraftTarget': ReturnType<typeof draftUpdatedResultSchema<'browser.context.annotation.addDraftTarget'>>;
-  'browser.context.annotation.addDraftRegion': ReturnType<typeof draftUpdatedResultSchema<'browser.context.annotation.addDraftRegion'>>;
-  'browser.context.annotation.addDraftStroke': ReturnType<typeof draftUpdatedResultSchema<'browser.context.annotation.addDraftStroke'>>;
-  'browser.context.annotation.removeDraftTarget': ReturnType<typeof draftUpdatedResultSchema<'browser.context.annotation.removeDraftTarget'>>;
-  'browser.context.annotation.setDraftComment': ReturnType<typeof draftUpdatedResultSchema<'browser.context.annotation.setDraftComment'>>;
+  'browser.context.annotation.setDraftComment': typeof BrowserAnnotationDraftCommentResultSchema;
   'browser.context.attachToComposer': typeof BrowserContextAttachmentV1Schema;
   'browser.context.attachToAgentTurn': typeof BrowserContextAttachmentV1Schema;
   'browser.context.clear': typeof BrowserContextRouteResultV1Schema;
 }> = {
+  'browser.profile.list': BrowserProfileListResultSchema,
+  'browser.profile.create': BrowserProfileCreateResultSchema,
+  'browser.profile.select': BrowserProfileSelectResultSchema,
+  'browser.profile.delete': BrowserProfileDeleteResultSchema,
+  ...BROWSER_EXTENSION_ACTION_OUTPUT_SCHEMAS,
+  'browser.profile.logins.import': BrowserProfileLoginsImportResultV1Schema,
   'browser.sandbox.install': BrowserSandboxInstallResultV1Schema,
   'browser.control.takeControl': z.union([BrowserCommandDispatchResultV1Schema, BrowserAutomationInterruptedResultV1Schema]),
   'browser.control.handBack': z.union([BrowserCommandDispatchResultV1Schema, BrowserAutomationInterruptedResultV1Schema]),
   'browser.workspace.open': BrowserWorkspaceOpenResultV1Schema,
   'browser.view.open': z.union([BrowserCommandDispatchResultV1Schema, BrowserOpenViewInProgressV1Schema]),
+  'browser.view.list': DaemonBrowserViewListResponseV1Schema,
   'browser.view.openExternal': BrowserCommandDispatchResultV1Schema,
   'browser.view.openDevtools': BrowserCommandDispatchResultV1Schema,
   'browser.view.close': BrowserCommandDispatchResultV1Schema,
   'browser.view.focus': BrowserCommandDispatchResultV1Schema,
+  'browser.view.setViewport': BrowserCommandDispatchResultV1Schema,
   'browser.target.set': BrowserCommandDispatchResultV1Schema,
   'browser.navigate': BrowserCommandDispatchResultV1Schema,
   'browser.reload': BrowserCommandDispatchResultV1Schema,
@@ -516,19 +581,10 @@ const browserRuntimeOutputGeneralSchemas: Readonly<{
   'browser.context.captureSelectedElement': BrowserContextRouteResultV1Schema,
   'browser.context.captureNetworkSummary': BrowserContextRouteResultV1Schema,
   'browser.context.captureConsoleSummary': BrowserContextRouteResultV1Schema,
-  'browser.context.annotation.start': BrowserContextRouteResultV1Schema,
-  'browser.context.annotation.cancel': BrowserContextRouteResultV1Schema,
-  'browser.context.annotation.captureRegion': BrowserContextRouteResultV1Schema,
-  'browser.context.annotation.captureElement': BrowserContextRouteResultV1Schema,
-  'browser.context.annotation.attachComment': BrowserContextRouteResultV1Schema,
-  'browser.context.annotation.attachStroke': BrowserContextRouteResultV1Schema,
-  'browser.context.annotation.attachStyleIntent': BrowserContextRouteResultV1Schema,
+  'browser.context.annotation.start': BrowserAnnotationStartResultSchema,
+  'browser.context.annotation.cancel': BrowserAnnotationCancelResultSchema,
   'browser.context.annotation.attachDraft': BrowserAnnotationDraftCommitResultSchema,
-  'browser.context.annotation.addDraftTarget': draftUpdatedResultSchema('browser.context.annotation.addDraftTarget'),
-  'browser.context.annotation.addDraftRegion': draftUpdatedResultSchema('browser.context.annotation.addDraftRegion'),
-  'browser.context.annotation.addDraftStroke': draftUpdatedResultSchema('browser.context.annotation.addDraftStroke'),
-  'browser.context.annotation.removeDraftTarget': draftUpdatedResultSchema('browser.context.annotation.removeDraftTarget'),
-  'browser.context.annotation.setDraftComment': draftUpdatedResultSchema('browser.context.annotation.setDraftComment'),
+  'browser.context.annotation.setDraftComment': BrowserAnnotationDraftCommentResultSchema,
   'browser.context.attachToComposer': BrowserContextAttachmentV1Schema,
   'browser.context.attachToAgentTurn': BrowserContextAttachmentV1Schema,
   'browser.context.clear': BrowserContextRouteResultV1Schema,
@@ -557,20 +613,18 @@ const browserRuntimeOutputAutomationSchemas = {
   'browser.automation.setValue': BrowserAutomationActionResultV1Schema,
   'browser.automation.secret.fill': SecretFillSettlementV1Schema,
   'browser.automation.upload': BrowserAutomationActionResultV1Schema,
+  'browser.automation.clipboardRead': BrowserAutomationActionResultV1Schema,
+  'browser.automation.clipboardWrite': BrowserAutomationActionResultV1Schema,
+  'browser.automation.answerDialog': BrowserAutomationActionResultV1Schema,
+  'browser.automation.download': BrowserAutomationActionResultV1Schema,
+  'browser.automation.getInteractionState': BrowserAutomationActionResultV1Schema,
   'browser.automation.drag': BrowserAutomationActionResultV1Schema,
-  'browser.recording.start': DaemonBrowserRecordingStartResultV1Schema,
-  'browser.recording.stop': DaemonBrowserRecordingStopResultV1Schema,
-  'browser.recording.cancel': DaemonBrowserRecordingTerminalResultV1Schema,
-  'browser.recording.status': z.nullable(BrowserRecordingSessionV1Schema),
-  'browser.recording.listForView': BrowserRecordingListResultV1Schema,
-  'browser.recording.discard': DaemonBrowserRecordingTerminalResultV1Schema,
-  'browser.recording.cleanupExpired': DaemonBrowserRecordingCleanupResultV1Schema,
-  'browser.recording.attachToComposer': BrowserRecordingAttachToComposerResultV1Schema,
 } as const;
 
 export const BROWSER_RUNTIME_ACTION_OUTPUT_SCHEMAS: Readonly<
-  typeof browserRuntimeOutputGeneralSchemas & typeof browserRuntimeOutputAutomationSchemas
+  typeof browserRecording.outputSchemas & typeof browserRuntimeOutputGeneralSchemas & typeof browserRuntimeOutputAutomationSchemas
 > = Object.freeze({
+  ...browserRecording.outputSchemas,
   ...browserRuntimeOutputGeneralSchemas,
   ...browserRuntimeOutputAutomationSchemas,
 } as const satisfies Readonly<Record<BrowserRuntimeActionId, z.ZodMiniType>>);
@@ -579,15 +633,45 @@ export const BROWSER_RUNTIME_ACTION_OUTPUT_SCHEMAS: Readonly<
  * A view command is read by what it opens or does, never by the ids that route it: correlation and
  * discriminator operands, and the opening client's own plumbing, belong to Technical details.
  */
-const BROWSER_VIEW_COMMAND_TECHNICAL_INPUT_PATHS = ['commandId', 'browserSessionId', 'viewId', 'kind'] as const;
+/**
+ * The deciding fact of a Browser open or navigate, as the approval record stores it: the address's host (with a
+ * non-default port) only. The path, query and fragment can carry tokens, so they never reach the summary.
+ */
+function readBrowserAddressHost(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  try {
+    const url = new URL(value);
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url.host || null : null;
+  } catch {
+    return null;
+  }
+}
+
+function readBrowserTargetHost(input: unknown): string | null {
+  if (!input || typeof input !== 'object') return null;
+  const target = (input as { target?: unknown }).target;
+  if (!target || typeof target !== 'object' || (target as { kind?: unknown }).kind !== 'externalUrl') return null;
+  return readBrowserAddressHost((target as { url?: unknown }).url);
+}
+
+const summarizeBrowserOpen = (input: unknown): string | null => {
+  const host = readBrowserTargetHost(input);
+  return host ? `Open ${host} in the Browser` : null;
+};
+
+const BROWSER_ROUTING_TECHNICAL_INPUT_PATHS = ['commandId', 'browserSessionId', 'viewId'] as const;
+const BROWSER_VIEW_COMMAND_TECHNICAL_INPUT_PATHS = [...BROWSER_ROUTING_TECHNICAL_INPUT_PATHS, 'kind'] as const;
 const BROWSER_TARGETED_COMMAND_TECHNICAL_INPUT_PATHS = [...BROWSER_VIEW_COMMAND_TECHNICAL_INPUT_PATHS, 'target.targetId'] as const;
 const BROWSER_APPROVAL_TECHNICAL_INPUT_PATHS = {
+  ...Object.fromEntries(Object.keys(BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS).map((id) =>
+    [id, BROWSER_ROUTING_TECHNICAL_INPUT_PATHS])),
   'browser.view.openDevtools': ['commandId', 'browserSessionId', 'viewId'],
   'browser.view.open': [...BROWSER_TARGETED_COMMAND_TECHNICAL_INPUT_PATHS, 'platform', 'focus', 'openerViewId', 'currentUrlExpiresAt'],
   'browser.target.set': BROWSER_TARGETED_COMMAND_TECHNICAL_INPUT_PATHS,
-  'browser.workspace.open': ['commandId', 'target.targetId'],
+  'browser.workspace.open': ['scopeId', 'commandId', 'target.targetId'],
   'browser.view.close': BROWSER_VIEW_COMMAND_TECHNICAL_INPUT_PATHS,
   'browser.view.focus': BROWSER_VIEW_COMMAND_TECHNICAL_INPUT_PATHS,
+  'browser.view.setViewport': BROWSER_VIEW_COMMAND_TECHNICAL_INPUT_PATHS,
   'browser.navigate': BROWSER_VIEW_COMMAND_TECHNICAL_INPUT_PATHS,
   'browser.reload': BROWSER_VIEW_COMMAND_TECHNICAL_INPUT_PATHS,
   'browser.goBack': BROWSER_VIEW_COMMAND_TECHNICAL_INPUT_PATHS,
@@ -601,18 +685,31 @@ export const BROWSER_RUNTIME_ACTION_SPEC_FAMILY: Readonly<{
   confirmationFacts: NonNullable<RuntimeActionSpecFamily['confirmationFacts']>;
   approvalPolicies: NonNullable<RuntimeActionSpecFamily['approvalPolicies']>;
   approvalTechnicalInputPaths: typeof BROWSER_APPROVAL_TECHNICAL_INPUT_PATHS;
+  approvalSummaries: NonNullable<RuntimeActionSpecFamily['approvalSummaries']>;
   titles: typeof BROWSER_RUNTIME_ACTION_TITLES;
   descriptions: typeof BROWSER_RUNTIME_ACTION_DESCRIPTIONS;
+  agentGuidance: typeof BROWSER_RUNTIME_ACTION_AGENT_GUIDANCE;
   inputSchemas: typeof BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS;
   outputSchemas: typeof BROWSER_RUNTIME_ACTION_OUTPUT_SCHEMAS;
 }> = Object.freeze({
   confirmationFacts: {
-    'browser.recording.discard': { confirmVerb: { key: 'common.discard', fallback: 'Discard' }, irreversible: true },
+    ...browserRecording.confirmationFacts,
   },
   approvalPolicies: {
+    'browser.profile.create': { agentDefault: 'authority', uiConfirmation: 'direct' },
+    'browser.profile.select': { agentDefault: 'authority', uiConfirmation: 'direct' },
+    'browser.profile.delete': { agentDefault: 'authority', uiConfirmation: 'direct' },
+    ...browserRecording.approvalPolicies,
+    'browser.extensions.install': { agentDefault: 'authority' },
+    'browser.extensions.update': { agentDefault: 'authority' },
+    'browser.extensions.enable': { agentDefault: 'authority' },
+    'browser.extensions.disable': { agentDefault: 'authority' },
+    'browser.extensions.remove': { agentDefault: 'authority' },
+    'browser.profile.logins.import': { agentDefault: 'authority' },
     'browser.view.openDevtools': { agentDefault: 'authority' },
     'browser.workspace.open': { uiConfirmation: 'direct' },
     'browser.view.open': { uiConfirmation: 'direct' },
+    'browser.view.setViewport': { uiConfirmation: 'direct', agentDefault: 'authority' },
     'browser.automation.cancelActive': { agentDefault: 'authority', requiredSurfaces: ['agent', 'mcp', 'plugin', 'api'] },
     'browser.control.takeControl': { agentDefault: 'authority' },
     'browser.control.handBack': { agentDefault: 'authority' },
@@ -621,16 +718,23 @@ export const BROWSER_RUNTIME_ACTION_SPEC_FAMILY: Readonly<{
     'browser.context.captureSelectedElement': { agentDefault: 'egress' },
     'browser.context.captureNetworkSummary': { agentDefault: 'egress' },
     'browser.context.captureConsoleSummary': { agentDefault: 'egress' },
-    'browser.context.annotation.captureRegion': { agentDefault: 'egress' },
-    'browser.context.annotation.captureElement': { agentDefault: 'egress' },
     'browser.context.annotation.attachDraft': { agentDefault: 'egress' },
     'browser.context.attachToComposer': { agentDefault: 'egress' },
     'browser.context.attachToAgentTurn': { agentDefault: 'egress' },
-    'browser.recording.attachToComposer': { agentDefault: 'egress' },
   },
   approvalTechnicalInputPaths: BROWSER_APPROVAL_TECHNICAL_INPUT_PATHS,
+  // Only the Actions an address decides; every other Browser Action keeps its title as its summary.
+  approvalSummaries: {
+    'browser.workspace.open': summarizeBrowserOpen,
+    'browser.view.open': summarizeBrowserOpen,
+    'browser.navigate': (input: unknown) => {
+      const host = readBrowserAddressHost(input && typeof input === 'object' ? (input as { url?: unknown }).url : null);
+      return host ? `Go to ${host} in the Browser` : null;
+    },
+  },
   titles: BROWSER_RUNTIME_ACTION_TITLES,
   descriptions: BROWSER_RUNTIME_ACTION_DESCRIPTIONS,
+  agentGuidance: BROWSER_RUNTIME_ACTION_AGENT_GUIDANCE,
   inputSchemas: BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS,
   outputSchemas: BROWSER_RUNTIME_ACTION_OUTPUT_SCHEMAS,
 } satisfies RuntimeActionSpecFamily);

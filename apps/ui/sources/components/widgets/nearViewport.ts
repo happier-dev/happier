@@ -1,9 +1,10 @@
 import * as React from 'react';
-import type { LayoutChangeEvent, NativeScrollEvent, NativeSyntheticEvent } from 'react-native';
-import { Dimensions } from 'react-native';
+import type { NativeScrollEvent } from 'react-native';
+import { Dimensions, Platform } from 'react-native';
 import type { PluginUiScrollActivityTracker } from '@happier-dev/plugin-ui/advanced';
 import { measureInWindow } from '@/components/ui/popover/measure';
 import { PAGE_ROW_TOUCH_MIN_HEIGHT_PX } from '@/components/ui/lists/pageRowMetrics';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 /**
  * Which widget bodies a scrolling host builds: the one near-viewport rule shared by the Session
@@ -62,10 +63,12 @@ export function isSpanNearViewport(window: NearViewportWindow | null, span: Near
  * each item re-renders only when its own eligibility flips.
  */
 export type NearViewportTracker = Readonly<{
-    onScroll: (event: NativeSyntheticEvent<NativeScrollEvent>) => void;
-    onLayout: (event: LayoutChangeEvent) => void;
+    onScroll: PluginUiScrollActivityTracker['onScroll'];
+    onLayout: PluginUiScrollActivityTracker['onLayout'];
     subscribe: (listener: () => void) => () => void;
     getWindow: () => NearViewportWindow | null;
+    getVisibleWindow: () => NearViewportWindow | null;
+    subscribeVisibleWindow: (listener: () => void) => () => void;
     /** Native/DOM measurements share window coordinates; their delta is content-relative. */
     measureSpan: (node: unknown) => Promise<NearViewportSpan | null>;
     invalidateLayout: () => void;
@@ -84,13 +87,31 @@ export function createNearViewportTracker(input: Readonly<{
     readContentNode?: () => unknown;
 }>): NearViewportTracker {
     let windowTopOffset = 0;
+    let visibleTopOffset = 0;
     let viewportHeight = input.initialViewportHeight;
     let window = resolveNearViewportWindow({ windowTopOffset, viewportHeight, quantum: input.quantum, overscan: input.overscan });
     const listeners = new Set<() => void>();
+    // A platform window can seed prebuild, but motion waits for this physical scroller's layout.
+    let visibleWindow: NearViewportWindow | null = null;
+    const visibleListeners = new Set<() => void>();
     let layoutRevision = 0;
     let contentWidth = 0;
     let contentHeight = 0;
+    let webOrigin: Readonly<{ node: unknown; measurement: ReturnType<typeof measureInWindow> }> | undefined;
+    const measureOrigin = (node: unknown) => {
+        if (Platform.OS !== 'web') return measureInWindow(node);
+        if (webOrigin && webOrigin.node === node) return webOrigin.measurement;
+        const batch = { node, measurement: measureInWindow(node) };
+        webOrigin = batch;
+        // Shell attachments and layout listeners read synchronously in one batch.
+        // Release the window-space origin before later independent measurements.
+        queueMicrotask(() => {
+            if (webOrigin === batch) webOrigin = undefined;
+        });
+        return batch.measurement;
+    };
     const invalidateLayout = () => {
+        webOrigin = undefined;
         layoutRevision++;
         for (const listener of [...listeners]) listener();
     };
@@ -101,14 +122,36 @@ export function createNearViewportTracker(input: Readonly<{
         window = resolveNearViewportWindow({ windowTopOffset, viewportHeight, quantum: input.quantum, overscan: input.overscan });
         for (const listener of [...listeners]) listener();
     };
+    const updateVisible = (nextTop: number, nextHeight: number, measured = visibleWindow !== null) => {
+        visibleTopOffset = nextTop;
+        const next = measured && nextHeight > 0 ? { top: nextTop, bottom: nextTop + nextHeight } : null;
+        if (visibleWindow?.top === next?.top && visibleWindow?.bottom === next?.bottom) return;
+        visibleWindow = next;
+        for (const listener of [...visibleListeners]) listener();
+    };
     return {
-        onScroll: (event) => update(quantizeScrollOffset(event.nativeEvent.contentOffset[input.axis ?? 'y'], input.quantum), viewportHeight),
-        onLayout: (event) => update(windowTopOffset, input.axis === 'x' ? event.nativeEvent.layout.width : event.nativeEvent.layout.height),
+        onScroll: (event) => {
+            webOrigin = undefined;
+            const offset = (event.nativeEvent as NativeScrollEvent).contentOffset[input.axis ?? 'y'];
+            updateVisible(offset, viewportHeight);
+            update(quantizeScrollOffset(offset, input.quantum), viewportHeight);
+        },
+        onLayout: (event) => {
+            webOrigin = undefined;
+            const height = input.axis === 'x' ? event.nativeEvent.layout.width : event.nativeEvent.layout.height;
+            updateVisible(visibleTopOffset, height, true);
+            update(windowTopOffset, height);
+        },
         subscribe: (listener) => {
             listeners.add(listener);
             return () => { listeners.delete(listener); };
         },
         getWindow: () => window,
+        getVisibleWindow: () => visibleWindow,
+        subscribeVisibleWindow: listener => {
+            visibleListeners.add(listener);
+            return () => { visibleListeners.delete(listener); };
+        },
         getLayoutRevision: () => layoutRevision,
         invalidateLayout,
         onContentSizeChange: (width, height) => {
@@ -119,7 +162,7 @@ export function createNearViewportTracker(input: Readonly<{
         measureSpan: async node => {
             const contentNode = input.readContentNode?.();
             if (!node || !contentNode) return null;
-            const [rect, content] = await Promise.all([measureInWindow(node), measureInWindow(contentNode)]);
+            const [rect, content] = await Promise.all([measureInWindow(node), measureOrigin(contentNode)]);
             if (!rect || !content || input.readContentNode?.() !== contentNode) return null;
             return input.axis === 'x' ? { top: rect.x - content.x, height: rect.width }
                 : { top: rect.y - content.y, height: rect.height };
@@ -135,10 +178,15 @@ export function createNearViewportTracker(input: Readonly<{
 const subscribeWithoutScrollHost = () => () => {};
 
 /** Plugin pages and Project ItemLists attach the incumbent policy to their physical content. */
-export function createScrollViewNearViewportTracker(scrollRef: React.RefObject<unknown>, horizontal: boolean): PluginUiScrollActivityTracker {
+export function createScrollViewNearViewportTracker(
+    scrollRef: React.RefObject<unknown>,
+    horizontal: boolean,
+    options?: Readonly<{ overscan?: boolean; initialViewportHeight?: number; quantum?: number }>,
+): PluginUiScrollActivityTracker {
     const tracker = createNearViewportTracker({
-        quantum: PAGE_ROW_TOUCH_MIN_HEIGHT_PX,
-        initialViewportHeight: Dimensions.get('window')[horizontal ? 'width' : 'height'],
+        quantum: options?.quantum ?? PAGE_ROW_TOUCH_MIN_HEIGHT_PX,
+        initialViewportHeight: options?.initialViewportHeight ?? Dimensions.get('window')[horizontal ? 'width' : 'height'],
+        overscan: options?.overscan,
         axis: horizontal ? 'x' : 'y',
         readContentNode: () => {
             const node = scrollRef.current;
@@ -151,7 +199,6 @@ export function createScrollViewNearViewportTracker(scrollRef: React.RefObject<u
     });
     return {
         ...tracker,
-        onScroll: event => tracker.onScroll(event as NativeSyntheticEvent<NativeScrollEvent>),
         scrollToOffset: offset => {
             const node = scrollRef.current;
             if (node && typeof node === 'object' && 'scrollTo' in node && typeof node.scrollTo === 'function') {
@@ -161,10 +208,95 @@ export function createScrollViewNearViewportTracker(scrollRef: React.RefObject<u
     };
 }
 
-export function useIsNearViewport(tracker: Pick<NearViewportTracker, 'subscribe' | 'getWindow'> | null, span: NearViewportSpan | null): boolean {
+/**
+ * A host whose tracker follows only the visible window (`overscan: false`, for live demand) can still build
+ * ahead of it by the same prebuild rule the overscanning hosts use: one viewport above, two below.
+ */
+export function readNearViewportBuildWindow(tracker: Pick<NearViewportTracker, 'getWindow'> | null, overscan: boolean): NearViewportWindow | null {
+    const window = tracker?.getWindow() ?? null;
+    if (!overscan || window === null) return window;
+    return resolveNearViewportWindow({ windowTopOffset: window.top, viewportHeight: window.bottom - window.top, quantum: PAGE_ROW_TOUCH_MIN_HEIGHT_PX });
+}
+
+type NearViewportPlacement = 'near' | 'far' | 'unmeasured';
+function readNearViewportPlacement(tracker: Pick<NearViewportTracker, 'getWindow'> | null, span: NearViewportSpan | null, measuredViewport: boolean, overscan: boolean): NearViewportPlacement {
+    if (tracker === null) return 'near';
+    const window = readNearViewportBuildWindow(tracker, overscan);
+    if (span === null) return 'unmeasured';
+    if (window === null) return measuredViewport ? 'unmeasured' : 'near';
+    return isSpanNearViewport(window, span) ? 'near' : 'far';
+}
+
+function useNearViewportPlacement(tracker: Pick<NearViewportTracker, 'subscribe' | 'getWindow'> | null, span: NearViewportSpan | null, measuredViewport = false, overscan = false) {
     const read = React.useCallback(
-        () => tracker === null || (span !== null && isSpanNearViewport(tracker.getWindow(), span)),
-        [span, tracker],
+        () => readNearViewportPlacement(tracker, span, measuredViewport, overscan),
+        [span, tracker, measuredViewport, overscan],
     );
     return React.useSyncExternalStore(tracker?.subscribe ?? subscribeWithoutScrollHost, read, read);
+}
+
+export function useIsNearViewport(tracker: Pick<NearViewportTracker, 'subscribe' | 'getWindow'> | null, span: NearViewportSpan | null): boolean {
+    return useNearViewportPlacement(tracker, span) === 'near';
+}
+
+/** Measure a retained shell once per layout change; only its viewport eligibility drives renders. */
+export function useMeasuredNearViewport(
+    tracker: Pick<NearViewportTracker, 'subscribe' | 'getWindow' | 'measureSpan' | 'getLayoutRevision'> | null,
+    nodeRef: React.RefObject<unknown>,
+    focused: boolean,
+    instanceId: string,
+    /** Build ahead of a visible-window tracker by the prebuild rule (`readNearViewportBuildWindow`). */
+    overscan = false,
+    estimatedTop?: number,
+): Readonly<{ near: boolean; measured: boolean; measure: () => void }> {
+    const latestMeasurement = React.useRef<Promise<NearViewportSpan | null> | null>(null);
+    // The measured place is not rendered: only the placement it decides is. Re-measures after a layout change
+    // (rows above moving) publish to the placement read, so the reader renders only when near/far flips.
+    const span = React.useRef<NearViewportSpan | null>(null);
+    const [spanListeners] = React.useState(() => new Set<() => void>());
+    const subscribe = React.useCallback((listener: () => void) => {
+        spanListeners.add(listener);
+        const unsubscribe = tracker?.subscribe(listener);
+        return () => { spanListeners.delete(listener); unsubscribe?.(); };
+    }, [spanListeners, tracker]);
+    const read = React.useCallback(() => {
+        const placement = readNearViewportPlacement(tracker, span.current, true, overscan);
+        if (placement !== 'unmeasured' || estimatedTop === undefined) return placement;
+        return isSpanNearViewport(readNearViewportBuildWindow(tracker, overscan), { top: estimatedTop })
+            ? 'estimated-near' : 'estimated-far';
+    }, [tracker, overscan, estimatedTop]);
+    const placement = React.useSyncExternalStore(subscribe, read, read);
+    // A hidden retained page has no geometry (display: none): its place is what it last presented, and
+    // it is measured again on the render that presents it.
+    const presented = useLayoutPresentationActive();
+    const measure = React.useCallback(() => {
+        if (!tracker || !presented) return;
+        const node = nodeRef.current;
+        const measurement = tracker.measureSpan(node);
+        latestMeasurement.current = measurement;
+        void measurement.then(next => {
+            if (latestMeasurement.current !== measurement || nodeRef.current !== node) return;
+            const current = span.current;
+            if (current?.top === next?.top && current?.height === next?.height) return;
+            span.current = next;
+            for (const listener of [...spanListeners]) listener();
+        });
+    }, [nodeRef, presented, spanListeners, tracker]);
+    React.useEffect(() => {
+        if (!tracker || !presented) return;
+        let revision = tracker.getLayoutRevision();
+        measure();
+        const unsubscribe = tracker.subscribe(() => {
+            const next = tracker.getLayoutRevision();
+            if (next === revision) return;
+            revision = next;
+            measure();
+        });
+        return () => { unsubscribe(); latestMeasurement.current = null; };
+    }, [measure, tracker, focused, instanceId, presented]);
+    return {
+        near: placement === 'near' || placement === 'estimated-near',
+        measured: placement === 'near' || placement === 'far',
+        measure,
+    };
 }

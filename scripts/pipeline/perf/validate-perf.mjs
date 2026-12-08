@@ -6,6 +6,9 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { createRequire } from 'node:module';
+import { alternatingPairOrder } from '../../../apps/stack/scripts/perf/paired-ab.mjs';
+
+import { validationJourneys as journeys } from '../../../apps/stack/scripts/perf/journeys/registry.mjs';
 
 const repo = fileURLToPath(new URL('../../../', import.meta.url));
 export async function loadPerfBaselineResults(directory, expectedSha) {
@@ -36,31 +39,23 @@ export async function loadPerfBaselineResults(directory, expectedSha) {
   if (size !== undefined && (!Number.isSafeInteger(size.bytes) || size.bytes < 0)) throw new Error('Invalid baseline bundle size');
   return { bundles, source: report.sources.candidate, bundleSize: size };
 }
-const journeys = [
-  { journey: 'J1', cache: 'cold', question: 'How much work is required to restore into a populated Home?' },
-  { journey: 'J1', cache: 'warm', question: 'Does an authenticated Home reload perform more work?' },
-  { journey: 'J13', cache: 'warm', question: 'Does a settled Home create work with no named consumer?' },
-  { journey: 'J4-stream', cache: 'warm', question: 'Does another Session streaming invalidate unrelated mounted content?' },
-  { journey: 'J5', cache: 'warm', question: 'How much work is required to open New Session?' },
-  { journey: 'J14', cache: 'warm', question: 'Does one approval settle its exact Inbox item?' },
-  { journey: 'Stop', cache: 'warm', question: 'Does Stop reach and settle the actual Session lifecycle owner?' },
-];
-
 export function resolvePerfValidationPlan({ baselineRef, candidateRef, out, repeats = 5, profile = 'full', candidateOnly = false, baselineResultsDir } = {}) {
   if (typeof baselineRef !== 'string' || !baselineRef.trim() || baselineRef.startsWith('-')) throw new Error('An explicit --baseline-ref is required');
   if (candidateRef !== undefined && (!candidateRef.trim() || candidateRef.startsWith('-'))) throw new Error('Invalid candidate ref');
   if (!Number.isSafeInteger(repeats) || repeats < 5) throw new Error('At least five timing repeats are required by the capture owner');
   if (!['pr', 'full'].includes(profile)) throw new Error('--profile must be pr or full');
   if (candidateOnly && baselineResultsDir) throw new Error('--candidate-only and --baseline-results-dir are mutually exclusive');
-  const selected = profile === 'pr' ? journeys.filter(row => row.journey === 'J1' && row.cache === 'warm' || row.journey === 'J4-stream') : journeys;
+  const selected = profile === 'pr' ? journeys.filter(row => row.pr) : journeys;
   const runs = [];
-  for (const scenario of selected) for (const mode of profile === 'full' && scenario.journey === 'J1' ? ['counts', 'timing'] : ['counts']) {
-    for (let repeat = 0; repeat < (mode === 'timing' ? repeats : 1); repeat++) {
+  for (const scenario of selected) for (const mode of profile === 'full' && scenario.timing ? ['counts', 'timing'] : ['counts']) {
+    // Two complete J4 captures are the minimum that observes a base range.
+    const captures = mode === 'timing' ? repeats : scenario.countRepeats ?? 1;
+    for (let repeat = 0; repeat < captures; repeat++) {
       const pairId = `${scenario.journey}-${scenario.cache}-${mode}-${repeat}`;
       // Alternate AB / BA on this process's host; separate jobs are not pairs.
-      for (const side of repeat % 2 ? ['candidate', 'baseline'] : ['baseline', 'candidate']) {
+      for (const side of alternatingPairOrder(repeat, 'baseline', 'candidate')) {
         if (side === 'baseline' && (candidateOnly || baselineResultsDir)) continue;
-        runs.push({ ...scenario, mode, repeat, pairId, side });
+        runs.push({ journey: scenario.journey, cache: scenario.cache, question: scenario.question, mode, repeat, pairId, side });
       }
     }
   }
@@ -108,7 +103,7 @@ export async function capturePerfSourceBasis({ source, captured, signal }) {
   try {
     [sha, dirty] = await Promise.all([
       command('git', ['rev-parse', 'HEAD'], { cwd: source, capture: true, signal }),
-      command('git', ['status', '--porcelain'], { cwd: source, capture: true, signal }).then(Boolean),
+      command('git', ['--no-optional-locks', 'status', '--porcelain'], { cwd: source, capture: true, signal }).then(Boolean),
     ]);
   } catch {
     signal?.throwIfAborted();
@@ -132,6 +127,10 @@ async function withBasis({ ref, directory, label, scratch, signal }, consume) {
 
 export async function preparePerfSourceDependencies(side, sourceDir, signal, owned) {
   if (!owned) throw new Error(`${side} dependencies unavailable; only a private comparison tree can be prepared automatically`);
+  // Exact Git worktrees omit the ignored Protocol compiler input. Derive it
+  // from the selected side before the finite workspace publishers use it.
+  const policyGenerator = join(sourceDir, 'packages/protocol/scripts/generate-embedded-feature-policies.mjs');
+  if (existsSync(policyGenerator)) await command(process.execPath, [policyGenerator], { cwd: sourceDir, signal });
   if (!existsSync(join(sourceDir, 'node_modules'))) {
     // Only the detached comparison basis is ours to prepare. The canonical
     // installer selects its declared package manager and dependency inputs.
@@ -149,6 +148,21 @@ export async function preparePerfSourceDependencies(side, sourceDir, signal, own
     await ensureWorkspacePackagesBuiltForComponent(join(sourceDir, component), {
       env: { ...process.env, CI: '1' }, signal, buildMode: 'strict',
     });
+  }
+  if (process.platform === 'linux') {
+    // The source materializer excludes native outputs. Build the real holder
+    // from each side's private Rust sources using the existing native owner.
+    try {
+      const { buildSessionHolder } = await import('../../../packages/iroh-native/scripts/build-node-addon.mjs');
+      await buildSessionHolder({
+        packageDir: join(sourceDir, 'packages/iroh-native'),
+        runCommand: (executable, args, options) => command(executable, args, { ...options, signal }),
+      });
+    } catch {
+      signal?.throwIfAborted();
+      // Host availability only affects the footprint observation.
+      process.stderr.write('Performance Session holder preparation unavailable; continuing performance capture.\n');
+    }
   }
 }
 

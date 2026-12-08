@@ -2,35 +2,48 @@ import * as React from 'react';
 import { ScrollView, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
-import type { UsageModelPriceOverridesV1 } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
+import type { UsageModelPriceCatalog, UsageModelPriceOverridesV1 } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
+import { UsageModelPriceReadResultSchema } from '@happier-dev/protocol/usage/usageModelPriceDelivery';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FieldItem } from '@/components/ui/forms/FieldItem';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
-import { ExpandableItem, ExpandableItemCaret } from '@/components/ui/lists/ExpandableItem';
+import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Item } from '@/components/ui/lists/Item';
+import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { ITEM_ROW_PADDING_HORIZONTAL } from '@/components/ui/lists/itemDensityMetrics';
-import { useResolvedItemDensity } from '@/components/ui/lists/useResolvedItemDensity';
+import { usePageRowMetrics, useResolvedItemDensity } from '@/components/ui/lists/useResolvedItemDensity';
 import { SelectionList } from '@/components/ui/selectionList/SelectionList';
 import { SelectionListFilterChip } from '@/components/ui/selectionList/SelectionListFilterChips';
 import { Text } from '@/components/ui/text/Text';
 import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
 import { Typography } from '@/constants/Typography';
 import { useSetting } from '@/sync/domains/state/storage';
-import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { USAGE_PRICE_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
+import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { resolveActionExecutionErrorMessage, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { formatUsageObservedAt } from '@/sync/domains/usage/usageCalendarPresentation';
 import {
   buildUsagePriceEditorModel,
+  buildUsagePriceSummary,
   createUsageModelPriceSettingsIntent,
   type UsagePriceEditorRow,
 } from '@/sync/domains/usage/usagePriceEditorModel';
 import { formatTokenCount, formatUsageCost } from '@/utils/format/usageNumbers';
 import { t } from '@/text';
 import { USAGE_SETTINGS } from '../usageSettings';
-import { usageDimensionLabel } from './usageBodyKit';
+import { usageDimensionLabel, useUsagePluginTheme } from './usageBodyKit';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
+import { ChartDatum, HappierProvenanceChip } from '@happier-dev/plugin-ui/presentation';
+import { usageCostBasisChipLabel, usageCostKindPhrase } from '@/sync/domains/usage/resolveUsageCostModeLabel';
 import { usePlanText } from './plans/UsagePlanParts';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
+import { useCurrentUiContextCommandBridge, useCurrentUiContextLocalCommands, type CurrentUiContextCommandInvocation } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+
+import { projectActionResultForCurrentUiCommand } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
+import { usageCostBasisChipStyles } from './usageBodyReadingRoom';
 
 type RateField = 'input' | 'output' | 'cacheRead' | 'cacheWrite';
 const RATE_FIELDS: readonly RateField[] = [
@@ -52,6 +65,9 @@ const RATE_TITLE = {
   cacheWrite: 'usage.board.page.priceCacheWrite',
 } as const;
 
+/** The price sheet's scroll height; the rows it can show at once draw with the sheet. */
+const USAGE_MODEL_PRICES_SHEET_MAX_HEIGHT_PX = 640;
+
 /**
  * The model prices behind every API-equivalent figure (U10): where they come from and how old they
  * are, which models have none, and a per-model "Set price", "Price as…" and "Reset". Every edit is
@@ -60,17 +76,32 @@ const RATE_TITLE = {
  */
 export function UsageModelPricesEditor(props: Readonly<{ slice: UsageQueryResultSlice; serverId: string; testID: string }>) {
   const overrides = useSetting('usageModelPriceOverridesV1');
-  const model = React.useMemo(() => buildUsagePriceEditorModel(props.slice, overrides), [props.slice, overrides]);
+  const [refreshedCatalog, setRefreshedCatalog] = React.useState<UsageModelPriceCatalog>();
+  // The opening commit draws only the rows the sheet can show; the rest follow in React's deferred, interruptible render,
+  // so the sheet's entrance never waits on rows below its fold, and no row the reader can see is ever a placeholder (R138).
+  const firstScreen = Math.ceil(USAGE_MODEL_PRICES_SHEET_MAX_HEIGHT_PX / usePageRowMetrics().minHeightPx);
+  const model = React.useMemo(() => buildUsagePriceEditorModel(props.slice, overrides, refreshedCatalog), [props.slice, overrides, refreshedCatalog]);
   const rows = React.useMemo(() => [...model.rows].filter(row => row.modelId !== null)
     // What needs a decision first: unpriced, then the viewer's own prices, then the catalog.
     .sort((left, right) => rank(left) - rank(right)), [model.rows]);
+  const mounted = React.useDeferredValue(rows.length, Math.min(rows.length, firstScreen));
+  const rowInset = useModelPriceRowInset();
   return (
     <View style={styles.body} testID={props.testID}>
-      <UsagePriceProvenance provenance={model.provenance} serverId={props.serverId} testID={`${props.testID}.provenance`} />
+      <UsagePriceProvenance provenance={model.provenance} onCatalog={setRefreshedCatalog}
+        serverId={props.serverId} testID={`${props.testID}.provenance`} />
+      {/* A read that recorded no model yet: say where models come from, so Refresh is not read as the way to get them. */}
+      {rows.length === 0 && props.slice.accounting ? <View style={rowInset}>
+        <SurfaceStateCard testID={`${props.testID}.empty`} kind="empty" layout="inline"
+          title={t('usage.board.page.pricesEmptyTitle')} reason={t('usage.board.page.pricesEmptyReason')} />
+      </View> : null}
       <View style={styles.rows}>
-        {rows.map((row, index) => <UsageModelPriceRow key={row.modelId!} row={row} overrides={overrides}
+        {rows.slice(0, mounted).map((row, index) => <UsageModelPriceRow key={row.modelId!} row={row} overrides={overrides}
           mappingTargets={model.mappingTargets} serverId={props.serverId} last={index === rows.length - 1}
           testID={`${props.testID}.model.${row.modelId}`} />)}
+        {/* Below the fold until the deferred render lands: the rows' room is held so the sheet never resizes. */}
+        {mounted < rows.length ? <ItemLoadStateRows testID={`${props.testID}.rowsBelowFold`} state={{ kind: 'loading' }}
+          rows={rows.length - mounted} lines={2} showDivider={false} accessibilityLabel={t('usage.board.page.pricesTitle')} /> : null}
       </View>
     </View>
   );
@@ -80,28 +111,88 @@ export function UsageModelPricesEditor(props: Readonly<{ slice: UsageQueryResult
  * One quiet line under the money facts: whose prices, how old, how many models have none, and the
  * editor behind it. The editor opens as a sheet so any widget size keeps its facts whole.
  */
-export function UsageModelPricesLine(props: Readonly<{ slice: UsageQueryResultSlice; serverId: string; testID: string }>) {
+export function UsageModelPricesLine(props: Readonly<{
+  slice: UsageQueryResultSlice;
+  serverId: string;
+  testID: string;
+  /**
+   * The lead figure's `UsageCostBasisChip`, which says the price date and the unpriced models when pressed: it stands
+   * in place of the line's own words, beside the editor.
+   */
+  basis?: React.ReactNode;
+}>) {
   const text = usePlanText();
   const overrides = useSetting('usageModelPriceOverridesV1');
-  const model = React.useMemo(() => buildUsagePriceEditorModel(props.slice, overrides), [props.slice, overrides]);
-  const unpriced = model.rows.filter(row => row.modelId !== null && row.effectivePrice === null).length;
-  const asOf = t('usage.board.page.pricesAsOf', { date: formatUsageObservedAt(model.provenance.asOfMs) });
-  const open = () => openUsageModelPrices(props.slice, props.serverId, props.testID);
+  const { unpriced, provenance } = React.useMemo(() => buildUsagePriceSummary(props.slice, overrides), [props.slice, overrides]);
+  const asOf = t('usage.board.page.pricesAsOf', { date: formatUsageObservedAt(provenance.asOfMs) });
+  const open = useUsageModelPricesOpener(props.slice, props.serverId, props.testID);
   return (
     <View style={styles.provenance} testID={props.testID}>
-      <Text style={[styles.quiet, text.detail, styles.grow]} numberOfLines={1}>
+      {/* On a phone "8 models without a price" wraps under the source line instead of being cut off. It stays ink: the
+          editor beside it is the next step, and the Unpriced card already says those tokens are never $0 (clarity #21).
+          No line cap: beside the button at 390 a dated source line took both lines and cut the count again (C93-13). */}
+      {props.basis ? <View style={styles.grow}>{props.basis}</View> : <Text style={[styles.quiet, text.detail, styles.grow]}>
         {asOf}
-        {unpriced ? <Text style={styles.attention}>{` · ${t('usage.board.page.pricesUnpriced', { count: unpriced })}`}</Text> : null}
-      </Text>
+        {unpriced ? ` · ${t('usage.board.page.pricesUnpriced', { count: unpriced })}` : null}
+      </Text>}
       <RoundButton size="small" display="secondary" title={t('usage.board.page.pricesTitle')}
         testID={`${props.testID}.open`} onPress={open} />
     </View>
   );
 }
 
+/**
+ * The money basis of a view's lead figure, said once as a chip beside it (design clarity 1203 §3.3, lab kitstates
+ * "Basis chips"). Pressed or hovered, it says what the basis means, which prices made it and what they could not price,
+ * so no other card in the view repeats "not your bill".
+ */
+export function UsageCostBasisChip(props: Readonly<{
+  slice: UsageQueryResultSlice;
+  kind: string;
+  appCalls: boolean;
+  /** The figure the chip qualifies, as shown ("at least $41.76"). */
+  figure: string;
+  /** The tokens this money was counted on, already worded ("12.5M tokens with a current price"). */
+  pricedTokens?: string | null;
+  /** A fact beside the lead is money at API prices, so the chip says whose prices and how old even when the lead is not. */
+  pricesBehind?: boolean;
+  /** The view's caveats about the figures beside the lead, each its own line under the basis (81 R10). */
+  notes?: readonly string[];
+  testID: string;
+}>) {
+  const overrides = useSetting('usageModelPriceOverridesV1');
+  const { unpriced, provenance } = React.useMemo(() => buildUsagePriceSummary(props.slice, overrides), [props.slice, overrides]);
+  // Usage hands plugin-ui its theme explicitly (`useUsagePluginTheme`), so the chip reads the same roles from it.
+  const theme = useUsagePluginTheme();
+  const colors = React.useMemo(() => ({ foreground: theme.colors.secondaryText, background: theme.colors.canvas,
+    border: theme.colors.divider, focus: theme.colors.focus }), [theme]);
+  const meaning = usageCostKindPhrase(props.kind, props.appCalls);
+  const apiPriced = props.kind === 'api_equivalent';
+  // The chip's short word beside the money; the whole basis, in sentence case, titles its Details (82 #5, #15).
+  const label = usageCostBasisChipLabel(props.kind, props.appCalls);
+  const title = meaning.charAt(0).toUpperCase() + meaning.slice(1);
+  const priced = apiPriced || props.pricesBehind === true;
+  const subtitle = [[props.pricedTokens,
+    priced ? t('usage.board.page.pricesAsOf', { date: formatUsageObservedAt(provenance.asOfMs) }) : null,
+    priced && unpriced ? t('usage.board.page.pricesUnpriced', { count: unpriced }) : null].filter(Boolean).join(' · '),
+    ...(props.notes ?? [])].filter(Boolean).join('\n');
+  const accessibilityLabel = [title, subtitle].filter(Boolean).join(', ');
+  // The tooltip's trigger fills its parent: a box of the chip's own width keeps the chip, and the tooltip it anchors, on
+  // the chip rather than across the row.
+  return <View style={usageCostBasisChipStyles.chip}>
+    <ChartDatum testID={`${props.testID}.detail`} datum={{ label: title, value: props.figure, subtitle, accessibilityLabel }}
+      renderTrigger={(interaction) => <HappierProvenanceChip label={label} accessibilityLabel={accessibilityLabel} colors={colors}
+        // Core passes its own scaled caption, as the badge allows, so the chip needs no plugin-ui text environment.
+        labelContent={<Text style={[usageCostBasisChipStyles.text, { color: colors.foreground }]}>{label}</Text>}
+        testID={props.testID} onPress={interaction.onPress} />}>{null}</ChartDatum>
+  </View>;
+}
+
 /** The one way into the price editor, from the facts line and from the Cost facts ⋯ menu. */
-function openUsageModelPrices(slice: UsageQueryResultSlice, serverId: string, testID: string): void {
+function openUsageModelPrices(slice: UsageQueryResultSlice, serverId: string, testID: string,
+  commandBridge: ReturnType<typeof useCurrentUiContextCommandBridge>): void {
   Modal.show({
+    commandBridge,
     component: UsageModelPricesSheet,
     props: { slice, serverId, testID: `${testID}.editor` },
     chrome: { kind: 'card', material: 'solid', title: t('usage.board.page.pricesTitle'), phonePresentation: 'sheet',
@@ -109,17 +200,23 @@ function openUsageModelPrices(slice: UsageQueryResultSlice, serverId: string, te
   });
 }
 
+function useUsageModelPricesOpener(slice: UsageQueryResultSlice | null, serverId: string, testID: string) {
+  const bridge = useCurrentUiContextCommandBridge();
+  const commands = useCurrentUiContextLocalCommands(slice ? [{ key: 'open', title: t('usage.board.page.pricesTitle'),
+    invoke: () => { openUsageModelPrices(slice, serverId, testID, bridge); return true; } }] : []);
+  return React.useCallback(() => { void commands.invoke('open'); }, [commands.invoke]);
+}
+
 /** The Cost facts ⋯ entry; any widget size reaches the editor even when the line has no room. */
 export function useUsageModelPricesAction(slice: UsageQueryResultSlice | null, serverId: string, testID: string): ItemAction | null {
-  const latest = React.useRef(slice);
-  latest.current = slice;
+  const open = useUsageModelPricesOpener(slice, serverId, `${testID}.prices`);
   const available = slice !== null;
   return React.useMemo(() => available ? {
     id: 'usageModelPrices',
     title: t('usage.board.page.pricesTitle'),
     icon: 'currency-dollar',
-    onPress: () => { if (latest.current) openUsageModelPrices(latest.current, serverId, `${testID}.prices`); },
-  } : null, [available, serverId, testID]);
+    onPress: open,
+  } : null, [available, open]);
 }
 
 function UsageModelPricesSheet(props: Readonly<{ slice: UsageQueryResultSlice; serverId: string; testID: string }> & CustomModalInjectedProps) {
@@ -144,44 +241,54 @@ function rank(row: UsagePriceEditorRow): number {
 function UsagePriceProvenance(
   props: Readonly<{
     provenance: ReturnType<typeof buildUsagePriceEditorModel>['provenance'];
+    onCatalog: (catalog: UsageModelPriceCatalog) => void;
     serverId: string;
     testID: string;
   }>,
 ) {
   const text = usePlanText();
   const rowInset = useModelPriceRowInset();
-  const [state, setState] = React.useState<'idle' | 'refreshing' | 'failed'>(
-    'idle',
-  );
+  const [state, setState] = React.useState<'idle' | 'refreshing' | { failureMessage: string }>('idle');
+  const refreshInFlight = React.useRef(false);
+  const fallback = t('usage.board.page.pricesFetchFailed');
   const note =
     props.provenance.fetchStatus === 'disabled'
       ? t('usage.board.page.pricesFetchDisabled')
-      : props.provenance.fetchStatus === 'error' || state === 'failed'
-        ? t('usage.board.page.pricesFetchFailed')
-        : null;
-  const refresh = async () => {
-    const lifetime = captureActiveServerAccountScopeLifetime();
-    if (!lifetime?.isCurrent() || lifetime.scope.serverId !== props.serverId)
-      return;
-    setState('refreshing');
-    try {
-      const { createDefaultActionExecutor } =
-        await import('@/sync/ops/actions/defaultActionExecutor');
-      const executed = await createDefaultActionExecutor().execute(
-        'usage.prices.refresh',
-        {},
-        {
-          surface: 'ui',
-          actionCaller: { kind: 'host' },
-          serverId: lifetime.scope.serverId,
-          expectedAccountId: lifetime.scope.accountId,
-        },
-      );
-      if (lifetime.isCurrent()) setState(executed.ok ? 'idle' : 'failed');
-    } catch {
-      if (lifetime.isCurrent()) setState('failed');
-    }
-  };
+      : typeof state === 'object'
+        ? state.failureMessage
+        : props.provenance.fetchStatus === 'error' ? fallback : null;
+  const execution = useMountedActionExecution(props.serverId);
+  const refreshTitle = t('usage.board.page.pricesRefresh');
+  const refresh = useCurrentUiContextLocalCommands(props.provenance.fetchStatus === 'disabled' ? [] : [{
+    key: 'refresh',
+    title: refreshTitle,
+    invoke: async (_input, _context, invocation) => {
+      if (!execution.isCurrent()) return false;
+      if (refreshInFlight.current) return projectActionResultForCurrentUiCommand({
+        ok: false, errorCode: 'action_in_progress', error: 'action_in_progress',
+      });
+      refreshInFlight.current = true;
+      setState('refreshing');
+      try {
+        const result = await invocation.execute(execution, USAGE_PRICE_ACTION_IDS.refresh, {});
+        if (execution.isCurrent()) {
+          if (result.ok) {
+            const delivered = UsageModelPriceReadResultSchema.parse(result.result);
+            if ('models' in delivered) props.onCatalog(delivered);
+          }
+          setState(result.ok || isActionApprovalDeclinedErrorCode(result.errorCode)
+            ? 'idle'
+            : { failureMessage: resolveActionExecutionFailureMessage(result, fallback) ?? fallback });
+        }
+        return projectActionResultForCurrentUiCommand(result);
+      } catch (error) {
+        if (execution.isCurrent()) setState({ failureMessage: resolveActionExecutionErrorMessage(error, fallback) });
+        return false;
+      } finally {
+        refreshInFlight.current = false;
+      }
+    },
+  }], { foregroundOverlay: true, unbound: 'local' });
   return (
     <View style={[styles.provenance, rowInset]}>
       <Text style={[styles.quiet, text.detail, styles.grow]}>
@@ -191,13 +298,11 @@ function UsagePriceProvenance(
         <RoundButton
           size="small"
           display="inverted"
-          title={t('usage.board.page.pricesRefresh')}
+          title={refreshTitle}
           loading={state === 'refreshing'}
           disabled={state === 'refreshing'}
           testID={`${props.testID}.refresh`}
-          onPress={() => {
-            void refresh();
-          }}
+          onPress={() => { void refresh.invoke('refresh'); }}
         />
       )}
     </View>
@@ -209,7 +314,7 @@ function UsagePriceProvenance(
  * the rates in the tabular column. The row opens in place to change them — rates, Price as… and Reset
  * live there, not as buttons repeated on every row.
  */
-function UsageModelPriceRow(
+const UsageModelPriceRow = React.memo(function UsageModelPriceRow(
   props: Readonly<{
     row: UsagePriceEditorRow;
     overrides: UsageModelPriceOverridesV1;
@@ -223,7 +328,10 @@ function UsageModelPriceRow(
   const { setSetting } = useSettingActionFeedback({ serverId: props.serverId });
   const [expanded, setExpanded] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
-  const write = async (override: UsageModelPriceOverridesV1[string] | null) => {
+  const disclosure = useCurrentUiContextLocalCommands([{ key: 'toggle',
+    title: `${modelId}: ${t(expanded ? 'usage.showLess' : 'common.details')}`,
+    invoke: () => { setExpanded(value => !value); return true; } }], { foregroundOverlay: true });
+  const write = async (override: UsageModelPriceOverridesV1[string] | null, invocation?: CurrentUiContextCommandInvocation) => {
     setBusy(true);
     try {
       const intent = createUsageModelPriceSettingsIntent(props.overrides, {
@@ -233,6 +341,7 @@ function UsageModelPriceRow(
       const accepted = await setSetting(
         USAGE_SETTINGS.settings.modelPrices,
         intent.input.value,
+        { invocation },
       );
       if (accepted) setExpanded(false);
     } finally {
@@ -240,10 +349,7 @@ function UsageModelPriceRow(
     }
   };
   const price = props.row.effectivePrice;
-  const unpricedTokens = props.row.unpricedContributions.reduce(
-    (sum, row) => sum + row.tokens.total,
-    0,
-  );
+  const unpricedTokens = props.row.unpricedTokens;
   const source =
     price === null
       ? t('usage.board.page.priceNone')
@@ -254,37 +360,39 @@ function UsageModelPriceRow(
         : price.source === 'override'
           ? t('usage.board.page.priceYours')
           : t('usage.board.page.priceCatalog');
+  const coverage = unpricedTokens === null || unpricedTokens > 0
+    ? [price && t('usage.board.page.costRowPartUnpriced'), formatTokenCount(unpricedTokens)].filter(Boolean).join(' · ')
+    : null;
   return (
     <ExpandableItem
       testID={props.testID}
       expanded={expanded}
-      onExpandedChange={setExpanded}
+      onExpandedChange={() => { void disclosure.invoke('toggle'); }}
       showDivider={!props.last}
       header={(state) => (
         <Item
           {...state.headerProps}
           testID={`${props.testID}.set`}
           title={usageDimensionLabel('model', modelId)}
-          subtitle={price === null && unpricedTokens > 0 ? `${source} · ${formatTokenCount(unpricedTokens)}` : source}
+          subtitle={coverage ? `${source} · ${coverage}` : source}
           {...(price === null ? { subtitleLeading: <View style={collectionListStyles.troubleDot} /> } : {})}
           {...(price ? { detail: t('usage.board.page.priceRates', {
             input: formatUsageCost(price.rates.inputUsdPerMillion, 'USD'),
             output: formatUsageCost(price.rates.outputUsdPerMillion, 'USD'),
           }), detailStyle: styles.rates } : {})}
-          rightElement={<ExpandableItemCaret expanded={state.expanded} />}
-          showChevron={false}
         />
       )}
     >
       <UsageModelPriceFields
+        active={expanded}
         row={props.row}
         modelId={modelId}
         mappingTargets={props.mappingTargets}
         busy={busy}
         testID={props.testID}
         onCancel={() => setExpanded(false)}
-        onMap={(target) => {
-          void write({ kind: 'map', modelId: target });
+        onMap={async (target, invocation) => {
+          await write({ kind: 'map', modelId: target }, invocation);
         }}
         {...(props.row.override ? { onReset: () => { void write(null); } } : {})}
         onSave={(rates) => {
@@ -293,7 +401,7 @@ function UsageModelPriceRow(
       />
     </ExpandableItem>
   );
-}
+});
 
 /**
  * The open row: four rates in $ per million tokens (input and output needed, cache rates optional),
@@ -301,13 +409,14 @@ function UsageModelPriceRow(
  */
 function UsageModelPriceFields(
   props: Readonly<{
+    active: boolean;
     row: UsagePriceEditorRow;
     modelId: string;
     mappingTargets: readonly string[];
     busy: boolean;
     testID: string;
     onCancel: () => void;
-    onMap: (target: string) => void;
+    onMap: (target: string, invocation?: CurrentUiContextCommandInvocation) => void | Promise<void>;
     onReset?: () => void;
     onSave: (rates: {
       inputUsdPerMillion: number;
@@ -348,6 +457,16 @@ function UsageModelPriceFields(
     ) &&
     parsed.input !== undefined &&
     parsed.output !== undefined;
+  const commands = useCurrentUiContextLocalCommands(props.active ? [
+    ...RATE_FIELDS.map(field => ({ key: field, title: `${props.modelId}: ${t(RATE_TITLE[field])}`,
+      invoke: (next: unknown) => {
+        if (typeof next !== 'string') return false;
+        setValues(current => ({ ...current, [field]: next }));
+        return true;
+      } })),
+    ...(!props.busy ? [{ key: 'cancel', title: `${props.modelId}: ${t('usage.board.page.priceCancel')}`,
+      invoke: () => { props.onCancel(); return true; } }] : []),
+  ] : [], { foregroundOverlay: true });
   return (
     <View style={[styles.fields, rowInset]}>
       <View style={styles.fieldRow}>
@@ -359,9 +478,7 @@ function UsageModelPriceFields(
               inputMode="decimal"
               keyboardType="decimal-pad"
               accessibilityLabel={`${t(RATE_TITLE[field])}, ${t('usage.board.page.priceUnit')}`}
-              onChangeText={(next) =>
-                setValues((current) => ({ ...current, [field]: next }))
-              }
+              onChangeText={next => { void commands.invoke(field, next); }}
             />
           </FieldItem>
         ))}
@@ -394,7 +511,7 @@ function UsageModelPriceFields(
           title={t('usage.board.page.priceCancel')}
           disabled={props.busy}
           testID={`${props.testID}.cancel`}
-          onPress={props.onCancel}
+          onPress={() => { void commands.invoke('cancel'); }}
         />
         <RoundButton
           size="small"
@@ -428,7 +545,7 @@ function UsageModelPriceMapChip(
     targets: readonly string[];
     disabled: boolean;
     testID: string;
-    onChoose: (target: string) => void;
+    onChoose: (target: string, invocation?: CurrentUiContextCommandInvocation) => void | Promise<void>;
   }>,
 ) {
   const options = React.useMemo(
@@ -440,6 +557,7 @@ function UsageModelPriceMapChip(
   );
   return (
     <SelectionListFilterChip
+      currentUiContextCommandScope={props.testID}
       filter={{
         id: 'map',
         label: t('usage.board.page.priceMap'),
@@ -448,6 +566,8 @@ function UsageModelPriceMapChip(
         renderPopoverContent: ({ close, maxHeight }) => (
           <SelectionList
             testID={`${props.testID}.list`}
+            currentUiContextCommandScope={`${props.testID}.filters`}
+            currentUiContextForegroundOverlay
             maxHeight={maxHeight}
             disableTransitions
             listAccessibilityLabel={t('usage.board.page.priceMap')}
@@ -456,9 +576,9 @@ function UsageModelPriceMapChip(
               inputPlaceholder: t('usage.board.page.priceSearchModels'),
               sections: [{ kind: 'static', id: 'targets', options }],
             }}
-            onSelect={(id: string) => {
+            onSelect={async (id, _option, callerContext, invocation) => {
+              await props.onChoose(id, invocation);
               close();
-              props.onChoose(id);
             }}
             onRequestClose={close}
           />
@@ -472,17 +592,13 @@ function UsageModelPriceMapChip(
 
 const styles = StyleSheet.create((theme) => ({
   body: { gap: theme.space.s4 },
-  sheet: { maxHeight: 640 },
+  sheet: { maxHeight: USAGE_MODEL_PRICES_SHEET_MAX_HEIGHT_PX },
   // The provenance line starts on the title's edge; the model rows carry their own row inset.
   sheetContent: { paddingBottom: theme.space.s16 },
   provenance: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12 },
   grow: { flex: 1, minWidth: 0 },
   rows: { gap: 0 },
   quiet: { ...Typography.default(), color: theme.colors.text.secondary },
-  attention: {
-    ...Typography.default(),
-    color: theme.colors.state.warning.foreground,
-  },
   rates: { fontVariant: ['tabular-nums'] },
   fields: { gap: theme.space.s10, paddingBottom: 14 },
   fieldRow: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s12 },

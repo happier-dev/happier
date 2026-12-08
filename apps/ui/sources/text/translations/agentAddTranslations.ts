@@ -5,7 +5,7 @@
 type Name = Readonly<{ name: string }>;
 type Machine = Readonly<{ machine: string }>;
 
-const en = {
+export const en = {
   title: 'Add an agent',
   browse: 'Browse agents',
   browseDescription: 'From the ACP Registry and Happier plugins.',
@@ -72,7 +72,7 @@ const en = {
       'No machine is online to download it now; each one installs it when a session first uses it.',
     trustTitle: "What you're trusting",
     trustBody: ({ name }: Name) =>
-      `${name} runs as a program on your machines, with your access to them.`,
+      `${name} runs as a program on your machines, with your access to them. The ACP Registry checks that it starts and offers sign-in, not what it does. It is not signed. Nothing downloads until you add it, and nothing runs until you start a session.`,
     checksumVerified: 'Checksum verified',
     checksumVerifiedBody:
       "Each machine checks its download against the registry's SHA-256 before anything runs.",
@@ -80,7 +80,6 @@ const en = {
     checkedByRegistry: 'Checked by the ACP Registry',
     checkedByRegistryBody:
       'The registry checks that it starts and offers sign-in. It is not signed.',
-    sourceAndLicence: 'Source and licence',
     installsTitle: 'What it installs',
     installsArchive: ({ file }: Readonly<{ file: string }>) => file,
     installsArchiveBody:
@@ -157,8 +156,8 @@ const en = {
     done: 'Done',
   },
   confirm: {
-    title: ({ name, version }: Readonly<{ name: string; version: string }>) =>
-      `Add ${name} ${version}?`,
+    title: ({ name, version }: Readonly<{ name: string; version?: string }>) =>
+      `Add ${name}${version ? ` ${version}` : ''}?`,
     now: ({ machines }: Readonly<{ machines: string }>) =>
       `Downloads now on ${machines}.`,
     firstUse: ({ machines }: Readonly<{ machines: string }>) =>
@@ -176,15 +175,4 @@ export type AgentAddTranslation = typeof en;
 
 export const agentAddTranslations = {
   en,
-  ca: en,
-  de: en,
-  es: en,
-  fr: en,
-  it: en,
-  ja: en,
-  pl: en,
-  pt: en,
-  ru: en,
-  zhHans: en,
-  zhHant: en,
 } as const;

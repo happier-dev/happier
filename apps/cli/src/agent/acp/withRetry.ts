@@ -1,6 +1,6 @@
-import { formatErrorForUi } from '@/ui/formatErrorForUi';
+import { readNativeStartupFailureDetail } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
 import { logger } from '@/ui/logger';
-import { createBackoff } from '@/utils/time';
+import { createBackoff, isRetryableError } from '@/utils/time';
 
 export type AcpRequestOperation =
   | 'Initialize'
@@ -45,7 +45,6 @@ export function createAcpRequestFailureLogRecord(params: Readonly<{
   requestErrorCode?: number;
   authenticationSetupFailure?: true;
 }> {
-  // JSON-RPC numeric codes are diagnostic metadata; provider messages/data may contain credentials.
   const code = readAcpRequestErrorCode(params.error);
   return Object.freeze({
     operation: params.operation,
@@ -74,18 +73,21 @@ export async function withRetry<T>(
     onRetry?: (attempt: number, error: Error) => void;
   },
 ): Promise<T> {
-  let failuresSoFar = 0;
-
   const backoff = createBackoff({
     minDelay: options.baseDelayMs,
     maxDelay: options.maxDelayMs,
     maxFailureCount: options.maxAttempts,
+    shouldRetry: (error: unknown) => {
+      const code = readAcpRequestErrorCode(error);
+      // JSON-RPC parse / invalid request / missing method / invalid params cannot change
+      // when the exact same initialize/authenticate request is sent again.
+      return isRetryableError(error) && code !== -32700 && code !== -32600 && code !== -32601 && code !== -32602;
+    },
     onError: (e: unknown, failuresCount: number) => {
-      failuresSoFar = failuresCount;
       const error =
         e instanceof Error
           ? e
-          : new Error(formatErrorForUi(e, { maxChars: 10_000 }), { cause: e });
+          : normalizeAcpRequestError(e);
 
       const attempt = failuresCount;
       logger.debug('[AcpBackend] Retrying ACP request after failure', {
@@ -109,6 +111,12 @@ export async function withRetry<T>(
     if (rawError instanceof Error) {
       throw rawError;
     }
-    throw new Error(formatErrorForUi(rawError, { maxChars: 10_000 }), { cause: rawError });
+    throw normalizeAcpRequestError(rawError);
   }
+}
+
+function normalizeAcpRequestError(error: unknown): Error {
+  const detail = readNativeStartupFailureDetail(error);
+  return Object.assign(new Error(detail.providerErrorMessage ?? 'ACP request failed'),
+    detail.providerErrorCode === undefined ? {} : { code: detail.providerErrorCode });
 }

@@ -1,18 +1,29 @@
 import {
     SessionAccessErrorCodeV1Schema,
+    SessionAccessGrantListSignInRefusalV1Schema,
     type SessionAccessErrorCodeV1,
 } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
+import { readTransientAvailabilityFailure, type TransientAvailabilityCode } from '@/utils/errors/transientAvailability';
 
 export class SessionAccessApiError extends Error {
-    constructor(readonly code: string, readonly status?: number) {
+    constructor(readonly code: string, readonly status?: number, readonly signInTeamId?: string) {
         super(code);
         this.name = 'SessionAccessApiError';
     }
 }
 
+export function createSessionAccessApiErrorFromResponse(payload: unknown, status: number): SessionAccessApiError {
+    const signIn = status === 403 ? SessionAccessGrantListSignInRefusalV1Schema.safeParse(payload) : null;
+    return new SessionAccessApiError(
+        readSessionAccessHttpFailureCode(payload, status), status, signIn?.success ? signIn.data.signInTeamId : undefined,
+    );
+}
+
 export type SessionAccessHttpFailureCode =
     | SessionAccessErrorCodeV1
+    | TransientAvailabilityCode
     | 'credential_scope_denied'
     | 'public_share_isolation_unavailable'
     | 'session_access_request_failed';
@@ -34,11 +45,15 @@ export function readSessionAccessHttpFailureCode(
 ): SessionAccessHttpFailureCode {
     const scopeDenial = readActionCredentialScopeDeniedHttpFailureV1(status, payload);
     if (scopeDenial) return scopeDenial.errorCode;
+    const rollback = readHomeDomainConfirmedRollbackV1(status, payload);
+    if (rollback) return rollback.code;
     const record = typeof payload === 'object' && payload !== null
         ? payload as Readonly<Record<string, unknown>>
         : {};
     if (status === 404 && record.error === 'not_found') return 'session_access_sharing_unavailable';
     if (record.error === 'public_share_isolation_unavailable') return 'public_share_isolation_unavailable';
+    const transient = status === 503 ? readTransientAvailabilityFailure(record.error) : null;
+    if (transient && transient.code !== 'database_transaction_conflict_exhausted') return transient.code;
     const code = SessionAccessErrorCodeV1Schema.safeParse(record.error);
     return code.success ? code.data : 'session_access_request_failed';
 }

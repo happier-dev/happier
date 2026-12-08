@@ -1,7 +1,10 @@
-import { MACHINE_WATCH_WINDOW_MS } from '@happier-dev/protocol/rpc/machineWatchWindow';
 import { projectLocalServiceMachineSummaryV1, type LocalServiceMachineSummaryV1 } from '@happier-dev/protocol/local/services/inventory/v1';
+import { LocalServiceLauncherSnapshotV1Schema, type LocalServiceLauncherScopeV1, type LocalServiceLauncherSnapshotV1 } from '@happier-dev/protocol/local/services/launcher/v1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import { createParkWatch, type ParkWatchResult } from '@/daemon/lifecycle/parkWatch';
+import { logger } from '@/ui/logger';
+import { getHostWorktreePortsOwner, type WorktreePortsOwner } from '@/workspaces/execution/worktreePorts';
 
 import type { LocalServiceInventoryLabelSource } from './labels';
 import type {
@@ -9,7 +12,10 @@ import type {
 } from './registry';
 import type { NormalizedLocalServiceInventorySnapshot } from './scanner';
 
-export type LocalServiceInventoryWatchResult = ParkWatchResult<NormalizedLocalServiceInventorySnapshot>;
+export type LocalServiceInventoryWatchResult = ParkWatchResult<NormalizedLocalServiceInventorySnapshot> & Readonly<{
+    /** The snapshot the caller holds (`sinceGeneratedAt`), when this owner still has it. */
+    base?: NormalizedLocalServiceInventorySnapshot;
+}>;
 
 export type LocalServiceInventoryRoutes = Readonly<{
     getSummary?(): LocalServiceMachineSummaryV1;
@@ -28,8 +34,19 @@ export type LocalServiceInventoryRoutes = Readonly<{
      */
     watchSnapshot(input?: Readonly<{
         sinceGeneratedAt?: number;
+        /** Retain producer demand until cancellation, across material value replies. */
+        observationOnly?: boolean;
+        launcherScopes?: readonly LocalServiceLauncherScopeV1[];
         signal?: AbortSignal;
     }>): Promise<LocalServiceInventoryWatchResult>;
+    /** The same parked owner, restricted to the caller's already-admitted launcher projection. */
+    watchLauncherSnapshot(input: Readonly<{
+        targets: LocalServiceLauncherSnapshotV1['targets'];
+        worktreePorts?: LocalServiceLauncherSnapshotV1['worktreePorts'];
+        readSnapshot(): Promise<LocalServiceLauncherSnapshotV1>;
+        launcherScopes?: readonly LocalServiceLauncherScopeV1[];
+        signal?: AbortSignal;
+    }>): Promise<ParkWatchResult<LocalServiceLauncherSnapshotV1>>;
     /** Live count of parked watchers. The scan loop follows this rather than running unconditionally. */
     watcherCount(): number;
     patchLabel(input: Readonly<{
@@ -42,6 +59,7 @@ export type LocalServiceInventoryRoutes = Readonly<{
 
 export function createLocalServiceInventoryRoutes(input: Readonly<{
     registry: LocalServiceInventoryRegistry;
+    worktreePorts?: Pick<WorktreePortsOwner, 'subscribe'>;
     getSummary?: () => LocalServiceMachineSummaryV1;
     refreshSnapshot?: () => Promise<NormalizedLocalServiceInventorySnapshot>;
     /**
@@ -50,12 +68,10 @@ export function createLocalServiceInventoryRoutes(input: Readonly<{
      * inventory nobody has scanned. Coalesced by the same single flight as `refreshSnapshot`.
      */
     ensureFreshSnapshot?: () => Promise<void>;
-    /** Daemon-owned park budget; callers derive their RPC timeout from the protocol constant. */
-    watchWindowMs?: number;
     /** Fired whenever the parked-watcher count changes, so the runtime can follow demand. */
     onWatcherCountChanged?: (count: number) => void;
+    observeLauncherScopes?: (scopes: readonly LocalServiceLauncherScopeV1[], signal?: AbortSignal) => Promise<() => void>;
 }>): LocalServiceInventoryRoutes {
-    const watchWindowMs = input.watchWindowMs ?? MACHINE_WATCH_WINDOW_MS;
     const watches = createParkWatch({ onWatcherCountChanged: input.onWatcherCountChanged });
 
     return {
@@ -70,15 +86,83 @@ export function createLocalServiceInventoryRoutes(input: Readonly<{
         },
         async watchSnapshot(request = {}) {
             if (request.signal?.aborted) return { changed: false };
-            if (input.ensureFreshSnapshot) await input.ensureFreshSnapshot();
-            return await watches.parkWatch({
-                isNewer: () => typeof request.sinceGeneratedAt === 'number'
-                    && input.registry.getSnapshot().generatedAt > request.sinceGeneratedAt,
-                subscribe: input.registry.subscribe,
-                read: input.registry.getSnapshot,
-                signal: request.signal,
-                windowMs: watchWindowMs,
-            });
+            const release = request.launcherScopes?.length
+                ? await input.observeLauncherScopes?.(request.launcherScopes, request.signal) : undefined;
+            try {
+                if (request.observationOnly) {
+                    // The same parking owner counts this mounted lifetime. Material
+                    // events wake value readers, never release the consumer's demand.
+                    return await watches.parkWatch({
+                        isNewer: () => false,
+                        subscribe: () => () => {},
+                        read: input.registry.getSnapshot,
+                        signal: request.signal,
+                    });
+                }
+                const held = input.registry.getSnapshot();
+                const base = held.generatedAt === request.sinceGeneratedAt ? held : undefined;
+                if (input.ensureFreshSnapshot) await input.ensureFreshSnapshot();
+                const result = await watches.parkWatch({
+                    isNewer: () => typeof request.sinceGeneratedAt === 'number'
+                        && input.registry.getSnapshot().generatedAt > request.sinceGeneratedAt,
+                    subscribe: input.registry.subscribe,
+                    read: input.registry.getSnapshot,
+                    signal: request.signal,
+                });
+                return result.changed && base ? { ...result, base } : result;
+            } finally { release?.(); }
+        },
+        async watchLauncherSnapshot(request) {
+            if (request.signal?.aborted) return { changed: false };
+            // Declaration enrollment may wait for Home. The cached native lifecycle
+            // projection can already answer and must be able to park independently.
+            const scopeObservation = request.launcherScopes?.length
+                ? input.observeLauncherScopes?.(request.launcherScopes, request.signal).catch(error => {
+                    logger.debug('[DAEMON RUN] Launcher declaration observation failed', error);
+                }) : undefined;
+            let releasePorts: (() => void) | undefined;
+            let wakePorts: (() => void) | undefined;
+            let dirty = false;
+            const changed = () => { dirty = true; wakePorts?.(); };
+            const releaseInventory = input.registry.subscribe(changed);
+            const wireComparison = { omitUndefinedObjectMembers: true } as const;
+            try {
+                while (!request.signal?.aborted) {
+                    dirty = false;
+                    // The held projection has crossed schema parsing and JSON transport.
+                    // Compare the same facts the client can actually receive and echo.
+                    const snapshot = LocalServiceLauncherSnapshotV1Schema.parse(await request.readSnapshot());
+                    if (!sameStrictJsonValue(snapshot.targets, request.targets, wireComparison)
+                        || !sameStrictJsonValue(snapshot.worktreePorts, request.worktreePorts, wireComparison)) {
+                        return { changed: true, snapshot };
+                    }
+                    // The admitted projection supplies the root, never the caller's echoed baseline.
+                    // No opted-in selected root means no assignment-owner subscription or work.
+                    if (!releasePorts && snapshot.worktreePorts) {
+                        releasePorts = await (input.worktreePorts ?? getHostWorktreePortsOwner())
+                            .subscribe({ rootPath: snapshot.worktreePorts.rootPath }, changed);
+                        // Root resolution is asynchronous: catch a change before enrollment once.
+                        dirty = true;
+                    }
+                    const result = await watches.parkWatch({
+                        isNewer: () => dirty,
+                        subscribe(listener) {
+                            wakePorts = listener;
+                            return () => { wakePorts = undefined; };
+                        },
+                        read: () => undefined,
+                        signal: request.signal,
+                    });
+                    if (!result.changed) return { changed: false };
+                    // Unrelated Machine activity stays inside the owner. Only a material
+                    // change to this requester's projection can settle the remote watch.
+                }
+                return { changed: false };
+            } finally {
+                releaseInventory();
+                releasePorts?.();
+                void scopeObservation?.then(release => release?.());
+            }
         },
         watcherCount() {
             return watches.watcherCount();

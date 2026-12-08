@@ -5,7 +5,7 @@ import {
 } from '@/voice/settings/panels/modelPack/modelPackTransferRows';
 import * as React from 'react';
 import { SettingAnchor } from '@/components/settings/shell/SettingRow';
-import { useVoiceSttSettingRefs } from '@/voice/settings/useVoiceSttSettingRefs';
+import { useVoiceSttPurpose, useVoiceSttSettingRefs } from '@/voice/settings/useVoiceSttSettingRefs';
 
 import { useUnistyles } from 'react-native-unistyles';
 
@@ -18,8 +18,8 @@ import { t } from '@/text';
 import { useLocalNeuralModelPackState } from '@/voice/settings/panels/localTts/useLocalNeuralModelPackState.native';
 import { formatModelPackBuildLabel } from '@/voice/modelPacks/formatBuildLabel';
 import { resolveLocalNeuralExecutionPolicy } from '@/voice/runtime/daemonInference/daemonVoiceInferencePolicy';
-import { getSherpaStreamingSttPackOptions } from '@/voice/sherpa/stt/sherpaStreamingSttPacks';
-import { DaemonVoiceInferenceExecutionDropdown } from '@/voice/settings/panels/daemonInference/DaemonVoiceInferenceExecutionDropdown';
+import { getSherpaSttPackOptions } from '@/voice/sherpa/stt/sherpaStreamingSttPacks';
+import { DaemonVoiceInferenceExecutionChoice } from '@/voice/settings/panels/daemonInference/DaemonVoiceInferenceExecutionChoice';
 import { SelectedDaemonModelPackRow } from '@/voice/settings/panels/modelCatalog/DaemonModelPackRow';
 import { Icon } from '@/components/ui/icons/Icon';
 import { LocalNeuralSttLanguageItem } from './LocalNeuralSttLanguageItem';
@@ -30,17 +30,19 @@ export function LocalNeuralSttSettings(props: {
   setCfg: (next: VoiceLocalSttSettings) => void;
   popoverBoundaryRef?: React.RefObject<any> | null;
   daemonRouteDiagnosticReason?: VoiceDaemonRouteDiagnosticReason | null;
+  hideLanguage?: boolean;
 }) {
   const settings = useVoiceSttSettingRefs();
+  const purpose = useVoiceSttPurpose();
   const { theme } = useUnistyles();
   const [openMenu, setOpenMenu] = React.useState<null | 'packId' | 'language'>(null);
   const executionPolicy = React.useMemo(() => resolveLocalNeuralExecutionPolicy({
     requestedExecution: props.cfg.localNeural.execution,
   }), [props.cfg.localNeural.execution]);
 
-  const packOptions = getSherpaStreamingSttPackOptions();
-  const effectivePackId = props.cfg.localNeural.assetId ?? packOptions[0]?.id ?? null;
   const usesDaemonExecution = executionPolicy.preferredExecution === 'daemon';
+  const packOptions = getSherpaSttPackOptions({ streamingOnly: purpose !== 'dictation' || !usesDaemonExecution });
+  const effectivePackId = props.cfg.localNeural.assetId ?? packOptions[0]?.id ?? null;
 
   const setLocalNeural = (patch: Partial<VoiceLocalSttSettings['localNeural']>) => {
     props.setCfg({
@@ -69,7 +71,9 @@ export function LocalNeuralSttSettings(props: {
   const partialBytes = readPartialDownloadBytes(installSummary);
   const transferRow = resolveModelPackTransferRow({ status: modelStatus, progress, partialBytes });
   const partialRemoveRow = resolvePartialDownloadRemoveRow(partialBytes);
-  const downloadDetail = transferRow?.detail ?? (installed
+  const downloadDetail = transferRow?.detail ?? (installed === null
+    ? t('common.unavailable')
+    : installed
     ? installedBuild
       ? t('settingsVoice.local.localNeuralStt.status.installedWithBuild', { build: installedBuild })
       : t('settingsVoice.local.localNeuralStt.status.installed')
@@ -78,10 +82,9 @@ export function LocalNeuralSttSettings(props: {
   return (
     <>
       <SettingAnchor setting={settings.sttExecution}>
-      <DaemonVoiceInferenceExecutionDropdown
+      <DaemonVoiceInferenceExecutionChoice
         execution={executionPolicy.selectableExecution}
         setExecution={(execution) => setLocalNeural({ execution })}
-        popoverBoundaryRef={props.popoverBoundaryRef}
         allowDeviceSelection={executionPolicy.allowDeviceSelection}
       />
       </SettingAnchor>
@@ -100,7 +103,6 @@ export function LocalNeuralSttSettings(props: {
         popoverBoundaryRef={props.popoverBoundaryRef}
         itemTrigger={{
           title: t('settingsVoice.local.localNeuralStt.modelPack.title'),
-          subtitle: t('settingsVoice.local.localNeuralStt.modelPack.subtitle'),
           showSelectedSubtitle: false,
           detailFormatter: () => (effectivePackId ?? t('settingsVoice.local.notSet')),
         }}
@@ -180,13 +182,13 @@ export function LocalNeuralSttSettings(props: {
         </>
       )}
 
-      <LocalNeuralSttLanguageItem
+      {props.hideLanguage ? null : <LocalNeuralSttLanguageItem
         language={props.cfg.localNeural.language}
         open={openMenu === 'language'}
         onOpenChange={(next) => setOpenMenu(next ? 'language' : null)}
         popoverBoundaryRef={props.popoverBoundaryRef}
         onSelect={(language) => setLocalNeural({ language })}
-      />
+      />}
     </>
   );
 }

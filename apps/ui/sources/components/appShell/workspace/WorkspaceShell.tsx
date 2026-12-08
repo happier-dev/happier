@@ -3,7 +3,8 @@ import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
-import { hrefForDestinationRef, type CompactAppDestination } from '@/components/appShell/destinations/compactAppDestinationCatalog';
+import { hrefForDestinationRef, type CompactAppDestination, type DestinationRef } from '@/components/appShell/destinations/compactAppDestinationCatalog';
+import type { DestinationNavigation } from './destinationInstanceContext';
 import { DETAILS_TAB_STRIP_METRICS as M } from '@/components/appShell/panes/details/header/detailsTabHeaderMetrics';
 import { SplitCanvasHost, type SplitCanvasRetainedLeafContent } from '@/components/appShell/splitCanvas/components/SplitCanvasHost';
 import type { SplitCanvasAction, SplitCanvasDirection, SplitCanvasLeafNode } from '@/components/appShell/splitCanvas/model/splitCanvasTypes';
@@ -14,7 +15,6 @@ import { executeWorkspaceEntityDrop, resolveWorkspaceEntityDrop, WORKSPACE_ENTIT
 import { describePaneDropDestination, presentPaneDropAdmission } from '@/components/appShell/splitCanvas/presentation/paneDropPresentation';
 import { createWorkspaceDropScene, readWorkspaceTabTitle } from './workspaceDropScene';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { PaneLoadingFallback } from '@/components/ui/panels/PaneLoadingFallback';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { randomUUID } from '@/platform/randomUUID';
 import { t } from '@/text';
@@ -22,9 +22,11 @@ import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { toTestIdSafeValue } from '@/utils/ui/toTestIdSafeValue';
+import { DestinationBodyLoading } from './DestinationBodyLoading';
 import { DestinationInstanceHost } from './DestinationInstanceHost';
-import { useOptionalWorkspaceNavigation, type WorkspaceNavigationContextValue } from './WorkspaceNavigationContext';
-import type { WorkspaceGroup } from './workspaceState';
+import { PageAtmosphereStage } from '@/components/atmosphere/PageAtmosphereStage';
+import { useOptionalWorkspaceNavigation, useWorkspacePresentationVisibility, type WorkspaceNavigationContextValue } from './WorkspaceNavigationContext';
+import { selectWorkspaceVisibleGroup, type WorkspaceGroup } from './workspaceState';
 import { createWorkspaceSplit, WORKSPACE_VIEW_MINIMUM } from './workspaceSplit';
 import { WorkspaceGroupTabs } from './titleBar/WorkspaceGroupTabs';
 import { executeWorkspaceUiAction } from './workspaceActionRuntime';
@@ -32,6 +34,8 @@ import { resolveWorkspaceTopRowGroupIds, WorkspaceBarGeometryContext } from './t
 // The body selector shares Expo's already-loaded context, not a second lazy graph.
 import { WorkspaceDestinationBody as DestinationBody } from './WorkspaceDestinationBody';
 import { getDeviceType } from '@/utils/platform/responsive';
+import { readRetainedSessionLayerKeepCount, selectUnmountedHiddenSessionLayers } from '@/components/sessions/shell/retainedSessionLayers';
+import { HorizontalSafeAreaProvider, ScreenSafeAreaFrame, useHorizontalSafeArea, useHorizontalSafeAreaContentPadding } from '@/components/navigation/safeArea/HorizontalSafeArea';
 
 const SessionBody = retryableLazy(async () => ({
     default: (await import('@/components/sessions/shell/SessionDestinationBody')).SessionDestinationBody,
@@ -57,47 +61,60 @@ const styles = StyleSheet.create(() => ({
 
 function splitTab(workspace: WorkspaceNavigationContextValue, input: Readonly<{
     groupId: string;
+    tabId: string;
     direction: SplitCanvasDirection;
     availableSizePx?: number;
     minimumExistingSizePx?: number;
 }>) {
     if (input.availableSizePx === undefined || input.minimumExistingSizePx === undefined) return;
-    const action = createWorkspaceSplit(workspace.state, { groupId: input.groupId, direction: input.direction,
+    const action = createWorkspaceSplit(workspace.state, { groupId: input.groupId, tabId: input.tabId, direction: input.direction,
         availableSizePx: input.availableSizePx, minimumExistingSizePx: input.minimumExistingSizePx, createId: randomUUID });
     if (action) workspace.dispatch(action);
 }
 
 /** The shell consumes workspace state; the canvas remains the geometry and keyboard owner. */
-export function WorkspaceShell(props: Readonly<{ catalog: readonly CompactAppDestination[] }>): React.ReactNode {
+export function WorkspaceShell(props: Readonly<{ catalog: readonly CompactAppDestination[]; presentation?: 'destination' }>): React.ReactNode {
     const workspace = useOptionalWorkspaceNavigation();
     if (!workspace?.active) return null;
-    return <PluginSurfaceFocusEligibilityProvider active currentUiContextActive>
-        <WorkspaceCanvas workspace={workspace} catalog={props.catalog} />
+    const active = !workspace.overlayActive && !workspace.inputPending;
+    const catalog = workspace.inputPending ? workspace.catalog ?? props.catalog : props.catalog;
+    return <PluginSurfaceFocusEligibilityProvider active={active} presentationActive currentUiContextActive={active}>
+        <WorkspaceCanvas workspace={workspace} catalog={catalog} presentation={props.presentation} />
     </PluginSurfaceFocusEligibilityProvider>;
 }
+
+type WorkspaceRetainedMember = SplitCanvasRetainedLeafContent & Readonly<{
+    target: DestinationRef;
+    navigation: DestinationNavigation;
+    phone: boolean;
+    inputPending: boolean;
+    catalog: readonly CompactAppDestination[];
+}>;
 
 function WorkspaceCanvas(props: Readonly<{
     workspace: WorkspaceNavigationContextValue;
     catalog: readonly CompactAppDestination[];
+    presentation?: 'destination';
 }>) {
     const workspace = props.workspace;
+    const presentation = useWorkspacePresentationVisibility(workspace.desktopPresentation);
+    const visibleGroups = React.useMemo(() => Object.fromEntries(Object.entries(workspace.state.groups)
+        .map(([id, group]) => [id, selectWorkspaceVisibleGroup(workspace.state, group, presentation)])), [presentation, workspace.state]);
     const arrangement = useLocalSetting('paneArrangement');
     const leafMinimum = React.useCallback((leaf: SplitCanvasLeafNode<GroupPayload>) => {
-        const group = workspace.state.groups[leaf.payload.groupId];
+        const group = visibleGroups[leaf.payload.groupId];
         const destination = group ? workspace.state.tabs[group.activeTabId]?.target : undefined;
         return arrangement === 'editor' && (destination?.kind === 'session' || destination?.kind === 'project')
             ? EDITOR_WORKSPACE_MINIMUM : WORKSPACE_VIEW_MINIMUM;
-    }, [arrangement, workspace.state.groups, workspace.state.tabs]);
+    }, [arrangement, visibleGroups, workspace.state.tabs]);
     const scope = useActiveServerAccountScope();
     const workspaceRefs = useWorkspaceRefs();
     const runtime = useEntityDragDropRuntime();
     const dispatchCanvas = React.useCallback((action: SplitCanvasAction<GroupPayload>) => {
+        if (workspace.inputPending) return;
         switch (action.type) {
             case 'focusLeaf':
-                if (action.leafId) {
-                    const group = workspace.state.groups[action.leafId];
-                    if (group) workspace.activateTab(group.id, group.activeTabId);
-                }
+                if (action.leafId) workspace.dispatch({ type: 'focusGroup', groupId: action.leafId });
                 break;
             case 'closeLeaf': {
                 const lifetime = captureActiveServerAccountScopeCurrentness();
@@ -130,7 +147,7 @@ function WorkspaceCanvas(props: Readonly<{
                 }
                 break;
         }
-    }, [workspace]);
+    }, [visibleGroups, workspace]);
     // Top-row panes' tabs live in the title strip when the shell draws one (workspace lab T/S).
     const titleBarGeometry = React.useContext(WorkspaceBarGeometryContext);
     const titleBarKey = titleBarGeometry ? resolveWorkspaceTopRowGroupIds(workspace.state).join('|') : '';
@@ -138,48 +155,83 @@ function WorkspaceCanvas(props: Readonly<{
     const renderLeafHeader = React.useCallback((input: Readonly<{
         leaf: SplitCanvasLeafNode<GroupPayload>;
         isFocused: boolean;
+        touchesLeftEdge: boolean;
+        touchesRightEdge: boolean;
         requestSplit: (direction: SplitCanvasDirection) => void;
     }>) => {
-        const group = workspace.state.groups[input.leaf.payload.groupId];
+        if (props.presentation === 'destination') return null;
+        const group = visibleGroups[input.leaf.payload.groupId];
         if (!group) return null;
-        return <WorkspaceGroupView workspace={workspace} group={group} catalog={props.catalog}
+        return <WorkspaceLeafSafeArea touchesLeftEdge={input.touchesLeftEdge} touchesRightEdge={input.touchesRightEdge}>
+            <WorkspaceGroupView workspace={workspace} group={group} catalog={props.catalog}
             focused={input.isFocused}
-            tabsInTitleBar={titleBarGroupIds.includes(group.id)} />;
-    }, [props.catalog, titleBarGroupIds, workspace]);
-    const retainedLeafContents = React.useMemo(() => Object.values(workspace.state.groups).flatMap(group =>
-        group.tabIds.flatMap((tabId): SplitCanvasRetainedLeafContent[] => {
-            const tab = workspace.state.tabs[tabId];
-            if (!tab) return [];
-            const href = hrefForDestinationRef(props.catalog, tab.target);
-            const pathname = href?.split(/[?#]/, 1)[0] ?? null;
-            const safeGroup = toTestIdSafeValue(group.id);
-            return [{ id: tabId, leafId: group.id, isActive: tabId === group.activeTabId,
-                render: ({ isFocused, isVisible }) => <View style={styles.body} role="tabpanel"
-                    testID={`workspace-retained-${tabId}`}
-                    nativeID={`workspace-${safeGroup}-panel-${toTestIdSafeValue(tabId)}`}
-                    aria-labelledby={`workspace-${safeGroup}-tab-${toTestIdSafeValue(tabId)}`}>
-                    <DestinationInstanceHost tabId={tabId} ref={tab.target}
-                        pathname={pathname ?? ''} focused={isFocused && isVisible} visible={isVisible}
-                        navigation={workspace.navigationForTab(tabId)} phone={workspace.phone !== null && workspace.phone !== undefined}>
-                            {pathname ? <React.Suspense fallback={<PaneLoadingFallback />}>
-                                <DestinationBody target={tab.target} pathname={pathname}
-                                    renderSession={renderSession} renderSessionDetails={renderSessionDetails} />
-                            </React.Suspense> : <SurfaceStateCard kind="unavailable" title={t('common.unavailable')} />}
-                    </DestinationInstanceHost>
-                </View> }];
-        })), [props.catalog, workspace]);
+            tabsInTitleBar={titleBarGroupIds.includes(group.id)} />
+        </WorkspaceLeafSafeArea>;
+    }, [props.catalog, props.presentation, titleBarGroupIds, visibleGroups, workspace]);
+    const previousMembers = React.useRef<ReadonlyMap<string, WorkspaceRetainedMember>>(new Map());
+    // When each tab was last presented, for the hidden Session layer bound below.
+    const presentedOrder = React.useRef(new Map<string, number>());
+    const presentationClock = React.useRef(0);
+    const sessionLayerKeepCount = React.useRef<number | null>(null);
+    sessionLayerKeepCount.current ??= readRetainedSessionLayerKeepCount();
+    // The heavy reveal (a tab body shown or hidden) follows the selection one deferred render later, so the
+    // press commit carries only the strip and paints first; the workspace owner's value is current at once
+    // (UI refinements ruling 2026-11-16 00:44Z, W2). Membership stays current: a closed tab leaves at once.
+    const selectionKey = Object.values(visibleGroups).map(group => `${group.id}\u0000${group.activeTabId ?? ''}`).join('\u0001');
+    const presentedSelectionKey = React.useDeferredValue(selectionKey);
+    const presentedActiveTabs = React.useMemo(() => new Set(presentedSelectionKey.split('\u0001')), [presentedSelectionKey]);
+    const retainedLeafContents = React.useMemo(() => {
+        const retainedGroups = Object.values(workspace.state.groups)
+            .map(group => selectWorkspaceVisibleGroup(workspace.state, group, presentation, true));
+        const nextMembers = new Map<string, WorkspaceRetainedMember>();
+        const members = retainedGroups.flatMap(group =>
+            (props.presentation === 'destination'
+                ? group.id === workspace.state.focusedGroupId && group.activeTabId ? [group.activeTabId] : []
+                : group.tabIds).flatMap((tabId): WorkspaceRetainedMember[] => {
+                const tab = workspace.state.tabs[tabId];
+                if (!tab) return [];
+                const navigation = workspace.navigationForTab(tabId);
+                const phone = workspace.phone !== null && workspace.phone !== undefined;
+                // A destination presentation lists only the active tab, so its member and selection move together.
+                const isActive = props.presentation === 'destination'
+                    ? tabId === group.activeTabId
+                    : presentedActiveTabs.has(`${group.id}\u0000${tabId}`);
+                const previous = previousMembers.current.get(tabId);
+                if (isActive) presentedOrder.current.set(tabId, ++presentationClock.current);
+                // A member keeps its identity while its facts stand, so another tab's write leaves its layer alone.
+                const member: WorkspaceRetainedMember = previous && previous.leafId === group.id && previous.isActive === isActive
+                    && previous.target === tab.target && previous.navigation === navigation
+                    && previous.phone === phone && previous.inputPending === (workspace.inputPending === true) && previous.catalog === props.catalog
+                    ? previous
+                    : { id: tabId, leafId: group.id, isActive, target: tab.target, navigation, phone, inputPending: workspace.inputPending === true, catalog: props.catalog,
+                        render: ({ isFocused, isVisible, touchesLeftEdge, touchesRightEdge }) => <RetainedWorkspaceTab
+                            tabId={tabId} groupId={group.id} target={tab.target} catalog={props.catalog} navigation={navigation} phone={phone} inputPending={workspace.inputPending === true}
+                            focused={isFocused && isVisible} visible={isVisible}
+                            touchesLeftEdge={touchesLeftEdge} touchesRightEdge={touchesRightEdge} /> };
+                nextMembers.set(tabId, member);
+                return [member];
+            }));
+        previousMembers.current = nextMembers;
+        for (const tabId of presentedOrder.current.keys()) if (!nextMembers.has(tabId)) presentedOrder.current.delete(tabId);
+        // A mounted Session layer keeps its transcript protected from retention eviction, so only the most
+        // recently presented hidden Session layers stay mounted (`retainedSessionLayers.ts`).
+        const unmounted = selectUnmountedHiddenSessionLayers(
+            members.filter(member => !member.isActive && member.target.kind === 'session').map(member => member.id),
+            presentedOrder.current, sessionLayerKeepCount.current ?? 0);
+        return unmounted.size === 0 ? members : members.filter(member => !unmounted.has(member.id));
+    }, [presentation, presentedActiveTabs, props.catalog, props.presentation, workspace]);
     return <SplitCanvasHost
-        entityDrop={scope ? {
+        entityDrop={scope && !workspace.inputPending ? {
             runtime, id: 'workspace', scope, acceptedKinds: WORKSPACE_ENTITY_KINDS,
             isCurrent: () => workspace.active && !workspace.phone,
             label: target => {
-                const group = workspace.state.groups[target.leafId];
+                const group = visibleGroups[target.leafId];
                 return describePaneDropDestination(target.placement,
-                    group ? readWorkspaceTabTitle(workspace.state, props.catalog, group.activeTabId, workspace.destinationTitles) : null);
+                    group ? readWorkspaceTabTitle(workspace.state, props.catalog, group.activeTabId, workspace.readDestinationTitles?.()) : null);
             },
             resolve: ({ declinedSplit, ...input }) => presentPaneDropAdmission(
                 resolveWorkspaceEntityDrop({ ...input, workspace, scope, catalog: props.catalog, workspaceRefs }),
-                createWorkspaceDropScene(workspace.state, props.catalog, { paneId: input.target.leafId, declinedSplit: Boolean(declinedSplit), destinationTitles: workspace.destinationTitles })),
+                createWorkspaceDropScene(workspace.state, props.catalog, { paneId: input.target.leafId, declinedSplit: Boolean(declinedSplit), destinationTitles: workspace.readDestinationTitles?.() })),
             execute: effect => executeWorkspaceEntityDrop(effect, scope),
         } : undefined}
         controlsRef={workspace.canvasControlsRef}
@@ -189,11 +241,70 @@ function WorkspaceCanvas(props: Readonly<{
         renderLeafHeader={renderLeafHeader}
         retainedLeafContents={retainedLeafContents}
         getLeafMinimumSizePx={leafMinimum}
-        onRequestSplitLeaf={(input) => splitTab(workspace, { ...input, groupId: input.leafId })}
-        keyboardEnabled={workspace.active}
+        onRequestSplitLeaf={(input) => {
+            const group = visibleGroups[input.leafId];
+            if (group?.activeTabId) splitTab(workspace, { ...input, groupId: group.id, tabId: group.activeTabId });
+        }}
+        keyboardEnabled={workspace.active && !workspace.inputPending && !workspace.overlayActive}
         chrome="flat"
         gutterSizePx={8}
     />;
+}
+
+/**
+ * One retained tab's frame and destination. Memoized on its own facts, so a write to another tab
+ * (a params-only Store query, a title) does not re-render this tab's host, frame or atmosphere.
+ */
+const RetainedWorkspaceTab = React.memo(function RetainedWorkspaceTab(props: Readonly<{
+    tabId: string;
+    groupId: string;
+    target: DestinationRef;
+    catalog: readonly CompactAppDestination[];
+    navigation: DestinationNavigation;
+    phone: boolean;
+    inputPending: boolean;
+    focused: boolean;
+    visible: boolean;
+    touchesLeftEdge: boolean;
+    touchesRightEdge: boolean;
+}>) {
+    const href = hrefForDestinationRef(props.catalog, props.target);
+    const pathname = href?.split(/[?#]/, 1)[0] ?? null;
+    const safeGroup = toTestIdSafeValue(props.groupId);
+    return <WorkspaceLeafSafeArea touchesLeftEdge={props.touchesLeftEdge} touchesRightEdge={props.touchesRightEdge}>
+        {/* A tab panel only where its tab strip is drawn: a phone shows one page and no strip, so the reference
+            to the strip's tab would name nothing (C77 F2); the page's own header names it there. */}
+        <ScreenSafeAreaFrame presentation={undefined}><View style={styles.body} role={props.phone ? undefined : 'tabpanel'}
+            testID={`workspace-retained-${props.tabId}`}
+            nativeID={`workspace-${safeGroup}-panel-${toTestIdSafeValue(props.tabId)}`}
+            aria-labelledby={props.phone ? undefined : `workspace-${safeGroup}-tab-${toTestIdSafeValue(props.tabId)}`}>
+            {props.inputPending && !(props.focused && pathname === '/' && props.target.kind === 'sessions') ? (
+                <DestinationBodyLoading holdLaunchCurtain={false} />
+            ) : <DestinationInstanceHost tabId={props.tabId} ref={props.target}
+                pathname={pathname ?? ''} focused={props.focused} visible={props.visible}
+                navigation={props.navigation} phone={props.phone}>
+                    {pathname ? <PageAtmosphereStage pathname={pathname} params={props.target.params}>
+                        <React.Suspense fallback={<DestinationBodyLoading holdLaunchCurtain={false} />}>
+                            <DestinationBody target={props.target} pathname={pathname}
+                                renderSession={renderSession} renderSessionDetails={renderSessionDetails} />
+                        </React.Suspense>
+                    </PageAtmosphereStage> : <SurfaceStateCard kind="unavailable" title={t('common.unavailable')} />}
+            </DestinationInstanceHost>}
+        </View></ScreenSafeAreaFrame></WorkspaceLeafSafeArea>;
+});
+
+/** A pane owns only the physical window edges reached by its current canvas placement. */
+function WorkspaceLeafSafeArea(props: Readonly<{
+    touchesLeftEdge: boolean;
+    touchesRightEdge: boolean;
+    children: React.ReactNode;
+}>) {
+    const area = useHorizontalSafeArea();
+    return <HorizontalSafeAreaProvider value={{
+        left: props.touchesLeftEdge ? area.left : 0,
+        right: props.touchesRightEdge ? area.right : 0,
+        padded: area.padded,
+    }}>{props.children}</HorizontalSafeAreaProvider>;
 }
 
 function WorkspaceGroupView(props: Readonly<{
@@ -205,6 +316,7 @@ function WorkspaceGroupView(props: Readonly<{
     tabsInTitleBar: boolean;
 }>) {
     const { workspace, group } = props;
+    const safeContentPadding = useHorizontalSafeAreaContentPadding();
     const safeGroup = toTestIdSafeValue(group.id);
     const geometry = React.useContext(WorkspaceBarGeometryContext);
     const frameRef = React.useRef<View | null>(null);
@@ -220,7 +332,7 @@ function WorkspaceGroupView(props: Readonly<{
         publishFrame();
         return () => geometry.setGroupFrame(group.id, null);
     }, [geometry, group.id, props.tabsInTitleBar, publishFrame]);
-    return <View ref={frameRef} testID={`workspace-group-${safeGroup}`} style={styles.group} onLayout={publishFrame}>
+    return <View ref={frameRef} testID={`workspace-group-${safeGroup}`} style={[styles.group, safeContentPadding]} onLayout={publishFrame}>
         {props.tabsInTitleBar || workspace.phone ? null : <View style={styles.strip}>
             <WorkspaceGroupTabs workspace={workspace} group={group} catalog={props.catalog}
                 focused={props.focused} placement="strip" />

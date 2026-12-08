@@ -1,4 +1,7 @@
 import * as React from 'react';
+import { ACTIVITY_SURFACE_HIDDEN_KIND_KEYS, ACTIVITY_SURFACE_ITEM_KINDS } from '@happier-dev/protocol/account/settings/accountSettings';
+
+import { useSetting } from '@/sync/domains/state/storage';
 
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
@@ -11,7 +14,7 @@ import type { LocalSettings } from '@/sync/domains/settings/localSettings';
 import { SettingAnchor, SettingRow } from '@/components/settings/shell/SettingRow';
 import type { SettingRef } from '@/components/settings/catalog/settingDeclarations';
 import { NOTIFICATIONS_SETTINGS } from '@/components/settings/notifications/notificationsSettings';
-import type { DeclaredSettingsWrite } from '@/components/settings/shell/useDeclaredSettingsWrite';
+import type { DeclaredSettingsWrite } from '@/components/settings/shell/useSettingActionFeedback';
 
 type ActivitySurfaceChoice<T extends string | number> = Readonly<{
     value: T;
@@ -19,7 +22,23 @@ type ActivitySurfaceChoice<T extends string | number> = Readonly<{
 }>;
 
 type ActivitySurfacesSettingsSectionProps = Readonly<{
-    localSettings: LocalSettings;
+    localSettings: Pick<LocalSettings,
+        | 'activitySurfacesEnabled'
+        | 'liveActivitiesEnabled'
+        | 'widgetsEnabled'
+        | 'liveActivitiesStrategy'
+        | 'activitySurfaceTapTarget'
+        | 'activitySurfacePrivacyMode'
+        | 'liveActivitiesMode'
+        | 'liveActivitiesMaxConcurrent'
+        | 'liveActivitiesShowPreviewText'
+        | 'liveActivitiesAllowActionButtons'
+        | 'liveActivitiesIncludeReady'
+        | 'liveActivitiesIncludeThinking'
+        | 'widgetsPresetMode'
+        | 'widgetsShowPreviewText'
+        | 'widgetsShowMachinePath'
+    >;
     setSetting: DeclaredSettingsWrite;
     renderMode?: 'all' | 'shared_only';
 }>;
@@ -172,6 +191,39 @@ function ActivitySurfaceChoiceRow<T extends string | number>(props: Readonly<{
     );
 }
 
+function ActivitySurfaceItemsRow({ surface, setting, setSetting, showDivider }: Readonly<{
+    surface: keyof typeof ACTIVITY_SURFACE_HIDDEN_KIND_KEYS;
+    setting: SettingRef;
+    setSetting: DeclaredSettingsWrite;
+    showDivider?: boolean;
+}>) {
+    const hidden = useSetting(ACTIVITY_SURFACE_HIDDEN_KIND_KEYS[surface]);
+    const [open, setOpen] = React.useState(false);
+    const items = ACTIVITY_SURFACE_ITEM_KINDS.map(kind => ({
+        id: kind,
+        title: t(`settingsNotifications.activitySurfaces.visibility.${kind}`),
+        checked: !hidden.includes(kind),
+        multiSelect: true,
+    }));
+
+    return (
+        <SettingAnchor setting={setting} showDivider={showDivider}>
+            <DropdownMenu
+                open={open}
+                onOpenChange={setOpen}
+                items={items}
+                onSelect={id => {
+                    const kind = ACTIVITY_SURFACE_ITEM_KINDS.find(value => value === id);
+                    if (kind) void setSetting(setting, hidden.includes(kind)
+                        ? hidden.filter(value => value !== kind)
+                        : [...hidden, kind]);
+                }}
+                itemTrigger={{ title: t(setting.titleKey), showSelectedSubtitle: false }}
+            />
+        </SettingAnchor>
+    );
+}
+
 export const ActivitySurfacesSettingsSection = React.memo(function ActivitySurfacesSettingsSection({
     localSettings,
     setSetting,
@@ -227,6 +279,11 @@ export const ActivitySurfacesSettingsSection = React.memo(function ActivitySurfa
                     selectedValue={localSettings.activitySurfacePrivacyMode}
                     onSelect={(value) => { void setSetting(NOTIFICATIONS_SETTINGS.settings.privacy, value); }}
                 />
+                <ActivitySurfaceItemsRow
+                    surface="desktop_overlay"
+                    setting={NOTIFICATIONS_SETTINGS.settings.desktopNotchItems}
+                    setSetting={setSetting}
+                />
             </ItemGroup>
 
             {showPlatformSpecificSections ? (
@@ -246,6 +303,11 @@ export const ActivitySurfacesSettingsSection = React.memo(function ActivitySurfa
                                 />
                             )}
                             showChevron={false}
+                        />
+                        <ActivitySurfaceItemsRow
+                            surface="live_activity"
+                            setting={NOTIFICATIONS_SETTINGS.settings.liveActivityItems}
+                            setSetting={setSetting}
                         />
                         <ActivitySurfaceChoiceRow
                             setting={NOTIFICATIONS_SETTINGS.settings.strategy}
@@ -337,6 +399,11 @@ export const ActivitySurfacesSettingsSection = React.memo(function ActivitySurfa
                                 />
                             )}
                             showChevron={false}
+                        />
+                        <ActivitySurfaceItemsRow
+                            surface="home_widget"
+                            setting={NOTIFICATIONS_SETTINGS.settings.homeWidgetItems}
+                            setSetting={setSetting}
                         />
                         <ActivitySurfaceChoiceRow
                             setting={NOTIFICATIONS_SETTINGS.settings.widgetsMode}

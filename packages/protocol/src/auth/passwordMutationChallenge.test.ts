@@ -5,7 +5,7 @@ import {
   createPasswordCredentialMutationDigestV1,
   createPasswordMutationChallengeSigningInputV1,
 } from './passwordMutationChallenge.js';
-import { createKeyChallengeV2SigningInput } from './keyChallenge.js';
+import { createKeyChallengeProofSigningInputV3 } from './keyChallenge.js';
 
 const mutation = {
   v: 1 as const,
@@ -50,7 +50,9 @@ describe('password mutation challenge proof', () => {
   it('uses a different signing domain and binds the exact challenge, Home, Account and mutation digest', () => {
     const bytes = createPasswordMutationChallengeSigningInputV1(challenge);
     const { v, operationKind, operationDigest, ...login } = challenge;
-    expect(bytes).not.toEqual(createKeyChallengeV2SigningInput(login));
+    expect(bytes).not.toEqual(createKeyChallengeProofSigningInputV3({
+      proofSuite: 'ed25519', purpose: 'account', credentialKind: 'account', locator: new Uint8Array(32), challenge: login,
+    }));
     for (const change of [
       { expectedAccountId: 'account-2' },
       { operationDigest: 'BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' },

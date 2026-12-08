@@ -13,14 +13,13 @@ import { envFlag } from '../../src/testkit/env';
 import {
   FeaturesResponseSchema,
   computeHomeQrBindingProofV2,
-  deriveHomeQrBindingKeyV2,
   deriveHomeQrRendezvousSecretV2,
   deriveHomeQrRendezvousVerifierV2,
   encodeHomeQrInviteV2Payload,
   openBoxBundle,
-  openTerminalProvisioningV3Response,
+  openHomeQrProvisioningResponseV2,
   parseHomeQrInviteV2Payload,
-  sealTerminalProvisioningV3TokenOnlyPayload,
+  sealHomeQrProvisioningResponseV2,
   verifyHomeQrBindingProofV2,
   type HomeQrInviteV2,
 } from '@happier-dev/protocol';
@@ -280,13 +279,20 @@ describe('core e2e: auth pairing (desktop QR → mobile scan)', () => {
 
       // Once the trusted client verifies the exact binding proof, it completes
       // through the existing authenticated response route without a manual step.
-      const encryptedResponse = sealTerminalProvisioningV3TokenOnlyPayload({
-        terminalEphemeralPublicKey: mobileKp.publicKey,
-        pairingSecret: deriveHomeQrBindingKeyV2(qrSecret),
-        createdAtMs: issuedAtMs,
+      const provisioningContext = {
+        direction: 'trusted_home_displays' as const,
+        pairId,
+        homeServerIdentityId,
+        requesterPublicKey: mobileKp.publicKey,
+        qrSecret,
+        issuedAtMs,
         expiresAtMs,
-        randomBytes: (n: number) => Uint8Array.from(randomBytes(n)),
-      });
+      };
+      const encryptedResponse = sealHomeQrProvisioningResponseV2(
+        provisioningContext,
+        { type: 'tokenOnly' },
+        (n: number) => Uint8Array.from(randomBytes(n)),
+      );
 
       const responseRes = await fetchJson<{ success?: boolean }>(`${startedServer.baseUrl}/v1/auth/account/response`, {
         method: 'POST',
@@ -350,15 +356,11 @@ describe('core e2e: auth pairing (desktop QR → mobile scan)', () => {
         tokenEncryptedBase64: authorized.tokenEncrypted,
         recipientSecretKey: mobileKp.secretKey,
       });
-      const provisionedMaterial = openTerminalProvisioningV3Response({
-        payload: privacyKit.decodeBase64(authorized.response),
-        recipientSecretKeyOrSeed: mobileKp.secretKey,
-        terminalEphemeralPublicKey: mobileKp.publicKey,
-        pairingSecret: deriveHomeQrBindingKeyV2(qrSecret),
-        createdAtMs: issuedAtMs,
-        expiresAtMs,
-        nowMs: Date.now(),
-      });
+      const provisionedMaterial = openHomeQrProvisioningResponseV2(
+        provisioningContext,
+        privacyKit.decodeBase64(authorized.response),
+        Date.now(),
+      );
       expect(provisionedMaterial).toEqual({ type: 'tokenOnly' });
 
       const profileRes = await fetchJson<unknown>(`${startedServer.baseUrl}/v1/account/profile`, {

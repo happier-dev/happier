@@ -33,11 +33,13 @@ test('publish-ui-mobile-dev defers TestFlight processing through the canonical r
     assert.match(job, /actions: write/);
   }
   const workflow = YAML.parse(src);
+  assert.ok(workflow.on.workflow_dispatch.inputs.environment.options.includes('alpha'));
+  assert.equal(workflow.on.workflow_call.inputs.environment.default, 'dev');
   for (const job of [workflow.jobs.ios_cloud, workflow.jobs.ios_local]) {
     const submit = job.steps.find((step) => step.run?.includes('--testflight-distribution-mode deferred'));
     const dispatch = job.steps.find((step) => step.run?.includes('dispatch-testflight-reconciliation.mjs'));
     assert.notEqual(submit['continue-on-error'], true);
-    assert.equal(dispatch.if, undefined, 'dispatch keeps the default success gate after submission');
+    assert.equal(dispatch.if, "inputs.environment == 'dev' && success()", 'external groups are configured for dev submissions');
     assert.ok(job.steps.indexOf(dispatch) > job.steps.indexOf(submit));
   }
 });

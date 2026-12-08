@@ -1,0 +1,260 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+import { runCommitGate } from './commitGate.mjs';
+import { commitLocalImportClosure, createRevisionViewReader } from './commitProducerClosure.mjs';
+
+async function fixture(t) {
+  const repo = await mkdtemp(join(tmpdir(), 'happier-local-imports-'));
+  t.after(() => rm(repo, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  const write = async (path, content) => {
+    await mkdir(dirname(join(repo, path)), { recursive: true });
+    await writeFile(join(repo, path), content);
+  };
+  const commit = (...paths) => {
+    git('add', '--', ...paths);
+    git('commit', '-qm', 'fixture');
+    return git('rev-parse', 'HEAD');
+  };
+  git('init', '-q');
+  git('config', 'user.name', 'Local import fixture');
+  git('config', 'user.email', 'fixture@example.invalid');
+  await write('apps/ui/tsconfig.json', JSON.stringify({ compilerOptions: {
+    module: 'esnext', moduleResolution: 'bundler', paths: { '@/*': ['./sources/*'] },
+  } }));
+  return { repo, write, commit };
+}
+
+const hook = 'apps/ui/sources/useMachinePresets.ts';
+const presets = 'apps/ui/sources/machinePresetsResource.ts';
+const query = 'apps/ui/sources/usageQueryResource.ts';
+const failure = 'apps/ui/sources/usageReadFailure.ts';
+
+test('post-commit producer closure can scan more source than fits as simultaneous ASTs', async t => {
+  const { repo, write, commit } = await fixture(t);
+  const base = commit('apps/ui');
+  await write('apps/ui/sources/shared.ts', 'export const shared = 1;\n');
+  const sources = Array.from({ length: 72 }, (_, i) => write(`apps/ui/sources/shard${i}.ts`, [
+    "import { shared } from './shared.js';",
+    `export const shard = ${i};`,
+    ...Array.from({ length: 1400 }, (_, row) => `const row${row} = { left: shared + ${row}, right: [${row}, shared] };`),
+  ].join('\n')));
+  await Promise.all(sources);
+  const tree = commit('apps/ui');
+  // A small child heap exercises the retained ASTs without a multi-GiB unit test.
+  const gate = fileURLToPath(new URL('./commitGate.mjs', import.meta.url));
+  const result = spawnSync(process.execPath, ['--max-old-space-size=96', gate, '--post-commit',
+    `--base=${base}`, `--tree=${tree}`], { cwd: repo, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /commit gate: producer closure:/u);
+});
+
+test('producer closure checks a JSON-backed runtime module even when it has a declaration sidecar', async t => {
+  const { repo, write, commit } = await fixture(t);
+  const dir = 'apps/ui/sources';
+  await write(`${dir}/definitions.json`, '{"available": true}\n');
+  await write(`${dir}/usage.mjs`, 'export const buildUsageJourney = () => true;\n');
+  const base = commit('apps/ui');
+  await write(`${dir}/usage.d.mts`, [
+    'export interface UsageOptions { enabled: boolean }',
+    'export declare const declarationOnly: () => boolean;',
+  ].join('\n'));
+  await write(`${dir}/registry.mjs`, [
+    "import definitions from './definitions.json' with { type: 'json' };",
+    "import { buildUsageJourney } from './usage.mjs';",
+    'export const results = [definitions.available, buildUsageJourney()];',
+  ].join('\n'));
+  await write(`${dir}/consumer.ts`, "export type { UsageOptions } from './usage.mjs';\n");
+  const tree = commit('apps/ui');
+  const result = await runCommitGate({ repo, base, tree, phase: 'post-commit' });
+  assert.deepEqual(result.findings, []);
+  assert.equal(result.verdict, 'pass');
+
+  await write(`${dir}/registry.mjs`, "export { declarationOnly } from './usage.mjs';\n");
+  const broken = await runCommitGate({ repo, base: tree, tree: commit('apps/ui'), phase: 'post-commit' });
+  assert.equal(broken.check, 'producer closure');
+  assert.deepEqual(broken.findings, [`missing export: ${dir}/registry.mjs imports { declarationOnly } from ./usage.mjs`]);
+});
+
+test('the dirty producer probe batches blobs behind a wide star barrel', async t => {
+  const { repo, write, commit } = await fixture(t);
+  const producers = Array.from({ length: 24 }, (_, i) => `./leaf${i}.js`);
+  await Promise.all(producers.map((name, i) => write(`apps/ui/sources/${name.slice(2, -3)}.ts`,
+    `export const value${i} = { old: ${i} };\n`)));
+  await write('apps/ui/sources/barrel.ts', producers.map(name => `export * from '${name}';`).join('\n'));
+  const base = commit('apps/ui');
+  await write(hook, "import { value23 } from './barrel.js';\nexport const used = value23.added;\n");
+  const tree = commit(hook);
+  await write('apps/ui/sources/leaf23.ts', 'export const value23 = { old: 23, added: true };\n');
+  const trace = join(repo, 'git.trace');
+  const gate = fileURLToPath(new URL('./commitGate.mjs', import.meta.url));
+  const result = spawnSync(process.execPath, [gate, `--base=${base}`, `--tree=${tree}`],
+    { cwd: repo, env: { ...process.env, GIT_TRACE: trace }, encoding: 'utf8' });
+  assert.match(result.stderr, /uncommitted producer member: .*value|uncommitted producer member: .* uses added/u);
+  const calls = await readFile(trace, 'utf8');
+  assert.equal((calls.match(/built-in: git cat-file blob /gu) ?? []).length, 0,
+    'read the barrel and its leaves in batches before probing members');
+});
+
+test('repeated member demand scans each dirty producer once and retains every stranded consumer', async t => {
+  const { repo, write, commit } = await fixture(t);
+  await write(presets, 'export const value = { existing: 1 };\n');
+  const base = commit('apps/ui');
+  const consumers = [hook, query];
+  await Promise.all(consumers.map(file => write(file, [
+    "import { value } from './machinePresetsResource.js';",
+    "export const used = [value.added, value['added'], value.existing, value.unknown];",
+  ].join('\n'))));
+  const tree = commit(...consumers);
+  const overlay = 'export const value = { existing: 1, added: 2 };\n';
+  await write(presets, overlay);
+
+  // Count reads of the actual dirty producer rather than using a host-dependent timer.
+  const includes = String.prototype.includes;
+  let scans = 0;
+  let result;
+  String.prototype.includes = function(needle, ...args) {
+    if (String(this) === overlay && needle === 'added') scans++;
+    return includes.call(this, needle, ...args);
+  };
+  try { result = commitLocalImportClosure({ repo, base, tree }); }
+  finally { String.prototype.includes = includes; }
+
+  assert.deepEqual(result.findings, consumers.sort().map(file => `uncommitted producer member: ${file} uses added from ${presets}`));
+  assert.equal(scans, 1);
+});
+
+test('c456ebb6c75: a new call cannot rely on an import only in the checkout', async t => {
+  const { repo, write, commit } = await fixture(t);
+  const imports = "import { readMachinePresetRevisionsSnapshot } from '@/machinePresetsResource';\n";
+  const countImport = "import { readMachinePresetCountSnapshot } from '@/machinePresetsResource';\n";
+  const existing = 'export const readMachinePresetRevisionsSnapshot = () => [];\n';
+  const call = 'export const useCount = () => readMachinePresetCountSnapshot();\n';
+  await write(hook, imports + 'export const useCount = () => readMachinePresetRevisionsSnapshot().length;\n');
+  await write(presets, existing);
+  const base = commit('apps/ui');
+  await write(hook, imports + call);
+  await write(presets, existing + 'export const readMachinePresetCountSnapshot = () => 0;\n');
+  const broken = commit(hook, presets);
+  await write(hook, countImport + imports + call);
+  const rejected = await runCommitGate({ repo, base, tree: broken });
+  assert.equal(rejected.verdict, 'refused');
+  assert.match(rejected.findings.join('\n'), /missing binding: .*readMachinePresetCountSnapshot.*@\/machinePresetsResource/u);
+  assert.equal((await runCommitGate({ repo, base, tree: commit(hook) })).verdict, 'pass');
+});
+
+test('d808cd39052: an alias and a relative import cannot resolve a checkout-only file', async t => {
+  const { repo, write, commit } = await fixture(t);
+  await write(query, 'export const canRetry = () => false;\n');
+  await write('apps/ui/sources/assets/logo.png', 'tracked image');
+  const base = commit('apps/ui');
+  await write(query, [
+    "import { canRetryUsageCoverageFailure } from '@/usageReadFailure';",
+    "export { needsNewerServer } from './usageReadFailure';",
+    "export const logo = require('@/assets/logo.png');",
+    'export const canRetry = canRetryUsageCoverageFailure;', '',
+  ].join('\n'));
+  const broken = commit(query);
+  await write(failure, 'export const canRetryUsageCoverageFailure = () => true;\n');
+  const rejected = await runCommitGate({ repo, base, tree: broken });
+  assert.equal(rejected.verdict, 'refused');
+  assert.deepEqual(rejected.findings, [
+    `missing module: ${query} -> ./usageReadFailure`,
+    `missing module: ${query} -> @/usageReadFailure`,
+  ]);
+  const missingNamedExport = await runCommitGate({ repo, base, tree: commit(failure) });
+  assert.deepEqual(missingNamedExport.findings, [`missing export: ${query} imports { needsNewerServer } from ./usageReadFailure`]);
+  await write(failure, 'export const canRetryUsageCoverageFailure = () => true;\nexport const needsNewerServer = () => false;\n');
+  assert.equal((await runCommitGate({ repo, base, tree: commit(failure) })).verdict, 'pass');
+});
+
+test('the commit gate checks erased imports against workspace source exports', async t => {
+  const { repo, write, commit } = await fixture(t);
+  const known = 'packages/protocol/src/roles/artifact.ts';
+  const cli = 'apps/cli/src/workflowSessionStartup.ts';
+  const deployments = 'packages/deployments/src/detachTargets.ts';
+  await write('packages/protocol/package.json', JSON.stringify({
+    name: '@happier-dev/protocol',
+    exports: {
+      './roles/*': { 'happier-source': './src/roles/*.ts', types: './dist/roles/*.d.ts' },
+      './generated': { types: './dist/generated.d.ts', default: './dist/generated.js' },
+    },
+  }));
+  await write(known, 'export type RoleEngine = { id: string };\nexport const existing = 1;\n');
+  await write(cli, 'export type Startup = string;\n');
+  await write(deployments, 'export type Target = string;\n');
+  const base = commit('apps', 'packages');
+  await write(cli, "import type { RoleEngine } from '@happier-dev/protocol/roles/roleEngine';\nexport type Startup = RoleEngine;\n");
+  await write(deployments, "import { existing, type Missing } from '@happier-dev/protocol/roles/artifact';\nexport const source = existing;\nexport type Target = Missing;\n");
+  const broken = commit(cli, deployments);
+  const verdict = await runCommitGate({ repo, base, tree: broken });
+  assert.equal(verdict.verdict, 'refused');
+  assert.deepEqual(verdict.findings, [
+    `missing export: ${deployments} imports { Missing } from @happier-dev/protocol/roles/artifact`,
+    `missing module: ${cli} -> @happier-dev/protocol/roles/roleEngine`,
+  ]);
+
+  await write(cli, "import type { RoleEngine } from '@happier-dev/protocol/roles/artifact';\nexport type Startup = RoleEngine;\n");
+  await write(deployments, "export type { Generated } from '@happier-dev/protocol/generated';\n");
+  assert.equal((await runCommitGate({ repo, base, tree: commit(cli, deployments) })).verdict, 'pass');
+});
+
+test('revision export lookups reuse the complete result of recurring names across star barrels', async t => {
+  const { repo, write, commit } = await fixture(t);
+  const dir = 'apps/ui/sources';
+  const root = dir + '/root.ts';
+  const branch = dir + '/branch.ts';
+  const leaf = dir + '/leaf.ts';
+  await write(root, "export * from './branch.js';\nexport * from './leaf.js';\n");
+  await write(branch, "export * from './root.js';\nexport * from 'unknown-exports';\n");
+  await write(leaf, 'export const present = 1;\n');
+  const tree = commit('apps/ui');
+  const tracked = new Set();
+  const readRevision = createRevisionViewReader(repo, { trackedOnly: true, observe: { files: tracked } });
+  const view = readRevision(tree);
+
+  assert.equal(view.exportsName(root, 'present'), true);
+  assert.equal(view.exportsName(branch, 'present'), true, 'the nested lookup used a different cycle boundary');
+  assert.equal(view.exportsName(root, 'unknown'), undefined);
+  const clean = view.exportsName(leaf, 'absent');
+  assert.equal(clean, false);
+  assert.ok(tracked.has(leaf));
+
+  tracked.clear();
+  assert.equal(view.exportsName(root, 'present'), true);
+  assert.equal(view.exportsName(root, 'unknown'), undefined);
+  assert.equal(view.exportsName(leaf, 'absent'), false);
+  assert.equal(tracked.size, 0, 'completed queries must not revisit immutable producer source');
+
+  await write(leaf, 'export const replacement = 2;\n');
+  const moved = readRevision(commit(leaf));
+  assert.equal(moved.exportsName(leaf, 'present'), false);
+  assert.ok(tracked.has(leaf), 'a changed tree must resolve the name from its own blob');
+  assert.equal(view.exportsName(leaf, 'present'), true);
+});
+
+test('a shadowed or locally declared call does not search the producer barrel', async t => {
+  const { repo, write, commit } = await fixture(t);
+  const dir = 'apps/ui/sources';
+  const source = dir + '/consumer.ts';
+  const barrel = dir + '/producer.ts';
+  const leaf = dir + '/export.ts';
+  await write(source, [
+    "import * as producer from './producer.js';",
+    'const local = () => producer;',
+    'export function read(shadowed: () => void) { shadowed(); return local(); }',
+  ].join('\n'));
+  await write(barrel, "export * from './export.js';\n");
+  await write(leaf, 'export const local = () => 1, shadowed = () => 2;\n');
+  const tree = commit('apps/ui');
+  const files = new Set();
+  const view = createRevisionViewReader(repo, { trackedOnly: true, observe: { files } })(tree);
+
+  assert.deepEqual([...view.findings([source], { localOnly: true, changed: new Set([barrel]) })], []);
+  assert.equal(files.has(leaf), false);
+});

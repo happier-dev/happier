@@ -1,16 +1,79 @@
 import { execFile, spawn } from 'node:child_process';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, parse, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { compilerDiagnosticFromLine } from '../testing/lib/compilerBaseline.mjs';
 import { writeJsonAtomic } from '../../apps/stack/scripts/utils/fs/json.mjs';
 import { typecheckCompilerOptions } from './resolveTypeScriptCliInvocation.mjs';
+import { readTypecheckProject } from './deriveTypecheckProjects.mjs';
+import { redactFailureDiagnostic } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 
 const execute = promisify(execFile);
 const portable = value => value.replaceAll('\\', '/');
-const location = row => `${row.line}:${row.column}:${row.code}`;
+const location = row => `${row.line}:${row.code}`;
 const inside = value => value !== '..' && !value.startsWith('../') && !isAbsolute(value);
 const introspection = new Set(['--explainfiles', '--listfiles', '--listfilesonly', '--traceresolution', '--diagnostics', '--extendeddiagnostics']);
+
+function diagnosticLocations(diagnosticsByPath) {
+  return Object.entries(diagnosticsByPath).flatMap(([file, rows]) =>
+    rows.map(row => `${file}:${row.line}:TS${row.code}`)).sort();
+}
+
+export function compareTouchedTypecheckLocations({ baseline, current, paths }) {
+  const selected = new Set(paths.map(path => portable(path).replace(/\/+$/u, '')));
+  const touched = value => {
+    let file = /^(.+):\d+:TS\d+$/u.exec(value)[1];
+    while (file) {
+      if (selected.has(file)) return true;
+      const separator = file.lastIndexOf('/');
+      if (separator < 0) break;
+      file = file.slice(0, separator);
+    }
+    return false;
+  };
+  const before = new Set(baseline);
+  const after = new Set(current);
+  const added = [...after].filter(row => !before.has(row));
+  return {
+    added: added.filter(touched).sort(),
+    removed: [...before].filter(row => !after.has(row) && touched(row)).sort(),
+    unattributed: added.filter(row => !touched(row)).sort(),
+  };
+}
+
+/** Observe the selected compiler roots, without freezing a shared checkout or
+ * invalidating a completed compiler verdict when another lane edits them.
+ * Finite project membership already includes its imported source closure.
+ */
+export async function createTypecheckInputObservation(projects, cwd = process.cwd()) {
+  const capturedAt = new Date().toISOString();
+  const inputs = new Map();
+  const signature = async path => {
+    const info = await stat(path, { bigint: true }).catch(error => {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return;
+      throw error;
+    });
+    return info && [info.dev, info.ino, info.mode, info.size, info.mtimeNs, info.ctimeNs].join(':');
+  };
+  for (const project of projects) {
+    const options = typecheckCompilerOptions(project.args, cwd);
+    if (!options?.configFilePath) continue;
+    const { parsed } = readTypecheckProject(options.configFilePath);
+    for (const path of [...parsed.fileNames, options.configFilePath,
+      ...(project.authoredProject ? [resolve(cwd, project.authoredProject)] : [])]) {
+      if (!inputs.has(path)) inputs.set(path, await signature(path));
+    }
+  }
+  return {
+    async publish() {
+      const changed = [];
+      for (const [path, before] of inputs) {
+        if (await signature(path) !== before) changed.push(portable(relative(cwd, path)));
+      }
+      return { capturedAt, basis: 'selected-project-inputs', changed: changed.sort() };
+    },
+  };
+}
 
 class DiagnosticSnapshotError extends Error {
   constructor(step, cause) {
@@ -20,11 +83,43 @@ class DiagnosticSnapshotError extends Error {
   }
 }
 
+const FAILURE_CODE = /^[A-Z][A-Z0-9_]{0,63}$/u;
+
 export function typecheckDiagnosticFailureIdentifier(error, fallbackStep) {
   const step = error instanceof DiagnosticSnapshotError ? error.step : fallbackStep;
+  // A failure is typed by its own code, else by the child exit or signal it
+  // carries, else by its error class; UNKNOWN only when none of those exist.
+  const name = typeof error?.name === 'string' && error.name !== 'Error' && /^[A-Za-z][A-Za-z0-9]{0,63}$/u.test(error.name)
+    ? error.name : undefined;
   const code = Number.isInteger(error?.code) ? `EXIT_${error.code}`
-    : typeof error?.code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/u.test(error.code) ? error.code : 'UNKNOWN';
+    : typeof error?.code === 'string' && FAILURE_CODE.test(error.code) ? error.code
+      : Number.isInteger(error?.exitCode) ? `EXIT_${error.exitCode}`
+        : typeof error?.signal === 'string' && FAILURE_CODE.test(error.signal) ? error.signal
+          : name ?? 'UNKNOWN';
   return `${step}:${code}`;
+}
+
+// The last stderr lines a failed child returned on the error itself; inherited
+// child stderr is already in the log above the verdict.
+const STDERR_TAIL_LINES = 20;
+
+/** The thrown cause behind a `[typecheck-failure]` identifier: message, throw
+ * site and each `cause`, so a failed preparation never reads as an opaque code. */
+export function typecheckFailureDetail(error) {
+  const describe = value => {
+    if (!(value instanceof Error)) return { message: String(value) };
+    const at = value.stack?.split('\n').find(line => /^\s+at /u.test(line))?.trim().replace(/^at /u, '');
+    const stderr = typeof value.stderr === 'string' ? value.stderr
+      : Buffer.isBuffer(value.stderr) ? value.stderr.toString('utf8') : '';
+    const stderrTail = stderr.split(/\r?\n/u).filter(Boolean).slice(-STDERR_TAIL_LINES);
+    return { name: value.name, message: value.message, ...(at ? { at } : {}), ...(stderrTail.length ? { stderrTail } : {}) };
+  };
+  const causes = [];
+  for (let cause = error?.cause, seen = new Set([error]); cause != null && !seen.has(cause); cause = cause?.cause) {
+    seen.add(cause);
+    causes.push(describe(cause));
+  }
+  return { ...describe(error), ...(causes.length ? { causes } : {}) };
 }
 
 async function diagnosticStep(step, operation) {
@@ -83,12 +178,27 @@ async function readSnapshot(path, projects) {
       row && [row.line, row.column, row.code].every(value => Number.isSafeInteger(value) && value > 0)))) return snapshot;
 }
 
+// tsrs can stop before semantic checking on option/syntactic diagnostics.
+// Exit 1 alone is insufficient: declaration emit errors can follow a full check.
+/** @returns {{ kind: 'partition-not-checked' } | undefined} */
+export function typecheckPartitionFailure(result) {
+  const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
+  const codes = [...output.matchAll(/error TS(\d+):/gu)].map(match => Number(match[1]));
+  // The incident also reached TS4082 (declaration visibility) before checking.
+  // When tracing proves semantic progress, never infer a zero-file check.
+  if (result.status === 1 && !/tsrs check file:.*begins/u.test(output)
+    && codes.length > 0 && codes.every(code => (code >= 1000 && code < 2000)
+      || (code >= 5000 && code < 7000) || code === 4082 || code === 18003)) {
+    return { kind: 'partition-not-checked' };
+  }
+}
+
 function collectDiagnostics(results, cwd, repoRoot) {
   const diagnosticsByPath = Object.create(null);
   const locations = new Set();
   const globalDiagnostics = new Set();
   for (const result of results) {
-    if (result.error || result.signal || ![0, 1, 2].includes(result.status)) return;
+    if (result.error || result.signal || typecheckPartitionFailure(result) || ![0, 1, 2].includes(result.status)) return;
     let recognized = 0;
     let continuation = false;
     // Admission owns stderr too. Read diagnostic headers from both streams,
@@ -133,7 +243,7 @@ export async function createTypecheckDiagnosticRun({ projects, producers = [], c
     const args = project.authoredArgs;
     if (args.some(arg => introspection.has(arg.toLowerCase()))) continue;
     const options = typecheckCompilerOptions(args, cwd);
-    if (options?.noEmit !== true || !options.configFilePath) continue;
+    if ((!options?.noEmit && !options?.emitDeclarationOnly) || !options.configFilePath) continue;
     if (!repoRoot) {
       try { repoRoot = (await execute('git', ['rev-parse', '--show-toplevel'], { cwd })).stdout.trim(); }
       catch { break; } // External author projects without Git still compile normally.
@@ -155,17 +265,27 @@ export async function createTypecheckDiagnosticRun({ projects, producers = [], c
       if (producers.includes(project)) producerResults.set(project, result);
       else projectGroups.get(project)?.results.set(project, result);
     },
-    async publish() {
+    async publish({ locationsOnly = false } = {}) {
       const reports = [];
       for (const group of groups.values()) {
         if (group.results.size !== group.projects.length || producerResults.size !== producers.length) continue;
         const collected = collectDiagnostics([...producerResults.values(), ...group.results.values()], cwd, repoRoot);
         if (!collected) continue;
         const { diagnosticsByPath, globalDiagnostics } = collected;
+        const globalDiagnosticDetails = [...globalDiagnostics].map(line => {
+          const [, code, message] = /^error TS(\d+):\s*(.*)$/u.exec(line);
+          return { code: Number(code), message: redactFailureDiagnostic(message, process.env) };
+        });
+        const globals = { globalDiagnostics: globalDiagnosticDetails.length, globalDiagnosticDetails };
         const completion = [...producerResults.values()].some(result => result.status > 0)
           ? 'complete with producer diagnostics' : 'complete';
         const projects = [...group.projects].sort();
         const packagePath = portable(relative(repoRoot, group.root)) || '.';
+        if (locationsOnly) {
+          reports.push({ package: packagePath, ...globals,
+            locations: diagnosticLocations(diagnosticsByPath) });
+          continue;
+        }
         let previous = await diagnosticStep('snapshot-read', () => readSnapshot(group.path, projects));
         let baselineSource = previous ? 'local' : undefined;
         if (!previous) {
@@ -181,17 +301,14 @@ export async function createTypecheckDiagnosticRun({ projects, producers = [], c
           ...await diagnosticStep('git-diff', () => gitPaths(['diff', '--name-only', '-z', 'HEAD'], repoRoot)),
           ...await diagnosticStep('git-untracked', () => gitPaths(['ls-files', '--others', '--exclude-standard', '-z', '--', packagePath], repoRoot)),
         ]);
-        let newInTouchedPaths = 0;
-        let total = 0;
-        for (const [file, rows] of Object.entries(diagnosticsByPath)) {
-          total += rows.length;
-          if (!baseline || !touched.has(file)) continue;
-          const old = new Set((previous.diagnosticsByPath[file] ?? []).map(location));
-          newInTouchedPaths += rows.filter(row => !old.has(location(row))).length;
-        }
-        await diagnosticStep('snapshot-write', () => writeJsonAtomic(group.path, { projects, diagnosticsByPath, globalDiagnostics: globalDiagnostics.size }));
+        const locations = diagnosticLocations(diagnosticsByPath);
+        const total = locations.length;
+        const newInTouchedPaths = baseline ? compareTouchedTypecheckLocations({
+          baseline: diagnosticLocations(previous.diagnosticsByPath), current: locations, paths: [...touched],
+        }).added.length : 0;
+        await diagnosticStep('snapshot-write', () => writeJsonAtomic(group.path, { projects, diagnosticsByPath, ...globals }));
         reports.push({ package: packagePath, path: group.path, baseline, baselineSource, completion,
-          newInTouchedPaths: baseline ? newInTouchedPaths : null, total, globalDiagnostics: globalDiagnostics.size });
+          newInTouchedPaths: baseline ? newInTouchedPaths : null, total, ...globals });
       }
       return reports;
     },

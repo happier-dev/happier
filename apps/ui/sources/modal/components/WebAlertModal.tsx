@@ -1,23 +1,29 @@
 import React from 'react';
 import { View } from 'react-native';
+import { HappierPressable, happierFocusRingStyle } from '@happier-dev/plugin-ui/presentation';
 import { BaseModal } from './BaseModal';
 import { AlertModalConfig, ConfirmModalConfig } from '../types';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGlyph';
 import { ModalCardFrame } from './card/ModalCardFrame';
 import { ModalChoiceRow } from './card/ModalChoiceRow';
+import { ModalCommands } from './ModalCommands';
 
 
 interface WebAlertModalProps {
     config: AlertModalConfig | ConfirmModalConfig;
     onClose: () => void;
-    onConfirm?: (value: boolean) => void;
+    onConfirm?: (confirmed: boolean, checked?: boolean) => void;
     showBackdrop?: boolean;
     /** False while the dialog leaves; the host unmounts it once the exit has played. */
     visible?: boolean;
     zIndexBase?: number;
+    /** Hears the dialog leave the screen, so its host drops it then. */
+    onExited?: () => void;
 }
 
 const stylesheet = StyleSheet.create((theme) => ({
@@ -39,19 +45,65 @@ const stylesheet = StyleSheet.create((theme) => ({
         color: theme.colors.text.primary,
         marginTop: theme.space.s4,
     },
+    link: {
+        alignSelf: 'center',
+        marginTop: theme.space.s4,
+    },
     irreversibleText: {
-        color: theme.colors.state.warning.foreground,
+        color: theme.colors.state.warning.textForeground,
+    },
+    // The option is its own inset panel: a left-aligned checkbox and its copy read as one control under the centred
+    // message, not as text that lost its alignment (DR4 D25).
+    toggle: {
+        marginTop: theme.space.s12,
+        flexDirection: 'row',
+        alignItems: 'flex-start',
+        gap: theme.space.s8,
+        padding: theme.space.s12,
+        borderRadius: theme.borderRadius.md,
+        backgroundColor: theme.colors.surface.inset,
+    },
+    toggleCopy: {
+        flex: 1,
+        gap: theme.space.s4,
+    },
+    // Every text in the card names its ink: an unstyled label keeps the host's default (black), unreadable on a dark card.
+    toggleLabel: {
+        color: theme.colors.text.primary,
+    },
+    toggleDescription: {
+        color: theme.colors.text.secondary,
+    },
+    facts: {
+        marginTop: theme.space.s12,
+        gap: theme.space.s4,
+    },
+    fact: {
+        flexDirection: 'row',
+        justifyContent: 'space-between',
+        gap: theme.space.s12,
+    },
+    factLabel: {
+        color: theme.colors.text.secondary,
+        flexShrink: 1,
+    },
+    factValue: {
+        color: theme.colors.text.primary,
+        fontVariant: ['tabular-nums'],
+        textAlign: 'right',
     },
 }));
 
-export function WebAlertModal({ config, onClose, onConfirm, showBackdrop = true, visible = true, zIndexBase }: WebAlertModalProps) {
-    useUnistyles();
+export function WebAlertModal({ config, onClose, onConfirm, showBackdrop = true, visible = true, zIndexBase, onExited }: WebAlertModalProps) {
+    const { theme } = useUnistyles();
     const styles = stylesheet;
     const isConfirm = config.type === 'confirm';
+    const [checked, setChecked] = React.useState(false);
     
     const handleButtonPress = (buttonIndex: number) => {
         if (isConfirm && onConfirm) {
-            onConfirm(buttonIndex === 1);
+            if (config.toggle) onConfirm(buttonIndex === 1, checked);
+            else onConfirm(buttonIndex === 1);
             return;
         }
         if (!isConfirm && config.buttons?.[buttonIndex]?.onPress) {
@@ -87,10 +139,15 @@ export function WebAlertModal({ config, onClose, onConfirm, showBackdrop = true,
         return `web-modal-button-${index}`;
     };
 
-    return (
+    return <ModalCommands bridge={config.commandBridge} commands={[
+        ...buttons.map((button, index) => ({ key: `button:${index}`, title: button.text,
+            invoke: () => handleButtonPress(index) })),
+        { key: 'dismiss', title: t('common.close'), invoke: handleDismiss },
+    ]}>{invoke => (
         <BaseModal
             visible={visible}
-            onClose={handleDismiss}
+            onExited={onExited}
+            onClose={() => { void invoke('dismiss'); }}
             accessibilityLabel={config.accessibilityLabel ?? config.title}
             closeOnBackdrop={false}
             showBackdrop={showBackdrop}
@@ -103,28 +160,64 @@ export function WebAlertModal({ config, onClose, onConfirm, showBackdrop = true,
                         {config.title}
                     </Text>
                     {isConfirm && config.messageParagraphs ? config.messageParagraphs.map((paragraph, index) => (
-                        <Text key={index} variant="body" emphasis={paragraph.irreversible ? 'semiBold' : undefined} style={[
-                            styles.message,
-                            paragraph.irreversible ? styles.irreversibleText : null,
-                        ]}>
-                            {paragraph.text}
-                        </Text>
+                        <React.Fragment key={index}>
+                            <Text variant="body" emphasis={paragraph.irreversible ? 'semiBold' : undefined} style={[
+                                styles.message,
+                                paragraph.irreversible ? styles.irreversibleText : null,
+                            ]}>
+                                {paragraph.text}
+                            </Text>
+                            {paragraph.link ? <View style={styles.link}>
+                                <TextLinkButton label={paragraph.link.label} onPress={paragraph.link.onPress} />
+                            </View> : null}
+                        </React.Fragment>
                     )) : config.message ? (
                         <Text variant="body" style={styles.message}>
                             {config.message}
                         </Text>
+                    ) : null}
+                    {isConfirm && config.toggle ? (
+                        <HappierPressable
+                            testID="web-modal-confirm-toggle"
+                            accessibilityRole="checkbox"
+                            accessibilityLabel={config.toggle.label}
+                            accessibilityHint={config.toggle.description}
+                            checked={checked}
+                            onPress={() => setChecked(value => !value)}
+                            style={({ focused }) => [styles.toggle, happierFocusRingStyle({ visible: focused, color: theme.colors.border.focus })]}
+                        >
+                            <SelectionCheckGlyph state={checked ? 'checked' : 'unchecked'} />
+                            <View style={styles.toggleCopy}>
+                                <Text variant="label" style={styles.toggleLabel}>{config.toggle.label}</Text>
+                                {config.toggle.description ? (
+                                    <Text variant="body" style={styles.toggleDescription}>{config.toggle.description}</Text>
+                                ) : null}
+                            </View>
+                        </HappierPressable>
+                    ) : null}
+                    {/* What the choice changes, one fact per line: the label at the start, the value at the end in figures. */}
+                    {isConfirm && config.facts && config.facts.length > 0 ? (
+                        <View style={styles.facts}>
+                            {config.facts.map((fact) => (
+                                <View key={fact.label} style={styles.fact}>
+                                    <Text variant="body" style={styles.factLabel}>{fact.label}</Text>
+                                    <Text variant="body" emphasis="semiBold" style={styles.factValue}>{fact.value}</Text>
+                                </View>
+                            ))}
+                        </View>
                     ) : null}
                 </View>
 
                 <ModalChoiceRow choices={buttons.map((button, index) => ({
                     text: button.text,
                     testID: resolveButtonTestId(index),
-                    role: button.style === 'cancel' || button.style === 'destructive' ? button.style : 'default',
-                    onPress: () => handleButtonPress(index),
+                    role: button.style === 'cancel' || button.style === 'destructive' ? button.style
+                        : 'quiet' in button && button.quiet ? 'quiet' : 'default',
+                    onPress: () => { void invoke(`button:${index}`); },
                 }))} />
             </ModalCardFrame>
         </BaseModal>
-    );
+    )}</ModalCommands>;
 }
 
 export { ModalCardFrame } from './card/ModalCardFrame';

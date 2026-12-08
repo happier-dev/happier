@@ -117,20 +117,13 @@ let voiceAgentEnabled = true;
 let account: Awaited<ReturnType<typeof createVoiceSettingsAccountTestHarness>> | null = null;
 let restorePopoverWebGlobals: (() => void) | null = null;
 
-async function renderVoiceSettings(intent: VoiceSettingsIntent) {
+async function renderVoiceSettings(intent: VoiceSettingsIntent, happierVoiceEnabled = false) {
     if (!account) {
         const settings = settingsParse({ experiments: true,
             featureToggles: { 'voice.agent': voiceAgentEnabled, 'execution.runs': true }, voice: voiceState });
         account = await createVoiceSettingsAccountTestHarness(settingsParse({
             ...settings, ...normalizeVoiceSettingsLocalDelta({ voice: settings.voice }, settings),
-        }));
-        const request = account.request.getMockImplementation()!;
-        account.request.mockImplementation((input, init) => {
-            if (new URL(String(input)).pathname.startsWith('/v1/features')) {
-                return Promise.resolve(Response.json(buildServerFeaturesResponse({ voiceEnabled: true, happierVoiceEnabled: false })));
-            }
-            return request(input, init);
-        });
+        }), { features: buildServerFeaturesResponse({ voiceEnabled: true, happierVoiceEnabled }) });
     } else account.replaceVoice(voiceSettingsParse(voiceState));
     return renderSettingsView(<VoiceSettingsIntentDetailsScreen intent={intent} />);
 }
@@ -186,6 +179,13 @@ async function chooseOtherSegmentedOption(
     });
 }
 
+/** Shows one stage of Your own stack (Hear is shown first; Think and Speak are one press away). */
+async function chooseStage(screen: Awaited<ReturnType<typeof renderSettingsView>>, stage: 'hear' | 'think' | 'speak') {
+    const bar = screen.findAll((node) => node.props?.testIDPrefix === 'settings.voice.local.stage' && typeof node.props?.onSelectTab === 'function')[0];
+    expect(bar).toBeTruthy();
+    await act(async () => { bar!.props.onSelectTab(stage); });
+}
+
 /** Opens "Advanced agent behaviour" on the Conversations page (lifecycle, commit and streaming rows). */
 async function openAdvancedAgent(screen: Awaited<ReturnType<typeof renderSettingsView>>) {
     const disclosure = screen.findAll((node) => node.props?.testID === 'settings.voice.local.advancedAgent'
@@ -202,18 +202,58 @@ describe('VoiceSettingsScreen (server voice unsupported)', () => {
 
         const screen = await renderVoiceSettings("conversations");
 
-        expect(screen.findByTestId('settings.voice.provider.off')).toBeTruthy();
-        // One ElevenLabs service; who pays is its own choice, and the hosted option says why it is unavailable.
-        const payWith = screen.findAll((node) => node.props?.testIDPrefix === 'settings.voice.provider.payWith')[0];
-        expect(payWith).toBeTruthy();
-        const hosted = payWith!.props.options.find((option: { id: string }) => option.id === 'happier');
-        expect(hosted?.unavailableReason).toBeTruthy();
-        expect(payWith!.props.options.find((option: { id: string }) => option.id === 'byo')).toBeTruthy();
+        expect(screen.findByTestId('settings.voice.mode.off')).toBeTruthy();
+        // The Happier Voice mode stays visible, refuses the press and says why; the saved selection is untouched.
+        const hosted = screen.findAll((node) => typeof node.type === 'string' && node.props?.role === 'radio'
+            && node.props?.testID === 'settings.voice.mode.hosted')[0];
+        expect(hosted).toBeTruthy();
+        expect(hosted!.props.accessibilityState?.disabled).toBe(true);
+        expect(hosted!.props.accessibilityHint).toBe(t('settingsVoice.pages.conversations.happierBillingUnavailable'));
         expect(account!.writes).toEqual([]);
     });
 });
 
 describe('VoiceSettingsScreen (voice settings UX)', () => {
+    it('selects paid Happier Voice and shows it in the hub with OpenAI disabled', async () => {
+        const { HAPPIER_HOSTED_VOICE_PROVIDER_ID } = await import('@happier-dev/protocol/voice/settings/providerSettings');
+        const { replaceExternalVoiceProviderProjectionAuthority, removeExternalVoiceProviderRegistration } =
+            await import('@/voice/registry/externalVoiceProviderRegistrations');
+        const { VoiceSettingsIntentIndexScreen } = await import('@/voice/settings/VoiceSettingsIntentIndexScreen');
+        const projection = {};
+        replaceExternalVoiceProviderProjectionAuthority(null, projection, new Map());
+        voiceState.providerId = null;
+        voiceState.dictation.sttBinding = 'same_as_local';
+        try {
+            const screen = await renderVoiceSettings('conversations', true);
+            const hosted = screen.findAll((node) => typeof node.type === 'string' && node.props.role === 'radio'
+                && node.props.testID === 'settings.voice.mode.hosted')[0];
+            expect(hosted).toBeTruthy();
+            expect(hosted!.props.accessibilityState?.disabled, hosted!.props.accessibilityHint).not.toBe(true);
+            expect(screen.findAll((node) => node.props.title === t('settingsVoice.mode.openaiRealtime'))).toEqual([]);
+            await screen.pressByTestIdAsync('settings.voice.mode.hosted');
+            await expect.poll(() => account!.persistedSettings.voice.providerId).toBe(HAPPIER_HOSTED_VOICE_PROVIDER_ID);
+            await screen.unmount();
+
+            const hub = await renderSettingsView(<InjectedAuthProvider credentials={account!.credentials}>
+                <VoiceSettingsIntentIndexScreen />
+            </InjectedAuthProvider>);
+            for (const [testID, title] of [
+                ['settings.voice.intent.conversations', t('settingsVoice.mode.happier')],
+                ['settings.voice.intent.dictation', t('settingsVoice.pages.dictation.hostedTitle')],
+            ]) {
+                const card = hub.findByTestId(testID);
+                expect(card).toBeTruthy();
+                const labels = card!.findAll((node) => typeof node.type === 'string')
+                    .flatMap((node) => [node.props.children, node.props.accessibilityLabel])
+                    .filter((value): value is string => typeof value === 'string');
+                expect(labels.join(' ')).toContain(title);
+            }
+            await hub.unmount();
+        } finally {
+            removeExternalVoiceProviderRegistration(projection);
+        }
+    });
+
     it.each(['silenceMs', 'assistantLanguage', 'greeting'] as const)('reveals a searched %s preference while conversations are off without selecting a service', async (id) => {
         voiceState.providerId = 'off';
         const setting = VOICE_CONVERSATIONS_SETTINGS.settings[id];
@@ -267,23 +307,26 @@ describe('VoiceSettingsScreen (voice settings UX)', () => {
         expect(account!.writes).toEqual([]);
     });
 
-    it('reveals the account choice for a searched provider field hidden by hosted billing', async () => {
+    it('reveals the ElevenLabs Agent ID directly when searching its single-account setup', async () => {
+        voiceState.providers['happier.voice.elevenlabs/realtime-elevenlabs'].config.billingMode = 'byo';
         const declaration = getVoiceContributedSettingsDeclarations().find((page) => page.pageId === 'voiceConversations'
             && page.sections['provider.happier.voice.elevenlabs/realtime-elevenlabs']);
         const setting = declaration?.settings['provider.happier.voice.elevenlabs/realtime-elevenlabs.agentId'];
         expect(setting).toBeTruthy();
         routeParamsRef.current = { setting: setting!.anchor };
         const screen = await renderVoiceSettings("conversations");
-        expect(findItemByTestId(screen, 'settings.voice.searchPrerequisite')?.props.subtitle).toContain(t('settingsVoice.pages.conversations.payWithTitle'));
+        expect(findItemByTestId(screen, 'settings.voice.searchPrerequisite')).toBeFalsy();
+        expect(findItemByTestId(screen, 'voice-realtime-field-agentId')).toBeTruthy();
         expect(screen.findByTestId(`setting-reveal.${setting!.anchor}`)).toBeTruthy();
         expect(account!.writes).toEqual([]);
     });
 
-    it('reveals the selectable Local service before an agent preference retained under local direct', async () => {
+    it('reveals Talk to before an agent preference of a stack folded in from local direct', async () => {
         voiceState.providerId = 'local_direct';
-        routeParamsRef.current = { setting: VOICE_CONVERSATIONS_SETTINGS.settings.maxWarmRoots.anchor };
+        routeParamsRef.current = { setting: VOICE_CONVERSATIONS_SETTINGS.settings.idleTtlSeconds.anchor };
         const screen = await renderVoiceSettings("conversations");
-        expect(findItemByTestId(screen, 'settings.voice.searchPrerequisite')?.props.subtitle).toContain(t('settingsVoice.pages.search.select', { choice: t('settingsVoice.mode.local'), control: t('settingsVoice.providerSectionTitle') }));
+        // Local direct is Your own stack talking to the session: the agent preference waits on Talk to.
+        expect(findItemByTestId(screen, 'settings.voice.searchPrerequisite')?.props.subtitle).toContain(t('settingsVoice.pages.search.select', { choice: t('settingsVoice.pages.conversations.talkToAgent'), control: t('settingsVoice.pages.conversations.talkToTitle') }));
         expect(account!.writes).toEqual([]);
     });
 
@@ -351,7 +394,9 @@ describe('VoiceSettingsScreen (voice settings UX)', () => {
 
         const screen = await renderVoiceSettings("conversations");
 
+        await chooseStage(screen, 'think');
         expect(screen.findRowByTitle(t('settingsVoice.pages.conversations.talkToTitle'))).toBeTruthy();
+        await chooseStage(screen, 'speak');
         expect(screen.findRowByTitle(t('settingsVoice.pages.conversations.voiceEngineTitle'))).toBeTruthy();
     });
 
@@ -361,6 +406,7 @@ describe('VoiceSettingsScreen (voice settings UX)', () => {
 
         const screen = await renderVoiceSettings("conversations");
 
+        await chooseStage(screen, 'speak');
         expect(findDropdownByItemTriggerTitle(screen, 'settingsVoice.pages.conversations.voiceEngineTitle')).toBeTruthy();
         expect(screen.findRowByTitle(t('settingsVoice.local.autoSpeak'))).toBeTruthy();
     });
@@ -381,7 +427,10 @@ describe('VoiceSettingsScreen (voice settings UX)', () => {
 
         const screen = await renderVoiceSettings("conversations");
 
-        expect(findDropdownByItemTriggerTitle(screen, 'settingsVoice.local.daemonInference.execution.title')).toBeTruthy();
+        await chooseStage(screen, 'speak');
+        // Where the model runs is two or three short places: a segmented choice, every option visible.
+        expect(screen.findAll((node) => Array.isArray(node.props?.options) && typeof node.props?.onChange === 'function'
+            && node.props?.title === t('settingsVoice.local.daemonInference.execution.title'))[0]).toBeTruthy();
         expect(screen.findByTestId('voice-model-row-kokoro-82m-v1.0-onnx-q8-wasm')).toBeTruthy();
         expect(screen.findRowByTitle(t('settingsVoice.local.daemonInference.service.title'))).toBeNull();
         expect(screen.findRowByTitle(t('settingsVoice.local.daemonInference.model.title'))).toBeNull();
@@ -408,11 +457,11 @@ describe('VoiceSettingsScreen (voice settings UX)', () => {
     it('renders only the selected intent detail on each destination', async () => {
         const dictation = await renderVoiceSettings("dictation");
         expect(dictation.findByTestId('settings.voice.section.dictation')).toBeTruthy();
-        expect(dictation.findByTestId('settings.voice.provider.off')).toBeNull();
+        expect(dictation.findByTestId('settings.voice.mode.off')).toBeNull();
         standardCleanup();
 
         const conversations = await renderVoiceSettings("conversations");
-        expect(conversations.findByTestId('settings.voice.provider.off')).toBeTruthy();
+        expect(conversations.findByTestId('settings.voice.mode.off')).toBeTruthy();
         expect(conversations.findByTestId('settings.voice.section.dictation')).toBeNull();
         expect(conversations.findRowByTitle(tLoose(VOICE_ADVANCED_SETTINGS.settings.presenceContainer.titleKey))).toBeNull();
         standardCleanup();
@@ -421,10 +470,10 @@ describe('VoiceSettingsScreen (voice settings UX)', () => {
         const presence = advanced.findRowByTitle(tLoose(VOICE_ADVANCED_SETTINGS.settings.presenceContainer.titleKey));
         expect(presence).toBeTruthy();
         expect(presence?.props.rightElement.props.testIdPrefix).toBe('settings.voice.ui.presenceContainer');
-        expect(advanced.findByTestId('settings.voice.provider.off')).toBeNull();
+        expect(advanced.findByTestId('settings.voice.mode.off')).toBeNull();
     });
 
-    it('shows the shared execution-machine selector on exactly the intent that requires it', async () => {
+    it('shows the shared execution-machine selector when the selected pipeline requires it', async () => {
         voiceState.providerId = 'happier.voice.openai/realtime-openai';
         voiceState.dictation = {
             ...voiceState.dictation,
@@ -439,44 +488,45 @@ describe('VoiceSettingsScreen (voice settings UX)', () => {
             },
         };
 
+        // Lab v12: no page-header chip. Dictation shows Runs on right below "On a machine"; an External Realtime
+        // service that runs through a machine names it in place; Your own stack shows it beside its own controls.
         const dictation = await renderVoiceSettings("dictation");
-        expect(dictation.findByTestId('settings.voice.executionMachine.chip')).toBeTruthy();
+        expect(dictation.findByTestId('settings.voice.executionMachine.field')).toBeTruthy();
+        expect(dictation.findByTestId('settings.voice.executionMachine.chip')).toBeNull();
         standardCleanup();
 
         const conversations = await renderVoiceSettings("conversations");
-        expect(conversations.findByTestId('settings.voice.executionMachine.chip')).toBeNull();
+        expect(conversations.findByTestId('settings.voice.executionMachine.field')).toBeTruthy();
+        standardCleanup();
+
+        voiceState.providerId = 'off';
+        const disabledConversations = await renderVoiceSettings("conversations");
+        expect(disabledConversations.findByTestId('settings.voice.executionMachine.field')).toBeNull();
         standardCleanup();
 
         voiceState.providerId = 'local_direct';
         const localConversations = await renderVoiceSettings("conversations");
-        expect(localConversations.findByTestId('settings.voice.executionMachine.chip')).toBeTruthy();
+        expect(localConversations.findByTestId('settings.voice.executionMachine.chip')).toBeNull();
     });
 
     it('keeps the selected provider disclosure in Privacy & data and the policy entry last', async () => {
-        // This used to also render the Conversations screen and assert the disclosure
-        // row was absent there. That assertion could not fail: with the suppression
-        // flag forced on, the screen still never renders the selected provider's
-        // declarative settings group in this harness, so it stayed green either way.
-        // Privacy & data owning the copy is the contract worth asserting, and the
-        // provider panels no longer contain a second renderer to guard against.
         const privacy = await renderVoiceSettings("privacy");
-        const disclosureId = 'settings.voice.provider.disclosure.happier.voice.elevenlabs%2Frealtime-elevenlabs';
-        const disclosureDetails = privacy.findAll((node) => typeof node.props.onExpandedChange === 'function'
-            && node.findAll((child) => child.props.testID === `${disclosureId}.details`).length > 0)[0];
-        expect(disclosureDetails).toBeTruthy();
-        await act(async () => disclosureDetails!.props.onExpandedChange(true));
-        const disclosure = findItemByTestId(privacy, `${disclosureId}.full`);
+        const disclosureId = 'settings.voice.privacy.path';
+        const details = findItemByTestId(privacy, `${disclosureId}.details`);
         const policy = findItemByTestId(privacy, 'settings.voice.privacyPolicy');
-        expect(disclosure).toBeTruthy();
+        expect(details).toBeTruthy();
         expect(policy).toBeTruthy();
-        expect(String(disclosure?.props.subtitle)).toContain(
-            'Audio and conversation content are sent from this device to ElevenLabs',
-        );
+        expect(privacy.findByTestId(`${disclosureId}.full`)).toBeNull();
+
+        await act(async () => { await privacy.pressByTestId(`${disclosureId}.details`); });
+        const disclosure = privacy.findByTestId(`${disclosureId}.full`);
+        expect(disclosure?.findAll((node) => typeof node.props.subtitle === 'string'
+            && node.props.subtitle.includes('Audio and conversation content are sent from this device to ElevenLabs'))).not.toHaveLength(0);
 
         const itemRows = privacy.findAll((node) => typeof node.props.title === 'string'
             && typeof node.props.testID === 'string');
         expect(itemRows[itemRows.length - 1]?.props.testID).toBe('settings.voice.privacyPolicy');
-        expect(itemRows.indexOf(disclosure!)).toBeLessThan(itemRows.indexOf(policy!));
+        expect(itemRows.indexOf(details!)).toBeLessThan(itemRows.indexOf(policy!));
     });
 
     it('persists the other local conversation mode with a single tap', async () => {
@@ -486,10 +536,11 @@ describe('VoiceSettingsScreen (voice settings UX)', () => {
         voiceState.providerId = 'local_conversation';
 
         const screen = await renderVoiceSettings("conversations");
+        await chooseStage(screen, 'think');
         // Two short, always-visible options: choosing one is a single tap on a segmented row.
         await chooseOtherSegmentedOption(screen, 'settingsVoice.pages.conversations.talkToTitle');
 
-        expect(readLocalConversationVoiceSettings(account!.persistedSettings.voice).conversationMode).toBe('agent');
+        await expect.poll(() => readLocalConversationVoiceSettings(account!.persistedSettings.voice).conversationMode).toBe('agent');
     });
 
     it('does not use confirm modals for other local conversation enum settings', async () => {
@@ -499,11 +550,10 @@ describe('VoiceSettingsScreen (voice settings UX)', () => {
         voiceState.providers.local_conversation.config.conversationMode = 'agent';
 
         const screen = await renderVoiceSettings("conversations");
+        await chooseStage(screen, 'think');
         await openAdvancedAgent(screen);
 
-        await chooseOtherSegmentedOption(screen, 'settingsVoice.local.mediatorAgentSource');
         await chooseOtherSegmentedOption(screen, 'settingsVoice.pages.conversations.itMayTitle');
-        await chooseOtherSegmentedOption(screen, 'settingsVoice.local.mediatorChatModelSource');
         await chooseOtherSegmentedOption(screen, 'settingsVoice.local.mediatorCommitModelSource');
         await chooseOtherSegmentedOption(screen, 'settingsVoice.pages.conversations.repliesTitle');
 
@@ -530,6 +580,7 @@ describe('VoiceSettingsScreen (voice settings UX)', () => {
         voiceState.providers.local_conversation.config.agent.commitIsolation = false;
 
         const screen = await renderVoiceSettings("conversations");
+        await chooseStage(screen, 'think');
         await openAdvancedAgent(screen);
         expect(screen.findRowByTitle(t('settingsVoice.local.conversation.commitIsolation.title'))).toBeTruthy();
 
@@ -573,6 +624,7 @@ describe('VoiceSettingsScreen (voice settings UX)', () => {
         voiceState.providers.local_conversation.config.conversationMode = 'agent';
 
         const screen = await renderVoiceSettings("conversations");
+        await chooseStage(screen, 'think');
         await openAdvancedAgent(screen);
         expect(screen.findRowByTitle(t('settingsVoice.local.mediatorIdleTtl'))).toBeTruthy();
 
@@ -581,7 +633,7 @@ describe('VoiceSettingsScreen (voice settings UX)', () => {
         await expect.poll(() => readLocalConversationVoiceSettings(account!.persistedSettings.voice).agent.idleTtlSeconds).toBe(999999);
     });
 
-    it('persists the local TTS format and keeps the selected direct provider', async () => {
+    it('persists the local TTS format of a stack folded in from local direct', async () => {
         await import('@/modal');
 
         voiceState.providerId = 'local_direct';
@@ -596,6 +648,7 @@ describe('VoiceSettingsScreen (voice settings UX)', () => {
         voiceState = writeVoiceProviderSettingsConfig(voiceState, providerId, settingsOwner!.defaultConfig);
 
         const screen = await renderVoiceSettings("conversations");
+        await chooseStage(screen, 'speak');
         expect(screen.findRowByTitle(t('settingsVoice.local.ttsFormat'))).toBeTruthy();
 
         await act(async () => {
@@ -605,9 +658,9 @@ describe('VoiceSettingsScreen (voice settings UX)', () => {
         expect(format).toBeTruthy();
         await act(async () => { format!.props.onSelect('wav'); });
 
+        await expect.poll(() => readVoiceProviderSettingsConfig(account!.persistedSettings.voice, providerId)).toMatchObject({ format: 'wav' });
         const written = account!.persistedSettings.voice;
-        expect(readVoiceProviderSettingsConfig(written, providerId)).toMatchObject({ format: 'wav' });
-        expect(written.providerId).toBe('local_direct');
+        expect(written.providerId).toBe('local_conversation');
     });
 
     it('keeps Reply in apart from the language the speech model listens for', async () => {
@@ -623,8 +676,10 @@ describe('VoiceSettingsScreen (voice settings UX)', () => {
         };
 
         const screen = await renderVoiceSettings("conversations");
-        // I speak reads the speech model's own language; Reply in is the reply preference.
-        expect(findItemByTestId(screen, 'settings.voice.language.iSpeak')?.props.detail).toBe('fr');
+        // The speech model's language is set where it lives (Hear) on this page; Language never sends the
+        // person there with a second row for it (or for Speak's voice). Reply in is the reply preference.
+        expect(findItemByTestId(screen, 'settings.voice.language.iSpeak')).toBeNull();
+        expect(findItemByTestId(screen, 'settings.voice.language.voice')).toBeNull();
         const replyIn = findDropdownByItemTriggerTitle(screen, 'settingsVoice.pages.conversations.replyInTitle');
         expect(replyIn?.props.selectedId).toBe('same');
 
@@ -633,6 +688,7 @@ describe('VoiceSettingsScreen (voice settings UX)', () => {
         });
 
         expect(screen.findAllHostsByTestId('web-prompt-input')).toHaveLength(0);
+        await expect.poll(() => account!.persistedSettings.voice.assistantLanguage).toBe('en');
         const written = account!.persistedSettings.voice;
         expect(written.assistantLanguage).toBe('en');
         expect(readLocalDirectVoiceSettings(written).stt.localNeural.language).toBe('fr');

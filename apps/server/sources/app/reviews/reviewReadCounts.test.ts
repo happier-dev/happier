@@ -1,0 +1,101 @@
+import { describe, expect, it, vi } from 'vitest';
+import { ReviewListItemV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
+import { ReviewHumanStateV1Schema } from '@happier-dev/protocol/reviews/reviewHumanV1';
+import type { Tx } from '@/storage/inTx';
+import { resolveReviewAccessInTx } from './reviewAccess';
+import { readAdmittedReviewDetailInTx } from './reviewListService';
+import { readAdmittedReviewHumanStateInTx } from './reviewHumanService';
+import { readAdmittedReviewGetInTx } from './readRoutes';
+
+describe('composed admitted Review read', () => {
+    it('reads each shared Review fact once from admission through detail and attention', async () => {
+        let groupedQueries = 0;
+        let metadataQueries = 0;
+        let artifactQueries = 0;
+        const artifact = {
+            id: 'review', kind: null, accountId: 'owner', account: { encryptionMode: 'plain' },
+            createdAt: new Date(1), updatedAt: new Date(2),
+            grants: [{ id: 'grant', principalKind: 'account', accountId: 'person', teamId: null, teamGroupId: null,
+                accessLevel: 'edit', account: { status: 'active' }, team: null, teamGroup: null }],
+        };
+        const metadata = { artifactId: 'review', subjectKind: 'repository', sourceKind: 'direct',
+            state: 'completed', currentRoundOrdinal: 2, projectSourceId: null, workflowId: null,
+            startedAt: new Date(1), finishedAt: new Date(2) };
+        // Prisma is the persistent boundary. A selected metadata relation reads the same stored facts.
+        const tx = {
+            artifact: {
+                findMany: async () => { artifactQueries++; return [artifact]; },
+                findUnique: async ({ select }: { select: { reviewMetadata?: boolean } }) => {
+                    artifactQueries++;
+                    if (select.reviewMetadata) {
+                        metadataQueries++;
+                        return { ...artifact, reviewMetadata: metadata };
+                    }
+                    return artifact;
+                },
+            },
+            reviewMetadata: {
+                findUnique: async () => { metadataQueries++; return metadata; },
+                findMany: async () => { metadataQueries++; return [metadata]; },
+            },
+            reviewRequestedReviewer: { findMany: async () => [] },
+            reviewVerdict: { findMany: async () => [] },
+            $queryRaw: async () => { groupedQueries++; return [{ reviewId: 'review', total: 51, needsDecision: 1 }]; },
+        } as unknown as Tx;
+        const access = await resolveReviewAccessInTx(tx, { actorAccountId: 'person', reviewId: 'review', includeDetail: true });
+        if (!access) throw new Error('Expected shared Review access');
+        expect(access).toMatchObject({ ownerAccountId: 'owner', level: 'edit' });
+        const review = await readAdmittedReviewDetailInTx(tx, access);
+        const input = { actorAccountId: 'person', access,
+            facts: { currentRoundOrdinal: review.currentRoundOrdinal, pendingDecisionCount: review.counts.needsDecision } };
+        const human = await readAdmittedReviewHumanStateInTx(tx, input);
+        expect(review).toMatchObject({ reviewId: 'review', currentRoundOrdinal: 2, createdAt: 1, updatedAt: 2 });
+        expect(review.counts).toEqual({ total: 51, needsDecision: 1 });
+        expect(human.needsYou).toMatchObject({ roundOrdinal: 2, pendingDecisions: true, needsYou: true });
+        expect({ artifactQueries, metadataQueries, groupedQueries }).toEqual({ artifactQueries: 1, metadataQueries: 1, groupedQueries: 1 });
+    });
+
+    it('overlaps counts, requested reviewers, and verdicts in one post-access wave on review.get without redundant Zod parses', async () => {
+        const artifact = {
+            id: 'review', kind: null, accountId: 'owner', account: { encryptionMode: 'plain' },
+            createdAt: new Date(1), updatedAt: new Date(2),
+            grants: [{ id: 'grant', principalKind: 'account', accountId: 'person', teamId: null, teamGroupId: null,
+                accessLevel: 'edit', account: { status: 'active' }, team: null, teamGroup: null }],
+        };
+        const metadata = { artifactId: 'review', subjectKind: 'repository', sourceKind: 'direct',
+            state: 'completed', currentRoundOrdinal: 2, projectSourceId: null, workflowId: null,
+            workflowRunId: null, sourceSessionId: null, sourceSessionSeq: null,
+            startedAt: new Date(1), finishedAt: new Date(2) };
+        const postAccessStarted: string[] = [];
+        let audienceReads = 0;
+        let finishCounts!: () => void;
+        const countsReady = new Promise<void>(resolve => { finishCounts = resolve; });
+        const tx = {
+            artifact: {
+                findMany: async () => { audienceReads++; return [artifact]; },
+                findUnique: async () => artifact,
+            },
+            reviewMetadata: { findUnique: async () => metadata },
+            reviewRequestedReviewer: { findMany: async () => { postAccessStarted.push('requests'); return []; } },
+            reviewVerdict: { findMany: async () => { postAccessStarted.push('verdicts'); return []; } },
+            $queryRaw: async () => { postAccessStarted.push('counts'); await countsReady; return [{ reviewId: 'review', total: 5, needsDecision: 2 }]; },
+        } as unknown as Tx;
+        const itemParse = vi.spyOn(ReviewListItemV1Schema, 'parse');
+        const humanParse = vi.spyOn(ReviewHumanStateV1Schema, 'parse');
+        try {
+            const pending = readAdmittedReviewGetInTx(tx, { actorAccountId: 'person', reviewId: 'review', includeContentArtifact: false });
+            await vi.waitFor(() => {
+                expect(postAccessStarted.slice().sort()).toEqual(['counts', 'requests', 'verdicts']);
+            }, { timeout: 200 });
+            finishCounts();
+            const result = await pending;
+            expect(audienceReads).toBe(0);
+            expect(itemParse).toHaveBeenCalledTimes(0);
+            expect(humanParse).toHaveBeenCalledTimes(0);
+            expect(result.review.counts).toEqual({ total: 5, needsDecision: 2 });
+            expect(result.human.needsYou).toMatchObject({ reviewId: 'review', roundOrdinal: 2, pendingDecisions: true, needsYou: true });
+        } finally {
+            vi.restoreAllMocks();
+        }
+    });
+});

@@ -3,7 +3,6 @@ import { z } from 'zod/mini';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { parseStoredInstalledVoiceModelPackMetadataV1 } from '@/daemon/voiceInference/publicModelPacks/state';
 import { canonicalAbsolutePathsEqual } from '@/utils/path/expandHomeDirPath';
 import { readStoragePathIdentity, removeStoragePath } from '../trash/removeStoragePath';
 import { check, entries, inUse, isInUse, item, unavailableDirectory, opaqueItemTitle } from './filesystem';
@@ -12,26 +11,27 @@ import type { StorageCategoryDefinition, StorageCategoryContext, StorageCategory
 
 const OwnerDataSchema = z.strictObject({ key: z.string().check(z.minLength(1)), metadata: z.unknown() });
 const StoredOwnerDataSchema = createStoredReadSchema(OwnerDataSchema);
-function adapter(data: JsonValue, deps: StorageCategoryCatalogDeps): StorageCategoryAdapter {
+async function adapter(data: JsonValue, deps: StorageCategoryCatalogDeps): Promise<StorageCategoryAdapter> {
     const parsed = StoredOwnerDataSchema.safeParse(data);
     if (!parsed.success) throw new StorageCategoryAdapterError('owner_data_invalid');
+    const { parseStoredInstalledVoiceModelPackMetadataV1 } = await import('@/daemon/voiceInference/publicModelPacks/state');
     const metadata = parseStoredInstalledVoiceModelPackMetadataV1(parsed.data.metadata);
     const key = `${metadata.identity.pluginId}/${metadata.identity.packId}`;
     if (key !== parsed.data.key) throw new StorageCategoryAdapterError('owner_data_invalid');
-    const runtime = () => {
-        const owner = deps.readModelPackRuntime?.() ?? deps.modelPackRuntime;
+    const runtime = async () => {
+        const owner = await deps.readModelPackRuntime?.() ?? deps.modelPackRuntime;
         if (!owner) throw new StorageCategoryAdapterError('owner_unavailable');
         return owner;
     };
     const originalPath = join(deps.activeServerDir, 'voiceInference', 'packs', metadata.directoryKey);
     return { ownerData: normalizeStrictJsonValue({ key, metadata }), restorable: true,
-        retire: ({ payloadPath, beforeEffect }) => runtime().remove(key, { retainTo: payloadPath, beforeEffect }),
+        retire: async ({ payloadPath, beforeEffect }) => (await runtime()).remove(key, { retainTo: payloadPath, beforeEffect }),
         reinstate: async ({ payloadPath, restorePath, beforeEffect }) => {
             if (!canonicalAbsolutePathsEqual(originalPath, restorePath)) throw new StorageCategoryAdapterError('restore_path_unsupported');
-            await runtime().adopt(key, payloadPath, { metadata, beforeEffect });
+            await (await runtime()).adopt(key, payloadPath, { metadata, beforeEffect });
         },
         discard: async ({ payloadPath, beforeEffect }) => {
-            if (!payloadPath) { await runtime().remove(key, { beforeEffect }); return; }
+            if (!payloadPath) { await (await runtime()).remove(key, { beforeEffect }); return; }
             const expectedIdentity = await readStoragePathIdentity(payloadPath);
             await removeStoragePath(payloadPath, { allowedRoot: dirname(payloadPath), expectedIdentity, beforeEffect });
         },
@@ -56,7 +56,7 @@ export const modelPacks: StorageCategoryDefinition = {
         const result = [];
         const packsRoot = join(context.deps.activeServerDir, 'voiceInference', 'packs');
         const owned = new Map(context.modelPacks.map(pack => [join(packsRoot, pack.directoryKey), pack]));
-        for (const root of modelPacks.roots(context)) for (const path of await entries(root, unavailableDirectory(context, 'modelPacks'))) {
+        for (const root of modelPacks.roots(context)) for (const path of await entries(root, unavailableDirectory(context, 'modelPacks'), context.discoveryPaths)) {
             const pack = owned.get(path);
             result.push(item('modelPacks', path, isInUse(path, context) ? inUse : pack ? modelPackCanGo(pack.lastUsedAt, context) : check,
                 { title: opaqueItemTitle(path, 'Model pack'),

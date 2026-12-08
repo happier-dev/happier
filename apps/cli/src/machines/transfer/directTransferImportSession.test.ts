@@ -4,7 +4,7 @@ import { access, mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:f
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
-import { createEncryptedTransferChunkEnvelope } from '@happier-dev/transfers/node';
+import { createEncryptedTransferChunkEnvelope, createFiniteUploadSender } from '@happier-dev/transfers/node';
 import { createDirectTransferImportSessionManager } from './directTransferImportSession';
 import { TRANSFER_CHUNK_HARD_MAX_BYTES } from '@happier-dev/transfers/node';
 import { createTransferPathAllowanceRegistry } from '@/transfers/targets/createTransferPathAllowanceRegistry';
@@ -14,10 +14,16 @@ import { createOneBitGrayscalePng } from '@/testkit/media/pngFixtures';
 import { createDirectPeerTransferApp } from './directPeerTransport';
 import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import { DirectTransferImportOpenRequestSchema } from './directTransferImportOpenRequest';
+import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 
 let failNextUploadPromotionWithExdev = false;
 let failNextUploadSourceCleanup = false;
 let beforeImportDestinationCommit: ((path: string) => Promise<void>) | undefined;
+const writerActivation = vi.hoisted(() => ({ enabled: false }));
+
+vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({
+  get pqcWriterActivationEnabled() { return writerActivation.enabled; },
+}));
 
 vi.mock('node:fs/promises', async () => {
   const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
@@ -54,6 +60,7 @@ afterEach(() => {
   failNextUploadPromotionWithExdev = false;
   failNextUploadSourceCleanup = false;
   beforeImportDestinationCommit = undefined;
+  writerActivation.enabled = false;
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -63,6 +70,76 @@ async function expectPathMissing(path: string): Promise<void> {
 }
 
 describe('direct transfer import session manager', () => {
+  it.each([Buffer.from([0, 255, 128, 10]), Buffer.alloc(0)])('requires finite admission to write and finalize a protected filesystem upload (%j)', async bytes => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-finite-upload-digest-'));
+    const manager = createDirectTransferImportSessionManager();
+    writerActivation.enabled = true;
+    const admission = { homeId: 'home', accountId: 'owner', grantId: 'grant' };
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    try {
+      const prepared = await manager.openTrustedImportSession({ t: 'session_file_upload_v1', workingDirectory: root,
+        path: 'binary.dat', sizeBytes: bytes.length, sha256, overwrite: false }, { rootPath: root, requesterAccountId: admission.accountId });
+      if (!prepared.success) throw new Error(prepared.error);
+      const { uploadId } = prepared.response;
+      await expect(manager.finalizeImportTransferSession({ uploadId })).resolves.toMatchObject({ success: false });
+      const sender = createFiniteUploadSender(prepared.response, admission);
+      if (!sender) throw new Error('Expected a finite recipient');
+      if (bytes.length > 0) {
+        const chunk = { uploadId, index: 0, ...await sender.prepareChunk(0, bytes) };
+        await expect(manager.writeImportTransferChunk(chunk)).resolves.toMatchObject({ success: false });
+        await expect(manager.writeImportTransferChunk({ ...chunk, admission })).resolves.toEqual({ success: true });
+      }
+      await expect(manager.finalizeImportTransferSession({ uploadId, admission, ...await sender.prepareFinalize() })).resolves.toMatchObject({ success: true, sha256 });
+      expect(await readFile(join(root, 'binary.dat'))).toEqual(bytes);
+    } finally { await manager.close(); await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('refuses retired filesystem custody before opening a staged import', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-import-custody-open-'));
+    const manager = createDirectTransferImportSessionManager();
+    const scope = { rootPath: root, requesterAccountId: 'requester', assertCurrentAuthority: async () => {
+      throw Object.assign(new Error('Filesystem identity custody is unavailable'), { errorCode: 'filesystem_identity_custody_unavailable' });
+    } };
+    try {
+      await expect(manager.openTrustedImportSession({ t: 'session_file_upload_v1', workingDirectory: root,
+        path: 'private.dat', sizeBytes: 4, overwrite: false }, scope)).resolves.toMatchObject({
+        success: false, errorCode: 'filesystem_identity_custody_unavailable',
+      });
+      expect(manager.countActiveImportSessions()).toBe(0);
+      expect(await readdir(root)).toEqual([]);
+    } finally { await manager.close(); await rm(root, { recursive: true, force: true }); }
+  });
+
+  it.each(['present_user', 'account_automation'] as const)('completes admitted %s owner imports without reauthorizing finite work', async callerAuthority => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-import-custody-phase-'));
+    const manager = createDirectTransferImportSessionManager();
+    let authorityReads = 0;
+    const admission = createFilesystemEffectAdmission({ resolveHomeServerIdentityId: async () => 'home' });
+    const context = { signal: new AbortController().signal, callerAuthority,
+      machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: 'machine',
+        installationId: 'installation', role: 'use' as const, encryptionMode: 'plain' as const },
+      verifyMachineAdmissionCurrent: async () => { authorityReads++; return false; } };
+    const scope = { rootPath: root, requesterAccountId: 'requester', assertCurrentAuthority: async () => {
+      const failure = await admission.rpc(context);
+      if (failure) throw Object.assign(new Error(failure.error), { errorCode: failure.errorCode });
+    } };
+    try {
+      const prepared = await manager.openTrustedImportSession({ t: 'session_file_upload_v1', workingDirectory: root,
+        path: 'accepted.dat', sizeBytes: 4, overwrite: false }, scope);
+      if (!prepared.success) throw new Error(prepared.error);
+      const uploadId = prepared.response.uploadId;
+      const envelope = (text: string) => createEncryptedTransferChunkEnvelope({ transferId: uploadId, sequence: 0,
+        payload: Buffer.from(text), recipientPublicKeyBase64: prepared.response.recipientPublicKeyBase64 });
+      const accepted = envelope('good');
+      await expect(manager.writeImportTransferChunk({ uploadId, index: 0,
+        payloadBase64: accepted.payloadBase64, encryptedDataKeyEnvelopeBase64: accepted.encryptedDataKeyEnvelopeBase64 }))
+        .resolves.toEqual({ success: true });
+      await expect(manager.finalizeImportTransferSession({ uploadId })).resolves.toMatchObject({ success: true });
+      expect(await readFile(join(root, 'accepted.dat'), 'utf8')).toBe('good');
+      expect(authorityReads).toBe(0);
+    } finally { await manager.close(); await rm(root, { recursive: true, force: true }); }
+  });
+
   it.each(['match', 'mismatch', 'absent'] as const)('carries the %s expectation through strict open, encryption and finalize', async variant => {
     const root = await mkdtemp(join(tmpdir(), 'happier-guarded-import-'));
     const manager = createDirectTransferImportSessionManager();
@@ -128,7 +205,7 @@ describe('direct transfer import session manager', () => {
       expect(manager.countActiveImportSessions()).toBe(0);
     } finally { await app.close(); await manager.close(); await rm(root, { recursive: true, force: true }); }
   });
-  it('keeps the original prepared requester authority through finalization and refuses retirement during the destination observation before commit', async () => {
+  it('preserves incumbent bytes when the retained custody callback refuses during destination observation before commit', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-import-current-owner-'));
     const path = join(root, 'binary.dat');
     const incumbent = Buffer.from([0, 255, 128]);
@@ -317,7 +394,7 @@ describe('direct transfer import session manager', () => {
     }
   });
 
-  it('retains staged upload custody when cleanup fails before destination publication', async () => {
+  it('retries retained staged bytes after cleanup fails before destination publication', async () => {
     let now = 1_000;
     const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
     const workingDirectory = await mkdtemp(join(tmpdir(), 'happier-direct-transfer-import-finalize-recovery-'));
@@ -367,6 +444,11 @@ describe('direct transfer import session manager', () => {
       });
       expect(await readFile(destinationPath, 'utf8')).toBe('original');
       expect(manager.countActiveImportSessions()).toBe(1);
+      await expect(manager.finalizeImportTransferSession({
+        uploadId: opened.response.uploadId,
+      })).resolves.toMatchObject({ success: true });
+      expect(await readFile(destinationPath)).toEqual(payload);
+      expect(manager.countActiveImportSessions()).toBe(0);
     } finally {
       nowSpy.mockRestore();
       await manager.close();
@@ -540,7 +622,7 @@ describe('direct transfer import session manager', () => {
       expect(open).toEqual({
         success: true,
         response: expect.objectContaining({
-          destDisplayPath: expect.stringMatching(/^\.happier\/uploads\/messages\/message-1\/[0-9a-f]{8}-hello\.txt$/),
+          destDisplayPath: expect.stringMatching(/^\.happier\/uploads\/messages\/session-a\/message-1\/[0-9a-f]{8}-hello\.txt$/),
           expectedSizeBytes: payload.length,
           chunkSizeBytes: expect.any(Number),
           recipientPublicKeyBase64: expect.any(String),
@@ -576,20 +658,12 @@ describe('direct transfer import session manager', () => {
         throw new Error(finalized.error);
       }
 
-      const resolvedFinalPath = resolve(
-        workingDirectory,
-        '.happier',
-        'uploads',
-        'messages',
-        'message-1',
-      );
       const finalizedPath = finalized.finalized.path;
-      expect(finalizedPath).toMatch(/^\.happier\/uploads\/messages\/message-1\/[0-9a-f]{8}-hello\.txt$/);
+      expect(finalizedPath).toMatch(/^\.happier\/uploads\/messages\/session-a\/message-1\/[0-9a-f]{8}-hello\.txt$/);
       await expect(readFile(resolve(workingDirectory, finalizedPath), 'utf8')).resolves.toBe('hello world');
       await expect(readFile(join(workingDirectory, '.gitignore'), 'utf8')).resolves.toContain('/.happier/uploads/');
       expect(pathAllowanceRegistry.getAdditionalAllowedReadDirs()).toEqual([]);
       expect(pathAllowanceRegistry.getAdditionalAllowedWriteDirs()).toEqual([]);
-      expect(resolvedFinalPath).toBe(join(workingDirectory, '.happier', 'uploads', 'messages', 'message-1'));
     } finally {
       await rm(workingDirectory, { recursive: true, force: true }).catch(() => undefined);
     }
@@ -623,7 +697,7 @@ describe('direct transfer import session manager', () => {
       expect(open).toEqual({
         success: true,
         response: expect.objectContaining({
-          destDisplayPath: expect.stringMatching(/\/messages\/message-2\/[0-9a-f]{8}-note\.txt$/),
+          destDisplayPath: expect.stringMatching(/\/messages\/session-a\/message-2\/[0-9a-f]{8}-note\.txt$/),
           expectedSizeBytes: payload.length,
           chunkSizeBytes: expect.any(Number),
           recipientPublicKeyBase64: expect.any(String),
@@ -659,7 +733,7 @@ describe('direct transfer import session manager', () => {
         throw new Error(finalized.error);
       }
 
-      expect(finalized.finalized.path).toMatch(/\/messages\/message-2\/[0-9a-f]{8}-note\.txt$/);
+      expect(finalized.finalized.path).toMatch(/\/messages\/session-a\/message-2\/[0-9a-f]{8}-note\.txt$/);
       await expect(readFile(finalized.finalized.path, 'utf8')).resolves.toBe('hey');
     } finally {
       await rm(workingDirectory, { recursive: true, force: true }).catch(() => undefined);
@@ -708,6 +782,23 @@ describe('direct transfer import session manager', () => {
         success: false,
         error: 'Import session open authorization required',
       });
+      expect(manager.countActiveImportSessions()).toBe(0);
+
+      const targetAuthorization = manager.issueImportOpenAuthorizationToken(request);
+      const mismatchedTargetRequest = { ...request, executionTarget: { ...executionTarget, machineId: 'other-machine' } };
+      await expect(manager.openImportSession({
+        ...mismatchedTargetRequest,
+        authorizationToken: targetAuthorization.authorizationToken,
+      })).resolves.toEqual({ success: false, error: 'Import session open authorization required' });
+      expect(manager.countActiveImportSessions()).toBe(0);
+
+      // Even a token matching the request cannot stage media on a different daemon target.
+      const wrongDaemonAuthorization = manager.issueImportOpenAuthorizationToken(mismatchedTargetRequest);
+      await expect(manager.openImportSession({
+        ...mismatchedTargetRequest,
+        authorizationToken: wrongDaemonAuthorization.authorizationToken,
+      })).resolves.toEqual({ success: false, error: 'Composer media stage target does not match target daemon' });
+      expect(manager.countActiveImportSessions()).toBe(0);
 
       const authorization = manager.issueImportOpenAuthorizationToken(
         request as unknown as Parameters<typeof manager.issueImportOpenAuthorizationToken>[0],

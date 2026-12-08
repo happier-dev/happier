@@ -18,7 +18,8 @@ import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } 
 import { installSessionActionFixture } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { SessionCurrentProjectionRecordV1Schema, SessionListQueryResponseV1Schema } from '@happier-dev/protocol/sessions/listing/response';
+import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
+import { createSessionListSourceFixture } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { SessionViewerProjectionV1Schema } from '@happier-dev/protocol/sessions/personal/viewer';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { darkTheme, lightTheme } from '@/theme';
@@ -165,7 +166,7 @@ describe('WidgetAddSurface', () => {
         expect(rec.submits).toEqual([]);
     });
 
-    it('clears an optional saved-group pin in preview and persists the same empty context atomically without changing the saved fragment', async () => {
+    it('keeps a saved group unplaced until its changed draft resolves and writes only that copy', async () => {
         const scope: WidgetSurfaceRefV1 = { ...HOME, owner: { kind: 'corePage', pageId: 'example', area: 'main' } };
         const descriptor = { inputs: { fields: [{ path: 'amount', title: 'Amount', widget: 'number' as const }] },
             inputSchema: { type: 'object' as const, properties: { amount: { type: 'number' as const } }, additionalProperties: false } };
@@ -183,6 +184,10 @@ describe('WidgetAddSurface', () => {
         const screen = await renderPanel({ sections: buildAccountWidgetAddSections({ candidates: [], instances: [], scope,
             labels: { count: String, submit: 'Add' }, addInstance: async () => ({ ok: true }), fragments: [fragment],
             renderGroupPreview: (_saved, draft) => JSON.stringify(resolve(draft.bindings)),
+            reviewGroup: async (saved) => {
+                const resolution = resolve(saved.group.context ?? {});
+                return resolution.status === 'ready' ? { ok: true } : { ok: false, message: 'Amount is needed', details: resolution };
+            },
             // The Artifact transport is the persistence boundary; instantiation, reduction and reads stay real.
             addGroup: async (saved) => { await port.apply({ kind: 'group_add', group: instantiateWidgetLayoutFragmentGroupV1(saved.group,
                 { groupId: 'copy', childIds: ['copy-child'] }) }); return { ok: true }; },
@@ -193,14 +198,17 @@ describe('WidgetAddSurface', () => {
         await act(async () => screen.changeTextByTestId('add.detail.field.amount.input', ''));
         await flushHookEffects({ cycles: 2 });
         expect(screen.getTextContent()).not.toContain('"amount":42');
+        expect(screen.findByTestId('add.detail.submit')?.props.disabled).toBe(true);
         expect(boundary.rows.size).toBe(0);
+        await act(async () => screen.changeTextByTestId('add.detail.field.amount.input', '7'));
+        await flushHookEffects({ cycles: 2 });
+        expect(screen.getTextContent()).toContain('"amount":7');
         await screen.pressByTestIdAsync('add.detail.submit');
         await flushHookEffects({ cycles: 2 });
         const persisted = (await createWidgetSurfaceArtifactPortV1(boundary.forAccount('me'), { surface: scope, isCurrent: () => true }).read()).items[0]!;
         expect(persisted.kind).toBe('group');
         if (persisted.kind !== 'group') throw new Error('expected copied group');
-        expect(persisted.context).toEqual({});
-        expect(resolve(persisted.context ?? {})).toMatchObject({ status: 'selection_required', fields: [{ path: 'amount' }] });
+        expect(persisted.context).toEqual({ amount: { kind: 'value', value: 7 } });
         expect(boundary.rows.size).toBe(1);
         expect(fragment).toEqual(original);
     });
@@ -515,20 +523,22 @@ describe('WidgetAddSurface', () => {
         const viewer = SessionViewerProjectionV1Schema.parse({ latestFailureSeq: null, readState: { state: 'not_started' },
             relevance: { relevant: false, reasons: [] }, attention: { needsAttention: false, reasons: [], primary: null, presentation: 'full' },
             follow: { follows: false, notificationLevel: 'none' }, notification: { level: 'none', source: 'preference' } });
-        const b = { ...await wire('B'), viewer, agentState: JSON.stringify({ requests: {
+        const b = SessionCurrentProjectionRecordV1Schema.parse({ ...await wire('B'), viewer, agentState: JSON.stringify({ requests: {
             ask: { tool: 'Bash', arguments: {}, createdAt: Date.now() },
-        } }) };
+        } }) });
         // This inaccessible encrypted row comes from the same HTTP producer shape;
         // the real hydrator/awareness owner decides that it cannot be selected.
         const { SecretBoxEncryption } = await import('@/sync/encryption/encryptor');
         const { encodeBase64 } = await import('@/encryption/base64');
         const cipher = new SecretBoxEncryption(new Uint8Array(32).fill(7));
-        const c = { ...await wire('C'), encryptionMode: 'e2ee', metadata: encodeBase64((await cipher.encrypt([{}]))[0]!), viewer };
+        const c = SessionCurrentProjectionRecordV1Schema.parse({ ...await wire('C'), encryptionMode: 'e2ee', metadata: encodeBase64((await cipher.encrypt([{}]))[0]!), viewer });
+        homes.answer(serverId, '/v2/sessions/B', { body: { session: b } });
+        homes.answer(serverId, '/v2/sessions/C', { body: { session: c } });
         // C must enter through the query hydrator, not an already-ready plain
         // Session left in the cache by the plain HTTP producer helper above.
         const { C: _seededPlainC, ...sessions } = storage.getState().sessions;
         storage.setState({ sessions, sessionListRowsByServerId: {} });
-        homes.answer(serverId, 'POST /v2/sessions/query', { body: SessionListQueryResponseV1Schema.parse({ sessions: [b, c], hasNext: false, nextCursor: null,
+        homes.answer(serverId, 'POST /v2/sessions/query', { body: createSessionListSourceFixture({ sessions: [b, c], hasNext: false, nextCursor: null,
             attentionHasNext: false, attentionNextCursor: null }) });
         const home = { serverId: connection.home.id, accountId: 'me', owner: { kind: 'home' as const } };
         const summary = selectBuiltinWidgetCandidates().find((candidate) => candidate.definition?.kind === 'builtin' && candidate.definition.id === 'session_summary')!;

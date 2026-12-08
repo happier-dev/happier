@@ -1,6 +1,7 @@
 import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance';
 
 import type { Tx } from "@/storage/inTx";
+import { endTeamPlanForMemberInTx } from "@/app/plans/accountPlanEntitlement";
 import { acquireAccountLifecycleAdmissionInTx } from "./accountLifecycle";
 import { captureSessionAccessMembershipImpactsInTx, applySessionAccessMembershipImpactsInTx } from "@/app/session/access/sessionAccessMembershipImpact";
 import {
@@ -9,8 +10,6 @@ import {
 } from "@/app/teams/directory/provisionedIdentityBinding";
 import { publishAccountTeamMembershipsChangedInTx } from "@/app/teams/teamChanges";
 import { changeUsernameInTx } from "@/app/social/usernameUpdate";
-
-import { assertHomeOwnershipSurvivesTransitionInTx } from "./homeCapabilities";
 
 /**
  * The identity material of the Account that replaces a reset provider Account.
@@ -36,28 +35,14 @@ export type ProviderResetAccountReplacementInput = Readonly<{
     usernamePolicyEnv?: NodeJS.ProcessEnv;
     /**
      * The canonical Account-lifecycle transition that retires the replaced
-     * Account: terminal `disabled`, token-epoch increment, and PAT deletion.
-     * It is injected because that transition is the authentication lane's
-     * canonical owner; this coordinator owns only when it runs relative to the
-     * ownership guard and the replacement's role assignment.
+     * Account after transfer. This callback must throw on a lifecycle refusal
+     * so the transaction rolls back the replacement and its transfers.
      */
     retireReplacedAccountInTx: (tx: Tx) => Promise<void>;
 }>;
 
 /**
- * A Home-governance invariant that a committed transaction must never violate.
- * Throwing aborts the caller's transaction, which is the only safe response
- * once the composition has already mutated rows.
- */
-export class HomeGovernanceInvariantError extends Error {
-    constructor(message: string) {
-        super(message);
-        this.name = "HomeGovernanceInvariantError";
-    }
-}
-
-/**
- * Both rejections are decided before any row is mutated, so a caller may return
+ * Returned rejections are decided before any row is mutated, so a caller may return
  * them from its transaction without leaving partial replacement state behind.
  */
 export type ProviderResetAccountReplacementResult =
@@ -87,6 +72,7 @@ async function transferTeamMembershipsForAccountReplacementInTx(
         accountIds: [input.oldAccountId, input.replacementAccountId],
         changes,
     });
+    if (memberships.length > 0) await endTeamPlanForMemberInTx(tx, input.oldAccountId);
     const moved = await tx.teamMembership.updateMany({
         where: { accountId: input.oldAccountId },
         data: { accountId: input.replacementAccountId },
@@ -105,9 +91,8 @@ async function transferTeamMembershipsForAccountReplacementInTx(
  * delete, reset saga, or transfer ledger.
  *
  * Ordering is load-bearing. The replacement inherits the replaced Account's
- * Home role first, so the last-active-owner guard that follows sees the
- * surviving owner and a Home that has an owner both before and after the
- * transaction. Retirement runs last, after the guard has admitted it.
+ * Home role and memberships first. The lifecycle writer runs last and its
+ * ownership decision sees the replacement in the same transaction.
  */
 export async function replaceAccountForProviderResetInTx(
     tx: Tx,
@@ -123,9 +108,7 @@ export async function replaceAccountForProviderResetInTx(
     // A provider reset recovers a credential, never a lifecycle. The replacement
     // inherits this Account's Home role and every Team membership lifetime into
     // a fresh active Account, so running it for a suspended or retired source
-    // would undo the Home's own hold — the lifecycle owner's rule that a
-    // disabled Account is never reactivated, decided here before any mutation
-    // because the retirement callback runs last and cannot refuse the transfer.
+    // would undo the Home's hold. Check the source before copying its access.
     if (!isActiveHomeAccountStatus(replaced.status)) {
         return { status: "rejected", code: "home_account_inactive" };
     }
@@ -199,20 +182,6 @@ export async function replaceAccountForProviderResetInTx(
     await publishAccountTeamMembershipsChangedInTx(tx, {
         accountId: input.replacement.accountId,
     });
-
-    // Defensive: the replacement already holds the replaced Account's role, so
-    // retiring the replaced Account cannot strand the Home. A violation here
-    // means the construction above changed, and it must abort the whole
-    // replacement rather than commit a Home without an owner.
-    const ownership = await assertHomeOwnershipSurvivesTransitionInTx(tx, {
-        targetAccountId: input.oldAccountId,
-        nextStatus: "disabled",
-    });
-    if (ownership.status !== "allowed") {
-        throw new HomeGovernanceInvariantError(
-            `Provider-reset replacement would leave the Home without an active owner (${ownership.status}).`,
-        );
-    }
 
     await input.retireReplacedAccountInTx(tx);
 

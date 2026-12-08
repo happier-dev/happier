@@ -7,17 +7,15 @@
 //! call `app.exit(0)` twice for one Quit, and the second exit finds the shutdown handoff already
 //! used and quits without waiting for it.
 //!
-//! macOS needs its own app menu because tauri's default one ends in muda's *predefined* Quit, whose
-//! native action is `terminate:`. That bypasses `RunEvent::ExitRequested` entirely — it emits no
-//! menu event and offers no `prevent_exit` — so the quit handoff in [`crate::desktop_lifecycle`] could never
-//! run. Everything below mirrors `tauri::menu::Menu::default` item for item, except that Quit is our
-//! own item routed through [`handle_menu_event`] to `app.exit(0)`.
+//! The macOS app menu mirrors Tauri's default menu, with its own Quit item routed through
+//! [`handle_menu_event`] to `app.exit(0)`. Dock Quit reaches that same
+//! [`crate::desktop_lifecycle`] owner through the AppKit termination delegate adapter.
 //!
-//! Dock → Quit, OS logout, OS shutdown and force quit still terminate the app without reaching
-//! `ExitRequested`; `crate::desktop_lifecycle` documents that as leaving the daemon exactly where it was.
+//! Explicit system-ending Apple events, force quit and power loss keep their native termination
+//! path. Ordinary person Quit awaits the writer and existing shutdown handoff before AppKit replies.
 
 #[cfg(desktop)]
-use tauri::{menu::MenuEvent, AppHandle};
+use tauri::{menu::MenuEvent, AppHandle, Emitter, Manager};
 
 #[cfg(target_os = "macos")]
 use tauri::{
@@ -42,6 +40,8 @@ pub const OPEN_UPDATES_REQUESTED_EVENT: &str = "desktop_open_updates_requested";
 /// Tells the main webview to navigate to Settings.
 #[cfg(desktop)]
 pub const OPEN_SETTINGS_REQUESTED_EVENT: &str = "desktop_open_settings_requested";
+#[cfg(desktop)]
+pub const NEW_WINDOW_REQUESTED_EVENT: &str = "desktop_new_window_requested";
 
 #[cfg(desktop)]
 pub fn handle_menu_event(app: &AppHandle, event: MenuEvent) {
@@ -50,7 +50,21 @@ pub fn handle_menu_event(app: &AppHandle, event: MenuEvent) {
     };
     match action {
         DesktopMenuAction::ShowMainWindow => {
-            crate::window_chrome::request_show_main_window(app);
+            crate::window_chrome::request_show_main_window(app, crate::window_chrome::MainWindowRevealRequest::User);
+        }
+        DesktopMenuAction::NewWindow => {
+            let target = app.webview_windows().into_iter().find(|(label, window)| {
+                window.is_focused().unwrap_or(false)
+                    && (label == crate::desktop_window::MAIN_WINDOW_LABEL
+                        || crate::app_window::uses_full_chrome(app, label))
+            }).map(|(label, _)| label);
+            let label = target.unwrap_or_else(|| {
+                crate::window_chrome::request_show_main_window(app, crate::window_chrome::MainWindowRevealRequest::User);
+                crate::desktop_window::MAIN_WINDOW_LABEL.to_string()
+            });
+            if let Err(error) = app.emit_to(label, NEW_WINDOW_REQUESTED_EVENT, ()) {
+                log::warn!("failed to deliver New Window menu intent: {error}");
+            }
         }
         DesktopMenuAction::OpenUpdates => crate::menu_bar::open_main_window_at(
             app,
@@ -65,6 +79,10 @@ pub fn handle_menu_event(app: &AppHandle, event: MenuEvent) {
         DesktopMenuAction::QuitApp => crate::menu_bar::quit(app),
         DesktopMenuAction::StopServicesAndQuit => crate::menu_bar::stop_services_and_quit(app),
         DesktopMenuAction::ToggleStartAtLogin => crate::menu_bar::toggle_start_at_login(app),
+        DesktopMenuAction::CaptureScreen => crate::capture::triggers::dispatch(app, crate::capture::triggers::CaptureIntent::Still),
+        DesktopMenuAction::RecordScreen => crate::capture::triggers::dispatch(app, crate::capture::triggers::CaptureIntent::Recording),
+        action @ (DesktopMenuAction::PauseRecording | DesktopMenuAction::ResumeRecording | DesktopMenuAction::StopRecording) =>
+            crate::tray::recording_control(app, action),
         DesktopMenuAction::Service { action, relay_url } => {
             crate::menu_bar::run_service_action(app, action, relay_url)
         }
@@ -117,7 +135,12 @@ pub fn build_app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> 
         app,
         "File",
         true,
-        &[&PredefinedMenuItem::close_window(app, None)?],
+        &[
+            &MenuItemBuilder::with_id(ids::NEW_WINDOW_MENU_ID, "New Window")
+                .accelerator("CmdOrCtrl+Shift+N").build(app)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::close_window(app, None)?,
+        ],
     )?;
 
     let edit_menu = Submenu::with_items(

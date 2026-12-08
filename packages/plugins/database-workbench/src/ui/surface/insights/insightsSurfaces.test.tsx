@@ -1,0 +1,1920 @@
+// @vitest-environment jsdom
+
+import { act, cloneElement, isValidElement, Profiler, type ReactNode } from 'react';
+import { describe, expect, it, vi } from 'vitest';
+import {
+    DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1,
+    DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1,
+    DATABASE_CAPTURE_RESOURCE_REF_V1,
+    DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1,
+    DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1,
+    DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1,
+    DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1,
+    DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1,
+    DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1,
+    DATABASE_RELATIONS_LIST_ACTION_ID_V1,
+    DATABASE_SCHEMAS_LIST_ACTION_ID_V1,
+    DATABASE_STATS_ENABLE_ACTION_ID_V1,
+    DATABASE_STATS_READ_ACTION_ID_V1,
+    DATABASE_TARGETS_LIST_ACTION_ID_V1,
+} from '@happier-dev/database-protocol';
+import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
+import {
+  DATABASE_INSIGHT_SOURCES_POINT_REF_V1,
+  type DatabaseDescriptorV1,
+  DatabaseCaptureResourceSnapshotV1Schema,
+  DatabaseCaptureQueriesListInputV1Schema,
+  DatabaseFindingBriefBuildInputV1Schema,
+  DatabaseFindingReadResultV1Schema,
+  DatabaseOperationInputV1Schema,
+  type DatabaseStatsObservationV1,
+} from '@happier-dev/plugin-sdk/database';
+import type { PluginUiResourceReference, PluginUiResourceWatchReference } from '@happier-dev/plugin-sdk/ui';
+import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
+import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { computeSha256HexDigest, PluginError } from '@happier-dev/plugin-sdk';
+import { SessionInputHandoffInputV1Schema } from '@happier-dev/plugin-sdk/sessions';
+import {
+  createPluginUiActionControlTestHost,
+  createPluginUiTestkit,
+  createSurfaceContextFixture,
+  type PluginUiTestkitExecuteActionInput,
+  type PluginUiTestkitHostHandlers,
+  type PluginUiTestkitSelectActionInputInput,
+} from '@happier-dev/plugin-sdk/testing';
+import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
+import { Button } from '@happier-dev/plugin-ui';
+import { PluginUiHostPresentationScope, type PluginUiPresentationHost } from '@happier-dev/plugin-ui/advanced';
+import type { HostDatabaseLastLook } from '@happier-dev/plugin-ui/hostApi';
+import { HappierUiEnvironmentProvider, projectHappierUiEnvironment } from '@happier-dev/plugin-ui/environment';
+import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
+import { renderSurface as renderPage } from '../WorkbenchPage.js';
+import { renderSurface as renderRail } from '../DatabaseRailTab.js';
+import { databaseTargetKey, workbenchDetailsInstanceKey } from '../mount.js';
+import { WORKBENCH_PAGE_VIEW_ID } from '../views.js';
+import { formatMoment } from './format.js';
+import { statementByKey } from './statements.js';
+import { buildDatabaseFindingBriefV1 } from '../../../insights/brief.js';
+
+(
+  globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true;
+
+const fixture = createDatabaseDescriptorV1Fixture();
+const descriptor: DatabaseDescriptorV1 = {
+  ...fixture,
+  label: 'billing_dev',
+  origin: { label: 'web' },
+  access: { canRead: true, canWrite: false },
+};
+const scope =
+  descriptor.target.kind === 'worktree'
+    ? {
+        kind: 'worktree' as const,
+        accountId: descriptor.target.accountId,
+        installationId: descriptor.target.installationId,
+        projectKey: descriptor.target.projectKey,
+        workspace: descriptor.target.workspace,
+      }
+    : (() => {
+        throw new Error('fixture is a worktree target');
+      })();
+
+const basis = {
+  bindingKey: 'binding',
+  databaseIdentity: 'billing_dev',
+  selectionKey: 'statements',
+};
+const SLOW =
+  'SELECT i.id, c.name FROM invoices i JOIN customers c ON c.id = i.customer_id WHERE i.status = $1';
+const LINES = 'SELECT * FROM invoice_lines WHERE invoice_id = $1';
+const findingActionPresentation: PluginUiPresentationHost = {
+  renderCodeBlock: () => null,
+  renderIcon: () => null,
+  renderMarkdown: () => null,
+  renderPopover: () => null,
+  renderActionControl: ({ control, presentation }) => <Button title={presentation.title} disabled={!control} onPress={() => undefined} />,
+};
+
+function statements(): DatabaseStatsObservationV1 {
+  return {
+    v: 1,
+    observedAtMs: Date.parse('2026-11-17T14:05:00Z'),
+    engineId: 'postgresql',
+    scope: { database: 'billing_dev' },
+    intervalBasis: basis,
+    status: 'available',
+    group: 'statements',
+    coverage: { status: 'complete' },
+    completeness: { complete: true },
+    data: [
+      {
+        key: 'q-slow',
+        database: 'billing_dev',
+        shape: SLOW,
+        calls: '18420',
+        totalTimeMs: 758_904,
+        rows: '4236600',
+        nativeTimeUnit: 'milliseconds',
+        blocksHit: '992',
+        blocksRead: '8',
+      },
+      {
+        key: 'q-lines',
+        database: 'billing_dev',
+        shape: LINES,
+        calls: '2100000',
+        totalTimeMs: 441_000,
+        rows: '9240000',
+        nativeTimeUnit: 'milliseconds',
+      },
+    ],
+  };
+}
+const extensionMissing: DatabaseStatsObservationV1 = {
+  v: 1,
+  observedAtMs: 1,
+  engineId: 'postgresql',
+  scope: { database: 'billing_dev' },
+  intervalBasis: basis,
+  status: 'unavailable',
+  group: 'statements',
+  reason: 'extension_missing',
+  remediation: "shared_preload_libraries = 'pg_stat_statements'",
+};
+
+function resourceHandlers(selected = descriptor) {
+  const text = JSON.stringify({
+    descriptor: selected,
+    ownWriteRevision: 0,
+    relationRevisions: [],
+  });
+  const digest = `sha256:${computeSha256HexDigest(text)}`;
+  return {
+    readResource: async () => ({
+      contentType: 'application/json',
+      digest,
+      bytes: new TextEncoder().encode(text),
+    }),
+    watchResource: async () => ({ digest }),
+    deviceState: () => ({ status: 'ready' as const, value: null }),
+    notify: () => {},
+    setUnsavedChanges: async () => {},
+  };
+}
+
+/** The daemon's Action answers; the host Action boundary is the only fake. */
+function daemon(observation: () => DatabaseStatsObservationV1) {
+  return vi.fn(
+    async ({ action }: PluginUiTestkitExecuteActionInput): Promise<JsonValue> =>
+      projectNativeJsonValueForTransport(
+        (() => {
+          switch (action) {
+            case databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1):
+              return {
+                targets: [descriptor],
+                completeness: { complete: true },
+              };
+            case databaseActionLocalIdV1(DATABASE_SCHEMAS_LIST_ACTION_ID_V1):
+              return {
+                ok: true,
+                operation: 'schemas.list',
+                schemas: [{ name: 'public' }],
+                completeness: { complete: true },
+              };
+            case databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1):
+              return {
+                ok: true,
+                operation: 'stats.read',
+                observation: observation(),
+              };
+            default:
+              throw new Error(`unexpected Action ${String(action)}`);
+          }
+        })(),
+      ),
+  );
+}
+
+async function settle(rounds = 20) {
+  for (let index = 0; index < rounds; index += 1)
+    await act(async () => {
+      await Promise.resolve();
+    });
+}
+
+function pageContext() {
+  return createSurfaceContextFixture({
+    mount: {
+      kind: 'destination',
+      destination: {
+        pluginId: 'happier.database',
+        localId: 'database-workbench',
+      },
+      container: 'appPage',
+    },
+    target: { kind: 'app' },
+  });
+}
+
+describe('Database Insights surfaces', () => {
+  it('reads the selected Worktree database captures and likely N+1 on demand', async () => {
+    const target = descriptor.target;
+    if (target.kind !== 'worktree' || target.workspace.kind === 'managed') {
+      throw new Error('Expected a local Worktree database');
+    }
+    const source = {
+      kind: 'worktree', serverId: target.workspace.serverId, machineId: target.workspace.machineId,
+      workspaceId: target.workspace.workspaceId, projectId: target.projectKey,
+    } as const;
+    const selected = {
+      id: 'captured-lines', traceId: 'captured-request', worktree: 'selected-partition',
+      kind: 'query', source: 'wire', shape: LINES, at: 1, durationMs: 3,
+    } as const;
+    const older = { ...selected, id: 'older', at: 0, shape: 'SELECT * FROM archive_entries' };
+    const pushed = { ...selected, id: 'newest', at: 2, shape: 'SELECT * FROM new_entries' };
+    const oldest = { ...selected, id: 'oldest', at: 0, shape: 'SELECT * FROM original_entries' };
+    const cursor = { at: selected.at, id: selected.id };
+    const olderCursor = { at: older.at, id: older.id };
+    const resources = resourceHandlers();
+    type QueriesReference = Extract<PluginUiResourceReference, { hostRead: 'telemetry.capture' }>;
+    const watch: { reference?: QueriesReference; signal?: AbortSignal } = {};
+    let resourceReads = 0;
+    let watchOpens = 0;
+    const commits = vi.fn();
+    let head: readonly (typeof selected | typeof pushed)[] = [selected];
+    let refused = false;
+    let detailRefused = true;
+    const content = () => {
+      const snapshot = DatabaseCaptureResourceSnapshotV1Schema.parse({
+        view: 'queries', coverage: { lostObservations: 2, reason: 'store_busy' },
+        result: refused ? { ok: false, status: 'unavailable', code: 'target_unavailable', reason: 'capture_source_unavailable' }
+          : { ok: true, source, items: head, ...(head.length ? { nextCursor: cursor } : {}) },
+      });
+      const text = JSON.stringify(snapshot);
+      return { contentType: 'application/json', digest: `sha256:${computeSha256HexDigest(text)}`, bytes: new TextEncoder().encode(text) };
+    };
+    const isQueriesResource = (resource: PluginUiResourceWatchReference): resource is QueriesReference =>
+      typeof resource !== 'string' && 'hostRead' in resource && resource.hostRead === 'telemetry.capture';
+    const capture = vi.fn(async (request: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => {
+      expect(request.input).toMatchObject({ source, databaseTarget: target });
+      const action = typeof request.action === 'string' ? request.action : request.action.localId;
+      switch (action) {
+        case databaseActionLocalIdV1(DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1): {
+          const { page } = DatabaseCaptureQueriesListInputV1Schema.parse(request.input);
+          expect(page?.before).toBeDefined();
+          if (page?.before?.id === selected.id) {
+            expect(page.before).toEqual(cursor);
+            return { ok: true, source, items: [older], nextCursor: olderCursor };
+          }
+          expect(page?.before).toEqual(olderCursor);
+          return { ok: true, source, items: [oldest] };
+        }
+        case databaseActionLocalIdV1(DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1):
+          expect(request.input).toMatchObject({ id: selected.id });
+          if (detailRefused) throw new PluginError({
+            code: 'capture_source_unavailable', message: 'Capture is restarting; this query detail is temporarily unavailable.',
+          });
+          return { ok: true, source, detail: { sql: 'select ? : : integer as id' } };
+        case databaseActionLocalIdV1(DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1):
+          expect(request.input).toMatchObject({ traceId: selected.traceId });
+          return { ok: true, source, traceId: selected.traceId, summaries: [selected], slowChildSpans: [], logCorrelations: [],
+            repeatedQueries: [{ traceId: selected.traceId, requestSpanId: 'request', shape: LINES,
+              kind: 'suspected_n_plus_one', repetitionCount: 3, totalDatabaseTimeMs: 9,
+              observationIds: [selected.id], callsites: [], explanation: 'Different parameter values within one request' }],
+          };
+        default:
+          throw new Error(`Unexpected Capture Action ${action}`);
+      }
+    });
+    const nativeRead = daemon(statements);
+    const page = await createPluginUiTestkit({
+      identity: { instanceId: 'insights-capture', mountNonce: 'insights-capture' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => <Profiler id="workbench" onRender={commits}>{renderPage(context)}</Profiler>,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
+      subPath: 'insights',
+      surfaceContext: pageContext(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: {
+        ...resources,
+        async watchResource({ resource, signal }) {
+          if (!isQueriesResource(resource)) return resources.watchResource();
+          expect(resource).toMatchObject({ input: { input: { source, databaseTarget: target } } });
+          watchOpens++;
+          watch.reference = resource;
+          watch.signal = signal;
+          return { digest: content().digest };
+        },
+        async readResource({ resource }) {
+          if (!isQueriesResource(resource)) return resources.readResource();
+          resourceReads++;
+          return content();
+        },
+        executeAction: request => typeof request.action !== 'string'
+          && request.action.pluginId === DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId ? capture(request) : nativeRead(request),
+        replacePageLocation: async ({ subPath }) => subPath,
+      },
+    });
+    try {
+      await settle();
+      expect(capture).not.toHaveBeenCalled();
+      expect(watchOpens).toBe(0);
+      const reads = (id: Parameters<typeof databaseActionLocalIdV1>[0]) => capture.mock.calls.filter(([request]) =>
+        typeof request.action !== 'string' && request.action.localId === databaseActionLocalIdV1(id)).length;
+      await page.press(await page.getByRole('tab', { name: 'Queries' }));
+      await settle();
+      expect(reads(DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1)).toBe(0);
+      expect(await page.getByText('2 observations were missed. The latest gap occurred while Capture was saving another batch.')).toBeTruthy();
+      const before = { resourceReads, watchOpens, listActions: reads(DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1) };
+      const beforeNeighbor = commits.mock.calls.length;
+      // The real signed collector emits nothing for this neighboring database. A distinct host
+      // reference exercises the mounted store's exact subscription selection at its transport.
+      const { reference } = watch;
+      if (!reference) throw new Error('Expected selected Capture watch');
+      const neighbor = { ...target, source: { kind: 'sqlite_file', path: 'neighbor.sqlite' } };
+      const queryInput = reference.input.input;
+      if (!queryInput || typeof queryInput !== 'object' || Array.isArray(queryInput)) throw new Error('Expected selected Queries operands');
+      const neighborReference = { ...reference, input: { ...reference.input,
+        input: projectNativeJsonValueForTransport({ ...queryInput, databaseTarget: neighbor }),
+      } };
+      const neighborDigest = `sha256:${computeSha256HexDigest('neighbor capture arrival')}` as const;
+      await act(async () => page.invalidateResource(neighborReference, neighborDigest));
+      await settle();
+      expect(resourceReads).toBe(before.resourceReads);
+      expect(commits).toHaveBeenCalledTimes(beforeNeighbor);
+      expect((await page.getAllByRole('button')).some(row => row.name?.startsWith(`${pushed.shape}, `))).toBe(false);
+      head = [pushed, selected];
+      await act(async () => page.invalidateResource(reference, content().digest));
+      await settle();
+      const newest = (await page.getAllByRole('button')).find(row => row.name?.startsWith(`${pushed.shape}, `));
+      expect(newest, JSON.stringify(before)).toBeTruthy();
+      expect(before).toEqual({ resourceReads: 1, watchOpens: 1, listActions: 0 });
+      expect(resourceReads).toBe(2);
+      expect(reads(DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1)).toBe(0);
+      expect(watch.signal?.aborted).toBe(false);
+      await page.press(await page.getByRole('button', { name: 'Show older' }));
+      await settle();
+      expect((await page.getAllByRole('button')).some(row => row.name?.startsWith(`${older.shape}, `))).toBe(true);
+      expect(reads(DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1)).toBe(1);
+      await page.press(await page.getByRole('button', { name: 'Show older' }));
+      await settle();
+      const allRows = await page.getAllByRole('button');
+      expect(allRows.filter(row => row.name?.startsWith(`${older.shape}, `))).toHaveLength(1);
+      expect(allRows.some(row => row.name?.startsWith(`${oldest.shape}, `))).toBe(true);
+      expect(resourceReads).toBe(2);
+      expect(watchOpens).toBe(1);
+      // The row leads its name with the statement, then where and when.
+      const row = (await page.getAllByRole('button')).find(target => target.name?.startsWith(`${LINES}, `));
+      if (!row) throw new Error('Expected the captured statement row');
+      await page.press(row);
+      await settle();
+      expect(await page.queryByText('Capture is restarting; this query detail is temporarily unavailable.')).toBeTruthy();
+      detailRefused = false;
+      await page.press(await page.getByRole('button', { name: 'Try again' }));
+      await settle();
+      expect(await page.queryByText('select ?::integer as id')).toBeTruthy();
+      expect(reads(DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1)).toBe(2);
+      expect(reads(DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1)).toBe(0);
+      await page.press(await page.getByRole('button', { name: 'Inspect request' }));
+      await settle();
+      expect(await page.queryByText('Likely N+1')).toBeTruthy();
+      expect(await page.queryByText('Different parameter values within one request')).toBeTruthy();
+      expect(reads(DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1)).toBe(1);
+      expect(reads(DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1)).toBe(2);
+      await page.press(await page.getByRole('tab', { name: 'Statements' }));
+      await settle();
+      expect(watch.signal?.aborted).toBe(true);
+      const closedReads = resourceReads;
+      head = [];
+      await act(async () => page.invalidateResource(reference, content().digest));
+      await settle();
+      expect(resourceReads).toBe(closedReads);
+      expect(watchOpens).toBe(1);
+      await page.press(await page.getByRole('tab', { name: 'Queries' }));
+      await settle();
+      expect(await page.queryByText('No queries in this window')).toBeTruthy();
+      refused = true;
+      await act(async () => page.invalidateResource(reference, content().digest));
+      await settle();
+      expect(await page.queryByText('capture_source_unavailable')).toBeTruthy();
+      await page.press(await page.getByRole('button', { name: 'Details' }));
+      expect(await page.queryByText('Code: target_unavailable')).toBeTruthy();
+      refused = false;
+      await page.press(await page.getByRole('button', { name: 'Try again' }));
+      await settle();
+      expect(await page.queryByText('No queries in this window')).toBeTruthy();
+      expect(reads(DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1)).toBe(2);
+    } finally {
+      await page.dispose();
+    }
+  });
+
+  it('reads Statements when the retained Insights surface becomes active', async () => {
+    const nativeRead = daemon(statements);
+    let active = false;
+    const page = await createPluginUiTestkit({
+      identity: { instanceId: 'retained-statements', mountNonce: 'retained-statements' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => renderPage({ ...context, activity: { active } }),
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
+      subPath: 'insights',
+      surfaceContext: pageContext(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...resourceHandlers(), executeAction: nativeRead },
+    });
+    const statsReads = () => nativeRead.mock.calls.filter(([request]) =>
+      request.action === databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1));
+    try {
+      await settle();
+      expect(statsReads()).toHaveLength(0);
+      active = true;
+      await act(async () => { await page.updateSurface(pageContext()); });
+      await settle();
+      expect(statsReads()).toHaveLength(1);
+      expect(await page.getByRole('button', { name: SLOW })).toBeTruthy();
+    } finally {
+      await page.dispose();
+    }
+  });
+
+  it('opens the selected statement and its actions in the host details pane', async () => {
+    const renderStatement = vi.fn();
+    const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1440);
+    const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(800);
+    const page = await createPluginUiTestkit({
+      identity: { instanceId: 'hosted-statement', mountNonce: 'hosted-statement' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => {
+        const environment = projectHappierUiEnvironment(context.surface);
+        const root = renderPage(context);
+        if (!isValidElement<{ children: ReactNode }>(root)) throw new Error('Expected the mounted Workbench entry');
+        return cloneElement(root, undefined, <HappierUiEnvironmentProvider environment={{ ...environment, localization: {
+          ...environment.localization,
+          translate: (key, fallback, values) => {
+            if (key === 'plugins.database.insights.copyStatement') renderStatement();
+            return environment.localization.translate(key, fallback, values);
+          },
+        } }}>{root.props.children}</HappierUiEnvironmentProvider>);
+      },
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
+      subPath: 'insights',
+      surfaceContext: pageContext(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ detailsPane: { available: true } }),
+      handlers: {
+        ...resourceHandlers(),
+        executeAction: daemon(statements),
+        actionControl: createPluginUiActionControlTestHost(async () => { throw new Error('No action pressed'); }).handler,
+        replacePageLocation: async ({ subPath }) => subPath,
+      },
+    });
+    try {
+      await settle();
+      await act(async () => { await page.press(await page.getByRole('button', { name: SLOW })); });
+      expect(await page.getByRole('group', { name: 'Details pane' })).toBeTruthy();
+      expect(await page.getByRole('button', { name: 'Check for index suggestions' })).toBeTruthy();
+      const rendersOnOpen = renderStatement.mock.calls.length;
+      renderStatement.mockClear();
+      await act(async () => { await page.press(await page.getByRole('button', { name: LINES })); });
+      expect(await page.getByRole('group', { name: 'Calls: 2.1M' })).toBeTruthy();
+      expect({ open: rendersOnOpen, change: renderStatement.mock.calls.length }).toEqual({ open: 1, change: 1 });
+    } finally {
+      await page.dispose();
+      width.mockRestore();
+      height.mockRestore();
+    }
+  });
+
+  it('pushes an opened statement as the whole page on a phone, without the list’s summary above it', async () => {
+    const presentationHost: PluginUiPresentationHost = {
+      renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null, renderPopover: () => null,
+      databaseWorkbench: {
+        activityResource: () => { throw new Error('Statements must not acquire Activity'); },
+        lastLook: () => ({
+          observe: () => ({ comparison: { status: 'available', fromMs: 0, toMs: 1, missingKeys: [], rows: [
+            { key: 'q-slow', calls: '420', totalTimeMs: 17_000, rows: '96600', meanTimeMs: 40.5 },
+          ] }, persistenceError: null }),
+        }),
+      },
+    };
+    const page = await createPluginUiTestkit({
+      identity: { instanceId: 'pushed-statement', mountNonce: 'pushed-statement' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)}
+        presentationHost={presentationHost}>{renderPage(context)}</PluginUiHostPresentationScope>,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
+      subPath: 'insights',
+      surfaceContext: { ...pageContext(), accountScope: { serverId: scope.workspace.serverId, accountId: scope.accountId } },
+      // The app's phone host: a details pane host whose pane is not beside the page, so an opened item pushes.
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ detailsPane: { available: false } }),
+      handlers: {
+        ...resourceHandlers(), replacePageLocation: async ({ subPath }) => subPath,
+        executeAction: daemon(statements),
+      },
+    });
+    const summary = async () => (await page.queryAllByRole('group')).filter(group => group.name?.startsWith('Costliest statement: '));
+    try {
+      await settle();
+      expect(await summary()).toHaveLength(1);
+      expect((await page.queryAllByRole('group')).map(group => group.name)).toEqual(
+        expect.arrayContaining([expect.stringMatching(/^Calls: 420.*statements seen both times/i)]),
+      );
+      await act(async () => { await page.press(await page.getByRole('button', { name: SLOW })); });
+      await settle();
+      expect(await page.getByRole('button', { name: 'Check for index suggestions' })).toBeTruthy();
+      expect(await summary()).toHaveLength(0);
+    } finally { await page.dispose(); }
+  });
+
+  it('keeps current statements visible when Last Look cannot compare the samples', async () => {
+    const presentationHost: PluginUiPresentationHost = {
+      renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null, renderPopover: () => null,
+      databaseWorkbench: {
+        activityResource: () => { throw new Error('Statements must not acquire Activity'); },
+        lastLook: () => ({
+          observe: () => ({ comparison: { status: 'unavailable', reason: 'comparison_unavailable' }, persistenceError: null }),
+        }),
+      },
+    };
+    const page = await createPluginUiTestkit({
+      identity: { instanceId: 'incomparable-statements', mountNonce: 'incomparable-statements' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)}
+        presentationHost={presentationHost}>{renderPage(context)}</PluginUiHostPresentationScope>,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
+      subPath: 'insights',
+      surfaceContext: { ...pageContext(), accountScope: { serverId: scope.workspace.serverId, accountId: scope.accountId } },
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: {
+        ...resourceHandlers(), replacePageLocation: async ({ subPath }) => subPath,
+        executeAction: daemon(statements),
+      },
+    });
+    try {
+      await settle();
+      expect(await page.getByText(SLOW)).toBeTruthy();
+      expect(await page.getByText('comparison unavailable for this sample')).toBeTruthy();
+      expect(await page.queryByText('statistics restarted since your last look')).toBeUndefined();
+    } finally { await page.dispose(); }
+  });
+
+  it('refreshes the selected Activity and shows its sample time in manual mode', async () => {
+    const activityReads = vi.fn((): DatabaseStatsObservationV1 => ({
+      v: 1, engineId: 'postgresql', observedAtMs: Date.parse('2026-11-17T14:05:00Z'),
+      scope: { database: 'billing_dev' }, intervalBasis: { ...basis, selectionKey: 'activity' },
+      status: 'available', group: 'activity', coverage: { status: 'complete' },
+      completeness: { complete: true }, data: [],
+    }));
+    const nativeRead = daemon(statements);
+    const activityRead = daemon(activityReads);
+    const presentationHost: PluginUiPresentationHost = {
+      renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null, renderPopover: () => null,
+      databaseWorkbench: {
+        useActivityRefreshIntervalMs: () => 0,
+        activityResource: source => {
+          let snapshot = { value: null as Awaited<ReturnType<typeof source.read>> | null, loading: true, error: null };
+          const listeners = new Set<() => void>();
+          return {
+            getSnapshot: () => snapshot,
+            subscribe: listener => {
+              listeners.add(listener);
+              return () => { listeners.delete(listener); };
+            },
+            refresh: async () => {
+              const value = await source.read({ signal: new AbortController().signal });
+              snapshot = { value, loading: false, error: null };
+              for (const listener of listeners) listener();
+            },
+            retainAutoRefresh: () => () => {}, invalidate: () => {}, dispose: () => {},
+          };
+        },
+        lastLook: () => ({
+          observe: () => ({ comparison: { status: 'unavailable', reason: 'previous_sample_required' }, persistenceError: null }),
+        }),
+      },
+    };
+    const page = await createPluginUiTestkit({
+      identity: { instanceId: 'manual-activity', mountNonce: 'manual-activity' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)}
+        presentationHost={presentationHost}>{renderPage(context)}</PluginUiHostPresentationScope>,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
+      subPath: 'insights',
+      surfaceContext: pageContext(), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: {
+        ...resourceHandlers(), replacePageLocation: async ({ subPath }) => subPath,
+        executeAction: call => JSON.stringify(call.input).includes('"group":"activity"')
+          ? activityRead(call) : nativeRead(call),
+      },
+    });
+    try {
+      await settle();
+      await page.press(await page.getByRole('tab', { name: 'Activity' }));
+      await settle();
+      expect(activityReads).not.toHaveBeenCalled();
+      await page.press(await page.getByRole('button', { name: 'Refresh' }));
+      await settle();
+      expect(activityReads).toHaveBeenCalledTimes(1);
+      expect(await page.getByText(`as of ${formatMoment(activityReads.mock.results[0].value.observedAtMs)}`)).toBeTruthy();
+    } finally { await page.dispose(); }
+  });
+
+  it.each(['complete', 'instrumentation_disabled', 'visibility_restricted'] as const)(
+    'renders the Activity waiter and blocker while the schema rail wait is pending (%s)', async coverage => {
+    const activity = (): DatabaseStatsObservationV1 => ({
+      v: 1, engineId: coverage === 'complete' ? 'postgresql' : 'mysql', observedAtMs: Date.parse('2026-11-17T14:05:00Z'),
+      scope: { database: 'billing_dev' }, intervalBasis: { ...basis, selectionKey: 'activity' },
+      status: 'available', group: 'activity', coverage: coverage === 'complete' ? { status: 'complete' } : { status: 'partial', reasons: [coverage] }, completeness: { complete: true },
+      data: [
+        { key: 'holder', state: 'idle in transaction', shape: 'UPDATE invoices SET status = $1 WHERE id = $2',
+          transactionStartedAt: '2026-11-17T13:58:48Z', blockingKeys: [] },
+        { key: 'waiter', state: 'active', shape: 'UPDATE invoices SET paid_at = now() WHERE id = $1', waitClass: 'Lock',
+          queryStartedAt: '2026-11-17T14:00:20Z', blockingKeys: ['holder'],
+          locks: [{ mode: 'AccessShareLock', granted: false, relation: 'public.invoices' }] },
+      ],
+    });
+    const nativeRead = daemon(statements);
+    const activityRead = daemon(activity);
+    let catalogueRequested = false;
+    let resolveCatalogue!: (value: JsonValue) => void;
+    const catalogue = new Promise<JsonValue>(resolve => { resolveCatalogue = resolve; });
+    const presentationHost: PluginUiPresentationHost = {
+      renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null, renderPopover: () => null,
+      databaseWorkbench: {
+        useActivityRefreshIntervalMs: () => 0,
+        activityResource: source => {
+          let snapshot = { value: null as Awaited<ReturnType<typeof source.read>> | null, loading: true, error: null };
+          const listeners = new Set<() => void>();
+          return {
+            getSnapshot: () => snapshot,
+            subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+            refresh: async () => {
+              snapshot = { value: await source.read({ signal: new AbortController().signal }), loading: false, error: null };
+              for (const listener of listeners) listener();
+            },
+            retainAutoRefresh: () => () => {}, invalidate: () => {}, dispose: () => {},
+          };
+        },
+        lastLook: () => ({
+          observe: () => ({ comparison: { status: 'unavailable', reason: 'previous_sample_required' }, persistenceError: null }),
+        }),
+      },
+    };
+    const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(390);
+    const page = await createPluginUiTestkit({
+      identity: { instanceId: 'activity-holder', mountNonce: 'activity-holder' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)}
+        presentationHost={presentationHost}>{renderPage(context)}</PluginUiHostPresentationScope>,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
+      subPath: 'insights',
+      surfaceContext: pageContext(), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: {
+        ...resourceHandlers(), replacePageLocation: async ({ subPath }) => subPath,
+        executeAction: call => {
+          if (call.action === databaseActionLocalIdV1(DATABASE_RELATIONS_LIST_ACTION_ID_V1)) {
+            catalogueRequested = true;
+            return catalogue;
+          }
+          return JSON.stringify(call.input).includes('"group":"activity"') ? activityRead(call) : nativeRead(call);
+        },
+      },
+    });
+    try {
+      await settle();
+      expect(catalogueRequested).toBe(true);
+      await page.press(await page.getByRole('tab', { name: 'Activity' }));
+      await settle();
+      await page.press(await page.getByRole('button', { name: 'Refresh' }));
+      await settle();
+      if (coverage !== 'complete') {
+        expect(await page.getByText('Metadata lock activity is unavailable')).toBeTruthy();
+      }
+      // The table's one-line row carries the statement and the hold; a row named only "Idle in a transaction" hides both.
+      const names = (await page.queryAllByRole('button')).map(target => target.name ?? '');
+      // Who it holds up leads the line, so a truncated row still says so before its statement.
+      expect(names.some(name => name.startsWith('Idle in a transaction, Blocking 1 other · UPDATE invoices'))).toBe(true);
+      expect(names).toEqual(expect.arrayContaining([
+        expect.stringMatching(/^Waiting, lock · public\.invoices · UPDATE invoices SET paid_at/),
+      ]));
+      if (coverage === 'complete') {
+        expect(await page.queryByText('lock · public.invoices · UPDATE invoices SET paid_at = now() WHERE id = $1')).toBeTruthy();
+        // The phone row keeps how long each session has run as its trailing fact (lab dbInsights/activityp: 6:12, 4:40).
+        expect(await page.queryByText('4:40')).toBeTruthy();
+      }
+      // The Connections split classifies the waiter the way its row does, not as working.
+      expect((await page.queryAllByRole('group')).map(group => group.name))
+        .toContain('Connections: 2, 1 waiting · 1 idle in a transaction');
+    } finally {
+      width.mockRestore();
+      resolveCatalogue({ ok: true, operation: 'relations.list', relations: [], completeness: { complete: true } });
+      await page.dispose();
+    }
+  });
+
+  it.each(['workbench', 'session'] as const)('loads native findings and composes only the selected detail from %s', async entry => {
+    const nativeRead = daemon(statements);
+    const sample = statements();
+    const observation = { v: 1, sourceRef: { pluginId: 'happier.database',
+      localId: databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1) },
+      sourceScope: { machineId: scope.workspace.machineId, serverId: scope.workspace.serverId },
+      evidenceIdentity: 'observation-a', kind: 'statements',
+      observedWindow: { fromMs: sample.observedAtMs, toMs: sample.observedAtMs },
+      coverage: { status: 'complete' }, summary: { records: 2 } };
+    const listId = databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1);
+    const readId = databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1);
+    const dismissId = databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1);
+    const buildId = databaseActionLocalIdV1(DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1);
+    const dismissalKey = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+    const list = vi.fn(async (_call: PluginUiTestkitExecuteActionInput) => projectNativeJsonValueForTransport({ ok: true, observation, findings: [
+      { recordKey: 'q-slow', summary: { records: 1, calls: '18420', totalTimeMs: 758904 } },
+      { recordKey: 'q-lines', dismissalKey, summary: { records: 1, calls: '2100000', totalTimeMs: 441000 } },
+    ] }));
+    const dismiss = vi.fn(async (_call: PluginUiTestkitExecuteActionInput) => ({ ok: true }));
+    const openAutomationEvent = vi.fn(async (_request: unknown) => {});
+    const findingRead = DatabaseFindingReadResultV1Schema.parse({ ok: true, finding: { ...observation,
+      target: descriptor.target, normalizedShape: LINES, summary: { records: 1, calls: '2100000', totalTimeMs: 441000 },
+      verification: { read: statementByKey('q-lines'), basis } } });
+    if (!findingRead.ok) throw new Error('fixture has a native finding');
+    const { finding } = findingRead;
+    const detail = vi.fn(async (_call: PluginUiTestkitExecuteActionInput) =>
+      projectNativeJsonValueForTransport(findingRead));
+    const handoff = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async () => ({
+      ok: true, result: { kind: 'composed', destination: { kind: 'newSessionDraft' } },
+    }));
+    const actionControl = createPluginUiActionControlTestHost(handoff);
+    const build = async (call: PluginUiTestkitExecuteActionInput) => {
+      const input = DatabaseFindingBriefBuildInputV1Schema.parse(call.input);
+      const current = { ...finding, evidenceIdentity: 'observation-b', summary: { ...finding.summary, calls: '2100001' } };
+      return projectNativeJsonValueForTransport({ ok: true, brief: buildDatabaseFindingBriefV1(current, input.baseline) });
+    };
+    let active = true;
+    const surfaceContext = entry === 'workbench' ? pageContext() : createSurfaceContextFixture({
+      accountScope: { serverId: scope.workspace.serverId, accountId: scope.accountId },
+      mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'insights-session-details' }, container: 'detailsTab' },
+      target: { kind: 'session', sessionId: 'session-1' },
+    });
+    const page = await createPluginUiTestkit({
+      identity: { instanceId: 'native-findings', mountNonce: 'native-findings' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => (entry === 'workbench' ? renderPage : renderRail)({ ...context, activity: { active } }),
+      ...(entry === 'workbench' ? { subPath: 'insights' } : {}),
+      surfaceContext, adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
+      handlers: { ...resourceHandlers(), replacePageLocation: async ({ subPath }) => subPath, openAutomationEvent,
+        actionControl: actionControl.handler,
+        executeAction: call => call.action === dismissId ? dismiss(call) : call.action === listId ? list(call)
+          : call.action === readId ? detail(call) : call.action === buildId ? build(call) : nativeRead(call) },
+    });
+    try {
+      await settle();
+      expect(detail).not.toHaveBeenCalled();
+      if (entry === 'workbench') {
+        expect(list).not.toHaveBeenCalled();
+        active = false;
+        await act(async () => { await page.updateSurface(surfaceContext); });
+        await page.press(await page.getByRole('tab', { name: 'Findings' }));
+        await settle();
+        expect(list).not.toHaveBeenCalled();
+        active = true;
+        await act(async () => { await page.updateSurface(surfaceContext); });
+        await settle();
+      } else {
+        expect(nativeRead.mock.calls.filter(([call]) => call.action === databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1))).toHaveLength(0);
+      }
+      expect(list).toHaveBeenCalledTimes(1);
+      expect(detail).not.toHaveBeenCalled();
+      await page.press(await page.getByRole('button', { name: '2,100,000 calls' }));
+      await settle();
+      expect(detail).toHaveBeenCalledTimes(1);
+      expect(detail.mock.calls[0]?.[0].input).toMatchObject({
+        target: descriptor.target, recordKey: 'q-lines', subscriptionId: expect.any(String),
+      });
+      expect(await page.queryByText(LINES)).toBeTruthy();
+      const workflow = await page.findByRole('button', { name: 'Create workflow from finding' });
+      await act(async () => { await page.press(workflow); });
+      expect(detail).toHaveBeenCalledTimes(1);
+      expect(openAutomationEvent.mock.lastCall?.[0]).toMatchObject({
+        request: { setupInput: { sourceScope: observation.sourceScope },
+          initialFilter: { v: 1, all: [{ op: 'eq', field: '/observation/kind', value: 'statements' }] } },
+      });
+      await act(async () => { await actionControl.press(entry === 'workbench' ? 'Ask for investigation' : 'Send brief'); });
+      const handoffInput = SessionInputHandoffInputV1Schema.parse(handoff.mock.lastCall?.[0].input);
+      expect(handoffInput).toMatchObject({ delivery: 'compose', sessionChoice: entry === 'workbench' ? { kind: 'new' } : {
+        kind: 'existing', session: { selector: 'sessions', addresses: [{ serverId: scope.workspace.serverId, sessionId: 'session-1' }] },
+      } });
+      const evidence = JSON.parse(handoffInput.input.forgeEvidence!.items[0]!.text);
+      expect(evidence).toMatchObject({
+        baseline: { evidenceIdentity: 'observation-a', summary: { calls: '2100000' }, basis },
+        currentDetail: { evidenceIdentity: 'observation-b', summary: { calls: '2100001' } },
+      });
+      await page.press(await page.getByRole('button', { name: 'Dismiss finding' }));
+      await settle();
+      expect(dismiss.mock.calls.map(([call]) => call.input)).toEqual([{ target: descriptor.target, dismissalKey }]);
+      expect(await page.queryByRole('button', { name: '2,100,000 calls' })).toBeUndefined();
+      expect(await page.getByRole('button', { name: '18,420 calls' })).toBeTruthy();
+      expect(list).toHaveBeenCalledTimes(1);
+      async function chooseEvidence(label: string) {
+        await page.press(await page.getByRole('radio', { name: label }));
+        await settle();
+      }
+      await chooseEvidence('Tables');
+      expect(list.mock.lastCall?.[0].input).toMatchObject({ request: {
+        kind: 'stats.read', group: 'tables', selection: { schema: 'public', page: { offset: 0 } },
+      } });
+      await chooseEvidence('Indexes');
+      expect(list.mock.lastCall?.[0].input).toMatchObject({ request: {
+        kind: 'stats.read', group: 'indexes', selection: { schema: 'public', page: { offset: 0 } },
+      } });
+      expect(list).toHaveBeenCalledTimes(3);
+      expect(detail).toHaveBeenCalledTimes(1);
+    } finally {
+      await page.dispose();
+    }
+  });
+  it.each(['production', 'live', 'unsupported', 'transient', 'delayed', 'withdrawn'] as const)('reads only the selected insight source with a %s watch and drops a disabled occurrence', async watchKind => {
+    const { pointId, protocol, pluginId } = DATABASE_INSIGHT_SOURCES_POINT_REF_V1;
+    const contributorPluginId = 'acme.database-observations';
+    const sourceRef = { pluginId: contributorPluginId, localId: 'findings' };
+    const current = pageContext();
+    const target = { pluginId, occurrenceId: 'target-a',
+      sourceCustody: { kind: 'development' as const, registeredRootId: 'target-root' } };
+    const presentSource = (occurrenceId: string) => {
+      const contributor = { pluginId: contributorPluginId, contributionId: sourceRef.localId, occurrenceId,
+        sourceCustody: { kind: 'development' as const, registeredRootId: 'source-root' } };
+      const operations = ['list', 'detail'].map(role => ({ role, point: { pointId, protocol }, contributor,
+        action: { pluginId: contributorPluginId, localId: role } }));
+      return { ...current, targetedContributions: { target, points: [{ pointId, protocols: [{ protocol, contributions: [{
+        contributor, protocol, operations, surfaces: [], descriptor: {
+          displayName: 'Database observations', evidenceSchema: { type: 'object' as const },
+          targetKinds: ['worktree'], engineIds: ['postgresql'],
+          changeResourceRef: { pluginId: contributorPluginId, localId: 'changes' },
+        },
+      }, {
+        contributor: { ...contributor, contributionId: 'other-db' }, protocol, operations: operations.map(operation => ({
+          ...operation, contributor: { ...contributor, contributionId: 'other-db' },
+        })), surfaces: [], descriptor: {
+          displayName: 'MySQL observations', evidenceSchema: { type: 'object' as const },
+          targetKinds: ['worktree'], engineIds: ['mysql'],
+          changeResourceRef: { pluginId: contributorPluginId, localId: 'changes' },
+        },
+      }] }] }] } };
+    };
+    const pick = vi.fn(async ({ request }: PluginUiTestkitSelectActionInputInput) => {
+      if (!('operation' in request) || !request.draft) throw new Error('expected a scoped source Action');
+      const { operation } = request;
+      return { kind: 'submitted' as const, action: operation.action, input: request.draft,
+        selection: { target: { pluginId, sourceCustody: target.sourceCustody }, point: operation.point, contributor: {
+          pluginId: operation.contributor.pluginId, contributionId: operation.contributor.contributionId,
+          sourceCustody: operation.contributor.sourceCustody,
+        } }, connectedAccount: { kind: 'none' as const }, presentation: { connectedAccountLabel: null, machineDisplayName: null } };
+    });
+    const observation = {
+      v: 1, sourceRef, sourceScope: { serverId: scope.workspace.serverId, machineId: scope.workspace.machineId },
+      evidenceIdentity: 'source-observation', kind: 'suspected_n_plus_one', observedWindow: { fromMs: 1, toMs: 2 },
+      coverage: { status: 'complete' }, summary: { records: 1 },
+    };
+    let findingTitle = 'Repeated query';
+    let exercise = 'Open the project reports page once.';
+    const productionSource = { kind: 'environment', serverId: scope.workspace.serverId, environmentId: 'production' } as const;
+    const capture = watchKind === 'production' ? { verification: {
+      observationKey: 'request',
+      readBefore: { action: DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1,
+        input: { source: productionSource, traceId: 'trace', page: { limit: 1 } } },
+      findAfter: { action: DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1,
+        input: { source: productionSource, page: { limit: 1 } } },
+    } } : {};
+    let dismissed = false;
+    const dismiss = vi.fn(async () => { dismissed = true; return { ok: true }; });
+
+    const sourceRead = vi.fn(async (call: PluginUiTestkitExecuteActionInput) => {
+      expect(call.selectedActionInput?.operation.action).toEqual({
+        pluginId: contributorPluginId, localId: call.selectedActionInput?.operation.role,
+      });
+      if (call.selectedActionInput?.operation.role === 'detail') {
+        return projectNativeJsonValueForTransport({ ok: true, finding: {
+          ...observation, ...capture, title: 'Repeated query', normalizedShape: LINES,
+          exercise,
+        } });
+      }
+      return projectNativeJsonValueForTransport({
+        ok: true, findings: [{ recordKey: 'n-plus-one-17', title: findingTitle, summary: { records: 17 } }],
+      });
+    });
+    const prepare = vi.fn(async (_call: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => ({
+      ok: true, brief: { text: 'Investigate repeated queries.', evidence: { v: 1, items: [{
+        source: { kind: 'databaseFinding', label: 'Repeated query' }, author: { kind: 'process' }, text: 'Source evidence',
+      }] } },
+    }));
+    const handoff = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async () => ({
+      ok: true, result: { kind: 'composed', destination: { kind: 'newSessionDraft' } },
+    }));
+    const actionControl = createPluginUiActionControlTestHost(handoff);
+    const nativeRead = daemon(statements);
+    let openWatch!: (value: { digest: string }) => void;
+    let rejectWatch!: (error: PluginError) => void;
+    const delayedOpen = new Promise<{ digest: string }>((resolve, reject) => {
+      openWatch = resolve;
+      rejectWatch = reject;
+    });
+    let deferred = false;
+    const sourceWatches = vi.fn<NonNullable<NonNullable<Parameters<typeof createPluginUiTestkit>[0]['handlers']>['watchResource']>>(async ({ resource }) => {
+      if (typeof resource === 'object' && 'pluginId' in resource && resource.pluginId === contributorPluginId && (watchKind === 'delayed' || watchKind === 'withdrawn') && !deferred) {
+        deferred = true;
+        return delayedOpen;
+      }
+      if (typeof resource === 'object' && 'pluginId' in resource && resource.pluginId === contributorPluginId && (watchKind === 'unsupported' || watchKind === 'transient')) {
+        throw new PluginError({ code: watchKind === 'unsupported' ? 'unsupported_method' : 'plugin_resource_transport_unavailable' });
+      }
+      return { digest: `sha256:${'a'.repeat(64)}` };
+    });
+    const renderMarkdown = vi.fn<NonNullable<PluginUiPresentationHost['renderMarkdown']>>(() => null);
+    const presentationHost: PluginUiPresentationHost = { ...findingActionPresentation, renderMarkdown };
+    const page = await createPluginUiTestkit({
+      identity: { instanceId: 'insight-source', mountNonce: 'insight-source' },
+      authorPlugin: { id: pluginId, version: '0.0.0' },
+      surface: context => <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)}
+        presentationHost={presentationHost}>{renderPage(context)}</PluginUiHostPresentationScope>,
+      subPath: 'insights',
+      surfaceContext: presentSource('source-a'), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
+      handlers: { ...resourceHandlers(), selectActionInput: pick, actionControl: actionControl.handler,
+        watchResource: sourceWatches,
+        replacePageLocation: async ({ subPath }) => subPath,
+        executeAction: call => typeof call.action === 'object' && call.action.pluginId === pluginId && call.action.localId === 'insights/sources/read'
+          ? sourceRead(call) : call.action === databaseActionLocalIdV1(DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1)
+            ? prepare(call) : call.action === databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1)
+              ? dismiss() : watchKind === 'production' && call.action === databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1)
+                ? { ok: true, dismissed } : nativeRead(call) },
+    });
+    try {
+      await settle();
+      expect(pick).not.toHaveBeenCalled();
+      await page.press(await page.getByRole('tab', { name: 'Insight sources' }));
+      expect(pick).not.toHaveBeenCalled();
+      expect(await page.queryByRole('button', { name: 'MySQL observations' })).toBeUndefined();
+      await page.press(await page.getByRole('button', { name: 'Database observations' }));
+      await settle();
+      const selectedList = pick.mock.results.at(-1)?.value;
+      expect(selectedList).toBeDefined();
+      expect(sourceWatches.mock.calls.some(([call]) => typeof call.resource === 'object'
+        && 'pluginId' in call.resource && call.resource.pluginId === contributorPluginId && call.resource.localId === 'changes')).toBe(true);
+      expect(sourceWatches.mock.calls.find(([call]) => typeof call.resource === 'object'
+        && 'pluginId' in call.resource && call.resource.pluginId === contributorPluginId && call.resource.localId === 'changes')?.[0]).toMatchObject({
+          input: { target: descriptor.target }, selectedActionInput: expect.objectContaining({ result: await selectedList }),
+        });
+      if (watchKind === 'withdrawn') {
+        rejectWatch(new PluginError({ code: 'unavailable',
+          diagnostics: [{ code: 'plugin_generation_stale', severity: 'error' }] }));
+        await settle();
+        expect(await page.getByText('The source could not be read')).toBeTruthy();
+        expect(await page.queryByRole('button', { name: findingTitle })).toBeUndefined();
+        expect(await page.queryByRole('button', { name: 'Try again' })).toBeUndefined();
+        return;
+      }
+      if (watchKind === 'delayed') {
+        expect(sourceRead).not.toHaveBeenCalled();
+        findingTitle = 'Changed before observing';
+        openWatch({ digest: `sha256:${'b'.repeat(64)}` });
+        await settle();
+        expect(await page.queryByRole('button', { name: findingTitle })).toBeTruthy();
+      }
+      expect(sourceRead).toHaveBeenCalledTimes(1);
+      expect(sourceRead.mock.calls[0]?.[0].input).toEqual({
+        target: descriptor.target, role: 'list', sourceSelection: (await selectedList)?.selection,
+      });
+      if (watchKind === 'live') {
+        let failRead!: (error: PluginError) => void;
+        const heldRead = new Promise<JsonValue>((_resolve, reject) => { failRead = reject; });
+        sourceRead.mockImplementationOnce(() => heldRead);
+        await page.press(await page.getByRole('button', { name: 'Refresh' }));
+        expect(sourceRead).toHaveBeenCalledTimes(2);
+        await act(async () => { page.invalidateResource({ pluginId: contributorPluginId, localId: 'changes' }, `sha256:${'d'.repeat(64)}`); });
+        expect(sourceRead).toHaveBeenCalledTimes(2);
+        findingTitle = 'Finding from the newer source update';
+        failRead(new PluginError({ code: 'plugin_resource_transport_unavailable' }));
+        await settle();
+        expect(await page.queryByRole('button', { name: findingTitle })).toBeTruthy();
+        expect(sourceRead).toHaveBeenCalledTimes(3);
+      }
+      await page.press(await page.getByRole('button', { name: findingTitle }));
+      await settle();
+      const selectedReads = watchKind === 'live' ? 4 : 2;
+      expect(sourceRead).toHaveBeenCalledTimes(selectedReads);
+      expect(sourceWatches.mock.calls.filter(([call]) => typeof call.resource === 'object'
+        && 'pluginId' in call.resource && call.resource.pluginId === contributorPluginId)).toHaveLength(1);
+      const selectedDetail = await pick.mock.results.at(-1)?.value;
+      expect(sourceRead.mock.calls.find(([call]) => call.selectedActionInput?.operation.role === 'detail')?.[0].input).toEqual({
+        target: descriptor.target, role: 'detail', recordKey: 'n-plus-one-17', sourceSelection: selectedDetail?.selection,
+      });
+      for (const [call] of sourceRead.mock.calls) expect(call.selectedActionInput?.result.input).toEqual({
+        target: descriptor.target, ...(call.selectedActionInput?.operation.role === 'detail' ? { recordKey: 'n-plus-one-17' } : {}),
+      });
+      expect(await page.queryByText(LINES)).toBeTruthy();
+      if (watchKind === 'production') {
+        await page.press(await page.getByRole('button', { name: 'Dismiss finding' }));
+        await settle();
+        expect(dismiss).toHaveBeenCalledOnce();
+        expect(await page.queryByRole('button', { name: 'Dismiss finding' })).toBeUndefined();
+        return;
+      }
+      expect(prepare).not.toHaveBeenCalled();
+      expect(handoff).not.toHaveBeenCalled();
+      const selectionsOnOpen = pick.mock.calls.length;
+      renderMarkdown.mockClear();
+      await act(async () => { await actionControl.press('Ask for investigation'); });
+      expect(prepare).toHaveBeenCalledOnce();
+      expect(pick).toHaveBeenCalledTimes(selectionsOnOpen);
+      expect(sourceRead).toHaveBeenCalledTimes(selectedReads);
+      expect(prepare.mock.lastCall?.[0].input).toEqual({ target: descriptor.target, recordKey: 'n-plus-one-17',
+        sourceSelection: { target: { pluginId, sourceCustody: target.sourceCustody }, point: { pointId, protocol }, contributor: {
+          pluginId: contributorPluginId, contributionId: sourceRef.localId, sourceCustody: { kind: 'development', registeredRootId: 'source-root' },
+        } } });
+      expect(handoff).toHaveBeenCalledOnce();
+      expect(renderMarkdown).toHaveBeenCalledTimes(0);
+      expect(handoff).toHaveBeenCalledWith(expect.objectContaining({ action: 'session.input.handoff',
+        input: expect.objectContaining({ delivery: 'compose', input: expect.objectContaining({ text: 'Investigate repeated queries.', forgeEvidence: {
+          v: 1, items: [{ source: { kind: 'databaseFinding', label: 'Repeated query' }, author: { kind: 'process' }, text: 'Source evidence' }],
+        } }) }),
+      }));
+
+      const selections = pick.mock.calls.length;
+      const readsBefore = sourceRead.mock.calls.length;
+      exercise = 'Open the updated reports page.';
+      if (watchKind === 'live' || watchKind === 'delayed') {
+        await act(async () => { page.invalidateResource({ pluginId: contributorPluginId, localId: 'changes' }, `sha256:${'b'.repeat(64)}`); });
+      } else {
+        await page.press(await page.getByRole('button', { name: 'Refresh' }));
+      }
+      await settle();
+      expect(await page.queryByText(exercise)).toBeTruthy();
+      const reads = readsBefore + 2;
+      expect(sourceRead).toHaveBeenCalledTimes(reads);
+      expect(pick).toHaveBeenCalledTimes(selections);
+      await act(async () => { await page.updateSurface({ ...current, targetedContributions: { target, points: [] } }); });
+      expect(await page.queryByRole('tab', { name: 'Insight sources' })).toBeUndefined();
+      expect(await page.queryByText('Repeated query')).toBeUndefined();
+      if (watchKind === 'live' || watchKind === 'delayed') expect(sourceWatches.mock.calls.filter(([call]) => typeof call.resource === 'object'
+        && 'pluginId' in call.resource && call.resource.localId === 'changes').every(([call]) => call.signal.aborted)).toBe(true);
+      await act(async () => { page.invalidateResource({ pluginId: contributorPluginId, localId: 'changes' }, `sha256:${'c'.repeat(64)}`); });
+      await settle();
+      expect(sourceRead).toHaveBeenCalledTimes(reads);
+      expect(pick).toHaveBeenCalledTimes(selections);
+      await act(async () => { await page.updateSurface(presentSource('source-b')); });
+      await settle();
+      expect(sourceRead).toHaveBeenCalledTimes(reads);
+      await page.press(await page.getByRole('tab', { name: 'Insight sources' }));
+      await page.press(await page.getByRole('button', { name: 'Database observations' }));
+      await settle();
+      expect(sourceRead.mock.calls.at(-1)?.[0].selectedActionInput?.operation.contributor.occurrenceId).toBe('source-b');
+    } finally {
+      await page.dispose();
+    }
+  });
+
+  it('opens Insights on statements by total time, read once, with each shape as the row', async () => {
+    const executeAction = daemon(statements);
+    const page = await createPluginUiTestkit({
+      identity: { instanceId: 'insights', mountNonce: 'insights' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: renderPage,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
+      subPath: 'insights',
+      surfaceContext: pageContext(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: {
+        ...resourceHandlers(),
+        executeAction,
+        replacePageLocation: async ({ subPath }) => subPath,
+      },
+    });
+    try {
+      await settle();
+      expect(await page.queryByText(SLOW)).toBeTruthy();
+      expect(await page.queryByText(LINES)).toBeTruthy();
+      // The perf journey dbw-insights-worker waits on these identities.
+      expect(document.querySelector('[data-testid="database-insights-statements:stage"]')).not.toBeNull();
+      expect(document.querySelector('[data-testid^="database-insights-statement:"]')).not.toBeNull();
+      expect(
+        executeAction.mock.calls.filter(
+          ([call]) => call.action === databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1),
+        ),
+      ).toHaveLength(1);
+    } finally {
+      await page.dispose();
+    }
+  });
+
+  it('shows the latest vacuum for automatically maintained PostgreSQL tables', async () => {
+    const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1440);
+    const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(800);
+    const now = Date.now();
+    const snapshot: DatabaseStatsObservationV1 = {
+      v: 1, observedAtMs: now, engineId: 'postgresql', scope: { database: 'billing_dev' },
+      intervalBasis: basis, status: 'available', group: 'tables',
+      coverage: { status: 'complete' }, completeness: { complete: true },
+      data: [
+        { relation: { schema: 'public', name: 'invoices' }, lastAutovacuum: new Date(now - 120_000).toISOString() },
+        { relation: { schema: 'public', name: 'invoice_lines' }, lastVacuum: new Date(now - 600_000).toISOString(),
+          lastAutovacuum: new Date(now - 180_000).toISOString() },
+      ],
+    };
+    const execute = daemon(statements);
+    const page = await createPluginUiTestkit({
+      identity: { instanceId: 'vacuum', mountNonce: 'vacuum' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: renderPage,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
+      subPath: 'insights',
+      surfaceContext: pageContext(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: {
+        ...resourceHandlers(),
+        executeAction: request => request.action === databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1)
+          && (request.input as { request?: { group?: string } }).request?.group === 'tables'
+          ? projectNativeJsonValueForTransport({ ok: true, operation: 'stats.read', observation: snapshot })
+          : execute(request),
+        replacePageLocation: async ({ subPath }) => subPath,
+      },
+    });
+    try {
+      await settle();
+      await page.press(await page.getByRole('tab', { name: 'Tables and indexes' }));
+      await settle();
+      expect(await page.queryByText('invoices')).toBeTruthy();
+      expect(await page.queryByText('2 min ago')).toBeTruthy();
+      expect(await page.queryByText('3 min ago')).toBeTruthy();
+    } finally {
+      await page.dispose();
+      width.mockRestore();
+      height.mockRestore();
+    }
+  });
+
+  it('reaches all 150 tables in a schema with one table stats read per new page', async () => {
+    const execute = daemon(statements);
+    const reads: { group: string; offset: number }[] = [];
+    const actions: unknown[] = [];
+    const page = await createPluginUiTestkit({
+      identity: { instanceId: 'insights-tables-pages', mountNonce: 'insights-tables-pages' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: renderPage, subPath: 'insights',
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
+      surfaceContext: pageContext(), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: {
+        ...resourceHandlers(), replacePageLocation: async ({ subPath }) => subPath,
+        executeAction: call => {
+          actions.push(call.action);
+          const request = (call.input as { request?: { group: string; selection: { page?: { rows: number; offset: number } } } })?.request;
+          const window = request?.selection.page;
+          if (call.action !== databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1) || !request || !window) return execute(call);
+          if (request.group !== 'tables' && request.group !== 'indexes') return execute(call);
+          reads.push({ group: request.group, offset: window.offset });
+          const next = window.offset + window.rows;
+          return projectNativeJsonValueForTransport({ ok: true, operation: 'stats.read', observation: {
+            v: 1, observedAtMs: 1, engineId: 'postgresql', scope: { database: 'billing_dev' },
+            intervalBasis: basis, status: 'available', group: request.group, coverage: { status: 'complete' },
+            completeness: request.group === 'tables' && next < 150
+              ? { complete: false, reason: 'page', continuation: { kind: 'stats', offset: next } } : { complete: true },
+            data: request.group === 'tables' ? Array.from({ length: window.rows }, (_, index) => ({
+              relation: { schema: 'public', name: `scale_table_${window.offset + index + 1}` },
+            })) : [],
+          } });
+        },
+      },
+    });
+    try {
+      await page.press(await page.getByRole('tab', { name: 'Tables and indexes' }));
+      expect(await page.getByText('scale_table_1')).toBeTruthy();
+      await page.press(await page.getByRole('button', { name: 'Next tables' }));
+      expect(await page.getByText('scale_table_51')).toBeTruthy();
+      await page.press(await page.getByRole('button', { name: 'Next tables' }));
+      expect(await page.getByText('scale_table_101')).toBeTruthy();
+      await page.press(await page.getByRole('button', { name: 'Previous tables' }));
+      expect(await page.getByText('scale_table_51')).toBeTruthy();
+      expect(reads.filter(read => read.group === 'tables').map(read => read.offset)).toEqual([0, 50, 100]);
+      expect(reads.filter(read => read.group === 'indexes')).toHaveLength(1);
+      const before = actions.length;
+      await page.press(await page.getByRole('button', { name: 'Refresh' }));
+      await settle();
+      expect(reads.slice(-2)).toEqual(expect.arrayContaining([{ group: 'tables', offset: 50 }, { group: 'indexes', offset: 0 }]));
+      expect(actions.slice(before)).toEqual(Array(2).fill(databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1)));
+    } finally { await page.dispose(); }
+  });
+
+  it('shows the one diagnosed setup state with the producer’s setting when statement statistics are off', async () => {
+    const writeClipboard = vi.fn(async () => undefined);
+    const handoff = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async () => ({
+      ok: true, result: { kind: 'composed', destination: { kind: 'newSessionDraft' } },
+    }));
+    const actionControl = createPluginUiActionControlTestHost(handoff);
+    const page = await createPluginUiTestkit({
+      identity: { instanceId: 'setup', mountNonce: 'setup' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: renderPage,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
+      subPath: 'insights',
+      surfaceContext: pageContext(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: {
+        ...resourceHandlers(),
+        executeAction: daemon(() => extensionMissing),
+        actionControl: actionControl.handler,
+        replacePageLocation: async ({ subPath }) => subPath,
+        writeClipboard,
+      },
+    });
+    try {
+      await settle();
+      expect(
+        await page.queryByText('See which statements cost the most'),
+      ).toBeTruthy();
+      expect(document.querySelector('[data-testid="database-insights-unavailable"]')).not.toBeNull();
+      // Add telemetry is the lab's handoff row (glyph, purpose line, disclosure), not a bare title;
+      // Ask an agent… carries the agent glyph (lab dbInsights/notEnabled).
+      expect(actionControl.presentation('Add telemetry to this app')).toMatchObject({
+        description: 'Prepares a session that sets up OpenTelemetry, so each request’s queries show here.',
+        icon: 'pulse', disclosure: true,
+      });
+      expect(actionControl.presentation('Ask an agent…')).toMatchObject({ icon: 'generate' });
+      // The setting travels by Copy (lab dbInsights/notEnabled); the page does not print it.
+      await page.press(await page.getByRole('button', { name: 'Copy the setting' }));
+      expect(writeClipboard).toHaveBeenCalledWith(expect.objectContaining({
+        value: "shared_preload_libraries = 'pg_stat_statements'",
+      }));
+      for (const [title, task] of [
+        ['Ask an agent…', { kind: 'enable_pg_stat_statements', target: descriptor.target, stats: { reason: 'extension_missing' } }],
+        ['Add telemetry to this app', { kind: 'add_telemetry', scope }],
+      ] as const) {
+        await act(async () => actionControl.press(title));
+        const call = handoff.mock.calls.at(-1);
+        expect(call).toBeDefined();
+        expect(call?.[0]).toMatchObject({ action: 'session.input.handoff', input: {
+          delivery: 'compose', sessionChoice: { kind: 'new' },
+          input: { forgeEvidence: { items: [{ source: { kind: 'databaseFinding' } }] } },
+        } });
+        const input = SessionInputHandoffInputV1Schema.parse(call?.[0].input);
+        expect(input.newSession).toEqual({
+          kind: 'new', seed: { placement: {
+            kind: 'exactTarget', serverId: scope.workspace.serverId,
+            machineId: scope.workspace.machineId, directory: scope.workspace.rootPath,
+          } },
+        });
+        expect(JSON.parse(input.input.forgeEvidence!.items[0]!.text)).toMatchObject({ task: { ...task,
+          sourceScope: { serverId: scope.workspace.serverId, machineId: scope.workspace.machineId },
+        } });
+      }
+    } finally {
+      await page.dispose();
+    }
+  });
+
+  it('offers no Try again when the engine keeps no statement statistics (ui-craft: no control that cannot succeed)', async () => {
+    const page = await createPluginUiTestkit({
+      identity: { instanceId: 'setup-engine', mountNonce: 'setup-engine' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: renderPage,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
+      subPath: 'insights',
+      surfaceContext: pageContext(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: {
+        ...resourceHandlers(),
+        executeAction: daemon(() => ({ ...extensionMissing, reason: 'unsupported_group', remediation: undefined })),
+        replacePageLocation: async ({ subPath }) => subPath,
+      },
+    });
+    try {
+      await settle();
+      expect(await page.queryByText('This database doesn’t keep statement statistics.')).toBeTruthy();
+      expect(await page.queryByRole('button', { name: 'Try again' })).toBeFalsy();
+    } finally {
+      await page.dispose();
+    }
+  });
+
+  it.each(['deployment_service', 'managed_deployment', 'connection'] as const)('enables statistics on the reviewed %s and rereads once', async kind => {
+    const environment = { serverId: 'home', environmentId: 'prod', projectSourceId: 'billing' };
+    const selected: DatabaseDescriptorV1 = {
+      ...descriptor,
+      target: kind === 'deployment_service'
+        ? { kind, environment, deploymentId: 'deploy', targetLinkId: 'link', serviceId: 'db', database: 'billing' }
+        : kind === 'managed_deployment'
+          ? { kind, environment, targetLinkId: 'link', contribution: { pluginId: 'fixture.provider', contributionId: 'postgres' },
+              platformProjectId: 'billing', branchId: 'production', database: 'billing' }
+          : { kind, ownerAccountId: scope.accountId, connectionId: 'fixture' },
+      capabilities: [{ operation: 'stats.enable', available: true }],
+      access: { canRead: true, canWrite: true },
+    };
+    let installed = false;
+    const executeAction = daemon(() => installed ? statements() : extensionMissing);
+    const enable = vi.fn(async () => {
+      installed = true;
+      return { ok: true as const, result: { ok: true, operation: 'stats.enable', status: 'enabled' } };
+    });
+    const actionControl = createPluginUiActionControlTestHost(enable);
+    const resource = resourceHandlers(selected);
+    const watchResource = vi.fn(resource.watchResource);
+    const renderActionControl = vi.fn<NonNullable<PluginUiPresentationHost['renderActionControl']>>(() => null);
+    const page = await createPluginUiTestkit({
+      identity: { instanceId: 'enable', mountNonce: 'enable' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: (context: Parameters<typeof renderPage>[0]) => (
+        <PluginUiHostPresentationScope
+          environment={projectHappierUiEnvironment(context.surface)}
+          presentationHost={{
+            renderActionControl,
+            renderCodeBlock: () => null,
+            renderIcon: () => null,
+            renderMarkdown: () => null,
+            renderPopover: () => null,
+          }}
+        >
+          {renderPage(context)}
+        </PluginUiHostPresentationScope>
+      ),
+      launchInput: projectNativeJsonValueForTransport({
+        scope: kind === 'connection' ? scope : { kind: 'environment', environment },
+        descriptor: selected,
+      }),
+      subPath: 'insights',
+      surfaceContext: pageContext(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...resource, watchResource, executeAction, actionControl: actionControl.handler },
+    });
+    const statementsReads = () => executeAction.mock.calls.filter(([call]) => call.action === databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1));
+    try {
+      await settle();
+      expect(statementsReads()).toHaveLength(1);
+      expect(watchResource).toHaveBeenCalledTimes(1);
+      expect(enable).not.toHaveBeenCalled();
+      expect(renderActionControl).toHaveBeenCalledWith(expect.objectContaining({
+        presentation: expect.objectContaining({ title: 'Enable statistics' }),
+        reviewedInput: undefined,
+      }));
+      await act(async () => actionControl.press('Enable statistics'));
+      await settle();
+      expect(enable).toHaveBeenCalledOnce();
+      expect(enable).toHaveBeenCalledWith(expect.objectContaining({
+        action: databaseActionLocalIdV1(DATABASE_STATS_ENABLE_ACTION_ID_V1),
+        input: { operation: 'stats.enable', target: selected.target },
+      }));
+      expect(await page.getByText(SLOW)).toBeTruthy();
+      expect(statementsReads()).toHaveLength(2);
+      expect(watchResource).toHaveBeenCalledTimes(2);
+    } finally { await page.dispose(); }
+  });
+
+  it('prepares a telemetry setup draft from an empty worktree Insights rail', async () => {
+    const handoff = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async () => ({
+      ok: true, result: { kind: 'composed', destination: { kind: 'newSessionDraft' } },
+    }));
+    const actionControl = createPluginUiActionControlTestHost(handoff);
+    const rail = await createPluginUiTestkit({
+      identity: { instanceId: 'empty-insights', mountNonce: 'empty-insights' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: renderRail,
+      launchInput: projectNativeJsonValueForTransport({ scope }),
+      surfaceContext: createSurfaceContextFixture({
+        mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'insights-session-rail' },
+          container: 'rightSidebarTab' },
+        target: { kind: 'session', sessionId: 'session-1' },
+      }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: {
+        ...resourceHandlers(),
+        actionControl: actionControl.handler,
+        executeAction: async () => ({ targets: [], completeness: { complete: true } }),
+      },
+    });
+    try {
+      await settle();
+      await act(async () => actionControl.press('Add telemetry to this app'));
+      const input = SessionInputHandoffInputV1Schema.parse(handoff.mock.calls[0]?.[0].input);
+      expect(input.delivery).toBe('compose');
+      expect(input.sessionChoice).toEqual({ kind: 'new' });
+      expect(input.newSession).toEqual({
+        kind: 'new', seed: { placement: {
+          kind: 'exactTarget', serverId: scope.workspace.serverId,
+          machineId: scope.workspace.machineId, directory: scope.workspace.rootPath,
+        } },
+      });
+      expect(JSON.parse(input.input.forgeEvidence!.items[0]!.text)).toMatchObject({ task: { kind: 'add_telemetry', scope } });
+    } finally {
+      await rail.dispose();
+    }
+  });
+
+  it('keeps the opened rail statement selected when the rail remounts', async () => {
+    // A phone round trip remounts the rail while Details keeps the statement it opened (R048).
+    const executeAction = daemon(statements);
+    const mountRail = (id: string) => createPluginUiTestkit({
+      identity: { instanceId: id, mountNonce: id },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: renderRail,
+      launchInput: projectNativeJsonValueForTransport({ scope }),
+      surfaceContext: createSurfaceContextFixture({
+        mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'insights-session-rail' },
+          container: 'rightSidebarTab' },
+        target: { kind: 'session', sessionId: 'session-remount' },
+      }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...resourceHandlers(), executeAction, openSurface: async () => {} },
+    });
+    // Rail rows draw their selection only; the opened row reads differently from the row under it.
+    // Controls: the database picker, then the ranked statements (costliest first).
+    const rowStyles = () => {
+      const controls = document.querySelectorAll<HTMLElement>('[role="button"]');
+      return [controls[1]!.getAttribute('style'), controls[2]!.getAttribute('style')] as const;
+    };
+    const before = await mountRail('rail-before-trip');
+    try {
+      await settle();
+      const [opened, next] = rowStyles();
+      expect(opened).toBe(next);
+      await act(async () => { await before.press((await before.getAllByRole('button'))[1]!); });
+      const [openedNow, nextNow] = rowStyles();
+      expect(openedNow).not.toBe(nextNow);
+    } finally {
+      await before.dispose();
+    }
+    const after = await mountRail('rail-after-trip');
+    try {
+      await settle();
+      const [opened, next] = rowStyles();
+      expect(opened).not.toBe(next);
+    } finally {
+      await after.dispose();
+    }
+  });
+
+  it('reopens a statement from its restored Details tab with a fresh connection demand', async () => {
+    const restoredKey = workbenchDetailsInstanceKey(databaseTargetKey(descriptor), 'q-slow');
+    const surfaceContext = createSurfaceContextFixture({
+      accountScope: { serverId: scope.workspace.serverId, accountId: scope.accountId },
+      mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'insights-project-details' },
+        container: 'detailsTab' },
+      target: { kind: 'project', installationId: scope.installationId, projectKey: scope.projectKey,
+        checkout: { id: scope.workspace.workspaceId, serverId: scope.workspace.serverId, machineId: descriptor.placement.machineId,
+          rootPath: scope.workspace.rootPath, createdAtMs: 1, label: null, lastOpenedAtMs: null } },
+    });
+    const openSurface = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openSurface']>>(async () => {});
+    const read = daemon(statements);
+    let chooserSubscription: string | undefined;
+    const exactReads = vi.fn();
+    const details = await createPluginUiTestkit({
+      identity: { instanceId: restoredKey, mountNonce: 'restored-details' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: renderRail,
+      surfaceContext,
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: {
+        ...resourceHandlers(),
+        openSurface,
+        async executeAction(call) {
+          if (call.action === databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1)) {
+            const input = DatabaseOperationInputV1Schema.parse(call.input);
+            if (input.operation !== 'stats.read' || input.request.group !== 'statements')
+              throw new Error('Expected statement statistics');
+            if (input.request.selection.statementKey === undefined) {
+              chooserSubscription = input.subscriptionId;
+            } else {
+              exactReads(input.request.selection.statementKey);
+              // The new launch replaces the chooser's admitted Resource context.
+              if (!input.subscriptionId || input.subscriptionId === chooserSubscription)
+                throw new PluginError({ code: 'plugin_resource_demand_unavailable' });
+            }
+          }
+          return read(call);
+        },
+      },
+    });
+    try {
+      await settle();
+      expect(chooserSubscription).toEqual(expect.any(String));
+      expect(await details.getByText(SLOW)).toBeTruthy();
+      const [, firstStatement] = await details.getAllByRole('button');
+      await act(async () => { await details.press(firstStatement!); });
+      await settle();
+      expect(openSurface).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        instanceKey: restoredKey, input: expect.objectContaining({ place: 'q-slow' }),
+      }));
+      await details.updateLaunchInput(openSurface.mock.calls[0]![0].input);
+      await settle();
+      expect(exactReads.mock.calls).toEqual([['q-slow']]);
+      expect(await details.queryByRole('button', { name: 'Check for index suggestions' })).toBeTruthy();
+
+      await details.updateSurface({ ...surfaceContext, textScale: 1.1 });
+      await settle();
+      expect(exactReads.mock.calls).toEqual([['q-slow']]);
+    } finally {
+      await details.dispose();
+    }
+  });
+
+  it('records only the shown rail statements and opens the selected details tab', async () => {
+    const openSurface = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openSurface']>>(async () => {});
+    const observe = vi.fn<HostDatabaseLastLook['observe']>(() => ({
+      comparison: { status: 'unavailable', reason: 'previous_sample_required' }, persistenceError: null,
+    }));
+    const presentationHost: PluginUiPresentationHost = {
+      renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null, renderPopover: () => null,
+      databaseWorkbench: {
+        activityResource: () => { throw new Error('An Insights rail must not acquire Activity'); },
+        lastLook: () => ({ observe }),
+      },
+    };
+    const sample = statements();
+    if (sample.status !== 'available' || sample.group !== 'statements') throw new Error('Expected the ranked statements fixture');
+    const lowerRanked = Array.from({ length: 7 }, (_, index) => ({ ...sample.data[1]!,
+      key: `q-lower-${index + 1}`, shape: `select * from lower_ranked_${index + 1}` }));
+    sample.data.push(...lowerRanked);
+    let observation: DatabaseStatsObservationV1 = sample;
+    let pendingRead: Promise<void> | undefined;
+    const executeAction = daemon(() => observation);
+    const commits = vi.fn();
+    const resources = resourceHandlers();
+    const watchResource = vi.fn(resources.watchResource);
+    const rail = await createPluginUiTestkit({
+      identity: { instanceId: 'rail', mountNonce: 'rail' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => <Profiler id="insights-rail" onRender={commits}>
+        <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)}
+          presentationHost={presentationHost}>{renderRail(context)}</PluginUiHostPresentationScope>
+      </Profiler>,
+      launchInput: projectNativeJsonValueForTransport({ scope }),
+      surfaceContext: createSurfaceContextFixture({
+        accountScope: { serverId: scope.workspace.serverId, accountId: scope.accountId },
+        mount: {
+          kind: 'destination',
+          destination: {
+            pluginId: 'happier.database',
+            localId: 'insights-session-rail',
+          },
+          container: 'rightSidebarTab',
+        },
+        target: { kind: 'session', sessionId: 'session-1' },
+      }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: {
+        ...resources,
+        watchResource,
+        async executeAction(call) {
+          if (call.action === databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1)) await pendingRead;
+          return executeAction(call);
+        },
+        openSurface,
+      },
+    });
+    try {
+      await settle();
+      expect(await rail.queryByText(SLOW)).toBeTruthy();
+      const [, firstStatement] = await rail.getAllByRole('button');
+      await rail.press(await rail.getByRole('button', { name: 'Findings' }));
+      expect(openSurface.mock.lastCall?.[0]).toMatchObject({
+        view: expect.objectContaining({ localId: 'insights-session-details' }),
+        input: { scope, descriptor },
+      });
+      expect(openSurface.mock.lastCall?.[0].input).not.toHaveProperty('place');
+      expect(observe.mock.calls.map(([, shownKeys]) => shownKeys)).toEqual([
+        ['q-slow', 'q-lines', ...lowerRanked.slice(0, -1).map(row => row.key)],
+      ]);
+      expect(executeAction.mock.calls.filter(([call]) => call.action === databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1)))
+        .toHaveLength(1);
+      const watchesBeforeRefresh = watchResource.mock.calls.length;
+      const commitsBeforeRefresh = commits.mock.calls.length;
+      await rail.press(await rail.getByRole('button', { name: 'Refresh' }));
+      await settle();
+      const availableRefreshCommits = commits.mock.calls.length - commitsBeforeRefresh;
+      expect(watchResource).toHaveBeenCalledTimes(watchesBeforeRefresh);
+      expect(executeAction.mock.calls.filter(([call]) => call.action === databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1)))
+        .toHaveLength(2);
+      await act(async () => {
+        await rail.press(firstStatement!);
+      });
+      expect(openSurface).toHaveBeenCalledWith(
+        expect.objectContaining({
+          view: expect.objectContaining({
+            localId: 'insights-session-details',
+          }),
+          input: expect.objectContaining({ place: 'q-slow' }),
+          instanceKey: expect.any(String),
+        }),
+      );
+      expect(openSurface.mock.lastCall?.[0]).not.toHaveProperty('subPath');
+
+      // The old answer is useful while Refresh is pending. A settled setup answer replaces it.
+      let finishRead!: () => void;
+      pendingRead = new Promise<void>(resolve => { finishRead = resolve; });
+      observation = extensionMissing;
+      const commitsBeforeDropRefresh = commits.mock.calls.length;
+      await rail.press(await rail.getByRole('button', { name: 'Refresh' }));
+      expect(await rail.getByText(SLOW)).toBeTruthy();
+      expect(commits).toHaveBeenCalledTimes(commitsBeforeDropRefresh);
+      await act(async () => finishRead());
+      await settle();
+      expect(await rail.getByText('See which statements cost the most')).toBeTruthy();
+      expect(await rail.queryByText(SLOW)).toBeUndefined();
+      expect(watchResource).toHaveBeenCalledTimes(watchesBeforeRefresh);
+      expect(availableRefreshCommits).toBeGreaterThan(0);
+      expect(commits.mock.calls.length - commitsBeforeDropRefresh).toBe(availableRefreshCommits);
+    } finally {
+      await rail.dispose();
+    }
+  });
+
+  it.each([
+    { shared: true, name: 'with its text' },
+    { shared: false, name: 'without its text' },
+  ])('ranks the statement detail actions and promises Explain only where the Console opens ($name)', async ({ shared }) => {
+    const observation = () => {
+      const base = statements();
+      if (base.status !== 'available' || base.group !== 'statements') throw new Error('Expected statements');
+      return { ...base, data: base.data.map(row => {
+        if (shared || row.key !== 'q-slow') return row;
+        const { shape: _hidden, ...rest } = row;
+        return rest;
+      }) };
+    };
+    const details = await createPluginUiTestkit({
+      identity: { instanceId: `detail-actions-${shared}`, mountNonce: `detail-actions-${shared}` },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)}
+        presentationHost={{ ...findingActionPresentation, renderCodeBlock: ({ code }) => <pre>{code}</pre> }}>
+        {renderRail(context)}
+      </PluginUiHostPresentationScope>,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor, place: 'q-slow' }),
+      surfaceContext: createSurfaceContextFixture({
+        mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'insights-session-details' },
+          container: 'detailsTab' },
+        target: { kind: 'session', sessionId: 'session-1' },
+      }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...resourceHandlers(), executeAction: daemon(observation),
+        actionControl: createPluginUiActionControlTestHost(async () => { throw new Error('No action pressed'); }).handler },
+    });
+    try {
+      await settle();
+      const hint = 'Statement statistics say how much time it takes, not why. Open it in the Console and Explain shows how it reads its rows.';
+      const names = (await details.getAllByRole('button')).map(button => button.name);
+      if (shared) {
+        expect(await details.queryByText(hint)).toBeTruthy();
+        const content = document.querySelector('[data-testid="statement-detail-content"]');
+        const sql = document.querySelector('pre');
+        expect(sql?.textContent).toBe(SLOW);
+        expect(content?.textContent).toContain(hint);
+        expect(content?.querySelector('[role="group"][aria-label^="Calls:"]')).toBeTruthy();
+        expect(content?.textContent).toContain('Open in Console');
+        expect(content?.contains(sql)).toBe(false);
+        // One lead, then the brief, then the quiet actions, in that order.
+        const order = ['Open in Console', 'Ask for investigation', 'Send brief', 'Automate…', 'Check for index suggestions'];
+        expect(names.filter(name => name !== undefined && order.includes(name))).toEqual(order);
+      } else {
+        // No text to open: no Console action, and no promise of an Explain this detail cannot reach.
+        expect(await details.queryByText(hint)).toBeUndefined();
+        expect(await details.queryByText('The database didn’t share this statement’s text.')).toBeTruthy();
+        expect(document.querySelector('[data-testid="statement-detail-content"]')?.textContent)
+          .toContain('The database didn’t share this statement’s text.');
+        expect(names).not.toContain('Open in Console');
+        expect(names).toContain('Ask for investigation');
+      }
+    } finally {
+      await details.dispose();
+    }
+  });
+
+  it('reads index suggestions only on demand and retries without losing the statement detail', async () => {
+    const normalStats = daemon(statements);
+    let adviceReads = 0;
+    const executeAction = vi.fn(async (call: PluginUiTestkitExecuteActionInput) => {
+      const input = call.input;
+      if (!input || typeof input !== 'object' || !('request' in input)
+        || !(input.request && typeof input.request === 'object' && 'group' in input.request)
+        || input.request.group !== 'indexAdvice') {
+        return normalStats(call);
+      }
+      expect(input).toMatchObject({ target: descriptor.target,
+        request: { group: 'indexAdvice', selection: { statementKey: 'q-slow' } } });
+      expect(input).not.toHaveProperty('subscriptionId');
+      adviceReads++;
+      return projectNativeJsonValueForTransport({ ok: true, operation: 'stats.read',
+        observation: { v: 1, observedAtMs: 1, engineId: 'postgresql', scope: { database: 'billing_dev' },
+          intervalBasis: basis, group: 'indexAdvice', ...(adviceReads === 1
+            ? { status: 'unavailable', reason: 'hypopg_missing' }
+            : { status: 'available', coverage: { status: 'complete' }, completeness: { complete: true },
+                data: [{ relation: { schema: 'public', name: 'invoice' }, column: 'buyer_id',
+                  baselineCost: 250, candidateCost: 12.5 }] }) } });
+    });
+    const details = await createPluginUiTestkit({
+      identity: { instanceId: 'details', mountNonce: 'details' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: renderRail,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor, place: 'q-slow' }),
+      surfaceContext: createSurfaceContextFixture({
+        mount: {
+          kind: 'destination',
+          destination: {
+            pluginId: 'happier.database',
+            localId: 'insights-session-details',
+          },
+          container: 'detailsTab',
+        },
+        target: { kind: 'session', sessionId: 'session-1' },
+      }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...resourceHandlers(), executeAction },
+    });
+    try {
+      await settle();
+      const read = executeAction.mock.calls.find(
+        ([call]) => call.action === databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1),
+      )?.[0];
+      expect(read?.input).toMatchObject({
+        request: { group: 'statements', selection: { statementKey: 'q-slow' } },
+      });
+      expect(await details.queryByRole('group', {
+        name: 'Read from memory: 99.2%, of the blocks it read',
+      })).toBeTruthy();
+      expect(adviceReads).toBe(0);
+      const check = await details.queryByRole('button', { name: 'Check for index suggestions' });
+      expect(check).toBeTruthy();
+      await act(async () => { await details.press(check!); });
+      expect(adviceReads).toBe(1);
+      expect(await details.queryByRole('button', { name: 'Open in Console' })).toBeTruthy();
+      const retry = await details.queryByRole('button', { name: 'Retry' });
+      expect(retry).toBeTruthy();
+      await act(async () => { await details.press(retry!); });
+      expect(adviceReads).toBe(2);
+      expect(await details.queryByRole('group', { name: 'Estimated cost before: 250' })).toBeTruthy();
+      expect(await details.queryByRole('group', { name: 'Estimated cost after: 12.5' })).toBeTruthy();
+      const beforeCost = document.querySelector('[role="group"][aria-label="Estimated cost before: 250"]');
+      const afterCost = document.querySelector('[role="group"][aria-label="Estimated cost after: 12.5"]');
+      expect(beforeCost?.textContent).toContain('Estimated cost before');
+      expect(afterCost?.textContent).toContain('Estimated cost after');
+    } finally {
+      await details.dispose();
+    }
+    expect(adviceReads).toBe(2);
+  });
+
+  it('says which statements index suggestions cover and offers no Retry that cannot change the answer', async () => {
+    const normalStats = daemon(statements);
+    const executeAction = vi.fn(async (call: PluginUiTestkitExecuteActionInput) => {
+      if (!JSON.stringify(call.input ?? null).includes('"group":"indexAdvice"')) return normalStats(call);
+      return projectNativeJsonValueForTransport({ ok: true, operation: 'stats.read',
+        observation: { v: 1, observedAtMs: 1, engineId: 'postgresql', scope: { database: 'billing_dev' },
+          intervalBasis: basis, group: 'indexAdvice', status: 'unavailable', reason: 'index_advice_statement_unsupported' } });
+    });
+    const details = await createPluginUiTestkit({
+      identity: { instanceId: 'details-shape', mountNonce: 'details-shape' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: renderRail,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor, place: 'q-slow' }),
+      surfaceContext: createSurfaceContextFixture({
+        mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'insights-session-details' },
+          container: 'detailsTab' },
+        target: { kind: 'session', sessionId: 'session-1' },
+      }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...resourceHandlers(), executeAction },
+    });
+    try {
+      await settle();
+      await act(async () => { await details.press((await details.queryByRole('button', { name: 'Check for index suggestions' }))!); });
+      expect(await details.queryByText('Index suggestions cover one-table reads written as select * from schema.table where …')).toBeTruthy();
+      expect(await details.queryByRole('button', { name: 'Retry' })).toBeFalsy();
+    } finally {
+      await details.dispose();
+    }
+  });
+
+  it('opens the editable Session Composer with one brief build and one handoff per press', async () => {
+    const readId = databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1);
+    const buildId = databaseActionLocalIdV1(DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1);
+    const baseline = {
+      v: 1,
+      sourceRef: { pluginId: 'happier.database', localId: databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1) },
+      sourceScope: { serverId: scope.workspace.serverId, machineId: scope.workspace.machineId },
+      evidenceIdentity: 'statement-evidence',
+      kind: 'statements',
+      observedWindow: { fromMs: 1, toMs: 1 },
+      coverage: { status: 'complete' },
+      summary: { records: 1, calls: '18420' },
+    };
+    const nativeRead = daemon(statements);
+    const executeAction = vi.fn(async (call: PluginUiTestkitExecuteActionInput) => {
+      if (call.action === readId) {
+        return projectNativeJsonValueForTransport({ ok: true, finding: {
+          ...baseline, target: descriptor.target, normalizedShape: SLOW,
+          verification: { read: statementByKey('q-slow'), basis },
+        } });
+      }
+      if (call.action === buildId) {
+        return projectNativeJsonValueForTransport({ ok: true, brief: {
+          text: 'Investigate the selected statement',
+          evidence: { v: 1, items: [{ source: { kind: 'databaseFinding', label: 'Statement' }, author: { kind: 'process' }, text: JSON.stringify(baseline) }] },
+        } });
+      }
+      return nativeRead(call);
+    });
+    const handoff = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async () => ({
+      ok: true, result: { kind: 'composed', destination: { kind: 'newSessionDraft' } },
+    }));
+    const actionControl = createPluginUiActionControlTestHost(handoff);
+    const openSurface = vi.fn(async () => {});
+    const openAutomationEvent = vi.fn(async (_request: unknown) => {});
+    const details = await createPluginUiTestkit({
+      identity: { instanceId: 'finding', mountNonce: 'finding' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: renderRail,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor, place: 'q-slow' }),
+      surfaceContext: createSurfaceContextFixture({
+        mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'insights-session-details' }, container: 'detailsTab' },
+        target: { kind: 'session', sessionId: 'session-1' },
+      }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...resourceHandlers(), executeAction, actionControl: actionControl.handler, openSurface, openAutomationEvent },
+    });
+    function findingCalls() {
+      return executeAction.mock.calls.map(([call]) => call).filter(call => call.action === readId || call.action === buildId);
+    }
+    try {
+      await settle();
+      expect(findingCalls()).toHaveLength(0);
+      const workflow = await details.findByRole('button', { name: 'Automate…' });
+      await act(async () => { await details.press(workflow); });
+      expect(findingCalls().at(-1)).toMatchObject({ action: readId, input: { target: descriptor.target, recordKey: 'q-slow' } });
+      expect(openAutomationEvent.mock.lastCall?.[0]).toMatchObject({
+        request: {
+          eventRef: { pluginId: 'happier.database', localId: 'finding-observed' },
+          monitoringMachineId: scope.workspace.machineId,
+          setupInput: { sourceScope: baseline.sourceScope },
+          initialFilter: { v: 1, all: [{ op: 'eq', field: '/observation/kind', value: 'statements' }] },
+        },
+      });
+      expect(handoff).not.toHaveBeenCalled();
+      await act(async () => { await actionControl.press('Send brief'); });
+      expect(handoff).toHaveBeenCalledOnce();
+      expect(findingCalls().slice(1)).toMatchObject([
+        { action: buildId, input: { target: descriptor.target, recordKey: 'q-slow' } },
+      ]);
+      expect(handoff).toHaveBeenLastCalledWith(expect.objectContaining({
+        action: 'session.input.handoff',
+        input: expect.objectContaining({ delivery: 'compose', sessionChoice: expect.objectContaining({ kind: 'existing' }) }),
+      }));
+      await act(async () => { await actionControl.press('Ask for investigation'); });
+      expect(handoff).toHaveBeenCalledTimes(2);
+      expect(findingCalls().filter(call => call.action === buildId)).toHaveLength(2);
+      expect(await details.queryByText('Investigate the selected statement')).toBeUndefined();
+      const newDraft = SessionInputHandoffInputV1Schema.parse(handoff.mock.lastCall?.[0].input);
+      expect(newDraft.newSession).toEqual({
+        kind: 'new', seed: { placement: {
+          kind: 'exactTarget', serverId: scope.workspace.serverId,
+          machineId: scope.workspace.machineId, directory: scope.workspace.rootPath,
+        } },
+      });
+      expect(handoff).toHaveBeenLastCalledWith(expect.objectContaining({
+        action: 'session.input.handoff',
+        input: expect.objectContaining({ delivery: 'compose', sessionChoice: { kind: 'new' },
+          input: expect.objectContaining({ text: 'Investigate the selected statement', forgeEvidence: expect.any(Object) }) }),
+      }));
+      await act(async () => { await details.press(await details.getByRole('button', { name: 'Open in Console' })); });
+      expect(openSurface).toHaveBeenCalledWith(expect.objectContaining({
+        view: expect.objectContaining({ localId: WORKBENCH_PAGE_VIEW_ID }), subPath: expect.stringContaining('console'),
+      }));
+    } finally {
+      await details.dispose();
+    }
+  });
+  it('chooses the Tables schema in a field that shows only the chosen schema at rest', async () => {
+    const execute = daemon(statements);
+    const page = await createPluginUiTestkit({
+      identity: { instanceId: 'schema-field', mountNonce: 'schema-field' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: renderPage,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
+      subPath: 'insights',
+      surfaceContext: pageContext(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: {
+        ...resourceHandlers(),
+        executeAction: request => request.action === databaseActionLocalIdV1(DATABASE_SCHEMAS_LIST_ACTION_ID_V1)
+          ? projectNativeJsonValueForTransport({ ok: true, operation: 'schemas.list',
+            schemas: [{ name: 'public' }, { name: 'analytics' }, { name: 'auth' }], completeness: { complete: true } })
+          : execute(request),
+        replacePageLocation: async ({ subPath }) => subPath,
+      },
+    });
+    try {
+      await settle();
+      await page.press(await page.getByRole('tab', { name: 'Tables and indexes' }));
+      await settle();
+      // A field select: the chosen schema reads at rest, the others wait in its menu (not three stacked choices).
+      expect(await page.queryByText('public')).toBeTruthy();
+      expect(await page.queryByText('analytics')).toBeFalsy();
+      expect(await page.queryByText('auth')).toBeFalsy();
+    } finally {
+      await page.dispose();
+    }
+  });
+});

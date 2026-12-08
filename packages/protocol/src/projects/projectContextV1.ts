@@ -1,15 +1,15 @@
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { PromptStackEntryAuthoringV1Schema, PromptStackSetEnabledIntentV1Schema, applyPromptStackIntentV1, type PromptStackEntryV1, type PromptStackMutationV1 } from '../prompts/library/promptStacksV1.js';
-import { ProjectAccountOrganizationKeyV1Schema, ProjectAccountOrganizationV1Schema, ProjectAccountRowExpectedRevisionV1Schema, type ProjectAccountOrganizationV1 } from './projectAccountRowsV1.js';
+import { ProjectAccountOrganizationActionViewV1Schema, ProjectAccountOrganizationKeyV1Schema, ProjectAccountOrganizationV1Schema, ProjectAccountRowExpectedRevisionV1Schema, projectProjectAccountOrganizationActionViewV1, type ProjectAccountOrganizationV1 } from './projectAccountRowsV1.js';
 import type { PromptLibraryStoredArtifact } from '../prompts/library/promptLibraryActionOperations.js';
 import { PromptArtifactRefV1Schema, type PromptArtifactRefV1 } from '../prompts/library/promptArtifactRefsV1.js';
 import { getArtifactUseTargetV1 } from '../artifacts/artifactSharingV1.js';
 import { resolveProjectContextSourceV1 } from './projectListProjectionV1.js';
 import type { QualifiedProjectKeyV1, WorkspaceRefV1 } from '../workspaces/workspaceRefV1.js';
-import { ProjectSourcesReadOutputV1Schema, ProjectSourcesUpdateOutputV1Schema,
-  type ProjectSourcesReadInputV1, type ProjectSourcesUpdateInputV1 } from './sources/projectSourceV1.js';
-import { ActionExecuteFailureSchema, isActionOutcomeUnknownErrorCodeV1 } from '../actions/actionExecutionResult.js';
+import { ProjectSourcesReadOutputV1Schema,
+  type ProjectSourcesReadInputV1, type ProjectSourcesUpdateInputV1, type ProjectSourceV1 } from './sources/projectSourceV1.js';
+import { ActionExecuteFailureSchema, createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1 } from '../actions/actionExecutionResult.js';
 
 export const ProjectContextTargetV1Schema = lazyZodSchema(() => z.strictObject({
   serverId: ProjectAccountOrganizationKeyV1Schema.shape.serverId,
@@ -39,7 +39,7 @@ export const ProjectContextUpdateInputV1Schema = lazyZodSchema(() => z.strictObj
 export type ProjectContextUpdateInputV1 = z.infer<typeof ProjectContextUpdateInputV1Schema>;
 
 export const ProjectContextUpdateOutputV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ ok: z.literal(true), row: ProjectAccountOrganizationV1Schema, revision: z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)) }),
+  z.strictObject({ ok: z.literal(true), row: ProjectAccountOrganizationActionViewV1Schema, revision: z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)) }),
   z.strictObject({ ok: z.literal(false), errorCode: z.enum(['invalid_parameters', 'entry_conflict', 'entry_not_found',
     'project_context_conflict', 'project_context_unavailable', 'project_context_access_denied', 'artifact_unavailable', 'artifact_wrong_kind']),
     currentRevision: z.optional(ProjectAccountRowExpectedRevisionV1Schema) }),
@@ -49,12 +49,24 @@ export type ProjectContextUpdateOutputV1 = z.infer<typeof ProjectContextUpdateOu
 /** The existing opened organization-row owner supplies CAS and Account-mode transport. */
 export type ProjectContextActionOwnerDepsV1 = Readonly<{
   accountScope(): Readonly<{ serverId: string; accountId: string }> | null;
+  normalizeServerId?: (serverId: string) => string;
   readArtifact(ref: PromptArtifactRefV1, options?: Readonly<{ signal?: AbortSignal }>): Promise<PromptLibraryStoredArtifact | null>;
   mutateOrganization(input: Readonly<{
     serverId: string; projectKey: string; expectedRevision: number | 'absent'; signal?: AbortSignal;
     mutate(value: ProjectAccountOrganizationV1): ProjectAccountOrganizationV1;
   }>): Promise<Readonly<{ status: 'updated'; revision: number; value: ProjectAccountOrganizationV1 }> | Readonly<{ status: 'conflict'; revision: number }>>;
 }>;
+
+/** Admit the Home identity while retaining the stored organization key for CAS. */
+export function captureProjectContextAccountScopeV1(
+  deps: Pick<ProjectContextActionOwnerDepsV1, 'accountScope' | 'normalizeServerId'>,
+  serverId: string,
+): ReturnType<ProjectContextActionOwnerDepsV1['accountScope']> {
+  const scope = deps.accountScope();
+  if (!scope) return null;
+  const normalize = deps.normalizeServerId ?? ((id: string) => id);
+  return normalize(scope.serverId) === normalize(serverId) ? scope : null;
+}
 
 export async function updatePersonalProjectContextV1(
   deps: ProjectContextActionOwnerDepsV1,
@@ -65,8 +77,8 @@ export async function updatePersonalProjectContextV1(
   const parsed = ProjectContextUpdateInputV1Schema.safeParse(input);
   if (!parsed.success) return { ok: false, errorCode: 'invalid_parameters' };
   const request = parsed.data;
-  const scope = deps.accountScope();
-  if (!scope || scope.serverId !== request.target.serverId) return { ok: false, errorCode: 'project_context_access_denied' };
+  const scope = captureProjectContextAccountScopeV1(deps, request.target.serverId);
+  if (!scope) return { ok: false, errorCode: 'project_context_access_denied' };
   const assertCurrent = () => {
     options?.signal?.throwIfAborted();
     const current = deps.accountScope();
@@ -103,7 +115,7 @@ export async function updatePersonalProjectContextV1(
     // Account retires while the external mutation returns its effect receipt.
     if (result.status === 'conflict') return { ok: false, errorCode: 'project_context_conflict',
       currentRevision: result.revision < 0 ? 'absent' : result.revision };
-    return { ok: true, row: result.value, revision: result.revision };
+    return { ok: true, row: projectProjectAccountOrganizationActionViewV1(result.value), revision: result.revision };
   } catch (error) {
     const code: unknown = error && typeof error === 'object' ? Reflect.get(error, 'code') : undefined;
     if (isActionOutcomeUnknownErrorCodeV1(code)) throw error;
@@ -131,6 +143,29 @@ type ProjectContextReadDepsV1 = Readonly<{
   readSource(input: ProjectSourcesReadInputV1): Promise<unknown>;
 }>;
 
+/** Source reads and writes share one result envelope; typed Action refusals stay intact. */
+function parseProjectContextSourceResultV1(raw: unknown) {
+  const result = ProjectSourcesReadOutputV1Schema.safeParse(raw);
+  if (result.success) return result.data;
+  const failure = ActionExecuteFailureSchema.safeParse(raw);
+  if (failure.success) throw createActionExecuteFailureError(failure.data);
+  throw Object.assign(new Error('project_context_unavailable'), { code: 'project_context_unavailable' });
+}
+
+const qualifyContextEntries = (entries: readonly PromptStackEntryV1[], serverId: string) => entries.map(entry => ({ ...entry,
+  ref: { ...entry.ref, serverId: entry.ref.serverId ?? serverId } }));
+
+/** Source attachment addresses are qualified here and confer no separate Artifact access. */
+export function projectSourceContextV1(source: ProjectSourceV1, serverId: string) {
+  const attachments = source.attachments ?? [];
+  const design = attachments.find(attachment => attachment.purpose === 'design_system');
+  return {
+    entries: qualifyContextEntries(attachments.flatMap(attachment => attachment.purpose === 'context' ? [attachment.entry] : []), serverId),
+    designSystem: design && { ...design, ref: { ...design.ref, serverId: design.ref.serverId ?? serverId } },
+    designBreakpoints: source.designBreakpoints,
+  };
+}
+
 /** One Project/Source selection for read-only search and admitted attachment writes. */
 async function readProjectContextSnapshotV1(deps: ProjectContextReadDepsV1, target: QualifiedProjectKeyV1) {
   const rows = await deps.readRows();
@@ -138,18 +173,16 @@ async function readProjectContextSnapshotV1(deps: ProjectContextReadDepsV1, targ
   const association = resolveProjectContextSourceV1({ projectRef: target, workspaceRefs: rows.workspaceRefs,
     organizationPresent: !!organization });
   if (association.kind === 'unavailable') throw Object.assign(new Error('project_context_unavailable'), { code: 'project_context_unavailable' });
-  const qualify = (entries: readonly PromptStackEntryV1[]) => entries.map(entry => ({ ...entry,
-    ref: { ...entry.ref, serverId: entry.ref.serverId ?? target.serverId } }));
   if (association.kind === 'source') {
-    const result = ProjectSourcesReadOutputV1Schema.safeParse(await deps.readSource({ serverId: target.serverId, sourceId: association.sourceId }));
-    if (!result.success || !result.data.ok || result.data.source.id !== association.sourceId) {
+    const result = parseProjectContextSourceResultV1(await deps.readSource({ serverId: target.serverId, sourceId: association.sourceId }));
+    if (!result.ok) throw Object.assign(new Error(result.error), { code: result.error });
+    if (result.source.id !== association.sourceId) {
       throw Object.assign(new Error('project_context_unavailable'), { code: 'project_context_unavailable' });
     }
-    return { rows, organization, association, source: result.data,
-      entries: qualify((result.data.source.attachments ?? []).flatMap(attachment => attachment.purpose === 'context' ? [attachment.entry] : [])) };
+    return { rows, organization, association, source: result, ...projectSourceContextV1(result.source, target.serverId) };
   }
   return { rows, organization, association, source: null,
-    entries: qualify(organization?.value.promptStack ?? []) };
+    entries: qualifyContextEntries(organization?.value.promptStack ?? [], target.serverId) };
 }
 
 /** Read authority does not require the Source's separate management authority. */
@@ -184,22 +217,17 @@ export async function readProjectContextAttachmentTargetV1(deps: ProjectContextR
       const authored = PromptStackEntryAuthoringV1Schema.safeParse(entry);
       if (!authored.success) return refuse('invalid_parameters');
       await assertAssociation();
-      const current = ProjectSourcesReadOutputV1Schema.safeParse(await deps.readSource({ serverId: target.serverId, sourceId: source.id }));
-      if (!current.success || !current.data.ok || current.data.source.id !== source.id) return refuse('project_context_unavailable');
-      if (!current.data.canManage) return refuse('project_context_access_denied');
-      if (current.data.source.revision !== source.revision) return false;
+      const current = parseProjectContextSourceResultV1(await deps.readSource({ serverId: target.serverId, sourceId: source.id }));
+      if (!current.ok) return refuse(current.error);
+      if (current.source.id !== source.id) return refuse('project_context_unavailable');
+      if (!current.canManage) return refuse('project_context_access_denied');
+      if (current.source.revision !== source.revision) return false;
       const rawWritten = await deps.updateSource({ serverId: target.serverId,
         sourceId: source.id, expectedRevision: source.revision, patch: { attachment: { kind: 'attach',
           attachment: { purpose: 'context', entry: authored.data } } } });
-      const written = ProjectSourcesUpdateOutputV1Schema.safeParse(rawWritten);
-      if (!written.success) {
-        const failure = ActionExecuteFailureSchema.safeParse(rawWritten);
-        const code = failure.success ? failure.data.errorCode : undefined;
-        if (code === 'outcome_unknown' || code === 'home_unreachable' || code === 'cancelled' || code === 'action_account_scope_changed') return refuse(code);
-        return refuse('project_context_unavailable');
-      }
-      if (!written.data.ok) { if (written.data.error === 'source_conflict') return false; return refuse(written.data.error); }
-      if (written.data.source.id !== source.id) return refuse('project_context_unavailable');
+      const written = parseProjectContextSourceResultV1(rawWritten);
+      if (!written.ok) { if (written.error === 'source_conflict') return false; return refuse(written.error); }
+      if (written.source.id !== source.id) return refuse('project_context_unavailable');
       return true;
     } };
   }

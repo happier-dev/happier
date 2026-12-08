@@ -3,7 +3,7 @@ import { captureConsoleText, captureStdout } from '@/testkit/logger/captureOutpu
 import { handleAutomationCommand } from './automation';
 import { createActionExecutor, createWorkflowActionExecutor, createWorkflowDefinitionActions, createWorkflowTriggerActions } from '@happier-dev/protocol/actions';
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
-import { ActionsSettingsV1Schema, isApprovalRequiredByActionsSettings, isActionEnabledByActionsSettings } from '@happier-dev/protocol';
+import { ActionsSettingsV1Schema,  isActionEnabledByActionsSettings } from '@happier-dev/protocol';
 import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 
@@ -15,17 +15,32 @@ function runExecutor(runNow: NonNullable<Parameters<typeof createWorkflowTrigger
   const definitions = createWorkflowDefinitionActions({ artifactStore: { read: unavailable, list: unavailable,
     create: unavailable, update: unavailable, delete: unavailable }, encodeListCursor: (row) => row.artifactId,
     assertDefinitionWriteAllowed: unavailable });
-  const triggers = createWorkflowTriggerActions({ automations: { list: unavailable, get: unavailable, create: unavailable,
+  const triggers = createWorkflowTriggerActions({ automations: { list: unavailable, listDetails: unavailable, get: unavailable, create: unavailable,
     reconcile: unavailable, delete: unavailable, runNow }, newId: () => 'unused', openContext: unavailable,
     sealContext: unavailable, resolveWorkflow: unavailable });
   const settings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'workflow.trigger.run_now': ['cli'] } });
   return createActionExecutor({ ...createUnavailableActionTransportDeps(),
-    isActionApprovalRequired: (id, ctx) => isApprovalRequiredByActionsSettings(id, settings, ctx),
+    readActionsSettings: () => settings,
     ...ports, workflowAction: createWorkflowActionExecutor({ definitions, triggers,
     isWorkflowFeatureEnabled: () => true, runs: { execute: unavailable } }) });
 }
 
 describe('handleAutomationCommand', () => {
+  it('requests one scoped PR watch with the authored deadline through Workflow admission', async () => {
+    const workflow = '541ca412-c5cb-492c-9e66-783dc5498b6b';
+    const execute = vi.fn(async () => ({ ok: false as const, error: 'target_unavailable', errorCode: 'target_unavailable' }));
+    await expect(handleAutomationCommand(['watch-pr', '--session', 'session-one', '--workflow', workflow,
+      '--on', 'ciFailed', '--once', '--by', '2027-01-15T12:00:00Z'], {
+      readCredentialsFn: async () => ({ token: 'token-1' } as never),
+      listAutomationDefinitionsFn: vi.fn(),
+      createExecutorFn: () => ({ execute }),
+    })).rejects.toMatchObject({ code: 'target_unavailable' });
+    expect(execute).toHaveBeenCalledExactlyOnceWith('workflow.trigger.add', {
+      lifetimeSession: { sessionId: 'session-one' }, workflow,
+      trigger: { kind: 'ciFailed', enabled: true, deadline: { kind: 'once', scheduledAt: Date.UTC(2027, 0, 15, 12) } },
+    }, expect.objectContaining({ surface: 'cli', authority: 'present_user' }));
+  });
+
   it('lists automations with stable ids in human and JSON output', async () => {
     const listAutomationDefinitionsFn = vi.fn(async () => ({
       automations: [{
@@ -77,6 +92,39 @@ describe('handleAutomationCommand', () => {
 
     expect(listAutomationDefinitionsFn).toHaveBeenNthCalledWith(1, { token: 'token-1' });
     expect(listAutomationDefinitionsFn).toHaveBeenNthCalledWith(2, { token: 'token-1' });
+  });
+
+  it('opens a current private Workflow display carrier before printing a list label', async () => {
+    const resolveAutomationEncryptionFn = vi.fn(async () => ({
+      kind: 'available' as const,
+      witness: { mode: 'plain' as const, version: 1, contentKeyFingerprint: null },
+    }));
+    const output = captureConsoleText();
+    try {
+      await handleAutomationCommand(['list'], {
+        readCredentialsFn: async () => ({ token: 'token-1' } as never),
+        listAutomationDefinitionsFn: async () => ({
+          automations: [{
+            id: 'automation-private', name: 'Automation', description: null,
+            enabled: true, targetType: null, existingSessionId: null, templateVersion: 1,
+            lastRunAt: null, createdAt: 1, updatedAt: 2, assignments: [], triggers: [],
+            executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null,
+              workflow: { t: 'plain', v: {
+                workspace: { directory: '/workspace/project' }, executionTarget: { kind: 'session' },
+                display: { name: 'Nightly release review', description: 'Review the release branch' },
+              } } },
+          }],
+          nextCursor: null,
+        }),
+        createExecutorFn: vi.fn(),
+        resolveAutomationEncryptionFn,
+      });
+      expect(output.text()).toContain('Nightly release review');
+      expect(output.text()).not.toContain('\tAutomation\t');
+    } finally {
+      output.restore();
+    }
+    expect(resolveAutomationEncryptionFn).toHaveBeenCalledTimes(2);
   });
 
   it('forwards the opaque list cursor and prints the exact continuation command', async () => {
@@ -162,7 +210,7 @@ describe('handleAutomationCommand', () => {
     const runNow = vi.fn();
     const settings = ActionsSettingsV1Schema.parse({ v: 1, actions: { 'workflow.trigger.run_now': { approvalRequiredSurfaces: ['cli'] } } });
     const executor = runExecutor(runNow, {
-      isActionApprovalRequired: (id, ctx) => isApprovalRequiredByActionsSettings(id, settings, ctx),
+      readActionsSettings: () => settings,
       approvalsCreate: async () => ({ artifactId: 'manual-approval' }),
     });
     const output = captureStdout();

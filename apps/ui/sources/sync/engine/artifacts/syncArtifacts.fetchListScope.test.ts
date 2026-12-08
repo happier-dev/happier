@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Encryption } from '@/sync/encryption/encryption';
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent,
-    ApprovalRequestV1Schema, buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent} from '@happier-dev/protocol/storage/artifactStoredContent';
+import {
+    ApprovalRequestV1Schema} from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { createDeferred } from '@/dev/testkit';
 import type { Artifact } from '@/sync/domains/artifacts/artifactTypes';
 import { sealArtifactPrivateRevisionMetadata } from '@/sync/domains/artifacts/accountArtifactEnvelope';
@@ -10,18 +12,25 @@ import { encodeBase64 } from '@/encryption/base64';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { readArtifactProvenance } from '@/components/artifacts/artifactBrowserModel';
 import { ed25519, x25519 } from '@noble/curves/ed25519';
-import { signAccountContentKeyBindingV1, computeContentPublicKeyFingerprint, openEncryptedDataKeyEnvelopeV1,
-    type ArtifactRecipientKeyEnvelopeCommitInputV1 } from '@happier-dev/protocol';
+import { signAccountContentKeyBindingV1} from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
+import { computeContentPublicKeyFingerprint} from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { openEncryptedDataKeyEnvelopeV1} from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import {
+    type ArtifactRecipientKeyEnvelopeCommitInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { decodeBase64 } from '@/encryption/base64';
 import { shouldRetryError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { createStore } from 'zustand/vanilla';
 import { createArtifactsDomain, type ArtifactsDomain } from '@/sync/store/domains/artifacts';
-import { createArtifactListHttpResponse, createArtifactReadBatchHttpResponse } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createArtifactListHttpResponse, createArtifactReadBatchHttpResponse, createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { artifactInventorySelectionOptions, type ArtifactInventorySelection } from '@/sync/domains/artifacts/artifactInventory';
+import { selectArtifactInventoryRows } from '@/sync/store/domains/artifactInventoryIndex';
+import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 
 const runtimeFetch = vi.hoisted(() => vi.fn());
 
-vi.mock('@/utils/system/runtimeFetch', () => ({ runtimeFetch: (...args: unknown[]) => runtimeFetch(...args) }));
+vi.mock('@/utils/system/runtimeFetch', () => ({ runtimeFetch: (...args: unknown[]) => runtimeFetch(...args) ,
+    get runtimeFetchManualResponse() { return this.runtimeFetch; },
+}));
 
 vi.mock('@/log', () => ({
     log: { log: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -74,7 +83,8 @@ describe('fetchAndApplyArtifactsList', () => {
         };
         const read = (selection: ArtifactInventorySelection) => {
             const baseline = store.getState().artifacts;
-            const demand = { ...artifactInventorySelectionOptions(selection), getCurrentArtifacts: () => store.getState().artifacts };
+            const demand = { ...artifactInventorySelectionOptions(selection), getCurrentArtifacts: () => store.getState().artifacts,
+                inventorySelectionReadStartedWith: selectArtifactInventoryRows(store.getState(), selection) };
             return fetchAndApplyArtifactsList({ ...demand, credentials: { token: 'pending-absence' }, encryption: null,
                 artifactDataKeys: new Map(), request, inventoryReadStartedWith: baseline,
                 applyArtifacts: (rows, source) => store.getState().applyArtifacts(rows, baseline, selection, source) });
@@ -123,7 +133,7 @@ describe('fetchAndApplyArtifactsList', () => {
         const encryption = mode === 'e2ee' ? await Encryption.create(new Uint8Array(32).fill(21)) : null;
         const key = new Uint8Array(32).fill(22);
         const codec = new ArtifactEncryption(key);
-        const envelope = encryption ? encodeBase64(await encryption.encryptEncryptionKey(key)) : ARTIFACT_PLAIN_DATA_KEY_MARKER;
+        const envelope = encryption ? encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'artifact' })) : ARTIFACT_PLAIN_DATA_KEY_MARKER;
         const headers = Array.from({ length: 64 }, (_, index) => ({ kind: 'markdown', title: `Document ${index + 1}`, sessions: ['session'] }));
         const seal = (header: typeof headers[number]) => mode === 'plain'
             ? Promise.resolve(encodePlainArtifactStoredContent(header)) : codec.encryptHeader(header);
@@ -333,8 +343,11 @@ describe('fetchAndApplyArtifactsList', () => {
         });
         const requests: { unclassified: boolean; headers: number }[] = [];
         const store = createStore<ArtifactsDomain>((set, get) => createArtifactsDomain({ set, get }));
-        const request = async (path: string) => {
+        const request = async (path: string, init?: RequestInit) => {
             const url = new URL(path, 'https://context-legacy.test');
+            // Legacy labels are this read's own write; this fixture keeps the rows unclassified.
+            if (init?.method === 'POST') return json({ items: (JSON.parse(String(init.body)) as { items: { artifactId: string }[] }).items
+                .map(item => ({ artifactId: item.artifactId, success: true })) });
             const response = createArtifactListHttpResponse(url, legacy);
             const body = await response.clone().json();
             requests.push({ unclassified: url.searchParams.has('unclassified'), headers: body.items.length });
@@ -360,6 +373,59 @@ describe('fetchAndApplyArtifactsList', () => {
         expect(store.getState().artifactInventoryKindsPartial).toEqual(kinds);
         expect(store.getState().artifacts[legacy[1]!.id]?.isDecrypted).toBe(false);
         expect(store.getState().artifacts[legacy[0]!.id]?.rawHeader?.kind).toBe('memory_doc.v1');
+    });
+
+    it('classifies the caller\'s own legacy headers once at the selected read, never received ones', async () => {
+        const { fetchAndApplyArtifactsList } = await import('./syncArtifacts');
+        const home = createArtifactStoreBoundary({ ownerAccountId: () => 'owner', encryptionMode: 'plain' });
+        const legacy = (index: number, ownerAccountId: string): Artifact => {
+            const { kindHint: _hint, ...head } = plainHead(index);
+            return { ...head, kind: null, ownerAccountId, header: encodePlainArtifactStoredContent({ kind: 'prompt_doc.v2', title: 'Legacy' }) };
+        };
+        const own = Array.from({ length: 600 }, (_, index) => legacy(index + 1, 'owner'));
+        const received = [legacy(601, 'other'), legacy(602, 'other')];
+        const unrelated = Array.from({ length: 40 }, (_, index) => ({
+            ...legacy(index + 603, 'owner'),
+            header: encodePlainArtifactStoredContent({ kind: 'memory_doc.v1', title: 'Unrelated legacy document' }),
+        }));
+        for (const row of [...own, ...received, ...unrelated]) home.replaceStoredRow(row);
+        for (const row of received) home.seedAccountGrant(row.id, 'owner', 'edit');
+        const calls: { method: string; path: string; body?: { items: { artifactId: string }[] } }[] = [];
+        const writeStarted = createDeferred<void>();
+        const allowWrite = createDeferred<void>();
+        let published: DecryptedArtifact[] = [];
+        const read = () => fetchAndApplyArtifactsList({ kinds: ['prompt_doc.v2'], credentials: { token: 'token' }, encryption: null,
+            artifactDataKeys: new Map(), applyArtifacts: rows => { published = rows; }, request: async (path, init) => {
+                calls.push({ method: init?.method ?? 'GET', path, ...(init?.method === 'POST' ? { body: JSON.parse(String(init.body)) } : {}) });
+                if (init?.method === 'POST' && path === '/v1/artifacts/query-hints/batch') {
+                    writeStarted.resolve();
+                    await allowWrite.promise;
+                }
+                return await home.handle(path, init) ?? json({ error: 'not_found' });
+            } });
+        const writes = () => calls.filter(call => call.method === 'POST' && call.path === '/v1/artifacts/query-hints/batch');
+        const legacyPages = () => calls.filter(call => call.method === 'GET' && call.path.includes('unclassified='));
+
+        const firstRead = read();
+        try {
+            await writeStarted.promise;
+            expect(writes()).toHaveLength(1);
+            expect(published).toHaveLength(own.length + received.length);
+        } finally {
+            allowWrite.resolve();
+            await firstRead;
+        }
+        await vi.waitFor(() => expect(own.every(row => home.read(row.id)?.kindHint === 'prompt_doc.v2')).toBe(true));
+        expect(writes()).toHaveLength(1);
+        expect(writes()[0]!.body!.items.map(item => item.artifactId).sort()).toEqual(own.map(row => row.id).sort());
+        expect(own.every(row => home.read(row.id)?.kindHint === 'prompt_doc.v2')).toBe(true);
+        expect(received.every(row => !Object.hasOwn(home.read(row.id)!, 'kindHint'))).toBe(true);
+        calls.length = 0;
+
+        await read();
+        expect(writes()).toHaveLength(0);
+        // Only the received rows remain for the owner's own key holder to classify.
+        expect(legacyPages()).toHaveLength(1);
     });
 
     it('never writes classification while repeatedly opening 35000 unclassified or stale inventory headers', async () => {
@@ -502,15 +568,21 @@ describe('fetchAndApplyArtifactsList', () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(21));
         const key = new Uint8Array(32).fill(22);
         const artifactEncryption = new ArtifactEncryption(key);
-        const dataEncryptionKey = encodeBase64(await encryption.encryptEncryptionKey(key));
-        const changedDataEncryptionKey = encodeBase64(await encryption.encryptEncryptionKey(new Uint8Array(32).fill(23)));
+        const dataEncryptionKey = encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'artifact' }));
+        const changedDataEncryptionKey = encodeBase64(await encryption.encryptEncryptionKey(new Uint8Array(32).fill(23), { suite: 'legacy', purpose: 'artifact' }));
+        const provenanceDataEncryptionKey = encodeBase64(await encryption.encryptEncryptionKey(new Uint8Array(32).fill(26), { suite: 'legacy', purpose: 'artifact' }));
+        const batches = vi.spyOn(encryption, 'decryptEncryptionKeys');
+        const individualUnwraps = vi.spyOn(encryption, 'decryptEncryptionKey');
         const rows: Artifact[] = await Promise.all([1, 2].map(async index => ({ ...plainHead(index),
             kindHint: 'approval_request.v1',
-            encryptionMode: 'e2ee' as const, dataEncryptionKey,
+            encryptionMode: 'e2ee' as const, dataEncryptionKey, provenanceDataEncryptionKey,
             header: await artifactEncryption.encryptHeader({ title: `Profile ${index}`, kind: 'approval_request.v1', approvalStatus: 'open' }),
             body: await artifactEncryption.encryptBody({ body: `Profile body ${index}` }), publicAudience: 'none' as const })));
         const paths: string[] = [];
         let changed = false;
+        let sourcePublication = false;
+        let projectDesignRead = false;
+        const projectSourcePatch = { owner: { kind: 'team' as const, teamId: 'team' }, audience: [] };
         const signingSecret = new Uint8Array(32).fill(24);
         const signingPublic = ed25519.getPublicKey(signingSecret);
         const recipientSecret = new Uint8Array(32).fill(25);
@@ -520,7 +592,7 @@ describe('fetchAndApplyArtifactsList', () => {
             contentPublicKey: recipientPublic });
         const prepared: ArtifactRecipientKeyEnvelopeCommitInputV1[] = [];
         const census = (artifact: Artifact) => ({ artifactId: artifact.id, ownerAccountId: 'owner', access: 'owner', encryptionMode: 'e2ee',
-            dataEncryptionKey, callerDataEncryptionKey: changed ? changedDataEncryptionKey : dataEncryptionKey,
+            dataEncryptionKey, provenanceDataEncryptionKey, callerProvenanceDataEncryptionKey: provenanceDataEncryptionKey, callerDataEncryptionKey: changed ? changedDataEncryptionKey : dataEncryptionKey,
             recipients: [{ recipientAccountId: 'recipient', contentKey: { status: 'available',
                 accountSigningPublicKey: Buffer.from(signingPublic).toString('hex'), contentPublicKey: encodeBase64(recipientPublic),
                 contentPublicKeySignature: encodeBase64(signature) }, contentPublicKeyFingerprint: recipientFingerprint,
@@ -537,6 +609,7 @@ describe('fetchAndApplyArtifactsList', () => {
             }
             if (target.pathname.endsWith('/key-envelopes')) {
                 const input = JSON.parse(String(init?.body)) as ArtifactRecipientKeyEnvelopeCommitInputV1;
+                if (sourcePublication) expect(input).toMatchObject({ projectSourceId: 'source', projectSourcePatch });
                 expect(input.expectedDataEncryptionKey).toBe(dataEncryptionKey);
                 expect(input.recipientKeyEnvelopes.map(item => item.recipientAccountId)).toEqual(['recipient']);
                 expect(openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(input.recipientKeyEnvelopes[0]!.encryptedDataKey),
@@ -546,12 +619,31 @@ describe('fetchAndApplyArtifactsList', () => {
             }
             const artifact = rows.find(row => target.pathname === `/v1/artifacts/${row.id}`
                 || target.pathname === `/v1/artifacts/${row.id}/access/recipients`);
-            if (artifact) return json(target.pathname.endsWith('/recipients') ? census(artifact) : artifact);
+            if (artifact) {
+                if (projectDesignRead) {
+                    if (target.pathname.endsWith('/recipients')) {
+                        if (target.searchParams.has('projectSourceId')) {
+                            return Response.json({ error: 'artifact_access_forbidden' }, { status: 403 });
+                        }
+                        return json(census(artifact));
+                    }
+                    expect(target.searchParams.get('projectSourceId')).toBe('source');
+                    return json({ ...artifact, kindHint: DESIGN_WORK_ARTIFACT_KIND_V1,
+                        header: await artifactEncryption.encryptHeader({ title: 'Linked Work', kind: DESIGN_WORK_ARTIFACT_KIND_V1 }) });
+                }
+                if (sourcePublication) {
+                    expect(target.searchParams.get('projectSourceId')).toBe('source');
+                    if (target.pathname.endsWith('/recipients')) expect(JSON.parse(target.searchParams.get('projectSourcePatch')!)).toEqual(projectSourcePatch);
+                }
+                return json(target.pathname.endsWith('/recipients') ? census(artifact) : artifact);
+            }
             return json({ error: 'unexpected request' });
         });
         const { fetchArtifactsWithBodiesFromApi } = await import('./syncArtifacts');
         const params = { credentials: { token: 'token' }, encryption, artifactDataKeys: new Map(), request };
         const details = await fetchArtifactsWithBodiesFromApi({ ...params, artifactIds: rows.map(row => row.id) });
+        expect(batches.mock.calls.map(([envelopes]) => envelopes.length)).toEqual([4]);
+        expect(individualUnwraps.mock.calls.length).toBe(0);
         expect(paths.filter(path => !path.endsWith('/key-envelopes'))).toEqual(['/v1/artifacts/read']);
         expect(prepared.map(input => input.artifactId).sort()).toEqual(rows.map(row => row.id).sort());
         expect(details).toMatchObject([{ status: 'fulfilled', value: { body: 'Profile body 1' } },
@@ -565,6 +657,19 @@ describe('fetchAndApplyArtifactsList', () => {
             .resolves.toMatchObject({ body: 'Profile body 1' });
         expect(paths.filter(path => !path.endsWith('/key-envelopes'))).toEqual(['/v1/artifacts/read']);
         expect(prepared.map(input => input.artifactId)).toEqual([rows[0]!.id]);
+        paths.length = 0;
+        prepared.length = 0;
+        sourcePublication = true;
+        await expect(fetchArtifactWithBodyFromApi({ ...params, artifactId: rows[0]!.id,
+            projectSourceId: 'source', projectSourcePatch })).resolves.toMatchObject({ body: 'Profile body 1' });
+        expect(paths).toEqual([`/v1/artifacts/${rows[0]!.id}`, `/v1/artifacts/${rows[0]!.id}/access/recipients`,
+            `/v1/artifacts/${rows[0]!.id}/access/key-envelopes`]);
+        expect(prepared).toHaveLength(1);
+        sourcePublication = false;
+        projectDesignRead = true;
+        await expect(fetchArtifactWithBodyFromApi({ ...params, artifactId: rows[0]!.id, projectSourceId: 'source' }))
+            .resolves.toMatchObject({ body: 'Profile body 1' });
+        projectDesignRead = false;
         changed = true;
         prepared.length = 0;
         const refused = await fetchArtifactsWithBodiesFromApi({ ...params, artifactIds: rows.map(row => row.id) });
@@ -643,9 +748,9 @@ describe('fetchAndApplyArtifactsList', () => {
         const row = { id, kind: 'other' as const, kindHint: null, ownerAccountId: 'owner', access: 'owner' as const, encryptionMode: mode,
             header: mode === 'plain' ? encodePlainArtifactStoredContent({ title: 'Published output' }) : await new ArtifactEncryption(contentKey).encryptHeader({ title: 'Published output' }),
             headerVersion: 1, bodyVersion: 2, seq: 2, createdAt: 1, updatedAt: 2,
-            dataEncryptionKey: encryption ? encodeBase64(await encryption.encryptEncryptionKey(contentKey)) : ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            dataEncryptionKey: encryption ? encodeBase64(await encryption.encryptEncryptionKey(contentKey, { suite: 'legacy', purpose: 'artifact' })) : ARTIFACT_PLAIN_DATA_KEY_MARKER,
             provenance: await sealArtifactPrivateRevisionMetadata({ mode, artifactId: id, bodyVersion: 2, provenance, dataKey: privateKey }),
-            provenanceDataEncryptionKey: encryption ? encodeBase64(await encryption.encryptEncryptionKey(privateKey)) : null,
+            provenanceDataEncryptionKey: encryption ? encodeBase64(await encryption.encryptEncryptionKey(privateKey, { suite: 'legacy', purpose: 'artifact' })) : null,
         };
         runtimeFetch.mockImplementation(async (url: unknown) => {
             const target = new URL(String(url));
@@ -664,8 +769,8 @@ describe('fetchAndApplyArtifactsList', () => {
         expect(applied[0]?.[0]?.rawHeader).not.toHaveProperty('source');
         if (mode === 'e2ee') {
             const viewerEncryption = await Encryption.create(new Uint8Array(32).fill(12));
-            const viewerContentWrap = encodeBase64(await viewerEncryption.encryptEncryptionKey(contentKey));
-            const viewerPrivateWrap = encodeBase64(await viewerEncryption.encryptEncryptionKey(privateKey));
+            const viewerContentWrap = encodeBase64(await viewerEncryption.encryptEncryptionKey(contentKey, { suite: 'legacy', purpose: 'artifact' }));
+            const viewerPrivateWrap = encodeBase64(await viewerEncryption.encryptEncryptionKey(privateKey, { suite: 'legacy', purpose: 'artifact' }));
             expect(viewerPrivateWrap).not.toBe(row.provenanceDataEncryptionKey);
             // The HTTP boundary projects content-only custody without private metadata.
             const viewerRow = { ...row, access: 'view' as const, dataEncryptionKey: viewerContentWrap,

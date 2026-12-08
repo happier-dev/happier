@@ -2,6 +2,7 @@ import { createContext, type MutableRefObject, type ReactNode } from 'react';
 
 import type { HappierPageSheetColors } from '../presentation/layout/PageSection.js';
 import type { HappierStyleProp } from '../presentation/portableTypes.js';
+import type { PageCollectionGeometry } from '../presentation/collection/pageCollectionVirtualizer.js';
 
 /**
  * @internal What the Collection (`Collection.tsx`) asks of the virtualized List engine it presents through. The
@@ -20,7 +21,7 @@ export type ListCollectionControl = Readonly<{
     tabStopKey: string | null;
     request: Readonly<{ key: string }> | null;
     onRequestHandled?: (request: Readonly<{ key: string }>) => void;
-    onKey?(key: string, itemKey: string, event: unknown): boolean;
+    onKey?(key: string, itemKey: string, event: unknown, pageTargetKey?: string): boolean;
   }>;
   /** A column must not narrow the shared selection inventory to its own mounted rows. */
   ownsSelectionRows?: boolean;
@@ -46,12 +47,14 @@ export type ListCollectionControl = Readonly<{
    */
   pageScroll?: boolean;
   /** Collection's existing row/header geometry, windowed in the containing physical page. */
-  pageVirtualization?: Readonly<{
-    rowHeight(key: string): number;
-    headerHeight: number;
-    width: number | null;
-    defaultRowHeight: number;
-  }>;
+  /** Rows a live interaction anchors to; a windowed page keeps them mounted wherever the viewport is. */
+  retainedRowKeys?: readonly string[];
+  pageVirtualization?: PageCollectionGeometry;
+  /**
+   * The collection is a table and sits in one sheet, in these colours: its bar, every group's band and row, and its
+   * footer (totals), inside one rounded edge (owner 2026-11-19: every table, index pages included). Absent, no sheet.
+   */
+  sheet?: HappierPageSheetColors;
   /**
    * A page-scrolling list's groups are page sections: each group's rows sit on one page sheet under its header
    * (the page anatomy every other section of the page uses), in these colours.
@@ -63,9 +66,31 @@ export type ListCollectionControl = Readonly<{
      * (the table's column header recomposed: what the rows are, and the order they are in).
      */
     header?: ReactNode;
-    /** `false` inside a sheet that already encloses the collection (a page section's sheet): no second sheet. */
+    /**
+     * `false`: the rows lie on the page with no sheet of their own — inside a sheet that already encloses the collection
+     * (a page section's sheet), or a browse list on a phone (owner 2026-11-15: browse flat, no card per list).
+     */
     flatSheet?: boolean;
+    /** With no sheet of its own, from the page column to the rows' content (a phone's browse list: the page text edge). */
+    rowInsetPx?: number;
+    /**
+     * The rows are narrow (a phone): a band sharing a sheet keeps its name on line 1 and puts what its rows share
+     * and its action on line 2, rather than truncating both beside each other (DESIGN "Phones recompose").
+     */
+    stackedHeadings?: boolean;
   }>;
+  /**
+   * A page's catalog directory (S10: the Store, Installed): its groups are page sections of catalog rows standing on
+   * the page with no sheet or hairlines, laid out row-major in `columns` so reading and keyboard order agree.
+   */
+  catalogDirectory?: Readonly<{ columns: number; columnGapPx: number; lineTestID?: string }>;
 }>;
 
 export const ListCollectionControlContext = createContext<ListCollectionControl | null>(null);
+
+/**
+ * @internal True inside the body a List row discloses (`List.Item` `expandedContent`): the row above already names
+ * what the body shows, so content that would caption itself (a diff's file label) keeps that name for assistive
+ * technology and does not draw it a second time.
+ */
+export const ListItemDisclosedBodyContext = createContext(false);

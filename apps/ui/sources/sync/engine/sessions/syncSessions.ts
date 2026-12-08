@@ -1,23 +1,26 @@
-import { type SessionMessagesPageV1 } from '@happier-dev/protocol';
+import { resolveLastViewedSessionSeq } from '@/sync/domains/session/readCursor/resolveLastViewedSessionSeq';
+import { type SessionMessagesPageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import type { NormalizedMessage } from "@happier-dev/session-core/raw";
 import { computeNextSessionSeqFromUpdate } from '@/sync/domains/session/sequence/realtimeSessionSeq';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { AgentState, Metadata } from '@happier-dev/session-core/state';
+import { readSessionPresentationAgentId, readSessionRowPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
+import { readSessionRequestCoverage } from '@/sync/domains/session/pending/readSessionRequestCoverage';
+import { derivePendingRequestFlags, readSharedMetadataActionConfirmationState } from '@happier-dev/session-core/pending';
 import type { AgentStateOpenResult } from '@/sync/encryption/sessionEncryption';
 import { SESSION_LIST_DOCUMENT_ADMISSION, observeSessionListDocumentVersions,
     admitOpenedSessionListAgentState, admitOpenedSessionListDisplayMetadata } from '@/sync/domains/session/sessionDocumentAdmission';
 import { preserveSessionRuntimeLocalMetadata } from '@/sync/domains/session/preserveSessionRuntimeLocalMetadata';
 import {
     deriveSessionListRenderableHasUnreadMessagesFromMetadataPatch,
-    derivePendingRequestFlagsFromAgentState,
     readSessionListRenderableSourceMetadata,
     summarizeSessionListReadableActivityFromMessageRecords,
     type SessionListRenderableSession,
 } from '@/sync/domains/session/listing/sessionListRenderable';
 import { buildSessionListRenderableMetadataComparison } from '@/sync/domains/session/listing/sessionListRenderableMetadataComparison';
 import { isSessionListRenderableOwnerProjection, readSessionListRenderableOwnerMetadataView } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
-import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
-import { isSessionAgentStateVisible } from './readSessionLayout1OwnerProjection';
+import { readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { carrySessionLayout1OwnerProjection, isSessionAgentStateVisible } from './readSessionLayout1OwnerProjection';
 
 import { storage } from '@/sync/domains/state/storage';
 import { readExternalSessionStorageState } from './sessionHttpCompat';
@@ -61,6 +64,7 @@ import {
     type SessionRuntimeActivityResyncHandler,
 } from './sessionRuntimeActivityProjection';
 import { parseSessionAgentActivityHeadlineV1 } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityHeadlineV1';
+import { decideSessionImageInputAvailability } from '@/sync/domains/session/media/sessionImageInputAvailability';
 import { SessionAccessAccountSummaryV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessPrincipalV1';
 import type { PrimaryTurnStatusV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { resolveSessionViewerProjectionUpdate } from '@/sync/domains/session/readState/sessionViewer';
@@ -86,6 +90,23 @@ function readNullableTimestamp(value: unknown, fallback: number | null | undefin
         : value === null
             ? null
             : fallback;
+}
+
+function projectBotPauseFromSocketUpdate(
+    current: Pick<Session, 'botPausedAt' | 'metadataLayoutVersion' | 'metadataVersion'>,
+    update: Readonly<{
+        botPausedAt?: number | null;
+        metadataLayoutVersion?: number;
+        metadata?: { version: number };
+    }>,
+): number | null | undefined {
+    if (update.botPausedAt === undefined || compareSessionMetadataRevisions({
+        incomingLayoutVersion: update.metadataLayoutVersion,
+        incomingMetadataVersion: update.metadata?.version,
+        storedLayoutVersion: current.metadataLayoutVersion,
+        storedMetadataVersion: current.metadataVersion,
+    }) < 0) return current.botPausedAt;
+    return update.botPausedAt;
 }
 
 function readTimestamp(value: unknown, fallback: number): number {
@@ -152,7 +173,7 @@ type SessionEncryption = {
 };
 
 type NewSessionSocketEncryption = {
-    decryptEncryptionKey: (value: string) => Promise<Uint8Array | null>;
+    decryptEncryptionKey: Encryption['decryptEncryptionKey'];
     initializeSessions: Encryption['initializeSessions'];
     getSessionEncryption: (sessionId: string) => SessionEncryption | null;
     removeSessionEncryption?: Encryption['removeSessionEncryption'];
@@ -179,6 +200,8 @@ type NewSessionSocketUpdateBody = Readonly<{
     updatedAt?: unknown;
     meaningfulActivityAt?: unknown;
     currentStorageState?: unknown;
+    projectKey?: unknown;
+    botPausedAt?: unknown;
 }>;
 
 function readNewSessionId(body: NewSessionSocketUpdateBody): string | null {
@@ -282,7 +305,7 @@ export async function buildNewSessionFromSocketUpdate(params: {
                     sessionDataKeys,
                 }),
                 encryption: {
-                    decryptEncryptionKeys: (values) => Promise.all(values.map((value) => encryption.decryptEncryptionKey(value))),
+                    decryptEncryptionKeys: (values, scope) => Promise.all(values.map(value => encryption.decryptEncryptionKey(value, scope))),
                     ...(encryption.getCurrentEncryptionGenerationScope ? {
                         getCurrentEncryptionGenerationScope: (scope) => encryption.getCurrentEncryptionGenerationScope!(scope),
                     } : {}),
@@ -357,11 +380,20 @@ export async function buildNewSessionFromSocketUpdate(params: {
 
     const active = typeof updateBody.active === 'boolean' ? updateBody.active : true;
     const activeAt = readTimestamp(updateBody.activeAt, params.updateCreatedAt);
-    const pendingFlags = derivePendingRequestFlagsFromAgentState(decryptedState.agentState);
+    const pendingFlags = derivePendingRequestFlags({
+        sessionId, active, archivedAt: null, agentState: decryptedState.agentState,
+        requestCoverage: readSessionRequestCoverage({ serverId: params.sourceServerId ?? undefined,
+            metadata: decryptedState.metadata, metadataLayoutVersion,
+        }),
+        actionConfirmations: readSharedMetadataActionConfirmationState(decryptedState.metadata, metadataLayoutVersion),
+        presentationCompletedRequests: null, projected: null,
+    });
     const currentStorageState = readExternalSessionStorageState(updateBody.currentStorageState);
 
     return {
         id: sessionId,
+        projectKey: typeof updateBody.projectKey === 'string' ? updateBody.projectKey : undefined,
+        botPausedAt: typeof updateBody.botPausedAt === 'number' ? updateBody.botPausedAt : undefined,
         viewer: resolveSessionViewerProjectionUpdate(updateBody.viewer, undefined),
         ...(typeof params.sourceServerId === 'string' && params.sourceServerId.trim().length > 0
             ? { serverId: params.sourceServerId.trim() }
@@ -533,6 +565,7 @@ export function buildUpdatedSessionProjectionFromSocketUpdate(params: {
         ...session,
         viewer: resolveSessionViewerProjectionUpdate(updateBody.viewer, session.viewer),
         encryptionMode,
+        currentStorageState: readExternalSessionStorageState(updateBody.currentStorageState) ?? session.currentStorageState,
         active: projectedActive,
         activeAt: projectedActiveAt,
         thinking: projectedThinking,
@@ -560,6 +593,7 @@ export function buildUpdatedSessionProjectionFromSocketUpdate(params: {
                     ? null
                     : session.latestTurnId,
         latestTurnStatus: nextLatestTurnStatus,
+        lifecycleStateReason: projectedActive ? undefined : updateBody.lifecycleStateReason ?? session.lifecycleStateReason,
         latestTurnStatusObservedAt: readNullableTimestamp(
             updateBody.latestTurnStatusObservedAt,
             session.latestTurnStatusObservedAt,
@@ -579,12 +613,14 @@ export function buildUpdatedSessionProjectionFromSocketUpdate(params: {
         ...(rollbackEligibleTurnStarts !== undefined ? { rollbackEligibleTurnStarts } : {}),
         ...(clearsStaleThinking ? {
             optimisticThinkingAt: null,
-            thinkingGraceUntil: null,
         } : {}),
         archivedAt:
             typeof updateBody.archivedAt === 'number' || updateBody.archivedAt === null
                 ? updateBody.archivedAt
                 : session.archivedAt,
+        projectKey: typeof updateBody.projectKey === 'string' || updateBody.projectKey === null
+            ? updateBody.projectKey : session.projectKey,
+        botPausedAt: projectBotPauseFromSocketUpdate(session, updateBody),
         // Only an explicit projection changes responsibility. An update that omits
         // the field says nothing about it and must not turn a known assignee, or a
         // server that does not project responsibility at all, into "No one".
@@ -601,6 +637,11 @@ export function buildUpdatedSessionProjectionFromSocketUpdate(params: {
             messageSeq: undefined,
         }),
     };
+    const observedDocuments = observeSessionListDocumentVersions(session[SESSION_LIST_DOCUMENT_ADMISSION], {
+        metadataVersion: updateBody.metadata?.version ?? (updateBody.metadataDocument === 'omitted' ? updateBody.metadataVersion : undefined),
+        metadataLayoutVersion: updateBody.metadataLayoutVersion,
+    });
+    if (observedDocuments) nextSession[SESSION_LIST_DOCUMENT_ADMISSION] = observedDocuments;
     // Missing optional projection fields carry no new fact. Do not manufacture
     // own undefined keys merely because this mapper mentions an omitted field;
     // retain explicit prior shape and every defined/null projection unchanged.
@@ -625,7 +666,7 @@ export async function buildUpdatedSessionFromSocketUpdate(params: {
     }>;
     onRuntimeActivityResyncRequired?: SessionRuntimeActivityResyncHandler;
     onResponsibilityResyncRequired?: SessionResponsibilityResyncHandler;
-}): Promise<{ nextSession: Session; agentState: any }> {
+}): Promise<{ nextSession: Session; agentState: any; ownerMetadataCarried?: true }> {
     const { session, updateBody, updateSeq, updateCreatedAt, sessionEncryption } = params;
 
     const encryptionMode: 'e2ee' | 'plain' = session.encryptionMode === 'plain' ? 'plain' : 'e2ee';
@@ -675,6 +716,7 @@ export async function buildUpdatedSessionFromSocketUpdate(params: {
         && sessionEncryption?.decryptSessionSnapshotStateResult,
     );
     let metadataAuthenticationFailed = false;
+    let openedSharedMetadata: unknown;
     let agentStateOpenResult: AgentStateOpenResult | undefined;
     const metadataDecryptOptions = { onAuthenticationFailure: () => { metadataAuthenticationFailed = true; } };
     const readUpdatedContentAvailability = () => hydrateMetadata
@@ -707,10 +749,12 @@ export async function buildUpdatedSessionFromSocketUpdate(params: {
 
         const metadataPromise = updateBody.metadata && hydrateMetadata
             ? encryptionMode === 'plain'
-                ? Promise.resolve(parsePlainSessionMetadata(
-                    updateBody.metadata.value,
-                    nextMetadataLayoutVersion,
-                ))
+                ? Promise.resolve().then(() => {
+                    if (nextMetadataLayoutVersion === 1 && typeof updateBody.metadata.value === 'string') {
+                        try { openedSharedMetadata = JSON.parse(updateBody.metadata.value); } catch { openedSharedMetadata = undefined; }
+                    }
+                    return parsePlainSessionMetadata(updateBody.metadata.value, nextMetadataLayoutVersion);
+                })
                 : (
                     nextMetadataLayoutVersion === 1
                         ? sessionEncryption!.decryptMetadataPayload(
@@ -724,10 +768,10 @@ export async function buildUpdatedSessionFromSocketUpdate(params: {
                             metadataDecryptOptions,
                         )
                 )
-                    .then((value) => parseDecryptedSessionMetadata(
-                        value,
-                        nextMetadataLayoutVersion,
-                    ))
+                    .then((value) => {
+                        openedSharedMetadata = value;
+                        return parseDecryptedSessionMetadata(value, nextMetadataLayoutVersion);
+                    })
             : Promise.resolve(session.metadata);
 
         const readUpdatedAgentState = async () => {
@@ -799,20 +843,34 @@ export async function buildUpdatedSessionFromSocketUpdate(params: {
             ? updateBody.agentState.version : currentSession.agentStateVersion,
         metadata: hydrateMetadata ? mergedMetadata : currentSession.metadata,
         metadataVersion: hydrateMetadata ? updateBody.metadata.version : currentSession.metadataVersion,
-        // A layout-1 socket patch carries only the shared metadata; the owner view for the new
-        // revision is re-read by the caller's targeted owner hydration. Until that lands the
-        // last-known owner view stays (from `projectionSession`): clearing it made the owner's
-        // row unknown-hidden and title-less on every metadata write, so the list lost and
-        // regained rows while idle. The hydration replaces it, or locks it when unreadable.
+        // A layout-1 socket patch carries the shared metadata and, only when it changed, the owner
+        // envelope. An omitted envelope at the next revision carries the retained owner read
+        // forward below. Otherwise the caller's targeted owner hydration re-reads it; until that
+        // lands the last-known owner view stays (from `projectionSession`): clearing it made the
+        // owner's row unknown-hidden and title-less on every metadata write.
     };
+    const carriedOwner = hydrateMetadata && !metadataAuthenticationFailed && nextMetadataLayoutVersion === 1
+        ? carrySessionLayout1OwnerProjection({
+            previous: currentSession,
+            frame: { ownerMetadata: updateBody.ownerMetadata, metadataLayoutVersion: updateBody.metadataLayoutVersion,
+                metadataVersion: updateBody.metadata.version },
+            sharedMetadata: openedSharedMetadata,
+        })
+        : null;
+    if (carriedOwner) {
+        nextSession.ownerMetadataView = carriedOwner.ownerMetadataView;
+        nextSession.composerOptionsInput = carriedOwner.composerOptionsInput;
+        nextSession[SESSION_OWNER_METADATA_PROJECTION] = carriedOwner;
+    }
 
     let admission = observeSessionListDocumentVersions(currentSession[SESSION_LIST_DOCUMENT_ADMISSION], {
-        metadataVersion: updateBody.metadata?.version, agentStateVersion: updateBody.agentState?.version });
+        metadataVersion: updateBody.metadata?.version ?? (updateBody.metadataDocument === 'omitted' ? updateBody.metadataVersion : undefined),
+        metadataLayoutVersion: updateBody.metadataLayoutVersion, agentStateVersion: updateBody.agentState?.version });
     if (admission && hydrateMetadata && !metadataAuthenticationFailed) admission = admitOpenedSessionListDisplayMetadata(admission, nextSession);
     if (admission && agentStateOpenResult?.status === 'available') admission = admitOpenedSessionListAgentState(admission, updateBody.agentState.version);
     if (admission) nextSession[SESSION_LIST_DOCUMENT_ADMISSION] = admission;
 
-    return { nextSession, agentState };
+    return { nextSession, agentState, ...(carriedOwner ? { ownerMetadataCarried: true as const } : {}) };
 }
 
 export async function buildUpdatedSessionListRenderablePatchFromSocketUpdate(params: {
@@ -910,18 +968,37 @@ export async function buildUpdatedSessionListRenderablePatchFromSocketUpdate(par
                 : parsePlainSessionAgentStateResult(updateBody.agentState.value);
     const parsedAgentState = agentStateOpenResult?.status === 'available' ? agentStateOpenResult.value : undefined;
 
-    const pendingFlags =
-        typeof updateBody.pendingPermissionRequestCount === 'number' || typeof updateBody.pendingUserActionRequestCount === 'number'
+    const hasServerProjectedCounts = typeof updateBody.pendingPermissionRequestCount === 'number'
+        || typeof updateBody.pendingUserActionRequestCount === 'number';
+    const pendingFlags = derivePendingRequestFlags({
+        sessionId: renderable.id,
+        active: typeof updateBody.active === 'boolean' ? updateBody.active : renderable.active,
+        archivedAt: typeof updateBody.archivedAt === 'number' || updateBody.archivedAt === null
+            ? updateBody.archivedAt : renderable.archivedAt,
+        latestTurnId: typeof updateBody.latestTurnId === 'string' || updateBody.latestTurnId === null
+            ? updateBody.latestTurnId : renderable.latestTurnId,
+        latestTurnStatus: readLatestTurnStatus(updateBody.latestTurnStatus, renderable.latestTurnStatus),
+        agentState: parsedAgentState ?? null,
+        requestCoverage: readSessionRequestCoverage({ serverId: renderable.serverId,
+                        metadata: parsedMetadata ?? renderable.metadata, metadataLayoutVersion: nextMetadataLayoutVersion,
+                        ownerMetadataView: storedMetadataLayoutVersion === nextMetadataLayoutVersion
+                            ? readSessionListRenderableOwnerMetadataView(renderable) : undefined,
+                    }, parsedMetadata === undefined
+                        ? readSessionRowPresentationAgentId(renderable)
+                        : readSessionPresentationAgentId({ metadata: parsedMetadata, metadataLayoutVersion: nextMetadataLayoutVersion })),
+        actionConfirmations: readSharedMetadataActionConfirmationState(parsedMetadata ?? renderable.metadata, nextMetadataLayoutVersion),
+        presentationCompletedRequests: null,
+        projected: hasServerProjectedCounts || parsedAgentState === undefined
             ? {
-                hasPendingPermissionRequests: (updateBody.pendingPermissionRequestCount ?? 0) > 0,
-                hasPendingUserActionRequests: (updateBody.pendingUserActionRequestCount ?? 0) > 0,
+                permissionCount: typeof updateBody.pendingPermissionRequestCount === 'number'
+                    ? updateBody.pendingPermissionRequestCount : renderable.hasPendingPermissionRequests ? 1 : 0,
+                userActionCount: typeof updateBody.pendingUserActionRequestCount === 'number'
+                    ? updateBody.pendingUserActionRequestCount : renderable.hasPendingUserActionRequests ? 1 : 0,
+                observedAt: typeof updateBody.pendingRequestObservedAt === 'number'
+                    ? updateBody.pendingRequestObservedAt : renderable.pendingRequestObservedAt ?? null,
             }
-            : parsedAgentState !== undefined
-                ? derivePendingRequestFlagsFromAgentState(parsedAgentState)
-                : {
-                    hasPendingPermissionRequests: renderable.hasPendingPermissionRequests === true,
-                    hasPendingUserActionRequests: renderable.hasPendingUserActionRequests === true,
-                };
+            : null,
+    });
     const nextSessionSeq = computeNextSessionSeqFromUpdate({
         currentSessionSeq: renderable.seq ?? 0,
         updateType: 'update-session',
@@ -1045,14 +1122,21 @@ export async function buildUpdatedSessionListRenderablePatchFromSocketUpdate(par
             ? updateBody.agentState.version : renderable.agentStateVersion,
         metadata: mergedRenderableMetadata,
         agentActivityHeadline,
+        imageInputAvailability: parsedMetadata === undefined || retainOwnerProjection
+            ? renderable.imageInputAvailability
+            : decideSessionImageInputAvailability(parsedMetadata),
         archivedAt:
             typeof updateBody.archivedAt === 'number' || updateBody.archivedAt === null
                 ? updateBody.archivedAt
                 : renderable.archivedAt,
+        projectKey: typeof updateBody.projectKey === 'string' || updateBody.projectKey === null
+            ? updateBody.projectKey : renderable.projectKey,
+        botPausedAt: projectBotPauseFromSocketUpdate(renderable, updateBody),
         lastViewedSessionSeq: nextLastViewedSessionSeq,
         latestTurnId: nextLatestTurnId,
         latestTurnStatus: nextLatestTurnStatus,
         latestTurnStatusObservedAt: nextLatestTurnStatusObservedAt,
+        lifecycleStateReason: nextActive ? undefined : updateBody.lifecycleStateReason ?? renderable.lifecycleStateReason,
         latestReadyEventSeq: nextLatestReadyEventSeq,
         latestReadyEventAt: nextLatestReadyEventAt,
         ...(rollbackEligibleTurnStarts !== undefined ? { rollbackEligibleTurnStarts } : {}),
@@ -1069,7 +1153,6 @@ export async function buildUpdatedSessionListRenderablePatchFromSocketUpdate(par
         ),
         ...(clearsStaleThinking ? {
             optimisticThinkingAt: null,
-            thinkingGraceUntil: null,
         } : {}),
         hasPendingPermissionRequests: pendingFlags.hasPendingPermissionRequests,
         hasPendingUserActionRequests: pendingFlags.hasPendingUserActionRequests,
@@ -1085,11 +1168,13 @@ export async function buildUpdatedSessionListRenderablePatchFromSocketUpdate(par
             nextLatestReadyEventSeq,
             readableActivity: readRenderablePatchReadableActivity(renderable.id),
             previousHasUnreadMessages: renderable.hasUnreadMessages,
+            previousLastViewedSessionSeq: resolveLastViewedSessionSeq(renderable),
             recomputeUnread: shouldRecomputeUnread,
         }),
     };
     let admission = observeSessionListDocumentVersions(renderable[SESSION_LIST_DOCUMENT_ADMISSION], {
-        metadataVersion: updateBody.metadata?.version, agentStateVersion: updateBody.agentState?.version });
+        metadataVersion: updateBody.metadata?.version ?? (updateBody.metadataDocument === 'omitted' ? updateBody.metadataVersion : undefined),
+        metadataLayoutVersion: updateBody.metadataLayoutVersion, agentStateVersion: updateBody.agentState?.version });
     if (admission && hydrateMetadata && !metadataAuthenticationFailed) {
         admission = admitOpenedSessionListDisplayMetadata(admission, { ...renderable, ...patch });
     }
@@ -1100,6 +1185,7 @@ export async function buildUpdatedSessionListRenderablePatchFromSocketUpdate(par
 
 export async function fetchAndApplyMessages(params: {
     sessionId: string;
+    prefetchedMainPage?: SessionMessagesPageV1;
     shouldContinue?: () => boolean;
     scope?: 'main' | 'sidechain' | 'all';
     sidechainId?: string | null;
@@ -1130,8 +1216,11 @@ export async function fetchAndApplyMessages(params: {
     const result = await runSessionMessagesPagePipeline({
         sessionId: params.sessionId,
         purpose: 'initial',
+        prefetchedPage: scope === 'main' ? params.prefetchedMainPage : undefined,
         shouldContinue: params.shouldContinue,
         serverId: params.serverId,
+        isHistoricalSessionDemandCurrent: params.isHistoricalSessionDemandCurrent,
+        signal: params.signal,
         page: {
             direction: 'initial',
             requestPath: `/v1/sessions/${params.sessionId}/messages?${qs.toString()}`,
@@ -1198,6 +1287,8 @@ export async function fetchAndApplyOlderMessages(params: {
         sessionId,
         purpose: 'older',
         serverId: params.serverId,
+        isHistoricalSessionDemandCurrent: params.isHistoricalSessionDemandCurrent,
+        signal: params.signal,
         page: {
             direction: 'older',
             requestPath: `/v1/sessions/${sessionId}/messages?${qs.toString()}`,
@@ -1262,6 +1353,8 @@ export async function fetchAndApplyNewerMessages(params: {
         sessionId,
         purpose: 'newer',
         serverId: params.serverId,
+        isHistoricalSessionDemandCurrent: params.isHistoricalSessionDemandCurrent,
+        signal: params.signal,
         page: {
             direction: 'newer',
             requestPath: `/v1/sessions/${sessionId}/messages?${qs.toString()}`,

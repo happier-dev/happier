@@ -1,6 +1,6 @@
-import type { ActivityOverviewSnapshot, SessionActivityAttention } from '@/activity/attention/activityAttentionTypes';
+import type { ActivityOverviewSnapshot, ActivitySurfaceCandidate, SessionActivityAttention } from '@/activity/attention/activityAttentionTypes';
 import type { ActivitySurfacePolicy } from '@/activity/attention/resolveActivitySurfacePolicy';
-import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import type { ActivityInstanceAddress, SessionAddress } from '@/sync/domains/session/sessionAddress';
 export type ActivitySurfaceSelectionMode = 'focused' | 'attention' | 'running' | 'summary';
 export type ActivitySurfaceSelectionReason = 'all_eligible' | 'dynamic_primary' | 'pinned_primary' | 'session_specific';
 
@@ -33,7 +33,7 @@ export type ResolveActivitySurfaceSlotsParams = Readonly<{
     selection: ActivitySurfaceSelectionSpec;
     applyCap?: boolean;
     preferredPrimaryAddress?: SessionAddress | null;
-    previousPrimaryAddress?: SessionAddress | null;
+    previousPrimaryAddress?: ActivityInstanceAddress | null;
     previousPrimaryActivityInstanceKey?: string | null;
     previousPrimaryChangedAtMs?: number | null;
     nowMs?: number;
@@ -42,8 +42,10 @@ export type ResolveActivitySurfaceSlotsParams = Readonly<{
 export type ActivitySurfaceSlots = Readonly<{
     selection: ActivitySurfaceSelectionSpec;
     overview: ActivityOverviewSnapshot;
+    eligibleCandidates: readonly ActivitySurfaceCandidate[];
     eligibleSessions: readonly SessionActivityAttention[];
     selectedSessions: readonly SessionActivityAttention[];
+    selectedCandidates: readonly ActivitySurfaceCandidate[];
     primarySession: SessionActivityAttention | null;
     overflowCount: number;
     selectionReason: ActivitySurfaceSelectionReason;

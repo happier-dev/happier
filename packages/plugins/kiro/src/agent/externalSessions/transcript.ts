@@ -92,7 +92,7 @@ export async function readKiroTranscript(root: string, id: string, signal: Abort
   });
   signal.throwIfAborted();
   if (!scan.reachedEnd || scan.truncated || scan.diagnostics?.length) partial = true;
-  return { metadata, rows, partial, missing: false };
+  return { metadata, rows, partial, missing: false, diagnostics: scan.diagnostics };
 }
 
 /** Prefix digest is source integrity evidence for append vs rewrite, not an

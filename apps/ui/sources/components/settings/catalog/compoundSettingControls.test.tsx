@@ -25,10 +25,8 @@ vi.mock('reanimated-color-picker', async () =>
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
-const nativeOverlay = vi.hoisted(() => ({ reset: vi.fn(async () => {}) }));
-// The bridge is the OS/window boundary; placement intent and Settings admission remain real.
+// The bridge is the OS/window boundary; Settings admission remains real.
 vi.mock('@/activity/adapters/desktop/runtime/desktopActivityOverlayBridge', () => ({
-    resetDesktopActivityOverlayPosition: () => nativeOverlay.reset(),
     getDesktopActivityOverlayWindowState: async () => null,
     listenDesktopActivityOverlayWindowState: async () => () => {},
 }));
@@ -76,81 +74,59 @@ describe('compound Settings controls through declared Action ingress', () => {
             expect(account.artifacts.list()).toHaveLength(1);
         } finally { standardCleanup(); await account.dispose(); }
     });
-    it('admits desktop placement before storage and native effects while preserving visibility', async () => {
+    it('retires placement controls while retaining the selected notch dock', async () => {
         vi.stubGlobal('__TAURI_INTERNALS__', { invoke: createDesktopSecureStorageBoundary().invoke });
-        nativeOverlay.reset.mockClear();
-        const account = await createSecretSettingsTestHarness({ settings: settingsParse({
-            actionsSettingsV1: { v: 1, actions: { 'settings.set': { disabledSurfaces: ['ui'] } } },
-        }) });
-        storage.setState({ localSettings: { ...localSettingsDefaults, desktopOverlayEnabled: true,
-            desktopOverlayPlacementMode: 'custom', desktopOverlayAnchor: 'bottom_right', desktopOverlayOffsetX: 24,
-            desktopOverlayOffsetY: -18, desktopOverlayVisibilityMode: 'always_when_enabled', desktopOverlayPresentationMode: 'floating_overlay',
-        } });
-        try {
-            const screen = await renderSettingsView(<DesktopOverlaySettingsSection />);
-            const anchor = () => screen.findAll(node => node.props.testIDPrefix === 'settings-desktop-overlay-placement-mode'
-                && typeof node.props.onChange === 'function')[0]!.props.onChange('anchored');
-            await act(async () => { anchor(); });
-            expect(storage.getState().localSettings.desktopOverlayPlacementMode).toBe('custom');
-            expect(nativeOverlay.reset).not.toHaveBeenCalled();
-            await act(async () => { account.replaceSettings(settingsParse({ ...account.persistedSettings,
-                actionsSettingsV1: { v: 1, actions: { 'settings.set': { approvalRequiredSurfaces: ['ui'] } } },
-            })); });
-            await act(async () => { anchor(); });
-            await vi.waitFor(() => expect(account.artifacts.list()).toHaveLength(1));
-            expect(storage.getState().localSettings.desktopOverlayPlacementMode).toBe('custom');
-            expect(nativeOverlay.reset).not.toHaveBeenCalled();
-            await decideApprovalAsInbox(account.scope.serverId, account.artifacts.list()[0]!.id, 'approve');
-            await vi.waitFor(() => expect(storage.getState().localSettings).toMatchObject({ desktopOverlayPlacementMode: 'anchored',
-                desktopOverlayAnchor: 'top_center', desktopOverlayOffsetX: 0, desktopOverlayOffsetY: 0,
-            }));
-            expect(nativeOverlay.reset).toHaveBeenCalledTimes(1);
-            await act(async () => { account.replaceSettings(settingsParse({ ...account.persistedSettings,
-                actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } },
-            })); });
-            await act(async () => { screen.findAll(node => node.props.testID === 'settings-desktop-overlay-anchor-preset'
-                && typeof node.props.onSelect === 'function')[0]!.props.onSelect('bottom_left'); });
-            await vi.waitFor(() => expect(storage.getState().localSettings.desktopOverlayAnchor).toBe('bottom_left'));
-            expect(storage.getState().localSettings.desktopOverlayVisibilityMode).toBe('always_when_enabled');
-            expect(nativeOverlay.reset).toHaveBeenCalledTimes(2);
-            await act(async () => { screen.findRowByTitle('settingsDesktop.overlay.resetPositionTitle')!.props.onPress(); });
-            await vi.waitFor(() => expect(storage.getState().localSettings).toMatchObject({ desktopOverlayPlacementMode: 'anchored',
-                desktopOverlayAnchor: 'top_center', desktopOverlayOffsetX: 0, desktopOverlayOffsetY: 0,
-            }));
-            expect(nativeOverlay.reset).toHaveBeenCalledTimes(3);
-            expect(account.artifacts.list()).toHaveLength(1);
-        } finally { standardCleanup(); await account.dispose(); }
+        storage.setState({ localSettings: { ...localSettingsDefaults, desktopOverlayEnabled: true, desktopOverlayDock: 'floating' } });
+        const screen = await renderSettingsView(<DesktopOverlaySettingsSection />);
+        expect(screen.findRowByTitle('settingsDesktop.overlay.resetPositionTitle')).toBeNull();
+        expect(screen.findAll(node => node.props.testIDPrefix === 'settings-desktop-overlay-placement-mode')).toEqual([]);
+        expect(storage.getState().localSettings.desktopOverlayDock).toBe('floating');
     });
-    it('admits list layout before yielding its visit intent and preserves ordering', async () => {
-        const account = await createSecretSettingsTestHarness({ settings: settingsParse({ sessionListSectionModeV1: 'single',
-            sessionListActiveGroupingV1: 'project', sessionListOrderingModeV1: 'created',
+    it('admits list layout before yielding its visit intent and preserves unrelated list preferences', async () => {
+        const account = await createSecretSettingsTestHarness({ settings: settingsParse({ sessionListLayoutV1: 'projects',
+            hideInactiveSessions: true,
             actionsSettingsV1: { v: 1, actions: { 'settings.set': { disabledSurfaces: ['ui'] } } },
         }) });
         let layout: string | undefined;
-        function Probe() { layout = useSessionListLayoutChoice(); return <SessionListViewOptionsButton />; }
+        function Probe() { layout = useSessionListLayoutChoice(); return <SessionListViewOptionsButton rowLayout={{ preset: 'calm' }} />; }
         try {
             const screen = await renderSettingsView(<SessionListLayoutIntentProvider choice="recent_activity"><Probe /></SessionListLayoutIntentProvider>);
             const choose = (value: string) => screen.findAll(node => typeof node.props.onSelect === 'function'
                 && node.props.items?.some((item: { id: string }) => item.id === 'layout:projects'))[0]!.props.onSelect(value);
-            await act(async () => { choose('layout:active_inactive'); });
-            expect(account.persistedSettings.sessionListSectionModeV1).toBe('single');
+            await act(async () => { choose('layout:projects'); });
+            expect(account.persistedSettings.sessionListLayoutV1).toBe('projects');
             expect(layout).toBe('recent_activity');
             expect(account.settingsWrites).toEqual([]);
             await act(async () => { account.replaceSettings(settingsParse({ ...account.persistedSettings,
                 actionsSettingsV1: { v: 1, actions: { 'settings.set': { approvalRequiredSurfaces: ['ui'] } } },
             })); });
-            await act(async () => { choose('layout:active_inactive'); });
+            await act(async () => { choose('layout:projects'); });
             await vi.waitFor(() => expect(account.artifacts.list()).toHaveLength(1));
             expect(layout).toBe('recent_activity');
             await decideApprovalAsInbox(account.scope.serverId, account.artifacts.list()[0]!.id, 'approve');
-            await vi.waitFor(() => expect(layout).toBe('active_inactive'));
+            await vi.waitFor(() => expect(layout).toBe('projects'));
             await act(async () => { account.replaceSettings(settingsParse({ ...account.persistedSettings,
                 actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } },
             })); });
-            await act(async () => { choose('layout:projects'); });
-            await vi.waitFor(() => expect(layout).toBe('projects'));
-            expect(account.persistedSettings.sessionListOrderingModeV1).toBe('created');
+            await act(async () => { choose('layout:recent_activity'); });
+            await vi.waitFor(() => expect(layout).toBe('recent_activity'));
+            expect(account.persistedSettings.hideInactiveSessions).toBe(true);
             expect(account.artifacts.list()).toHaveLength(1);
+        } finally { standardCleanup(); await account.dispose(); }
+    });
+    it('persists Grid and Off from the Sessions View menu', async () => {
+        const account = await createSecretSettingsTestHarness({ settings: settingsParse({
+            actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } },
+        }) });
+        try {
+            const screen = await renderSettingsView(<SessionListViewOptionsButton rowLayout={{ preset: 'calm' }} />);
+            const choose = (value: string) => screen.findAll(node => typeof node.props.onSelect === 'function'
+                && node.props.items?.some((item: { id: string }) => item.id === value))[0]!.props.onSelect(value);
+            expect(account.persistedSettings.botFacesLayout).toBe('row');
+            await act(async () => { choose('botsRail:grid'); });
+            await vi.waitFor(() => expect(account.persistedSettings.botFacesLayout).toBe('grid'));
+            await act(async () => { choose('botsRail:off'); });
+            await vi.waitFor(() => expect(account.persistedSettings.botFacesLayout).toBe('off'));
         } finally { standardCleanup(); await account.dispose(); }
     });
     it('admits the mounted thinking choice under Off, Ask and Allowed and keeps tool preferences', async () => {
@@ -221,16 +197,16 @@ describe('compound Settings controls through declared Action ingress', () => {
             const screen = await renderSettingsView(<KeyboardShortcutsSettingsView />);
             await screen.pressByTestIdAsync('settings-keyboard-shortcut-row-commandPalette.open');
             await screen.pressByTestIdAsync('settings-keyboard-shortcut-reset-commandPalette.open');
-            expect(account.persistedSettings.commandPaletteEnabled).toBe(false);
+            expect(account.persistedSettings.keyboardShortcutDisabledCommandIdsV1).toContain('commandPalette.open');
             expect(account.settingsWrites).toEqual([]);
             await act(async () => { account.replaceSettings(settingsParse({ ...account.persistedSettings,
                 actionsSettingsV1: { v: 1, actions: { 'settings.set': { approvalRequiredSurfaces: ['ui'] } } },
             })); });
             await screen.pressByTestIdAsync('settings-keyboard-shortcut-reset-commandPalette.open');
             await vi.waitFor(() => expect(account.artifacts.list()).toHaveLength(1));
-            expect(account.persistedSettings.commandPaletteEnabled).toBe(false);
+            expect(account.persistedSettings.keyboardShortcutDisabledCommandIdsV1).toContain('commandPalette.open');
             await decideApprovalAsInbox(account.scope.serverId, account.artifacts.list()[0]!.id, 'approve');
-            await vi.waitFor(() => expect(account.persistedSettings).toMatchObject({ commandPaletteEnabled: true,
+            await vi.waitFor(() => expect(account.persistedSettings).toMatchObject({
                 keyboardShortcutDisabledCommandIdsV1: [], keyboardShortcutOverridesV1: { 'session.new': [{ binding: 'Alt+N' }] },
             }));
             expect(account.persistedSettings.keyboardShortcutOverridesV1['commandPalette.open']).toBeUndefined();
@@ -239,7 +215,7 @@ describe('compound Settings controls through declared Action ingress', () => {
             })); });
             await act(async () => { screen.findAll(node => node.props.testID === 'settings-keyboard-shortcut-enabled-commandPalette.open'
                 && typeof node.props.onValueChange === 'function')[0]!.props.onValueChange(false); });
-            await vi.waitFor(() => expect(account.persistedSettings.commandPaletteEnabled).toBe(false));
+            await vi.waitFor(() => expect(account.persistedSettings.keyboardShortcutDisabledCommandIdsV1).toContain('commandPalette.open'));
             expect(account.persistedSettings.keyboardShortcutOverridesV1['session.new']).toEqual([{ binding: 'Alt+N' }]);
             expect(account.artifacts.list()).toHaveLength(1);
         } finally { standardCleanup(); await account.dispose(); }

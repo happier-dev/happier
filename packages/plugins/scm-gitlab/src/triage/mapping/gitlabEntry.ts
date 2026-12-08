@@ -11,9 +11,10 @@
  * large.
  */
 
-import { MAX_TRIAGE_ROW_FACTS_V1, type TriagePullRequestStatusV1 } from '@happier-dev/triage-protocol/v1';
+import type { TriagePullRequestStatusV1 } from '@happier-dev/triage-protocol/v1';
 
 import { buildGitlabEntryIdentity } from '../identity.js';
+import { readNonEmptyString } from '../mutations/rowValues.js';
 import type { GitlabConfiguredOrigin } from '../origin.js';
 import type {
   GitlabActor,
@@ -130,25 +131,27 @@ export function projectGitlabIssueState(
  * them as a hard block gives a permanently disabled Merge button, and rendering them
  * as mergeable arms a button that answers `405`.
  */
+export const GITLAB_MERGE_STATUS_FACT_ID = 'gitlab/merge-status';
+
 export function projectGitlabMergeStatusFact(
   detailedMergeStatus: string | null,
 ): GitlabRowFact | null {
   const merge = projectGitlabMergeStatus(detailedMergeStatus);
   if (merge.state === 'mergeable') {
-    return { id: 'gitlab/merge-status', importance: 'secondary', value: { kind: 'status', label: 'Mergeable', tone: 'success' } };
+    return { id: GITLAB_MERGE_STATUS_FACT_ID, importance: 'secondary', value: { kind: 'status', label: 'Mergeable', tone: 'success' } };
   }
   if (merge.state === 'conflicts') {
-    return { id: 'gitlab/merge-status', importance: 'secondary', value: { kind: 'status', label: 'Conflicts', tone: 'danger' } };
+    return { id: GITLAB_MERGE_STATUS_FACT_ID, importance: 'secondary', value: { kind: 'status', label: 'Conflicts', tone: 'danger' } };
   }
   switch (detailedMergeStatus) {
     case 'draft_status':
-      return { id: 'gitlab/merge-status', importance: 'secondary', value: { kind: 'status', label: 'Draft', tone: 'warning' } };
+      return { id: GITLAB_MERGE_STATUS_FACT_ID, importance: 'secondary', value: { kind: 'status', label: 'Draft', tone: 'warning' } };
     case 'checking':
     case 'unchecked':
     case 'preparing':
     case 'approvals_syncing':
     case 'ci_still_running':
-      return { id: 'gitlab/merge-status', importance: 'secondary', value: { kind: 'status', label: 'Computing', tone: 'info' } };
+      return { id: GITLAB_MERGE_STATUS_FACT_ID, importance: 'secondary', value: { kind: 'status', label: 'Computing', tone: 'info' } };
     default:
       // An unrecognized value is omitted rather than guessed. Omitted means *this
       // provider did not report it here*, which is not the same as a blocked merge.
@@ -179,28 +182,6 @@ export function projectGitlabMergeStatus(status: string | null): NonNullable<Tri
     default:
       return { state: 'unknown', blocker: null };
   }
-}
-
-/**
- * The contract's own display weight decides which facts survive its count bound.
- *
- * A row carries at most `MAX_TRIAGE_ROW_FACTS_V1` projected facts, so the selection is
- * a real decision rather than an accident of push order: importance first, then the
- * order this mapper declared them. Slicing raw declaration order instead drops the
- * provider-native state a triage reader acts on — a merge request's conflict status —
- * in favour of whatever happened to be appended earlier.
- */
-const ROW_FACT_IMPORTANCE_RANK: Readonly<Record<GitlabRowFact['importance'], number>> =
-  Object.freeze({ primary: 0, secondary: 1, supplementary: 2 });
-
-function selectBoundedRowFacts(facts: readonly GitlabRowFact[]): readonly GitlabRowFact[] {
-  return facts
-    .map((fact, index) => ({ fact, index }))
-    .sort((left, right) =>
-      ROW_FACT_IMPORTANCE_RANK[left.fact.importance] - ROW_FACT_IMPORTANCE_RANK[right.fact.importance]
-      || left.index - right.index)
-    .slice(0, MAX_TRIAGE_ROW_FACTS_V1)
-    .map((entry) => entry.fact);
 }
 
 export type GitlabRowDecodeInput = Readonly<{
@@ -246,14 +227,14 @@ export function decodeGitlabRow(input: GitlabRowDecodeInput): GitlabRowDecodeRes
   // commit, because that is the value `sources/SCM.md` §2.6 requires a merge and
   // a mark-ready to carry and the one GitLab's merge endpoint consumes as its own
   // `sha` precondition. An issue has no head, so it publishes GitLab's
-  // `updated_at` byte — unparsed, because the pin is compared for equality and a
-  // parsed clock would make two spellings of one instant compare equal.
+  // `updated_at` string using the same reader as write preflight. Parsing it
+  // as a clock would make two different spellings of one instant compare equal.
   const reviewRevision = isMergeRequest
     ? readGitlabMergeRequestReviewRevision(row)
     : null;
   const nativeRevision = isMergeRequest
     ? reviewRevision?.nativeRevision ?? readGitlabMergeRequestHeadSha(row)
-    : readString(row.updated_at);
+    : readNonEmptyString(row.updated_at);
   const commentCount = typeof row.user_notes_count === 'number' ? row.user_notes_count : null;
 
   const involvement: GitlabInvolvementFact[] = input.laneInvolvement
@@ -266,8 +247,7 @@ export function decodeGitlabRow(input: GitlabRowDecodeInput): GitlabRowDecodeRes
   // The projected fact list carries only what the observation's own dedicated fields
   // do NOT already carry. The project path is `snapshot.scopeLabel` and the update time
   // is `sourceUpdatedAtMs`; repeating either as a row fact is a second owner of one
-  // displayed fact, and at four projected facts that duplicate costs a slot the
-  // provider-native state needs.
+  // displayed fact.
   const facts: GitlabRowFact[] = [
     {
       id: 'gitlab/iid',
@@ -298,8 +278,6 @@ export function decodeGitlabRow(input: GitlabRowDecodeInput): GitlabRowDecodeRes
     facts.push({ id: 'gitlab/labels', importance: 'supplementary', value: { kind: 'text', text: labelSummary.text } });
   }
 
-  const boundedFacts = selectBoundedRowFacts(facts);
-
   return {
     kind: 'mapped',
     entry: {
@@ -329,9 +307,9 @@ export function decodeGitlabRow(input: GitlabRowDecodeInput): GitlabRowDecodeRes
         commentCount,
       },
       viewer: { involvement },
-      rowFacts: boundedFacts,
+      rowFacts: facts,
       projectionTruncated:
-        title.truncated || labelSummary.truncated || facts.length > boundedFacts.length,
+        title.truncated || labelSummary.truncated,
     },
   };
 }

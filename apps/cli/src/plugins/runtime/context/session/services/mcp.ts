@@ -1,3 +1,4 @@
+import { formatMcpToolWireNameV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import { randomUUID } from 'node:crypto';
 
 import type {
@@ -9,6 +10,7 @@ import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValu
 
 import type { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import type { PermissionRequestOwner } from '@/agent/permissions/permissionRequestOwner';
+import { createMcpPermissionChoices } from '@/mcp/runtime/mcpPermissionChoices';
 import { readTrimmedString } from './readTrimmedString';
 
 type SessionMcpScope = Readonly<{
@@ -69,7 +71,7 @@ function canonicalizeMcpToolName(request: SessionMcpElicitRequestV1): string | n
     if (!serverName) {
         return toolName;
     }
-    return `mcp__${serverName}__${toolName}`;
+    return formatMcpToolWireNameV1(serverName, toolName);
 }
 
 function mapPermissionResult(value: unknown): SessionMcpElicitResultV1 {
@@ -211,6 +213,7 @@ export function createSessionScopedMcpServices(
                         toolName,
                         request.input,
                         {
+                            buildNativeChoices: facts => createMcpPermissionChoices('mcp.elicitation', facts.mcpTool),
                             ...(params.owner ? { owner: params.owner } : {}),
                             ...(options?.signal ? { signal: options.signal } : {}),
                         },

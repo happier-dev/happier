@@ -13,27 +13,8 @@ import {
   readConversationProviderConnectionForInvocation,
   type ConversationReconciliationConnectionStateV1,
 } from './reconciliation.js';
-import { createCurrentConversationConnectionFixture, createCurrentConversationPendingOldTransportStopFixture } from './testkit/currentConnectionFixture.js';
+import { createCurrentConversationConnectionFixture } from './testkit/currentConnectionFixture.js';
 import { MemoryCollection } from './testkit/memoryCollection.js';
-
-function pendingTransferStop(input: Readonly<{
-  overlapSafety: 'safe' | 'providerExclusive' | 'destructive';
-  acceptedPossibleLoss: boolean;
-  stopRequest: Readonly<{ reason: 'transfer'; authorityEpoch: number }>;
-}>) {
-  return createCurrentConversationPendingOldTransportStopFixture({
-    connectionId: 'connection-1',
-    authority: { providerPluginId: 'happier.channel.discord', providerContributionSelection: { contributionId: 'discord-provider' },
-      providerSetupInput: {}, credentialRef: null, transportOrigin: { serverIdentityId: 'srv_reconciliation', machineId: 'machine-1' },
-      providerConnectionKey: 'discord:application-1', providerConfig: { applicationId: 'application-1' }, routingIdentityKey: 'r'.repeat(43),
-      integrationPrincipal: { id: 'discord:application-1' }, authorityEpoch: 3 },
-    predecessorCheckpointedPollInvocation: { connectionRevision: 1, authorityEpoch: 3,
-      transportOrigin: { serverIdentityId: 'srv_reconciliation', machineId: 'machine-1' } },
-    authorityEpoch: input.stopRequest.authorityEpoch,
-    reason: input.stopRequest.reason, predecessorTransportKind: 'socket', overlapSafety: input.overlapSafety,
-    acceptedPossibleLoss: input.acceptedPossibleLoss,
-  });
-}
 
 type PluginCaller = Extract<PluginInvocationCaller, Readonly<{ kind: 'plugin' }>>;
 
@@ -97,7 +78,6 @@ function reconciliationConnectionStateBase() {
     authorityEpoch: 4,
     enabled: true,
     deletionState: 'none',
-    pendingOldTransportStop: null,
     historyGap: null,
     transportOrigin: {
       serverIdentityId: 'srv_reconciliation',
@@ -116,6 +96,25 @@ describe('Conversation provider reconciliation', () => {
       routingIdentityKey: 'r'.repeat(43),
       integrationPrincipal: { id: 'discord:application-1' },
     };
+    let pages = 0;
+    let rows = 0;
+    let forceCursorDrift = false;
+    const context = {
+      caller: caller({ pluginId: 'happier.channel.discord', materializationId: 'discord-install-1' }),
+      signal: new AbortController().signal,
+      services: { storage: { account: { collection: () => ({
+        async query(request: Parameters<MemoryCollection['query']>[0]) {
+          const page = await collection.query(request);
+          pages += 1;
+          rows += page.rows.length;
+          return { ...page, changeCursor: forceCursorDrift ? pages : page.changeCursor };
+        },
+      }) } } },
+    } as unknown as PluginInvocationContext;
+
+    await expect(listConversationProviderConnectionsForInvocation({}, context)).resolves.toEqual({});
+    expect({ pages, rows }).toEqual({ pages: 1, rows: 0 });
+
     for (let index = 0; index < 50; index += 1) {
       const connectionId = `connection-${index}`;
       const connection = createCurrentConversationConnectionFixture({
@@ -134,22 +133,8 @@ describe('Conversation provider reconciliation', () => {
         } });
       }
     }
-    let pages = 0;
-    let rows = 0;
-    let forceCursorDrift = false;
-    const context = {
-      caller: caller({ pluginId: 'happier.channel.discord', materializationId: 'discord-install-1' }),
-      signal: new AbortController().signal,
-      services: { storage: { account: { collection: () => ({
-        async query(request: Parameters<MemoryCollection['query']>[0]) {
-          const page = await collection.query(request);
-          pages += 1;
-          rows += page.rows.length;
-          return { ...page, changeCursor: forceCursorDrift && request.cursor !== undefined ? 2 : page.changeCursor };
-        },
-      }) } } },
-    } as unknown as PluginInvocationContext;
-
+    pages = 0;
+    rows = 0;
     await expect(readConversationProviderConnectionForInvocation({ connectionId: 'connection-0' }, context))
       .resolves.toMatchObject({ 'connection-0': { authorityEpoch: 4, requiresFullSharedMessageContent: true } });
     const exactReadCost = { pages, rows };
@@ -164,7 +149,7 @@ describe('Conversation provider reconciliation', () => {
     }
     expect({ exactReadCost, reconciliationCost: { pages, rows } }).toEqual({
       exactReadCost: { pages: 1, rows: 11 },
-      reconciliationCost: { pages: 54, rows: 1_100 },
+      reconciliationCost: { pages: 53, rows: 1_100 },
     });
 
     // An exact read must still observe revocation after discovery rather than
@@ -178,8 +163,8 @@ describe('Conversation provider reconciliation', () => {
     await expect(readConversationProviderConnectionForInvocation({ connectionId: 'missing-connection' }, context))
       .resolves.toEqual({});
 
-    // Scope narrowing must not weaken the same-cursor proof when a single
-    // connection itself spans pages.
+    // Unrelated Account activity between families and pages does not invalidate
+    // current connection authority or prevent the demand projection.
     const binding = collection.rows.get('binding-0-0')!;
     for (let index = 0; index < 200; index += 1) {
       const bindingId = `binding-0-extra-${index}`;
@@ -188,7 +173,7 @@ describe('Conversation provider reconciliation', () => {
     }
     forceCursorDrift = true;
     await expect(readConversationProviderConnectionForInvocation({ connectionId: 'connection-0' }, context))
-      .rejects.toMatchObject({ code: 'channels_reconciliation_snapshot_changed', retryable: true });
+      .resolves.toMatchObject({ 'connection-0': { enabled: false, authorityEpoch: 5 } });
   });
 
   it('follows current host-stamped source custody at the same route and refuses another Home, Machine or plugin', () => {
@@ -353,116 +338,12 @@ describe('Conversation provider reconciliation', () => {
     ]);
   });
 
-  it('withholds only an unaccepted destructive transfer replacement until old-stop custody settles or is explicitly accepted', () => {
-    const unacceptedDestructive = reconciliationConnectionState({
-      connectionId: 'destructive-transfer-pending',
-      overlapSafety: 'safe',
-pendingOldTransportStop: pendingTransferStop({
-        overlapSafety: 'destructive',
-        acceptedPossibleLoss: false,
-        stopRequest: { reason: 'transfer', authorityEpoch: 4 },
-      }),
-    });
-    const safeTransfer = reconciliationConnectionState({
-      connectionId: 'safe-transfer-pending',
-      overlapSafety: 'destructive',
-pendingOldTransportStop: pendingTransferStop({
-        overlapSafety: 'safe',
-        acceptedPossibleLoss: false,
-        stopRequest: { reason: 'transfer', authorityEpoch: 4 },
-      }),
-    });
-    const providerExclusiveTransfer = reconciliationConnectionState({
-      connectionId: 'exclusive-transfer-pending',
-      overlapSafety: 'safe',
-pendingOldTransportStop: pendingTransferStop({
-        overlapSafety: 'providerExclusive',
-        acceptedPossibleLoss: false,
-        stopRequest: { reason: 'transfer', authorityEpoch: 4 },
-      }),
-    });
-    const acceptedDestructive = reconciliationConnectionState({
-      connectionId: 'destructive-transfer-accepted',
-      overlapSafety: 'safe',
-pendingOldTransportStop: pendingTransferStop({
-        overlapSafety: 'destructive',
-        acceptedPossibleLoss: true,
-        stopRequest: { reason: 'transfer', authorityEpoch: 3 },
-      }),
-    });
-    const incoherentAcceptedTransfer = reconciliationConnectionState({
-      connectionId: 'destructive-transfer-incoherent-accepted',
-      overlapSafety: 'safe',
-pendingOldTransportStop: pendingTransferStop({
-        overlapSafety: 'destructive',
-        acceptedPossibleLoss: true,
-        // A settled marker must be past the frozen stop epoch. This one never
-        // completed the authority-advancing abandon transition.
-        stopRequest: { reason: 'transfer', authorityEpoch: 4 },
-      }),
-    });
-    const stoppedDestructive = reconciliationConnectionState({
-      connectionId: 'destructive-transfer-stopped',
-      overlapSafety: 'destructive',
-      pendingOldTransportStop: null,
-    });
-    const invocation = {
-      caller: caller({
-        pluginId: 'happier.channel.discord',
-        materializationId: 'discord-install-1',
-      }),
-      connections: [
-        unacceptedDestructive,
-        safeTransfer,
-        providerExclusiveTransfer,
-        acceptedDestructive,
-        incoherentAcceptedTransfer,
-        stoppedDestructive,
-      ],
-      bindingPolicies: [],
-    };
-
-    expect(Object.keys(listConversationProviderConnectionsForCaller(invocation))).toEqual([
-      safeTransfer.connectionId,
-      providerExclusiveTransfer.connectionId,
-      acceptedDestructive.connectionId,
-      stoppedDestructive.connectionId,
-    ]);
-    expect(readConversationProviderConnectionForCaller({
-      ...invocation,
-      connectionId: unacceptedDestructive.connectionId,
-    })).toEqual({});
-  });
-
-  it('projects endpoint-retarget custody without treating it as an old physical transport stop', () => {
-    const connection = reconciliationConnectionState({ pendingOldTransportStop: {
-      kind: 'endpointRetarget', webhookEndpointId: 'endpoint-1',
-      webhookContributionRef: { pluginId: 'happier.channel.discord', localId: 'observations' },
-      webhookSourceInstanceId: 'source-1', transferAuthorityEpoch: 4,
-      targetMaterialization: { pluginId: 'happier.channel.discord', machineId: 'machine-1', materializationId: 'discord-install-2' },
-    } });
-    expect(Object.keys(listConversationProviderConnectionsForCaller({
-      caller: caller({ pluginId: 'happier.channel.discord', materializationId: 'discord-install-2' }),
-      connections: [connection], bindingPolicies: [],
-    }))).toEqual(['connection-1']);
-  });
-
-  it('withholds a history-gapped replacement from ordinary reconciliation', () => {
+  it('reconciles a history-gap notice without hiding an eligible replacement', () => {
     const historyGapFreeReplacement = reconciliationConnectionState({
       connectionId: 'history-gap-free-transfer',
-pendingOldTransportStop: pendingTransferStop({
-        overlapSafety: 'safe',
-        acceptedPossibleLoss: false,
-        stopRequest: { reason: 'transfer', authorityEpoch: 4 },
-      }),
     });
     const incompatibleReplacement = reconciliationConnectionState({
       connectionId: 'history-gapped-transfer',
-pendingOldTransportStop: pendingTransferStop({
-        overlapSafety: 'safe',
-        acceptedPossibleLoss: false,
-        stopRequest: { reason: 'transfer', authorityEpoch: 4 },
-      }),
       historyGap: {
         reportedAt: 1_725_000_000_000,
         reason: 'providerHistoryUnavailable',
@@ -480,6 +361,7 @@ pendingOldTransportStop: pendingTransferStop({
 
     expect(Object.keys(listConversationProviderConnectionsForCaller(invocation))).toEqual([
       historyGapFreeReplacement.connectionId,
+      incompatibleReplacement.connectionId,
     ]);
     expect(readConversationProviderConnectionForCaller({
       ...invocation,
@@ -488,7 +370,7 @@ pendingOldTransportStop: pendingTransferStop({
     expect(readConversationProviderConnectionForCaller({
       ...invocation,
       connectionId: incompatibleReplacement.connectionId,
-    })).toEqual({});
+    })).toHaveProperty(incompatibleReplacement.connectionId);
   });
 
   it('derives only the full-shared-content demand from current enabled binding policy', () => {
@@ -643,10 +525,7 @@ pendingOldTransportStop: pendingTransferStop({
     })).toThrow('one exact key per connection ID');
   });
 
-  it('fails closed with the retryable snapshot outcome when one binding read drifts mid-scan', async () => {
-    // 200 rows per page (PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1) forces the 256-row
-    // binding read onto a second page whose changed cursor must never silently
-    // collapse into an empty "every mode deliverable" answer.
+  it('keeps shared-input restrictions when an unrelated Account cursor moves between binding pages', async () => {
     const bindingRow = {
       rowId: 'binding-1',
       revision: 1,
@@ -655,7 +534,7 @@ pendingOldTransportStop: pendingTransferStop({
         'record-kind': 'binding',
         'connection-id': 'connection-1',
         'binding-id': 'binding-1',
-        payload: {},
+        payload: { enabled: true, endpoint: { audience: 'shared' }, inputMode: 'allAllowedMessages' },
       },
     };
     let queryCount = 0;
@@ -680,10 +559,7 @@ pendingOldTransportStop: pendingTransferStop({
       context,
       connectionId: 'connection-1',
       sharedEndpointInputModes: ['directMentionsOnly'],
-    })).rejects.toMatchObject({
-      code: 'channels_reconciliation_snapshot_changed',
-      retryable: true,
-    });
+    })).resolves.toEqual(['allAllowedMessages']);
     expect(queryCount).toBe(2);
   });
 });

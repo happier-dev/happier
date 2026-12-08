@@ -95,13 +95,16 @@ const smooth = (value) => { const t = clamp(value); return t * t * t * (t * (t *
 const mix = (a, b, t) => a + (b - a) * t;
 const mixRgb = (a, b, t) => [mix(a[0], b[0], t), mix(a[1], b[1], t), mix(a[2], b[2], t)];
 
-function gradient(stops, position) {
+function gradient(stops, position, into) {
   const t = clamp(position);
   for (let index = 1; index < stops.length; index += 1) {
     const [end, to] = stops[index];
     if (t <= end) {
       const [start, from] = stops[index - 1];
-      return mixRgb(from, to, (t - start) / (end - start));
+      const progress = (t - start) / (end - start);
+      if (!into) return mixRgb(from, to, progress);
+      for (let channel = 0; channel < 3; channel++) into[channel] = mix(from[channel], to[channel], progress);
+      return into;
     }
   }
   return stops[stops.length - 1][1];
@@ -125,7 +128,7 @@ export function planetRowsForColumns(columns) {
 }
 
 /** Calm breathing: a plain sine from fully exhaled (0) to fully inhaled (1). */
-function breathAt(seconds) {
+export function planetBreathAt(seconds) {
   return 0.5 - 0.5 * Math.cos((2 * Math.PI * (seconds % PLANET_BREATH_SECONDS)) / PLANET_BREATH_SECONDS);
 }
 
@@ -142,7 +145,7 @@ function samplePlanetDot(px, py, dx, dy, sample) {
 }
 
 /** The sampler's colour for a cell, lit or not (a mark slot keeps its colour while a level lights it). */
-export function shadePlanetDot(px, py, dx, dy, { palette, light, reveal, breath, spin, glow, reach, gamma = 1, fleck: fleckShare = 0.06 /* lab: */, detail: detailK = 1 /* lab: */, full = 0 /* lab: */, fleckDot = false /* lab: */ }) {
+export function shadePlanetDot(px, py, dx, dy, { palette, light, reveal, breath, spin, glow, reach, gamma = 1, fleck: fleckShare = 0.06 /* lab: */, detail: detailK = 1 /* lab: */, full = 0 /* lab: */, fleckDot = false /* lab: */, bandStrength = 0.07, dusk = 0 }) {
   const distanceSquared = px * px + py * py;
   const threshold = BAYER[(dy & 3) * 4 + (dx & 3)];
   if (distanceSquared >= 1) {
@@ -151,7 +154,8 @@ export function shadePlanetDot(px, py, dx, dy, { palette, light, reveal, breath,
     const facing = clamp(((px * light[0] + py * light[1]) / r) * 0.8 + 0.35);
     const density = glow * facing * Math.exp(-altitude * reach) * 0.9 * clamp(reveal * 1.4);
     const colour = gradient(palette.halo, clamp((py + 1) / 2 - px * 0.2));
-    return { rgb: mixRgb(palette.background, colour, 0.45 + 0.55 * Math.exp(-altitude * 5)), lit: density > threshold + 0.02 };
+    // `light`: how much light the cell holds (the glyph planet's ramp input); the halo's is its density.
+    return { rgb: mixRgb(palette.background, colour, 0.45 + 0.55 * Math.exp(-altitude * 5)), lit: density > threshold + 0.02, light: clamp(density) };
   }
   const pz = Math.sqrt(1 - distanceSquared);
   const lambert = px * light[0] + py * light[1] + pz * light[2];
@@ -165,15 +169,15 @@ export function shadePlanetDot(px, py, dx, dy, { palette, light, reveal, breath,
   const latitude = Math.asin(clamp(qy, -1, 1));
   const bands = Math.sin(latitude * 7 + Math.sin(longitude * 2 + latitude * 3) * 0.9) * 0.5 + 0.5;
   const grain = hash(Math.floor((longitude / (Math.PI * 2)) * 180 + 1000), Math.floor(latitude * 40 + 100));
-  const detail = 1 + ((bands - 0.5) * 0.07 + (grain - 0.5) * 0.12) * detailK;
-  let colour = gradient(palette.body, clamp(0.44 + py * 0.6 - px * 0.12));
+  const detail = 1 + ((bands - 0.5) * bandStrength + (grain - 0.5) * 0.12) * detailK;
+  let colour = gradient(palette.body, clamp(0.44 + py * 0.6 - px * 0.12 + dusk * 0.3));
   colour = mixRgb(colour, palette.rose, clamp(-px * 0.35) * (1 - Math.abs(py)));
   colour = mixRgb(palette.background, colour, clamp(day * detail * (1 + 0.08 * breath)) ** gamma);
   colour = mixRgb(colour, palette.rim, clamp(rim * 1.1));
   // lab: beyond the product's sizes a surface cell spans several dots, so flecks would cluster; there each fleck is ONE
   // lattice dot, scattered, at the share the product shows at 160 px (a fleck cell drops about half of its dots)
   const fleck = fleckDot ? (hash(dx * 7 + 3, dy * 13 + 5) < fleckShare * 0.5 ? 1 : 0) : (grain < fleckShare ? 0.5 : 0);
-  return { rgb: colour, lit: !(clamp(day * 1.25 + rim * 2 + full * 0.3) - fleck < threshold) };
+  return { rgb: colour, lit: !(clamp(day * 1.25 + rim * 2 + full * 0.3) - fleck < threshold), light: clamp(day * 0.68 * detail + rim * 1.4) };
 }
 
 export function createPlanetFrame(options = {}) {
@@ -182,7 +186,7 @@ export function createPlanetFrame(options = {}) {
   const palette = PLANET_PALETTES[options.theme === 'light' ? 'light' : 'dark'];
   const seconds = Math.max(0, options.seconds ?? SETTLED_SECONDS);
   const reveal = options.intro === false ? 1 : smooth(seconds / INTRO_SECONDS);
-  const breath = breathAt(seconds);
+  const breath = planetBreathAt(seconds);
   const spin = spinAt(seconds);
   const opacity = mix(1, DIM_OPACITY, clamp(options.dim ?? 0));
 
@@ -533,6 +537,22 @@ const MARK_LEAVE_FADE_TO = 0.7;
 const MARK_LEAVE_MIC_FROM = 0.5;
 /** The app's rest glyph has handed over to the streaming dots by 30 % of the tap morph. */
 const MARK_REST_HANDOFF = 0.3;
+/**
+ * How the mark hears a real level (0–1 full-scale RMS, the meters' scale). Speech is quiet on that
+ * scale: a measured reply sits at 0.04–0.064 RMS with peaks near 0.22 (FUNC-3 §2, RUN88 A7), where a
+ * linear reading barely reaches the first atmosphere sample. The mark reads it in decibels, the way
+ * loudness is heard: -48 dBFS (a quiet room's residue) is still and -14 dBFS (a speech peak) is full,
+ * so ordinary speech lands in the lab voice's speaking range (0.45–1) and silence stays exactly still.
+ */
+const MARK_LEVEL_FLOOR_DB = -48;
+const MARK_LEVEL_CEILING_DB = -14;
+
+function planetMarkLevel(energy) {
+  'worklet';
+  if (!(energy > 0)) return 0;
+  const k = (20 * Math.log10(energy) - MARK_LEVEL_FLOOR_DB) / (MARK_LEVEL_CEILING_DB - MARK_LEVEL_FLOOR_DB);
+  return k <= 0 ? 0 : k >= 1 ? 1 : k;
+}
 
 /**
  * How visible an app's rest glyph (the line waveform, VE-02 2026-10-10) is over the mark's dots: it
@@ -564,6 +584,7 @@ export function createPlanetMarkGeometry({ size = 24, theme = 'dark', pose = 're
   const pairs = createPlanetDotCorrespondence({ ...options, energy: 0 });
   const pitch = liveMarkPitch(size, light);
   const palette = PLANET_PALETTES[theme === 'light' ? 'light' : 'dark'];
+  const fullyLit = pose === 'ready';
   const geometry = {
     size, count: pairs.length, minX: 0, minY: 0, maxX: size, maxY: size,
     micX: [], micY: [], micR: [], micA: [], micRgb: [],
@@ -575,8 +596,10 @@ export function createPlanetMarkGeometry({ size = 24, theme = 'dark', pose = 're
     geometry.micX.push(mic.x); geometry.micY.push(mic.y); geometry.micR.push(mic.radius); geometry.micA.push(mic.opacity);
     geometry.micRgb.push(mic.rgb[0] / 255, mic.rgb[1] / 255, mic.rgb[2] / 255);
     geometry.planetX.push(planet.x); geometry.planetY.push(planet.y); geometry.planetR.push(planet.radius);
-    // The disc the tap lands on: every cell inside the box's circle, coloured down the body ramp like the microphone.
-    geometry.discA.push(Math.hypot(planet.x - size / 2, planet.y - size / 2) <= size / 2 - pitch * 0.15 ? 1 : 0);
+    // The disc the tap lands on: every cell inside the box's circle, coloured down the body ramp like the
+    // microphone. A planet in shadow or shade (waiting, failed) is landed on as it will show: the tap streams onto its lit cells, so the morph never flashes a whole planet first.
+    const insideDisc = Math.hypot(planet.x - size / 2, planet.y - size / 2) <= size / 2 - pitch * 0.15;
+    geometry.discA.push(insideDisc && (fullyLit || planet.opacity > 0) ? 1 : 0);
     const disc = inkDot(gradient(palette.body, 0.04 + 0.86 * clamp(planet.y / size)), theme);
     geometry.discRgb.push(disc[0] / 255, disc[1] / 255, disc[2] / 255);
     for (const dot of [mic, planet]) {
@@ -607,6 +630,7 @@ export function interpolatePlanetMarkGeometry(to, from, progress) {
   return Object.freeze({
     ...to,
     planetA: to.planetA.map((value, i) => mix(from.planetA[i], value, k)),
+    discA: to.discA.map((value, i) => mix(from.discA[i], value, k)),
     planetRgb: to.planetRgb.map((value, i) => mix(from.planetRgb[i], value, k)),
   });
 }
@@ -616,7 +640,7 @@ export function interpolatePlanetMarkGeometry(to, from, progress) {
  * planet: the microphone's dots (and the extra dots streaming out of it) travel, eased, onto an
  * unlit disc, and the light resolves over the last part of the tap (a reversal from mid-way stays
  * smooth); `pose` blends `from` → `to` (same lattice, colour and visibility only); `energy` is the
- * real level and `flow` its direction (< 0 the person, > 0 the assistant). Pure: no time, no
+ * real level (heard in decibels, see `planetMarkLevel`) and `flow` its direction (< 0 the person, > 0 the assistant). Pure: no time, no
  * allocation per dot. The directive lets the app run it on its UI thread; elsewhere it is an
  * ordinary function.
  *
@@ -632,7 +656,7 @@ export function drawPlanetMarkFrame(to, from, morph, pose, energy, flow, draw, g
   const settle = settleRaw * settleRaw * (3 - 2 * settleRaw);
   const emerge = morph <= 0 ? 0 : morph >= MARK_STREAM_EMERGE ? 1 : morph / MARK_STREAM_EMERGE;
   const k = pose <= 0 ? 0 : pose >= 1 ? 1 : pose;
-  const level = energy <= 0 ? 0 : energy >= 1 ? 1 : energy;
+  const level = planetMarkLevel(energy);
   const steps = 4;
   const scaled = level * steps;
   const lower = Math.min(steps - 1, Math.floor(scaled));
@@ -660,7 +684,8 @@ export function drawPlanetMarkFrame(to, from, morph, pose, energy, flow, draw, g
       const toA = to.planetA[lowerBase + i] + (to.planetA[upperBase + i] - to.planetA[lowerBase + i]) * fraction;
       const fromA = from.planetA[lowerBase + i] + (from.planetA[upperBase + i] - from.planetA[lowerBase + i]) * fraction;
       const planetA = fromA + (toA - fromA) * k;
-      const targetA = to.discA[i] + (planetA - to.discA[i]) * settle;
+      const discA = from.discA[i] + (to.discA[i] - from.discA[i]) * k;
+      const targetA = discA + (planetA - discA) * settle;
       // Microphone dots travel; the disc's extra dots stream out of the microphone with them.
       a = (to.micA[i] > 0 ? to.micA[i] + (targetA - to.micA[i]) * m : targetA * emerge) * planetKeep;
     }
@@ -711,8 +736,18 @@ const easeOut = (v) => 1 - (1 - clamp(v)) ** 3;
 const easeInOut = (v) => { const t = clamp(v); return t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2; };
 const crit = (v, w = 7) => { const t = clamp(v); return (1 - (1 + w * t) * Math.exp(-w * t)) / (1 - (1 + w) * Math.exp(-w)); };
 // The field/choreography hash uses addition. The existing body sampler uses XOR above.
-function sceneHash(x, y) { let h = Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263) | 0; h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; }
-function digitOf(i, j, t = 0, rate = 0) { const step = rate ? Math.floor(t * rate + sceneHash(i, j) * 9) : 0; const h = sceneHash(i + step * 7, j - step * 13); return h < 0.62 ? 1 + Math.floor(h / 0.62 * 3) : Math.floor(sceneHash(i * 3 + step, j + 11) * 10); }
+function sceneHash(x, y, seed = 0) {
+  let h = Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(seed, 1274126177) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+function digitAtStep(i, j, step) {
+  const h = sceneHash(i + step * 7, j - step * 13);
+  return h < 0.62 ? 1 + Math.floor(h / 0.62 * 3) : Math.floor(sceneHash(i * 3 + step, j + 11) * 10);
+}
+function digitOf(i, j, t = 0, rate = 0) {
+  return digitAtStep(i, j, rate ? Math.floor(t * rate + sceneHash(i, j) * 9) : 0);
+}
 const bitOf = (i, j, t = 0, rate = 0) => (sceneHash(i + Math.floor(t * rate) * 5, j * 7 + 1) < 0.5 ? 0 : 1);
 const lightForReveal = (reveal) => normalize([mix(0.35, 0.78, reveal), mix(-0.2, -0.42, reveal), mix(-0.95, 0.5, smooth(reveal))]);
 const lightK = (k) => normalize([mix(0.3, 0.42, k), mix(-0.25, -0.5, k), mix(-0.92, 0.76, easeOut(k))]);
@@ -839,7 +874,7 @@ export function gainPlanetScene(scene, gain) {
 
 // The lab's canvas shell consumes these pure functions rather than keeping private copies.
 export const PLANET_SAMPLER = { PLANET_PALETTES, BAYER, shadePlanetDot, inkDot, atmosphereForEnergy, lightForReveal, haloOpacity, gradient, mixRgb, hash, DOT_RADIUS, HERO_DOT_PITCH, REST_SPIN };
-export const PLANET_SCENE_RENDERER = { resolve, brandDots, fieldCells, toArt, brandAt, sceneHash, digitOf, bitOf, sstep, easeOut, easeInOut, crit };
+export const PLANET_SCENE_RENDERER = { resolve, brandDots, fieldCells, toArt, brandAt, sceneHash, digitOf, digitAtStep, bitOf, sstep, easeOut, easeInOut, crit };
 
 const ASM = { FLY: 0.45, PATCH: 2 };
 // the light of the assembly: it starts behind the planet, so only the limb on the lit side catches it (a crescent out
@@ -917,7 +952,7 @@ export function planetMomentFrame(moment, t, T = null) {
       appear: (p) => sstep(-0.35 + p.d * 0.2, -0.05 + p.d * 0.2, t),
     } };
   }
-  const fast = T != null && T <= L4.GRACE; const after = T != null ? t - T : -1;
+  const fast = T != null && T < L4.GRACE; const after = T != null ? t - T : -1;
   const cover = T == null || after < 0 ? 1 : 1 - sstep(0, L4.FADE, after);
   if (fast) return { assembly: false, fast, cover, rest: after >= 0, travel: 1 };
   if (t < L4.GRACE) return { assembly: false, fast, cover, rest: false, travel: 0 };

@@ -3,8 +3,9 @@ import { describe, expect, it, vi } from 'vitest';
 import issuesListPage1 from '../fixtures/issuesListPage1.json' with { type: 'json' };
 import issuesListRateLimited from '../fixtures/issuesListRateLimited.json' with { type: 'json' };
 
-import { SENTRY_CONNECTED_ACCOUNT_PURPOSE } from '../sentryContracts.js';
+import { SENTRY_CONNECTED_ACCOUNT_PURPOSE, SENTRY_SELF_HOSTED_UNSUPPORTED_CODES } from '../sentryContracts.js';
 import { createSentryApiClient } from './sentryApiClient.js';
+import { toTriageFailure } from '../source/observation.js';
 
 const CLOUD = Object.freeze({
   kind: 'cloud' as const,
@@ -61,6 +62,24 @@ async function createClient(overrides: Parameters<typeof createContext>[0] = {})
 }
 
 describe('createSentryApiClient', () => {
+  it.each([
+    ['connected_service_credential_reconnect_required', 'authentication'],
+    ['plugin_connected_account_settings_unavailable', 'transient'],
+  ] as const)('preserves typed host refusal %s and request ID through the source projection without HTTP', async (code, classification) => {
+    const { client, request } = await createClient({ materialize: vi.fn(async () => {
+      throw Object.assign(new Error('private credential'), {
+        code, retryable: false, details: { requestId: 'sentry-host-refusal' },
+      });
+    }) });
+    const result = await client.request({ url: issuesListPage1.request.url, operation: 'issuesList' });
+    expect(result.kind).toBe('failed');
+    if (result.kind !== 'failed') throw new Error('Expected refused request');
+    expect(toTriageFailure(result.failure)).toEqual({
+      class: classification, code, detail: 'Happier Request ID: sentry-host-refusal',
+    });
+    expect(request).not.toHaveBeenCalled();
+  });
+
   it('materializes the exact listed account once, as http headers, for the configured origin', async () => {
     const { client, materialize, request } = await createClient();
 
@@ -123,6 +142,27 @@ describe('createSentryApiClient', () => {
       expect(outcome.failure.code).toBe('sentry-invoked-origin-mismatch');
     }
     expect(request).not.toHaveBeenCalled();
+  });
+
+  it('reports an explicitly unsupported self-hosted GET at the configured origin without probing or falling back', async () => {
+    const deployment = { kind: 'selfHosted', origin: 'https://sentry.internal.example' } as const;
+    const url = `${deployment.origin}/api/0/organizations/7701/issues/1234/events/recommended/`;
+    const request = vi.fn(async () => ({
+      status: 405,
+      finalUrl: url,
+      headers: {},
+      body: new TextEncoder().encode('{"detail":"Method not allowed"}'),
+    }));
+    const harness = createContext({ request });
+    const client = await createSentryApiClient(harness.context as never, {
+      account: ACCOUNT, deployment, nowMs: () => 1_786_000_000_000,
+    });
+
+    expect(await client.request({ url, operation: 'event' })).toEqual({
+      kind: 'failed',
+      failure: { class: 'unsupportedContract', code: SENTRY_SELF_HOSTED_UNSUPPORTED_CODES.event },
+    });
+    expect(request).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ url, method: 'GET' }), expect.anything());
   });
 
   it('builds no request carrying an llmFormat parameter', async () => {

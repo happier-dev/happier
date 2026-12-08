@@ -35,17 +35,14 @@ async function addHome() {
         accountId: 'account-a',
         serverIdentityId: 'srv_notifications', currentAccount: true,
     });
-    const { storage } = await import('@/sync/domains/state/storage');
-    const machine = createMachineFixture({ id: 'machine-one', activeAt: Date.now(), storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER });
-    storage.setState({
-        machines: { [machine.id]: machine },
-        machineListByServerId: { [serverId]: [machine] },
-    });
+    const machine = createMachineFixture({ id: 'machine-one', activeAt: Date.now(), storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+        access: { custodian: { accountId: 'account-a', displayName: 'Account A' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } });
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+    await publishMachineInventoryForTest({ serverId, accountId: 'account-a' }, [machine]);
     const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(5));
     const publishedMachine = { ...createPlainMachineRowFixture({ id: machine.id, accountId: 'account-a', machine }),
         installationId: 'notification-installation', installationPublicKey: encodeBase64(installation.publicKey), revokedAt: null,
-        replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
-        access: { custodian: { accountId: 'account-a', displayName: 'Account A' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
+        replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null };
     harness.answer(serverId, '/v1/machines', { body: [publishedMachine] });
     // Requester custody uses the canonical exact read, not the ordinary census.
     harness.answer(serverId, `/v1/machines/${machine.id}`, { body: { machine: publishedMachine } });
@@ -110,14 +107,15 @@ describe('default Action notification daemon transport', () => {
         daemonResult = { attemptedChannels: 1, deliveredChannels: 1 };
         const input = { title: 'Review', message: 'Review did not converge', channels: ['builtin:expo_push'] };
 
+        // Keep the automation ceiling even when the Account's live Voice host can approve requests.
         await expect(createDefaultActionExecutor().execute('notifications.notify_me', input, {
-            surface: 'voice', serverId,
+            surface: 'voice', serverId, authority: 'account_automation',
         })).resolves.toEqual({ ok: true, result: { attemptedChannels: 1, deliveredChannels: 1 } });
         expect(harness.requestsFor('/v1/actions/notifications.notify_me').map(request =>
             ExternalActionRequestEnvelopeV1Schema.parse(ExternalActionExecutionAuthorizationRequestV1Schema.parse(request.input).envelope).input)).toEqual([input]);
     });
 
-    it('resolves channels through real daemon admission and keeps direct UI delivery forbidden', async () => {
+    it('resolves channels through real daemon admission for standalone and Notify me field discovery', async () => {
         const serverId = await addHome();
         const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
         const options = [{ value: 'plugin/channel', label: 'Plugin channel', disabled: true }];
@@ -134,7 +132,32 @@ describe('default Action notification daemon transport', () => {
             .toEqual([{ optionsSourceId: 'notifications.channels.available' }]);
         await expect(createDefaultActionExecutor().execute('action.options.resolve', {
             actionId: 'notifications.notify_me', fieldPath: 'channels',
-        }, { surface: 'ui', serverId })).resolves.toMatchObject({ ok: false, errorCode: 'action_disabled' });
+        }, { surface: 'ui', serverId })).resolves.toEqual({ ok: true, result: {
+            ...result, actionId: 'notifications.notify_me', fieldPath: 'channels',
+        } });
+    });
+
+    it('reads a Use guest\'s channels on their own daemon when the field targets another person\'s Machine', async () => {
+        const serverId = await addHome();
+        const own = createMachineFixture({ id: 'machine-one', activeAt: Date.now(), storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+            access: { custodian: { accountId: 'account-a', displayName: 'Account A' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } });
+        const shared = createMachineFixture({ id: 'machine-owner', activeAt: Date.now(), storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+            access: { custodian: { accountId: 'account-owner', displayName: 'Owner' }, role: 'use', resourceMode: 'plain', accessState: 'ready' } });
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        await publishMachineInventoryForTest({ serverId, accountId: 'account-a' }, [own, shared]);
+        const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
+        const options = [{ value: 'builtin:expo_push', label: 'Push notifications' }];
+        daemonResult = { actionId: null, fieldPath: null, optionsSourceId: 'notifications.channels.available', options };
+
+        // The workflow editor's Where Machine pins every field read; the channel
+        // catalog is the guest's Account data, which the owner's daemon must not serve.
+        const result = await createDefaultActionExecutor().execute('action.options.resolve', {
+            actionId: 'notifications.notify_me', fieldPath: 'channels',
+        }, { surface: 'ui', serverId, externalActionTarget: { kind: 'machine', machineId: 'machine-owner' } });
+        expect(result).toEqual({ ok: true, result: { actionId: 'notifications.notify_me', fieldPath: 'channels',
+            optionsSourceId: 'notifications.channels.available', options } });
+        expect(harness.requestsFor('/v1/actions/action.options.resolve/execution-authorization').map(request =>
+            ExternalActionExecutionAuthorizationRequestV1Schema.parse(request.input).machineId)).toEqual(['machine-one']);
     });
 
     it('does not borrow the focused Home daemon for a notification Account on another Home', async () => {
@@ -145,7 +168,7 @@ describe('default Action notification daemon transport', () => {
         const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
         daemonResult = { attemptedChannels: 1, deliveredChannels: 1 };
         await expect(createDefaultActionExecutor().execute('notifications.notify_me', { message: 'Private' }, {
-            surface: 'voice', serverId,
+            surface: 'voice', serverId, authority: 'account_automation',
         })).resolves.toEqual({ ok: true, result: daemonResult });
         expect(otherServerId).not.toBe(serverId);
         expect(harness.requestsFor('/v1/actions/notifications.notify_me').map(request => request.serverId)).toEqual([serverId]);
@@ -172,7 +195,7 @@ describe('default Action notification daemon transport', () => {
         const failure = { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
         daemonResult = failure;
         await expect(createDefaultActionExecutor().execute('notifications.notify_me', { message: 'Hi' }, {
-            surface: 'voice', serverId,
-        })).resolves.toEqual(failure);
+            surface: 'voice', serverId, authority: 'account_automation',
+        })).resolves.toMatchObject(failure);
     });
 });

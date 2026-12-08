@@ -6,24 +6,20 @@ const mocks = vi.hoisted(() => ({
     markAccountChanged: vi.fn(async () => undefined),
 }));
 
-vi.mock("@/storage/db", () => ({
-    db: {
-        pluginWebhookDelivery: {
-            findMany: mocks.findMany,
-            updateMany: mocks.updateMany,
-        },
-    },
-}));
 vi.mock("@/storage/inTx", () => ({
+    inReadSnapshot: async (fn: (tx: Readonly<{
+        pluginWebhookDelivery: Readonly<{ findMany: typeof mocks.findMany }>;
+    }>) => Promise<unknown>) => await fn({ pluginWebhookDelivery: { findMany: mocks.findMany } }),
     inTx: async (fn: (tx: Readonly<{
         pluginWebhookDelivery: Readonly<{ updateMany: typeof mocks.updateMany }>;
     }>) => Promise<unknown>) => await fn({
         pluginWebhookDelivery: { updateMany: mocks.updateMany },
     }),
 }));
-vi.mock("@/storage/prisma", () => ({
-    getActivePrismaRuntime: () => ({ DbNull: null }),
-}));
+vi.mock("@/storage/prisma", async (importOriginal) => {
+    const actual = await importOriginal<typeof import("@/storage/prisma")>();
+    return { ...actual, getActivePrismaRuntime: () => actual.prismaRuntime };
+});
 vi.mock("./accountChange", () => ({
     markPluginWebhookAccountChangedInTxV1: mocks.markAccountChanged,
 }));
@@ -87,7 +83,15 @@ describe("plugin webhook overdue queue aging", () => {
             take: 100,
         }));
         expect(mocks.updateMany).toHaveBeenNthCalledWith(1, expect.objectContaining({
-            where: expect.objectContaining({ id: "delivery-expired", revision: 5, state: "queued" }),
+            where: expect.objectContaining({
+                state: "queued",
+                OR: [{
+                    id: "delivery-expired",
+                    revision: 5,
+                    metadataDeleteAt: new Date("2026-08-11T00:00:00.000Z"),
+                    nextAttemptAt: { lte: now },
+                }],
+            }),
             data: expect.objectContaining({
                 state: "dead_letter",
                 lastErrorCode: "target_offline",
@@ -120,8 +124,7 @@ describe("plugin webhook overdue queue aging", () => {
         }));
         expect(mocks.updateMany).toHaveBeenCalledWith(expect.objectContaining({
             where: expect.objectContaining({
-                id: "delivery-never-claimed",
-                metadataDeleteAt: now,
+                OR: [{ id: "delivery-never-claimed", revision: 2, metadataDeleteAt: now }],
             }),
             data: expect.objectContaining({
                 state: "dead_letter",
@@ -130,6 +133,5 @@ describe("plugin webhook overdue queue aging", () => {
                 revision: { increment: 1 },
             }),
         }));
-        expect(mocks.updateMany.mock.calls[0]?.[0]?.where).not.toHaveProperty("nextAttemptAt");
     });
 });

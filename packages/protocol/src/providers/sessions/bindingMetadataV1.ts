@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
 import {
   ProviderModelDescriptorV1Schema,
@@ -24,15 +24,18 @@ import {
   createProviderBindingSecurityFingerprintV1,
 } from '../securityFingerprintsV1.js';
 import {
-  ProviderManagedRuntimeDeclarationV1Schema,
+  ProviderManagedRuntimeSnapshotV1Schema,
   createProviderManagedPurposeBindingsEqualityKeyV1,
   resolveProviderManagedRuntimeDeclarationV1,
 } from '../contributions/v1.js';
 import { PluginContributionIdentityV1Schema } from '../../plugins/contributionIdentity.js';
 import { asProtocolZod } from "../../plugins/actions/internalProtocolZodAdapter.js";
-import { ProviderGatewayPlacementV1Schema } from '../connections/v1.js';
+import { ProviderRoleModelsV1Schema, ProviderGatewayPlacementV1Schema } from '../connections/v1.js';
 
-import type { AgentProviderBindingLaunchMaterialization } from '../materialization/v1.js';
+import {
+  AgentProviderBindingPreparedV1Schema,
+  type AgentProviderBindingLaunchMaterialization,
+} from '../materialization/v1.js';
 import {
   AgentSessionProviderBindingV1Schema,
   type AgentSessionProviderBindingV1,
@@ -63,11 +66,8 @@ const ProviderRuntimeBindingBasisCommonV1Schema = lazyZodSchema(() => z.strictOb
   connectionId: ProviderConnectionIdSchema,
   contributionKey: z.nullable(ProviderContributionKeySchema),
   runtimeCredentialTransport: z.nullable(ProviderCredentialTransportV1Schema),
-  prepared: z.strictObject({
-    v: z.literal(1),
-    materialization: z.enum(['spawnEnv', 'engineConfig', 'configFile']),
-    adapterBindingKey: z.optional(ProviderAdapterBindingKeyV1Schema),
-  }),
+  roleModels: z.optional(ProviderRoleModelsV1Schema),
+  prepared: AgentProviderBindingPreparedV1Schema,
   adapterVersion: z.number().check(z.int(), z.positive()),
   agentSupport: AgentProviderRequirementsV1Schema,
 }));
@@ -96,7 +96,7 @@ const ProviderRuntimeManagedBindingBasisV1Schema =
       kind: z.literal('managedLocal'),
       gatewayPlacement: z.optional(ProviderGatewayPlacementV1Schema),
       implementationIdentity: asProtocolZod(PluginContributionIdentityV1Schema),
-      managedRuntime: ProviderManagedRuntimeDeclarationV1Schema,
+      managedRuntime: ProviderManagedRuntimeSnapshotV1Schema,
       purposeBindings: QualifiedConnectedAccountPurposeBindingsV1Schema,
     }), z.transform((deployment) => ({
       ...deployment,
@@ -133,7 +133,7 @@ export const SessionProviderBindingMetadataV1Schema = lazyZodSchema(() => z.stri
   model: z.optional(ProviderModelDescriptorV1Schema),
   managedPurposeBindings: z.optional(QualifiedConnectedAccountPurposeBindingsV1Schema),
   protocol: ProviderWireProtocolSchema,
-  materialization: z.enum(['spawnEnv', 'engineConfig', 'configFile']),
+  materialization: AgentProviderRequirementsV1Schema.shape.materialization,
   adapterBindingKey: z.optional(ProviderAdapterBindingKeyV1Schema),
   compatibilityFingerprint: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
   bindingSecurityFingerprint: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
@@ -209,12 +209,25 @@ export function sessionProviderBindingMetadataMatchesRuntimeBasisV1(
       );
   if (!structuralFactsMatch) return false;
 
+  return input.binding.bindingSecurityFingerprint === createSessionProviderBindingFingerprintV1(input.binding);
+}
+
+/** Reconstruct from retained facts, including records written before declaration drift was excluded from continuity. */
+export function createSessionProviderBindingFingerprintV1(
+  binding: SessionProviderBindingMetadataV1,
+  purpose: 'binding' | 'continuity' = 'binding',
+): string | null {
+  const basis = binding.runtimeBindingBasis;
+  const model = binding.model;
+  if (!basis || !model) return null;
+
   try {
     const sharedFingerprintInput = {
       agentTargetKey: basis.agentTargetKey,
       connectionId: basis.connectionId,
-      modelId: model.id,
-      modelCapabilities: {
+      // Model admission owns model changes; continuity compares their source and destination.
+      modelId: purpose === 'continuity' ? 'continuity:v1' : model.id,
+      modelCapabilities: purpose === 'continuity' ? {} : {
         ...(model.capabilities?.reasoningControls
           ? { reasoningControls: model.capabilities.reasoningControls }
           : {}),
@@ -232,10 +245,10 @@ export function sessionProviderBindingMetadataMatchesRuntimeBasisV1(
               basis.runtimeCredentialTransport.destination,
           }
         : {}),
-      compatibilityFingerprint: input.binding.compatibilityFingerprint,
-      adapterVersion: basis.adapterVersion,
+      compatibilityFingerprint: purpose === 'continuity' ? 'continuity:v1' : binding.compatibilityFingerprint,
+      adapterVersion: purpose === 'continuity' ? 1 : basis.adapterVersion,
     };
-    const expectedFingerprint = basis.deployment.kind === 'managedLocal'
+    return basis.deployment.kind === 'managedLocal'
       ? createProviderBindingSecurityFingerprintV1({
           ...sharedFingerprintInput,
           deployment: {
@@ -252,10 +265,8 @@ export function sessionProviderBindingMetadataMatchesRuntimeBasisV1(
             endpointUrl: basis.endpoint.normalizedUrl,
           })
         : null;
-    if (expectedFingerprint === null) return false;
-    return input.binding.bindingSecurityFingerprint === expectedFingerprint;
   } catch {
-    return false;
+    return null;
   }
 }
 

@@ -1,33 +1,160 @@
-import { z } from 'zod/mini';
+import { createActionExecuteFailureError } from '../actions/actionExecutionResult.js';
+import { withActionFailureCauseDiagnostic } from '../actions/executor/actionFailureDiagnostic.js';
+import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { DeploymentIdentifierV1Schema as id, DeploymentRevisionV1Schema as revision } from './deploymentIdentifiersV1.js';
-import { parseSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
+import { DeploymentDigestV1Schema, DeploymentIdentifierV1Schema as id, DeploymentRevisionV1Schema as revision } from './deploymentIdentifiersV1.js';
+import { SharedSavedSecretReferenceSelectionV1Schema } from '../account/settings/savedSecretReferenceV1.js';
 import { CanonicalHttpOriginSchema } from '../http/canonicalHttpOrigin.js';
 import { RegistryContentRefV1Schema, RegistryItemPointerV1Schema } from '../registries/registryContentRefV1.js';
 import { PluginUiRuntimeOccurrenceIdV1Schema } from '../plugins/ui/runtimeOccurrenceV1.js';
 import { asProtocolZod, projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { ScmCommitOidSchema } from '../scm/commitPublication.js';
+import { ScmBranchSourceRefSchema } from '../scm/remoteNormalization.js';
 import { ScmRepositoryContainedSubdirV1Schema } from '../scm/repositoryClone.js';
 import { AutomationIdV1Schema } from '../automations/automationIdV1.js';
 import { AutomationTriggerIdSchema, AutomationTriggerRevisionSchema } from '../automations/automationTriggerIdentity.js';
 import { AutomationOccurrenceKeyV1Schema } from '../automations/automationOccurrenceKeyV1.js';
+import { ProjectSourceOwnerV1Schema, projectSourceCreateFieldsV1 } from '../projects/sources/projectSourceIdentityV1.js';
+import { WorkspaceManifestRelativePathSchema } from '../workspaces/manifestSchema.js';
+import { DeploymentFolderReviewRevisionV1Schema } from './deploymentFolderReviewRevisionV1.js';
+import { CloudflareTunnelConnectorsPerMachineV1Schema } from './cloudflareTunnelConnectorsV1.js';
 
-/** Shared serialized leaves: feature-owned Environment records compose these same definitions. */
-export const DeploymentDigestV1Schema = lazyZodSchema(() => z.string().check(z.regex(/^sha256:[0-9a-f]{64}$/u)));
+/** Source syntax only; native Compose remains the effective model and merge owner. */
+export async function parseDeploymentComposeSourceV1(document: string): Promise<Record<string, unknown>> {
+    const yaml = await import('yaml');
+    let value: unknown;
+    try { value = { ...yaml.default, ...yaml }.parse(document, { merge: true }); }
+    catch (error) { throw withActionFailureCauseDiagnostic(createActionExecuteFailureError({ ok: false,
+        errorCode: 'invalid_request', error: 'Invalid Compose source' }), error, 'deployment.compose.parse'); }
+    if (!value || typeof value !== 'object' || Array.isArray(value))
+        throw createActionExecuteFailureError({ ok: false, errorCode: 'invalid_request', error: 'Invalid Compose source' });
+    return value as Record<string, unknown>;
+}
+
+export { DeploymentDigestV1Schema } from './deploymentIdentifiersV1.js';
+
+/** Shared serialized leaf: feature-owned Environment records compose the same definition. */
 export const DeploymentTextV1Schema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
+/** Release preferences shared by private Environment records and reviewed update operands. */
+export const OwnServerEnvironmentReleasePolicyV1Schema = z.strictObject({
+    rollout: z.enum(['recreate', 'startFirst']), autoRestorePreviousRelease: z.boolean(),
+});
+const migrationArgv = z.array(z.string()).check(z.minLength(1),
+    z.refine(argv => (argv[0]?.trim().length ?? 0) > 0, { message: 'A migration command requires an executable.' }));
+/** Saved candidate commands and reviewed updates consume the same migration policy. */
+export const OwnServerEnvironmentMigrationPolicyV1Schema = z.strictObject({
+    migration: z.optional(z.strictObject({ service: DeploymentTextV1Schema, argv: migrationArgv,
+        pendingCheck: z.optional(z.strictObject({ argv: migrationArgv })) })),
+    backupBeforeMigration: z.optional(z.boolean()),
+    migrationFailurePolicy: z.optional(z.enum(['ask', 'restoreBackupAndRollbackCode', 'rollbackCodeOnly'])),
+});
+function serviceExportNetworkMatchesExposure(value: Readonly<{
+    exposure: string; privateNetwork?: string; transport?: Readonly<{ kind: 'iroh' }>;
+}>): boolean {
+    if (value.transport?.kind === 'iroh' && value.exposure === 'public') return false;
+    return value.exposure === 'privateNetwork' ? value.privateNetwork !== undefined : value.privateNetwork === undefined;
+}
+function serviceExportKeysAreUnique(exports: ReadonlyArray<Readonly<{ key: string }>>): boolean {
+    return new Set(exports.map(value => value.key)).size === exports.length;
+}
+/** Stored declarations retain public exports; Iroh destinations stay loopback even when an export also names a private network. */
+export const DeploymentServiceExportV1Schema = lazyZodSchema(() => z.strictObject({
+    key: DeploymentTextV1Schema, service: DeploymentTextV1Schema,
+    containerPort: z.number().check(z.int(), z.minimum(1), z.maximum(65535)),
+    scheme: z.string().check(z.regex(/^[a-z][a-z0-9+.-]*$/iu)),
+    exposure: z.enum(['public', 'privateNetwork', 'loopback']), privateNetwork: z.optional(DeploymentTextV1Schema),
+    transport: z.optional(z.strictObject({ kind: z.literal('iroh') })),
+}).check(z.refine(serviceExportNetworkMatchesExposure,
+    { message: 'Private network exports name their exact network; Iroh transport requires privateNetwork or loopback exposure.' })));
+export const DeploymentServiceExportsV1Schema = lazyZodSchema(() => z.array(DeploymentServiceExportV1Schema)
+    .check(z.refine(serviceExportKeysAreUnique, { message: 'Service export keys must be unique.' })));
+export type DeploymentServiceExportV1 = z.infer<typeof DeploymentServiceExportV1Schema>;
+export const DeploymentPrivateServiceExportsV1Schema = lazyZodSchema(() => z.array(DeploymentServiceExportV1Schema.check(
+    z.refine(value => value.exposure === 'privateNetwork' || value.transport?.kind === 'iroh',
+        { message: 'Private authoring requires an exact private network or Iroh transport.' })))
+    .check(z.refine(serviceExportKeysAreUnique, { message: 'Service export keys must be unique.' })));
+export const OwnServerEnvironmentConfigurationV1Schema = z.strictObject({
+    ...OwnServerEnvironmentReleasePolicyV1Schema.shape,
+    ...OwnServerEnvironmentMigrationPolicyV1Schema.shape,
+    serviceExports: z.optional(DeploymentServiceExportsV1Schema),
+});
+export type OwnServerEnvironmentConfigurationV1 = z.infer<typeof OwnServerEnvironmentConfigurationV1Schema>;
+
+/** Environment ingress intent. Source/placement admission validates the referenced edge and serving topology. */
+export const DeploymentIngressV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('cloudflareTunnel'), connectorsPerMachine: z.optional(CloudflareTunnelConnectorsPerMachineV1Schema) }),
+    z.strictObject({ kind: z.literal('edgeCaddy'), edgeMachineId: id }),
+]));
+export type DeploymentIngressV1 = z.infer<typeof DeploymentIngressV1Schema>;
+/** Target enablement may offer retention without changing the allocation silently. */
+export const DeploymentTargetManagedRetentionV1Schema = lazyZodSchema(() => z.enum(['keep', 'until-delete']));
 export const DeploymentComposeSelectorsV1Schema = lazyZodSchema(() => z.strictObject({
     profiles: z.array(DeploymentTextV1Schema), services: z.array(DeploymentTextV1Schema), primaryService: z.optional(DeploymentTextV1Schema),
 }));
+/** An operation restriction, distinct from the complete stored source selectors. */
+export const DeploymentServiceSubsetV1Schema = lazyZodSchema(() => DeploymentComposeSelectorsV1Schema.shape.services.check(
+    z.minLength(1), z.refine(values => new Set(values).size === values.length, { message: 'Select each service once.' })));
+/** Exact public source files travel with the stored Compose source and its digest. */
+export const DeploymentComposePublicFilesV1Schema = lazyZodSchema(() => z.array(z.strictObject({
+    path: WorkspaceManifestRelativePathSchema.check(z.refine(value => !/[\\\0:]/u.test(value)
+        && value.split('/').every(segment => !/[. ]$/u.test(segment)), 'Public file paths must be portable')),
+    content: z.string(),
+})).check(z.superRefine((files, context) => {
+    const paths = new Set(files.map(file => file.path.toLowerCase()));
+    const seen = new Set<string>();
+    for (const [index, file] of files.entries()) {
+        const path = file.path.toLowerCase();
+        const ancestors = path.split('/').slice(0, -1).map((_, index, parts) => parts.slice(0, index + 1).join('/'));
+        if (path === 'compose.yaml' || path.startsWith('compose.yaml/') || seen.has(path)
+            || ancestors.some(ancestor => paths.has(ancestor))) {
+            context.addIssue({ code: 'custom', path: [index, 'path'], message: 'Public files must not collide with the Compose source or each other.' });
+        }
+        seen.add(path);
+    }
+})));
 export const DeploymentStoredDefinitionV1Schema = lazyZodSchema(() => z.strictObject({
     kind: z.literal('stored'), contentRevision: revision, composeDigest: DeploymentDigestV1Schema,
-    document: z.string().check(z.minLength(1)), ...DeploymentComposeSelectorsV1Schema.shape,
+    document: z.string().check(z.minLength(1)), publicFiles: z.optional(DeploymentComposePublicFilesV1Schema), ...DeploymentComposeSelectorsV1Schema.shape,
 }));
 export const DeploymentRepositoryComposeV1Schema = lazyZodSchema(() => z.strictObject({
     path: ScmRepositoryContainedSubdirV1Schema, ...DeploymentComposeSelectorsV1Schema.shape,
 }));
+export const DeploymentRailpackOverridesV1Schema = lazyZodSchema(() => z.strictObject({
+    root: z.optional(ScmRepositoryContainedSubdirV1Schema),
+    framework: z.optional(z.string().check(z.regex(/^[a-z][a-z0-9_-]*$/u))),
+    start: z.optional(DeploymentTextV1Schema),
+    port: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(65535))),
+}));
+export type DeploymentRailpackOverridesV1 = z.infer<typeof DeploymentRailpackOverridesV1Schema>;
+
+/** Own-server activation consumes this host-generated selection through the native lifecycle. */
+export function projectDeploymentRailpackComposeSelectionV1(): z.infer<typeof DeploymentRepositoryComposeV1Schema> {
+    return { path: '.happier/railpack.compose.json', profiles: [], services: ['web'], primaryService: 'web' };
+}
+
+/** Repository selection provenance shares one persisted owner. */
+export const DeploymentRepositoryDefinitionV1Schema = lazyZodSchema(() => z.strictObject({
+    kind: z.literal('repository'), ref: DeploymentTextV1Schema, compose: z.optional(DeploymentRepositoryComposeV1Schema),
+    railpack: z.optional(DeploymentRailpackOverridesV1Schema),
+}).check(z.refine(value => value.railpack === undefined || value.compose === undefined, {
+    path: ['compose'], message: 'Select one repository build strategy.',
+})));
+export type DeploymentRepositoryDefinitionV1 = z.infer<typeof DeploymentRepositoryDefinitionV1Schema>;
+
+const deploymentFolderSelectionV1 = {
+    workspaceId: id,
+    includeEnvFiles: z.optional(z.literal(true)),
+    compose: z.optional(DeploymentRepositoryComposeV1Schema),
+};
+export const DeploymentFolderDefinitionInputV1Schema = lazyZodSchema(() => z.strictObject({
+    from: z.literal('folder'), ...deploymentFolderSelectionV1,
+}));
+export const DeploymentFolderDefinitionV1Schema = lazyZodSchema(() => z.strictObject({
+    kind: z.literal('folder'), ...deploymentFolderSelectionV1,
+}));
 /** Authored input is normalized once to the existing stored definition before storage. */
 export const DeploymentComposeDefinitionInputV1Schema = lazyZodSchema(() => z.strictObject({
-    from: z.literal('compose'), document: DeploymentStoredDefinitionV1Schema.shape.document,
+    from: z.literal('compose'), ...z.pick(DeploymentStoredDefinitionV1Schema, { document: true, publicFiles: true }).shape,
     ...DeploymentComposeSelectorsV1Schema.shape,
 }));
 export const DeploymentImageDefinitionInputV1Schema = lazyZodSchema(() => z.strictObject({
@@ -38,16 +165,52 @@ export const DeploymentStoredDefinitionInputV1Schema = lazyZodSchema(() => z.dis
     DeploymentComposeDefinitionInputV1Schema, DeploymentImageDefinitionInputV1Schema,
 ]));
 export type DeploymentStoredDefinitionInputV1 = z.infer<typeof DeploymentStoredDefinitionInputV1Schema>;
+export const DeploymentRepositorySourceIntentV1Schema = lazyZodSchema(() => z.strictObject({
+    kind: z.literal('repository'), projectSourceId: id, sourceRevision: revision, sha: ScmCommitOidSchema,
+    compose: z.optional(DeploymentRepositoryComposeV1Schema), railpack: z.optional(DeploymentRailpackOverridesV1Schema), pullRequestHead: z.optional(z.strictObject({ number: revision })),
+}));
+/** A Home-authored Git deployment can ask the provider to build a configured branch head. */
+export const DeploymentHostedRepositorySourceIntentV1Schema = lazyZodSchema(() => z.strictObject({
+    kind: z.literal('repositoryRef'), projectSourceId: id, sourceRevision: revision,
+    branch: z.optional(ScmBranchSourceRefSchema), commitSha: z.optional(ScmCommitOidSchema),
+}));
+export const DeploymentFolderSourceIntentV1Schema = lazyZodSchema(() => z.extend(DeploymentFolderDefinitionV1Schema,
+    DeploymentFolderReviewRevisionV1Schema.shape));
+
+export const DeploymentPlatformSourceIntentV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+    DeploymentRepositorySourceIntentV1Schema,
+    DeploymentStoredDefinitionV1Schema,
+]));
+
+export const DeploymentGitIntegrationSourceIntentV1Schema = lazyZodSchema(() => z.union([
+    DeploymentPlatformSourceIntentV1Schema, DeploymentHostedRepositorySourceIntentV1Schema,
+]));
+
 /** One exact source contract for the receipt, approval and protected pending transport. */
 export const DeploymentSourceIntentV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-    z.strictObject({ kind: z.literal('repository'), projectSourceId: id, sourceRevision: revision, sha: ScmCommitOidSchema,
-        compose: DeploymentRepositoryComposeV1Schema, pullRequestHead: z.optional(z.strictObject({ number: revision })) }),
+    DeploymentRepositorySourceIntentV1Schema,
     DeploymentStoredDefinitionV1Schema,
+    DeploymentFolderSourceIntentV1Schema,
 ]));
 export type DeploymentSourceIntentV1 = z.infer<typeof DeploymentSourceIntentV1Schema>;
 export const DeploymentSourceIntentV1ProtocolSchema = projectZodProtocolSchema(DeploymentSourceIntentV1Schema);
+/**
+ * A deployed revision's short name, the one every surface says (the receipt page, History, an investigation's
+ * evidence): a commit's short id, a stored definition's Compose digest, or a folder's manifest fingerprint.
+ */
+export function deploymentRevisionShortLabelV1(
+    revision: Readonly<{ kind: 'repository'; sha: string }> | Readonly<{ kind: 'stored'; composeDigest: string }>
+        | Readonly<{ kind: 'folder'; manifestFingerprint: string }>,
+): string {
+    if (revision.kind === 'repository') return revision.sha.slice(0, 7);
+    const digest = revision.kind === 'folder' ? revision.manifestFingerprint : revision.composeDigest;
+    return digest.replace(/^sha256:/, '').slice(0, 7);
+}
 export const DeploymentSourceMethodV1Schema = lazyZodSchema(() => z.enum(['gitIntegration', 'upload']));
 export type DeploymentSourceMethodV1 = z.infer<typeof DeploymentSourceMethodV1Schema>;
+export const DeploymentOnFailureV1Schema = lazyZodSchema(() => z.enum(['rollbackAll', 'keepPartial']));
+export type DeploymentOnFailureV1 = z.infer<typeof DeploymentOnFailureV1Schema>;
+export const DEFAULT_DEPLOYMENT_ON_FAILURE_V1: DeploymentOnFailureV1 = 'rollbackAll';
 /** Reference only: Automation owns the evidence and authenticates this exact current occurrence. */
 export const DeploymentPendingTriggerOccurrenceV1Schema = lazyZodSchema(() => z.strictObject({
     automationId: asProtocolZod(AutomationIdV1Schema), triggerId: AutomationTriggerIdSchema,
@@ -56,7 +219,9 @@ export const DeploymentPendingTriggerOccurrenceV1Schema = lazyZodSchema(() => z.
 export type DeploymentPendingTriggerOccurrenceV1 = z.infer<typeof DeploymentPendingTriggerOccurrenceV1Schema>;
 export const DeploymentPendingDeployIntentV1Schema = lazyZodSchema(() => z.strictObject({
     sourceIntent: DeploymentSourceIntentV1Schema, requestKey: id, targetLinkId: id,
-    expectedLinkRevision: revision, actionOperationId: id, sourceMethod: z.optional(DeploymentSourceMethodV1Schema),
+    actionOperationId: id, sourceMethod: z.optional(DeploymentSourceMethodV1Schema),
+    onFailure: z.optional(DeploymentOnFailureV1Schema),
+    services: z.optional(DeploymentServiceSubsetV1Schema),
     triggerOccurrence: z.optional(DeploymentPendingTriggerOccurrenceV1Schema),
 }));
 export type DeploymentPendingDeployIntentV1 = z.infer<typeof DeploymentPendingDeployIntentV1Schema>;
@@ -66,19 +231,33 @@ export const DeploymentPendingDeployV1Schema = lazyZodSchema(() => z.discriminat
     z.strictObject({ t: z.literal('encrypted'), c: z.string().check(z.minLength(1)) }),
 ]));
 export type DeploymentPendingDeployV1 = z.infer<typeof DeploymentPendingDeployV1Schema>;
-const sharedSecretRef = lazyZodSchema(() => z.string().check(z.refine(value => {
-    try { return parseSavedSecretRefV1(value).kind === 'shared_resource'; } catch { return false; }
-}, { message: 'An exact shared Saved Secret reference is required.' })));
+/** Retained pending intent drops retired fields only at the existing storage/open boundary.
+ * Mutation input remains strict; encrypted TAKE retains its exact ciphertext. */
+export const DeploymentPendingDeployStoredIntentV1Schema = lazyZodSchema(() => z.object(DeploymentPendingDeployIntentV1Schema.shape));
+export const DeploymentPendingDeployStoredV1Schema = lazyZodSchema(() => z.discriminatedUnion('t', [
+    z.strictObject({ ...DeploymentPendingDeployV1Schema.def.options[0].shape, v: DeploymentPendingDeployStoredIntentV1Schema }),
+    DeploymentPendingDeployV1Schema.def.options[1],
+]));
 export const DeploymentSecretBindingSourceV1Schema = lazyZodSchema(() => z.strictObject({
-    kind: z.literal('secret'), ref: sharedSecretRef, resourceRevision: revision,
+    kind: z.literal('secret'), ...SharedSavedSecretReferenceSelectionV1Schema.shape,
 }));
-const publicValue = lazyZodSchema(() => z.strictObject({ kind: z.literal('value'), value: z.string() }));
+export type DeploymentSecretBindingSourceV1 = z.infer<typeof DeploymentSecretBindingSourceV1Schema>;
+export const DeploymentPlainVariableBindingSourceV1Schema = lazyZodSchema(() => z.strictObject({ kind: z.literal('value'), value: z.string() }));
+export const DeploymentReferenceSourceV1Schema = lazyZodSchema(() => z.strictObject({
+    kind: z.literal('reference'), environmentId: id, export: DeploymentTextV1Schema, via: z.enum(['auto', 'privateNetwork', 'public']),
+    component: z.optional(z.enum(['host', 'port'])),
+}));
+const deploymentVariableFact = z.enum(['primaryUrl', 'commitSha', 'deploymentId', 'environmentName', 'telemetryEndpoint']);
+const deploymentVariableDomainFact = z.enum(['domainUrl']);
+/** Authoring choices come from the same fact schemas that admit saved bindings. */
+export const DeploymentVariableFactOptionsV1 = [...deploymentVariableFact.options, ...deploymentVariableDomainFact.options] as const;
+export type DeploymentVariableFactV1 = typeof DeploymentVariableFactOptionsV1[number];
 export const DeploymentNonSecretVariableBindingSourceV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-    publicValue,
-    z.strictObject({ kind: z.literal('reference'), environmentId: id, export: DeploymentTextV1Schema, via: z.enum(['auto', 'privateNetwork', 'public']) }),
+    DeploymentPlainVariableBindingSourceV1Schema,
+    DeploymentReferenceSourceV1Schema,
     z.discriminatedUnion('fact', [
-        z.strictObject({ kind: z.literal('deploymentFact'), fact: z.enum(['primaryUrl', 'commitSha', 'deploymentId', 'environmentName']) }),
-        z.strictObject({ kind: z.literal('deploymentFact'), fact: z.literal('domainUrl'), domainId: id }),
+        z.strictObject({ kind: z.literal('deploymentFact'), fact: deploymentVariableFact }),
+        z.strictObject({ kind: z.literal('deploymentFact'), fact: deploymentVariableDomainFact, domainId: id }),
     ]),
 ]));
 export const DeploymentVariableBindingSourceV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
@@ -87,26 +266,44 @@ export const DeploymentVariableBindingSourceV1Schema = lazyZodSchema(() => z.dis
 const variableIdentity = () => ({
     purpose: z.literal('variable'), name: z.string().check(z.regex(/^[A-Za-z_][A-Za-z0-9_]*$/u)), phase: z.enum(['build', 'runtime']),
 });
+/** Opaque per-binding address used outside Account-encrypted Environment content. */
+export const EnvironmentVariableBindingGrantReferenceV1Schema = lazyZodSchema(() => z.string().check(z.uuid()));
+export type EnvironmentVariableBindingGrantReferenceV1 = z.infer<typeof EnvironmentVariableBindingGrantReferenceV1Schema>;
+const variableDelivery = () => ({ managedBy: z.optional(z.literal('telemetry')),
+    valueFormat: z.optional(z.literal('otelAuthorizationHeader')) });
+const persistedVariableIdentity = () => ({ ...variableIdentity(), ...variableDelivery(), grantRef: EnvironmentVariableBindingGrantReferenceV1Schema });
+const authoredVariableIdentity = () => ({ ...variableIdentity(), ...variableDelivery(), grantRef: z.optional(EnvironmentVariableBindingGrantReferenceV1Schema) });
 export const EnvironmentVariableBindingV1Schema = lazyZodSchema(() => z.strictObject({
-    ...variableIdentity(), source: DeploymentVariableBindingSourceV1Schema,
+    ...persistedVariableIdentity(), source: DeploymentVariableBindingSourceV1Schema,
 }));
 export type EnvironmentVariableBindingV1 = z.infer<typeof EnvironmentVariableBindingV1Schema>;
+/** Authored intent may carry a writer-minted reference; persisted bindings always require one. */
+export const EnvironmentVariableBindingInputV1Schema = lazyZodSchema(() => z.strictObject({
+    ...authoredVariableIdentity(), source: DeploymentVariableBindingSourceV1Schema,
+}));
+export type EnvironmentVariableBindingInputV1 = z.infer<typeof EnvironmentVariableBindingInputV1Schema>;
 
 const registryBindingIdentity = lazyZodSchema(() => z.strictObject({ purpose: z.literal('registry'), targetLinkId: id,
     registryOrigin: CanonicalHttpOriginSchema }));
 const backupBindingIdentity = lazyZodSchema(() => z.strictObject({ purpose: z.literal('backupDestination'),
     configKey: z.literal('destination'), role: z.enum(['accessKeyId', 'secretAccessKey', 'sessionToken', 'repositoryPassword', 'sshPrivateKey']) }));
+export { backupBindingIdentity as DeploymentBackupDestinationBindingIdentityV1Schema };
+export const DeploymentBackupDestinationBindingIdentityV1ProtocolSchema = projectZodProtocolSchema(backupBindingIdentity);
+export const DeploymentBackupDestinationCredentialRoleV1ProtocolSchema = projectZodProtocolSchema(backupBindingIdentity.shape.role);
 const domainBindingIdentity = lazyZodSchema(() => z.strictObject({ purpose: z.literal('domainCredential'), domainId: id,
     role: z.enum(['basicAuth', 'certificateChain', 'privateKey']) }));
+export const EnvironmentDomainCredentialBindingV1Schema = lazyZodSchema(() => z.strictObject({
+    ...domainBindingIdentity.shape, source: DeploymentSecretBindingSourceV1Schema,
+}));
 const serviceDataRoleAddress = lazyZodSchema(() => z.strictObject({ service: DeploymentTextV1Schema }));
 const managedDataRoleAddress = lazyZodSchema(() => z.strictObject({ targetLinkId: id }));
 /** Self-hosted services belong to the containing Environment; only managed data uses a target link. */
 export const EnvironmentDataRoleAddressV1Schema = lazyZodSchema(() => z.union([serviceDataRoleAddress, managedDataRoleAddress]));
 export type EnvironmentDataRoleAddressV1 = z.infer<typeof EnvironmentDataRoleAddressV1Schema>;
 const serviceDataBindingIdentity = lazyZodSchema(() => z.strictObject({ purpose: z.literal('dataRole'),
-    role: z.literal('readOnlyPassword'), ...serviceDataRoleAddress.shape }));
+    role: z.enum(['readOnlyPassword', 'write']), ...serviceDataRoleAddress.shape }));
 const managedDataBindingIdentity = lazyZodSchema(() => z.strictObject({ purpose: z.literal('dataRole'),
-    role: z.literal('readOnlyPassword'), ...managedDataRoleAddress.shape }));
+    role: z.enum(['readOnlyPassword', 'write']), ...managedDataRoleAddress.shape }));
 export const EnvironmentSecretBindingIdentityV1Schema = lazyZodSchema(() => z.union([
     z.strictObject(variableIdentity()), registryBindingIdentity, backupBindingIdentity, domainBindingIdentity,
     serviceDataBindingIdentity, managedDataBindingIdentity,
@@ -114,23 +311,51 @@ export const EnvironmentSecretBindingIdentityV1Schema = lazyZodSchema(() => z.un
 export type EnvironmentSecretBindingIdentityV1 = z.infer<typeof EnvironmentSecretBindingIdentityV1Schema>;
 
 /** One purpose/address definition serves persisted rows and unsettled Action input. */
+function backupDestinationBindingSchema<TSource extends z.core.$ZodType>(source: TSource) {
+    return z.strictObject({ ...backupBindingIdentity.shape, source });
+}
 function environmentSecretBindingSchema<TSource extends z.core.$ZodType>(secretSource: TSource) {
     return z.union([
-        z.strictObject({ ...variableIdentity(), source: z.union([secretSource, DeploymentNonSecretVariableBindingSourceV1Schema]) }),
+        z.strictObject({ ...persistedVariableIdentity(), source: z.union([secretSource, DeploymentNonSecretVariableBindingSourceV1Schema]) }),
         z.strictObject({ ...registryBindingIdentity.shape, access: z.enum(['pull', 'pushPull']), source: secretSource }),
-        z.strictObject({ ...backupBindingIdentity.shape, source: secretSource }),
+        backupDestinationBindingSchema(secretSource),
+        z.strictObject({ ...domainBindingIdentity.shape, source: secretSource }),
+        z.strictObject({ ...serviceDataBindingIdentity.shape, source: secretSource }),
+        z.strictObject({ ...managedDataBindingIdentity.shape, source: secretSource }),
+    ]);
+}
+function environmentSecretBindingInputSchema<TSource extends z.core.$ZodType>(secretSource: TSource) {
+    return z.union([
+        z.strictObject({ ...authoredVariableIdentity(), source: z.union([secretSource, DeploymentNonSecretVariableBindingSourceV1Schema]) }),
+        z.strictObject({ ...registryBindingIdentity.shape, access: z.enum(['pull', 'pushPull']), source: secretSource }),
+        backupDestinationBindingSchema(secretSource),
         z.strictObject({ ...domainBindingIdentity.shape, source: secretSource }),
         z.strictObject({ ...serviceDataBindingIdentity.shape, source: secretSource }),
         z.strictObject({ ...managedDataBindingIdentity.shape, source: secretSource }),
     ]);
 }
 export const EnvironmentSecretBindingV1Schema = lazyZodSchema(() => environmentSecretBindingSchema(DeploymentSecretBindingSourceV1Schema));
-export type EnvironmentSecretBindingV1 = z.infer<typeof EnvironmentSecretBindingV1Schema>;
+/** The pre-reference stored producer has no grantRef; reads preserve that absence until a normal save. */
+export const EnvironmentSecretBindingStoredReadV1Schema = lazyZodSchema(() => environmentSecretBindingInputSchema(DeploymentSecretBindingSourceV1Schema));
+export type EnvironmentSecretBindingV1 = z.infer<typeof EnvironmentSecretBindingStoredReadV1Schema>;
+const bindingIdentityProjectionSchema = lazyZodSchema(() => z.union(
+    EnvironmentSecretBindingIdentityV1Schema._zod.def.options.map(identity => z.object(identity.shape)),
+));
+/** Keep only the canonical address when removing a persisted binding. */
+export function projectEnvironmentSecretBindingIdentityV1(binding: EnvironmentSecretBindingV1): EnvironmentSecretBindingIdentityV1 {
+    return bindingIdentityProjectionSchema.parse(binding);
+}
 /** A pending choice exists only in Action custody, never in an Environment Artifact. */
-export const EnvironmentSecretBindingInputV1Schema = lazyZodSchema(() => environmentSecretBindingSchema(z.union([
+const secretBindingInputSource = lazyZodSchema(() => z.union([
     DeploymentSecretBindingSourceV1Schema, z.strictObject({ kind: z.literal('secret'), ref: z.literal('person_selects') }),
-])));
+]));
+export const EnvironmentBackupDestinationBindingInputV1Schema = lazyZodSchema(() => backupDestinationBindingSchema(secretBindingInputSource));
+export const EnvironmentSecretBindingInputV1Schema = lazyZodSchema(() => environmentSecretBindingInputSchema(secretBindingInputSource));
 export type EnvironmentSecretBindingInputV1 = z.infer<typeof EnvironmentSecretBindingInputV1Schema>;
+/** Effects consume settled rows only; a pending person choice is resolved by approval first. */
+export function isSettledEnvironmentSecretBindingV1(binding: EnvironmentSecretBindingInputV1): binding is EnvironmentSecretBindingV1 {
+    return !(binding.source.kind === 'secret' && binding.source.ref === 'person_selects');
+}
 
 /** Source revisions and registry access replace, rather than create, the same row. */
 export function environmentSecretBindingIdentityV1(binding: EnvironmentSecretBindingIdentityV1): string {
@@ -145,14 +370,15 @@ export function environmentSecretBindingIdentityV1(binding: EnvironmentSecretBin
     }
 }
 
-/** A catalog selection pins content and version; a plugin source also binds its admitted occurrence. */
+/** A catalog selection pins content and version; a plugin occurrence records supplier provenance. */
 export const DeploymentTemplateRefV1Schema = lazyZodSchema(() => z.strictObject({
     ...RegistryItemPointerV1Schema.shape, ref: RegistryContentRefV1Schema,
     expectedContributorOccurrenceId: z.optional(asProtocolZod(PluginUiRuntimeOccurrenceIdV1Schema)),
 }));
+export type DeploymentTemplateRefV1 = z.infer<typeof DeploymentTemplateRefV1Schema>;
 export const StoredAppPresetBindingV1Schema = lazyZodSchema(() => z.strictObject({
-    ...variableIdentity(), source: z.discriminatedUnion('kind', [
-        publicValue, DeploymentSecretBindingSourceV1Schema,
+    ...authoredVariableIdentity(), source: z.discriminatedUnion('kind', [
+        DeploymentPlainVariableBindingSourceV1Schema, DeploymentSecretBindingSourceV1Schema,
         // The pinned descriptor owns the generator profile. Saving selects a key, never a value or seed.
         z.strictObject({ kind: z.literal('generated'), key: DeploymentTextV1Schema }),
     ]),
@@ -160,6 +386,22 @@ export const StoredAppPresetBindingV1Schema = lazyZodSchema(() => z.strictObject
 export const StoredAppPresetBindingsV1Schema = lazyZodSchema(() => z.array(StoredAppPresetBindingV1Schema).check(
     z.refine(bindings => new Set(bindings.map(binding => JSON.stringify([binding.phase, binding.name]))).size === bindings.length,
         { message: 'Variable phase/name identities must be unique.' })));
+/** The ordinary Source creator owns this reviewed, repository-free create intent. */
+export const DeploymentNewProjectV1Schema = lazyZodSchema(() => z.strictObject({
+    ...projectSourceCreateFieldsV1, owner: ProjectSourceOwnerV1Schema,
+}));
+export type DeploymentNewProjectV1 = z.infer<typeof DeploymentNewProjectV1Schema>;
+export function hasOneDeploymentProjectV1(source: unknown, newProject: unknown): boolean {
+    return (source === undefined) !== (newProject === undefined);
+}
+/** One catalog operand is shared by presets and ordinary Environment creation. */
+export const DeploymentCatalogAppDefinitionInputV1Schema = lazyZodSchema(() => z.strictObject({
+    from: z.literal('catalogApp'), templateRef: DeploymentTemplateRefV1Schema,
+}));
+/** Inert template Domain selections shared by reusable App intent and template preparation. */
+export const DeploymentTemplateDomainBindingsV1Schema = lazyZodSchema(() => z.array(z.strictObject({
+    templateDomainId: id, hostname: id,
+})));
 /** Inert reusable authoring intent. Normalization, defaults and all writes remain P40/P45 owned. */
 export const StoredAppPresetInputV1Schema = lazyZodSchema(() => z.strictObject({
     name: DeploymentTextV1Schema,
@@ -169,8 +411,10 @@ export const StoredAppPresetInputV1Schema = lazyZodSchema(() => z.strictObject({
     ]),
     definition: z.discriminatedUnion('from', [
         DeploymentComposeDefinitionInputV1Schema,
-        z.strictObject({ from: z.literal('catalogApp'), templateRef: DeploymentTemplateRefV1Schema }),
+        DeploymentCatalogAppDefinitionInputV1Schema,
     ]),
     bindings: StoredAppPresetBindingsV1Schema,
-}));
+    domainBindings: z.optional(DeploymentTemplateDomainBindingsV1Schema),
+}).check(z.refine(input => input.definition.from === 'catalogApp' || input.domainBindings === undefined,
+    { message: 'Template Domain selections require a catalog App.' })));
 export type StoredAppPresetInputV1 = z.infer<typeof StoredAppPresetInputV1Schema>;

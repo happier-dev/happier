@@ -2,11 +2,14 @@ import {
     deriveAccountEncryptionCurrentnessFromRow,
     type AccountEncryptionInconsistencyReason,
 } from "@/app/encryption/accountContentKeyAdmission";
-import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
+import { acquireAccountEncryptionTransitionFenceInTx, type ReadyAccountEncryptionTransitionFence } from "@/app/encryption/accountEncryptionTransition";
+import { readAccountScopedWritePolicyRejectionInTx } from "@/app/encryption/accountScopedWritePolicy";
 import { transactionResult, type TransactionResult, type Tx } from "@/storage/inTx";
+import { getActivePrismaRuntime } from "@/storage/prisma";
 import type { AccountChangePublication } from "@/app/changes/markAccountChanged";
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { getDbProviderFromEnv } from '@/config/databaseProvider';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
 import {
     decodeAccountScopedKvJson,
@@ -15,7 +18,7 @@ import {
 import {
     applyUserKvMutationsInTx,
     readUserKvMutationConflict,
-    type KVMutation,
+    type UserKvMutation,
     type UserKvMutationApplication,
 } from "./kvMutate";
 
@@ -24,9 +27,8 @@ import {
  * before its own domain rules apply: does the Account exist, is its encryption
  * state currently consistent, does the stored envelope match the Account mode,
  * and does the caller hold the revision it claims. This module owns exactly
- * those, so a reserved domain contributes only its envelope grammar, its
- * mode rule, and its AccountChange hint instead of restating the Account-row
- * protocol.
+ * those, so a reserved domain contributes its envelope grammar, mode rule,
+ * initial revision policy, and AccountChange hint.
  */
 export type ReservedAccountScopedKvRowFailure =
     | Readonly<{ status: "account-not-found" }>
@@ -80,16 +82,22 @@ export type ReservedAccountScopedKvRowsMutationInTxResult =
  * Stored and candidate grammars are separate because a domain may keep reading
  * an envelope it would no longer accept as a new write — an oversized
  * predecessor record stays recoverable while current writers hold the narrower
- * bound.
+ * bound. Their outputs are independently typed: native optional members may be
+ * undefined before JSON encoding, while stored JSON never contains undefined.
  */
-export type ReservedAccountScopedKvRowDomain<TEnvelope> = Readonly<{
+export type ReservedAccountScopedKvRowDomain<TEnvelope, TCandidate = TEnvelope> = Readonly<{
     /** Names the domain in programming-error messages only. */
     label: string;
+    /** Starting revision of a new row when the domain distinguishes it from its default snapshot. */
+    initialRevision?: number;
     parseStoredEnvelope(value: unknown): TEnvelope | null;
+    /** Restore retained facts from the owning KV row, never from another read or a new clock. */
+    restoreStoredFacts?(envelope: TEnvelope, facts: Readonly<{ createdAt: Date }>): TEnvelope;
     /** Conversion needs a complete inventory even when the display reader permits partial content. */
     parseMigrationStoredEnvelope?(value: unknown): TEnvelope | null;
-    parseCandidateEnvelope(value: unknown): TEnvelope | null;
-    assertEnvelopeForMode(envelope: TEnvelope, mode: "plain" | "e2ee"): void;
+    parseCandidateEnvelope(value: unknown): TCandidate | null;
+    assertEnvelopeForMode(envelope: TEnvelope | TCandidate, mode: "plain" | "e2ee"): void;
+    readAccountScopedCiphertext?(envelope: TEnvelope | TCandidate): Parameters<typeof readAccountScopedWritePolicyRejectionInTx>[3] | null;
 }>;
 
 type AccountScope =
@@ -100,6 +108,15 @@ type AccountScope =
         reason: AccountEncryptionInconsistencyReason;
     }>;
 
+type AccountEncryptionRow = Parameters<typeof deriveAccountEncryptionCurrentnessFromRow>[0];
+type ReservedKvReadRow = Readonly<{ version: number; value: Uint8Array | null; createdAt: Date }>;
+type ReservedKvListRevision = Readonly<{ id: string; key: string; version: number; updatedAt: Date }>;
+type ReservedKvReadInput<TEnvelope, TCandidate> = Readonly<{
+    accountId: string;
+    physicalKey: string;
+    domain: ReservedAccountScopedKvRowDomain<TEnvelope, TCandidate>;
+}>;
+
 class ReservedAccountScopedKvRowError extends Error {
     constructor(readonly status: "account-mode-mismatch" | "invalid-stored-content") {
         super(status);
@@ -107,9 +124,9 @@ class ReservedAccountScopedKvRowError extends Error {
     }
 }
 
-function decodeStoredEnvelope<TEnvelope>(
+function decodeStoredEnvelope<TEnvelope, TCandidate>(
     value: Uint8Array,
-    domain: ReservedAccountScopedKvRowDomain<TEnvelope>,
+    domain: ReservedAccountScopedKvRowDomain<TEnvelope, TCandidate>,
 ): TEnvelope | null {
     let decoded: unknown;
     try {
@@ -123,10 +140,10 @@ function decodeStoredEnvelope<TEnvelope>(
     return domain.parseStoredEnvelope(decoded);
 }
 
-function envelopeMatchesMode<TEnvelope>(
-    envelope: TEnvelope,
+function envelopeMatchesMode<TEnvelope, TCandidate>(
+    envelope: TEnvelope | TCandidate,
     mode: "plain" | "e2ee",
-    domain: ReservedAccountScopedKvRowDomain<TEnvelope>,
+    domain: ReservedAccountScopedKvRowDomain<TEnvelope, TCandidate>,
 ): boolean {
     try {
         domain.assertEnvelopeForMode(envelope, mode);
@@ -160,37 +177,111 @@ async function resolveAccountScopeInTx(
             contentPublicKeySig: true,
         },
     });
-    if (!account) return { status: "account-not-found" };
+    return resolveAccountScope(account);
+}
 
+function resolveAccountScope(account: AccountEncryptionRow | null): AccountScope {
+    if (!account) return { status: "account-not-found" };
     const currentness = deriveAccountEncryptionCurrentnessFromRow(account);
     return currentness.status === "ready"
         ? { status: "ready", mode: currentness.currentness.encryptionMode }
         : { status: "account-inconsistent", reason: currentness.reason };
 }
 
-export async function readReservedAccountScopedKvRowInTx<TEnvelope>(
+export async function readReservedAccountScopedKvRowInTx<TEnvelope, TCandidate = TEnvelope>(
     tx: Tx,
-    input: Readonly<{
-        accountId: string;
-        physicalKey: string;
-        domain: ReservedAccountScopedKvRowDomain<TEnvelope>;
-    }>,
+    input: ReservedKvReadInput<TEnvelope, TCandidate>,
 ): Promise<ReservedAccountScopedKvRowReadResult<TEnvelope>> {
     const scope = await resolveAccountScopeInTx(tx, input.accountId);
     if (scope.status !== "ready") return scope;
 
+    return readReservedAccountScopedKvRowWithModeInTx(tx, { ...input, mode: scope.mode });
+}
+
+/** Reads one reserved KV row when the caller already holds the Account's admitted encryption mode. */
+export async function readReservedAccountScopedKvRowWithModeInTx<TEnvelope, TCandidate = TEnvelope>(
+    tx: Tx,
+    input: ReservedKvReadInput<TEnvelope, TCandidate> & Readonly<{ mode: "plain" | "e2ee" }>,
+): Promise<ReservedAccountScopedKvRowReadResult<TEnvelope>> {
     const row = await tx.userKVStore.findUnique({
         where: {
             accountId_key: { accountId: input.accountId, key: input.physicalKey },
         },
-        select: { version: true, value: true },
+        select: { version: true, value: true, createdAt: true },
     });
+    return projectReservedKvRead({ status: "ready", mode: input.mode }, row, input.domain);
+}
+
+/** Batch-reads reserved KV rows in one query per chunk when the caller already holds the Account's admitted mode. */
+export async function readReservedAccountScopedKvRowsWithModeInTx<TEnvelope, TCandidate = TEnvelope>(
+    tx: Tx,
+    input: Readonly<{
+        accountId: string;
+        mode: "plain" | "e2ee";
+        items: readonly Readonly<{
+            physicalKey: string;
+            domain: ReservedAccountScopedKvRowDomain<TEnvelope, TCandidate>;
+        }>[];
+    }>,
+): Promise<Map<string, ReservedAccountScopedKvRowReadResult<TEnvelope>>> {
+    const results = new Map<string, ReservedAccountScopedKvRowReadResult<TEnvelope>>();
+    if (input.items.length === 0) return results;
+    const domainByKey = new Map<string, ReservedAccountScopedKvRowDomain<TEnvelope, TCandidate>>();
+    for (const item of input.items) {
+        if (!domainByKey.has(item.physicalKey)) domainByKey.set(item.physicalKey, item.domain);
+    }
+    const storedByKey = new Map<string, ReservedKvReadRow>();
+    for (const keys of portableQueryChunks({ values: [...domainByKey.keys()], bindingsPerValue: 1, fixedBindings: 2 })) {
+        const rows = await tx.userKVStore.findMany({
+            where: { accountId: input.accountId, key: { in: [...keys] } },
+            select: { key: true, version: true, value: true, createdAt: true },
+        });
+        for (const row of rows) storedByKey.set(row.key, row);
+    }
+    const scope = { status: "ready" as const, mode: input.mode };
+    for (const [physicalKey, domain] of domainByKey) {
+        results.set(physicalKey, projectReservedKvRead(scope, storedByKey.get(physicalKey) ?? null, domain));
+    }
+    return results;
+}
+
+/** Standalone singleton reads capture Account mode and the opaque row in one snapshot. */
+export async function readReservedAccountScopedKvRowInSnapshot<TEnvelope, TCandidate = TEnvelope>(
+    tx: Tx,
+    input: ReservedKvReadInput<TEnvelope, TCandidate>,
+): Promise<ReservedAccountScopedKvRowReadResult<TEnvelope>> {
+    const prisma = getActivePrismaRuntime();
+    const quote = getDbProviderFromEnv(process.env, "postgres") === "mysql" ? "`" : '"';
+    const identifier = (name: string) => prisma.raw(`${quote}${name}${quote}`);
+    const [row] = await tx.$queryRaw<Array<AccountEncryptionRow & (
+        ReservedKvReadRow | Readonly<{ version: null; value: null; createdAt: null }>
+    )>>(prisma.sql`
+        SELECT a.${identifier("encryptionMode")}, a.${identifier("publicKey")},
+            a.${identifier("contentPublicKey")}, a.${identifier("contentPublicKeySig")},
+            kv.${identifier("version")}, kv.${identifier("value")}, kv.${identifier("createdAt")}
+        FROM ${identifier("Account")} a
+        LEFT JOIN ${identifier("UserKVStore")} kv
+            ON kv.${identifier("accountId")} = a.${identifier("id")}
+            AND kv.${identifier("key")} = ${input.physicalKey}
+        WHERE a.${identifier("id")} = ${input.accountId}
+    `);
+    const scope = resolveAccountScope(row ?? null);
+    if (scope.status !== "ready") return scope;
+    return projectReservedKvRead(scope, row && row.version !== null ? row : null, input.domain);
+}
+
+function projectReservedKvRead<TEnvelope, TCandidate>(
+    scope: Extract<AccountScope, { status: "ready" }>,
+    row: ReservedKvReadRow | null,
+    domain: ReservedAccountScopedKvRowDomain<TEnvelope, TCandidate>,
+): ReservedAccountScopedKvRowReadResult<TEnvelope> {
     if (row === null) return { status: "absent" };
     if (row.value === null) return { status: "deleted", revision: row.version };
 
-    const envelope = decodeStoredEnvelope(row.value, input.domain);
-    if (envelope === null) return { status: "invalid-stored-content" };
-    if (!envelopeMatchesMode(envelope, scope.mode, input.domain)) {
+    const parsed = decodeStoredEnvelope(row.value, domain);
+    if (parsed === null) return { status: "invalid-stored-content" };
+    const envelope = domain.restoreStoredFacts?.(parsed, row) ?? parsed;
+    if (!envelopeMatchesMode(envelope, scope.mode, domain)) {
         return { status: "account-mode-mismatch" };
     }
     return { status: "present", revision: row.version, envelope };
@@ -201,7 +292,7 @@ export async function readReservedAccountScopedKvRowInTx<TEnvelope>(
  * `complete` reports omitted corrupt content in this page; `nextCursor` reports
  * remaining physical rows. Without diagnostics, malformed content fails closed.
  */
-export async function listReservedAccountScopedKvRowsInTx<TEnvelope>(
+export async function listReservedAccountScopedKvRowsInTx<TEnvelope, TCandidate = TEnvelope, TUnchanged = never>(
     tx: Tx,
     input: Readonly<{
         accountId: string;
@@ -212,18 +303,26 @@ export async function listReservedAccountScopedKvRowsInTx<TEnvelope>(
         physicalKeys?: readonly string[];
         /** Narrow by canonical ASCII physical prefixes before opening unrelated envelopes. */
         physicalPrefixes?: readonly string[];
-        domain: ReservedAccountScopedKvRowDomain<TEnvelope>;
+        excludedPhysicalKeySuffix?: string;
+        domain: ReservedAccountScopedKvRowDomain<TEnvelope, TCandidate>;
         cursor?: string;
         limit?: number;
         diagnostics?: boolean;
+        conditional?: Readonly<{
+            current?: string;
+            validator: (mode: 'plain' | 'e2ee', rows: readonly ReservedKvListRevision[]) => string;
+            unchanged: (validator: string) => TUnchanged;
+        }>;
     }>,
 ): Promise<Readonly<{
     status: "listed";
+    mode: "plain" | "e2ee";
     rows: readonly Readonly<{ physicalKey: string; revision: number; envelope: TEnvelope | null }>[];
     nextCursor: string | null;
     complete: boolean;
     diagnostics: readonly Readonly<{ physicalKey: string; revision: number; reason: "invalid-stored-content" }>[];
-}> | ReservedAccountScopedKvRowFailure> {
+    validator?: string;
+}> | ReservedAccountScopedKvRowFailure | TUnchanged> {
     if (input.physicalKey !== undefined && !input.physicalKey.startsWith(input.physicalPrefix)) {
         throw new Error(`${input.domain.label} physical key must belong to the physical prefix`);
     }
@@ -241,31 +340,99 @@ export async function listReservedAccountScopedKvRowsInTx<TEnvelope>(
     if (input.limit !== undefined && (!Number.isSafeInteger(input.limit) || input.limit <= 0)) {
         throw new Error(`${input.domain.label} limit must be a positive integer`);
     }
-    const scope = await resolveAccountScopeInTx(tx, input.accountId);
-    if (scope.status !== "ready") return scope;
-    const keyScope = input.physicalKey !== undefined
-        ? { equals: input.physicalKey }
-        : input.physicalKeys !== undefined
-        ? { in: [...input.physicalKeys] }
-        : { startsWith: input.physicalPrefix };
-    const prefixes = input.physicalPrefixes === undefined ? {} : {
-        OR: input.physicalPrefixes.map(prefix => ({ key: getDbProviderFromEnv(process.env, 'postgres') === 'sqlite'
-            // SQLite LIKE has no default escape and ignores ASCII case. Its
-            // binary key ordering gives an exact range for these ASCII prefixes.
-            ? { gte: prefix, lt: prefix.slice(0, -1) + String.fromCharCode(prefix.charCodeAt(prefix.length - 1) + 1) }
-            : { startsWith: prefix.replace(/[\\%_]/g, '\\$&') } })),
-    };
-    const storedRows = await tx.userKVStore.findMany({
-        where: { accountId: input.accountId, ...prefixes, key: { ...keyScope,
-            ...(input.cursor !== undefined ? { gt: input.cursor } : {}) } },
-        select: { key: true, version: true, value: true },
-        orderBy: { key: "asc" },
-        ...(input.limit !== undefined ? { take: input.limit } : {}),
-    });
+    let scope: Extract<AccountScope, { status: "ready" }>;
+    let storedRows: readonly Readonly<{ key: string; version: number; value: Uint8Array | null; createdAt: Date }>[];
+    let validator: string | undefined;
+    let query:
+        | {
+            where: {
+                accountId: string;
+                OR?: { key: { gte: string; lt: string } | { startsWith: string } }[];
+                key: Record<string, unknown>;
+            };
+            orderBy: { key: "asc" };
+            take?: number;
+        }
+        | undefined;
+    const singleStatementKeys = input.physicalKeys !== undefined
+        && input.conditional === undefined
+        && input.limit === undefined
+        && input.cursor === undefined
+        && input.excludedPhysicalKeySuffix === undefined;
+    if (singleStatementKeys && input.physicalKeys.length > 0) {
+        const prisma = getActivePrismaRuntime();
+        const quote = getDbProviderFromEnv(process.env, "postgres") === "mysql" ? "`" : '"';
+        const identifier = (name: string) => prisma.raw(`${quote}${name}${quote}`);
+        const joined = await tx.$queryRaw<Array<AccountEncryptionRow & Readonly<{
+            kvKey: string | null;
+            version: number | bigint | null;
+            value: Uint8Array | null;
+            createdAt: Date | number | string | bigint | null;
+        }>>>(prisma.sql`
+            SELECT a.${identifier("encryptionMode")}, a.${identifier("publicKey")},
+                a.${identifier("contentPublicKey")}, a.${identifier("contentPublicKeySig")},
+                kv.${identifier("key")} AS ${identifier("kvKey")},
+                kv.${identifier("version")}, kv.${identifier("value")}, kv.${identifier("createdAt")}
+            FROM ${identifier("Account")} a
+            LEFT JOIN ${identifier("UserKVStore")} kv
+                ON kv.${identifier("accountId")} = a.${identifier("id")}
+                AND kv.${identifier("key")} IN (${prisma.join([...input.physicalKeys])})
+            WHERE a.${identifier("id")} = ${input.accountId}
+            ORDER BY kv.${identifier("key")} ASC
+        `);
+        const resolved = resolveAccountScope(joined[0] ?? null);
+        if (resolved.status !== "ready") return resolved;
+        scope = resolved;
+        storedRows = joined.flatMap(row => {
+            if (row.kvKey === null || row.version === null || row.createdAt === null) return [];
+            const createdAt = row.createdAt instanceof Date
+                ? row.createdAt
+                : new Date(typeof row.createdAt === "bigint" ? Number(row.createdAt) : row.createdAt);
+            return [{ key: row.kvKey, version: Number(row.version), value: row.value, createdAt }];
+        });
+    } else {
+        const resolved = await resolveAccountScopeInTx(tx, input.accountId);
+        if (resolved.status !== "ready") return resolved;
+        scope = resolved;
+        const keyScope = input.physicalKey !== undefined
+            ? { equals: input.physicalKey }
+            : input.physicalKeys !== undefined
+            ? { in: [...input.physicalKeys] }
+            : { startsWith: input.physicalPrefix };
+        const prefixes = input.physicalPrefixes === undefined ? {} : {
+            OR: input.physicalPrefixes.map(prefix => ({ key: getDbProviderFromEnv(process.env, 'postgres') === 'sqlite'
+                // SQLite LIKE has no default escape and ignores ASCII case. Its
+                // binary key ordering gives an exact range for these ASCII prefixes.
+                ? { gte: prefix, lt: prefix.slice(0, -1) + String.fromCharCode(prefix.charCodeAt(prefix.length - 1) + 1) }
+                : { startsWith: prefix.replace(/[\\%_]/g, '\\$&') } })),
+        };
+        query = {
+            where: { accountId: input.accountId, ...prefixes, key: { ...keyScope,
+                ...(input.excludedPhysicalKeySuffix === undefined ? {} : { not: { endsWith: input.excludedPhysicalKeySuffix } }),
+                ...(input.cursor !== undefined ? { gt: input.cursor } : {}) } },
+            orderBy: { key: "asc" as const },
+            ...(input.limit !== undefined ? { take: input.limit } : {}),
+        };
+        const revisionSelect = { id: true, key: true, version: true, updatedAt: true } as const;
+        if (input.conditional?.current !== undefined) {
+            const revisions = await tx.userKVStore.findMany({ ...query, select: revisionSelect });
+            const currentValidator = input.conditional.validator(scope.mode, revisions);
+            if (currentValidator === input.conditional.current) return input.conditional.unchanged(currentValidator);
+        }
+        const contentSelect = { key: true, version: true, value: true, createdAt: true } as const;
+        const conditional = input.conditional;
+        const fetched = conditional
+            ? await tx.userKVStore.findMany({ ...query, select: { ...contentSelect, ...revisionSelect } })
+                .then(rows => ({ rows, validator: conditional.validator(scope.mode, rows) }))
+            : { rows: await tx.userKVStore.findMany({ ...query, select: contentSelect }), validator: undefined };
+        storedRows = fetched.rows;
+        validator = fetched.validator;
+    }
     const rows: Array<{ physicalKey: string; revision: number; envelope: TEnvelope | null }> = [];
     const diagnostics: Array<{ physicalKey: string; revision: number; reason: "invalid-stored-content" }> = [];
     for (const row of storedRows) {
-        const envelope = row.value === null ? null : decodeStoredEnvelope(row.value, input.domain);
+        const parsed = row.value === null ? null : decodeStoredEnvelope(row.value, input.domain);
+        const envelope = parsed === null ? null : input.domain.restoreStoredFacts?.(parsed, row) ?? parsed;
         if (row.value !== null && envelope === null) {
             diagnostics.push({ physicalKey: row.key, revision: row.version, reason: "invalid-stored-content" });
             continue;
@@ -277,14 +444,15 @@ export async function listReservedAccountScopedKvRowsInTx<TEnvelope>(
     }
     if (!input.diagnostics && diagnostics.length > 0) return { status: "invalid-stored-content" };
     const lastPhysicalKey = storedRows.at(-1)?.key;
-    const remaining = input.limit !== undefined && storedRows.length === input.limit && lastPhysicalKey !== undefined
+    const remaining = query && input.limit !== undefined && storedRows.length === input.limit && lastPhysicalKey !== undefined
         ? await tx.userKVStore.findFirst({
-            where: { accountId: input.accountId, ...prefixes, key: { ...keyScope, gt: lastPhysicalKey } },
+            where: { ...query.where, key: { ...query.where.key, gt: lastPhysicalKey } },
             select: { key: true },
             orderBy: { key: "asc" },
         }) : null;
-    return { status: "listed", rows, nextCursor: remaining ? lastPhysicalKey! : null,
-        complete: diagnostics.length === 0, diagnostics };
+    return { status: "listed", mode: scope.mode, rows, nextCursor: remaining ? lastPhysicalKey! : null,
+        complete: diagnostics.length === 0, diagnostics,
+        ...(validator !== undefined ? { validator } : {}) };
 }
 
 /**
@@ -293,23 +461,31 @@ export async function listReservedAccountScopedKvRowsInTx<TEnvelope>(
  * mutation and a mode flip cannot interleave, and the row already stored is
  * re-validated against the fenced mode inside the same compare-and-set.
  */
-export async function mutateReservedAccountScopedKvRowInTx<TEnvelope>(
+export async function mutateReservedAccountScopedKvRowInTx<TEnvelope, TCandidate = TEnvelope>(
     tx: Tx,
     input: Readonly<{
         accountId: string;
         physicalKey: string;
         expectedRevision: number | "absent";
-        envelope: TEnvelope | null;
-        domain: ReservedAccountScopedKvRowDomain<TEnvelope>;
+        envelope: TCandidate | null;
+        domain: ReservedAccountScopedKvRowDomain<TEnvelope, TCandidate>;
+        /** Reuse an already-acquired Account encryption fence without skipping candidate schema parsing. */
+        fence?: ReadyAccountEncryptionTransitionFence;
+        /** The typed candidate was parsed by the owning boundary for this write. */
+        admission?: Readonly<{
+            fence: ReadyAccountEncryptionTransitionFence;
+            validateStoredEnvelope?: (envelope: TEnvelope | null) => boolean | Promise<boolean>;
+        }>;
         markChanged: (params: Readonly<{ tx: Tx; revision: number }>) => Promise<AccountChangePublication>;
     }>,
 ): Promise<ReservedAccountScopedKvRowMutationInTxResult> {
-    const result = await mutateReservedAccountScopedKvRowsInTx(tx, {
+    const result = await mutateReservedRows(tx, {
         accountId: input.accountId,
         mutations: [{ physicalKey: input.physicalKey, expectedRevision: input.expectedRevision,
             envelope: input.envelope, domain: input.domain }],
+        fence: input.admission?.fence ?? input.fence,
         markChanged: input.markChanged,
-    });
+    }, input.admission);
     if (result.status === "conflict") return { status: "conflict", revision: result.revision };
     if (result.status !== "updated") return result;
     const row = result.rows[0];
@@ -326,42 +502,66 @@ export async function mutateReservedAccountScopedKvRowInTx<TEnvelope>(
  * UserKVStore CAS owner validate every candidate and stored row before writes.
  * The supplied domain grammar validates its own unknown candidate at admission.
  */
-export async function mutateReservedAccountScopedKvRowsInTx(
+export function mutateReservedAccountScopedKvRowsInTx(
     tx: Tx,
-    input: Readonly<{
-        accountId: string;
-        mutations: readonly Readonly<{
-            physicalKey: string;
-            expectedRevision: number | "absent";
-            envelope: unknown;
-            domain: ReservedAccountScopedKvRowDomain<unknown>;
-        }>[];
-        markChanged: (params: Readonly<{ tx: Tx; physicalKey: string; revision: number }>) => Promise<AccountChangePublication>;
+    input: ReservedRowBatch<unknown, unknown>,
+): Promise<ReservedAccountScopedKvRowsMutationInTxResult> {
+    return mutateReservedRows(tx, input);
+}
+
+type ReservedRowBatch<TEnvelope, TCandidate> = Readonly<{
+    accountId: string;
+    fence?: ReadyAccountEncryptionTransitionFence;
+    mutations: readonly Readonly<{
+        physicalKey: string;
+        expectedRevision: number | "absent";
+        envelope: TCandidate | null;
+        domain: ReservedAccountScopedKvRowDomain<TEnvelope, TCandidate>;
+    }>[];
+    markChanged: (params: Readonly<{ tx: Tx; physicalKey: string; revision: number }>) => Promise<AccountChangePublication>;
+}>;
+
+async function mutateReservedRows<TEnvelope, TCandidate>(
+    tx: Tx,
+    input: ReservedRowBatch<TEnvelope, TCandidate>,
+    admission?: Readonly<{
+        fence: ReadyAccountEncryptionTransitionFence;
+        validateStoredEnvelope?: (envelope: TEnvelope | null) => boolean | Promise<boolean>;
     }>,
 ): Promise<ReservedAccountScopedKvRowsMutationInTxResult> {
-    const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, "content");
+    input.fence?.assertOwner(tx, input.accountId);
+    const fence = input.fence ?? await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, "content");
     if (fence.status === "account_not_found") return { status: "account-not-found" };
     if (fence.status === "account_inconsistent") {
         return { status: "account-inconsistent", reason: fence.reason };
     }
     const mode = fence.account.currentness.encryptionMode;
 
-    const mutations: KVMutation[] = [];
-    const domains = new Map<string, ReservedAccountScopedKvRowDomain<unknown>>();
+    const mutations: UserKvMutation[] = [];
+    const domains = new Map<string, ReservedAccountScopedKvRowDomain<TEnvelope, TCandidate>>();
     for (const candidate of input.mutations) {
         if (domains.has(candidate.physicalKey)) {
             throw new Error(`${candidate.domain.label} batch contains a duplicate physical key`);
         }
         domains.set(candidate.physicalKey, candidate.domain);
         const expectedRevision = normalizeExpectedRevision(candidate.expectedRevision, candidate.domain.label);
-        const envelope = candidate.envelope === null ? null : candidate.domain.parseCandidateEnvelope(candidate.envelope);
+        const envelope = admission || candidate.envelope === null ? candidate.envelope : candidate.domain.parseCandidateEnvelope(candidate.envelope);
         if (candidate.envelope !== null && envelope === null) return { status: "invalid-stored-content" };
         if (envelope !== null && !envelopeMatchesMode(envelope, mode, candidate.domain)) {
             return { status: "account-mode-mismatch" };
         }
+        const ciphertext = envelope === null ? null : candidate.domain.readAccountScopedCiphertext?.(envelope);
+        if (ciphertext && await readAccountScopedWritePolicyRejectionInTx(tx, input.accountId, fence, ciphertext)) {
+            return { status: "invalid-stored-content" };
+        }
         const value = envelope === null ? null : encodeAccountScopedKvJson(envelope);
         if (envelope !== null && value === null) return { status: "invalid-stored-content" };
-        mutations.push({ key: candidate.physicalKey, value, version: expectedRevision });
+        mutations.push({
+            key: candidate.physicalKey,
+            value,
+            version: expectedRevision,
+            initialVersion: candidate.domain.initialRevision,
+        });
     }
 
     let application: UserKvMutationApplication;
@@ -370,16 +570,20 @@ export async function mutateReservedAccountScopedKvRowsInTx(
             tx,
             { uid: input.accountId },
             mutations,
-            (mutation, existing) => {
-                if (existing === null || existing.value === null) return;
+            async (mutation, existing) => {
+                const value = existing?.value ?? null;
+                if (value === null && !admission?.validateStoredEnvelope) return;
                 const domain = domains.get(mutation.key);
                 if (!domain) throw new Error("Reserved Account row mutation is missing its domain");
-                const stored = decodeStoredEnvelope(existing.value, domain);
-                if (stored === null) {
+                const stored = value === null ? null : decodeStoredEnvelope(value, domain);
+                if (value !== null && stored === null) {
                     throw new ReservedAccountScopedKvRowError("invalid-stored-content");
                 }
-                if (!envelopeMatchesMode(stored, mode, domain)) {
+                if (stored !== null && !envelopeMatchesMode(stored, mode, domain)) {
                     throw new ReservedAccountScopedKvRowError("account-mode-mismatch");
+                }
+                if (admission?.validateStoredEnvelope && !(await admission.validateStoredEnvelope(stored))) {
+                    throw new ReservedAccountScopedKvRowError("invalid-stored-content");
                 }
             },
         );

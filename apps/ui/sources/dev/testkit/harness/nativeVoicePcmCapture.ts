@@ -29,7 +29,7 @@ export function createNativeVoicePcmCaptureHarness(aecAvailable = true) {
       emitEvent('voiceAudioSessionEvent', event);
       return { streamId: 'native-stream' };
     }),
-    stop: vi.fn(async () => {}),
+    stop: vi.fn<HappierAudioStreamNativeModule['stop']>(async () => {}),
     configureAudioSession: vi.fn<HappierAudioStreamNativeModule['configureAudioSession']>(async ({ generation: nativeGeneration }) => {
       generation = nativeGeneration;
       return { generation: nativeGeneration, aecAvailable, aecActive: aecAvailable, route: 'speaker' };

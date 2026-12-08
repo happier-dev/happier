@@ -5,7 +5,7 @@ import { useSessionMachineTarget } from '@/components/sessions/model/useSessionM
 import { parseSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import type { SelectionListStep } from '@/components/ui/selectionList';
 import { selectLocalServiceLaunchTargets, useLocalServiceLauncherState } from '@/sync/domains/local/services/launch';
-import { getStorage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { t } from '@/text';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
@@ -74,7 +74,7 @@ export function useTerminalJumpStep(input: Readonly<{ target: TerminalJumpTarget
     const foreignKeys = React.useMemo(() => foreign.map((entry) => entry.terminalKey), [foreign]);
     const foreignSummaries = useTerminalSurfaceSummaries(foreignKeys);
     const foreignSessionIds = React.useMemo(() => [...new Set(foreign.map((entry) => entry.sessionId!))], [foreign]);
-    const sessionNames: Record<string, string> = getStorage()(useShallow((state): Record<string, string> => Object.fromEntries(foreignSessionIds.map((id) => {
+    const sessionNames: Record<string, string> = useStorage(useShallow((state): Record<string, string> => Object.fromEntries(foreignSessionIds.map((id) => {
         const session = (state.sessions as Record<string, Parameters<typeof getSessionName>[0] | undefined>)[id];
         return [id, session ? getSessionName(session, serverId) : t('sessionsList.sessionFallbackLabel')];
     }))));

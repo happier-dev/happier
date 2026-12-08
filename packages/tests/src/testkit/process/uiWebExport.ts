@@ -7,10 +7,10 @@ import { spawnSync } from 'node:child_process';
 import { repoRootDir } from '../paths';
 import { reserveAvailablePort } from '../network/reserveAvailablePort';
 import { runLoggedCommand } from './spawnProcess';
-import { applyUiWebExpoNodeHeapEnv, readPositiveEnvInt } from './uiWebEnv';
+import { buildUiWebExpoProcessEnv, readPositiveEnvInt } from './uiWebEnv';
 import type { StartedUiWeb } from './uiWebTypes';
 import { terminateProcessTreeByPid } from './processTree';
-import { buildUiWebExportCacheKey } from './uiWebExportCacheKey';
+import { buildUiWebExportCacheKey, resolveUiWebExportMode } from './uiWebExportCacheKey';
 import { redactHarnessLogText } from './harnessLogRedaction';
 import { type TestProcessLease, withTestProcessLease } from './testProcessLease';
 import {
@@ -21,12 +21,8 @@ import {
 import {
   ensureUiWebWorkspacePrebuild,
   isUiWebWorkspacePrebuildSharedCliDistBuildLockActiveError,
-  isUiWebWorkspacePrebuildTimeoutError,
 } from './uiWebWorkspacePrebuild';
-
-function resolveExpoCliEntrypoint(workspaceRootDir: string): string {
-  return resolvePath(workspaceRootDir, 'node_modules', 'expo', 'bin', 'cli');
-}
+import { resolveExpoCliPath } from './expoCliPath';
 
 export function resolveUiWebExportRootDir(env: NodeJS.ProcessEnv = process.env): string {
   const rootDir = resolvePath(repoRootDir(), '.project', 'tmp', 'ui-web-export');
@@ -328,13 +324,6 @@ export function resolveUiWebExportBuildTimeoutMs(env: NodeJS.ProcessEnv): number
   return readPositiveEnvInt(env.HAPPIER_E2E_UI_WEB_EXPORT_TIMEOUT_MS, 480_000);
 }
 
-export function resolveUiWebExportWorkspacePrebuildTimeoutMs(env: NodeJS.ProcessEnv): number {
-  return readPositiveEnvInt(
-    env.HAPPIER_E2E_UI_WEB_EXPORT_WORKSPACE_PREBUILD_TIMEOUT_MS,
-    resolveUiWebExportBuildTimeoutMs(env),
-  );
-}
-
 export function resolveUiWebExportHardTimeoutMs(env: NodeJS.ProcessEnv): number | null {
   const raw = String(env.HAPPIER_E2E_UI_WEB_EXPORT_HARD_TIMEOUT_MS ?? '').trim();
   if (!raw) return null;
@@ -380,17 +369,17 @@ function buildRuntimeConfig(env: NodeJS.ProcessEnv): UiWebRuntimeConfig {
 
 function buildExportEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const debug = String(env.EXPO_PUBLIC_DEBUG ?? '1').trim() || '1';
-  const nodeEnvRaw = String(env.HAPPIER_E2E_UI_WEB_EXPORT_NODE_ENV ?? 'production').trim().toLowerCase();
-  const nodeEnv = nodeEnvRaw === 'development' ? 'development' : 'production';
+  const nodeEnv = resolveUiWebExportMode(env);
   const metroCacheVersionBust = createHash('sha256')
     .update(buildUiWebExportCacheKey(env))
     .digest('hex')
     .slice(0, 16);
-  return applyUiWebExpoNodeHeapEnv({
+  return buildUiWebExpoProcessEnv({
     ...process.env,
     ...env,
     CI: '1',
     NODE_ENV: nodeEnv,
+    BABEL_ENV: nodeEnv,
     EXPO_NO_TELEMETRY: '1',
     EXPO_NO_INTERACTIVE: '1',
     EXPO_PUBLIC_DEBUG: debug,
@@ -733,13 +722,13 @@ async function ensureUiWebExportBuilt(params: { testDir: string; env: NodeJS.Pro
   }
 
   const workspaceRootDir = resolvePath(repoRootDir(), 'apps', 'ui');
+  let expoEnv: NodeJS.ProcessEnv;
   try {
-    await ensureUiWebWorkspacePrebuild({
+    expoEnv = await ensureUiWebWorkspacePrebuild({
       testDir: params.testDir,
       env: params.env,
       workspaceRootDir,
       logPrefix: 'ui-web-export',
-      timeoutMs: resolveUiWebExportWorkspacePrebuildTimeoutMs(params.env),
       stdoutPath: resolvePath(params.testDir, 'ui.web.export.stdout.log'),
       stderrPath: resolvePath(params.testDir, 'ui.web.export.stderr.log'),
     });
@@ -748,9 +737,7 @@ async function ensureUiWebExportBuilt(params: { testDir: string; env: NodeJS.Pro
     const stderrTail = await readFile(resolvePath(params.testDir, 'ui.web.export.stderr.log'), 'utf8').catch(() => '');
     const safeStdoutTail = redactHarnessLogText(stdoutTail);
     const safeStderrTail = redactHarnessLogText(stderrTail);
-    const classification = isUiWebWorkspacePrebuildTimeoutError(error)
-      ? 'workspace_preflight_timeout'
-      : isUiWebWorkspacePrebuildSharedCliDistBuildLockActiveError(error)
+    const classification = isUiWebWorkspacePrebuildSharedCliDistBuildLockActiveError(error)
         ? 'shared_cli_dist_build_lock_active'
         : null;
     const tailLimit = 8_000;
@@ -774,7 +761,7 @@ async function ensureUiWebExportBuilt(params: { testDir: string; env: NodeJS.Pro
 
     for (;;) {
       try {
-        const exportEnv = buildExportEnv(params.env);
+        const exportEnv = buildExportEnv(expoEnv);
         const shouldPinMetroPort = !exportEnv.RCT_METRO_PORT && !exportEnv.EXPO_METRO_PORT && !exportEnv.METRO_PORT;
         const metroPort = shouldPinMetroPort ? await reserveAvailablePort() : null;
         const pinnedExportEnv = shouldPinMetroPort && metroPort != null
@@ -812,17 +799,17 @@ async function ensureUiWebExportBuilt(params: { testDir: string; env: NodeJS.Pro
               buildTimeoutTimer.unref();
             }
           });
-          const expoCliEntrypoint = resolveExpoCliEntrypoint(workspaceRootDir);
+          const expoCliEntrypoint = resolveExpoCliPath({ rootDir: repoRootDir(), uiWorkspaceDir: workspaceRootDir });
           if (!existsSync(expoCliEntrypoint)) {
             throw new Error(
               `expo CLI entrypoint not found at ${expoCliEntrypoint}. ` +
-                `Fix: ensure apps/ui dependencies are installed (the expo package must exist under apps/ui/node_modules).`,
+                `Fix: ensure the workspace dependencies are installed.`,
             );
           }
 
           const runPromise = runLoggedCommand({
             // Avoid `yarn expo ...` resolution: some installs omit workspace `.bin` shims, causing
-            // "Command \"expo\" not found" even though `apps/ui/node_modules/expo` exists.
+            // "Command \"expo\" not found" even though the Expo package is installed.
             command: process.execPath,
             args: [
               expoCliEntrypoint,
@@ -910,9 +897,7 @@ async function ensureUiWebExportBuilt(params: { testDir: string; env: NodeJS.Pro
         await removePathWithRetries(stagingDir).catch(() => {});
         continue;
       }
-      const classification = isUiWebWorkspacePrebuildTimeoutError(error)
-        ? 'workspace_preflight_timeout'
-        : await classifyUiWebExportFailure({
+      const classification = await classifyUiWebExportFailure({
           error,
           stdoutTail,
           stderrTail,

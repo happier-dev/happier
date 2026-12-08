@@ -2,31 +2,43 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { registerNativeThemePreferenceTransitionController } from '@/components/settings/appearance/themePreferenceTransition';
 
 const platformRuntime = vi.hoisted(() => ({
+    themes: null as Record<'light' | 'dark', Theme> | null,
+    updateTheme: vi.fn((mode: 'light' | 'dark', updater: (theme: Theme) => Theme) => {
+        if (platformRuntime.themes) platformRuntime.themes[mode] = updater(platformRuntime.themes[mode]);
+    }),
     setStatusBarStyle: vi.fn(),
     setTheme: vi.fn(),
     setRootViewBackgroundColor: vi.fn(),
 }));
+vi.mock('react-native', async () =>
+    (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
+        Platform: { OS: 'ios', select: (values: Record<string, unknown>) => values.ios ?? values.default },
+        Appearance: { getColorScheme: () => 'light' },
+    }));
 vi.mock('expo-status-bar', () => ({ setStatusBarStyle: platformRuntime.setStatusBarStyle }));
 vi.mock('expo-system-ui', () => ({ setBackgroundColorAsync: vi.fn(async () => {}) }));
 vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
     return createUnistylesMock({ runtime: {
+        getTheme: (mode: 'light' | 'dark') => platformRuntime.themes?.[mode],
+        updateTheme: platformRuntime.updateTheme,
         setTheme: platformRuntime.setTheme,
         setRootViewBackgroundColor: platformRuntime.setRootViewBackgroundColor,
     } });
 });
 
 import { darkTheme, lightTheme, type Theme } from '@/theme';
-import { localSettingsDefaults, type LocalSettings } from '@/sync/domains/settings/localSettings';
 import {
-    activateThemeProfile,
     applyThemeRuntimeSelection,
+    transitionThemeRuntimeSelection,
     resolveEffectiveThemeRuntimeBackground,
     resolveThemeRuntimeStartupThemes,
     resolveThemeRuntimeThemes,
 } from './themeProfileRuntime';
 import { getBuiltInThemeProfileDefinition } from './builtInThemeProfiles';
 import type { ThemeProfilesLocalStateV1 } from './themeProfileTypes';
+import { parseThemeProfileDocument } from '@happier-dev/protocol/account/settings/themeProfiles';
+import type { ThemeTryOnSnapshot } from './themeTryOn';
 
 const profileState: ThemeProfilesLocalStateV1 = {
     activeProfileIds: { light: 'ocean', dark: 'ocean' },
@@ -78,6 +90,88 @@ const pairedProfileState = {
 } as unknown as ThemeProfilesLocalStateV1;
 
 describe('theme profile runtime', () => {
+    it('applies the personal CSS after the selected theme and preserves the theme when disabled', async () => {
+        await (await import('../css/cssTreeBoundary')).acquireThemeCssParser();
+        const themeProfiles = { ...profileState, profiles: profileState.profiles.map(profile => ({
+            ...profile, css: '[data-surface=composer] { padding: 3px; opacity: .8 !important; }',
+        })) };
+        const input = {
+            themePreference: 'light', themeProfiles, platform: 'ios', systemTheme: 'light', style: null,
+            customCss: { enabled: true, css: '[data-surface=composer] { padding: 7px; opacity: .4; }' },
+        } as const;
+        const applied = applyThemeRuntimeSelection(input);
+        expect(applied.light.surfaces?.composer?.root?.base).toMatchObject({ paddingTop: 7, opacity: .8 });
+        const disabled = applyThemeRuntimeSelection({ ...input, customCss: { ...input.customCss, enabled: false } });
+        expect(disabled.light.surfaces?.composer?.root?.base).toMatchObject({ paddingTop: 3, opacity: .8 });
+    });
+    it('applies every settled draft once without a reveal, retaining discrete restore motion', async () => {
+        platformRuntime.themes = { light: lightTheme, dark: darkTheme };
+        const input = { themePreference: 'light' as const, themeProfiles: profileState, style: null, systemTheme: 'light' as const };
+        applyThemeRuntimeSelection(input);
+        const reveal = vi.fn((mutation: () => void) => mutation());
+        onTestFinished(registerNativeThemePreferenceTransitionController({ run: reveal }));
+        platformRuntime.updateTheme.mockClear();
+        for (let index = 0; index < 3; index++) {
+            const parsed = parseThemeProfileDocument({ ...profileState.profiles[0], overrides: {
+                light: { 'background.canvas': `#12345${index}` }, dark: {},
+            } });
+            if (!parsed.ok) throw new Error('Invalid draft fixture');
+            await transitionThemeRuntimeSelection({ ...input, preview: { document: parsed.document, mode: 'light',
+                origin: { kind: 'editor' }, transition: 'none', previewRef: `draft-${index}` } }, false);
+        }
+        expect(platformRuntime.themes.light.colors.background.canvas).toBe('#123452');
+        expect(platformRuntime.updateTheme).toHaveBeenCalledTimes(3);
+        expect(reveal).not.toHaveBeenCalled();
+        await transitionThemeRuntimeSelection(input, false);
+        expect(reveal).toHaveBeenCalledTimes(1);
+        expect(platformRuntime.updateTheme).toHaveBeenCalledTimes(4);
+    });
+    it.each([false, true])('keeps dark base text on system-dark startup with light-only selection %s', (selectLight) => {
+        const themes = resolveThemeRuntimeStartupThemes({
+            themePreference: 'adaptive', systemTheme: 'dark', platform: 'web',
+            themeProfiles: {
+                profiles: profileState.profiles,
+                activeProfileIds: { light: selectLight ? 'ocean' : null, dark: null },
+            },
+        });
+        expect(themes.themes.dark.colors.text.primary).toBe('#EFEFEF');
+        expect(themes.backgroundColor).toBe(darkTheme.colors.background.canvas);
+    });
+    it('renders one retained preview mode and restores the latest saved selection when it clears', () => {
+        platformRuntime.setStatusBarStyle.mockClear();
+        const parsed = parseThemeProfileDocument({ ...profileState.profiles[0],
+            overrides: { light: { 'background.canvas': '#abc123' }, dark: { 'background.canvas': '#123abc' } },
+            style: { radius: 'round' } });
+        if (!parsed.ok) throw new Error('Invalid preview fixture');
+        const preview: ThemeTryOnSnapshot = { document: parsed.document, mode: 'light', origin: { kind: 'editor' }, previewRef: 'preview' };
+        const registered: Record<'light' | 'dark', Theme> = { light: lightTheme, dark: darkTheme };
+        const updateTheme = vi.fn((mode: 'light' | 'dark', updater: (theme: Theme) => Theme) => { registered[mode] = updater(registered[mode]); });
+        const input = {
+            themePreference: 'dark' as const, themeProfiles: profileState, platform: 'ios', systemTheme: 'dark' as const,
+            unistylesRuntime: { getTheme: (mode: 'light' | 'dark') => registered[mode], updateTheme,
+                setAdaptiveThemes: vi.fn(), setTheme: vi.fn(), setRootViewBackgroundColor: vi.fn() },
+            setSystemBackgroundColor: vi.fn(), recordBreadcrumb: vi.fn(), style: null,
+        };
+        const tried = applyThemeRuntimeSelection({ ...input, preview });
+        expect(tried.light.colors.background.canvas).toBe('#abc123');
+        expect(tried.dark.colors.background.canvas).toBe('#0a0a0a');
+        expect(tried.light.borderRadius.xl).toBeGreaterThan(lightTheme.borderRadius.xl);
+        expect(input.unistylesRuntime.setTheme).toHaveBeenLastCalledWith('light');
+        expect(platformRuntime.setStatusBarStyle).toHaveBeenLastCalledWith('dark', true);
+        expect(updateTheme).toHaveBeenCalledTimes(1);
+        updateTheme.mockClear();
+        applyThemeRuntimeSelection({ ...input, preview });
+        expect(updateTheme).not.toHaveBeenCalled();
+        const base: ThemeTryOnSnapshot = { document: null, selection: null, mode: 'light', origin: { kind: 'editor' }, previewRef: 'base' };
+        expect(applyThemeRuntimeSelection({ ...input, preview: base }).light).toBe(lightTheme);
+        const latest = { ...profileState, profiles: [{ ...profileState.profiles[0], overrides: {
+            light: {}, dark: { 'background.canvas': '#334455' },
+        } }] };
+        const restored = applyThemeRuntimeSelection({ ...input, themeProfiles: latest, preview: null });
+        expect(restored.dark.colors.background.canvas).toBe('#334455');
+        expect(input.unistylesRuntime.setTheme).toHaveBeenLastCalledWith('dark');
+        expect(platformRuntime.setStatusBarStyle).toHaveBeenLastCalledWith('light', true);
+    });
     it('falls back to canonical base themes when startup effective theme resolution fails', () => {
         const result = resolveThemeRuntimeStartupThemes({
             themeProfiles: profileState,
@@ -225,7 +319,7 @@ describe('theme profile runtime', () => {
         }));
     });
 
-    it('updates both registered Unistyles themes on native when adaptive mode can switch visual themes later', () => {
+    it('updates only the visual native theme in adaptive mode; the OS observer applies the next mode', () => {
         const updateTheme = vi.fn();
         const setAdaptiveThemes = vi.fn();
         const setTheme = vi.fn();
@@ -247,7 +341,7 @@ describe('theme profile runtime', () => {
         });
 
         expect(updateTheme).toHaveBeenCalledWith('light', expect.any(Function));
-        expect(updateTheme).toHaveBeenCalledWith('dark', expect.any(Function));
+        expect(updateTheme).toHaveBeenCalledTimes(1);
         expect(setAdaptiveThemes).toHaveBeenCalledWith(false);
         expect(setTheme).toHaveBeenCalledWith('light');
         expect(setRootViewBackgroundColor).toHaveBeenCalledWith('#f8f6ef');
@@ -313,114 +407,5 @@ describe('theme profile runtime', () => {
         expect(finalDarkUpdater?.(registeredThemes.dark)).toBe(darkTheme);
     });
 
-    it('activates profiles through the theme transition path with forced animation', async () => {
-        const saveLocalSettings = vi.fn();
-        const run = vi.fn(async (mutation: () => void) => mutation());
-        onTestFinished(registerNativeThemePreferenceTransitionController({ run }));
 
-        await activateThemeProfile({
-            profileId: 'ocean',
-            forceAnimate: true,
-            reduceMotion: false,
-            systemTheme: 'light',
-            platform: 'ios',
-            loadLocalSettings: () => ({
-                themePreference: 'light',
-                themeProfiles: profileState,
-            }),
-            saveLocalSettings,
-        });
-
-        expect(run).toHaveBeenCalledOnce();
-        expect(saveLocalSettings).toHaveBeenCalledWith(expect.objectContaining({
-            themeProfiles: expect.objectContaining({
-                activeProfileIds: { light: 'ocean', dark: 'ocean' },
-            }),
-        }));
-    });
-
-    it('merges profile activation with the latest local settings inside the transition mutation', async () => {
-        let currentSettings: LocalSettings = {
-            ...localSettingsDefaults,
-            themePreference: 'light' as const,
-            themeProfiles: profileState,
-            uiFontScale: 1,
-        };
-        const saveLocalSettings = vi.fn((nextSettings: LocalSettings) => {
-            currentSettings = nextSettings;
-        });
-        const run = vi.fn(async (mutation: () => void) => {
-            currentSettings = { ...currentSettings, uiFontScale: 1.2, themePreference: 'dark',
-                themeProfiles: { activeProfileIds: { light: null, dark: null },
-                    profiles: [...profileState.profiles, ...pairedProfileState.profiles] } };
-            mutation();
-        });
-        onTestFinished(registerNativeThemePreferenceTransitionController({ run }));
-
-        await activateThemeProfile({
-            profileId: 'ocean',
-            forceAnimate: true,
-            reduceMotion: false,
-            systemTheme: 'light',
-            platform: 'ios',
-            loadLocalSettings: () => currentSettings,
-            saveLocalSettings,
-        });
-
-        expect(saveLocalSettings).toHaveBeenCalledWith(expect.objectContaining({
-            uiFontScale: 1.2,
-            themePreference: 'dark',
-            themeProfiles: expect.objectContaining({
-                activeProfileIds: { light: null, dark: 'ocean' },
-            }),
-        }));
-        expect(currentSettings.themeProfiles.profiles).toHaveLength(3);
-        expect(platformRuntime.setTheme).toHaveBeenLastCalledWith('dark');
-        expect(platformRuntime.setRootViewBackgroundColor).toHaveBeenLastCalledWith('#0a0a0a');
-        expect(platformRuntime.setStatusBarStyle).toHaveBeenLastCalledWith('light', true);
-    });
-
-    it('activates built-in presets without adding them to the custom profile collection', async () => {
-        const saveLocalSettings = vi.fn();
-
-        await activateThemeProfile({
-            profileId: 'premiumDark',
-            forceAnimate: true,
-            reduceMotion: false,
-            systemTheme: 'dark',
-            platform: 'ios',
-            loadLocalSettings: () => ({
-                themePreference: 'dark',
-                themeProfiles: { activeProfileIds: { light: null, dark: null }, profiles: [] },
-            }),
-            saveLocalSettings,
-        });
-
-        expect(saveLocalSettings).toHaveBeenCalledWith(expect.objectContaining({
-            themeProfiles: {
-                activeProfileIds: { light: null, dark: 'premiumDark' },
-                profiles: [],
-            },
-        }));
-    });
-
-    it('keeps reduced motion authoritative for forced profile activation', async () => {
-        const run = vi.fn(async (mutation: () => void) => mutation());
-        onTestFinished(registerNativeThemePreferenceTransitionController({ run }));
-
-        await activateThemeProfile({
-            profileId: 'ocean',
-            forceAnimate: true,
-            reduceMotion: true,
-            systemTheme: 'dark',
-            platform: 'ios',
-            loadLocalSettings: () => ({
-                themePreference: 'dark',
-                themeProfiles: profileState,
-            }),
-            saveLocalSettings: vi.fn(),
-        });
-
-        expect(run).not.toHaveBeenCalled();
-    });
 });

@@ -1,4 +1,7 @@
 import { InactiveAccountError } from "@/app/auth/accountStatus";
+import { AccountEncryptionMigrateSettingsHistoryInventoryPageSchema } from '@happier-dev/protocol/account/encryptionMigrate';
+import { AccountEncryptionMigrateTodosInventoryResponseSchema } from '@happier-dev/protocol/account/encryptionMigrate';
+import { readTaskAccountEncryptionInventoryInTx } from '@/app/todos/accountEncryptionMigration';
 import { DiscussionAccountEncryptionInventoryV1Schema } from '@happier-dev/protocol/discussions/accountEncryptionMigration';
 import { readDiscussionAccountEncryptionInventoryInTx, migrateDiscussionAccountEncryptionInTx,
     matchDiscussionAccountEncryptionMigrationPostStateInTx } from '@/app/discussions/accountEncryptionMigration';
@@ -7,7 +10,7 @@ import { type Fastify } from "../../types";
 import { z } from "zod/mini";
 import { afterTx, inReadSnapshot, inTx, transactionResult, type Tx } from "@/storage/inTx";
 import { readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
-import { AccountEncryptionMigrateRequestSchema, AccountEncryptionMigrateSuccessResponseSchema, AccountEncryptionMigrateBadRequestResponseSchema, AccountEncryptionMigrateForbiddenResponseSchema, AccountEncryptionMigrateNotFoundResponseSchema, AccountEncryptionMigrateConflictResponseSchema, AccountEncryptionMigrateInternalResponseSchema, AccountEncryptionMigrateAutomationsInventoryResponseSchema, AccountEncryptionMigrateInvalidParamsReasonSchema, AccountEncryptionMigrateTransitionPrepareRequestSchema, AccountEncryptionMigrateTransitionPrepareResponseSchema, AccountEncryptionMigrateTransitionAuthorizeRequestSchema, AccountEncryptionMigrateTransitionAuthorizeResponseSchema, AccountEncryptionMigrateCollectionInventoryPageRequestSchema, AccountEncryptionMigrateCollectionInventoryPageSchema, AccountEncryptionMigrateCollectionStageBatchRequestSchema, AccountEncryptionMigrateCollectionStageBatchResponseSchema, AccountEncryptionMigrateTransitionCancelRequestSchema, AccountEncryptionMigrateTransitionCancelResponseSchema, AccountEncryptionMigrateTransitionActivateRequestSchema, AccountEncryptionMigrateTransitionActivateResponseSchema, ACCOUNT_ENCRYPTION_MIGRATE_REQUEST_MAX_UTF8_BYTES, createAccountEncryptionMigrateProofSigningInputV1, createAccountEncryptionMigrateRequestBindingDigestV1, createAccountEncryptionMigrateTransitionAuthorizationBindingDigestV1, createAccountEncryptionMigrateTransitionAuthorizationProofSigningInputV1, type AccountEncryptionMigrateKeyProof, type AccountEncryptionMigrateRequest, type AccountEncryptionMigrateTransitionAuthorizeRequest } from '@happier-dev/protocol/account/encryptionMigrate';
+import { AccountEncryptionMigrateRequestSchema, AccountEncryptionMigrateSuccessResponseSchema, AccountEncryptionMigrateBadRequestResponseSchema, AccountEncryptionMigrateForbiddenResponseSchema, AccountEncryptionMigrateNotFoundResponseSchema, AccountEncryptionMigrateConflictResponseSchema, AccountEncryptionMigrateInternalResponseSchema, AccountEncryptionMigrateAutomationsInventoryResponseSchema, AccountEncryptionMigrateInvalidParamsReasonSchema, AccountEncryptionMigrateTransitionPrepareRequestSchema, AccountEncryptionMigrateTransitionPrepareResponseSchema, AccountEncryptionMigrateTransitionAuthorizeRequestSchema, AccountEncryptionMigrateTransitionAuthorizeResponseSchema, AccountEncryptionMigrateCollectionInventoryPageRequestSchema, AccountEncryptionMigrateCollectionInventoryPageSchema, AccountEncryptionMigrateCollectionStageBatchRequestSchema, AccountEncryptionMigrateCollectionStageBatchResponseSchema, AccountEncryptionMigrateTransitionCancelRequestSchema, AccountEncryptionMigrateTransitionCancelResponseSchema, AccountEncryptionMigrateTransitionActivateRequestSchema, AccountEncryptionMigrateTransitionActivateResponseSchema, ACCOUNT_ENCRYPTION_MIGRATE_REQUEST_MAX_UTF8_BYTES, createAccountEncryptionMigrationContinuationV1, createAccountEncryptionMigrateProofSigningInputV1, createAccountEncryptionMigrateRequestBindingDigestV1, createAccountEncryptionMigrateTransitionAuthorizationBindingDigestV1, createAccountEncryptionMigrateTransitionAuthorizationProofSigningInputV1, type AccountEncryptionMigrateKeyProof, type AccountEncryptionMigrateRequest, type AccountEncryptionMigrateTransitionAuthorizeRequest } from '@happier-dev/protocol/account/encryptionMigrate';
 import { ArtifactQuotaExceededV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { ReviewCommentAccountEncryptionMigrationInventoryResponseV1Schema } from '@happier-dev/protocol/reviews/comments/content';
 import { SessionOrganizationAccountEncryptionMigrationInventorySchema } from '@happier-dev/protocol/sessions/organization/accountEncryptionMigrationInventory';
@@ -30,6 +33,7 @@ import {
 import {
     matchAccountSettingsEncryptionMigrationPostStateInTx,
     migrateAccountSettingsEncryptionInTx,
+    readAccountSettingsEncryptionMigrationInventoryInTx,
 } from "@/app/accountSettings/migrateAccountSettingsEncryptionInTx";
 import { eventRouter } from "@/app/events/eventRouter";
 import { WorkflowRunAccessError } from "@/app/workflows/workflowRunAccess";
@@ -89,7 +93,7 @@ import {
     accountEncryptionMigrationReplayBindingsEqualV1,
     createAccountEncryptionMigrationReplayBindingV1,
 } from "@/app/encryption/accountEncryptionMigrationReplayBindingV1";
-import { consumePasswordMutationKeyChallengeInTx } from "@/app/auth/keyChallengeV2";
+import { consumePasswordMutationKeyChallengeInTx, readAccountContinuationProof } from "@/app/auth/keyChallengeV2";
 import {
     consumeAccountEncryptionFirstKeyExternalAuthProofInTx,
 } from "@/app/auth/accountEncryptionFirstKeyExternalAuthProof";
@@ -146,10 +150,19 @@ import { matchAccountFollowRulesAccountMigrationPostStateInTx, migrateAccountFol
 import { matchConfiguredAgentCatalogAccountMigrationPostStateInTx, migrateConfiguredAgentCatalogForAccountModeInTx } from '@/app/account/agents/configuredAgentRowsEncryptionMigration';
 import { matchMcpServerCatalogAccountMigrationPostStateInTx, migrateMcpServerCatalogForAccountModeInTx } from '@/app/account/mcp/serverCatalogEncryptionMigration';
 import { matchProviderConnectionsAccountMigrationPostStateInTx, migrateProviderConnectionsForAccountModeInTx } from '@/app/account/providers/providerConnectionsEncryptionMigration';
+import { migrateSavedSecretResourcesForAccountModeInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
+import { migrateAccountPrivateLabelsForModeInTx } from '@/app/encryption/accountPrivateLabelContent';
+import { registerAccountEncryptionPrivateLabelInventoryRoute } from "./registerAccountEncryptionPrivateLabelInventoryRoute";
+import { ManagedMachinePresetAccountEncryptionMigrationInventoryV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
+import {
+    migrateAccountManagedMachinePresetsForModeInTx,
+    readAccountManagedMachinePresetEncryptionMigrationInventoryInTx,
+} from '@/app/machines/managed/machinePresetService';
 import { matchRemoteHostCatalogAccountMigrationPostStateInTx, migrateRemoteHostCatalogForAccountModeInTx } from '@/app/account/remoteHosts/remoteHostRowsEncryptionMigration';
 import { matchNotificationChannelCatalogAccountMigrationPostStateInTx, migrateNotificationChannelCatalogForAccountModeInTx } from '@/app/account/notifications/channelRowsEncryptionMigration';
 import { matchConnectedPresentationAccountMigrationPostStateInTx, migrateConnectedPresentationForAccountModeInTx,
     matchConnectedAcknowledgementsAccountMigrationPostStateInTx, migrateConnectedAcknowledgementsForAccountModeInTx } from '@/app/account/connectedAccounts/presentationRowsEncryptionMigration';
+import { admitResponse } from '@/app/api/utils/enableSchemaValidation';
 
 const AccountEncryptionMigrationReplayHintSchema = z.strictObject({
         settingsVersion: z.number().check(z.int(), z.nonnegative()),
@@ -166,7 +179,7 @@ type VerifiedMigrationKeyProof = Readonly<{
 
 function verifyAccountEncryptionMigrationKeyProof(params: Readonly<{
     keyProof: AccountEncryptionMigrateKeyProof;
-    signingInput: Uint8Array;
+    signingInput: Uint8Array | null;
 }>): VerifiedMigrationKeyProof | null {
     let publicKeyBytes: Uint8Array;
     let signatureBytes: Uint8Array;
@@ -186,12 +199,10 @@ function verifyAccountEncryptionMigrationKeyProof(params: Readonly<{
     }
     if (
         publicKeyBytes.length !== tweetnacl.sign.publicKeyLength
-        || signatureBytes.length !== tweetnacl.sign.signatureLength
-        || !tweetnacl.sign.detached.verify(
-            params.signingInput,
-            signatureBytes,
-            publicKeyBytes,
-        )
+        || (params.signingInput !== null && (
+            signatureBytes.length !== tweetnacl.sign.signatureLength
+            || !tweetnacl.sign.detached.verify(params.signingInput, signatureBytes, publicKeyBytes)
+        ))
     ) {
         return null;
     }
@@ -224,6 +235,9 @@ function verifyMigrationKeyProof(params: Readonly<{
 }>): VerifiedMigrationKeyProof | null {
     const keyProof = params.request.keyProof;
     if (!keyProof) return null;
+    // ML-DSA authorization is checked by the challenge owner before a new
+    // mutation. In an exact durable replay this only reads the stored binding.
+    if ("proofSuite" in keyProof) return verifyAccountEncryptionMigrationKeyProof({ keyProof, signingInput: null });
     let signingInput: Uint8Array;
     try {
         signingInput = createAccountEncryptionMigrateProofSigningInputV1({
@@ -312,7 +326,8 @@ class AccountEncryptionMigrationDomainRejectedError extends Error {
             | "profile_rows"
             | "workspace_execution_config"
             | "project_rows"
-            | "project_trust",
+            | "project_trust"
+            | "saved_secret_resources",
         readonly status:
             | "not_empty"
             | "migration_incomplete"
@@ -404,6 +419,28 @@ function accountEncryptionTransitionModePolicyFailure(
     }
     return null;
 }
+
+async function readMigrationAccountContinuationProof(params: Readonly<{
+    tx: Tx;
+    env: NodeJS.ProcessEnv;
+    accountId: string;
+    requestDigest: string;
+    keyProof: Extract<AccountEncryptionMigrateKeyProof, { proofSuite: "ml-dsa-65" }>;
+    pqSigningPublicKey: Uint8Array;
+}>) {
+    const proof = await readAccountContinuationProof({
+        reader: params.tx, env: params.env,
+        challengeId: params.keyProof.challengeId,
+        expectedAccountId: params.accountId,
+        operation: createAccountEncryptionMigrationContinuationV1(params.requestDigest),
+        credentialKind: "account", proofSuite: params.keyProof.proofSuite,
+        locator: privacyKit.decodeBase64(params.keyProof.publicKey),
+        signature: privacyKit.decodeBase64(params.keyProof.signature),
+    });
+    return proof && await proof.verify(params.pqSigningPublicKey) ? proof : null;
+}
+
+class MigrationAccountProofRejected extends Error {}
 
 async function authorizeAccountEncryptionTransitionFromHttpRequestInTx(
     params: Readonly<{
@@ -524,6 +561,36 @@ async function authorizeAccountEncryptionTransitionFromHttpRequestInTx(
 }
 
 export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
+    registerAccountEncryptionPrivateLabelInventoryRoute(app);
+    app.get('/v1/account/encryption/migrate/todos/inventory', {
+        preHandler: [app.authenticate, requirePresentUser],
+        schema: { response: { 200: AccountEncryptionMigrateTodosInventoryResponseSchema, 403: PresentUserRequiredResponseSchema } },
+    }, async (request, reply) => reply.send(await inReadSnapshot(tx => readTaskAccountEncryptionInventoryInTx(tx, request.userId))));
+    app.get('/v1/account/encryption/migrate/settings-history/inventory', {
+        preHandler: [app.authenticate, requirePresentUser],
+        schema: {
+            querystring: z.strictObject({ beforeVersion: z.optional(z.coerce.number().check(z.int(), z.nonnegative())) }),
+            response: {
+                200: AccountEncryptionMigrateSettingsHistoryInventoryPageSchema,
+                400: AccountEncryptionMigrateBadRequestResponseSchema,
+                403: PresentUserRequiredResponseSchema,
+                500: AccountEncryptionMigrateInternalResponseSchema,
+            },
+        },
+    }, async (request, reply) => {
+        try {
+            const inventory = await inReadSnapshot(tx => readAccountSettingsEncryptionMigrationInventoryInTx({
+                tx, accountId: request.userId, beforeVersion: request.query.beforeVersion,
+            }));
+            if (inventory.status === 'ready') return reply.send(inventory.page);
+            if (inventory.status === 'migration_too_large') return reply.code(400).send({ error: 'migration_too_large' });
+            return reply.code(400).send({ error: 'invalid-params',
+                reason: AccountEncryptionMigrateInvalidParamsReasonSchema.def.entries.migration_inventory_changed });
+        } catch (error) {
+            if (error instanceof InactiveAccountError) throw error;
+            return reply.code(500).send({ error: 'internal' });
+        }
+    });
     app.get('/v1/account/encryption/migrate/discussions/inventory', {
         preHandler: [app.authenticate, requirePresentUser],
         schema: { response: { 200: DiscussionAccountEncryptionInventoryV1Schema, 403: PresentUserRequiredResponseSchema } },
@@ -546,6 +613,15 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
             return reply.code(500).send({ error: "internal" });
         }
     });
+    app.get('/v1/account/encryption/migrate/managed-machine-presets/inventory', {
+        preHandler: [app.authenticate, requirePresentUser],
+        schema: { response: {
+            200: ManagedMachinePresetAccountEncryptionMigrationInventoryV1Schema,
+            403: PresentUserRequiredResponseSchema,
+        } },
+    }, async (request, reply) => reply.send(await inReadSnapshot(tx =>
+        readAccountManagedMachinePresetEncryptionMigrationInventoryInTx(tx, { accountId: request.userId }),
+    )));
     app.get(
         "/v1/account/encryption/migrate/review-comments/inventory",
         {
@@ -918,6 +994,9 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
             workspaceExecutionConfig,
             projectRows,
             projectTrust,
+            savedSecretResources,
+            managedMachinePresets,
+            privateLabels,
         } = migrationRequest;
         const workspace = migrationRequest.workspace ?? { action: "assert_empty" as const };
 
@@ -1114,6 +1193,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                                 replayRequest.expectedSettingsVersion,
                             replacementContent:
                                 replayRequest.settingsContent,
+                            history: replayRequest.settingsHistory,
                         });
                     const connectedServicesPostState =
                         await matchConnectedServicesAccountEncryptionMigrationPostStateInTx({
@@ -1160,6 +1240,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                     const discussionsPostState = await matchDiscussionAccountEncryptionMigrationPostStateInTx(tx, {
                         accountId: userId, toMode, directive: replayRequest.discussions,
                         preparedAttachments: preparedDiscussionAttachments,
+                        managedTasks: todosPostState.status === 'matched' ? todosPostState.managedTasks : undefined,
                     });
                     const sessionsPostState =
                         await matchSessionAccountEncryptionMigrationPostStateInTx({
@@ -1344,7 +1425,11 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                     return { type: "internal-error" as const };
                 }
                 const pluginSettingsBlockTransition =
-                    pluginSettingsCensus.status === "nonempty";
+                    pluginSettingsCensus.status === "nonempty"
+                    && pluginSettingsCensus.declarativeSettings;
+                // History is transitionable Settings work, verified and rewritten
+                // by the same Settings owner below. The empty-only PATCH still
+                // uses the complete census because it carries no replacements.
                 // A plugin-owned payload that this coordinator cannot rewrite
                 // blocks the complete Account transition before domain writers.
                 if (pluginDataBlocksTransition) {
@@ -1448,18 +1533,30 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                             reason: AccountEncryptionMigrateInvalidParamsReasonSchema.def.entries.restore_required,
                         };
                     }
-                    publicKeyHexUpdate =
-                        verifiedKeyProof.publicKeyHex;
-                    contentKeyBinding =
-                        verifiedKeyProof.contentKeyBinding;
+                    publicKeyHexUpdate = verifiedKeyProof.publicKeyHex;
+                    contentKeyBinding = verifiedKeyProof.contentKeyBinding;
                 }
 
-                const protocolRequestDigest =
-                    createAccountEncryptionMigrateRequestBindingDigestV1({
-                        request: migrationRequest,
-                        accountId: userId,
-                        sourceMode: currentMode,
+                const protocolRequestDigest = createAccountEncryptionMigrateRequestBindingDigestV1({
+                    request: migrationRequest, accountId: userId, sourceMode: currentMode,
+                });
+                let migrationProof: Awaited<ReturnType<typeof readMigrationAccountContinuationProof>> = null;
+                if (toMode === "e2ee") {
+                    const { pqSigningPublicKey } = await tx.account.findUniqueOrThrow({
+                        where: { id: userId }, select: { pqSigningPublicKey: true },
                     });
+                    if (pqSigningPublicKey !== null) {
+                        if (!keyProof || !("proofSuite" in keyProof)) return { type: "invalid-params" as const };
+                        migrationProof = await readMigrationAccountContinuationProof({
+                            tx, accountId: userId, requestDigest: protocolRequestDigest,
+                            keyProof, pqSigningPublicKey, env: requestHomeEnv,
+                        });
+                        if (!migrationProof) return { type: "invalid-params" as const };
+                    } else if (keyProof && "proofSuite" in keyProof) {
+                        return { type: "invalid-params" as const };
+                    }
+                }
+
                 const accountEncryptionMigrationReplayBinding =
                     createAccountEncryptionMigrationReplayBindingV1({
                         accountId: userId,
@@ -1569,6 +1666,8 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                         };
                     }
                 }
+
+                if (migrationProof && !await migrationProof.consumeInTx(tx)) throw new MigrationAccountProofRejected();
 
                 const authoringMemoryMigration = await migrateAuthoringMemoryForAccountModeInTx(tx, {
                     accountId: userId, toMode, directive: authoringMemory,
@@ -1748,6 +1847,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                         toMode,
                         expectedSettingsVersion,
                         replacementContent: settingsContent,
+                        history: migrationRequest.settingsHistory,
                     });
                 if (settingsMigration.status !== "applied") {
                     // Sessions may already have been rewritten. A normal
@@ -1783,6 +1883,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                         toMode,
                         directive: todos,
                         namespace: 'todo',
+                        ownerContentPublicKeyFingerprint: contentKeyBinding?.contentPublicKeyFingerprint,
                     });
                 if (todoMigration.status !== "applied") {
                     throw new AccountEncryptionMigrationDomainRejectedError(
@@ -1815,6 +1916,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                 const discussionMigration = await migrateDiscussionAccountEncryptionInTx(tx, {
                     accountId: userId, fromMode: currentMode, toMode, directive: discussions,
                     preparedAttachments: preparedDiscussionAttachments,
+                    managedTasks: todoMigration.managedTasks,
                 });
                 if (discussionMigration.status !== 'applied') {
                     throw new AccountEncryptionMigrationDomainRejectedError('discussions', discussionMigration.status);
@@ -1833,6 +1935,43 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                         "connected_services",
                         connectedServicesMigration.status,
                     );
+                }
+
+                // Saved Secrets the Account owns with no grants (including the
+                // records holding converted Connected Account keys) reseal in
+                // this transaction, atomically with the credential reseal above.
+                const savedSecretResourcesMigration = await migrateSavedSecretResourcesForAccountModeInTx(tx, {
+                    accountId: userId, fromMode: currentMode, toMode,
+                    ownerContentPublicKeyFingerprint: contentKeyBinding?.contentPublicKeyFingerprint ?? null,
+                    directive: savedSecretResources,
+                });
+                if (savedSecretResourcesMigration.status !== "applied") {
+                    throw new AccountEncryptionMigrationDomainRejectedError("saved_secret_resources", savedSecretResourcesMigration.status);
+                }
+
+                const managedMachinePresetsMigration = await migrateAccountManagedMachinePresetsForModeInTx(tx, {
+                    accountId: userId,
+                    fromMode: currentMode,
+                    toMode,
+                    ownerContentPublicKeyFingerprint: contentKeyBinding?.contentPublicKeyFingerprint ?? null,
+                    directive: managedMachinePresets,
+                });
+                if (managedMachinePresetsMigration.status !== 'applied') {
+                    throw new AccountEncryptionMigrationDomainRejectedError(
+                        'managed_machine_presets',
+                        managedMachinePresetsMigration.status,
+                    );
+                }
+
+                const privateLabelsMigration = await migrateAccountPrivateLabelsForModeInTx(tx, {
+                    accountId: userId,
+                    fromMode: currentMode,
+                    toMode,
+                    ownerContentPublicKeyFingerprint: contentKeyBinding?.contentPublicKeyFingerprint ?? null,
+                    directive: privateLabels,
+                });
+                if (privateLabelsMigration.status !== "applied") {
+                    throw new AccountEncryptionMigrationDomainRejectedError("private_labels", privateLabelsMigration.status);
                 }
 
                 const automationMigration =
@@ -2032,7 +2171,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
             // Activation has committed. A failed physical delete retains exact retry custody, not a failed mode change.
             await cleanupRejectedArtifactBlobUploads(userId).catch(error => request.log.error({ err: error }, 'Artifact conversion cleanup retained for retry'));
             await cleanupRejectedDiscussionAttachmentUploads(userId).catch(error => request.log.error({ err: error }, 'Discussion conversion cleanup retained for retry'));
-            return reply.send(AccountEncryptionMigrateSuccessResponseSchema.parse({
+            return reply.send(admitResponse(AccountEncryptionMigrateSuccessResponseSchema, {
                 success: true,
                 mode: result.mode,
                 accountVersion: result.accountVersion,
@@ -2061,6 +2200,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                     : {}),
             }));
         } catch (error) {
+            if (error instanceof MigrationAccountProofRejected) return reply.code(400).send({ error: "invalid-params" });
             if (error instanceof InactiveAccountError) throw error;
             if (
                 error
@@ -2180,8 +2320,10 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                         error: "plugin_collections_not_empty",
                     });
                 }
+                // An assert-empty partition can become populated before the conversion acquires the Account fence.
                 return reply.code(400).send({
-                    error: "artifacts_not_empty",
+                    error: "invalid-params",
+                    reason: AccountEncryptionMigrateInvalidParamsReasonSchema.def.entries.migration_inventory_changed,
                 });
             }
             if (

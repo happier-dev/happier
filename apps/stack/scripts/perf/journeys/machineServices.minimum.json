@@ -1,0 +1,83 @@
+{
+  "basis": "Machine Services tab (/machines/:id?tab=services) on one online Machine after fresh route push; static code-split chunks excluded.",
+  "responseBytes": "decodedBytes",
+  "operations": [
+    {
+      "id": "machine-row",
+      "consumer": "MachinePageScreen / MachinePageHeader (useMachinePageTarget)",
+      "reason": "feature",
+      "why": "Read the Machine row metadata and daemonState once for page frame and header.",
+      "http": [
+        { "endpoint": "POST /v1/machines/read-batch", "count": 1, "bytes": 16384 }
+      ]
+    },
+    {
+      "id": "managed-binding",
+      "consumer": "ManagedMachinePageHeader / MachineServicesHubTab (useManagedEnrolledMachine)",
+      "reason": "feature",
+      "why": "Read managed binding for header identity and Always-On power provider.",
+      "http": [
+        { "endpoint": "POST /v1/machines/managed/actions/list", "count": 1, "bytes": 4096 }
+      ]
+    },
+    {
+      "id": "deployment-roles",
+      "consumer": "MachinePageHeader & MachineServicesTab (useMachineDeploymentRoles)",
+      "reason": "feature",
+      "why": "Read deployment roles for header facts and the Deployment Roles section.",
+      "http": [
+        { "endpoint": "GET /v1/deployments/machine-references", "count": 1, "bytes": 4096 }
+      ]
+    },
+    {
+      "id": "header-open-terminal",
+      "consumer": "MachinePageHeader (useMachineShellAvailability)",
+      "reason": "security",
+      "why": "Check requester-admitted shell availability and cwd for the visible Open terminal header button.",
+      "http": [
+        { "endpoint": "POST /v1/actions/machines.terminal.list/execution-authorization", "count": 1, "bytes": 4096 },
+        { "endpoint": "POST /v1/actions/machines.terminal.list", "count": 1, "bytes": 12288 }
+      ]
+    },
+    {
+      "id": "services-list",
+      "consumer": "MachineServicesTab (useMachineServicesList)",
+      "reason": "feature",
+      "why": "Authorize and follow the live services list for this Machine.",
+      "http": [
+        { "endpoint": "POST /v1/actions/machines.services.list/execution-authorization", "count": 1, "bytes": 4096 }
+      ],
+      "rpc": [
+        { "endpoint": "RPC daemon.plugins.ui.hostResource.follow", "count": 1, "bytes": 8192 }
+      ]
+    },
+    {
+      "id": "services-always-on-plan",
+      "consumer": "MachineLookedAfterBySection (useAlwaysOnLookAfter -> useAccountPlan)",
+      "reason": "feature",
+      "why": "Read Account plan limits and Always-On pricing for the visible Looked after by section.",
+      "http": [
+        { "endpoint": "GET /v1/account/plan", "count": 1, "bytes": 4096 }
+      ]
+    },
+    {
+      "id": "services-scheduled",
+      "consumer": "MachineScheduledTab (machineScheduledStore)",
+      "reason": "feature",
+      "why": "Read and watch scheduled jobs for the visible Scheduled section.",
+      "rpc": [
+        { "endpoint": "RPC machines.scheduled.list", "count": 1, "bytes": 8192 },
+        { "endpoint": "RPC machines.scheduled.watch", "count": 1, "bytes": 4096 }
+      ]
+    },
+    {
+      "id": "services-automations",
+      "consumer": "SubjectTriggersSection",
+      "reason": "feature",
+      "why": "Query automations targeting this Machine for the visible Automations section.",
+      "http": [
+        { "endpoint": "POST /v3/automations/query", "count": 1, "bytes": 4096 }
+      ]
+    }
+  ]
+}

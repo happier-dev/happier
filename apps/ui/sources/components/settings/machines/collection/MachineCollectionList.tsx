@@ -1,7 +1,10 @@
+import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import * as React from 'react';
-import type { Pressable } from 'react-native';
-import { useMachineCollection } from './useMachineCollection';
-import { useGlobalSearchParams, usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { resolveMachineKindGlyph } from '@/components/machines/machineKindGlyph';
+import { useThisComputerMachineId } from '@/components/machines/add/useMachineAddPaths';
+import { View, type Pressable } from 'react-native';
+import { useMachineCollection, useMachineCollectionPresenceRows, useMachineCollectionRowPresence } from './useMachineCollection';
+import { useGlobalSearchParams, useOpenAppSection, usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { MachineCliGlyphs } from '@/components/sessions/new/components/MachineCliGlyphs';
@@ -10,9 +13,13 @@ import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
 import { SelectionTiles } from '@/components/ui/forms/SelectionTiles';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { DisclosureCaret } from '@/components/ui/lists/DisclosureCaret';
 import { Item } from '@/components/ui/lists/Item';
+import { MachineFleetUpdatesEntry } from '@/components/machines/updates/MachineFleetUpdatesEntry';
+import { machineFleetPageHref } from '@/components/machines/page/machinePageHref';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
+import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { t } from '@/text';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
@@ -20,62 +27,51 @@ import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { useMachinesSettingsViewModel, type MachinesSettingsViewModel } from '../machinesSettingsViewModel';
-import { useActiveActionOperations } from '@/sync/domains/actionOperations/useActionOperations';
-import { readManagedInstallationPrompt } from '../managed/managedCreationPresentation';
+import { useActiveMachinePresetCount } from '../managed/useMachinePresets';
+import { useMachinePoolProjections } from '@/sync/engine/machines/useMachinePoolProjections';
 import { MachinePoolsSection } from '../sections/MachinePoolsSection';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
 import {
     MACHINES_ADD_ROUTE,
     MACHINES_THIS_COMPUTER_ROUTE,
+    filterMachineCollection,
     isMachineCollectionRowSelected,
     machineCollectionHref,
-    managedMachineConsentKey,
     machineCollectionRowKey,
     machinesIndexHref,
     partitionMachineCollectionRailRows,
     resolveSelectedMachineCollectionKey,
     type MachineCollectionRow,
     type MachineCollectionSection,
-    type MachinePresetCollectionSection,
 } from './machineCollectionModel';
 import { recordMachineCollectionVisit, readLastVisitedMachine } from './machineCollectionVisit';
 import { useMachineAddOptions, type MachineAddOption } from './useMachineAddOptions';
 import { useMachineAddDraftRow } from '@/components/machines/add/useMachineAddFlow';
-import { CollectionDraftRow, CollectionList, CollectionListGroupLabel, CollectionSkeletonRows, collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
+import { COLLECTION_LIST_SEARCH_THRESHOLD, CollectionDraftRow, CollectionList, CollectionListGroupLabel, CollectionRowOrder, CollectionSkeletonRows, collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
 import { CollectionIndexRow } from '@/components/ui/lists/collection/CollectionIndexRow';
 import { useRevealSelectedRow } from '@/components/ui/lists/collection/useRevealSelectedRow';
-import { HappierCollectionListMark } from '@happier-dev/plugin-ui/presentation';
-import { StatusDot } from '@/components/ui/status/StatusDot';
+import { HAPPIER_COLLECTION_LIST_METRICS, HappierCollectionListMark } from '@happier-dev/plugin-ui/presentation';
+import { NearViewportWindow } from '@/components/widgets/NearViewportWindow';
+import { InlineStatus } from '@/components/ui/status/InlineStatus';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { Modal } from '@/modal';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
-import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
-import type { MachinePresetQueryState } from '../managed/useMachinePresets';
-import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { ManagedMachineReadApprovalNotice } from '../managed/ManagedMachineReadApprovalNotice';
-import { useTeamsDirectory } from '@/hooks/teams/useTeamsDirectory';
-import { useTeamBinding } from '@/hooks/teams/useTeamBinding';
-import { MANAGED_PROVISIONER_MARK_SIZE, ManagedPresetMark } from '@/components/settings/machines/managed/useManagedProvisionerPresentation';
 import { useMachinesDoor } from '@/components/machines/page/machinesDoor';
 import { useMachineResourceFleetAttention } from '@/sync/domains/machines/resources/useMachineResourceFleetAttention';
-import { MachineListRowSummary } from '@/components/machines/summary/MachineListRowSummary';
-import { useMachineResourceLiveDemand } from '@/sync/domains/machines/resources/useMachineResourceLiveDemand';
+import { MachineEnrollmentRecoveryLine, MachineListRowSummary, useMachineRowNeedsAttention } from '@/components/machines/summary/MachineListRowSummary';
+import { MachineResourceLiveDemand } from '@/sync/domains/machines/resources/useMachineResourceLiveDemand';
+import { useThisComputerServiceSummary } from '../localControl/useThisComputerServiceSummary';
 
-/** The collection offers a search field only once it no longer fits at a glance. */
-const SEARCH_THRESHOLD = 8;
+const FIRST_READ = Object.freeze({ kind: 'loading' } as const);
+
+/** The collection offers a search field only once it no longer fits at a glance (the one list threshold). */
+const SEARCH_THRESHOLD = COLLECTION_LIST_SEARCH_THRESHOLD;
 
 /** The directory batches known owners; an owner beyond its current page uses the same exact Team reader as detail. */
-function MachinePresetTeamCollectionRow(props: Readonly<{
-    serverId: string; teamId: string; knownName?: string; render: (audience: string) => React.ReactElement;
-}>) {
-    const binding = useTeamBinding(props.serverId, props.knownName ? '' : props.teamId);
-    const state = binding.kind === 'bound' ? binding.state : null;
-    const name = props.knownName ?? (state?.kind === 'ready' && state.team.capabilities.viewTeam ? state.team.name
-        : state?.kind === 'unavailable' ? t('common.unavailable') : t('common.loading'));
-    return props.render(name);
-}
-
 function readParam(value: string | string[] | undefined): string | null {
     const raw = Array.isArray(value) ? value[0] : value;
     const trimmed = typeof raw === 'string' ? raw.trim() : '';
@@ -100,9 +96,19 @@ export const AddMachineMenu = React.memo(function AddMachineMenu(props: Readonly
     options: readonly MachineAddOption[];
     /** Beside a detail, an option inside the collection replaces the open detail. */
     replaceInCollection: boolean;
+    /** Receives the menu's opener, so a main screen's bar "+" opens the same menu as this "+". */
+    openerRef?: React.MutableRefObject<(() => void) | null>;
 }>) {
     const router = useRouter();
     const [open, setOpen] = React.useState(false);
+    const openerRef = props.openerRef;
+    const available = props.options.length > 0;
+    usePublishPageCreateAction(available ? { label: t('settings.addMachine'), testID: 'settings.machines.addMenu', onPress: () => setOpen(true) } : null);
+    React.useEffect(() => {
+        if (!openerRef || !available) return;
+        openerRef.current = () => setOpen(true);
+        return () => { openerRef.current = null; };
+    }, [available, openerRef]);
     const items = React.useMemo((): ReadonlyArray<DropdownMenuItem> => props.options.map((option) => ({
         id: option.id,
         title: option.title,
@@ -130,6 +136,7 @@ export const AddMachineMenu = React.memo(function AddMachineMenu(props: Readonly
             trigger={({ toggle }) => (
                 <IconButton
                     testID="settings.machines.addMenu.trigger"
+                    shortcutCommandId="session.new"
                     iconName="plus"
                     accessibilityLabel={t('settings.addMachine')}
                     tooltip={t('settings.addMachine')}
@@ -171,18 +178,146 @@ export const MachineAddOptionTiles = React.memo(function MachineAddOptionTiles(p
 });
 
 /**
+ * One machine's row. Memoized on its (key-stable) row so a single Machine's change re-renders one row, not
+ * the column; `selected` and the open callback are the only other inputs.
+ */
+const MachineListRow = React.memo(function MachineListRow(props: Readonly<{
+    row: MachineCollectionRow;
+    rail: boolean;
+    selected: boolean;
+    selectedRef: React.Ref<React.ComponentRef<typeof Pressable>> | undefined;
+    onOpen: (row: MachineCollectionRow) => void;
+}>) {
+    const { theme } = useUnistyles();
+    const { rail, selected, selectedRef, onOpen } = props;
+    const row = useMachineCollectionRowPresence(props.row);
+    const thisComputerMachineId = useThisComputerMachineId();
+    const isThisComputer = (row.kind === 'machine' ? row.machineId : row.enrolledMachineId) === thisComputerMachineId;
+    const summaryRef = React.useRef<View>(null);
+    const quietWord = row.reason ?? row.presenceWord ?? row.ownership;
+    // The rail's one word: a native word (Asleep) as the presence owner says it; a machine that is simply offline
+    // says Offline, its last-seen time staying in the accessible name and on its page.
+    const railWord = row.reason ?? (row.kind === 'managed' || row.presenceSource?.managedPresence ? row.presenceWord
+        : row.fleetPresence?.online === false ? t('machineDetailPage.offline') : row.presenceWord) ?? row.ownership;
+    // Show required enrollment recovery independently of live resources and presence.
+    const needsAttention = useMachineRowNeedsAttention(row.serverId, row.kind === 'machine' ? row.machineId : '');
+    const liveSummary = !row.enrollmentRecovery && row.kind === 'machine' && row.online && needsAttention;
+    return (
+        rail ? (
+            // One line (lab m-defaults rail): the name, then its one word at the row's end. A machine whose live summary
+            // is shown keeps that summary on the line beneath; the host and platform stay in the accessible name.
+            <Item
+                rowRole="catalogRow"
+                key={machineCollectionRowKey(row)}
+                testID={row.kind === 'managed' ? `settings.machines.managed.${row.serverId}.${row.managedId}` : `settings.machines.row.${row.serverId}.${row.machineId}`}
+                title={row.titleParts.name}
+                titleQualifier={row.titleParts.hint}
+                // One line with or without a qualifier: a wrapping name ("Docker container") drew under its end word.
+                titleLines={1}
+                detail={liveSummary ? undefined : railWord ?? undefined}
+                subtitle={row.enrollmentRecovery ? <MachineEnrollmentRecoveryLine /> : liveSummary ? (
+                    <MachineResourceLiveDemand
+                        machineKeys={[{ serverId: row.serverId, machineId: row.machineId }]}
+                        detail="summary" enabled viewportRef={summaryRef}>
+                    {measure => <View ref={summaryRef} collapsable={false} onLayout={measure} style={railRowStyles.line}>
+                        <MachineListRowSummary
+                            testID={`settings.machines.row.${row.serverId}.${row.machineId}.summary`}
+                            serverId={row.serverId}
+                            machineId={row.machineId}
+                            online={row.online}
+                            quietWord={quietWord}
+                        />
+                    </View>}
+                    </MachineResourceLiveDemand>
+                ) : undefined}
+                accessibilityLabel={[row.title, statusLine(row, true),
+                    row.enrollmentRecovery ? t('machineDetailPage.recovery.enrollmentRequired') : null].filter(Boolean).join(', ')}
+                icon={(
+                    <HappierCollectionListMark rowRole="catalogRow">
+                        <Icon name={resolveMachineKindGlyph({ isThisComputer, platform: row.platform })} size={20} color={theme.colors.text.secondary} />
+                    </HappierCollectionListMark>
+                )}
+                selected={selected}
+                pressableRef={selected ? selectedRef : undefined}
+                density="compact"
+                showChevron={false}
+                pressableStyle={collectionListStyles.row}
+                onPress={() => onOpen(row)}
+            />
+        ) : (
+            <Item
+                rowRole="catalogRow"
+                key={machineCollectionRowKey(row)}
+                testID={row.kind === 'managed' ? `settings.machines.managed.${row.serverId}.${row.managedId}` : `settings.machines.row.${row.serverId}.${row.machineId}`}
+                title={row.title}
+                // A Machine's presence is its state line through the one inline Status (UI refinements 2026-11-15 08:57Z).
+                subtitle={row.kind === 'managed' ? statusLine(row, !rail) : (
+                    <InlineStatus
+                        testID={`settings.machines.row.${row.serverId}.${row.machineId}.presence`}
+                        tone={row.online ? 'success' : 'muted'}
+                        label={statusLine(row, !rail)}
+                    />
+                )}
+                subtitleAccessory={rail || row.kind === 'managed' ? undefined : (
+                    <MachineCliGlyphs machineId={row.machineId} serverId={row.serverId} isOnline={row.online} />
+                )}
+                icon={(
+                    <HappierCollectionListMark rowRole="catalogRow">
+                        <Icon name={resolveMachineKindGlyph({ isThisComputer, platform: row.platform })} size={20} color={theme.colors.text.secondary} />
+                    </HappierCollectionListMark>
+                )}
+                selected={rail ? selected : undefined}
+                density={rail ? 'compact' : undefined}
+                showChevron={!rail}
+                pressableStyle={rail ? collectionListStyles.row : undefined}
+                onPress={() => onOpen(row)}
+            />
+        )
+    );
+});
+
+/**
  * The Machines collection: this computer (desktop app), the machines of each Home the app shows, then
  * their machine pools. `rail` is the narrow list beside the open detail; `page` is the same list as
  * page sections where no rail shows. Selection comes from the route.
  */
+const EMPTY_COLLECTION_GROUPS: MachinesSettingsViewModel['visibleMachineGroups'] = Object.freeze([]);
+const EMPTY_MANAGED_BY_SERVER: Readonly<Record<string, never>> = Object.freeze({});
+
+/** Rail-only All machines row: subscribes to fleet attention only when the rail is mounted, never in configuration/page variants. */
+const RailAllMachinesRow = React.memo(function RailAllMachinesRow(props: Readonly<{
+    selected: boolean;
+    onPress: () => void;
+}>) {
+    const fleetAttention = useMachineResourceFleetAttention();
+    const fleetLookCount = React.useMemo(() => new Set([
+        ...fleetAttention.needsYou.map(key => JSON.stringify([key.serverId ?? null, key.machineId])),
+        ...fleetAttention.look.map(entry => entry.machineKey),
+        // The same machines the Overview's sentence counts: failing services need a look too (TH MB-2).
+        ...fleetAttention.failingServices,
+    ]).size, [fleetAttention]);
+    return (
+        <CollectionIndexRow
+            testID="settings.machines.rail.all"
+            detail={fleetLookCount > 0 ? t('machineAttention.listNeedLook', { count: fleetLookCount }) : undefined}
+            selected={props.selected}
+            onPress={props.onPress}
+        />
+    );
+});
+
 export const MachineCollectionList = React.memo(function MachineCollectionList(props: Readonly<{
     /**
-     * `configuration`: only the collection's configuration (defaults, this computer, pools, recipes) and its
+     * `configuration`: only the collection's configuration (defaults, this computer, pools, presets) and its
      * read notices, under All machines where no list stands beside it; All machines lists the machines.
      */
     variant: 'rail' | 'page' | 'configuration';
     viewModel: MachinesSettingsViewModel;
     addOptions: readonly MachineAddOption[];
+    /** Optional pre-built collection shared from `AllMachinesIndex` to avoid duplicate `useMachineCollection` work. */
+    collection?: ReturnType<typeof useMachineCollection>;
+    /** Optional pre-read pool projections shared from parent to avoid duplicate `useMachinePoolProjections` work. */
+    poolProjections?: ReturnType<typeof useMachinePoolProjections>;
 }>) {
     const { theme } = useUnistyles();
     const router = useRouter();
@@ -194,159 +329,70 @@ export const MachineCollectionList = React.memo(function MachineCollectionList(p
     // Rows stay in the door the list stands in; configuration rows always open in Settings (MPG-2).
     const door = useMachinesDoor();
     const doorRoot = machinesIndexHref(door);
-    // "2 need a look" on the All machines row (lab `R`): machines that need you or are worth a look, from the fleet projection.
-    const fleetAttention = useMachineResourceFleetAttention();
-    const fleetLookCount = React.useMemo(() => new Set([
-        ...fleetAttention.needsYou.map(key => JSON.stringify([key.serverId ?? null, key.machineId])),
-        ...fleetAttention.look.map(entry => entry.machineKey),
-    ]).size, [fleetAttention]);
     const onDetailRoute = pathname === doorRoot || pathname.startsWith(`${doorRoot}/`);
     const replaceConfiguration = rail && onDetailRoute && door === 'settings';
+    // The fleet pages are the Machines destination's (RULING 11-14 20:24Z): from Settings → Machines they open as that
+    // section, so their shell column is Machines; inside the rail door they open in place like any row.
+    const openSection = useOpenAppSection();
+    const openFleetPage = (page: 'updates' | 'activity' | 'presets') => door === 'settings'
+        ? openSection(machineFleetPageHref(page))
+        : openHref(router, machineFleetPageHref(page), replaceConfiguration, `MachineCollectionList.${page}`);
+    const presetCount = useActiveMachinePresetCount(viewModel.visibleServerIds);
     const selectedKey = rail ? resolveSelectedMachineCollectionKey(pathname, { serverId: readParam(params.serverId) }) : null;
 
     const [query, setQuery] = React.useState(() => readLastVisitedMachine()?.query ?? '');
-    const unfiltered = useMachineCollection({
+    const ownCollection = useMachineCollection(props.collection ? {
+        groups: EMPTY_COLLECTION_GROUPS,
+        groupedByHome: false,
+        managedByServerId: EMPTY_MANAGED_BY_SERVER,
+        managedFirstAnswerPending: false,
+    } : {
         groups: viewModel.visibleMachineGroups,
         groupedByHome: viewModel.showMachinesGroupedByServer,
         managedByServerId: viewModel.managedByServerId,
-        presetsByServerId: viewModel.presetsByServerId,
+        managedFirstAnswerPending: viewModel.managedFirstAnswerPending,
     });
+    const unfiltered = props.collection ?? ownCollection;
     const total = unfiltered.count;
     const searchable = total > SEARCH_THRESHOLD;
-    const teamServerIds = React.useMemo(() => Object.entries(viewModel.presetsByServerId ?? {})
-        .filter(([, presets]) => presets.some(preset => preset.owner.kind === 'team')).map(([serverId]) => serverId), [viewModel.presetsByServerId]);
-    const teams = useTeamsDirectory({ serverIds: teamServerIds, enabled: teamServerIds.length > 0, archived: 'all' });
-    const teamNamesByServerId = React.useMemo(() => {
-        const names: Record<string, Record<string, string>> = {};
-        for (const row of [...teams.rows, ...teams.archivedRows]) (names[row.address.serverId] ??= {})[row.team.id] = row.team.name;
-        return names;
-    }, [teams.rows, teams.archivedRows]);
-    // A creation waiting on the user's consent says so on its row; its page asks the question.
-    const activeOperations = useActiveActionOperations();
-    const awaitingConsentKey = activeOperations.flatMap(operation => {
-        const prompt = readManagedInstallationPrompt(operation);
-        const reference = operation.snapshot.domainRef;
-        return prompt && reference?.kind === 'managedMachine' ? [managedMachineConsentKey(operation.serverId, reference.id)] : [];
-    }).sort().join('\n');
-    const awaitingConsent = React.useMemo(() => new Set(awaitingConsentKey ? awaitingConsentKey.split('\n') : []), [awaitingConsentKey]);
-    const collection = useMachineCollection({
-        awaitingConsent,
-        groups: viewModel.visibleMachineGroups,
-        groupedByHome: viewModel.showMachinesGroupedByServer,
-        query: searchable ? query : '',
-        managedByServerId: viewModel.managedByServerId,
-        presetsByServerId: viewModel.presetsByServerId,
-        teamNamesByServerId,
-    });
-
-    // The column is an open surface: its online machines' summaries stay live while it shows (one batched demand).
-    const demandKeys = React.useMemo(() => rail ? collection.sections.flatMap(section => section.rows)
-        .flatMap(row => row.online && row.kind === 'machine' ? [{ serverId: row.serverId, machineId: row.machineId }] : []) : [], [collection.sections, rail]);
-    useMachineResourceLiveDemand(demandKeys, { detail: 'summary', enabled: rail });
+    const activeQuery = searchable ? query : '';
+    const collection = React.useMemo(() => filterMachineCollection(unfiltered, activeQuery), [unfiltered, activeQuery]);
 
     React.useEffect(() => {
         const selected = collection.sections.flatMap(section => section.rows).find(row => isMachineCollectionRowSelected(selectedKey, row));
         if (selected) recordMachineCollectionVisit({ ...selected, query });
     }, [selectedKey, collection, query]);
 
-    const openMachine = (row: MachineCollectionRow) => {
+    const openMachine = React.useCallback((row: MachineCollectionRow) => {
         recordMachineCollectionVisit({ ...row, query });
         // Beside a detail, switching machines replaces the shown detail instead of stacking history.
         openHref(router, machineCollectionHref(row, door), rail && onDetailRoute, 'MachineCollectionList.openMachine');
-    };
+    }, [door, onDetailRoute, query, rail, router]);
 
     // A long fleet opens on its selected machine, not at the top of the column.
-    const selectedPresent = rail && collection.sections.some(section => section.rows.some(row => isMachineCollectionRowSelected(selectedKey, row)));
+    const selectedPresent = rail && collection.sections.some(section => section.rows.some(row => !row.hydrating && isMachineCollectionRowSelected(selectedKey, row)));
     const selectedRowRef = useRevealSelectedRow<React.ComponentRef<typeof Pressable>>(selectedKey, selectedPresent);
 
-    const renderMachineRow = (row: MachineCollectionRow) => rail ? (
-        // Beside a page (lab `R`): one line — the mark, the name, and on the right its summary or one quiet word.
-        <Item
-            key={machineCollectionRowKey(row)}
-            testID={row.kind === 'managed' ? `settings.machines.managed.${row.serverId}.${row.managedId}` : `settings.machines.row.${row.serverId}.${row.machineId}`}
-            // One line: a long name shortens; what tells two same-named machines apart stays whole.
-            title={row.titleParts.name}
-            titleQualifier={row.titleParts.hint}
-            titleLines={1}
-            accessibilityLabel={[row.title, statusLine(row, true)].filter(Boolean).join(', ')}
-            // At the rail's narrowest the name wins: the summary steps aside before it shortens the name.
-            rightElementYields
-            rightElement={(
-                <MachineListRowSummary
-                    testID={`settings.machines.row.${row.serverId}.${row.kind === 'managed' ? row.managedId : row.machineId}.summary`}
-                    serverId={row.serverId}
-                    machineId={row.kind === 'machine' ? row.machineId : row.enrolledMachineId ?? null}
-                    online={row.online}
-                    quietWord={row.reason ?? (row.status === 'unknown' ? t('common.unknown') : !row.online && row.kind === 'managed' ? row.presenceWord ?? row.presence : !row.online ? t('machineDetailPage.offline') : row.ownership)}
-                />
-            )}
-            icon={(
-                <HappierCollectionListMark>
-                    <Icon name="desktop" size={20} color={theme.colors.text.secondary} />
-                </HappierCollectionListMark>
-            )}
-            selected={isMachineCollectionRowSelected(selectedKey, row)}
-            pressableRef={isMachineCollectionRowSelected(selectedKey, row) ? selectedRowRef : undefined}
-            density="compact"
-            showChevron={false}
-            pressableStyle={collectionListStyles.row}
-            onPress={() => openMachine(row)}
-        />
-    ) : (
-        <Item
-            key={machineCollectionRowKey(row)}
-            testID={row.kind === 'managed' ? `settings.machines.managed.${row.serverId}.${row.managedId}` : `settings.machines.row.${row.serverId}.${row.machineId}`}
-            title={row.title}
-            subtitle={statusLine(row, !rail)}
-            subtitleLeading={row.kind === 'managed' ? undefined : (
-                <StatusDot
-                    testID={`settings.machines.row.${row.serverId}.${row.machineId}.presence`}
-                    color={row.online ? theme.colors.status.connected : theme.colors.status.disconnected}
-                />
-            )}
-            subtitleAccessory={rail || row.kind === 'managed' ? undefined : (
-                <MachineCliGlyphs machineId={row.machineId} serverId={row.serverId} isOnline={row.online} />
-            )}
-            icon={(
-                <HappierCollectionListMark>
-                    <Icon name="desktop" size={20} color={theme.colors.text.secondary} />
-                </HappierCollectionListMark>
-            )}
-            selected={rail ? isMachineCollectionRowSelected(selectedKey, row) : undefined}
-            density={rail ? 'compact' : undefined}
-            showChevron={!rail}
-            pressableStyle={rail ? collectionListStyles.row : undefined}
-            onPress={() => openMachine(row)}
-        />
-    );
+    const renderMachineRow = (row: MachineCollectionRow) => {
+        if (row.hydrating) return <CollectionSkeletonRows key={machineCollectionRowKey(row)} count={1} rowRole="catalogRow" />;
+        const selected = isMachineCollectionRowSelected(selectedKey, row);
+        return <MachineListRow key={machineCollectionRowKey(row)} row={row} rail={rail} selected={selected}
+            selectedRef={selected ? selectedRowRef : undefined} onOpen={openMachine} />;
+    };
 
     const thisComputerRow = isDesktop ? (
-        <Item
-            testID="settings.machines.thisComputer"
-            title={t('settingsMachines.thisComputerTitle')}
-            subtitle={t('settingsMachines.thisComputerRowSubtitle')}
-            icon={(
-                <HappierCollectionListMark>
-                    <Icon name="laptop" size={20} color={theme.colors.text.secondary} />
-                </HappierCollectionListMark>
-            )}
-            selected={rail ? selectedKey === 'thisComputer' : undefined}
-            density={rail ? 'compact' : undefined}
-            showChevron={!rail}
-            pressableStyle={rail ? collectionListStyles.row : undefined}
-            onPress={() => openHref(router, MACHINES_THIS_COMPUTER_ROUTE, replaceConfiguration, 'MachineCollectionList.thisComputer')}
-        />
+        <ThisComputerCollectionRow rail={rail} selected={rail && selectedKey === 'thisComputer'} replace={replaceConfiguration} />
     ) : null;
 
-    // Machine defaults (D21) open from the top of the list, above the machines they apply to.
+    // Machine defaults (D21) open from the top of the list, above the machines they apply to. Its name alone, as
+    // Updates and Activity beside it (owner 11-11: no value; its page says what it governs).
     const defaultsRow = (
         <Item
+            rowRole="catalogRow"
             testID="settings.machines.defaults"
             title={t('managedRetention.defaults')}
-            detail={rail ? t('managedRetention.keepIt') : undefined}
-            subtitle={rail ? undefined : t('managedRetention.pageDescriptionShort')}
             icon={(
-                <HappierCollectionListMark>
+                <HappierCollectionListMark rowRole="catalogRow">
                     <Icon name="gear" size={20} color={theme.colors.text.secondary} />
                 </HappierCollectionListMark>
             )}
@@ -358,12 +404,51 @@ export const MachineCollectionList = React.memo(function MachineCollectionList(p
         />
     );
 
-    // The first load holds until the list can be read whole: every listed machine has its name and the created
-    // machines have answered once. Otherwise rows land as "Loading…" and groups and counts jump as each read arrives.
-    const loading = (viewModel.isLoadingMachines && total === 0) || collection.namesPending || viewModel.managedFirstAnswerPending;
+    // Fleet OS updates (pfc-redesign fUpd) sit under Defaults: one page for every machine's system packages; the
+    // entry says how many machines have updates waiting (lab mIdx), as the Overview says how many need a look.
+    const updatesRow = (
+        <MachineFleetUpdatesEntry
+            serverId={viewModel.activeServerId}
+            item={{
+                rowRole: 'catalogRow',
+                testID: 'settings.machines.updates',
+                title: t('machineFleetUpdates.title'),
+                icon: (
+                    <HappierCollectionListMark rowRole="catalogRow">
+                        <Icon name="download" size={20} color={theme.colors.text.secondary} />
+                    </HappierCollectionListMark>
+                ),
+                selected: rail ? selectedKey === 'updates' : undefined,
+                density: rail ? 'compact' : undefined,
+                showChevron: !rail,
+                pressableStyle: rail ? collectionListStyles.row : undefined,
+                onPress: () => openFleetPage('updates'),
+            }}
+        />
+    );
+
+    // Fleet Activity (pfc-redesign fAct): the history of what ran on these machines; attention stays in Inbox.
+    const activityRow = (
+        <Item
+            rowRole="catalogRow"
+            testID="settings.machines.activity"
+            title={t('machineFleetActivity.title')}
+            icon={(
+                <HappierCollectionListMark rowRole="catalogRow">
+                    <Icon name="clock" size={20} color={theme.colors.text.secondary} />
+                </HappierCollectionListMark>
+            )}
+            selected={rail ? selectedKey === 'activity' : undefined}
+            density={rail ? 'compact' : undefined}
+            showChevron={!rail}
+            pressableStyle={rail ? collectionListStyles.row : undefined}
+            onPress={() => openFleetPage('activity')}
+        />
+    );
+
+    // Readable rows remain visible while a new Machine's own reserved slot waits for its name.
+    const loading = (total === 0 && viewModel.isLoadingMachines) || collection.firstAnswerPending;
     const empty = !loading && total === 0;
-    // The header counts machines, the same rows its groups count; recipes and retired creations are not machines.
-    const machineCount = unfiltered.machineCount;
     const managedReadFailures = readManagedMachineReadFailures(viewModel);
     const renderManagedReadFailures = () => managedReadFailures.map(group => {
         const entry = viewModel.managedInventory?.entries[group.serverId];
@@ -384,16 +469,9 @@ export const MachineCollectionList = React.memo(function MachineCollectionList(p
     const noMatches = searchable && query.trim().length > 0 && collection.count === 0;
     // A long list keeps its offline machines under one fold after the ones that can work (real fleets carry
     // dozens of retired or sleeping machines); a short list shows them inline, as the lab's rail does.
-    const renderRailSectionRows = (section: MachineCollectionSection) => {
-        const { inline, offline } = partitionMachineCollectionRailRows(section.rows, searchable);
-        if (offline.length === 0) return inline.map(renderMachineRow);
-        return (
-            <>
-                {inline.map(renderMachineRow)}
-                <MachineRowsFold testID={`settings.machines.offline.${section.key}`} title={t('machineDetailPage.offline')}
-                    rows={offline} rail selectedKey={selectedKey} query={query} renderRow={renderMachineRow} />
-            </>
-        );
+    const renderRailSectionRows = (section: MachineCollectionSection, counted: boolean) => {
+        return <RailSectionRows section={section} foldOffline={searchable} counted={counted} selectedKey={selectedKey}
+            query={query} renderRow={renderMachineRow} />;
     };
     const sectionStatusLabel = (section: MachineCollectionSection): string | undefined => {
         switch (section.status) {
@@ -403,10 +481,27 @@ export const MachineCollectionList = React.memo(function MachineCollectionList(p
             default: return undefined;
         }
     };
-    const presetSections = viewModel.presetInventory ? collection.presetSections.map(section => <MachinePresetCollectionSectionView key={section.key}
-        section={section} state={viewModel.presetInventory?.statesByServerId[section.serverId]} rail={rail}
-        selectedKey={selectedKey} replacing={replaceConfiguration} query={searchable ? query : ''}
-        refresh={viewModel.presetInventory.refresh} />) : null;
+    // Presets open their own table (lab ideas-1118-platform scene 7): one row here, counting the active presets, as
+    // Updates and Activity open their pages. The page lists each Home's presets, their images and their notices.
+    const presetsRow = (
+        <Item
+            rowRole="catalogRow"
+            testID="settings.machines.presets"
+            title={t('machinePresets.short')}
+            detail={presetCount > 0 ? String(presetCount) : undefined}
+            icon={(
+                <HappierCollectionListMark rowRole="catalogRow">
+                    <Icon name="copy" size={20} color={theme.colors.text.secondary} />
+                </HappierCollectionListMark>
+            )}
+            selected={rail ? selectedKey === 'presets' || selectedKey?.startsWith('preset:') === true
+                || selectedKey?.startsWith('presetDraft:') === true : undefined}
+            density={rail ? 'compact' : undefined}
+            showChevron={!rail}
+            pressableStyle={rail ? collectionListStyles.row : undefined}
+            onPress={() => openFleetPage('presets')}
+        />
+    );
     const managedReadApprovals = viewModel.visibleMachineGroups.map(group => <ManagedMachineReadApprovalNotice
         key={group.serverId} serverId={group.serverId} entry={viewModel.managedInventory?.entries[group.serverId]}
         testID={`settings.machines.managed.approval.${group.serverId}`} />);
@@ -416,14 +511,13 @@ export const MachineCollectionList = React.memo(function MachineCollectionList(p
             <>
                 {renderManagedReadFailures()}
                 {managedReadApprovals}
-                <ItemGroup>{defaultsRow}{thisComputerRow}</ItemGroup>
+                <ItemGroup>{defaultsRow}{updatesRow}{activityRow}{presetsRow}{thisComputerRow}</ItemGroup>
                 {/* Retired created machines stay recoverable here; All machines lists only the active fleet. */}
                 {collection.sections.filter(section => section.archived).map(section => (
                     <ArchivedMachineSection key={section.key} section={section} rail={false}
                         selectedKey={selectedKey} query={searchable ? query : ''} renderRow={renderMachineRow} />
                 ))}
-                <MachinePoolsSection groups={viewModel.visibleMachineGroups} />
-                {presetSections}
+                <MachinePoolsSection groups={viewModel.visibleMachineGroups} projections={props.poolProjections} />
             </>
         );
     }
@@ -440,12 +534,12 @@ export const MachineCollectionList = React.memo(function MachineCollectionList(p
                         placement="page"
                     />
                 ) : null}
-                <ItemGroup>{defaultsRow}{thisComputerRow}</ItemGroup>
+                <ItemGroup>{defaultsRow}{updatesRow}{activityRow}{presetsRow}{thisComputerRow}</ItemGroup>
                 {renderManagedReadFailures()}
                 {managedReadApprovals}
                 {loading ? (
                     <ItemGroup title={t('settings.machines')}>
-                        <Item title={t('common.loading')} showChevron={false} mode="info" />
+                        <ItemLoadStateRows state={FIRST_READ} rows={3} lines={2} accessibilityLabel={t('settings.machines')} />
                     </ItemGroup>
                 ) : unreadableGroup ? (
                     <ItemGroup title={t('settings.machines')}>
@@ -477,7 +571,7 @@ export const MachineCollectionList = React.memo(function MachineCollectionList(p
                             renderUnreadable({ serverId: section.serverId, serverName: section.title ?? '' }, false)
                         ) : section.rows.length === 0 ? (
                             <Item
-                                title={noMatches ? t('common.noMatches') : t('newSession.noMachinesFound')}
+                                title={noMatches ? t('common.noMatches') : t('settingsMachines.emptyTitle')}
                                 subtitle={noMatches ? undefined : sectionStatusLabel(section)}
                                 showChevron={false}
                                 mode="info"
@@ -485,17 +579,18 @@ export const MachineCollectionList = React.memo(function MachineCollectionList(p
                         ) : section.rows.map(renderMachineRow)}
                     </ItemGroup>
                 ))}
-                <MachinePoolsSection groups={viewModel.visibleMachineGroups} />
-                {presetSections}
+                <MachinePoolsSection groups={viewModel.visibleMachineGroups} projections={props.poolProjections} />
             </>
         );
     }
 
     return (
+        <>
         <CollectionList
             testID="settings.machines.rail"
+            // No header count (lab m-defaults rail): each group says how many it lists, and the fleet total (which counts
+            // archived creations' enrollments too) belongs to All machines, where it doesn't contradict visible groups.
             title={t('settings.machines')}
-            count={loading ? null : machineCount}
             headerAction={<AddMachineMenu options={addOptions} replaceInCollection={replaceConfiguration} />}
             search={searchable ? {
                 value: query,
@@ -504,63 +599,66 @@ export const MachineCollectionList = React.memo(function MachineCollectionList(p
                 testID: 'settings.machines.rail.search',
             } : null}
         >
-            {/* The fleet first (lab `R`): All machines is the index of both doors. */}
-            <CollectionIndexRow
-                testID="settings.machines.rail.all"
-                title={t('allMachines.rowTitle')}
-                detail={fleetLookCount > 0 ? t('machineAttention.listNeedLook', { count: fleetLookCount }) : undefined}
-                selected={selectedKey === 'allMachines'}
-                onPress={() => openHref(router, doorRoot, onDetailRoute, 'MachineCollectionList.allMachines')}
-            />
-            <MachineDraftRow selected={selectedKey === 'machineDraft'} replace={replaceConfiguration} />
-            {selectedKey?.startsWith('poolDraft:') ? <MachinePoolDraftRow /> : null}
-            {/* Defaults head the list, above the machines they apply to (lab m-defaults). */}
-            {defaultsRow}
+            {/* The fleet first (lab `R`): the Overview is the index of both doors. Defaults head the list, above the
+                machines they apply to (lab m-defaults). The rows state their order (Updates draws inside its own leaf),
+                so the one list-row rule runs between them. */}
+            <CollectionRowOrder followed precedesSelected={selectedKey === 'defaults'}>
+                <RailAllMachinesRow
+                    selected={selectedKey === 'allMachines'}
+                    onPress={() => openHref(router, doorRoot, onDetailRoute, 'MachineCollectionList.allMachines')}
+                />
+            </CollectionRowOrder>
+            <CollectionRowOrder followed precedesSelected={selectedKey === 'updates'}>{defaultsRow}</CollectionRowOrder>
+            <CollectionRowOrder followed precedesSelected={selectedKey === 'activity'}>{updatesRow}</CollectionRowOrder>
+            <CollectionRowOrder followed={true} precedesSelected={selectedKey === 'presets'}>{activityRow}</CollectionRowOrder>
+            <CollectionRowOrder followed={false} precedesSelected={false}>{presetsRow}</CollectionRowOrder>
             {renderManagedReadFailures()}
             {managedReadApprovals}
+            {/* The machines are one section (owner 11-11): the one being added, this computer, then the fleet. A first group
+                that names itself ("Your machines") heads them; a second "Machines" over it said the same thing (A5). */}
+            {/* A search that matched only presets lists them under Presets; no empty Machines heading stands above (TH MB-1). */}
+            {collection.sections.find(section => !section.archived)?.title
+                || query.trim() && collection.sections.every(section => section.rows.length === 0) ? null
+                : <CollectionListGroupLabel testID="settings.machines.rail.machinesLabel" title={t('settings.machines')} />}
+            <MachineDraftRow selected={selectedKey === 'machineDraft'} replace={replaceConfiguration} />
+            {thisComputerRow}
             {loading ? (
-                <CollectionSkeletonRows count={Math.max(3, Math.min(unfiltered.machineCount, 6))} />
+                <CollectionSkeletonRows count={Math.max(3, Math.min(unfiltered.machineCount, 6))} rowRole="catalogRow" />
             ) : unreadableGroup ? (
                 renderUnreadable(unreadableGroup, true)
             ) : empty && managedReadFailures.length > 0 ? null : empty ? (
-                <Item
-                    testID="settings.machines.rail.empty"
-                    title={t('newSession.noMachinesFound')}
-                    density="compact"
-                    showChevron={false}
-                    mode="info"
-                />
+                // On the desktop app "This machine" stands above and says its own state; elsewhere the section
+                // says it is empty and leads to adding one.
+                thisComputerRow ? null : <MachinesEmptyLine draftSelected={selectedKey === 'machineDraft'} replace={replaceConfiguration} />
             ) : collection.sections.map((section) => section.archived ? (
                 <ArchivedMachineSection key={section.key} section={section} rail
                     selectedKey={selectedKey} query={searchable ? query : ''} renderRow={renderMachineRow} />
             ) : (
                 <React.Fragment key={section.key}>
-                    {section.title ? (
-                        <CollectionListGroupLabel
-                            title={section.title}
-                            // One group already has its count in the header: say it once.
-                            count={collection.sections.length > 1 ? section.rows.length : undefined}
-                        />
+                    {/* A group with rows draws its label with them, counting what it lists inline (RailSectionRows). */}
+                    {section.title && section.rows.length === 0 ? (
+                        <CollectionListGroupLabel level="subgroup" title={section.title}
+                            count={collection.sections.length > 1 ? 0 : undefined} />
                     ) : null}
                     {section.rows.length === 0 && !noMatches && section.status === 'error' ? (
                         renderUnreadable({ serverId: section.serverId, serverName: section.title ?? '' }, true)
                     ) : section.rows.length === 0 ? (
                         <Item
-                            title={noMatches ? t('common.noMatches') : (sectionStatusLabel(section) ?? t('newSession.noMachinesFound'))}
+                            title={noMatches ? t('common.noMatches') : (sectionStatusLabel(section) ?? t('settingsMachines.emptyTitle'))}
                             density="compact"
                             showChevron={false}
                             mode="info"
                         />
-                    ) : renderRailSectionRows(section)}
+                    ) : renderRailSectionRows(section, collection.sections.length > 1)}
                 </React.Fragment>
             ))}
             {/* The column fills top-down: what follows the machines waits for them, so nothing lands above them and moves. */}
+            {selectedKey?.startsWith('poolDraft:') ? <MachinePoolDraftRow /> : null}
             {loading ? null : <>
-                {thisComputerRow}
-                <MachinePoolsSection groups={viewModel.visibleMachineGroups} variant="rail" selectedKey={selectedKey} />
-                {presetSections}
+                <MachinePoolsSection groups={viewModel.visibleMachineGroups} variant="rail" selectedKey={selectedKey} query={searchable ? query : ''} projections={props.poolProjections} />
             </>}
         </CollectionList>
+        </>
     );
 });
 
@@ -581,11 +679,17 @@ export function MachineHomeUnreadableRow(props: Readonly<{
     /** Retry reads the focused Home again; another Home recovers through its own connection. */
     canRetry: boolean;
 }>) {
-    const { execute } = useMountedActionExecution(props.group.serverId);
+    const { executeForPresentation } = useMountedActionExecution(props.group.serverId);
     const retry = React.useCallback(async () => {
-        const result = await execute('machines.list', { serverId: props.group.serverId, refresh: true });
-        if (!result.ok) throw new Error(result.error);
-    }, [execute, props.group.serverId]);
+        try {
+            const result = await executeForPresentation('machines.list', { serverId: props.group.serverId, refresh: true });
+            if (result && !result.ok) {
+                Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(result, t('common.requestFailed')));
+            }
+        } catch (error) {
+            Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(error, t('common.requestFailed')));
+        }
+    }, [executeForPresentation, props.group.serverId]);
     return (
         <Item
             testID="settings.machines.unreadable"
@@ -620,12 +724,60 @@ function ArchivedMachineSection(props: Readonly<{
     return props.rail ? disclosure : <ItemGroup title={props.section.title ?? undefined}>{disclosure}</ItemGroup>;
 }
 
-function MachineRowsFoldCaret(props: Readonly<{ expanded: boolean }>) {
-    const { theme } = useUnistyles();
-    return <Icon name={props.expanded ? 'caret-down' : 'caret-right'} size={ICON_SIZE.xs} color={theme.colors.text.secondary} />;
+/** The offline fold follows transitions locally; the collection's structure remains subscribed to inventory alone. */
+function RailSectionRows(props: Readonly<{
+    section: MachineCollectionSection;
+    foldOffline: boolean;
+    /** Several groups: each label says its count (one group already has its count in the header: say it once). */
+    counted: boolean;
+    selectedKey: string | null;
+    query: string;
+    renderRow: (row: MachineCollectionRow) => React.ReactElement;
+}>) {
+    const rows = useMachineCollectionPresenceRows(props.section.rows);
+    const { inline, offline } = partitionMachineCollectionRailRows(rows, props.foldOffline);
+    return <>
+        {/* A Home's machines are a group inside the Machines section. Its count is what it lists inline, as the
+            Machines table counts: the Offline fold below says its own count. */}
+        {props.section.title ? <CollectionListGroupLabel level="subgroup" title={props.section.title}
+            count={props.counted ? inline.length : undefined} /> : null}
+        {/* The Home's machines in drawn order: the one list-row rule runs between them. */}
+        <WindowedMachineRailRows rows={inline} selectedKey={props.selectedKey} renderRow={props.renderRow} />
+        {offline.length > 0 ? <MachineRowsFold testID={`settings.machines.offline.${props.section.key}`}
+            title={t('machineDetailPage.offline')} rows={offline} rail selectedKey={props.selectedKey}
+            precedingRows={inline.length} query={props.query} renderRow={props.renderRow} /> : null}
+    </>;
 }
 
-/** Rows kept under one fold, with their count; it opens while one of them is selected or a search is typed. */
+function WindowedMachineRailRows({ rows, selectedKey, renderRow, precedingRows = 0 }: Readonly<{
+    rows: readonly MachineCollectionRow[];
+    selectedKey: string | null;
+    renderRow: (row: MachineCollectionRow) => React.ReactElement;
+    precedingRows?: number;
+}>) {
+    // Offline rows can render as one line. Use the column's lower bound until the window measures them.
+    const rowHeight = HAPPIER_COLLECTION_LIST_METRICS.rowMinHeight;
+    return rows.map((row, index) => {
+        const key = machineCollectionRowKey(row);
+        const next = rows[index + 1];
+        return <NearViewportWindow key={key} id={key} testID={`settings.machines.rail.row-window.${key}`}
+            pinned={isMachineCollectionRowSelected(selectedKey, row)}
+            estimatedTop={(precedingRows + index) * rowHeight} estimatedHeight={rowHeight}>
+            <CollectionRowOrder followed={next !== undefined} precedesSelected={next !== undefined && isMachineCollectionRowSelected(selectedKey, next)}>
+                {renderRow(row)}
+            </CollectionRowOrder>
+        </NearViewportWindow>;
+    });
+}
+
+function MachineRowsFoldCaret(props: Readonly<{ expanded: boolean }>) {
+    const { theme } = useUnistyles();
+    return <DisclosureCaret expanded={props.expanded} size={ICON_SIZE.xs} />;
+}
+
+/**
+ * Offline or archived Machine rows with their count. The fold opens for a selection or search.
+ */
 function MachineRowsFold(props: Readonly<{
     testID: string;
     title: string;
@@ -634,6 +786,7 @@ function MachineRowsFold(props: Readonly<{
     selectedKey: string | null;
     query: string;
     renderRow: (row: MachineCollectionRow) => React.ReactElement;
+    precedingRows?: number;
 }>) {
     const [expanded, setExpanded] = React.useState(false);
     const selected = props.rows.some(row => isMachineCollectionRowSelected(props.selectedKey, row));
@@ -648,69 +801,12 @@ function MachineRowsFold(props: Readonly<{
                     <MachineRowsFoldCaret expanded={state.expanded} />
                 </HappierCollectionListMark>
             ) } : {})}
-            density={props.rail ? 'compact' : undefined} showChevron={false} /> }>
-        {props.rows.map(props.renderRow)}
+            // Off the rail the Item draws the canonical disclosure caret itself.
+            density={props.rail ? 'compact' : undefined} {...(props.rail ? { showChevron: false } : {})} /> }>
+        {/* In the rail the folded rows are a run of the column's rows: they state their order for the one list-row rule. */}
+        {props.rail ? <WindowedMachineRailRows rows={props.rows} selectedKey={props.selectedKey}
+            precedingRows={props.precedingRows} renderRow={props.renderRow} /> : props.rows.map(props.renderRow)}
     </ExpandableItem>;
-}
-
-/** Accessible recipes remain separate from resources, with exact-Home read and approval custody. */
-export function MachinePresetCollectionSectionView(props: Readonly<{
-    section: MachinePresetCollectionSection;
-    state?: MachinePresetQueryState<readonly ManagedMachinePresetV1[]>;
-    rail: boolean;
-    selectedKey: string | null;
-    replacing: boolean;
-    query: string;
-    refresh?: () => void;
-}>) {
-    const router = useRouter();
-    const scopeKey = JSON.stringify([props.section.serverId, props.state?.approval]);
-    const approval = useActionApprovalContinuation({ scopeKey, serverId: props.section.serverId, onExecuted: () => {} });
-    React.useEffect(() => {
-        if (props.state?.approval) approval.requestApproval(props.state.approval);
-    }, [props.state?.approval, approval.requestApproval]);
-    const title = [t('machinePresets.short'), props.section.title].filter(Boolean).join(' · ');
-    const newHref = `/settings/machines/presets/new?serverId=${encodeURIComponent(props.section.serverId)}`;
-    // The group's own "+" creates a preset (lab `m-presets`); it waits until the list is readable.
-    // A re-read keeps the last answer on screen: "loading" is only the wait for the first one.
-    const awaiting = props.state?.loading === true && props.state.value == null;
-    const add = !awaiting && !props.state?.error ? <IconButton testID={`settings.machines.presets.new.${props.section.serverId}`}
-        iconName="plus" accessibilityLabel={t('machinePresets.newPreset')} variant="plain"
-        onPress={() => openHref(router, newHref, props.replacing, 'MachinePresetCollection.new')} /> : null;
-    const rows = <>
-        {approval.approvalId ? <Item testID={`settings.machines.presets.approval.${props.section.serverId}`}
-            title={t('approvals.status.open')} density={props.rail ? 'compact' : undefined}
-            onPress={() => openHref(router, `/inbox/approvals/${encodeURIComponent(approval.approvalId!)}?serverId=${encodeURIComponent(props.section.serverId)}`, false, 'MachinePresetCollection.approval')} /> : null}
-        {props.state?.error ? <SurfaceStateCard testID={`settings.machines.presets.error.${props.section.serverId}`}
-            size="line" kind={props.state.error === 'permission_denied' || props.state.error === 'signed_out' ? 'denied' : 'unavailable'}
-            title={props.state.error === 'permission_denied' || props.state.error === 'signed_out' ? t('machinePresets.accessLost') : t('machinePresets.loadFailed')}
-            diagnosticCode={props.state.error} action={props.refresh ? { label: t('common.retry'), onPress: props.refresh } : undefined} /> : null}
-        {props.section.rows.map(row => {
-            const render = (audience: string) => <Item key={machineCollectionRowKey(row)} testID={`settings.machines.preset.${row.serverId}.${row.presetId}`}
-            title={row.title}
-            // The rail is an index: one line, with who it is for as the right-hand fact (lab m-presets).
-            {...(props.rail ? { detail: row.preset.archivedAt !== undefined ? t('machinePresets.archivedShort') : audience }
-                : { subtitle: row.preset.archivedAt !== undefined ? `${audience} · ${t('machinePresets.archived')}` : audience })}
-            // The preset's provider mark, as the preset page draws it (lab m-presets rail).
-            icon={<HappierCollectionListMark><ManagedPresetMark serverId={row.serverId} preset={row.preset}
-                size={props.rail ? MANAGED_PROVISIONER_MARK_SIZE.rail : MANAGED_PROVISIONER_MARK_SIZE.row} /></HappierCollectionListMark>}
-            density={props.rail ? 'compact' : undefined} selected={props.rail ? isMachineCollectionRowSelected(props.selectedKey, row) : undefined}
-            showChevron={!props.rail} pressableStyle={props.rail ? collectionListStyles.row : undefined}
-            onPress={() => { recordMachineCollectionVisit({ ...row, query: props.query });
-                openHref(router, machineCollectionHref(row), props.replacing, 'MachinePresetCollection.open'); }} />;
-            return row.preset.owner.kind === 'team' ? <MachinePresetTeamCollectionRow key={machineCollectionRowKey(row)}
-                serverId={row.serverId} teamId={row.preset.owner.teamId} knownName={row.teamName} render={render} /> : render(row.audience);
-        })}
-        {/* Loading and empty are one line on the rows' edge, so the section never shifts when the answer arrives. */}
-        {props.section.rows.length === 0 && !props.state?.error ? (
-            <EmptyState testID={`settings.machines.presets.empty.${props.section.serverId}`} layout="line"
-                title={awaiting ? t('machinePresets.loading') : props.query.trim() ? t('common.noMatches') : t('machinePresets.empty')}
-                lineLoading={awaiting}
-                />) : null}
-    </>;
-    if (!props.rail) return <ItemGroup title={title} action={add}>{rows}</ItemGroup>;
-    return <><CollectionListGroupLabel title={title} trailing={add} />
-        {rows}</>;
 }
 
 /**
@@ -723,16 +819,17 @@ const MachineDraftRow = React.memo(function MachineDraftRow(props: Readonly<{ se
     const router = useRouter();
     const row = useMachineAddDraftRow();
     if (!row && !props.selected) return null;
-    const tone = row?.tone ?? 'waiting';
+    const tone = row?.tone ?? 'draft';
     return (
         <Item
+            rowRole="item"
             testID="settings.machines.rail.draft"
             title={row?.title ?? t('machineAdd.newMachine')}
-            subtitle={row?.status ?? t('common.draft')}
-            subtitleLeading={row ? (
-                <StatusDot
-                    color={tone === 'failed' ? theme.colors.status.error : tone === 'arrived' ? theme.colors.status.connected : theme.colors.status.connecting}
-                    isPulsing={tone === 'waiting' || tone === 'running'}
+            subtitle={row?.status ? (
+                <InlineStatus
+                    tone={tone === 'failed' ? 'danger' : tone === 'arrived' ? 'success' : 'info'}
+                    pulsing={tone === 'waiting' || tone === 'running'}
+                    label={row.status}
                 />
             ) : undefined}
             icon={(
@@ -749,12 +846,60 @@ const MachineDraftRow = React.memo(function MachineDraftRow(props: Readonly<{ se
     );
 });
 
+/**
+ * This computer (desktop app): its row says the background service's state from the one summary owner, so an empty
+ * Machines list never claims there is no machine while this one waits to be set up or repaired.
+ */
+const ThisComputerCollectionRow = React.memo(function ThisComputerCollectionRow(props: Readonly<{
+    rail: boolean;
+    selected: boolean;
+    replace: boolean;
+}>) {
+    const { theme } = useUnistyles();
+    const router = useRouter();
+    const summary = useThisComputerServiceSummary();
+    const needsYou = summary?.needsYou === true;
+    return (
+        <Item
+            rowRole="catalogRow"
+            testID="settings.machines.thisComputer"
+            title={t('settingsMachines.thisComputerTitle')}
+            subtitle={needsYou && summary.title
+                ? <InlineStatus testID="settings.machines.thisComputer.attention" tone="warning" label={summary.title} />
+                : needsYou ? undefined : t('settingsMachines.thisComputerRowSubtitle')}
+            icon={(
+                <HappierCollectionListMark rowRole="catalogRow">
+                    <Icon name="laptop" size={20} color={theme.colors.text.secondary} />
+                </HappierCollectionListMark>
+            )}
+            selected={props.rail ? props.selected : undefined}
+            density={props.rail ? 'compact' : undefined}
+            showChevron={!props.rail}
+            pressableStyle={props.rail ? collectionListStyles.row : undefined}
+            onPress={() => openHref(router, MACHINES_THIS_COMPUTER_ROUTE, props.replace, 'MachineCollectionList.thisComputer')}
+        />
+    );
+});
+
+/** An empty Machines section says so and leads to adding one, unless the machine being added already stands there. */
+const MachinesEmptyLine = React.memo(function MachinesEmptyLine(props: Readonly<{ draftSelected: boolean; replace: boolean }>) {
+    const router = useRouter();
+    const draft = useMachineAddDraftRow();
+    if (draft || props.draftSelected) return null;
+    return (
+        <EmptyState testID="settings.machines.rail.empty" layout="line" title={t('settingsMachines.emptyTitle')}
+            primaryAction={{ label: t('settings.addMachine'), testID: 'settings.machines.rail.empty.add',
+                onPress: () => openHref(router, MACHINES_ADD_ROUTE, props.replace, 'MachineCollectionList.emptyAdd') }} />
+    );
+});
+
 /** The pool being added, at the top of the rail while its editor is open. */
 const MachinePoolDraftRow = React.memo(function MachinePoolDraftRow() {
     const machinePoolDraftTitle = useCollectionDraftTitle();
     const { theme } = useUnistyles();
     return (
         <CollectionDraftRow
+            rowRole="item"
             testID="settings.machines.rail.poolDraft"
             titles={machinePoolDraftTitle}
             placeholder={t('machinePools.newPoolTitle')}
@@ -770,9 +915,14 @@ const MachinePoolDraftRow = React.memo(function MachinePoolDraftRow() {
 /** The rail beside a machine's detail. */
 export const MachineCollectionRail = React.memo(function MachineCollectionRail() {
     const viewModel = useMachinesSettingsViewModel();
-    const addOptions = useMachineAddOptions(viewModel.visibleMachineGroups);
-    return <MachineCollectionList variant="rail" viewModel={viewModel} addOptions={addOptions} />;
+    const poolProjections = useMachinePoolProjections(viewModel.visibleMachineGroups);
+    const addOptions = useMachineAddOptions(viewModel.visibleMachineGroups, poolProjections);
+    return <MachineCollectionList variant="rail" viewModel={viewModel} addOptions={addOptions} poolProjections={poolProjections} />;
 });
+
+const railRowStyles = StyleSheet.create((theme) => ({
+    line: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, minWidth: 0 },
+}));
 
 const stylesheet = StyleSheet.create(() => ({
 }));

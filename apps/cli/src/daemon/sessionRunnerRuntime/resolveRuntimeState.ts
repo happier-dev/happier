@@ -1,5 +1,6 @@
 import type { TrackedSession } from '@/daemon/types';
 import type { RpcHandlerActiveExecution } from '@/api/rpc/types';
+import { SESSION_RUNTIME_REFRESH_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { SessionRunnerDaemonEntrypointSourceV1 } from '@happier-dev/protocol';
 import { resolveTrackedSessionRunnerIdentity } from '../sessions/sessionReportCorrelation';
 
@@ -8,7 +9,7 @@ import {
   resolveSessionRunnerEntrypointIdentityFromProcessCommand,
   readTrackedSessionRunnerProcessCommand,
 } from './resolveRunnerEntrypointIdentity';
-import { readSessionRunnerStartingModeFromProcessCommand } from './readSessionRunnerStartingMode';
+import { readTrackedSessionRunnerStartingMode } from './readSessionRunnerStartingMode';
 import { resolveSessionRunnerRestartEligibility } from './resolveRestartEligibility';
 import type {
   SessionRunnerEntrypointIdentity,
@@ -29,10 +30,12 @@ export type SessionRunnerActivityRefusal = Readonly<{
 export function resolveTrackedSessionRunnerActivity(
   tracked: TrackedSession | null | undefined,
   activeRpcOperations: readonly RpcHandlerActiveExecution[] = [],
+  observingActionId: string = SESSION_RUNTIME_REFRESH_ACTION_ID_V1,
 ): SessionRunnerActivityRefusal | null {
-  const effect = activeRpcOperations.find(operation => operation.sessionEffect?.sessionId === tracked?.happySessionId
-    // Refresh is the observing operation itself, rather than work it must join.
-    && operation.sessionEffect?.actionId !== 'session.runtime.refresh');
+  const effect = activeRpcOperations.find(operation => operation.sessionEffect && operation.sessionEffect.sessionId === tracked?.happySessionId
+    // Restart-owning Actions stay in flight until replacement completes. Counting
+    // them as runtime work makes a deferred switch refuse itself at the boundary.
+    && operation.sessionEffect.actionId !== observingActionId);
   if (effect?.sessionEffect) return { reasonCode: 'turn_in_progress', diagnostics: {
     busySource: 'session_action', actionId: effect.sessionEffect.actionId,
   } };
@@ -77,6 +80,17 @@ function resolveVersionState(input: Readonly<{
   return input.runnerIdentity.comparableId === input.currentIdentity.comparableId ? 'current' : 'stale';
 }
 
+/** The version state of a live process (runner or session host) by its command line. */
+export function resolveProcessCommandVersionState(
+  processCommand: string | undefined,
+  currentIdentity: SessionRunnerEntrypointIdentity,
+): SessionRunnerVersionState {
+  return resolveVersionState({
+    runnerIdentity: resolveSessionRunnerEntrypointIdentityFromProcessCommand(processCommand),
+    currentIdentity,
+  });
+}
+
 function foldVersionStates(
   states: readonly SessionRunnerVersionState[],
 ): SessionRunnerVersionState {
@@ -106,6 +120,7 @@ export function resolveSessionRunnerRuntimeState(params: Readonly<{
     resolveDisabledReason(tracked) ??
     (params.currentIdentity.status !== 'known' ? 'current_entrypoint_unknown' : null) ??
     params.agentRuntimeRestartUnavailableReason ??
+    resolveTrackedSessionRunnerActivity(tracked)?.reasonCode ??
     (sessionId ? params.resolveActivityDisabledReason?.(sessionId) ?? null : null);
   const versionState = params.agentRuntimeVersionState === 'unknown'
     && params.agentRuntimeRestartUnavailableReason === 'unsupported_backend'
@@ -133,7 +148,7 @@ export function resolveSessionRunnerRuntimeState(params: Readonly<{
       processCommandHash: normalizeString(processIdentity?.processCommandHash) || null,
       entrypointSource: runnerIdentity.status === 'known' ? runnerIdentity.source : 'unknown',
       startedBy: readStartedBy(tracked?.startedBy),
-      startingMode: readSessionRunnerStartingModeFromProcessCommand(runnerCommand),
+      startingMode: readTrackedSessionRunnerStartingMode(tracked),
     },
     daemon: {
       cliVersion: params.currentIdentity.status === 'known'

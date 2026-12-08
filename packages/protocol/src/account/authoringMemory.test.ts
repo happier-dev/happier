@@ -18,7 +18,7 @@ describe('authoring-memory envelopes', () => {
     expect(assertAuthoringMemoryContentForModeV1({ t: 'plain', v: retained }, 'plain', key))
       .toEqual({ t: 'plain', v: value });
     const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(7) };
-    const ciphertext = sealAccountScopedBlobCiphertext({ kind: 'authoring_memory', material,
+    const ciphertext = sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'authoring_memory', material,
       payload: { key, value: retained, retired: true }, randomBytes: length => new Uint8Array(length).fill(8) });
     const opened = openAccountScopedBlobCiphertext({ kind: 'authoring_memory', material, ciphertext });
     expect(StoredAuthoringMemoryPrivatePayloadV1Schema.parse(opened?.value)).toEqual({ key, value });
@@ -37,6 +37,23 @@ describe('authoring-memory envelopes', () => {
     expect(() => assertAuthoringMemoryContentForModeV1({ t: 'plain', v: value }, 'plain', key)).not.toThrow();
     expect(AuthoringMemoryPrivatePayloadV1Schema.safeParse({ key, value: { machineId: 'machine-one' } }).success).toBe(false);
     expect(AuthoringMemoryPrivatePayloadV1Schema.safeParse({ key: 'workflowProject:', value }).success).toBe(false);
+  });
+  it('round-trips a native Workflow workspace through strict JSON authoring memory', () => {
+    const key = 'workflowProject:00000000-0000-4000-8000-000000000005';
+    const workspace = { v: 2, kind: 'managed', serverId: 'home', workspaceId: 'guest-checkout', managedId: 'guest',
+      controller: { machineId: 'controller', installationId: 'installation' }, rootPath: '/guest/repo' };
+    const value = { machineId: 'controller', directory: workspace.rootPath,
+      sessionPlacement: { kind: 'in_place', workspace } };
+    const parsed = assertAuthoringMemoryValueForKeyV1(key, value);
+    expect(parsed).toStrictEqual(value);
+    const envelope = AuthoringMemoryContentV1Schema.parse({ t: 'plain', v: parsed });
+    expect(envelope).toEqual({ t: 'plain', v: value });
+    expect(assertAuthoringMemoryContentForModeV1(JSON.parse(JSON.stringify(envelope)), 'plain', key))
+      .toEqual(envelope);
+    for (const machineId of ['controller', undefined]) {
+      expect(() => assertAuthoringMemoryValueForKeyV1(key, { ...value,
+        sessionPlacement: { ...value.sessionPlacement, workspace: { ...workspace, machineId } } })).toThrow();
+    }
   });
   it('admits qualified Project recency and rejects invalid timestamps and noncanonical identities', () => {
     const key = 'projectLastOpened:home%3Aone:project%2Fone';
@@ -63,11 +80,11 @@ describe('authoring-memory envelopes', () => {
   it('requires the persisted Account mode and exact cipher purpose', () => {
     const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(7) };
     const randomBytes = (length: number) => new Uint8Array(length).fill(8);
-    const encrypted = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'authoring_memory', material, payload: { key: 'lastUsedProfile', value: 'profile' }, randomBytes }) };
+    const encrypted = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'authoring_memory', material, payload: { key: 'lastUsedProfile', value: 'profile' }, randomBytes }) };
     expect(assertAuthoringMemoryContentForModeV1(encrypted, 'e2ee')).toEqual(encrypted);
     expect(() => assertAuthoringMemoryContentForModeV1(encrypted, 'plain')).toThrow();
     expect(() => assertAuthoringMemoryContentForModeV1({ t: 'plain', v: 'profile' }, 'e2ee')).toThrow();
-    expect(() => assertAuthoringMemoryContentForModeV1({ t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', material, payload: {}, randomBytes }) }, 'e2ee')).toThrow();
+    expect(() => assertAuthoringMemoryContentForModeV1({ t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material, payload: {}, randomBytes }) }, 'e2ee')).toThrow();
   });
 
   it('drops additive persisted envelope fields while mutation content remains strict', () => {

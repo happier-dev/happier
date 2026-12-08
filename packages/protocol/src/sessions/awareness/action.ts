@@ -1,5 +1,9 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { SessionRecapActionResultV1Schema, type SessionRecapActionResultV1 } from './recap.js';
+export { resolveSessionRecap, resolveSessionRecapState, SessionRecapSchema, SessionRecapStateSchema,
+  SessionRecapActionResultV1Schema, type SessionRecap, type SessionRecapState, type SessionRecapSynopsis,
+  type SessionRecapWorkerUpdate, type SessionRecapActionResultV1 } from './recap.js';
+import { z } from '../../zodRuntimePolicy.js';
 import { QualifiedProjectKeyV1Schema, type QualifiedProjectKeyV1 } from '../../workspaces/workspaceRefV1.js';
 import { SessionListResultSchema, SessionSummarySchema, SessionListMetadataUpgradeRequiredCountSchema, SessionListBotFilterUnavailableCountSchema } from '../control/listResult.js';
 
@@ -32,6 +36,10 @@ export const SessionListViewV1Schema = lazyZodSchema(() => z.enum([
 ]));
 export type SessionListViewV1 = z.infer<typeof SessionListViewV1Schema>;
 
+/** Recap is a single-Session content read, never a Session-list representation. */
+export const SessionActivityViewV1Schema = lazyZodSchema(() => z.enum(['summary', 'awareness', 'recap']));
+export type SessionActivityViewV1 = z.infer<typeof SessionActivityViewV1Schema>;
+
 /** The typed unsupported-view failure every awareness caller must be able to distinguish. */
 export const SESSION_LIST_AWARENESS_UNSUPPORTED_ERROR_CODE = 'awareness_view_unsupported' as const;
 export const SESSION_LIST_QUERY_UPDATE_REQUIRED_ERROR_CODE = 'session_list_query_update_required' as const;
@@ -49,15 +57,6 @@ export const SESSION_LIST_QUERY_UPDATE_REQUIRED_ERROR_CODE = 'session_list_query
 const SessionListAttentionContinuationFieldsV1 = {
   attentionNextCursor: z.optional(z.nullable(z.string().check(z.minLength(1)))),
   attentionHasNext: z.optional(z.boolean()),
-} as const;
-
-const SessionListActionResultMarkerFieldsV1 = {
-  project: z.optional(QualifiedProjectKeyV1Schema),
-  projectFilterUnavailableCount: z.optional(z.number().check(z.int(), z.nonnegative())),
-  queryVersion: z.optional(z.literal(SESSION_LIST_QUERY_RESULT_VERSION_V1)),
-  metadataUpgradeRequiredCount: z.optional(SessionListMetadataUpgradeRequiredCountSchema),
-  botFilterUnavailableCount: z.optional(SessionListBotFilterUnavailableCountSchema),
-  ...SessionListAttentionContinuationFieldsV1,
 } as const;
 
 function requireAttentionContinuationPair(
@@ -152,7 +151,12 @@ const SummarySessionListActionResultSchema = lazyZodSchema(() => z.intersection(
   SessionListResultSchema,
   LegacyUiSessionListResultSchema,
 ]), z.looseObject({
-  ...SessionListActionResultMarkerFieldsV1,
+  project: z.optional(QualifiedProjectKeyV1Schema),
+  projectFilterUnavailableCount: z.optional(z.number().check(z.int(), z.nonnegative())),
+  queryVersion: z.optional(z.literal(SESSION_LIST_QUERY_RESULT_VERSION_V1)),
+  metadataUpgradeRequiredCount: z.optional(SessionListMetadataUpgradeRequiredCountSchema),
+  botFilterUnavailableCount: z.optional(SessionListBotFilterUnavailableCountSchema),
+  ...SessionListAttentionContinuationFieldsV1,
 })).check(z.superRefine((value, context) => {
   if (Object.hasOwn(value, 'view') || Object.hasOwn(value, 'projectionVersion')) {
     context.addIssue({ code: 'custom', message: 'A marked result must satisfy the awareness contract' });
@@ -338,11 +342,12 @@ export type SessionActivityCompatibilityResultV1 = Readonly<
  * protection the marked list result provides (AWI-09), without a second single-Session envelope.
  */
 export const SessionActivityActionResultV1Schema = lazyZodSchema(() => z.union([
+  SessionRecapActionResultV1Schema,
   SessionAwarenessProjectionV1Schema,
   SessionActivityCompatibilityResultV1Schema,
 ]));
 export type SessionActivityActionResultV1 = Readonly<
-  SessionAwarenessProjectionV1 | SessionActivityCompatibilityResultV1
+  SessionAwarenessProjectionV1 | SessionActivityCompatibilityResultV1 | SessionRecapActionResultV1
 >;
 
 export function projectSessionActivityCompatibilityV1(params: Readonly<{

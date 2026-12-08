@@ -2,11 +2,16 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 
 import type { AutomationReplyHandoffDispatchRequestV1 } from "@happier-dev/protocol";
 
+import { toAutomationRunV3DetailApiDto } from "./automationApiProjection";
+import { getAutomationRun } from "./automationCrudService";
 import { db } from "@/storage/db";
-import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
+import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
+import * as logging from "@/utils/logging/log";
 
 import {
-    DEFAULT_AUTOMATION_REPLY_HANDOFF_RETRY_AFTER_MS,
+    DEFAULT_AUTOMATION_REPLY_HANDOFF_LEASE_DURATION_MS,
+    rearmParkedAutomationReplyHandoffsForMachine,
     retryBlockedAutomationReplyHandoff,
 } from "./automationReplyHandoffService";
 import { runAutomationReplyHandoffWorkerPass, startAutomationReplyHandoffWorker } from "./automationReplyHandoffWorker";
@@ -17,6 +22,15 @@ const RUN_ID = "run-reply-handoff-worker";
 const HANDOFF_ID = "handoff-reply-handoff-worker";
 const OCCURRENCE_KEY = "A".repeat(43);
 const NOW = new Date("2026-08-10T12:00:00.000Z");
+
+function observeDeadlineClock() {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const timers = vi.spyOn(globalThis, "setTimeout");
+    return {
+        async waitForArm(count: number) { await vi.waitFor(() => expect(timers.mock.calls.filter(([, delay]) => typeof delay === "number" && (delay === 10_000 || delay > 500_000)).length).toBeGreaterThanOrEqual(count)); },
+        close() { timers.mockRestore(); vi.useRealTimers(); },
+    };
+}
 
 const RESULT_ENVELOPE = {
     t: "plain" as const,
@@ -47,10 +61,10 @@ const REPLY_CONTEXT_ENVELOPE = {
 };
 
 describe("Automation reply handoff worker", () => {
-    let harness: LightSqliteHarness | undefined;
+    let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>> | undefined;
 
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({
+        harness = await createDatabaseIntegrationHarness({
             tempDirPrefix: "happier-automation-reply-handoff-worker-",
             initAuth: false,
         });
@@ -63,13 +77,24 @@ describe("Automation reply handoff worker", () => {
             () => db.automationRunEvent.deleteMany(),
             () => db.automationRun.deleteMany(),
             () => db.automation.deleteMany(),
+            () => db.machine.deleteMany(),
             () => db.account.deleteMany(),
         ]);
     });
 
-    async function seedReadyHandoff(): Promise<void> {
+    async function seedReadyHandoff(options?: Readonly<{ machineOnline?: boolean }>): Promise<void> {
         await db.account.create({
             data: { id: ACCOUNT_ID, publicKey: null, encryptionMode: "plain" },
+        });
+        await db.machine.create({
+            data: {
+                id: "machine-1",
+                accountId: ACCOUNT_ID,
+                installationId: "installation-1",
+                active: options?.machineOnline ?? false,
+                lastActiveAt: options?.machineOnline ? NOW : new Date(NOW.getTime() - 600_000),
+                metadata: "{}",
+            },
         });
         await db.automation.create({
             data: {
@@ -116,6 +141,62 @@ describe("Automation reply handoff worker", () => {
         });
     }
 
+    it("does no idle scans and wakes for a committed retry before a future handoff deadline", async () => {
+        await seedReadyHandoff();
+        await db.automationRun.update({ where: { id: RUN_ID }, data: { replyHandoffDueAt: new Date(Date.now() + 600_000) } });
+        const clock = observeDeadlineClock();
+        let reads = 0;
+        let dispatches = 0;
+        const releaseIdle = observePrismaRequests(db, { before: request => {
+            if (request.model === "AutomationRun" && request.action.startsWith("find")) reads += 1;
+        } });
+        const live = startAutomationReplyHandoffWorker({ dispatch: async () => {
+            dispatches += 1;
+            return { kind: "settled", settlement: { kind: "accepted" }, accountCurrentness: await readCurrentness() };
+        } });
+        try {
+            await clock.waitForArm(1);
+            const startupReads = reads;
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(reads - startupReads).toBe(0);
+            expect(dispatches).toBe(0);
+            await db.automationRun.update({ where: { id: RUN_ID }, data: { replyHandoffState: "blocked" } });
+            await retryBlockedAutomationReplyHandoff({ accountId: ACCOUNT_ID, runId: RUN_ID, now: new Date() });
+            await vi.waitFor(() => expect(dispatches).toBe(1));
+            await vi.waitFor(async () => expect(await db.automationRun.findUniqueOrThrow({ where: { id: RUN_ID }, select: { replyHandoffState: true } })).toEqual({ replyHandoffState: "accepted" }));
+        } finally { await live.stop(); releaseIdle(); clock.close(); }
+    });
+
+    it("retains a committed wake that arrives while its initial database scan is in flight", async () => {
+        await seedReadyHandoff();
+        await db.automationRun.update({ where: { id: RUN_ID }, data: { replyHandoffState: "blocked" } });
+        let scanStarted!: () => void;
+        let releaseScan!: () => void;
+        const started = new Promise<void>(resolve => { scanStarted = resolve; });
+        const held = new Promise<void>(resolve => { releaseScan = resolve; });
+        let holdFirstScan = true;
+        const release = observePrismaRequests(db, { after: async request => {
+            if (holdFirstScan && request.model === "AutomationRun" && request.action === "findMany") {
+                holdFirstScan = false;
+                scanStarted();
+                await held;
+            }
+        } });
+        let dispatches = 0;
+        const worker = startAutomationReplyHandoffWorker({ dispatch: async () => {
+            dispatches += 1;
+            return { kind: "settled", settlement: { kind: "accepted" }, accountCurrentness: await readCurrentness() };
+        } });
+        try {
+            await started;
+            await retryBlockedAutomationReplyHandoff({ accountId: ACCOUNT_ID, runId: RUN_ID, now: new Date() });
+            releaseScan();
+            await vi.waitFor(() => expect(dispatches).toBe(1));
+            await vi.waitFor(async () => expect(await db.automationRun.findUniqueOrThrow({ where: { id: RUN_ID },
+                select: { replyHandoffState: true } })).toEqual({ replyHandoffState: "accepted" }));
+        } finally { releaseScan(); await worker.stop(); release(); }
+    });
+
     async function readCurrentness() {
         const account = await db.account.findUniqueOrThrow({
             where: { id: ACCOUNT_ID },
@@ -125,17 +206,113 @@ describe("Automation reply handoff worker", () => {
         return { mode: "plain" as const, version: account.seq, contentKeyFingerprint: null };
     }
 
-    it("discovers a newly ready handoff while an unrelated future retry is sleeping", async () => {
+    it("reports database failures privately and retains one failure recovery wake", async () => {
         await seedReadyHandoff();
-        const retryAt = new Date(Date.now() + 60_000);
+        await db.automationRun.update({ where: { id: RUN_ID }, data: { replyHandoffState: "blocked" } });
+        const clock = observeDeadlineClock();
+        const privateDetails = "private-prompt result-envelope account-secret";
+        const warnings = vi.spyOn(logging, "warn").mockImplementation(() => {});
+        let unavailable = true;
+        const release = observePrismaRequests(db, { before: request => {
+            if (unavailable && request.model === "AutomationRun" && request.action.startsWith("find")) {
+                throw Object.assign(new Error(privateDetails), { code: "P1001" });
+            }
+        } });
+        const worker = startAutomationReplyHandoffWorker({ dispatch: async () => ({ kind: "settled",
+            settlement: { kind: "accepted" }, accountCurrentness: await readCurrentness() }) });
+        try {
+            await vi.waitFor(() => expect(warnings).toHaveBeenCalledWith(
+                { module: "automation-reply-handoff-worker", operation: "pass",
+                    failureCause: { phase: "automation.reply_handoff.pass", errorClass: "Error", errorCode: "P1001", httpStatus: null } }, expect.any(String)));
+            await clock.waitForArm(1);
+            unavailable = false;
+            await db.automationRun.update({ where: { id: RUN_ID }, data: { replyHandoffState: "ready" } });
+            await vi.advanceTimersByTimeAsync(10_000);
+            await vi.waitFor(async () => expect(await db.automationRun.findUniqueOrThrow({ where: { id: RUN_ID },
+                select: { replyHandoffState: true } })).toEqual({ replyHandoffState: "accepted" }));
+            expect(JSON.stringify(warnings.mock.calls)).not.toContain(privateDetails);
+        } finally { await worker.stop(); release(); warnings.mockRestore(); clock.close(); }
+    });
+
+    it.each(["throw", "unavailable", "malformed"] as const)("retains a private-safe %s cause beside the durable settlement", async (failure) => {
+        await seedReadyHandoff();
+        const privateDetails = "private reply envelope credential";
+        const warnings = vi.spyOn(logging, "warn").mockImplementation(() => {});
+        let dispatches = 0;
+        try {
+            await runAutomationReplyHandoffWorkerPass({ now: () => NOW, dispatch: async () => {
+                dispatches += 1;
+                if (failure === "throw") throw Object.assign(new Error(privateDetails), { code: "ECONNRESET" });
+                if (failure === "unavailable") return { kind: "unavailable", code: "actionUnavailable" };
+                return { kind: "settled", settlement: { kind: "accepted" }, privateDetails } as never;
+            } });
+            const code = failure === "throw" ? "targetUnavailable" : failure === "unavailable" ? "actionUnavailable" : "contractInvalid";
+            expect(warnings).toHaveBeenCalledWith(expect.objectContaining({
+                module: "automation-reply-handoff-worker", runId: RUN_ID, handoffId: HANDOFF_ID, code,
+                ...(failure === "throw" ? { failureCause: { phase: "automation.reply_handoff.dispatch", errorClass: "Error", errorCode: "ECONNRESET", httpStatus: null } } : {}),
+            }), expect.any(String));
+            expect(JSON.stringify(warnings.mock.calls)).not.toContain(privateDetails);
+            expect(dispatches).toBe(1);
+            await expect(db.automationRun.findUniqueOrThrow({ where: { id: RUN_ID },
+                select: { replyHandoffId: true, replyHandoffState: true } })).resolves.toEqual({
+                replyHandoffId: HANDOFF_ID, replyHandoffState: failure === "unavailable" ? "blocked" : "ready",
+            });
+        } finally { warnings.mockRestore(); }
+    });
+
+    it.each([0, 1_234])("settles a late RPC retry hint %i at the response clock while retaining the same high-attempt handoff", async (retryAfterMs) => {
+        await seedReadyHandoff();
+        await db.automationRun.update({ where: { id: RUN_ID }, data: { replyHandoffAttempt: 2 } });
+        let clock = NOW;
+        const responseAt = new Date(NOW.getTime() + DEFAULT_AUTOMATION_REPLY_HANDOFF_LEASE_DURATION_MS + 5_000);
+        await runAutomationReplyHandoffWorkerPass({
+            now: () => clock,
+            dispatch: async () => {
+                clock = responseAt;
+                return { kind: "settled", settlement: { kind: "retry", retryAfterMs }, accountCurrentness: await readCurrentness() };
+            },
+        });
+        await expect(db.automationRun.findUniqueOrThrow({ where: { id: RUN_ID },
+            select: { replyHandoffId: true, replyHandoffAttempt: true, replyHandoffState: true, replyHandoffDueAt: true } }))
+            .resolves.toEqual({ replyHandoffId: HANDOFF_ID, replyHandoffAttempt: 3, replyHandoffState: "ready",
+                replyHandoffDueAt: retryAfterMs > 0 ? new Date(responseAt.getTime() + retryAfterMs)
+                    : new Date(NOW.getTime() + DEFAULT_AUTOMATION_REPLY_HANDOFF_LEASE_DURATION_MS) });
+    });
+
+    it("recovers an expired dispatch at its persisted lease boundary with no idle fallback", async () => {
+        await seedReadyHandoff();
+        const clock = observeDeadlineClock();
+        let dispatches = 0;
+        const worker = startAutomationReplyHandoffWorker({ dispatch: async () => {
+            dispatches += 1;
+            if (dispatches === 1) {
+                vi.setSystemTime(Date.now() + DEFAULT_AUTOMATION_REPLY_HANDOFF_LEASE_DURATION_MS + 1);
+                return { kind: "unavailable", code: "contractInvalid" };
+            }
+            return { kind: "settled", settlement: { kind: "accepted" }, accountCurrentness: await readCurrentness() };
+        } });
+        try {
+            await vi.waitFor(() => expect(dispatches).toBe(2));
+            await vi.waitFor(async () => expect(await db.automationRun.findUniqueOrThrow({ where: { id: RUN_ID },
+                select: { replyHandoffState: true, replyHandoffAttempt: true } })).toEqual({ replyHandoffState: "accepted", replyHandoffAttempt: 2 }));
+        } finally { await worker.stop(); clock.close(); }
+    });
+
+    it("discovers a committed retry while an unrelated future retry is sleeping", async () => {
+        await seedReadyHandoff();
+        const retryAt = new Date(Date.now() + 600_000);
         const futureRun = await db.automationRun.update({
             where: { id: RUN_ID },
             data: { replyHandoffDueAt: retryAt, replyHandoffAttempt: 3 },
         });
-        const idlePollMs = 100;
-        const timers = vi.spyOn(globalThis, "setTimeout");
+        const clock = observeDeadlineClock();
+        let deadlineReads = 0;
+        const release = observePrismaRequests(db, { before: request => {
+            if (request.model === "AutomationRun" && request.action === "findMany" && request.transactionId === undefined) {
+                deadlineReads += 1;
+            }
+        } });
         const worker = startAutomationReplyHandoffWorker({
-            idlePollMs,
             dispatch: async () => ({
                 kind: "settled",
                 settlement: { kind: "accepted" },
@@ -143,11 +320,8 @@ describe("Automation reply handoff worker", () => {
             }),
         });
         try {
-            // Observe the real worker entering its discovery sleep before the
-            // database commit; no in-process wake or service mock rescues it.
-            await vi.waitFor(() => expect(timers.mock.calls.some(([, delay]) => (
-                delay === idlePollMs || (typeof delay === "number" && delay > 10_000)
-            ))).toBe(true), { interval: 20 });
+            await clock.waitForArm(1);
+            const startupDeadlineReads = deadlineReads;
             const runId = `${RUN_ID}-new`;
             const handoffId = `${HANDOFF_ID}-new`;
             const occurrenceKey = `${"B".repeat(42)}A`;
@@ -158,6 +332,7 @@ describe("Automation reply handoff worker", () => {
                     occurrenceKey,
                     replyHandoffId: handoffId,
                     replyHandoffDueAt: new Date(),
+                    replyHandoffState: "blocked",
                     replyHandoffAttempt: 0,
                     resultEnvelope: JSON.stringify({
                         ...RESULT_ENVELOPE,
@@ -173,33 +348,36 @@ describe("Automation reply handoff worker", () => {
                     }),
                 },
             });
+            await retryBlockedAutomationReplyHandoff({ accountId: ACCOUNT_ID, runId, now: new Date() });
             await vi.waitFor(async () => {
                 await expect(db.automationRun.findUniqueOrThrow({
                     where: { id: runId },
                     select: { replyHandoffState: true, replyHandoffAttempt: true },
                 })).resolves.toEqual({ replyHandoffState: "accepted", replyHandoffAttempt: 1 });
             }, { timeout: 2_000, interval: 20 });
+            await clock.waitForArm(2);
+            expect(deadlineReads - startupDeadlineReads).toBe(2);
             await expect(db.automationRun.findUniqueOrThrow({
                 where: { id: RUN_ID },
                 select: { replyHandoffState: true, replyHandoffDueAt: true, replyHandoffAttempt: true },
             })).resolves.toEqual({ replyHandoffState: "ready", replyHandoffDueAt: retryAt, replyHandoffAttempt: 3 });
         } finally {
             await worker.stop();
-            timers.mockRestore();
+            release();
+            clock.close();
         }
     });
 
     it("routes only the frozen target and opaque stored envelopes, then persists accepted custody", async () => {
         await seedReadyHandoff();
-        let claimedCurrentness: Awaited<ReturnType<typeof readCurrentness>> | null = null;
+        const claimedCurrentness = await readCurrentness();
         let dispatched: unknown = null;
 
         await runAutomationReplyHandoffWorkerPass({
-            now: NOW,
+            now: () => NOW,
             dispatch: async (request) => {
                 dispatched = request;
                 const accountCurrentness = await readCurrentness();
-                claimedCurrentness = accountCurrentness;
                 return {
                     kind: "settled",
                     settlement: { kind: "accepted" },
@@ -207,7 +385,6 @@ describe("Automation reply handoff worker", () => {
                 };
             },
         });
-        if (!claimedCurrentness) throw new Error("expected claimed Account currentness");
 
         expect(dispatched).toEqual({
             v: 1,
@@ -246,12 +423,12 @@ describe("Automation reply handoff worker", () => {
         });
     });
 
-    it.each(["targetUnavailable", "cancelled"] as const)("returns %s to the same stable ready handoff with the bounded retry", async (code) => {
+    it("returns cancelled to the same stable ready handoff with the bounded retry", async () => {
         await seedReadyHandoff();
 
         await runAutomationReplyHandoffWorkerPass({
-            now: NOW,
-            dispatch: async () => ({ kind: "unavailable", code }),
+            now: () => NOW,
+            dispatch: async () => ({ kind: "unavailable", code: "cancelled" }),
         });
 
         await expect(db.automationRun.findUniqueOrThrow({
@@ -264,17 +441,16 @@ describe("Automation reply handoff worker", () => {
         })).resolves.toEqual({
             replyHandoffState: "ready",
             replyHandoffAttempt: 1,
-            replyHandoffDueAt: new Date(NOW.getTime() + DEFAULT_AUTOMATION_REPLY_HANDOFF_RETRY_AFTER_MS),
+            replyHandoffDueAt: new Date(NOW.getTime() + DEFAULT_AUTOMATION_REPLY_HANDOFF_LEASE_DURATION_MS),
         });
     });
 
-    it("doubles the retry delay across consecutive unavailable attempts instead of repeating a fixed cadence", async () => {
+    it("parks on targetUnavailable with zero idle polling until the target Machine reconnects", async () => {
         await seedReadyHandoff();
         const unavailableDispatch = async () =>
             ({ kind: "unavailable" as const, code: "targetUnavailable" as const });
 
-        await runAutomationReplyHandoffWorkerPass({ now: NOW, dispatch: unavailableDispatch });
-        const firstRetryAt = new Date(NOW.getTime() + DEFAULT_AUTOMATION_REPLY_HANDOFF_RETRY_AFTER_MS);
+        await runAutomationReplyHandoffWorkerPass({ now: () => NOW, dispatch: unavailableDispatch });
         await expect(db.automationRun.findUniqueOrThrow({
             where: { id: RUN_ID },
             select: {
@@ -285,32 +461,66 @@ describe("Automation reply handoff worker", () => {
         })).resolves.toEqual({
             replyHandoffState: "ready",
             replyHandoffAttempt: 1,
-            replyHandoffDueAt: firstRetryAt,
+            replyHandoffDueAt: null,
         });
 
-        await runAutomationReplyHandoffWorkerPass({ now: firstRetryAt, dispatch: unavailableDispatch });
+        // No further worker passes claim the parked handoff while the target remains offline.
+        const later = new Date(NOW.getTime() + DEFAULT_AUTOMATION_REPLY_HANDOFF_LEASE_DURATION_MS * 10);
+        await expect(runAutomationReplyHandoffWorkerPass({
+            now: () => later,
+            dispatch: unavailableDispatch,
+        })).resolves.toEqual({ claimed: false, settled: false });
+
+        // Reconnect re-arms the parked handoff so the next pass delivers it.
+        const rearmed = await rearmParkedAutomationReplyHandoffsForMachine({
+            accountId: ACCOUNT_ID,
+            machineId: "machine-1",
+            installationId: "installation-1",
+            now: later,
+        });
+        expect(rearmed).toBe(1);
+        await runAutomationReplyHandoffWorkerPass({
+            now: () => later,
+            dispatch: async (req) => ({
+                kind: "settled",
+                settlement: { kind: "accepted" },
+                accountCurrentness: (req as { handoff: { accountCurrentness: never } }).handoff.accountCurrentness,
+            }),
+        });
         await expect(db.automationRun.findUniqueOrThrow({
             where: { id: RUN_ID },
-            select: {
-                replyHandoffState: true,
-                replyHandoffAttempt: true,
-                replyHandoffDueAt: true,
-            },
+            select: { replyHandoffState: true, replyHandoffDueAt: true },
+        })).resolves.toEqual({ replyHandoffState: "accepted", replyHandoffDueAt: null });
+    });
+
+    it("does not park when the target Machine is already online (closes reconnect TOCTOU and online targetUnavailable strand)", async () => {
+        await seedReadyHandoff({ machineOnline: true });
+
+        await runAutomationReplyHandoffWorkerPass({
+            now: () => NOW,
+            dispatch: async () => ({ kind: "unavailable", code: "targetUnavailable" }),
+        });
+
+        await expect(db.automationRun.findUniqueOrThrow({
+            where: { id: RUN_ID },
+            select: { replyHandoffState: true, replyHandoffAttempt: true, replyHandoffDueAt: true },
         })).resolves.toEqual({
             replyHandoffState: "ready",
-            replyHandoffAttempt: 2,
-            replyHandoffDueAt: new Date(
-                firstRetryAt.getTime() + 2 * DEFAULT_AUTOMATION_REPLY_HANDOFF_RETRY_AFTER_MS,
-            ),
+            replyHandoffAttempt: 1,
+            replyHandoffDueAt: new Date(NOW.getTime() + DEFAULT_AUTOMATION_REPLY_HANDOFF_LEASE_DURATION_MS),
         });
     });
 
-    it("makes an unavailable Action durable attention instead of retrying a contract failure", async () => {
+    it("blocks a permanent non-retryable actionExecutionFailed immediately instead of retrying forever", async () => {
         await seedReadyHandoff();
 
         await runAutomationReplyHandoffWorkerPass({
-            now: NOW,
-            dispatch: async () => ({ kind: "unavailable", code: "actionUnavailable" }),
+            now: () => NOW,
+            dispatch: async () => ({
+                kind: "unavailable",
+                code: "actionExecutionFailed",
+                retryable: false,
+            }) as never,
         });
 
         await expect(db.automationRun.findUniqueOrThrow({
@@ -319,11 +529,34 @@ describe("Automation reply handoff worker", () => {
         })).resolves.toEqual({ replyHandoffState: "blocked", replyHandoffDueAt: null });
     });
 
+    it("makes an unavailable Action durable attention instead of retrying a contract failure", async () => {
+        await seedReadyHandoff();
+
+        await runAutomationReplyHandoffWorkerPass({
+            now: () => NOW,
+            dispatch: async () => ({ kind: "unavailable", code: "actionUnavailable" }),
+        });
+
+        await expect(db.automationRun.findUniqueOrThrow({
+            where: { id: RUN_ID },
+            select: { replyHandoffState: true, replyHandoffDueAt: true },
+        })).resolves.toEqual({ replyHandoffState: "blocked", replyHandoffDueAt: null });
+        const run = await getAutomationRun({ accountId: ACCOUNT_ID, automationId: AUTOMATION_ID, runId: RUN_ID });
+        expect(run).not.toBeNull();
+        expect(toAutomationRunV3DetailApiDto(run!, "plain")).toMatchObject({
+            state: "succeeded",
+            replyHandoffState: "blocked",
+            events: expect.arrayContaining([
+                expect.objectContaining({ type: "reply_handoff_blocked", errorCode: "actionUnavailable" }),
+            ]),
+        });
+    });
+
     it("blocks a stable pre-effect invalid dispatch request instead of retrying immutable claim bytes", async () => {
         await seedReadyHandoff();
 
         await runAutomationReplyHandoffWorkerPass({
-            now: NOW,
+            now: () => NOW,
             dispatch: async () => ({ kind: "unavailable", code: "invalidRequest" }),
         });
 
@@ -337,7 +570,7 @@ describe("Automation reply handoff worker", () => {
         await seedReadyHandoff();
 
         await runAutomationReplyHandoffWorkerPass({
-            now: NOW,
+            now: () => NOW,
             dispatch: async () => ({ kind: "unavailable", code: "actionExecutionFailed" }),
         });
 
@@ -346,7 +579,7 @@ describe("Automation reply handoff worker", () => {
             select: { replyHandoffState: true, replyHandoffDueAt: true },
         })).resolves.toEqual({
             replyHandoffState: "ready",
-            replyHandoffDueAt: new Date(NOW.getTime() + DEFAULT_AUTOMATION_REPLY_HANDOFF_RETRY_AFTER_MS),
+            replyHandoffDueAt: new Date(NOW.getTime() + DEFAULT_AUTOMATION_REPLY_HANDOFF_LEASE_DURATION_MS),
         });
     });
 
@@ -354,7 +587,7 @@ describe("Automation reply handoff worker", () => {
         await seedReadyHandoff();
 
         await runAutomationReplyHandoffWorkerPass({
-            now: NOW,
+            now: () => NOW,
             dispatch: async () => ({ kind: "unavailable", code: "contractInvalid" }),
         });
 
@@ -363,7 +596,7 @@ describe("Automation reply handoff worker", () => {
             select: { replyHandoffState: true, replyHandoffDueAt: true },
         })).resolves.toEqual({
             replyHandoffState: "ready",
-            replyHandoffDueAt: new Date(NOW.getTime() + DEFAULT_AUTOMATION_REPLY_HANDOFF_RETRY_AFTER_MS),
+            replyHandoffDueAt: new Date(NOW.getTime() + DEFAULT_AUTOMATION_REPLY_HANDOFF_LEASE_DURATION_MS),
         });
     });
 
@@ -383,125 +616,15 @@ describe("Automation reply handoff worker", () => {
         };
     }
 
-    it("moves contractInvalid custody through one retry, blocked custody, and manual reopen of the same handoff identity", async () => {
+
+    it("rejoins repeated malformed dispatch responses without changing the frozen identity", async () => {
         await seedReadyHandoff();
         const dispatched: AutomationReplyHandoffDispatchRequestV1[] = [];
-        const recordDispatch = () => async (request: unknown) => {
-            dispatched.push(request as AutomationReplyHandoffDispatchRequestV1);
-            return { kind: "unavailable" as const, code: "contractInvalid" as const };
-        };
-        const retryAt = new Date(NOW.getTime() + DEFAULT_AUTOMATION_REPLY_HANDOFF_RETRY_AFTER_MS);
-        const firstReopenAt = new Date(retryAt.getTime() + DEFAULT_AUTOMATION_REPLY_HANDOFF_RETRY_AFTER_MS);
-        const secondReopenAt = new Date(firstReopenAt.getTime() + DEFAULT_AUTOMATION_REPLY_HANDOFF_RETRY_AFTER_MS);
-
-        // First automatic attempt: the matched custody Action returned an
-        // invalid result, so custody may already have committed. The ambiguity
-        // budget schedules exactly one retry of the same durable handoff.
-        await runAutomationReplyHandoffWorkerPass({ now: NOW, dispatch: recordDispatch() });
-        await expect(db.automationRun.findUniqueOrThrow({
-            where: { id: RUN_ID },
-            select: {
-                replyHandoffState: true,
-                replyHandoffAttempt: true,
-                replyHandoffDueAt: true,
-            },
-        })).resolves.toEqual({
-            replyHandoffState: "ready",
-            replyHandoffAttempt: 1,
-            replyHandoffDueAt: retryAt,
-        });
-
-        // Second absolute attempt: an invalid result cannot become valid
-        // through unattended repetition, so the existing typed blocked custody
-        // takes over.
-        await runAutomationReplyHandoffWorkerPass({ now: retryAt, dispatch: recordDispatch() });
-        await expect(db.automationRun.findUniqueOrThrow({
-            where: { id: RUN_ID },
-            select: {
-                replyHandoffState: true,
-                replyHandoffAttempt: true,
-                replyHandoffDueAt: true,
-            },
-        })).resolves.toEqual({
-            replyHandoffState: "blocked",
-            replyHandoffAttempt: 2,
-            replyHandoffDueAt: null,
-        });
-
-        // Present-user recovery reopens the same custody in place: identical
-        // frozen identity, preserved absolute attempt budget.
-        await expect(retryBlockedAutomationReplyHandoff({
-            accountId: ACCOUNT_ID,
-            runId: RUN_ID,
-            now: firstReopenAt,
-        })).resolves.toMatchObject({
-            id: RUN_ID,
-            replyHandoffState: "ready",
-            replyHandoffDueAt: firstReopenAt,
-        });
-        await expect(db.automationRun.findUniqueOrThrow({
-            where: { id: RUN_ID },
-            select: { replyHandoffAttempt: true, replyHandoffId: true },
-        })).resolves.toEqual({ replyHandoffAttempt: 2, replyHandoffId: HANDOFF_ID });
-
-        // Absolute attempt semantics: the reopened custody receives exactly
-        // one more dispatch, and a still-invalid result blocks again instead
-        // of retry-looping.
-        await runAutomationReplyHandoffWorkerPass({ now: firstReopenAt, dispatch: recordDispatch() });
-        await expect(db.automationRun.findUniqueOrThrow({
-            where: { id: RUN_ID },
-            select: { replyHandoffState: true, replyHandoffAttempt: true },
-        })).resolves.toEqual({ replyHandoffState: "blocked", replyHandoffAttempt: 3 });
-
-        // A deliberate manual retry that succeeds settles the same custody
-        // through the ordinary accepted path.
-        await expect(retryBlockedAutomationReplyHandoff({
-            accountId: ACCOUNT_ID,
-            runId: RUN_ID,
-            now: secondReopenAt,
-        })).resolves.toMatchObject({ id: RUN_ID, replyHandoffState: "ready" });
-        await runAutomationReplyHandoffWorkerPass({
-            now: secondReopenAt,
-            dispatch: async (request) => {
-                dispatched.push(request as AutomationReplyHandoffDispatchRequestV1);
-                const accountCurrentness = await readCurrentness();
-                return {
-                    kind: "settled" as const,
-                    settlement: { kind: "accepted" as const },
-                    accountCurrentness,
-                };
-            },
-        });
-        await expect(db.automationRun.findUniqueOrThrow({
-            where: { id: RUN_ID },
-            select: {
-                replyHandoffState: true,
-                replyHandoffDueAt: true,
-            },
-        })).resolves.toMatchObject({
-            replyHandoffState: "accepted",
-            replyHandoffDueAt: null,
-        });
-
-        // Every dispatch rejoined the one durable custody obligation: the
-        // frozen handoff identity never rotated and no second Run/queue row
-        // was created.
-        expect(dispatched).toHaveLength(4);
-        const frozenIdentity = dispatchedFrozenIdentity(dispatched[0]!);
-        for (const request of dispatched) {
-            expect(dispatchedFrozenIdentity(request)).toEqual(frozenIdentity);
-        }
-        await expect(db.automationRun.count()).resolves.toBe(1);
-    });
-
-    it("blocks the second absolute attempt after a malformed dispatch response and reopens the same frozen identity", async () => {
-        await seedReadyHandoff();
-        const dispatched: AutomationReplyHandoffDispatchRequestV1[] = [];
-        const retryAt = new Date(NOW.getTime() + DEFAULT_AUTOMATION_REPLY_HANDOFF_RETRY_AFTER_MS);
-        const reopenAt = new Date(retryAt.getTime() + DEFAULT_AUTOMATION_REPLY_HANDOFF_RETRY_AFTER_MS);
+        const retryAt = new Date(NOW.getTime() + DEFAULT_AUTOMATION_REPLY_HANDOFF_LEASE_DURATION_MS);
+        const reopenAt = new Date(retryAt.getTime() + DEFAULT_AUTOMATION_REPLY_HANDOFF_LEASE_DURATION_MS);
 
         await runAutomationReplyHandoffWorkerPass({
-            now: NOW,
+            now: () => NOW,
             dispatch: async (request) => {
                 dispatched.push(request as AutomationReplyHandoffDispatchRequestV1);
                 return { kind: "settled", settlement: { kind: "accepted" } } as never;
@@ -521,7 +644,7 @@ describe("Automation reply handoff worker", () => {
         });
 
         await runAutomationReplyHandoffWorkerPass({
-            now: retryAt,
+            now: () => retryAt,
             dispatch: async (request) => {
                 dispatched.push(request as AutomationReplyHandoffDispatchRequestV1);
                 return { kind: "settled", settlement: { kind: "accepted" } } as never;
@@ -535,9 +658,9 @@ describe("Automation reply handoff worker", () => {
                 replyHandoffDueAt: true,
             },
         })).resolves.toEqual({
-            replyHandoffState: "blocked",
+            replyHandoffState: "ready",
             replyHandoffAttempt: 2,
-            replyHandoffDueAt: null,
+            replyHandoffDueAt: reopenAt,
         });
 
         await expect(retryBlockedAutomationReplyHandoff({
@@ -546,7 +669,7 @@ describe("Automation reply handoff worker", () => {
             now: reopenAt,
         })).resolves.toMatchObject({ id: RUN_ID, replyHandoffState: "ready" });
         await runAutomationReplyHandoffWorkerPass({
-            now: reopenAt,
+            now: () => reopenAt,
             dispatch: async (request) => {
                 dispatched.push(request as AutomationReplyHandoffDispatchRequestV1);
                 const accountCurrentness = await readCurrentness();
@@ -574,22 +697,5 @@ describe("Automation reply handoff worker", () => {
             expect(dispatchedFrozenIdentity(request)).toEqual(frozenIdentity);
         }
         await expect(db.automationRun.count()).resolves.toBe(1);
-    });
-
-    it("retries a malformed dispatch response because custody may already have committed", async () => {
-        await seedReadyHandoff();
-
-        await runAutomationReplyHandoffWorkerPass({
-            now: NOW,
-            dispatch: async () => ({ kind: "settled", settlement: { kind: "accepted" } } as never),
-        });
-
-        await expect(db.automationRun.findUniqueOrThrow({
-            where: { id: RUN_ID },
-            select: { replyHandoffState: true, replyHandoffDueAt: true },
-        })).resolves.toEqual({
-            replyHandoffState: "ready",
-            replyHandoffDueAt: new Date(NOW.getTime() + DEFAULT_AUTOMATION_REPLY_HANDOFF_RETRY_AFTER_MS),
-        });
     });
 });

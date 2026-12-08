@@ -37,33 +37,66 @@ function buildExpoBackgroundWakeMessage(params: SendExpoBackgroundWakeLiveActivi
     };
 }
 
+const expo = new Expo();
+
 function hasExpoTicketError(value: unknown): boolean {
     if (!value || typeof value !== "object") return false;
     return (value as ExpoPushTicket).status === "error";
 }
 
+/**
+ * Batches multiple background-wake Live Activity updates through one shared Expo client
+ * and chunked push transport instead of one HTTP request per target.
+ */
+export async function sendExpoBackgroundWakeLiveActivityUpdates(
+    items: readonly SendExpoBackgroundWakeLiveActivityUpdateParams[],
+): Promise<ExpoBackgroundWakeLiveActivityDeliveryResult[]> {
+    if (items.length === 0) return [];
+    const results: Array<ExpoBackgroundWakeLiveActivityDeliveryResult | undefined> = new Array(items.length);
+    const pending: Array<Readonly<{ index: number; message: ReturnType<typeof buildExpoBackgroundWakeMessage> }>> = [];
+
+    for (let index = 0; index < items.length; index += 1) {
+        const params = items[index]!;
+        if (!Expo.isExpoPushToken(params.expoPushToken)) {
+            results[index] = { status: "failed", reason: "invalid_expo_push_token" };
+            continue;
+        }
+        const message = buildExpoBackgroundWakeMessage(params);
+        if (countJsonBytes(message) > LIVE_ACTIVITY_CONTENT_STATE_MAX_BYTES) {
+            results[index] = { status: "failed", reason: "expo_background_wake_payload_too_large" };
+            continue;
+        }
+        pending.push({ index, message });
+    }
+
+    if (pending.length > 0) {
+        let offset = 0;
+        for (const chunk of expo.chunkPushNotifications(pending.map((entry) => entry.message))) {
+            const chunkEntries = pending.slice(offset, offset + chunk.length);
+            offset += chunk.length;
+            try {
+                const tickets = await expo.sendPushNotificationsAsync(chunk);
+                for (let i = 0; i < chunkEntries.length; i += 1) {
+                    const entry = chunkEntries[i]!;
+                    const ticket = tickets[i];
+                    results[entry.index] = hasExpoTicketError(ticket)
+                        ? { status: "failed", reason: "expo_background_wake_ticket_error" }
+                        : { status: "sent_best_effort" };
+                }
+            } catch {
+                for (const entry of chunkEntries) {
+                    results[entry.index] = { status: "failed", reason: "expo_background_wake_transport_error" };
+                }
+            }
+        }
+    }
+
+    return results.map((result) => result ?? { status: "failed", reason: "expo_background_wake_transport_error" });
+}
+
 export async function sendExpoBackgroundWakeLiveActivityUpdate(
     params: SendExpoBackgroundWakeLiveActivityUpdateParams,
 ): Promise<ExpoBackgroundWakeLiveActivityDeliveryResult> {
-    if (!Expo.isExpoPushToken(params.expoPushToken)) {
-        return { status: "failed", reason: "invalid_expo_push_token" };
-    }
-
-    const expo = new Expo();
-    const message = buildExpoBackgroundWakeMessage(params);
-    if (countJsonBytes(message) > LIVE_ACTIVITY_CONTENT_STATE_MAX_BYTES) {
-        return { status: "failed", reason: "expo_background_wake_payload_too_large" };
-    }
-
-    try {
-        for (const chunk of expo.chunkPushNotifications([message])) {
-            const tickets = await expo.sendPushNotificationsAsync(chunk);
-            if (tickets.some(hasExpoTicketError)) {
-                return { status: "failed", reason: "expo_background_wake_ticket_error" };
-            }
-        }
-    } catch {
-        return { status: "failed", reason: "expo_background_wake_transport_error" };
-    }
-    return { status: "sent_best_effort" };
+    const [result] = await sendExpoBackgroundWakeLiveActivityUpdates([params]);
+    return result!;
 }

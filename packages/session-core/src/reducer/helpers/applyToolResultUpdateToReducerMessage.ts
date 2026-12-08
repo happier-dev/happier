@@ -1,3 +1,4 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { isAsyncSubAgentLaunchToolResult } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
 
 import type { MessageMeta } from "../../messages/messageMetaTypes.js";
@@ -8,6 +9,7 @@ import {
   mergeStreamingChunkIntoResult,
 } from "./streamingToolResult.js";
 import type { ToolResultUpdate } from "./toolResultUpdateTypes.js";
+import { readMcpAppToolResultReference } from './readMcpAppToolResultReference.js';
 
 export function applyToolResultUpdateToReducerMessage(params: Readonly<{
   message: ReducerMessage;
@@ -26,12 +28,23 @@ export function applyToolResultUpdateToReducerMessage(params: Readonly<{
       ...(message.meta ?? {}),
       ...meta,
     };
-    if (JSON.stringify(nextMeta) !== JSON.stringify(message.meta)) {
+    if (!sameStrictJsonValue(nextMeta, message.meta, { omitUndefinedObjectMembers: true })) {
       message.meta = nextMeta;
       changed.add(messageId);
     }
   }
 
+  const availability = toolResult.toolOutputAvailability;
+  const expired = availability?.status === 'expired';
+  const resultSeq = toolResult.seq;
+  const previousSeq = message.toolResultSeq;
+  if (message.tool.toolOutputAvailability?.status === 'expired' &&
+    (resultSeq === undefined || previousSeq === undefined || resultSeq <= previousSeq)) return;
+  if (expired && resultSeq !== undefined && previousSeq !== undefined && resultSeq < previousSeq) return;
+
+  const correctsDetachedResult = toolResult.sourceMessageId !== undefined &&
+    toolResult.sourceMessageId === message.tool.toolOutputMessageId && toolResult.rowUpdatedAt !== undefined &&
+    toolResult.rowUpdatedAt > (message.tool.toolOutputUpdatedAt ?? -Infinity);
   const isApprovedPlaceholder =
     message.tool.state === 'completed' &&
     message.tool.result === 'Approved' &&
@@ -55,7 +68,9 @@ export function applyToolResultUpdateToReducerMessage(params: Readonly<{
     message.tool.state !== 'running' &&
     !isApprovedPlaceholder &&
     !isRuntimeTerminalResult &&
-    !supersedesAsyncAgentLaunch
+    !supersedesAsyncAgentLaunch &&
+    !correctsDetachedResult &&
+    !expired
   ) {
     return;
   }
@@ -80,10 +95,23 @@ export function applyToolResultUpdateToReducerMessage(params: Readonly<{
   }
 
   message.tool.state = toolResult.is_error ? 'error' : 'completed';
-  message.tool.result = mergeExistingStdStreamsIntoFinalResultIfMissing(
-    message.tool.result,
-    toolResult.content
-  );
+  message.tool.result = availability || correctsDetachedResult
+    ? toolResult.content
+    : mergeExistingStdStreamsIntoFinalResultIfMissing(message.tool.result, toolResult.content);
+  const mcpApp = expired ? undefined : readMcpAppToolResultReference(message.tool);
+  if (mcpApp) message.tool.mcpApp = mcpApp;
+  else delete message.tool.mcpApp;
+  if (resultSeq !== undefined) message.toolResultSeq = resultSeq;
+  if (availability) message.tool.toolOutputAvailability = availability;
+  else delete message.tool.toolOutputAvailability;
+  if (availability?.status === 'available' && toolResult.sourceMessageId) {
+    message.tool.toolOutputMessageId = toolResult.sourceMessageId;
+    if (toolResult.rowUpdatedAt !== undefined) message.tool.toolOutputUpdatedAt = toolResult.rowUpdatedAt;
+    else delete message.tool.toolOutputUpdatedAt;
+  } else {
+    delete message.tool.toolOutputMessageId;
+    delete message.tool.toolOutputUpdatedAt;
+  }
   message.tool.completedAt = resultCreatedAt;
 
   if (toolResult.permissions) {
@@ -92,7 +120,7 @@ export function applyToolResultUpdateToReducerMessage(params: Readonly<{
       message.tool.permission = {
         ...message.tool.permission,
         id: toolResult.tool_use_id,
-        status: toolResult.permissions.result === 'approved' ? 'approved' : 'denied',
+        status: toolResult.permissions.result,
         date: toolResult.permissions.date,
         mode: toolResult.permissions.mode,
         allowedTools: toolResult.permissions.allowedTools,
@@ -101,7 +129,7 @@ export function applyToolResultUpdateToReducerMessage(params: Readonly<{
     } else {
       message.tool.permission = {
         id: toolResult.tool_use_id,
-        status: toolResult.permissions.result === 'approved' ? 'approved' : 'denied',
+        status: toolResult.permissions.result,
         date: toolResult.permissions.date,
         mode: toolResult.permissions.mode,
         allowedTools: toolResult.permissions.allowedTools,

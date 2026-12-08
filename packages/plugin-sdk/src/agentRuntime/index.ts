@@ -1,3 +1,4 @@
+export type { AgentAcpProviderTurnSink, AgentAcpProviderTurnSourceHost, AgentAcpProviderTurnSource, AgentAcpProviderTurnSourceFactory } from './acpProviderTurns.js';
 export { buildAgentAccountUsageRecordId } from './accountUsage.js';
 export type {
   AgentAcpAuthenticationContext,
@@ -224,6 +225,7 @@ export type {
   AgentExperimentalVendorResumeSupportInputV1,
   AgentCliSessionCommandBuildInputV1,
   AgentCliSessionCommandPluginSettingsV1,
+  AgentAccountSettingsContributionV1,
   AgentCliSessionCommandBuildOptionsResultV1,
   AgentCliSessionCommandDeclarationV1,
   AgentCliSessionCommandOptionsV1,
@@ -440,6 +442,7 @@ export type {
   RestoreCheckpointRequestV1,
   RuntimeConfigUpdateOutcomeV1,
   RuntimeOutboundTranscriptToolNormalizationV1,
+  ToolNormalizationSourceV3,
   RuntimeOutboundTranscriptUsageObservationV1,
   TerminalAttachmentId,
   TerminalControlCapture,

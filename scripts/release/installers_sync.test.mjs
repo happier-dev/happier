@@ -44,6 +44,12 @@ function expectedFixtureForTarget(target) {
   for (const spec of INSTALLER_PUBLISH_SPECS) {
     if (spec.targets.includes(target)) {
       const base = fixtureForSource(spec.source);
+      if (spec.transform === 'alpha-default-channel') {
+        return applyPowerShellChannelDefaultTransform(
+          base.replace('HAPPIER_CHANNEL:-stable', 'HAPPIER_CHANNEL:-alpha'),
+          'alpha',
+        );
+      }
       if (spec.transform === 'preview-default-channel') {
         return applyPowerShellChannelDefaultTransform(
           base.replace('HAPPIER_CHANNEL:-stable', 'HAPPIER_CHANNEL:-preview'),

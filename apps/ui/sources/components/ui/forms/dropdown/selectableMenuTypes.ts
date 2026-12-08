@@ -1,6 +1,15 @@
 import type * as React from 'react';
 import type { StyleProp, TextStyle, ViewStyle } from 'react-native';
 
+/** Stable matching/identity metadata; presentation is materialized only for a demanded row. */
+export type MenuItemSource<Item> = Readonly<{
+    items: readonly Item[];
+    indexById: ReadonlyMap<string, number>;
+    getItem(index: number): Item | undefined;
+}>;
+
+export type SelectableMenuItemSource = MenuItemSource<SelectableMenuItem>;
+
 export type SelectableMenuItem = Readonly<{
     id: string;
     /** Optional stable DOM/test identifier for the rendered row. */
@@ -18,6 +27,10 @@ export type SelectableMenuItem = Readonly<{
     /** Optional per-row presentation overrides (SelectableRow only). */
     rowContainerStyle?: StyleProp<ViewStyle>;
     rowTitleStyle?: StyleProp<TextStyle>;
+    /** The row title's line clamp; a field's choices read as the field's value, on one line (R4 N3). */
+    rowTitleLines?: number;
+    /** The row description's line clamp (a one-line preview of what a choice produces). */
+    rowSubtitleLines?: number;
     rowSubtitleStyle?: StyleProp<TextStyle>;
     leftGap?: number;
     /** Used for grouping headers (optional). */
@@ -29,6 +42,34 @@ export type SelectableMenuItem = Readonly<{
     disabled?: boolean;
     /** Current choice state, independent of keyboard highlight. */
     checked?: boolean;
+    /**
+     * One of several independent on/off choices (a menu's filters): a box that checks, announced as a checkbox,
+     * so siblings that are on together never read as one radio choice.
+     */
+    multiSelect?: boolean;
+    /** Renders the option as a round colour choice; consecutive swatches of one group share a row. */
+    swatch?: SelectableMenuSwatch;
+    /** Renders the row as its title and one segmented control of 2–4 short choices (`SelectableMenuSegments`). */
+    segments?: SelectableMenuSegments;
+}>;
+
+/**
+ * 2–4 short choices of one setting in a menu (Lines 1 · 2 · 3): one row, its title naming the setting, then a segmented
+ * control announced as a radio group. Choosing a segment reports the segment's `id` as the selection and keeps the menu open.
+ */
+export type SelectableMenuSegments = Readonly<{
+    options: ReadonlyArray<Readonly<{ id: string; label: string }>>;
+    /** `null`: nothing chosen yet. */
+    selectedId: string | null;
+}>;
+
+export type SelectableMenuSwatch = Readonly<{
+    /** Resolved paint for the swatch. */
+    color: string;
+    /** Shown but not owned (a project colour a session inherits): a quieter ring; the item stays unchecked. */
+    inherited?: boolean;
+    /** Consecutive swatches with the same group render together and move sideways from the keyboard. */
+    group?: string;
 }>;
 
 export type SelectableMenuCategory = Readonly<{

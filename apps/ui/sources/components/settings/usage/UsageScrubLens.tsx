@@ -1,8 +1,8 @@
 import * as React from 'react';
 import {
   Pressable,
+  ScrollView,
   View,
-  type LayoutChangeEvent,
   type StyleProp,
   type ViewStyle,
 } from 'react-native';
@@ -17,9 +17,15 @@ import {
   instrumentSelectionTick,
   useMotionPreferences,
 } from '@/components/instrument';
+import { Popover } from '@/components/ui/popover';
+import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { useDeviceType, usePresentationWindowDimensions } from '@/utils/platform/responsive';
+import { useCurrentUiContextLocalCommands, type CurrentUiContextLocalCommand, type CurrentUiContextCommandInvocation } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
+import { t } from '@/text';
 
 import {
-  placeLensBeside,
   resolveScrubIndex,
   resolveScrubIndexAt,
   scrubCellCenterX,
@@ -37,7 +43,7 @@ import {
  *   again lets it go.
  * - Keyboard: the chart's own bucket selection shows the same lens where the viewer is reading.
  *
- * Purely gesture-driven: nothing here animates on its own, so reduced motion changes nothing but the
+ * Interaction-driven: nothing here animates on its own, so reduced motion changes nothing but the
  * haptic. It mounts either around a chart (`children`) or as an overlay on a plot (no children).
  */
 
@@ -48,13 +54,16 @@ export type ScrubLensRow = Readonly<{
   value: string;
   /** The series' own colour, shown as its key. */
   color?: string;
+  /** A part of the row above it (a source within an Agent): set in under that row's name, never read as a sibling to add. */
+  part?: boolean;
   /** Choosing the row while the lens is held, with the localized name of that choice. */
-  onPress?: () => void;
+  onPress?: (context?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation) => boolean | void | Promise<boolean | void>;
   pressLabel?: string;
   selected?: boolean;
 }>;
 
 export type ScrubLensContent = Readonly<{
+  id: string;
   title: string;
   /** The bucket's own total beside its name, when every part of it is known. */
   total?: string;
@@ -64,6 +73,8 @@ export type ScrubLensContent = Readonly<{
 }>;
 
 export type ScrubLensProps = Readonly<{
+  /** Stable chart identity for its mounted commands; never includes a sampled value. */
+  label?: string;
   /** A fixed cell row, or a chart's own bucket centres. */
   layout: ScrubRowLayout | ScrubCenters;
   resolveContent: (index: number) => ScrubLensContent | null;
@@ -76,8 +87,10 @@ export type ScrubLensProps = Readonly<{
   testID?: string;
 }>;
 
-const LENS_WIDTH = 184;
+// Wide enough that a source within an Agent ("Outside Happier · Codex Native") reads whole in two lines beside its value.
+const LENS_WIDTH = 232;
 const LENS_GAP = 8;
+const LENS_ANCHOR_WIDTH = 2;
 const LONG_PRESS_MS = 300;
 
 type Layout = ScrubRowLayout | ScrubCenters;
@@ -92,6 +105,53 @@ const cellCenter = (index: number, layout: Layout) =>
     ? (layout.centers[index] ?? 0)
     : scrubCellCenterX(index, layout);
 
+// Native gesture hosts retain callbacks beyond unmount. Build them outside the
+// render frame so Hermes cannot keep resolveContent and its chart data alive.
+function createScrubGesture(
+  layoutRef: React.RefObject<Layout>,
+  lastIndexRef: React.RefObject<number | null>,
+  commandsRef: React.RefObject<ReturnType<typeof useCurrentUiContextLocalCommands>>,
+) {
+  const followPointer = (x: number, input: 'hover' | 'scrub') => {
+    const index = cellAt(x, layoutRef.current);
+    if (index !== null && index !== lastIndexRef.current) void commandsRef.current.invoke('values', { bucket: index, mode: input });
+  };
+  const followScrub = (x: number) => followPointer(x, 'scrub');
+  const followHover = (x: number) => followPointer(x, 'hover');
+  const releasePointer = () => { void commandsRef.current.invoke('dismiss', 'release'); };
+  const toggleHold = (x: number) => {
+    const index = cellAt(x, layoutRef.current);
+    if (index !== null) void commandsRef.current.invoke('values', { bucket: index, mode: 'toggle' });
+  };
+  const pan = Gesture.Pan()
+    .activateAfterLongPress(LONG_PRESS_MS)
+    .onStart((event) => {
+      runOnJS(followScrub)(event.x);
+    })
+    .onUpdate((event) => {
+      runOnJS(followScrub)(event.x);
+    })
+    .onFinalize(() => {
+      runOnJS(releasePointer)();
+    });
+  const tap = Gesture.Tap()
+    .maxDuration(220)
+    .onEnd((event) => {
+      runOnJS(toggleHold)(event.x);
+    });
+  const hover = Gesture.Hover()
+    .onBegin((event) => {
+      runOnJS(followHover)(event.x);
+    })
+    .onUpdate((event) => {
+      runOnJS(followHover)(event.x);
+    })
+    .onFinalize(() => {
+      runOnJS(releasePointer)();
+    });
+  return Gesture.Simultaneous(hover, Gesture.Exclusive(pan, tap));
+}
+
 const styles = StyleSheet.create((theme) => ({
   container: {
     position: 'relative',
@@ -103,10 +163,11 @@ const styles = StyleSheet.create((theme) => ({
     width: 1,
     opacity: 0.85,
   },
-  lens: {
+  lensAnchor: {
     position: 'absolute',
-    top: 4,
-    width: LENS_WIDTH,
+    top: 0,
+    bottom: 0,
+    width: LENS_ANCHOR_WIDTH,
   },
   lensBody: {
     paddingHorizontal: theme.space.s12,
@@ -131,6 +192,10 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.space.s6,
     minHeight: 16,
   },
+  // A part sits under its parent's name: the swatch column stays empty, so the eye reads it as inside that row.
+  lensRowPart: {
+    paddingLeft: 8 + theme.space.s6,
+  },
   lensRowHeld: {
     marginHorizontal: -6,
     paddingHorizontal: theme.space.s6,
@@ -150,6 +215,9 @@ const styles = StyleSheet.create((theme) => ({
     ...Typography.variant('meta'),
     color: theme.colors.text.secondary,
   },
+  lensLabelPart: {
+    color: theme.colors.text.tertiary,
+  },
   lensLabelSelected: {
     ...Typography.default('semiBold'),
     color: theme.colors.text.primary,
@@ -159,6 +227,10 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.text.primary,
     fontVariant: ['tabular-nums'],
   },
+  lensValuePart: {
+    ...Typography.variant('meta'),
+    color: theme.colors.text.secondary,
+  },
   lensFooter: {
     ...Typography.variant('micro'),
     paddingTop: theme.space.s2,
@@ -167,6 +239,7 @@ const styles = StyleSheet.create((theme) => ({
 }));
 
 export const ScrubLens: React.FC<ScrubLensProps> = ({
+  label,
   layout,
   resolveContent,
   accentColor,
@@ -176,33 +249,38 @@ export const ScrubLens: React.FC<ScrubLensProps> = ({
   testID,
 }) => {
   useUnistyles();
+  const tooltipId = React.useId();
+  // On a phone the lens takes the screen's width inside the page gutters, under the crosshair, so its
+  // rows keep their names whole; beside a wide chart it stays a narrow card next to the crosshair.
+  const phone = useDeviceType() === 'phone';
+  const windowWidth = usePresentationWindowDimensions().width;
+  const lensWidth = phone
+    ? Math.min(HAPPIER_PAGE_METRICS.dialogWidthPx.narrow, windowWidth - 2 * HAPPIER_PAGE_METRICS.sheetInsetPx)
+    : LENS_WIDTH;
   const motion = useMotionPreferences();
   const [activeIndex, setActiveIndex] = React.useState<number | null>(null);
-  const [heldIndex, setHeldIndex] = React.useState<number | null>(null);
-  const [containerWidth, setContainerWidth] = React.useState(0);
+  const [heldBucketId, setHeldBucketId] = React.useState<string | null>(null);
   const lastIndexRef = React.useRef<number | null>(null);
   // Read from gesture callbacks without re-creating the gestures.
   const layoutRef = React.useRef(layout);
   layoutRef.current = layout;
-  const heldRef = React.useRef(heldIndex);
-  heldRef.current = heldIndex;
-  const rowPressAtRef = React.useRef(0);
   const count = cellCount(layout);
+  const buckets = React.useMemo(() => Array.from({ length: count }, (_, index) => resolveContent(index)), [count, resolveContent]);
+  const heldIndex = React.useMemo(() => {
+    if (heldBucketId === null) return null;
+    const index = buckets.findIndex(bucket => bucket?.id === heldBucketId);
+    return index < 0 ? null : index;
+  }, [buckets, heldBucketId]);
 
-  // A held bucket that no longer exists (a period change) is let go rather than pointing elsewhere.
+  // Release a bucket that leaves the period so it does not reappear when the period widens again.
   React.useEffect(() => {
-    if (heldIndex !== null && heldIndex >= count) setHeldIndex(null);
-  }, [heldIndex, count]);
-
-  const onContainerLayout = React.useCallback((event: LayoutChangeEvent) => {
-    setContainerWidth(event.nativeEvent.layout.width);
-  }, []);
+    if (heldBucketId !== null && heldIndex === null) setHeldBucketId(null);
+  }, [heldBucketId, heldIndex]);
 
   const hapticsEnabled = motion.hapticsEnabled;
   const follow = React.useCallback(
-    (x: number, detent: boolean) => {
-      const index = cellAt(x, layoutRef.current);
-      if (index === null || index === lastIndexRef.current) return;
+    (index: number, detent: boolean) => {
+      if (index === lastIndexRef.current) return;
       if (detent && lastIndexRef.current !== null)
         instrumentSelectionTick(hapticsEnabled);
       lastIndexRef.current = index;
@@ -210,79 +288,98 @@ export const ScrubLens: React.FC<ScrubLensProps> = ({
     },
     [hapticsEnabled],
   );
-  const followScrub = React.useCallback(
-    (x: number) => follow(x, true),
-    [follow],
-  );
-  const followHover = React.useCallback(
-    (x: number) => follow(x, false),
-    [follow],
-  );
   const release = React.useCallback(() => {
     lastIndexRef.current = null;
     setActiveIndex(null);
   }, []);
-  const hold = React.useCallback((x: number) => {
-    // A press on one of the held lens' own rows is that row's, not a new hold.
-    if (Date.now() - rowPressAtRef.current < 400) return;
-    const index = cellAt(x, layoutRef.current);
-    if (index === null) return;
-    setHeldIndex(heldRef.current === index ? null : index);
-  }, []);
-
-  const gesture = React.useMemo(() => {
-    const pan = Gesture.Pan()
-      .activateAfterLongPress(LONG_PRESS_MS)
-      .onStart((event) => {
-        runOnJS(followScrub)(event.x);
-      })
-      .onUpdate((event) => {
-        runOnJS(followScrub)(event.x);
-      })
-      .onFinalize(() => {
-        runOnJS(release)();
-      });
-    const tap = Gesture.Tap()
-      .maxDuration(220)
-      .onEnd((event) => {
-        runOnJS(hold)(event.x);
-      });
-    const hover = Gesture.Hover()
-      .onBegin((event) => {
-        runOnJS(followHover)(event.x);
-      })
-      .onUpdate((event) => {
-        runOnJS(followHover)(event.x);
-      })
-      .onFinalize(() => {
-        runOnJS(release)();
-      });
-    return Gesture.Simultaneous(hover, Gesture.Exclusive(pan, tap));
-  }, [followHover, followScrub, hold, release]);
+  // The press that let a held lens go may be a tap on its own bucket: that tap is the letting go, not a new hold.
+  const letGoRef = React.useRef<{ bucketId: string; at: number } | null>(null);
+  const letGo = () => {
+    if (heldBucketId !== null) letGoRef.current = { bucketId: heldBucketId, at: Date.now() };
+    setHeldBucketId(null);
+  };
+  const hold = (bucketId: string) => {
+    const letGone = letGoRef.current;
+    letGoRef.current = null;
+    if (letGone?.bucketId === bucketId && Date.now() - letGone.at < 400) return;
+    setHeldBucketId(current => current === bucketId ? null : bucketId);
+  };
 
   // A hold stays put so its rows can be reached; otherwise the pointer leads, then keyboard focus.
   const shownIndex =
     heldIndex ??
     activeIndex ??
     (focusIndex !== null && focusIndex < count ? focusIndex : null);
-  const content = shownIndex !== null ? resolveContent(shownIndex) : null;
+  const content = shownIndex !== null ? buckets[shownIndex] ?? null : null;
   const held = shownIndex !== null && shownIndex === heldIndex;
+  // Chart-owned focus stays with the chart; this lens dismisses its own hover and held selections.
+  const localSelectionActive = heldIndex !== null || activeIndex !== null;
+  const commandTitle = (title: string) => label ? `${label}: ${title}` : title;
+  // Declarations describe operations, not samples. The mounted command owner keeps their
+  // ids stable while routing invocation to these latest bucket/selection closures.
+  const definitions: CurrentUiContextLocalCommand[] = [{
+    key: 'values', title: commandTitle(t('usage.board.charts.commandValues')),
+    description: t('usage.board.charts.commandValuesInput'),
+    invoke: input => {
+      if (input !== undefined && !isJsonObject(input)) return false;
+      const index = input?.bucket;
+      const mode = input?.mode ?? 'read';
+      if (mode !== 'read' && mode !== 'select' && mode !== 'hover' && mode !== 'scrub' && mode !== 'toggle') return false;
+      if (index !== undefined && (typeof index !== 'number' || !Number.isInteger(index) || !buckets[index])) return false;
+      if (index === undefined && mode !== 'read') return false;
+      if (typeof index === 'number') {
+        if (mode === 'hover' || mode === 'scrub') follow(index, mode === 'scrub');
+        else if (mode === 'toggle') hold(buckets[index]!.id);
+        else if (mode === 'select') setHeldBucketId(buckets[index]!.id);
+      }
+      const readBucket = (bucket: ScrubLensContent, bucketIndex: number) => ({
+        index: bucketIndex, title: bucket.title,
+        ...(bucket.total !== undefined ? { total: bucket.total } : {}),
+        ...(bucket.footer !== undefined ? { footer: bucket.footer } : {}),
+        rows: bucket.rows.map(row => ({ id: row.id ?? row.label, label: row.label, value: row.value,
+          selectable: Boolean(row.onPress), ...(row.pressLabel !== undefined ? { pressLabel: row.pressLabel } : {}),
+          ...(row.selected !== undefined ? { selected: row.selected } : {}) })),
+      });
+      const values = typeof index === 'number' ? [readBucket(buckets[index]!, index)]
+        : buckets.flatMap((bucket, bucketIndex) => bucket ? [readBucket(bucket, bucketIndex)] : []);
+      return { ok: true, result: { buckets: values } };
+    },
+  }, {
+    key: 'dismiss', title: commandTitle(t('common.close')),
+    invoke: input => {
+      release();
+      if (input !== 'release') letGo();
+    },
+  }, {
+    key: 'choose', title: commandTitle(t('usage.board.charts.commandChoose')),
+    description: t('usage.board.charts.commandChooseInput'),
+    invoke: (input, context, invocation) => {
+      if (!held || !content || !isJsonObject(input)) return false;
+      const row = content.rows.find(row => (row.id ?? row.label) === input.row);
+      return row?.onPress ? row.onPress(context, invocation) : false;
+    },
+  }];
+  const commands = useCurrentUiContextLocalCommands(definitions);
+  const commandsRef = React.useRef(commands);
+  commandsRef.current = commands;
+  const gesture = React.useMemo(() => createScrubGesture(layoutRef, lastIndexRef, commandsRef), []);
+  const plotRef = React.useRef<View>(null);
   const anchorX =
     shownIndex !== null ? cellCenter(shownIndex, layout) : 0;
-  const lensLeft = placeLensBeside(
-    anchorX,
-    LENS_WIDTH,
-    containerWidth || anchorX + LENS_GAP + LENS_WIDTH,
-    LENS_GAP,
+  // The crosshair anchors the lens. Each bucket is a new anchor, so the popover re-places beside it.
+  const crosshairRef = React.useMemo(
+    () => React.createRef<View>(),
+    [shownIndex],
   );
 
   return (
     // Web: the page keeps its vertical scroll over the plot; a held horizontal drag is the scrub.
     <GestureDetector gesture={gesture} touchAction="pan-y">
       <View
+        ref={plotRef}
         testID={testID}
+        aria-describedby={content ? tooltipId : undefined}
         style={[styles.container, style]}
-        onLayout={onContainerLayout}
       >
         {children}
         {shownIndex !== null && content ? (
@@ -294,16 +391,47 @@ export const ScrubLens: React.FC<ScrubLensProps> = ({
                 { left: anchorX - 0.5, backgroundColor: accentColor },
               ]}
             />
-            {/* Passive while it follows the pointer; its rows take presses only once held. */}
+            {/* The popover's anchor: the crosshair's span (a 1px view is not a measurable anchor). */}
             <View
-              pointerEvents={held ? 'box-none' : 'none'}
-              style={[styles.lens, { left: lensLeft }]}
+              ref={crosshairRef}
+              collapsable={false}
+              pointerEvents="none"
+              style={[styles.lensAnchor, { left: anchorX - LENS_ANCHOR_WIDTH / 2 }]}
+            />
+            {/* Floats above every card and clip: beside the crosshair while it fits, before it otherwise,
+                inside the window always. Passive while it follows the pointer; its rows take presses
+                only once held. */}
+            <Popover
+              open
+              anchorRef={crosshairRef}
+              interactionBoundaryRef={plotRef}
+              backdrop={false}
+              passive={!held}
+              dismissWhenAnchorHidden={localSelectionActive}
+              onRequestClose={localSelectionActive ? () => { void commands.invoke('dismiss'); } : undefined}
+              // A press outside the plot lets go and still reaches its target.
+              {...(held ? { consumeOutsidePointerDown: false } : {})}
+              placement={phone ? 'bottom' : 'right'}
+              gap={LENS_GAP}
+              maxWidthCap={lensWidth}
+              minWidth={lensWidth}
+              edgePadding={{ vertical: LENS_GAP }}
+              portal={{
+                web: true,
+                native: true,
+                matchAnchorWidth: false,
+                anchorAlignVertical: 'start',
+                sizeToContent: true,
+              }}
             >
+              {({ maxHeight, maxWidth }) => (
               <InstrumentCard
                 variant="popover"
+                style={{ width: Math.min(lensWidth, maxWidth), maxHeight }}
                 testID={testID ? `${testID}-lens` : undefined}
               >
-                <View style={styles.lensBody} accessibilityLiveRegion="polite">
+                <ScrollView bounces={false} showsVerticalScrollIndicator={false}>
+                <View style={styles.lensBody} accessibilityLiveRegion="polite" nativeID={tooltipId} role="tooltip">
                   <View style={styles.lensHead}>
                     <Text style={styles.lensTitle} numberOfLines={1}>
                       {content.title}
@@ -329,13 +457,16 @@ export const ScrubLens: React.FC<ScrubLensProps> = ({
                         <Text
                           style={[
                             styles.lensLabel,
+                            row.part ? styles.lensLabelPart : null,
                             row.selected ? styles.lensLabelSelected : null,
                           ]}
-                          numberOfLines={1}
+                          // A name wraps rather than losing the words that tell two rows apart ("Outside Happier ·
+                          // Codex Native" against "· Muse", review 77B V5).
+                          numberOfLines={2}
                         >
                           {row.label}
                         </Text>
-                        <Text style={styles.lensValue} numberOfLines={1}>
+                        <Text style={[styles.lensValue, row.part ? styles.lensValuePart : null]} numberOfLines={1}>
                           {row.value}
                         </Text>
                       </>
@@ -348,10 +479,7 @@ export const ScrubLens: React.FC<ScrubLensProps> = ({
                         }
                         accessibilityRole="button"
                         accessibilityLabel={row.pressLabel ?? row.label}
-                        onPressIn={() => {
-                          rowPressAtRef.current = Date.now();
-                        }}
-                        onPress={row.onPress}
+                        onPress={() => { void commands.invoke('choose', { row: key }); }}
                         style={(state) => [
                           styles.lensRow,
                           styles.lensRowHeld,
@@ -364,7 +492,7 @@ export const ScrubLens: React.FC<ScrubLensProps> = ({
                         {body}
                       </Pressable>
                     ) : (
-                      <View key={key} style={styles.lensRow}>
+                      <View key={key} style={[styles.lensRow, row.part ? styles.lensRowPart : null]}>
                         {body}
                       </View>
                     );
@@ -375,8 +503,10 @@ export const ScrubLens: React.FC<ScrubLensProps> = ({
                     </Text>
                   ) : null}
                 </View>
+                </ScrollView>
               </InstrumentCard>
-            </View>
+              )}
+            </Popover>
           </>
         ) : null}
       </View>

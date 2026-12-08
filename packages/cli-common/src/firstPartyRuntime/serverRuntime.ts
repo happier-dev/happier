@@ -20,8 +20,11 @@ export type { PersonalHomeRuntimeLayout } from './personalHome/layout.js';
 export {
     resolveManagedServerLightPathEnvValue,
     resolvePersonalHomePrivateFilesDir,
+    resolveServerIdentityRecordPath,
+    resolveServerPrivateRuntimeDir,
 } from './personalHome/pathResolvers.js';
-export { replacePersonalHomeFileDurably } from './personalHome/durableFile.js';
+export { isSharedDatabaseConsumer, readServerIdentityRecord } from './personalHome/serverIdentityRecord.js';
+export { publishPersonalHomeFileNoClobberDurably, replacePersonalHomeFileDurably } from './personalHome/durableFile.js';
 export {
     assertPersonalHomeBootAdmission,
     PersonalHomeBootAdmissionError,

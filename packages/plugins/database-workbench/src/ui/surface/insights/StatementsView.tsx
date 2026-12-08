@@ -1,0 +1,336 @@
+import * as React from 'react';
+import type { DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
+import {
+  displayDatabaseStatementShape,
+  CapacityBar,
+  Collection,
+  useHappierCollection,
+  useHappierCollectionLayout,
+  type CollectionAnatomy,
+  type CollectionField,
+} from '@happier-dev/plugin-ui/components';
+import {
+  ContentInset,
+  Metric,
+  Row,
+  Stack,
+  Text,
+  usePluginTheme,
+  usePluginTranslation,
+  type PluginTranslate,
+} from '@happier-dev/plugin-ui';
+import { WorkbenchProvider, useWorkbenchInstance } from '../../hooks.js';
+import { formatCount, formatDuration, formatPercent } from './format.js';
+import { StatementDetail } from './StatementDetail.js';
+import { summarizeChanges, type StatementView } from './statements.js';
+
+const EMPTY_SET: ReadonlySet<string> = new Set();
+const statementKey = (view: StatementView) => view.row.key;
+
+/**
+ * A list row's quiet second line (a phone, or a list beside an opened statement). It draws no Calls or Mean column, so
+ * it says them first, then what changed since your last look (lab dbInsights/statementsp "18,420 calls · 41.2 ms").
+ */
+export function statementByline(
+  view: StatementView,
+  translate: PluginTranslate,
+): string {
+  const parts: string[] = [];
+  const calls = formatCount(view.row.calls) ?? view.row.calls;
+  parts.push(
+    view.row.calls === '1'
+      ? translate('plugins.database.insights.oneCallLine', '1 call')
+      : translate('plugins.database.insights.callsLine', '{calls} calls', { calls }),
+  );
+  const mean = formatDuration(view.meanMs);
+  if (mean !== null) parts.push(mean);
+  if (view.change && view.change.meanTimeMs !== null) {
+    parts.push(
+      translate(
+        'plugins.database.insights.meanSinceLine',
+        'mean {mean} since your last look',
+        {
+          mean: formatDuration(view.change.meanTimeMs) ?? '',
+        },
+      ),
+    );
+  } else if (view.isNew) {
+    parts.push(
+      translate(
+        'plugins.database.insights.newLine',
+        'new since your last look',
+      ),
+    );
+  }
+  return parts.join(' · ');
+}
+
+export function statementTitle(
+  view: StatementView,
+  translate: PluginTranslate,
+): string {
+  return (
+    (view.row.shape === undefined ? undefined : displayDatabaseStatementShape(view.row.shape)) ??
+    translate(
+      'plugins.database.insights.shapeHiddenTitle',
+      'Statement text hidden',
+    )
+  );
+}
+
+/** Four facts lead when the comparison covers rows; otherwise the list stands alone (no invented totals). */
+function SinceLastLook(
+  props: Readonly<{ views: readonly StatementView[]; complete: boolean }>,
+) {
+  const translate = usePluginTranslation();
+  const summary = summarizeChanges(props.views);
+  const top = props.views[0];
+  if (!summary || !top) return null;
+  const scope = translate(
+    'plugins.database.insights.lastLookMatchedStatements',
+    'Statements seen both times',
+  );
+  return (
+    <ContentInset>
+      <Row gap="large" wrap>
+        <Metric
+          size="stat"
+          showLabel
+          label={translate('plugins.database.insights.calls', 'Calls')}
+          value={
+            formatCount(summary.calls.toString()) ?? summary.calls.toString()
+          }
+          // Said once for the facts beside it: both compare only the statements seen both times.
+          caption={scope}
+        />
+        {summary.meanMs !== null ? (
+          <Metric
+            size="stat"
+            showLabel
+            label={translate('plugins.database.insights.meanTime', 'Mean time')}
+            value={formatDuration(summary.meanMs) ?? ''}
+          />
+        ) : null}
+        <Metric
+          size="stat"
+          showLabel
+          label={translate(
+            'plugins.database.insights.topShare',
+            'Costliest statement',
+          )}
+          value={formatPercent(top.share) ?? ''}
+          caption={
+            props.complete
+              ? translate(
+                  'plugins.database.insights.ofStatementTime',
+                  'of statement time',
+                )
+              : translate(
+                  'plugins.database.insights.ofShownTime',
+                  'of the time shown',
+                )
+          }
+        />
+      </Row>
+    </ContentInset>
+  );
+}
+
+/**
+ * The summary leads the list. Where an opened statement is the page (a phone's push), the statement stands alone:
+ * a list's lead above a pushed detail would stack the two (ui-craft "lists push details").
+ */
+function StatementsLead(
+  props: Readonly<{ views: readonly StatementView[]; complete: boolean }>,
+) {
+  if (useHappierCollectionLayout()?.composition === 'detail') return null;
+  return <SinceLastLook views={props.views} complete={props.complete} />;
+}
+
+/** The statement's share of the time shown as a bar; the share's words are its accessible name. */
+function ShareBar(props: Readonly<{ view: StatementView }>) {
+  const theme = usePluginTheme();
+  const translate = usePluginTranslation();
+  return (
+    <CapacityBar
+      theme={theme}
+      size="inline"
+      showCaption={false}
+      // A share is context for the row, not a state: muted ink, as a request's waterfall draws its steps (lab
+      // dbInsights/statements); a full-ink bar out-shouted the statement it measures.
+      color={theme.colors.mutedText}
+      label={translate('plugins.database.insights.shareLabel', '{share} of time', {
+        share: formatPercent(props.view.share) ?? '',
+      })}
+      value={Math.round(props.view.share * 1000) / 10}
+      capacity={100}
+    />
+  );
+}
+
+const SPAN_CELL = { alignSelf: 'stretch' } as const;
+
+/**
+ * Total time, then its share of the time shown, on the table row's one line: the value, the bar across the rest of
+ * the column and the share at its end, so a table row reads where the time goes at rest (lab dbInsights/statements),
+ * as a list row's bar under its statement does. A table row has one exact height, so the cell never takes a second
+ * line, whatever the reader's text size.
+ */
+function TotalTime(props: Readonly<{ view: StatementView }>) {
+  return (
+    // This row spans the cell so the bar has the column's width to fill.
+    <Row gap="small" align="center" style={SPAN_CELL}>
+      <Text variant="body" numberOfLines={1} value={formatDuration(props.view.row.totalTimeMs) ?? ''} />
+      <Stack grow><ShareBar view={props.view} /></Stack>
+      <Text variant="meta" tone="secondary" numberOfLines={1} value={formatPercent(props.view.share) ?? ''} />
+    </Row>
+  );
+}
+
+function rowsPerCallLabel(view: StatementView): string {
+  if (view.rowsPerCall === null) return '—';
+  const rows = Math.round(view.rowsPerCall);
+  return formatCount(rows) ?? String(rows);
+}
+
+/** The second line under the shape, then its share of time as a bar across the statement column. */
+function StatementByline(props: Readonly<{ view: StatementView }>) {
+  const translate = usePluginTranslation();
+  const line = statementByline(props.view, translate);
+  return (
+    <Stack gap="xsmall">
+      {line ? <Text variant="meta" tone="secondary" value={line} numberOfLines={1} /> : null}
+      <ShareBar view={props.view} />
+    </Stack>
+  );
+}
+
+/**
+ * Where the database spends its time: statements by total time, the producer's ranking (P4 §9: no thresholds).
+ * A statement opens in the details pane; on a phone it pushes.
+ */
+export function StatementsView(
+  props: Readonly<{
+    views: readonly StatementView[];
+    complete: boolean;
+    loading: boolean;
+    descriptor: DatabaseDescriptorV1;
+    onOpenConsole?: (sql: string) => void;
+  }>,
+) {
+  const translate = usePluginTranslation();
+  const instance = useWorkbenchInstance();
+  const [openKey, setOpenKey] = React.useState<string | null>(null);
+  const model = useHappierCollection({
+    items: props.views,
+    keyOf: statementKey,
+    openKey,
+    onOpenChange: setOpenKey,
+  });
+  const anatomy = React.useMemo<CollectionAnatomy<StatementView>>(() => {
+    const fields: CollectionField<StatementView>[] = [
+      {
+        key: 'calls',
+        title: translate('plugins.database.insights.calls', 'Calls'),
+        minWidth: 92,
+        priority: 2,
+        align: 'end',
+        render: (view) => (
+          <Text
+            variant="body"
+            value={formatCount(view.row.calls) ?? view.row.calls}
+          />
+        ),
+      },
+      {
+        key: 'mean',
+        title: translate('plugins.database.insights.mean', 'Mean'),
+        // A whole duration ("14 min 58 s") on one line.
+        minWidth: 100,
+        priority: 1,
+        align: 'end',
+        render: (view) => (
+          <Text variant="body" numberOfLines={1} value={formatDuration(view.meanMs) ?? '—'} />
+        ),
+      },
+      {
+        key: 'rows',
+        title: translate('plugins.database.insights.rowsPerCall', 'Rows per call'),
+        minWidth: 104,
+        priority: 0,
+        align: 'end',
+        render: (view) => <Text variant="body" value={rowsPerCallLabel(view)} />,
+      },
+      {
+        key: 'total',
+        title: translate('plugins.database.insights.totalTime', 'Total time'),
+        // The value, a bar and the share on one line.
+        minWidth: 200,
+        priority: 3,
+        align: 'end',
+        render: (view) => <TotalTime view={view} />,
+      },
+    ];
+    return {
+      glyph: () => null,
+      loadingGlyph: false,
+      testID: (view) => `database-insights-statement:${statementKey(view)}`,
+      title: (view) => statementTitle(view, translate),
+      titleIdentifier: true,
+      byline: (view) => <StatementByline view={view} />,
+      fields,
+      accessibilityLabel: (view) => statementTitle(view, translate),
+      columnTitles: {
+        title: translate('plugins.database.insights.statement', 'Statement'),
+      },
+    };
+  }, [translate]);
+  const open = openKey
+    ? props.views.find((view) => statementKey(view) === openKey)
+    : undefined;
+  const { descriptor, onOpenConsole } = props;
+  // Collection also renders while its panes lay out. Only a new statement or its inputs rebuild the detail.
+  const detail = React.useMemo(() => open === undefined ? null : (
+    <WorkbenchProvider instance={instance}>
+      <StatementDetail view={open} descriptor={descriptor}
+        {...(onOpenConsole === undefined ? {} : { onOpenConsole })} />
+    </WorkbenchProvider>
+  ), [descriptor, instance, onOpenConsole, open]);
+  return (
+    <Stack gap="large" grow>
+      <Collection
+        testID="database-insights-statements"
+        header={<StatementsLead views={props.views} complete={props.complete} />}
+        accessibilityLabel={translate(
+          'plugins.database.insights.statements',
+          'Statements',
+        )}
+        model={model}
+        anatomy={anatomy}
+        presentation="table"
+        detail="auto"
+        detailOpenIntent="explicit"
+        collapsedGroups={EMPTY_SET}
+        loading={props.loading && props.views.length === 0}
+        empty={
+          <ContentInset>
+            <Text
+              tone="secondary"
+              value={translate(
+                'plugins.database.insights.noStatements',
+                'No statements yet. They appear here as your apps run them.',
+              )}
+            />
+          </ContentInset>
+        }
+        minListWidth={420}
+        minDetailWidth={340}
+        preferredListRatio={0.62}
+        detailHeader={() => ({
+          title: translate('plugins.database.insights.statement', 'Statement'),
+        })}
+        renderDetail={() => detail}
+      />
+    </Stack>
+  );
+}

@@ -3,11 +3,13 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
 
+import { isActionApprovalDeclinedErrorCode, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { type PromptDocRevisionV1 } from '@happier-dev/protocol/prompts/library/promptDocV2';
 import { readPromptDocInLibrary, type PromptLibraryStoredArtifact } from '@happier-dev/protocol/prompts/library/promptLibraryActionOperations';
 import { ArtifactOrganizationMutationFailureV1, readArtifactFolderCatalogV1 } from '@happier-dev/protocol/prompts/library/promptFolderActionsV1';
 import { resolveArtifactOrganizationHeaderV1, type ArtifactOrganizationHeaderV1 } from '@happier-dev/protocol/artifacts/artifactOrganizationV1';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { createUiPromptLibraryArtifactStore } from '@/sync/ops/promptLibrary/promptLibraryArtifactStore';
 import { createPromptDoc, updatePromptDoc } from '@/sync/ops/promptLibrary/promptDocs';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -27,6 +29,7 @@ import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import type { PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import { Modal } from '@/modal';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { ToolDiffView } from '@/components/tools/shell/presentation/ToolDiffView';
 import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
 import { PromptFolderFieldRow, PromptTagsFieldRow } from '@/components/settings/prompts/shared/PromptOrganizationFields';
@@ -45,11 +48,8 @@ const styles = StyleSheet.create((theme) => ({
   conflict: {
     marginBottom: theme.space.s8,
   },
+  // The field sits in its section like every other editor host (Skills): no frame of its own inside the sheet.
   editorContainer: {
-    borderRadius: 10,
-    overflow: 'hidden',
-    borderWidth: 1,
-    borderColor: theme.colors.border.default,
     minHeight: 360,
   },
 }));
@@ -80,6 +80,8 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
     assertCurrent: assertEditingAccountCurrent });
   const meta = usePromptLibraryEntryMeta(props.artifactId, { header: documentRef.current?.artifact.header ?? null });
   const [isLoading, setIsLoading] = React.useState<boolean>(Boolean(props.artifactId));
+  const [loadFailed, setLoadFailed] = React.useState(false);
+  const [readAttempt, setReadAttempt] = React.useState(0);
   const titleField = usePromptEditorDraftField('');
   const markdownField = usePromptEditorDraftField('');
   const folderField = usePromptEditorDraftField('');
@@ -136,7 +138,7 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
     if (next && promptFoldersRef.current) {
       try {
         organization = resolveArtifactOrganizationHeaderV1({ artifactId, header: next.artifact.header ?? {},
-          owned: next.artifact.owned === true, artifactHeadersById: promptFoldersRef.current.artifactHeadersById });
+          owned: next.artifact.owned === true, organization: promptFoldersRef.current });
       } catch { /* Unavailable organization does not discard the admitted document. */ }
     }
     if (next) documentRef.current = { ...next, organization };
@@ -176,6 +178,7 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
     setEditingScope(null);
     applyArtifactState(null);
     setIsLoading(true);
+    setLoadFailed(false);
 
     (async () => {
       try {
@@ -186,7 +189,7 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
         retirement = context.accountLifetime.onRetire(() => {
           if (cancelled) return;
           accountRef.current = null; documentRef.current = null; revisionRef.current = null;
-          setEditingScope(null); applyArtifactState(null); setIsLoading(false);
+          setEditingScope(null); applyArtifactState(null); setIsLoading(false); setLoadFailed(true);
         });
         context.assertCurrent();
         setEditingScope({ serverId: context.serverId, accountId: context.accountId });
@@ -206,7 +209,7 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
           applyArtifactState(props.artifactId);
         }
       } catch {
-        if (!cancelled) { accountRef.current = null; setEditingScope(null); }
+        if (!cancelled) { accountRef.current = null; setEditingScope(null); setLoadFailed(true); }
       } finally {
         if (!cancelled) setIsLoading(false);
       }
@@ -216,7 +219,7 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
       cancelled = true;
       controller.abort(); retirement?.dispose(); context?.dispose();
     };
-  }, [applyArtifactState, props.artifactId, targetServerId, targetActiveAccountId]);
+  }, [applyArtifactState, props.artifactId, targetServerId, targetActiveAccountId, readAttempt]);
 
   React.useEffect(() => {
     if (!props.artifactId || loadedArtifactIdRef.current !== props.artifactId) return;
@@ -236,11 +239,17 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
   const dirty = changed;
   const organizationAvailable = promptFoldersV1 !== null && foldersStatus === 'ready' && !foldersStale
     && (isNew || documentRef.current?.organization != null);
-  const canSave = (isNew ? organizationAvailable : documentRef.current !== null)
+  const canSave = (isNew || documentRef.current !== null)
     && title.trim().length > 0 && !saving && !isLoading && (isNew || changed);
 
   const save = React.useCallback(async (): Promise<boolean> => {
-    if ((isNew && !organizationAvailable) || title.trim().length === 0 || saving) return false;
+    if (title.trim().length === 0 || saving) return false;
+    if (!organizationAvailable && (isNew
+      ? folderName.trim().length > 0 || normalizePromptTags(tagsText).length > 0
+      : folderField.changed || tagsField.changed)) {
+      Modal.alert(t('common.error'), t('promptLibrary.saveError'));
+      return false;
+    }
 
     const account = accountRef.current;
     const expectedRevision = revisionRef.current;
@@ -315,12 +324,15 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
           }
         } catch { /* The original captured editor no longer admits this receipt. */ }
       }
-      Modal.alert(t('common.error'), t('promptLibrary.saveError'));
+      const failure = parseActionExecuteFailure(error);
+      if (failure && (accountRef.current !== account || !account?.accountLifetime.isCurrent()
+        || failure.errorCode === 'cancelled' || isActionApprovalDeclinedErrorCode(failure.errorCode))) return false;
+      Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(failure, t('promptLibrary.saveError')));
       return false;
     } finally {
       setSaving(false);
     }
-  }, [applyExternalFolderName, applyExternalMarkdown, applyExternalTagsText, applyExternalTitle, execute, folderName, foldersRevision, markdown, organizationAvailable, promptFoldersV1, props.artifactId, saving, setPristineFolderName, setPristineMarkdown, setPristineTagsText, setPristineTitle, tagsText, title]);
+  }, [applyExternalFolderName, applyExternalMarkdown, applyExternalTagsText, applyExternalTitle, execute, folderField.changed, folderName, foldersRevision, isNew, markdown, organizationAvailable, promptFoldersV1, props.artifactId, saving, setPristineFolderName, setPristineMarkdown, setPristineTagsText, setPristineTitle, tagsField.changed, tagsText, title]);
 
   const reviewCurrentVersion = React.useCallback(async () => {
     const account = accountRef.current;
@@ -367,6 +379,7 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
     const artifactId = props.artifactId;
     return [
       { id: 'duplicate', testID: 'promptDoc.duplicate', title: t('common.duplicate'), onSelect: () => entryActions.duplicate(artifactId) },
+      { id: 'export', testID: 'promptDoc.export', title: t('promptLibrary.exportMarkdown'), onSelect: () => entryActions.exportDocument(artifactId) },
       {
         id: 'delete',
         testID: 'promptDoc.delete',
@@ -396,6 +409,16 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
         menuActions={menuActions}
       />
 
+      {loadFailed ? (
+        <SurfaceStateCard
+          testID="promptDoc.readFailed"
+          kind="error"
+          size="page"
+          title={t('artifacts.browser.loadFailedTitle')}
+          reason={t('artifacts.browser.loadFailedBody')}
+          action={{ label: t('common.retry'), onPress: () => setReadAttempt(attempt => attempt + 1) }}
+        />
+      ) : <>
       {conflict ? (
         <View testID="promptDoc.conflict" style={styles.conflict}>
           <SurfaceFreshnessLine
@@ -429,7 +452,6 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
               value={title}
               onChangeText={setTitle}
               accessibilityLabel={t('promptLibrary.surface.nameTitle')}
-              placeholder={t('promptLibrary.titlePlaceholder')}
               autoCapitalize="sentences"
               autoFocus={isNew}
               editable={!isLoading && (!isNew || !saving)}
@@ -456,7 +478,7 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
           </View>
         </SectionContentRow>
       </ItemGroup>
-
+      </>}
     </ItemList>
   );
 });

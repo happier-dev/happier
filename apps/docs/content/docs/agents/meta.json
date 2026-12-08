@@ -26,11 +26,16 @@
     "pi",
     "antigravity",
     "oh-my-pi",
+    "muse",
     "coderabbit",
     "deepsec",
+    "clawpatch",
+    "roborev",
     "custom-acp",
     "acp-backends",
     "provider-integrations",
+    "vercel-ai-gateway",
+    "cloudflare-ai-gateway",
     "feature-matrix"
   ]
 }

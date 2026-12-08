@@ -5,20 +5,24 @@ import { restoreFocusToBestTarget, useFocusReturnFallbackRef, type FocusReturnRe
 const ESCAPE_EVENT_HANDLED_KEY = '__happierEscapeEventHandled';
 
 export const ESCAPE_LAYER_PRIORITIES = {
-    /**
-     * Stop an in-flight page load in the in-app browser. Deliberately the LOWEST layer: every
-     * overlay, popover, pane and selection state must consume Escape first, and stopping a load is
-     * only what Escape means when nothing else is claiming it.
-     */
-    browserStopLoading: 5,
     focusSessionSurface: 10,
     /** Take control of a shared computer from the Agent: only when no overlay, pane or selection claims Escape. */
     computerTakeControl: 12,
     sessionListSelection: 15,
     draftClear: 20,
     pane: 100,
+    /** Return from the focused transcript message to the composer before a pane or the Session takes Escape. */
+    messageCursor: 110,
+    /**
+     * Stop a loading page in the in-app browser while the Escape comes from inside that browser. It sits
+     * above its pane and Session navigation, so the first Escape stops the load and the next one closes
+     * the pane (or leaves the Session on a phone); overlays, popovers and dialogs still consume it first.
+     */
+    browserStopLoading: 150,
     overlay: 200,
     composerSuggestions: 300,
+    /** Cancel a focused field's edit before an enclosing pane dismisses. */
+    inputEditing: 300,
     find: 300,
     popover: 400,
     commandPalette: 500,
@@ -43,6 +47,7 @@ type EscapeLayerEntry = Readonly<{
     priority: number;
     allowEditableTarget: boolean;
     onEscape: (event: unknown) => EscapeLayerResult;
+    onBrowserBack?: () => void;
     scope?: EscapeLayerScope;
 }>;
 
@@ -50,8 +55,13 @@ export type EscapeLayerScope = Readonly<{ parent: EscapeLayerScope | null }>;
 const EscapeLayerContext = React.createContext<EscapeLayerScope | null>(null);
 
 /** React ancestry survives portals; visual children dismiss before their enclosing layer. */
-export function EscapeLayerProvider(props: React.PropsWithChildren<{ layer: EscapeLayerScope }>) {
+export function EscapeLayerProvider(props: React.PropsWithChildren<{ layer: EscapeLayerScope | null }>) {
     return React.createElement(EscapeLayerContext.Provider, { value: props.layer }, props.children);
+}
+
+/** A retained modal body follows its current presentation shell's input scope. */
+export function useEscapeLayerScope(): EscapeLayerScope | null {
+    return React.useContext(EscapeLayerContext);
 }
 
 type EscapeKeyBlockerEntry = Readonly<{
@@ -66,6 +76,7 @@ export type EscapeLayerOptions = Readonly<{
     focusReturnRef?: FocusReturnRef;
     focusFallbackRef?: FocusReturnRef;
     onEscape: (event: unknown) => EscapeLayerResult;
+    onBrowserBack?: () => void;
     scope?: EscapeLayerScope;
 }>;
 
@@ -153,6 +164,7 @@ export function registerEscapeLayer(options: EscapeLayerOptions): () => void {
         priority: options.priority,
         allowEditableTarget: options.allowEditableTarget === true,
         scope: options.scope,
+        onBrowserBack: options.onBrowserBack,
         onEscape: (event) => {
             const handled = options.onEscape(event);
             if (handled !== false && handled !== 'defer-to-target' && options.focusReturnRef) {
@@ -168,12 +180,7 @@ export function registerEscapeLayer(options: EscapeLayerOptions): () => void {
     };
 }
 
-export function dispatchEscapeToLayerStack(event: unknown): boolean {
-    if (!isEscapeKeyEvent(event)) return false;
-    if (isEscapeEventHandled(event)) return false;
-
-    const target = (event as { target?: unknown } | null | undefined)?.target;
-    const editableTarget = isEditableEscapeTarget(target);
+function orderedEscapeLayers(): EscapeLayerEntry[] {
     const byScope = new Map(escapeLayers.flatMap(layer => layer.scope ? [[layer.scope, layer] as const] : []));
     const path = (layer: EscapeLayerEntry) => {
         const ancestors = [layer];
@@ -184,7 +191,7 @@ export function dispatchEscapeToLayerStack(event: unknown): boolean {
         return ancestors;
     };
     const paths = new Map(escapeLayers.map(layer => [layer, path(layer)]));
-    const layers = [...escapeLayers].sort((a, b) => {
+    return [...escapeLayers].sort((a, b) => {
         const left = paths.get(a)!;
         const right = paths.get(b)!;
         for (let index = 0; index < Math.min(left.length, right.length); index += 1) {
@@ -196,8 +203,38 @@ export function dispatchEscapeToLayerStack(event: unknown): boolean {
         }
         return right.length - left.length;
     });
+}
 
-    for (const layer of layers) {
+export function hasBrowserBackLayer(): boolean {
+    return escapeLayers.some(layer => layer.onBrowserBack !== undefined);
+}
+
+export function dispatchBrowserBackToLayerStack(): boolean {
+    const close = orderedEscapeLayers().find(layer => layer.onBrowserBack !== undefined)?.onBrowserBack;
+    if (!close) return false;
+    close();
+    return true;
+}
+
+export function dispatchEscapeToLayerStack(event: unknown): boolean {
+    if (!isEscapeKeyEvent(event)) return false;
+    if (isEscapeEventHandled(event)) return false;
+    const target = (event as { target?: unknown } | null | undefined)?.target;
+    const editableTarget = isEditableEscapeTarget(target);
+
+    // The Collection publishes its live mode; its row keyboard owner clears it.
+    // Let that target receive the event before pane dismissal, while dialogs
+    // and menus retain their normal first refusal. Toolbar and search keys keep
+    // their own owners, even when the surrounding Collection has a selection.
+    const element = target as { closest?: (selector: string) => Element | null } | null;
+    const row = !editableTarget ? element?.closest?.('[role="row"], [role="option"]') : null;
+    const selectionTarget = row?.closest('[data-happier-selection-mode="true"]') != null;
+
+    for (const layer of orderedEscapeLayers()) {
+        if (selectionTarget && layer.priority < ESCAPE_LAYER_PRIORITIES.inputEditing) {
+            markEscapeEventHandled(event);
+            return true;
+        }
         if (editableTarget && !layer.allowEditableTarget) continue;
         const handled = layer.onEscape(event);
         if (handled === false) continue;
@@ -217,6 +254,7 @@ export function useEscapeLayer(options: EscapeLayerOptions): EscapeLayerScope {
     const optionsRef = React.useRef(options);
     optionsRef.current = options;
     const contextFallbackRef = useFocusReturnFallbackRef<FocusReturnTarget>();
+    const handlesBrowserBack = options.onBrowserBack !== undefined;
 
     React.useEffect(() => {
         if (options.enabled === false) return;
@@ -225,6 +263,7 @@ export function useEscapeLayer(options: EscapeLayerOptions): EscapeLayerScope {
             scope,
             focusFallbackRef: options.focusFallbackRef ?? contextFallbackRef,
             onEscape: (event) => optionsRef.current.onEscape(event),
+            onBrowserBack: handlesBrowserBack ? () => optionsRef.current.onBrowserBack?.() : undefined,
         });
         const maybeWindow: unknown = typeof window !== 'undefined' ? window : null;
         const maybeDocument: unknown = typeof document !== 'undefined' ? document : null;
@@ -252,6 +291,7 @@ export function useEscapeLayer(options: EscapeLayerOptions): EscapeLayerScope {
         options.focusReturnRef,
         options.priority,
         contextFallbackRef,
+        handlesBrowserBack,
         scope,
     ]);
     return scope;

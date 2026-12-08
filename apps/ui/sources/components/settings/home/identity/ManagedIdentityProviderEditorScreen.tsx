@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { AppState } from 'react-native';
-import type { ManagedIdentityProviderOwnerV1, ManagedIdentityProviderV1 } from '@happier-dev/protocol';
+import { teamAuthenticationPath } from '@/components/settings/teams/teamsRoutes';
+import { presentTeamSignInRequired } from '@/components/teams/entry/teamSignInRequirement';
+import type { ManagedIdentityProviderOwnerV1, ManagedIdentityProviderV1 } from '@happier-dev/protocol/identity/providers';
 
 import { CopiedPill } from '@/components/ui/copy/CopiedPill';
 import { useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
@@ -17,19 +18,22 @@ import { SettingAnchor, SettingRow } from '@/components/settings/shell/SettingRo
 import { HOME_MANAGED_OIDC_SETTINGS, TEAM_MANAGED_OIDC_SETTINGS } from '@/components/settings/identity/identitySettings';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { Modal } from '@/modal';
 import { t } from '@/text';
-import { setClipboardStringSafe } from '@/utils/ui/clipboard';
+import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { useUnsavedChangesBeforeRemoveGuard } from '@/utils/navigation/useUnsavedChangesBeforeRemoveGuard';
 import { promptUnsavedChangesAlert } from '@/utils/ui/promptUnsavedChangesAlert';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
+import { homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 
 import { HomeAdministrationSection } from '../governance/HomeAdministrationSection';
 import type { HomeAdministrationContext } from '../governance/homeAdministrationContext';
-import { homeAdministrationIdentityProviderPath } from '../governance/homeAdministrationRoutes';
+import { homeAdministrationIdentityProviderPath, homeAdministrationSignInProvidersPath } from '../governance/homeAdministrationRoutes';
 import { useManagedIdentityProviderClient, useManagedIdentityProviders } from './useManagedIdentityProviders';
+import { managedIdentityProviderFailure, type ManagedIdentityProviderFailure } from './managedIdentityProviderClient';
 import { ManagedOidcProviderFields, managedOidcValidationMessage, type ManagedOidcProviderInputRefs } from './ManagedOidcProviderFields';
 import {
     EMPTY_MANAGED_OIDC_PROVIDER_DRAFT,
@@ -38,6 +42,7 @@ import {
     validateManagedIdentityProviderDraft,
     type ManagedOidcProviderDraft,
 } from './managedOidcProviderDraft';
+import { subscribeAppStateChange } from '@/utils/runtime/isRuntimeActive';
 export {
     EMPTY_MANAGED_OIDC_PROVIDER_DRAFT,
     managedOidcConfigFromDraft,
@@ -74,6 +79,7 @@ export const ManagedOidcProviderEditorContent = React.memo(function ManagedOidcP
     saveTestId?: string;
 }>) {
     const navigation = useNavigation();
+    const router = useRouter();
     const settings = props.owner.kind === 'home' ? HOME_MANAGED_OIDC_SETTINGS : TEAM_MANAGED_OIDC_SETTINGS;
     const client = useManagedIdentityProviderClient(props.scope);
     const mountedRef = useMountedRef();
@@ -84,13 +90,14 @@ export const ManagedOidcProviderEditorContent = React.memo(function ManagedOidcP
     );
     const initialProvider = React.useRef(props.provider ?? null).current;
     const copyFeedback = useHappierCopyFeedback();
+    const writeClipboard = useClipboardWrite(props.scope);
     const copyCallbackUrl = React.useCallback(async (url: string) => {
-        if (!await setClipboardStringSafe(url)) {
+        if (!await writeClipboard(url)) {
             await Modal.alertAsync(t('common.error'), t('items.failedToCopyToClipboard'));
             return;
         }
         copyFeedback.markCopied();
-    }, [copyFeedback]);
+    }, [copyFeedback, writeClipboard]);
     const initialDraft = React.useRef(
         initialProvider ? managedOidcDraftFromProvider(initialProvider) : EMPTY_MANAGED_OIDC_PROVIDER_DRAFT,
     ).current;
@@ -116,7 +123,9 @@ export const ManagedOidcProviderEditorContent = React.memo(function ManagedOidcP
     const [saving, setSaving] = React.useState(false);
     const [testing, setTesting] = React.useState(false);
     const [tested, setTested] = React.useState(false);
-    const [error, setError] = React.useState<string | null>(null);
+    const [error, setError] = React.useState<string | ManagedIdentityProviderFailure | null>(null);
+    const validationFailure = typeof error === 'string' ? null : error;
+    const failureContext = ownerTeamId === null ? 'managed_provider_read' : 'team_managed_provider_read';
     const [validation, setValidation] = React.useState<ReturnType<typeof validateManagedIdentityProviderDraft>>(null);
     // React state disables the rendered controls; this ref closes the smaller
     // same-frame window before that render commits. Save and validation share
@@ -146,13 +155,13 @@ export const ManagedOidcProviderEditorContent = React.memo(function ManagedOidcP
     }), []);
 
     React.useEffect(() => {
-        const subscription = AppState.addEventListener('change', (nextState) => {
+        const subscription = subscribeAppStateChange((nextState) => {
             if (nextState === 'active') return;
             setDraft((current) => current.clientSecret ? { ...current, clientSecret: '' } : current);
             setBaseline((current) => current.clientSecret ? { ...current, clientSecret: '' } : current);
             setAppliedDraft((current) => current?.clientSecret ? { ...current, clientSecret: '' } : current);
         });
-        return () => subscription.remove();
+        return subscription;
     }, []);
 
     const isEdit = Boolean(provider);
@@ -255,6 +264,18 @@ export const ManagedOidcProviderEditorContent = React.memo(function ManagedOidcP
         setTested(true);
     }, [createdProvider, mountedRef]);
 
+    const reportValidationFailure = React.useCallback((failure: ManagedIdentityProviderFailure) => {
+        if (!mountedRef.current) return;
+        if (failure.code === 'identity_provider_revision_conflict') {
+            if (failure.current?.id === provider?.id && failure.current) setCreatedProvider(failure.current);
+            setRevisionConflict(true);
+            announceAccessibilityMessage(t('identityAdministration.settingsChangedElsewhere'));
+            return;
+        }
+        setError(failure);
+        announceAccessibilityMessage(identityAdministrationFailureMessage(failure.code, failure.code === 'identity_provider_invalid' ? undefined : failureContext));
+    }, [failureContext, mountedRef, provider?.id]);
+
     const testConfiguration = React.useCallback(async () => {
         if (!provider || providerDirty || revisionConflict || operationInFlightRef.current !== null) return;
         const operationIdentity = Symbol('validate-managed-identity-provider');
@@ -271,10 +292,12 @@ export const ManagedOidcProviderEditorContent = React.memo(function ManagedOidcP
             } as const;
             const result = await client.execute('identity.providers.validate', input, {
                 onApprovalSucceeded: applyValidationSuccess,
-                onApprovalFailed: reportFailure,
+                onApprovalFailed: (code, cause) => reportValidationFailure(cause
+                    ? managedIdentityProviderFailure(homeDomainFailureFromActionFailure(cause, 'identity.providers.validate'))
+                    : { code, retryable: false }),
             });
             if (result.kind === 'failed') {
-                reportFailure(result.failure.code);
+                reportValidationFailure(result.failure);
                 return;
             }
             if (result.kind === 'approval_pending') {
@@ -288,7 +311,7 @@ export const ManagedOidcProviderEditorContent = React.memo(function ManagedOidcP
             if (operationInFlightRef.current === operationIdentity) operationInFlightRef.current = null;
             setTesting(false);
         }
-    }, [applyValidationSuccess, client, draftOrigin, owner, provider, providerDirty, reportApprovalPending, reportError, reportFailure, revisionConflict]);
+    }, [applyValidationSuccess, client, draftOrigin, owner, provider, providerDirty, reportApprovalPending, reportError, reportValidationFailure, revisionConflict]);
 
     const finishSavedProvider = React.useCallback(async (current: ManagedIdentityProviderV1): Promise<boolean> => {
         if (!mountedRef.current) return false;
@@ -471,14 +494,42 @@ export const ManagedOidcProviderEditorContent = React.memo(function ManagedOidcP
         return <ItemGroup><SurfaceStateCard kind="loading" size="line" title={t('common.loading')} /></ItemGroup>;
     }
     const callbackUrl = provider?.callbackUrl ?? null;
+    const validationSignIn = validationFailure?.code === 'team_authentication_required' && ownerTeamId !== null
+        ? presentTeamSignInRequired({
+            code: validationFailure.code,
+            serverId: props.scope.serverId,
+            teamId: ownerTeamId,
+            accepted: [],
+            navigate: (href) => router.push(href),
+        }) : null;
+    const validationMessage = validationFailure
+        ? validationSignIn?.message ?? identityAdministrationFailureMessage(validationFailure.code, validationFailure.code === 'identity_provider_invalid' ? undefined : failureContext)
+        : typeof error === 'string' ? error : null;
+    const validationRecovery = validationSignIn ? (
+        <Item testID="identity-provider-validation-sign-in" title={validationSignIn.action.label} onPress={validationSignIn.action.onPress} showChevron={false} />
+    ) : validationFailure?.retryable ? (
+        <Item testID="identity-provider-validation-retry" title={t('common.retry')} disabled={saving || providerDirty || !props.mutationsAvailable} onPress={() => void testConfiguration()} showChevron={false} />
+    ) : validationFailure?.code === 'identity_provider_not_found' ? (
+        <Item
+            testID="identity-provider-validation-sign-in-settings"
+            title={t(ownerTeamId === null ? 'homeGovernance.signInProviders.title' : 'teams.tabs.authentication')}
+            onPress={() => router.push(ownerTeamId === null
+                ? homeAdministrationSignInProvidersPath(props.scope.serverId)
+                : teamAuthenticationPath({ serverId: props.scope.serverId, teamId: ownerTeamId }))}
+            showChevron={false}
+        />
+    ) : null;
+    const refreshRetryable = props.refreshFailure?.retryable;
     return (
         <>
             {props.refreshFailure ? <AttentionBanner
                 testID={`${props.testIdPrefix ?? 'identity-provider'}-refresh-failed`}
                 title={t('identityAdministration.refreshFailed')}
-                description={props.refreshFailure.retryable ? t('identityAdministration.refreshFailedHint') : identityAdministrationFailureMessage(props.refreshFailure.code)}
+                description={refreshRetryable
+                    ? t('identityAdministration.refreshFailedHint')
+                    : identityAdministrationFailureMessage(props.refreshFailure.code, props.owner.kind === 'home' ? 'managed_provider_read' : 'team_managed_provider_read')}
                 announce="alert"
-                action={props.onRefreshRequested ? { label: t('common.retry'), onPress: props.onRefreshRequested, testID: `${props.testIdPrefix ?? 'identity-provider'}-refresh-retry`, loading: props.refreshing, disabled: props.refreshing } : null}
+                action={props.onRefreshRequested && refreshRetryable ? { label: t('common.retry'), onPress: props.onRefreshRequested, testID: `${props.testIdPrefix ?? 'identity-provider'}-refresh-retry`, loading: props.refreshing, disabled: props.refreshing } : null}
             /> : null}
             <ManagedOidcProviderFields ownerKind={props.owner.kind} draft={draft} isEdit={isEdit} advanced={advanced} editable={props.mutationsAvailable} onAdvancedChange={setAdvanced} onChange={update} inputRefs={inputRefs} validation={validation} testIdPrefix={props.testIdPrefix} />
             {callbackUrl ? (
@@ -494,9 +545,12 @@ export const ManagedOidcProviderEditorContent = React.memo(function ManagedOidcP
                 </ItemGroup>
             ) : null}
             {props.additionalFields}
-            {revisionConflict && provider ? <ItemGroup description={t('identityAdministration.settingsChangedElsewhere')}>{draftOrigin?.resourceId !== provider.id || provider.revision > draftOrigin.revision ? <Item testID="identity-provider-reload-conflict" title={t('common.refresh')} onPress={reloadConflictedProvider} showChevron={false} /> : props.onRefreshRequested ? <Item testID="identity-provider-refresh-conflict" title={t('common.retry')} onPress={props.onRefreshRequested} showChevron={false} /> : null}</ItemGroup> : null}
-            <ItemGroup description={error ?? undefined}>
-                {provider ? <SettingAnchor setting={settings.settings.validate}><Item testID={`${props.testIdPrefix ?? 'identity-provider'}-test`} title={testing ? t('identityAdministration.validating') : t('identityAdministration.validate')} detail={tested ? t('identityAdministration.validated') : undefined} loading={testing} disabled={saving || testing || providerDirty || revisionConflict || !props.mutationsAvailable} onPress={() => void testConfiguration()} showChevron={false} /></SettingAnchor> : null}
+            {revisionConflict && provider ? <ItemGroup description={t('identityAdministration.settingsChangedElsewhere')}>{draftOrigin?.resourceId !== provider.id || provider.revision > draftOrigin.revision ? <Item testID="identity-provider-reload-conflict" title={t('common.refresh')} onPress={reloadConflictedProvider} showChevron={false} /> : props.onRefreshRequested ? <Item testID="identity-provider-refresh-conflict" title={t('common.refresh')} onPress={props.onRefreshRequested} showChevron={false} /> : null}</ItemGroup> : null}
+            <ItemGroup description={validationMessage ?? undefined}>
+                {validationRecovery}
+                {provider && !(validationFailure?.retryable || validationSignIn)
+                    ? <SettingAnchor setting={settings.settings.validate}><Item testID={`${props.testIdPrefix ?? 'identity-provider'}-test`} title={testing ? t('identityAdministration.validating') : t('identityAdministration.validate')} detail={tested ? t('identityAdministration.validated') : undefined} loading={testing} disabled={Boolean(validationFailure) || saving || testing || providerDirty || revisionConflict || !props.mutationsAvailable} onPress={() => void testConfiguration()} showChevron={false} /></SettingAnchor>
+                    : null}
                 <SettingAnchor setting={settings.settings.save}><Item testID={props.saveTestId ?? `${props.testIdPrefix ?? 'identity-provider'}-save`} title={saving ? t('identityAdministration.saving') : t('identityAdministration.save')} loading={saving} disabled={saving || commitPending || revisionConflict || !dirty || !props.mutationsAvailable} onPress={() => save()} showChevron={false} /></SettingAnchor>
             </ItemGroup>
         </>
@@ -508,7 +562,7 @@ const HomeManagedOidcProviderEditorAdapter = React.memo(function HomeManagedOidc
     providerId?: string;
 }>) {
     const router = useRouter();
-    const providers = useManagedIdentityProviders(props.context.scope, { kind: 'home' }, props.context.requestApproval);
+    const providers = useManagedIdentityProviders(props.context.scope, { kind: 'home' }, props.context.requestApproval, props.providerId);
     const onSaved = React.useCallback((saved: ManagedIdentityProviderV1) => {
         router.replace(homeAdministrationIdentityProviderPath(props.context.scope.serverId, saved.id));
         return { kind: 'completed' } as const;
@@ -517,10 +571,25 @@ const HomeManagedOidcProviderEditorAdapter = React.memo(function HomeManagedOidc
         ? providers.state.items.find((item) => item.id === props.providerId && item.kind === 'oidc') ?? null
         : null;
     if (props.providerId && providers.state.kind === 'unavailable') {
-        return <ItemGroup description={providers.state.failure.retryable ? t('teams.unavailable.offline') : t('identityAdministration.error')}><Item title={t('identityAdministration.error')} detail={providers.state.failure.retryable ? t('common.retry') : undefined} onPress={providers.state.failure.retryable ? providers.refresh : undefined} showChevron={false} /></ItemGroup>;
+        // The People page's failed-read row: a read that failed says what could not be read.
+        return (
+            <ItemGroup>
+                <ItemLoadStateRows
+                    testID="identity-provider-editor"
+                    state={{
+                        kind: 'failed',
+                        reason: providers.state.failure.retryable
+                            ? t('identityAdministration.companySignInReadFailed')
+                            : identityAdministrationFailureMessage(providers.state.failure.code, 'managed_provider_read'),
+                        onRetry: providers.state.failure.retryable ? providers.refresh : undefined,
+                        homeServerIds: providers.state.failure.retryable ? [props.context.scope.serverId] : undefined,
+                    }}
+                />
+            </ItemGroup>
+        );
     }
     if (props.providerId && providers.state.kind === 'ready' && !provider) {
-        return <ItemGroup><Item title={t('identityAdministration.error')} showChevron={false} /></ItemGroup>;
+        return <ItemGroup><Item testID="identity-provider-missing" title={t('identityAdministration.errorMissing')} mode="info" showChevron={false} /></ItemGroup>;
     }
     return <ManagedOidcProviderEditorContent
         scope={props.context.scope}

@@ -115,6 +115,10 @@ my-plugin/
     skills/
       happier-plugin-authoring/
         SKILL.md
+  assets/
+    i18n/
+      en.json
+      fr.json
   src/
     ui/
       surfaces.ts
@@ -134,6 +138,14 @@ During development, `src/index.ts` is the authoring source of truth. Packing
 evaluates that module once, validates the canonical projection, and writes
 `.happier-plugin/plugin.json` into the archive. Installed and marketplace
 discovery read that generated JSON without executing author code.
+
+In 0.3 development, bundled plugin packages keep generated daemon, runner and
+chunk files in `.happier-plugin-build/` and include that directory in their
+package `files` inventory. The manifest stays at `.happier-plugin/plugin.json`
+and declares the executable path; existing packages with other declared paths
+continue to load. Hosted-web author source stays in
+`.happier-plugin/ui/hosted-web/<artifact-id>/`. The internal daemon-output
+ownership record is build bookkeeping and is excluded from portable archives.
 
 `hdev plugins create my-plugin --id com.example.my-plugin` generates exactly
 this `src/index.ts`. It uses the code-defined authoring helper and exports the
@@ -170,23 +182,13 @@ export const { manifest, activate } = definePlugin({
       },
     },
   },
+  resources: {
+    'i18n-en': { kind: 'asset', path: 'assets/i18n/en.json', contentType: 'application/json' },
+    'i18n-fr': { kind: 'asset', path: 'assets/i18n/fr.json', contentType: 'application/json' },
+  },
   ui: {
     surfaces: [mainSurface],
-    translations: [{
-      locale: 'en',
-      messages: {
-        'scaffold.main.title': "My plugin",
-        'scaffold.main.greeting': "Hello from My plugin",
-        'scaffold.action.saveNote': 'Save note',
-      },
-    }, {
-      locale: 'fr',
-      messages: {
-        'scaffold.main.title': "My plugin",
-        'scaffold.main.greeting': "Bonjour de My plugin",
-        'scaffold.action.saveNote': 'Enregistrer la note',
-      },
-    }],
+    translations: [{ locale: 'en', resourceId: 'i18n-en' }, { locale: 'fr', resourceId: 'i18n-fr' }],
   },
 });
 ```

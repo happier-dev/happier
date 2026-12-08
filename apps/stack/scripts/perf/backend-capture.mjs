@@ -46,16 +46,30 @@ async function beginInProcess(key) {
   const p = process.getBuiltinModule('node:perf_hooks');
   const session = new (process.getBuiltinModule('node:inspector').Session)();
   const h = p.monitorEventLoopDelay({ resolution: 20 });
+  const v8 = process.getBuiltinModule('node:v8');
+  const startHeapUsedBytes = v8.getHeapStatistics().used_heap_size;
+  const startRssBytes = process.memoryUsage.rss();
+  // Sample on the H5 gap threshold. This opt-in profiler only observes the
+  // main isolate when it can run, alongside the process-wide RSS reading.
+  const memoryWindow = { sampleIntervalMs: 100, samples: 1, startHeapUsedBytes, startRssBytes,
+    maxHeapUsedBytes: startHeapUsedBytes, maxRssBytes: startRssBytes };
+  const sampleMemory = () => {
+    memoryWindow.samples++;
+    memoryWindow.maxHeapUsedBytes = Math.max(memoryWindow.maxHeapUsedBytes, v8.getHeapStatistics().used_heap_size);
+    memoryWindow.maxRssBytes = Math.max(memoryWindow.maxRssBytes, process.memoryUsage.rss());
+  };
   const post = method => new Promise((accept, reject) => session.post(method, (error, result) => error ? reject(error) : accept(result)));
   if (Object.keys(globalThis).some(name => name.startsWith('__HAPPIER_PERF_BACKEND_'))) throw new Error('Backend capture already active');
-  const state = { p, session, h, post, startMs: Date.now(), cpu: process.cpuUsage(), elu: p.performance.eventLoopUtilization() };
+  const state = { p, session, h, post, startMs: Date.now(), cpu: process.cpuUsage(), elu: p.performance.eventLoopUtilization(),
+    memoryWindow, sampleMemory };
   globalThis[key] = state;
   try {
     session.connect(); h.enable();
     await post('Profiler.enable'); await post('Profiler.start');
+    state.memoryTimer = setInterval(sampleMemory, memoryWindow.sampleIntervalMs).unref();
     return { startMs: state.startMs, pid: process.pid, node: process.version };
   } catch (error) {
-    h.disable(); session.disconnect(); delete globalThis[key]; throw error;
+    clearInterval(state.memoryTimer); h.disable(); session.disconnect(); delete globalThis[key]; throw error;
   }
 }
 
@@ -63,11 +77,14 @@ async function finishInProcess(key) {
   const state = globalThis[key];
   if (!state) throw new Error('Backend capture state unavailable');
   try {
+    clearInterval(state.memoryTimer);
+    state.sampleMemory();
+    const endMs = Date.now();
     const { profile } = await state.post('Profiler.stop');
     state.h.disable();
     const measured = state.h.count > 0;
-    return { profile, metrics: { startMs: state.startMs, endMs: Date.now(), cpu: process.cpuUsage(state.cpu),
-      elu: state.p.performance.eventLoopUtilization(state.elu), memory: process.memoryUsage(),
+    return { profile, metrics: { startMs: state.startMs, endMs, cpu: process.cpuUsage(state.cpu),
+      elu: state.p.performance.eventLoopUtilization(state.elu), memory: process.memoryUsage(), memoryWindow: state.memoryWindow,
       delay: { resolutionMs: 20, count: state.h.count, minMs: measured ? state.h.min / 1e6 : null,
         maxMs: measured ? state.h.max / 1e6 : null, meanMs: measured ? state.h.mean / 1e6 : null,
         p50Ms: measured ? state.h.percentile(50) / 1e6 : null,
@@ -180,10 +197,10 @@ export async function startBackendCapture(options) {
             const profile = { ...result.profile, nodes: result.profile.nodes.map(node => ({ ...node, callFrame: { ...node.callFrame, url: safeUrl(node.callFrame.url) } })) };
             results[target.role] = { status: runtimeError ? 'FAILED' : 'CAPTURED', ...(runtimeError ? { error: runtimeError } : {}),
               pid: target.pid, identity: target.identity, processInstance: target.fingerprint, node: target.begin?.node,
-              ...result, profile, cpu: summarizeProfile(profile), cleanup: { inspectorReleased: true, monitorRemoved: true, sessionDisconnected: true } };
+              ...result, profile, cpu: summarizeProfile(profile), cleanup: { inspectorReleased: true, monitorRemoved: true, memoryTimerRemoved: true, sessionDisconnected: true } };
           } catch (error) {
             results[target.role] = { status: 'FAILED', pid: target.pid, identity: target.identity, error: error.message,
-              cleanup: { inspectorReleased: false, monitorRemoved: false, sessionDisconnected: false } };
+              cleanup: { inspectorReleased: false, monitorRemoved: false, memoryTimerRemoved: false, sessionDisconnected: false } };
           }
         }
         return { status: roles.every(role => results[role]?.status === 'CAPTURED') ? 'CAPTURED' : 'INCOMPLETE', roles: results,

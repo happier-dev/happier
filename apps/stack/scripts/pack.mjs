@@ -1453,6 +1453,7 @@ async function validatePublicationApiGovernance({
       profileId,
       packageRoot,
       packageRootKind: 'extracted-final-candidate',
+      governanceRecordsRoot: sandboxPackDir,
       check: true,
     });
     if (!isPlainRecord(report) || report.status !== 'current') {
@@ -1492,6 +1493,7 @@ async function readPublishedTarballJson({ tarballPath, tarPath, runCaptureImpl, 
 }
 
 async function validatePublicationTarball({
+  monorepoRoot,
   tarballPath,
   tarPaths,
   runCaptureImpl,
@@ -1507,6 +1509,12 @@ async function validatePublicationTarball({
   for (const requiredFile of config.requiredFiles) {
     if (!tarPaths.includes(`package/${requiredFile}`)) {
       throw new Error(`[pack] public tarball is missing required file: ${requiredFile}`);
+    }
+  }
+  const { PUBLIC_SDK_GENERATED_GOVERNANCE_RECORDS } = await loadWorkspaceRuntimeDependencies({ monorepoRoot });
+  for (const file of PUBLIC_SDK_GENERATED_GOVERNANCE_RECORDS[config.expectedPackageName] ?? []) {
+    if (tarPaths.includes(`package/${file}`)) {
+      throw new Error(`[pack] public tarball includes a CI-only governance record: ${file}`);
     }
   }
   const testFile = tarPaths.find((tarPath) => isPackTestFile(tarPath));
@@ -1724,6 +1732,7 @@ export async function exportPackSandboxTarball({
     });
     if (publicationConfig) {
       await validatePublicationTarball({
+        monorepoRoot,
         tarballPath,
         tarPaths,
         runCaptureImpl,

@@ -2,59 +2,55 @@ import type { AgentId } from '@happier-dev/agents';
 import { randomUUID } from 'node:crypto';
 import { consumeSessionInitialAccessFile } from '@/daemon/spawn/sessionInitialAccessFile';
 import { errorFrame, warn } from '@happier-dev/cli-common/output';
-import { isLaunchProfileV2 } from '@happier-dev/protocol/profiles/read';
 import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
-import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { readBackendTargetRefV2, readBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { AgentExecutionTargetV1Schema } from '@happier-dev/protocol/agents/executionTargetV1';
+import { SessionExecutionTargetV1Schema, type SessionExecutionTargetV1 } from '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1';
 import { RuntimeDescriptorV1Schema } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
-import { HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY } from '@/agent/runtime/session/process/agentRuntimeRunnerProtocol';
-import { readRunnerAgentSessionBootstrap } from '@/agent/runtime/session/process/runnerAgentSessionBootstrap';
-import type { BackendTargetRefV2Input, PluginSourceCustodyV1, ProviderErrorV1 } from '@happier-dev/protocol';
+import {
+  HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY,
+  HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY,
+  HAPPIER_FOREGROUND_AGENT_RUNTIME_ADMISSION_FILE_ENV_KEY,
+} from '@/agent/runtime/session/process/agentRuntimeRunnerEnvironment';
+import type { BackendTargetRefV2Input, PluginSourceCustodyV1 } from '@happier-dev/protocol';
 
 import type { StoredCredentials } from '@/persistence';
 import { readStoredCredentials } from '@/persistence';
-import { authAndSetupMachineIfNeeded, ensureMachineIdForCredentials } from '@/ui/auth';
+import { returnNullOnCliReloginRequired } from '@/auth/returnNullOnCliReloginRequired';
 import type { CommandContext } from '@/cli/commandRegistry';
-import { bootstrapAccountSettingsContext, type AccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
+import type { AccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { resolveSessionStartAccountSettingsContext } from '@/settings/accountSettings/resolveSessionStartAccountSettingsContext';
 import { resolveSessionStartAccountSettingsRefreshMode } from '@/settings/accountSettings/resolveSessionStartAccountSettingsRefreshMode';
-import { ensureDaemonRunningForSessionCommand, shouldAutoStartDaemonAfterAuth } from '@/daemon/ensureDaemon';
+import { shouldAutoStartDaemonAfterAuth } from '@/daemon/daemonAutostartPolicy';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
-import {
-  buildProfileEnvOverlay,
-  expandProfileEnvOverlay,
-} from '@/settings/profiles/buildProfileEnvOverlay';
-import { readAccountLaunchProfiles } from '@/settings/profiles/readProfilesFromAccountSettings';
-import { ProviderProfileMigrationFactsUnavailableError, resolveProfileForAgent } from '@/settings/profiles/resolveProfileForAgent';
-import { prepareProviderConnectionsCatalogForCli } from '@/providers/settings/hydrate';
-import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
-import { isPermissionMode, type PermissionMode } from '@/api/types';
+import { isPermissionMode, type PermissionMode } from '@/api/permissionModes';
 import {
   applyDeprecatedSessionStartAliasesForAgent,
   type ParsedSessionStartArgs,
 } from '@/cli/sessionStartArgs';
 import { claimSessionRunnerOwnership, withSessionRunnerOwnership } from '@/daemon/sessionRunnerLock';
+import { readHostedSessionScope, runInHostedSessionScope, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { endSessionCommand } from '@/agent/runtime/lifecycle/runnerTerminationHandlers';
 import { isInteractiveTerminal } from '@/terminal/prompts/promptInput';
 import { promptSecret } from '@/terminal/prompts/promptSecret';
 import {
   isProviderCliInfoCommandPrefixRequest,
-  passthroughProviderCliArgs,
   type ProviderCliInfoCommandPrefix,
-} from '@/cli/providerCliPassthrough';
+} from '@/cli/providerCliInfoRequest';
 import {
   buildAgentCliSessionCommandBuildInput,
   partitionProviderSessionArgs,
   type ProviderSessionArgPartitionResult,
 } from '@/cli/providerSessionArgPartition';
 import { resolveSessionStartBackendTarget, resolveSessionStartModelSelection } from '@/cli/resolveSessionStartModelSelection';
-import { buildRootHelpText } from '@/cli/buildRootHelpText';
-import { getSessionHostBridge } from '@/agent/runtime/bridges/session/SessionHostBridge';
 import { selfMigrateDaemonSpawnedSessionProcessOutOfDaemonServiceCgroup } from '@/daemon/platform/linux/daemonSpawnedSessionCgroupSelfMigration';
-import { resolveRequestedSessionDirectory } from '@/agent/runtime/resolveRequestedSessionDirectory';
-import { resolveProviderSessionRuntimePreferences } from '@/session/runtime/catalogHooks';
+import { resolveRequestedSessionDirectoryIntent } from '@/agent/runtime/resolveRequestedSessionDirectory';
+import { expandHomeDirPath } from '@/utils/path/expandHomeDirPath';
 import { presentProviderCliRefusal } from '@/providers/lifecycle/presentProviderCliRefusal';
+import { AGENT_CLI_MISSING_PREVIEW } from '@/packagedRuntime/managedTools/agentCliNotFoundError';
+import { createForegroundAdmissionError, DirectProviderLaunchError } from './foregroundAdmissionFailure';
+import { tryHandleApprovalRequestCreated } from '@/cli/commands/session/shared/tryHandleApprovalRequestCreated';
 import {
   buildScopedProcessEnv,
   normalizeUnsetEnvKeys,
@@ -64,25 +60,11 @@ import {
   reconcileAgentSessionScopedEnvironment,
   stripSessionControlEnvOverrides,
   stripSessionControlUnsetEnvKeys,
+  TERMINAL_SESSION_EXECUTION_TARGET_ENV_KEY,
 } from '@/session/runtime/control/sessionControlEnvironment';
-import { resolveDirectCliConnectedServiceBindings } from '@/cli/connectedServices/resolveDirectCliConnectedServiceBindings';
-import { mergeSessionTeamCredentialBindingIntents } from '@/session/services/spawnConnectedServicesDefaults';
 import type { SessionTeamCredentialBindingIntentListV1 } from '@happier-dev/protocol/teams';
-import {
-  admitDaemonForegroundAgentRuntime,
-  releaseDaemonForegroundAgentRuntime,
-  resolveDaemonForegroundAgentRuntimeSessionOptions,
-} from '@/daemon/controlClient';
-import {
-  claimDaemonForegroundAgentRuntimeEnvironment,
-} from '@/agent/runtime/session/process/foregroundAgentRuntimeAdmissionClient';
-import {
-  HAPPIER_FOREGROUND_AGENT_RUNTIME_ADMISSION_FILE_ENV_KEY,
-} from '@/daemon/agentRuntime/foregroundAdmissionContract';
-import { HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
-import { reportSessionRunnerFailure } from './resolveSessionRunnerFailureExitCode';
-import { projectResolvedAgentBackendTarget } from '@/session/creation/resolveSessionCreationAgentTarget';
 import type { HostPrivateLateSessionEnvironmentResolver } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
+import type { ProviderSessionRuntimePreferencesResolver } from '@/agent/catalog/types';
 
 type CommonBackendRunOptions = ParsedSessionStartArgs & {
   credentials: StoredCredentials;
@@ -98,16 +80,6 @@ type CommonBackendRunOptions = ParsedSessionStartArgs & {
 };
 
 type RuntimeAuthorityAgentId = string;
-
-class DirectProviderLaunchError extends Error {
-  readonly providerError: ProviderErrorV1;
-
-  constructor(providerError: ProviderErrorV1) {
-    super(providerError.code);
-    this.name = 'DirectProviderLaunchError';
-    this.providerError = providerError;
-  }
-}
 
 function readProviderEnvironmentVariables(value: unknown): Record<string, string> | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -131,7 +103,8 @@ function readUnsetEnvironmentVariables(value: unknown): readonly string[] | unde
   return normalized.length > 0 ? normalized : undefined;
 }
 
-function passthroughProviderCliArgsAndExit(params: Parameters<typeof passthroughProviderCliArgs>[0]): void {
+async function passthroughProviderCliArgsAndExit(params: Parameters<typeof import('@/cli/providerCliPassthrough').passthroughProviderCliArgs>[0]): Promise<void> {
+  const { passthroughProviderCliArgs } = await import('@/cli/providerCliPassthrough');
   passthroughProviderCliArgs(params);
   process.exit(0);
 }
@@ -149,6 +122,8 @@ async function finalizeProviderRunOptions(extras: Readonly<Record<string, unknow
 export async function runBackendSessionCliCommand<Extra extends Record<string, unknown>>(params: {
   context: CommandContext;
   backendIdForSessionRuntime: string;
+  /** The admitted command's composer; null explicitly declares no options hook. */
+  resolveSessionRuntimePreferences: ProviderSessionRuntimePreferencesResolver | null;
   /** Canonical catalog Agent identity used only for daemon runtime authority. */
   runtimeAuthorityAgentId?: RuntimeAuthorityAgentId;
   /** Host-derived command form preserved for a public Agent CLI options composer. */
@@ -177,9 +152,16 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
     phaseStartedAt = now;
   };
   recordStartupPhase('entered');
-  return withSessionRunnerOwnership(async () => {
+  return runInHostedSessionScope({}, () => withSessionRunnerOwnership(async () => {
+    // This Session's process environment (the live `process.env` for a runner).
+    const sessionEnvironment = sessionProcessEnvironment();
+    const hostedScope = readHostedSessionScope();
+    if (hostedScope) hostedScope.runnerBootstrapStartedAt ??= startupStartedAt;
+    const terminalExecutionTarget = sessionEnvironment[TERMINAL_SESSION_EXECUTION_TARGET_ENV_KEY];
+    delete sessionEnvironment[TERMINAL_SESSION_EXECUTION_TARGET_ENV_KEY];
     let releaseForegroundAdmission: (() => void | Promise<void>) | null = null;
     let restoreForegroundRuntimeEnvironment: (() => void) | null = null;
+    const foregroundHandoffComplete = Symbol('foregroundHandoffComplete');
     const applyForegroundRuntimeEnvironment = (claim: Readonly<{
       bootstrapFilePath: string;
       authorityFilePath: string;
@@ -189,15 +171,15 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
         [HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY]: claim.authorityFilePath,
       };
       if (!restoreForegroundRuntimeEnvironment) {
-        const previous = Object.keys(environment).map(key => [key, process.env[key]] as const);
+        const previous = Object.keys(environment).map(key => [key, sessionEnvironment[key]] as const);
         restoreForegroundRuntimeEnvironment = () => {
           for (const [key, value] of previous) {
-            if (value === undefined) delete process.env[key];
-            else process.env[key] = value;
+            if (value === undefined) delete sessionEnvironment[key];
+            else sessionEnvironment[key] = value;
           }
         };
       }
-      Object.assign(process.env, environment);
+      Object.assign(sessionEnvironment, environment);
     };
     const cleanupForegroundAdmission = async (): Promise<void> => {
       const cleanup = releaseForegroundAdmission;
@@ -214,6 +196,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
         restoreForegroundRuntimeEnvironment = null;
       }
     };
+    let daemonLaunchSecretRedaction: Readonly<{ close(): void }> | null = null;
 
     try {
       const cliArgumentAgentId =
@@ -232,29 +215,13 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
         ? undefined
         : await consumeSessionInitialAccessFile(parsed.initialAccessFilePath);
       if (cliArgumentAgentId && parsed.helpRequested) {
-        console.log(`${buildRootHelpText()}
-
-Happier session options:
-  happier ${cliArgumentAgentId} [options] [provider options]
-  --model <model-id>              Select the session model
-  --permission-mode <mode>       Set Happier permission intent (read_only, default, auto, yolo)
-  --agent-mode <mode-id>          Select a provider session mode
-  --launch-profile <id-or-name>  Apply a saved launch profile
-  --auth <default|native|cs:id>   Choose session authentication
-  --refresh-settings            Refresh account settings before starting
-  --resume <session-id>          Resume a provider session
-
-For scripted sessions with a title and initial prompt:
-  happier spawn --agent ${cliArgumentAgentId} --title "My session" --prompt "Hello"
-  happier spawn --help
-
-${'-'.repeat(60)}
-Provider CLI Options:
-`);
+        const { buildRootHelpText } = await import('@/cli/buildRootHelpText');
+        const { renderProviderSessionHelpText } = await import('@/cli/providerSessionHelpText');
+        console.log(renderProviderSessionHelpText(buildRootHelpText(), cliArgumentAgentId));
         const providerHelpArgs = parsed.providerArgs.some((arg) => arg === '-h' || arg === '--help')
           ? parsed.providerArgs
           : [...parsed.providerArgs, '--help'];
-        passthroughProviderCliArgsAndExit({
+        await passthroughProviderCliArgsAndExit({
           agentId: cliArgumentAgentId,
           providerArgs: providerHelpArgs,
         });
@@ -265,7 +232,7 @@ Provider CLI Options:
         && parsed.versionRequested
         && parsed.versionFlag
       ) {
-        passthroughProviderCliArgsAndExit({
+        await passthroughProviderCliArgsAndExit({
           agentId: cliArgumentAgentId,
           providerArgs: [parsed.versionFlag],
         });
@@ -279,7 +246,7 @@ Provider CLI Options:
           prefixes: params.providerInfoCommandPrefixes,
         })
       ) {
-        passthroughProviderCliArgsAndExit({
+        await passthroughProviderCliArgsAndExit({
           agentId: cliArgumentAgentId,
           providerArgs: parsed.providerArgs,
         });
@@ -300,11 +267,23 @@ Provider CLI Options:
       const startedBy = resolved.startedBy ?? 'terminal';
       const commandExtraOptions = params.resolveExtraOptions ? params.resolveExtraOptions(params.context.args, parsed) : ({} as Extra);
       const bootstrapPath = startedBy === 'daemon'
-        ? process.env[HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY]?.trim()
+        ? sessionEnvironment[HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY]?.trim()
         : undefined;
-      const bootstrap = bootstrapPath ? await readRunnerAgentSessionBootstrap(bootstrapPath) : null;
+      const bootstrap = bootstrapPath
+        ? await (await import('@/agent/runtime/session/process/runnerAgentSessionBootstrap')).readRunnerAgentSessionBootstrap(bootstrapPath)
+        : null;
       if (bootstrap && bootstrap.descriptor.backendId !== params.backendIdForSessionRuntime.trim()) {
         throw new Error('Runner bootstrap does not match the selected Agent command');
+      }
+      if (bootstrap?.transcriptSecretValues?.length) {
+        // The daemon materialized these secrets into this launch. This process spawns the Agent
+        // and writes its transcript, so they stay redacted for the Session command's life.
+        const { beginSessionLaunchSecretRedaction } = await import('@/plugins/runtime/providerBindings/runtimeDiagnosticRedaction');
+        daemonLaunchSecretRedaction = beginSessionLaunchSecretRedaction({
+          agentId: bootstrap.descriptor.agentId,
+          providerBindingActive: false,
+          launchSecretValues: bootstrap.transcriptSecretValues,
+        });
       }
       // The admitted bootstrap is the sole daemon→runner selection carrier.
       // Its declaration identifies the contribution; launch retains the selected
@@ -326,6 +305,8 @@ Provider CLI Options:
       const runtimeDescriptorV1 = extraOptions.runtimeDescriptorV1 === undefined ? undefined : RuntimeDescriptorV1Schema.parse(extraOptions.runtimeDescriptorV1);
       const isExplicitCliSubcommand = params.isExplicitCliSubcommand
         ?? (params.context.args[0] === cliArgumentAgentId);
+      const directoryIntent = parsed.directory ?? resolveRequestedSessionDirectoryIntent();
+      const directory = parsed.directory ?? expandHomeDirPath(directoryIntent);
 
       const selfMigration = await selfMigrateDaemonSpawnedSessionProcessOutOfDaemonServiceCgroup();
       if (selfMigration) {
@@ -350,35 +331,38 @@ Provider CLI Options:
         backendId,
       });
 
-      let credentials = await readStoredCredentials();
+      let credentials = params.context.sessionStart?.credentials
+        ?? await readStoredCredentials().catch(returnNullOnCliReloginRequired);
       let machineId: string;
       if (!credentials) {
-        const auth = await authAndSetupMachineIfNeeded();
+        const auth = await (await import('@/ui/auth')).authAndSetupMachineIfNeeded();
         credentials = auth.credentials;
         machineId = auth.machineId;
       } else {
-        machineId = (await ensureMachineIdForCredentials(credentials)).machineId;
+        machineId = params.context.sessionStart?.machineId
+          ?? (await (await import('@/ui/auth')).ensureMachineIdForCredentials(credentials)).machineId;
         if (
           shouldAutoStartDaemonAfterAuth({
-            env: process.env,
+            env: sessionEnvironment,
             isDaemonProcess: configuration.isDaemonProcess,
             startedBy,
           })
         ) {
-          void ensureDaemonRunningForSessionCommand().catch((error) => {
+          void import('@/daemon/ensureDaemon').then(({ ensureDaemonRunningForSessionCommand }) => ensureDaemonRunningForSessionCommand()).catch((error) => {
             logger.debug('[session] Failed to auto-start daemon (non-fatal)', error);
           });
         }
       }
 
-      let accountSettingsContext: AccountSettingsContext | null = null;
+      let accountSettingsContext: AccountSettingsContext | null = params.context.sessionStart?.accountSettingsContext ?? null;
       recordStartupPhase('credentials_and_machine');
       const profileAgentId =
         params.agentIdForAccountSettings
         ?? params.agentIdForDeprecatedAliases;
       const runtimeAuthorityAgentId = params.runtimeAuthorityAgentId;
 
-      if (params.agentIdForAccountSettings || params.loadAccountSettings || profileQuery) {
+      if (!accountSettingsContext && (params.agentIdForAccountSettings || params.loadAccountSettings || profileQuery)) {
+        const { bootstrapAccountSettingsContext } = await import('@/settings/accountSettings/bootstrapAccountSettingsContext');
         const accountSettingsBootstrapMode = profileQuery ? 'blocking' : 'fast';
         const snapshot = await bootstrapAccountSettingsContext({
           ...(profileAgentId ? { agentId: profileAgentId } : {}),
@@ -387,12 +371,16 @@ Provider CLI Options:
           refresh: resolveSessionStartAccountSettingsRefreshMode({
             mode: accountSettingsBootstrapMode,
             refreshRequested: parsed.refreshSettings,
-            minSettingsVersion: null,
+            minSettingsVersion: params.context.sessionStart?.accountSettingsVersionFloor ?? null,
           }),
+          // A hosted Session never runs on Settings older than its daemon admitted.
+          ...(params.context.sessionStart?.accountSettingsVersionFloor === undefined ? {}
+            : { minSettingsVersion: params.context.sessionStart.accountSettingsVersionFloor }),
         });
         accountSettingsContext = await resolveSessionStartAccountSettingsContext({
           startedBy,
           snapshot,
+          refreshRequested: parsed.refreshSettings,
         });
       }
 
@@ -400,35 +388,29 @@ Provider CLI Options:
         normalizedExistingSessionId || `direct-${randomUUID()}`;
       recordStartupPhase('account_settings');
       const catalogAgentId = params.agentIdForAccountSettings ?? null;
-      const selectedProfile =
-        profileQuery && accountSettingsContext && profileAgentId
-          ? await (async () => {
-              const {
-                visibleProfiles,
-                terminalMigratedProfileIds,
-              } = await readAccountLaunchProfiles(
-                accountSettingsContext.settings, credentials,
-              );
-              try {
-                return resolveProfileForAgent({
-                  agentId: profileAgentId, query: profileQuery, customProfiles: visibleProfiles, terminalMigratedProfileIds,
-                });
-              } catch (error) {
-                if (!(error instanceof ProviderProfileMigrationFactsUnavailableError)) throw error;
-                // Only this affected retained selection consumes Provider migration facts.
-                // Listing and independent modern Profiles never demand the Provider catalog.
-                const catalog = await prepareProviderConnectionsCatalogForCli({ expectedScopeKey: resolveAccountSettingsScopeKey(credentials) });
-                if (catalog.status !== 'ready') throw error;
-                const refreshed = await readAccountLaunchProfiles(getActiveAccountSettingsSnapshot()?.settings, credentials);
-                return resolveProfileForAgent({ agentId: profileAgentId, query: profileQuery,
-                  customProfiles: refreshed.visibleProfiles, terminalMigratedProfileIds: refreshed.terminalMigratedProfileIds });
-              }
-            })()
-          : null;
+      let selectedProfile = params.context.sessionStart?.selectedProfile ?? null;
+      if (!selectedProfile && profileQuery && accountSettingsContext) {
+        const selection = await (await import('@/settings/profiles/resolveProfileForAgent')).resolveAccountProfileForSessionStart({
+          query: profileQuery, backendTarget: modelSelectionBackendTargetInput, credentials, accountSettingsContext,
+        });
+        selectedProfile = selection.profile;
+        accountSettingsContext = selection.accountSettingsContext;
+      }
+      if (accountSettingsContext) {
+        const { assertBackendEnabledByAccountSettings } = await import('@/settings/backendEnabled');
+        assertBackendEnabledByAccountSettings({ backendTarget: modelSelectionBackendTargetInput, settings: accountSettingsContext.settings });
+      }
+      if (selectedProfile) {
+        (await import('@/settings/profiles/resolveProfileForAgent')).assertProfileCompatibleWithBackendTarget(
+          selectedProfile, modelSelectionBackendTargetInput,
+        );
+      }
       const preferredProfileModelSelection =
-        selectedProfile && isLaunchProfileV2(selectedProfile)
+        selectedProfile && (await import('@happier-dev/protocol/profiles/read')).isLaunchProfileV2(selectedProfile)
+          && selectedProfile.preferredModelSelection?.ref.agentTargetKey === readBackendTargetKeyV2(modelSelectionBackendTargetInput)
           ? selectedProfile.preferredModelSelection
           : undefined;
+      const profileEnvOverlay = selectedProfile ? await import('@/settings/profiles/buildProfileEnvOverlay') : null;
       const modelSelection = resolveSessionStartModelSelection({
         backendTarget: modelSelectionBackendTargetInput,
         canonicalSelection: resolved.modelSelection,
@@ -437,9 +419,6 @@ Provider CLI Options:
         legacyModelUpdatedAt: resolved.modelUpdatedAt,
         fallbackSelection: preferredProfileModelSelection,
       });
-      const hasForegroundProviderSelection =
-        modelSelection?.ref.providerConnectionId !== null
-        && modelSelection?.ref.providerConnectionId !== undefined;
       let directConnectedServices =
         params.context.directSessionLaunch?.connectedServices ?? null;
       const shouldResolveCliConnectedServices =
@@ -451,6 +430,7 @@ Provider CLI Options:
         if (!catalogAgentId || !accountSettingsContext) {
           throw new Error('connected_service_auth_unsupported');
         }
+        const { resolveDirectCliConnectedServiceBindings } = await import('@/cli/connectedServices/resolveDirectCliConnectedServiceBindings');
         directConnectedServices = await resolveDirectCliConnectedServiceBindings({
           agentId: catalogAgentId,
           credentials,
@@ -474,11 +454,13 @@ Provider CLI Options:
         occurrenceId: string;
         sourceCustody: PluginSourceCustodyV1;
       }> | null = null;
+      let admittedPermission: Readonly<{ mode: PermissionMode; updatedAt?: number }> | undefined = bootstrap?.admittedPermission;
       let admitForegroundRuntime:
         | (() => Promise<Readonly<{
             claim: NonNullable<typeof foregroundAdmissionClaim>;
             reservedEnvironmentVariableNames: readonly string[];
             profileSecretRequirementNamesMissingBinding: readonly string[];
+            admittedPermission?: typeof admittedPermission;
             nativeHomeSourceEnvironmentKey?: string;
             teamCredentialBindings?: SessionTeamCredentialBindingIntentListV1;
           }>>)
@@ -501,9 +483,67 @@ Provider CLI Options:
             'Foreground Profile admission requires an exact account settings scope',
           );
         }
+        const [{ ensureDaemonRunningForSessionCommand }, { admitDaemonForegroundAgentRuntime }, { projectResolvedAgentBackendTarget }] = await Promise.all([
+          import('@/daemon/ensureDaemon'),
+          import('@/daemon/controlClient'),
+          import('@/session/creation/resolveSessionCreationAgentTarget'),
+        ]);
         await ensureDaemonRunningForSessionCommand();
+
+        const spawnAndAttach = async (executionTarget: SessionExecutionTargetV1, attemptId: string): Promise<never> => {
+          const [{ requestDaemonSignedRootActionExecution }, { readAgentCatalogSnapshot },
+            { SessionSpawnNewInputV2Schema }, { SessionSpawnNewActionResultV1Schema }, { handleAttachCommand }] = await Promise.all([
+            import('@/daemon/controlClient'), import('@/agent/catalog/snapshot'),
+            import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2'),
+            import('@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1'), import('@/cli/commands/attach'),
+          ]);
+          const contribution = readAgentCatalogSnapshot({ agentId: runtimeAuthorityAgentId }).agentDefinitionsById.get(runtimeAuthorityAgentId);
+          const selectedAgentTarget = agentTarget ?? (contribution?.identity
+            ? { kind: 'agent' as const, identity: contribution.identity } : undefined);
+          if (!selectedAgentTarget) throw new Error('agent_contribution_unavailable');
+          const input = SessionSpawnNewInputV2Schema.parse({
+            creationKey: attemptId,
+            executionTarget,
+            directory: { kind: 'path', path: directoryIntent }, agentTarget: selectedAgentTarget,
+            agentArgs: parsed.providerArgs,
+            ...(selectedProfile ? { profileId: selectedProfile.id } : {}),
+            ...(parsed.secretReferenceOverlay ? { secretReferenceOverlay: parsed.secretReferenceOverlay } : {}),
+            ...(modelSelection ? { modelSelection } : {}),
+            ...(resolved.permissionMode ? { permissionMode: resolved.permissionMode } : {}),
+            ...(resolved.sessionModeId ? { agentModeId: resolved.sessionModeId } : {}),
+            ...(directConnectedServices ? { connectedServices: directConnectedServices } : {}),
+            ...(initialAccess !== undefined ? { initialAccess } : {}),
+            ...(parsed.primaryTeamId !== undefined ? { primaryTeamId: parsed.primaryTeamId } : {}),
+            ...(parsed.teamCredentialBindings !== undefined ? { teamCredentialBindings: parsed.teamCredentialBindings } : {}),
+            ...(parsed.initialTitle ? { title: parsed.initialTitle } : {}),
+          });
+          const execution = await requestDaemonSignedRootActionExecution({ actionId: 'session.spawn_new', input,
+            surface: 'cli', actionRequestId: attemptId, target: { kind: 'machine', machineId: executionTarget.machineId } },
+          { ...(params.context.signal ? { signal: params.context.signal } : {}) });
+          if (!execution.ok) throw Object.assign(new Error(execution.error), { code: execution.errorCode });
+          if (await tryHandleApprovalRequestCreated({ envelopeKind: 'session_create', json: false, result: execution.result })) {
+            throw foregroundHandoffComplete;
+          }
+          const result = SessionSpawnNewActionResultV1Schema.parse(execution.result);
+          if (result.type === 'error') {
+            if ('providerError' in result && result.providerError) throw createForegroundAdmissionError(result.providerError);
+            if ('launchError' in result && result.launchError) throw createForegroundAdmissionError(result.launchError);
+            const message = result.code === 'agent_cli_missing' ? AGENT_CLI_MISSING_PREVIEW : result.code;
+            throw Object.assign(new Error(message), { code: result.code });
+          }
+          if (result.type === 'pending') throw Object.assign(new Error('session_spawn_pending'), { code: 'outcome_unknown' });
+          await handleAttachCommand([result.sessionId], {
+            terminalRuntime: params.context.terminalRuntime,
+            admittedForegroundMachineId: result.executionTarget.machineId,
+          });
+          throw foregroundHandoffComplete;
+        };
+
         admitForegroundRuntime = async () => {
           const attemptId = randomUUID();
+          if (terminalExecutionTarget !== undefined && !normalizedExistingSessionId && !resume && !parsed.nativeForkSource) {
+            return await spawnAndAttach(SessionExecutionTargetV1Schema.parse(JSON.parse(terminalExecutionTarget)), attemptId);
+          }
           const admission = await admitDaemonForegroundAgentRuntime({
             v: 1,
             attemptId,
@@ -512,13 +552,14 @@ Provider CLI Options:
               ? { existingSessionId: normalizedExistingSessionId }
               : {}),
             foregroundPid: process.pid,
-            directory:
-              parsed.directory ?? resolveRequestedSessionDirectory(),
+            directory,
             agentId: runtimeAuthorityAgentId,
             backendTarget: agentTarget
               ? projectResolvedAgentBackendTarget(agentTarget, runtimeAuthorityAgentId)
               : readBackendTargetRefV2(modelSelectionBackendTargetInput),
             ...(agentTarget ? { agentTarget } : {}),
+            ...(resolved.permissionMode ? { permissionMode: resolved.permissionMode } : {}),
+            ...(resolved.permissionModeUpdatedAt !== undefined ? { permissionModeUpdatedAt: resolved.permissionModeUpdatedAt } : {}),
             ...(runtimeDescriptorV1 ? { runtimeDescriptorV1 } : {}),
             ...(selectedProfile ? { profileId: selectedProfile.id } : {}),
             ...(selectedProfile?.profileRecordRevision !== undefined
@@ -531,7 +572,7 @@ Provider CLI Options:
                     accountSettingsContext.settingsVersion,
                 }
               : {}),
-            ...(hasForegroundProviderSelection && modelSelection
+            ...(modelSelection
               ? { selection: modelSelection }
               : {}),
             // Captured in this closure, so an admission retry re-sends the SAME
@@ -546,20 +587,18 @@ Provider CLI Options:
               ? { connectedServices: directConnectedServices }
               : {}),
             ...(resume ? { vendorResumeId: resume } : {}),
+            ...(parsed.nativeForkSource ? { nativeFork: true as const } : {}),
           }, {
             ...(params.context.signal ? { signal: params.context.signal } : {}),
           });
           if (!admission.ok) {
-            if (admission.error.code === 'project_agent_launch_refused') {
-              const reason = admission.error.reason;
-              const recovery = reason === 'child_required'
-                ? 'Open this Project in its Devcontainer child.'
-                : reason === 'project_setup_consent_required' || reason === 'project_setup_effect_changed'
-                  ? 'Review this Project’s setup before starting the Agent.'
-                  : 'Review this Project’s setup and native environment before trying again.';
-              throw new Error(`Project launch refused (${reason}). ${recovery}`);
+            if (admission.sessionSpawnRequired) {
+              return await spawnAndAttach({
+                serverId: configuration.activeServerId,
+                machineId: admission.sessionSpawnRequired.machineId,
+              }, attemptId);
             }
-            throw new DirectProviderLaunchError(admission.error);
+            throw createForegroundAdmissionError(admission.error);
           }
           return Object.freeze({
             claim: Object.freeze({
@@ -576,6 +615,11 @@ Provider CLI Options:
             }),
             reservedEnvironmentVariableNames:
               admission.launchPolicy.reservedEnvironmentVariableNames,
+            ...(admission.launchPolicy.permissionMode === undefined ? {} : { admittedPermission: {
+              mode: admission.launchPolicy.permissionMode,
+              ...(admission.launchPolicy.permissionModeUpdatedAt === undefined
+                ? {} : { updatedAt: admission.launchPolicy.permissionModeUpdatedAt }),
+            } }),
             profileSecretRequirementNamesMissingBinding:
               admission.launchPolicy
                 .profileSecretRequirementNamesMissingBinding,
@@ -591,6 +635,7 @@ Provider CLI Options:
           });
         };
         const initialAdmission = await admitForegroundRuntime();
+        admittedPermission = initialAdmission.admittedPermission;
         recordStartupPhase('foreground_admission');
         // The daemon admitted durable Team purpose targets for this Agent; the
         // Session this process creates carries their Team slot bindings so the
@@ -607,7 +652,7 @@ Provider CLI Options:
           const activeClaim = foregroundAdmissionClaim;
           foregroundAdmissionClaim = null;
           if (!activeClaim) return;
-          await releaseDaemonForegroundAgentRuntime({
+          await (await import('@/daemon/controlClient')).releaseDaemonForegroundAgentRuntime({
             v: 1,
             attemptId: activeClaim.attemptId,
             sessionId: activeClaim.sessionId,
@@ -622,11 +667,12 @@ Provider CLI Options:
       let foregroundSatisfiedProfileSecretRequirementNames: readonly string[] =
         Object.freeze([]);
       const profileLaunchPreferences =
-        selectedProfile && accountSettingsContext && profileAgentId
-          ? await buildProfileEnvOverlay({
-              agentId: profileAgentId,
+        selectedProfile && accountSettingsContext && profileEnvOverlay
+          ? await profileEnvOverlay.buildProfileEnvOverlay({
+              agentId: backendId,
+              backendTarget: modelSelectionBackendTargetInput,
               profile: selectedProfile,
-              processEnv: process.env,
+              processEnv: sessionEnvironment,
               promptSecretFn:
                 startedBy !== 'daemon' && isInteractiveTerminal()
                   ? promptSecret
@@ -656,7 +702,7 @@ Provider CLI Options:
       const permissionModeSeedRaw = profileLaunchPreferences?.permissionModeSeed ?? null;
       const permissionModeSeed =
         typeof permissionModeSeedRaw === 'string' && isPermissionMode(permissionModeSeedRaw) ? permissionModeSeedRaw : null;
-      const permissionMode: PermissionMode | undefined = resolved.permissionMode ?? (permissionModeSeed ?? undefined);
+      const authoredPermissionMode = resolved.permissionMode ?? (permissionModeSeed ?? undefined);
       const permissionModeUpdatedAt = resolved.permissionModeUpdatedAt ?? (permissionModeSeed ? Date.now() : undefined);
       const providerSpawnExtras =
         params.agentIdForAccountSettings && accountSettingsContext
@@ -664,14 +710,15 @@ Provider CLI Options:
             const buildInput = buildAgentCliSessionCommandBuildInput({
               settings: accountSettingsContext.settings as Readonly<Record<string, unknown>>,
               processEnv: buildScopedProcessEnv({
-                baseEnv: process.env,
+                baseEnv: sessionEnvironment,
                 explicitEnv: profileEnvironmentVariables,
               }),
               startedBy,
               isExplicitCliSubcommand,
-              parsed,
+              parsed: { ...parsed, directory },
             });
             if (foregroundAdmissionClaim) {
+              const { resolveDaemonForegroundAgentRuntimeSessionOptions } = await import('@/daemon/controlClient');
               const resolved = await resolveDaemonForegroundAgentRuntimeSessionOptions({
                 v: 1,
                 attemptId: foregroundAdmissionClaim.attemptId,
@@ -687,10 +734,7 @@ Provider CLI Options:
               return await finalizeProviderRunOptions(resolved.options);
             }
             return await finalizeProviderRunOptions(
-              await resolveProviderSessionRuntimePreferences(
-                params.agentIdForAccountSettings,
-                buildInput,
-              ),
+              await params.resolveSessionRuntimePreferences?.(buildInput) ?? {},
             );
           })()
           : {};
@@ -737,7 +781,7 @@ Provider CLI Options:
       const foregroundNativeHomeSourceEnvironmentValue =
         foregroundNativeHomeSourceEnvironmentKey
           ? stripUnsetEnvironmentVariables({
-              ...process.env,
+              ...sessionEnvironment,
               ...profileEnvironmentVariables,
               ...baseMergedEnvironmentVariables,
             }, baseUnsetEnvironmentVariables)[
@@ -748,12 +792,12 @@ Provider CLI Options:
         admissionEnvironment: Readonly<Record<string, string>>,
         admissionUnsetEnvironmentVariableNames: readonly string[],
       ) => {
-        const resolvedProfileEnvironment = selectedProfile
+        const resolvedProfileEnvironment = selectedProfile && profileEnvOverlay
           ? {
-              ...stripSessionControlEnvOverrides(expandProfileEnvOverlay({
+              ...stripSessionControlEnvOverrides(profileEnvOverlay.expandProfileEnvOverlay({
                 profile: selectedProfile,
                 envOverlayRaw: profileEnvironmentVariablesRaw,
-                processEnv: process.env,
+                processEnv: sessionEnvironment,
                 resolvedEnvironment: admissionEnvironment,
               })),
               HAPPIER_SESSION_PROFILE_ID: selectedProfile.id,
@@ -835,6 +879,7 @@ Provider CLI Options:
                 'Foreground Agent runtime admission capability is unavailable',
               );
             }
+            const { claimDaemonForegroundAgentRuntimeEnvironment } = await import('@/agent/runtime/session/process/foregroundAgentRuntimeAdmissionClient');
             return await claimDaemonForegroundAgentRuntimeEnvironment({
               env: {
                 [HAPPIER_FOREGROUND_AGENT_RUNTIME_ADMISSION_FILE_ENV_KEY]:
@@ -909,13 +954,14 @@ Provider CLI Options:
             const staleClaim = foregroundAdmissionClaim;
             foregroundAdmissionClaim = null;
             if (staleClaim) {
-              await releaseDaemonForegroundAgentRuntime({
+              await (await import('@/daemon/controlClient')).releaseDaemonForegroundAgentRuntime({
                 v: 1,
                 attemptId: staleClaim.attemptId,
                 sessionId: staleClaim.sessionId,
               }).catch(() => undefined);
             }
             const retryAdmission = await admitForegroundRuntime();
+            admittedPermission = retryAdmission.admittedPermission;
             const retryReservedNames = new Set(
               retryAdmission.reservedEnvironmentVariableNames.map((name) =>
                 name.toLowerCase()
@@ -936,7 +982,7 @@ Provider CLI Options:
                 retryAdmission.claim.sourceCustody,
               )
             ) {
-              await releaseDaemonForegroundAgentRuntime({
+              await (await import('@/daemon/controlClient')).releaseDaemonForegroundAgentRuntime({
                 v: 1,
                 attemptId: retryAdmission.claim.attemptId,
                 sessionId: retryAdmission.claim.sessionId,
@@ -966,6 +1012,7 @@ Provider CLI Options:
               : {}),
             sensitiveEnvironmentVariableNames:
               claimed.sensitiveEnvironmentVariableNames,
+            ...(claimed.transcriptSecretValues ? { transcriptSecretValues: claimed.transcriptSecretValues } : {}),
           });
         };
       }
@@ -981,16 +1028,17 @@ Provider CLI Options:
         });
       }
 
+      const { mergeSessionTeamCredentialBindingIntents } = await import('@happier-dev/protocol/teams/credentials/sessionBindingIntentV1');
       const sessionRuntimeParams = {
         credentials,
-        directory: parsed.directory ?? resolveRequestedSessionDirectory(),
+        directory,
         terminalRuntime: params.context.terminalRuntime,
         ...(parsed.startingMode === 'terminal' || parsed.startingMode === 'remote' || parsed.startingMode === 'local'
           ? { startingMode: parsed.startingMode }
           : {}),
         happyHomeDir: configuration.happyHomeDir,
         startedBy,
-        permissionMode,
+        permissionMode: authoredPermissionMode,
         permissionModeUpdatedAt,
         sessionModeId: resolved.sessionModeId,
         sessionModeUpdatedAt: resolved.sessionModeUpdatedAt,
@@ -1000,6 +1048,10 @@ Provider CLI Options:
         accountSettingsContext,
         ...providerSpawnExtras,
         ...extraOptions,
+        ...(admittedPermission ? {
+          permissionMode: admittedPermission.mode,
+          permissionModeUpdatedAt: admittedPermission.updatedAt,
+        } : {}),
         ...(parsed.nativeForkSource ? { nativeForkSource: parsed.nativeForkSource } : {}),
         ...(parsed.sessionCreationTag ? { sessionCreationTag: parsed.sessionCreationTag } : {}),
         ...(parsed.sessionCreationCorrespondence
@@ -1028,13 +1080,20 @@ Provider CLI Options:
             : undefined,
         ...(resolveLateEnvironment ? { resolveLateEnvironment } : {}),
       };
+      const { getSessionHostBridge } = await import('@/agent/runtime/bridges/session/SessionHostBridge');
       const sessionHostBridge = getSessionHostBridge();
       recordStartupPhase('launch_options');
+      const admittedStartup = params.context.sessionStart;
+      const hostOptions = {
+        localWorkflow: !bootstrap && startedBy !== 'daemon' && !normalizedExistingSessionId,
+        ...(admittedStartup?.daemonAdmitted ? { admittedMachineId: admittedStartup.machineId } : {}),
+      };
       if (foregroundAdmissionClaim) {
         await sessionHostBridge.runSessionCommand(
           backendId,
           sessionRuntimeParams,
           {
+            ...hostOptions,
             agentRuntimeRunnerBootstrapFilePath:
               foregroundAdmissionClaim.bootstrapFilePath,
             get agentRuntimeDaemonServiceAuthorityFilePath() {
@@ -1046,24 +1105,29 @@ Provider CLI Options:
         await sessionHostBridge.runSessionCommand(
           backendId,
           sessionRuntimeParams,
+          hostOptions,
         );
       }
     } catch (error) {
+      if (error === foregroundHandoffComplete) return;
+      const { reportSessionRunnerFailure } = await import('./resolveSessionRunnerFailureExitCode');
       const exitCode = reportSessionRunnerFailure(error);
       const rawLines = error instanceof DirectProviderLaunchError
         ? presentProviderCliRefusal(error.providerError)
         : [error instanceof Error ? error.message : 'Unknown error'];
       console.error(errorFrame('Error:', rawLines));
-      if (process.env.DEBUG) {
+      if (sessionEnvironment.DEBUG) {
         const rawDiagnostic = error instanceof Error
           ? `${error.name}: ${error.message}${error.stack ? `\n${error.stack}` : ''}`
           : String(error);
         console.error(rawDiagnostic);
       }
       await cleanupForegroundAdmission();
-      process.exit(exitCode);
+      // A Session added to a session host ends only itself; a runner exits its process.
+      endSessionCommand(exitCode);
     } finally {
       await cleanupForegroundAdmission();
+      daemonLaunchSecretRedaction?.close();
     }
-  });
+  }));
 }

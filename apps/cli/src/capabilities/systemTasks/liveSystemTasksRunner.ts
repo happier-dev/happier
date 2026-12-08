@@ -1,7 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
 
-import { SSH_TUNNEL_SYSTEM_TASK_KINDS } from '@happier-dev/protocol/ssh/tunnels';
 import type { SystemTaskJsonValue } from '@happier-dev/protocol';
 import { SystemTaskSpecSchema } from '@happier-dev/protocol/system/tasks/spec';
 import {
@@ -52,10 +50,7 @@ import {
   DISCOVER_CONFIGURED_SSH_HOSTS_SYSTEM_TASK_KIND,
 } from './ssh/discoverConfiguredSshHosts/task';
 import {
-  createDaemonSshTunnelEnsureTaskKind,
-  createDaemonSshTunnelListTaskKind,
-  createDaemonSshTunnelReleaseTaskKind,
-  createDaemonSshTunnelStopTaskKind,
+  createDaemonSshTunnelTaskKinds,
 } from './ssh/daemonSshTunnelSystemTasks';
 import { createLiveRemoteSshBootstrapTaskKind, createLiveRemoteSshManageHostTaskKind } from './ssh/liveRemoteSshBootstrap';
 import { createSystemTasksRunner } from './systemTasksRunner';
@@ -63,23 +58,10 @@ import { CLI_UPDATE_SYSTEM_TASK_KIND, createCliUpdateRemoteTaskKind } from './ki
 import { readCliUpdateFactsForThisCli } from '@/cli/runtime/update/cliUpdateFacts';
 import { projectPath } from '@/projectPath';
 import { configuration } from '@/configuration';
-import { readDaemonStatusSnapshot } from '@/daemon/statusSnapshot';
-import { commandExistsInPath } from '@/daemon/service/commandExistsInPath';
-import { resolveDaemonServiceCliRuntimeFromEnv } from '@/daemon/service/cli';
-import { planDaemonServiceLifecycle, type DaemonServiceLifecycleAction } from '@/daemon/service/plan';
-
-function runCommandsBestEffort(commands: ReadonlyArray<Readonly<{ cmd: string; args: readonly string[] }>>): void {
-  for (const command of commands) {
-    if (!commandExistsInPath({ cmd: command.cmd, envPath: process.env.PATH, platform: process.platform, pathext: process.env.PATHEXT })) continue;
-    try {
-      spawnSync(command.cmd, [...command.args], { stdio: 'ignore', env: process.env });
-    } catch {
-      // ignore
-    }
-  }
-}
+import type { DaemonServiceLifecycleAction } from '@/daemon/service/plan';
 
 async function readLiveDaemonServiceStatusSnapshot(_params: DaemonServiceTaskParams): Promise<DaemonServiceStatusSnapshot> {
+  const { readDaemonStatusSnapshot } = await import('@/daemon/statusSnapshot');
   const status = await readDaemonStatusSnapshot();
   return {
     serviceInstalled: status.service.installed === true,
@@ -96,6 +78,10 @@ async function readLiveDaemonServiceStatusSnapshot(_params: DaemonServiceTaskPar
 }
 
 async function runLiveDaemonServiceLifecycleAction(_params: DaemonServiceTaskParams, action: Exclude<DaemonServiceLifecycleAction, 'status'>): Promise<void> {
+  // Service install/uninstall planning loads only when a lifecycle task runs (never in a Session host start).
+  const [{ resolveDaemonServiceCliRuntimeFromEnv }, { planDaemonServiceLifecycle }, { runDaemonServiceCommands }] = await Promise.all([
+    import('@/daemon/service/cli'), import('@/daemon/service/plan'), import('@/daemon/service/apply'),
+  ]);
   const runtime = resolveDaemonServiceCliRuntimeFromEnv({ mode: 'user' });
   const plan = planDaemonServiceLifecycle({
     platform: runtime.platform,
@@ -107,7 +93,7 @@ async function runLiveDaemonServiceLifecycleAction(_params: DaemonServiceTaskPar
     happierHomeDir: runtime.happierHomeDir,
     uid: runtime.uid ?? undefined,
   });
-  runCommandsBestEffort(plan.commands);
+  runDaemonServiceCommands(plan.commands, { failureMode: 'strict' });
 }
 
 function requireLocalRelayRuntimeParams(params: RelayRuntimeTaskParams): RelayRuntimeTaskParams {
@@ -203,9 +189,13 @@ async function readLiveRelayRuntimeSnapshot(params: RelayRuntimeTaskParams): Pro
 type SystemTasksRunnerAdapter = Readonly<{
   start: (params: Record<string, unknown>) => Promise<unknown>;
   poll: (params: Record<string, unknown>) => Promise<unknown>;
-  respond: (params: Record<string, unknown>) => Promise<void>;
+  respond: (params: Record<string, unknown>) => Promise<SystemTaskJsonValue | undefined>;
   cancel: (params: Record<string, unknown>) => Promise<void>;
-  startAdmitted: (kind: import('@happier-dev/cli-common/systemTasks').InteractiveSystemTaskKind) => Promise<Readonly<{ taskId: string }>>;
+  startAdmitted: (kind: import('@happier-dev/cli-common/systemTasks').InteractiveSystemTaskKind, taskKind?: string,
+    observation?: Readonly<{
+      started(task: Readonly<{ taskId: string }>): void;
+      prompt(task: Readonly<{ taskId: string }>, request: import('@happier-dev/cli-common/systemTasks/interactiveTaskKinds').InteractiveSystemTaskPromptRequest | null): void;
+    }>) => Promise<Readonly<{ taskId: string }>>;
   wait: ReturnType<typeof createSystemTasksRunner>['wait'];
 }>;
 
@@ -360,10 +350,7 @@ function createLiveSystemTasksRunnerAdapter(params: Readonly<{
         stopService: async (params) => await runLiveDaemonServiceLifecycleAction(params, 'stop'),
         restartService: async (params) => await runLiveDaemonServiceLifecycleAction(params, 'restart'),
       }),
-      [SSH_TUNNEL_SYSTEM_TASK_KINDS.ensure]: createDaemonSshTunnelEnsureTaskKind(),
-      [SSH_TUNNEL_SYSTEM_TASK_KINDS.list]: createDaemonSshTunnelListTaskKind(),
-      [SSH_TUNNEL_SYSTEM_TASK_KINDS.release]: createDaemonSshTunnelReleaseTaskKind(),
-      [SSH_TUNNEL_SYSTEM_TASK_KINDS.stop]: createDaemonSshTunnelStopTaskKind(),
+      ...createDaemonSshTunnelTaskKinds(),
       'relay.runtime.installOrUpdate.v1': createRelayRuntimeInstallOrUpdateTaskKind({
         reconcilePersonalHomeRestore,
         installOrUpdate: async (params) => {
@@ -419,7 +406,19 @@ function createLiveSystemTasksRunnerAdapter(params: Readonly<{
   });
 
   return {
-    startAdmitted: async (kind) => await runner.startAdmitted({ taskId: `system-task:${randomUUID()}`, kind: 'remote.ssh.bootstrapMachine.v1', params: {} }, kind),
+    startAdmitted: async (kind, taskKind = 'remote.ssh.bootstrapMachine.v1', observation) => {
+      const task = { taskId: `system-task:${randomUUID()}` };
+      return await runner.startAdmitted({ ...task, kind: taskKind, params: {} }, observation ? {
+        run: async context => {
+          observation.started(task);
+          return await kind.run({ ...context, prompt: async request => {
+            const answer = context.prompt(request);
+            try { observation.prompt(task, request); return await answer; }
+            finally { observation.prompt(task, null); }
+          } });
+        },
+      } : kind);
+    },
     wait: runner.wait,
     start: async (params) => {
       const spec = SystemTaskSpecSchema.parse(params.spec ?? null);
@@ -436,9 +435,13 @@ function createLiveSystemTasksRunnerAdapter(params: Readonly<{
       });
     },
     respond: async (params) => {
-      await runner.respond({
+      return await runner.respond({
         taskId: String(params.taskId ?? '').trim(),
         answer: params.answer,
+        ...(Object.hasOwn(params, 'delivery') ? { delivery: params.delivery } : {}),
+        ...(Object.hasOwn(params, 'responseAuthorization') ? { responseAuthorization: params.responseAuthorization } : {}),
+        ...(params.expectedPromptKind !== undefined ? { expectedPromptKind: params.expectedPromptKind } : {}),
+        ...(params.expectedPromptId !== undefined ? { expectedPromptId: params.expectedPromptId } : {}),
       });
     },
     cancel: async (params) => {

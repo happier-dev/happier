@@ -8,10 +8,11 @@ export function buildRuntimeAuthUsageLimitRecoveryProjection(
 ): SessionUsageLimitRecoveryV1 | null {
   const attemptId = intent.attemptId;
   const serviceId = readBuiltInLegacyConnectedAccountServiceKeyIngress(intent.classification.serviceId);
-  if (intent.classification.kind !== 'usage_limit' || !attemptId || !intent.profileId || !serviceId) return null;
-  const status: SessionUsageLimitRecoveryV1['status'] = intent.status === 'recovered'
-    ? 'paused'
-    : intent.status === 'resumed_awaiting_proof' ? 'waiting' : intent.status;
+  if (intent.classification.kind !== 'usage_limit' || !attemptId || (!intent.groupId && !intent.profileId) || !serviceId) return null;
+  const status: SessionUsageLimitRecoveryV1['status'] = intent.terminalReason === 'multi_provider_pool_exhausted'
+    ? 'exhausted'
+    : intent.status === 'recovered' ? 'paused'
+      : intent.status === 'resumed_awaiting_proof' ? 'waiting' : intent.status;
   return {
     v: 1,
     status,
@@ -24,8 +25,9 @@ export function buildRuntimeAuthUsageLimitRecoveryProjection(
     maxAttempts: intent.maxAttempts,
     lastProbeError: intent.lastError,
     resumePromptMode: intent.resumePromptMode ?? 'standard',
+    ...(intent.multiProviderPoolRecoveryV1 ? { multiProviderPoolRecoveryV1: intent.multiProviderPoolRecoveryV1 } : {}),
     selectedAuth: intent.groupId
       ? { kind: 'group', serviceId, groupId: intent.groupId, profileId: intent.profileId }
-      : { kind: 'profile', serviceId, profileId: intent.profileId },
+      : { kind: 'profile', serviceId, profileId: intent.profileId! },
   };
 }

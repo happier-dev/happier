@@ -7,7 +7,7 @@ import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/stora
 import { getActiveServerSnapshot, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { adoptHomeProfile, resetServerProfilesRuntimeForTests } from '@/sync/domains/server/serverProfiles';
 import { HappyError } from '@/utils/errors/errors';
-import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol';
+import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { HOME_IDENTITY_MISMATCH_AUTH_CODE } from './authenticationFailure';
 import type { AuthGetTokenAtEndpointParams } from './getToken';
 import { Modal } from '@/modal';
@@ -18,6 +18,7 @@ const runtimeFetchMock = vi.hoisted(() => vi.fn());
 
 vi.mock('@/utils/system/runtimeFetch', () => ({
     runtimeFetch: (...args: unknown[]) => runtimeFetchMock(...args),
+    get runtimeFetchManualResponse() { return this.runtimeFetch; },
 }));
 // The address-trust decision asks the person; their answer is the boundary.
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
@@ -116,6 +117,78 @@ describe('explicit endpoint authentication foundations', () => {
         expect(authBody).not.toHaveProperty(serverIdentityId ? 'challenge' : 'challengeId');
     });
 
+    it.each([
+        { refusal: 'Invalid signature', shouldRetry: true },
+        { refusal: 'account-disabled', shouldRetry: false },
+    ])('handles $refusal from a native response that cannot be cloned', async ({ refusal, shouldRetry }) => {
+        const { authGetTokenAtEndpoint } = await import('./getToken');
+        const issued: string[] = [];
+        const proofs: Array<{ proofSuite?: string; challengeId: string; signature: string }> = [];
+        runtimeFetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+            const path = new URL(String(input)).pathname;
+            if (path === '/v1/features') return jsonResponse(createRootLayoutFeaturesResponse({
+                capabilities: keyChallengeV2Capabilities('srv_pq_home'),
+            }));
+            if (path === '/v1/auth/challenge') {
+                const challengeId = `pq-challenge-${issued.length}`;
+                issued.push(challengeId);
+                return jsonResponse({ challengeId, nonce: 'nonce', issuedAt: new Date().toISOString(),
+                    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+                    audience: { origin: 'https://pq.example.test', serverIdentityId: 'srv_pq_home' } });
+            }
+            if (path === '/v1/auth') {
+                const proof = JSON.parse(String(init?.body)) as (typeof proofs)[number];
+                proofs.push(proof);
+                if (proof.proofSuite !== 'ml-dsa-65') return jsonResponse({ token: 'bootstrap-token' });
+                const response = jsonResponse({ error: refusal }, 401);
+                vi.spyOn(response, 'clone').mockImplementation(() => { throw new Error('Not implemented'); });
+                return response;
+            }
+            throw new Error(`Unexpected authentication request: ${path}`);
+        });
+        const credentials = authGetTokenAtEndpoint({
+            endpointUrl: 'https://pq.example.test', serverIdentityId: 'srv_pq_home',
+            secret: new Uint8Array(32).fill(54), requireKeyChallengeV2: true, proofSuite: 'discover',
+        });
+        const initial = { proofSuite: 'ml-dsa-65', challengeId: 'pq-challenge-0', signature: expect.stringMatching(/^.{4412}$/) };
+        if (shouldRetry) {
+            await expect(credentials).resolves.toEqual({ token: 'bootstrap-token' });
+            expect(proofs).toMatchObject([initial, { proofSuite: 'ed25519', challengeId: 'pq-challenge-1' }]);
+        } else {
+            await expect(credentials).rejects.toMatchObject({ kind: 'auth', status: 401, code: refusal });
+            expect(proofs).toMatchObject([initial]);
+        }
+    });
+
+    it('sends an upgrade bearer only when redeeming the existing Account proof', async () => {
+        const { authGetTokenAtEndpoint } = await import('./getToken');
+        const authorizations = new Map<string, string | null>();
+        runtimeFetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+            const path = new URL(String(input)).pathname;
+            authorizations.set(path, new Headers(init?.headers).get('Authorization'));
+            if (path === '/v1/features') return jsonResponse(
+                createRootLayoutFeaturesResponse({ capabilities: keyChallengeV2Capabilities('srv_upgrade') }),
+            );
+            if (path === '/v1/auth/challenge') return jsonResponse({
+                challengeId: 'upgrade-challenge', nonce: 'nonce',
+                issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+                audience: { origin: 'https://upgrade.example.test', serverIdentityId: 'srv_upgrade' },
+            });
+            if (path === '/v1/auth') return jsonResponse({ token: 'upgraded-token' });
+            throw new Error(`Unexpected test request: ${path}`);
+        });
+        await expect(authGetTokenAtEndpoint({
+            endpointUrl: 'https://upgrade.example.test', serverIdentityId: 'srv_upgrade',
+            secret: new Uint8Array(32).fill(7), requireKeyChallengeV2: true,
+            expectedAccountId: 'account-a', requireExistingAccount: true, replacesBearer: 'released-token',
+        })).resolves.toEqual({ token: 'upgraded-token' });
+        expect(authorizations).toEqual(new Map([
+            ['/v1/features', null],
+            ['/v1/auth/challenge', null],
+            ['/v1/auth', 'Bearer released-token'],
+        ]));
+    });
+
     it('repairs retained 0.2 secret credentials during focused Account currentness without a restore action', async () => {
         const token = 'header.eyJzdWIiOiJhY2NvdW50LTEifQ.signature';
         const credentials = { token, secret: encodeBase64(new Uint8Array(32).fill(7)) };
@@ -128,7 +201,6 @@ describe('explicit endpoint authentication foundations', () => {
         repaired ? 200 : 400));
         runtimeFetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
             const url = String(input);
-            if (url.endsWith('/v1/auth/ping')) return jsonResponse({ ok: true });
             if (url.endsWith('/v1/account/encryption/currentness')) return request();
             if (url.endsWith('/v1/features')) return jsonResponse({ features: {}, capabilities: keyChallengeV2Capabilities('srv_home') });
             if (url.endsWith('/v1/auth/challenge')) return jsonResponse({
@@ -153,7 +225,6 @@ describe('explicit endpoint authentication foundations', () => {
         const result = await fetchAccountEncryptionCurrentness(credentials).catch((error: unknown) => error);
         expect(readCredentials).toHaveBeenCalledWith('https://focused.example.test', { serverId: focusedSnapshot.serverId });
         expect(runtimeFetchMock.mock.calls.map((call) => String(call[0]))).toEqual([
-            'https://focused.example.test/v1/auth/ping',
             'https://focused.example.test/v1/account/encryption/currentness',
             'https://focused.example.test/v1/features',
             'https://focused.example.test/v1/auth/challenge',
@@ -524,6 +595,9 @@ describe('explicit endpoint authentication foundations', () => {
             name: 'HappyError',
             kind: 'auth',
             canTryAgain: false,
+            // The same refusal as a challenge from another identity, so the person is told
+            // this address now answers as a different Home instead of a bare failure.
+            code: HOME_IDENTITY_MISMATCH_AUTH_CODE,
         });
 
         const requestedUrls = runtimeFetchMock.mock.calls.map((call) => String(call[0]));

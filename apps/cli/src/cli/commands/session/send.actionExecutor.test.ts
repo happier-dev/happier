@@ -46,7 +46,7 @@ describe('happier session send (action executor)', () => {
           message: 'Hello',
           permissionModeOverride: 'read-only',
           modelOverride: 'gpt-4o',
-          wait: true,
+          reply: 'wait',
           timeoutSeconds: 30,
         }),
         expect.objectContaining({ surface: 'cli', defaultSessionId: 'sess-1' }),
@@ -56,7 +56,7 @@ describe('happier session send (action executor)', () => {
       expect(parsed).toEqual(expect.objectContaining({
         ok: true,
         kind: 'session_send',
-        data: { sessionId: 'sess-1', localId: 'local-1', waited: true },
+        data: { sessionId: 'sess-1', localId: 'local-1', waited: false },
       }));
     } finally {
       output.restore();
@@ -111,14 +111,14 @@ describe('happier session send (action executor)', () => {
           sessionId: 'sess-1',
           message: 'Hello from a flag',
           modelOverride: 'gpt-x',
-          wait: true,
+          reply: 'wait',
         }),
         expect.objectContaining({ surface: 'cli', defaultSessionId: 'sess-1' }),
       );
       expect(output.json()).toEqual(expect.objectContaining({
         ok: true,
         kind: 'session_send',
-        data: { sessionId: 'sess-1', localId: 'local-1', waited: true },
+        data: { sessionId: 'sess-1', localId: 'local-1', waited: false },
       }));
     } finally {
       output.restore();
@@ -176,8 +176,47 @@ describe('happier session send (action executor)', () => {
       expect(output.json()).toEqual(expect.objectContaining({
         ok: true,
         kind: 'session_send',
-        data: { sessionId: 'sess-1', localId: 'local-1', waited: true },
+        data: { sessionId: 'sess-1', localId: 'local-1', waited: false },
       }));
+    } finally {
+      output.restore();
+    }
+  });
+
+  it.each([true, false])('prints the inline reply from send --reply wait (json=%s)', async (json) => {
+    const messageRef = (messageId: string) => ({
+      kind: 'session',
+      session: { serverId: 'server-1', sessionId: 'sess-1' },
+      messageId,
+    });
+    const reply = {
+      status: 'replied',
+      localId: 'local-1',
+      inputMessageRef: messageRef('input-1'),
+      outcome: { kind: 'answer', text: 'The answer from Muse', messageRef: messageRef('reply-1') },
+    };
+    execute.mockResolvedValueOnce({ ok: true, result: reply });
+    const { handleSessionCommand } = await import('./handleSessionCommand');
+    const output = captureConsoleText();
+    try {
+      await handleSessionCommand([
+        'send', 'sess-1', 'Hello', '--local-id', 'local-1', '--reply', 'wait', '--timeout-seconds', '60',
+        ...(json ? ['--json'] : []),
+      ], {
+        readCredentialsFn: async () => ({
+          token: 'token_test',
+          encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
+        }),
+      });
+      if (json) {
+        expect(JSON.parse(output.text())).toMatchObject({
+          ok: true,
+          kind: 'session_send',
+          data: { sessionId: 'sess-1', ...reply, waited: true },
+        });
+      } else {
+        expect(output.text()).toContain(reply.outcome.text);
+      }
     } finally {
       output.restore();
     }
@@ -505,6 +544,63 @@ describe('happier session send truthfulness over the canonical admission status'
     process.exitCode = undefined;
   });
 
+  it('retains the resume refusal cause in public error details', async () => {
+    const errorDetail = { kind: 'connected_service_resume_unreachable', continuityErrorCode: 'provider_session_state_unavailable_for_resume', failurePhase: 'continuity', agentId: 'gemini', reason: 'gemini_resume_unreachable', uxDiagnostic: { code: 'provider_session_state_unavailable_for_resume', failurePhase: 'continuity', source: 'spawn_resume', agentId: 'gemini', retryable: false, suggestedActions: ['start_fresh_under_selected_account', 'resume_current_account', 'open_connected_accounts'], diagnostics: { reason: 'gemini_resume_unreachable' } } };
+    execute.mockResolvedValueOnce({ ok: true, result: { status: 'failed', localId: 'local-9', code: 'resume_failed', errorDetail } });
+    const { handleSessionCommand } = await import('./handleSessionCommand');
+    const output = captureConsoleJsonOutput();
+    try {
+      await handleSessionCommand(['send', 'sess-1', 'Hello', '--json'], credentials);
+      expect(output.json()).toMatchObject({ ok: false, error: { details: { status: 'failed', localId: 'local-9', errorDetail } } });
+    } finally { output.restore(); }
+  });
+
+  it('retains the typed withdrawal when an accepted input fails its turn', async () => {
+    const runtimeIssueV1 = { v: 1, scope: 'primary_session', status: 'failed', source: 'team_credential',
+      code: 'session_team_credential_binding_rejected', occurredAt: 2, failureCause: {
+        code: 'session_team_credential_binding_rejected', phase: 'turn_start', failureReason: 'permission_denied',
+        providerErrorCode: 'access_removed',
+      } };
+    execute.mockResolvedValueOnce({ ok: true, result: {
+      status: 'failed', localId: 'local-9', code: 'session_input_turn_failed', runtimeIssueV1,
+    } });
+    const { handleSessionCommand } = await import('./handleSessionCommand');
+    const output = captureConsoleJsonOutput();
+    try {
+      await handleSessionCommand(['send', 'sess-1', 'Hello', '--wait', '--json'], credentials);
+      expect(output.json()).toMatchObject({ ok: false, error: {
+        code: 'session_input_turn_failed', details: { runtimeIssueV1 },
+      } });
+    } finally { output.restore(); }
+  });
+
+  it('shows the missing folder and Re-queue recovery for a refused wake', async () => {
+    const { handleSessionCommand } = await import('./handleSessionCommand');
+    const errorDetail = { kind: 'launch_error', code: 'SESSION_DIRECTORY_MISSING', message: 'The Session folder is missing.' };
+    const admissionResult = { status: 'accepted', localId: 'local-9' };
+    const result = { status: 'failed', localId: 'local-9', code: 'resume_failed', admissionResult, errorDetail };
+    execute.mockResolvedValueOnce({ ok: true, result });
+    const text = captureConsoleText();
+    try {
+      await handleSessionCommand(['send', 'sess-1', 'Hello', '--local-id', 'local-9'], credentials);
+    } finally {
+      text.restore();
+    }
+    expect(text.text()).toContain(errorDetail.code);
+    expect(text.text()).toContain('Re-queue');
+
+    execute.mockResolvedValueOnce({ ok: true, result });
+    const output = captureConsoleJsonOutput();
+    try {
+      await handleSessionCommand(['send', 'sess-1', 'Hello', '--local-id', 'local-9', '--json'], credentials);
+      expect(output.json()).toMatchObject({ ok: false, error: {
+        code: 'resume_failed', message: expect.stringContaining('Re-queue'), details: { admissionResult, errorDetail },
+      } });
+    } finally {
+      output.restore();
+    }
+  });
+
   it.each([
     {
       status: 'rejected',
@@ -716,7 +812,7 @@ describe('happier session send --run (targeted execution-run convergence)', () =
   it('waits on the exact targeted turn through the canonical Action, with no CLI-side polling', async () => {
     const input = await canonicalInputFor(['send', 'sess-1', 'Hello', '--run', 'run-9', '--wait', '--timeout', '45']);
     expect(input).toMatchObject({
-      recipient: { kind: 'execution_run', runId: 'run-9' }, wait: true, timeoutSeconds: 45,
+      recipient: { kind: 'execution_run', runId: 'run-9' }, reply: 'wait', timeoutSeconds: 45,
     });
     // One canonical invocation settles the wait; the CLI never reads run state.
     expect(execute).toHaveBeenCalledTimes(1);

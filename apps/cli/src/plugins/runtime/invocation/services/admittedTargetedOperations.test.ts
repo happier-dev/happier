@@ -1,15 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
-import { definePlugin } from '@happier-dev/plugin-sdk';
+import { definePlugin, readPluginErrorRequestIdV1 } from '@happier-dev/plugin-sdk';
 import { QualifiedConnectedAccountRefSchema } from '@happier-dev/plugin-sdk/connected-accounts';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { defineContributionProtocol } from '@happier-dev/plugin-sdk/contributions';
-import { createManifestTargetedContributionsService, type TargetedContributionManifestDeclaration } from '@happier-dev/plugin-sdk/host/registration';
+import { createManifestTargetedContributionsService, mergeTargetedContributionManifestDeclarations, requireAdmittedTargetedOperationExecutionBinding, type TargetedContributionManifestDeclaration } from '@happier-dev/cli-common/plugins/registration';
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import {
     defineProtocolJsonValue,
     defineProtocolLiteral,
     defineProtocolObject,
     defineProtocolString,
+    defineProtocolUnion,
 } from '@happier-dev/plugin-sdk/protocol';
 
 import {
@@ -31,7 +32,106 @@ function permissiveTargetProtocol(role: string) {
 }
 
 describe('admitted targeted-operation execution', () => {
-    it.each(['target-retired', 'role-removed'] as const)('rechecks the original operation after an asynchronous dispatch wait (%s)', async change => {
+    it('keeps Account operation custody stable when Machine declarations arrive, while retiring replaced contributors', async () => {
+        const schema = defineProtocolObject({ key: defineProtocolString() }, { policy: 'closed' });
+        const protocol = defineContributionProtocol({ id: 'arrival', version: 1, operations: {
+            inspect: { required: true, input: { kind: 'protocolDefined', schema }, resultSchema: schema,
+                action: { surfaces: ['plugin'], dangerLevel: 'safe' } },
+        } });
+        const target = definePlugin({ id: 'acme.arrival-target', version: '1.0.0', contributionPoints: { sources: protocol.point() } });
+        const provider = definePlugin({ id: 'acme.arrival-source', version: '1.0.0', actions: {
+            inspect: { title: 'Inspect', surfaces: ['plugin'], dangerLevel: 'safe', inputSchema: schema, resultSchema: schema,
+                execution: { target: 'account', account: { artifactId: 'runtime', exportName: 'activate' } },
+                run: async input => input },
+        }, contributesTo: { [target.manifest.id]: { sources: {
+            primary: protocol.contribute({ operations: { inspect: protocol.operations.inspect.bind('inspect') } }),
+        } } } });
+        const accountDeclarations = [target, provider].map(plugin => ({ manifest: normalizePluginManifestV2(plugin.manifest),
+            occurrenceId: `${plugin.manifest.id}:account`, sourceCustody: createManagedPluginSourceCustody(`${plugin.manifest.id}:account`) }));
+        let machineDeclarations: readonly TargetedContributionManifestDeclaration[] = [];
+        const declarations = () => mergeTargetedContributionManifestDeclarations({ targetPluginId: target.manifest.id,
+            accountDeclarations, machineDeclarations });
+        const observation = createManifestTargetedContributionsService({ readCurrentDeclarations: () => ({ declarations: declarations() }),
+            subscribeToCatalogChanges: () => () => {} }).bind({ pluginId: target.manifest.id,
+            signal: new AbortController().signal, isCurrent: () => true }).observeForSelf(target.contributionPoints.sources, { onInvalidated() {} });
+        const seed = { plugin: { id: target.manifest.id }, occurrenceId: accountDeclarations[0]!.occurrenceId };
+        try {
+            const before = await observation.readCurrent();
+            const operation = before.contributions[0]!.operations.inspect;
+            machineDeclarations = accountDeclarations.map(row => ({ ...row, occurrenceId: `${row.manifest.id}:machine`,
+                sourceCustody: createManagedPluginSourceCustody(`${row.manifest.id}:machine`) }));
+            const after = await observation.readCurrent();
+            // Portable selection still names the Machine target, while Account execution keeps its own authority.
+            expect(after.sourceCustody).toEqual(machineDeclarations[0]!.sourceCustody);
+            expect(requireAdmittedTargetedOperationExecutionBinding(operation, seed, declarations()).action)
+                .toEqual({ pluginId: provider.manifest.id, localId: 'inspect' });
+            expect(requireAdmittedTargetedOperationExecutionBinding(after.contributions[0]!.operations.inspect, seed, declarations()).action)
+                .toEqual({ pluginId: provider.manifest.id, localId: 'inspect' });
+            const originalTarget = accountDeclarations[0]!;
+            accountDeclarations[0] = { ...originalTarget, sourceCustody: createManagedPluginSourceCustody('replacement-target') };
+            expect(() => requireAdmittedTargetedOperationExecutionBinding(operation, seed, declarations()))
+                .toThrow(expect.objectContaining({ code: 'plugin_action_generation_retired' }));
+            accountDeclarations[0] = originalTarget;
+            accountDeclarations[1] = { ...accountDeclarations[1]!, occurrenceId: 'replacement' };
+            expect(() => requireAdmittedTargetedOperationExecutionBinding(operation, seed, declarations()))
+                .toThrow(expect.objectContaining({ code: 'plugin_action_generation_retired' }));
+        } finally { observation.dispose(); }
+    });
+
+    it('retains read observation only for the original admitted handle and retires it with demand', async () => {
+        const controller = new AbortController();
+        let active = 0;
+        let invalidated = 0;
+        let retired = 0;
+        let publish = () => {};
+        let retire = () => {};
+        const handle = createAdmittedTargetedOperationExecutionHandle({
+            action: { pluginId: 'acme.source', localId: 'inspect' }, targetOccurrenceId: 'target-a',
+            identity: { target: { pluginId: 'acme.target' }, point: { pointId: 'sources', protocol: { id: 'acme.source/inspect', version: 1 } },
+                contributor: { pluginId: 'acme.source', contributionId: 'primary', occurrenceId: 'source-a', sourceCustody: createManagedPluginSourceCustody('source-a') }, role: 'inspect' },
+            targetProtocol: permissiveTargetProtocol('inspect'),
+        });
+        const service = createPluginInvocationActionsService({ seed: {
+            plugin: { id: 'acme.target', version: '1.0.0' }, contribution: { id: 'read', qualifiedId: 'acme.target/actions/read' },
+            occurrenceId: 'target-a', sourceCustody: createManagedPluginSourceCustody('target-a'),
+            surface: 'plugin', signal: controller.signal, isOccurrenceCurrent: () => true,
+            retireReadObservation() { retired++; },
+        }, actionExecutor: { execute: vi.fn() },
+        // Cross-host dispatch boundary: admission/opaque-handle validation above stays real.
+        invokeContributedAction: async request => {
+            if (!request.requiredReadOnly || !request.readObservation) throw new Error('Unconstrained observation');
+            await request.beforeHandlerInvocation?.();
+            active++;
+            publish = request.readObservation.invalidate;
+            retire = () => request.readObservation?.retire?.();
+            let disposed = false;
+            request.readObservation.accept({ dispose() { if (!disposed) { disposed = true; active--; } } });
+            return { status: 'executed', value: null };
+        } });
+        const subscription = await service.observeAdmittedTargetedOperation(handle, { key: 'selected' }, () => { invalidated++; });
+        expect(active).toBe(1);
+        publish();
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(invalidated).toBe(1);
+        expect(retired).toBe(0);
+        retire();
+        expect(retired).toBe(1);
+        expect(invalidated).toBe(1);
+        expect(active).toBe(0);
+        await expect(service.observeAdmittedTargetedOperation({ ...handle }, { key: 'selected' }, () => {}))
+            .rejects.toMatchObject({ code: 'plugin_admitted_targeted_operation_handle_invalid' });
+        controller.abort();
+        expect(active).toBe(0);
+        await subscription.dispose();
+        expect(active).toBe(0);
+    });
+    it.each([
+        { change: 'target-retired', beforeAdmission: false, withOrigin: false },
+        { change: 'role-removed', beforeAdmission: false, withOrigin: false },
+        { change: 'target-retired', beforeAdmission: true, withOrigin: false },
+        { change: 'target-retired', beforeAdmission: true, withOrigin: true },
+    ] as const)('retains the original operation failure identity ($change, before admission: $beforeAdmission, with origin: $withOrigin)', async ({ change, beforeAdmission, withOrigin }) => {
         const inputSchema = defineProtocolObject({ key: defineProtocolString() }, { policy: 'closed' });
         const resultSchema = defineProtocolObject({ accepted: defineProtocolLiteral(true) }, { policy: 'closed' });
         const protocol = defineContributionProtocol({ id: 'dispatch-fence', version: 1, operations: {
@@ -51,7 +151,7 @@ describe('admitted targeted-operation execution', () => {
             sourceCustody: createManagedPluginSourceCustody(plugin.manifest.id),
         }));
         const signal = new AbortController().signal;
-        const observation = createManifestTargetedContributionsService({ readCurrentDeclarations: () => declarations,
+        const observation = createManifestTargetedContributionsService({ readCurrentDeclarations: () => ({ declarations }),
             subscribeToCatalogChanges: () => () => {} }).bind({ pluginId: target.manifest.id, signal, isCurrent: () => true })
             .observeForSelf(target.contributionPoints.sources, { onInvalidated() {} });
         const providerHost = await createPluginTestkit({ manifest: source.manifest, module: source });
@@ -63,8 +163,9 @@ describe('admitted targeted-operation execution', () => {
             plugin: { id: target.manifest.id, version: target.manifest.version },
             contribution: { id: 'aggregate', qualifiedId: `${target.manifest.id}/actions/aggregate` },
             occurrenceId: `${target.manifest.id}:current`, sourceCustody: createManagedPluginSourceCustody(target.manifest.id),
+            correlationId: 'admitted-operation-trace', requestId: 'admitted-operation-request',
             surface: 'plugin', signal, isOccurrenceCurrent: () => true,
-            readCurrentTargetedDeclarations: async () => declarations,
+            readCurrentTargetedDeclarations: async () => ({ declarations }),
         }, actionExecutor: { execute: vi.fn() },
         // This adapter is the cross-host dispatch boundary. The public SDK host
         // below performs the real registration, parser and provider handler.
@@ -80,15 +181,23 @@ describe('admitted targeted-operation execution', () => {
             const snapshot = await observation.readCurrent();
             const operation = snapshot.contributions[0]?.operations.inspect;
             if (!operation) throw new Error('Expected the public source role');
-            const invoking = service.executeAdmittedTargetedOperation(operation, { key: 'value' });
-            await Promise.race([waiting, invoking.then(() => { throw new Error('Operation settled before the dispatch wait'); })]);
-            declarations = declarations.map(row => row.manifest.id === (change === 'target-retired' ? target.manifest.id : source.manifest.id)
+            const retire = () => { declarations = declarations.map(row => row.manifest.id === (change === 'target-retired' ? target.manifest.id : source.manifest.id)
                 ? change === 'target-retired' ? { ...row, occurrenceId: 'replacement-target' }
                     : { ...row, manifest: { ...row.manifest, contributes: { ...row.manifest.contributes, targetedPluginContributions: [] } } }
-                : row);
+                : row); };
+            if (beforeAdmission) retire();
+            const invoking = withOrigin
+                ? service.executeAdmittedTargetedOperationWithExecutionOrigin(operation, { key: 'value' })
+                : service.executeAdmittedTargetedOperation(operation, { key: 'value' });
+            if (!beforeAdmission) {
+                await Promise.race([waiting, invoking.then(() => { throw new Error('Operation settled before the dispatch wait'); })]);
+                retire();
+            }
             releaseDispatch();
-            await expect(invoking).rejects.toMatchObject({ code: change === 'target-retired'
+            const error: unknown = await invoking.catch(error => error);
+            expect(error).toMatchObject({ code: change === 'target-retired'
                 ? 'plugin_action_generation_retired' : 'plugin_admitted_targeted_operation_handle_invalid', actionHandlerInvocation: 'notStarted' });
+            expect(readPluginErrorRequestIdV1(error)).toBe('admitted-operation-request');
             expect(effects).toBe(0);
         } finally { releaseDispatch(); observation.dispose(); await providerHost.dispose(); }
     });
@@ -171,7 +280,7 @@ describe('admitted targeted-operation execution', () => {
                 : (await service.executeAdmittedTargetedOperationWithExecutionOrigin(operation, input, options)).result;
         };
         vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', '1');
-        const sink = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => undefined);
+        const sink = vi.spyOn(logger, 'debugLocalFile').mockImplementation(() => undefined);
         try {
             const retainedInput = { repository: 'acme/project' };
             const requestId = '70cc64d3-0386-4914-b7d8-713b7879e99f';
@@ -292,6 +401,103 @@ describe('admitted targeted-operation execution', () => {
         expect(invokeContributedAction).toHaveBeenCalledTimes(2);
     });
 
+    it.each(['transient', 'retained'] as const)('consumes an explicitly native %s setup through the real provider parser without substituting an Account', async (mode) => {
+        const nativeService = { pluginId: 'acme.accounts', localId: 'github' };
+        const input = { repository: 'hapier-qa/reviews-fixture-1125', credential: { source: 'native' as const, service: nativeService } };
+        const nativeServiceSchema = defineProtocolObject({ pluginId: defineProtocolString(), localId: defineProtocolString() }, { policy: 'closed' });
+        const schema = defineProtocolObject({ repository: defineProtocolString(), credential: defineProtocolUnion([defineProtocolObject({
+            source: defineProtocolLiteral('native'), service: nativeServiceSchema,
+        }, { policy: 'closed' }), defineProtocolObject({ source: defineProtocolLiteral('connectedAccount'),
+            account: QualifiedConnectedAccountRefSchema }, { policy: 'closed' })]) }, { policy: 'closed' });
+        let effects = 0;
+        const protocol = defineContributionProtocol({ id: 'native-source', version: 1, operations: { prepare: { required: true,
+            input: { kind: 'contributorDefined' }, resultSchema: defineProtocolJsonValue(),
+            action: { surfaces: ['plugin'], dangerLevel: 'safe' } } } });
+        const target = definePlugin({ id: 'acme.target', version: '1.0.0', contributionPoints: { sources: protocol.point() } });
+        const provider = definePlugin({ id: 'acme.native-provider', version: '1.0.0',
+            runtime: { apiVersion: 1 }, entrypoints: { daemon: './daemon.js' }, actions: {
+                setup: { title: 'Prepare native workspace', surfaces: ['plugin'], dangerLevel: 'safe', inputSchema: schema,
+                    connectedAccountPurposeBindings: [
+                        { path: 'credential.account', nativeServicePath: 'credential.service', purpose: 'github' },
+                    ],
+                    resultSchema: defineProtocolObject({ repository: defineProtocolString(), service: defineProtocolString() }, { policy: 'closed' }),
+                    run: async value => { effects += 1; return { repository: value.repository, service: value.credential.source === 'native' ? value.credential.service.localId : 'account' }; },
+                },
+            }, contributesTo: { [target.manifest.id]: { sources: { github: protocol.contribute({
+                operations: { prepare: protocol.operations.prepare.bind('setup') } }) } } } });
+        const host = await createPluginTestkit({ manifest: provider.manifest, module: provider });
+        const targetCustody = createManagedPluginSourceCustody('native-target-a');
+        const providerCustody = createManagedPluginSourceCustody('native-provider-a');
+        const operation = { point: { pointId: 'sources', protocol: { id: protocol.id, version: protocol.version } },
+            contributor: { pluginId: provider.manifest.id, contributionId: 'github', occurrenceId: 'provider-a', sourceCustody: providerCustody },
+            role: 'prepare', action: { pluginId: provider.manifest.id, localId: 'setup' } };
+        const carrier = { operation, result: { kind: 'submitted' as const, action: operation.action, input,
+            selection: { target: { pluginId: 'acme.target', sourceCustody: targetCustody }, point: operation.point,
+                contributor: { pluginId: provider.manifest.id, contributionId: 'github', sourceCustody: providerCustody } },
+            connectedAccount: { kind: 'none' as const }, presentation: { connectedAccountLabel: null, machineDisplayName: null } } };
+        const caller = createPluginActionCallerMaterializationFixture('acme.target');
+        const createService = (settlement: NonNullable<Parameters<typeof createPluginInvocationActionsService>[0]['seed']['selectedActionInputCarrier']> = carrier) => createPluginInvocationActionsService({ seed: {
+            plugin: { id: 'acme.target', version: '1.0.0' }, occurrenceId: 'target-a', sourceCustody: targetCustody,
+            contribution: { id: 'start', qualifiedId: 'acme.target/actions/start' }, surface: 'plugin',
+            resolveCurrentPluginMaterializationRef: caller.resolveCurrentPluginMaterializationRef,
+            ...(mode === 'transient' ? { selectedActionInputCarrier: settlement } : {}), isMountedCallerCurrent: async () => true,
+            signal: new AbortController().signal, isOccurrenceCurrent: () => true,
+        }, actionExecutor: { execute: vi.fn() },
+            // Cross-host transport only; the SDK executes the registered Action and strict provider input parser.
+            invokeContributedAction: async request => {
+                if (request.input === undefined) throw new Error('Admitted setup input is required');
+                return { status: 'executed', value: await host.invokeAction('setup', request.input, { surface: 'plugin' }) };
+            },
+        });
+        const service = createService();
+        const declarations = [target, provider].map((plugin, index) => ({ manifest: normalizePluginManifestV2(plugin.manifest),
+            occurrenceId: index === 0 ? 'target-a' : 'provider-a', sourceCustody: index === 0 ? targetCustody : providerCustody }));
+        const observation = createManifestTargetedContributionsService({ readCurrentDeclarations: () => ({ declarations }),
+            subscribeToCatalogChanges: () => () => {} }).bind({ pluginId: target.manifest.id,
+            signal: new AbortController().signal, isCurrent: () => true }).observeForSelf(target.contributionPoints.sources, { onInvalidated() {} });
+        const admitted = (await observation.readCurrent()).contributions[0]!.operations.prepare;
+        try {
+            const account = { service: nativeService, accountId: 'unselected-account' };
+            if (mode === 'retained') {
+                await expect(service.executeAdmittedTargetedOperation(admitted, { repository: input.repository, credential: { source: 'connectedAccount' } },
+                    { expectedSelectedConnectedAccountRef: account })).resolves.toEqual({ repository: input.repository, service: 'account' });
+                expect(effects).toBe(1);
+            }
+            const admittedEffects = effects;
+            await expect(service.executeAdmittedTargetedOperation(admitted, input, { expectedSelectedConnectedAccountRef: account }))
+                .rejects.toMatchObject(mode === 'transient'
+                    ? { code: 'plugin_selected_action_input_invalid', actionHandlerInvocation: 'notStarted' }
+                    : { code: 'plugin_action_input_schema_invalid' });
+            if (mode === 'transient') await expect(service.executeAdmittedTargetedOperation(admitted, { ...input, repository: 'another/repository' }, { expectedSelectedConnectedAccountRef: null }))
+                .rejects.toMatchObject({ code: 'plugin_selected_action_input_invalid', actionHandlerInvocation: 'notStarted' });
+            if (mode === 'transient') {
+                const connectedInput = { ...input, credential: { source: 'connectedAccount', account } };
+                const substituted = createService({ ...carrier, result: { ...carrier.result, input: connectedInput } });
+                await expect(substituted.executeAdmittedTargetedOperation(admitted, connectedInput, { expectedSelectedConnectedAccountRef: null }))
+                    .rejects.toMatchObject({ code: 'plugin_selected_action_input_invalid', actionHandlerInvocation: 'notStarted' });
+            }
+            expect(effects).toBe(admittedEffects);
+            await expect(service.executeAdmittedTargetedOperation(admitted, input, { expectedSelectedConnectedAccountRef: null }))
+                .resolves.toEqual({ repository: input.repository, service: 'github' });
+            expect(effects).toBe(admittedEffects + 1);
+            if (mode === 'transient') await expect(service.executeAdmittedTargetedOperation(admitted, input, { expectedSelectedConnectedAccountRef: null }))
+                .rejects.toMatchObject({ code: 'plugin_selected_action_input_invalid', actionHandlerInvocation: 'notStarted' });
+            if (mode === 'retained') {
+                const malformed: Parameters<typeof service.executeAdmittedTargetedOperation>[1][] = [
+                    { ...input, credential: { source: 'native' } },
+                    { ...input, credential: { source: 'connectedAccount' } },
+                ];
+                for (const value of malformed) {
+                    await expect(service.executeAdmittedTargetedOperation(admitted, value, { expectedSelectedConnectedAccountRef: null }))
+                        .rejects.toMatchObject({ code: 'plugin_action_input_schema_invalid' });
+                }
+                await expect(service.executeAdmittedTargetedOperation(admitted, { ...input, credential: { ...input.credential, account } }, { expectedSelectedConnectedAccountRef: null }))
+                    .rejects.toMatchObject({ code: 'plugin_selected_action_input_invalid', actionHandlerInvocation: 'notStarted' });
+            }
+            expect(effects).toBe(admittedEffects + 1);
+        } finally { observation.dispose(); await host.dispose(); }
+    });
+
     it.each([
         ['setup', 'connection/prepare-v1'],
         ['setupRemediation', 'connection/setup-remediate-v1'],
@@ -361,13 +567,13 @@ describe('admitted targeted-operation execution', () => {
             actionExecutor: { execute: vi.fn() },
             invokeContributedAction,
         });
-        const admitted = createAdmittedTargetedOperationExecutionHandle({
+        const admit = (occurrenceId: string) => createAdmittedTargetedOperationExecutionHandle({
             action: operation.action,
             targetOccurrenceId: 'channels-occurrence-a',
             identity: {
                 target: { pluginId: 'happier.channels' },
                 point: operation.point,
-                contributor: operation.contributor,
+                contributor: { ...operation.contributor, occurrenceId },
                 role: operation.role,
             },
             selectedActionInput: {
@@ -377,6 +583,7 @@ describe('admitted targeted-operation execution', () => {
             targetProtocol: permissiveTargetProtocol(operation.role),
         });
 
+        const admitted = admit(operation.contributor.occurrenceId);
         await expect(service.executeAdmittedTargetedOperation(
             admitted,
             selectedActionInputCarrier.result.input,
@@ -439,6 +646,13 @@ describe('admitted targeted-operation execution', () => {
             selectedActionInputCarrier.result.input,
             { expectedSelectedConnectedAccountRef: account },
         )).rejects.toMatchObject({ code: 'plugin_selected_action_input_invalid' });
+        await expect(service.executeAdmittedTargetedOperation(
+            admit('provider-occurrence-b'),
+            selectedActionInputCarrier.result.input,
+        )).rejects.toMatchObject({
+            code: 'plugin_action_generation_retired',
+            actionHandlerInvocation: 'notStarted',
+        });
         expect(invokeContributedAction).toHaveBeenCalledOnce();
     });
 

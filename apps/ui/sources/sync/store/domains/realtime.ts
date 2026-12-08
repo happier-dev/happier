@@ -1,11 +1,15 @@
 import type { StoreSet } from './_shared';
+import type { AppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
+import type { HomeAdmissionVerdict } from '@/sync/runtime/connectivity/homeAdmissionReadiness';
+import type { ApiSocketStatus } from '@/sync/api/session/apiSocket';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import {
   createAccountSettingsIdleStatus,
   type AccountSettingsSyncStatus,
 } from '@/sync/domains/settings/accountSettingsSyncStatus';
 
-export type SocketStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
+/** The applied Home's socket status, as `apiSocket` publishes it (`paused` = an intentional visibility pause). */
+export type SocketStatus = ApiSocketStatus;
 
 export type SyncError = {
   message: string;
@@ -30,6 +34,8 @@ export type EndpointConnectivityStatus = 'idle' | 'offline' | 'connecting' | 'on
 
 export type EndpointConnectivitySnapshot = Readonly<{
   status: EndpointConnectivityStatus;
+  /** `connecting` only because we restarted supervision of an online endpoint: no evidence about the Home. */
+  onlineRetained?: boolean;
   reason: string | null;
   attempt: number;
   nextRetryAt: number | null;
@@ -38,7 +44,14 @@ export type EndpointConnectivitySnapshot = Readonly<{
   lastErrorMessage: string | null;
 }>;
 
+export type HomeAdmissionSnapshot = Readonly<{
+  target: Pick<AppliedActiveServerSnapshot, 'serverId' | 'serverUrl' | 'generation'>;
+  verdict: HomeAdmissionVerdict;
+}>;
+
 export type RealtimeDomain = {
+  homeAdmission: HomeAdmissionSnapshot | null;
+  setHomeAdmission: (snapshot: HomeAdmissionSnapshot | null) => void;
   socketStatus: SocketStatus;
   socketLastConnectedAt: number | null;
   socketLastDisconnectedAt: number | null;
@@ -48,6 +61,7 @@ export type RealtimeDomain = {
   accountSettingsSyncStatus: AccountSettingsSyncStatus;
   lastSyncAt: number | null;
   endpointStatus: EndpointConnectivityStatus;
+  endpointOnlineRetained: boolean;
   endpointReason: string | null;
   endpointAttempt: number;
   endpointNextRetryAt: number | null;
@@ -75,7 +89,9 @@ export function createRealtimeDomain<S extends RealtimeDomain>({
   const setSyncError = (error: SyncError) => set((state) =>
     sameStrictJsonValue(state.syncError, error) ? state : { ...state, syncError: error });
   const setEndpointConnectivity = (snapshot: EndpointConnectivitySnapshot) => set((state) => {
+    const endpointOnlineRetained = snapshot.onlineRetained === true;
     if (state.endpointStatus === snapshot.status
+      && state.endpointOnlineRetained === endpointOnlineRetained
       && state.endpointReason === snapshot.reason
       && state.endpointAttempt === snapshot.attempt
       && state.endpointNextRetryAt === snapshot.nextRetryAt
@@ -84,6 +100,7 @@ export function createRealtimeDomain<S extends RealtimeDomain>({
       && state.endpointLastErrorMessage === snapshot.lastErrorMessage) return state;
     return { ...state,
       endpointStatus: snapshot.status,
+      endpointOnlineRetained,
       endpointReason: snapshot.reason,
       endpointAttempt: snapshot.attempt,
       endpointNextRetryAt: snapshot.nextRetryAt,
@@ -93,6 +110,9 @@ export function createRealtimeDomain<S extends RealtimeDomain>({
     };
   });
   return {
+    homeAdmission: null,
+    setHomeAdmission: (homeAdmission) => set((state) =>
+      state.homeAdmission === homeAdmission ? state : { ...state, homeAdmission }),
     socketStatus: 'disconnected',
     socketLastConnectedAt: null,
     socketLastDisconnectedAt: null,
@@ -102,6 +122,7 @@ export function createRealtimeDomain<S extends RealtimeDomain>({
     accountSettingsSyncStatus: createAccountSettingsIdleStatus(),
     lastSyncAt: null,
     endpointStatus: 'idle',
+    endpointOnlineRetained: false,
     endpointReason: null,
     endpointAttempt: 0,
     endpointNextRetryAt: null,

@@ -1,4 +1,5 @@
 import { t } from '@/text';
+import { formatResetAtTime } from '@/utils/time/formatResetAtTime';
 
 import type { TemporaryComputerLaunchBlock } from './temporaryComputerLaunchReadiness';
 import type { TemporaryComputerAvailability } from './useTemporaryComputerAvailability';
@@ -15,6 +16,15 @@ export function describeTemporaryComputerUnavailability(
 ): string | null {
     if (availability.status === 'available') return null;
     if (availability.status === 'loading') return t('newSession.temporaryComputer.unavailable.loading');
+    if (availability.publicationFailure?.reason === 'rate_limited') {
+        const resetAtMs = availability.publicationFailure.resetAtMs;
+        return resetAtMs == null
+            ? t('newSession.temporaryComputer.unavailable.rateLimited')
+            : t('newSession.temporaryComputer.unavailable.rateLimitedUntil', {
+                // The shared reset-time owner: "10:32" today, a weekday this week, else a date (never a full timestamp).
+                time: formatResetAtTime(resetAtMs),
+            });
+    }
     switch (availability.reason) {
         case 'automation_unsupported':
             return t('newSession.temporaryComputer.unavailable.automation');

@@ -1,6 +1,6 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { Platform } from 'react-native';
-import type { LocalNeuralExecution } from '@happier-dev/protocol';
+import type { LocalNeuralExecution } from '@happier-dev/protocol/daemon/voiceInference';
 
 import {
     readLocalConversationVoiceSettings,
@@ -23,6 +23,42 @@ const blocked: VoiceRoleReadiness = {
 };
 
 describe('local Voice pipeline', () => {
+    it('names the admitted default Agent and retains its exact setup destination', async () => {
+        const cfg = readLocalConversationVoiceSettings(voiceSettingsDefaults);
+        const voice = writeLocalConversationVoiceSettings({ ...voiceSettingsDefaults, providerId: 'local_conversation' }, {
+            ...cfg, conversationMode: 'agent', agent: { ...cfg.agent, agentSource: 'session' },
+        });
+        const selectedAgent = { title: 'Claude Code', needsSignIn: true, runtimeTarget: {
+            agentId: 'claude', pluginId: 'happier.agent.claude', machineId: 'machine-a', serverIdentityId: 'home-a',
+        } };
+        const fact = { ...blocked, code: 'agent_signed_out', recoveryAction: 'open_provider_settings' as const, selectedAgent };
+        const built = buildVoiceConversationsPipeline({ voice, machine, serviceTitle: 'Local', readiness: fact, localThinkReadiness: fact });
+        expect(built?.pipeline.steps[1]?.engine.title).toBe('Claude Code');
+        const { presentVoicePipeline } = await import('./presentVoicePipeline');
+        const { translateVoiceReadiness } = await import('../panels/voiceProviderReadinessPresentation');
+        const presented = presentVoicePipeline(built!.pipeline, translateVoiceReadiness);
+        expect(presented.steps[1]?.readiness?.message).toContain('Claude Code');
+        const { recoverVoiceSettingsReadiness } = await import('../voiceSettingsRecovery');
+        const navigate = vi.fn();
+        recoverVoiceSettingsReadiness(fact.recoveryAction, undefined, { selectedAgent, navigate });
+        await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith({
+            pathname: '/(app)/settings/agents/[agentId]', params: selectedAgent.runtimeTarget,
+        }));
+    });
+    it('projects speech engine labels in the current locale after module initialization', async () => {
+        const { t, getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings } = await import('@/text');
+        const original = getPreferredLanguage();
+        await preloadTranslations('fr');
+        setPreferredLanguageFromSettings('en');
+        const stt = getLocalSttProviderSpec('local_neural');
+        const tts = getLocalTtsProviderSpec('local_neural');
+        try {
+            setPreferredLanguageFromSettings('fr');
+            expect(stt?.title).toBe(t('settingsVoice.local.localNeuralStt.provider.title'));
+            expect(tts?.title).toBe(t('settingsVoice.local.localNeuralTts.provider.title'));
+        } finally { setPreferredLanguageFromSettings(original); }
+    });
+
     it('gets explicit neural execution placement from the selected speech specs', () => {
         for (const spec of [getLocalSttProviderSpec('local_neural'), getLocalTtsProviderSpec('local_neural')]) {
             expect(spec?.resolvePreferredExecution?.('daemon')).toBe('daemon');
@@ -128,7 +164,9 @@ describe('realtime service pipeline', () => {
     it('draws the service step with the identity mark its presentation declares', async () => {
         const { projectBundledVoiceManifestContributions } = await import('@/voice/registry/bundledVoiceManifestProjection');
         const { createVoiceProviderRegistry } = await import('@/voice/registry/providerRegistry');
-        const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/elevenlabs/src/manifest');
+        const { PLUGIN_MANIFEST: authoredManifest } = await import('../../../../../../packages/plugins/elevenlabs/src/manifest');
+        const { PluginManifestV2Schema } = await import('@happier-dev/protocol/plugins/manifest');
+        const PLUGIN_MANIFEST = PluginManifestV2Schema.parse(authoredManifest);
         const { VOICE_PROVIDER_PRESENTATIONS } = await import('../../../../../../packages/plugins/elevenlabs/src/ui/voice/entries');
         const registry = createVoiceProviderRegistry({ bundledContributions: projectBundledVoiceManifestContributions(PLUGIN_MANIFEST), bundledPresentations: VOICE_PROVIDER_PRESENTATIONS });
         const providerId = 'happier.voice.elevenlabs/realtime-elevenlabs';
@@ -136,5 +174,6 @@ describe('realtime service pipeline', () => {
             voice: { ...voiceSettingsDefaults, providerId }, machine, serviceTitle: 'ElevenLabs Voice', readiness: null, registry,
         });
         expect(result?.pipeline.steps[0]?.engine).toMatchObject({ kind: 'service', providerId, mark: { kind: 'icon', name: 'waveform' } });
+        expect(result?.pipeline.steps[0]?.placement).toEqual({ kind: 'machine', machineId: machine.machineId, machineName: machine.machineLabel });
     });
 });

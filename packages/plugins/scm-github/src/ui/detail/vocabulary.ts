@@ -20,6 +20,8 @@
  * inventing one.
  */
 
+import { GITHUB_COMMENT_COUNT_FACT_ID_V1 } from '../../triage/mapping/facts.js';
+
 /** The fact vocabulary `triage/mapping/facts.ts` emits, in this surface's words. */
 export const GITHUB_DETAIL_FIELD_LABELS_V1: Readonly<Record<string, string | undefined>> =
   Object.freeze({
@@ -27,7 +29,7 @@ export const GITHUB_DETAIL_FIELD_LABELS_V1: Readonly<Record<string, string | und
     'github/repository': 'Repository',
     'github/author': 'Author',
     'github/updated': 'Updated',
-    'github/comments': 'Comments',
+    [GITHUB_COMMENT_COUNT_FACT_ID_V1]: 'Comments',
     'github/changed-files': 'Files',
     'github/labels': 'Labels',
     'github/review-decision': 'Review',
@@ -96,7 +98,9 @@ export function githubReviewStateKey(state: string): string {
 
 /** Provider status words this build can present in the reader's language. */
 export const GITHUB_CHANGED_FILE_STATUS_LABELS_V1: Readonly<Record<string, string | undefined>> =
-  Object.freeze({ modified: 'Modified', renamed: 'Renamed' });
+  // Only the statuses worth a line: a plain modification says nothing. A rename with its old path reads
+  // `fileRenamedFrom` instead.
+  Object.freeze({ added: 'Added', removed: 'Deleted', renamed: 'Renamed' });
 export const GITHUB_CHECK_STATUS_LABELS_V1: Readonly<Record<string, string | undefined>> =
   Object.freeze({
     completed: 'Completed',

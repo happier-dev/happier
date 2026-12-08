@@ -5,7 +5,7 @@ import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegi
 import { selectVoiceProviderOption } from '@/voice/registry/providerSelection';
 import { captureConversationLanguagePreferenceOwner } from './language/conversationLanguage';
 import { commitExternalVoiceProviderRegistration, removeExternalVoiceProviderRegistration } from '@/voice/registry/externalVoiceProviderRegistrations';
-import { completeLegacyVoiceOpenAiChatAgentSelection } from '@/voice/adapters/localConversation/migrateLegacyOpenAiChatProvider';
+import { completeLegacyVoiceOpenAiChatAgentSelection } from '@happier-dev/protocol/voice/settings/legacyOpenAiChatProviderMigration';
 import { VoiceLocalConversationProviderChatSchema } from '@happier-dev/protocol/voice/settings/localConversation';
 
 describe('Voice settings edit intent', () => {
@@ -15,8 +15,7 @@ describe('Voice settings edit intent', () => {
         const pending = VoiceLocalConversationProviderChatSchema.parse({ status: 'needs_selection', providerConnectionId: 'voice-openai-compatible-chat',
             chatModelId: 'legacy-chat', commitModelId: 'legacy-commit' });
         if (pending.status !== 'needs_selection') throw new Error('Expected the canonical pending Provider selection');
-        const configured = completeLegacyVoiceOpenAiChatAgentSelection(pending, 'opencode');
-        if (!configured) throw new Error('Missing supported legacy Chat Agent choice');
+        const configured = completeLegacyVoiceOpenAiChatAgentSelection(pending, { kind: 'backend', backendId: 'opencode' });
         const before = writeLocalConversationVoiceSettings(initial, { ...cfg, agent: { ...cfg.agent, providerChat: pending } });
         const next = writeLocalConversationVoiceSettings(before, { ...cfg, agent: { ...cfg.agent,
             agentSource: 'agent', agentId: 'opencode', agentTargetKey: configured.chat.agentTargetKey, providerChat: configured,
@@ -30,6 +29,29 @@ describe('Voice settings edit intent', () => {
         const rebased = rebaseVoiceSettingsEdit(unrelated, before, next);
         expect(rebased.assistantLanguage).toBe('fr');
         expect(readLocalConversationVoiceSettings(rebased).agent.providerChat).toEqual(configured);
+    });
+    it('replays Agent selection clears against concurrently selected old-Agent models', () => {
+        const before = voiceSettingsParse({});
+        const cfg = readLocalConversationVoiceSettings(before);
+        const selection = { agentTargetKey: 'agent:claude', providerConnectionId: null, modelId: 'old-model' };
+        const current = writeLocalConversationVoiceSettings({ ...before, assistantLanguage: 'fr' }, {
+            ...cfg, agent: { ...cfg.agent, chatModelSelection: selection, commitModelSelection: selection,
+                providerChat: { status: 'configured', chat: selection, commit: selection } },
+        });
+        const next = writeLocalConversationVoiceSettings(before, { ...cfg, agent: { ...cfg.agent, agentId: 'custom' } });
+        const rebased = rebaseVoiceSettingsEdit(current, before, next);
+        expect(rebased.assistantLanguage).toBe('fr');
+        expect(readLocalConversationVoiceSettings(rebased).agent).toMatchObject({ agentId: 'custom',
+            chatModelSelection: null, commitModelSelection: null, providerChat: null });
+    });
+    it('replays a raw model choice without retaining a concurrently selected Provider binding', () => {
+        const before = voiceSettingsParse({});
+        const cfg = readLocalConversationVoiceSettings(before);
+        const selection = { agentTargetKey: 'agent:claude', providerConnectionId: null, modelId: 'other-model' };
+        const current = writeLocalConversationVoiceSettings(before, { ...cfg, agent: { ...cfg.agent, chatModelSelection: selection } });
+        const next = writeLocalConversationVoiceSettings(before, { ...cfg, agent: { ...cfg.agent, chatModelId: 'raw-native-model', chatModelSelection: null } });
+        expect(readLocalConversationVoiceSettings(rebaseVoiceSettingsEdit(current, before, next)).agent)
+            .toMatchObject({ chatModelId: 'raw-native-model', chatModelSelection: null });
     });
     it('retires a captured language editor even when bundled fallback metadata has the same entry identity', () => {
         const providerId = 'happier.voice.elevenlabs/realtime-elevenlabs';

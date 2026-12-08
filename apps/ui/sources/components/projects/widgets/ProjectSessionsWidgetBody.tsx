@@ -27,6 +27,7 @@ import {
 } from '@/utils/sessions/sessionUtils';
 import { formatShortRelativeTimeAt } from '@/utils/time/formatShortRelativeTime';
 import { t } from '@/text';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useProjectSessionsWidgetBody } from './useProjectSessionsWidgetBody';
 
 /**
@@ -44,8 +45,11 @@ export function ProjectSessionsWidgetBody(
   const items = sessions.access === 'available' ? sessions.items : [];
   const renderables = useSessionListRowRenderablesForItems(items);
   const hasRenderableSessions = renderables.size > 0;
-  const relativeNowMs = useSessionListRelativeNowMs(hasRenderableSessions);
-  const runtimeNowMs = useSessionListRuntimeNowMs(hasRenderableSessions);
+  // Times are presentation only: a hidden retained page keeps its rows and reads the clock again when shown.
+  const presented = useLayoutPresentationActive();
+  const clocksActive = hasRenderableSessions && presented;
+  const relativeNowMs = useSessionListRelativeNowMs(clocksActive);
+  const runtimeNowMs = useSessionListRuntimeNowMs(clocksActive);
   const { presentation, query } = sessions;
   const hasMore = Object.values(query.statesByServerId).some(
     (state) => state?.hasNext || state?.attentionHasNext,
@@ -78,7 +82,7 @@ export function ProjectSessionsWidgetBody(
         <View testID={props.testID}>
           <SurfaceStateCard
             testID={`${props.testID}.empty`}
-            size="line"
+            replacesContent
             kind="empty"
             title={t('projects.widgets.sessionsEmpty')}
           />
@@ -142,7 +146,7 @@ export function ProjectSessionsWidgetBody(
       {failed ? (
         <SurfaceStateCard
           testID={`${props.testID}.error`}
-          size="line"
+          {...(items.length === 0 ? { replacesContent: true } : { size: 'line' as const })}
           kind="error"
           title={t('sessionsList.queryRefreshFailedTitle')}
           action={{

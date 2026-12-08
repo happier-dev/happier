@@ -20,7 +20,7 @@ import type {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
     createExecutionRunHostBackendFromSessionRuntime,
-} from '@happier-dev/plugin-sdk/host/registration';
+} from '@/agent/runtime/bridges/executionRun/sessionAdapter';
 import type {
     JsonValue,
 } from '@happier-dev/plugin-sdk';
@@ -299,6 +299,7 @@ function createAcpBoundaryContext(
     const owners = Object.freeze({
         features: Object.freeze({ isEnabled: () => false }),
         sessionHooks: Object.freeze({
+            observeSessionHook: async () => undefined,
             startServer: async () => Object.freeze({
                 port: 4312,
                 stop: () => undefined,
@@ -396,11 +397,11 @@ function createAcpBoundaryContext(
             },
             watch: (
                 _purpose: string,
-                listener: (event: Readonly<{ kind: 'resync' }>) =>
+                listener: (event: Readonly<{ kind: 'resync'; authorityChanged: boolean }>) =>
                     void | Promise<void>,
             ) => {
                 queueMicrotask(() => {
-                    void listener({ kind: 'resync' });
+                    void listener({ kind: 'resync', authorityChanged: false });
                 });
                 return { dispose: () => undefined };
             },
@@ -500,7 +501,7 @@ function createAntigravityExecBoundaryContext(input: Readonly<{
                     typeof unavailableServices.connectedAccounts.watch
                 > => {
                     queueMicrotask(() => {
-                        void listener({ kind: 'resync' });
+                        void listener({ kind: 'resync', authorityChanged: false });
                     });
                     return { dispose: () => undefined };
                 },
@@ -594,6 +595,7 @@ function createClaudeExecBoundaryContext(input: Readonly<{
         process: {
             async write() {},
             async closeStdin() {},
+            async waitForExit() { return (await this.wait()).termination; },
             wait: () => processExit,
             onOutput: () => ({ dispose: () => undefined }),
             async dispose() {},
@@ -641,11 +643,11 @@ function createClaudeExecBoundaryContext(input: Readonly<{
                 }),
                 watch: (
                     _purpose: string,
-                    listener: (event: Readonly<{ kind: 'resync' }>) =>
+                    listener: (event: Readonly<{ kind: 'resync'; authorityChanged: boolean }>) =>
                         void | Promise<void>,
                 ) => {
                     queueMicrotask(() => {
-                        void listener({ kind: 'resync' });
+                        void listener({ kind: 'resync', authorityChanged: false });
                     });
                     return { dispose: () => undefined };
                 },
@@ -748,6 +750,7 @@ function createClaudeExecBoundaryContext(input: Readonly<{
                     bind: () => ({ dispose: () => undefined }),
                 },
                 sessionHooks: {
+                    observeSessionHook: async () => undefined,
                     startServer: async () => ({
                         port: 43123,
                         sessionHookSecretFile:
@@ -868,6 +871,7 @@ function createPiExecBoundaryContext(input: Readonly<{
         process: {
             async write() {},
             async closeStdin() {},
+            async waitForExit() { return (await this.wait()).termination; },
             wait: () => processExit,
             onOutput: () => ({ dispose: () => undefined }),
             async dispose() {},
@@ -901,7 +905,7 @@ function createPiExecBoundaryContext(input: Readonly<{
                     typeof baseContext.services.connectedAccounts.watch
                 > => {
                     queueMicrotask(() => {
-                        void connectedAccountListener({ kind: 'resync' });
+                        void connectedAccountListener({ kind: 'resync', authorityChanged: false });
                     });
                     return { dispose: () => undefined };
                 },

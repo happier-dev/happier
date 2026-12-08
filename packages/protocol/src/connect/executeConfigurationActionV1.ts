@@ -1,46 +1,93 @@
-import { removeAgentConnectedAccountDefaultsForDeletedTarget, resolveAgentConnectedAccountPurposeDefaults, writeAgentConnectedServiceDefault, writeConnectedAccountPurposeDefault, type AgentConnectedAccountDefaultSettings } from '../account/settings/connectedServicesSettings.js';
-import { buildQualifiedPluginContributionKey } from '../plugins/contributionIdentity.js';
+import { removeAgentConnectedAccountDefaultsForDeletedTarget, resolveAgentConnectedAccountPurposeDefaults, writeAgentConnectedServiceDefault, writeConnectedAccountPurposeDefault } from '../account/settings/connectedServicesSettings.js';
+import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '../plugins/contributionIdentity.js';
+import { readBuiltInLegacyConnectedServiceIdForQualifiedService } from './connectedServiceBindings.js';
 import type { QualifiedConnectedAccountPurposeBindingsV1 } from './connectedAccountPurposeBindings.js';
 import { writeAgentDefaultChoice, type AgentDefaultChoiceAgent } from './agentDefaultChoices.js';
-import { sameQualifiedConnectedAccountRef } from './qualifiedConnectedAccountPersistence.js';
+import { sameQualifiedConnectedAccountRef, QualifiedConnectedAccountRefSchema } from './qualifiedConnectedAccountPersistence.js';
 import type { ConnectedMetadataCleanupV1 } from './connectedMetadataCatalogV1.js';
-import type { QualifiedAcknowledgementSubject, QualifiedConnectedEntityRef, QualifiedConnectedDisclosureSubject } from './connectedAccountPresentationRowsV1.js';
+import type { QualifiedAcknowledgementSubject, QualifiedConnectedEntityRef } from './connectedAccountPresentationRowsV1.js';
 import { encodeQualifiedConnectedAccountV4StructuredQueryValue } from './qualifiedConnectedAccountsV4QueryCodec.js';
 import { buildQualifiedConnectedAccountGroupMutationRequestV4 } from './qualifiedConnectedAccountGroupRequestsV4.js';
-import { QualifiedConnectedAccountGroupRefSchema, QualifiedConnectedAccountGroupResponseV4Schema, QualifiedConnectedAccountSuccessV4Schema, sameQualifiedConnectedAccountGroupRef, type QualifiedConnectedAccountGroupRef } from './qualifiedConnectedAccountsV4.js';
-import { assertConnectedAccountOperationTransportV1, ConnectedAccountDaemonCommandSchema, ConnectedAccountAttemptResponseSchema, ConnectedAccountDaemonControlResponseSchema, ConnectedAccountRevokeResponseV1Schema, type ConnectedAccountDaemonCommand, type ConnectedAccountDaemonControlCommand } from './connectedAccountDaemonRpcV1.js';
-import { CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_ID_BY_OPERATION } from './configurationActionIdsV1.js';
+import { qualifiedConnectedAccountGroupMemberSelectorKeyV4, readQualifiedConnectedAccountGroupMemberSelectorV4 } from './qualifiedConnectedAccountProjectionsV4.js';
+import { QualifiedConnectedAccountGroupRefSchema, QualifiedConnectedAccountGroupResponseV4Schema, QualifiedConnectedAccountSuccessV4Schema, QualifiedConnectedAccountCredentialDeleteV4Schema, sameQualifiedConnectedAccountGroupRef, type QualifiedConnectedAccountGroupRef } from './qualifiedConnectedAccountsV4.js';
+import { assertConnectedAccountOperationTransportV1, buildConnectedAccountListDescriptionCommand, ConnectedAccountDaemonCommandSchema, ConnectedAccountAttemptResponseSchema, ConnectedAccountDaemonControlResponseSchema, ConnectedAccountRevokeResponseV1Schema, type ConnectedAccountDaemonCommand, type ConnectedAccountDaemonControlCommand, type ConnectedAccountDaemonControlResponse } from './connectedAccountDaemonRpcV1.js';
+import { CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_ID_BY_OPERATION, CONNECTED_SERVICES_CATALOG_LIST_ACTION_ID_V1 } from './configurationActionIdsV1.js';
 import { PluginJsonValueV2Schema } from '../plugins/contributions/jsonSchema.js';
+import { PluginDiagnosticDataV1Schema } from '../daemon/pluginContributionIntrospection.js';
+import type { ActionExecuteFailure } from '../actions/actionExecutionResult.js';
+import { ConnectedServiceQuotaRecoveryCreditConsumeResponseV1Schema } from '../sessions/work/state/sessionWorkStateRpc.js';
 import { AccountProfileSchema } from '../account/profile.js';
 import { deriveAccountHealth, worstAccountHealth } from './accountHealth.js';
 import {
   CONNECTED_SERVICE_CONFIGURATION_ACTION_INPUT_SCHEMAS_V1 as inputs,
   CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1 as outputs,
   reorderConnectedServicePoolMembersV1,
+  type ConnectedAccountSavedSecretCleanupV1,
   type ConnectedServiceConfigurationActionIdV1,
+  type ConnectedServiceSetupCatalog,
 } from './configurationActionsV1.js';
-import type { ConnectedServiceQuotaGetInputV1 } from './providerAccountUsageHistory.js';
+import { ConnectedServiceQuotaGetResultV1Schema, type ConnectedServiceQuotaGetInputV1 } from './providerAccountUsageHistory.js';
+import type { TeamCredentialQuotaReadResult } from '../providers/brokerRouteGrantV1.js';
 import type { ConnectedServicePoolSelectionGetRequestV1 } from './connectedServicePoolSelection.js';
+import { classifyHomeDomainHttpMutationFailureV1 } from '../actions/homeDomainHttpBinding.js';
+import { resolveConnectedAccountDirectExportContractV1, isAccountDirectConnectedAccountModeV1, isConnectedAccountApiKeyModeV1, listAccountDirectSecretCredentialKeysV1, type PluginConnectedAccountAuthenticationModeV2 } from './pluginConnectedAccountAuthenticationV2.js';
+import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1, type SharedSavedSecretReferenceSelectionV1 } from '../account/settings/savedSecretReferenceV1.js';
+import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '../plugins/actions/jsonSchemaValidation.js';
+import { QualifiedConnectedAccountCredentialPayloadV1Schema } from './qualifiedConnectedAccountContentEnvelope.js';
+import { parseQualifiedConnectedAccountCredentialPlaintextV1, projectQualifiedConnectedAccountCredentialPlaintextV1 } from './legacyConnectedServiceCompatibility.js';
+import { QualifiedConnectedAccountCredentialCreateV4Schema, QualifiedConnectedAccountCredentialMutationSuccessV4Schema, QualifiedConnectedAccountCredentialMutationV4Schema, type QualifiedConnectedAccountCredentialSnapshotV4 } from './qualifiedConnectedAccountsV4.js';
+import type { StoredJsonContentEnvelope } from '../storage/storedJsonContentEnvelope.js';
 import { normalizeConnectedAccountConfigurationV1, normalizeConnectedAccountConfigurationSecretValuesV1, replaceConnectedServiceConfigurationCatalogV1,
   type ConnectedServiceConfigurationCatalogHostV1 } from './connectedServiceConfigurationCatalogV1.js';
 export { normalizeConnectedAccountConfigurationV1, normalizeConnectedAccountConfiguredOrigin, replaceConnectedServiceConfigurationCatalogV1 } from './connectedServiceConfigurationCatalogV1.js';
 export type { ConnectedServiceConfigurationCatalogHostV1, ConnectedServiceConfigurationCatalogWriteV1 } from './connectedServiceConfigurationCatalogV1.js';
 
 type QuotaResetInput = ReturnType<(typeof inputs)['connectedServices.quota.reset']['parse']>;
+/** One field admission for daemon authentication and declared Account-direct credentials. */
+export function areConnectedAccountManualFieldsValidV1(mode: Extract<PluginConnectedAccountAuthenticationModeV2, { kind: 'manual' }>,
+  values: Readonly<Record<string, string>>, selectedSecrets: Readonly<Record<string, SharedSavedSecretReferenceSelectionV1>> = {}): boolean {
+  const ids = new Set(mode.fields.map(field => field.id));
+  try {
+    return Object.keys(values).every(id => ids.has(id))
+      && Object.keys(selectedSecrets).every(id => ids.has(id) && !Object.hasOwn(values, id)
+        && mode.fields.some(field => field.id === id && field.secret))
+      && mode.fields.every(field => Object.hasOwn(selectedSecrets, field.id)
+        || isValidPluginJsonSchemaValue(compilePluginJsonSchema(field.schema), values[field.id] ?? ''));
+  } catch { return false; }
+}
 export type ConnectedAccountPurposeMutationV1 = Readonly<{
   purposeBindings: QualifiedConnectedAccountPurposeBindingsV1;
-  legacySettingsDelta: Omit<NonNullable<ReturnType<typeof writeAgentDefaultChoice>>, 'connectedAccountPurposeBindingsV1'>;
 }>;
-export type ConnectedAccountPurposeMutationIntentV1 = (purposeBindings: QualifiedConnectedAccountPurposeBindingsV1,
-  legacySettings: AgentConnectedAccountDefaultSettings) => ConnectedAccountPurposeMutationV1 | null;
+export type ConnectedAccountPurposeMutationIntentV1 = (purposeBindings: QualifiedConnectedAccountPurposeBindingsV1) => ConnectedAccountPurposeMutationV1 | null;
 export type ConnectedServiceConfigurationActionHostV1 = Readonly<{
-  /** Held, admitted descriptors only: never activate or probe a Machine to enumerate setup. */
-  readSetupCatalog?(): Promise<ReturnType<(typeof outputs)['connectedServices.catalog.list']['parse']>>;
+  /** Held descriptors by default; explicit refresh invalidates existing demanded projections only. */
+  readSetupCatalog?(input: Readonly<{ refresh?: boolean }>): Promise<ConnectedServiceSetupCatalog>;
   configurationCatalog?: ConnectedServiceConfigurationCatalogHostV1;
+  /** Fresh Account-mode admission and the canonical credential envelope codec; no Machine or provider access. */
+  sealAccountCredential?(payload: ReturnType<typeof projectQualifiedConnectedAccountCredentialPlaintextV1>): Promise<StoredJsonContentEnvelope>;
+  /** Existing Account-scoped snapshot owner for entered-key edits and incumbent revision admission. */
+  readAccountCredential?(ref: QualifiedConnectedAccountCredentialSnapshotV4['ref']): Promise<QualifiedConnectedAccountCredentialSnapshotV4 | null>;
+  openAccountCredential?(content: StoredJsonContentEnvelope): Promise<unknown>;
+  rotateAccountCredentialSecrets?(input: Readonly<{ secrets: readonly Readonly<{ resourceId: string; value: string }>[] }>):
+    Promise<'applied' | 'conflict' | 'unavailable' | 'outcome_unknown'>;
+  /** A fresh opaque Saved Secret resource identity for a declared credential secret. */
+  createSavedSecretResourceId?(): string;
+  /**
+   * The Saved Secret resource owner's one transaction: create `secrets` and the
+   * credential that references them, or neither. The credential content is
+   * already sealed; the host seals only the resources.
+   */
+  promoteAccountCredentialSecrets?(input: Readonly<{
+    secrets: readonly Readonly<{ resourceId: string; displayName: string; kind: 'apiKey'; value: string }>[];
+    credential: ReturnType<typeof QualifiedConnectedAccountCredentialMutationV4Schema.parse>;
+  }>): Promise<'applied' | 'conflict' | 'unavailable' | 'outcome_unknown' | 'invalid'>;
+  /** Reuse the Saved Secret owner and keep the successful revoke receipt if cleanup cannot settle. */
+  deleteCreatedAccountSecrets?(input: Readonly<{ account: QualifiedConnectedAccountCredentialSnapshotV4['ref'];
+    resourceIds: readonly string[] }>): Promise<ConnectedAccountSavedSecretCleanupV1>;
   /** Authenticated transport for the invocation's exact Home. */
   request(input: Readonly<{ method: 'GET' | 'POST' | 'PATCH' | 'DELETE'; path: string; body?: unknown;
-    expectedEffect?: 'qualified-connected-group-delete' }>): Promise<unknown>;
-  /** One acknowledged catalog CAS, atomically retiring any changed predecessor default carriers. */
+    expectedEffect?: 'qualified-connected-group-delete' | 'qualified-connected-credential-create' | 'qualified-connected-credential-delete' }>): Promise<unknown>;
+  /** One acknowledged purpose catalog CAS. */
   mutatePurposeBindings(mutate: ConnectedAccountPurposeMutationIntentV1): Promise<void>;
   resolveAgent(agentId: string, machineId?: string): Promise<AgentDefaultChoiceAgent | null>;
   /** The installed consumer projection admits the exact target and retains its currentness. */
@@ -48,12 +95,14 @@ export type ConnectedServiceConfigurationActionHostV1 = Readonly<{
   resetQuota(input: QuotaResetInput): Promise<unknown>;
   /** Open B only through the captured Account's canonical reader. */
   readQuota?(input: ConnectedServiceQuotaGetInputV1): Promise<unknown>;
+  readTeamCredentialQuota?(input: Readonly<{ resourceId: string }>): Promise<TeamCredentialQuotaReadResult>;
   setSubscriptionPrice?(input: ReturnType<(typeof inputs)['connectedServices.subscription.price.set']['parse']>): Promise<void>;
   /** Read the incumbent machine selector; never change its active account. */
   readPoolSelection?(input: ConnectedServicePoolSelectionGetRequestV1): Promise<unknown>;
-  controlCommand?(machineId: string, command: ConnectedAccountDaemonControlCommand): Promise<unknown>;
-  /** The incumbent daemon authentication owner; this adapter never owns attempts. */
-  authenticationCommand?(machineId: string, command: ConnectedAccountDaemonCommand): Promise<unknown>;
+  controlCommand?(machineId: string | undefined, command: ConnectedAccountDaemonControlCommand): Promise<unknown>;
+  /** The shared authentication owner resolves continuations from their addressed record. */
+  authenticationCommand?(machineId: string | undefined, command: ConnectedAccountDaemonCommand): Promise<unknown>;
+  listPendingAuthenticationAttempts?(input: ReturnType<(typeof inputs)['connectedServices.authentication.pending.list']['parse']>): Promise<unknown>;
   /** The executing client's OS/browser boundary, never an authenticated provider mutation. */
   openBillingDestination?(url: string): Promise<void>;
   setIdentityPrivacy?: (hidden: boolean) => void;
@@ -62,7 +111,6 @@ export type ConnectedServiceConfigurationActionHostV1 = Readonly<{
   /** Capture transfer inventory while the entity still exists; failure never blocks the primary delete. */
   prepareConnectedMetadataCleanup?(input: Readonly<{ subject: QualifiedConnectedEntityRef }>): Promise<void>;
   cleanupConnectedMetadata?(input: Readonly<{ subject: QualifiedConnectedEntityRef }>): Promise<void>;
-  setConnectedDisclosure?(input: Readonly<{ subject: QualifiedConnectedDisclosureSubject; collapsed: boolean | null }>): Promise<void>;
   assertCurrent(): void;
 }>;
 
@@ -94,7 +142,17 @@ async function cleanupDeletedSubject(host: ConnectedServiceConfigurationActionHo
   return pending ? { status: 'cleanup-pending', reason: 'connected_metadata_cleanup_pending' } : { status: 'complete' };
 }
 
-/** Read only the incumbent public profile; never invoke the revoke writer here. */
+/** Carry the host projector's diagnostic into the existing public Action envelope. */
+function connectedAccountControlActionFailure(
+  response: Extract<ConnectedAccountDaemonControlResponse, { status: 'unavailable' }>,
+): ActionExecuteFailure {
+  const diagnostic = PluginDiagnosticDataV1Schema.safeParse(response.diagnostic);
+  return { ok: false, errorCode: response.code,
+    error: diagnostic.success ? diagnostic.data.message ?? response.code : response.code,
+    ...(diagnostic.success ? { details: { diagnostic: diagnostic.data } } : {}) };
+}
+
+/** Capture the incumbent revision for approval; never invoke the revoke writer here. */
 export async function prepareConnectedServiceRevokeInputV1(
   host: ConnectedServiceConfigurationActionHostV1,
   input: unknown,
@@ -102,11 +160,21 @@ export async function prepareConnectedServiceRevokeInputV1(
   host.assertCurrent();
   const args = inputs['connectedServices.accounts.revoke'].parse(input);
   if (args.emergencyRevoke || args.expectedCredentialRevision !== undefined) return args;
+  if (!args.machineId) {
+    if (!host.readAccountCredential) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' } as const;
+    const credential = await host.readAccountCredential(args.account);
+    host.assertCurrent();
+    if (!credential || credential.revisionSemantics !== 'revisioned') {
+      return { ok: false, errorCode: 'connected_account_control_unavailable', error: 'connected_account_control_unavailable' } as const;
+    }
+    return inputs['connectedServices.accounts.revoke'].parse({ ...args, expectedCredentialRevision: credential.credentialRevision });
+  }
   if (!host.controlCommand) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' } as const;
   const admission = ConnectedAccountDaemonControlResponseSchema.parse(await host.controlCommand(args.machineId, {
     operation: 'describeService', service: args.account.service, requiredOperation: 'credential_delete',
   }));
   host.assertCurrent();
+  if (admission.status === 'unavailable') return connectedAccountControlActionFailure(admission);
   try {
     assertConnectedAccountOperationTransportV1(admission, args.account.service, { kind: 'v4' });
   } catch {
@@ -131,7 +199,8 @@ export async function executeConnectedServiceConfigurationActionV1(
   for (const [operation, id] of Object.entries(CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_ID_BY_OPERATION)) {
     if (id !== actionId) continue;
     if (!host.authenticationCommand) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
-    const { machineId, ...operands } = inputs[id].parse(input);
+    const args = inputs[id].parse(input);
+    const { machineId, ...operands } = { ...args, machineId: 'machineId' in args ? args.machineId : undefined };
     const command = ConnectedAccountDaemonCommandSchema.parse({ ...operands, operation });
     const response = ConnectedAccountAttemptResponseSchema.parse(await host.authenticationCommand(machineId, command));
     host.assertCurrent();
@@ -139,6 +208,114 @@ export async function executeConnectedServiceConfigurationActionV1(
   }
   try {
   switch (actionId) {
+    case 'connectedServices.accounts.testConnection': {
+      const args = inputs[actionId].parse(input);
+      if (!host.controlCommand) return outputs[actionId].parse({ status: 'unsupported',
+        code: 'connected_account_connection_test_unsupported', reason: 'This service does not provide a connection test.' });
+      const response = ConnectedAccountDaemonControlResponseSchema.parse(await host.controlCommand(args.machineId,
+        { operation: 'testConnection', account: args.account }));
+      host.assertCurrent();
+      if (response.status === 'unavailable') return connectedAccountControlActionFailure(response);
+      if (response.status === 'connectionTested') return outputs[actionId].parse(response.result);
+      return { ok: false, errorCode: 'code' in response ? response.code : 'connected_account_control_unavailable',
+        error: 'code' in response ? response.code : 'connected_account_control_unavailable' };
+    }
+    case 'connectedServices.accounts.credentials.save': {
+      const args = inputs[actionId].parse(input);
+      if (!host.configurationCatalog || !host.sealAccountCredential) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+      const mode = await host.configurationCatalog.resolveMode({ kind: 'service', service: args.account.service, modeId: args.modeId });
+      host.assertCurrent();
+      if (!isAccountDirectConnectedAccountModeV1(mode)) return { ok: false, errorCode: 'connected_account_direct_save_unsupported', error: 'connected_account_direct_save_unsupported' };
+      if (!areConnectedAccountManualFieldsValidV1(mode, args.fields, args.selectedSecrets)) return { ok: false, errorCode: 'connected_account_manual_fields_invalid', error: 'connected_account_manual_fields_invalid' };
+      const fieldKeys = mode.accountDirectSave === true ? null : mode.accountDirectSave.fieldKeys;
+      const secretKeys = listAccountDirectSecretCredentialKeysV1(mode);
+      const entered = Object.entries(args.fields).map(([fieldId, value]) => [fieldKeys?.[fieldId] ?? fieldId, value] as const);
+      const selected = Object.entries(args.selectedSecrets ?? {}).map(([fieldId, selection]) => {
+        const resource = parseSavedSecretRefV1(selection.ref);
+        if (resource.kind !== 'shared_resource') throw new Error('connected_account_manual_fields_invalid');
+        return { key: fieldKeys?.[fieldId] ?? fieldId, ...selection, resourceId: resource.resourceId };
+      });
+      // A declared secret field is one Saved Secret resource; the credential keeps its reference only.
+      const createResourceId = host.createSavedSecretResourceId;
+      const promote = host.promoteAccountCredentialSecrets;
+      let heldRefs: Readonly<Record<string, string>> = {};
+      if (args.expectedCredentialRevision !== undefined && entered.some(([key]) => secretKeys.has(key))) {
+        if (!host.readAccountCredential || !host.openAccountCredential) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+        const held = await host.readAccountCredential(args.account);
+        host.assertCurrent();
+        if (!held || !sameQualifiedConnectedAccountRef(held.ref, args.account) || held.authenticationModeId !== mode.id
+          || held.revisionSemantics !== 'revisioned' || held.credentialRevision !== args.expectedCredentialRevision
+          || held.configurationRevision !== null) return { ok: false, errorCode: 'connected_account_credential_changed', error: 'connected_account_credential_changed' };
+        heldRefs = parseQualifiedConnectedAccountCredentialPlaintextV1({ ref: args.account, authenticationModeId: mode.id,
+          plaintext: await host.openAccountCredential(held.content), metadata: held.metadata }).secretRefs ?? {};
+      }
+      const enteredSecrets = entered.filter(([key]) => secretKeys.has(key)).map(([key, value]) => {
+        const field = mode.fields.find(candidate => candidate.id === secretKeys.get(key));
+        const title = typeof field?.title === 'string' ? field.title : field?.title?.fallback;
+        const heldRef = heldRefs[key];
+        const resource = heldRef ? parseSavedSecretRefV1(heldRef) : null;
+        if (resource && resource.kind !== 'shared_resource') throw new Error('connected_account_credential_secret_unavailable');
+        if (!resource && !createResourceId) throw new Error('unsupported_action');
+        return { key, held: resource !== null, resourceId: resource?.resourceId ?? createResourceId!(), kind: 'apiKey' as const, value,
+          displayName: (args.displayName ?? title ?? key).slice(0, 100) };
+      });
+      const secrets = enteredSecrets.filter(secret => !secret.held);
+      const rotations = enteredSecrets.filter(secret => secret.held);
+      if ((secrets.length && !promote) || (rotations.length && !host.rotateAccountCredentialSecrets)) {
+        return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+      }
+      const references = [...selected.map(secret => [secret.key, secret.ref] as const),
+        ...enteredSecrets.map(secret => [secret.key, formatSharedSavedSecretRefV1(secret.resourceId)] as const)];
+      const savedSecretResourceIds = [...new Set([...selected, ...enteredSecrets].map(secret => secret.resourceId))];
+      const selectedRevisions = selected.length ? { savedSecretRevisions: selected.map(secret => ({ resourceId: secret.resourceId,
+        expectedRevision: secret.resourceRevision })) } : {};
+      const payload = QualifiedConnectedAccountCredentialPayloadV1Schema.parse({ v: 1,
+        values: Object.fromEntries(entered.filter(([key]) => !secretKeys.has(key))),
+        ...(references.length ? { secretRefs: Object.fromEntries(references) } : {}) });
+      const metadata = { scopes: [], ...(args.displayName ? { displayName: args.displayName } : {}),
+        ...(isConnectedAccountApiKeyModeV1(mode) ? { accessMode: 'apiKey' as const } : {}) };
+      const content = await host.sealAccountCredential(projectQualifiedConnectedAccountCredentialPlaintextV1({ ref: args.account,
+        authenticationModeId: mode.id, payload, metadata, now: Date.now() }));
+      host.assertCurrent();
+      // An edit replaces the exact current credential; an Account-direct mode has no configuration sidecar.
+      if (args.expectedCredentialRevision !== undefined && !references.length) {
+        return { ok: false, errorCode: 'connected_account_direct_save_unsupported', error: 'connected_account_direct_save_unsupported' };
+      }
+      const body = args.expectedCredentialRevision === undefined
+        ? QualifiedConnectedAccountCredentialCreateV4Schema.parse({ ref: args.account, authenticationModeId: mode.id,
+          expectedCredentialRevision: null, content, directExportContract: resolveConnectedAccountDirectExportContractV1(mode),
+          metadata, ...selectedRevisions, ...(references.length ? { savedSecretResourceIds } : {}) })
+        : QualifiedConnectedAccountCredentialMutationV4Schema.parse({ ref: args.account, authenticationModeId: mode.id,
+          expectedCredentialRevision: args.expectedCredentialRevision, expectedConfigurationRevision: null, content,
+          directExportContract: resolveConnectedAccountDirectExportContractV1(mode), metadata,
+          ...selectedRevisions, savedSecretResourceIds });
+      if (rotations.length && host.rotateAccountCredentialSecrets) {
+        const outcome = await host.rotateAccountCredentialSecrets({ secrets: rotations.map(({ resourceId, value }) => ({ resourceId, value })) });
+        if (outcome !== 'applied') {
+          const code = outcome === 'conflict' ? 'connected_account_credential_changed'
+            : outcome === 'outcome_unknown' ? 'outcome_unknown' : 'connected_account_credential_persistence_unavailable';
+          return { ok: false, errorCode: code, error: code };
+        }
+      }
+      if (secrets.length && promote) {
+        const outcome = await promote({ credential: body,
+          secrets: secrets.map(({ resourceId, displayName, kind, value }) => ({ resourceId, displayName, kind, value })) });
+        if (outcome !== 'applied') {
+          const code = outcome === 'conflict' ? 'connected_account_credential_changed'
+            : outcome === 'outcome_unknown' ? 'outcome_unknown' : 'connected_account_credential_persistence_unavailable';
+          return { ok: false, errorCode: code, error: code };
+        }
+        return outputs[actionId].parse({ applied: true, account: args.account });
+      }
+      const acknowledgement = await host.request({ method: 'POST', path: '/v4/connect/qualified/credential', body,
+        expectedEffect: 'qualified-connected-credential-create' });
+      if (!QualifiedConnectedAccountCredentialMutationSuccessV4Schema.safeParse(acknowledgement).success) {
+        return { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' };
+      }
+      // A validated content-free durable ACK is a receipt for the captured
+      // Account even if the caller's intent/lifetime ends immediately after it.
+      return outputs[actionId].parse({ applied: true, account: args.account });
+    }
     case 'connectedServices.accounts.list': {
       const args = inputs[actionId].parse(input);
       const raw = await host.request({ method: 'GET', path: '/v1/account/profile' });
@@ -154,23 +331,33 @@ export async function executeConnectedServiceConfigurationActionV1(
         .map(account => ({ account, health: deriveAccountHealth({ status: account.status, capacityPct: null }) }));
       const healthByAccount = new Map(accounts.map(({ account, health }) => [JSON.stringify([account.ref.service.pluginId, account.ref.service.localId, account.ref.accountId]), health]));
       const pools = profile.connectedAccountGroupsV4.filter(pool => matches(pool.ref.service)).map(pool => {
-        const health = pool.members.filter(member => member.enabled).map(member => healthByAccount.get(
-          JSON.stringify([pool.ref.service.pluginId, pool.ref.service.localId, member.connectedAccountId])));
+        const health = pool.members.filter(member => member.enabled).map(member => 'connectedAccountId' in member
+          ? healthByAccount.get(JSON.stringify([pool.ref.service.pluginId, pool.ref.service.localId, member.connectedAccountId]))
+          : undefined);
         return { pool, health: health.some(value => value === undefined) ? null : worstAccountHealth(health.filter(value => value !== undefined)) };
       });
       return outputs[actionId].parse({ accounts, pools, source: { completeness: 'complete', observedAtMs: 'timestamp' in raw ? profile.timestamp : null }, healthBasis: 'credentials' });
     }
-    case 'connectedServices.catalog.list': {
-      inputs[actionId].parse(input);
+    case CONNECTED_SERVICES_CATALOG_LIST_ACTION_ID_V1: {
+      const selection = inputs[actionId].parse(input);
+      if ('machineId' in selection) {
+        if (!host.controlCommand) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+        const result = await host.controlCommand(selection.machineId, buildConnectedAccountListDescriptionCommand(selection.service));
+        host.assertCurrent();
+        // Keep the owner's typed refusal while excluding opaque RPC diagnostics from Action observations.
+        const unavailable = typeof result === 'object' && result !== null
+          && 'status' in result && result.status === 'unavailable' && 'code' in result;
+        return outputs[actionId].parse(unavailable ? { status: 'unavailable', code: result.code } : result);
+      }
       if (!host.readSetupCatalog) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
-      const result = await host.readSetupCatalog();
+      const result = await host.readSetupCatalog(selection);
       host.assertCurrent();
       return outputs[actionId].parse(result);
     }
     case 'connectedServices.authentication.pending.list': {
       const args = inputs[actionId].parse(input);
-      if (!host.controlCommand) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
-      const response = outputs[actionId].parse(await host.controlCommand(args.machineId, { operation: 'listPendingAttempts', service: args.service }));
+      if (!host.listPendingAuthenticationAttempts) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+      const response = outputs[actionId].parse(await host.listPendingAuthenticationAttempts(args));
       host.assertCurrent();
       return response;
     }
@@ -193,7 +380,8 @@ export async function executeConnectedServiceConfigurationActionV1(
                 .map(([key, value]) => [key, PluginJsonValueV2Schema.parse(value)])),
               secretValues: replacement.secretValues }
           : { operation: 'readConfiguration', target: args.target };
-        const response = ConnectedAccountDaemonControlResponseSchema.parse(await host.controlCommand(args.machineId, command));
+        const response = ConnectedAccountDaemonControlResponseSchema.parse(await host.controlCommand('machineId' in args ? args.machineId : undefined, command));
+        if (response.status === 'unavailable') return connectedAccountControlActionFailure(response);
         if (response.status !== (actionId === 'connectedServices.configuration.get' ? 'configuration' : 'configurationCommitted')) {
           const code = 'code' in response ? response.code : 'connected_account_configuration_target_unavailable';
           return { ok: false, errorCode: code, error: code };
@@ -232,16 +420,19 @@ export async function executeConnectedServiceConfigurationActionV1(
       const replacement = actionId === 'connectedServices.configuration.replace'
         ? inputs['connectedServices.configuration.replace'].parse(input) : null;
       try {
+        const selectedSecrets = replacement && 'selectedSecrets' in replacement ? replacement.selectedSecrets : undefined;
         const secretValues = replacement
-          ? normalizeConnectedAccountConfigurationSecretValuesV1(mode, replacement.secretValues) : {};
+          ? normalizeConnectedAccountConfigurationSecretValuesV1(mode, replacement.secretValues, selectedSecrets) : {};
         const retainedSecretRefs = Object.fromEntries(Object.entries(entry?.secretRefs ?? {})
           .filter(([field]) => !Object.hasOwn(secretValues, field)));
         const normalized = await normalizeConnectedAccountConfigurationV1({ target, mode, record: entry, hasSecret: owner.hasSecret,
-          ...(replacement ? { replacement: { values: replacement.values, secretRefs: retainedSecretRefs } } : {}) });
+          ...(replacement ? { replacement: { values: replacement.values, secretRefs: retainedSecretRefs,
+            ...(selectedSecrets ? { selectedSecrets } : {}) } } : {}) });
         host.assertCurrent();
         if (actionId === 'connectedServices.configuration.get') return outputs[actionId].parse({ target, mode, configuration: {
           status: normalized.revision !== null && normalized.missingFieldIds.length === 0 ? 'ready' : 'configurationRequired',
           revision: normalized.revision, values: normalized.values, configuredSecretFieldIds: Object.keys(normalized.secretRefs).sort(),
+          secretRefs: normalized.secretRefs,
           missingFieldIds: normalized.missingFieldIds,
         } });
         if (!replacement) throw new TypeError('Configuration replacement input unavailable');
@@ -250,7 +441,8 @@ export async function executeConnectedServiceConfigurationActionV1(
         const write = replaceConnectedServiceConfigurationCatalogV1({ catalog, target, expectedRevision: replacement.expectedRevision,
           values: normalized.values, secretRefs: normalized.secretRefs, secretValues, createRevision: owner.createRevision });
         if (!write) return { ok: false, errorCode: 'connected_account_configuration_changed', error: 'connected_account_configuration_changed' };
-        const result = await owner.write(write);
+        const selected = Object.fromEntries(Object.entries(selectedSecrets ?? {}).flatMap(([field, selection]) => selection ? [[field, selection]] : []));
+        const result = await owner.write({ ...write, ...(Object.keys(selected).length ? { selectedSecrets: selected } : {}) });
         if (result.status !== 'updated' && result.status !== 'applied') {
           const code = result.status === 'conflict' || result.status === 'settings-conflict' ? 'connected_account_configuration_changed' : result.status;
           return { ok: false, errorCode: code, error: code };
@@ -272,6 +464,7 @@ export async function executeConnectedServiceConfigurationActionV1(
         operation: 'describeService', service: args.account.service,
       }));
       host.assertCurrent();
+      if (admission.status === 'unavailable') return connectedAccountControlActionFailure(admission);
       if (admission.status !== 'described' || admission.service.pluginId !== args.account.service.pluginId
         || admission.service.localId !== args.account.service.localId || admission.descriptor.id !== args.account.service.localId
         || !admission.accounts.some(profile => sameQualifiedConnectedAccountRef(profile.ref, args.account)) || !admission.descriptor.billingUrl) {
@@ -282,10 +475,18 @@ export async function executeConnectedServiceConfigurationActionV1(
     }
     case 'connectedServices.quota.get': {
       const args = inputs[actionId].parse(input);
+      if ('teamCredential' in args) {
+        if (!host.readTeamCredentialQuota) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+        const value = await host.readTeamCredentialQuota(args.teamCredential);
+        host.assertCurrent();
+        if (!value.ok) return { ok: false, errorCode: value.reasonCode, error: value.reasonCode,
+          ...('reason' in value && value.reason ? { details: { reason: value.reason } } : {}) };
+        return outputs[actionId].parse({ windows: value.windows });
+      }
       if (!host.readQuota) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
       const value = await host.readQuota(args);
       host.assertCurrent();
-      const result = outputs[actionId].parse(value);
+      const result = ConnectedServiceQuotaGetResultV1Schema.parse(value);
       if (result.source.bindingKind !== args.source.bindingKind
           || !sameQualifiedConnectedAccountRef(result.source.ref, args.source.ref)
           || (result.source.bindingKind === 'group_member' && args.source.bindingKind === 'group_member'
@@ -313,24 +514,71 @@ export async function executeConnectedServiceConfigurationActionV1(
     }
     case 'connectedServices.accounts.revoke': {
       const { machineId, ...command } = inputs[actionId].parse(input);
-      if (!host.controlCommand) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+      if (machineId && !host.controlCommand) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
       const subject = { kind: 'account' as const, account: command.account };
       const prepared = await prepareMetadataCleanup(host, subject);
+      // Only the captured Home credential can attribute Saved Secret creation.
+      // A Machine's remote revocation result supplies no such authority.
+      const cleanup = host.deleteCreatedAccountSecrets;
+      // Machine emergency revocation resolves its own current revision.
+      const canCaptureForCleanup = cleanup && !(machineId && command.emergencyRevoke);
+      const observed = canCaptureForCleanup || (!machineId && !command.expectedCredentialRevision)
+        ? await host.readAccountCredential?.(command.account).catch(() => 'unavailable' as const)
+        : undefined;
       host.assertCurrent();
-      const result = ConnectedAccountRevokeResponseV1Schema.parse(await host.controlCommand(machineId, { operation: 'revokeAccount', ...command }));
+      const incumbent = observed && observed !== 'unavailable' && sameQualifiedConnectedAccountRef(observed.ref, command.account)
+        ? observed : null;
+      const expectedCredentialRevision = command.expectedCredentialRevision ?? incumbent?.credentialRevision ?? undefined;
+      const createdSavedSecretResourceIds = incumbent?.revisionSemantics === 'revisioned'
+        && incumbent.credentialRevision === expectedCredentialRevision ? incumbent.createdSavedSecretResourceIds : undefined;
+      let result: ReturnType<typeof ConnectedAccountRevokeResponseV1Schema.parse>;
+      if (machineId && host.controlCommand) {
+        result = ConnectedAccountRevokeResponseV1Schema.parse(await host.controlCommand(machineId, {
+          operation: 'revokeAccount', ...command, expectedCredentialRevision,
+        }));
+      } else {
+        const { account: ref, ...fields } = command;
+        const deletion = QualifiedConnectedAccountCredentialDeleteV4Schema.parse({ ...fields, ref, expectedCredentialRevision });
+        const query = new URLSearchParams({ ref: encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountRefSchema, deletion.ref),
+          expectedCredentialRevision: deletion.expectedCredentialRevision, cleanupGroupReferences: String(deletion.cleanupGroupReferences) });
+        if (deletion.emergencyRevoke !== undefined) query.set('emergencyRevoke', String(deletion.emergencyRevoke));
+        if (deletion.managedResourceDispositions !== undefined) query.set('managedResourceDispositions',
+          encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountCredentialDeleteV4Schema.shape.managedResourceDispositions, deletion.managedResourceDispositions));
+        try {
+          QualifiedConnectedAccountSuccessV4Schema.parse(await host.request({ method: 'DELETE',
+            path: `/v4/connect/qualified/credential?${query.toString()}`, expectedEffect: 'qualified-connected-credential-delete' }));
+          result = { status: 'revoked', account: command.account, remoteStatus: 'remoteNotAttempted' };
+        } catch (error) {
+          const review = error && typeof error === 'object' && 'code' in error && error.code === 'managed_resources_review_required'
+            && 'resources' in error ? ConnectedAccountRevokeResponseV1Schema.safeParse({ status: 'removalReviewRequired', account: command.account, resources: error.resources }) : null;
+          if (review?.success) {
+            host.assertCurrent();
+            return review.data;
+          }
+          throw error;
+        }
+      }
       if ('account' in result && !sameQualifiedConnectedAccountRef(result.account, command.account)) {
         return { ok: false, errorCode: 'qualified_connected_accounts_inconsistent_peer', error: 'qualified_connected_accounts_inconsistent_peer' };
       }
       if (result.status === 'revoked') {
-        const metadataCleanup = await cleanupDeletedSubject(host, subject, prepared, (purposeBindings, settings) => {
+        const metadataCleanup = await cleanupDeletedSubject(host, subject, prepared, purposeBindings => {
           host.assertCurrent();
-          const defaults = removeAgentConnectedAccountDefaultsForDeletedTarget({ settings, purposeBindings,
+          const defaults = removeAgentConnectedAccountDefaultsForDeletedTarget({ purposeBindings,
             target: { kind: 'account', account: command.account } });
           if (!defaults) return null;
-          const { connectedAccountPurposeBindingsV1, ...legacySettingsDelta } = defaults;
-          return { purposeBindings: connectedAccountPurposeBindingsV1, legacySettingsDelta };
+          const { connectedAccountPurposeBindingsV1 } = defaults;
+          return { purposeBindings: connectedAccountPurposeBindingsV1 };
         });
-        return { ...result, metadataCleanup };
+        const savedSecretCleanup = cleanup && createdSavedSecretResourceIds?.length
+          ? await cleanup({ account: result.account, resourceIds: createdSavedSecretResourceIds }).catch(() => 'incomplete' as const)
+          : cleanup && (!canCaptureForCleanup || !incumbent
+            || (incumbent.revisionSemantics === 'revisioned' && incumbent.credentialRevision !== expectedCredentialRevision))
+            ? 'incomplete' : 'complete';
+        return { ...result, metadataCleanup, ...(savedSecretCleanup === 'complete' ? {} : {
+          savedSecretCleanup: 'incomplete' as const,
+          ...(savedSecretCleanup === 'incomplete' ? {} : { savedSecretCleanupReason: savedSecretCleanup }),
+        }) };
       }
       host.assertCurrent();
       return result;
@@ -341,6 +589,13 @@ export async function executeConnectedServiceConfigurationActionV1(
       await host.setConnectedLabel({ subject: { kind: 'account', account }, label });
       // A received durable receipt is not erased by a subsequent Account switch.
       return { applied: true };
+    }
+    case 'connectedServices.pools.get': {
+      const { group: ref } = inputs[actionId].parse(input);
+      const encoded = encodeURIComponent(encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountGroupRefSchema, ref));
+      const group = readGroup(await host.request({ method: 'GET', path: `/v4/connect/qualified/group?group=${encoded}` }), ref);
+      host.assertCurrent();
+      return { group };
     }
     case 'connectedServices.pools.switchNow': {
       const body = inputs[actionId].parse(input);
@@ -391,12 +646,12 @@ export async function executeConnectedServiceConfigurationActionV1(
           return { applied: true, metadataCleanup: { status: 'cleanup-pending', reason: 'connected_metadata_cleanup_pending' } };
         }
       }
-      const metadataCleanup = await cleanupDeletedSubject(host, subject, prepared, (purposeBindings, settings) => {
+      const metadataCleanup = await cleanupDeletedSubject(host, subject, prepared, purposeBindings => {
         host.assertCurrent();
-        const cleared = removeAgentConnectedAccountDefaultsForDeletedTarget({ settings, purposeBindings, target: { kind: 'group', ...body.group } });
+        const cleared = removeAgentConnectedAccountDefaultsForDeletedTarget({ purposeBindings, target: { kind: 'group', ...body.group } });
         if (!cleared) return null;
-        const { connectedAccountPurposeBindingsV1, ...legacySettingsDelta } = cleared;
-        return { purposeBindings: connectedAccountPurposeBindingsV1, legacySettingsDelta };
+        const { connectedAccountPurposeBindingsV1 } = cleared;
+        return { purposeBindings: connectedAccountPurposeBindingsV1 };
       });
       // This is only the acknowledged, content-free effect receipt. A retired
       // caller may not read or publish Account content, but cannot erase it.
@@ -405,12 +660,43 @@ export async function executeConnectedServiceConfigurationActionV1(
     case 'connectedServices.pools.reorder': {
       const args = inputs[actionId].parse(input);
       const encoded = encodeURIComponent(encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountGroupRefSchema, args.group));
-      const group = readGroup(await host.request({ method: 'GET', path: `/v4/connect/qualified/group?group=${encoded}` }), args.group);
-      await reorderConnectedServicePoolMembersV1({ group, ...('move' in args ? { move: args.move } : { accountIds: args.accountIds }),
-        members: (current) => current.members.map((member) => ({ accountId: member.connectedAccountId, priority: member.priority })),
-        patch: async (current, connectedAccountId, priority) => {
+      let group: ReturnType<typeof readGroup>;
+      try {
+        group = readGroup(await host.request({ method: 'GET', path: `/v4/connect/qualified/group?group=${encoded}` }), args.group);
+      } catch (error) {
+        host.assertCurrent();
+        // No member write exists before this exact read. Do not lose that fact
+        // to an executor's generic failure or the carrier's coarse network code.
+        const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : null;
+        const errorCode = classifyHomeDomainHttpMutationFailureV1({ error, issued: false, aborted: false }) === 'cancelled'
+          ? 'cancelled'
+          : code && !['action_failed', 'server_unreachable', 'outcome_unknown'].includes(code) ? code : 'connect_group_read_failed';
+        return { ok: false, errorCode, error: errorCode };
+      }
+      const keyFor = qualifiedConnectedAccountGroupMemberSelectorKeyV4;
+      const ownedKey = (connectedAccountId: string) => keyFor({ connectedAccountId });
+      const order = 'accountIds' in args ? { accountIds: args.accountIds.map(ownedKey) }
+        : 'memberOrder' in args ? { accountIds: args.memberOrder.map(keyFor) }
+          : 'member' in args.move
+            ? { move: { accountId: keyFor(args.move.member), position: {
+              anchorId: args.move.position.anchor === null ? null : keyFor(args.move.position.anchor),
+              placement: args.move.position.placement,
+            } } }
+            : { move: { accountId: ownedKey(args.move.accountId), position: {
+              anchorId: args.move.position.anchorId === null ? null : ownedKey(args.move.position.anchorId),
+              placement: args.move.position.placement,
+            } } };
+      const memberSelectors = group.members.map(readQualifiedConnectedAccountGroupMemberSelectorV4);
+      const selectorByKey = new Map(memberSelectors.map(selector => [keyFor(selector), selector]));
+      await reorderConnectedServicePoolMembersV1({ group, ...order,
+        members: current => current.members.map(member => ({
+          accountId: keyFor(readQualifiedConnectedAccountGroupMemberSelectorV4(member)), priority: member.priority,
+        })),
+        patch: async (current, key, priority) => {
           host.assertCurrent();
-          const request = buildQualifiedConnectedAccountGroupMutationRequestV4('patchMember', { group: current.ref, connectedAccountId, priority,
+          const selector = selectorByKey.get(key);
+          if (!selector) return null;
+          const request = buildQualifiedConnectedAccountGroupMutationRequestV4('patchMember', { group: current.ref, ...selector, priority,
             expectedGeneration: current.generation, expectedIncarnation: current.incarnation, expectedRuntimeStateRevision: current.runtimeStateRevision });
           return readGroup(await host.request(request), args.group);
         },
@@ -424,12 +710,12 @@ export async function executeConnectedServiceConfigurationActionV1(
       host.assertCurrent();
       if (!assertDeclared) return { ok: false, errorCode: 'connected_account_purpose_unavailable', error: 'connected_account_purpose_unavailable' };
       assertDeclared();
-      await host.mutatePurposeBindings((purposeBindings, settings) => {
+      await host.mutatePurposeBindings(purposeBindings => {
         host.assertCurrent(); assertDeclared();
-        const { connectedAccountPurposeBindingsV1, ...legacySettingsDelta } = writeConnectedAccountPurposeDefault({
-          purposeBindings, settings, purpose: args.purpose, target: args.target,
+        const { connectedAccountPurposeBindingsV1 } = writeConnectedAccountPurposeDefault({
+          purposeBindings, purpose: args.purpose, target: args.target,
         });
-        return { purposeBindings: connectedAccountPurposeBindingsV1, legacySettingsDelta };
+        return { purposeBindings: connectedAccountPurposeBindingsV1 };
       });
       return { applied: true };
     }
@@ -440,21 +726,20 @@ export async function executeConnectedServiceConfigurationActionV1(
       if (!agent?.identity) return { ok: false, errorCode: 'unknown_agent', error: 'unknown_agent' };
       const consumer = agent.identity;
       let changed = false;
-      await host.mutatePurposeBindings((purposeBindings, settings) => {
+      await host.mutatePurposeBindings(purposeBindings => {
         host.assertCurrent();
-        if (args.onlyIfUnset && resolveAgentConnectedAccountPurposeDefaults({ settings, purposeBindings,
-          agentId: args.agentId, consumer, declarations: agent.connectedAccounts }).some(entry =>
+        if (args.onlyIfUnset && resolveAgentConnectedAccountPurposeDefaults({ purposeBindings,
+          consumer, declarations: agent.connectedAccounts }).some(entry =>
             entry.service.pluginId === args.service.pluginId && entry.service.localId === args.service.localId
               && (args.purpose === undefined || entry.purpose.purpose === args.purpose)
               && (entry.target || entry.teamResource))) return null;
-        const written = writeAgentConnectedServiceDefault({ settings, purposeBindings, agentId: args.agentId,
-          consumer, declarations: agent.connectedAccounts, serviceKey: buildQualifiedPluginContributionKey(args.service),
+        const written = writeAgentConnectedServiceDefault({ purposeBindings, consumer, declarations: agent.connectedAccounts, serviceKey: buildQualifiedPluginContributionKey(args.service),
           selection: args.selection, ...(args.purpose !== undefined ? { purpose: args.purpose } : {}),
           ...(args.teamId ? { teamId: args.teamId } : {}) });
         if (!written) throw Object.assign(new Error('agent_connected_service_unavailable'), { code: 'agent_connected_service_unavailable' });
-        const { connectedAccountPurposeBindingsV1, ...legacySettingsDelta } = written;
+        const { connectedAccountPurposeBindingsV1 } = written;
         changed = true;
-        return { purposeBindings: connectedAccountPurposeBindingsV1, legacySettingsDelta };
+        return { purposeBindings: connectedAccountPurposeBindingsV1 };
       });
       return args.onlyIfUnset && !changed ? { applied: true, changed: false } : { applied: true };
     }
@@ -464,20 +749,30 @@ export async function executeConnectedServiceConfigurationActionV1(
       const agent = await host.resolveAgent(args.agentId, args.machineId);
       host.assertCurrent();
       if (!agent) return { ok: false, errorCode: 'unknown_agent', error: 'unknown_agent' };
-      await host.mutatePurposeBindings((purposeBindings, settings) => {
+      await host.mutatePurposeBindings(purposeBindings => {
         host.assertCurrent();
         const written = writeAgentDefaultChoice({ agents: [agent], agentId: args.agentId, makeDefault: args.makeDefault,
-          settings, purposeBindings, target: 'account' in args ? { kind: 'account', account: args.account } : { kind: 'group', ...args.group } });
+          purposeBindings, target: 'account' in args ? { kind: 'account', account: args.account } : { kind: 'group', ...args.group } });
         if (!written) throw Object.assign(new Error('agent_connected_service_unavailable'), { code: 'agent_connected_service_unavailable' });
-        const { connectedAccountPurposeBindingsV1, ...legacySettingsDelta } = written;
-        return { purposeBindings: connectedAccountPurposeBindingsV1, legacySettingsDelta };
+        const { connectedAccountPurposeBindingsV1 } = written;
+        return { purposeBindings: connectedAccountPurposeBindingsV1 };
       });
       // Only this content-free acknowledgement survives caller retirement.
       // Private reads and group-response projections retain their currentness checks.
       return { applied: true };
     }
-    case 'connectedServices.quota.reset':
-      return await host.resetQuota(inputs[actionId].parse(input));
+    case 'connectedServices.quota.reset': {
+      const args = inputs[actionId].parse(input);
+      const service = parseQualifiedPluginContributionKey(args.serviceId);
+      // Keep the existing manual debit key when a bundled service arrives under its qualified alias.
+      const serviceId = (service && readBuiltInLegacyConnectedServiceIdForQualifiedService(service)) ?? args.serviceId;
+      const response = await host.resetQuota({ ...args, serviceId });
+      const parsed = ConnectedServiceQuotaRecoveryCreditConsumeResponseV1Schema.safeParse(response);
+      if (!parsed.success || parsed.data.ok || !parsed.data.receipt) return response;
+      const { idempotencyKey, providerCreditId, status } = parsed.data.receipt;
+      return { ...parsed.data, details: { receipt: { idempotencyKey, status,
+        ...(providerCreditId === undefined ? {} : { providerCreditId }) } } };
+    }
     case 'connectedServices.quota.refresh': {
       const { account, machineId } = inputs[actionId].parse(input);
       if (!host.controlCommand) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
@@ -485,6 +780,7 @@ export async function executeConnectedServiceConfigurationActionV1(
         operation: 'describeService', service: account.service, requiredOperation: 'quota_refresh',
       }));
       host.assertCurrent();
+      if (admission.status === 'unavailable') return connectedAccountControlActionFailure(admission);
       try {
         assertConnectedAccountOperationTransportV1(admission, account.service, { kind: 'v4' });
       } catch (error) {
@@ -523,22 +819,13 @@ export async function executeConnectedServiceConfigurationActionV1(
       await host.setConnectedLabel({ subject: inputs[actionId].parse(input).subject, label: null });
       return { applied: true };
     }
-    case 'connectedServices.disclosure.set': {
-      if (!host.setConnectedDisclosure) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
-      const args = inputs[actionId].parse(input);
-      await host.setConnectedDisclosure(args);
-      return { applied: true };
-    }
-    case 'connectedServices.disclosure.reset': {
-      if (!host.setConnectedDisclosure) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
-      await host.setConnectedDisclosure({ subject: inputs[actionId].parse(input).subject, collapsed: null });
-      return { applied: true };
-    }
   }
   host.assertCurrent();
   return { applied: true };
   } catch (error) {
-    if (error instanceof Error && 'code' in error && error.code === 'qualified_connected_accounts_inconsistent_peer') {
+    if (error instanceof Error && 'code' in error && typeof error.code === 'string'
+      && (actionId === 'connectedServices.accounts.credentials.save' || actionId === 'connectedServices.pools.get'
+        || error.code === 'qualified_connected_accounts_inconsistent_peer')) {
       return { ok: false, errorCode: error.code, error: error.code };
     }
     throw error;

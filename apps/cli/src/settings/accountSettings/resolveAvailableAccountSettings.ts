@@ -7,7 +7,10 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 
 export async function resolveAvailableAccountSettings(params: Readonly<{
   credentials?: StoredCredentials | null;
+  publication?: 'invocation';
+  signal?: AbortSignal;
 }>): Promise<AccountSettings | null> {
+  params.signal?.throwIfAborted()
   const credentials = params.credentials ?? null
   const active = getActiveAccountSettingsSnapshot()
   if (!credentials) return active && active.source !== 'none' ? active.settings : null
@@ -16,11 +19,15 @@ export async function resolveAvailableAccountSettings(params: Readonly<{
   try {
     const ctx = await bootstrapAccountSettingsContext({
       credentials,
-      mode: 'fast',
+      mode: params.publication === 'invocation' ? 'blocking' : 'fast',
       refresh: 'auto',
+      publication: params.publication,
+      signal: params.signal,
     })
+    params.signal?.throwIfAborted()
     return ctx.source === 'none' ? null : ctx.settings
   } catch {
+    params.signal?.throwIfAborted()
     return null
   }
 }

@@ -14,6 +14,7 @@ export function registerConfiguredAgentRowsRoutes(app: Fastify): void {
     }, async (request, reply) => {
         return reply.send(await inReadSnapshot(tx => readConfiguredAgentCatalogRowInTx(tx, { accountId: request.userId }), {
             transactionClass: 'acp-catalog-read',
+            singleStatementRead: true,
         }));
     });
     app.post(ACP_CATALOG_ROWS_ROUTE_V1, { preHandler: app.authenticate, config,

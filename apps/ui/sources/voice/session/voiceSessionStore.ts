@@ -11,6 +11,10 @@ import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/doma
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import type { VoiceConversationScopeMetadata } from '@/voice/persistence/voiceConversationScopeMetadata';
 import type { VoiceIdleTarget } from '@/voice/runtime/voiceTargetStore';
+import { createSpokenActionConfirmation, type SpokenActionConfirmation } from '@/voice/tools/spokenActionConfirmation';
+import { resolveRetainedVoiceTarget } from '@/voice/binding/resolveRetainedVoiceTarget';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import type { SessionExecutionTargetV1 } from '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1';
 
 type VoiceSessionConversationContext = Readonly<{
   accountScope: ServerAccountScope;
@@ -32,8 +36,10 @@ const DEFAULT_SNAPSHOT: VoiceSessionSnapshot = {
 };
 
 let cachedCanonicalSnapshot: VoiceSessionSnapshot = DEFAULT_SNAPSHOT;
+let runtimePreparation: VoiceSessionSnapshot | null = null;
 let attemptSequence = 0;
 let activeAttemptId: string | null = null;
+let spokenActionConfirmation: SpokenActionConfirmation | null = null;
 let presentedAttemptId: string | null = null;
 let activeAttemptStartedAt: number | null = null;
 let lastAttemptSnapshot: VoiceSessionSnapshot = DEFAULT_SNAPSHOT;
@@ -92,13 +98,15 @@ export function canDismissVoiceSessionFailedAttempt(snapshot: VoiceSessionSnapsh
       && Boolean(snapshot.errorCode || snapshot.errorPresentation)));
 }
 
-function reconcileAttemptId(snapshot: VoiceSessionSnapshot, binding?: VoiceSessionBinding | null, context?: VoiceSessionConversationContext | null): void {
+function reconcileAttemptId(snapshot: VoiceSessionSnapshot, binding?: VoiceSessionBinding | null, context?: VoiceSessionConversationContext | null, continuingStart = false): void {
   const active = isAttemptActive(snapshot);
   const previousActive = isAttemptActive(lastAttemptSnapshot);
-  const sessionChanged = active
+  const sessionChanged = !continuingStart && active
     && previousActive
     && (snapshot.sessionId !== lastAttemptSnapshot.sessionId || snapshot.adapterId !== lastAttemptSnapshot.adapterId);
   if (active && (!previousActive || sessionChanged)) {
+    spokenActionConfirmation?.clear();
+    spokenActionConfirmation = createSpokenActionConfirmation();
     activeAttemptId = `voice-attempt:${++attemptSequence}`;
     presentedAttemptId = activeAttemptId;
     activeAttemptStartedAt = Date.now();
@@ -110,6 +118,8 @@ function reconcileAttemptId(snapshot: VoiceSessionSnapshot, binding?: VoiceSessi
     firstSuccessInputs = null;
     setEndedAttempt(null);
   } else if (!active) {
+    spokenActionConfirmation?.clear();
+    spokenActionConfirmation = null;
     arrivedAttemptId = null;
     if (previousActive) {
       setEndedAttempt(snapshot.status === 'disconnected' && !snapshot.errorCode && !snapshot.errorPresentation
@@ -155,7 +165,8 @@ function reconcileAttemptId(snapshot: VoiceSessionSnapshot, binding?: VoiceSessi
     }
     activeAttemptBinding = binding;
   }
-  const contextHome = context?.targetSessionAddress?.serverId ?? activeAttemptBinding?.conversationSessionAddress.serverId;
+  const contextHome = context?.targetSessionAddress?.serverId ?? activeAttemptBinding?.conversationSessionAddress.serverId
+    ?? context?.accountScope.serverId;
   if (active && context && context.accountScope.serverId === contextHome) {
     // Admission owns target and Account; a later route/profile publication cannot relabel them.
     if (!activeAttemptConversationContext) activeAttemptConversationContext = context;
@@ -173,21 +184,31 @@ const SNAPSHOT_FIELDS = {
   mode: true,
   canStop: true,
   canCommitInput: true,
+  inputEndsOnSilence: true,
   canHoldToTalk: true,
   micMuted: true,
   errorCode: true,
   errorMessage: true,
+  errorProviderMessage: true,
+  errorProviderError: true,
+  errorUsageLimit: true,
+  errorFailureCause: true,
+  errorEffectAttempted: true,
+  errorConnectedServiceDiagnostic: true,
   errorRecoveryAction: true,
   errorPresentation: true,
   presentationState: true,
   reconnectRetryAvailable: true,
+  inputDeviceLabel: true,
   inUseVoice: true,
+  hostedLeaseWarningMinutes: true,
   preparedInstructionsFor: true,
+  agentRuntime: true,
   recoveryTarget: true,
 } satisfies Record<keyof VoiceSessionSnapshot, true>;
 const SNAPSHOT_KEYS = Object.keys(SNAPSHOT_FIELDS) as Array<keyof VoiceSessionSnapshot>;
 
-function isVoiceSessionSnapshotEqual(a: VoiceSessionSnapshot, b: VoiceSessionSnapshot): boolean {
+export function isVoiceSessionSnapshotEqual(a: VoiceSessionSnapshot, b: VoiceSessionSnapshot): boolean {
   return SNAPSHOT_KEYS.every((key) => a[key] === b[key]);
 }
 
@@ -202,17 +223,27 @@ function normalizeVoiceSessionSnapshot(snapshot: VoiceSessionSnapshot): VoiceSes
     sessionId: normalizeNonEmptyString(snapshot.sessionId),
     // Zustand merges snapshots: omitted capability facts must retire with their owner.
     canCommitInput: snapshot.canCommitInput,
+    inputEndsOnSilence: snapshot.inputEndsOnSilence,
     canHoldToTalk: snapshot.canHoldToTalk,
     micMuted: snapshot.micMuted === true ? true : undefined,
     // Ensure optional error fields clear when omitted from a later snapshot.
     errorCode: snapshot.errorCode,
     errorMessage: snapshot.errorMessage,
+    errorProviderMessage: snapshot.errorProviderMessage,
+    errorProviderError: snapshot.errorProviderError,
+    errorUsageLimit: snapshot.errorUsageLimit,
+    errorFailureCause: snapshot.errorFailureCause,
+    errorEffectAttempted: snapshot.errorEffectAttempted,
+    errorConnectedServiceDiagnostic: snapshot.errorConnectedServiceDiagnostic,
     errorRecoveryAction: snapshot.errorRecoveryAction,
     errorPresentation: snapshot.errorPresentation,
     presentationState: snapshot.presentationState,
     reconnectRetryAvailable: snapshot.reconnectRetryAvailable,
+    inputDeviceLabel: snapshot.inputDeviceLabel,
     inUseVoice: snapshot.status === 'connected' ? snapshot.inUseVoice : undefined,
+    hostedLeaseWarningMinutes: snapshot.status === 'connected' ? snapshot.hostedLeaseWarningMinutes : undefined,
     preparedInstructionsFor: snapshot.status === 'connected' ? snapshot.preparedInstructionsFor : undefined,
+    agentRuntime: snapshot.status === 'connected' || snapshot.status === 'connecting' ? snapshot.agentRuntime : undefined,
     recoveryTarget: snapshot.recoveryTarget,
   };
 }
@@ -234,7 +265,8 @@ export const useVoiceSessionStore = create<VoiceSessionState>((set) => ({
   ...DEFAULT_SNAPSHOT,
   setSnapshot: (snapshot) =>
     set((state) => {
-      const nextSnapshot = normalizeVoiceSessionSnapshot(snapshot);
+      // All writers normalize once before admission to this publication store.
+      const nextSnapshot = snapshot;
       if (isVoiceSessionSnapshotEqual(state, nextSnapshot)) {
         return state;
       }
@@ -243,6 +275,7 @@ export const useVoiceSessionStore = create<VoiceSessionState>((set) => ({
 }));
 
 export function getVoiceSessionSnapshot(): VoiceSessionSnapshot {
+  if (runtimePreparation) return finalizeCanonicalSnapshot(runtimePreparation);
   const lifecycleSnapshot = getVoiceSessionLifecycleController()?.getSnapshot();
   if (lifecycleSnapshot) {
     return finalizeCanonicalSnapshot(lifecycleSnapshot);
@@ -256,10 +289,50 @@ export function getVoiceSessionSnapshot(): VoiceSessionSnapshot {
   return finalizeCanonicalSnapshot(DEFAULT_SNAPSHOT);
 }
 
+/** Read the Start-admitted Machine for this exact attempt and Home, never a later preference. */
+export function readAdmittedVoiceSessionExecutionTarget(input: Readonly<{
+  adapterId: string;
+  controlSessionId: string;
+  serverId: string | null | undefined;
+}>): SessionExecutionTargetV1 | null {
+  const snapshot = getVoiceSessionSnapshot();
+  const target = snapshot.recoveryTarget;
+  if (snapshot.adapterId !== input.adapterId || snapshot.sessionId !== input.controlSessionId
+    || !target || !input.serverId || !areServerProfileIdentifiersEquivalent(target.serverId, input.serverId)) return null;
+  return { serverId: target.serverId, machineId: target.machineId };
+}
+
 export function setVoiceSessionSnapshot(snapshot: VoiceSessionSnapshot, binding?: VoiceSessionBinding | null, context?: VoiceSessionConversationContext | null): void {
+  // Mounting the executable owner must not hide the first Start behind its initial idle snapshot.
+  if (runtimePreparation) return;
   const normalized = normalizeVoiceSessionSnapshot(snapshot);
   reconcileAttemptId(normalized, binding, context);
   useVoiceSessionStore.getState().setSnapshot(normalized);
+}
+
+/** Preparation is the beginning of this same attempt, before its lazy owner can publish. */
+export function beginVoiceSessionRuntimePreparation(snapshot: VoiceSessionSnapshot, context: VoiceSessionConversationContext | null): Readonly<{
+  adopt: (snapshot: VoiceSessionSnapshot) => void;
+  dispose: (failure?: VoiceSessionSnapshot) => void;
+}> {
+  const preparation = normalizeVoiceSessionSnapshot(snapshot);
+  runtimePreparation = preparation;
+  reconcileAttemptId(preparation, null, context);
+  useVoiceSessionStore.getState().setSnapshot(preparation);
+  return {
+    adopt: (snapshot: VoiceSessionSnapshot) => {
+      if (runtimePreparation !== preparation) return;
+      runtimePreparation = null;
+      const normalized = normalizeVoiceSessionSnapshot(snapshot);
+      reconcileAttemptId(normalized, null, context, normalized.adapterId === preparation.adapterId);
+      useVoiceSessionStore.getState().setSnapshot(normalized);
+    },
+    dispose: (failure?: VoiceSessionSnapshot) => {
+      if (runtimePreparation !== preparation) return;
+      runtimePreparation = null;
+      setVoiceSessionSnapshot(failure ?? DEFAULT_SNAPSHOT);
+    },
+  };
 }
 
 /** Only the canonical End command can annotate the existing active attempt; this never ends it. */
@@ -336,6 +409,11 @@ export function getVoiceSessionAttemptId(): string | null {
   return activeAttemptId;
 }
 
+/** One non-persisted read-back binding belongs to the existing live call. */
+export function getVoiceSessionSpokenActionConfirmation(): SpokenActionConfirmation | null {
+  return spokenActionConfirmation;
+}
+
 /** The existing attempt identity remains addressable through its terminal presentation. */
 export function getVoiceSessionPresentedAttemptId(): string | null {
   return presentedAttemptId;
@@ -345,6 +423,22 @@ export function getVoiceSessionPresentedBinding(): VoiceSessionBinding | null {
   return activeAttemptBinding;
 }
 
+/** Settings observes Start's retained refusal without acquiring another runtime or probe. */
+export function getVoiceSessionFailedAttempt(providerId: string, accountScope: ServerAccountScope | null): VoiceSessionSnapshot | null {
+  return canDismissVoiceSessionFailedAttempt(lastAttemptSnapshot)
+    && lastAttemptSnapshot.adapterId === providerId
+    && areServerAccountScopesEqual(activeAttemptConversationContext?.accountScope, accountScope)
+    ? lastAttemptSnapshot : null;
+}
+
+/** Read execution's ready fact only within the currently connected Account attempt. */
+export function getVoiceSessionActiveAgentRuntime(accountScope: ServerAccountScope | null): VoiceSessionSnapshot['agentRuntime'] {
+  const snapshot = getVoiceSessionSnapshot();
+  return snapshot.adapterId === 'local_conversation' && snapshot.status === 'connected'
+    && areServerAccountScopesEqual(activeAttemptConversationContext?.accountScope, accountScope)
+    ? snapshot.agentRuntime : undefined;
+}
+
 /** Default restart stays with the presented attempt; explicit Home/composer intents remain explicit. */
 export function getVoiceSessionRestartTarget(providerId: string, accountScope: ServerAccountScope | null): VoiceIdleTarget | null {
   const ended = endedAttempt;
@@ -352,9 +446,9 @@ export function getVoiceSessionRestartTarget(providerId: string, accountScope: S
   const adapterId = ended?.adapterId ?? (failed ? lastAttemptSnapshot.adapterId : null);
   const scope = ended?.accountScope ?? (failed ? activeAttemptConversationContext?.accountScope : null);
   if (adapterId !== providerId || !areServerAccountScopesEqual(scope, accountScope)) return null;
-  const target = ended ? ended.targetSessionAddress
+  const target = resolveRetainedVoiceTarget(ended ? ended.targetSessionAddress
     : activeAttemptBinding ? activeAttemptBinding.targetSessionAddress
-    : activeAttemptConversationContext?.targetSessionAddress ?? null;
+    : activeAttemptConversationContext?.targetSessionAddress ?? null);
   return target ? { kind: 'session', sessionAddress: target } : { kind: 'global' };
 }
 
@@ -387,6 +481,9 @@ export function subscribeToVoiceSessionSnapshot(listener: () => void): () => voi
 }
 
 export function resetVoiceSessionStoreForTests(): void {
+  runtimePreparation = null;
+  spokenActionConfirmation?.clear();
+  spokenActionConfirmation = null;
   cachedCanonicalSnapshot = DEFAULT_SNAPSHOT;
   attemptSequence = 0;
   activeAttemptId = null;

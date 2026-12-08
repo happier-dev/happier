@@ -1,12 +1,10 @@
 import {
-  MAX_TRIAGE_ROW_FACTS_V1,
   MAX_TRIAGE_ROW_FACT_VALUE_UTF8_BYTES_V1,
   projectTriageDisplayTextV1,
 } from '@happier-dev/triage-protocol/v1';
 
 import type {
   GithubTriageKindIdV1,
-  GithubTriageRowFactImportanceV1,
   GithubTriageRowFactV1,
 } from '../types.js';
 
@@ -21,12 +19,14 @@ import type {
  * inputs rather than collapsing both into a missing field.
  */
 
-export type GithubReviewDecisionV1 = 'approved' | 'changes-requested' | 'review-required';
+export const GITHUB_COMMENT_COUNT_FACT_ID_V1 = 'github/comments';
 
-export type GithubChecksRowStateV1 =
-  | Readonly<{ kind: 'allPassing' }>
-  | Readonly<{ kind: 'running' }>
-  | Readonly<{ kind: 'failing'; failingCount: number }>;
+export const GITHUB_REVIEW_DECISIONS_V1 = Object.freeze(['approved', 'changes-requested', 'review-required'] as const);
+export type GithubReviewDecisionV1 = (typeof GITHUB_REVIEW_DECISIONS_V1)[number];
+
+export type GithubChecksRowStateV1 = NonNullable<Extract<
+  import('../detail/contracts.js').GithubChecksResultV1, { kind: 'checks' }
+>['rowState']>;
 
 export type GithubRowFactsInputV1 = Readonly<{
   kindId: GithubTriageKindIdV1;
@@ -58,20 +58,6 @@ export type GithubRowFactsProjectionV1 = Readonly<{
   truncated: boolean;
 }>;
 
-/** Keep actionable facts ahead of labels, then other supplementary facts. */
-const IMPORTANCE_RANK: Readonly<Record<GithubTriageRowFactImportanceV1, number>> = Object.freeze({
-  primary: 0,
-  secondary: 1,
-  supplementary: 3,
-});
-
-function rowFactPriority(fact: GithubTriageRowFactV1): number {
-  // These values already travel as snapshot/observation metadata, unlike labels.
-  if (fact.id === 'github/author' || fact.id === 'github/updated') return 4;
-  if (fact.id === 'github/labels') return 2;
-  return IMPORTANCE_RANK[fact.importance];
-}
-
 /** Label names joined by `, `, first three, then `+N`. */
 export function formatGithubLabelSummary(labelNames: readonly string[]): string {
   const shown = labelNames.slice(0, 3).join(', ');
@@ -89,18 +75,18 @@ function reviewDecisionFact(decision: GithubReviewDecisionV1): GithubTriageRowFa
   return Object.freeze({
     id: 'github/review-decision',
     importance: 'primary',
-    value: Object.freeze({ kind: 'status', label, tone }),
+    value: Object.freeze({ kind: 'status', value: label, tone }),
   });
 }
 
 function checksFact(state: NonNullable<GithubRowFactsInputV1['checks']>): GithubTriageRowFactV1 {
   const value = state === 'unavailable'
-    ? ({ kind: 'status', label: 'Checks unavailable', tone: 'warning' } as const)
+    ? ({ kind: 'status', value: 'Checks unavailable', tone: 'warning' } as const)
     : state.kind === 'failing'
-    ? ({ kind: 'status', label: `${state.failingCount} failing`, tone: 'danger' } as const)
+    ? ({ kind: 'status', value: `${state.failingCount} failing`, tone: 'danger' } as const)
     : state.kind === 'running'
-      ? ({ kind: 'status', label: 'Running', tone: 'info' } as const)
-      : ({ kind: 'status', label: 'All passing', tone: 'success' } as const);
+      ? ({ kind: 'status', value: 'Running', tone: 'info' } as const)
+      : ({ kind: 'status', value: 'All passing', tone: 'success' } as const);
   return Object.freeze({
     id: 'github/checks',
     importance: 'primary',
@@ -143,7 +129,7 @@ function mergeabilityFact(
   return Object.freeze({
     id: 'github/mergeability',
     importance: 'secondary',
-    value: Object.freeze({ kind: 'status', label, tone }),
+    value: Object.freeze({ kind: 'status', value: label, tone }),
   });
 }
 
@@ -153,18 +139,14 @@ export function buildGithubRowFacts(input: GithubRowFactsInputV1): GithubRowFact
 
   const push = (fact: GithubTriageRowFactV1): void => {
     if (fact.value.kind === 'text' || fact.value.kind === 'actor' || fact.value.kind === 'status') {
-      const raw = fact.value.kind === 'text' ? fact.value.text : fact.value.label;
+      const raw = fact.value.value;
       const bounded = projectTriageDisplayTextV1(raw, MAX_TRIAGE_ROW_FACT_VALUE_UTF8_BYTES_V1);
       if (bounded.truncated) {
         truncated = true;
-        const rebound: GithubTriageRowFactV1 = fact.value.kind === 'text'
-          ? { ...fact, value: Object.freeze({ kind: 'text', text: bounded.value }) }
-          : fact.value.kind === 'actor'
-            ? { ...fact, value: Object.freeze({ kind: 'actor', label: bounded.value }) }
-            : {
-              ...fact,
-              value: Object.freeze({ kind: 'status', label: bounded.value, tone: fact.value.tone }),
-            };
+        const rebound: GithubTriageRowFactV1 = {
+          ...fact,
+          value: Object.freeze({ ...fact.value, value: bounded.value }),
+        };
         facts.push(Object.freeze(rebound));
         return;
       }
@@ -175,18 +157,18 @@ export function buildGithubRowFacts(input: GithubRowFactsInputV1): GithubRowFact
   push({
     id: 'github/number',
     importance: 'primary',
-    value: Object.freeze({ kind: 'text', text: `#${input.number}` }),
+    value: Object.freeze({ kind: 'text', value: `#${input.number}` }),
   });
   push({
     id: 'github/repository',
     importance: 'primary',
-    value: Object.freeze({ kind: 'text', text: input.repositoryLabel }),
+    value: Object.freeze({ kind: 'text', value: input.repositoryLabel }),
   });
   if (input.authorLogin !== null) {
     push({
       id: 'github/author',
       importance: 'secondary',
-      value: Object.freeze({ kind: 'actor', label: input.authorLogin }),
+      value: Object.freeze({ kind: 'actor', value: input.authorLogin }),
     });
   }
   push({
@@ -196,7 +178,7 @@ export function buildGithubRowFacts(input: GithubRowFactsInputV1): GithubRowFact
   });
   if (input.commentCount !== null) {
     push({
-      id: 'github/comments',
+      id: GITHUB_COMMENT_COUNT_FACT_ID_V1,
       importance: 'supplementary',
       value: Object.freeze({ kind: 'number', value: input.commentCount, format: 'compact' }),
     });
@@ -212,7 +194,7 @@ export function buildGithubRowFacts(input: GithubRowFactsInputV1): GithubRowFact
     push({
       id: 'github/labels',
       importance: 'supplementary',
-      value: Object.freeze({ kind: 'text', text: formatGithubLabelSummary(input.labelNames) }),
+      value: Object.freeze({ kind: 'text', value: formatGithubLabelSummary(input.labelNames) }),
     });
   }
   if (input.kindId === 'pull-request') {
@@ -231,27 +213,17 @@ export function buildGithubRowFacts(input: GithubRowFactsInputV1): GithubRowFact
       });
     } else if (input.additionsDeletions !== null) {
       const { additions, deletions } = input.additionsDeletions;
+      // TriageRowFactValueV1Schema has text/scalar-number arms, not a diff-stat pair.
+      // Keep both exact counts in this locale-neutral observation text, including zero.
+      // UI detail/Files render through public plugin-ui DiffStat/formatHappierDiffStat;
+      // their locale-aware presentation must not be persisted into this source fact.
       push({
         id: 'github/additions-deletions',
         importance: 'supplementary',
-        value: Object.freeze({ kind: 'text', text: `+${additions} −${deletions}` }),
+        value: Object.freeze({ kind: 'text', value: `+${additions} −${deletions}` }),
       });
     }
   }
 
-  if (facts.length > MAX_TRIAGE_ROW_FACTS_V1) {
-    // The published fact count is small, so WHICH facts survive is the whole product
-    // decision. Emission order is the table's reading order, not an importance order,
-    // so a positional slice would drop a pull request's review decision and checks.
-    // Labels are the issue's Signal: retain them before author/update facts whose
-    // values already travel as snapshot/observation metadata. Their presentation
-    // importance remains supplementary; selection must not erase the only signal.
-    const ranked = [...facts].sort((left, right) =>
-      rowFactPriority(left) - rowFactPriority(right));
-    return Object.freeze({
-      rowFacts: Object.freeze(ranked.slice(0, MAX_TRIAGE_ROW_FACTS_V1)),
-      truncated: true,
-    });
-  }
   return Object.freeze({ rowFacts: Object.freeze(facts), truncated });
 }

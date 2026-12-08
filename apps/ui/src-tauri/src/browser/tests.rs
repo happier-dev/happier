@@ -4,7 +4,7 @@ use super::platform::{
 };
 use super::types::{
     DesktopBrowserAvailability, DesktopBrowserBoundsPayload, DesktopBrowserBoundsRect,
-    DesktopBrowserCaptureClipRect, DesktopBrowserCaptureErrorCode,
+    DesktopBrowserCaptureErrorCode,
     DesktopBrowserCaptureRecordingFrameRequest, DesktopBrowserCaptureSnapshotRequest,
     DesktopBrowserCapturedSnapshot, DesktopBrowserDisabledReason,
     DesktopBrowserDispatchNavigationRequest, DesktopBrowserEvalScriptRequest,
@@ -26,6 +26,8 @@ use std::sync::{Arc, Mutex};
 
 const DESKTOP_BROWSER_COMMANDS: &[&str] = &[
     "desktop_browser_get_availability",
+    "desktop_browser_apply_login_cookies",
+    "desktop_browser_get_native_passkey_availability",
     "desktop_browser_open_view",
     "desktop_browser_navigate",
     "desktop_browser_set_bounds",
@@ -85,6 +87,7 @@ fn open_request(view_id: &str, profile_id: &str, url: &str) -> DesktopBrowserOpe
         view_id: view_id.to_string(),
         profile_id: profile_id.to_string(),
         url: url.to_string(),
+        local_preview: false,
         diagnostics_init_script: None,
     }
 }
@@ -137,52 +140,13 @@ fn capture_request(
         view_id: view_id.to_string(),
         navigation_generation,
         capture_request_id: "capture_request_1".to_string(),
-        clip: None,
     }
-}
-
-/// Encodes a deterministic 8-bit RGBA PNG where pixel (x,y) carries `R = x`, `G = y`, `B = 0`,
-/// `A = 255`, so a crop test can assert the cropped pixels came from the requested sub-rectangle.
-fn encode_test_rgba_png(width: u32, height: u32) -> String {
-    use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
-    let mut rgba = vec![0u8; (width * height * 4) as usize];
-    for y in 0..height {
-        for x in 0..width {
-            let i = ((y * width + x) * 4) as usize;
-            rgba[i] = x as u8;
-            rgba[i + 1] = y as u8;
-            rgba[i + 2] = 0;
-            rgba[i + 3] = 255;
-        }
-    }
-    let mut bytes = Vec::new();
-    {
-        let mut encoder = png::Encoder::new(&mut bytes, width, height);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        let mut writer = encoder.write_header().expect("png header");
-        writer.write_image_data(&rgba).expect("png data");
-    }
-    BASE64_STANDARD.encode(&bytes)
-}
-
-/// Decodes a base64 PNG into (width, height, rgba8) for crop assertions.
-fn decode_rgba_png(bytes_base64: &str) -> (u32, u32, Vec<u8>) {
-    use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
-    let raw = BASE64_STANDARD.decode(bytes_base64).expect("base64");
-    let decoder = png::Decoder::new(raw.as_slice());
-    let mut reader = decoder.read_info().expect("png info");
-    let mut buffer = vec![0u8; reader.output_buffer_size()];
-    let info = reader.next_frame(&mut buffer).expect("png frame");
-    buffer.truncate(info.buffer_size());
-    (info.width, info.height, buffer)
 }
 
 fn recording_frame_request(
     view_id: &str,
     navigation_generation: u64,
     output_path: &str,
-    max_bytes: usize,
 ) -> DesktopBrowserCaptureRecordingFrameRequest {
     DesktopBrowserCaptureRecordingFrameRequest {
         browser_session_id: "browser_session_1".to_string(),
@@ -190,7 +154,6 @@ fn recording_frame_request(
         navigation_generation,
         capture_request_id: "capture_request_1".to_string(),
         output_path: output_path.to_string(),
-        max_bytes,
     }
 }
 
@@ -286,6 +249,7 @@ fn assert_native_child_view_available(
 
 #[derive(Clone, Debug, PartialEq)]
 enum FakeWebViewEvent {
+    Cookie { view_id: String, cookie: serde_json::Value },
     Created {
         view_id: String,
         profile_dir: PathBuf,
@@ -352,6 +316,7 @@ struct FakeWebViewHost {
     capture_result: Arc<Mutex<Result<DesktopBrowserCapturedSnapshot, String>>>,
     on_capture: Option<Arc<dyn Fn() + Send + Sync>>,
     deferred_capture: Option<Arc<Mutex<Option<super::NativeSnapshotCompletion>>>>,
+    cookie_completion: Arc<Mutex<Option<super::login_cookies::CookieCompletion>>>,
     privacy_result: Arc<Mutex<String>>,
     on_privacy_probe: Option<Arc<dyn Fn() + Send + Sync>>,
     deferred_privacy: Option<Arc<Mutex<Option<super::NativeScriptCompletion>>>>,
@@ -378,11 +343,13 @@ impl FakeWebViewHost {
                 mime_type: "image/png".to_string(),
                 width: 4,
                 height: 3,
+                scale_factor: 2.0,
                 size_bytes: 4,
                 bytes_base64: "AQIDBA==".to_string(),
             }))),
             on_capture: None,
             deferred_capture: None,
+            cookie_completion: Arc::new(Mutex::new(None)),
             privacy_result: Arc::new(Mutex::new("false".to_string())),
             on_privacy_probe: None,
             deferred_privacy: None,
@@ -485,6 +452,7 @@ impl DesktopBrowserWebViewHost for FakeWebViewHost {
             capture_result: self.capture_result.clone(),
             on_capture: self.on_capture.clone(),
             deferred_capture: self.deferred_capture.clone(),
+            cookie_completion: self.cookie_completion.clone(),
             privacy_result: self.privacy_result.clone(),
             on_privacy_probe: self.on_privacy_probe.clone(),
             deferred_privacy: self.deferred_privacy.clone(),
@@ -508,6 +476,7 @@ struct FakeWebViewHandle {
     capture_result: Arc<Mutex<Result<DesktopBrowserCapturedSnapshot, String>>>,
     on_capture: Option<Arc<dyn Fn() + Send + Sync>>,
     deferred_capture: Option<Arc<Mutex<Option<super::NativeSnapshotCompletion>>>>,
+    cookie_completion: Arc<Mutex<Option<super::login_cookies::CookieCompletion>>>,
     privacy_result: Arc<Mutex<String>>,
     on_privacy_probe: Option<Arc<dyn Fn() + Send + Sync>>,
     deferred_privacy: Option<Arc<Mutex<Option<super::NativeScriptCompletion>>>>,
@@ -515,6 +484,19 @@ struct FakeWebViewHandle {
 }
 
 impl DesktopBrowserWebViewHandle for FakeWebViewHandle {
+    fn login_cookies_available(&self) -> Result<(), super::login_cookies::LoginImportCode> { Ok(()) }
+
+    fn set_login_cookie(&self, cookie: &super::login_cookies::LoginCookie, completion: super::login_cookies::CookieCompletion) -> Result<(), super::login_cookies::LoginImportCode> {
+        self.log.push(FakeWebViewEvent::Cookie { view_id: self.view_id.clone(), cookie: serde_json::to_value(cookie).unwrap() });
+        if cookie.name == "pending" {
+            *self.cookie_completion.lock().unwrap() = Some(completion);
+            return Ok(());
+        }
+        if cookie.name == "unknown" { return Ok(()); }
+        completion(if cookie.name == "refused" { Err(super::login_cookies::LoginImportCode::ImportFailed) } else { Ok(()) });
+        Ok(())
+    }
+
     fn current_url(&self) -> Result<Option<String>, String> {
         Ok(self.current_url_override.lock().unwrap().clone())
     }
@@ -897,34 +879,26 @@ fn native_state_does_not_call_host_for_unavailable_platform_strategy() {
 
 #[test]
 fn desktop_browser_commands_have_generated_tauri_acl_permissions() {
+    // Inspect the ACL manifest consumed by this build. The generator's ignored source
+    // TOMLs can disappear when a development checkout is synchronized after compilation.
+    let manifests: Value = serde_json::from_str(include_str!(concat!(
+        env!("OUT_DIR"),
+        "/acl-manifests.json"
+    )))
+    .expect("build ACL manifest should be valid JSON");
+    let permissions = &manifests["__app-acl__"]["permissions"];
     for command in DESKTOP_BROWSER_COMMANDS {
-        let path = manifest_dir()
-            .join("permissions")
-            .join("autogenerated")
-            .join(format!("{command}.toml"));
-        let raw = fs::read_to_string(&path)
-            .unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()));
-
-        assert!(
-            raw.contains(&format!(
-                "identifier = \"{}\"",
-                permission_name_for_command(command)
-            )),
-            "{} should declare allow permission",
-            path.display(),
-        );
-        assert!(
-            raw.contains(&format!("commands.allow = [\"{command}\"]")),
-            "{} should allow the command",
-            path.display(),
-        );
+        let identifier = permission_name_for_command(command);
+        let permission = &permissions[&identifier];
+        assert_eq!(permission["identifier"], identifier);
+        assert_eq!(permission["commands"]["allow"], serde_json::json!([command]));
     }
 }
 
 #[test]
-fn default_capability_allows_desktop_browser_bridge_commands_for_main_window() {
+fn default_capability_allows_desktop_browser_bridge_commands_for_app_windows() {
     let default_capability = read_capability_file("default.json");
-    assert_eq!(default_capability["windows"], serde_json::json!(["main"]));
+    assert_eq!(default_capability["windows"], serde_json::json!(["main", "destination_*"]));
 
     let permissions = default_capability["permissions"]
         .as_array()
@@ -935,18 +909,6 @@ fn default_capability_allows_desktop_browser_bridge_commands_for_main_window() {
         assert!(
             permissions.contains(&Value::String(permission.clone())),
             "default capability should include {permission}",
-        );
-    }
-}
-
-#[test]
-fn build_manifest_generates_acl_permissions_for_registered_desktop_browser_commands() {
-    let build_rs = read_manifest_file("build.rs");
-
-    for command in DESKTOP_BROWSER_COMMANDS {
-        assert!(
-            build_rs.contains(&format!("\"{command}\"")),
-            "build.rs APP_TAURI_COMMANDS should include {command}",
         );
     }
 }
@@ -1154,6 +1116,7 @@ fn native_state_toggles_pointer_passthrough_for_existing_view() {
             .open_view(open_request("view_1", "profile_1", "https://example.test"))
             .ok
     );
+    assert!(state.set_bounds(bounds_request("view_1", true)).ok);
 
     assert!(
         state
@@ -1174,6 +1137,32 @@ fn native_state_toggles_pointer_passthrough_for_existing_view() {
     assert!(events.contains(&FakeWebViewEvent::PointerPassthrough {
         view_id: "view_1".to_string(),
         ignore: false,
+    }));
+}
+
+#[test]
+fn native_state_pointer_restore_cannot_show_a_hidden_guest() {
+    let temp_dir = tempfile::tempdir().expect("tempdir");
+    let host = FakeWebViewHost::new(false);
+    let state = DesktopBrowserState::for_test(
+        available_test_availability(), temp_dir.path().to_path_buf(), Box::new(host.clone()),
+    );
+    assert!(state.open_view(open_request("view_1", "profile_1", "https://example.test")).ok);
+    assert!(state.set_pointer_passthrough(passthrough_request("view_1", false)).ok);
+    assert_eq!(host.log.events().last(), Some(&FakeWebViewEvent::PointerPassthrough {
+        view_id: "view_1".to_string(), ignore: true,
+    }));
+    assert!(state.set_bounds(bounds_request("view_1", false)).ok);
+    assert!(state.set_pointer_passthrough(passthrough_request("view_1", true)).ok);
+    assert!(state.set_pointer_passthrough(passthrough_request("view_1", false)).ok);
+    assert_eq!(host.log.events().last(), Some(&FakeWebViewEvent::PointerPassthrough {
+        view_id: "view_1".to_string(), ignore: true,
+    }));
+    assert!(state.set_bounds(bounds_request("view_1", true)).ok);
+    assert!(state.set_pointer_passthrough(passthrough_request("view_1", true)).ok);
+    assert!(state.set_bounds(bounds_request("view_1", true)).ok);
+    assert_eq!(host.log.events().last(), Some(&FakeWebViewEvent::Bounds {
+        view_id: "view_1".to_string(), rect: bounds_request("view_1", true).rect, visible: false,
     }));
 }
 
@@ -1445,6 +1434,59 @@ fn native_page_info_publishes_only_changed_facts() {
         );
     }
     assert_eq!(events.lock().unwrap().len(), 0);
+    let first_url = state
+        .get_page_info(view_request("view_1"))
+        .page_info
+        .unwrap()
+        .current_url
+        .unwrap();
+    let mut next_url = url::Url::parse(&first_url).unwrap();
+    next_url.set_path("/next");
+    let next_url = next_url.to_string();
+    assert!(state.navigate(navigate_request("view_1", &next_url)).ok);
+    // Observe the pushed facts before any explicit page-info read can refresh them.
+    let publication = serde_json::to_value(events.lock().unwrap().last().unwrap()).unwrap();
+    assert_eq!(publication["pageInfo"]["currentUrl"], next_url);
+    assert_eq!(
+        publication["pageInfo"]["title"],
+        format!("Loaded {next_url}")
+    );
+    assert_eq!(publication["pageInfo"]["canGoBack"], true);
+    assert_eq!(publication["pageInfo"]["canGoForward"], false);
+    for (kind, expected_url, back, forward) in [
+        (
+            DesktopBrowserNavigationDispatchKind::GoBack,
+            &first_url,
+            false,
+            true,
+        ),
+        (
+            DesktopBrowserNavigationDispatchKind::GoForward,
+            &next_url,
+            true,
+            false,
+        ),
+    ] {
+        events.lock().unwrap().clear();
+        assert!(
+            state
+                .dispatch_view_navigation(dispatch_navigation_request("view_1", kind))
+                .ok
+        );
+        let publication = serde_json::to_value(events.lock().unwrap().last().unwrap()).unwrap();
+        assert_eq!(publication["pageInfo"]["currentUrl"], *expected_url);
+        assert_eq!(publication["pageInfo"]["canGoBack"], back);
+        assert_eq!(publication["pageInfo"]["canGoForward"], forward);
+    }
+    let navigation_generation = serde_json::to_value(events.lock().unwrap().last().unwrap())
+        .unwrap()["navigationGeneration"]
+        .clone();
+    events.lock().unwrap().clear();
+    for _ in 0..30 {
+        sink.record_title(format!("Loaded {next_url}"));
+        sink.record_page_load(DesktopBrowserPageLoadEvent::Finished, next_url.clone());
+    }
+    assert_eq!(events.lock().unwrap().len(), 0);
     *host.current_url_override.lock().unwrap() =
         Some("https://example.test/same-document".to_string());
     sink.record_title("Changed title".to_string());
@@ -1452,7 +1494,7 @@ fn native_page_info_publishes_only_changed_facts() {
     let publication = serde_json::to_value(&events.lock().unwrap()[0]).unwrap();
     assert_eq!(publication["kind"], "pageInfoChanged");
     assert_eq!(publication["lifecycleChanged"], false);
-    assert_eq!(publication["navigationGeneration"], 0);
+    assert_eq!(publication["navigationGeneration"], navigation_generation);
     assert_eq!(publication["pageInfo"]["title"], "Changed title");
     events.lock().unwrap().clear();
     host.diagnostics_by_view_id
@@ -1478,6 +1520,92 @@ fn native_page_info_publishes_only_changed_facts() {
         publication["pageInfo"]["currentUrl"],
         "https://example.test/same-document"
     );
+}
+
+#[test]
+fn native_preview_proxy_http_failure_is_a_load_failure_not_a_finished_document() {
+    let temp_dir = tempfile::tempdir().expect("tempdir");
+    let host = FakeWebViewHost::new(false);
+    let state = DesktopBrowserState::for_test(
+        available_test_availability(), temp_dir.path().to_path_buf(), Box::new(host.clone()),
+    );
+    let marker = vec![("X-Happier-Preview-Transport-Unavailable".to_string(), "1".to_string())];
+    for local_preview in [false, true] {
+        let request = DesktopBrowserOpenViewRequest {
+            local_preview, ..open_request("view_1", "profile_1", "https://example.test")
+        };
+        assert!(state.open_view(request).ok);
+        let sink = host.page_info_by_view_id.lock().unwrap().get("view_1").unwrap().clone();
+        assert!(sink.allow_navigation_response(503, &[]));
+        assert!(sink.allow_navigation_response(200, &marker));
+        assert_eq!(sink.allow_navigation_response(503, &marker), !local_preview);
+        let page = state.get_page_info(view_request("view_1")).page_info.unwrap();
+        assert_eq!(page.loading_state, if local_preview { DesktopBrowserViewLoadingState::Failed } else { DesktopBrowserViewLoadingState::Finished });
+        if local_preview {
+            assert_eq!(page.last_error.unwrap().reason, "webview_load_failed");
+        }
+        assert!(state.close_view(view_request("view_1")).ok);
+    }
+}
+
+#[test]
+fn native_load_failure_publishes_once_and_recovers_on_navigation() {
+    let temp_dir = tempfile::tempdir().expect("tempdir");
+    let host = FakeWebViewHost::new(false);
+    let state = DesktopBrowserState::for_test(
+        available_test_availability(),
+        temp_dir.path().to_path_buf(),
+        Box::new(host.clone()),
+    );
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let observed = events.clone();
+    state.inner.lock().unwrap().event_senders.insert(
+        super::view_key("browser_session_1", "view_1"),
+        super::DesktopBrowserEventSender(Arc::new(move |event| {
+            observed.lock().unwrap().push(event);
+        })),
+    );
+    assert!(state
+        .open_view(open_request("view_1", "profile_1", "https://example.test"))
+        .ok);
+    let sink = host
+        .page_info_by_view_id
+        .lock()
+        .unwrap()
+        .get("view_1")
+        .unwrap()
+        .clone();
+    sink.record_requested_navigation("https://example.test/next".to_string());
+    events.lock().unwrap().clear();
+    for _ in 0..30 {
+        sink.record_load_failure();
+    }
+    let publications = events.lock().unwrap();
+    assert_eq!(publications.len(), 1);
+    let publication = serde_json::to_value(&publications[0]).unwrap();
+    assert_eq!(publication["pageInfo"]["loadingState"], "failed");
+    assert_eq!(
+        publication["pageInfo"]["lastError"]["reason"],
+        "webview_load_failed"
+    );
+    assert_eq!(
+        publication["pageInfo"]["lastError"]["url"],
+        "https://example.test/next"
+    );
+    assert_eq!(publication["pageInfo"]["currentUrl"], "https://example.test");
+    drop(publications);
+    assert!(state
+        .navigate(navigate_request("view_1", "https://example.test/next"))
+        .ok);
+    let recovered = state
+        .get_page_info(view_request("view_1"))
+        .page_info
+        .unwrap();
+    assert_eq!(
+        recovered.loading_state,
+        DesktopBrowserViewLoadingState::Finished
+    );
+    assert!(recovered.last_error.is_none());
 }
 
 #[test]
@@ -1563,6 +1691,7 @@ fn native_state_captures_snapshot_for_matching_view_generation() {
     assert_eq!(snapshot.mime_type, "image/png");
     assert_eq!(snapshot.width, 4);
     assert_eq!(snapshot.height, 3);
+    assert_eq!(snapshot.scale_factor, 2.0);
     assert_eq!(snapshot.size_bytes, 4);
     assert_eq!(snapshot.bytes_base64, "AQIDBA==");
     assert!(result.error_code.is_none());
@@ -1607,7 +1736,6 @@ fn native_state_refuses_sensitive_or_unknown_source_privacy_before_pixels() {
             "view_1",
             0,
             "recordings/private.png",
-            16_000_000,
         ));
         assert!(
             !recording.ok,
@@ -1662,127 +1790,6 @@ fn native_state_rejects_navigation_during_source_privacy_probe_before_pixels() {
 }
 
 #[test]
-fn native_state_crops_capture_snapshot_to_union_of_targets_clip() {
-    // ANNO-3: a clip (the union-of-targets device-pixel rect resolved by the in-app editor) must
-    // crop the captured media to that sub-rectangle — never return the full frame. Mirrors the
-    // `resolveAnnotationCropClip` devicePageRect contract: device px, clamped to the buffer bounds.
-    let temp_dir = tempfile::tempdir().expect("tempdir");
-    let host = FakeWebViewHost::new(false);
-    // Replace the fake's placeholder bytes with a real 8x6 RGBA PNG so the crop can decode it.
-    *host.capture_result.lock().expect("capture lock") = Ok(DesktopBrowserCapturedSnapshot {
-        browser_session_id: "native_placeholder".to_string(),
-        view_id: "native_placeholder".to_string(),
-        navigation_generation: 999,
-        capture_request_id: "native_placeholder".to_string(),
-        captured_at_ms: 123_456,
-        mime_type: "image/png".to_string(),
-        width: 8,
-        height: 6,
-        size_bytes: 1,
-        bytes_base64: encode_test_rgba_png(8, 6),
-    });
-    let state = DesktopBrowserState::for_test(
-        DesktopBrowserAvailability::available(
-            DesktopBrowserPlatform::MacOs,
-            DesktopBrowserPrimitive::MacOsNsViewWebKit,
-            DesktopBrowserSupport {
-                navigation: true,
-                page_info_diagnostics: true,
-                capture: true,
-                ..DesktopBrowserSupport::default()
-            },
-        ),
-        temp_dir.path().to_path_buf(),
-        Box::new(host.clone()),
-    );
-    assert!(
-        state
-            .open_view(open_request("view_1", "profile_1", "https://example.test"))
-            .ok
-    );
-
-    // Union-of-targets clip: x=2,y=1,w=3,h=2 (device px).
-    let mut request = capture_request("view_1", 0);
-    request.clip = Some(DesktopBrowserCaptureClipRect {
-        x: 2,
-        y: 1,
-        width: 3,
-        height: 2,
-    });
-    let result = state.capture_snapshot(request);
-
-    assert!(result.ok);
-    let snapshot = result.snapshot.expect("snapshot present");
-    // Media dimensions match the CROP, not the 8x6 page.
-    assert_eq!(snapshot.width, 3);
-    assert_eq!(snapshot.height, 2);
-    assert!(snapshot.size_bytes > 0);
-
-    // The cropped pixels came from the requested sub-rectangle: top-left pixel of the crop is the
-    // source pixel at (x=2, y=1) which the test encoder colored R=2, G=1.
-    let (cw, ch, rgba) = decode_rgba_png(&snapshot.bytes_base64);
-    assert_eq!((cw, ch), (3, 2));
-    assert_eq!(rgba[0], 2, "crop top-left R == source x origin");
-    assert_eq!(rgba[1], 1, "crop top-left G == source y origin");
-    // Bottom-right pixel of the crop is source (x=4, y=2): R=4, G=2.
-    let last = (((ch - 1) * cw + (cw - 1)) * 4) as usize;
-    assert_eq!(rgba[last], 4);
-    assert_eq!(rgba[last + 1], 2);
-}
-
-#[test]
-fn native_state_clamps_capture_snapshot_clip_to_buffer_bounds() {
-    // An oversized / off-origin clip is clamped to the captured buffer rather than reading outside it.
-    let temp_dir = tempfile::tempdir().expect("tempdir");
-    let host = FakeWebViewHost::new(false);
-    *host.capture_result.lock().expect("capture lock") = Ok(DesktopBrowserCapturedSnapshot {
-        browser_session_id: "native_placeholder".to_string(),
-        view_id: "native_placeholder".to_string(),
-        navigation_generation: 999,
-        capture_request_id: "native_placeholder".to_string(),
-        captured_at_ms: 123_456,
-        mime_type: "image/png".to_string(),
-        width: 8,
-        height: 6,
-        size_bytes: 1,
-        bytes_base64: encode_test_rgba_png(8, 6),
-    });
-    let state = DesktopBrowserState::for_test(
-        DesktopBrowserAvailability::available(
-            DesktopBrowserPlatform::MacOs,
-            DesktopBrowserPrimitive::MacOsNsViewWebKit,
-            DesktopBrowserSupport {
-                navigation: true,
-                page_info_diagnostics: true,
-                capture: true,
-                ..DesktopBrowserSupport::default()
-            },
-        ),
-        temp_dir.path().to_path_buf(),
-        Box::new(host.clone()),
-    );
-    assert!(
-        state
-            .open_view(open_request("view_1", "profile_1", "https://example.test"))
-            .ok
-    );
-
-    let mut request = capture_request("view_1", 0);
-    request.clip = Some(DesktopBrowserCaptureClipRect {
-        x: 6,
-        y: 4,
-        width: 100,
-        height: 100,
-    });
-    let result = state.capture_snapshot(request);
-    assert!(result.ok);
-    let snapshot = result.snapshot.expect("snapshot present");
-    // Clamped to the remaining 2x2 region (8-6, 6-4).
-    assert_eq!(snapshot.width, 2);
-    assert_eq!(snapshot.height, 2);
-}
-
-#[test]
 fn native_state_writes_recording_frame_reference_only() {
     let temp_dir = tempfile::tempdir().expect("tempdir");
     let output_path = "recordings/frame_1.png";
@@ -1818,7 +1825,6 @@ fn native_state_writes_recording_frame_reference_only() {
         "view_1",
         0,
         output_path,
-        16_000_000,
     ));
 
     assert!(result.ok);
@@ -1909,49 +1915,6 @@ fn recording_frame_writer_writes_valid_relative_artifacts_inside_recording_root(
 }
 
 #[test]
-fn native_state_rejects_recording_frame_over_byte_cap() {
-    let temp_dir = tempfile::tempdir().expect("tempdir");
-    let output_path = "frame_oversized.png";
-    let expected_output_path = temp_dir
-        .path()
-        .join(".happier")
-        .join("tmp")
-        .join("browser-recordings")
-        .join(output_path);
-    let host = FakeWebViewHost::new(false);
-    let state = DesktopBrowserState::for_test(
-        DesktopBrowserAvailability::available(
-            DesktopBrowserPlatform::MacOs,
-            DesktopBrowserPrimitive::MacOsNsViewWebKit,
-            DesktopBrowserSupport {
-                navigation: true,
-                capture: true,
-                ..DesktopBrowserSupport::default()
-            },
-        ),
-        temp_dir.path().to_path_buf(),
-        Box::new(host.clone()),
-    );
-    assert!(
-        state
-            .open_view(open_request("view_1", "profile_1", "https://example.test"))
-            .ok
-    );
-
-    // The fake capture yields a 4-byte frame; a 3-byte cap must reject without writing the file.
-    let result =
-        state.capture_recording_frame(recording_frame_request("view_1", 0, output_path, 3));
-
-    assert!(!result.ok);
-    assert_eq!(
-        result.error_code,
-        Some(DesktopBrowserCaptureErrorCode::CaptureTooLarge)
-    );
-    assert!(result.frame.is_none());
-    assert!(!expected_output_path.exists());
-}
-
-#[test]
 fn native_state_rejects_recording_frame_when_capture_unsupported() {
     let temp_dir = tempfile::tempdir().expect("tempdir");
     let output_path = "frame_unsupported.png";
@@ -1980,7 +1943,6 @@ fn native_state_rejects_recording_frame_when_capture_unsupported() {
         "view_1",
         0,
         output_path,
-        16_000_000,
     ));
 
     assert!(!result.ok);
@@ -2527,6 +2489,7 @@ fn native_state_caps_buffered_diagnostics_by_dropping_oldest() {
         super::DESKTOP_BROWSER_DIAGNOSTICS_BUFFER_CAP
     );
     // The oldest 5 were dropped; the buffer retains the most recent cap entries in order.
+    assert_eq!(serde_json::to_value(&drained).unwrap()["droppedMessageCount"], 5);
     assert_eq!(drained.messages.first().map(String::as_str), Some("msg-5"));
     assert_eq!(
         drained.messages.last().map(String::as_str),
@@ -2575,6 +2538,14 @@ fn native_state_caps_buffered_diagnostics_by_aggregate_bytes() {
     // The count cap was never the binding constraint: far fewer than the count cap survive once the
     // byte budget evicts the oldest envelopes.
     assert!(drained.messages.len() < posts);
+    assert_eq!(
+        serde_json::to_value(&drained).unwrap()["droppedMessageCount"],
+        posts - drained.messages.len()
+    );
+    host.simulate_diagnostics_post("view_1", &envelope);
+    let next = state.drain_diagnostics(view_request("view_1"));
+    assert_eq!(next.messages.len(), 1);
+    assert_eq!(serde_json::to_value(next).unwrap()["droppedMessageCount"], 0);
 }
 
 #[test]
@@ -2585,6 +2556,14 @@ fn native_state_drops_oversized_diagnostics_envelope() {
         available_test_availability(),
         temp_dir.path().to_path_buf(),
         Box::new(host.clone()),
+    );
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let observed = events.clone();
+    state.inner.lock().unwrap().event_senders.insert(
+        super::view_key("browser_session_1", "view_1"),
+        super::DesktopBrowserEventSender(Arc::new(move |event| {
+            observed.lock().unwrap().push(event);
+        })),
     );
 
     assert!(
@@ -2601,16 +2580,24 @@ fn native_state_drops_oversized_diagnostics_envelope() {
     // A single multi-MB envelope exceeds the per-message ceiling and is dropped outright so it can
     // never evict the rest of the buffer or pin unbounded heap.
     let oversized = "b".repeat(super::DESKTOP_BROWSER_DIAGNOSTICS_MAX_MESSAGE_BYTES + 1);
+    events.lock().unwrap().clear();
     host.simulate_diagnostics_post("view_1", &oversized);
+    assert!(matches!(
+        events.lock().unwrap().as_slice(),
+        [super::DesktopBrowserViewEvent::DiagnosticsAvailable { .. }]
+    ));
     host.simulate_diagnostics_post("view_1", "{\"kept\":true}");
 
     let drained = state.drain_diagnostics(view_request("view_1"));
     assert!(drained.ok);
     assert_eq!(drained.messages.len(), 1);
+    assert_eq!(serde_json::to_value(&drained).unwrap()["droppedMessageCount"], 1);
     assert_eq!(
         drained.messages.first().map(String::as_str),
         Some("{\"kept\":true}")
     );
+    let next = state.drain_diagnostics(view_request("view_1"));
+    assert_eq!(serde_json::to_value(&next).unwrap()["droppedMessageCount"], 0);
 }
 
 #[test]
@@ -2936,7 +2923,7 @@ fn native_state_pending_source_privacy_cannot_admit_reopened_view_pixels() {
     completion("false".to_string());
     let capture = tauri::async_runtime::block_on(super::await_native_capture(Ok(receiver)));
     let result = state.finish_view_recording_frame(
-        recording_frame_request("view_1", 0, "recordings/replaced.png", 16_000_000),
+        recording_frame_request("view_1", 0, "recordings/replaced.png"),
         capture,
     );
     assert!(
@@ -3006,4 +2993,244 @@ fn native_snapshot_completion_cannot_survive_source_replacement() {
         );
         assert!(result.snapshot.is_none());
     }
+}
+
+#[test]
+fn native_login_cookie_import_keeps_attributes_partial_results_and_exact_destination() {
+    use super::login_cookies::{CookieApplyRequest, CookieApplyResult};
+    let host = FakeWebViewHost::new(false);
+    let log = host.log.clone();
+    let root = tempfile::tempdir().unwrap();
+    let state = DesktopBrowserState::for_test(
+        available_test_availability(),
+        root.path().to_path_buf(),
+        Box::new(host),
+    );
+    assert!(
+        state
+            .open_view(open_request("view_1", "selected", "https://example.test"))
+            .ok
+    );
+    assert!(
+        state
+            .open_view(open_request("view_2", "other", "https://example.test"))
+            .ok
+    );
+    let operand = serde_json::json!({"browserSessionId":"browser_session_1", "viewId":"view_1", "profileId":"selected", "cookies":[
+        {"name":"session", "value":"private-cookie-sentinel", "domain":".example.test", "path":"/account", "secure":true, "httpOnly":true, "sameSite":"Strict", "expires":2000000000.0},
+        {"name":"refused", "value":"private-cookie-sentinel", "domain":"example.test", "path":"/", "secure":false, "httpOnly":false, "sameSite":"Lax"}
+    ]});
+    let result = tauri::async_runtime::block_on(state.apply_login_cookies_for_test(
+        serde_json::from_value::<CookieApplyRequest>(operand.clone()).unwrap(),
+    ));
+    let json = serde_json::to_value(&result).unwrap();
+    assert_eq!(
+        json,
+        serde_json::json!({"status":"completed", "records":[
+            {"domain":".example.test", "name":"session", "status":"imported"},
+            {"domain":"example.test", "name":"refused", "status":"failed", "code":"import_failed"}
+        ]})
+    );
+    assert!(!json.to_string().contains("private-cookie-sentinel"));
+    let written: Vec<_> = log
+        .events()
+        .into_iter()
+        .filter_map(|event| match event {
+            FakeWebViewEvent::Cookie { view_id, cookie } => Some((view_id, cookie)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(written.len(), 2);
+    for (view_id, cookie) in &written {
+        assert_eq!(view_id, "view_1");
+        assert!(operand["cookies"].as_array().unwrap().contains(cookie));
+    }
+    for (field, value, code) in [
+        ("profileId", "other", "profile_mismatch"),
+        ("browserSessionId", "other", "destination_unavailable"),
+        ("viewId", "missing", "destination_unavailable"),
+    ] {
+        let mut wrong = operand.clone();
+        wrong[field] = value.into();
+        let result = tauri::async_runtime::block_on(
+            state.apply_login_cookies_for_test(serde_json::from_value(wrong).unwrap()),
+        );
+        assert_eq!(
+            serde_json::to_value(result).unwrap(),
+            serde_json::json!({"status":"unavailable","code":code})
+        );
+    }
+    let mut probe = operand;
+    probe["cookies"] = serde_json::json!([]);
+    assert_eq!(
+        tauri::async_runtime::block_on(
+            state.apply_login_cookies_for_test(serde_json::from_value(probe).unwrap())
+        ),
+        CookieApplyResult::Completed { records: vec![] }
+    );
+    assert_eq!(
+        log.events()
+            .iter()
+            .filter(|e| matches!(e, FakeWebViewEvent::Cookie { .. }))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn native_login_cookie_import_waits_for_os_completion_and_reports_lost_completion() {
+    use std::{
+        future::Future,
+        pin::pin,
+        task::{Context, Poll, Waker},
+    };
+    let host = FakeWebViewHost::new(false);
+    let completion = host.cookie_completion.clone();
+    let root = tempfile::tempdir().unwrap();
+    let state = DesktopBrowserState::for_test(
+        available_test_availability(),
+        root.path().to_path_buf(),
+        Box::new(host),
+    );
+    assert!(
+        state
+            .open_view(open_request("view_1", "selected", "https://example.test"))
+            .ok
+    );
+    let request = serde_json::from_value(serde_json::json!({"browserSessionId":"browser_session_1","viewId":"view_1","profileId":"selected","cookies":[
+        {"name":"pending","value":"private-cookie-sentinel","domain":"example.test","path":"/","secure":true,"httpOnly":true},
+        {"name":"unknown","value":"private-cookie-sentinel","domain":"example.test","path":"/","secure":true,"httpOnly":true}
+    ]})).unwrap();
+    let mut future = pin!(state.apply_login_cookies_for_test(request));
+    let mut context = Context::from_waker(Waker::noop());
+    assert!(future.as_mut().poll(&mut context).is_pending());
+    completion.lock().unwrap().take().unwrap()(Ok(()));
+    let Poll::Ready(result) = future.as_mut().poll(&mut context) else {
+        panic!("native completion must settle import")
+    };
+    assert_eq!(
+        serde_json::to_value(result).unwrap(),
+        serde_json::json!({"status":"completed","records":[
+            {"domain":"example.test","name":"pending","status":"imported"},
+            {"domain":"example.test","name":"unknown","status":"failed","code":"import_unknown"}
+        ]})
+    );
+}
+
+#[test]
+fn native_login_passkey_availability_uses_os_provider_and_exact_profile_binding() {
+    use super::login_cookies::{native_passkeys_for_platform, NativeLoginDestination};
+    for (platform, expected) in [
+        (
+            DesktopBrowserPlatform::Windows,
+            serde_json::json!({"status":"available"}),
+        ),
+        (
+            DesktopBrowserPlatform::MacOs,
+            serde_json::json!({"status":"unavailable","code":"passkey_import_unavailable"}),
+        ),
+        (
+            DesktopBrowserPlatform::LinuxX11,
+            serde_json::json!({"status":"unavailable","code":"engine_unsupported"}),
+        ),
+        (
+            DesktopBrowserPlatform::LinuxWayland,
+            serde_json::json!({"status":"unavailable","code":"engine_unsupported"}),
+        ),
+    ] {
+        assert_eq!(
+            serde_json::to_value(native_passkeys_for_platform(platform)).unwrap(),
+            expected
+        );
+    }
+    let root = tempfile::tempdir().unwrap();
+    let state = DesktopBrowserState::for_test(
+        available_test_availability(),
+        root.path().to_path_buf(),
+        Box::new(FakeWebViewHost::new(false)),
+    );
+    assert!(
+        state
+            .open_view(open_request("view_1", "selected", "https://example.test"))
+            .ok
+    );
+    for (session, profile, expected) in [
+        (
+            "browser_session_1",
+            "selected",
+            serde_json::json!({"status":"available"}),
+        ),
+        (
+            "browser_session_1",
+            "other",
+            serde_json::json!({"status":"unavailable","code":"profile_mismatch"}),
+        ),
+        (
+            "other",
+            "selected",
+            serde_json::json!({"status":"unavailable","code":"destination_unavailable"}),
+        ),
+    ] {
+        assert_eq!(
+            serde_json::to_value(state.native_passkey_availability(NativeLoginDestination {
+                browser_session_id: session.into(),
+                view_id: "view_1".into(),
+                profile_id: profile.into()
+            }))
+            .unwrap(),
+            expected
+        );
+    }
+}
+#[test]
+fn native_login_cookie_import_close_invalidates_binding_and_reopen_preserves_local_profile() {
+    let host = FakeWebViewHost::new(false);
+    let log = host.log.clone();
+    let root = tempfile::tempdir().unwrap();
+    let state = DesktopBrowserState::for_test(
+        available_test_availability(),
+        root.path().to_path_buf(),
+        Box::new(host),
+    );
+    let profile_id = "browser_profile_local";
+    let profile_dir = state.profile_dir_for_id(profile_id);
+    fs::create_dir_all(&profile_dir).unwrap();
+    let persisted = profile_dir.join("persisted-cookie-store-fixture");
+    fs::write(&persisted, b"persistent-profile-fixture").unwrap();
+    assert!(
+        state
+            .open_view(open_request("view_1", profile_id, "https://example.test"))
+            .ok
+    );
+    let request = serde_json::json!({
+        "browserSessionId":"browser_session_1", "viewId":"view_1", "profileId":profile_id,
+        "cookies":[{"name":"session", "value":"private-cookie-sentinel", "domain":"example.test", "path":"/", "secure":true, "httpOnly":true}]
+    });
+    assert!(state.close_view_by_id(view_request("view_1")).ok);
+    let result = tauri::async_runtime::block_on(
+        state.apply_login_cookies_for_test(serde_json::from_value(request.clone()).unwrap()),
+    );
+    assert_eq!(
+        serde_json::to_value(result).unwrap(),
+        serde_json::json!({"status":"unavailable", "code":"destination_unavailable"})
+    );
+    assert!(!log
+        .events()
+        .iter()
+        .any(|event| matches!(event, FakeWebViewEvent::Cookie { .. })));
+    assert_eq!(fs::read(&persisted).unwrap(), b"persistent-profile-fixture");
+    assert!(
+        state
+            .open_view(open_request("view_1", profile_id, "https://example.test"))
+            .ok
+    );
+    assert_eq!(state.profile_dir_for_id(profile_id), profile_dir);
+    let result = tauri::async_runtime::block_on(
+        state.apply_login_cookies_for_test(serde_json::from_value(request).unwrap()),
+    );
+    assert_eq!(
+        serde_json::to_value(result).unwrap(),
+        serde_json::json!({"status":"completed", "records":[{"domain":"example.test", "name":"session", "status":"imported"}]})
+    );
+    assert_eq!(fs::read(&persisted).unwrap(), b"persistent-profile-fixture");
 }

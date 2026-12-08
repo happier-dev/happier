@@ -1,3 +1,10 @@
+import type { McpToolIdentityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
+
+export type AcpToolMetadata = Readonly<{
+    mcp?: McpToolIdentityV1;
+    internal?: boolean;
+}>;
+
 export type AcpToolObservationSource =
     | 'tool_call'
     | 'tool_call_update'
@@ -7,6 +14,8 @@ export type AcpToolObservationSource =
 export type AcpToolLifecycleStatus = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
 
 export type AcpToolObservationPatch = Readonly<{
+    name?: string | null;
+    toolMetadata?: AcpToolMetadata;
     title?: string | null;
     kind?: string | null;
     status?: string | null;
@@ -30,8 +39,6 @@ export type AcpToolObservation = Readonly<{
 }>;
 
 export type AcpToolIdentity = Readonly<{
-    /** Exact, length-delimited in-memory correlation key. Never persist or log this value. */
-    correlationKey: string;
     callLocalId: string;
     resultLocalId: string;
 }>;
@@ -44,6 +51,8 @@ export type MergedAcpToolCall = Readonly<{
     localId: string;
     resultLocalId: string;
     toolName: string;
+    name?: string;
+    toolMetadata?: AcpToolMetadata;
     title?: string;
     kind?: string;
     status: AcpToolLifecycleStatus;
@@ -89,6 +98,7 @@ export type AcpToolAccumulatorEmission =
     | Readonly<{ kind: 'ignored'; reason: 'duplicate' | 'stale' | 'closed-beyond-tombstone' }>;
 
 export type TerminalizeAcpToolTurnInput = Readonly<{
+    retainToolCallIds?: readonly string[];
     sessionId: string;
     turnId: string;
     sidechainId?: string | null;

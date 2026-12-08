@@ -20,6 +20,21 @@ async function createExecutableShim(name: string): Promise<string> {
 }
 
 describe('resolveCodexDaemonSpawnPrerequisites', () => {
+  it('uses the admitted Provider tool check on the final connected-service pass', async () => {
+    const runSystemTool = vi.fn(async () => ({ ok: true, stdout: 'codex-cli 0.147.0' }));
+    const tools = { resolveManagedInstallable: vi.fn(), runSystemTool };
+    const runtimeSelection = { hasExternalModelBinding: true };
+    await expect(resolveCodexDaemonSpawnPrerequisites({
+      payload: { agentId: 'codex', runtimeSelection },
+    }, { tools })).resolves.toEqual({ decision: 'allow' });
+    await expect(resolveCodexDaemonSpawnPrerequisites({
+      payload: { agentId: 'codex', runtimeSelection: {
+        ...runtimeSelection, providerToolPrerequisitesAdmitted: true, env: { CONNECTED_SERVICE: 'present' },
+      } },
+    }, { tools })).resolves.toEqual({ decision: 'allow' });
+    expect(runSystemTool).toHaveBeenCalledTimes(1);
+  });
+
   it('uses canonical Agent identity for a provider-bound nonliteral runtime target', async () => {
     const runSystemTool = vi.fn(async () => ({
       ok: true as const,

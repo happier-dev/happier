@@ -1,12 +1,14 @@
 import { t } from '@/text';
 import type { LocalServiceInventoryRow } from '@/sync/domains/local/services/inventory/store';
 import type { LocalServiceLaunchTarget } from '@/sync/domains/local/services/launch';
+import { isLocalServiceStateRunningV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 
 type UnknownRecord = Record<string, unknown>;
 
 export type LocalServiceDisplayDiagnostic = Readonly<{
     code: string;
     severity: 'info' | 'warning' | 'error';
+    observation?: Readonly<{ root: string | null; code: string | null }>;
 }>;
 
 function isRecord(value: unknown): value is UnknownRecord {
@@ -30,6 +32,19 @@ export function readLocalServiceDiagnostics(value: readonly unknown[]): readonly
             const severity = entry.severity === 'warning' || entry.severity === 'error'
                 ? entry.severity
                 : 'info';
+            if (code === 'local_services_declaration_observation_unavailable' && typeof entry.message === 'string') {
+                try {
+                    const observation: unknown = JSON.parse(entry.message);
+                    if (isRecord(observation)) {
+                        return { code, severity, observation: {
+                            root: typeof observation.root === 'string' && observation.root.trim() ? observation.root : null,
+                            code: readString(observation.code),
+                        } };
+                    }
+                } catch {
+                    // Older or malformed diagnostics retain the generic copy; never display raw messages.
+                }
+            }
             return { code, severity };
         })
         .filter((entry): entry is LocalServiceDisplayDiagnostic => Boolean(entry));
@@ -61,25 +76,9 @@ export function resolveLocalServicePortLabel(row: PortBearingRow): string | null
 }
 
 /**
- * The persistent "N services · M running" header count. `total` is every detected
- * row on the surface; `running` is the subset currently listening.
- */
-export function selectLocalServiceServiceCounts(input: Readonly<{
-    inventoryRows: readonly LocalServiceInventoryRow[];
-}>): Readonly<{ total: number; running: number }> {
-    return {
-        total: input.inventoryRows.length,
-        running: input.inventoryRows.reduce(
-            (count, row) => count + (row.state === 'listening' ? 1 : 0),
-            0,
-        ),
-    };
-}
-
-/**
  * Returns the launch target itself when its service is openable in the browser —
  * i.e. it carries a daemon-projected `browserTarget` or a private-preview registration
- * action and is not `unavailable`.
+ * action, is not `unavailable`, and has no explicitly inactive managed lifetime.
  * Returns `null` otherwise so callers render no open affordance (fail-closed).
  *
  * Openability is judged purely from the **service** launch target. This helper
@@ -91,6 +90,10 @@ export function resolveLocalServiceOpenableTarget(
     target: LocalServiceLaunchTarget,
 ): LocalServiceLaunchTarget | null {
     if (target.state === 'unavailable') {
+        return null;
+    }
+    if (target.source === 'managed_service' && target.serviceState !== undefined
+        && !isLocalServiceStateRunningV1(target.serviceState)) {
         return null;
     }
     return target.browserTarget || target.actions.includes('register_preview') ? target : null;

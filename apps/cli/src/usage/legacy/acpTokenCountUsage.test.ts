@@ -19,7 +19,7 @@ describe('acp token_count usage extraction', () => {
       key: 'turn-1',
       modelId: 'openai/gpt-4o-mini',
       tokens: {
-        total: 24,
+        total: null,
         input: 10,
         output: 4,
         cacheWrite: 2,
@@ -38,11 +38,11 @@ describe('acp token_count usage extraction', () => {
     expect(res).toEqual({
       key: null,
       modelId: null,
-      tokens: { total: 12, input: 7, output: 5, reasoning: 0, cacheRead: 0, cacheWrite: 0 },
+      tokens: { total: 12, input: 7, output: 5, reasoning: null, cacheRead: null, cacheWrite: null },
     });
   });
 
-  it('computes total for nested tokens maps that omit total', () => {
+  it('leaves total unknown for nested tokens maps that omit total', () => {
     const res = extractTokensFromAcpTokenCountMessage({
       type: 'token_count',
       tokens: { input: 7, output: 5, thought: 2 },
@@ -51,7 +51,7 @@ describe('acp token_count usage extraction', () => {
     expect(res).toEqual({
       key: null,
       modelId: null,
-      tokens: { total: 14, input: 7, output: 5, reasoning: 2, cacheRead: 0, cacheWrite: 0 },
+      tokens: { total: null, input: 7, output: 5, reasoning: 2, cacheRead: null, cacheWrite: null },
     });
   });
 
@@ -81,7 +81,7 @@ describe('acp token_count usage extraction', () => {
         total: 184,
         input: 120,
         cacheRead: 20,
-        cacheWrite: 0,
+        cacheWrite: null,
         output: 35,
         reasoning: 9,
       },
@@ -89,16 +89,19 @@ describe('acp token_count usage extraction', () => {
   });
 
   it('does not allow __proto__ token keys to mutate the resulting map prototype', () => {
+    const tokens = { input: 1, output: 2, ['__proto__']: 123 };
+    expect(Object.hasOwn(tokens, '__proto__')).toBe(true);
     const res = extractTokensFromAcpTokenCountMessage({
       type: 'token_count',
-      tokens: { input: 1, output: 2, __proto__: 123 },
+      tokens,
     });
 
     expect(res).toBeTruthy();
-    expect(Object.getPrototypeOf((res as any).tokens)).toBe(Object.prototype);
-    expect((res as any).tokens.input).toBe(1);
-    expect((res as any).tokens.output).toBe(2);
-    expect((res as any).tokens).not.toHaveProperty('__proto__', 123);
-    expect((res as any).tokens.polluted).toBeUndefined();
+    if (!res) throw new Error('Expected numeric token extraction');
+    expect(Object.getPrototypeOf(res.tokens)).toBe(Object.prototype);
+    expect(res.tokens.input).toBe(1);
+    expect(res.tokens.output).toBe(2);
+    expect(Object.hasOwn(res.tokens, '__proto__')).toBe(false);
+    expect(Reflect.get(res.tokens, 'polluted')).toBeUndefined();
   });
 });

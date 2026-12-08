@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { SvgXml } from 'react-native-svg';
 import { useUnistyles } from 'react-native-unistyles';
 
@@ -15,15 +16,20 @@ import { useAgentAdministrationCatalog } from '@/components/settings/agents/coll
 import { usePluginAdministrationSummary } from '@/components/settings/plugins/model/pluginAdministrationSummary';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { resolveConnectedServiceRegistryEntryDisplayName } from '@/components/settings/connectedServices/model/resolveConnectedServiceDisplayName';
+import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
+import { presentConnectedAccountSignedOut } from '@/components/settings/connectedServices/account/connectedAccountCredentialStatusLabel';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { buildConnectedAccountSettingsRoute } from '@/sync/domains/connectedServices/connectedAccountSettingsRoute';
-import { listConnectedAccountsNeedingSignIn } from '@/sync/domains/connectedServices/connectedAccountsNeedingSignIn';
+import { CountedDisclosureItem } from '@/components/ui/lists/CountedDisclosureItem';
+import { selectConnectedMetadataLabels, useConnectedMetadataCatalog } from '@/hooks/server/connectedServices/useConnectedMetadataCatalog';
+import { useConnectedAccountIdentityPrivacy } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
+import { describeConnectedAccountsNeedingSignIn, listConnectedAccountsNeedingSignIn, projectSignInFacts } from '@/sync/domains/connectedServices/connectedAccountsNeedingSignIn';
 import { resolveConnectedAccountUiNegotiation } from '@/sync/domains/connectedServices/resolveConnectedAccountUiNegotiation';
 import { useServerFeaturesRuntimeSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
-import { useProfile } from '@/sync/domains/state/storage';
+import { storage, useStorage } from '@/sync/domains/state/storage';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { t } from '@/text';
 import { describeUpdatesSettingsSubtitle } from '@/components/updates/describeUpdatesSummary';
 import { UPDATES_ROUTE } from '@/components/updates/updatesRoute';
@@ -40,7 +46,7 @@ import { machinePageHref, machinesIndexHref } from '@/components/settings/machin
 import { beginMachinePageTabIntent } from '@/components/machines/page/machinePageIntent';
 
 import type { HubSectionProps } from './hubSectionProps';
-import { useActivityOverviewSummary } from '@/activity/source/useActivityOverview';
+import { useSharedInboxSummary } from '@/hooks/inbox/useInboxSummary';
 
 const MARK_SIZE = 18;
 
@@ -49,21 +55,24 @@ export type AttentionItem = Readonly<{
     mark: React.ReactNode;
     title: string;
     actionLabel: string;
-    onAction: () => void;
+    onAction: (event?: unknown) => void;
 }>;
 
-/** The same pending-Session census as Home's status line and Inbox badge; never reclassified here. */
-function useSessionsNeedingAttention(): AttentionItem[] {
-    const { needsYouCount } = useActivityOverviewSummary();
+/**
+ * Home displays the Inbox total, including approvals, runs, notices and Sessions. It shares the
+ * rail's census and lets it finish while the total is visible. An unfinished count stays hidden.
+ */
+function useInboxNeedingAttention(): AttentionItem[] {
+    const { count } = useSharedInboxSummary(true, { exactArtifactCounts: true });
     const router = useRouter();
     const { theme } = useUnistyles();
-    return React.useMemo(() => needsYouCount > 0 ? [{
-        key: 'sessions',
+    return React.useMemo(() => count !== null && count > 0 ? [{
+        key: 'inbox',
         mark: <Icon name="chat-circle" size={MARK_SIZE} color={theme.colors.text.secondary} />,
-        title: t('homeIndex.sessionsAwaitingResponse', { count: needsYouCount }),
+        title: t('homeIndex.inboxWaiting', { count }),
         actionLabel: t('settingsOverview.review'),
         onAction: () => router.push('/inbox'),
-    }] : [], [needsYouCount, router, theme.colors.text.secondary]);
+    }] : [], [count, router, theme.colors.text.secondary]);
 }
 
 /**
@@ -73,7 +82,7 @@ function useSessionsNeedingAttention(): AttentionItem[] {
 function useAgentsNeedingSignIn(): AttentionItem[] {
     const router = useRouter();
     const { theme } = useUnistyles();
-    const catalog = useAgentAdministrationCatalog({ loadProjection: false });
+    const catalog = useAgentAdministrationCatalog({ loadProjection: false, targetRows: 'selected' });
     const { collection } = useAgentCollection(catalog, '', { detect: false });
     const machine = catalog.executionTarget?.machine ?? null;
     const serverId = catalog.executionTarget?.serverId ?? null;
@@ -99,36 +108,55 @@ function useAgentsNeedingSignIn(): AttentionItem[] {
         })), [catalog.machineLabel, catalog.projectionCurrent, collection.onMachine, machine?.id, router, serverId, theme.colors.text.secondary]);
 }
 
-/** Connected accounts whose sign-in expired, from the Account profile the app already holds. */
+/**
+ * Connected accounts whose sign-in expired, from the Account profile the app already holds, each named so
+ * two of a service can be told apart. Personal labels are only read while there is a row to name.
+ */
 function useConnectedAccountsNeedingSignIn(): AttentionItem[] {
-    const router = useRouter();
     const { theme } = useUnistyles();
-    const profile = useProfile();
+    // The sign-in need, not the Profile: refresh flaps and quota fields move the Profile far more often.
+    const selectFacts = React.useMemo(() => {
+        let facts: ReturnType<typeof projectSignInFacts> | undefined;
+        return (state: ReturnType<typeof storage.getState>) => {
+            facts = retainDeep(facts, projectSignInFacts(state.profile));
+            return facts;
+        };
+    }, []);
+    const profile = useStorage(selectFacts, { profile: ['connectedServicesV2', 'connectedAccountsV4'] });
     const accountTransport = resolveConnectedAccountUiNegotiation(useServerFeaturesRuntimeSnapshot());
     const registry = useProjectedConnectedServicesRegistry();
     const localizePluginText = useProjectedPluginLocalizedTextResolver();
-    return React.useMemo(() => listConnectedAccountsNeedingSignIn({
+    const needs = React.useMemo(() => listConnectedAccountsNeedingSignIn({
         profile,
         accountTransport,
         entries: registry.entries,
-    }).map((account) => {
+    }), [accountTransport, profile, registry.entries]);
+    const labelsByKey = useConnectedMetadataCatalog(needs.length > 0 ? undefined : null, selectConnectedMetadataLabels);
+    const { present: presentIdentity } = useConnectedAccountIdentityPrivacy();
+    return React.useMemo(() => describeConnectedAccountsNeedingSignIn({
+        accounts: needs,
+        profile,
+        labelsByKey,
+        presentIdentity,
+        serviceTitle: (entry) => resolveConnectedServiceRegistryEntryDisplayName(entry, t, localizePluginText),
+    }).map(({ need: account, service, account: accountName }) => {
         const brandXml = resolveConnectedServiceBrandIconXml(account.entry.legacyServiceId, theme);
         return {
             key: `service:${account.key}`,
             mark: brandXml
                 ? <SvgXml xml={brandXml} width={MARK_SIZE} height={MARK_SIZE} />
                 : <Icon name="key" size={MARK_SIZE} color={theme.colors.text.secondary} />,
-            title: t('settingsOverview.serviceSignInExpired', {
-                service: resolveConnectedServiceRegistryEntryDisplayName(account.entry, t, localizePluginText),
-            }),
-            actionLabel: t('settingsOverview.signInAgain'),
-            onAction: () => router.push(buildConnectedAccountSettingsRoute(
-                account.service,
-                account.accountId ? { kind: 'account', accountId: account.accountId } : null,
-                { add: !account.accountId },
-            ) as never),
+            title: joinHappierFacts(service, accountName, presentConnectedAccountSignedOut().state),
+            actionLabel: presentConnectedAccountSignedOut().action,
+            onAction: () => {
+                fireAndForget(presentConnectSheet({
+                    service: account.service,
+                    intent: account.accountId ? 'reconnect' : 'add',
+                    ...(account.accountId ? { account: { service: account.service, accountId: account.accountId } } : {}),
+                }), { tag: 'HubAttentionSection.reconnect' });
+            },
         };
-    }), [accountTransport, localizePluginText, profile, registry.entries, router, theme]);
+    }), [labelsByKey, localizePluginText, needs, presentIdentity, profile, theme]);
 }
 
 /**
@@ -170,7 +198,8 @@ function usePluginChangesAwaitingReview(): AttentionItem[] {
  */
 function useHomesNotAnswering(): AttentionItem[] {
     const { theme } = useUnistyles();
-    const { unavailableServerIds } = useSessionGettingStartedGuidanceBaseModel();
+    // A Home that is not answering is reported from what is already known: this row waits for no inventory.
+    const { unavailableServerIds } = useSessionGettingStartedGuidanceBaseModel(false);
     return React.useMemo(() => unavailableServerIds.map((serverId) => ({
         key: `home:${serverId}`,
         mark: <Icon name="cloud-slash" size={MARK_SIZE} color={theme.colors.text.secondary} />,
@@ -212,49 +241,85 @@ function useMachinesNeedingYou(): AttentionItem[] {
     }, [machines, router, theme.colors.text.secondary]);
 }
 
-/**
- * Only what needs the person now, each with the action that resolves it. The section is absent
- * when nothing does: a healthy setup is quiet.
- */
-export const HubAttentionSection = React.memo(function HubAttentionSection(props: HubSectionProps) {
-    const sessions = useSessionsNeedingAttention();
+/** What setup can repair: Homes not answering, then updates, sign-ins and plugin reviews. */
+function useSetupNeedingAttention(): AttentionItem[] {
+    const homes = useHomesNotAnswering();
+    const updates = useUpdatesNeedingAttention();
     const agents = useAgentsNeedingSignIn();
     const services = useConnectedAccountsNeedingSignIn();
-    const updates = useUpdatesNeedingAttention();
     const plugins = usePluginChangesAwaitingReview();
-    const homes = useHomesNotAnswering();
+    return [...homes, ...updates, ...agents, ...services, ...plugins];
+}
+
+/**
+ * Home's list: only what needs the person now, each with the action that resolves it. The section is
+ * absent when nothing does: a healthy setup is quiet.
+ */
+export const HubAttentionSection = React.memo(function HubAttentionSection(props: HubSectionProps) {
+    const inbox = useInboxNeedingAttention();
     const machines = useMachinesNeedingYou();
-    const items = [...sessions, ...machines, ...homes, ...updates, ...agents, ...services, ...plugins];
-    return <HubAttentionList items={items} menu={props.menu} />;
+    const setup = useSetupNeedingAttention();
+    return <HubAttentionList items={[...inbox, ...machines, ...setup]} menu={props.menu} />;
+});
+
+/**
+ * Settings › Overview's list: what setup can repair, on the same rows. What waits in the Inbox belongs to
+ * Home and the Inbox, and the page's own Machines section already says which machines need the person.
+ */
+export const SettingsAttentionSection = React.memo(function SettingsAttentionSection(props: Readonly<{
+    /** Without the rail (phones) the Settings pages lead: several needs fold into one row that opens them. */
+    folded?: boolean;
+}>) {
+    return <HubAttentionList items={useSetupNeedingAttention()} folded={props.folded} />;
 });
 
 
 /** The needs-you rows as drawn, each with its action (the `/dev/home` fixture draws it too). Absent when empty. */
-export function HubAttentionList(props: Readonly<{ items: readonly AttentionItem[]; menu?: React.ReactNode }>) {
+export function HubAttentionList(props: Readonly<{ items: readonly AttentionItem[]; menu?: React.ReactNode; folded?: boolean }>) {
     const { items } = props;
+    const { theme } = useUnistyles();
     if (items.length === 0) return null;
-    return (
-        <ItemGroup title={t('settingsOverview.attentionTitle')} action={props.menu}>
-            {items.map((item) => (
-                <Item
-                    key={item.key}
-                    testID={`settings-overview-attention.${item.key}`}
-                    title={item.title}
-                    // The mark shares the section's leading column (brand marks are identity; the
-                    // glyph marks are the same size), so it is a leading element, not a wrapped icon.
-                    leftElement={item.mark}
-                    showChevron={false}
-                    rightElement={(
-                        <RoundButton
-                            testID={`settings-overview-attention.${item.key}.action`}
-                            size="small"
-                            display="secondary"
-                            title={item.actionLabel}
-                            onPress={item.onAction}
-                        />
-                    )}
-                />
-            ))}
+    const rows = items.map((item) => <HubAttentionRow key={item.key} item={item} />);
+    // Folded, several needs are one row that says what they share and how many, opening them in place;
+    // a single need is already one row, so it stands as itself.
+    if (props.folded && items.length > 1) return (
+        <ItemGroup density="compact">
+            <CountedDisclosureItem
+                testID="settings-overview-attention.folded"
+                title={t('settingsOverview.attentionTitle')}
+                count={items.length}
+                icon={<Icon name="warning-circle" size={MARK_SIZE} color={theme.colors.text.secondary} />}
+            >
+                {rows}
+            </CountedDisclosureItem>
         </ItemGroup>
+    );
+    return (
+        // One line per thing that needs the person: the list shape, so the block stays short above the cards.
+        <ItemGroup title={props.folded ? undefined : t('settingsOverview.attentionTitle')} action={props.menu} density="compact">
+            {rows}
+        </ItemGroup>
+    );
+}
+
+function HubAttentionRow({ item }: Readonly<{ item: AttentionItem }>) {
+    return (
+        <Item
+            testID={`settings-overview-attention.${item.key}`}
+            title={item.title}
+            // The mark shares the section's leading column (brand marks are identity; the
+            // glyph marks are the same size), so it is a leading element, not a wrapped icon.
+            leftElement={item.mark}
+            showChevron={false}
+            rightElement={(
+                <RoundButton
+                    testID={`settings-overview-attention.${item.key}.action`}
+                    size="small"
+                    display="secondary"
+                    title={item.actionLabel}
+                    onPress={item.onAction}
+                />
+            )}
+        />
     );
 }

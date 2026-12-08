@@ -1,17 +1,22 @@
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
-import type { ProjectAccountOrganizationV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
-import type { WorkspaceAddressV1, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { projectProjectAccountOrganizationActionViewV1, type ProjectAccountOrganizationV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import type { WorkspaceAddressV1, WorkspaceAddressV2, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import type { ProjectRepositoryObservationV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { createProjectAccountRowsSync } from '@/sync/engine/projects/projectAccountRowsSync';
 import { createApiProjectAccountRowsTransport } from '@/sync/api/account/apiProjectAccountRows';
 import { storage } from '@/sync/domains/state/storage';
-import { readCurrentProjectAccountRows } from '@/sync/store/domains/projectAccountRows';
+import { sync } from '@/sync/sync';
+import { readCurrentProjectAccountRows, type ProjectAccountRowsSnapshot } from '@/sync/store/domains/projectAccountRows';
 import { resolveWorkspaceRefByAddress } from '@/sync/domains/workspaces/workspaceRefs';
-import { workspaceAddressFromRefV1 } from '@happier-dev/protocol/workspaces';
+import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { resolveProjectAccountReferenceV1 } from '@happier-dev/protocol/projects/projectAccountSnapshotV1';
+import type { QualifiedProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import type { ProjectSessionDefaultsV1 } from '@happier-dev/protocol/projects/projectSessionDefaultsV1';
 
 type Account = Pick<LazyActionAccountContext, 'serverId' | 'accountId' | 'credentials' | 'request' | 'assertCurrent' | 'resolveAccountEncryption'>;
 type Caller = Pick<ActionExecutorContext, 'serverId' | 'runtimeAccountId' | 'externalActionCredential' | 'externalActionExecutionAuthorization'>;
@@ -36,7 +41,7 @@ function mutationFailure(error: unknown, signal?: AbortSignal) {
 export function createUiProjectAccountRowsClient(account: Account) {
   async function createOwner() {
     const { accountMode } = await account.resolveAccountEncryption(); account.assertCurrent();
-    const scope = { serverId: account.serverId, accountId: account.accountId };
+    const scope = { serverId: resolveServerProfileScopeIdForIdentifier(account.serverId), accountId: account.accountId };
     return createProjectAccountRowsSync({ scope,
       cipher: createProjectAccountRowCipherV1({ mode: accountMode,
         material: accountMode === 'plain' ? null : resolveAccountScopedCryptoMaterialFromCredentials(account.credentials), randomBytes: getRandomBytes }),
@@ -46,27 +51,76 @@ export function createUiProjectAccountRowsClient(account: Account) {
       readRecency: ref => {
         const current = readCurrentProjectAccountRows(storage.getState());
         if (current?.scope.serverId !== scope.serverId || current.scope.accountId !== scope.accountId) return undefined;
-        const resolved = resolveWorkspaceRefByAddress(current.workspaceRefs, workspaceAddressFromRefV1(ref));
+        const resolved = resolveWorkspaceRefByAddress(current.workspaceRefs, workspaceAddressFromRefV2(ref));
         return resolved.kind === 'resolved' ? resolved.ref.lastOpenedAtMs ?? undefined : undefined;
       },
       transport: createApiProjectAccountRowsTransport({ request: account.request }),
     });
   }
   let owner: ReturnType<typeof createOwner> | undefined;
-  const getOwner = () => owner ??= createOwner();
+  // The app's own Account/Home already holds these rows opened and hint-maintained: read and mutate
+  // through that one owner. Only another captured Account builds its own reader, which has no hint
+  // stream and therefore lists on every read.
+  const appOwner = () => { account.assertCurrent(); return sync?.projectAccountRowsOwnerFor?.({ serverId: account.serverId, accountId: account.accountId }) ?? null; };
+  const getOwner = () => appOwner() ?? (owner ??= createOwner());
+  const read = async (signal?: AbortSignal, acceptHeld?: (snapshot: ProjectAccountRowsSnapshot) => boolean) => {
+    const app = appOwner();
+    return app ? (await app).read(signal, acceptHeld) : (await (owner ??= createOwner())).refresh(signal);
+  };
   return {
-    read: async (signal?: AbortSignal) => (await getOwner()).refresh(signal),
-    updateWorkspace: async (input: Readonly<{ serverId: string; workspaceId: string; label?: string | null; pinned?: boolean; signal?: AbortSignal }>, context?: Caller) => {
+    read,
+    readWorkspaceRef: async (address: WorkspaceAddressV2, signal?: AbortSignal) =>
+      (await getOwner()).readWorkspaceRef(address, signal),
+    readSessionDefaults: async (project: QualifiedProjectKeyV1, signal?: AbortSignal) =>
+      (await getOwner()).readSessionDefaults(project, signal),
+    mutateSessionDefaults: async (input: Readonly<{
+      serverId: string; projectKey: string; expectedRevision: number | 'absent'; defaults: ProjectSessionDefaultsV1 | null; signal?: AbortSignal;
+    }>) => (await getOwner()).mutateSessionDefaults(input),
+    waitForWorkspaceRef: async (address: WorkspaceAddressV2, signal?: AbortSignal) => {
+      // Only the app retains a hint-maintained projection. Finite foreign-Home readers
+      // take their census at their next Action and have no pending push to await.
+      const app = appOwner();
+      if (app) await (await app).waitForWorkspaceRef(address, signal);
+    },
+    readProjectReference: async (project: QualifiedProjectKeyV1, signal?: AbortSignal, context?: Caller) => {
+      if (!canUsePrivateProjectAccountAction(account, context) || !areServerProfileIdentifiersEquivalent(project.serverId, account.serverId))
+        throw Object.assign(new Error('project_account_access_denied'), { code: 'project_account_access_denied' });
+      // The delete guard admits against the Account topology; unchanged rows reuse their opened payloads.
+      return resolveProjectAccountReferenceV1(await (await getOwner()).refresh(signal), project, resolveServerProfileScopeIdForIdentifier);
+    },
+    updateWorkspace: async (input: Readonly<{ serverId: string; workspaceId: string; label?: string | null; pinned?: boolean; projectKey?: string; signal?: AbortSignal }>, context?: Caller) => {
       if (!canUsePrivateProjectAccountAction(account, context)) return refused('project_account_access_denied');
-      try { return { ok: true as const, ...await (await getOwner()).mutateWorkspaceMetadata(input) }; }
+      try {
+        const { organization, workspaceRef } = await (await getOwner()).mutateWorkspaceMetadata(input);
+        return { ok: true as const, organization: projectProjectAccountOrganizationActionViewV1(organization), workspaceRef };
+      }
       catch (error) { return mutationFailure(error, input.signal); }
     },
-    recordWorkspaceSource: async (address: WorkspaceAddressV1, source: NonNullable<WorkspaceRefV1['source']>, signal?: AbortSignal) => {
-      if (!canUsePrivateProjectAccountAction(account)) return refused('project_account_access_denied');
+    recordWorkspaceSource: async (address: WorkspaceAddressV2, source: NonNullable<WorkspaceRefV1['source']>, signal?: AbortSignal, context?: Caller) => {
+      if (!canUsePrivateProjectAccountAction(account, context)) return refused('project_account_access_denied');
       try {
         const result = await (await getOwner()).recordWorkspaceSource(address, source, signal);
         return result.ok ? { ok: true as const, workspaceId: result.workspaceRefId } : refused(result.code);
       } catch (error) { return mutationFailure(error, signal); }
+    },
+    recordWorkspaceRepositoryObservation: async (address: WorkspaceAddressV1, observation: ProjectRepositoryObservationV1, signal?: AbortSignal, context?: Caller) => {
+      if (!canUsePrivateProjectAccountAction(account, context)) return refused('project_account_access_denied');
+      try { return await (await getOwner()).recordWorkspaceRepositoryObservation(address, observation, signal); }
+      catch (error) { return mutationFailure(error, signal); }
+    },
+    /** Pin or unpin a service on this Home through the one opened owner (projects.services.pin). */
+    setEnvironmentPinned: async (input: Readonly<{ serverId: string; environmentId: string; pinned: boolean; signal?: AbortSignal }>, context?: Caller) => {
+      if (!canUsePrivateProjectAccountAction(account, context)) return refused('project_account_access_denied');
+      try { return { ok: true as const, ...await (await getOwner()).setEnvironmentPinned(input) }; }
+      catch (error) { return mutationFailure(error, input.signal); }
+    },
+    forgetManagedAttachment: async (input: Readonly<{ serverId: string; managedId: string; signal?: AbortSignal }>, context: Caller) => {
+      if (!canUsePrivateProjectAccountAction(account, context)) return refused('project_account_access_denied');
+      try {
+        const result = await (await getOwner()).forgetManagedAttachment(input, input.signal);
+        if (!result.ok) return { ...refused(result.code), ...('relationshipIds' in result ? { details: { relationshipIds: [...result.relationshipIds] } } : {}) };
+        return { ok: true as const };
+      } catch (error) { return mutationFailure(error, input.signal); }
     },
     forgetWorkspace: async (input: Readonly<{ serverId: string; workspaceId: string; signal?: AbortSignal }>, context?: Caller) => {
       if (!canUsePrivateProjectAccountAction(account, context)) return refused('project_account_access_denied');
@@ -78,7 +132,7 @@ export function createUiProjectAccountRowsClient(account: Account) {
     },
     mutateOrganization: async (input: Readonly<{
       serverId: string; projectKey: string; expectedRevision?: number | 'absent'; signal?: AbortSignal;
-      mutate(value: ProjectAccountOrganizationV1): ProjectAccountOrganizationV1;
+      mutate(value: ProjectAccountOrganizationV1): ProjectAccountOrganizationV1 | Promise<ProjectAccountOrganizationV1>;
     }>) => (await getOwner()).mutateOrganizationAtRevision(input),
   };
 }

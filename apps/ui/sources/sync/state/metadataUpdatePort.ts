@@ -1,5 +1,5 @@
 import type { MetadataUpdatePort } from '@happier-dev/agents';
-import type { SessionMetadata } from '@happier-dev/protocol';
+import type { SessionMetadata } from '@happier-dev/protocol/sessions/control/contract';
 import type { Metadata } from '@happier-dev/session-core/state';
 
 function isForbiddenMetadataUpdateError(error: unknown): boolean {
@@ -23,17 +23,15 @@ function isForbiddenMetadataUpdateError(error: unknown): boolean {
 export function createUiSessionStateMetadataUpdatePort(params: Readonly<{
     updateSessionMetadataWithRetry: (
         sessionId: string,
-        updater: (metadata: Metadata) => Metadata,
-        opts?: Readonly<{ maxAttempts?: number }>,
+        updater: (metadata: Metadata, metadataRevision?: number) => Metadata,
     ) => Promise<unknown>;
 }>): MetadataUpdatePort {
     return {
-        update: async (sessionId, updater, opts) => {
+        update: async (sessionId, updater) => {
             try {
                 const result = await params.updateSessionMetadataWithRetry(
                     sessionId,
-                    (metadata) => updater(metadata as SessionMetadata) as Metadata,
-                    typeof opts?.maxAttempts === 'number' ? { maxAttempts: opts.maxAttempts } : undefined,
+                    (metadata, metadataRevision) => updater(metadata as SessionMetadata, metadataRevision) as Metadata,
                 );
                 const version = typeof (result as { version?: unknown } | null)?.version === 'number'
                     ? (result as { version: number }).version
@@ -46,6 +44,7 @@ export function createUiSessionStateMetadataUpdatePort(params: Readonly<{
                 const code = typeof (error as { code?: unknown } | null)?.code === 'string'
                     ? (error as { code: string }).code
                     : 'unknown_error';
+                if (code === 'metadata_tuple_conflict') return { ok: false, reason: 'conflict' };
                 if (code === 'unsupported' || code === 'conflict' || code === 'forbidden' || code === 'unknown_error') {
                     return { ok: false, reason: code };
                 }

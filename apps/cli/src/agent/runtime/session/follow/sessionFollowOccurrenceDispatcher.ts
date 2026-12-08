@@ -1,8 +1,10 @@
+import { resolveAgentStateRequestCoverageOptions } from '@happier-dev/agents';
 import axios from '@/api/client/credentialAxios';
+
 import { randomUUID } from 'node:crypto';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { evaluateSessionFollowRuleOccurrenceV1, type SessionFollowRuleSourceOccurrenceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleOccurrenceV1';
-import { resolveFollowDeliveryV1, resolveSessionFollowSelectedDeliveryV1, isFollowPolicyEqualV1, type FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
+import { evaluateSessionFollowRuleOccurrenceV1, sessionFollowRuleOccurrenceReadsCurrentFactsV1, type SessionFollowRuleSourceOccurrenceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleOccurrenceV1';
+import { mergeSessionFollowSelectedDeliveriesV1, resolveFollowDeliveryV1, resolveSessionFollowSelectedDeliveryV1, isFollowPolicyEqualV1, type FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { type SessionFollowSessionPendingObservationV1, type SessionFollowRunRouteReleaseReasonV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { DiscussionMessageRefV1Schema } from '@happier-dev/protocol/discussions/messageRefs';
 import { SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1, ListSessionFollowSourcesResponseSchema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
@@ -15,8 +17,9 @@ import type { SessionQuestionHandlerV1 } from '@happier-dev/protocol/sessions/pe
 import { buildTrustedHostSessionInputAdmissionV1, SessionInputRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionFollowRelationWitnessesV1Schema, type SessionFollowRelationWitnessV1, type SessionFollowSourceOccurrenceWitnessV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceOccurrenceV1';
 import { SessionFollowSourceTurnV1Schema, SessionFollowStalledOccurrenceV1Schema, isSessionFollowStalledOccurrenceCurrentV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceOccurrenceV1';
-import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
+import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readAccountDeliveryPresence } from '@/notifications/activity/accountDeliveryPresence';
 import { readSessionDeliveryMutedScopes } from '@/api/sessionDeliveryMuteTransport';
 import { readCliSessionListFilterFactsV1 } from '@/cli/output/session/sessionListFilterFacts';
 import type { StoredCredentials } from '@/persistence';
@@ -28,7 +31,7 @@ import type { SessionActivityChangedResult } from '@/daemon/sessions/sessionActi
 import { createAccountSessionFollowRuleCache, type SessionFollowReceiverSourceRanges } from './accountSessionFollowRuleCache';
 import { logger } from '@/ui/logger';
 import { SESSION_FOLLOW_INFORMATION_NOTICE } from './sessionFollowNotice';
-import { normalizeSessionFollowTerminalSourceOccurrence, readSessionFollowOriginalRoutes, readCommittedSessionFollowSourceOccurrence, type SessionFollowAccountOccurrence } from './sessionFollowRuleSourceEvidence';
+import { normalizeAdmittedSessionFollowTerminalSourceOccurrence, readSessionFollowOriginalRoutes, readCommittedSessionFollowSourceOccurrence, type SessionFollowAccountOccurrence } from './sessionFollowRuleSourceEvidence';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { fetchEncryptedTranscriptMessagesPage } from '@/session/replay/fetchEncryptedTranscriptMessages';
 import { SESSION_FOLLOW_SOURCE_PROJECTION_MAX_PAGE_ROWS_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceProjectionV1';
@@ -60,13 +63,16 @@ import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { createSessionFollowSourceFactsRead } from './sessionFollowSourceFacts';
 export type { SessionFollowAccountOccurrence } from './sessionFollowRuleSourceEvidence';
 export type SessionFollowReceiverRangeResult = Readonly<{ receiverSessionIds: readonly string[] }>;
+export type SessionFollowReceiverRangeRequest = Readonly<{ destinationSessionId: string;
+  observations: readonly SessionFollowSessionPendingObservationV1[]; sourceSessionId?: string;
+  originalOccurrence?: SessionFollowRuleSourceOccurrenceV1 | SessionFollowAccountOccurrence }>;
 export type { SessionFollowRunOccurrence } from '@/daemon/sessions/sessionActivityChangedContract';
 type AccountFollowSourceRange = Readonly<{ sourceSessionId?: string; source?: RunFollowOriginalV1['source'];
   workflowRunIds?: readonly string[]; discussionIds?: readonly string[]; configurationChanged?: boolean; outputsOnly?: boolean }>;
 export type SessionFollowOccurrenceDispatch = Readonly<
   { occurrence: SessionFollowRuleSourceOccurrenceV1 | SessionFollowRunOccurrence; destinationSessionId?: never; contextSessionId?: string }
   | { occurrence: SessionFollowAccountOccurrence; destinationSessionId: string }
-  | { observations: readonly SessionFollowSessionPendingObservationV1[]; destinationSessionId: string; sourceSessionId?: string; occurrence?: never }
+  | (SessionFollowReceiverRangeRequest & { sourcePublisher?: SessionFollowRuleSourceOccurrenceV1['sourcePublisher']; occurrence?: never })
   | { sourceSessionIdChanged: string; followSourceChanged?: false; followReceiverAvailabilityChanged?: boolean;
     contextSessionId?: string; occurrence?: never; destinationSessionId?: never }
   | { accountFollowSourcesChanged: AccountFollowSourceRange; occurrence?: never; destinationSessionId?: never }
@@ -74,12 +80,25 @@ export type SessionFollowOccurrenceDispatch = Readonly<
     occurrence?: never; destinationSessionId?: never; contextSessionId?: string }
 >;
 
+/** Home's terminal-write ack facts on a source occurrence (message or Turn original only). */
+function readAckFollowRoutes(occurrence: SessionFollowRuleSourceOccurrenceV1 | SessionFollowAccountOccurrence) {
+  return 'sourcePublisher' in occurrence && !('sourceRequests' in occurrence) ? occurrence.followRoutes : undefined;
+}
+
+function withoutFollowRoutes<T extends object>(occurrence: T): T {
+  const { followRoutes: _ackRoutes, ...original } = occurrence as T & Readonly<{ followRoutes?: unknown }>;
+  return original as T;
+}
+
 /** One captured Account daemon: original read, current predicate, route union, existing Pending admission. */
 export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
   accountId: string; credentials: StoredCredentials; serverId: string; serverHttpBaseUrl: string;
   machineId: string; installationId: string; signal: AbortSignal;
   isCurrent: () => Promise<boolean>;
   subscribeInvalidation: (listener: (change?: SessionFollowRuleInvalidation) => void) => () => void;
+  /** Source publication hands Session delivery to the receiver's retained requester owner. */
+  dispatchReceiverRange: (request: SessionFollowReceiverRangeRequest,
+    sourcePublisher?: SessionFollowRuleSourceOccurrenceV1['sourcePublisher']) => Promise<void>;
   /** Borrowed from the already-retained requester Account lifetime, never an installed Account substitute. */
   rulesCache?: ReturnType<typeof createAccountSessionFollowRuleCache>;
   runRoutes?: ReturnType<typeof createAccountRunFollowRoutes>;
@@ -126,7 +145,7 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
       : !resolveFollowDeliveryV1({ policies: [observation.policy], event: { kind: 'stalled' } }).session.wake)) return;
     if (!await current() || await input.isSessionAlreadyRunning(sessionId)) return;
     const readReceiver = async () => {
-      const receiver = await resolveSessionTransportContext({ reason: 'follow-occurrence', credentials: input.credentials, idOrPrefix: sessionId, signal: input.signal });
+      const receiver = await resolveSessionTransportContext({ reason: 'follow-occurrence', credentials: input.credentials, idOrPrefix: sessionId, signal: input.signal, usage: 'read' });
       if (!receiver.ok || receiver.sessionId !== sessionId || !await current()) return null;
       const metadata = tryDecryptSessionOwnerMetadataView({ credentials: input.credentials, rawSession: receiver.rawSession,
         accountEncryptionMode: receiver.accountEncryptionCurrentness.mode });
@@ -195,12 +214,6 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
       const selected = resolveFollowDeliveryV1({ policies: [route.policy], event: occurrence.event });
       if (!selected.selected || !await current()) continue;
       const source = occurrence.original.source;
-      const muted = await readSessionDeliveryMutedScopes({ token: input.credentials.token,
-        receiver: { kind: 'session', sessionId: route.destinationSessionId }, serverHttpBaseUrl: input.serverHttpBaseUrl,
-        signal: input.signal });
-      // Confirmed mute must reach Pending's discarded-original settlement.
-      // Unknown policy still holds until its existing availability release.
-      if (!muted) continue;
       const delivery = { v: 1 as const, original: occurrence.original, event: occurrence.event,
         delivery: selected.session.wake ? 'wake' as const : 'next_turn' as const };
       const relation = { relation: route.relation, attachedAt: route.attachedAt, source,
@@ -251,6 +264,8 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
   };
   runRoutes.bindDiscussionDispatch(dispatchDiscussion);
   const readAccountSourceInterests = async (source?: RunFollowOriginalV1['source']) => {
+    if (readAccountDeliveryPresence({ token: input.credentials.token, serverHttpBaseUrl: input.serverHttpBaseUrl })
+      ?.personalSources === false) return new Map<string, AccountSourceInterest>();
     let cursor: string | undefined;
     const relations: OtherAccountFollowV1[] = [];
     do {
@@ -353,12 +368,30 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
     sourceTransport?: AdmittedSourceTransport,
     readSourceFacts?: ReturnType<typeof createSessionFollowSourceFactsRead>, originalRevision?: number): Promise<SessionActivityChangedResult | void> => {
       if ('sourceMessage' in occurrence && (occurrence.evidence.event.kind === 'finished' || occurrence.evidence.event.kind === 'failed_or_stopped')) {
-        const normalized = await normalizeSessionFollowTerminalSourceOccurrence({ ...input, occurrence, isCurrent: current });
-        if (!normalized) return;
+        if (occurrence.hostTurn) {
+          // The hosting Machine is the authority for its own Turns (see the occurrence schema);
+          // the routes read below still has Home authorize edges and admit only a persisted Turn.
+          const { sourceMessage, hostTurn: sourceTurn, ...facts } = occurrence;
+          const event = resolveSessionFollowTurnEventV1(sourceTurn);
+          return dispatch({ ...facts, sourceTurn, evidence: { ...occurrence.evidence, event } }, receiverSessionId, fromSourceRange,
+            event.kind === occurrence.evidence.event.kind ? occurrence : undefined, sourceMessage,
+            sourceTransport, readSourceFacts, originalRevision);
+        }
+        const admitted = await normalizeAdmittedSessionFollowTerminalSourceOccurrence({ ...input, occurrence, isCurrent: current });
+        if (!admitted) return;
+        const ackRoutes = readAckFollowRoutes(occurrence);
+        const normalized = ackRoutes ? { ...admitted.occurrence, followRoutes: ackRoutes } : admitted.occurrence;
+        // The transport that just admitted this Turn's committed row is this
+        // pass's source admission; preparation does not acquire it again.
         return dispatch(normalized, receiverSessionId, fromSourceRange,
           normalized.evidence.event.kind === occurrence.evidence.event.kind ? occurrence : undefined, occurrence.sourceMessage,
-          sourceTransport, readSourceFacts, originalRevision);
+          sourceTransport ?? admitted.transport, readSourceFacts, originalRevision);
       }
+      // The terminal write's ack answered the source evaluator's route read for this original
+      // (Home's facts for this Account's own publisher). Only a source pass may use it; it never
+      // travels further with the original, and delivery-time re-checks still read the routes.
+      const ackRoutes = receiverSessionId ? undefined : readAckFollowRoutes(occurrence);
+      occurrence = withoutFollowRoutes(occurrence);
       let finishWork: ((outcome: 'held' | 'settled' | 'admitted', waitingFor?: 'source' | 'receiver') => void) | null = null;
       let workOutcome: 'held' | 'settled' | 'admitted' = 'held';
       let workWaitingFor: 'source' | 'receiver' = 'source';
@@ -398,7 +431,7 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
         const [accountEncryption, source] = sourceTransport
           ? [sourceTransport.accountEncryptionCurrentness, sourceTransport.rawSession] as const
           : await Promise.all([
-          fetchAccountEncryptionCurrentness({ token: input.credentials.token, serverBaseUrl: input.serverHttpBaseUrl, signal: input.signal }),
+          readAccountEncryptionCurrentnessForRead({ credentials: input.credentials, token: input.credentials.token, serverBaseUrl: input.serverHttpBaseUrl, signal: input.signal }),
           fetchSessionById({ reason: 'follow-occurrence', token: input.credentials.token, sessionId: occurrence.sourceSessionId,
             serverUrl: input.serverHttpBaseUrl, signal: input.signal }),
         ]);
@@ -408,7 +441,8 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
         }
         let requestState: ReturnType<typeof AgentStateSchema.parse> | null = null;
         if ('sourceRequests' in occurrence && source.ownerAccountId === input.accountId
-          && source.agentStateVersion >= occurrence.sourceRequests.agentStateVersion && typeof source.agentState === 'string') {
+          && source.agentStateVersion !== undefined && source.agentStateVersion >= occurrence.sourceRequests.agentStateVersion
+          && typeof source.agentState === 'string') {
           const mode = resolveSessionStoredContentEncryptionMode(source);
           const ctx = mode === 'plain' ? null : resolveSessionEncryptionContextFromCredentials(input.credentials, source);
           const state = await openSessionStateValue(mode === 'plain' ? { mode: 'plain' } : {
@@ -421,7 +455,11 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
           if (parsed?.success) requestState = parsed.data;
         }
         return { accountEncryption, source, agentStateVersion: source.agentStateVersion, origin: source.origin ?? null,
-          requests: requestState ? new Map(readActiveForegroundAgentRequests(requestState)) : null };
+          requests: requestState ? new Map(readActiveForegroundAgentRequests(requestState,
+            resolveAgentStateRequestCoverageOptions({ metadata: tryDecryptSessionOwnerMetadataView({
+              credentials: input.credentials, accountEncryptionMode: accountEncryption.mode,
+              recipientEnvelopeReadiness: accountEncryption.recipientEnvelopeReadiness, rawSession: source,
+            }) }))) : null };
       };
       let preparedSource: Awaited<ReturnType<typeof prepareSource>> | undefined;
       const prepareRuleSource = async () => {
@@ -431,6 +469,9 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
         const opened = await rules.read();
         if (opened.status !== 'available') { checkpoint(diagnostic, 'rules', 'held', { reason: opened.reason }); return null; }
         if (!await current()) { checkpoint(diagnostic, 'rules', 'held', { reason: 'account_not_current' }); return null; }
+        return { opened };
+      };
+      const prepareRuleFacts = async (opened: Extract<Awaited<ReturnType<typeof rules.read>>, { status: 'available' }>) => {
         preparedSource ??= await prepareSource();
         if (!preparedSource) return null;
         const { source, accountEncryption } = preparedSource;
@@ -440,11 +481,12 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
           accountId: input.accountId, serverHttpBaseUrl: input.serverHttpBaseUrl, signal: input.signal, isCurrent: current,
           filters: opened.rules.filter(rule => rule.definition.enabled).map(rule => rule.definition.filter) });
         if (!facts) { checkpoint(diagnostic, 'facts', 'held', { reason: 'source_facts_unavailable' }); return null; }
-        return { ...preparedSource, opened, facts };
+        return { facts };
       };
       // The admitted original owns preparation demand. Share the same fresh
       // facts within this request map, never across operations or refusals.
       let ruleSource: Awaited<ReturnType<typeof prepareRuleSource>> | undefined;
+      let ruleFacts: Awaited<ReturnType<typeof prepareRuleFacts>> | undefined;
       if ('sourceRequests' in occurrence) {
         // IPC carries a hint, not a frozen request map. Read its exact source
         // once before asking the server to attest the current version. Ordinary
@@ -453,7 +495,8 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
         if (!preparedSource) return;
         const { agentStateVersion, origin, requests } = preparedSource;
         if (agentStateVersion !== occurrence.sourceRequests.agentStateVersion) {
-          if (!requests || !occurrence.sourceRequests.requests.some(original => {
+          // Without a delivered Agent-state version there is no request map to carry.
+          if (!requests || agentStateVersion === undefined || !occurrence.sourceRequests.requests.some(original => {
             const pending = requests.get(original.requestId);
             return pending?.createdAt === original.createdAt && pending.turnId === original.turnId;
           })) return;
@@ -498,7 +541,10 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
               requests: original.sourceRequests.requests.map(request => ({ ...request, currentHandler: handler })) } }
           : original;
         checkpoint(diagnostic, 'routes', 'started');
-        const ordinary = await readRoutes(routeOriginal, receiverSessionId);
+        const ordinary: Awaited<ReturnType<typeof readRoutes>> = ackRoutes?.edges === 'none' && !('sourceRequests' in original)
+          ? { ok: true, v: 1, sourceSessionId: original.sourceSessionId, routes: [],
+              originalCreatedAt: ackRoutes.originalCreatedAt, currentAccountFacts: ackRoutes.currentAccountFacts }
+          : await readRoutes(routeOriginal, receiverSessionId);
         if (ordinary === null) {
           checkpoint(diagnostic, 'routes', 'held', { reason: 'source_routes_unavailable' });
           if (receiverSessionId) return;
@@ -507,16 +553,27 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
         } // Unsupported/denied is pending, not an empty route set.
         ruleSource ??= await prepareRuleSource();
         if (!ruleSource) return;
-        const { opened, facts } = ruleSource;
-        const evaluated = evaluateSessionFollowRuleOccurrenceV1({ accountId: input.accountId, evaluator: 'sourcePublisher' in original ? 'source' : 'receiver',
-          production: 'sourcePublisher' in original ? 'source' : 'recovery', sourceSessionId: original.sourceSessionId, evidence, currentFacts: facts,
+        const { opened } = ruleSource;
+        const evaluation = { accountId: input.accountId, evaluator: 'sourcePublisher' in original ? 'source' as const : 'receiver' as const,
+          production: 'sourcePublisher' in original ? 'source' as const : 'recovery' as const, sourceSessionId: original.sourceSessionId, evidence,
           rules: opened.rules.filter(rule => !rule.inception || ordinary.originalCreatedAt !== undefined
             && ordinary.originalCreatedAt >= rule.inception.createdAt),
           ...(opened.defaultPreferences && ordinary.currentAccountFacts ? { defaults: { preferences: opened.defaultPreferences,
             relationships: ordinary.currentAccountFacts.defaultRelationships,
             hasPersistentFollow: ordinary.currentAccountFacts.hasPersistentFollow } } : {}),
           ...(ordinary.currentAccountFacts ? { personalFollowSuppressed: ordinary.currentAccountFacts.personalFollowSuppressed } : {}),
-        });
+        };
+        // The source row and its list facts serve only an ordinary edge, an
+        // assigned handler, or a rule/default that matches against them. With
+        // none, no receiver can be selected, so reading them is work for nobody.
+        const readsSource = ordinary.routes.length > 0 || handler?.kind === 'session'
+          || sessionFollowRuleOccurrenceReadsCurrentFactsV1({ ...evaluation, serverId: input.serverId });
+        if (readsSource) {
+          ruleFacts ??= await prepareRuleFacts(opened);
+          if (!ruleFacts) return;
+        }
+        const evaluated = evaluateSessionFollowRuleOccurrenceV1({ ...evaluation,
+          currentFacts: readsSource && ruleFacts ? ruleFacts.facts : { serverId: input.serverId, kind: 'session' } });
         if (evaluated.status !== 'evaluated') {
           checkpoint(diagnostic, 'selection', 'held', { reason: evaluated.status });
           if (receiverSessionId) return;
@@ -525,7 +582,7 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
         }
         if (receiverSessionId && opened.rules.some(rule => evaluated.pendingRuleIds.includes(rule.ruleId)
           && rule.receiver.kind === 'session' && rule.receiver.sessionId === receiverSessionId)) return;
-        const candidates = new Map<string, { policies: FollowPolicyV1[]; witnesses: SessionFollowSourceOccurrenceWitnessV1[];
+        const candidates = new Map<string, { policies: FollowPolicyV1[]; managerPolicy?: FollowPolicyV1; witnesses: SessionFollowSourceOccurrenceWitnessV1[];
           relations: SessionFollowRelationWitnessV1[]; currentHandler?: Extract<SessionQuestionHandlerV1, { kind: 'session' }> }>();
         for (const route of ordinary.routes) {
           if (receiverSessionId && route.destinationSessionId !== receiverSessionId) continue;
@@ -533,11 +590,13 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
             && (question.currentHandler.kind !== 'session' || question.currentHandler.sessionId !== route.destinationSessionId)) continue;
           if (!resolveFollowDeliveryV1({ policies: [route.policy], event: evidence.event }).selected) continue;
           const candidate = candidates.get(route.destinationSessionId) ?? { policies: [], witnesses: [], relations: [] };
-          candidate.policies.push(route.policy);
+          if (route.relation === 'manager') candidate.managerPolicy = route.policy;
+          else candidate.policies.push(route.policy);
           candidate.relations.push(route.relation === 'manager'
             // The route response schema requires this attachment for managers.
             ? { relation: route.relation, attachedAt: route.attachedAt! }
-            : { relation: route.relation, ...(route.attachedAt === undefined ? {} : { attachedAt: route.attachedAt }) });
+            // The same schema forbids a follower attachment.
+            : { relation: route.relation });
           candidates.set(route.destinationSessionId, candidate);
         }
         // Assignment belongs to the original question, not to permanent W → G
@@ -680,19 +739,23 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
           // Source publication and receiver catch-up share the existing input
           // owner. Do not re-offer a handler already in Pending/Message custody.
           if (candidate.currentHandler && ordinary.representedQuestionHandlerSessionId === destinationSessionId) continue;
-          const selected = resolveFollowDeliveryV1({ policies: candidate.policies, event: evidence.event });
-          if (!selected.selected || !await current()) continue;
+          const selected = resolveSessionFollowSelectedDeliveryV1({ policies: candidate.policies, event: evidence.event });
+          const manager = candidate.managerPolicy ? resolveSessionFollowSelectedDeliveryV1({
+            policies: [candidate.managerPolicy], event: evidence.event, ownWorker: true,
+          }) : null;
+          const deliveryMode = mergeSessionFollowSelectedDeliveriesV1([selected, manager]);
+          if (!deliveryMode || !await current()) continue;
           if (('sourceMessage' in original || 'sourceTurn' in original) && !fromSourceRange) {
             // A source notification can arrive after an earlier admission failed.
             // Reuse catch-up's ordered traversal before admitting this receiver's
             // next original; its own seq - 1 baseline cannot prove that prefix.
-            await dispatchReceiverRange({ destinationSessionId, sourceSessionId: original.sourceSessionId,
+            await input.dispatchReceiverRange({ destinationSessionId, sourceSessionId: original.sourceSessionId,
               originalOccurrence: original,
               observations: ordinary.routes.filter(route => route.destinationSessionId === destinationSessionId) },
               'sourcePublisher' in original ? original.sourcePublisher : undefined);
             continue;
           }
-          const common = { v: 1 as const, delivery: selected.session.wake ? 'wake' as const : 'next_turn' as const };
+          const common = { v: 1 as const, delivery: deliveryMode };
           const delivery: SessionFollowInputV1 = 'sourceMessage' in original
             ? { ...common, original: { sourceSessionId: original.sourceSessionId, sourceMessage: original.sourceMessage }, event: evidence.event }
             : 'sourceTurn' in original
@@ -719,7 +782,7 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
             ...(witnesses.length ? { followSources: witnesses } : {}),
             ...(candidate.relations.length ? { followRelations: candidate.relations } : {}),
             informationDelivery: 'session_follow', executionAuthority: 'account_automation',
-            resumeInactiveSession: selected.session.wake,
+            resumeInactiveSession: deliveryMode === 'wake',
             ...(input.spawnSession ? { spawnSession: input.spawnSession } : {}),
             ...(features ? { serverFeaturesSnapshot: features } : {}), signal: input.signal,
           }));
@@ -732,7 +795,9 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
             ok: result.ok,
             ...(result.ok ? { localInputId: result.localId, suppressed: result.suppressed === true } : { code: result.code,
               ...(result.admissionResult && 'code' in result.admissionResult
-                ? { admissionResultCode: result.admissionResult.code } : {}) }),
+                ? { admissionResultCode: result.admissionResult.code,
+                    ...('failureCause' in result.admissionResult && result.admissionResult.failureCause
+                      ? { failureCause: result.admissionResult.failureCause } : {}) } : {}) }),
           });
           if (!result.ok) {
             workWaitingFor = 'receiver';
@@ -769,9 +834,7 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
       return personalFollow ? { personalFollow } : {};
       } finally { finishWork?.(workOutcome, workWaitingFor); }
   };
-  const dispatchReceiverRange = async (request: Readonly<{ destinationSessionId: string;
-    observations: readonly SessionFollowSessionPendingObservationV1[]; sourceSessionId?: string;
-    originalOccurrence?: SessionFollowRuleSourceOccurrenceV1 | SessionFollowAccountOccurrence }>,
+  const dispatchReceiverRange = async (request: SessionFollowReceiverRangeRequest,
     sourcePublisher?: SessionFollowRuleSourceOccurrenceV1['sourcePublisher']): Promise<SessionFollowReceiverRangeResult> => {
     const noOriginalTurns: SessionFollowSessionPendingObservationV1[] = [];
     const diagnostic = { entry: 'receiver_range' as const, destinationSessionId: request.destinationSessionId,
@@ -905,7 +968,7 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
       if (!await current()) continue;
       checkpoint(diagnostic, 'range_transport', 'started', { sourceSessionId, afterSeq: range.afterSeq });
       const transport = await runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () => resolveSessionTransportContext({ reason: 'follow-occurrence',
-        credentials: input.credentials, idOrPrefix: sourceSessionId, signal: input.signal }));
+        credentials: input.credentials, idOrPrefix: sourceSessionId, signal: input.signal, usage: 'read' }));
       if (!transport.ok || !await current()) {
         checkpoint(diagnostic, 'range_transport', 'held', { sourceSessionId,
           reason: !transport.ok ? transport.code : 'account_not_current' }); continue;
@@ -926,8 +989,11 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
           } : null,
         }, source.agentState);
         const state = openedState.status === 'ready' ? AgentStateSchema.safeParse(openedState.value) : null;
-        if (state?.success) for (const [requestId, foregroundRequest] of readActiveForegroundAgentRequests(state.data)) {
-          if (typeof foregroundRequest.createdAt !== 'number' || !Number.isFinite(foregroundRequest.createdAt)) continue;
+        const requestCoverage = resolveAgentStateRequestCoverageOptions({ metadata: tryDecryptSessionOwnerMetadataView({
+          credentials: input.credentials, accountEncryptionMode: transport.accountEncryptionCurrentness.mode,
+          recipientEnvelopeReadiness: transport.accountEncryptionCurrentness.recipientEnvelopeReadiness, rawSession: source,
+        }) });
+        if (state?.success) for (const [requestId, foregroundRequest] of readActiveForegroundAgentRequests(state.data, requestCoverage)) {
           const event = readForegroundAgentRequestFollowEvent(foregroundRequest);
           const evidence = event ? captureSemanticSessionFollowRuleSourceEvidence({ serverId: input.serverId,
             ownerAccountId, origin: source.origin ?? null, event }) : null;
@@ -1111,7 +1177,7 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
         const unresolved = known.filter(candidate => candidate.match === 'unavailable').map(candidate => candidate.rule);
         if (unresolved.length) {
           const [encryption, source] = await Promise.allSettled([
-            fetchAccountEncryptionCurrentness({ token: input.credentials.token, serverBaseUrl: input.serverHttpBaseUrl, signal: input.signal }),
+            readAccountEncryptionCurrentnessForRead({ credentials: input.credentials, token: input.credentials.token, serverBaseUrl: input.serverHttpBaseUrl, signal: input.signal }),
             fetchSessionById({ reason: 'follow-occurrence', token: input.credentials.token, sessionId: sourceSessionId,
               serverUrl: input.serverHttpBaseUrl, signal: input.signal }),
           ]);

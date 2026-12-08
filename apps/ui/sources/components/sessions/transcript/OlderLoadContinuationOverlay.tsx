@@ -1,9 +1,32 @@
 import * as React from 'react';
-import { View } from 'react-native';
 
-import { TRANSCRIPT_TOP_GUTTER_PX } from '@/components/sessions/transcript/_constants';
+import { TranscriptTopBannerSlot } from '@/components/sessions/transcript/TranscriptTopBannerSlot';
 import { WarningActionBanner } from '@/components/sessions/shell/view/WarningActionBanner';
 import { t } from '@/text';
+
+/**
+ * The transcript's one "Load older messages" continuation: what is above, and the action that reads the next
+ * page. A Session floats it over an underfilled transcript (the overlay below); a Discussion thread leads with
+ * it as its first item.
+ */
+export const OlderLoadContinuationBanner = React.memo(function OlderLoadContinuationBanner(props: Readonly<{
+    onContinue: () => void;
+    floating?: boolean;
+}>) {
+    return (
+        <WarningActionBanner
+            tone="neutral"
+            testID="transcript.olderLoad.continue"
+            floating={props.floating}
+            title={t('session.transcript.olderLoadContinueTitle')}
+            body={t('session.transcript.olderLoadContinueBody')}
+            actionLabel={t('session.transcript.olderLoadContinueAction')}
+            actionAccessibilityLabel={t('session.transcript.olderLoadContinueAction')}
+            actionTestID="transcript.olderLoad.continue.action"
+            onActionPress={props.onContinue}
+        />
+    );
+});
 
 /**
  * Explicit continuation for an underfilled transcript whose bounded initial fill retained an
@@ -15,34 +38,8 @@ export const OlderLoadContinuationOverlay = React.memo(function OlderLoadContinu
     onContinue: () => void;
 }>) {
     return (
-        <View
-            testID="transcript-older-load-continuation-overlay"
-            // Keep the mounted continuation control pressable without turning the surrounding
-            // overlay into a scroll-gesture sink.
-            pointerEvents="box-none"
-            style={{
-                alignItems: 'center',
-                left: 0,
-                paddingHorizontal: 8,
-                position: 'absolute',
-                right: 0,
-                top: TRANSCRIPT_TOP_GUTTER_PX,
-                zIndex: 2,
-            }}
-        >
-            <View style={{ width: '100%', maxWidth: 560 }}>
-                <WarningActionBanner
-                    tone="neutral"
-                    testID="transcript.olderLoad.continue"
-                    floating
-                    title={t('session.transcript.olderLoadContinueTitle')}
-                    body={t('session.transcript.olderLoadContinueBody')}
-                    actionLabel={t('session.transcript.olderLoadContinueAction')}
-                    actionAccessibilityLabel={t('session.transcript.olderLoadContinueAction')}
-                    actionTestID="transcript.olderLoad.continue.action"
-                    onActionPress={props.onContinue}
-                />
-            </View>
-        </View>
+        <TranscriptTopBannerSlot testID="transcript-older-load-continuation-overlay">
+            <OlderLoadContinuationBanner floating onContinue={props.onContinue} />
+        </TranscriptTopBannerSlot>
     );
 });

@@ -1,26 +1,30 @@
-import { useCallback, useMemo, useState, type ReactNode } from 'react';
-import { StyleSheet as RNStyleSheet, View } from 'react-native';
-import { describeHappierSeriesBucket, type HappierSeries, type HappierSeriesBucket, type StackedSeriesChartProps } from '@happier-dev/plugin-ui/presentation';
+import { useCallback, useMemo, type ReactNode } from 'react';
+import { StyleSheet as RNStyleSheet } from 'react-native';
+import { type HappierSeries, type HappierSeriesBucket, type StackedSeriesChartProps } from '@happier-dev/plugin-ui/presentation';
 
 import { resolveUsageBucketBounds } from '@happier-dev/protocol/usage/usageCalendar';
-import { resolveUsageCostBasis, resolveUsageCostForSelection } from '@happier-dev/protocol/usage/usageCostFacts';
-import { type UsagePageCostSelection, type UsageAnalyticsCoverage, type UsageAnalyticsQueryResponse, type UsageCostMode } from '@happier-dev/protocol';
+import { addUsageMeasurements, mergeUsageSelectedCosts, type UsageSelectedCostAccumulator } from '@happier-dev/protocol/usage/usageAggregation';
+import { projectUsageSelectedCostBucket,
+    resolveUsagePageCostSelectionMode, selectUsageCostBucket, type UsagePageCostSelection } from '@happier-dev/protocol/usage/usageCostFacts';
+import { type UsageAnalyticsCoverage, type UsageAnalyticsQueryResponse, type UsageAnalyticsSourceContext } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 
-import { ChartTooltip, HorizontalChartFrame } from '@/components/ui/charts';
-import type { UsageHourRhythm, UsageModelMix, UsageTrendPoint } from '@/sync/api/account/usageAnalytics';
+import { ChartTooltip } from '@/components/ui/charts';
+import { rankUsageTimelineSeries, resolveUsageMeasuredTokens, USAGE_MODEL_MIX_OTHER_KEY, type UsageHourRhythm, type UsageModelMix } from '@/sync/api/account/usageAnalytics';
 import { formatUsageHourLabel } from '@/sync/api/account/formatUsageRhythmLabel';
 import { t } from '@/text';
-import { formatTokenCount, formatTokenCountLong, formatUsageCost } from '@/utils/format/usageNumbers';
+import { readUsageAppCallsEnvironmentIds } from '@/sync/domains/usage/usageAppCallsSource';
+import { formatTokenCount, formatUsageCost } from '@/utils/format/usageNumbers';
 import { useMotionPreferences } from '@/components/instrument';
-import { DrawnLinePath } from '@/components/instrument/charts/DrawnLinePath';
 import { ChartInkFade } from '@/components/instrument/charts/LineFade';
 import { INSTRUMENT_DURATIONS } from '@/components/instrument/motion/motionTokens';
-import { useEntrancesEnabled } from './usageEntrance';
+import { useEntranceOnce, useEntrancesEnabled } from './usageEntrance';
 import { withUsageAccentAlpha } from './usageAccent';
+import { formatUsageEventCount } from './usageGridPresentation';
 import { ScrubLens, type ScrubLensContent, type ScrubLensRow } from './UsageScrubLens';
 import { formatUsageCalendarDate, usageMissingBucketValue, type UsageCalendarRange } from '@/sync/domains/usage/usageCalendarPresentation';
 import { usageSourceTitle } from './widgets/usageBodyKit';
-import { usagePageCostRow } from './usageCostPresentation';
+import { usageCostBucketLabel } from './usageCostPresentation';
+import { projectUsageTimelineCosts } from './usageTimelineCosts';
 export type { UsageCalendarRange } from '@/sync/domains/usage/usageCalendarPresentation';
 
 type UsageCalendarTrendPoint = Readonly<{ timestamp: number; tokens: number | null; cost: number | null; reportCount: number | null }>;
@@ -28,14 +32,28 @@ type UsageCalendarMix = Omit<UsageModelMix, 'buckets'> & Readonly<{ buckets: rea
     startMs: number; endMs: number; total: number | null; tokens: readonly (number | null)[]; shares: readonly (number | null)[];
 }>[] }>;
 
+export function projectUsageBucketCoverageMarks(
+  buckets: readonly Readonly<{ id: string; partial: boolean; total: number | null }>[],
+) {
+  const partialIds = new Set<string>();
+  let completeCount = 0;
+  for (const bucket of buckets) {
+    if (bucket.partial) partialIds.add(bucket.id);
+    else if (bucket.total !== null) completeCount++;
+  }
+  return { partialIds, hatchIds: partialIds.size < completeCount ? [...partialIds] : [] };
+}
+
 /**
  * Preserve the incumbent volume grow-in (350ms, 30ms stagger, eight-slot budget) and host spring.
  * `bucket` identity is the period morph (lab `kitstates` morph): the days that stay keep their marks
  * and re-interpolate in place, the days that join rise from the axis. Nothing remounts.
  */
-export function useUsageSeriesMotion(pointCount: number, identity: 'bucket' | 'slot' = 'slot') {
+export function useUsageSeriesMotion(pointCount: number, identity: 'bucket' | 'slot' = 'slot', entranceId?: string) {
     const motion = useMotionPreferences();
-    const entrancesEnabled = useEntrancesEnabled();
+    const sectionEntrancesEnabled = useEntrancesEnabled();
+    const firstData = useEntranceOnce(entranceId, pointCount > 0);
+    const entrancesEnabled = sectionEntrancesEnabled && firstData;
     const barMotion = useMemo<StackedSeriesChartProps['barMotion']>(() => ({
         identity,
         ...(motion.entrance.kind === 'travel' && entrancesEnabled ? { entrance: { durationMs: 350,
@@ -45,26 +63,12 @@ export function useUsageSeriesMotion(pointCount: number, identity: 'bucket' | 's
     return { barMotion, reducedMotion: motion.level === 'minimal' };
 }
 
-/** Preserve the canonical draw/fade engine and the surface's entrance-once policy. */
-export function useUsageSeriesLineInk() {
-    const motion = useMotionPreferences();
-    const entrancesEnabled = useEntrancesEnabled();
-    const renderLinePath: NonNullable<StackedSeriesChartProps['renderLinePath']> = (path, ink) =>
-        <DrawnLinePath path={path} width={ink.width} height={ink.height} color={ink.color}
-            strokeWidth={ink.strokeWidth} animateOnMount={entrancesEnabled && !ink.reducedMotion} />;
-    return { renderLinePath, reducedMotion: motion.level === 'minimal' };
-}
-
 export function useUsageSeriesAreaInk() {
     const motion = useMotionPreferences();
     const entrancesEnabled = useEntrancesEnabled();
     const renderInk: NonNullable<StackedSeriesChartProps['renderInk']> = (visual, reducedMotion) =>
         <ChartInkFade animateEntrance={entrancesEnabled && !reducedMotion} durationMs={INSTRUMENT_DURATIONS.entranceEmphasis}>{visual}</ChartInkFade>;
     return { renderInk, reducedMotion: motion.level === 'minimal' };
-}
-
-export function usageSparkSeries(values: readonly number[], label: string, color: string): readonly HappierSeries[] {
-    return [{ id: 'trend', label, color, points: values.map((y, index) => ({ id: String(index), x: index + 1, y })) }];
 }
 
 export function createUsageHourRhythmSeries(rhythm: UsageHourRhythm, color: string, emptyColor?: string): readonly HappierSeries[] {
@@ -109,26 +113,30 @@ function walkUsageCalendar(range: UsageCalendarRange, recorded: readonly number[
  * Every calendar bucket retains its place. Missing history is unavailable; a producer-proven
  * complete interval can establish a quiet zero.
  */
-export function fillUsageMixCalendar(mix: UsageModelMix, range: UsageCalendarRange, coverage?: UsageAnalyticsCoverage): UsageCalendarMix {
+export function fillUsageMixCalendar(mix: UsageModelMix, range: UsageCalendarRange, coverage?: UsageAnalyticsCoverage, recordedBucketStarts?: ReadonlySet<number>): UsageCalendarMix {
     const starts = walkUsageCalendar(range, mix.buckets.map((bucket) => bucket.startMs));
     if (!starts || starts.length === mix.buckets.length) return mix;
     const recorded = new Map(mix.buckets.map((bucket) => [bucket.startMs, bucket]));
-    return { ...mix, buckets: starts.map((startMs) => {
+    const missing = new Map(starts.filter(startMs => !recorded.has(startMs)).map(startMs =>
+        [String(startMs), usageMissingBucketValue(startMs, range, coverage, recordedBucketStarts)]));
+    return { ...mix, ...(mix.foldedMembers && missing.size ? {
+        foldedMembers: mix.foldedMembers.map(member => ({ ...member, valueByBucket: new Map([...member.valueByBucket, ...missing]) })),
+    } : {}), buckets: starts.map((startMs) => {
         const bucket = recorded.get(startMs);
         if (bucket) return bucket;
-        const value = usageMissingBucketValue(startMs, range, coverage);
+        const value = missing.get(String(startMs)) ?? null;
         const empty = mix.keys.map(() => value);
         return { startMs, endMs: resolveUsageBucketBounds(range.granularity, startMs, range.timeZoneOffsetMinutes).bucketEndMs,
             total: value, tokens: empty, shares: empty };
     }) };
 }
 
-export function fillUsageTrendCalendar(points: readonly UsageCalendarTrendPoint[], range: UsageCalendarRange, coverage?: UsageAnalyticsCoverage): readonly UsageCalendarTrendPoint[] {
+export function fillUsageTrendCalendar(points: readonly UsageCalendarTrendPoint[], range: UsageCalendarRange, coverage?: UsageAnalyticsCoverage, recordedBucketStarts?: ReadonlySet<number>): readonly UsageCalendarTrendPoint[] {
     const starts = walkUsageCalendar(range, points.map((point) => point.timestamp * 1000));
     if (!starts || starts.length === points.length) return points;
     const recorded = new Map(points.map((point) => [point.timestamp * 1000, point]));
     return starts.map((startMs) => {
-        const value = usageMissingBucketValue(startMs, range, coverage);
+        const value = usageMissingBucketValue(startMs, range, coverage, recordedBucketStarts);
         return recorded.get(startMs) ?? { timestamp: startMs / 1000, tokens: value, cost: value, reportCount: value };
     });
 }
@@ -146,16 +154,35 @@ export function usageAxisTicks(labels: readonly string[], lastLabel?: string): r
     return ticks;
 }
 
-export function usageMixSeries(mix: UsageCalendarMix, label: (value: string) => string, color: (index: number, key: string) => string, timeZoneOffsetMinutes = 0): readonly HappierSeries[] {
-    return mix.keys.map((key, index) => ({ id: key.key, label: label(key.label), color: color(index, key.key), detail: `${formatTokenCount(key.totalTokens)} · ${mix.total > 0 ? Math.round(key.totalTokens / mix.total * 100) : 0}%`, points: mix.buckets.map((bucket) => ({
-        id: String(bucket.startMs), x: bucket.startMs,
-        label: formatUsageCalendarDate(bucket.startMs, timeZoneOffsetMinutes, { month: 'short', day: 'numeric' }),
-        y: bucket.tokens[index] ?? null,
-    })) }));
+export function usageMixSeries(mix: UsageCalendarMix, options: Readonly<{
+    label: (key: string, fallback: string) => string;
+    color: (index: number, key: string) => string;
+    bucketLabel: (startMs: number) => string;
+    detail?: (key: UsageModelMix['keys'][number]) => string;
+}>): readonly HappierSeries[] {
+    return mix.keys.map((key, index) => ({
+        id: key.key, label: options.label(key.key, key.label), color: options.color(index, key.key),
+        detail: options.detail?.(key) ?? `${formatTokenCount(key.totalTokens)} · ${mix.total === null || key.totalTokens === null ? t('usage.board.plans.cellUnknown') : `${mix.total > 0 ? Math.round(key.totalTokens / mix.total * 100) : 0}%`}`,
+        ...(key.key === USAGE_MODEL_MIX_OTHER_KEY && mix.foldedMembers ? {
+            foldedMembers: mix.foldedMembers.map(member => ({ id: member.key, label: options.label(member.key, member.label),
+                valueByBucket: member.valueByBucket })),
+        } : {}),
+        points: mix.buckets.map(bucket => ({ id: String(bucket.startMs), x: bucket.startMs,
+            label: options.bucketLabel(bucket.startMs), y: bucket.tokens[index] ?? null })),
+    }));
 }
 
+type UsageSourceDetail = Readonly<{ id: string; label: string; execution: 'happier' | 'outside' | 'unknown'; value: number | null }>;
+type UsageSourcePath = UsageAnalyticsSourceContext['path'];
+/** How a capture path counted its usage, in the Sources filter's words; an unknown path adds nothing. */
+const USAGE_PATH_LABEL = {
+    runtime: 'usage.board.page.sourceKindMeasured',
+    native: 'usage.board.page.sourceKindFromLogs',
+    legacy: undefined,
+    unknown: undefined,
+} as const satisfies Record<UsageSourcePath, string | undefined>;
 export type UsageSourceSeries = HappierSeries & Readonly<{ dimensionKey: string;
-    sourceDetails?: Readonly<Record<string, readonly Readonly<{ label: string; execution: 'happier' | 'outside' | 'unknown'; value: number | null }>[]>>;
+    sourceDetails?: Readonly<Record<string, readonly UsageSourceDetail[]>>;
 }>;
 
 /** Present the producer's partitions; execution placement is never inferred from a source name. */
@@ -163,119 +190,203 @@ export function usageSourceTimelineSeries(input: Readonly<{
     timeline: UsageAnalyticsQueryResponse['engineTimeline'];
     range: UsageCalendarRange | null;
     coverage?: UsageAnalyticsCoverage;
+    recordedBucketStarts?: ReadonlySet<number>;
     metric: 'tokens' | 'cost';
-    costMode: UsageCostMode;
-    costSelection?: UsagePageCostSelection | null;
+    costSelection: UsagePageCostSelection | null;
+    collectBucketFacts?: boolean;
     dimensionKey: (key: string) => string;
     label: (key: string, fallback: string | undefined) => string;
     color: (index: number, key: string) => string;
     bucketLabel: (startMs: number) => string;
-}>): readonly UsageSourceSeries[] {
+}>): Readonly<{
+    series: readonly UsageSourceSeries[];
+    bucketFacts: Readonly<{ incompleteBucketStarts: ReadonlySet<number>; unpricedBucketStarts: ReadonlySet<number> }> | null;
+}> {
     const timeline = input.timeline ?? [];
-    const parts = new Map<string, { key: string; label: string; values: Map<number, number | null>; allOutside: boolean;
-        details: Record<string, { label: string; execution: 'happier' | 'outside' | 'unknown'; value: number | null }[]> }>();
-    for (const bucket of timeline) for (const leader of bucket.leaders) {
-        if (input.metric === 'tokens' && !leader.sources?.length) continue;
-        const key = input.dimensionKey(leader.key);
-        const entry = parts.get(key) ?? { key, label: input.label(key, leader.key === key ? leader.label : undefined),
-            values: new Map<number, number | null>(), allOutside: true, details: {} };
-        if (!leader.sources?.length) entry.allOutside = false;
-        // A whole-call report can price the Agent/day without attributing money
-        // to its individual capture sources. The query owner selects the leader's
-        // money; source partitions are details, never another summation policy.
-        if (input.metric === 'cost') {
-            const value = leader.cost ? input.costSelection !== undefined
-                ? resolveUsageCostForSelection(leader.cost, input.costSelection)
-                : resolveUsageCostBasis(leader.cost, input.costMode)?.amountUsd ?? null : null;
-            const previous = entry.values.get(bucket.bucketStartMs);
-            entry.values.set(bucket.bucketStartMs, value === null || previous === null ? null : (previous ?? 0) + value);
-        }
-        for (const part of leader.sources ?? []) {
-            if (part.execution !== 'outside') entry.allOutside = false;
-            const execution = part.execution === 'happier' ? t('usage.board.page.executionHappier')
-                : part.execution === 'outside' ? t('usage.board.page.executionOutside') : t('usage.board.page.executionUnknown');
-            const value = input.metric === 'tokens' ? part.tokens.total : input.costSelection !== undefined
-                ? resolveUsageCostForSelection(part.cost, input.costSelection) : resolveUsageCostBasis(part.cost, input.costMode)?.amountUsd ?? null;
-            if (input.metric === 'tokens') {
-                const previous = entry.values.get(bucket.bucketStartMs);
-                entry.values.set(bucket.bucketStartMs, value === null || previous === null ? null : (previous ?? 0) + value);
+    const bucketFacts = input.collectBucketFacts
+        ? { incompleteBucketStarts: new Set<number>(), unpricedBucketStarts: new Set<number>() } : null;
+    if (input.metric === 'tokens' && !timeline.some(bucket => bucket.leaders.some(leader => leader.sources?.length))) {
+        return { series: [], bucketFacts };
+    }
+    const costSelection = input.metric === 'cost' ? input.costSelection : null;
+    const costMode = costSelection ? resolveUsagePageCostSelectionMode(costSelection) : 'auto';
+    type SourceDetail = Pick<UsageSourceDetail, 'id' | 'execution' | 'value'> & {
+        source: string;
+        path: UsageSourcePath;
+        selected: UsageSelectedCostAccumulator | undefined;
+    };
+    type Series = { key: string; label: string; values: Map<number, number | null>;
+        details: Record<string, Map<string, SourceDetail>> };
+    const parts = new Map<string, Series>();
+    const appendMeasurement = (entry: Series, startMs: number, value: number | null, partial?: boolean) => {
+        if (value === null || partial) bucketFacts?.incompleteBucketStarts.add(startMs);
+        entry.values.set(startMs, addUsageMeasurements(entry.values.get(startMs) ?? null, value));
+        return value;
+    };
+    for (const bucket of timeline) {
+        const costs = input.metric === 'cost'
+            ? projectUsageTimelineCosts(bucket, costSelection, input.dimensionKey, input.collectBucketFacts) : null;
+        if (costs?.incomplete) bucketFacts?.incompleteBucketStarts.add(bucket.bucketStartMs);
+        if (costs?.unpriced) bucketFacts?.unpricedBucketStarts.add(bucket.bucketStartMs);
+        for (const leader of bucket.leaders) {
+            const key = input.dimensionKey(leader.key);
+            const entry = parts.get(key) ?? { key, label: input.label(key, leader.key === key ? leader.label : undefined),
+                values: new Map<number, number | null>(), details: {} };
+            // A whole-call report can price the Agent/day without attributing money
+            // to its individual capture sources. The query owner selects the leader's
+            // money; source partitions are details, never another summation policy.
+            if (costs) {
+                entry.values.set(bucket.bucketStartMs, costs.amounts.get(key) ?? null);
+            } else if (!leader.sources?.length) {
+                const tokens = leader.tokens ? resolveUsageMeasuredTokens(leader.tokens) : null;
+                appendMeasurement(entry, bucket.bucketStartMs, tokens?.total ?? null, tokens?.fromParts);
             }
-            const details = entry.details[String(bucket.bucketStartMs)] ?? [];
-            const basisLabel = input.metric === 'cost' && input.costSelection !== undefined
-                ? usagePageCostRow(part.cost, input.costSelection)?.label : undefined;
-            details.push({ label: [execution, usageSourceTitle(part.source), basisLabel].filter(Boolean).join(' · '), execution: part.execution, value });
-            entry.details[String(bucket.bucketStartMs)] = details;
+            for (const part of leader.sources ?? []) {
+                const tokens = input.metric === 'tokens' ? resolveUsageMeasuredTokens(part.tokens) : null;
+                const value = tokens ? appendMeasurement(entry, bucket.bucketStartMs, tokens.total, tokens.fromParts) : null;
+                const details = entry.details[String(bucket.bucketStartMs)] ?? new Map<string, SourceDetail>();
+                // Engine leaders collapse into one dimension: their matching source partitions must
+                // collapse too. Raw identity keeps equal translated titles and other Agents distinct.
+                const id = JSON.stringify([key, part.source, part.path, part.execution]);
+                const previous = details.get(id);
+                const selected = costSelection ? selectUsageCostBucket(part.cost, costSelection) : undefined;
+                details.set(id, { id, source: part.source, path: part.path, execution: part.execution,
+                    value: addUsageMeasurements(previous?.value ?? null, value),
+                    selected: previous?.selected && selected ? mergeUsageSelectedCosts(previous.selected, selected, costMode) : selected });
+                entry.details[String(bucket.bucketStartMs)] = details;
+            }
+            parts.set(key, entry);
         }
-        parts.set(key, entry);
     }
     const recorded = timeline.map(bucket => bucket.bucketStartMs);
     const starts = input.range ? walkUsageCalendar(input.range, recorded) ?? recorded : recorded;
     const buckets = new Map(timeline.map(bucket => [bucket.bucketStartMs, bucket]));
-    const dimensionIndexes = new Map<string, number>();
-    for (const entry of parts.values()) if (!dimensionIndexes.has(entry.key)) dimensionIndexes.set(entry.key, dimensionIndexes.size);
-    return [...parts].map(([id, entry]) => ({ id, dimensionKey: entry.key, label: entry.label, sourceDetails: entry.details,
-        color: input.color(dimensionIndexes.get(entry.key)!, entry.key),
-        ...(entry.allOutside ? { fillPattern: 'hatch' as const } : {}),
-        points: starts.map(startMs => {
-            const bucket = buckets.get(startMs);
-            // A truncated dimension or an older unpartitioned bucket cannot establish a source zero.
-            const value = bucket ? input.range && usageMissingBucketValue(startMs, input.range, input.coverage) === 0
-                && bucket.leaders.every(leader => leader.sources !== undefined)
-                && !input.coverage?.reasons.includes('ranked_truncation') ? 0 : null
-                : input.range ? usageMissingBucketValue(startMs, input.range, input.coverage) : null;
-            return { id: String(startMs), x: startMs, label: input.bucketLabel(startMs), y: entry.values.has(startMs) ? entry.values.get(startMs)! : value };
-        }) }));
+    const { leaders, other } = rankUsageTimelineSeries([...parts.values()].map(entry => ({ key: entry.key, entry,
+        total: [...entry.values.values()].reduce(addUsageMeasurements, null) })));
+    const displayed = leaders.map(item => item.entry);
+    if (other.length > 0) {
+        const tail: Series = { key: USAGE_MODEL_MIX_OTHER_KEY, label: t('usage.modelMix.other'), values: new Map(),
+            details: {} };
+        for (const { entry } of other) {
+            for (const [startMs, value] of entry.values) {
+                tail.values.set(startMs, addUsageMeasurements(tail.values.get(startMs) ?? null, value));
+            }
+            for (const [bucket, details] of Object.entries(entry.details)) {
+                const tailDetails = tail.details[bucket] ?? new Map<string, SourceDetail>();
+                for (const [id, detail] of details) tailDetails.set(id, detail);
+                tail.details[bucket] = tailDetails;
+            }
+        }
+        displayed.push(tail);
+    }
+    const bucketDefault = (startMs: number) => {
+        if (!input.range) return null;
+        const bucket = buckets.get(startMs);
+        if (!bucket) return usageMissingBucketValue(startMs, input.range, input.coverage, input.recordedBucketStarts);
+        // A recorded partition can establish an absent dimension even when other buckets are missing.
+        if (!input.coverage || input.coverage.reasons.includes('ranked_truncation')
+            || bucket.leaders.some(leader => leader.sources === undefined)) return null;
+        if (bucket.leaders.length > 0) return 0;
+        return usageMissingBucketValue(startMs, input.range, input.coverage);
+    };
+    const emptyValues = starts.map(bucketDefault);
+    const valueAt = (entry: Series, startMs: number, index: number) =>
+        entry.values.has(startMs) ? entry.values.get(startMs)! : emptyValues[index]!;
+    const presentDetail = ({ id, execution, source, selected, value }: SourceDetail) => {
+        const executionLabel = execution === 'happier' ? t('usage.board.page.executionHappier')
+            : execution === 'outside' ? t('usage.board.page.executionOutside') : t('usage.board.page.executionUnknown');
+        const reading = selected ? projectUsageSelectedCostBucket(selected) : null;
+        const basisLabel = reading ? usageCostBucketLabel(reading, readUsageAppCallsEnvironmentIds([source]) !== null) : undefined;
+        return { id, execution, value: reading ? reading.amountUsd : value,
+            parts: [executionLabel, usageSourceTitle(source), basisLabel] };
+    };
+    // Captures that read alike (a live capture and its log replay are both "usage") say how each was counted, so a
+    // bucket's rows can be told apart (lab fidelity D14).
+    const presentBucket = (details: Iterable<SourceDetail>): UsageSourceDetail[] => {
+        const shown = [...details].map(detail => ({ detail, ...presentDetail(detail) }));
+        const labels = shown.map(entry => entry.parts.filter(Boolean).join(' · '));
+        return shown.map(({ detail, parts, ...entry }, index) => {
+            const path = labels.indexOf(labels[index]!) !== labels.lastIndexOf(labels[index]!) ? USAGE_PATH_LABEL[detail.path] : undefined;
+            return { ...entry, label: path ? [parts[0], t(path), ...parts.slice(1)].filter(Boolean).join(' · ') : labels[index]! };
+        });
+    };
+    const series = displayed.map((entry, index) => ({ id: entry.key, dimensionKey: entry.key, label: entry.label,
+        sourceDetails: Object.fromEntries(Object.entries(entry.details).map(([bucket, details]) => [bucket, presentBucket(details.values())])),
+        color: input.color(index, entry.key),
+        ...(entry.key === USAGE_MODEL_MIX_OTHER_KEY ? { foldedMembers: other.map(({ entry: member }) => ({
+            id: member.key, label: member.label, valueByBucket: new Map(starts.map((startMs, index) =>
+                [String(startMs), valueAt(member, startMs, index)])),
+        })) } : {}),
+        points: starts.map((startMs, index) => ({ id: String(startMs), x: startMs,
+            label: input.bucketLabel(startMs), y: valueAt(entry, startMs, index) })) }));
+    return { series, bucketFacts };
 }
 
 /** Host Popover and scrolling stay at their incumbent owner; only inert chart facts cross this adapter. */
-export function usageSeriesTooltip(accentColor: string, triggerTestID: string, format: (value: number) => string = formatTokenCountLong,
-    formatCoordinate?: (x: number) => string) {
-    return (bucket: HappierSeriesBucket, visual: ReactNode, select: () => void) => <ChartTooltip triggerTestID={triggerTestID} title={bucket.label}
-        accessibilityLabel={describeHappierSeriesBucket(bucket, t('common.unavailable'), formatCoordinate ? { formatCoordinate } : {})} onSelect={select}
-        value={bucket.values.map((entry) => `${entry.label} · ${entry.value === null ? t('common.unavailable') : format(entry.value)}`).join('\n')}
-        accentColor={accentColor} triggerStyle={{ flex: 1 }}>
-        {visual}
-    </ChartTooltip>;
-}
-
-export function usageSeriesFrame(pointCount: number, lens?: Readonly<{ accentColor: string; resolveContent: (index: number) => ScrubLensContent | null }>) {
-    const width = Math.max(640, pointCount * 58 + 18);
-    return (visual: ReactNode) => <HorizontalChartFrame contentWidth={width}><View style={{ width }}>
-        {lens ? <ScrubLens layout={{ leadingPx: 4, cellPx: 42, gapPx: 10, count: pointCount }}
-            resolveContent={lens.resolveContent} accentColor={lens.accentColor}>{visual}</ScrubLens> : visual}
-    </View></HorizontalChartFrame>;
-}
-
-export function usageVolumeLens(points: readonly (UsageTrendPoint & Readonly<{ requests?: number }>)[], currency: string,
-    label: (timestamp: number) => string = (timestamp) => volumeBucketLabel(timestamp, points.length),
-    requestLabel = t('usage.events')) {
-    return (index: number): ScrubLensContent | null => {
-        const point = points[index];
-        if (!point) return null;
-        return { title: label(point.timestamp), rows: [
-            ...(point.requests === undefined ? [] : [{ label: requestLabel, value: formatTokenCountLong(point.requests) }]),
-            { label: t('usage.tokens'), value: formatTokenCountLong(point.tokens) },
-            { label: t('usage.cost'), value: formatUsageCost(point.cost, currency) },
-            { label: t('usage.events'), value: point.reportCount.toLocaleString() },
-        ] };
+export function usageHourRhythmTooltip(accentColor: string, triggerTestID: string, label: string): NonNullable<StackedSeriesChartProps['renderBucket']> {
+    return (bucket, visual, _select, renderControl) => {
+        const count = bucket.values[0]?.value;
+        const value = count == null ? t('common.unavailable') : formatUsageEventCount(count);
+        // The tooltip's header is the datum ("12 AM"): its card already names the chart, and the longer header broke
+        // after a separator ("Weekday × hour · Monday · / 12 AM", D309-6). A screen reader still hears the chart.
+        return <ChartTooltip
+            title={bucket.label} placement="top"
+            renderTrigger={interaction => renderControl({ interaction, testID: triggerTestID,
+                accessibilityLabel: `${label} · ${bucket.label} · ${value}` })}
+            value={value}
+            accentColor={accentColor} triggerStyle={{ flex: 1 }}>
+            {visual}
+        </ChartTooltip>;
     };
 }
 
-export function usageSeriesValueFormatter(metric: 'tokens' | 'cost' | 'requests', currency: string) {
-    return metric === 'cost' ? (value: number) => formatUsageCost(value, currency) : formatTokenCount;
+/**
+ * A period's daily bars fitted to the chart's width: the gap narrows as the period lengthens, a quiet day
+ * stands at the baseline (no stub that reads as a small value), with the grid and its scale gutter. The
+ * account Daily widget and a shared credential's usage draw their bars through this one geometry.
+ */
+export function usageDailyBarGeometry(bucketCount: number) {
+    return {
+        barGap: bucketCount > 45 ? 2 : bucketCount > 20 ? 4 : 6,
+        barMinHeight: 0,
+        showGrid: true,
+        scaleGutter: 44,
+    } as const;
+}
+
+/**
+ * How a Usage chart says its values: tokens compactly, money in the lab's style, whole amounts without cents ("$12",
+ * the round steps of a cost scale) and a fractional amount with them ("$4.80").
+ */
+export function usageSeriesValueFormatters(metric: 'tokens' | 'cost' | 'requests', currency: string): Readonly<{
+    valueFormatter: (value: number | null) => string;
+    formattedReadings?: (value: number | null) => string;
+}> {
+    if (metric !== 'cost') return { valueFormatter: formatTokenCount };
+    const formattedReadings = (value: number | null) => formatUsageCost(value, currency);
+    const valueFormatter = (value: number | null) => value !== null && Number.isInteger(value)
+        ? formattedReadings(value).replace(/[.,]00(?=\D*$)/, '') : formattedReadings(value);
+    return { valueFormatter, formattedReadings };
 }
 
 /** What choosing one series in the lens or the legend does (a drill), worded by its caller. */
-export type UsageSeriesChoice = Readonly<{ onPress: () => void; pressLabel: string; selected: boolean }>;
+export type UsageSeriesChoice = Readonly<{ onPress: NonNullable<ScrubLensRow['onPress']>; pressLabel: string; selected: boolean }>;
 
-/**
- * The all-series lens over a chart's own plot (lab `kitstates` lens). The chart hands over its bucket
- * slots and exact values; nothing here scales, sums a series or reads data. A bucket's total is shown
- * only when every series in it is known.
- */
-export function useUsageSeriesLens(input: Readonly<{
-    series: readonly HappierSeries[];
-    format: (value: number) => string;
+/** The chart's plot as it hands it to a lens: bucket slots, ink, reading and selection. */
+export type SeriesLensPlot = Parameters<NonNullable<StackedSeriesChartProps['renderPlotOverlay']>>[0];
+
+export function usageSeriesGapLabel(metric: 'tokens' | 'cost'): string {
+    return t(metric === 'cost' ? 'usage.board.page.factUnpriced' : 'usage.board.howYouWork.notRecorded');
+}
+
+type SeriesLensOptions = Readonly<{
+    gapLabel?: string;
+    gapBucketIds?: readonly string[];
+    label?: string;
+    /** Source series; only their per-bucket source details and overlay flag are read here. */
+    series?: readonly HappierSeries[];
+    /** The caller's units; the chart's own reading when absent. */
+    format?: (value: number) => string;
     accentColor: string;
     /** What the numbers mean, said once under them (cost basis). */
     footer?: string;
@@ -283,36 +394,50 @@ export function useUsageSeriesLens(input: Readonly<{
     /** A point's title when its caller says it only on demand (unlabelled time points); the bucket's label otherwise. */
     pointTitle?: (bucket: HappierSeriesBucket) => string;
     testID?: string;
-}>): Pick<StackedSeriesChartProps, 'renderPlotOverlay' | 'onSelect'> {
-    const { series, format, accentColor, footer, choice, pointTitle, testID } = input;
+}>;
+
+/**
+ * The all-series lens over a chart's own plot (lab `kitstates` lens): a crosshair on the bucket and, beside
+ * it, the bucket's label over one swatch · name · value row per series in the plot's own ink. The chart hands
+ * over its bucket slots, colours, reading and selection; nothing here scales, sums a series or reads data.
+ * A bucket's total is shown only when every series in it is known. Usage, Vitals and agent-made charts share it.
+ */
+export function SeriesPlotLens(props: SeriesLensOptions & Readonly<{ plot: SeriesLensPlot }>) {
+    const { plot, series, accentColor, footer, choice, pointTitle, testID } = props;
+    const format = props.format ?? plot.format;
+    const resolveContent = (index: number): ScrubLensContent | null => {
+        const bucket = plot.buckets[index];
+        if (!bucket) return null;
+        const known = bucket.values.every((entry) => entry.value !== null);
+        const gap = props.gapBucketIds?.includes(bucket.id) ?? bucket.values.every((entry) => entry.value === null);
+        const unknownLabel = (gap ? props.gapLabel : undefined) ?? t('common.unavailable');
+        const rows = bucket.values.flatMap((entry, seriesIndex): ScrubLensRow[] => {
+            const chosen = choice?.(entry.seriesId) ?? null;
+            const color = entry.color ?? plot.seriesColors[seriesIndex];
+            const parent = { id: entry.seriesId, label: entry.label, ...(color ? { color } : {}),
+                value: entry.value === null ? unknownLabel : format(entry.value),
+                ...(chosen ? chosen : {}) };
+            const details = (series?.find(part => part.id === entry.seriesId) as UsageSourceSeries | undefined)?.sourceDetails?.[bucket.id] ?? [];
+            return [parent, ...details.map(part => ({ id: part.id, label: part.label, part: true,
+                value: part.value === null ? unknownLabel : format(part.value) }))];
+        });
+        return { id: bucket.id, title: pointTitle ? pointTitle(bucket) : bucket.label, rows, ...(footer ? { footer } : {}),
+            // Comparison overlays are independent observations, never additive parts.
+            ...(known && bucket.values.length > 1 && !series?.some(entry => entry.overlay)
+                ? { total: format(bucket.values.reduce((sum, entry) => sum + entry.value!, 0)) } : {}) };
+    };
     // The chart's own keyboard selection: the lens shows where the viewer is reading.
-    const [focusedId, setFocusedId] = useState<string | null>(null);
-    const onSelect = useCallback((bucketId: string) => setFocusedId(bucketId), []);
-    const renderPlotOverlay = useCallback<NonNullable<StackedSeriesChartProps['renderPlotOverlay']>>((plot) => {
-        const colors = new Map(series.map((entry) => [entry.id, entry.color]));
-        const resolveContent = (index: number): ScrubLensContent | null => {
-            const bucket = plot.buckets[index];
-            if (!bucket) return null;
-            const known = bucket.values.every((entry) => entry.value !== null);
-            const rows = bucket.values.flatMap((entry): ScrubLensRow[] => {
-                const chosen = choice?.(entry.seriesId) ?? null;
-                const color = entry.color ?? colors.get(entry.seriesId);
-                const parent = { id: entry.seriesId, label: entry.label, ...(color ? { color } : {}),
-                    value: entry.value === null ? t('common.unavailable') : format(entry.value),
-                    ...(chosen ? chosen : {}) };
-                const details = (series.find(part => part.id === entry.seriesId) as UsageSourceSeries | undefined)?.sourceDetails?.[bucket.id] ?? [];
-                return [parent, ...details.map(part => ({ label: part.label,
-                    value: part.value === null ? t('common.unavailable') : format(part.value) }))];
-            });
-            return { title: pointTitle ? pointTitle(bucket) : bucket.label, rows, ...(footer ? { footer } : {}),
-                // Comparison overlays are independent observations, never additive parts.
-                ...(known && bucket.values.length > 1 && !series.some(entry => entry.overlay)
-                    ? { total: format(bucket.values.reduce((sum, entry) => sum + (entry.value ?? 0), 0)) } : {}) };
-        };
-        const focusIndex = focusedId === null ? -1 : plot.buckets.findIndex((bucket) => bucket.id === focusedId);
-        return <ScrubLens style={RNStyleSheet.absoluteFill} accentColor={accentColor} resolveContent={resolveContent}
-            layout={{ centers: plot.centers }}
-            focusIndex={focusIndex < 0 ? null : focusIndex} {...(testID ? { testID } : {})} />;
-    }, [series, format, accentColor, footer, choice, pointTitle, focusedId, testID]);
-    return { renderPlotOverlay, onSelect };
+    const focusIndex = plot.selectedBucketId === null ? -1 : plot.buckets.findIndex((bucket) => bucket.id === plot.selectedBucketId);
+    return <ScrubLens label={props.label} style={RNStyleSheet.absoluteFill} accentColor={accentColor} resolveContent={resolveContent}
+        layout={{ centers: plot.centers }}
+        focusIndex={focusIndex < 0 ? null : focusIndex} {...(testID ? { testID } : {})} />;
+}
+
+export function useUsageSeriesLens(input: SeriesLensOptions): Pick<StackedSeriesChartProps, 'renderPlotOverlay'> {
+    const { label, series, format, accentColor, footer, choice, pointTitle, testID, gapLabel, gapBucketIds } = input;
+    const renderPlotOverlay = useCallback<NonNullable<StackedSeriesChartProps['renderPlotOverlay']>>((plot) =>
+        <SeriesPlotLens label={label} plot={plot} series={series} format={format} accentColor={accentColor} footer={footer}
+            choice={choice} pointTitle={pointTitle} testID={testID} gapLabel={gapLabel} gapBucketIds={gapBucketIds} />,
+    [label, series, format, accentColor, footer, choice, pointTitle, testID, gapLabel, gapBucketIds]);
+    return { renderPlotOverlay };
 }

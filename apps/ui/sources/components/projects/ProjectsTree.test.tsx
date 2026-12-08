@@ -83,21 +83,22 @@ describe('ProjectsTree section render locality', () => {
         await screen.update(<Census expandedKeys={new Set(['project-0'])} />);
         expect([...renders]).toEqual([['project-0', 1]]);
         renders.clear();
-        const item = (key: string) => screen.findAll(node => node.props?.testID === `projects-tree-row-${key}`
+        const item = (key: string) => screen.findAll(node => node.props?.testID === `projects-tree-row-${key}:treeitem`
             && typeof node.props?.onKeyDown === 'function')[0]!;
         await act(async () => item('project-0').props.onKeyDown({ key: 'End', preventDefault() {} }));
         expect([...renders.keys()].sort()).toEqual(['project-0', 'project-149']);
-        expect(item('project-149').props.webTabIndex).toBe(0);
-        expect(item('project-0').props.webTabIndex).toBe(-1);
+        expect(item('project-149').props.tabIndex).toBe(0);
+        expect(item('project-0').props.tabIndex).toBe(-1);
     });
 
-    it('updates only old/new selected Projects and dispatches the latest open handler without repainting sections', async () => {
+    it('updates only old/new selected Projects and the ones above them, and dispatches the latest open handler without repainting sections', async () => {
         const { screen, renders, Census, expandedKeys } = await mountCensus();
+        // The Project above the open row repaints too: its last row's list-row rule steps aside for the open row's fill.
         await screen.update(<Census expandedKeys={expandedKeys} openRefId="checkout-27" />);
-        expect([...renders]).toEqual([['project-27', 1]]);
+        expect([...renders.keys()].sort()).toEqual(['project-26', 'project-27']);
         renders.clear();
         await screen.update(<Census expandedKeys={expandedKeys} openRefId="checkout-28" />);
-        expect([...renders.keys()].sort()).toEqual(['project-27', 'project-28']);
+        expect([...renders.keys()].sort()).toEqual(['project-26', 'project-27', 'project-28']);
         renders.clear();
         const onOpen = vi.fn();
         await screen.update(<Census expandedKeys={expandedKeys} openRefId="checkout-28" onOpen={onOpen} />);
@@ -120,61 +121,154 @@ describe('ProjectsTree section render locality', () => {
 });
 
 describe('ProjectsTree (lab p-projects TREE/HIDDEN)', () => {
-    it('discloses a Project from its row and opens an exact checkout from a leaf', async () => {
+    it('keeps described, saved and hidden navigation rows compact with their independent trailing controls', async () => {
+        const { Item } = await import('@/components/ui/lists/Item');
+        const { Pressable, Text } = await import('react-native');
+        const open = vi.fn();
+        const menu = vi.fn();
+        const screen = await renderScreen(<ProjectsTree rows={rows} onToggle={() => {}} onOpenRef={open}
+            renderRowMenu={row => <Pressable testID={`menu-${row.key}`} onPress={menu}><Text>Menu</Text></Pressable>}
+            saved={{ items: [{ key: 'saved', title: 'Saved source', subtitle: 'acme/repository' }], onOpen: () => {} }}
+            hidden={{ items: [{ key: 'hidden', title: 'Hidden checkout', subtitle: '~/src/hidden', refId: 'hidden-ref' }], open: true, onToggle: () => {}, onShow: () => {} }} />);
+        const items = screen.findAllByType(Item).filter(node => node.props.testID?.startsWith('projects-tree-'));
+        expect(items.length).toBeGreaterThan(rows.length);
+        expect(items.every(node => node.props.rowRole === 'item' && node.props.titleLines === 1)).toBe(true);
+        await screen.pressByTestIdAsync('menu-plugins/p1');
+        expect(menu).toHaveBeenCalledOnce();
+        expect(open).not.toHaveBeenCalled();
+        await screen.pressByTestIdAsync('projects-tree-row-plugins/p1');
+        expect(open.mock.calls[0]?.[0]).toBe('p1');
+    });
+
+    it('opens a Project from its own row, discloses it only from its trailing chevron, and opens an exact checkout from a leaf', async () => {
         const onToggle = vi.fn();
         const onOpenRef = vi.fn();
         const screen = await renderScreen(<ProjectsTree rows={rows} onToggle={onToggle} onOpenRef={onOpenRef} />);
+        // The Project row is the Project: it opens on its most recently opened checkout (none opened yet: the first).
         await screen.pressByTestIdAsync('projects-tree-row-plugins');
+        expect(onOpenRef.mock.calls[0]?.[0]).toBe('p1');
+        expect(onToggle).not.toHaveBeenCalled();
+        await screen.pressByTestIdAsync('projects-tree-row-plugins:disclosure');
         expect(onToggle).toHaveBeenCalledWith('plugins');
-        expect(onOpenRef).not.toHaveBeenCalled();
+        expect(onOpenRef).toHaveBeenCalledTimes(1);
+        onOpenRef.mockClear();
         await screen.pressByTestIdAsync('projects-tree-row-plugins/p2');
         // The leaf opens that exact checkout (its ref, and the address that disambiguates a shared id).
         expect(onOpenRef.mock.calls[0]?.[0]).toBe('p2');
     });
 
-    it('is one keyboard tree: roving stop, arrows move, Space/Right disclose, Enter opens a leaf', async () => {
+    it('spends no disclosure column: every mark keeps the leading edge and only a Project with checkouts has a chevron', async () => {
+        const { Item } = await import('@/components/ui/lists/Item');
+        const { resolveHappierCollectionTreeChildIndentPx, HappierTreeDisclosure } = await import('@happier-dev/plugin-ui/presentation');
+        const single = buildProjectsTreeRows({ projects: [{ key: 'solo', name: 'solo', checkouts: [
+            { refId: 's1', machineId: 'devbox', machineName: 'devbox', label: 'main', path: '~/solo', attention: null },
+        ] }], openRefId: null, expandedKeys: new Set() });
+        const screen = await renderScreen(<ProjectsTree rows={[...rows, ...single]} onToggle={() => {}} onOpenRef={() => {}}
+            hidden={{ items: [{ key: 'h', title: 'Hidden', subtitle: '~/h', refId: 'h-ref' }], open: true, onToggle: () => {}, onShow: () => {} }} />);
+        const chevrons = screen.findAllByType(HappierTreeDisclosure).map(node => node.props.testID ?? null);
+        // One chevron per expandable row (the Project, and the Hidden group), each its own trailing target; no leaf spacer.
+        expect(chevrons.sort()).toEqual(['projects-tree-hidden:disclosure', 'projects-tree-row-plugins:disclosure']);
+        const items = screen.findAllByType(Item).filter(node => /^projects-tree-(row|hidden)/.test(node.props.testID ?? ''));
+        // Leading boxes hold only the row's own mark, at rest and under hover.
+        expect(items.every(node => node.props.leftElementWhenHovered === undefined)).toBe(true);
+        const padding = (testID: string) => Object.assign({}, ...[items.find(node => node.props.testID === testID)!.props.style].flat(Infinity).filter(Boolean)).paddingLeft;
+        // A checkout starts its mark where its Project's mark ends; Projects with and without checkouts align.
+        expect(padding('projects-tree-row-plugins/p1') - padding('projects-tree-row-plugins')).toBe(resolveHappierCollectionTreeChildIndentPx());
+        expect(padding('projects-tree-row-solo')).toBe(padding('projects-tree-row-plugins'));
+        expect(padding('projects-tree-hidden-h')).toBe(padding('projects-tree-row-plugins'));
+    });
+
+    it('draws an Environment row on one line with its end: the one Environment state mark in trouble, else the quiet fact (lab rdProj)', async () => {
+        const env = (environmentId: string, title: string, fact: string, state: Readonly<{ tone: 'danger' | 'warning' | null; text: string }> | null) => ({
+            serverId: 'home', projectSourceId: 'src', environmentId, title, titleQualifier: null, fact, state, platform: null,
+            attention: state ? 'needs-you' as const : null });
+        const billing = buildProjectsTreeRows({ projects: [{ key: 'billing', name: 'billing', checkouts: [
+            { refId: 'b1', machineId: 'devbox', machineName: 'devbox', label: 'main', path: '~/billing', attention: null },
+        ], environments: [env('prod', 'Production', 'v1.42', null), env('stg', 'Staging', '2h', { tone: 'danger', text: 'Deploy failed' })] }],
+        openRefId: null, expandedKeys: new Set(['billing']) });
+        const screen = await renderScreen(<ProjectsTree rows={billing} onToggle={() => {}} onOpenRef={() => {}} />);
+        // Every string drawn under the row end's node.
+        const text = (testID: string) => screen.findAll(node => node.props?.testID === testID).slice(0, 1)
+            .flatMap(node => [node, ...node.findAll(() => true)]).map(node => node.props?.children).flat(Infinity)
+            .filter((part: unknown) => typeof part === 'string').join('');
+        expect(text('projects-tree-row-billing/environment/prod:end')).toContain('v1.42');
+        // The trouble is the shared plugin-ui Status, inline, in its tone; the quiet fact gives way to it.
+        const stg = screen.findAll(node => node.props?.testID === 'projects-tree-row-billing/environment/stg:end' && node.props?.presentation === 'inline')[0]!;
+        expect(stg.props).toMatchObject({ label: 'Deploy failed', tone: 'danger', presentation: 'inline' });
+        expect(text('projects-tree-row-billing/environment/stg:end')).not.toContain('2h');
+    });
+
+    it('says a folded Project\'s Environment trouble with that Environment\'s state mark, not a hand-drawn dot (LIVE-FID-1115)', async () => {
+        const env = (environmentId: string, state: Readonly<{ tone: 'danger' | 'warning' | null; text: string }> | null) => ({
+            serverId: 'home', projectSourceId: 'src', environmentId, title: environmentId, titleQualifier: null, fact: 'v1', state,
+            platform: null, attention: state ? (state.tone ? 'needs-you' as const : 'working' as const) : null });
+        const folded = (environments: ReturnType<typeof env>[], checkoutAttention: 'needs-you' | null = null) => buildProjectsTreeRows({
+            projects: [{ key: 'billing', name: 'billing', checkouts: [
+                { refId: 'b1', machineId: 'devbox', machineName: 'devbox', label: 'main', path: '~/billing', attention: checkoutAttention },
+            ], environments }], openRefId: null, expandedKeys: new Set() });
+        const end = async (rows: ReturnType<typeof buildProjectsTreeRows>) => {
+            const screen = await renderScreen(<ProjectsTree rows={rows} onToggle={() => {}} onOpenRef={() => {}} />);
+            return {
+                mark: screen.findAll(node => node.props?.presentation === 'inline' && node.props?.tone !== undefined
+                    && typeof node.type !== 'string')[0]?.props ?? null,
+                dot: screen.findByTestId('projects-tree-billing-needs-you'),
+            };
+        };
+        const failed = await end(folded([env('prod', null), env('stg', { tone: 'danger', text: 'Deploy failed' })]));
+        expect(failed.mark).toMatchObject({ label: 'Deploy failed', tone: 'danger' });
+        expect(failed.dot).toBeNull();
+        // A working deploy yields to a checkout that needs the person (that is a Session's fact, not the Environment's).
+        const deploying = await end(folded([env('prod', { tone: null, text: 'Deploying' })], 'needs-you'));
+        expect(deploying.mark).toBeNull();
+        expect(deploying.dot).not.toBeNull();
+    });
+
+    it('is one keyboard tree: roving stop, arrows move, Space/Right disclose, Enter opens', async () => {
         const onToggle = vi.fn();
         const onOpenRef = vi.fn();
         const screen = await renderScreen(<ProjectsTree rows={rows} onToggle={onToggle} onOpenRef={onOpenRef} />);
-        const item = (key: string) => screen.findAll((node) => node.props?.testID === `projects-tree-row-${key}`
+        const item = (key: string) => screen.findAll((node) => node.props?.testID === `projects-tree-row-${key}:treeitem`
             && typeof node.props?.onKeyDown === 'function')[0]!;
         const press = async (key: string, keyboardKey: string) => {
             await act(async () => { item(key).props.onKeyDown({ key: keyboardKey, nativeEvent: { key: keyboardKey }, preventDefault: () => {} }); });
         };
         // One tab stop, on the first row; tree semantics carry level and expanded state.
-        expect(item('plugins').props.webTabIndex).toBe(0);
-        expect(item('plugins/p1').props.webTabIndex).toBe(-1);
-        expect(item('plugins').props.accessibilityLevel).toBe(1);
-        expect(item('plugins/p1').props.accessibilityLevel).toBe(2);
-        expect(item('plugins').props.accessibilityExpanded).toBe(true);
+        expect(item('plugins').props.tabIndex).toBe(0);
+        expect(item('plugins/p1').props.tabIndex).toBe(-1);
+        expect(item('plugins').props['aria-level']).toBe(1);
+        expect(item('plugins/p1').props['aria-level']).toBe(2);
+        expect(item('plugins').props['aria-expanded']).toBe(true);
 
         await press('plugins', 'ArrowDown');
-        expect(item('plugins/p1').props.webTabIndex).toBe(0);
+        expect(item('plugins/p1').props.tabIndex).toBe(0);
         await press('plugins/p1', 'Enter');
         expect(onOpenRef.mock.calls[0]?.[0]).toBe('p1');
 
-        // Space on the open Project closes it in place; Enter on a leaf never toggles.
+        // Enter on a Project opens it, like its press; Space on the open Project closes it in place.
+        await press('plugins', 'Enter');
+        expect(onOpenRef.mock.calls[1]?.[0]).toBe('p1');
+        expect(onToggle).not.toHaveBeenCalled();
         await press('plugins', ' ');
         expect(onToggle).toHaveBeenCalledWith('plugins');
         expect(onToggle).toHaveBeenCalledTimes(1);
         await press('plugins/p2', 'End');
         await press('plugins/p2', 'Home');
-        expect(item('plugins').props.webTabIndex).toBe(0);
+        expect(item('plugins').props.tabIndex).toBe(0);
     });
 
     it('keeps focus in the tree when the focused checkout disappears (its Project closes or hides)', async () => {
         const screen = await renderScreen(<ProjectsTree rows={rows} onToggle={() => {}} onOpenRef={() => {}} />);
-        const item = (key: string) => screen.findAll((node) => node.props?.testID === `projects-tree-row-${key}`
+        const item = (key: string) => screen.findAll((node) => node.props?.testID === `projects-tree-row-${key}:treeitem`
             && typeof node.props?.onKeyDown === 'function')[0];
         await act(async () => { item('plugins/p2')!.props.onFocus(); });
-        expect(item('plugins/p2')!.props.webTabIndex).toBe(0);
+        expect(item('plugins/p2')!.props.tabIndex).toBe(0);
         const collapsed = buildProjectsTreeRows({ projects: [{ key: 'plugins', name: 'happier-plugins', checkouts: [
             { refId: 'p1', machineId: 'devbox', machineName: 'devbox', label: 'main', path: '~/src/plugins', attention: null },
             { refId: 'p2', machineId: 'devbox', machineName: 'devbox', label: 'pi-agent', path: '~/x', attention: null },
         ] }], openRefId: null, expandedKeys: new Set(), collapsedKeys: new Set(['plugins']) });
         await screen.update(<ProjectsTree rows={collapsed} onToggle={() => {}} onOpenRef={() => {}} />);
         // The roving stop repairs to the nearest visible ancestor, never off the tree.
-        expect(item('plugins')!.props.webTabIndex).toBe(0);
+        expect(item('plugins')!.props.tabIndex).toBe(0);
     });
 
     it('says once, on the row, that a Project arrived from a session (lab p-projects AUTO)', async () => {
@@ -242,9 +336,9 @@ describe('ProjectsTree (lab p-projects TREE/HIDDEN)', () => {
 });
 
 describe('ProjectsTreeSkeletonRows', () => {
-    it("stands the loading rows in the tree rows' own shape: two lines in the compact row box, after the disclosure column", async () => {
+    it("stands the loading rows in the tree rows' own shape: two lines in the compact row box, glyph on the text edge", async () => {
         const { ProjectsTreeSkeletonRows } = await import('./ProjectsTree');
-        const { HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_TREE_ROW_METRICS } = await import('@happier-dev/plugin-ui/presentation');
+        const { HAPPIER_COLLECTION_LIST_METRICS } = await import('@happier-dev/plugin-ui/presentation');
         const { ITEM_ROW_WITH_SUBTITLE_PADDING_VERTICAL_PX, ITEM_SUBTITLE_TEXT_METRICS, ITEM_TITLE_TEXT_METRICS } = await import('@/components/ui/lists/itemDensityMetrics');
         const screen = await renderScreen(<ProjectsTreeSkeletonRows testID="tree-loading" rows={3} />);
         const rows = screen.root.findAll((node) => typeof node.type === 'string' && /^tree-loading:skeleton-row$/.test(String(node.props.testID)));
@@ -253,8 +347,8 @@ describe('ProjectsTreeSkeletonRows', () => {
         // The navigation row's box: its least height and the two-line row's padding.
         expect(style.minHeight).toBe(HAPPIER_COLLECTION_LIST_METRICS.rowMinHeight);
         expect(style.paddingTop).toBe(ITEM_ROW_WITH_SUBTITLE_PADDING_VERTICAL_PX.compact);
-        // The glyph lands where the tree's folder does: text edge + disclosure column + its gap.
-        expect(style.paddingLeft).toBe(HAPPIER_COLLECTION_LIST_METRICS.contentInset + HAPPIER_TREE_ROW_METRICS.disclosureBoxPx + 8);
+        // The glyph lands where the tree's folder does: on the column's text edge (no disclosure column).
+        expect(style.paddingLeft).toBe(HAPPIER_COLLECTION_LIST_METRICS.contentInset);
         // Title and subtitle line boxes at the compact row's line heights.
         const lineBoxes = rows[0]!.findAll((node) => typeof node.type === 'string' && node.props.style
             && [node.props.style].flat(Infinity).some((entry: any) => entry?.justifyContent === 'center' && typeof entry?.height === 'number'));

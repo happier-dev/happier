@@ -1,3 +1,4 @@
+import type { ConnectedAccountPortableRuntime, ConnectedAccountPortableReadContext } from '@happier-dev/plugin-sdk/connected-accounts';
 /**
  * The `sentry-account` Connected Account runtime (`SENTRY.md` §2.1, §2.1a,
  * §2.3a).
@@ -24,9 +25,6 @@ import type {
   ConnectedAccountRuntime as PluginConnectedAccountRuntime,
 } from '@happier-dev/plugin-sdk/connected-accounts';
 
-import {
-  createBoundedInvocation,
-} from '@happier-dev/triage-sources/runtime';
 import {
   SENTRY_CLOUD_REGION_ORIGINS,
   SENTRY_FAILURE_CODES,
@@ -158,109 +156,91 @@ async function confirmSentryIdentity(
   options?: Readonly<{ signal?: AbortSignal }>,
 ): Promise<SentryConfirmation> {
   const callerSignal = options?.signal ?? context.signal;
-  // One bound for the whole confirmation, so a deployment that accepts the
-  // connection and then goes silent settles as an answer rather than as no
-  // answer at all.
-  const bounded = createBoundedInvocation({
-    callerSignal,
-  });
+  let response: Awaited<ReturnType<typeof context.services.http.request>>;
   try {
-    let response: Awaited<ReturnType<typeof context.services.http.request>>;
-    try {
-      response = await context.services.http.request({
-        url: `${input.origin}${SENTRY_CONFIRMATION_PATH}`,
-        method: 'GET',
-        headers: { Accept: 'application/json', Authorization: `Bearer ${input.token}` },
-        redirect: 'error',
-      }, { signal: bounded.signal });
-    } catch (error) {
-      // Caller cancellation propagates. Provider/transport failures become the
-      // stated unavailable result; this source does not add a second timer.
-      if (callerSignal.aborted) throw error;
-      return {
-        status: 'unavailable',
-        diagnostic: diagnostic(
-          SENTRY_FAILURE_CODES.verificationUnavailable,
-          'Sentry could not be reached to confirm this connection.',
-        ),
-      };
-    }
+    response = await context.services.http.request({
+      url: `${input.origin}${SENTRY_CONFIRMATION_PATH}`,
+      method: 'GET',
+      headers: { Accept: 'application/json', Authorization: `Bearer ${input.token}` },
+      redirect: 'error',
+    }, { signal: callerSignal });
+  } catch (error) {
+    // Caller cancellation propagates. Provider/transport failures become the
+    // stated unavailable result; this source does not add a second timer.
+    if (callerSignal.aborted) throw error;
+    return {
+      status: 'unavailable',
+      diagnostic: diagnostic(
+        SENTRY_FAILURE_CODES.verificationUnavailable,
+        'Sentry could not be reached to confirm this connection.',
+      ),
+    };
+  }
 
-    if (response.status === 401) {
+  if (response.status === 401) {
+    return {
+      status: 'rejected',
+      diagnostic: diagnostic(
+        SENTRY_FAILURE_CODES.tokenInvalid,
+        'Sentry rejected this auth token.',
+      ),
+    };
+  }
+  if (response.status === 429) {
+    const retryNotBeforeMs = resolveSentryRetryNotBeforeMs(
+      readSentryRateLimitSnapshot(response.headers),
+      Date.now(),
+    );
+    return {
+      status: 'unavailable',
+      diagnostic: diagnostic(
+        SENTRY_FAILURE_CODES.rateLimited,
+        'Sentry is rate limiting this connection; try again shortly.',
+      ),
+      failureClass: 'rateLimit',
+      ...(retryNotBeforeMs === null ? {} : { retryNotBeforeMs }),
+    };
+  }
+  // A 403 alone does not establish that the credential is invalid or missing a scope.
+  if (response.status === 403 || response.status === 404 || response.status >= 500) {
+    return {
+      status: 'unavailable',
+      diagnostic: diagnostic(
+        SENTRY_FAILURE_CODES.verificationUnavailable,
+        'Sentry could not be reached to confirm this connection.',
+      ),
+    };
+  }
+  if (response.status !== 200) {
+    return {
+      status: 'unavailable',
+      diagnostic: diagnostic(
+        SENTRY_FAILURE_CODES.verificationUnknown,
+        'Sentry returned an unrecognized confirmation response.',
+      ),
+    };
+  }
+  switch (readOrganizationListing(response.body)) {
+    case 'present':
+      return { status: 'confirmed', origin: input.origin };
+    case 'empty':
+      // An empty organization list cannot produce a V1 source instance, so the
+      // connection is not staged rather than staged and later found useless.
       return {
         status: 'rejected',
         diagnostic: diagnostic(
-          SENTRY_FAILURE_CODES.tokenInvalid,
-          'Sentry rejected this auth token.',
+          SENTRY_FAILURE_CODES.noAccessibleOrganizations,
+          'This Sentry token can read no organization.',
         ),
       };
-    }
-    if (response.status === 403) {
-      return {
-        status: 'rejected',
-        diagnostic: diagnostic(
-          SENTRY_FAILURE_CODES.insufficientPermission,
-          'This Sentry token is missing the org:read capability.',
-        ),
-      };
-    }
-    if (response.status === 429) {
-      const retryNotBeforeMs = resolveSentryRetryNotBeforeMs(
-        readSentryRateLimitSnapshot(response.headers),
-        Date.now(),
-      );
+    case 'unparseable':
       return {
         status: 'unavailable',
         diagnostic: diagnostic(
-          SENTRY_FAILURE_CODES.rateLimited,
-          'Sentry is rate limiting this connection; try again shortly.',
-        ),
-        failureClass: 'rateLimit',
-        ...(retryNotBeforeMs === null ? {} : { retryNotBeforeMs }),
-      };
-    }
-    if (response.status === 404 || response.status >= 500) {
-      return {
-        status: 'unavailable',
-        diagnostic: diagnostic(
-          SENTRY_FAILURE_CODES.verificationUnavailable,
-          'Sentry could not be reached to confirm this connection.',
+          SENTRY_FAILURE_CODES.responseUnparseable,
+          'Sentry returned an organization list this connection could not read.',
         ),
       };
-    }
-    if (response.status !== 200) {
-      return {
-        status: 'unavailable',
-        diagnostic: diagnostic(
-          SENTRY_FAILURE_CODES.verificationUnknown,
-          'Sentry returned an unrecognized confirmation response.',
-        ),
-      };
-    }
-    switch (readOrganizationListing(response.body)) {
-      case 'present':
-        return { status: 'confirmed', origin: input.origin };
-      case 'empty':
-        // An empty organization list cannot produce a V1 source instance, so the
-        // connection is not staged rather than staged and later found useless.
-        return {
-          status: 'rejected',
-          diagnostic: diagnostic(
-            SENTRY_FAILURE_CODES.noAccessibleOrganizations,
-            'This Sentry token can read no organization.',
-          ),
-        };
-      case 'unparseable':
-        return {
-          status: 'rejected',
-          diagnostic: diagnostic(
-            SENTRY_FAILURE_CODES.responseUnparseable,
-            'Sentry returned an organization list this connection could not read.',
-          ),
-        };
-    }
-  } finally {
-    bounded.dispose();
   }
 }
 
@@ -326,7 +306,7 @@ async function completeManualConnection(
  * that never accepted it.
  */
 async function resolveConfirmedDeploymentOrigin(
-  context: SentryReadContext,
+  context: Pick<ConnectedAccountPortableReadContext, 'configuration' | 'credentials'>,
   options?: Readonly<{ signal?: AbortSignal }>,
 ): Promise<
   | Readonly<{ ok: true; origin: string }>
@@ -385,6 +365,25 @@ async function readHealth(
     : { status: 'unavailable', diagnostic: confirmation.diagnostic };
 }
 
+const materializeSentryCredentials: NonNullable<ConnectedAccountPortableRuntime['materialize']> = async (request, context, options) => {
+    if (request.kind !== 'httpHeaders') {
+      throw new Error('Sentry connected accounts support HTTP-header materialization only');
+    }
+    const confirmed = await resolveConfirmedDeploymentOrigin(context, options);
+    if (!confirmed.ok || request.origin !== confirmed.origin) {
+      throw new Error('Sentry connected accounts cannot materialize credentials for this origin');
+    }
+    if (!request.headerNames.some((name) => name.toLowerCase() === 'authorization')) {
+      return { kind: 'httpHeaders', headers: EMPTY_HTTP_HEADERS };
+    }
+    const token = (await context.credentials.get(SENTRY_TOKEN_CREDENTIAL_KEY, options))?.trim()
+      ?? '';
+    if (token === '') {
+      throw new Error('Sentry connected-account credentials are unavailable');
+    }
+    return { kind: 'httpHeaders', headers: { Authorization: `Bearer ${token}` } };
+  };
+
 const sentryConnectedAccountRuntimeDefinition: PluginConnectedAccountRuntime = {
   authentication: {
     modes: {
@@ -403,26 +402,14 @@ const sentryConnectedAccountRuntimeDefinition: PluginConnectedAccountRuntime = {
   async status(context, options) {
     return readHealth(context, options);
   },
-  async materialize(request, context, options) {
-    if (request.kind !== 'httpHeaders') {
-      throw new Error('Sentry connected accounts support HTTP-header materialization only');
-    }
-    const confirmed = await resolveConfirmedDeploymentOrigin(context, options);
-    if (!confirmed.ok || request.origin !== confirmed.origin) {
-      throw new Error('Sentry connected accounts cannot materialize credentials for this origin');
-    }
-    if (!request.headerNames.some((name) => name.toLowerCase() === 'authorization')) {
-      return { kind: 'httpHeaders', headers: EMPTY_HTTP_HEADERS };
-    }
-    const token = (await context.credentials.get(SENTRY_TOKEN_CREDENTIAL_KEY, options))?.trim()
-      ?? '';
-    if (token === '') {
-      throw new Error('Sentry connected-account credentials are unavailable');
-    }
-    return { kind: 'httpHeaders', headers: { Authorization: `Bearer ${token}` } };
-  },
+  materialize: materializeSentryCredentials,
 };
 
 export const sentryConnectedAccountRuntime = Object.freeze(
   sentryConnectedAccountRuntimeDefinition,
 );
+
+export const sentryPortableAccountRuntime: ConnectedAccountPortableRuntime = {
+    authentication: sentryConnectedAccountRuntime.authentication,
+    materialize: materializeSentryCredentials,
+};

@@ -10,6 +10,9 @@ import type {
 } from '@happier-dev/protocol';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { createPluginContributionIdentity } from '@happier-dev/protocol/plugins/contribution-identity';
+import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
+import { readMountedActionContributions } from './mountedActions';
+import { projectPluginContributionSource } from './sourceMetadata';
 import { isDynamicPluginResourceContributionV2, PluginAgentCapabilitiesV2Schema, PluginResourceKindV2Schema, PluginDynamicResourceScopeV1Schema } from '@happier-dev/protocol/plugins/contributions/v2';
 import { PluginActionDeclaredExecutionV2Schema, PluginActionScopeV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
 import { getPluginMachineExecutionOriginRef, PluginMachineExecutionOriginV1Schema } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
@@ -45,17 +48,29 @@ import { collectResolvedGeneratedReactNativeClientContributionArtifactOwners } f
 import { pluginBrowserProjectionFamily } from '../browser';
 import { providerProjectionFamily } from '../providers';
 import { connectedAccountProjectionFamily } from '../connectedAccounts';
-import { voiceModelPackProjectionFamily, voiceProviderProjectionFamily } from '../voiceDeclarations';
+import { voiceProviderProjectionFamily } from '../voiceDeclarations';
 import { rolesProjectionFamily } from '../roles';
+import { systemToolsProjectionFamily } from '../systemTools';
 import { workflowsProjectionFamily } from '../workflows';
 import { inputTypesProjectionFamily } from '../inputTypes';
+import { botTemplatesProjectionFamily } from '../botTemplates';
 import { atmospherePicturesProjectionFamily } from '../atmospherePictures';
+import { soundsProjectionFamily } from '../sounds';
+import { themesProjectionFamily } from '../themes';
 import { registrySourcesProjectionFamily } from '../registrySources';
+import { backupDestinationsProjectionFamily } from '../backupDestinations';
+import { deploymentTargetsProjectionFamily } from '../deploymentTargets';
+import { subjectKindsProjectionFamily } from '../subjectKinds';
+import { healthCheckKindsProjectionFamily } from '../healthCheckKinds';
+import { storeKindsProjectionFamily } from '../storeKinds';
+import { machineRecipesProjectionFamily, machineSetupPresetsProjectionFamily } from '../machineRecipes';
 import { languageServersProjectionFamily } from '../languageServers';
 import { skillsProjectionFamily } from '../skills';
 import { machineProvisionersProjectionFamily } from '../machineProvisioners';
+import { accessProvidersProjectionFamily } from '../accessProviders';
 import { dragSourcesProjectionFamily, dropTargetsProjectionFamily } from '../entityDragDrop';
 import { workItemsProjectionFamily } from '../workItems';
+import { notificationCategoriesProjectionFamily } from '../notificationCategories';
 import {
     composerAttachmentsProjectionFamily,
     composerControlsProjectionFamily,
@@ -167,7 +182,9 @@ function projectAgentExternalSessions(
     const identity = agent.identity;
     const definition = agent.richDefinition?.definition;
     const surfaces = definition?.capabilities.surfaces ?? [];
-    const sources = definition?.surfaces?.externalSession?.sources ?? [];
+    const externalSession = definition?.surfaces?.externalSession;
+    const sources = externalSession?.sources ?? [];
+    const takeover = externalSession?.externalLinkedTakeover;
     if (
         !identity
         || !surfaces.includes('externalSessions')
@@ -178,6 +195,7 @@ function projectAgentExternalSessions(
     return {
         agent: identity,
         generation,
+        ...(takeover ? { writerSafety: takeover.writerSafety } : {}),
         operations: {
             listCandidates: true,
             resolveLinkIdentity: true,
@@ -267,15 +285,66 @@ function resolveActionSurfaces(
     return [...projected];
 }
 
+const ActionScopesV2Schema = z.array(PluginActionScopeV2Schema).check(z.minLength(1));
+
 function resolveActionScopes(
     action: ResolvedActionContribution,
 ): PluginProjectionV2['actionsById'][string]['scopes'] {
     // Scope is a manifest-declared semantic fact. Surface only controls where
     // an Action can be invoked; deriving scope from it silently rewrites the
     // current qualified Action's host context.
-    return z.array(PluginActionScopeV2Schema).check(z.minLength(1)).parse(
+    return ActionScopesV2Schema.parse(
         action.definition.scopes,
     );
+}
+
+type ValidatedExecutionOriginCache = Map<string, PluginMachineExecutionOriginV1 | undefined>;
+type IndexedPurposeScopes = ReadonlyMap<string, ReturnType<typeof deriveRegistryConnectedAccountPurposeAuthorizations>[number]>;
+type ParsedActionExecutions = Map<ResolvedActionContribution, ReturnType<typeof PluginActionDeclaredExecutionV2Schema.safeParse>>;
+
+function resolveValidatedExecutionOrigin(
+    pluginId: string,
+    pluginExecutionOriginsByPluginId: Readonly<Record<string, PluginMachineExecutionOriginV1>> | undefined,
+    cache: ValidatedExecutionOriginCache,
+): PluginMachineExecutionOriginV1 | undefined {
+    if (!pluginExecutionOriginsByPluginId) return undefined;
+    if (cache.has(pluginId)) return cache.get(pluginId);
+    const raw = pluginExecutionOriginsByPluginId[pluginId];
+    if (raw === undefined) {
+        cache.set(pluginId, undefined);
+        return undefined;
+    }
+    const parsedOrigin = PluginMachineExecutionOriginV1Schema.safeParse(raw);
+    const validated = parsedOrigin.success && getPluginMachineExecutionOriginRef(parsedOrigin.data).pluginId === pluginId
+        ? Object.freeze(parsedOrigin.data)
+        : undefined;
+    cache.set(pluginId, validated);
+    return validated;
+}
+
+function indexPurposeScopes(
+    purposeScopes: ReturnType<typeof deriveRegistryConnectedAccountPurposeAuthorizations>,
+): IndexedPurposeScopes {
+    const byKey = new Map<string, ReturnType<typeof deriveRegistryConnectedAccountPurposeAuthorizations>[number]>();
+    for (const scope of purposeScopes) {
+        const key = `${scope.consumer.pluginId}\u0000${scope.consumer.localId}`;
+        if (!byKey.has(key)) byKey.set(key, scope);
+    }
+    return byKey;
+}
+
+function resolveActionDeclaredExecution(
+    action: ResolvedActionContribution,
+    cache?: ParsedActionExecutions,
+): ReturnType<typeof PluginActionDeclaredExecutionV2Schema.safeParse> {
+    if (cache) {
+        const cached = cache.get(action);
+        if (cached) return cached;
+        const parsed = PluginActionDeclaredExecutionV2Schema.safeParse(action.definition.execution);
+        cache.set(action, parsed);
+        return parsed;
+    }
+    return PluginActionDeclaredExecutionV2Schema.safeParse(action.definition.execution);
 }
 
 type PluginContributionMetadata = Readonly<{
@@ -342,11 +411,8 @@ function collectPluginContributionMetadata(
     for (const action of registry.actions) {
         upsert(action);
     }
-    for (const tool of registry.tools ?? []) {
-        upsert(tool);
-    }
-    for (const command of registry.commands ?? []) {
-        upsert(command);
+    for (const category of registry.notifications ?? []) {
+        upsert(category);
     }
     for (const resource of registry.resources) {
         upsert(resource);
@@ -431,6 +497,12 @@ function collectPluginContributionMetadata(
     for (const picture of registry.atmospherePictures ?? []) {
         upsert(picture);
     }
+    for (const sound of registry.sounds ?? []) {
+        upsert(sound);
+    }
+    for (const theme of registry.themes ?? []) {
+        upsert(theme);
+    }
     for (const source of registry.registrySources ?? []) {
         upsert(source);
     }
@@ -439,6 +511,13 @@ function collectPluginContributionMetadata(
     }
     for (const skill of registry.skills ?? []) {
         upsert(skill);
+    }
+    const pluginDeclarationsByPluginId = registry.machineRecipes?.length
+        ? new Map((registry.pluginDeclarations ?? []).map((declaration) => [declaration.pluginId, declaration] as const))
+        : null;
+    for (const recipe of registry.machineRecipes ?? []) {
+        const declaration = pluginDeclarationsByPluginId?.get(recipe.pluginId);
+        upsert({ ...recipe, sourceSpec: declaration?.sourceSpec });
     }
 
     return metadata;
@@ -491,14 +570,16 @@ function projectAttributedPluginDiagnostics(params: Readonly<{
     installedPackages: readonly PluginCatalogEntry[];
     diagnosticsByPluginId: Readonly<Record<string, readonly PluginCompatibilityDiagnostic[]>>;
     occurredAtMs: number;
+    selection?: 'settings';
 }>): readonly PluginDiagnosticRecordV1[] {
-    const metadataByPluginId = collectPluginDiagnosticMetadata(params);
+    let metadataByPluginId: ReturnType<typeof collectPluginDiagnosticMetadata> | undefined;
     const records: PluginDiagnosticRecordV1[] = [];
     for (const pluginId of Object.keys(params.diagnosticsByPluginId).sort()) {
         const diagnostics = (params.diagnosticsByPluginId[pluginId] ?? []).filter((diagnostic) => (
             diagnostic.contribution !== undefined
         ));
         if (diagnostics.length === 0) continue;
+        metadataByPluginId ??= collectPluginDiagnosticMetadata(params);
         const plugin = metadataByPluginId.get(pluginId);
         if (!plugin) {
             throw new Error(`Missing current plugin metadata for attributed diagnostic '${pluginId}'`);
@@ -511,6 +592,7 @@ function projectAttributedPluginDiagnostics(params: Readonly<{
             host: 'daemon',
             platform: process.platform,
             occurredAtMs: params.occurredAtMs,
+            selection: params.selection,
         }));
     }
     return Object.freeze(records);
@@ -553,28 +635,46 @@ function buildInstalledPackagesById(params: Readonly<{
     brandAssetsByPluginId?: Readonly<Record<string, PluginProjectionBrandAssetV2>>;
     pluginFinalPolicyCurrentRuntimesById?: ReadonlyMap<string, PluginFinalPolicyCurrentRuntime>;
     pluginExecutionOriginsByPluginId?: Readonly<Record<string, PluginMachineExecutionOriginV1>>;
+    validatedExecutionOrigins?: ValidatedExecutionOriginCache;
+    parsedActionExecutions?: ParsedActionExecutions;
 }>): PluginProjectionV2['installedPackagesById'] {
     const installedPackagesById: PluginProjectionV2['installedPackagesById'] = {};
     const metadataByPluginId = collectPluginContributionMetadata(params.registry);
     const brandAssetsByPluginId = params.brandAssetsByPluginId ?? {};
+    const validatedExecutionOrigins = params.validatedExecutionOrigins ?? new Map();
     const pointPluginIds = new Set((params.registry.pluginContributionPoints ?? []).map((point) => point.pluginId));
+    const daemonActionPluginIds = new Set<string>();
+    for (const action of params.registry.actions) {
+        if (!action.pluginId) continue;
+        const execution = resolveActionDeclaredExecution(action, params.parsedActionExecutions);
+        if (execution.success && execution.data.target === 'daemon') {
+            daemonActionPluginIds.add(action.pluginId);
+        }
+    }
     const executionTargetsByPluginId = new Map((params.registry.pluginDeclarations ?? [])
         .filter((plugin) => plugin.manifest.executionTarget !== undefined)
         .map((plugin) => [plugin.pluginId, plugin.manifest.executionTarget!]));
     // The current occurrence's custody and whether it declares contribution
-    // points, so a mount of a plugin without points needs no targeted read.
+    // points or daemon actions, so lightweight consumers can gate targeted
+    // reads and Machine demand without full action/point catalogs.
     const readOccurrenceFacts = (
         pluginId: string,
         occurrenceId: string | undefined,
-    ): Pick<PluginProjectionInstalledPackageV2, 'sourceCustody' | 'declaresContributionPoints' | 'executionOrigin'> => {
+    ): Pick<PluginProjectionInstalledPackageV2, 'sourceCustody' | 'declaresContributionPoints' | 'declaresDaemonActions' | 'executionOrigin'> => {
         if (!occurrenceId) return {};
         const current = params.pluginFinalPolicyCurrentRuntimesById?.get(pluginId);
-        const parsedOrigin = PluginMachineExecutionOriginV1Schema.safeParse(params.pluginExecutionOriginsByPluginId?.[pluginId]);
-        const executionOrigin = parsedOrigin.success && getPluginMachineExecutionOriginRef(parsedOrigin.data).pluginId === pluginId
-            ? Object.freeze(parsedOrigin.data) : undefined;
+        const executionOrigin = resolveValidatedExecutionOrigin(
+            pluginId,
+            params.pluginExecutionOriginsByPluginId,
+            validatedExecutionOrigins,
+        );
         return {
             ...(current?.occurrenceId === occurrenceId
-                ? { sourceCustody: current.sourceCustody, declaresContributionPoints: pointPluginIds.has(pluginId) }
+                ? {
+                    sourceCustody: current.sourceCustody,
+                    declaresContributionPoints: pointPluginIds.has(pluginId),
+                    declaresDaemonActions: daemonActionPluginIds.has(pluginId),
+                }
                 : {}),
             ...(executionOrigin ? { executionOrigin } : {}),
         };
@@ -603,24 +703,7 @@ function buildInstalledPackagesById(params: Readonly<{
             continue;
         }
         const metadata = metadataByPluginId.get(pluginId);
-        const sourceKind = (() => {
-            const kind = metadata?.sourceKind ?? readOptionalString(metadata?.sourceSpec?.kind);
-            if (kind === 'bundled') {
-                return 'bundled';
-            }
-            // These are legacy placeholders in the packetized model and should not appear in
-            // new production data. Preserve them only as unknown so UI doesn't imply a real
-            // installed package provenance.
-            if (kind === 'package' || kind === 'marketplace') {
-                return 'unknown';
-            }
-            return kind ?? 'unknown';
-        })();
-        const locator = sourceKind === 'bundled'
-            ? pluginId
-            : readOptionalString(metadata?.sourceSpec?.locator)
-                ?? readOptionalString(metadata?.manifestPath)
-                ?? pluginId;
+        const source = projectPluginContributionSource({ ...metadata, pluginId });
         const brand = brandAssetsByPluginId[pluginId];
         const immutableGenerationId = readOptionalString(
             params.registry.immutableGenerationIdsByPluginId?.[pluginId],
@@ -631,10 +714,7 @@ function buildInstalledPackagesById(params: Readonly<{
             displayName: metadata?.displayName ?? pluginId,
             version: readOptionalString(metadata?.sourceSpec?.resolvedVersion),
             enabled: true,
-            source: {
-                kind: sourceKind,
-                locator,
-            },
+            source,
             ...(immutableGenerationId ? { immutableGenerationId } : {}),
             ...(occurrenceId ? { occurrenceId } : {}),
             ...readOccurrenceFacts(pluginId, occurrenceId),
@@ -644,6 +724,23 @@ function buildInstalledPackagesById(params: Readonly<{
     }
 
     return installedPackagesById;
+}
+
+export function projectAgentConnectedAccounts(
+    agent: ResolvedAgentContribution,
+): NonNullable<PluginProjectionV2['agentsById'][string]['connectedAccounts']> {
+    const declarations = agent.richDefinition?.definition.connectedAccounts;
+    if (!declarations?.length) return [];
+    const identity = agent.identity;
+    if (!identity) {
+        throw new Error(`Agent '${agent.id}' is missing its manifest-qualified identity`);
+    }
+    return declarations.map((declaration) => ({
+        ...declaration,
+        service: typeof declaration.service === 'string'
+            ? createPluginContributionIdentity({ pluginId: identity.pluginId, localId: declaration.service })
+            : declaration.service,
+    }));
 }
 
 export function buildAgentsById(
@@ -661,18 +758,16 @@ export function buildAgentsById(
         const externalSessions = projectAgentExternalSessions(agent, generation);
         const capabilities = projectAgentCapabilities(agent);
         const connectedServiceIds = agent.catalogEntry?.connectedServiceIds ?? [];
-        const connectedAccounts = agent.richDefinition?.definition.connectedAccounts?.map((declaration) => ({
-            ...declaration,
-            service: typeof declaration.service === 'string'
-                ? createPluginContributionIdentity({
-                    pluginId: identity.pluginId,
-                    localId: declaration.service,
-                })
-                : declaration.service,
-        })) ?? [];
+        const connectedAccounts = projectAgentConnectedAccounts(agent);
         const uiBehavior = projectAgentUiBehavior(agent);
         agentsById[agent.id] = {
             id: agent.id,
+            ...(agent.richDefinition?.definition.sessionModeDescriptor
+                ? { sessionModeDescriptor: agent.richDefinition.definition.sessionModeDescriptor }
+                : {}),
+            ...(agent.richDefinition?.definition.requestCoverage
+                ? { requestCoverage: agent.richDefinition.definition.requestCoverage }
+                : {}),
             identity,
             title: readAgentTitle(agent),
             subtitle: readAgentSubtitle(agent),
@@ -707,8 +802,15 @@ function buildActionsById(
     ) => PluginActionPresentUserGatePolicy | null,
     pluginFinalPolicyCurrentRuntimesById?: ReadonlyMap<string, PluginFinalPolicyCurrentRuntime>,
     runtimeFactsByQualifiedId?: PluginTargetActivationIntrospectionSnapshot['runtimeFactsByQualifiedId'],
+    caches?: Readonly<{
+        validatedExecutionOrigins?: ValidatedExecutionOriginCache;
+        purposeScopesByKey?: IndexedPurposeScopes;
+        parsedActionExecutions?: ParsedActionExecutions;
+    }>,
 ): PluginProjectionV2['actionsById'] {
     const actionsById: PluginProjectionV2['actionsById'] = {};
+    const validatedExecutionOrigins = caches?.validatedExecutionOrigins ?? new Map();
+    const purposeScopesByKey = caches?.purposeScopesByKey ?? indexPurposeScopes(purposeScopes);
     for (const action of registry.actions) {
         if (!action.pluginId) {
             continue;
@@ -717,19 +819,17 @@ function buildActionsById(
         if (!occurrenceId) continue;
         // Same owner as manifest ingestion and the raw catalog projection: an
         // absent realm is the daemon realm, a declared-but-invalid one is not.
-        const execution = PluginActionDeclaredExecutionV2Schema.safeParse(action.definition.execution);
+        const execution = resolveActionDeclaredExecution(action, caches?.parsedActionExecutions);
         if (!execution.success) {
             throw new Error(
                 `Action '${action.pluginId}/${action.definition.id}' declares an unresolvable execution target`,
             );
         }
-        const parsedOrigin = PluginMachineExecutionOriginV1Schema.safeParse(
-            pluginExecutionOriginsByPluginId?.[action.pluginId],
+        const executionOrigin = resolveValidatedExecutionOrigin(
+            action.pluginId,
+            pluginExecutionOriginsByPluginId,
+            validatedExecutionOrigins,
         );
-        const executionOrigin = parsedOrigin.success
-            && getPluginMachineExecutionOriginRef(parsedOrigin.data).pluginId === action.pluginId
-            ? parsedOrigin.data
-            : undefined;
         const localizedPresentation = action.localizedPresentation;
         const inputHints = localizedPresentation?.inputHints ?? action.definition.inputHints;
         let authorization: ReturnType<typeof projectTargetActionPresentUserAuthorizationFacts> | undefined;
@@ -758,14 +858,14 @@ function buildActionsById(
                 identity: { kind: 'localId', localId: action.definition.id },
             }),
         )?.registration.state === 'unavailable';
+        const matchedPurposeScope = purposeScopesByKey.get(`${action.pluginId}\u0000${action.definition.id}`);
         actionsById[qualifiedProjectionKey(action.pluginId, action.definition.id)] = {
             id: action.definition.id,
             pluginId: action.pluginId,
             occurrenceId,
-            connectedAccountPurposes: purposeScopes.find(scope => scope.consumer.pluginId === action.pluginId
-                && scope.consumer.localId === action.definition.id)?.authorizedPurposes.map(scope => ({
-                    purpose: scope.purpose.purpose, serviceRefs: [...scope.serviceRefs],
-                })),
+            connectedAccountPurposes: matchedPurposeScope?.authorizedPurposes.map(scope => ({
+                purpose: scope.purpose.purpose, serviceRefs: [...scope.serviceRefs],
+            })),
             title: localizedPresentation?.title ?? action.definition.title,
             ...(action.definition.confirmVerb === undefined ? {} : { confirmVerb: action.definition.confirmVerb }),
             ...(action.definition.irreversible === undefined ? {} : { irreversible: action.definition.irreversible }),
@@ -773,20 +873,24 @@ function buildActionsById(
             ...(action.definition.icon ? { icon: action.definition.icon } : {}),
             scopes: resolveActionScopes(action),
             surfaces: resolveActionSurfaces(action.definition.surfaces),
+            ...(action.definition.toolExposure === undefined ? {} : { toolExposure: action.definition.toolExposure }),
             execution: execution.data,
             ...(action.definition.operation
                 ? { operation: action.definition.operation }
                 : {}),
-            ...(executionOrigin ? { executionOrigin: Object.freeze(executionOrigin) } : {}),
+            ...(executionOrigin ? { executionOrigin } : {}),
             ...(action.definition.placementBindings
                 ? { placementBindings: [...action.definition.placementBindings] }
                 : {}),
             ...(action.definition.slash ? { slash: { tokens: [...action.definition.slash.tokens] } } : {}),
             ...(inputHints ? { inputHints } : {}),
             ...(action.definition.sessionTarget === undefined ? {} : { sessionTarget: action.definition.sessionTarget }),
+            ...(action.definition.widgetMetric === undefined ? {} : { widgetMetric: action.definition.widgetMetric }),
             ...(action.definition.priority === undefined ? {} : { priority: action.definition.priority }),
             dangerLevel: action.definition.dangerLevel,
+            ...(action.definition.approvalScope === undefined ? {} : { approvalScope: action.definition.approvalScope }),
             ...(action.definition.confirmationWhen === undefined ? {} : { confirmationWhen: action.definition.confirmationWhen }),
+            ...(action.definition.readOnly === undefined ? {} : { readOnly: action.definition.readOnly }),
             ...(action.definition.confirmation
                 ? { confirmation: action.definition.confirmation }
                 : {}),
@@ -797,51 +901,20 @@ function buildActionsById(
     return actionsById;
 }
 
-function buildToolsById(
-    registry: ResolvedContributionRegistry,
-): PluginProjectionV2['toolsById'] {
-    const toolsById: PluginProjectionV2['toolsById'] = {};
-    for (const tool of registry.tools ?? []) {
-        if (!tool.pluginId) {
-            continue;
-        }
-        toolsById[qualifiedProjectionKey(tool.pluginId, tool.definition.id)] = {
-            id: tool.definition.id,
-            pluginId: tool.pluginId,
-            title: readLocalizedText(tool.definition.title) ?? tool.definition.id,
-            description: readLocalizedText(tool.definition.description),
-            exposesToAgent: tool.definition.surfaces.includes('mcp') || tool.definition.surfaces.includes('agent'),
-        };
-    }
-    return toolsById;
-}
-
-function buildCommandsById(
-    registry: ResolvedContributionRegistry,
-): PluginProjectionV2['commandsById'] {
-    const commandsById: PluginProjectionV2['commandsById'] = {};
-    for (const command of registry.commands ?? []) {
-        if (!command.pluginId) {
-            continue;
-        }
-        commandsById[qualifiedProjectionKey(command.pluginId, command.definition.id)] = {
-            id: command.definition.id,
-            pluginId: command.pluginId,
-            title: readLocalizedText(command.definition.title) ?? command.definition.id,
-            description: readLocalizedText(command.definition.description),
-            surfaces: ['cli'],
-            tokens: command.definition.path,
-        };
-    }
-    return commandsById;
-}
-
 export function buildResourcesById(
     registry: ResolvedContributionRegistry,
     purposeScopes: ReturnType<typeof deriveRegistryConnectedAccountPurposeAuthorizations>,
     pluginExecutionOriginsByPluginId?: Readonly<Record<string, PluginMachineExecutionOriginV1>>,
+    caches?: Readonly<{
+        validatedExecutionOrigins?: ValidatedExecutionOriginCache;
+        purposeScopesByKey?: IndexedPurposeScopes;
+    }>,
 ): PluginProjectionV2['resourcesById'] {
     const resourcesById: PluginProjectionV2['resourcesById'] = {};
+    const validatedExecutionOrigins = caches?.validatedExecutionOrigins ?? new Map();
+    const purposeScopesByKey = caches?.purposeScopesByKey ?? indexPurposeScopes(purposeScopes);
+    const compiledAccountResources = new Set(registry.pluginDeclarations?.flatMap(plugin =>
+        plugin.compiledAccountResourceIds?.map(id => qualifiedProjectionKey(plugin.pluginId, id)) ?? []));
     for (const resource of registry.resources) {
         if (!resource.pluginId) {
             continue;
@@ -857,21 +930,25 @@ export function buildResourcesById(
         }
         const key = qualifiedProjectionKey(resource.pluginId, resource.definition.id);
         const occurrenceId = registry.occurrenceIdsByPluginId?.[resource.pluginId];
-        const parsedOrigin = PluginMachineExecutionOriginV1Schema.safeParse(pluginExecutionOriginsByPluginId?.[resource.pluginId]);
-        const executionOrigin = occurrenceId && parsedOrigin.success
-            && getPluginMachineExecutionOriginRef(parsedOrigin.data).pluginId === resource.pluginId ? parsedOrigin.data : undefined;
+        const executionOrigin = occurrenceId
+            ? resolveValidatedExecutionOrigin(resource.pluginId, pluginExecutionOriginsByPluginId, validatedExecutionOrigins)
+            : undefined;
+        const matchedPurposeScope = purposeScopesByKey.get(`${resource.pluginId}\u0000${resource.definition.id}`);
         resourcesById[key] = {
             id: resource.definition.id,
             pluginId: resource.pluginId,
             ...(occurrenceId ? { occurrenceId } : {}),
-            ...(executionOrigin ? { executionOrigin: Object.freeze(executionOrigin) } : {}),
+            ...(executionOrigin ? { executionOrigin } : {}),
             resourceKind: resourceKind.data,
             ...(!dynamic && resource.definition.path ? { path: resource.definition.path } : {}),
             scope: dynamic ? PluginDynamicResourceScopeV1Schema.parse(resource.definition.scope) : 'global',
-            connectedAccountPurposes: purposeScopes.find(scope => scope.consumer.pluginId === resource.pluginId
-                && scope.consumer.localId === resource.definition.id)?.authorizedPurposes.map(scope => ({
-                    purpose: scope.purpose.purpose, serviceRefs: [...scope.serviceRefs],
-                })),
+            ...(resource.definition.execution ? { execution: resource.definition.execution } : {}),
+            ...(resource.definition.execution?.target === 'account'
+                ? { accountRuntimeDeclared: compiledAccountResources.has(key) } : {}),
+            ...(resource.definition.sessionInbox ? { sessionInbox: resource.definition.sessionInbox } : {}),
+            connectedAccountPurposes: matchedPurposeScope?.authorizedPurposes.map(scope => ({
+                purpose: scope.purpose.purpose, serviceRefs: [...scope.serviceRefs],
+            })),
             digest: readOptionalString(resource.definition.digest),
             contentType: readOptionalString(resource.definition.contentType),
         };
@@ -920,6 +997,83 @@ function buildSettingsById(
     return settingsById;
 }
 
+/** Exact mounted Action facts use the same projection and policy owners as full discovery. */
+export function buildPluginMountedActionsProjectionV2(params: Pick<
+    Parameters<typeof buildPluginProjectionV2>[0],
+    'registry' | 'generation' | 'pluginExecutionOriginsByPluginId' | 'resolveActionPresentUserGatePolicy'
+    | 'pluginFinalPolicyCurrentRuntimesById' | 'introspectionRuntimeSnapshot' | 'requestedLocale' | 'pluginUiHostRuntime'
+> & Readonly<{ actions: readonly PluginContributionIdentityV1[]; callerPluginIds?: readonly string[] }>): PluginProjectionV2 {
+    const callerPluginIds = new Set(params.callerPluginIds);
+    const actions = readMountedActionContributions(params.registry, params.actions, params.callerPluginIds ?? []);
+    const pluginIds = new Set([...params.actions.map(action => action.pluginId), ...(params.callerPluginIds ?? [])]);
+    const uiTranslationsV2 = params.registry.uiTranslationsV2?.filter(contribution => pluginIds.has(contribution.pluginId));
+    const translationResourceKeys = new Set(uiTranslationsV2?.flatMap(contribution => 'resourceId' in contribution.definition
+        ? [qualifiedProjectionKey(contribution.pluginId, contribution.definition.resourceId)] : []));
+    // Carry admitted declarations. The canonical UI family sees only selected
+    // Actions and translations, so unrelated UI and executable owners stay cold.
+    const registry: ResolvedContributionRegistry = {
+        actions, agents: [], voiceProviders: [], backupDestinations: [], uiTranslationsV2,
+        // Mounted Resources need their declared scope even when the
+        // full Resource namespace was not requested.
+        resources: params.registry.resources.filter(resource => resource.pluginId !== undefined && (
+            callerPluginIds.has(resource.pluginId)
+            || translationResourceKeys.has(qualifiedProjectionKey(resource.pluginId, resource.definition.id))
+        )),
+        activationTargets: params.registry.activationTargets.filter(target => pluginIds.has(target.pluginId)),
+        occurrenceIdsByPluginId: params.registry.occurrenceIdsByPluginId,
+        immutableGenerationIdsByPluginId: params.registry.immutableGenerationIdsByPluginId,
+        connectedAccountDescriptorsById: new Map(), catalogEntriesById: {},
+        agentDefinitionsById: new Map(), providersByContributionKey: new Map(), pluginDiagnosticsByPluginId: {},
+    };
+    const purposeScopes = deriveRegistryConnectedAccountPurposeAuthorizations(registry);
+    const validatedExecutionOrigins: ValidatedExecutionOriginCache = new Map();
+    const purposeScopesByKey = indexPurposeScopes(purposeScopes);
+    const parsedActionExecutions: ParsedActionExecutions = new Map();
+    const pluginUi = buildPluginProjectionFamilyV2({ registry, generation: params.generation,
+        requestedLocale: params.requestedLocale,
+        pluginUiHostRuntime: params.pluginUiHostRuntime,
+        pluginExecutionOriginsByPluginId: params.pluginExecutionOriginsByPluginId }, pluginUiProjectionFamily);
+    return {
+        ...createEmptyPluginProjectionV2(params.generation),
+        ...(Object.keys(pluginUi.entriesById).length > 0 ? { familiesById: { pluginUi } } : {}),
+        resourcesById: buildResourcesById(registry, purposeScopes, params.pluginExecutionOriginsByPluginId, {
+            validatedExecutionOrigins,
+            purposeScopesByKey,
+        }),
+        installedPackagesById: buildInstalledPackagesById({ registry, installedPackages: [], pluginDiagnosticsByPluginId: {},
+            pluginExecutionOriginsByPluginId: params.pluginExecutionOriginsByPluginId,
+            pluginFinalPolicyCurrentRuntimesById: params.pluginFinalPolicyCurrentRuntimesById,
+            validatedExecutionOrigins,
+            parsedActionExecutions }),
+        actionsById: buildActionsById(registry, purposeScopes,
+            params.pluginExecutionOriginsByPluginId, params.resolveActionPresentUserGatePolicy,
+            params.pluginFinalPolicyCurrentRuntimesById, params.introspectionRuntimeSnapshot?.runtimeFactsByQualifiedId, {
+                validatedExecutionOrigins,
+                purposeScopesByKey,
+                parsedActionExecutions,
+            }),
+    };
+}
+
+export function buildPluginWorkflowMaterializationProjectionV2(params: Pick<
+    Parameters<typeof buildPluginProjectionV2>[0],
+    'registry' | 'generation' | 'pluginExecutionOriginsByPluginId' | 'resolveActionPresentUserGatePolicy'
+    | 'pluginFinalPolicyCurrentRuntimesById' | 'introspectionRuntimeSnapshot'
+>): PluginProjectionV2 {
+    return {
+        ...createEmptyPluginProjectionV2(params.generation),
+        agentsById: buildAgentsById(params.registry, params.generation),
+        actionsById: buildActionsById(
+            params.registry,
+            deriveRegistryConnectedAccountPurposeAuthorizations(params.registry),
+            params.pluginExecutionOriginsByPluginId,
+            params.resolveActionPresentUserGatePolicy,
+            params.pluginFinalPolicyCurrentRuntimesById,
+            params.introspectionRuntimeSnapshot?.runtimeFactsByQualifiedId,
+        ),
+    };
+}
+
 /**
  * The lifecycle families a client reads from the describe: composer reference
  * discovery needs per-contribution binding and activation evidence that no
@@ -950,8 +1104,6 @@ function createEmptyPluginProjectionV2(generation: number): PluginProjectionV2 {
         installedPackagesById: {},
         agentsById: {},
         actionsById: {},
-        toolsById: {},
-        commandsById: {},
         resourcesById: {},
         settingsById: {},
         familiesById: {},
@@ -963,7 +1115,13 @@ export function buildPluginSettingsProjectionV2(params: Readonly<{
     registry: ResolvedContributionRegistry;
     generation: number;
 }>): PluginProjectionV2 {
-    const diagnostics: PluginDiagnosticRecordV1[] = [];
+    const diagnostics = [...projectAttributedPluginDiagnostics({
+        registry: params.registry,
+        installedPackages: [],
+        diagnosticsByPluginId: params.registry.pluginDiagnosticsByPluginId,
+        occurredAtMs: Date.now(),
+        selection: 'settings',
+    })];
     return {
         ...createEmptyPluginProjectionV2(params.generation),
         settingsById: buildSettingsById(params.registry, diagnostics),
@@ -990,6 +1148,9 @@ export function buildPluginConnectedAccountAdmissionProjectionV2(params: Readonl
     const pluginDiagnosticsByPluginId = params.pluginDiagnosticsByPluginId
         ?? params.registry.pluginDiagnosticsByPluginId;
     const purposeScopes = deriveRegistryConnectedAccountPurposeAuthorizations(params.registry);
+    const validatedExecutionOrigins: ValidatedExecutionOriginCache = new Map();
+    const purposeScopesByKey = indexPurposeScopes(purposeScopes);
+    const parsedActionExecutions: ParsedActionExecutions = new Map();
     const familyContext = {
         registry: params.registry,
         generation: params.generation,
@@ -1005,6 +1166,8 @@ export function buildPluginConnectedAccountAdmissionProjectionV2(params: Readonl
             registry: params.registry,
             installedPackages,
             pluginDiagnosticsByPluginId,
+            validatedExecutionOrigins,
+            parsedActionExecutions,
             ...(params.brandAssetsByPluginId
                 ? { brandAssetsByPluginId: params.brandAssetsByPluginId }
                 : {}),
@@ -1022,20 +1185,30 @@ export function buildPluginConnectedAccountAdmissionProjectionV2(params: Readonl
             params.resolveActionPresentUserGatePolicy,
             params.pluginFinalPolicyCurrentRuntimesById,
             params.introspectionRuntimeSnapshot?.runtimeFactsByQualifiedId,
+            { validatedExecutionOrigins, purposeScopesByKey, parsedActionExecutions },
         ),
         resourcesById: buildResourcesById(
             params.registry,
             purposeScopes,
             params.pluginExecutionOriginsByPluginId,
+            { validatedExecutionOrigins, purposeScopesByKey },
         ),
         familiesById: Object.freeze({
             connectedAccounts: buildPluginProjectionFamilyV2(
                 familyContext,
                 connectedAccountProjectionFamily,
             ),
+            scmHostingProviders: buildPluginProjectionFamilyV2(
+                familyContext,
+                scmHostingProviderProjectionFamily,
+            ),
             machineProvisioners: buildPluginProjectionFamilyV2(
                 familyContext,
                 machineProvisionersProjectionFamily,
+            ),
+            accessProviders: buildPluginProjectionFamilyV2(
+                familyContext,
+                accessProvidersProjectionFamily,
             ),
         }),
     };
@@ -1093,17 +1266,29 @@ export function buildPluginProjectionV2(params: Readonly<{
         mcpProjectionFamily,
         pluginUiProjectionFamily,
         pluginBrowserProjectionFamily,
-        voiceModelPackProjectionFamily,
         rolesProjectionFamily,
+        systemToolsProjectionFamily,
         workflowsProjectionFamily,
+        botTemplatesProjectionFamily,
         inputTypesProjectionFamily,
         atmospherePicturesProjectionFamily,
+        soundsProjectionFamily,
+        themesProjectionFamily,
         registrySourcesProjectionFamily,
+        backupDestinationsProjectionFamily,
+        deploymentTargetsProjectionFamily,
+        subjectKindsProjectionFamily,
+        healthCheckKindsProjectionFamily,
+        storeKindsProjectionFamily,
+        machineRecipesProjectionFamily,
+        machineSetupPresetsProjectionFamily,
         languageServersProjectionFamily,
         skillsProjectionFamily,
         machineProvisionersProjectionFamily,
+        accessProvidersProjectionFamily,
         dragSourcesProjectionFamily,
         workItemsProjectionFamily,
+        notificationCategoriesProjectionFamily,
         dropTargetsProjectionFamily,
         voiceProviderProjectionFamily,
         accountCollectionsProjectionFamily,
@@ -1115,6 +1300,7 @@ export function buildPluginProjectionV2(params: Readonly<{
     const familiesById = buildPluginProjectionFamiliesByIdV2({
         registry: params.registry,
         generation: params.generation,
+        readPluginBrandAsset: pluginId => params.brandAssetsByPluginId?.[pluginId],
         pluginDiagnosticsByPluginId,
         ...(params.pluginExecutionOriginsByPluginId
             ? { pluginExecutionOriginsByPluginId: params.pluginExecutionOriginsByPluginId }
@@ -1151,7 +1337,7 @@ export function buildPluginProjectionV2(params: Readonly<{
     // do not revalidate artifacts or retain a separate plugin health snapshot.
     const pluginUi = familiesById.pluginUi;
     if (pluginUi?.family === 'pluginUi') {
-        const clientArtifactOwners = collectResolvedGeneratedReactNativeClientContributionArtifactOwners(params.registry);
+        let clientArtifactOwnersByKey: Map<string, PluginContributionIdentityV1> | undefined;
         for (const entry of Object.values(pluginUi.entriesById)) {
             if (!('contributionKind' in entry)
                 || (entry.contributionKind !== 'reactNativeBundle' && entry.contributionKind !== 'hostedWeb')) continue;
@@ -1167,8 +1353,15 @@ export function buildPluginProjectionV2(params: Readonly<{
             // Partial catalog-free projections can omit attribution metadata.
             // Keep their renderer result without inventing a plugin version/source.
             if (!plugin) continue;
-            const contribution = clientArtifactOwners.find(owner => owner.pluginId === pluginId && owner.contributionId === localId)
-                ?.contributionIdentity ?? createPluginContributionIdentity({ pluginId, localId });
+            if (!clientArtifactOwnersByKey) {
+                clientArtifactOwnersByKey = new Map();
+                for (const owner of collectResolvedGeneratedReactNativeClientContributionArtifactOwners(params.registry)) {
+                    const key = `${owner.pluginId}\u0000${owner.contributionId}`;
+                    if (!clientArtifactOwnersByKey.has(key)) clientArtifactOwnersByKey.set(key, owner.contributionIdentity);
+                }
+            }
+            const contribution = clientArtifactOwnersByKey.get(`${pluginId}\u0000${localId}`)
+                ?? createPluginContributionIdentity({ pluginId, localId });
             for (const code of new Set(codes)) {
                 if (typeof code !== 'string' || !code) continue;
                 diagnostics.push(enrichPluginDiagnosticRecord({
@@ -1185,6 +1378,10 @@ export function buildPluginProjectionV2(params: Readonly<{
         }
     }
 
+    const validatedExecutionOrigins: ValidatedExecutionOriginCache = new Map();
+    const purposeScopesByKey = indexPurposeScopes(purposeScopes);
+    const parsedActionExecutions: ParsedActionExecutions = new Map();
+
     return {
         v: 2,
         generation: params.generation,
@@ -1192,6 +1389,8 @@ export function buildPluginProjectionV2(params: Readonly<{
             registry: params.registry,
             installedPackages,
             pluginDiagnosticsByPluginId,
+            validatedExecutionOrigins,
+            parsedActionExecutions,
             ...(params.pluginExecutionOriginsByPluginId
                 ? { pluginExecutionOriginsByPluginId: params.pluginExecutionOriginsByPluginId }
                 : {}),
@@ -1210,19 +1409,24 @@ export function buildPluginProjectionV2(params: Readonly<{
             params.resolveActionPresentUserGatePolicy,
             params.pluginFinalPolicyCurrentRuntimesById,
             params.introspectionRuntimeSnapshot?.runtimeFactsByQualifiedId,
+            { validatedExecutionOrigins, purposeScopesByKey, parsedActionExecutions },
         ),
-        toolsById: buildToolsById(params.registry),
-        commandsById: buildCommandsById(params.registry),
-        resourcesById: buildResourcesById(params.registry, purposeScopes, params.pluginExecutionOriginsByPluginId),
+        resourcesById: buildResourcesById(
+            params.registry,
+            purposeScopes,
+            params.pluginExecutionOriginsByPluginId,
+            { validatedExecutionOrigins, purposeScopesByKey },
+        ),
         settingsById: buildSettingsById(params.registry, diagnostics, installedPackages),
         familiesById,
-        contributionIntrospection: narrowIntrospectionToClientReadFamilies(projectPluginContributionIntrospection({
+        contributionIntrospection: projectPluginContributionIntrospection({
             generation: params.generation,
             candidates: params.registry.introspectionContributions ?? [],
             diagnostics,
             runtimeFactsByQualifiedId: params.introspectionRuntimeSnapshot?.runtimeFactsByQualifiedId,
             occurrenceIdsByPluginId: params.registry.occurrenceIdsByPluginId,
-        })),
+            includeFamilies: CLIENT_READ_INTROSPECTION_FAMILIES,
+        }),
         diagnostics,
     };
 }

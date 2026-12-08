@@ -13,12 +13,14 @@ import {
     dispatchPluginSurfaceAction,
     type PluginSurfaceContributedActionDescriptorResolver,
     type PluginSurfaceContributedActionTransport,
+    type PluginSurfaceHostActionBinding,
 } from '@/components/plugins/surfaces/pluginSurfaceActionDispatch';
 import {
 } from '@/components/plugins/surfaces/pluginSurfaceFeedback';
 import type { PluginSurfaceDestinationNavigationBinding } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
 import type { machinePluginStructuredMessageActionExecute } from '@/sync/ops/machineContributionRegistryProjection';
 import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
+import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 
 export type AppShellPluginUiActionExecute = (
     machineId: string,
@@ -80,6 +82,7 @@ export function createAppShellPluginUiInvocationHost(input: Readonly<{
     serverId?: string | null;
     /** Current raw V2 Action lookup supplied by the projection owner. */
     resolveContributedAction?: PluginSurfaceContributedActionDescriptorResolver;
+    hostAction?: PluginSurfaceHostActionBinding;
     /** Reads the AppShell's incumbent destination binding at Action invocation time. */
     readNavigationBinding?: () => PluginSurfaceDestinationNavigationBinding | null | undefined;
     signal: AbortSignal;
@@ -102,6 +105,11 @@ export function createAppShellPluginUiInvocationHost(input: Readonly<{
                 : { ok: false, code: 'unavailable', reason: 'plugin_surface_open_unavailable' };
         }
         : undefined;
+    const hostAction: PluginSurfaceHostActionBinding = input.hostAction ?? {
+        execute: createFrontDoorActionExecute(),
+        context: { serverId: input.serverId ?? undefined,
+            externalActionTarget: { kind: 'machine', machineId: input.machineId } },
+    };
     const clientAction = Object.freeze({
         ...(clientActionOpenSurface ? { openSurface: clientActionOpenSurface } : {}),
     });
@@ -134,6 +142,7 @@ export function createAppShellPluginUiInvocationHost(input: Readonly<{
                     ? { resolveContributedAction: input.resolveContributedAction }
                     : {}),
                 clientAction,
+                hostAction,
                 invocationSurface: 'voice',
                 contributedAction: {
                     machineId: input.machineId,
@@ -160,7 +169,10 @@ export function createAppShellPluginUiInvocationHost(input: Readonly<{
             methods: Object.freeze(['executeAction'] as const),
         }),
         context: async () => unavailable(),
+        setPageNavigation: async () => unavailable(),
+        openResource: async () => unavailable(),
         widgetArea: async () => unavailable(),
+        actionControl: async () => unavailable(),
         readEntityDragItem: async () => unavailable(),
         updateEntityDragDrop: async () => unavailable(),
         watchEntityDragDrop: async () => unavailable(),
@@ -179,21 +191,32 @@ export function createAppShellPluginUiInvocationHost(input: Readonly<{
         inspectComposerContent: async () => unavailable(),
         releaseComposerContent: async () => unavailable(),
         readSession: async () => unavailable(),
+        readMachineDisplayName: async () => ({ status: 'unavailable' as const }),
         readStoredImage: async () => unavailable(),
         watchSession: async () => unavailable(),
         watchLiveStream: async () => unavailable(),
+        watchPresence: async () => unavailable(),
         respondToSessionPermission: async () => unavailable(),
         selectActionInput: async () => unavailable(),
         openNewSession: async () => unavailable(),
+        openSideChat: async () => unavailable(),
+        openAutomationEvent: async () => unavailable(),
+        revealSessionInput: async () => unavailable(),
+        pickWorkspaceFile: async () => unavailable(),
         openConnectedAccounts: async () => unavailable(),
+        openManagedMachineConfiguration: async () => unavailable(),
+        openDeployment: async () => unavailable(),
         settleEphemeralInput: async () => unavailable(),
         executeAction: executeAction as PluginUiHostApi['executeAction'],
+        downloadFile: async () => unavailable(),
         admitAction: async () => unavailable(),
         readResource: async () => unavailable(),
         statOpenableContent: async () => unavailable(),
         readOpenableContent: async () => unavailable(),
         openSurface: async () => unavailable(),
         replacePageLocation: async () => unavailable(),
+        setUnsavedChanges: async () => unavailable(),
+        deviceState: async () => unavailable(),
         notify: async () => unavailable(),
         confirm: async () => unavailable(),
         diagnostic: () => {},

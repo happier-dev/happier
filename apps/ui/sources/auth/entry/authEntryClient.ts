@@ -15,9 +15,21 @@ export type AuthEntryFetchResult =
     | Readonly<{ kind: 'ready'; projection: AuthEntryProjectionV1 }>
     | Readonly<{ kind: 'unsupported' }>
     | Readonly<{ kind: 'incompatible' }>
-    | Readonly<{ kind: 'unavailable' }>;
+    | Readonly<{ kind: 'unavailable'; retryable?: true }>;
 
 export type HomeAuthEntryFetchResult = AuthEntryFetchResult;
+
+type HomeAuthEntryProjection = Extract<AuthEntryProjectionV1, { scope: { kind: 'home' } }>;
+export type HomeAuthEntryRefusal = Exclude<HomeAuthEntryProjection, { state: 'ready' }>;
+
+function isHomeAuthEntryProjection(projection: AuthEntryProjectionV1): projection is HomeAuthEntryProjection {
+    return projection.scope.kind === 'home';
+}
+
+export function readHomeAuthEntryRefusal(result: HomeAuthEntryFetchResult): HomeAuthEntryRefusal | undefined {
+    if (result.kind !== 'ready' || !isHomeAuthEntryProjection(result.projection)) return undefined;
+    return result.projection.state === 'ready' ? undefined : result.projection;
+}
 
 type AuthEntryTransportInput = Readonly<{
     endpointUrl?: string;
@@ -29,9 +41,8 @@ type AuthEntryTransportInput = Readonly<{
      *
      * The credential is never ambient: it is resolved by the canonical
      * server-Account request authority, which also refuses to answer if the
-     * resolved Account is not the requested one. Omitting the scope — or being
-     * unable to resolve that authority — asks anonymously, which is the same
-     * answer the Home gives an unauthenticated visitor.
+     * resolved Account is not the requested one. Omit the scope for a public
+     * entry read. An unresolved exact Account request is unavailable.
      */
     accountScope?: ServerAccountScope;
     signal?: AbortSignal;
@@ -47,13 +58,24 @@ async function decodeAuthEntryResponse(response: Response): Promise<AuthEntryFet
     if (response.status === 404 || response.status === 405 || response.status === 501) {
         return { kind: 'unsupported' };
     }
-    if (!response.ok) return { kind: 'unavailable' };
+    if (!response.ok) return response.status >= 500 ? { kind: 'unavailable', retryable: true } : { kind: 'unavailable' };
     const raw = await decodeBoundedJsonResponse(response, AUTH_ENTRY_RESPONSE_MAX_UTF8_BYTES_V1);
     if (raw === null) return { kind: 'incompatible' };
     const parsed = AuthEntryProjectionV1Schema.safeParse(raw);
     return parsed.success
         ? { kind: 'ready', projection: parsed.data }
         : { kind: 'incompatible' };
+}
+
+async function readAuthEntry(send: (onIssued: () => void) => Promise<Response>): Promise<AuthEntryFetchResult> {
+    let issued = false;
+    let response: Response;
+    try {
+        response = await send(() => { issued = true; });
+    } catch {
+        return issued ? { kind: 'unavailable', retryable: true } : { kind: 'unavailable' };
+    }
+    return await decodeAuthEntryResponse(response);
 }
 
 export async function fetchAuthEntry(
@@ -78,13 +100,14 @@ export async function fetchAuthEntry(
         try {
             return await runWithServerRequestAuthorityForServerAccountScope({
                 scope: input.accountScope,
+                ...(input.signal ? { signal: input.signal } : {}),
                 // An entry projection is always explicitly addressed. Falling back
                 // to the focused Home would ask a different Home about this Team.
                 activeRequest: async () => {
                     throw new Error('Auth entry requires an explicit Home target');
                 },
-            }, async (authority) => await decodeAuthEntryResponse(
-                await authority.request('/v1/auth/entry', init),
+            }, async (authority) => await readAuthEntry(
+                (onIssued) => authority.request('/v1/auth/entry', init, { onIssued }),
             ));
         } catch {
             // An exact Account request must never degrade to an anonymous
@@ -104,13 +127,7 @@ export async function fetchAuthEntry(
             ...(input.signal ? { signal: input.signal } : {}),
         })
         : serverFetch;
-    let response: Response;
-    try {
-        response = await request('/v1/auth/entry', init, { includeAuth: false, retry: 'none' });
-    } catch {
-        return { kind: 'unavailable' };
-    }
-    return await decodeAuthEntryResponse(response);
+    return await readAuthEntry((onIssued) => request('/v1/auth/entry', init, { includeAuth: false, retry: 'none', onIssued }));
 }
 
 export async function fetchHomeAuthEntry(

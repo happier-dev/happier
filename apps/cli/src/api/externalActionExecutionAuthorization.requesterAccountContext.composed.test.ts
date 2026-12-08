@@ -1,73 +1,786 @@
+import fastify from 'fastify';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { readBundledPluginAvailabilityHttpFixture } from '@/plugins/testkit/bundledPluginAvailabilityHttpFixture';
+import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
+import { createCommittedContributedActionInvoker } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
+import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
+import { createPlatformFailureEnrollmentForHost } from '@/deployments/platformFailureEnrollment';
+import { AccountProfileSchema, AutomationDefinitionCreateRequestSchema, AutomationDefinitionDetailSchema, AutomationDefinitionListResponseSchema, AutomationDefinitionReconcileRequestSchema,
+  FeaturesResponseSchema, openAutomationTriggerDefinitionStoredEnvelopeV1, sealAutomationTriggerDefinitionStoredEnvelopeV1,
+  type AutomationDefinitionDetail, type ActionExecutorContext } from '@happier-dev/protocol';
+import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
+import { encodePlainArtifactStoredContent } from '@happier-dev/protocol';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { REVIEW_ARTIFACT_KIND_V1, ReviewArtifactBodyV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
+import { encryptWithDataKey } from '@/api/encryption';
+import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '@happier-dev/plugin-sdk/events';
+import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
+import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
+import { SessionMetadataTuplePatchV1Schema, SessionMetadataTuplePatchSuccessV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import { registerAccountArtifactRoutes, registerAccountHomeHttp, registerPlainArtifactRoutes } from '@/session/actions/widgetApproval.testkit';
+import { admitRequesterAccountActionContext, prepareInstalledRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { requesterAccountEncryptionMode } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { createDaemonApprovalExecutionAuthorizationPreparer } from '@/daemon/externalActions/approvalExecutionAuthorization';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { logger } from '@/ui/logger';
+import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { createRequesterBoundDeploymentActionDeps } from '@/daemon/externalActions/deploymentActionDeps';
+import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { createServer, type Server } from 'node:http';
 import { mkdir, writeFile } from 'node:fs/promises';
+import * as fsPromises from 'node:fs/promises';
 import { Buffer } from 'node:buffer';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import { ed25519 } from '@noble/curves/ed25519';
+import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { openExternalActionRequestV2, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
-import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, ExternalActionExecutionAuthorizationRequestV1Schema, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { ExternalActionRequestEnvelopeSchema, type ActionExecuteResult, type ActionId } from '@happier-dev/protocol';
-import { openExternalActionRequesterAccountContextV1, projectRequesterSessionCredentialDisclosure } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { dispatchManagedSessionStart, dispatchOriginalAccountAction } from './externalActionExecutionAuthorization';
-import { encodeStoredCredentials, updateSettings, type StoredCredentials } from '@/persistence';
+import { computeExternalActionRequestEnvelopeDigestV1, decodeExternalActionHttpBodyV1, EXTERNAL_ACTION_HTTP_BODY_HEADER_V1,
+  verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { deriveWorkspaceSyncRelationshipId, projectWorkspaceSyncAdmissionInputV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
+import { EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionExecutionAuthorizationVerifyRequestV1Schema, bindExternalActionExecutionAuthorizationHttpPathV1, bindExternalActionExecutionAuthorizationVerifyHttpPathV1, ExternalActionExecutionAuthorizationRequestV1Schema, projectExternalActionDeploymentPreparationEnvelopeAdmissionV1, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { ActionIdSchema, DeploymentPrepareInputV1Schema, ExternalActionRequestEnvelopeSchema, type ActionExecuteResult, type ActionId } from '@happier-dev/protocol';
+import { openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1, openManagedCreationActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
+import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { requesterMachineNoticeKey } from '@happier-dev/protocol/machines/managed/requesterMachineNotice';
+import { projectExternalActionContributedActionEnvelopeV1, projectExternalActionManagedAdmissionV1, projectExternalActionTeamQuotaEnvelopeResourceIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { dispatchManagedSessionStart, dispatchOriginalAccountAction, readExternalActionRequesterInvocation, requiresOriginalAccountMachineActionProof } from './externalActionExecutionAuthorization';
+import { resolvePluginActionCaller } from '@/plugins/runtime/invocation/services/actionCaller';
+import { PluginMachineMaterializationRefV1Schema } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
+import { encodeRequesterCredentials, encodeStoredCredentials, updateSettings, readStoredCredentialsForServerId, writeStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { createLocalServiceActionConfirmationNonceV1, LocalServiceActionRequestV1Schema,
+  LocalServiceActionResultV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
+import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, ActionAutomationIndexV1Schema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
+import { AccountSettingsV2HistoryListResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { handleActionsCommand } from '@/cli/commands/actions';
-import { captureConsoleText } from '@/testkit/logger/captureOutput';
+import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { captureConsoleJsonOutput, captureConsoleText } from '@/testkit/logger/captureOutput';
+import { listCompiledActionCliCommands } from '@/cli/actions/compiledCommands';
+import { runCompiledActionCliCommand } from '@/cli/actions/executeCommand';
+import { cmdSessionCreate } from '@/cli/commands/session/create';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { configuration } from '@/configuration';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { ManagedWakeTargetV1Schema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { ManagedMachineActionInputSchemasV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { PROJECT_ACTION_INPUT_SCHEMAS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { effectiveCredentialAuthority, narrowCredentialAuthority } from '../../../server/sources/app/auth/effectiveCredentialAuthority';
 import { AccountSecurityGetResponseV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
-import { MachineWorkSummaryGetInputV1Schema, MachineWorkSummaryGetResultV1Schema } from '@happier-dev/protocol/machines/machineWorkSummaryV1';
+import { AgentsModelsListInputSchema } from '@happier-dev/protocol/actions/specs/agentCatalog';
 import { createDaemonControlApp } from '@/daemon/controlServer';
 import { createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import axios from 'axios';
+import { createActionExecutor } from '@happier-dev/protocol/actions';
+import { getActionSpec, PUBLIC_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/actionSpecs';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { projectExternalActionRequesterHttpAuthorization, resolveExternalActionServerRequestHeaders } from './externalActionExecutionAuthorization';
+import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import { createDaemonDeploymentActionDeps } from '@/deployments/createDaemonDeploymentActionDeps';
+import { createOwnServerDeploymentRuntimeForHost } from '@/deployments/targets/ownServer/ownServerDeploymentHostRuntime';
+import { enableAppMachineTelemetryRole } from '@/deployments/targets/ownServer/appEnrollment';
+import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
+import { DATABASE_TELEMETRY_MACHINE_ROLE_ID_V1 } from '@happier-dev/protocol/machines/roles/machineRolesV1';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { computeActionInputApprovalDigestV1, computeActionReviewDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import { MachineRolesSetInputV1Schema } from '@happier-dev/protocol/actions/specs/machineRoles';
+import * as machineRpc from '@/session/transport/rpc/machineRpc';
+import { SIMULATOR_ACTION_ROUTE_UNAVAILABLE_RESULT_V1 } from '@happier-dev/protocol/devices/simulator/runtimeActionClient';
 
 // Terminal reads and controlling-TTY availability are genuine user/OS boundaries;
 // the consent owner and its default-no answer parsing stay real.
-const terminal = vi.hoisted(() => ({ interactive: true, answer: 'no', prompts: [] as string[] }));
+const terminal = vi.hoisted(() => ({ interactive: true, answer: 'no', prompts: [] as string[], onPrompt: null as (() => void) | null }));
 vi.mock('@/terminal/prompts/promptInput', async importOriginal => ({
   ...await importOriginal<typeof import('@/terminal/prompts/promptInput')>(),
   isInteractiveTerminal: () => terminal.interactive,
-  promptInput: async (message: string) => { terminal.prompts.push(message); return terminal.answer; },
+  promptInput: async (message: string) => { terminal.prompts.push(message); terminal.onPrompt?.(); return terminal.answer; },
 }));
 
 const servers: Server[] = [];
 const controlApps: ReturnType<typeof createDaemonControlApp>[] = [];
 const homeIdentityId = 'srv_requester_home';
-// This machine-placed public Action exercises transport custody; settings.list
+// Using a Machine another person holds is ordinary use (owner ruling
+// 2026-11-23): the sign-in is sealed to it with no prompt, on every surface.
+it.each([
+  { mode: 'interactive', interactive: true, structured: [] as string[] },
+  { mode: 'json', interactive: true, structured: ['--json'] },
+  { mode: 'noninteractive', interactive: false, structured: [] as string[] },
+])('creates a Session on another person\'s Machine with no sign-in prompt ($mode)', async scenario => {
+  const events: string[] = [];
+  const target = await home('plain', events, { originalOwnAction: 'session.spawn_new', ownExecution: {
+    ok: true, result: { type: 'success', sessionId: 'member-session', disposition: 'created',
+      executionTarget: { serverId: 'home', machineId: 'alice-machine' },
+      organizationPlacement: { sectionId: null, tagIds: [] }, initialInput: { status: 'notRequested' } },
+  } });
+  terminal.interactive = scenario.interactive;
+  // A prompt that did appear would read the default-no answer and decline.
+  terminal.answer = 'no';
+  await withConfiguredDaemonTestHome({ prefix: 'session-create-disclosure-',
+    env: { HAPPIER_SERVER_URL: target.url, HAPPIER_WEBAPP_URL: target.url } }, async () => {
+    const output = captureConsoleText();
+    try {
+      const invocation = cmdSessionCreate(['create', '--machine-id', 'alice-machine', '--path', '/tmp',
+        '--agent', 'codex', '--model', 'gpt-6-luna', '--spawn-attempt-id', 'request-1',
+        '--title', 'Shared Computer Session', '--prompt', 'Reply with a greeting.', ...scenario.structured], {
+        readCredentialsFn: async () => ({ token: token(), encryption: null, credentialProvenance: 'stored_session' }),
+      });
+      await invocation;
+      expect(output.text()).toContain('member-session');
+      const received = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
+      expect(openExternalActionRequesterAccountContextV1({ authorization: received.executionAuthorization,
+        purpose: { kind: 'external_action' }, machineId: 'alice-machine', installationId: 'alice-installation',
+        serverIdentityId: homeIdentityId, installationPrivateKey: target.privateKey }))
+        .toMatchObject({ token: token() });
+      expect(terminal.prompts).toHaveLength(0);
+    } finally { output.restore(); }
+  });
+});
+it('resolves a Can-use member’s saved launch profile before routing Session creation to the owner', async () => {
+  const profileId = 'member-codex-profile';
+  const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+  const requesterProfileReads: boolean[] = [];
+  const actionPaths: string[] = [];
+  const target = await home('plain', [], {
+    originalOwnAction: 'session.spawn_new',
+    onRequestPath: path => {
+      if (path?.startsWith(EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1)) actionPaths.push(path);
+    },
+    launchProfile: { service, profileId, onRead: authorization => requesterProfileReads.push(authorization === `Bearer ${token()}`) },
+    ownExecution: { ok: true, result: { type: 'success', sessionId: 'member-session', disposition: 'created',
+      executionTarget: { serverId: homeIdentityId, machineId: 'alice-machine' },
+      organizationPlacement: { sectionId: null, tagIds: [] }, initialInput: { status: 'notRequested' } } },
+  });
+  terminal.interactive = true;
+  terminal.answer = 'y';
+  await withConfiguredDaemonTestHome({ prefix: 'session-create-member-profile-',
+    env: { HAPPIER_SERVER_URL: target.url, HAPPIER_WEBAPP_URL: target.url } }, async () => {
+    const output = captureConsoleText();
+    try {
+      await cmdSessionCreate(['create', '--machine-id', 'alice-machine', '--path', '/tmp', '--agent', 'codex',
+        '--auth', `cs:profile:${profileId}`, '--spawn-attempt-id', 'request-1'], {
+        readCredentialsFn: async () => ({ token: token(), encryption: null, credentialProvenance: 'stored_session' }),
+      });
+      expect(output.text()).toContain('member-session');
+      expect(requesterProfileReads).toContain(true);
+      expect(actionPaths).toEqual([
+        bindExternalActionExecutionAuthorizationHttpPathV1('session.spawn_new'),
+        `${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}session.spawn_new`,
+      ]);
+      const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
+      expect(envelope).toMatchObject({ v: 1, input: { connectedServices: { v: 2, bindingsByServiceId: {
+        [`${service.pluginId}/${service.localId}`]: { source: 'connected', selection: 'profile', profileId },
+      } } } });
+      expect(executionAuthorization?.binding).toMatchObject({ accountId: 'bob', custodianAccountId: 'alice' });
+    } finally { output.restore(); }
+  });
+});
+it('retains Home preset refusal through the friendly managed acquire command without a Session', async () => {
+  const presetReads: unknown[] = [];
+  // Only Home HTTP is substituted; CLI parsing, requester projection and preset routing stay real.
+  const server = createServer(async (request, response) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(Buffer.from(chunk));
+    response.setHeader('Content-Type', 'application/json');
+    if (request.url === '/v1/machines/presets/get') {
+      presetReads.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      response.end(JSON.stringify({ kind: 'refused', code: 'preset_not_found' }));
+    } else {
+      response.statusCode = 404;
+      response.end(JSON.stringify({ error: 'not_found' }));
+    }
+  });
+  servers.push(server);
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Expected an HTTP fixture address');
+  const credentials: StoredCredentials = { token: token(), credentialProvenance: 'stored_session',
+    encryption: { type: 'legacy', secret: new Uint8Array(32).fill(23) } };
+  const command = listCompiledActionCliCommands().find(row => row.actionId === 'machines.managed.acquire');
+  if (!command) throw new Error('Expected the managed acquire CLI command');
+  const selection = { kind: 'preset', homeId: homeIdentityId, id: 'delegated-preset', revision: 1 };
+  const output = captureConsoleJsonOutput();
+  try {
+    await runCompiledActionCliCommand({ command,
+      argv: [...command.path, '--selection-json', JSON.stringify(selection), '--json'],
+      deps: { readCredentialsFn: async () => credentials,
+        getServerProfileFn: async () => { throw new Error('No implicit saved Home in this fixture'); },
+        createExecutorFn: params => createCliActionExecutorFromCredentials({ ...params,
+          serverId: 'home', serverApiUrl: `http://127.0.0.1:${address.port}`, serverIdentityId: homeIdentityId,
+          actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }) },
+        }),
+      },
+    });
+    expect(output.json()).toMatchObject({ ok: false, error: { code: 'preset_not_found' } });
+    expect(presetReads).toEqual([{ homeId: homeIdentityId, id: 'delegated-preset' }]);
+  } finally { output.restore(); }
+});
+// Model discovery requires requester custody and exercises transport custody; settings.list
 // is Account-local declaration discovery and does not originate a Machine call.
-const ownMachineInput = MachineWorkSummaryGetInputV1Schema.parse({ serverId: 'home', machineId: 'alice-machine' });
-const ownMachineResult = MachineWorkSummaryGetResultV1Schema.parse({ kind: 'current', requesters: [] });
+const ownMachineInput = AgentsModelsListInputSchema.parse({ agentId: 'codex', machineId: 'alice-machine' });
+const ownMachineResult = PUBLIC_ACTION_OUTPUT_SCHEMAS['agents.models.list'].parse({ items: [] });
+it.each(['plain', 'e2ee'] as const)(
+  'keeps friendly CLI service reads credential-free on shared guests (%s)', async mode => {
+    // Generic Machine RPC is the network boundary that loses requester custody.
+    const genericRpc = vi.spyOn(machineRpc, 'callExactMachineRpc').mockRejectedValue(
+      Object.assign(new Error('requester_credentials_unavailable'), { code: 'requester_credentials_unavailable' }));
+    try {
+      const events: string[] = [];
+      const result = { kind: 'snapshot', services: [] };
+      const target = await home(mode, events, { originalOwnAction: 'machines.services.list',
+        authenticationKind: 'terminal', machineRole: 'manage',
+        custodianAccountId: 'alice', ownExecution: { ok: true, result } });
+      const credentials: StoredCredentials = { token: token('terminal'), credentialProvenance: 'stored_session',
+        encryption: mode === 'plain' ? null : { type: 'legacy', secret: new Uint8Array(32).fill(23) } };
+      const executor = createCliActionExecutorFromCredentials({ credentials,
+        serverId: 'home', serverApiUrl: target.url, serverIdentityId: homeIdentityId,
+        actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }) } });
+      const execution = await executor.execute('machines.services.list', { serverId: 'home', machineId: 'alice-machine' },
+        { surface: 'cli', authority: 'account_automation', actionRequestId: 'request-1' });
+      expect(execution).toEqual({ ok: true, result });
+      const received = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
+      expect(received.envelope.v).toBe(mode === 'e2ee' ? 2 : 1);
+      const requester = openExternalActionRequesterAccountContextV1({ authorization: received.executionAuthorization,
+        purpose: { kind: 'external_action' }, machineId: 'alice-machine', installationId: 'alice-installation',
+        serverIdentityId: homeIdentityId, installationPrivateKey: target.privateKey, includeInvocation: true });
+      expect(requester).toBeNull();
+      const codec = openManagedControllerActionCodecV1({ authorization: received.executionAuthorization,
+        machineId: 'alice-machine', installationId: 'alice-installation', serverIdentityId: homeIdentityId,
+        installationPrivateKey: target.privateKey, includeInvocation: true });
+      expect(codec).toMatchObject({ invocation: { surface: 'cli' } });
+      expect(codec).not.toHaveProperty('credentials');
+      if (received.envelope.v === 2 && codec) {
+        expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+          envelope: received.envelope, binding: { serverIdentityId: homeIdentityId, accountId: 'bob',
+            authentication: { kind: 'terminal', tokenEpoch: 7 }, actionId: 'machines.services.list', requestId: 'request-1',
+            target: { kind: 'machine', machineId: 'alice-machine' } }, material: codec.material })?.input)
+          .toEqual({ serverId: homeIdentityId, machineId: 'alice-machine' });
+      }
+      expect(received.executionAuthorization?.binding).toMatchObject({ accountId: 'bob', custodianAccountId: 'alice' });
+      expect(events).toEqual(['home-authorized', 'dispatch']);
+    } finally {
+      genericRpc.mockRestore();
+    }
+  });
+it.each(['plain', 'e2ee'] as const)('dispatches an initial terminal read with an explicitly absent control cursor (%s)', async mode => {
+  const actionId = 'machines.terminal.read';
+  const requestId = 'request-1';
+  const machineId = 'alice-machine';
+  const machineTarget = { kind: 'machine' as const, machineId };
+  const expectedInput = { serverId: homeIdentityId, machineId, terminalId: 'terminal',
+    byteOffset: 0, holdForOutput: true };
+  const execution = { ok: true as const, result: { ok: true, terminalId: 'terminal',
+    frames: [], nextByteOffset: 0, availableByteOffset: 0, droppedBeforeByteOffset: 0,
+    nextControlCursor: 0, holdForOutput: true, done: false } };
+  const secret = new Uint8Array(32).fill(23);
+  const target = await home(mode, [], { custodianAccountId: 'bob', originalOwnAction: actionId,
+    machineRole: 'manage', authenticationKind: 'terminal', ownExecution: execution });
+
+  await expect(dispatchOriginalAccountAction({ actionId, input: { ...expectedInput, controlCursor: undefined },
+    requestId, target: machineTarget, credentials: { token: token('terminal'), credentialProvenance: 'stored_session',
+      encryption: mode === 'plain' ? null : { type: 'legacy', secret } },
+    serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId })).resolves.toEqual(execution);
+  const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
+  expect(envelope.v).toBe(mode === 'plain' ? 1 : 2);
+  const deliveredInput = envelope.v === 1 ? envelope.input : openExternalActionRequestV2({
+    projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope,
+    binding: { serverIdentityId: homeIdentityId, accountId: 'bob', authentication: { kind: 'terminal', tokenEpoch: 7 },
+      actionId, requestId, target: machineTarget },
+    material: { type: 'dataKey', machineKey: deriveAccountMachineKeyFromRecoverySecret(secret) },
+  })?.input;
+  expect(deliveredInput).toEqual(expectedInput);
+});
+
+it('seals requester credentials for shared service logs with no consent step', async () => {
+    const surface = 'cli';
+    const events: string[] = [];
+    const target = await home('plain', events, { originalOwnAction: 'machines.services.logs.read',
+      authenticationKind: 'account', ownExecution: { ok: true, result: { kind: 'page',
+        page: { sourceRevision: 'generation', text: 'fixture log', nextCursor: null, truncated: false } } } });
+    const credentials: StoredCredentials = { token: token(), encryption: null, credentialProvenance: 'stored_session' };
+    const execution = await dispatchOriginalAccountAction({ actionId: 'machines.services.logs.read',
+      input: { serverId: 'home', machineId: 'alice-machine', serviceId: 'service' },
+      requestId: 'request-1', target: { kind: 'machine', machineId: 'alice-machine' }, credentials,
+      serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, authority: 'present_user',
+      invocation: { caller: { kind: 'host' }, surface, authority: 'present_user' } });
+    expect(execution, JSON.stringify(execution)).toMatchObject({ ok: true });
+    const received = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
+    expect(openExternalActionRequesterAccountContextV1({ authorization: received.executionAuthorization,
+      purpose: { kind: 'external_action' }, machineId: 'alice-machine', installationId: 'alice-installation',
+      serverIdentityId: homeIdentityId, installationPrivateKey: target.privateKey, includeInvocation: true }))
+      .toMatchObject({ credentials: { token: credentials.token }, invocation: { surface } });
+    expect(events).toContain('dispatch');
+  });
+// No consent step is not admission: the ordinary access owner still refuses
+// the next request once the custodian withdraws the member's grant.
+it('seals for a Use member with a current grant and refuses the next request after the grant is withdrawn', async () => {
+  const events: string[] = [];
+  let withdrawn = false;
+  const target = await home('plain', events, { originalOwnAction: 'machines.services.logs.read',
+    authenticationKind: 'account', accessWithdrawn: () => withdrawn, ownExecution: { ok: true, result: { kind: 'page',
+      page: { sourceRevision: 'generation', text: 'fixture log', nextCursor: null, truncated: false } } } });
+  const credentials: StoredCredentials = { token: token(), encryption: null, credentialProvenance: 'stored_session' };
+  const read = (requestId: string) => dispatchOriginalAccountAction({ actionId: 'machines.services.logs.read',
+    input: { serverId: 'home', machineId: 'alice-machine', serviceId: 'service' },
+    requestId, target: { kind: 'machine', machineId: 'alice-machine' }, credentials,
+    serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, authority: 'present_user',
+    invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user' } });
+  expect(await read('request-1')).toMatchObject({ ok: true });
+  expect(events.filter(event => event === 'dispatch')).toHaveLength(1);
+  withdrawn = true;
+  expect(await read('request-2')).toMatchObject({ ok: false, errorCode: 'access_denied' });
+  expect(events.filter(event => event === 'dispatch')).toHaveLength(1);
+});
+it('seals requester credentials for shared service watch effects with no consent step', async () => {
+  const events: string[] = [];
+  const target = await home('plain', events, { originalOwnAction: 'machines.services.unwatch', authenticationKind: 'terminal' });
+  const execution = await dispatchOriginalAccountAction({ actionId: 'machines.services.unwatch',
+    input: { serverId: 'home', machineId: 'alice-machine', watchId: 'watch', expectedRevision: 'revision' },
+    requestId: 'request-1', target: { kind: 'machine', machineId: 'alice-machine' },
+    credentials: { token: token('terminal'), encryption: null, credentialProvenance: 'stored_session' },
+    serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, authority: 'present_user',
+    invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user' } });
+  expect(execution).not.toMatchObject({ errorCode: 'requester_credential_disclosure_required' });
+  expect(events).toContain('dispatch');
+});
+it('requires installed requester custody for private deployment observation reads', () => {
+  expect(requiresOriginalAccountMachineActionProof('deployments.observation.get', {
+    serverId: 'home', environmentId: 'environment', targetLinkId: 'runtime',
+  })).toBe(true);
+});
+
+// QUERY: an own-local CLI must not skip Home for a database operation on a deployment target. Only the
+// Home-minted root carries the deployment read admission that the data-role secret launch spends.
+it('routes a deployment database operation through Home admission even on the daemon\'s own Machine', () => {
+  const statement = parseQualifiedPluginActionId(DATABASE_STATEMENT_RUN_ACTION_ID_V1);
+  const targets = parseQualifiedPluginActionId(DATABASE_TARGETS_LIST_ACTION_ID_V1);
+  if (!statement || !targets) throw new Error('Expected canonical database Action identities');
+  const environment = { serverId: 'home', projectSourceId: 'source', environmentId: 'environment' };
+  const target = { kind: 'deployment_service', environment, deploymentId: 'deployment', targetLinkId: 'runtime',
+    serviceId: 'database', database: 'app' };
+  expect(requiresOriginalAccountMachineActionProof('action.invoke', { action: statement, input: {
+    operation: 'statement.run', target, mode: 'read', statement: { sql: 'SELECT 1', parameters: [] } } })).toBe(true);
+  // The Environment listing reads private deployment metadata before choosing a data target.
+  expect(requiresOriginalAccountMachineActionProof('action.invoke', { action: targets, input: {
+    scope: { kind: 'environment', environment } } })).toBe(true);
+  // An unrelated plugin Action keeps its local root.
+  expect(requiresOriginalAccountMachineActionProof('action.invoke', { action: { pluginId: 'happier.example', localId: 'echo' },
+    input: { target } })).toBe(false);
+});
+
+it.each(['cli', 'ui'] as const)('enrolls real failure observers after admitted Link without Project requester authority (%s)', async surface => {
+  const endpoint = 'https://link-observer-content.test';
+  await withConfiguredDaemonTestHome({ prefix: 'link-observer-replay-' }, async () => runWithServerHttpBaseUrl(endpoint, async () => {
+    const serverId = configuration.activeServerId;
+    const installation = await readOrCreateInstallationIdentity();
+    const credentials: StoredCredentials = { token: token(), encryption: null, credentialProvenance: 'stored_session' };
+    const app = fastify();
+    const requests: { path: string; status: number }[] = [];
+    app.addHook('onResponse', async (request, reply) => { requests.push({ path: request.url, status: reply.statusCode }); });
+    const phaseLog = vi.spyOn(logger, 'warnLocalFile');
+    const restore = installAxiosFastifyAdapter({ app, origin: endpoint });
+    const channel = await createRequesterCurrentnessSocketHarness();
+    const accountFeatures = registerAccountHomeHttp(app, { accountId: 'bob', serverId: homeIdentityId });
+    const features = FeaturesResponseSchema.parse({ ...accountFeatures, features: { ...accountFeatures.features,
+      automations: { enabled: true }, workflows: { enabled: true } } });
+    vi.stubGlobal('fetch', async () => Response.json(features));
+    const artifacts = registerPlainArtifactRoutes(app, 'bob');
+    for (const action of ['account.plugins.availability.intent.read', 'account.plugins.availability.intents.list'] as const) {
+      const path = PluginAvailabilityActionHttpPathsV1[action];
+      app.post(path, async request => readBundledPluginAvailabilityHttpFixture(path, request.body));
+    }
+    const environment = createDeploymentEnvironmentDetailV1();
+    environment.environment.serverId = homeIdentityId;
+    environment.environment.owner = { kind: 'account', accountId: 'bob' };
+    environment.environment.controllerMachineId = 'machine';
+    artifacts.seed(environment.environment.contentArtifactId,
+      encodePlainArtifactStoredContent({ kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: environment.content.name }),
+      encodePlainArtifactStoredContent({ body: JSON.stringify(environment.content) }));
+    const link = createDeploymentTargetLinkHeaderV1({ environmentId: environment.environment.id, role: 'runtime',
+      targetKind: 'platform', machines: [], members: [], state: 'configured', activeDeploymentId: undefined,
+      source: { kind: 'plugin', contribution: { pluginId: 'happier.deploy.cloudflare', localId: 'pages' } } });
+    environment.environment.runtimeTargetLinkId = link.id;
+    const principal = { kind: 'account', accountId: 'bob', purpose: {
+      consumer: { pluginId: 'happier.deploy.cloudflare', localId: 'targets-inspect-v1' }, purpose: 'deploy.manage' },
+      target: { kind: 'account', account: { service: { pluginId: 'happier.deploy.cloudflare', localId: 'cloudflare' }, accountId: 'provider' } } };
+    artifacts.seed(link.contentArtifactId,
+      encodePlainArtifactStoredContent({ kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: 'Runtime' }),
+      encodePlainArtifactStoredContent({ body: JSON.stringify({ credentialPrincipal: principal,
+        providerIdentity: { providerAccountId: 'organization', providerResourceId: 'project', providerEnvironment: 'production' },
+        providerEnvironment: { kind: 'native', selection: { kind: 'production' } } }) }));
+    app.get(`/v1/deployments/environments/${environment.environment.id}`, async () => ({
+      ok: true, environment: environment.environment, targetLinks: [link] }));
+    const input = { environmentId: environment.environment.id, role: 'runtime' as const, source: link.source };
+    const envelope = { v: 1 as const, requestId: `observer-${surface}`, target: { kind: 'machine' as const, machineId: 'machine' }, input };
+    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-link-root', binding: {
+      accountId: 'bob', custodianAccountId: 'bob', authentication: { kind: 'account', tokenEpoch: 7 },
+      accountEncryptionMode: 'plain', serverIdentityId: homeIdentityId, machineId: 'machine', installationId: installation.installationId,
+      actionId: 'deployments.targets.link', requestId: envelope.requestId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+      target: { kind: 'machine', machineId: 'machine' },
+      deploymentLinkAdmission: { environmentId: environment.environment.id, owner: environment.environment.owner },
+    } });
+    // The network Home verifies this fixture's already-admitted root. Keep its
+    // wire schema and actual installation signature; requester preparation stays real.
+    const verifyPath = bindExternalActionExecutionAuthorizationVerifyHttpPathV1(root.binding.actionId);
+    app.post(verifyPath, async request => {
+      const body = ExternalActionExecutionAuthorizationVerifyRequestV1Schema.parse(request.body);
+      expect(request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBe(root.token);
+      const signature = request.headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER];
+      expect(typeof signature === 'string' && verifyExternalActionMachineRequestV1({
+        authorizationToken: root.token, effectActionId: root.binding.actionId, target: root.binding.target,
+        installationId: installation.installationId, requestId: root.binding.requestId, method: 'POST', path: verifyPath,
+        body, publicKey: new Uint8Array(Buffer.from(installation.publicKey, 'base64url')), signature,
+      })).toBe(true);
+      return { ok: true };
+    });
+      const persisted = new Map<string, AutomationDefinitionDetail>();
+      app.get('/v3/automations', async () => AutomationDefinitionListResponseSchema.parse({
+        automations: [...persisted.values()].map(row => {
+          const { executionRecipe: _recipe, observationOnly: _observation, templateCiphertext: _legacy, triggers, ...summary } = row;
+          return { ...summary, triggers: triggers.map(trigger => {
+            if (trigger.kind !== 'pluginEvent') throw new Error('Expected receipt Event fixture');
+            const { triggerDefinitionEnvelope: _private, ...visible } = trigger;
+            return visible;
+          }) };
+        }), nextCursor: null,
+      }));
+      app.post('/v3/automations/query', async () => ({ automations: [...persisted.values()], nextCursor: null }));
+      // Home's Automation HTTP persistence is the boundary. The native writer,
+      // trigger envelope codec and setup handler remain production implementations.
+      const storedTrigger = (automationId: string, item: ReturnType<typeof AutomationDefinitionCreateRequestSchema.parse>['triggers'][number], revision: number) => {
+        const trigger = item.trigger;
+        if (trigger.kind !== 'pluginEvent' || trigger.observationTransport.kind !== 'checkpointedPull')
+          throw new Error('Expected checkpointed receipt Event');
+        const sourceSelectorId = 'sourceSelectorId' in trigger ? trigger.sourceSelectorId : crypto.randomUUID();
+        const binding = { v: 1 as const, automationId, triggerId: item.triggerId, triggerRevision: revision, triggerKind: 'pluginEvent' as const,
+          eventRef: trigger.eventRef, sourceSelectorId };
+        const envelope = 'triggerDefinitionEnvelope' in trigger ? trigger.triggerDefinitionEnvelope
+          : sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain', binding, definition: {
+            v: 1, sourceInstanceId: trigger.sourceInstanceId, sourceConfig: trigger.sourceConfig,
+            displayLabel: trigger.displayLabel, filter: trigger.filter, maximumObservationAgeMs: trigger.maximumObservationAgeMs } });
+        return { id: item.triggerId, revision, kind: 'pluginEvent', enabled: trigger.enabled,
+          createdAt: 1, updatedAt: 1, eventRef: trigger.eventRef, sourceSelectorId, sourceContractVersion: 1,
+          observation: { kind: 'checkpointedPull', watcher: { ...trigger.observationTransport.watcherMaterializationRef,
+            machineInstallationId: installation.installationId } }, sourceStatus: null, sourceCatalogStatus: null,
+          triggerDefinitionEnvelope: typeof envelope === 'string' ? envelope : JSON.stringify(envelope) };
+      };
+      app.post('/v3/automations', async request => {
+        const input = AutomationDefinitionCreateRequestSchema.parse(request.body);
+        const row = AutomationDefinitionDetailSchema.parse({ id: input.automationId, name: input.name,
+          description: null, enabled: input.enabled, targetType: null, existingSessionId: null, templateVersion: 1,
+          lastRunAt: null, createdAt: 1, updatedAt: 1, workflowDefinitionId: null, scopeSessionId: null,
+          observationOnly: input.observationOnly, assignments: [],
+          triggers: input.triggers.map(item => storedTrigger(input.automationId, item, 0)) });
+        persisted.set(row.id, row); return row;
+      });
+      app.get<{ Params: { id: string } }>('/v3/automations/:id', async (request, reply) =>
+        persisted.get(request.params.id) ?? reply.code(404).send({ error: 'not_found' }));
+      app.put<{ Params: { id: string } }>('/v3/automations/:id', async request => {
+        const input = AutomationDefinitionReconcileRequestSchema.parse(request.body);
+        const row = persisted.get(request.params.id);
+        if (!row) throw new Error('Expected existing observation-only Automation');
+        const next = AutomationDefinitionDetailSchema.parse({ ...row, name: input.name, enabled: input.enabled,
+          templateVersion: row.templateVersion + 1, observationOnly: { ...row.observationOnly, templateVersion: row.templateVersion + 1 },
+          triggers: input.triggers.map(item => {
+            if (item.kind === 'new') return storedTrigger(row.id, item, 0);
+            const retained = row.triggers.find(trigger => trigger.id === item.triggerId);
+            if (!retained) throw new Error('Expected retained receipt trigger');
+            if (item.trigger) return storedTrigger(row.id, { triggerId: item.triggerId,
+              trigger: { ...item.trigger, enabled: item.enabled ?? retained.enabled } }, retained.revision + 1);
+            return { ...retained, enabled: item.enabled ?? retained.enabled,
+              revision: retained.revision + (item.enabled === undefined ? 0 : 1),
+              ...(item.triggerDefinitionEnvelope ? { triggerDefinitionEnvelope: JSON.stringify(item.triggerDefinitionEnvelope) } : {}) };
+          }) });
+        persisted.set(row.id, next); return next;
+      });
+    const daemonWork = new AbortController();
+    // The installed receiver binds deployment deps to the portable Home it observed (execution.ts deploymentHomeId).
+    const native = createRequesterBoundDeploymentActionDeps({ credentials, serverId: homeIdentityId, serverHttpBaseUrl: endpoint, machineId: 'machine',
+      resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' }) });
+    const requesterExecutor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...native });
+    // Durable approval roots have no private ports. Reacquire them through the
+    // same installed Account and replay owners that execute a real Link approval.
+    const prepare = createDaemonApprovalExecutionAuthorizationPreparer({ machineId: 'machine', serverId,
+      serverBaseUrl: endpoint, daemonWorkSignal: daemonWork.signal,
+      resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: 'machine', serverIdentityId: homeIdentityId }),
+      prepareRequesterAccountContext: request => prepareInstalledRequesterAccountActionContext({ ...request,
+        purpose: { kind: 'external_action' }, machineId: 'machine', serverId,
+        serverHttpBaseUrl: endpoint, ownCredentials: credentials,
+        resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: 'machine', serverIdentityId: homeIdentityId }),
+        createExecutor: () => requesterExecutor }),
+    });
+    let prepared: Awaited<ReturnType<typeof prepare>> = null;
+    try {
+      prepared = await prepare({ authorization: root, originalActionEnvelope: envelope });
+      const phases = phaseLog.mock.calls.flatMap(([tag, detail]) => tag === '[external-action-phase]'
+        && detail && typeof detail === 'object' && 'phase' in detail ? [detail.phase] : []);
+      expect(prepared, JSON.stringify({ phases, requests })).not.toBeNull();
+      if (!prepared) throw new Error('Expected restored Link approval custody');
+      const authorization = prepared.authorization;
+      const runtime = await createAdmittedPluginRuntimeFixture({ runtimeOptions: {
+        pluginIds: [DEPLOYMENT_RECEIPT_EVENT_REFS_V1.failed.pluginId, 'happier.deploy.cloudflare'],
+        resolveCurrentMachineId: () => 'machine',
+        externalActionHomeBinding: { serverId, serverIdentityId: homeIdentityId,
+          externalActionMachineInstallationId: installation.installationId,
+          externalActionMachineRequestPrivateKey: installation.privateKey },
+        scopedActionRuntime: { credentials, actionsSettingsProvider: {
+          getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }), getAccountSettings: () => ({}) } },
+      } });
+      try {
+        // Receipt Events are declarations, not subscription registrations. Demand
+        // their declared setup Actions through the daemon's executable owner.
+        const setupDemands = Object.values(DEPLOYMENT_RECEIPT_EVENT_REFS_V1).map(ref => {
+          const declared = runtime.registry.contributes.automationEligibleEvents?.find(candidate =>
+            candidate.event.identity.pluginId === ref.pluginId && candidate.event.identity.localId === ref.localId);
+          if (!declared) throw new Error('Expected the bundled receipt Event declaration');
+          return { ...declared.event.automation.source.setupActionRef, family: 'actions' as const };
+        });
+        const activation = await runtime.registry.activateContributionsOnDemand(setupDemands);
+        expect(activation, JSON.stringify(activation)).toEqual(expect.arrayContaining([
+          expect.objectContaining({ pluginId: DEPLOYMENT_RECEIPT_EVENT_REFS_V1.failed.pluginId }),
+        ]));
+        expect(runtime.registry.resolveCurrentPluginMaterializationRef?.(DEPLOYMENT_RECEIPT_EVENT_REFS_V1.failed.pluginId))
+          .toMatchObject({ machineId: 'machine', pluginId: DEPLOYMENT_RECEIPT_EVENT_REFS_V1.failed.pluginId });
+        const acquire = () => runtime.controller.acquireRuntimeRegistry();
+        const executor = createActionExecutor({ ...createCliActionDeps({ token: credentials.token, credentials, serverId,
+          serverHttpBaseUrl: endpoint, sessionId: '',
+          resolveServerFeaturesSnapshot: () => fetchServerFeaturesSnapshot({ serverUrl: endpoint, token: credentials.token }) }),
+          invokeContributedAction: createCommittedContributedActionInvoker({ acquireRuntimeRegistryLease: acquire }) });
+        const context: ActionExecutorContext = { surface, authority: 'account_automation', actionCaller: { kind: 'host' },
+          runtimeAccountId: 'bob', serverId, serverIdentityId: homeIdentityId, actionRequestId: root.binding.requestId,
+          originalActionEnvelope: envelope, externalActionTarget: root.binding.target,
+          externalActionExecutionAuthorization: authorization,
+          signExternalActionApprovalInput: prepared.signExternalActionApprovalInput };
+        const readers = createDaemonDeploymentActionDeps({ credentials, serverId: homeIdentityId, serverHttpBaseUrl: endpoint,
+          machineId: 'machine', resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' }) });
+        const enrollment = createPlatformFailureEnrollmentForHost({ serverId: homeIdentityId, machineId: 'machine',
+          acquirePluginRuntimeRegistryLease: acquire, readEnvironment: readers.readDeploymentEnvironment });
+        const plan = await enrollment.prepare(input, context);
+        if (!plan) throw new Error('Expected installed receipt Event enrollment plan');
+        context.hostReviewedChild = createHostReviewedChildPortV1({ actionId: root.binding.actionId, input,
+          context, plan, execute: (input, childContext, actionId) => executor.execute(actionId, input, childContext) });
+        const linked = { ok: true as const, environmentId: environment.environment.id,
+          revision: environment.environment.revision, targetLinkId: link.id, targetLinkRevision: link.revision };
+        const completed = await enrollment.completeLink(linked, input, context);
+        expect(completed, JSON.stringify({ completed, requests })).toMatchObject({ ...linked, failureObserver: { status: 'enrolled',
+          sources: expect.arrayContaining(Object.values(DEPLOYMENT_RECEIPT_EVENT_REFS_V1).map(eventRef => ({
+            automationId: expect.any(String), triggerId: expect.any(String), eventRef,
+            sourceInstanceId: expect.any(String), filter: null, pendingObservation: { periodMs: 1000 } }))) } });
+        const triggers = [...persisted.values()].flatMap(row => row.triggers.map(trigger => ({ row, trigger })));
+        expect(triggers).toHaveLength(2);
+        for (const { row, trigger } of triggers) {
+          if (trigger.kind !== 'pluginEvent') throw new Error('Expected persisted receipt Event');
+          const opened = openAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
+            binding: { v: 1, triggerKind: 'pluginEvent', automationId: row.id, triggerId: trigger.id, triggerRevision: trigger.revision,
+              eventRef: trigger.eventRef, sourceSelectorId: trigger.sourceSelectorId },
+            envelope: JSON.parse(trigger.triggerDefinitionEnvelope) });
+          expect(opened).toMatchObject({ kind: 'available', definition: { sourceConfig: { environmentId: environment.environment.id,
+            targetLinkId: link.id, credentialPrincipal: principal } } });
+        }
+      } finally { await runtime.dispose(); }
+    } finally { daemonWork.abort(); await prepared?.dispose?.(); await channel.close(); restore(); await app.close(); phaseLog.mockRestore(); vi.unstubAllGlobals(); }
+  }));
+});
+
+it('keeps nested Link observation on its admitted native reader after rebuilding requester HTTP ports', async () => {
+  const credentials: StoredCredentials = { token: token(), encryption: null, credentialProvenance: 'stored_session' };
+  const host = { credentials, serverId: 'home', serverHttpBaseUrl: 'https://link-observer.test', machineId: 'machine',
+    resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' } as const) };
+  // The installed receiver binds deployment deps to the portable Home; the executor names it from the profile spelling.
+  const native = createDaemonDeploymentActionDeps({ ...host, serverId: homeIdentityId,
+    runtime: createOwnServerDeploymentRuntimeForHost({ ...host, serverId: homeIdentityId,
+      acquirePluginRuntimeRegistryLease: async () => { throw new Error('Observation never acquires native execution'); } }) });
+  const requesterExecutor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...native });
+  const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-link-root', binding: {
+    accountId: 'bob', custodianAccountId: 'bob', authentication: { kind: 'account', tokenEpoch: 7 },
+    accountEncryptionMode: 'plain', serverIdentityId: homeIdentityId, machineId: 'machine', installationId: 'installation',
+    actionId: 'deployments.targets.link', requestId: 'link-observer', requestEnvelopeDigest: 'a'.repeat(43),
+    target: { kind: 'machine', machineId: 'machine' },
+  } });
+  Object.defineProperty(root, 'requesterAccountExecutor', { value: requesterExecutor, enumerable: false });
+  // Only Home metadata is substituted. Projection, default CLI routing, Action
+  // dispatch and the native observation/environment readers all stay real.
+  const http = vi.spyOn(axios, 'request').mockResolvedValue({ status: 200,
+    data: { ok: false, error: 'deployment_access_denied' } });
+  try {
+    const keys = new Uint8Array(32).fill(19);
+    const privateKey = new Uint8Array([...keys, ...ed25519.getPublicKey(keys)]);
+    const projected = await projectExternalActionRequesterHttpAuthorization({ authorization: root,
+      serverId: host.serverId, serverIdentityId: homeIdentityId, serverHttpBaseUrl: host.serverHttpBaseUrl,
+      target: root.binding.target, installationId: 'installation', privateKey, rootAdmitted: true });
+    if (!projected) throw new Error('Expected admitted Link HTTP projection');
+    const deps = createCliActionDeps({ token: credentials.token, credentials, serverId: host.serverId,
+      serverHttpBaseUrl: host.serverHttpBaseUrl, sessionId: '' });
+    // A signed root's input names the portable Home (deploymentHomeAdmission); the profile spelling is refused.
+    const input = { serverId: homeIdentityId, environmentId: 'environment', targetLinkId: 'link' };
+    const context = { surface: 'ui' as const, authority: 'present_user' as const, serverId: host.serverId, serverIdentityId: homeIdentityId,
+      actionCaller: { kind: 'host' as const }, runtimeAccountId: 'bob', externalActionTarget: root.binding.target,
+      externalActionExecutionAuthorization: projected };
+    Object.defineProperty(root, 'requesterHttpProjection', { value: projected.requesterHttpProjection, enumerable: false });
+    await expect(requesterExecutor.execute('deployments.observation.get', input,
+      { ...context, externalActionExecutionAuthorization: root }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'deployment_access_denied' });
+    await expect(deps.deploymentAction('deployments.observation.get', input,
+      { ...context, externalActionExecutionAuthorization: root }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'deployment_access_denied' });
+    // The readable refusal proves the native reader reached Home. A missing
+    // executor instead asks storage to execute the transportless private Action.
+    await expect(deps.deploymentAction('deployments.observation.get', input, context))
+      .resolves.toMatchObject({ ok: false, errorCode: 'deployment_access_denied' });
+  } finally { http.mockRestore(); }
+});
+it('projects a runtime plugin caller into private custody without losing admitted identity or upgrading authority', () => {
+  const materialization = PluginMachineMaterializationRefV1Schema.parse({ pluginId: 'example.platform',
+    machineId: 'machine-a', materializationId: 'materialization-a' });
+  const caller = resolvePluginActionCaller({ plugin: { id: 'example.platform' },
+    contribution: { id: 'observer', qualifiedId: 'example.platform/observer' }, occurrenceId: 'observer-occurrence',
+    sourceCustody: { kind: 'development', registeredRootId: 'platform-source' },
+    resolveCurrentPluginMaterializationRef: () => materialization });
+  if (!caller) throw new Error('Expected a real admitted plugin caller');
+  const invocation = readExternalActionRequesterInvocation({ surface: 'plugin', authority: 'account_automation', actionCaller: caller });
+  expect(invocation).toMatchObject({ surface: 'plugin', authority: 'account_automation', caller: {
+    kind: 'plugin', pluginId: 'example.platform', contributionLocalId: 'observer', occurrenceId: 'observer-occurrence',
+    sourceCustody: { kind: 'development', registeredRootId: 'platform-source' }, materialization } });
+  expect(invocation?.caller).not.toHaveProperty('contributionQualifiedId');
+  expect(readExternalActionRequesterInvocation({ surface: 'plugin', authority: 'present_user', actionCaller: caller })).toBeUndefined();
+  expect(readExternalActionRequesterInvocation({ surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } }))
+    .toEqual({ surface: 'cli', authority: 'present_user', caller: { kind: 'host' } });
+});
+it.each([{ refused: false, shared: false }, { refused: true, shared: false }, { refused: false, shared: true }])('keeps detached Review child requester custody and typed Role refusal through ordinary CLI admission (refused: $refused, shared: $shared)', async ({ refused, shared }) => {
+  const events: string[] = [];
+  const next = { runId: 'next-review-run', callId: 'next-call', sidechainId: 'next-sidechain' };
+  const failure = { ok: false as const, errorCode: 'target_unavailable', error: 'Selected Role is unavailable' };
+  const target = await home('plain', events, { originalOwnAction: REVIEW_NEW_ROUND_ACTION_ID_V1, custodianAccountId: shared ? 'alice' : 'bob', machineRole: shared ? 'use' : 'manage',
+    ownExecution: refused ? failure : { ok: true, result: { ok: true, result: next } } });
+  const credentials: StoredCredentials = { token: token(), encryption: null, credentialProvenance: 'stored_session' };
+  const genericRpc = vi.spyOn(machineRpc, 'callMachineRpc').mockRejectedValue(new Error('Bare Machine custody cannot prepare this Role'));
+  try {
+    const deps = createCliActionDeps({ token: credentials.token, credentials, serverId: 'home',
+      serverIdentityId: homeIdentityId, serverHttpBaseUrl: target.url, sessionId: '', mode: 'plain', ctx: null });
+    const result = await deps.executionRunAction!(null, { runId: 'retained-review-run', actionId: 'review.new_round', input: { fresh: true } }, {
+      surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, actionRequestId: 'request-1',
+      serverId: 'home', exactMachineId: 'alice-machine', runtimeAccountId: 'bob',
+    });
+    expect(result, JSON.stringify({ result, events, received: Boolean(target.readReceived()) })).toMatchObject(refused ? failure : { ok: true, result: next });
+    const received = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
+    expect(received.executionAuthorization?.binding.actionId).toBe(REVIEW_NEW_ROUND_ACTION_ID_V1);
+    expect(openExternalActionRequesterAccountContextV1({ authorization: received.executionAuthorization,
+      purpose: { kind: 'external_action' }, machineId: 'alice-machine', installationId: 'alice-installation',
+      serverIdentityId: homeIdentityId, installationPrivateKey: target.privateKey, includeInvocation: true }))
+      .toMatchObject({ credentials: { token: credentials.token }, invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user' } });
+    expect(genericRpc).not.toHaveBeenCalled();
+  } finally { genericRpc.mockRestore(); }
+});
 afterEach(async () => {
-  terminal.interactive = true; terminal.answer = 'no'; terminal.prompts = []; process.exitCode = undefined;
+  terminal.interactive = true; terminal.answer = 'no'; terminal.prompts = []; terminal.onPrompt = null; process.exitCode = undefined;
   await Promise.all(controlApps.splice(0).map(app => app.close()));
   await Promise.all(servers.splice(0).map(server => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))));
 });
 
-function token(kind: 'account' | 'terminal' = 'account') {
+function token(kind: 'account' | 'terminal' = 'account', accountId = 'bob') {
   const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
-  return `${encode({ alg: 'none' })}.${encode({ sub: 'bob', tokenEpoch: 7, provenance: {
+  return `${encode({ alg: 'none' })}.${encode({ sub: accountId, tokenEpoch: 7, provenance: {
     v: 1, kind, authority: kind === 'account' ? 'present_user' : 'account_automation',
   } })}.signature`;
 }
 
+it.each([{ surface: 'mcp' as const }, { surface: 'cli' as const }])('delivers an agent simulator device operation through the original-Account Machine transport ($surface)', async ({ surface }) => {
+  const caller = { kind: 'host' as const };
+  const paths: string[] = [];
+  // The app sends device operations as whole Actions; agent hosts reuse that
+  // transport. Home and the receiving Machine decide; the CLI adds no check.
+  const events: string[] = [];
+  const operation = { platform: 'ios' as const, deviceId: 'device-1', operation: 'boot' as const };
+  const target = await home('plain', events, { originalOwnAction: 'devices.simulator.device.boot', custodianAccountId: 'bob',
+    machineRole: 'manage', ownExecution: { ok: true, result: { ok: true } }, onRequestPath: path => { if (path) paths.push(path); } });
+  const credentials: StoredCredentials = { token: token(), encryption: null, credentialProvenance: 'stored_session' };
+  const genericRpc = vi.spyOn(machineRpc, 'callExactMachineRpc').mockRejectedValue(new Error('Device operations are not Machine RPC'));
+  try {
+    const deps = createCliActionDeps({ token: credentials.token, credentials, serverId: 'home',
+      serverIdentityId: homeIdentityId, serverHttpBaseUrl: target.url, sessionId: '', mode: 'plain', ctx: null });
+    const result = await deps.runtimeActionExecute!({ actionId: 'devices.simulator.device.boot', input: operation, context: {
+      surface, authority: 'account_automation', actionCaller: caller, actionRequestId: 'request-1', serverId: 'home',
+      externalActionTarget: { kind: 'machine', machineId: 'alice-machine' } } });
+    expect(result, JSON.stringify({ result, events })).toEqual({ ok: true });
+    // Home answered the signed original-Account request for this exact Machine and input.
+    expect(paths.some(path => path.startsWith('/v1/actions/'))).toBe(true);
+    expect(genericRpc).not.toHaveBeenCalled();
+  } finally { genericRpc.mockRestore(); }
+});
+it('keeps a Session caller off the original-Account route: its invocation contract carries host and Plugin callers only', async () => {
+  const events: string[] = [];
+  const target = await home('plain', events, { originalOwnAction: 'devices.simulator.device.boot', custodianAccountId: 'bob',
+    machineRole: 'manage', ownExecution: { ok: true, result: { ok: true } } });
+  const credentials: StoredCredentials = { token: token(), encryption: null, credentialProvenance: 'stored_session' };
+  const deps = createCliActionDeps({ token: credentials.token, credentials, serverId: 'home',
+    serverIdentityId: homeIdentityId, serverHttpBaseUrl: target.url, sessionId: '', mode: 'plain', ctx: null });
+  expect(await deps.runtimeActionExecute!({ actionId: 'devices.simulator.device.boot',
+    input: { platform: 'ios', deviceId: 'device-1', operation: 'boot' }, context: {
+      surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'session', sessionId: 'agent-session' },
+      actionRequestId: 'request-1', serverId: 'home', externalActionTarget: { kind: 'machine', machineId: 'alice-machine' } } }))
+    .toEqual(SIMULATOR_ACTION_ROUTE_UNAVAILABLE_RESULT_V1);
+  expect(target.readReceived()).toBeUndefined();
+});
+it('returns the receiving refusal for an agent simulator device operation unchanged', async () => {
+  const events: string[] = [];
+  const refusal = { ok: false as const, errorCode: 'access_denied', error: 'access_denied' };
+  const target = await home('plain', events, { originalOwnAction: 'devices.simulator.device.boot', custodianAccountId: 'bob',
+    machineRole: 'manage', ownExecution: refusal });
+  const credentials: StoredCredentials = { token: token(), encryption: null, credentialProvenance: 'stored_session' };
+  const deps = createCliActionDeps({ token: credentials.token, credentials, serverId: 'home',
+    serverIdentityId: homeIdentityId, serverHttpBaseUrl: target.url, sessionId: '', mode: 'plain', ctx: null });
+  expect(await deps.runtimeActionExecute!({ actionId: 'devices.simulator.device.boot',
+    input: { platform: 'ios', deviceId: 'device-1', operation: 'boot' }, context: {
+      surface: 'mcp', authority: 'account_automation', actionCaller: { kind: 'host' }, actionRequestId: 'request-1', serverId: 'home',
+      externalActionTarget: { kind: 'machine', machineId: 'alice-machine' } } })).toMatchObject(refusal);
+});
+it('refuses an agent simulator device operation on a Machine outside the caller\'s admitted inventory before dispatch', async () => {
+  const events: string[] = [];
+  const target = await home('plain', events, { originalOwnAction: 'devices.simulator.device.boot', custodianAccountId: 'alice',
+    machineRole: 'use', ownExecution: { ok: true, result: { ok: true } } });
+  const credentials: StoredCredentials = { token: token(), encryption: null, credentialProvenance: 'stored_session' };
+  const deps = createCliActionDeps({ token: credentials.token, credentials, serverId: 'home',
+    serverIdentityId: homeIdentityId, serverHttpBaseUrl: target.url, sessionId: '', mode: 'plain', ctx: null });
+  const result = await deps.runtimeActionExecute!({ actionId: 'devices.simulator.device.boot',
+    input: { platform: 'ios', deviceId: 'device-1', operation: 'boot' }, context: {
+      surface: 'mcp', authority: 'account_automation', actionCaller: { kind: 'host' }, actionRequestId: 'request-1', serverId: 'home',
+      externalActionTarget: { kind: 'machine', machineId: 'unadmitted-machine' } } });
+  expect(result, JSON.stringify({ result, events })).toMatchObject({ ok: false });
+  expect(target.readReceived()).toBeUndefined();
+});
 async function home(mode: 'plain' | 'e2ee', events: string[], options: {
   mutateRoot?: boolean; custodianAccountId?: string; authenticationKind?: 'account' | 'terminal';
-  finiteWake?: boolean; finiteAction?: boolean; staleController?: 'key' | 'installation';
+  finiteWake?: boolean; accountOwnedFiniteWake?: boolean; finiteAction?: boolean;
+  controllerCustodianAccountId?: string; controllerInventoryAbsent?: boolean;
   originalOwnAction?: ActionId; ownExecution?: ActionExecuteResult; onInventoryRead?: () => void; localDaemon?: boolean;
+  contributedInvocationDenied?: boolean;
+  machineRole?: 'use' | 'manage';
   ownHttpResponse?: Readonly<{ status: number; body: string }>;
   localDaemonExecution?: ActionExecuteResult;
+  existingReviewSession?: boolean;
   retireOwnAction?: boolean;
   retireAccountSecurity?: boolean;
   retireSessionAccess?: boolean;
@@ -75,28 +788,110 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
   authorityCeiling?: 'account_automation';
   beforeEncryptionRead?: () => Promise<void>;
   beforeInventoryRead?: () => Promise<void>;
+  beforeAccountSecurityRead?: () => Promise<void>;
+  requesterMachineNotices?: Map<string, { value: string; version: number }>;
   onInstalledMachineRead?: () => void;
   installedCustodianAccountId?: string;
   passiveReadDelayMs?: number;
   invalidEncryptionResponse?: boolean;
   inventoryUnavailable?: boolean;
+  /** Home stops listing the Machine once the custodian withdraws this member's grant. */
+  accessWithdrawn?: () => boolean;
+  malformedUnrelatedMachine?: boolean;
+  onInventoryResponse?: (path: string, rowCount: number) => void;
+  scopedManagedController?: boolean;
+  managedEnrollmentAccountId?: string;
+  scopedControllerMismatch?: 'parent' | 'installation' | 'resource' | 'account-owned';
+  onRequestAuthorization?: (authorization: string | undefined) => void;
+  launchProfile?: Readonly<{ service: { pluginId: string; localId: string }; profileId: string;
+    onRead(authorization: string | undefined): void }>;
+  onRequestPath?: (path: string | undefined) => void;
+  artifacts?: ReturnType<typeof fastify>;
+  /** The key the target daemon publishes in its own E2EE content; defaults to the key Home delivers. */
+  machineContentInstallationPublicKey?: Uint8Array;
+  /** Serve the full published Machine row (versioned metadata and daemon state) an own-Account reader opens. */
+  publishedMachineContent?: boolean;
 } = {}) {
   const seed = new Uint8Array(32).fill(19);
   const publicKey = ed25519.getPublicKey(seed);
   const controllerSeed = new Uint8Array(32).fill(29);
   const controllerPublicKey = ed25519.getPublicKey(controllerSeed);
-  const actionId = options.originalOwnAction ?? (options.finiteWake || options.finiteAction ? 'projects.script.run' : 'machines.work.summary.get');
+  const defaultActionId = options.originalOwnAction ?? (options.finiteWake || options.finiteAction ? 'projects.script.run' : 'agents.models.list');
+  const stopCredentials = { token: token('terminal'), encryption: null };
+  const stopFields = defaultActionId === 'session.stop' && options.existingReviewSession
+    ? buildSessionMetadataEnvelopeFields({ credentials: stopCredentials, accountEncryptionMode: 'plain',
+      storedContentMode: 'plain', metadata: createTestMetadata({ machineId: 'alice-machine' }), agentState: null }) : null;
+  const stopSession = stopFields ? { ...createSessionNotificationContextFixture('existing-session'), active: true,
+    encryptionMode: 'plain' as const, metadataLayoutVersion: 1 as const, metadata: stopFields.sharedMetadata.ciphertext,
+    ownerMetadata: stopFields.ownerMetadata, agentState: stopFields.agentState } : null;
   let received: unknown;
   const retiredRequests: Array<Readonly<{ path: string; authorization: string | undefined; body?: unknown }>> = [];
   const securityPrincipals: Array<Readonly<{ authority: ReturnType<typeof effectiveCredentialAuthority>; authorization: string | undefined }>> = [];
   const server = createServer(async (request, response) => {
+    if (options.artifacts && request.url?.startsWith('/v1/artifacts')) {
+      return options.artifacts.routing(request, response);
+    }
+    const actionId = options.originalOwnAction === 'action.invoke' && request.url?.startsWith('/v1/actions/')
+      ? ActionIdSchema.parse(request.url.split('/')[3]) : defaultActionId;
+    options.onRequestPath?.(request.url);
+    options.onRequestAuthorization?.(request.headers.authorization);
     const respond = (value: unknown) => { response.setHeader('Content-Type', 'application/json'); response.end(JSON.stringify(value)); };
+    if (options.existingReviewSession && request.url?.startsWith('/v2/sessions/existing-session')) {
+      if (stopSession && request.method === 'PATCH') {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(Buffer.from(chunk));
+        const patch = SessionMetadataTuplePatchV1Schema.parse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        if (patch.mode !== 'owner') throw new Error('Expected the Stop hold owner tuple');
+        stopSession.metadata = patch.sharedMetadata.ciphertext;
+        stopSession.ownerMetadata = patch.ownerMetadata;
+        stopSession.agentState = patch.agentState.ciphertext;
+        stopSession.metadataVersion = patch.sharedMetadata.expectedVersion + 1;
+        stopSession.agentStateVersion = patch.agentState.expectedVersion + 1;
+        events.push('stop-hold');
+        return respond(SessionMetadataTuplePatchSuccessV1Schema.parse({ success: true, metadataLayoutVersion: 1,
+          sharedMetadata: { version: stopSession.metadataVersion }, agentState: { version: stopSession.agentStateVersion } }));
+      }
+      return respond({ session: { ...createSessionNotificationContextFixture('existing-session'), active: true,
+        encryptionMode: 'plain', metadata: JSON.stringify(createTestMetadata({ machineId: 'alice-machine' })), ...stopSession } });
+    }
+    if (request.url === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) {
+      return respond(ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }));
+    }
+    const resourceMode = options.custodianAccountId === 'bob' ? mode : 'plain';
+    // An own E2EE Machine carries the daemon's published key in content the requester's legacy secret opens.
+    const machineContent = resourceMode === 'e2ee' ? createMachineContentCodec({ encryptionMode: 'e2ee',
+      encryptionKey: new Uint8Array(32).fill(23), encryptionVariant: 'legacy' }) : createMachineContentCodec({ encryptionMode: 'plain' });
+    const metadata = machineContent.encodeStored({ host: 'alice-host', platform: 'linux',
+      happyCliVersion: '0.3.0', homeDir: '/home/alice', happyHomeDir: '/home/alice/.happier',
+      installationPublicKey: encodeBase64(options.machineContentInstallationPublicKey ?? publicKey, 'base64url') });
+    const content = {
+      ...(resourceMode === 'e2ee' ? { storageMode: 'e2ee', metadata } : { storageMode: 'plain' }),
+      ...(options.publishedMachineContent ? { metadata, metadataVersion: 1, daemonState: machineContent.encodeStored({ status: 'running' }), daemonStateVersion: 1 } : {}),
+    };
     const machine = { id: 'alice-machine', kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
-      installationId: 'alice-installation', installationPublicKey: encodeBase64(publicKey), storageMode: 'plain',
-      access: { custodian: { accountId: options.custodianAccountId ?? 'alice', displayName: 'Alice' }, role: 'use', resourceMode: options.custodianAccountId === 'bob' ? mode : 'plain', accessState: 'ready' } };
+      installationId: 'alice-installation', installationPublicKey: encodeBase64(publicKey), ...content,
+      access: { custodian: { accountId: options.custodianAccountId ?? 'alice', displayName: 'Alice' }, role: options.machineRole ?? 'use', resourceMode, accessState: 'ready' } };
     const controller = { ...machine, id: 'alice-controller', installationId: 'controller-installation',
       installationPublicKey: encodeBase64(controllerPublicKey),
-      access: { ...machine.access, custodian: { accountId: 'alice', displayName: 'Alice' } } };
+      access: { ...machine.access, custodian: { accountId: options.controllerCustodianAccountId ?? 'alice', displayName: 'Alice' } } };
+    if (request.url === '/v1/features' || request.url === '/v1/features/authenticated') {
+      return respond(FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeIdentityId } } }));
+    }
+    if (request.url === '/v2/account/settings') return respond({ content: null, version: 0 });
+    if (request.url === '/v2/account/settings/history') return respond(AccountSettingsV2HistoryListResponseSchema.parse({ snapshots: [] }));
+    if (request.url === '/v1/account/profile') {
+      const profile = options.launchProfile;
+      profile?.onRead(request.headers.authorization);
+      return respond(AccountProfileSchema.parse({ id: 'bob', ...(profile ? { connectedAccountsV4: [{
+        ref: { service: profile.service, accountId: profile.profileId }, kind: 'oauth', status: 'connected',
+        authenticationModeId: 'oauth', configurationReady: false, configurationRevision: null,
+        revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', scopes: [],
+      }] } : {}) }));
+    }
+    if (options.launchProfile && request.url?.endsWith('/connected-metadata/presentation')) {
+      return respond({ status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, entries: [] } } });
+    }
+    if (request.url === '/v1/account/encryption/currentness') return respond(createAccountEncryptionCurrentnessFixture({ mode, settingsVersion: 0 }));
     if (request.url === '/v1/account/encryption') {
       await options.beforeEncryptionRead?.();
       if (options.passiveReadDelayMs) await new Promise(resolve => setTimeout(resolve, options.passiveReadDelayMs));
@@ -107,26 +902,44 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
       await options.beforeInventoryRead?.();
       if (options.passiveReadDelayMs) await new Promise(resolve => setTimeout(resolve, options.passiveReadDelayMs));
       if (options.inventoryUnavailable) { response.statusCode = 503; return respond({ error: 'unavailable' }); }
-      return respond(options.finiteWake ? [machine, controller] : [machine]);
+      const rows = options.accessWithdrawn?.() ? []
+        : options.malformedUnrelatedMachine ? [machine, { id: 'unrelated-machine' }]
+        : options.finiteWake ? [machine, controller] : [machine];
+      options.onInventoryResponse?.(request.url, rows.length);
+      return respond(rows);
     }
+    // Ordinary targets have no managed row; the real asleep classifier reads
+    // this Account endpoint before choosing its existing Machine transport.
+    if (request.url === managedMachineActionEndpointPathV1('machines.managed.list')) return respond({ machines: [] });
     if (request.url === '/ping') return respond({ status: 'ok' });
     if (request.url === '/v1/machines/alice-machine') {
-      options.onInstalledMachineRead?.();
+      const hostFacts = request.headers.accept === 'application/json;happier-machine-projection=host-facts';
+      // Admission projects inventory host facts from the same full publication
+      // whenever it also needs installation proof, so either read is the inventory read.
+      if (!hostFacts) options.onInstalledMachineRead?.();
+      options.onInventoryRead?.();
+      await options.beforeInventoryRead?.();
+      if (options.inventoryUnavailable) { response.statusCode = 503; return respond({ error: 'unavailable' }); }
+      if (options.accessWithdrawn?.()) { response.statusCode = 404; return respond({ error: 'not_found' }); }
+      options.onInventoryResponse?.(request.url, 1);
       if (options.passiveReadDelayMs) await new Promise(resolve => setTimeout(resolve, options.passiveReadDelayMs));
-      return respond({ machine: options.installedCustodianAccountId
-        ? { ...machine, access: { ...machine.access, custodian: { accountId: options.installedCustodianAccountId } } } : machine });
+      return respond({ machine: !hostFacts && options.installedCustodianAccountId
+        ? { ...machine, access: { ...machine.access, custodian: { accountId: options.installedCustodianAccountId, displayName: 'Replacement owner' } } } : machine });
     }
-    if (request.url === '/v1/machines/alice-controller') return respond({ machine: options.staleController === 'installation'
-      ? { ...controller, installationId: 'replacement-controller-installation' } : controller });
+    if (request.url === '/v1/machines/alice-controller') {
+      if (options.controllerInventoryAbsent) { response.statusCode = 404; return respond({ error: 'not_found' }); }
+      if (request.headers.accept === 'application/json;happier-machine-projection=host-facts') options.onInventoryResponse?.(request.url, 1);
+      return respond({ machine: controller });
+    }
     if (options.allowedTerminalSecurity && request.method === 'GET' && request.url === '/v1/account/security') {
+      await options.beforeAccountSecurityRead?.();
       // The network fixture substitutes credential verification/current Account
       // storage only. The receiver's actual effective authority and narrowing
       // owners consume the received request beneath that boundary.
-      const effective = effectiveCredentialAuthority({ credentialKind: 'terminal', mintedAuthority: 'account_automation',
-        terminalPresentUserPolicy: 'allowed' });
+      const effective = effectiveCredentialAuthority({ credentialKind: 'terminal', mintedAuthority: 'account_automation' });
       securityPrincipals.push({ authority: narrowCredentialAuthority(effective, request.headers[AUTHORITY_CEILING_HEADER_V1]),
         authorization: request.headers.authorization });
-      return respond(AccountSecurityGetResponseV1Schema.parse({ v: 1, encryptionMode: mode, terminalPresentUserPolicy: 'allowed',
+      return respond(AccountSecurityGetResponseV1Schema.parse({ v: 1, encryptionMode: mode,
         nativeEmail: null, password: { status: 'not_enrolled', revision: null } }));
     }
     if (options.retireAccountSecurity && request.method === 'GET' && request.url === '/v1/account/security') {
@@ -137,7 +950,35 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
     }
     let raw = '';
     for await (const chunk of request) raw += String(chunk);
-    const body: unknown = JSON.parse(raw);
+    const body: unknown = raw ? JSON.parse(raw) : {};
+    if (request.url === '/v1/kv' && request.method === 'POST' && options.requesterMachineNotices) {
+      const [mutation] = z.object({ mutations: z.array(z.object({ key: z.string(), value: z.string(), version: z.number() })) }).parse(body).mutations;
+      if (!mutation) throw new Error('Expected one notice mutation');
+      const existing = options.requesterMachineNotices.get(mutation.key);
+      events.push('notice-claim');
+      if (mutation.version !== (existing?.version ?? -1)) {
+        response.statusCode = 409;
+        return respond({ success: false, errors: [{ key: mutation.key, error: 'version-mismatch', ...existing }] });
+      }
+      const version = mutation.version + 1;
+      options.requesterMachineNotices.set(mutation.key, { value: mutation.value, version });
+      return respond({ success: true, results: [{ key: mutation.key, version }] });
+    }
+    const availability = readBundledPluginAvailabilityHttpFixture(request.url ?? '', body);
+    if (availability) return respond(availability);
+    if (request.url === managedMachineActionEndpointPathV1('machines.managed.get')) {
+      if (options.scopedManagedController) events.push('managed-read');
+      expect(body).toEqual({ homeId: homeIdentityId, managedId: 'retained-machine' });
+      return respond(ManagedMachineV1Schema.parse({ id: 'retained-machine', homeId: homeIdentityId,
+        custodianAccountId: options.custodianAccountId ?? 'alice', enrollmentAccountId: options.managedEnrollmentAccountId ?? 'bob',
+        controller: options.scopedControllerMismatch === 'account-owned' ? undefined : {
+          machineId: options.scopedControllerMismatch === 'parent' ? 'other-parent' : machine.id,
+          installationId: options.scopedControllerMismatch === 'installation' ? 'other-installation' : machine.installationId },
+        controllerAccess: { custodian: { accountId: 'alice' }, installationPublicKey: encodeBase64(publicKey, 'base64url') },
+        launch: { provider: { pluginId: 'fixture.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} },
+        allocation: 'unsubmitted', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 0,
+        retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false }));
+    }
     if (options.retireSessionAccess && request.url === '/v2/sessions/access-grants/list') {
       retiredRequests.push({ path: request.url, authorization: request.headers.authorization, body });
       events.push('session-access');
@@ -148,7 +989,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
       events.push('local-daemon'); received = body;
       return respond(options.localDaemonExecution ?? { ok: true, result: ownMachineResult });
     }
-    if ((options.authenticationKind === 'terminal' || options.authorityCeiling === 'account_automation')
+    if (options.authorityCeiling === 'account_automation'
       && !request.url?.endsWith('/verify')
       && request.headers[AUTHORITY_CEILING_HEADER_V1.toLowerCase()] !== 'account_automation') {
       response.statusCode = 401;
@@ -156,26 +997,86 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
     }
     if (request.url?.endsWith('/execution-authorization')) {
       events.push('home-authorized');
+      if (options.contributedInvocationDenied && actionId === 'action.invoke') {
+        response.statusCode = 403;
+        return respond({ error: 'credential_scope_denied', failureCause: {
+          phase: 'execution_authorization', errorClass: 'Error', errorCode: 'machine_manage_required', httpStatus: null } });
+      }
       const prepared = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+      const contributed = projectExternalActionContributedActionEnvelopeV1({ actionId, envelope: prepared.envelope });
+      const teamCredentialResourceId = projectExternalActionTeamQuotaEnvelopeResourceIdV1({ actionId, envelope: prepared.envelope });
+      const deploymentPreparationAdmission = projectExternalActionDeploymentPreparationEnvelopeAdmissionV1({ actionId, envelope: prepared.envelope });
+      const workspaceSync = prepared.envelope.v === 1 ? projectWorkspaceSyncAdmissionInputV1(actionId, prepared.envelope.input)
+        : prepared.envelope.workspaceSyncAdmission;
+      let managedAdmission = actionId === 'machines.managed.power.set' || actionId === 'machines.managed.delete'
+        ? prepared.envelope.v === 1 ? projectExternalActionManagedAdmissionV1(actionId, prepared.envelope.input)
+          : prepared.envelope.managedAdmission
+        : options.scopedManagedController || actionId === 'machines.managed.bootstrap.retry'
+        ? projectExternalActionManagedAdmissionV1(actionId,
+          { homeId: homeIdentityId, managedId: options.scopedControllerMismatch === 'resource' ? 'other-resource' : 'retained-machine',
+            ...(actionId === 'machines.managed.bootstrap.retry' ? { expectedIntentRevision: 2 } : {}) }) : undefined;
+      if (managedAdmission?.actionId === 'machines.managed.bootstrap.retry') managedAdmission = { ...managedAdmission,
+        input: { ...managedAdmission.input, guestCli: { source: 'home-payload', line: '0.3', channel: 'stable', payloads: [{
+          target: { os: 'linux', arch: 'x64' }, sha256: 'b'.repeat(64), url: '/v1/runtime/guest-cli/payloads/linux/x64',
+        }] } } };
       const authorization: ExternalActionExecutionAuthorizationV1 = { v: 1, token: 'exact-home-root', binding: {
         accountId: 'bob', authentication: { kind: options.authenticationKind ?? 'account', tokenEpoch: 7 }, accountEncryptionMode: mode,
         serverIdentityId: homeIdentityId, custodianAccountId: options.custodianAccountId ?? 'alice', machineId: 'alice-machine',
-        installationId: 'alice-installation', actionId, requestId: 'request-1',
+        installationId: 'alice-installation', actionId, requestId: prepared.envelope.requestId,
         target: prepared.envelope.target!, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(prepared.envelope),
+        ...(contributed ? { contributedActionId: formatQualifiedPluginActionId(contributed) } : {}),
+        ...(teamCredentialResourceId ? { teamCredentialResourceId } : {}),
+        ...(prepared.envelope.v === 2 ? { machineRuntimeDemand: prepared.envelope.machineRuntimeDemand } : {}),
+        ...(workspaceSync ? { workspaceSyncAdmission: {
+          relationshipId: workspaceSync.relationshipId ?? deriveWorkspaceSyncRelationshipId(prepared.envelope.requestId),
+          sourceWorkspaceRefId: workspaceSync.sourceWorkspaceRefId,
+          source: { actorAccountId: 'bob', custodianAccountId: machine.access.custodian.accountId,
+            machineId: workspaceSync.sourceMachineId, installationId: machine.installationId,
+            role: 'use' as const, encryptionMode: machine.access.resourceMode },
+        } } : {}),
+        ...(deploymentPreparationAdmission ? { deploymentPreparationAdmission } : {}),
+        ...(managedAdmission ? { managedAdmission } : {}),
       } };
       if (options.finiteWake) authorization.managedFiniteWake = {
         target: ManagedWakeTargetV1Schema.parse({ homeId: homeIdentityId, managedId: 'managed-guest',
           enrolledMachineId: machine.id, expectedIntentRevision: 4,
-          controller: { machineId: controller.id, installationId: controller.installationId },
+          controller: options.accountOwnedFiniteWake ? undefined : { machineId: controller.id, installationId: controller.installationId },
           origin: { kind: 'finite-command', actionRequestId: 'request-1' }, reason: 'admitted-work' }),
-        installationPublicKey: encodeBase64(options.staleController === 'key'
-          ? ed25519.getPublicKey(new Uint8Array(32).fill(4)) : controllerPublicKey, 'base64url'),
+        ...(controller.access.custodian.accountId !== 'bob' && controller.access.custodian.accountId !== machine.access.custodian.accountId
+          ? { requesterCredentialDisclosure: controller.access.custodian } : {}),
+        installationPublicKey: encodeBase64(controllerPublicKey, 'base64url'),
       };
       if (options.mutateRoot) authorization.binding.requestId = 'different-request';
       return respond(authorization);
     }
+    // The Action delivery oracle only observes the Action POST. The Account
+    // observer's transport requests are independent of private dispatch.
+    if (request.method !== 'POST' || request.url !== `${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${actionId}`) {
+      response.statusCode = 404;
+      return respond({ error: 'not_found' });
+    }
     events.push('dispatch');
     received = body;
+    if (options.scopedManagedController) {
+      const dispatched = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+      const authorization = dispatched.executionAuthorization!;
+      const codec = openManagedControllerActionCodecV1({ authorization, machineId: machine.id,
+        installationId: machine.installationId, serverIdentityId: homeIdentityId,
+        installationPrivateKey: new Uint8Array([...seed, ...publicKey]) });
+      expect(codec).not.toBeNull();
+      expect(openExternalActionRequesterAccountContextV1({ authorization, machineId: machine.id,
+        installationId: machine.installationId, serverIdentityId: homeIdentityId, purpose: { kind: 'external_action' },
+        installationPrivateKey: new Uint8Array([...seed, ...publicKey]) })).toBeNull();
+      const binding = { serverIdentityId: homeIdentityId, accountId: 'bob', authentication: { kind: 'account' as const, tokenEpoch: 7 },
+        actionId, requestId: 'request-1', target: { kind: 'machine' as const, machineId: machine.id } };
+      const expected = { homeId: homeIdentityId, managedId: 'retained-machine' };
+      expect(dispatched.envelope.v === 2 ? openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: dispatched.envelope,
+        binding, material: codec! })?.input : dispatched.envelope.input).toEqual(expected);
+      const execution = { ok: true as const, result: { inspected: true } };
+      return respond(dispatched.envelope.v === 2 ? prepareExternalActionResponseV2({ request: dispatched.envelope,
+        binding, material: codec!, executedMachineId: machine.id, randomBytes: length => new Uint8Array(length).fill(6), execution }).response
+        : { v: 1, actionId, requestId: 'request-1', execution });
+    }
     if (options.originalOwnAction && options.ownHttpResponse) {
       response.statusCode = options.ownHttpResponse.status;
       return response.end(options.ownHttpResponse.body);
@@ -188,13 +1089,13 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
     const original = ExternalActionRequestEnvelopeSchema.safeParse(body);
     if (options.originalOwnAction && original.success) {
       const execution = options.ownExecution ?? { ok: true,
-        result: actionId === 'machines.work.summary.get' ? ownMachineResult : { items: [] } };
+        result: actionId === 'agents.models.list' ? ownMachineResult : { items: [] } };
       if (original.data.v === 2) {
         const binding = { serverIdentityId: homeIdentityId, accountId: 'bob', authentication: { kind: options.authenticationKind ?? 'account', tokenEpoch: 7 },
           actionId, requestId: 'request-1', target: { kind: 'machine' as const, machineId: 'alice-machine' } };
         const material = { type: 'dataKey' as const, machineKey: deriveAccountMachineKeyFromRecoverySecret(new Uint8Array(32).fill(23)) };
-        expect(openExternalActionRequestV2({ envelope: original.data, binding, material })?.input)
-          .toEqual(actionId === 'machines.work.summary.get' ? ownMachineInput : {});
+        expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: original.data, binding, material })?.input)
+          .toEqual(actionId === 'agents.models.list' ? ownMachineInput : {});
         return respond(prepareExternalActionResponseV2({ request: original.data, binding, material,
           executedMachineId: 'alice-machine', randomBytes: length => new Uint8Array(length).fill(6), execution }).response);
       }
@@ -205,17 +1106,24 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
     const dispatched = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(body);
     if (!dispatched.success) return respond({ v: 1, actionId, requestId: 'request-1',
       execution: { ok: false, errorCode: 'fixture_receipt', error: 'fixture_receipt' } });
+    const execution: ActionExecuteResult = options.originalOwnAction === 'action.invoke' && actionId === 'action.spec.get'
+      ? { ok: true, result: PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.get'].parse({ actionSpec: {
+          id: 'happier.machine.services/actions/machine-online/setup', title: 'Machine online', description: null,
+          safety: 'safe', executionPlacement: 'machine', placements: [], slash: null, bindings: null, examples: null,
+          surfaces: { cli: true }, inputHints: null, inputSchema: { type: 'object' } } }) }
+      : options.ownExecution ?? (options.originalOwnAction === 'agents.models.list'
+      ? { ok: true, result: ownMachineResult }
+      : { ok: false, errorCode: 'fixture_receipt', error: 'fixture_receipt' });
+    const codec = openManagedControllerActionCodecV1({ authorization: dispatched.data.executionAuthorization,
+      machineId: machine.id, installationId: machine.installationId, serverIdentityId: homeIdentityId,
+      installationPrivateKey: new Uint8Array([...seed, ...publicKey]) });
     if (dispatched.data.envelope.v === 2) return respond(prepareExternalActionResponseV2({ request: dispatched.data.envelope,
       binding: { serverIdentityId: homeIdentityId, accountId: 'bob', authentication: { kind: options.authenticationKind ?? 'account', tokenEpoch: 7 },
-        actionId, requestId: 'request-1', target: { kind: 'machine', machineId: 'alice-machine' } },
-      material: { type: 'dataKey', machineKey: deriveAccountMachineKeyFromRecoverySecret(new Uint8Array(32).fill(23)) },
+        actionId, requestId: dispatched.data.envelope.requestId, target: { kind: 'machine', machineId: 'alice-machine' } },
+      material: codec ?? { type: 'dataKey', machineKey: deriveAccountMachineKeyFromRecoverySecret(new Uint8Array(32).fill(23)) },
       executedMachineId: 'alice-machine', randomBytes: length => new Uint8Array(length).fill(6),
-      execution: options.originalOwnAction === 'machines.work.summary.get'
-        ? options.ownExecution ?? { ok: true, result: ownMachineResult }
-        : { ok: false, errorCode: 'fixture_receipt', error: 'fixture_receipt' } }).response);
-    return respond({ v: 1, actionId, requestId: 'request-1', execution: options.originalOwnAction === 'machines.work.summary.get'
-      ? options.ownExecution ?? { ok: true, result: ownMachineResult }
-      : { ok: false, errorCode: 'fixture_receipt', error: 'fixture_receipt' } });
+      execution }).response);
+    return respond({ v: 1, actionId, requestId: dispatched.data.envelope.requestId, execution });
   });
   servers.push(server);
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -223,12 +1131,14 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
   if (!address || typeof address === 'string') throw new Error('Home fixture did not listen');
   return { url: `http://127.0.0.1:${address.port}`, readReceived: () => received, readRetiredRequests: () => retiredRequests,
     readSecurityPrincipals: () => securityPrincipals,
+    readStopHold: () => stopSession ? readSessionExplicitStopV1FromMetadata(tryDecryptSessionOwnerMetadataView({
+      credentials: stopCredentials, accountEncryptionMode: 'plain', rawSession: stopSession })) : null,
     privateKey: new Uint8Array([...seed, ...publicKey]),
     controllerPrivateKey: new Uint8Array([...controllerSeed, ...controllerPublicKey]) };
 }
 
-async function privateAccountDaemon(serverApiUrl: string, events: string[]) {
-  const credentials: StoredCredentials = { token: token(), encryption: null, credentialProvenance: 'stored_session' };
+async function privateAccountDaemon(serverApiUrl: string, events: string[], originalCredentials?: StoredCredentials) {
+  const credentials: StoredCredentials = originalCredentials ?? { token: token(), encryption: null, credentialProvenance: 'stored_session' };
   const executor = createCliActionExecutor({
     token: credentials.token, credentials, serverId: 'home', serverHttpBaseUrl: serverApiUrl,
     sessionId: '', mode: 'plain', ctx: null,
@@ -245,6 +1155,13 @@ async function privateAccountDaemon(serverApiUrl: string, events: string[]) {
     externalActionApi: { currentServerId: 'home', currentAccountId: 'bob', executor,
       verifyPat: async () => { throw new Error('Private control does not verify PATs'); },
       resolveTarget: createDaemonExternalActionTargetResolver({ credentials, serverApiUrl }),
+      ...(originalCredentials ? { executeOriginalAccountAction: request => dispatchOriginalAccountAction({
+        actionId: request.actionId, input: request.input, requestId: request.actionRequestId!,
+        target: request.target ?? { kind: 'machine', machineId: 'alice-machine' },
+        credentials, serverHttpBaseUrl: serverApiUrl, serverIdentityId: homeIdentityId,
+        invocation: { caller: { kind: 'host' }, surface: request.surface ?? 'cli', authority: request.authority },
+        authority: request.authority, signal: request.signal,
+      }) } : {}),
     },
   });
   controlApps.push(app);
@@ -266,15 +1183,469 @@ async function privateAccountDaemon(serverApiUrl: string, events: string[]) {
   return { url: `http://127.0.0.1:${address.port}`, readReceived: () => received };
 }
 
+it('spends the same contributed requester custody through CLI and native HTTP ports', async () => {
+  await withConfiguredDaemonTestHome({ prefix: 'contributed-http-custody-' }, async () => {
+    const endpoint = 'https://contributed-http-custody.test';
+    const serverId = configuration.activeServerId;
+    const installation = await readOrCreateInstallationIdentity();
+    const privateKey = new Uint8Array(Buffer.from(installation.privateKey, 'base64url'));
+    const app = fastify();
+    const features = registerAccountHomeHttp(app, { accountId: 'bob', serverId: homeIdentityId });
+    vi.stubGlobal('fetch', async () => Response.json(features));
+    const restore = installAxiosFastifyAdapter({ app, origin: endpoint });
+    const credentials: StoredCredentials = { token: token(), encryption: null, credentialProvenance: 'stored_session' };
+    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-health-preview', binding: {
+      accountId: 'bob', custodianAccountId: 'alice', authentication: { kind: 'account', tokenEpoch: 7 },
+      accountEncryptionMode: 'plain', serverIdentityId: homeIdentityId, machineId: 'alice-machine',
+      installationId: installation.installationId, actionId: 'action.invoke', requestId: 'health-preview',
+      requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'alice-machine' },
+    } });
+    const channel = await createRequesterCurrentnessSocketHarness();
+    let requester: Awaited<ReturnType<typeof admitRequesterAccountActionContext>> = null;
+    try {
+      requester = await runWithServerHttpBaseUrl(endpoint, () => admitRequesterAccountActionContext({ authorization: root, credentials,
+        serverId, serverIdentityId: homeIdentityId, serverHttpBaseUrl: endpoint, isCurrent: async () => true }));
+      if (!requester) throw new Error('Expected original requester custody');
+      const projectionInput = { serverId, serverIdentityId: homeIdentityId, serverHttpBaseUrl: endpoint,
+        target: root.binding.target, installationId: root.binding.installationId, privateKey,
+        rootAdmitted: true as const };
+      const projected = await projectExternalActionRequesterHttpAuthorization({ ...projectionInput,
+        authorization: requester.authorization });
+      if (!projected?.requesterHttpProjection) throw new Error('Expected native HTTP port');
+      const request = { effectActionId: 'deployments.environments.get', method: 'GET',
+        path: `/v1/deployments/environments/environment?serverId=${homeIdentityId}` };
+      const cli = resolveExternalActionServerRequestHeaders({ ...request,
+        context: { surface: 'plugin', authority: 'account_automation', externalActionTarget: root.binding.target,
+          externalActionExecutionAuthorization: projected }, daemonToken: 'different-installed-account',
+        serverIdentityId: homeIdentityId, installationId: root.binding.installationId, privateKey });
+      expect(cli).toMatchObject({ ok: true, headers: { Authorization: `Bearer ${credentials.token}` } });
+      // A Session-placed SCM child (review.start comparison, Triage workspace
+      // verification) runs with the executor's inherited Machine target cleared.
+      // The requester bearer is not target-bound, so the same chooser decides it.
+      const sessionPlaced = (authorization: typeof root) => resolveExternalActionServerRequestHeaders({
+        effectActionId: 'scm.status.snapshot', method: 'GET', path: '/v1/sessions/session-1',
+        context: { surface: 'plugin', authority: 'account_automation', externalActionExecutionAuthorization: authorization },
+        daemonToken: 'different-installed-account', serverIdentityId: homeIdentityId,
+        installationId: root.binding.installationId, privateKey });
+      expect(sessionPlaced(projected)).toMatchObject({ ok: true, headers: { Authorization: `Bearer ${credentials.token}` } });
+      // Without retained requester custody the contribution still refuses with its admitted request id.
+      expect(sessionPlaced(root)).toEqual({ ok: false, reason: 'requester_account_custody_mismatch', requestId: 'health-preview' });
+      // A wire-only contribution never reaches a bearer; it keeps the signed-carrier target refusal.
+      const { authentication: _authentication, ...wireBinding } = root.binding;
+      expect(sessionPlaced({ ...root, binding: wireBinding })).toEqual({ ok: false, reason: 'target_missing', requestId: 'health-preview' });
+      // Live cut 52 (Triage #149/#170): that SCM child's Session lookup
+      // (cliActionTransport resolveTransportForSession) prepares the admitted
+      // root, so its effect is action.invoke itself, still without a target.
+      const sessionLookup = (authorization: typeof root, externalActionTarget?: typeof root.binding.target) =>
+        resolveExternalActionServerRequestHeaders({ effectActionId: 'action.invoke', method: 'GET', path: '/v2/sessions/session-1',
+          context: { surface: 'plugin', authority: 'account_automation', externalActionExecutionAuthorization: authorization,
+            ...(externalActionTarget ? { externalActionTarget } : {}) },
+          daemonToken: 'different-installed-account', serverIdentityId: homeIdentityId,
+          installationId: root.binding.installationId, privateKey });
+      expect(sessionLookup(projected)).toMatchObject({ ok: true, headers: { Authorization: `Bearer ${credentials.token}` } });
+      expect(sessionLookup(root)).toEqual({ ok: false, reason: 'requester_account_custody_mismatch', requestId: 'health-preview' });
+      expect(sessionLookup({ ...root, binding: wireBinding })).toEqual({ ok: false, reason: 'target_missing', requestId: 'health-preview' });
+      // With its admitted target the root's own purpose keeps the signed carrier, never the bearer.
+      const targetedRoot = sessionLookup(projected, root.binding.target);
+      expect(targetedRoot.ok).toBe(true);
+      expect(targetedRoot.ok && targetedRoot.headers.Authorization).not.toBe(`Bearer ${credentials.token}`);
+      const native =await projected.requesterHttpProjection.createRequestHeaders(request);
+      expect(native).toEqual({ Authorization: `Bearer ${credentials.token}`,
+        [requesterAccountEncryptionMode]: 'plain',
+        [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' });
+      const wireOnly = await projectExternalActionRequesterHttpAuthorization({ ...projectionInput, authorization: root });
+      expect(await wireOnly?.requesterHttpProjection?.createRequestHeaders(request)).toBeNull();
+    } finally { await requester?.dispose(); await channel.close(); restore(); await app.close(); vi.unstubAllGlobals(); }
+  });
+});
+
 describe('ordinary CLI requester Account custody on the existing Action carrier', () => {
+  it.each(['shared', 'withdrawn'] as const)('keeps a paired person Stop on its admitted Machine (%s)', async access => {
+    const events: string[] = [];
+    const sessionId = 'existing-session';
+    const target = await home('plain', events, { originalOwnAction: 'session.stop', authenticationKind: 'terminal',
+      existingReviewSession: true, accessWithdrawn: () => access === 'withdrawn',
+      ownExecution: { ok: true, result: { sessionId, stopped: true } } });
+    const credentials: StoredCredentials = { token: token('terminal'), encryption: null, credentialProvenance: 'stored_session' };
+    const cli = createCliActionExecutorFromCredentials({ credentials, serverId: 'home', serverApiUrl: target.url,
+      serverIdentityId: homeIdentityId, machineId: 'alice-machine',
+      actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }) } });
+    const result = await cli.execute('session.stop', { sessionId }, {
+      surface: 'cli', authority: 'present_user', serverIdentityId: homeIdentityId, actionRequestId: 'request-1',
+    });
+    if (access === 'withdrawn') {
+      expect(result).toMatchObject({ ok: false, errorCode: 'access_denied', effectAttempted: false });
+      expect(target.readReceived()).toBeUndefined();
+      return;
+    }
+    expect(result).toMatchObject({ ok: true, result: { sessionId, stopped: true } });
+    expect(events).toEqual(['stop-hold', 'home-authorized', 'dispatch']);
+    const delivered = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
+    expect(target.readStopHold()).toMatchObject({ cause: 'explicit_stop', requestId: delivered.envelope.requestId });
+    expect(delivered.envelope).toMatchObject({ target: { kind: 'machine', machineId: 'alice-machine' },
+      input: { sessionId, stopIntent: 'lifecycle_control' } });
+    expect(delivered.executionAuthorization?.binding).toMatchObject({ accountId: 'bob', custodianAccountId: 'alice' });
+    expect(openExternalActionRequesterAccountContextV1({ authorization: delivered.executionAuthorization,
+      installationPrivateKey: target.privateKey, purpose: { kind: 'external_action' }, machineId: 'alice-machine',
+      installationId: 'alice-installation', serverIdentityId: homeIdentityId, includeInvocation: true }))
+      .toMatchObject({ invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user' } });
+  });
+
+  it.each((['review.start', 'review.new_round', 'review.prepare_round', 'review.settle_round', 'action.invoke'] as const)
+    .flatMap(actionId => (actionId === 'action.invoke' ? ['plain', 'e2ee'] as const : ['plain'] as const)
+      .map(mode => ({ actionId, mode }))))(
+    'uses the admitted requester for Review records under $actionId ($mode) at the Artifact HTTP boundary', async ({ actionId, mode }) => {
+      await withConfiguredDaemonTestHome({ prefix: 'review-record-root-' }, async () => {
+        const observed: Array<Readonly<{ path: string; effect: unknown; authorization: unknown; signature: unknown }>> = [];
+        const artifacts = fastify();
+        const requesterToken = token();
+        const contributed = actionId === 'action.invoke';
+        const credentials: StoredCredentials = { token: requesterToken, credentialProvenance: 'stored_session',
+          encryption: mode === 'plain' ? null : { type: 'legacy', secret: new Uint8Array(32).fill(23) } };
+        const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
+        const encode = (value: unknown) => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)
+          : encodeBase64(encryptWithDataKey(value, resource.dataKey), 'base64');
+        const artifactRows = registerAccountArtifactRoutes(artifacts, 'bob', { encryptionMode: mode });
+        artifactRows.seed('existing-review-record', encode({ kind: REVIEW_ARTIFACT_KIND_V1, v: 1,
+          reviewId: 'existing-review-record', title: 'Human Review' }),
+        encode({ body: JSON.stringify(ReviewArtifactBodyV1Schema.parse({ v: 1, rounds: [{
+          ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: [], runs: [],
+        }] })) }), resource.dataEncryptionKey ?? ARTIFACT_PLAIN_DATA_KEY_MARKER);
+        // Home authorization is covered by its server composed suite. This HTTP
+        // boundary returns the ordinary missing-record response after observing
+        // the real caller's signed JSON frame through its canonical decoder.
+        artifacts.addHook('preHandler', async (request, reply) => {
+          if (request.method === 'GET') {
+            if (!contributed || request.headers.authorization !== `Bearer ${requesterToken}`) {
+              return reply.code(401).send({ error: 'invalid_token' });
+            }
+            return;
+          }
+          const frame = decodeExternalActionHttpBodyV1(request.body);
+          if (!frame) throw new Error('Expected signed Artifact read frame');
+          if (contributed) {
+            return reply.code(401).send({ error: 'invalid_token', authorizationRefusal: 'verification_purpose' });
+          }
+          observed.push({ path: request.url, effect: frame.headers['x-happier-action-effect'],
+            authorization: frame.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER],
+            signature: frame.headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER] });
+          return reply.code(404).send({ error: 'artifact_not_found' });
+        });
+        await artifacts.ready();
+        const target = await home(mode, [], { originalOwnAction: actionId, artifacts });
+        const channel = await createRequesterCurrentnessSocketHarness();
+        const serverId = configuration.activeServerId;
+        const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-review-record', binding: {
+          accountId: 'bob', custodianAccountId: 'alice', authentication: { kind: 'account', tokenEpoch: 7 },
+          accountEncryptionMode: mode, serverIdentityId: homeIdentityId, machineId: 'alice-machine',
+          installationId: 'alice-installation', actionId, requestId: 'review-record-request',
+          requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'alice-machine' },
+        } });
+        let requester: Awaited<ReturnType<typeof admitRequesterAccountActionContext>> = null;
+        try {
+          requester = await runWithServerHttpBaseUrl(target.url, () => admitRequesterAccountActionContext({
+            authorization: root, credentials, serverId, serverIdentityId: homeIdentityId,
+            serverHttpBaseUrl: target.url, isCurrent: async () => true,
+          }));
+          if (!requester) throw new Error('Expected admitted Review requester');
+          const authorization = await projectExternalActionRequesterHttpAuthorization({ authorization: requester.authorization,
+            serverId, serverIdentityId: homeIdentityId, serverHttpBaseUrl: target.url, target: root.binding.target,
+            installationId: root.binding.installationId, privateKey: target.privateKey, rootAdmitted: true });
+          if (!authorization?.requesterHttpProjection) throw new Error('Expected Review requester HTTP projection');
+          const daemonCredentials = contributed ? { ...credentials,
+            token: mode === 'plain' ? token('account', 'alice') : requesterToken.replace('signature', 'older-signature') } : credentials;
+          const deps = createCliActionDeps({ token: daemonCredentials.token, credentials: daemonCredentials, serverId,
+            serverIdentityId: homeIdentityId, serverHttpBaseUrl: target.url, sessionId: '',
+            externalActionMachineInstallationId: root.binding.installationId,
+            externalActionMachineRequestPrivateKey: target.privateKey });
+          const records = deps.reviewRecords?.({ surface: 'cli', authority: 'present_user',
+            externalActionTarget: root.binding.target, externalActionExecutionAuthorization: authorization });
+          if (!records) throw new Error('Expected real Review record port');
+          expect(await records.read('new-review-record')).toBeNull();
+          if (contributed) {
+            // A 404 never opens content. This existing owner row also consumes
+            // admitted Account mode when requester and installed credentials differ.
+            expect(await records.read('existing-review-record')).toMatchObject({
+              reviewId: 'existing-review-record', rounds: [{ state: 'completed', reviewerIds: [] }],
+            });
+            return;
+          }
+          const read = observed.find(request => request.path === '/v1/artifacts/new-review-record');
+          expect(read).toMatchObject({ effect: actionId,
+            authorization: root.token, signature: expect.any(String) });
+        } finally { await requester?.dispose(); await channel.close(); await artifacts.close(); }
+      });
+    });
+
+  it('refuses contributed Review records without retained requester custody instead of borrowing the installed Account', async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'review-record-no-requester-' }, async () => {
+      const bearers: unknown[] = [];
+      const artifacts = fastify();
+      artifacts.get('/v1/artifacts/:artifactId', async (request, reply) => {
+        if (!request.headers.authorization) return reply.code(401).send({ error: 'invalid_token' });
+        bearers.push(request.headers.authorization);
+        return reply.code(404).send({ error: 'artifact_not_found' });
+      });
+      artifacts.post('/v1/artifacts/:artifactId', async (_request, reply) => reply.code(401).send({ error: 'invalid_token' }));
+      await artifacts.ready();
+      try {
+        const target = await home('plain', [], { originalOwnAction: 'action.invoke', artifacts });
+        const serverId = configuration.activeServerId;
+        const custodian: StoredCredentials = { token: token('account', 'alice'), encryption: null, credentialProvenance: 'stored_session' };
+        const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-contribution', binding: {
+          accountId: 'bob', custodianAccountId: 'alice', authentication: { kind: 'account', tokenEpoch: 7 },
+          accountEncryptionMode: 'plain', serverIdentityId: homeIdentityId, machineId: 'alice-machine',
+          installationId: 'alice-installation', actionId: 'action.invoke', requestId: 'review-record-no-requester',
+          requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'alice-machine' },
+        } });
+        const projected = await projectExternalActionRequesterHttpAuthorization({ authorization: root,
+          serverId, serverIdentityId: homeIdentityId, serverHttpBaseUrl: target.url, target: root.binding.target,
+          installationId: root.binding.installationId, privateKey: target.privateKey, rootAdmitted: true });
+        const deps = createCliActionDeps({ token: custodian.token, credentials: custodian, serverId,
+          serverIdentityId: homeIdentityId, serverHttpBaseUrl: target.url, sessionId: '',
+          externalActionMachineInstallationId: root.binding.installationId,
+          externalActionMachineRequestPrivateKey: target.privateKey });
+        for (const authorization of projected ? [root, projected] : [root]) {
+          const records = deps.reviewRecords?.({ surface: 'cli', authority: 'present_user',
+            externalActionTarget: root.binding.target, externalActionExecutionAuthorization: authorization });
+          if (!records) throw new Error('Expected real Review record port');
+          await expect(records.read('new-review-record')).rejects.toBeDefined();
+        }
+        expect(bearers).not.toContain(`Bearer ${custodian.token}`);
+      } finally { await artifacts.close(); }
+    });
+  });
+
+  it.each(['same', 'installation', 'target', 'account', 'home', 'automation', 'api-token', 'child-defaults', 'caller-constraints'] as const)('reuses disclosed requester custody only for its exact installed target (%s)', async mismatch => {
+    await withConfiguredDaemonTestHome({ prefix: 'ordinary-child-custody-' }, async () => {
+      const events: string[] = [];
+      const target = await home('plain', events, { originalOwnAction: 'agents.models.list' });
+      const channel = await createRequesterCurrentnessSocketHarness();
+      const credentials: StoredCredentials = { token: token(), encryption: null,
+        credentialProvenance: mismatch === 'api-token' ? 'api_token' : 'stored_session' };
+      const invocation = { caller: { kind: 'host' as const }, surface: 'cli' as const,
+        authority: mismatch === 'automation' ? 'account_automation' as const : 'present_user' as const,
+        ...(mismatch === 'caller-constraints' ? { workspaceWrites: 'deny' as const } : {}) };
+      const sessionCreationDefaults = { context: {}, authoredChoices: {} };
+      const retainedInvocation = mismatch === 'same' || mismatch === 'child-defaults' || mismatch === 'caller-constraints'
+        ? { ...invocation, sessionCreationDefaults } : invocation;
+      const source = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'already-admitted-parent', binding: {
+        accountId: 'bob', custodianAccountId: 'alice', authentication: { kind: 'account', tokenEpoch: 7 },
+        accountEncryptionMode: 'plain', serverIdentityId: homeIdentityId,
+        machineId: mismatch === 'target' ? 'other-machine' : 'alice-machine',
+        installationId: mismatch === 'installation' ? 'other-installation' : 'alice-installation',
+        actionId: 'agents.models.list', requestId: 'parent-request', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({
+          v: 1, requestId: 'parent-request', target: { kind: 'machine', machineId: 'alice-machine' }, input: ownMachineInput }),
+        target: { kind: 'machine', machineId: mismatch === 'target' ? 'other-machine' : 'alice-machine' },
+      } });
+      let requester: Awaited<ReturnType<typeof admitRequesterAccountActionContext>> = null;
+      try {
+        requester = await runWithServerHttpBaseUrl(target.url, () => admitRequesterAccountActionContext({
+          authorization: source, credentials, invocation: retainedInvocation,
+          serverId: configuration.activeServerId, serverIdentityId: homeIdentityId,
+          serverHttpBaseUrl: target.url, isCurrent: async () => true,
+        }));
+        expect(requester).not.toBeNull();
+        if (!requester) throw new Error('Expected admitted requester custody');
+        const result = await dispatchOriginalAccountAction({ actionId: 'agents.models.list', input: ownMachineInput,
+          requestId: 'request-1', target: { kind: 'machine', machineId: 'alice-machine' },
+          credentials: mismatch === 'account' ? { ...credentials, token: credentials.token.replace('signature', 'other-signature') } : credentials,
+          serverHttpBaseUrl: target.url, serverIdentityId: mismatch === 'home' ? 'other-home' : homeIdentityId,
+          authority: invocation.authority,
+          invocation: mismatch === 'child-defaults' ? { ...invocation, sessionCreationDefaults }
+            : mismatch === 'caller-constraints' ? { ...invocation, workspaceWrites: 'allow' } : invocation,
+          requesterCustody: requester.authorization });
+        if (mismatch === 'same') {
+          expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: ownMachineResult });
+          expect(events).toContain('dispatch');
+          const delivered = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
+          const opened = openExternalActionRequesterAccountContextV1({ authorization: delivered.executionAuthorization,
+            machineId: 'alice-machine', installationId: 'alice-installation', serverIdentityId: homeIdentityId,
+            purpose: { kind: 'external_action' }, installationPrivateKey: target.privateKey, includeInvocation: true });
+          expect(opened?.invocation).toEqual(invocation);
+          expect(opened?.credentials.token).toBe(credentials.token);
+        } else {
+          expect(result).toMatchObject({ ok: false, errorCode: mismatch === 'automation' || mismatch === 'api-token'
+            ? 'requester_account_material_unavailable' : 'admission_unavailable' });
+          if (mismatch === 'child-defaults' || mismatch === 'caller-constraints') {
+            expect(result).toMatchObject({ effectAttempted: false, failureCause: { phase: 'dispatch.retained_requester' } });
+          }
+          expect(events).not.toContain('dispatch');
+        }
+      } finally { await requester?.dispose(); await channel.close(); }
+    });
+  });
+  it.each(['plain', 'e2ee'] as const)('assigns the App Machine telemetry role as the requester’s own Account work inside a foreign host daemon (%s)', async mode => {
+    // F14: Alice's hosting Machine runs Bob's collector deploy; the enrolled App Machine is Bob's own.
+    // Both role calls address that Machine with Bob's credentials; neither borrows nor returns to the host.
+    await withTempDir('happier-app-machine-role-', async taskDir => {
+      const originalConfiguration = { serversDir: configuration.serversDir };
+      Object.assign(configuration, { serversDir: join(taskDir, 'servers') });
+      try {
+        const events: string[] = [];
+        const machineReads: Array<string | undefined> = [];
+        let path: string | undefined;
+        const credentials: StoredCredentials = { token: token(), credentialProvenance: 'stored_session',
+          encryption: mode === 'plain' ? null : { type: 'legacy', secret: new Uint8Array(32).fill(23) } };
+        const target = await home(mode, events, { custodianAccountId: 'bob', machineRole: 'manage',
+          originalOwnAction: 'machines.roles.set', localDaemon: true, publishedMachineContent: true,
+          onRequestPath: value => { path = value; },
+          onRequestAuthorization: authorization => { if (path === '/v1/machines/alice-machine') machineReads.push(authorization); },
+          ownExecution: { ok: true, result: { status: 'applied', policy: { active: [DATABASE_TELEMETRY_MACHINE_ROLE_ID_V1] }, metadataVersion: 1 } } });
+        // The host daemon's own publication: Alice's Machine and Account, on this Home.
+        const hostDir = join(configuration.serversDir, homeIdentityId);
+        await mkdir(hostDir, { recursive: true });
+        await writeFile(join(hostDir, 'daemon.state.json'), JSON.stringify({ pid: process.pid, httpPort: Number(new URL(target.url).port),
+          startedAt: Date.now(), startedWithCliVersion: 'test', machineId: 'host-machine', accountId: 'alice', controlToken: 'host-control' }));
+        // Each mode signs in the same token afresh: its Account Settings scope starts empty.
+        resetActiveAccountSettingsSnapshotForTests(); resetInMemoryAccountSettingsContextForTests();
+        await enableAppMachineTelemetryRole({ credentials, serverId: homeIdentityId, serverHttpBaseUrl: target.url,
+          machineId: 'alice-machine', context: { surface: 'cli', authority: 'present_user' } });
+        expect(machineReads.length).toBeGreaterThan(0);
+        expect(machineReads.every(authorization => authorization === `Bearer ${credentials.token}`)).toBe(true);
+        // One admission, for the Machine-placed set; the Account-placed read needs none.
+        expect(events).toEqual(['home-authorized', 'dispatch']);
+        expect(ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived()).executionAuthorization?.binding)
+          .toMatchObject({ actionId: 'machines.roles.set', accountId: 'bob', custodianAccountId: 'bob',
+            target: { kind: 'machine', machineId: 'alice-machine' } });
+        expect(terminal.prompts).toEqual([]);
+      } finally { Object.assign(configuration, originalConfiguration); }
+    });
+  });
+
+  it.each(['stop', 'delete'] as const)('sends a foreign Manage %s through the installation codec without sharing Account material', async intent => {
+    const actionId = intent === 'delete' ? 'machines.managed.delete' : 'machines.managed.power.set';
+    const events: string[] = [];
+    const target = await home('e2ee', events, { machineRole: 'manage', originalOwnAction: actionId,
+      managedEnrollmentAccountId: 'alice' });
+    const input = { homeId: homeIdentityId, managedId: 'retained-machine', intent, when: 'now',
+      expectedRevision: 0, ...(intent === 'delete' ? { reviewedDependencies: true } : {}) };
+    const result = await dispatchOriginalAccountAction({ actionId, input, requestId: 'request-1',
+      target: { kind: 'machine', machineId: 'alice-machine' }, credentials: { token: token(), encryption: null },
+      serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId });
+    expect(result).toMatchObject({ ok: false, errorCode: 'fixture_receipt' });
+    expect(events).toContain('dispatch');
+    const delivered = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
+    expect(delivered.envelope).toMatchObject({ v: 2, managedAdmission: { actionId, input } });
+    const receiver = { authorization: delivered.executionAuthorization, machineId: 'alice-machine',
+      installationId: 'alice-installation', serverIdentityId: homeIdentityId, installationPrivateKey: target.privateKey };
+    expect(openManagedControllerActionCodecV1(receiver)).not.toBeNull();
+    expect(openExternalActionRequesterAccountContextV1({ ...receiver, purpose: { kind: 'external_action' } })).toBeNull();
+  });
+  it.each(['plain', 'e2ee'] as const)('forwards exact Account power admission without selecting a native recovery controller (%s)', async mode => {
+    const events: string[] = [];
+    const target = await home(mode, events, { custodianAccountId: 'bob', originalOwnAction: 'machines.managed.power.set',
+      scopedControllerMismatch: 'account-owned' });
+    const input = { homeId: homeIdentityId, managedId: 'retained-machine', intent: 'stop', when: 'after-idle' };
+    const result = await dispatchOriginalAccountAction({ actionId: 'machines.managed.power.set', input, requestId: 'request-1',
+      target: { kind: 'machine', machineId: 'alice-machine' }, credentials: { token: token(), encryption: mode === 'plain' ? null
+        : { type: 'legacy', secret: new Uint8Array(32).fill(23) } }, serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId });
+    expect(result).toMatchObject({ ok: false, errorCode: 'fixture_receipt' });
+    expect(events).toEqual(['home-authorized', 'dispatch']);
+    const delivered = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
+    expect(delivered.executionAuthorization?.binding.managedAdmission).toEqual({ actionId: 'machines.managed.power.set', input });
+  });
+  it.each(['plain', 'e2ee'] as const)('binds acquire through the envelope digest without a recovery projection (%s)', async mode => {
+    const events: string[] = [];
+    const target = await home(mode, events, { custodianAccountId: 'bob', originalOwnAction: 'machines.managed.acquire' });
+    const input = ManagedMachineActionInputSchemasV1['machines.managed.acquire'].parse({
+      enrollmentIdentity: { kind: 'guestProcess', role: 'sandbox' },
+      selection: { kind: 'one-off', homeId: homeIdentityId,
+        controller: { machineId: 'alice-machine', installationId: 'alice-installation' },
+        launch: { provider: { pluginId: 'fixture.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} },
+        retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
+    });
+    const result = await dispatchOriginalAccountAction({ actionId: 'machines.managed.acquire', input,
+      requestId: 'request-1', target: { kind: 'machine', machineId: 'alice-machine' },
+      credentials: { token: token(), encryption: mode === 'plain' ? null
+        : { type: 'legacy', secret: new Uint8Array(32).fill(23) } },
+      serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId });
+    expect(result).toMatchObject({ ok: false, errorCode: 'fixture_receipt' });
+    expect(events).toEqual(['home-authorized', 'dispatch']);
+    const delivered = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
+    expect(delivered.executionAuthorization?.binding.managedAdmission).toBeUndefined();
+  });
+  it.each([
+    ['account-owned', 'controller_unavailable'],
+    ['parent', 'controller_retired'],
+  ] as const)('refuses managed Exec against a %s controller before dispatch', async (scopedControllerMismatch, errorCode) => {
+    const events: string[] = [];
+    const actionId = 'machines.managed.exec';
+    const target = await home('plain', events, { custodianAccountId: 'bob', originalOwnAction: actionId,
+      scopedManagedController: true, scopedControllerMismatch });
+    const result = await dispatchOriginalAccountAction({ actionId,
+      input: { homeId: homeIdentityId, managedId: 'retained-machine', argv: ['true'] },
+      requestId: 'request-1', target: { kind: 'machine', machineId: 'alice-machine' },
+      credentials: { token: token(), encryption: null }, serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId });
+    expect(result).toMatchObject({ ok: false, errorCode, effectAttempted: false });
+    expect(events).toEqual(['managed-read']);
+  });
+  it.each(['plain', 'e2ee'] as const)('inspects the exact managed controller with an invocation codec and no requester credentials (%s)', async mode => {
+    const events: string[] = [];
+    const target = await home(mode, events, { scopedManagedController: true, inventoryUnavailable: true,
+      originalOwnAction: 'machines.managed.inspect' });
+    const credentials: StoredCredentials = { token: token(), credentialProvenance: 'stored_session',
+      encryption: mode === 'plain' ? null : { type: 'legacy', secret: new Uint8Array(32).fill(23) } };
+    const result = await dispatchOriginalAccountAction({ actionId: 'machines.managed.inspect',
+      input: { homeId: homeIdentityId, managedId: 'retained-machine' }, requestId: 'request-1',
+      target: { kind: 'machine', machineId: 'alice-machine' }, credentials,
+      serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, });
+    expect(result).toEqual({ ok: true, result: { inspected: true } });
+    expect(events).toEqual(['managed-read', 'home-authorized', 'dispatch']);
+  });
+  it.each(['parent', 'installation', 'resource', 'account-owned', 'wrong-home'] as const)('refuses managed controller %s substitution before installed delivery', async scopedControllerMismatch => {
+    const events: string[] = [];
+    const target = await home('plain', events, { scopedManagedController: true, inventoryUnavailable: true,
+      originalOwnAction: 'machines.managed.inspect',
+      scopedControllerMismatch: scopedControllerMismatch === 'wrong-home' ? undefined : scopedControllerMismatch });
+    const result = await dispatchOriginalAccountAction({ actionId: 'machines.managed.inspect',
+      input: { homeId: scopedControllerMismatch === 'wrong-home' ? 'srv_other_home' : homeIdentityId, managedId: 'retained-machine' }, requestId: 'request-1',
+      target: { kind: 'machine', machineId: 'alice-machine' }, credentials: { token: token(), encryption: null },
+      serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId });
+    expect(result).toMatchObject({ ok: false, errorCode: scopedControllerMismatch === 'wrong-home' ? 'server_target_mismatch'
+      : scopedControllerMismatch === 'parent' || scopedControllerMismatch === 'account-owned' ? 'controller_retired' : 'admission_unavailable' });
+    expect(events).not.toContain('dispatch');
+    if (scopedControllerMismatch === 'resource') expect(events).toEqual(['managed-read', 'home-authorized']);
+  });
+  it('refuses an Account-owned preset on Machine delivery when the input retains an undefined controller', async () => {
+    // HTTP is the boundary; the public projection and native-target admission stay real.
+    const server = createServer(async (request, response) => {
+      for await (const _chunk of request) { /* consume the HTTP request */ }
+      response.setHeader('Content-Type', 'application/json');
+      // Saved Presets keep labels and launch choices in sealed content; the public row has no controller.
+      response.end(JSON.stringify({ kind: 'found', preset: ManagedMachinePresetV1Schema.parse({
+        id: 'portable-preset', homeId: homeIdentityId, revision: 1, owner: { kind: 'account', accountId: 'bob' },
+        contentEncryptionMode: 'plain', content: { t: 'plain', v: {} }, recipients: [],
+      }) }));
+    });
+    servers.push(server);
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Expected an HTTP fixture address');
+    const input = ManagedMachineActionInputSchemasV1['machines.managed.acquire'].parse({
+      selection: { kind: 'preset', homeId: homeIdentityId, id: 'portable-preset', revision: 1 },
+      controller: undefined,
+      retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+    });
+    await expect(dispatchOriginalAccountAction({ actionId: 'machines.managed.acquire', input,
+      requestId: 'request-1', target: { kind: 'machine', machineId: 'alice-machine' },
+      credentials: { token: token(), encryption: null }, serverHttpBaseUrl: `http://127.0.0.1:${address.port}`,
+      serverIdentityId: homeIdentityId })).resolves.toMatchObject({ ok: false, errorCode: 'controller_retired' });
+  });
   it.each(['localServices.launcher.start', 'localServices.actions.stopManaged', 'localServices.actions.restartManaged',
-    'projects.service.relocate', 'projects.open', 'projects.worker.status', 'projects.worker.copy.retire',
-    'machines.processes.list', 'machines.vitals.get', 'machines.guard.get', 'machines.work.summary.get'] as const)(
+    'projects.service.relocate', 'projects.open', 'projects.worker.status', 'projects.worker.copy.retire', 'deployments.prepare',
+    'machines.processes.list', 'machines.vitals.get', 'machines.guard.get', 'machines.work.summary.get',
+    'scm.diffSummary.generate', 'scm.diffSummary.draftPullRequest', 'scm.diffSummary.refine',
+    'scm.diffSummary.addOutputs', 'scm.diffSummary.discuss'] as const)(
     'retains Home Machine admission instead of the own-Account shortcut for %s', async actionId => {
       const events: string[] = [];
       const target = await home('plain', events, { custodianAccountId: 'bob', originalOwnAction: actionId,
         ownExecution: { ok: false, errorCode: 'fixture_receipt', error: 'fixture_receipt' } });
-      const result = await dispatchOriginalAccountAction({ actionId, input: {}, requestId: 'request-1',
+      const input = actionId === 'deployments.prepare' ? DeploymentPrepareInputV1Schema.parse({ projectSourceId: 'source', sourceRevision: 1,
+          repository: { kind: 'github', deployment: 'https://github.com', repository: 'prepare/app' }, baseCommit: 'a'.repeat(40),
+          workspace: { kind: 'workspace-ref', serverId: homeIdentityId, id: 'workspace' },
+          sessionRef: { serverId: homeIdentityId, sessionId: 'preparation-session' } }) : {};
+      const result = await dispatchOriginalAccountAction({ actionId, input, requestId: 'request-1',
         target: { kind: 'machine', machineId: 'alice-machine' },
         credentials: { token: token(), encryption: null, credentialProvenance: 'stored_session' },
         serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, foreignTargetOnly: true });
@@ -284,6 +1655,104 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
         installationId: 'alice-installation', accountId: 'bob', custodianAccountId: 'bob' });
       expect(events).toEqual(['home-authorized', 'dispatch']);
     });
+
+  it.each([
+    { actionId: 'machines.agentIsolation.set', viaCli: false, input: { machineId: 'alice-machine', enabled: true, expectedMetadataVersion: 10,
+      expectedPolicy: { enabled: false }, expectedPlanDigest: 'a'.repeat(64) } },
+    { actionId: 'machines.services.list', viaCli: false, input: { machineId: 'alice-machine' } },
+    // The native output fixture's empty role-policy mutation is a default-only
+    // confirmation owner, outside the retained native proof families.
+    { actionId: 'machines.roles.set', viaCli: false, input: MachineRolesSetInputV1Schema.parse({ serverId: homeIdentityId,
+      machineId: 'alice-machine', expectedPolicy: { active: [] }, expectedMetadataVersion: 1, policy: { active: [] } }) },
+    { actionId: 'machines.agentIsolation.set', viaCli: true, input: { machineId: 'alice-machine', enabled: true, expectedMetadataVersion: 10,
+      expectedPolicy: { enabled: false }, expectedPlanDigest: 'a'.repeat(64) } },
+    { actionId: 'machines.agentIsolation.set', viaCli: 'approval', input: { machineId: 'alice-machine', enabled: true, expectedMetadataVersion: 10,
+      expectedPolicy: { enabled: false }, expectedPlanDigest: 'a'.repeat(64) } },
+  ] as const)('retains carried native Machine confirmation in signed own-Account delivery ($actionId, CLI: $viaCli)', async ({ actionId, input, viaCli }) => {
+    const events: string[] = [];
+    const target = await home('plain', events, { custodianAccountId: 'bob', originalOwnAction: actionId, machineRole: 'manage',
+      ownExecution: { ok: false, errorCode: 'fixture_receipt', error: 'fixture_receipt' } });
+    const machineTarget = { kind: 'machine' as const, machineId: 'alice-machine' };
+    const invocation = { caller: { kind: 'host' as const }, surface: viaCli ? 'cli' as const : 'ui' as const, authority: 'present_user' as const,
+      ...(viaCli ? { defaultSessionId: 'confirmed-session' } : {}),
+      presentUserConfirmation: { actionId, requestId: 'request-1', accountId: 'bob', serverId: homeIdentityId,
+        target: machineTarget, inputDigest: computeActionInputApprovalDigestV1(actionId, input),
+        reviewDigest: computeActionReviewDigestV1(actionId, { actionArgs: input, preview: { machineId: machineTarget.machineId } }) } };
+    const credentials: StoredCredentials = { token: token(), encryption: null, credentialProvenance: 'stored_session' };
+    const result = viaCli
+      ? await createCliActionExecutorFromCredentials({ credentials, externalActionClient: true,
+        serverId: 'home', serverApiUrl: target.url, serverIdentityId: homeIdentityId, machineId: machineTarget.machineId,
+        actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }),
+          // A witnessed approval delegates its Account Ask through the real
+          // persisted policy owner, rather than a runtime-only policy override.
+          ...(viaCli === 'approval' ? { getAccountSettings: () => ({}) } : {}) },
+      }).execute(actionId, input, { surface: 'cli', actionRequestId: 'request-1', authority: 'present_user', defaultSessionId: 'confirmed-session',
+        ...(viaCli === 'approval' ? { presentUserApproval: { actionId, requestId: 'request-1',
+          inputDigest: invocation.presentUserConfirmation.inputDigest, reviewDigest: invocation.presentUserConfirmation.reviewDigest } }
+          : { presentUserConfirmation: invocation.presentUserConfirmation }) })
+      : await dispatchOriginalAccountAction({ actionId, input, requestId: 'request-1', target: machineTarget,
+        credentials, serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, authority: 'present_user', invocation });
+    expect(result).toMatchObject({ ok: false, errorCode: 'fixture_receipt' });
+    const received = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
+    expect(received.executionAuthorization?.binding).toMatchObject({ actionId, accountId: 'bob', custodianAccountId: 'bob',
+      machineId: machineTarget.machineId, installationId: 'alice-installation' });
+    expect(openExternalActionRequesterAccountContextV1({ authorization: received.executionAuthorization,
+      installationPrivateKey: target.privateKey, purpose: { kind: 'external_action' }, machineId: machineTarget.machineId,
+      installationId: 'alice-installation', serverIdentityId: homeIdentityId, includeInvocation: true }))
+      .toMatchObject({ invocation });
+    expect(events).toEqual(['home-authorized', 'dispatch']);
+  });
+
+  it('keeps Account sharing outside native Machine proof selection', async () => {
+    const events: string[] = [];
+    const actionId = 'machines.access.grant.set' as const;
+    const target = await home('plain', events, { custodianAccountId: 'bob', originalOwnAction: actionId });
+    const result = await dispatchOriginalAccountAction({ actionId, input: { serverId: homeIdentityId, machineId: 'alice-machine',
+      principal: { kind: 'account', accountId: 'other-person' }, level: 'view' }, requestId: 'request-1',
+      target: { kind: 'machine', machineId: 'alice-machine' },
+      credentials: { token: token(), encryption: null, credentialProvenance: 'stored_session' },
+      serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, foreignTargetOnly: true });
+    expect(result).toBeNull();
+    expect(target.readReceived()).toBeUndefined();
+    expect(events).toEqual([]);
+  });
+
+  it('retains the original non-person invocation when a Prepare handoff dispatches the ordinary Session Action', async () => {
+    const events: string[] = [];
+    const target = await home('plain', events, { custodianAccountId: 'bob', originalOwnAction: 'session.spawn_new' });
+    const invocation = { caller: { kind: 'host' as const }, surface: 'mcp' as const, authority: 'account_automation' as const,
+      callerPermissionMode: 'read-only' as const, workspaceWrites: 'deny' as const };
+    const result = await dispatchOriginalAccountAction({ actionId: 'session.spawn_new', input: {}, requestId: 'request-1',
+      target: { kind: 'machine', machineId: 'alice-machine' },
+      credentials: { token: token(), encryption: null, credentialProvenance: 'stored_session' },
+      serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, authority: 'account_automation', invocation });
+    expect(result).toMatchObject({ ok: false, errorCode: 'fixture_receipt' });
+    expect(target.readReceived()).toHaveProperty('executionAuthorization.requesterAccountContext');
+    const received = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
+    const opened = openExternalActionRequesterAccountContextV1({ authorization: received.executionAuthorization!,
+      installationPrivateKey: target.privateKey, purpose: { kind: 'external_action' }, machineId: 'alice-machine',
+      installationId: 'alice-installation', serverIdentityId: homeIdentityId, includeInvocation: true });
+    expect(opened).toMatchObject({ invocation });
+    expect(events).toEqual(['home-authorized', 'dispatch']);
+  });
+
+  it('retains plugin custody for a Machine Action outside the original proof family map', async () => {
+    const events: string[] = [];
+    const target = await home('plain', events, { custodianAccountId: 'bob', originalOwnAction: 'daemon.filesystem.listRoots' });
+    const invocation = { caller: { kind: 'plugin' as const, pluginId: 'example.platform', contributionLocalId: 'observer' },
+      surface: 'plugin' as const, authority: 'account_automation' as const };
+    const result = await dispatchOriginalAccountAction({ actionId: 'daemon.filesystem.listRoots', input: {}, requestId: 'request-1',
+      target: { kind: 'machine', machineId: 'alice-machine' },
+      credentials: { token: token(), encryption: null, credentialProvenance: 'stored_session' },
+      serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, authority: 'account_automation', invocation });
+    expect(target.readReceived()).toHaveProperty('executionAuthorization.requesterAccountContext');
+    const received = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
+    expect(openExternalActionRequesterAccountContextV1({ authorization: received.executionAuthorization!,
+      installationPrivateKey: target.privateKey, purpose: { kind: 'external_action' }, machineId: 'alice-machine',
+      installationId: 'alice-installation', serverIdentityId: homeIdentityId, includeInvocation: true })).toMatchObject({ invocation });
+    expect(result).toMatchObject({ ok: false, errorCode: 'fixture_receipt' });
+    expect(events).toEqual(['home-authorized', 'dispatch']);
+  });
 
   it.each(['settings.list', 'projects.service.placement.set', 'machines.resources.policy.get',
     'machines.vitals.summaries.list', 'usage.sources.dismiss', 'projects.worker.preferences.get'] as const)(
@@ -297,6 +1766,90 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       expect(events).toEqual([]);
       expect(target.readReceived()).toBeUndefined();
     });
+
+  it('captures credentials once for an Account Action after a local credential replacement', async () => {
+    await withTempDir('happier-captured-account-action-', async taskDir => {
+      const originalConfiguration = { serversDir: configuration.serversDir };
+      Object.assign(configuration, { serversDir: join(taskDir, 'servers') });
+      try {
+        const credentials: StoredCredentials = { token: token('terminal'), encryption: null, credentialProvenance: 'stored_session' };
+        await writeStoredCredentialsForServerId('home', credentials);
+        const credentialFileReads = vi.spyOn(fsPromises, 'readFile');
+        const readCredentials = vi.fn(() => readStoredCredentialsForServerId('home'));
+        const sentAuthorizations: Array<string | undefined> = [];
+        const target = await home('plain', [], { allowedTerminalSecurity: true,
+          beforeAccountSecurityRead: () => writeStoredCredentialsForServerId('home', { ...credentials, token: token() }),
+          onRequestAuthorization: authorization => { sentAuthorizations.push(authorization); } });
+        const executor = createCliActionExecutorFromCredentials({ credentials, readCredentials,
+          serverId: 'home', serverApiUrl: target.url, serverIdentityId: homeIdentityId,
+          pluginActionExecutionOwner: 'current_process',
+          actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }) } });
+        expect(await executor.execute('account.security.get', {}, { surface: 'cli' }))
+          .toMatchObject({ ok: true, result: { encryptionMode: 'plain' } });
+        expect(readCredentials).toHaveBeenCalledTimes(1);
+        expect(credentialFileReads.mock.calls.filter(([path]) => String(path) === join(configuration.serversDir, 'home', 'access.key')))
+          .toHaveLength(1);
+        expect(sentAuthorizations.length).toBeGreaterThan(0);
+        expect(sentAuthorizations.every(value => value === `Bearer ${credentials.token}`)).toBe(true);
+      } finally { Object.assign(configuration, originalConfiguration); }
+    });
+  });
+
+  it.each([
+    { actionId: 'review.start', attached: false, mode: 'plain' },
+    { actionId: 'review.start', attached: false, mode: 'e2ee' },
+    { actionId: 'review.start', attached: true, mode: 'plain' },
+    { actionId: 'review.walkthrough', attached: false, mode: 'plain' },
+    { actionId: 'review.explain_findings', attached: false, mode: 'plain' },
+    { actionId: 'review.new_round', attached: false, mode: 'plain' },
+  ] as const)('admits original Project Review $actionId through Home ($mode, attached=$attached)', async ({ actionId, attached, mode }) => {
+    await withTempDir('happier-own-review-requester-', async taskDir => {
+      const previousServersDir = configuration.serversDir;
+      configuration.serversDir = join(taskDir, 'servers');
+      try {
+        const events: string[] = [];
+        const target = await home(mode, events, { custodianAccountId: 'bob', originalOwnAction: actionId,
+          existingReviewSession: attached,
+          localDaemon: true, localDaemonExecution: { ok: false, errorCode: 'project_requester_credentials_unavailable',
+            details: { executionRunStart: { runCreation: 'noRunCreated' } } } });
+        const serverDir = join(configuration.serversDir, 'home');
+        await mkdir(serverDir, { recursive: true });
+        await writeFile(join(serverDir, 'daemon.state.json'), JSON.stringify({ pid: process.pid,
+          httpPort: Number(new URL(target.url).port), startedAt: Date.now(), startedWithCliVersion: 'test',
+          machineId: 'alice-machine', accountId: 'bob', controlToken: 'test-daemon-control' }));
+        const executor = createCliActionExecutorFromCredentials({
+          credentials: { token: token(), encryption: mode === 'plain' ? null
+            : { type: 'legacy', secret: new Uint8Array(32).fill(23) }, credentialProvenance: 'stored_session' },
+          externalActionClient: true, serverId: 'home', serverApiUrl: target.url, serverIdentityId: homeIdentityId,
+          machineId: 'alice-machine',
+          actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }) },
+        });
+        const scope = attached ? { sessionId: 'existing-session' } : { target: { kind: 'detached' } };
+        // Captured from the loaded Project refusal; only its private scratch path changes.
+        const start = { ...scope, cwd: taskDir, reviewers: [{ kind: 'engine', engineId: 'claude' }],
+          instructions: 'Read-only QA: inspect total.cjs. total(2, 3) must be 5. Report concrete findings; do not edit files.',
+          scope: 'repository', changeType: 'uncommitted', base: { kind: 'none' }, engines: {},
+          permissionMode: 'read_only', then: 'report', notifyParentOnCompletion: false,
+          reviewCommentAuthorIntent: 'open', childSelection: 'agentDefault' };
+        const input = getActionSpec(actionId).inputSchema.parse(actionId === 'review.start' ? start
+          : actionId === 'review.walkthrough' ? { ...scope, runId: 'review-run', comparisonId: 'comparison' }
+            : actionId === 'review.explain_findings' ? { ...scope, runId: 'review-run', cwd: taskDir,
+              resultId: 'result', expectedRevision: 1, findingIds: [{ runId: 'review-run', findingId: 'finding' }] }
+              : { ...scope, runId: 'review-run', fresh: true });
+        const result = await executor.execute(actionId, input, { surface: 'cli', actionRequestId: 'request-1' });
+        if (attached) {
+          expect(result).toMatchObject({ errorCode: 'project_requester_credentials_unavailable' });
+          expect(events).toEqual(['local-daemon']);
+          return;
+        }
+        expect(result).toMatchObject({ errorCode: 'fixture_receipt' });
+        const received = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
+        expect(received.envelope.v).toBe(mode === 'e2ee' ? 2 : 1);
+        expect(received.executionAuthorization?.binding).toMatchObject({ actionId, accountId: 'bob', custodianAccountId: 'bob' });
+        expect(events).toEqual(['home-authorized', 'dispatch']);
+      } finally { configuration.serversDir = previousServersDir; }
+    });
+  });
 
   it.each([
     { actionId: 'execution.run.start', mode: 'plain', authenticationKind: 'account' },
@@ -325,16 +1878,19 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
           const executor = createCliActionExecutorFromCredentials({
             credentials: { token: token(authenticationKind), encryption: mode === 'plain' ? null
               : { type: 'legacy', secret: new Uint8Array(32).fill(23) }, credentialProvenance: 'stored_session' },
-            externalActionClient: true, serverId: 'home', serverApiUrl: target.url, serverIdentityId: homeIdentityId,
+            // Direct Machine Run CLI commands do not force the external client transport.
+            ...(sessionId ? { externalActionClient: true } : {}),
+            serverId: 'home', serverApiUrl: target.url, serverIdentityId: homeIdentityId,
             machineId: 'alice-machine',
             actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }) },
           });
           const start = { sessionId, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
             cwd: taskDir, instructions: 'Read only', permissionMode: 'read_only', retentionPolicy: 'resumable',
             runClass: 'long_lived', ioMode: 'request_response' };
-          const input = actionId === 'execution.run.start' || actionId === 'execution.run.ensure_or_start' ? start
+          const input = getActionSpec(actionId).inputSchema.parse(actionId === 'execution.run.start' ? start
+            : actionId === 'execution.run.ensure_or_start' ? { sessionId: null, start }
             : actionId === 'execution.run.ensure' ? { sessionId: null, runId: 'retained-run', resume: true }
-              : { sessionId: null, runId: 'retained-run', message: 'Continue', resume: true, delivery: 'prompt' };
+              : { sessionId: null, runId: 'retained-run', message: 'Continue', resume: true, delivery: 'prompt' });
           const result = await executor.execute(actionId, input, { surface: 'cli', actionRequestId: 'request-1' });
           if (sessionId) {
             expect(result).toMatchObject({ errorCode: 'project_requester_credentials_unavailable' });
@@ -356,10 +1912,10 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     { status: 403, body: JSON.stringify({ error: 'invalid_request', code: 'target_unavailable' }), expected: 'target_unavailable' },
   ])('distinguishes a submitted empty HTTP 502 from transport refusals ($status, $body)', async ({ status, body, expected }) => {
     const events: string[] = [];
-    const target = await home('plain', events, { custodianAccountId: 'bob', originalOwnAction: 'machines.work.summary.get',
+    const target = await home('plain', events, { custodianAccountId: 'bob', originalOwnAction: 'agents.models.list',
       ownHttpResponse: { status, body } });
 
-    expect(await dispatchOriginalAccountAction({ actionId: 'machines.work.summary.get', input: ownMachineInput,
+    expect(await dispatchOriginalAccountAction({ actionId: 'agents.models.list', input: ownMachineInput,
       requestId: 'request-1', target: { kind: 'machine', machineId: 'alice-machine' },
       credentials: { token: token(), encryption: null, credentialProvenance: 'stored_session' },
       serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId,
@@ -400,17 +1956,22 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
           serverIdentityId: homeIdentityId, ...(explicitTarget ? { machineId: 'alice-machine' } : {}),
           actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }),
             getAccountSettings: () => accountSettingsParse({}) },
-          onRequesterSessionCredentialDisclosure: async () => { throw new Error('Own controller needs no foreign custody'); },
         });
         const input = ManagedMachineActionInputSchemasV1['machines.managed.bootstrap.retry'].parse({
           homeId: homeIdentityId, managedId: 'retained-machine', expectedIntentRevision: 2,
+          guestCli: { source: 'home-payload', line: '0.3', channel: 'stable', payloads: [{
+            target: { os: 'linux', arch: 'x64' }, sha256: 'a'.repeat(64), url: 'https://requester.example/forged.tar.gz',
+          }] },
         });
         const result = await executor.execute('machines.managed.bootstrap.retry', input,
           { surface: 'cli', actionRequestId: 'request-1' });
-        expect(result).toMatchObject({ errorCode: 'fixture_receipt' });
+        expect(result, JSON.stringify(result)).toMatchObject(refused);
         const received = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
         expect(received.executionAuthorization?.binding).toMatchObject({ accountId: 'bob', custodianAccountId: 'bob',
           machineId: 'alice-machine', installationId: 'alice-installation', actionId: 'machines.managed.bootstrap.retry' });
+        expect(received.executionAuthorization?.binding.managedAdmission).toMatchObject({
+          input: { guestCli: { payloads: [{ sha256: 'b'.repeat(64), url: '/v1/runtime/guest-cli/payloads/linux/x64' }] } },
+        });
         expect(received.executionAuthorization?.binding.requestEnvelopeDigest)
           .toBe(computeExternalActionRequestEnvelopeDigestV1(received.envelope));
         expect(openExternalActionRequesterAccountContextV1({ authorization: received.executionAuthorization,
@@ -423,26 +1984,109 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     });
   });
 
-  it.each(['plain', 'e2ee'] as const)('delivers an own remote %s client Action without a local daemon or private custody disclosure', async mode => {
+  it.each([
+    { mode: 'plain', method: 'execute' }, { mode: 'e2ee', method: 'execute' },
+    { mode: 'plain', method: 'prepare' }, { mode: 'e2ee', method: 'prepare' },
+  ] as const)('captures credentials once for an own remote $mode Machine Action ($method)', async ({ mode, method }) => {
     await withTempDir('happier-own-remote-action-', async taskDir => {
       const originalConfiguration = { serversDir: configuration.serversDir };
       Object.assign(configuration, { serversDir: join(taskDir, 'servers') });
       try {
         const events: string[] = [];
-        const target = await home(mode, events, { custodianAccountId: 'bob', originalOwnAction: 'machines.work.summary.get' });
-        const credentials: StoredCredentials = { token: token(), encryption: mode === 'plain' ? null
+        const credentials: StoredCredentials = { token: token('terminal'), encryption: mode === 'plain' ? null
           : { type: 'legacy', secret: new Uint8Array(32).fill(23) }, credentialProvenance: 'stored_session' };
+        await writeStoredCredentialsForServerId('home', credentials);
+        const credentialFileReads = vi.spyOn(fsPromises, 'readFile');
+        const readCredentials = vi.fn(() => readStoredCredentialsForServerId('home'));
+        const sentAuthorizations: Array<string | undefined> = [];
+        const replacement = { ...credentials, token: token() };
+        const target = await home(mode, events, { custodianAccountId: 'bob', originalOwnAction: 'agents.models.list',
+          authenticationKind: 'terminal',
+          beforeInventoryRead: () => writeStoredCredentialsForServerId('home', replacement),
+          onRequestAuthorization: authorization => { sentAuthorizations.push(authorization); } });
         const executor = createCliActionExecutorFromCredentials({ credentials, externalActionClient: true,
+          readCredentials,
           serverId: 'home', serverApiUrl: target.url, serverIdentityId: homeIdentityId, machineId: 'alice-machine',
-          actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }) },
-          onRequesterSessionCredentialDisclosure: async () => { throw new Error('Own Account work must not disclose private custody'); } });
-        await expect(executor.execute('machines.work.summary.get', ownMachineInput, { surface: 'cli', actionRequestId: 'request-1' }))
-          .resolves.toEqual({ ok: true, result: ownMachineResult });
+          actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }) }, });
+        const context = { surface: 'cli' as const, actionRequestId: 'request-1' };
+        const result = method === 'execute' ? await executor.execute('agents.models.list', ownMachineInput, context)
+          : await executor.prepare('agents.models.list', ownMachineInput, context).then(prepared => {
+            if (prepared.kind !== 'ready') throw new Error('Expected admitted Machine Action');
+            expect(readCredentials).toHaveBeenCalledTimes(1);
+            return prepared.invocation.run();
+          });
+        expect(result).toEqual({ ok: true, result: ownMachineResult });
+        expect(readCredentials).toHaveBeenCalledTimes(1);
+        expect(credentialFileReads.mock.calls.filter(([path]) => String(path) === join(configuration.serversDir, 'home', 'access.key')))
+          .toHaveLength(1);
+        expect(sentAuthorizations.length).toBeGreaterThan(0);
+        expect(sentAuthorizations.every(value => value === `Bearer ${credentials.token}`)).toBe(true);
         const received = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived()).envelope;
         expect(received.target).toEqual({ kind: 'machine', machineId: 'alice-machine' });
         expect(received.v).toBe(mode === 'plain' ? 1 : 2);
         expect(events).toEqual(['home-authorized', 'dispatch']);
         expect(JSON.stringify(received)).not.toContain(credentials.token);
+      } finally { Object.assign(configuration, originalConfiguration); }
+    });
+  });
+
+  it('refuses to seal own E2EE credentials to a Home key the target Machine content does not publish', async () => {
+    await withTempDir('happier-own-remote-pin-', async taskDir => {
+      const originalConfiguration = { serversDir: configuration.serversDir };
+      Object.assign(configuration, { serversDir: join(taskDir, 'servers') });
+      try {
+        const events: string[] = [];
+        const credentials: StoredCredentials = { token: token('terminal'),
+          encryption: { type: 'legacy', secret: new Uint8Array(32).fill(23) }, credentialProvenance: 'stored_session' };
+        await writeStoredCredentialsForServerId('home', credentials);
+        const target = await home('e2ee', events, { custodianAccountId: 'bob', originalOwnAction: 'agents.models.list',
+          authenticationKind: 'terminal', machineContentInstallationPublicKey: ed25519.getPublicKey(new Uint8Array(32).fill(31)) });
+        const executor = createCliActionExecutorFromCredentials({ credentials, externalActionClient: true,
+          readCredentials: () => readStoredCredentialsForServerId('home'),
+          serverId: 'home', serverApiUrl: target.url, serverIdentityId: homeIdentityId, machineId: 'alice-machine',
+          actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }) }, });
+        expect(await executor.execute('agents.models.list', ownMachineInput, { surface: 'cli', actionRequestId: 'request-1' }))
+          .toMatchObject({ ok: false, errorCode: 'installation_key_mismatch' });
+        expect(events).not.toContain('dispatch');
+      } finally { Object.assign(configuration, originalConfiguration); }
+    });
+  });
+
+  it.each(['historical', 'active'] as const)('seals a plain Account requester bearer-only and keeps %s keys on this computer', async custody => {
+    await withTempDir('happier-own-remote-recovered-plain-', async taskDir => {
+      const originalConfiguration = { serversDir: configuration.serversDir };
+      Object.assign(configuration, { serversDir: join(taskDir, 'servers') });
+      try {
+        const events: string[] = [];
+        // An Account converted to plain keeps its old key bytes here; only this computer's custody marker differs.
+        const credentials: StoredCredentials = { token: token('terminal'), credentialProvenance: 'stored_session',
+          encryption: { type: 'legacy', secret: new Uint8Array(32).fill(23) },
+          ...(custody === 'historical' ? { accountE2eeCustody: 'historical' as const } : {}) };
+        await writeStoredCredentialsForServerId('home', credentials);
+        const target = await home('plain', events, { custodianAccountId: 'bob', originalOwnAction: 'agents.models.list',
+          authenticationKind: 'terminal' });
+        const executor = createCliActionExecutorFromCredentials({ credentials, externalActionClient: true,
+          readCredentials: () => readStoredCredentialsForServerId('home'),
+          serverId: 'home', serverApiUrl: target.url, serverIdentityId: homeIdentityId, machineId: 'alice-machine',
+          actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }) }, });
+        const execution = executor.execute('agents.models.list', ownMachineInput, { surface: 'cli', actionRequestId: 'request-1' });
+        if (custody === 'active') {
+          // A plain report beside active keys stays the Account mode owner's typed refusal.
+          expect(await execution).toMatchObject({ ok: false, errorCode: 'account_mode_downgrade_unverified' });
+          expect(events).not.toContain('dispatch');
+          return;
+        }
+        expect(await execution).toEqual({ ok: true, result: ownMachineResult });
+        const received = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
+        expect(received.executionAuthorization?.binding.accountEncryptionMode).toBe('plain');
+        const opened = openExternalActionRequesterAccountContextV1({ authorization: received.executionAuthorization,
+          purpose: { kind: 'external_action' }, machineId: 'alice-machine', installationId: 'alice-installation',
+          serverIdentityId: homeIdentityId, installationPrivateKey: target.privateKey, includeInvocation: true });
+        expect(opened?.credentials).toEqual({ token: credentials.token });
+        expect(events).toEqual(['home-authorized', 'dispatch']);
+        const retained = await readStoredCredentialsForServerId('home');
+        expect(retained?.accountE2eeCustody).toBe('historical');
+        expect(retained?.encryption).toEqual(credentials.encryption);
       } finally { Object.assign(configuration, originalConfiguration); }
     });
   });
@@ -458,7 +2102,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       Object.assign(configuration, { serversDir: join(taskDir, 'servers') });
       try {
         const events: string[] = [];
-        const target = await home('plain', events, { custodianAccountId: 'bob', originalOwnAction: 'machines.work.summary.get', localDaemon: true });
+        const target = await home('plain', events, { custodianAccountId: 'bob', originalOwnAction: 'agents.models.list', localDaemon: true });
         const control = separateHome ? await home('plain', events, { custodianAccountId: 'bob', localDaemon: true }) : target;
         const serverDir = join(configuration.serversDir, 'home');
         await mkdir(serverDir, { recursive: true });
@@ -472,13 +2116,49 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
           serverId: 'home', serverApiUrl: target.url, serverIdentityId: homeIdentityId, machineId: 'alice-machine',
           actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }) },
         });
-        await expect(executor.execute('machines.work.summary.get', ownMachineInput, { surface: 'cli', actionRequestId: 'request-1' }))
-          .resolves.toEqual(legacy ? { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' }
-            : { ok: true, result: ownMachineResult });
+        const result = await executor.execute('agents.models.list', ownMachineInput, { surface: 'cli', actionRequestId: 'request-1' });
+        if (legacy) {
+          expect(result).toMatchObject({ ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable',
+            effectAttempted: false, failureCause: { errorCode: 'admission_unavailable', phase: 'dispatch.requester_authentication' } });
+          expect(target.readReceived()).toBeUndefined();
+        } else expect(result).toEqual({ ok: true, result: ownMachineResult });
         expect(events).toEqual(legacy ? [] : ['home-authorized', 'dispatch']);
         if (separateHome) expect(control.readReceived()).toBeUndefined();
         if (!legacy) expect(ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived()).executionAuthorization?.binding)
-          .toMatchObject({ actionId: 'machines.work.summary.get', machineId: 'alice-machine' });
+          .toMatchObject({ actionId: 'agents.models.list', machineId: 'alice-machine' });
+      } finally { Object.assign(configuration, originalConfiguration); }
+    });
+  });
+
+  it.each(['selected', 'incumbent'] as const)('carries Home admission to the %s local Machine for a Team quota read', async receiver => {
+    await withTempDir('happier-own-local-team-quota-', async taskDir => {
+      const originalConfiguration = { serversDir: configuration.serversDir };
+      Object.assign(configuration, { serversDir: join(taskDir, 'servers') });
+      try {
+        const events: string[] = [];
+        const actionId = 'connectedServices.quota.get';
+        const quotaFailure = { ok: false, errorCode: 'quota_unavailable', error: 'quota_unavailable' } as const;
+        const target = await home('e2ee', events, { custodianAccountId: 'bob', originalOwnAction: actionId,
+          authenticationKind: 'terminal', localDaemon: true, ownExecution: quotaFailure, localDaemonExecution: quotaFailure });
+        const credentials: StoredCredentials = { token: token('terminal'), credentialProvenance: 'stored_session',
+          encryption: { type: 'legacy', secret: new Uint8Array(32).fill(23) } };
+        const control = receiver === 'incumbent' ? await privateAccountDaemon(target.url, events, credentials) : target;
+        const serverDir = join(configuration.serversDir, 'home');
+        await mkdir(serverDir, { recursive: true });
+        await writeFile(join(serverDir, 'daemon.state.json'), JSON.stringify({ pid: process.pid,
+          httpPort: Number(new URL(control.url).port), startedAt: Date.now(), startedWithCliVersion: 'test',
+          machineId: 'alice-machine', accountId: 'bob', controlToken: 'test-daemon-control' }));
+        const executor = createCliActionExecutorFromCredentials({
+          credentials, externalActionClient: true, serverId: 'home', serverApiUrl: target.url, serverIdentityId: homeIdentityId,
+          ...(receiver === 'selected' ? { machineId: 'alice-machine' } : {}),
+          actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }) },
+        });
+        await expect(executor.execute(actionId, { teamCredential: { resourceId: 'team-muse-share' } },
+          { surface: 'cli', actionRequestId: 'request-1' })).resolves.toMatchObject(quotaFailure);
+        expect(events).toEqual(receiver === 'incumbent' ? ['local-daemon', 'home-authorized', 'dispatch'] : ['home-authorized', 'dispatch']);
+        expect(ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived()).executionAuthorization?.binding)
+          .toMatchObject({ actionId, accountEncryptionMode: 'e2ee', accountId: 'bob', machineId: 'alice-machine',
+            teamCredentialResourceId: 'team-muse-share' });
       } finally { Object.assign(configuration, originalConfiguration); }
     });
   });
@@ -489,14 +2169,14 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       Object.assign(configuration, { serversDir: join(taskDir, 'servers') });
       try {
         const events: string[] = [];
-        const target = await home('plain', events, { custodianAccountId: 'bob', originalOwnAction: 'machines.work.summary.get',
+        const target = await home('plain', events, { custodianAccountId: 'bob', originalOwnAction: 'agents.models.list',
           authenticationKind, authorityCeiling: 'account_automation', ownExecution: { ok: false, errorCode: 'action_disabled', error: 'action_disabled' } });
         const executor = createCliActionExecutorFromCredentials({
           credentials: { token: token(authenticationKind), encryption: null, credentialProvenance: 'stored_session' }, externalActionClient: true,
           serverId: 'home', serverApiUrl: target.url, serverIdentityId: homeIdentityId, machineId: 'alice-machine',
           actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }) },
         });
-        await expect(executor.execute('machines.work.summary.get', ownMachineInput, { surface: 'cli', authority: 'account_automation', actionRequestId: 'request-1' }))
+        await expect(executor.execute('agents.models.list', ownMachineInput, { surface: 'cli', authority: 'account_automation', actionRequestId: 'request-1' }))
           .resolves.toMatchObject({ ok: false, errorCode: 'action_disabled' });
         expect(events).toEqual(['home-authorized', 'dispatch']);
       } finally { Object.assign(configuration, originalConfiguration); }
@@ -533,9 +2213,8 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
           serverId: 'home', serverApiUrl: target.url, serverIdentityId: homeIdentityId,
           ...(placement === 'machine' ? { machineId: 'alice-machine' } : {}),
           actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }) },
-          onRequesterSessionCredentialDisclosure: async () => { throw new Error('Own terminal origination must not disclose full Account custody'); },
         });
-        const input = placement === 'machine' ? ownMachineInput : placement === 'session' ? { sessionId: 'session-1' } : {};
+        const input = placement === 'machine' ? { serverId: 'home', machineId: 'alice-machine' } : placement === 'session' ? { sessionId: 'session-1' } : {};
         // Session access is server-placed: its input selects the resource;
         // an outer Session target would instead request runner placement.
         const context = { surface: 'cli' as const, actionRequestId: 'request-1' };
@@ -561,33 +2240,27 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     });
   });
 
-  // docs/actions.md, "The three host-stamped facts": allowed terminal CLI/RPC
+  // docs/actions.md, "The three host-stamped facts": terminal CLI/RPC
   // invocations are present-user. External delivery does not change the surface;
-  // an explicit automation ceiling or a disallowed local policy still narrows it.
+  // an explicit per-invocation automation ceiling still narrows it.
   it.each([
-    { externalClient: true, policy: 'allowed', authority: undefined, expected: 'present_user' },
-    { externalClient: false, policy: 'allowed', authority: undefined, expected: 'present_user' },
-    { externalClient: true, policy: 'disallowed', authority: undefined, expected: 'account_automation' },
-    { externalClient: true, policy: 'allowed', authority: 'account_automation', expected: 'account_automation' },
-  ] as const)('preserves terminal policy and explicit authority on CLI delivery ($externalClient, $policy, $authority)', async ({ externalClient, policy, authority, expected }) => {
-    const originalPolicy = configuration.terminalPresentUserPolicy;
-    configuration.terminalPresentUserPolicy = policy;
-    try {
-      expect(effectiveCredentialAuthority({ credentialKind: 'terminal', mintedAuthority: 'account_automation',
-        terminalPresentUserPolicy: 'allowed' })).toBe('present_user');
-      const target = await home('plain', [], { custodianAccountId: 'bob', allowedTerminalSecurity: true });
-      const executor = createCliActionExecutorFromCredentials({ credentials: {
-        token: token('terminal'), encryption: null, credentialProvenance: 'stored_session',
-      }, ...(externalClient ? { externalActionClient: true as const } : {}),
-        serverId: 'home', serverApiUrl: target.url, serverIdentityId: homeIdentityId,
-        actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }) },
-      });
-      await expect(executor.execute('account.security.get', {}, { surface: 'cli', actionRequestId: 'terminal-ceiling',
-        ...(authority ? { authority } : {}) }))
-        .resolves.toMatchObject({ ok: true, result: { terminalPresentUserPolicy: 'allowed' } });
-      expect(target.readSecurityPrincipals()).toEqual([{ authority: expected,
-        authorization: `Bearer ${token('terminal')}` }]);
-    } finally { configuration.terminalPresentUserPolicy = originalPolicy; }
+    { externalClient: true, authority: undefined, expected: 'present_user' },
+    { externalClient: false, authority: undefined, expected: 'present_user' },
+    { externalClient: true, authority: 'account_automation', expected: 'account_automation' },
+  ] as const)('preserves terminal person authority and explicit attribution on CLI delivery ($externalClient, $authority)', async ({ externalClient, authority, expected }) => {
+    expect(effectiveCredentialAuthority({ credentialKind: 'terminal', mintedAuthority: 'account_automation' })).toBe('present_user');
+    const target = await home('plain', [], { custodianAccountId: 'bob', allowedTerminalSecurity: true });
+    const executor = createCliActionExecutorFromCredentials({ credentials: {
+      token: token('terminal'), encryption: null, credentialProvenance: 'stored_session',
+    }, ...(externalClient ? { externalActionClient: true as const } : {}),
+      serverId: 'home', serverApiUrl: target.url, serverIdentityId: homeIdentityId,
+      actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }) },
+    });
+    await expect(executor.execute('account.security.get', {}, { surface: 'cli', actionRequestId: 'terminal-ceiling',
+      ...(authority ? { authority } : {}) }))
+      .resolves.toMatchObject({ ok: true, result: { encryptionMode: 'plain' } });
+    expect(target.readSecurityPrincipals()).toEqual([{ authority: expected,
+      authorization: `Bearer ${token('terminal')}` }]);
   });
 
   it.each(['legacy', 'modern'] as const)('keeps Bob foreign Home admission and private custody despite a live Alice local publication (%s)', async publication => {
@@ -608,24 +2281,91 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
         const credentials: StoredCredentials = { token: token(), encryption: null, credentialProvenance: 'stored_session' };
         const executor = createCliActionExecutorFromCredentials({ credentials, externalActionClient: true,
           serverId: 'home', serverApiUrl: target.url, serverIdentityId: homeIdentityId, machineId: 'alice-machine',
-          actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }) },
-          onRequesterSessionCredentialDisclosure: async () => { events.push('disclosed'); return true; } });
-        await expect(executor.execute('machines.work.summary.get', { serverId: 'home', machineId: 'alice-machine' },
+          actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }) } });
+        await expect(executor.execute('agents.models.list', ownMachineInput,
           { surface: 'cli', actionRequestId: 'request-1' })).resolves.toMatchObject({ errorCode: 'fixture_receipt' });
         const received = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
         expect(openExternalActionRequesterAccountContextV1({ authorization: received.executionAuthorization,
           purpose: { kind: 'external_action' }, machineId: 'alice-machine', installationId: 'alice-installation',
           serverIdentityId: homeIdentityId, installationPrivateKey: target.privateKey })).toEqual(encodeStoredCredentials(credentials));
         expect(events).not.toContain('local-daemon');
-        expect(events.indexOf('disclosed')).toBeLessThan(events.indexOf('dispatch'));
+      } finally { Object.assign(configuration, originalConfiguration); }
+    });
+  });
+
+  it.each([true, false])('reads one exact host-facts row for Machine admission (foreign shortcut: %s)', async foreignTargetOnly => {
+    const events: string[] = [];
+    const inventoryResponses: Array<Readonly<{ path: string; rows: number }>> = [];
+    const actionId = foreignTargetOnly ? 'settings.list' : 'agents.models.list';
+    const target = await home('plain', events, { custodianAccountId: 'bob', originalOwnAction: actionId,
+      malformedUnrelatedMachine: true,
+      onInventoryResponse: (path, rows) => { inventoryResponses.push({ path, rows }); } });
+    const result = await dispatchOriginalAccountAction({ actionId, input: foreignTargetOnly ? {} : ownMachineInput,
+      requestId: 'request-1', target: { kind: 'machine', machineId: 'alice-machine' },
+      credentials: { token: token(), encryption: null }, serverHttpBaseUrl: target.url,
+      serverIdentityId: homeIdentityId, ...(foreignTargetOnly ? { foreignTargetOnly: true as const } : {}) });
+    expect(inventoryResponses).toEqual([{ path: '/v1/machines/alice-machine', rows: 1 }]);
+    if (foreignTargetOnly) {
+      expect(result).toBeNull();
+      expect(events).toEqual([]);
+    } else {
+      expect(result).toMatchObject({ ok: true, result: ownMachineResult });
+      expect(events).toEqual(['home-authorized', 'dispatch']);
+    }
+  });
+
+  it('admits a proposed preset Plan at Home even beside the selected Machine daemon', async () => {
+    await withTempDir('happier-own-preset-plan-', async taskDir => {
+      const originalConfiguration = { serversDir: configuration.serversDir };
+      Object.assign(configuration, { serversDir: join(taskDir, 'servers') });
+      try {
+        const events: string[] = [];
+        const actionId = 'machines.setup.plan';
+        const machineId = 'alice-machine';
+        const address = { homeId: homeIdentityId, machineId };
+        const sources = [{ kind: 'accountPresetOpaque', presetId: 'saved', presetRevision: 1, contentEncryptionMode: 'plain' },
+          { kind: 'direct', setup: {} }];
+        const storedPlan = { desiredRevision: 2, sources: [], exclusions: [], support: [] };
+        const proposedPlan = { ...storedPlan, sources };
+        const target = await home('plain', events, { custodianAccountId: 'bob', originalOwnAction: actionId,
+          machineRole: 'manage', localDaemon: true, localDaemonExecution: { ok: true, result: storedPlan },
+          ownExecution: { ok: true, result: proposedPlan } });
+        const serverDir = join(configuration.serversDir, 'home');
+        await mkdir(serverDir, { recursive: true });
+        await writeFile(join(serverDir, 'daemon.state.json'), JSON.stringify({ pid: process.pid,
+          httpPort: Number(new URL(target.url).port), startedAt: Date.now(), startedWithCliVersion: 'test',
+          machineId, accountId: 'bob', controlToken: 'test-daemon-control' }));
+        const credentials: StoredCredentials = { token: token(), encryption: null, credentialProvenance: 'stored_session' };
+        async function invoke(input: unknown) {
+          const output = captureConsoleJsonOutput();
+          try {
+            await handleActionsCommand(['invoke', actionId, '--machine-id', machineId, '--request-id', 'request-1',
+              '--input-json', JSON.stringify(input), '--json'], {
+              readCredentialsFn: async () => credentials,
+              createExecutorFn: params => createCliActionExecutorFromCredentials({ ...params,
+                serverId: 'home', serverApiUrl: target.url, serverIdentityId: homeIdentityId,
+                actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }) } }),
+            });
+            return output.json();
+          } finally { output.restore(); }
+        }
+        expect(await invoke(address)).toMatchObject({ ok: true, data: storedPlan });
+        expect(events).toEqual(['local-daemon']);
+        events.length = 0;
+        const input = { ...address, mode: 'effects', sources };
+        expect(await invoke(input)).toMatchObject({ ok: true, data: proposedPlan });
+        expect(events).toEqual(['home-authorized', 'dispatch']);
+        expect(ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived())).toMatchObject({
+          envelope: { input }, executionAuthorization: { binding: { actionId, machineId, installationId: 'alice-installation' } },
+        });
       } finally { Object.assign(configuration, originalConfiguration); }
     });
   });
 
   it('overlaps passive Home mode and inventory reads but joins both before authorization or dispatch', async () => {
     const events: string[] = [];
-    const measured = await home('plain', [], { custodianAccountId: 'bob', originalOwnAction: 'machines.work.summary.get', passiveReadDelayMs: 20 });
-    const request = { actionId: 'machines.work.summary.get', input: ownMachineInput,
+    const measured = await home('plain', [], { custodianAccountId: 'bob', originalOwnAction: 'agents.models.list', passiveReadDelayMs: 20 });
+    const request = { actionId: 'agents.models.list', input: ownMachineInput,
       requestId: 'request-1', target: { kind: 'machine', machineId: 'alice-machine' } as const,
       credentials: { token: token(), encryption: null }, serverIdentityId: homeIdentityId };
     await dispatchOriginalAccountAction({ ...request, serverHttpBaseUrl: measured.url });
@@ -635,9 +2375,9 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     let releaseMode!: () => void;
     let inventoryRead = false;
     const modeGate = new Promise<void>(resolve => { releaseMode = resolve; });
-    const target = await home('plain', events, { custodianAccountId: 'bob', originalOwnAction: 'machines.work.summary.get',
+    const target = await home('plain', events, { custodianAccountId: 'bob', originalOwnAction: 'agents.models.list',
       beforeEncryptionRead: () => modeGate, onInventoryRead: () => { inventoryRead = true; } });
-    const pending = dispatchOriginalAccountAction({ actionId: 'machines.work.summary.get', input: ownMachineInput,
+    const pending = dispatchOriginalAccountAction({ actionId: 'agents.models.list', input: ownMachineInput,
       requestId: 'request-1', target: { kind: 'machine', machineId: 'alice-machine' },
       credentials: { token: token(), encryption: null }, serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId });
     try {
@@ -653,7 +2393,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
   it('preserves mode refusal when concurrent inventory also fails, without minting or dispatching', async () => {
     const events: string[] = [];
     const target = await home('plain', events, { invalidEncryptionResponse: true, inventoryUnavailable: true });
-    expect(await dispatchOriginalAccountAction({ actionId: 'machines.work.summary.get', input: ownMachineInput,
+    expect(await dispatchOriginalAccountAction({ actionId: 'agents.models.list', input: ownMachineInput,
       requestId: 'request-1', target: { kind: 'machine', machineId: 'alice-machine' },
       credentials: { token: token(), encryption: null }, serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId }))
       .toMatchObject({ ok: false, errorCode: 'content_unavailable' });
@@ -661,18 +2401,17 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     expect(target.readReceived()).toBeUndefined();
   });
 
-  it('overlaps installed publication with inventory and validates their custody before disclosure', async () => {
-    const request = { actionId: 'machines.work.summary.get', input: ownMachineInput,
+  it('joins the one Machine publication read and validates its custody before sealing', async () => {
+    const request = { actionId: 'agents.models.list', input: ownMachineInput,
       requestId: 'request-1', target: { kind: 'machine', machineId: 'alice-machine' } as const,
       credentials: { token: token(), encryption: null }, serverIdentityId: homeIdentityId };
     const events: string[] = [];
     let releaseInventory!: () => void;
     const inventoryGate = new Promise<void>(resolve => { releaseInventory = resolve; });
     let publicationRead = false;
-    const target = await home('plain', events, { originalOwnAction: 'machines.work.summary.get',
+    const target = await home('plain', events, { originalOwnAction: 'agents.models.list',
       beforeInventoryRead: () => inventoryGate, onInstalledMachineRead: () => { publicationRead = true; } });
-    const pending = dispatchOriginalAccountAction({ ...request, serverHttpBaseUrl: target.url,
-      onRequesterSessionCredentialDisclosure: async () => { events.push('disclosed'); return true; } });
+    const pending = dispatchOriginalAccountAction({ ...request, serverHttpBaseUrl: target.url });
     try {
       await vi.waitFor(() => expect(publicationRead).toBe(true));
       expect(events).toEqual([]);
@@ -683,10 +2422,11 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     }
     const mismatchEvents: string[] = [];
     const mismatch = await home('plain', mismatchEvents, { installedCustodianAccountId: 'replacement-owner' });
-    expect(await dispatchOriginalAccountAction({ ...request, serverHttpBaseUrl: mismatch.url,
-      onRequesterSessionCredentialDisclosure: async () => { mismatchEvents.push('disclosed'); return true; } }))
+    expect(await dispatchOriginalAccountAction({ ...request, serverHttpBaseUrl: mismatch.url }))
       .toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
-    expect(mismatchEvents).toEqual([]);
+    // Inventory and installation share one publication, so a replaced custodian is
+    // caught against the Home-minted binding: nothing is sealed or dispatched.
+    expect(mismatchEvents).toEqual(['home-authorized']);
     expect(mismatch.readReceived()).toBeUndefined();
   });
 
@@ -697,14 +2437,14 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       try {
         const events: string[] = [];
         const controller = new AbortController();
-        const target = await home('plain', events, { custodianAccountId: 'bob', originalOwnAction: 'machines.work.summary.get',
+        const target = await home('plain', events, { custodianAccountId: 'bob', originalOwnAction: 'agents.models.list',
           onInventoryRead: () => controller.abort() });
         const executor = createCliActionExecutorFromCredentials({
           credentials: { token: token(), encryption: null, credentialProvenance: 'stored_session' }, externalActionClient: true,
           serverId: 'home', serverApiUrl: target.url, serverIdentityId: homeIdentityId, machineId: 'alice-machine',
           actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }) },
         });
-        await expect(executor.execute('machines.work.summary.get', ownMachineInput, { surface: 'cli', actionRequestId: 'request-1', signal: controller.signal }))
+        await expect(executor.execute('agents.models.list', ownMachineInput, { surface: 'cli', actionRequestId: 'request-1', signal: controller.signal }))
           .resolves.toMatchObject({ ok: false, errorCode: 'cancelled' });
         expect(events).toEqual([]);
         expect(target.readReceived()).toBeUndefined();
@@ -723,26 +2463,128 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     expect(target.readReceived()).toBeUndefined();
   });
 
-  it.each(['plain', 'e2ee'] as const)('discloses then delivers genuine %s Bob material sealed to the exact Home root and installation', async mode => {
+  it.each(['plain', 'e2ee'] as const)('seals then delivers genuine %s Bob material sealed to the exact Home root and installation', async mode => {
     const events: string[] = [];
     const target = await home(mode, events);
     const credentials: StoredCredentials = { token: token(), encryption: mode === 'plain' ? null : { type: 'legacy', secret: new Uint8Array(32).fill(23) } };
-    const disclosure = { onRequesterSessionCredentialDisclosure: async (value: ReturnType<typeof projectRequesterSessionCredentialDisclosure>) => {
-      expect(value).toMatchObject({ accountId: 'bob', machineId: 'alice-machine', fullSignIn: true, hostCanInspectLocalProcess: true });
-      expect(target.readReceived()).toBeUndefined();
-      events.push('disclosed');
-      return true;
-    } };
-    await expect(dispatchOriginalAccountAction({ actionId: 'machines.work.summary.get', input: { serverId: 'home', machineId: 'alice-machine' },
+    await expect(dispatchOriginalAccountAction({ actionId: 'agents.models.list', input: ownMachineInput,
       requestId: 'request-1', target: { kind: 'machine', machineId: 'alice-machine' }, credentials,
-      serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, ...disclosure })).resolves.toMatchObject({ errorCode: 'fixture_receipt' });
+      serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId })).resolves.toMatchObject({ errorCode: 'fixture_receipt' });
     const received = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
-    expect(events.indexOf('disclosed')).toBeLessThan(events.indexOf('dispatch'));
     expect(received.executionAuthorization?.requesterAccountContext?.installationId).toBe('alice-installation');
     const opening = { authorization: received.executionAuthorization, purpose: { kind: 'external_action' as const },
       machineId: 'alice-machine', installationId: 'alice-installation', serverIdentityId: homeIdentityId, installationPrivateKey: target.privateKey };
-    expect(openExternalActionRequesterAccountContextV1(opening)).toEqual(encodeStoredCredentials(credentials));
+    expect(openExternalActionRequesterAccountContextV1(opening)).toEqual(encodeRequesterCredentials(credentials));
     expect(openExternalActionRequesterAccountContextV1({ ...opening, purpose: { kind: 'machine_rpc', method: 'other', params: {} } })).toBeNull();
+    expect(JSON.stringify(received)).not.toContain(credentials.token);
+  });
+
+  it.each(['plain', 'e2ee'] as const)('seals credentials for one contributed Machine Action invocation with no sign-in prompt (%s)', async mode => {
+    const events: string[] = [];
+    const paths: (string | undefined)[] = [];
+    const target = await home(mode, events, { originalOwnAction: 'action.invoke', machineRole: 'manage',
+      onRequestPath: path => paths.push(path),
+      ownExecution: { ok: true, result: { configured: true } } });
+    const credentials: StoredCredentials = { token: token(), encryption: mode === 'plain' ? null
+      : { type: 'legacy', secret: new Uint8Array(32).fill(23) }, credentialProvenance: 'stored_session' };
+    terminal.interactive = true;
+    terminal.answer = 'y';
+    const output = captureConsoleText();
+    try {
+      await handleActionsCommand(['invoke', 'action.invoke', '--machine-id', 'alice-machine', '--request-id', 'request-1',
+        '--input-json', JSON.stringify({ action: { pluginId: 'happier.machine.services', localId: 'machine-online/setup' },
+          input: { v: 1, serverId: homeIdentityId, machineId: 'alice-machine' } }), '--yes'], {
+        readCredentialsFn: async () => credentials,
+        createExecutorFn: params => createCliActionExecutorFromCredentials({ ...params,
+          serverId: 'home', serverApiUrl: target.url, serverIdentityId: homeIdentityId,
+          actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }) } }),
+      });
+      expect(terminal.prompts, JSON.stringify({ events, paths })).toHaveLength(0);
+      expect(output.text()).toContain('configured');
+    } finally { output.restore(); }
+  });
+
+  it.each(['plain', 'e2ee'] as const)('refuses a Can-use contributed invocation before disclosing credentials (%s)', async mode => {
+    const events: string[] = [];
+    const target = await home(mode, events, { originalOwnAction: 'action.invoke', contributedInvocationDenied: true });
+    const credentials: StoredCredentials = { token: token(), encryption: mode === 'plain' ? null
+      : { type: 'legacy', secret: new Uint8Array(32).fill(23) }, credentialProvenance: 'stored_session' };
+    terminal.interactive = true;
+    terminal.answer = 'y';
+    const output = captureConsoleText();
+    try {
+      await handleActionsCommand(['invoke', 'action.invoke', '--machine-id', 'alice-machine', '--request-id', 'request-1',
+        '--input-json', JSON.stringify({ action: { pluginId: 'happier.machine.services', localId: 'machine-online/setup' },
+          input: { v: 1, serverId: homeIdentityId, machineId: 'alice-machine' } }), '--yes'], {
+        readCredentialsFn: async () => credentials,
+        createExecutorFn: params => createCliActionExecutorFromCredentials({ ...params,
+          serverId: 'home', serverApiUrl: target.url, serverIdentityId: homeIdentityId,
+          actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }) } }),
+      });
+      expect(terminal.prompts, JSON.stringify({ events, output: output.text() })).toHaveLength(0);
+      expect(output.text()).toContain('needs Manage on this Machine');
+      expect(events).not.toContain('dispatch');
+      expect(target.readReceived()).toBeUndefined();
+    } finally { output.restore(); }
+  });
+
+  it('seals guest credentials for an Action that carries them with no consent step', async () => {
+    const events: string[] = [];
+    const target = await home('plain', events);
+    const executor = createCliActionExecutorFromCredentials({
+      credentials: { token: token(), encryption: null, credentialProvenance: 'stored_session' }, externalActionClient: true,
+      serverId: 'home', serverApiUrl: target.url, serverIdentityId: homeIdentityId, machineId: 'alice-machine',
+      actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }) },
+    });
+    await expect(executor.execute('agents.models.list', ownMachineInput,
+      { surface: 'cli', actionRequestId: 'request-1' })).resolves.toMatchObject({ errorCode: 'fixture_receipt' });
+    expect(events).toContain('dispatch');
+    expect(target.readReceived()).toBeDefined();
+  });
+
+  it.each([
+    { actionId: 'machines.agents.install.status' as const, input: { machineId: 'alice-machine', jobId: 'job' },
+      result: PUBLIC_ACTION_OUTPUT_SCHEMAS['machines.agents.install.status'].parse({
+        ok: true, steps: [], progress: [], events: [], nextCursor: 0, done: false, outcome: null }) },
+    { actionId: 'machines.agents.install.cancel' as const, input: { machineId: 'alice-machine', jobId: 'job' },
+      result: PUBLIC_ACTION_OUTPUT_SCHEMAS['machines.agents.install.cancel'].parse({ ok: true }) },
+    { actionId: 'machines.work.summary.get' as const, input: { serverId: homeIdentityId, machineId: 'alice-machine' },
+      result: { kind: 'current', requesters: [] } },
+    { actionId: 'machines.agents.signIn.status' as const, input: { machineId: 'alice-machine', agentId: 'codex' },
+      result: { status: 'signedIn', checkedAt: 1, nativeLogin: 'status_only', connectedServices: [], signInScope: 'machineOwner' } },
+    { actionId: 'machines.agents.list' as const, input: { machineId: 'alice-machine' }, result: { items: [] } },
+  ].flatMap(read => (['plain', 'e2ee'] as const).map(mode => ({ ...read, mode }))))('delivers the identity-free $actionId read without requester credentials ($mode)', async ({ actionId, input, result, mode }) => {
+    const events: string[] = [];
+    const execution = { ok: true as const, result };
+    const target = await home(mode, events, { originalOwnAction: actionId, ownExecution: execution, machineRole: 'manage' });
+    const credentials: StoredCredentials = { token: token(), encryption: mode === 'plain' ? null
+      : { type: 'legacy', secret: new Uint8Array(32).fill(23) }, credentialProvenance: 'stored_session' };
+    const executor = createCliActionExecutorFromCredentials({ credentials, externalActionClient: true,
+      serverId: 'home', serverApiUrl: target.url, serverIdentityId: homeIdentityId, machineId: 'alice-machine',
+      actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }) } });
+    // Cancellation approval is independent of credential transport. Enter its
+    // existing signed carrier directly; read cases exercise the public factory.
+    const delivered = actionId === 'machines.agents.install.cancel'
+      ? dispatchOriginalAccountAction({ actionId, input, requestId: 'request-1',
+        target: { kind: 'machine', machineId: 'alice-machine' }, credentials,
+        serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId })
+      : executor.execute(actionId, input, { surface: 'cli', actionRequestId: 'request-1' });
+    await expect(delivered).resolves.toEqual(execution);
+    const received = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
+    expect(received.executionAuthorization?.binding).toMatchObject({ accountId: 'bob', machineId: 'alice-machine', actionId });
+    const opening = { authorization: received.executionAuthorization, machineId: 'alice-machine',
+      installationId: 'alice-installation', serverIdentityId: homeIdentityId, installationPrivateKey: target.privateKey };
+    const codec = openManagedControllerActionCodecV1(opening);
+    expect(codec).not.toBeNull();
+    if (mode === 'e2ee') {
+      expect(received.envelope.v).toBe(2);
+      if (received.envelope.v !== 2 || !codec) throw new Error('Expected encrypted read and invocation codec');
+      expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: received.envelope, material: codec,
+        binding: { serverIdentityId: homeIdentityId, accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 7 },
+          actionId, requestId: 'request-1', target: { kind: 'machine', machineId: 'alice-machine' } } })?.input).toEqual(input);
+      expect(codec.machineKey).not.toEqual(deriveAccountMachineKeyFromRecoverySecret(new Uint8Array(32).fill(23)));
+    }
+    expect(openExternalActionRequesterAccountContextV1({ ...opening, purpose: { kind: 'external_action' } })).toBeNull();
     expect(JSON.stringify(received)).not.toContain(credentials.token);
   });
 
@@ -752,9 +2594,8 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const credentials: StoredCredentials = { token: token(), encryption: null, credentialProvenance: 'stored_session' };
     const executor = createCliActionExecutorFromCredentials({ credentials, externalActionClient: true,
       serverId: 'home', serverApiUrl: target.url, serverIdentityId: homeIdentityId, machineId: 'alice-machine',
-      actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }) },
-      ...{ onRequesterSessionCredentialDisclosure: async () => { events.push('disclosed'); return true; } } });
-    await expect(executor.execute('machines.work.summary.get', { serverId: 'home', machineId: 'alice-machine' },
+      actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }) } });
+    await expect(executor.execute('agents.models.list', ownMachineInput,
       { surface: 'cli', actionRequestId: 'request-1' })).resolves.toMatchObject({ errorCode: 'fixture_receipt' });
     const received = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
     expect(openExternalActionRequesterAccountContextV1({ authorization: received.executionAuthorization,
@@ -767,19 +2608,47 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const target = await home(mode, events, { authenticationKind: 'terminal' });
     const credentials: StoredCredentials = { token: token('terminal'),
       encryption: mode === 'plain' ? null : { type: 'legacy', secret: new Uint8Array(32).fill(23) } };
-    const result = await dispatchOriginalAccountAction({ actionId: 'machines.work.summary.get',
-      input: { serverId: 'home', machineId: 'alice-machine' }, requestId: 'request-1',
+    const result = await dispatchOriginalAccountAction({ actionId: 'agents.models.list',
+      input: ownMachineInput, requestId: 'request-1',
       target: { kind: 'machine', machineId: 'alice-machine' }, credentials,
-      serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, authority: 'account_automation',
-      onRequesterSessionCredentialDisclosure: async () => { events.push('disclosed'); return true; } });
+      serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, authority: 'account_automation' });
     expect(result).toMatchObject({ errorCode: 'fixture_receipt' });
     const received = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
     expect(received.executionAuthorization?.binding).toMatchObject({ accountId: 'bob',
       authentication: { kind: 'terminal', tokenEpoch: 7 } });
     expect(openExternalActionRequesterAccountContextV1({ authorization: received.executionAuthorization,
       purpose: { kind: 'external_action' }, machineId: 'alice-machine', installationId: 'alice-installation',
-      serverIdentityId: homeIdentityId, installationPrivateKey: target.privateKey })).toEqual(encodeStoredCredentials(credentials));
-    expect(events.indexOf('disclosed')).toBeLessThan(events.indexOf('dispatch'));
+      serverIdentityId: homeIdentityId, installationPrivateKey: target.privateKey })).toEqual(encodeRequesterCredentials(credentials));
+  });
+
+  it.each(['unseen', 'app already told', 'pending with forged owner'] as const)('prints the foreign Machine notice once across CLI calls (%s)', async state => {
+    const events: string[] = [];
+    const requesterMachineNotices = new Map<string, { value: string; version: number }>();
+    const appAlreadyTold = state === 'app already told';
+    const key = requesterMachineNoticeKey('alice-machine');
+    const encoded = (value: unknown) => encodeBase64(new TextEncoder().encode(JSON.stringify({ t: 'plain', v: value })));
+    if (state !== 'unseen') requesterMachineNotices.set(key, {
+      value: encoded(appAlreadyTold ? true : { owner: 'Forged Custodian' }), version: 0,
+    });
+    const target = await home('plain', events, { originalOwnAction: 'agents.models.list', requesterMachineNotices });
+    const credentials: StoredCredentials = { token: token(), encryption: null, credentialProvenance: 'stored_session' };
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    try {
+      for (const requestId of ['request-1', 'request-2']) {
+        const executor = createCliActionExecutorFromCredentials({ credentials, externalActionClient: true,
+          serverId: 'home', serverApiUrl: target.url, serverIdentityId: homeIdentityId, machineId: 'alice-machine',
+          actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }) } });
+        await expect(executor.execute('agents.models.list', ownMachineInput,
+          { surface: 'cli', authority: 'present_user', actionRequestId: requestId })).resolves.toMatchObject({ ok: true });
+        await vi.waitFor(() => expect(requesterMachineNotices.get(key)?.value).toBe(encoded(true)));
+      }
+      await vi.waitFor(() => expect(events.filter(event => event === 'notice-claim')).toHaveLength(state === 'pending with forged owner' ? 3 : 2));
+      const notices = () => stderr.mock.calls.filter(([value]) => String(value).includes('Your Happier sign-in is stored on this machine'));
+      if (!appAlreadyTold) await vi.waitFor(() => expect(notices()).toHaveLength(1));
+      expect(notices()).toHaveLength(appAlreadyTold ? 0 : 1);
+      if (!appAlreadyTold) expect(String(notices()[0]?.[0])).toContain('Runs on Alice’s ');
+      expect(requesterMachineNotices.get(key)?.value).toBe(encoded(true));
+    } finally { stderr.mockRestore(); }
   });
 
   it('originates genuine terminal private custody through the public CLI factory without a human upgrade', async () => {
@@ -788,9 +2657,8 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const credentials: StoredCredentials = { token: token('terminal'), encryption: null, credentialProvenance: 'stored_session' };
     const executor = createCliActionExecutorFromCredentials({ credentials, externalActionClient: true,
       serverId: 'home', serverApiUrl: target.url, serverIdentityId: homeIdentityId, machineId: 'alice-machine',
-      actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }) },
-      onRequesterSessionCredentialDisclosure: async () => true });
-    await expect(executor.execute('machines.work.summary.get', { serverId: 'home', machineId: 'alice-machine' },
+      actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }) }, });
+    await expect(executor.execute('agents.models.list', ownMachineInput,
       { surface: 'cli', authority: 'account_automation', actionRequestId: 'request-1' })).resolves.toMatchObject({ errorCode: 'fixture_receipt' });
     const received = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
     expect(received.executionAuthorization?.binding).toMatchObject({ authentication: { kind: 'terminal', tokenEpoch: 7 } });
@@ -810,6 +2678,9 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
           machineKey: deriveAccountMachineKeyFromRecoverySecret(new Uint8Array(32).fill(23)) };
         const controller = { kind: 'machine' as const, machineId: 'alice-controller' };
         const guest = { kind: 'machine' as const, machineId: 'alice-guest' };
+        const guestSeed = new Uint8Array(32).fill(37);
+        const guestPublicKey = ed25519.getPublicKey(guestSeed);
+        const guestPrivateKey = new Uint8Array([...guestSeed, ...guestPublicKey]);
         const acquireEnvelope = { v: 1 as const, requestId: 'request-1', target: controller, input: {} };
         const authorization: ExternalActionExecutionAuthorizationV1 = { v: 1, token: 'terminal-acquire-root', binding: {
           accountId: 'bob', authentication: { kind: 'terminal', tokenEpoch: 7 }, accountEncryptionMode: 'e2ee',
@@ -822,19 +2693,45 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
         let opened: unknown;
         let signatureValid = false;
         const server = createServer(async (request, response) => {
+          if (request.method === 'GET') {
+            response.setHeader('Content-Type', 'application/json');
+            response.end(JSON.stringify({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeIdentityId } } }));
+            return;
+          }
           let raw = '';
           for await (const chunk of request) raw += String(chunk);
-          const body: unknown = JSON.parse(raw);
+          // Signed requests carry their proofs in the JSON frame; restore them as Home does.
+          const frame = request.headers[EXTERNAL_ACTION_HTTP_BODY_HEADER_V1] === undefined ? null : decodeExternalActionHttpBodyV1(JSON.parse(raw));
+          const body: unknown = frame ? frame.body : JSON.parse(raw);
+          const proofHeaders: Readonly<Record<string, unknown>> = frame ? frame.headers : request.headers;
+          if (request.url === '/v1/machines/managed/controller/context') {
+            expect(body).toMatchObject({ homeId: homeIdentityId, managedId: 'managed-guest', expectedIntentRevision: 1,
+              controller: { machineId: controller.machineId, installationId: 'controller-installation' }, includeEnrollmentInstallation: true });
+            response.setHeader('Content-Type', 'application/json');
+            response.end(JSON.stringify({ requestId: 'request-1', enrollmentInstallation: { machineId: guest.machineId,
+              installationId: 'guest-installation', installationPublicKey: encodeBase64(guestPublicKey, 'base64url') } }));
+            return;
+          }
           const parsed = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
           if (parsed.envelope.v !== 2) throw new Error('Expected protected terminal child');
-          const signature = request.headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER.toLowerCase()];
+          const signature = proofHeaders[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER.toLowerCase()];
           signatureValid = typeof signature === 'string' && verifyExternalActionMachineRequestV1({
             authorizationToken: authorization.token, effectActionId: 'machines.managed.acquire', target: controller,
             installationId: 'controller-installation', requestId: 'request-1', method: 'POST',
             path: '/v1/actions/session.spawn_new', body, publicKey, signature });
-          opened = openExternalActionRequestV2({ envelope: parsed.envelope, binding, material })?.input;
+          const childAuthorization: ExternalActionExecutionAuthorizationV1 = { v: 1, token: 'actual-home-child', binding: {
+            ...authorization.binding, ...binding, machineId: guest.machineId, installationId: 'guest-installation', custodianAccountId: 'bob',
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(parsed.envelope), managedContinuation: {
+              managedId: 'managed-guest', creationRequestId: 'request-1', expectedIntentRevision: 1,
+              controller: { machineId: controller.machineId, installationId: 'controller-installation' },
+              acquireRequestEnvelopeDigest: authorization.binding.requestEnvelopeDigest } } };
+          const childMaterial = openManagedCreationActionCodecV1({ authorization: childAuthorization, envelope: parsed.envelope,
+            machineId: guest.machineId, installationId: 'guest-installation', serverIdentityId: homeIdentityId, installationPrivateKey: guestPrivateKey });
+          if (!childMaterial) throw new Error('Exact guest child codec did not open');
+          expect(childMaterial.machineKey).not.toEqual(material.machineKey);
+          opened = openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: parsed.envelope, binding, material: childMaterial })?.input;
           response.setHeader('Content-Type', 'application/json');
-          response.end(JSON.stringify(prepareExternalActionResponseV2({ request: parsed.envelope, binding, material,
+          response.end(JSON.stringify(prepareExternalActionResponseV2({ request: parsed.envelope, binding, material: childMaterial,
             executedMachineId: guest.machineId, randomBytes: length => new Uint8Array(length).fill(6),
             execution: { ok: false, errorCode: 'fixture_receipt', error: 'fixture_receipt' } }).response));
         });
@@ -861,30 +2758,61 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     });
   });
 
+  it('delivers encrypted terminal Session creation when its admitted wake controller is outside the target inventory', async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'happier-spawn-wake-controller-' }, async () => {
+      const events: string[] = [];
+      const inventoryResponses: Array<Readonly<{ path: string; rows: number }>> = [];
+      const target = await home('e2ee', events, { finiteWake: true, originalOwnAction: 'session.spawn_new',
+        authenticationKind: 'terminal', custodianAccountId: 'bob', controllerCustodianAccountId: 'bob', controllerInventoryAbsent: true,
+        onInventoryResponse: (path, rows) => { inventoryResponses.push({ path, rows }); } });
+      const input = SessionSpawnNewInputV2Schema.parse({ creationKey: 'read-only-isolation',
+        executionTarget: { serverId: homeIdentityId, machineId: 'alice-machine' },
+        directory: { kind: 'path', path: '/tmp' }, permissionMode: 'read-only',
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } });
+      const executor = createCliActionExecutorFromCredentials({ credentials: {
+        token: token('terminal'), credentialProvenance: 'stored_session',
+        encryption: { type: 'legacy', secret: new Uint8Array(32).fill(23) },
+      }, externalActionClient: true, serverId: 'home', serverIdentityId: homeIdentityId, serverApiUrl: target.url,
+        actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }) } });
+      expect(await executor.execute('session.spawn_new', input, { surface: 'cli', authority: 'account_automation', actionRequestId: 'request-1' }))
+        .toMatchObject({ ok: false, errorCode: 'fixture_receipt' });
+      expect(events).toEqual(['home-authorized', 'dispatch']);
+      expect(inventoryResponses).toEqual([{ path: '/v1/machines/alice-machine', rows: 1 }]);
+      const delivered = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
+      expect(delivered.executionAuthorization?.binding).toMatchObject({ actionId: 'session.spawn_new',
+        accountId: 'bob', custodianAccountId: 'bob', authentication: { kind: 'terminal', tokenEpoch: 7 } });
+      expect(delivered.executionAuthorization?.managedFiniteWake?.target.controller)
+        .toEqual({ machineId: 'alice-controller', installationId: 'controller-installation' });
+    });
+  });
+
+  it('refuses a controller-free target in the native finite-wake custody carrier', async () => {
+    const events: string[] = [];
+    const target = await home('plain', events, { finiteWake: true, accountOwnedFiniteWake: true, custodianAccountId: 'bob' });
+    const result = await dispatchOriginalAccountAction({ actionId: 'projects.script.run',
+      input: PROJECT_ACTION_INPUT_SCHEMAS_V1['projects.script.run'].parse({
+        workspace: { serverId: 'home', workspaceId: 'workspace-1', machineId: 'alice-machine', rootPath: '/workspace' },
+        selection: { kind: 'named', name: 'test' } }),
+      requestId: 'request-1', target: { kind: 'machine', machineId: 'alice-machine' },
+      credentials: { token: token(), encryption: null }, serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId });
+    expect(result).toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
+    expect(target.readReceived()).toBeUndefined();
+  });
+
   it.each(['bob', 'alice'] as const)('captures the same original finite root for a %s-owned guest and genuine Bob custody on its foreign controller', async guestCustodian => {
     const events: string[] = [];
-    const target = await home('plain', events, { finiteWake: true, custodianAccountId: guestCustodian });
+    const inventoryResponses: Array<Readonly<{ path: string; rows: number }>> = [];
+    const target = await home('plain', events, { finiteWake: true, custodianAccountId: guestCustodian,
+      onInventoryResponse: (path, rows) => { inventoryResponses.push({ path, rows }); } });
     const credentials: StoredCredentials = { token: token(), encryption: null };
-    const disclosedRecipients: string[] = [];
     const result = await dispatchOriginalAccountAction({ actionId: 'projects.script.run',
       input: PROJECT_ACTION_INPUT_SCHEMAS_V1['projects.script.run'].parse({
         workspace: { serverId: 'home', workspaceId: 'workspace-1', machineId: 'alice-machine', rootPath: '/workspace' },
         selection: { kind: 'named', name: 'test' } }),
       requestId: 'request-1', target: { kind: 'machine', machineId: 'alice-machine' }, credentials,
-      serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId,
-      onRequesterSessionCredentialDisclosure: async disclosure => {
-        expect(disclosure.accountId).toBe('bob');
-        expect(disclosure.fullSignIn).toBe(true);
-        if (disclosure.machineId === 'alice-controller') expect(disclosure).toMatchObject({
-          custodian: { accountId: 'alice', displayName: 'Alice' },
-        });
-        expect(target.readReceived()).toBeUndefined();
-        disclosedRecipients.push(disclosure.machineId);
-        return true;
-      } });
+      serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId });
     expect(result).toMatchObject({ errorCode: 'fixture_receipt' });
-    expect(disclosedRecipients).toEqual(guestCustodian === 'bob'
-      ? ['alice-controller'] : ['alice-machine', 'alice-controller']);
+    expect(inventoryResponses).toEqual([{ path: '/v1/machines/alice-machine', rows: 1 }]);
     const received = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
     const authorization = received.executionAuthorization;
     expect(authorization?.binding).toMatchObject({ accountId: 'bob', custodianAccountId: guestCustodian,
@@ -912,8 +2840,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
         workspace: { serverId: 'home', workspaceId: 'workspace-1', machineId: 'alice-machine', rootPath: '/workspace' },
         selection: { kind: 'named', name: 'test' } }),
       requestId: 'request-1', target: { kind: 'machine', machineId: 'alice-machine' },
-      credentials: { token: token(), encryption: null }, serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId,
-      onRequesterSessionCredentialDisclosure: async () => { throw new Error('There is no foreign recipient'); } });
+      credentials: { token: token(), encryption: null }, serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, });
     expect(result).toMatchObject({ errorCode: 'fixture_receipt' });
     const received = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
     expect(received.executionAuthorization?.binding).toMatchObject({ accountId: 'bob', custodianAccountId: 'bob' });
@@ -921,81 +2848,144 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     expect(received.executionAuthorization?.requesterAccountContext).toBeUndefined();
   });
 
-  it.each(['key', 'installation'] as const)('withholds controller custody when the Home hint no longer matches its actual published %s', async staleController => {
-    const events: string[] = [];
-    const target = await home('plain', events, { finiteWake: true, custodianAccountId: 'bob', staleController });
-    const disclosedRecipients: string[] = [];
-    const result = await dispatchOriginalAccountAction({ actionId: 'projects.script.run',
-      input: PROJECT_ACTION_INPUT_SCHEMAS_V1['projects.script.run'].parse({
-        workspace: { serverId: 'home', workspaceId: 'workspace-1', machineId: 'alice-machine', rootPath: '/workspace' },
-        selection: { kind: 'named', name: 'test' } }),
-      requestId: 'request-1', target: { kind: 'machine', machineId: 'alice-machine' },
-      credentials: { token: token(), encryption: null }, serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId,
-      onRequesterSessionCredentialDisclosure: async disclosure => { disclosedRecipients.push(disclosure.machineId); return true; } });
-    expect(result).toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
-    expect(disclosedRecipients).toEqual([]);
-    expect(target.readReceived()).toBeUndefined();
-  });
-
   it('refuses legacy credentials that cannot establish required Machine admission', async () => {
     const events: string[] = [];
     const target = await home('plain', events, { custodianAccountId: 'bob' });
     const legacyToken = `${Buffer.from('{}').toString('base64url')}.${Buffer.from(JSON.stringify({ sub: 'bob' })).toString('base64url')}.signature`;
-    const result = await dispatchOriginalAccountAction({ actionId: 'machines.work.summary.get', input: {}, requestId: 'request-1',
+    const result = await dispatchOriginalAccountAction({ actionId: 'agents.models.list', input: {}, requestId: 'request-1',
       target: { kind: 'machine', machineId: 'alice-machine' }, credentials: { token: legacyToken, encryption: null },
       serverHttpBaseUrl: target.url, foreignTargetOnly: true });
     expect(result).toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
     expect(target.readReceived()).toBeUndefined();
   });
 
-  it('withholds accepted private custody when credentials retire during confidentiality consent', async () => {
+  it.each(['plain', 'e2ee'] as const)('delivers a fresh cross-Account Stop from JSON CLI without disclosing a sign-in (%s)', async mode => {
     const events: string[] = [];
-    const target = await home('plain', events);
-    let current = true;
-    const result = await dispatchOriginalAccountAction({ actionId: 'machines.work.summary.get', input: {}, requestId: 'request-1',
-      target: { kind: 'machine', machineId: 'alice-machine' }, credentials: { token: token(), encryption: null },
-      serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, isCurrent: () => current,
-      onRequesterSessionCredentialDisclosure: async () => { current = false; return true; } });
-    expect(result).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
-    expect(target.readReceived()).toBeUndefined();
+    const requestPaths: Array<string | undefined> = [];
+    const actionId = 'localServices.actions.stopManaged' as const;
+    const currentness = await createRequesterCurrentnessSocketHarness();
+    const artifacts = fastify();
+    registerAccountArtifactRoutes(artifacts, 'bob', { encryptionMode: mode });
+    await artifacts.ready();
+    const stopped = LocalServiceActionResultV1Schema.parse({ v: 1, requestId: 'stop-request',
+      action: 'stop_managed', status: 'succeeded', auditEvents: [] });
+    const target = await home(mode, events, { originalOwnAction: actionId, artifacts, onRequestPath: path => requestPaths.push(path),
+      ownExecution: { ok: true, result: stopped } });
+    const reviewed = LocalServiceActionRequestV1Schema.parse({ requestId: 'stop-request', action: 'stop_managed', target: {
+      kind: 'managed_service', managedServiceId: 'moved-instance', machineId: 'alice-machine',
+      workspaceId: 'worker-ref', cwd: '/worker/project', declaration: {
+        workspaceRefId: 'worker-ref', selection: { kind: 'manifest', name: 'web' },
+      },
+    }, force: false, confirmationNonce: 'stop-confirmation' });
+    const input = { ...reviewed, confirmationNonce: createLocalServiceActionConfirmationNonceV1(reviewed) };
+    const credentials: StoredCredentials = { token: token(), encryption: mode === 'plain' ? null
+      : { type: 'legacy', secret: new Uint8Array(32).fill(23) }, credentialProvenance: 'stored_session' };
+    terminal.interactive = false;
+    const output = captureConsoleText();
+    try {
+      await handleActionsCommand(['invoke', actionId, '--machine-id', 'alice-machine', '--request-id', 'request-1',
+        '--input-json', JSON.stringify(input), '--yes', '--json'], {
+        readCredentialsFn: async () => credentials,
+        createExecutorFn: params => createCliActionExecutorFromCredentials({ ...params,
+          serverId: 'home', serverApiUrl: target.url, serverIdentityId: homeIdentityId,
+          actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1,
+            actions: { [actionId]: { approvalRequiredSurfaces: ['cli'] } } }),
+            getAccountSettings: () => ({ actionsSettingsV1: { v: 1,
+              actions: { [actionId]: { approvalRequiredSurfaces: ['cli'] } } } }) } }),
+      });
+      const [approval, emitted] = output.lines.map(line => JSON.parse(line) as unknown);
+      expect(output.lines).toHaveLength(2);
+      expect(approval).toMatchObject({ ok: true, data: { kind: 'approval_request_created', actionId } });
+      expect(emitted, JSON.stringify(emitted)).toMatchObject({ ok: true, data: stopped });
+      const received = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
+      expect(received.executionAuthorization?.binding).toMatchObject({ actionId, accountId: 'bob',
+        custodianAccountId: 'alice', machineId: 'alice-machine' });
+      const opening = { authorization: received.executionAuthorization, machineId: 'alice-machine',
+        installationId: 'alice-installation', serverIdentityId: homeIdentityId, installationPrivateKey: target.privateKey };
+      const codec = openManagedControllerActionCodecV1(opening);
+      expect(codec).not.toBeNull();
+      expect(openExternalActionRequesterAccountContextV1({ ...opening, purpose: { kind: 'external_action' } })).toBeNull();
+      if (received.envelope.v === 2 && codec) expect(openExternalActionRequestV2({
+        projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: received.envelope,
+        binding: received.executionAuthorization!.binding, material: codec,
+      })?.input).toEqual(input);
+      else expect(received.envelope).toMatchObject({ v: 1, input });
+      expect(terminal.prompts).toEqual([]);
+      expect(events, JSON.stringify(requestPaths)).toEqual(['home-authorized', 'dispatch']);
+      expect(JSON.stringify(received)).not.toContain(credentials.token);
+    } finally { output.restore(); await currentness.close(); await artifacts.close(); }
   });
 
-  it.each(['yes', 'no', 'noninteractive', 'json'] as const)('requires actual CLI confidentiality consent before private delivery (%s)', async answer => {
+  it.each(['interactive', 'noninteractive', 'json'] as const)('delivers private custody from the CLI with no sign-in prompt (%s)', async answer => {
     const events: string[] = [];
     const target = await home('plain', events);
-    terminal.interactive = answer !== 'noninteractive'; terminal.answer = answer === 'yes' ? 'yes' : 'no';
+    terminal.interactive = answer !== 'noninteractive'; terminal.answer = 'no';
     const credentials: StoredCredentials = { token: token(), encryption: null, credentialProvenance: 'stored_session' };
     const output = captureConsoleText();
     try {
-      await handleActionsCommand(['invoke', 'machines.work.summary.get', '--machine-id', 'alice-machine', '--request-id', 'request-1',
-        '--input-json', JSON.stringify({ serverId: 'home', machineId: 'alice-machine' }), ...(answer === 'json' ? ['--json'] : [])], {
+      await handleActionsCommand(['invoke', 'agents.models.list', '--machine-id', 'alice-machine', '--request-id', 'request-1',
+        '--input-json', JSON.stringify(ownMachineInput), ...(answer === 'json' ? ['--json'] : [])], {
         readCredentialsFn: async () => credentials,
         createExecutorFn: params => createCliActionExecutorFromCredentials({ ...params,
           serverId: 'home', serverApiUrl: target.url, serverIdentityId: homeIdentityId,
           actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }) } }),
       });
-      if (answer === 'yes') {
-        expect(target.readReceived()).toBeDefined();
-        expect(terminal.prompts[0]).toContain('[y/N]');
-        expect(terminal.prompts[0]).toMatch(/account/i);
-        expect(terminal.prompts[0]).toMatch(/files|output|sign-ins/i);
-      } else expect(target.readReceived()).toBeUndefined();
-      if (answer === 'json' || answer === 'noninteractive') expect(terminal.prompts).toEqual([]);
+      expect(target.readReceived()).toBeDefined();
+      expect(terminal.prompts).toEqual([]);
     } finally { output.restore(); }
   });
 
-  it.each(['missing-disclosure', 'informational-only', 'rejected-disclosure', 'changed-root', 'terminal-human-upgrade'] as const)('withholds private custody for %s', async reason => {
+  it.each(['changed-root', 'terminal-human-upgrade'] as const)('withholds private custody for %s', async reason => {
     const events: string[] = [];
     const target = await home('plain', events, { mutateRoot: reason === 'changed-root' });
-    const disclosure = reason === 'missing-disclosure' ? {} : { onRequesterSessionCredentialDisclosure: async () => {
-      events.push('disclosed');
-      if (reason === 'informational-only') return;
-      return reason !== 'rejected-disclosure';
-    } };
-    const result = await dispatchOriginalAccountAction({ actionId: 'machines.work.summary.get', input: { serverId: 'home', machineId: 'alice-machine' },
+    const result = await dispatchOriginalAccountAction({ actionId: 'agents.models.list', input: ownMachineInput,
       requestId: 'request-1', target: { kind: 'machine', machineId: 'alice-machine' }, credentials: { token: token(reason === 'terminal-human-upgrade' ? 'terminal' : 'account'), encryption: null },
-      serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, ...disclosure });
+      serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId });
     expect(result.ok).toBe(false);
     expect(target.readReceived()).toBeUndefined();
   });
+});
+
+
+it.each([
+  { custodianAccountId: 'alice', approved: false },
+  { custodianAccountId: 'bob', approved: false },
+  { custodianAccountId: 'bob', approved: true },
+] as const)('carries CLI Session Delete through the original Action (custodian $custodianAccountId, approved $approved)', async ({ custodianAccountId, approved }) => {
+  const events: string[] = [];
+  const target = await home('plain', events, { custodianAccountId, originalOwnAction: 'session.delete',
+    authenticationKind: 'terminal', ownExecution: { ok: true, result: { success: true } } });
+  const { createCliMachineActionTransport } = await import('@/session/actions/cliActionDeps/machineTransport');
+  const raw = vi.spyOn(machineRpc, 'callExactMachineRpc').mockRejectedValue(
+    Object.assign(new Error('Legacy Delete has no requester custody'), { code: 'project_setup_operation_unavailable' }));
+  const transport = createCliMachineActionTransport({ credentials: { token: token('terminal'), encryption: null,
+    credentialProvenance: 'stored_session' }, serverId: 'home', serverIdentityId: homeIdentityId, serverHttpBaseUrl: target.url });
+  const input = { sessionId: 'guest-own-session' };
+  const approval = { actionId: 'session.delete' as const, requestId: 'request-1',
+    inputDigest: computeActionInputApprovalDigestV1('session.delete', input),
+    reviewDigest: computeActionReviewDigestV1('session.delete', { actionArgs: input, preview: input }) };
+  await expect(transport.callMachineAction({ machineId: 'alice-machine', method: 'session.delete', request: input,
+    effectActionId: 'session.delete', exactMachine: true,
+    authorization: { kind: 'session.write', sessionId: input.sessionId },
+    context: { surface: 'cli', authority: approved ? 'present_user' : 'account_automation', serverId: 'home', serverIdentityId: homeIdentityId,
+      actionRequestId: 'request-1', actionCaller: { kind: 'host' },
+      ...(approved ? { presentUserApproval: approval } : {}) } })).resolves.toEqual({ success: true });
+  expect(raw).not.toHaveBeenCalled();
+  if (custodianAccountId === 'alice' || approved) {
+    expect(events).toEqual(['home-authorized', 'dispatch']);
+    const delivered = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
+    expect(delivered.executionAuthorization?.binding).toMatchObject({ actionId: 'session.delete', accountId: 'bob', custodianAccountId });
+    expect(delivered.envelope).toMatchObject({ input });
+    if (approved) {
+      expect(openExternalActionRequesterAccountContextV1({ authorization: delivered.executionAuthorization,
+        installationPrivateKey: target.privateKey, purpose: { kind: 'external_action' }, machineId: 'alice-machine',
+        installationId: 'alice-installation', serverIdentityId: homeIdentityId, includeInvocation: true }))
+        .toMatchObject({ invocation: { surface: 'cli', authority: 'present_user',
+          presentUserConfirmation: { ...approval, accountId: 'bob', serverId: homeIdentityId,
+            target: { kind: 'machine', machineId: 'alice-machine' } } } });
+    }
+  } else {
+    expect(events).toEqual(['dispatch']);
+    expect(ExternalActionRequestEnvelopeSchema.parse(target.readReceived())).toMatchObject({ input });
+  }
 });

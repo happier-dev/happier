@@ -1,4 +1,5 @@
-import type { AuthEntryActionV1, AuthEntryProjectionV1, FeaturesResponse } from '@happier-dev/protocol';
+import type { AuthEntryActionV1, AuthEntryProjectionV1} from '@happier-dev/protocol/auth/entry';
+import type { FeaturesResponse } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import {
     projectAuthenticationMethodCatalog,
     projectAuthenticationMethodCatalogFromAuthEntry,
@@ -36,6 +37,10 @@ export type HomeAuthenticationExecution =
 
 function isEmailPasswordEntryAction(value: string): value is EmailPasswordEntryAction {
     return value === 'login' || value === 'provision' || value === 'connect';
+}
+
+export function isNativeAuthenticationMethodId(id: string): id is 'key_challenge' | 'email_password' | 'mtls' {
+    return id === 'key_challenge' || id === 'email_password' || id === 'mtls';
 }
 
 /**
@@ -117,8 +122,6 @@ export type AuthenticationMethodCapabilities = Readonly<{
     usesStructuredMethods: boolean;
     legacyEnabledSignupMethodIds: readonly string[];
     legacyEnabledLoginMethodIds: readonly string[];
-    anonymousProvisionAvailable: boolean;
-    keyChallengeV2Available: boolean;
     keyedProvisionProviderIds: readonly string[];
     configuredKeyedProvisionProviderIds: readonly string[];
     keylessLoginMethodIds: readonly string[];
@@ -160,13 +163,13 @@ export function projectAuthEntryMethodCapabilities(
         }];
     });
     const keyedProvisionProviderIds = uniqueProviderIds(authenticationActions.flatMap(({ method, action }) => (
-        method.id !== 'key_challenge' && method.id !== 'mtls' && method.id !== 'email_password'
+        !isNativeAuthenticationMethodId(method.id)
         && action.id === 'provision' && (action.mode === 'keyed' || action.mode === 'either')
             ? [method.id]
             : []
     )));
     const keylessLoginMethodIds = uniqueProviderIds(authenticationActions.flatMap(({ method, action }) => (
-        method.id !== 'key_challenge' && method.id !== 'email_password'
+        (!isNativeAuthenticationMethodId(method.id) || method.id === 'mtls')
         && action.id === 'login' && (action.mode === 'keyless' || action.mode === 'either')
             ? [method.id]
             : []
@@ -176,10 +179,6 @@ export function projectAuthEntryMethodCapabilities(
         usesStructuredMethods: true,
         legacyEnabledSignupMethodIds: [],
         legacyEnabledLoginMethodIds: [],
-        anonymousProvisionAvailable: authenticationActions.some(({ method, action }) => (
-            method.id === 'key_challenge' && action.id === 'provision'
-        )),
-        keyChallengeV2Available: false,
         keyedProvisionProviderIds,
         configuredKeyedProvisionProviderIds: keyedProvisionProviderIds,
         keylessLoginMethodIds,
@@ -211,14 +210,14 @@ export function projectAuthenticationMethodCapabilities(
 
     const keyedProvisionProviderIds = usesStructuredMethods
         ? uniqueProviderIds(catalog.methods
-            .filter((method) => method.id !== 'key_challenge' && method.id !== 'mtls' && method.id !== 'email_password'
+            .filter((method) => !isNativeAuthenticationMethodId(method.id)
                 && method.enabledActions.some((action) => action.id === 'provision' && (action.mode === 'keyed' || action.mode === 'either')))
             .map((method) => method.id))
         : legacyEnabledSignupMethodIds.filter((id) => id !== 'anonymous');
 
     const keylessLoginMethodIds = usesStructuredMethods
         ? uniqueProviderIds(catalog.methods
-            .filter((method) => method.id !== 'key_challenge' && method.id !== 'email_password'
+            .filter((method) => (!isNativeAuthenticationMethodId(method.id) || method.id === 'mtls')
                 && method.enabledActions.some((action) => action.id === 'login' && (action.mode === 'keyless' || action.mode === 'either')))
             .map((method) => method.id))
         : legacyEnabledLoginMethodIds.filter((id) => id !== 'key_challenge');
@@ -232,8 +231,7 @@ export function projectAuthenticationMethodCapabilities(
         : keylessLoginMethodIds.filter((id) => id !== 'mtls' && oauthProviders[id]?.configured === true);
     const authenticationActions = catalog.methods.flatMap((method): HomeAuthenticationAction[] => {
         const methodId = normalizeAuthenticationProviderId(method.id);
-        const isNativeMethod = methodId === 'key_challenge' || methodId === 'mtls' || methodId === 'email_password';
-        if (!usesStructuredMethods && !isNativeMethod && oauthProviders[methodId]?.configured !== true) return [];
+        if (!usesStructuredMethods && !isNativeAuthenticationMethodId(methodId) && oauthProviders[methodId]?.configured !== true) return [];
         return method.enabledActions.flatMap((action): HomeAuthenticationAction[] => {
             const execution = projectAuthenticationExecution(method, action);
             return execution ? [{ method, action, execution }] : [];
@@ -245,11 +243,6 @@ export function projectAuthenticationMethodCapabilities(
         usesStructuredMethods,
         legacyEnabledSignupMethodIds,
         legacyEnabledLoginMethodIds,
-        anonymousProvisionAvailable: usesStructuredMethods
-            ? catalog.methods.some((method) => method.id === 'key_challenge'
-                && method.enabledActions.some((action) => action.id === 'provision' && (action.mode === 'keyed' || action.mode === 'either')))
-            : legacyEnabledSignupMethodIds.includes('anonymous'),
-        keyChallengeV2Available: features?.capabilities?.auth?.keyChallenge?.v2 === true,
         keyedProvisionProviderIds,
         configuredKeyedProvisionProviderIds,
         keylessLoginMethodIds,

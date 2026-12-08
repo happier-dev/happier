@@ -63,6 +63,27 @@ describe('the detail tab plan (r0.42)', () => {
     });
   });
 
+  it.each([
+    ['Sentry', 'events'],
+    ['PostHog', 'posthog/occurrences'],
+  ])('reserves Session and the count slot for %s before facts arrive', (_provider, factId) => {
+    const input = {
+      workflowSubject: 'errorIssue',
+      entryTabs: [shared('overview'), { kind: 'source', id: 'occurrences', title: 'Occurrences', summaryFact: factId }],
+      fixPullRequest: null,
+    } as const;
+    const reading = planTriageDetailTabsV1(input);
+    const settled = planTriageDetailTabsV1({ ...input, entryFacts: [
+      { id: factId, importance: 'primary', value: { kind: 'number', format: 'compact', value: 1800 } },
+    ] });
+    expect(reading).toMatchObject({ sessionTab: true, tabs: [
+      { frameId: 'overview' }, { frameId: 'source:occurrences', reserveCount: true },
+    ] });
+    expect(settled).toMatchObject({ sessionTab: true, tabs: [
+      { frameId: 'overview' }, { frameId: 'source:occurrences', reserveCount: true, summary: { value: 1800 } },
+    ] });
+  });
+
   it('always opens on Overview, which hosts the agent step even when the source has no overview panel', () => {
     const plan = planTriageDetailTabsV1({
       workflowSubject: 'pullRequest',
@@ -78,6 +99,16 @@ describe('the tab summaries (Files 17, Checks 2 failing)', () => {
   const summaries = (plan: ReturnType<typeof planTriageDetailTabsV1>) => (plan.kind === 'whole'
     ? []
     : plan.tabs.map((tab) => [tab.id, tab.summary ?? null]));
+
+  it('leaves a pull request\'s own checks outcome to its header\'s Checks cell, so the page says it once', () => {
+    const plan = planTriageDetailTabsV1({
+      workflowSubject: 'pullRequest',
+      entryTabs: [shared('overview'), { kind: 'shared', id: 'checks', summaryFact: 'example/checks' }],
+      entryFacts: [failing],
+      fixPullRequest: null,
+    });
+    expect(summaries(plan)).toEqual([['overview', null], ['checks', null]]);
+  });
 
   it('reads the fact each declaring source named, from that source\'s own entry', () => {
     const plan = planTriageDetailTabsV1({

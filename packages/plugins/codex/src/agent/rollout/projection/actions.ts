@@ -7,10 +7,12 @@ import {
     readCodexMcpToolSource,
     type CodexRolloutToolSource,
 } from './mcpToolSource.js';
+import { readProviderUserMessageContent } from '../../runtime/appServer/wire/fields.js';
+import type { CodexProjectedRolloutEvent } from './messages.js';
 
 export type CodexRolloutAction =
     | { type: 'codex-session-id'; id: string }
-    | { type: 'user-text'; text: string }
+    | Extract<CodexProjectedRolloutEvent, { type: 'user-text' }>
     | { type: 'assistant-text'; text: string }
     | { type: 'tool-call'; callId: string; name: string; input: unknown; source?: CodexRolloutToolSource }
     | { type: 'tool-result'; callId: string; output: unknown; isError?: boolean }
@@ -19,8 +21,6 @@ export type CodexRolloutAction =
     | { type: 'subagent-spawn'; threadId: string; prompt: string | null; nickname: string | null; role: string | null }
     | { type: 'subagent-complete'; threadId: string; status: 'completed' | 'interrupted'; summaryText: string | null }
     | { type: 'debug'; message: string; value?: unknown };
-
-type RolloutEnvelope = { timestamp?: string; type?: string; payload?: unknown };
 
 /**
  * Rollout envelopes the pinned recorder durably writes that carry no
@@ -134,6 +134,53 @@ export type CodexRolloutRecordProjection = Readonly<{
     actions: CodexRolloutAction[];
 }>;
 
+/**
+ * Older rollouts omit the response item's compaction metadata. Use the
+ * `compacted.payload.message` checkpoint to associate the summary with its
+ * nearest preceding content row, across content-free events.
+ */
+export function createCodexRolloutCompactionFilter() {
+    let compactionMessage: string | null = null;
+    const classify = (event: unknown) => {
+        const envelope = asRecord(event);
+        const payload = asRecord(envelope?.payload);
+        if (envelope?.type === 'compacted') {
+            return { kind: 'compacted' as const, text: readNonEmptyString(payload?.message) };
+        }
+        if (envelope?.type === 'response_item' && payload?.type === 'message') {
+            return payload.role === 'assistant'
+                ? { kind: 'assistant' as const, text: readCodexMessageContentText(payload.content) }
+                : { kind: 'boundary' as const, text: null };
+        }
+        const projected = projectCodexRolloutRecord(event, { debug: false });
+        return projected.disposition === 'unsupported' || projected.actions.length > 0
+            ? { kind: 'boundary' as const, text: null }
+            : null;
+    };
+    return {
+        /** Stop forward lookahead at the first content boundary or marker. */
+        observeFollowingRecord(event: unknown): boolean {
+            const classified = classify(event);
+            if (!classified) return false;
+            compactionMessage = classified.kind === 'compacted' ? classified.text : null;
+            return true;
+        },
+        /** Consume native records in reverse chronological order. */
+        isInternalInReverse(event: unknown): boolean {
+            const classified = classify(event);
+            if (!classified) return false;
+            if (classified.kind === 'compacted') {
+                compactionMessage = classified.text;
+                return false;
+            }
+            const internal = classified.kind === 'assistant' && classified.text !== null
+                && compactionMessage !== null && compactionMessage.endsWith(classified.text);
+            compactionMessage = null;
+            return internal;
+        },
+    };
+}
+
 function asRecord(value: unknown): Record<string, unknown> | null {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
     return value as Record<string, unknown>;
@@ -157,6 +204,32 @@ function readCodexMessageContentText(content: unknown): string | null {
     }
 
     return parts.length > 0 ? parts.join('\n') : null;
+}
+
+function readCodexRolloutUserMedia(content: unknown): ReturnType<typeof readProviderUserMessageContent> {
+    if (!Array.isArray(content) || !content.some(entry => {
+        const type = asRecord(entry)?.type;
+        return type === 'input_image' || type === 'input_audio';
+    })) return null;
+
+    // The recorder writes Responses API content while thread/items/list uses UserInput.
+    // Translate the carrier and share the native history display and retention rules.
+    const parts = content.flatMap((entry): Record<string, string>[] => {
+        const part = asRecord(entry);
+        if (!part) return [];
+        if (part.type === 'input_image') {
+            const image = { type: 'image', ...(typeof part.detail === 'string' ? { detail: part.detail } : {}) };
+            if (typeof part.image_url === 'string') return [{ ...image, url: part.image_url }];
+            if (typeof part.file_id === 'string') return [{ ...image, fileId: part.file_id }];
+            return [];
+        }
+        if (part.type === 'input_audio' && typeof part.audio_url === 'string') {
+            return [{ type: 'audio', url: part.audio_url }];
+        }
+        const text = readNonEmptyString(part.text);
+        return text ? [{ type: 'text', text }] : [];
+    });
+    return readProviderUserMessageContent({ item: { content: parts } });
 }
 
 function shouldFilterHarnessBlob(text: string): boolean {
@@ -270,7 +343,7 @@ export function projectCodexRolloutRecord(
     event: unknown,
     opts: { debug: boolean; localControl?: boolean },
 ): CodexRolloutRecordProjection {
-    const env = asRecord(event) as RolloutEnvelope | null;
+    const env = asRecord(event);
     if (!env || typeof env.type !== 'string') {
         return { disposition: 'unsupported', actions: [] };
     }
@@ -386,30 +459,37 @@ export function projectCodexRolloutRecord(
         };
     }
 
-    if (CODEX_KNOWN_NON_TRANSCRIPT_RESPONSE_ITEM_TYPES.has(payloadType)) {
+    // The native writer tags compaction output on the envelope before writing the checkpoint.
+    if (asRecord(env.metadata)?.compaction_output === true ||
+        CODEX_KNOWN_NON_TRANSCRIPT_RESPONSE_ITEM_TYPES.has(payloadType)) {
         return { disposition: 'known', actions: [] };
     }
 
     if (payloadType === 'message') {
         const role = typeof payload.role === 'string' ? String(payload.role) : '';
         const content = readCodexMessageContentText(payload.content);
+        if (role === 'user') {
+            if (content) {
+                const notification = parseSubagentNotification(content);
+                if (notification) return { disposition: 'known', actions: [notification] };
+                if (shouldFilterHarnessBlob(content)) return { disposition: 'known', actions: [] };
+            }
+            const media = readCodexRolloutUserMedia(payload.content);
+            if (media) return { disposition: 'known', actions: [{ type: 'user-text', ...media }] };
+            return content
+                ? { disposition: 'known', actions: [{ type: 'user-text', text: content }] }
+                : { disposition: 'unsupported', actions: [] };
+        }
         if (!content) return { disposition: 'unsupported', actions: [] };
 
-        if (role === 'developer') {
+        if (role === 'developer' || role === 'system') {
             return {
                 disposition: 'known',
-                actions: opts.debug ? [{ type: 'debug', message: 'developer message', value: payload }] : [],
+                actions: opts.debug ? [{ type: 'debug', message: `${role} message`, value: payload }] : [],
             };
         }
 
-        if (role === 'user') {
-            const notification = parseSubagentNotification(content);
-            if (notification) return { disposition: 'known', actions: [notification] };
-            if (shouldFilterHarnessBlob(content)) return { disposition: 'known', actions: [] };
-            return { disposition: 'known', actions: [{ type: 'user-text', text: content }] };
-        }
-
-        // Default: assistant/agent output.
+        if (role !== 'assistant') return { disposition: 'unsupported', actions: [] };
         return { disposition: 'known', actions: [{ type: 'assistant-text', text: content }] };
     }
 

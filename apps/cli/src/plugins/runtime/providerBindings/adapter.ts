@@ -1,13 +1,8 @@
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { z } from 'zod/mini';
-import { AgentProviderBindingMaterializationV1Schema } from '@happier-dev/protocol/providers/materialization/v1';
+import { AgentProviderBindingMaterializationV1Schema, AgentProviderBindingResolvedFactsV1Schema, AgentProviderBindingPrepareInputV1Schema, AgentProviderBindingPreparedV1Schema } from '@happier-dev/protocol/providers/materialization/v1';
 import { AgentProviderRequirementsV1Schema } from '@happier-dev/protocol/providers/compatibility/v1';
-import { ProviderAdapterBindingKeyV1Schema } from '@happier-dev/protocol/providers/sessions/adapterBindingKeyV1';
 import { ProviderCredentialTransportV1Schema } from '@happier-dev/protocol/providers/credentials/v1';
-import { ProviderWireProtocolSchema } from '@happier-dev/protocol/providers/capabilities/v1';
-import { ProviderAgentTargetKeySchema, ProviderConnectionIdSchema, ProviderContributionKeySchema, ProviderLocalIdSchema } from '@happier-dev/protocol/providers/ids';
-import { ProviderEndpointUrlSyntaxSchema } from '@happier-dev/protocol/providers/endpoint-url';
-import { ProviderClaudeHelperModelsV1Schema } from '@happier-dev/protocol/providers/connections/v1';
-import { ProviderModelDescriptorV1Schema } from '@happier-dev/protocol/models/descriptor';
 import type { AgentProviderBindingMaterializationV1, AgentProviderRequirementsV1 } from '@happier-dev/protocol';
 import type {
     AgentProviderBindingAdapter,
@@ -15,62 +10,21 @@ import type {
     AgentProviderBindingPrepared,
     AgentProviderBindingResolvedFacts,
 } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { ConnectedServiceStateSharingDescriptor } from '@/agent/catalog/types';
 
 import { isAgentRuntimeGenerationCurrent } from '../lifecycle/contributions/agentGenerationCurrentness';
 import type { PluginRuntimeRegistryLease } from '../reload/controller';
 
-const MaterializationKindSchema = z.enum(['spawnEnv', 'engineConfig', 'configFile']);
-
-const ProviderBindingKeySchema = z.string().check(z.trim(), z.minLength(1), z.maxLength(512));
-
-const PrepareInputBaseSchema = z.strictObject({
-    v: z.literal(1),
-    agentTargetKey: ProviderAgentTargetKeySchema,
-    model: z.optional(ProviderModelDescriptorV1Schema),
-    claudeHelperModels: z.optional(ProviderClaudeHelperModelsV1Schema),
-    reservedBindingCandidate: z.optional(z.strictObject({
-        contributionKey: ProviderContributionKeySchema,
-        endpointTemplateId: ProviderLocalIdSchema,
-        protocol: ProviderWireProtocolSchema,
-        normalizedUrl: ProviderEndpointUrlSyntaxSchema,
-    })),
-});
-
-const PrepareInputSchema = z.union([
-    z.extend(PrepareInputBaseSchema, { bindingKey: ProviderBindingKeySchema }),
-    z.extend(PrepareInputBaseSchema, { connectionId: ProviderConnectionIdSchema }),
-]);
-
-const PreparedSchema = z.strictObject({
-    v: z.literal(1),
-    materialization: MaterializationKindSchema,
-    adapterBindingKey: z.optional(ProviderAdapterBindingKeyV1Schema),
-});
-
-const ResolvedSelectionBaseSchema = z.strictObject({
-    model: ProviderModelDescriptorV1Schema,
-});
-
-const ResolvedSelectionSchema = z.union([
-    z.extend(ResolvedSelectionBaseSchema, { bindingKey: ProviderBindingKeySchema }),
-    z.extend(ResolvedSelectionBaseSchema, { connectionId: ProviderConnectionIdSchema }),
-]);
-
-const ResolvedFactsSchema = z.strictObject({
-    v: z.literal(1),
-    agentTargetKey: ProviderAgentTargetKeySchema,
-    selection: ResolvedSelectionSchema,
-    contributionKey: z.nullable(ProviderContributionKeySchema),
-    endpoint: z.strictObject({
-        endpointTemplateId: ProviderLocalIdSchema,
-        normalizedUrl: ProviderEndpointUrlSyntaxSchema,
-        protocol: ProviderWireProtocolSchema,
-        publicHeaders: z.record(z.string(), z.string()),
-    }),
-    runtimeCredentialTransport: z.nullable(ProviderCredentialTransportV1Schema),
-    claudeHelperModels: z.optional(ProviderClaudeHelperModelsV1Schema),
-    compatibilityFingerprint: z.string().check(z.minLength(1), z.maxLength(512)),
-});
+/** Read native layout from the same admitted registration as the binding adapter. */
+export function readLeasedAgentProviderNativeHome(params: Readonly<{
+    lease: Pick<PluginRuntimeRegistryLease, 'registry'>;
+    agentId: string;
+}>): Readonly<{ descriptor: ConnectedServiceStateSharingDescriptor }> | undefined {
+    const descriptor = params.lease.registry.agentRuntimesByAgentId.get(params.agentId)?.connectedAccountLaunch?.stateSharingDescriptor;
+    return descriptor?.nativeHome
+        ? { descriptor: { ...descriptor, providerId: params.agentId } }
+        : undefined;
+}
 
 function deepFreeze<T>(value: T, seen = new Set<object>()): T {
     if (typeof value !== 'object' || value === null || seen.has(value)) return value;
@@ -85,23 +39,15 @@ function isThenable(value: unknown): value is PromiseLike<unknown> {
     return typeof value === 'object' && value !== null && typeof (value as Readonly<{ then?: unknown }>).then === 'function';
 }
 
-function normalizedEnvName(value: string): string {
-    return value.toUpperCase();
-}
-
 function assertExactOwnedEnvKeys(
     materialization: AgentProviderBindingMaterializationV1,
     authIsolation: AgentProviderRequirementsV1['authIsolation'],
 ): void {
-    const required = authIsolation.ownedEnvKeys.map(normalizedEnvName);
-    const optional = (authIsolation.optionalOwnedEnvKeys ?? []).map(normalizedEnvName);
-    const declared = new Set([...required, ...optional]);
-    const actual = materialization.env.map((entry) => normalizedEnvName(entry.name));
-    const emitted = new Set(actual);
-    if (declared.size !== required.length + optional.length
-        || emitted.size !== actual.length
-        || required.some((key) => !emitted.has(key))
-        || actual.some((key) => !declared.has(key))) {
+    const required = authIsolation.ownedEnvKeys;
+    const declared = new Set([...required, ...(authIsolation.optionalOwnedEnvKeys ?? [])]);
+    const emitted = new Set(materialization.env.map((entry) => entry.name));
+    if (required.some((key) => !emitted.has(key))
+        || materialization.env.some(({ name }) => !declared.has(name))) {
         throw new Error('Agent provider binding materialization must cover required owned environment keys and only declared optional keys');
     }
 }
@@ -111,7 +57,7 @@ function transportsEqual(left: unknown, right: unknown): boolean {
         === JSON.stringify(ProviderCredentialTransportV1Schema.parse(right));
 }
 
-function renderCredential(value: string, transport: z.infer<typeof ProviderCredentialTransportV1Schema>): string {
+function renderCredential(value: string, transport: Pick<z.infer<typeof ProviderCredentialTransportV1Schema>, 'destination'>): string {
     const format = transport.destination.format;
     if (format === 'raw') return value;
     if (format === 'bearer') return `Bearer ${value}`;
@@ -168,8 +114,14 @@ function assertSecretFreeConfigAndFiles(
     credential: AgentProviderBindingCredential,
 ): void {
     if (credential.kind !== 'apiKey' || materialization.kind === 'spawnEnv') return;
-    const rendered = renderCredential(credential.value, ProviderCredentialTransportV1Schema.parse(credential.transport));
+    const transport = ProviderCredentialTransportV1Schema.parse(credential.transport);
+    const rendered = renderCredential(credential.value, transport);
     const sensitiveValues = new Set([credential.value, rendered]);
+    for (const companion of credential.additionalCredentials ?? []) {
+        sensitiveValues.add(companion.value);
+        const declaration = transport.additionalCredentials?.find(row => row.slotId === companion.slotId);
+        if (declaration) sensitiveValues.add(renderCredential(companion.value, declaration));
+    }
     const content = materialization.kind === 'engineConfig'
         ? materialization.engineConfig
         : materialization.files;
@@ -230,10 +182,10 @@ export function prepareLeasedAgentProviderBinding(params: Readonly<{
 }>): AgentProviderBindingPrepared {
     const resolved = readLeasedAgentProviderBindingAdapter(params);
     if (!resolved) throw new Error(`Agent '${params.agentId}' has no provider-binding adapter`);
-    const input = deepFreeze(PrepareInputSchema.parse(params.input));
+    const input = deepFreeze(AgentProviderBindingPrepareInputV1Schema.parse(params.input));
     const rawPrepared = resolved.adapter.prepare(input);
     if (isThenable(rawPrepared)) throw new Error('Agent provider binding preparation must be synchronous');
-    const prepared = deepFreeze(PreparedSchema.parse(rawPrepared));
+    const prepared = deepFreeze(AgentProviderBindingPreparedV1Schema.parse(rawPrepared));
     if (prepared.materialization !== resolved.support.materialization) {
         throw new Error('Agent provider binding prepared materialization does not match static agent support');
     }
@@ -266,14 +218,17 @@ export async function materializeCapturedAgentProviderBinding(params: Readonly<{
     credential: AgentProviderBindingCredential;
 }>): Promise<AgentProviderBindingMaterializationV1> {
     const resolved = params.resolved;
-    const binding = deepFreeze(ResolvedFactsSchema.parse(params.binding));
-    const prepared = deepFreeze(PreparedSchema.parse(params.prepared));
+    const binding = deepFreeze(AgentProviderBindingResolvedFactsV1Schema.parse(params.binding));
+    const prepared = deepFreeze(AgentProviderBindingPreparedV1Schema.parse(params.prepared));
     const credential = deepFreeze(params.credential.kind === 'none'
         ? { kind: 'none' as const }
         : {
             kind: 'apiKey' as const,
             transport: ProviderCredentialTransportV1Schema.parse(params.credential.transport),
             value: params.credential.value,
+            ...(params.credential.additionalCredentials ? {
+                additionalCredentials: params.credential.additionalCredentials.map(({ slotId, value }) => ({ slotId, value })),
+            } : {}),
         });
     if (prepared.materialization !== resolved.support.materialization) {
         throw new Error('Agent provider binding materialization does not match static agent support');
@@ -285,8 +240,10 @@ export async function materializeCapturedAgentProviderBinding(params: Readonly<{
     let raw: unknown;
     try {
         raw = await resolved.adapter.materialize(deepFreeze({ v: 1 as const, binding, prepared, credential }));
-    } catch {
-        throw new Error('Agent provider binding materialization failed');
+    } catch (cause) {
+        throw Object.assign(new Error('Agent provider binding materialization failed', { cause }), {
+            failureCause: projectActionFailureCauseV1(cause),
+        });
     }
     if (!resolved.isCurrent()) {
         // The generation retired while materialization was in flight: drop the

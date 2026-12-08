@@ -1,15 +1,28 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
+import { createActionExecutor } from '@happier-dev/protocol/actions';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
+import { MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
+import { buildWorkflowActionContext } from './workflowActionContext';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { sealSessionStoredContent, type SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
 import type { DiscussionProducerV1 } from '@happier-dev/protocol/discussions/content';
-import type { WorkflowCoordinatorInvocation } from './coordinator';
+import { createWorkflowCoordinator, WorkflowRuntimeInterruption, workflowInvocationKey, type WorkflowCoordinatorInvocation } from './coordinator';
+import { createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.testkit';
 import { deriveWorkflowDiscussionReplyLocalIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
+import { readWorkflowDiscussionContextV1 } from '@happier-dev/protocol/workflows/workflowDiscussionContextV1';
+import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
 import { createProductionWorkflowDiscussionContextReader, resolveWorkflowDiscussionOrigin } from './workflowDiscussion';
 
-vi.mock('axios', () => ({ default: { request: vi.fn(), get: vi.fn() } }));
+vi.mock('axios', async importOriginal => {
+  const actual = await importOriginal<typeof import('axios')>();
+  return { ...actual, default: { ...actual.default, request: vi.fn(), get: vi.fn() } };
+});
 const discussion = { serverId: 'server-1', discussionId: 'discussion-1' };
 const origin = { discussion, messageId: 'question', throughSeq: 2 };
 const serverHttpBaseUrl = 'https://workflow-discussion.test';
@@ -19,7 +32,7 @@ const features = FeaturesResponseSchema.parse({ features: { sessions: { enabled:
 async function fixture(mode: 'plain' | 'e2ee') {
   const credentials = { token: 'token', encryption: mode === 'plain' ? null
     : { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) } };
-  const key = await createResourceDataKey({ credentials, mode });
+  const key = await createResourceDataKey({ suite: 'legacy', purpose: 'discussion', credentials, mode });
   const crypto: SessionStoredContentCryptoContext = key.mode === 'plain' ? { mode: 'plain', ctx: null }
     : { mode: 'e2ee', ctx: { encryptionKey: key.dataKey, encryptionVariant: 'dataKey' } };
   let latest = 3;
@@ -66,6 +79,47 @@ async function fixture(mode: 'plain' | 'e2ee') {
     revokeAfterFirstPage: () => { revokeAfterFirstPage = true; } };
 }
 
+async function contextCoordinatorFixture(sessionContext: Parameters<typeof createWorkflowCoordinator>[0]['sessionContext'],
+  discussionAction?: Parameters<typeof createActionExecutor>[0]['discussionAction']) {
+  const actionBinding = discussionAction !== undefined;
+  const store = createInMemoryWorkflowCoordinatorStore();
+  const runId = 'discussion-read-recovery';
+  await store.ensureIntent({ key: workflowInvocationKey({ runId, blockId: '$root', scope: [], attempt: 0 }),
+    recordId: 'root', runId, blockId: '$root', blockKind: 'root', path: { blockId: '$root', scope: [] },
+    attempt: 0, acceptedAtMs: 0, lifecycle: 'running' });
+  // Native execution is the boundary; input resolution and coordination stay real.
+  const executeStep = vi.fn<Parameters<typeof createWorkflowCoordinator>[0]['executeStep']>(async params => {
+    await params.beforeInputAdmission();
+    return { kind: 'completed', result: 'answer' };
+  });
+  const coordinator = createWorkflowCoordinator({ store, rootInvocationRecordId: 'root', sessionContext,
+    ...(actionBinding ? { action: { executor: createActionExecutor({ ...createUnavailableActionTransportDeps(), discussionAction }),
+      buildContext: async execution => buildWorkflowActionContext(execution),
+      observeRun: async (): Promise<never> => { throw new Error('Input refusal must not start an Action'); } } } : {}),
+    executeStep, resolveWorkspace: async () => ({ ok: true,
+      workspace: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } }) });
+  const executionTarget = { kind: 'session' } as const;
+  const mention = { kind: MENTION_KIND_V1.workflowInput, ref: 'workflowInput:0', label: 'Context' };
+  const token = formatInlineReferenceTokenV1(mention);
+  const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: actionBinding ? [{ kind: 'action', id: 'answer',
+    actionId: 'discussion.rename', input: { discussionId: { kind: 'literal', value: discussion.discussionId },
+      title: { kind: 'text', input: [{ kind: 'discussion_context', scope: 'addressing_message' }], document: {
+        text: `READY243 context ${token}`, references: [
+          { ...mention, token },
+        ] } } } }] : [{ kind: 'step', id: 'answer',
+    document: { text: 'Answer the question', references: [], attachments: [] },
+    input: [{ kind: 'discussion_context', scope: 'addressing_message' }], result: { kind: 'text' } }] };
+  const run: Parameters<typeof coordinator.run>[0] = { runId, inputs: {}, executionTarget,
+    authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } } as const,
+    definition, authoredDefinition: definition, frozenChildren: {}, workDepth: 0,
+    materializedLeaves: actionBinding ? [{ sourceKey: '$root', blockId: 'answer', kind: 'action', selection: {},
+      executionTarget, authoredWorkspace: { kind: 'inherit' }, actionId: 'discussion.rename',
+      actionContract: freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec('discussion.rename')))! }] : [{ sourceKey: '$root', blockId: 'answer', kind: 'step',
+      selection: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } },
+        conversation: { kind: 'fresh' } }, executionTarget, authoredWorkspace: { kind: 'inherit' } }] };
+  return { store, coordinator, executeStep, run };
+}
+
 describe('Workflow production Discussion context', () => {
   beforeEach(() => {
     vi.mocked(axios.request).mockReset();
@@ -73,6 +127,98 @@ describe('Workflow production Discussion context', () => {
     vi.stubGlobal('fetch', async () => Response.json(features));
   });
   afterEach(() => vi.unstubAllGlobals());
+
+  it.each([
+    { status: 403, code: 'discussion_read_denied' },
+    { status: 503, code: 'database_transaction_timeout' },
+  ])('retains the typed Discussion owner refusal while paging context ($code)', async ({ status, code }) => {
+    const state = await fixture('plain');
+    // The Home HTTP response is the boundary; the Discussion Action, paging
+    // reader and production Workflow adapter all remain real.
+    vi.mocked(axios.request).mockResolvedValue({ status, data: code === 'database_transaction_timeout'
+      ? { error: code, statusCode: 503, transactionOutcome: 'rolled_back' } : { error: code } });
+    await expect(createProductionWorkflowDiscussionContextReader({ credentials: state.credentials,
+      serverId: discussion.serverId, serverHttpBaseUrl, origin }).resolveDiscussionContext('addressing_message'))
+      .rejects.toMatchObject({ ok: false, errorCode: code });
+  });
+
+  it('parks an unavailable Discussion input with its typed cause and resumes the same intent after recovery', async () => {
+    const state = await fixture('plain');
+    const test = await contextCoordinatorFixture(createProductionWorkflowDiscussionContextReader({
+      credentials: state.credentials, serverId: discussion.serverId, serverHttpBaseUrl, origin }));
+    vi.mocked(axios.request).mockResolvedValueOnce({ status: 503,
+      data: { error: 'database_transaction_timeout', statusCode: 503, transactionOutcome: 'rolled_back' } });
+    expect(await test.coordinator.run(test.run)).toEqual({ state: 'interrupted', reason: 'database_transaction_timeout' });
+    expect(test.store.readByLogicalInvocation('root')).toMatchObject({ lifecycle: 'needs_attention',
+      reason: 'database_transaction_timeout', failureCause: { errorCode: 'database_transaction_timeout', httpStatus: null } });
+    expect(test.executeStep).not.toHaveBeenCalled();
+    const intent = test.store.list().find(row => row.blockId === 'answer');
+    expect(intent).toMatchObject({ lifecycle: 'pending' });
+    expect(await test.coordinator.run(test.run)).toMatchObject({ state: 'succeeded' });
+    expect(test.store.list().filter(row => row.blockId === 'answer')).toMatchObject([
+      { recordId: intent!.recordId, lifecycle: 'completed', result: 'answer', input: { input: [
+        { messages: [{ id: 'message-1' }, { id: 'question' }] },
+      ] } },
+    ]);
+  });
+
+  it('leaves a raw storage failure to the existing reclaim owner', async () => {
+    const state = await fixture('plain');
+    const test = await contextCoordinatorFixture(createProductionWorkflowDiscussionContextReader({
+      credentials: state.credentials, serverId: discussion.serverId, serverHttpBaseUrl, origin }));
+    const failure = new Error('storage transport failed');
+    vi.spyOn(test.store, 'readFrontier').mockRejectedValue(failure);
+    await expect(test.coordinator.run(test.run)).rejects.toBe(failure);
+    expect(test.store.readByLogicalInvocation('root')).toMatchObject({ lifecycle: 'running' });
+  });
+
+  it.each([
+    { status: 403, code: 'discussion_read_denied' },
+    { status: 404, code: 'discussion_not_found' },
+  ])('parks a refused Action context binding without replaying its pending intent ($code)', async ({ status, code }) => {
+    const state = await fixture('e2ee');
+    const test = await contextCoordinatorFixture(createProductionWorkflowDiscussionContextReader({
+      credentials: state.credentials, serverId: discussion.serverId, serverHttpBaseUrl, origin }),
+      createDiscussionActionDeps({ credentials: state.credentials, serverId: discussion.serverId, serverHttpBaseUrl,
+        resolveServerFeaturesSnapshot: () => ({ status: 'ready', features }) }).discussionAction);
+    // READY243: admission accepted this origin, then the owner transferred the
+    // Discussion and left it before the held Action reached its context read.
+    vi.mocked(axios.request).mockResolvedValue({ status, data: { error: code } });
+    expect(await test.coordinator.run(test.run)).toEqual({ state: 'interrupted', reason: code });
+    expect(test.store.readByLogicalInvocation('root')).toMatchObject({ lifecycle: 'needs_attention',
+      reason: code, failureCause: { errorCode: code } });
+    expect(test.store.list().find(row => row.blockId === 'answer')).toMatchObject({ lifecycle: 'pending', attempt: 0 });
+    expect(test.store.list().find(row => row.blockId === 'answer')?.execution).toBeUndefined();
+    expect(test.executeStep).not.toHaveBeenCalled();
+  });
+
+  it('does not turn an aborted Discussion read into recoverable attention', async () => {
+    const state = await fixture('plain');
+    const controller = new AbortController();
+    const test = await contextCoordinatorFixture(createProductionWorkflowDiscussionContextReader({
+      credentials: state.credentials, serverId: discussion.serverId, serverHttpBaseUrl, origin, signal: controller.signal }));
+    vi.mocked(axios.request).mockImplementationOnce(async () => {
+      controller.abort(new DOMException('Stopped', 'AbortError'));
+      return { status: 503, data: { error: 'database_transaction_timeout', statusCode: 503, transactionOutcome: 'rolled_back' } };
+    });
+    await expect(test.coordinator.run({ ...test.run, signal: controller.signal })).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
+    expect(test.store.readByLogicalInvocation('root')).toMatchObject({ lifecycle: 'running' });
+    expect(test.executeStep).not.toHaveBeenCalled();
+  });
+
+  it.each(['plain', 'e2ee'] as const)('opens %s round context through the executing profile and its portable Home', async mode => {
+    const state = await fixture(mode);
+    const serverIdentityId = 'srv_workflow_home';
+    const stableOrigin = { ...origin, discussion: { ...discussion, serverId: serverIdentityId } };
+    const discussionAction = createDiscussionActionDeps({ credentials: state.credentials, serverId: discussion.serverId,
+      serverIdentityId, serverHttpBaseUrl, resolveServerFeaturesSnapshot: () => ({ status: 'ready', features }) }).discussionAction!;
+    const read = (target: typeof stableOrigin) => readWorkflowDiscussionContextV1({ origin: target, scope: 'addressing_message',
+      context: { serverId: discussion.serverId, serverIdentityId, surface: 'agent', authority: 'account_automation' }, discussionAction });
+    expect(await read(stableOrigin)).toMatchObject({ ok: true, context: { discussion: stableOrigin.discussion,
+      messages: [{ id: 'message-1', content: { parts: [{ text: 'message 1' }] } }, { id: 'question' }] } });
+    expect(await read({ ...stableOrigin, discussion: { ...discussion, serverId: 'srv_foreign' } }))
+      .toEqual({ ok: false, code: 'invalid_reference_scope' });
+  });
 
   it.each(['origin', 'context'] as const)('accepts only the observed stable Home behind a local routing profile (%s)', async boundary => {
     const state = await fixture('plain');
@@ -159,7 +305,7 @@ describe('Workflow production Discussion context', () => {
     expect(await resolveWorkflowDiscussionOrigin({ origin: { kind: 'discussion', discussion,
       addressingMessageId: 'question' }, context, discussionAction })).toEqual(origin);
     await expect(resolveWorkflowDiscussionOrigin({ origin: { kind: 'discussion', discussion,
-      addressingMessageId: 'local-1' }, context, discussionAction })).rejects.toMatchObject({ code: 'workflow_discussion_context_unavailable' });
+      addressingMessageId: 'local-1' }, context, discussionAction })).rejects.toMatchObject({ code: 'not_found' });
   });
 
   it.each(['revoked', 'locked'] as const)('refuses current %s access before returning any history', async failure => {
@@ -167,7 +313,7 @@ describe('Workflow production Discussion context', () => {
     if (failure === 'revoked') state.revoke(); else state.lock();
     await expect(createProductionWorkflowDiscussionContextReader({ credentials: state.credentials,
       serverId: discussion.serverId, serverHttpBaseUrl, origin }).resolveDiscussionContext('addressing_message'))
-      .rejects.toMatchObject({ code: 'workflow_discussion_context_unavailable' });
+      .rejects.toMatchObject({ code: failure === 'revoked' ? 'discussions_unavailable' : 'encryption_material_unavailable' });
     expect(state.reads).toEqual([]);
   });
 
@@ -186,7 +332,7 @@ describe('Workflow production Discussion context', () => {
     state.revokeAfterFirstPage();
     await expect(createProductionWorkflowDiscussionContextReader({ credentials: state.credentials,
       serverId: discussion.serverId, serverHttpBaseUrl, origin }).resolveDiscussionContext('addressing_message'))
-      .rejects.toMatchObject({ code: 'workflow_discussion_context_unavailable' });
+      .rejects.toMatchObject({ code: 'discussions_unavailable' });
     expect(state.reads).toHaveLength(1);
   });
 });

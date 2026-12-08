@@ -45,7 +45,7 @@ const {
     importHistoricalSessionTranscript: vi.fn(),
     createAccountServerActionDeps: vi.fn(() => ({})),
     replaceSessionVoiceInclusions,
-    createSessionFollowActionDeps: vi.fn(() => ({ replaceSessionVoiceInclusions })),
+    createSessionFollowActionDeps: vi.fn((_options: Parameters<typeof import('@/api/sessionFollowActionDeps').createSessionFollowActionDeps>[0]) => ({ replaceSessionVoiceInclusions })),
     createSessionTrackedTargetCompatibilityDep: vi.fn(() => ({})),
     createSessionFollowSourceKeyPreparationAfterSet: vi.fn(() => vi.fn()),
     readSettings: vi.fn(async () => ({ machineId: 'machine-active-home' })),
@@ -167,13 +167,18 @@ describe('createCliActionExecutorFromCredentials', () => {
     });
   });
 
-  it('composes Follow source-key preparation through the shared authenticated runtime owner', async () => {
+  it('loads Follow source-key preparation only when its authenticated port is used', async () => {
     const credentials = {
       token: 'token_test',
       encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(1) },
     };
     await createCliActionExecutorFromCredentials({ credentials, serverId: 'home-b', serverApiUrl: 'https://home-b.example.test' })
       .execute('action.spec.get', { id: 'session.list' }, { surface: 'cli' });
+    expect(createSessionFollowSourceKeyPreparationAfterSet).not.toHaveBeenCalled();
+    const prepareSourceKeyAfterSet = createSessionFollowActionDeps.mock.calls.at(-1)?.[0].prepareSourceKeyAfterSet;
+    expect(prepareSourceKeyAfterSet).toBeDefined();
+    await prepareSourceKeyAfterSet!({ sourceSessionId: 'source-session', destinationSessionId: 'destination-session',
+      context: { surface: 'cli' } });
     expect(createSessionFollowSourceKeyPreparationAfterSet).toHaveBeenCalledWith({
       credentials,
       serverHttpBaseUrl: 'https://home-b.example.test',
@@ -339,7 +344,7 @@ describe('createCliActionExecutorFromCredentials', () => {
     const sessionId = 'c123456789012345678901234';
     const credentials = {
       token: 'token_home_b',
-      encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(1) },
+      encryption: null,
     };
     const features = FeaturesResponseSchema.parse({
       features: {
@@ -603,5 +608,32 @@ describe('createCliActionExecutorFromCredentials', () => {
     expect(readCredentials).toHaveBeenCalledTimes(2);
     expect(execute).toHaveBeenCalledTimes(delegatedExecutionsBeforeLogout);
     expect(ensureCliActionPolicySettings).toHaveBeenCalledTimes(policyReadsBeforeLogout);
+  });
+
+  it('keeps a daemon plugin action on its own Account when the stored sign-in names another', async () => {
+    // The credential store is the boundary: a daemon whose stop was incomplete
+    // stays alive while a later ordinary sign-in stores a different Account.
+    const jwt = (claims: Record<string, unknown>) => `header.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.signature`;
+    const encryption = { type: 'legacy' as const, secret: new Uint8Array(32).fill(1) };
+    const accountA = { token: jwt({ sub: 'account-a' }), encryption };
+    const refreshedA = { token: jwt({ sub: 'account-a', iat: 2 }), encryption };
+    const accountB = { token: jwt({ sub: 'account-b' }), encryption };
+    const readCredentials = vi.fn().mockResolvedValueOnce(refreshedA).mockResolvedValueOnce(accountB);
+    execute.mockResolvedValue({ ok: true, result: { ok: true } });
+    const executor = createCliActionExecutorFromCredentials({ credentials: accountA, readCredentials });
+
+    await expect(executor.execute('session.status.get', { sessionId: 'sess-1' }, { surface: 'plugin' }))
+      .resolves.toEqual({ ok: true, result: { ok: true } });
+    expect(createCliActionExecutor).toHaveBeenLastCalledWith(expect.objectContaining({ token: refreshedA.token }));
+    const executorsBeforeSwitch = createCliActionExecutor.mock.calls.length;
+    const executionsBeforeSwitch = execute.mock.calls.length;
+
+    await expect(executor.execute('session.status.get', { sessionId: 'sess-1' }, { surface: 'plugin' }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'provider_authorization_changed', error: 'requester_not_current' });
+    // One credential read per call, as before; Account B's token reaches no executor.
+    expect(readCredentials).toHaveBeenCalledTimes(2);
+    expect(createCliActionExecutor).toHaveBeenCalledTimes(executorsBeforeSwitch);
+    expect(execute).toHaveBeenCalledTimes(executionsBeforeSwitch);
+    expect(JSON.stringify(createCliActionExecutor.mock.calls)).not.toContain(accountB.token);
   });
 });

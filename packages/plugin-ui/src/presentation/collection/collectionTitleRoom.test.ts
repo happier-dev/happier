@@ -22,6 +22,20 @@ describe('resolveHappierCollectionTitleAccessoryFits', () => {
     expect(resolveHappierCollectionTitleAccessoryFits({ shown: false, titleWidth: 190, accessoryWidth: 92, titleFloor: floor, gap })).toBe(true);
   });
 
+  it("keeps a title's one-line width as its floor, so a long name never breaks inside a word (\"All deployme / nts\")", () => {
+    // The heading has 120 beside the switch; "All deployments ⌄ 3" needs 150 on one line.
+    expect(resolveHappierCollectionTitleAccessoryFits({ shown: true, titleWidth: 120, accessoryWidth: 98, titleFloor: floor,
+      titleNaturalWidth: 150, gap })).toBe(false);
+    // Under the band the title has 226 and the switch stays out until both fit on one line again.
+    expect(resolveHappierCollectionTitleAccessoryFits({ shown: false, titleWidth: 226, accessoryWidth: 98, titleFloor: floor,
+      titleNaturalWidth: 150, gap })).toBe(false);
+    expect(resolveHappierCollectionTitleAccessoryFits({ shown: false, titleWidth: 260, accessoryWidth: 98, titleFloor: floor,
+      titleNaturalWidth: 150, gap })).toBe(true);
+    // A short name keeps the fixed floor.
+    expect(resolveHappierCollectionTitleAccessoryFits({ shown: true, titleWidth: 96, accessoryWidth: 64, titleFloor: floor,
+      titleNaturalWidth: 40, gap })).toBe(true);
+  });
+
   it('shows the control before anything is measured', () => {
     expect(resolveHappierCollectionTitleAccessoryFits({ shown: true, titleWidth: null, accessoryWidth: null, titleFloor: floor, gap })).toBe(true);
   });

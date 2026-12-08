@@ -16,6 +16,7 @@ import { createSessionPublisherPresence, expireSessionPublisherCandidates, type 
 import { isProjectedSessionStalledV1 } from '@happier-dev/protocol/sessions/awareness/runtime';
 import { buildAgentEventLocalId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { setAccountSessionFollow } from '@/app/session/follow/accountFollowService';
+import { sourceKeyForSessionFollowSourceV1 } from '@/app/session/follow/sessionFollowSourceIdentity';
 
 const sendPushNotificationsAsyncSpy = vi.hoisted(() => vi.fn(async (messages: unknown[]) => messages.map(() => ({ status: "ok" }))));
 
@@ -156,8 +157,8 @@ describe("committed session mutations produce Home remote alerts", () => {
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: '{}', kind: 'persistent' } });
         const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
         await db.accessKey.create({ data: { accountId: owner.id, machineId: machine.id, sessionId: session.id, data: 'encrypted' } });
-        await db.sessionShare.create({ data: { sessionId: session.id, sharedByUserId: owner.id,
-            sharedWithUserId: follower.id, accessLevel: 'view' } });
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: session.id, createdByAccountId: owner.id,
+            accountId: follower.id, accessLevel: 'view' } });
         await db.accountSessionFollow.createMany({ data: [owner, follower].map(account => ({ accountId: account.id,
             sessionId: session.id, following: true,
             followPolicy: JSON.stringify({ preset: 'custom', events: { message: { delivery: 'interrupt' },
@@ -194,8 +195,9 @@ describe("committed session mutations produce Home remote alerts", () => {
         await getSocketHandler(socket, 'message')({ sid: session.id, localId: `legacy-agent-${randomUUID()}`, messageRole: 'agent',
             message: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'Legacy ingress answer' } } } }, legacyAck);
         expect(legacyAck).toHaveBeenCalledWith(expect.objectContaining({ ok: true, didWrite: true }));
-        const legacyAlerts = (await submittedAlerts()).filter(alert => alert.sessionId === session.id && alert.event.type === 'message');
-        expect(legacyAlerts.map(alert => alert.accountId).sort()).toEqual((declaration === 'rich_sender' ? [follower.id] : [owner.id, follower.id]).sort());
+        await vi.waitFor(() => expect(readSubmittedAlerts()
+            .filter(alert => alert.sessionId === session.id && alert.event.type === 'message')
+            .map(alert => alert.accountId).sort()).toEqual((declaration === 'rich_sender' ? [follower.id] : [owner.id, follower.id]).sort()));
         sendPushNotificationsAsyncSpy.mockClear();
         const userAck = vi.fn();
         await getSocketHandler(socket, 'transcript-observation-v1')({ v: 1, sessionId: session.id,
@@ -301,8 +303,8 @@ describe("committed session mutations produce Home remote alerts", () => {
         const viewer = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: '{}' } });
         const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), metadata: '{}', encryptionMode } });
-        await db.sessionShare.create({ data: { sessionId: session.id, sharedByUserId: owner.id,
-            sharedWithUserId: viewer.id, accessLevel: 'view' } });
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: session.id, createdByAccountId: owner.id,
+            accountId: viewer.id, accessLevel: 'view' } });
         const publisherAuthority = await registerRuntimePublisher({ accountId: owner.id, machineId: machine.id, sessionId: session.id });
         await enrollRemoteAlerts(viewer.id);
         await setAccountSessionFollow({ accountId: viewer.id, sessionId: session.id, authentication: presentUserAuthentication,
@@ -331,8 +333,8 @@ describe("committed session mutations produce Home remote alerts", () => {
         const owner = await db.account.create({ data: { publicKey: randomUUID() } });
         const assignee = await db.account.create({ data: { publicKey: randomUUID() } });
         const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), metadata: "{}" } });
-        await db.sessionShare.create({ data: {
-            sessionId: session.id, sharedByUserId: owner.id, sharedWithUserId: assignee.id, accessLevel: "view",
+        await db.sessionGrant.create({ data: { principalKind: 'account',
+            sessionId: session.id, createdByAccountId: owner.id, accountId: assignee.id, accessLevel: "view",
         } });
         await enrollRemoteAlerts(owner.id);
         await enrollRemoteAlerts(assignee.id);
@@ -371,8 +373,8 @@ describe("committed session mutations produce Home remote alerts", () => {
         const owner = await db.account.create({ data: { publicKey: randomUUID() } });
         const assignee = await db.account.create({ data: { publicKey: randomUUID() } });
         const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), metadata: "{}" } });
-        await db.sessionShare.create({ data: {
-            sessionId: session.id, sharedByUserId: owner.id, sharedWithUserId: assignee.id, accessLevel: "view",
+        await db.sessionGrant.create({ data: { principalKind: 'account',
+            sessionId: session.id, createdByAccountId: owner.id, accountId: assignee.id, accessLevel: "view",
         } });
         await db.accountSessionFollow.create({ data: {
             sessionId: session.id, accountId: assignee.id, following: true, followPolicy: JSON.stringify({ preset: "important" }),
@@ -399,8 +401,8 @@ describe("committed session mutations produce Home remote alerts", () => {
             },
         });
         const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), metadata: "{}" } });
-        await db.sessionShare.create({ data: {
-            sessionId: session.id, sharedByUserId: owner.id, sharedWithUserId: assignee.id, accessLevel: "view",
+        await db.sessionGrant.create({ data: { principalKind: 'account',
+            sessionId: session.id, createdByAccountId: owner.id, accountId: assignee.id, accessLevel: "view",
         } });
         if (explicitUnfollow) {
             await db.accountSessionFollow.create({ data: {
@@ -446,6 +448,53 @@ describe("committed session mutations produce Home remote alerts", () => {
         expect(follow).toBeNull();
     });
 
+    it.each(['top-level', 'offline-manager'] as const)(
+        'presents an Important owner alert only after a %s turn settles', async kind => {
+            const owner = await db.account.create({ data: { publicKey: randomUUID() } });
+            const observedAt = BigInt(Date.now());
+            const session = await db.session.create({ data: {
+                accountId: owner.id, tag: randomUUID(), metadata: '{}', active: true,
+                latestTurnId: 'lead-summary', latestTurnStatus: 'completed', latestTurnStatusObservedAt: observedAt,
+                runtimeActivityState: 'active', runtimeActivityActiveCount: 1,
+                runtimeActivityObservedAt: observedAt, runtimeActivityRevision: 1n,
+            } });
+            await enrollRemoteAlerts(owner.id);
+            let runtimeComposition: Parameters<typeof publishSessionReadyProjectionUpdate>[0]['runtimeComposition'];
+            if (kind === 'offline-manager') {
+                const lead = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), metadata: '{}', active: false } });
+                await db.session.update({ where: { id: session.id }, data: { originKind: 'session', originSessionId: lead.id } });
+                await db.sessionFollowEdge.create({ data: {
+                    sourceKey: sourceKeyForSessionFollowSourceV1({ kind: 'session', sessionId: session.id }),
+                    sourceSessionId: session.id, destinationSessionId: lead.id, relation: 'manager',
+                    managerSourceSessionId: session.id, policyJson: '{"preset":"important"}',
+                } });
+                const machine = await db.machine.create({ data: {
+                    id: `machine-${randomUUID()}`, accountId: owner.id, metadata: '{}', kind: 'persistent',
+                } });
+                const publisherAuthority = await registerRuntimePublisher({
+                    accountId: owner.id, machineId: machine.id, sessionId: session.id,
+                });
+                runtimeComposition = { publisherAuthority, ownerActivityDelivery: 'rich_sender' };
+                await db.session.update({ where: { id: session.id }, data: {
+                    runtimeActivityState: 'active', runtimeActivityActiveCount: 1,
+                } });
+            }
+            const publish = (seq: number) => publishSessionReadyProjectionUpdate({
+                sessionId: session.id, readyProjection: { latestReadyEventSeq: seq, latestReadyEventAt: Date.now() },
+                runtimeComposition,
+            });
+            await publish(8);
+            await db.session.update({ where: { id: session.id }, data: {
+                runtimeActivityState: 'idle', runtimeActivityActiveCount: 0, runtimeActivityRevision: 2n,
+            } });
+            await publish(9);
+
+            expect((await submittedAlerts()).filter(alert => alert.sessionId === session.id)).toEqual([
+                expect.objectContaining({ accountId: owner.id,
+                    event: { type: 'ready', sequenceDomain: 'session_transcript', messageSeq: 9 } }),
+            ]);
+        });
+
     it("alerts a follower on ready and leaves the owner to a trusted persistent runtime's rich sender", async () => {
         const owner = await db.account.create({ data: { publicKey: randomUUID() } });
         const follower = await db.account.create({ data: { publicKey: randomUUID() } });
@@ -453,8 +502,8 @@ describe("committed session mutations produce Home remote alerts", () => {
             id: `machine-${randomUUID()}`, accountId: owner.id, metadata: "{}", kind: "persistent",
         } });
         const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), metadata: "{}" } });
-        await db.sessionShare.create({ data: {
-            sessionId: session.id, sharedByUserId: owner.id, sharedWithUserId: follower.id, accessLevel: "view",
+        await db.sessionGrant.create({ data: { principalKind: 'account',
+            sessionId: session.id, createdByAccountId: owner.id, accountId: follower.id, accessLevel: "view",
         } });
         await db.accountSessionFollow.create({ data: {
             sessionId: session.id, accountId: follower.id, following: true,
@@ -494,8 +543,8 @@ describe("committed session mutations produce Home remote alerts", () => {
                 id: `machine-${randomUUID()}`, accountId: owner.id, metadata: "{}", kind: machineKind,
             } });
             const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), metadata: "{}" } });
-            await db.sessionShare.create({ data: {
-                sessionId: session.id, sharedByUserId: owner.id, sharedWithUserId: follower.id, accessLevel: "view",
+            await db.sessionGrant.create({ data: { principalKind: 'account',
+                sessionId: session.id, createdByAccountId: owner.id, accountId: follower.id, accessLevel: "view",
             } });
             await db.accountSessionFollow.create({ data: {
                 sessionId: session.id, accountId: follower.id, following: true,
@@ -543,8 +592,8 @@ describe("committed session mutations produce Home remote alerts", () => {
         const machine = await db.machine.create({ data: {
             id: `machine-${randomUUID()}`, accountId: owner.id, metadata: "{}", kind: "persistent",
         } });
-        await db.sessionShare.create({ data: {
-            sessionId: session.id, sharedByUserId: owner.id, sharedWithUserId: follower.id,
+        await db.sessionGrant.create({ data: { principalKind: 'account',
+            sessionId: session.id, createdByAccountId: owner.id, accountId: follower.id,
             accessLevel: "edit", canApprovePermissions: true,
         } });
         await db.accountSessionFollow.create({ data: {
@@ -581,7 +630,7 @@ describe("committed session mutations produce Home remote alerts", () => {
 
         expect(await submittedAlerts()).toEqual([expect.objectContaining({
             sessionId: session.id, accountId: follower.id,
-            event: { type: requestKind === "permission" ? "permission_request" : "user_action_request", requestId: occurrence.requestId },
+            event: { type: requestKind === "permission" ? "permission_request" : "user_action_request", requestId: occurrence.requestId, turnId },
         })]);
 
         sendPushNotificationsAsyncSpy.mockClear();
@@ -645,8 +694,8 @@ describe("committed session mutations produce Home remote alerts", () => {
             const session = await db.session.create({ data: {
                 accountId: owner.id, tag: randomUUID(), metadata: "{}", encryptionMode: "plain",
             } });
-            await db.sessionShare.create({ data: {
-                sessionId: session.id, sharedByUserId: owner.id, sharedWithUserId: follower.id,
+            await db.sessionGrant.create({ data: { principalKind: 'account',
+                sessionId: session.id, createdByAccountId: owner.id, accountId: follower.id,
                 accessLevel: "edit", canApprovePermissions: true,
             } });
             await db.accountSessionFollow.create({ data: {
@@ -683,8 +732,8 @@ describe("committed session mutations produce Home remote alerts", () => {
 
             const eventType = requestKind === "permission" ? "permission_request" : "user_action_request";
             expect(await submittedAlerts()).toEqual(expect.arrayContaining([
-                expect.objectContaining({ accountId: owner.id, sessionId: session.id, event: { type: eventType, requestId } }),
-                expect.objectContaining({ accountId: follower.id, sessionId: session.id, event: { type: eventType, requestId } }),
+                expect.objectContaining({ accountId: owner.id, sessionId: session.id, event: { type: eventType, requestId, turnId } }),
+                expect.objectContaining({ accountId: follower.id, sessionId: session.id, event: { type: eventType, requestId, turnId } }),
             ]));
             expect(submittedTokens().sort()).toEqual([ownerToken, followerToken].sort());
         },
@@ -708,8 +757,8 @@ describe("committed session mutations produce Home remote alerts", () => {
             const session = await db.session.create({ data: {
                 accountId: owner.id, tag: randomUUID(), metadata: "{}", encryptionMode: "plain",
             } });
-            await db.sessionShare.create({ data: {
-                sessionId: session.id, sharedByUserId: owner.id, sharedWithUserId: follower.id, accessLevel: "view",
+            await db.sessionGrant.create({ data: { principalKind: 'account',
+                sessionId: session.id, createdByAccountId: owner.id, accountId: follower.id, accessLevel: "view",
             } });
             await db.accountSessionFollow.create({ data: {
                 sessionId: session.id, accountId: follower.id, following: true, followPolicy: JSON.stringify({ preset: "important" }),
@@ -757,6 +806,61 @@ describe("committed session mutations produce Home remote alerts", () => {
         },
     );
 
+    it.each([
+        ['stopped', 'cancelled'],
+        ['failed', 'failed'],
+    ] as const)("sends one %s wake-exit push for each admitted Follow preset", async (outcome, event) => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        const machine = await db.machine.create({ data: {
+            id: randomUUID(), accountId: owner.id, metadata: "{}", kind: "persistent",
+        } });
+        const session = await db.session.create({ data: {
+            accountId: owner.id, tag: randomUUID(), metadata: "{}", encryptionMode: "plain",
+        } });
+        const binding = { accountId: owner.id, machineId: machine.id, sessionId: session.id };
+        await db.accessKey.create({ data: { ...binding, data: "encrypted" } });
+        const followers = await Promise.all((['everything', 'important', 'quiet'] as const).map(async preset => {
+            const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+            await db.sessionGrant.create({ data: { principalKind: 'account',
+                sessionId: session.id, createdByAccountId: owner.id, accountId: account.id, accessLevel: "view",
+            } });
+            await setAccountSessionFollow({
+                accountId: account.id, sessionId: session.id, authentication: presentUserAuthentication,
+                preferences: { policy: { preset } },
+            });
+            return { accountId: account.id, token: await enrollRemoteAlerts(account.id), preset };
+        }));
+
+        const socket = {};
+        const now = Date.now();
+        const presence = createSessionPublisherPresence();
+        const pendingUntil = now + 120_000;
+        const idle = { state: 'idle' as const, activeCount: 0 };
+        expect(await presence.registerPublisher({
+            socket, binding, completeActivitySnapshot: { ...idle, scheduledWake: { pendingUntil } },
+        })).toMatchObject({ status: 'registered' });
+        const turnId = randomUUID();
+        for (const [action, observedAt] of [['begin', now], ['complete', now + 1]] as const) {
+            expect(await applySessionTurnMutation({ actorUserId: owner.id, mutation: {
+                v: 1, sessionId: session.id, mutationId: randomUUID(), action, turnId, observedAt,
+            } })).toMatchObject({ ok: true, didApply: true });
+        }
+
+        const terminal = { ...idle, scheduledWake: { pendingUntil, outcome } };
+        expect(await presence.publishSnapshot({ socket, binding, completeSnapshot: terminal }))
+            .toMatchObject({ status: 'applied' });
+        expect(await presence.publishSnapshot({ socket, binding, completeSnapshot: terminal }))
+            .toMatchObject({ status: 'unchanged' });
+        expect(await presence.closePublisher({ socket })).toMatchObject({ status: 'closed' });
+        const admitted = followers.filter(({ preset }) => preset !== 'quiet');
+        const alerts = await submittedAlerts();
+        expect(alerts).toHaveLength(admitted.length);
+        expect(alerts).toEqual(expect.arrayContaining(admitted.map(({ accountId }) => expect.objectContaining({
+            sessionId: session.id, accountId, event: { type: event, turnId },
+        }))));
+        expect(submittedTokens().sort()).toEqual(admitted.map(({ token }) => token).sort());
+    });
+
     it("alerts Everything and Custom human-message followers after an authenticated human post but never alerts the author", async () => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
         const author = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
@@ -765,9 +869,9 @@ describe("committed session mutations produce Home remote alerts", () => {
         const session = await db.session.create({ data: {
             accountId: owner.id, tag: randomUUID(), metadata: "{}", encryptionMode: "plain",
         } });
-        await db.sessionShare.createMany({ data: [author, allMessages, customHuman].map((account) => ({
-            sessionId: session.id, sharedByUserId: owner.id, sharedWithUserId: account.id, accessLevel: "edit" as const,
-        })) });
+        await db.sessionGrant.createMany({ data: ([author, allMessages, customHuman].map((account) => ({
+            sessionId: session.id, createdByAccountId: owner.id, accountId: account.id, accessLevel: "edit" as const,
+        }))).map(data => ({ ...data, principalKind: 'account' })) });
         await db.accountSessionFollow.createMany({ data: [
             { sessionId: session.id, accountId: author.id, following: true, followPolicy: JSON.stringify({ preset: "everything" }) },
             { sessionId: session.id, accountId: allMessages.id, following: true, followPolicy: JSON.stringify({ preset: "everything" }) },
@@ -812,9 +916,9 @@ describe("committed session mutations produce Home remote alerts", () => {
         const session = await db.session.create({ data: {
             accountId: owner.id, tag: randomUUID(), metadata: "{}", encryptionMode: "plain",
         } });
-        await db.sessionShare.createMany({ data: [allMessages, important].map((account) => ({
-            sessionId: session.id, sharedByUserId: owner.id, sharedWithUserId: account.id, accessLevel: "view" as const,
-        })) });
+        await db.sessionGrant.createMany({ data: ([allMessages, important].map((account) => ({
+            sessionId: session.id, createdByAccountId: owner.id, accountId: account.id, accessLevel: "view" as const,
+        }))).map(data => ({ ...data, principalKind: 'account' })) });
         await db.accountSessionFollow.createMany({ data: [
             { sessionId: session.id, accountId: allMessages.id, following: true,
                 followPolicy: JSON.stringify({ preset: 'custom', events: { message: { delivery: 'interrupt' } } }) },
@@ -849,8 +953,8 @@ describe("committed session mutations produce Home remote alerts", () => {
             accountId: owner.id, tag: randomUUID(), metadata: "{}", encryptionMode: "plain",
         } });
         await db.accessKey.create({ data: { accountId: owner.id, machineId: machine.id, sessionId: session.id, data: "opaque" } });
-        await db.sessionShare.create({ data: {
-            sessionId: session.id, sharedByUserId: owner.id, sharedWithUserId: follower.id, accessLevel: "view",
+        await db.sessionGrant.create({ data: { principalKind: 'account',
+            sessionId: session.id, createdByAccountId: owner.id, accountId: follower.id, accessLevel: "view",
         } });
         await db.accountSessionFollow.create({ data: {
             sessionId: session.id, accountId: follower.id, following: true, followPolicy: JSON.stringify({ preset: "important" }),

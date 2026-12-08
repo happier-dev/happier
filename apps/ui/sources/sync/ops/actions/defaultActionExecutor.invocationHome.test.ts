@@ -1,12 +1,16 @@
+import { dispatchPluginSurfaceAction } from '@/components/plugins/surfaces/pluginSurfaceActionDispatch';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema,
     computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import nacl from 'tweetnacl';
-import { FeaturesResponseSchema, SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol';
+import { FeaturesResponseSchema} from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import { createSessionFixture, createExistingSessionDirectoryPreflightResult } from '@/dev/testkit';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { getActionSpec, projectSessionSpawnNewApiRequest } from '@happier-dev/protocol/actions/actionSpecs';
+import { bindApiSessionSpawnNewInput } from '@happier-dev/protocol/actions/specs/session/lifecycle';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
@@ -146,8 +150,38 @@ describe('default Action original Home selection', () => {
             .toBe('captured-home');
     });
 
-    it.each(['session.spawn_new', 'session.open', 'rich-resume'] as const)('uses the authenticated Action relay for shared %s with the original Home intact', async (operation) => {
-        const actionId = operation === 'rich-resume' ? 'session.open' : operation;
+    it('captures the declared terminal Home for a Voice caller without a caller Home', () => {
+        const input = { serverId: 'terminal-home', machineId: 'terminal-machine' };
+        expect(resolveDefaultActionInvocationServerId('machines.terminal.list', input, { surface: 'voice' }))
+            .toBe('terminal-home');
+        expect(resolveDefaultActionInvocationServerId('machines.terminal.list', input, { surface: 'ui', serverId: 'captured-home' }))
+            .toBe('captured-home');
+    });
+
+    it.each([
+        { actionId: 'projects.prepare', input: { workspace: { serverId: 'operand-home', workspaceId: 'checkout', machineId: 'machine', rootPath: '/repo' }, phase: 'setup' } },
+        { actionId: 'memory.read', input: { ref: { kind: 'doc', artifactId: 'memory', serverId: 'operand-home' } } },
+        { actionId: 'memory.remember', input: { sessionRef: { serverId: 'operand-home', sessionId: 'session' }, expectedMetadataRevision: 1, text: 'Remember this' } },
+        { actionId: 'memory.remember', input: { scope: 'project', projectRef: { serverId: 'operand-home', projectKey: 'project' }, text: 'Remember this' } },
+        { actionId: 'memory.list', input: { serverId: 'operand-home' } },
+        { actionId: 'projects.context.update', input: { target: { serverId: 'operand-home', projectKey: 'project' }, expectedRevision: 'absent',
+            intent: { kind: 'attach', entry: { id: 'instructions', ref: { kind: 'doc', artifactId: 'doc' }, placement: 'system_append' } } } },
+    ] as const)('preserves the domain Home operand for $actionId', ({ actionId, input }) => {
+        expect(resolveDefaultActionInvocationServerId(actionId, input, { surface: 'voice' })).toBe('operand-home');
+    });
+
+    it('does not treat reviewed source evidence or malformed input as an invocation Home', () => {
+        expect(resolveDefaultActionInvocationServerId('memory.remember', { scope: 'account', text: 'Remember this',
+            reviewedTarget: { ref: { kind: 'doc', artifactId: 'memory', serverId: 'evidence-home' },
+                expectedRevision: { headerVersion: 1, bodyVersion: 1 } },
+        }, { surface: 'voice' })).toBeUndefined();
+        expect(resolveDefaultActionInvocationServerId('memory.list', { serverId: 'malformed-home', unexpected: true },
+            { surface: 'voice' })).toBeUndefined();
+    });
+
+    it.each(['session.spawn_new', 'session.open', 'archived resume', 'archived restore refused', 'rich-resume', 'spawn acknowledgement loss', 'spawn canonical uncertainty', 'spawn confirmation', 'spawn Voice', 'spawn plugin'] as const)('uses the authenticated Action relay for shared %s with the original Home intact', async (operation) => {
+        const actionId = operation === 'rich-resume' || operation === 'archived resume' || operation === 'archived restore refused' ? 'session.open'
+            : operation === 'spawn acknowledgement loss' || operation === 'spawn canonical uncertainty' || operation === 'spawn confirmation' || operation === 'spawn Voice' || operation === 'spawn plugin' ? 'session.spawn_new' : operation;
         const localStorage = installLocalStorageMock();
         try {
             const profile = await upsertServerProfile({ serverUrl: 'https://requester-spawn-original-home.test' });
@@ -163,10 +197,12 @@ describe('default Action original Home selection', () => {
             const sessionWire = SessionCurrentProjectionRecordV1Schema.parse({ ...session,
                 metadata: JSON.stringify(session.metadata), metadataLayoutVersion: 0,
                 effectiveAccess: { v: 1, level: session.access!.level, sources: [{ kind: 'owner' }], capabilities: session.access!.capabilities },
-                responsibleAccountId: null, responsibleAccount: null, share: null, archivedAt: null,
+                responsibleAccountId: null, responsibleAccount: null, share: null, archivedAt: operation.startsWith('archived') ? 123 : null,
                 agentState: null, dataEncryptionKey: null, pendingCount: 0, pendingVersion: 0 });
             const httpPaths: string[] = [];
             let relayedInput: unknown;
+            const confirm = vi.fn(async () => true);
+            const confirmedSpawnRequests = new Set<string>();
             const machine = { ...createPlainMachineRowFixture({ id: 'alice-machine', accountId: 'alice' }),
                 installationId: 'alice-installation', installationPublicKey: encodeBase64(installation.publicKey),
                 access: { custodian, role: 'use' as const, resourceMode: 'plain' as const, accessState: 'ready' as const } };
@@ -181,10 +217,19 @@ describe('default Action original Home selection', () => {
                 if (url.pathname === '/v1/auth/ping') return Response.json({ ok: true });
                 if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
                 if (url.pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                if (url.pathname === '/v2/sessions/bob-session/unarchive') {
+                    return operation === 'archived restore refused'
+                        ? Response.json({ error: 'forbidden' }, { status: 403 })
+                        : Response.json({ success: true, archivedAt: null });
+                }
                 if (url.pathname === '/v2/sessions/bob-session') return Response.json({ session: sessionWire });
                 if (url.pathname === '/v1/sessions/bob-session/turns') return Response.json({ error: 'not_found' }, { status: 404 });
                 if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
                 if (url.pathname === '/v1/machines') return Response.json([machine]);
+                if (url.pathname === '/v1/machines/managed/actions/list') {
+                    expect(JSON.parse(String(init?.body))).toEqual({ homeId, enrolledMachineId: 'alice-machine' });
+                    return Response.json({ machines: [] });
+                }
                 if (url.pathname === '/v1/machines/read-batch' && init?.method === 'POST') {
                     return createMachineReadBatchResponseFixture(init.body, id => id === machine.id ? machine : null);
                 }
@@ -210,8 +255,48 @@ describe('default Action original Home selection', () => {
                     expect(JSON.stringify(request)).not.toContain(token);
                     if (request.envelope.v !== 1) throw new Error('Expected Plain Account Action');
                     relayedInput = request.envelope.input;
+                    if (actionId === 'session.spawn_new') {
+                        // The remote ingress parses its public API input before admission.
+                        const admitted = getActionSpec(actionId).surfaceBindings?.api?.inputSchema.safeParse(relayedInput);
+                        if (!admitted?.success) return Response.json({ v: 1, actionId, requestId: request.envelope.requestId,
+                            execution: { ok: false, errorCode: 'invalid_action_transport_input', error: 'invalid_action_transport_input' } });
+                    }
+                    if (operation === 'spawn plugin') expect(request.envelope.pluginInvocation).toEqual({
+                        kind: 'mountedPluginSurface', mountedBinding: {
+                            pluginId: 'com.acme.fixture', contributionLocalId: 'surface', occurrenceId: 'fixture-current',
+                            sourceCustody: { kind: 'development', registeredRootId: 'fixture-root' },
+                            materializationRef: { pluginId: 'com.acme.fixture', machineId: 'alice-machine', materializationId: 'fixture-materialization' },
+                        },
+                    });
+                    if (operation === 'spawn Voice') {
+                        const opened = openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
+                            purpose: { kind: 'external_action' }, machineId: 'alice-machine', installationId: 'alice-installation',
+                            serverIdentityId: homeId, installationPrivateKey: installation.secretKey, includeInvocation: true });
+                        expect(opened?.invocation).toMatchObject({ surface: 'voice', caller: { kind: 'host' } });
+                    }
+                    if (operation === 'spawn confirmation') {
+                        const opened = openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
+                            purpose: { kind: 'external_action' }, machineId: 'alice-machine', installationId: 'alice-installation',
+                            serverIdentityId: homeId, installationPrivateKey: installation.secretKey, includeInvocation: true });
+                        if (!opened?.invocation?.presentUserConfirmation) return Response.json({ v: 1, actionId, requestId: request.envelope.requestId,
+                            execution: { ok: false, errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required',
+                                details: { reviewDigest: 'a'.repeat(43), review: { actionArgs: bindApiSessionSpawnNewInput(request.envelope.input, {
+                                    actionId, surface: 'api', caller: { kind: 'host' }, serverId: homeId, externalActionTarget: request.envelope.target }),
+                                    preview: { kind: 'session_spawn', directory: '/workspace/project' } } } } });
+                        expect(opened.invocation.presentUserConfirmation).toMatchObject({ reviewDigest: 'a'.repeat(43) });
+                        confirmedSpawnRequests.add(request.envelope.requestId);
+                    }
+                    if (operation === 'spawn acknowledgement loss') return new Response(null, { status: 502 });
                     return Response.json({ v: 1, actionId, requestId: request.envelope.requestId,
-                        execution: { ok: true, result: operation === 'rich-resume' ? { type: 'success', sessionId: 'bob-session' } : actionId === 'session.spawn_new'
+                        execution: operation === 'spawn canonical uncertainty'
+                            ? { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' }
+                            : { ok: true, result: operation === 'rich-resume' ? { type: 'success', sessionId: 'bob-session' }
+                            : request.envelope.requestId === 'voice-named-attempt' ? {
+                                type: 'success', disposition: 'created', sessionId: 'bob-session',
+                                executionTarget: { serverId: homeId, machineId: 'alice-machine' },
+                                organizationPlacement: { sectionId: null, tagIds: [] },
+                                initialInput: { status: 'notRequested' },
+                            } : actionId === 'session.spawn_new'
                             ? { type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' }
                             : { ok: true, status: 'opened', sessionId: 'bob-session', serverId: homeId } } });
                 }
@@ -220,6 +305,15 @@ describe('default Action original Home selection', () => {
             machineRpcBoundary.mockImplementation(async request => {
                 if (request.method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT) {
                     return createExistingSessionDirectoryPreflightResult(request.payload);
+                }
+                if (operation === 'spawn Voice' && request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+                    return { protocolVersion: 1, projection: { v: 2, generation: 1, familiesById: {}, agentsById: {
+                        codex: { id: 'codex', title: 'Codex', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+                    } } };
+                }
+                if (operation === 'spawn Voice' && request.method === RPC_METHODS.CAPABILITIES_INVOKE) {
+                    return { ok: true, result: { source: 'dynamic', supportsFreeform: false,
+                        availableModels: [{ id: 'catalog-model-id', name: 'Named Model' }] } };
                 }
                 throw new Error('Raw shared-Machine spawn is forbidden');
             });
@@ -230,20 +324,40 @@ describe('default Action original Home selection', () => {
                 creationKey: buildManualSessionCreationKey('original-home-attempt'),
             };
             const resumeInput = { serverId: homeId, sessionId: 'bob-session', intent: 'resume' as const };
-            const context = { surface: 'ui' as const, authority: 'present_user' as const, actionRequestId: 'original-home-attempt', serverId: homeId };
-            const executor = createDefaultActionExecutor();
+            const context = { surface: operation === 'spawn Voice' ? 'voice' as const : 'ui' as const, authority: 'present_user' as const, actionRequestId: 'original-home-attempt', serverId: homeId };
+            const executor = createDefaultActionExecutor({ presentUserActionConfirmation: confirm });
             const account = operation === 'rich-resume' ? await captureLazyActionAccountContext(homeId) : null;
             const richOptions = { sessionId: 'bob-session', machineId: 'alice-machine', directory: '/workspace/project',
                 backendTarget: { kind: 'backend' as const, backendId: 'codex', sourceKind: 'built_in' as const },
                 resume: 'native-session', serverId: homeId, permissionMode: 'read-only' as const,
                 permissionModeUpdatedAt: 9, initialTranscriptAfterSeq: 17, spawnNonce: 'rich-resume-attempt',
                 initialGoal: { objective: 'Finish the task', tokenBudget: 100 }, environmentVariables: { WORKSPACE: 'project' } };
-            const outcome = operation === 'rich-resume'
+            const outcome = operation === 'spawn plugin'
+                ? await dispatchPluginSurfaceAction({ action: 'session.spawn_new', input,
+                    callerPluginId: 'com.acme.fixture', callerContributionLocalId: 'surface',
+                    callerSourceCustody: { kind: 'development', registeredRootId: 'fixture-root' },
+                    callerBinding: { pluginId: 'com.acme.fixture', contributionLocalId: 'surface', occurrenceId: 'fixture-current',
+                        materializationRef: { pluginId: 'com.acme.fixture', machineId: 'alice-machine', materializationId: 'fixture-materialization' } },
+                    hostAction: { execute: executor.execute, context: { serverId: homeId } },
+                })
+                : operation === 'rich-resume'
                 ? await resumeSession({ ...richOptions, accountLifetime: account!.accountLifetime })
                 : actionId === 'session.spawn_new'
                 ? await executeSessionSpawnNewAction(input, context, executor)
                 : await executor.execute(actionId, resumeInput, context);
             account?.dispose();
+            if (operation === 'archived restore refused') {
+                expect(outcome).toMatchObject({ ok: false });
+                expect(httpPaths).toContain('/v2/sessions/bob-session/unarchive');
+                expect(httpPaths).not.toContain('/v1/actions/session.open');
+                expect(machineRpcBoundary).not.toHaveBeenCalled();
+                return;
+            }
+            if (operation === 'archived resume') {
+                expect(httpPaths.indexOf('/v2/sessions/bob-session/unarchive')).toBeGreaterThan(-1);
+                expect(httpPaths.indexOf('/v2/sessions/bob-session/unarchive'))
+                    .toBeLessThan(httpPaths.indexOf('/v1/actions/session.open'));
+            }
             expect(outcome).toEqual(operation === 'rich-resume' ? { type: 'success', sessionId: 'bob-session' } : { ok: true, result: actionId === 'session.spawn_new'
                 ? { type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' }
                 : { ok: true, status: 'opened', sessionId: 'bob-session', serverId: homeId } });
@@ -253,10 +367,45 @@ describe('default Action original Home selection', () => {
                 permissionModeUpdatedAt: 9, initialTranscriptAfterSeq: 17, spawnNonce: richOptions.spawnNonce,
                 initialGoal: richOptions.initialGoal, environmentVariables: richOptions.environmentVariables,
             } });
-            else expect(relayedInput).toEqual(actionId === 'session.spawn_new' ? input : resumeInput);
-            expect(machineRpcBoundary.mock.calls.map(([request]) => request.method)).toEqual(
-                actionId === 'session.spawn_new' ? [RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT] : [],
-            );
+            else expect(relayedInput).toEqual(actionId === 'session.spawn_new' ? projectSessionSpawnNewApiRequest({
+                ...input, ...(operation === 'spawn Voice' ? { sessionPlacement: { kind: 'machine', target: input.executionTarget } } : {}),
+            }).input : resumeInput);
+            // One receiving Action per invocation; preparation must not admit locally.
+            expect(httpPaths.filter(path => path === `/v1/actions/${actionId}`)).toHaveLength(operation === 'spawn confirmation' ? 2 : 1);
+            if (operation === 'spawn confirmation') {
+                expect(await executeSessionSpawnNewAction(input, context, executor)).toEqual(outcome);
+                expect(confirm).toHaveBeenCalledTimes(2);
+                expect([...confirmedSpawnRequests]).toEqual([context.actionRequestId]);
+            }
+            if (actionId === 'session.spawn_new' && operation !== 'spawn confirmation' && operation !== 'spawn plugin') {
+                const prepared = await executor.prepare(actionId, input, context, { reviewOnly: true });
+                expect(prepared.kind).toBe('ready');
+                if (prepared.kind !== 'ready') throw new Error('Expected forwarded spawn');
+                await prepared.invocation.run();
+                expect(httpPaths.filter(path => path === `/v1/actions/${actionId}`)).toHaveLength(2);
+            }
+            // Only the receiving daemon prepares/adopts the spawn recipe.
+            expect(machineRpcBoundary.mock.calls.map(([request]) => request.method)).toEqual([]);
+            if (operation === 'spawn Voice') {
+                const configuration = {
+                    mode: { value: null, updatedAtMs: 0 },
+                    model: { value: null, updatedAtMs: 1 },
+                    permissionIntent: { value: null, updatedAtMs: 0 },
+                    options: {},
+                };
+                const spawn = (spokenModelName: string, key: string) => executor.execute(actionId, {
+                    ...input, configuration, spokenModelName, creationKey: buildManualSessionCreationKey(key),
+                }, { ...context, actionRequestId: key });
+                const named = await spawn('Named Model', 'voice-named-attempt');
+                expect(named, JSON.stringify(named)).toMatchObject({ ok: true, result: { type: 'success', sessionId: 'bob-session' } });
+                expect(relayedInput).toMatchObject({ modelSelection: { ref: { modelId: 'catalog-model-id' } } });
+                expect(relayedInput).not.toHaveProperty('spokenModelName');
+                const count = httpPaths.filter(path => path === '/v1/actions/session.spawn_new').length;
+                const refused = await spawn('Banana Thunder', 'voice-unknown-attempt');
+                expect(refused, JSON.stringify(refused)).toMatchObject({ ok: false, errorCode: 'provider_model_not_found',
+                    details: { candidates: [{ value: 'catalog-model-id', label: 'Named Model' }] } });
+                expect(httpPaths.filter(path => path === '/v1/actions/session.spawn_new')).toHaveLength(count);
+            }
             expect(JSON.stringify(input).includes(token)).toBe(false);
             expect(JSON.stringify(outcome).includes(token)).toBe(false);
             if (actionId === 'session.spawn_new') expect(httpPaths.includes('/v1/machines/alice-machine/access')).toBe(true);

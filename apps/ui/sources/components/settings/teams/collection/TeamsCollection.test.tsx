@@ -1,4 +1,8 @@
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import * as React from 'react';
+
+import { expectHomePageReadCosts } from '@/dev/testkit/harness/expectHomePageReadCosts';
+import { TEAM_DIRECTORY_PAGE_LIMIT_DEFAULT_V1, TeamsListInputV1Schema } from '@happier-dev/protocol/teams';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -52,6 +56,88 @@ async function addHome(name: string) {
     harness.answer(home, '/v1/home/governance/eligibility/get', { body: { teamsEnabled: true, createTeam: false, createTeamForChosenAccount: false } });
     return home;
 }
+
+describe('Team collection draft row', () => {
+    it('leaves out the New Team draft for someone no Home lets create one', async () => {
+        const refused = await addHome('managed-home');
+        await harness.selectHomes([refused]);
+        harness.answer(refused, LIST_PATH, { body: { items: [teamSummaryFixture()], nextCursor: null } });
+        pathname = '/settings/teams/new';
+        const screen = await renderScreen(<TeamsCollectionRail />);
+        await vi.waitFor(() => expect(harness.requestsFor('/v1/home/governance/eligibility/get').length).toBeGreaterThan(0));
+        await vi.waitFor(() => expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('teams-directory-loading'));
+        // The create page says why creation is refused; the rail does not add a draft that cannot exist.
+        expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('teams-collection-draft');
+    });
+
+    it('keeps the New Team draft for someone a Home lets create one', async () => {
+        const home = await addHome('open-home');
+        await harness.selectHomes([home]);
+        harness.answer(home, '/v1/home/governance/eligibility/get', { body: { teamsEnabled: true, createTeam: true, createTeamForChosenAccount: false } });
+        harness.answer(home, LIST_PATH, { body: { items: [teamSummaryFixture()], nextCursor: null } });
+        pathname = '/settings/teams/new';
+        const screen = await renderScreen(<TeamsCollectionRail />);
+        await vi.waitFor(() => expect(collectRenderedTestIds(screen.tree.toJSON())).toContain('teams-collection-draft'));
+    });
+});
+
+describe('Team collection first read', () => {
+    it('guesses no Team rows while the directory is read: one quiet line waits where they will arrive', async () => {
+        const home = await addHome('held-home');
+        await harness.selectHomes([home]);
+        harness.answer(home, LIST_PATH, { body: { items: [], nextCursor: null }, respondAfter: new Promise<void>(() => {}) });
+        const screen = await renderScreen(<TeamsCollectionRail />);
+        await vi.waitFor(() => expect(collectRenderedTestIds(screen.tree.toJSON())).toContain('teams-directory-loading'));
+        // How many Teams there are is the directory's answer: nothing on screen claims a count.
+        expect(collectRenderedTestIds(screen.tree.toJSON()).filter((id) => /-skeleton:\d+$/.test(id))).toEqual([]);
+        // The archived toggle belongs under the rows: it arrives with them, never under the waiting line.
+        expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('teams-directory-toggle-archived');
+    });
+
+    it('holds the waiting line, not a one-Team list, while a routed Team is read before its directory', async () => {
+        const home = await addHome('routed-home');
+        await harness.selectHomes([home]);
+        const release = createDeferred<void>();
+        harness.answer(home, LIST_PATH, { body: { items: [
+            teamSummaryFixture({ id: 'northwind', name: 'Northwind' }),
+            teamSummaryFixture({ id: 'willow', name: 'Willow' }),
+        ], nextCursor: null }, respondAfter: release.promise });
+        harness.answer(home, '/v1/teams/get', { body: teamSummaryFixture({ id: 'willow', name: 'Willow' }) });
+        pathname = `/settings/teams/${home}/willow`;
+        const screen = await renderScreen(<TeamsCollectionRail />);
+        await vi.waitFor(() => expect(harness.requestsFor('/v1/teams/get').length).toBeGreaterThan(0));
+        await vi.waitFor(() => expect(collectRenderedTestIds(screen.tree.toJSON())).toContain('teams-directory-loading'));
+        // The routed Team alone is not the set: no partial list, and nothing that belongs under the rows.
+        expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain(`teams-row:${home}:willow`);
+        expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('teams-directory-toggle-archived');
+        release.resolve();
+        await vi.waitFor(() => expect(collectRenderedTestIds(screen.tree.toJSON())).toContain(`teams-row:${home}:northwind`));
+        expect(collectRenderedTestIds(screen.tree.toJSON())).toContain(`teams-row:${home}:willow`);
+        expect(collectRenderedTestIds(screen.tree.toJSON())).toContain('teams-directory-toggle-archived');
+    });
+});
+
+it('places the second Team and Show archived at the mounted row offsets on the first recycler layout', async () => {
+    const home = await addHome('rail-geometry-home');
+    await harness.selectHomes([home]);
+    harness.answer(home, LIST_PATH, { body: { items: [
+        teamSummaryFixture({ id: 'alpha', name: 'Alpha', viewerRole: 'owner' }),
+        teamSummaryFixture({ id: 'beta', name: 'Beta', viewerRole: 'member' }),
+    ], nextCursor: null } });
+    const screen = await renderScreen(<TeamsCollectionRail />);
+    await vi.waitFor(() => expect(screen.findHostByTestId('teams-directory-toggle-archived')).not.toBeNull());
+
+    // Legend has the rendered cells and its first estimates, but has received no layout events.
+    const list = screen.tree.findByType('LegendList').props;
+    const estimates = list.data.slice(0, 2).map((row: unknown, index: number): number =>
+        list.getEstimatedItemSize?.(row, index) ?? list.estimatedItemSize,
+    );
+    expect(screen.findHostByTestId(`teams-row:${home}:alpha`)).not.toBeNull();
+    expect(screen.findHostByTestId(`teams-row:${home}:beta`)).not.toBeNull();
+    const { HAPPIER_COLLECTION_LIST_METRICS } = await import('@happier-dev/plugin-ui/presentation');
+    const rowHeight = HAPPIER_COLLECTION_LIST_METRICS.describedRowMinHeight;
+    expect([estimates[0], estimates[0] + estimates[1]]).toEqual([rowHeight, 2 * rowHeight]);
+});
 
 describe('Team collection loaded-page search', () => {
     it('updates only the changed mounted Team row on a 400-Team page arrival', async () => {
@@ -108,7 +194,9 @@ describe('Team collection loaded-page search', () => {
         const screen = await renderScreen(<TeamsDirectoryScreen />);
         await vi.waitFor(() => expect(collectRenderedTestIds(screen.tree.toJSON())).toContain(`teams-home-unavailable:${home}`));
         const card = screen.tree.findAllByType(SurfaceStateCard).find((node) => node.props.testID === `teams-home-unavailable:${home}`);
-        expect(card?.props).toMatchObject({ kind: 'error', size: 'line', reason: 'teams.errors.loadFailed', action: { testID: 'teams-directory-retry' } });
+        // No Home answered: its one message is the page state, in Share's words for the same read.
+        expect(card?.props).toMatchObject({ kind: 'error', title: 'teams.errors.teamsLoadFailed',
+            action: { testID: 'teams-directory-retry', label: 'common.retry' } });
         expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('teams-directory-loading');
         harness.answer(home, LIST_PATH, { body: { items: [], nextCursor: null } });
         await screen.pressByTestIdAsync('teams-directory-retry');
@@ -158,9 +246,13 @@ describe('Team collection loaded-page search', () => {
         harness.answer(unavailable, LIST_PATH, { body: { items: [], nextCursor: null } });
         await screen.pressByTestIdAsync(surface === 'rail' ? 'teams-home-unavailable-retry' : 'teams-directory-retry');
         await vi.waitFor(() => expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain(`teams-home-unavailable:${unavailable}`));
-        const completeText = JSON.stringify(screen.tree.toJSON(), (key, value) => key === 'props' ? undefined : value);
-        expect(completeText).toContain('teams.directory.noMatches');
-        expect(completeText).not.toContain('teams.directory.noLoadedMatches');
+        // Retry refreshes every contributing Home. The failed Home can recover
+        // before its neighbour's refresh settles; search stays partial until both answer.
+        await vi.waitFor(() => {
+            const completeText = JSON.stringify(screen.tree.toJSON(), (key, value) => key === 'props' ? undefined : value);
+            expect(completeText).toContain('teams.directory.noMatches');
+            expect(completeText).not.toContain('teams.directory.noLoadedMatches');
+        });
     });
 
     it('lets the recycler bound mounted Team rows and retains selection when the route changes', async () => {
@@ -196,5 +288,79 @@ describe('Team collection loaded-page search', () => {
         await vi.waitFor(() => expect(harness.requestsFor(LIST_PATH).length).toBeGreaterThan(0));
         await vi.waitFor(() => expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('teams-directory-loading'));
         expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('teams-directory-empty');
+    });
+});
+
+it('keeps the last known Team count during a Team-change refetch', async () => {
+    const home = await addHome('count-home');
+    await harness.selectHomes([home]);
+    const body = { items: [teamSummaryFixture()], nextCursor: null };
+    harness.answer(home, LIST_PATH, { body });
+    const screen = await renderScreen(<TeamsCollectionRail />);
+    const { CollectionList } = await import('@/components/ui/lists/collection/CollectionList');
+    await vi.waitFor(() => expect(screen.tree.findByType(CollectionList).props.count).toBe(1));
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    let requested = false;
+    harness.answer(home, LIST_PATH, { select: () => { requested = true; return { body, respondAfter: pending }; } });
+    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    const { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } = await import('@happier-dev/protocol/changes');
+    try {
+        await act(async () => publishHomeAccountChange(home, [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1]));
+        await vi.waitFor(() => expect(requested).toBe(true));
+        expect(screen.tree.findByType(CollectionList).props.count).toBe(1);
+    } finally { await act(async () => { release(); await pending; }); }
+});
+
+/**
+ * A return to the collection mounts it again in the same document. Every commit of that remount is
+ * recorded, so a loading line drawn for a single frame before the store's rows arrive is seen.
+ */
+async function remountRecording(screen: Awaited<ReturnType<typeof renderScreen>>, element: React.ReactElement) {
+    await screen.update(<></>);
+    const commits: string[][] = [];
+    const stop = screen.tree.subscribe(() => { commits.push(collectRenderedTestIds(screen.tree.toJSON())); });
+    try {
+        await screen.update(element);
+    } finally { stop(); }
+    return commits;
+}
+
+describe('Team collection return', () => {
+    it('reads just the demanded Team directory on cold open and return', async () => {
+        const home = await addHome('directory-cost-home');
+        await harness.selectHomes([home]);
+        const items = Array.from({ length: 120 }, (_, index) => teamSummaryFixture({ id: `cost-team-${index}` }));
+        harness.answer(home, LIST_PATH, { select: input => {
+            const { cursor } = TeamsListInputV1Schema.parse(input);
+            const offset = typeof cursor === 'string' ? Number(cursor) : 0;
+            const nextOffset = offset + TEAM_DIRECTORY_PAGE_LIMIT_DEFAULT_V1;
+            return { body: { items: items.slice(offset, nextOffset), nextCursor: nextOffset < items.length ? String(nextOffset) : null } };
+        } });
+        const { TeamsDirectoryScreen } = await import('../TeamsDirectoryScreen');
+        const page = <TeamsDirectoryScreen />;
+        const eligibilityPath = '/v1/home/governance/eligibility/get';
+        await expectHomePageReadCosts({
+            home: harness, mount: () => renderScreen(page), leave: <></>, returnTo: page,
+            settled: screen => expect(screen.findHostByTestId(`teams-row:${home}:cost-team-0`)).not.toBeNull(),
+            cold: { [LIST_PATH]: 1, [eligibilityPath]: 1 },
+            returning: { [LIST_PATH]: 0, [eligibilityPath]: 1 },
+        });
+    });
+
+    it.each(['rail', 'page'] as const)('paints the %s from the last-known directory in its first frame, never "Loading Teams…"', async (surface) => {
+        const home = await addHome('return-home');
+        await harness.selectHomes([home]);
+        harness.answer(home, LIST_PATH, { body: { items: [teamSummaryFixture({ id: 'northwind' })], nextCursor: null } });
+        const { TeamsDirectoryScreen } = await import('../TeamsDirectoryScreen');
+        const element = surface === 'rail' ? <TeamsCollectionRail /> : <TeamsDirectoryScreen />;
+        const screen = await renderScreen(element);
+        await vi.waitFor(() => expect(collectRenderedTestIds(screen.tree.toJSON())).toContain(`teams-row:${home}:northwind`));
+        // The return's own read is held: only the store's last-known rows can paint it.
+        harness.answer(home, LIST_PATH, { body: { items: [teamSummaryFixture({ id: 'northwind' })], nextCursor: null }, respondAfter: new Promise<void>(() => {}) });
+        const commits = await remountRecording(screen, element);
+        expect(commits.length).toBeGreaterThan(0);
+        expect(commits[0]).toContain(`teams-row:${home}:northwind`);
+        expect(commits.filter((ids) => ids.includes('teams-directory-loading'))).toEqual([]);
     });
 });

@@ -1,12 +1,13 @@
+// @happier-test-preparation source-condition
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
-import { buildSourceRuntimeBundle } from '../../build/build_source_runtime.mjs';
-import { runCaptureResult } from '../../utils/proc/proc.mjs';
 import { smokeSourceRuntimeReload } from './smokeSourceRuntimeReload.mjs';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 
@@ -26,7 +27,7 @@ async function createServerFixture(root, provider, witness) {
     createServer((_request,response)=>{
       response.setHeader('content-type','application/json');
       response.end(JSON.stringify({status:'ok',service:'happier-server'}));
-    }).listen(Number(process.env.PORT),'127.0.0.1');
+    }).listen(Number(process.env.PORT),'127.0.0.1', () => console.log('API ready on port http://localhost:' + process.env.PORT));
   `);
   return {
     identity: `${provider}-candidate`,
@@ -39,6 +40,60 @@ async function createServerFixture(root, provider, witness) {
     migration: { mode: 'disabled' },
   };
 }
+
+test('concurrent source reloads both boot their own smoke listener', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-concurrent-smoke-' });
+  const waiting = [];
+  const barrier = createServer(socket => {
+    waiting.push(socket);
+    if (waiting.length === 2) {
+      for (const peer of waiting) peer.end();
+    }
+  });
+  barrier.listen(0, '127.0.0.1');
+  await once(barrier, 'listening');
+  t.after(() => {
+    for (const peer of waiting) peer.destroy();
+    return new Promise(resolve => barrier.close(resolve));
+  });
+  const candidates = await Promise.all(['first', 'second'].map(async name => {
+    const root = fixture.path(name);
+    const witness = join(root, 'bound-port');
+    const server = await createServerFixture(root, 'sqlite', witness);
+    await writeFile(server.entrypoint, `
+      import {createServer} from 'node:http';
+      import {connect} from 'node:net';
+      import {once} from 'node:events';
+      import {writeFileSync, openSync, closeSync} from 'node:fs';
+      try {
+        closeSync(openSync(${JSON.stringify(join(root, 'first-attempt'))}, 'wx'));
+        const socket = connect(${barrier.address().port}, '127.0.0.1');
+        socket.resume();
+        await once(socket, 'end');
+      } catch (error) {
+        if (error.code !== 'EEXIST') throw error;
+      }
+      const http = createServer((_request, response) => {
+        response.setHeader('content-type', 'application/json');
+        response.end(JSON.stringify({status:'ok',service:'happier-server'}));
+      });
+      http.listen(Number(process.env.PORT), '127.0.0.1', () => {
+        const { port } = http.address();
+        writeFileSync(${JSON.stringify(witness)}, String(port));
+        console.log('API ready on port http://localhost:' + port);
+      });
+    `);
+    return { server, witness };
+  }));
+  const outcomes = await Promise.allSettled(candidates.map(({ server }) => smokeSourceRuntimeReload({
+    components: { server }, env: { ...process.env, HAPPIER_STACK_SERVER_READY_TIMEOUT_MS: '10000' },
+  })));
+  for (const outcome of outcomes) {
+    if (outcome.status === 'rejected') throw outcome.reason;
+  }
+  const ports = await Promise.all(candidates.map(({ witness }) => readFile(witness, 'utf8')));
+  assert.notEqual(...ports);
+});
 
 test('source reload probes local database server code on isolated scratch data', async (t) => {
   for (const provider of ['sqlite', 'pglite']) {
@@ -62,92 +117,62 @@ test('source reload probes local database server code on isolated scratch data',
   await assert.rejects(access(witness), { code: 'ENOENT' });
 });
 
-test('PostgreSQL import smoke loads the replacement and rejects module failures without retained database access', async (t) => {
-  const fixture = await createTempFixture(t, { prefix: 'hstack-postgres-import-smoke-' });
-  const witness = fixture.path('imported');
+test('PostgreSQL replacement migrates, boots and serves /health on a scratch PostgreSQL endpoint, never the retained database', async (t) => {
+  // P03 ORCH 2026-11-17: the health smoke runs on every flavour before retirement.
+  const fixture = await createTempFixture(t, { prefix: 'hstack-postgres-health-smoke-' });
+  const witness = fixture.path('observed');
   const server = await createServerFixture(fixture.root, 'postgres', witness);
-  await writeFile(server.entrypoint, `
-    import {writeFileSync} from 'node:fs';
-    if (!process.argv.includes('--probe-runtime-import')) throw new Error('boot would open the database');
-    if (process.env.DATABASE_URL || process.env.HANDY_MASTER_SECRET || process.env.HAPPIER_STACK_SHARED_DB_SOURCE_ENV_FILE) throw new Error('retained database authority leaked');
-    if (!process.env.HAPPIER_SERVER_LIGHT_DATA_DIR.includes('hstack-reload-smoke-')) throw new Error('data directory not isolated');
-    writeFileSync(${JSON.stringify(witness)}, 'loaded');
+  const migrate = join(server.serverDir, 'scripts', 'migrate.mjs');
+  await mkdir(join(server.serverDir, 'scripts'), { recursive: true });
+  // The fixture migration and server reach the scratch endpoint over the real
+  // PostgreSQL wire protocol: a startup message must get an authentication reply.
+  const probe = `
+    import {connect} from 'node:net';
+    import {appendFileSync} from 'node:fs';
+    const url = new URL(process.env.DATABASE_URL);
+    if (url.hostname !== '127.0.0.1' || process.env.DATABASE_URL.includes('retained')) throw new Error('not a scratch database');
+    if (process.env.HAPPIER_STACK_SHARED_DB_SOURCE_ENV_FILE || process.env.HAPPIER_STACK_SHARED_DB_SOURCE_STACK) throw new Error('retained database authority leaked');
+    const reply = await new Promise((resolve, reject) => {
+      const socket = connect(Number(url.port), url.hostname);
+      const params = Buffer.from('user\\0postgres\\0database\\0postgres\\0\\0');
+      const header = Buffer.alloc(8); header.writeInt32BE(8 + params.length); header.writeInt32BE(196608, 4);
+      socket.once('data', data => { socket.destroy(); resolve(String.fromCharCode(data[0])); });
+      socket.once('error', reject);
+      socket.write(Buffer.concat([header, params]));
+    });
+    if (reply !== 'R') throw new Error('no PostgreSQL authentication reply');
+  `;
+  await writeFile(migrate, `${probe}\nappendFileSync(${JSON.stringify(witness)}, 'migrated\\n');`);
+  await writeFile(server.entrypoint, `${probe}
+    import {createServer} from 'node:http';
+    if (!process.env.HANDY_MASTER_SECRET) throw new Error('HANDY_MASTER_SECRET is required');
+    if (process.env.HANDY_MASTER_SECRET !== 'fixture-owner-secret') throw new Error('wrong owner-provided master secret');
+    appendFileSync(${JSON.stringify(witness)}, 'served\\n');
+    createServer((_request,response)=>{
+      response.setHeader('content-type','application/json');
+      response.end(JSON.stringify({status:'ok',service:'happier-server'}));
+    }).listen(Number(process.env.PORT),'127.0.0.1', () => console.log('API ready on port http://localhost:' + process.env.PORT));
   `);
-  const env = { ...process.env, DATABASE_URL: 'postgresql://retained.invalid/live', HANDY_MASTER_SECRET: 'retained-secret',
+  server.migration = { mode: 'external', command: migrate, args: [], cwd: server.serverDir };
+  await writeFile(fixture.path('retained.env'), [
+    'HAPPIER_DB_PROVIDER=postgres', 'DATABASE_URL=postgresql://retained.invalid/live',
+    'HANDY_MASTER_SECRET=fixture-owner-secret',
+    `HAPPIER_SERVER_LIGHT_DATA_DIR=${fixture.path('retained-data')}`,
+  ].join('\n'));
+  const env = { ...process.env, HAPPIER_STACK_REPO_DIR: repoDir, DATABASE_URL: 'postgresql://retained.invalid/live',
+    HANDY_MASTER_SECRET: '', HAPPIER_STACK_SHARED_DB_SOURCE_STACK: 'fixture-source',
     HAPPIER_STACK_SHARED_DB_SOURCE_ENV_FILE: fixture.path('retained.env'),
     HAPPIER_SERVER_LIGHT_DATA_DIR: fixture.path('retained-data') };
-  await smokeSourceRuntimeReload({ components: { server }, env, logger: { log() {} } });
-  assert.equal(await readFile(witness, 'utf8'), 'loaded');
+  const diagnostics = [];
+  await smokeSourceRuntimeReload({ components: { server }, env, logger: { log: line => diagnostics.push(line) } });
+  assert.deepEqual(diagnostics.map(line => line.match(/^\[source-reload\] phase=([a-z-]+) elapsedMs=\d+$/)?.[1]),
+    ['smoke-db-setup', 'smoke-migration', 'smoke-server-ready', 'smoke-health', 'smoke-cleanup']);
+  assert.deepEqual((await readFile(witness, 'utf8')).trim().split('\n'), ['migrated', 'served']);
+  await assert.rejects(access(fixture.path('retained-data')), { code: 'ENOENT' });
+
   await writeFile(server.entrypoint, 'throw new TypeError("replacement-schema.optional is not a function");');
   await assert.rejects(smokeSourceRuntimeReload({ components: { server }, env, logger: { log() {} } }),
-    /replacement-schema.optional is not a function/);
-});
-
-test('source reload recognizes the real emitted PostgreSQL graph and skips only its database-backed probe', async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'hstack-reload-smoke-real-postgres-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const server = await buildSourceRuntimeBundle({
-    repoDir,
-    outputDir: join(root, 'runtime'),
-    component: 'server',
-    serverComponent: 'happier-server-light',
-    dbProvider: 'postgres',
-    env: process.env,
-  });
-  const emittedMigration = await runCaptureResult(process.execPath, [server.migration.command], {
-    cwd: server.migration.cwd,
-    env: {
-      ...process.env,
-      ...server.env,
-      HAPPIER_DB_PROVIDER: 'pglite',
-      DATABASE_URL: '',
-    },
-  });
-  assert.notEqual(emittedMigration.exitCode, 0);
-  assert.match(emittedMigration.err, /schema\.prisma:[0-9]+|environment variable `DATABASE_URL` resolved to an empty string/i);
-
-  // Reach the real light entry and its lazy server graph, not the shallow
-  // capability probe. A successful probe must stop before database startup.
-  const imported = await runCaptureResult(process.execPath, [server.entrypoint, '--probe-runtime-import'], {
-    cwd: server.serverDir,
-    env: { ...process.env, ...server.env, DATABASE_URL: '', HANDY_MASTER_SECRET: '',
-      HAPPIER_SERVER_LIGHT_DATA_DIR: join(root, 'probe-data') },
-  });
-  assert.equal(imported.exitCode, 0, imported.err);
-  await assert.rejects(access(join(root, 'probe-data')), { code: 'ENOENT' });
-
-  const witness = join(root, 'smoke-processes');
-  const observer = join(root, 'observe-smoke.mjs');
-  await writeFile(observer, `import {writeFileSync} from 'node:fs';
-    if(process.argv.includes('--probe-runtime-import')) process.once('exit', () => writeFileSync(${JSON.stringify(witness)}, JSON.stringify({
-      entry:process.argv[1],provider:process.env.HAPPIER_DB_PROVIDER,dataDir:process.env.HAPPIER_SERVER_LIGHT_DATA_DIR,
-      databaseUrl:process.env.DATABASE_URL,masterSecret:process.env.HANDY_MASTER_SECRET})));`);
-  const retainedEnv = join(root, 'retained.env');
-  await writeFile(retainedEnv, [
-    'DATABASE_URL=postgresql://retained.invalid/live',
-    'HANDY_MASTER_SECRET=retained-fixture-secret',
-    `HAPPIER_SERVER_LIGHT_DATA_DIR=${join(root, 'retained-data')}`,
-  ].join('\n'));
-  const logs = [];
-  await smokeSourceRuntimeReload({
-    components: { server },
-    env: {
-      ...process.env,
-      HAPPIER_STACK_REPO_DIR: repoDir,
-      DATABASE_URL: 'postgresql://retained.invalid/live',
-      DOTENV_CONFIG_PATH: retainedEnv,
-      DOTENV_CONFIG_OVERRIDE: 'true',
-      NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --import=${pathToFileURL(observer).href}`.trim(),
-    },
-    logger: { log: message => logs.push(message) },
-  });
-  assert.match(logs.join('\n'), /skipping its database-backed migration and health smoke because the shared DATABASE_URL is forbidden/);
-  const observation = JSON.parse((await readFile(witness, 'utf8')).trim());
-  assert.equal(observation.entry, server.entrypoint);
-  assert.equal(observation.provider, 'postgres');
-  assert.equal(observation.databaseUrl, '');
-  assert.equal(observation.masterSecret, '');
-  assert.ok(observation.dataDir.includes('hstack-reload-smoke-'));
+    /exited before becoming ready|replacement-schema.optional is not a function/);
 });
 
 test('source reload isolates its health smoke on loopback despite inherited server exposure', async t => {
@@ -163,6 +188,7 @@ test('source reload isolates its health smoke on loopback despite inherited serv
     });
     http.listen(Number(process.env.PORT), process.env.HAPPIER_SERVER_HOST ?? '0.0.0.0', () => {
       writeFileSync(${JSON.stringify(witness)}, http.address().address);
+      console.log('API ready on port http://localhost:' + process.env.PORT);
     });
   `);
   await smokeSourceRuntimeReload({ components: { server },

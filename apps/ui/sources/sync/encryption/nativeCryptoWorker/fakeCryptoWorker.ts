@@ -10,7 +10,7 @@ import {
     type NativeCryptoWorker,
     type NativeCryptoWorkerAesGcmJsonItem,
     type NativeCryptoWorkerBatchResult,
-    type NativeCryptoWorkerDataKeyEnvelopeItem,
+    type NativeCryptoWorkerDataKeyEnvelopeRequest,
     type NativeCryptoWorkerSecretboxJsonItem,
 } from './types';
 
@@ -35,20 +35,24 @@ export function createFakeCryptoWorker(): NativeCryptoWorker {
             };
         },
 
-        async decryptDataKeyEnvelopeV1(request: CryptoWorkerBatchRequest<NativeCryptoWorkerDataKeyEnvelopeItem>) {
+        async decryptDataKeyEnvelopeV1(request: NativeCryptoWorkerDataKeyEnvelopeRequest) {
             const cancelledResult = cancelled<string | null>(request);
             if (cancelledResult) return cancelledResult;
 
+            const encodedLegacyKey = request.material.recipientSecretKeyOrSeedBase64;
+            const recipientSecretKeyOrSeed = encodedLegacyKey === undefined ? null : cryptoWorkerBase64ToBytes(encodedLegacyKey);
+            const selfWrappingKey = request.material.selfWrappingKeyBase64 === undefined
+                ? null : cryptoWorkerBase64ToBytes(request.material.selfWrappingKeyBase64);
             return {
                 status: 'ok',
                 source: 'reference',
                 items: request.items.map((item) => {
                     const envelope = cryptoWorkerBase64ToBytes(item.envelopeBase64);
-                    const recipientSecretKeyOrSeed = cryptoWorkerBase64ToBytes(item.recipientSecretKeyOrSeedBase64);
-                    if (!envelope || !recipientSecretKeyOrSeed) return null;
+                    if (!envelope) return null;
                     const opened = openEncryptedDataKeyEnvelopeV1({
                         envelope,
-                        recipientSecretKeyOrSeed,
+                        recipientSecretKeyOrSeed: recipientSecretKeyOrSeed ?? undefined,
+                        selfWrappingKey: selfWrappingKey ?? undefined,
                     });
                     return opened ? encodeBase64(opened, 'base64') : null;
                 }),

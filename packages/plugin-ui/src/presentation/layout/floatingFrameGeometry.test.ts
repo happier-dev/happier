@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { resolveFloatingFrameRect, resolveFloatingFrameResizeRect } from './floatingFrameGeometry.js';
+import {
+    resolveFloatingFrameRect,
+    resolveFloatingFrameResizeRect,
+    resolveFloatingWindowRect,
+} from './floatingFrameGeometry.js';
 
 describe('measured floating frame placement', () => {
     it('grows to newly measured controls when they fit', () => {
@@ -124,5 +128,68 @@ describe('measured floating frame placement', () => {
             availableRect: { x: 0, y: 0, width: 600, height: 36 },
             aspectRatio: 1.6, chromeHeight: 40,
         }).fits).toBe(false);
+    });
+});
+
+describe('freeform floating window placement', () => {
+    const viewport = { x: 16, y: 24, width: 800, height: 600 };
+    const windowGeometry = {
+        rect: { x: 150, y: 180, width: 420, height: 400 },
+        availableRect: viewport,
+        minWidth: 310,
+        minHeight: 230,
+        headerHeight: 36,
+    };
+
+    it('moves freely across the viewport and keeps the header reachable at its edges', () => {
+        expect(resolveFloatingWindowRect({
+            ...windowGeometry,
+            gesture: { kind: 'move', deltaX: 120, deltaY: 210 },
+        })).toEqual({ x: 270, y: 390, width: 420, height: 400 });
+        expect(resolveFloatingWindowRect({
+            ...windowGeometry,
+            gesture: { kind: 'move', deltaX: 700, deltaY: 600 },
+        })).toEqual({ x: 396, y: 588, width: 420, height: 400 });
+    });
+
+    it('resizes width and height independently with the caller’s usable layout floor', () => {
+        expect(resolveFloatingWindowRect({
+            ...windowGeometry,
+            gesture: { kind: 'resize', deltaX: 70, deltaY: -40 },
+        })).toEqual({ x: 150, y: 180, width: 490, height: 360 });
+        expect(resolveFloatingWindowRect({
+            ...windowGeometry,
+            gesture: { kind: 'resize', deltaX: -300, deltaY: -300 },
+        })).toEqual({ x: 150, y: 180, width: 310, height: 230 });
+    });
+
+    it('keeps an oversized restored window reachable when the viewport shrinks', () => {
+        const input = {
+            ...windowGeometry,
+            rect: { x: 502, y: 600, width: 530, height: 540 },
+            availableRect: { x: 20, y: 44, width: 340, height: 220 },
+        };
+        const restored = resolveFloatingWindowRect(input);
+        // Wider than the viewport, the header slides between both edges; taller, the window shrinks to the viewport.
+        expect(restored).toEqual({ x: 20, y: 228, width: 530, height: 220 });
+        expect(resolveFloatingWindowRect({
+            ...input,
+            rect: restored,
+            gesture: { kind: 'move', deltaX: -900, deltaY: -900 },
+        })).toEqual({ x: -170, y: 44, width: 530, height: 220 });
+    });
+
+    it('never grows taller than the viewport, so the bottom resize control is reachable once the header is at the top', () => {
+        const grown = resolveFloatingWindowRect({ ...windowGeometry, gesture: { kind: 'resize', deltaX: 0, deltaY: 900 } });
+        expect(grown.height).toBe(viewport.height);
+        const atTop = resolveFloatingWindowRect({ ...windowGeometry, rect: grown, gesture: { kind: 'move', deltaX: 0, deltaY: -900 } });
+        expect(atTop.y + atTop.height).toBeLessThanOrEqual(viewport.y + viewport.height);
+
+        // A viewport shorter than the layout floor still wins: the control stays on screen.
+        const short = { ...viewport, height: 180 };
+        const squeezed = resolveFloatingWindowRect({ ...windowGeometry, availableRect: short });
+        expect(squeezed.height).toBe(180);
+        expect(resolveFloatingWindowRect({ ...windowGeometry, availableRect: short, rect: { ...squeezed, y: short.y } }).y + squeezed.height)
+            .toBeLessThanOrEqual(short.y + short.height);
     });
 });

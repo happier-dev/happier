@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { BrowserRecordingSessionV1 } from '@happier-dev/protocol';
+import type { BrowserRecordingSessionV1 } from '@happier-dev/protocol/browser/recording/v1';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -36,8 +36,6 @@ function recordingSession(startedAtMs: number): BrowserRecordingSessionV1 {
         retentionClass: 'preSend',
         redactionLevel: 'metadataOnly',
         policyState: 'allowed',
-        maxDurationMs: 30_000,
-        maxBytes: 16_000_000,
         actionChapters: [],
         relatedReferences: [],
     } as BrowserRecordingSessionV1;

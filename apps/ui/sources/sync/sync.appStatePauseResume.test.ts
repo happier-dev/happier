@@ -36,7 +36,7 @@ const appStateAddListener = vi.hoisted(() => vi.fn((_event: string, handler: (st
 }));
 
 const tauriDesktopState = vi.hoisted(() => ({ value: false }));
-const platformOs = vi.hoisted(() => ({ value: 'web' as 'web' | 'ios' }));
+const platformOs = vi.hoisted(() => ({ value: 'web' as 'web' | 'ios' | 'android' }));
 
 vi.mock('@/utils/platform/desktopHost', () => ({
     isDesktopHost: () => tauriDesktopState.value,
@@ -92,17 +92,22 @@ const apiSocketDisconnect = vi.hoisted(() => vi.fn(() => {
     for (const handler of socketStatusHandlers) handler('disconnected');
 }));
 const apiSocketConnect = vi.hoisted(() => vi.fn());
+const socketReconnectHandlers = vi.hoisted(() => new Set<() => void>());
 
 vi.mock('@/sync/api/session/apiSocket', () => ({
     apiSocket: {
         onMessage: vi.fn(),
         onError: vi.fn(),
-        onReconnected: vi.fn(),
+        onReconnected: vi.fn((handler: () => void) => {
+            socketReconnectHandlers.add(handler);
+            return () => socketReconnectHandlers.delete(handler);
+        }),
         onStatusChange: vi.fn((handler: (status: 'disconnected' | 'connecting' | 'connected' | 'error') => void) => {
             socketStatusHandlers.add(handler);
             return () => socketStatusHandlers.delete(handler);
         }),
         onConnectionStateChange: vi.fn(() => () => {}),
+        onSessionConsumptionAdmitted: vi.fn(() => () => {}),
         connect: apiSocketConnect,
         disconnect: apiSocketDisconnect,
         initialize: vi.fn(),
@@ -123,6 +128,7 @@ describe('sync AppState pause/resume', () => {
         kvStore.clear();
         appStateHandlers.clear();
         socketStatusHandlers.clear();
+        socketReconnectHandlers.clear();
         appStateAddListener.mockClear();
         appStateCurrentState.value = 'active';
         platformOs.value = 'web';
@@ -158,7 +164,7 @@ describe('sync AppState pause/resume', () => {
         expect(isServerReachabilityNetworkAllowed()).toBe(false);
     });
 
-    it('runs one changes-only catch-up after an intentional foreground connection reports subscribed', async () => {
+    it('lets the foreground run cover a connection restored before the changes read', async () => {
         platformOs.value = 'ios';
         await loadSyncSingletonForTests();
         const { sync } = await import('./sync');
@@ -168,6 +174,8 @@ describe('sync AppState pause/resume', () => {
 
         for (const handler of socketStatusHandlers) handler('connected');
         for (const handler of appStateHandlers) handler('background');
+        // The kept socket's own liveness reports it gone while away.
+        for (const handler of socketStatusHandlers) handler('disconnected');
         expect(apiSocketDisconnect).toHaveBeenCalledTimes(1);
 
         for (const handler of appStateHandlers) handler('active');
@@ -176,15 +184,75 @@ describe('sync AppState pause/resume', () => {
         for (const handler of socketStatusHandlers) handler('connected');
         for (const handler of socketStatusHandlers) handler('connected');
 
-        expect(resumeSync.mock.calls.map(([reason]) => reason)).toEqual([
-            'app-foreground',
-            'changes-catch-up',
-        ]);
+        expect(resumeSync.mock.calls.map(([reason]) => reason)).toEqual(['app-foreground']);
     });
 
     afterEach(() => {
         vi.unstubAllGlobals();
     });
+
+    describe('native short pauses (deep link, notification tap, system dialog)', () => {
+        const startConnectedNativeSync = async (os: 'android' | 'ios') => {
+            platformOs.value = os;
+            await loadSyncSingletonForTests();
+            const { sync } = await import('./sync');
+            const { isServerReachabilityNetworkAllowed } = await import('./runtime/connectivity/serverReachabilitySupervisorPool');
+            (sync as unknown as { subscribeToUpdates(): void }).subscribeToUpdates();
+            for (const handler of socketStatusHandlers) handler('connected');
+            const resumeSync = vi.spyOn(sync, 'resumeSync').mockResolvedValue(undefined);
+            apiSocketDisconnect.mockClear();
+            apiSocketConnect.mockClear();
+            return { sync, resumeSync, isServerReachabilityNetworkAllowed };
+        };
+
+        it.each(['android', 'ios'] as const)('verifies the retained %s socket without a full sync resume', async (os) => {
+            const { sync, resumeSync, isServerReachabilityNetworkAllowed } = await startConnectedNativeSync(os);
+            const pauseController = (sync as unknown as { pauseController: PauseController }).pauseController;
+
+            for (const handler of appStateHandlers) handler('background');
+            expect(apiSocketDisconnect).not.toHaveBeenCalled();
+            expect(isServerReachabilityNetworkAllowed()).toBe(true);
+            expect(pauseController.isPaused()).toBe(true);
+
+            for (const handler of appStateHandlers) handler('active');
+            expect(pauseController.isPaused()).toBe(false);
+            expect(resumeSync).not.toHaveBeenCalled();
+            expect(apiSocketConnect).toHaveBeenCalledExactlyOnceWith({ verifyExisting: true, signal: expect.any(AbortSignal) });
+            const signal = apiSocketConnect.mock.lastCall?.[0]?.signal;
+            expect(signal?.aborted).toBe(false);
+
+            for (const handler of appStateHandlers) handler('background');
+            expect(signal?.aborted).toBe(true);
+            expect(apiSocketDisconnect).not.toHaveBeenCalled();
+        });
+
+        it('tears connectivity down when the kept socket is lost while away and resumes fully on return', async () => {
+            const { resumeSync, isServerReachabilityNetworkAllowed } = await startConnectedNativeSync('android');
+
+            for (const handler of appStateHandlers) handler('background');
+            for (const handler of socketStatusHandlers) handler('disconnected');
+            expect(apiSocketDisconnect).toHaveBeenCalledTimes(1);
+            expect(isServerReachabilityNetworkAllowed()).toBe(false);
+
+            for (const handler of appStateHandlers) handler('active');
+            expect(resumeSync.mock.calls.map(([reason]) => reason)).toEqual(['app-foreground']);
+            expect(apiSocketConnect).toHaveBeenCalledTimes(1);
+        });
+
+        it('runs one changes catch-up on return for a change wake that arrived while away', async () => {
+            const { sync, resumeSync } = await startConnectedNativeSync('android');
+            const requestChangesCatchUp = (sync as unknown as { requestChangesCatchUp(): void }).requestChangesCatchUp;
+
+            for (const handler of appStateHandlers) handler('background');
+            requestChangesCatchUp();
+            requestChangesCatchUp();
+            expect(resumeSync).not.toHaveBeenCalled();
+
+            for (const handler of appStateHandlers) handler('active');
+            expect(resumeSync.mock.calls.map(([reason]) => reason)).toEqual(['changes-catch-up']);
+        });
+    });
+
 
     it('rearms only current-scope durable outbox sessions once without mounting a session route', async () => {
         const { upsertAndActivateServer, getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
@@ -273,13 +341,10 @@ describe('sync AppState pause/resume', () => {
             'accountPetsSync',
             'sessionsSync',
             'machinesSync',
-            'pluginAvailabilitySync',
-            'purchasesSync',
             'artifactsSync',
             'automationsSync',
             'todosSync',
             'friendsSync',
-            'friendRequestsSync',
             'feedSync',
             'nativeUpdateSync',
         ]) {
@@ -301,7 +366,7 @@ describe('sync AppState pause/resume', () => {
         expect(rearm).toHaveBeenCalledTimes(2);
     });
 
-    it('resumes a paused bootstrap and starts artifacts after core readiness when draft hydration is unavailable', async () => {
+    it('resumes a paused bootstrap after core readiness when draft hydration is unavailable', async () => {
         const { InvalidateSync } = await import('@/utils/sessions/sync');
         await loadSyncSingletonForTests();
         const { sync } = await import('./sync');
@@ -323,12 +388,9 @@ describe('sync AppState pause/resume', () => {
             'accountPetsSync',
             'sessionsSync',
             'machinesSync',
-            'pluginAvailabilitySync',
-            'purchasesSync',
             'automationsSync',
             'todosSync',
             'friendsSync',
-            'friendRequestsSync',
             'feedSync',
             'nativeUpdateSync',
         ]) {
@@ -344,9 +406,9 @@ describe('sync AppState pause/resume', () => {
         pauseController.resume();
         await bootstrap;
 
-        expect(events).toContain('artifacts');
         expect(events).toContain('ready');
-        expect(events.indexOf('ready')).toBeLessThan(events.indexOf('artifacts'));
+        // With no mounted inventory consumer, bootstrap does not schedule an Artifact read.
+        expect(events).not.toContain('artifacts');
     });
 
     it('pauses on background and resumes on active (disconnect/connect socket)', async () => {
@@ -385,6 +447,36 @@ describe('sync AppState pause/resume', () => {
 
         expect(apiSocketDisconnect).not.toHaveBeenCalled();
         expect(pauseController.isPaused()).toBe(false);
+    });
+
+    it('re-reads nothing when a Tauri desktop window is shown again after a hide: its socket stayed connected', async () => {
+        tauriDesktopState.value = true;
+        await loadSyncSingletonForTests();
+        const { sync } = await import('./sync');
+        // Use the Sync owner's socket subscribers and drive the transport boundary.
+        sync['subscribeToUpdates']();
+        for (const handler of socketStatusHandlers) handler('connected');
+        const resumeSync = vi.spyOn(sync, 'resumeSync');
+        apiSocketConnect.mockClear();
+        apiSocketDisconnect.mockClear();
+
+        for (let i = 0; i < 3; i++) {
+            for (const handler of appStateHandlers) handler('background');
+            for (const handler of appStateHandlers) handler('active');
+        }
+
+        expect(resumeSync).toHaveBeenCalledTimes(0);
+        expect(apiSocketConnect).not.toHaveBeenCalled();
+        expect(apiSocketDisconnect).not.toHaveBeenCalled();
+
+        // A genuine socket gap still reconciles on reconnect while hidden.
+        for (const handler of appStateHandlers) handler('background');
+        for (const handler of socketStatusHandlers) handler('disconnected');
+        for (const handler of socketStatusHandlers) handler('connected');
+        for (const handler of socketReconnectHandlers) handler();
+        for (const handler of appStateHandlers) handler('active');
+
+        expect(resumeSync).toHaveBeenCalledExactlyOnceWith('socket-reconnect');
     });
 
     it('quiesces native crypto worker dispatch on background and resumes it on active', async () => {
@@ -551,6 +643,39 @@ describe('sync AppState pause/resume', () => {
         }
     });
 
+    it('keeps the Home\'s list observation through a connected tab hide, and publishes a real socket loss', async () => {
+        // P03-REOPEN/JOURNEYS-2: the visibility pause's own disconnect published the Home "offline", so
+        // every mounted Session list cell redrew on hide (1.2–1.5k renders) and again on show.
+        const browser = await installBrowserRuntimeForTests({ url: 'http://localhost/' });
+        const visibility = vi.spyOn(browser.document, 'visibilityState', 'get').mockReturnValue('visible');
+        try {
+            await loadSyncSingletonForTests();
+            const { sync } = await import('./sync');
+            const { storage } = await import('./domains/state/storageStore');
+            // The Sync target is the observation's key; this harness never signs in.
+            (sync as unknown as { appliedServerTarget: unknown }).appliedServerTarget = { serverId: 'srv_pause', serverUrl: 'http://localhost:1' };
+            (sync as unknown as { subscribeToUpdates(): void }).subscribeToUpdates();
+            for (const handler of socketStatusHandlers) handler('connected');
+            vi.spyOn(sync, 'resumeSync').mockResolvedValue(undefined);
+            apiSocketDisconnect.mockClear();
+            apiSocketConnect.mockClear();
+            const phase = () => storage.getState().concurrentSessionListCacheByServerId.srv_pause?.listObservation?.phase ?? null;
+
+            visibility.mockReturnValue('hidden');
+            browser.document.dispatchEvent(new browser.window.Event('visibilitychange'));
+            expect(apiSocketDisconnect).not.toHaveBeenCalled();
+            expect(phase()).toBe(null);
+
+            visibility.mockReturnValue('visible');
+            browser.document.dispatchEvent(new browser.window.Event('visibilitychange'));
+            expect(apiSocketConnect).not.toHaveBeenCalled();
+            for (const handler of socketStatusHandlers) handler('error');
+            expect(phase()).toBe('offline');
+        } finally {
+            browser.restore();
+        }
+    });
+
     it('keeps socket reachability through routine hidden visibility until pre-accept leases settle', async () => {
         const browser = await installBrowserRuntimeForTests({ url: 'http://localhost/' });
         const visibility = vi.spyOn(browser.document, 'visibilityState', 'get').mockReturnValue('visible');
@@ -576,12 +701,30 @@ describe('sync AppState pause/resume', () => {
         }
     });
 
-    it.each(['pagehide', 'freeze'] as const)('%s remains an immediate hard boundary during pre-accept', async (eventName) => {
+    it('does not publish a connectivity teardown when the browser discards the document', async () => {
         const browser = await installBrowserRuntimeForTests({ url: 'http://localhost/' });
-        const lifecycleHandlers = new Map<string, (event?: unknown) => void>();
-        vi.stubGlobal('addEventListener', (event: string, listener: (event?: unknown) => void) => {
-            lifecycleHandlers.set(event, listener);
-        });
+        const visibility = vi.spyOn(browser.document, 'visibilityState', 'get').mockReturnValue('visible');
+        vi.stubGlobal('addEventListener', browser.window.addEventListener.bind(browser.window));
+
+        try {
+            await loadSyncSingletonForTests();
+            const { isServerReachabilityNetworkAllowed } = await import('./runtime/connectivity/serverReachabilitySupervisorPool');
+
+            browser.window.dispatchEvent(new browser.window.PageTransitionEvent('pagehide', { persisted: false }));
+            visibility.mockReturnValue('hidden');
+            browser.document.dispatchEvent(new browser.window.Event('visibilitychange'));
+
+            expect(apiSocketDisconnect).not.toHaveBeenCalled();
+            expect(isServerReachabilityNetworkAllowed()).toBe(true);
+        } finally {
+            browser.restore();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it.each(['pagehide', 'freeze'] as const)('%s can suspend a retained page immediately during pre-accept', async (eventName) => {
+        const browser = await installBrowserRuntimeForTests({ url: 'http://localhost/' });
+        vi.stubGlobal('addEventListener', browser.window.addEventListener.bind(browser.window));
 
         try {
             await loadSyncSingletonForTests();
@@ -589,7 +732,9 @@ describe('sync AppState pause/resume', () => {
             const { isServerReachabilityNetworkAllowed } = await import('./runtime/connectivity/serverReachabilitySupervisorPool');
             sync.acquireUserRequestLease();
 
-            lifecycleHandlers.get(eventName)?.();
+            browser.window.dispatchEvent(eventName === 'pagehide'
+                ? new browser.window.PageTransitionEvent(eventName, { persisted: true })
+                : new browser.window.Event(eventName));
 
             expect(apiSocketDisconnect).toHaveBeenCalledTimes(1);
             expect(isServerReachabilityNetworkAllowed()).toBe(false);

@@ -1,5 +1,10 @@
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
+import type { ManagedCost } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
+import type { ProviderNativeOptionFactsV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
+import type { ManagedMachineInputRuntimeV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import type { ManagedAsleepWake } from '@/sync/domains/pending/managedWakeProjection';
+import { formatRetentionDuration } from './managedRetentionPresentation';
 
 /**
  * Every state a created machine can be in that needs words (plans 50/52, lab `m-life`): its cause in
@@ -21,20 +26,29 @@ export type ManagedLifecycleState =
   | Readonly<{ kind: 'creationDisabled' }>
   | Readonly<{ kind: 'resourceReady' }>
   | Readonly<{ kind: 'observationUnavailable' }>
-  | Readonly<{ kind: 'creationCanceledCleanup' }>
+  | Readonly<{ kind: 'creationCanceledCleanup'; cost?: ManagedCost }>
+  /** Canceled before any resource was made: nothing exists, so nothing "no longer exists". */
+  | Readonly<{ kind: 'creationCanceled' }>
+  /** Creation settled without a bound native resource. */
+  | Readonly<{ kind: 'notCreated' }>
   | Readonly<{ kind: 'stopPending' }>
   | Readonly<{ kind: 'powerPending'; provider: string; state: string }>
-  | Readonly<{ kind: 'stoppedStorage' }>
+  /**
+   * Asleep with its storage kept; `wake` says what starts it again, from the wake owner. `startWaiting`: a Start is
+   * already waiting for the person (the approval owner's open Start Ask), so the row opens it instead of asking again.
+   */
+  | Readonly<{ kind: 'stoppedStorage'; wake?: ManagedAsleepWake; startWaiting?: boolean }>
   | Readonly<{ kind: 'storageUnknown' }>
   | Readonly<{ kind: 'absent' }>
   | Readonly<{ kind: 'expired' }>
   | Readonly<{ kind: 'volumeLost' }>
   | Readonly<{ kind: 'nativeExpiry'; provider: string; at: number }>
+  | Readonly<{ kind: 'configuredLimits'; provider: string; lifetimeMs: number; idleMs?: number }>
   | Readonly<{ kind: 'unsupported'; provider: string; effect: string }>
   | Readonly<{ kind: 'busy' }>
   | Readonly<{ kind: 'activityUnknown' }>
   | Readonly<{ kind: 'draining' }>
-  | Readonly<{ kind: 'cleanupPending'; reason?: string }>
+  | Readonly<{ kind: 'cleanupPending'; reason?: string; cost?: ManagedCost }>
   | Readonly<{ kind: 'cleanupUnknown' }>
   | Readonly<{ kind: 'providerRemoved'; provider: string }>
   | Readonly<{
@@ -50,8 +64,9 @@ export type ManagedLifecycleState =
   | Readonly<{ kind: 'mayExist'; name: string }>;
 
 export type ManagedLifecycleAction =
-  /** Opens the Ask already waiting in Inbox for this resource (its cleanup Delete). */
+  /** Opens the Ask already waiting in Inbox for this resource (its cleanup Delete, or a Start waiting for you). */
   | 'review'
+  | 'start'
   | 'checkNow'
   | 'tryAgain'
   | 'openProvider'
@@ -82,6 +97,33 @@ export type ManagedLifecyclePresentation = Readonly<{
   banner?: Readonly<{ title: string }>;
 }>;
 
+/** An action that ends the resource: drawn as the destructive way and placed after every other (TH MB-3). */
+export function isManagedLifecycleActionDestructive(action: ManagedLifecycleAction): boolean {
+  return action === 'deleteNow';
+}
+
+/**
+ * The one destructive action a machine still being created offers (TH MB-6). Once a resource is bound and its
+ * provider can delete it, Delete is that action (it ends the same resource "Cancel creation" would, through its
+ * review); before anything is bound, Cancel creation is the only way to end it. A page never shows both.
+ */
+export function resolveManagedDestructiveAction(machine: Readonly<{ allocation: string; deleteSupported: boolean }>): 'cancelCreation' | 'delete' {
+  return machine.allocation === 'bound' && machine.deleteSupported ? 'delete' : 'cancelCreation';
+}
+
+/** The retained creation receipt owns configured limits; a native expiry supersedes them. */
+export function resolveManagedNativeEndState(input: Readonly<{
+  provider: string;
+  nativeExpiry?: number;
+  finiteOnly?: boolean;
+  duration?: ProviderNativeOptionFactsV1['duration'];
+}>): Extract<ManagedLifecycleState, { kind: 'nativeExpiry' | 'configuredLimits' }> | null {
+  if (input.nativeExpiry !== undefined) return { kind: 'nativeExpiry', provider: input.provider, at: input.nativeExpiry };
+  if (!input.finiteOnly || !input.duration) return null;
+  return { kind: 'configuredLimits', provider: input.provider, lifetimeMs: input.duration.afterMs,
+    ...(input.duration.idleAfterMs === undefined ? {} : { idleMs: input.duration.idleAfterMs }) };
+}
+
 function present(
   tone: ManagedLifecyclePresentation['tone'],
   text: Readonly<{ cause?: string; detail?: string }>,
@@ -110,17 +152,19 @@ export function describeManagedLifecycleState(
         { title: t('managedMachines.creation.disabledTitle') },
       );
     case 'creationWaiting':
-      return present(
+      // The page says what it waits for; a row's one word agrees with it, never "Nothing created" (TH D-J).
+      return { ...present(
         'neutral',
-        { detail: t('managedMachines.creation.waiting', { name: state.name }) },
+        { detail: t('managedMachines.inspect.notCreated') },
         [],
-      );
+      ), word: t('managedMachines.creation.waitingShort') };
     case 'creating':
-      return present(
+      // A row's status cell says the state in one word, the page its sentence (TH D3).
+      return { ...present(
         'pending',
         { detail: t('managedMachines.creation.creating', { name: state.name }) },
         [],
-      );
+      ), word: t('managedMachines.creation.creatingShort') };
     case 'controllerWaiting':
       return present(
         'neutral',
@@ -154,11 +198,16 @@ export function describeManagedLifecycleState(
         ['checkNow'],
       );
     case 'creationCanceledCleanup':
-      return present(
+      // Billing is uncertain until cleanup is confirmed: it is the page's one banner, titled with the state, whose body
+      // says what happened and what it means for the bill once (TH D-J). A local machine bills no one.
+      return { ...present(
         'warning',
-        { cause: t('managedMachines.creation.canceledCleanup') },
-        ['review', 'checkNow', 'openProvider'],
-      );
+        { cause: t('managedMachines.creation.canceledCleanup'),
+          ...(state.cost?.kind === 'local' ? {} : { detail: t('managedMachines.creation.mayBill') }) },
+        // Check now confirms the cleanup; Delete… ends the resource and is the destructive way, last (TH MB-3).
+        ['review', 'checkNow', 'openProvider', 'remove', 'deleteNow'],
+        { title: t('managedMachines.creation.cleanupPendingShort') },
+      ), word: t('managedMachines.creation.cleanupPendingShort') };
     case 'stopPending':
       return present('pending', { detail: t('managedPower.stopPending') }, [
         'checkNow',
@@ -175,27 +224,43 @@ export function describeManagedLifecycleState(
         ['checkNow'],
       );
     case 'stoppedStorage':
-      return present(
+      return { ...present(
         'neutral',
-        { detail: t('managedPower.stoppedStorage') },
-        [],
-      );
+        { detail: state.startWaiting ? t('managedPower.asleepStartWaiting') : describeAsleepLine(state.wake) },
+        state.startWaiting ? ['review'] : ['start'],
+      ), word: t('managedPower.asleep') };
     case 'storageUnknown':
       return present('warning', { cause: t('managedPower.storageUnknown') }, [
         'checkNow',
       ]);
+    case 'creationCanceled':
+      return { ...present('neutral', { detail: t('managedMachines.creation.canceledBeforeCreate') }, [
+        'remove',
+      ]), word: t('managedMachines.creation.canceledShort') };
+    case 'notCreated':
+      return { ...present('neutral', { detail: t('managedMachines.inspect.notCreated') }, ['remove']),
+        word: t('managedMachines.inspect.notCreated') };
+    // An ended resource can't come back; creating another is its own step through the configurator.
     case 'absent':
       return { ...present('neutral', { detail: t('managedPower.resourceAbsent') }, [
-        'remove',
+        'remove', 'createAnother',
       ]), word: t('managedPower.ended') };
     case 'expired':
       return { ...present('neutral', { detail: t('managedPower.expired') }, [
-        'remove',
+        'remove', 'createAnother',
       ]), word: t('managedPower.ended') };
     case 'volumeLost':
       return present('warning', { cause: t('managedPower.volumeLost') }, [
         'remove',
       ]);
+    case 'configuredLimits':
+      return present('neutral', {
+        detail: t('managedRetention.configuredLimits', {
+          provider: state.provider,
+          lifetime: formatRetentionDuration(state.lifetimeMs),
+          idle: state.idleMs === undefined ? undefined : formatRetentionDuration(state.idleMs),
+        }),
+      }, []);
     case 'nativeExpiry':
       return present(
         'neutral',
@@ -229,26 +294,26 @@ export function describeManagedLifecycleState(
     case 'draining':
       return present('pending', { detail: t('managedRetention.draining') }, []);
     case 'cleanupPending':
-      return present(
+      return { ...present(
         'danger',
         {
           // The banner's title names the state; its body says what it means for the bill.
-          detail: [t('managedCleanup.pendingDetail'), state.reason]
+          detail: [state.cost?.kind === 'local' ? undefined : t('managedCleanup.pendingDetail'), state.reason]
             .filter(Boolean)
             .join(' '),
         },
         ['review', 'tryAgain', 'openProvider'],
         { title: t('managedCleanup.pendingTitle') },
-      );
+      ), word: t('managedMachines.creation.cleanupPendingShort') };
     case 'cleanupUnknown':
-      return present(
+      return { ...present(
         'warning',
         {
           cause: t('managedMachines.cleanup.unknownCause'),
           detail: t('managedMachines.cleanup.unknownDetail'),
         },
-        ['checkNow', 'openProvider'],
-      );
+        ['checkNow', 'remove', 'openProvider'],
+      ), word: t('managedMachines.creation.cleanupUnknownShort') };
     case 'providerRemoved':
       return present(
         'warning',
@@ -316,7 +381,7 @@ export function describeManagedLifecycleState(
         ['createAnother'],
       );
     case 'mayExist':
-      return present(
+      return { ...present(
         'warning',
         {
           cause: t('managedMachines.creation.unknownCause', {
@@ -325,7 +390,7 @@ export function describeManagedLifecycleState(
           detail: t('managedMachines.creation.unknownDetail'),
         },
         ['checkNow', 'openProvider'],
-      );
+      ), word: t('managedMachines.creation.mayExistShort') };
   }
 }
 
@@ -336,6 +401,8 @@ export function managedLifecycleActionLabel(
   switch (action) {
     case 'review':
       return t('managedMachines.actions.review');
+    case 'start':
+      return t('managedMachines.actions.start');
     case 'checkNow':
       return t('managedMachines.inspect.checkNow');
     case 'tryAgain':
@@ -359,4 +426,39 @@ export function managedLifecycleActionLabel(
     case 'change':
       return t('managedMachines.actions.change');
   }
+}
+
+/** One word for the state everywhere ("Asleep", as the header and rail say it), then what starts it again. */
+function describeAsleepLine(wake: ManagedAsleepWake | undefined): string {
+  switch (wake?.kind) {
+    case 'onSend': return t('managedPower.asleepWakesOnSend');
+    case 'waitsForController': return wake.controller === null ? t('managedPower.asleepWaitsForControllerUnnamed')
+      : t('managedPower.asleepWaitsForController', { controller: wake.controller });
+    case 'off': return t('managedPower.asleepNoWake');
+    case undefined: return t('managedPower.asleep');
+  }
+}
+
+/**
+ * Asleep is a state, not a failure (UI refinements 2026-11-24). What a destination row says after its power word
+ * ("Asleep · …"): that Send starts it, or else what does, from the same wake rule the asleep line above reads.
+ */
+export function describeAsleepDestinationClause(input: Readonly<{
+  startsOnSend: boolean;
+  runtime: ManagedMachineInputRuntimeV1 | null | undefined;
+  /** Someone else's Machine: its owner starts it, not this person. */
+  shared: boolean;
+}>): string {
+  if (input.startsOnSend) return t('managedWake.startsOnSend');
+  const wake = input.runtime;
+  if (wake?.asleepWake === 'waitsForController'
+    || (wake?.newSessionWake?.kind === 'unavailable' && wake.newSessionWake.reason === 'controller_unavailable')) {
+    return t('managedPower.startsWhenManagerOnline');
+  }
+  return input.shared ? t('managedPower.ownerStartsIt') : t('managedPower.startFromMachine');
+}
+
+/** The freshness of what an asleep Machine last reported: said once, with no retry, since nothing answers until it wakes. */
+export function describeAsleepAsOf(at: number): string {
+  return t('managedPower.asleepAsOf', { time: formatAsOfTime(at) });
 }

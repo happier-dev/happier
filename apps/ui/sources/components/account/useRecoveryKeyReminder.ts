@@ -1,7 +1,7 @@
 import * as React from 'react';
 
 import { useAuth } from '@/auth/context/AuthContext';
-import { TokenStorage, isLegacyAuthCredentials } from '@/auth/storage/tokenStorage';
+import { TokenStorage, isLegacyAuthCredentials, type RecoveryKeyReminderTarget } from '@/auth/storage/tokenStorage';
 import { getCachedReadyServerFeatures, getReadyServerFeatures } from '@/sync/api/capabilities/getReadyServerFeatures';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -60,9 +60,20 @@ function ensureLoaded() {
     })(), { tag: 'useRecoveryKeyReminder.load' });
 }
 
-async function markHandled(): Promise<void> {
-    await TokenStorage.setRecoveryKeyReminderDismissed(true);
-    publish({ dismissed: true });
+export async function recordRecoveryKeyHandled(target?: RecoveryKeyReminderTarget): Promise<void> {
+    if (!await TokenStorage.setRecoveryKeyReminderDismissed(true, target)) return;
+    const active = TokenStorage.getCachedRecoveryKeyReminderDismissed();
+    if (active !== null && active !== readState().dismissed) publish({ dismissed: active });
+}
+
+/**
+ * A recovery key the person just typed or pasted on this device to sign in to `target` is evidence
+ * they hold it, so its reminder is done, recorded with the same device-local evidence as saved or
+ * dismissed. Only the active Home's reminder is on screen; another Home's is read when it is.
+ */
+export async function recordRecoveryKeyEntered(target: RecoveryKeyReminderTarget): Promise<void> {
+    // The sign-in already committed; a device that cannot store this keeps offering the reminder.
+    await recordRecoveryKeyHandled(target).catch(() => {});
 }
 
 /**
@@ -79,10 +90,6 @@ export type RecoveryKeyReminder = Readonly<{
      * `null` while it does not apply or this device has not read its answer yet.
      */
     step: 'pending' | 'done' | null;
-    /** The secret to back up while `needed`. */
-    secret: string | null;
-    /** Saved: the key was backed up. */
-    markSaved: () => Promise<void>;
     /** Dismissed: the person chose to handle it themselves ("I've handled it"). */
     dismiss: () => Promise<void>;
 }>;
@@ -114,8 +121,6 @@ export function useRecoveryKeyReminder(options?: Readonly<{ surface?: RecoveryKe
     return React.useMemo(() => ({
         needed,
         step,
-        secret: needed && credentials && isLegacyAuthCredentials(credentials) ? credentials.secret : null,
-        markSaved: markHandled,
-        dismiss: markHandled,
-    }), [credentials, needed, step]);
+        dismiss: recordRecoveryKeyHandled,
+    }), [needed, step]);
 }

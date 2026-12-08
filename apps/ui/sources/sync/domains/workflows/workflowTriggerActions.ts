@@ -1,9 +1,10 @@
 import type { z } from 'zod/mini';
-import { SessionTriggerAddRequestV1Schema, SessionTriggerListRequestV1Schema, SessionTriggerListResultV1Schema, SessionTriggerRemoveRequestV1Schema, SessionTriggerUpdateRequestV1Schema, WorkflowTriggerAddRequestV1Schema, WorkflowTriggerListRequestV1Schema, WorkflowTriggerListResultV1Schema, WorkflowTriggerRemoveRequestV1Schema, WorkflowTriggerRemoveResultV1Schema, WorkflowTriggerUpdateRequestV1Schema, WorkflowTriggerWriteResultV1Schema, type WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { WorkflowTriggerAddRequestV1Schema, WorkflowTriggerListRequestV1Schema, WorkflowTriggerListResultV1Schema, WorkflowTriggerRemoveRequestV1Schema, WorkflowTriggerRemoveResultV1Schema, WorkflowTriggerUpdateRequestV1Schema, WorkflowTriggerWriteResultV1Schema, type WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 
-import { callWorkflowAction, type WorkflowActionExecute } from './callWorkflowAction';
+import { callWorkflowAction, type WorkflowActionExecute, type WorkflowActionOperation } from './callWorkflowAction';
 import { getStorage } from '@/sync/domains/state/storage';
 import { captureActiveServerAccountScopeCurrentness, captureActiveServerAccountScopeLifetime, getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { WorkflowActionError } from './workflowActionError';
@@ -11,11 +12,11 @@ import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/doma
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { workflowTriggerQueryKey } from './workflowTriggerQuery';
+import type { AutomationsDomain } from '@/sync/store/domains/automations';
 import { readManagedMachineTriggerAction } from '@happier-dev/protocol/actions/executor/workflowTriggerActions';
 
 /**
- * The trigger client: `workflow.trigger.list | add | update | remove` (03 §5.3–§5.5) and the
- * session-scoped `session.trigger.list | add | update | remove` (03 §5.4, §5.7), and nothing else. It names the Action, hands the one workflow Action front door a request the canonical
+ * The trigger client: `workflow.trigger.list | add | update | remove`. It names the Action, hands the one workflow Action front door a request the canonical
  * Protocol schema accepts, and parses the reply through the canonical result schema. There is no
  * second trigger owner: parsed observations land in the existing Automation store domain.
  *
@@ -23,14 +24,9 @@ import { readManagedMachineTriggerAction } from '@happier-dev/protocol/actions/e
  * a revision conflict or a typed refusal rather than on prose.
  */
 
-export type WorkflowTriggerWriteResult = Readonly<{
-    set: WorkflowTriggerSetV1;
-    triggerId?: string;
-    triggerRevision?: number;
-}>;
+export type WorkflowTriggerWriteResult = Readonly<z.output<typeof WorkflowTriggerWriteResultV1Schema>>;
 
 type CallOptions = Readonly<{
-    signal?: AbortSignal;
     /** Routed details consume their addressed credential binding, independent of focused Home. */
     accountLifetime?: ServerAccountScopeLifetime | null;
     execute?: WorkflowActionExecute;
@@ -38,7 +34,8 @@ type CallOptions = Readonly<{
     context?: Omit<ActionExecutorContext, 'signal'>;
     /** The captured list observation still owns publication after awaiting its transport. */
     isTriggerListCurrent?: () => boolean;
-}>;
+    focusedAccountRead?: ReturnType<AutomationsDomain['beginFocusedAccountTriggerRead']>;
+}> & WorkflowActionOperation;
 
 type TriggerListPublication = { current: boolean };
 /** Publication fences only; each Action is admitted independently and the HTTP owner shares bytes. */
@@ -51,9 +48,10 @@ function sameTriggerAccountScope(left: ServerAccountScope, right: ServerAccountS
 function invalidateTriggerListPublications(scope: ServerAccountScope, automationId: string, written: WorkflowTriggerSetV1 | null,
     requestedWorkflow: string | null) {
     const queries = new Set(['account_all']);
+    if (written?.scopeSessionId) queries.add(`session:${written.scopeSessionId}`);
     if (requestedWorkflow) queries.add(`workflow:${requestedWorkflow}`);
-    if (written?.target && !written.scopeSessionId) {
-        queries.add(written.target.kind === 'workflow' ? `workflow:${written.target.ref}` : 'account_inline');
+    if (written && !written.scopeSessionId && (written.target || written.observationOnly)) {
+        queries.add(written.target?.kind === 'workflow' ? `workflow:${written.target.ref}` : 'account_inline');
     }
     const managed = written?.target && readManagedMachineTriggerAction(written.target);
     if (managed) queries.add(workflowTriggerQueryKey({ managedTarget: managed.input }));
@@ -87,10 +85,16 @@ async function callTriggerAction<TResult>(
     const result = await callWorkflowAction({
         actionId,
         input,
-        parseResult,
+        parseResult: (value) => {
+            const approval = ActionApprovalRequestCreatedResultSchema.safeParse(value);
+            if (approval.success) throw new WorkflowActionError({ message: approval.data.kind, rawCode: approval.data.kind,
+                rawDetails: approval.data, approval: approval.data });
+            return parseResult(value);
+        },
         fallbackMessage: 'Workflow trigger request failed',
         ...(options.accountLifetime === undefined ? {} : { accountLifetime: options.accountLifetime }),
         ...(options.signal === undefined ? {} : { signal: options.signal }),
+        ...(options.operationProgress === undefined ? {} : { operationProgress: options.operationProgress }),
         ...(options.execute === undefined ? {} : { execute: options.execute }),
         ...(options.context === undefined ? {} : { context: options.context }),
     });
@@ -115,9 +119,12 @@ async function callTriggerAction<TResult>(
         const active = getActiveServerAccountScope();
         if (!active || !sameTriggerAccountScope(active, options.accountLifetime.scope)) return result;
     }
-    // A deliberate retained-template review is a private draft, not an Account list observation.
-    if (actionId === 'workflow.trigger.list' && 'review' in request && request.review === true) return result;
-    const sessionId = 'sessionId' in request && typeof request.sessionId === 'string' ? request.sessionId : null;
+    // Exact set/detail reads and deliberate private reviews are not list membership observations.
+    if (actionId === 'workflow.trigger.list' && ('automationId' in request || 'healthSource' in request)) return result;
+    const lifetimeSession = 'lifetimeSession' in request && typeof request.lifetimeSession === 'object' && request.lifetimeSession !== null
+        ? request.lifetimeSession : null;
+    const sessionId = lifetimeSession && 'sessionId' in lifetimeSession && typeof lifetimeSession.sessionId === 'string'
+        ? lifetimeSession.sessionId : null;
     const queryKey = actionId.endsWith('.list') && actionId === 'workflow.trigger.list'
         ? workflowTriggerQueryKey(WorkflowTriggerListRequestV1Schema.parse(request))
         : sessionId ? `session:${sessionId}` : workflow ? `workflow:${workflow}` : 'account_inline';
@@ -126,16 +133,16 @@ async function callTriggerAction<TResult>(
         const page = WorkflowTriggerListResultV1Schema.shape.sets.parse(
             typeof result === 'object' && result !== null && 'sets' in result ? result.sets : undefined,
         );
-        getStorage().getState().applyWorkflowTriggerSetPage({ queryKey, sets: page });
+        getStorage().getState().applyWorkflowTriggerSetPage({ queryKey, sets: page, focusedAccountRead: options.focusedAccountRead });
     } else if (removed && 'deleted' in removed) {
         getStorage().getState().removeAutomation(removed.automationId, removed.removedRevision);
     } else {
         if (!written) return result;
         // A missing-source result has no readable target. Keep its known
         // memberships rather than guessing that it belongs to Account inline.
-        const writtenQueryKey = sessionId || workflow ? queryKey
+        const writtenQueryKey = written.scopeSessionId ? `session:${written.scopeSessionId}` : sessionId || workflow ? queryKey
             : written.target?.kind === 'workflow' ? `workflow:${written.target.ref}`
-                : written.target?.kind === 'inline' ? 'account_inline' : undefined;
+                : written.target?.kind === 'inline' || written.observationOnly ? 'account_inline' : undefined;
         getStorage().getState().upsertWorkflowTriggerSet({
             set: written,
             ...(writtenQueryKey === undefined ? {} : { queryKey: writtenQueryKey }),
@@ -149,12 +156,29 @@ export async function listWorkflowTriggerSets(
     request: z.input<typeof WorkflowTriggerListRequestV1Schema>,
     options: CallOptions = {},
 ): Promise<readonly WorkflowTriggerSetV1[]> {
+    return (await listWorkflowTriggerPage(request, options)).sets;
+}
+
+/** Retain the selected owner's attachment page as well as opened trigger sets. */
+export async function listWorkflowTriggerPage(
+    request: z.input<typeof WorkflowTriggerListRequestV1Schema>,
+    options: CallOptions & Readonly<{ retainFocusedSettlement?: boolean }> = {},
+): Promise<z.output<typeof WorkflowTriggerListResultV1Schema>> {
     const parsed = WorkflowTriggerListRequestV1Schema.parse(request);
     const lifetime = options.accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : options.accountLifetime;
     // A list result may predate a successful local write. Keep that publication
     // fence while every caller enters its own Action admission and cancellation.
     throwIfAborted(options.signal);
     const key = workflowTriggerQueryKey(parsed);
+    // Keep the focused Account census anchored to the canonical focused Account lifetime,
+    // never a component-local credential binding whose unmount would falsely retire it.
+    const activeFocusedLifetime = options.retainFocusedSettlement && key === 'account_all'
+        ? captureActiveServerAccountScopeLifetime() : null;
+    const censusLifetime = activeFocusedLifetime && lifetime
+        && sameTriggerAccountScope(activeFocusedLifetime.scope, lifetime.scope)
+        ? activeFocusedLifetime : lifetime;
+    const focusedAccountRead = options.retainFocusedSettlement && censusLifetime && key === 'account_all'
+        ? getStorage().getState().beginFocusedAccountTriggerRead(censusLifetime) : undefined;
     const publication: TriggerListPublication = { current: true };
     let publications = lifetime ? triggerListPublications.get(lifetime) : undefined;
     if (lifetime && !publications) { publications = new Map(); triggerListPublications.set(lifetime, publications); }
@@ -164,10 +188,11 @@ export async function listWorkflowTriggerSets(
     try {
         const result = await callTriggerAction('workflow.trigger.list', parsed,
             value => WorkflowTriggerListResultV1Schema.parse(value), { ...options,
+                focusedAccountRead,
                 isTriggerListCurrent: () => publication.current && !options.signal?.aborted
                     && options.isTriggerListCurrent?.() !== false });
         throwIfAborted(options.signal);
-        return result.sets;
+        return result;
     } finally {
         readers?.delete(publication);
         if (publications && readers?.size === 0 && publications.get(key) === readers) publications.delete(key);
@@ -206,6 +231,13 @@ export async function updateWorkflowTrigger(request: z.input<typeof WorkflowTrig
     );
 }
 
+export function writeAccountTriggerEnabled(set: Pick<WorkflowTriggerSetV1, 'automationId' | 'revision'>,
+    triggerId: WorkflowTriggerSetV1['triggers'][number]['id'] | null, enabled: boolean,
+    accountLifetime?: ServerAccountScopeLifetime | null) {
+    return updateWorkflowTrigger({ automationId: set.automationId, expectedRevision: set.revision,
+        ...(triggerId === null ? {} : { triggerId }), patch: { enabled } }, accountLifetime === undefined ? {} : { accountLifetime });
+}
+
 export function removeWorkflowTrigger(
     request: z.input<typeof WorkflowTriggerRemoveRequestV1Schema> & Readonly<{ triggerId: string }>,
     options?: CallOptions,
@@ -219,55 +251,6 @@ export async function removeWorkflowTrigger(request: z.input<typeof WorkflowTrig
         'workflow.trigger.remove',
         WorkflowTriggerRemoveRequestV1Schema.parse(request),
         (value) => WorkflowTriggerRemoveResultV1Schema.parse(value),
-        options,
-    );
-}
-
-/** A session's trigger sets (03 §5.7): the triggers scoped to it, which never enter the Library. */
-export async function listSessionTriggerSets(
-    request: z.input<typeof SessionTriggerListRequestV1Schema>,
-    options: CallOptions = {},
-): Promise<readonly WorkflowTriggerSetV1[]> {
-    return (await listSessionTriggers(request, options)).sets;
-}
-
-/** Preserve the binding-owned PR links alongside the session's trigger sets. */
-export async function listSessionTriggers(
-    request: z.input<typeof SessionTriggerListRequestV1Schema>,
-    options: CallOptions = {},
-): Promise<z.output<typeof SessionTriggerListResultV1Schema>> {
-    const result = await callTriggerAction(
-        'session.trigger.list',
-        SessionTriggerListRequestV1Schema.parse(request),
-        (value) => SessionTriggerListResultV1Schema.parse(value),
-        options,
-    );
-    return result;
-}
-
-export async function addSessionTrigger(request: z.input<typeof SessionTriggerAddRequestV1Schema>, options: CallOptions = {}): Promise<WorkflowTriggerWriteResult> {
-    return callTriggerAction(
-        'session.trigger.add',
-        SessionTriggerAddRequestV1Schema.parse(request),
-        (value) => WorkflowTriggerWriteResultV1Schema.parse(value),
-        options,
-    );
-}
-
-export async function updateSessionTrigger(request: z.input<typeof SessionTriggerUpdateRequestV1Schema>, options: CallOptions = {}): Promise<WorkflowTriggerWriteResult> {
-    return callTriggerAction(
-        'session.trigger.update',
-        SessionTriggerUpdateRequestV1Schema.parse(request),
-        (value) => WorkflowTriggerWriteResultV1Schema.parse(value),
-        options,
-    );
-}
-
-export async function removeSessionTrigger(request: z.input<typeof SessionTriggerRemoveRequestV1Schema>, options: CallOptions = {}): Promise<WorkflowTriggerWriteResult> {
-    return callTriggerAction(
-        'session.trigger.remove',
-        SessionTriggerRemoveRequestV1Schema.parse(request),
-        (value) => WorkflowTriggerWriteResultV1Schema.parse(value),
         options,
     );
 }

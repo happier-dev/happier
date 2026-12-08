@@ -1,15 +1,20 @@
-import { z } from 'zod/mini';
+import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
+import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { SessionTargetV1Schema, withSessionTargetFanoutResultV1 } from '../sessionTargetV1.js';
 import { CapabilityApplyTimingV1Schema } from '../../reach/capabilityApplyTimingV1.js';
-import { SessionCapabilitySelectionAuthoringV1Schema } from '../../reach/sessionCapabilitySelectionV1.js';
+import { SESSION_CAPABILITY_KINDS_V1, SessionCapabilitySelectionAuthoringV1Schema } from '../../reach/sessionCapabilitySelectionV1.js';
 import { DetectedMcpPreviewEntryV1Schema, ManagedMcpPreviewEntryV1Schema } from '../../mcp/servers/previewV1.js';
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';
 import { SessionSkillPlanV1Schema } from '../../prompts/library/skills/resolveSessionSkillPlanV1.js';
+import { ActionRefusalDiagnosticV1Schema } from '../actionRefusalDiagnostic.js';
 
 const identity = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
 export const CapabilityItemStateV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.enum(['mcp_server', 'skill']), id: identity, name: identity, title: z.optional(identity),
   selected: z.boolean(), selectable: z.boolean(),
+  // Older preview producers did not retain the rule baseline beneath Session overrides.
+  reachEnabled: z.optional(z.boolean()),
   reason: z.enum(['rule_on', 'rule_off', 'no_rule', 'session_added', 'session_removed', 'managed_off', 'not_portable', 'agent_unsupported']),
   decidedBy: z.nullable(z.strictObject({ ruleId: identity, target: z.enum(['allMachines', 'machine', 'project', 'workspace']), agentQualified: z.boolean() })),
   sessionOverride: z.nullable(z.enum(['added', 'removed'])),
@@ -51,7 +56,7 @@ export const SessionCapabilitiesGetOutputV1Schema = lazyZodSchema(() => z.union(
 ]));
 export type SessionCapabilitiesGetOutputV1 = z.infer<typeof SessionCapabilitiesGetOutputV1Schema>;
 export const SessionCapabilitiesSetInputV1Schema = lazyZodSchema(() => z.strictObject({
-  sessionId: identity, kind: z.enum(['skill', 'mcp_server', 'native_skill']), id: identity,
+  sessionId: identity, kind: z.enum(SESSION_CAPABILITY_KINDS_V1), id: identity,
   state: z.enum(['on', 'off', 'inherit']), reason: z.optional(z.string()),
 }));
 export type SessionCapabilitiesSetInputV1 = z.infer<typeof SessionCapabilitiesSetInputV1Schema>;
@@ -60,7 +65,8 @@ export const SessionCapabilitiesSetOutputV1Schema = lazyZodSchema(() => z.union(
     applyTiming: z.union([CapabilityApplyTimingV1Schema._zod.def.options[0], CapabilityApplyTimingV1Schema._zod.def.options[1],
       CapabilityApplyTimingV1Schema._zod.def.options[3], CapabilityApplyTimingV1Schema._zod.def.options[4]]),
   }),
-  z.strictObject({ ok: z.literal(false), code: z.enum(['applies_to_new_sessions_only', 'not_found', 'session_unavailable', 'conflict']) }),
+  z.strictObject({ ok: z.literal(false), code: z.enum(['applies_to_new_sessions_only', 'not_found', 'session_unavailable', 'conflict']),
+    diagnostic: z.optional(ActionRefusalDiagnosticV1Schema) }),
 ]));
 export type SessionCapabilitiesSetOutputV1 = z.infer<typeof SessionCapabilitiesSetOutputV1Schema>;
 
@@ -69,13 +75,16 @@ const sessionCliInput = lazyZodSchema(() => z.strictObject({ sessionId: identity
 const common = { placements: [], requiredAuthority: 'account_automation',
   surfaces: { ui: true, cli: true, agent: true, mcp: true, rpc: true, voice: false }, approval: { result: 'required' },
 } as const;
-export const SESSION_CAPABILITIES_ACTION_SPECS_V1 = [
+function createSessionCapabilitiesActionSpecsV1() {
+  return [
   { ...common, id: 'sessions.spawn.capabilities.preview', title: 'Preview session capabilities', safety: 'safe', sideEffectClass: 'read',
+    description: 'Preview the selected Machine’s session capabilities. If preview returns machine_unreachable, ask the person to reconnect the selected Machine before trying again. If it returns invalid_input, ask the person to correct the Machine, Agent or directory selection before trying again.',
     executionPlacement: 'machine', surfaces: { ...common.surfaces, voice: true },
     bindings: { mcpToolName: 'sessions_spawn_capabilities_preview', rpcMethod: 'sessions.spawn.capabilities.preview',
       voiceClientToolName: 'previewSpawnCapabilities' },
     examples: { voice: { argsExample: '{"machineId":"{{machineId}}","agentId":"codex","directory":"{{path}}"}' } },
     inputSchema: SpawnCapabilitiesPreviewInputV1Schema, outputSchema: SpawnCapabilitiesPreviewOutputV1Schema,
+    outputFailures: [{ discriminant: 'ok', value: false, codeField: 'reason' }],
     inputHints: { fields: [{ path: 'machineId', title: 'Machine', widget: 'text', required: true },
       { path: 'agentId', title: 'Agent', widget: 'text', required: true }, { path: 'directory', title: 'Directory', widget: 'text' }] },
     cli: { commands: [{ path: ['session', 'preview'], visibility: 'canonical' }],
@@ -86,16 +95,20 @@ export const SESSION_CAPABILITIES_ACTION_SPECS_V1 = [
     contextualDefaults: { sessionId: 'current_session' },
     bindings: { mcpToolName: 'session_capabilities_get', rpcMethod: 'session.capabilities.get' },
     inputSchema: SessionCapabilitiesGetInputV1Schema, outputSchema: SessionCapabilitiesGetOutputV1Schema,
+    outputFailures: [{ discriminant: 'ok', value: false, codeField: 'code' }],
     inputHints: { fields: [{ path: 'sessionId', title: 'Session', widget: 'text', required: true }] },
     cli: { commands: [{ path: ['session', 'capabilities'], positionals: ['sessionId'], visibility: 'canonical' },
       { path: ['session', 'capabilities', 'list'], positionalsBeforeLastSegment: ['sessionId'], visibility: 'canonical' }] },
   },
   { ...common, id: 'session.capabilities.set', title: 'Change session capabilities', safety: 'danger', sideEffectClass: 'write', executionPlacement: 'account',
+    sessionTarget: { field: 'sessionId', cardinality: 'many' },
     contextualDefaults: { sessionId: 'current_session' },
     approval: { result: 'required', flow: 'deferred' },
     approvalPolicy: { uiConfirmation: 'direct' },
     bindings: { mcpToolName: 'session_capabilities_set', rpcMethod: 'session.capabilities.set' },
-    inputSchema: SessionCapabilitiesSetInputV1Schema, outputSchema: SessionCapabilitiesSetOutputV1Schema,
+    inputSchema: lazyZodSchema(() => z.extend(SessionCapabilitiesSetInputV1Schema, { sessionId: SessionTargetV1Schema })),
+    outputSchema: lazyZodSchema(() => withSessionTargetFanoutResultV1(SessionCapabilitiesSetOutputV1Schema)),
+    outputFailures: [{ discriminant: 'ok', value: false, codeField: 'code' }],
     inputHints: { fields: [{ path: 'sessionId', title: 'Session', widget: 'text', required: true },
       { path: 'kind', title: 'Capability', widget: 'select', required: true, options: [
         { value: 'skill', label: 'Library skill' }, { value: 'mcp_server', label: 'MCP server' }, { value: 'native_skill', label: 'Native skill' },
@@ -110,3 +123,6 @@ export const SESSION_CAPABILITIES_ACTION_SPECS_V1 = [
     },
   },
 ] as const satisfies readonly PreNormalizedActionSpec[];
+}
+
+export const SESSION_CAPABILITIES_ACTION_SPECS_V1: ReturnType<typeof createSessionCapabilitiesActionSpecsV1> = lazyActionSpecArray(createSessionCapabilitiesActionSpecsV1);
